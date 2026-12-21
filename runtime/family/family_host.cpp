@@ -23,6 +23,7 @@
 #include <algorithm>
 #include <chrono>
 #include <cmath>
+#include <cstdio>
 #include <cstdlib>
 #include <cstring>
 #include <filesystem>
@@ -138,7 +139,17 @@ const char* Setting(const RaHost*, const char* key)
     std::lock_guard g(s_settingsLock);
     if (auto it = s_settingTexts.find(key); it != s_settingTexts.end()) return it->second.c_str();
     std::string value;
-    if (!FamilySetting(key, value) && !SharedSetting(key, value)) return nullptr;
+    // (the host's own facts, family.h: "adapter_luid", the compositor's graphics card)
+    if (std::strcmp(key, "adapter_luid") == 0)
+    {
+        uint8_t luid[8];
+        if (!Compositor_AdapterLuid(luid)) return nullptr;
+        char hex[17] = {};
+        for (int i = 0; i < 8; i++) std::snprintf(hex + 2 * i, 3, "%02x", luid[i]);
+        value = hex;
+    }
+    else if (!FamilySetting(key, value) && !SharedSetting(key, value))
+        return nullptr;
     return s_settingTexts.emplace(key, std::move(value)).first->second.c_str();
 }
 

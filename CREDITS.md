@@ -207,6 +207,13 @@ The patches in `cores/xbox/patches/` are changes to xboxrecomp's files and carry
 licences; `0004-mute-opens-no-audio-device.patch` and `0005-meter-the-final-mix.patch` change
 `src/apu/apu_core.c`, which comes from xemu, so those patches are under LGPL-2.1-or-later like
 the file they change.
+The patches in `cores/x360/patches/rexglue/` are changes to ReXGlue's files and stay under
+ReXGlue's licence, BSD-3-Clause (written by RecompArch's contributors and offered upstream):
+`0001-gpu-frame-export-hand-each-title-frame-to-the-host-p.patch` (the frame export: each
+title frame handed to the host program as a shared Direct3D 12 image) and
+`0002-gpu-frame-export-vulkan-frames-and-the-host-s-graphics.patch` (the same for Vulkan, into
+images the host provides or exports of the driver's own, and the host's graphics card chosen
+for both drivers).
 
 The launcher's reader of Xbox and Xbox 360 discs (runtime/install/xbox_disc.cpp: the XDVDFS
 file system, XEX2 and XBE headers for the title ID) is written for RecompArch from public

@@ -1,0 +1,1181 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: RecompArch contributors <noreply@github.com>
+Date: Mon, 21 Dec 2026 05:53:11 -0500
+Subject: [PATCH] gpu: frame export, Vulkan frames and the host's graphics card
+
+The frame export (rex/gpu/frame_export.h, previous patch) handed title frames to the host program
+from the Direct3D 12 driver only. The Vulkan driver now does the same, and both drivers can be
+told which GPU the host draws with.
+
+Vulkan export (VulkanPresenter::DriverExportGuestOutput): right after the refresher wrote a guest
+output image and submitted its work, the image is copied on the same graphics queue into one of
+three shared images, a timeline semaphore is signaled, and the sink is called. The copy is tracked
+by the refresher's own submission tracker, so a guest output image is never destroyed before the
+copy that reads it is done. As with Direct3D 12 the title never waits for the host: a slot whose
+image the host has not released yet (the release semaphore's counter, read on the CPU) or whose
+command buffer is still in flight is skipped and counted.
+
+Where the shared images come from, by platform:
+- A host can provide them (new SetFrameTargetProvider / rexgpu_set_frame_target_provider): the
+  driver asks for images of the guest output's size and format before the first frame and when
+  the size changes, and imports what it gets. On Windows these are Direct3D textures shared by NT
+  handles (VK_EXTERNAL_MEMORY_HANDLE_TYPE_D3D11_TEXTURE_BIT or D3D12_RESOURCE_BIT) and Direct3D
+  12 / 11.4 shared fences imported as timeline semaphores (D3D12_FENCE_BIT). This is how a
+  Direct3D 11 host takes Vulkan frames: Direct3D 11 cannot open memory or semaphores that Vulkan
+  exports, but Vulkan can import Direct3D's. The frames then carry the host's own handles and are
+  read exactly like Direct3D 12 frames.
+- Without a provider the driver makes the images and semaphores itself and exports them: opaque
+  file descriptors on Linux and Android (VK_KHR_external_memory_fd / _semaphore_fd), opaque NT
+  handles on Windows (VK_KHR_external_memory_win32 / _semaphore_win32), for a Vulkan (or OpenGL
+  memory object) consumer on the same device.
+The shared images are 2D, the guest output format (VK_FORMAT_A2B10G10R10_UNORM_PACK32 =
+DXGI_FORMAT_R10G10B10A2_UNORM), optimal tiling, one level and layer, each with a dedicated
+allocation; after the copy they are in VK_IMAGE_LAYOUT_GENERAL and released to
+VK_QUEUE_FAMILY_EXTERNAL (acquired back, contents discarded, before the next copy).
+
+ExportedFrame gains fields at its end (struct_size tells whether they are there): handle_type
+(new enum FrameHandleType: kD3DShared, kOpaqueWin32, kOpaqueFd; the Direct3D 12 driver now sets
+kD3DShared), memory_size, and the Vulkan device's device_uuid / driver_uuid for an importer.
+
+The host's GPU (new SetFrameExportAdapter / rexgpu_set_frame_export_adapter, an adapter LUID):
+when set and the driver's own choice is left on automatic (gpu.d3d12.adapter = -1,
+gpu.vulkan.device = -1), the Direct3D 12 provider uses the DXGI adapter with that LUID and the
+Vulkan provider the physical device whose VkPhysicalDeviceIDProperties::deviceLUID matches; if
+that GPU can't run the driver, the usual automatic choice follows (logged). Without it, a
+computer with two GPUs could render on one and have the host open the shared images on the
+other, which fails.
+
+Vulkan device: VK_KHR_external_memory and _semaphore (core in 1.1) and their platform handle
+extensions are requested with GPU emulation on Vulkan 1.1+, and the timelineSemaphore feature of
+Vulkan 1.2 is enabled when supported; VulkanDevice::Extensions gains the matching flags. The
+export functions (vkGetSemaphoreCounterValue, vkCmdCopyImage and the handle functions) are
+loaded by the presenter itself, so VulkanDevice::Functions is unchanged. A device without them
+logs once and exports nothing (the title runs as before).
+
+Headless Vulkan: the Vulkan provider also creates its UI sampler set without presentation when a
+frame sink is set, because the windowless presenter the Xenos driver base makes for the sink
+(previous patch) needs it.
+
+Tested with Sonic Free Riders (title 5345084D) in RecompArch's Xbox 360 core on Windows
+(NVIDIA, Vulkan 1.4): no window of ReXGlue's at all, every frame imported into Direct3D 11
+textures provided by the host and shown by its Direct3D 11 compositor.
+
+Files: include/rex/gpu/frame_export.h, src/gpu/frame_export.cpp,
+src/gpu/xenos/host/vulkan/vulkan_presenter.h/.cpp, vulkan_device.h/.cpp, vulkan_provider.cpp,
+src/gpu/xenos/host/d3d12/d3d12_provider.cpp, d3d12_presenter.cpp (handle_type).
+
+Applies to v0.15.0 (tag commit 0a5135fadf3befbf7782a7417cef68c730c5b443) after
+0001-gpu-frame-export-hand-each-title-frame-to-the-host-p.patch.
+
+Licence: BSD-3-Clause, as ReXGlue (offered upstream).
+---
+ include/rex/gpu/frame_export.h                | 105 +++-
+ src/gpu/frame_export.cpp                      |  45 ++
+ src/gpu/xenos/host/d3d12/d3d12_presenter.cpp  |   1 +
+ src/gpu/xenos/host/d3d12/d3d12_provider.cpp   |  24 +-
+ src/gpu/xenos/host/vulkan/vulkan_device.cpp   |  17 +
+ src/gpu/xenos/host/vulkan/vulkan_device.h     |   9 +
+ .../xenos/host/vulkan/vulkan_presenter.cpp    | 594 ++++++++++++++++++
+ src/gpu/xenos/host/vulkan/vulkan_presenter.h  |  65 ++
+ src/gpu/xenos/host/vulkan/vulkan_provider.cpp |  36 +-
+ 9 files changed, 893 insertions(+), 3 deletions(-)
+
+diff --git a/include/rex/gpu/frame_export.h b/include/rex/gpu/frame_export.h
+index 7d8bf9d..fcd3cc2 100644
+--- a/include/rex/gpu/frame_export.h
++++ b/include/rex/gpu/frame_export.h
+@@ -22,6 +22,25 @@
+  *                 Direct3D 12 or Vulkan (VK_KHR_external_memory_win32) can open them, in this
+  *                 process or, after DuplicateHandle, in another.
+  *
++ *   Vulkan:       the images are VkImages with their own (dedicated) memory, the fence and the
++ *                 release fence are timeline semaphores. Two ways to get them, by `handle_type`:
++ *                 - The host provides them (SetFrameTargetProvider): it makes the images and the
++ *                   two fences with its own API on the same GPU and gives the driver their
++ *                   handles, which the driver imports. On Windows this is the way a Direct3D 11
++ *                   or 12 host takes Vulkan frames: Direct3D textures shared by NT handles
++ *                   (VK_EXTERNAL_MEMORY_HANDLE_TYPE_D3D11_TEXTURE_BIT or D3D12_RESOURCE_BIT) and
++ *                   Direct3D 12 / 11.4 shared fences (D3D12_FENCE_BIT); the frames then carry
++ *                   the host's own handles back (kD3DShared), and the host reads them exactly as
++ *                   Direct3D 12 frames.
++ *                 - Without a provider the driver makes them and exports them: opaque file
++ *                   descriptors (VK_KHR_external_memory_fd / _semaphore_fd; Linux, Android) or
++ *                   opaque NT handles (VK_KHR_external_memory_win32 / _semaphore_win32), which
++ *                   another Vulkan device on the same GPU (device_uuid, driver_uuid) imports with
++ *                   the same image parameters: 2D, `format`, optimal tiling, one mip level and
++ *                   layer, a dedicated allocation of `memory_size` bytes; the driver leaves each
++ *                   image in VK_IMAGE_LAYOUT_GENERAL, released to VK_QUEUE_FAMILY_EXTERNAL.
++ *                   OpenGL can take the same (GL_EXT_memory_object_fd / _semaphore_fd).
++ *
+  * Rules for the sink:
+  *   - It runs on the graphics driver's guest output thread: keep it short (queue a GPU wait and
+  *     a copy, never block on the GPU).
+@@ -33,7 +52,8 @@
+  *     (counted in `frames_skipped`), the title never waits for the host.
+  *   - Handles stay owned by ReXGlue and valid until `generation` changes (the images are made
+  *     again when the guest output changes size) or the sink is cleared. Open them again when
+- *     `generation` changes; duplicate a handle to keep it longer.
++ *     `generation` changes; duplicate a handle to keep it longer. (With a target provider the
++ *     handles are the provider's own, given back as they were made.)
+  */
+ 
+ #pragma once
+@@ -81,6 +101,32 @@ struct ExportedFrame {
+   u64 submit_time_ns = 0;
+   /** The GPU (Windows: the adapter LUID), so the host opens the handles on the same one. */
+   u8 adapter_luid[8] = {};
++
++  // Added with the Vulkan export (check struct_size before reading them).
++  /** What the three handles are (FrameHandleType). kD3DShared for kD3D12. */
++  u32 handle_type = 0;
++  u32 reserved = 0;
++  /** kOpaqueFd / kOpaqueWin32: the size of the image's dedicated memory, for the import. */
++  u64 memory_size = 0;
++  /** Vulkan: VkPhysicalDeviceIDProperties of the driver's device (an importer must match). */
++  u8 device_uuid[16] = {};
++  u8 driver_uuid[16] = {};
++};
++
++/** What the handles of an ExportedFrame (or of FrameTargets) are. */
++enum class FrameHandleType : u32 {
++  kNone = 0,
++  /**
++   * Windows NT handles of Direct3D objects: the image a Direct3D 12 committed resource on a
++   * shared heap or a Direct3D 11 texture made with D3D11_RESOURCE_MISC_SHARED_NTHANDLE, the
++   * fences Direct3D 12 (or Direct3D 11.4) fences made shared. Open them with
++   * OpenSharedResource1 / OpenSharedFence (Direct3D 11) or OpenSharedHandle (Direct3D 12).
++   */
++  kD3DShared = 1,
++  /** Opaque Vulkan NT handles (Windows): VK_EXTERNAL_*_HANDLE_TYPE_OPAQUE_WIN32_BIT. */
++  kOpaqueWin32 = 2,
++  /** Opaque file descriptors (Linux, Android) as void* (intptr_t): VK_EXTERNAL_*_OPAQUE_FD_BIT. */
++  kOpaqueFd = 3,
+ };
+ 
+ /** Called once per exported frame on the guest output thread. */
+@@ -95,6 +141,58 @@ REX_GPU_API void SetFrameSink(FrameSinkCallback callback, void* user);
+ /** The current sink, or false when none is set. */
+ REX_GPU_API bool GetFrameSink(FrameSinkCallback& callback_out, void*& user_out);
+ 
++/** What a driver asks a target provider for (Vulkan). */
++struct FrameTargetRequest {
++  u32 struct_size = sizeof(FrameTargetRequest);
++  u32 width = 0;
++  u32 height = 0;
++  /** The format: VkFormat (VK_FORMAT_A2B10G10R10_UNORM_PACK32) ... */
++  u32 vk_format = 0;
++  /** ... and the same as a DXGI_FORMAT (DXGI_FORMAT_R10G10B10A2_UNORM). */
++  u32 dxgi_format = 0;
++  /** How many images (the ring). */
++  u32 image_count = 0;
++  /** The driver's GPU: make the targets on this one (Windows: the adapter LUID). */
++  u8 adapter_luid[8] = {};
++};
++
++/** What a target provider gives back. The handles stay the provider's (it closes them). */
++struct FrameTargets {
++  static constexpr u32 kMaxImages = 4;
++  u32 struct_size = sizeof(FrameTargets);
++  /** FrameHandleType of every handle below; Windows: kD3DShared. */
++  u32 handle_type = 0;
++  /** Images of the asked size and format, usable as a copy destination and for reading. */
++  void* image_handles[kMaxImages] = {};
++  /** kD3DShared: whether the images are Direct3D 12 resources (else Direct3D 11 textures). */
++  u32 images_are_d3d12 = 0;
++  u32 reserved = 0;
++  /** The fence the driver signals after each copy, and the one the host signals (release). */
++  void* fence_handle = nullptr;
++  void* release_fence_handle = nullptr;
++};
++
++/**
++ * Makes the images and fences a Vulkan driver copies frames into (see the header's top). Called
++ * on the guest output thread, before the first frame and again when the size changes; the
++ * driver has then finished with the previous targets (its copies into them are complete, and
++ * it has let go of them). True: `out` is filled in.
++ */
++using FrameTargetProvider = bool (*)(const FrameTargetRequest& request, FrameTargets& out,
++                                     void* user);
++
++/** Sets the provider, or clears it with nullptr (the driver then makes and exports its own). */
++REX_GPU_API void SetFrameTargetProvider(FrameTargetProvider provider, void* user);
++REX_GPU_API bool GetFrameTargetProvider(FrameTargetProvider& provider_out, void*& user_out);
++
++/**
++ * The GPU the host draws with (Windows: its adapter LUID, 8 bytes; all zero: none). When set
++ * before the graphics driver starts, and the driver's own adapter or device setting is left on
++ * automatic, the driver uses that GPU, so the shared images can be opened by the host.
++ */
++REX_GPU_API void SetFrameExportAdapter(const u8 luid[8]);
++REX_GPU_API bool GetFrameExportAdapter(u8 luid_out[8]);
++
+ }  // namespace rex::gpu
+ 
+ /**
+@@ -102,3 +200,8 @@ REX_GPU_API bool GetFrameSink(FrameSinkCallback& callback_out, void*& user_out);
+  * time (GetProcAddress / dlsym "rexgpu_set_frame_sink") or does not link the rexgpu library.
+  */
+ extern "C" REX_GPU_API void rexgpu_set_frame_sink(rex::gpu::FrameSinkCallback callback, void* user);
++
++/** rex::gpu::SetFrameTargetProvider and SetFrameExportAdapter with plain C names (as above). */
++extern "C" REX_GPU_API void rexgpu_set_frame_target_provider(rex::gpu::FrameTargetProvider provider,
++                                                             void* user);
++extern "C" REX_GPU_API void rexgpu_set_frame_export_adapter(const rex::u8 luid[8]);
+diff --git a/src/gpu/frame_export.cpp b/src/gpu/frame_export.cpp
+index c45b565..a25777f 100644
+--- a/src/gpu/frame_export.cpp
++++ b/src/gpu/frame_export.cpp
+@@ -11,6 +11,7 @@
+ 
+ #include <rex/gpu/frame_export.h>
+ 
++#include <cstring>
+ #include <mutex>
+ 
+ namespace rex::gpu {
+@@ -37,8 +38,52 @@ bool GetFrameSink(FrameSinkCallback& callback_out, void*& user_out) {
+   return sink_callback != nullptr;
+ }
+ 
++namespace {
++FrameTargetProvider target_provider = nullptr;
++void* target_provider_user = nullptr;
++u8 adapter_luid[8] = {};
++bool adapter_set = false;
++}  // namespace
++
++void SetFrameTargetProvider(FrameTargetProvider provider, void* user) {
++  std::lock_guard lock(sink_mutex);
++  target_provider = provider;
++  target_provider_user = provider ? user : nullptr;
++}
++
++bool GetFrameTargetProvider(FrameTargetProvider& provider_out, void*& user_out) {
++  std::lock_guard lock(sink_mutex);
++  provider_out = target_provider;
++  user_out = target_provider_user;
++  return target_provider != nullptr;
++}
++
++void SetFrameExportAdapter(const u8 luid[8]) {
++  std::lock_guard lock(sink_mutex);
++  adapter_set = false;
++  for (u32 i = 0; i < 8; ++i) {
++    adapter_luid[i] = luid ? luid[i] : 0;
++    adapter_set |= adapter_luid[i] != 0;
++  }
++}
++
++bool GetFrameExportAdapter(u8 luid_out[8]) {
++  std::lock_guard lock(sink_mutex);
++  std::memcpy(luid_out, adapter_luid, sizeof(adapter_luid));
++  return adapter_set;
++}
++
+ }  // namespace rex::gpu
+ 
+ extern "C" void rexgpu_set_frame_sink(rex::gpu::FrameSinkCallback callback, void* user) {
+   rex::gpu::SetFrameSink(callback, user);
+ }
++
++extern "C" void rexgpu_set_frame_target_provider(rex::gpu::FrameTargetProvider provider,
++                                                 void* user) {
++  rex::gpu::SetFrameTargetProvider(provider, user);
++}
++
++extern "C" void rexgpu_set_frame_export_adapter(const rex::u8 luid[8]) {
++  rex::gpu::SetFrameExportAdapter(luid);
++}
+diff --git a/src/gpu/xenos/host/d3d12/d3d12_presenter.cpp b/src/gpu/xenos/host/d3d12/d3d12_presenter.cpp
+index 8143beb..fc546ac 100644
+--- a/src/gpu/xenos/host/d3d12/d3d12_presenter.cpp
++++ b/src/gpu/xenos/host/d3d12/d3d12_presenter.cpp
+@@ -998,6 +998,7 @@ bool D3D12Presenter::DriverExportGuestOutput(u32 mailbox_index,
+   frame.submit_time_ns = static_cast<u64>(static_cast<double>(qpc.QuadPart) * 1e9 /
+                                           static_cast<double>(qpf.QuadPart));
+   std::memcpy(frame.adapter_luid, fe.adapter_luid, sizeof(frame.adapter_luid));
++  frame.handle_type = static_cast<u32>(FrameHandleType::kD3DShared);
+   sink_callback(frame, sink_user);
+   return true;
+ }
+diff --git a/src/gpu/xenos/host/d3d12/d3d12_provider.cpp b/src/gpu/xenos/host/d3d12/d3d12_provider.cpp
+index ef89c7c..275bd47 100644
+--- a/src/gpu/xenos/host/d3d12/d3d12_provider.cpp
++++ b/src/gpu/xenos/host/d3d12/d3d12_provider.cpp
+@@ -10,8 +10,10 @@
+  */
+ 
+ #include <cstdlib>
++#include <cstring>
+ 
+ #include <rex/assert.h>
++#include <rex/gpu/frame_export.h>
+ #include <rex/logging/log_category.h>
+ #include <rex/math.h>
+ #include "gpu/xenos/host/d3d12/d3d12_immediate_drawer.h"
+@@ -250,7 +252,27 @@ bool D3D12Provider::Initialize(i32 adapter_index_wanted) {
+ 
+   u32 adapter_index = 0;
+   IDXGIAdapter1* adapter = nullptr;
+-  while (dxgi_factory->EnumAdapters1(adapter_index, &adapter) == S_OK) {
++  // Automatic choice with a host program taking the frames (rex/gpu/frame_export.h): its GPU,
++  // so that it can open the shared images.
++  u8 export_luid[8];
++  if (adapter_index_wanted == -1 && GetFrameExportAdapter(export_luid)) {
++    for (u32 i = 0; dxgi_factory->EnumAdapters1(i, &adapter) == S_OK; ++i) {
++      DXGI_ADAPTER_DESC1 adapter_desc;
++      if (SUCCEEDED(adapter->GetDesc1(&adapter_desc)) &&
++          std::memcmp(&adapter_desc.AdapterLuid, export_luid, sizeof(export_luid)) == 0 &&
++          SUCCEEDED(pfn_d3d12_create_device_(adapter, D3D_FEATURE_LEVEL_11_0,
++                                             _uuidof(ID3D12Device), nullptr))) {
++        REXGPU_INFO("DXGI adapter {}: the frame export host's GPU", i);
++        break;
++      }
++      adapter->Release();
++      adapter = nullptr;
++    }
++    if (adapter == nullptr) {
++      REXGPU_WARN("The frame export host's GPU has no Direct3D 12; choosing automatically");
++    }
++  }
++  while (adapter == nullptr && dxgi_factory->EnumAdapters1(adapter_index, &adapter) == S_OK) {
+     DXGI_ADAPTER_DESC1 adapter_desc;
+     if (SUCCEEDED(adapter->GetDesc1(&adapter_desc))) {
+       if (SUCCEEDED(pfn_d3d12_create_device_(adapter, D3D_FEATURE_LEVEL_11_0, _uuidof(ID3D12Device),
+diff --git a/src/gpu/xenos/host/vulkan/vulkan_device.cpp b/src/gpu/xenos/host/vulkan/vulkan_device.cpp
+index ce14b1b..ddfdbe2 100644
+--- a/src/gpu/xenos/host/vulkan/vulkan_device.cpp
++++ b/src/gpu/xenos/host/vulkan/vulkan_device.cpp
+@@ -181,6 +181,20 @@ std::unique_ptr<VulkanDevice> VulkanDevice::CreateIfSupported(
+     REX_VK_STRUCT_EXTENSION(KHR_swapchain)
+   }
+ 
++  // Frame export (rex/gpu/frame_export.h): images and timeline semaphores shared with the host
++  // program, by its handles (imported) or by handles of this device's (exported).
++  if (with_gpu_emulation && properties.apiVersion >= VK_MAKE_API_VERSION(0, 1, 1, 0)) {
++    REX_VK_STRUCT_PROMOTED_EXTENSION(KHR_external_memory, 1, 1)
++    REX_VK_STRUCT_PROMOTED_EXTENSION(KHR_external_semaphore, 1, 1)
++#if REX_PLATFORM_WIN32
++    REX_VK_STRUCT_EXTENSION(KHR_external_memory_win32)
++    REX_VK_STRUCT_EXTENSION(KHR_external_semaphore_win32)
++#else
++    REX_VK_STRUCT_EXTENSION(KHR_external_memory_fd)
++    REX_VK_STRUCT_EXTENSION(KHR_external_semaphore_fd)
++#endif
++  }
++
+   bool ext_1_2_KHR_sampler_mirror_clamp_to_edge = false;
+   bool ext_1_1_KHR_maintenance1 = false;
+   bool ext_1_2_KHR_shader_float_controls = false;
+@@ -619,6 +633,9 @@ std::unique_ptr<VulkanDevice> VulkanDevice::CreateIfSupported(
+       REX_VK_FEATURE_2(features_1_2, samplerMirrorClampToEdge);
+       REX_VK_FEATURE_2(features_1_2, uniformBufferStandardLayout);
+       REX_VK_FEATURE_2(features_1_2, scalarBlockLayout);
++      // Frame export (rex/gpu/frame_export.h): its fences are timeline semaphores.
++      features_1_2.enabled.timelineSemaphore = features_1_2.supported.timelineSemaphore;
++      device->extensions_.timeline_semaphore = features_1_2.supported.timelineSemaphore != VK_FALSE;
+     }
+   } else {
+     if (ext_1_2_KHR_sampler_mirror_clamp_to_edge) {
+diff --git a/src/gpu/xenos/host/vulkan/vulkan_device.h b/src/gpu/xenos/host/vulkan/vulkan_device.h
+index b767602..24d4b9f 100644
+--- a/src/gpu/xenos/host/vulkan/vulkan_device.h
++++ b/src/gpu/xenos/host/vulkan/vulkan_device.h
+@@ -210,6 +210,15 @@ class VulkanDevice : public rex::NonCopyable {
+     bool ext_EXT_robustness2 = false;
+     bool ext_1_3_KHR_maintenance4 = false;
+     bool ext_1_3_KHR_dynamic_rendering = false;
++    // Frame export (rex/gpu/frame_export.h): images and semaphores shared with the host program.
++    bool ext_1_1_KHR_external_memory = false;
++    bool ext_1_1_KHR_external_semaphore = false;
++    bool ext_KHR_external_memory_win32 = false;
++    bool ext_KHR_external_semaphore_win32 = false;
++    bool ext_KHR_external_memory_fd = false;
++    bool ext_KHR_external_semaphore_fd = false;
++    /** The timelineSemaphore feature of Vulkan 1.2, enabled when supported. */
++    bool timeline_semaphore = false;
+   };
+ 
+   const Extensions& GetExtensions() const { return extensions_; }
+diff --git a/src/gpu/xenos/host/vulkan/vulkan_presenter.cpp b/src/gpu/xenos/host/vulkan/vulkan_presenter.cpp
+index 315fe5d..b5ceb5f 100644
+--- a/src/gpu/xenos/host/vulkan/vulkan_presenter.cpp
++++ b/src/gpu/xenos/host/vulkan/vulkan_presenter.cpp
+@@ -11,15 +11,18 @@
+ 
+ #include <algorithm>
+ #include <atomic>
++#include <chrono>
+ #include <cstddef>
+ #include <cstdint>
+ #include <cmath>
+ #include <cstring>
+ #include <memory>
++#include <type_traits>
+ #include <utility>
+ #include <vector>
+ 
+ #include <rex/assert.h>
++#include <rex/gpu/frame_export.h>
+ #include <rex/logging/log_category.h>
+ #include <rex/math.h>
+ #include <rex/bit.h>
+@@ -30,6 +33,9 @@
+ #if REX_PLATFORM_GNU_LINUX
+ #include <X11/Xlib-xcb.h>
+ #endif
++#if !REX_PLATFORM_WIN32
++#include <unistd.h>
++#endif
+ #if REX_PLATFORM_MAC
+ #include <rex/utility.h>
+ #endif
+@@ -105,6 +111,7 @@ bool VulkanPresenter::PaintContext::Submission::Initialize() {
+ }
+ 
+ VulkanPresenter::~VulkanPresenter() {
++  ShutdownFrameExport();
+   paint_context_.DestroySwapchainAndVulkanSurface();
+ 
+   ui_submission_tracker_.Shutdown();
+@@ -1687,6 +1694,593 @@ VkPipeline VulkanPresenter::CreateGuestOutputPaintPipeline(GuestOutputPaintEffec
+   return pipeline;
+ }
+ 
++// ---------------------------------------------------------------------------------------------
++// Frame export (rex/gpu/frame_export.h), added for embedding programs (RecompArch, 2026).
++// After the refresher has written a guest output image (and its work was submitted to the
++// graphics queue), the image is copied on the same queue into one of three images shared with
++// the host, a timeline semaphore is signaled, and the host's sink is called. The shared images
++// and both semaphores either come from the host (a target provider: imported) or are made here
++// and exported. The host signals the release semaphore when it no longer reads an image; an
++// image the host still holds is never written: the frame is skipped for the sink instead, so the
++// title never waits for the host.
++
++namespace {
++
++// DXGI_FORMAT_R10G10B10A2_UNORM: the same bits as kGuestOutputFormat
++// (VK_FORMAT_A2B10G10R10_UNORM_PACK32: red in the low 10 bits, alpha in the top 2)
++constexpr u32 kFrameExportDxgiFormat = 24;
++
++void CloseFrameExportHandle(void*& handle, bool owned) {
++  if (handle && owned) {
++#if REX_PLATFORM_WIN32
++    CloseHandle(static_cast<HANDLE>(handle));
++#else
++    close(static_cast<int>(reinterpret_cast<intptr_t>(handle)));
++#endif
++  }
++  handle = nullptr;
++}
++
++}  // namespace
++
++bool VulkanPresenter::InitializeFrameExport() {
++  FrameExport& fe = frame_export_;
++  const VulkanDevice::Extensions& extensions = vulkan_device_->GetExtensions();
++#if REX_PLATFORM_WIN32
++  const bool platform_extensions =
++      extensions.ext_KHR_external_memory_win32 && extensions.ext_KHR_external_semaphore_win32;
++#else
++  const bool platform_extensions =
++      extensions.ext_KHR_external_memory_fd && extensions.ext_KHR_external_semaphore_fd;
++#endif
++  if (!extensions.timeline_semaphore || !extensions.ext_1_1_KHR_external_memory ||
++      !extensions.ext_1_1_KHR_external_semaphore || !platform_extensions) {
++    REXUI_ERROR(
++        "VulkanPresenter: frame export: the device has no timeline semaphores or no external "
++        "memory and semaphores (timeline {}, external memory {}, external semaphore {}, platform "
++        "handles {})",
++        extensions.timeline_semaphore, extensions.ext_1_1_KHR_external_memory,
++        extensions.ext_1_1_KHR_external_semaphore, platform_extensions);
++    return false;
++  }
++
++  const VulkanInstance* vulkan_instance = vulkan_device_->GetVulkanInstance();
++  const VulkanInstance::Functions& ifn = vulkan_instance->GetFunctions();
++  const VulkanDevice::Functions& dfn = vulkan_device_->GetFunctions();
++  const VkDevice device = vulkan_device_->GetDevice();
++
++  bool functions_loaded = true;
++  const auto load = [&](auto& function, const char* name) {
++    function = reinterpret_cast<std::remove_reference_t<decltype(function)>>(
++        ifn.vkGetDeviceProcAddr(device, name));
++    functions_loaded &= function != nullptr;
++  };
++  load(fe.get_semaphore_counter_value, "vkGetSemaphoreCounterValue");
++  load(fe.cmd_copy_image, "vkCmdCopyImage");
++#if REX_PLATFORM_WIN32
++  load(fe.get_memory_win32_handle_properties, "vkGetMemoryWin32HandlePropertiesKHR");
++  load(fe.get_memory_win32_handle, "vkGetMemoryWin32HandleKHR");
++  load(fe.import_semaphore_win32_handle, "vkImportSemaphoreWin32HandleKHR");
++  load(fe.get_semaphore_win32_handle, "vkGetSemaphoreWin32HandleKHR");
++#else
++  load(fe.get_memory_fd, "vkGetMemoryFdKHR");
++  load(fe.get_semaphore_fd, "vkGetSemaphoreFdKHR");
++  load(fe.import_semaphore_fd, "vkImportSemaphoreFdKHR");
++#endif
++  if (!functions_loaded) {
++    REXUI_ERROR("VulkanPresenter: frame export: missing external memory / semaphore functions");
++    return false;
++  }
++
++  VkCommandPoolCreateInfo command_pool_create_info = {};
++  command_pool_create_info.sType = VK_STRUCTURE_TYPE_COMMAND_POOL_CREATE_INFO;
++  command_pool_create_info.flags = VK_COMMAND_POOL_CREATE_RESET_COMMAND_BUFFER_BIT;
++  command_pool_create_info.queueFamilyIndex = vulkan_device_->GetQueueFamilyGraphicsCompute();
++  if (dfn.vkCreateCommandPool(device, &command_pool_create_info, nullptr, &fe.command_pool) !=
++      VK_SUCCESS) {
++    REXUI_ERROR("VulkanPresenter: frame export: failed to create the command pool");
++    return false;
++  }
++  VkCommandBufferAllocateInfo command_buffer_allocate_info = {};
++  command_buffer_allocate_info.sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO;
++  command_buffer_allocate_info.commandPool = fe.command_pool;
++  command_buffer_allocate_info.level = VK_COMMAND_BUFFER_LEVEL_PRIMARY;
++  command_buffer_allocate_info.commandBufferCount = FrameExport::kSlotCount;
++  if (dfn.vkAllocateCommandBuffers(device, &command_buffer_allocate_info,
++                                   fe.command_buffers.data()) != VK_SUCCESS) {
++    REXUI_ERROR("VulkanPresenter: frame export: failed to allocate the command buffers");
++    return false;
++  }
++
++  // The device's identity, so the host takes the images on the same GPU.
++  if (vulkan_instance->GetExtensions().ext_1_1_KHR_get_physical_device_properties2) {
++    VkPhysicalDeviceIDProperties id_properties = {};
++    id_properties.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_ID_PROPERTIES;
++    VkPhysicalDeviceProperties2 properties_2 = {};
++    properties_2.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PROPERTIES_2;
++    properties_2.pNext = &id_properties;
++    ifn.vkGetPhysicalDeviceProperties2(vulkan_device_->GetPhysicalDevice(), &properties_2);
++    std::memcpy(fe.device_uuid, id_properties.deviceUUID, sizeof(fe.device_uuid));
++    std::memcpy(fe.driver_uuid, id_properties.driverUUID, sizeof(fe.driver_uuid));
++    if (id_properties.deviceLUIDValid) {
++      std::memcpy(fe.adapter_luid, id_properties.deviceLUID, sizeof(fe.adapter_luid));
++    }
++  }
++  REXUI_INFO("VulkanPresenter: frame export on");
++  return true;
++}
++
++void VulkanPresenter::ReleaseFrameExportTargets() {
++  FrameExport& fe = frame_export_;
++  // This side's copies into the images, which also signal the fence, must be finished.
++  u64 last_submission = 0;
++  for (const u64 submission : fe.slot_submissions) {
++    last_submission = std::max(last_submission, submission);
++  }
++  if (last_submission) {
++    guest_output_image_refresher_submission_tracker_.AwaitSubmissionCompletion(last_submission);
++  }
++  const VulkanDevice::Functions& dfn = vulkan_device_->GetFunctions();
++  const VkDevice device = vulkan_device_->GetDevice();
++  for (u32 i = 0; i < FrameExport::kSlotCount; ++i) {
++    objects::DestroyAndNullHandle(dfn.vkDestroyImage, device, fe.images[i]);
++    objects::DestroyAndNullHandle(dfn.vkFreeMemory, device, fe.memories[i]);
++    CloseFrameExportHandle(fe.image_handles[i], fe.handles_owned);
++  }
++  objects::DestroyAndNullHandle(dfn.vkDestroySemaphore, device, fe.fence);
++  objects::DestroyAndNullHandle(dfn.vkDestroySemaphore, device, fe.release_fence);
++  CloseFrameExportHandle(fe.fence_handle, fe.handles_owned);
++  CloseFrameExportHandle(fe.release_fence_handle, fe.handles_owned);
++  fe.slot_submissions = {};
++  fe.slot_values = {};
++  fe.fence_value = 0;
++  fe.next_slot = 0;
++  fe.width = 0;
++  fe.height = 0;
++  fe.memory_size = 0;
++  fe.handle_type = 0;
++  fe.handles_owned = false;
++}
++
++bool VulkanPresenter::MakeFrameExportTargets(u32 width, u32 height) {
++  FrameExport& fe = frame_export_;
++  ReleaseFrameExportTargets();
++  const VulkanDevice::Functions& dfn = vulkan_device_->GetFunctions();
++  const VkDevice device = vulkan_device_->GetDevice();
++
++  FrameTargetProvider provider;
++  void* provider_user;
++  const bool provided = GetFrameTargetProvider(provider, provider_user);
++  FrameTargets targets;
++  VkExternalMemoryHandleTypeFlagBits memory_type;
++  VkExternalSemaphoreHandleTypeFlagBits semaphore_type;
++  if (provided) {
++    FrameTargetRequest request;
++    request.width = width;
++    request.height = height;
++    request.vk_format = static_cast<u32>(kGuestOutputFormat);
++    request.dxgi_format = kFrameExportDxgiFormat;
++    request.image_count = FrameExport::kSlotCount;
++    std::memcpy(request.adapter_luid, fe.adapter_luid, sizeof(request.adapter_luid));
++    if (!provider(request, targets, provider_user) || targets.struct_size < sizeof(FrameTargets)) {
++      REXUI_ERROR("VulkanPresenter: frame export: the host made no {}x{} targets", width, height);
++      return false;
++    }
++#if REX_PLATFORM_WIN32
++    if (targets.handle_type != static_cast<u32>(FrameHandleType::kD3DShared)) {
++      REXUI_ERROR("VulkanPresenter: frame export: targets of handle type {} can't be imported here",
++                  targets.handle_type);
++      return false;
++    }
++    memory_type = targets.images_are_d3d12 ? VK_EXTERNAL_MEMORY_HANDLE_TYPE_D3D12_RESOURCE_BIT
++                                           : VK_EXTERNAL_MEMORY_HANDLE_TYPE_D3D11_TEXTURE_BIT;
++    semaphore_type = VK_EXTERNAL_SEMAPHORE_HANDLE_TYPE_D3D12_FENCE_BIT;
++#else
++    if (targets.handle_type != static_cast<u32>(FrameHandleType::kOpaqueFd)) {
++      REXUI_ERROR("VulkanPresenter: frame export: targets of handle type {} can't be imported here",
++                  targets.handle_type);
++      return false;
++    }
++    memory_type = VK_EXTERNAL_MEMORY_HANDLE_TYPE_OPAQUE_FD_BIT;
++    semaphore_type = VK_EXTERNAL_SEMAPHORE_HANDLE_TYPE_OPAQUE_FD_BIT;
++#endif
++    fe.handle_type = targets.handle_type;
++    fe.handles_owned = false;
++  } else {
++#if REX_PLATFORM_WIN32
++    memory_type = VK_EXTERNAL_MEMORY_HANDLE_TYPE_OPAQUE_WIN32_BIT;
++    semaphore_type = VK_EXTERNAL_SEMAPHORE_HANDLE_TYPE_OPAQUE_WIN32_BIT;
++    fe.handle_type = static_cast<u32>(FrameHandleType::kOpaqueWin32);
++#else
++    memory_type = VK_EXTERNAL_MEMORY_HANDLE_TYPE_OPAQUE_FD_BIT;
++    semaphore_type = VK_EXTERNAL_SEMAPHORE_HANDLE_TYPE_OPAQUE_FD_BIT;
++    fe.handle_type = static_cast<u32>(FrameHandleType::kOpaqueFd);
++#endif
++    fe.handles_owned = true;
++  }
++
++  // The images: the guest output's format and size, optimal tiling, a dedicated allocation each.
++  for (u32 i = 0; i < FrameExport::kSlotCount; ++i) {
++    VkExternalMemoryImageCreateInfo external_image_create_info = {};
++    external_image_create_info.sType = VK_STRUCTURE_TYPE_EXTERNAL_MEMORY_IMAGE_CREATE_INFO;
++    external_image_create_info.handleTypes = memory_type;
++    VkImageCreateInfo image_create_info = {};
++    image_create_info.sType = VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO;
++    image_create_info.pNext = &external_image_create_info;
++    image_create_info.imageType = VK_IMAGE_TYPE_2D;
++    image_create_info.format = kGuestOutputFormat;
++    image_create_info.extent = {width, height, 1};
++    image_create_info.mipLevels = 1;
++    image_create_info.arrayLayers = 1;
++    image_create_info.samples = VK_SAMPLE_COUNT_1_BIT;
++    image_create_info.tiling = VK_IMAGE_TILING_OPTIMAL;
++    image_create_info.usage =
++        VK_IMAGE_USAGE_TRANSFER_DST_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT | VK_IMAGE_USAGE_SAMPLED_BIT;
++    image_create_info.sharingMode = VK_SHARING_MODE_EXCLUSIVE;
++    image_create_info.initialLayout = VK_IMAGE_LAYOUT_UNDEFINED;
++    if (dfn.vkCreateImage(device, &image_create_info, nullptr, &fe.images[i]) != VK_SUCCESS) {
++      REXUI_ERROR("VulkanPresenter: frame export: failed to create a {}x{} image", width, height);
++      return false;
++    }
++    VkMemoryRequirements memory_requirements;
++    dfn.vkGetImageMemoryRequirements(device, fe.images[i], &memory_requirements);
++    u32 memory_type_bits = memory_requirements.memoryTypeBits;
++
++    VkMemoryDedicatedAllocateInfo dedicated_allocate_info = {};
++    dedicated_allocate_info.sType = VK_STRUCTURE_TYPE_MEMORY_DEDICATED_ALLOCATE_INFO;
++    dedicated_allocate_info.image = fe.images[i];
++    VkMemoryAllocateInfo memory_allocate_info = {};
++    memory_allocate_info.sType = VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO;
++    memory_allocate_info.allocationSize = memory_requirements.size;
++#if REX_PLATFORM_WIN32
++    VkImportMemoryWin32HandleInfoKHR import_info = {};
++    import_info.sType = VK_STRUCTURE_TYPE_IMPORT_MEMORY_WIN32_HANDLE_INFO_KHR;
++#else
++    VkImportMemoryFdInfoKHR import_info = {};
++    import_info.sType = VK_STRUCTURE_TYPE_IMPORT_MEMORY_FD_INFO_KHR;
++    import_info.fd = -1;
++#endif
++    VkExportMemoryAllocateInfo export_info = {};
++    export_info.sType = VK_STRUCTURE_TYPE_EXPORT_MEMORY_ALLOCATE_INFO;
++    if (provided) {
++      import_info.pNext = &dedicated_allocate_info;
++      import_info.handleType = memory_type;
++#if REX_PLATFORM_WIN32
++      import_info.handle = static_cast<HANDLE>(targets.image_handles[i]);
++      VkMemoryWin32HandlePropertiesKHR handle_properties = {};
++      handle_properties.sType = VK_STRUCTURE_TYPE_MEMORY_WIN32_HANDLE_PROPERTIES_KHR;
++      if (fe.get_memory_win32_handle_properties(device, memory_type, import_info.handle,
++                                                &handle_properties) != VK_SUCCESS) {
++        REXUI_ERROR("VulkanPresenter: frame export: the host's image {} can't be imported", i);
++        return false;
++      }
++      if (memory_type_bits & handle_properties.memoryTypeBits) {
++        memory_type_bits &= handle_properties.memoryTypeBits;
++      } else {
++        memory_type_bits = handle_properties.memoryTypeBits;
++      }
++#else
++      // (importing a file descriptor gives it to the driver: a copy of the host's)
++      import_info.fd = dup(static_cast<int>(reinterpret_cast<intptr_t>(targets.image_handles[i])));
++#endif
++      memory_allocate_info.pNext = &import_info;
++    } else {
++      export_info.pNext = &dedicated_allocate_info;
++      export_info.handleTypes = memory_type;
++      memory_allocate_info.pNext = &export_info;
++    }
++    memory_allocate_info.memoryTypeIndex = objects::ChooseMemoryType(
++        vulkan_device_->GetMemoryTypes(), memory_type_bits, objects::MemoryPurpose::kDeviceLocal);
++    if (memory_allocate_info.memoryTypeIndex == UINT32_MAX ||
++        dfn.vkAllocateMemory(device, &memory_allocate_info, nullptr, &fe.memories[i]) !=
++            VK_SUCCESS) {
++#if !REX_PLATFORM_WIN32
++      if (import_info.fd >= 0) {
++        close(import_info.fd);
++      }
++#endif
++      REXUI_ERROR("VulkanPresenter: frame export: failed to {} the memory of image {}",
++                  provided ? "import" : "allocate", i);
++      return false;
++    }
++    if (dfn.vkBindImageMemory(device, fe.images[i], fe.memories[i], 0) != VK_SUCCESS) {
++      REXUI_ERROR("VulkanPresenter: frame export: failed to bind the memory of image {}", i);
++      return false;
++    }
++    fe.memory_size = memory_requirements.size;
++    if (provided) {
++      fe.image_handles[i] = targets.image_handles[i];
++    } else {
++#if REX_PLATFORM_WIN32
++      VkMemoryGetWin32HandleInfoKHR get_info = {};
++      get_info.sType = VK_STRUCTURE_TYPE_MEMORY_GET_WIN32_HANDLE_INFO_KHR;
++      get_info.memory = fe.memories[i];
++      get_info.handleType = memory_type;
++      HANDLE handle = nullptr;
++      if (fe.get_memory_win32_handle(device, &get_info, &handle) != VK_SUCCESS) {
++        REXUI_ERROR("VulkanPresenter: frame export: failed to export image {}", i);
++        return false;
++      }
++      fe.image_handles[i] = handle;
++#else
++      VkMemoryGetFdInfoKHR get_info = {};
++      get_info.sType = VK_STRUCTURE_TYPE_MEMORY_GET_FD_INFO_KHR;
++      get_info.memory = fe.memories[i];
++      get_info.handleType = memory_type;
++      int fd = -1;
++      if (fe.get_memory_fd(device, &get_info, &fd) != VK_SUCCESS) {
++        REXUI_ERROR("VulkanPresenter: frame export: failed to export image {}", i);
++        return false;
++      }
++      fe.image_handles[i] = reinterpret_cast<void*>(static_cast<intptr_t>(fd));
++#endif
++    }
++  }
++
++  // The two fences: timeline semaphores, starting at 0.
++  const auto make_semaphore = [&](VkSemaphore& semaphore, void*& handle,
++                                  void* provided_handle) -> bool {
++    VkSemaphoreTypeCreateInfo type_create_info = {};
++    type_create_info.sType = VK_STRUCTURE_TYPE_SEMAPHORE_TYPE_CREATE_INFO;
++    type_create_info.semaphoreType = VK_SEMAPHORE_TYPE_TIMELINE;
++    type_create_info.initialValue = 0;
++    VkExportSemaphoreCreateInfo export_create_info = {};
++    export_create_info.sType = VK_STRUCTURE_TYPE_EXPORT_SEMAPHORE_CREATE_INFO;
++    export_create_info.pNext = &type_create_info;
++    export_create_info.handleTypes = semaphore_type;
++    VkSemaphoreCreateInfo semaphore_create_info = {};
++    semaphore_create_info.sType = VK_STRUCTURE_TYPE_SEMAPHORE_CREATE_INFO;
++    semaphore_create_info.pNext =
++        provided ? static_cast<const void*>(&type_create_info) : &export_create_info;
++    if (dfn.vkCreateSemaphore(device, &semaphore_create_info, nullptr, &semaphore) !=
++        VK_SUCCESS) {
++      return false;
++    }
++#if REX_PLATFORM_WIN32
++    if (provided) {
++      VkImportSemaphoreWin32HandleInfoKHR import_info = {};
++      import_info.sType = VK_STRUCTURE_TYPE_IMPORT_SEMAPHORE_WIN32_HANDLE_INFO_KHR;
++      import_info.semaphore = semaphore;
++      import_info.handleType = semaphore_type;
++      import_info.handle = static_cast<HANDLE>(provided_handle);
++      if (fe.import_semaphore_win32_handle(device, &import_info) != VK_SUCCESS) {
++        return false;
++      }
++      handle = provided_handle;
++    } else {
++      VkSemaphoreGetWin32HandleInfoKHR get_info = {};
++      get_info.sType = VK_STRUCTURE_TYPE_SEMAPHORE_GET_WIN32_HANDLE_INFO_KHR;
++      get_info.semaphore = semaphore;
++      get_info.handleType = semaphore_type;
++      HANDLE exported = nullptr;
++      if (fe.get_semaphore_win32_handle(device, &get_info, &exported) != VK_SUCCESS) {
++        return false;
++      }
++      handle = exported;
++    }
++#else
++    if (provided) {
++      VkImportSemaphoreFdInfoKHR import_info = {};
++      import_info.sType = VK_STRUCTURE_TYPE_IMPORT_SEMAPHORE_FD_INFO_KHR;
++      import_info.semaphore = semaphore;
++      import_info.handleType = semaphore_type;
++      import_info.fd = dup(static_cast<int>(reinterpret_cast<intptr_t>(provided_handle)));
++      if (import_info.fd < 0 || fe.import_semaphore_fd(device, &import_info) != VK_SUCCESS) {
++        if (import_info.fd >= 0) {
++          close(import_info.fd);
++        }
++        return false;
++      }
++      handle = provided_handle;
++    } else {
++      VkSemaphoreGetFdInfoKHR get_info = {};
++      get_info.sType = VK_STRUCTURE_TYPE_SEMAPHORE_GET_FD_INFO_KHR;
++      get_info.semaphore = semaphore;
++      get_info.handleType = semaphore_type;
++      int fd = -1;
++      if (fe.get_semaphore_fd(device, &get_info, &fd) != VK_SUCCESS) {
++        return false;
++      }
++      handle = reinterpret_cast<void*>(static_cast<intptr_t>(fd));
++    }
++#endif
++    return true;
++  };
++  if (!make_semaphore(fe.fence, fe.fence_handle, targets.fence_handle) ||
++      !make_semaphore(fe.release_fence, fe.release_fence_handle, targets.release_fence_handle)) {
++    REXUI_ERROR("VulkanPresenter: frame export: failed to {} the timeline semaphores",
++                provided ? "import" : "create and export");
++    return false;
++  }
++
++  fe.width = width;
++  fe.height = height;
++  ++fe.generation;
++  REXUI_INFO("VulkanPresenter: frame export: {}x{} images, generation {}, {} handles", width,
++             height, fe.generation,
++             provided ? "the host's" : "exported");
++  return true;
++}
++
++void VulkanPresenter::ShutdownFrameExport() {
++  FrameExport& fe = frame_export_;
++  ReleaseFrameExportTargets();
++  const VulkanDevice::Functions& dfn = vulkan_device_->GetFunctions();
++  const VkDevice device = vulkan_device_->GetDevice();
++  // (the command buffers' last uses were awaited above)
++  objects::DestroyAndNullHandle(dfn.vkDestroyCommandPool, device, fe.command_pool);
++  fe.command_buffers = {};
++}
++
++bool VulkanPresenter::DriverExportGuestOutput(u32 mailbox_index,
++                                              const GuestOutputProperties& properties) {
++  FrameExport& fe = frame_export_;
++  FrameSinkCallback sink_callback;
++  void* sink_user;
++  if (fe.failed || !GetFrameSink(sink_callback, sink_user)) {
++    return false;
++  }
++  GuestOutputImageInstance& image_instance = guest_output_images_[mailbox_index];
++  if (!image_instance.image) {
++    return false;
++  }
++  if (!fe.initialized) {
++    fe.initialized = true;
++    if (!InitializeFrameExport()) {
++      fe.failed = true;
++      return false;
++    }
++  }
++  const VkExtent2D extent = image_instance.image->GetExtent();
++  if (fe.width != extent.width || fe.height != extent.height) {
++    if (!MakeFrameExportTargets(extent.width, extent.height)) {
++      ReleaseFrameExportTargets();
++      fe.failed = true;
++      return false;
++    }
++  }
++
++  const VulkanDevice::Functions& dfn = vulkan_device_->GetFunctions();
++  const VkDevice device = vulkan_device_->GetDevice();
++  VulkanSubmissionTracker& tracker = guest_output_image_refresher_submission_tracker_;
++
++  // The image of this slot must be free (the host released it) and so must its command buffer
++  // (the GPU finished the copy that last used it). Neither is waited for.
++  const u32 slot = fe.next_slot;
++  u64 released = 0;
++  if (fe.get_semaphore_counter_value(device, fe.release_fence, &released) != VK_SUCCESS ||
++      released < fe.slot_values[slot] ||
++      tracker.UpdateAndGetCompletedSubmission() < fe.slot_submissions[slot]) {
++    ++fe.frames_skipped;
++    return false;
++  }
++
++  const VkCommandBuffer command_buffer = fe.command_buffers[slot];
++  VkCommandBufferBeginInfo begin_info = {};
++  begin_info.sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO;
++  begin_info.flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT;
++  // (begin resets it: its pool was made with VK_COMMAND_POOL_CREATE_RESET_COMMAND_BUFFER_BIT)
++  if (dfn.vkBeginCommandBuffer(command_buffer, &begin_info) != VK_SUCCESS) {
++    ++fe.frames_skipped;
++    return false;
++  }
++  const VkImage source = image_instance.image->GetImage();
++  const VkImage target = fe.images[slot];
++  const u32 queue_family = vulkan_device_->GetQueueFamilyGraphicsCompute();
++  VkImageMemoryBarrier barriers[2] = {};
++  for (VkImageMemoryBarrier& barrier : barriers) {
++    barrier.sType = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER;
++    barrier.subresourceRange.aspectMask = VK_IMAGE_ASPECT_COLOR_BIT;
++    barrier.subresourceRange.levelCount = 1;
++    barrier.subresourceRange.layerCount = 1;
++  }
++  // The guest output from the refresher's state to a copy source; the shared image taken over
++  // from the host (its old contents are not needed) as a copy destination.
++  barriers[0].srcAccessMask = kGuestOutputInternalAccessMask;
++  barriers[0].dstAccessMask = VK_ACCESS_TRANSFER_READ_BIT;
++  barriers[0].oldLayout = kGuestOutputInternalLayout;
++  barriers[0].newLayout = VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL;
++  barriers[0].srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
++  barriers[0].dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
++  barriers[0].image = source;
++  barriers[1].srcAccessMask = 0;
++  barriers[1].dstAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT;
++  barriers[1].oldLayout = VK_IMAGE_LAYOUT_UNDEFINED;
++  barriers[1].newLayout = VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL;
++  barriers[1].srcQueueFamilyIndex = VK_QUEUE_FAMILY_EXTERNAL;
++  barriers[1].dstQueueFamilyIndex = queue_family;
++  barriers[1].image = target;
++  dfn.vkCmdPipelineBarrier(command_buffer,
++                           kGuestOutputInternalStageMask | VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT,
++                           VK_PIPELINE_STAGE_TRANSFER_BIT, 0, 0, nullptr, 0, nullptr, 2, barriers);
++  VkImageCopy region = {};
++  region.srcSubresource.aspectMask = VK_IMAGE_ASPECT_COLOR_BIT;
++  region.srcSubresource.layerCount = 1;
++  region.dstSubresource = region.srcSubresource;
++  region.extent = {extent.width, extent.height, 1};
++  fe.cmd_copy_image(command_buffer, source, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, target,
++                    VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &region);
++  // Back to the refresher's state, and the shared image handed to the host in the general layout.
++  barriers[0].srcAccessMask = VK_ACCESS_TRANSFER_READ_BIT;
++  barriers[0].dstAccessMask = kGuestOutputInternalAccessMask;
++  barriers[0].oldLayout = VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL;
++  barriers[0].newLayout = kGuestOutputInternalLayout;
++  barriers[1].srcAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT;
++  barriers[1].dstAccessMask = 0;
++  barriers[1].oldLayout = VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL;
++  barriers[1].newLayout = VK_IMAGE_LAYOUT_GENERAL;
++  barriers[1].srcQueueFamilyIndex = queue_family;
++  barriers[1].dstQueueFamilyIndex = VK_QUEUE_FAMILY_EXTERNAL;
++  dfn.vkCmdPipelineBarrier(command_buffer, VK_PIPELINE_STAGE_TRANSFER_BIT,
++                           kGuestOutputInternalStageMask | VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT, 0,
++                           0, nullptr, 0, nullptr, 2, barriers);
++  if (dfn.vkEndCommandBuffer(command_buffer) != VK_SUCCESS) {
++    ++fe.frames_skipped;
++    return false;
++  }
++
++  // On the refresher's queue, after its work, tracked by its tracker so that the guest output
++  // image is not destroyed before the copy is done.
++  const u64 value = fe.fence_value + 1;
++  VkTimelineSemaphoreSubmitInfo timeline_submit_info = {};
++  timeline_submit_info.sType = VK_STRUCTURE_TYPE_TIMELINE_SEMAPHORE_SUBMIT_INFO;
++  timeline_submit_info.signalSemaphoreValueCount = 1;
++  timeline_submit_info.pSignalSemaphoreValues = &value;
++  VkSubmitInfo submit_info = {};
++  submit_info.sType = VK_STRUCTURE_TYPE_SUBMIT_INFO;
++  submit_info.pNext = &timeline_submit_info;
++  submit_info.commandBufferCount = 1;
++  submit_info.pCommandBuffers = &command_buffer;
++  submit_info.signalSemaphoreCount = 1;
++  submit_info.pSignalSemaphores = &fe.fence;
++  const u64 submission = tracker.GetCurrentSubmission();
++  {
++    VulkanSubmissionTracker::FenceAcquisition fence_acquisition(
++        tracker.AcquireFenceToAdvanceSubmission());
++    const VulkanDevice::Queue::Acquisition queue_acquisition =
++        vulkan_device_->AcquireQueue(queue_family, 0);
++    if (dfn.vkQueueSubmit(queue_acquisition.GetQueue(), 1, &submit_info,
++                          fence_acquisition.GetFence()) != VK_SUCCESS) {
++      fence_acquisition.SubmissionFailedOrDiscarded();
++      ++fe.frames_skipped;
++      return false;
++    }
++  }
++  image_instance.last_refresher_submission = submission;
++  fe.fence_value = value;
++  fe.slot_values[slot] = value;
++  fe.slot_submissions[slot] = submission;
++  fe.next_slot = (slot + 1) % FrameExport::kSlotCount;
++  ++fe.frame_number;
++
++  ExportedFrame frame;
++  frame.api = FrameExportApi::kVulkan;
++  frame.width = extent.width;
++  frame.height = extent.height;
++  frame.display_aspect_x = properties.display_aspect_ratio_x;
++  frame.display_aspect_y = properties.display_aspect_ratio_y;
++  frame.format = static_cast<u32>(kGuestOutputFormat);
++  frame.slot = slot;
++  frame.slot_count = FrameExport::kSlotCount;
++  frame.generation = fe.generation;
++  frame.image_handle = fe.image_handles[slot];
++  frame.fence_handle = fe.fence_handle;
++  frame.release_fence_handle = fe.release_fence_handle;
++  frame.fence_value = value;
++  frame.frame_number = fe.frame_number;
++  frame.frames_skipped = fe.frames_skipped;
++  frame.submit_time_ns = static_cast<u64>(std::chrono::duration_cast<std::chrono::nanoseconds>(
++                                              std::chrono::steady_clock::now().time_since_epoch())
++                                              .count());
++  std::memcpy(frame.adapter_luid, fe.adapter_luid, sizeof(frame.adapter_luid));
++  frame.handle_type = fe.handle_type;
++  frame.memory_size = fe.memory_size;
++  std::memcpy(frame.device_uuid, fe.device_uuid, sizeof(frame.device_uuid));
++  std::memcpy(frame.driver_uuid, fe.driver_uuid, sizeof(frame.driver_uuid));
++  sink_callback(frame, sink_user);
++  return true;
++}
++
+ }  // namespace vulkan
+ }  // namespace gpu
+ }  // namespace rex
+diff --git a/src/gpu/xenos/host/vulkan/vulkan_presenter.h b/src/gpu/xenos/host/vulkan/vulkan_presenter.h
+index b12a645..fde9b15 100644
+--- a/src/gpu/xenos/host/vulkan/vulkan_presenter.h
++++ b/src/gpu/xenos/host/vulkan/vulkan_presenter.h
+@@ -168,7 +168,69 @@ class VulkanPresenter final : public Presenter {
+ 
+   PaintResult DriverPaintAndPresent(bool execute_ui_drawers) override;
+ 
++  bool DriverExportGuestOutput(u32 mailbox_index, const GuestOutputProperties& properties) override;
++
+  private:
++  /**
++   * The images, timeline semaphores and command buffers of the frame export
++   * (rex/gpu/frame_export.h). Used only by the guest output refreshing thread; its copies are
++   * tracked by guest_output_image_refresher_submission_tracker_ on the same queue.
++   */
++  struct FrameExport : public rex::NonCopyable {
++    static constexpr u32 kSlotCount = 3;
++    bool initialized = false;
++    bool failed = false;
++
++    PFN_vkGetSemaphoreCounterValue get_semaphore_counter_value = nullptr;
++    PFN_vkCmdCopyImage cmd_copy_image = nullptr;
++#if REX_PLATFORM_WIN32
++    PFN_vkGetMemoryWin32HandlePropertiesKHR get_memory_win32_handle_properties = nullptr;
++    PFN_vkGetMemoryWin32HandleKHR get_memory_win32_handle = nullptr;
++    PFN_vkImportSemaphoreWin32HandleKHR import_semaphore_win32_handle = nullptr;
++    PFN_vkGetSemaphoreWin32HandleKHR get_semaphore_win32_handle = nullptr;
++#else
++    PFN_vkGetMemoryFdKHR get_memory_fd = nullptr;
++    PFN_vkGetSemaphoreFdKHR get_semaphore_fd = nullptr;
++    PFN_vkImportSemaphoreFdKHR import_semaphore_fd = nullptr;
++#endif
++
++    VkCommandPool command_pool = VK_NULL_HANDLE;
++    std::array<VkCommandBuffer, kSlotCount> command_buffers = {};
++    /** The refresher tracker's submission of the last copy that used each slot. */
++    std::array<u64, kSlotCount> slot_submissions = {};
++    /** The fence value of the last copy into each image, which the host releases. */
++    std::array<u64, kSlotCount> slot_values = {};
++
++    /** The targets of one generation (made again when the size changes). */
++    u32 width = 0;
++    u32 height = 0;
++    u64 generation = 0;
++    u32 handle_type = 0;
++    /** Exported targets: the handles are this side's own and are closed with the targets. */
++    bool handles_owned = false;
++    u64 memory_size = 0;
++    std::array<VkImage, kSlotCount> images = {};
++    std::array<VkDeviceMemory, kSlotCount> memories = {};
++    std::array<void*, kSlotCount> image_handles = {};
++    VkSemaphore fence = VK_NULL_HANDLE;
++    VkSemaphore release_fence = VK_NULL_HANDLE;
++    void* fence_handle = nullptr;
++    void* release_fence_handle = nullptr;
++    u64 fence_value = 0;
++    u32 next_slot = 0;
++
++    u64 frame_number = 0;
++    u64 frames_skipped = 0;
++    u8 adapter_luid[8] = {};
++    u8 device_uuid[16] = {};
++    u8 driver_uuid[16] = {};
++  };
++  bool InitializeFrameExport();
++  bool MakeFrameExportTargets(u32 width, u32 height);
++  /** Awaits this side's copies, then destroys the targets (not the command buffers). */
++  void ReleaseFrameExportTargets();
++  void ShutdownFrameExport();
++
+   class GuestOutputImage : public rex::NonCopyable {
+     struct Key {};
+ 
+@@ -435,6 +497,9 @@ class VulkanPresenter final : public Presenter {
+ 
+   /** Touched only by painting, surface connect and disconnect, and presenter init and shutdown. */
+   PaintContext paint_context_;
++
++  /** The guest output refreshing thread only; shut down first in the destructor. */
++  FrameExport frame_export_;
+ };
+ 
+ }  // namespace vulkan
+diff --git a/src/gpu/xenos/host/vulkan/vulkan_provider.cpp b/src/gpu/xenos/host/vulkan/vulkan_provider.cpp
+index 16c1c49..da5a913 100644
+--- a/src/gpu/xenos/host/vulkan/vulkan_provider.cpp
++++ b/src/gpu/xenos/host/vulkan/vulkan_provider.cpp
+@@ -10,8 +10,10 @@
+  */
+ 
+ #include <algorithm>
++#include <cstring>
+ #include <vector>
+ 
++#include <rex/gpu/frame_export.h>
+ #include <rex/logging/log_category.h>
+ #include "gpu/xenos/host/vulkan/vulkan_immediate_drawer.h"
+ #include "gpu/xenos/host/vulkan/vulkan_presenter.h"
+@@ -62,6 +64,34 @@ std::unique_ptr<VulkanProvider> VulkanProvider::Create(const bool with_gpu_emula
+         with_gpu_emulation, with_presentation, settings);
+   }
+ 
++  // Automatic choice with a host program taking the frames (rex/gpu/frame_export.h): its GPU,
++  // so that the shared images can live where it reads them.
++  u8 export_luid[8];
++  if (device_index < 0 && !provider->vulkan_device_ && GetFrameExportAdapter(export_luid) &&
++      provider->vulkan_instance_->GetExtensions().ext_1_1_KHR_get_physical_device_properties2) {
++    for (size_t i = 0; i < physical_devices.size() && !provider->vulkan_device_; ++i) {
++      VkPhysicalDeviceIDProperties id_properties = {};
++      id_properties.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_ID_PROPERTIES;
++      VkPhysicalDeviceProperties2 properties_2 = {};
++      properties_2.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PROPERTIES_2;
++      properties_2.pNext = &id_properties;
++      ifn.vkGetPhysicalDeviceProperties2(physical_devices[i], &properties_2);
++      if (!id_properties.deviceLUIDValid ||
++          std::memcmp(id_properties.deviceLUID, export_luid, sizeof(export_luid)) != 0) {
++        continue;
++      }
++      provider->vulkan_device_ =
++          VulkanDevice::CreateIfSupported(provider->vulkan_instance_.get(), physical_devices[i],
++                                          with_gpu_emulation, with_presentation, settings);
++      if (provider->vulkan_device_) {
++        REXUI_INFO("Vulkan physical device {}: the frame export host's GPU", i);
++      }
++    }
++    if (!provider->vulkan_device_) {
++      REXUI_WARN("The frame export host's GPU can't run Vulkan here; choosing automatically");
++    }
++  }
++
+   if (!provider->vulkan_device_) {
+     std::vector<VkPhysicalDevice> physical_devices_ordered = physical_devices;
+     bool prefer_geometry_shader = settings.prefer_geometry_shader.Get();
+@@ -127,7 +157,11 @@ std::unique_ptr<VulkanProvider> VulkanProvider::Create(const bool with_gpu_emula
+     }
+   }
+ 
+-  if (with_presentation) {
++  // (also without presentation when a host program takes the frames: the windowless presenter
++  // made for the frame sink needs the samplers too)
++  FrameSinkCallback sink_callback;
++  void* sink_user;
++  if (with_presentation || GetFrameSink(sink_callback, sink_user)) {
+     provider->ui_samplers_ = UISamplerSet::Create(provider->vulkan_device_.get());
+     if (!provider->ui_samplers_) {
+       return nullptr;
