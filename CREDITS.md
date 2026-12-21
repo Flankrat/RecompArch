@@ -212,7 +212,8 @@ RecompArch.
 xboxrecomp's MIT-licensed `templates/new-game` (its licence is in `cores/xbox/LICENSE-xboxrecomp`).
 The patches in `cores/xbox/patches/` are changes to xboxrecomp's files and carry those files'
 licences: `0001-raster-depth-plane`, `0002-self-suspend-early-resume`, `0003-raster-stencil`,
-`0006-present-hook` and `0008-kernel-log-path` change xboxrecomp's own files (MIT);
+`0006-present-hook`, `0008-kernel-log-path` and `0009-posix-get-thread-id` (the thread ID on
+Linux, batch 11) change xboxrecomp's own files (MIT);
 `0004-mute-opens-no-audio-device`, `0005-meter-the-final-mix` and `0007-apu-mix-sink` change
 `src/apu/apu_core.c`, which comes from xemu, so those patches are under LGPL-2.1-or-later like
 the file they change.
