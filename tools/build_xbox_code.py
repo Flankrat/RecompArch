@@ -146,42 +146,39 @@ def find_llvm():
 def compiler_names(llvm, work):
     """clang's drivers by name (clang++ for ReXGlue's GNU-style build, clang-cl for xboxrecomp's):
     clang picks its driver by the name it is started as, and the kit has only clang.exe
-    (tools/fetch_toolchain.py). Hard links next to it (same folder, so clang still finds its own
-    headers in ../lib/clang/<major>; a hard link takes no room). Where that folder can't be
-    written: copies in the work folder, and clang is told where its headers are.
+    (tools/fetch_toolchain.py). They go into the game's work folder (llvm-bin/: hard links, which
+    take no room, or copies on another drive), never next to the kit's clang: the GameCube/Wii
+    build (tools/build_game_dll.py) takes a clang++.exe there over clang.exe, which would change
+    its compile commands, and so its "changed" check, for every game. Away from its own folder
+    clang doesn't find its headers by itself, so it is told where they are (-resource-dir).
+    A developer's LLVM folder (tools/fetch_toolchain.py --developer) has every name already.
     Returns (folder, flags for clang / clang++, flags for clang-cl)."""
-    def link_all(folder):
-        for name in ('clang++', 'clang-cl'):
-            dst = os.path.join(folder, name + '.exe')
-            src = os.path.join(llvm, 'clang.exe')
-            # (still the same file: an update that replaced clang.exe left the old link behind)
-            if os.path.exists(dst) and os.path.samefile(dst, src):
-                continue
-            if os.path.exists(dst):
-                os.remove(dst)
-            try:
-                os.link(src, dst)
-            except OSError:
-                shutil.copy2(src, dst)
-        if folder != llvm:
-            for name in ('clang.exe', 'lld-link.exe'):
-                if not os.path.exists(os.path.join(folder, name)):
-                    try:
-                        os.link(os.path.join(llvm, name), os.path.join(folder, name))
-                    except OSError:
-                        shutil.copy2(os.path.join(llvm, name), os.path.join(folder, name))
-    try:
-        link_all(llvm)
+    if all(os.path.exists(os.path.join(llvm, n + '.exe')) for n in ('clang++', 'clang-cl', 'lld-link')) and \
+            not os.path.exists(os.path.join(ROOT, 'tools', 'llvm', 'bin', 'clang.exe')):
         return llvm, [], []
-    except OSError as e:
-        print(f'build_xbox_code: clang\'s drivers can\'t go next to it ({e}); using copies in the work folder', flush=True)
     out = os.path.join(work, 'llvm-bin')
     os.makedirs(out, exist_ok=True)
-    link_all(out)
+    for name, src in (('clang', 'clang'), ('clang++', 'clang'), ('clang-cl', 'clang'), ('lld-link', 'lld-link')):
+        src = os.path.join(llvm, src + '.exe')
+        dst = os.path.join(out, name + '.exe')
+        if os.path.exists(dst):
+            # (the same file still, or the same size for a copy: an update that replaced the kit's
+            # clang left an old one here, which is made again)
+            if os.path.samefile(dst, src) or (os.path.getsize(dst) == os.path.getsize(src) and
+                                              os.path.getmtime(dst) >= os.path.getmtime(src)):
+                continue
+            os.remove(dst)
+        try:
+            os.link(src, dst)
+        except OSError:
+            shutil.copy2(src, dst)
     res = sorted(glob.glob(os.path.join(llvm, '..', 'lib', 'clang', '*')))
     if not res:
         return out, [], []
     res = os.path.abspath(res[-1]).replace('\\', '/')
+    # (these go into CMake's flag strings, split at spaces: a folder with a space is quoted)
+    if ' ' in res:
+        return out, [f'"-resource-dir={res}"'], [f'"/clang:-resource-dir={res}"']
     return out, [f'-resource-dir={res}'], [f'/clang:-resource-dir={res}']
 
 
