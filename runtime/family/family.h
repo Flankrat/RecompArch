@@ -55,8 +55,18 @@
  * frames (Windows; two fields added at the end of RaFrame for them).
  * The host's functions still marked "[later]" exist (so a family can be written against
  * them) but answer RA_ERR_UNSUPPORTED until the batch that needs them: Vulkan frames
- * (batch 7b), body tracking for Kinect (batch 9; a real sensor after it), settings rows
+ * (batch 7b), a real Kinect sensor (batch 13) and webcam pose (batch 14), settings rows
  * stored per game (batch 8).
+ *
+ * REVISION 2 (batches 7 and 9 prep, Dec 2026): batch 7's two RaFrame fields
+ * (release_fence_handle, generation), and the batch 9 prep's MOTION service for Kinect games
+ * played without a sensor: motion_tick (a Kinect v1 skeleton frame posed from the player's
+ * controls, the race actions, the menu hand cursor and the voice-command buttons),
+ * motion_depth (a depth / silhouette picture drawn from that skeleton), and body() answering
+ * with the posed bodies. All are new fields AT THE END of their structs, so RA_FAMILY_ABI
+ * stays 1 (a family built before them still loads; it just never uses them) and
+ * RA_FAMILY_REVISION goes from 1 to 2. A family checks for the motion service with
+ * RA_HAS_FIELD(RaHost, host, motion_tick).
  */
 #ifndef RECOMPARCH_FAMILY_H
 #define RECOMPARCH_FAMILY_H
@@ -73,6 +83,15 @@ extern "C" {
 /* ---------------------------------------------------------------------------------------- */
 
 #define RA_FAMILY_ABI 1
+
+/* Which additions the header has, counted up by one with every batch that adds something at
+ * the end of a struct (no change of meaning, so RA_FAMILY_ABI stays). For logs and for code
+ * that wants to say "built with revision N"; whether the OTHER side has an addition is told by
+ * struct_size (RA_HAS_FIELD), never by this number.
+ *   1  batches 4 and 6: the contract as first written
+ *   2  batch 7: RaFrame.release_fence_handle and generation (Direct3D 12 frames);
+ *      batch 9 prep: the motion service (RaHost.motion_tick, motion_depth)          */
+#define RA_FAMILY_REVISION 2
 
 /* What most calls return. Below zero: it didn't happen. */
 #define RA_OK 0
@@ -293,6 +312,206 @@ typedef struct RaBodyFrame
 } RaBodyFrame;
 
 /* ---------------------------------------------------------------------------------------- */
+/* Motion (Kinect games without a sensor; revision 2)                                        */
+/* ---------------------------------------------------------------------------------------- */
+/* A Kinect game asks its Kinect library for skeleton frames, depth pictures, voice words and
+ * gesture results. Without a sensor the host makes them from the player's ordinary controls
+ * (a pad, the keyboard through the mappings, the mouse or a touch screen): one call of
+ * motion_tick per sensor frame (30 a second) gives everything for that frame. The host does
+ * no work at all for this until a family calls it, and opens no camera or microphone for it.
+ *
+ * The family turns what it gets into the game's own data (the per-title hooks: they know the
+ * game's addresses and bit values; the host knows none of them).
+ *
+ * AT MOST TWO tracked skeletons, on every path (RA_MOTION_PLAYERS). The Kinect titles copy each
+ * tracked skeleton into a list with room for two; a third or fourth overwrites the memory after
+ * it (in Sonic Free Riders the Kinect thread's stop flag). The host never reports more.
+ *
+ * The skeleton frame below has the layout of the Kinect for Xbox 360 library's
+ * NUI_SKELETON_FRAME (2736 bytes; each skeleton 448 bytes because the console's vectors are
+ * 16-byte aligned), in the host's byte order. A family copies it to the console's memory 4
+ * bytes at a time with each word byte-swapped (the 8-byte time stamp as one 8-byte swap). */
+
+#define RA_MOTION_PLAYERS 2   /* the cap: never more tracked skeletons than this        */
+#define RA_NUI_SKELETONS 6    /* slots in a skeleton frame                              */
+#define RA_NUI_JOINTS 20      /* joints per skeleton (the Kinect v1 order, as RaBody)   */
+
+/* Joint numbers (the Kinect v1 order): */
+#define RA_JOINT_HIP_CENTER 0
+#define RA_JOINT_SPINE 1
+#define RA_JOINT_SHOULDER_CENTER 2
+#define RA_JOINT_HEAD 3
+#define RA_JOINT_SHOULDER_LEFT 4
+#define RA_JOINT_ELBOW_LEFT 5
+#define RA_JOINT_WRIST_LEFT 6
+#define RA_JOINT_HAND_LEFT 7
+#define RA_JOINT_SHOULDER_RIGHT 8
+#define RA_JOINT_ELBOW_RIGHT 9
+#define RA_JOINT_WRIST_RIGHT 10
+#define RA_JOINT_HAND_RIGHT 11
+#define RA_JOINT_HIP_LEFT 12
+#define RA_JOINT_KNEE_LEFT 13
+#define RA_JOINT_ANKLE_LEFT 14
+#define RA_JOINT_FOOT_LEFT 15
+#define RA_JOINT_HIP_RIGHT 16
+#define RA_JOINT_KNEE_RIGHT 17
+#define RA_JOINT_ANKLE_RIGHT 18
+#define RA_JOINT_FOOT_RIGHT 19
+
+/* Tracking states (skeletons and joints): */
+#define RA_NUI_NOT_TRACKED 0
+#define RA_NUI_POSITION_ONLY 1  /* a skeleton: position only; a joint: inferred */
+#define RA_NUI_TRACKED 2
+
+/* Enrolment index of a skeleton: not identified yet (the game then runs its identity check),
+ * or identified as a guest with no profile. */
+#define RA_NUI_UNIDENTIFIED 0xFFFFFFFFu
+#define RA_NUI_GUEST 0xFFFFFFFEu
+
+typedef struct RaNuiVector4
+{
+    float x, y, z, w; /* metres; w is 1 for a position */
+} RaNuiVector4;
+
+typedef struct RaNuiSkeletonData /* 448 bytes */
+{
+    uint32_t tracking_state;   /* RA_NUI_*                                          +0   */
+    uint32_t tracking_id;      /* the player's id (1 and 2 for posed players)       +4   */
+    uint32_t enrollment_index; /* RA_NUI_UNIDENTIFIED / RA_NUI_GUEST / a profile    +8   */
+    uint32_t user_index;       /* the slot                                          +12  */
+    RaNuiVector4 position;     /* the body's centre                                 +16  */
+    RaNuiVector4 joint[RA_NUI_JOINTS];        /*                                    +32  */
+    uint32_t joint_state[RA_NUI_JOINTS];      /* RA_NUI_*                           +352 */
+    uint32_t quality_flags;    /* bits for a body cut off by the picture's edges    +432 */
+    uint32_t padding[3];       /* the console's 16-byte alignment                   +436 */
+} RaNuiSkeletonData;
+
+typedef struct RaNuiSkeletonFrame /* 2736 bytes */
+{
+    uint64_t timestamp_ms;           /*                                            +0  */
+    uint32_t frame_number;           /*                                            +8  */
+    uint32_t flags;                  /*                                            +12 */
+    RaNuiVector4 floor_clip_plane;   /* the floor as a plane (a, b, c, d)          +16 */
+    RaNuiVector4 normal_to_gravity;  /*                                            +32 */
+    RaNuiSkeletonData skeleton[RA_NUI_SKELETONS]; /*                               +48 */
+} RaNuiSkeletonFrame;
+
+/* What the game is showing, from the family (it knows the game's state). */
+typedef enum RaMotionScene
+{
+    RA_MOTION_MENU = 0,            /* menus: the right hand is a cursor                  */
+    RA_MOTION_RACE = 1,            /* playing: the body makes the race actions           */
+    RA_MOTION_TWO_PLAYER_MENU = 2  /* a menu both players use (one forward hand each)   */
+} RaMotionScene;
+
+/* Things that happened in the game this frame, per player (bits of RaMotionTick.events). */
+#define RA_MOTION_EVENT_TAKEOFF 0x001        /* the rider left the ground (opens the air-trick window) */
+#define RA_MOTION_EVENT_PAGE_CHANGED 0x002   /* a new menu page: a cursor a pointer left on a button moves clear */
+#define RA_MOTION_EVENT_IDENTIFIED 0x004     /* the game identified this player (as a guest) */
+#define RA_MOTION_EVENT_FORGET 0x008         /* someone else steps in (a relay): not identified, hands down */
+#define RA_MOTION_EVENT_NEW_CURSOR 0x010     /* the page wants a fresh hand raise before it shows a cursor */
+#define RA_MOTION_EVENT_CENTRE_CURSOR 0x020  /* put the cursor in the middle (a SKIP button there) */
+#define RA_MOTION_EVENT_CURSOR_PENDING 0x040 /* the game hasn't taken the raise yet: keep the hand raised */
+#define RA_MOTION_EVENT_SKIP_HOLD 0x080      /* START held in a story scene: hand to the SKIP button */
+#define RA_MOTION_EVENT_SKIP_RELEASE 0x100   /* START let go: the hand goes back */
+
+typedef struct RaMotionTick
+{
+    uint32_t struct_size;
+    RaMotionScene scene;
+    uint32_t players;                     /* local players the game has: 1 or 2 (more counts as 2) */
+    uint32_t events[RA_MOTION_PLAYERS];   /* RA_MOTION_EVENT_* bits per player                     */
+    float seconds;                        /* since the last tick; 0: one sensor frame (1/30 s)      */
+} RaMotionTick;
+
+/* One player's race actions this frame, in the game's terms but not in its bits (the hook
+ * writes those). Made from the controls by the host's tested default mapping:
+ *   left stick: lean and steer; round in circles: a spin; up: lean forward
+ *   A: hold to crouch (and fly with fly gear), let go to jump        X: kick dash (hold: paddle)
+ *   B: hold to brake and grab        Y: switch stance        LB / RB: power skill left / right
+ *   RT: item (held: shake; with the right stick: wipe the screen)
+ *   right stick: up raises both hands, left / right reaches for rings at the side
+ *   LT: hold hands (tag race: both players hold it) */
+typedef struct RaMotionRace
+{
+    float lean;               /* -1 (left) .. 1 (right): the stick as held, NOT smoothed       */
+    float stick_x, stick_y;   /* the left stick, -1..1 with dead zones (tricks, levers)        */
+    float lean_forward;       /* 0..1: the stick pushed up                                     */
+    uint32_t crouch;          /* 1 while A is held                                             */
+    uint32_t jump;            /* 1 on the frame A is let go                                    */
+    uint32_t fly;             /* 1 while A is held (fly gear's flap)                           */
+    uint32_t kick_start;      /* 1 on the frame X is pressed                                   */
+    uint32_t kick_release;    /* 1 on the frame X is let go (the dash fires)                   */
+    float kick_held_seconds;  /* how long X has been held                                      */
+    uint32_t paddle;          /* 1 every half second while X is held (swimming strokes)        */
+    uint32_t brake_grab;      /* 1 while B is held                                             */
+    float grab_held_seconds;
+    uint32_t stance_switch;   /* 1 on the frame Y is pressed                                   */
+    uint32_t power_left, power_right; /* 1 on the frame LB / RB is pressed                     */
+    uint32_t item;            /* 1 while RT is held                                            */
+    uint32_t shake;           /* 1 every third of a second while RT is held                    */
+    float wipe_x, wipe_y;     /* the right stick while RT is held (else 0)                     */
+    uint32_t raise_hands;     /* 1 while the right stick is pushed up                          */
+    int32_t reach;            /* -1 left, 0 none, 1 right: the right stick, AT ANY TIME        */
+    uint32_t hold_hands;      /* 1 while LT is held                                            */
+    uint32_t hands_tracked;   /* 1 when a real body would show both hands (crouch, brake, stick pulled down) */
+    uint32_t spinning;        /* 1 while the left stick goes round (270 degrees one way)        */
+    float trick_turn_degrees; /* every turn of the left stick added up (the trick detector's total) */
+    float turn_since_takeoff_degrees; /* the turn since the last take-off, including the quarter
+                                         second before it (a spin started early still counts)  */
+    uint32_t air_trick_window;/* 1 for a quarter second after a take-off (when tricks start)    */
+    uint32_t bike_trick_hand; /* a bike's trick needs a raised hand: 0 none, 1 or 2 (the turn's
+                                 side: 1 for a turn past +50 degrees, 2 past -50)               */
+    uint32_t steer_direct;    /* 1: lean is from a control, skip the game's own lean smoothing
+                                 (made for a real body; with a pad it lags)                     */
+} RaMotionRace;
+
+typedef struct RaMotionMenu
+{
+    uint32_t hand_raised;     /* 1: the right hand is up as a cursor; 0 down or still rising   */
+    float cursor_x, cursor_y; /* where the game will put its cursor (1280x720 pixels), when up */
+    uint32_t pointed;         /* 1: a mouse or a touch put it there                             */
+    float still_seconds;      /* how long the cursor has rested (the game selects by resting)  */
+} RaMotionMenu;
+
+/* The menu's voice commands (pad buttons stand in for the words; RaMotionOut.voice_word). */
+typedef enum RaVoiceWord
+{
+    RA_VOICE_NONE = 0,
+    RA_VOICE_OK = 1,    /* A       */
+    RA_VOICE_BACK = 2,  /* B       */
+    RA_VOICE_START = 3, /* START   */
+    RA_VOICE_PAUSE = 4, /* START while racing ("pause")      */
+    RA_VOICE_UP = 5,    /* D-pad up                           */
+    RA_VOICE_DOWN = 6,  /* D-pad down                         */
+    RA_VOICE_NEXT = 7   /* X: a page with a Next button      */
+} RaVoiceWord;
+
+typedef struct RaMotionOut
+{
+    uint32_t struct_size;
+    RaBodySource source;               /* RA_BODY_POSED                                       */
+    uint32_t players;                  /* tracked skeletons in `frame` (never more than 2)    */
+    RaNuiSkeletonFrame frame;          /* this frame's skeletons (host byte order)            */
+    RaMotionRace race[RA_MOTION_PLAYERS];
+    RaMotionMenu menu[RA_MOTION_PLAYERS];
+    RaVoiceWord voice_word[RA_MOTION_PLAYERS]; /* a word "heard" this frame, per player       */
+    int32_t ring_step[RA_MOTION_PLAYERS];      /* D-pad left / right: -1 / 1 (ring menus)     */
+} RaMotionOut;
+
+/* A Kinect v1 depth picture drawn from the last motion_tick's skeletons: each pixel is the
+ * distance in millimetres shifted up 3 bits, with the player (1, 2; 0 none) in the low 3 bits,
+ * rows top first, the sensor's own projection. The family gives the buffer. */
+typedef struct RaMotionDepth
+{
+    uint32_t struct_size;
+    uint32_t width, height;  /* 80x60, 320x240 or 640x480                                     */
+    uint16_t* pixels;        /* width * height values, filled by the host                      */
+    uint32_t pitch;          /* values from one row to the next (0: width)                     */
+    uint32_t background_mm;  /* what pixels with no player show: 0 (no reading) or a far wall  */
+} RaMotionDepth;
+
+/* ---------------------------------------------------------------------------------------- */
 /* Settings                                                                                  */
 /* ---------------------------------------------------------------------------------------- */
 /* A family lists its settings as rows. The hub shows them on that console's own pages
@@ -400,7 +619,7 @@ struct RaHost
     int (*pad)(const RaHost* host, uint32_t port, RaPad* out);
     int (*rumble)(const RaHost* host, uint32_t port, uint16_t low, uint16_t high);
     int (*pointer)(const RaHost* host, uint32_t port, RaPointer* out); /* [later]          */
-    int (*body)(const RaHost* host, RaBodyFrame* out);                 /* [later: batch 9] */
+    int (*body)(const RaHost* host, RaBodyFrame* out);                 /* posed bodies of the last motion_tick (revision 2), at most 2 */
     float (*action)(const RaHost* host, const char* name);             /* [later: batch 9] */
 
     /* Logging: one line into the game's log, which the hub shows and every crash report
@@ -416,6 +635,15 @@ struct RaHost
     /* Overlay notice: a short message over the game for a few seconds (a toast on Android;
      * always a log line too). */
     void (*notice)(const RaHost* host, RaNoticeKind kind, const char* title, const char* text);
+
+    /* ---- revision 2 (check with RA_HAS_FIELD(RaHost, host, motion_tick)) ---- */
+
+    /* Motion (see "Motion" above): one call per sensor frame from the family's Kinect hook;
+     * fills `out` for this frame. The first call starts the host's motion code; a game that
+     * never calls it costs nothing. RA_ERR_UNSUPPORTED: this host has no motion support. */
+    int (*motion_tick)(const RaHost* host, const RaMotionTick* tick, RaMotionOut* out);
+    /* The depth picture of the last motion_tick (RA_ERR_ARGS for another size). */
+    int (*motion_depth)(const RaHost* host, RaMotionDepth* io);
 };
 
 /* ---------------------------------------------------------------------------------------- */
