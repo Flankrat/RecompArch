@@ -25,12 +25,13 @@
 #include "platform/window.h"
 
 #include <windows.h>
-#include <d3d11_1.h>
+#include <d3d11_4.h>
 #include <d3dcompiler.h>
 #include <dxgi1_2.h>
 
 #include <algorithm>
 #include <atomic>
+#include <chrono>
 #include <cstring>
 #include <map>
 #include <mutex>
@@ -66,14 +67,19 @@ struct Newest
 std::mutex s_frameLock;
 Newest s_newest;
 
-std::mutex s_deviceLock;   // the device's immediate context (the drawing thread, present() of GPU frames)
+// the device's immediate context (the drawing thread, present() of GPU frames); timed, so a
+// Direct3D 12 frame's present() can give up after a few milliseconds instead of holding up the
+// family's thread while the drawing thread waits for the hub's texture
+std::timed_mutex s_deviceLock;
 HANDLE s_wake = nullptr;   // a frame was handed over
 std::atomic<bool> s_started{ false };
 std::atomic<uint64_t> s_shown{ 0 };
 
 ID3D11Device* s_dev = nullptr;
 ID3D11Device1* s_dev1 = nullptr;   // (opens NT-handle textures)
+ID3D11Device5* s_dev5 = nullptr;   // (opens shared fences: Direct3D 12 frames; Windows 10 1703 and later)
 ID3D11DeviceContext* s_ctx = nullptr;
+ID3D11DeviceContext4* s_ctx4 = nullptr;   // (waits on and signals those fences on the GPU)
 ID3D11VertexShader* s_vs = nullptr;
 ID3D11PixelShader* s_ps = nullptr;
 ID3D11SamplerState* s_samp = nullptr;
@@ -95,6 +101,21 @@ uint32_t s_sw = 0, s_sh = 0;
 
 // the family's shared Direct3D 11 textures, opened once each (by their handle)
 std::map<void*, ID3D11Texture2D*> s_opened;
+
+// The family's Direct3D 12 images and its two fences, opened once per generation (the family
+// makes them again when the picture's size changes, and then closes the old handles, whose
+// numbers Windows may give to new ones: so everything is let go when the generation changes)
+struct D3D12Shared
+{
+    uint64_t generation = ~0ull;
+    std::map<void*, ID3D11Texture2D*> images;
+    void* fenceHandle = nullptr;
+    void* releaseHandle = nullptr;
+    ID3D11Fence* fence = nullptr;     // the family signals it: the image is finished
+    ID3D11Fence* release = nullptr;   // this side signals it: our copy is queued, the image is free again
+    uint64_t skipped = 0;             // frames given up because the device was busy
+};
+D3D12Shared s_d3d12;
 
 ID3DBlob* Compile(const char* entry, const char* target)
 {
@@ -340,6 +361,105 @@ int PresentD3D11(const RaFrame* f)
     return RA_OK;
 }
 
+// A Direct3D 12 image shared by an NT handle with a shared fence (the Xbox 360: ReXGlue's
+// frame export, cores/x360/patches/rexglue/0001), copied into s_frameTex on the GPU:
+//  - the image and both fences are opened once per generation on this Direct3D 11 device;
+//  - the GPU (not this thread) waits until the family's fence reaches fence_value, i.e. until
+//    the family's copy into the image is done, then copies it into s_frameTex;
+//  - then signals the release fence with the same value: the family may write that image again.
+// Nothing here waits for the GPU. It runs on the family's thread, so it holds that thread for
+// a few milliseconds at most: if the drawing thread has the device that long (it may wait up to
+// 100 ms for a shared texture the hub holds), this frame is skipped and the next one wins.
+// (A skipped frame leaves its image unreleased; the release fence's next, higher value frees it,
+// because fence values only grow.)
+int PresentD3D12(const RaFrame* f)
+{
+    if (!f->shared_handle || !f->fence_handle) return RA_ERR_ARGS;
+    const bool hasNew = RA_HAS_FIELD(RaFrame, f, generation);
+    void* releaseHandle = hasNew ? f->release_fence_handle : nullptr;
+    const uint64_t generation = hasNew ? f->generation : 0;
+    std::unique_lock g(s_deviceLock, std::defer_lock);
+    if (!g.try_lock_for(std::chrono::milliseconds(4)))
+    {
+        if (s_d3d12.skipped++ % 600 == 0)
+            LOG_INFO("compositor: {} Direct3D 12 frame(s) skipped while the display was busy", s_d3d12.skipped);
+        return RA_OK;
+    }
+    if (!s_dev1 || !s_dev5 || !s_ctx4)
+    {
+        static bool said = false;
+        if (!said) LOG_ERROR("compositor: Direct3D 12 frames need shared fences in Direct3D 11 (Windows 10 1703 or later); "
+                             "the game's pictures can't be shown");
+        said = true;
+        return RA_ERR_UNSUPPORTED;
+    }
+    D3D12Shared& s = s_d3d12;
+    if (generation != s.generation)
+    {
+        for (auto& [h, tex] : s.images) Free(tex);
+        s.images.clear();
+        Free(s.fence);
+        Free(s.release);
+        s.fenceHandle = s.releaseHandle = nullptr;
+        s.generation = generation;
+    }
+    // (the fences: also when a handle changes within a generation)
+    if (s.fenceHandle != f->fence_handle)
+    {
+        Free(s.fence);
+        s.fenceHandle = nullptr;
+        if (FAILED(s_dev5->OpenSharedFence((HANDLE)f->fence_handle, __uuidof(ID3D11Fence), (void**)&s.fence)))
+        {
+            LOG_ERROR("compositor: could not open the family's Direct3D 12 fence");
+            return RA_ERR_FAILED;
+        }
+        s.fenceHandle = f->fence_handle;
+    }
+    if (s.releaseHandle != releaseHandle)
+    {
+        Free(s.release);
+        s.releaseHandle = nullptr;
+        if (releaseHandle && FAILED(s_dev5->OpenSharedFence((HANDLE)releaseHandle, __uuidof(ID3D11Fence), (void**)&s.release)))
+        {
+            LOG_ERROR("compositor: could not open the family's release fence");
+            return RA_ERR_FAILED;
+        }
+        s.releaseHandle = releaseHandle;
+    }
+    ID3D11Texture2D*& tex = s.images[f->shared_handle];
+    if (!tex)
+    {
+        if (FAILED(s_dev1->OpenSharedResource1((HANDLE)f->shared_handle, __uuidof(ID3D11Texture2D), (void**)&tex)))
+        {
+            s.images.erase(f->shared_handle);
+            static int said = 0;
+            if (said++ < 3)
+                LOG_ERROR("compositor: could not open the family's Direct3D 12 image (is it on another graphics card than the "
+                          "hub's?)");
+            return RA_ERR_FAILED;
+        }
+        D3D11_TEXTURE2D_DESC d = {};
+        tex->GetDesc(&d);
+        LOG_INFO("compositor: Direct3D 12 image opened: {}x{}, format {}, generation {}", d.Width, d.Height, (int)d.Format,
+                 generation);
+    }
+    D3D11_TEXTURE2D_DESC d = {};
+    tex->GetDesc(&d);
+    if (!FrameTexture(d.Width, d.Height, d.Format)) return RA_ERR_FAILED;
+    s_ctx4->Wait(s.fence, f->fence_value);          // (on the GPU: the family's copy is done)
+    s_ctx->CopyResource(s_frameTex, tex);
+    if (s.release) s_ctx4->Signal(s.release, f->fence_value);   // (on the GPU, after the copy)
+    s_ctx->Flush();
+    g.unlock();
+    {
+        std::lock_guard l(s_frameLock);
+        s_newest.w = s_fw, s_newest.h = s_fh, s_newest.aspect = f->aspect, s_newest.onGpu = true;
+        s_newest.seq++;
+    }
+    SetEvent(s_wake);
+    return RA_OK;
+}
+
 // The GPU kinds of later batches: their place, and a clear answer until then
 int NotYet(const char* what, const char* batch)
 {
@@ -366,6 +486,8 @@ bool Compositor_Start()
         return false;
     }
     s_dev->QueryInterface(__uuidof(ID3D11Device1), (void**)&s_dev1);
+    s_dev->QueryInterface(__uuidof(ID3D11Device5), (void**)&s_dev5);          // (null before Windows 10 1703)
+    s_ctx->QueryInterface(__uuidof(ID3D11DeviceContext4), (void**)&s_ctx4);
     ID3DBlob* vsb = Compile("vs", "vs_4_0");
     ID3DBlob* psb = Compile("ps", "ps_4_0");
     D3D11_SAMPLER_DESC smp = {};
@@ -430,9 +552,8 @@ int Compositor_Present(const RaFrame* f)
         return RA_OK;
     }
     case RA_FRAME_D3D11_NT: return PresentD3D11(f);
-    // batch 7: the Xbox 360 on Direct3D 12 (open the resource on a D3D11On12 or 11.4 device,
-    // wait on the shared fence with ID3D11DeviceContext4::Wait, then copy as PresentD3D11 does)
-    case RA_FRAME_D3D12_FENCED: return NotYet("Direct3D 12", "batch 7");
+    // the Xbox 360 on Direct3D 12 (batch 7)
+    case RA_FRAME_D3D12_FENCED: return PresentD3D12(f);
     // batch 7b: Vulkan (the exported memory imported as a shared D3D11 texture on Windows; the
     // Linux/Android compositor of batches 11-12 imports it into Vulkan)
     case RA_FRAME_VULKAN_EXPORTED: return NotYet("Vulkan", "batch 7b");

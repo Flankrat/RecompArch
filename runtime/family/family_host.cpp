@@ -283,7 +283,14 @@ const RaFamily* FamilyHost_LoadLibrary(const fs::path& file, std::string& error)
     }
     void* get = nullptr;
 #ifdef _WIN32
-    // (its own folder first for the DLLs it needs: LOAD_WITH_ALTERED_SEARCH_PATH)
+    // Where Windows looks for the DLLs it needs: its own folder first (LOAD_WITH_ALTERED_SEARCH_PATH),
+    // and the folder above it, its core's folder (cores\x360\: ReXGlue's DLLs and SDL3 sit
+    // next to the games' programs, the library in cores\x360\<program>\). SetDllDirectory keeps
+    // that folder for the rest of the process, because ReXGlue loads more of its own DLLs by
+    // their full path later (its driver modules), and those find their own dependencies only
+    // through it. (This process plays only this game, so nothing else is affected.)
+    const fs::path coreDir = fs::absolute(file, ec).parent_path().parent_path();
+    SetDllDirectoryW(coreDir.wstring().c_str());
     HMODULE m = LoadLibraryExW(fs::absolute(file, ec).wstring().c_str(), nullptr, LOAD_WITH_ALTERED_SEARCH_PATH);
     if (!m)
     {

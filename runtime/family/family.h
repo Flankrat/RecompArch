@@ -45,16 +45,18 @@
  * struct; each struct starts with its own size (struct_size), so either side can tell whether
  * the other one is new enough to have a field before using it (RA_HAS_FIELD below).
  *
- * WHAT WORKS IN THIS VERSION (batches 4 and 6, Dec 2026)
- * ------------------------------------------------------
+ * WHAT WORKS IN THIS VERSION (batches 4, 6 and 7, Dec 2026)
+ * ---------------------------------------------------------
  * Batch 4 defines the whole contract and puts the GameCube/Wii runtime behind it with no
  * change in behaviour. Batch 6 adds the first family in a library of its own, the original
  * Xbox (cores/xbox/host/family.c), and with it the host's compositor: present() shows
  * RA_FRAME_CPU_BGRA8 and RA_FRAME_D3D11_NT frames (Windows), and the host calls on_crash.
+ * Batch 7 adds the Xbox 360 (cores/x360/host/x360_family.cpp) and RA_FRAME_D3D12_FENCED
+ * frames (Windows; two fields added at the end of RaFrame for them).
  * The host's functions still marked "[later]" exist (so a family can be written against
- * them) but answer RA_ERR_UNSUPPORTED until the batch that needs them: Direct3D 12 / Vulkan
- * frames (batches 7 / 7b), body tracking for Kinect (batch 9; a real sensor after it),
- * settings rows stored per game (batch 8).
+ * them) but answer RA_ERR_UNSUPPORTED until the batch that needs them: Vulkan frames
+ * (batch 7b), body tracking for Kinect (batch 9; a real sensor after it), settings rows
+ * stored per game (batch 8).
  */
 #ifndef RECOMPARCH_FAMILY_H
 #define RECOMPARCH_FAMILY_H
@@ -126,8 +128,8 @@ typedef struct RaGameInfo
  *  2. The family renders on its own (a software rasteriser's image in memory, or a texture of
  *     its own GPU device) and hands each finished frame to present() as an RaFrame. The host
  *     scales it to the game area keeping its shape (letterbox), draws the overlay on top and
- *     shows it. [RA_FRAME_CPU_BGRA8 and RA_FRAME_D3D11_NT since batch 6 (Windows); the
- *     other GPU kinds: later, batches 7 / 7b; Linux and Android: batches 11 / 12]
+ *     shows it. [RA_FRAME_CPU_BGRA8 and RA_FRAME_D3D11_NT since batch 6, RA_FRAME_D3D12_FENCED
+ *     since batch 7 (Windows); Vulkan: later, batch 7b; Linux and Android: batches 11 / 12]
  *
  * Size and shape: frame_target() tells the family how big the place it will be shown in is
  * (so it can choose an internal resolution) and whether it has keyboard focus. The family's
@@ -165,6 +167,16 @@ typedef struct RaFrame
     void* fence_handle;
     uint64_t fence_value;
     uint64_t done_us; /* when the frame was finished (any steady microsecond clock; for latency logs) */
+    /* Added in batch 7 (check with RA_HAS_FIELD before reading them):
+     * RA_FRAME_D3D12_FENCED: a second shared fence that the HOST signals with fence_value once
+     * its copy of the image is queued on the GPU, so the family knows when it may write that
+     * image again (NULL: the family doesn't need to know). The family never waits for it: an
+     * image not released yet is skipped by the family, never waited for, so the game never
+     * slows down for the display.
+     * generation: changes whenever the family made its shared images and fences again (a new
+     * size); the host opens a handle once per generation and lets go of the old ones. */
+    void* release_fence_handle;
+    uint64_t generation;
 } RaFrame;
 
 /* Where the picture will be shown, for the family's choices. */
@@ -374,7 +386,7 @@ struct RaHost
 
     /* Pictures (see "Pictures" above). present: once per finished frame; frame_target: any
      * time (cheap). present returns RA_ERR_UNSUPPORTED for a kind this host can't show yet. */
-    int (*present)(const RaHost* host, const RaFrame* frame); /* [GPU kinds: later, batch 7 / 7b] */
+    int (*present)(const RaHost* host, const RaFrame* frame); /* [Vulkan: later, batch 7b] */
     int (*frame_target)(const RaHost* host, RaFrameTarget* out);
 
     /* Sound (see "Sound" above): the final mix, pushed. */

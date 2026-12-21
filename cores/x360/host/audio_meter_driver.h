@@ -31,6 +31,11 @@
 // how many samples sat at full scale since the last line (Dec 19 2026):
 //   ... 0 repeated (muted, no audio device opened, 0 samples at full scale)
 //
+// Inside RecompArch's hub child (the Xbox 360 console family, x360_family.cpp, batch 7) the same
+// driver hands every period of the final mix to a sink (SetAudioMixSink) instead of throwing it
+// away: the host plays it (or not, when muted) and measures its level for the hub's status line,
+// so the driver writes no "audio out" line of its own then. The pacing is the same either way.
+//
 // Use: return &RecompArchAudioModule() from the title app's OnRegisterModules (templates/main.cpp.in).
 #pragma once
 
@@ -54,6 +59,13 @@
 #include <vector>
 
 namespace recomparch {
+
+// Where the final mix goes instead of nowhere (the hub child's sound output): interleaved floats,
+// -1..1, `frames` frames of `channels` channels at `rate` frames per second. Set before the
+// title starts; called on the driver's thread.
+using AudioMixSink = void (*)(const float* samples, uint32_t frames, uint32_t channels, uint32_t rate);
+inline std::atomic<AudioMixSink> g_audioMixSink{nullptr};
+inline void SetAudioMixSink(AudioMixSink sink) { g_audioMixSink = sink; }
 
 class AudioMeterDriver final : public rex::apu::IAudioDriver {
  public:
@@ -98,6 +110,15 @@ class AudioMeterDriver final : public rex::apu::IAudioDriver {
     while (run_) {
       std::fill(buffer.begin(), buffer.end(), 0.0f);
       fill_(std::span<rex::f32>(buffer), channels_);
+      if (const AudioMixSink sink = g_audioMixSink.load()) {
+        // (the host measures, plays and reports it: no line of our own)
+        sink(buffer.data(), kPeriodFrames, channels_, rex::apu::kAudioSampleRate);
+        due += period;
+        const auto now = clock::now();
+        if (now < due) std::this_thread::sleep_until(due);
+        else if (now - due > std::chrono::milliseconds(200)) due = now;
+        continue;
+      }
       for (const rex::f32 s : buffer) {
         const rex::f32 a = std::fabs(s);
         if (a > peak) peak = a;               // (NaN never wins the comparison; the mix already turns it to silence)

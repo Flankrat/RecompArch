@@ -62,6 +62,13 @@ add_executable(recomparch_x360_check selftest/main.cpp)
 target_link_libraries(recomparch_x360_check PRIVATE rex::sdk)
 target_include_directories(recomparch_x360_check PRIVATE host "${RECOMPARCH_ROOT}/cores/bridge")
 rexglue_configure_target(recomparch_x360_check)
+# No game needed either: the console family's shared code (host/x360_family.cpp, batch 7)
+# compiles against this SDK and family.h, also where no game is installed (CI). Each game's
+# library (templates/family.cpp.in) links the same file with its recompiled code.
+add_library(recomparch_x360_family_compile OBJECT host/x360_family.cpp)
+target_link_libraries(recomparch_x360_family_compile PRIVATE rex::sdk)
+target_include_directories(recomparch_x360_family_compile PRIVATE host "${RECOMPARCH_ROOT}/runtime/family")
+rexglue_apply_target_settings(recomparch_x360_family_compile)
 
 include(game.cmake)
 # the programs' icons from their games (RecompArch's cmake/game_icon.cmake); the resource

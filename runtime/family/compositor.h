@@ -14,10 +14,13 @@
 //   RA_FRAME_CPU_BGRA8      pixels in memory (copied during present())
 //   RA_FRAME_D3D11_NT       a Direct3D 11 texture shared by an NT handle (opened on the
 //                           compositor's device; its keyed mutex is taken when it has one)
-// Answered RA_ERR_UNSUPPORTED for now, with their place ready: RA_FRAME_D3D12_FENCED (batch 7:
-// the Xbox 360 on Direct3D 12) and RA_FRAME_VULKAN_EXPORTED (batch 7b: the Xbox 360 on Vulkan,
-// needed for Linux and Android). Linux and Android have no compositor yet (batches 11/12): every
-// kind is RA_ERR_UNSUPPORTED there.
+//   RA_FRAME_D3D12_FENCED   a Direct3D 12 image shared by an NT handle with a shared fence (the
+//                           Xbox 360, batch 7): opened on the compositor's device (Direct3D 11.4
+//                           shared fences, Windows 10 1703+), the GPU waits for the family's
+//                           fence, copies, and signals the family's release fence
+// Answered RA_ERR_UNSUPPORTED for now, with its place ready: RA_FRAME_VULKAN_EXPORTED (batch 7b:
+// the Xbox 360 on Vulkan, needed for Linux and Android). Linux and Android have no compositor yet
+// (batches 11/12): every kind is RA_ERR_UNSUPPORTED there.
 #pragma once
 
 #include "family/family.h"

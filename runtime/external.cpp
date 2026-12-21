@@ -41,7 +41,7 @@ bool External_ProgramBuilt(const GameInfo& game)
 {
     std::error_code ec;
     if (!Game_IsExternal(&game)) return false;
-    // (an original Xbox game plays from its console family's library when that is there)
+    // (an Xbox or Xbox 360 game plays from its console family's library when that is there)
     return fs::is_regular_file(External_ProgramPath(game), ec) ||
            (External_FamilyWanted(game) && fs::is_regular_file(External_FamilyPath(game), ec));
 }
@@ -359,10 +359,13 @@ bool External_TestPad(int port, XboxPadState& state) { return TestPad(port, stat
 
 fs::path External_FamilyPath(const GameInfo& game)
 {
-    // <program's folder>/<program's name>/recomparch_xbox.dll: the program's name keeps one
-    // game's library apart from another's (each holds its own game's code, family.c)
+    // <program's folder>/<program's name>/recomparch_xbox.dll (original Xbox) or
+    // recomparch_x360.dll (Xbox 360): the program's name keeps one game's library apart from
+    // another's (each holds its own game's code: cores/xbox/host/family.c,
+    // cores/x360/host/x360_family.cpp)
     const fs::path program = External_ProgramPath(game);
-    fs::path p = program.parent_path() / program.stem() / "recomparch_xbox";
+    const bool x360 = game.core && strcmp(game.core, "core_x360") == 0;
+    fs::path p = program.parent_path() / program.stem() / (x360 ? "recomparch_x360" : "recomparch_xbox");
 #ifdef _WIN32
     p += ".dll";
 #else
@@ -373,8 +376,12 @@ fs::path External_FamilyPath(const GameInfo& game)
 
 bool External_FamilyWanted(const GameInfo& game)
 {
-    if (!game.core || strcmp(game.core, "core_xbox") != 0) return false;
-    const char* e = getenv("RECOMP_XBOX_FAMILY");
+    // the switch of each console: RECOMP_XBOX_FAMILY (batch 6), RECOMP_X360_FAMILY (batch 7);
+    // on unless set to 0
+    const char* e = nullptr;
+    if (game.core && strcmp(game.core, "core_xbox") == 0) e = getenv("RECOMP_XBOX_FAMILY");
+    else if (game.core && strcmp(game.core, "core_x360") == 0) e = getenv("RECOMP_X360_FAMILY");
+    else return false;
     return !(e && e[0] == '0');
 }
 

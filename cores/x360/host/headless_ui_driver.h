@@ -8,9 +8,9 @@
 // gets a native window (no swap chain), and the frames reach a host only through the frame
 // export (cores/x360/patches/rexglue/0001, rex/gpu/frame_export.h, its headless presenter path).
 // Proven in the batch 3 spike (Free Riders, 6600 frames exported with no window, Dec 18 2026);
-// carried to ReXGlue 0.15 in batch 5 (Dec 19 2026). Batch 7's "recomparch" UI driver grows from
-// this: the hub area's size and focus instead of fixed values, fullscreen requests to the hub,
-// message boxes to the hub's log and notices (never a dialog), the hub's input events.
+// carried to ReXGlue 0.15 in batch 5 (Dec 19 2026). Batch 7's "recomparch-host" UI driver grew
+// from this (x360_family.cpp: the hub area's size and focus instead of fixed values, message
+// boxes to the hub's log and notices, never a dialog); this one stays for the program as a test aid.
 //
 // Use: return &RecompArchHeadlessUIModule() from the title app's OnRegisterModules
 // (templates/main.cpp.in).

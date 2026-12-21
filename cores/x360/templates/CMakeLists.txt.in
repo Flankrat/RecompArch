@@ -24,3 +24,21 @@ target_include_directories(@RX_NAME@ PRIVATE "@RX_HOST_DIR@" "@RX_BRIDGE_DIR@")
 # libraries next to the program (TARGET_FILE_DIR), so they follow it there.
 set_target_properties(@RX_NAME@ PROPERTIES RUNTIME_OUTPUT_DIRECTORY "@RX_OUT_DIR@$<0:>")
 target_link_libraries(@RX_NAME@ PRIVATE @RX_NAME@_common)
+
+# The game's console family library for RecompArch's hub child (cores/x360/host/x360_family.cpp,
+# runtime/family/family.h; batch 7): the same recompiled code and hooks (rexglue_setup_target
+# links the one OBJECT library of recompiled code into both), ReXGlue's title app run by the
+# host. Into <out>/<program's name>/recomparch_x360.dll; NO_COPY: ReXGlue's DLLs are the ones next
+# to the program, one folder up (RecompArch's loader looks there: family_host.cpp). Windows only
+# for now: the host's compositor shows Direct3D 12 frames on Windows (Linux: batches 7b / 11).
+if(WIN32)
+    add_library(@RX_NAME@_family SHARED src/family.cpp "@RX_HOST_DIR@/x360_family.cpp")
+    rexglue_setup_target(@RX_NAME@_family NO_COPY)
+    target_include_directories(@RX_NAME@_family PRIVATE "@RX_HOST_DIR@" "@RX_FAMILY_DIR@")
+    target_link_libraries(@RX_NAME@_family PRIVATE @RX_NAME@_common)
+    set_target_properties(@RX_NAME@_family PROPERTIES
+        OUTPUT_NAME recomparch_x360
+        RUNTIME_OUTPUT_DIRECTORY "@RX_OUT_DIR@/@RX_NAME@$<0:>"
+        LIBRARY_OUTPUT_DIRECTORY "@RX_OUT_DIR@/@RX_NAME@$<0:>"
+        ARCHIVE_OUTPUT_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/family-lib$<0:>")
+endif()

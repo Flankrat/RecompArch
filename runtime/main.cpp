@@ -446,8 +446,9 @@ int main(int argc, char** argv)
     LOG_INFO("{}: data {}, disc image {}, {} fps, scale {}x", AppInfo::kName, dataDir,
              isoPath.empty() ? "(none)" : isoPath, (uint32_t)g_cfgFrameRate, scale);
 
-    // An original Xbox game plays inside this process when its console family's library is
-    // there (external.h External_FamilyPath; RECOMP_XBOX_FAMILY=0 turns it off): the library is
+    // An Xbox or Xbox 360 game plays inside this process when its console family's library is
+    // there (external.h External_FamilyPath; RECOMP_XBOX_FAMILY=0 / RECOMP_X360_FAMILY=0 turn
+    // it off): the library is
     // loaded, the host's services started (crash handler, sound, compositor, status line), then
     // the family opens and starts the game like any family below. If the library is missing or
     // can't be used, the game plays as its own program through the pad bridge, as before.
@@ -471,8 +472,7 @@ int main(int argc, char** argv)
     // ---- the console family that plays it (family/family.h), through the same plug every
     // console will use: asked "is this game yours?", opened, then the host's own services
     // (hotkeys, the hub's pipe, controllers), then started. The list holds GameCube/Wii; an
-    // original Xbox game brings its family in a library (above); Xbox 360 games still run as
-    // their own programs until batch 7.
+    // Xbox or Xbox 360 game brings its family in a library (above).
     s_gcWii.logPath = logPath;
     const GameInfo* info = release ? release->gameInfo : nullptr;
     RaGameInfo game = {};
