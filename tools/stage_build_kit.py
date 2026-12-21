@@ -28,7 +28,7 @@ what an Xbox or Xbox 360 game's library is built with on the player's PC (tools/
                            lib/, licenses/; BSD-3-Clause and its parts' licences)
   <app>/cores/xbox/        the core's CMake project and generate.py (MIT), and in xboxrecomp/ the
                            patched xboxrecomp source tools/fetch_cores.py fetched (MIT; its APU
-                           from xemu LGPL-2.1-or-later), without its tests and docs
+                           from xemu LGPL-2.1-or-later), without its docs and sample cases
   <app>/python/capstone/   the disassembler xboxrecomp's pipeline uses (BSD-3-Clause), from a
                            Python on this PC that has it (pip install capstone)
   <app>/cores/kit_stamp.txt  one hash over all of it (tools/build_xbox_code.py write_kit_stamp):
@@ -163,12 +163,14 @@ def stage_cores(dest, cores_build):
                         'https://github.com/Flankrat/RecompArch, folder cores/x360/patches/rexglue, at the commit\n'
                         'this release was built from; tools/fetch_cores.py there fetches and patches it the same way.\n')
             continue
-        # its committed files (as patched) and the files the patches added, without its tests,
-        # docs and sample cases, and never what a run of its pipeline left in the folder
+        # its committed files (as patched) and the files the patches added, without its docs and
+        # sample cases, and never what a run of its pipeline left in the folder. (Its tests stay:
+        # src/d3d's CMakeLists adds tests/d3d8_smoke as a subdirectory whatever is configured,
+        # and the first packaged Sonic Riders build stopped at configure without it.)
         listed = subprocess.run(['git', '-C', d, 'ls-files', '-z', '--cached', '--others', '--exclude-standard'],
                                 capture_output=True, check=True).stdout.decode('utf-8').split('\0')
         for rel in [p for p in listed if p] + ['.recomparch-source']:
-            if rel.split('/')[0] in ('tests', 'docs', 'cases', '.github') or '/output/' in f'/{rel}':
+            if rel.split('/')[0] in ('docs', 'cases', '.github') or '/output/' in f'/{rel}':
                 continue
             src = os.path.join(d, *rel.split('/'))
             if os.path.isfile(src):
