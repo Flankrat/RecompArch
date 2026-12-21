@@ -297,8 +297,8 @@ motion::MotionService* MotionStarted() { std::lock_guard g(s_motionLock); return
 
 // ---- the body's source (batch 14): the game's [Input] body_input. Controller (the default):
 // nothing camera-related runs at all. Webcam: a camera player (camera, then the pose model, on
-// its own thread) for player 1; the camera rules are motion/camera_gate.h's. Batch 13 adds its
-// Kinect sensors here ("kinect1" / "kinect2").
+// its own thread) for player 1; the camera rules are motion/camera_gate.h's. Kinect (batch 13):
+// "kinect1" / "kinect2", below.
 std::recursive_mutex s_bodyLock;   // (the settings reload, the game's first tick and the off switch)
 std::shared_ptr<motion::CameraPlayer> s_camera;
 std::string s_bodySource;   // what s_camera was started for: "mode|device|mirror"
@@ -315,6 +315,80 @@ void StopCamera(motion::MotionService& m)
     }
 }
 
+// ---- a real Kinect (batch 13): "kinect1" (Xbox 360 sensor, libfreenect) / "kinect2" (Xbox One
+// sensor, libfreenect2), both players' bodies and the depth picture from the sensor
+// (motion/sensor_kinect.h). The driver library is loaded, and USB devices listed, only here,
+// after the player picked a Kinect; the sensor opens on a thread of its own (a USB device takes a
+// moment) while the game plays on from the controls. Never freed at exit (the process's end
+// closes the USB device; a library's threads must not be joined from a static destructor).
+std::shared_ptr<motion::KinectSensor>* s_sensor = new std::shared_ptr<motion::KinectSensor>();
+uint32_t s_sensorGeneration = 0;   // bumped by every stop: an open that finishes late is dropped
+
+void StopSensor(motion::MotionService& m)
+{
+    std::shared_ptr<motion::KinectSensor> sensor;
+    {
+        std::lock_guard g(s_bodyLock);
+        s_sensorGeneration++;
+        m.SetSensor(nullptr);
+        sensor.swap(*s_sensor);
+    }
+    if (!sensor) return;
+    const std::string model = sensor->Model();
+    sensor.reset();   // the last reference: the worker stops, the cameras close (~KinectSensor)
+    motion::CameraGate::Closed();
+    LOG_INFO("motion: the {} is off; the bodies come from the controls", model);
+}
+
+void StartSensor(motion::MotionService& m, uint32_t model)
+{
+    const uint32_t generation = s_sensorGeneration;
+    motion::CameraGate::Note(motion::CameraStep::list_devices);
+    motion::CameraGate::Note(motion::CameraStep::open_device);
+    LOG_INFO("motion: {} chosen for this game: opening it (open driver; no picture is kept or sent)",
+             model == RK_MODEL_V2 ? "Kinect v2" : "Kinect v1");
+    std::thread([&m, model, generation] {
+        std::string why;
+        std::shared_ptr<motion::KinectSensor> sensor(motion::KinectSensor::Open(model, why).release());
+        std::lock_guard g(s_bodyLock);
+        if (!sensor)
+        {
+            LOG_WARN("motion: the Kinect did not open ({}); the controls play", why);
+            Notice_Post(NoticeKind::Warning, "Kinect", "The Kinect did not open (" + why + "). The controller plays.");
+            return;
+        }
+        if (generation != s_sensorGeneration) return;   // (turned off while it opened: dropped here, which closes it)
+        *s_sensor = sensor;
+        m.SetSensor(sensor);
+        motion::CameraGate::Opened(std::string(sensor->Model()) + (sensor->HasPose() ? "" : ", no pose model"));
+        if (!sensor->HasPose())
+            LOG_WARN("motion: {}: no skeleton ({}): the game gets the depth picture with nobody in it", sensor->Model(), why);
+        LOG_INFO("motion: camera on: {} (skeleton {}; at most 2 players)", sensor->Model(),
+                 sensor->HasPose() ? "from the pose model" : "none");
+    }).detach();
+}
+
+// The sensor stopped by itself (unplugged): back to the controls (checked once a second at most)
+void CheckSensor(motion::MotionService& m)
+{
+    static auto last = std::chrono::steady_clock::now();
+    const auto now = std::chrono::steady_clock::now();
+    if (now - last < std::chrono::seconds(1)) return;
+    last = now;
+    std::shared_ptr<motion::KinectSensor> sensor;
+    {
+        std::lock_guard g(s_bodyLock);
+        sensor = *s_sensor;
+    }
+    if (!sensor) return;
+    const std::string failure = sensor->Failure();
+    if (failure.empty()) return;
+    LOG_WARN("motion: {}: {}; the controls play", sensor->Model(), failure);
+    Notice_Post(NoticeKind::Warning, "Kinect", sensor->Model() + std::string(": ") + failure + ". The controller plays.");
+    sensor.reset();
+    StopSensor(m);
+}
+
 void StartBodySource(motion::MotionService& m)
 {
     std::lock_guard g(s_bodyLock);
@@ -323,7 +397,9 @@ void StartBodySource(motion::MotionService& m)
     if (want == s_bodySource) return;
     s_bodySource = want;
     StopCamera(m);
-    if (!motion::BodyInputUsesWebcam(c.bodyInput)) return;   // (Controller: nothing more)
+    StopSensor(m);
+    const uint32_t kinect = motion::KinectModelForSetting(c.bodyInput);
+    if (!motion::BodyInputUsesWebcam(c.bodyInput) && !kinect) return;   // (Controller: nothing more)
     motion::CameraGate::SetLogSink([](const char* line) { LOG_INFO("{}", line); });   // (the camera code's lines into the log)
 #ifdef RECOMP_HAS_POSE
 #ifdef __ANDROID__
@@ -332,6 +408,16 @@ void StartBodySource(motion::MotionService& m)
     motion::SetPoseFolder(Platform_ExeDir() / "pose");
 #endif
 #endif
+    if (kinect)
+    {
+        StartSensor(m, kinect);
+        // the hub's "Camera on" badge, button and hotkey ("camera-off", hub_link.cpp): off at once
+        motion::CameraGate::SetOffHandler([&m] {
+            StopSensor(m);
+            Notice_Post(NoticeKind::Info, "Camera off", "The Kinect is off for this game session; the controls play.");
+        });
+        return;
+    }
     motion::CameraPlayer::Options o;
     o.device = c.cameraDevice;
     o.mirrored = c.cameraMirror;
@@ -407,6 +493,7 @@ int MotionTick(const RaHost*, const RaMotionTick* tick, RaMotionOut* out)
     if (!tick || !out) return RA_ERR_ARGS;
     motion::MotionService& m = MotionStart();
     PollPointer();
+    CheckSensor(m);   // (a Kinect that stopped by itself: batch 13)
     return m.Tick(*tick, *out);
 }
 

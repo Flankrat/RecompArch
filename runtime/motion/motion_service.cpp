@@ -196,6 +196,34 @@ int MotionService::Tick(const RaMotionTick& tick, RaMotionOut& out)
     if (cameraUsed) out.source = RA_BODY_CAMERA;
     m_cameraDriving = cameraUsed;
 
+    // A real sensor's bodies replace the posed ones (batch 13): the game's own detectors read them
+    // (race[] stays empty: nothing is answered from the pad), and its depth picture is the sensor's.
+    // A sensor that sees nobody gives no skeleton, as a real Kinect would.
+    m_sensorTick = false;
+    if (m_sensor)
+    {
+        std::vector<Body> seen;
+        uint64_t seenUs = 0;
+        if (!m_sensor->Bodies(seen, seenUs)) seen.clear();
+        ExpireBodies(seen, seenUs, SensorNowUs());
+        const auto chosen = m_slots.Assign(seen);
+        m_bodies.clear();
+        for (uint32_t slot = 0; slot < RA_MOTION_PLAYERS; slot++)
+            if (chosen[slot])
+            {
+                Body b = *chosen[slot];
+                b.enrollment = m_players[slot].hand.Enrollment();
+                m_bodies.push_back(b);
+            }
+        for (uint32_t i = 0; i < RA_MOTION_PLAYERS; i++)
+        {
+            out.race[i] = RaMotionRace{};
+            out.menu[i] = RaMotionMenu{};
+        }
+        out.source = RA_BODY_SENSOR;
+        m_sensorTick = true;
+    }
+
     // At most two tracked skeletons, whatever happened above (K4).
     m_slots.Retain(m_bodies);
     std::array<const Body*, RA_MOTION_PLAYERS> list{};
@@ -208,6 +236,22 @@ int MotionService::Depth(RaMotionDepth& io)
 {
     if (io.struct_size < sizeof(RaMotionDepth)) return RA_ERR_ARGS;
     std::lock_guard g(m_lock);
+    if (m_sensorTick)
+    {
+        // the sensor's own picture (320x240), as the game asks for it (80x60 / 320x240 / 640x480:
+        // nearest pixel); before its first picture, an empty one (no reading anywhere)
+        const bool size = (io.width == 80 && io.height == 60) || (io.width == 320 && io.height == 240) ||
+                          (io.width == 640 && io.height == 480);
+        if (!io.pixels || !size) return RA_ERR_ARGS;
+        if (!m_sensor->Depth(m_sensorDepth) || m_sensorDepth.size() != size_t(sensor::kDepthWidth) * sensor::kDepthHeight)
+            m_sensorDepth.assign(size_t(sensor::kDepthWidth) * sensor::kDepthHeight, 0);
+        const uint32_t pitch = io.pitch ? io.pitch : io.width;
+        for (uint32_t y = 0; y < io.height; y++)
+            for (uint32_t x = 0; x < io.width; x++)
+                io.pixels[size_t(y) * pitch + x] =
+                    m_sensorDepth[size_t(y * sensor::kDepthHeight / io.height) * sensor::kDepthWidth + x * sensor::kDepthWidth / io.width];
+        return RA_OK;
+    }
     std::array<const Joints*, RA_MOTION_PLAYERS> list{};
     size_t n = 0;
     for (const Body& b : m_bodies)
@@ -224,6 +268,20 @@ int MotionService::BodyFrame(RaBodyFrame& out)
     std::array<const Body*, RA_MOTION_PLAYERS> list{};
     for (size_t i = 0; i < m_bodies.size() && i < list.size(); i++) list[i] = &m_bodies[i];
     BuildBodyFrame(out, m_timeUs, list.data(), m_bodies.size());
+    if (m_sensorTick) out.source = RA_BODY_SENSOR;
     return RA_OK;
+}
+
+void MotionService::SetSensor(std::shared_ptr<BodySensor> sensor)
+{
+    std::lock_guard g(m_lock);
+    m_sensor = std::move(sensor);
+    if (!m_sensor) m_sensorDepth.clear();
+}
+
+bool MotionService::HasSensor()
+{
+    std::lock_guard g(m_lock);
+    return m_sensor != nullptr;
 }
 }  // namespace motion

@@ -602,12 +602,18 @@ if(WIN32 OR LINUX)
     # recomparch_motion_test: Kinect input made from the controls (runtime/motion, batch 9 prep):
     # the NUI skeleton frame's layout, every race action and its pose, the two-skeleton cap, the
     # menu hand cursor, voice buttons, smoothing and the depth picture (tools/motion_test)
+    # Batch 13 adds the real-Kinect side (tools/motion_test/sensor_test.cpp): the depth
+    # conversions, the skeleton built from a pose and depth, the slot cap with a sensor, and the
+    # off-by-default rule (no driver loaded, no pose model opened while the mode is Controller),
+    # on made-up sensor pictures through a made-up driver.
     file(GLOB RECOMP_MOTION_SOURCES CONFIGURE_DEPENDS runtime/motion/*.cpp)
     # (no camera in the tests: the "none" backend; pictures come from files)
     recomp_motion_sources(RECOMP_MOTION_SOURCES none)
-    add_executable(recomparch_motion_test tools/motion_test/main.cpp ${RECOMP_MOTION_SOURCES})
+    add_executable(recomparch_motion_test tools/motion_test/main.cpp tools/motion_test/sensor_test.cpp ${RECOMP_MOTION_SOURCES})
     target_include_directories(recomparch_motion_test PRIVATE runtime)
     recomp_pose_target(recomparch_motion_test)
+    find_package(Threads REQUIRED)
+    target_link_libraries(recomparch_motion_test PRIVATE ${CMAKE_DL_LIBS} Threads::Threads)
     if(MSVC_FRONTEND)
         target_compile_options(recomparch_motion_test PRIVATE /EHsc /utf-8 /std:c++latest)
     else()
@@ -1084,6 +1090,8 @@ endif()
 # from runtime/platform/ (picked below)
 file(GLOB_RECURSE RUNTIME_SOURCES CONFIGURE_DEPENDS runtime/*.cpp)
 list(FILTER RUNTIME_SOURCES EXCLUDE REGEX "/runtime/(install|platform)/")
+# (the Kinect driver library's own files: cmake/kinect.cmake)
+list(FILTER RUNTIME_SOURCES EXCLUDE REGEX "/runtime/motion/kinect_driver/")
 # compiled into each game's library, not into the program (tools/build_game_dll.py)
 list(FILTER RUNTIME_SOURCES EXCLUDE REGEX "/(game|hot)_dll_support[.]cpp$")
 if(WIN32)
@@ -1209,6 +1217,12 @@ if(NOT ANDROID)
     target_compile_definitions(RecompArch PRIVATE __LIBUSB__)
     if(WIN32)
         target_link_libraries(RecompArch PRIVATE cfgmgr32)   # (USB device names: usb_utils.cpp)
+    endif()
+    # The Kinect driver library (batch 13, cmake/kinect.cmake): built with the program, never
+    # linked into it; the program loads it only when the player chose a Kinect for a game
+    if(WIN32 OR (UNIX AND NOT APPLE))
+        include(cmake/kinect.cmake)
+        add_dependencies(RecompArch recomparch_kinect)
     endif()
 endif()
 # A development build also builds the library of each game whose code is in generated/,

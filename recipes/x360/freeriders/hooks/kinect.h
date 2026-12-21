@@ -105,6 +105,13 @@ void PublishRace(const RaMotionRace race[RA_MOTION_PLAYERS], u32 players);
 void TakeRaceFrame();
 FrameRace RaceFrame();      // (a copy; any thread)
 u32 PlayersInFrame();       // 1 or 2: skeletons the last sensor frame had
+// The last skeleton frame came from a real sensor (the host's RA_BODY_SENSOR: a Kinect the
+// player chose for the game, batch 13; a webcam's RA_BODY_CAMERA is not one: its race actions
+// still come from the host). Then the game's own detectors, its race preparation's
+// body measurements and its own steering filter run untouched, as on a console: nothing is
+// answered from the controls.
+bool SensorBody();
+bool SetSensorBody(bool on);   // (the skeleton hook, per frame; returns what it was)
 
 // One game frame passed (the input update): the frame count the menus' "seen lately" checks use.
 u32 GameFrame();

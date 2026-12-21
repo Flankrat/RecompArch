@@ -56,6 +56,13 @@ Copy-Item $exe $dist -Force
 $vkd3d = Join-Path $outDir "libvkd3d-shader-1.dll"
 if (Test-Path $vkd3d) { Copy-Item $vkd3d $dist -Force; "  + libvkd3d-shader-1.dll" }
 else { Write-Warning "no out\libvkd3d-shader-1.dll: this package has no Vulkan or OpenGL" }
+# the Kinect driver library and its libusb (batch 13, cmake/kinect.cmake): loaded only when a
+# player picks a Kinect for a game; libusb (LGPL-2.1) is a library of its own, replaceable
+foreach ($lib in 'recomparch_kinect.dll', 'libusb-1.0.dll') {
+    $p = Join-Path $outDir $lib
+    if (Test-Path $p) { Copy-Item $p $dist -Force; "  + $lib" }
+    else { Write-Warning "no out\$lib`: this package has no real-Kinect support" }
+}
 # the hub's updater (runtime/ui/updater.h): installs a downloaded update while the hub is closed
 $updater = Join-Path $outDir "RecompArch-Updater.exe"
 if ($App -eq 'RecompArch' -and (Test-Path $updater)) { Copy-Item $updater $dist -Force }

@@ -57,6 +57,10 @@ if [ -z "$appdir" ]; then
     else
         echo "Warning: no out/pose/libonnxruntime.so.1: no webcam body tracking in the AppImage" >&2
     fi
+    # the Kinect driver library and its libusb (batch 13): loaded only when a Kinect is picked for a game
+    for lib in librecomparch_kinect.so libusb-1.0.so; do
+        [ -f "$root/out/$lib" ] && cp -L "$root/out/$lib" "$appdir/usr/bin/" || echo "Warning: no out/$lib: no real-Kinect support" >&2
+    done
 
     cat > "$appdir/AppRun" <<'EOF'
 #!/bin/sh

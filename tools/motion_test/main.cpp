@@ -24,6 +24,9 @@
 
 using namespace motion;
 
+// sensor_test.cpp: the real-Kinect half (batch 13), with this file's Check
+void TestSensors(void (*check)(bool, const std::string&), const char* argv0);
+
 namespace
 {
 int s_failures = 0, s_checks = 0;
@@ -698,7 +701,7 @@ void TestDepth()
 }
 }  // namespace
 
-int main()
+int main(int, char** argv)
 {
     TestLayout();
     TestRaceTable();
@@ -709,6 +712,7 @@ int main()
     TestVoice();
     TestSmoothing();
     TestDepth();
+    TestSensors(Check, argv[0]);   // (sensor_test.cpp: a real Kinect's side, batch 13)
     std::printf("%s: %d checks, %d failed\n", s_failures ? "FAILED" : "PASSED", s_checks, s_failures);
     return s_failures ? 1 : 0;
 }

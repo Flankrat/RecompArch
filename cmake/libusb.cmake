@@ -83,3 +83,22 @@ else()
     target_include_directories(usb BEFORE PUBLIC ${_lu} PRIVATE ${libusb_BINARY_DIR})
 endif()
 set(RECOMP_LIBUSB_LICENSE ${libusb_SOURCE_DIR}/COPYING)
+
+# The same libusb as a SHARED library of its own (libusb-1.0.dll / libusb-1.0.so, beside the
+# program) for the Kinect driver library (cmake/kinect.cmake, batch 13): the LGPL-2.1 code in a
+# library a player can replace with their own build. Built only as the Kinect library's
+# dependency (EXCLUDE_FROM_ALL).
+get_target_property(_usb_sources usb SOURCES)
+add_library(usb_shared SHARED EXCLUDE_FROM_ALL ${_usb_sources})
+if(WIN32)
+    # (libusb's own export list: every libusb_* call)
+    target_sources(usb_shared PRIVATE ${_lu}/libusb-1.0.def)
+    target_include_directories(usb_shared BEFORE PUBLIC ${_lu} PRIVATE ${libusb_SOURCE_DIR}/msvc)
+    target_compile_options(usb_shared PRIVATE -Wno-everything)
+    set_target_properties(usb_shared PROPERTIES OUTPUT_NAME libusb-1.0)
+else()
+    target_link_libraries(usb_shared PRIVATE Threads::Threads)
+    target_compile_options(usb_shared PRIVATE -w)
+    target_include_directories(usb_shared BEFORE PUBLIC ${_lu} PRIVATE ${libusb_BINARY_DIR})
+    set_target_properties(usb_shared PROPERTIES OUTPUT_NAME usb-1.0)
+endif()

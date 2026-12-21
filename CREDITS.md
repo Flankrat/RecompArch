@@ -112,8 +112,9 @@ under GPL-2.0-or-later is tagged `last-gpl2-or-later`); see
 - **[Free Riders Recompiled](https://github.com/YuutaTsubasa/Free-Riders-Recompiled)** by
   YuutaTsubasa, knuckleslee and contributors (GPL-3.0-or-later): Kinect / NUI emulation
   research for Sonic Free Riders and the pad mapping for every race action that its players
-  tested. RecompArch's Kinect input without a sensor (`runtime/motion/`) copies or adapts these
-  parts of it (commit e2ea76b3); each file says so at the top, with FRR's copyright and licence,
+  tested, and how a Kinect's cameras become a skeleton without Microsoft's runtime.
+  RecompArch's Kinect input (`runtime/motion/`: without a sensor, and with a real Kinect on its
+  open driver) copies or adapts these parts of it (commit e2ea76b3); each file says so at the top, with FRR's copyright and licence,
   and lists what was changed:
 
   | RecompArch | From Free Riders Recompiled (`src/...`) | How |
@@ -131,6 +132,10 @@ under GPL-2.0-or-later is tagged `last-gpl2-or-later`); see
   | `runtime/motion/pose_filter.h`, `pose_filter.cpp` | `pose_smoothing.h/.cpp`, `pose_stability.h/.cpp` (`PoseStabilizer`) | adapted: the 1-Euro smoothing and the limb stabiliser |
   | `runtime/motion/camera_race.h`, `camera_race.cpp` | `camera_race_motion.h`, `camera_arm_activity.h`, `camera_leg_activity.h`, `camera_overthrow.h` | adapted: lean, crouch / jump, lean forward, brake, kick and throw from the body; reading the sensor's skeleton and handing out family.h's race actions (`CameraRaceInput`) is RecompArch's own |
   | `runtime/motion/camera_player.h`, `camera_player.cpp` | `camera_player.h`, `camera_player.cpp`, `camera_input.h` (`CameraInputSelection`) | adapted: the camera's worker thread, the pad taking over; the off switch, preview copy and test hooks are RecompArch's own |
+  | `runtime/motion/sensor_depth.h`, `sensor_depth.cpp` (batch 13: a real Kinect) | `kinect_depth_body.h`, `kinect_depth_body.cpp`, `kinect_v2_depth.h`, `kinect_v2_depth.cpp` | adapted: the skeleton from the pose model's landmarks placed on the depth picture (with FRR's measured joint places for a v1 / v2 runtime), the colour-to-depth grid, the player cut, the depth-and-player format, the halving of libfreenect's depth, and a Kinect v2's depth moved into a virtual v1 (FRR's fit and sensor views; its player and ideal views are not carried) |
+  | `runtime/motion/sensor_smooth.h`, `sensor_smooth.cpp` | `nui_transform_smooth.h`, `nui_transform_smooth.cpp`, `kinect_smoothing.h`, `kinect_smoothing.cpp` | adapted: the Kinect library's NuiTransformSmooth (Holt smoothing with a jitter radius), on RecompArch's bodies |
+  | `runtime/motion/sensor_kinect.h`, `sensor_kinect.cpp` (`Tracker`) | `kinect_sensor_freenect.cpp` (`FreenectKinect::track`), `kinect_sensor_freenect2.cpp` (`FreenectKinectV2::run`) | adapted: the tracking steps on a driver's pictures; the library loading, the worker and the service's side are RecompArch's own |
+  | `runtime/motion/kinect_driver/driver_freenect.cpp`, `driver_freenect2.cpp` (the Kinect driver library) | `kinect_sensor_freenect.cpp`, `kinect_sensor_freenect2.cpp` | adapted: the libfreenect / libfreenect2 device code, for Windows and Linux, cameras only |
 
   `runtime/motion/camera_gate.*` (the camera rules) and the hub's camera page
   (`runtime/ui/camera_ui.*`) are RecompArch's own.
@@ -184,9 +189,12 @@ under GPL-2.0-or-later is tagged `last-gpl2-or-later`); see
 | [vkd3d-shader](https://gitlab.winehq.org/wine/vkd3d) (Linux: linked; Windows: libvkd3d-shader-1.dll, built unchanged from its 2.1 release with `tools/build_vkd3d_windows.sh`) | shader compilation for the Vulkan and OpenGL backends | LGPL-2.1-or-later |
 | [xdelta3](https://github.com/jmacd/xdelta-gpl) by Joshua MacDonald (its GPL line, v3.1.0) | applying the xdelta/VCDIFF patches a mod brings | GPL-2.0-or-later |
 | [mGBA](https://mgba.io) by Vicki Pfau and contributors (the commit Dolphin's submodule pins) | the integrated GBA | MPL-2.0 |
-| [libusb](https://libusb.info) (1.0.29, as Dolphin's) (Windows, Linux) | USB passthrough of real devices to Wii games | LGPL-2.1-or-later |
 | [ONNX Runtime](https://github.com/microsoft/onnxruntime) 1.30.0 by Microsoft (Windows, Linux, Android; in `pose/`, loaded only when a game's Kinect input is Webcam) | running the webcam's pose models | MIT (+ its ThirdPartyNotices, shipped in `licenses/`) |
 | MediaPipe person detection and pose models (`person_detection_mediapipe_2023mar.onnx`, `pose_estimation_mediapipe_2023mar.onnx`), from Google's [MediaPipe](https://github.com/google-ai-edge/mediapipe), converted by [OpenCV Zoo](https://github.com/opencv/opencv_zoo) (commit 47534e27) | finding the player's body in the webcam's picture | Apache-2.0 |
+| [libusb](https://libusb.info) (1.0.29, as Dolphin's) (Windows, Linux) | USB passthrough of real devices to Wii games; for the Kinect driver library, the same libusb built as a library of its own (`libusb-1.0.dll` / `libusb-1.0.so`) | LGPL-2.1-or-later |
+| [libfreenect](https://github.com/OpenKinect/libfreenect) by the OpenKinect contributors (0.7.5; inside `recomparch_kinect`, Windows, Linux) | a real Kinect for Xbox 360 (its cameras), when a player chooses one for a game | Apache-2.0 option of its Apache-2.0 OR GPL-2.0 licence |
+| [libfreenect2](https://github.com/OpenKinect/libfreenect2) by the OpenKinect contributors (0.2.1, CPU depth pipeline; inside `recomparch_kinect`, Windows, Linux) | a real Kinect for Xbox One (its cameras), when a player chooses one for a game | Apache-2.0 option of its Apache-2.0 OR GPL-2.0 licence |
+| [stb_image](https://github.com/nothings/stb) by Sean Barrett and contributors (inside `recomparch_kinect`) | decoding the Kinect for Xbox One's JPEG colour pictures | public domain (or MIT, its choice) |
 | [glslang](https://github.com/KhronosGroup/glslang) (vulkan-sdk-1.4.341.0; the GLSL front end only) | compiling the post-processing shaders (Dolphin's GLSL format) to SPIR-V | BSD-3-Clause, BSD-2-Clause, MIT and Apache-2.0 (SPIRV-Tools' `hex_float.h` / `bitutils.h`), in its `LICENSE.txt`; its generated parser carries Bison's GPL-3.0 notice with Bison's exception, which lets it be used under any licence |
 | [SPIRV-Cross](https://github.com/KhronosGroup/SPIRV-Cross) (vulkan-sdk-1.4.341.0; core, GLSL and HLSL writers) | turning those shaders into HLSL/GLSL for each backend | MIT option of its Apache-2.0 OR MIT licence |
 | [Vulkan-Headers](https://github.com/KhronosGroup/Vulkan-Headers), [SPIRV-Headers](https://github.com/KhronosGroup/SPIRV-Headers) (build) | headers | MIT option of their dual licence |
