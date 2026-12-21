@@ -187,7 +187,8 @@ Linux program (SDL3; Direct3D 11 through dxvk-native, Vulkan or OpenGL), with it
 kit: **Build the game's code** makes the game's `.so` library on Linux itself. Installed
 games, saves and settings stay in its folder, as on Windows. The Windows build also runs
 under Proton or Wine. Requirements, the Steam Deck setup and troubleshooting are in
-[docs/linux.md](docs/linux.md). The Xbox and Xbox 360 cores are Windows-only so far.
+[docs/linux.md](docs/linux.md). Xbox 360 games play on Linux too, from a build with the cores
+(below), in a window of their own drawn with Vulkan; the original Xbox core is Windows-only so far.
 
 **Game > Add to Steam** (Windows and Linux) puts the chosen game in your Steam library as a
 non-Steam game, with its box art: starting it from Steam (Big Picture, the Steam Deck's Game
@@ -539,9 +540,14 @@ also needs its recompiled code first: `python cores/xbox/generate.py <game> --to
 folder>`, Python with `capstone`); the programs land in `out/cores/x360/` and `out/cores/xbox/`,
 where the launcher starts them. `-DRECOMP_CORE_GAMES=<game>` builds only that one. Without any
 game the build makes the cores' self-tests (`recomparch_x360_check`, `recomparch_xbox_check` in
-`build/<preset>/cores/`), which CI runs. On Linux the Xbox 360 core builds too (the original
-Xbox core's programs are Windows programs). Details for every core, and how to add a game, are
-in [docs/adding-a-game.md](docs/adding-a-game.md).
+`build/<preset>/cores/`), which CI runs. On Linux the Xbox 360 core builds too
+(`cmake --preset linux-clang -DRECOMP_BUILD_CORES=ON`): each game's console family library is
+`out/cores/x360/<program>_family/recomparch_x360.so` next to ReXGlue's `.so` files, and the hub
+plays it in its game process with the frames shown in a window of the game's own (Vulkan: frames
+imported from ReXGlue when the graphics card can share them, else copied through memory, as on
+Mesa's software lavapipe). The original Xbox core's programs are Windows programs for now.
+Details for every core, and how to add a game, are in
+[docs/adding-a-game.md](docs/adding-a-game.md).
 
 ## How it works (GameCube and Wii)
 

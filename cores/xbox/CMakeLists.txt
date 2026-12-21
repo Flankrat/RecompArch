@@ -86,16 +86,26 @@ add_subdirectory("${XBOXRECOMP_DIR}" xboxrecomp)
 # No game needed: the toolkit's libraries build and link with this project
 add_executable(recomparch_xbox_check selftest/main.c)
 # (xboxrecomp's input layer too, as a game's program links it)
-target_link_libraries(recomparch_xbox_check PRIVATE xbox_kernel xbox_input xinput)
+if(WIN32)
+    target_link_libraries(recomparch_xbox_check PRIVATE xbox_kernel xbox_input xinput)
+else()
+    # Linux (batch 11 of the Xbox cores plan): every runtime library, as a game links them
+    # (xboxrecomp's umbrella target: SDL2, OpenGL, OpenSSL), so CI shows they build and
+    # link here with the pinned clang
+    target_link_libraries(recomparch_xbox_check PRIVATE xboxrecomp)
+endif()
 target_include_directories(recomparch_xbox_check PRIVATE "${XBOXRECOMP_DIR}/src/input" "${XBOXRECOMP_DIR}/src")
 # The console family library's own code and the boot compiled without any game too (CI has no
 # game): a change that breaks them is caught there, not only on a PC with a game set up. (Not
-# linked: the boot needs a game's recompiled code.)
-add_library(recomparch_xbox_family_compile OBJECT host/family.c host/boot.c)
-target_compile_definitions(recomparch_xbox_family_compile PRIVATE RX_TITLE="compile check" RX_RELEASE="none")
-target_include_directories(recomparch_xbox_family_compile PRIVATE "${RECOMPARCH_ROOT}/runtime/family"
-                           "${CMAKE_CURRENT_SOURCE_DIR}/host" "${XBOXRECOMP_DIR}/include")
-target_link_libraries(recomparch_xbox_family_compile PRIVATE xboxrecomp)
+# linked: the boot needs a game's recompiled code.) Windows only: both are Win32 code for now
+# (Linux: cores/xbox/game.cmake lists what they need).
+if(WIN32)
+    add_library(recomparch_xbox_family_compile OBJECT host/family.c host/boot.c)
+    target_compile_definitions(recomparch_xbox_family_compile PRIVATE RX_TITLE="compile check" RX_RELEASE="none")
+    target_include_directories(recomparch_xbox_family_compile PRIVATE "${RECOMPARCH_ROOT}/runtime/family"
+                               "${CMAKE_CURRENT_SOURCE_DIR}/host" "${XBOXRECOMP_DIR}/include")
+    target_link_libraries(recomparch_xbox_family_compile PRIVATE xboxrecomp)
+endif()
 
 include(game.cmake)
 # the programs' icons from their games (RecompArch's cmake/game_icon.cmake); the resource

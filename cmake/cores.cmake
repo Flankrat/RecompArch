@@ -138,14 +138,38 @@ ExternalProject_Add(core_x360
     BUILD_ALWAYS ON)
 set(_core_targets core_x360)
 
-# ---- original Xbox: cores/xbox with xboxrecomp (Windows programs) ----
-# clang-cl, lld-link, llvm-lib, llvm-mt, llvm-rc of the pinned LLVM (as this program's own build)
+# ---- original Xbox: cores/xbox with xboxrecomp ----
+# Windows: clang-cl, lld-link, llvm-lib, llvm-mt, llvm-rc of the pinned LLVM (as this program's own
+# build). Linux (batch 11): clang and lld of the pinned LLVM; xboxrecomp's POSIX runtime libraries
+# (SDL2, OpenGL through libepoxy, OpenSSL) and the self-test build, the games' console family
+# libraries not yet (cores/xbox/game.cmake says what is missing).
+if(RECOMP_XBOXRECOMP_SRC)
+    file(TO_CMAKE_PATH "${RECOMP_XBOXRECOMP_SRC}" _xboxrecomp_src)
+elseif(WIN32 OR (UNIX AND NOT ANDROID AND NOT APPLE))
+    _recomp_core_source(xboxrecomp _xboxrecomp_src)
+endif()
+if(UNIX AND NOT ANDROID AND NOT APPLE)
+    ExternalProject_Add(core_xbox
+        SOURCE_DIR "${CMAKE_SOURCE_DIR}/cores/xbox"
+        BINARY_DIR "${_cores}/xbox-build"
+        DOWNLOAD_COMMAND "" UPDATE_COMMAND "" INSTALL_COMMAND ""
+        CMAKE_GENERATOR Ninja
+        CMAKE_ARGS
+            -DCMAKE_BUILD_TYPE=Release
+            "-DCMAKE_C_COMPILER=${_llvm}/clang"
+            "-DCMAKE_CXX_COMPILER=${_llvm}/clang++"
+            -DCMAKE_EXE_LINKER_FLAGS=-fuse-ld=lld
+            -DCMAKE_SHARED_LINKER_FLAGS=-fuse-ld=lld
+            "-DCMAKE_AR=${_llvm}/llvm-ar"
+            "-DCMAKE_RANLIB=${_llvm}/llvm-ranlib"
+            "-DXBOXRECOMP_DIR=${_xboxrecomp_src}"
+            "-DRECOMP_XBOX_OUT_DIR=${RECOMP_OUT_DIR}/cores/xbox"
+            "-DRECOMP_GAMES=${_core_games}"
+        LIST_SEPARATOR |
+        BUILD_ALWAYS ON)
+    list(APPEND _core_targets core_xbox)
+endif()
 if(WIN32)
-    if(RECOMP_XBOXRECOMP_SRC)
-        file(TO_CMAKE_PATH "${RECOMP_XBOXRECOMP_SRC}" _xboxrecomp_src)
-    else()
-        _recomp_core_source(xboxrecomp _xboxrecomp_src)
-    endif()
     ExternalProject_Add(core_xbox
         SOURCE_DIR "${CMAKE_SOURCE_DIR}/cores/xbox"
         BINARY_DIR "${_cores}/xbox-build"

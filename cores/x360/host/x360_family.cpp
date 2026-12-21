@@ -74,6 +74,7 @@
 #include <atomic>
 #include <cctype>
 #include <chrono>
+#include <condition_variable>
 #include <cstddef>
 #include <cstdio>
 #include <cstdlib>
@@ -236,6 +237,10 @@ void LogDrain() {
   }
 }
 #else
+// Linux, Android: this library, ReXGlue's and the host share ONE C library and so one stdout:
+// pointing it at a pipe would take the host's own log and "@@hub" lines with it. ReXGlue's lines
+// reach the host through the logger's sink above (log.console=false: none are printed); what
+// little else is printed (SDL's own messages) stays on the process's stdout / stderr.
 bool LogStart() { return true; }
 void LogDrain() {}
 #endif
@@ -248,6 +253,49 @@ void LogDrain() {}
 //                             (VulkanTargets: ReXGlue imports them and copies each frame into one),
 //                             elsewhere images and timeline semaphores ReXGlue exports as file
 //                             descriptors -> RA_FRAME_VULKAN_EXPORTED with the handles' kind
+//   through memory (patch 0030) a graphics card that can share neither images nor semaphores
+//                             with another device (Mesa's software lavapipe, as in WSL): the
+//                             pixels themselves -> RA_FRAME_CPU_BGRA8 (converted below)
+
+// A frame through memory (ReXGlue's kHostMemory: the guest output's own format,
+// VK_FORMAT_A2B10G10R10_UNORM_PACK32, i.e. red in the low 10 bits, then green, blue, 2 bits of
+// alpha) as 8-bit blue, green, red, x for the host's compositor, which copies it during present():
+// so the buffer is ours again right after
+void PresentFromMemory(const rex::gpu::ExportedFrame& e) {
+  constexpr uint32_t kA2B10G10R10 = 64;   // (VkFormat)
+  if (e.format != kA2B10G10R10 || !e.pixels || e.row_pitch < e.width * 4) {
+    static bool said = false;
+    if (!said) Log(RA_LOG_WARN, "a frame through memory in format " + std::to_string(e.format) + " can't be shown");
+    said = true;
+    return;
+  }
+  static std::vector<uint32_t> bgra;   // (the guest output thread only)
+  bgra.resize((size_t)e.width * e.height);
+  for (uint32_t y = 0; y < e.height; y++) {
+    const uint32_t* src = reinterpret_cast<const uint32_t*>(static_cast<const uint8_t*>(e.pixels) + (size_t)e.row_pitch * y);
+    uint32_t* dst = bgra.data() + (size_t)e.width * y;
+    for (uint32_t x = 0; x < e.width; x++) {
+      const uint32_t p = src[x];
+      // the top 8 of each 10 bits: red to bits 16-23, green to 8-15, blue to 0-7
+      dst[x] = 0xFF000000u | (((p >> 2) & 0xFF) << 16) | (((p >> 12) & 0xFF) << 8) | ((p >> 22) & 0xFF);
+    }
+  }
+  RaFrame f{};
+  f.struct_size = sizeof(f);
+  f.kind = RA_FRAME_CPU_BGRA8;
+  f.width = e.width;
+  f.height = e.height;
+  f.aspect = e.display_aspect_x && e.display_aspect_y ? (float)e.display_aspect_x / (float)e.display_aspect_y : 0.0f;
+  f.pixels = bgra.data();
+  f.pitch = e.width * 4;
+  f.done_us = e.submit_time_ns / 1000;
+  const int r = g_host->present(g_host, &f);
+  if (r != RA_OK) {
+    static int said = 0;
+    if (said++ < 3) Log(RA_LOG_WARN, "the hub could not take a frame (" + std::to_string(r) + ")");
+  }
+}
+
 void FrameSink(const rex::gpu::ExportedFrame& e, void*) {
   if (!g_host) return;
   const bool vulkan = e.api == rex::gpu::FrameExportApi::kVulkan;
@@ -259,6 +307,11 @@ void FrameSink(const rex::gpu::ExportedFrame& e, void*) {
   }
   // (the fields a ReXGlue with patch 0002 adds; a 0001-only ReXGlue gives Direct3D 12 frames only)
   const bool hasHandleType = e.struct_size >= offsetof(rex::gpu::ExportedFrame, driver_uuid) + sizeof(e.driver_uuid);
+  const bool hasPixels = e.struct_size >= offsetof(rex::gpu::ExportedFrame, row_pitch) + sizeof(e.row_pitch);
+  if (hasHandleType && hasPixels && e.handle_type == (uint32_t)rex::gpu::FrameHandleType::kHostMemory) {
+    PresentFromMemory(e);
+    return;
+  }
   RaFrame f{};
   f.struct_size = sizeof(f);
   f.kind = vulkan ? RA_FRAME_VULKAN_EXPORTED : RA_FRAME_D3D12_FENCED;
@@ -613,13 +666,23 @@ class HostUIDriver final : public rex::ui::IUIDriver {
       DispatchMessageW(&msg);
     }
 #else
-    std::this_thread::sleep_for(std::chrono::milliseconds(timeout_ms < 50 ? timeout_ms : 50));
+    // (no window messages here: the host's main thread keeps its window's events; this only
+    // waits, a WakeUp ends the wait at once)
+    std::unique_lock lock(wakeLock_);
+    wakeCv_.wait_for(lock, std::chrono::milliseconds(timeout_ms < 50 ? timeout_ms : 50), [this] { return woken_; });
+    woken_ = false;
 #endif
     return true;
   }
   void WakeUp() override {
 #ifdef _WIN32
     SetEvent(wake_);
+#else
+    {
+      std::lock_guard lock(wakeLock_);
+      woken_ = true;
+    }
+    wakeCv_.notify_one();
 #endif
   }
   rex::Result<rex::u32> ShowMessageBox(rex::MessageType, std::string_view title, std::string_view body,
@@ -653,6 +716,10 @@ class HostUIDriver final : public rex::ui::IUIDriver {
   }
 #ifdef _WIN32
   HANDLE wake_ = nullptr;
+#else
+  std::mutex wakeLock_;
+  std::condition_variable wakeCv_;
+  bool woken_ = false;
 #endif
 };
 
@@ -981,6 +1048,9 @@ int FamilyStart(RaGame*) {
   // (no SDL audio anywhere, also if something opened it: the host owns the sound)
   _putenv_s("SDL_AUDIO_DRIVER", "dummy");
   _putenv_s("SDL_AUDIODRIVER", "dummy");
+#else
+  setenv("SDL_AUDIO_DRIVER", "dummy", 1);
+  setenv("SDL_AUDIODRIVER", "dummy", 1);
 #endif
   if (const char* crash = std::getenv("RECOMP_X360_TEST_CRASH_AFTER"); crash && std::atoi(crash) > 0) CrashLater(std::atoi(crash));
 
@@ -1073,7 +1143,13 @@ void OnInit() {
   HMODULE gpu = GetModuleHandleW(L"rexgpu.dll");
   const auto find = [gpu](const char* name) { return gpu ? reinterpret_cast<void*>(GetProcAddress(gpu, name)) : nullptr; };
 #else
-  const auto find = [](const char* name) { return dlsym(RTLD_DEFAULT, name); };
+  // (ReXGlue loads its module libraries without RTLD_GLOBAL, so the name isn't in the global
+  // scope: rexgpu is asked for by its file name, which finds the copy already loaded)
+  void* gpu = dlopen("librexgpu.so", RTLD_NOW | RTLD_NOLOAD);
+  const auto find = [gpu](const char* name) {
+    void* f = gpu ? dlsym(gpu, name) : nullptr;
+    return f ? f : dlsym(RTLD_DEFAULT, name);
+  };
 #endif
   auto set = reinterpret_cast<SetSink>(find("rexgpu_set_frame_sink"));
   if (!set) {

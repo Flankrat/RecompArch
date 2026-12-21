@@ -1,0 +1,972 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// The compositor on Linux (compositor.h): RaHost.present() of family.h with Vulkan, into the
+// game's own window (Linux has no drawing inside the hub's window yet: GameCube/Wii games play in
+// a window of their own there too). Batch 11 of the Xbox cores plan (Dec 2026).
+//
+// The same rules as the Windows compositor (compositor.cpp), learned there:
+//  - present() never waits for the display and never touches the graphics device: it records the
+//    newest frame (a frame not drawn yet is simply replaced) and wakes the drawing thread;
+//  - the drawing thread takes the newest frame, scales it to fit the window keeping its shape
+//    (black bars), and presents;
+//  - every frame that came with a release fence is released, also one that could not be drawn
+//    (no window image, a minimized window): a family's ring of images must never fill up (batch
+//    7: a frame given up without its release stopped the pictures for good). Fence values only
+//    grow, so releasing the newest frame frees the older ones as well.
+//
+// What it shows:
+//   RA_FRAME_CPU_BGRA8          pixels in memory (copied during present()); the original Xbox's
+//                               software rasteriser, and the Xbox 360 when its graphics card can't
+//                               share images (ReXGlue's frames through memory, patch 0030: e.g.
+//                               Mesa's software lavapipe)
+//   RA_FRAME_VULKAN_EXPORTED    with RA_HANDLE_OPAQUE_FD: images and two timeline semaphores a
+//                               Vulkan device of the same graphics card exported as file
+//                               descriptors (the Xbox 360 on Vulkan, ReXGlue patch 0002): imported
+//                               here once per generation; the GPU waits for the family's fence,
+//                               copies (scales) the image into the window's image, then signals
+//                               the release fence
+// Everything is drawn with transfer commands (clear + blit): no shaders, no pipelines.
+// Android keeps the stubs at the end until batch 12 brings its own surface handling.
+#ifndef _WIN32
+#include "family/compositor.h"
+#include "config.h"
+#include "log.h"
+
+#include <cstddef>
+#include <cstdint>
+
+#if !defined(__ANDROID__)
+#include "platform/window.h"
+
+#define VK_NO_PROTOTYPES
+#include <vulkan/vulkan.h>
+
+#include <unistd.h>
+
+#include <algorithm>
+#include <atomic>
+#include <chrono>
+#include <condition_variable>
+#include <cstring>
+#include <map>
+#include <mutex>
+#include <string>
+#include <thread>
+#include <vector>
+
+namespace
+{
+// ---- the Vulkan functions it uses (loaded through the window's loader: SDL's)
+#define RA_VK_GLOBAL(X) X(vkCreateInstance) X(vkEnumerateInstanceVersion)
+#define RA_VK_INSTANCE(X)                                                                                              \
+    X(vkDestroyInstance) X(vkEnumeratePhysicalDevices) X(vkGetPhysicalDeviceProperties)                               \
+    X(vkGetPhysicalDeviceProperties2) X(vkGetPhysicalDeviceFeatures2) X(vkGetPhysicalDeviceQueueFamilyProperties)    \
+    X(vkGetPhysicalDeviceSurfaceSupportKHR) X(vkGetPhysicalDeviceSurfaceCapabilitiesKHR)                             \
+    X(vkGetPhysicalDeviceSurfaceFormatsKHR) X(vkGetPhysicalDeviceSurfacePresentModesKHR)                             \
+    X(vkGetPhysicalDeviceMemoryProperties) X(vkGetPhysicalDeviceFormatProperties)                                    \
+    X(vkEnumerateDeviceExtensionProperties) X(vkCreateDevice) X(vkGetDeviceProcAddr) X(vkDestroySurfaceKHR)
+#define RA_VK_DEVICE(X)                                                                                                \
+    X(vkGetDeviceQueue) X(vkCreateSwapchainKHR) X(vkDestroySwapchainKHR) X(vkGetSwapchainImagesKHR)                   \
+    X(vkAcquireNextImageKHR) X(vkQueuePresentKHR) X(vkCreateCommandPool) X(vkAllocateCommandBuffers)                  \
+    X(vkBeginCommandBuffer) X(vkEndCommandBuffer) X(vkCmdPipelineBarrier) X(vkCmdBlitImage) X(vkCmdClearColorImage)  \
+    X(vkCmdCopyBufferToImage) X(vkQueueSubmit) X(vkCreateFence) X(vkWaitForFences) X(vkResetFences)                  \
+    X(vkCreateSemaphore) X(vkDestroySemaphore) X(vkCreateImage) X(vkDestroyImage) X(vkGetImageMemoryRequirements)    \
+    X(vkAllocateMemory) X(vkFreeMemory) X(vkBindImageMemory) X(vkCreateBuffer) X(vkDestroyBuffer)                    \
+    X(vkGetBufferMemoryRequirements) X(vkBindBufferMemory) X(vkMapMemory) X(vkDeviceWaitIdle)
+#define RA_VK_DEVICE_OPTIONAL(X) X(vkImportSemaphoreFdKHR)
+#define RA_VK_DECLARE(name) PFN_##name name = nullptr;
+RA_VK_GLOBAL(RA_VK_DECLARE)
+RA_VK_INSTANCE(RA_VK_DECLARE)
+RA_VK_DEVICE(RA_VK_DECLARE)
+RA_VK_DEVICE_OPTIONAL(RA_VK_DECLARE)
+PFN_vkGetInstanceProcAddr s_gipa = nullptr;
+
+// ---- the newest frame handed over and not drawn yet (s_frameLock)
+struct Newest
+{
+    uint64_t seq = 0;              // +1 for every frame handed over
+    uint32_t w = 0, h = 0;
+    float aspect = 0;
+    bool gpu = false;              // an exported Vulkan frame (else pixels)
+    std::vector<uint8_t> pixels;   // CPU frames: rows packed, 4 bytes a pixel (B, G, R, x)
+    // exported frames: the frame's handles (the family's numbers), its values and facts
+    intptr_t image = -1, fence = -1, release = -1;
+    uint64_t value = 0, generation = 0, memorySize = 0;
+    uint32_t format = 0;
+};
+std::mutex s_frameLock;
+std::condition_variable s_wake;
+Newest s_newest;
+
+// This side's own copies (dup) of the family's file descriptors of the current generation, made in
+// present(): the family closes its own when it makes new images, maybe before the drawing thread
+// got to them (s_frameLock)
+struct Dups
+{
+    uint64_t generation = ~0ull;
+    std::map<intptr_t, int> images;   // family's descriptor -> ours
+    int fence = -1, release = -1;
+    intptr_t fenceOf = -1, releaseOf = -1;
+    void Close()
+    {
+        for (auto& [k, fd] : images) close(fd);
+        images.clear();
+        if (fence >= 0) close(fence);
+        if (release >= 0) close(release);
+        fence = release = -1;
+        fenceOf = releaseOf = -1;
+    }
+};
+Dups s_dups;
+
+std::atomic<bool> s_started{ false };
+std::atomic<uint64_t> s_shown{ 0 };
+
+// ---- the device (the drawing thread only, after Compositor_Start)
+VkInstance s_instance = VK_NULL_HANDLE;
+VkPhysicalDevice s_gpu = VK_NULL_HANDLE;
+VkDevice s_dev = VK_NULL_HANDLE;
+VkQueue s_queue = VK_NULL_HANDLE;
+uint32_t s_queueFamily = 0;
+VkSurfaceKHR s_surface = VK_NULL_HANDLE;
+VkPhysicalDeviceMemoryProperties s_memory = {};
+uint8_t s_deviceUuid[VK_UUID_SIZE] = {};
+bool s_canImport = false;   // external memory + semaphore file descriptors and timeline semaphores
+VkCommandPool s_pool = VK_NULL_HANDLE;
+VkCommandBuffer s_cmd = VK_NULL_HANDLE;
+VkFence s_done = VK_NULL_HANDLE;
+VkSemaphore s_acquired = VK_NULL_HANDLE;
+
+// the window's swap chain
+VkSwapchainKHR s_swap = VK_NULL_HANDLE;
+VkFormat s_swapFormat = VK_FORMAT_UNDEFINED;
+VkExtent2D s_swapExtent = {};
+std::vector<VkImage> s_swapImages;
+std::vector<VkSemaphore> s_drawn;   // one per window image: signaled by the drawing, waited by the present
+bool s_swapBroken = false;          // can't be made (logged once)
+
+// CPU frames: a buffer the pixels are copied into, and an image they are copied to on the GPU
+VkBuffer s_upload = VK_NULL_HANDLE;
+VkDeviceMemory s_uploadMemory = VK_NULL_HANDLE;
+void* s_uploadMapped = nullptr;
+VkImage s_uploadImage = VK_NULL_HANDLE;
+VkDeviceMemory s_uploadImageMemory = VK_NULL_HANDLE;
+uint32_t s_uploadW = 0, s_uploadH = 0;
+
+// exported frames: the images and both timeline semaphores of one generation, imported once
+struct Imported
+{
+    uint64_t generation = ~0ull;
+    std::map<intptr_t, std::pair<VkImage, VkDeviceMemory>> images;   // by the family's descriptor
+    VkSemaphore fence = VK_NULL_HANDLE, release = VK_NULL_HANDLE;
+    intptr_t fenceOf = -1, releaseOf = -1;
+    bool broken = false;   // could not be imported (logged): nothing can be waited or released
+};
+Imported s_imported;
+
+uint32_t MemoryType(uint32_t bits, VkMemoryPropertyFlags want, VkMemoryPropertyFlags prefer = 0)
+{
+    for (int pass = 0; pass < 2; pass++)
+        for (uint32_t i = 0; i < s_memory.memoryTypeCount; i++)
+        {
+            const VkMemoryPropertyFlags f = s_memory.memoryTypes[i].propertyFlags;
+            if ((bits & (1u << i)) && (f & want) == want && (pass == 1 || (f & prefer) == prefer)) return i;
+        }
+    return UINT32_MAX;
+}
+
+bool HasExtension(const std::vector<VkExtensionProperties>& list, const char* name)
+{
+    for (const VkExtensionProperties& e : list)
+        if (std::strcmp(e.extensionName, name) == 0) return true;
+    return false;
+}
+
+// ---- start: instance, graphics card, device (on the thread that starts the compositor)
+bool CreateDevice()
+{
+    s_gipa = (PFN_vkGetInstanceProcAddr)Window_VulkanGetInstanceProcAddr();
+    if (!s_gipa)
+    {
+        LOG_ERROR("compositor: no Vulkan on this computer (the window's loader has none)");
+        return false;
+    }
+#define RA_VK_LOAD_GLOBAL(name) name = (PFN_##name)s_gipa(VK_NULL_HANDLE, #name);
+    RA_VK_GLOBAL(RA_VK_LOAD_GLOBAL)
+    uint32_t apiVersion = VK_API_VERSION_1_0;
+    if (vkEnumerateInstanceVersion) vkEnumerateInstanceVersion(&apiVersion);
+    // 1.2: timeline semaphores and external memory/semaphores in the core (the exported frames)
+    const uint32_t useVersion = apiVersion >= VK_API_VERSION_1_2 ? VK_API_VERSION_1_2 : VK_API_VERSION_1_0;
+    std::vector<const char*> exts = Window_VulkanInstanceExtensions();
+    VkApplicationInfo app = { VK_STRUCTURE_TYPE_APPLICATION_INFO };
+    app.pApplicationName = "RecompArch compositor";
+    app.apiVersion = useVersion;
+    VkInstanceCreateInfo ici = { VK_STRUCTURE_TYPE_INSTANCE_CREATE_INFO };
+    ici.pApplicationInfo = &app;
+    ici.enabledExtensionCount = (uint32_t)exts.size();
+    ici.ppEnabledExtensionNames = exts.data();
+    if (!vkCreateInstance || vkCreateInstance(&ici, nullptr, &s_instance) != VK_SUCCESS)
+    {
+        LOG_ERROR("compositor: no Vulkan instance");
+        return false;
+    }
+#define RA_VK_LOAD_INSTANCE(name) name = (PFN_##name)s_gipa(s_instance, #name);
+    RA_VK_INSTANCE(RA_VK_LOAD_INSTANCE)
+    uint64_t surface = 0;
+    if (!Window_VulkanCreateSurface(s_instance, &surface))
+    {
+        LOG_ERROR("compositor: no Vulkan surface for the window");
+        return false;
+    }
+    s_surface = (VkSurfaceKHR)surface;
+
+    // the graphics card: one with a queue that draws and presents to the window; a discrete one
+    // first (ReXGlue's automatic choice takes the same order)
+    uint32_t n = 0;
+    vkEnumeratePhysicalDevices(s_instance, &n, nullptr);
+    std::vector<VkPhysicalDevice> gpus(n);
+    vkEnumeratePhysicalDevices(s_instance, &n, gpus.data());
+    std::stable_sort(gpus.begin(), gpus.end(), [](VkPhysicalDevice a, VkPhysicalDevice b) {
+        VkPhysicalDeviceProperties pa, pb;
+        vkGetPhysicalDeviceProperties(a, &pa);
+        vkGetPhysicalDeviceProperties(b, &pb);
+        return (pa.deviceType == VK_PHYSICAL_DEVICE_TYPE_DISCRETE_GPU) > (pb.deviceType == VK_PHYSICAL_DEVICE_TYPE_DISCRETE_GPU);
+    });
+    for (VkPhysicalDevice g : gpus)
+    {
+        uint32_t qn = 0;
+        vkGetPhysicalDeviceQueueFamilyProperties(g, &qn, nullptr);
+        std::vector<VkQueueFamilyProperties> qs(qn);
+        vkGetPhysicalDeviceQueueFamilyProperties(g, &qn, qs.data());
+        for (uint32_t q = 0; q < qn && !s_gpu; q++)
+        {
+            VkBool32 present = VK_FALSE;
+            vkGetPhysicalDeviceSurfaceSupportKHR(g, q, s_surface, &present);
+            if ((qs[q].queueFlags & VK_QUEUE_GRAPHICS_BIT) && present) s_gpu = g, s_queueFamily = q;
+        }
+        if (s_gpu) break;
+    }
+    if (!s_gpu)
+    {
+        LOG_ERROR("compositor: no graphics card can draw into the window");
+        return false;
+    }
+    VkPhysicalDeviceProperties props;
+    vkGetPhysicalDeviceProperties(s_gpu, &props);
+    vkGetPhysicalDeviceMemoryProperties(s_gpu, &s_memory);
+
+    uint32_t en = 0;
+    vkEnumerateDeviceExtensionProperties(s_gpu, nullptr, &en, nullptr);
+    std::vector<VkExtensionProperties> available(en);
+    vkEnumerateDeviceExtensionProperties(s_gpu, nullptr, &en, available.data());
+    std::vector<const char*> dexts = { VK_KHR_SWAPCHAIN_EXTENSION_NAME };
+    VkPhysicalDeviceVulkan12Features f12 = { VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_2_FEATURES };
+    bool timeline = false;
+    if (useVersion >= VK_API_VERSION_1_2 && props.apiVersion >= VK_API_VERSION_1_2 && vkGetPhysicalDeviceFeatures2)
+    {
+        VkPhysicalDeviceFeatures2 f2 = { VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2 };
+        f2.pNext = &f12;
+        vkGetPhysicalDeviceFeatures2(s_gpu, &f2);
+        timeline = f12.timelineSemaphore == VK_TRUE;
+    }
+    const bool fdMemory = HasExtension(available, VK_KHR_EXTERNAL_MEMORY_FD_EXTENSION_NAME);
+    const bool fdSemaphore = HasExtension(available, VK_KHR_EXTERNAL_SEMAPHORE_FD_EXTENSION_NAME);
+    s_canImport = timeline && fdMemory && fdSemaphore;
+    if (s_canImport)
+    {
+        dexts.push_back(VK_KHR_EXTERNAL_MEMORY_FD_EXTENSION_NAME);
+        dexts.push_back(VK_KHR_EXTERNAL_SEMAPHORE_FD_EXTENSION_NAME);
+    }
+    VkPhysicalDeviceVulkan12Features enable12 = { VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_2_FEATURES };
+    enable12.timelineSemaphore = s_canImport ? VK_TRUE : VK_FALSE;
+    const float priority = 1.0f;
+    VkDeviceQueueCreateInfo qci = { VK_STRUCTURE_TYPE_DEVICE_QUEUE_CREATE_INFO };
+    qci.queueFamilyIndex = s_queueFamily;
+    qci.queueCount = 1;
+    qci.pQueuePriorities = &priority;
+    VkDeviceCreateInfo dci = { VK_STRUCTURE_TYPE_DEVICE_CREATE_INFO };
+    dci.pNext = s_canImport ? &enable12 : nullptr;
+    dci.queueCreateInfoCount = 1;
+    dci.pQueueCreateInfos = &qci;
+    dci.enabledExtensionCount = (uint32_t)dexts.size();
+    dci.ppEnabledExtensionNames = dexts.data();
+    if (vkCreateDevice(s_gpu, &dci, nullptr, &s_dev) != VK_SUCCESS)
+    {
+        LOG_ERROR("compositor: no Vulkan device on {}", props.deviceName);
+        return false;
+    }
+#define RA_VK_LOAD_DEVICE(name) name = (PFN_##name)vkGetDeviceProcAddr(s_dev, #name);
+    RA_VK_DEVICE(RA_VK_LOAD_DEVICE)
+    RA_VK_DEVICE_OPTIONAL(RA_VK_LOAD_DEVICE)
+#define RA_VK_CHECK(name) || !name
+    if (false RA_VK_DEVICE(RA_VK_CHECK))
+    {
+        LOG_ERROR("compositor: the Vulkan device lacks a function it needs");
+        return false;
+    }
+    if (s_canImport && !vkImportSemaphoreFdKHR) s_canImport = false;
+    if (vkGetPhysicalDeviceProperties2)
+    {
+        VkPhysicalDeviceIDProperties id = { VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_ID_PROPERTIES };
+        VkPhysicalDeviceProperties2 p2 = { VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PROPERTIES_2 };
+        p2.pNext = &id;
+        vkGetPhysicalDeviceProperties2(s_gpu, &p2);
+        std::memcpy(s_deviceUuid, id.deviceUUID, VK_UUID_SIZE);
+    }
+    vkGetDeviceQueue(s_dev, s_queueFamily, 0, &s_queue);
+
+    VkCommandPoolCreateInfo pci = { VK_STRUCTURE_TYPE_COMMAND_POOL_CREATE_INFO };
+    pci.flags = VK_COMMAND_POOL_CREATE_RESET_COMMAND_BUFFER_BIT;
+    pci.queueFamilyIndex = s_queueFamily;
+    VkCommandBufferAllocateInfo cai = { VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO };
+    cai.level = VK_COMMAND_BUFFER_LEVEL_PRIMARY;
+    cai.commandBufferCount = 1;
+    VkFenceCreateInfo fci = { VK_STRUCTURE_TYPE_FENCE_CREATE_INFO };
+    fci.flags = VK_FENCE_CREATE_SIGNALED_BIT;
+    VkSemaphoreCreateInfo sci = { VK_STRUCTURE_TYPE_SEMAPHORE_CREATE_INFO };
+    if (vkCreateCommandPool(s_dev, &pci, nullptr, &s_pool) != VK_SUCCESS || (cai.commandPool = s_pool, false) ||
+        vkAllocateCommandBuffers(s_dev, &cai, &s_cmd) != VK_SUCCESS || vkCreateFence(s_dev, &fci, nullptr, &s_done) != VK_SUCCESS ||
+        vkCreateSemaphore(s_dev, &sci, nullptr, &s_acquired) != VK_SUCCESS)
+    {
+        LOG_ERROR("compositor: could not make its Vulkan objects");
+        return false;
+    }
+    LOG_INFO("compositor: Vulkan on {} ({}); frames from another Vulkan device {}", props.deviceName,
+             props.deviceType == VK_PHYSICAL_DEVICE_TYPE_CPU ? "software" : "hardware",
+             s_canImport ? "are imported (file descriptors)" : "can't be imported here (only pictures in memory)");
+    return true;
+}
+
+void DestroySwapchain()
+{
+    if (!s_swap) return;
+    vkDeviceWaitIdle(s_dev);
+    for (VkSemaphore s : s_drawn) vkDestroySemaphore(s_dev, s, nullptr);
+    s_drawn.clear();
+    s_swapImages.clear();
+    vkDestroySwapchainKHR(s_dev, s_swap, nullptr);
+    s_swap = VK_NULL_HANDLE;
+}
+
+// The window's swap chain at its current size (made again when the size changed). False: none
+// now (a minimized window has no size)
+bool Swapchain()
+{
+    int cw = 0, ch = 0;
+    Window_ClientSize(cw, ch);
+    if (cw <= 0 || ch <= 0) return false;
+    if (s_swap && (uint32_t)cw == s_swapExtent.width && (uint32_t)ch == s_swapExtent.height) return true;
+    VkSurfaceCapabilitiesKHR caps = {};
+    if (vkGetPhysicalDeviceSurfaceCapabilitiesKHR(s_gpu, s_surface, &caps) != VK_SUCCESS) return false;
+    VkExtent2D ext = caps.currentExtent;
+    if (ext.width == 0xFFFFFFFFu)
+        ext = { std::clamp((uint32_t)cw, caps.minImageExtent.width, caps.maxImageExtent.width),
+                std::clamp((uint32_t)ch, caps.minImageExtent.height, caps.maxImageExtent.height) };
+    if (!ext.width || !ext.height) return false;
+    if (!(caps.supportedUsageFlags & VK_IMAGE_USAGE_TRANSFER_DST_BIT))
+    {
+        if (!s_swapBroken) LOG_ERROR("compositor: the window's images can't be copied into (no TRANSFER_DST)");
+        s_swapBroken = true;
+        return false;
+    }
+    uint32_t fn = 0;
+    vkGetPhysicalDeviceSurfaceFormatsKHR(s_gpu, s_surface, &fn, nullptr);
+    std::vector<VkSurfaceFormatKHR> formats(fn);
+    vkGetPhysicalDeviceSurfaceFormatsKHR(s_gpu, s_surface, &fn, formats.data());
+    if (formats.empty()) return false;
+    VkSurfaceFormatKHR format = formats[0];
+    for (const VkSurfaceFormatKHR& f : formats)
+        if ((f.format == VK_FORMAT_B8G8R8A8_UNORM || f.format == VK_FORMAT_R8G8B8A8_UNORM) &&
+            f.colorSpace == VK_COLOR_SPACE_SRGB_NONLINEAR_KHR)
+        {
+            format = f;
+            break;
+        }
+    // the display's VSync (the hub's setting): FIFO; off: the quickest the window takes
+    VkPresentModeKHR mode = VK_PRESENT_MODE_FIFO_KHR;
+    if (!g_config.vsync)
+    {
+        uint32_t mn = 0;
+        vkGetPhysicalDeviceSurfacePresentModesKHR(s_gpu, s_surface, &mn, nullptr);
+        std::vector<VkPresentModeKHR> modes(mn);
+        vkGetPhysicalDeviceSurfacePresentModesKHR(s_gpu, s_surface, &mn, modes.data());
+        for (VkPresentModeKHR m : { VK_PRESENT_MODE_MAILBOX_KHR, VK_PRESENT_MODE_IMMEDIATE_KHR })
+            if (std::find(modes.begin(), modes.end(), m) != modes.end())
+            {
+                mode = m;
+                break;
+            }
+    }
+    VkCompositeAlphaFlagBitsKHR alpha = VK_COMPOSITE_ALPHA_OPAQUE_BIT_KHR;
+    for (VkCompositeAlphaFlagBitsKHR a : { VK_COMPOSITE_ALPHA_OPAQUE_BIT_KHR, VK_COMPOSITE_ALPHA_INHERIT_BIT_KHR,
+                                           VK_COMPOSITE_ALPHA_PRE_MULTIPLIED_BIT_KHR, VK_COMPOSITE_ALPHA_POST_MULTIPLIED_BIT_KHR })
+        if (caps.supportedCompositeAlpha & a)
+        {
+            alpha = a;
+            break;
+        }
+    uint32_t count = std::max(caps.minImageCount + 1, 2u);
+    if (caps.maxImageCount) count = std::min(count, caps.maxImageCount);
+    VkSwapchainKHR old = s_swap;
+    VkSwapchainCreateInfoKHR sci = { VK_STRUCTURE_TYPE_SWAPCHAIN_CREATE_INFO_KHR };
+    sci.surface = s_surface;
+    sci.minImageCount = count;
+    sci.imageFormat = format.format;
+    sci.imageColorSpace = format.colorSpace;
+    sci.imageExtent = ext;
+    sci.imageArrayLayers = 1;
+    sci.imageUsage = VK_IMAGE_USAGE_TRANSFER_DST_BIT;
+    sci.imageSharingMode = VK_SHARING_MODE_EXCLUSIVE;
+    sci.preTransform = caps.currentTransform;
+    sci.compositeAlpha = alpha;
+    sci.presentMode = mode;
+    sci.clipped = VK_TRUE;
+    sci.oldSwapchain = old;
+    VkSwapchainKHR made = VK_NULL_HANDLE;
+    if (old) vkDeviceWaitIdle(s_dev);
+    const VkResult r = vkCreateSwapchainKHR(s_dev, &sci, nullptr, &made);
+    if (old)
+    {
+        for (VkSemaphore s : s_drawn) vkDestroySemaphore(s_dev, s, nullptr);
+        s_drawn.clear();
+        vkDestroySwapchainKHR(s_dev, old, nullptr);
+        s_swap = VK_NULL_HANDLE;
+    }
+    if (r != VK_SUCCESS)
+    {
+        if (!s_swapBroken) LOG_ERROR("compositor: no swap chain for the window ({})", (int)r);
+        s_swapBroken = true;
+        return false;
+    }
+    s_swap = made;
+    s_swapFormat = format.format;
+    s_swapExtent = ext;
+    uint32_t in = 0;
+    vkGetSwapchainImagesKHR(s_dev, s_swap, &in, nullptr);
+    s_swapImages.resize(in);
+    vkGetSwapchainImagesKHR(s_dev, s_swap, &in, s_swapImages.data());
+    VkSemaphoreCreateInfo semi = { VK_STRUCTURE_TYPE_SEMAPHORE_CREATE_INFO };
+    s_drawn.resize(in);
+    for (VkSemaphore& s : s_drawn) vkCreateSemaphore(s_dev, &semi, nullptr, &s);
+    static bool said = false;
+    if (!said) LOG_INFO("compositor: drawing the game in its own window ({}x{}, {} images)", ext.width, ext.height, in);
+    said = true;
+    return true;
+}
+
+// The CPU frames' buffer and image at w x h (made again when the size changes)
+bool UploadTargets(uint32_t w, uint32_t h)
+{
+    if (s_upload && s_uploadW == w && s_uploadH == h) return true;
+    vkDeviceWaitIdle(s_dev);
+    if (s_upload) vkDestroyBuffer(s_dev, s_upload, nullptr), s_upload = VK_NULL_HANDLE;
+    if (s_uploadMemory) vkFreeMemory(s_dev, s_uploadMemory, nullptr), s_uploadMemory = VK_NULL_HANDLE;
+    if (s_uploadImage) vkDestroyImage(s_dev, s_uploadImage, nullptr), s_uploadImage = VK_NULL_HANDLE;
+    if (s_uploadImageMemory) vkFreeMemory(s_dev, s_uploadImageMemory, nullptr), s_uploadImageMemory = VK_NULL_HANDLE;
+    s_uploadMapped = nullptr;
+    s_uploadW = s_uploadH = 0;
+    VkBufferCreateInfo bci = { VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO };
+    bci.size = (VkDeviceSize)w * h * 4;
+    bci.usage = VK_BUFFER_USAGE_TRANSFER_SRC_BIT;
+    VkImageCreateInfo ici = { VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO };
+    ici.imageType = VK_IMAGE_TYPE_2D;
+    ici.format = VK_FORMAT_B8G8R8A8_UNORM;
+    ici.extent = { w, h, 1 };
+    ici.mipLevels = 1;
+    ici.arrayLayers = 1;
+    ici.samples = VK_SAMPLE_COUNT_1_BIT;
+    ici.tiling = VK_IMAGE_TILING_OPTIMAL;
+    ici.usage = VK_IMAGE_USAGE_TRANSFER_DST_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT;
+    ici.initialLayout = VK_IMAGE_LAYOUT_UNDEFINED;
+    if (vkCreateBuffer(s_dev, &bci, nullptr, &s_upload) != VK_SUCCESS || vkCreateImage(s_dev, &ici, nullptr, &s_uploadImage) != VK_SUCCESS)
+        return false;
+    VkMemoryRequirements br, ir;
+    vkGetBufferMemoryRequirements(s_dev, s_upload, &br);
+    vkGetImageMemoryRequirements(s_dev, s_uploadImage, &ir);
+    VkMemoryAllocateInfo bai = { VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO };
+    bai.allocationSize = br.size;
+    bai.memoryTypeIndex = MemoryType(br.memoryTypeBits, VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT);
+    VkMemoryAllocateInfo iai = { VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO };
+    iai.allocationSize = ir.size;
+    iai.memoryTypeIndex = MemoryType(ir.memoryTypeBits, 0, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT);
+    if (bai.memoryTypeIndex == UINT32_MAX || iai.memoryTypeIndex == UINT32_MAX ||
+        vkAllocateMemory(s_dev, &bai, nullptr, &s_uploadMemory) != VK_SUCCESS ||
+        vkBindBufferMemory(s_dev, s_upload, s_uploadMemory, 0) != VK_SUCCESS ||
+        vkMapMemory(s_dev, s_uploadMemory, 0, VK_WHOLE_SIZE, 0, &s_uploadMapped) != VK_SUCCESS ||
+        vkAllocateMemory(s_dev, &iai, nullptr, &s_uploadImageMemory) != VK_SUCCESS ||
+        vkBindImageMemory(s_dev, s_uploadImage, s_uploadImageMemory, 0) != VK_SUCCESS)
+    {
+        LOG_ERROR("compositor: no memory for a {}x{} picture", w, h);
+        return false;
+    }
+    s_uploadW = w, s_uploadH = h;
+    return true;
+}
+
+void ForgetImported()
+{
+    if (s_imported.images.empty() && !s_imported.fence && !s_imported.release) return;
+    vkDeviceWaitIdle(s_dev);
+    for (auto& [k, im] : s_imported.images)
+    {
+        vkDestroyImage(s_dev, im.first, nullptr);
+        vkFreeMemory(s_dev, im.second, nullptr);
+    }
+    s_imported.images.clear();
+    if (s_imported.fence) vkDestroySemaphore(s_dev, s_imported.fence, nullptr);
+    if (s_imported.release) vkDestroySemaphore(s_dev, s_imported.release, nullptr);
+    s_imported.fence = s_imported.release = VK_NULL_HANDLE;
+    s_imported.fenceOf = s_imported.releaseOf = -1;
+}
+
+// A timeline semaphore from a file descriptor (taken: the driver owns it afterwards)
+VkSemaphore ImportSemaphore(int fd)
+{
+    VkSemaphoreTypeCreateInfo tci = { VK_STRUCTURE_TYPE_SEMAPHORE_TYPE_CREATE_INFO };
+    tci.semaphoreType = VK_SEMAPHORE_TYPE_TIMELINE;
+    VkSemaphoreCreateInfo sci = { VK_STRUCTURE_TYPE_SEMAPHORE_CREATE_INFO };
+    sci.pNext = &tci;
+    VkSemaphore s = VK_NULL_HANDLE;
+    if (vkCreateSemaphore(s_dev, &sci, nullptr, &s) != VK_SUCCESS)
+    {
+        close(fd);
+        return VK_NULL_HANDLE;
+    }
+    VkImportSemaphoreFdInfoKHR ii = { VK_STRUCTURE_TYPE_IMPORT_SEMAPHORE_FD_INFO_KHR };
+    ii.semaphore = s;
+    ii.handleType = VK_EXTERNAL_SEMAPHORE_HANDLE_TYPE_OPAQUE_FD_BIT;
+    ii.fd = fd;
+    if (vkImportSemaphoreFdKHR(s_dev, &ii) != VK_SUCCESS)
+    {
+        close(fd);
+        vkDestroySemaphore(s_dev, s, nullptr);
+        return VK_NULL_HANDLE;
+    }
+    return s;
+}
+
+// What the drawing thread took from present() for one exported frame: the frame and this side's
+// own descriptors for whatever it hasn't imported yet (-1: already imported, or none)
+struct Taken
+{
+    Newest n;
+    int imageFd = -1, fenceFd = -1, releaseFd = -1;
+};
+
+// The exported frame's image and semaphores on this device (imported once per generation). The
+// semaphores are kept even when the image can't be imported, so the frame can still be released
+bool Import(Taken& t, VkImage& image)
+{
+    image = VK_NULL_HANDLE;
+    if (t.n.generation != s_imported.generation)
+    {
+        ForgetImported();
+        s_imported.generation = t.n.generation;
+        s_imported.broken = false;
+    }
+    if (t.fenceFd >= 0)
+    {
+        if (s_imported.fence) vkDestroySemaphore(s_dev, s_imported.fence, nullptr);
+        s_imported.fence = ImportSemaphore(t.fenceFd);
+        s_imported.fenceOf = t.n.fence;
+        t.fenceFd = -1;
+    }
+    if (t.releaseFd >= 0)
+    {
+        if (s_imported.release) vkDestroySemaphore(s_dev, s_imported.release, nullptr);
+        s_imported.release = ImportSemaphore(t.releaseFd);
+        s_imported.releaseOf = t.n.release;
+        t.releaseFd = -1;
+    }
+    if (!s_imported.fence || !s_imported.release)
+    {
+        if (!s_imported.broken) LOG_ERROR("compositor: the family's Vulkan fences can't be imported; its pictures can't be shown");
+        s_imported.broken = true;
+        return false;
+    }
+    auto it = s_imported.images.find(t.n.image);
+    if (it != s_imported.images.end())
+    {
+        image = it->second.first;
+        return true;
+    }
+    if (t.imageFd < 0) return false;
+    const int fd = t.imageFd;
+    t.imageFd = -1;
+    VkExternalMemoryImageCreateInfo emi = { VK_STRUCTURE_TYPE_EXTERNAL_MEMORY_IMAGE_CREATE_INFO };
+    emi.handleTypes = VK_EXTERNAL_MEMORY_HANDLE_TYPE_OPAQUE_FD_BIT;
+    // (exactly as the family made it: rex/gpu/frame_export.h)
+    VkImageCreateInfo ici = { VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO };
+    ici.pNext = &emi;
+    ici.imageType = VK_IMAGE_TYPE_2D;
+    ici.format = (VkFormat)t.n.format;
+    ici.extent = { t.n.w, t.n.h, 1 };
+    ici.mipLevels = 1;
+    ici.arrayLayers = 1;
+    ici.samples = VK_SAMPLE_COUNT_1_BIT;
+    ici.tiling = VK_IMAGE_TILING_OPTIMAL;
+    ici.usage = VK_IMAGE_USAGE_TRANSFER_DST_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT | VK_IMAGE_USAGE_SAMPLED_BIT;
+    ici.initialLayout = VK_IMAGE_LAYOUT_UNDEFINED;
+    VkImage made = VK_NULL_HANDLE;
+    VkDeviceMemory memory = VK_NULL_HANDLE;
+    if (vkCreateImage(s_dev, &ici, nullptr, &made) != VK_SUCCESS)
+    {
+        close(fd);
+        LOG_ERROR("compositor: could not make an image for the family's {}x{} picture", t.n.w, t.n.h);
+        return false;
+    }
+    VkMemoryRequirements r;
+    vkGetImageMemoryRequirements(s_dev, made, &r);
+    VkMemoryDedicatedAllocateInfo ded = { VK_STRUCTURE_TYPE_MEMORY_DEDICATED_ALLOCATE_INFO };
+    ded.image = made;
+    VkImportMemoryFdInfoKHR imi = { VK_STRUCTURE_TYPE_IMPORT_MEMORY_FD_INFO_KHR };
+    imi.pNext = &ded;
+    imi.handleType = VK_EXTERNAL_MEMORY_HANDLE_TYPE_OPAQUE_FD_BIT;
+    imi.fd = fd;
+    VkMemoryAllocateInfo mai = { VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO };
+    mai.pNext = &imi;
+    mai.allocationSize = t.n.memorySize ? t.n.memorySize : r.size;
+    mai.memoryTypeIndex = MemoryType(r.memoryTypeBits, 0, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT);
+    if (mai.memoryTypeIndex == UINT32_MAX || vkAllocateMemory(s_dev, &mai, nullptr, &memory) != VK_SUCCESS)
+    {
+        close(fd);   // (not taken by a failed import)
+        vkDestroyImage(s_dev, made, nullptr);
+        static int said = 0;
+        if (said++ < 3) LOG_ERROR("compositor: could not import the family's picture (is it on another graphics card?)");
+        return false;
+    }
+    if (vkBindImageMemory(s_dev, made, memory, 0) != VK_SUCCESS)
+    {
+        vkDestroyImage(s_dev, made, nullptr);
+        vkFreeMemory(s_dev, memory, nullptr);
+        return false;
+    }
+    s_imported.images[t.n.image] = { made, memory };
+    LOG_INFO("compositor: the family's picture imported: {}x{}, format {}, generation {}", t.n.w, t.n.h, t.n.format,
+             t.n.generation);
+    image = made;
+    return true;
+}
+
+VkImageMemoryBarrier Barrier(VkImage image, VkImageLayout from, VkImageLayout to, VkAccessFlags src, VkAccessFlags dst,
+                             uint32_t srcQueue = VK_QUEUE_FAMILY_IGNORED, uint32_t dstQueue = VK_QUEUE_FAMILY_IGNORED)
+{
+    VkImageMemoryBarrier b = { VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER };
+    b.srcAccessMask = src;
+    b.dstAccessMask = dst;
+    b.oldLayout = from;
+    b.newLayout = to;
+    b.srcQueueFamilyIndex = srcQueue;
+    b.dstQueueFamilyIndex = dstQueue;
+    b.image = image;
+    b.subresourceRange = { VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1 };
+    return b;
+}
+
+// One frame: drawn into the window when it has an image now, and (an exported frame) released
+// either way
+void Draw(Taken& t, std::vector<uint8_t>& pixels)
+{
+    // (the previous drawing: this thread only. A device that stopped answering is given 2 s a
+    // frame and the frame is dropped meanwhile (its command buffer may still be in use): logged,
+    // never a silent hang)
+    if (vkWaitForFences(s_dev, 1, &s_done, VK_TRUE, 2'000'000'000ull) != VK_SUCCESS)
+    {
+        static int said = 0;
+        if (said++ < 3) LOG_ERROR("compositor: the previous drawing did not finish within 2 s; a frame is dropped");
+        return;
+    }
+    VkImage source = VK_NULL_HANDLE;
+    bool exported = false;   // an imported image to wait for and release
+    if (t.n.gpu)
+    {
+        exported = Import(t, source) || (s_imported.fence && s_imported.release);
+        if (!s_imported.fence || !s_imported.release) exported = false;
+    }
+    else if (UploadTargets(t.n.w, t.n.h) && pixels.size() >= (size_t)t.n.w * t.n.h * 4)
+    {
+        std::memcpy(s_uploadMapped, pixels.data(), (size_t)t.n.w * t.n.h * 4);
+        source = s_uploadImage;
+    }
+    if (!source && !exported) return;
+
+    // the window's next image (none: the frame is still released below)
+    uint32_t index = UINT32_MAX;
+    if (source && Swapchain())
+    {
+        VkResult r = vkAcquireNextImageKHR(s_dev, s_swap, 100'000'000ull, s_acquired, VK_NULL_HANDLE, &index);
+        if (r == VK_ERROR_OUT_OF_DATE_KHR)
+        {
+            DestroySwapchain();
+            index = UINT32_MAX;
+        }
+        else if (r != VK_SUCCESS && r != VK_SUBOPTIMAL_KHR)
+            index = UINT32_MAX;
+    }
+
+    vkResetFences(s_dev, 1, &s_done);
+    VkCommandBufferBeginInfo bi = { VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO };
+    bi.flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT;
+    vkBeginCommandBuffer(s_cmd, &bi);
+    VkImageLayout sourceLayout = VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL;
+    if (source && !t.n.gpu)
+    {
+        // the pixels to the GPU image
+        VkImageMemoryBarrier b = Barrier(source, VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 0,
+                                         VK_ACCESS_TRANSFER_WRITE_BIT);
+        vkCmdPipelineBarrier(s_cmd, VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT, 0, 0, nullptr, 0, nullptr, 1, &b);
+        VkBufferImageCopy region = {};
+        region.imageSubresource = { VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1 };
+        region.imageExtent = { t.n.w, t.n.h, 1 };
+        vkCmdCopyBufferToImage(s_cmd, s_upload, source, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &region);
+        b = Barrier(source, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
+                    VK_ACCESS_TRANSFER_WRITE_BIT, VK_ACCESS_TRANSFER_READ_BIT);
+        vkCmdPipelineBarrier(s_cmd, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT, 0, 0, nullptr, 0, nullptr, 1, &b);
+    }
+    else if (source)
+    {
+        // the family's image, taken over from the other device (it left it GENERAL, released to
+        // the external queue family; frame_export.h)
+        VkImageMemoryBarrier b = Barrier(source, VK_IMAGE_LAYOUT_GENERAL, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, 0,
+                                         VK_ACCESS_TRANSFER_READ_BIT, VK_QUEUE_FAMILY_EXTERNAL, s_queueFamily);
+        vkCmdPipelineBarrier(s_cmd, VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT, 0, 0, nullptr, 0, nullptr, 1, &b);
+    }
+    if (index != UINT32_MAX)
+    {
+        // black, then the picture scaled into the largest rectangle of its shape, centred
+        const VkImage target = s_swapImages[index];
+        VkImageMemoryBarrier b = Barrier(target, VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 0,
+                                         VK_ACCESS_TRANSFER_WRITE_BIT);
+        vkCmdPipelineBarrier(s_cmd, VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT, 0, 0, nullptr, 0, nullptr, 1, &b);
+        const VkClearColorValue black = { { 0.0f, 0.0f, 0.0f, 1.0f } };
+        const VkImageSubresourceRange all = { VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1 };
+        vkCmdClearColorImage(s_cmd, target, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, &black, 1, &all);
+        b = Barrier(target, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
+                    VK_ACCESS_TRANSFER_WRITE_BIT, VK_ACCESS_TRANSFER_WRITE_BIT);
+        vkCmdPipelineBarrier(s_cmd, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT, 0, 0, nullptr, 0, nullptr, 1, &b);
+        const float tw = (float)s_swapExtent.width, th = (float)s_swapExtent.height;
+        const float a = t.n.aspect > 0 ? t.n.aspect : (float)t.n.w / (float)t.n.h;
+        float vw = tw, vh = tw / a;
+        if (vh > th) vh = th, vw = th * a;
+        const int32_t x0 = (int32_t)((tw - vw) * 0.5f), y0 = (int32_t)((th - vh) * 0.5f);
+        VkImageBlit blit = {};
+        blit.srcSubresource = { VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1 };
+        blit.srcOffsets[1] = { (int32_t)t.n.w, (int32_t)t.n.h, 1 };
+        blit.dstSubresource = blit.srcSubresource;
+        blit.dstOffsets[0] = { x0, y0, 0 };
+        blit.dstOffsets[1] = { std::max(x0 + (int32_t)vw, x0 + 1), std::max(y0 + (int32_t)vh, y0 + 1), 1 };
+        vkCmdBlitImage(s_cmd, source, sourceLayout, target, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &blit, VK_FILTER_LINEAR);
+        b = Barrier(target, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, VK_IMAGE_LAYOUT_PRESENT_SRC_KHR, VK_ACCESS_TRANSFER_WRITE_BIT, 0);
+        vkCmdPipelineBarrier(s_cmd, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT, 0, 0, nullptr, 0, nullptr, 1, &b);
+    }
+    if (source && t.n.gpu)
+    {
+        // back to the family's device, as it left it
+        VkImageMemoryBarrier b = Barrier(source, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, VK_IMAGE_LAYOUT_GENERAL,
+                                         VK_ACCESS_TRANSFER_READ_BIT, 0, s_queueFamily, VK_QUEUE_FAMILY_EXTERNAL);
+        vkCmdPipelineBarrier(s_cmd, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT, 0, 0, nullptr, 0, nullptr, 1, &b);
+    }
+    vkEndCommandBuffer(s_cmd);
+
+    // waits: the window's image, the family's fence; signals: drawn (for the present), release
+    VkSemaphore waits[2], signals[2];
+    VkPipelineStageFlags stages[2];
+    uint64_t waitValues[2] = {}, signalValues[2] = {};
+    uint32_t nw = 0, ns = 0;
+    if (index != UINT32_MAX) waits[nw] = s_acquired, stages[nw] = VK_PIPELINE_STAGE_TRANSFER_BIT, waitValues[nw++] = 0;
+    if (exported)
+    {
+        waits[nw] = s_imported.fence, stages[nw] = VK_PIPELINE_STAGE_TRANSFER_BIT, waitValues[nw++] = t.n.value;
+        signalValues[ns] = t.n.value, signals[ns++] = s_imported.release;
+    }
+    if (index != UINT32_MAX) signalValues[ns] = 0, signals[ns++] = s_drawn[index];
+    VkTimelineSemaphoreSubmitInfo tsi = { VK_STRUCTURE_TYPE_TIMELINE_SEMAPHORE_SUBMIT_INFO };
+    tsi.waitSemaphoreValueCount = nw;
+    tsi.pWaitSemaphoreValues = waitValues;
+    tsi.signalSemaphoreValueCount = ns;
+    tsi.pSignalSemaphoreValues = signalValues;
+    VkSubmitInfo si = { VK_STRUCTURE_TYPE_SUBMIT_INFO };
+    si.pNext = exported ? &tsi : nullptr;
+    si.waitSemaphoreCount = nw;
+    si.pWaitSemaphores = waits;
+    si.pWaitDstStageMask = stages;
+    si.commandBufferCount = 1;
+    si.pCommandBuffers = &s_cmd;
+    si.signalSemaphoreCount = ns;
+    si.pSignalSemaphores = signals;
+    if (vkQueueSubmit(s_queue, 1, &si, s_done) != VK_SUCCESS)
+    {
+        static int said = 0;
+        if (said++ < 3) LOG_ERROR("compositor: a drawing could not be submitted");
+        return;
+    }
+    if (index == UINT32_MAX) return;
+    VkPresentInfoKHR pi = { VK_STRUCTURE_TYPE_PRESENT_INFO_KHR };
+    pi.waitSemaphoreCount = 1;
+    pi.pWaitSemaphores = &s_drawn[index];
+    pi.swapchainCount = 1;
+    pi.pSwapchains = &s_swap;
+    pi.pImageIndices = &index;
+    const VkResult r = vkQueuePresentKHR(s_queue, &pi);
+    if (r == VK_ERROR_OUT_OF_DATE_KHR || r == VK_SUBOPTIMAL_KHR) DestroySwapchain();
+    s_shown++;
+}
+
+// The drawing thread: the newest frame, when there is one
+void DrawThread()
+{
+    std::vector<uint8_t> drawn;   // (the buffer the newest frame's pixels are swapped into)
+    uint64_t seen = 0;
+    for (;;)
+    {
+        Taken t;
+        {
+            std::unique_lock lock(s_frameLock);
+            s_wake.wait_for(lock, std::chrono::milliseconds(100), [&] { return s_newest.seq != seen; });
+            if (s_newest.seq == seen) continue;
+            seen = s_newest.seq;
+            t.n.w = s_newest.w, t.n.h = s_newest.h, t.n.aspect = s_newest.aspect, t.n.gpu = s_newest.gpu;
+            t.n.image = s_newest.image, t.n.fence = s_newest.fence, t.n.release = s_newest.release;
+            t.n.value = s_newest.value, t.n.generation = s_newest.generation, t.n.memorySize = s_newest.memorySize;
+            t.n.format = s_newest.format;
+            if (!t.n.gpu) std::swap(drawn, s_newest.pixels);   // (present() fills the other one next time)
+            else if (s_dups.generation == t.n.generation)
+            {
+                // this side's own copies of what isn't imported yet (each import takes one)
+                const bool sameGen = s_imported.generation == t.n.generation;
+                if (!sameGen || !s_imported.images.count(t.n.image))
+                    if (auto it = s_dups.images.find(t.n.image); it != s_dups.images.end()) t.imageFd = dup(it->second);
+                if ((!sameGen || s_imported.fenceOf != t.n.fence) && s_dups.fence >= 0) t.fenceFd = dup(s_dups.fence);
+                if ((!sameGen || s_imported.releaseOf != t.n.release) && s_dups.release >= 0) t.releaseFd = dup(s_dups.release);
+            }
+        }
+        Draw(t, drawn);
+        for (int fd : { t.imageFd, t.fenceFd, t.releaseFd })
+            if (fd >= 0) close(fd);   // (not taken by an import)
+    }
+}
+
+int PresentExported(const RaFrame* f)
+{
+    if (!RA_HAS_FIELD(RaFrame, f, driver_uuid) || f->handle_type != RA_HANDLE_OPAQUE_FD)
+    {
+        static bool said = false;
+        if (!said) LOG_WARN("compositor: Vulkan frames with handles of kind {} can't be shown here", RA_HAS_FIELD(RaFrame, f, handle_type) ? (int)f->handle_type : 0);
+        said = true;
+        return RA_ERR_UNSUPPORTED;
+    }
+    if (!s_canImport)
+    {
+        static bool said = false;
+        if (!said) LOG_ERROR("compositor: this graphics card can't import another device's pictures; the game's pictures "
+                             "can't be shown (its frames should come through memory instead)");
+        said = true;
+        return RA_ERR_UNSUPPORTED;
+    }
+    bool anyUuid = false;
+    for (uint8_t b : f->device_uuid) anyUuid |= b != 0;
+    if (anyUuid && std::memcmp(f->device_uuid, s_deviceUuid, VK_UUID_SIZE) != 0)
+    {
+        static bool said = false;
+        if (!said) LOG_ERROR("compositor: the game renders on another graphics card than the window's; its pictures can't be "
+                             "shown");
+        said = true;
+        return RA_ERR_UNSUPPORTED;
+    }
+    if (!f->shared_handle || !f->fence_handle || !f->release_fence_handle) return RA_ERR_ARGS;
+    const intptr_t image = (intptr_t)f->shared_handle, fence = (intptr_t)f->fence_handle, release = (intptr_t)f->release_fence_handle;
+    {
+        std::lock_guard l(s_frameLock);
+        // this side's own copies of the descriptors, made now: the family may close its own once
+        // it makes new images (a new generation), maybe before the drawing thread imported them
+        if (s_dups.generation != f->generation)
+        {
+            s_dups.Close();
+            s_dups.generation = f->generation;
+        }
+        if (s_dups.fenceOf != fence)
+        {
+            if (s_dups.fence >= 0) close(s_dups.fence);
+            s_dups.fence = dup((int)fence), s_dups.fenceOf = fence;
+        }
+        if (s_dups.releaseOf != release)
+        {
+            if (s_dups.release >= 0) close(s_dups.release);
+            s_dups.release = dup((int)release), s_dups.releaseOf = release;
+        }
+        if (!s_dups.images.count(image)) s_dups.images[image] = dup((int)image);
+        s_newest.w = f->width, s_newest.h = f->height, s_newest.aspect = f->aspect, s_newest.gpu = true;
+        s_newest.image = image, s_newest.fence = fence, s_newest.release = release;
+        s_newest.value = f->fence_value, s_newest.generation = f->generation, s_newest.memorySize = f->memory_size;
+        s_newest.format = f->format;
+        s_newest.seq++;
+    }
+    s_wake.notify_one();
+    return RA_OK;
+}
+}  // namespace
+
+bool Compositor_Start()
+{
+    if (s_started) return true;
+    if (!Window_Handle() && !Window_Create(g_config.windowWidth, g_config.windowHeight, g_config.fullscreen)) return false;
+    if (!CreateDevice())
+    {
+        LOG_ERROR("compositor: the game's pictures can't be shown on this computer");
+        return false;
+    }
+    std::thread(DrawThread).detach();
+    s_started = true;
+    return true;
+}
+
+bool Compositor_Started() { return s_started; }
+
+int Compositor_Present(const RaFrame* f)
+{
+    if (!f || f->struct_size < offsetof(RaFrame, pitch) + sizeof(f->pitch)) return RA_ERR_ARGS;
+    if (!s_started) return RA_ERR_UNSUPPORTED;
+    if (!f->width || !f->height || f->width > 16384 || f->height > 16384) return RA_ERR_ARGS;
+    switch (f->kind)
+    {
+    case RA_FRAME_CPU_BGRA8:
+    {
+        if (!f->pixels || f->pitch < f->width * 4) return RA_ERR_ARGS;
+        {
+            std::lock_guard g(s_frameLock);
+            const size_t row = (size_t)f->width * 4;
+            s_newest.pixels.resize(row * f->height);
+            const uint8_t* src = (const uint8_t*)f->pixels;
+            if (f->pitch == row) std::memcpy(s_newest.pixels.data(), src, row * f->height);
+            else
+                for (uint32_t y = 0; y < f->height; y++) std::memcpy(s_newest.pixels.data() + row * y, src + (size_t)f->pitch * y, row);
+            s_newest.w = f->width, s_newest.h = f->height, s_newest.aspect = f->aspect, s_newest.gpu = false;
+            s_newest.seq++;
+        }
+        s_wake.notify_one();
+        return RA_OK;
+    }
+    case RA_FRAME_VULKAN_EXPORTED: return PresentExported(f);
+    // Direct3D frames exist only on Windows
+    case RA_FRAME_D3D11_NT:
+    case RA_FRAME_D3D12_FENCED: return RA_ERR_UNSUPPORTED;
+    default: return RA_ERR_ARGS;
+    }
+}
+
+uint64_t Compositor_FramesShown() { return s_shown; }
+bool Compositor_AdapterLuid(uint8_t*) { return false; }   // (LUIDs are Windows')
+
+#else   // ---- Android: no compositor yet (batch 12: the app's surface)
+
+bool Compositor_Start()
+{
+    LOG_WARN("compositor: not on this system yet; a family's own pictures can't be shown here");
+    return false;
+}
+bool Compositor_Started() { return false; }
+int Compositor_Present(const RaFrame* f) { return f ? RA_ERR_UNSUPPORTED : RA_ERR_ARGS; }
+uint64_t Compositor_FramesShown() { return 0; }
+bool Compositor_AdapterLuid(uint8_t*) { return false; }
+
+#endif
+#endif

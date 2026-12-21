@@ -28,8 +28,11 @@ function(recomparch_game_icon target install out)
         set_source_files_properties("${out}/app_icon.rc" TARGET_DIRECTORY ${target}
                                     PROPERTIES OBJECT_DEPENDS "${out}/icon.ico")
     else()
-        add_custom_command(TARGET ${target} POST_BUILD
+        # (a target of its own, not a POST_BUILD step: the Xbox 360 core calls this from the
+        # folder above the game's project, and a step can only be added in the target's own folder)
+        add_custom_target(${target}_icon ALL
             COMMAND ${CMAKE_COMMAND} -E copy_if_different "${out}/icon.png" "$<TARGET_FILE_DIR:${target}>/$<TARGET_FILE_BASE_NAME:${target}>.png"
             VERBATIM)
+        add_dependencies(${target}_icon ${target})
     endif()
 endfunction()

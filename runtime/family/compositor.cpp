@@ -574,10 +574,10 @@ int Compositor_Present(const RaFrame* f)
     case RA_FRAME_D3D12_FENCED: return PresentFenced(f);
     // the Xbox 360 on Vulkan (batch 7b): Direct3D textures and fences the Vulkan driver imported
     // (RA_HANDLE_D3D_SHARED). Opaque Vulkan handles can't be opened by Direct3D 11; the Vulkan
-    // compositors of Linux and Android (batches 11-12) take those.
+    // compositor of Linux (compositor_vulkan.cpp, batch 11) takes those.
     case RA_FRAME_VULKAN_EXPORTED:
         if (RA_HAS_FIELD(RaFrame, f, handle_type) && f->handle_type == RA_HANDLE_D3D_SHARED) return PresentFenced(f);
-        return NotYet("Vulkan (opaque handles)", "the Vulkan compositors of batches 11-12");
+        return NotYet("Vulkan (opaque handles)", "only the Vulkan compositor of Linux takes them");
     default: return RA_ERR_ARGS;
     }
 }
@@ -598,16 +598,4 @@ bool Compositor_AdapterLuid(uint8_t luid[8])
     return ok;
 }
 
-#else   // ---- Linux, Android: no compositor yet (batches 11 and 12)
-
-bool Compositor_Start()
-{
-    LOG_WARN("compositor: not on this system yet; a family's own pictures can't be shown here");
-    return false;
-}
-bool Compositor_Started() { return false; }
-int Compositor_Present(const RaFrame* f) { return f ? RA_ERR_UNSUPPORTED : RA_ERR_ARGS; }
-uint64_t Compositor_FramesShown() { return 0; }
-bool Compositor_AdapterLuid(uint8_t*) { return false; }
-
-#endif
+#endif   // (Linux and Android: compositor_vulkan.cpp)

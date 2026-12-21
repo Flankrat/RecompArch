@@ -141,6 +141,26 @@ void StartHostServices(void* ctx)
     DsuClient_Configure(g_config.dsuEnabled, g_config.dsuServers);
 }
 
+// A library family (Xbox, Xbox 360) on Linux: launched on the game thread (Platform_RunGame takes
+// a plain function, so what it needs is kept here; main() below explains why)
+struct LibraryLaunch
+{
+    const RaFamily* family = nullptr;
+    const RaGameInfo* game = nullptr;
+    HostServicesStart* services = nullptr;
+};
+[[maybe_unused]] LibraryLaunch s_libraryLaunch;
+
+[[maybe_unused]] void LaunchLibraryFamily()
+{
+    std::string error;
+    if (!Family_Launch(s_libraryLaunch.family, FamilyHost_Get(), s_libraryLaunch.game, StartHostServices,
+                       s_libraryLaunch.services, error))
+        FATAL("{}", error);
+    // (its start returned: the game ran to its end; Platform_RunGame's thread ends the program)
+    CrashReport_SessionEnd();
+}
+
 // The first .iso / .ISO in dir, or empty
 std::string FindDiscImage(const fs::path& dir)
 {
@@ -520,6 +540,19 @@ int main(int argc, char** argv)
     services.gameId = gameId;
     services.hubChild = hubChild;
     std::string error;
+#if defined(__linux__) && !defined(__ANDROID__)
+    // Linux: SDL keeps a window's events on the main thread (platform/linux/window.cpp), and a
+    // library family's start runs its game until the end (the Xbox 360's ReXGlue, the Xbox's
+    // boot): so the family plays on a game thread, as GameCube/Wii games do (Platform_RunGame),
+    // and the main thread keeps the compositor's window (close, resize, focus, fullscreen). (On
+    // Windows the families pump this thread's window messages themselves.) main()'s locals stay
+    // alive: Platform_RunGame never returns.
+    if (libraryFamily)
+    {
+        s_libraryLaunch = { family, &game, &services };
+        Platform_RunGame(LaunchLibraryFamily);
+    }
+#endif
     if (!Family_Launch(family, FamilyHost_Get(), &game, StartHostServices, &services, error)) FATAL("{}", error);
     // (a family whose start returns has run its game to the end)
     CrashReport_SessionEnd();

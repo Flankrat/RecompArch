@@ -23,6 +23,18 @@
 # (out/ is ignored). A game without it is skipped with a message.
 function(recomparch_xbox_game dir)
     get_filename_component(game "${dir}" NAME)
+    # Linux (batch 11 of the Xbox cores plan): xboxrecomp's runtime builds there (the self-test,
+    # CMakeLists.txt), the games' console family libraries not yet. What they need (also in
+    # docs/adding-a-game.md, "Original Xbox on Linux"): boot.c and family.c
+    # (Win32 today) on xboxrecomp's POSIX layer (its SIGSEGV MMIO entry xbox_PosixMmioFault, no
+    # dbghelp, a cooperative pause), a present hook and a pad hook on the POSIX side of
+    # xboxrecomp (fb_present_sdl.c, win32_compat.c's XInputGetState), xboxrecomp's SDL2 kept
+    # apart from the hub's SDL3 in one process, and the library built position-independent as
+    # <app_name>_family/recomparch_xbox.so.
+    if(NOT WIN32)
+        message(STATUS "Xbox game ${game}: skipped on this system (the original Xbox core's games are Windows-only for now)")
+        return()
+    endif()
     file(READ "${dir}/recipe.json" j)
     string(JSON app_name GET "${j}" app_name)
     string(JSON app_title GET "${j}" app_title)
