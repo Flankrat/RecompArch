@@ -871,21 +871,18 @@ PokeDepthOut pspokedepth(QuadOut i)
 // so RGB8 <-> RGBA6 move the same 24 bits between the two layouts; the 565 cases need nothing.
 // (Also in the multisampled EFB's shaders, kQuadMSHLSL.)
 static const char* kReinterpHLSL = R"(
+// (One return, of one select expression: an early "if (...) return" is compiled into a "returned"
+// flag that NVIDIA's OpenGL driver does not always honour; see konstColor in ubershader.cpp, W3.
+// Both conversions are computed and the unused one is thrown away.)
 float4 ReinterpColor(float4 v)
 {
-    if (iparams.x == 0)   // RGB8 -> RGBA6
-    {
-        int4 s8 = int4(round(v * 255.0));
-        int4 d6 = int4(s8.r >> 2, ((s8.r & 3) << 4) | (s8.g >> 4), ((s8.g & 15) << 2) | (s8.b >> 6), s8.b & 63);
-        return float4(d6) / 63.0;
-    }
-    if (iparams.x == 1)   // RGBA6 -> RGB8
-    {
-        int4 s6 = int4(round(v * 63.0));
-        int4 d8 = int4((s6.r << 2) | (s6.g >> 4), ((s6.g & 15) << 4) | (s6.b >> 2), ((s6.b & 3) << 6) | s6.a, 255);
-        return float4(d8) / 255.0;
-    }
-    return v;
+    // RGB8 -> RGBA6
+    int4 s8 = int4(round(v * 255.0));
+    int4 d6 = int4(s8.r >> 2, ((s8.r & 3) << 4) | (s8.g >> 4), ((s8.g & 15) << 2) | (s8.b >> 6), s8.b & 63);
+    // RGBA6 -> RGB8
+    int4 s6 = int4(round(v * 63.0));
+    int4 d8 = int4((s6.r << 2) | (s6.g >> 4), ((s6.g & 15) << 4) | (s6.b >> 2), ((s6.b & 3) << 6) | s6.a, 255);
+    return iparams.x == 0 ? float4(d6) / 63.0 : iparams.x == 1 ? float4(d8) / 255.0 : v;
 }
 )";
 // After kReinterpHLSL: the blit, the format change and the EFB copy (Dolphin's
@@ -903,10 +900,16 @@ float4 psreinterp(QuadOut i) : SV_Target
     return ReinterpColor(src.Load(int3(int2(i.pos.xy), 0)));
 }
 
-// An EFB copy (iparams.x the copy format, 16 the display copy)
+// An EFB copy (iparams.x the copy format, 16 the display copy).
+// One return at the end, of a value picked by a select chain, never an early "if (...) return"
+// followed by more code: an early return is compiled into a "returned" flag that NVIDIA's OpenGL
+// driver does not always honour (W3, see konstColor in ubershader.cpp). The depth copy and the
+// colour copy are two branches that each set `result` (they are not both computed: each reads a
+// different source texture, and only the one the copy uses is bound).
 float4 pscopy(QuadOut i) : SV_Target
 {
     int fmt = iparams.x;
+    float4 result;
     if (iparams.z != 0)
     {
         // depth: 24 bits split into bytes
@@ -915,13 +918,15 @@ float4 pscopy(QuadOut i) : SV_Target
         float hi = (float)((z >> 16) & 255) / 255.0;
         float mid = (float)((z >> 8) & 255) / 255.0;
         float lo = (float)(z & 255) / 255.0;
-        if (fmt == 0 || fmt == 1 || fmt == 8) return float4(hi, hi, hi, hi);
-        if (fmt == 9) return float4(mid, mid, mid, mid);
-        if (fmt == 10) return float4(lo, lo, lo, lo);
-        if (fmt == 3) return float4(mid, mid, mid, hi);
-        if (fmt == 11 || fmt == 12) return float4(mid, lo, lo, mid);
-        return float4(hi, mid, lo, 1.0);
+        result = (fmt == 0 || fmt == 1 || fmt == 8) ? float4(hi, hi, hi, hi)
+               : fmt == 9 ? float4(mid, mid, mid, mid)
+               : fmt == 10 ? float4(lo, lo, lo, lo)
+               : fmt == 3 ? float4(mid, mid, mid, hi)
+               : (fmt == 11 || fmt == 12) ? float4(mid, lo, lo, mid)
+               : float4(hi, mid, lo, 1.0);
     }
+    else
+    {
     // the copy filter: this row, and the rows above and below when they count
     int4 cur = CopyRow(i.tc, 0);
     int r = cur.r * (int)filt.y, g = cur.g * (int)filt.y, b = cur.b * (int)filt.y;
@@ -966,21 +971,21 @@ float4 pscopy(QuadOut i) : SV_Target
     // what the copy format keeps of each channel
     float fr = (float)r / 255.0, fg = (float)g / 255.0, fb = (float)b / 255.0, fa = (float)a / 255.0;
     float r4 = (float)(r & 0xF0) / 240.0, a4 = (float)(a & 0xF0) / 240.0;
-    if (fmt == 0) return float4(r4, r4, r4, r4);                     // R4
-    if (fmt == 1 || fmt == 8) return float4(fr, fr, fr, fr);         // R8
-    if (fmt == 2) return float4(r4, r4, r4, a4);                     // RA4
-    if (fmt == 3) return float4(fr, fr, fr, fa);                     // RA8
-    if (fmt == 4)                                                    // RGB565
-        return float4((float)(r & 0xF8) / 248.0, (float)(g & 0xFC) / 252.0, (float)(b & 0xF8) / 248.0, 1.0);
-    if (fmt == 5)                                                    // RGB5A3
-        return float4((float)(r & 0xF8) / 248.0, (float)(g & 0xF8) / 248.0, (float)(b & 0xF8) / 248.0, (float)(a & 0xE0) / 224.0);
-    if (fmt == 7) return float4(fa, fa, fa, fa);                     // A8
-    if (fmt == 9) return float4(fg, fg, fg, fg);                     // G8
-    if (fmt == 10) return float4(fb, fb, fb, fb);                    // B8
-    if (fmt == 11) return float4(fr, fr, fr, fg);                    // RG8
-    if (fmt == 12) return float4(fg, fg, fg, fb);                    // GB8
-    if (fmt == 16) return float4(fr, fg, fb, 1.0);                   // the display copy
-    return float4(fr, fg, fb, fa);                                   // RGBA8 and the rest
+    result = fmt == 0 ? float4(r4, r4, r4, r4)                       // R4
+           : (fmt == 1 || fmt == 8) ? float4(fr, fr, fr, fr)         // R8
+           : fmt == 2 ? float4(r4, r4, r4, a4)                       // RA4
+           : fmt == 3 ? float4(fr, fr, fr, fa)                       // RA8
+           : fmt == 4 ? float4((float)(r & 0xF8) / 248.0, (float)(g & 0xFC) / 252.0, (float)(b & 0xF8) / 248.0, 1.0)   // RGB565
+           : fmt == 5 ? float4((float)(r & 0xF8) / 248.0, (float)(g & 0xF8) / 248.0, (float)(b & 0xF8) / 248.0, (float)(a & 0xE0) / 224.0)   // RGB5A3
+           : fmt == 7 ? float4(fa, fa, fa, fa)                       // A8
+           : fmt == 9 ? float4(fg, fg, fg, fg)                       // G8
+           : fmt == 10 ? float4(fb, fb, fb, fb)                      // B8
+           : fmt == 11 ? float4(fr, fr, fr, fg)                      // RG8
+           : fmt == 12 ? float4(fg, fg, fg, fb)                      // GB8
+           : fmt == 16 ? float4(fr, fg, fb, 1.0)                     // the display copy
+           : float4(fr, fg, fb, fa);                                 // RGBA8 and the rest
+    }
+    return result;
 }
 )";
 

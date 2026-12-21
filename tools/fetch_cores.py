@@ -38,6 +38,7 @@ import os
 import shutil
 import subprocess
 import sys
+import tempfile
 
 REPO = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 
@@ -85,12 +86,28 @@ def patch_files(kit):
     return [os.path.join(folder, n) for n in sorted(os.listdir(folder)) if n.endswith('.patch')]
 
 
-def file_sha256(path):
-    h = hashlib.sha256()
+def patch_bytes(path):
+    """A patch file's bytes as git apply should see them: LF line ends.
+
+    The repository keeps patches as LF (.gitattributes), but a working copy made by an old
+    checkout or an editor can hold CRLF, and git apply then rejects the patch against the
+    toolkit's LF files. Only these bytes are normalised (for hashing and for applying); the
+    patch file in the checkout is never rewritten, so nothing in the repo changes."""
     with open(path, 'rb') as f:
-        for block in iter(lambda: f.read(1 << 20), b''):
-            h.update(block)
-    return h.hexdigest()
+        return f.read().replace(b'\r\n', b'\n')
+
+
+def file_sha256(path):
+    return hashlib.sha256(patch_bytes(path)).hexdigest()
+
+
+def apply_patch(path, cwd):
+    """git apply one patch, from an LF copy of it kept outside the toolkit's tree."""
+    with tempfile.TemporaryDirectory() as folder:
+        lf = os.path.join(folder, os.path.basename(path))
+        with open(lf, 'wb') as f:
+            f.write(patch_bytes(path))
+        git('apply', '--whitespace=nowarn', lf, cwd=cwd)
 
 
 def stamp_text(kit):
@@ -151,7 +168,7 @@ def fetch(key, cache):
         sys.exit(f"{key}: tag {kit['tag']} is commit {head}, not the pinned {kit['commit']}; "
                  'the tag moved upstream. Check the release and update the pin in tools/fetch_cores.py.')
     for p in patch_files(kit):
-        git('apply', '--whitespace=nowarn', p, cwd=tmp)
+        apply_patch(p, tmp)
     with open(os.path.join(tmp, STAMP), 'w', encoding='utf-8', newline='\n') as f:
         f.write(stamp_text(kit))
     os.rename(tmp, out)

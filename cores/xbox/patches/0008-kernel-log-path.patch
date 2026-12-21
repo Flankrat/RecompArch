@@ -1,0 +1,70 @@
+RecompArch patch to xboxrecomp 0.18.0 (github.com/sp00nznet/xboxrecomp, MIT), applied by
+cores/xbox/CMakeLists.txt after 0007. xbox_kernel_init opens xbox_kernel.log in the current
+folder, which for a game running in RecompArch's hub child is the hub's own folder. A host can
+now say where it goes: xbox_KernelSetLogPath(utf8_file_name) (src/kernel/kernel.h), called before
+xbox_kernel_init(). RecompArch's host (cores/xbox/host/family.c, the "xbox" console family) points
+it into the game's own folder (games\<Name>\xbox_kernel.log). A UTF-8 name is opened as a wide
+name on Windows, so a folder with non-ASCII letters works. Nothing changes until a host sets a
+path (no path: the current folder, as before).
+diff --git a/src/kernel/kernel.h b/src/kernel/kernel.h
+index c2616e8..cc310da 100644
+--- a/src/kernel/kernel.h
++++ b/src/kernel/kernel.h
+@@ -512,6 +512,10 @@ extern ULONG_PTR xbox_kernel_thunk_table[XBOX_KERNEL_THUNK_TABLE_SIZE];
+ void xbox_kernel_init(void);
+ void xbox_kernel_shutdown(void);
+ 
++/* Where xbox_kernel.log is written (full file name, UTF-8). Call BEFORE
++ * xbox_kernel_init(). Not called (or NULL): the current folder, as before. */
++void xbox_KernelSetLogPath(const char* utf8_path);
++
+ /* Resolve a kernel ordinal to a function/data pointer */
+ ULONG_PTR xbox_resolve_ordinal(ULONG ordinal);
+ 
+diff --git a/src/kernel/kernel_thunks.c b/src/kernel/kernel_thunks.c
+index 412bbf7..f5887d9 100644
+--- a/src/kernel/kernel_thunks.c
++++ b/src/kernel/kernel_thunks.c
+@@ -41,6 +41,33 @@ static int   g_log_level = XBOX_LOG_INFO;
+ static CRITICAL_SECTION g_log_cs;
+ static BOOL  g_log_cs_init = FALSE;
+ 
++/* Where a host wants xbox_kernel.log (xbox_KernelSetLogPath, kernel.h). Empty:
++ * the current folder, as before. Set before xbox_kernel_init(), read only by it. */
++static char  g_log_path[1024] = "";
++
++void xbox_KernelSetLogPath(const char* utf8_path)
++{
++    if (!utf8_path) { g_log_path[0] = '\0'; return; }
++    snprintf(g_log_path, sizeof(g_log_path), "%s", utf8_path);
++}
++
++/* The log file for xbox_kernel_init: the host's path (UTF-8) when one was set,
++ * else "xbox_kernel.log" in the current folder. NULL when it can't be opened
++ * (the log then goes to stderr). */
++static FILE* open_kernel_log(void)
++{
++    if (!g_log_path[0])
++        return fopen("xbox_kernel.log", "w");
++#ifdef _WIN32
++    {
++        wchar_t wide[1024];
++        if (MultiByteToWideChar(CP_UTF8, 0, g_log_path, -1, wide, 1024) > 0)
++            return _wfopen(wide, L"w");
++    }
++#endif
++    return fopen(g_log_path, "w");
++}
++
+ static const char* xbox_log_level_str(int level)
+ {
+     switch (level) {
+@@ -403,7 +430,7 @@ void xbox_kernel_init(void)
+     g_log_cs_init = TRUE;
+ 
+     /* Try to open log file, fall back to stderr */
+-    g_log_file = fopen("xbox_kernel.log", "w");
++    g_log_file = open_kernel_log();
+ 
+     /* Set log level from environment variable if present */
+     const char* log_env = getenv("XBOX_LOG_LEVEL");
