@@ -143,6 +143,15 @@ def main():
                     help="build the plain variant even on a processor with FMA3 (tools/build_game_dll.py "
                          "--force-plain): for testing, and for game code shipped to other PCs (see the top)")
     a = ap.parse_args()
+    # an Xbox / Xbox 360 game: its console family's library, from its core's CMake project and
+    # the toolkits the release ships (tools/build_xbox_code.py; batch 10 of the Xbox cores plan)
+    sys.path.insert(0, TOOLS)
+    import build_xbox_code
+    if build_xbox_code.is_external(a.game):
+        if a.layout_only:
+            replace_text(a.status, "failed Noting a version's layout is for GameCube and Wii games\n")
+            return 1
+        return build_xbox_code.main(sys.argv[1:])
     t0 = time.time()
     # a layout report from an earlier failed build is about that build only
     if os.path.exists(layout_path(a)):

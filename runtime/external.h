@@ -22,9 +22,24 @@
 struct GameInfo;
 struct GameRelease;
 
-// The game's console family library (it may not be built yet)
+// The game's console family library (it may not be built yet). A player's hub builds it from
+// their own disc with the build kit next to this program (the launcher's "Build", tools/
+// build_xbox_code.py; batch 10) into the game's folder like a GameCube/Wii game's code,
+// games/<Name>/game_code/<game>.dll; a developer's build of this program makes the one above
+// (External_DevLibraryPath). The player's one wins when both are there.
 std::filesystem::path External_FamilyPath(const GameInfo& game);
-// The game's own program (the developer option above; its folder holds the game's icon)
+// The developer's build's library, cores/<console>/<program's name>/recomparch_<console>.dll
+std::filesystem::path External_DevLibraryPath(const GameInfo& game);
+// The core's runtime folder next to this exe (cores/x360: ReXGlue's DLLs and SDL3; cores/xbox):
+// where Windows finds the libraries the game's library needs, wherever that one is
+std::filesystem::path External_CoreDir(const GameInfo& game);
+// The game's picture for the game list (made with its library, or with its program)
+std::filesystem::path External_IconPath(const GameInfo& game);
+// Whether the player's own build of the library was made with another build kit than the one
+// next to this program (cores/kit_stamp.txt vs <library>.stamp): an update changed the cores,
+// so it is to be built again
+bool External_Outdated(const GameInfo& game);
+// The game's own program (the developer option above)
 std::filesystem::path External_ProgramPath(const GameInfo& game);
 // Whether the game can be played: its library is built (with the developer option on: its
 // program is)

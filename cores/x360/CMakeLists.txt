@@ -37,6 +37,16 @@ set(REXSDK_DIR "" CACHE PATH "ReXGlue SDK source folder, to build it with this p
 # The games' programs go where RecompArch's launcher starts them from: cores/x360/ next to
 # its exe, which the main build puts in out/ (runtime/external.cpp)
 set(RECOMP_X360_OUT_DIR "${RECOMPARCH_ROOT}/out/cores/x360" CACHE PATH "Folder the games' programs are built into")
+# Where the installed games are: <this>/<release id>/default.xex (the repo's game/ folder; a
+# player's hub has each game in games\<Name>\game\<release id>\, tools/build_xbox_code.py)
+set(RECOMP_GAME_INSTALL_DIR "${RECOMPARCH_ROOT}/game" CACHE PATH "Folder holding the installed games' <release id> folders")
+# A player's build (tools/build_xbox_code.py, from the build kit next to RecompArch.exe; batch 10):
+# only the listed game's console family library, no program, self-test or icon. The SDK is the
+# one the release ships (REXSDK_PREFIX).
+option(RECOMP_CORE_PLAYER_BUILD "Build only the games' console family libraries (a player's build kit)" OFF)
+# No game at all (a release's own build: the program holds no game code; cmake/cores.cmake sets
+# it when RECOMP_BUILD_GAME_CODE is off), only the SDK and the self-test
+option(RECOMP_CORE_NO_GAMES "Build no game, even an installed one" OFF)
 
 if(REXSDK_DIR)
     add_subdirectory("${REXSDK_DIR}" rexglue-sdk)
@@ -77,25 +87,30 @@ if(REXSDK_PREFIX AND EXISTS "${REXSDK_PREFIX}/licenses")
 endif()
 configure_file("${CMAKE_CURRENT_SOURCE_DIR}/LICENSE" "${RECOMP_X360_OUT_DIR}/licenses/RecompArch-x360-LICENSE.txt" COPYONLY)
 
-# No game needed: the compiler and the SDK work
-add_executable(recomparch_x360_check selftest/main.cpp)
-target_link_libraries(recomparch_x360_check PRIVATE rex::sdk)
-target_include_directories(recomparch_x360_check PRIVATE host)
-rexglue_configure_target(recomparch_x360_check)
-# No game needed either: the console family's shared code (host/x360_family.cpp, batch 7)
-# compiles against this SDK and family.h, also where no game is installed (CI). Each game's
-# library (templates/family.cpp.in) links the same file with its recompiled code.
-add_library(recomparch_x360_family_compile OBJECT host/x360_family.cpp)
-target_link_libraries(recomparch_x360_family_compile PRIVATE rex::sdk)
-target_include_directories(recomparch_x360_family_compile PRIVATE host "${RECOMPARCH_ROOT}/runtime/family")
-rexglue_apply_target_settings(recomparch_x360_family_compile)
+if(NOT RECOMP_CORE_PLAYER_BUILD)
+    # No game needed: the compiler and the SDK work
+    add_executable(recomparch_x360_check selftest/main.cpp)
+    target_link_libraries(recomparch_x360_check PRIVATE rex::sdk)
+    target_include_directories(recomparch_x360_check PRIVATE host)
+    rexglue_configure_target(recomparch_x360_check)
+    # No game needed either: the console family's shared code (host/x360_family.cpp, batch 7)
+    # compiles against this SDK and family.h, also where no game is installed (CI). Each game's
+    # library (templates/family.cpp.in) links the same file with its recompiled code.
+    add_library(recomparch_x360_family_compile OBJECT host/x360_family.cpp)
+    target_link_libraries(recomparch_x360_family_compile PRIVATE rex::sdk)
+    target_include_directories(recomparch_x360_family_compile PRIVATE host "${RECOMPARCH_ROOT}/runtime/family")
+    rexglue_apply_target_settings(recomparch_x360_family_compile)
+endif()
 
 include(game.cmake)
 # the programs' icons from their games (RecompArch's cmake/game_icon.cmake); the resource
-# compiler for them on Windows (not allowed inside the function)
-include("${RECOMPARCH_ROOT}/cmake/game_icon.cmake")
-if(WIN32)
-    enable_language(RC)
+# compiler for them on Windows (not allowed inside the function). A player's build makes no
+# program, so it needs neither.
+if(NOT RECOMP_CORE_PLAYER_BUILD)
+    include("${RECOMPARCH_ROOT}/cmake/game_icon.cmake")
+    if(WIN32)
+        enable_language(RC)
+    endif()
 endif()
 
 file(GLOB recipes CONFIGURE_DEPENDS "${RECOMPARCH_ROOT}/recipes/*/*/recipe.json")
@@ -109,7 +124,7 @@ foreach(json ${recipes})
         continue()
     endif()
     list(APPEND found_games ${game})
-    if(RECOMP_GAMES AND NOT game IN_LIST RECOMP_GAMES)
+    if(RECOMP_CORE_NO_GAMES OR (RECOMP_GAMES AND NOT game IN_LIST RECOMP_GAMES))
         continue()
     endif()
     if(CMAKE_CROSSCOMPILING AND NOT RECOMP_REXGLUE_HOST_TOOL)

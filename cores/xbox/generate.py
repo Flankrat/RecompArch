@@ -36,15 +36,21 @@ def find_recipe(game):
                 r = json.load(f)
             if r.get('core') != 'core_xbox':
                 sys.exit(f'{game} is not an original Xbox recipe (core {r.get("core")})')
+            r['_dir'] = os.path.dirname(p)
             return r
     sys.exit(f'no recipe recipes/<console>/{game}/recipe.json')
 
 
 def run(toolkit, args):
-    """One pipeline step, from the toolkit folder (where its tools/ package is)."""
+    """One pipeline step, from the toolkit folder (where its tools/ package is). The toolkit's
+    folder goes on the module path explicitly rather than through `python -m` from it: the
+    Python a player's build kit has (Windows' embeddable package) searches only the folders its
+    ._pth file lists, never the current folder, so `-m tools.<step>` found no `tools` there."""
     print('>', ' '.join(args), flush=True)
     t = time.time()
-    r = subprocess.run([sys.executable, '-m'] + args, cwd=toolkit)
+    step = ('import runpy, sys; sys.path.insert(0, sys.argv.pop(1)); m = sys.argv.pop(1); '
+            'runpy.run_module(m, run_name="__main__", alter_sys=True)')
+    r = subprocess.run([sys.executable, '-c', step, toolkit] + args, cwd=toolkit)
     if r.returncode != 0:
         sys.exit(f'step failed: {args[0]} (exit {r.returncode})')
     print(f'  ({time.time() - t:.0f} s)', flush=True)
@@ -55,6 +61,8 @@ def main():
     ap.add_argument('game')
     ap.add_argument('--toolkit', default=os.environ.get('XBOXRECOMP_DIR'), help='xboxrecomp clone')
     ap.add_argument('--xbe', help='default.xbe to use instead of the installed one')
+    ap.add_argument('--out-root', help='the folder <game>/gen/ goes into instead of out/xbox/ in the repo '
+                                       "(a player's hub: the game's own build folder, tools/build_xbox_code.py)")
     a = ap.parse_args()
     if not a.toolkit or not os.path.exists(os.path.join(a.toolkit, 'tools', 'recomp')):
         sys.exit('the xboxrecomp toolkit is needed: --toolkit <clone> or XBOXRECOMP_DIR')
@@ -64,7 +72,7 @@ def main():
         sys.exit(f'{xbe} is missing: install the game first (RecompArch launcher or out/recomparch_install)')
 
     # work folder: a copy of the XBE with the parser's analysis next to it (disasm finds it there)
-    out = os.path.join(ROOT, 'out', 'xbox', a.game)
+    out = os.path.join(os.path.abspath(a.out_root) if a.out_root else os.path.join(ROOT, 'out', 'xbox'), a.game)
     gen = os.path.join(out, 'gen')
     os.makedirs(out, exist_ok=True)
     work_xbe = os.path.join(out, 'default.xbe')
@@ -78,8 +86,16 @@ def main():
     # merged into this game's own databases, the targets seed the function detection and the
     # sites let the recompiler call their few targets directly. Cumulative: every run of the
     # program and every build adds to them, so a game reaches more of its code each time.
+    # The recipe carries the databases the developers' runs gathered (recipes/xbox/<game>/
+    # icall_targets.json and icall_sites.json): a player's first build starts from them, so the
+    # game runs from its first start rather than only after a run of its own fed them (Sonic
+    # Riders built without them stopped after 14 s on calls into code the sweep missed).
     targets_db = os.path.join(out, 'icall_targets.json')
     sites_db = os.path.join(out, 'icall_sites.json')
+    for db in (targets_db, sites_db):
+        seed = os.path.join(recipe['_dir'], os.path.basename(db))
+        if not os.path.exists(db) and os.path.exists(seed):
+            shutil.copyfile(seed, db)
     dump = os.path.join(os.path.dirname(xbe), 'icall_targets.dump')
     if os.path.exists(dump):
         run(a.toolkit, ['tools.recomp.icall_feedback', '--db', targets_db, 'merge', dump, '--sites-db', sites_db])

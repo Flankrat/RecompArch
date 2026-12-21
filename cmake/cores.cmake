@@ -65,6 +65,17 @@ endfunction()
 set(_cores "${CMAKE_BINARY_DIR}/cores")
 # (a ;-list goes to the cores with | between the names: ExternalProject's LIST_SEPARATOR)
 string(REPLACE ";" "|" _core_games "${RECOMP_CORE_GAMES}")
+# A build without game code (RECOMP_BUILD_GAME_CODE=OFF: what a release packages, tools/
+# package_all.ps1 -Publish) builds no Xbox / Xbox 360 game either, even one installed or
+# recompiled in this checkout: the package gets the cores' runtime and the player's PC builds the
+# game's library from their own disc (tools/build_xbox_code.py; batch 10). Android keeps its
+# games (it sets RECOMP_BUILD_GAME_CODE off for the GameCube/Wii code only; batch 12 builds the
+# Xbox 360 library there).
+if(NOT RECOMP_BUILD_GAME_CODE AND NOT ANDROID)
+    set(_core_no_games ON)
+else()
+    set(_core_no_games OFF)
+endif()
 set(_llvm "${RECOMP_LLVM_DIR}/bin")
 if(CMAKE_HOST_WIN32)
     set(_exe .exe)
@@ -132,6 +143,7 @@ ExternalProject_Add(core_x360
         "-DREXSDK_PREFIX=${_cores}/rexglue-install"
         "-DRECOMP_X360_OUT_DIR=${RECOMP_OUT_DIR}/cores/x360"
         "-DRECOMP_GAMES=${_core_games}"
+        "-DRECOMP_CORE_NO_GAMES=${_core_no_games}"
         "-DRECOMP_REXGLUE_HOST_TOOL=${RECOMP_REXGLUE_HOST_TOOL}"
     LIST_SEPARATOR |
     DEPENDS rexglue_sdk
@@ -186,6 +198,7 @@ if(WIN32)
             "-DXBOXRECOMP_DIR=${_xboxrecomp_src}"
             "-DRECOMP_XBOX_OUT_DIR=${RECOMP_OUT_DIR}/cores/xbox"
             "-DRECOMP_GAMES=${_core_games}"
+            "-DRECOMP_CORE_NO_GAMES=${_core_no_games}"
         LIST_SEPARATOR |
         BUILD_ALWAYS ON)
     list(APPEND _core_targets core_xbox)

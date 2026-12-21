@@ -17,8 +17,9 @@ rexglue_setup_host_library(@RX_NAME@_common)
 target_include_directories(@RX_NAME@_common PRIVATE "@RX_HOST_DIR@" "@RX_FAMILY_DIR@")
 
 # The program (not on Android: an app there runs no programs of its own, only the family library
-# below in the app's process; batch 12)
-if(NOT ANDROID)
+# below in the app's process; batch 12; nor in a player's build, RECOMP_CORE_PLAYER_BUILD: the hub
+# plays the library, batch 10)
+if(NOT ANDROID AND NOT RECOMP_CORE_PLAYER_BUILD)
     if(WIN32)
         add_executable(@RX_NAME@ WIN32 src/main.cpp)
     else()

@@ -193,7 +193,7 @@ std::vector<GameListEntry> GameList_Build(const std::vector<fs::path>& installs,
             // another core's game: plays once its game library is built (external.h)
             // (the Xbox and Xbox 360 games are still being brought up: README.md, Games)
             e.ready = External_Built(*g);
-            e.status = e.ready ? "In progress" : "Not built yet";
+            e.status = !e.ready ? "Not built yet" : External_Outdated(*g) ? "Update available" : "In progress";
         }
         else
         {
@@ -216,7 +216,7 @@ std::vector<GameListEntry> GameList_Build(const std::vector<fs::path>& installs,
         static const bool discArt = getenv("RECOMP_UI_DISC_ART") != nullptr;
         if (g && !discArt)
         {
-            fs::path pic = Game_IsExternal(g) ? External_ProgramPath(*g).parent_path() / "icon.png"
+            fs::path pic = Game_IsExternal(g) ? External_IconPath(*g)
                                               : fs::path(GameDll_Path(*g)).replace_extension(".png");
             if (fs::exists(pic, ec)) { std::u8string u = pic.u8string(); e.icon = "file:" + std::string(u.begin(), u.end()); }
         }

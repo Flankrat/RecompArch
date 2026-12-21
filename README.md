@@ -135,18 +135,29 @@ held).
    once, with a progress bar; nothing is downloaded or installed), then opens again. After
    an update of the program it may say the code was built by an older version and offer
    **Build it again**; the game still plays meanwhile.
+   Xbox and Xbox 360 games (Windows): the same **Build the game's code** makes the game's
+   library from the installed disc into `games/<game>/game_code/` (Xbox 360: 10 to 30 minutes;
+   Xbox: a few). These games' code is C++ built against Microsoft's C++ libraries and Windows
+   SDK, which can't come with the program: install
+   [Visual Studio or its free Build Tools](https://visualstudio.microsoft.com/visual-cpp-build-tools/)
+   with **Desktop development with C++** first (it includes the C++ CMake tools the build uses).
+   The launcher says so if they are missing.
 4. Press **Play**.
 
 What the build uses comes with the program, in its folder: `tools/` (the build scripts),
 `runtime/` and `recipes/` (what they read), `tools/llvm/` (the clang compiler and lld
-linker) and `python/` (Python, to run the scripts), with their licences in `licenses/`.
+linker) and `python/` (Python, to run the scripts), with their licences in `licenses/`; for
+Xbox and Xbox 360 games also `cores/` (the cores' CMake projects, ReXGlue's SDK in
+`cores/x360/sdk/` with the DLLs these games play with, xboxrecomp's source in
+`cores/xbox/xboxrecomp/`) and capstone in `python/` (the Xbox pipeline's disassembler).
 The build keeps its intermediate files (about 1 GB for Brawl) so that rebuilding, e.g. after
 turning on a code mod, takes seconds; the launcher shows how much that is and can remove
 them.
 
 GameCube and Wii games run inside that exe. An Xbox or Xbox 360 game runs inside it too
-(Windows for now): its console's code is a library built for the game in the folder's
-`cores/`, which the game's process loads, so it is drawn inside the hub's window, plays its
+(Windows for now): its console's code is a library built for the game from your disc
+(`games/<game>/game_code/`, with the console's runtime in the folder's `cores/`), which the
+game's process loads, so it is drawn inside the hub's window, plays its
 sound through the hub's output and is paused, reset and stopped from the hub like any other
 game. Its settings are on the hub's settings pages like any game's (Display > Xbox 360 or
 Xbox, Input, Audio, System; global in Options > Configuration, per game in its Properties),
@@ -680,9 +691,11 @@ Android, libunwindstack (Apache-2.0)), [mGBA](https://mgba.io) (MPL-2.0),
 [vkd3d-shader](https://gitlab.winehq.org/wine/vkd3d) (LGPL-2.1-or-later),
 [SDL3](https://libsdl.org) (zlib) and, on Linux, [DXVK](https://github.com/doitsujin/dxvk)
 (zlib); the Android app also AndroidX, Material Components and the Kotlin standard library
-(Apache-2.0); the Xbox 360 programs the ReXGlue SDK (BSD-3-Clause; its glslang and
-Vulkan-Headers include Apache-2.0 code), and the Xbox programs xboxrecomp (MIT, with an
-LGPL-2.1-or-later APU library from xemu). The licences ship in `licenses/` next to the exe;
+(Apache-2.0). The Windows release also carries the Xbox cores' parts, from which each Xbox or
+Xbox 360 game's library is built on your PC: the ReXGlue SDK (BSD-3-Clause; its glslang and
+Vulkan-Headers include Apache-2.0 code; its own parts' licences are in `licenses/rexglue/`),
+xboxrecomp's source (MIT, with an LGPL-2.1-or-later APU library from xemu) and
+[capstone](https://www.capstone-engine.org) (BSD-3-Clause). The licences ship in `licenses/` next to the exe;
 [CREDITS.md](CREDITS.md) lists everyone whose work RecompArch builds on.
 
 No game code or data is included; you need your own copy of each game.

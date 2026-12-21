@@ -1,0 +1,465 @@
+#!/usr/bin/env python3
+# SPDX-License-Identifier: GPL-3.0-or-later
+"""Builds an Xbox 360 or original Xbox game's console family library on the player's PC, from
+their own installed disc, with the build kit next to RecompArch.exe (batch 10 of the Xbox cores
+plan). tools/build_game_code.py hands a game whose recipe's core is core_x360 / core_xbox to this
+script, so the launcher's "Build" works for every console the same way.
+
+  python tools/build_xbox_code.py --game <recipe folder> --out <library>
+      [--work <folder>] [--install <folder>] [--progress <file>] [--status <file>] [--jobs N]
+      [--check | --if-changed]
+  python tools/build_xbox_code.py --find-tools        (what it would build with, then stop)
+
+Steps (progress and status in tools/build_game_code.py's format):
+  Xbox 360  cores/x360 (CMake) against the ReXGlue SDK the release ships: ReXGlue's codegen turns
+            the installed default.xex into C++, which is compiled and linked into the game's
+            library (cores/x360/templates; host/x360_family.cpp, runtime/family/family.h).
+  Xbox      cores/xbox/generate.py (xboxrecomp's Python pipeline: default.xbe -> C), then
+            cores/xbox (CMake) with the xboxrecomp toolkit the release ships.
+Each core's CMake project is configured with RECOMP_CORE_PLAYER_BUILD=ON: only that game's
+library, no program, self-test or icon. The library goes to --out (the hub passes
+games/<Name>/game_code/<game>.dll, runtime/external.h External_FamilyPath), its picture next to
+it (<game>.png, tools/game_icon.py) and the build kit's stamp as <library>.stamp (the hub
+compares it with cores/kit_stamp.txt after an update, External_Outdated).
+
+What it builds with:
+  - the kit's clang and lld (tools/llvm/bin, the pinned LLVM; a development checkout: the one
+    tools/fetch_toolchain.py --developer fetched);
+  - the cores' toolkits as the release built them: cores/x360/sdk/ next to the program holds
+    ReXGlue's SDK (bin/ with its DLLs and codegen tool, include/, lib/), cores/xbox/xboxrecomp/ the
+    patched xboxrecomp source (a development checkout: RECOMP_REXSDK_PREFIX and the toolkit
+    tools/fetch_cores.py fetched);
+  - Microsoft's C++ libraries, headers and Windows SDK, and the CMake and Ninja that come with
+    them, from an installed Visual Studio or its free Build Tools ("Desktop development with C++",
+    found with vswhere). The recompiled C++ uses the C++ standard library ReXGlue was built
+    with (Microsoft's), and none of these may be shipped with the program, so they can't be in
+    the kit. Without them the build stops with a message saying so.
+
+--work: the build's own files (games/<Name>/build in the hub); --install: the folder holding the
+installed release's <release id>/ folder (default: <work>/../game, the hub's games/<Name>/game).
+--check / --if-changed (the launcher after an update): the library is "unchanged" while its
+stamp equals the kit's, else --check says "changed" and --if-changed builds.
+"""
+import argparse
+import glob
+import hashlib
+import json
+import os
+import re
+import shutil
+import subprocess
+import sys
+import time
+
+TOOLS = os.path.dirname(os.path.abspath(__file__))
+ROOT = os.path.dirname(TOOLS)
+VSWHERE = os.path.join(os.environ.get('ProgramFiles(x86)', r'C:\Program Files (x86)'),
+                       'Microsoft Visual Studio', 'Installer', 'vswhere.exe')
+NO_VS = ('Xbox and Xbox 360 games are built with Microsoft\'s C++ libraries, which this program can\'t '
+         'bring with it: install Visual Studio or its free Build Tools with "Desktop development with '
+         'C++" (it includes the C++ CMake tools), then build again')
+
+
+def replace_text(path, text):
+    """Writes text to path all at once (as tools/build_game_code.py does)."""
+    if not path:
+        return
+    tmp = path + '.tmp'
+    with open(tmp, 'w', encoding='utf-8', newline='\n') as f:
+        f.write(text)
+    for _ in range(50):
+        try:
+            os.replace(tmp, path)
+            return
+        except PermissionError:
+            time.sleep(0.02)
+
+
+def find_recipe(game):
+    """(recipe dict, recipe folder) of recipes/<console>/<game>/."""
+    for p in glob.glob(os.path.join(ROOT, 'recipes', '*', game, 'recipe.json')):
+        with open(p, encoding='utf-8') as f:
+            return json.load(f), os.path.dirname(p)
+    return None, None
+
+
+def is_external(game):
+    """Whether the recipe's core is one of the Xbox cores (tools/build_game_code.py asks)."""
+    r, _ = find_recipe(game)
+    return bool(r) and r.get('core') in ('core_x360', 'core_xbox')
+
+
+# ---------------------------------------------------------------- the tools
+def find_vs():
+    """The newest Visual Studio / Build Tools with the x64 C++ tools: its folder, or None."""
+    if os.environ.get('RECOMP_VS_DIR'):
+        return os.environ['RECOMP_VS_DIR']
+    if not os.path.exists(VSWHERE):
+        return None
+    r = subprocess.run([VSWHERE, '-latest', '-products', '*', '-version', '[17.0,',
+                        '-requires', 'Microsoft.VisualStudio.Component.VC.Tools.x86.x64',
+                        '-property', 'installationPath'], capture_output=True, text=True)
+    found = [l.strip() for l in r.stdout.splitlines() if l.strip()]
+    return found[0] if found else None
+
+
+def vs_environment(vs):
+    """The environment of the x64 developer prompt (vcvars64.bat): INCLUDE, LIB, PATH with
+    Microsoft's tools. None when it can't be read."""
+    bat = os.path.join(vs, 'VC', 'Auxiliary', 'Build', 'vcvars64.bat')
+    if not os.path.exists(bat):
+        return None
+    r = subprocess.run(f'"{bat}" >nul 2>&1 && set', shell=True, capture_output=True, text=True,
+                       encoding='utf-8', errors='replace')
+    env = {}
+    for line in r.stdout.splitlines():
+        k, sep, v = line.partition('=')
+        if sep and k:
+            env[k] = v
+    return env if 'INCLUDE' in env and 'LIB' in env else None
+
+
+def find_in_vs(vs, env, name):
+    """cmake.exe / ninja.exe: RECOMP_CMAKE / RECOMP_NINJA, else the ones Visual Studio's C++
+    CMake tools bring, else the developer prompt's PATH."""
+    override = os.environ.get('RECOMP_' + name.upper())
+    if override:
+        return override
+    base = os.path.join(vs, 'Common7', 'IDE', 'CommonExtensions', 'Microsoft', 'CMake')
+    p = os.path.join(base, 'CMake', 'bin', 'cmake.exe') if name == 'cmake' else os.path.join(base, 'Ninja', 'ninja.exe')
+    if os.path.exists(p):
+        return p
+    return shutil.which(name, path=env.get('PATH') or env.get('Path'))
+
+
+def find_llvm():
+    """The folder with clang.exe and lld-link.exe: the kit's, else the developer one."""
+    kit = os.path.join(ROOT, 'tools', 'llvm', 'bin')
+    if os.path.exists(os.path.join(kit, 'clang.exe')):
+        return kit
+    sys.path.insert(0, TOOLS)
+    import fetch_toolchain
+    dev = os.path.join(fetch_toolchain.developer_dir(fetch_toolchain.default_cache(), 'windows'), 'bin')
+    return dev if os.path.exists(os.path.join(dev, 'clang.exe')) else None
+
+
+def compiler_names(llvm, work):
+    """clang's drivers by name (clang++ for ReXGlue's GNU-style build, clang-cl for xboxrecomp's):
+    clang picks its driver by the name it is started as, and the kit has only clang.exe
+    (tools/fetch_toolchain.py). They go into the game's work folder (llvm-bin/: hard links, which
+    take no room, or copies on another drive), never next to the kit's clang: the GameCube/Wii
+    build (tools/build_game_dll.py) takes a clang++.exe there over clang.exe, which would change
+    its compile commands, and so its "changed" check, for every game. Away from its own folder
+    clang doesn't find its headers by itself, so it is told where they are (-resource-dir).
+    A developer's LLVM folder (tools/fetch_toolchain.py --developer) has every name already.
+    Returns (folder, flags for clang / clang++, flags for clang-cl)."""
+    if all(os.path.exists(os.path.join(llvm, n + '.exe')) for n in ('clang++', 'clang-cl', 'lld-link')) and \
+            not os.path.exists(os.path.join(ROOT, 'tools', 'llvm', 'bin', 'clang.exe')):
+        return llvm, [], []
+    out = os.path.join(work, 'llvm-bin')
+    os.makedirs(out, exist_ok=True)
+    for name, src in (('clang', 'clang'), ('clang++', 'clang'), ('clang-cl', 'clang'), ('lld-link', 'lld-link')):
+        src = os.path.join(llvm, src + '.exe')
+        dst = os.path.join(out, name + '.exe')
+        if os.path.exists(dst):
+            # (the same file still, or the same size for a copy: an update that replaced the kit's
+            # clang left an old one here, which is made again)
+            if os.path.samefile(dst, src) or (os.path.getsize(dst) == os.path.getsize(src) and
+                                              os.path.getmtime(dst) >= os.path.getmtime(src)):
+                continue
+            os.remove(dst)
+        try:
+            os.link(src, dst)
+        except OSError:
+            shutil.copy2(src, dst)
+    res = sorted(glob.glob(os.path.join(llvm, '..', 'lib', 'clang', '*')))
+    if not res:
+        return out, [], []
+    res = os.path.abspath(res[-1]).replace('\\', '/')
+    # (these go into CMake's flag strings, split at spaces: a folder with a space is quoted)
+    if ' ' in res:
+        return out, [f'"-resource-dir={res}"'], [f'"/clang:-resource-dir={res}"']
+    return out, [f'-resource-dir={res}'], [f'/clang:-resource-dir={res}']
+
+
+def find_rexglue_sdk():
+    """ReXGlue's SDK as the release built it: cores/x360/sdk next to the program (bin, include,
+    lib), else RECOMP_REXSDK_PREFIX (a developer's build's <build>/cores/rexglue-install)."""
+    kit = os.path.join(ROOT, 'cores', 'x360', 'sdk')
+    if os.path.exists(os.path.join(kit, 'lib', 'cmake', 'rexglue', 'rexglueConfig.cmake')):
+        return kit
+    dev = os.environ.get('RECOMP_REXSDK_PREFIX')
+    if dev and os.path.exists(os.path.join(dev, 'lib', 'cmake', 'rexglue', 'rexglueConfig.cmake')):
+        return dev
+    return None
+
+
+def find_xboxrecomp():
+    """The patched xboxrecomp source: cores/xbox/xboxrecomp next to the program, else
+    XBOXRECOMP_DIR, else the one tools/fetch_cores.py fetched."""
+    kit = os.path.join(ROOT, 'cores', 'xbox', 'xboxrecomp')
+    if os.path.exists(os.path.join(kit, 'CMakeLists.txt')):
+        return kit
+    dev = os.environ.get('XBOXRECOMP_DIR')
+    if dev and os.path.exists(os.path.join(dev, 'CMakeLists.txt')):
+        return dev
+    fetch = os.path.join(TOOLS, 'fetch_cores.py')
+    if os.path.exists(fetch):
+        r = subprocess.run([sys.executable, fetch, '--print-dir', 'xboxrecomp'], capture_output=True, text=True)
+        d = r.stdout.strip()
+        if r.returncode == 0 and os.path.exists(os.path.join(d, 'CMakeLists.txt')):
+            return d
+    return None
+
+
+def core_sources(console):
+    """cores/<console>/ with its CMake project (the kit has them as the repository does)."""
+    d = os.path.join(ROOT, 'cores', console)
+    return d if os.path.exists(os.path.join(d, 'CMakeLists.txt')) else None
+
+
+def kit_stamp():
+    """The build kit's stamp (cores/kit_stamp.txt, written by the packaging), or ''."""
+    p = os.path.join(ROOT, 'cores', 'kit_stamp.txt')
+    if not os.path.exists(p):
+        return ''
+    with open(p, encoding='utf-8') as f:
+        return f.read().strip()
+
+
+def write_kit_stamp(dest, parts):
+    """cores/kit_stamp.txt for a package (tools/stage_build_kit.py): one SHA-256 over the files
+    that make a game's library what it is (the cores' sources, the family interface, the Xbox
+    recipes) and the toolkits' own stamps (their pinned commit and patches). A library built
+    with another kit is "outdated" in the hub (runtime/external.cpp External_Outdated)."""
+    h = hashlib.sha256()
+    for rel, path in sorted(parts):
+        h.update(rel.encode('utf-8') + b'\0')
+        with open(path, 'rb') as f:
+            h.update(f.read())
+        h.update(b'\0')
+    stamp = h.hexdigest()[:32]
+    os.makedirs(os.path.join(dest, 'cores'), exist_ok=True)
+    with open(os.path.join(dest, 'cores', 'kit_stamp.txt'), 'w', encoding='utf-8', newline='\n') as f:
+        f.write(stamp + '\n')
+    return stamp
+
+
+# ---------------------------------------------------------------- the build
+def fresh_build_dir(bld, src, compiler):
+    """The build folder of an earlier build is reused (only what changed is compiled again)
+    unless CMake can't take it any more: made for another compiler path (the kit moved, or the
+    compilers' names moved into the work folder) or for another source or build folder (the
+    whole hub folder was moved: it is portable). Then it goes, and the build starts afresh."""
+    cache = os.path.join(bld, 'CMakeCache.txt')
+    if not os.path.exists(cache):
+        return
+    want = {'CMAKE_C_COMPILER': compiler, 'CMAKE_HOME_DIRECTORY': src, 'CMAKE_CACHEFILE_DIR': bld}
+    have = {}
+    with open(cache, encoding='utf-8', errors='replace') as f:
+        for line in f:
+            k, sep, v = line.partition('=')
+            if sep and k.split(':')[0] in want:
+                have[k.split(':')[0]] = v.strip()
+    norm = lambda p: os.path.normcase(os.path.abspath(p.replace('/', os.sep))) if p else ''
+    stale = [k for k, v in want.items() if norm(have.get(k, '')) != norm(v)]
+    if stale:
+        print(f'build_xbox_code: {bld} was set up for another {", ".join(stale)}: building afresh', flush=True)
+        shutil.rmtree(bld, ignore_errors=True)
+
+
+class Build:
+    def __init__(self, a):
+        self.a = a
+        self.step = 0
+        self.steps = 1
+
+    def progress(self, text, done=0, total=0):
+        replace_text(self.a.progress, f'{self.step} {self.steps} {done} {total} {text}\n')
+
+    def fail(self, text):
+        print(f'build_xbox_code: FAILED: {text}', flush=True)
+        replace_text(self.a.status, f'failed {text}\n')
+        return 1
+
+    def run(self, cmd, env, text, cwd=None):
+        """A step's command, its output passed on line by line; Ninja's "[n/m]" counts become the
+        progress. True when it worked."""
+        print('>', ' '.join(f'"{c}"' if ' ' in c else c for c in cmd), flush=True)
+        self.progress(text)
+        p = subprocess.Popen(cmd, env=env, cwd=cwd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                             text=True, encoding='utf-8', errors='replace', bufsize=1)
+        last = 0.0
+        for line in p.stdout:
+            sys.stdout.write(line)
+            m = re.match(r'\[(\d+)/(\d+)\]', line)
+            if m and time.time() - last > 0.5:
+                last = time.time()
+                self.progress(text, int(m.group(1)), int(m.group(2)))
+        sys.stdout.flush()
+        return p.wait() == 0
+
+
+def main(argv=None):
+    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap.add_argument('--game', help='the recipe folder name (recipes/x360/<game>, recipes/xbox/<game>)')
+    ap.add_argument('--out', help='the library to write')
+    ap.add_argument('--work', help="the build's own files (default: build/xbox-code/<game> next to the scripts)")
+    ap.add_argument('--install', help='the folder holding the installed <release id>/ folder')
+    ap.add_argument('--progress')
+    ap.add_argument('--status')
+    ap.add_argument('--jobs', type=int)
+    ap.add_argument('--check', action='store_true')
+    ap.add_argument('--if-changed', action='store_true')
+    ap.add_argument('--find-tools', action='store_true', help='print what it would build with, then stop')
+    a, _ = ap.parse_known_args(argv)   # (build_game_code.py's other options don't apply here)
+    t0 = time.time()
+    b = Build(a)
+
+    vs = find_vs()
+    env = vs_environment(vs) if vs else None
+    llvm = find_llvm()
+    tools = {'Visual Studio': vs, 'cmake': env and find_in_vs(vs, env, 'cmake'),
+             'ninja': env and find_in_vs(vs, env, 'ninja'), 'llvm': llvm,
+             'ReXGlue SDK': find_rexglue_sdk(), 'xboxrecomp': find_xboxrecomp()}
+    if a.find_tools:
+        for k, v in tools.items():
+            print(f'{k}: {v or "(not found)"}')
+        print(f'kit stamp: {kit_stamp() or "(none: not a packaged kit)"}')
+        return 0 if vs and env and tools['cmake'] and tools['ninja'] and llvm else 1
+    if not a.game or not a.out:
+        ap.error('--game and --out are needed')
+    recipe, recipe_dir = find_recipe(a.game)
+    if not recipe or recipe.get('core') not in ('core_x360', 'core_xbox'):
+        return b.fail(f'{a.game} is not an Xbox or Xbox 360 recipe')
+    x360 = recipe['core'] == 'core_x360'
+    console = 'x360' if x360 else 'xbox'
+    out = os.path.abspath(a.out)
+    stamp = kit_stamp()
+
+    # --check / --if-changed: the library stands while it was built with this kit
+    if a.check or a.if_changed:
+        current = ''
+        if os.path.exists(out + '.stamp'):
+            with open(out + '.stamp', encoding='utf-8') as f:
+                current = f.read().strip()
+        if os.path.exists(out) and current == stamp:
+            replace_text(a.status, "ok unchanged The game's library was built with this program's build kit: nothing to build\n")
+            print('build_xbox_code: unchanged (same kit stamp)', flush=True)
+            return 0
+        if a.check:
+            replace_text(a.status, "ok changed 1 This program's build kit changed: the game's library is built again\n")
+            return 0
+
+    if os.name != 'nt':
+        return b.fail('Xbox and Xbox 360 games are built on Windows for now (Linux and Android come with batches 11 and 12)')
+    if not vs or not env:
+        return b.fail(NO_VS + (f' (found {vs}, but its developer prompt could not be read)' if vs else ''))
+    if not tools['cmake'] or not tools['ninja']:
+        return b.fail(NO_VS + f' (found {vs} without its C++ CMake tools: add "C++ CMake tools for Windows" in the Visual Studio Installer)')
+    if not llvm:
+        return b.fail('the kit\'s clang is missing (tools/llvm/bin/clang.exe)')
+    src = core_sources(console)
+    if not src:
+        return b.fail(f'the kit has no cores/{console}/ sources')
+
+    work = os.path.abspath(a.work) if a.work else os.path.join(ROOT, 'build', 'xbox-code', a.game)
+    os.makedirs(work, exist_ok=True)
+    install = os.path.abspath(a.install) if a.install else os.path.join(os.path.dirname(work), 'game')
+    if not os.path.isdir(install):
+        install = os.path.join(ROOT, 'game')
+    exe_name = 'default.xex' if x360 else 'default.xbe'
+    release = next((r for r in recipe.get('releases', []) if os.path.exists(os.path.join(install, r['id'], exe_name))), None)
+    if not release:
+        return b.fail(f'no installed release of {recipe["title"]} in {install} (<release id>/{exe_name})')
+    jobs = a.jobs or os.cpu_count() or 4
+    bins, gnu_flags, cl_flags = compiler_names(llvm, work)
+    env = dict(env)
+    env['PATH'] = bins + os.pathsep + env.get('PATH', env.get('Path', ''))
+    cmake, ninja = tools['cmake'], tools['ninja']
+    app = recipe['app_name']
+    built_dir = os.path.join(work, f'{console}-out', app)
+    built = os.path.join(built_dir, f'recomparch_{console}.dll')
+    print(f'build_xbox_code: {recipe["title"]} ({release["name"]}, {release["id"]}) with {vs}, clang from {llvm}, '
+          f'{jobs} jobs; work folder {work}', flush=True)
+
+    fwd = lambda p: p.replace('\\', '/')
+    common = ['-G', 'Ninja', f'-DCMAKE_MAKE_PROGRAM={fwd(ninja)}', '-DCMAKE_BUILD_TYPE=Release',
+              '-DRECOMP_CORE_PLAYER_BUILD=ON', f'-DRECOMP_GAMES={a.game}',
+              f'-DRECOMP_GAME_INSTALL_DIR={fwd(install)}']
+    if x360:
+        sdk = tools['ReXGlue SDK']
+        if not sdk:
+            return b.fail('the kit has no ReXGlue SDK (cores/x360/lib/cmake/rexglue)')
+        b.steps = 2
+        bld = os.path.join(work, 'x360-build')
+        fresh_build_dir(bld, src, os.path.join(bins, 'clang.exe'))
+        configure = [cmake, '-S', src, '-B', bld] + common + [
+            f'-DCMAKE_C_COMPILER={fwd(os.path.join(bins, "clang.exe"))}',
+            f'-DCMAKE_CXX_COMPILER={fwd(os.path.join(bins, "clang++.exe"))}',
+            '-DCMAKE_C_FLAGS=' + ' '.join(['-march=x86-64-v2'] + gnu_flags),
+            '-DCMAKE_CXX_FLAGS=' + ' '.join(['-march=x86-64-v2'] + gnu_flags),
+            '-DCMAKE_EXE_LINKER_FLAGS=-fuse-ld=lld', '-DCMAKE_SHARED_LINKER_FLAGS=-fuse-ld=lld',
+            '-DCMAKE_MODULE_LINKER_FLAGS=-fuse-ld=lld',
+            f'-DREXSDK_PREFIX={fwd(sdk)}', f'-DRECOMP_X360_OUT_DIR={fwd(os.path.join(work, "x360-out"))}']
+        b.step = 1
+        if not b.run(configure, env, 'Setting up the build'):
+            return b.fail('setting up the build failed (see the log)')
+        b.step = 2
+        if not b.run([cmake, '--build', bld, '-j', str(jobs)], env, "Turning the game's code into PC code and compiling it"):
+            return b.fail('compiling the game\'s code failed (see the log)')
+    else:
+        toolkit = tools['xboxrecomp']
+        if not toolkit:
+            return b.fail('the kit has no xboxrecomp toolkit (cores/xbox/xboxrecomp)')
+        b.steps = 3
+        gen_root = os.path.join(work, 'xbox-gen')
+        b.step = 1
+        gen = [sys.executable, os.path.join(src, 'generate.py'), a.game, '--toolkit', toolkit,
+               '--xbe', os.path.join(install, release['id'], 'default.xbe'), '--out-root', gen_root]
+        # (UTF-8 output: the pipeline prints arrows and the like, which a redirected Windows
+        # console's code page can't encode, and it stopped on the first one)
+        if not b.run(gen, {**os.environ, 'PYTHONUTF8': '1', 'PYTHONIOENCODING': 'utf-8'}, "Reading the game's code"):
+            return b.fail('reading the game\'s code failed (see the log)')
+        bld = os.path.join(work, 'xbox-build')
+        fresh_build_dir(bld, src, os.path.join(bins, 'clang-cl.exe'))
+        cl = fwd(os.path.join(bins, 'clang-cl.exe'))
+        configure = [cmake, '-S', src, '-B', bld] + common + [
+            f'-DCMAKE_C_COMPILER={cl}', f'-DCMAKE_CXX_COMPILER={cl}'] + (
+            [f'-DCMAKE_C_FLAGS_INIT={" ".join(cl_flags)}', f'-DCMAKE_CXX_FLAGS_INIT={" ".join(cl_flags)}'] if cl_flags else []) + [
+            f'-DCMAKE_LINKER={fwd(os.path.join(bins, "lld-link.exe"))}',
+            f'-DXBOXRECOMP_DIR={fwd(toolkit)}', f'-DRECOMP_XBOX_GEN_ROOT={fwd(gen_root)}',
+            f'-DRECOMP_XBOX_OUT_DIR={fwd(os.path.join(work, "xbox-out"))}']
+        b.step = 2
+        if not b.run(configure, env, 'Setting up the build'):
+            return b.fail('setting up the build failed (see the log)')
+        b.step = 3
+        if not b.run([cmake, '--build', bld, '-j', str(jobs)], env, "Compiling the game's code"):
+            return b.fail('compiling the game\'s code failed (see the log)')
+    if not os.path.exists(built):
+        return b.fail(f'the build made no {built}')
+
+    # the library (replaced in one step: a hub reading the old one never sees half a file)
+    os.makedirs(os.path.dirname(out), exist_ok=True)
+    shutil.copy2(built, out + '.new')
+    os.replace(out + '.new', out)
+    pdb = os.path.splitext(built)[0] + '.pdb'
+    if os.path.exists(pdb):
+        shutil.copy2(pdb, os.path.splitext(out)[0] + '.pdb')
+    # its picture for the game list (the title picture in the game's executable)
+    icon_dir = os.path.join(work, 'icon')
+    r = subprocess.run([sys.executable, os.path.join(TOOLS, 'game_icon.py'), os.path.join(install, release['id']), icon_dir],
+                       capture_output=True, text=True)
+    if r.returncode == 0 and os.path.exists(os.path.join(icon_dir, 'icon.png')):
+        shutil.copy2(os.path.join(icon_dir, 'icon.png'), os.path.splitext(out)[0] + '.png')
+    else:
+        print(f'build_xbox_code: no picture from the game ({r.stderr.strip() or r.stdout.strip()})', flush=True)
+    with open(out + '.stamp', 'w', encoding='utf-8', newline='\n') as f:
+        f.write(stamp + '\n')
+    replace_text(a.status, f"ok Built the game's library in {time.time() - t0:.0f} s\n")
+    print(f'build_xbox_code: done in {time.time() - t0:.0f} s: {out}', flush=True)
+    return 0
+
+
+if __name__ == '__main__':
+    sys.exit(main())

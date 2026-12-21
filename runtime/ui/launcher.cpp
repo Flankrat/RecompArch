@@ -307,10 +307,17 @@ void Check(State& st)
         if (r && Game_IsExternal(r->gameInfo))
         {
             // another core's game: its code is its console family's library (external.h), built
-            // by its core's project; no mods here
+            // from the player's disc by the build kit next to this program (Build, as a
+            // GameCube/Wii game's code: tools/build_game_code.py hands it to
+            // tools/build_xbox_code.py; batch 10) or by a developer's build of its core; no mods here
             Game_SetCurrent(r->gameInfo);
             if (!External_Built(*r->gameInfo))
+            {
                 st.unplayableReason = "Its game library is not built yet: " + External_BuiltPath(*r->gameInfo).string() + " is missing.";
+                st.canBuild = !External_DevProgram(*r->gameInfo);
+            }
+            // built with another build kit than this program's (an update changed the cores)
+            st.outdated = st.unplayableReason.empty() && External_Outdated(*r->gameInfo);
         }
         else
         {
@@ -527,8 +534,7 @@ void AddToSteam(const State& st, bool boxes = true)
     s.startDir = PathUtf8(exe.parent_path());
     std::error_code ec;
     s.launchOptions = "--data \"" + PathUtf8(fs::absolute(st.data, ec)) + "\" --play";
-    fs::path icon = Game_IsExternal(&g) ? External_ProgramPath(g).parent_path() / "icon.png"
-                                        : fs::path(GameDll_Path(g)).replace_extension(".png");
+    fs::path icon = Game_IsExternal(&g) ? External_IconPath(g) : fs::path(GameDll_Path(g)).replace_extension(".png");
     if (fs::exists(icon, ec)) s.icon = PathUtf8(icon);
     // the box art the hub shows for it (a custom cover first, as the list does)
     fs::path cover;
@@ -747,6 +753,18 @@ void DrawBuild(State& st)
                            "start, or may crash or look wrong while playing. If it does, the crash report it makes "
                            "helps us add the game properly.");
         ImGui::TextDisabled("(%s)", st.unplayableReason.c_str());
+    }
+    else if (rel && Game_IsExternal(rel->gameInfo))
+    {
+        // an Xbox / Xbox 360 game: its console family's library, built from the installed disc by
+        // the build kit (tools/build_game_code.py -> tools/build_xbox_code.py; batch 10)
+        ImGui::TextColored(amber, st.outdated ? "This program's update changed how the game's library is built."
+                                              : "The game's library needs to be built on this PC first.");
+        ImGui::TextWrapped("Build step on this machine turns your own disc data into PC code (10 to 30 minutes for an "
+                           "Xbox 360 game, a few for an Xbox one; nothing is downloaded). Xbox and Xbox 360 games use "
+                           "Microsoft's C++ libraries for it: Visual Studio or its free Build Tools with \"Desktop "
+                           "development with C++\" must be installed on this PC.");
+        if (!st.unplayableReason.empty()) ImGui::TextDisabled("(%s)", st.unplayableReason.c_str());
     }
     else
     {
@@ -1510,7 +1528,10 @@ void DrawHome(State& st, bool& play, const std::string& isoPath)
     ImGui::BeginDisabled(missing);
     if (ImGui::Button("Verify game files")) StartVerify(st);
     ImGui::EndDisabled();
-    if (st.status == DataStatus::Ok && !external && rel && rel->gameInfo && !buildPrompt)
+    // (an Xbox / Xbox 360 game's library too, from the player's own build kit, but not while the
+    // developer option plays its own program instead)
+    if (st.status == DataStatus::Ok && rel && rel->gameInfo && !(external && External_DevProgram(*rel->gameInfo)) &&
+        !buildPrompt)
     {
         std::string why;
         const bool available = GameBuild_Available(why);
@@ -2520,13 +2541,16 @@ void DrawBuildAll(State& st)
             return;
         }
     }
-    // test aid: RECOMP_UI_BUILDALL=<release ID> ticks only that game and starts
+    // test aid: RECOMP_UI_BUILDALL=<release ID> ticks only that game and starts (several: comma
+    // between them; an Xbox game's ID is its recipe release's, FREERIDERS_USA, installed or not;
+    // "1" only opens the window)
     static const char* startTest = getenv("RECOMP_UI_BUILDALL");
-    if (startTest && strlen(startTest) == 6 && !st.buildAllFinding && !q.active && q.items.empty())
+    if (startTest && *startTest && strcmp(startTest, "1") != 0 && !st.buildAllFinding && !q.active && q.items.empty())
     {
         std::vector<BuildQueueItem> items;
+        const std::string wanted = std::string(",") + startTest + ",";
         for (const BuildQueueItem& it : st.buildAllFound)
-            if (it.releaseId == startTest) items.push_back(it);
+            if (!it.releaseId.empty() && wanted.find("," + it.releaseId + ",") != std::string::npos) items.push_back(it);
         LOG_INFO("launcher: build all test: {} ({} found)", startTest, items.size());
         if (!items.empty()) BuildQueue_Start(items, st.buildAllError);
         startTest = nullptr;
@@ -2708,9 +2732,12 @@ void OpenBuildAll(State& st)
     // (the settings part here, on the thread that owns them; reading the libraries' stamps on a worker)
     std::vector<BuildQueueItem> found = BuildQueue_Find(st.installs);
     // and the GameCube and Wii games in the game folders that aren't installed: installed from
-    // their disc images first, then built (offered unticked: each takes room and time)
+    // their disc images first, then built (offered unticked: each takes room and time); the
+    // Xbox and Xbox 360 ones a recipe here knows too (their libraries are built the same way;
+    // batch 10)
     for (const GameListEntry& e : st.list)
-        if (e.data.empty() && !e.image.empty() && !e.id.empty() && (e.console == "GameCube" || e.console == "Wii"))
+        if (e.data.empty() && !e.image.empty() && !e.id.empty() &&
+            (e.console == "GameCube" || e.console == "Wii" || ((e.console == "Xbox" || e.console == "Xbox 360") && e.release)))
             found.push_back(BuildQueue_NotInstalled(e.image, e.id, e.title, GameFolder_InstallDir(e.id, st.gameDir, e.title)));
     st.buildAllFind = std::thread([&st, found]() mutable {
         BuildQueue_CheckStamps(found);

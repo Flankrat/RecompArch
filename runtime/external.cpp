@@ -2,6 +2,7 @@
 // The Xbox 360 and Xbox games' libraries, and their programs as a developer option (external.h)
 #include "external.h"
 #include "config.h"
+#include "cpu/game_dll.h"
 #include "game.h"
 #include "log.h"
 #include "install/releases.h"
@@ -11,6 +12,8 @@
 #include <chrono>
 #include <cstdlib>
 #include <cstring>
+#include <fstream>
+#include <iterator>
 
 namespace fs = std::filesystem;
 
@@ -41,10 +44,45 @@ fs::path External_ProgramPath(const GameInfo& game)
 
 fs::path External_FamilyPath(const GameInfo& game)
 {
+    // The player's own build (the launcher's "Build", tools/build_xbox_code.py with the build kit
+    // next to this program; batch 10): in the game's folder, like a GameCube/Wii game's code,
+    // games/<Name>/game_code/<game>.dll. It is the one a build makes, so it is also the one
+    // messages name when neither is there.
+    std::error_code ec;
+    const fs::path own = GameDll_Path(game);
+    if (fs::is_regular_file(own, ec)) return own;
+    // A developer's build (cores/x360, cores/xbox in this program's own build, -DRECOMP_BUILD_CORES=ON):
     // <program's folder>/<program's name>/recomparch_xbox.dll (original Xbox) or
     // recomparch_x360.dll (Xbox 360): the program's name keeps one game's library apart from
     // another's (each holds its own game's code: cores/xbox/host/family.c,
     // cores/x360/host/x360_family.cpp)
+    const fs::path dev = External_DevLibraryPath(game);
+    return fs::is_regular_file(dev, ec) ? dev : own;
+}
+
+fs::path External_CoreDir(const GameInfo& game)
+{
+    // the core's runtime (ReXGlue's DLLs and SDL3 for the Xbox 360), whichever folder the game's
+    // library itself is in: a release has it in its build kit's SDK, cores/x360/sdk/bin
+    // (tools/stage_build_kit.py), a developer's build next to the games' programs, cores/x360
+    std::error_code ec;
+    const fs::path core = Platform_ExeDir() / "cores" / (IsX360(game) ? "x360" : "xbox");
+    if (fs::is_directory(core / "sdk" / "bin", ec)) return (core / "sdk" / "bin").make_preferred();
+    return fs::path(core).make_preferred();
+}
+
+fs::path External_IconPath(const GameInfo& game)
+{
+    // made by the player's build next to the library (tools/build_xbox_code.py), else the one a
+    // developer's build of the program leaves next to it
+    std::error_code ec;
+    fs::path own = GameDll_Path(game).replace_extension(".png");
+    if (fs::exists(own, ec)) return own;
+    return External_ProgramPath(game).parent_path() / "icon.png";
+}
+
+fs::path External_DevLibraryPath(const GameInfo& game)
+{
     // (Linux: <program's name>_family/, because the program itself, with no .exe on its name, is
     // <program's folder>/<program's name>: cores/x360/templates/CMakeLists.txt.in, cores/xbox/game.cmake)
     const fs::path program = External_ProgramPath(game);
@@ -79,6 +117,29 @@ bool External_Built(const GameInfo& game)
 {
     std::error_code ec;
     return Game_IsExternal(&game) && fs::is_regular_file(External_BuiltPath(game), ec);
+}
+
+bool External_Outdated(const GameInfo& game)
+{
+    // Only the player's own build has a stamp: the build kit's (cores/kit_stamp.txt, written by
+    // the packaging: a hash of the cores' sources, the toolkits and the family interface) copied
+    // next to the library as <library>.stamp when it was built. A program update that changed
+    // any of them makes the library one to build again (its family interface may have changed
+    // too). A development build has no kit stamp: never outdated here.
+    std::error_code ec;
+    const fs::path lib = GameDll_Path(game);
+    if (!Game_IsExternal(&game) || External_DevProgram(game) || !fs::is_regular_file(lib, ec)) return false;
+    auto read = [](const fs::path& p) {
+        std::ifstream f(p, std::ios::binary);
+        std::string s((std::istreambuf_iterator<char>(f)), std::istreambuf_iterator<char>());
+        while (!s.empty() && (s.back() == '\n' || s.back() == '\r' || s.back() == ' ')) s.pop_back();
+        return s;
+    };
+    const std::string kit = read(Platform_ExeDir() / "cores" / "kit_stamp.txt");
+    if (kit.empty()) return false;
+    fs::path stamp = lib;
+    stamp += ".stamp";
+    return read(stamp) != kit;
 }
 
 std::vector<std::string> External_Args(const GameInfo& game, const fs::path& data)
