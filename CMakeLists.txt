@@ -1018,6 +1018,23 @@ if(WIN32)
                                                   RUNTIME_OUTPUT_DIRECTORY_RELEASE ${RECOMP_OUT_DIR})
 endif()
 
+# recomparch_minidump_test: the player's folder and name taken out of a minidump (runtime/minidump_private.cpp),
+# on made-up ones and, on Windows, a real one of a copy of itself in a made-up user folder
+if(WIN32 OR LINUX)
+    add_executable(recomparch_minidump_test tools/minidump_test/main.cpp runtime/minidump_private.cpp)
+    target_include_directories(recomparch_minidump_test PRIVATE runtime)
+    if(MSVC_FRONTEND)
+        target_compile_options(recomparch_minidump_test PRIVATE /EHsc /utf-8 /std:c++latest)
+        target_compile_definitions(recomparch_minidump_test PRIVATE NOMINMAX WIN32_LEAN_AND_MEAN _CRT_SECURE_NO_WARNINGS)
+        target_link_libraries(recomparch_minidump_test PRIVATE dbghelp user32 shell32)
+    else()
+        target_link_options(recomparch_minidump_test PRIVATE -static-libstdc++ -static-libgcc)
+    endif()
+    set_target_properties(recomparch_minidump_test PROPERTIES RUNTIME_OUTPUT_DIRECTORY ${RECOMP_OUT_DIR}
+                                                     RUNTIME_OUTPUT_DIRECTORY_RELWITHDEBINFO ${RECOMP_OUT_DIR}
+                                                     RUNTIME_OUTPUT_DIRECTORY_RELEASE ${RECOMP_OUT_DIR})
+endif()
+
 # recomparch_cng_test (Windows only): the SHA-1 / MD5 wrappers' failure paths with the CNG hash calls
 # replaced by ones that fail on demand (tools/platform_test/cng_*). The two wrappers are compiled through
 # one-line files that include cng_fault.h first, so the replacement applies to this test's copy only.
@@ -1057,7 +1074,7 @@ endif()
 # https://github.com/getsentry/sentry-native (MIT), downloaded at configure time. Only sends
 # a report to the developers when the player presses Send (runtime/report_send.cpp: a crash
 # report, or the launcher's "Report this game"); nothing is sent otherwise. No crash backend
-# (the program's own handler makes the reports, kernel/crash.cpp; the minidump is never sent)
+# (the program's own handler makes the reports, kernel/crash.cpp; a minidump goes as a file)
 # and no automatic sessions. Windows sends with Sentry's WinHTTP transport. Linux has none
 # built in (SENTRY_TRANSPORT none): Sentry's curl transport would link libcurl into the
 # program, which then wouldn't start without it, so report_send.cpp gives Sentry its own
