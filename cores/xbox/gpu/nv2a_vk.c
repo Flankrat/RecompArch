@@ -710,6 +710,18 @@ static int decode(const Nv2aRawTexture *t, uint32_t offset, uint32_t w, uint32_t
             for (x = 0; x < w; x++) out[y * w + x] = pal[p[swizzle_offset(x, y, w, h)]];
         return 1;
     }
+    if (t->color >= 0x3A && t->color <= 0x3C) { /* swizzled A8B8G8R8, B8G8R8A8, R8G8B8A8: xboxrecomp reads none of them */
+        const uint32_t *p = (const uint32_t *)(s_guest + offset);
+        for (y = 0; y < h; y++)
+            for (x = 0; x < w; x++) {
+                uint32_t v = p[swizzle_offset(x, y, w, h)];
+                if (t->color == 0x3A) v = (v & 0xFF00FF00u) | (v & 0xFF) << 16 | (v >> 16 & 0xFF);
+                else if (t->color == 0x3B) v = v << 24 | (v >> 8 & 0xFF) << 16 | (v >> 16 & 0xFF) << 8 | v >> 24;
+                else v = v << 24 | v >> 8;
+                out[y * w + x] = v;
+            }
+        return 1;
+    }
     memset(&n, 0, sizeof n);
     n.offset = offset;
     n.width = w; n.height = h; n.pitch = t->pitch; n.color = t->color;

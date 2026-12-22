@@ -5,8 +5,9 @@ read) when <name>.go appears, for cores/xbox/gpu/replay, which plays it without 
 RECOMP_NV2A_TIMES=1 logs every 60 flips where the time went: vertices, set-up, fill;
 RECOMP_NV2A_FRAMELOG=<file> writes 24 bytes a flip: the time in ns, then vertices, set-up and fill in
 microseconds and the batch count, for frame rates, 1 % lows and stutters.
+nv2a_pb_frame_count tells a host's test aid how many frames the game has finished, and the last one's batches.
 diff --git a/src/kernel/nv2a_pb_exec.c b/src/kernel/nv2a_pb_exec.c
-index c0eae06..ca26878 100644
+index c0eae06..608c847 100644
 --- a/src/kernel/nv2a_pb_exec.c
 +++ b/src/kernel/nv2a_pb_exec.c
 @@ -42,6 +42,7 @@
@@ -17,7 +18,7 @@ index c0eae06..ca26878 100644
  #include "nv2a_combiner.h"
  #include "nv2a_backend.h"
  #if defined(_WIN32)
-@@ -3097,13 +3098,67 @@ static XfTri s_xfq_tris[XF_QUEUE_MAX];
+@@ -3097,13 +3098,80 @@ static XfTri s_xfq_tris[XF_QUEUE_MAX];
  static int s_xfq_n;
  static long s_xfq_px;
  
@@ -53,12 +54,25 @@ index c0eae06..ca26878 100644
 +        fflush(f);
 +}
 +
++static volatile uint32_t s_flips_done, s_last_draws;
++static uint32_t s_draws_before;
++
++/* Frames finished so far; *draws: the last one's batches. */
++uint32_t nv2a_pb_frame_count(uint32_t *draws)
++{
++    *draws = s_last_draws;
++    return s_flips_done;
++}
++
 +static void times_flip(void)
 +{
 +    static int on = -1, n;
 +    static uint64_t last;
 +    uint64_t now;
 +    framelog_flip(xbox_HostNowNs());
++    s_last_draws = s_gpu.draws - s_draws_before;
++    s_draws_before = s_gpu.draws;
++    s_flips_done++;
 +    if (on < 0)
 +        on = getenv("RECOMP_NV2A_TIMES") != NULL;
 +    if (!on || ++n < 60)
@@ -85,7 +99,7 @@ index c0eae06..ca26878 100644
      for (i = 0; i < s_xfq_n; i++)
          s_xfq_tris[i] = s_xfq[i].t;
      xf_rows_parallel(s_xfq_tris, s_xfq_n, s_xfq_px, &cnt);
-@@ -3112,6 +3167,7 @@ static void xf_queue_flush(void)
+@@ -3112,6 +3180,7 @@ static void xf_queue_flush(void)
      s_gpu.zpass_count += cnt.zpass;
      s_xfq_n = 0;
      s_xfq_px = 0;
@@ -93,7 +107,7 @@ index c0eae06..ca26878 100644
  }
  
  static void xf_queue_push(const XfTri *T)
-@@ -3465,12 +3521,16 @@ static void xf_set_viewport(void)
+@@ -3465,12 +3534,16 @@ static void xf_set_viewport(void)
  static void raster_batch_program(void)
  {
      uint32_t i, n = s_gpu.idx_count;
@@ -110,7 +124,7 @@ index c0eae06..ca26878 100644
      xf_set_viewport();
      {
          const VertexAttr *tc = texcoord_attr();
-@@ -3606,6 +3666,7 @@ static void raster_batch_program(void)
+@@ -3606,6 +3679,7 @@ static void raster_batch_program(void)
      }
      /* The batch's triangles, all at once (see xf_queue_push). */
      xf_queue_flush();
@@ -118,7 +132,7 @@ index c0eae06..ca26878 100644
      if (backend_draws())
          backend_flush(!s_xf_no_tex);
  }
-@@ -3750,6 +3811,234 @@ static void frame_trace_flip(void)
+@@ -3750,6 +3824,234 @@ static void frame_trace_flip(void)
      }
  }
  
@@ -353,7 +367,7 @@ index c0eae06..ca26878 100644
  static void draw_primitive(void)
  {
      float v[4];
-@@ -3758,6 +4047,10 @@ static void draw_primitive(void)
+@@ -3758,6 +4060,10 @@ static void draw_primitive(void)
      if (!s_gpu.prim || !s_gpu.idx_count)
          return;
      s_gpu.draws++;
@@ -364,7 +378,7 @@ index c0eae06..ca26878 100644
      if ((s_gpu.draws % 200) == 0)
          fprintf(stderr, "  [GPU] draw #%u\n", s_gpu.draws);
      s_gpu.verts += s_gpu.idx_count;
-@@ -3782,6 +4075,8 @@ static void draw_primitive(void)
+@@ -3782,6 +4088,8 @@ static void draw_primitive(void)
          uint32_t t0 = s_gpu.tris_drawn;
          uint64_t p0 = s_gpu.pixels;
          raster_batch();
@@ -373,7 +387,7 @@ index c0eae06..ca26878 100644
          if (s_ftrace == 2) {
              fprintf(stderr, "[FTRACE] %s prim %u n %u surf %08X %ux%u+%u+%u"
                      " pitch %u | tex %s %08X %ux%u fmt %02X | blend %u %X/%X"
-@@ -4311,6 +4606,8 @@ int nv2a_pb_exec_constant_word(uint32_t method, uint32_t param)
+@@ -4311,6 +4619,8 @@ int nv2a_pb_exec_constant_word(uint32_t method, uint32_t param)
      }
      if (!on || !s_exec_inited)
          return 0;
@@ -382,7 +396,7 @@ index c0eae06..ca26878 100644
      s_reg[(method & 0x1FFCu) / 4] = param;
      nv2a_vsh_constant_word(param);
      return 1;
-@@ -4343,8 +4640,13 @@ void nv2a_pb_exec_method(uint32_t subch, uint32_t method, uint32_t param)
+@@ -4343,8 +4653,13 @@ void nv2a_pb_exec_method(uint32_t subch, uint32_t method, uint32_t param)
          s_gpu.min_x = s_gpu.min_y = 1e30f;
          s_gpu.max_x = s_gpu.max_y = -1e30f;
      }
@@ -397,7 +411,7 @@ index c0eae06..ca26878 100644
      /* Bring-up: the first parameters each surface method carries. A wrong
       * pitch or clip is indistinguishable from a method never arriving unless
       * the values are visible. Cached: this runs for every method, and an
-@@ -4530,6 +4832,8 @@ void nv2a_pb_exec_method(uint32_t subch, uint32_t method, uint32_t param)
+@@ -4530,6 +4845,8 @@ void nv2a_pb_exec_method(uint32_t subch, uint32_t method, uint32_t param)
                      param, s_gpu.color_offset, s_gpu.clip_w, s_gpu.clip_h,
                      s_gpu.clear_color, 10);
          clear_surface(param);
@@ -406,7 +420,7 @@ index c0eae06..ca26878 100644
          if (param & 0x01)                         /* Z */
              zbuf_clear();
          if (param & 0x02)                         /* stencil */
-@@ -4552,6 +4856,8 @@ void nv2a_pb_exec_method(uint32_t subch, uint32_t method, uint32_t param)
+@@ -4552,6 +4869,8 @@ void nv2a_pb_exec_method(uint32_t subch, uint32_t method, uint32_t param)
                  draw_inline_array();
              else
                  draw_primitive();
@@ -415,7 +429,7 @@ index c0eae06..ca26878 100644
              s_gpu.prim = 0;
              s_gpu.inline_count = 0;
              s_gpu.imm_count = 0;
-@@ -4703,6 +5009,13 @@ void nv2a_pb_exec_method(uint32_t subch, uint32_t method, uint32_t param)
+@@ -4703,6 +5022,13 @@ void nv2a_pb_exec_method(uint32_t subch, uint32_t method, uint32_t param)
                      dump_surface_bmp();
              }
          }

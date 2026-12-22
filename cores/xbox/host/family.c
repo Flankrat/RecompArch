@@ -54,6 +54,8 @@ typedef void (*xbox_ApuMixSink)(const int16_t *lr, int frames, int rate);
 void xbox_ApuSetMixSink(xbox_ApuMixSink sink);
 /* and where the kernel's log file goes (0008, kernel.h) */
 void xbox_KernelSetLogPath(const char *utf8_path);
+/* frames the game has finished, and the last one's batches (0020) */
+uint32_t nv2a_pb_frame_count(uint32_t *draws);
 #ifdef RECOMP_XBOX_VULKAN
 #include "../gpu/nv2a_vk.h"   /* drawing on the graphics card ([xbox] renderer = gpu) */
 ptrdiff_t xbox_GetMemoryOffset(void);
@@ -255,6 +257,57 @@ static void mix_sink(const int16_t *lr, int frames, int rate)
 }
 
 /* ---------------------------------------------------------------- controllers */
+/* Test aid, not for players. RECOMP_XBOX_TEST_FRAMES=<file>: controller 1 follows a script counted in
+ * the game's own frames, so a game that moves one step per frame plays the same whatever the speed, and
+ * two renderers can be compared at the same place. First line: "start <seconds> <batches>": frame 0 is
+ * the first frame with that many batches or more, that many seconds after the start or later (a level
+ * that has loaded). Then "<frame> <buttons, hex> [lx ly lt rt]", held until the next line. Until frame 0
+ * the host's controller counts. */
+typedef struct { uint32_t frame; unsigned buttons; int lx, ly, lt, rt; } TestStep;
+static TestStep *s_test;
+static int s_test_n;
+static unsigned s_test_secs, s_test_batches;
+
+static void test_frames_load(void)
+{
+    const char *path = getenv("RECOMP_XBOX_TEST_FRAMES");
+    char line[128];
+    FILE *f = path && *path ? fopen(path, "r") : NULL;
+    if (!f) return;
+    s_test = (TestStep *)calloc(4096, sizeof *s_test);
+    while (s_test && s_test_n < 4096 && fgets(line, sizeof(line), f)) {
+        TestStep t = { 0 };
+        if (sscanf(line, "start %u %u", &s_test_secs, &s_test_batches) == 2) continue;
+        if (sscanf(line, "%u %x %d %d %d %d", &t.frame, &t.buttons, &t.lx, &t.ly, &t.lt, &t.rt) >= 2) s_test[s_test_n++] = t;
+    }
+    fclose(f);
+    snprintf(line, sizeof(line), "RECOMP_XBOX_TEST_FRAMES: %d steps", s_test_n);
+    s_host->log(s_host, RA_LOG_INFO, "xbox", line);
+}
+
+static int test_frames(RaPad *p)
+{
+    static uint32_t zero, began;
+    static int at;
+    uint32_t batches, now;
+    if (!s_test_n) return 0;
+    if (!began) began = GetTickCount() | 1;
+    now = nv2a_pb_frame_count(&batches);
+    if (!zero) {
+        char line[128];
+        if (GetTickCount() - began < s_test_secs * 1000 || batches < s_test_batches) return 0;
+        zero = now;
+        snprintf(line, sizeof(line), "RECOMP_XBOX_TEST_FRAMES: frame 0 is the game's frame %u", now);
+        s_host->log(s_host, RA_LOG_INFO, "xbox", line);
+    }
+    while (at + 1 < s_test_n && now - zero >= s_test[at + 1].frame) at++;
+    p->connected = 1;
+    p->buttons = (uint16_t)s_test[at].buttons;
+    p->lx = (int16_t)s_test[at].lx; p->ly = (int16_t)s_test[at].ly;
+    p->lt = (uint8_t)s_test[at].lt; p->rt = (uint8_t)s_test[at].rt;
+    return 1;
+}
+
 /* xboxrecomp's input layer (src/input/xinput_device.c, and the emulated USB controller that
  * feeds an XPP title's own XInput from it) calls these two. Defined here, in the library's own
  * objects, they are taken before xinput.lib's (as the pad bridge's host/pad_bridge.c did for the
@@ -268,7 +321,9 @@ DWORD WINAPI XInputGetState(DWORD dwUserIndex, XINPUT_STATE *pState)
     if (!s_host || dwUserIndex >= 4) return ERROR_DEVICE_NOT_CONNECTED;
     memset(&p, 0, sizeof(p));
     p.struct_size = sizeof(p);
-    if (s_host->pad(s_host, dwUserIndex, &p) != RA_OK || !p.connected) return ERROR_DEVICE_NOT_CONNECTED;
+    if ((s_host->pad(s_host, dwUserIndex, &p) != RA_OK || !p.connected) && !(dwUserIndex == 0 && s_test_n))
+        return ERROR_DEVICE_NOT_CONNECTED;
+    if (dwUserIndex == 0) test_frames(&p);
     /* the packet number goes up when anything changed (XInput's rule; games skip equal ones) */
     if (memcmp(&p, &last[dwUserIndex], sizeof(p)) != 0) {
         packet[dwUserIndex]++;
@@ -616,6 +671,7 @@ static int family_start(RaGame *game)
     /* every frame to the host's compositor, the window hidden; the final mix to its output */
     xbox_FramebufferSetPresentHook(present_hook, 1);
     choose_renderer();
+    test_frames_load();
     xbox_ApuSetMixSink(mix_sink);
     /* xbox_kernel.log in the game's own folder (games\<Name>\), not the hub's (patch 0008; the
      * child's current folder is the hub's). Before the boot: the kernel opens it at its start. */
