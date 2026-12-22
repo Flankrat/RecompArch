@@ -1,0 +1,341 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// recomparch_minidump_test: the player's folder and name taken out of a minidump
+// (runtime/minidump_private.h).
+//  * Made-up dumps, byte by byte: the lists of files (names and debug files shortened in place, debug IDs
+//    and everything around them untouched), text in the stacks in every spelling, what must stay, and
+//    broken files, which are refused.
+//  * Windows only: a real minidump, written by a copy of this program running in a made-up user folder
+//    with spaces and letters of several alphabets in its name: the name is in it before and nowhere
+//    after, Windows' own reader still reads it, and no register or code address on a stack changed.
+// Usage: recomparch_minidump_test (no arguments). Exits non-zero if a check failed.
+#include "minidump_private.h"
+
+#include "../test_harness/test_harness.h"
+
+#include <cstring>
+#ifdef _WIN32
+#include <windows.h>
+#include <dbghelp.h>
+#include <shellapi.h>
+#endif
+
+namespace fs = std::filesystem;
+using namespace std::string_literals;
+using Bytes = std::vector<uint8_t>;
+
+// ---------------------------------------------------------------- made-up dumps
+static void Put(Bytes& d, const void* p, size_t n) { d.insert(d.end(), (const uint8_t*)p, (const uint8_t*)p + n); }
+static void Put32(Bytes& d, uint32_t v) { Put(d, &v, 4); }
+static void Set32(Bytes& d, size_t at, uint32_t v) { std::memcpy(d.data() + at, &v, 4); }
+static void PutW(Bytes& d, const std::u16string& s) { Put(d, s.data(), s.size() * 2); }
+static void PutA(Bytes& d, const std::string& s) { Put(d, s.data(), s.size()); }
+
+template <class S> static size_t Find(const Bytes& d, const S& s)
+{
+    const auto* p = (const uint8_t*)s.data();
+    auto it = std::search(d.begin(), d.end(), p, p + s.size() * sizeof(s[0]));
+    return it == d.end() ? std::string::npos : (size_t)(it - d.begin());
+}
+template <class S> static bool Has(const Bytes& d, const S& s) { return Find(d, s) != std::string::npos; }
+
+static const std::u16string kName = u"Zo\u00EB \u0141u\u00E7 \u03A9mega";
+static const std::string kName8 = (const char*)u8"Zo\u00EB \u0141u\u00E7 \u03A9mega";
+
+static PrivateNames Names()
+{
+    PrivateNames p;
+    p.folders = { u"C:\\Users\\" + kName, u"C:\\Users\\ZOLU~1" };
+    p.names = { kName, u"ZOLU~1", u"GAMING-PC", u"Al" };
+    return p;
+}
+
+// A dump with one loaded file, one unloaded one, and `text` as the rest
+static Bytes Dump(const std::u16string& loaded, const std::string& debugFile, const std::u16string& unloaded, const Bytes& text)
+{
+    Bytes d;
+    PutA(d, "MDMP");
+    for (uint32_t v : { 0xA793u, 2u, 32u, 0u, 0u, 0u, 0u }) Put32(d, v);   // version, 2 streams, directory at 32
+    const size_t dir = d.size();
+    d.resize(d.size() + 24);
+    auto string = [&](const std::u16string& s) {
+        const uint32_t at = (uint32_t)d.size();
+        Put32(d, (uint32_t)s.size() * 2);
+        PutW(d, s + u'\0');
+        return at;
+    };
+    const uint32_t name1 = string(loaded), name2 = string(unloaded), cv = (uint32_t)d.size();
+    PutA(d, "RSDS0123456789abcdef");
+    Put32(d, 1);
+    PutA(d, debugFile + '\0');
+    const uint32_t cvSize = (uint32_t)d.size() - cv, list = (uint32_t)d.size();
+    Put32(d, 1);
+    d.resize(d.size() + 108, 0xCD);
+    Set32(d, list + 4 + 20, name1);
+    Set32(d, list + 4 + 76, cvSize);
+    Set32(d, list + 4 + 80, cv);
+    const uint32_t list2 = (uint32_t)d.size();
+    for (uint32_t v : { 12u, 24u, 1u }) Put32(d, v);
+    d.resize(d.size() + 24, 0xCD);
+    Set32(d, list2 + 12 + 20, name2);
+    uint32_t streams[6] = { 4, 112, list, 14, 36, list2 };
+    std::memcpy(d.data() + dir, streams, 24);
+    Put(d, text.data(), text.size());
+    return d;
+}
+
+static Bytes Cleaned(Bytes d)
+{
+    const size_t size = d.size();
+    std::string why;
+    CHECK(Minidump_MakePrivate(d, Names(), why));
+    CHECK(d.size() == size);
+    return d;
+}
+
+static void FileLists()
+{
+    const std::u16string folder = u"C:\\Users\\" + kName + u"\\Games\\";
+    const Bytes before = Dump(folder + u"RecompArch.exe", "D:\\work\\RecompArch.pdb", folder + u"old.dll", {});
+    const Bytes after = Cleaned(before);
+    CHECK(!Has(after, kName));
+    // each name now stands where its path did, with its new length before it
+    for (const std::u16string& f : { std::u16string(u"RecompArch.exe"), std::u16string(u"old.dll") })
+    {
+        const size_t was = Find(before, folder + f), is = Find(after, f);
+        CHECK(is == was);
+        uint32_t length = 0;
+        std::memcpy(&length, after.data() + is - 4, 4);
+        CHECK(length == f.size() * 2);
+    }
+    CHECK(Has(after, std::string("RSDS0123456789abcdef\1\0\0\0RecompArch.pdb\0", 39)));
+    CHECK(!Has(after, std::string("work")));
+    // Windows' own files keep their path
+    const std::u16string own = u"C:\\Windows\\System32\\ntdll.dll";
+    CHECK(Has(Cleaned(Dump(own, "ntdll.pdb", own, {})), own));
+}
+
+static void Texts()
+{
+    auto after = [](const Bytes& text) {
+        Bytes d = Cleaned(Dump(u"a.exe", "a.pdb", u"b.dll", text));
+        return Bytes(d.end() - (ptrdiff_t)text.size(), d.end());
+    };
+    auto wide = [&](const std::u16string& s, size_t shift = 0) {
+        Bytes t(shift, 0x11);
+        PutW(t, s);
+        Bytes r = after(t);
+        std::u16string out(s.size(), u' ');
+        std::memcpy(out.data(), r.data() + shift, s.size() * 2);
+        return out;
+    };
+    auto narrow = [&](const std::string& s) {
+        Bytes t;
+        PutA(t, s);
+        Bytes r = after(t);
+        return std::string(r.begin(), r.end());
+    };
+    const std::u16string folderGone(9 + kName.size(), u'~'), nameGone(kName.size(), u'~');
+    CHECK(wide(u"C:\\Users\\" + kName + u"\\x.log") == folderGone + u"\\x.log");
+    CHECK(wide(u"C:\\Users\\" + kName + u"\\x.log", 3) == folderGone + u"\\x.log");   // (at an odd address)
+    CHECK(wide(u"c:/users/" + kName + u"/x") == folderGone + u"/x");
+    CHECK(wide(u"C:\\\\Users\\\\" + kName + u"\\\\x") == u"~~" + folderGone + u"\\\\x");
+    CHECK(wide(u"C:\\Users\\zolu~1\\x") == std::u16string(15, u'~') + u"\\x");
+    CHECK(wide(u"rs\\" + kName + u"\\App") == u"rs\\" + nameGone + u"\\App");
+    CHECK(wide(u"=" + kName + u"\0"s) == u"=" + nameGone + u"\0"s);
+    CHECK(wide(u"D:\\Users\\Bob Q\\x") == u"D:\\Users\\~~~~~\\x");                    // anyone's
+    CHECK(wide(u"C:\\Users\\" + kName + u"ine B\\x") == folderGone + u"~~~~~\\x");         // (starts like the player's)
+    CHECK(narrow("C:\\Users\\" + kName8 + "ine\\x") == std::string(12 + kName8.size(), '~') + "\\x");
+    CHECK(wide(u"X=gaming-pc;") == u"X=~~~~~~~~~;");
+    CHECK(narrow("C:\\Users\\" + kName8 + "\\x") == std::string(9 + kName8.size(), '~') + "\\x");
+    CHECK(narrow("USERNAME=" + kName8 + ";") == "USERNAME=" + std::string(kName8.size(), '~') + ";");
+    CHECK(narrow("COMPUTERNAME=GAMING-PC") == "COMPUTERNAME=~~~~~~~~~");
+#ifdef _WIN32   // (letters beyond ASCII in another case: Windows' table)
+    CHECK(wide(u"C:\\USERS\\ZO\u00CB \u0141U\u00C7 \u03A9MEGA\\x") == folderGone + u"\\x");
+    CHECK(narrow((const char*)u8"c:\\users\\zo\u00EB \u0142u\u00E7 \u03C9mega\\x") == std::string(9 + kName8.size(), '~') + "\\x");
+#endif
+    // a two-letter name: in a path yes, alone or inside a word no
+    CHECK(wide(u"\\Al\\") == u"\\~~\\");
+    CHECK(wide(u"(Al)") == u"(Al)");
+    CHECK(wide(u"Alpha\\GAMING-PCs") == u"Alpha\\GAMING-PCs");
+    CHECK(narrow("\\Al\\ Al GAMING") == "\\Al\\ Al GAMING");
+    // bytes that aren't text stay as they are
+    Bytes noise;
+    for (uint32_t i = 0, x = 1; i < 200000; i++) noise.push_back((uint8_t)((x = x * 1664525u + 1013904223u) >> 24));
+    CHECK(after(noise) == noise);
+}
+
+static void Refused()
+{
+    std::string why;
+    auto refused = [&](Bytes d) {
+        why.clear();
+        return !Minidump_MakePrivate(d, Names(), why) && !why.empty();
+    };
+    const Bytes good = Dump(u"C:\\x\\a.exe", "a.pdb", u"b.dll", {});
+    CHECK(!refused(good));
+    CHECK(refused({}));
+    CHECK(refused(Bytes(4000, 0)));
+    Bytes d = good;
+    Set32(d, 8, 0);   // no streams
+    CHECK(refused(d));
+    // cut off anywhere: refused, never read past the end
+    for (size_t n = 0; n < good.size(); n++)
+        CHECK(refused(Bytes(good.begin(), good.begin() + (ptrdiff_t)n)));
+    const fs::path root = FreshTestRoot("minidump_test");
+    CHECK(!Minidump_MakePrivateFile(root / "none.dmp", Names(), why));
+    WriteHostFile(root / "bad.dmp", "not a dump");
+    CHECK(!Minidump_MakePrivateFile(root / "bad.dmp", Names(), why));
+    CHECK(ReadHostFile(root / "bad.dmp") == "not a dump");
+}
+
+// ---------------------------------------------------------------- a real one
+#ifdef _WIN32
+static DWORD WINAPI WriteDump(void* path)
+{
+    HANDLE f = CreateFileW((const wchar_t*)path, GENERIC_WRITE, 0, nullptr, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
+    const BOOL ok = MiniDumpWriteDump(GetCurrentProcess(), GetCurrentProcessId(), f,   // (as win32/host_info.cpp writes it)
+                                      (MINIDUMP_TYPE)(MiniDumpNormal | MiniDumpWithThreadInfo | MiniDumpWithUnloadedModules),
+                                      nullptr, nullptr, nullptr);
+    CloseHandle(f);
+    return ok;
+}
+
+// The copy: its own path on its stack in three forms, then a dump of itself
+static __declspec(noinline) int DumpMyself(const wchar_t* out)
+{
+    wchar_t wide[400] = {}, capitals[400] = {};
+    char narrow[800] = {};
+    GetModuleFileNameW(nullptr, wide, 400);
+    std::wmemcpy(capitals, wide, 400);
+    CharUpperBuffW(capitals, 400);
+    WideCharToMultiByte(CP_UTF8, 0, wide, -1, narrow, sizeof(narrow), nullptr, nullptr);
+    HANDLE t = CreateThread(nullptr, 0, WriteDump, (void*)out, 0, nullptr);
+    WaitForSingleObject(t, INFINITE);
+    DWORD ok = 0;
+    GetExitCodeThread(t, &ok);
+    volatile wchar_t keep = wide[3] + capitals[3] + narrow[3];
+    return ok && keep ? 0 : 1;
+}
+
+template <class T> static T* Stream(Bytes& d, ULONG type, ULONG* size = nullptr)
+{
+    void* p = nullptr;
+    ULONG n = 0;
+    MINIDUMP_DIRECTORY* dir = nullptr;
+    if (!MiniDumpReadDumpStream(d.data(), type, &dir, &p, &n)) return nullptr;
+    if (size) *size = n;
+    return (T*)p;
+}
+
+static std::wstring NameAt(const Bytes& d, RVA rva)
+{
+    const auto* s = (const MINIDUMP_STRING*)(d.data() + rva);
+    return std::wstring(s->Buffer, s->Length / 2);
+}
+
+static void RealDump()
+{
+    const fs::path home = FreshTestRoot("minidump_test") / "Users" / fs::path(kName), bin = home / "My Games";
+    fs::create_directories(bin);
+    wchar_t self[MAX_PATH];
+    GetModuleFileNameW(nullptr, self, MAX_PATH);
+    fs::copy_file(self, bin / "copy.exe");
+    const fs::path dmp = home / "minidump.dmp";
+    _wputenv_s(L"USERPROFILE", home.c_str());   // (inherited by the copy, and what PrivateNames_Here reads)
+    _wputenv_s(L"USERNAME", (const wchar_t*)kName.c_str());
+    std::wstring line = L"\"" + (bin / "copy.exe").wstring() + L"\" --dump \"" + dmp.wstring() + L"\"";
+    STARTUPINFOW si{ sizeof(si) };
+    PROCESS_INFORMATION pi{};
+    CHECK(CreateProcessW(nullptr, line.data(), nullptr, nullptr, FALSE, CREATE_NO_WINDOW, nullptr, bin.c_str(), &si, &pi));
+    WaitForSingleObject(pi.hProcess, 60000);
+    const std::string raw = ReadHostFile(dmp);
+    Bytes before(raw.begin(), raw.end());
+    CHECK(before.size() > 1000);
+    CHECK(Has(before, kName) && Has(before, kName8));   // (else this shows nothing)
+
+    std::string why;
+    CHECK(Minidump_MakePrivateFile(dmp, PrivateNames_Here(), why));
+    if (!why.empty()) std::printf("why: %s\n", why.c_str());
+    const std::string cleaned = ReadHostFile(dmp);
+    Bytes after(cleaned.begin(), cleaned.end());
+    CHECK(after.size() == before.size());
+    CHECK(Minidump_MakePrivateFile(dmp, PrivateNames_Here(), why) && ReadHostFile(dmp) == cleaned);   // (again: the same)
+
+    // the name in any case, in capitals too; and no folder of any account
+    std::u16string capitals = kName;
+    CharUpperBuffW((LPWSTR)capitals.data(), (DWORD)capitals.size());
+    CHECK(!Has(after, kName) && !Has(after, capitals) && !Has(after, kName8));
+    for (size_t i = 0; i + 20 < after.size(); i++)
+    {
+        char16_t w[9];
+        std::memcpy(w, after.data() + i, sizeof(w));
+        if (w[0] == u':' && w[1] == u'\\' && _wcsnicmp((const wchar_t*)w + 2, L"Users\\", 6) == 0 && w[8] >= 0x20 && w[8] != u'~')
+        {
+            CHECK(!"an account's folder is left");
+            break;
+        }
+    }
+
+    // Windows' reader: the same files at the same addresses with the same debug IDs, names without folders
+    auto *m0 = Stream<MINIDUMP_MODULE_LIST>(before, ModuleListStream), *m1 = Stream<MINIDUMP_MODULE_LIST>(after, ModuleListStream);
+    CHECK(m0 && m1 && m0->NumberOfModules == m1->NumberOfModules && m1->NumberOfModules > 3);
+    if (!m0 || !m1) return;
+    int own = 0, copies = 0;
+    std::vector<std::pair<uint64_t, uint64_t>> code;
+    for (ULONG i = 0; i < m1->NumberOfModules; i++)
+    {
+        const MINIDUMP_MODULE &a = m0->Modules[i], &b = m1->Modules[i];
+        CHECK(!std::memcmp(&a, &b, sizeof(a)));
+        CHECK(a.CvRecord.DataSize < 24 || !std::memcmp(before.data() + a.CvRecord.Rva, after.data() + b.CvRecord.Rva, 24));
+        code.push_back({ b.BaseOfImage, b.BaseOfImage + b.SizeOfImage });
+        const std::wstring name = NameAt(after, b.ModuleNameRva);
+        own += _wcsnicmp(name.c_str() + 1, L":\\Windows\\", 10) == 0;
+        copies += name == L"copy.exe";
+    }
+    CHECK(own > 0 && copies == 1);
+
+    // threads: the same registers, and every code address on every stack still there
+    auto *t0 = Stream<MINIDUMP_THREAD_LIST>(before, ThreadListStream), *t1 = Stream<MINIDUMP_THREAD_LIST>(after, ThreadListStream);
+    CHECK(t0 && t1 && t0->NumberOfThreads == t1->NumberOfThreads);
+    size_t addresses = 0, changed = 0;
+    for (ULONG i = 0; t0 && t1 && i < t0->NumberOfThreads; i++)
+    {
+        const MINIDUMP_THREAD& t = t0->Threads[i];
+        CHECK(!std::memcmp(&t, &t1->Threads[i], sizeof(t)));
+        CHECK(!std::memcmp(before.data() + t.ThreadContext.Rva, after.data() + t.ThreadContext.Rva, t.ThreadContext.DataSize));
+        for (ULONG at = 0; at + 8 <= t.Stack.Memory.DataSize; at += 8)
+        {
+            uint64_t x = 0, y = 0;
+            std::memcpy(&x, before.data() + t.Stack.Memory.Rva + at, 8);
+            std::memcpy(&y, after.data() + t.Stack.Memory.Rva + at, 8);
+            for (auto [low, high] : code)
+                if (x >= low && x < high) addresses++, changed += x != y;
+        }
+    }
+    CHECK(addresses > 5 && changed == 0);
+    size_t different = 0;
+    for (size_t i = 0; i < before.size(); i++) different += before[i] != after[i];
+    std::printf("a real dump: %zu bytes, %zu of them blanked or moved up, %zu code addresses on its stacks kept\n", before.size(),
+                different, addresses);
+}
+#endif
+
+int main(int argc, char** argv)
+{
+#ifdef _WIN32
+    if (argc >= 2 && !std::strcmp(argv[1], "--dump"))
+    {
+        int n = 0;
+        wchar_t** args = CommandLineToArgvW(GetCommandLineW(), &n);
+        return n >= 3 ? DumpMyself(args[2]) : 1;
+    }
+#endif
+    (void)argc, (void)argv;
+    FileLists();
+    Texts();
+    Refused();
+#ifdef _WIN32
+    RealDump();
+#endif
+    return TestSummary();
+}
