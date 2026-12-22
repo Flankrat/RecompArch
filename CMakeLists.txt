@@ -568,7 +568,8 @@ if(WIN32 OR LINUX)
     # guest memory (tools/hw_test)
     add_executable(recomparch_hw_test tools/hw_test/main.cpp runtime/hw/dsp.cpp runtime/hw/vi.cpp
                                       runtime/hw/exi.cpp runtime/hw/hollywood.cpp runtime/hw/mmio.cpp
-                                      runtime/hw/si.cpp runtime/hw/gci_folder.cpp runtime/input/pad_status.cpp)
+                                      runtime/hw/si.cpp runtime/hw/gci_folder.cpp runtime/input/pad_status.cpp
+                                      runtime/cpu/code_shape.cpp)
     target_include_directories(recomparch_hw_test PRIVATE runtime)
     if(MSVC_FRONTEND)
         target_compile_options(recomparch_hw_test PRIVATE /EHsc /utf-8 /std:c++latest)
