@@ -215,11 +215,20 @@ Their licence ships in the app's `licenses/` folder (`androidx-material-kotlin-L
 |---|---|---|
 | [ReXGlue SDK](https://github.com/rexglue/rexglue-sdk) | Xbox 360 core (`cores/x360`): codegen and runtime (kernel, XAM, Xenos GPU, XMA audio, input); derived from [Xenia](https://github.com/xenia-project/xenia) | BSD-3-Clause (its `rexglue` command-line tool: GPL-2.0-or-later); the libraries it bundles keep their own licences (its `licenses/` folder): among them glslang and Vulkan-Headers with Apache-2.0 code, FFmpeg and libmspack (LGPL-2.1) |
 | [xboxrecomp](https://github.com/sp00nznet/xboxrecomp) | original Xbox core (`cores/xbox`): x86-to-C pipeline and runtime (kernel, D3D8, DirectSound, input) | MIT; its APU library comes from [xemu](https://github.com/xemu-project/xemu), LGPL-2.1-or-later |
+| [Beetle PSX](https://github.com/libretro/beetle-psx-libretro) by the libretro team, a continuation of [Mednafen](https://mednafen.github.io)'s PlayStation module by the Mednafen Team | PlayStation core (in development, in no release): processor, picture, sound, disc drive, controllers. Fetched at a fixed commit with our patches (`tools/ps1/fetch_core.py`, which lists what is left out); 50 files that had lost their copyright notice get it back from Mednafen 1.32.1 or from the same author's other files | GPL-2.0-or-later; its disc code has parts by Carsten Gnoerlich (from dvdisaster) and Andreas Mueller (GPL-2.0-or-later); PGXP by iCatButler (GPL-2.0-or-later); its helpers (`libretro-common`) MIT |
 | [capstone](https://www.capstone-engine.org) | the disassembler xboxrecomp's pipeline reads an Xbox game's code with (in the Windows build kit's Python) | BSD-3-Clause |
 | [MinGW-w64](https://www.mingw-w64.org), from [llvm-mingw](https://github.com/mstorsjo/llvm-mingw) | the Windows headers, start-up code and import libraries the Xbox cores' code is built against (x86_64-w64-mingw32), in the Windows build kit's `tools/mingw` | Zope Public License 2.1, with public-domain and MIT-style parts (`licenses/mingw-w64/`) |
 | LLVM's [libc++, libc++abi, libunwind and compiler-rt](https://llvm.org) (as built by llvm-mingw) | the C++ standard library and run-time support of the Xbox cores' code: libc++ (with libc++abi) and libunwind in one shared `rexcxx.dll` beside ReXGlue's DLLs that ReXGlue's DLLs, its codegen tool and each game's library use (compiler-rt's builtins linked into each) | Apache-2.0 WITH LLVM-exception (`licenses/llvm-mingw-LICENSE.txt`) |
 | [DirectX-Headers](https://github.com/microsoft/DirectX-Headers) | Microsoft's Direct3D 12 / DXGI headers for that build (ReXGlue's Direct3D 12 driver) | MIT |
 | [CMake](https://cmake.org) and [Ninja](https://ninja-build.org) | the build tools of the Xbox cores' CMake projects on a player's PC (Windows build kit's `tools/cmake`, `tools/ninja`) | BSD-3-Clause (with the licences of the libraries CMake contains, `licenses/cmake/`); Apache-2.0 |
+
+Two files of the PlayStation support in this repository are taken from other programs, changed, and keep their
+notices (`runtime/ps1/`): `ps1_machine.c` has the memory map, the bus timing, the event list and the power-on
+order of Mednafen's `psx.cpp`; `ps1_system.c`, the console's system as native code, comes from
+[PCSX-ReARMed](https://github.com/notaz/pcsx_rearmed)'s `psxbios.c` (October 2022), by the PCSX team, the PCSX-df team,
+Ryan Schultz, gameblabla, dmitrysmagin and senquack (GPL-2.0-or-later). Its comments name nocash's public
+hardware documents as a source. No system file of the console is used,
+needed or included.
 
 An Xbox or Xbox 360 game plays inside RecompArch's own program, as a "console family": its
 game's library (the game's recompiled code with its core's runtime, built on the player's PC

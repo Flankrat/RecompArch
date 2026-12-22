@@ -1,0 +1,89 @@
+diff --git a/mednafen/psx/vcd.h b/mednafen/psx/vcd.h
+new file mode 100644
+index 0000000..9da6b63
+--- /dev/null
++++ b/mednafen/psx/vcd.h
+@@ -0,0 +1,16 @@
++/* SPDX-License-Identifier: GPL-3.0-or-later */
++/* Written for RecompArch, which leaves Beetle PSX's Video CD player out: there is no such board. */
++#ifndef __MDFN_PSX_VCD_H
++#define __MDFN_PSX_VCD_H
++
++#include <boolean.h>
++#include <stdint.h>
++
++enum { VCD_MODE_OFF = 0, VCD_MODE_BOARD };
++
++#define VCD_GetMode()                ((int)VCD_MODE_OFF)
++#define VCD_FeedSector(target, data) ((void)(target), (void)(data))
++#define VCD_SioExchange(args, resp)  ((void)(args), (void)(resp))
++#define VCD_SetAVSwitch(on)          ((void)(on))
++
++#endif
+diff --git a/patch_manager/patch_manager.h b/patch_manager/patch_manager.h
+new file mode 100644
+index 0000000..9169b16
+--- /dev/null
++++ b/patch_manager/patch_manager.h
+@@ -0,0 +1,41 @@
++/* SPDX-License-Identifier: GPL-3.0-or-later */
++/* Written for RecompArch. Beetle PSX's own patch_manager/ holds patches for single commercial games;
++ * RecompArch doesn't take it. The modules ask it a few questions; the answer is always "there is none". */
++#ifndef __BEETLE_PATCH_MANAGER_H
++#define __BEETLE_PATCH_MANAGER_H
++
++#include <stdbool.h>
++#include <stddef.h>
++#include <stdint.h>
++
++/* loops of a game's that only wait: none are listed */
++typedef struct patch_manager_loop
++{
++   uint32_t        head;
++   unsigned        num_words;
++   const uint32_t *words;
++} patch_manager_loop_t;
++
++static inline double patch_manager_rate(double console) { return console; }
++static inline int patch_manager_stock_time(double console, unsigned *presents, unsigned *fields)
++{
++   (void)console; (void)presents; (void)fields;
++   return 0;
++}
++static inline bool patch_manager_take_winding(const uint8_t *ram) { (void)ram; return false; }
++#define patch_manager_widescreen_scale 0u
++#define patch_manager_widescreen_word  ((const uint32_t *)NULL)
++
++/* requests only a patch makes; no geometry command is one of these words */
++#define PATCH_MANAGER_RTPS_X16           0xFFFFFFFFu
++#define PATCH_MANAGER_NCLIP_WORD         0xFFFFFFFFu
++#define PATCH_MANAGER_NCLIP_EMITTER_MASK 0u
++enum
++{
++   PATCH_MANAGER_PICTURE_SAVE = 1,
++   PATCH_MANAGER_PICTURE_SHOW,
++   PATCH_MANAGER_PICTURE_DROP,
++   PATCH_MANAGER_PICTURE_CHECK
++};
++
++#endif
+diff --git a/mednafen/cdrom/audioreader.c b/mednafen/cdrom/audioreader.c
+new file mode 100644
+--- /dev/null
++++ b/mednafen/cdrom/audioreader.c
+@@ -0,0 +1,15 @@
++/* SPDX-License-Identifier: GPL-3.0-or-later */
++/* Written for RecompArch, which leaves the Ogg Vorbis decoder out: sound tracks are read uncompressed only. */
++#include <stddef.h>
++#include <stdint.h>
++
++#include "audioreader.h"
++
++AudioReader *AR_Open(cdstream *fp) { (void)fp; return NULL; }
++void AR_Close(AudioReader *r) { (void)r; }
++int64_t AR_Read(AudioReader *r, int64_t frame_offset, int16_t *buffer, int64_t frames)
++{
++   (void)r; (void)frame_offset; (void)buffer; (void)frames;
++   return 0;
++}
++int64_t AR_FrameCount(AudioReader *r) { (void)r; return 0; }

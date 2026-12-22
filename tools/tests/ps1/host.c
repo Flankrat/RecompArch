@@ -1,0 +1,81 @@
+/* SPDX-License-Identifier: GPL-3.0-or-later */
+/* Runs a PlayStation program in the core without a window, until its `break`, and prints the numbers it left at 801F0000,
+ * then one line about the run. Every frame other buttons are pressed on the first controller.
+ *
+ *   host PROGRAM FRAMES compiled|interpreted [DISC.CUE] */
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+#include "ps1_join_api.h"
+#include "ps1_machine.h"
+#include "ps1_system.h"
+
+extern const MipsPiece mips_piece_main;
+
+static int ended;
+static long long now, ended_at;
+
+static void text(char c) { fputc(c, stderr); }
+static int on_system(MipsState* s)
+{
+    if (s->pc == 0x80000080u && (s->cop0[13] >> 2 & 31) == 9)
+    {
+        if (!ended) { ended = 1; ended_at = now + s->cycles; }
+        s->cycles += 2000; /* the console goes on, so that the last picture is shown */
+        return 1;
+    }
+    return ps1_system(s);
+}
+static uint32_t word(const uint8_t* p) { return (uint32_t)p[0] | (uint32_t)p[1] << 8 | (uint32_t)p[2] << 16 | (uint32_t)p[3] << 24; }
+
+int main(int argc, char** argv)
+{
+    static uint8_t program[2 << 20];
+    Ps1Frame f;
+    MipsState* s;
+    uint8_t* ram;
+    uint32_t n, i, k, picture = 2166136261u;
+    int32_t x, y;
+    FILE* file;
+    if (argc < 4 || !(file = fopen(argv[1], "rb"))) return 2;
+    n = (uint32_t)fread(program, 1, sizeof program, file);
+    fclose(file);
+    if (n < 2048 || !ps1_machine_open(false) || !ps1_join_init(on_system)) return 2;
+    if (argc > 4 && !ps1_machine_disc(argv[4], "SCEA")) { printf("the disc can't be opened\n"); return 2; }
+    if (argv[3][0] == 'c' && !ps1_join_add(&mips_piece_main)) return 2;
+    ram = ps1_machine_ram();
+    s = ps1_join_state();
+    ps1_system_start(s, text);
+    if (argc > 4)
+    {
+        /* a console shows its logo while the disc comes up to speed */
+        s->cop0[13] = 9 << 2;
+        ps1_join_start(0x80000080u);
+        for (k = 0; k < 70; k++) ps1_machine_frame(&f);
+        ended = 0;
+        s->cop0[13] = 0;
+    }
+    memcpy(ram + (word(program + 0x18) & 0x1FFFFF), program + 2048, n - 2048);
+    ps1_join_written(word(program + 0x18), n - 2048);
+    s->r[29] = 0x801FFF00u;
+    s->compiled = s->interpreted = 0;
+    ps1_join_start(word(program + 0x10));
+    for (k = 0; k < (uint32_t)atoi(argv[2]); k++)
+    {
+        ps1_machine_pad(0, (uint16_t)(k * 0x111));
+        ps1_machine_frame(&f);
+        now += f.cycles;
+    }
+    n = word(ram + 0x1F0000);
+    for (i = 1; i <= n && i < 1000; i++) printf("%x ", word(ram + 0x1F0000 + 4 * i));
+    for (y = 0; y < f.height; y++)
+        for (x = 0; x < f.width; x++) picture = (picture ^ (f.pixels[(f.y + y) * f.pitch + f.x + x] & 0xFFFFFF)) * 16777619u;
+    printf("\nended=%d at=%lld compiled=%llu interpreted=%llu size=%dx%d picture=%x\n", ended, ended_at, (unsigned long long)s->compiled,
+           (unsigned long long)s->interpreted, (int)f.width, (int)f.height, picture);
+    for (k = 0; k < 3; k++)
+        for (i = 0; i < 256; i++) if (ps1_system_unknown(k, i)) printf("unknown=%c%02x\n", 'A' + (int)k, i);
+    ps1_join_free();
+    ps1_machine_close();
+    return 0;
+}
