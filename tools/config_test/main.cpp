@@ -83,6 +83,92 @@ static void ConsoleTable()
     CHECK(Console_Name(nullptr).empty() && Console_Name("other") == "other" && !Console_Find("other") && !Console_ByName(""));
 }
 
+static std::string FileText(const fs::path& p)
+{
+    std::ifstream f(p, std::ios::binary);
+    return std::string((std::istreambuf_iterator<char>(f)), {});
+}
+
+// ---- three layers: global, console (Options > Consoles), game. The nearest wins; files from before
+// there was a console layer mean what they meant.
+static void ConsoleLayer(const fs::path& tmp)
+{
+    const fs::path hub = tmp / "ConsoleLayer", game = hub / "games" / "G", ini = hub / "config.ini", gi = game / "config.ini",
+                   ci = hub / "consoles" / "wii.ini";
+    std::error_code ec;
+    fs::create_directories(game, ec);
+    fs::create_directories(hub / "consoles", ec);
+    const std::string globalText = "[Video]\ninternal_scale = 4\nvsync = true\n[System]\nsettings_version = 4\n";
+    const std::string gameText = "; game settings: only what differs from the global settings\n[Video]\nanisotropy = 8\n"
+                                 "[Mods]\non = Hat\n[Options]\nG.x = on\n[x360]\nanisotropy = 4\n";
+    std::ofstream(ini) << globalText;
+    std::ofstream(gi) << gameText;
+    // 1. no console file: the same settings, marks and saved file as without the layer
+    Config_UseLayered(ini.string(), gi.string());
+    const std::string before = Config_Text(g_config);
+    CHECK(Config_Save());
+    const std::string savedBefore = FileText(gi);
+    std::ofstream(gi, std::ios::trunc) << gameText;
+    Config_Switch(ini.string());
+    Config_UseLayered(ini.string(), gi.string(), ci.string());
+    CHECK(Config_Text(g_config) == before);
+    CHECK(Config_Text(Config_Below()) == Config_Text(Config_Global()));
+    CHECK(Config_IsGameOverride(&g_config.anisotropy, sizeof(int)) && !Config_IsGameOverride(&g_config.internalScale, sizeof(int)));
+    CHECK(!Config_BelowIsConsoles(&g_config.internalScale, sizeof(int)) && !Config_BelowIsConsoles(&g_config.gfxBackend));
+    CHECK(Config_Save() && FileText(gi) == savedBefore);
+    CHECK(!fs::exists(ci));   // (nothing was set for the console: no file)
+    // 2. the console's page: starts at the global values, saves only what differs, no mods or options
+    Config_UseConsole(ini.string(), ci.string());
+    CHECK(Config_EditsConsole() && Config_Layered() && Config_Path() == ci.string());
+    CHECK(g_config.internalScale == 4 && g_config.vsync && g_config.anisotropy == 1 && !fs::exists(ci));
+    g_config.internalScale = 2;
+    g_config.anisotropy = 2;
+    g_config.gfxBackend = "vulkan";
+    CHECK(Config_SetFamily("x360.anisotropy", "2"));
+    CHECK(Config_IsGameOverride(&g_config.internalScale, sizeof(int)) && !Config_BelowIsConsoles(&g_config.internalScale, sizeof(int)));
+    CHECK(Config_Save());
+    const std::string own = FileText(ci);
+    CHECK(own.find("internal_scale = 2") != std::string::npos && own.find("vsync") == std::string::npos &&
+          own.find("[Mods]") == std::string::npos && own.find("[Options]") == std::string::npos && own.find("settings_version") == std::string::npos);
+    CHECK(FileText(ini) == globalText);   // (the global file isn't touched)
+    // 3. a game of it: its own over the console's over the global
+    Config_UseLayered(ini.string(), gi.string(), ci.string());
+    CHECK(!Config_EditsConsole() && g_config.internalScale == 2 && g_config.vsync && g_config.anisotropy == 8 && g_config.gfxBackend == "vulkan");
+    CHECK(Config_Family(g_config, "x360.anisotropy") == "4" && Config_FamilyIsGameOverride("x360.anisotropy") &&
+          Config_FamilyBelowIsConsoles("x360.anisotropy"));
+    CHECK(Config_Global().internalScale == 4 && Config_Below().internalScale == 2);
+    CHECK(!Config_IsGameOverride(&g_config.internalScale, sizeof(int)) && Config_BelowIsConsoles(&g_config.internalScale, sizeof(int)));
+    CHECK(Config_BelowIsConsoles(&g_config.gfxBackend) && !Config_BelowIsConsoles(&g_config.vsync, sizeof(bool)));
+    CHECK(g_config.mods.size() == 1 && g_config.gameOptions.count("G.x"));
+    // the running game reads the same three files
+    Config read;
+    CHECK(Config_ReadInUse(read) && Config_Text(read) == Config_Text(g_config));
+    // 4. back: to the console's value, and it leaves the game's file
+    Config_ResetToGlobal(&g_config.anisotropy, sizeof(int));
+    Config_FamilyResetToGlobal("x360.anisotropy");
+    CHECK(g_config.anisotropy == 2 && Config_Family(g_config, "x360.anisotropy") == "2" && FileText(gi).find("anisotropy") == std::string::npos);
+    // the global value chosen against the console's is the game's own, and stays
+    g_config.internalScale = 4;
+    CHECK(Config_Save() && FileText(gi).find("internal_scale = 4") != std::string::npos);
+    Config_Switch(ini.string());
+    CHECK(g_config.internalScale == 4 && g_config.anisotropy == 1 && !Config_Layered());
+    Config_UseLayered(ini.string(), gi.string(), ci.string());
+    CHECK(g_config.internalScale == 4 && Config_IsGameOverride(&g_config.internalScale, sizeof(int)));
+    // the hub's own settings reach neither file
+    Config_ChangeGlobal([](Config& c) { c.consoleList = false; });
+    CHECK(FileText(gi).find("console_list") == std::string::npos && FileText(ci) == own && !Config_Below().consoleList);
+    // 5. the console's page again: back to the global value
+    Config_UseConsole(ini.string(), ci.string());
+    CHECK(g_config.internalScale == 2 && g_config.mods.empty() && g_config.gameOptions.empty());
+    Config_ResetToGlobal(&g_config.internalScale, sizeof(int));
+    CHECK(g_config.internalScale == 4 && FileText(ci).find("internal_scale") == std::string::npos);
+    // what isn't a console's is ignored in its file
+    std::ofstream(ci, std::ios::trunc) << "; game settings: x\n[System]\nsettings_version = 1\n[Mods]\non = No\n[Options]\nG.y = on\n";
+    Config_UseLayered(ini.string(), gi.string(), ci.string());
+    CHECK(g_config.settingsVersion == 4 && g_config.mods.size() == 1 && !g_config.gameOptions.count("G.y"));
+    Config_Switch(ini.string());
+}
+
 // Every member of two Configs equal; the names of the ones that differ go to out
 static bool SameConfig(const Config& x, const Config& y, std::string& out)
 {
@@ -889,6 +975,7 @@ int main()
         Config_Switch((hub / "config.ini").string());
         CHECK(!g_config.consoleList && !g_config.gameCovers && g_config.frameRate == 60 && !g_config.vsync);
     }
+    ConsoleLayer(tmp);
     // a new Config starts with the new default
     {
         g_config = Config{};

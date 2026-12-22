@@ -109,44 +109,55 @@ std::string Tagged(const char* label, SettingsHost host, bool needsRestart)
     return l.insert(hidden, tag);
 }
 
-// A game's settings in the hub (config.h Config_UseLayered): after a setting that differs from
-// the global one, a mark saying so and a button that puts the global value back (Dolphin shows
-// a game's own settings the same way, in its game properties)
+// In the hub settings lie in layers (config.h Config_UseLayered): the global ones, a console's
+// (Options > Consoles), a game's. After a setting that is this page's own, a mark saying so and a
+// button that puts back the value below it (as Dolphin shows a game's own settings in its
+// properties); after one a game takes from its console, a note that it does. True: put back.
+std::string ConsoleOfGame()
+{
+    const GameInfo* g = UiGame();
+    return g ? Console_Name(g->console) : std::string();
+}
+bool LayerMark(const void* id, bool own, bool belowIsConsoles)
+{
+    if (!own)
+    {
+        if (!belowIsConsoles) return false;
+        ImGui::SameLine();
+        ImGui::TextDisabled("(from %s)", ConsoleOfGame().c_str());
+        if (ImGui::IsItemHovered())
+            ImGui::SetTooltip("Set for every %s game in Options > Consoles. A change here is for this game only.", ConsoleOfGame().c_str());
+        return false;
+    }
+    const bool console = Config_EditsConsole();
+    ImGui::SameLine();
+    ImGui::TextColored(ImGui::GetStyleColorVec4(ImGuiCol_CheckMark), console ? "(this console)" : "(this game)");
+    if (ImGui::IsItemHovered())
+        ImGui::SetTooltip(console ? "Set for every game of this console; a game can still have its own in its Properties > Settings."
+                                  : "Set for this game only. What is set for its console is in Options > Consoles, for all games in Options > Configuration.");
+    ImGui::SameLine();
+    ImGui::PushID(id);
+    const std::string label = belowIsConsoles ? "Use " + ConsoleOfGame() + "'s" : "Use global";
+    const bool back = ImGui::SmallButton((label + "###back").c_str());
+    ImGui::PopID();
+    return back;
+}
+
 bool GameMark(SettingsHost host, void* member, size_t size, bool needsRestart)
 {
-    if (!Config_IsGameOverride(member, size)) return false;
-    ImGui::SameLine();
-    ImGui::TextColored(ImGui::GetStyleColorVec4(ImGuiCol_CheckMark), "(this game)");
-    if (ImGui::IsItemHovered()) ImGui::SetTooltip("Set for this game only; the global setting is in Options > Configuration.");
-    ImGui::SameLine();
-    ImGui::PushID(member);
-    bool reset = ImGui::SmallButton("Use global");
-    ImGui::PopID();
-    if (reset)
-    {
-        Config_ResetToGlobal(member, size);
-        Changed(host, needsRestart);
-    }
-    return reset;
+    if (!LayerMark(member, Config_IsGameOverride(member, size), Config_BelowIsConsoles(member, size))) return false;
+    Config_ResetToGlobal(member, size);
+    Changed(host, needsRestart);
+    return true;
 }
 
 // The same for a text setting (a button or key binding)
 bool GameMarkStr(SettingsHost host, std::string* member)
 {
-    if (!Config_IsGameOverride(member)) return false;
-    ImGui::SameLine();
-    ImGui::TextColored(ImGui::GetStyleColorVec4(ImGuiCol_CheckMark), "(this game)");
-    if (ImGui::IsItemHovered()) ImGui::SetTooltip("Set for this game only; the global setting is in Options > Configuration.");
-    ImGui::SameLine();
-    ImGui::PushID(member);
-    bool reset = ImGui::SmallButton("Use global");
-    ImGui::PopID();
-    if (reset)
-    {
-        Config_ResetToGlobal(member);
-        Changed(host, false);
-    }
-    return reset;
+    if (!LayerMark(member, Config_IsGameOverride(member), Config_BelowIsConsoles(member))) return false;
+    Config_ResetToGlobal(member);
+    Changed(host, false);
+    return true;
 }
 
 // An on/off setting: saved as soon as it changes. True when it changed or went back to the
@@ -206,36 +217,28 @@ bool Combo(SettingsHost host, const char* label, T& value, const T* values, cons
 // Never in a build without such games (ui_console.h).
 bool ExternalGame() { return UiExternal(); }
 
+// the settings are shown for a game whose code is loaded, so what it uses can be asked (GameAddr);
+// not on a console's page or in the global settings, whatever game is chosen in the list
+bool ShownGameKnown() { return !g_uiAllConsoles && !g_uiConsole && g_gameAddrs; }
+
 // ---------------------------------------------------------------- console families' own rows
 // (family/family_settings.h: the Xbox 360's and the Xbox's rows, drawn from their tables and kept
 // in config.ini's [x360] / [xbox]; batch 8 of the Xbox cores plan)
 
-// Whether the build has a table's console
-bool BuildHas(const FamilySettingsTable& t)
-{
-    return (strcmp(t.console, "x360") == 0 && AppInfo::kHasXbox360) || (strcmp(t.console, "xbox") == 0 && AppInfo::kHasXbox);
-}
-
 // The chosen game's family table (nullptr: a GameCube/Wii game, or none chosen)
 const FamilySettingsTable* GameFamilyTable()
 {
+    if (g_uiConsole) return FamilySettings_ForConsole(g_uiConsole);
     const GameInfo* g = UiGame();
     return g && Game_IsExternal(g) ? FamilySettings_ForConsole(g->console) : nullptr;
 }
 
-// A family row's "(this game)" mark and its "Use global" button, as GameMark's
+// A family row's mark and its button, as GameMark's
 void FamilyMark(SettingsHost host, const std::string& key, bool needsRestart)
 {
-    if (!Config_FamilyIsGameOverride(key)) return;
-    ImGui::SameLine();
-    ImGui::TextColored(ImGui::GetStyleColorVec4(ImGuiCol_CheckMark), "(this game)");
-    if (ImGui::IsItemHovered()) ImGui::SetTooltip("Set for this game only; the global setting is in Options > Configuration.");
-    ImGui::SameLine();
-    if (ImGui::SmallButton("Use global"))
-    {
-        Config_FamilyResetToGlobal(key);
-        Changed(host, needsRestart);
-    }
+    if (!LayerMark(key.c_str(), Config_FamilyIsGameOverride(key), Config_FamilyBelowIsConsoles(key))) return;
+    Config_FamilyResetToGlobal(key);
+    Changed(host, needsRestart);
 }
 
 // One family row: a check box, a list, a number or a text, saved as soon as it changes (a row
@@ -317,45 +320,24 @@ bool FamilyRows(SettingsHost host, const FamilySettingsTable& t, const char* pag
     return any;
 }
 
-// Whether some table these settings show has rows on a page
+// Whether the family these settings are for has rows on a page
 bool FamilyHasPage(const char* page)
 {
-    size_t n = 0;
-    const FamilySettingsTable* tables = FamilySettings_Tables(n);
-    for (size_t k = 0; k < n; k++)
-    {
-        if (!(g_uiAllConsoles ? BuildHas(tables[k]) : &tables[k] == GameFamilyTable())) continue;
-        for (uint32_t i = 0; i < tables[k].count; i++)
-            if (strcmp(tables[k].rows[i].page, page) == 0) return true;
-    }
+    const FamilySettingsTable* t = GameFamilyTable();
+    for (uint32_t i = 0; t && i < t->count; i++)
+        if (strcmp(t->rows[i].page, page) == 0) return true;
     return false;
 }
 
-// A page's family rows for what the settings are shown for: the chosen game's family, or (the
-// global settings) every family the build has, each under its console's name
+// A page's rows of the family the settings are for (the chosen game's, or a console's page)
 void FamilyPage(SettingsHost host, const char* page)
 {
-    if (!g_uiAllConsoles)
-    {
-        if (const FamilySettingsTable* t = GameFamilyTable()) FamilyRows(host, *t, page);
-        return;
-    }
-    size_t n = 0;
-    const FamilySettingsTable* tables = FamilySettings_Tables(n);
-    for (size_t k = 0; k < n; k++)
-    {
-        if (!BuildHas(tables[k])) continue;
-        bool has = false;
-        for (uint32_t i = 0; i < tables[k].count; i++) has |= strcmp(tables[k].rows[i].page, page) == 0;
-        if (!has) continue;
-        ImGui::SeparatorText(std::format("{} games", tables[k].name).c_str());
-        FamilyRows(host, tables[k], page);
-    }
+    if (const FamilySettingsTable* t = GameFamilyTable()) FamilyRows(host, *t, page);
 }
 
 // Display, as Dolphin's Graphics settings: General for every console (the game's window),
-// then a tab per console for how its games are drawn. The global settings show every console
-// the build has; a game's settings its own console only.
+// then how the console's games are drawn. The global settings have General only; a console's page
+// (Options > Consoles) and a game's settings both.
 void DisplayGeneral(SettingsHost host)
 {
     Config& c = g_config;
@@ -739,7 +721,7 @@ void DisplayGcWii(SettingsHost host)
     }
     // only games with a frame-rate patch (game_addrs.txt FrameRateTarget) can change it;
     // shown while the game isn't known yet, and in the global settings (every game's)
-    if (g_uiAllConsoles || !g_gameAddrs || GameAddr(GA::FrameRateTarget))
+    if (!ShownGameKnown() || GameAddr(GA::FrameRateTarget))
     {
         const int rates[] = { 30, 60 };
         const char* rateNames[] = { "30 FPS (as the original)", "60 FPS" };
@@ -902,14 +884,13 @@ void DisplayXbox(SettingsHost host)
     if (const FamilySettingsTable* t = FamilySettings_ForId("xbox")) FamilyRows(host, *t, "graphics");
 }
 
-// The Display tab: General, then a tab for each console whose games are drawn differently
+// The Display tab: General, then the console's own
 void DrawDisplayPane(SettingsHost host)
 {
-    // the consoles this shows: every one the build has in the global settings, else the
-    // chosen game's
-    bool gcWii = (AppInfo::kHasGameCube || AppInfo::kHasWii) && (g_uiAllConsoles || (UiGcWii() && !ExternalGame()));
-    bool x360 = AppInfo::kHasXbox360 && (g_uiAllConsoles || UiXbox360());
-    bool xbox = AppInfo::kHasXbox && (g_uiAllConsoles || UiXbox());
+    // the console this shows: the page's or the chosen game's (none in the global settings)
+    bool gcWii = !g_uiAllConsoles && UiGcWii() && !ExternalGame();
+    bool x360 = !g_uiAllConsoles && UiXbox360();
+    bool xbox = !g_uiAllConsoles && UiXbox();
     // test aid: RECOMP_UI_SHOT_DISPLAYTAB=<tab name> opens that Display tab first (UI screenshots)
     static const char* captureTabName = getenv("RECOMP_UI_SHOT_DISPLAYTAB");
     static int tabShotFrameCount = 0;
@@ -948,12 +929,22 @@ void DrawDisplayPane(SettingsHost host)
 // (input/motion.cpp). "" = the binding does nothing there, and its row is hidden.
 
 // player 1 is a GameCube controller
-bool BindingsAsGameCube() { return Gamepad_Type(0) == PadType::GameCube; }
+// (on a console's page no game says so: what Auto gives most of its games, as Gamepad_Type)
+PadType PlayerType(int i)
+{
+    if (!g_uiConsole) return Gamepad_Type(i);
+    if (UiGameCube()) return PadType::GameCube;
+    const int gc = g_config.controllerType[i], wii = g_config.wiimoteType[i];
+    if (wii == 3) return PadType::RealWiiRemote;
+    if (wii != 2 && (gc == 1 || gc == 5)) return PadType::GameCube;
+    return wii == 4 ? PadType::None : PadType::WiiRemote;
+}
+bool BindingsAsGameCube() { return PlayerType(0) == PadType::GameCube; }
 
 // games with sword motion: X, Y, RT, LT make gestures (motion.cpp); otherwise they do nothing
 bool HasSwordMotion()
 {
-    const GameInfo* g = Game_Current();
+    const GameInfo* g = UiGame();
     return g && strcmp(g->motionProfile, "sword") == 0;
 }
 
@@ -964,7 +955,7 @@ const char* ActionLabel(int i)
     static const char* const kWii[12] = { "Wii A", "Swing the Remote", "Wii B", "Shake the Nunchuk", "Nunchuk Z", "Nunchuk C",
                                           "Wii +", "Wii -", "Wii 1", "Wii 2", "Thrust the Remote forward", "Pull the Remote back" };
     if (BindingsAsGameCube()) return kGameCube[i];
-    const GameInfo* g = Game_Current();
+    const GameInfo* g = UiGame();
     if (g && g->inputActions) return g->inputActions[i];
     bool gesture = i == 1 || i == 3 || i == 10 || i == 11;
     return (gesture && !HasSwordMotion()) ? "" : kWii[i];
@@ -1012,6 +1003,13 @@ void DrawControlsPane(SettingsHost host)
     Config& c = g_config;
     ImGui::SeparatorText("Controller");
     Check(host, "Rumble", c.rumble, false, "Lets the controller vibrate whenever the game asks for rumble.");
+    if (g_uiAllConsoles)
+    {
+        ImGui::Spacing();
+        ImGui::TextDisabled("Which controller each player has is in Options > Controllers; a console's buttons and keys are on its");
+        ImGui::TextDisabled("page in Options > Consoles.");
+        return;
+    }
     if (ExternalGame())
     {
         // (its console family reads four Xbox controllers from this program's mappings:
@@ -1021,7 +1019,7 @@ void DrawControlsPane(SettingsHost host)
         ImGui::TextDisabled("own mapping (any controller, the keyboard) in Options > Controllers > Xbox Controllers.");
         // a Kinect game played without a sensor (batch 9): which Xbox control makes which body
         // action, so each can be put on any key or controller through those mappings
-        const GameInfo* g = Game_Current();
+        const GameInfo* g = UiGame();
         if (g && g->bodyActions)
         {
             // what plays the body (batch 14; batch 13 adds its Kinect sensors to this list):
@@ -1041,7 +1039,7 @@ void DrawControlsPane(SettingsHost host)
                                                            "Kinect (Xbox One sensor)" };
 #endif
             constexpr int kBodyInputCount = int(sizeof(kBodyInputs) / sizeof(kBodyInputs[0]));
-            const bool perGame = Config_Layered() || host == SettingsHost::InGame;
+            const bool perGame = !g_uiConsole && (Config_Layered() || host == SettingsHost::InGame);
             if (!perGame)
                 ImGui::TextDisabled("A webcam or a Kinect is chosen in each game's own settings (Properties > Input); off unless picked there.");
             else
@@ -1102,8 +1100,9 @@ void DrawControlsPane(SettingsHost host)
         }
         if (Config_Layered() || host == SettingsHost::InGame)
         {
-            ImGui::SeparatorText("Controller profiles for this game");
-            ImGui::TextDisabled("A profile saved in Options > Controllers that this game uses instead of the port's own mapping.");
+            ImGui::SeparatorText(g_uiConsole ? "Controller profiles for this console" : "Controller profiles for this game");
+            ImGui::TextDisabled(g_uiConsole ? "A profile saved in Options > Controllers that its games use instead of the port's own mapping."
+                                            : "A profile saved in Options > Controllers that this game uses instead of the port's own mapping.");
             for (int i = 0; i < 4; i++)
             {
                 ImGui::PushID(300 + i);
@@ -1119,7 +1118,7 @@ void DrawControlsPane(SettingsHost host)
     // what each PC controller is to the game (Gamepad_Type): one device each. Only the kinds
     // the chosen game can use: GameCube controllers for GameCube games and Wii games that
     // read one (PADRead), Wii Remotes for Wii games
-    bool readsPad = g_gameAddrs ? GameAddr(GA::PADRead) != 0 : true;
+    bool readsPad = ShownGameKnown() ? GameAddr(GA::PADRead) != 0 : true;
     bool gcPad = UiGameCube() || (UiWii() && readsPad);
     bool wiiRemote = UiWii();
     // Two settings per player, apart as in Dolphin: the GameCube port (Config::controllerType)
@@ -1185,8 +1184,9 @@ void DrawControlsPane(SettingsHost host)
     // settings (Properties, in game), not the global ones
     if (Config_Layered() || host == SettingsHost::InGame)
     {
-        ImGui::SeparatorText("Controller profiles for this game");
-        ImGui::TextDisabled("A profile saved in Options > Controllers that this game uses instead of the port's own mapping.");
+        ImGui::SeparatorText(g_uiConsole ? "Controller profiles for this console" : "Controller profiles for this game");
+        ImGui::TextDisabled(g_uiConsole ? "A profile saved in Options > Controllers that its games use instead of the port's own mapping."
+                                        : "A profile saved in Options > Controllers that this game uses instead of the port's own mapping.");
         for (int i = 0; i < 4; i++)
         {
             ImGui::PushID(200 + i);
@@ -1335,18 +1335,16 @@ void DrawFamilySystemPane(SettingsHost host)
     ImGui::TextDisabled("Settings are kept in %s", Config_Path().c_str());
 }
 
-// The Audio tab (Wii games): the Wii Remote's own speaker; in the global settings also the
-// audio rows of the other consoles' families the build has
+// The Audio tab (Wii games): the Wii Remote's own speaker
 void DrawSoundPane(SettingsHost host)
 {
-    if (g_uiAllConsoles) FamilyPage(host, "audio");
     if (!UiWii()) return;
     Config& c = g_config;
     ImGui::SeparatorText("Wii Remote speaker");
     // only meaningful for a game with Wii Remote speaker sounds and an emulated remote
     bool emulatedRemote = false;
-    for (int i = 0; i < 4; i++) emulatedRemote |= Gamepad_Type(i) == PadType::WiiRemote;
-    if ((!g_gameAddrs || GameAddr(GA::WPADSendStreamData)) && emulatedRemote)
+    for (int i = 0; i < 4; i++) emulatedRemote |= PlayerType(i) == PadType::WiiRemote;
+    if ((!ShownGameKnown() || GameAddr(GA::WPADSendStreamData)) && emulatedRemote)
         Check(host, "Emulated Wii Remote speaker audio", c.remoteSpeaker, false,
               "Audio a game sends to the controller's speaker comes out of the computer's sound output instead.");
     else
@@ -1468,7 +1466,27 @@ static void UsbPassthroughSettings(SettingsHost host, Config& c)
 void DrawSystemPane(SettingsHost host)
 {
     Config& c = g_config;
+    const int vols[] = { 0, 10, 20, 30, 40, 50, 60, 70, 80, 90, 100 };
+    const char* volNames[] = { "Muted", "10%", "20%", "30%", "40%", "50%", "60%", "70%", "80%", "90%", "100%" };
+    auto volume = [&] {
+        if (Combo(host, "Volume", c.volume, vols, volNames, 11, false,
+                  "The game's sound volume (the Volume Up / Down / Mute hotkeys change it too)."))
+            Changed(host, false);
+    };
+    auto pauseBehind = [&] {
+        Check(host, "Pause in the background", c.pauseOnFocusLoss, false,
+              "When this window loses focus, the game is suspended; it carries on again as soon as focus comes back.");
+    };
     ImGui::SeparatorText("System");
+    if (g_uiAllConsoles)
+    {
+        // (what every console's games share; the rest is on the consoles' pages)
+        pauseBehind();
+        volume();
+        ImGui::Spacing();
+        ImGui::TextDisabled("Settings are kept in %s", Config_Path().c_str());
+        return;
+    }
     // (the Wii's language numbers: 0 is Japanese)
     const int languageValues[] = { 1, 2, 3, 4, 5, 6, 0 };
     const char* languageLabels[] = { "English", "German", "French", "Spanish", "Italian", "Dutch", "Japanese" };
@@ -1476,8 +1494,7 @@ void DrawSystemPane(SettingsHost host)
               UiWii() && !UiGameCube() ? "The language of in-game text and menus; this is the Wii's system language option."
                                        : "The language of in-game text and menus, for games that ship several; this is the console's language option."))
         Changed(host, true);
-    Check(host, "Pause in the background", c.pauseOnFocusLoss, false,
-          "When this window loses focus, the game is suspended; it carries on again as soon as focus comes back.");
+    pauseBehind();
     Check(host, "Fully native (experimental)", c.fullyNative, true,
               "The game's code runs only as recompiled PC code, never in the slower interpreter. Building the "
               "game checks that none of its code is left out. If the game still reaches code the build doesn't "
@@ -1495,11 +1512,7 @@ void DrawSystemPane(SettingsHost host)
         if (Combo(host, "Fast forward speed", c.fastForwardSpeed, speeds, speedNames, 9, false,
                   "The speed the Toggle Fast Forward hotkey (Tab by default) switches to, and back."))
             Changed(host, false);
-        const int vols[] = { 0, 10, 20, 30, 40, 50, 60, 70, 80, 90, 100 };
-        const char* volNames[] = { "Muted", "10%", "20%", "30%", "40%", "50%", "60%", "70%", "80%", "90%", "100%" };
-        if (Combo(host, "Volume", c.volume, vols, volNames, 11, false,
-                  "The game's sound volume (the Volume Up / Down / Mute hotkeys change it too)."))
-            Changed(host, false);
+        volume();
     }
     if (UiGameCube())
     {
@@ -1549,8 +1562,6 @@ void DrawSystemPane(SettingsHost host)
         UsbPassthroughSettings(host, c);
 #endif
     }
-    // (the global settings: the other consoles' families' system rows too)
-    if (g_uiAllConsoles) FamilyPage(host, "system");
     ImGui::Spacing();
     ImGui::TextDisabled("Settings are kept in %s", Config_Path().c_str());
 }
@@ -1697,8 +1708,7 @@ void SettingsUI_Draw(SettingsHost host)
     {
         // another core's game (Xbox 360, Xbox): the shared settings that apply to it and its
         // console family's rows (Audio: volume + its rows; System: its rows). Otherwise Audio
-        // has the Wii Remote speaker (Wii games) and, in the global settings, the other
-        // consoles' audio rows
+        // has the Wii Remote speaker (Wii games)
         std::vector<Tab> tabs = { { "Display", DrawDisplayPane }, { "Input", DrawControlsPane } };
         if (ExternalGame())
         {
@@ -1707,10 +1717,10 @@ void SettingsUI_Draw(SettingsHost host)
         }
         else
         {
-            if (UiWii() || (g_uiAllConsoles && FamilyHasPage("audio"))) tabs.push_back({ "Audio", DrawSoundPane });
+            if (UiWii() && !g_uiAllConsoles) tabs.push_back({ "Audio", DrawSoundPane });
             tabs.push_back({ "System", DrawSystemPane });
             // (a game's own options: not in the global settings)
-            if (!g_uiAllConsoles && GameOptions_Count()) tabs.push_back({ "Game options", OptionsTab });
+            if (!g_uiAllConsoles && !g_uiConsole && GameOptions_Count()) tabs.push_back({ "Game options", OptionsTab });
         }
         // Test aid for UI screenshots: RECOMP_UI_SHOT_SUBTAB=<tab name> selects that settings tab at the start.
         static const char* captureTabName = getenv("RECOMP_UI_SHOT_SUBTAB");

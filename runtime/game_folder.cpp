@@ -48,6 +48,12 @@ fs::path GameFolder_InstallDir(const std::string& gameId, const fs::path& flatGa
     return flatGameDir / gameId;
 }
 
+fs::path GameFolder_ConsoleSettings(const char* console)
+{
+    if (!GameFolder_PerGame() || !console || !*console) return {};
+    return Platform_UserDir() / "consoles" / (std::string(console) + ".ini");
+}
+
 void GameFolder_UseSettings(const GameInfo& game)
 {
     if (!GameFolder_PerGame()) return;
@@ -57,9 +63,9 @@ void GameFolder_UseSettings(const GameInfo& game)
     fs::path cfg = dir / "config.ini";
     if (Config_Layered() && Config_Path() == cfg.string()) return;
     LOG_INFO("settings: {}", cfg.string());
-    // the hub's config.ini holds the global settings, the game's only what differs for it
-    // (config.h Config_UseLayered, as Dolphin's global and per-game settings)
-    Config_UseLayered((Platform_UserDir() / "config.ini").string(), cfg.string());
+    // the hub's config.ini holds the global settings, the console's file what differs for its games,
+    // the game's only what differs for it (config.h Config_UseLayered)
+    Config_UseLayered((Platform_UserDir() / "config.ini").string(), cfg.string(), GameFolder_ConsoleSettings(game.console).string());
 }
 
 Config GameFolder_SettingsOf(const GameInfo& game)
@@ -67,12 +73,14 @@ Config GameFolder_SettingsOf(const GameInfo& game)
     if (!GameFolder_PerGame()) return g_config;
     // (Config_Global: the hub's config.ini, also while another game's settings are in use)
     Config c = Config_Global();
-    std::ifstream f(GameFolder_Of(game) / "config.ini", std::ios::binary);
-    if (f)
+    // (only what differs is in each: the console's, then this game's on top)
+    for (const fs::path& file : { GameFolder_ConsoleSettings(game.console), GameFolder_Of(game) / "config.ini" })
     {
+        std::ifstream f(file, std::ios::binary);
+        if (file.empty() || !f) continue;
         std::ostringstream text;
         text << f.rdbuf();
-        Config_ParseText(text.str(), c);   // (only what differs for this game is in it)
+        Config_ParseText(text.str(), c);
     }
     return c;
 }

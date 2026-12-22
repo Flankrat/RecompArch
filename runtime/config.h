@@ -157,7 +157,21 @@ bool Config_SetDataIn(const std::string& path, const std::string& dataDir);
 
 // Global settings from hubFile with gameFile's differences on top; gameFile becomes the file in
 // use and keeps only the differences from then on.
-void Config_UseLayered(const std::string& hubFile, const std::string& gameFile);
+// consoleFile: the settings for every game of that console, between the two ("" or no such file:
+// none, exactly as before there was this layer). The nearest wins: game, console, global. Each file
+// holds only what differs from the ones under it.
+void Config_UseLayered(const std::string& hubFile, const std::string& gameFile, const std::string& consoleFile = {});
+// The console's own settings on top of the global ones, to change them (Options > Consoles):
+// consoleFile becomes the file in use, made at the first change (its folder must be there)
+void Config_UseConsole(const std::string& hubFile, const std::string& consoleFile);
+bool Config_EditsConsole();
+// What lies under the file in use: the global settings with the console's on top (a console's file:
+// the global ones); not layered: g_config. "Differs", "back to" and "game override" below mean this.
+const Config& Config_Below();
+// Whether that value is the console's, not the global one (never while a console's file is in use)
+bool Config_BelowIsConsoles(const void* member, size_t size);
+bool Config_BelowIsConsoles(const std::string* member);
+bool Config_FamilyBelowIsConsoles(const std::string& key);
 // whether layered settings are in use
 bool Config_Layered();
 // Changes something that belongs to the hub, not to a game (the game list's look, looking for updates):
@@ -165,9 +179,9 @@ bool Config_Layered();
 void Config_ChangeGlobal(void (*change)(Config&));
 // the global settings while layered, else g_config
 const Config& Config_Global();
-// While layered: whether the member of g_config at member (size bytes) differs from the global value
+// While layered: whether the member of g_config at member (size bytes) differs from the value below it (Config_Below)
 bool Config_IsGameOverride(const void* member, size_t size);
-// While layered: put that member back to the global value and save
+// While layered: put that member back to the value below and save
 void Config_ResetToGlobal(void* member, size_t size);
 // the same for a text member of g_config
 bool Config_IsGameOverride(const std::string* member);

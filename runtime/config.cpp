@@ -55,6 +55,10 @@ std::string s_settingsFile;          // the file in use (Config_Path)
 bool s_layered = false;      // game file on top of global settings
 Config s_global;             // the global settings, while layered
 std::string s_globalPath;    // the file they came from
+Config s_below;              // what the file in use lies on, while layered: the global settings, with
+                             // the game's console's own on top (a console's file: the global ones)
+std::string s_consolePath;   // the console's file under a game's ("": none)
+bool s_editConsole = false;  // the file in use is a console's (Config_UseConsole)
 
 // ---- small text helpers
 
@@ -393,7 +397,8 @@ struct Writer
     }
 };
 
-// The layered game file: the marker, then only the game's lines that differ from the global ones
+// The layered game file: the marker, then only the game's lines that differ from what lies under it
+// (a console's file the same way)
 std::string LayeredText()
 {
     using Pair = std::pair<std::string, std::string>;   // (section header, setting line)
@@ -414,17 +419,20 @@ std::string LayeredText()
         return list;
     };
     const std::vector<Pair> game = pairs(Config_Text(g_config));
-    const std::vector<Pair> global = pairs(Config_Text(s_global));
+    const std::vector<Pair> global = pairs(Config_Text(s_below));
     const std::set<Pair> globalSet(global.begin(), global.end());
 
     std::string out = std::string(kLayeredMarker) + "\n";
-    out += "; Everything else comes from the global config.ini of the launcher (hub). Remove a line here to\n";
-    out += "; use the global value again.\n";
+    out += s_editConsole ? "; for every game of this console, unless the game has its own. Everything else comes from the\n"
+                           "; global config.ini of the launcher (hub). Remove a line here to use the global value again.\n"
+                         : "; Everything else comes from the console's file in consoles/, if it has one, and the global\n"
+                           "; config.ini of the launcher (hub). Remove a line here to use that value again.\n";
     std::string current;   // section whose header was written last
     for (const Pair& p : game)
     {
         // a game's mod list and options are always its own; other lines only when they differ
         bool own = p.first == "[Mods]" || p.first == "[Options]";
+        if (own && s_editConsole) continue;   // (a console has neither)
         if (!own && globalSet.count(p)) continue;
         if (p.first != current)
         {
@@ -665,13 +673,13 @@ bool Config_SetFamily(const std::string& key, const std::string& value)
 
 bool Config_FamilyIsGameOverride(const std::string& key)
 {
-    return s_layered && Config_Family(g_config, key) != Config_Family(s_global, key);
+    return s_layered && Config_Family(g_config, key) != Config_Family(s_below, key);
 }
 
 void Config_FamilyResetToGlobal(const std::string& key)
 {
     if (!s_layered) return;
-    g_config.familySettings[key] = Config_Family(s_global, key);
+    g_config.familySettings[key] = Config_Family(s_below, key);
     Config_Save();
 }
 
@@ -717,6 +725,7 @@ void Config_ChangeGlobal(void (*change)(Config&))
     if (s_layered)
     {
         change(s_global);
+        change(s_below);
         if (!g_hiddenRun)
         {
             // (paths are written relative to the folder of the file in use: the global one's here)
@@ -782,6 +791,7 @@ bool Config_ReadInUse(Config& out)
     out = Config{};
     std::string text;
     if (s_layered && ReadFile(s_globalPath, text)) ParseInto(text, out, s_globalPath);
+    if (s_layered && !s_consolePath.empty() && ReadFile(s_consolePath, text)) ParseInto(text, out, s_consolePath);
     if (ReadFile(s_settingsFile, text)) ParseInto(text, out, s_settingsFile);
     return true;
 }
@@ -789,7 +799,7 @@ bool Config_ReadInUse(Config& out)
 void Config_Switch(const std::string& path)
 {
     if (path == s_settingsFile && !s_layered) return;
-    s_layered = false;
+    s_layered = s_editConsole = false;
     std::error_code ec;
     if (!fs::exists(fs::path(path), ec))
     {
@@ -814,7 +824,7 @@ bool Config_SetDataIn(const std::string& path, const std::string& dataDir)
     Config_Load(path);
     g_config.dataDir = dataDir;
     const bool ok = Config_Save();
-    if (keepLayered && path == s_globalPath) s_global.dataDir = dataDir;
+    if (keepLayered && path == s_globalPath) s_global.dataDir = s_below.dataDir = dataDir;
 
     g_config = keep;
     s_settingsFile = keepPath;
@@ -822,16 +832,28 @@ bool Config_SetDataIn(const std::string& path, const std::string& dataDir)
     return ok;
 }
 
-void Config_UseLayered(const std::string& hubFile, const std::string& gameFile)
+void Config_UseLayered(const std::string& hubFile, const std::string& gameFile, const std::string& consoleFile)
 {
-    if (s_layered && s_globalPath == hubFile && s_settingsFile == gameFile) return;
+    if (s_layered && !s_editConsole && s_globalPath == hubFile && s_settingsFile == gameFile && s_consolePath == consoleFile) return;
 
     // the global settings first
-    s_layered = false;
+    s_layered = s_editConsole = false;
     g_config = Config{};
     Config_Load(hubFile);
     s_global = g_config;
     s_globalPath = hubFile;
+
+    // then the console's, when there is a file with some
+    s_consolePath = consoleFile;
+    if (std::string own; !consoleFile.empty() && ReadFile(consoleFile, own))
+    {
+        ParseInto(own, g_config, consoleFile);
+        // (what belongs to the program or to one game, not to a console, whatever the file says)
+        g_config.settingsVersion = s_global.settingsVersion;
+        g_config.mods = s_global.mods;
+        g_config.gameOptions = s_global.gameOptions;
+    }
+    s_below = g_config;
 
     // then the game's own on top
     std::string text;
@@ -864,6 +886,18 @@ void Config_UseLayered(const std::string& hubFile, const std::string& gameFile)
     }
 }
 
+void Config_UseConsole(const std::string& hubFile, const std::string& consoleFile)
+{
+    if (s_layered && s_editConsole && s_globalPath == hubFile && s_settingsFile == consoleFile) return;
+    s_layered = false;   // (read the global file again)
+    Config_UseLayered(hubFile, consoleFile, "");
+    s_editConsole = true;
+}
+
+bool Config_EditsConsole() { return s_layered && s_editConsole; }
+
+const Config& Config_Below() { return s_layered ? s_below : g_config; }
+
 bool Config_Layered() { return s_layered; }
 
 const Config& Config_Global() { return s_layered ? s_global : g_config; }
@@ -872,14 +906,14 @@ bool Config_IsGameOverride(const void* member, size_t size)
 {
     size_t offset;
     if (!s_layered || !InsideConfig(member, size, offset)) return false;
-    return std::memcmp(member, (const char*)&s_global + offset, size) != 0;
+    return std::memcmp(member, (const char*)&s_below + offset, size) != 0;
 }
 
 void Config_ResetToGlobal(void* member, size_t size)
 {
     size_t offset;
     if (!s_layered || !InsideConfig(member, size, offset)) return;
-    std::memcpy(member, (const char*)&s_global + offset, size);
+    std::memcpy(member, (const char*)&s_below + offset, size);
     Config_Save();
 }
 
@@ -887,13 +921,32 @@ bool Config_IsGameOverride(const std::string* member)
 {
     size_t offset;
     if (!s_layered || !InsideConfig(member, sizeof(std::string), offset)) return false;
-    return *member != *(const std::string*)((const char*)&s_global + offset);
+    return *member != *(const std::string*)((const char*)&s_below + offset);
 }
 
 void Config_ResetToGlobal(std::string* member)
 {
     size_t offset;
     if (!s_layered || !InsideConfig(member, sizeof(std::string), offset)) return;
-    *member = *(const std::string*)((const char*)&s_global + offset);
+    *member = *(const std::string*)((const char*)&s_below + offset);
     Config_Save();
+}
+
+bool Config_BelowIsConsoles(const void* member, size_t size)
+{
+    size_t offset;
+    if (!s_layered || s_editConsole || !InsideConfig(member, size, offset)) return false;
+    return std::memcmp((const char*)&s_below + offset, (const char*)&s_global + offset, size) != 0;
+}
+
+bool Config_BelowIsConsoles(const std::string* member)
+{
+    size_t offset;
+    if (!s_layered || s_editConsole || !InsideConfig(member, sizeof(std::string), offset)) return false;
+    return *(const std::string*)((const char*)&s_below + offset) != *(const std::string*)((const char*)&s_global + offset);
+}
+
+bool Config_FamilyBelowIsConsoles(const std::string& key)
+{
+    return s_layered && !s_editConsole && Config_Family(s_below, key) != Config_Family(s_global, key);
 }

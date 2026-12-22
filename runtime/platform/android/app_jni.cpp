@@ -388,7 +388,7 @@ NATIVE(jobjectArray, settingsOpen)(JNIEnv* env, jclass, jstring releaseId)
     std::string own;
     if (Config_Layered())
     {
-        auto mine = Lines(Config_Text(g_config)), theirs = Lines(Config_Text(Config_Global()));
+        auto mine = Lines(Config_Text(g_config)), theirs = Lines(Config_Text(Config_Below()));
         for (auto& [k, v] : mine)
             if (!k.starts_with("mods/") && !k.starts_with("options/") && theirs[k] != v) own += k + "\n";
     }
@@ -402,11 +402,11 @@ NATIVE(void, settingsSet)(JNIEnv* env, jclass, jstring section, jstring key, jst
     Config_Save();
 }
 
-// A game's setting back to the global one (it leaves the game's config.ini)
+// A game's setting back to its console's or the global one (it leaves the game's config.ini)
 NATIVE(void, settingsReset)(JNIEnv* env, jclass, jstring section, jstring key)
 {
     std::string s = Str(env, section), k = Str(env, key);
-    auto global = Lines(Config_Text(Config_Global()));
+    auto global = Lines(Config_Text(Config_Below()));
     auto it = global.find(s + "/" + k);
     if (it == global.end()) return;
     Config_ParseText(std::format("[{}]\n{} = {}\n", s, k, it->second), g_config);

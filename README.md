@@ -83,6 +83,8 @@ RecompArch/
   RecompArch.exe            the launcher and the games
   tools/ python/ runtime/ recipes/ licenses/    what builds each game's code on your PC
   shadercache/
+  config.ini                the settings for every game
+  consoles/                 a console's own settings (Options > Consoles), once some are set
   games/
     Brawl/                  game/RSBE01/ (the install; game/RSBEPP/ for Project+),
                             game_code/ (its built code), nand/ (saves), mods/, gecko/,
@@ -164,9 +166,8 @@ GameCube and Wii games run inside that exe. An Xbox or Xbox 360 game runs inside
 (`games/<game>/game_code/`, with the console's runtime in the folder's `cores/`), which the
 game's process loads, so it is drawn inside the hub's window, plays its
 sound through the hub's output and is paused, reset and stopped from the hub like any other
-game. Its settings are on the hub's settings pages like any game's (Display > Xbox 360 or
-Xbox, Input, Audio, System; global in Options > Configuration, per game in its Properties),
-kept in `config.ini` under `[x360]` / `[xbox]`. Each player's PC controller is that player's
+game. Its settings are on the hub's settings pages like any game's (for every game of the
+console in Options > Consoles, for one game in its Properties), kept under `[x360]` / `[xbox]`. Each player's PC controller is that player's
 Xbox controller, and Options > Controllers > Xbox Controllers maps a port to any controller or
 the keyboard, with profiles per game. Its log is `games/<Name>/RecompArch.log`.
 
@@ -282,8 +283,15 @@ parts of consoles it isn't (they are left out of the build, not only hidden). Ev
 program has the game's own picture as its icon (the disc banner, the Wii Menu icon or the
 Xbox title picture; made at build time from your installed game by `tools/game_icon.py`).
 
-The settings show only what applies to the chosen game and controller. Changes save to
-`config.ini` next to the exe at once; most apply immediately (internal resolution and
+Settings lie in three layers, and the nearest one wins: what every game shares is in Options >
+Configuration (`config.ini` next to the exe), what is for one console in Options > Consoles
+(`consoles/<console>.ini`: gc, wii, x360, xbox), what is for one game in its Properties
+(`games/<game>/config.ini`). A value says when it is the game's or the console's own, with a
+button that puts back the one below it. The last two files hold only what differs, and there is
+none for a console until something is set for it.
+
+The settings show only what applies to the chosen game and controller. Changes are saved
+at once; most apply immediately (internal resolution and
 texture packs too, between two frames), and the rest (frame rate, widescreen, language,
 mods, the graphics thread) ask to restart the game. Xbox 360 and Xbox games have their
 consoles' own rows on the same pages (graphics API, filtering, anti-aliasing, readback, the
