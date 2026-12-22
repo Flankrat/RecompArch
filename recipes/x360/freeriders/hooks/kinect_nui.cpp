@@ -43,6 +43,7 @@
 #include <vector>
 
 #include "kinect.h"
+#include "menu_rules.h"
 
 using namespace fr;
 
@@ -335,7 +336,7 @@ std::atomic<bool> g_ownerIdentified{false};
 // have run for half a second (START means something else in all of those).
 std::atomic<u32> g_menuFrame{0};     // the game frame the menus or the title last ran
 bool g_skipHeld[RA_MOTION_PLAYERS] = {};
-bool StoryScene(u8* base) { return !Racing(base) && GameFrame() - g_menuFrame.load() > 30; }
+bool StoryScene(u8* base) { return !Racing(base) && FramesSince(GameFrame(), g_menuFrame.load()) > 30; }
 void SkipEvents(u8* base, const RaHost* h, u32 players) {
   const bool story = StoryScene(base);
   for (u32 i = 0; i < RA_MOTION_PLAYERS; i++) {
@@ -463,7 +464,7 @@ void RelayTick(u8* base, const RaHost* h) {
   const u32 race = Racing(base) ? Load32(base, kRelayRace) : 0;
   const bool gate = race && Load32(base, race + 452) == 3;
   if (!gate) g_relay.gateDone = false;
-  const bool page = !Racing(base) && GameFrame() - g_menuFrame.load() < 5 && (g_menuFlags.load() & 8);
+  const bool page = !Racing(base) && FramesSince(GameFrame(), g_menuFrame.load()) < 5 && (g_menuFlags.load() & 8);
   if (!pressed || !(page || (gate && !g_relay.gateDone))) return;
   g_relay.gateDone = gate;
   Swap(g_relay.next++);
@@ -863,7 +864,7 @@ std::atomic<u32> g_frameWord[RA_MOTION_PLAYERS];
 
 bool DialogUp() {
   const u32 f = g_dialogFrame.load();
-  return f && GameFrame() - f <= 2;
+  return f && FramesSince(GameFrame(), f) <= 2;
 }
 bool DialogTakes(u32 word) {
   return word == RA_VOICE_OK || word == RA_VOICE_NEXT || (word == RA_VOICE_BACK && g_dialogLayout.load() == 4);
@@ -877,14 +878,14 @@ REX_EXTERN(__imp__sub_8244C7A8);
 REX_EXTERN(__imp__sub_824578F0);
 REX_EXTERN(__imp__sub_8244F880);
 
-// The menu page: the menu manager's list (+80 .. +84, 8 bytes each) holds the picture's parts;
-// the page itself is the (first) one of type 6 (+344). 0: none now.
-u32 MenuPage(u8* base, u32 menus) {
-  const u32 end = Load32(base, menus + 84);
-  for (u32 at = Load32(base, menus + 80), n = 0; at && at != end && n < 64; at += 8, n++)
-    if (const u32 part = Load32(base, at); part && Load32(base, part + 344) == 6) return part;
-  return 0;
-}
+// Guest memory for menu_rules.h
+struct GuestMem {
+  u8* base;
+  u8 Load8(u32 at) const { return fr::Load8(base, at); }
+  u32 Load32(u32 at) const { return fr::Load32(base, at); }
+  void Store8(u32 at, u8 v) const { fr::Store8(base, at, v); }
+};
+u32 g_menusNow = 0;   // the menu manager while its update runs (the game's main thread only)
 
 // The menus' update (the menu manager's +36) and the title's: noted, so that a story scene can be
 // told from them, with the page's kind (its +336).
@@ -892,11 +893,13 @@ REX_HOOK_RAW(sub_824578F0) {
   g_menuFrame.store(GameFrame());
   if (Emulating() && ctx.r3.u32) {
     const u32 menus = ctx.r3.u32 - 36;
-    const u32 page = MenuPage(base, menus);
+    g_menusNow = menus;
+    const u32 page = MenuPage(GuestMem{base}, menus);
     g_menuPage.store(page ? int(Load32(base, page + 336)) : -1);
     g_menuFlags.store(Load32(base, menus + 104));
   }
   __imp__sub_824578F0(ctx, base);
+  g_menusNow = 0;
 }
 REX_HOOK_RAW(sub_8244F880) {
   g_menuFrame.store(GameFrame());
@@ -974,11 +977,8 @@ REX_HOOK_RAW(sub_82464BD0) {
     Store32(base, input + 5440, heard);
     return;
   }
-  const u8 deaf = Load8(base, ring + 389);
   Store32(base, input + 5440, g_words[RA_VOICE_OK]);
-  Store8(base, ring + 389, 0);
-  __imp__sub_82464BD0(ctx, base);
-  Store8(base, ring + 389, deaf);
+  WithRingListening(GuestMem{base}, g_menusNow, item, [&] { __imp__sub_82464BD0(ctx, base); });
   Store32(base, input + 5440, heard);
 }
 
@@ -990,11 +990,11 @@ REX_HOOK_RAW(sub_824633C0) {
   u32 page = 0;
   if (Emulating() && menus && input && Load8(base, kTwoPlayerMenu) && g_words[RA_VOICE_BACK] &&
       Load32(base, input + 5440) == g_words[RA_VOICE_BACK])
-    page = MenuPage(base, menus);
+    page = MenuPage(GuestMem{base}, menus);
   const u8 deaf = page ? Load8(base, page + 389) : 0;
   if (page) Store8(base, page + 389, 0);
   __imp__sub_824633C0(ctx, base);
-  if (page && MenuPage(base, menus) == page) Store8(base, page + 389, deaf);
+  if (page && MenuPage(GuestMem{base}, menus) == page) Store8(base, page + 389, deaf);
 }
 
 // A ring menu's step for one player (the ring's first word: the player, 0 or 1 for the first,
