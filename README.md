@@ -16,6 +16,7 @@ It has one **core** per console family:
 | `core_gc_wii` | GameCube, Wii (PowerPC) | RecompArch's own recompiler and runtime | `tools/`, `runtime/` |
 | `core_x360` | Xbox 360 (PowerPC) | [ReXGlue SDK](https://github.com/rexglue/rexglue-sdk) (derived from Xenia) | `cores/x360/` |
 | `core_xbox` | original Xbox (x86) | [xboxrecomp](https://github.com/sp00nznet/xboxrecomp) | `cores/xbox/` |
+| `core_gb` (new, experimental) | Game Boy, Game Boy Color (SM83) | RecompArch's own recompiler, on the hardware of [SameBoy](https://github.com/LIJI32/SameBoy) | `tools/gameboy/`, `runtime/gameboy/` |
 
 Each game is a **recipe**, `recipes/<console>/<game>/` (see
 [docs/adding-a-game.md](docs/adding-a-game.md)). For a GameCube or Wii game,
@@ -37,6 +38,13 @@ GameCube and Wii games the launcher does it with the build tools that come with 
 program; see [Playing](#playing)).
 
 ## Games
+
+**Game Boy and Game Boy Color games (experimental, Windows and Linux)** are one file each
+(`.gb`, `.gbc`) and need no recipe: pick the file or put it in one of your game folders,
+install it and build its code (usually under a minute). Code the build didn't find is
+interpreted and noted while you play, and the hub then offers to build it in. Saves are in
+the game's `saves/` folder as ordinary `.sav` files, with backups in `save_backups/`. No
+console file is needed.
 
 The hub's game list shows each game's status:
 
