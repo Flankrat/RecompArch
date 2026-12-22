@@ -269,26 +269,48 @@ inline void ReadMem(Unit& u, uint32_t quad, uint32_t out[4])
     }
     __builtin_memcpy(out, u.mem + (at & u.mem_mask), 16);
 }
+inline uint32_t AsOneToTwo(uint32_t v) { return (v & 0x7FFFFF) | 0x3F800000; } // (register R: 23 bits)
+// One of the whole-number or control registers. Each keeps only the bits it has, and register 0 none.
+inline void WriteOtherSingle(Unit& o, uint32_t n, uint32_t v)
+{
+    if (n < 16)
+    {
+        if (n)
+            o.vi[n] = v & 0xFFFF;
+        return;
+    }
+    switch (n)
+    {
+    case STATUS: o.status = v & 0xFFF; break;
+    case MAC: o.mac = v & 0xFFFF; break;
+    case CLIP: o.clip = o.clip_new = v & 0xFFFFFF; break;
+    case R: o.r = AsOneToTwo(v); break;
+    case I: o.i = v; break;
+    case Q: o.q = v; break;
+    case P: o.p = v; break;
+    default: break; // no register, or none that can be written here
+    }
+}
 inline void WriteMem(Unit& u, uint32_t quad, uint32_t i, const uint32_t v[4])
 {
-    const uint32_t at = quad << 4 & 0xFFFF;
-    uint32_t* reg = nullptr;
-    const bool outside = u.other && (at & 0x4000), single = at & 0x200;
-    if (outside)
+    const uint32_t at = quad << 4 & 0xFFFF, reg = at >> 4 & 31;
+    const bool outside = u.other && (at & 0x4000);
+    if (outside && (at & 0x200)) // (the registers repeat up to 0x7FFF: only these bits say which one it is)
     {
-        reg = OtherRegister(u, at);
-        if (!reg || !(at & 0x3F0) || at == 0x4200) // no register, or one that never changes
-            return;
+        if (Lane(i, 0))
+            WriteOtherSingle(*u.other, reg, v[0]);
+        return;
     }
+    if (outside && reg == 0) // vf0 never changes
+        return;
     for (int n = 0; n < 4; n++)
-    {
-        if (!Lane(i, n))
-            continue;
-        if (!outside)
-            __builtin_memcpy(u.mem + (at & u.mem_mask) + n * 4, &v[n], 4);
-        else if (!single || n == 0)
-            reg[n] = single && (at >> 4 & 31) < 16 ? v[n] & 0xFFFF : v[n];
-    }
+        if (Lane(i, n))
+        {
+            if (outside)
+                u.other->vf[reg].w[n] = v[n];
+            else
+                __builtin_memcpy(u.mem + (at & u.mem_mask) + n * 4, &v[n], 4);
+        }
 }
 inline void LoadVf(Unit& u, uint32_t i, uint32_t quad)
 {
@@ -324,7 +346,6 @@ VU_FN(isw) { StoreVi(u, i, u.vi[IS(i)] + Imm11(i)); }
 VU_FN(iswr) { StoreVi(u, i, u.vi[IS(i)]); }
 
 // --- the random number register: 23 bits that move up, the new lowest one from bits 4 and 22 ---
-inline uint32_t AsOneToTwo(uint32_t v) { return (v & 0x7FFFFF) | 0x3F800000; }
 VU_FN(rinit) { u.r = AsOneToTwo(u.vf[FS(i)].w[FSF(i)]); }
 VU_FN(rxor) { u.r = AsOneToTwo(u.r ^ u.vf[FS(i)].w[FSF(i)]); }
 VU_FN(rget) { const uint32_t v = u.r; EachLane(u, i, [v](const Vec&, int) { return v; }); }

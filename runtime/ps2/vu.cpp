@@ -243,13 +243,15 @@ void Reset(Machine& m, int unit, uint8_t* mem, uint8_t* code)
     m = {};
     m.vf[0].w[3] = 0x3F800000;
     m.r = 0x3F800000;
+    m.longest = 50'000'000; // a sixth of a second on the console
     m.mem = mem;
     m.code = code;
     m.mem_mask = m.code_mask = unit ? 0x3FFF : 0xFFF;
 }
 void Start(Machine& m, uint32_t address)
 {
-    m.pc = address & m.code_mask;
+    m.pc = address & m.code_mask & ~7u; // (a pair is eight bytes)
+    m.problem = nullptr;
     m.branch = 0;
     m.again = false;
     m.ending = 0;
@@ -261,6 +263,13 @@ void Run(Machine& m, int64_t cycles, bool to_handover)
     m.handover = false;
     while (m.running && m.cycles < until && !(to_handover && m.handover))
         Pair(m);
+}
+bool RunToEnd(Machine& m, bool to_handover)
+{
+    Run(m, m.longest, to_handover);
+    if (m.running && !(to_handover && m.handover))
+        m.problem = "its program never ends", m.running = false;
+    return !m.problem;
 }
 bool RunMacro(Machine& m, uint32_t word)
 {

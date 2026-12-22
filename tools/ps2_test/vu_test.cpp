@@ -11,6 +11,7 @@
 #include <string>
 #include <vector>
 
+#include "ps2/ee_ops.h"
 #include "ps2/vu.h"
 
 void Check(bool ok, const std::string& what);
@@ -329,6 +330,257 @@ void WholeNumbersAndBranches()
     }
 }
 
+// Corners that tests with friendlier numbers missed.
+void Corners()
+{
+    {   // (1, 2, 3) x (4, 5, 6) = (-3, 6, -3): the second half is subtracted
+        Bench b;
+        b.m.vf[1] = {.w = {ONE, TWO, 0x40400000, 9}};
+        b.m.vf[2] = {.w = {0x40800000, 0x40A00000, 0x40C00000, 9}};
+        b.Up(Op("opmula", X | Y | Z, 0, 1, 2)).Up(Op("opmsub", X | Y | Z, 3, 2, 1)).Go();
+        Check(b.m.vf[3].w[0] == 0xC0400000 && b.m.vf[3].w[1] == 0x40C00000 && b.m.vf[3].w[2] == 0xC0400000, "vector unit, a cross product");
+    }
+    {   // small numbers with a sign, big ones without
+        Bench b;
+        b.m.vi[1] = 10;
+        b.Low(Lo("iaddi", 0, 0x1F, 1, 2)).Low(Lo("iaddi", 0, 0x0F, 1, 3)).Low(Li("isubiu", 4, 1, 3) | 0xF << 21).Go();
+        Is(b.m.vi[2], 9, "10 + -1");
+        Is(b.m.vi[3], 25, "10 + 15");
+        Is(b.m.vi[4], 0x8807, "10 - 0x7803");
+    }
+    {   // loads that count their address: down before, up after
+        Bench b;
+        b.mem[0x20] = 2, b.mem[0x30] = 3;
+        b.m.vi[1] = b.m.vi[2] = 3;
+        b.Low(Lo("lqd", X, 0, 1, 4)).Low(Lo("lqi", X, 0, 2, 5)).Go();
+        Check(b.m.vf[4].w[0] == 2 && b.m.vi[1] == 2 && b.m.vf[5].w[0] == 3 && b.m.vi[2] == 4, "loads that count their address");
+    }
+    for (uint32_t bit : {0u, 11u, 12u, 23u}) // all 24 bits of the clip judgements can be asked for
+    {
+        Bench b;
+        b.m.clip = 1u << bit;
+        b.Low(Word("fcand") | 1u << bit).Low(Li("iaddiu", 2, 1, 0)).Low(Word("fcand") | (0xFFFFFF & ~(1u << bit))).Go();
+        Check(b.m.vi[2] == 1 && b.m.vi[1] == 0, "fcand, bit " + std::to_string(bit));
+    }
+    const struct
+    {
+        const char* name;
+        bool minus, zero, plus;
+    } signs[] = {{"ibltz", true, false, false}, {"ibgtz", false, false, true}, {"iblez", true, true, false}, {"ibgez", false, true, true}};
+    for (const auto& t : signs)
+        for (int v = -1; v <= 1; v++)
+        {
+            Bench b;
+            b.m.vi[1] = (uint32_t)v & 0xFFFF;
+            b.Low(Li(t.name, 0, 1, 2)).Wait(1).Low(Li("iaddiu", 2, 0, 1)).Go();
+            Is(b.m.vi[2], (v < 0 ? t.minus : v ? t.plus : t.zero) ? 0 : 1, std::string(t.name) + " of " + std::to_string(v));
+        }
+    {   // the random numbers' new bit comes from bits 4 and 22, whichever is set alone
+        Bench b;
+        b.m.vf[1] = {.w = {0x400000, 0x400010, 0x10, 0xFF800005}};
+        for (uint32_t n = 0; n < 4; n++)
+            b.Low(Lo("rinit", n, 0, 1)).Low(Lo("rnext", X, 0, 0, 2 + n));
+        b.Low(Lo("rinit", 0, 0, 1)).Low(Lo("rxor", 3, 0, 1)).Low(Lo("rget", Y, 0, 0, 6)).Go();
+        const uint32_t want[4] = {1, 0x20, 0x21, 0xA};
+        for (uint32_t n = 0; n < 4; n++)
+            Is(b.m.vf[2 + n].w[0], ONE | want[n], "random number " + std::to_string(n));
+        Is(b.m.vf[6].w[1], ONE | 0x400005, "a random number mixed with another");
+    }
+    {   // a branch in another's slot: one pair at the first target, then the second one counts. A call there
+        // comes back behind that pair
+        Bench b;
+        b.Low(Li("b", 0, 0, 3)).Low(Li("bal", 5, 0, 5)); // to 4; from there to 7
+        for (uint32_t n = 2; n <= 7; n++)
+            b.Low(Li("iaddiu", n + 6, 0, 1));
+        b.Go();
+        uint32_t ran = 0;
+        for (uint32_t n = 2; n <= 7; n++)
+            ran |= b.m.vi[n + 6] << n;
+        Is(ran, 1 << 4 | 1 << 7, "the pairs that run after a branch in a branch's slot");
+        Is(b.m.vi[5], 5, "the way back of a call in a branch's slot");
+    }
+    {   // a branch waits until a loaded number is there, but only for its own
+        int64_t took[2];
+        for (uint32_t k = 0; k < 2; k++)
+        {
+            Bench b;
+            b.Low(Li("ilw", 1 + k, 0, 2) | X << 21).Low(Li("ibne", 1, 0, 1)).Wait(1).Go();
+            took[k] = b.m.cycles;
+        }
+        Is((uint32_t)(took[0] - took[1]), 3, "how long a branch waits for a load");
+    }
+    {   // unit 0 has 4 KB of each memory, and they repeat; a start address counts whole pairs
+        Bench b(0);
+        b.m.vi[1] = 0x101;
+        b.m.vf[1] = vu::All(7);
+        b.Low(Li("sq", 1, 1, 1) | XYZW << 21).Go();
+        Check(b.mem[0x20] == 7 && b.mem[0x1020] == 0, "unit 0's memory repeats after 4 KB");
+        vu::Start(b.m, 0x1045);
+        Is(b.m.pc, 0x40, "where a program starts");
+        vu::Start(b.m1, 0x1045);
+        Is(b.m1.pc, 0x1040, "the same in unit 1");
+    }
+}
+
+// Unit 0 writes unit 1's registers through its memory: each keeps only the bits it has, and the constant ones
+// stay, at every place where they repeat.
+void OtherUnit()
+{
+    Bench b(0);
+    b.m.vf[1] = vu::All(~0u);
+    b.m.vi[2] = 0x1234;
+    for (uint32_t quad = 0; quad < 0x1000; quad++)
+    {
+        b.m.vi[1] = quad;
+        vu::op_iswr(b.m, Lo("iswr", XYZW, 0, 1, 2));
+        vu::op_sq(b.m, Li("sq", 1, 1, 0) | XYZW << 21);
+        const vu::Vec& zero = b.m1.vf[0];
+        if (b.m1.vi[0] || zero.d[0] || zero.w[2] || zero.w[3] != ONE)
+            return Check(false, "unit 0 changed a constant register of unit 1 at quadword " + std::to_string(quad));
+    }
+    Check(b.m1.vi[1] == 0xFFFF && b.m1.vi[15] == 0xFFFF && b.m1.vf[31].w[3] == ~0u, "unit 0 writes unit 1's registers");
+    Is(b.m1.status, 0xFFF, "unit 1's status, all ones");
+    Is(b.m1.mac, 0xFFFF, "unit 1's MAC flags, all ones");
+    Is(b.m1.clip, 0xFFFFFF, "unit 1's clip judgements, all ones");
+    Is(b.m1.clip_new, 0xFFFFFF, "and what the next judgement is pushed into");
+    Is(b.m1.r, 0x3FFFFFFF, "unit 1's random number, all ones");
+}
+
+// --- the main processor's side (runtime/ps2/ee_vu.cpp) ---
+struct MainBench : Bench
+{
+    std::vector<uint8_t> ram = std::vector<uint8_t>(ee::RAM_SIZE);
+    ee::State s{};
+    int traps = 0;
+    MainBench() : Bench(0)
+    {
+        s.bus.ram = ram.data();
+        s.user = this;
+        s.trap = [](ee::State& st, ee::Trap, uint32_t) { ((MainBench*)st.user)->traps++; };
+        s.vu[0] = &m, s.vu[1] = &m1;
+        s.cycles = 1000;
+    }
+    static uint32_t Move(uint32_t kind, uint32_t rt, uint32_t rd, bool wait = false) { return 0x48000000 | kind << 21 | rt << 16 | rd << 11 | (uint32_t)wait; }
+    uint32_t Get(uint32_t reg, bool wait = false) // cfc2
+    {
+        ee::op_cfc2(s, Move(2, 8, reg, wait));
+        return s.r[8].w[0];
+    }
+    void Set(uint32_t reg, uint32_t v, bool wait = false) // ctc2
+    {
+        s.r[9].d[0] = v;
+        ee::op_ctc2(s, Move(6, 9, reg, wait));
+    }
+    void Call(uint32_t address) { ee::op_vu0_macro(s, 0x4A000038 | address / 8 << 6); }
+    // From 0x80 on: seven pairs, one with the M bit, five more, vi3 = 7, the end. 16 cycles in all.
+    void LongProgram()
+    {
+        at = 0;
+        Low(Li("iaddiu", 4, 0, 1)).Pair(nop | END, idle).Wait(1); // (what runs when it is started at 0)
+        at = 0x80;
+        Low(Lo("move", XYZW, 0, 1, 2)).Wait(6).Pair(nop | 0x20000000, idle).Wait(5).Low(Li("iaddiu", 3, 0, 7));
+        Pair(nop | END, idle).Wait(1);
+        m.vf[1] = vu::All(5);
+    }
+};
+void MainProcessor()
+{
+    {   // without the wait bit nobody waits, with it: to the end, or for a write to the next M bit
+        MainBench b;
+        b.LongProgram();
+        b.Call(0x80);
+        Check(b.m.running && b.s.cycles == 1000 && b.Get(vu::VPU_STAT) == 1, "a program starts beside the main processor");
+        Is(b.Get(3), 0, "a register read without waiting");
+        Check(b.s.cycles == 1000, "reading without the wait bit takes time");
+        b.Set(6, 1, true);
+        Check(b.m.running && b.s.cycles == 1008 && b.m.vi[6] == 1, "a write waits until the M bit: " + std::to_string(b.s.cycles));
+        Is(b.Get(3, true), 7, "a register read at the program's end");
+        Check(!b.m.running && b.s.cycles == 1016, "how long the main processor waited: " + std::to_string(b.s.cycles));
+        Is(b.m.vi[4], 0, "vcallms starts at its own address");
+        b.Get(3, true);
+        Check(b.s.cycles == 1016 && b.traps == 0, "nothing to wait for");
+    }
+    {   // the units run on with the main processor's clock; the other two moves wait as well
+        MainBench b;
+        b.LongProgram();
+        b.Set(vu::CMSAR0, 0x10);
+        ee::op_vu0_macro(b.s, 0x4A000039); // vcallmsr
+        b.s.cycles += 13;
+        Is(b.Get(3), 0, "after 13 cycles");
+        b.s.cycles += 1;
+        Is(b.Get(3), 7, "after 14 cycles");
+        b.Call(0x80);
+        ee::op_qmtc2(b.s, MainBench::Move(5, 0, 1, true));
+        Check(b.m.running && b.m.vf[1].w[0] == 0 && b.m.vf[2].w[0] == 5, "qmtc2 waits until the M bit");
+        ee::op_qmfc2(b.s, MainBench::Move(1, 8, 2, true));
+        Check(!b.m.running && b.s.r[8].w[3] == 5, "qmfc2 waits until the end");
+        b.Call(0x80);
+        b.Call(0); // waits for the first
+        Check(b.m.vi[3] == 7 && b.m.running && b.Get(4, true) == 1, "a call waits for the program before it");
+    }
+    {   // what the registers keep
+        MainBench b;
+        b.m.status = 0x15;
+        b.Set(vu::STATUS, ~0u);
+        Is(b.m.status, 0xFD5, "only the upper status bits can be written");
+        b.Set(vu::CLIP, ~0u);
+        Is(b.m.clip, 0xFFFFFF, "the clip judgements");
+        b.Set(5, 0x12345678), b.Set(0, 5);
+        Check(b.m.vi[5] == 0x5678 && b.m.vi[0] == 0, "whole-number registers of 16 bits");
+        for (int n = 0; n < 16; n++)
+            b.ram[0x2000 + n] = (uint8_t)(n + 1);
+        b.s.r[9].d[0] = 0x2010;
+        for (uint32_t reg : {0u, 5u})
+            ee::op_lqc2(b.s, 0xD8000000 | 9 << 21 | reg << 16 | 0xFFF0);
+        b.s.r[9] = {.w = {8, 8, 8, 8}};
+        ee::op_qmtc2(b.s, MainBench::Move(5, 9, 0));
+        Check(b.m.vf[0].d[0] == 0 && b.m.vf[0].w[2] == 0 && b.m.vf[0].w[3] == ONE, "vf0 stays as it is");
+        Check(b.m.vf[5].w[0] == 0x04030201 && b.m.vf[5].w[3] == 0x100F0E0D, "lqc2 loads four numbers");
+        b.s.r[9].d[0] = 0x3000;
+        ee::op_sqc2(b.s, 0xF8000000 | 9 << 21 | 5 << 16);
+        Check(!std::memcmp(&b.ram[0x3000], &b.ram[0x2000], 16), "sqc2 stores them");
+    }
+    for (int unit = 0; unit < 2; unit++) // each unit has its own reset and break bits
+        for (uint32_t bit : {1u, 2u})
+        {
+            MainBench b;
+            b.LongProgram();
+            b.code1 = b.code;
+            vu::Start(b.m, 0x80), vu::Start(b.m1, 0x80);
+            b.m.main_cycles = b.m1.main_cycles = b.s.cycles;
+            b.Set(vu::FBRST, bit << (unit * 8));
+            Check(b.m.running == (unit == 1) && b.m1.running == (unit == 0), "FBRST stops unit " + std::to_string(unit) + " alone");
+            Is(b.Get(vu::VPU_STAT), unit ? 1 : 0x100, "which unit runs");
+        }
+    {   // a second program for unit 1 waits for the first
+        MainBench b;
+        b.LongProgram();
+        b.code1 = b.code;
+        b.Set(vu::CMSAR1, 0x10);
+        Check(b.m1.running && b.s.cycles == 1000 && !b.m.running, "CMSAR1 starts unit 1");
+        b.Set(vu::CMSAR1, 0);
+        Check(b.m1.vi[3] == 7 && b.m1.running && b.m1.vi[4] == 0 && b.s.cycles == 1016,
+              "the next start waits for the program before it: " + std::to_string(b.s.cycles));
+    }
+    for (int unit = 0; unit < 2; unit++) // a program without an end: one trap, then the unit stands still
+    {
+        MainBench b;
+        b.Low(Li("b", 0, 0, 0x7FF)).Wait(1);
+        b.code1 = b.code;
+        vu::Machine& m = unit ? b.m1 : b.m;
+        m.longest = 5000;
+        vu::Start(m, 0), m.main_cycles = b.s.cycles;
+        const auto wait = [&] { unit ? b.Set(vu::CMSAR1, 0) : (void)b.Get(3, true); };
+        wait();
+        Check(b.traps == 1 && !m.running && m.problem && b.s.cycles == 6000, "a program that never ends is stopped");
+        wait();
+        Check(b.traps == 1 && b.s.cycles == 6000, "and costs its time only once");
+        b.LongProgram();
+        vu::Start(b.m, 0x80), b.m.main_cycles = b.s.cycles;
+        Check(b.Get(3, true) == 7 && b.traps == 1 && !b.m.problem, "the next program runs as usual");
+    }
+}
+
 // The elementary functions, against a real console (vu/lower/efu of ps2autotests).
 const struct
 {
@@ -397,6 +649,9 @@ void TestVectorUnits()
     FlagsAndTime();
     SideBySide();
     WholeNumbersAndBranches();
+    Corners();
+    OtherUnit();
+    MainProcessor();
     Elementary();
     Anything();
 }

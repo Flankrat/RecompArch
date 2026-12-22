@@ -271,8 +271,9 @@ class TranslateTest(unittest.TestCase):
             return sum(map(len, files.values()))
         near = size(ee_translate.translate(program_of([(BASE, code)]))[0])
         for far in (0x01F00000, 0x70000000, 0x80100000):  # the memory's end, the scratchpad, the kernel's view
-            pointer = struct.pack("<I", far)  # so that the code there is found
-            files, facts = ee_translate.translate(program_of([(BASE, code + pointer), (far, code)]))
+            start = struct.pack("<4I", ins("lui", rt=7, imm=far >> 16), ins("ori", 7, 7, imm=far), ins("jalr", 7, rd=31), 0)
+            there = struct.pack("<I", ins("addiu", 29, 29, imm=-16)) + code
+            files, facts = ee_translate.translate(program_of([(BASE, start + code), (far, there)]))
             self.assertEqual(facts["functions"], 2)
             self.assertLess(size(files), near + 5000, hex(far))
 

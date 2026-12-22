@@ -67,9 +67,9 @@ def find(data):
 def translate(data, name="main"):
     """({file name: C++ text}, facts) of a program file's bytes."""
     prog = find(data)
-    if not any(prog.insn(e) for e in prog.entries):
-        raise ElfError("there is no code at the program's start address")
     blocks = [b for f in prog.functions for b in f.blocks.values()]
+    if not blocks or not any(prog.insn(e) for e in prog.entries): # (a jump as the last word is no block: its slot is missing)
+        raise ElfError("there is no code at the program's start address")
     return emit.write(prog, name, bus="ps2/ee_mips.h", suffix=".cpp"), {
         "functions": len(prog.functions), "blocks": len(blocks), "instructions": sum(len(b.insns) for b in blocks)}
 

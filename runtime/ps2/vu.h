@@ -44,9 +44,10 @@ struct Machine : Unit
     bool running;
     int ending;          // pairs until the program ends (after the end bit: 2)
     bool handover;       // a pair with the M bit ran: the main processor may go on
+    int64_t longest;     // a program still running after so many cycles has no end (RunToEnd)
     int64_t main_cycles; // the main processor's clock when this unit was last brought up to date
     uint32_t cmsar0, cmsar1, fbrst;
-    const char* problem; // set when it met a word that is no instruction
+    const char* problem; // why it had to be stopped: no instruction, or a program without an end. Until the next Start
     int64_t vf_ready[32][4]; // when a waiting instruction may use the lane
     int64_t vi_ready[16];    // only loads take time, and only branches wait
     struct Flags
@@ -63,6 +64,10 @@ void Reset(Machine& m, int unit, uint8_t* mem, uint8_t* code); // unit 0 or 1
 void Start(Machine& m, uint32_t address);                      // in bytes
 // Runs until the program ends, about `cycles` have passed, or (to_handover) a pair has the M bit.
 void Run(Machine& m, int64_t cycles, bool to_handover = false);
+// The same without a time, for a main processor that waits. A program that is still running after `longest`
+// cycles never ends: the console would hang. Here the unit is stopped, `problem` says so and the answer is
+// false, so that it costs a few seconds once and not at every instruction that waits.
+bool RunToEnd(Machine& m, bool to_handover = false);
 // The same, for the main processor's coprocessor instructions: one runs, all its results are there.
 bool RunMacro(Machine& m, uint32_t word);
 } // namespace vu

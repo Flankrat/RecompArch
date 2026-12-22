@@ -22,20 +22,21 @@ void CatchUp(State& s, vu::Machine& m)
         vu::Run(m, s.cycles - m.main_cycles);
     m.main_cycles = s.cycles;
 }
-// Waits for unit 0's program: to its end, or to the next pair that says "go on" (M bit).
-bool WaitForVu0(State& s, uint32_t i, bool to_handover)
+// Waits for a unit's program: to its end, or to the next pair that says "go on" (M bit). The main processor's
+// clock goes on meanwhile. False (after a trap) when the program can't go on or never ends.
+bool WaitFor(State& s, vu::Machine& m, uint32_t i, bool to_handover)
 {
-    vu::Machine& m = *s.vu[0];
     if (!m.running)
         return true;
     const int64_t before = m.cycles;
-    vu::Run(m, 50'000'000, to_handover); // (a sixth of a second: a program that long never ends)
+    const bool fine = vu::RunToEnd(m, to_handover);
     s.cycles += m.cycles - before;
     m.main_cycles = s.cycles;
-    if (m.problem || (m.running && !(to_handover && m.handover)))
-        return s.trap(s, Trap::Unimplemented, i), false;
-    return true;
+    if (!fine)
+        s.trap(s, Trap::Unimplemented, i);
+    return fine;
 }
+bool WaitForVu0(State& s, uint32_t i, bool to_handover) { return WaitFor(s, *s.vu[0], i, to_handover); }
 bool Ready(State& s, uint32_t i, bool to_handover)
 {
     if (!s.vu[0])
@@ -138,9 +139,8 @@ void op_ctc2(State& s, uint32_t i)
         if (vu::Machine* u = s.vu[1])
         {
             CatchUp(s, *u);
-            if (u->running) // the console waits for the program that still runs
-                vu::Run(*u, 50'000'000);
-            StartUnit(s, *u, m.cmsar1 * 8);
+            if (WaitFor(s, *u, i, false)) // the console waits for the program that still runs
+                StartUnit(s, *u, m.cmsar1 * 8);
         }
         break;
     default:
