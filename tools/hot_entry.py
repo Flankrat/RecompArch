@@ -2,7 +2,7 @@
 """One piece of a game's code compiled while it plays: the function that holds an address, entered
 at that address, as a small library of its own (runtime/cpu/hot_code.cpp asks for it and loads it).
 
-  python tools/hot_entry.py --game <recipe> --release <ID> --addr <hex> --out <piece.dll|.so>
+  python tools/hot_entry.py --game <recipe> --release <ID> --addr <hex> --out <piece.dll|.so|.dylib>
                             [--module <name>] [--work <the game's build folder>] [--llvm <folder>]
                             [--target ...]
   python tools/hot_entry.py -h
@@ -285,12 +285,7 @@ def build(src, out, gen, target, llvm_dir):
             raise RuntimeError(f'{os.path.basename(s)} did not compile:\n{r.stderr[:3000]}')
         objs.append(obj)
     tmp = out + '.tmp'
-    if target == 'windows':
-        cmd, linker = b.tool(llvm, 'lld-link')
-        cmd += ['/dll', '/noentry', '/nodefaultlib', '/noimplib', '/out:' + tmp, *objs]
-    else:
-        cmd, linker = b.tool(llvm, 'ld.lld')
-        cmd += ['-shared', '-z', 'defs', '-z', 'now', *b.LINK[target], '-o', tmp, *objs]
+    cmd, linker = b.link_command(llvm, target, tmp, objs)
     r = subprocess.run(cmd, executable=linker, capture_output=True, text=True)
     if r.returncode:
         raise RuntimeError(f'link failed:\n{(r.stdout + r.stderr)[:3000]}')
@@ -306,14 +301,14 @@ def main():
                     help='the program in main.dol\'s place: the release being played, e.g. GALE01, or another '
                          'program of its disc, e.g. GQCE52~prologue')
     ap.add_argument('--addr', required=True, help='the address to enter at (hex)')
-    ap.add_argument('--out', required=True, help='the piece to write (.dll / .so)')
+    ap.add_argument('--out', required=True, help='the piece to write (.dll / .so / .dylib)')
     ap.add_argument('--module', help="the code module the address is in (its folder name in out/<ID>/modules or relmods)")
     ap.add_argument('--work', help="the game's build folder (the hub: games/<Name>/build)")
     ap.add_argument('--llvm', help='folder with clang and lld')
     ap.add_argument('--image', help='code the game loaded its own way: a window of its memory (binary)')
     ap.add_argument('--image-base', help='the guest address the --image bytes start at (hex)')
-    ap.add_argument('--target', choices=['windows', 'linux', 'android'],
-                    default='windows' if os.name == 'nt' else 'android' if sys.platform == 'android' else 'linux')
+    import build_game_dll
+    ap.add_argument('--target', choices=sorted(build_game_dll.TARGET), default=build_game_dll.host_target())
     a = ap.parse_args()
     t0 = time.time()
     setup_env(a.game, a.work)

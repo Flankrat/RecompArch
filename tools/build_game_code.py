@@ -116,7 +116,7 @@ def recipe_outdated(path):
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument('--game', required=True)
-    ap.add_argument('--out', required=True, help='the library to write (.dll / .so)')
+    ap.add_argument('--out', required=True, help='the library to write (.dll / .so / .dylib)')
     ap.add_argument('--progress')
     ap.add_argument('--status')
     ap.add_argument('--mod', action='append', default=[], help='a code mod folder (tools/build_generated.py --mod)')
@@ -418,7 +418,7 @@ class Build:
         for c in stamp.encode():
             h = ((h ^ c) * 0x100000001B3) & 0xFFFFFFFFFFFFFFFF
         hot = os.path.join(work, 'hot')
-        return hot, os.path.join(hot, f'{h:016x}'), '.dll' if os.name == 'nt' else '.so'
+        return hot, os.path.join(hot, f'{h:016x}'), build_game_dll.lib_ext(build_game_dll.host_target())
 
     def compile_pieces(self, todo, what, window=True):
         """Compiles loaded-code pieces with tools/hot_entry.py --image, several at a time: todo is

@@ -7,9 +7,11 @@ order is the one the project builds with, so a test checks what the shipped code
   2. the pinned LLVM's developer copy (tools/fetch_toolchain.py --developer), when it was fetched
   3. clang++ on PATH
   4. g++ on PATH
+On macOS LLVM's own clang++ is told where Apple's SDK is (Xcode's clang++ knows by itself).
 """
 import os
 import shutil
+import subprocess
 import sys
 
 TOOLS = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -29,6 +31,14 @@ def _in_folder(folder):
     return None
 
 
+def _with_sdk(command):
+    """command with macOS's SDK named, when there is one; elsewhere as it is."""
+    if sys.platform != 'darwin':
+        return command
+    r = subprocess.run(['xcrun', '--sdk', 'macosx', '--show-sdk-path'], capture_output=True, text=True)
+    return [*command, '-isysroot', r.stdout.strip()] if r.returncode == 0 and r.stdout.strip() else command
+
+
 def find_cxx():
     candidates = []
     if os.environ.get('RECOMP_LLVM'):
@@ -45,7 +55,7 @@ def find_cxx():
     for folder in candidates:
         found = _in_folder(folder)
         if found:
-            return found
+            return _with_sdk(found)
     for name in ('clang++', 'g++'):
         path = shutil.which(name)
         if path:

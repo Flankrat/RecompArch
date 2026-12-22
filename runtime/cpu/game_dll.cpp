@@ -180,6 +180,8 @@ std::filesystem::path GameDll_PathFor(const GameInfo& game, const std::string& p
 {
 #ifdef _WIN32
     const char* ext = ".dll";
+#elif defined(__APPLE__)
+    const char* ext = ".dylib";
 #else
     const char* ext = ".so";
 #endif

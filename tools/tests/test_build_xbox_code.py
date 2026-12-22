@@ -304,7 +304,7 @@ class GenerateKeepsGenTest(unittest.TestCase):
         self.assertIn('write_if_changed', code)
 
 
-@unittest.skipIf(os.name == 'nt', 'the Linux build: the system C++ library, CMake and Ninja')
+@unittest.skipUnless(sys.platform.startswith('linux'), 'the Linux build: the system C++ library, CMake and Ninja')
 class LinuxTest(unittest.TestCase):
     """Xbox 360 games build on Linux with the kit plus the system's tools; the original Xbox's don't yet."""
     def setUp(self):

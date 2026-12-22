@@ -121,6 +121,13 @@ class FetchToolchainTest(unittest.TestCase):
     def test_developer_dir_follows_the_pin(self):
         d = ft.developer_dir(self.dir, 'linux')
         self.assertEqual(os.path.basename(d), f'llvm-{ft.LLVM_VERSION}-linux-dev')
+        d = ft.developer_dir(self.dir, 'macos')
+        self.assertEqual(os.path.basename(d), f'llvm-{ft.LLVM_VERSION_MACOS}-macos-dev')
+
+    def test_macos_uses_the_same_release_series(self):
+        # clang's own headers and the kit's folders are named by the major version
+        self.assertEqual(ft.LLVM_VERSION_MACOS.split('.')[0], ft.LLVM_MAJOR)
+        self.assertEqual(ft.LLVM_KEEP['macos']['bin/lld'], 'bin/ld64.lld')
 
     def test_python_finds_the_build_scripts(self):
         z = os.path.join(self.dir, 'python-embed.zip')
@@ -144,7 +151,7 @@ class FetchToolchainTest(unittest.TestCase):
             ft.fetch('https://example.invalid/f.zip', '0' * 64, cache)   # cached: no download
 
     def test_everything_shipped_is_pinned(self):
-        for name, (url, want) in [*ft.LICENSES.items(), *ft.FILES['windows'].items()]:
+        for name, (url, want) in [*ft.LICENSES.items(), *ft.FILES['windows'].items(), *ft.FILES['macos'].items()]:
             self.assertRegex(want or '', '^[0-9a-f]{64}$', name)
             self.assertTrue(url.startswith('https://'), name)
 

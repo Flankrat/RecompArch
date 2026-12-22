@@ -165,6 +165,38 @@ class InstallTest(unittest.TestCase):
 
 
 
+class TargetTest(unittest.TestCase):
+    """What each target's library is called and linked with (nothing is run)."""
+
+    def test_file_endings(self):
+        self.assertEqual({t: b.lib_ext(t) for t in b.TARGET},
+                         {'windows': '.dll', 'linux': '.so', 'android': '.so', 'macos': '.dylib'})
+
+    def test_macos_link(self):
+        cmd, linker = b.link_command('llvm', 'macos', os.path.join('d', 'xgtst.dylib.tmp'), ['@link.rsp'])
+        self.assertEqual(os.path.basename(linker).split('.exe')[0], 'ld64.lld')
+        # signed by the linker (Apple silicon loads nothing unsigned), named for its final file, and
+        # neither the SDK nor any system library
+        self.assertIn('-adhoc_codesign', cmd)
+        self.assertEqual(cmd[cmd.index('-install_name') + 1], '@rpath/xgtst.dylib')
+        self.assertFalse([c for c in cmd if c.startswith(('-l', '-syslibroot', '-F'))])
+
+    def test_macos_version_is_the_programs(self):
+        # (a library for a newer macOS than the program's oldest wouldn't load there)
+        with open(os.path.join(b.REPO, 'CMakeLists.txt'), encoding='utf-8') as f:
+            self.assertIn(f'CMAKE_OSX_DEPLOYMENT_TARGET "{b.MACOS_MIN}"', f.read())
+        self.assertIn(f'--target=arm64-apple-macos{b.MACOS_MIN}', b.TARGET['macos'])
+
+    def test_elf_link_unchanged(self):
+        cmd, _ = b.link_command('llvm', 'linux', 'o.so', ['a.o'])
+        self.assertEqual(cmd[1:], ['-shared', '-z', 'defs', '-z', 'now', '-o', 'o.so', 'a.o'])
+        cmd, _ = b.link_command('llvm', 'android', 'o.so', ['a.o'])
+        self.assertEqual(cmd[1:], ['-shared', '-z', 'defs', '-z', 'now', '-z', 'max-page-size=16384',
+                                   '--hash-style=both', '-o', 'o.so', 'a.o'])
+        cmd, _ = b.link_command('llvm', 'windows', 'o.dll', ['a.o'])
+        self.assertEqual(cmd[1:], ['/dll', '/noentry', '/nodefaultlib', '/noimplib', '/out:o.dll', 'a.o'])
+
+
 class CompilerCrashedTest(unittest.TestCase):
     """A crashed compiler is tried again; an error in the code is not (compiler_crashed)."""
 

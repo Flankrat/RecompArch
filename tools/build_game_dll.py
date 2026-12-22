@@ -2,7 +2,8 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 """Compiles a game's recompiled code (generated/<game>/, from tools/build_generated.py) into
 the library the program loads (runtime/cpu/game_dll.cpp): <game>.dll on Windows, <game>.so on
-Linux and Android (--target android: the Android app's, built on a PC or on the phone). This
+Linux and Android (--target android: the Android app's, built on a PC or on the phone),
+<game>.dylib on macOS (Apple silicon). This
 is how the game's code is made on the player's PC from their own disc, so the published
 program holds none of it; developers use it too.
 
@@ -18,7 +19,7 @@ launcher's progress bar, then "built <library> in <s> s".
 Usage:
   python tools/build_game_dll.py --game brawl --out <user dir>/game_code/brawl.dll
       [--generated generated/brawl] [--runtime runtime] [--objs <folder>]
-      [--llvm <folder with clang and lld>] [--jobs N] [--target windows|linux|android]
+      [--llvm <folder with clang and lld>] [--jobs N] [--target windows|linux|android|macos]
       [--call-counts]   (counts calls to every function, for the TAS "calls" command)
       [--force-plain]   (also RECOMP_GAME_DLL_PLAIN=1: the plain variant even on a processor
                          with FMA3; see below)
@@ -31,7 +32,7 @@ Usage:
 The variant (tools/code_stamp.py VARIANTS; the stamp's "cpu:" part) follows the PC that builds:
 an x86-64 library built for this PC's own system on a processor with FMA3 computes fused
 multiply-adds with that instruction (fma3: same results, faster); otherwise, and for any other
-target, it is plain (arm64 for Android). The scripts ask the processor through a tiny probe
+target, it is plain (arm64 for Android and macOS). The scripts ask the processor through a tiny probe
 library compiled once with the same clang into the objects folder (cpu_probe-*.dll / .so) and
 loaded here; if that fails the build is plain and says why. The program refuses an fma3
 library on a processor without FMA3 before running any of it, and the launcher then builds it
@@ -71,6 +72,7 @@ import code_stamp  # noqa: E402  (what the library is made from)
 COMMON = ['-ffreestanding', '-nostdlibinc', '-fno-math-errno', '-fno-strict-aliasing',
           '-fasynchronous-unwind-tables', '-fno-stack-protector', '-fno-exceptions', '-fno-rtti',
           '-O2', '-std=c++20', '-DPPC_GAME_DLL', '-w']
+MACOS_MIN = '14.0'
 TARGET = {
     # stack probes on (the compiler's default): a function whose frame is over a page calls
     # __chkstk first, which the library has itself (runtime/cpu/game_dll_stack_probe.h: no C
@@ -88,6 +90,12 @@ TARGET = {
     # on the console's compilers, unsigned on ARM64 by default
     'android': ['--target=aarch64-linux-android33', '-fPIC', '-fvisibility=hidden', '-ffp-contract=off',
                 '-fsigned-char'],
+    # macOS on Apple silicon: ARM64 with the same two switches as Android, in Apple's format
+    # (Mach-O). Nothing of Apple's SDK is used, so a player needs no Xcode and no command line
+    # tools. MACOS_MIN is the oldest macOS the library loads on: keep it equal to the program's
+    # (CMakeLists.txt CMAKE_OSX_DEPLOYMENT_TARGET)
+    'macos': [f'--target=arm64-apple-macos{MACOS_MIN}', '-fPIC', '-fvisibility=hidden', '-ffp-contract=off',
+              '-fsigned-char'],
 }
 # The variant's own compile options (fma3: ppc_context.h's fused step as the compiler's fused
 # multiply-add builtin) are in tools/code_stamp.py VARIANTS, next to the stamp part naming it.
@@ -97,6 +105,38 @@ LINK = {
     'linux': [],
     'android': ['-z', 'max-page-size=16384', '--hash-style=both'],
 }
+
+
+def lib_ext(target):
+    """The library's file ending (runtime/cpu/game_dll.cpp GameDll_PathFor has the same)."""
+    return {'windows': '.dll', 'macos': '.dylib'}.get(target, '.so')
+
+
+def host_target():
+    """The target of the computer this runs on."""
+    if os.name == 'nt':
+        return 'windows'
+    return {'android': 'android', 'darwin': 'macos'}.get(sys.platform, 'linux')
+
+
+def link_command(llvm, target, out, inputs):
+    """(command, the program to start it with) that links objects (or an @response file) into a
+    library without a C library and with every name in it defined."""
+    if target == 'windows':
+        # (no import library: nothing links against it, the program finds RecompGame_Init itself)
+        cmd, linker = tool(llvm, 'lld-link')
+        cmd += ['/dll', '/noentry', '/nodefaultlib', '/noimplib', '/out:' + out, *inputs]
+    elif target == 'macos':
+        # Apple silicon runs only signed code; -adhoc_codesign makes lld write a signature without
+        # an identity (a checksum of every page), which is all macOS asks of a library made on the
+        # Mac that loads it
+        cmd, linker = tool(llvm, 'ld64.lld')
+        cmd += ['-dylib', '-arch', 'arm64', '-platform_version', 'macos', MACOS_MIN, MACOS_MIN, '-adhoc_codesign',
+                '-install_name', '@rpath/' + os.path.basename(out).removesuffix('.tmp'), '-o', out, *inputs]
+    else:
+        cmd, linker = tool(llvm, 'ld.lld')
+        cmd += ['-shared', '-z', 'defs', '-z', 'now', *LINK[target], '-o', out, *inputs]
+    return cmd, linker
 
 
 def exe(name):
@@ -214,7 +254,7 @@ def choose_variant(target, force_plain, ask_cpu):
     """(variant, why) for a library of this target (tools/code_stamp.py VARIANTS). force_plain:
     the reason it is forced plain, or None. ask_cpu() runs the processor rule on this PC:
     (True or False, None) or (None, why it couldn't)."""
-    if target == 'android':
+    if target in ('android', 'macos'):
         return 'arm64', 'ARM64 target (its fused multiply-add always exists)'
     if force_plain:
         return 'plain', f'forced plain ({force_plain})'
@@ -282,12 +322,7 @@ def build_probe(clang_cmd, clang, llvm, target, cpu, lib):
                            executable=clang, capture_output=True, text=True)
         if r.returncode:
             return f'compiling it failed: {(r.stdout + r.stderr).strip()[:300]}'
-        if target == 'windows':
-            cmd, linker = tool(llvm, 'lld-link')
-            cmd += ['/dll', '/noentry', '/nodefaultlib', '/noimplib', '/out:' + tmp, obj]
-        else:
-            cmd, linker = tool(llvm, 'ld.lld')
-            cmd += ['-shared', '-z', 'defs', '-z', 'now', '-o', tmp, obj]
+        cmd, linker = link_command(llvm, target, tmp, [obj])
         r = subprocess.run(cmd, executable=linker, capture_output=True, text=True)
         if r.returncode:
             return f'linking it failed: {(r.stdout + r.stderr).strip()[:300]}'
@@ -366,7 +401,7 @@ def compiler_crashed(returncode, stderr):
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument('--game', required=True, help='recipe name, e.g. brawl')
-    ap.add_argument('--out', required=True, help='the library to write (.dll / .so)')
+    ap.add_argument('--out', required=True, help='the library to write (.dll / .so / .dylib)')
     ap.add_argument('--generated', help='the generated code (default generated/<game>)')
     ap.add_argument('--runtime', default=os.path.join(REPO, 'runtime'), help='the runtime sources (ppc_context.h)')
     ap.add_argument('--objs', help='object files folder (default <out>.objs)')
@@ -375,8 +410,7 @@ def main():
     # and a phone that runs short ends the app)
     ap.add_argument('--jobs', type=int, default=max(1, min(4, (os.cpu_count() or 2) // 2)) if sys.platform == 'android'
                     else os.cpu_count() or 4)
-    ap.add_argument('--target', choices=sorted(TARGET),
-                    default='windows' if os.name == 'nt' else 'android' if sys.platform == 'android' else 'linux')
+    ap.add_argument('--target', choices=sorted(TARGET), default=host_target())
     ap.add_argument('--call-counts', action='store_true',
                     help='count calls to every main.dol function, for the TAS "calls" command (docs/tas.md)')
     ap.add_argument('--plan', metavar='FILE',
@@ -488,13 +522,7 @@ def main():
         f.write('\n'.join('"' + obj_of(s).replace('\\', '/') + '"' for s in srcs))
     tmp = a.out + '.tmp'
     os.makedirs(os.path.dirname(os.path.abspath(a.out)), exist_ok=True)   # (the linker writes there)
-    if a.target == 'windows':
-        # (no import library: nothing links against it, the program finds RecompGame_Init itself)
-        cmd, linker = tool(llvm, 'lld-link')
-        cmd += ['/dll', '/noentry', '/nodefaultlib', '/noimplib', '/out:' + tmp, '@' + rsp]
-    else:
-        cmd, linker = tool(llvm, 'ld.lld')
-        cmd += ['-shared', '-z', 'defs', '-z', 'now', *LINK[a.target], '-o', tmp, '@' + rsp]
+    cmd, linker = link_command(llvm, a.target, tmp, ['@' + rsp])
     r = subprocess.run(cmd, executable=linker, capture_output=True, text=True)
     if r.returncode:
         sys.exit(f'build_game_dll: link failed:\n{(r.stdout + r.stderr)[:4000]}')

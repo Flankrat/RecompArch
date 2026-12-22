@@ -59,6 +59,8 @@ int s_idle = 0;      // of them, waiting for a job
 
 #ifdef _WIN32
 constexpr const char* kExt = ".dll";
+#elif defined(__APPLE__)
+constexpr const char* kExt = ".dylib";
 #else
 constexpr const char* kExt = ".so";
 #endif
