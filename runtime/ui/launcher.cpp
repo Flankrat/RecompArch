@@ -1361,8 +1361,9 @@ void DrawReports(State& st, bool picked)
         // 4. what is (not) in it, and where it goes
         ImGui::PushStyleColor(ImGuiCol_Text, ImGui::GetStyleColorVec4(ImGuiCol_TextDisabled));
         ImGui::TextWrapped("None of the game's files are sent, only facts about them (sizes, checksums, code addresses). "
-                           "Paths inside your user folder appear as ~, except in the module list of a minidump. The "
-                           "report goes to the project's crash reporting service, Sentry.");
+                           "Paths inside your user folder appear as ~, and your user name is blanked in a minidump "
+                           "too (only a cut-off piece of it could remain there). The report goes to the project's "
+                           "crash reporting service, Sentry.");
         ImGui::PopStyleColor();
         // 5. the player's own words, if any
         ImGui::SetNextItemWidth(ImGui::GetFontSize() * 24);
