@@ -586,7 +586,8 @@ if(WIN32 OR LINUX)
     # guest memory (tools/hw_test)
     add_executable(recomparch_hw_test tools/hw_test/main.cpp runtime/hw/dsp.cpp runtime/hw/vi.cpp
                                       runtime/hw/exi.cpp runtime/hw/hollywood.cpp runtime/hw/mmio.cpp
-                                      runtime/hw/si.cpp runtime/hw/gci_folder.cpp runtime/input/pad_status.cpp)
+                                      runtime/hw/si.cpp runtime/hw/gci_folder.cpp runtime/input/pad_status.cpp
+                                      runtime/cpu/code_shape.cpp)
     target_include_directories(recomparch_hw_test PRIVATE runtime)
     if(MSVC_FRONTEND)
         target_compile_options(recomparch_hw_test PRIVATE /EHsc /utf-8 /std:c++latest)
@@ -598,6 +599,23 @@ if(WIN32 OR LINUX)
     set_target_properties(recomparch_hw_test PROPERTIES RUNTIME_OUTPUT_DIRECTORY ${RECOMP_OUT_DIR}
                                                RUNTIME_OUTPUT_DIRECTORY_RELWITHDEBINFO ${RECOMP_OUT_DIR}
                                                RUNTIME_OUTPUT_DIRECTORY_RELEASE ${RECOMP_OUT_DIR})
+
+    # recomparch_n3ds_test: the start of the Nintendo 3DS family (runtime/n3ds): the ARM11's own
+    # instructions and the game file loader, on made-up files (tools/n3ds_test). Nothing in
+    # RecompArch uses runtime/n3ds yet
+    add_executable(recomparch_n3ds_test tools/n3ds_test/main.cpp tools/n3ds_test/cpu_test.cpp tools/n3ds_test/loader_test.cpp
+                                        runtime/n3ds/cpu/vfp11.cpp runtime/n3ds/cpu/arm11_execute.cpp
+                                        runtime/n3ds/loader/n3ds_program.cpp)
+    target_include_directories(recomparch_n3ds_test PRIVATE runtime)
+    if(MSVC_FRONTEND)
+        target_compile_options(recomparch_n3ds_test PRIVATE /EHsc /utf-8 /std:c++latest)
+        target_compile_definitions(recomparch_n3ds_test PRIVATE NOMINMAX WIN32_LEAN_AND_MEAN _CRT_SECURE_NO_WARNINGS)
+    else()
+        target_link_options(recomparch_n3ds_test PRIVATE -static-libstdc++ -static-libgcc)
+    endif()
+    set_target_properties(recomparch_n3ds_test PROPERTIES RUNTIME_OUTPUT_DIRECTORY ${RECOMP_OUT_DIR}
+                                                 RUNTIME_OUTPUT_DIRECTORY_RELWITHDEBINFO ${RECOMP_OUT_DIR}
+                                                 RUNTIME_OUTPUT_DIRECTORY_RELEASE ${RECOMP_OUT_DIR})
 
     # recomparch_steam_test: checks "Add to Steam" (Steam's shortcuts.vdf) on made-up Steam
     # folders (tools/steam_test)
@@ -1073,6 +1091,23 @@ if(WIN32)
                                                   RUNTIME_OUTPUT_DIRECTORY_RELEASE ${RECOMP_OUT_DIR})
 endif()
 
+# recomparch_minidump_test: the player's folder and name taken out of a minidump (runtime/minidump_private.cpp),
+# on made-up ones and, on Windows, a real one of a copy of itself in a made-up user folder
+if(WIN32 OR LINUX)
+    add_executable(recomparch_minidump_test tools/minidump_test/main.cpp runtime/minidump_private.cpp)
+    target_include_directories(recomparch_minidump_test PRIVATE runtime)
+    if(MSVC_FRONTEND)
+        target_compile_options(recomparch_minidump_test PRIVATE /EHsc /utf-8 /std:c++latest)
+        target_compile_definitions(recomparch_minidump_test PRIVATE NOMINMAX WIN32_LEAN_AND_MEAN _CRT_SECURE_NO_WARNINGS)
+        target_link_libraries(recomparch_minidump_test PRIVATE dbghelp user32 shell32)
+    else()
+        target_link_options(recomparch_minidump_test PRIVATE -static-libstdc++ -static-libgcc)
+    endif()
+    set_target_properties(recomparch_minidump_test PROPERTIES RUNTIME_OUTPUT_DIRECTORY ${RECOMP_OUT_DIR}
+                                                     RUNTIME_OUTPUT_DIRECTORY_RELWITHDEBINFO ${RECOMP_OUT_DIR}
+                                                     RUNTIME_OUTPUT_DIRECTORY_RELEASE ${RECOMP_OUT_DIR})
+endif()
+
 # recomparch_cng_test (Windows only): the SHA-1 / MD5 wrappers' failure paths with the CNG hash calls
 # replaced by ones that fail on demand (tools/platform_test/cng_*). The two wrappers are compiled through
 # one-line files that include cng_fault.h first, so the replacement applies to this test's copy only.
@@ -1112,7 +1147,7 @@ endif()
 # https://github.com/getsentry/sentry-native (MIT), downloaded at configure time. Only sends
 # a report to the developers when the player presses Send (runtime/report_send.cpp: a crash
 # report, or the launcher's "Report this game"); nothing is sent otherwise. No crash backend
-# (the program's own handler makes the reports, kernel/crash.cpp; the minidump is never sent)
+# (the program's own handler makes the reports, kernel/crash.cpp; a minidump goes as a file)
 # and no automatic sessions. Windows sends with Sentry's WinHTTP transport. Linux has none
 # built in (SENTRY_TRANSPORT none): Sentry's curl transport would link libcurl into the
 # program, which then wouldn't start without it, so report_send.cpp gives Sentry its own
@@ -1224,6 +1259,8 @@ endif()
 # shared sources plus one platform's code
 # from runtime/platform/ (picked below)
 file(GLOB_RECURSE RUNTIME_SOURCES CONFIGURE_DEPENDS runtime/*.cpp)
+# (runtime/n3ds: the Nintendo 3DS family, which will be a library of its own; only its test uses it today)
+list(FILTER RUNTIME_SOURCES EXCLUDE REGEX "/runtime/n3ds/")
 list(FILTER RUNTIME_SOURCES EXCLUDE REGEX "/runtime/(install|platform)/")
 # (libraries of their own: cmake/retro.cmake, cmake/sameboy.cmake)
 list(FILTER RUNTIME_SOURCES EXCLUDE REGEX "/runtime/(retro|gameboy)/")

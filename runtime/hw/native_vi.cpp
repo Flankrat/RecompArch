@@ -19,11 +19,12 @@
 // OSWakeupThread), its VI helpers (__VIGetCurrentPosition, SIRefreshSamplingRate) and callbacks,
 // on a stack frame of the same size the library's handler makes (its exception context lives in
 // it). The GameCube SDK's three builds below (22 games), the Wii SDK's two (8 games: below,
-// RetraceWii) and an early Wii one (Excite Truck: RetraceWiiEarly) are checked word for word;
+// RetraceWii) and an early Wii one (Excite Truck: RetraceWiiEarly) are checked by hash;
 // any other runs the game's. RECOMP_NO_NATIVE_VI: the game's own (a test aid).
 #include "hw.h"
 #include "../kernel/memory.h"
 #include "../game_addrs.h"
+#include "../cpu/code_shape.h"
 #include "../cpu/cpu.h"
 #include "../log.h"
 
@@ -32,144 +33,29 @@
 
 namespace {
 
-constexpr uint32_t kBl = 0xFC000003;
-// { word, mask } (toolbox fn_shapes.py + shape_table.py, Dec 14 2026). Masked: the bl targets,
+// The known builds (cpu/code_shape.h). What varies: the bl targets,
 // the static block's address (a lis and its addi) and the small-data offsets (r13)
-const uint32_t kRetrace0[][2] = {
-    { 0x7C0802A6, ~0u }, { 0x3C60CC00, ~0u }, { 0x90010004, ~0u }, { 0x38A32000, ~0u }, { 0x3C600000, 0xFFFF0000 },
-    { 0x9421FD08, ~0u }, { 0x38E00000, ~0u }, { 0xBF6102E4, ~0u }, { 0x3BC40000, ~0u }, { 0x3BE30000, 0xFFFF0000 },
-    { 0xA4C50030, ~0u }, { 0x54C00421, ~0u }, { 0x41820010, ~0u }, { 0x54C0045E, ~0u }, { 0xB0050000, ~0u },
-    { 0x60E70001, ~0u }, { 0x3C60CC00, ~0u }, { 0xA4832034, ~0u }, { 0x54800421, ~0u }, { 0x41820010, ~0u },
-    { 0x5480045E, ~0u }, { 0xB0030000, ~0u }, { 0x60E70002, ~0u }, { 0x3C60CC00, ~0u }, { 0xA4832038, ~0u },
-    { 0x54800421, ~0u }, { 0x41820010, ~0u }, { 0x5480045E, ~0u }, { 0xB0030000, ~0u }, { 0x60E70004, ~0u },
-    { 0x3C60CC00, ~0u }, { 0xA483203C, ~0u }, { 0x54800421, ~0u }, { 0x41820010, ~0u }, { 0x5480045E, ~0u },
-    { 0xB0030000, ~0u }, { 0x60E70008, ~0u }, { 0x54E0077B, ~0u }, { 0x4082000C, ~0u }, { 0x54E00739, ~0u },
-    { 0x41820054, ~0u }, { 0x38610018, ~0u }, { 0x48000001, kBl }, { 0x38610018, ~0u }, { 0x48000001, kBl },
-    { 0x800D0000, 0xFFFF0000 }, { 0x28000000, ~0u }, { 0x41820024, ~0u }, { 0x38610016, ~0u }, { 0x38810014, ~0u },
-    { 0x48000001, kBl }, { 0x818D0000, 0xFFFF0000 }, { 0xA8610016, ~0u }, { 0x7D8803A6, ~0u }, { 0xA8810014, ~0u },
-    { 0x4E800021, ~0u }, { 0x38610018, ~0u }, { 0x48000001, kBl }, { 0x7FC3F378, ~0u }, { 0x48000001, kBl },
-    { 0x48000170, ~0u }, { 0x808D0000, 0xFFFF0000 }, { 0x38610018, ~0u }, { 0x38040001, ~0u }, { 0x900D0000, 0xFFFF0000 },
-    { 0x48000001, kBl }, { 0x38610018, ~0u }, { 0x48000001, kBl }, { 0x818D0000, 0xFFFF0000 }, { 0x280C0000, ~0u },
-    { 0x41820010, ~0u }, { 0x806D0000, 0xFFFF0000 }, { 0x7D8803A6, ~0u }, { 0x4E800021, ~0u }, { 0x800D0000, 0xFFFF0000 },
-    { 0x28000000, ~0u }, { 0x418200F4, ~0u }, { 0x800D0000, 0xFFFF0000 }, { 0x28000001, ~0u }, { 0x40820010, ~0u },
-    { 0x48000001, kBl }, { 0x28030000, ~0u }, { 0x418200C4, ~0u }, { 0x3C60CC00, ~0u }, { 0x3BA32000, ~0u },
-    { 0x48000078, ~0u }, { 0x806D0000, 0xFFFF0000 }, { 0x38A00020, ~0u }, { 0x836D0000, 0xFFFF0000 }, { 0x389B0000, ~0u },
-    { 0x48000001, kBl }, { 0x7C840034, ~0u }, { 0x2C040020, ~0u }, { 0x3800FFFF, ~0u }, { 0x7F600038, ~0u },
-    { 0x40800008, ~0u }, { 0x4800000C, ~0u }, { 0x7C030034, ~0u }, { 0x38830020, ~0u }, { 0x5486083C, ~0u },
-    { 0x7C7F3214, ~0u }, { 0xA0030078, ~0u }, { 0x20A4003F, ~0u }, { 0x38600000, ~0u }, { 0x7C1D332E, ~0u },
-    { 0x38800001, ~0u }, { 0x48000001, kBl }, { 0x800D0000, 0xFFFF0000 }, { 0x7C6518F8, ~0u }, { 0x7C8420F8, ~0u },
-    { 0x806D0000, 0xFFFF0000 }, { 0x7C002838, ~0u }, { 0x7C632038, ~0u }, { 0x906D0000, 0xFFFF0000 }, { 0x900D0000, 0xFFFF0000 },
-    { 0x800D0000, 0xFFFF0000 }, { 0x38800000, ~0u }, { 0x806D0000, 0xFFFF0000 }, { 0x7C002278, ~0u }, { 0x7C632278, ~0u },
-    { 0x7C600379, ~0u }, { 0x4082FF74, ~0u }, { 0x908D0000, 0xFFFF0000 }, { 0x38800001, ~0u }, { 0x800D0000, 0xFFFF0000 },
-    { 0x807F0144, ~0u }, { 0x906D0000, 0xFFFF0000 }, { 0x807F0118, ~0u }, { 0x906D0000, 0xFFFF0000 }, { 0x900D0000, 0xFFFF0000 },
-    { 0x48000008, ~0u }, { 0x38800000, ~0u }, { 0x2C040000, ~0u }, { 0x41820010, ~0u }, { 0x38000000, ~0u },
-    { 0x900D0000, 0xFFFF0000 }, { 0x48000001, kBl }, { 0x800D0000, 0xFFFF0000 }, { 0x28000000, ~0u }, { 0x4182001C, ~0u },
-    { 0x38610018, ~0u }, { 0x48000001, kBl }, { 0x818D0000, 0xFFFF0000 }, { 0x806D0000, 0xFFFF0000 }, { 0x7D8803A6, ~0u },
-    { 0x4E800021, ~0u }, { 0x386D0000, 0xFFFF0000 }, { 0x48000001, kBl }, { 0x38610018, ~0u }, { 0x48000001, kBl },
-    { 0x7FC3F378, ~0u }, { 0x48000001, kBl }, { 0xBB6102E4, ~0u }, { 0x800102FC, ~0u }, { 0x382102F8, ~0u },
-    { 0x7C0803A6, ~0u }, { 0x4E800020, ~0u } };
-const uint32_t kRetrace1[][2] = {
-    { 0x7C0802A6, ~0u }, { 0x3C60CC00, ~0u }, { 0x90010004, ~0u }, { 0x38A32000, ~0u }, { 0x3C600000, 0xFFFF0000 },
-    { 0x9421FD08, ~0u }, { 0x38E00000, ~0u }, { 0xBF6102E4, ~0u }, { 0x3BC40000, ~0u }, { 0x3BE30000, 0xFFFF0000 },
-    { 0xA4C50030, ~0u }, { 0x54C00421, ~0u }, { 0x41820010, ~0u }, { 0x54C0045E, ~0u }, { 0xB0050000, ~0u },
-    { 0x60E70001, ~0u }, { 0x3C60CC00, ~0u }, { 0xA4832034, ~0u }, { 0x54800421, ~0u }, { 0x41820010, ~0u },
-    { 0x5480045E, ~0u }, { 0xB0030000, ~0u }, { 0x60E70002, ~0u }, { 0x3C60CC00, ~0u }, { 0xA4832038, ~0u },
-    { 0x54800421, ~0u }, { 0x41820010, ~0u }, { 0x5480045E, ~0u }, { 0xB0030000, ~0u }, { 0x60E70004, ~0u },
-    { 0x3C60CC00, ~0u }, { 0xA483203C, ~0u }, { 0x54800421, ~0u }, { 0x41820010, ~0u }, { 0x5480045E, ~0u },
-    { 0xB0030000, ~0u }, { 0x60E70008, ~0u }, { 0x54E0077B, ~0u }, { 0x4082000C, ~0u }, { 0x54E00739, ~0u },
-    { 0x41820010, ~0u }, { 0x7FC3F378, ~0u }, { 0x48000001, kBl }, { 0x48000168, ~0u }, { 0x808D0000, 0xFFFF0000 },
-    { 0x38610018, ~0u }, { 0x38040001, ~0u }, { 0x900D0000, 0xFFFF0000 }, { 0x48000001, kBl }, { 0x38610018, ~0u },
-    { 0x48000001, kBl }, { 0x818D0000, 0xFFFF0000 }, { 0x280C0000, ~0u }, { 0x41820010, ~0u }, { 0x806D0000, 0xFFFF0000 },
-    { 0x7D8803A6, ~0u }, { 0x4E800021, ~0u }, { 0x800D0000, 0xFFFF0000 }, { 0x28000000, ~0u }, { 0x418200EC, ~0u },
-    { 0x800D0000, 0xFFFF0000 }, { 0x28000001, ~0u }, { 0x40820010, ~0u }, { 0x48000001, kBl }, { 0x28030000, ~0u },
-    { 0x418200BC, ~0u }, { 0x3C60CC00, ~0u }, { 0x3BA32000, ~0u }, { 0x48000078, ~0u }, { 0x806D0000, 0xFFFF0000 },
-    { 0x38A00020, ~0u }, { 0x836D0000, 0xFFFF0000 }, { 0x389B0000, ~0u }, { 0x48000001, kBl }, { 0x7C840034, ~0u },
-    { 0x2C040020, ~0u }, { 0x3800FFFF, ~0u }, { 0x7F600038, ~0u }, { 0x40800008, ~0u }, { 0x4800000C, ~0u },
-    { 0x7C030034, ~0u }, { 0x38830020, ~0u }, { 0x5486083C, ~0u }, { 0x7C7F3214, ~0u }, { 0xA0030078, ~0u },
-    { 0x20A4003F, ~0u }, { 0x38600000, ~0u }, { 0x7C1D332E, ~0u }, { 0x38800001, ~0u }, { 0x48000001, kBl },
-    { 0x800D0000, 0xFFFF0000 }, { 0x7C6518F8, ~0u }, { 0x7C8420F8, ~0u }, { 0x806D0000, 0xFFFF0000 }, { 0x7C002838, ~0u },
-    { 0x7C632038, ~0u }, { 0x906D0000, 0xFFFF0000 }, { 0x900D0000, 0xFFFF0000 }, { 0x800D0000, 0xFFFF0000 }, { 0x38800000, ~0u },
-    { 0x806D0000, 0xFFFF0000 }, { 0x7C002278, ~0u }, { 0x7C632278, ~0u }, { 0x7C600379, ~0u }, { 0x4082FF74, ~0u },
-    { 0x908D0000, 0xFFFF0000 }, { 0x38600001, ~0u }, { 0x801F0144, ~0u }, { 0x900D0000, 0xFFFF0000 }, { 0x801F0118, ~0u },
-    { 0x900D0000, 0xFFFF0000 }, { 0x48000008, ~0u }, { 0x38600000, ~0u }, { 0x2C030000, ~0u }, { 0x41820010, ~0u },
-    { 0x38000000, ~0u }, { 0x900D0000, 0xFFFF0000 }, { 0x48000001, kBl }, { 0x800D0000, 0xFFFF0000 }, { 0x28000000, ~0u },
-    { 0x4182001C, ~0u }, { 0x38610018, ~0u }, { 0x48000001, kBl }, { 0x818D0000, 0xFFFF0000 }, { 0x806D0000, 0xFFFF0000 },
-    { 0x7D8803A6, ~0u }, { 0x4E800021, ~0u }, { 0x386D0000, 0xFFFF0000 }, { 0x48000001, kBl }, { 0x38610018, ~0u },
-    { 0x48000001, kBl }, { 0x7FC3F378, ~0u }, { 0x48000001, kBl }, { 0xBB6102E4, ~0u }, { 0x800102FC, ~0u },
-    { 0x382102F8, ~0u }, { 0x7C0803A6, ~0u }, { 0x4E800020, ~0u } };
+constexpr CodeShape kRetrace0(157,
+    "4h 9h 42b 44b 45h 50b 51h 57b 59b 61h 64h 65b 67b 68h 71h 74h 77h 80b 86h 88h 90b 106b 107h 110h 113-115h "
+    "117h 122h 124h 126h 128-129h 135h 136b 137h 141b 142-143h 146h 147b 149b 151b", 0xb22ee666a589c4b4, 0xc2befc8ae9b1ff5d);
+constexpr CodeShape kRetrace1(138,
+    "4h 9h 42b 44h 47h 48b 50b 51h 54h 57h 60h 63b 69h 71h 73b 89b 90h 93h 96-98h 100h 105h 108h 110h 116h 117b "
+    "118h 122b 123-124h 127h 128b 130b 132b", 0xaa43baf48124f128, 0x1eec486c6dd878e8);
 // Shape 4: 2002 (Enter the Matrix, Batman: Dark Tomorrow, the Ocarina of Time MultiPack disc):
 // shape 1 with the third copy after the flush (as shape 0 has), two words more from word 107
-const uint32_t kRetrace4[][2] = {
-    { 0x7C0802A6, ~0u }, { 0x3C60CC00, ~0u }, { 0x90010004, ~0u }, { 0x38A32000, ~0u }, { 0x3C600000, 0xFFFF0000 },
-    { 0x9421FD08, ~0u }, { 0x38E00000, ~0u }, { 0xBF6102E4, ~0u }, { 0x3BC40000, ~0u }, { 0x3BE30000, 0xFFFF0000 },
-    { 0xA4C50030, ~0u }, { 0x54C00421, ~0u }, { 0x41820010, ~0u }, { 0x54C0045E, ~0u }, { 0xB0050000, ~0u },
-    { 0x60E70001, ~0u }, { 0x3C60CC00, ~0u }, { 0xA4832034, ~0u }, { 0x54800421, ~0u }, { 0x41820010, ~0u },
-    { 0x5480045E, ~0u }, { 0xB0030000, ~0u }, { 0x60E70002, ~0u }, { 0x3C60CC00, ~0u }, { 0xA4832038, ~0u },
-    { 0x54800421, ~0u }, { 0x41820010, ~0u }, { 0x5480045E, ~0u }, { 0xB0030000, ~0u }, { 0x60E70004, ~0u },
-    { 0x3C60CC00, ~0u }, { 0xA483203C, ~0u }, { 0x54800421, ~0u }, { 0x41820010, ~0u }, { 0x5480045E, ~0u },
-    { 0xB0030000, ~0u }, { 0x60E70008, ~0u }, { 0x54E0077B, ~0u }, { 0x4082000C, ~0u }, { 0x54E00739, ~0u },
-    { 0x41820010, ~0u }, { 0x7FC3F378, ~0u }, { 0x48000001, kBl }, { 0x48000170, ~0u }, { 0x808D0000, 0xFFFF0000 },
-    { 0x38610018, ~0u }, { 0x38040001, ~0u }, { 0x900D0000, 0xFFFF0000 }, { 0x48000001, kBl }, { 0x38610018, ~0u },
-    { 0x48000001, kBl }, { 0x818D0000, 0xFFFF0000 }, { 0x280C0000, ~0u }, { 0x41820010, ~0u }, { 0x806D0000, 0xFFFF0000 },
-    { 0x7D8803A6, ~0u }, { 0x4E800021, ~0u }, { 0x800D0000, 0xFFFF0000 }, { 0x28000000, ~0u }, { 0x418200F4, ~0u },
-    { 0x800D0000, 0xFFFF0000 }, { 0x28000001, ~0u }, { 0x40820010, ~0u }, { 0x48000001, kBl }, { 0x28030000, ~0u },
-    { 0x418200C4, ~0u }, { 0x3C60CC00, ~0u }, { 0x3BA32000, ~0u }, { 0x48000078, ~0u }, { 0x806D0000, 0xFFFF0000 },
-    { 0x38A00020, ~0u }, { 0x836D0000, 0xFFFF0000 }, { 0x389B0000, ~0u }, { 0x48000001, kBl }, { 0x7C840034, ~0u },
-    { 0x2C040020, ~0u }, { 0x3800FFFF, ~0u }, { 0x7F600038, ~0u }, { 0x40800008, ~0u }, { 0x4800000C, ~0u },
-    { 0x7C030034, ~0u }, { 0x38830020, ~0u }, { 0x5486083C, ~0u }, { 0x7C7F3214, ~0u }, { 0xA0030078, ~0u },
-    { 0x20A4003F, ~0u }, { 0x38600000, ~0u }, { 0x7C1D332E, ~0u }, { 0x38800001, ~0u }, { 0x48000001, kBl },
-    { 0x800D0000, 0xFFFF0000 }, { 0x7C6518F8, ~0u }, { 0x7C8420F8, ~0u }, { 0x806D0000, 0xFFFF0000 }, { 0x7C002838, ~0u },
-    { 0x7C632038, ~0u }, { 0x906D0000, 0xFFFF0000 }, { 0x900D0000, 0xFFFF0000 }, { 0x800D0000, 0xFFFF0000 }, { 0x38800000, ~0u },
-    { 0x806D0000, 0xFFFF0000 }, { 0x7C002278, ~0u }, { 0x7C632278, ~0u }, { 0x7C600379, ~0u }, { 0x4082FF74, ~0u },
-    { 0x908D0000, 0xFFFF0000 }, { 0x38800001, ~0u }, { 0x800D0000, 0xFFFF0000 }, { 0x807F0144, ~0u }, { 0x906D0000, 0xFFFF0000 },
-    { 0x807F0118, ~0u }, { 0x906D0000, 0xFFFF0000 }, { 0x900D0000, 0xFFFF0000 }, { 0x48000008, ~0u }, { 0x38800000, ~0u },
-    { 0x2C040000, ~0u }, { 0x41820010, ~0u }, { 0x38000000, ~0u }, { 0x900D0000, 0xFFFF0000 }, { 0x48000001, kBl },
-    { 0x800D0000, 0xFFFF0000 }, { 0x28000000, ~0u }, { 0x4182001C, ~0u }, { 0x38610018, ~0u }, { 0x48000001, kBl },
-    { 0x818D0000, 0xFFFF0000 }, { 0x806D0000, 0xFFFF0000 }, { 0x7D8803A6, ~0u }, { 0x4E800021, ~0u }, { 0x386D0000, 0xFFFF0000 },
-    { 0x48000001, kBl }, { 0x38610018, ~0u }, { 0x48000001, kBl }, { 0x7FC3F378, ~0u }, { 0x48000001, kBl },
-    { 0xBB6102E4, ~0u }, { 0x800102FC, ~0u }, { 0x382102F8, ~0u }, { 0x7C0803A6, ~0u }, { 0x4E800020, ~0u } };
-const uint32_t kRetrace5[][2] = {
-    { 0x7C0802A6, ~0u }, { 0x3C60CC00, ~0u }, { 0x90010004, ~0u }, { 0x38C00000, ~0u }, { 0x9421FD08, ~0u },
-    { 0xBF6102E4, ~0u }, { 0x3BC40000, ~0u }, { 0xA4A32030, ~0u }, { 0x54A00421, ~0u }, { 0x41820010, ~0u },
-    { 0x54A0045E, ~0u }, { 0xB0030000, ~0u }, { 0x60C60001, ~0u }, { 0x3C60CC00, ~0u }, { 0xA4832034, ~0u },
-    { 0x54800421, ~0u }, { 0x41820010, ~0u }, { 0x5480045E, ~0u }, { 0xB0030000, ~0u }, { 0x60C60002, ~0u },
-    { 0x3C60CC00, ~0u }, { 0xA4832038, ~0u }, { 0x54800421, ~0u }, { 0x41820010, ~0u }, { 0x5480045E, ~0u },
-    { 0xB0030000, ~0u }, { 0x60C60004, ~0u }, { 0x3C60CC00, ~0u }, { 0xA483203C, ~0u }, { 0x54800421, ~0u },
-    { 0x41820010, ~0u }, { 0x5480045E, ~0u }, { 0xB0030000, ~0u }, { 0x60C60008, ~0u }, { 0x54C0077B, ~0u },
-    { 0x4082000C, ~0u }, { 0x54C00739, ~0u }, { 0x41820010, ~0u }, { 0x7FC3F378, ~0u }, { 0x48000001, kBl },
-    { 0x4800015C, ~0u }, { 0x808D0000, 0xFFFF0000 }, { 0x38610018, ~0u }, { 0x38040001, ~0u }, { 0x900D0000, 0xFFFF0000 },
-    { 0x48000001, kBl }, { 0x38610018, ~0u }, { 0x48000001, kBl }, { 0x818D0000, 0xFFFF0000 }, { 0x280C0000, ~0u },
-    { 0x41820010, ~0u }, { 0x806D0000, 0xFFFF0000 }, { 0x7D8803A6, ~0u }, { 0x4E800021, ~0u }, { 0x800D0000, 0xFFFF0000 },
-    { 0x28000000, ~0u }, { 0x418200E0, ~0u }, { 0x800D0000, 0xFFFF0000 }, { 0x28000001, ~0u }, { 0x40820010, ~0u },
-    { 0x48000001, kBl }, { 0x28030000, ~0u }, { 0x418200B4, ~0u }, { 0x3C800000, 0xFFFF0000 }, { 0x3C60CC00, ~0u },
-    { 0x3BE40000, 0xFFFF0000 }, { 0x3BA32000, ~0u }, { 0x48000078, ~0u }, { 0x806D0000, 0xFFFF0000 }, { 0x38A00020, ~0u },
-    { 0x836D0000, 0xFFFF0000 }, { 0x389B0000, ~0u }, { 0x48000001, kBl }, { 0x7C840034, ~0u }, { 0x2C040020, ~0u },
-    { 0x3800FFFF, ~0u }, { 0x7F600038, ~0u }, { 0x40800008, ~0u }, { 0x4800000C, ~0u }, { 0x7C030034, ~0u },
-    { 0x38830020, ~0u }, { 0x5486083C, ~0u }, { 0x7C7F3214, ~0u }, { 0xA0030000, ~0u }, { 0x20A4003F, ~0u },
-    { 0x38600000, ~0u }, { 0x7C1D332E, ~0u }, { 0x38800001, ~0u }, { 0x48000001, kBl }, { 0x800D0000, 0xFFFF0000 },
-    { 0x7C6518F8, ~0u }, { 0x7C8420F8, ~0u }, { 0x806D0000, 0xFFFF0000 }, { 0x7C002838, ~0u }, { 0x7C632038, ~0u },
-    { 0x906D0000, 0xFFFF0000 }, { 0x900D0000, 0xFFFF0000 }, { 0x800D0000, 0xFFFF0000 }, { 0x38800000, ~0u }, { 0x806D0000, 0xFFFF0000 },
-    { 0x7C002278, ~0u }, { 0x7C632278, ~0u }, { 0x7C600379, ~0u }, { 0x4082FF74, ~0u }, { 0x908D0000, 0xFFFF0000 },
-    { 0x38000001, ~0u }, { 0x48000008, ~0u }, { 0x38000000, ~0u }, { 0x2C000000, ~0u }, { 0x4182000C, ~0u },
-    { 0x38000000, ~0u }, { 0x900D0000, 0xFFFF0000 }, { 0x800D0000, 0xFFFF0000 }, { 0x28000000, ~0u }, { 0x4182001C, ~0u },
-    { 0x38610018, ~0u }, { 0x48000001, kBl }, { 0x818D0000, 0xFFFF0000 }, { 0x806D0000, 0xFFFF0000 }, { 0x7D8803A6, ~0u },
-    { 0x4E800021, ~0u }, { 0x386D0000, 0xFFFF0000 }, { 0x48000001, kBl }, { 0x38610018, ~0u }, { 0x48000001, kBl },
-    { 0x7FC3F378, ~0u }, { 0x48000001, kBl }, { 0xBB6102E4, ~0u }, { 0x800102FC, ~0u }, { 0x382102F8, ~0u },
-    { 0x7C0803A6, ~0u }, { 0x4E800020, ~0u } };
-const uint32_t kFieldEvenOdd[][2] = {
-    { 0x3C60CC00, ~0u }, { 0x38E32000, ~0u }, { 0xA407002C, ~0u }, { 0x38832000, ~0u }, { 0x5405057E, ~0u },
-    { 0xA0070000, ~0u }, { 0x7CA62B78, ~0u }, { 0xA064002E, ~0u }, { 0x5405057E, ~0u }, { 0x7C062840, ~0u },
-    { 0x5463057E, ~0u }, { 0x4082FFE8, ~0u }, { 0x80CD0000, 0xFFFF0000 }, { 0x3805FFFF, ~0u }, { 0x3883FFFF, ~0u },
-    { 0xA066001A, ~0u }, { 0x5405083C, ~0u }, { 0xA0060018, ~0u }, { 0x7C641B96, ~0u }, { 0x7C651A14, ~0u },
-    { 0x7C030040, ~0u }, { 0x4080000C, ~0u }, { 0x38600001, ~0u }, { 0x4E800020, ~0u }, { 0x38600000, ~0u },
-    { 0x4E800020, ~0u } };
+constexpr CodeShape kRetrace4(140,
+    "4h 9h 42b 44h 47h 48b 50b 51h 54h 57h 60h 63b 69h 71h 73b 89b 90h 93h 96-98h 100h 105h 107h 109h 111-112h "
+    "118h 119b 120h 124b 125-126h 129h 130b 132b 134b", 0x0455417f687484cd, 0x9dc32378fc16c146);
+constexpr CodeShape kRetrace5(132,
+    "39b 41h 44h 45b 47b 48h 51h 54h 57h 60b 63h 65h 68h 70h 72b 88b 89h 92h 95-97h 99h 104h 111-112h 116b "
+    "117-118h 121h 122b 124b 126b", 0x7ac125b6cf00240b, 0x0819ecb8c4b5411e);
+constexpr CodeShape kFieldEvenOdd(26, "12h", 0x810e69654226583e, 0x57dadd7f15f62713);
 
-// One build of __VIRetraceHandler: its words and, by word index, where each of its variables'
+// One build of __VIRetraceHandler: its code and, by word index, where each of its variables'
 // loads or stores and each of its calls is (0: the build hasn't it)
 struct RetraceShape
 {
-    const uint32_t (*table)[2];
-    size_t n;
+    const CodeShape* code;
     uint8_t blockHi, blockLo;
     uint16_t shadow;   // the shadow registers' offset in the static block
     // small data
@@ -188,18 +74,11 @@ struct RetraceShape
 // 5: the first SDK (Pikmin, Luigi's Mansion, Rogue Leader): the shadow copy in its own block,
 //    nothing copied, no SIRefreshSamplingRate
 const RetraceShape kShapes[] = {
-    { kRetrace0, std::size(kRetrace0), 4, 9, 0x78, 45, 61, 68, 74, 77, 86, 88, 137, 146, 124, 129, 126, 128, 65, 67, 50, 80, 136, 147 },
-    { kRetrace1, std::size(kRetrace1), 4, 9, 0x78, 0, 44, 51, 57, 60, 69, 71, 118, 127, 0, 0, 108, 110, 48, 50, 0, 63, 117, 128 },
-    { kRetrace4, std::size(kRetrace4), 4, 9, 0x78, 0, 44, 51, 57, 60, 69, 71, 120, 129, 107, 112, 109, 111, 48, 50, 0, 63, 119, 130 },
-    { kRetrace5, std::size(kRetrace5), 63, 65, 0, 0, 41, 48, 54, 57, 68, 70, 112, 121, 0, 0, 0, 0, 45, 47, 0, 60, 0, 122 },
+    { &kRetrace0, 4, 9, 0x78, 45, 61, 68, 74, 77, 86, 88, 137, 146, 124, 129, 126, 128, 65, 67, 50, 80, 136, 147 },
+    { &kRetrace1, 4, 9, 0x78, 0, 44, 51, 57, 60, 69, 71, 118, 127, 0, 0, 108, 110, 48, 50, 0, 63, 117, 128 },
+    { &kRetrace4, 4, 9, 0x78, 0, 44, 51, 57, 60, 69, 71, 120, 129, 107, 112, 109, 111, 48, 50, 0, 63, 119, 130 },
+    { &kRetrace5, 63, 65, 0, 0, 41, 48, 54, 57, 68, 70, 112, 121, 0, 0, 0, 0, 45, 47, 0, 60, 0, 122 },
 };
-
-bool Matches(uint32_t f, const uint32_t (*table)[2], size_t n)
-{
-    for (uint32_t i = 0; i < n; i++)
-        if ((Read32(f + 4 * i) & table[i][1]) != table[i][0]) return false;
-    return true;
-}
 
 uint32_t BlTarget(uint32_t at)
 {
@@ -248,7 +127,7 @@ void ScanRetrace(const PPCContext& ctx, uint32_t f)
     }
     for (const RetraceShape& sh : kShapes)
     {
-        if (!Matches(f, sh.table, sh.n)) continue;
+        if (!CodeIs(f, *sh.code)) continue;
         Retrace& r = s_rt;
         auto sda = [&](uint8_t i) { return i ? Sda(ctx, f, i) : 0; };
         auto bl = [&](uint8_t i) { return i ? BlTarget(f + 4 * i) : 0; };
@@ -294,8 +173,7 @@ void ScanRetrace(const PPCContext& ctx, uint32_t f)
 // By word index: where each of its variables' loads/stores and each of its calls is
 struct WiiShape
 {
-    const uint32_t (*table)[2];
-    size_t n;
+    const CodeShape* code;
     uint16_t blockHi, blockLo, jtHi, jtLo, jtMax, jtZero, jtOne, argHi, argLo;   // (jtMax: the usual; the game's is read)
     // small data
     uint16_t positionCb, count, preCb, missFlag, currTiming, missCount, flush, mode, changedHi, changedLo, copyFrom,
@@ -305,11 +183,11 @@ struct WiiShape
     uint16_t clear, set, toXY, refresh, disable, restore, dtvFn, modeFn, helper[8], wakeup, dimFn, idleOff, idleOn;
 };
 const WiiShape kWiiShapes[] = {
-    { kRetraceWii3, std::size(kRetraceWii3), 6, 9, 204, 206, 7, 210, 212, 479, 481,
+    { &kRetraceWii3, 6, 9, 204, 206, 7, 210, 212, 479, 481,
       47, 73, 80, 86, 100, 106, 109, 112, 142, 143, 172, 201, 180, 193, 216, 229, 237, 247, 270, 271, 272, 278, 329, 338,
       344, 367, 370, 376, 386, 398, 402, 413, 435, 447, 461,
       44, 46, 62, 187, 188, 192, 198, 222, { 306, 308, 310, 312, 314, 316, 318, 320 }, 339, 350, 407, 482 },
-    { kRetraceWii2, std::size(kRetraceWii2), 6, 9, 206, 208, 8, 212, 214, 478, 480,
+    { &kRetraceWii2, 6, 9, 206, 208, 8, 212, 214, 478, 480,
       47, 74, 81, 87, 102, 108, 111, 114, 144, 145, 174, 203, 182, 195, 218, 230, 237, 247, 269, 270, 271, 277, 328, 337,
       343, 366, 369, 375, 385, 397, 401, 412, 434, 446, 460,
       44, 46, 63, 189, 190, 194, 200, 224, { 305, 307, 309, 311, 313, 315, 317, 319 }, 338, 349, 406, 481 },
@@ -332,7 +210,7 @@ bool ScanWii(const PPCContext& ctx, uint32_t f)
 {
     for (const WiiShape& sh : kWiiShapes)
     {
-        if (!Matches(f, sh.table, sh.n)) continue;
+        if (!CodeIs(f, *sh.code)) continue;
         WiiRetrace& w = s_wii;
         auto sda = [&](uint16_t i) { return Sda(ctx, f, i); };
         auto bl = [&](uint16_t i) { return BlTarget(f + 4 * i); };
@@ -615,7 +493,7 @@ constexpr uint32_t kEarlyJtZero = 210, kEarlyJtOne = 212;
 
 bool ScanWiiEarly(const PPCContext& ctx, uint32_t f)
 {
-    if (!Matches(f, kRetraceWii7, std::size(kRetraceWii7))) return false;
+    if (!CodeIs(f, kRetraceWii7)) return false;
     WiiEarlyRetrace& w = s_wiiEarly;
     auto sda = [&](uint16_t i) { return Sda(ctx, f, i); };
     auto bl = [&](uint16_t i) { return BlTarget(f + 4 * i); };
@@ -955,7 +833,7 @@ PPC_OVERRIDE(getCurrentFieldEvenOdd)
     if (state < 0)
     {
         const uint32_t f = GameAddr(GA::getCurrentFieldEvenOdd);
-        state = f && !NoNative() && Matches(f, kFieldEvenOdd, std::size(kFieldEvenOdd));
+        state = f && !NoNative() && CodeIs(f, kFieldEvenOdd);
         if (state) timingVar = Sda(ctx, f, 12);
         LOG_INFO("native VI: getCurrentFieldEvenOdd {}", state ? "natively" : "stays the game's");
     }
@@ -979,19 +857,11 @@ PPC_OVERRIDE(getCurrentFieldEvenOdd)
 // u32 VIGetNextField(void), the Wii SDK's (11 games): getCurrentFieldEvenOdd's steps inline (the
 // beam's line, read until steady, and position; even when the half-line is below the current
 // timing's lines per field), then the field after it: flipped, and flipped again by bit 0 of
-// the halfword at +10 of a VI library variable (its address masked). Checked word for word (the OS's interrupt calls, words 4 and 27, and the timing
+// the halfword at +10 of a VI library variable (its address masked). Checked by hash (the OS's interrupt calls, words 4 and 27, and the timing
 // and shadow registers' addresses masked). Donkey Kong Country Returns calls it some 1,500 times
 // a second
 namespace {
-const uint32_t kNextFieldWii[][2] = {
-    { 0x9421FFF0, ~0u }, { 0x7C0802A6, ~0u }, { 0x90010014, ~0u }, { 0x93E1000C, ~0u }, { 0x48000001, kBl },
-    { 0x3CA0CC00, ~0u }, { 0xA005202C, ~0u }, { 0x5406057E, ~0u }, { 0xA085202E, ~0u }, { 0x7CC73378, ~0u },
-    { 0xA005202C, ~0u }, { 0x5488057E, ~0u }, { 0x5406057E, ~0u }, { 0x7C073040, ~0u }, { 0x4082FFE8, ~0u },
-    { 0x80ED0000, 0xFFFF0000 }, { 0x3886FFFF, ~0u }, { 0x5486083C, ~0u }, { 0x38A8FFFF, ~0u }, { 0xA007001A, ~0u },
-    { 0xA0870018, ~0u }, { 0x7C050396, ~0u }, { 0x7C060214, ~0u }, { 0x7C800278, ~0u }, { 0x7C000034, ~0u },
-    { 0x7C800030, ~0u }, { 0x541F0FFE, ~0u }, { 0x48000001, kBl }, { 0x3C600000, 0xFFFF0000 }, { 0x6BE40001, ~0u },
-    { 0x38630000, 0xFFFF0000 }, { 0x83E1000C, ~0u }, { 0xA003000A, ~0u }, { 0x540007FE, ~0u }, { 0x7C830278, ~0u },
-    { 0x80010014, ~0u }, { 0x7C0803A6, ~0u }, { 0x38210010, ~0u }, { 0x4E800020, ~0u } };
+constexpr CodeShape kNextFieldWii(39, "4b 15h 27b 28h 30h", 0x6274d09627cac339, 0x658e8cbcd122cfb4);
 }
 
 PPC_OVERRIDE(VIGetNextField)
@@ -1002,7 +872,7 @@ PPC_OVERRIDE(VIGetNextField)
     if (state < 0)
     {
         const uint32_t f = GameAddr(GA::VIGetNextField);
-        state = f && !NoNative() && Matches(f, kNextFieldWii, std::size(kNextFieldWii));
+        state = f && !NoNative() && CodeIs(f, kNextFieldWii);
         if (state)
         {
             timingVar = Sda(ctx, f, 15);
@@ -1032,50 +902,16 @@ PPC_OVERRIDE(VIGetNextField)
 // read until the vertical count holds still) and the current timing (its halves per line and
 // half-lines per frame). Need for Speed Most Wanted calls it all the time (175 VI reads a second).
 // Four builds (13 GameCube games of 2003-2005, 8 of 2001-2002, Melee's, 13 Wii games), the same
-// code scheduled otherwise: each checked word for word (small-data offsets and bl targets
+// code scheduled otherwise: each checked by hash (small-data offsets and bl targets
 // masked); CurrTiming's small-data word is word 5's in all four. Natively without the game's
 // OSDisableInterrupts / OSRestoreInterrupts around the read: the runtime's VI doesn't change
 // under it.
 namespace {
-const uint32_t kCurrentLine0[][2] = {
-    { 0x9421FFF0, ~0u }, { 0x7C0802A6, ~0u }, { 0x90010014, ~0u }, { 0x93E1000C, ~0u }, { 0x93C10008, ~0u },
-    { 0x83CD0000, 0xFFFF0000 }, { 0x48000001, kBl }, { 0x3CA0CC00, ~0u }, { 0xA005202C, ~0u }, { 0x5408057E, ~0u },
-    { 0xA085202E, ~0u }, { 0x7D064378, ~0u }, { 0xA005202C, ~0u }, { 0x5487057E, ~0u }, { 0x5408057E, ~0u },
-    { 0x7C064040, ~0u }, { 0x4082FFE8, ~0u }, { 0x808D0000, 0xFFFF0000 }, { 0x38A7FFFF, ~0u }, { 0x38C8FFFF, ~0u },
-    { 0xA004001A, ~0u }, { 0x54C4083C, ~0u }, { 0x7C050396, ~0u }, { 0x7FE40214, ~0u }, { 0x48000001, kBl },
-    { 0xA01E0018, ~0u }, { 0x7C1F0040, ~0u }, { 0x41800008, ~0u }, { 0x7FE0F850, ~0u }, { 0x57E3F87E, ~0u },
-    { 0x83E1000C, ~0u }, { 0x83C10008, ~0u }, { 0x80010014, ~0u }, { 0x7C0803A6, ~0u }, { 0x38210010, ~0u },
-    { 0x4E800020, ~0u } };
-const uint32_t kCurrentLine1[][2] = {
-    { 0x7C0802A6, ~0u }, { 0x90010004, ~0u }, { 0x9421FFE0, ~0u }, { 0x93E1001C, ~0u }, { 0x93C10018, ~0u },
-    { 0x83ED0000, 0xFFFF0000 }, { 0x48000001, kBl }, { 0x3C80CC00, ~0u }, { 0x39042000, ~0u }, { 0xA408002C, ~0u },
-    { 0x38A42000, ~0u }, { 0x5406057E, ~0u }, { 0xA0080000, ~0u }, { 0x7CC73378, ~0u }, { 0xA085002E, ~0u },
-    { 0x5406057E, ~0u }, { 0x7C073040, ~0u }, { 0x5487057E, ~0u }, { 0x4082FFE8, ~0u }, { 0x808D0000, 0xFFFF0000 },
-    { 0x38A7FFFF, ~0u }, { 0x38C6FFFF, ~0u }, { 0xA004001A, ~0u }, { 0x54C4083C, ~0u }, { 0x7C050396, ~0u },
-    { 0x7FC40214, ~0u }, { 0x48000001, kBl }, { 0xA01F0018, ~0u }, { 0x7C1E0040, ~0u }, { 0x41800008, ~0u },
-    { 0x7FC0F050, ~0u }, { 0x57C3F87E, ~0u }, { 0x80010024, ~0u }, { 0x83E1001C, ~0u }, { 0x83C10018, ~0u },
-    { 0x38210020, ~0u }, { 0x7C0803A6, ~0u }, { 0x4E800020, ~0u } };
-const uint32_t kCurrentLine2[][2] = {
-    { 0x7C0802A6, ~0u }, { 0x90010004, ~0u }, { 0x9421FFF0, ~0u }, { 0x93E1000C, ~0u }, { 0x93C10008, ~0u },
-    { 0x83ED0000, 0xFFFF0000 }, { 0x48000001, kBl }, { 0x3C80CC00, ~0u }, { 0x39042000, ~0u }, { 0xA408002C, ~0u },
-    { 0x38A42000, ~0u }, { 0x5406057E, ~0u }, { 0xA0080000, ~0u }, { 0x7CC73378, ~0u }, { 0xA085002E, ~0u },
-    { 0x5406057E, ~0u }, { 0x7C073040, ~0u }, { 0x5487057E, ~0u }, { 0x4082FFE8, ~0u }, { 0x808D0000, 0xFFFF0000 },
-    { 0x38A7FFFF, ~0u }, { 0x38C6FFFF, ~0u }, { 0xA004001A, ~0u }, { 0x54C4083C, ~0u }, { 0x7C050396, ~0u },
-    { 0x7FC40214, ~0u }, { 0x48000001, kBl }, { 0xA01F0018, ~0u }, { 0x7C1E0040, ~0u }, { 0x41800008, ~0u },
-    { 0x7FC0F050, ~0u }, { 0x57C3F87E, ~0u }, { 0x80010014, ~0u }, { 0x83E1000C, ~0u }, { 0x83C10008, ~0u },
-    { 0x38210010, ~0u }, { 0x7C0803A6, ~0u }, { 0x4E800020, ~0u } };
-const uint32_t kCurrentLine3[][2] = {
-    { 0x7C0802A6, ~0u }, { 0x90010004, ~0u }, { 0x9421FFF0, ~0u }, { 0x93E1000C, ~0u }, { 0x93C10008, ~0u },
-    { 0x83ED0000, 0xFFFF0000 }, { 0x48000001, kBl }, { 0x3C80CC00, ~0u }, { 0x39042000, ~0u }, { 0xA408002C, ~0u },
-    { 0x38A42000, ~0u }, { 0x5406057E, ~0u }, { 0xA0080000, ~0u }, { 0x7CC73378, ~0u }, { 0xA085002E, ~0u },
-    { 0x5406057E, ~0u }, { 0x7C073040, ~0u }, { 0x5487057E, ~0u }, { 0x4082FFE8, ~0u }, { 0x808D0000, 0xFFFF0000 },
-    { 0x38A7FFFF, ~0u }, { 0x38C6FFFF, ~0u }, { 0xA004001A, ~0u }, { 0x54C4083C, ~0u }, { 0x7C050396, ~0u },
-    { 0x7FC40214, ~0u }, { 0x48000001, kBl }, { 0xA01F0018, ~0u }, { 0x7C1E0040, ~0u }, { 0x41800008, ~0u },
-    { 0x7FC0F050, ~0u }, { 0x80010014, ~0u }, { 0x57C3F87E, ~0u }, { 0x83E1000C, ~0u }, { 0x83C10008, ~0u },
-    { 0x7C0803A6, ~0u }, { 0x38210010, ~0u }, { 0x4E800020, ~0u } };
-const uint32_t (*const kCurrentLine[])[2] = { kCurrentLine0, kCurrentLine1, kCurrentLine2, kCurrentLine3 };
-const size_t kCurrentLineN[] = { std::size(kCurrentLine0), std::size(kCurrentLine1), std::size(kCurrentLine2),
-                                 std::size(kCurrentLine3) };
+constexpr CodeShape kCurrentLine0(36, "5h 6b 17h 24b", 0x35b63e282b964b95, 0x596d86371d830f52);
+constexpr CodeShape kCurrentLine1(38, "5h 6b 19h 26b", 0x22ce3cd660a8148e, 0xd5466e500b9d2ab2);
+constexpr CodeShape kCurrentLine2(38, "5h 6b 19h 26b", 0x6ac6918004e9edb9, 0x37a39918f40d9b7a);
+constexpr CodeShape kCurrentLine3(38, "5h 6b 19h 26b", 0xde915ddcc7509aab, 0x4f9a0140d89744dd);
+const CodeShape* const kCurrentLine[] = { &kCurrentLine0, &kCurrentLine1, &kCurrentLine2, &kCurrentLine3 };
 int s_currentLine = -1;      // -1: not checked; 0: not the SDK's; 1: it is
 int32_t s_currTiming = 0;    // CurrTiming's small-data offset
 }
@@ -1087,7 +923,7 @@ PPC_OVERRIDE(VIGetCurrentLine)
         const uint32_t f = GameAddr(GA::VIGetCurrentLine);
         s_currentLine = 0;
         for (size_t s = 0; f && !NoNative() && s < std::size(kCurrentLine) && !s_currentLine; s++)
-            s_currentLine = Matches(f, kCurrentLine[s], kCurrentLineN[s]) ? 1 : 0;
+            s_currentLine = CodeIs(f, *kCurrentLine[s]) ? 1 : 0;
         if (s_currentLine) s_currTiming = (int16_t)(Read32(f + 4 * 5) & 0xFFFF);
         LOG_INFO("native VI: VIGetCurrentLine {}", s_currentLine ? "natively" : "stays the game's");
     }
@@ -1122,156 +958,18 @@ PPC_OVERRIDE(VIGetCurrentLine)
 // "set up" flag, small data, both 1), then the stop condition's state, the clock and data lines
 // driven (direction | 0xC000), the clock high and the data line high (its bit is the sense flag),
 // and TRUE. A device that doesn't acknowledge (the sense flag 1 and the GPIO input's data bit
-// set) would fail the transfer: the game's code runs then. Checked word for word, two builds (372
+// set) would fail the transfer: the game's code runs then. Checked by hash, two builds (372
 // words: Brawl, Mario Kart Wii, Super Paper Mario, Zero Gravity, Excite Truck, Metroid Prime
 // Trilogy; and below)
 namespace {
-const uint32_t kSendI2C[][2] = {
-    { 0x9421FFC0, ~0u }, { 0x7C0802A6, ~0u }, { 0x90010044, ~0u }, { 0x39610040, ~0u }, { 0x48000001, kBl },
-    { 0x800D0000, 0xFFFF0000 }, { 0x7C741B78, ~0u }, { 0x7C9D2378, ~0u }, { 0x7CBE2B78, ~0u }, { 0x2C000000, ~0u },
-    { 0x40820010, ~0u }, { 0x38000001, ~0u }, { 0x900D0000, 0xFFFF0000 }, { 0x900D0000, 0xFFFF0000 }, { 0x48000001, kBl },
-    { 0x3C80CD80, ~0u }, { 0x7C7F1B78, ~0u }, { 0x800400C4, ~0u }, { 0x5400045E, ~0u }, { 0x6000C000, ~0u },
-    { 0x900400C4, ~0u }, { 0x800400C0, ~0u }, { 0x540004A0, ~0u }, { 0x60004000, ~0u }, { 0x900400C0, ~0u },
-    { 0x800D0000, 0xFFFF0000 }, { 0x2C000000, ~0u }, { 0x40820014, ~0u }, { 0x800400C0, ~0u }, { 0x5400045E, ~0u },
-    { 0x900400C0, ~0u }, { 0x48000014, ~0u }, { 0x800400C0, ~0u }, { 0x5400045E, ~0u }, { 0x60008000, ~0u },
-    { 0x900400C0, ~0u }, { 0x48000001, kBl }, { 0x3CA0431C, ~0u }, { 0x7C972378, ~0u }, { 0x7C761B78, ~0u },
-    { 0x3F208000, ~0u }, { 0x3B45DE83, ~0u }, { 0x3B000002, ~0u }, { 0x3AA00000, ~0u }, { 0x48000001, kBl },
-    { 0x801900F8, ~0u }, { 0x7CD72010, ~0u }, { 0x7C761910, ~0u }, { 0x38A00000, ~0u }, { 0x5400F0BE, ~0u },
-    { 0x54C41838, ~0u }, { 0x7C1A0016, ~0u }, { 0x54631838, ~0u }, { 0x50C31F7E, ~0u }, { 0x54068BFE, ~0u },
-    { 0x48000001, kBl }, { 0x6C608000, ~0u }, { 0x6EA58000, ~0u }, { 0x7C782010, ~0u }, { 0x7CA50110, ~0u },
-    { 0x7CA00110, ~0u }, { 0x7CA500D1, ~0u }, { 0x4082FFB8, ~0u }, { 0x48000001, kBl }, { 0x3CA0431C, ~0u },
-    { 0x7C972378, ~0u }, { 0x7C761B78, ~0u }, { 0x3F208000, ~0u }, { 0x3B45DE83, ~0u }, { 0x3B000002, ~0u },
-    { 0x3AA00000, ~0u }, { 0x48000001, kBl }, { 0x801900F8, ~0u }, { 0x7CD72010, ~0u }, { 0x7C761910, ~0u },
-    { 0x38A00000, ~0u }, { 0x5400F0BE, ~0u }, { 0x54C41838, ~0u }, { 0x7C1A0016, ~0u }, { 0x54631838, ~0u },
-    { 0x50C31F7E, ~0u }, { 0x54068BFE, ~0u }, { 0x48000001, kBl }, { 0x6C608000, ~0u }, { 0x6EA58000, ~0u },
-    { 0x7C782010, ~0u }, { 0x7CA50110, ~0u }, { 0x7CA00110, ~0u }, { 0x7CA500D1, ~0u }, { 0x4082FFB8, ~0u },
-    { 0x7E83A378, ~0u }, { 0x48000001, kBl }, { 0x2C030000, ~0u }, { 0x40820014, ~0u }, { 0x7FE3FB78, ~0u },
-    { 0x48000001, kBl }, { 0x38600000, ~0u }, { 0x48000434, ~0u }, { 0x3EC0CD80, ~0u }, { 0x3C60431C, ~0u },
-    { 0x801600C4, ~0u }, { 0x3B23DE83, ~0u }, { 0x3F408000, ~0u }, { 0x3B600002, ~0u }, { 0x5400045E, ~0u },
-    { 0x3B800000, ~0u }, { 0x6000C000, ~0u }, { 0x901600C4, ~0u }, { 0x48000294, ~0u }, { 0x8A9D0000, ~0u },
-    { 0x3AA00000, ~0u }, { 0x3BBD0001, ~0u }, { 0x56800631, ~0u }, { 0x41820034, ~0u }, { 0x800D0000, 0xFFFF0000 },
-    { 0x2C000000, ~0u }, { 0x40820014, ~0u }, { 0x801600C0, ~0u }, { 0x5400045E, ~0u }, { 0x901600C0, ~0u },
-    { 0x48000044, ~0u }, { 0x801600C0, ~0u }, { 0x5400045E, ~0u }, { 0x60008000, ~0u }, { 0x901600C0, ~0u },
-    { 0x48000030, ~0u }, { 0x800D0000, 0xFFFF0000 }, { 0x2C000000, ~0u }, { 0x40820018, ~0u }, { 0x801600C0, ~0u },
-    { 0x5400045E, ~0u }, { 0x60008000, ~0u }, { 0x901600C0, ~0u }, { 0x48000010, ~0u }, { 0x801600C0, ~0u },
-    { 0x5400045E, ~0u }, { 0x901600C0, ~0u }, { 0x48000001, kBl }, { 0x7C982378, ~0u }, { 0x7C771B78, ~0u },
-    { 0x48000001, kBl }, { 0x801A00F8, ~0u }, { 0x7CD82010, ~0u }, { 0x7C771910, ~0u }, { 0x38A00000, ~0u },
-    { 0x5400F0BE, ~0u }, { 0x54C41838, ~0u }, { 0x7C190016, ~0u }, { 0x54631838, ~0u }, { 0x50C31F7E, ~0u },
-    { 0x54068BFE, ~0u }, { 0x48000001, kBl }, { 0x6C608000, ~0u }, { 0x6F858000, ~0u }, { 0x7C7B2010, ~0u },
-    { 0x7CA50110, ~0u }, { 0x7CA00110, ~0u }, { 0x7CA500D1, ~0u }, { 0x4082FFB8, ~0u }, { 0x801600C0, ~0u },
-    { 0x540004A0, ~0u }, { 0x60004000, ~0u }, { 0x901600C0, ~0u }, { 0x48000001, kBl }, { 0x7C982378, ~0u },
-    { 0x7C771B78, ~0u }, { 0x48000001, kBl }, { 0x801A00F8, ~0u }, { 0x7CD82010, ~0u }, { 0x7C771910, ~0u },
-    { 0x38A00000, ~0u }, { 0x5400F0BE, ~0u }, { 0x54C41838, ~0u }, { 0x7C190016, ~0u }, { 0x54631838, ~0u },
-    { 0x50C31F7E, ~0u }, { 0x54068BFE, ~0u }, { 0x48000001, kBl }, { 0x6C608000, ~0u }, { 0x6F858000, ~0u },
-    { 0x7C7B2010, ~0u }, { 0x7CA50110, ~0u }, { 0x7CA00110, ~0u }, { 0x7CA500D1, ~0u }, { 0x4082FFB8, ~0u },
-    { 0x801600C0, ~0u }, { 0x3AB50001, ~0u }, { 0x2C150008, ~0u }, { 0x56940E3C, ~0u }, { 0x540004A0, ~0u },
-    { 0x901600C0, ~0u }, { 0x4180FEC4, ~0u }, { 0x801600C4, ~0u }, { 0x5400045E, ~0u }, { 0x60004000, ~0u },
-    { 0x901600C4, ~0u }, { 0x48000001, kBl }, { 0x7C982378, ~0u }, { 0x7C771B78, ~0u }, { 0x48000001, kBl },
-    { 0x801A00F8, ~0u }, { 0x7CD82010, ~0u }, { 0x7C771910, ~0u }, { 0x38A00000, ~0u }, { 0x5400F0BE, ~0u },
-    { 0x54C41838, ~0u }, { 0x7C190016, ~0u }, { 0x54631838, ~0u }, { 0x50C31F7E, ~0u }, { 0x54068BFE, ~0u },
-    { 0x48000001, kBl }, { 0x6C608000, ~0u }, { 0x6F858000, ~0u }, { 0x7C7B2010, ~0u }, { 0x7CA50110, ~0u },
-    { 0x7CA00110, ~0u }, { 0x7CA500D1, ~0u }, { 0x4082FFB8, ~0u }, { 0x801600C0, ~0u }, { 0x540004A0, ~0u },
-    { 0x60004000, ~0u }, { 0x901600C0, ~0u }, { 0x48000001, kBl }, { 0x7C972378, ~0u }, { 0x7C781B78, ~0u },
-    { 0x48000001, kBl }, { 0x801A00F8, ~0u }, { 0x7CD72010, ~0u }, { 0x7C781910, ~0u }, { 0x38A00000, ~0u },
-    { 0x5400F0BE, ~0u }, { 0x54C41838, ~0u }, { 0x7C190016, ~0u }, { 0x54631838, ~0u }, { 0x50C31F7E, ~0u },
-    { 0x54068BFE, ~0u }, { 0x48000001, kBl }, { 0x6C608000, ~0u }, { 0x6F858000, ~0u }, { 0x7C7B2010, ~0u },
-    { 0x7CA50110, ~0u }, { 0x7CA00110, ~0u }, { 0x7CA500D1, ~0u }, { 0x4082FFB8, ~0u }, { 0x800D0000, 0xFFFF0000 },
-    { 0x28000001, ~0u }, { 0x40820020, ~0u }, { 0x801600C8, ~0u }, { 0x54008FFF, ~0u }, { 0x41820014, ~0u },
-    { 0x7FE3FB78, ~0u }, { 0x48000001, kBl }, { 0x38600000, ~0u }, { 0x480001C4, ~0u }, { 0x800D0000, 0xFFFF0000 },
-    { 0x2C000000, ~0u }, { 0x40820018, ~0u }, { 0x801600C0, ~0u }, { 0x5400045E, ~0u }, { 0x60008000, ~0u },
-    { 0x901600C0, ~0u }, { 0x48000010, ~0u }, { 0x801600C0, ~0u }, { 0x5400045E, ~0u }, { 0x901600C0, ~0u },
-    { 0x801600C4, ~0u }, { 0x3BDEFFFF, ~0u }, { 0x5400045E, ~0u }, { 0x6000C000, ~0u }, { 0x901600C4, ~0u },
-    { 0x801600C0, ~0u }, { 0x540004A0, ~0u }, { 0x901600C0, ~0u }, { 0x2C1E0000, ~0u }, { 0x4082FD6C, ~0u },
-    { 0x3C60CD80, ~0u }, { 0x800300C4, ~0u }, { 0x5400045E, ~0u }, { 0x6000C000, ~0u }, { 0x900300C4, ~0u },
-    { 0x800D0000, 0xFFFF0000 }, { 0x2C000000, ~0u }, { 0x40820018, ~0u }, { 0x800300C0, ~0u }, { 0x5400045E, ~0u },
-    { 0x60008000, ~0u }, { 0x900300C0, ~0u }, { 0x48000010, ~0u }, { 0x800300C0, ~0u }, { 0x5400045E, ~0u },
-    { 0x900300C0, ~0u }, { 0x48000001, kBl }, { 0x3CA0431C, ~0u }, { 0x7C992378, ~0u }, { 0x7C781B78, ~0u },
-    { 0x3EC08000, ~0u }, { 0x3AE5DE83, ~0u }, { 0x3AA00002, ~0u }, { 0x3A800000, ~0u }, { 0x48000001, kBl },
-    { 0x801600F8, ~0u }, { 0x7CD92010, ~0u }, { 0x7C781910, ~0u }, { 0x38A00000, ~0u }, { 0x5400F0BE, ~0u },
-    { 0x54C41838, ~0u }, { 0x7C170016, ~0u }, { 0x54631838, ~0u }, { 0x50C31F7E, ~0u }, { 0x54068BFE, ~0u },
-    { 0x48000001, kBl }, { 0x6C608000, ~0u }, { 0x6E858000, ~0u }, { 0x7C752010, ~0u }, { 0x7CA50110, ~0u },
-    { 0x7CA00110, ~0u }, { 0x7CA500D1, ~0u }, { 0x4082FFB8, ~0u }, { 0x3C60CD80, ~0u }, { 0x800300C0, ~0u },
-    { 0x540004A0, ~0u }, { 0x60004000, ~0u }, { 0x900300C0, ~0u }, { 0x48000001, kBl }, { 0x3CA0431C, ~0u },
-    { 0x7C992378, ~0u }, { 0x7C781B78, ~0u }, { 0x3EC08000, ~0u }, { 0x3AE5DE83, ~0u }, { 0x3AA00002, ~0u },
-    { 0x3A800000, ~0u }, { 0x48000001, kBl }, { 0x801600F8, ~0u }, { 0x7CD92010, ~0u }, { 0x7C781910, ~0u },
-    { 0x38A00000, ~0u }, { 0x5400F0BE, ~0u }, { 0x54C41838, ~0u }, { 0x7C170016, ~0u }, { 0x54631838, ~0u },
-    { 0x50C31F7E, ~0u }, { 0x54068BFE, ~0u }, { 0x48000001, kBl }, { 0x6C608000, ~0u }, { 0x6E858000, ~0u },
-    { 0x7C752010, ~0u }, { 0x7CA50110, ~0u }, { 0x7CA00110, ~0u }, { 0x7CA500D1, ~0u }, { 0x4082FFB8, ~0u },
-    { 0x800D0000, 0xFFFF0000 }, { 0x2C000000, ~0u }, { 0x40820018, ~0u }, { 0x3C60CD80, ~0u }, { 0x800300C0, ~0u },
-    { 0x5400045E, ~0u }, { 0x900300C0, ~0u }, { 0x48000018, ~0u }, { 0x3C60CD80, ~0u }, { 0x800300C0, ~0u },
-    { 0x5400045E, ~0u }, { 0x60008000, ~0u }, { 0x900300C0, ~0u }, { 0x7FE3FB78, ~0u }, { 0x48000001, kBl },
-    { 0x38600001, ~0u }, { 0x39610040, ~0u }, { 0x48000001, kBl }, { 0x80010044, ~0u }, { 0x7C0803A6, ~0u },
-    { 0x38210040, ~0u }, { 0x4E800020, ~0u } };
+constexpr CodeShape kSendI2C(372,
+    "4b 5h 12-13h 14b 25h 36b 44b 55b 63b 71b 82b 91b 95b 114h 126h 137b 140b 151b 163b 166b 177b 196b 199b 210b "
+    "222b 225b 236b 244h 251b 254h 280h 291b 299b 310b 323b 331b 342b 350h 364b 367b", 0x76ef9e7b3efdec4f, 0x4e98931998da5f04);
 // The later Wii SDK's (Donkey Kong Country Returns, Skyward Sword, Xenoblade, Kirby's Epic Yarn,
 // ...: 333 words, its waits through a helper; the same steps and the same small-data words)
-const uint32_t kSendI2C1[][2] = {
-    { 0x9421FFD0, ~0u }, { 0x7C0802A6, ~0u }, { 0x90010034, ~0u }, { 0x39610030, ~0u }, { 0x48000001, kBl },
-    { 0x800D0000, 0xFFFF0000 }, { 0x7C7D1B78, ~0u }, { 0x7C9A2378, ~0u }, { 0x7CBB2B78, ~0u }, { 0x2C000000, ~0u },
-    { 0x40820010, ~0u }, { 0x38000001, ~0u }, { 0x900D0000, 0xFFFF0000 }, { 0x900D0000, 0xFFFF0000 }, { 0x48000001, kBl },
-    { 0x3C80CD80, ~0u }, { 0x7C7C1B78, ~0u }, { 0x800400C4, ~0u }, { 0x5400045E, ~0u }, { 0x6000C000, ~0u },
-    { 0x900400C4, ~0u }, { 0x800400C0, ~0u }, { 0x540004A0, ~0u }, { 0x60004000, ~0u }, { 0x900400C0, ~0u },
-    { 0x800D0000, 0xFFFF0000 }, { 0x2C000000, ~0u }, { 0x40820014, ~0u }, { 0x800400C0, ~0u }, { 0x5400045E, ~0u },
-    { 0x900400C0, ~0u }, { 0x48000014, ~0u }, { 0x800400C0, ~0u }, { 0x5400045E, ~0u }, { 0x60008000, ~0u },
-    { 0x900400C0, ~0u }, { 0x48000001, kBl }, { 0x7C992378, ~0u }, { 0x7C781B78, ~0u }, { 0x3AE00002, ~0u },
-    { 0x3AC00000, ~0u }, { 0x48000001, kBl }, { 0x7CF92010, ~0u }, { 0x38C001E6, ~0u }, { 0x7C181910, ~0u },
-    { 0x38A00000, ~0u }, { 0x54031838, ~0u }, { 0x54E41838, ~0u }, { 0x50E31F7E, ~0u }, { 0x48000001, kBl },
-    { 0x6C608000, ~0u }, { 0x6EC58000, ~0u }, { 0x7C772010, ~0u }, { 0x7CA50110, ~0u }, { 0x7CA00110, ~0u },
-    { 0x7CA500D1, ~0u }, { 0x4082FFC4, ~0u }, { 0x48000001, kBl }, { 0x7C992378, ~0u }, { 0x7C781B78, ~0u },
-    { 0x3AE00002, ~0u }, { 0x3AC00000, ~0u }, { 0x48000001, kBl }, { 0x7CF92010, ~0u }, { 0x38C001E6, ~0u },
-    { 0x7C181910, ~0u }, { 0x38A00000, ~0u }, { 0x54031838, ~0u }, { 0x54E41838, ~0u }, { 0x50E31F7E, ~0u },
-    { 0x48000001, kBl }, { 0x6C608000, ~0u }, { 0x6EC58000, ~0u }, { 0x7C772010, ~0u }, { 0x7CA50110, ~0u },
-    { 0x7CA00110, ~0u }, { 0x7CA500D1, ~0u }, { 0x4082FFC4, ~0u }, { 0x7FA3EB78, ~0u }, { 0x48000001, kBl },
-    { 0x2C030000, ~0u }, { 0x40820014, ~0u }, { 0x7F83E378, ~0u }, { 0x48000001, kBl }, { 0x38600000, ~0u },
-    { 0x480003C8, ~0u }, { 0x3FE0CD80, ~0u }, { 0x3B000002, ~0u }, { 0x801F00C4, ~0u }, { 0x3B200000, ~0u },
-    { 0x5400045E, ~0u }, { 0x6000C000, ~0u }, { 0x901F00C4, ~0u }, { 0x48000264, ~0u }, { 0x8BBA0000, ~0u },
-    { 0x3BC00000, ~0u }, { 0x3B5A0001, ~0u }, { 0x57A00631, ~0u }, { 0x41820034, ~0u }, { 0x800D0000, 0xFFFF0000 },
-    { 0x2C000000, ~0u }, { 0x40820014, ~0u }, { 0x801F00C0, ~0u }, { 0x5400045E, ~0u }, { 0x901F00C0, ~0u },
-    { 0x48000044, ~0u }, { 0x801F00C0, ~0u }, { 0x5400045E, ~0u }, { 0x60008000, ~0u }, { 0x901F00C0, ~0u },
-    { 0x48000030, ~0u }, { 0x800D0000, 0xFFFF0000 }, { 0x2C000000, ~0u }, { 0x40820018, ~0u }, { 0x801F00C0, ~0u },
-    { 0x5400045E, ~0u }, { 0x60008000, ~0u }, { 0x901F00C0, ~0u }, { 0x48000010, ~0u }, { 0x801F00C0, ~0u },
-    { 0x5400045E, ~0u }, { 0x901F00C0, ~0u }, { 0x48000001, kBl }, { 0x7C972378, ~0u }, { 0x7C761B78, ~0u },
-    { 0x48000001, kBl }, { 0x7CF72010, ~0u }, { 0x38C001E6, ~0u }, { 0x7C161910, ~0u }, { 0x38A00000, ~0u },
-    { 0x54031838, ~0u }, { 0x54E41838, ~0u }, { 0x50E31F7E, ~0u }, { 0x48000001, kBl }, { 0x6C608000, ~0u },
-    { 0x6F258000, ~0u }, { 0x7C782010, ~0u }, { 0x7CA50110, ~0u }, { 0x7CA00110, ~0u }, { 0x7CA500D1, ~0u },
-    { 0x4082FFC4, ~0u }, { 0x801F00C0, ~0u }, { 0x540004A0, ~0u }, { 0x60004000, ~0u }, { 0x901F00C0, ~0u },
-    { 0x48000001, kBl }, { 0x7C962378, ~0u }, { 0x7C771B78, ~0u }, { 0x48000001, kBl }, { 0x7CF62010, ~0u },
-    { 0x38C001E6, ~0u }, { 0x7C171910, ~0u }, { 0x38A00000, ~0u }, { 0x54031838, ~0u }, { 0x54E41838, ~0u },
-    { 0x50E31F7E, ~0u }, { 0x48000001, kBl }, { 0x6C608000, ~0u }, { 0x6F258000, ~0u }, { 0x7C782010, ~0u },
-    { 0x7CA50110, ~0u }, { 0x7CA00110, ~0u }, { 0x7CA500D1, ~0u }, { 0x4082FFC4, ~0u }, { 0x801F00C0, ~0u },
-    { 0x3BDE0001, ~0u }, { 0x2C1E0008, ~0u }, { 0x57BD0E3C, ~0u }, { 0x540004A0, ~0u }, { 0x901F00C0, ~0u },
-    { 0x4180FEDC, ~0u }, { 0x801F00C4, ~0u }, { 0x5400045E, ~0u }, { 0x60004000, ~0u }, { 0x901F00C4, ~0u },
-    { 0x48000001, kBl }, { 0x7C9E2378, ~0u }, { 0x7C7D1B78, ~0u }, { 0x48000001, kBl }, { 0x7CFE2010, ~0u },
-    { 0x38C001E6, ~0u }, { 0x7C1D1910, ~0u }, { 0x38A00000, ~0u }, { 0x54031838, ~0u }, { 0x54E41838, ~0u },
-    { 0x50E31F7E, ~0u }, { 0x48000001, kBl }, { 0x6C608000, ~0u }, { 0x6F258000, ~0u }, { 0x7C782010, ~0u },
-    { 0x7CA50110, ~0u }, { 0x7CA00110, ~0u }, { 0x7CA500D1, ~0u }, { 0x4082FFC4, ~0u }, { 0x801F00C0, ~0u },
-    { 0x540004A0, ~0u }, { 0x60004000, ~0u }, { 0x901F00C0, ~0u }, { 0x48000001, kBl }, { 0x7C9E2378, ~0u },
-    { 0x7C7D1B78, ~0u }, { 0x48000001, kBl }, { 0x7CFE2010, ~0u }, { 0x38C001E6, ~0u }, { 0x7C1D1910, ~0u },
-    { 0x38A00000, ~0u }, { 0x54031838, ~0u }, { 0x54E41838, ~0u }, { 0x50E31F7E, ~0u }, { 0x48000001, kBl },
-    { 0x6C608000, ~0u }, { 0x6F258000, ~0u }, { 0x7C782010, ~0u }, { 0x7CA50110, ~0u }, { 0x7CA00110, ~0u },
-    { 0x7CA500D1, ~0u }, { 0x4082FFC4, ~0u }, { 0x800D0000, 0xFFFF0000 }, { 0x28000001, ~0u }, { 0x40820020, ~0u },
-    { 0x801F00C8, ~0u }, { 0x54008FFF, ~0u }, { 0x41820014, ~0u }, { 0x7F83E378, ~0u }, { 0x48000001, kBl },
-    { 0x38600000, ~0u }, { 0x48000194, ~0u }, { 0x800D0000, 0xFFFF0000 }, { 0x2C000000, ~0u }, { 0x40820018, ~0u },
-    { 0x801F00C0, ~0u }, { 0x5400045E, ~0u }, { 0x60008000, ~0u }, { 0x901F00C0, ~0u }, { 0x48000010, ~0u },
-    { 0x801F00C0, ~0u }, { 0x5400045E, ~0u }, { 0x901F00C0, ~0u }, { 0x801F00C4, ~0u }, { 0x3B7BFFFF, ~0u },
-    { 0x5400045E, ~0u }, { 0x6000C000, ~0u }, { 0x901F00C4, ~0u }, { 0x801F00C0, ~0u }, { 0x540004A0, ~0u },
-    { 0x901F00C0, ~0u }, { 0x2C1B0000, ~0u }, { 0x4082FD9C, ~0u }, { 0x3C60CD80, ~0u }, { 0x800300C4, ~0u },
-    { 0x5400045E, ~0u }, { 0x6000C000, ~0u }, { 0x900300C4, ~0u }, { 0x800D0000, 0xFFFF0000 }, { 0x2C000000, ~0u },
-    { 0x40820018, ~0u }, { 0x800300C0, ~0u }, { 0x5400045E, ~0u }, { 0x60008000, ~0u }, { 0x900300C0, ~0u },
-    { 0x48000010, ~0u }, { 0x800300C0, ~0u }, { 0x5400045E, ~0u }, { 0x900300C0, ~0u }, { 0x48000001, kBl },
-    { 0x7C9E2378, ~0u }, { 0x7C7D1B78, ~0u }, { 0x3B600002, ~0u }, { 0x3B400000, ~0u }, { 0x48000001, kBl },
-    { 0x7CFE2010, ~0u }, { 0x38C001E6, ~0u }, { 0x7C1D1910, ~0u }, { 0x38A00000, ~0u }, { 0x54031838, ~0u },
-    { 0x54E41838, ~0u }, { 0x50E31F7E, ~0u }, { 0x48000001, kBl }, { 0x6C608000, ~0u }, { 0x6F458000, ~0u },
-    { 0x7C7B2010, ~0u }, { 0x7CA50110, ~0u }, { 0x7CA00110, ~0u }, { 0x7CA500D1, ~0u }, { 0x4082FFC4, ~0u },
-    { 0x3C60CD80, ~0u }, { 0x800300C0, ~0u }, { 0x540004A0, ~0u }, { 0x60004000, ~0u }, { 0x900300C0, ~0u },
-    { 0x48000001, kBl }, { 0x7C9E2378, ~0u }, { 0x7C7D1B78, ~0u }, { 0x3B600002, ~0u }, { 0x3B400000, ~0u },
-    { 0x48000001, kBl }, { 0x7CFE2010, ~0u }, { 0x38C001E6, ~0u }, { 0x7C1D1910, ~0u }, { 0x38A00000, ~0u },
-    { 0x54031838, ~0u }, { 0x54E41838, ~0u }, { 0x50E31F7E, ~0u }, { 0x48000001, kBl }, { 0x6C608000, ~0u },
-    { 0x6F458000, ~0u }, { 0x7C7B2010, ~0u }, { 0x7CA50110, ~0u }, { 0x7CA00110, ~0u }, { 0x7CA500D1, ~0u },
-    { 0x4082FFC4, ~0u }, { 0x800D0000, 0xFFFF0000 }, { 0x2C000000, ~0u }, { 0x40820018, ~0u }, { 0x3C60CD80, ~0u },
-    { 0x800300C0, ~0u }, { 0x5400045E, ~0u }, { 0x900300C0, ~0u }, { 0x48000018, ~0u }, { 0x3C60CD80, ~0u },
-    { 0x800300C0, ~0u }, { 0x5400045E, ~0u }, { 0x60008000, ~0u }, { 0x900300C0, ~0u }, { 0x7F83E378, ~0u },
-    { 0x48000001, kBl }, { 0x38600001, ~0u }, { 0x39610030, ~0u }, { 0x48000001, kBl }, { 0x80010034, ~0u },
-    { 0x7C0803A6, ~0u }, { 0x38210030, ~0u }, { 0x4E800020, ~0u } };
+constexpr CodeShape kSendI2C1(333,
+    "4b 5h 12-13h 14b 25h 36b 41b 49b 57b 62b 70b 79b 83b 99h 111h 122b 125b 133b 145b 148b 156b 175b 178b 186b "
+    "198b 201b 209b 217h 224b 227h 253h 264b 269b 277b 290b 295b 303b 311h 325b 328b", 0x2ee0ecb69e2f9ebf, 0x4b6fd6b5e168fad6);
 }
 
 PPC_OVERRIDE(__VISendI2CData)
@@ -1283,7 +981,7 @@ PPC_OVERRIDE(__VISendI2CData)
     {
         const uint32_t f = GameAddr(GA::__VISendI2CData);
         state = f && !NoNative() &&
-                (Matches(f, kSendI2C, std::size(kSendI2C)) || Matches(f, kSendI2C1, std::size(kSendI2C1)));
+                (CodeIs(f, kSendI2C) || CodeIs(f, kSendI2C1));
         if (state)
         {
             initVar = Sda(ctx, f, 5);
