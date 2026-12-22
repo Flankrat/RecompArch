@@ -214,11 +214,13 @@ void Hotkeys_ToggleFifoRecording()
         FifoRec_Start(GameFolder_Current() / "fifo" / std::format("{}_{}.rafifo", s_gameId, Now()), 0);
 }
 
-bool Hotkeys_TakeScreenshot(std::filesystem::path& out, const std::filesystem::path& gameFolder)
+bool Hotkeys_TakeScreenshot(std::filesystem::path& out) { return Hotkeys_TakeScreenshotIn(GameFolder_Current(), out); }
+
+bool Hotkeys_TakeScreenshotIn(const std::filesystem::path& gameFolder, std::filesystem::path& out)
 {
     if (!s_shot.exchange(false)) return false;
     std::string when = Now();
-    std::filesystem::path dir = (gameFolder.empty() ? GameFolder_Current() : gameFolder) / "screenshots";
+    std::filesystem::path dir = gameFolder / "screenshots";
     std::error_code ec;
     std::filesystem::create_directories(dir, ec);
     // (two in the same second get a number)

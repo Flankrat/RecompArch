@@ -35,5 +35,6 @@ void Hotkeys_ToggleFifoRecording();
 
 // The renderer, once per presented frame: whether a screenshot was asked for since the last
 // one, and where it goes (<game folder>/screenshots/<game ID>_<date>_<time>.png)
-// (gameFolder: the game's folder; empty: the current game's, GameFolder_Current)
-bool Hotkeys_TakeScreenshot(std::filesystem::path& out, const std::filesystem::path& gameFolder = {});
+bool Hotkeys_TakeScreenshot(std::filesystem::path& out);
+// The same for a game whose folder is this one, not the current game's (family/family_host.cpp)
+bool Hotkeys_TakeScreenshotIn(const std::filesystem::path& gameFolder, std::filesystem::path& out);
