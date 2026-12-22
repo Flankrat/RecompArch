@@ -36,10 +36,10 @@ static void wait_cycles(Out* o, unsigned cycles)
  * And from switching the picture on to that reset: the game then starts in the last line of a
  * picture, with LY reading 0 (two pictures and a part; mooneye's boot_hwio passes from 6509 to
  * 6559, the documented STAT value holds from 6446 to 6556). */
-enum { TIMER_DMG = 0xABCC / 4, TIMER_COLOR = 0x1EA0 / 4, TIMER_COLOR_ORIGINAL = 0x267C / 4 };
+enum { TIMER_DMG = 0xABCC / 4, TIMER_COLOR = 0x1EA0 / 4, TIMER_COLOR_ORIGINAL = 0x2678 / 4 };
 enum { PICTURE_CYCLES = 17556 * 2 + 6532 };
 
-void gb_start_program(uint8_t* out, GbModel model, uint8_t flag)
+unsigned gb_start_program(uint8_t* out, GbModel model, uint8_t flag)
 {
     memset(out, 0, 0x900);
     Out o = { out, 0 };
@@ -75,7 +75,11 @@ void gb_start_program(uint8_t* out, GbModel model, uint8_t flag)
         b1(&o, 0x05);
         b2(&o, 0x20, 0xFB);
     }
-    for (int i = 0; i < 6; i++) wait_cycles(&o, 45000);   /* the channel fades out: 0.7 s and more */
+    b2(&o, 0x16, 18);                          /* the channel fades out: 18 x 45000 cycles, 0.77 s */
+    const unsigned again = o.n;
+    wait_cycles(&o, 45000);
+    b1(&o, 0x15);
+    b2(&o, 0x20, (uint8_t)(again - (o.n + 2)));
     io(&o, 0x40, 0x91);                        /* the picture on */
     wait_cycles(&o, PICTURE_CYCLES);
     b2(&o, 0xE0, 0x04);                        /* the timer starts over */
@@ -103,4 +107,5 @@ void gb_start_program(uint8_t* out, GbModel model, uint8_t flag)
     b3(&o, 0xC3, 0x00FE);
     out[0xFE] = 0xE0;                          /* ldh (50),a: the game's memory shows */
     out[0xFF] = 0x50;
+    return o.n;
 }

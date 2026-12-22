@@ -66,8 +66,9 @@ RetroCode* gb_console_code(GbConsole* g);
 uint8_t gb_console_peek(GbConsole* g, uint16_t address);
 
 /* The start-up program that takes the place of the console's own: written for RecompArch from
- * public descriptions of the state games find. It makes no picture and no sound. out: 0x900 bytes. */
-void gb_start_program(uint8_t* out, GbModel model, uint8_t cartridge_color_flag);
+ * public descriptions of the state games find. It makes no picture and no sound. out: 0x900 bytes.
+ * Returns how many of the 254 bytes there is room for it takes. */
+unsigned gb_start_program(uint8_t* out, GbModel model, uint8_t cartridge_color_flag);
 
 #ifdef __cplusplus
 }

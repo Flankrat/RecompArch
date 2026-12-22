@@ -8,6 +8,7 @@
 #include "gameboy/gb_family.h"
 #include "retro/retro_family.h"
 
+#include <algorithm>
 #include <chrono>
 #include <cstdio>
 #include <cstdlib>
@@ -280,6 +281,32 @@ void Family()
     fs::remove_all(root);
 }
 
+// Our start-up program, for every console and kind of game
+void StartProgram()
+{
+    for (GbModel m : { GB_CONSOLE_DMG, GB_CONSOLE_POCKET, GB_CONSOLE_COLOR })
+        for (int flag : { 0x00, 0x80, 0xC0 })
+        {
+            std::vector<uint8_t> program(0x900), rom(0x8000);
+            Check(gb_start_program(program.data(), m, (uint8_t)flag) <= 0xFE, "the start-up program fits");
+            rom[0x100] = 0x18;   // jr to itself
+            rom[0x101] = 0xFE;
+            rom[0x143] = (uint8_t)flag;
+            const char* why = nullptr;
+            GbConsole* g = gb_console_new(rom.data(), rom.size(), nullptr, m, &why);
+            Check(g && gb_console_peek(g, 0x100) == 0x18 && gb_console_peek(g, 0) == 0, "it ends and the cartridge shows");
+            Check(gb_console_peek(g, 0xFF40) == 0x91 && gb_console_peek(g, 0xFF44) == 0 && gb_console_peek(g, 0xFF26) == 0xF1,
+                  "the picture is on, in its last line, and the first sound channel too");
+            const int16_t* s = nullptr;
+            gb_console_run(g, 0);
+            const size_t n = gb_console_sound(g, &s);
+            int loudest = 0;
+            for (size_t i = 0; i < n * 2; i++) loudest = std::max(loudest, std::abs(s[i]));
+            Check(loudest < 200, "and it is silent");
+            gb_console_free(g);
+        }
+}
+
 // A blank header twice isn't a multi-game cartridge (gb_console.c)
 void BlankHeader()
 {
@@ -348,6 +375,7 @@ int main(int argc, char** argv)
     }
     std::setvbuf(stdout, nullptr, _IONBF, 0);   // (what failed is seen also when the program stops)
     if (play) return Play(play, library, pictures, shot);
+    StartProgram();
     Family();
     BlankHeader();
     std::printf("%d checks, %d failed\n", s_checks, s_failed);
