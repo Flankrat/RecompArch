@@ -230,6 +230,55 @@ class InstallLibraryTest(unittest.TestCase):
         self.assertFalse(os.path.exists(self.built))
 
 
+class GenerationSkipTest(unittest.TestCase):
+    """The original Xbox's reading step is skipped when it finished before from the same inputs
+    (as GameCube/Wii's analysis reruns only when its inputs changed)."""
+    def setUp(self):
+        self.dir = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, self.dir)
+        d = self.dir
+        self.xbe = os.path.join(d, 'game', 'SR', 'default.xbe')
+        self.recipe = os.path.join(d, 'recipe')
+        self.toolkit = os.path.join(d, 'toolkit')
+        self.gen_py = os.path.join(d, 'generate.py')
+        for p, text in ((self.xbe, 'xbe'), (os.path.join(self.recipe, 'recipe.json'), '{}'),
+                        (os.path.join(self.toolkit, 'tools', 'recomp', 'translator.py'), 'v1'), (self.gen_py, 'g')):
+            os.makedirs(os.path.dirname(p), exist_ok=True)
+            with open(p, 'w', encoding='utf-8') as f:
+                f.write(text)
+        self.mark = os.path.join(d, 'xbox-gen', 'sr', build_xbox_code.GENERATED)
+        os.makedirs(os.path.join(os.path.dirname(self.mark), 'gen'))
+
+    def inputs(self):
+        return build_xbox_code.generation_inputs(self.xbe, self.recipe, self.toolkit, self.gen_py)
+
+    def finished(self):
+        with open(self.mark, 'w', encoding='utf-8') as f:
+            f.write(self.inputs() + '\n')
+        with open(os.path.join(os.path.dirname(self.mark), 'gen', 'sr_recomp_0000.c'), 'w') as f:
+            f.write('/* c */')
+
+    def test_same_inputs_skip(self):
+        self.assertFalse(build_xbox_code.generated_already(self.mark, self.inputs()))   # (never ran)
+        self.finished()
+        self.assertTrue(build_xbox_code.generated_already(self.mark, self.inputs()))
+
+    def test_any_input_change_reads_again(self):
+        self.finished()
+        for p, text in ((os.path.join(self.toolkit, 'tools', 'recomp', 'translator.py'), 'v2'),
+                        (os.path.join(os.path.dirname(self.xbe), 'icall_targets.dump'), 'calls'),
+                        (os.path.join(self.recipe, 'icall_sites.json'), '[]')):
+            with open(p, 'w', encoding='utf-8') as f:
+                f.write(text)
+            self.assertFalse(build_xbox_code.generated_already(self.mark, self.inputs()), p)
+            self.finished()
+
+    def test_no_c_files_reads_again(self):
+        self.finished()
+        os.remove(os.path.join(os.path.dirname(self.mark), 'gen', 'sr_recomp_0000.c'))
+        self.assertFalse(build_xbox_code.generated_already(self.mark, self.inputs()))
+
+
 class GenerateKeepsGenTest(unittest.TestCase):
     """cores/xbox/generate.py writes gen/ over in place: it no longer empties it first, so the
     recompiler's write_if_changed leaves unchanged chunks with their old time and Ninja compiles

@@ -56,7 +56,9 @@ What a build keeps (the same rules as a GameCube/Wii build, tools/build_game_cod
 "Build files like GC/Wii"): the finished library only in games/<Name>/game_code/ (moved there from
 CMake's output folder, install_library: no second copy), and in the work folder what a quicker
 rebuild needs: the generated code (Xbox 360: ReXGlue's C++ and its precompiled header; Xbox:
-xbox-gen/), the objects and Ninja's records. Nothing is removed after a successful build, as a
+xbox-gen/), the objects and Ninja's records. The original Xbox's reading step (generate.py) runs
+again only when what it reads changed (generation_inputs), as GameCube/Wii's analysis does, and
+leaves unchanged C files as they were. Nothing is removed after a successful build, as a
 GameCube/Wii build removes nothing; the hub's "Kept for quicker rebuilds" line removes the whole
 work folder when the player asks (runtime/cpu/game_build.cpp GameBuild_ClearCache).
 
@@ -368,6 +370,50 @@ def configured(bld, command):
         json.dump(command, f)
 
 
+GENERATED = 'recomparch-generated.sha256'   # <xbox-gen>/<game>/: what the last finished reading read
+
+
+def generation_inputs(xbe, recipe_dir, toolkit, generate_py):
+    """One SHA-256 over everything the original Xbox's reading step (cores/xbox/generate.py, xboxrecomp's
+    pipeline) reads: the installed default.xbe, the recipe's own files (recipe.json, the icall
+    databases a first build starts from), the toolkit's Python pipeline (tools/**/*.py: a kit or
+    patch update changes it), generate.py itself, and the indirect-call record the game leaves next
+    to its default.xbe when played (icall_targets.dump, which the next reading merges in)."""
+    h = hashlib.sha256()
+
+    def add(path):
+        h.update(os.path.basename(path).encode('utf-8') + b'\0')
+        try:
+            with open(path, 'rb') as f:
+                for block in iter(lambda: f.read(1 << 20), b''):
+                    h.update(block)
+        except OSError:
+            h.update(b'(missing)')
+        h.update(b'\0')
+    add(xbe)
+    add(os.path.join(os.path.dirname(xbe), 'icall_targets.dump'))
+    for name in sorted(os.listdir(recipe_dir)):
+        if os.path.isfile(os.path.join(recipe_dir, name)):
+            add(os.path.join(recipe_dir, name))
+    for p in sorted(glob.glob(os.path.join(toolkit, 'tools', '**', '*.py'), recursive=True)):
+        h.update(os.path.relpath(p, toolkit).replace('\\', '/').encode('utf-8'))
+        add(p)
+    add(generate_py)
+    return h.hexdigest()
+
+
+def generated_already(mark, want):
+    """Whether the last reading finished (its mark is written only after generate.py succeeded)
+    from the same inputs and its C is there: then it isn't run again."""
+    try:
+        with open(mark, encoding='utf-8') as f:
+            same = f.read().strip() == want
+    except OSError:
+        return False
+    gen = os.path.join(os.path.dirname(mark), 'gen')
+    return same and os.path.isdir(gen) and any(n.endswith('.c') for n in os.listdir(gen))
+
+
 def install_library(built, out):
     """Moves what the build made (built: the library in <work>/<console>-out/) to where the hub
     loads it (out: games/<Name>/game_code/<game>.dll), replaced in one step so a hub reading the
@@ -645,10 +691,22 @@ def main(argv=None):
         b.step = 1
         gen = [sys.executable, os.path.join(src, 'generate.py'), a.game, '--toolkit', toolkit,
                '--xbe', os.path.join(install, release['id'], 'default.xbe'), '--out-root', gen_root]
-        # (UTF-8 output: the pipeline prints arrows and the like, which a redirected Windows
-        # console's code page can't encode, and it stopped on the first one)
-        if not b.run(gen, {**os.environ, 'PYTHONUTF8': '1', 'PYTHONIOENCODING': 'utf-8'}, "Reading the game's code"):
-            return b.fail('reading the game\'s code failed (see the log)')
+        # (as a GameCube/Wii build analyses the game again only when what it reads changed,
+        # tools/build_generated.py: the pipeline takes one to three minutes for Sonic Riders and
+        # comes out the same from the same inputs, so a rebuild or a stopped build skips it)
+        xbe = os.path.join(install, release['id'], 'default.xbe')
+        mark = os.path.join(gen_root, a.game, GENERATED)
+        want = generation_inputs(xbe, recipe_dir, toolkit, os.path.join(src, 'generate.py'))
+        if generated_already(mark, want):
+            print('build_xbox_code: the game\'s code was read from these same files before: not read again', flush=True)
+        else:
+            if os.path.exists(mark):
+                os.remove(mark)   # (a run stopped half way must not count as done)
+            # (UTF-8 output: the pipeline prints arrows and the like, which a redirected Windows
+            # console's code page can't encode, and it stopped on the first one)
+            if not b.run(gen, {**os.environ, 'PYTHONUTF8': '1', 'PYTHONIOENCODING': 'utf-8'}, "Reading the game's code"):
+                return b.fail('reading the game\'s code failed (see the log)')
+            replace_text(mark, want + '\n')
         bld = os.path.join(work, 'xbox-build')
         fresh_build_dir(bld, src, os.path.join(bins, 'clang.exe'), toolchain)
         configure = [cmake, '-S', src, '-B', bld] + common + mingw + [
