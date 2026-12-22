@@ -8,6 +8,7 @@
 #include "config.h"
 #include "app_info.h"
 #include "consoles.h"
+#include "credits.h"
 #include "family/family_settings.h"
 
 #include <cstdio>
@@ -55,6 +56,36 @@ static bool SamePath(const std::string& a, const fs::path& b)
 // ---- round trips (relicense unit B6): every setting survives Config_Text -> Config_ParseText,
 // the read rules of each key (clamps, value names, old keys) and the line format other readers
 // rely on (the Android app, tools/build_game_code.py). Written from the B6 interface note.
+
+// ---- the credits as the hub shows them (runtime/credits.h)
+static void CreditsText()
+{
+    const std::string text = "# Credits\n\nIntro with [a link](https://x.example).\n\n## First\n\n"
+                             "- **[One](https://one.example)** by Somebody\n  (MIT): used for `this`\n  and [that](https://t.example).\n\n"
+                             "  | Our file | Theirs | How |\n  |---|---|---|\n  | `a.cpp` | `b.cpp` | ported |\n"
+                             "- Two: only a name\r\n\n## Second\n\n| Library | Used for | Licence |\n|---|---|---|\n"
+                             "| [Three](https://three.example) by X | drawing | MIT |\n\nA paragraph.\n";
+    const std::vector<CreditEntry> c = Credits_Parse(text);
+    CHECK(c.size() == 3);
+    if (c.size() != 3) return;
+    CHECK(c[0].section == "First" && c[0].name == "One" && c[0].url == "https://one.example");
+    CHECK(c[0].text == "by Somebody (MIT): used for this and that.");
+    CHECK(c[1].name == "Two" && c[1].text == "only a name" && c[1].url.empty());
+    CHECK(c[2].section == "Second" && c[2].name == "Three by X" && c[2].text == "drawing" && c[2].licence == "MIT" &&
+          c[2].url == "https://three.example");
+    CHECK(Credits_Parse("").empty());
+    // the real file: whoever must not be missing is there, with a link
+    std::ifstream f(TEST_CREDITS_FILE, std::ios::binary);
+    const std::vector<CreditEntry> real = Credits_Parse(std::string((std::istreambuf_iterator<char>(f)), {}));
+    for (const char* name : { "Dolphin", "GameTDB", "Dear ImGui", "BlackKnightRecomp" })
+    {
+        bool found = false;
+        for (const CreditEntry& e : real) found |= e.name == name && !e.url.empty() && !e.text.empty();
+        printf("%s credits: %s\n", found ? "PASS" : "FAIL", name);
+        s_failed += !found;
+    }
+    CHECK(real.size() > 40);
+}
 
 // ---- the table of consoles (runtime/consoles.h)
 static void ConsoleTable()
@@ -983,6 +1014,7 @@ int main()
     }
 
     ConsoleTable();
+    CreditsText();
     RoundTrips(tmp);
     UnpinnedRules(tmp);
     GoldenDefaults();

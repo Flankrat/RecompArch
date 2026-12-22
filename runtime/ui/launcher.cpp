@@ -13,6 +13,7 @@
 #include "ui_console.h"
 #include "../config.h"
 #include "../consoles.h"
+#include "../credits.h"
 #include "../external.h"
 #include "../gecko/gecko.h"
 #include "../install/install.h"
@@ -67,6 +68,7 @@ void ImGui_ImplDX11_SetSwapChainDescs(const DXGI_SWAP_CHAIN_DESC* desc_templates
 #include <chrono>
 #include <cstring>
 #include <filesystem>
+#include <fstream>
 #include <format>
 #include <thread>
 
@@ -205,6 +207,7 @@ struct State
     std::string updateError;               // RecompArch-Updater couldn't be started
     bool propsOpen = false;                // the chosen game's Properties window is open (the hub)
     bool reportsOpen = false;              // the Reports window is open (the hub: Help > Reports)
+    bool creditsOpen = false;              // Help > Credits is open
     // Tools > Build all games (cpu/build_queue.h): the games that need building, found on a
     // worker thread, each with a checkbox until the queue starts
     bool buildAllOpen = false;
@@ -1936,6 +1939,7 @@ void DrawMenuBar(State& st, bool& play, const std::string& isoPath, bool hub)
     {
         if (ImGui::MenuItem("Project page")) Shell_OpenUrl("https://github.com/Flankrat/RecompArch");
         if (hub && ImGui::MenuItem("Reports...")) st.reportsOpen = true;
+        if (hub && ImGui::MenuItem("Credits...")) st.creditsOpen = true;
 #ifndef __ANDROID__
         if (hub)
         {
@@ -2753,6 +2757,59 @@ void DrawReportsWindow(State& st)
     ImGui::End();
 }
 
+// Help > Credits: who made what the program is built on, from CREDITS.md next to it (credits.h), each with
+// a link to the project; the licence texts are in licenses/
+void DrawCredits(State& st)
+{
+    if (!st.creditsOpen) return;
+    static std::vector<CreditEntry> entries;
+    static fs::path folder;   // where CREDITS.md is: the program's folder, or the source checkout of a development build
+    if (entries.empty())
+        for (const fs::path& dir : { Platform_ExeDir(), fs::path(AppInfo::kSourceDir) })
+        {
+            std::ifstream f(dir / "CREDITS.md", std::ios::binary);
+            if (!f) continue;
+            entries = Credits_Parse(std::string((std::istreambuf_iterator<char>(f)), {}));
+            folder = dir;
+            break;
+        }
+    const float em = ImGui::GetFontSize();
+    const ImGuiViewport* vp = ImGui::GetMainViewport();
+    ImGui::SetNextWindowSize(ImVec2(std::min(em * 48, vp->Size.x * 0.9f), vp->Size.y * 0.85f), ImGuiCond_Appearing);
+    ImGui::SetNextWindowPos(ImVec2(vp->Pos.x + vp->Size.x * 0.5f, vp->Pos.y + vp->Size.y * 0.5f), ImGuiCond_Appearing, ImVec2(0.5f, 0.5f));
+    ImGui::SetNextWindowBgAlpha(1.0f);
+    if (ImGui::Begin("Credits###credits", &st.creditsOpen, ImGuiWindowFlags_NoSavedSettings | ImGuiWindowFlags_NoCollapse))
+    {
+        ImGui::TextWrapped("RecompArch is free software under the GNU General Public License, version 3 or later. It is built on the "
+                           "work of the people below. None of them is responsible for RecompArch.");
+        if (entries.empty()) ImGui::TextWrapped("The list is in CREDITS.md, which is missing next to this program. It is also on the project page.");
+        else if (ImGui::Button("Open the folder with the licence texts"))
+        {
+            std::error_code ec;
+            Shell_OpenFolder(fs::exists(folder / "licenses", ec) ? folder / "licenses" : folder);
+        }
+        ImGui::BeginChild("entries", ImVec2(0, 0), ImGuiChildFlags_NavFlattened);
+        const std::string* section = nullptr;
+        for (size_t i = 0; i < entries.size(); i++)
+        {
+            const CreditEntry& e = entries[i];
+            if (!section || *section != e.section) ImGui::SeparatorText(e.section.c_str());
+            section = &e.section;
+            ImGui::PushID((int)i);
+            if (e.url.empty()) ImGui::TextUnformatted(e.name.c_str());
+            else if (ImGui::TextLink(e.name.c_str())) Shell_OpenUrl(e.url);
+            if (!e.url.empty() && ImGui::IsItemHovered()) ImGui::SetTooltip("%s", e.url.c_str());
+            ImGui::PushStyleColor(ImGuiCol_Text, ImGui::GetStyleColorVec4(ImGuiCol_TextDisabled));
+            if (e.licence.empty()) ImGui::TextWrapped("%s", e.text.c_str());
+            else ImGui::TextWrapped("%s (%s)", e.text.c_str(), e.licence.c_str());
+            ImGui::PopStyleColor();
+            ImGui::PopID();
+        }
+        ImGui::EndChild();
+    }
+    ImGui::End();
+}
+
 // Tools > Build all games: every installed game whose code isn't built, is built by an older
 // version of the program, or isn't built with its code mods, built one after another
 void DrawBuildAll(State& st)
@@ -3321,6 +3378,8 @@ bool Launcher_Run(std::string& dataDir, const std::string& isoPath, const fs::pa
     if (const char* v = getenv("RECOMP_UI_VIEW"); v && !strcmp(v, "grid")) st.view = GameListView::Grid;
     // test aid: RECOMP_UI_PROPS=1 opens the chosen game's Properties window
     if (getenv("RECOMP_UI_PROPS")) st.propsOpen = true;
+    // test aid: RECOMP_UI_CREDITS=1 opens Help > Credits
+    if (getenv("RECOMP_UI_CREDITS")) st.creditsOpen = true;
     // test aid: RECOMP_UI_CONFIG=1 opens Options > Configuration
     if (getenv("RECOMP_UI_CONFIG")) OpenConfiguration(st);
     // test aid: RECOMP_UI_CONSOLES=<id> opens Options > Consoles at that console
@@ -3618,6 +3677,7 @@ bool Launcher_Run(std::string& dataDir, const std::string& isoPath, const fs::pa
         {
             DrawProperties(st, play, isoPath, screenshotTabName, frames);
             DrawReportsWindow(st);
+            DrawCredits(st);
             DrawBuildAll(st);
             AchievementsUI_Draw(st.achievementsOpen);
             DrawConfiguration(st);
