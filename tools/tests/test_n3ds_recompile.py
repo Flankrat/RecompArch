@@ -28,8 +28,9 @@ MAIN = (0xE0800000, 0xE12FFF1E,                             # 00 add r0, r0, r0;
         0xEE000A10, 0xEE001A90, 0xEE800A20, 0xEE100A10, 0xE12FFF1E,     # 3c fmsr s0, r0; fmsr s1, r1; fdivs s0, s0, s1; fmrs r0, s0; bx lr
         0xEEE11A10, 0xEE344A08, 0xEE140A90, 0xE12FFF1E,     # 50 fmxr fpscr, r1; fadds s8, s8, s16; fmrs r0, s9; bx lr
         0xE7F000F0, 0xE12FFF1E,                             # 60 udf; bx lr
-        0xE1902F9F, 0xE0822001, 0xE1803F92, 0xE1A00003, 0xE12FFF1E)     # 68 ldrex r2, [r0]; add r2, r2, r1; strex r3, r2, [r0]; mov r0, r3; bx lr
-PLACES = (0x08, 0x10, 0x1C, 0x24, 0x2C, 0x3C, 0x50, 0x60, 0x68)
+        0xE1902F9F, 0xE0822001, 0xE1803F92, 0xE1A00003, 0xE12FFF1E,     # 68 ldrex r2, [r0]; add r2, r2, r1; strex r3, r2, [r0]; mov r0, r3; bx lr
+        0xEF000032, 0xEE800A20, 0xEE100A10, 0xE12FFF1E)     # 7c svc #0x32; fdivs s0, s0, s1; fmrs r0, s0; bx lr
+PLACES = (0x08, 0x10, 0x1C, 0x24, 0x2C, 0x3C, 0x50, 0x60, 0x68, 0x7C)
 MODULE = (0xE92D4010, 0xE59F1010, 0xE5911000, 0xE0800001,   # 00 push {r4, lr}; ldr r1, =its data; ldr r1, [r1]; add r0, r0, r1
           0xE59F3008, 0xE12FFF33, 0xE8BD8010,               # 10 ldr r3, =the main program's first function; blx r3; pop {r4, pc}
           0, 0,                                             # 1c the two addresses, for the loader to fill in
@@ -133,6 +134,9 @@ int main()
     call(kText + 0x2C, 10000, 0);
     Equal(host.timeUps >= 20 && host.timeUps <= 22, 1, "a loop gives others their turn");
     Equal(call(kText + 0x3C, 0x3F800000, 0x40400000), 0x3EAAAAAA, "a thread rounds towards zero");
+    const float oneAndThree[2] = { 1.0f, 3.0f };
+    std::memcpy(cpu.s, oneAndThree, 8);
+    Equal(call(kText + 0x7C, 0, 0), 0x3EAAAAAA, "also after a system call");
     const float parts[4] = { 1.5f, 2.5f, 10.0f, 20.0f };
     std::memcpy(&cpu.s[8], parts, 8); std::memcpy(&cpu.s[16], parts + 2, 8);
     Equal(call(kText + 0x50, 0, 0x03C10010), 0x41B40000, "vectors");        // 22.5
@@ -211,6 +215,8 @@ class N3dsRecompile(unittest.TestCase):
         self.assertEqual(m.patched, {code + 0x1C, code + 0x20})                 # its data is loaded elsewhere; the other module's word
         self.assertEqual(struct.unpack_from('<I', m.data, own_data + 4)[0], code + 0x24)
         self.assertEqual(m.odd, set())
+        relative = modules.read(make_module(own=[(0x1C << 4, 3, 0, 0x24)])[0])      # the distance from one place in the code to another
+        self.assertEqual(struct.unpack_from('<I', relative.data, code + 0x1C)[0], 8)
         self.assertEqual(modules.read(make_module(own=[(0, 28, 0, 0)])[0]).odd, {28})
 
     def test_broken_modules(self):
