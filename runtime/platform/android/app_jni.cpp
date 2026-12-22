@@ -134,7 +134,7 @@ NATIVE(jobjectArray, listGames)(JNIEnv* env, jclass)
 
 // Installs the game on the disc image (a path the app can open: /proc/self/fd/<n> for a file
 // the player picked) into its folder; blocks (the app's worker thread). "" when it worked,
-// else why not ("wii-key: ..." when a Wii game needs the common key first)
+// else why not ("key-<n>: ..." when it needs a key of the player's first: player_key.h PlayerKey n)
 NATIVE(jstring, installDisc)(JNIEnv* env, jclass, jstring imagePath)
 {
     fs::path image = P(Str(env, imagePath));
@@ -160,7 +160,8 @@ NATIVE(jstring, installDisc)(JNIEnv* env, jclass, jstring imagePath)
             LocalGames_Rescan();   // (an experimental game is found from its install)
         }
         else if (error.empty()) error = "The installation failed (" + std::to_string((int)res) + ").";
-        if (!error.empty() && WiiKey_IsMissingError(error)) error = "wii-key: " + error;
+        if (PlayerKey which; !error.empty() && PlayerKey_IsMissingError(error, &which))
+            error = std::format("key-{}: {}", (int)which, error);
     }
     if (!error.empty()) LOG_WARN("Android: install: {}", error);
     return Android_NewString(env, error.c_str());
@@ -177,15 +178,24 @@ NATIVE(jlongArray, installProgress)(JNIEnv* env, jclass)
 
 NATIVE(void, installCancel)(JNIEnv*, jclass) { s_progress.cancel = true; }
 
-// The Wii common key from a file the player has (keys.bin or a text file with it): "" when
-// saved, else why not
-NATIVE(jstring, setWiiKey)(JNIEnv* env, jclass, jstring path)
+// A checked key of the player's, kept: "" when saved, else why not
+static std::string SaveKey(jint which, const KeyBytes& key)
 {
-    uint8_t key[16];
     std::string error;
-    if (!WiiKey_ParseFile(P(Str(env, path)), key)) error = "That file doesn't hold a Wii common key.";
-    else if (!WiiKey_Check(key)) error = "That isn't the Wii common key.";
-    else if (WiiKey_Save(key, error)) error.clear();
+    const PlayerKey k = (PlayerKey)which;
+    if (k == PlayerKey::Wii ? WiiKey_Save(key, error) : PlayerKey_Save(k, key, error)) error.clear();
+    return error;
+}
+
+// A console key (player_key.h) from a file the player has (its 16 bytes, or a text file with it):
+// "" when saved, else why not
+NATIVE(jstring, setKeyFile)(JNIEnv* env, jclass, jint which, jstring path)
+{
+    KeyBytes key;
+    std::string error;
+    if (!PlayerKey_ParseFile((PlayerKey)which, P(Str(env, path)), key)) error = "That file doesn't hold a key.";
+    else error = SaveKey(which, key);
+    PlayerKey_Wipe(key.data(), key.size());
     return Android_NewString(env, error.c_str());
 }
 
@@ -463,19 +473,23 @@ NATIVE(jobjectArray, gamePresets)(JNIEnv* env, jclass)
 
 NATIVE(void, applyPreset)(JNIEnv*, jclass, jint p) { GameOptions_ApplyPreset((uint32_t)p); }
 
-// The Wii common key typed or pasted in (32 hex digits; spaces allowed): "" when saved
-NATIVE(jstring, setWiiKeyText)(JNIEnv* env, jclass, jstring text)
+// A console key typed or pasted in (32 hex digits; spaces allowed): "" when saved
+NATIVE(jstring, setKeyText)(JNIEnv* env, jclass, jint which, jstring text)
 {
-    uint8_t key[16];
+    KeyBytes key;
     std::string error;
-    if (!WiiKey_Parse(Str(env, text), key)) error = "That isn't a key: it needs 32 hexadecimal digits (0-9, A-F).";
-    else if (!WiiKey_Check(key)) error = "That isn't the Wii common key.";
-    else if (WiiKey_Save(key, error)) error.clear();
+    if (!PlayerKey_Parse((PlayerKey)which, Str(env, text), key)) error = std::format("That isn't a key: it needs {} hexadecimal digits (0-9, A-F).",
+                                                                                           PlayerKey_Size((PlayerKey)which) * 2);
+    else error = SaveKey(which, key);
+    PlayerKey_Wipe(key.data(), key.size());
     return Android_NewString(env, error.c_str());
 }
 
-// Whether the Wii common key is saved
-NATIVE(jboolean, haveWiiKey)(JNIEnv*, jclass) { return WiiKey_Have(); }
+// Whether this app takes key files (RECOMP_PLAYER_KEYS): else its menu doesn't offer them
+NATIVE(jboolean, takesKeys)(JNIEnv*, jclass) { return PlayerKey_Supported(); }
+
+// Whether that key is saved
+NATIVE(jboolean, haveKey)(JNIEnv*, jclass, jint which) { return PlayerKey_Have((PlayerKey)which); }
 
 // ---- building a game's code on the phone, as the desktop hub does (cpu/game_build.h): the
 // build kit's scripts in the app's folder, its Python and clang/lld in the native library folder
