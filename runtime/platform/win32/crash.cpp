@@ -13,6 +13,7 @@
 #include "../../log.h"
 #include "../../cpu/cpu.h"
 #include "../platform.h"
+#include "stack_reserve.h"
 #include <filesystem>
 
 #include <algorithm>
@@ -285,7 +286,8 @@ static LONG CALLBACK OnException(EXCEPTION_POINTERS* ep)
     }
 
     g_crashThreadId = GetCurrentThreadId();
-    // the stack as this thread sees it now (cheap, and fine even on an exhausted stack)
+    // the stack as this thread sees it now (cheap, and fine even on an exhausted stack: every
+    // thread keeps some of it back for this, stack_reserve.h)
     s_pendingHandoff.ep = ep;
     s_pendingHandoff.count = RtlCaptureStackBackTrace(0, 62, s_pendingHandoff.frames, nullptr);
     // the report itself runs on a fresh thread with plenty of stack (this one may have none
@@ -424,6 +426,91 @@ static void OnTerminate()
     StoppedReport(what);
 }
 
+// Test aid, never set for players: RECOMP_TEST_CRASH=<kind>:<seconds> makes the game's own thread (a
+// GameCube/Wii game's, else the busiest thread the console family's library started) crash that long
+// after the start: fault (a bad write), overflow (calls itself for ever) or frame (a 128 KiB stack
+// frame nothing probed, then a bad write). The thread is stopped and sent there, wherever it was:
+// these faults depend on whose stack it is, so a thread of our own would show nothing.
+static __declspec(noinline) int TestOverflow(volatile char* above)
+{
+    volatile char here[200];
+    here[0] = above[0];
+    return TestOverflow(here) + here[1];
+}
+static __declspec(noinline) void TestFault() { *(volatile int*)(uintptr_t)8 = 0; }
+static void TestCrashOverflow()
+{
+    volatile char c = 1;
+    TestOverflow(&c);
+}
+static void TestCrashFrame()
+{
+    __asm__ volatile("movq %%rsp, %%rbx\n\tsubq $0x20000, %%rsp\n\tmovq %%rax, (%%rsp)\n\tmovq %%rbx, %%rsp" ::: "rbx", "memory");
+    TestFault();
+}
+
+// The thread of this process that used the most processor time in a second, without the program's
+// own (their start address is in the .exe); null: none
+static HANDLE BusiestFamilyThread()
+{
+    using QueryFn = LONG(WINAPI*)(HANDLE, int, void*, ULONG, ULONG*);
+    const auto query = (QueryFn)(void*)GetProcAddress(GetModuleHandleW(L"ntdll.dll"), "NtQueryInformationThread");
+    std::unordered_map<DWORD, uint64_t> before;
+    HANDLE best = nullptr;
+    for (int pass = 0; query && pass < 2; pass++)
+    {
+        uint64_t most = 0;
+        HANDLE snap = CreateToolhelp32Snapshot(TH32CS_SNAPTHREAD, 0);
+        THREADENTRY32 te{ sizeof(te) };
+        for (BOOL ok = Thread32First(snap, &te); ok; ok = Thread32Next(snap, &te))
+        {
+            if (te.th32OwnerProcessID != GetCurrentProcessId() || te.th32ThreadID == GetCurrentThreadId()) continue;
+            HANDLE t = OpenThread(THREAD_ALL_ACCESS, FALSE, te.th32ThreadID);
+            if (!t) continue;
+            void* start = nullptr;
+            query(t, 9 /* ThreadQuerySetWin32StartAddress */, &start, sizeof(start), nullptr);
+            HMODULE mod = nullptr;
+            GetModuleHandleExA(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT, (LPCSTR)start, &mod);
+            FILETIME made, ended, kernel, user;
+            GetThreadTimes(t, &made, &ended, &kernel, &user);
+            const uint64_t used = ((uint64_t)user.dwHighDateTime << 32) | user.dwLowDateTime;
+            const uint64_t inSecond = used - (pass ? before[te.th32ThreadID] : used);
+            if (!pass) before[te.th32ThreadID] = used;
+            else if (mod != GetModuleHandleW(nullptr) && inSecond > most)
+            {
+                if (best) CloseHandle(best);
+                best = t, most = inSecond;
+                continue;
+            }
+            CloseHandle(t);
+        }
+        CloseHandle(snap);
+        if (!pass) Sleep(1000);
+    }
+    return best;
+}
+
+static void TestCrashThread(std::string kind, int seconds)
+{
+    Sleep((DWORD)seconds * 1000);
+    HANDLE t = s_gameThreadHandle.load();
+    if (!t) t = BusiestFamilyThread();
+    CONTEXT ctx{};
+    ctx.ContextFlags = CONTEXT_CONTROL;
+    if (!t || SuspendThread(t) == (DWORD)-1 || !GetThreadContext(t, &ctx))
+    {
+        LOG_WARN("RECOMP_TEST_CRASH: no game thread to crash");
+        return;
+    }
+    // (past what the stopped function may keep below its stack pointer, aligned as after a call)
+    ctx.Rsp = ((ctx.Rsp - 512) & ~(DWORD64)15) - 8;
+    ctx.Rip = (DWORD64)(kind == "overflow" ? &TestCrashOverflow : kind == "frame" ? &TestCrashFrame : &TestFault);
+    const DWORD id = GetThreadId(t);
+    const BOOL sent = SetThreadContext(t, &ctx);
+    ResumeThread(t);
+    LOG_INFO("RECOMP_TEST_CRASH: thread {} sent to crash now ({}, {})", id, kind, sent ? "ok" : "failed");
+}
+
 void Crash_Init()
 {
     // no system dialogs for missing drives or faults: this program reports them itself
@@ -435,6 +522,9 @@ void Crash_Init()
     _set_abort_behavior(0, _WRITE_ABORT_MSG | _CALL_REPORTFAULT);
     signal(SIGABRT, OnAbort);
     std::set_terminate(OnTerminate);
+    if (const char* test = getenv("RECOMP_TEST_CRASH"))
+        if (const char* colon = strchr(test, ':'))
+            std::thread(TestCrashThread, std::string(test, colon), atoi(colon + 1)).detach();
 }
 
 // ---------------------------------------------------------------- sampling the guest thread
