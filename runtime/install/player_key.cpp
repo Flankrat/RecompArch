@@ -231,9 +231,9 @@ std::string PlayerKey_NeededError(PlayerKey which, const std::string& what)
 
 std::string PlayerKey_ShownError(const std::string& error)
 {
-    if (!RECOMP_PLAYER_KEYS)
-        for (const PlayerKeyInfo& k : kKeys)
-            if (error.find(k.missing) != std::string::npos) return std::string("This ") + k.console + " game is encrypted, which this version of the program doesn't read.";
+    for (PlayerKey k : { PlayerKey::Xbox360, PlayerKey::Wii })
+        if (error.find(PlayerKey_Info(k).missing) != std::string::npos)
+            return PlayerKey_NeededError(k, std::string("This ") + PlayerKey_Info(k).console + " game");
     return error;
 }
 

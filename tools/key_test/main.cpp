@@ -265,6 +265,10 @@ int main()
         PlayerKey which = x360;
         CHECK(PlayerKey_IsMissingError("the Wii common key is needed", &which) && which == PlayerKey::Wii);
         CHECK(!PlayerKey_IsMissingError("the disc is damaged", &which));
+        CHECK(PlayerKey_ShownError("some reader: a common key is needed, and more words") ==
+              "This Wii game is encrypted: the Wii common key is needed.");
+        CHECK(PlayerKey_IsMissingError(PlayerKey_ShownError("a common key is needed"), &which) && which == PlayerKey::Wii);
+        CHECK(PlayerKey_ShownError("the disc is damaged") == "the disc is damaged");
         CHECK(PlayerKey_Path(PlayerKey::Wii).filename() == "wii_common.key" &&
               PlayerKey_Path(x360).filename() == "xbox360_executable.key");
     }

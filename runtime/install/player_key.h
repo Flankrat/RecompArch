@@ -76,5 +76,5 @@ std::string PlayerKey_NeededError(PlayerKey which, const std::string& what);
 // Whether an error says that a key is missing, and which (never without player keys: there is
 // nothing to ask for)
 bool PlayerKey_IsMissingError(const std::string& error, PlayerKey* which = nullptr);
-// A disc reader's own message as the player is to see it (without player keys it doesn't ask for one)
+// A disc reader's own message as the player is to see it: about a missing key, always these words
 std::string PlayerKey_ShownError(const std::string& error);

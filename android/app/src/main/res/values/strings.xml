@@ -189,9 +189,9 @@ Install one from your own disc image (ISO, RVZ, WBFS, GCZ, CISO, NFS…) with th
     <string name="save">Save</string>
     <string name="enter_key">Enter the key…</string>
     <string name="key_hint">%1$s (32 hex digits)</string>
-    <string name="wii_key_enter">Type or paste the Wii common key from your own Wii, or choose your key file (keys.bin or a text file). Only GameCube games work without it.</string>
+    <string name="wii_key_enter">Wii games need the Wii common key to decrypt them. Choose a key file, or type the key (32 hex digits). It is only asked for once. GameCube games need no key.</string>
     <string name="key_have">The %1$s is saved. Enter another one to replace it.</string>
-    <string name="xbox360_key_enter">Type or paste the Xbox 360 executable key, or choose your key file. Games whose program isn\'t encrypted work without it.</string>
+    <string name="xbox360_key_enter">Xbox 360 games need the Xbox 360 executable key to decrypt them. Choose a key file, or type the key (32 hex digits). It is only asked for once. Games whose program isn\'t encrypted need no key.</string>
     <string name="touch_controls">Touch controls</string>
     <string name="touch_auto">Shown until a controller is used</string>
     <string name="touch_always">Always shown</string>

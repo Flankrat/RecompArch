@@ -668,6 +668,7 @@ void PollBuild(State& st)
 }
 
 void OpenBuildAll(State& st);
+bool AskForMissingKey(State& st, const std::string& error, bool thenPlay);
 
 // The game's code isn't built on this PC (or not for this release, or for another version of
 // the program): build it here from the installed disc, with a progress bar.
