@@ -334,6 +334,22 @@ class ArmFunctions(unittest.TestCase):
         f = program.functions[0x1010, False]
         self.assertEqual((f.tables, f.unknown, f.doors), ({0x1018: [0x102C, 0x1010, 0x1030]}, set(), {0x1014, 0x102C}))
 
+    def test_a_constant_on_one_way_only(self):
+        """The switch's register is 1 on the way that is followed first, and the program's second number on the other"""
+        words = (0xE3500005, 0xE1A03001, 0x0A000000, 0xE3A03001,        # cmp r0, #5; mov r3, r1; beq 1f; mov r3, #1
+                 0xE3530001, 0x979FF103, 0xE12FFF1E, 0x1024, 0x102C,    # 1: cmp r3, #1; ldrls pc, [pc, r3, lsl #2]; bx lr; the table
+                 0xE3A0000A, 0xE12FFF1E, 0xE3A00014, 0xE12FFF1E)        # mov r0, #10; bx lr; mov r0, #20; bx lr
+        program, _ = recompile(0x1000, [arm_words(0x1000, *words)])
+        self.assertEqual((program.functions[0x1000, False].tables, program.functions[0x1000, False].tails), ({0x1014: [0x1024, 0x102C]}, {}))
+        self.run_it(0x1000, [arm_words(0x1000, *words)], [(5, 0, 10), (5, 1, 20), (4, 0, 20), (5, 2, 5)])
+
+    def test_a_jump_too_far_for_a_branch(self):
+        words = (0xE59FF000, 0xE320F000, 0x2000)                        # ldr pc, [pc]; nop; the address
+        far = arm_words(0x2000, 0xE2800007, 0xE12FFF1E)                 # add r0, r0, #7; bx lr
+        program, _ = recompile(0x1000, [arm_words(0x1000, *words), far])
+        self.assertEqual(program.functions[0x1000, False].tails, {0x1000: (0x2000, False)})
+        self.run_it(0x1000, [arm_words(0x1000, *words), far], [(5, 0, 12)])
+
     def test_what_a_switch_is_not(self):
         def tables(*words, entries=(0x1000,)):
             program = flow.discover(flow.Image([arm_words(0x1000, *words)]), [(e, False) for e in entries], isa.V6K)
