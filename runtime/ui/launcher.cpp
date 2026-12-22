@@ -2023,6 +2023,7 @@ void DrawConsoleList(State& st, const std::map<std::string, int>& consoles)
         ImGui::PushID(label);
         const bool on = st.console == console;
         if (ImGui::Selectable("##console", on)) st.console = console;
+        const bool lit = ImGui::IsItemHovered() || ImGui::IsItemFocused();   // (grey on the bright highlight can't be read)
         // the number at the right, the name cut before it
         const std::string n = std::to_string(games);
         const ImVec2 a = ImGui::GetItemRectMin(), b = ImGui::GetItemRectMax();
@@ -2032,7 +2033,7 @@ void DrawConsoleList(State& st, const std::map<std::string, int>& consoles)
         dl->PushClipRect(a, ImVec2(b.x - nw - 2 * pad, b.y), true);
         dl->AddText(ImVec2(a.x + pad, y), ImGui::GetColorU32(ImGuiCol_Text), label);
         dl->PopClipRect();
-        dl->AddText(ImVec2(b.x - pad - nw, y), ImGui::GetColorU32(ImGuiCol_TextDisabled), n.c_str());
+        dl->AddText(ImVec2(b.x - pad - nw, y), ImGui::GetColorU32(lit ? ImGuiCol_Text : ImGuiCol_TextDisabled), n.c_str());
         ImGui::PopID();
     };
     row("", "All games", (int)st.list.size());
