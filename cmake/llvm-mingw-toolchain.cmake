@@ -10,7 +10,8 @@
 # Apache-2.0 WITH LLVM-exception), so RecompArch ships them in the build kit (tools/mingw, from
 # llvm-mingw's release pinned in tools/fetch_toolchain.py) and the kit's own clang builds against
 # them. The program at run time uses the C runtime Windows itself carries (the UCRT, part of
-# Windows 10 and later) and libc++.dll / libunwind.dll shipped beside the ReXGlue SDK's DLLs.
+# Windows 10 and later) and rexcxx.dll (libc++ and libunwind, one shared copy; see below) shipped
+# beside the ReXGlue SDK's DLLs.
 #
 # Only the cores' code is built this way: RecompArch.exe itself stays clang-cl / the MSVC ABI. The
 # two meet only through runtime/family/family.h's C interface (ra_family_get), so their C++
@@ -100,14 +101,18 @@ set(CMAKE_ASM_FLAGS_INIT "${RECOMP_MINGW_FLAGS}")
 # resource scripts (version information): llvm-windres preprocesses with the same clang, which
 # needs the sysroot's headers (winresrc.h) and the target
 set(CMAKE_RC_FLAGS_INIT "--target=pe-x86-64 -I \"${RECOMP_MINGW_DIR}/include\"")
-# libc++ and libunwind are linked into each DLL and program (-static-libstdc++ -static-libgcc,
-# which clang applies to libc++ / libunwind too), not used from libc++.dll: ReXGlue replaces
-# operator new / delete in every binary with forwarders to its host allocator (rexbase), which a
-# shared libc++.dll would bypass for the strings and containers it builds itself (Windows DLLs
-# don't interpose symbols as ELF does), and the allocator then refuses to free them. Static,
-# each binary's libc++ calls that binary's forwarders, as each binary's own operator new does in
-# the MSVC build. Exceptions still cross DLLs (Windows' SEH unwinder; type_info compares by
-# name), and nothing more has to be shipped.
+# The C++ library. What links ReXGlue's shared C++ runtime (rex::cxx, rexcxx.dll: an SDK built with
+# REXGLUE_SHARED_CXX_RUNTIME, cmake/cores.cmake RECOMP_CORES_SHARED_CXX, the default) takes libc++
+# and libunwind from it alone: the target passes -nostdlib++ -unwindlib=none on, which win over
+# the flags below. That is the hub's case: ReXGlue's DLLs, its codegen tool and every game's library
+# share one copy. Everything else (and everything, with a static SDK) links libc++ and libunwind
+# statically (-static-libstdc++ -static-libgcc, which clang applies to libc++ / libunwind too),
+# never LLVM's own libc++.dll: ReXGlue replaces operator new / delete with forwarders to its host
+# allocator, which that DLL would bypass for the strings and containers it builds itself (Windows
+# DLLs don't interpose symbols as ELF does), and the allocator then refuses to free them. rexcxx
+# holds the forwarders itself (ReXGlue patch 0060); static, each binary's libc++ calls that
+# binary's forwarders. Exceptions cross DLLs either way (Windows' SEH unwinder; type_info compares
+# by name).
 set(RECOMP_MINGW_LINK_FLAGS "${RECOMP_MINGW_LINK_FLAGS}" CACHE STRING "More link flags for the MinGW build")
 list(APPEND CMAKE_TRY_COMPILE_PLATFORM_VARIABLES RECOMP_MINGW_LINK_FLAGS)
 # --gc-sections: unused COMDAT sections (inline functions and templates nobody calls, most of a
