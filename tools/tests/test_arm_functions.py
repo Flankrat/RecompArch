@@ -244,6 +244,38 @@ class ArmFunctions(unittest.TestCase):
         self.assertIn('ARM_UNDEF(0xe7f000f0u, 0x00001008u)', text)
         self.assertIn('arm_call(c, (0x00001020u))', text)
 
+    def test_a_call_that_never_comes_back(self):
+        """Behind it may lie anything: constants the function loads, filler, the next function"""
+        code = arm_words(0x1000, 0xE59F0008, 0xEB000003,                    # ldr r0, =0xE1A00001; bl 1f
+                         0xE320F000, 0xEAFFFFFE, 0xE1A00001,                # nop; b .; the constant, which looks like code
+                         0, 0xE7F000F0)                                     # 1: udf #0
+        program = flow.discover(flow.Image([code]), [(0x1000, False)], isa.V6K)
+        self.assertFalse([f for f in program.functions.values() if f.bad])
+        code = arm_words(0x1000, 0xE59F0000, 0xEB000000, 0xE1A00001,        # ldr r0, =0xE1A00001; bl 1f; the constant
+                         0xE7F000F0)                                        # 1: udf #0
+        program = flow.discover(flow.Image([code]), [(0x1000, False)], isa.V6K)
+        self.assertEqual((set(program.functions[0x1000, False].code), program.functions[0x1000, False].lost), ({0x1000, 0x1004}, {0x1004}))
+
+    def test_a_table_of_labels(self):
+        """An interpreter's loop that jumps by a table of its own labels: one function, not one for each"""
+        code = arm_words(0x1000, 0xE4D01001, 0xE59F2014, 0xE792F101,        # ldrb r1, [r0], #1; ldr r2, =0x2000; ldr pc, [r2, r1, lsl #2]
+                         0xE2833001, 0xEAFFFFFA,                            # 0: add r3, r3, #1; b start
+                         0xE2433001, 0xEAFFFFF8,                            # 1: sub r3, r3, #1; b start
+                         0xE12FFF1E, 0x2000)                                # 2, 3: bx lr
+        table = flow.Segment(0x2000, b''.join(v.to_bytes(4, 'little') for v in (0x100C, 0x1014, 0x101C, 0x101C)))
+        program = flow.discover(flow.Image([code, table]), [(0x1000, False)], isa.V6K)
+        self.assertEqual({a for a, _ in program.functions}, {0x1000})
+        self.assertEqual(program.functions[0x1000, False].tables, {0x1008: [0x100C, 0x1014, 0x101C]})
+
+    def test_a_switch_without_a_limit(self):
+        """Its author ruled the other cases out, so there is no comparison; one case leads back"""
+        code = arm_words(0x1000, 0xE2800001, 0xE28F1004, 0xE7910100,        # back: add r0, r0, #1; add r1, pc, #4; ldr r0, [r1, r0, lsl #2]
+                         0xE081F000, 12, 0xFFFFFFF0, 16,                    # add pc, r1, r0; the table, from 1010
+                         0xE3A00001, 0xE12FFF1E)                            # mov r0, #1; bx lr
+        program = flow.discover(flow.Image([code]), [(0x1000, False)], isa.V6K)
+        self.assertEqual(program.functions[0x1000, False].tables, {0x100C: [0x101C, 0x1000, 0x1020]})
+        self.assertEqual(set(program.functions), {(0x1000, False)})
+
     def test_hints(self):
         """What a relocation table points to: functions nobody calls, and places inside known ones"""
         code = arm_words(0x1000, 0xE3A00001, 0xE12FFF1E,                    # mov r0, #1; bx lr
