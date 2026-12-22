@@ -7,6 +7,7 @@
 #include "gx_state.h"
 #include "gx_stats.h"
 #include "gfx.h"
+#include "shader_language.h"
 #include "shadergen.h"
 #include "ubershader.h"
 #include "xfb_yuyv.h"
@@ -243,6 +244,9 @@ static bool ColdShaders() { static const bool c = [] { const char* e = getenv("R
 static bool LoadCachedCode(const std::string& src, GfxStage stage, std::vector<uint8_t>& code, bool* shipped = nullptr)
 {
     code.clear();
+    // OpenGL's native shaders: the code is the text itself, there at once and never on disk
+    std::string error;
+    if (ShaderIsGlsl() && Gfx_Caps().nativeCodeIsText) return Gfx_CompileShader(stage, src, "main", code, error);
     if (ColdShaders()) return false;
     if (FILE* f = OpenCacheFile(ShaderCachePath(src, Gfx_ShaderTag(stage)), shipped))
     {
@@ -1062,6 +1066,13 @@ static GfxShader* QuadShader(GfxStage stage, const char* entry, uint32_t samples
 static bool InitDevice()
 {
     if (!Gfx_Init()) return false;
+    // The language the shader generators write (shader_language.h): HLSL, or with
+    // RECOMP_NATIVE_SHADERS=1 the backend's own where it takes one (Vulkan and OpenGL; Direct3D 11's
+    // is HLSL). Off by default until the native shaders are proven on real drivers.
+    const char* native = getenv("RECOMP_NATIVE_SHADERS");
+    g_shaderLanguage = native && *native == '1' ? Gfx_Caps().nativeShaders : ShaderLanguage::HLSL;
+    g_glslDualSource = Gfx_Caps().dualSourceBlend;
+    if (ShaderIsGlsl()) LOG_INFO("GX shaders: written in this backend's own language (RECOMP_NATIVE_SHADERS)");
     s_scale = g_videoConfig.internalScale;   // internal resolution from the video settings
     uint32_t w = EFB_W * s_scale, h = EFB_H * s_scale;
     // anti-aliasing (Graphics > Anti-aliasing; Dolphin's MSAA / SSAA): the EFB with this many

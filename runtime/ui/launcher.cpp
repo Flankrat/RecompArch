@@ -468,15 +468,16 @@ bool Building(const State& st) { return st.build.running; }
 bool BuildingShown(const State& st) { return Building(st) && !BuildQueue_Active(); }
 
 // A report the hub just wrote (a failed build, a version's details): first in the Reports
-// section, with Send, and the hub's Reports window opens on it (one click to send)
-void OfferReport(State& st, const fs::path& dir)
+// section, with Send, and the hub's Reports window opens on it (one click to send). openWindow
+// false: the window that shows what went wrong offers it itself (DrawBuildAll)
+void OfferReport(State& st, const fs::path& dir, bool openWindow = true)
 {
     if (dir.empty()) return;
     if (!st.reportsRead) st.reports = ReportSend_Pending();   // (it is among them already)
     else st.reports.insert(st.reports.begin(), ReportSend_Read(dir));
     st.reportsRead = true;
     st.sendResult.clear();
-    st.reportsOpen = true;
+    if (openWindow) st.reportsOpen = true;
 }
 
 // A game the hub played (a process of its own, ui/hub_game.h) has ended. If it crashed, hung
@@ -612,7 +613,9 @@ void PollBuild(State& st)
                 if (it.state == BuildQueueItem::State::Failed && offered < 3)
                     if (const GameRelease* rel = Release_Find(it.releaseId))
                     {
-                        OfferReport(st, ReportSend_MakeBuildReport(*rel, it.data.string(), it.message));
+                        // (the Build all window says why each one failed: the Reports window, which
+                        // opens in the middle too, would cover just that. It has a button for them)
+                        OfferReport(st, ReportSend_MakeBuildReport(*rel, it.data.string(), it.message), !st.buildAllOpen);
                         offered++;
                     }
             if (kGameCount > 1 && (q.built > 0 || q.installed > 0))
@@ -1337,8 +1340,9 @@ void DrawReports(State& st, bool picked)
         // 4. what is (not) in it, and where it goes
         ImGui::PushStyleColor(ImGuiCol_Text, ImGui::GetStyleColorVec4(ImGuiCol_TextDisabled));
         ImGui::TextWrapped("None of the game's files are sent, only facts about them (sizes, checksums, code addresses). "
-                           "Paths inside your user folder appear as ~, except in the module list of a minidump. The "
-                           "report goes to the project's crash reporting service, Sentry.");
+                           "Paths inside your user folder appear as ~, and your user name is blanked in a minidump "
+                           "too (only a cut-off piece of it could remain there). The report goes to the project's "
+                           "crash reporting service, Sentry.");
         ImGui::PopStyleColor();
         // 5. the player's own words, if any
         ImGui::SetNextItemWidth(ImGui::GetFontSize() * 24);
@@ -2786,6 +2790,13 @@ void DrawBuildAll(State& st)
                 if (q.built > 0 && kGameCount <= 1)
                     ImGui::TextWrapped("The program starts again to load the new builds when this window closes.");
                 if (ImGui::Button("Close")) open = false;
+                // the failed games' reports (PollBuild made them): opened only when asked, so the
+                // reasons above stay readable
+                if (q.failed > 0 && !st.reports.empty() && !st.reportsOpen)
+                {
+                    ImGui::SameLine();
+                    if (ImGui::Button("Send a report...")) st.reportsOpen = true;
+                }
             }
         }
     }
