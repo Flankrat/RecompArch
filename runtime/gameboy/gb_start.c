@@ -75,6 +75,8 @@ unsigned gb_start_program(uint8_t* out, GbModel model, uint8_t flag)
         b2(&o, 0xE0, 0x69);
         b1(&o, 0x05);
         b2(&o, 0x20, 0xFB);
+        io(&o, 0x68, 0x88);                    /* where the palette indexes are left */
+        io(&o, 0x6A, 0x90);
     }
     b2(&o, 0x16, 18);                          /* the channel fades out: 18 x 45000 cycles, 0.77 s */
     const unsigned again = o.n;
