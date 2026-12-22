@@ -1,0 +1,480 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+"""Writes the functions flow.py found as C++, one C++ function each. For consoles that need speed more
+than exact timing between two instructions (Nintendo 3DS, PlayStation Vita). How the functions work
+together is told in runtime/arm/arm_functions.h.
+
+  write(program, folder, Options(header='n3ds/cpu/n3ds_code.h', name='game'))
+
+writes  code.h           every function's declaration
+        code_000.cpp ..  the functions, some thousand instructions to a file, to compile side by side
+        table.cpp        `extern const ArmModule <name>;`: where each function can be entered
+and returns a Report. Files whose contents wouldn't change are left alone, so a build recompiles only
+what is new.
+
+Registers are local variables here. Two things are worked out for that, function by function:
+  * which registers may have changed since the state in memory was last right (those are written back
+    before a call and on leaving);
+  * which of the flags N Z C V anybody still reads. That is followed through calls and returns of
+    the whole program, because a flag that is set for nobody costs time. A call through a pointer is
+    taken to follow ARM's calling standard, where flags mean nothing across it; exact_flags=True
+    turns that off, for a program found to do otherwise.
+"""
+import os
+import re
+from collections import namedtuple
+from dataclasses import dataclass, field
+
+from arm import isa, semantics
+from arm.isa import ALWAYS
+
+ALL_FLAGS = 15
+_FLAG = {'N': 8, 'Z': 4, 'C': 2, 'V': 1}
+_REG = re.compile(r'ARM_R\((\d+)\)( = (?!=))?')
+_FLAGS = re.compile(r'ARM_([NZCV])\b( = (?!=))?')
+SAVE, LOAD = '@SAVE@', '@LOAD@'
+Report = namedtuple('Report', 'functions instructions files unknown bad')
+
+
+@dataclass
+class Options:
+    header: str                     # the console's header, included by every file
+    name: str = 'arm_program'       # the ArmModule's name
+    movable: bool = False           # can be loaded anywhere: addresses count from the module's start
+    number: int = -1                # (movable) its place in ArmCode::bases
+    start: int = 0                  # (movable) the address the image gives the module's start
+    fold_constants: bool = True     # words in constant segments are read now, not while the game runs
+    exact_flags: bool = False       # see above
+    comments: bool = False          # the instruction beside its C++
+    per_file: int = 6000            # instructions
+
+
+@dataclass
+class _Step:
+    """An instruction as C++, before anybody knows what must be saved"""
+    lines: list
+    test: str
+    reads: int = 0          # registers
+    writes: int = 0
+    flags_read: int = 0
+    flags_set: int = 0      # for certain
+    flags_maybe: int = 0
+    syncs: bool = False     # the state in memory is right behind it
+    call: object = None     # ('known', key), ('unknown',)
+    leaves: list = field(default_factory=list)      # ('known', key), ('return',), ('unknown',)
+    next: list = field(default_factory=list)        # addresses inside the function
+
+
+def name_of(key):
+    return f'f_{key[0]:08x}{"t" if key[1] else ""}'
+
+
+class _Context(semantics.Context):
+    def __init__(self, arch, thumb, image, options):
+        super().__init__(arch, thumb)
+        self.image, self.o = image, options
+        self.replaced = None            # how the current instruction leaves, if not by ARM_GOTO
+
+    def address(self, value):
+        value &= 0xFFFFFFFF
+        if self.o.movable:
+            return f'(base + 0x{value - self.o.start & 0xFFFFFFFF:x}u)'
+        return f'0x{value:08x}u'
+
+    def literal(self, address):
+        if self.o.movable or not self.o.fold_constants:
+            return None
+        v = self.image.read(address, 4, constant=True)
+        return None if v is None else f'0x{v:08x}u'
+
+    def goto(self, value, thumb):
+        if self.replaced:
+            return self.replaced(value, thumb)
+        return f'{{ {SAVE} c->r[15] = {_with_bit(value, thumb)}; return; }}'
+
+
+def _with_bit(value, thumb):
+    if thumb == '0':
+        return f'({value})'
+    return f'(({value}) | 1u)' if thumb == '1' else f'(({value}) | ({thumb}))'
+
+
+class _Function:
+    def __init__(self, f, program, options, known):
+        self.f, self.program, self.o, self.known = f, program, options, known
+        self.ctx = _Context(program.arch, f.thumb, program.image, options)
+        self.order = sorted(f.code)
+        self.leaders = {f.entry} | f.labels
+        self.returns = sorted(f.doors)  # places inside it that can be entered: these, and the ones behind calls
+        self.steps = {}
+        for a in self.order:
+            insn = f.code[a]
+            after = f.next(a)
+            if (a in f.calls or a in f.links or insn.flow == 'computed-call') and a + insn.size in f.code and a + insn.size not in f.doors:
+                self.returns.append(a + insn.size)
+        self.leaders.update(self.returns)
+        for k, a in enumerate(self.order):
+            after = f.next(a)
+            jumps = f.code[a].flow not in (None, 'exception')      # (a jump that is taken doesn't run what is behind it)
+            if after in f.code and (jumps or k + 1 == len(self.order) or self.order[k + 1] != after):
+                self.leaders.add(after)
+        self.cost = self._costs()
+        for a in self.order:
+            self.steps[a] = self._step(a)
+        self.saved_flags = 0            # flags somebody reads after this function returned (the program decides)
+
+    # ---- one instruction ----
+    def _costs(self):
+        """How many instructions run from each leader to the next"""
+        cost, at = {}, None
+        for a in self.order:
+            if a in self.leaders or at is None or self.f.next(before) != a:
+                at = a
+                self.leaders.add(a)
+            cost[at] = cost.get(at, 0) + 1
+            before = a
+        return cost
+
+    def _enter(self, key):
+        """Go on in another function for good"""
+        c = _with_bit(self.ctx.address(key[0]), str(int(key[1])))
+        return f'{{ {SAVE} ARM_TAIL({name_of(key)}, {c}); }}' if key in self.known else f'{{ {SAVE} ARM_TAIL_TO({c}); }}'
+
+    def _step(self, a):
+        f, ctx, insn = self.f, self.ctx, self.f.code[a]
+        s = _Step([], semantics.condition(insn.cond))
+        after = a + insn.size
+        back = _with_bit(ctx.address(after), str(int(f.thumb)))
+        state = str(int(f.thumb))
+        if a in f.calls:
+            to = f.calls[a]
+            s.call = ('known', to) if to in self.known else ('unknown',)
+            run = f'{name_of(to)}(c, 0);' if to in self.known else f'arm_call(c, {_with_bit(ctx.address(to[0]), str(int(to[1])))});'
+            s.lines = [f'ARM_R(14) = {back};', f'{SAVE} {run}']
+            if a in f.tables:
+                s.lines += [LOAD, self._switch(a, 'c->r[15] & ~1u', None)]
+                s.next = list(f.tables[a])
+            else:
+                s.lines += [f'if (c->r[15] != {back}) return;', LOAD]
+            s.syncs = True
+        elif insn.flow == 'computed-call' and insn.op == 'BLX_REG' or a in f.links:
+            called = lambda value: f'{SAVE} arm_call(c, {value}); if (c->r[15] != {back}) return; {LOAD}'
+            if a in f.links:
+                ctx.replaced = lambda value, thumb: f'{{ {called(_with_bit(value, thumb))} }}'
+                s.lines = semantics.emit(insn, a, ctx)
+                ctx.replaced = None
+            else:
+                s.lines = [f'{{ const uint32_t t = {self._register(insn.rm, a)}; ARM_R(14) = {back}; {called("(t & 1u ? t : t & ~3u)")} }}']
+            s.call, s.syncs = ('unknown',), True
+        elif a in f.tails and a not in f.fixed:     # (what flow.py worked out is for finding code: the jump itself is computed)
+            s.lines = [self._enter(f.tails[a])]
+            s.leaves.append(('known', f.tails[a]) if f.tails[a] in self.known else ('unknown',))
+        elif insn.flow == 'jump':
+            to = isa.target_of(insn, a, f.thumb)[0]
+            s.lines = [f'{"ARM_TICK(); " if to <= a else ""}goto L_{to:08x};']
+            s.next = [to]
+        elif a in f.tables:
+            ctx.replaced = lambda value, thumb: self._switch(a, value, thumb)
+            s.lines = semantics.emit(insn, a, ctx)
+            ctx.replaced = None
+            s.next = list(f.tables[a])
+            s.leaves.append(('unknown',))
+        elif insn.flow in ('computed', 'table'):
+            ctx.replaced = lambda value, thumb: f'{{ {SAVE} ARM_TAIL_TO({_with_bit(value, thumb)}); }}'
+            s.lines = semantics.emit(insn, a, ctx)
+            ctx.replaced = None
+            s.leaves.append(('known', f.tails[a]) if f.tails.get(a) in self.known else ('unknown',))
+        else:
+            s.lines = semantics.emit(insn, a, ctx)
+            if insn.ext and self.o.movable:         # (extensions write PC-relative addresses as numbers)
+                s.lines = [line.replace(f'0x{a + 8:08x}u', ctx.address(a + 8)) for line in s.lines]
+            if insn.flow == 'return':
+                s.leaves.append(('return',))
+        text = '\n'.join(s.lines)
+        for n, assigned in _REG.findall(text):
+            if assigned:
+                s.writes |= 1 << int(n)
+            else:
+                s.reads |= 1 << int(n)
+        for n, assigned in _FLAGS.findall(text):
+            if assigned:
+                s.flags_set |= _FLAG[n]
+            else:
+                s.flags_read |= _FLAG[n]
+        for n in _FLAGS.findall(s.test or ''):
+            s.flags_read |= _FLAG[n[0]]
+        if 'ARM_CPSR()' in text:
+            s.flags_read = ALL_FLAGS
+        if 'ARM_SET_CPSR(' in text:
+            s.flags_maybe = ALL_FLAGS
+        if s.test:
+            s.flags_maybe, s.flags_set = s.flags_maybe | s.flags_set, 0
+        if 'ARM_SWI(' in text:          # the system reads and writes the registers
+            s.lines = [SAVE] + s.lines + [LOAD]
+            s.syncs = True
+        elif 'ARM_UNDEF(' in text:      # (never comes back, but whoever looks at the crash wants to see them)
+            s.lines = [line.replace('ARM_UNDEF(', SAVE + ' ARM_UNDEF(') for line in s.lines]
+        onward = f.next(a)
+        if onward is not None:
+            if a in f.falls:
+                s.leaves.append(('known', f.falls[a]) if f.falls[a] in self.known else ('unknown',))
+            else:
+                s.next.append(onward)
+        return s
+
+    def _register(self, n, a):
+        return self.ctx.address(isa.reads_pc_as(a, self.f.thumb)) if n == isa.PC else f'ARM_R({n})'
+
+    def _switch(self, a, value, thumb):
+        """Go to one of a table's targets. thumb None: the value is in c->r[15] and the state is saved"""
+        start = self.o.start if self.o.movable else 0
+        cases = ' '.join(f'case 0x{t - start & 0xFFFFFFFF:08x}u: {"ARM_TICK(); " if t <= a else ""}goto L_{t:08x};' for t in self.f.tables[a])
+        moved = f'({value}) - base' if self.o.movable else value
+        lost = 'return;' if thumb is None else f'{SAVE} ARM_TAIL_TO({_with_bit(value, thumb)});'
+        return f'switch ({moved}) {{ {cases} default: {lost} }}'
+
+    # ---- what must be kept ----
+    def flags_at_entry(self, entry_of, returned):
+        """Follows the flags backwards. entry_of(key): the flags a function reads before setting them;
+        returned(key, flags): called for flags read after a call. -> flags read by this one's caller's values"""
+        live = {a: 0 for a in self.order}       # before each instruction
+        self.live_after = {}
+        exact = ALL_FLAGS if self.o.exact_flags else 0
+        changed = True
+        while changed:
+            changed = False
+            for a in reversed(self.order):
+                s = self.steps[a]
+                after = 0
+                for n in s.next:
+                    after |= live.get(n, 0)
+                for kind, *key in s.leaves:
+                    after |= entry_of(key[0]) if kind == 'known' else self.saved_flags | exact
+                before = after & ~s.flags_set | s.flags_read
+                if s.call:
+                    before |= entry_of(s.call[1]) if s.call[0] == 'known' else exact
+                    if after and s.call[0] == 'known':
+                        returned(s.call[1], after)
+                self.live_after[a] = after
+                if before != live[a]:
+                    live[a] = before
+                    changed = True
+        self.live = live
+        return live[self.f.entry]
+
+    def _dirty(self):
+        """Forwards: which registers (bits 0-14) and flags (bits 16-19) may differ from memory -> before each step"""
+        dirty = {a: 0 for a in self.order}
+        todo = list(reversed(self.order))
+        queued = set(todo)
+        while todo:
+            a = todo.pop()
+            queued.discard(a)
+            s = self.steps[a]
+            changed = s.writes | (s.flags_set | s.flags_maybe) << 16
+            out = dirty[a] | changed
+            if s.syncs:
+                out = dirty[a] if s.test else 0     # (a call that isn't made syncs nothing)
+            for n in s.next:
+                if n in dirty and out | dirty[n] != dirty[n]:
+                    dirty[n] |= out
+                    if n not in queued:
+                        queued.add(n)
+                        todo.append(n)
+        return dirty
+
+    # ---- all together ----
+    def write(self, entry_of):
+        f, out = self.f, []
+        used = used_flags = 0
+        for s in self.steps.values():
+            used |= s.reads | s.writes
+            used_flags |= s.flags_read | s.flags_set | s.flags_maybe
+        registers = [n for n in range(15) if used >> n & 1]
+        flags = [n for n in 'NZCV' if used_flags & _FLAG[n]]
+        load = ' '.join([f'r{n} = c->r[{n}];' for n in registers])
+        entry = self.live[f.entry]
+        inside = 0
+        for a in self.returns:
+            inside |= self.live[a]
+
+        out.append(f'void {name_of(f.key)}(ArmCtx* c, uint32_t at)')
+        out.append('{')
+        out.append('    int32_t k = 0;')
+        if self.o.movable:
+            out.append(f'    const uint32_t base = c->code->bases[{self.o.number}];')
+        if registers:
+            out.append('    uint32_t ' + ', '.join(f'r{n} = c->r[{n}]' for n in registers) + ';')
+        if flags:
+            out.append('    uint32_t ' + ', '.join(f'f{n} = {f"c->{n.lower()}" if (entry | inside) & _FLAG[n] else "0"}' for n in flags) + ';')
+        start = self.o.start if self.o.movable else 0
+        if self.returns:
+            out.append('    if (at) switch (at)')
+            out.append('    {')
+            out += [f'    case 0x{a - start & 0xFFFFFFFF:08x}u: goto L_{a:08x};' for a in self.returns]
+            out.append('    default: __builtin_unreachable();')
+            out.append('    }')
+        else:
+            out.append('    (void)at;')
+        if self.order[0] != f.entry:
+            out.append(f'    goto L_{f.entry:08x};')
+            self.leaders.add(f.entry)
+        dirty = self._dirty()
+        listed = self._flag_loads(flags)
+        for k, a in enumerate(self.order):
+            s = self.steps[a]
+            if a in self.leaders:
+                out.append(f'L_{a:08x}: k += {self.cost[a]};')
+            save = self._save(dirty[a], s, entry_of)
+            lines = [line.replace(SAVE, save).replace(LOAD, load + listed(s, a)) for line in s.lines]
+            lines = [line for line in lines if line.strip()]
+            note = ''
+            if self.o.comments:
+                from arm import text
+                note = f'   // {a:08x} {text.text(f.code[a], a, f.thumb, False)}'
+            if s.test:
+                if len(lines) == 1:
+                    out.append(f'    if ({s.test}) {{ {lines[0]} }}{note}')
+                else:
+                    out += [f'    if ({s.test}) {{{note}'] + ['    ' + line for line in lines] + ['    }']
+            else:
+                out += ['    ' + line for line in lines[:1]] if not note else [f'    {lines[0] if lines else ""}{note}']
+                out += ['    ' + line for line in lines[1:]]
+            onward = f.next(a)
+            if onward is None:
+                continue
+            if a in f.falls:
+                out.append('    ' + self._enter(f.falls[a]).replace(SAVE, self._save(self._after(dirty[a], s), s, entry_of, fall=True)))
+            elif onward not in f.code:
+                state = _with_bit(self.ctx.address(onward), str(int(f.thumb)))
+                out.append(f'    {{ {self._save(self._after(dirty[a], s), s, entry_of, fall=True)} c->r[15] = {state}; return; }}')
+            elif k + 1 == len(self.order) or self.order[k + 1] != onward:
+                out.append(f'    goto L_{onward:08x};')
+        out.append('}')
+        return '\n'.join(out)
+
+    @staticmethod
+    def _after(dirty, s):
+        if s.syncs:
+            return dirty if s.test else 0
+        return dirty | s.writes | (s.flags_set | s.flags_maybe) << 16
+
+    def _flag_loads(self, flags):
+        def loads(s, a):
+            wanted = self.live_after[a]
+            return ''.join(f' f{n} = c->{n.lower()};' for n in flags if wanted & _FLAG[n])
+        return loads
+
+    def _save(self, dirty, s, entry_of, fall=False):
+        """Everything that must be in memory when the function is left here"""
+        dirty |= 0 if fall else s.writes
+        wanted = 0
+        if s.call:
+            wanted = (entry_of(s.call[1]) if s.call[0] == 'known' else 0) | (ALL_FLAGS if self.o.exact_flags else 0)
+        elif s.syncs:
+            wanted = ALL_FLAGS
+        for kind, *key in s.leaves:
+            wanted |= entry_of(key[0]) if kind == 'known' else self.saved_flags | (ALL_FLAGS if self.o.exact_flags else 0)
+        # flags read after the call go through memory too: the function called may set them
+        if s.syncs:
+            for n in s.next:
+                wanted |= self.live.get(n, 0)
+        parts = [f'c->r[{n}] = r{n};' for n in range(15) if dirty >> n & 1]
+        parts += [f'c->{n.lower()} = (uint8_t)f{n};' for n in 'NZCV' if wanted & _FLAG[n] and dirty >> 16 & _FLAG[n]]
+        return ' '.join(parts + ['c->ticks -= k; k = 0;'])
+
+
+def _settle_flags(functions):
+    """Which flags cross function borders, until nothing changes"""
+    entry = {key: 0 for key in functions}
+    callers = {}
+    for key, w in functions.items():
+        for to in w.f.leaves_to():
+            callers.setdefault(to, set()).add(key)
+    todo = list(functions)
+    waiting = set(todo)
+
+    def again(key):
+        if key in functions and key not in waiting:
+            waiting.add(key)
+            todo.append(key)
+
+    def returned(key, flags):
+        """Somebody reads these after `key` came back: it and whatever it ends in must keep them"""
+        w = functions.get(key)
+        if w is None or w.saved_flags | flags == w.saved_flags:
+            return
+        w.saved_flags |= flags
+        again(key)
+        for a, s in w.steps.items():
+            for kind, *to in s.leaves:
+                if kind == 'known':
+                    returned(to[0], flags)
+
+    while todo:
+        key = todo.pop()
+        waiting.discard(key)
+        now = functions[key].flags_at_entry(lambda k: entry.get(k, 0), returned)
+        if now != entry[key]:
+            entry[key] = now
+            for c in callers.get(key, ()):
+                again(c)
+    return entry
+
+
+def _put(path, text):
+    """Writes a file unless it already says that"""
+    try:
+        with open(path, encoding='utf-8') as f:
+            if f.read() == text:
+                return
+    except OSError:
+        pass
+    with open(path, 'w', encoding='utf-8', newline='\n') as f:
+        f.write(text)
+
+
+def write(program, folder, options):
+    os.makedirs(folder, exist_ok=True)
+    known = program.functions
+    functions = {key: _Function(known[key], program, options, known) for key in sorted(known)}
+    entry = _settle_flags(functions)
+    head = '// Written by RecompArch from a game\'s own code. Not to be passed on.\n'
+    declare = [head + '#pragma once', f'#include "{options.header}"']
+    declare += [f'void {name_of(key)}(ArmCtx* c, uint32_t at);' for key in functions]
+    _put(os.path.join(folder, 'code.h'), '\n'.join(declare) + '\n')
+    files, body, size = [], [], 0
+
+    def flush():
+        nonlocal body, size
+        if body:
+            name = f'code_{len(files):03}.cpp'
+            _put(os.path.join(folder, name), head + '#include "code.h"\n\n' + '\n\n'.join(body) + '\n')
+            files.append(name)
+            body, size = [], 0
+
+    entries = {}
+    for key, w in functions.items():
+        body.append(w.write(lambda k: entry.get(k, 0)))
+        size += len(w.order)
+        if size >= options.per_file:
+            flush()
+        base = options.start if options.movable else 0
+        entries[key[0] - base | int(key[1])] = f'{{0x{key[0] - base | int(key[1]):08x}u, 0, {name_of(key)}}},'
+    flush()
+    for key, w in functions.items():
+        base = options.start if options.movable else 0
+        for a in w.returns:
+            entries.setdefault(a - base | int(key[1]), f'{{0x{a - base | int(key[1]):08x}u, 0x{a - base:08x}u, {name_of(key)}}},')
+    end = max((s.end for s in program.image.segments), default=0) - (options.start if options.movable else 0)
+    table = [head + '#include "code.h"', '', 'static const ArmEntry entries[] = {', *(entries[a] for a in sorted(entries)), '};',
+             f'extern const ArmModule {options.name};',
+             f'const ArmModule {options.name} = {{"{options.name}", entries, {len(entries)}, 0x{end:x}u, {options.number if options.movable else -1}}};']
+    _put(os.path.join(folder, 'table.cpp'), '\n'.join(table) + '\n')
+    files.append('table.cpp')
+    # leftovers of an earlier, larger program
+    for old in os.listdir(folder):
+        if re.fullmatch(r'code_\d+\.cpp', old) and old not in files:
+            os.remove(os.path.join(folder, old))
+    return Report(len(functions), sum(len(w.order) for w in functions.values()), files,
+                  sorted((w.f.entry, a) for w in functions.values() for a in w.f.unknown),
+                  sorted((w.f.entry, a, why) for w in functions.values() for a, why in w.f.bad.items()))

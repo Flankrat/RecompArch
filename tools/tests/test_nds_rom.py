@@ -296,6 +296,53 @@ class RomTest(unittest.TestCase):
             with self.assertRaises(NdsError, msg=entry):
                 rom.files
 
+    def test_folders_that_share_one_list_of_names(self):
+        # 1,000 folders, all with the same 1,000 names: a file of 21 KB, a million names
+        names = b''.join(b'\x04' + b'%04d' % k for k in range(1000)) + b'\0'
+        root = b''.join(b'\x84' + b'%04d' % k + struct.pack('<H', 0xF000 + k) for k in range(1, 1000)) + b'\0'
+        at = 1000 * 8
+
+        def shared(first):
+            return struct.pack('<IHH', at + len(names), first, 1000) + \
+                struct.pack('<IHH', at, first, 0xF000) * 999 + names + root
+        m = RomMaker()
+        m.names = shared
+        with self.assertRaisesRegex(NdsError, 'name table'):
+            NdsRom(m.build()).files
+
+    def test_folders_nested_without_end(self):
+        # every folder holds one file and the next folder, all with the longest names there are
+        count = 60
+
+        def nested(first):
+            table, lists = b'', b''
+            for k in range(count):
+                table += struct.pack('<IHH', count * 8 + len(lists), first + k, 0xF000 + k - 1 if k else count)
+                lists += b'\x7f' + b'f' * 127
+                if k + 1 < count:
+                    lists += b'\xff' + b'd' * 127 + struct.pack('<H', 0xF001 + k)
+                lists += b'\0'
+            return table + lists
+        m = RomMaker()
+        m.names = nested
+        with self.assertRaisesRegex(NdsError, 'name table'):
+            NdsRom(m.build()).files
+        count = 7
+        self.assertEqual(len(NdsRom(m.build()).files), 7)
+
+    def test_homebrew_with_code_where_the_secure_area_would_be(self):
+        # mov, add, ldr, str, cmp, bne, bl, bx lr: as compiled code starts, no mark in front
+        words = [0xE3A00000, 0xE2811001, 0xE5932004, 0xE5842008, 0xE3510064, 0x1AFFFFF9, 0xEB000010, 0xE12FFF1E]
+        code = b''.join(struct.pack('<I', w + (k // 8 % 16 << 12 if w >> 28 == 14 and w >> 25 & 7 == 1 else 0))
+                        for k, w in enumerate(words * 80))
+        for size in (0x900, 0x100):      # (a program shorter than a secure area can't have one)
+            m = RomMaker()
+            m.arm9, m.mark = code[:size] if size < 0x800 else code[:size].ljust(size, b'\0'), b''
+            m.header = {0x24: RAM9} if size < 0x800 else {}
+            rom = NdsRom(m.build())
+            self.assertEqual(rom.secure_area, 'none')
+            self.assertEqual(rom.programs()[0].data, m.arm9)
+
     def test_encrypted_is_refused(self):
         m = RomMaker()
         m.mark = pattern(0x800, 77)
@@ -338,6 +385,23 @@ class RomTest(unittest.TestCase):
         rom = NdsRom(bytes(changed))
         self.assertFalse(rom.header_crc_ok)
         self.assertEqual(len(rom.warnings), 1)
+
+    def test_two_blocks_for_one_address(self):
+        # (the start-up code copies them one after the other; the second lies over the first)
+        blocks = [(0x01FF8000, pattern(0x40, 3), 0), (0x01FF8000, pattern(0x20, 4), 0), (0x01FF8000, pattern(0x10, 5), 8)]
+        m = RomMaker()
+        m.arm9, _ = with_autoload(blocks, 3)
+        m.overlays9 = [(1, 0x02100000, 0x20, 0, pattern(0x20, 6), 0), (1, 0x02100000, 0x20, 0, pattern(0x20, 7), 0)]
+        with tempfile.TemporaryDirectory() as d:
+            listing = nds_rom.write_code(NdsRom(m.build()), d)
+            self.assertEqual(sorted(os.listdir(d)), sorted([p['file'] for p in listing] + ['code.json']))
+            itcm = [p for p in listing if p['kind'] == 'itcm']
+            self.assertEqual([p['file'] for p in itcm],
+                             ['arm9_itcm_01ff8000.bin', 'arm9_itcm_01ff8000_2.bin', 'arm9_itcm_01ff8000_3.bin'])
+            for piece, data in zip(itcm + [p for p in listing if p['kind'] == 'overlay'],
+                                   [b for _, b, _ in blocks] + [pattern(0x20, 6), pattern(0x20, 7)]):
+                with open(os.path.join(d, piece['file']), 'rb') as f:
+                    self.assertEqual(f.read(), data)
 
     def test_command_line(self):
         m = RomMaker()

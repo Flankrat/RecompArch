@@ -154,6 +154,8 @@ under GPL-2.0-or-later is tagged `last-gpl2-or-later`); see
   |---|---|---|
   | `runtime/nds/melonds/` (the console: both processors, memory, 2D and 3D pictures, sound, cartridge, touch, clock) | the same names in `src/`, and `freebios/` | taken as they are; in 17 files the parts for the Nintendo DSi, the encryption of cartridges, a real console's wireless calibration or an unused include are left out. `README.txt` there lists what else is left out |
   | `runtime/nds/nds_platform.cpp` | `Platform.h` | written new to its declarations |
+  | `tools/arm/v5te.py` (BKPT raises the undefined instruction exception; LDRD into its own base register keeps the loaded value) | `ARM_InstrTable.h`, `ARMInterpreter_LoadStore.cpp` (`A_LDRD`) (commit 068ef39) | follows: these two behaviours, in code of RecompArch's own |
+  | `tools/arm/semantics.py` (LDM with writeback and its base register in the list, on ARMv5TE: the moved address stays if the base is the only register or not the last one) | `ARMInterpreter_LoadStore.cpp` (`A_LDM`) (commit 068ef39) | follows: this one behaviour, in code of RecompArch's own |
 
   In that folder with licences of their own: **FreeBIOS** by Gilead Kutnick (BSD-2-Clause,
   `freebios/drastic_bios_readme.txt`), the free replacement of the console's system calls;
