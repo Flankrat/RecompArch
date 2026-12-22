@@ -256,6 +256,9 @@ jobs:
       - name: recomparch_retro_test
         run: out/recomparch_retro_test
 
+      - name: recomparch_rom_test
+        run: out/recomparch_rom_test
+
       - name: recomparch_family_test
         run: out/recomparch_family_test
 

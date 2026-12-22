@@ -129,7 +129,8 @@ def build(a, progress):
 
     llvm = '' if os.environ.get('RECOMP_LLVM_DRIVER') else dll.find_llvm(a.llvm)
     clang_cmd, clang = dll.tool(llvm, 'clang')
-    flags = [*FLAGS, *dll.TARGET[a.target], '-I' + os.path.join(ROOT, 'runtime')]
+    flags = [*FLAGS, *dll.TARGET[a.target], '-I' + os.path.join(ROOT, 'runtime'),
+             '-I' + os.path.join(ROOT, 'runtime', os.path.dirname(CORES[a.core]['header']))]
     if os.environ.get('RECOMP_CLANG_RESOURCE_DIR'):
         flags += ['-resource-dir', os.environ['RECOMP_CLANG_RESOURCE_DIR']]
     signature = hashlib.sha1('\n'.join([clang, *flags]).encode()).hexdigest()
