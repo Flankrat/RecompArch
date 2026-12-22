@@ -11,6 +11,7 @@ import os
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
 import unittest.mock
 
@@ -213,6 +214,15 @@ class ArmFunctions(unittest.TestCase):
                  0x1B000000, 0xE12FFF1C,                    # blne 1f; bx r12
                  0xE2800064, 0xE12FFF1E)                    # 1: add r0, r0, #100; bx lr
         self.run_it(0x1000, [arm_words(0x1000, *words)], [(5, 0, 6), (5, 1, 106)])
+
+    def test_code_behind_a_call_under_a_condition(self):
+        """When it isn't made, what is behind it runs, whatever it looks like"""
+        words = (0xE1A0C00E, 0xE3510000, 0x1B000001,        # mov r12, lr; cmp r1, #0; blne 1f
+                 0x00800000, 0xE12FFF1C,                    # addeq r0, r0, r0 (behind any other call taken for data); bx r12
+                 0xE2800064, 0xE12FFF1E)                    # 1: add r0, r0, #100; bx lr
+        program, _ = recompile(0x1000, [arm_words(0x1000, *words)])
+        self.assertEqual(program.functions[0x1000, False].lost, set())
+        self.run_it(0x1000, [arm_words(0x1000, *words)], [(5, 0, 10), (5, 1, 105)])
 
     def test_flags_across_calls(self):
         """A flag read after a call through a pointer, and one that a comparison under a condition leaves alone"""
@@ -433,6 +443,14 @@ class ArmFunctions(unittest.TestCase):
             program = flow.discover(flow.Image([code]), [(0x1000, False)], isa.V6K, pointers=False, gaps=False, hints=hints)
             self.assertEqual({a for a, _ in program.functions}, found)
             self.assertEqual(program.functions[0x1000, False].doors, {0x1004} if hints == (0x1004,) else set())
+
+    def test_many_hints(self):
+        """A big module's table names thousands of functions: the time grows with their number, not its square"""
+        code = arm_words(0, *(0xE2800001, 0xE12FFF1E) * 10000)       # add r0, r0, #1; bx lr
+        began = time.process_time()
+        program = flow.discover(flow.Image([code]), [], isa.V6K, pointers=False, hints=range(0, 80000, 8))
+        self.assertEqual(len(program.functions), 10000)
+        self.assertLess(time.process_time() - began, 12)            # (0.5 s; looking at every function for each took a minute)
 
     def test_same_program_same_files(self):
         entry, segments, _ = load_programs()['odd']

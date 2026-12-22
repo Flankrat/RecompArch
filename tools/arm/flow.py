@@ -380,8 +380,9 @@ class Finder:
                     before, behind = (a, i, None), a
                     if i.flow:
                         break
-                if before and before[1].flow in ('call', 'callx', 'computed-call') and before[0] + before[1].size <= at and (
+                if before and before[1].flow in ('call', 'callx', 'computed-call') and before[1].cond == ALWAYS and before[0] + before[1].size <= at and (
                         insn is None or not _is_ordinary(insn) or at in barred or insn.size == 4 and insn.word >> 24 == 0):
+                    # (not after a call under a condition: when it isn't made, the code behind it runs)
                     f.lost.add(before[0])       # (a word 00xxxxxx would be an ANDEQ and its like: never the first thing after a call)
                     break
                 if insn is None or not _is_ordinary(insn):
@@ -776,6 +777,14 @@ def discover(image, entries, arch, pointers=True, gaps=True, hints=(), progress=
     program = Program(image, arch)
     starts = {False: [], True: []}
     pending, added = [], []
+    fresh = []          # starts since settle() last ended: what they may have cut short is to be walked again
+    open_jumps = {}     # functions with a computed jump nobody could explain that follow_labels() is still to ask about
+
+    def put(key, f):
+        program.functions[key] = f
+        open_jumps.pop(key, None)
+        if f.unknown:
+            open_jumps[key] = None
 
     def add(key, why):
         if key in program.found_by or not image.is_code(key[0]) or key[0] & (1 if key[1] else 3):
@@ -784,44 +793,49 @@ def discover(image, entries, arch, pointers=True, gaps=True, hints=(), progress=
         added.append(key)
         bisect.insort(starts[key[1]], key[0])
         pending.append(key)
+        fresh.append(key)
 
     def follow():
         while pending:
             key = pending.pop()
             f = finder.walk(*key, starts[key[1]])
-            program.functions[key] = f
+            put(key, f)
             for to in f.leaves_to():
                 add(to, 'call')
 
     def settle():
-        """Functions found later cut earlier ones shorter: walk those again until nothing changes"""
+        """Functions found later cut earlier ones shorter: walk those again until nothing changes.
+        No function reaches past the next start, so a new start can cut only the one before it."""
         while True:
             follow()
-            changed = False
-            for key, f in list(program.functions.items()):
-                known = starts[key[1]]
-                k = bisect.bisect_right(known, f.entry)
-                if k < len(known) and known[k] < f.end:
-                    fresh = finder.walk(*key, known)
-                    if set(fresh.code) != set(f.code) or fresh.leaves_to() != f.leaves_to():
-                        program.functions[key] = fresh
-                        changed = True
-                        for to in fresh.leaves_to():
-                            add(to, 'call')
-            if not changed and not pending:
+            if not fresh:
                 return
-
-    def follow_labels():
-        """Functions with a computed jump nobody could explain: is there a table of labels?"""
-        again = True
-        while again:
-            again = False
-            for key, f in list(program.functions.items()):
-                if f.unknown and finder.find_labels(f, starts[key[1]], runs):
-                    fresh = program.functions[key] = finder.walk(*key, starts[key[1]])
-                    for to in fresh.leaves_to():
+            address, thumb = fresh.pop(0)
+            known = starts[thumb]
+            k = bisect.bisect_left(known, address)
+            f = program.functions.get((known[k - 1], thumb)) if k else None
+            if f and address < f.end:
+                again = finder.walk(*f.key, known)
+                if set(again.code) != set(f.code) or again.leaves_to() != f.leaves_to():
+                    put(f.key, again)
+                    for to in again.leaves_to():
                         add(to, 'call')
-                    again = True
+
+    def follow_labels(everything=True):
+        """Functions with a computed jump nobody could explain: is there a table of labels?
+        everything: ask again for those that were asked before, too (their bounds may have moved)"""
+        if everything:
+            open_jumps.update((key, None) for key, f in program.functions.items() if f.unknown)
+        while open_jumps:
+            keys = list(open_jumps)
+            open_jumps.clear()
+            for key in keys:
+                f = program.functions.get(key)
+                if f and finder.find_labels(f, starts[key[1]], runs):
+                    again = finder.walk(*key, starts[key[1]])
+                    put(key, again)
+                    for to in again.leaves_to():
+                        add(to, 'call')
             settle()
 
     runs = finder.pointer_runs()
@@ -856,11 +870,12 @@ def discover(image, entries, arch, pointers=True, gaps=True, hints=(), progress=
     for value in hints:
         added.clear()
         try_value(value, True)
-        if added:
+        if added:               # (thousands of them in a big module: no look at every function for each)
             settle()
-            follow_labels()
+            follow_labels(everything=False)
             for key in added:
                 _cover(covered, program.functions[key])
+    follow_labels()
     while pointers:
         before = len(program.found_by)
         covered = _covered(program)
