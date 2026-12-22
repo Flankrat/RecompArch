@@ -1151,14 +1151,17 @@ endif()
 # recomparch_native_shader_test: every recorded shader key in GLSL, compiled with glslang
 # (tools/native_shader_test; runtime/gx/shader_language.h).
 if(WIN32 OR LINUX)
-    add_executable(recomparch_native_shader_test tools/native_shader_test/main.cpp runtime/gx/native_shader.cpp
+    add_executable(recomparch_native_shader_test tools/native_shader_test/main.cpp
+        tools/native_shader_test/post_processing.cpp runtime/gx/native_shader.cpp runtime/gx/glsl_hlsl.cpp
+        runtime/gx/quad_shaders.cpp
         runtime/gx/shader_language.cpp runtime/gx/shadergen.cpp runtime/gx/ubershader.cpp)
-    target_include_directories(recomparch_native_shader_test PRIVATE runtime runtime/gx)
+    target_include_directories(recomparch_native_shader_test PRIVATE runtime runtime/gx ${CMAKE_BINARY_DIR}/gx)
     target_link_libraries(recomparch_native_shader_test PRIVATE recomp_shadercross)
     if(MSVC_FRONTEND)
         target_compile_options(recomparch_native_shader_test PRIVATE /EHsc /utf-8 /std:c++latest)
         target_compile_definitions(recomparch_native_shader_test PRIVATE NOMINMAX WIN32_LEAN_AND_MEAN _CRT_SECURE_NO_WARNINGS)
     else()
+        target_compile_options(recomparch_native_shader_test PRIVATE -include ${CMAKE_SOURCE_DIR}/runtime/platform/compat.h)
         target_link_options(recomparch_native_shader_test PRIVATE -static-libstdc++ -static-libgcc)
         target_link_libraries(recomparch_native_shader_test PRIVATE pthread)
     endif()
