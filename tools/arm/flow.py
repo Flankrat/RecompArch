@@ -60,10 +60,12 @@ class Segment:
 
 
 class Image:
-    """The program's memory as the file gives it."""
+    """The program's memory as the file gives it. patched: addresses of words that a loader fills in
+    while the program runs (another module's addresses); what the file has there means nothing."""
 
-    def __init__(self, segments):
+    def __init__(self, segments, patched=()):
         self.segments = sorted(segments, key=lambda s: s.address)
+        self.patched = frozenset(patched)
 
     def segment(self, address):
         for s in self.segments:
@@ -75,6 +77,8 @@ class Image:
         """An aligned or unaligned little-endian value, or None"""
         s = self.segment(address)
         if s is None or address + size > s.end or code and not s.code or constant and not s.constant:
+            return None
+        if constant and self.patched and not self.patched.isdisjoint(range(address & ~3, address + size, 4)):
             return None
         at = address - s.address
         return int.from_bytes(s.data[at:at + size], 'little')
@@ -133,6 +137,7 @@ class Program:
     arch: frozenset
     functions: dict = field(default_factory=dict)   # (address, thumb) -> Function
     found_by: dict = field(default_factory=dict)    # (address, thumb) -> entry, call, pointer or gap
+    pointed: set = field(default_factory=set)       # values found that point into a known function's middle
 
     def bytes_of_code(self):
         seen = set()
@@ -564,17 +569,21 @@ class Finder:
         return bool(f.tails or f.falls) or any(i.flow in ('return', 'computed') for i in f.code.values())
 
 
-def discover(image, entries, arch, pointers=True, gaps=True, progress=None):
-    """-> Program with every function that can be found"""
+def discover(image, entries, arch, pointers=True, gaps=True, hints=(), progress=None):
+    """-> Program with every function that can be found. entries are believed. hints are values that
+    point to code (bit 0: Thumb), from a relocation table for instance: a function, or a place inside
+    one. pointers: look at everything the code loads and the data holds; not for a module with
+    a relocation table, where those are no addresses yet."""
     finder = Finder(image, arch)
     program = Program(image, arch)
     starts = {False: [], True: []}
-    pending = []
+    pending, added = [], []
 
     def add(key, why):
         if key in program.found_by or not image.is_code(key[0]) or key[0] & (1 if key[1] else 3):
             return
         program.found_by[key] = why
+        added.append(key)
         bisect.insort(starts[key[1]], key[0])
         pending.append(key)
 
@@ -613,11 +622,21 @@ def discover(image, entries, arch, pointers=True, gaps=True, progress=None):
         key = value & ~1, thumb
         if key in program.found_by or not image.is_code(key[0]) or 'THUMB' not in arch and thumb:
             return
-        if _inside(program, key, covered):
+        if key[0] in covered:       # inside a known function: a place to enter it, or no pointer at all
+            if covered[key[0]] is thumb:
+                program.pointed.add(value)
             return
         if finder.plausible(*key, starts[thumb]) is not None:
             add(key, 'pointer')
 
+    covered = _covered(program)
+    for value in hints:
+        added.clear()
+        try_value(value)
+        if added:
+            settle()
+            for key in added:
+                _cover(covered, program.functions[key])
     while pointers:
         before = len(program.found_by)
         covered = _covered(program)
@@ -647,7 +666,7 @@ def discover(image, entries, arch, pointers=True, gaps=True, progress=None):
 def _find_doors(program):
     """Addresses of instructions inside a function that the program makes or loads: a jump to where a
     pointer says may land there. (Between two instructions of the same kind: else it is a number.)"""
-    values = set()
+    values = set(program.pointed)
     for f in program.functions.values():
         values |= f.made | {v | 1 for v in f.made}
         values.update(program.image.read(a, 4) or 0 for a in f.literals)
@@ -659,17 +678,16 @@ def _covered(program):
     """Address -> which state's code covers it"""
     out = {}
     for f in program.functions.values():
-        for a, i in f.code.items():
-            for k in range(0, i.size, 2):
-                out[a + k] = f.thumb
-        for a in f.literals:
-            out[a] = out[a + 2] = None
+        _cover(out, f)
     return out
 
 
-def _inside(program, key, covered):
-    """Whether a value points into the middle of known code of the other kind, or into a constant"""
-    return key[0] in covered and covered[key[0]] is not key[1]
+def _cover(out, f):
+    for a, i in f.code.items():
+        for k in range(0, i.size, 2):
+            out[a + k] = f.thumb
+    for a in f.literals:
+        out[a] = out[a + 2] = None
 
 
 def _fill_gaps(program, finder, starts, add, settle):

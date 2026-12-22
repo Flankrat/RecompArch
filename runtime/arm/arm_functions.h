@@ -57,6 +57,8 @@ struct ArmCode
     std::vector<uint32_t> bases;            // where the movable modules are, by number
     struct Loaded { const ArmModule* module; uint32_t base; };
     std::vector<Loaded> loaded;
+    // The scheduler's turn: called with c->ticks below 0; adds new ones, and may let others run first
+    void (*tick)(ArmCtx* c) = nullptr;
 
     void Add(const ArmModule& module, uint32_t base = 0);
     void Remove(const ArmModule& module);
@@ -78,9 +80,6 @@ private:
 // Runs from c->r[15] until the program goes to `stop` (an address no code has), or to a place
 // nobody recompiled: false then, and c->r[15] says where.
 bool arm_run(ArmCtx* c, uint32_t stop);
-
-// The scheduler's turn: the console defines it. Called with c->ticks below 0; adds new ones.
-void arm_tick(ArmCtx* c);
 
 // A call or jump to an address only known now. If no function begins there, c->r[15] keeps the
 // address and everybody leaves, down to arm_run().
@@ -108,7 +107,7 @@ inline void arm_call(ArmCtx* c, uint32_t to)
 #define ARM_TAIL(f, address)                                      \
     do                                                            \
     {                                                             \
-        if (__builtin_expect(c->ticks < 0, 0)) arm_tick(c);       \
+        if (__builtin_expect(c->ticks < 0, 0)) c->code->tick(c);  \
         ARM_MUSTTAIL f(c, 0);                                     \
     } while (0)
 #define ARM_TAIL_TO(address)                                      \
@@ -117,7 +116,7 @@ inline void arm_call(ArmCtx* c, uint32_t to)
         uint32_t begin;                                           \
         const ArmFunction next = arm_find(c, (address), &begin);  \
         if (!next) return;                                        \
-        if (__builtin_expect(c->ticks < 0, 0)) arm_tick(c);       \
+        if (__builtin_expect(c->ticks < 0, 0)) c->code->tick(c);  \
         ARM_MUSTTAIL next(c, begin);                              \
     } while (0)
 #else
@@ -131,7 +130,7 @@ inline void arm_call(ArmCtx* c, uint32_t to)
     {                                           \
         c->ticks -= k;                          \
         k = 0;                                  \
-        if (__builtin_expect(c->ticks < 0, 0)) arm_tick(c); \
+        if (__builtin_expect(c->ticks < 0, 0)) c->code->tick(c); \
     } while (0)
 
 // The register macros of arm_state.h for registers in local variables

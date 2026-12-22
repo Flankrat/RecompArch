@@ -63,7 +63,7 @@ MAIN = '''
 #include "console.h"
 extern const ArmModule test_program;
 static int64_t given;
-void arm_tick(ArmCtx* c) { c->ticks += 1000; given += 1000; }
+static void GiveTime(ArmCtx* c) { c->ticks += 1000; given += 1000; }
 struct Part { uint32_t address; const char* hex; };
 struct Want { uint32_t which, x, value; };
 #include "data.inc"
@@ -73,6 +73,7 @@ int main()
     for (const Part& p : parts)
         for (uint32_t i = 0; p.hex[2 * i]; i++) { unsigned b; std::sscanf(p.hex + 2 * i, "%2x", &b); m.mem[p.address + i] = (uint8_t)b; }
     ArmCode code;
+    code.tick = GiveTime;
     code.Add(test_program, base);
     m.cpu.code = &code;
     int bad = 0;
@@ -216,6 +217,25 @@ class ArmFunctions(unittest.TestCase):
                 with open(os.path.join(d, 'code_000.cpp'), encoding='utf-8') as f:
                     # exact_flags: whoever called this function might read them after it
                     self.assertEqual('c->z =' in f.read(), exact)
+
+    def test_a_loader_fills_words_in(self):
+        """A word the loader fills in is read while the program runs, never taken from the file"""
+        code = arm_words(0x1000, 0xE59F0000, 0xE12FFF1E, 0x12345678)       # ldr r0, [pc]; bx lr; the word
+        for patched, folded in ((), True), ((0x1008,), False):
+            program = flow.discover(flow.Image([code], patched), [(0x1000, False)], isa.V6K)
+            with tempfile.TemporaryDirectory() as d:
+                emit_functions.write(program, d, emit_functions.Options(header='console.h'))
+                with open(os.path.join(d, 'code_000.cpp'), encoding='utf-8') as f:
+                    self.assertEqual('0x12345678u' in f.read(), folded)
+
+    def test_hints(self):
+        """What a relocation table points to: functions nobody calls, and places inside known ones"""
+        code = arm_words(0x1000, 0xE3A00001, 0xE12FFF1E,                    # mov r0, #1; bx lr
+                         0xE1A00000, 0xE1A00000, 0xE0800000, 0xE12FFF1E)    # nop; nop; add r0, r0, r0; bx lr
+        for hints, found in (((), {0x1000}), ((0x1010,), {0x1000, 0x1010}), ((0x1004,), {0x1000})):
+            program = flow.discover(flow.Image([code]), [(0x1000, False)], isa.V6K, pointers=False, gaps=False, hints=hints)
+            self.assertEqual({a for a, _ in program.functions}, found)
+            self.assertEqual(program.functions[0x1000, False].doors, {0x1004} if hints == (0x1004,) else set())
 
     def test_same_program_same_files(self):
         entry, segments, _ = load_programs()['odd']
