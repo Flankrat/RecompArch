@@ -26,6 +26,12 @@
 
 #include "ee_float.h"
 
+struct MipsCode; // the tables of compiled code (runtime/mips/mips_code.h)
+namespace vu
+{
+struct Machine;
+}
+
 namespace ee
 {
 // A 128-bit register, seen as lanes of any size. Ordinary instructions use and write only d[0] and
@@ -75,9 +81,16 @@ struct State
     bool acc_over; // the accumulator came from an overflow (see FMulAdd)
     uint32_t cop0[32];
     uint32_t pc;
-    uint64_t cycles;
-    uint64_t until; // compiled code comes back to the caller at this cycle at the latest (0: at once)
+    int64_t cycles;
+    int64_t limit;    // compiled code comes back to the caller at this cycle at the latest (0: at once)
+    // Compiled code's part (runtime/mips/mips_state.h, mips_code.h):
+    uint8_t* code_ok;     // which functions still match what is in memory
+    uint32_t* code_move;  // how far each piece lies from where it was built for
+    uint32_t interp_next; // not used here
+    MipsCode* code;
+    uint64_t interpreted; // instructions the interpreter ran
     Bus bus;
+    vu::Machine* vu[2]; // the vector units (nullptr: not there, their instructions trap)
     void* user;
     void (*trap)(State& s, Trap what, uint32_t word);
 };
@@ -778,31 +791,29 @@ EE_FN(c_eq_s) { SetC(s, FOrder(FS_) == FOrder(FT_)); }
 EE_FN(c_lt_s) { SetC(s, FOrder(FS_) < FOrder(FT_)); }
 EE_FN(c_le_s) { SetC(s, FOrder(FS_) <= FOrder(FT_)); }
 
-// --- vector unit 0 as a coprocessor: not there yet, says so instead of guessing ---
-#define EE_LATER(name) \
-    EE_FN(name) { s.trap(s, Trap::Unimplemented, i); }
-EE_LATER(qmfc2)
-EE_LATER(cfc2)
-EE_LATER(qmtc2)
-EE_LATER(ctc2)
-EE_LATER(lqc2)
-EE_LATER(sqc2)
-EE_LATER(vu0_macro)
-// Coprocessor 0's condition is "all DMA channels asked about are done"; coprocessor 2's "VU1 runs".
-// Without those units: done, and not running.
+// --- vector unit 0 as a coprocessor (ee_vu.cpp) ---
+void op_qmfc2(State& s, uint32_t i);
+void op_cfc2(State& s, uint32_t i);
+void op_qmtc2(State& s, uint32_t i);
+void op_ctc2(State& s, uint32_t i);
+void op_lqc2(State& s, uint32_t i);
+void op_sqc2(State& s, uint32_t i);
+void op_vu0_macro(State& s, uint32_t i);
+bool Vu1Runs(State& s);
+// Coprocessor 0's condition is "all DMA channels asked about are done" (without that unit: yes);
+// coprocessor 2's is "VU1 runs".
 EE_COND(bc0f, ((void)a, false))
 EE_COND(bc0t, ((void)a, true))
 EE_COND(bc0fl, ((void)a, false))
 EE_COND(bc0tl, ((void)a, true))
-EE_COND(bc2f, ((void)a, true))
-EE_COND(bc2t, ((void)a, false))
-EE_COND(bc2fl, ((void)a, true))
-EE_COND(bc2tl, ((void)a, false))
+EE_COND(bc2f, ((void)a, !Vu1Runs(s)))
+EE_COND(bc2t, ((void)a, Vu1Runs(s)))
+EE_COND(bc2fl, ((void)a, !Vu1Runs(s)))
+EE_COND(bc2tl, ((void)a, Vu1Runs(s)))
 
 #undef FS_
 #undef FT_
 #undef FD_
-#undef EE_LATER
 #undef EE_TRAPIF
 #undef EE_LANES
 #undef EE_ALU32

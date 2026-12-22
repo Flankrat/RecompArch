@@ -8,6 +8,8 @@
 #include <cstring>
 #include <utility>
 
+#include "mips/mips_code.h"
+
 using namespace ee;
 
 namespace
@@ -20,23 +22,31 @@ std::string Hex(uint32_t v)
     std::snprintf(t, sizeof t, "%08x", v);
     return t;
 }
+// Unit 0's memories are 4 KB each and repeat.
+uint32_t VuAt(uint32_t p) { return p & ((p & 0x8000) ? 0xFFFF : 0x4FFF); }
 } // namespace
 
-TestMachine::TestMachine() : ram_(RAM_SIZE), scratch_(SCRATCH_SIZE), hardware_(0x10000), iop_(IOP_RAM)
+TestMachine::TestMachine() : ram_(RAM_SIZE), scratch_(SCRATCH_SIZE), hardware_(0x10000), iop_(IOP_RAM), vu_memory_(0x10000)
 {
+    // unit 0's program and data, unit 1's program and data, as they lie at 0x11000000
+    vu::Reset(vu_[0], 0, &vu_memory_[0x4000], &vu_memory_[0]);
+    vu::Reset(vu_[1], 1, &vu_memory_[0xC000], &vu_memory_[0x8000]);
+    vu_[0].other = &vu_[1];
+    s_.vu[0] = &vu_[0], s_.vu[1] = &vu_[1];
     s_.bus = {ram_.data(), scratch_.data(), this, ReadHardware, WriteHardware};
     s_.user = this;
     s_.trap = Trapped;
-    s_.until = ~0ull;
+    s_.limit = INT64_MAX;
     threads_.resize(1);
 }
+TestMachine::~TestMachine() { mips_code_free(&s_); }
 
 void TestMachine::Fail(const std::string& why)
 {
     if (problem.empty())
         problem = why + " (at " + Hex(s_.pc) + ", called from " + Hex(s_.r[31].w[0]) + ")";
     done_ = true;
-    s_.until = 0;
+    s_.limit = 0;
 }
 
 void TestMachine::ReadHardware(void* user, uint32_t address, void* out, uint32_t size)
@@ -46,6 +56,8 @@ void TestMachine::ReadHardware(void* user, uint32_t address, void* out, uint32_t
     std::memset(out, 0, size);
     if (p >= 0x10000000 && p - 0x10000000 + size <= m.hardware_.size())
         std::memcpy(out, &m.hardware_[p - 0x10000000], size);
+    if (p >= 0x11000000 && p < 0x11010000)
+        std::memcpy(out, &m.vu_memory_[VuAt(p)], size);
     if (p == 0x10000000) // timer 0 counts
         std::memcpy(out, &m.s_.cycles, std::min(size, 4u));
 }
@@ -55,17 +67,20 @@ void TestMachine::WriteHardware(void* user, uint32_t address, const void* in, ui
     const uint32_t p = address & 0x1FFFFFFF;
     if (p >= 0x10000000 && p - 0x10000000 + size <= m.hardware_.size())
         std::memcpy(&m.hardware_[p - 0x10000000], in, size);
+    if (p >= 0x11000000 && p < 0x11010000)
+        std::memcpy(&m.vu_memory_[VuAt(p)], in, size);
 }
 
-bool TestMachine::Run(const ps2::Program& program, const CompiledCode* compiled, uint64_t max_instructions)
+bool TestMachine::Run(const ps2::Program& program, const MipsPiece* compiled, uint64_t max_instructions)
 {
     for (const auto& seg : program.segments)
         if (uint8_t* to = Plain(s_, seg.address))
             std::memcpy(to, seg.data.data(), seg.data.size());
     Put32(EXIT_STUB, 0x24030023); // li v1, ExitThread
     Put32(EXIT_STUB + 4, 0x0000000C);
-    compiled_ = compiled;
-    max_ = max_instructions;
+    if (compiled && (!mips_code_init(&s_) || !mips_code_add(&s_, compiled)))
+        return Fail("no memory for the compiled code's tables"), false;
+    max_ = (int64_t)max_instructions;
     threads_.push_back({});
     threads_[1].status = RUN;
     threads_[1].priority = threads_[1].initial_priority = 1;
@@ -79,20 +94,18 @@ void TestMachine::Loop(uint32_t end_pc)
 {
     while (!done_ && s_.pc != end_pc)
     {
-        const uint32_t n = compiled_ ? (s_.pc - compiled_->base) / 4 : 0;
-        if (compiled_ && n < compiled_->count && (s_.pc & 3) == 0 && compiled_->entry[n])
+        if (const MipsFn fn = s_.code ? mips_code_find(&s_, s_.pc) : nullptr)
         {
-            s_.until = s_.cycles + 100000;
-            compiled_->entry[n](s_);
+            s_.limit = s_.cycles + 100000;
+            fn(&s_);
         }
         else
         {
-            if (compiled_)
-                missed[s_.pc]++;
+            missed[s_.pc]++;
             interpreted += InterpretBlock(s_);
         }
-        instructions = s_.cycles;
-        if (instructions > max_)
+        instructions = (uint64_t)s_.cycles;
+        if (s_.cycles > max_)
             Fail("still running after " + std::to_string(max_) + " instructions");
         if (!to_main_.empty())
             Interrupts();
@@ -178,7 +191,7 @@ void TestMachine::Schedule()
         if (std::none_of(threads_.begin(), threads_.end(), [](const Thread& t) { return t.status & (WAIT | SUSPEND); }))
         {
             done_ = true; // every thread has ended: so has the program
-            s_.until = 0;
+            s_.limit = 0;
             return;
         }
         if (to_main_.empty())
@@ -267,7 +280,7 @@ void TestMachine::Syscall(int32_t number)
     {
     case 4: // Exit
         done_ = true;
-        s_.until = 0;
+        s_.limit = 0;
         return;
     case 16: case 18: // Add(Intc|Dmac)Handler(cause, func, before, arg)
         handlers_.push_back({(uint32_t)handlers_.size() + 1, a0, a1, Arg(3), n == 18});
@@ -383,9 +396,11 @@ void TestMachine::Syscall(int32_t number)
         v = -1;
         if (thread_ok && a0 == current_)
         {
-            Set32(s_, 2, a0);
-            Leave(SUSPEND);
-            return Schedule();
+            // The console only notes it: the thread runs on, called "suspended", until it next waits
+            // (ps2autotests kernel/ee/thread/suspend).
+            threads_[a0].status = SUSPEND;
+            v = (int32_t)a0;
+            break;
         }
         if (thread_ok && !(threads_[a0].status & (DORMANT | SUSPEND)))
         {
@@ -474,7 +489,12 @@ void TestMachine::Syscall(int32_t number)
                 Put32(a1 + k * 4, words[k]);
         }
         break;
-    case 2: case 100: case 104: case 112: case 113: case 120: // screen mode, cache, GS mask, SifSetDChain
+    case 2: case 104: case 112: case 113: case 120: // screen mode, cache, GS mask, SifSetDChain
+        break;
+    case 100: // FlushCache(2: forget the instructions): a program that changed its own code calls it, and
+              // it has to, or the console would go on with the old ones. So compiled code looks again here.
+        if (a0 == 2 && s_.code)
+            std::memset(s_.code_ok, 0, s_.code->funcs);
         break;
     case 74: // SetOsdConfigParam: language, clock and screen settings, one word
         settings_ = U32(a0);
@@ -593,5 +613,8 @@ void TestMachine::Interrupts()
     }
     in_interrupt_ = false;
     if (current_)
+    {
+        threads_[current_].status = RUN; // (a thread that had suspended itself is an ordinary one again)
         Schedule();
+    }
 }

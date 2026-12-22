@@ -10,27 +10,23 @@
 #include <string>
 #include <vector>
 
-#include "ps2/ee_interp.h"
+#include "ps2/ee_mips.h"
 #include "ps2/ps2_elf.h"
-
-// Compiled code of one program: for the instruction at `base` + 4 * n, the function that can be
-// entered there (nullptr: none). It runs from s.pc and leaves with s.pc set.
-struct CompiledCode
-{
-    uint32_t base = 0, count = 0;
-    void (*const* entry)(ee::State&) = nullptr;
-};
+#include "ps2/vu.h"
 
 class TestMachine
 {
 public:
     TestMachine();
+    ~TestMachine();
+    TestMachine(const TestMachine&) = delete;
     // Runs the program until it ends. False when it got stuck or did something unknown (`problem`).
-    bool Run(const ps2::Program& program, const CompiledCode* compiled, uint64_t max_instructions);
+    // `compiled`: the program's code as tools/ps2/ee_translate.py wrote it, or nullptr.
+    bool Run(const ps2::Program& program, const MipsPiece* compiled, uint64_t max_instructions);
 
     std::string output, problem;
     uint64_t interpreted = 0, instructions = 0;
-    std::map<uint32_t, uint64_t> missed; // where the interpreter had to start, and how often (with compiled code)
+    std::map<uint32_t, uint64_t> missed; // where the interpreter had to start, and how often
 
 private:
     struct Context // what a thread switch exchanges
@@ -86,9 +82,9 @@ private:
     uint32_t Arg(int n) const { return s_.r[4 + n].w[0]; }
 
     ee::State s_{};
-    std::vector<uint8_t> ram_, scratch_, hardware_, iop_;
-    const CompiledCode* compiled_ = nullptr;
-    uint64_t max_ = 0;
+    std::vector<uint8_t> ram_, scratch_, hardware_, iop_, vu_memory_;
+    vu::Machine vu_[2];
+    int64_t max_ = 0;
     bool done_ = false, in_interrupt_ = false;
     std::vector<Thread> threads_; // by id; 0 unused
     std::vector<Semaphore> semas_;

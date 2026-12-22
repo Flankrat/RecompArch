@@ -1,12 +1,15 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""The instruction table of the PlayStation 2's main processor (the R5900, "Emotion Engine").
+"""The PlayStation 2's main processor (the R5900, "Emotion Engine") for the MIPS front end.
 
-One row per instruction: how to recognise it (mask, value), its name, and what it does to the
-flow of the program. Two readers use the same table, so they can't disagree:
-  * the build tools (Python): `lookup(word)` says what an instruction is, and the emitted C++ calls
-    the function of the same name, `ee::op_<name>`, in runtime/ps2/ee_ops.h;
-  * the interpreter that takes over where no compiled code exists (C++): runtime/ps2/ee_isa.inc is
-    this table written out as C++. A test fails when the two differ.
+  R5900        the processor: its table and its plugs, for flow.py and emit.py
+  TABLE        [(name, mask, value, flow)], every instruction, MIPS I ones included
+  lookup(word) the table's row of a word, or None
+
+One table, two readers, so they can't disagree: generated code calls the function of the same name,
+`ee::op_<name>`, in runtime/ps2/ee_ops.h, and so does the interpreter that takes over where no
+compiled code exists; runtime/ps2/ee_isa.inc is the table written out for it (a test compares them).
+The MIPS I instructions are in it too because they mean something else here: registers are 128 bits
+wide and a 32-bit result fills 64 of them with its sign.
 
 The R5900 is a 64-bit MIPS III processor with some instructions left out (no 64-bit multiply and
 divide, no LL/SC, no double-precision floats) and many added (128-bit registers and the multimedia
@@ -18,7 +21,14 @@ Usage:
   python tools/mips/r5900.py --decode 70a41234                say what one word is
 """
 import argparse
+import os
 import sys
+
+if __package__:
+    from . import isa
+else:   # run as a program
+    sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+    from mips import isa
 
 # What an instruction does to the flow of the program.
 PLAIN = "PLAIN"      # goes on with the next instruction
@@ -26,13 +36,13 @@ BRANCH = "BRANCH"    # to a fixed address or on; the next instruction (the delay
 LIKELY = "LIKELY"    # the same, but the delay slot runs only when the branch is taken
 JUMP = "JUMP"        # always to a fixed address (j, jal), after the delay slot
 JUMPREG = "JUMPREG"  # to an address in a register (jr, jalr), after the delay slot
-TRAP = "TRAP"        # may leave to the system (syscall, break, eret, trap-if, additions that check overflow)
+TRAP = "TRAP"        # may leave to the system (syscall, break, eret, trap-if, additions that check overflow, vector unit 0)
 
-ROWS = []  # (name, mask, value, flow)
+TABLE = []  # (name, mask, value, flow)
 
 
 def _add(name, mask, value, flow=PLAIN):
-    ROWS.append((name, mask, value, flow))
+    TABLE.append((name, mask, value, flow))
 
 
 def _group(names, shift, mask, value, flow=PLAIN):
@@ -131,8 +141,9 @@ _group("max_s min_s", 0, _FS, 0x46000028)
 _group("c_f_s - c_eq_s - c_lt_s - c_le_s", 0, _FS, 0x46000030)
 _add("cvt_s_w", _FS, 0x46800020)
 
-# --- COP2 (opcode 0x12): vector unit 0 used as a coprocessor. Its calculations (bit 25 set) are one
-# row until the vector units' own table exists; running one stops with a message (so all are TRAP). ---
+# --- COP2 (opcode 0x12): vector unit 0 used as a coprocessor. Its calculations (bit 25 set) are one row
+# here: runtime/ps2/vu_isa.inc tells them apart. All count as able to trap: the unit may be missing, or
+# run a program that never ends. ---
 _add("qmfc2", _CO, 0x48200000, TRAP)
 _add("cfc2", _CO, 0x48400000, TRAP)
 _add("qmtc2", _CO, 0x48A00000, TRAP)
@@ -141,25 +152,94 @@ _group("bc2f bc2t", 16, 0xFFFF0000, 0x49000000, BRANCH)
 _group("bc2fl bc2tl", 16, 0xFFFF0000, 0x49020000, LIKELY)
 _add("vu0_macro", 0xFE000000, 0x4A000000, TRAP)
 
-_BY_OPCODE = [[] for _ in range(64)]
-for _row in ROWS:
-    _BY_OPCODE[_row[2] >> 26].append(_row)
+
+# ---- the same table for flow.py and emit.py ----
+# Which general registers an instruction reads and writes. Only the finder looks (at address
+# arithmetic before a jump table, at function pointers put together by two instructions), so "none"
+# is a safe answer for the rest; the multimedia set all writes rd.
+isa.FORMS.update({"mult,d": ("st", "d", ""), "quad": ("st", "d", "")})
+_FORM = {}
+for _names, _form in [
+        ("sll srl sra dsll dsrl dsra dsll32 dsrl32 dsra32", "d,t,sa"), ("sllv srlv srav dsllv dsrlv dsrav", "d,t,s"),
+        ("addu subu and or xor nor slt sltu daddu dsubu add sub dadd dsub movz movn", "d,s,t"),
+        ("addiu slti sltiu addi daddi daddiu", "t,s,imm"), ("andi ori xori", "t,s,uimm"), ("lui", "t,uimm"),
+        ("lb lbu lh lhu lw lwu ld lq", "load"), ("lwl lwr ldl ldr", "loadpart"),
+        ("sb sh sw sd sq swl swr sdl sdr", "store"), ("lwc1 lqc2", "copload"), ("swc1 sqc2", "copstore"),
+        ("mult multu mult1 multu1 madd maddu madd1 maddu1", "mult,d"), ("div divu div1 divu1", "s,t"),
+        ("mfhi mflo mfhi1 mflo1 mfsa", "d"), ("mthi mtlo mthi1 mtlo1 mtsa mtsab mtsah", "s"),
+        ("mfc0 mfc1 cfc1 qmfc2 cfc2", "mfc"), ("mtc0 mtc1 ctc1 qmtc2 ctc2", "mtc"),
+        ("jr", "jr"), ("jalr", "jalr"), ("j", "target"), ("jal", "target,link"),
+        ("beq bne beql bnel", "s,t,rel"), ("blez bgtz blezl bgtzl bltz bgez bltzl bgezl", "s,rel"),
+        ("bltzal bgezal bltzall bgezall", "s,rel,link")]:
+    for _n in _names.split():
+        _FORM[_n] = _form
+_MEM = {"b": 1, "h": 2, "w": 4, "d": 8, "q": 16}
+
+
+def _row(name, mask, value, flow):
+    form = _FORM.get(name, "quad" if value >> 26 == 0x1C else "none")
+    kind = {BRANCH: "branch", LIKELY: "branch", JUMP: "call" if name == "jal" else "jump",
+            JUMPREG: "call_reg" if name == "jalr" else "jump_reg"}.get(flow)
+    if name in ("syscall", "break", "eret"):
+        kind = "eret" if name == "eret" else "trap"
+    elif name in ("ei", "mtc0"):
+        kind = "sync"   # interrupts may be allowed from here on
+    mem = None
+    if form in ("load", "loadpart", "store", "copload", "copstore"):
+        size = 4 if name.endswith("c1") else 16 if name.endswith("c2") else _MEM[name[1]]
+        mem = (size, form == "load" and name[-1] != "u", form in ("store", "copstore"))
+    return isa.Row(name, mask, value, form, flow=kind, likely=flow == LIKELY, mem=mem, traps=flow == TRAP and kind is None)
+
+
+def _call(insn):
+    return f"ee::op_{insn.op}(*s, 0x{insn.word:08X}u)"
+
+
+def _goes_on(insn, ctx):
+    """C text of the address the program goes on at after `insn`."""
+    if not ctx.slot:
+        return f"0x{insn.pc + 4 & 0xFFFFFFFF:X}u"
+    jump, end = ctx.block.insns[-2], f"0x{ctx.block.end & 0xFFFFFFFF:X}u"
+    if jump.flow in ("jump_reg", "call_reg"):
+        return "to"
+    if jump.flow != "branch" or jump.likely:
+        return f"0x{jump.target:X}u"
+    return f"(taken ? 0x{jump.target:X}u : {end})"
+
+
+def emit(insn, ctx):
+    """The meaning plug: every instruction is a call to its function. What can trap leaves the
+    compiled code when the system changed where the program goes on."""
+    call = _call(insn) + ";"
+    # What looks at the clock, or at vector unit 0 (which is brought up to it), needs the exact time: the
+    # block has charged instructions that haven't run yet. They are given back meanwhile.
+    before, after = (f"MIPS_CYCLES(s, -{ctx.left}); ", f" MIPS_CYCLES(s, {ctx.left});") if ctx.left else ("", "")
+    if insn.op == "mfc0":
+        return [before + call + after]
+    if insn.flow not in ("trap", "eret") and not insn.row.traps:
+        return [call]
+    if insn.flow in ("trap", "eret"):   # (the writer has set where a trap goes on)
+        return [f"{before}{call} return;"]
+    return [f"{{ const uint32_t next = {_goes_on(insn, ctx)}; s->pc = next; {before}{call}",
+            f"  if (s->pc != next || s->limit == 0) return;{after} }}"]
+
+
+def _condition(insn, ctx):
+    if insn.word >> 26 == 0x12:   # (bc2f and friends ask whether vector unit 1 runs)
+        return f"EeOnTime<ee::op_{insn.op}>(*s, 0x{insn.word:08X}u, {ctx.left})"
+    return _call(insn)
+
+
+R5900 = isa.Variant("R5900", ["R5900"], [_row(*_r) for _r in TABLE], bits=64, emit=emit,
+                    condition=_condition, headers=())
 
 
 def lookup(word):
     """(name, mask, value, flow) of an instruction word, or None when the R5900 has no such one."""
-    for row in _BY_OPCODE[word >> 26]:
+    for row in TABLE:
         if word & row[1] == row[2]:
             return row
     return None
-
-
-def branch_target(word, pc):
-    """Where a BRANCH, LIKELY or JUMP instruction at `pc` goes."""
-    if word >> 26 in (2, 3):
-        return (pc + 4) & 0xF0000000 | (word & 0x03FFFFFF) << 2
-    offset = (word & 0xFFFF) - (0x10000 if word & 0x8000 else 0)
-    return (pc + 4 + offset * 4) & 0xFFFFFFFF
 
 
 def inc_text():
@@ -167,7 +247,7 @@ def inc_text():
     out = ["// SPDX-License-Identifier: GPL-3.0-or-later",
            "// Written by tools/mips/r5900.py --inc; don't edit it here, change the table there.",
            "// EE_OP(name, mask, value, flow)"]
-    out += [f"EE_OP({n}, 0x{m:08X}u, 0x{v:08X}u, {f})" for n, m, v, f in ROWS]
+    out += [f"EE_OP({n}, 0x{m:08X}u, 0x{v:08X}u, {f})" for n, m, v, f in TABLE]
     return "\n".join(out) + "\n"
 
 

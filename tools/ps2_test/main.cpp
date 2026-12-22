@@ -3,11 +3,13 @@
 // recomparch_ps2_test: checks the PlayStation 2 family's groundwork.
 //   recomparch_ps2_test
 //       the checks that need no files: floating point against results recorded on a real console
-//       (fpu_hardware.inc) and against PCSX2's exact floats (fpu_pcsx2.inc), the multimedia set, small
-//       programs in the interpreter, the file readers on made-up files, damaged ones included
-//   recomparch_ps2_test --program P.elf [--expected P.expected] [--compiled P.so] [--show]
+//       (fpu_hardware.inc, vu_hardware.inc) and against PCSX2's exact floats (fpu_pcsx2.inc), the multimedia
+//       set, small programs in the interpreter and on the vector units, the file readers on made-up
+//       files, damaged ones included
+//   recomparch_ps2_test --program P.elf [--expected P.expected] [--compiled P.so] [--interpreted LIST] [--show]
 //       runs a whole test program (ps2autotests) and compares what it prints with what it printed on
-//       a real console; with --compiled its code comes from a library made by tools/ps2/ee_translate.py
+//       a real console; with --compiled its code comes from a library made by tools/ps2/ee_translate.py;
+//       --interpreted writes where the interpreter had to start, and how often
 //   recomparch_ps2_test --module M.irx
 //       reads an I/O processor module and says what is in it
 #include <algorithm>
@@ -22,19 +24,22 @@
 #include <dlfcn.h>
 #endif
 
+#include "ps2/ee_float4.h"
 #include "test_kernel.h"
 
 using namespace ee;
 
-namespace
-{
-int g_checks = 0, g_failed = 0;
+static int g_checks = 0, g_failed = 0;
 void Check(bool ok, const std::string& what)
 {
     g_checks++;
     if (!ok && ++g_failed <= 40)
         std::printf("FAILED: %s\n", what.c_str());
 }
+void TestVectorUnits(); // vu_test.cpp
+
+namespace
+{
 std::string Hex(uint64_t v, int digits = 8)
 {
     char t[24];
@@ -105,6 +110,45 @@ void TestFloats()
                 slow / 20000.0);
 }
 
+// Four at a time (ee_float4.h) against one at a time.
+void TestFloats4()
+{
+    std::mt19937 rng(4);
+    auto number = [&]() -> uint32_t {
+        const uint32_t x = rng();
+        switch (rng() % 8)
+        {
+        case 0: return x;
+        case 1: return x & 0xFF800000;
+        case 2: return x & ~0u << (rng() % 24);
+        case 3: return (x & 0x807FFFFF) | (rng() % 4) << 23; // the smallest
+        case 4: return x | 0x7F000000;                       // the biggest
+        case 5: return (x & FSIGN) | FMAX;
+        default: return (x & 0x807FFFFF) | (112 + rng() % 30) << 23;
+        }
+    };
+    int differs = 0;
+    for (int n = 0; n < 500000; n++)
+    {
+        U4 a, b, acc, over;
+        for (int k = 0; k < 4; k++)
+        {
+            a[k] = number(), acc[k] = number(), over[k] = rng() % 8 ? 0 : ~0u;
+            b[k] = rng() % 6 ? number() : a[k] ^ (rng() % 3) ^ (rng() & FSIGN); // nearly the same: the sum gets short
+        }
+        const Float4 got[4] = {FAdd4(a, b), FMul4(a, b), FMulAdd4(acc, over, a, b, false), FMulAdd4(acc, over, a, b, true)};
+        for (int k = 0; k < 4; k++)
+        {
+            const FloatResult want[4] = {FAdd(a[k], b[k]), FMul(a[k], b[k]), FMulAdd(acc[k], over[k], a[k], b[k], false),
+                                         FMulAdd(acc[k], over[k], a[k], b[k], true)};
+            for (int op = 0; op < 4; op++)
+                differs += got[op].v[k] != want[op].v || got[op].over[k] != ((want[op].flags & F_OVER) ? ~0u : 0) ||
+                           got[op].under[k] != ((want[op].flags & F_UNDER) ? ~0u : 0);
+        }
+    }
+    Check(differs == 0, "four floats at once give " + std::to_string(differs) + " results other than one at a time");
+}
+
 // --- single instructions ---
 struct Bench
 {
@@ -117,7 +161,7 @@ struct Bench
         s.bus = {ram.data(), scratch.data(), this, nullptr, nullptr};
         s.user = this;
         s.trap = [](State& st, Trap what, uint32_t) { ((Bench*)st.user)->traps++, ((Bench*)st.user)->last = what; };
-        s.until = ~0ull;
+        s.limit = INT64_MAX;
     }
     void Put(uint32_t at, std::initializer_list<uint32_t> words)
     {
@@ -410,7 +454,7 @@ std::vector<std::string> Lines(const std::string& text)
         v.pop_back();
     return v;
 }
-int RunProgram(const std::string& path, const std::string& expected, const std::string& library, bool show)
+int RunProgram(const std::string& path, const std::string& expected, const std::string& library, const std::string& starts, bool show)
 {
     std::vector<uint8_t> file, want;
     if (!ReadFile(path, file))
@@ -419,23 +463,20 @@ int RunProgram(const std::string& path, const std::string& expected, const std::
     std::string error;
     if (!ps2::ReadProgram(file, program, error))
         return std::printf("%s: %s\n", path.c_str(), error.c_str()), 2;
-    CompiledCode code;
-#if !defined(_WIN32)
+    const MipsPiece* code = nullptr;
     if (!library.empty())
     {
+#if !defined(_WIN32)
         void* lib = dlopen(library.c_str(), RTLD_NOW);
-        if (!lib)
+        code = lib ? (const MipsPiece*)dlsym(lib, "mips_piece_main") : nullptr;
+        if (!code)
             return std::printf("%s\n", dlerror()), 2;
-        code.base = *(const uint32_t*)dlsym(lib, "ee_base");
-        code.count = *(const uint32_t*)dlsym(lib, "ee_count");
-        code.entry = (void (*const*)(State&))dlsym(lib, "ee_entry");
-    }
 #else
-    if (!library.empty())
         return std::printf("--compiled: only on Linux\n"), 2;
 #endif
+    }
     TestMachine machine;
-    const bool ran = machine.Run(program, code.entry ? &code : nullptr, 200000000);
+    const bool ran = machine.Run(program, code, 200000000);
     if (show)
         std::printf("%s\n", machine.output.c_str());
     int wrong = 0, total = 0;
@@ -456,9 +497,12 @@ int RunProgram(const std::string& path, const std::string& expected, const std::
                 (unsigned long long)machine.instructions,
                 machine.instructions ? 100.0 * (double)machine.interpreted / (double)machine.instructions : 0.0, ran ? "" : ": ",
                 machine.problem.c_str());
-    if (show && code.entry)
+    if (!starts.empty())
+    {
+        std::ofstream out(starts);
         for (const auto& [at, times] : machine.missed)
-            std::printf("  interpreted from %08x, %llu times\n", at, (unsigned long long)times);
+            out << Hex(at) << ' ' << times << '\n';
+    }
     return ran && !wrong ? 0 : 1;
 }
 int ShowModule(const std::string& path)
@@ -483,7 +527,7 @@ int ShowModule(const std::string& path)
 
 int main(int argc, char** argv)
 {
-    std::string program, expected, library, module;
+    std::string program, expected, library, module, starts;
     bool show = false;
     for (int n = 1; n < argc; n++)
     {
@@ -497,22 +541,26 @@ int main(int argc, char** argv)
             expected = argv[++n];
         else if (a == "--compiled" && more)
             library = argv[++n];
+        else if (a == "--interpreted" && more) // a list of where the interpreter had to start, and how often
+            starts = argv[++n];
         else if (a == "--module" && more)
             module = argv[++n];
         else
         {
-            std::printf("usage: recomparch_ps2_test [--program P.elf [--expected F] [--compiled LIB] [--show] | --module M.irx]\n");
+            std::printf("usage: recomparch_ps2_test [--program P.elf [--expected F] [--compiled LIB] [--interpreted LIST] [--show] | --module M.irx]\n");
             return 2;
         }
     }
     if (!module.empty())
         return ShowModule(module);
     if (!program.empty())
-        return RunProgram(program, expected, library, show);
+        return RunProgram(program, expected, library, starts, show);
     TestTable();
     TestFloats();
+    TestFloats4();
     TestInstructions();
     TestFiles();
+    TestVectorUnits();
     std::printf("%d checks, %d failed\n", g_checks, g_failed);
     return g_failed ? 1 : 0;
 }

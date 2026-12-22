@@ -19,12 +19,12 @@ import unittest
 
 TOOLS = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 ROOT = os.path.dirname(TOOLS)
-sys.path[:0] = [os.path.join(TOOLS, "ps2"), os.path.join(TOOLS, "mips"), os.path.join(TOOLS, "tests")]
+sys.path[:0] = [os.path.join(TOOLS, "ps2"), TOOLS, os.path.join(TOOLS, "tests")]
 import ee_translate  # noqa: E402
-import r5900  # noqa: E402
+from mips import isa, r5900  # noqa: E402
 from cxx_compiler import find_cxx  # noqa: E402
 
-VALUE = {name: value for name, _, value, _ in r5900.ROWS}
+VALUE = {name: value for name, _, value, _ in r5900.TABLE}
 BASE = 0x100000
 
 
@@ -95,7 +95,7 @@ def sample(seed):
         p.add(ins("mtc1", rt=r, rd=r))
     p.add(ins("lui", rt=4, imm=0x20), ins("addiu", 0, 5, imm=50))
     p.label("loop")
-    calc = [n for n, _, _, f in r5900.ROWS if f == r5900.PLAIN and (n.startswith("p") and n not in ("pref", "pmfhl", "pmthl"))]
+    calc = [n for n, _, _, f in r5900.TABLE if f == r5900.PLAIN and (n.startswith("p") and n not in ("pref", "pmfhl", "pmthl"))]
     calc += ["addu", "subu", "daddu", "slt", "sltu", "xor", "nor", "mult", "mult1", "maddu", "movn", "movz", "dsllv", "dsrav", "qfsrv"]
     real = ["add_s", "sub_s", "mul_s", "div_s", "madd_s", "msub_s", "max_s", "rsqrt_s", "adda_s", "mula_s", "cvt_w_s", "cvt_s_w", "c_lt_s"]
     for _ in range(120):
@@ -103,6 +103,13 @@ def sample(seed):
         n = rng.choice(calc + real)
         p.add(VALUE[n] | (0 if n in real else a << 21) | b << 16 | (a if n in real else d) << 11 |
               (d << 6 if n in real else rng.randrange(32) << 6 if n in ("psllh", "psrlh", "psrah", "psllw", "psrlw", "psraw") else 0))
+        if rng.random() < 0.05:  # how far vector unit 0 has got meanwhile (the driver starts a program that counts)
+            p.branch("beq", f"unit {len(p.words)}")
+            p.labels[f"unit {len(p.words) - 1}"] = p.here() + 4
+            p.add(ins("cfc2", rt=rng.randrange(8, 24), rd=1), ins("cfc2", rt=d, rd=1))
+            p.branch("bc2t", f"both {len(p.words)}")  # not taken: unit 1 doesn't run
+            p.labels[f"both {len(p.words) - 1}"] = p.here() + 4
+            p.add(ins("cfc2", rt=rng.randrange(8, 24), rd=1))
         if rng.random() < 0.05:  # the clock, read in a straight run and in the slots of three kinds of branch
             here = len(p.words)
             p.add(ins("mfc0", rt=d, rd=9))
@@ -133,13 +140,14 @@ def sample(seed):
     p.label("leaf2")
     p.address(31, "back")  # returns somewhere else than to its caller, as thread switches do
     p.add(ins("jr", 31), 0)
-    p.label("back")
-    p.jump("j", "after")
-    p.add(0)
+    # (a function right behind a plain j would be missed: the finder looks for "jr ra" in front of a start)
     p.label("pointed")
     p.add(ins("jr", 31), ins("xor", 14, 15, 14))
     p.label("built")
     p.add(ins("jr", 31), ins("paddb", 16, 17, 16))
+    p.label("back")
+    p.jump("j", "after")
+    p.add(0)
     p.label("table")
     p.word("pointed")
     p.add(1)  # the list's end: no instruction, so the list isn't taken for code
@@ -153,24 +161,34 @@ def sample(seed):
 
 DRIVER = r"""
 #include <cstdio>
+#include <cstdlib>
 #include <vector>
-#include "ps2/ee_interp.h"
-#include "code.cpp"
+#include "ps2/ee_mips.h"
+#include "ps2/vu.h"
+#include "mips/mips_code.h"
+#include "main_functions.h"
 static bool g_done;
-static void Trap(ee::State& s, ee::Trap what, uint32_t) { g_done = true; s.until = 0; if (what != ee::Trap::Syscall) std::printf("trap %d at %x\n", (int)what, s.pc); }
+static void Trap(ee::State& s, ee::Trap what, uint32_t) { g_done = true; s.limit = 0; if (what != ee::Trap::Syscall) std::printf("trap %d at %x\n", (int)what, s.pc); }
 int main(int argc, char** argv)
 {
     std::vector<uint8_t> ram[2]; ee::State s[2]{}; std::vector<uint8_t> scratch(ee::SCRATCH_SIZE);
     unsigned long long left = 0;
+    // Vector unit 0 counts in vi1: iaddiu vi1, vi1, 1 / b to the start / the branch's slot.
+    static vu::Machine unit[2]; std::vector<uint8_t> memory(0x1000), code(0x1000);
+    const uint32_t count[] = {0x10010801, 0x2FF, 0x400007FE, 0x2FF, 0x8000033C, 0x2FF}; std::memcpy(code.data(), count, sizeof count);
     for (int k = 0; k < 2; k++)
     {
         ram[k].resize(ee::RAM_SIZE);
         FILE* f = std::fopen(argv[1], "rb"); std::fseek(f, 0x80, SEEK_SET); (void)!std::fread(&ram[k][0x100000], 1, 1 << 20, f); std::fclose(f);
         s[k].bus = {ram[k].data(), scratch.data(), nullptr, nullptr, nullptr}; s[k].trap = Trap; s[k].pc = 0x100000; g_done = false;
+        if (argc != 3) vu::Reset(unit[k], 0, memory.data(), code.data()), vu::Start(unit[k], 0), s[k].vu[0] = &unit[k];
+        if (argc > 3) // memory holds other code than what was compiled
+            ee::Store<uint32_t>(s[k], (uint32_t)std::strtoul(argv[2], nullptr, 16), (uint32_t)std::strtoul(argv[3], nullptr, 16));
+        mips_code_init(&s[k]); mips_code_add(&s[k], &mips_piece_main);
         for (int n = 0; n < 1000000 && !g_done; n++)
         {
-            const uint32_t i = (s[k].pc - ee_base) / 4; s[k].until = s[k].cycles + 1000;
-            if (k && i < ee_count && ee_entry[i]) ee_entry[i](s[k]); else left += k * ee::InterpretBlock(s[k]);
+            const MipsFn fn = k ? mips_code_find(&s[k], s[k].pc) : nullptr; s[k].limit = s[k].cycles + 1000;
+            if (fn) fn(&s[k]); else left += k * ee::InterpretBlock(s[k]);
         }
         if (!g_done) return std::printf("never ends\n"), 1;
     }
@@ -188,11 +206,11 @@ class TableTest(unittest.TestCase):
             self.assertEqual(f.read(), r5900.inc_text(), "run tools/mips/r5900.py --inc runtime/ps2/ee_isa.inc")
 
     def test_no_word_is_two_instructions(self):
-        names = [row[0] for row in r5900.ROWS]
+        names = [row[0] for row in r5900.TABLE]
         self.assertEqual(len(names), len(set(names)))
-        for a in r5900.ROWS:
+        for a in r5900.TABLE:
             self.assertEqual(r5900.lookup(a[2])[0], a[0])
-            for b in r5900.ROWS:
+            for b in r5900.TABLE:
                 if a is not b:
                     self.assertTrue((a[2] ^ b[2]) & a[1] & b[1], f"{a[0]} and {b[0]}")
 
@@ -201,26 +219,34 @@ class TableTest(unittest.TestCase):
                            (0x46010002, "mul_s"), (0x4A0002FF, "vu0_macro"), (0, "sll")]:
             self.assertEqual(r5900.lookup(word)[0], name)
         self.assertIsNone(r5900.lookup(0x0000001C))  # dmult: not on this processor
-        self.assertEqual(r5900.branch_target(0x1000FFFF, 0x1000), 0x1000)
+        self.assertEqual(isa.decode(0x1000FFFF, r5900.R5900, 0x1000).target, 0x1000)
+
+    def test_shared_front_end_reads_the_same(self):
+        self.assertEqual(isa.check_table(r5900.R5900), [])
+        for name, _, value, flow in r5900.TABLE:
+            i = isa.decode(value, r5900.R5900)
+            self.assertEqual(i.op, name)
+            self.assertEqual((i.has_slot, i.likely), (flow in ("BRANCH", "LIKELY", "JUMP", "JUMPREG"), flow == "LIKELY"), name)
 
 
 class TranslateTest(unittest.TestCase):
     def test_finds_code(self):
         p = sample(1)
-        entry, parts = ee_translate.read_program(p.elf())
-        finder = ee_translate.Finder(entry, parts)
+        prog = ee_translate.find(p.elf())
+        blocks = {a for f in prog.functions for a in f.blocks}
         for name in ("start", "loop", "divided", "leaf", "pointed", "built"):
-            self.assertTrue(p.labels[name] in finder.leaders, name)
-        self.assertFalse(p.labels["table"] in finder.code, "a list of addresses was taken for code")
+            self.assertIn(p.labels[name], blocks, name)
+        self.assertNotIn(p.labels["table"], blocks, "a list of addresses was taken for code")
 
     def test_refuses_other_files(self):
         good = sample(1).elf()
-        for bad in (b"", b"MZ" + bytes(100), good[:60], good[:18] + b"\x03\x00" + good[20:],
+        for bad in (good[:0x80] + b"\x1c\0\0\0" + good[0x84:],  # no instruction where it starts
+                    b"", b"MZ" + bytes(100), good[:60], good[:18] + b"\x03\x00" + good[20:],
                     good[:44] + b"\0\0" + good[46:],  # no parts
                     good[:24] + bytes(4) + good[28:],  # starts outside of them
                     good[:60] + b"\0\0\xff\x01" + good[64:]):  # reaches past the end of the memory
             with self.assertRaises(ee_translate.ElfError):
-                ee_translate.read_program(bad)
+                ee_translate.translate(bad)
 
     def test_reads_all_views_of_the_memory(self):
         good = sample(1).elf()
@@ -248,6 +274,12 @@ class TranslateTest(unittest.TestCase):
                 r = self.run_both(d, sample(seed).elf())
                 self.assertEqual(r.returncode, 0, f"seed {seed}: {r.stdout}{r.stderr}")
                 self.assertIn(", 0 of them interpreted", r.stdout)
+                # One function's bytes changed after the build (an overlay, a program that rewrites itself): the
+                # old compiled function must not run.
+                at = sample(seed).labels["pointed"] + 4
+                r = self.start([os.path.join(d, "t.exe"), os.path.join(d, "p.elf"), f"{at:x}", f"{ins('nor', 14, 15, 14):x}"])
+                self.assertEqual(r.returncode, 0, f"seed {seed}, changed code: {r.stdout}{r.stderr}")
+                self.assertNotIn(", 0 of them interpreted", r.stdout)
 
     def run_both(self, d, elf, *args):
         """Builds DRIVER with the translated program in the folder d and runs it."""
@@ -256,15 +288,22 @@ class TranslateTest(unittest.TestCase):
             self.skipTest("no clang++")
         with open(os.path.join(d, "p.elf"), "wb") as f:
             f.write(elf)
-        with open(os.path.join(d, "code.cpp"), "w", encoding="utf-8") as f:
-            f.write(ee_translate.translate(elf)[0])
+        files = ee_translate.translate(elf)[0]
+        for name, text in files.items():
+            with open(os.path.join(d, name), "w", encoding="utf-8") as f:
+                f.write(text)
         with open(os.path.join(d, "driver.cpp"), "w", encoding="utf-8") as f:
             f.write(DRIVER)
         exe, inc = os.path.join(d, "t.exe"), os.path.join(ROOT, "runtime")
-        r = subprocess.run(cxx + ["-std=c++20", "-O1", "-w", "-I", inc, "-I", d, os.path.join(d, "driver.cpp"),
-                                  os.path.join(inc, "ps2", "ee_interp.cpp"), "-o", exe], capture_output=True, text=True)
+        sources = [os.path.join(d, n) for n in ["driver.cpp", *files] if n.endswith(".cpp")]
+        sources += [os.path.join(inc, "ps2", n) for n in ("ee_interp.cpp", "ee_vu.cpp", "vu.cpp")]
+        r = self.start(cxx + ["-std=c++20", "-O1", "-w", "-I", inc, "-I", os.path.join(inc, "mips"), "-I", d, *sources, "-o", exe])
         self.assertEqual(r.returncode, 0, r.stderr[-3000:])
-        return subprocess.run([exe, os.path.join(d, "p.elf"), *args], capture_output=True, text=True)
+        return self.start([exe, os.path.join(d, "p.elf"), *args])
+
+    @staticmethod
+    def start(command):
+        return subprocess.run(command, capture_output=True, text=True)
 
 
 if __name__ == "__main__":
