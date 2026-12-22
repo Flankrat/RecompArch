@@ -31,6 +31,15 @@ class Piece:
 RELOC_FIELD = {'hi': 0xFFFF, 'lo': 0xFFFF, '16': 0xFFFF, '26': 0x3FFFFFF, '32': 0xFFFFFFFF}
 
 
+def fields_of(insn):
+    """The kinds of relocation the instruction can have."""
+    if insn.flow in ('jump', 'call'):
+        return ('26',)
+    if insn.op == 'lui':
+        return ('hi',)
+    return ('lo', '16') if insn.row.form in ('t,s,imm', 't,s,uimm') or insn.mem else ()
+
+
 def reloc_value(kind, target):
     """What the loader writes into the field."""
     if kind == 'hi':
@@ -137,6 +146,8 @@ class Program:
             i = None if w is None or addr in self.imports else isa.decode(w, self.variant, addr)
             if i and self.moves and i.flow in ('jump', 'call') and addr not in self.relocs:
                 i = None   # a jump to a fixed address out of code that moves: the interpreter's
+            if i and addr in self.relocs and self.relocs[addr][0] not in fields_of(i):
+                i = None   # the loader changes something this instruction doesn't have: data
             self._insns[addr] = i
         return self._insns[addr]
 
