@@ -930,6 +930,9 @@ library; xboxrecomp's switches are all opt-in, and a value already in the enviro
 - `RECOMP_MUTE=1` plays no sound (test runs). The hub passes its own `--mute` / `--hidden`
   on to the program it starts; the Xbox 360 programs then run with `apu.driver=none` (no audio
   device at all), the Xbox programs open no XAudio2 / waveOut device.
+- `RECOMP_TEST_WINDOW=1` (Windows, test runs on a PC somebody is using) opens the hub's window,
+  and a game's own, on the second monitor and never gives it the keyboard focus; with one
+  monitor it opens beside the desktop.
 
 ### Original Xbox on Linux
 

@@ -2996,7 +2996,11 @@ bool Launcher_Run(std::string& dataDir, const std::string& isoPath, const fs::pa
     // hub's dialogs, menus and pop-ups open as windows of their own over it (as Dolphin's
     // dialogs); otherwise they stay inside it as before. Not for the screenshot test aid,
     // which captures this window alone.
-    if (!getenv("RECOMP_UI_SHOT")) io.ConfigFlags |= ImGuiConfigFlags_ViewportsEnable;
+    // (nor in a test run on somebody's PC, RECOMP_TEST_WINDOW (platform/win32/test_window.h): a menu in a
+    // window of its own would take the keyboard focus)
+    const char* testWindow = getenv("RECOMP_TEST_WINDOW");
+    const bool testRun = testWindow && *testWindow && strcmp(testWindow, "0") != 0;
+    if (!getenv("RECOMP_UI_SHOT") && !testRun) io.ConfigFlags |= ImGuiConfigFlags_ViewportsEnable;
     io.ConfigViewportsNoTaskBarIcon = true;   // (the dialogs aren't programs of their own)
     // the system's UI font when it has one, the CJK fallbacks, the look, then both backends
     if (std::string font = Platform_UiFont(); !font.empty()) io.Fonts->AddFontFromFileTTF(font.c_str(), 18.0f);
