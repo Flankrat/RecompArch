@@ -39,10 +39,12 @@ std::string Utf8(const fs::path& p)
     return std::string(u.begin(), u.end());
 }
 
-// Every byte of a file; empty when it cannot be opened
+// Every byte of a file; empty when it cannot be opened or isn't one (mod.json can name a folder)
 std::vector<uint8_t> ReadAll(const fs::path& p)
 {
     std::vector<uint8_t> fileBytes;
+    std::error_code ec;
+    if (!fs::is_regular_file(p, ec)) return fileBytes;   // (a folder opens as a file on Linux, and reading it throws)
     std::ifstream fileStream(p, std::ios::binary);
     if (fileStream) fileBytes.assign(std::istreambuf_iterator<char>(fileStream), std::istreambuf_iterator<char>());
     return fileBytes;
