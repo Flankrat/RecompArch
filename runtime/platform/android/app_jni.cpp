@@ -485,6 +485,9 @@ NATIVE(jstring, setKeyText)(JNIEnv* env, jclass, jint which, jstring text)
     return Android_NewString(env, error.c_str());
 }
 
+// Whether this app takes key files (RECOMP_PLAYER_KEYS): else its menu doesn't offer them
+NATIVE(jboolean, takesKeys)(JNIEnv*, jclass) { return PlayerKey_Supported(); }
+
 // Whether that key is saved
 NATIVE(jboolean, haveKey)(JNIEnv*, jclass, jint which) { return PlayerKey_Have((PlayerKey)which); }
 

@@ -140,7 +140,7 @@ bool InstallUI_RunEx(const fs::path& dest, const std::string& discCandidate, con
             break;
         }
         const PlayerKeyInfo& key = PlayerKey_Info(which);
-        std::string message = noKey ? std::string("This is a ") + key.console + " disc, and reading it needs the " + key.name + ".\n\n"
+        std::string message = noKey ? std::string(key.console[0] == 'X' ? "This is an " : "This is a ") + key.console + " disc, and reading it needs the " + key.name + ".\n\n"
                                       "Start the program normally and install the game from its launcher, which asks for the key."
                                     : "The game couldn't be installed:\n\n" + error;
         if (r == InstallResult::WriteFailed)

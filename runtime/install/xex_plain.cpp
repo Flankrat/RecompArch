@@ -249,6 +249,24 @@ namespace
 {
 enum class Stored { Done, Unreadable, Failed };
 
+// The encrypted executables in a game's install, default.xex among them
+std::vector<fs::path> EncryptedModules(const fs::path& install)
+{
+    std::vector<fs::path> modules;
+    std::error_code ec;
+    for (fs::recursive_directory_iterator it(install, fs::directory_options::skip_permission_denied, ec), end; !ec && it != end; it.increment(ec))
+    {
+        std::error_code entry;
+        if (it->is_regular_file(entry) && IsModuleName(it->path()) && Xex_IsEncryptedFile(it->path())) modules.push_back(it->path());
+    }
+    return modules;
+}
+
+void NoteEncrypted(std::string* note, const fs::path& install, const fs::path& module, const std::string& why)
+{
+    if (note) *note += (note->empty() ? "" : "; ") + Utf8(module.lexically_relative(install)) + " stays encrypted: " + why;
+}
+
 // One encrypted executable stored decrypted: written beside the old file, then in its place
 Stored StoreDecrypted(const fs::path& p, const KeyBytes& key, std::string& error)
 {
@@ -284,17 +302,10 @@ bool Xex_DecryptInstall(const fs::path& install, const KeyBytes& key, std::strin
     if (fs::is_regular_file(exe, ec) && Xex_IsEncryptedFile(exe) && StoreDecrypted(exe, key, error) != Stored::Done) return false;
     // its other modules: one the key doesn't fit (a leftover tool, another console's test program)
     // is left as it is, and doesn't keep the game from being installed or played
-    std::vector<fs::path> modules;
-    for (fs::recursive_directory_iterator it(install, fs::directory_options::skip_permission_denied, ec), end; !ec && it != end; it.increment(ec))
-    {
-        std::error_code entry;
-        if (it->is_regular_file(entry) && IsModuleName(it->path()) && Xex_IsEncryptedFile(it->path())) modules.push_back(it->path());
-    }
-    for (const fs::path& p : modules)
+    for (const fs::path& p : EncryptedModules(install))
     {
         std::string why;
-        if (StoreDecrypted(p, key, why) == Stored::Done || !note) continue;
-        *note += (note->empty() ? "" : "; ") + Utf8(p.lexically_relative(install)) + " stays encrypted: " + why;
+        if (StoreDecrypted(p, key, why) != Stored::Done) NoteEncrypted(note, install, p, why);
     }
     return true;
 }
@@ -314,6 +325,8 @@ bool Xex_PrepareInstall(const fs::path& install, std::string& error, std::string
     if (!PlayerKey_Load(PlayerKey::Xbox360, key))
     {
         if (encrypted) error = Xex_KeyNeeded();
+        else if (note)   // (it plays, but the game may miss that module: said in the log)
+            for (const fs::path& p : EncryptedModules(install)) NoteEncrypted(note, install, p, "there is no key for it");
         return !encrypted;
     }
     // (a program that isn't encrypted is ready; with a key there, its other modules are looked at too)

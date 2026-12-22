@@ -89,8 +89,10 @@ class MainActivity : AppCompatActivity() {
             menu.add(R.string.controllers).setOnMenuItemClickListener { startActivity(ControllersActivity.intent(this@MainActivity)); true }
             // (as the desktop hub's Tools > Save Manager: every installed game's saves, importing them)
             menu.add(R.string.save_manager).setOnMenuItemClickListener { startActivity(SaveManagerActivity.intent(this@MainActivity)); true }
-            menu.add(R.string.wii_key).setOnMenuItemClickListener { keyDialog(NativeLibrary.KEY_WII); true }
-            menu.add(R.string.xbox360_key).setOnMenuItemClickListener { keyDialog(NativeLibrary.KEY_XBOX360); true }
+            if (NativeLibrary.takesKeys()) {
+                menu.add(R.string.wii_key).setOnMenuItemClickListener { keyDialog(NativeLibrary.KEY_WII); true }
+                menu.add(R.string.xbox360_key).setOnMenuItemClickListener { keyDialog(NativeLibrary.KEY_XBOX360); true }
+            }
             menu.add(R.string.share_log).setOnMenuItemClickListener { shareLog(); true }
             menu.add(R.string.share_fifo).setOnMenuItemClickListener { shareFifo(); true }
             menu.add(R.string.update_check).setOnMenuItemClickListener { Updater.checkNow(this@MainActivity); true }

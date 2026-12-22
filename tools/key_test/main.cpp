@@ -176,6 +176,8 @@ int main()
     PlayerKey_SetFolder(dir);
     const Key right = MadeUpKey();
     CHECK(PlayerKey_Check(PlayerKey::Xbox360, K(right)));
+    CHECK(!PlayerKey_Supported() && !PlayerKey_Save(PlayerKey::Xbox360, K(right), error) && error.find("key") == std::string::npos);
+    CHECK(!fs::exists(PlayerKey_Path(PlayerKey::Xbox360)));
     Write(PlayerKey_Path(PlayerKey::Xbox360), K(right));
     CHECK(!PlayerKey_Have(PlayerKey::Xbox360));
     Write(dir / "game" / "default.xex", Encrypted(PlainXex(0, 0x1000), right, image));
@@ -289,7 +291,9 @@ int main()
         CHECK(Xex_DecryptInstall(game, K(console), error) && Xex_PrepareInstall(game, error));
         // a program that isn't encrypted never asks, even with an encrypted module beside it ...
         Write(game / "part.xex", Encrypted(plain, console, image));
-        CHECK(!PlayerKey_Have(PlayerKey::Xbox360) && Xex_PrepareInstall(game, error) && Xex_IsEncryptedFile(game / "part.xex"));
+        note.clear();
+        CHECK(!PlayerKey_Have(PlayerKey::Xbox360) && Xex_PrepareInstall(game, error, &note) && Xex_IsEncryptedFile(game / "part.xex"));
+        CHECK(note.find("part.xex stays encrypted") != std::string::npos);
         // ... and with the key there that module is stored decrypted too, and an old install is changed over
         CHECK(PlayerKey_Save(PlayerKey::Xbox360, K(console), error));
         CHECK(Xex_PrepareInstall(game, error) && Image(Read(game / "part.xex")) == Image(plain));

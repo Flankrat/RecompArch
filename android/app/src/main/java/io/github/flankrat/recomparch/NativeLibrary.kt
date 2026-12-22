@@ -134,6 +134,8 @@ object NativeLibrary {
     /** 32 hex digits: "" when saved, else why not. */
     @JvmStatic external fun setKeyText(which: Int, text: String): String
     @JvmStatic external fun haveKey(which: Int): Boolean
+    /** Whether this app takes key files at all. */
+    @JvmStatic external fun takesKeys(): Boolean
 
     // ---- building a game's code on the phone (the build kit: scripts in filesDir, Python and
     // clang/lld in the native library folder)

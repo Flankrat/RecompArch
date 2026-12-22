@@ -71,7 +71,9 @@ void PlayerKey_SetFolder(const std::filesystem::path& folder);
 std::filesystem::path PlayerKey_Path(PlayerKey which);
 bool PlayerKey_Load(PlayerKey which, KeyBytes& out);
 bool PlayerKey_Have(PlayerKey which);
-// Stores a checked key (false: not the key, or not written). A Wii key: WiiKey_Save (wii_key.h)
+// Whether this program takes key files at all (RECOMP_PLAYER_KEYS), for screens that offer them
+bool PlayerKey_Supported();
+// Stores a checked key (false: not the key, not written, or a program without player keys). A Wii key: WiiKey_Save (wii_key.h)
 // instead, which also hands it to the disc reader.
 bool PlayerKey_Save(PlayerKey which, const KeyBytes& key, std::string& error);
 // What to say when a game needs it: "<what> is encrypted: the <name> is needed." (which

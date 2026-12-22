@@ -270,8 +270,15 @@ bool PlayerKey_Have(PlayerKey which)
     return have;
 }
 
+bool PlayerKey_Supported() { return RECOMP_PLAYER_KEYS; }
+
 bool PlayerKey_Save(PlayerKey which, const KeyBytes& key, std::string& error)
 {
+    if (!PlayerKey_Supported())
+    {
+        error = "This version of the program doesn't read encrypted games.";
+        return false;
+    }
     if (!PlayerKey_Check(which, key))
     {
         error = std::string("That isn't the ") + PlayerKey_Info(which).name + ".";
