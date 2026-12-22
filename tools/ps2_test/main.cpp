@@ -340,6 +340,34 @@ void TestMoreInstructions()
     Check(s.fcr31 == (FCR_I | FCR_SI), "only control register 31 can be written");
     op_ctc1(s, 0x44C00000 | 4 << 16 | 31 << 11);
     Check(s.fcr31 == FCR_O, "control register 31");
+    op_cfc1(s, 0x44400000 | 2 << 16 | 0 << 11);
+    Check(s.r[2].d[0] == 0x2E30, "control register 0 names the unit");
+    s.fcr31 = 0;
+    real(0x03, 0x3F800000, 0); // 1 / 0
+    Check(s.fcr31 == (FCR_D | FCR_SD), "flags of a division by zero: " + Hex(s.fcr31));
+    s.fcr31 = 0, s.f[2] = 0xBF800000;
+    op_sqrt_s(s, 0x46000004 | 2 << 16 | 3 << 6);
+    Check(s.f[3] == 0x3F800000 && s.fcr31 == (FCR_I | FCR_SI), "the root of -1 is 1, with a flag");
+    auto compare = [&](auto op, uint32_t fs, uint32_t ft) {
+        s.f[1] = fs, s.f[2] = ft;
+        op(s, 2 << 16 | 1 << 11);
+        return (s.fcr31 & FCR_C) != 0;
+    };
+    Check(compare(op_c_le_s, 0x3F800000, 0x3F800000) && !compare(op_c_lt_s, 0x3F800000, 0x3F800000) &&
+              compare(op_c_lt_s, 0xC0000000, 0xBF800000) && compare(op_c_eq_s, 0x00000001, 0x80000000),
+          "comparisons: equal ones, two negative ones, numbers too small for the format");
+    // jalr leaves its way back in the register it names; a taken branch in a taken branch's slot wins, after
+    // one instruction behind both (the console's cpu/ee/branchdelay)
+    s.r[4].d[0] = 0x2000, s.r[2] = {}, s.r[31] = {};
+    b.Put(0x1000, {R(0, 4, 0, 2, 0, 9), 0});
+    s.pc = 0x1000;
+    InterpretBlock(s);
+    Check(s.pc == 0x2000 && s.r[2].d[0] == 0x1008 && s.r[31].d[0] == 0, "jalr's own link register");
+    s.r[2] = {};
+    b.Put(0x1000, {0x10000004, 0x10000008, 0x24020001});
+    s.pc = 0x1000;
+    InterpretBlock(s);
+    Check(s.pc == 0x1028 && s.r[2].d[0] == 1, "a branch in a branch's slot: at " + Hex(s.pc));
 }
 
 const OpInfo kRows[] = {
