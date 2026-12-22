@@ -623,8 +623,10 @@ if(WIN32 OR LINUX)
                                                     RUNTIME_OUTPUT_DIRECTORY_RELEASE ${RECOMP_OUT_DIR})
 
     # recomparch_family_test: the console-family plumbing (runtime/family/family_core.cpp) driven
-    # by a made-up family: table checks, picking, launch order, the hub's commands (tools/family_test)
-    add_executable(recomparch_family_test tools/family_test/main.cpp runtime/family/family_core.cpp)
+    # by a made-up family: table checks, picking, launch order, the hub's commands (tools/family_test);
+    # and the layouts of consoles with two screens (runtime/family/screens.cpp)
+    add_executable(recomparch_family_test tools/family_test/main.cpp tools/family_test/screens_test.cpp
+                   runtime/family/family_core.cpp runtime/family/screens.cpp)
     target_include_directories(recomparch_family_test PRIVATE runtime)
     if(MSVC_FRONTEND)
         target_compile_options(recomparch_family_test PRIVATE /EHsc /utf-8 /std:c++latest)

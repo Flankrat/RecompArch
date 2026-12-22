@@ -14,6 +14,8 @@
 #include <string>
 #include <vector>
 
+int Screens_Test();   // screens_test.cpp: how many of its checks failed
+
 namespace
 {
 int s_failures = 0;
@@ -327,6 +329,16 @@ void TestHeader()
     Check(offsetof(RaFrameTargets, images) % sizeof(void*) == 0 && sizeof(targets.images) / sizeof(targets.images[0]) == RA_FRAME_TARGETS_MAX,
           "RaFrameTargets: the image pointers aligned, RA_FRAME_TARGETS_MAX of them");
 
+    // revision 6: two screens and touch, again at the end
+    host.struct_size = (uint32_t)(offsetof(RaHost, frame_targets) + sizeof(host.frame_targets));   // (a revision 4/5 host)
+    Check(RA_HAS_FIELD(RaHost, &host, frame_targets) && !RA_HAS_FIELD(RaHost, &host, set_screens) &&
+              !RA_HAS_FIELD(RaHost, &host, touch), "a host from before revision 6 has no screens or touch");
+    host.struct_size = sizeof(host);
+    Check(RA_FAMILY_REVISION >= 6 && RA_HAS_FIELD(RaHost, &host, touch) && offsetof(RaHost, set_screens) > offsetof(RaHost, frame_targets) &&
+              offsetof(RaHost, present_screens) > offsetof(RaHost, set_screens) && offsetof(RaHost, touch) > offsetof(RaHost, present_screens),
+          "revision 6's functions are at the end of RaHost, in their order");
+    Check(RA_SCREEN_NEW == 0 && RA_SCREENS_MAX == 4, "a zeroed RaScreenFrame carries a new picture; up to 4 screens");
+
     // the codes callers compare with
     Check(RA_OK == 0 && RA_ERR_UNSUPPORTED < 0 && RA_ERR_FAILED < 0 && RA_ERR_ARGS < 0, "result codes: 0 ok, below 0 not");
     Check(std::strcmp(RA_FAMILY_GET_NAME, "ra_family_get") == 0, "the DLL entry's name");
@@ -339,6 +351,7 @@ int main()
     TestPick();
     TestLaunchAndCommands();
     TestHeader();
+    s_failures += Screens_Test();
     if (s_failures)
     {
         std::printf("recomparch_family_test: %d check(s) failed\n", s_failures);

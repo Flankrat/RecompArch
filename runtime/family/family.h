@@ -108,8 +108,10 @@ extern "C" {
  *      frames, RaHandleType); the host setting "adapter_luid"
  *   4  batch 12: RaHost.frame_targets (RaFrameTargetRequest, RaFrameTargets) and
  *      RA_HANDLE_AHARDWAREBUFFER (Android)
- *   5  batch 14: RA_BODY_CAMERA (RaMotionOut.source for a webcam player)            */
-#define RA_FAMILY_REVISION 5
+ *   5  batch 14: RA_BODY_CAMERA (RaMotionOut.source for a webcam player)
+ *   6  consoles with two screens and touch: RaHost.set_screens, present_screens, touch
+ *      (RaScreenInfo, RaScreenFrame, RaTouch)                                        */
+#define RA_FAMILY_REVISION 6
 
 /* What most calls return. Below zero: it didn't happen. */
 #define RA_OK 0
@@ -295,6 +297,62 @@ typedef struct RaFrameTarget
     uint32_t vsync;         /* 1: the player wants VSync (present waits for the display)      */
     uint32_t refresh_mhz;   /* the display's refresh rate in millihertz (60000 = 60 Hz), 0 unknown */
 } RaFrameTarget;
+
+/* ---------------------------------------------------------------------------------------- */
+/* Consoles with more than one screen, and touch (revision 6)                                */
+/* ---------------------------------------------------------------------------------------- */
+/* The Nintendo DS, the 3DS and the Wii U show two pictures and are touched on one of them.
+ * THE FAMILY SAYS WHAT ITS SCREENS ARE, THE HOST DECIDES WHERE THEY GO: the layout (stacked,
+ * side by side, one large...), swapping screens, turning them and turning a finger or the mouse
+ * back into a place on a screen are the host's (runtime/family/screens.h), the same for every
+ * console. A family never asks where its screens are.
+ *
+ *   set_screens      once before the first picture, and again when a screen changes
+ *   present_screens  instead of present(): one or more screens' pictures of one moment. They
+ *                    are shown together. A screen that isn't in the call keeps its last picture
+ *                    (the Wii U's TV may run at 60 and its GamePad at 30).
+ *   touch            what is touched now, in the screen's own pixels, whatever the layout and
+ *                    the internal resolution
+ *
+ * A host without them (RA_HAS_FIELD), or one that answers RA_ERR_UNSUPPORTED: the family hands
+ * one picture with its screens stacked to present() instead. */
+
+#define RA_SCREENS_MAX 4
+
+typedef struct RaScreenInfo
+{
+    uint32_t struct_size;
+    uint32_t width, height; /* the console's own pixels, never the internal resolution            */
+    uint32_t touch;         /* 1: it can be touched                                               */
+    uint32_t picture;       /* 0: a touch surface without a picture (the PlayStation Vita's back) */
+    const char* name;       /* for menus: "Top screen", "GamePad"; read during the call only      */
+} RaScreenInfo;
+
+typedef enum RaScreenState
+{
+    RA_SCREEN_NEW = 0,      /* `frame` is a new picture                                        */
+    RA_SCREEN_KEEP = 1,     /* as before (the same as leaving the screen out)                  */
+    RA_SCREEN_OFF = 2,      /* the game has switched it off: an automatic layout leaves it out */
+    RA_SCREEN_SAME_AS_0 = 3 /* it shows what screen 0 shows: likewise                          */
+} RaScreenState;
+
+typedef struct RaScreenFrame
+{
+    uint32_t struct_size;
+    uint32_t screen;     /* its place in set_screens' list                                       */
+    uint32_t eye;        /* 0: both eyes, or the left one of a stereo pair; 1: the right one     */
+    RaScreenState state;
+    RaFrame frame;       /* RA_SCREEN_NEW: the picture, by the rules of present()                */
+} RaScreenFrame;
+
+typedef struct RaTouch
+{
+    uint32_t struct_size;
+    uint32_t id;       /* the same finger keeps its number until it is lifted                   */
+    float x, y;        /* the screen's own pixels, (0,0) the upper left                         */
+    float pressure;    /* 0..1; 1 where the device can't tell                                   */
+    uint64_t time_us;  /* when it was read (any steady microsecond clock)                       */
+} RaTouch;
 
 /* ---------------------------------------------------------------------------------------- */
 /* Sound                                                                                     */
@@ -762,6 +820,17 @@ struct RaHost
      * with image_count 0 only asks whether the host would (RA_OK or RA_ERR_UNSUPPORTED; nothing
      * is made). */
     int (*frame_targets)(const RaHost* host, const RaFrameTargetRequest* request, RaFrameTargets* out);
+
+    /* ---- revision 6 (check with RA_HAS_FIELD(RaHost, host, touch)) ---- */
+
+    /* Two screens and touch (see "Consoles with more than one screen" above).
+     * [later: this host answers RA_ERR_UNSUPPORTED until the first family needs them; the
+     * layouts themselves exist and are tested] */
+    int (*set_screens)(const RaHost* host, uint32_t count, const RaScreenInfo* screens);
+    int (*present_screens)(const RaHost* host, uint32_t count, const RaScreenFrame* frames);
+    /* Fills out[0..max) for one screen and returns how many fingers there are (0: none), or an
+     * RA_ERR_ value. Each out[i].struct_size is set by the caller. */
+    int (*touch)(const RaHost* host, uint32_t screen, RaTouch* out, uint32_t max);
 };
 
 /* ---------------------------------------------------------------------------------------- */
