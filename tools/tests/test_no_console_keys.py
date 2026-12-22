@@ -1,0 +1,117 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+"""Fails when a file of the repository holds a console's key: every 16 bytes written out in a
+source or text file (hex digits, byte or word lists, \\x escapes, base64) and every 16 bytes of
+the small binary files are hashed and compared with the SHA-256 of known keys. Only hashes are
+kept here; a hash can't be turned back into its key. A key a console needs is the player's own
+(as the Wii common key, runtime/install/wii_key.h) and never belongs in the repository.
+
+  python -m unittest discover -s tools/tests      (from the repo root)
+"""
+import base64
+import hashlib
+import os
+import re
+import subprocess
+import unittest
+
+ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+
+KEYS = {   # SHA-256 of the key: what it is
+    'de38aeab4fe0c36d828a47e6fd315100e7ce234d3b00aa25e6ad6f5ff2824af8': 'Wii common key (runtime/install/wii_key.cpp)',
+    'a0bd3f5f56adf2b0238a2702c0c0cd8548fb34b3dc19345943dc011010723fe4': 'Xbox 360 executable key',
+    '0319110bc9489692b500dc9c4cf7ff1c858118f79e76253a645b98e27d5d7279': 'Xbox 360 executable key',
+    'fc5ee3cfbc513db746715ee70e6b3401283cb52eaca9798c0aa7357447eab3f2': 'Xbox 360 executable key',
+}
+BINARY_LIMIT = 2 << 20   # a larger binary file (a font, a compressed table) is not read byte by byte
+
+HEX = re.compile(rb'[0-9A-Fa-f]{32,}')
+GAP = rb'''[\s,{}()\[\]<>;|"'\\]{1,40}'''                 # what stands between the numbers of a list
+LISTS = [(n, re.compile(rb'(?:0[xX][0-9A-Fa-f]{%d}(?:[uU]?[lL]{0,2})%s){%d,}0[xX][0-9A-Fa-f]{%d}' % (2 * n, GAP, 16 // n - 1, 2 * n)))
+         for n in (1, 2, 4, 8)]
+SPACED = re.compile(rb'(?:[0-9A-Fa-f]{2}[ :-]){15,}[0-9A-Fa-f]{2}')      # "01 02 03 ..." as a hex dump
+ESCAPES = re.compile(rb'(?:\\x[0-9A-Fa-f]{2}){16,}')
+BASE64 = re.compile(rb'(?<![A-Za-z0-9+/])[A-Za-z0-9+/]{22}==')
+
+
+def candidates(data):
+    """Every 16 bytes written out in data (a text file's bytes)."""
+    for m in HEX.finditer(data):
+        s = m.group()
+        for i in range(len(s) - 31):
+            yield bytes.fromhex(s[i:i + 32].decode())
+    for size, pattern in LISTS:
+        for m in pattern.finditer(data):
+            words = [bytes.fromhex(w.decode()) for w in re.findall(rb'0[xX]([0-9A-Fa-f]{%d})' % (2 * size), m.group())]
+            for order in ((words,) if size == 1 else (words, [w[::-1] for w in words])):   # both byte orders
+                run = b''.join(order)
+                for i in range(0, len(run) - 15, size):
+                    yield run[i:i + 16]
+    for m in SPACED.finditer(data):
+        run = bytes.fromhex(re.sub(rb'[ :-]', b'', m.group()).decode())
+        for i in range(len(run) - 15):
+            yield run[i:i + 16]
+    for m in ESCAPES.finditer(data):
+        run = bytes.fromhex(m.group().replace(b'\\x', b'').decode())
+        for i in range(len(run) - 15):
+            yield run[i:i + 16]
+    for m in BASE64.finditer(data):
+        yield base64.b64decode(m.group())
+
+
+def find(data, keys=KEYS):
+    """The names of the keys data holds."""
+    seen, found = set(), set()
+    if b'\0' in data[:8192]:                       # a binary file: its own bytes
+        if len(data) > BINARY_LIMIT:
+            return found
+        pieces = (data[i:i + 16] for i in range(len(data) - 15))
+    else:
+        pieces = candidates(data)
+    for p in pieces:
+        if p not in seen:
+            seen.add(p)
+            name = keys.get(hashlib.sha256(p).hexdigest())
+            if name:
+                found.add(name)
+    return found
+
+
+def tracked():
+    """The repository's files (git's list; a tree without git has nothing to check)."""
+    r = subprocess.run(['git', '-C', ROOT, 'ls-files', '-z'], capture_output=True)
+    return [p for p in r.stdout.decode('utf-8').split('\0') if p] if r.returncode == 0 else []
+
+
+class NoConsoleKeysTest(unittest.TestCase):
+    def test_repository_holds_no_key(self):
+        files = tracked()
+        if not files:
+            self.skipTest('not a git checkout')
+        bad = []
+        for rel in files:
+            path = os.path.join(ROOT, *rel.split('/'))
+            if os.path.isfile(path):
+                with open(path, 'rb') as f:
+                    bad += [f'{rel}: {name}' for name in find(f.read())]
+        self.assertEqual(bad, [], 'a console key is written in these files')
+
+    def test_a_key_is_found_however_it_is_written(self):
+        key = hashlib.sha256(b'a made-up key for this test').digest()[:16]   # not a console's
+        keys = {hashlib.sha256(key).hexdigest(): 'made up'}
+        h = key.hex()
+        words = [key[i:i + 4] for i in range(0, 16, 4)]
+        for text in (h, h.upper(), f"x = bytes.fromhex('00{h}00')", '#' + h[:32] + 'abc',
+                     '{ ' + ', '.join(f'0x{b:02X}' for b in key) + ' }',
+                     '0x11, ' + ',\n    '.join(f'0x{b:02x}' for b in key),
+                     ', '.join('0x' + w.hex() + 'u' for w in words),
+                     ', '.join('0x' + w[::-1].hex() for w in words),
+                     f'0x{h[:16]}ull, 0x{h[16:]}ull',
+                     key.hex(' '), key.hex(':'), ''.join(f'\\x{b:02x}' for b in key),
+                     base64.b64encode(key).decode()):
+            self.assertEqual(find(text.encode(), keys), {'made up'}, text)
+        self.assertEqual(find(b'\0\1\2' + key + b'\3', keys), {'made up'})     # in a binary file
+        self.assertEqual(find(h[1:].encode() + b' ' + bytes(range(1, 9)), keys), set())
+
+
+if __name__ == '__main__':
+    unittest.main()
