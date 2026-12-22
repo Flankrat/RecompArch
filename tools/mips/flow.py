@@ -47,6 +47,14 @@ def goes_always(insn):
                                                  and insn.op in ('beq', 'bgez', 'blez'))
 
 
+def has_stray_bits(insn):
+    """A `jr` or `jalr` no compiler writes: to register 0, or with bits set in fields it doesn't have. The
+    processor runs it all the same; where the finder only guesses, it says "this is data"."""
+    if insn.op == 'jr':
+        return insn.rs == 0 or insn.word & 0x001FFFC0 != 0
+    return insn.op == 'jalr' and (insn.rs == 0 or insn.word & 0x001F07C0 != 0)
+
+
 class Block:
     """Straight code: `insns`, then how it ends.
     kind 'branch' / 'jump' / 'call' / 'jump_reg' / 'call_reg': the last two instructions are the
@@ -316,6 +324,8 @@ class Program:
             if a in seen or self.insn(a) is None:
                 continue
             b = seen[a] = self._block(a)
+            if not b.insns or any(has_stray_bits(i) for i in b.insns):
+                return False
             before += len(b.insns)
             if b.kind != 'next':
                 before = 0
@@ -354,8 +364,9 @@ class Program:
         for w in sorted(set(words)):
             k = bisect.bisect_right(starts, w) - 1
             if k >= 0 and starts[k] in open_ended:
-                if self._sound(w):
-                    self._inside.setdefault(starts[k], set()).add(w)
+                inside = self._inside.setdefault(starts[k], set())
+                if w not in inside and self._sound(w):   # (each word once: that is what makes find() end)
+                    inside.add(w)
                     grown.add(starts[k])
             elif self._looks_like_start(w):
                 found.add(w)
