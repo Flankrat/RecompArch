@@ -34,7 +34,8 @@ namespace fs = std::filesystem;
 
 // Everything the installer accepts: GameCube/Wii discs in any format nod reads, Xbox and
 // Xbox 360 images (.iso, .xiso), and the executable of an unpacked Xbox game (the folder it is
-// in gets installed); a small console's game file (rom_games.cpp)
+// in gets installed); a small console's game file (rom_games.cpp). (Linux's file dialog has its
+// own list: platform/linux/ui.cpp)
 const wchar_t* const kInstallImageFilter =
     L"*.iso;*.rvz;*.wia;*.wbfs;*.ciso;*.gcz;*.nfs;*.xiso;default.xex;default.xbe;*.gb;*.gbc";
 

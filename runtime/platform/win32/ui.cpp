@@ -277,7 +277,7 @@ bool PickFile(std::filesystem::path& out, const COMDLG_FILTERSPEC* filters, UINT
 bool Dialog_PickDiscImage(std::filesystem::path& out)
 {
     // (Xbox game folders only in a build with those cores)
-    COMDLG_FILTERSPEC filters[] = { { AppInfo::kHasXbox360 || AppInfo::kHasXbox ? L"Disc images and Xbox game folders"
+    COMDLG_FILTERSPEC filters[] = { { AppInfo::kHasXbox360 || AppInfo::kHasXbox ? L"Game images and Xbox game folders"
                                                                                   : L"GameCube and Wii disc images",
                                       kInstallImageFilter },
                                     { L"All files", L"*.*" } };

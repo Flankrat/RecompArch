@@ -1641,6 +1641,7 @@ void DrawHome(State& st, bool& play, const std::string& isoPath)
                                                                   : "default.xbe") +
                        ")";
         std::string text = "Disc images it installs from: " + formats + ". The image isn't needed once the game is installed.";
+        if (rom) text = "The game file isn't needed once the game is installed: the hub keeps a copy.";
         if (!external) text += " The file checks cover only the installed game files; mods are layered over them while the game runs, so they are not checked.";
         ImGui::TextDisabled("%s", text.c_str());
     }
@@ -2678,7 +2679,7 @@ void DrawBuildAll(State& st)
                     if (pass == 1 && notInstalled)
                     {
                         ImGui::SeparatorText("Not installed yet");
-                        ImGui::TextWrapped("In your game folders: ticked ones are installed from their disc images first "
+                        ImGui::TextWrapped("In your game folders: ticked ones are installed from their files first "
                                            "(as Install does), then built.");
                         if (ImGui::SmallButton("Tick all"))
                             for (size_t i = 0; i < st.buildAllFound.size(); i++)
