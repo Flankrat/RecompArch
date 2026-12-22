@@ -1,0 +1,46 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+<#
+.SYNOPSIS
+Signs a packaged release for the updater (docs/signed-updates.md). The project's owner runs it himself,
+in his own window: it asks for the key's passphrase.
+
+.DESCRIPTION
+Usage (from the repository's folder, after the release's files were made and before they are uploaded):
+  powershell -ExecutionPolicy Bypass -File tools\sign_release.ps1 -Version v1.2.3 -Dir <release folder>
+      -Notes <notes.md> -Key <key file> [-Previous <last release's recomparch-update.txt>] [-Minimum v1.2.0]
+      [-AlsoKey <key file>] [-Retire <key id>] [-Days 400] [-Tool <recomparch_update_sign.exe>]
+  ... -Check     only checks a folder that is signed already (no key needed): exit code 0 when right
+
+Writes <release folder>\recomparch-update.txt. Upload it to the release with the other files; the
+same file goes to every other address in tools\update_addresses.txt.
+
+  -Tool  the signing program, built with this source (default: build\pub-hub\out\
+         recomparch_update_sign.exe, then out\). It holds the same public keys as the release, so
+         a file it accepts is one players' programs accept.
+#>
+param([string]$Version, [string]$Dir, [string]$Notes, [string]$Key, [string]$Previous, [string]$Minimum, [string]$AlsoKey,
+      [string]$Retire, [int]$Days = 400, [string]$Tool, [switch]$Check, [switch]$Help)
+if ($Help -or -not $Version -or -not $Dir -or (-not $Check -and (-not $Notes -or -not $Key))) {
+    Get-Help $PSCommandPath -Detailed
+    if ($Help) { exit 0 } else { exit 2 }
+}
+$root = Split-Path -Parent $PSScriptRoot
+if (-not $Tool) {
+    $Tool = @("$root\build\pub-hub\out\recomparch_update_sign.exe", "$root\out\recomparch_update_sign.exe") |
+        Where-Object { Test-Path $_ } | Select-Object -First 1
+    if (-not $Tool) { Write-Host 'recomparch_update_sign.exe is not built (or name it with -Tool)'; exit 1 }
+}
+if ($Check) {
+    & $Tool verify --dir $Dir --version $Version
+    exit $LASTEXITCODE
+}
+$more = @()
+if ($Previous) { $more += '--previous', $Previous }
+if ($Minimum) { $more += '--minimum', $Minimum }
+if ($AlsoKey) { $more += '--also-key', $AlsoKey }
+if ($Retire) { $more += '--retire', $Retire }
+$commit = git -C $root rev-parse "$Version^{commit}" 2>$null
+if (-not $commit) { $commit = git -C $root rev-parse HEAD }
+& $Tool sign --dir $Dir --version $Version --notes $Notes --key $Key --days $Days --commit $commit.Trim() `
+    --addresses (Join-Path $PSScriptRoot 'update_addresses.txt') @more
+exit $LASTEXITCODE
