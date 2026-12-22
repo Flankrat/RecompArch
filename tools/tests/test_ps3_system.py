@@ -1,0 +1,177 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+"""PlayStation 3: whole programs on our version of the console's system (runtime/ps3/lv2): threads, waiting
+for each other, memory, files, time, controllers, sound, pictures without 3D.
+
+The programs in tools/ps3_test/programs are compiled for the console with a 64-bit PowerPC compiler
+(Debian, Ubuntu: gcc-powerpc64-linux-gnu) and skipped without one. What they should print was worked out
+from what each line means and stands in the .txt files."""
+import os
+import pathlib
+import re
+import shutil
+import struct
+import subprocess
+import sys
+import tempfile
+import unittest
+
+ROOT = pathlib.Path(__file__).resolve().parents[2]
+sys.path.insert(0, str(ROOT / "tools" / "ps3"))
+sys.path.insert(0, str(ROOT / "tools" / "tests"))
+import cxx_compiler  # noqa: E402
+import ppu_translate  # noqa: E402
+import ps3_program  # noqa: E402
+
+GCC = shutil.which("powerpc64-linux-gnu-gcc")
+CXX = cxx_compiler.find_cxx()
+PROGRAMS = ROOT / "tools" / "ps3_test" / "programs"
+SOURCES = [ROOT / "tools/ps3_run/main.cpp", *sorted((ROOT / "runtime/ps3/lv2").glob("*.cpp")), *sorted((ROOT / "runtime/ps3/libs").glob("*.cpp")),
+           *sorted((ROOT / "runtime/ps3/rsx").glob("*.cpp")), ROOT / "runtime/ps3/loader/ps3_file.cpp",
+           ROOT / "runtime/ps3/ppu/ppu_run.cpp", ROOT / "runtime/platform/linux/fiber.cpp"]
+
+
+def build_program(name, to):
+    subprocess.run([GCC, "-O2", "-Wall", "-Wextra", "-Werror", "-mcpu=cell", "-ffreestanding", "-fno-tree-loop-distribute-patterns", "-nostdlib", "-static",
+                    "-fno-stack-protector", "-fno-pic", "-no-pie", "-T", str(PROGRAMS / "ps3.ld"), "-Wl,--build-id=none", "-o", str(to),
+                    str(PROGRAMS / f"{name}.c")], check=True)
+
+
+class CoverageTest(unittest.TestCase):
+    def test_every_system_function_is_called_by_a_test_program(self):
+        ours = "".join(p.read_text(encoding="utf-8") for d in ("lv2", "libs") for p in sorted((ROOT / "runtime/ps3" / d).glob("*.cpp")))
+        programs = "".join(p.read_text(encoding="utf-8") for p in sorted(PROGRAMS.glob("*.c")))
+        shared = (PROGRAMS / "ps3.h").read_text(encoding="utf-8")
+        numbers = {int(n) for n in re.findall(r"\bcall(?:_all)?\((\d+)", programs + shared)}
+        have = {int(n) for n, _ in re.findall(r"\{ (\d+), (LV2_CALL\(|[A-Z])", ours)}
+        self.assertGreater(len(have), 60)
+        self.assertEqual(have - numbers, set())
+        names = {(library, int(number, 16)): name for library, name, number in
+                 re.findall(r"(?:WISH|FUNCTION)\((\w+), (\w+), (0x[0-9a-fA-F]+)", programs + shared)}
+        functions = {(library, int(number, 16)) for library, number in re.findall(r'\{ "(\w+)", (0x[0-9A-F]+), ', ours)}
+        self.assertGreater(len(functions), 90)
+        self.assertEqual(functions - set(names), set())
+        inside = programs + shared.split("// ---- printing")[1]
+        for f in functions:
+            self.assertRegex(inside, rf"\b{names[f]}\(", f"nobody calls {f}")
+
+
+@unittest.skipUnless(GCC and CXX and os.name == "posix", "needs powerpc64-linux-gnu-gcc, a C++ compiler and Linux")
+class SystemTest(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.temp = tempfile.TemporaryDirectory()
+        cls.folder = pathlib.Path(cls.temp.name)
+        objects = []
+        for s in SOURCES:  # once for all programs
+            objects.append(cls.folder / (s.stem + ".o"))
+            subprocess.run([*CXX, "-std=c++20", "-O1", "-DPS3_TRANSLATED", "-c", "-o", str(objects[-1]), str(s)], check=True)
+        for name in ("threads", "files", "stuck", "devices", "picture", "rest"):
+            elf = cls.folder / f"{name}.elf"
+            build_program(name, elf)
+            _, files = ppu_translate.translate(ps3_program.read_program(elf.read_bytes()), cls.folder / name)
+            subprocess.run([*CXX, "-std=c++20", "-O1", f"-I{ROOT / 'runtime/ps3/ppu'}", "-o", str(cls.folder / f"{name}.run"),
+                            *map(str, files), *map(str, objects)], check=True)
+
+    @classmethod
+    def tearDownClass(cls):
+        cls.temp.cleanup()
+
+    def run_program(self, name, *options, arguments=()):
+        r = subprocess.run([str(self.folder / f"{name}.run"), str(self.folder / f"{name}.elf"), *options, "--", *arguments], capture_output=True, timeout=120)
+        last = r.stderr.decode().strip().splitlines()[-1]
+        m = re.fullmatch(r"ended (\S+) code (-?\d+) hash (\w+) guest (\S+) interpreted (\d+)", last)
+        self.assertTrue(m, r.stderr)
+        return r.stdout.decode(), m.group(1), int(m.group(2)), m.group(3), int(m.group(5))
+
+    def test_threads(self):
+        want = (PROGRAMS / "threads.txt").read_text()
+        text, end, code, first, interpreted = self.run_program("threads", arguments=("one", "two"))
+        self.assertEqual((text, end, code, interpreted), (want, "exited", 7, 0))
+        # the same again; and interpreted: the very same turns, because guest time is the same
+        self.assertEqual(self.run_program("threads", arguments=("one", "two"))[3], first)
+        text, _, _, same, interpreted = self.run_program("threads", "--interpret", arguments=("one", "two"))
+        self.assertEqual((text, same), (want, first))
+        self.assertGreater(interpreted, 100000)
+        # other turns, the same result
+        others = set()
+        for seed in range(1, 25):
+            text, end, code, other, _ = self.run_program("threads", "--seed", str(seed), arguments=("one", "two"))
+            self.assertEqual((text, end, code), (want, "exited", 7), f"seed {seed}")
+            others.add(other)
+        self.assertGreater(len(others), 20)
+
+    def test_files(self):
+        with tempfile.TemporaryDirectory() as disk:
+            for how in ((), ("--interpret",)):
+                text, end, code, _, _ = self.run_program("files", "--folder", f"/dev_hdd0={disk}", *how)
+                self.assertEqual((text, end, code), ((PROGRAMS / "files.txt").read_text(), "exited", 0))
+                self.assertEqual(list(pathlib.Path(disk).iterdir()), [])
+
+    def test_devices(self):
+        script = self.folder / "pads.txt"
+        # (pressed a little after a millisecond, so that no rounding decides who saw it)
+        script.write_text("0 0\n20.3 4000\n30.3 4080 0 255 128 7\n40.3 0 128 128 128 128 exit\n")
+        for how in ((), ("--interpret",), ("--seed", "3")):
+            sound = self.folder / "sound.raw"
+            text, end, code, _, _ = self.run_program("devices", "--pads", str(script), "--sound", str(sound), *how)
+            self.assertEqual((text, end, code), ((PROGRAMS / "devices.txt").read_text(), "exited", 0), how)
+            v = struct.unpack(f"<{sound.stat().st_size // 4}f", sound.read_bytes())
+            self.assertGreaterEqual(len(v), 42 * 512)
+            # the program counts samples; the first block it could fill is played after the silent ones
+            start = next(k for k in range(0, len(v), 2) if v[k])
+            self.assertEqual(start % 512, 2, "whole blocks (the first sample is 0)")
+            for k in range(0, 40 * 512 - 2, 2):
+                n = k // 2 + 1
+                self.assertEqual(v[start + k:start + k + 2], ((n % 1000) / 1024, -(n % 1000) / 1024), f"sample {n}")
+
+    def expected_picture(self, n):
+        """What picture.c says, done a second time in another way: a function of the place."""
+        def small(x, y):  # 5, 6 and 5 bits, widened
+            r, g, b = x * 2, y * 4, 7
+            return r << 3 | r >> 2, g << 2 | g >> 4, b << 3 | b >> 2
+        rows = []
+        for y in range(720):
+            row = [(0x10, 0x20, 0x30 + n)] * 1280
+            if 50 <= y < 150:
+                row[100:300] = [(0xC0, 0, 0)] * 200
+            if 100 <= y < 200:
+                row[200:400] = [(0x55, *p[1:]) for p in row[200:400]]
+            if 300 <= y < 364:
+                row[400:464] = [(x * 4, (y - 300) * 4, x ^ (y - 300)) for x in range(64)]
+            if 300 <= y < 492:
+                # (a third isn't a whole number of 2 ** 20ths: the place is rounded down as the hardware's step does)
+                step = (1 << 20) // 3
+                v = (y - 300) * step >> 20
+                row[600:792] = [(u * 4, v * 4, u ^ v) for u in (x * step >> 20 for x in range(192))]
+            if 300 <= y < 332:
+                row[900:920] = [small(x // 2, (y - 300) // 2) for x in range(20)]
+            if y == 10:
+                row[4:12] = [(0, 0, k) for k in range(1, 9)]
+            rows.append(b"".join(map(bytes, row)))
+        return b"P6\n1280 720\n255\n" + b"".join(rows)
+
+    def test_pictures(self):
+        want = [self.expected_picture(n) for n in range(4)]
+        for how in ((), ("--interpret",), ("--seed", "5")):
+            with tempfile.TemporaryDirectory() as t:
+                text, end, code, _, _ = self.run_program("picture", "--pictures", t, *how)
+                self.assertEqual((text, end, code), ((PROGRAMS / "picture.txt").read_text(), "exited", 0), how)
+                self.assertEqual(len(list(pathlib.Path(t).iterdir())), 4)
+                for n in range(4):
+                    self.assertTrue((pathlib.Path(t) / f"{n}.ppm").read_bytes() == want[n], f"picture {n} {how}")
+
+    def test_the_rest(self):
+        script = self.folder / "still.txt"
+        script.write_text("0 0\n")
+        with tempfile.TemporaryDirectory() as disk:
+            for how in ((), ("--interpret",), *(("--seed", str(k)) for k in range(1, 7))):
+                text, end, code, _, _ = self.run_program("rest", "--pads", str(script), "--folder", f"/dev_hdd0={disk}", *how)
+                self.assertEqual((text, end, code), ((PROGRAMS / "rest.txt").read_text(), "exited", 0), how)
+
+    def test_bad_ends(self):
+        self.assertEqual(self.run_program("stuck")[:2], ("now\n", "stuck"))
+        self.assertEqual(self.run_program("stuck", arguments=("trap",))[1], "fault")
+
+
+if __name__ == "__main__":
+    unittest.main()
