@@ -167,6 +167,18 @@ int CompareNoCase(const std::string& a, const std::string& b)
     return a.size() == b.size() ? 0 : a.size() < b.size() ? -1 : 1;
 }
 
+// A game without a picture: a plain label with a stripe in a colour made from its title (always the
+// same one), so tiles differ at a glance. The title itself stands under or beside it already.
+void DrawLabel(ImDrawList* dl, const std::string& title, ImVec2 a, ImVec2 b, float stripe)
+{
+    static const ImU32 kInks[] = { IM_COL32(178, 58, 38, 255), IM_COL32(176, 122, 18, 255), IM_COL32(42, 117, 73, 255),
+                                   IM_COL32(29, 106, 124, 255), IM_COL32(74, 78, 168, 255), IM_COL32(138, 45, 99, 255) };
+    uint32_t h = 2166136261u;   // (FNV-1a)
+    for (unsigned char c : title) h = (h ^ c) * 16777619u;
+    dl->AddRectFilled(a, b, ImGui::GetColorU32(ImGuiCol_FrameBg), 4.0f);
+    dl->AddRectFilled(a, ImVec2(a.x + stripe, b.y), kInks[h % IM_ARRAYSIZE(kInks)], 4.0f, ImDrawFlags_RoundCornersLeft);
+}
+
 // The right-click menu of a game (both views)
 void ContextMenu(int index, GameListAction& act)
 {
@@ -395,6 +407,13 @@ GameListAction GameList_Draw(const std::vector<GameListEntry>& entries, int curr
                 ImVec2 a(c.x + inset + (bw - picSize.x * k) * 0.5f, c.y + inset + (bh - picSize.y * k) * 0.5f);
                 ImGui::GetWindowDrawList()->AddImage(tex, a, ImVec2(a.x + picSize.x * k, a.y + picSize.y * k));
             }
+            else if (g_config.gameCovers)
+            {
+                ImVec2 c = ImGui::GetCursorScreenPos();
+                float inset = iconSize * 0.06f;
+                DrawLabel(ImGui::GetWindowDrawList(), e.title, ImVec2(c.x + inset, c.y + inset),
+                          ImVec2(c.x + iconW - inset, c.y + iconSize - inset), ImGui::GetFontSize() * 0.3f);
+            }
             ImGui::Dummy(ImVec2(iconW, iconSize));
             auto midText = [&](auto&& draw) {
                 // text centred on the taller row
@@ -462,7 +481,7 @@ GameListAction GameList_Draw(const std::vector<GameListEntry>& entries, int curr
         if (ImGui::IsItemFocused() && i != current && act.selected < 0 && ImGui::GetIO().NavVisible) act.selected = i;
         ContextMenu(i, act);
         ImDrawList* dl = ImGui::GetWindowDrawList();
-        // the picture, centred in its box (a dim box when there is none yet)
+        // the picture, centred in its box (a label when there is none)
         ImVec2 box0(pos.x + pad, pos.y + pad), box1(pos.x + tileW - pad, pos.y + pad + picH);
         ImVec2 picSize;
         std::string pic = PictureOf(e);
@@ -475,7 +494,7 @@ GameListAction GameList_Draw(const std::vector<GameListEntry>& entries, int curr
         }
         else
         {
-            dl->AddRectFilled(box0, box1, ImGui::GetColorU32(ImGuiCol_FrameBg), 4.0f);
+            DrawLabel(dl, e.title, box0, box1, fs * 0.35f);
             // the console's name in its colour, so a picture-less tile still says what it is
             ImVec2 ts = ImGui::CalcTextSize(e.console.c_str());
             dl->AddText(ImVec2((box0.x + box1.x - ts.x) * 0.5f, (box0.y + box1.y - ts.y) * 0.5f),
