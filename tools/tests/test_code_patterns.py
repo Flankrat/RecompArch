@@ -9,10 +9,12 @@ import os
 import struct
 import sys
 import unittest
+from unittest import mock
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 os.environ.setdefault('RECOMP_GAME', 'brawl')
 import code_patterns   # noqa: E402
+from code_shape import CodeShape   # noqa: E402
 from recomp import FuncGen   # noqa: E402
 
 BLR, BCTR, NOP = 0x4E800020, 0x4E800420, 0x60000000
@@ -64,20 +66,22 @@ class CodePatternsTest(unittest.TestCase):
         self.assertEqual(code_patterns.find(dol_of(fn * 3)), {})
 
     def test_fiber_switch(self):
-        words = [NOP, BLR] + code_patterns._FIBER_SAVE + code_patterns._FIBER_LOAD + [BLR]
-        found = code_patterns.find(dol_of(words))
-        self.assertEqual(found['GameFiberSwitch'], 0x80003108)
-        self.assertEqual(found['GameFiberJump'], 0x80003108 + 4 * len(code_patterns._FIBER_SAVE))
+        # (made-up code in the pattern's place, with the first instruction it looks for)
+        code = [code_patterns._FIBER_FIRST] + [0x38000000 | i for i in range(1, code_patterns._FIBER.words)]
+        with mock.patch.object(code_patterns, '_FIBER', CodeShape.of(code)):
+            found = code_patterns.find(dol_of([NOP, code[0], BLR] + code + [BLR]))
+            self.assertEqual(found['GameFiberSwitch'], 0x8000310C)
+            self.assertEqual(found['GameFiberJump'], 0x8000310C + 4 * code_patterns._FIBER_LOAD_AT)
+            code[-1] ^= 1
+            self.assertEqual(code_patterns.find(dol_of([NOP, BLR] + code + [BLR])), {})
 
 
 class TaskSwitchTest(unittest.TestCase):
     def test_kinds(self):
-        # Hot Wheels: lwz r1,0(r7); or r1,r31,r1; lwz r5,0(r11); mtlr r5; blr
-        hw = [NOP, NOP, NOP, NOP, lwz(1, 0, 7), 0x7C3F0B78, lwz(5, 0, 11), 0x7CA803A6]
-        self.assertEqual(FuncGen.task_switch_kind(hw, BLR), 'blr')
-        # Pokemon Colosseum: mtlr r5; lwz r1,4(r3); ...; mtctr r5; ...; bctr
-        col = [0x7CA803A6, lwz(1, 4, 3), 0x38A00000, 0x38A5FFFF, stw(5, 0, 1), lwz(5, 128, 3), 0x7CA903A6, lwz(3, 12, 3)]
-        self.assertEqual(FuncGen.task_switch_kind(col, BCTR), 'bctr')
+        # as Hot Wheels' ends: r1 from another structure, LR from it too, blr
+        self.assertEqual(FuncGen.task_switch_kind([NOP, lwz(1, 0, 9), NOP, lwz(8, 0, 10), 0x7D0803A6], BLR), 'blr')
+        # as Pokemon Colosseum's: r1 from another structure, CTR loaded, bctr
+        self.assertEqual(FuncGen.task_switch_kind([lwz(1, 8, 4), NOP, lwz(6, 64, 4), 0x7CC903A6, NOP], BCTR), 'bctr')
 
     def test_not_switches(self):
         # an epilogue: LR through r0, r1 from itself
@@ -88,11 +92,9 @@ class TaskSwitchTest(unittest.TestCase):
         self.assertIsNone(FuncGen.task_switch_kind(other, BLR))
 
     def test_context_return(self):
-        # Call of Duty 2 (fn_800406A0, every level program): a script thread's stack copied
-        # back (bl), then "mr r1,r30", CR and LR from that stack, registers, "addi r1,r1,224",
-        # "mr r31,r1", blr: back into the script function that waited
-        cod2 = [0x48000839, 0x7FC1F378, 0x81C100D8, 0x7DCFF120, 0x81C100DC, 0x7DC803A6, 0xB9C10000,
-                0xE1C10048, 0x382100E0, 0x7C3F0B78]
+        # as Call of Duty 2's script threads: r1 set from another register (mr r1,r28), LR loaded
+        # through that stack (lwz r12; mtlr r12), blr: back into the script function that waited
+        cod2 = [NOP, 0x7F81E378, lwz(12, 64, 1), 0x7D8803A6, NOP]
         self.assertEqual(FuncGen.context_return_kind(cod2, BLR), 'blr')
         # an epilogue with a back chain: LR through r0 before "mr r1,r11"
         epi = [lwz(11, 0, 1), lwz(0, 4, 11), 0x7C0803A6, 0xBBCBFFF8, 0x7D615B78]

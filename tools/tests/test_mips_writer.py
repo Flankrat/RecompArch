@@ -267,11 +267,18 @@ class Writer(unittest.TestCase):
             prog = flow.Program(PLAIN, [flow.Piece(BASE, data)], [BASE], imports=imports).find()
             self.assertEqual([f.start for f in prog.functions], starts)
 
-    def test_a_field_the_instruction_cannot_have_is_refused(self):
-        for word, kind in ((li(V0, 1), 'hi'), (i(15, 0, V0, 1), 'lo')):
-            prog = flow.Program(PLAIN, [flow.Piece(BASE, struct.pack('<2I', word, STOP), relocs={BASE: (kind, BASE)})], [BASE]).find(scan=False)
-            with self.assertRaises(ValueError):
-                emit.write(prog)
+    def test_a_field_the_instruction_cannot_have_leaves_it_to_the_interpreter(self):
+        for word, kind in ((li(V0, 1), 'hi'), (i(15, 0, V0, 1), 'lo'), (r(0x21, V0, V1, T0), 'lo'), (jal(1), 'lo'), (li(V0, 1), '32')):
+            data = struct.pack('<4I', li(V1, 1), word, NOP, STOP)
+            prog = flow.Program(PLAIN, [flow.Piece(BASE, data, relocs={BASE + 4: (kind, BASE)})], [BASE]).find(scan=False)
+            emit.write(prog)
+            self.assertEqual([f.ranges() for f in prog.functions], [[(BASE, BASE + 4)]], (word, kind))
+        # a call that never comes back, and behind it pointers that read as `lb`
+        words = [jal(6), NOP, 0, 0, 0, 0, 0x03E00008, NOP]
+        relocs = {BASE: ('26', BASE + 24), BASE + 8: ('32', BASE + 24), BASE + 12: ('32', BASE + 24)}
+        prog = flow.Program(PLAIN, [flow.Piece(BASE, struct.pack('<8I', *words), relocs=relocs)], [BASE]).find()
+        emit.write(prog)
+        self.assertEqual([f.ranges() for f in prog.functions], [[(BASE, BASE + 8)], [(BASE + 24, BASE + 32)]])
         with self.assertRaises(ValueError):
             flow.Program(PLAIN, [flow.Piece(BASE, bytes(8), relocs={BASE + 8: ('32', BASE)})], [BASE])
 

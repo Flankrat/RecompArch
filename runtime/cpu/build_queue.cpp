@@ -206,7 +206,13 @@ std::vector<BuildQueueItem> BuildQueue_Find(const std::vector<fs::path>& install
             item.data = data;
             if (!External_Built(game)) item.reason = "Not built yet";
             else if (External_Outdated(game))
-                item.reason = External_Imported(game) ? "Not built by this program (imported)" : "Built by an older version";
+            {
+                // built here with another kit: first looked at for whether the update changes this
+                // game at all, as a GameCube/Wii one (tools/xbox_code_inputs.py)
+                const bool imported = External_Imported(game);
+                item.reason = imported ? "Not built by this program (imported)" : "Built by an older version";
+                if (!imported) item.mode = GameBuildMode::IfChanged;
+            }
             else continue;
             out.push_back(item);
             continue;
