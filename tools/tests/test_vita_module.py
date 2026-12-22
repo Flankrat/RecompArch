@@ -20,8 +20,9 @@ from contextlib import redirect_stderr, redirect_stdout
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), 'vita'))
 import module   # noqa: E402
 import relocations as rel   # noqa: E402
+import survey   # noqa: E402
 from container import (ENCRYPTED, ET_SCE_EXEC, ET_SCE_RELEXEC, PT_LOAD, PT_SCE_RELA, BadFile, Refused,   # noqa: E402
-                       open_package, read_program, read_sfo)
+                       find_games, open_package, read_program, read_sfo)
 
 CODE, DATA = 0x81000000, 0x81010000
 
@@ -190,7 +191,7 @@ class PackageTest(unittest.TestCase):
         self.files = {'eboot.bin': make_self(make_program(), packed=True),
                       'sce_sys/param.sfo': make_sfo(TITLE='A test', TITLE_ID='TEST00001', PARENTAL_LEVEL=3),
                       'sce_module/libtest.suprx': make_self(make_program(0x24)),
-                      'data/picture.png': b'not read'}
+                      'data/picture.png': b'\x89PNG...'}
 
     def vpk(self, **changes):
         path = os.path.join(self.dir, 'game.vpk')
@@ -202,23 +203,87 @@ class PackageTest(unittest.TestCase):
 
     def check(self, package):
         self.assertEqual((package.title_id, package.info['TITLE'], package.info['PARENTAL_LEVEL']), ('TEST00001', 'A test', 3))
-        self.assertEqual(list(package.libraries), ['libtest.suprx'])
+        self.assertEqual(list(package.libraries), ['sce_module/libtest.suprx'])
         self.assertEqual(module.Module(package.main).name, 'test_module')
 
     def test_vpk(self):
         self.check(open_package(self.vpk()))
 
     def test_folder(self):
-        for name, data in self.files.items():
-            path = os.path.join(self.dir, 'game', *name.split('/'))
+        self.check(open_package(self.folder('game', self.files)))
+
+    def folder(self, top, files):
+        for name, data in files.items():
+            path = os.path.join(self.dir, *top.split('/'), *name.split('/'))
             os.makedirs(os.path.dirname(path), exist_ok=True)
             with open(path, 'wb') as fp:
                 fp.write(data)
-        self.check(open_package(os.path.join(self.dir, 'game')))
+        return os.path.join(self.dir, *top.split('/'))
 
-    def test_encrypted_folder(self):
-        with self.assertRaises(Refused):
-            open_package(self.vpk(**{'sce_pfs/files.db': b'x'}))
+    def state(self, path):
+        game, = find_games(path)
+        self.addCleanup(game.files.close)
+        game.check()
+        self.assertEqual(game.package is not None, game.state == 'ready')
+        return game.state, game.problem
+
+    def test_only_the_programs_decide(self):
+        self.check(open_package(self.vpk(**{'sce_pfs/files.db': b'x'})))       # a leftover says nothing
+        locked = make_self(make_program(), secrecy=1)
+        for name in ('eboot.bin', 'sce_module/libtest.suprx', 'plugins/other.suprx', 'second.self'):
+            self.assertEqual(self.state(self.vpk(**{name: locked})), ('protected', ENCRYPTED), name)
+
+    def test_damage_is_named(self):
+        for name, data in (('eboot.bin', b'hello'), ('sce_module/libtest.suprx', make_program()[:200]), ('sce_sys/param.sfo', b'\0PSF')):
+            state, problem = self.state(self.vpk(**{name: data}))
+            self.assertEqual(state, 'damaged')
+            self.assertIn(name.split('/')[-1], problem)
+
+    def test_a_locked_program_counts_before_a_damaged_one(self):
+        self.assertEqual(self.state(self.vpk(**{'eboot.bin': b'hello', 'second.self': make_self(make_program(), secrecy=1)}))[0], 'protected')
+
+    def test_a_copy_with_a_foreign_loader(self):
+        state, problem = self.state(self.vpk(**{'sce_module/steroid.suprx': make_self(make_program())}))
+        self.assertEqual(state, 'incomplete')
+        for word in ('key', 'decrypt', 'dump', 'steroid', 'http'):
+            self.assertNotIn(word, problem.lower())
+
+    def test_a_folder_opened_by_half(self):
+        noise = {f'data/{n}.{kind}': bytes((n * 7 + k) & 255 | 1 for k in range(64)) for n in range(30) for kind in ('gxt', 'png')}
+        self.assertEqual(self.state(self.vpk(**noise)), ('protected', ENCRYPTED))
+        # a few files with an unusual beginning don't matter
+        self.assertEqual(self.state(self.vpk(**{'data/odd.png': b'hello', 'data/empty.gxt': b''}))[0], 'ready')
+
+    def test_several_games(self):
+        for name in ('one', 'two/deeper'):
+            self.folder('all/' + name, self.files)
+        games = find_games(os.path.join(self.dir, 'all'))
+        self.assertEqual([g.top for g in games], ['one/', 'two/deeper/'])
+        self.assertEqual([g.check().state for g in games], ['ready'] * 2)
+        with self.assertRaises(BadFile):
+            open_package(os.path.join(self.dir, 'all'))
+        path = os.path.join(self.dir, 'two.zip')
+        with zipfile.ZipFile(path, 'w') as out:
+            for top in ('A Game/', 'Other/'):
+                for name, data in self.files.items():
+                    out.writestr(top + name, data)
+            out.writestr('A Game/tools/eboot.bin', b'inside a game: not another')
+        games = find_games(path)
+        self.assertEqual([g.top for g in games], ['a game/', 'other/'])
+        self.assertEqual([g.check().state for g in games], ['ready'] * 2)
+        games[0].files.close()
+
+    def test_update_and_additions(self):
+        newer = make_sfo(TITLE='A test', TITLE_ID='TEST00001', PARENTAL_LEVEL=3, APP_VER='01.10')
+        self.folder('ux0/app/TEST00001', self.files)
+        self.folder('ux0/patch/TEST00001', {'eboot.bin': make_self(make_program(0x24)), 'sce_sys/param.sfo': newer})
+        self.folder('ux0/addcont/TEST00001/EXTRA1', {'file': b'x'})
+        for start in ('ux0', 'ux0/app', 'ux0/app/TEST00001'):
+            game = find_games(os.path.join(self.dir, *start.split('/')))[0].check()
+            self.assertEqual(game.state, 'ready', start)
+            self.assertEqual((game.package.info['APP_VER'], game.package.updated, game.package.additions), ('01.10', True, ['EXTRA1']))
+        with self.assertRaisesRegex(BadFile, 'only an update'):
+            find_games(os.path.join(self.dir, 'ux0', 'patch'))
 
     def test_not_a_program(self):
         with self.assertRaises(BadFile):
@@ -238,6 +303,46 @@ class PackageTest(unittest.TestCase):
             self.assertEqual(module.main([self.vpk(**{'eboot.bin': make_self(make_program(), secrecy=1)})]), 1)
         self.assertIn('needs TestLib: 2', out.getvalue())
         self.assertEqual(err.getvalue().strip(), ENCRYPTED)
+
+
+class SurveyTest(unittest.TestCase):
+    TABLE = {0xAAAA: survey.Function('ScePgf', 'lacking', 'scePgfOne'), 0xBBBB: survey.Function('SceCtrl', 'covered', 'sceCtrlTwo')}
+
+    def survey(self, table, *more):
+        return survey.Survey([module.Module(read_program(p)) for p in (make_program(), *more)], table)
+
+    def test_states(self):
+        s = self.survey(self.TABLE)
+        self.assertEqual(s.count(), {'covered': 1, 'inside': 0, 'lacking': 1, 'empty': 0, 'unknown': 0})
+        self.assertEqual(s.player_line(), 'lacks: fonts')
+        self.assertIn('scePgfOne', s.missing()[0])
+        self.assertEqual(self.survey({}).count()['unknown'], 2)
+        self.assertEqual(self.survey({}).player_line(), 'nothing missing is known')
+
+    def test_the_games_own_libraries_come_first(self):
+        # a library that offers one of the two functions the program asks for (same library and function number)
+        code, pointers = make_code()
+        code = bytearray(code)
+        struct.pack_into('<I', code, 0x190, 0x7777)
+        struct.pack_into('<I', code, 0x208, 0xAAAA)
+        table = b''.join(long_entry(rel.ABS32, 0, at, 0, to) for at, to in pointers)
+        library = make_elf([(PT_LOAD, CODE, 5, len(code), bytes(code)), (PT_SCE_RELA, 0, 0, 0, table)], 0x100)
+        self.assertEqual(self.survey(self.TABLE, library).count(), {'covered': 1, 'inside': 1, 'lacking': 0, 'empty': 0, 'unknown': 0})
+
+    def test_the_list(self):
+        table = survey.load_table()
+        names = {f.name: f for f in table.values()}
+        self.assertGreater(len(table), 5000)
+        self.assertEqual({f.state for f in table.values()}, {'covered', 'lacking', 'empty'})
+        self.assertEqual(names['sceKernelGetThreadId'].state, 'covered')
+        self.assertEqual(names['sceFontFindFont'].state, 'lacking')
+
+    def test_sources(self):
+        with tempfile.TemporaryDirectory() as folder:
+            with open(os.path.join(folder, 'a.c'), 'w') as fp:
+                fp.write('int main() { sceKernelGetThreadId(); sceKernelGetThreadId(); mine(); sceNoSuchThing(); }')
+            lines, names, count = survey.survey_sources([folder], survey.load_table())
+        self.assertEqual((names, dict(count)), ({'sceKernelGetThreadId'}, {'covered': 1}))
 
 
 class DamageTest(unittest.TestCase):

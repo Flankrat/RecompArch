@@ -4,13 +4,19 @@
 A Vita program comes wrapped like this:
 
     VPK        a plain zip: eboot.bin (the program), sce_sys/param.sfo (title, ID), sce_module/ (libraries)
-    folder     the same, unpacked
+    folder     the same, unpacked; or a folder (or zip) of several, perhaps as the console keeps them:
+               app/<ID> the game, patch/<ID> its update (files that replace the game's), addcont/<ID>/<name> additions
     SELF       eboot.bin, *.suprx: a header, a table of segments, the segments (perhaps zlib-packed)
     ELF        the program itself, 32-bit ARM
 
-A SELF's segment table says for every segment whether it is encrypted. Homebrew isn't. Games as
-sold are, and usually the folder around them too. Nothing here can decrypt: those are refused with one
-sentence (Refused).
+A SELF's segment table says for every segment whether it is encrypted. Homebrew isn't; games as sold
+are, and usually the folder around them too. Nothing here can decrypt. Whether a game can be opened is
+decided by its program files alone, by what their own tables say (find_games, Game.check):
+
+    ready        every program file can be read
+    protected    one can't, or most data files don't look like what their names say
+    damaged      a file is not what it should be; the problem names it
+    incomplete   something is missing, or the copy replaced a file of the game with one of its own
 
 Every size and offset in a file is checked before it is used: a damaged or malicious file ends in
 BadFile, never in a crash or in gigabytes of memory.
@@ -32,6 +38,16 @@ ELF_MAGIC = b'\x7fELF'
 ET_SCE_EXEC, ET_SCE_RELEXEC = 0xFE00, 0xFE04
 EM_ARM = 40
 PT_LOAD, PT_SCE_RELA = 1, 0x60000000
+
+READY, PROTECTED, DAMAGED, INCOMPLETE = 'ready', 'protected', 'damaged', 'incomplete'
+_PROGRAMS = ('.suprx', '.self')
+# Not the game's: a loader that an old way of copying games left in place of the game's own start-up
+_FOREIGN = 'sce_module/steroid.suprx'
+
+# How files of well-known kinds begin. A folder whose data is still encrypted has none of these right.
+_KINDS = {'.png': b'\x89PNG', '.sfo': b'\0PSF', '.gxt': b'GXT\0', '.gxp': b'GXP\0', '.at9': b'RIFF', '.wav': b'RIFF', '.ogg': b'OggS',
+          '.jpg': b'\xff\xd8\xff', '.zip': b'PK'}
+_SAMPLE = 12
 
 # Files that are encrypted packages by design, by their first bytes
 _PACKAGES = (b'\x7fPKG', b'SCEUF\0')
@@ -71,7 +87,9 @@ class Package:
     """A game as the player gave it."""
     info: dict                  # param.sfo
     main: Program
-    libraries: dict = field(default_factory=dict)       # name in sce_module/ -> Program
+    libraries: dict = field(default_factory=dict)       # path in the game, in small letters -> Program
+    updated: bool = False       # an update's files were used
+    additions: list = field(default_factory=list)       # names of additional content beside it
 
     @property
     def title_id(self):
@@ -181,58 +199,221 @@ class _Zip:
     def close(self):
         self.zip.close()
 
-    def read(self, name):
+    def games(self):
+        """The folders inside that hold a program ('' for the top), not looking inside one again"""
+        found = []
+        for name in sorted((n for n in self.names if n.rpartition('/')[2] == 'eboot.bin'), key=lambda n: n.count('/')):
+            top = name[:-len('eboot.bin')]
+            if not any(top.startswith(f) for f in found):
+                found.append(top)
+        return found
+
+    def under(self, top):
+        """{name inside the folder: name for read()}"""
+        return {n[len(top):]: n for n in self.names if n.startswith(top)}
+
+    def additions(self, top):
+        return sorted({n[len(top):].split('/')[0] for n in self.names if n.startswith(top) and '/' in n[len(top):]})
+
+    def read(self, name, limit=MAX_FILE):
         info = self.names[name]
         if info.flag_bits & 1:
             raise Refused(ENCRYPTED)
-        if info.file_size > MAX_FILE:
+        if limit == MAX_FILE and info.file_size > MAX_FILE:
             raise BadFile(f'{name} is too large')
         try:
             with self.zip.open(info) as fp:
-                return fp.read(MAX_FILE)
+                return fp.read(limit)
         except (zipfile.BadZipFile, zlib.error, EOFError, NotImplementedError, OSError) as e:
             raise BadFile(f'{name}: {e}') from None
 
 
 class _Folder:
+    """The same for folders. Names are paths from `path`; '..' reaches the update beside a game."""
+    DEPTH = 4                                   # how far down games are looked for
+
     def __init__(self, path):
-        self.names = {}
-        for top, _dirs, files in os.walk(path):         # doesn't follow links to other folders
-            for name in files:
-                full = os.path.join(top, name)
-                self.names[os.path.relpath(full, path).replace(os.sep, '/').lower()] = full
+        self.path = path
 
     def close(self):
         pass
 
-    def read(self, name):
-        if os.path.getsize(self.names[name]) > MAX_FILE:
-            raise BadFile(f'{name} is too large')
-        with open(self.names[name], 'rb') as fp:
-            return fp.read()
+    def _full(self, name):
+        return os.path.join(self.path, *name.split('/'))
+
+    def _entries(self, name):
+        try:
+            return sorted(os.scandir(self._full(name)), key=lambda e: e.name)
+        except OSError:
+            return []
+
+    def games(self, top='', depth=0):
+        entries = self._entries(top)
+        if any(e.name.lower() == 'eboot.bin' and e.is_file() for e in entries):
+            return [top]
+        found = []
+        for e in entries:
+            if depth < self.DEPTH and e.is_dir(follow_symlinks=False):
+                found += self.games(f'{top}{e.name}/', depth + 1)
+        return found
+
+    def under(self, top):
+        out, start = {}, self._full(top)
+        for folder, _dirs, files in os.walk(start):         # doesn't follow links to other folders
+            for name in files:
+                inside = os.path.relpath(os.path.join(folder, name), start).replace(os.sep, '/')
+                out[inside.lower()] = top + inside
+        return out
+
+    def additions(self, top):
+        return [e.name for e in self._entries(top) if e.is_dir(follow_symlinks=False)]
+
+    def read(self, name, limit=MAX_FILE):
+        full = self._full(name)
+        try:
+            if limit == MAX_FILE and os.path.getsize(full) > MAX_FILE:
+                raise BadFile(f'{name} is too large')
+            with open(full, 'rb') as fp:
+                return fp.read(limit)
+        except OSError as e:
+            raise BadFile(f'{name}: {e.strerror}') from None
 
 
-def open_package(path):
-    """Package from a .vpk file or an unpacked folder."""
+def _beside(top, kind):
+    """'x/app/<ID>/' -> 'x/patch/<ID>/' (or addcont), or None if the game doesn't lie in an `app` folder"""
+    parts = top.split('/')
+    if len(parts) < 3 or parts[-3].lower() != 'app':
+        return None
+    return '/'.join(parts[:-3] + [kind] + parts[-2:])
+
+
+class Game:
+    """One game somewhere in what the player chose."""
+
+    def __init__(self, files, top):
+        self.files, self.top = files, top
+        self.names = files.under(top)
+        self.updated, self.additions = False, []
+        patch, more = _beside(top, 'patch'), _beside(top, 'addcont')
+        if patch:
+            newer = files.under(patch)
+            self.updated = bool(newer)
+            self.names.update(newer)                        # an update's files replace the game's
+            self.additions = files.additions(more)
+        self.state, self.problem, self.package = None, '', None
+
+    def read(self, name, limit=MAX_FILE):
+        return self.files.read(self.names[name], limit)
+
+    def programs(self):
+        return ['eboot.bin'] + sorted(n for n in self.names if n.endswith(_PROGRAMS))
+
+    def _look(self):
+        if _FOREIGN in self.names:
+            return INCOMPLETE, 'This copy lacks a file of the game. Another program\'s file stands in its place.'
+        sfo = 'sce_sys/param.sfo'
+        info, bad_info = {}, None
+        if sfo in self.names:
+            try:
+                info = read_sfo(self.read(sfo))
+            except BadFile as e:                            # (it may be encrypted: the programs decide)
+                bad_info = e
+        package = Package(info, None, updated=self.updated, additions=self.additions)
+        self.package = package
+        damaged = None
+        for name in self.programs():
+            try:
+                program = read_program(self.read(name))
+            except Refused as e:
+                return PROTECTED, str(e)
+            except BadFile as e:
+                damaged = damaged or (DAMAGED, f'{name}: {e}')
+                continue
+            if name == 'eboot.bin':
+                package.main = program
+            else:
+                package.libraries[name] = program
+        if self._data_is_strange():
+            return PROTECTED, ENCRYPTED
+        if damaged:
+            return damaged
+        if bad_info:
+            return DAMAGED, str(bad_info)
+        return READY, ''
+
+    def _data_is_strange(self):
+        """Whether most of a few data files don't begin the way their kind does"""
+        known = sorted(n for n in self.names if os.path.splitext(n)[1] in _KINDS)
+        step = max(1, len(known) // _SAMPLE)
+        wrong = seen = 0
+        for name in known[::step][:_SAMPLE]:
+            start = self.read(name, 8)
+            if start:
+                seen += 1
+                wrong += not start.startswith(_KINDS[os.path.splitext(name)[1]])
+        return seen > 0 and wrong * 2 > seen
+
+    def check(self):
+        """Fills in state, problem and, when ready, package. -> self"""
+        if self.state is None:
+            try:
+                self.state, self.problem = self._look()
+            except Refused as e:                            # (a zip with a password)
+                self.state, self.problem = PROTECTED, str(e)
+            except BadFile as e:
+                self.state, self.problem = DAMAGED, str(e)
+            if self.state != READY:
+                self.package = None
+        return self
+
+
+def find_games(path):
+    """Every game in a .vpk or .zip, a game's folder, or a folder of several -> [Game], not checked yet.
+    A chosen folder `app` or app/<ID> is seen together with the updates that lie beside it."""
     if os.path.isdir(path):
-        files = _Folder(path)
+        path = os.path.abspath(path)
+        start, up = '', path                    # look from above the folders app, patch and addcont
+        for _ in range(2):
+            up, name = os.path.split(up)
+            start = f'{name}/{start}'
+            if name.lower() in ('app', 'patch', 'addcont'):
+                files = _Folder(up)
+                break
+        else:
+            files, start = _Folder(path), ''
+        tops = files.games(start)
     else:
-        with open(path, 'rb') as fp:
-            start = fp.read(8)
+        try:
+            with open(path, 'rb') as fp:
+                start = fp.read(8)
+        except OSError as e:
+            raise BadFile(f'{os.path.basename(path)}: {e.strerror}') from None
         if start.startswith(_PACKAGES):
             raise Refused(ENCRYPTED)
         files = _Zip(path)
-    try:
-        if any(name.startswith('sce_pfs/') for name in files.names):    # the mark of an encrypted folder
-            raise Refused(ENCRYPTED)
-        if 'eboot.bin' not in files.names:
-            raise BadFile('no eboot.bin: this is not a Vita program')
-        sfo = 'sce_sys/param.sfo'
-        package = Package(read_sfo(files.read(sfo)) if sfo in files.names else {}, read_program(files.read('eboot.bin')))
-        for name in sorted(files.names):
-            folder, _, leaf = name.rpartition('/')
-            if folder == 'sce_module' and leaf.endswith(('.suprx', '.self')):
-                package.libraries[leaf] = read_program(files.read(name))
-        return package
-    finally:
+        tops = files.games()
+
+    def role(top):
+        parts = top.lower().split('/')
+        return parts[-3] if len(parts) > 2 else ''
+    games = [t for t in tops if role(t) not in ('patch', 'addcont')]
+    if not games:
         files.close()
+        raise BadFile('only an update: the game itself is missing' if tops else 'no eboot.bin: this is not a Vita program')
+    return [Game(files, t) for t in games]
+
+
+def open_package(path):
+    """The Package of a file or folder that holds exactly one game; Refused or BadFile if it can't be used."""
+    games = find_games(path)
+    try:
+        if len(games) > 1:
+            raise BadFile(f'{len(games)} games in here; choose one')
+        game = games[0].check()
+        if game.state == PROTECTED:
+            raise Refused(game.problem)
+        if game.state != READY:
+            raise BadFile(game.problem)
+        return game.package
+    finally:
+        games[0].files.close()
