@@ -11,6 +11,7 @@ How it looks, in this order:
   2. Values that code loads or data holds and that point into the code: if a function that makes
      sense starts there, it is one (function tables, callbacks, virtual methods).
   3. What still lies between functions is tried too, function by function.
+The tables for C++ exceptions, if there are any, name functions and places inside them (unwind.py).
 
 Whether something "makes sense" is decided by the instructions themselves: every path must reach an
 end without meeting a word that is no instruction or one no compiler writes (Insn.regular).
@@ -34,7 +35,7 @@ from dataclasses import dataclass, field
 
 if __name__ == '__main__':
     sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
-from arm import isa  # noqa: E402
+from arm import isa, unwind  # noqa: E402
 from arm.isa import ALWAYS, LR, PC  # noqa: E402
 
 M32 = 0xFFFFFFFF
@@ -108,6 +109,7 @@ class Function:
     data: set = field(default_factory=set)          # addresses of switch tables' bytes, even ones
     made: set = field(default_factory=set)          # addresses it makes from PC
     lost: set = field(default_factory=set)          # calls that never come back: behind them is no code
+    pads: set = field(default_factory=set)          # places only the unwinder of exceptions jumps to
     doors: set = field(default_factory=set)         # instructions in its middle that somebody holds the address
                                                     # of, so that a computed jump may go there (longjmp)
 
@@ -138,7 +140,7 @@ class Program:
     image: Image
     arch: frozenset
     functions: dict = field(default_factory=dict)   # (address, thumb) -> Function
-    found_by: dict = field(default_factory=dict)    # (address, thumb) -> entry, call, pointer or gap
+    found_by: dict = field(default_factory=dict)    # (address, thumb) -> entry, call, table, pointer or gap
     without_code: set = field(default_factory=set)  # (address, thumb) that something calls, but no instruction is there
     pointed: set = field(default_factory=set)       # values found that point into a known function's middle
 
@@ -321,6 +323,7 @@ class Finder:
         self.read16 = lambda a: image.read(a, 2, code=True)
         self.read32 = lambda a: image.read(a, 4, code=True)
         self.helpers = {}
+        self.pads = {}                  # address of a function -> places inside it that only exceptions lead to
         self.labels = {}                # (address, thumb) of a function -> the places its table of labels names
 
     def at(self, address, thumb):
@@ -346,6 +349,11 @@ class Finder:
     def _follow(self, entry, thumb, starts, barred):
         f = Function(entry, thumb)
         todo = [(entry, ())]
+        for pad in self.pads.get(entry, ()):
+            if not self._leaves(starts, entry, pad):
+                f.pads.add(pad)
+                f.labels.add(pad)
+                todo.append((pad, ()))
         while todo:
             at, history = todo.pop()
             while at not in f.code:
@@ -775,8 +783,18 @@ def discover(image, entries, arch, pointers=True, gaps=True, hints=(), progress=
             settle()
 
     runs = finder.pointer_runs()
+    tables = unwind.read(image)
+    finder.pads = tables.pads
     for address, thumb in entries:
         add((address, thumb), 'entry')
+    settle()
+    follow_labels()
+    for address in tables.starts:
+        if (address, False) not in program.found_by and (address, True) not in program.found_by:
+            for thumb in ((False, True) if 'THUMB' in arch and starts[True] else (False,)):
+                if finder.plausible(address, thumb, starts[thumb]) is not None:
+                    add((address, thumb), 'table')
+                    break
     settle()
     follow_labels()
 
@@ -839,7 +857,7 @@ def _find_doors(program):
         values |= f.made | {v | 1 for v in f.made}
         values.update(program.image.read(a, 4) or 0 for a in f.literals)
     for f in program.functions.values():
-        f.doors = {v & ~1 for v in values if v & 1 == f.thumb and v & ~1 in f.code and v & ~1 != f.entry}
+        f.doors = {v & ~1 for v in values if v & 1 == f.thumb and v & ~1 in f.code and v & ~1 != f.entry} | f.pads
 
 
 def _covered(program):
