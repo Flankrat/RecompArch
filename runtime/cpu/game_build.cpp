@@ -423,7 +423,7 @@ void GameBuild_Cancel()
 // (9: OSFatal by its shape: Xenoblade Chronicles got a Shift-JIS font converter by position)
 // (10: SDK masters per SDK build from hub games; a same-build position decides: the old
 // GameCube games' PADReset, PADInit/PADRead of Collector's Edition's programs)
-static constexpr int kSdkFinderVersion = 10;
+static constexpr int kSdkFinderVersion = 11;
 
 bool GameBuild_RecipeOutdated(const GameInfo& game)
 {

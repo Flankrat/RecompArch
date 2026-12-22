@@ -5,6 +5,20 @@ Given a program object (a DOL, a linked-module image or an apploader), this work
 each function of its code begins and ends, which indirect jumps dispatch through a switch
 table (and the cases of each table), and returns the functions in output order.
 
+How it works: BoundaryAnalysis cuts the code by its calls, its ending words and its branches.
+CodeFinder (what find_functions runs) adds what that alone gets wrong, each rule measured on
+the games whose discs carry a symbol map (docs/finding-code.md):
+  - a switch whose table address is kept in a register set far away, in a stack slot, or only
+    known by the table itself (recognise_switch_by_value, adopt_orphan_tables);
+  - a table found once stays found when a later cut hides how its address was made;
+  - a function whose address the code makes (lis/addi: callbacks, threads) is a start, and so is
+    one a data word names when it opens a stack frame, whatever word comes before it;
+  - a branch to the next function's stack frame is a tail call, not a reason to merge the two;
+  - the unreachable blr a compiler leaves after a tail call belongs to that function, and so do
+    the nops that align the next one after an rfi;
+  - a jump through an unlimited index with no frame open calls one of a list of functions; it
+    is no switch.
+
 Library use:  find_functions(program, seeds=(), log=None) -> (analysis, functions)
 Command line: python tools/analyze.py <program.dol> [<symbols.sel> | -] [<output.json>]
               [<starts.json>]
@@ -15,15 +29,22 @@ reports counts on standard error.
 import bisect
 import json
 import os
+import struct
 import sys
 
 # Bumped whenever a change can move function bounds, so builds analyse again.
-VERSION = 4
+VERSION = 5
 
 # Exact words (blr, bctr, rfi) that may sit right before a code pointer's target.
 TERMINATORS = (0x4E800020, 0x4E800420, 0x4C000064)
 
 ADDRESS_SPACE = 1 << 32
+
+BLR = 0x4E800020
+BCTR = 0x4E800420
+MFLR_R0 = 0x7C0802A6
+NOP = 0x60000000
+RFI = 0x4C000064
 
 # Instruction identities (primary opcode, and extended opcode for groups 19 and 31).
 PRIMARY_OPCODE_BRANCH_CONDITIONAL = 16
@@ -34,6 +55,8 @@ PRIMARY_OPCODE_CMPLI = 10
 PRIMARY_OPCODE_ADDI = 14
 PRIMARY_OPCODE_ADDIS = 15
 PRIMARY_OPCODE_ORI = 24
+PRIMARY_OPCODE_LWZ = 32
+PRIMARY_OPCODE_STW = 36
 
 EXTENDED_OPCODE_BCLR = 16
 EXTENDED_OPCODE_BCCTR = 528
@@ -64,6 +87,14 @@ SWITCH_WINDOW_BYTES = 96
 UNCOUNTED_TABLE_ENTRY_LIMIT = 4096
 UNCOUNTED_TARGET_SPAN = 0x10000
 CONSTANT_SEARCH_DEPTH_LIMIT = 6
+
+# Switch tables worked out by following values (CodeFinder).
+JUMP_SEQUENCE_BYTES = 64            # from the bctr back to the mtctr and the table load
+SMALLEST_UNCOUNTED_TABLE = 3        # fewer entries prove nothing without a case count
+SMALLEST_ORPHAN_RUN = 3
+FRAME_WORDS_AFTER_MFLR = 6          # older compilers save lr before they open the frame
+CONSTANTS_PER_REGISTER = 8
+VOLATILE_REGISTERS = frozenset([0] + list(range(3, 13)))   # what a call may change
 
 # Words that end the backward constant search with "unknown".
 STOPPING_PRIMARY_OPCODES_BY_D_FIELD = frozenset((7, 8, 12, 13, 32, 33, 34, 35, 40, 41, 42, 43))
@@ -148,6 +179,29 @@ def compute_branch_target(word_value, word_address):
     if read_absolute_bit(word_value):
         return displacement % ADDRESS_SPACE
     return (word_address + displacement) % ADDRESS_SPACE
+
+
+# Group 31 words that write the register in their A field (logic, shifts, sign extensions) and
+# those that write none; every other one writes its D field.
+GROUP_31_WRITES_A_FIELD = frozenset((24, 26, 28, 60, 124, 284, 316, 412, 444, 476, 536, 792, 824, 922, 954))
+GROUP_31_WRITES_NOTHING = frozenset((0, 4, 32, 54, 86, 144, 146, 150, 151, 183, 210, 215, 242, 246, 247, 278, 306,
+                                     407, 439, 467, 470, 598, 661, 662, 663, 695, 725, 727, 759, 854, 918, 982,
+                                     983, 1014, 535, 567, 599, 631))
+
+
+def written_register(word_value):
+    """The general register a word writes (its result, not an updated address), or None."""
+    primary_opcode = word_value >> 26
+    if primary_opcode in (7, 8, 12, 13, 14, 15, 32, 33, 34, 35, 40, 41, 42, 43):
+        return (word_value >> 21) & 0x1F
+    if primary_opcode in (20, 21, 23, 24, 25, 26, 27, 28, 29):
+        return (word_value >> 16) & 0x1F
+    if primary_opcode == PRIMARY_OPCODE_GROUP_31:
+        extended_opcode = (word_value >> 1) & 0x3FF
+        if extended_opcode in GROUP_31_WRITES_NOTHING:
+            return None
+        return (word_value >> (16 if extended_opcode in GROUP_31_WRITES_A_FIELD else 21)) & 0x1F
+    return None
 
 
 # ---- result and bookkeeping objects ----
@@ -313,17 +367,33 @@ class BoundaryAnalysis:
                     is_terminator = plain_and_always
                 elif extended_opcode == EXTENDED_OPCODE_BCCTR and plain_and_always:
                     is_terminator = True
-                    case_targets = self.recognise_switch_table(word_address, first_address)
+                    case_targets = self.find_switch_targets(word_address, first_address)
                     if case_targets:
                         switch_tables[word_address] = case_targets
                         forward_targets = case_targets
             for forward_target in forward_targets:
-                if word_address < forward_target < stop_address:
+                if (word_address < forward_target < stop_address
+                        and not self.is_tail_call_target(forward_target)):
                     farthest_forward_target = max(farthest_forward_target, forward_target)
             word_address += 4
             if is_terminator and word_address > farthest_forward_target:
+                word_address = self.skip_dead_return(word_address, stop_address)
                 break
         return AnalysedFunction(first_address, word_address, switch_tables)
+
+    # -- what CodeFinder refines --
+
+    def refine_first_partition(self, functions, report):
+        return functions
+
+    def find_switch_targets(self, bctr_address, first_address):
+        return self.recognise_switch_table(bctr_address, first_address)
+
+    def is_tail_call_target(self, forward_target):
+        return False
+
+    def skip_dead_return(self, end_address, stop_address):
+        return end_address
 
     # -- switch tables --
 
@@ -524,16 +594,351 @@ class BoundaryAnalysis:
         return split_start_set
 
 
-def find_functions(dol, seeds=(), log=None):
+class CodeFinder(BoundaryAnalysis):
+    """BoundaryAnalysis with the refinements the top of this file lists."""
+
+    def __init__(self, program, seeds):
+        self.known_tables = {}        # bctr address -> case targets, once recognised
+        self.scanned = {}             # (first, stop) -> AnalysedFunction: later cuts redo few
+        self.pointer_words = None     # [(address, value)] of the data words naming code
+        super().__init__(program, seeds)
+        self.branch_targets = self.collect_branch_targets()
+
+    def collect_branch_targets(self):
+        targets = set()
+        for word_address, word_value in self.words.items():
+            if word_value >> 26 in (PRIMARY_OPCODE_BRANCH, PRIMARY_OPCODE_BRANCH_CONDITIONAL):
+                targets.add(compute_branch_target(word_value, word_address))
+        return targets
+
+    def refine_first_partition(self, functions, report):
+        orphan_count = self.adopt_orphan_tables(functions)
+        if orphan_count:
+            report('switch tables told by their entries alone: %d' % orphan_count)
+            functions = self.run_partition()
+        code_constant_starts = self.starts_from_code_constants(functions)
+        report('function addresses made in code: %d new function starts' % len(code_constant_starts))
+        self.start_set.add_all(code_constant_starts)
+        return functions
+
+    # -- bounds --
+
+    def scan_function_body(self, first_address, section_end):
+        next_start = self.start_set.next_start_above(first_address)
+        stop_address = section_end if next_start is None else min(section_end, next_start)
+        analysed_function = self.scanned.get((first_address, stop_address))
+        if analysed_function is None:
+            analysed_function = super().scan_function_body(first_address, section_end)
+            self.scanned[first_address, stop_address] = analysed_function
+        return analysed_function
+
+    def opens_frame(self, address):
+        """Whether a function that makes a stack frame starts at address: stwu r1,-N(r1), or
+        mflr r0 with that a few words later."""
+        first_word = self.words.get(address, 0)
+        if first_word >> 16 == 0x9421:
+            # (not when lr is saved right before: then the function starts there, and a number
+            # like 0x80170000 that happens to name this word is no pointer)
+            return bool(first_word & 0x8000) and MFLR_R0 not in (self.words.get(address - 4), self.words.get(address - 8))
+        if first_word != MFLR_R0:
+            return False
+        for later_address in range(address + 4, address + 4 * FRAME_WORDS_AFTER_MFLR, 4):
+            later_word = self.words.get(later_address, 0)
+            if later_word >> 16 == 0x9421:
+                return bool(later_word & 0x8000)
+            if later_word >> 26 in (PRIMARY_OPCODE_BRANCH_CONDITIONAL, PRIMARY_OPCODE_BRANCH,
+                                    PRIMARY_OPCODE_GROUP_19):
+                return False
+        return False
+
+    def follows_an_end(self, address):
+        preceding_word = self.words.get(address - 4)
+        return (preceding_word is not None
+                and (preceding_word == 0 or preceding_word in TERMINATORS
+                     or (preceding_word >> 26 == PRIMARY_OPCODE_BRANCH and not preceding_word & 1)))
+
+    def is_tail_call_target(self, forward_target):
+        return self.follows_an_end(forward_target) and self.opens_frame(forward_target)
+
+    def skip_dead_return(self, end_address, stop_address):
+        if (end_address < stop_address and self.words.get(end_address) == BLR
+                and self.words.get(end_address - 4) != BLR
+                and end_address not in self.branch_targets):
+            return end_address + 4
+        # nops after an rfi only align the next function (the OS's exception handlers)
+        after_nops = end_address
+        if self.words.get(end_address - 4) == RFI:
+            while (after_nops < stop_address and self.words.get(after_nops) == NOP
+                   and after_nops not in self.branch_targets):
+                after_nops += 4
+        return after_nops if self.words.get(after_nops) else end_address
+
+    # -- switch tables --
+
+    def calls_through_a_list(self, bctr_address, first_address):
+        """Whether a bctr leaves the function for good: no frame is open (none was made, or its
+        end was just undone) and nothing limited the index. Then the list it loads from holds
+        functions, which would otherwise all be taken for cases of one."""
+        for address in range(bctr_address - 4, max(first_address, bctr_address - SWITCH_WINDOW_BYTES) - 4, -4):
+            word_value = self.words[address]
+            if word_value >> 26 == PRIMARY_OPCODE_CMPLI:
+                return False
+            if word_value >> 16 == 0x3821:      # addi r1,r1,N
+                return True
+        return not any(self.words[address] >> 16 == 0x9421 for address in range(first_address, bctr_address, 4))
+
+    def find_switch_targets(self, bctr_address, first_address):
+        if self.calls_through_a_list(bctr_address, first_address):
+            return self.known_tables.get(bctr_address)
+        case_targets = (self.recognise_switch_table(bctr_address, first_address)
+                        or self.recognise_switch_by_value(bctr_address, first_address))
+        if case_targets:
+            self.known_tables[bctr_address] = case_targets
+            return case_targets
+        return self.known_tables.get(bctr_address)
+
+    def jump_sequence(self, bctr_address, first_address):
+        """The straight run of words that feeds a bctr, nearest first: [(address, word)]."""
+        lowest_address = max(first_address, bctr_address - JUMP_SEQUENCE_BYTES)
+        sequence = []
+        for address in range(bctr_address - 4, lowest_address - 4, -4):
+            word_value = self.words[address]
+            primary_opcode = word_value >> 26
+            if primary_opcode in (PRIMARY_OPCODE_BRANCH, PRIMARY_OPCODE_GROUP_19):
+                break
+            if primary_opcode == PRIMARY_OPCODE_BRANCH_CONDITIONAL and (word_value & 1 or branches_always(word_value)):
+                break
+            sequence.append((address, word_value))
+        return sequence
+
+    def table_load(self, bctr_address, first_address):
+        """How the bctr's target is loaded: (address of the load, registers one of which holds
+        the table, constant added to it), or None when it is no indexed load."""
+        sequence = self.jump_sequence(bctr_address, first_address)
+        wanted = None
+        for position, (address, word_value) in enumerate(sequence):
+            primary_opcode = word_value >> 26
+            if wanted is None:
+                if (primary_opcode == PRIMARY_OPCODE_GROUP_31 and read_extended_opcode(word_value) == EXTENDED_OPCODE_MTSPR
+                        and read_spr_number(word_value) == SPR_NUMBER_CTR):
+                    wanted = read_d_field(word_value)
+                continue
+            if (primary_opcode == PRIMARY_OPCODE_GROUP_31 and read_extended_opcode(word_value) == EXTENDED_OPCODE_LWZX
+                    and read_d_field(word_value) == wanted):
+                return address, (read_a_field(word_value), read_b_field(word_value)), 0
+            if primary_opcode == PRIMARY_OPCODE_LWZ and read_d_field(word_value) == wanted:
+                pointer_register, displacement = read_a_field(word_value), read_signed_immediate(word_value)
+                for earlier_address, earlier_word in sequence[position + 1:]:
+                    if (earlier_word >> 26 == PRIMARY_OPCODE_GROUP_31
+                            and read_xo_form_extended_opcode(earlier_word) == EXTENDED_OPCODE_ADD
+                            and read_d_field(earlier_word) == pointer_register):
+                        return (earlier_address, (read_a_field(earlier_word), read_b_field(earlier_word)),
+                                displacement)
+                    if written_register(earlier_word) == pointer_register:
+                        return None
+                return None
+            if written_register(word_value) == wanted:
+                return None
+        return None
+
+    def recognise_switch_by_value(self, bctr_address, first_address):
+        """The case targets of a bctr whose table address is found by following the values of
+        the registers its load adds up; None when no value gives a table of this function."""
+        load = self.table_load(bctr_address, first_address)
+        if load is None:
+            return None
+        load_address, base_registers, displacement = load
+        case_count = None
+        for address in range(load_address - 4, max(first_address, bctr_address - SWITCH_WINDOW_BYTES) - 4, -4):
+            if self.words[address] >> 26 == PRIMARY_OPCODE_CMPLI:
+                case_count = read_unsigned_immediate(self.words[address]) + 1
+                break
+        for base_register in base_registers:
+            for constant in sorted(self.possible_constants(base_register, load_address, first_address)):
+                case_targets = self.checked_table((constant + displacement) % ADDRESS_SPACE, case_count, first_address)
+                if case_targets:
+                    return case_targets
+        return None
+
+    def checked_table(self, table_address, case_count, first_address):
+        """The targets of a table at table_address if every entry is a place in this function."""
+        if table_address % 4 or self.program.section_at(table_address) is None:
+            return None
+        if case_count is not None and case_count > UNCOUNTED_TABLE_ENTRY_LIMIT:
+            case_count = None
+        case_targets = []
+        for entry_index in range(UNCOUNTED_TABLE_ENTRY_LIMIT if case_count is None else case_count):
+            entry_value = self.program.read32(table_address + 4 * entry_index)
+            if (entry_value is None or entry_value not in self.words
+                    or not first_address < entry_value <= first_address + UNCOUNTED_TARGET_SPAN):
+                if case_count is not None:
+                    return None
+                break
+            case_targets.append(entry_value)
+        if len(case_targets) < (2 if case_count is not None else SMALLEST_UNCOUNTED_TABLE):
+            return None
+        return case_targets
+
+    def possible_constants(self, register, before_address, first_address, depth=0):
+        """The constants `register` may hold just before before_address: from the nearest word
+        above that writes it, or, when that one can't be told, from every word of the function
+        so far that does. The caller checks each against the table it would name."""
+        if depth > CONSTANT_SEARCH_DEPTH_LIMIT:
+            return set()
+        nearest = True
+        constants = set()
+        crossed_call = False
+        for address in range(before_address - 4, first_address - 4, -4):
+            word_value = self.words[address]
+            if word_value >> 26 == PRIMARY_OPCODE_BRANCH and word_value & 1:
+                crossed_call = True
+            if written_register(word_value) != register:
+                continue
+            if nearest and crossed_call and register in VOLATILE_REGISTERS:
+                return set()   # (a call came between: whatever it was is gone)
+            constants |= self.constants_written(word_value, address, first_address, depth)
+            if (nearest and constants) or len(constants) >= CONSTANTS_PER_REGISTER:
+                break
+            nearest = False
+            if register in VOLATILE_REGISTERS:
+                break
+        return constants
+
+    def constants_written(self, word_value, address, first_address, depth):
+        """What the word at address may put in the register it writes, when that is constant."""
+        primary_opcode = word_value >> 26
+        source = read_a_field(word_value)
+        if primary_opcode in (PRIMARY_OPCODE_ADDI, PRIMARY_OPCODE_ADDIS):
+            immediate = read_signed_immediate(word_value) * (0x10000 if primary_opcode == PRIMARY_OPCODE_ADDIS else 1)
+            if source == 0:
+                return {immediate % ADDRESS_SPACE}
+            return {(constant + immediate) % ADDRESS_SPACE
+                    for constant in self.possible_constants(source, address, first_address, depth + 1)}
+        if primary_opcode == PRIMARY_OPCODE_ORI:
+            return {constant | read_unsigned_immediate(word_value)
+                    for constant in self.possible_constants(read_d_field(word_value), address, first_address, depth + 1)}
+        if (primary_opcode == PRIMARY_OPCODE_GROUP_31 and read_extended_opcode(word_value) == EXTENDED_OPCODE_OR
+                and read_d_field(word_value) == read_b_field(word_value)):
+            return self.possible_constants(read_d_field(word_value), address, first_address, depth + 1)
+        if primary_opcode == PRIMARY_OPCODE_LWZ and source == 1:
+            # a value the compiler ran out of registers for: whatever the function stored there
+            constants = set()
+            for store_address in range(first_address, address, 4):
+                store_word = self.words[store_address]
+                if (store_word >> 26 == PRIMARY_OPCODE_STW and store_word & 0x1FFFFF == word_value & 0x1FFFFF):
+                    constants |= self.possible_constants(read_d_field(store_word), store_address, first_address, depth + 1)
+            return constants
+        return set()
+
+    def collect_pointer_words(self):
+        if self.pointer_words is None:
+            self.pointer_words = []
+            for data_section in self.program.data:
+                word_count = min(data_section.size, len(data_section.data)) // 4
+                for word_index, value in enumerate(struct.unpack_from('>%dI' % word_count, data_section.data)):
+                    if value in self.words:
+                        self.pointer_words.append((data_section.addr + 4 * word_index, value))
+        return self.pointer_words
+
+    def adopt_orphan_tables(self, functions):
+        """For each function with an indexed jump nobody could read: the runs of data words that
+        all name places inside that function are its tables. Their targets become the cases of
+        those jumps (one jump may get another's cases too: a case nobody takes costs a label).
+        Returns how many jumps got a table."""
+        waiting = {}
+        for analysed_function in functions:
+            for address in range(analysed_function.start, analysed_function.end, 4):
+                if (self.words[address] == BCTR and address not in analysed_function.switch_tables
+                        and self.table_load(address, analysed_function.start) is not None):
+                    waiting.setdefault(analysed_function.start, (analysed_function, []))[1].append(address)
+        if not waiting:
+            return 0
+        first_addresses = sorted(waiting)
+        claimed = set()
+        for case_targets in self.known_tables.values():
+            claimed.update(case_targets)
+        found = {}
+        run, run_owner, previous_address = [], None, None
+
+        def close_run():
+            if run_owner is not None and len(run) >= SMALLEST_ORPHAN_RUN and not claimed.issuperset(run):
+                found.setdefault(run_owner, []).extend(run)
+
+        for pointer_address, value in self.collect_pointer_words():
+            position = bisect.bisect_left(first_addresses, value) - 1
+            owner = first_addresses[position] if position >= 0 else None
+            if owner is not None and (value >= waiting[owner][0].end or value % 4 or self.opens_frame(value)):
+                owner = None
+            if owner != run_owner or previous_address is None or pointer_address != previous_address + 4:
+                close_run()
+                run, run_owner = [], owner
+            run.append(value)
+            previous_address = pointer_address
+        close_run()
+        adopted = 0
+        for first_address, case_targets in found.items():
+            for bctr_address in waiting[first_address][1]:
+                self.known_tables[bctr_address] = sorted(set(case_targets))
+                adopted += 1
+        if adopted:
+            self.scanned.clear()
+        return adopted
+
+    # -- new starts between partitions --
+
+    def qualifies_as_code_pointer(self, candidate_value, first_partition_case_targets):
+        if super().qualifies_as_code_pointer(candidate_value, first_partition_case_targets):
+            return True
+        # a function after one that never returns (it ends with a call: exit, a throw)
+        return (candidate_value % 4 == 0 and candidate_value not in first_partition_case_targets
+                and self.opens_frame(candidate_value))
+
+    def starts_from_code_constants(self, functions):
+        """New starts whose address the code makes with lis and addi/ori: callbacks, thread
+        entries, handlers. Only a place that opens a frame counts, or an empty function: a number
+        that looks like an address (0x80100000) names some other word, often one after a jump."""
+        case_targets = set()
+        for targets in self.known_tables.values():
+            case_targets.update(targets)
+        code_constant_starts = set()
+        for analysed_function in functions:
+            high_halves = {}
+            for address in range(analysed_function.start, analysed_function.end, 4):
+                word_value = self.words[address]
+                primary_opcode = word_value >> 26
+                if primary_opcode == PRIMARY_OPCODE_ADDIS and read_a_field(word_value) == 0:
+                    high_halves[read_d_field(word_value)] = (word_value & 0xFFFF) << 16
+                    continue
+                if primary_opcode == PRIMARY_OPCODE_ADDI:
+                    high_half = high_halves.get(read_a_field(word_value))
+                    value = None if high_half is None else (high_half + read_signed_immediate(word_value)) % ADDRESS_SPACE
+                elif primary_opcode == PRIMARY_OPCODE_ORI:
+                    high_half = high_halves.get(read_d_field(word_value))
+                    value = None if high_half is None else high_half | word_value & 0xFFFF
+                else:
+                    value = None
+                if (value is not None and value in self.words and value not in self.start_set
+                        and (self.words[value] == BLR or self.opens_frame(value))
+                        and self.qualifies_as_code_pointer(value, case_targets)
+                        and not analysed_function.start < value < analysed_function.end):
+                    code_constant_starts.add(value)
+                register = written_register(word_value)
+                if register is not None:
+                    high_halves.pop(register, None)
+        return code_constant_starts
+
+
+def find_functions(dol, seeds=(), log=None, analysis_class=CodeFinder):
     """Analyse the program `dol`; return (analysis object, list of functions in output order).
-    Extra first addresses come from `seeds`; `log`, when given, receives progress lines."""
+    Extra first addresses come from `seeds`; `log`, when given, receives progress lines.
+    analysis_class: BoundaryAnalysis cuts by the plain rules alone (its tests use that)."""
 
     def report(message):
         if log:
             log(message)
 
-    analysis = BoundaryAnalysis(dol, seeds)
-    functions = analysis.run_partition()
+    analysis = analysis_class(dol, seeds)
+    functions = analysis.refine_first_partition(analysis.run_partition(), report)
     data_pointer_starts = analysis.starts_from_data_pointers(functions)
     report('code pointers in data: %d new function starts' % len(data_pointer_starts))
     analysis.start_set.add_all(data_pointer_starts)

@@ -6,6 +6,7 @@ uses (Game.calls), on made-up function lists shaped like the real KPAD libraries
 """
 import os
 import sys
+import types
 import unittest
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
@@ -49,6 +50,33 @@ class KpadReadTest(unittest.TestCase):
 
     def test_not_called(self):
         self.assertIsNone(sdk_find.find_kpad_read(FakeGame([(0x80000000, {PROBE})]), PROBE, SAMPLING))
+
+
+class ChannelByteTest(unittest.TestCase):
+    """What tells WPADGetRadioSensitivity from its neighbours (sdk_find.returns_a_channel_byte)."""
+
+    @staticmethod
+    def getter(base, extra=()):
+        bl, lbz = 0x48000101, 34 << 26 | 31 << 21
+        return types.SimpleNamespace(words=lambda a: [0x9421FFF0, bl, lbz | base << 16 | 8, *extra, bl, 0x7FE3FB78, 0x4E800020])
+
+    def test_shape(self):
+        shape = sdk_find.returns_a_channel_byte
+        self.assertTrue(shape(self.getter(31), 0))
+        self.assertFalse(shape(self.getter(13), 0))                        # one byte for all channels
+        self.assertFalse(shape(self.getter(31, [0x48000201]), 0))          # a third call: it copies
+        self.assertFalse(shape(self.getter(31, [38 << 26 | 4 << 16]), 0))  # stores what it read
+
+
+class RecognisedTest(unittest.TestCase):
+    def test_places_alone_dont_make_a_library(self):
+        def rows(evidence):
+            return {'PADInit': ((16, [], False), {16: ['+position and size as in brawl']}),
+                    'PADRead': ((32, [], False), {32: [evidence], 48: ['+signature']}),
+                    'WPADRead': ((64, [], False), {64: ['+signature']})}
+        self.assertFalse(sdk_find.recognised(rows('+position between neighbours as in brawl'), 'PAD'))
+        self.assertTrue(sdk_find.recognised(rows('+same code as brawl'), 'PAD'))
+        self.assertTrue(sdk_find.recognised(rows('+signature'), 'PAD'))
 
 
 class CallsTest(unittest.TestCase):
