@@ -306,6 +306,34 @@ class ArmFunctions(unittest.TestCase):
         program = flow.discover(flow.Image([code]), [(0x1000, False)], isa.V6K)
         self.assertEqual(set(program.functions[0x1000, False].code), {0x1000})
 
+    def test_a_jump_into_a_row_of_steps(self):
+        """r0 + r1, as a row of eight additions entered further in for fewer (as GCC writes a division)"""
+        step = (0xE2800001, 0xE320F000, 0xE320F000)                     # add r0, r0, #1; nop; nop
+        words = (0xE2611008, 0xE0811081, 0xE08FF101, 0xE320F000,        # rsb r1, r1, #8; add r1, r1, r1, lsl #1; add pc, pc, r1, lsl #2; nop
+                 *step * 8, 0xE12FFF1E)
+        program, _ = recompile(0x1000, [arm_words(0x1000, *words)])
+        self.assertEqual(program.functions[0x1000, False].tables, {0x1008: list(range(0x1010, 0x1074, 12))})
+        self.run_it(0x1000, [arm_words(0x1000, *words)], [(100, n, 100 + n) for n in range(9)])
+
+    def test_a_function_in_pieces(self):
+        """A number in the data that looks like a pointer into a function: still one function, switch and all"""
+        words = (0xE92D4010, 0xEB00000C, 0xE8BD8010,                    # push {r4, lr}; bl 1f; pop {r4, pc}
+                 0xE320F000,
+                 0xE2400001,                                            # back: sub r0, r0, #1           1010
+                 0xE3500002,                                            # middle: cmp r0, #2             1014
+                 0x979FF100, 0xE12FFF1E, 0x102C, 0x1010, 0x1030,        # ldrls pc, [pc, r0, lsl #2]; bx lr; the table
+                 0xE2800005, 0xE12FFF1E,                                # add r0, r0, #5; bx lr          102c
+                 0xE320F000, 0xE320F000,
+                 0xE2811001, 0xE3510007, 0x1AFFFFF2, 0xEAFFFFF1)        # 1: add r1, #1; cmp r1, #7; bne middle; b middle
+        code = arm_words(0x1000, *words)
+        data = flow.Segment(0x2000, (0x1014).to_bytes(4, 'little') + (0x102C).to_bytes(4, 'little'))
+        program = flow.discover(flow.Image([code, data]), [(0x1000, False), (0x1010, False)], isa.V6K)
+        self.assertEqual({a for a, _ in program.functions}, {0x1000, 0x1010, 0x1014, 0x103C})      # (103c jumps to 1014: that stays one)
+        program = flow.discover(flow.Image([arm_words(0x1000, *words[:15]), data]), [(0x1010, False)], isa.V6K)
+        self.assertEqual({a for a, _ in program.functions}, {0x1010})
+        f = program.functions[0x1010, False]
+        self.assertEqual((f.tables, f.unknown, f.doors), ({0x1018: [0x102C, 0x1010, 0x1030]}, set(), {0x1014, 0x102C}))
+
     def test_what_a_switch_is_not(self):
         def tables(*words, entries=(0x1000,)):
             program = flow.discover(flow.Image([arm_words(0x1000, *words)]), [(e, False) for e in entries], isa.V6K)
@@ -321,16 +349,17 @@ class ArmFunctions(unittest.TestCase):
 
     def test_exception_tables(self):
         """The list of functions, and a place in one of them that only the unwinder jumps to"""
-        nop, back = 0xE320F000, 0xE12FFF1E
-        code = [0xE3A00001, back, nop, back, nop, back, nop, back, nop, back,       # five functions; 1004 is one's end
+        mov, back = 0xE3A00004, 0xE12FFF1E
+        code = [0xE3A00001, back, mov, back, mov, back, mov, back, mov, back,       # five functions; 1004 is one's end
                 0xE3A00002, back]                                                   # 1028: the first one's landing pad
         code[2:4] = [0xE3A00003, back]
-        lists, extra = 0x2000, 0x2040
+        lists, extra = 0x2000, 0x2048
         prel = lambda to, at: to - at & 0x7FFFFFFF
         rows = []
         for k, f in enumerate((0x1000, 0x1008, 0x1010, 0x1018, 0x1020)):
             rows += [prel(f, lists + 8 * k), prel(extra, lists + 8 * k + 4) if k == 4 else 1]
         table = bytes((0xFF, 0xFF, 1, 8, 0, 4, 0, 0, 4, 4, 8, 0))                   # two call sites; the second one's pad is 8 bytes in
+        rows += [prel(0x1030, lists + 40), 1]                                       # the end
         data = b''.join(w.to_bytes(4, 'little') for w in rows + [0] * 6 + [prel(0x1000, extra), 0x00B0B0B0]) + table
         image = flow.Image([arm_words(0x1000, *code), flow.Segment(0x2000, data, constant=True)])
         self.assertEqual(unwind.read(image), ([0x1000, 0x1008, 0x1010, 0x1018, 0x1020], {0x1020: [0x1028]}))

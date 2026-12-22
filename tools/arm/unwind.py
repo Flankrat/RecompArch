@@ -9,8 +9,9 @@ without the table their code looks like nothing at all.
 
   read(image) -> Tables(starts, pads)        starts: addresses of functions; pads: {function: [address]}
 
-The list is found by what it looks like (rows that point to code, each further on than the one
-before), because a game file doesn't say where it is.
+The list is found by what it looks like, because a game file doesn't say where it is: rows that point
+to code, each further on than the one before, and a last row that says "can't be unwound", which every
+linker puts there to end the last function.
 """
 from collections import namedtuple
 
@@ -50,19 +51,19 @@ class _Bytes:
 
 
 def _row(image, at):
-    """One row of the list -> (function, address of its own table or None); None if it isn't one"""
+    """One row of the list -> (function, address of its own table or None, whether it says "can't"); None if it isn't one"""
     function = _prel31(image, at)
-    if function is None or function & 1 or not image.is_code(function):
+    if function is None or function & 1 or not image.is_code(function) and not image.is_code(function - 4):
         return None
     second = image.read(at + 4, 4)
     if second is None:
         return None
     if second == 1 or second >> 24 == 0x80:             # can't be unwound; or all it takes stands right here
-        return function, None
+        return function, None, second == 1
     table = _prel31(image, at + 4)
     if table is None or table & 3 or image.read(table, 4) is None:
         return None
-    return function, table
+    return function, table, False
 
 
 def _pads(image, function, table):
@@ -108,11 +109,15 @@ def read(image):
                 rows.append(row)
                 last = row[0]
                 end += 8
+            while rows and not rows[-1][2]:
+                rows.pop()
+                end -= 8
             if len(rows) < FEWEST:
                 at += 4
                 continue
-            for function, table in rows:
-                starts.append(function)
+            for function, table, _ in rows:
+                if image.is_code(function):
+                    starts.append(function)
                 found = _pads(image, function, table) if table is not None else []
                 if found:
                     pads[function] = found
