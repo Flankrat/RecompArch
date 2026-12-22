@@ -80,12 +80,11 @@ unsigned gb_start_program(uint8_t* out, GbModel model, uint8_t flag)
     wait_cycles(&o, 45000);
     b1(&o, 0x15);
     b2(&o, 0x20, (uint8_t)(again - (o.n + 2)));
+    io(&o, 0x25, 0xF3);                        /* the output on: its small click dies away unheard */
     io(&o, 0x40, 0x91);                        /* the picture on */
-    wait_cycles(&o, PICTURE_CYCLES);
+    wait_cycles(&o, PICTURE_CYCLES + TIMER_DMG - timer);
     b2(&o, 0xE0, 0x04);                        /* the timer starts over */
-    /* what follows the wait takes 32 machine cycles */
-    wait_cycles(&o, timer - 32);
-    io(&o, 0x25, 0xF3);
+    wait_cycles(&o, timer - 27);               /* what follows takes 27 machine cycles */
     if (color)
     {
         b3(&o, 0x01, 0x1180);                  /* af = 1180 */
