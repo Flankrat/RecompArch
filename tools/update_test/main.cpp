@@ -13,6 +13,7 @@
 #include "net/http.h"
 #include "platform/platform.h"
 #include "ui/updater.h"
+#include "platform/utf8_path.h"
 #include "update/check.h"
 #include "version.h"
 
@@ -570,6 +571,15 @@ void Write(const fs::path& p, const std::string& s)
     std::ofstream(p, std::ios::binary) << s;
 }
 
+void SetEnv(const char* name, const std::string& value)
+{
+#ifdef _WIN32
+    _putenv_s(name, value.c_str());
+#else
+    setenv(name, value.c_str(), 1);
+#endif
+}
+
 // (large, unlike pieces between the changed files, so the updater takes parts of the zip, not all of it)
 std::string Bulk(char seed, size_t n)
 {
@@ -753,6 +763,23 @@ void TestUpdater(const char* finisher)
         });
         for (const std::string& at : { kAt1, kAt2 }) s_web[at + kList].body = list;
         CHECK(CheckNow() == UpdateState::Available && Install() == UpdateState::Failed && Said("can't be read") && Untouched());
+    }
+    // a try with RECOMP_UPDATE_ADDRESSES asks only what it names, though the signed file there names the
+    // real addresses too: not one of them is asked, for the check or for the files
+    {
+        Setup();
+        const fs::path folder = s_root / "elsewhere";
+        Write(folder / kSignedFileName, s_web[kSecond + "/" + kSignedFileName].body);
+        for (const std::string& file : { kList, kZip }) Write(folder / "v1.1.0" / file, s_web[kAt1 + file].body);
+        SetEnv("RECOMP_UPDATE_ADDRESSES", "file:" + PathToUtf8(folder));
+        CHECK(CheckNow() == UpdateState::Available && Install() == UpdateState::Ready && s_asked.empty());
+        CHECK(Read(s_root / "update/files/RecompArch") == "program two");
+        // ... also when what it needs isn't there
+        fs::remove(folder / "v1.1.0" / kZip);
+        CHECK(CheckNow() == UpdateState::Available && Install() == UpdateState::Failed && s_asked.empty());
+        fs::remove(folder / kSignedFileName);
+        CHECK(CheckNow() == UpdateState::Failed && s_asked.empty());
+        SetEnv("RECOMP_UPDATE_ADDRESSES", "");
     }
     // the whole zip at once, changed at the first address
     Setup();

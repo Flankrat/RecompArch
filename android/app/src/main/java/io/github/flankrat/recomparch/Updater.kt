@@ -216,17 +216,11 @@ object Updater {
         c.connectTimeout = 10_000; c.readTimeout = 60_000
         c.setRequestProperty("User-Agent", "RecompArch-Android/${BuildConfig.VERSION_NAME}")
         val sha = MessageDigest.getInstance("SHA-256")
-        var done = 0L
-        c.inputStream.use { input ->
+        val done = c.inputStream.use { input ->
             apk.outputStream().use { out ->
-                val buf = ByteArray(1 shl 16)
-                while (!cancel.get()) {
-                    val n = input.read(buf)
-                    if (n < 0) break
-                    // (no longer than the release says: the rest of a wrong file isn't taken)
-                    if (r.apkSize > 0 && done + n > r.apkSize) { done = -1; break }
-                    out.write(buf, 0, n); sha.update(buf, 0, n); done += n
-                    if (r.apkSize > 0) progress((done * 1000 / r.apkSize).toInt())
+                copyAtMost(input, r.apkSize, { cancel.get() }) { buf, n, sum ->
+                    out.write(buf, 0, n); sha.update(buf, 0, n)
+                    if (r.apkSize > 0) progress((sum * 1000 / r.apkSize).toInt())
                 }
             }
         }

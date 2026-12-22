@@ -99,6 +99,6 @@ back what a lawful order or notice removed: that is removed at every address.
 
 ## Trying it without the release key
 
-`recomparch_update_test` covers the cases above. For a whole program, make two throwaway keys with `recomparch_update_sign new-key`,
+`recomparch_update_test` covers the cases above; the size limit of the app's download is in `android/app/src/test`. For a whole program, make two throwaway keys with `recomparch_update_sign new-key`,
 put their public lines into a file outside the repository, configure with `-DRECOMP_UPDATE_KEYS_FILE=<that file>`, and start the hub with
 `RECOMP_UPDATE_ADDRESSES=file:<folder>`. What it finds there must be signed all the same.
