@@ -85,6 +85,9 @@ void ReadLibraries(Module& m)
 {
     const Reader r(m.image);
     const uint32_t size = (uint32_t)m.image.size() & ~3u;
+    std::vector<bool> relocated(size / 4); // by word; looked up here, a search per list would take minutes in a bad file
+    for (const Reloc& x : m.relocs)
+        relocated[x.offset / 4] = true;
     for (uint32_t at = 0; at + 20 <= size; at += 4)
     {
         const uint32_t magic = r.U32(at);
@@ -108,8 +111,7 @@ void ReadLibraries(Module& m)
             {
                 const uint32_t f = r.U32(p);
                 // A zero ends the list, unless a relocation lies on it: that is a function at offset 0.
-                if (f == 0 &&
-                    std::none_of(m.relocs.begin(), m.relocs.end(), [p](const Reloc& x) { return x.offset == p; }))
+                if (f == 0 && !relocated[p / 4])
                     break;
                 lib.functions.push_back({number, f});
             }
@@ -122,6 +124,8 @@ void ReadLibraries(Module& m)
 bool ReadRelocs(const Reader& file, uint32_t offset, uint32_t bytes, Module& out, std::string& error)
 {
     const Reader image(out.image);
+    if (bytes / 8 > out.image.size() / 4 - out.relocs.size()) // (each changes a word of its own)
+        return error = "the module has more relocations than words of code and data", false;
     std::vector<size_t> highs; // waiting for their lower half
     uint32_t last_high = 0;    // the last one's value: several Lows may share a High
     bool have_high = false;
@@ -175,6 +179,7 @@ bool ReadProgram(Bytes file, Program& out, std::string& error)
         return false;
     if (h.type != 2)
         return error = "not a program for the main processor (ELF type " + std::to_string(h.type) + ")", false;
+    uint64_t bytes = 0; // of all parts: many may name the same place in the file
     for (uint32_t n = 0; n < h.phnum; n++)
     {
         const uint64_t p = (uint64_t)h.phoff + n * 32;
@@ -188,6 +193,8 @@ bool ReadProgram(Bytes file, Program& out, std::string& error)
         const uint32_t room = scratchpad ? 16u << 10 : EE_RAM;
         if (where >= room || in_memory > room - where)
             return error = "part " + std::to_string(n) + " of the program doesn't fit the console's memory", false;
+        if ((bytes += in_file) > EE_RAM + (16u << 10))
+            return error = "the parts of the program together are bigger than the console's memory", false;
         out.segments.push_back({address, r.Part(offset, in_file), in_memory, (r.U32(p + 24) & 1) != 0});
     }
     if (out.segments.empty())
@@ -243,6 +250,7 @@ bool ReadModule(Bytes file, Module& out, std::string& error)
     }
     if (!loaded || !described)
         return error = "the module lacks its code or its header", false;
+    uint64_t lists = 0; // bytes of relocation lists: many sections may name the same one
     for (uint32_t n = 0; n < h.shnum; n++)
     {
         const uint64_t s = (uint64_t)h.shoff + n * 40;
@@ -251,6 +259,8 @@ bool ReadModule(Bytes file, Module& out, std::string& error)
         const uint32_t offset = r.U32(s + 16), bytes = r.U32(s + 20);
         if (!r.Has(offset, bytes))
             return error = "the module's relocation list is cut off", false;
+        if ((lists += bytes) > file.size())
+            return error = "the module's relocation lists together are bigger than its file", false;
         if (!ReadRelocs(r, offset, bytes, out, error))
             return false;
     }

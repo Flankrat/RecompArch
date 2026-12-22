@@ -161,7 +161,9 @@ under GPL-2.0-or-later is tagged `last-gpl2-or-later`); see
   | `runtime/ps2/vu.h`, `vu.cpp`, `ee_vu.cpp` | `pcsx2/VUops.cpp`, `VU0microInterp.cpp`, `VU0.cpp` (commit af289635) | follows (how long results take, what waits for what), rewritten |
 
 - **[ps2autotests](https://github.com/unknownbrackets/ps2autotests)** by its contributors (ISC): results
-  recorded on a real console. `tools/ps2_test/fpu_hardware.inc` and `vu_hardware.inc` hold results as
+  recorded on a real console. `tools/ps2_test/fpu_hardware.inc` and `vu_hardware.inc` hold its results
+  of floating-point and vector unit instructions, `ee_hardware.inc` those of the whole-number, multimedia,
+  load, store and branch instructions, as
   numbers, with its notice.
 - **[PS2SDK](https://github.com/ps2dev/ps2sdk)** by the ps2dev contributors: its documentation of file
   layouts, system call numbers and the link between the console's processors. No code is used.

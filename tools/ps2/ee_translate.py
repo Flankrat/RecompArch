@@ -37,7 +37,7 @@ def read_program(data):
         raise ElfError("not a program for the PlayStation 2's main processor")
     if phsize != 32 or phoff + phnum * 32 > len(data):
         raise ElfError("the program table is cut off")
-    parts = []
+    parts, together = [], 0
     for n in range(phnum):
         ptype, off, va, _, fsz, msz = struct.unpack_from("<6I", data, phoff + n * 32)
         if ptype != 1 or fsz == 0:
@@ -48,6 +48,9 @@ def read_program(data):
         where, room = va & (0x0FFFFFFF if va >> 28 in (3, 7) else 0x1FFFFFFF), SCRATCHPAD if scratchpad else RAM
         if where + msz > room:
             raise ElfError(f"part {n} of the program doesn't fit the console's memory")
+        together += fsz  # many parts may name the same place in the file
+        if together > RAM + SCRATCHPAD:
+            raise ElfError("the parts of the program together are bigger than the console's memory")
         parts.append((va, data[off:off + fsz]))
     if entry & 3 or not any(va <= entry < va + len(blob) for va, blob in parts):
         raise ElfError("the program's start address lies outside it" if parts else "the program is empty")

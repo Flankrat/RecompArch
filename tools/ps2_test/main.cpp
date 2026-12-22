@@ -2,10 +2,10 @@
 //
 // recomparch_ps2_test: checks the PlayStation 2 family's groundwork.
 //   recomparch_ps2_test
-//       the checks that need no files: floating point against results recorded on a real console
-//       (fpu_hardware.inc, vu_hardware.inc) and against PCSX2's exact floats (fpu_pcsx2.inc), the multimedia
-//       set, small programs in the interpreter and on the vector units, the file readers on made-up
-//       files, damaged ones included
+//       the checks that need no files: single instructions and floating point against results recorded on
+//       a real console (ee_hardware.inc, fpu_hardware.inc, vu_hardware.inc) and against PCSX2's exact
+//       floats (fpu_pcsx2.inc), small programs in the interpreter and on the vector units, the file readers
+//       on made-up files, damaged ones included
 //   recomparch_ps2_test --program P.elf [--expected P.expected] [--compiled P.so] [--interpreted LIST] [--show]
 //       runs a whole test program (ps2autotests) and compares what it prints with what it printed on
 //       a real console; with --compiled its code comes from a library made by tools/ps2/ee_translate.py;
@@ -13,10 +13,12 @@
 //   recomparch_ps2_test --module M.irx
 //       reads an I/O processor module and says what is in it
 #include <algorithm>
+#include <chrono>
 #include <cstdio>
 #include <cstring>
 #include <fstream>
 #include <iterator>
+#include <map>
 #include <random>
 #include <span>
 #include <string>
@@ -156,11 +158,15 @@ struct Bench
     std::vector<uint8_t> ram = std::vector<uint8_t>(RAM_SIZE), scratch = std::vector<uint8_t>(SCRATCH_SIZE);
     int traps = 0;
     Trap last{};
+    uint32_t trap_pc = 0;
     Bench()
     {
         s.bus = {ram.data(), scratch.data(), this, nullptr, nullptr};
         s.user = this;
-        s.trap = [](State& st, Trap what, uint32_t) { ((Bench*)st.user)->traps++, ((Bench*)st.user)->last = what; };
+        s.trap = [](State& st, Trap what, uint32_t) {
+            Bench& b = *(Bench*)st.user;
+            b.traps++, b.last = what, b.trap_pc = st.pc;
+        };
         s.limit = INT64_MAX;
     }
     void Put(uint32_t at, std::initializer_list<uint32_t> words)
@@ -280,24 +286,186 @@ void TestInstructions()
     Check(s.r[31].d[0] == 0x1008, "jal links");
 }
 
+// What the recorded results (below) don't reach.
+void TestMoreInstructions()
+{
+    Bench b;
+    State& s = b.s;
+    s.r[4].d[0] = 5, s.r[2] = {};
+    op_sltiu(s, 0x0Bu << 26 | 4 << 21 | 2 << 16 | 0xFFFF);
+    Check(s.r[2].d[0] == 1, "sltiu compares with a number whose sign was extended");
+    s.r[4].d[0] = 0x7FFFFFFF, s.r[5].d[0] = 1;
+    op_dadd(s, R(0, 4, 5, 2, 0, 0x2C));
+    Check(b.traps == 0 && s.r[2].d[0] == 0x80000000, "dadd of numbers that fit 64 bits");
+    s.r[4].d[0] = 0x7FFFFFFFFFFFFFFF;
+    op_dadd(s, R(0, 4, 5, 2, 0, 0x2C));
+    Check(b.traps == 1 && b.last == Trap::Overflow && s.r[2].d[0] == 0x80000000, "dadd traps when 64 bits don't hold it");
+    op_teq(s, R(0, 4, 5, 0, 0, 0x34));
+    Check(b.traps == 1, "teq of different numbers");
+    s.r[5] = s.r[4];
+    op_teq(s, R(0, 4, 5, 0, 0, 0x34));
+    Check(b.traps == 2 && b.last == Trap::TrapIf, "teq of equal numbers traps");
+    // The scratchpad has 16 KB and repeats.
+    Store<uint32_t>(s, 0x70000010, 1), Store<uint32_t>(s, 0x70002010, 2), Store<uint32_t>(s, 0x70004014, 3);
+    Check(Load<uint32_t>(s, 0x70000010) == 1 && Load<uint32_t>(s, 0x70004010) == 1 && Load<uint32_t>(s, 0x70000014) == 3,
+          "the scratchpad's size");
+    // A jump stays in its quarter of a gigabyte; a trap in a delay slot sees where the program goes on.
+    b.Put(0x1000, {0x08000500, 0x0000000C, 0}); // j 0x1400; syscall
+    s.pc = 0x80001000;
+    InterpretBlock(s);
+    Check(b.last == Trap::Syscall && b.trap_pc == 0x80001400 && s.pc == 0x80001400, "a system call beside a jump: " + Hex(b.trap_pc));
+    s.pc = 0x4000; // nothing but zeros (sll 0, 0, 0) from here on: the caller gets a look at the clock
+    Check(InterpretBlock(s) <= 8192, "a long straight run comes back");
+    // Floating point: the flags of this calculation and those that stay
+    auto real = [&](uint32_t fn, uint32_t fs, uint32_t ft) { // an instruction of the unit: f3 = f1 (fn) f2
+        s.f[1] = fs, s.f[2] = ft;
+        b.Put(0x100000, {0x46000000u | 2 << 16 | 1 << 11 | 3 << 6 | fn, 0x03E00008, 0});
+        s.pc = 0x100000;
+        InterpretBlock(s);
+        return s.f[3];
+    };
+    Check(real(0x28, 0xBF800000, 0xC0000000) == 0xBF800000 && real(0x29, 0xBF800000, 0xC0000000) == 0xC0000000, "max.s and min.s of -1 and -2");
+    s.fcr31 = 0;
+    real(0x02, 0x7F000000, 0x7F000000); // too big
+    Check(s.fcr31 == (FCR_O | FCR_SO), "flags of a product that is too big: " + Hex(s.fcr31));
+    real(0x02, 0x00800000, 0x00800000); // too small
+    Check(s.fcr31 == (FCR_U | FCR_SU | FCR_SO), "flags of a product that is too small: " + Hex(s.fcr31));
+    real(0x02, 0x3F800000, 0x3F800000);
+    Check(s.fcr31 == (FCR_SU | FCR_SO), "flags that stay: " + Hex(s.fcr31));
+    s.fcr31 = 0;
+    real(0x16, 0x3F800000, 0xBF800000); // 1 / root of -1
+    Check(s.fcr31 == (FCR_I | FCR_SI), "flags of the root of a negative number: " + Hex(s.fcr31));
+    s.r[4].d[0] = FCR_O;
+    op_ctc1(s, 0x44C00000 | 4 << 16 | 0 << 11);
+    Check(s.fcr31 == (FCR_I | FCR_SI), "only control register 31 can be written");
+    op_ctc1(s, 0x44C00000 | 4 << 16 | 31 << 11);
+    Check(s.fcr31 == FCR_O, "control register 31");
+}
+
+const OpInfo kRows[] = {
+#define EE_OP(name, mask, value, flow) {#name, mask, value, Flow::flow},
+#include "ps2/ee_isa.inc"
+#undef EE_OP
+};
+
+// What single instructions gave on a real console (ee_hardware.inc): whole numbers, the multimedia set, loads and
+// stores, branches. Registers here: rs is 4, rt is 5 (6 where it is written), rd is 6.
+struct Number
+{
+    uint64_t high, low;
+};
+struct Result
+{
+    const char* name;
+    uint32_t bits;                       // shift or immediate
+    uint16_t rs, rt, rd, hi, lo, sa, mem, offset; // before; numbers by their place in kNumbers
+    uint16_t reg, hi2, lo2, sa2, mem2;   // after
+};
+struct BranchResult
+{
+    const char* name;
+    uint16_t rs, rt;
+    bool followed, links, slot;
+};
+#define EE_NUMBER(...)
+#define EE_RESULT(...)
+#define EE_BRANCH(...)
+const Number kNumbers[] = {
+#undef EE_NUMBER
+#define EE_NUMBER(high, low) {high, low},
+#include "ee_hardware.inc"
+#undef EE_NUMBER
+#define EE_NUMBER(...)
+};
+const Result kResults[] = {
+#undef EE_RESULT
+#define EE_RESULT(name, ...) {#name, __VA_ARGS__},
+#include "ee_hardware.inc"
+#undef EE_RESULT
+#define EE_RESULT(...)
+};
+const BranchResult kBranches[] = {
+#undef EE_BRANCH
+#define EE_BRANCH(name, ...) {#name, __VA_ARGS__},
+#include "ee_hardware.inc"
+#undef EE_BRANCH
+#undef EE_RESULT
+#undef EE_NUMBER
+};
+void TestRecordedResults()
+{
+    std::map<std::string, const OpInfo*> ops;
+    for (const OpInfo& row : kRows)
+        ops[row.name] = &row;
+    auto number = [](uint32_t n) { return Reg{.d = {kNumbers[n].low, kNumbers[n].high}}; };
+    auto same = [](const Reg& a, const Reg& b) { return a.d[0] == b.d[0] && a.d[1] == b.d[1]; };
+    // The register goes in unless the row fixes those bits (sll's rs, plzcw's rt...).
+    auto with = [](const OpInfo& op, uint32_t rs, uint32_t rt, uint32_t rd) {
+        uint32_t w = op.value;
+        for (const auto& [n, at] : {std::pair{rs, 21}, std::pair{rt, 16}, std::pair{rd, 11}})
+            if (!(op.mask >> at & 31))
+                w |= n << at;
+        return w;
+    };
+    Bench b;
+    State& s = b.s;
+    for (const Result& r : kResults)
+    {
+        const OpInfo& op = *ops.at(r.name);
+        const uint32_t main = op.value >> 26;
+        const bool special = main == 0 || main == 0x1C, memory = main >= 0x1A && !special;
+        const bool store = memory && r.name[0] == 's', writes = special || (main != 1 && !store);
+        const uint32_t dest = 6;
+        for (bool zero : {false, true}) // the second time into register 0, which must stay 0
+        {
+            if (zero && !writes)
+                continue;
+            const uint32_t to = zero ? 0 : dest;
+            const uint32_t w = (special ? with(op, 4, 5, to) : with(op, 4, writes ? to : 5, 0)) | r.bits;
+            s.r[4] = number(r.rs), s.r[5] = number(r.rt), s.r[6] = number(special ? r.rd : r.rt);
+            s.hi = number(r.hi), s.lo = number(r.lo), s.sa = r.sa;
+            if (memory)
+                s.r[4].d[0] = 0x2010 + r.offset - (uint32_t)SIMM(w), Store<Reg>(s, 0x2010, number(r.mem));
+            Store<uint64_t>(s, 0x2008, 0x0123456789ABCDEF), Store<uint64_t>(s, 0x2020, 0x0123456789ABCDEF);
+            b.Put(0x100000, {w, 0x03E00008, 0});
+            s.pc = 0x100000;
+            InterpretBlock(s);
+            std::string what = std::string(r.name) + " " + Hex(r.bits, 4) + " of " + Show(number(r.rs)) + ", " + Show(number(r.rt));
+            if (memory)
+                what = std::string(r.name) + " at offset " + std::to_string(r.offset);
+            if (writes && !zero)
+                Check(same(s.r[6], number(r.reg)), what + ": " + Show(s.r[6]) + ", the console gives " + Show(number(r.reg)));
+            Check(same(s.r[0], {}), what + ": register 0 was written");
+            Check(same(s.hi, number(r.hi2)) && same(s.lo, number(r.lo2)) && s.sa == r.sa2, what + ": HI " + Show(s.hi) + ", LO " +
+                      Show(s.lo) + ", SA " + std::to_string(s.sa));
+            if (memory)
+                Check(same(Load<Reg>(s, 0x2010), number(r.mem2)) && Load<uint64_t>(s, 0x2008) == 0x0123456789ABCDEF &&
+                          Load<uint64_t>(s, 0x2020) == 0x0123456789ABCDEF,
+                      what + ": the memory");
+        }
+    }
+    for (const BranchResult& r : kBranches)
+    {
+        const OpInfo& op = *ops.at(r.name);
+        s.r[4] = number(r.rs), s.r[5] = number(r.rt), s.r[6] = {}, s.r[31] = {};
+        b.Put(0x100000, {with(op, 4, 5, 0) | 0x10, 0x24060001, 0}); // over 16 instructions; slot: li a2, 1
+        s.pc = 0x100000;
+        InterpretBlock(s);
+        const bool followed = s.pc == 0x100044, slot = s.r[6].d[0] == 1, links = s.r[31].d[0] == 0x100008;
+        Check((followed || s.pc == 0x100008) && followed == r.followed && slot == r.slot && links == r.links,
+              std::string(r.name) + " " + Show(s.r[4]) + ", " + Show(s.r[5]) + ": the console " + (r.followed ? "jumps" : "goes on"));
+    }
+    std::printf("recorded on the console: %zu instructions, %zu branches\n", std::size(kResults), std::size(kBranches));
+}
+
 void TestTable()
 {
     // No word may be two instructions: rows of one opcode exclude each other.
-    struct Row
-    {
-        const char* name;
-        uint32_t mask, value;
-    };
-    static const Row rows[] = {
-#define EE_OP(name, mask, value, flow) {#name, mask, value},
-#include "ps2/ee_isa.inc"
-#undef EE_OP
-    };
     std::mt19937 rng(5900);
-    for (const Row& a : rows)
+    for (const OpInfo& a : kRows)
     {
         Check((a.value & ~a.mask) == 0, std::string(a.name) + ": value outside its mask");
-        for (const Row& b : rows)
+        for (const OpInfo& b : kRows)
             if (&a != &b)
                 Check(((a.value ^ b.value) & a.mask & b.mask) != 0, std::string(a.name) + " and " + b.name + " overlap");
         const OpInfo* op = Decode((rng() & ~a.mask) | a.value);
@@ -362,6 +530,56 @@ Blob MadeUpModule()
     f.At(0x328 + 4, 9), f.At(0x328 + 16, 0x200), f.At(0x328 + 20, 7 * 8);
     return f;
 }
+// A module of `lists` sections that all name one list of `entries` relocations of one kind; code and data are
+// `words` long.
+Blob ModuleWithLists(uint32_t words, uint32_t lists, uint32_t entries, uint32_t kind)
+{
+    const uint32_t code = 0x100, list = code + words * 4, sections = list + entries * 8;
+    Blob f;
+    f.v.resize(sections + lists * 40);
+    f.Header(0xFF80, 0, 2, lists, sections);
+    f.Part(0, 0x70000080, 0x80, 0, 26, 0);
+    f.Part(1, 1, code, 0, words * 4, words * 4);
+    for (uint32_t n = 0; n < entries; n++)
+        f.At(list + n * 8, n % words * 4), f.At(list + n * 8 + 4, kind);
+    for (uint32_t n = 0; n < lists; n++)
+        f.At(sections + n * 40 + 4, 9), f.At(sections + n * 40 + 16, list), f.At(sections + n * 40 + 20, entries * 8);
+    return f;
+}
+// Small files that ask for much: refused with a sentence, or read without looking at everything again and again.
+void TestGreedyFiles()
+{
+    std::string error;
+    ps2::Module m;
+    Check(ps2::ReadModule(ModuleWithLists(64, 1, 64, 2).v, m, error) && m.relocs.size() == 64, "a relocation on every word: " + error);
+    Check(!ps2::ReadModule(ModuleWithLists(64, 1, 65, 2).v, m, error) && !error.empty(), "more relocations than words");
+    Check(!ps2::ReadModule(ModuleWithLists(64, 2, 33, 2).v, m, error), "more relocations than words, in two lists");
+    Check(!ps2::ReadModule(ModuleWithLists(8192, 200, 8192, 2).v, m, error), "200 sections that name one relocation list");
+    Check(!ps2::ReadModule(ModuleWithLists(8192, 200, 8192, 0).v, m, error), "200 sections that name one list of nothing");
+
+    // 87,381 lists of functions with nothing in them, 400,000 relocations: half a minute when every list's end
+    // is looked up among all relocations, no time when it isn't.
+    Blob f = ModuleWithLists((2u << 20) / 4, 1, 400000, 2);
+    for (uint32_t n = 0; n < 87381; n++)
+        f.At(0x100 + n * 24, 0x41C00000);
+    for (uint32_t n = 0; n < 400000; n++) // on the lists' heads, not on the zero that ends them
+        f.At(0x100 + (2u << 20) + n * 8, (n / 5 * 6 + n % 5) * 4);
+    const auto began = std::chrono::steady_clock::now();
+    const bool read = ps2::ReadModule(f.v, m, error);
+    const double took = std::chrono::duration<double>(std::chrono::steady_clock::now() - began).count();
+    Check(read && m.offers.size() == 87381 && m.offers[0].functions.empty(), "many empty lists of functions: " + error);
+    Check(took < 5, "many empty lists of functions took " + std::to_string(took) + " s");
+
+    Blob p; // a program whose 17 parts are all the same 2 MB of the file
+    p.v.resize(0x400 + (2u << 20));
+    p.Header(2, 0x100000, 17, 0, 0);
+    for (int n = 0; n < 17; n++)
+        p.Part(n, 1, 0x400, 0x100000, 2u << 20, 2u << 20);
+    ps2::Program program;
+    Check(!ps2::ReadProgram(p.v, program, error), "a program whose parts together are bigger than the memory");
+    p.At(44, 16, 2);
+    Check(ps2::ReadProgram(p.v, program, error) && program.segments.size() == 16, "a program that fills the memory: " + error);
+}
 void TestFiles()
 {
     std::string error;
@@ -381,12 +599,18 @@ void TestFiles()
     Blob out = p;
     out.At(24, 0x100010);
     Check(!ps2::ReadProgram(out.v, prog, error), "a start address outside the file's bytes");
+    out.At(24, 0x100002);
+    Check(!ps2::ReadProgram(out.v, prog, error), "a start address between two instructions");
+    out = p;
+    out.At(52 + 20, 15);
+    Check(!ps2::ReadProgram(out.v, prog, error), "a part with more bytes in the file than in memory");
 
     const Blob f = MadeUpModule();
     ps2::Module m;
     Check(ps2::ReadModule(f.v, m, error), "a small module: " + error);
     Check(m.name == "madeup" && m.version == 0x102 && m.entry == 0x20 && m.bss_size == 0x40 && m.relocs.size() == 7,
           "the module's facts");
+    Check(m.relocs[1].target == 0x80C0 && m.relocs[3].target == 0x80C4, "two lower halves of one upper half");
     Check(m.wants.size() == 1 && m.wants[0].name == "sysclib" && m.wants[0].functions.size() == 2 &&
               m.wants[0].functions[1].number == 0x1E && m.wants[0].functions[1].offset == 0x6C,
           "what the module wants");
@@ -400,6 +624,9 @@ void TestFiles()
           "lui/addiu placed: " + Hex(word(0x20)) + " " + Hex(word(0x24)));
     Check(word(0x2C) == 0x8C43A404, "the second lower half placed: " + Hex(word(0x2C)));
     Check(word(0x28) == (0x0C000000 | 0x12380 >> 2) && word(0x94) == 0x12380 && word(0x98) == 0x12340, "jal and words placed");
+    Blob twice = f;
+    twice.At(52, 1), twice.At(52 + 4, 0x100), twice.At(52 + 16, 16), twice.At(52 + 20, 16);
+    Check(!ps2::ReadModule(twice.v, m, error) && error.find("more than one part") != std::string::npos, "a module with two parts: " + error);
     // Damage: any single byte changed, and any length. Nothing may crash (the sanitizer build looks harder).
     for (size_t n = 0; n < f.v.size(); n++)
         for (uint8_t change : {0x01, 0x80, 0xFF})
@@ -411,6 +638,7 @@ void TestFiles()
         }
     for (size_t cut = 0; cut < f.v.size(); cut++)
         ps2::ReadModule({f.v.data(), cut}, m, error);
+    TestGreedyFiles();
 
     Blob a; // an archive: RESET (empty), ROMDIR (the directory itself), ONE, TWO
     a.Text(0, "RESET"), a.At(12, 0), a.Text(16, "ROMDIR"), a.At(28, 80), a.Text(32, "ONE"), a.At(44, 5), a.Text(48, "TWO");
@@ -559,6 +787,8 @@ int main(int argc, char** argv)
     TestFloats();
     TestFloats4();
     TestInstructions();
+    TestMoreInstructions();
+    TestRecordedResults();
     TestFiles();
     TestVectorUnits();
     std::printf("%d checks, %d failed\n", g_checks, g_failed);

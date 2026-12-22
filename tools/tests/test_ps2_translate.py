@@ -83,6 +83,16 @@ class Program:
         return head + struct.pack("<8I", 1, 0x80, BASE, BASE, len(code), len(code) + 64, 7, 16) + bytes(0x80 - 84) + code
 
 
+def program_of(parts, times=1):
+    """A program file of [(address, bytes)], every part named `times` times. It starts at the first part."""
+    at, heads, body = 52 + 32 * len(parts) * times, b"", b""
+    for address, blob in parts:
+        heads += struct.pack("<8I", 1, at + len(body), address, address, len(blob), len(blob), 7, 16) * times
+        body += blob
+    return b"\x7fELF\x01\x01\x01" + bytes(9) + struct.pack(
+        "<HHIIIIIHHHHHH", 2, 8, 1, parts[0][0], 52, 0, 0, 52, 32, len(parts) * times, 40, 0, 0) + heads + body
+
+
 def sample(seed):
     """A loop, both kinds of branch, calls (direct, through data, through an address made by code), a
     checked division, loads and stores, and a run of random calculations."""
@@ -241,12 +251,30 @@ class TranslateTest(unittest.TestCase):
     def test_refuses_other_files(self):
         good = sample(1).elf()
         for bad in (good[:0x80] + b"\x1c\0\0\0" + good[0x84:],  # no instruction where it starts
+                    program_of([(BASE, struct.pack("<I", ins("jr", 31)))]),  # a jump as its last word
                     b"", b"MZ" + bytes(100), good[:60], good[:18] + b"\x03\x00" + good[20:],
                     good[:44] + b"\0\0" + good[46:],  # no parts
                     good[:24] + bytes(4) + good[28:],  # starts outside of them
                     good[:60] + b"\0\0\xff\x01" + good[64:]):  # reaches past the end of the memory
             with self.assertRaises(ee_translate.ElfError):
                 ee_translate.translate(bad)
+        # Parts that together are bigger than the memory: many may name the same place in the file.
+        parts = [(BASE, bytes(2 << 20))]
+        ee_translate.read_program(program_of(parts, 16))
+        with self.assertRaises(ee_translate.ElfError):
+            ee_translate.read_program(program_of(parts, 17))
+
+    def test_parts_far_apart(self):
+        """The output grows with the program, not with the distance between its parts."""
+        code = struct.pack("<2I", ins("jr", 31), 0)
+        def size(files):
+            return sum(map(len, files.values()))
+        near = size(ee_translate.translate(program_of([(BASE, code)]))[0])
+        for far in (0x01F00000, 0x70000000, 0x80100000):  # the memory's end, the scratchpad, the kernel's view
+            pointer = struct.pack("<I", far)  # so that the code there is found
+            files, facts = ee_translate.translate(program_of([(BASE, code + pointer), (far, code)]))
+            self.assertEqual(facts["functions"], 2)
+            self.assertLess(size(files), near + 5000, hex(far))
 
     def test_reads_all_views_of_the_memory(self):
         good = sample(1).elf()
