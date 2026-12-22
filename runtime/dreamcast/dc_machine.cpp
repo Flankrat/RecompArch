@@ -48,6 +48,13 @@ constexpr uint32_t HOST_CALL = 0xFFFD;
 void DcIllegal(ShCpu* cpu, uint32_t op, uint32_t pc, int in_slot)
 {
     DcMachine& m = Of(cpu);
+    if (op == HOST_CALL && !in_slot && pc >= DC_OWN_CALLS && pc < DC_OWN_VECTORS + 0x800)
+    {
+        cpu->cycles -= EXCEPTION_COST;
+        m.OwnCall(pc);
+        m.attention = true;
+        return;
+    }
     if (op == HOST_CALL && !in_slot && m.host_call)
     {
         cpu->pc = cpu->pr;                          // the call returns to its caller unless it decides otherwise
@@ -88,7 +95,7 @@ void DcPref(ShCpu* cpu, uint32_t a)
 
 // ---- making one
 DcMachine::DcMachine()
-    : ram_(0x1000000 + 16), vram(0x800000 + 16), sound_ram(0x200000 + 16), flash(DC_FLASH_SIZE + 16, 0xFF), on_chip_ram(0x2000 + 16)
+    : ram_(0x1000000 + 16), vram(0x800000 + 16), sound_ram(0x200000 + 16), flash(DC_FLASH_SIZE + 16, 0xFF), on_chip_ram(0x2000 + 16), font(DC_FONT_SIZE + 16)
 {                                                   // (16 bytes more, the flash too: an access may start on the last one)
     ram = ram_.data();
     cpu.user = static_cast<DcBusHead*>(this);
@@ -124,6 +131,9 @@ void DcMachine::Reset()
     std::fill(std::begin(pvr), std::end(pvr), 0u);
     pvr[0] = 0x17FD11DB, pvr[1] = 0x11;             // the graphics chip's name [F] and version
     pvr[0xCC / 4] = 0x00150104, pvr[0xD8 / 4] = 0x01060359, pvr[0xD0 / 4] = 0x100;     // [F], [F]; 262 lines, about 60 a second
+    disc_sound = DcDiscSound();
+    disc_head = 0;
+    waiting_.clear(), interrupted_.clear();
     frame_start = 0;
     field = frames = 0;
     ta = DcTa();
@@ -323,6 +333,7 @@ uint32_t DcMachine::Read(uint32_t a, int size)
     case 0:
         if (p >= 0x00800000 && p < 0x01000000) return from(sound_ram, p & 0x1FFFFF);
         if (p >= 0x00200000 && p < 0x00240000) return from(flash, p & 0x1FFFF);
+        if (p >= (DC_FONT_AT & 0x1FFFFFFF) && p < (DC_FONT_AT & 0x1FFFFFFF) + DC_FONT_SIZE) return from(font, p - (DC_FONT_AT & 0x1FFFFFFF));
         if (p >= 0x005F6000 && p < 0x005F8000) return SystemRead(p & 0x1FFC) >> (p & 3) * 8;
         if (p >= 0x005F8000 && p < 0x005FA000) return PvrRead(p & 0x1FFC);
         if (p == 0x00710000 || p == 0x00710004)     // the clock that runs on a battery, in two halves
@@ -558,29 +569,145 @@ uint32_t DcMachine::DiscTime(uint32_t sector, uint32_t count) const
     return uint32_t(std::min<uint64_t>(seek + uint64_t(count) * (DC_CLOCK / 880), 0xFFFFFFFF));
 }
 
+int DcMachine::DiscSound(uint32_t* sector) const
+{
+    const DcDiscSound& s = disc_sound;
+    if (s.state == DC_SOUND_NONE) return DC_SOUND_NONE;
+    const uint64_t passed = s.passed + (s.state == DC_SOUND_PLAYING ? now() - s.since : 0), at = passed / (DC_CLOCK / 75), length = s.end - s.first;
+    const bool over = s.repeats >= 0 && at >= length * (uint64_t(s.repeats) + 1);
+    if (sector) *sector = over ? s.end : s.first + uint32_t(at % length);
+    return over ? int(DC_SOUND_ENDED) : s.state;
+}
+
+// Our words: behind each call of dc_bios.h, for "the program has ended" and "a function is done", and
+// handlers for a program that crashes before it has set up its own
+void DcMachine::PrepareBios()
+{
+    auto put = [&](uint32_t at) { const uint16_t word = HOST_CALL; std::memcpy(Ptr(at, 2), &word, 2); };
+    for (uint32_t i = 0; i < DC_OWN_COUNT; i++) put(DC_OWN_CALLS + i * 32);
+    for (const uint32_t offset : {0x100u, 0x400u, 0x600u}) put(DC_OWN_VECTORS + offset);
+    code_check_++;
+}
+
+void DcMachine::OwnCall(uint32_t pc)
+{
+    if (pc >= DC_OWN_VECTORS)
+    {
+        char text[80];
+        std::snprintf(text, sizeof text, "exception %03X at %08X and no handler: the program has stopped", expevt, cpu.spc);
+        if (log) log(text);
+        return Leave(DC_LEAVE_CRASHED);
+    }
+    const uint32_t call = (pc - DC_OWN_CALLS) / 32;
+    if (call == DC_OWN_END) return Leave(DC_LEAVE_ENDED);
+    if (call == DC_OWN_BACK)
+    {
+        if (interrupted_.empty()) return Leave(DC_LEAVE_CRASHED);
+        // A program can switch between threads meanwhile: the one that comes back is known by its stack
+        size_t i = interrupted_.size() - 1;
+        for (size_t k = interrupted_.size(); k-- > 0;)
+            if (interrupted_[k].r[15] == cpu.r[15]) { i = k; break; }
+        ShCpu before = interrupted_[i];
+        interrupted_.erase(interrupted_.begin() + ptrdiff_t(i));
+        before.cycles = cpu.cycles, before.user = cpu.user;
+        cpu = before;
+        sh4_host_fpu_set(cpu.fpscr);
+        return NextFunction();
+    }
+    DcBiosRegs regs;
+    std::memcpy(regs.r, cpu.r, sizeof regs.r);
+    regs.pc = regs.pr = cpu.pr;
+    regs.sr = sh_get_sr(&cpu), regs.vbr = cpu.vbr, regs.fpscr = cpu.fpscr;
+    if (bios_call) bios_call(int(call), regs);
+    else regs.r[0] = ~0u;                           // nobody there: "not available"
+    std::memcpy(cpu.r, regs.r, sizeof regs.r);
+    cpu.pr = regs.pr, cpu.pc = regs.pc;
+    if (!stopped) NextFunction();
+}
+
+void DcMachine::CallProgram(uint32_t address, uint32_t r4)
+{
+    if (waiting_.size() + interrupted_.size() < 64) waiting_.push_back({address, r4});
+    else if (log) log("too many functions of the program wait for their turn: one is left out");
+}
+// The next function that waits runs as if it had been called right here
+void DcMachine::NextFunction()
+{
+    if (waiting_.empty()) return;
+    const Waiting f = waiting_.front();
+    waiting_.erase(waiting_.begin());
+    interrupted_.push_back(cpu);
+    cpu.r[4] = f.r4;
+    cpu.pr = DC_OWN_CALLS + DC_OWN_BACK * 32;
+    cpu.pc = f.address;
+}
+
+void DcMachine::Leave(int reason)
+{
+    stopped = attention = true;
+    if (leave_game) leave_game(reason);
+}
+
 DcBiosHost DcMachine::BiosHost()
 {
-    DcBiosHost h;
+    using M = DcMachine;
+    DcBiosHost h{};
     h.m = this;
-    h.ram = [](void* m, uint32_t addr, uint32_t size) { return static_cast<DcMachine*>(m)->Ptr(addr, size); };
+    h.ram = [](void* m, uint32_t addr, uint32_t size) { return static_cast<M*>(m)->Ptr(addr, size); };
+    h.now = [](void* m) { return static_cast<M*>(m)->now(); };
+    h.log = [](void* m, const char* line) { if (static_cast<M*>(m)->log) static_cast<M*>(m)->log(line); };
+    for (uint32_t i = 0; i < DC_CALL_COUNT; i++) h.call_address[i] = DC_OWN_CALLS + i * 32;
+    h.end_address = DC_OWN_CALLS + DC_OWN_END * 32;
+    h.vector_base = DC_OWN_VECTORS;
+    h.restore_entries = [](void* m) { if (static_cast<M*>(m)->restore_entries) static_cast<M*>(m)->restore_entries(); };
+    h.disc_kind = [](void* m) { const DcDisc* d = static_cast<M*>(m)->disc; return d ? d->kind : int(DC_DISC_NONE); };
     h.disc_tracks = [](void* m, DcTrack* out, int max) {
-        const DcDisc* d = static_cast<DcMachine*>(m)->disc;
+        const DcDisc* d = static_cast<M*>(m)->disc;
         if (!d) return 0;
         for (int i = 0; i < max && i < int(d->tracks.size()); i++) out[i] = d->tracks[size_t(i)];
         return int(d->tracks.size());
     };
     h.disc_read = [](void* m, uint32_t sector, uint32_t count, uint8_t* out) {
-        DcMachine& x = *static_cast<DcMachine*>(m);
+        M& x = *static_cast<M*>(m);
         if (!x.disc || !x.disc->Read(sector, count, out)) return 0;
         x.disc_head = sector + count;
         return 1;
     };
-    h.now = [](void* m) { return static_cast<DcMachine*>(m)->now(); };
-    h.disc_ready_at = [](void* m, uint32_t sector, uint32_t count) { return static_cast<DcMachine*>(m)->DiscTime(sector, count); };
-    h.flash = flash.data();
-    h.leave_game = [](void* m, int reason) {
-        DcMachine& x = *static_cast<DcMachine*>(m);
-        if (x.leave_game) x.leave_game(reason);
+    h.disc_has_whole = [](void* m) { const DcDisc* d = static_cast<M*>(m)->disc; return int(d && d->HasWhole()); };
+    h.disc_read_whole = [](void* m, uint32_t sector, uint32_t count, uint8_t* out) {
+        M& x = *static_cast<M*>(m);
+        if (!x.disc || !x.disc->ReadWhole(sector, count, out)) return 0;
+        x.disc_head = sector + count;
+        return 1;
     };
+    h.disc_ready_at = [](void* m, uint32_t sector, uint32_t count) { return static_cast<M*>(m)->DiscTime(sector, count); };
+    h.disc_dma_done = [](void* m) { static_cast<M*>(m)->Raise(DC_IRQ_DISC_DMA); };
+    h.sound_play = [](void* m, uint32_t first, uint32_t end, int repeats) {
+        M& x = *static_cast<M*>(m);
+        x.disc_sound = DcDiscSound();
+        if (first < end) x.disc_sound = {DC_SOUND_PLAYING, repeats, first, end, x.now(), 0};
+    };
+    h.sound_pause = [](void* m) {
+        M& x = *static_cast<M*>(m);
+        DcDiscSound& s = x.disc_sound;
+        if (x.DiscSound(nullptr) == DC_SOUND_PLAYING) s.passed += x.now() - s.since, s.state = DC_SOUND_PAUSED;
+    };
+    h.sound_resume = [](void* m) {
+        M& x = *static_cast<M*>(m);
+        if (x.disc_sound.state == DC_SOUND_PAUSED) x.disc_sound.since = x.now(), x.disc_sound.state = DC_SOUND_PLAYING;
+    };
+    h.sound_stop = [](void* m) { static_cast<M*>(m)->disc_sound = DcDiscSound(); };
+    h.sound_state = [](void* m, uint32_t* sector) { return static_cast<M*>(m)->DiscSound(sector); };
+    h.call_program = [](void* m, uint32_t address, uint32_t r4) { static_cast<M*>(m)->CallProgram(address, r4); };
+    h.flash = flash.data();
+    // Where the five parts lie: for now simply one after the other. No source we may use says how a console has
+    // them; a program that asks for them works with any order. If a source turns up, change it here.
+    static const DcSettingsPart parts[5] = {{0, 0x2000}, {0x2000, 0x2000}, {0x4000, 0x4000}, {0x8000, 0x8000}, {0x10000, 0x10000}};
+    std::copy(parts, parts + 5, h.settings_part);
+    h.settings_changed = [](void* m) { if (static_cast<M*>(m)->settings_changed) static_cast<M*>(m)->settings_changed(); };
+    std::memcpy(h.system_info, "RECOMPAR", 8);      // the console's number: ours, always the same; the other 16 bytes are 0
+    h.system_number_at = 0;
+    h.font_address = DC_FONT_AT;
+    h.leave_game = [](void* m, int reason) { static_cast<M*>(m)->Leave(reason); };
     return h;
 }

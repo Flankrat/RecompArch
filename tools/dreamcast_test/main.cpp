@@ -10,6 +10,7 @@
 //     --pixel X,Y     prints that dot of the last picture (may be given more than once)
 //     --buttons HEX   what the player holds down
 // Built with -DDC_CODE="file" the recompiled code in that file is used too.
+#include <algorithm>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -793,7 +794,7 @@ static void CheckDisc()
             return true;
         }
     } disc;
-    disc.tracks = {{1, 1, 0, 0, 300}, {2, 1, 1, 450, 300}, {3, 2, 0, 45000, 100}};
+    disc.tracks = {{1, 1, 0, 0, 300, 0}, {2, 1, 1, 450, 300, 0}, {3, 2, 0, 45000, 100, 1}};
     auto p = std::make_unique<DcMachine>();
     const DcBiosHost h = p->BiosHost();
     DcTrack t[2];
@@ -807,6 +808,98 @@ static void CheckDisc()
     CHECK(next == 2 * (DC_CLOCK / 880) && far > next + DC_CLOCK / 50 && far < DC_CLOCK);
     CHECK(h.disc_ready_at(h.m, 45014, 2) > next + DC_CLOCK / 51);        // the arm has to move
     CHECK(h.ram(h.m, 0x8C000000, 16) == p->ram && !h.ram(h.m, 0x8CFFFFFF, 2) && !h.ram(h.m, 0, 1) && h.now(h.m) == p->now());
+}
+
+// The machine's side of dc_bios.h: calls and their registers, functions of the program run in between, the
+// end of a program, crashes, music, whole sectors, the font's place
+static void CheckBios()
+{
+    auto p = std::make_unique<DcMachine>();
+    DcMachine& m = *p;
+    const DcBiosHost h = m.BiosHost();
+    int left = -1, calls = 0;
+    m.leave_game = [&](int reason) { left = reason; };
+    m.PrepareBios();
+    // jsr to the disc call; r0 to r5; then two functions of the program run (each counts and spoils registers), then back
+    Put(m, 0x8C010000, {0x410B, 0x0009, 0x6503, 0xAFFE, 0x0009});       // jsr @r1; nop; mov r0,r5; bra to itself
+    Put(m, 0x8C020000, {0x6242, 0x7201, 0x2422, 0xE011, 0xE822, 0x000B, 0x0009});     // [r4]++; r0 and r8 spoilt; rts
+    m.bios_call = [&](int call, DcBiosRegs& r) {
+        calls++;
+        CHECK(call == DC_CALL_DISC && r.r[6] == 77 && r.pc == 0x8C010004 && r.pr == r.pc);
+        r.r[0] = 1234;
+        h.call_program(h.m, 0x8C020000, 0x8C100000), h.call_program(h.m, 0x8C020000, 0x8C100000);
+        CHECK(Word(m, 0x8C100000) == 0);            // not before the call is over
+    };
+    Start(m, 0x8C010000);
+    m.cpu.r[1] = h.call_address[DC_CALL_DISC], m.cpu.r[6] = 77, m.cpu.r[8] = 88, m.cpu.r[4] = 44;
+    m.Run(1000);
+    CHECK(calls == 1 && Word(m, 0x8C100000) == 2 && m.cpu.r[5] == 1234 && m.cpu.r[0] == 1234 && m.cpu.r[8] == 88 && m.cpu.r[4] == 44 && !m.stopped && left == -1);
+    m.bios_call = nullptr;                          // nobody behind the call: "not available"
+    m.cpu.pc = 0x8C010000;
+    m.Run(m.now() + 1000);
+    CHECK(m.cpu.r[5] == ~0u && !m.stopped);
+    // a unit may send the program somewhere else, with its registers as they were
+    m.bios_call = [&](int, DcBiosRegs& r) { r.pc = 0x8C010006; };
+    m.cpu.pc = 0x8C010000, m.cpu.r[5] = 5;
+    m.Run(m.now() + 1000);
+    CHECK(m.cpu.r[5] == 5 && m.cpu.pc == 0x8C010006);
+    // functions that never return don't fill memory
+    for (int i = 0; i < 1000; i++) m.CallProgram(0x8C020000, 0);
+    // coming to the end, and crashing without handlers of one's own
+    Put(m, 0x8C010000, {0x000B, 0x0009});
+    Start(m, 0x8C010000);
+    m.cpu.pr = h.end_address;
+    m.Run(m.now() + 1000);
+    CHECK(m.stopped && left == DC_LEAVE_ENDED);
+    m.Reset();
+    left = -1;
+    Put(m, 0x8C010000, {0x0000});
+    Start(m, 0x8C010000);
+    m.cpu.vbr = h.vector_base;
+    m.Run(1000);
+    CHECK(m.stopped && left == DC_LEAVE_CRASHED && m.cpu.spc == 0x8C010000);
+    m.Reset();
+    // the parts of the settings memory fill it, without gaps or overlap
+    std::vector<int> used(DC_FLASH_SIZE);
+    for (const DcSettingsPart& s : h.settings_part)
+        for (uint32_t i = 0; i < s.size; i++) used[s.offset + i]++;
+    CHECK(std::count(used.begin(), used.end(), 1) == int(DC_FLASH_SIZE) && h.system_number_at % 8 == 0 && h.system_number_at <= 16);
+    // the font can be read to its last byte and is nobody else's place
+    m.font[0] = 0x12, m.font[DC_FONT_SIZE - 1] = 0x34;
+    CHECK(m.Read(h.font_address, 1) == 0x12 && m.Read(h.font_address + DC_FONT_SIZE - 1, 4) == 0x34 && m.unknown.empty());
+    // music: by the console's clock, 75 sectors a second
+    uint32_t at = 0;
+    const uint64_t sector = DC_CLOCK / 75;
+    auto wait = [&](uint64_t sectors) { m.stopped = true; m.Run(m.now() + sectors * sector); };
+    CHECK(h.sound_state(h.m, &at) == DC_SOUND_NONE);
+    h.sound_play(h.m, 100, 110, 1);
+    wait(5);
+    CHECK(h.sound_state(h.m, &at) == DC_SOUND_PLAYING && at == 105);
+    h.sound_pause(h.m), wait(50);
+    CHECK(h.sound_state(h.m, &at) == DC_SOUND_PAUSED && at == 105);
+    h.sound_resume(h.m), wait(7);
+    CHECK(h.sound_state(h.m, &at) == DC_SOUND_PLAYING && at == 102);        // the second time round
+    wait(9);
+    CHECK(h.sound_state(h.m, &at) == DC_SOUND_ENDED && at == 110);
+    h.sound_play(h.m, 100, 110, DC_REPEAT_FOR_EVER), wait(1003);
+    CHECK(h.sound_state(h.m, &at) == DC_SOUND_PLAYING && at == 103);
+    h.sound_stop(h.m);
+    CHECK(h.sound_state(h.m, nullptr) == DC_SOUND_NONE);
+    h.sound_play(h.m, 5, 5, 0);
+    CHECK(h.sound_state(h.m, nullptr) == DC_SOUND_NONE);
+    h.disc_dma_done(h.m);
+    CHECK(m.irq_state[0] >> DC_IRQ_DISC_DMA & 1);
+    // the disc's kind, and whole sectors only where the file has them
+    struct Whole : DcDisc
+    {
+        bool Read(uint32_t, uint32_t, uint8_t*) override { return false; }
+        bool HasWhole() const override { return true; }
+        bool ReadWhole(uint32_t s, uint32_t n, uint8_t* out) override { std::memset(out, int(s), n * 2352); return true; }
+    } disc;
+    std::vector<uint8_t> data(2352);
+    CHECK(h.disc_kind(h.m) == DC_DISC_NONE && !h.disc_has_whole(h.m) && !h.disc_read_whole(h.m, 7, 1, data.data()));
+    m.disc = &disc, disc.kind = DC_DISC_CD;
+    CHECK(h.disc_kind(h.m) == DC_DISC_CD && h.disc_has_whole(h.m) && h.disc_read_whole(h.m, 7, 1, data.data()) && data[2351] == 7);
 }
 
 #ifdef DC_CODE
@@ -855,7 +948,7 @@ int main(int argc, char** argv)
         if (a == "--check")
         {
             CheckMemory(), CheckLimits(), CheckTransfers(), CheckScanLines(), CheckTimers(), CheckInterrupts(), CheckTwo(), CheckBeam(), CheckDrawing(), CheckVmu(), CheckDisc();
-            CheckCrashes(), CheckDrawStart(), CheckShown(), CheckMoreInterrupts(), CheckMoreTransfers(), CheckVmuGuards(), CheckLists(), CheckMoreDrawing(), CheckManyLayers();
+            CheckCrashes(), CheckDrawStart(), CheckShown(), CheckMoreInterrupts(), CheckMoreTransfers(), CheckVmuGuards(), CheckLists(), CheckMoreDrawing(), CheckManyLayers(), CheckBios();
             std::printf("%s\n", bad ? "FAILED" : "all right");
             return bad != 0;
         }

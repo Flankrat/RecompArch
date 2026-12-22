@@ -34,6 +34,11 @@
 constexpr uint64_t DC_CLOCK = 200'000'000;          // main processor cycles per second
 constexpr uint64_t DC_NEVER = ~0ull;
 constexpr size_t DC_FLASH_SIZE = 0x20000;           // the settings memory, 128 KB
+// Places we chose ourselves. The words behind our own calls (32 bytes each, in the area of main memory that
+// belongs to the system) and our handlers for programs that crash; the font, where nothing else answers.
+constexpr uint32_t DC_OWN_CALLS = 0x8C001000, DC_OWN_VECTORS = 0x8C002000, DC_FONT_AT = 0xA0300000;
+constexpr size_t DC_FONT_SIZE = 536496;
+enum { DC_OWN_END = DC_CALL_COUNT, DC_OWN_BACK, DC_OWN_COUNT };     // behind the calls of dc_bios.h: the program has ended; a function is done
 constexpr size_t DC_UNKNOWN_LIMIT = 4096;           // addresses nothing answers that are counted one by one
 constexpr size_t DC_PLAIN_LIMIT = 32768;            // from here on no new registers that only hold a value
 constexpr uint32_t DC_ILLEGAL_LOGGED = 16;          // so many illegal instructions get a line in the log
@@ -46,7 +51,7 @@ enum DcEvent { DC_EV_LINE, DC_EV_TMU0, DC_EV_TMU1, DC_EV_TMU2, DC_EV_TA, DC_EV_R
 
 // The system chip's interrupt sources: number = 32 * register (0 normal, 1 external, 2 error) + bit
 enum DcIrq { DC_IRQ_RENDER_VIDEO = 0, DC_IRQ_RENDER_ISP = 1, DC_IRQ_RENDER_TSP = 2, DC_IRQ_VBLANK_IN = 3, DC_IRQ_VBLANK_OUT = 4,
-             DC_IRQ_HBLANK = 5, DC_IRQ_LIST_OPAQUE = 7, DC_IRQ_PVR_DMA = 11, DC_IRQ_MAPLE = 12, DC_IRQ_G2_0 = 15,
+             DC_IRQ_HBLANK = 5, DC_IRQ_LIST_OPAQUE = 7, DC_IRQ_PVR_DMA = 11, DC_IRQ_MAPLE = 12, DC_IRQ_DISC_DMA = 14, DC_IRQ_G2_0 = 15,
              DC_IRQ_CH2 = 19, DC_IRQ_LIST_PUNCH = 21, DC_IRQ_AICA = 32 + 1 };
 
 // A controller as the player holds it: buttons as the console numbers them, 1 = pressed here
@@ -71,9 +76,19 @@ void DcVmu_Format(DcVmu& vmu);                      // an empty file system
 // the player's file and nothing else.
 struct DcDisc
 {
+    int kind = DC_DISC_GDROM;                       // DC_DISC_..., dc_bios.h
     std::vector<DcTrack> tracks;
     virtual ~DcDisc() = default;
     virtual bool Read(uint32_t sector, uint32_t count, uint8_t* out) = 0;   // 2048 bytes each; false: not there
+    virtual bool HasWhole() const { return false; }                         // are all 2352 bytes of a sector in the file?
+    virtual bool ReadWhole(uint32_t, uint32_t, uint8_t*) { return false; }
+};
+// Music from the disc, by the console's clock: 75 sectors a second. (Nothing is heard yet.)
+struct DcDiscSound
+{
+    int state = DC_SOUND_NONE, repeats = 0;
+    uint32_t first = 0, end = 0;
+    uint64_t since = 0, passed = 0;                 // playing since then; played before that (cycles)
 };
 
 struct DcTimer { uint32_t reload = ~0u, count = ~0u; uint16_t control = 0; uint64_t since = 0; };
@@ -82,7 +97,7 @@ struct DcDmaChannel { uint32_t source = 0, target = 0, count = 0, control = 0; }
 struct DcMachine : DcBusHead
 {
     ShCpu cpu{};
-    std::vector<uint8_t> ram_, vram, sound_ram, flash, on_chip_ram;
+    std::vector<uint8_t> ram_, vram, sound_ram, flash, on_chip_ram, font;
     std::function<void(const std::string&)> log;    // one line of text
     std::function<void(int index)> host_call;       // the program ran our call opcode (dc_bios.h)
     std::function<void(uint8_t)> serial;            // a byte left by the serial port
@@ -147,8 +162,17 @@ struct DcMachine : DcBusHead
     DcDisc* disc = nullptr;
     uint32_t disc_head = 0;                         // the sector the drive would read next
     uint32_t DiscTime(uint32_t sector, uint32_t count) const;       // cycles such a read takes from now
-    std::function<void(int reason)> leave_game;     // the program gives up the console
-    DcBiosHost BiosHost();                          // this machine for our system calls (dc_bios.h)
+    DcDiscSound disc_sound;
+    int DiscSound(uint32_t* sector) const;          // DC_SOUND_..., and where it is
+    std::function<void(int reason)> leave_game;     // the program gives up the console (DC_LEAVE_...); it has stopped
+    // Our system calls (dc_bios.h). PrepareBios puts our words into memory, before a program is started.
+    std::function<void(int call, DcBiosRegs& regs)> bios_call;     // DC_CALL_...: the unit behind that entry
+    std::function<void()> restore_entries, settings_changed;
+    void PrepareBios();
+    DcBiosHost BiosHost();                          // this machine for a unit
+    void CallProgram(uint32_t address, uint32_t r4);
+    void Leave(int reason);
+    void OwnCall(uint32_t pc);                      // the program came to one of our words
 
 private:
     struct Piece { const ShCode* code; uint32_t checked; bool fits; };
@@ -157,6 +181,10 @@ private:
     uint32_t code_check_ = 1;                       // a piece looked at before this number must be looked at again
     const ShCode* Native(uint32_t pc);
     void Attend();
+    struct Waiting { uint32_t address, r4; };
+    std::vector<Waiting> waiting_;                  // functions of the program to run when the call is over
+    std::vector<ShCpu> interrupted_;                // what the processor held before each that runs
+    void NextFunction();
     uint8_t gather_[32] = {};                       // single writes to the graphics chip, until 32 bytes are together
     void Happen(int event);
     void Reslice();
