@@ -63,6 +63,7 @@ struct Page
 std::map<std::string, Page> s_web;
 std::set<std::string> s_down;             // address beginnings that don't answer
 std::vector<std::string> s_asked;         // every address asked for
+uint64_t s_mostAsked = 0;                 // the size limit of the last whole download
 
 const Page* Get(const std::string& url, std::string& error)
 {
@@ -120,10 +121,16 @@ bool Http_GetRange(const std::string& url, uint64_t first, uint64_t last, std::s
     if (progress) progress->done += last - first + 1;
     return true;
 }
-bool Http_Download(const std::string& url, const fs::path& file, std::string& error, HttpProgress*, uint64_t)
+bool Http_Download(const std::string& url, const fs::path& file, std::string& error, HttpProgress*, uint64_t maxBytes)
 {
     std::string body;
     if (!Http_Get(url, body, error, nullptr)) return false;
+    s_mostAsked = maxBytes;
+    if (body.size() > maxBytes)
+    {
+        error = "the file is too large";
+        return false;
+    }
     std::ofstream(file, std::ios::binary) << body;
     return true;
 }
@@ -311,6 +318,9 @@ void TestDecide()
     State high = seen;
     high.minimum = "v1.1.0";
     CHECK(Decide({ Said(Signed(Sample("v1.0.9", kNow - 50))) }, s_keys, high, kNow).outcome == Outcome::Old);
+    // the smallest version only ever goes up, whatever a later file says
+    d = Decide({ Said(Signed(Sample("v1.2.0", kNow - 50))) }, s_keys, high, kNow);
+    CHECK(d.outcome == Outcome::Good && d.state.minimum == "v1.1.0");
     // nobody there; nobody trusted; one of each
     CHECK(Decide({ Down(), Down() }, s_keys, seen, kNow).outcome == Outcome::Unreachable);
     CHECK(Decide({}, s_keys, seen, kNow).outcome == Outcome::Unreachable);
@@ -457,8 +467,18 @@ void TestAsking()
     // everything down
     s_down = { "https://" };
     CHECK(AskAddresses(both, s_keys, recent, kNow, false, fetch).outcome == Outcome::Unreachable);
+    // (the weekly look at all of them: one that nobody answered is still to be done)
+    recent.askedAll = kNow - 8 * kDay;
+    CHECK(AskAddresses(both, s_keys, recent, kNow, false, fetch).state.askedAll == recent.askedAll);
     s_down.clear();
+    // a clock that was set back: the last look lies in the future, so all are asked
+    recent.askedAll = kNow + 5 * kDay;
+    s_asked.clear();
+    CHECK(AskAddresses(both, s_keys, recent, kNow, false, fetch).state.askedAll == kNow && AskedFor(kSecond));
     CHECK(AddressesFor({}).size() == 1 && AddressesFor(d.state).size() == 2);
+    State other;
+    other.addresses = { { Address::Kind::Static, kSecond } };
+    CHECK(AddressesFor(other).size() == 2 && AddressesFor(other).back() == BuiltInAddresses().front());
 }
 
 void TestKeyFile()
@@ -703,9 +723,30 @@ void TestUpdater(const char* finisher)
         CHECK(CheckNow() == UpdateState::Available && Install() == (both ? UpdateState::Failed : UpdateState::Ready) && Untouched());
         CHECK(!both || Said("damaged directory"));
     }
-    // a name in the list that would be more than one line of the plan
+    // ... or the directory's own place in the zip is given with numbers whose sum goes round
+    for (const auto& [size, offset] : { std::pair<uint64_t, uint64_t>{ ~0ull - 99, 200 }, { 200, ~0ull - 99 }, { ~0ull, ~0ull } })
     {
-        const std::string list = "{\"format\":1,\"version\":\"v1.1.0\",\"files\":[{\"path\":\"a\\nremove\\tsaves/mine.sav\",\"size\":1,\"sha256\":\"\"}]}";
+        Setup();
+        std::string zip = s_web[kAt1 + kZip].body;
+        zip.resize(zip.size() - 22);   // (a zip64 end: record, locator, and an end record that points there)
+        const uint64_t at = zip.size();
+        Zip::Le(zip, 0x06064b50, 4); Zip::Le(zip, 44, 8); Zip::Le(zip, 45, 2); Zip::Le(zip, 45, 2); Zip::Le(zip, 0, 4); Zip::Le(zip, 0, 4);
+        Zip::Le(zip, 5, 8); Zip::Le(zip, 5, 8); Zip::Le(zip, size, 8); Zip::Le(zip, offset, 8);
+        Zip::Le(zip, 0x07064b50, 4); Zip::Le(zip, 0, 4); Zip::Le(zip, at, 8); Zip::Le(zip, 1, 4);
+        Zip::Le(zip, 0x06054b50, 4); Zip::Le(zip, 0, 4); Zip::Le(zip, 0xFFFF, 2); Zip::Le(zip, 0xFFFF, 2); Zip::Le(zip, 0xFFFFFFFF, 4); Zip::Le(zip, 0xFFFFFFFF, 4); Zip::Le(zip, 0, 2);
+        const uint64_t zipSize = zip.size();
+        const std::string zipHash = Sha256Hex(zip);
+        Setup([&](Manifest& m) {
+            m.files[1].size = zipSize;
+            m.files[1].sha256 = zipHash;
+        });
+        for (const std::string& a : { kAt1, kAt2 }) s_web[a + kZip].body = zip;
+        CHECK(CheckNow() == UpdateState::Available && Install() == UpdateState::Failed && Said("damaged directory") && Untouched());
+    }
+    // a name in the list that would be more than one line of the plan, or leaves the folder
+    for (const char* path : { "a\\nremove\\tsaves/mine.sav", "../up.txt", "a/../../up.txt", "/etc/up.txt", "C:/up.txt", "a\\\\..\\\\..\\\\up.txt" })
+    {
+        const std::string list = "{\"format\":1,\"version\":\"v1.1.0\",\"files\":[{\"path\":\"" + std::string(path) + "\",\"size\":1,\"sha256\":\"\"}]}";
         Setup([&](Manifest& m) {
             m.files[0].size = list.size();
             m.files[0].sha256 = Sha256Hex(list);
@@ -721,8 +762,17 @@ void TestUpdater(const char* finisher)
     setenv("RECOMP_UPDATE_WHOLE", "1", 1);
 #endif
     s_web[kAt1 + kZip].body[100] ^= 1;
+    const uint64_t rightSize = s_web[kAt1 + kZip].body.size();
     CHECK(CheckNow() == UpdateState::Available && Install() == UpdateState::Ready);
-    CHECK(Read(s_root / "update/files/RecompArch") == "program two");
+    CHECK(Read(s_root / "update/files/RecompArch") == "program two" && s_mostAsked == rightSize);
+    // changed where no file is (a time in a header): the zip's own checksum notices
+    Setup();
+    s_web[kAt1 + kZip].body[10] ^= 1;
+    CHECK(CheckNow() == UpdateState::Available && Install() == UpdateState::Ready && AskedFor(kAt2 + kZip));
+    // longer than the release says
+    Setup();
+    s_web[kAt1 + kZip].body += "more";
+    CHECK(CheckNow() == UpdateState::Available && Install() == UpdateState::Ready && AskedFor(kAt2 + kZip));
 #ifdef _WIN32
     _putenv_s("RECOMP_UPDATE_WHOLE", "");
 #else
@@ -803,6 +853,10 @@ void TestUpdater(const char* finisher)
     CHECK(CheckNow() == UpdateState::Available && Updater_Info().notes == "words" && Updater_Info().sources.size() == 1);
     CHECK(Install() == UpdateState::Ready && Read(s_root / "update/files/RecompArch") == "program two");
     CHECK(!fs::exists(s_root / "update_state.json"));
+    // a list without a checksum isn't taken
+    const size_t digest = s_web[kGitHubApi].body.find("\"digest\"");
+    s_web[kGitHubApi].body.replace(digest, 8, "\"nodige\"");
+    CHECK(CheckNow() == UpdateState::Available && Install() == UpdateState::Failed && Said("no checksum"));
     s_keys = keys;
 }
 }   // namespace

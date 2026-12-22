@@ -346,7 +346,9 @@ Decision AskAddresses(const std::vector<Address>& addresses, const std::vector<P
         if (!all && Decide(answers, keys, state, now).outcome == Outcome::Good) break;
     }
     Decision d = Decide(answers, keys, state, now);
-    if (asked == addresses.size()) d.state.askedAll = now;
+    // (a look nobody answered, e.g. without a network, doesn't count: the next start tries again)
+    if (asked == addresses.size() && std::any_of(answers.begin(), answers.end(), [](const Answer& a) { return a.reached; }))
+        d.state.askedAll = now;
     return d;
 }
 

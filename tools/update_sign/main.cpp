@@ -5,8 +5,11 @@
 #include "platform/utf8_path.h"
 #include "update/sha256.h"
 
+#include <archive.h>
+#include <archive_entry.h>
 #include <nlohmann/json.hpp>
 
+#include <algorithm>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -46,9 +49,13 @@ constexpr const char* kHelp = R"(recomparch_update_sign: the keys for RecompArch
       --also-key <file>      a second signature (while keys are being changed; may be repeated)
       --minimum v1.2.0       the smallest allowed version: nothing older is offered again
       --days 400             how long it is valid
-      --retire <key id>      the main key with this id is no longer valid (needs the spare key)
-      --previous <file>      the last release's signed file: its list of changes and its smallest
-                             version carry on
+      --retire <key id>      the main key with this id is no longer valid (needs the spare key;
+                             later releases need it no more)
+      --previous <file>      the last release's signed file: its list of changes, its smallest
+                             version and the keys it retired carry on
+      --previous-key <64 hex digits>
+                             the public key that file was signed with, when this version no longer
+                             has it (the first release after the keys were changed)
       --commit <40 digits>   the commit it was built from
       --addresses <file>     default: tools/update_addresses.txt under the current folder
       --allow-missing        not every platform's files are there
@@ -227,6 +234,49 @@ uint64_t CheckList(const fs::path& file, const std::string& version)
     return j.at("built").get<uint64_t>();
 }
 
+// The updater takes the listed files out of the zip, so the zip must hold every one of them as the
+// list says (a zip left from another packaging would make every player's update fail)
+void CheckZip(const fs::path& zip, const fs::path& list)
+{
+    std::map<std::string, std::pair<uint64_t, std::string>> want;   // path -> size, SHA-256
+    const nlohmann::json listed = nlohmann::json::parse(ReadFile(list));   // (CheckList has read it before)
+    for (const auto& f : listed.at("files"))
+        want[f.value("path", "")] = { f.value("size", (uint64_t)0), f.value("sha256", "") };
+    archive* a = archive_read_new();
+    archive_read_support_format_zip(a);
+#ifdef _WIN32
+    const int opened = archive_read_open_filename_w(a, zip.c_str(), 1 << 20);
+#else
+    const int opened = archive_read_open_filename(a, zip.c_str(), 1 << 20);
+#endif
+    if (opened != ARCHIVE_OK) Fail(U8(zip) + " can't be opened as a zip");
+    archive_entry* e = nullptr;
+    int r = 0;
+    while ((r = archive_read_next_header(a, &e)) == ARCHIVE_OK || r == ARCHIVE_WARN)
+    {
+        const char* raw = archive_entry_pathname_utf8(e);
+        const std::string name = raw ? raw : "";
+        const size_t slash = name.find('/');
+        const auto it = slash == std::string::npos ? want.end() : want.find(name.substr(slash + 1));   // (without the top folder)
+        if (it == want.end()) continue;
+        Sha256 s;
+        uint64_t size = 0;
+        std::vector<char> buf(1 << 20);
+        la_ssize_t n = 0;
+        while (size <= it->second.first && (n = archive_read_data(a, buf.data(), buf.size())) > 0)
+        {
+            s.Add((const uint8_t*)buf.data(), (size_t)n);
+            size += (uint64_t)n;
+        }
+        if (n < 0 || size != it->second.first || s.Hex() != it->second.second)
+            Fail(it->first + " in " + U8(zip.filename()) + " isn't the file in " + U8(list.filename()) + ": package the release again");
+        want.erase(it);
+    }
+    archive_read_free(a);
+    if (r != ARCHIVE_EOF) Fail(U8(zip) + " is damaged");
+    if (!want.empty()) Fail(U8(zip.filename()) + " doesn't have " + want.begin()->first + " of " + U8(list.filename()) + ": package the release again");
+}
+
 // Checks a signed file with the built-in keys, and the files it names in dir ("": only itself)
 update::Manifest Verify(const fs::path& signedFile, const fs::path& dir, const std::string& version)
 {
@@ -255,7 +305,9 @@ update::Manifest Verify(const fs::path& signedFile, const fs::path& dir, const s
 }
 
 // Signs, writes and checks. Every key must be one this build knows, or players couldn't use it.
-void SignAndWrite(const update::Manifest& m, const std::vector<fs::path>& keyFiles, const fs::path& out, const fs::path& dir)
+// retiring: a key is retired now, which players' programs believe only from the spare. A key an
+// earlier release retired stays in the list, but they know that already.
+void SignAndWrite(const update::Manifest& m, const std::vector<fs::path>& keyFiles, const fs::path& out, const fs::path& dir, bool retiring)
 {
     const std::string payload = update::WriteManifest(m);
     std::string error;
@@ -267,6 +319,8 @@ void SignAndWrite(const update::Manifest& m, const std::vector<fs::path>& keyFil
     {
         signing::PrivateKey key;
         Open(f, key);
+        if (std::find(m.retired.begin(), m.retired.end(), key.Id()) != m.retired.end())
+            Fail(U8(f.filename()) + " is a retired key: players' programs don't believe it any more");
         for (const update::PublicKey& k : update::BuiltInKeys())
             if (k.id == key.Id() && k.bytes == key.publicKey)
             {
@@ -278,7 +332,10 @@ void SignAndWrite(const update::Manifest& m, const std::vector<fs::path>& keyFil
     if (!known)
         Fail("none of these keys is in this build (runtime/update/update_keys.inc): the release's own program "
              "wouldn't accept the file. Compare that file with show-key");
-    if (!m.retired.empty() && !spare) Fail("--retire needs the spare key");
+    if (retiring && !spare) Fail("--retire needs the spare key");
+    if (!m.retired.empty() && !spare)
+        std::cout << "  note: programs from before the main key was changed don't know the new one. While there are some, sign with\n"
+                     "  the spare too (--also-key), or they are told that the update information can't be trusted.\n";
     const std::string text = update::WriteSigned(payload, signatures);
     if (text.size() > update::kMaxSignedFile) Fail("the update file would be too large: shorten the notes");
     WriteFile(out, text);
@@ -334,9 +391,17 @@ int SignRelease(const Args& a)
         update::Opened o;
         update::Manifest old;
         std::string error;
-        if (update::OpenSigned(ReadFile(PathFromUtf8(file)), update::BuiltInKeys(), {}, o, error) != update::Check::Good ||
-            !update::ParseManifest(o.payload, old, error))
-            Fail(file + ": " + error);
+        std::vector<update::PublicKey> keys = update::BuiltInKeys();
+        if (a.values.count("--previous-key"))
+        {
+            update::PublicKey k;
+            if (!update::KeyFromHex(a.Get("--previous-key"), false, k)) Fail("--previous-key takes the 64 hex digits of a public key");
+            keys.push_back(k);
+        }
+        const update::Check check = update::OpenSigned(ReadFile(PathFromUtf8(file)), keys, {}, o, error);
+        if (check == update::Check::UnknownKey)
+            error += ". If the keys were changed since, give the old public one with --previous-key (it is in that version's update_keys.inc)";
+        if (check != update::Check::Good || !update::ParseManifest(o.payload, old, error)) Fail(file + ": " + error);
         if (old.sequence >= m.sequence) Fail("the last file was signed in the future: check this PC's date");
         if (m.minimum.empty()) m.minimum = old.minimum;
         m.retired = old.retired;
@@ -383,11 +448,12 @@ int SignRelease(const Args& a)
         const std::string list = w.list ? w.list : w.suffix;
         f.built = list.empty() ? m.created : CheckList(dir / PathFromUtf8(base + list), m.version);
         f.sha256 = FileHash(p);
+        if (f.kind == "zip") CheckZip(p, dir / PathFromUtf8(base + list));
         m.files.push_back(f);
     }
     std::vector<fs::path> keys = { PathFromUtf8(a.Need("--key")) };
     for (auto [it, end] = a.values.equal_range("--also-key"); it != end; ++it) keys.push_back(PathFromUtf8(it->second));
-    SignAndWrite(m, keys, dir / update::kSignedFileName, dir);
+    SignAndWrite(m, keys, dir / update::kSignedFileName, dir, a.values.count("--retire") != 0);
     return 0;
 }
 
@@ -407,7 +473,7 @@ int Renew(const Args& a)
     if (a.values.count("--addresses")) m.addresses = ReadAddresses(PathFromUtf8(a.Get("--addresses")));
     std::vector<fs::path> keys = { PathFromUtf8(a.Need("--key")) };
     for (auto [it, end] = a.values.equal_range("--also-key"); it != end; ++it) keys.push_back(PathFromUtf8(it->second));
-    SignAndWrite(m, keys, file, {});
+    SignAndWrite(m, keys, file, {}, false);
     return 0;
 }
 
@@ -454,6 +520,7 @@ int main(int argc, char** argv)
     if (what == "sign")
         return SignRelease(Args(argc, argv,
                                 { "--dir", "--version", "--notes", "--key", "--also-key", "--minimum", "--days", "--retire", "--previous",
+                                  "--previous-key",
                                   "--commit", "--addresses" },
                                 { "--allow-missing" }));
     if (what == "renew") return Renew(Args(argc, argv, { "--file", "--key", "--also-key", "--days", "--addresses" }, {}));

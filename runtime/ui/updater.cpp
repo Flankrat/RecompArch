@@ -166,9 +166,10 @@ bool FetchRange(const std::string& url, uint64_t first, uint64_t last, std::stri
     return true;
 }
 
-bool FetchFile(const std::string& url, const fs::path& file, std::string& error, HttpProgress* progress)
+// maxBytes: the size the release says it has; a longer answer is given up there
+bool FetchFile(const std::string& url, const fs::path& file, std::string& error, HttpProgress* progress, uint64_t maxBytes)
 {
-    if (!IsLocal(url)) return Http_Download(url, file, error, progress);
+    if (!IsLocal(url)) return Http_Download(url, file, error, progress, maxBytes);
     std::error_code ec;
     fs::copy_file(LocalPath(url), file, fs::copy_options::overwrite_existing, ec);
     if (ec) error = ec.message();
@@ -683,7 +684,7 @@ bool DownloadChanged(const std::string& zipUrl, const UpdateInfo& info, const st
     if (whole)
     {
         fs::path zip = WorkDir() / "package.zip";
-        if (!FetchFile(zipUrl, zip, error, &s_progress)) return false;
+        if (!FetchFile(zipUrl, zip, error, &s_progress, info.zipSize)) return false;
         if (info.zipSha256.empty()) return no("the release gives no checksum for its zip; try again later");
         std::string hex;
         if (!FileSha256(zip, hex) || hex != info.zipSha256) return no("the downloaded zip doesn't match its checksum");

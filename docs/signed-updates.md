@@ -46,7 +46,8 @@ The large files hang on it by their SHA-256: the signature vouches for the manif
 ## What the program does
 
 It asks the addresses of the last signed file it accepted, then the one built in (GitHub), over https only. The check at the
-program's start stops at the first good answer. A check by hand asks all of them, and so does the first check after a week.
+program's start stops at the first good answer. A check by hand asks all of them, and so does the first check after a week (a check
+that nobody answers doesn't count). A download stops at the size the release gives, and unpacking a file at the size in the list.
 
 | Situation | What happens |
 |---|---|
@@ -72,7 +73,11 @@ with the same key. The signed file adds which version is the newest, where it is
 There are two public keys in the program: the **main** key signs every release, the **spare** is kept offline. Files signed by either
 are accepted, but only the spare can retire the main key. What a program learned from files signed by a retired key is
 forgotten, so a thief can't shut out the owner with a huge number. To change keys, a release carries the new public keys, and its
-signed file is signed with an old and a new key for as long as programs with the old ones are around.
+signed file is signed with an old and a new key for as long as programs with the old ones are around. The first signing after the
+change needs the old public key once (`-PreviousKey`), because the last release's file is signed with it.
+
+After a stolen main key was retired, releases are signed with the new main key alone again. Programs from before the change don't
+know that key; they need the spare's signature beside it (`-AlsoKey`).
 
 The private keys never belong in the repository, in a message or in a log. `tools/tests/test_update_keys.py` looks for them. The
 tests make their own keys at every run.
@@ -80,7 +85,7 @@ tests make their own keys at every run.
 ## Making a release
 
 1. Package it (`tools/package_all.ps1 -Publish -Hub -Release <version>`, `tools/package_linux_hub.sh`, `tools/package_android.sh`)
-   and put its files into one folder. `package_all.ps1` refuses a release without public keys unless told `-UnsignedUpdates`.
+   and put its files into one folder. Signing compares each zip with its list of files and stops when they don't belong together. `package_all.ps1` refuses a release without public keys unless told `-UnsignedUpdates`.
 2. The owner signs it, in his own window:
    `powershell -ExecutionPolicy Bypass -File tools\sign_release.ps1 -Version <version> -Dir <folder> -Notes <notes.md> -Key <key file> -Previous <last recomparch-update.txt>`
 3. `tools\sign_release.ps1 -Version <version> -Dir <folder> -Check` checks the folder again, without a key.

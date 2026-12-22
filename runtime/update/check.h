@@ -32,7 +32,7 @@ struct State
     std::vector<std::string> signers;   // the keys that file was signed with
     std::vector<std::string> retired;   // main keys a spare has retired: for good
     std::vector<Address> addresses;     // where to look, from that file
-    uint64_t askedAll = 0;              // when every address was last asked
+    uint64_t askedAll = 0;              // when every address was last asked (and one answered)
 };
 // A missing or damaged file gives an empty state (then only the program's own version protects
 // from older releases)

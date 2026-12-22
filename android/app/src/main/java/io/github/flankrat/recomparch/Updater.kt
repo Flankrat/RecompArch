@@ -223,6 +223,8 @@ object Updater {
                 while (!cancel.get()) {
                     val n = input.read(buf)
                     if (n < 0) break
+                    // (no longer than the release says: the rest of a wrong file isn't taken)
+                    if (r.apkSize > 0 && done + n > r.apkSize) { done = -1; break }
                     out.write(buf, 0, n); sha.update(buf, 0, n); done += n
                     if (r.apkSize > 0) progress((done * 1000 / r.apkSize).toInt())
                 }
@@ -232,6 +234,7 @@ object Updater {
         val hex = sha.digest().joinToString("") { "%02x".format(it) }
         return when {
             cancel.get() -> ""
+            done < 0 -> activity.getString(R.string.update_damaged)
             r.apkSize > 0 && done != r.apkSize -> activity.getString(R.string.update_incomplete)
             // no checksum from GitHub: nothing to check the APK against, so it isn't installed
             r.sha256.length != 64 -> activity.getString(R.string.update_unchecked)
