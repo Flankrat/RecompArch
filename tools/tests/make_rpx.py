@@ -9,6 +9,8 @@ ALLOC, WRITE, EXEC, COMPRESSED = 2, 1, 4, 0x08000000
 PROGBITS, SYMTAB, STRTAB, RELA, NOBITS = 1, 2, 3, 4, 8
 EXPORTS, IMPORTS, CRCS, FILEINFO = 0x80000001, 0x80000002, 0x80000003, 0x80000004
 ADDR32, LO, HI, HA, REL24, REL14, SDA21 = 1, 4, 5, 6, 10, 11, 109
+DTPMOD32, DTPREL32, REL16_HA, REL16_HI, REL16_LO = 68, 78, 251, 252, 253
+TLS = 0x04000000
 TEXT, DATA, RODATA, TABLES = 0x02000000, 0x10000000, 0x10100000, 0xC0000000
 
 
@@ -24,8 +26,11 @@ class Rpx:
         self.sections.append((name, kind, flags, addr, data, 0, 0, size if size is not None else len(data)))
         return len(self.sections) - 1
 
-    def text(self, words, addr=TEXT):
-        return self.section('.text', PROGBITS, ALLOC | EXEC, addr, struct.pack(f'>{len(words)}I', *words))
+    def text(self, words, addr=TEXT, extra=b''):
+        return self.section('.text', PROGBITS, ALLOC | EXEC, addr, struct.pack(f'>{len(words)}I', *words) + extra)
+
+    def constants(self, data, addr=RODATA):
+        return self.section('.rodata', PROGBITS, ALLOC, addr, data)
 
     def data(self, data, addr=DATA):
         return self.section('.data', PROGBITS, ALLOC | WRITE, addr, data)
@@ -139,6 +144,7 @@ def stfd(s, imm, a): return _d(54, s, a, imm)
 def psq_l(d, imm, a, w, i): return 56 << 26 | d << 21 | a << 16 | w << 15 | i << 12 | imm & 0xFFF
 def psq_st(s, imm, a, w, i): return 60 << 26 | s << 21 | a << 16 | w << 15 | i << 12 | imm & 0xFFF
 def add(d, a, b): return _x(d, a, b, 266)
+def subf(d, a, b): return _x(d, a, b, 40)
 def mr(a, s): return _x(s, a, s, 444)
 def lwzx(d, a, b): return _x(d, a, b, 23)
 def lwarx(d, a, b): return _x(d, a, b, 20)
@@ -150,6 +156,9 @@ def bc(bo, bi, offset): return 16 << 26 | bo << 21 | bi << 16 | offset & 0xFFFC
 def beq(offset): return bc(12, 2, offset)
 def bne(offset): return bc(4, 2, offset)
 def bgt(offset): return bc(12, 1, offset)
+def bdnz(offset): return bc(16, 0, offset)
+def dcbz(a, b): return _x(0, a, b, 1014)
+def mfcr(d): return _x(d, 0, 0, 19)
 def mfspr(d, n): return _x(d, n & 31, n >> 5, 339)
 def mtspr(n, s): return _x(s, n & 31, n >> 5, 467)
 def mflr(d): return mfspr(d, 8)

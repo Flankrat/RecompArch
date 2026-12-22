@@ -91,6 +91,33 @@ class ReadingTest(unittest.TestCase):
             with self.assertRaisesRegex(rpx.RpxError, message):
                 rpx.Module(bad, 'bad.rpx')
 
+    def test_a_small_file_cannot_ask_for_all_memory(self):
+        f = program()
+        for _ in range(2):
+            f.bss(0x1F000000, 0x20000000)
+        with self.assertRaisesRegex(rpx.RpxError, 'impossibly large'):
+            rpx.Module(f.build(), 'g.rpx')
+        f = program()
+        f.bss(0x100, m.DATA + 0x80F0)          # (its own .bss lies at 0x8000 to 0x8100)
+        with self.assertRaisesRegex(rpx.RpxError, 'on top of each other'):
+            rpx.Module(f.build(), 'g.rpx')
+        half = m.Rpx(program=False)
+        half.text([m.BLR])
+        half.bss(0x18000000, m.DATA)
+        with self.assertRaisesRegex(rpx.RpxError, 'impossibly large'):
+            link(*(rpx.Module(half.build(), f'{n}.rpl') for n in 'ab'))
+
+    def test_packed_sections_have_the_size_they_say(self):
+        good = program().build()
+        at = 0x40 + 0x28 * 2 + 0x10                      # .data: its place in the file
+        offset = struct.unpack_from('>I', good, at)[0]
+        size = struct.unpack_from('>I', good, offset)[0]
+        for wrong in (size - 1, size + 1, 1 << 30):
+            bad = bytearray(good)
+            struct.pack_into('>I', bad, offset, wrong)
+            with self.assertRaisesRegex(rpx.RpxError, 'another size|impossibly large'):
+                rpx.Module(bytes(bad), 'g.rpx')
+
     def test_damaged_files_give_an_error_not_a_crash(self):
         """Every word of the header and the section table broken in turn: a clear refusal or a
         module, never another exception (a player's bad dump must not look like our bug)."""
@@ -182,6 +209,70 @@ class LinkingTest(unittest.TestCase):
         self.assertEqual(linked.dyn, {0x02002000: 'imm', 0x02002004: 'imm'})
         self.assertEqual(self.linked.dyn, {})
 
+    def test_the_end_of_moving_data_moves_too(self):
+        """for (p = begin; p != end; p++): `end` lies outside the data, `begin - 4` too."""
+        f = m.Rpx(program=False)
+        text = f.text([m.lis(3, 0), m.addi(3, 3, 0), m.lis(4, 0), m.addi(4, 4, 0), m.lis(5, 0), m.addi(5, 5, 0), m.BLR])
+        data, table = f.data(b'\0' * 0x40), f.constants(b'\1' * 0x20)
+        begin, constant = f.symbol('', m.DATA, data), f.symbol('', m.RODATA, table)
+        for at, symbol, addend in ((0, begin, 0x40), (8, begin, -4), (16, constant, 4)):
+            f.relocate(text, at + 2, symbol, m.HA, addend)
+            f.relocate(text, at + 6, symbol, m.LO, addend)
+        f.relocate(text, 24, begin, m.ADDR32)            # (nothing can read that again)
+        linked = link(rpx.Module(f.build(), 'late.rpl'), floating=('late',))
+        start = linked.by_name['late'].code[0]
+        self.assertEqual(linked.dyn, {start + 4 * k: 'imm' for k in range(6)})
+        self.assertRegex(linked.problems[-1], f'{start + 24:08X} holds an address of data that moves')
+
+    def test_parts_of_an_address(self):
+        f = m.Rpx()
+        text = f.text([m.lis(3, 0)] * 5 + [m.BLR])
+        there = f.symbol('', m.DATA + 0x9000, f.data(b'\0' * 0x9004))
+        for k, kind in enumerate((m.HI, m.HA, m.REL16_HA, m.REL16_HI, m.REL16_LO)):
+            f.relocate(text, 4 * k + 2, there, kind)
+        linked = rpx.link([rpx.Module(f.build(), 'g.rpx')])
+        # 0x10009000, and seen from the third to fifth instruction's half: 0x0E008FF6, F2, EE
+        self.assertEqual([w & 0xFFFF for w in words(linked, 0x02000000, 5)], [0x1000, 0x1001, 0x0E01, 0x0E00, 0x8FEE])
+
+    def test_how_far_a_branch_reaches(self):
+        def branch(kind, distance):
+            f = m.Rpx()
+            back = max(0, -distance)
+            text = f.text([m.BLR] * (back // 4) + [m.beq(0) if kind == m.REL14 else m.b(0), m.BLR])
+            f.relocate(text, back, f.symbol('', m.TEXT + back, text), kind, distance)
+            linked = rpx.link([rpx.Module(f.build(), 'g.rpx')])
+            return words(linked, 0x02000000 + back)[0], linked.far_jumps
+        self.assertEqual(branch(m.REL14, 0x7FFC), (m.beq(0x7FFC), {}))
+        self.assertEqual(branch(m.REL14, -0x8000), (m.beq(-0x8000), {}))
+        for distance in (0x8000, -0x8004):
+            with self.assertRaisesRegex(rpx.RpxError, 'cannot reach'):
+                branch(m.REL14, distance)
+        self.assertEqual(branch(m.REL24, 0x1FFFFFC), (m.b(0x1FFFFFC), {}))
+        self.assertEqual(branch(m.REL24, 0x2000000)[1], {rpx.STUB_BASE: 0x04000000})
+        with self.assertRaisesRegex(rpx.RpxError, 'not an instruction'):
+            branch(m.REL24, 0x102)
+
+    def test_thread_variables(self):
+        """A module's number (from 1) and the place in its part, not an address."""
+        f = m.Rpx()
+        f.text([m.BLR])
+        data = f.data(b'\0' * 8)
+        part = f.section('.tdata', m.PROGBITS, m.ALLOC | m.WRITE | m.TLS, m.DATA + 0x100, b'\5' * 16)
+        variable = f.symbol('v', 12, part, 6)
+        f.relocate(data, 0, variable, m.DTPMOD32)
+        f.relocate(data, 4, variable, m.DTPREL32)
+        linked = rpx.link([rpx.Module(f.build(), 'g.rpx')])
+        self.assertEqual(words(linked, 0x10000000, 2), [1, 12])
+
+    def test_room_for_system_data(self):
+        f = m.Rpx()
+        text = f.text([m.BLR])
+        for k, symbol in enumerate(f.imports('coreinit', ['a', 'b'], functions=False)):
+            f.relocate(f.data(b'\0' * 4, m.DATA + 0x100 * k), 0, symbol, m.ADDR32)
+        self.assertEqual(text, 1)
+        items = rpx.link([rpx.Module(f.build(), 'g.rpx')]).imported_data
+        self.assertEqual(items['coreinit', 'b'].address - items['coreinit', 'a'].address, 0x800)
+
     def test_small_data(self):
         f = m.Rpx(sda=m.DATA + 0x8000, sda2=0x8000)
         text = f.text([m.lwz(3, 0, 13), m.BLR])
@@ -190,6 +281,34 @@ class LinkingTest(unittest.TestCase):
         linked = rpx.link([rpx.Module(f.build(), 'g.rpx')])
         self.assertEqual(linked.sda_base, 0x10008000)
         self.assertEqual(words(linked, 0x02000000), [m.lwz(3, 0x10 - 0x8000, 13)])
+
+    def test_small_data_bases(self):
+        def linked(sda, sda2, register, offset, size=0x20):
+            f = m.Rpx(sda=sda, sda2=sda2)
+            text = f.text([m.lwz(3, 0, register), m.BLR])
+            f.relocate(text, 0, f.symbol('', m.DATA + offset, f.data(b'\0' * size)), m.SDA21)
+            return rpx.link([rpx.Module(f.build(), 'g.rpx')])
+        two = linked(m.DATA + 0x8000, m.DATA + 0x8010, 2, 0x18)
+        self.assertEqual(words(two, 0x02000000), [m.lwz(3, 0x18 - 0x8010, 2)])
+        # right after the last section: an empty small-data area
+        self.assertEqual(linked(m.DATA + 0x8020, m.DATA + 0x8000, 13, 0).sda_base, 0x10008020)
+        nowhere = linked(m.DATA + 0x9020, m.DATA + 0x8000, 2, 0)
+        self.assertEqual((nowhere.sda_base, len(nowhere.problems)), (0, 1))
+        self.assertEqual((linked(0x8000, 0x8000, 13, 0).sda_base, linked(0x8000, 0x8000, 13, 0).sda2_base), (0, 0))
+        far = linked(m.DATA + 0x8000, 0x8000, 13, 0x10020, 0x10100)
+        self.assertRegex(far.problems[-1], 'small data at 10010020 is out of reach of 02000000')
+
+    def test_order_of_libraries(self):
+        def library(name, *wants):
+            f = m.Rpx(program=False)
+            f.text([m.BLR])
+            for w in wants:
+                f.imports(w, ['x'])
+            return rpx.Module(f.build(), name + '.rpl')
+        order, late = rpx.load_order(rpx.Module(program().build(), 'g.rpx'),
+                                     [library('zeta'), library('alpha'), library('helper', 'deep'), library('deep')])
+        self.assertEqual([x.name for x in order], ['g', 'helper', 'deep', 'alpha', 'zeta'])
+        self.assertEqual(late, {'alpha', 'zeta'})
 
     def test_unknown_relocation_is_refused(self):
         f = program()

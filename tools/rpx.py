@@ -72,7 +72,7 @@ SYSTEM_DATA_SLOT = 0x800     # room for the largest item expected (coreinit's ta
 CODE_BASE, CODE_END = 0x02000000, 0x0E000000
 DATA_BASE, DATA_END = 0x10000000, 0x50000000
 PAGE = 0x1000
-MAX_SECTION = 1 << 30        # a section unpacking to more than this is a broken file
+MAX_SIZE = 1 << 29           # a game whose sections come to more than this together is a broken file
 
 # A stub is one word no PowerPC program holds (primary opcode 1 isn't an instruction) with the
 # import's number in it, then a return: what an interpreter meets when it runs into one.
@@ -144,9 +144,11 @@ class Module:
 
     def __init__(self, data, name):
         self.name, self.problems = module_name(name), []
+        self.size = 0              # of all its sections, unpacked
         self._raw = memoryview(bytes(data))
         self._read_header()
         self._read_sections()
+        self._check_overlaps()
         self._read_file_info()
         self._check_crcs()
         self._read_symbols()
@@ -189,9 +191,11 @@ class Module:
             section = ModuleSection()
             section.index, section.type, section.flags, section.addr = index, kind, flags, addr
             section.link, section.info, section.name = link_to, info, ''
+            if kind == SHT_NOBITS:
+                self._count_size(index, size)
             section.data = b'' if kind in (SHT_NULL, SHT_NOBITS) or not size else self._unpack(index, flags, offset, size)
             section.size = size if kind == SHT_NOBITS else len(section.data)
-            if section.size > MAX_SECTION or section.addr + section.size > 1 << 32:
+            if section.addr + section.size > 1 << 32:
                 raise RpxError(f'{self.name}: section {index} is impossibly large')
             self.sections.append(section)
             name_offsets.append(name)
@@ -200,15 +204,27 @@ class Module:
             for section, offset in zip(self.sections, name_offsets):
                 section.name = c_string(names, offset)
 
+    def _count_size(self, index, size):
+        """Refuses a file before memory is made for it: a few hundred bytes can ask for gigabytes."""
+        self.size += size
+        if self.size > MAX_SIZE:
+            raise RpxError(f'{self.name}: section {index} makes the file impossibly large')
+
+    def _check_overlaps(self):
+        loaded = sorted((s for s in self.sections if s.loaded and s.size), key=lambda s: s.addr)
+        for before, after in zip(loaded, loaded[1:]):
+            if before.addr + before.size > after.addr:
+                raise RpxError(f'{self.name}: sections {before.index} and {after.index} lie on top of each other')
+
     def _unpack(self, index, flags, offset, size):
         raw = self._bytes(offset, size, f'section {index}')
         if not flags & SHF_COMPRESSED:
+            self._count_size(index, size)
             return bytes(raw)
         if size < 4:
             raise RpxError(f'{self.name}: section {index} is cut short')
         full_size = struct.unpack_from('>I', raw)[0]
-        if full_size > MAX_SECTION:
-            raise RpxError(f'{self.name}: section {index} is impossibly large')
+        self._count_size(index, full_size)
         unpacker = zlib.decompressobj()
         try:
             data = unpacker.decompress(raw[4:], full_size + 1)   # (one more: a longer stream shows)
@@ -311,6 +327,8 @@ class Linked:
         names = [m.name for m in modules]
         if len(set(names)) != len(names):
             raise RpxError('two modules have the same name')
+        if sum(m.size for m in modules) > MAX_SIZE:
+            raise RpxError('the game is impossibly large')
         self.modules = [PlacedModule(m, m.name in floating) for m in modules]
         self.by_name = {p.name: p for p in self.modules}
         self.imported_functions, self.imported_data = {}, {}   # (library, name) -> Imported...
@@ -368,8 +386,16 @@ class Linked:
             return
 
         def moved(base):
-            start = program.address_of(base - 0x8000) if base >= 0x8000 else None
-            return start + 0x8000 if start is not None else 0
+            if base < 0x8000:
+                return 0
+            start = program.address_of(base - 0x8000)
+            if start is None:      # (an empty area: right after a section's end, as Cemu allows)
+                before = program.address_of(base - 0x8000 - 1)
+                start = before + 1 if before is not None else None
+            if start is None:
+                self.problems.append(f'{program.name}: its small-data base {base:08X} is in no section')
+                return 0
+            return start + 0x8000
         self.sda_base, self.sda2_base = moved(info.sda_base), moved(info.sda2_base)
 
     def _add_low_code(self, words):
@@ -456,10 +482,12 @@ class Linked:
                 key = (id(symbols), entry.symbol)
                 if key not in resolved:
                     resolved[key] = self._symbol_address(placed, library, symbol)
-                self._apply(placed, section, image, entry, ((resolved[key] or 0) + entry.addend) & 0xFFFFFFFF)
+                self._apply(placed, section, image, entry, ((resolved[key] or 0) + entry.addend) & 0xFFFFFFFF,
+                            self._moves(placed, library, symbol))
 
-    def _apply(self, placed, section, image, entry, target):
-        """One relocation: target written the way its type says."""
+    def _apply(self, placed, section, image, entry, target, moves):
+        """One relocation: target written the way its type says. moves: it is an address of data that
+        is somewhere else in every run."""
         at, kind = entry.offset - section.addr, entry.type
         here = placed.addresses[section.index] + at
         halfword = kind in IMMEDIATE_TYPES or kind in (R_REL16_HA, R_REL16_HI, R_REL16_LO)
@@ -491,11 +519,14 @@ class Linked:
             if register not in (2, 13):
                 raise RpxError(f'{placed.name}: small-data access through r{register} at {here:08X}')
             base = self.sda2_base if register == 2 else self.sda_base
-            struct.pack_into('>I', image, at, word & 0xFFFF0000 | (target - base) & 0xFFFF)
+            distance = ((target - base + 0x80000000) & 0xFFFFFFFF) - 0x80000000
+            if not -0x8000 <= distance < 0x8000:
+                self.problems.append(f'{placed.name}: small data at {target:08X} is out of reach of {here:08X}')
+            struct.pack_into('>I', image, at, word & 0xFFFF0000 | distance & 0xFFFF)
         else:
             raise RpxError(f'{placed.name}: unknown relocation type {kind} at {here:08X}')
 
-        if section.is_code and kind not in (R_REL24, R_REL14) and self._moves(target):
+        if section.is_code and kind not in (R_REL24, R_REL14) and moves:
             if kind in IMMEDIATE_TYPES:
                 self.dyn[here & ~3] = 'imm'
             else:
@@ -523,9 +554,15 @@ class Linked:
     def _is_code(self, address):
         return any(p.code[0] <= address < p.code[1] for p in self.modules)
 
-    def _moves(self, address):
-        """Whether address is data of a module whose data moves from run to run."""
-        return any(start <= address < end for p in self.modules if p.floating for start, end in (p.data, p.tables))
+    def _moves(self, placed, library, symbol):
+        """Whether a symbol is data of a module whose data moves from run to run. (Asked of the symbol,
+        not of the address: the end of an array, or a point before it, lies outside the data.)"""
+        if library is not None:
+            exporter = self.by_name.get(library.library)
+            return exporter is not None and exporter.floating and library.is_data
+        sections = placed.module.sections
+        return (placed.floating and symbol.kind != STT_TLS and 0 < symbol.section < len(sections)
+                and symbol.section in placed.addresses and not sections[symbol.section].is_code)
 
     def _read_exports(self, placed):
         for section in placed.module.sections:

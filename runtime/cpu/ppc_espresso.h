@@ -18,6 +18,7 @@ struct EspressoContext
     int32_t cycles_left;       // instructions until the scheduler is asked again (ESPRESSO_SPEND)
     uint32_t core;             // 0, 1 or 2 (the UPIR register)
     uint32_t reserved_value;   // what lwarx read, as it lies in memory
+    uint32_t target;           // where a jump to an address without a function goes (ESPRESSO_TAIL_INDIRECT)
 };
 static_assert(__builtin_offsetof(EspressoContext, ppc) == 0, "espresso() counts on it");
 
@@ -61,19 +62,38 @@ PPC_FORCEINLINE void espresso_stwcx(PPCContext& ctx, uint8_t* base, uint32_t ea,
 // sync, lwsync, eieio and isync say in which order other cores may see this one's loads and stores.
 // On one core they do nothing; here each holds back both the PC's processor and the compiler, which
 // may otherwise move plain memory accesses past each other.
-#define ESPRESSO_SYNC() __atomic_thread_fence(__ATOMIC_SEQ_CST)     // everything before, then everything after
-#define ESPRESSO_LWSYNC() __atomic_thread_fence(__ATOMIC_ACQ_REL)   // the same, but a store may still pass a later load
-#define ESPRESSO_ISYNC() __atomic_thread_fence(__ATOMIC_ACQUIRE)    // after taking a lock: what follows stays after it
+// The fence alone doesn't hold back the compiler: base is a __restrict pointer, so as long as a function
+// hands it to nobody, a compiler may conclude that no other core can change the memory behind it, and
+// use a value it read before the fence (clang 23 does, clang 18 did not). ESPRESSO_OTHERS hands base
+// to an empty asm that may change all memory.
+#define ESPRESSO_OTHERS() __asm__ volatile("" : : "r"(base) : "memory")
+#define ESPRESSO_FENCE(order) do { ESPRESSO_OTHERS(); __atomic_thread_fence(order); ESPRESSO_OTHERS(); } while (0)
+#define ESPRESSO_SYNC() ESPRESSO_FENCE(__ATOMIC_SEQ_CST)     // everything before, then everything after
+#define ESPRESSO_LWSYNC() ESPRESSO_FENCE(__ATOMIC_ACQ_REL)   // the same, but a store may still pass a later load
+#define ESPRESSO_ISYNC() ESPRESSO_FENCE(__ATOMIC_ACQUIRE)    // after taking a lock: what follows stays after it
 
 // ------------------------------------------------------------------ stop points
 // At every jump backwards: n instructions done; when a thread's share is used up, the runtime's
-// ppc_check_irq (here: the scheduler) may let another thread run. The empty asm makes the
+// ppc_check_irq (here: the scheduler) may let another thread run. ESPRESSO_OTHERS makes the
 // compiler read memory again on every turn: a loop that waits for another core to change
 // a word would otherwise be allowed to look only once.
 #define ESPRESSO_SPEND(n)                                                                  \
     do {                                                                                   \
-        __asm__ volatile("" ::: "memory");                                                 \
+        ESPRESSO_OTHERS();                                                                 \
         if ((espresso(ctx).cycles_left -= (n)) < 0) [[unlikely]] ppc_check_irq(ctx, base); \
+    } while (0)
+
+// A function's last jump into another one. On the console it uses no stack; [[clang::musttail]] makes
+// sure of that here too, in every build: two functions of a loop that jump to each other would
+// otherwise nest until the stack is full. _INDIRECT: through a register, or to an address where no
+// function was found (the runtime answers with one that looks at target).
+#define ESPRESSO_TAIL(function) [[clang::musttail]] return function(ctx, base)
+#define ESPRESSO_TAIL_INDIRECT(address)                               \
+    do {                                                              \
+        ESPRESSO_SPEND(1);                                            \
+        const uint32_t target_ = (address);                           \
+        espresso(ctx).target = target_;                               \
+        ESPRESSO_TAIL(ppc_lookup(target_));                           \
     } while (0)
 
 // ------------------------------------------------------------------ memory

@@ -9,6 +9,7 @@ system and into the game's own library, and data that moves.
 """
 import json
 import os
+import re
 import struct
 import subprocess
 import sys
@@ -50,13 +51,34 @@ GAME = [
     # send(flag, box, value) and receive(flag, box): the value first, the flag second
     'send', m.stw(5, 0, 4), m.SYNC, m.li(6, 1), m.stw(6, 0, 3), m.BLR,
     'receive', m.lwz(5, 0, 3), m.cmpwi(5, 0), (m.beq, 'receive'), m.ISYNC, m.lwz(3, 0, 4), m.BLR,
+    # send_number(flag, box, n): n into both, the box first
+    'send_number', m.stw(5, 0, 4), m.SYNC, m.stw(5, 0, 3), m.BLR,
     # announce(mine, other): says "I am here", then looks whether the other one is
     'announce', m.li(5, 1), m.stw(5, 0, 3), m.SYNC, m.lwz(3, 0, 4), m.BLR,
+    # look(flag, box): the box, the flag, isync, the box again: that one is no older than the flag
+    'look', m.lwz(7, 0, 4), m.lwz(5, 0, 3), m.ISYNC, m.lwz(6, 0, 4), m.subf(3, 5, 6), m.BLR,
+    # wait_fixed(): waits for a word whose address the compiler knows
+    'wait_fixed', m.lis(3, 0x1003), m.lwz(4, 0x300, 3), m.cmpwi(4, 0), (m.beq, 'wait_fixed'), m.BLR,
     # pick(n): a switch; its table is in the data
     'pick', m.cmplwi(3, 2), (m.bgt, 'other'), 'pick_table', m.lis(4, 0), m.addi(4, 4, 0), m.slwi(3, 3, 2),
     m.lwzx(4, 4, 3), m.mtctr(4), m.BCTR,
     'case0', m.li(3, 10), m.BLR, 'case1', m.li(3, 20), m.BLR, 'case2', m.li(3, 30), m.BLR,
     'other', m.li(3, -1), m.BLR,
+    # a waiting loop spread over two functions that jump to each other
+    'ping', m.lwz(5, 0, 3), m.cmpwi(5, 0), (m.beq, 'pong'), m.BLR, 'pong', m.addi(6, 6, 1), (m.b, 'ping'),
+    # spin(n), spin3(n): loops of one and of three instructions
+    'spin', m.mtctr(3), 'spin_loop', (m.bdnz, 'spin_loop'), m.BLR,
+    'spin3', m.mtctr(3), 'spin3_loop', m.addi(4, 4, 1), m.addi(4, 4, 1), (m.bdnz, 'spin3_loop'), m.BLR,
+    # zero(p): clears the 32 bytes p lies in
+    'zero', m.dcbz(0, 3), m.BLR,
+    # reserve(word, other): stores to another address, to the reserved one, and once more; r8-r10: CR after each
+    'reserve', m.lwarx(5, 0, 3), m.stwcx_(5, 0, 4), m.mfcr(8), m.lwarx(5, 0, 3), m.addi(5, 5, 1), m.stwcx_(5, 0, 3),
+    m.mfcr(9), m.lis(6, 0x8000), m.mtspr(1, 6), m.stwcx_(5, 0, 3), m.mfcr(10), m.BLR,
+    'last_register', m.mtspr(903, 3), m.li(3, 0), m.mfspr(3, 903), m.BLR,
+    # post(flag, box, value): like send, with the lighter barrier
+    'post', m.stw(5, 0, 4), m.LWSYNC, m.stw(5, 0, 3), m.BLR,
+    # take(): the address of a function nothing else names
+    'take', m.lis(3, 0), m.addi(3, 3, 0), m.BLR, 'only', m.li(3, 88), m.BLR,
     # core(): which core this is
     'core', m.mfspr(3, 1007), m.BLR,
     # say(): calls the system's OSReport(text), then adds 1 to what it returned
@@ -92,10 +114,13 @@ def game_file():
     f.relocate(text, at('pick_table') + 6, table, m.LO)
     f.relocate(text, at('say_text') + 2, table, m.HA, 16)
     f.relocate(text, at('say_text') + 6, table, m.LO, 16)
+    f.relocate(text, at('take') + 2, code, m.HA, at('only'))
+    f.relocate(text, at('take') + 6, code, m.LO, at('only'))
     f.relocate(text, at('say_call'), f.imports('coreinit', ['OSReport'])[0], m.REL24)
     f.relocate(text, at('help'), f.imports('helper', ['Help'])[0], m.REL24)
     f.exports({name: (text, m.TEXT + at(name)) for name in
-               ('start', 'count_up', 'send', 'receive', 'announce', 'pick', 'core', 'say', 'help', 'pairs', 'lost')})
+               ('start', 'count_up', 'send', 'receive', 'send_number', 'announce', 'look', 'wait_fixed', 'pick', 'ping', 'pong', 'spin',
+                'spin3', 'zero', 'reserve', 'last_register', 'post', 'take', 'core', 'say', 'help', 'pairs', 'lost')})
     return f.build()
 
 
@@ -119,6 +144,7 @@ def linked_game():
 HARNESS = r'''
 #include "cafe_code.h"
 #include <atomic>
+#include <chrono>
 #include <cstdio>
 #include <cstdlib>
 #include <thread>
@@ -149,6 +175,7 @@ static PPCFunc Find(uint32_t address)
     printf("no function at %08x\n", address);
     exit(4);
 }
+extern "C" PPCFunc ppc_lookup(uint32_t address) { return Find(address); }
 extern "C" void ppc_call_indirect(PPCContext& ctx, uint8_t* b, uint32_t address) { Find(address)(ctx, b); }
 extern "C" void ppc_check_irq(PPCContext& ctx, uint8_t* b)
 {
@@ -264,6 +291,74 @@ int main(int, char** argv)
         setWhenAsked = 0;
         printf("waited, got %u, scheduler asked %d time\n", got, (int)schedulerCalls);
     }
+    {
+        // another core writes the box, then the flag, all the time: whoever saw flag n sees box n or
+        // later. Without isync the compiler gives back the box it read before the flag.
+        std::atomic<bool> done{false};
+        st32n(base, flag, 0);
+        st32n(base, box, 0);
+        std::thread writer([&] { for (uint32_t n = 1; !done; n++) Call(0, SEND_NUMBER, flag, box, n); });
+        int old = 0;
+        for (int i = 0; i < 3000000; i++) old += (int)Call(1, LOOK, flag, box) < 0;
+        done = true;
+        writer.join();
+        printf("looked again, %d times something old\n", old);
+    }
+    {
+        // the flag comes from another core and the time share lasts: the loop itself has to see it
+        // (left to itself the compiler reads such a word again only after the scheduler was here)
+        schedulerCalls = 0;
+        st32n(base, 0x10030300, 0);
+        std::atomic<bool> started{false};
+        std::thread setter([&] {
+            while (!started) std::this_thread::yield();
+            std::this_thread::sleep_for(std::chrono::milliseconds(20));
+            st32n(base, 0x10030300, 1);
+        });
+        EspressoContext e = Fresh(1);
+        e.cycles_left = 0x7FFFFFFF;
+        started = true;
+        Find(WAIT_FIXED)(e.ppc, base);
+        setter.join();
+        printf("saw the flag, scheduler asked %d times\n", (int)schedulerCalls);
+    }
+    {
+        // the same wait, the loop spread over two functions
+        schedulerCalls = 0;
+        st32n(base, flag, 0);
+        setWhenAsked = flag;
+        Call(0, PING, flag);
+        setWhenAsked = 0;
+        printf("waited in two functions, scheduler asked %d time\n", (int)schedulerCalls);
+        schedulerCalls = 0;
+        Call(0, SPIN, 10000);
+        const int one = schedulerCalls;
+        schedulerCalls = 0;
+        Call(0, SPIN3, 10000);
+        printf("spun, scheduler asked %d and %d times\n", one, (int)schedulerCalls);
+        // (two functions that jump to each other must not use up the stack, whatever the compiler does)
+        st32n(base, flag, 0);
+        EspressoContext e = Fresh(0);
+        e.ppc.r[3] = flag;
+        e.cycles_left = 30000000;
+        setWhenAsked = flag;
+        Find(PING)(e.ppc, base);
+        setWhenAsked = 0;
+        printf("turned %s\n", e.ppc.r[6] > 10000000 ? "often" : "too rarely");
+    }
+    memset(base + box, 0xFF, 128);
+    Call(0, ZERO, box + 40);
+    printf("cleared %d %d %d %d\n", ld8n(base, box + 31), ld8n(base, box + 32), ld8n(base, box + 63), ld8n(base, box + 64));
+    {
+        EspressoContext e = Fresh(0);
+        st32n(base, word, 5);
+        st32n(base, box, 5);
+        e.ppc.r[3] = word; e.ppc.r[4] = box;
+        Find(RESERVE)(e.ppc, base);
+        printf("CR %x %x %x, words %u %u\n", e.ppc.r[8] >> 28, e.ppc.r[9] >> 28, e.ppc.r[10] >> 28, ld32n(base, word), ld32n(base, box));
+    }
+    printf("UGQR7 %x\n", Call(0, LAST_REGISTER, 0x70007));
+    printf("only %u\n", Call(0, Call(0, TAKE)));
     printf("pick %u %u %u %d\n", Call(0, PICK, 0), Call(0, PICK, 1), Call(0, PICK, 2), (int)Call(0, PICK, 3));
     printf("core %u %u %u\n", Call(0, CORE), Call(1, CORE), Call(2, CORE));
     printf("say %u\n", Call(0, SAY));
@@ -304,6 +399,15 @@ EXPECTED = '''counted 600000
 handed over, 0 wrong
 announced, 0 times nobody saw the other
 waited, got 5, scheduler asked 1 time
+looked again, 0 times something old
+saw the flag, scheduler asked 0 times
+waited in two functions, scheduler asked 1 time
+spun, scheduler asked 9 and 29 times
+turned often
+cleared 255 0 0 255
+CR 0 2 1, words 6 5
+UGQR7 70007
+only 88
 pick 10 20 30 -1
 core 0 1 2
 OSReport: hello from a made-up game
@@ -346,6 +450,33 @@ class RunningTest(unittest.TestCase):
                 self.assertEqual(build_and_run(options), (0, EXPECTED))
 
 
+@unittest.skipUnless(CXX, 'no C++ compiler on PATH')
+class Arm64Test(unittest.TestCase):
+    """An ARM processor moves loads and stores past each other far more freely than a PC's, so a missing
+    barrier shows there first; a PC emulating one keeps its own stricter order and shows nothing.
+    So the instructions themselves are checked."""
+    def test_the_barriers_are_in_the_code(self):
+        program = cafe_recomp.CafeProgram(linked_game())
+        with tempfile.TemporaryDirectory() as folder:
+            for name, text in cafe_recomp.generate(program).items():
+                with open(os.path.join(folder, name), 'w', encoding='utf-8') as out:
+                    out.write(text)
+            target = [*CXX, '--target=aarch64-linux-gnu', '-ffreestanding', '-nostdlibinc', '-std=c++20', '-O2', '-S', '-o', '-',
+                      '-DPPC_GAME_DLL']
+            probe = subprocess.run([*target, '-x', 'c++', os.devnull], capture_output=True, text=True)
+            if probe.returncode:
+                self.skipTest('this compiler does not write ARM64 code')
+            code = subprocess.run([*target, '-I', os.path.join(ROOT, 'runtime', 'cpu'), '-I', folder,
+                                   os.path.join(folder, 'cafe_code_000.cpp')], capture_output=True, text=True, check=True).stdout
+        for label, wanted in (('send', ['str', 'dmb ish', 'str']), ('post', ['str', 'dmb ish', 'str']), ('announce', ['str', 'dmb ish', 'ldr']),
+                              ('look', ['ldr', 'ldr', 'dmb ishld', 'ldr'])):
+            body = re.search(rf'^\w*fn_{m.TEXT + at(label):08X}\w*:(.*?)^\s*ret$', code, re.S | re.M).group(1)
+            # accesses to the game's memory: base (x1) plus an address
+            found = [' '.join(line.split()) for line in body.splitlines()
+                     if re.match(r'\s*(dmb|(ldr|str)\s+w\d+, \[x1, )', line)]
+            self.assertEqual([f if f.startswith('dmb') else f[:3] for f in found], wanted, label)
+
+
 class AnalysisTest(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
@@ -354,7 +485,8 @@ class AnalysisTest(unittest.TestCase):
     def test_functions_are_found_without_a_recipe(self):
         game, helper = self.program.functions
         starts = {f['start'] - m.TEXT for f in game}
-        for name in ('start', 'count_up', 'send', 'receive', 'announce', 'pick', 'core', 'say', 'help', 'hidden', 'pairs', 'lost'):
+        for name in ('start', 'count_up', 'send', 'receive', 'send_number', 'announce', 'look', 'wait_fixed', 'pick', 'ping', 'pong',
+                     'spin', 'spin3', 'take', 'only', 'core', 'say', 'help', 'hidden', 'pairs', 'lost'):
             self.assertIn(at(name), starts, name)
         self.assertNotIn(at('case1'), starts)          # a switch's case is no function
         self.assertEqual([f['start'] for f in helper], [0x0A000000])
@@ -368,9 +500,24 @@ class AnalysisTest(unittest.TestCase):
     def test_calls_are_direct(self):
         """A far call goes to the function itself, a system call to its import."""
         code = cafe_recomp.generate(self.program)['cafe_code_000.cpp']
-        self.assertIn('fn_0A000000(ctx, base);', code)
+        self.assertIn('ESPRESSO_TAIL(fn_0A000000);', code)
         self.assertIn('imp_0_coreinit_OSReport(ctx, base);', code)
         self.assertNotIn('PPC_CALL_INDIRECT(0x', code)
+        # and none of its loads and stores asks whether it means a hardware register
+        self.assertNotRegex(code, r'(?<!espresso_)\b(ld|st)(f32|f64|64)\(|mmio')
+
+    def test_damaged_code_is_refused_not_a_crash(self):
+        def recompiled(f, **kw):
+            linked = rpx.link([rpx.Module(m_file, name) for m_file, name in f], **kw)
+            return cafe_recomp.generate(cafe_recomp.CafeProgram(linked))
+        f = m.Rpx()                                    # two bytes after the last instruction: no part of it
+        f.text([m.li(3, 1), m.BLR], extra=b'\x4E\x80')
+        self.assertIn('fn_02000000', recompiled([(f.build(), 'g.rpx')])['cafe_tables.cpp'])
+        f = m.Rpx(program=False)                       # a moving address in something without an immediate
+        text = f.text([m.mr(3, 4), m.BLR])
+        f.relocate(text, 2, f.symbol('', m.DATA, f.data(b'\0' * 8)), m.LO)
+        with self.assertRaisesRegex(rpx.RpxError, 'damaged code'):
+            recompiled([(game_file(), 'game.rpx'), (f.build(), 'helper.rpl')], floating=('helper',))
 
 
 class CoverageTest(unittest.TestCase):
@@ -413,6 +560,8 @@ class CommandLineTest(unittest.TestCase):
                 with open(os.path.join(folder, name), 'wb') as out:
                     out.write(data)
             output = os.path.join(folder, 'out')
+            os.mkdir(output)
+            open(os.path.join(output, 'cafe_code_007.cpp'), 'w').close()     # (from an earlier, longer build)
             done = subprocess.run([sys.executable, os.path.join(ROOT, 'tools', 'cafe_recomp.py'), folder, output],
                                   capture_output=True, text=True, check=True)
             self.assertIn('1 system functions', done.stdout)

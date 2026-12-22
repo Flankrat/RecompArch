@@ -28,8 +28,10 @@ Written to the output folder:
   report.json                      the link (tools/rpx.py) and what the analysis could not settle
 """
 import argparse
+import contextlib
 import json
 import os
+import re
 import struct
 import sys
 
@@ -49,6 +51,9 @@ from rso import Image                                   # noqa: E402
 FIRST_USER_QUANTIZATION_REGISTER_SPR = 896   # UGQR0; UGQR1-7 follow
 CORE_NUMBER_SPR = 1007                       # UPIR
 LINES_PER_FILE = 6000
+LAST_CALL = re.compile(r'^(\s*)(fn_\w+)\(ctx, base\);\n\s*return;$', re.M)
+LAST_SYSTEM_CALL = re.compile(r'^(\s*)imp_(\d+)_\w+\(ctx, base\);\n\s*return;$', re.M)
+LAST_INDIRECT_CALL = re.compile(r'\bPPC_CALL_INDIRECT\(([^;\n]*)\);\s*return;')
 LIGHTWEIGHT_SYNC = 1                         # sync's L field: lwsync
 
 
@@ -68,9 +73,13 @@ class EspressoGen(recomp.FuncGen):
         return self.unit.far_jumps.get(target, target)
 
     def _jump_to_function_address(self, source, target):
-        if self._inside_function(target) and target <= source:
-            return [f'ESPRESSO_SPEND({(source - target) // 4 + 1});', f'goto {self._label(target)};']
-        return super()._jump_to_function_address(source, target)
+        # (also when target is another function: a loop can be spread over several, and one of its
+        # jumps goes backwards)
+        lines = super()._jump_to_function_address(source, target)
+        if target > source:
+            return lines
+        inside = self._inside_function(target)
+        return [f'ESPRESSO_SPEND({(source - target) // 4 + 1 if inside else 1});'] + (lines[-1:] if inside else lines)
 
     def _lowering_allowed(self):
         return False   # (no hardware registers to lower)
@@ -125,6 +134,24 @@ class EspressoGen(recomp.FuncGen):
         return super()._translate_site(site)
 
 
+def jumps_without_stack(text):
+    """A function's C++ with its last calls ("call, then return") made real jumps (ppc_espresso.h
+    ESPRESSO_TAIL)."""
+    text = LAST_CALL.sub(r'\1ESPRESSO_TAIL(\2);', text)
+    text = LAST_SYSTEM_CALL.sub(r'\1ESPRESSO_TAIL(g_cafeImports[\2]);', text)
+    return LAST_INDIRECT_CALL.sub(r'ESPRESSO_TAIL_INDIRECT(\1);', text)
+
+
+@contextlib.contextmanager
+def readable(what):
+    """The analysis and the translator are made for sound programs. What a damaged one does to them
+    comes out as a refusal, like the reader's own (rpx.RpxError)."""
+    try:
+        yield
+    except (ValueError, LookupError, struct.error, RecursionError) as error:
+        raise rpx.RpxError(f'{what}: damaged code ({type(error).__name__}: {error})') from error
+
+
 OWN_TRANSLATORS = {
     'lwarx': EspressoGen._translate_reserved_access, 'stwcx.': EspressoGen._translate_reserved_access,
     'sync': EspressoGen._translate_barrier, 'isync': EspressoGen._translate_barrier,
@@ -133,6 +160,11 @@ OWN_TRANSLATORS = {
     'dcbi': EspressoGen._translate_cache_line,
     'mfspr': EspressoGen._translate_user_register, 'mtspr': EspressoGen._translate_user_register,
 }
+
+
+def whole_words(data, is_code):
+    """(One to three bytes at the end of a code section are no instruction.)"""
+    return bytes(data[:len(data) & ~3] if is_code else data)
 
 
 class ModuleImage(Image):
@@ -144,7 +176,7 @@ class ModuleImage(Image):
             if section.index in placed.addresses and section.type not in (rpx.SHT_RPL_IMPORTS, rpx.SHT_RPL_EXPORTS):
                 (text if section.is_code else data).append(
                     Section('text' if section.is_code else 'data', section.index, None,
-                            placed.addresses[section.index], bytes(placed.images[section.index])))
+                            placed.addresses[section.index], whole_words(placed.images[section.index], section.is_code)))
         if not text:
             text = [Section('text', 0, None, placed.code[0], b'')]
         super().__init__(text[0], data)
@@ -160,8 +192,11 @@ class CafeProgram:
         self.linked, self.far_jumps, self.dyn = linked, linked.far_jumps, linked.dyn
         self.dol = self          # (FuncGen reads the program through unit.dol.read32)
         self.overrides, self.probes, self.patches = {}, {}, {}
-        self.images = [ModuleImage(placed) for placed in linked.modules]
-        self.functions = [self._analyse(placed, image) for placed, image in zip(linked.modules, self.images)]
+        self.images, self.functions = [], []
+        for placed in linked.modules:
+            with readable(placed.name):
+                self.images.append(ModuleImage(placed))
+                self.functions.append(self._analyse(placed, self.images[-1]))
         self.names = {f['start']: f'fn_{f["start"]:08X}' for functions in self.functions for f in functions}
         # a system function is called by name, through the table the runtime fills in
         for imported in linked.imported_functions.values():
@@ -244,8 +279,9 @@ def generate(program):
     everything = [f for functions in program.functions for f in functions]
     for f in everything:
         name = program.fname(f['start'])
-        body = EspressoGen(program, f).gen()
-        text = recomp.Generator.func_text(name, body.name, body.labels, body.entries)
+        with readable(f'the function at {f["start"]:08X}'):
+            body = EspressoGen(program, f).gen()
+        text = jumps_without_stack(recomp.Generator.func_text(name, body.name, body.labels, body.entries))
         declarations.append(f'PPC_GEN_FUNC({name});\n')
         chunk.append(text)
         lines += text.count('\n')
@@ -279,13 +315,15 @@ def main(arguments=None):
         linked = rpx.link_folder(options.game)
     except (rpx.RpxError, OSError) as error:
         sys.exit(f'cafe_recomp: {error}')
-    program = CafeProgram(linked)
+    try:
+        program = CafeProgram(linked)
+        files, summary = generate(program), program.summary()
+    except rpx.RpxError as error:
+        sys.exit(f'cafe_recomp: {error}')
     os.makedirs(options.output, exist_ok=True)
-    files = generate(program)
     for stale in os.listdir(options.output):
         if stale.startswith('cafe_code_') and stale.endswith('.cpp') and stale not in files:
             os.remove(os.path.join(options.output, stale))
-    summary = program.summary()
     files['functions.json'] = json.dumps({p.name: f for p, f in zip(linked.modules, program.functions)}, indent=1)
     files['report.json'] = json.dumps({**linked.report(), 'analysis': summary}, indent=1)
     for name, text in files.items():
