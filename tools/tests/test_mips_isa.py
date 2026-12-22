@@ -68,6 +68,31 @@ class Flow(unittest.TestCase):
         words[2:4] = [0x03E00008, 0]
         self.assertEqual([f.start for f in program(words).functions], [0x80010000, 0x80010010, 0x8001001C])
 
+    def test_a_table_s_address_built_with_addiu(self):
+        # lui v0 / addiu v0, v0, 0x20 / sll at, a0, 2 / addu v0, v0, at / lw v0, 0(v0) / nop / jr v0 / nop; the table at +20
+        p = program([0x3C028001, 0x24420020, 0x00040880, 0x00411021, 0x8C420000, 0, 0x00400008, 0,
+                     0x80010028, 0x80010030, 0x24020001, 0x03E00008, 0x24020002, 0x03E00008, 0], scan=False)
+        self.assertEqual([b.table for b in p.functions[0].blocks.values() if b.kind == 'jump_reg' and b.table],
+                         [(0x80010028, 0x80010030)])
+
+    def test_pointers_into_tables_of_zeros_take_no_time(self):
+        # jr ra, then tables that read as code (zeros, or a small number and zeros), then a pointer to each place in them
+        for filler in ([0, 0, 0, 0], [2, 0, 0, 0]):
+            words = [0x03E00008, 0] + filler * 2048
+            words += [0x80010008 + 16 * n for n in range(2048)]
+            read = 0
+            p = flow.Program(isa.R3000A, [flow.Piece(0x80010000, struct.pack(f'<{len(words)}I', *words))], [0x80010000])
+            real = p.word
+
+            def word(address):
+                nonlocal read
+                read += 1
+                return real(address)
+            p.word = word
+            p.find()
+            self.assertEqual([f.start for f in p.functions], [0x80010000])
+            self.assertLess(read, 30 * len(words))
+
     def test_a_branch_that_always_goes_is_a_jump(self):
         # b over data to a return; then a function without a stack frame that only a pointer in data leads to
         # (its shape is from real PlayStation 2 programs: b, slot, padding, function)

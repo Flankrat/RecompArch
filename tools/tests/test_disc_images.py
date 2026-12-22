@@ -31,14 +31,15 @@ def record(name, lba, size, is_dir=False, xa=0):
     return bytes([len(r) + 1]) + r
 
 
-def volume(files, start=0):
-    """User sectors of a disc: `files` {path: bytes} (one directory deep), its volume at `start`."""
+def volume(files, start=0, room=1):
+    """User sectors of a disc: `files` {path: bytes} (one directory deep), its volume at `start`.
+    room: how many sectors each directory in the root has."""
     folders = sorted({p.split('/')[0] for p in files if '/' in p})
     root, at = start + 18, start + 19
     where = {}
     for d in folders:
         where[d] = at
-        at += 1
+        at += room
     body = {}
     for p, data in files.items():
         where[p] = at
@@ -49,12 +50,17 @@ def volume(files, start=0):
     def directory(own, names):
         out = record(b'\0', own, 2048, True) + record(b'\1', root, 2048, True)
         for name, path in names:
-            out += record(name, where[path], 2048 if path in folders else len(files[path]), path in folders,
+            out = out.ljust(2048 * (len(out) // 2048 + 1), b'\0') if len(out) % 2048 > 1900 else out   # (records stay whole)
+            out += record(name, where[path], 2048 * room if path in folders else len(files[path]), path in folders,
                           xa=0x0D55 if path not in folders else 0x8D55)
         return out.ljust(2048, b'\0')
+
+    def whole(sectors, at, data):
+        for n in range(0, len(data), 2048):
+            sectors[at + n // 2048] = data[n:n + 2048].ljust(2048, b'\0')
     body[root] = directory(root, [(d, d) for d in folders] + [(p + ';1', p) for p in files if '/' not in p])
     for d in folders:
-        body[where[d]] = directory(where[d], [(p.split('/')[1] + ';1', p) for p in files if p.startswith(d + '/')])
+        whole(body, where[d], directory(where[d], [(p.split('/')[1] + ';1', p) for p in files if p.startswith(d + '/')]))
     pvd = bytearray(2048)
     pvd[:7] = b'\1CD001\1'
     pvd[40:72] = b'TEST'.ljust(32)
@@ -151,6 +157,28 @@ class Discs(unittest.TestCase):
             t = d.tracks[1]
             self.assertEqual((t.start, t.pregap, t.sectors), (len(user) + 150, 150, 20))
 
+    def test_tracks_with_different_sector_sizes_in_one_file(self):
+        user = volume(FILES)
+        n, sound = len(user), bytes(range(147)) * 16 * 20
+        self.file('mixed.bin', b''.join((bytes(8) + d).ljust(2336, b'\0') for d in user) + sound)
+        cue = self.file('mixed.cue', 'FILE "mixed.bin" BINARY\n TRACK 01 MODE2/2336\n  INDEX 01 00:00:00\n'
+                        f' TRACK 02 AUDIO\n  INDEX 01 00:{n // 75:02}:{n % 75:02}\n')
+        self.check(cue, 2)
+        with image.open_image(cue) as d:
+            self.assertEqual((d.tracks[1].start, d.tracks[1].sectors), (n, 20))
+            self.assertEqual(d.read_raw(n + 3), sound[3 * 2352:4 * 2352])
+
+    def test_the_sector_knows_its_mode_better_than_the_sheet(self):
+        self.file('m.bin', raw(volume(FILES), 2))
+        self.check(self.file('m.cue', 'FILE "m.bin" BINARY\n TRACK 01 MODE1/2352\n  INDEX 01 00:00:00\n'))
+
+    def test_a_directory_longer_than_a_sector(self):
+        files = {f'MANY/FILE{n:03}.DAT': bytes([n]) for n in range(100)}
+        with image.open_image(self.file('many.iso', b''.join(volume(files, room=4)))) as d:
+            fs = iso9660.FileSystem(d)
+            self.assertEqual([f.path for f in fs.list(fs.find('MANY'))], list(files))
+            self.assertEqual(fs.read(fs.find('MANY/FILE099.DAT')), b'\x63')
+
     def test_a_volume_later_on_the_disc(self):
         path = self.file('two.iso', b''.join(volume(FILES) + [bytes(2048)] * 200)[:2048 * 150]
                          + b''.join(volume({'SECOND.TXT': b'hello'}, 150)[150:]))
@@ -229,7 +257,7 @@ class Discs(unittest.TestCase):
                 with self.assertRaises(image.DiscError) as e:
                     image.open_image(self.file('x.cue', text))
                 self.assertIn(says, str(e.exception))
-        for name, data in (('y.bin', b'hello'), ('z.iso', b''), ('a.gdi', '\u00b2\n'.encode()),
+        for name, data in (('y.bin', b'hello'), ('z.iso', b''), ('c.cso', b'CISO'), ('d.cso', b'CISO' + bytes(17)), ('a.gdi', '\u00b2\n'.encode()),
                            ('b.gdi', b'1\n1 0 4 2048 x.bin ' + b'1' * 5000)):
             with self.assertRaises(image.DiscError):
                 image.open_image(self.file(name, data))

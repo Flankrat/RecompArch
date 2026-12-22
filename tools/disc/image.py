@@ -128,7 +128,7 @@ def open_image(path):
     f = _open(path)
     size = os.fstat(f.fileno()).st_size
     head = f.read(24)
-    if head[:4] == b'CISO':
+    if head[:4] == b'CISO' and len(head) == 24:
         return _open_cso(f, head, size, path)
     if head[:12] == SYNC and size % RAW == 0:
         kind, sector = ('mode2' if head[15] == 2 else 'mode1'), RAW

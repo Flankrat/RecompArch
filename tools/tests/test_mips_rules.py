@@ -35,6 +35,15 @@ def r(funct, rs, rt, rd, sa=0):
 def lw(rt, off, rs=A0): return i(0x23, rs, rt, off)
 def li(rt, v): return i(0x09, 0, rt, v)
 def move(rd, rs): return r(0x21, rs, 0, rd)
+def set32(rt, v): return [i(0x0F, 0, rt, v >> 16), i(0x0D, rt, rt, v)]
+
+
+def mixed_by_command(word):
+    """What the test console's coprocessor (mips_bus.h, test_cop2) makes of a command when its registers are 0."""
+    x = word
+    for _ in range(32):
+        x = x * 1664525 & 0xFFFFFFFF
+    return x
 
 
 # name: (program, memory words at DATA, {register: value}, {cop0 register: value})
@@ -98,6 +107,30 @@ RULES = {
          {T0: 0, T1: 0x80000000}, {}),
     'register 0 stays 0':
         ([li(0, 5), lw(0, 0), r(0x21, A0, 0, 0), move(V0, 0), STOP], [77], {V0: 0}, {}),
+    'an interrupt that is masked waits':
+        ([li(V0, 1), 0x40826000, li(V1, 0x100), 0x40836800, li(T0, 1), li(T1, 1), STOP], [], {T0: 1, T1: 1},
+         {13: 0x100 | 9 << 2, 14: BASE + 24}),
+    'a geometry command at an interrupt runs all the same':
+        ([*set32(V0, 0x40000101), 0x40826000, li(V1, 0x100), 0x40836800, 0x4A000000, li(T0, 1), STOP], [],
+         {T0: 0, 'g0': mixed_by_command(0x4A000000)}, {13: 0x100, 14: BASE + 20}),
+    'exceptions go to the start-up vector while Status says so':
+        ([*set32(V0, 1 << 22), 0x40826000, NOP, 0x0000000C], [], {'pc': 0xBFC}, {13: 8 << 2}),
+    'and else to the usual one':
+        ([0x0000000C], [], {'pc': 0x800}, {}),
+    'rfe leaves the oldest pair':
+        ([*set32(V0, 0x1000003C), 0x40826000, NOP, 0x42000010, NOP, 0x40036000, NOP, STOP], [], {V1: 0x1000003F}, {}),
+    'a store into code that comes later in the program is seen':
+        # (the store's block ends before the instruction it changes)
+        ([*set32(T0, BASE + 32), *set32(T1, li(V0, 2)), i(0x2B, T0, T1, 0), i(4, 0, 0, 2), NOP, STOP, li(V0, 1), STOP], [], {V0: 2}, {}),
+    'a load on its way when the function jumped to has been changed':
+        # the function's first instruction becomes `move v1, v0`: it must see v0 before the load
+        ([*set32(T0, BASE + 40), *set32(T1, move(V1, V0)), i(0x2B, T0, T1, 0), li(V0, 5), 3 << 26 | (BASE + 40) >> 2 & 0x3FFFFFF,
+          lw(V0, 0), STOP, STOP, li(V1, 7), STOP], [77], {V1: 5, V0: 77}, {}),
+    # two pieces of code that differ only behind a gap no code reaches
+    'two overlays with the same beginning, the first':
+        ([i(4, 0, 0, 2), NOP, 0xFFFFFFFF, li(V0, 1), STOP], [], {V0: 1}, {}),
+    'two overlays with the same beginning, the second':
+        ([i(4, 0, 0, 2), NOP, 0xFFFFFFFF, li(V0, 2), STOP], [], {V0: 2}, {}),
     'the last branch wins when one sits in another\'s delay slot':
         # the first jumps to +0x10, whose one instruction runs, then the second's target
         ([i(4, 0, 0, 3), i(4, 0, 0, 5), li(T0, 9), STOP, li(V0, 1), li(T1, 9), STOP, li(V1, 2), STOP], [],
@@ -126,7 +159,7 @@ class Rules(unittest.TestCase):
                         text = subprocess.run(args, capture_output=True, text=True, check=True).stdout
                         got = {k: int(v, 16) for k, v in re.findall(r'(\w+)=(\w+)', text)}
                         for n, want in registers.items():
-                            self.assertEqual(f"{got[f'r{n}']:08x}", f'{want:08x}', f'r{n}')
+                            self.assertEqual(f"{got[n if isinstance(n, str) else f'r{n}']:08x}", f'{want:08x}', f'r{n}')
                         for n, want in cop0.items():
                             self.assertEqual(f"{got[f'c{n}']:08x}", f'{want:08x}', f'cop0 r{n}')
                         if how == 'compiled':

@@ -100,7 +100,7 @@ static inline int mips_code_add_at(MipsState* s, const MipsPiece* p, uint32_t di
 
 /* mips_hash_words for a piece that moves: a field the console's loader filled in counts as 0, but
  * must hold what the loader writes there (*same = 0: it doesn't, somebody changed the code) */
-static inline uint32_t mips_hash_moved(const MipsPiece* p, uint32_t move, uint32_t h, const uint8_t* mem, uint32_t lo, uint32_t hi, int* same)
+static inline uint32_t mips_hash_moved(const MipsPiece* p, uint32_t move, uint32_t h, const uint8_t* code_bytes, uint32_t lo, uint32_t hi, int* same)
 {
     uint32_t a, n = 0, end = p->reloc_count;
     while (n < end)
@@ -108,10 +108,10 @@ static inline uint32_t mips_hash_moved(const MipsPiece* p, uint32_t move, uint32
         const uint32_t mid = (n + end) / 2;
         if (p->relocs[mid].addr < lo) n = mid + 1; else end = mid;
     }
-    for (a = lo; a < hi; a += 4, mem += 4)
+    for (a = lo; a < hi; a += 4, code_bytes += 4)
     {
         uint8_t word[4];
-        memcpy(word, mem, 4);
+        memcpy(word, code_bytes, 4);
         if (n < p->reloc_count && p->relocs[n].addr == a)
         {
             const uint32_t to = p->relocs[n].target + move;
@@ -144,9 +144,9 @@ static inline int mips_code_verify(MipsState* s, uint32_t piece, uint32_t func)
     {
         const MipsRange* r = &p->ranges[i];
         const uint32_t lo = r->lo + move, hi = r->hi + move;
-        const uint8_t* mem = (const uint8_t*)MIPS_CODE_PTR(s, lo, hi - lo);
-        if (!mem) return 0;
-        h = p->reloc_count ? mips_hash_moved(p, move, h, mem, r->lo, r->hi, &same) : mips_hash_words(h, mem, hi - lo);
+        const uint8_t* code_bytes = (const uint8_t*)MIPS_CODE_PTR(s, lo, hi - lo);
+        if (!code_bytes) return 0;
+        h = p->reloc_count ? mips_hash_moved(p, move, h, code_bytes, r->lo, r->hi, &same) : mips_hash_words(h, code_bytes, hi - lo);
         for (a = lo & ~15u; a < hi; a += 16) c->line_used[MIPS_CODE_LINE(a)] = 1;
     }
     return (c->ok[c->base[piece] + func] = same && h == f->hash ? 1 : 2) == 1;

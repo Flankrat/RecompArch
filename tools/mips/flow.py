@@ -95,6 +95,7 @@ class Program:
         self.functions = []
         self._insns = {}
         self._inside = {}   # function start -> addresses in it that only data leads to (see _scan)
+        self._judged = {}   # address -> what _sound said
         self._fmt = '<I' if variant.little else '>I'
         for p in self.pieces:
             self._fill_in(p)
@@ -282,7 +283,7 @@ class Program:
     def _looks_like_start(self, a):
         """Whether a function may start at a: it makes room on the stack, or follows the end of
         another (a jump that always goes and its slot, then perhaps padding), and its first block is code."""
-        if not self.is_code_address(a) or self.insn(a) is None:
+        if not self.is_code_address(a) or self.insn(a) is None or self._is_padding(a):
             return False
         w = self.word(a)
         makes_room = w >> 16 == 0x27BD and w & 0x8000           # addiu sp, sp, -n
@@ -295,14 +296,34 @@ class Program:
                 return False
         return self._sound(a)
 
-    def _sound(self, start, blocks=64):
+    def _is_padding(self, a):
+        """Zero words are instructions that do nothing; a run of them isn't a function."""
+        return all(self.word(a + 4 * n) == 0 for n in range(4))
+
+    def _sound(self, start):
         """Whether what is reached from start is code all the way (data hits an impossible word
-        soon)."""
-        for b in self._walk(start, blocks).values():
-            if b.kind == 'next' and not b.sync and self.insn(b.next) is None:
+        soon). Asked for every pointer in the data, so each answer is kept and has to come soon."""
+        if start not in self._judged:
+            self._judged[start] = self._reads_as_code(start)
+        return self._judged[start]
+
+    def _reads_as_code(self, start, blocks=64, straight=1024):
+        if self._is_padding(start):
+            return False
+        seen, todo = {}, [(start, 0)]
+        while todo and len(seen) < blocks:
+            a, before = todo.pop()   # (before: instructions since the last jump)
+            if a in seen or self.insn(a) is None:
+                continue
+            b = seen[a] = self._block(a)
+            before += len(b.insns)
+            if b.kind != 'next':
+                before = 0
+            elif before >= straight or (not b.sync and self.insn(b.next) is None):
                 return False
             if any(i.target is not None and not self.is_code_address(i.target) for i in b.insns):
                 return False
+            todo += [(x, before) for x in self.successors(b)]
         return True
 
     def _scan(self, seen):

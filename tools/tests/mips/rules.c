@@ -48,9 +48,11 @@ int main(int argc, char** argv)
     /* the compiled run in one go, so leaving a block at the right moment is up to the code itself (after
      * the exception only empty memory runs: nothing changes) */
     if (argv[1][0] == 'c') mips_run(&s, 100);
-    while (s.pc != 0x80000080u && s.cycles < 100) mips_run(&s, s.cycles + 1);
+    while (s.pc != 0x80000080u && s.pc != 0xBFC00180u && s.cycles < 100) mips_run(&s, s.cycles + 1);
     for (i = 0; i < 32; i++) printf("r%d=%x ", i, s.r[i]);
     for (i = 8; i < 15; i++) printf("c%d=%x ", i, s.cop0[i]);
+    /* pc=: which part of memory it is in; g0: what a coprocessor command left */
+    printf("pc=%x g0=%x ", s.pc >> 20, c.cop2[0]);
     printf("ran=%llx interpreted=%llx\n", (unsigned long long)s.cycles, (unsigned long long)s.interpreted);
     return 0;
 }
