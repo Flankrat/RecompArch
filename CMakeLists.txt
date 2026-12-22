@@ -588,7 +588,8 @@ if(WIN32 OR LINUX)
 
     # recomparch_v810_test: the Virtual Boy's processor (tools/v810, runtime/v810): arithmetic,
     # exceptions, and recompiled code against the interpreter on programs made here
-    # (tools/v810_test). Both are written out by Python at build time.
+    # (tools/v810_test); then the whole console (runtime/retro_vb) on four programs of our own
+    # (tools/vb_test). Interpreter, programs and recompiled code are written out by Python at build time.
     find_package(Python3 3.10 COMPONENTS Interpreter)
     if(Python3_FOUND)
         set(V810_GEN ${CMAKE_BINARY_DIR}/v810)
@@ -601,8 +602,16 @@ if(WIN32 OR LINUX)
             COMMAND ${Python3_EXECUTABLE} ${CMAKE_SOURCE_DIR}/tools/v810_test/make_tests.py ${V810_GEN}/v810_programs.inc
             DEPENDS ${V810_TOOLS} ${CMAKE_SOURCE_DIR}/tools/v810/emit_blocks.py ${CMAKE_SOURCE_DIR}/tools/v810/flow.py
                     ${CMAKE_SOURCE_DIR}/tools/v810_test/make_tests.py VERBATIM)
+        add_custom_command(OUTPUT ${V810_GEN}/vb_programs.inc
+            COMMAND ${Python3_EXECUTABLE} ${CMAKE_SOURCE_DIR}/tools/vb_test/make_programs.py ${V810_GEN}/vb_programs.inc
+            DEPENDS ${V810_TOOLS} ${CMAKE_SOURCE_DIR}/tools/v810/emit_blocks.py ${CMAKE_SOURCE_DIR}/tools/v810/flow.py
+                    ${CMAKE_SOURCE_DIR}/tools/vb_test/asm.py ${CMAKE_SOURCE_DIR}/tools/vb_test/programs.py
+                    ${CMAKE_SOURCE_DIR}/tools/vb_test/make_programs.py VERBATIM)
         add_executable(recomparch_v810_test tools/v810_test/main.cpp ${V810_GEN}/v810_interp.inc
-                       ${V810_GEN}/v810_programs.inc)
+                       ${V810_GEN}/v810_programs.inc tools/vb_test/vb_test.cpp ${V810_GEN}/vb_programs.inc
+                       runtime/retro_vb/vb_console.cpp runtime/retro_vb/vb_vip.cpp runtime/retro_vb/vb_vsu.cpp
+                       runtime/retro_vb/vb_timer.cpp runtime/retro_vb/vb_pad.cpp runtime/retro_vb/vb_picture.cpp
+                       runtime/retro_vb/blip/Blip_Buffer.cpp)
         target_include_directories(recomparch_v810_test PRIVATE runtime tools/v810_test ${V810_GEN})
         if(MSVC_FRONTEND)
             target_compile_options(recomparch_v810_test PRIVATE /EHsc /utf-8 /std:c++latest)
