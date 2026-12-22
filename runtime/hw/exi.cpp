@@ -256,7 +256,7 @@ struct MemoryCard : EXIDevice
 
         data.assign(size, 0xFF);   // erased flash
         Format(flashId ? flashId : &s_ipl.sram[4 + 0x14]);
-        gci::WriteCard(data.data(), size, files, notes);
+        gci::WriteCard(data.data(), size, files, notes, &folder.leftOut);
         if (convert)
         {
             folder.Sync(data.data(), size, notes);   // writes the card file's saves as .gci files

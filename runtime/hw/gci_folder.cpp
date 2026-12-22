@@ -207,6 +207,7 @@ bool ParseSaveFile(const std::vector<uint8_t>& bytes, File& out, std::string& wh
         // own software kept it in the .gsv file; Dolphin works it out from the size)
         size_t blocks = (bytes.size() - kGcsHeader) / kBlockSize;
         if (blocks == 0) { why = "a .gcs file with no blocks"; return false; }
+        if (blocks > kMaxCardBlocks) { why = "a .gcs file bigger than a memory card"; return false; }
         PutBE16(out.entry.data() + 0x38, (uint16_t)blocks);
         return blocksAfter(kGcsHeader);
     }
@@ -228,9 +229,12 @@ bool ParseSaveFile(const std::vector<uint8_t>& bytes, File& out, std::string& wh
     return false;
 }
 
-bool ReadCard(const uint8_t* card, size_t size, std::vector<File>& out, std::vector<std::string>& notes)
+bool ReadCard(const uint8_t* card, size_t size, std::vector<File>& out, std::vector<std::string>& notes,
+              std::set<std::string>* broken)
 {
     out.clear();
+    // (a bigger file isn't a card; the allocation table's block has no entries for more either)
+    if (size < (size_t)kBlockSize * kFirstDataBlock || size > (size_t)kBlockSize * kMaxCardBlocks) return false;
     const uint32_t blocks = (uint32_t)(size / kBlockSize);
     const uint8_t* d0 = card + kBlockSize * 1;
     const uint8_t* d1 = card + kBlockSize * 2;
@@ -240,6 +244,10 @@ bool ReadCard(const uint8_t* card, size_t size, std::vector<File>& out, std::vec
     const uint8_t* bat = Newest(b0, BatValid(b0), b1, BatValid(b1), 4);
     if (!dir || !bat) return false;
 
+    // each block belongs to one save: a second save (or the same one again) that reaches a block
+    // already read has a broken chain. Without this a damaged card could hold 127 saves as big as
+    // the whole card, 2 GB in memory from a 16 MB file.
+    std::vector<bool> taken(blocks);
     for (int i = 0; i < kMaxEntries; i++)
     {
         const uint8_t* e = dir + i * kEntrySize;
@@ -248,17 +256,22 @@ bool ReadCard(const uint8_t* card, size_t size, std::vector<File>& out, std::vec
         memcpy(f.entry.data(), e, kEntrySize);
         uint16_t count = f.BlockCount();
         uint16_t block = BE16(e + 0x36);
+        std::vector<uint16_t> chain;
         bool ok = count > 0 && count <= blocks;   // (a save can't have more blocks than the card)
         for (uint16_t n = 0; ok && n < count; n++)
         {
-            if (block < kFirstDataBlock || block >= blocks) { ok = false; break; }
+            if (block < kFirstDataBlock || block >= blocks || taken[block]) { ok = false; break; }
+            taken[block] = true;
+            chain.push_back(block);
             const uint8_t* src = card + (size_t)block * kBlockSize;
             f.data.insert(f.data.end(), src, src + kBlockSize);
             block = BE16(bat + 0x0A + 2 * (block - kFirstDataBlock));   // next block of this save
         }
         if (!ok)
         {
+            for (uint16_t b : chain) taken[b] = false;   // (they may be another save's, whose chain is whole)
             notes.push_back("save \"" + f.Key() + "\" has a broken block chain on the card; not written out");
+            if (broken) broken->insert(f.Key());
             continue;
         }
         out.push_back(std::move(f));
@@ -266,7 +279,8 @@ bool ReadCard(const uint8_t* card, size_t size, std::vector<File>& out, std::vec
     return true;
 }
 
-void WriteCard(uint8_t* card, size_t size, const std::vector<File>& files, std::vector<std::string>& notes)
+void WriteCard(uint8_t* card, size_t size, const std::vector<File>& files, std::vector<std::string>& notes,
+               std::set<std::string>* leftOut)
 {
     const uint32_t blocks = (uint32_t)(size / kBlockSize);
     uint8_t* dir = card + kBlockSize * 1;
@@ -280,6 +294,7 @@ void WriteCard(uint8_t* card, size_t size, const std::vector<File>& files, std::
         {
             notes.push_back("save \"" + f.Key() + "\" (" + std::to_string(count) +
                             " blocks) does not fit on the card with the others; left in the folder untouched");
+            if (leftOut) leftOut->insert(f.Key());
             continue;
         }
         uint8_t* e = dir + index++ * kEntrySize;
@@ -342,11 +357,13 @@ std::vector<File> Folder::Load(std::vector<std::string>& notes)
 void Folder::Sync(const uint8_t* card, size_t size, std::vector<std::string>& notes)
 {
     std::vector<File> files;
-    if (!ReadCard(card, size, files, notes)) return;
+    // (a save the card still lists but can't be read whole isn't a deleted one: its file stays as
+    // it is. It used to be removed, right after the note that the save was "not written out")
+    std::set<std::string> present;
+    if (!ReadCard(card, size, files, notes, &present)) return;
     std::error_code ec;
     fs::create_directories(dir, ec);
 
-    std::set<std::string> present;
     for (const File& f : files)
     {
         std::string key = f.Key();
@@ -366,6 +383,9 @@ void Folder::Sync(const uint8_t* card, size_t size, std::vector<std::string>& no
         paths[key] = path;
         contents[key] = std::move(bytes);
     }
+    // a save that didn't fit on the card (WriteCard) was never the game's to delete: its file stays.
+    // (It used to be removed at the first write, though the note said "left in the folder untouched")
+    for (const std::string& key : leftOut) present.insert(key);
     // saves the game deleted (or renamed): remove their files, as Dolphin does
     for (auto it = paths.begin(); it != paths.end();)
     {

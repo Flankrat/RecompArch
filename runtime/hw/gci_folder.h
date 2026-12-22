@@ -15,6 +15,7 @@
 #include <filesystem>
 #include <functional>
 #include <map>
+#include <set>
 #include <string>
 #include <vector>
 
@@ -24,6 +25,7 @@ constexpr uint32_t kBlockSize = 0x2000;   // one card block (8 KiB)
 constexpr uint32_t kEntrySize = 0x40;     // one directory entry
 constexpr int kMaxEntries = 127;          // entries in a directory block
 constexpr uint32_t kFirstDataBlock = 5;   // header, 2 directories, 2 allocation tables
+constexpr uint32_t kMaxCardBlocks = 2048;  // the biggest card: 128 Mbit (2043 blocks for saves)
 
 // The card's checksum of an area: the sum of its big-endian 16-bit words and the sum of
 // their inverses, each stored as 0 instead of 0xFFFF. out receives 4 bytes.
@@ -69,13 +71,18 @@ bool ParseSaveFile(const std::vector<uint8_t>& bytes, File& out, std::string& wh
 // Reads every save on a card image from its current directory and block allocation table
 // (the copy of each with the higher update counter and a good checksum). Returns false when
 // neither copy of the directory or table is valid (an unformatted card, or one being
-// formatted right now). A save whose block chain is broken is left out and named in notes.
-bool ReadCard(const uint8_t* card, size_t size, std::vector<File>& out, std::vector<std::string>& notes);
+// formatted right now), or for a size no card has. A save whose block chain is broken (it leaves
+// the card, or reaches a block another save has) is left out and named in notes, and its key put
+// in broken when given.
+bool ReadCard(const uint8_t* card, size_t size, std::vector<File>& out, std::vector<std::string>& notes,
+              std::set<std::string>* broken = nullptr);
 
 // Puts saves on a freshly formatted card image (Format in exi.cpp), each in consecutive
 // blocks, in both copies of the directory and allocation table. Saves that do not fit
-// (127 entries, 251 blocks on a 16 Mbit card) are left out and named in notes.
-void WriteCard(uint8_t* card, size_t size, const std::vector<File>& files, std::vector<std::string>& notes);
+// (127 entries, 251 blocks on a 16 Mbit card) are left out and named in notes, and their keys put
+// in leftOut when given (a game's card: its Folder's, so that Sync keeps their files).
+void WriteCard(uint8_t* card, size_t size, const std::vector<File>& files, std::vector<std::string>& notes,
+               std::set<std::string>* leftOut = nullptr);
 
 // The folder of one game's saves.
 struct Folder
@@ -97,6 +104,7 @@ struct Folder
     // game's memory card backs the folder up there (save_backup.h)
     std::function<void()> beforeChange;
 
+    std::set<std::string> leftOut;                           // saves here that didn't fit on the card
     std::map<std::string, std::filesystem::path> paths;      // save key -> its file
     std::map<std::string, std::vector<uint8_t>> contents;    // save key -> bytes last written/read
 };

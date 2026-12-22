@@ -190,6 +190,59 @@ int main()
     folder.Sync(blank.data(), kCard, notes);
     CHECK(fs::exists(dir / "01-G8ME-mariost_option.gci"));
 
+    // two saves that don't fit on one card together (251 blocks): the second is left out of the
+    // card, and stays in the folder when the game writes to the card
+    {
+        fs::path full = dir / "full";
+        fs::create_directories(full);
+        gci::File big1 = MakeSave("G8ME01", "big one", 200, 0x31), big2 = MakeSave("G8ME01", "big two", 200, 0x32);
+        WriteFile(full / "a.gci", big1.Bytes());
+        WriteFile(full / "b.gci", big2.Bytes());
+        gci::Folder f;
+        f.dir = full;
+        f.gameCode = "G8ME";
+        std::vector<gci::File> both = f.Load(notes);
+        CHECK(both.size() == 2);
+        std::vector<uint8_t> card(kCard, 0xFF);
+        gci::FormatTables(card.data(), kCard);
+        gci::WriteCard(card.data(), kCard, both, notes, &f.leftOut);
+        CHECK(f.leftOut.size() == 1);
+        f.Sync(card.data(), kCard, notes);
+        CHECK(fs::exists(full / "a.gci") && fs::exists(full / "b.gci"));
+
+        // a save whose block chain on the card is damaged: not written out, and its file not removed
+        const size_t bat = gci::kBlockSize * 3;
+        card[bat + 0x0A] = 0xFF;       // the first block's successor: not a block of the card
+        card[bat + 0x0B] = 0x00;
+        gci::Checksum(card.data() + bat + 4, gci::kBlockSize - 4, card.data() + bat);
+        memcpy(card.data() + bat + gci::kBlockSize, card.data() + bat, gci::kBlockSize);
+        f.Sync(card.data(), kCard, notes);
+        CHECK(ReadFile(full / "a.gci") == big1.Bytes());
+        CHECK(fs::exists(full / "b.gci"));
+    }
+
+    // damaged cards: every directory entry naming the same blocks (127 saves as big as the card
+    // would be 127 times its size in memory), and files no card's size
+    {
+        std::vector<uint8_t> card = Card({ MakeSave("G8ME01", "one", 100, 0x41) });
+        uint8_t* d = card.data() + gci::kBlockSize;
+        for (int i = 1; i < gci::kMaxEntries; i++)
+        {
+            memcpy(d + i * gci::kEntrySize, d, gci::kEntrySize);
+            d[i * gci::kEntrySize + 8] = (uint8_t)i;   // (another file name)
+        }
+        gci::Checksum(d, 0x1FFC, d + 0x1FFC);
+        memcpy(d + gci::kBlockSize, d, gci::kBlockSize);
+        std::vector<gci::File> got;
+        CHECK(gci::ReadCard(card.data(), card.size(), got, notes));
+        CHECK(got.size() == 1);   // each block belongs to one save
+
+        std::vector<uint8_t> huge((size_t)gci::kBlockSize * 4096, 0xFF);
+        gci::FormatTables(huge.data(), huge.size());
+        CHECK(!gci::ReadCard(huge.data(), huge.size(), got, notes));
+        CHECK(!gci::ReadCard(card.data(), gci::kBlockSize * 4, got, notes));
+    }
+
     // no temporary files left behind
     int tmp = 0;
     for (const auto& it : fs::directory_iterator(dir)) tmp += it.path().extension() == ".tmp";
