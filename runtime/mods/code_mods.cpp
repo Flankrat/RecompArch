@@ -61,6 +61,22 @@ bool EndsWith(const std::string& s, const char* e)
     return s.size() >= n && s.compare(s.size() - n, n, e) == 0;
 }
 
+// Whether a path mod.json names stays inside the mod's folder (tools/code_mods.py's inside_mod, the
+// same rule): no drive, no leading separator, no ".."
+bool InsideMod(const std::string& rel)
+{
+    if (rel.empty() || rel.find(':') != std::string::npos || rel.find('\0') != std::string::npos) return false;
+    if (rel.front() == '/' || rel.front() == '\\') return false;
+    for (size_t start = 0; start <= rel.size();)
+    {
+        size_t end = rel.find_first_of("/\\", start);
+        if (end == std::string::npos) end = rel.size();
+        if (rel.compare(start, end - start, "..") == 0) return false;
+        start = end + 1;
+    }
+    return true;
+}
+
 // What a patch in a mod is for (tools/code_mods.py's patch_kind, the same rules): main.dol
 // (named main.dol.<ext>, or an unnamed .bps/.ups at the top or in patches/), a module
 // (named after a .rel/.rso), another file (applied when the game loads it), or nothing
@@ -93,6 +109,11 @@ CodeModInfo CodeMods_Scan(const fs::path& modDir)
     CodeModInfo info;
     std::set<std::string> named;   // code parts: paths inside the mod, '/'-separated
     auto add = [&](const std::string& rel, const std::string& what) {
+        if (!InsideMod(rel))   // (only mod.json can name such a path: the build refuses the mod)
+        {
+            info.unsupported.push_back(rel);
+            return;
+        }
         if (named.insert(rel).second) info.parts.push_back(what + " " + rel);
     };
 
