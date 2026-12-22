@@ -36,6 +36,8 @@
 #include "platform/embed.h"
 #include "report_send.h"
 #include "install/title_db.h"
+#include "install/player_key.h"
+#include "install/xex_plain.h"
 #include <algorithm>
 #include <clocale>
 #include <cstdint>
@@ -272,6 +274,11 @@ int main(int argc, char** argv)
 #endif
 
     LocalGames_SetHubDir(Platform_UserDir());
+#if defined(__linux__) && !defined(__ANDROID__)
+    // the player's key files (keys/): the same folder as before, except where the program's own is
+    // read-only (an AppImage), where a key couldn't be kept
+    PlayerKey_SetFolder(Platform_UserDir());
+#endif
 
     // --send-report <folder> [note]: send a crash report and quit
     if (argc >= 3 && std::strcmp(argv[1], "--send-report") == 0)
@@ -482,7 +489,11 @@ int main(int argc, char** argv)
             External_RunProgram(*release, dataDir, hubChild, error);
             FATAL("{}", error);
         }
-        std::string why;
+        // (an Xbox 360 game an older version installed: its program is stored decrypted first,
+        // install/xex_plain.h; the hub has asked for the key by now)
+        std::string why, note;
+        if (!Xex_PrepareInstall(dataDir, why, &note)) FATAL("{} can't be played: {}", info.title, why);
+        if (!note.empty()) LOG_WARN("{}: {}", info.title, note);
         libraryFamily = FamilyHost_LoadLibrary(External_FamilyPath(info), External_CoreDir(info), why);
         if (!libraryFamily)
             FATAL("{} can't be played: its game library {}. Build the game again (Build in the hub's game list, or "

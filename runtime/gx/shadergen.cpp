@@ -4,11 +4,17 @@
 // key is decoded here in C++, so the HLSL a generator writes already has each per-key choice made:
 // it holds no branches on GX state, only the arithmetic one state needs plus whatever depends on the
 // vertex or the pixel.
+//
+// Two languages come out of the same generator (shader_language.h): HLSL, and GLSL when the backend
+// takes its shaders natively. A "ShaderIsGlsl()" below is a place where they differ.
 #include "shadergen.h"
+#include "gfx.h"
+#include "shader_language.h"
 #include "vertex_loader.h"
 
 #include <algorithm>
 #include <cstdio>
+#include <cstring>
 #include <utility>
 #include <vector>
 
@@ -158,9 +164,13 @@ int AlphaTestPretest(uint32_t alphaFunc)
 std::string PixelLightingHLSL()
 {
     // real loops for the lights (inlined copies made pixel shaders slow to compile)
-    std::string lightingBlock = "#define LIGHT_LOOP [loop]\n"
-                                "Buffer<float> xf : register(t8);\n" SHARED_XF_READ_HELPERS_HLSL;
-    lightingBlock += kGxLightingHLSL;
+    std::string lightingBlock;
+    if (ShaderIsGlsl())   // (GLSL's loops are real loops as they are)
+        lightingBlock = "#define LIGHT_LOOP\n" + GlslXfBuffer(false) + SHARED_XF_READ_HELPERS_GLSL;
+    else
+        lightingBlock = "#define LIGHT_LOOP [loop]\n"
+                        "Buffer<float> xf : register(t8);\n" SHARED_XF_READ_HELPERS_HLSL;
+    lightingBlock += ShaderText(kGxLightingHLSL);
     lightingBlock +=
         "\n"
         "void PixelLighting(inout float4 col0, inout float4 col1, float3 normal, float3 viewPos)\n"
@@ -303,6 +313,41 @@ const char* const kManualSamplingHLSL =
     "    return sampledColor;\n"
     "}\n";
 
+// The same in GLSL: only the reads differ (each call has its own texture as a parameter, so no switch)
+const char* const kManualReadsGLSL =
+    "int4 manualTexelRead(TEXTURE_TYPE map, int2 texelPosition, int level)\n"
+    "{\n"
+    "    return int4(round(texelFetch(map, texelPosition, level) * 255.0));\n"
+    "}\n"
+    "uint3 manualTextureSize(TEXTURE_TYPE map)\n"
+    "{\n"
+    "    return uint3(uint2(textureSize(map, 0)), uint(textureQueryLevels(map)));\n"
+    "}\n";
+
+void replaceAll(std::string& text, const std::string& from, const std::string& to)
+{
+    for (size_t at = text.find(from); at != std::string::npos; at = text.find(from, at + to.size())) text.replace(at, from.size(), to);
+}
+
+// kManualSamplingHLSL with kManualReadsGLSL in place of its two switch functions
+const char* manualSamplingGLSL()
+{
+    static const std::string text = [] {
+        std::string glsl = kManualSamplingHLSL;
+        const size_t readsStart = glsl.find("int4 manualTexelRead("), readsEnd = glsl.find("int4 manualSampleNearest(");
+        glsl.replace(readsStart, readsEnd - readsStart, kManualReadsGLSL);
+        const size_t samplersStart = glsl.find("int4 manualSampleNearest(");
+        std::string samplers = glsl.substr(samplersStart);
+        replaceAll(samplers, "Nearest(uint textureMap", "Nearest(TEXTURE_TYPE map");
+        replaceAll(samplers, "Linear(uint textureMap", "Linear(TEXTURE_TYPE map");
+        replaceAll(samplers, "textureSampleManual(uint textureMap", "textureSampleManual(TEXTURE_TYPE map, uint textureMap");
+        for (const char* function : {"manualTexelRead(", "manualTextureSize(", "manualSampleNearest(", "manualSampleLinear("})
+            replaceAll(samplers, std::string(function) + "textureMap", std::string(function) + "map");
+        return glsl.substr(0, samplersStart) + samplers;
+    }();
+    return text.c_str();
+}
+
 const char* const kTevRegisterNames[4] = {"tevPrevious", "tevColor0", "tevColor1", "tevColor2"};
 const int kKonstFractionTable[8] = {255, 223, 191, 159, 128, 96, 64, 32};
 
@@ -342,6 +387,27 @@ CombinerFields decodeAlphaCombiner(uint32_t word)
     fields.operandA = bitField(word, 13, 3);
     decodeCombinerControl(fields, word);
     return fields;
+}
+
+// A float made an int the way Direct3D does it, saturating (shader_language.cpp toInt): HLSL's own
+// conversion, a function in GLSL. Only for values that can be out of range; a colour never is.
+const char* toIntText(const char* hlslType)
+{
+    if (!ShaderIsGlsl()) return hlslType;
+    if (std::strcmp(hlslType, "int2") == 0) return "toInt2";
+    return std::strcmp(hlslType, "int3") == 0 ? "toInt3" : "toInt";
+}
+
+// One texture read of a stage: the map is known here, so GLSL names the map's texture itself (HLSL
+// goes through a switch that its compiler resolves; a GLSL driver would have to do that for each
+// read in each pipeline it makes)
+std::string textureReadText(const PSKey& key, uint32_t textureMap, const std::string& coordinateText)
+{
+    const bool manual = (key.flags & PSF_MANUAL_SAMPLING) != 0;
+    const std::string map = std::to_string(textureMap);
+    if (!ShaderIsGlsl()) return std::string(manual ? "textureSampleManual(" : "textureSampleNormalPath(") + map + "u, " + coordinateText + ")";
+    if (manual) return "textureSampleManual(tex" + map + ", " + map + "u, " + coordinateText + ")";
+    return "int4(round(texture(SAMPLED(" + map + "), textureCoordinateNormalPath(" + map + "u, " + coordinateText + ")) * 255.0))";
 }
 
 // ".xyzw"-style swizzle that applies swap table `swapTable` (two KSEL words per table).
@@ -461,6 +527,9 @@ std::string colorCombineText(const CombinerFields& fields)
 {
     if (fields.bias != 3) return regularCombineText(fields, ".rgb");
     const std::string relation = fields.operation ? " == " : " > ";
+    if (fields.scale == 3 && ShaderIsGlsl())   // (GLSL compares vectors with functions, and mix() is its select)
+        return std::string("tevInputD.rgb + mix(int3(0, 0, 0), tevInputC.rgb, ") + (fields.operation ? "equal" : "greaterThan") +
+               "(tevInputA.rgb, tevInputB.rgb))";
     if (fields.scale == 3) return "tevInputD.rgb + ((tevInputA.rgb" + relation + "tevInputB.rgb) ? tevInputC.rgb : int3(0, 0, 0))";
     return "tevInputD.rgb + ((" + compareOperandText("tevInputA", fields.scale) + relation + compareOperandText("tevInputB", fields.scale) +
            ") ? tevInputC.rgb : int3(0, 0, 0))";
@@ -499,9 +568,83 @@ std::string alphaComparisonText(uint32_t comparison, const char* referenceText)
     return std::string("tevPrevious.a") + kAlphaRelations[comparison] + referenceText;
 }
 
+// GLSL has no semantics on struct members and no arguments to main(): the inputs and outputs are
+// global variables. The generated code keeps its structs (a function gxPixelMain), and main() copies
+// between them and the variables, so the code itself is the same in both languages.
+void writePixelInterfaceGlsl(ShaderTextBuilder& text, const PSKey& key, const PixelCounts& counts)
+{
+    const bool pixelLightingFlag = (key.flags & PSF_PIXEL_LIGHTING) != 0;
+    auto addInput = [&text](uint32_t location, const char* type, const std::string& name) {
+        text.addLine("layout(location = ", location, ") ", g_interpModifier, "in ", type, " ", name, ";");
+    };
+    addInput(kGlslVaryingColor0, "float4", "inChannelColor0");
+    addInput(kGlslVaryingColor0 + 1, "float4", "inChannelColor1");
+    addInput(kGlslVaryingClipPosition, "float4", "inGxClipPosition");
+    if (pixelLightingFlag)
+    {
+        addInput(kGlslVaryingNormal, "float3", "inLightingNormal");
+        addInput(kGlslVaryingViewPosition, "float3", "inLightingViewPosition");
+    }
+    for (uint32_t coordinateIndex = 0; coordinateIndex < counts.texgenCount; ++coordinateIndex)
+        addInput(kGlslVaryingTexture0 + coordinateIndex, "float3", indexedName("inGeneratedCoordinate", coordinateIndex));
+    const char* const targetType = (key.flags & PSF_UINT_OUT) ? "uint4" : "float4";
+    if (g_glslDualSource)
+    {
+        text.addLine("layout(location = 0, index = 0) out ", targetType, " outTargetColor;");
+        text.addLine("layout(location = 0, index = 1) out float4 outSecondBlendSource;");
+    }
+    else
+        text.addLine("layout(location = 0) out ", targetType, " outTargetColor;");
+
+    text.addLine("struct PixelInput");
+    text.addLine("{");
+    text.addLine("    float4 rasterPosition;");
+    text.addLine("    float4 channelColor0;");
+    text.addLine("    float4 channelColor1;");
+    text.addLine("    float4 gxClipPosition;");
+    if (pixelLightingFlag) text.addLine("    float3 lightingNormal;\n    float3 lightingViewPosition;");
+    for (uint32_t coordinateIndex = 0; coordinateIndex < counts.texgenCount; ++coordinateIndex)
+        text.addLine("    float3 generatedCoordinate", coordinateIndex, ";");
+    text.addLine("};");
+    text.addLine("struct PixelOutput");
+    text.addLine("{");
+    text.addLine("    ", targetType, " targetColor;");
+    text.addLine("    float4 secondBlendSource;");
+    if (key.perPixelDepth != 0) text.addLine("    float pixelDepth;");
+    text.addLine("};");
+}
+
+void writePixelMainGlsl(ShaderTextBuilder& text, const PSKey& key, const PixelCounts& counts)
+{
+    text.addLine("void main()");
+    text.addLine("{");
+    text.addLine("    PixelInput pixelInput;");
+    text.addLine("    pixelInput.rasterPosition = gl_FragCoord;");
+    text.addLine("    pixelInput.channelColor0 = inChannelColor0;");
+    text.addLine("    pixelInput.channelColor1 = inChannelColor1;");
+    text.addLine("    pixelInput.gxClipPosition = inGxClipPosition;");
+    if (key.flags & PSF_PIXEL_LIGHTING)
+    {
+        text.addLine("    pixelInput.lightingNormal = inLightingNormal;");
+        text.addLine("    pixelInput.lightingViewPosition = inLightingViewPosition;");
+    }
+    for (uint32_t coordinateIndex = 0; coordinateIndex < counts.texgenCount; ++coordinateIndex)
+        text.addLine("    pixelInput.generatedCoordinate", coordinateIndex, " = inGeneratedCoordinate", coordinateIndex, ";");
+    text.addLine("    PixelOutput pixelOutput = gxPixelMain(pixelInput);");
+    text.addLine("    outTargetColor = pixelOutput.targetColor;");
+    if (g_glslDualSource) text.addLine("    outSecondBlendSource = pixelOutput.secondBlendSource;");
+    if (key.perPixelDepth != 0) text.addLine("    gl_FragDepth = pixelOutput.pixelDepth;");
+    text.addLine("}");
+}
+
 void writePixelInterface(ShaderTextBuilder& text, const PSKey& key, const PixelCounts& counts)
 {
     const bool pixelLightingFlag = (key.flags & PSF_PIXEL_LIGHTING) != 0;
+    if (ShaderIsGlsl())
+    {
+        writePixelInterfaceGlsl(text, key, counts);
+        return;
+    }
     text.addLine("struct PixelInput");
     text.addLine("{");
     text.addLine("    float4 rasterPosition : SV_Position;");
@@ -535,7 +678,37 @@ const HelperFunction kPixelHelpers[] = {
     {"textureSampleNormalPath", SHARED_SAMPLE_NORMAL_PATH_HLSL, true},
     {"textureSampleManual", kManualSamplingHLSL, true},
 };
-constexpr uint32_t kPixelHelperIntegerDot4 = 1u << 4;
+constexpr uint32_t kPixelHelperIntegerDot4 = 1u << 4;   // (in both lists)
+
+std::string pixelHelpersFor(const std::string& shaderCode, uint32_t requestedHelpers)
+{
+    if (!ShaderIsGlsl()) return helpersCalledBy(shaderCode, kPixelHelpers, std::size(kPixelHelpers), requestedHelpers);
+    static const HelperFunction kPixelHelpersGlsl[] = {
+        {"pick4", SHARED_PICK4_HLSL, true},
+        {"ipick4", SHARED_IPICK4_HLSL, true},
+        {"ipick3", SHARED_IPICK3_HLSL, true},
+        {"idot", SHARED_IDOT3_HLSL, true},
+        {"idot", SHARED_IDOT4_HLSL, false},
+        {"textureCoordinateNormalPath", SHARED_TEXTURE_COORDINATE_GLSL, true},
+        {"textureSampleManual", manualSamplingGLSL(), true},
+    };
+    return helpersCalledBy(shaderCode, kPixelHelpersGlsl, std::size(kPixelHelpersGlsl), requestedHelpers);
+}
+
+// The texture maps a key's generated code reads (textureReadText's calls)
+uint32_t texturesRead(const PSKey& key, const PixelCounts& counts, uint32_t stageCount)
+{
+    if (counts.texgenCount == 0) return 0;
+    uint32_t maps = 0;
+    for (uint32_t indirectIndex = 0; indirectIndex < counts.indirectStageCount; ++indirectIndex)
+        maps |= 1u << bitField(key.indOrder, 6 * indirectIndex, 3);
+    for (uint32_t stageIndex = 0; stageIndex < stageCount; ++stageIndex)
+    {
+        const uint32_t orderField = bitField(key.tevOrder[stageIndex / 2], 12 * (stageIndex & 1), 12);
+        if (bitField(orderField, 6, 1)) maps |= 1u << bitField(orderField, 0, 3);
+    }
+    return maps;
+}
 
 // The z texture (P16: zTexType's operation field) changes the depth only when some TEV stage ran.
 bool depthTextureApplies(const PSKey& key, uint32_t stageCount)
@@ -543,12 +716,12 @@ bool depthTextureApplies(const PSKey& key, uint32_t stageCount)
     return bitField(key.zTexType, 2, 2) != 0 && stageCount > 0;
 }
 
-void writePixelDeclarations(ShaderTextBuilder& text, const PSKey& key)
+void writePixelDeclarations(ShaderTextBuilder& text, const PSKey& key, uint32_t textures)
 {
     const bool pixelLightingFlag = (key.flags & PSF_PIXEL_LIGHTING) != 0;
     const bool manualSamplingFlag = (key.flags & PSF_MANUAL_SAMPLING) != 0;
     text.addLine("// GX pixel shader, specialised for one TEV state");
-    text.addLine("cbuffer PixelConstants : register(b0)");
+    text.addLine(ShaderIsGlsl() ? GlslConstantBlock(false, "PixelConstants") : std::string("cbuffer PixelConstants : register(b0)"));
     text.addLine("{");
     text.addLine("    int4 colors[4];");
     text.addLine("    int4 konst[4];");
@@ -573,8 +746,13 @@ void writePixelDeclarations(ShaderTextBuilder& text, const PSKey& key)
     }
     if (manualSamplingFlag) text.addLine("    int4 texMode[8];");
     text.addLine("};");
-    text.addLine("Texture2D tex[8] : register(t0);");
-    text.addLine("SamplerState samp[8] : register(s0);");
+    if (ShaderIsGlsl())
+        text.addText(GlslTextures(textures));
+    else
+    {
+        text.addLine("Texture2D tex[8] : register(t0);");
+        text.addLine("SamplerState samp[8] : register(s0);");
+    }
     if (pixelLightingFlag) text.addLine(PixelLightingHLSL());
 }
 
@@ -586,12 +764,12 @@ void writeFixedPointCoordinates(ShaderTextBuilder& text, const PixelCounts& coun
         const std::string projectedName = indexedName("projectedCoordinate", coordinateIndex);
         text.addLine("    float3 ", inputName, " = pixelInput.generatedCoordinate", coordinateIndex, ";");
         text.addLine("    float2 ", projectedName, " = ", inputName, ".z == 0.0 ? ", inputName, ".xy : ", inputName, ".xy / ", inputName, ".z;");
-        text.addLine("    int2 fixedCoordinate", coordinateIndex, " = int2((", projectedName, " * float2(texDim[", coordinateIndex,
+        text.addLine("    int2 fixedCoordinate", coordinateIndex, " = ", toIntText("int2"), "((", projectedName, " * float2(texDim[", coordinateIndex,
                      "].zw)) * 128.0);");
     }
 }
 
-void writeIndirectLookups(ShaderTextBuilder& text, const PSKey& key, const PixelCounts& counts, const char* sampleFunction)
+void writeIndirectLookups(ShaderTextBuilder& text, const PSKey& key, const PixelCounts& counts)
 {
     for (uint32_t indirectIndex = 0; indirectIndex < counts.indirectStageCount; ++indirectIndex)
     {
@@ -599,14 +777,15 @@ void writeIndirectLookups(ShaderTextBuilder& text, const PSKey& key, const Pixel
         uint32_t indirectCoordinate = bitField(key.indOrder, 6 * indirectIndex + 3, 3);
         if (indirectCoordinate >= counts.texgenCount) indirectCoordinate = 0;
         if (counts.texgenCount > 0)
-            text.addLine("    int3 indirectValue", indirectIndex, " = ", sampleFunction, "(", indirectMap, "u, fixedCoordinate", indirectCoordinate,
-                         " >> indTexScale[", indirectIndex, "].xy).abg;");
+            text.addLine("    int3 indirectValue", indirectIndex, " = ",
+                         textureReadText(key, indirectMap, indexedName("fixedCoordinate", indirectCoordinate) + " >> indTexScale[" + std::to_string(indirectIndex) + "].xy"),
+                         ".abg;");
         else
             text.addLine("    int3 indirectValue", indirectIndex, " = int3(0, 0, 0);");
     }
 }
 
-void writeTevStage(ShaderTextBuilder& text, const PSKey& key, const PixelCounts& counts, uint32_t stageIndex, const char* sampleFunction)
+void writeTevStage(ShaderTextBuilder& text, const PSKey& key, const PixelCounts& counts, uint32_t stageIndex)
 {
     static const uint32_t kBumpAlphaShifts[4] = {0, 5, 4, 3};
     static const uint32_t kIndirectFormatShifts[4] = {0, 3, 4, 5};
@@ -684,7 +863,7 @@ void writeTevStage(ShaderTextBuilder& text, const PSKey& key, const PixelCounts&
     }
     if (textureEnable && counts.texgenCount > 0)
     {
-        text.addLine("        rawTextureColor = ", sampleFunction, "(", textureMap, "u, tevCoordinate);");
+        text.addLine("        rawTextureColor = ", textureReadText(key, textureMap, "tevCoordinate"), ";");
         text.addLine("        int4 textureColor = rawTextureColor", swapTableSwizzle(key, bitField(key.alphaComb[stageIndex], 2, 2)), ";");
     }
     else if (counts.texgenCount == 0)
@@ -738,11 +917,11 @@ void writeDepthValue(ShaderTextBuilder& text, const PSKey& key, uint32_t stageCo
     if (key.flags & PSF_ZFREEZE)
     {
         text.addLine("    float2 scaledPixelPosition = pixelInput.rasterPosition.xy * efbScale.xy;");
-        text.addLine("    depthValue = int((zSlope.z + zSlope.x * scaledPixelPosition.x) + zSlope.y * scaledPixelPosition.y);");
+        text.addLine("    depthValue = ", toIntText("int"), "((zSlope.z + zSlope.x * scaledPixelPosition.x) + zSlope.y * scaledPixelPosition.y);");
     }
     else
     {
-        text.addLine("    depthValue = int(depthParams.x) + int((pixelInput.gxClipPosition.z / pixelInput.gxClipPosition.w) * depthParams.y);");
+        text.addLine("    depthValue = int(depthParams.x) + ", toIntText("int"), "((pixelInput.gxClipPosition.z / pixelInput.gxClipPosition.w) * depthParams.y);");
     }
     text.addLine("    depthValue = clamp(depthValue, 0, 16777215);");
     const uint32_t depthTextureOperation = bitField(key.zTexType, 2, 2);
@@ -774,13 +953,13 @@ void writeFog(ShaderTextBuilder& text, const PSKey& key)
     if (fogRangeAdjust)
     {
         text.addLine("    float rangeOffset = (2.0 * (pixelInput.rasterPosition.x / fogF.w)) - 1.0 - fogF.z;");
-        text.addLine("    float rangeIndex = clamp(9.0 - abs(rangeOffset) * 9.0, 0.0, 9.0);");
+        text.addLine("    float rangeIndex = ", ShaderIsGlsl() ? "clampFloat" : "clamp", "(9.0 - abs(rangeOffset) * 9.0, 0.0, 9.0);");
         text.addLine("    uint rangeLower = uint(rangeIndex);");
         text.addLine("    uint rangeUpper = rangeLower + 1u;");
         text.addLine("    float rangeFactor = lerp(fogRange[rangeLower >> 2][rangeLower & 3u], fogRange[rangeUpper >> 2][rangeUpper & 3u], frac(rangeIndex));");
         text.addLine("    fogDepth = fogDepth * (sqrt(rangeOffset * rangeOffset + rangeFactor * rangeFactor) / rangeFactor);");
     }
-    text.addLine("    float fogAmount = clamp(fogDepth - fogF.y, 0.0, 1.0);");
+    text.addLine("    float fogAmount = ", ShaderIsGlsl() ? "clampFloat" : "clamp", "(fogDepth - fogF.y, 0.0, 1.0);");
     switch (fogFunction)
     {
     case 4: text.addLine("    fogAmount = 1.0 - exp2(-8.0 * fogAmount);"); break;
@@ -836,13 +1015,12 @@ std::string GeneratePixelShader(const PSKey& key)
     const PixelCounts counts{std::min(key.numTexGens, 8u), std::min(key.numIndStages, 4u)};
     const uint32_t stageCount = std::min(key.numTevStages, 16u);
     const bool earlyDepth = (key.flags & PSF_EARLY_Z) != 0 && key.perPixelDepth == 0;
-    const char* sampleFunction = (key.flags & PSF_MANUAL_SAMPLING) ? "textureSampleManual" : "textureSampleNormalPath";
 
     // The shader's own code first (interface and main), so the helpers it calls can be picked from it.
     ShaderTextBuilder text;
     writePixelInterface(text, key, counts);
-    if (earlyDepth) text.addLine("[earlydepthstencil]");
-    text.addLine("PixelOutput main(PixelInput pixelInput)");
+    if (earlyDepth) text.addLine(ShaderIsGlsl() ? "layout(early_fragment_tests) in;" : "[earlydepthstencil]");
+    text.addLine("PixelOutput ", ShaderIsGlsl() ? "gxPixelMain" : "main", "(PixelInput pixelInput)");
     text.addLine("{");
     text.addLine("    PixelOutput pixelOutput;");
     text.addLine("    float4 interpolatedColor0 = pixelInput.channelColor0;");
@@ -857,9 +1035,9 @@ std::string GeneratePixelShader(const PSKey& key)
     text.addLine("    int bumpAlpha = 0;");
     text.addLine("    int2 tevCoordinate = int2(0, 0);");
     writeFixedPointCoordinates(text, counts);
-    writeIndirectLookups(text, key, counts, sampleFunction);
+    writeIndirectLookups(text, key, counts);
     for (uint32_t stageIndex = 0; stageIndex < stageCount; ++stageIndex)
-        writeTevStage(text, key, counts, stageIndex, sampleFunction);
+        writeTevStage(text, key, counts, stageIndex);
     text.addLine("    tevPrevious = tevPrevious & 255;");
     writeAlphaTest(text, key, earlyDepth);
     text.addLine("    if (tevPrevious.a == 1) tevPrevious.a = 0;");
@@ -870,14 +1048,16 @@ std::string GeneratePixelShader(const PSKey& key)
     writeColorOutputs(text, key);
     text.addLine("    return pixelOutput;");
     text.addLine("}");
+    if (ShaderIsGlsl()) writePixelMainGlsl(text, key, counts);
     const std::string shaderCode = text.finish();
 
     // declarations, then only the helpers the code calls, then the code
     ShaderTextBuilder shader;
-    writePixelDeclarations(shader, key);
-    shader.addLine(helpersCalledBy(shaderCode, kPixelHelpers, std::size(kPixelHelpers),
-                                   depthTextureApplies(key, stageCount) ? kPixelHelperIntegerDot4 : 0u));
+    const uint32_t textures = texturesRead(key, counts, stageCount);
+    writePixelDeclarations(shader, key, textures);
+    shader.addLine(pixelHelpersFor(shaderCode, depthTextureApplies(key, stageCount) ? kPixelHelperIntegerDot4 : 0u));
     shader.addText(shaderCode);
+    if (ShaderIsGlsl()) return GlslShader(false, 0, textures, (key.flags & PSF_PIXEL_LIGHTING) != 0, shader.finish());
     return shader.finish();
 }
 
@@ -886,8 +1066,91 @@ namespace
 
 // ============================================================================ vertex shader
 
+// A vertex input the key has: its name in the struct, its type, its element number (gfx.h GfxVtx_*)
+struct VertexInputMember
+{
+    const char* type;
+    std::string name;
+    uint32_t element;
+};
+
+std::vector<VertexInputMember> vertexInputMembers(const VSKey& key)
+{
+    std::vector<VertexInputMember> members = {{"float3", "objectPosition", 0}};
+    if (key.components & VC_NRM) members.push_back({"float3", "objectNormal", 1});
+    if (key.components & VC_NBT)
+    {
+        members.push_back({"float3", "objectBinormal", 2});
+        members.push_back({"float3", "objectTangent", 3});
+    }
+    if (key.components & VC_COL0) members.push_back({"float4", "vertexColor0", 4});
+    if (key.components & VC_COL1) members.push_back({"float4", "vertexColor1", 5});
+    for (uint32_t coordinateIndex = 0; coordinateIndex < 8; ++coordinateIndex)
+        if (key.components & (VC_TEX0 << coordinateIndex))
+            members.push_back({"float2", indexedName("textureCoordinate", coordinateIndex), 6 + coordinateIndex});
+    members.push_back({"uint3", "matrixIndices", 14});
+    return members;
+}
+
+// The vertex shader's GLSL interface; as for the pixel shader, main() copies it to and from the
+// structs of the shared code (writePixelInterfaceGlsl).
+void writeVertexInterfaceGlsl(ShaderTextBuilder& text, const VSKey& key, uint32_t texgenCount)
+{
+    const std::vector<VertexInputMember> members = vertexInputMembers(key);
+    for (const VertexInputMember& member : members)
+        text.addLine("layout(location = ", member.element, ") in ", member.type, " in_", member.name, ";");
+    text.addText(GlslVertexOutputs(texgenCount));
+    text.addLine("struct VertexInput");
+    text.addLine("{");
+    for (const VertexInputMember& member : members) text.addLine("    ", member.type, " ", member.name, ";");
+    text.addLine("};");
+    text.addLine("struct VertexOutput");
+    text.addLine("{");
+    text.addLine("    float4 clipSpacePosition;");
+    text.addLine("    float4 channelColor0;");
+    text.addLine("    float4 channelColor1;");
+    text.addLine("    float4 gxClipPosition;");
+    if (g_pixelLighting) text.addLine("    float3 lightingNormal;\n    float3 lightingViewPosition;");
+    for (uint32_t coordinateIndex = 0; coordinateIndex < texgenCount; ++coordinateIndex)
+        text.addLine("    float3 generatedCoordinate", coordinateIndex, ";");
+    if (g_gxClipDistance) text.addLine("    float2 clipDistances;");
+    text.addLine("};");
+}
+
+void writeVertexMainGlsl(ShaderTextBuilder& text, const VSKey& key, uint32_t texgenCount)
+{
+    text.addLine("void main()");
+    text.addLine("{");
+    text.addLine("    VertexInput vertexInput;");
+    for (const VertexInputMember& member : vertexInputMembers(key)) text.addLine("    vertexInput.", member.name, " = in_", member.name, ";");
+    text.addLine("    VertexOutput vertexOutput = gxVertexMain(vertexInput);");
+    text.addLine("    gl_Position = vertexOutput.clipSpacePosition;");
+    if (g_shaderLanguage == ShaderLanguage::GlslVulkan) text.addLine("    gl_PointSize = 1.0;");   // (Vulkan's points need one)
+    text.addLine("    outChannelColor0 = vertexOutput.channelColor0;");
+    text.addLine("    outChannelColor1 = vertexOutput.channelColor1;");
+    text.addLine("    outGxClipPosition = vertexOutput.gxClipPosition;");
+    if (g_pixelLighting)
+    {
+        text.addLine("    outLightingNormal = vertexOutput.lightingNormal;");
+        text.addLine("    outLightingViewPosition = vertexOutput.lightingViewPosition;");
+    }
+    for (uint32_t coordinateIndex = 0; coordinateIndex < texgenCount; ++coordinateIndex)
+        text.addLine("    outGeneratedCoordinate", coordinateIndex, " = vertexOutput.generatedCoordinate", coordinateIndex, ";");
+    if (g_gxClipDistance)
+    {
+        text.addLine("    gl_ClipDistance[0] = vertexOutput.clipDistances.x;");
+        text.addLine("    gl_ClipDistance[1] = vertexOutput.clipDistances.y;");
+    }
+    text.addLine("}");
+}
+
 void writeVertexInterface(ShaderTextBuilder& text, const VSKey& key, uint32_t texgenCount)
 {
+    if (ShaderIsGlsl())
+    {
+        writeVertexInterfaceGlsl(text, key, texgenCount);
+        return;
+    }
     text.addLine("struct VertexInput");
     text.addLine("{");
     text.addLine("    float3 objectPosition : POSITION;");
@@ -931,14 +1194,31 @@ const HelperFunction kVertexHelpers[] = {
     {"pick4", SHARED_PICK4_HLSL, true},
 };
 
+const HelperFunction kVertexHelpersGlsl[] = {
+    {"nrow", SHARED_NROW_GLSL, true},
+    {"xf3", SHARED_XF3_HLSL, true},
+    {"xrow", SHARED_XROW_GLSL, true},
+    {"xfu", SHARED_XFU_GLSL, true},
+    {"isNaN", SHARED_ISNAN_HLSL, true},
+    {"pick4", SHARED_PICK4_HLSL, true},
+};
+
 // The XF buffer, the helpers `shaderCode` calls and the constant block.
 void writeVertexDeclarations(ShaderTextBuilder& text, const std::string& shaderCode)
 {
     text.addLine("// GX vertex shader, specialised for one transform and lighting state");
-    text.addLine(SHARED_VERTEX_XF_BUFFER_HLSL, helpersCalledBy(shaderCode, kVertexHelpers, std::size(kVertexHelpers), 0u));
-    text.addLine("cbuffer VertexConstants : register(b0)");
+    if (ShaderIsGlsl())
+    {
+        text.addLine(GlslXfBuffer(true), helpersCalledBy(shaderCode, kVertexHelpersGlsl, std::size(kVertexHelpersGlsl), 0u));
+        text.addLine(GlslConstantBlock(true, "VertexConstants"));
+    }
+    else
+    {
+        text.addLine(SHARED_VERTEX_XF_BUFFER_HLSL, helpersCalledBy(shaderCode, kVertexHelpers, std::size(kVertexHelpers), 0u));
+        text.addLine("cbuffer VertexConstants : register(b0)");
+    }
     text.addLine("{");
-    text.addLine("    row_major float4x4 proj;");
+    text.addLine(ShaderIsGlsl() ? "    float4 proj[4];" : "    row_major float4x4 proj;");   // (GLSL: the matrix's rows)
     text.addLine("    float4 depth;");
     text.addLine("    int4 materials[4];");
     text.addLine("    float4 pixelOffset;");
@@ -963,7 +1243,8 @@ void writeVertexTransforms(ShaderTextBuilder& text, const VSKey& key)
     if (hasNormal)
         text.addLine("    float3 rawNormal = vertexInput.objectNormal;");
     else
-        text.addLine("    float3 rawNormal = any(cachedNormal.xyz != 0.0) ? cachedNormal.xyz : float3(0.0, 0.0, 1.0);");
+        text.addLine("    float3 rawNormal = ", ShaderIsGlsl() ? "any(notEqual(cachedNormal.xyz, float3(0.0, 0.0, 0.0)))" : "any(cachedNormal.xyz != 0.0)",
+                     " ? cachedNormal.xyz : float3(0.0, 0.0, 1.0);");
     text.addLine("    float3 rawTangent = ", hasNbt ? "vertexInput.objectTangent" : "cachedTangent.xyz", ";");
     text.addLine("    float3 rawBinormal = ", hasNbt ? "vertexInput.objectBinormal" : "cachedBinormal.xyz", ";");
     text.addLine("    uint normalMatrixWord = 256u + 3u * (positionRow & 31u);");
@@ -1004,8 +1285,10 @@ void writeLightContribution(ShaderTextBuilder& text, const std::string& sumName,
         text.addLine("        float lightDistance = sqrt(squaredDistance);");
         text.addLine("        lightDirection = lightDirection / lightDistance;");
         text.addLine("        float attenuation = max(0.0, dot(lightDirection, xf3(", xfWord(13), ")));");
-        text.addLine("        attenuation = max(0.0, xf[", xfWord(4), "] + xf[", xfWord(5), "] * attenuation + xf[", xfWord(6),
-                     "] * attenuation * attenuation) / dot(xf3(", xfWord(7), "), float3(1.0, lightDistance, squaredDistance));");
+        const char* const readOpen = ShaderIsGlsl() ? "xfWord(" : "xf[";
+        const char* const readClose = ShaderIsGlsl() ? ")" : "]";
+        text.addLine("        attenuation = max(0.0, ", readOpen, xfWord(4), readClose, " + ", readOpen, xfWord(5), readClose, " * attenuation + ",
+                     readOpen, xfWord(6), readClose, " * attenuation * attenuation) / dot(xf3(", xfWord(7), "), float3(1.0, lightDistance, squaredDistance));");
     }
     else   // none or directional: no attenuation; the direction matters only to a diffuse function
     {
@@ -1029,9 +1312,9 @@ void writeLightContribution(ShaderTextBuilder& text, const std::string& sumName,
     text.addLine("        int4 lightColorValue = int4(lightColorWord >> 24, (lightColorWord >> 16) & 255u, (lightColorWord >> 8) & 255u, "
                  "lightColorWord & 255u);");
     if (alphaPart)
-        text.addLine("        ", sumName, ".a += int(round(lightFactor * float(lightColorValue.a)));");
+        text.addLine("        ", sumName, ".a += ", toIntText("int"), "(round(lightFactor * float(lightColorValue.a)));");
     else
-        text.addLine("        ", sumName, ".rgb += int3(round(lightFactor * float3(lightColorValue.rgb)));");
+        text.addLine("        ", sumName, ".rgb += ", toIntText("int3"), "(round(lightFactor * float3(lightColorValue.rgb)));");
     text.addLine("    }");
 }
 
@@ -1193,7 +1476,11 @@ void writeTexgen(ShaderTextBuilder& text, const VSKey& key, uint32_t texgenIndex
 
 void writeProjectionAndExpansion(ShaderTextBuilder& text, uint32_t texgenCount)
 {
-    text.addLine("    float4 clipPosition = mul(proj, float4(viewPosition.xyz, 1.0));");
+    if (ShaderIsGlsl())   // (the rows' dot products, as Direct3D's compilers write the product)
+        text.addLine("    float4 clipPosition = float4(dot(proj[0], viewPosition), dot(proj[1], viewPosition), dot(proj[2], viewPosition), "
+                     "dot(proj[3], viewPosition));");
+    else
+        text.addLine("    float4 clipPosition = mul(proj, float4(viewPosition.xyz, 1.0));");
     text.addLine("    uint expansionBits = vertexInput.matrixIndices.z >> 8;");
     text.addLine("    if ((expansionBits & 12u) != 0u)");
     text.addLine("    {");
@@ -1250,7 +1537,7 @@ std::string GenerateVertexShader(const VSKey& key)
     // The shader's own code first (interface and main), so the helpers it calls can be picked from it.
     ShaderTextBuilder text;
     writeVertexInterface(text, key, texgenCount);
-    text.addLine("VertexOutput main(VertexInput vertexInput)");
+    text.addLine("VertexOutput ", ShaderIsGlsl() ? "gxVertexMain" : "main", "(VertexInput vertexInput)");
     text.addLine("{");
     text.addLine("    VertexOutput vertexOutput;");
     writeVertexTransforms(text, key);
@@ -1261,10 +1548,17 @@ std::string GenerateVertexShader(const VSKey& key)
     writeDepthAndPosition(text);
     text.addLine("    return vertexOutput;");
     text.addLine("}");
+    if (ShaderIsGlsl()) writeVertexMainGlsl(text, key, texgenCount);
     const std::string shaderCode = text.finish();
 
     ShaderTextBuilder shader;
     writeVertexDeclarations(shader, shaderCode);
     shader.addText(shaderCode);
+    if (ShaderIsGlsl())
+    {
+        uint32_t inputs = 0;
+        for (const VertexInputMember& member : vertexInputMembers(key)) inputs |= 1u << member.element;
+        return GlslShader(true, inputs, 0, true, shader.finish());
+    }
     return shader.finish();
 }

@@ -1,12 +1,12 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 # recomparch_game_icon(<target> <install dir> <out dir>): gives a game's program the game's own
-# picture as its icon (tools/game_icon.py: the Xbox 360 executable's title picture, the Xbox
-# executable's $$XTIMAGE, a GameCube/Wii banner). Used by the cores' programs (cores/x360,
+# picture as its icon (tools/game_icon.py: an Xbox 360 game's title picture, the Xbox
+# executable's $$XTIMAGE, a GameCube/Wii banner; a plain grey disc when it has none to read). Used by the cores' programs (cores/x360,
 # cores/xbox); the GameCube/Wii program gets it from tools/build_generated.py instead.
 # The picture is made at configure time into <out dir> (in the build folder: it is the game's
 # own picture, never committed). Windows: in the exe as resource 1 (enable_language(RC) at the
 # top of the calling project: CMake doesn't allow it inside a function); elsewhere next to
-# the program as <program>.png. Without Python or a readable picture the default icon stays.
+# the program as <program>.png. Without Python the default icon stays.
 function(recomparch_game_icon target install out)
     get_filename_component(root "${CMAKE_CURRENT_FUNCTION_LIST_DIR}/.." ABSOLUTE)
     find_package(Python3 COMPONENTS Interpreter QUIET)
@@ -14,7 +14,7 @@ function(recomparch_game_icon target install out)
         message(STATUS "${target}: no Python, so no icon from the game")
         return()
     endif()
-    execute_process(COMMAND "${Python3_EXECUTABLE}" "${root}/tools/game_icon.py" "${install}" "${out}"
+    execute_process(COMMAND "${Python3_EXECUTABLE}" "${root}/tools/game_icon.py" "${install}" "${out}" --or-placeholder
                     RESULT_VARIABLE r OUTPUT_VARIABLE o ERROR_VARIABLE e OUTPUT_STRIP_TRAILING_WHITESPACE)
     if(r OR NOT EXISTS "${out}/icon.ico")
         message(STATUS "${target}: no icon from the game (${e})")

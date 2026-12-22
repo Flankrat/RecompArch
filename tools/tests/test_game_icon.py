@@ -148,15 +148,6 @@ class IconTest(unittest.TestCase):
 
 
 class XboxPictureTest(unittest.TestCase):
-    def test_aes(self):
-        import aes
-        self.assertTrue(aes.selftest())                  # FIPS-197 C.1
-        # CBC: the second block XORs with the first ciphertext block, so it decrypts alone
-        key, iv = bytes(range(16)), bytes(16)
-        c = bytes.fromhex('69c4e0d86a7b0430d8cdb78070b4c55a') * 2
-        both = aes.decrypt_cbc(key, iv, c)
-        self.assertEqual(aes.decrypt_cbc(key, c[:16], c[16:]), both[16:])
-
     def test_png_round_trip(self):
         rows = [[(x * 40, y * 60, 7, 200 + x) for x in range(5)] for y in range(3)]
         self.assertEqual(gi.png_rows(gi.png(rows)), (5, 3, rows))
@@ -221,10 +212,63 @@ class XboxPictureTest(unittest.TestCase):
         finally:
             shutil.rmtree(os.path.dirname(path))   # this test's own temporary folder
 
-    def test_aes_pure_matches(self):
-        import aes
-        key, iv, data = bytes(range(16)), bytes(range(16, 32)), bytes(range(64))
-        self.assertEqual(aes.decrypt_cbc_pure(key, iv, data), aes.decrypt_cbc(key, iv, data))
+    def package(self, own=b'', title=b'', magic=b'PIRS'):
+        """An Xbox 360 content package's header with the two pictures (nothing after it)."""
+        d = bytearray(0xA000)
+        d[0:4] = magic
+        struct.pack_into('>II', d, 0x1712, len(own), len(title))
+        d[0x171A:0x171A + len(own)] = own
+        d[0x571A:0x571A + len(title)] = title
+        return bytes(d)
+
+    def folder(self, **files):
+        path = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, path)   # this test's own temporary folder
+        for name, data in files.items():
+            with open(os.path.join(path, name.replace('_', '.')), 'wb') as fp:
+                fp.write(data)
+        return path
+
+    def xex(self, encrypted, pic):
+        """A made-up, uncompressed default.xex whose title resource is an XDBF with pic."""
+        xdbf = (b'XDBF' + struct.pack('>IIIII', 0x10000, 1, 1, 0, 0) + struct.pack('>HQII', 2, 0x8000, 0, len(pic)) + pic)
+        res_ptr, exec_ptr, fmt_ptr, sec_off, data_off, base = 0x80, 0xA0, 0xC0, 0x100, 0x400, 0x82000000
+        d = bytearray(data_off)
+        struct.pack_into('>4sIIIII', d, 0, b'XEX2', 0, data_off, 0, sec_off, 3)
+        struct.pack_into('>IIIIII', d, 0x18, 0x2FF, res_ptr, 0x3FF, fmt_ptr, 0x40006, exec_ptr)
+        struct.pack_into('>I8sII', d, res_ptr, 20, b'11223344', base + 0x20, len(xdbf))
+        struct.pack_into('>I', d, exec_ptr + 12, 0x11223344)
+        struct.pack_into('>IHH', d, fmt_ptr, 8, int(encrypted), 0)
+        struct.pack_into('>I', d, sec_off + 0x110, base)
+        return bytes(d) + bytes(0x20) + xdbf
+
+    def test_xbox360_picture_from_nxeart(self):
+        red, blue = (gi.png([[c] * 4 for _ in range(4)]) for c in ((255, 0, 0, 255), (0, 0, 255, 255)))
+        # the title's picture before the package's own; nothing of default.xex is read
+        path = self.folder(default_xex=b'XEX2', nxeart=self.package(own=blue, title=red))
+        w, h, rows = gi.game_picture(path)
+        self.assertEqual((w, h, rows[0][0]), (4, 4, (255, 0, 0, 255)))
+        path = self.folder(default_xex=b'XEX2', NXEART=self.package(own=blue, magic=b'LIVE'))
+        self.assertEqual(gi.game_picture(path)[2][0][0], (0, 0, 255, 255))
+
+    def test_xbox360_picture_from_a_plain_executable(self):
+        green = gi.png([[(0, 255, 0, 255)] * 4 for _ in range(4)])
+        for files in ({}, {'nxeart': self.package()}, {'nxeart': b'PIRS'}, {'nxeart': b'?' * 0xA000}):
+            path = self.folder(default_xex=self.xex(False, green), **files)
+            self.assertEqual(gi.game_picture(path)[2][3][3], (0, 255, 0, 255))
+
+    def test_encrypted_executable_is_not_read(self):
+        path = self.folder(default_xex=self.xex(True, gi.png([[(0, 255, 0, 255)] * 4 for _ in range(4)])))
+        with self.assertRaisesRegex(gi.IconError, 'encrypted'):
+            gi.game_picture(path)
+        out = os.path.join(path, 'out')
+        self.assertEqual(gi.main([path, out]), 1)
+        self.assertFalse(os.path.exists(out))          # an earlier picture stays as it is
+        self.assertEqual(gi.main([path, out, '--or-placeholder']), 0)
+        with open(os.path.join(out, 'icon.png'), 'rb') as fp:
+            w, h, rows = gi.png_rows(fp.read())
+        self.assertEqual((w, h), (256, 256))
+        self.assertEqual((rows[0][0][3], rows[128][128][3], rows[128][40][3]), (0, 0, 255))   # a disc with a hole
 
 
 if __name__ == '__main__':
