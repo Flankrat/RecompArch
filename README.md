@@ -236,6 +236,10 @@ Wii U". It needs no driver: Windows' own works. An adapter already set up for Do
 Zadig's WinUSB driver works as it is. Steam's GameCube controller support and a running
 Dolphin hold the adapter for themselves, so turn that off or close Dolphin first.
 
+**Easier presses**: in a controller's mapping window (Options > Controllers > Configure),
+right-click a button to have holding it press it again and again, or to have one press hold it
+until the next. **Rumble strength** is in the settings, Input.
+
 In GameCube and Wii games:
 
 * **View (Back) or F1** opens the settings over the running game; **View + Start** (or H)

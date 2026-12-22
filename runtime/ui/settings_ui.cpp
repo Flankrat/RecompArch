@@ -1003,6 +1003,10 @@ void DrawControlsPane(SettingsHost host)
     Config& c = g_config;
     ImGui::SeparatorText("Controller");
     Check(host, "Rumble", c.rumble, false, "Lets the controller vibrate whenever the game asks for rumble.");
+    ImGui::BeginDisabled(!c.rumble);
+    IntSlider(host, "Rumble strength", c.rumbleStrength, 10, 100, "%d%%",
+              "How strong it is. A real Wii Remote and a controller on the GameCube adapter only know on and off.");
+    ImGui::EndDisabled();
     if (g_uiAllConsoles)
     {
         ImGui::Spacing();

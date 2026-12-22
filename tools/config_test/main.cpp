@@ -10,6 +10,7 @@
 #include "consoles.h"
 #include "credits.h"
 #include "ui/found_games.h"
+#include "input/press_mode.h"
 #include "family/family_settings.h"
 
 #include <cstdio>
@@ -57,6 +58,39 @@ static bool SamePath(const std::string& a, const fs::path& b)
 // ---- round trips (relicense unit B6): every setting survives Config_Text -> Config_ParseText,
 // the read rules of each key (clamps, value names, old keys) and the line format other readers
 // rely on (the Android app, tools/build_game_code.py). Written from the B6 interface note.
+
+// ---- easier ways to press a button (runtime/input/press_mode.h)
+static void PressModes()
+{
+    PressState n, r, k;
+    CHECK(PressMode_Apply(PressMode::Normal, n, 0.3f, 1) == 0.3f && !n.down);
+    // Repeat: while held, down and up in turn, starting down; asking twice changes nothing
+    int presses = 0;
+    float last = 0;
+    for (int i = 0; i < 60; i++)   // a second at 60 fps
+    {
+        const float v = PressMode_Apply(PressMode::Repeat, r, 1, 100 + i / 60.0);
+        if (i == 0) CHECK(v == 1);
+        CHECK(v == PressMode_Apply(PressMode::Repeat, r, 1, 100 + i / 60.0));
+        presses += v > 0 && last == 0;
+        last = v;
+    }
+    CHECK(presses == 10);
+    CHECK(PressMode_Apply(PressMode::Repeat, r, 0, 102) == 0 && PressMode_Apply(PressMode::Repeat, r, 1, 102.07) == 1);
+    presses = 0, last = 0;
+    PressState slow;
+    for (int i = 0; i < 30; i++)   // and at 30 fps
+    {
+        const float v = PressMode_Apply(PressMode::Repeat, slow, 1, 7 + i / 30.0);
+        presses += v > 0 && last == 0;
+        last = v;
+    }
+    CHECK(presses >= 9);
+    // Keep: held after letting go, until the next press
+    CHECK(PressMode_Apply(PressMode::Keep, k, 0, 1) == 0 && PressMode_Apply(PressMode::Keep, k, 1, 2) == 1);
+    CHECK(PressMode_Apply(PressMode::Keep, k, 1, 3) == 1 && PressMode_Apply(PressMode::Keep, k, 0, 4) == 1);
+    CHECK(PressMode_Apply(PressMode::Keep, k, 1, 5) == 0 && PressMode_Apply(PressMode::Keep, k, 0, 6) == 0);
+}
 
 // ---- what is found in an added folder (runtime/ui/found_games.h)
 static void FoundGames()
@@ -245,7 +279,7 @@ static bool SameConfig(const Config& x, const Config& y, std::string& out)
     SAME(gfxBackend); SAME(gpuThread); SAME(efbCopies); SAME(texturePack); SAME(texturePackDir);
     SAME(language); SAME(pauseOnFocusLoss); SAME(fullyNative); SAME(emulationSpeed); SAME(fastForwardSpeed);
     SAME(volume); SAME(dumpTextures); SAME(settingsVersion); SAME(checkUpdates); SAME(gameCovers); SAME(consoleList);
-    SAME(rumble); SAME(remoteSpeaker); SAME(wiimoteScan); SAME(dsuEnabled); SAME(dsuServers);
+    SAME(rumble); SAME(rumbleStrength); SAME(remoteSpeaker); SAME(wiimoteScan); SAME(dsuEnabled); SAME(dsuServers);
     SAME_ARR(controllerType, 4); SAME_ARR(wiimoteType, 4); SAME_ARR(padProfile, 4); SAME_ARR(wiimoteProfile, 4);
     SAME_ARR(xboxProfile, 4); SAME_ARR(bind, 12); SAME_ARR(keys, 21); SAME(gameOptions); SAME(dataDir);
     SAME(isoPath); SAME(modsDir); SAME(gbaBios); SAME_ARR(gbaRom, 4);
@@ -280,7 +314,7 @@ static Config Unusual()
     c.scaledEfbCopies = 1; c.shaderMode = 3; c.gfxBackend = "vulkan"; c.gpuThread = false; c.efbCopies = 2;
     c.texturePack = false; c.texturePackDir = "D:/packs"; c.language = 6; c.pauseOnFocusLoss = true;
     c.fullyNative = true; c.emulationSpeed = 250; c.fastForwardSpeed = 1000; c.volume = 0; c.dumpTextures = true;
-    c.settingsVersion = 5; c.checkUpdates = false; c.gameCovers = false; c.consoleList = false; c.rumble = false; c.remoteSpeaker = false;
+    c.settingsVersion = 5; c.checkUpdates = false; c.gameCovers = false; c.consoleList = false; c.rumble = false; c.rumbleStrength = 40; c.remoteSpeaker = false;
     c.wiimoteScan = true; c.dsuEnabled = true; c.dsuServers = "10.0.0.2:26760;10.0.0.3:26761";
     const int pads[4] = { 1, 5, 6, 7 }, remotes[4] = { 2, 3, 4, 0 };
     for (int i = 0; i < 4; i++)
@@ -706,7 +740,7 @@ static void GoldenDefaults()
         "logitech_mic4_volume = 0\n" "usb_passthrough_devices =\n"
         "usb_passthrough_disguise_playstation = true\n" "volume = 100\n" "dump_textures = false\n"
         "check_updates = true\n" "game_covers = true\n" "console_list = true\n" "settings_version = 4\n" "[Input]\n"
-        "rumble = true\n" "remote_speaker = true\n" "wiimote_scan = false\n" "dsu_enabled = false\n"
+        "rumble = true\n" "rumble_strength = 100\n" "remote_speaker = true\n" "wiimote_scan = false\n" "dsu_enabled = false\n"
         "dsu_servers = 127.0.0.1:26760\n" "controller1 = auto\n" "controller2 = auto\n"
         "controller3 = auto\n" "controller4 = auto\n" "wiimote1 = auto\n" "wiimote2 = auto\n"
         "wiimote3 = auto\n" "wiimote4 = auto\n" "gcpad_profile1 =\n" "gcpad_profile2 =\n"
@@ -1040,6 +1074,7 @@ int main()
     ConsoleTable();
     CreditsText();
     FoundGames();
+    PressModes();
     RoundTrips(tmp);
     UnpinnedRules(tmp);
     GoldenDefaults();

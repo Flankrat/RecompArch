@@ -10,6 +10,7 @@
 
 #include <algorithm>
 #include <array>
+#include <chrono>
 #include <cmath>
 #include <cstdlib>
 #include <cstring>
@@ -73,6 +74,9 @@ std::string Text(const ControllerKind& k, const Mapping& m, const std::string& t
     s += std::format("custom = {}\ndevice = {}\n", m.custom ? "true" : "false", m.device);
     for (const MapSetting& st : k.settings) s += std::format("{} = {}\n", st.key, Mapping_Setting(k, m, st.key));
     for (size_t i = 0; i < k.controls.size(); i++) s += std::format("{} = {}\n", k.controls[i].key, JoinBinds(m.bind[i]));
+    for (const auto& [c, mode] : m.press)
+        if (c >= 0 && c < (int)k.controls.size() && mode != PressMode::Normal)
+            s += std::format("{}.press = {}\n", k.controls[c].key, mode == PressMode::Repeat ? "repeat" : "keep");
     return s;
 }
 
@@ -102,7 +106,13 @@ bool Parse(const ControllerKind& k, const fs::path& file, Mapping& m)
         }
         if (isSetting) continue;
         for (size_t i = 0; i < k.controls.size(); i++)
-            if (key == k.controls[i].key)
+            if (key == std::string(k.controls[i].key) + ".press")
+            {
+                if (value == "repeat") m.press[(int)i] = PressMode::Repeat;
+                else if (value == "keep") m.press[(int)i] = PressMode::Keep;
+                else m.press.erase((int)i);
+            }
+            else if (key == k.controls[i].key)
             {
                 if (m.bind.size() <= i) m.bind.resize(k.controls.size());
                 m.bind[i] = SplitBinds(value);
@@ -313,7 +323,11 @@ float Mapping_Value(const Mapping& m, int control)
         }
         v = std::max(v, combo);
     }
-    return v;
+    auto mode = m.press.find(control);
+    if (mode == m.press.end()) return v;
+    const double now = std::chrono::duration<double>(std::chrono::steady_clock::now().time_since_epoch()).count();
+    std::lock_guard lk(s_mutex);
+    return PressMode_Apply(mode->second, (*m.pressed)[control], v, now);
 }
 
 float Mapping_Value(const ControllerKind& k, const Mapping& m, const char* key) { return Mapping_Value(m, Mapping_Control(k, key)); }

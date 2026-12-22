@@ -275,6 +275,7 @@ void MicIn_Close(MicIn*) {}
 bool Gamepad_FromAdapter(int) { return false; }
 void Gamepad_Poll(int, GamepadState& out) { out = GamepadState{}; }
 bool Gamepad_RumbleAllowed() { return false; }
+uint16_t Gamepad_RumbleStrength(int motor) { return (uint16_t)motor; }
 PadType Gamepad_Type(int port) { return port == 2 ? PadType::GameCube : PadType::None; }
 uint16_t GbaPad_Keys(int) { return 0; }
 bool GcAdapter_PortConnected(int, bool*) { return false; }

@@ -267,6 +267,7 @@ void ReadSetting(const std::string& section, const std::string& rawKey, const st
     else if (section == "input")
     {
         if (key == "rumble") c.rumble = ReadBool(v);
+        else if (key == "rumble_strength") c.rumbleStrength = ReadInt(v, 10, 100);
         else if (key == "remote_speaker") c.remoteSpeaker = ReadBool(v);
         else if (key == "wiimote_scan") c.wiimoteScan = ReadBool(v);
         else if (key == "dsu_enabled") c.dsuEnabled = ReadBool(v);
@@ -569,6 +570,7 @@ std::string Config_Text(const Config& c)
 
     w.Section("[Input]");
     w.Set("rumble", BoolText(c.rumble));
+    w.Set("rumble_strength", std::to_string(c.rumbleStrength));
     w.Set("remote_speaker", BoolText(c.remoteSpeaker));
     w.Set("wiimote_scan", BoolText(c.wiimoteScan));
     w.Comment("motion from DSU servers: host:port entries");

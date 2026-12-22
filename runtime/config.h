@@ -91,6 +91,7 @@ struct Config
 
     // ---- [Input]
     bool rumble = true;                  // controller vibration
+    int rumbleStrength = 100;            // how strong, in percent (10..100)
     bool remoteSpeaker = true;           // sound through the Wii Remote speaker
     bool wiimoteScan = false;            // look for real Wii Remotes
     bool dsuEnabled = false;             // motion from DSU (cemuhook) servers
