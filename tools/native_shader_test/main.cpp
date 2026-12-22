@@ -112,7 +112,7 @@ static void ParseForOpenGL(const Source& source)
     const bool ok = shader.parse(GetDefaultResources(), 450, ECoreProfile, false, true, EShMsgDefault);
     Check(ok, "OpenGL, " + source.name, ok ? "" : shader.getInfoLog());
     // (glslang takes Vulkan's descriptor sets in OpenGL's GLSL; drivers don't have to)
-    Check(source.text.find("set = ") == std::string::npos, "OpenGL without descriptor sets, " + source.name);
+    Check(source.text.find("(set = ") == std::string::npos && source.text.find(", set = ") == std::string::npos, "OpenGL without descriptor sets, " + source.name);
 }
 
 int main(int argc, char** argv)
