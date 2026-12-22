@@ -478,7 +478,7 @@ class Finder:
             if targets:
                 break
         else:
-            targets = None if call else self._unlimited(f, history, starts)
+            targets = None if call else self._unlimited(f, history, starts) or self._row(f, history, starts)
             if not targets and not call:
                 targets = [t for t in self.labels.get(f.key, ()) if not self._leaves(starts, f.entry, t)]
             if not targets:
@@ -564,6 +564,32 @@ class Finder:
             return None
         f.data |= read
         return targets
+
+    def _row(self, f, history, starts):
+        """ADD PC, PC, r, LSL #n without a limit: a jump into a row of steps written out one after the other
+        (a division bit by bit, a copy loop), further in for fewer steps. Every step up to the row's end."""
+        at, jump, _ = history[-1]
+        if f.thumb or jump.op != 'ADD' or jump.rn != PC or jump.rm in (None, PC) or jump.shift and (jump.shift[0] != 'lsl' or jump.shift[1] is None):
+            return None
+        size = 1 << jump.shift[1] if jump.shift else 4
+        for _, insn, _ in reversed(history[:-1]):           # (a step of three instructions: r + r * 2 before it)
+            if _writes(insn) >> jump.rm & 1:
+                if insn.op == 'ADD' and insn.rn == insn.rm and insn.shift and insn.shift[0] == 'lsl' and insn.shift[1]:
+                    size *= 1 + (1 << insn.shift[1])
+                break
+        if size & 3:
+            return None
+        first = to = at + 8
+        end = first + 4 * MAX_TABLE
+        kind = getattr(self.at(first, False), 'flow', None)
+        while to < end and not self._leaves(starts, f.entry, to):
+            insn = self.at(to, False)
+            if insn is None or not _is_ordinary(insn) or kind and insn.flow != kind:
+                break
+            to += 4
+            if not kind and insn.flow:                      # (the row ends in a jump or return, which is the last target)
+                break
+        return list(range(first, to, size)) if to - first >= 2 * size else None
 
     def _unlimited(self, f, history, starts):
         """A switch whose other cases the program's author ruled out has no comparison, only a table
@@ -710,7 +736,7 @@ class Finder:
         if entry & (1 if thumb else 3) or not self.image.is_code(entry):
             return None
         first = self.at(entry, thumb)
-        if first is None or not first.regular or first.word == 0 or first.cond != ALWAYS:
+        if first is None or not first.regular or _is_filler(first.word) or first.cond != ALWAYS:
             return None
         f = self.walk(entry, thumb, starts)
         if f.bad or len(f.code) < 1 or not self._ends(f):
@@ -842,11 +868,51 @@ def discover(image, entries, arch, pointers=True, gaps=True, hints=(), progress=
 
     if gaps:
         _fill_gaps(program, finder, starts, add, settle)
+    _join(program, finder, starts, settle)
     program.without_code = {key for key, f in program.functions.items() if not f.code}
     for key in program.without_code:
         del program.functions[key], program.found_by[key]
     _find_doors(program)
     return program
+
+
+def _join(program, finder, starts, settle):
+    """A number that happens to look like a pointer can put a start into a function's middle; a jump back from
+    there makes another one, and so on, until the function lies there in pieces, its switches
+    unexplained. So in the end every function that is certainly one (called, or named by a table) is followed once
+    more past the starts that only a jump or a pointer speaks for. What turns out to be its own code is given back."""
+    certain = {key for key, why in program.found_by.items() if why in ('entry', 'table')}
+    for f in program.functions.values():
+        certain.update(f.calls.values())
+    came_from = {}
+    for key, f in program.functions.items():
+        for to in [*f.tails.values(), *f.falls.values()]:
+            came_from.setdefault(to, set()).add(key)
+    for thumb in (False, True):
+        sure = sorted(a for a, t in certain if t is thumb and (a, t) in program.functions)
+        doubtful = {}
+        for a, t in program.functions:
+            if t is thumb and (a, t) not in certain:
+                k = bisect.bisect_right(sure, a) - 1
+                if k >= 0:
+                    doubtful.setdefault(sure[k], set()).add((a, t))
+        for entry, pieces in doubtful.items():
+            whole = finder.walk(entry, thumb, sure)
+            own = {p for p in pieces if p[0] in whole.code}
+            while own:                      # (what others jump to as well stays a function)
+                shared = {p for p in own if came_from.get(p, set()) - own - {(entry, thumb)}}
+                if not shared:
+                    break
+                own -= shared
+            if not own:
+                continue
+            for p in own:
+                if program.found_by.pop(p) == 'pointer':
+                    program.pointed.add(p[0] | int(thumb))
+                del program.functions[p]
+            starts[thumb][:] = [a for a in starts[thumb] if (a, thumb) not in own]
+            program.functions[entry, thumb] = finder.walk(entry, thumb, starts[thumb])
+    settle()
 
 
 def _find_doors(program):
