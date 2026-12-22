@@ -257,6 +257,9 @@ jobs:
         if: runner.os == 'Windows'
         run: out/recomparch_cng_test
 
+      - name: recomparch_gx_fifo_test
+        run: out/recomparch_gx_fifo_test
+
       - name: recomparch_renderer_test
         run: out/recomparch_renderer_test
 

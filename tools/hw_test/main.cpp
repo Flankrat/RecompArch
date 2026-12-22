@@ -194,6 +194,7 @@ void EFB_Write32(uint32_t ea, uint32_t v) { s_trace.push_back(std::format("EFB w
 void EFB_FlushPokesNow() {}
 static int s_fifoResets = 0;
 void GX_ResetFifo() { s_fifoResets++; }
+void GX_NoteWptrRead(uint32_t) {}
 void GX_CatchUpToBreakpoint() {}
 void DI_Init() {}
 void GX_Init() {}
