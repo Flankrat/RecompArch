@@ -189,6 +189,10 @@ class ArmFunctions(unittest.TestCase):
         address = base + 0x40 + 8
         self.run_it(0x1000, [arm_words(0x1000, *words)], [(7, 0, 7), (7, 1, address + 1), (7, 2, 100), (7, 3, 100)], base=base, movable=True, number=2, start=0x1000)
 
+    def test_a_floating_point_constant_in_a_module(self):
+        words = (0xED9F0A01, 0xEE100A10, 0xE12FFF1E, 0x12345678)        # vldr s0, [pc, #4]; vmov r0, s0; bx lr; the constant
+        self.run_it(0x1000, [arm_words(0x1000, *words)], [(0, 0, 0x12345678)], base=0x200000, movable=True, number=0, start=0x1000)
+
     def test_a_system_call_sees_and_changes_the_registers(self):
         words = (0xE0800001,     # add r0, r0, r1
                  0xEF000005,     # svc #5                   (the test's: r0 = r0 * 3 + 5)
@@ -196,6 +200,26 @@ class ArmFunctions(unittest.TestCase):
                  0xE12FFF1E)     # bx lr
         _, last = self.run_it(0x1000, [arm_words(0x1000, *words)], [(2, 4, 24), (0, 0, 6)])
         self.assertIn('2 system calls', last)
+
+    def test_a_call_under_a_condition(self):
+        """When it isn't made, nothing was written back: what changed before it still has to be"""
+        words = (0xE1A0C00E, 0xE2800001, 0xE3510000,        # mov r12, lr; add r0, r0, #1; cmp r1, #0
+                 0x1B000000, 0xE12FFF1C,                    # blne 1f; bx r12
+                 0xE2800064, 0xE12FFF1E)                    # 1: add r0, r0, #100; bx lr
+        self.run_it(0x1000, [arm_words(0x1000, *words)], [(5, 0, 6), (5, 1, 106)])
+
+    def test_flags_across_calls(self):
+        """A flag read after a call through a pointer, and one that a comparison under a condition leaves alone"""
+        words = (0xE1A0C00E, 0xE59F3010, 0xE3510000,        # mov r12, lr; ldr r3, =1f; cmp r1, #0
+                 0xE12FFF33, 0x02800064, 0xE12FFF1C,        # blx r3; addeq r0, r0, #100; bx r12
+                 0xE320F000, 0x1020,
+                 0xE2800001, 0xE12FFF1E)                    # 1: add r0, r0, #1; bx lr
+        self.run_it(0x1000, [arm_words(0x1000, *words)], [(5, 0, 106), (5, 1, 6)])
+        words = (0xE1A0C00E, 0xEB000003,                    # mov r12, lr; bl 1f
+                 0x23510000, 0x42800064, 0xE12FFF1C,        # cmpcs r1, #0; addmi r0, r0, #100; bx r12
+                 0xE320F000,
+                 0xE3500005, 0xE12FFF1E)                    # 1: cmp r0, #5; bx lr
+        self.run_it(0x1000, [arm_words(0x1000, *words)], [(3, 0, 103), (7, 1, 7), (7, 0x80000000, 107)])
 
     def test_time_passes_in_loops(self):
         words = (0xE2511001,     # subs r1, r1, #1
@@ -275,6 +299,25 @@ class ArmFunctions(unittest.TestCase):
         program = flow.discover(flow.Image([code]), [(0x1000, False)], isa.V6K)
         self.assertEqual(program.functions[0x1000, False].tables, {0x100C: [0x101C, 0x1000, 0x1020]})
         self.assertEqual(set(program.functions), {(0x1000, False)})
+
+    def test_a_constant_behind_a_call(self):
+        """A word like 00xxxxxx right behind a call is no instruction, even if nothing seen so far loads it"""
+        code = arm_words(0x1000, 0xEB000002, 0x00200001, 0x00200001, 0, 0xE7F000F0)     # bl 1f; constants; 1: udf
+        program = flow.discover(flow.Image([code]), [(0x1000, False)], isa.V6K)
+        self.assertEqual(set(program.functions[0x1000, False].code), {0x1000})
+
+    def test_what_a_switch_is_not(self):
+        def tables(*words, entries=(0x1000,)):
+            program = flow.discover(flow.Image([arm_words(0x1000, *words)]), [(e, False) for e in entries], isa.V6K)
+            f = program.functions[0x1000, False]
+            return f.tables, f.unknown
+        # str r0, [sp]; mov r0, r1; cmp r0, #2; ldr r2, [sp]; ldrls pc, [pc, r2, lsl #2]: the comparison is about another value
+        self.assertEqual(tables(0xE58D0000, 0xE1A00001, 0xE3500002, 0xE59D2000, 0x979FF102, 0xE12FFF1E, 0x1024, 0x1024, 0x1024, 0xE12FFF1E), ({}, {0x1010}))
+        # add r1, pc, #4; ldr r0, [r1, r0, lsl #2]; add pc, r1, r0; no limit, and the last entry would lead into the table
+        self.assertEqual(tables(0xE28F1004, 0xE7910100, 0xE081F000, 12, 16, 0, 0xE3A00001, 0xE12FFF1E), ({0x1008: [0x1018, 0x101C]}, set()))
+        # cmp r0, #2; ldrls pc, [pc, r0, lsl #2]: the last case leads to the next function's start
+        self.assertEqual(tables(0xE3500002, 0x979FF100, 0xE12FFF1E, 0x1018, 0x101C, 0x1020, 0xE3A00001, 0xE12FFF1E, 0xE3A00002, 0xE12FFF1E,
+                                entries=(0x1000, 0x1020)), ({0x1004: [0x1018, 0x101C]}, set()))
 
     def test_hints(self):
         """What a relocation table points to: functions nobody calls, and places inside known ones"""

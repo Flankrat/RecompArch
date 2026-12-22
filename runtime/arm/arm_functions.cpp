@@ -35,8 +35,7 @@ void ArmCode::Rebuild()
             const uint32_t address = e.address + l.base;
             uint32_t k = (address * 0x9E3779B1u) >> shift;
             while (slots[k].address && slots[k].address != address) k = (k + 1) & (uint32_t)(slots.size() - 1);
-            // (a function's own top before the inside of another one)
-            if (!slots[k].address || !e.at) slots[k] = {address, e.at, e.function};
+            if (!slots[k].address) slots[k] = {address, e.at, e.function};
         }
 }
 
