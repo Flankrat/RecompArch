@@ -47,33 +47,39 @@ void DcMachine::SystemWrite(uint32_t a, uint32_t v)
     }
     sb[a / 4] = v;
     if (!(v & 1)) return;
+    // A transfer that runs can't be started again before its end, also not by its own words when its target
+    // is these registers. That is why each one below sets its end first and moves the bytes after that.
     if (a == SB_CH2_GO) Channel2();
     else if (a == SB_MAPLE_GO && (sb[SB_MAPLE_ON / 4] & 1)) Maple();
     else if (a == SB_PVR_DMA + 0x18 && (sb[(SB_PVR_DMA + 0x14) / 4] & 1))
     {
+        if (Running(DC_EV_PVR_DMA)) return;
         uint32_t video = sb[SB_PVR_DMA / 4], memory = sb[(SB_PVR_DMA + 4) / 4], n = sb[(SB_PVR_DMA + 8) / 4] & 0xFFFFE0;
         const bool to_memory = sb[(SB_PVR_DMA + 12) / 4] & 1;
+        Schedule(DC_EV_PVR_DMA, now() + n);
         for (uint32_t i = 0; i < n; i += 4)
             if (to_memory) DcWrite(&cpu, memory + i, DcRead(&cpu, video + i, 4), 4);
             else DcWrite(&cpu, video + i, DcRead(&cpu, memory + i, 4), 4);
-        Schedule(DC_EV_PVR_DMA, now() + n);
     }
     else if (a >= SB_G2 && a < SB_G2 + 0x80 && (a & 0x1F) == 0x18)      // four channels to the sound chip and the expansion port
     {
         const uint32_t c = (a - SB_G2) >> 5, at = (SB_G2 + c * 0x20) / 4;
+        if (Running(DcEvent(DC_EV_G2_0 + c))) return;
         if (!(sb[at + 5] & 1)) { sb[a / 4] = 0; return; }
         const uint32_t out = sb[at], memory = sb[at + 1], n = sb[at + 2] & 0x1FFFFE0;
-        for (uint32_t i = 0; i < n; i += 4)
-            if (sb[at + 3] & 1) DcWrite(&cpu, memory + i, DcRead(&cpu, out + i, 4), 4);
-            else DcWrite(&cpu, out + i, DcRead(&cpu, memory + i, 4), 4);
-        if (sb[at + 2] >> 31) sb[at + 5] = 0;       // "switch off when done"
+        const bool to_memory = sb[at + 3] & 1, once = sb[at + 2] >> 31;
         Schedule(DcEvent(DC_EV_G2_0 + c), now() + uint64_t(n) * 8);
+        for (uint32_t i = 0; i < n; i += 4)
+            if (to_memory) DcWrite(&cpu, memory + i, DcRead(&cpu, out + i, 4), 4);
+            else DcWrite(&cpu, out + i, DcRead(&cpu, memory + i, 4), 4);
+        if (once) sb[at + 5] = 0;                   // "switch off when done"
     }
 }
 
 // The processor's transfer channel 2, which feeds the graphics chip
 void DcMachine::Channel2()
 {
+    if (Running(DC_EV_CH2)) return;
     DcDmaChannel& d = dma[2];
     const uint32_t to = sb[SB_CH2_TO / 4] & 0x1FFFFFE0, n = sb[SB_CH2_SIZE / 4] & 0xFFFFE0;
     for (uint32_t i = 0; i < n; i += 32)
@@ -162,6 +168,17 @@ int DcMachine::LineNow() const                      // the last line with LineAt
     const uint64_t dots = (pvr[PVR_SCAN / 4] & 0x3FF) + 1, clock = pvr[PVR_FB_R_CTRL / 4] >> 23 & 1 ? 27'000'000 : 13'500'000;
     return int(std::min<uint64_t>(((now() - frame_start + 1) * clock - 1) / (dots * DC_CLOCK), uint64_t(Lines() - 1)));
 }
+// The scan line interrupt, by bits 12 and 13 of its register: on the line in bits 0-9; on every n-th line,
+// n in the same bits; or on every line. Returns the first such line after `after` (Lines() or more: none).
+// Not done: bits 16-25 say how far into the line it comes; here it is always the line's start.
+int DcMachine::NextHblank(int after) const
+{
+    const uint32_t v = pvr[PVR_HBLANK / 4];
+    const int n = int(v & 0x3FF);
+    if (v & 0x1000 && n) return (after / n + 1) * n;        // (line 0 isn't one of them)
+    if (v & 0x2000 && !(v & 0x1000)) return after + 1;
+    return n > after ? n : Lines();
+}
 // The next line on which something happens
 void DcMachine::ScheduleLine()
 {
@@ -170,7 +187,7 @@ void DcMachine::ScheduleLine()
     auto want = [&](int line) { if (line > now_line && line < next) next = line; };
     want(int(pvr[PVR_VBLANK / 4] & 0x3FF));
     want(int(pvr[PVR_VBLANK / 4] >> 16 & 0x3FF));
-    want(int(pvr[PVR_HBLANK / 4] & 0x3FF));
+    want(NextHblank(now_line));
     next_line = next;
     Schedule(DC_EV_LINE, std::max(now() + 1, frame_start + LineAt(next)));
 }
@@ -191,7 +208,7 @@ void DcMachine::Line()
         if ((sb[SB_MAPLE_ON_VBLANK / 4] & 1) && (sb[SB_MAPLE_ON / 4] & 1)) Maple();
     }
     if (line == int(pvr[PVR_VBLANK / 4] >> 16 & 0x3FF)) Raise(DC_IRQ_VBLANK_OUT);
-    if (line == int(pvr[PVR_HBLANK / 4] & 0x3FF)) Raise(DC_IRQ_HBLANK);
+    if (NextHblank(line - 1) == line) Raise(DC_IRQ_HBLANK);
     ScheduleLine();
 }
 
@@ -206,6 +223,7 @@ static uint32_t Get32(const uint8_t* p) { uint32_t v; std::memcpy(&v, p, 4); ret
 
 void DcMachine::Maple()
 {
+    if (Running(DC_EV_MAPLE)) return;
     uint32_t at = sb[SB_MAPLE_LIST / 4] & 0x1FFFFFE0, words = 0;
     for (int i = 0; i < 1024; i++)
     {
@@ -254,9 +272,9 @@ uint32_t DcMachine::MapleAnswer(const uint8_t* q, uint32_t words, uint8_t* a)
     {
         std::memset(a + 4, 0, 28 * 4);
         Put32(a + 4, main ? FN_PAD : FN_MEMORY | FN_SCREEN | FN_CLOCK);
-        // what it can do. Pad: which buttons and axes it has. Memory: 1 partition of 512-byte blocks, written in 4 parts.
-        if (main) Put32(a + 8, 0xFE060F00);
-        else Put32(a + 8, 0x403F7E7E), Put32(a + 12, 0x00100500), Put32(a + 16, 0x00410F00);
+        // what it can do ([F]: credited to Flycast, see dc_machine.h). Pad: which buttons and axes it has. Memory: 1 partition of 512-byte blocks, written in 4 parts.
+        if (main) Put32(a + 8, 0xFE060F00);         // [F]
+        else Put32(a + 8, 0x403F7E7E), Put32(a + 12, 0x00100500), Put32(a + 16, 0x00410F00);       // the last two [F]
         a[20] = 0xFF;                               // every region
         std::memset(a + 22, ' ', 90);
         std::memcpy(a + 22, main ? "Controller" : "Memory unit", main ? 10 : 11);

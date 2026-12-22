@@ -12,6 +12,14 @@
 // Written from the public descriptions of the hardware: Hitachi's SH7750 manual and KallistiOS
 // (github.com/KallistiOS/KallistiOS 06c34108, BSD-like KOS License; register addresses, bit meanings and
 // data layouts, no code). Needs no BIOS or settings file from a console.
+// Seven numbers are in neither: the processor's and the graphics chip's names and the two picture
+// timing start values (Reset), and three words by which controllers and memory units describe
+// themselves (MapleAnswer). It wasn't noted where they came from when they were written. All seven are
+// in Flycast (github.com/flyinghead/flycast ec8e7148: core/hw/sh4/modules/ccn.cpp,
+// core/hw/pvr/pvr_regs.cpp, core/hw/maple/maple_devs.cpp), parts of which had been read before, so
+// they are credited to it; marked [F] in the code. No code of Flycast's is here.
+// The forms of the scan line interrupt follow MAME's src/mame/sega/powervr2.cpp (BSD-3-Clause,
+// Olivier Galibert), as behaviour, no code.
 #pragma once
 #include <cstdint>
 #include <functional>
@@ -25,6 +33,9 @@
 
 constexpr uint64_t DC_CLOCK = 200'000'000;          // main processor cycles per second
 constexpr uint64_t DC_NEVER = ~0ull;
+constexpr size_t DC_FLASH_SIZE = 0x20000;           // the settings memory, 128 KB
+constexpr size_t DC_UNKNOWN_LIMIT = 4096;           // addresses nothing answers that are counted one by one
+constexpr size_t DC_PLAIN_LIMIT = 32768;            // from here on no new registers that only hold a value
 
 // What can be due. Two things at the same cycle happen in this order.
 enum DcEvent { DC_EV_LINE, DC_EV_TMU0, DC_EV_TMU1, DC_EV_TMU2, DC_EV_TA, DC_EV_RENDER, DC_EV_CH2, DC_EV_PVR_DMA,
@@ -108,6 +119,7 @@ struct DcMachine : DcBusHead
 
     uint64_t interrupts = 0, instructions = 0, native_entries = 0;     // counters for reports
     std::unordered_map<uint32_t, uint32_t> unknown;      // accesses nothing answers, by address
+    uint64_t unknown_more = 0;                      // ... and those to further addresses, together
     uint32_t clock_base = 1'600'000'000;            // the console's date at time 0: seconds since 1950 (fixed: same run, same result)
 
     DcMachine();
@@ -146,6 +158,9 @@ private:
     void TimerSync(int i);
     void TimerSchedule(int i);
     void DmaTry(int channel);
+    bool dma_moving_ = false;                       // one of the processor's transfers is moving bytes right now
+    bool Running(DcEvent end) const { return due[end] != DC_NEVER; }        // a transfer whose end is still to come
+    uint32_t Plain(uint32_t a) const;
     uint32_t SystemRead(uint32_t a);
     void SystemWrite(uint32_t a, uint32_t v);
     uint32_t PvrRead(uint32_t a);
@@ -153,6 +168,7 @@ private:
     uint64_t LineAt(int line) const;
     int LineNow() const;
     int Lines() const;
+    int NextHblank(int after) const;
     void ScheduleLine();
     void Line();
     void Channel2();

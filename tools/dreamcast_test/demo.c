@@ -8,6 +8,8 @@
 //   sh4-linux-gnu-gcc -O2 -m4 -ml -ffreestanding -fno-pic -fno-builtin -nostdlib -static
 //       -fno-tree-loop-distribute-patterns -Wl,--build-id=none -T demo.ld demo.c -o demo.elf -lgcc
 //   sh4-linux-gnu-objcopy -O binary demo.elf demo.bin
+// demo.bin was made with GCC 14.2.0 and binutils 2.44 (Debian 13's gcc-sh4-linux-gnu, 14.2.0-19): 7,060
+// bytes. Other versions give other bytes (GCC 13.3: 7,032) but the same text and picture.
 typedef unsigned int u32;
 typedef unsigned short u16;
 typedef unsigned char u8;

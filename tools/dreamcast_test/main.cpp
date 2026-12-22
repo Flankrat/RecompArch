@@ -66,6 +66,129 @@ static void CheckMemory()
     CHECK(Word(m, 0xA05F6900) == (1u << 30 | 1u << 12) && Word(m, 0xA05F6904) == 2);
 }
 
+// The settings memory's last bytes, and tables that end however many addresses a program tries
+static void CheckLimits()
+{
+    auto p = std::make_unique<DcMachine>();
+    DcMachine& m = *p;
+    m.flash[DC_FLASH_SIZE - 2] = 0x34, m.flash[DC_FLASH_SIZE - 1] = 0x12;
+    CHECK(m.flash.size() >= DC_FLASH_SIZE + 3 && (Word(m, 0xA021FFFE) & 0xFFFF) == 0x1234 && (Word(m, 0xA021FFFF) & 0xFF) == 0x12);
+    const size_t registers = m.plain.size();
+    for (uint32_t a = 0; a < 0x10000; a += 4) Word(m, 0xA0700000 + a), Word(m, 0xFF800000 + a);
+    CHECK(m.plain.size() == registers);             // reading makes no entries
+    uint64_t tried = 0;
+    for (uint32_t a = 0; a < 0x100000; a += 4) m.Write(0xA1000000 + a, a, 4), tried++;
+    CHECK(m.unknown.size() == DC_UNKNOWN_LIMIT && m.unknown_more == tried - DC_UNKNOWN_LIMIT);
+    m.Write(0xA1000000, 0, 4);
+    CHECK(m.unknown[0x01000000] == 2 && m.unknown_more == tried - DC_UNKNOWN_LIMIT);
+    for (uint32_t a = 0; a < 0x100000; a += 4) m.Write(0xFC000000 + a, a, 4);
+    CHECK(m.plain.size() == DC_PLAIN_LIMIT && Word(m, 0xFC000010) == 0x10);
+    for (uint32_t a = 0; a < 0x10000; a += 4) m.Write(0xA0700000 + a, a + 1, 4);
+    CHECK(Word(m, 0xA070FFFC) == 0xFFFD && m.plain.size() <= DC_PLAIN_LIMIT + 0x4000);     // the sound chip's always fit
+}
+
+// Transfers whose target is the registers that start them: each runs once, and can run again after its end
+static void CheckTransfers()
+{
+    constexpr uint32_t FROM = 0x8C100000;
+    {   // the graphics chip's: its eight registers come out of memory, "start" among them
+        auto p = std::make_unique<DcMachine>();
+        DcMachine& m = *p;
+        const uint32_t set[8] = {0x005F7C00, FROM, 0x20, 0, 0, 1, 1, 0};
+        for (uint32_t i = 0; i < 8; i++) m.Write(FROM + i * 4, set[i], 4);
+        for (uint32_t i = 0; i < 7; i++) m.Write(0xA05F7C00 + i * 4, set[i], 4);
+        CHECK(Word(m, 0xA05F7C18) == 1 && !(m.irq_state[0] >> DC_IRQ_PVR_DMA & 1));
+        Put(m, 0x8C010000, {0xAFFE, 0x0009});
+        Start(m, 0x8C010000);
+        m.Run(1000);
+        CHECK(Word(m, 0xA05F7C18) == 0 && (m.irq_state[0] >> DC_IRQ_PVR_DMA & 1));
+        m.Write(0xA05F7C00, 0x8C200000, 4), m.Write(0xA05F7C18, 1, 4);      // and the next one works
+        CHECK(Word(m, 0x8C200004) == FROM);
+    }
+    for (uint32_t c = 0; c < 4; c++)                // the four to the sound chip and the expansion port, both directions
+        for (uint32_t back = 0; back < 2; back++)
+        {
+            auto p = std::make_unique<DcMachine>();
+            DcMachine& m = *p;
+            const uint32_t at = 0x005F7800 + c * 0x20;
+            const uint32_t set[8] = {back ? FROM & 0x1FFFFFFF : at, back ? at : FROM, 0x20, back, 0, 1, 1, 0};
+            for (uint32_t i = 0; i < 8; i++) m.Write(FROM + i * 4, set[i], 4);
+            for (uint32_t i = 0; i < 7; i++) m.Write(0xA0000000 + at + i * 4, set[i], 4);
+            Put(m, 0x8C010000, {0xAFFE, 0x0009});
+            Start(m, 0x8C010000);
+            CHECK(Word(m, 0xA0000000 + at + 0x18) == 1);
+            m.Run(1000);
+            CHECK(Word(m, 0xA0000000 + at + 0x18) == 0 && (m.irq_state[0] >> (DC_IRQ_G2_0 + c) & 1));
+        }
+    {   // channel 2 and the controllers: a second start before the end changes nothing
+        auto p = std::make_unique<DcMachine>();
+        DcMachine& m = *p;
+        m.Write(0xFFA00020, FROM, 4), m.Write(0xA05F6800, 0x11000000, 4), m.Write(0xA05F6804, 0x40, 4);
+        m.Write(0xA05F6808, 1, 4), m.Write(0xA05F6808, 1, 4);
+        CHECK(m.dma[2].source == FROM + 0x40);
+        for (uint32_t i = 0; i < 2; i++)            // two lists with one request each, to an empty port
+            m.Write(FROM + i * 0x20, 0x80000000, 4), m.Write(FROM + i * 0x20 + 4, 0x0C200000 + i * 0x20, 4), m.Write(FROM + i * 0x20 + 8, 1, 4);
+        m.Write(0xA05F6C14, 1, 4);
+        for (uint32_t i = 0; i < 2; i++) m.Write(0xA05F6C04, (FROM & 0x1FFFFFFF) + i * 0x20, 4), m.Write(0xA05F6C18, 1, 4);
+        CHECK(Word(m, 0x8C200000) == 0xFFFFFFFF && Word(m, 0x8C200020) == 0);
+    }
+    {   // the processor's channel 1, its own registers as the target
+        auto p = std::make_unique<DcMachine>();
+        DcMachine& m = *p;
+        const uint32_t set[4] = {FROM, 0xFFA00010, 4, 0x5431};      // both addresses count up, 4 bytes each, start by itself
+        for (uint32_t i = 0; i < 4; i++) m.Write(FROM + i * 4, set[i], 4);
+        m.Write(0xFFA00040, 1, 4);
+        for (uint32_t i = 0; i < 4; i++) m.Write(0xFFA00010 + i * 4, set[i], 4);
+        CHECK((m.dma[1].control & 3) == 3 && m.dma[1].count == 0);
+    }
+    {   // channel 1 starts channel 3: that one runs, but after it
+        auto p = std::make_unique<DcMachine>();
+        DcMachine& m = *p;
+        const uint32_t set[4] = {FROM + 0x100, 0x8C200000, 1, 0x5431};
+        for (uint32_t i = 0; i < 4; i++) m.Write(FROM + i * 4, set[i], 4);
+        m.Write(FROM + 0x100, 0x600DF00D, 4);
+        m.Write(0xFFA00040, 1, 4);
+        m.Write(0xFFA00010, FROM, 4), m.Write(0xFFA00014, 0xFFA00030, 4), m.Write(0xFFA00018, 4, 4), m.Write(0xFFA0001C, 0x5431, 4);
+        CHECK(Word(m, 0x8C200000) == 0 && (m.dma[1].control & 2) && !(m.dma[3].control & 2));
+        Put(m, 0x8C010000, {0xAFFE, 0x0009});
+        Start(m, 0x8C010000);
+        m.Run(1000);
+        CHECK(Word(m, 0x8C200000) == 0x600DF00D && (m.dma[3].control & 2));
+    }
+}
+
+// The scan line interrupt's three forms, counted over one picture of 263 lines
+static void CheckScanLines()
+{
+    const struct { uint32_t value; int first, step, count; } forms[] = {
+        {100, 100, 0, 1}, {0, 0, 0, 1}, {300, 0, 0, 0},                             // one line; none behind the last
+        {0x1000 | 50, 50, 50, 5}, {0x1000 | 262, 262, 0, 1}, {0x1000 | 300, 0, 0, 0},      // every n-th
+        {0x2000, 0, 1, 263}, {0x2000 | 77, 0, 1, 263}};                             // every one
+    for (const auto& f : forms)
+    {
+        auto p = std::make_unique<DcMachine>();
+        DcMachine& m = *p;
+        Put(m, 0x8C010000, {0xAFFE, 0x0009});
+        Start(m, 0x8C010000);
+        m.cpu.sr |= 0xF0;
+        m.Write(0xA05F80C8, f.value, 4);
+        const uint64_t line = 858 * DC_CLOCK / 13'500'000, whole = 263 * 858 * DC_CLOCK / 13'500'000;
+        m.Run(whole - line / 2);                    // the middle of the last line, then line by line through the next picture
+        m.irq_state[0] = 0;
+        int count = 0, last = -1;
+        bool right = true;
+        for (int i = 0; i < 263; i++)
+        {
+            m.Run(whole + uint64_t(i) * 858 * DC_CLOCK / 13'500'000 + line / 2);
+            if (!(m.irq_state[0] >> DC_IRQ_HBLANK & 1)) continue;
+            m.irq_state[0] = 0;
+            right &= count ? i == last + f.step : i == f.first;
+            last = i, count++;
+        }
+        CHECK(right && count == f.count);
+    }
+}
+
 // Timers against counting tick by tick
 static void CheckTimers()
 {
@@ -360,7 +483,7 @@ int main(int argc, char** argv)
         auto next = [&]() -> const char* { return i + 1 < argc ? argv[++i] : ""; };
         if (a == "--check")
         {
-            CheckMemory(), CheckTimers(), CheckInterrupts(), CheckTwo(), CheckBeam(), CheckDrawing(), CheckVmu(), CheckDisc();
+            CheckMemory(), CheckLimits(), CheckTransfers(), CheckScanLines(), CheckTimers(), CheckInterrupts(), CheckTwo(), CheckBeam(), CheckDrawing(), CheckVmu(), CheckDisc();
             std::printf("%s\n", bad ? "FAILED" : "all right");
             return bad != 0;
         }

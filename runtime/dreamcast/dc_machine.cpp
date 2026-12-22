@@ -72,8 +72,8 @@ void DcPref(ShCpu* cpu, uint32_t a)
 
 // ---- making one
 DcMachine::DcMachine()
-    : ram_(0x1000000 + 16), vram(0x800000 + 16), sound_ram(0x200000 + 16), flash(0x20000, 0xFF), on_chip_ram(0x2000 + 16)
-{                                                   // (16 bytes more: an access may start on the last one)
+    : ram_(0x1000000 + 16), vram(0x800000 + 16), sound_ram(0x200000 + 16), flash(DC_FLASH_SIZE + 16, 0xFF), on_chip_ram(0x2000 + 16)
+{                                                   // (16 bytes more, the flash too: an access may start on the last one)
     ram = ram_.data();
     cpu.user = static_cast<DcBusHead*>(this);
     Reset();
@@ -91,7 +91,8 @@ void DcMachine::Reset()
     slice_end = 0;
     sleeping = attention = false;
     plain.clear();
-    plain[0x1F000030] = 0x040205C1;                 // which SH-4 this is
+    // The four numbers marked [F] are credited to Flycast, see dc_machine.h
+    plain[0x1F000030] = 0x040205C1;                 // which SH-4 this is [F]
     tra = expevt = intevt = ccr = mmucr = dmaor = 0;
     qacr[0] = qacr[1] = 0;
     icr = 0, tstr = 0, scif_control = 0;
@@ -102,12 +103,13 @@ void DcMachine::Reset()
     std::fill(&irq_mask[0][0], &irq_mask[0][0] + 9, 0u);
     std::fill(std::begin(sb), std::end(sb), 0u);
     std::fill(std::begin(pvr), std::end(pvr), 0u);
-    pvr[0] = 0x17FD11DB, pvr[1] = 0x11;             // the graphics chip's name and version
-    pvr[0xCC / 4] = 0x00150104, pvr[0xD8 / 4] = 0x01060359, pvr[0xD0 / 4] = 0x100;     // 262 lines, about 60 a second
+    pvr[0] = 0x17FD11DB, pvr[1] = 0x11;             // the graphics chip's name [F] and version
+    pvr[0xCC / 4] = 0x00150104, pvr[0xD8 / 4] = 0x01060359, pvr[0xD0 / 4] = 0x100;     // [F], [F]; 262 lines, about 60 a second
     frame_start = 0;
     field = frames = 0;
     ta = DcTa();
     unknown.clear();
+    unknown_more = 0;
     ScheduleLine();
 }
 
@@ -238,7 +240,10 @@ void DcMachine::Happen(int event)
         sb[(0x1818 + (event - DC_EV_G2_0) * 0x20) / 4] = 0;
         Raise(DC_IRQ_G2_0 + event - DC_EV_G2_0);
         break;
-    default: break;                                 // (an ended DMAC transfer only needs the interrupt looked at)
+    case DC_EV_DMAC:                                // the interrupt is looked at anyway; a transfer that was
+        for (int i = 0; i < 4; i++) DmaTry(i);      // asked for while another one moved starts now
+        break;
+    default: break;
     }
 }
 
@@ -305,7 +310,7 @@ uint32_t DcMachine::Read(uint32_t a, int size)
             const uint32_t seconds = clock_base + uint32_t(now() / DC_CLOCK);
             return p & 4 ? seconds & 0xFFFF : seconds >> 16;
         }
-        if (p >= 0x00700000 && p < 0x00710000) return plain[p & ~3u] >> (p & 3) * 8;     // the sound chip: only remembers, so far
+        if (p >= 0x00700000 && p < 0x00710000) return Plain(p & ~3u) >> (p & 3) * 8;     // the sound chip: only remembers, so far
         break;
     case 1:
         if (!(p & 0x01000000)) return from(vram, p & 0x7FFFFF);
@@ -357,13 +362,26 @@ void DcMachine::Write(uint32_t a, uint32_t v, int size)
     Unknown(p, true, v);
 }
 
+// A program can sweep through all addresses, so both tables have an end: what nothing answers is
+// counted by address for the first DC_UNKNOWN_LIMIT addresses and together after that.
 void DcMachine::Unknown(uint32_t a, bool write, uint32_t v)
 {
-    if (unknown[a]++ || !log) return;
+    const auto known = unknown.find(a);
+    if (known != unknown.end()) { known->second++; return; }
+    if (unknown.size() >= DC_UNKNOWN_LIMIT) { unknown_more++; return; }
+    unknown[a] = 1;
+    if (!log) return;
     char text[80];
     if (write) std::snprintf(text, sizeof text, "nothing takes a write of %08X to %08X (pc %08X)", v, a, cpu.pc);
     else std::snprintf(text, sizeof text, "nothing answers a read of %08X (pc %08X)", a, cpu.pc);
     log(text);
+}
+
+// A register that only holds what was written. Reading one never makes an entry.
+uint32_t DcMachine::Plain(uint32_t a) const
+{
+    const auto it = plain.find(a);
+    return it == plain.end() ? 0 : it->second;
 }
 
 // ---- timers: worked out from the clock when somebody looks, not counted
@@ -422,7 +440,7 @@ uint32_t DcMachine::OnChipRead(uint32_t a, int)
     case 0x1F000028: return intevt;
     case 0x1F000038: return qacr[0];
     case 0x1F00003C: return qacr[1];
-    case 0x1F800030: return (plain[a] & ~0x300u);   // port A: bits 8 and 9 say which cable: 0 = VGA
+    case 0x1F800030: return Plain(a) & ~0x300u;   // port A: bits 8 and 9 say which cable: 0 = VGA
     case 0x1FA00040: return dmaor;
     case 0x1FD00000: return icr;
     case 0x1FD00004: case 0x1FD00008: case 0x1FD0000C: return ipr[(a - 0x1FD00004) / 4];
@@ -431,7 +449,7 @@ uint32_t DcMachine::OnChipRead(uint32_t a, int)
     case 0x1FE80010: return 0x60;                   // serial port: everything sent, room for more
     case 0x1FE8001C: return 0;
     }
-    return plain[a];
+    return Plain(a);
 }
 
 void DcMachine::OnChipWrite(uint32_t a, uint32_t v, int)
@@ -483,13 +501,18 @@ void DcMachine::OnChipWrite(uint32_t a, uint32_t v, int)
     case 0x1FE80008: scif_control = uint16_t(v); Attend(); return;
     case 0x1FE8000C: if (serial) serial(uint8_t(v)); return;
     }
-    plain[a] = v;
+    // (the processor has far fewer registers than addresses here; the sound chip's 16384 words always fit)
+    if (plain.size() < DC_PLAIN_LIMIT || plain.count(a)) plain[a] = v;
+    else Unknown(a, true, v);
 }
 
 // A transfer the program starts by itself (channel 2 belongs to the graphics chip: Channel2). The
 // bytes move at once; "done" is told when the console would have finished.
+// The target may be these very registers. So nothing starts while bytes move: a channel can't start
+// itself again, and another channel it asks for starts when this transfer's time is over (Happen).
 void DcMachine::DmaTry(int i)
 {
+    if (dma_moving_) return;
     DcDmaChannel& d = dma[i];
     if (!(dmaor & 1) || (d.control & 3) != 1 || (d.control >> 8 & 15) != 4) return;     // on, not done, "start by itself"
     static const uint32_t sizes[8] = {8, 1, 2, 4, 32, 4, 4, 4};
@@ -497,8 +520,10 @@ void DcMachine::DmaTry(int i)
     const uint64_t units = d.count ? d.count : 0x1000000;
     auto step = [&](uint32_t mode) { return mode == 1 ? size : mode == 2 ? 0u - size : 0u; };
     const uint32_t s = step(d.control >> 12 & 3), t = step(d.control >> 14 & 3), part = std::min(size, 4u);
+    dma_moving_ = true;
     for (uint64_t k = 0; k < units; k++, d.source += s, d.target += t)
         for (uint32_t o = 0; o < size; o += part) DcWrite(&cpu, d.target + o, DcRead(&cpu, d.source + o, int(part)), int(part));
+    dma_moving_ = false;
     d.count = 0;
     d.control |= 2;
     Schedule(DC_EV_DMAC, now() + units * 8);
