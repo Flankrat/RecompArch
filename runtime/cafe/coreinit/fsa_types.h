@@ -72,6 +72,7 @@ enum class FSA_CMD_OPERATION_TYPE : uint32
 	APPENDFILE = 0x19,
 	TRUNCATEFILE = 0x1A,
 	FLUSHQUOTA = 0x1E,
+	CHANGEMODE = 0x20,
 };
 
 using FSResHandle = sint32;

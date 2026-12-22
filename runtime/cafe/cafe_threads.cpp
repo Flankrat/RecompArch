@@ -103,6 +103,8 @@ std::unordered_map<EventId, uint64> s_eventTimes;
 EventId s_lastEvent = 0;
 std::atomic<uint64> s_lastTick{0};
 HostClock::time_point s_hostStart;    // the PC's time at guest time 0
+HostClock::time_point s_heldSince;
+bool s_held = false;                  // paused
 std::deque<Job*> s_jobs;
 std::condition_variable s_jobAdded;
 std::thread s_worker;
@@ -392,6 +394,11 @@ void Dispatch(Core* own)
     {
         for (Core& core : s_cores)
             if (!own || own == &core) FreeGone(core);
+        if (s_held)
+        {
+            SleepUntilChange();
+            continue;
+        }
         Core* core = own;
         if (!own)
         {
@@ -599,6 +606,16 @@ EventId AddEvent(uint64 cycles, void (*function)(void*), void* argument)
 {
     return AddEventFor(cycles, function, argument, nullptr);
 }
+uint64 CyclesFromOutside()
+{
+    uint64 latest = 0;
+    for (const Core& core : s_cores) latest = std::max(latest, s_pace.Clock(core.index));
+    if (!s_settings.realTime) return latest;
+    // (when all cores wait, their clocks stand still. An event far in the past would look like a PC that
+    // is much too slow, and guest time would be held back by as much: EventAllowed)
+    const std::chrono::nanoseconds passed = HostClock::now() - s_hostStart;
+    return std::max<uint64>(latest, (uint64)(std::chrono::duration<double>(passed).count() * Espresso::CORE_CLOCK));
+}
 void RemoveEvent(EventId id)
 {
     const auto it = s_eventTimes.find(id);
@@ -770,8 +787,20 @@ void StopThreads()
     if (Core* core = ThisCore()) StopSoon(*core);
     __OSUnlockScheduler();
 }
+void HoldThreads(bool hold)
+{
+    __OSLockScheduler();
+    const HostClock::time_point now = HostClock::now();
+    if (hold && !s_held) s_heldSince = now;
+    if (!hold && s_held) s_hostStart += now - s_heldSince;    // (no time has passed for the game)
+    s_held = hold;
+    for (Core& core : s_cores) core.attention = true;
+    s_changed.notify_all();
+    __OSUnlockScheduler();
+}
 void EndThreads()
 {
+    s_held = false;
     if (s_worker.joinable())
     {
         { std::lock_guard lock(s_mutex); s_workerStop = true; }

@@ -507,7 +507,67 @@ def others(a):
     a.call('OSCodegenCopy')
     a.code(m.mtctr(31), m.li(3, 11), m.BCTRL)
     say('the code made now')
+    jumps(a, say)
     a.jump(m.b, 'others_done')
+
+
+def jumps(a, say):
+    """setjmp and longjmp as a game's own C library has them: out of functions that are still open."""
+    a.data('place', b'\0' * 16)
+    a.data('place 2', b'\0' * 16)
+    a.jump(m.b, 'jumps')
+    a.label('setjmp')
+    a.code(m.mflr(0), m.stw(0, 0, 3), m.stw(1, 4, 3), m.stw(31, 8, 3), m.stw(30, 12, 3), m.li(3, 0), m.BLR)
+    a.label('longjmp')
+    a.code(m.lwz(0, 0, 3), m.mtlr(0), m.lwz(1, 4, 3), m.lwz(31, 8, 3), m.lwz(30, 12, 3), m.mr(3, 4), m.BLR)
+    # deeper(n, value): calls itself n times, then jumps to 'place'
+    a.enter('deeper', 31, 30)
+    a.code(m.mr(31, 3), m.li(30, 99), m.addic_(3, 3, -1))
+    a.jump(m.bne, 'go deeper')
+    a.address(3, 'place')
+    a.jump(m.bl, 'longjmp')
+    a.label('go deeper')
+    a.jump(m.bl, 'deeper')
+    a.code(m.li(3, -1))                       # (nobody comes back here)
+    a.leave()
+    # inner(value): a jump that ends in a function called by the one the next jump goes to
+    a.enter('inner', 31)
+    a.code(m.mr(31, 3))
+    a.address(3, 'place 2')
+    a.jump(m.bl, 'setjmp')
+    a.code(m.cmpwi(3, 0))
+    a.jump(m.bne, 'inner again')
+    a.address(3, 'place 2')
+    a.code(m.li(4, 5))
+    a.jump(m.bl, 'longjmp')
+    a.label('inner again')
+    a.code(m.add(3, 3, 31))                   # 5 + value, returned the ordinary way
+    a.leave()
+    a.enter('outer', 31, 30)
+    a.code(m.li(31, 0), m.li(30, 7))
+    a.address(3, 'place')
+    a.jump(m.bl, 'setjmp')
+    a.code(m.add(31, 31, 3))
+    a.address(4, 'jumps made')
+    a.code(m.lwz(5, 0, 4), m.addi(5, 5, 1), m.stw(5, 0, 4), m.cmpwi(5, 4))
+    a.jump(m.beq, 'jumped enough')
+    a.code(m.addi(4, 3, 10), m.li(3, 6))
+    a.jump(m.b, 'elsewhere')
+    a.label('jumped enough')
+    a.code(m.mr(3, 31))
+    a.jump(m.bl, 'inner')
+    a.code(m.add(3, 3, 30))                   # 30 (the last value: 31 is put back each time) + 5 + 7
+    a.leave()
+    a.data('jumps made', b'\0' * 4)
+    a.label('elsewhere')                      # (a part of outer that a compiler moved away: outer's frame is open)
+    a.jump(m.bl, 'deeper')
+    a.jump(m.b, 'jumped enough')
+    a.label('jumps')
+    a.code(m.li(31, 1234))
+    a.jump(m.bl, 'outer')
+    say('after the jumps')
+    a.code(m.mr(3, 31))
+    say('a register of the caller')
 
 
 OTHERS = f'''[OSConsole] sum of what the coroutine counted: 15
@@ -517,6 +577,8 @@ OTHERS = f'''[OSConsole] sum of what the coroutine counted: 15
 [OSConsole] left of it: {0x4000 - 0x400}
 [OSConsole] and after: {0x4000}
 [OSConsole] the code made now: 1011
+[OSConsole] after the jumps: 42
+[OSConsole] a register of the caller: 1234
 '''
 HELLO = 'hello from the disc'
 SAID = ''.join(f'[OSConsole] open {k}: {answer}\n' + ('' if answer else f'[OSConsole] read {len(HELLO)}: {HELLO}\n')
@@ -571,12 +633,12 @@ SANITIZE = [f'-fsanitize={os.environ["RECOMP_TEST_SANITIZE"]}', '-fno-sanitize-r
 WINDOWS = os.name == 'nt'
 
 
-def compile_all(sources, folder, *include):
+def compile_all(sources, folder, *include, extra=()):
     """The sources compiled side by side: their object files."""
     runtime = os.path.join(ROOT, 'runtime')
     system = ['-DNOMINMAX', '-DWIN32_LEAN_AND_MEAN', '-D_CRT_SECURE_NO_WARNINGS'] if WINDOWS else \
         ['-pthread', '-include', os.path.join(runtime, 'platform', 'compat.h')]
-    flags = ['-std=c++20', '-O1', '-w', '-DCAFE_CHECKS', *SANITIZE, *system, '-include', os.path.join(runtime, 'cpu', 'host_fma.h'),
+    flags = ['-std=c++20', '-O1', '-w', '-DCAFE_CHECKS', *SANITIZE, *extra, *system, '-include', os.path.join(runtime, 'cpu', 'host_fma.h'),
              '-I', runtime, '-I', os.path.join(runtime, 'cpu')]
     for path in include:
         flags += ['-I', path]
@@ -597,7 +659,9 @@ def runtime_objects():
     runtime = os.path.join(ROOT, 'runtime')
     return compile_all([*glob.glob(os.path.join(ROOT, 'tools', 'cafe_run', '*.cpp')),
                         *glob.glob(os.path.join(runtime, 'cpu', 'interp', '*.cpp')),
-                        *glob.glob(os.path.join(runtime, 'cafe', '**', '*.cpp'), recursive=True),
+                        # (without the part that makes a library of it for the program)
+                        *(f for f in glob.glob(os.path.join(runtime, 'cafe', '**', '*.cpp'), recursive=True)
+                          if os.path.basename(f) not in ('cafe_family.cpp', 'cafe_library.cpp')),
                         *(os.path.join(runtime, 'platform', *name.split('/')) for name in
                           (('win32/fiber.cpp', 'win32/stack_reserve.cpp') if WINDOWS else ('linux/fiber.cpp',)))], folder.name)
 
@@ -646,7 +710,7 @@ class GameTest(unittest.TestCase):
         lines = text.splitlines(True)
         interpreted = [line for line in lines if 'was not recompiled' in line]
         self.assertEqual(len(interpreted), 3, text)       # (each address is named once)
-        return done.returncode, ''.join(line for line in lines if line not in interpreted), decisions
+        return done.returncode, ''.join(line for line in lines if line not in interpreted and 'a jump out of open' not in line), decisions
 
     def test_taking_turns(self):
         first = self.run_game()

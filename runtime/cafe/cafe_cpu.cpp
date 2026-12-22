@@ -13,7 +13,7 @@ namespace
 constexpr uint32 kUserQuantization = 896, kCoreNumber = 1007;   // UGQR0-7, UPIR
 
 std::mutex s_interpretedLock;
-std::set<uint32> s_interpreted;
+std::set<uint32> s_interpreted, s_jumpedTo;
 
 bool IsCode(uint32 address)
 {
@@ -52,17 +52,15 @@ bool RunOwn(PPCContext& cpu, uint8_t* base, uint32 word)
 void CallGuest(PPCContext& cpu, uint32 address)
 {
     espresso(cpu).target = address;
+    const uint32 lr = cpu.lr;
     FindFunction(address)(cpu, memory_base);
+    if (cpu.lr != lr) GameFailed(std::format("The game jumped to {:08X}, out of the function at {:08X} that the system had called.", cpu.lr, address));
 }
 
-void Interpret(PPCContext& __restrict ctx, uint8_t* __restrict base)
+// Runs a function from pc on. Gives back the recompiled function it ends with a jump to, null when it returned.
+static PPCFunc Run(PPCContext& __restrict ctx, uint8_t* __restrict base, uint32 pc, uint32 entrySp)
 {
-    uint32 pc = espresso(ctx).target;
     if (!IsCode(pc)) GameFailed(std::format("The game jumped to {:08X}, where there is no code (from {:08X}).", pc, ctx.lr));
-    {
-        std::lock_guard lock(s_interpretedLock);
-        if (s_interpreted.insert(pc).second) LOG_INFO("code at {:08X} was not recompiled: interpreted (called from {:08X})", pc, ctx.lr);
-    }
     Interpreter interpreter(ctx, base, 0);
     for (;;)
     {
@@ -80,21 +78,51 @@ void Interpret(PPCContext& __restrict ctx, uint8_t* __restrict base)
         const uint32 target = step.target & ~3u;
         if (step.link)
         {
-            CallGuest(ctx, target);
-            if (ctx.lr != pc + 4) return;     // (it returned somewhere else: to our caller)
-            pc += 4;
+            espresso(ctx).target = target;
+            FindFunction(target)(ctx, base);
+            // (as ESPRESSO_CAME_BACK: right after the call, elsewhere in this function, or further out)
+            if (ctx.lr != pc + 4 && ctx.r[1] >= entrySp) return nullptr;
+            pc = ctx.lr & ~3u;
             continue;
         }
-        if (step.kind == InterpBranchKind::Bclr) return;
+        if (step.kind == InterpBranchKind::Bclr)
+        {
+            // (after a jump out of open functions this can be the return of a function that was called
+            // by the one we stand for, not that one's own: a compiler puts part of a function elsewhere)
+            if (ctx.r[1] >= entrySp) return nullptr;
+            pc = target;
+            continue;
+        }
         if (target <= pc && espresso(ctx).cycles_left < 0) StopPoint(ctx);
         if (HasFunction(target))              // on in recompiled code; that returns to our caller
         {
             espresso(ctx).target = target;
-            [[clang::musttail]] return FindFunction(target)(ctx, base);
+            return FindFunction(target);
         }
         if (!IsCode(target)) GameFailed(std::format("The game jumped to {:08X}, where there is no code (from {:08X}).", target, pc));
         pc = target;
     }
+}
+void Interpret(PPCContext& __restrict ctx, uint8_t* __restrict base) 
+{
+    const uint32 pc = espresso(ctx).target;
+    {
+        std::lock_guard lock(s_interpretedLock);
+        if (s_interpreted.insert(pc).second) LOG_INFO("code at {:08X} was not recompiled: interpreted (called from {:08X})", pc, ctx.lr);
+    }
+    // (a real jump: two functions of a loop that jump to each other mustn't fill the stack)
+    if (const PPCFunc next = Run(ctx, base, pc, ctx.r[1])) [[clang::musttail]] return next(ctx, base);
+}
+void GoOnAtLr(PPCContext& cpu, uint32 entrySp) 
+{
+    {
+        std::lock_guard lock(s_interpretedLock);
+        const uint32 to = cpu.lr & ~3u;
+        if (s_jumpedTo.insert(to).second) LOG_INFO("a jump out of open functions to {:08X}: the rest of that function is interpreted", to);
+    }
+    do
+        if (const PPCFunc next = Run(cpu, memory_base, cpu.lr & ~3u, entrySp)) next(cpu, memory_base);
+    while (cpu.r[1] < entrySp);
 }
 std::vector<uint32> InterpretedCode()
 {

@@ -43,7 +43,7 @@ struct Client { std::string folder = "/"; bool used = false; };
 
 struct Answer { MPTR callback; MEMPTR<void> context; sint32 result; };
 
-std::string s_content, s_save;
+std::string s_content, s_save, s_card;
 std::vector<OpenFile> s_open(kMostHandles);     // these three: only the thread that does the work
 uint16 s_nextCheck = 1;
 std::vector<Client> s_clients(kMostClients);
@@ -124,11 +124,11 @@ Place Locate(const std::vector<std::string>& parts)
 {
     Place place;
     if (parts.size() < 2 || parts[0] != "vol") return place;
-    const bool save = parts[1] == "save";
-    const std::string& folder = save ? s_save : s_content;
-    if ((!save && parts[1] != "content") || folder.empty()) return place;
-    place.path = PathFromUtf8(folder);
-    place.writable = save;
+    const std::string* const folder = parts[1] == "content" ? &s_content : parts[1] == "save" ? &s_save :
+                                      parts[1] == "external01" ? &s_card : nullptr;
+    if (!folder || folder->empty()) return place;
+    place.path = PathFromUtf8(*folder);
+    place.writable = folder != &s_content;
     std::error_code e;
     bool exists = fs::exists(place.path, e);
     for (size_t i = 2; i < parts.size(); i++)
@@ -379,10 +379,19 @@ FSA_RESULT Do(Request& r, Client& client)
         if (!place.found) return FSA_RESULT::NOT_FOUND;
         if (r.request.cmdQueryInfo.queryType == FSA_QUERY_TYPE_STAT) Describe(place.path, r.response.cmdQueryInfo.queryStat.stat);
         else if (r.request.cmdQueryInfo.queryType == FSA_QUERY_TYPE_FREESPACE) r.response.cmdQueryInfo.queryFreeSpace.freespace = kFreeSpace;
+        else if (r.request.cmdQueryInfo.queryType == FSA_QUERY_TYPE_DEVICE_INFO)
+        {
+            auto& info = r.response.cmdQueryInfo.queryDeviceInfo.info;
+            memset(&info, 0, sizeof info);
+            info.deviceSectorSize = 512;
+            info.deviceSizeInSectors = kFreeSpace / 512;
+        }
         else return FSA_RESULT::INVALID_PARAM;
         return FSA_RESULT::OK;
     }
     case Operation::FLUSHQUOTA: return FSA_RESULT::OK;
+    case Operation::CHANGEMODE:      // (nothing keeps a file's permissions here)
+        return Locate(Parts(client, (const char*)r.request.cmdChangeMode.path)).found ? FSA_RESULT::OK : FSA_RESULT::NOT_FOUND;
     default: return FSA_RESULT::INVALID_PARAM;
     }
 }
@@ -418,12 +427,15 @@ void AnswerThread(PPCContext& __restrict, uint8_t* __restrict)
 }
 }
 
-void InitializeFiles(const std::string& contentFolder, const std::string& saveFolder)
+bool HasCard() { return !s_card.empty(); }
+void InitializeFiles(const std::string& contentFolder, const std::string& saveFolder, const std::string& cardFolder)
 {
     s_content = contentFolder;
     s_save = saveFolder;
+    s_card = cardFolder;
     std::error_code e;
-    if (!s_save.empty()) fs::create_directories(PathFromUtf8(s_save), e);     // (the first start)
+    for (const std::string& folder : { s_save, s_card })
+        if (!folder.empty()) fs::create_directories(PathFromUtf8(folder), e);     // (the first start)
     coreinit::OSInitSemaphore(s_answered.GetPtr(), 0);
     coreinit::OSCreateThreadType(s_thread.GetPtr(), MakeCallable(AnswerThread), 0, nullptr, s_stack.GetPtr() + s_stack.GetByteSize(),
                                  (sint32)s_stack.GetByteSize(), 1, 7, OSThread_t::THREAD_TYPE::TYPE_IO);
@@ -460,7 +472,7 @@ void CloseFileClient(sint32 handle)
     if (handle >= 1 && (size_t)handle <= s_clients.size()) s_clients[(size_t)handle - 1].used = false;
     __OSUnlockScheduler();
 }
-void SubmitFileRequest(Request* request, MPTR callback, void* context)
+static void Submit(Request* request, std::function<void(sint32)> then)
 {
     struct Work { Request* request; std::vector<uint8> bytes; FSA_RESULT result; };
     auto work = std::make_shared<Work>(Work{ request, {}, FSA_RESULT::FATAL_ERROR });
@@ -478,10 +490,28 @@ void SubmitFileRequest(Request* request, MPTR callback, void* context)
         [work, reads, writes, client] {
             work->result = reads || writes ? Transfer(*work->request, work->bytes, writes) : Do(*work->request, s_clients[(size_t)client - 1]);
         },
-        [work, reads, callback, context] {
+        [work, reads, then = std::move(then)] {
             if (reads && !work->bytes.empty()) memcpy(work->request->ioctlvVec[1].baseVirt.GetPtr(), work->bytes.data(), work->bytes.size());
-            s_answers.push_back({ callback, MEMPTR<void>(context), (sint32)work->result });
-            coreinit::OSSignalSemaphoreInternal(s_answered.GetPtr(), false);
+            then((sint32)work->result);
         });
+}
+void SubmitFileRequest(Request* request, MPTR callback, void* context)
+{
+    Submit(request, [callback, context](sint32 result) {
+        s_answers.push_back({ callback, MEMPTR<void>(context), result });
+        coreinit::OSSignalSemaphoreInternal(s_answered.GetPtr(), false);
+    });
+}
+sint32 DoFileRequest(Request* request)
+{
+    StackAllocator<coreinit::OSThreadQueue> queue;
+    coreinit::OSThreadQueue* waiting = queue.GetPointer();
+    coreinit::OSInitThreadQueue(waiting);
+    sint32 answer = 0;
+    __OSLockScheduler();
+    Submit(request, [&answer, waiting](sint32 result) { answer = result; waiting->wakeupEntireWaitQueue(false); });
+    waiting->queueAndWait(coreinit::OSGetCurrentThread());
+    __OSUnlockScheduler();
+    return answer;
 }
 }

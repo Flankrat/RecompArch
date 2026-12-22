@@ -3,6 +3,9 @@
 // (Cemu's coreinit.cpp RPLMapped and rpl_entry), the steps themselves are in coreinit/.
 #include "cafe_files.h"
 #include "cafe_legacy.h"
+#include "cafe_life.h"
+#include "cafe_pad.h"
+#include "cafe_screen.h"
 #include "cafe_loader.h"
 #include "common/PPCCallback.h"
 #include "coreinit/coreinit_Alarm.h"
@@ -13,6 +16,8 @@
 #include "coreinit/coreinit_FS.h"
 #include "coreinit/coreinit_LockedCache.h"
 #include "coreinit/coreinit_MPQueue.h"
+#include "coreinit/coreinit_OSScreen.h"
+#include "coreinit/coreinit_SystemInfo.h"
 #include "coreinit/coreinit_GHS.h"
 #include "coreinit/coreinit_MEM.h"
 #include "coreinit/coreinit_MEM_BlockHeap.h"
@@ -89,6 +94,7 @@ static void InitializeCore()
 }
 }
 
+namespace coreinit { void InitializeLife(); }
 namespace cafe
 {
 void AddArguments(const std::vector<std::string>& arguments);
@@ -112,6 +118,15 @@ void GameFailed(const std::string& text)
     std::abort();
 }
 void GameLeft(sint32 code) { EndWith({ GameEnd::Left, code, {} }); }
+
+void StopGame()
+{
+    {
+        std::lock_guard lock(s_endLock);
+        if (s_end.how == GameEnd::Waits) s_end = { GameEnd::Left, 0, {} };
+    }
+    StopThreads();
+}
 
 static void PrepareCoreinit()
 {
@@ -143,6 +158,11 @@ static void PrepareCoreinit()
     InitializeCoroutine();
     InitializeMP();
     InitializeLC();
+    InitializeSystemInfo();
+    InitializeOSScreen();
+    coreinit::InitializeLife();
+    proc_ui::Initialize();
+    vpad::Initialize();
 }
 
 GameEnd RunGame(const GameSetup& setup)
@@ -151,6 +171,7 @@ GameEnd RunGame(const GameSetup& setup)
     uint8* memory = MapConsoleMemory();
     if (!memory) return { GameEnd::Failed, 0, "The PC has no room for the game's memory (4 GB of addresses, about 1.2 GB used)." };
     std::string error;
+    ForgetPictures();
     StartThreads(memory, setup.threads);
     if (LoadImageFile(setup.image, error))
     {
@@ -158,7 +179,8 @@ GameEnd RunGame(const GameSetup& setup)
         PrepareCoreinit();
         BindImports(setup.code);
         coreinit::InitializeAlarm();
-        InitializeFiles(setup.content, setup.save);
+        InitializeFiles(setup.content, setup.save, setup.card);
+        InitializeLife(setup);
         OSThread_t* first = coreinit::OSGetDefaultThread(1);
         coreinit::OSSetThreadPriority(first, 16);
         coreinit::OSRunThread(first, MakeCallable(cafeOldExport<coreinit_start>), 0, nullptr);
@@ -166,6 +188,7 @@ GameEnd RunGame(const GameSetup& setup)
     }
     else s_end = { GameEnd::Failed, 0, error };
     EndThreads();
+    proc_ui::ReleaseMemory();
     ResetFiles();
     gCoreinitData.reset();
     return s_end;

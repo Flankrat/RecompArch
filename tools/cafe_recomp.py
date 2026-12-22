@@ -54,6 +54,9 @@ LINES_PER_FILE = 6000
 LAST_CALL = re.compile(r'^(\s*)(fn_\w+)\(ctx, base\);\n\s*return;$', re.M)
 LAST_SYSTEM_CALL = re.compile(r'^(\s*)imp_(\d+)_\w+\(ctx, base\);\n\s*return;$', re.M)
 LAST_INDIRECT_CALL = re.compile(r'\bPPC_CALL_INDIRECT\(([^;\n]*)\);\s*return;')
+CALL = re.compile(r'(ctx\.lr = ([^;\n]+);\n(\s*)(?:(?:fn|imp)_\w+\(ctx, base\)|PPC_CALL_INDIRECT\([^;\n]*\));)'
+                  r'(?:\n\s*if \(ctx\.lr != \2\) return;)?')
+ENTRY = re.compile(r'^(\s*)\[\[maybe_unused\]\] const uint32_t incoming_lr = ctx\.lr;$', re.M)
 LIGHTWEIGHT_SYNC = 1                         # sync's L field: lwsync
 
 
@@ -80,6 +83,9 @@ class EspressoGen(recomp.FuncGen):
             return lines
         inside = self._inside_function(target)
         return [f'ESPRESSO_SPEND({(source - target) // 4 + 1 if inside else 1});'] + (lines[-1:] if inside else lines)
+
+    def find_lr_jumps(self):
+        return frozenset()   # (needn't be found: ESPRESSO_CAME_BACK notices each where it happens)
 
     def _lowering_allowed(self):
         return False   # (no hardware registers to lower)
@@ -132,6 +138,13 @@ class EspressoGen(recomp.FuncGen):
         if decoded.op == 'mfspr' and decoded.spr == CORE_NUMBER_SPR:
             return [f'ctx.r[{decoded.rd}] = espresso(ctx).core;'], True
         return super()._translate_site(site)
+
+
+def calls_that_look(text):
+    """A function's C++ with a look after each call whether it came back here (ppc_espresso.h
+    ESPRESSO_CAME_BACK)."""
+    text, calls = CALL.subn(r'\1\n\3ESPRESSO_CAME_BACK(\2);', text)
+    return ENTRY.sub(r'\g<0>\n\1const uint32_t entry_sp = ctx.r[1];', text) if calls else text
 
 
 def jumps_without_stack(text):
@@ -244,7 +257,41 @@ class CafeProgram:
         for f in functions:
             f.symbol_name = names.get(f.start)
             found.append(f.to_json())
+            self._add_tables_of_distances(image, found[-1])
         return found
+
+    @staticmethod
+    def _add_tables_of_distances(image, function):
+        """The switches whose table holds how far each case is from the table (GCC's, position
+        independent: lwzx case, table, number; add; mtctr; bctr). Such a table can be named far from
+        its switch, before a loop. Taking one too many changes nothing: the switch is made over the
+        addresses themselves, and one that isn't among them goes through the runtime."""
+        start, end = function['start'], function['end']
+        code = {address: decode(image.read32(address)) for address in range(start, end, 4)}
+        for site, last in code.items():
+            if last.op != 'bcctr' or last.lk or str(site) in function.get('jt', {}):
+                continue
+            before = [code.get(site - 4 * k) for k in range(1, 4)]
+            if None in before or [d.op for d in before] != ['mtspr', 'add', 'lwzx'] or before[2].rd not in (before[1].ra, before[1].rb):
+                continue
+            table = before[1].rb if before[1].ra == before[2].rd else before[1].ra
+            cases = set()
+            for address, low in code.items():
+                if low.op != 'addi' or low.rd != table:
+                    continue
+                high = next((code[a] for a in range(address - 4, max(start, address - 64) - 4, -4)
+                             if code[a].op == 'addis' and code[a].rd == low.ra), None)
+                if high is None or high.ra:
+                    continue
+                at = where = ((high.uimm << 16) + low.simm) & 0xFFFFFFFF
+                while image.section_at(at) is not None and (distance := image.read32(at)) is not None:
+                    case = (where + distance) & 0xFFFFFFFF
+                    if case & 3 or not start <= case < end:
+                        break
+                    cases.add(case)
+                    at += 4
+            if cases:
+                function.setdefault('jt', {})[str(site)] = sorted(cases)
 
     def summary(self):
         """How much is settled: the share of the code words inside functions, words that are no
@@ -265,6 +312,26 @@ class CafeProgram:
                 'not_instructions': strange, 'jumps_through_a_register': open_jumps}
 
 
+# in a library of its own (tools/build_cafe_game.py): what the program asks it for. The two empty tables are
+# those of a GameCube/Wii game's releases, which runtime/cpu/game_dll_support.cpp wants to see.
+LIBRARY_TABLES = '''#ifdef PPC_GAME_DLL
+extern "C" const PPCHostOverride g_ppcHostOverrides[] = { { nullptr, nullptr } };
+extern "C" const PPCRegionCode* const g_ppcGameCodes[] = { nullptr };
+#ifdef _WIN32
+extern "C" __declspec(dllexport)
+#else
+extern "C" __attribute__((visibility("default")))
+#endif
+const CafeGameTables* CafeGame_Tables()
+{
+    static const CafeGameTables tables = { CAFE_GAME_TABLES_VERSION, sizeof(CafeGameTables), g_cafeFunctions, g_cafeFunctionCount,
+                                           g_cafeImportCount, g_cafeImportNames, g_cafeImports, &g_cafeMissing };
+    return &tables;
+}
+#endif
+'''
+
+
 def generate(program):
     """The C++ files: {name: text}."""
     declarations, files, lines, chunk = [], {}, 0, []
@@ -281,7 +348,7 @@ def generate(program):
         name = program.fname(f['start'])
         with readable(f'the function at {f["start"]:08X}'):
             body = EspressoGen(program, f).gen()
-        text = jumps_without_stack(recomp.Generator.func_text(name, body.name, body.labels, body.entries))
+        text = jumps_without_stack(calls_that_look(recomp.Generator.func_text(name, body.name, body.labels, body.entries)))
         declarations.append(f'PPC_GEN_FUNC({name});\n')
         chunk.append(text)
         lines += text.count('\n')
@@ -305,7 +372,8 @@ def generate(program):
         # until the runtime puts its own function there, each says which one it is
         f'extern "C" void (*g_cafeMissing)(PPCContext&, uint8_t*, uint32_t) = nullptr;\n'
         f'template <uint32_t number> static void Missing(PPCContext& __restrict ctx, uint8_t* __restrict base) {{ g_cafeMissing(ctx, base, number); }}\n'
-        f'extern "C" PPCFunc g_cafeImports[{len(imports) + 1}] = {{ {"".join(f"Missing<{i.number}>, " for i in imports)}nullptr }};\n')
+        f'extern "C" PPCFunc g_cafeImports[{len(imports) + 1}] = {{ {"".join(f"Missing<{i.number}>, " for i in imports)}nullptr }};\n'
+        + LIBRARY_TABLES)
     return files
 
 

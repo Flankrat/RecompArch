@@ -64,6 +64,11 @@ GAME = [
     m.lwzx(4, 4, 3), m.mtctr(4), m.BCTR,
     'case0', m.li(3, 10), m.BLR, 'case1', m.li(3, 20), m.BLR, 'case2', m.li(3, 30), m.BLR,
     'other', m.li(3, -1), m.BLR,
+    # pick_far(n): the same as other compilers write it: distances from the table, named far before
+    'pick_far', 'far_table', m.lis(9, 0), m.addi(9, 9, 0), m.li(4, 0), 'far_loop', m.cmplwi(3, 2), (m.bgt, 'far_other'), m.slwi(8, 3, 2),
+    m.lwzx(8, 9, 8), m.add(8, 8, 9), m.mtctr(8), m.BCTR,
+    'far0', m.addi(4, 4, 1), m.addi(3, 3, 1), (m.b, 'far_loop'), 'far1', m.addi(4, 4, 10), m.addi(3, 3, 1), (m.b, 'far_loop'),
+    'far2', m.addi(4, 4, 100), m.addi(3, 3, 1), (m.b, 'far_loop'), 'far_other', m.mr(3, 4), m.BLR,
     # a waiting loop spread over two functions that jump to each other
     'ping', m.lwz(5, 0, 3), m.cmpwi(5, 0), (m.beq, 'pong'), m.BLR, 'pong', m.addi(6, 6, 1), (m.b, 'ping'),
     # spin(n), spin3(n): loops of one and of three instructions
@@ -105,13 +110,16 @@ def at(label):
 def game_file():
     f = m.Rpx()
     text = f.text(WORDS)
-    cases = f.data(b'\0' * 16 + b'hello from a made-up game\0\0\0')
+    distances = [m.TEXT + at(label) - (m.DATA + 44) for label in ('far0', 'far1', 'far2')]
+    cases = f.data(b'\0' * 16 + b'hello from a made-up game\0\0\0' + struct.pack('>4i', *distances, -1))
     table = f.symbol('', m.DATA, cases)
     code = f.symbol('', m.TEXT, text)
     for k, label in enumerate(('case0', 'case1', 'case2', 'hidden')):
         f.relocate(cases, 4 * k, code, m.ADDR32, at(label))
     f.relocate(text, at('pick_table') + 2, table, m.HA)
     f.relocate(text, at('pick_table') + 6, table, m.LO)
+    f.relocate(text, at('far_table') + 2, table, m.HA, 44)
+    f.relocate(text, at('far_table') + 6, table, m.LO, 44)
     f.relocate(text, at('say_text') + 2, table, m.HA, 16)
     f.relocate(text, at('say_text') + 6, table, m.LO, 16)
     f.relocate(text, at('take') + 2, code, m.HA, at('only'))
@@ -119,7 +127,7 @@ def game_file():
     f.relocate(text, at('say_call'), f.imports('coreinit', ['OSReport'])[0], m.REL24)
     f.relocate(text, at('help'), f.imports('helper', ['Help'])[0], m.REL24)
     f.exports({name: (text, m.TEXT + at(name)) for name in
-               ('start', 'count_up', 'send', 'receive', 'send_number', 'announce', 'look', 'wait_fixed', 'pick', 'ping', 'pong', 'spin',
+               ('start', 'count_up', 'send', 'receive', 'send_number', 'announce', 'look', 'wait_fixed', 'pick', 'pick_far', 'ping', 'pong', 'spin',
                 'spin3', 'zero', 'reserve', 'last_register', 'post', 'take', 'core', 'say', 'help', 'pairs', 'lost')})
     return f.build()
 
@@ -191,6 +199,7 @@ extern "C" void mmio_write8(uint32_t, uint32_t) { exit(5); }
 extern "C" void mmio_write16(uint32_t, uint32_t) { exit(5); }
 extern "C" void mmio_write32(uint32_t, uint32_t) { exit(5); }
 extern "C" void gx_pipe_flush() { exit(5); }
+extern "C" void ppc_lr_jump(PPCContext&, uint8_t*, uint32_t) { exit(6); }   // (no call here comes back elsewhere)
 
 // The runtime's OSReport: prints, and returns the text's length
 static void Report(PPCContext& ctx, uint8_t* b)
@@ -359,6 +368,7 @@ int main(int, char** argv)
     }
     printf("UGQR7 %x\n", Call(0, LAST_REGISTER, 0x70007));
     printf("only %u\n", Call(0, Call(0, TAKE)));
+    printf("pick_far %u %u %u\n", Call(0, PICK_FAR, 0), Call(0, PICK_FAR, 1), Call(0, PICK_FAR, 2));
     printf("pick %u %u %u %d\n", Call(0, PICK, 0), Call(0, PICK, 1), Call(0, PICK, 2), (int)Call(0, PICK, 3));
     printf("core %u %u %u\n", Call(0, CORE), Call(1, CORE), Call(2, CORE));
     printf("say %u\n", Call(0, SAY));
@@ -408,6 +418,7 @@ cleared 255 0 0 255
 CR 0 2 1, words 6 5
 UGQR7 70007
 only 88
+pick_far 111 110 100
 pick 10 20 30 -1
 core 0 1 2
 OSReport: hello from a made-up game
@@ -485,7 +496,7 @@ class AnalysisTest(unittest.TestCase):
     def test_functions_are_found_without_a_recipe(self):
         game, helper = self.program.functions
         starts = {f['start'] - m.TEXT for f in game}
-        for name in ('start', 'count_up', 'send', 'receive', 'send_number', 'announce', 'look', 'wait_fixed', 'pick', 'ping', 'pong',
+        for name in ('start', 'count_up', 'send', 'receive', 'send_number', 'announce', 'look', 'wait_fixed', 'pick', 'pick_far', 'ping', 'pong',
                      'spin', 'spin3', 'take', 'only', 'core', 'say', 'help', 'hidden', 'pairs', 'lost'):
             self.assertIn(at(name), starts, name)
         self.assertNotIn(at('case1'), starts)          # a switch's case is no function
