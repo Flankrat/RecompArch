@@ -61,6 +61,19 @@ std::vector<uint8_t> ReadFile(const fs::path& p)
     return { std::istreambuf_iterator<char>(f), std::istreambuf_iterator<char>() };
 }
 
+// true: data is what the file holds (nothing, if there is no file). false: there is one, but it can't be read
+bool ReadIfThere(const fs::path& p, std::vector<uint8_t>& data)
+{
+    data.clear();
+    std::error_code ec;
+    if (!fs::exists(p, ec)) return !ec;
+    if (!fs::is_regular_file(p, ec)) return false;
+    const uintmax_t size = fs::file_size(p, ec);
+    if (ec) return false;
+    data = ReadFile(p);
+    return data.size() >= size;
+}
+
 // Written beside it first, so a crash or a full disk never leaves half a save
 bool WriteFile(const fs::path& p, const std::vector<uint8_t>& data)
 {
@@ -77,7 +90,8 @@ bool WriteFile(const fs::path& p, const std::vector<uint8_t>& data)
 }
 
 constexpr int kBackups = 5;            // as GameCube / Wii saves (save_backup.h)
-constexpr uint32_t kSaveQuietPictures = 30;   // a save is written once the game has left it alone this long
+constexpr uint32_t kSaveQuietPictures = 30;   // a save is written once the game has left it alone this long,
+constexpr uint32_t kSaveBusyPictures = 300;   // or after this long when it never does (about 5 seconds)
 }   // namespace
 
 struct RaGame
@@ -92,9 +106,10 @@ struct RaGame
     std::condition_variable wake;
     std::atomic<bool> paused{ false }, stopping{ false }, resetWanted{ false }, settingsChanged{ false };
     std::atomic<bool> running{ false }, finished{ false };
-    bool backedUp = false, saveFailed = false;
+    bool backedUp = false, saveFailed = false, backupFailed = false;
+    bool saveUnread = false;           // there is a save, but it couldn't be read: it stays as it is
     uint64_t savedMark = 0, seenMark = 0;
-    uint32_t quiet = 0;
+    uint32_t quiet = 0, unsaved = 0;   // pictures since the save last changed, and with a change not written yet
     uint64_t stopAfter = 0;            // tests: RECOMP_RETRO_PICTURES
     bool fast = false;                 // tests: RECOMP_RETRO_FAST: no waiting for real time
 
@@ -116,8 +131,15 @@ struct RaGame
         const std::vector<uint8_t> have = console->SaveRead();
         savedMark = seenMark = console->SaveMark();
         if (have.empty()) return;
-        std::error_code ec;
-        const std::vector<uint8_t> data = fs::exists(saveFile, ec) ? ReadFile(saveFile) : std::vector<uint8_t>();
+        std::vector<uint8_t> data;
+        if (!ReadIfThere(saveFile, data))
+        {
+            saveUnread = true;
+            Log(RA_LOG_ERROR, "the save can't be read, so it isn't written either: " + ToUtf8(saveFile));
+            Notice(RA_NOTICE_WARNING, "The game's save can't be read: another program may be using it. It is left as it is, and nothing "
+                                      "is saved this time. Close that program and start the game again.");
+            return;
+        }
         if (data.empty()) return;
         console->SaveWrite(data);
         savedMark = seenMark = console->SaveMark();
@@ -147,7 +169,12 @@ struct RaGame
         fs::copy_file(saveFile, backups / FromUtf8(stem + when + ".sav"), fs::copy_options::overwrite_existing, ec);
         if (ec)
         {
-            Log(RA_LOG_WARN, "the save's backup couldn't be written: " + ec.message());
+            if (!backupFailed)   // (said once; the game's save itself is more important than its backup)
+            {
+                Log(RA_LOG_WARN, "the save's backup couldn't be written: " + ec.message());
+                Notice(RA_NOTICE_WARNING, "No backup of the game's save could be made. Is the disk full or the folder read-only?");
+            }
+            backupFailed = true;
             return;
         }
         backedUp = true;
@@ -161,7 +188,7 @@ struct RaGame
     {
         const std::vector<uint8_t> data = console->SaveRead();
         const uint64_t mark = console->SaveMark();
-        if (data.empty() || saveFile.empty()) return;
+        if (data.empty() || saveFile.empty() || saveUnread) return;
         BackUp();
         if (WriteFile(saveFile, data))
         {
@@ -181,7 +208,12 @@ struct RaGame
         const uint64_t mark = console->SaveMark();
         quiet = mark == seenMark ? quiet + 1 : 0;
         seenMark = mark;
-        if (mark != savedMark && quiet == kSaveQuietPictures) WriteSave();
+        unsaved = mark == savedMark ? 0 : unsaved + 1;
+        // (some games use the cartridge's memory for their work and change it in every picture: waiting for a
+        // quiet moment alone would mean that a crash loses the whole session)
+        if (!unsaved || (quiet != kSaveQuietPictures && unsaved < kSaveBusyPictures)) return;
+        unsaved = 0;
+        WriteSave();
     }
 
     // The game is over: what has to be kept
@@ -194,6 +226,7 @@ struct RaGame
             {
                 const int added = retro_code_write_missed(c, ToUtf8(folder / kRetroMissedFile).c_str());
                 if (added > 0) Log(RA_LOG_INFO, std::format("{} places ran that weren't compiled: the next build has them", added));
+                if (added < 0) Log(RA_LOG_WARN, "the list of code that wasn't compiled couldn't be written to " + ToUtf8(folder / kRetroMissedFile));
             }
         const RetroCounts n = console->Counts();
         const double all = (double)(n.compiled + n.missed_rom + n.missed_ram + n.events);
@@ -216,7 +249,10 @@ struct RaGame
             {
                 std::unique_lock g(lock);
                 for (uint32_t p = 0; p < console->Pads(); p++)
-                    if (motor[p]) host->rumble(host, p, 0, 0), motor[p] = 0;
+                {
+                    if (motor[p] && host->rumble) host->rumble(host, p, 0, 0);
+                    motor[p] = 0;
+                }
                 wake.wait(g, [&] { return !paused || stopping; });
                 due = Clock::now();
                 continue;

@@ -46,12 +46,19 @@ struct Hub
     std::string log;
 } s_hub;
 
+// Paths go through the table as UTF-8 (family.h)
+std::string Utf8(const fs::path& p)
+{
+    const std::u8string u = p.u8string();
+    return { u.begin(), u.end() };
+}
+
 int Path(const RaHost*, RaPathKind kind, char* out, size_t n)
 {
     fs::path p = s_hub.game;
     if (kind == RA_PATH_SAVES) p /= "saves";
     fs::create_directories(p);
-    std::snprintf(out, n, "%s", p.string().c_str());
+    std::snprintf(out, n, "%s", Utf8(p).c_str());
     return RA_OK;
 }
 const char* Setting(const RaHost*, const char* key)
@@ -124,7 +131,8 @@ std::vector<uint8_t> Read(const fs::path& p)
 
 // A small program of ours: shows the held buttons in the picture's scroll register and counts its
 // starts in the cartridge's kept memory (which is FF everywhere when new: the first start makes 0).
-std::vector<uint8_t> CounterGame()
+// busy: it also changes that memory all the time.
+std::vector<uint8_t> CounterGame(bool busy = false)
 {
     std::vector<uint8_t> rom(0x8000, 0);
     static const uint8_t start[] = { 0x00, 0xC3, 0x50, 0x01 };
@@ -142,6 +150,8 @@ std::vector<uint8_t> CounterGame()
         0x18, 0xEF,
     };
     std::memcpy(&rom[0x150], code, sizeof(code));
+    static const uint8_t again[] = { 0x21, 0x02, 0xA0, 0x34, 0x18, 0xFA };   // count in A002 for ever
+    if (busy) std::memcpy(&rom[0x150 + 10], again, sizeof(again));
     return rom;
 }
 
@@ -155,7 +165,7 @@ struct Session
     bool Open(const fs::path& install, const std::string& library = "")
     {
         static std::string dir, lib;
-        dir = install.string();
+        dir = Utf8(install);
         lib = library;
         RaGameInfo info{};
         info.struct_size = sizeof(info);
@@ -176,6 +186,16 @@ struct Session
     }
 };
 
+// No waiting for real time (retro_family.cpp looks at this when it opens a game)
+void Fast(bool on)
+{
+#ifdef _WIN32
+    _putenv_s("RECOMP_RETRO_FAST", on ? "1" : "0");
+#else
+    setenv("RECOMP_RETRO_FAST", on ? "1" : "0", 1);
+#endif
+}
+
 uint64_t Pictures()
 {
     std::lock_guard g(s_hub.lock);
@@ -190,7 +210,8 @@ bool WaitPictures(uint64_t more)
 
 void Family()
 {
-    const fs::path root = fs::temp_directory_path() / "recomparch_gb_family_test";
+    // (a folder with letters no single Windows code page has, as in a player's name)
+    const fs::path root = fs::temp_directory_path() / u8"recomparch_gb_family_test_é_ñ_ポ";
     fs::remove_all(root);
     s_hub.game = root / "Counter";
     const fs::path install = s_hub.game / "game" / "GB00000000", save = s_hub.game / "saves" / "Counter.sav";
@@ -267,6 +288,33 @@ void Family()
     quick.family->stop(quick.game);
     Check(Read(save)[0] >= 2, "stop while paused");
 
+    // a save that is there but can't be read (here: a folder of that name) isn't written over
+    s_hub.game = root / "Held";
+    Write(s_hub.game / "game" / kRetroGameFile, CounterGame());
+    Write(s_hub.game / "saves" / "Held.sav" / "inside", { 1, 2, 3 });
+    s_hub.log.clear();
+    Session held2;
+    Check(held2.Open(s_hub.game / "game"), "a game opens although its save can't be read");
+    held2.Start();
+    WaitPictures(40);
+    held2.Stop();
+    Check(s_hub.log.find("can't be read") != std::string::npos, "and that is said");
+    Check(Read(s_hub.game / "saves" / "Held.sav" / "inside").size() == 3 && !fs::exists(s_hub.game / "saves" / "Held.sav.new"),
+          "the save is left as it is");
+
+    // a game that never leaves its kept memory alone is saved while it runs all the same
+    s_hub.game = root / "Busy";
+    Write(s_hub.game / "game" / kRetroGameFile, CounterGame(true));
+    Fast(true);
+    Session busy;
+    Check(busy.Open(s_hub.game / "game"), "a game that writes its save all the time opens");
+    busy.Start();
+    WaitPictures(320);
+    f->pause(busy.game, 1);
+    Check(Read(s_hub.game / "saves" / "Busy.sav").size() >= 0x2000, "its save is written although it never gets quiet");
+    busy.Stop();
+    Fast(false);
+
     // files that aren't games
     Session bad;
     Write(root / "Bad" / kRetroGameFile, std::vector<uint8_t>(20, 7));
@@ -339,11 +387,7 @@ int Play(const char* file, const char* library, int pictures, const char* shot)
     fs::remove_all(dir);
     s_hub.game = dir;
     Write(dir / kRetroGameFile, Read(file));
-#ifdef _WIN32
-    _putenv_s("RECOMP_RETRO_FAST", "1");
-#else
-    setenv("RECOMP_RETRO_FAST", "1", 1);
-#endif
+    Fast(true);
     Session s;
     if (!s.Open(dir, library)) { std::printf("%s\n", s.error); return 1; }
     s.Start();
