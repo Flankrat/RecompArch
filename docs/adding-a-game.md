@@ -903,7 +903,11 @@ library; xboxrecomp's switches are all opt-in, and a value already in the enviro
 - One CPU, as on the Xbox: the title's threads run on one host core (`RECOMP_GUEST_CPUS`;
   core 2 when the PC has more than two). Titles rely on one processor's ordering: Sonic
   Riders parks worker threads with `NtSuspendThread` and wakes them with `NtResumeThread`,
-  and on several cores a wake could come before the park and be lost.
+  and on several cores a wake could come before the park and be lost. On that core the
+  title's threads keep their own order but rank above the PC's ordinary threads (toolkit
+  patch 0011; `RECOMP_GUEST_PRIORITY=host` for the old way): a worker below normal got next
+  to no time on a busy PC, and loading never ended. A resume of a lower-priority thread
+  takes effect when the resumer next waits, as on the console.
 - From the XDK libraries the game linked into its XBE (its section names): `DSOUND` turns
   on the emulated APU (`RECOMP_AC97_READY`); `D3D` turns on the pushbuffer executor
   (`RECOMP_PB_EXEC`), paced vertical blanks (`RECOMP_VBLANK=paced`) and events the title
