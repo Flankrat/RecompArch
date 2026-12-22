@@ -28,7 +28,8 @@ Table = namedtuple('Table', 'base size signed shift add')   # value read from a 
 class Function:
     def __init__(self, start, arch):
         self.start, self.arch = start, arch
-        self.end = start            # highest address used (code or its literal pool), not included
+        self.first = start          # lowest and highest address used (code, literal pools, switch tables; the
+        self.end = start            # end not included). first can lie below start: a branch back to a shared ending
         self.blocks = {}            # start -> Block
         self.calls = set()          # known addresses it calls
         self.switches = {}          # address of a BRAF/JMP -> its targets
@@ -144,7 +145,7 @@ def _walk(console, start, others):
                 break
             insn = isa.decode(word, console.arch)
             code[pc] = (insn, word)
-            func.end = max(func.end, pc + 2)
+            func.first, func.end = min(func.first, pc), max(func.end, pc + 2)
             if insn is None:
                 edges[pc] = ()
                 break
@@ -185,6 +186,7 @@ def _walk(console, start, others):
                     targets = _switch_targets(v, origin, limit, console)
                     if targets:
                         func.switches[pc] = targets
+                        func.first = min(func.first, v.base)
                         for k in range(len(targets)):
                             func.end = max(func.end, v.base + (k + 1) * v.size)
                         work += [(t, regs, None) for t in set(targets)]

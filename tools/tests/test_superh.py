@@ -188,6 +188,31 @@ class Finding(unittest.TestCase):
             f = flow.find(Image(arch, 0x1000, words), [0x1000])[0x1000]
             self.assertEqual((f.calls, f.unknown), ({0x1014}, {0x1006}))
 
+    def test_everything_used_is_covered(self):
+        # 1008 branches back to an ending at 1000 that differs between two overlays: they mustn't pass for each other
+        for arch in isa.ARCHS:
+            seen = set()
+            for word in (0x7101, 0x7105):
+                img = Image(arch, 0x1000, [word, 0x000B, 0x0009, 0x0009, 0xE100, 0xAFF9, 0x0009])
+                f = flow.find(img, [0x1008])[0x1008]
+                self.assertEqual((sorted(f.blocks), f.start, f.first, f.end), ([0x1000, 0x1008], 0x1008, 0x1000, 0x100E))
+                table = cgen.emit_table([(f, 'f', img.data[:f.end - f.first])], 'code')
+                self.assertIn('{0x00001000u, 0x0000100Eu, ', table)
+                seen.add(table)
+                self.assertRaises(ValueError, cgen.emit_table, [(f, 'f', img.data[8:])], 'code')
+            self.assertEqual(len(seen), 2)
+            # a switch table below the code: mov.l lit,r0; add r1,r1; mov.w @(r0,r1),r1; braf r1; nop; the table at 1000
+            words = [8, 12, 0x0009, 0x0009, 0xD003, 0x311C, 0x011D, 0x0123, 0x0009, 0x0009, 0x0009, 0x0009, 0x0009, 0x000B, 0x0009, 0x0009]
+            words[12:12] = Image(arch, 0, []).long(0x1000)
+            f = flow.find(Image(arch, 0x1000, words), [0x1008])[0x1008]
+            self.assertEqual(len(f.switches), 1)
+            self.assertEqual(f.first, 0x1000)
+
+    def test_accesses_are_announced(self):
+        for arch in isa.ARCHS:                      # add #1,r1; trapa #32
+            f = flow.find(Image(arch, 0x1000, [0x7101, 0xC320, 0x000B, 0x0009]), [0x1000])[0x1000]
+            self.assertIn('SH_AT(cpu, 0x00001002u, 0);', cgen.emit_function(f, 'f'))
+
     def test_unknown_is_reported(self):
         f = flow.find(Image(isa.SH4, 0x1000, [0x412B, 0x0009]), [0x1000])[0x1000]      # jmp @r1
         self.assertEqual((f.unknown, sorted(f.blocks)), ({0x1000}, [0x1000]))
@@ -305,6 +330,9 @@ CASES = [
     ('sh2', 'bt/s, not taken; ldc r0,sr', [0x8D01, 0x400E, 0x7101, 0x000B, 0x0009], 'c.t = 0; c.r[0] = 0xF0; c.r[1] = 5;', 'c.pc == 0x1004 && c.r[1] == 5 && !c.fault', 1),
     ('sh4', 'the SH-4 refuses it', [0x000B, 0x400E], 'c.r[0] = 0xF0;', 'c.fault && c.pc == 0x1000 && (c.sr & 0xF0) == 0', 1),
     ('sh2 sh4', 'a branch in a slot is refused', [0xA001, 0xA001, 0x7101, 0x7101, 0x000B, 0x0009], 'c.r[1] = 5;', 'c.fault && c.pc == 0x1000 && c.r[1] == 5', 1),
+    ('sh2 sh4', 'rts; sleep', [0x000B, 0x001B], '', 'c.pc == 0x9000 && !c.fault', 1),
+    ('sh2 sh4', 'bra to itself; sleep', [0xAFFE, 0x001B], '', 'c.pc == 0x1000 && !c.fault', 1),
+    ('sh2 sh4', 'bt/s, not taken; sleep', [0x8D01, 0x001B, 0x7101, 0x000B, 0x0009], 'c.t = 0; c.r[1] = 5;', 'c.pc == 0x1004 && c.r[1] == 5 && !c.fault', 1),
     ('sh2', 'a slot after a jump counts from the target', [0x412B, 0x9201, 9, 9, 0x5678, 9, 9, 9, 0x000B, 9, 0x1234], 'c.r[1] = 0x1010;', 'c.pc == 0x1010 && c.r[2] == 0x1234', 1),
     ('sh2 sh4', 'the time before a word that is no instruction', [0x7101, 0x7101, 0x7101, 0xFFFF], 'c.r[1] = 0;', 'c.fault && c.pc == 0x1006 && c.r[1] == 3', 4),
     ('sh4', 'FPU off in a slot: again from the branch', [0x000B, 0xF120], 'c.sr = SR | SH_SR_FD;', 'c.fault && c.pc == 0x1000 && fpu_off == 0x1002', 1),
@@ -394,7 +422,7 @@ class Running(unittest.TestCase):
                     k, img = len(rows), Image(arch, 0x1000, words)
                     f = flow.find(img, [0x1000])[0x1000]
                     code.append(cgen.emit_function(f, f'p{k}', cost=cost))
-                    table.append((f, f'p{k}', img.data[:f.end - f.start]))
+                    table.append((f, f'p{k}', img.data[f.first - 0x1000:f.end - 0x1000]))
                     image.append(f'static const uint8_t image{k}[] = {{{",".join(map(str, img.data))}}};')
                     rows.append(f'{{"{name}", image{k}, sizeof image{k}, [](ShCpu& c) {{ (void)c; {start} }}, [](const ShCpu& c) {{ return {holds}; }}, {steps}}},')
                 head = LOCKSTEP.split('#include "code.inc"')[0].replace('#include "runtime/superh/sh_state.h"', '''static uint32_t fpu_off;

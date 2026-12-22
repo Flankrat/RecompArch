@@ -64,7 +64,7 @@ def op(pattern, name, body='', arch=ARCHS, cost=(1, 1), taken=(0, 0), flow=SEQ, 
         fl.add('mem')
     if 'PCB' in code:
         fl.add('pcrel')
-    if flow != SEQ:
+    if flow not in (SEQ, STOP):         # (SLEEP may stand there; the SH-4 refuses it in user mode only)
         fl.add('noslot')
     ROWS.append(Row(len(ROWS) + 1, pattern, mask, value, name, archs, body, dict(zip(ARCHS, cost)),
                     dict(zip(ARCHS, taken)), flow, delayed, cond, target, frozenset(fl)))
@@ -196,7 +196,7 @@ op('0000000000001011', 'rts', flow=RET, target='PR', delayed=True, cost=(2, 2))
 op('0000000000101011', 'rte', 'uint32_t v = RD32(R(15) + 4); R(15) += 8; SETSR(v);', arch=SH2,
    flow=RTE, target='RD32(R(15))', delayed=True, cost=(4, 0), flags='sr')
 op('0000000000101011', 'rte', 'SETSR(SSR);', arch=SH4, flow=RTE, target='SPC', delayed=True, cost=(0, 5), flags='sr')
-op('11000011iiiiiiii', 'trapa #imm', 'TRAPA(I);', flow=TRAP, cost=(8, 7))
+op('11000011iiiiiiii', 'trapa #imm', 'TRAPA(I);', flow=TRAP, cost=(8, 7), flags='mem')    # (the SH-2 pushes SR and PC and reads a vector)
 
 # ---- system -----------------------------------------------------------------------------------
 op('0000000000001000', 'clrt', 'T = 0;')

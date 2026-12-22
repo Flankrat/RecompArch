@@ -152,7 +152,8 @@ typedef struct ShCpu
 // overlays can share an address), and the function. It runs from cpu->pc until it leaves.
 typedef struct ShCode
 {
-    uint32_t start, end;             // guest addresses, end not included
+    uint32_t start, end;             // guest addresses, end not included: everything the piece was made
+                                     // from lies there (its first instruction may be further up: entries)
     uint64_t hash;                   // sh_code_hash of the bytes in between
     void (*run)(ShCpu* cpu);
     const uint32_t* entries;         // every address run() can start from. Look pieces up by these:

@@ -301,14 +301,14 @@ def emit_function(func, name, static=True, cost='block', line=0):
                 lines.append(f'const int taken = {to_c(r.cond, arch, values)};')
                 lines.append(f'if (taken) SH_COST(cpu, {r.taken[arch]});')
             lines += body
-            leave = False                   # after a slot that wrote SR: through the dispatcher, as above
+            leave = False                   # after a slot that wrote SR or sleeps: through the dispatcher
             if r.delayed:
                 spc, slot = block.insns[k + 1]
                 if slot is None or not isa.slot_ok(slot.row, arch):
                     lines += ['(void)target;'] if target is None else []
                     lines += [f'cpu->pc = {_hex(pc)};', f'SH_ILLEGAL(cpu, {block.words[k + 1]:#06x}, {_hex(spc)}, 1);', 'return;', '}']
                     break
-                leave = 'sr' in slot.row.flags
+                leave = 'sr' in slot.row.flags or slot.row.flow == isa.STOP
                 fetch(spc)
                 lines.append(f'// {spc:08X}   {isa.text(slot, spc)}')
                 charge(k + 1, slot)
@@ -363,11 +363,13 @@ def code_hash(data):
 
 
 def emit_table(entries, name):
-    """The list of recompiled pieces: entries = [(Function, C name, its bytes)]."""
+    """The list of recompiled pieces: entries = [(Function, C name, its bytes from first to end)]."""
     out, rows = [], []
     for f, c, data in entries:
         out.append(f'static const uint32_t {c}_entries[] = {{{", ".join(_hex(b) for b in sorted(f.blocks))}}};')
-        rows.append(f'    {{{_hex(f.start)}, {_hex(f.end)}, 0x{code_hash(data):016X}ull, {c}, {c}_entries, {len(f.blocks)}}},')
+        if len(data) != f.end - f.first:
+            raise ValueError(f'{c}: {len(data)} bytes given for {f.first:X}-{f.end:X}')
+        rows.append(f'    {{{_hex(f.first)}, {_hex(f.end)}, 0x{code_hash(data):016X}ull, {c}, {c}_entries, {len(f.blocks)}}},')
     return '\n'.join(out + [f'const ShCode {name}[] = {{'] + rows + ['};', f'const unsigned {name}_count = {len(rows)};']) + '\n'
 
 

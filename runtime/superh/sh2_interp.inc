@@ -1096,7 +1096,6 @@ static int sh2_op(ShCpu* cpu, uint32_t op, uint32_t pc, uint32_t pcb, int in_slo
     }
     case 118:   // sleep
     {
-        if (in_slot) { SH_ILLEGAL(cpu, op, pc, 1); return 0; }
         SH_COST(cpu, 3);
         cpu->pc = pc + 2;
         SH_SLEEP(cpu);
