@@ -192,6 +192,7 @@ void Exclusives()
     MustRun(0xE1E13F92, "strexh r3,r2,[r1]");
     N3dsEqual(s_cpu.r[3], 0, "strexh succeeds");
     N3dsEqual(s_memory.Read32(0x100), 0x99995678, "strexh stores two bytes");
+    N3dsEqual(s_memory.Read32(0x104), 2, "strexh leaves the next word alone");
     s_cpu.r[1] = 0x101;
     N3dsCheck(Run(0xE1F10F9F) == Arm11Result::Undefined, "an unaligned ldrexh is refused");
     s_cpu.r[1] = 0x100;
