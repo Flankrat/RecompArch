@@ -635,6 +635,20 @@ if(WIN32 OR LINUX)
                                                    RUNTIME_OUTPUT_DIRECTORY_RELWITHDEBINFO ${RECOMP_OUT_DIR}
                                                    RUNTIME_OUTPUT_DIRECTORY_RELEASE ${RECOMP_OUT_DIR})
 
+    # recomparch_ps3_test: the PlayStation 3 family's first parts (runtime/ps3): the reader of program
+    # files, on files made up in the test, and the main processor's instructions, compared with recorded
+    # results from QEMU (tools/ps3_test). Only this test uses them so far; the hub doesn't.
+    add_executable(recomparch_ps3_test tools/ps3_test/ppu_cases.cpp tools/ps3_test/file_test.cpp
+                                       runtime/ps3/loader/ps3_file.cpp runtime/ps3/ppu/ppu_run.cpp)
+    if(MSVC_FRONTEND)
+        target_compile_options(recomparch_ps3_test PRIVATE /EHsc /utf-8 /std:c++latest)
+    else()
+        target_link_options(recomparch_ps3_test PRIVATE -static-libstdc++ -static-libgcc)
+    endif()
+    set_target_properties(recomparch_ps3_test PROPERTIES RUNTIME_OUTPUT_DIRECTORY ${RECOMP_OUT_DIR}
+                                                RUNTIME_OUTPUT_DIRECTORY_RELWITHDEBINFO ${RECOMP_OUT_DIR}
+                                                RUNTIME_OUTPUT_DIRECTORY_RELEASE ${RECOMP_OUT_DIR})
+
     # recomparch_motion_test: Kinect input made from the controls (runtime/motion, batch 9 prep):
     # the NUI skeleton frame's layout, every race action and its pose, the two-skeleton cap, the
     # menu hand cursor, voice buttons, smoothing and the depth picture (tools/motion_test)

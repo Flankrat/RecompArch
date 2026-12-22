@@ -1,0 +1,233 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+"""PlayStation 3: the decoder, the translator (tools/ps3/ppu_translate.py) and the survey tool.
+
+The small programs in here are put together from instruction words by hand. The last class translates and
+interprets whole C programs (tools/ps3_test/programs) and compares what they print with QEMU's PowerPC;
+it needs a compiler for 64-bit PowerPC and QEMU (Debian, Ubuntu: gcc-powerpc64-linux-gnu, qemu-user) and
+is skipped without them."""
+import pathlib
+import re
+import shutil
+import struct
+import subprocess
+import sys
+import tempfile
+import unittest
+
+ROOT = pathlib.Path(__file__).resolve().parents[2]
+sys.path.insert(0, str(ROOT / "tools" / "ps3"))
+sys.path.insert(0, str(ROOT / "tools" / "tests"))
+import cxx_compiler  # noqa: E402
+import ppu_isa  # noqa: E402
+import ppu_translate  # noqa: E402
+import ps3_program  # noqa: E402
+import survey  # noqa: E402
+
+CODE, DATA = 0x10000, 0x20000
+BLR, NOP, BCTR = 0x4E800020, 0x60000000, 0x4E800420
+
+
+def b(here, to, link=0):
+    return 0x48000000 | (to - here) & 0x3FFFFFC | link
+
+
+def make_elf(code, data=b"", kind=2, headers=(), physical=0):
+    """Code at CODE, data at DATA; the first two words of the data are the start descriptor."""
+    text = struct.pack(f">{len(code)}I", *code)
+    segments = [(1, 5, 0x1000, CODE, physical, len(text), len(text)), (1, 6, 0x3000, DATA, 0, len(data), len(data) + 64), *headers]
+    f = bytearray(0x3000 + len(data))
+    f[:64] = struct.pack(">4sBBBB8xHHIQQQIHHHHHH", b"\x7fELF", 2, 2, 1, 0, kind, 21, 1, DATA if kind == 2 else 0, 64, 0, 0, 64, 56,
+                         len(segments), 0, 0, 0)
+    for k, (t, flags, offset, address, paddr, filesz, memsz) in enumerate(segments):
+        struct.pack_into(">IIQQQQQQ", f, 64 + 56 * k, t, flags, offset, address, paddr, filesz, memsz, 4)
+    f[0x1000:0x1000 + len(text)] = text
+    f[0x3000:] = data
+    return bytes(f)
+
+
+def find(code, data, **more):
+    return ppu_translate.Finder(ps3_program.read_program(make_elf(code, data, **more))).find()
+
+
+START = struct.pack(">2I", CODE, DATA + 0x100)  # the start descriptor
+
+
+class DecoderTest(unittest.TestCase):
+    def test_every_entry_is_recognised_and_only_once(self):
+        names = set()
+        for primary, entries in ppu_isa._TABLE.items():
+            for mask, value, name, _ in entries:
+                self.assertNotIn(name, names)
+                names.add(name)
+                for low in range(2048):
+                    if low & mask == value:
+                        self.assertEqual(ppu_isa.decode(primary << 26 | low), name)
+        self.assertEqual(len(names), 377)
+
+    def test_not_an_instruction(self):
+        for word in (0, 0x00000001, 0x10000030, 31 << 26 | 1023 << 1):
+            self.assertIsNone(ppu_isa.decode(word))
+
+    def test_branches(self):
+        self.assertEqual(ppu_isa.branch_target(0x4BFFFFFC, 0x10010), 0x1000C)
+        self.assertEqual(ppu_isa.branch_target(0x4182FFF0, 0x10010), 0x10000)
+        self.assertEqual(ppu_isa.branch_target(0x48000102, 0x10010), 0x100)
+
+
+class FinderTest(unittest.TestCase):
+    def test_calls_shared_ends_and_gaps(self):
+        code = [b(CODE, CODE + 16, 1), 0x41820008, NOP, BLR,  # start: calls the next, "beq" over a nop
+                0x38600001, b(CODE + 20, CODE + 12),          # goes on in the middle of the first
+                NOP, 0,                                       # filling
+                0x38600002, BLR]                              # nobody names this one
+        f = find(code, START)
+        self.assertEqual(sorted(f.functions), [CODE, CODE + 16, CODE + 32])
+        self.assertIn(CODE + 12, f.functions[CODE + 16])  # the shared end is written out twice
+        self.assertIn(CODE + 12, f.functions[CODE])
+        self.assertEqual(ppu_translate.summary(f)["from_gaps"], 1)
+
+    def test_start_in_the_middle_of_another(self):
+        code = [NOP, NOP, 0x38600001, BLR, b(CODE + 16, CODE + 8, 1), BLR]
+        data = START + struct.pack(">2I", CODE + 16, DATA + 0x100)
+        f = find(code, data)
+        self.assertEqual(sorted(f.functions[CODE]), [CODE, CODE + 4])  # and then a jump to the function at +8
+        with tempfile.TemporaryDirectory() as t:
+            ppu_translate.translate(f.p, pathlib.Path(t))
+            text = (pathlib.Path(t) / "ppu_code_0.cpp").read_text()
+        self.assertIn(f"PPU_TAIL ppu_{CODE + 8:08X}(c);", text)
+
+    def jump_table(self, check=0x28030002, entries=(0x20, 0x28, 0x30)):
+        code = [check, 0x4181001C,                    # cmplwi r3,2 ; bgt to the end
+                0x81220008, 0x78631764,               # lwz r9,8(r2) ; sldi r3,r3,2
+                0x7C6918AE + (341 * 2 - 0xAE), 0x7C634A14, 0x7C6903A6, BCTR,  # lwax r3,r9,r3 ; add r3,r3,r9 ; mtctr r3 ; bctr
+                BLR, NOP, 0x38600001, BLR, 0x38600002, BLR]
+        table = DATA + 0x40
+        data = bytearray(0x140)
+        data[:8] = START
+        struct.pack_into(">I", data, 0x108, table)
+        for k, e in enumerate(entries):
+            struct.pack_into(">i", data, 0x40 + 4 * k, CODE + e - table)
+        return find(code, bytes(data)), code
+
+    def test_jump_table(self):
+        f, code = self.jump_table()
+        self.assertEqual(ppu_isa.decode(code[4]), "lwax")
+        self.assertEqual(f.tables, {CODE + 28: [CODE + 0x20, CODE + 0x28, CODE + 0x30]})
+        self.assertFalse(f.unresolved)
+
+    def test_jump_table_ends_where_it_stops_making_sense(self):
+        f, _ = self.jump_table(entries=(0x20, 0x28, 0x7000))
+        self.assertEqual(f.tables, {CODE + 28: [CODE + 0x20, CODE + 0x28]})
+
+    def test_unknown_jump_stays_a_jump(self):
+        f = find([0x7C6903A6, BCTR], START)  # to an address from outside
+        self.assertEqual(f.unresolved, {CODE + 4})
+        with tempfile.TemporaryDirectory() as t:
+            ppu_translate.translate(f.p, pathlib.Path(t))
+            self.assertIn("PPU_JUMP(uint32_t(c.ctr) & ~3u)", (pathlib.Path(t) / "ppu_code_0.cpp").read_text())
+
+
+class ReaderTest(unittest.TestCase):
+    def test_refused(self):
+        good = make_elf([BLR], START)
+        for data, word in ((b"SCE\0" + bytes(100), "protected"), (b"hello", "not a PlayStation 3"), (good[:18] + b"\0\x3e" + good[20:], "another kind"),
+                           (good[:0x3000], "damaged"), (make_elf([BLR], struct.pack(">2I", 0x99000, 0)), "damaged")):
+            with self.assertRaisesRegex(ps3_program.NotReadable, word):
+                ps3_program.read_program(data)
+
+    def test_64_bit_descriptor(self):
+        p = ps3_program.read_program(make_elf([NOP, BLR], struct.pack(">3Q", CODE + 4, DATA + 0x100, 0) + bytes(256)))
+        self.assertEqual((p.entry, p.toc), (CODE + 4, DATA + 0x100))
+
+    def test_homebrew_layout(self):
+        # as PSL1GHT links it: a start descriptor whose second word is no register 2, then descriptors of two
+        # 64-bit numbers, zero, and both again in 32 bits; register 2 points to behind the data
+        toc, functions = DATA + 0x8100, [CODE, CODE + 8, CODE + 16]
+        data = struct.pack(">2I4x4x", CODE, CODE) + b"".join(struct.pack(">3Q", a, toc, a << 32 | toc) for a in functions)
+        p = ps3_program.read_program(make_elf([NOP, BLR] * 3, data))
+        self.assertEqual((p.entry, p.toc, p.functions), (CODE, toc, dict.fromkeys(functions, toc)))
+
+
+class SurveyTest(unittest.TestCase):
+    def imports(self, at):
+        """Two libraries wanted: one known function and one unknown; the list starts at `at`."""
+        names, numbers = at + 0x60, at + 0x80
+        records = b"".join(struct.pack(">IHHIIIII4I", 0x2C000001, 9, count, 0, 0, name, ids, 0, 0, 0, 0, 0)
+                           for count, name, ids in ((2, names, numbers), (1, names + 10, numbers + 8)))
+        return records.ljust(0x60, b"\0") + b"cellSpurs\0sys_io\0".ljust(0x20, b"\0") + struct.pack(">3I", 0xCA4C4600, 0x12345678, 0x1CF98800)
+
+    def test_program(self):
+        at = DATA + 0x40
+        data = START.ljust(0x10, b"\0") + struct.pack(">8I", 0x28, 0x1B434CEC, 0x330000, 0, 0, 0, at, at + 0x58)
+        data = data.ljust(0x40, b"\0") + self.imports(at)
+        spu = bytearray(struct.pack(">4sBBBB8xHHIIIIIHHHHHH", b"\x7fELF", 1, 2, 1, 0, 2, 23, 1, 0, 52, 0, 0, 52, 32, 1, 0, 0, 0))
+        spu += struct.pack(">8I", 1, 84, 0, 0, 8, 8, 5, 16) + bytes(8)
+        data += bytes(-len(data) % 4) + bytes(spu) + b"\x7fELF\x01\x02\x01"
+        elf = make_elf([BLR], data, headers=[(0x60000002, 4, 0x3010, DATA + 0x10, 0, 0x28, 0x28)])
+        r = survey.survey(elf, survey.read_names())
+        self.assertEqual(r["kind"], "program")
+        self.assertEqual(r["imports"]["cellSpurs"], [{"number": "CA4C4600", "name": "spursFinalize"}, {"number": "12345678", "name": None}])
+        self.assertEqual([f["number"] for f in r["imports"]["sys_io"]], ["1CF98800"])
+        self.assertTrue(r["spurs"]["used"])
+        self.assertEqual([(p["size"], p["entry"]) for p in r["spu_programs"]], [(92, 0)])
+        self.assertIn("cellSpurs (2): spursFinalize, 12345678", survey.as_text("x", r, False))
+
+    def test_module(self):
+        at = DATA + 0x40
+        info = struct.pack(">HBB28sI4I", 0, 1, 1, b"test", 0, 0, 0, at, at + 0x58)
+        r = survey.survey(make_elf([BLR, 0, *struct.unpack(f">{len(info) // 4}I", info)], bytes(0x40) + self.imports(at), kind=0xFFA4, physical=0x1008),
+                          survey.read_names())
+        self.assertEqual((r["kind"], sorted(r["imports"])), ("module", ["cellSpurs", "sys_io"]))
+
+    def test_name_list(self):
+        names = survey.read_names()
+        self.assertGreater(len(names), 1000)
+        self.assertTrue(all(re.fullmatch(r"\w+", n) for n in names.values()))
+
+
+GCC = shutil.which("powerpc64-linux-gnu-gcc")
+QEMU = shutil.which("qemu-ppc64") or shutil.which("qemu-ppc64-static")
+CXX = cxx_compiler.find_cxx()
+
+
+@unittest.skipUnless(GCC and QEMU and CXX, "needs powerpc64-linux-gnu-gcc, qemu-ppc64 and a C++ compiler")
+class WholeProgramTest(unittest.TestCase):
+    """What a program prints has to be the same three ways: under QEMU, interpreted, translated."""
+
+    def compare(self, name, options, most_interpreted):
+        with tempfile.TemporaryDirectory() as folder:
+            t = pathlib.Path(folder)
+            elf = t / "program.elf"
+            subprocess.run([GCC, *options, "-mcpu=cell", "-maltivec", "-ffreestanding", "-fno-tree-loop-distribute-patterns", "-nostdlib", "-static",
+                            "-fno-stack-protector", "-fno-pic", "-no-pie", "-o", str(elf), str(ROOT / "tools/ps3_test/programs" / f"{name}.c")], check=True)
+            want = subprocess.run([QEMU, "-cpu", "power8", str(elf)], capture_output=True, timeout=120)
+            self.assertIn(want.returncode, (0, 42), want.stderr)
+            self.assertGreater(want.stdout.count(b"\n"), 5)
+            _, files = ppu_translate.translate(ps3_program.read_program(elf.read_bytes()), t / "code", per_file=10)
+            run = ROOT / "runtime/ps3/ppu"
+            subprocess.run([*CXX, "-std=c++20", "-O1", "-DPS3_TRANSLATED", f"-I{run}", "-o", str(t / "run"), str(ROOT / "tools/ps3_test/ppu_programs.cpp"),
+                            str(run / "ppu_run.cpp"), *map(str, files)], check=True)
+            for how in ([], ["--translated"]):
+                got = subprocess.run([str(t / "run"), str(elf), *how], capture_output=True, timeout=300)
+                self.assertEqual((got.stdout, got.returncode), (want.stdout, want.returncode), f"{name} {options} {how}")
+                interpreted = int(re.search(rb"interpreted (\d+)", got.stderr).group(1))
+                if how:
+                    self.assertLessEqual(interpreted, most_interpreted)
+                else:
+                    self.assertGreater(interpreted, 100000)
+
+    def test_flow(self):
+        self.compare("flow", ["-O2"], 100)
+
+    def test_flow_small(self):
+        self.compare("flow", ["-Os"], 100)
+
+    def test_numbers(self):
+        self.compare("numbers", ["-O2"], 0)
+
+    def test_numbers_unrolled(self):
+        self.compare("numbers", ["-O3", "-funroll-loops"], 0)
+
+
+if __name__ == "__main__":
+    unittest.main()
