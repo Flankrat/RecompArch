@@ -943,6 +943,10 @@ library; xboxrecomp's switches are all opt-in, and a value already in the enviro
 - `RECOMP_TEST_WINDOW=1` (Windows, test runs on a PC somebody is using) opens the hub's window,
   and a game's own, on the second monitor and never gives it the keyboard focus; with one
   monitor it opens beside the desktop.
+- `RECOMP_TEST_CRASH=<kind>:<seconds>` (Windows) makes the game's own thread crash that long after the
+  start, to see that a crash report comes of it: `fault` (a bad write), `overflow` (the stack runs
+  out) or `frame` (a big stack frame nothing probed, then a bad write); any console
+  (`runtime/platform/win32/crash.cpp`, `stack_reserve.h`).
 
 ### Original Xbox on Linux
 

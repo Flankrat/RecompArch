@@ -315,6 +315,19 @@ Not used, downloaded or shipped: SameBoy's start-up programs, `Core/sgb.c` and b
 Checked with [SingleStepTests/sm83](https://github.com/SingleStepTests/sm83) (MIT) and
 [mooneye-test-suite](https://github.com/Gekkio/mooneye-test-suite) by Joonas Javanainen (MIT); neither is part of the repository.
 
+### Motorola 68000 (in development, `tools/m68k/`, `runtime/m68k/`)
+
+The 68000 front end (for the Genesis / Mega Drive and the Saturn's sound processor) is written for RecompArch,
+except for the two functions named below. Not in a release yet: only `recomparch_m68k_test` uses it. What an instruction does follows Motorola's
+*M68000 Family Programmer's Reference Manual*; the order and time of its bus accesses, and what an address error
+leaves behind, were worked out and checked with
+[SingleStepTests/m68000](https://github.com/SingleStepTests/m68000) (MIT), whose data was made with
+[MAME](https://www.mamedev.org/)'s 68000. 
+The times of divisions (`m68k_divu_idle` and `m68k_divs_idle` in `runtime/m68k/m68k_ops.h`) are derived from Jorge Cwik's
+routine (Copyright (c) 2005, GPL-2.0-or-later, used under GPL-3.0-or-later; compared with the copy in
+[Moira](https://github.com/dirkwhoffmann/Moira) 990e3d57, `Tests/ThirdParty/UAE/src/newcpu_common.cpp`). The count of legal opcodes was
+compared with [Musashi](https://github.com/kstenerud/Musashi) by Karl Stenerud (MIT). The tests and Musashi aren't part of the repository.
+
 ## Game patches (recipes)
 
 - **[Slippi](https://slippi.gg)**: Melee's game options are Slippi's Gecko codes, from
@@ -358,8 +371,14 @@ documentation.
   input mapping and real Wii Remote support (planned).
 - [N64Recomp](https://github.com/N64Recomp/N64Recomp) and [RT64](https://github.com/rt64/rt64)
   (MIT): planned base of the N64 support.
-- [Cemu](https://github.com/cemu-project/Cemu) (MPL-2.0): Wii U GX2 / Cafe OS reference
-  (planned).
+- [Cemu](https://github.com/cemu-project/Cemu) (MPL-2.0): the reference for the Wii U support in
+  preparation. No Cemu code is in RecompArch so far; what follows Cemu's behaviour names the file
+  (commit cf79c58):
+
+  | RecompArch | Cemu (`src/Cafe/...`) | How |
+  |---|---|---|
+  | `tools/rpx.py` | `OS/RPL/rpl.cpp`, `OS/RPL/rpl_structs.h`, `HW/MMU/MMU.h` | the layout of `.rpx` / `.rpl` files, the order of the linking steps, the memory areas, the names of the system libraries; written new |
+  | `runtime/cpu/ppc_espresso.h`, `tools/cafe_recomp.py` | `HW/Espresso/Interpreter/PPCInterpreterLoadStore.hpp`, `PPCInterpreterInternal.h` | what a reservation (`lwarx` / `stwcx.`) means between cores, the numbers of the user-mode registers; written new |
 - Delfinovin: GameCube adapter to XInput
   bridge supported without admin rights (planned).
 

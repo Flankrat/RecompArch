@@ -229,7 +229,7 @@ def stage_cores(dest, cores_build, platform='windows', ndk=None, android_toolcha
     # what they build against that the program's own files hold: the family interface (already
     # in the kit's runtime/), the Xbox recipes (already in recipes/), the pinned compiler
     for rel in tracked('runtime/family/family.h', *(f'recipes/{c}' for c in consoles), 'tools/fetch_toolchain.py',
-                       'tools/build_xbox_code.py'):
+                       'tools/build_xbox_code.py', 'tools/xbox_code_inputs.py'):
         stamp_parts.append((rel, os.path.join(REPO, *rel.split('/'))))
     if windows:
         # the MinGW-w64 toolchain file the player's build uses (tools/build_xbox_code.py) and what
