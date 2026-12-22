@@ -26,6 +26,8 @@ recipes/runtime_names.txt).
 import struct
 import sys
 
+from code_shape import CodeShape
+
 BLR = 0x4E800020
 
 
@@ -145,22 +147,20 @@ def _is_longjmp(body):
     return loads_r1 and any(_mtlr(w) for w in body) and SAVED <= _gpr_loads(body, True)
 
 
-# the frame runtime/kernel/threads.cpp (GameFiberSwitch / FreshFiberProc) knows
-_FIBER_SAVE = ([0x3821FF18] + [0xD9C10010 + (i << 21) + i * 8 for i in range(18)] +
-               [0x91C1009C + (i << 21) + i * 4 for i in range(18)] +
-               [0x7C0802A6, 0x90010004, 0x7C000026, 0x90010008, 0x90240004])
-_FIBER_LOAD = ([0x80230004] + [0xC9C10010 + (i << 21) + i * 8 for i in range(18)] +
-               [0x81C1009C + (i << 21) + i * 4 for i in range(18)])
+# The fiber switch runtime/kernel/threads.cpp (GameFiberSwitch / FreshFiberProc) knows: the save
+# (GameFiberSwitch, 42 words, starting with its frame: addi r1,r1,-232), followed at once by the load
+# (GameFiberJump)
+_FIBER = CodeShape(79, '', 'e41b7e6bcbe95430374a78b536680f68')
+_FIBER_FIRST = 0x3821FF18
+_FIBER_LOAD_AT = 42
 
 
 def _fiber(dol):
-    """GameFiberSwitch and GameFiberJump: the save sequence, followed at once by the load."""
-    n = len(_FIBER_SAVE)
+    """GameFiberSwitch and GameFiberJump."""
     for base, words in _words(dol):
-        for i in range(len(words) - n - len(_FIBER_LOAD)):
-            if words[i] == _FIBER_SAVE[0] and words[i:i + n] == _FIBER_SAVE and \
-                    words[i + n:i + n + len(_FIBER_LOAD)] == _FIBER_LOAD:
-                return {'GameFiberSwitch': base + i * 4, 'GameFiberJump': base + (i + n) * 4}
+        for i in range(len(words) - _FIBER.words):
+            if words[i] == _FIBER_FIRST and _FIBER.at(lambda at, n: words[at:at + n], i):
+                return {'GameFiberSwitch': base + i * 4, 'GameFiberJump': base + (i + _FIBER_LOAD_AT) * 4}
     return {}
 
 

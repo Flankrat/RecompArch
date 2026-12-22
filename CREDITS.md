@@ -93,6 +93,20 @@ under GPL-2.0-or-later is tagged `last-gpl2-or-later`); see
   | `runtime/ios/usb/` | `Core/IOS/USB/` (HID v4/v5, VEN, OH0, emulated Skylanders portal, Infinity base, Wii Speak, Logitech mic, `LibusbDevice`), `Core/LibusbUtils.cpp`, `Core/USBUtils.cpp`, `AudioCommon/Microphone.cpp`, `DolphinQt` portal / base windows | ported (kept close to Dolphin's through `usb_compat.h`, on the framework shared by the IOS ports: `runtime/ios/dolphin_compat.h`, `device.h`) |
   | `runtime/install/title_db.cpp`, `data/titles/` | `Core/TitleDatabase.cpp`, `Data/Sys/wiitdb-*.txt` (GameTDB's) | follows: the lists, the player's `Load/wiitdb.txt`, and which language's list is read |
   | `runtime/ui/covers.cpp`, `runtime/ui/game_list.cpp` (box art) | `UICommon/GameFile.cpp`, `Core/ConfigManager.cpp` (`GetGameTDBImageRegionCode`) | follows: the cover's ID, region and custom covers |
+- **[PPSSPP](https://github.com/hrydgard/ppsspp)** by Henrik Rydgård and the PPSSPP Project (GPL-2.0-or-later, used here
+  under GPL-3.0-or-later): the base for playing PSP games, as Dolphin is for GameCube/Wii (first stage only: nothing of it is
+  in the program yet). The files below keep its copyright and licence and say what was changed. PPSSPP's keys and decryption
+  code, and the fonts it ships, are not used.
+
+  | RecompArch | From PPSSPP (commit 161d8cf) | How |
+  |---|---|---|
+  | `runtime/psp/vfpu_math.cpp` | `Core/MIPS/MIPSVFPUUtils.cpp` (`vfpu_dot`, `vfpu_sin` and the other functions with their tables, `vrnd_*`, `vfpu_h2f`, `vfpu_f2h`; by fp64 and PPSSPP's authors, from measurements on PSPs) | ported: the arithmetic and tables unchanged, on float bits instead of floats, only the portable dot product |
+  | `runtime/psp/vfpu_ops.h` | `Core/MIPS/InterpreterVFPU.cpp`, `MIPSVFPUUtils.cpp` (`vfpu_mul`, `vfpu_div`, `vfpu_minmax_key`); `docs/cpu-equivalence.md` (what a PSP gives for NaNs and denormals) | adapted: one function per operation |
+  | `tools/mips/vfpu.py` | `Core/MIPS/InterpreterVFPU.cpp`, `MIPSVFPUUtils.cpp` (register numbering), `MIPSTables.cpp` (encodings) | adapted: writes C at build time; which registers and prefixes each vector instruction uses |
+  | `tools/mips/allegrex.py` | `Core/MIPS/MIPSTables.cpp`, `MIPSCodeUtils.h` (`AllegrexBitOp`) | reference only: which words mean which instruction |
+  | `tools/psp/prx.py` | `Core/ELF/ElfReader.cpp` (`LoadInto`, `LoadRelocations`, `LoadRelocations2`), `Core/HLE/sceKernelModule.cpp` (the import and export tables) | ported to Python; it also writes down every relocated place |
+  | `tools/psp/pbp.py` | `Core/ELF/PBPReader.h` | reference only: the order of a package's parts |
+  | `tools/tests/data/psp_golden.json` | PPSSPP run on this project's own made-up instructions and programs | checksums of its results |
 - **[powerpc-rs](https://github.com/encounter/powerpc-rs)** (formerly ppc750cl) by Luke Street
   (MIT OR Apache-2.0, used here under MIT): the recompiler's PowerPC instruction tables,
   `tools/ppc_isa.py`, are generated from its `isa.yaml` (commit 4643ee0: the base set, the
