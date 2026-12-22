@@ -72,6 +72,7 @@ if(NOT RECOMP_CORE_PLAYER_BUILD)
     if(EXISTS "${XBOXRECOMP_DIR}/LICENSES/LGPL-2.1.txt")
         configure_file("${XBOXRECOMP_DIR}/LICENSES/LGPL-2.1.txt" "${RECOMP_XBOX_OUT_DIR}/licenses/xemu-apu-LGPL-2.1.txt" COPYONLY)
     endif()
+    configure_file("${CMAKE_CURRENT_SOURCE_DIR}/toolkit/LICENSES/ADPCM-XQ.txt" "${RECOMP_XBOX_OUT_DIR}/licenses/ADPCM-XQ-LICENSE.txt" COPYONLY)
     configure_file("${CMAKE_CURRENT_SOURCE_DIR}/LICENSE" "${RECOMP_XBOX_OUT_DIR}/licenses/RecompArch-xbox-LICENSE.txt" COPYONLY)
 endif()
 # Indirect-call feedback (xboxrecomp src/kernel/icall_feedback.c) in the toolkit's libraries
@@ -112,6 +113,10 @@ foreach(p IN LISTS RECOMP_XBOX_PATCHES)
     endif()
     set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${p}")
 endforeach()
+# (The toolkit takes any xbox_d3d8 target its host has instead of adding its own D3D8 layer. A game
+# here brings the console's graphics library with it, as recompiled code, so an empty one does:
+# src/d3d isn't built, and tools/fetch_cores.py doesn't fetch it.)
+add_library(xbox_d3d8 INTERFACE)
 add_subdirectory("${XBOXRECOMP_DIR}" xboxrecomp)
 
 if(NOT RECOMP_CORE_PLAYER_BUILD)
