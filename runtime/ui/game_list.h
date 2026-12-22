@@ -67,6 +67,10 @@ struct GameListAction
 ImVec4 GameList_CompatColor(const std::string& compat);
 
 // Draws the list in the space given (0,0 = what is left of the window). filter: only titles
-// or IDs containing it (any case). current: the chosen game's index (-1: none).
+// or IDs containing it (any case). console: only its games ("": all). current: the chosen game's index (-1: none).
 GameListAction GameList_Draw(const std::vector<GameListEntry>& entries, int current, GameListView view,
-                             const char* filter, float width, float height);
+                             const char* filter, const char* console, float width, float height);
+
+// Test aid: this many made-up games of made-up consoles ("RECOMP_UI_MADE_UP=<consoles>,<games>"), added to
+// the list to see a big library; nothing else knows them
+void GameList_AddMadeUp(std::vector<GameListEntry>& list);

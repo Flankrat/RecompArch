@@ -103,7 +103,7 @@ static bool SameConfig(const Config& x, const Config& y, std::string& out)
     SAME(usbDisguisePlayStation); SAME(arbitraryMipmaps); SAME(scaledEfbCopies); SAME(shaderMode);
     SAME(gfxBackend); SAME(gpuThread); SAME(efbCopies); SAME(texturePack); SAME(texturePackDir);
     SAME(language); SAME(pauseOnFocusLoss); SAME(fullyNative); SAME(emulationSpeed); SAME(fastForwardSpeed);
-    SAME(volume); SAME(dumpTextures); SAME(settingsVersion); SAME(checkUpdates); SAME(gameCovers);
+    SAME(volume); SAME(dumpTextures); SAME(settingsVersion); SAME(checkUpdates); SAME(gameCovers); SAME(consoleList);
     SAME(rumble); SAME(remoteSpeaker); SAME(wiimoteScan); SAME(dsuEnabled); SAME(dsuServers);
     SAME_ARR(controllerType, 4); SAME_ARR(wiimoteType, 4); SAME_ARR(padProfile, 4); SAME_ARR(wiimoteProfile, 4);
     SAME_ARR(xboxProfile, 4); SAME_ARR(bind, 12); SAME_ARR(keys, 21); SAME(gameOptions); SAME(dataDir);
@@ -139,7 +139,7 @@ static Config Unusual()
     c.scaledEfbCopies = 1; c.shaderMode = 3; c.gfxBackend = "vulkan"; c.gpuThread = false; c.efbCopies = 2;
     c.texturePack = false; c.texturePackDir = "D:/packs"; c.language = 6; c.pauseOnFocusLoss = true;
     c.fullyNative = true; c.emulationSpeed = 250; c.fastForwardSpeed = 1000; c.volume = 0; c.dumpTextures = true;
-    c.settingsVersion = 5; c.checkUpdates = false; c.gameCovers = false; c.rumble = false; c.remoteSpeaker = false;
+    c.settingsVersion = 5; c.checkUpdates = false; c.gameCovers = false; c.consoleList = false; c.rumble = false; c.remoteSpeaker = false;
     c.wiimoteScan = true; c.dsuEnabled = true; c.dsuServers = "10.0.0.2:26760;10.0.0.3:26761";
     const int pads[4] = { 1, 5, 6, 7 }, remotes[4] = { 2, 3, 4, 0 };
     for (int i = 0; i < 4; i++)
@@ -564,7 +564,7 @@ static void GoldenDefaults()
         "logitech_mic3_volume = 0\n" "emulate_logitech_mic4 = false\n" "logitech_mic4_muted = false\n"
         "logitech_mic4_volume = 0\n" "usb_passthrough_devices =\n"
         "usb_passthrough_disguise_playstation = true\n" "volume = 100\n" "dump_textures = false\n"
-        "check_updates = true\n" "game_covers = true\n" "settings_version = 4\n" "[Input]\n"
+        "check_updates = true\n" "game_covers = true\n" "console_list = true\n" "settings_version = 4\n" "[Input]\n"
         "rumble = true\n" "remote_speaker = true\n" "wiimote_scan = false\n" "dsu_enabled = false\n"
         "dsu_servers = 127.0.0.1:26760\n" "controller1 = auto\n" "controller2 = auto\n"
         "controller3 = auto\n" "controller4 = auto\n" "wiimote1 = auto\n" "wiimote2 = auto\n"
@@ -867,6 +867,27 @@ int main()
         Config_UseLayered((hub / "config.ini").string(), (game / "config.ini").string());
         CHECK(g_config.shaderMode == 0 && Config_Global().shaderMode == 2);
         Config_Switch((hub / "config.ini").string());
+    }
+    // the hub's own settings (Config_ChangeGlobal) while a game's are in use: saved for the hub, and
+    // not as the game's own, whose other differences stay
+    {
+        fs::path hub = tmp / "ChangeGlobal", game = hub / "games" / "G";
+        fs::create_directories(game);
+        fs::create_directories(hub / "data");
+        std::ofstream(hub / "config.ini") << "[Video]\nframe_rate = 60\n[System]\nsettings_version = 4\n[Paths]\ndata = data\n";
+        std::ofstream(game / "config.ini") << "; game settings: only what differs from the global settings\n[Video]\nvsync = true\n"
+                                              "[System]\ngame_covers = false\n";
+        Config_UseLayered((hub / "config.ini").string(), (game / "config.ini").string());
+        CHECK(!g_config.gameCovers && Config_Global().gameCovers);
+        Config_ChangeGlobal([](Config& c) { c.consoleList = false; c.gameCovers = false; });
+        CHECK(Config_Layered() && Config_Path() == (game / "config.ini").string() && g_config.vsync && !g_config.consoleList);
+        std::ifstream f(game / "config.ini");
+        std::string text((std::istreambuf_iterator<char>(f)), {});
+        CHECK(text.find("vsync = true") != std::string::npos && text.find("console_list") == std::string::npos &&
+              text.find("game_covers") == std::string::npos);
+        CHECK(PathsValue(hub / "config.ini", "data") == "data");
+        Config_Switch((hub / "config.ini").string());
+        CHECK(!g_config.consoleList && !g_config.gameCovers && g_config.frameRate == 60 && !g_config.vsync);
     }
     // a new Config starts with the new default
     {

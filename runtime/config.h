@@ -86,6 +86,7 @@ struct Config
     bool dumpTextures = false;           // write the game's textures to disk
     bool checkUpdates = true;            // look for program updates
     bool gameCovers = true;              // download cover pictures for the launcher
+    bool consoleList = true;             // the hub: the list of consoles beside the games (from 5 consoles on)
     int settingsVersion = 4;             // the program's own record of setting migrations
 
     // ---- [Input]
@@ -159,6 +160,9 @@ bool Config_SetDataIn(const std::string& path, const std::string& dataDir);
 void Config_UseLayered(const std::string& hubFile, const std::string& gameFile);
 // whether layered settings are in use
 bool Config_Layered();
+// Changes something that belongs to the hub, not to a game (the game list's look, looking for updates):
+// saved in the global file even while a game's settings are in use, and never as that game's own
+void Config_ChangeGlobal(void (*change)(Config&));
 // the global settings while layered, else g_config
 const Config& Config_Global();
 // While layered: whether the member of g_config at member (size bytes) differs from the global value

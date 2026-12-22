@@ -256,6 +256,7 @@ void ReadSetting(const std::string& section, const std::string& rawKey, const st
         else if (key == "dump_textures") c.dumpTextures = ReadBool(v);
         else if (key == "check_updates") c.checkUpdates = ReadBool(v);
         else if (key == "game_covers") c.gameCovers = ReadBool(v);
+        else if (key == "console_list") c.consoleList = ReadBool(v);
         else if (key == "settings_version") c.settingsVersion = ReadInt(v);
         // (recompiled_sound: an older key with no effect any more, ignored like any unknown key)
     }
@@ -554,6 +555,7 @@ std::string Config_Text(const Config& c)
     w.Set("dump_textures", BoolText(c.dumpTextures));
     w.Set("check_updates", BoolText(c.checkUpdates));
     w.Set("game_covers", BoolText(c.gameCovers));
+    w.Set("console_list", BoolText(c.consoleList));
     w.Comment("kept by the program itself to know which setting changes it has applied; leave it alone");
     w.Set("settings_version", std::to_string(c.settingsVersion));
 
@@ -680,13 +682,11 @@ void Config_ParseText(const std::string& text, Config& c)
 
 const std::string& Config_Path() { return s_settingsFile; }
 
-bool Config_Save()
+static bool WriteSettings(const std::string& path, const std::string& text)
 {
-    if (s_settingsFile.empty() || g_hiddenRun) return false;
-    const std::string text = s_layered ? LayeredText() : Config_Text(g_config);
     // The text goes to "<path>.tmp" first and is then renamed over config.ini, so if the program dies or
     // the power fails during a save, config.ini is either the complete old file or the complete new one.
-    const std::string tmp = s_settingsFile + ".tmp";
+    const std::string tmp = path + ".tmp";
     std::ofstream f(fs::path(tmp), std::ios::binary | std::ios::trunc);
     if (!f)
     {
@@ -695,14 +695,38 @@ bool Config_Save()
     }
     f.write(text.data(), (std::streamsize)text.size());
     f.close();
-    bool ok = !f.fail() && Platform_ReplaceFile(tmp, s_settingsFile);
+    bool ok = !f.fail() && Platform_ReplaceFile(tmp, path);
     if (!ok)
     {
-        LOG_WARN("saving the settings to {} failed", s_settingsFile);
+        LOG_WARN("saving the settings to {} failed", path);
         std::error_code ec;
         fs::remove(fs::path(tmp), ec);
     }
     return ok;
+}
+
+bool Config_Save()
+{
+    if (s_settingsFile.empty() || g_hiddenRun) return false;
+    return WriteSettings(s_settingsFile, s_layered ? LayeredText() : Config_Text(g_config));
+}
+
+void Config_ChangeGlobal(void (*change)(Config&))
+{
+    change(g_config);
+    if (s_layered)
+    {
+        change(s_global);
+        if (!g_hiddenRun)
+        {
+            // (paths are written relative to the folder of the file in use: the global one's here)
+            const std::string gameFile = s_settingsFile;
+            s_settingsFile = s_globalPath;
+            WriteSettings(s_globalPath, Config_Text(s_global));
+            s_settingsFile = gameFile;
+        }
+    }
+    Config_Save();   // (the game's file: a line of its own about this goes)
 }
 
 void Config_Load(const std::string& path)

@@ -19,6 +19,8 @@
 
 #include <algorithm>
 #include <cctype>
+#include <cstdio>
+#include <cstdlib>
 #include <cstring>
 #include <fstream>
 
@@ -278,8 +280,33 @@ std::vector<GameListEntry> GameList_Build(const std::vector<fs::path>& installs,
     return out;
 }
 
+void GameList_AddMadeUp(std::vector<GameListEntry>& list)
+{
+    static const char* const spec = getenv("RECOMP_UI_MADE_UP");
+    int consoles = 0, games = 0;
+    if (!spec || sscanf(spec, "%d,%d", &consoles, &games) != 2 || consoles < 1) return;
+    static const char* const kFirst[] = { "Kite", "Lantern", "Turnip", "Marble", "Clock", "Harbour", "Copper", "Ferry" };
+    static const char* const kSecond[] = { "Office", "Postman", "Regatta", "Orchard", "Railway", "Choir", "Festival" };
+    static const char* const kStatus[] = { "Ready", "Not built yet", "Not installed", "Update available" };
+    static const char* const kCompat[] = { "Experimental", "In progress", "Functional" };
+    for (int i = 0; i < games; i++)
+    {
+        GameListEntry e;
+        e.title = std::string(kFirst[i * 5 % 8]) + " " + kSecond[i * 3 % 7] + " " + std::to_string(i + 1);
+        e.console = "Made-up console " + std::to_string(i % consoles + 1);
+        e.region = i % 3 ? "Europe" : "USA";
+        e.id = "TEST" + std::to_string(i);
+        e.status = kStatus[i % 4];
+        e.compat = kCompat[i % 3];
+        e.ready = i % 4 == 0 || i % 4 == 3;
+        e.unplayable = true;   // (nothing to install or build)
+        e.image = "made-up/" + e.id;
+        list.push_back(std::move(e));
+    }
+}
+
 GameListAction GameList_Draw(const std::vector<GameListEntry>& entries, int current, GameListView view,
-                             const char* filter, float width, float height)
+                             const char* filter, const char* console, float width, float height)
 {
     GameListAction act;
     // the first frame (and after switching views): the cursor goes to the chosen game
@@ -289,7 +316,8 @@ GameListAction GameList_Draw(const std::vector<GameListEntry>& entries, int curr
     // which entries the filter lets through
     std::vector<int> shown;
     for (int i = 0; i < (int)entries.size(); i++)
-        if (ContainsNoCase(entries[i].title, filter) || ContainsNoCase(entries[i].id, filter)) shown.push_back(i);
+        if ((!*console || entries[i].console == console) &&
+            (ContainsNoCase(entries[i].title, filter) || ContainsNoCase(entries[i].id, filter))) shown.push_back(i);
 
     if (view == GameListView::List)
     {
@@ -305,7 +333,9 @@ GameListAction GameList_Draw(const std::vector<GameListEntry>& entries, int curr
         const float iconW = g_config.gameCovers ? iconSize * 0.72f : iconSize * 3.0f;
         ImGui::TableSetupColumn("##icon", ImGuiTableColumnFlags_WidthFixed | ImGuiTableColumnFlags_NoSort, iconW);
         ImGui::TableSetupColumn("Title", ImGuiTableColumnFlags_DefaultSort | ImGuiTableColumnFlags_WidthStretch);
-        ImGui::TableSetupColumn("Console", ImGuiTableColumnFlags_WidthFixed, fixed("Xbox 360 "));
+        float consoleW = fixed("Xbox 360 ");   // (as wide as the longest name in the list)
+        for (const GameListEntry& e : entries) consoleW = std::max(consoleW, fixed(e.console.c_str()));
+        ImGui::TableSetupColumn("Console", ImGuiTableColumnFlags_WidthFixed, consoleW);
         ImGui::TableSetupColumn("Region", ImGuiTableColumnFlags_WidthFixed, fixed("Project+ "));
         ImGui::TableSetupColumn("ID", ImGuiTableColumnFlags_WidthFixed, fixed("RSBEPP "));
         ImGui::TableSetupColumn("Status", ImGuiTableColumnFlags_WidthFixed, fixed("Unsupported version "));
@@ -332,8 +362,7 @@ GameListAction GameList_Draw(const std::vector<GameListEntry>& entries, int curr
                 return s.SortDirection == ImGuiSortDirection_Descending ? c > 0 : c < 0;
             });
         }
-        for (int i : shown)
-        {
+        auto drawRow = [&](int i) {
             const GameListEntry& e = entries[i];
             ImGui::PushID(i);
             ImGui::TableNextRow(0, iconSize);
@@ -387,7 +416,15 @@ GameListAction GameList_Draw(const std::vector<GameListEntry>& entries, int curr
             // a disc we have tried: what we saw, on hovering its compatibility (docs/tested-games.md)
             if (e.tested && ImGui::IsItemHovered()) ImGui::SetTooltip("%s", TestedGames_Text(*e.tested).c_str());
             ImGui::PopID();
-        }
+        };
+        // only the rows in view are drawn (and their covers asked for), and the chosen game's, which
+        // the cursor may be sent to
+        ImGuiListClipper clipper;
+        clipper.Begin((int)shown.size());
+        if (auto at = std::find(shown.begin(), shown.end(), current); at != shown.end())
+            clipper.IncludeItemByIndex((int)(at - shown.begin()));
+        while (clipper.Step())
+            for (int n = clipper.DisplayStart; n < clipper.DisplayEnd; n++) drawRow(shown[n]);
         ImGui::EndTable();
         return act;
     }
@@ -407,8 +444,7 @@ GameListAction GameList_Draw(const std::vector<GameListEntry>& entries, int curr
     // portrait box (about 5:7; a banner shows centred in it)
     const float picH = (tileW - 2 * pad) * (g_config.gameCovers ? 1.4f : 0.5f);
     const float tileH = pad + picH + pad + fs * 2.3f + fs * 1.1f + pad;   // picture, 2 title lines, status line
-    for (int n = 0; n < (int)shown.size(); n++)
-    {
+    auto drawTile = [&](int n) {
         int i = shown[n];
         const GameListEntry& e = entries[i];
         ImGui::PushID(i);
@@ -467,7 +503,14 @@ GameListAction GameList_Draw(const std::vector<GameListEntry>& entries, int curr
         dl->AddCircleFilled(ImVec2(pos.x + pad + fs * 0.3f, sy + fs * 0.5f), fs * 0.25f, ImGui::GetColorU32(ConsoleColor(e.console)));
         dl->AddText(ImVec2(pos.x + pad + fs * 0.8f, sy), ImGui::GetColorU32(StatusColor(e)), e.status.c_str());
         ImGui::PopID();
-    }
+    };
+    // (a row of tiles at a time, as the list above)
+    ImGuiListClipper clipper;
+    clipper.Begin(((int)shown.size() + perRow - 1) / perRow, tileH + ImGui::GetStyle().ItemSpacing.y);
+    if (auto at = std::find(shown.begin(), shown.end(), current); at != shown.end())
+        clipper.IncludeItemByIndex((int)(at - shown.begin()) / perRow);
+    while (clipper.Step())
+        for (int n = clipper.DisplayStart * perRow; n < std::min(clipper.DisplayEnd * perRow, (int)shown.size()); n++) drawTile(n);
     if (shown.empty()) ImGui::TextDisabled("No games match.");
     ImGui::EndChild();
     return act;

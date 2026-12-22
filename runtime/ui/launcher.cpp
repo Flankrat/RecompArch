@@ -225,6 +225,7 @@ struct State
     bool controllersOpen = false;          // Options > Controllers is open
     GameListView view = GameListView::List;
     char filter[64] = {};                  // the list's search box
+    std::string console;                   // only this console's games are listed (the list beside them); "": all
     int showTab = -1;                      // a tab of the chosen game to open next frame (0 Play, 1 Settings, 2 Mods)
     fs::path data;                  // the chosen one (gameDir itself while nothing is installed)
     DataStatus status = DataStatus::Missing;   // what the quick check found there
@@ -380,6 +381,7 @@ void Rescan(State& st)
     st.installIds.clear();
     for (const fs::path& p : st.installs) st.installIds.push_back(Release_InstalledId(p));
     st.list = GameList_Build(st.installs, st.images);
+    GameList_AddMadeUp(st.list);
     if (std::find(st.installs.begin(), st.installs.end(), st.data) == st.installs.end())
         st.data = st.installs.empty() ? st.gameDir : st.installs[0];
     Check(st);
@@ -1772,6 +1774,17 @@ void DrawSharedGame(ImVec2 at, ImVec2 size, HWND hwnd)
 
 // The menu bar (File, Game, Options, View, Help), as in Dolphin's main window
 // Where each menu of the menu bar is, on the screen (the hub test's "menu:<name>" step clicks it)
+// The consoles that have games in the list, with how many; the list beside the games needs this many
+// of them to be worth its room (with fewer, sorting by the Console column does)
+constexpr size_t kConsoleListFrom = 5;
+std::map<std::string, int> ConsolesWithGames(const State& st)
+{
+    std::map<std::string, int> consoles;
+    for (const GameListEntry& e : st.list)
+        if (!e.console.empty()) consoles[e.console]++;
+    return consoles;
+}
+
 std::map<std::string, ImVec2> s_menuAt;
 
 // ImGui::BeginMenu, remembering where the menu's title is
@@ -1890,12 +1903,18 @@ void DrawMenuBar(State& st, bool& play, const std::string& isoPath, bool hub)
     {
         if (ImGui::MenuItem("List", nullptr, st.view == GameListView::List)) st.view = GameListView::List;
         if (ImGui::MenuItem("Grid", nullptr, st.view == GameListView::Grid)) st.view = GameListView::Grid;
+        // the consoles beside the games, once there are enough of them (DrawConsoleList)
+        const bool enough = ConsolesWithGames(st).size() >= kConsoleListFrom;
+        if (ImGui::MenuItem("Console list", nullptr, g_config.consoleList && enough, enough))
+            Config_ChangeGlobal([](Config& c) { c.consoleList = !c.consoleList; });
+        if (!enough && ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled))
+            ImGui::SetTooltip("Shown once you have games of %d consoles or more; with fewer, sort by the Console column.",
+                              (int)kConsoleListFrom);
         ImGui::Separator();
         // (Dolphin's "Download Game Covers from GameTDB.com"; ui/covers.h)
         if (ImGui::MenuItem("Box art", nullptr, g_config.gameCovers))
         {
-            g_config.gameCovers = !g_config.gameCovers;
-            Config_Save();
+            Config_ChangeGlobal([](Config& c) { c.gameCovers = !c.gameCovers; });
         }
         if (ImGui::IsItemHovered())
             ImGui::SetTooltip("Shows each GameCube and Wii game's case cover in the list and grid, downloaded once "
@@ -1920,8 +1939,7 @@ void DrawMenuBar(State& st, bool& play, const std::string& isoPath, bool hub)
             }
             if (ImGui::MenuItem("Check for updates at start", nullptr, g_config.checkUpdates))
             {
-                g_config.checkUpdates = !g_config.checkUpdates;
-                Config_Save();
+                Config_ChangeGlobal([](Config& c) { c.checkUpdates = !c.checkUpdates; });
             }
         }
 #endif
@@ -1989,6 +2007,33 @@ void DrawToolbar(State& st, bool& play, const std::string& isoPath)
     ImGui::InputTextWithHint("##search", "Search titles or IDs", st.filter, sizeof(st.filter));
 }
 
+// The consoles beside the game list: all games, or one console's. Only consoles with games in the
+// list, with how many. Picking one only narrows the list; the chosen game stays chosen.
+void DrawConsoleList(State& st, const std::map<std::string, int>& consoles)
+{
+    ImGui::BeginChild("consoles", ImVec2(ImGui::GetFontSize() * 11.5f, 0), ImGuiChildFlags_Borders | ImGuiChildFlags_NavFlattened);
+    auto row = [&](const std::string& console, const char* label, int games) {
+        ImGui::PushID(label);
+        const bool on = st.console == console;
+        if (ImGui::Selectable("##console", on)) st.console = console;
+        // the number at the right, the name cut before it
+        const std::string n = std::to_string(games);
+        const ImVec2 a = ImGui::GetItemRectMin(), b = ImGui::GetItemRectMax();
+        const float nw = ImGui::CalcTextSize(n.c_str()).x, y = (a.y + b.y - ImGui::GetTextLineHeight()) * 0.5f;
+        const float pad = ImGui::GetStyle().ItemSpacing.x * 0.5f;
+        ImDrawList* dl = ImGui::GetWindowDrawList();
+        dl->PushClipRect(a, ImVec2(b.x - nw - 2 * pad, b.y), true);
+        dl->AddText(ImVec2(a.x + pad, y), ImGui::GetColorU32(ImGuiCol_Text), label);
+        dl->PopClipRect();
+        dl->AddText(ImVec2(b.x - pad - nw, y), ImGui::GetColorU32(ImGuiCol_TextDisabled), n.c_str());
+        ImGui::PopID();
+    };
+    row("", "All games", (int)st.list.size());
+    ImGui::Separator();
+    for (const auto& [name, games] : consoles) row(name, name.c_str(), games);   // (a map: by name)
+    ImGui::EndChild();
+}
+
 // The hub's game list; picking a game shows it in the details (Check)
 void DrawLibrary(State& st, bool& play)
 {
@@ -2007,7 +2052,17 @@ void DrawLibrary(State& st, bool& play)
     for (int i = 0; i < (int)st.list.size(); i++)
         if (st.chosenImage.empty() ? (!st.list[i].data.empty() && st.list[i].data == st.data) : st.list[i].image == st.chosenImage)
             current = i;
-    GameListAction act = GameList_Draw(st.list, current, st.view, st.filter, 0, ImGui::GetContentRegionAvail().y);
+    // the consoles beside it; a search looks through every console's games
+    const std::map<std::string, int> consoles = ConsolesWithGames(st);
+    const bool side = g_config.consoleList && consoles.size() >= kConsoleListFrom;
+    if (!side || !consoles.count(st.console)) st.console.clear();   // (its last game is gone, or the list is hidden)
+    if (side)
+    {
+        DrawConsoleList(st, consoles);
+        ImGui::SameLine();
+    }
+    GameListAction act = GameList_Draw(st.list, current, st.view, st.filter, *st.filter ? "" : st.console.c_str(), 0,
+                                       ImGui::GetContentRegionAvail().y);
     bool busy = st.verifying || BuildingShown(st);
     // (no switching while a check or build of the chosen game runs)
     int pick = act.selected >= 0 ? act.selected : act.activated >= 0 ? act.activated : act.properties >= 0 ? act.properties : -1;
@@ -3337,6 +3392,7 @@ bool Launcher_Run(std::string& dataDir, const std::string& isoPath, const fs::pa
             // (a disc image that crashed the last run made a crash report: Help > Reports)
             if (!Library_Crashed().empty()) st.reports = ReportSend_Pending();
             st.list = GameList_Build(st.installs, st.images);
+            GameList_AddMadeUp(st.list);
             Check(st);   // (the chosen game's line: what loading it found)
             // test aid: RECOMP_UI_BUILDALL=1 opens Tools > Build all games once the game folders
             // are read (it lists their games that aren't installed too)
