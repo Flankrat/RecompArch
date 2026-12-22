@@ -179,6 +179,68 @@ class CheckTest(unittest.TestCase):
         self.assertTrue(status.startswith('failed '))
 
 
+class InstallLibraryTest(unittest.TestCase):
+    """The finished library is MOVED into game_code/ (no second copy in <work>/<console>-out/), as a
+    GameCube/Wii build keeps its library only there (DESIGN.md "Build files like GC/Wii")."""
+    def setUp(self):
+        self.dir = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, self.dir)
+        self.built = os.path.join(self.dir, 'work', 'x360-out', 'FreeRiders', 'recomparch_x360.dll')
+        self.out = os.path.join(self.dir, 'game_code', 'freeriders.dll')
+        os.makedirs(os.path.dirname(self.built))
+
+    def write(self, path, text):
+        with open(path, 'w', encoding='utf-8') as f:
+            f.write(text)
+
+    def read(self, path):
+        with open(path, encoding='utf-8') as f:
+            return f.read()
+
+    def test_moved_not_copied(self):
+        self.write(self.built, 'new library')
+        build_xbox_code.install_library(self.built, self.out)   # (game_code/ made as needed)
+        self.assertEqual(self.read(self.out), 'new library')
+        self.assertFalse(os.path.exists(self.built))
+        self.assertFalse(os.path.exists(self.out + '.new'))
+
+    def test_replaces_the_old_library(self):
+        os.makedirs(os.path.dirname(self.out))
+        self.write(self.out, 'old library')
+        self.write(self.built, 'new library')
+        build_xbox_code.install_library(self.built, self.out)
+        self.assertEqual(self.read(self.out), 'new library')
+        self.assertEqual(os.listdir(os.path.dirname(self.out)), ['freeriders.dll'])
+
+    def test_another_drive_copies_then_removes(self):
+        # (os.replace refuses across drives: copied, then the build's file removed)
+        self.write(self.built, 'new library')
+        real = os.replace
+        calls = []
+
+        def replace(src, dst):
+            calls.append(src)
+            if src == self.built:
+                raise OSError(18, 'Invalid cross-device link')
+            return real(src, dst)
+        with mock.patch.object(build_xbox_code.os, 'replace', side_effect=replace):
+            build_xbox_code.install_library(self.built, self.out)
+        self.assertEqual(calls[0], self.built)
+        self.assertEqual(self.read(self.out), 'new library')
+        self.assertFalse(os.path.exists(self.built))
+
+
+class GenerateKeepsGenTest(unittest.TestCase):
+    """cores/xbox/generate.py writes gen/ over in place: it no longer empties it first, so the
+    recompiler's write_if_changed leaves unchanged chunks with their old time and Ninja compiles
+    only what changed (a stopped original Xbox build goes on, as a GameCube/Wii one does)."""
+    def test_gen_is_not_emptied(self):
+        with open(os.path.join(build_xbox_code.ROOT, 'cores', 'xbox', 'generate.py'), encoding='utf-8') as f:
+            code = f.read()
+        self.assertNotIn('os.remove(os.path.join(gen', code)
+        self.assertIn('write_if_changed', code)
+
+
 @unittest.skipIf(os.name == 'nt', 'the Linux build: the system C++ library, CMake and Ninja')
 class LinuxTest(unittest.TestCase):
     """Xbox 360 games build on Linux with the kit plus the system's tools; the original Xbox's don't yet."""

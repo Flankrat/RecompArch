@@ -164,6 +164,16 @@ if ($Publish -and $Hub) {
         (-not $Games.Count -or $_.Directory.Name -in $Games) } | ForEach-Object { $_.Directory.Name })
     $bin = Join-Path $root 'build\pub-hub'
     "== hub ($($hubGames -join ', ')) -> $publishDir\RecompArch"
+    # CMake reads a toolchain file only when it first sets a build folder up. A folder made by an
+    # earlier version of this script (before cmake/llvm-toolchain.cmake was passed) never ran it, so
+    # its cache lacks the "pinned LLVM" mark that RECOMP_BUILD_CORES checks and configure stops
+    # ("RECOMP_BUILD_CORES needs the pinned LLVM"; v0.1.54's first try): start that folder afresh,
+    # as tools/package_linux_hub.sh does.
+    $cache = Join-Path $bin 'CMakeCache.txt'
+    if ((Test-Path $cache) -and -not (Select-String -Path $cache -Pattern '^RECOMP_PINNED_LLVM:' -Quiet)) {
+        "   (the hub's build folder predates the pinned-LLVM toolchain file: starting it afresh)"
+        Remove-Item -Recurse -Force $bin
+    }
     New-Item -ItemType Directory -Force $bin | Out-Null
     $log = Join-Path $bin 'package.log'
     # the cores' toolkits at their pinned commits with RecompArch's patches (once; then from the cache)

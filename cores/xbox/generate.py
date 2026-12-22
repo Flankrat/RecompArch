@@ -127,12 +127,14 @@ def main():
                     '--xrefs', os.path.join(d_disasm, 'xrefs.json'), '-o', d_func_id])
     run(a.toolkit, ['tools.abi_analysis', work_xbe, '--disasm-dir', d_disasm, '--func-id-dir', d_func_id,
                     '--output-dir', d_abi])
-    # a fresh gen/: chunks of an earlier run must not linger (the build globs every .c),
-    # but an edited recomp_types.h is kept (the pipeline never overwrites it)
-    if os.path.isdir(gen):
-        for f in os.listdir(gen):
-            if f.endswith('.c'):
-                os.remove(os.path.join(gen, f))
+    # gen/ is written over in place, not emptied first: the recompiler writes a file only when
+    # its content changed (xboxrecomp tools/recomp/translator.py write_if_changed) and removes
+    # the chunks an earlier, longer split left (its "stale chunk" step), so a chunk that comes
+    # out the same keeps its old time and the build (Ninja) doesn't compile it again. A rebuild
+    # then compiles only what changed, and a stopped build goes on where it was, as a
+    # GameCube/Wii build does (tools/build_generated.py write_if_changed). Emptying gen/ first,
+    # as this did before, made every build compile every chunk again. (An edited
+    # recomp_types.h is still kept: the pipeline never overwrites it.)
     os.makedirs(gen, exist_ok=True)
     recomp = ['tools.recomp', work_xbe, '--all', '--split', '250', '--gen-dir', gen, '-o', d_recomp,
               '--disasm-dir', d_disasm, '--func-id-dir', d_func_id, '--abi-dir', d_abi]
