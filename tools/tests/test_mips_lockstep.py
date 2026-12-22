@@ -33,6 +33,7 @@ def build(files, sources, out, tmp, extra=()):
             f.write(text)
     made = [os.path.join(tmp, n) for n in files if n.endswith('.c')]
     subprocess.run([*CXX, '-x', 'c', '-std=c11', '-O1', '-Wall', '-Werror', '-Wno-unused',
+                    '-D_CRT_SECURE_NO_WARNINGS',   # (Windows' headers would have fopen replaced)
                     '-I', tmp, '-I', os.path.join(HERE, 'mips'), '-I', os.path.join(ROOT, 'runtime', 'mips'),
                     *extra, '-o', out, *made, *[os.path.join(HERE, 'mips', s) for s in sources]], check=True)
 

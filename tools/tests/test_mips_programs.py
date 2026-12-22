@@ -2,7 +2,12 @@
 """Whole programs through the MIPS recompiler (tools/mips): C written for these tests, compiled for the
 R3000A, recompiled from its bytes alone (only the start address is given) and run; the numbers must be those
 of the same C compiled for the PC. And overlays: three pieces of code that take turns at one
-address. Skipped where there is no clang with MIPS support and ld.lld.
+address.
+
+The pinned LLVM has no MIPS target on every system, so the compiled programs are kept in mips/programs.zip, made
+from mips/programs.c and mips/overlays.c with
+  python tools/tests/test_mips_programs.py --make      (needs a clang with MIPS support and ld.lld)
+Where such a clang is found, freshly compiled ones are tested too.
 
   python -m unittest discover -s tools/tests -p test_mips_programs.py
 """
@@ -14,6 +19,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+import zipfile
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path[:0] = [HERE, os.path.dirname(HERE)]
@@ -64,18 +70,48 @@ def for_mips(source, out, base, *extra):
                           capture_output=True, text=True)
 
 
-def can_build():
+def compile_all():
+    """{name: PlayStation program file} of all the test programs; None without a compiler for them."""
     if not CXX or not linker():
-        return False
+        return None
+    out = {}
     with tempfile.TemporaryDirectory() as tmp:
-        return for_mips('programs.c', os.path.join(tmp, 'x'), 0x80010000, '-O1').returncode == 0
+        elf = os.path.join(tmp, 'x')
+        jobs = [(f'programs{level}', 'programs.c', 0x80010000, level) for level in LEVELS]
+        jobs += [(f'overlay{n}', 'overlays.c', 0x80040000 if n else 0x80010000, '-O2', f'-DOVERLAY={n}') for n in range(4)]
+        for name, source, base, *flags in jobs:
+            if for_mips(source, elf, base, *flags).returncode:
+                return None
+            start, data = loaded_bytes(elf)
+            with open(elf, 'rb') as f:
+                entry, = struct.unpack_from('<I', f.read(28), 24)
+            out[name] = exe.build(start, entry, data)
+    return out
 
 
-@unittest.skipUnless(can_build(), 'no clang with MIPS support and ld.lld')
+LEVELS = ('-O0', '-O2', '-Os')
+KEPT = os.path.join(HERE, 'mips', 'programs.zip')
+
+
+def make():
+    made = compile_all()
+    if made is None:
+        sys.exit('no clang with MIPS support and ld.lld')
+    with zipfile.ZipFile(KEPT, 'w', zipfile.ZIP_DEFLATED) as z:
+        for name, data in made.items():
+            z.writestr(zipfile.ZipInfo(name, (2026, 12, 22, 0, 0, 0)), data, zipfile.ZIP_DEFLATED)
+    print(KEPT, os.path.getsize(KEPT), 'bytes')
+
+
+@unittest.skipUnless(CXX, 'no C compiler')
 class Programs(unittest.TestCase):
-    def entry(self, elf):
-        with open(elf, 'rb') as f:
-            return struct.unpack_from('<I', f.read(28), 24)[0]
+    @classmethod
+    def setUpClass(cls):
+        with zipfile.ZipFile(KEPT) as z:
+            cls.sets = {'kept': {n: z.read(n) for n in z.namelist()}}
+        fresh = compile_all()
+        if fresh:
+            cls.sets['fresh'] = fresh
 
     def run_it(self, tmp, files, args, *extra):
         out = os.path.join(tmp, 'run.exe')
@@ -93,23 +129,19 @@ class Programs(unittest.TestCase):
             subprocess.run([*CXX, '-x', 'c', '-w', '-O1', os.path.join(HERE, 'mips', 'programs.c'), '-o', pc], check=True)
             want = subprocess.run([pc], capture_output=True, text=True, check=True).stdout.split()
             self.assertGreater(len(want), 30)
-            for level in ('-O0', '-O2', '-Os'):
-                with self.subTest(level=level):
-                    elf = os.path.join(tmp, 'p.elf')
-                    r = for_mips('programs.c', elf, 0x80010000, level)
-                    self.assertEqual(r.returncode, 0, r.stderr)
-                    base, data = loaded_bytes(elf)
-                    # through a PlayStation program file, as a game's would come
-                    game = exe.PsxExe.read(exe.build(base, self.entry(elf), data))
-                    prog = flow.Program(isa.R3000A, [flow.Piece(game.base, game.data)], [game.entry]).find()
-                    with open(os.path.join(tmp, 'bytes'), 'wb') as f:
-                        f.write(game.data)
-                    got, ran, interpreted, at = self.run_it(
-                        tmp, emit.write(prog), [f'{game.entry:x}', f'{game.base:x}=' + os.path.join(tmp, 'bytes')])
-                    self.assertEqual(got, want)
-                    self.assertGreater(ran, 20000)
-                    # everything was found: the jump table, and the functions only data points at
-                    self.assertEqual((interpreted, at), (0, []))
+            for made, programs in self.sets.items():
+                for level in LEVELS:
+                    with self.subTest(made=made, level=level):
+                        game = exe.PsxExe.read(programs[f'programs{level}'])
+                        prog = flow.Program(isa.R3000A, [flow.Piece(game.base, game.data)], [game.entry]).find()
+                        with open(os.path.join(tmp, 'bytes'), 'wb') as f:
+                            f.write(game.data)
+                        got, ran, interpreted, at = self.run_it(
+                            tmp, emit.write(prog), [f'{game.entry:x}', f'{game.base:x}=' + os.path.join(tmp, 'bytes')])
+                        self.assertEqual(got, want)
+                        self.assertGreater(ran, 20000)
+                        # everything was found: the jump table, and the functions only data points at
+                        self.assertEqual((interpreted, at), (0, []))
 
     def test_overlays_take_turns(self):
         def overlay(x, which):
@@ -121,37 +153,39 @@ class Programs(unittest.TestCase):
             for _ in range(40):
                 x = overlay(x, turn * 5 % 3 + 1)
             want.append(f'{x:08x}')
-        with tempfile.TemporaryDirectory() as tmp:
-            args, pieces = [], []
-            for n in range(4):
-                elf = os.path.join(tmp, f'{n}.elf')
-                r = for_mips('overlays.c', elf, 0x80010000 if n == 0 else 0x80040000, '-O2', f'-DOVERLAY={n}')
-                self.assertEqual(r.returncode, 0, r.stderr)
-                base, data = loaded_bytes(elf)
-                self.assertLessEqual(len(data), 0x400)
-                path = os.path.join(tmp, f'{n}.bytes')
-                with open(path, 'wb') as f:
-                    f.write(data.ljust(0x400, b'\0'))
-                args.append(f'{base if n == 0 else 0x80060000 + n * 0x10000:x}={path}')
-                pieces.append((flow.Program(isa.R3000A, [flow.Piece(base, data)], [self.entry(elf)]).find(),
-                               self.entry(elf)))
-            args.insert(0, f'{pieces[0][1]:x}')
+        for made, programs in self.sets.items():
+            with self.subTest(made=made), tempfile.TemporaryDirectory() as tmp:
+                args, pieces = [], []
+                for n in range(4):
+                    p = exe.PsxExe.read(programs[f'overlay{n}'])
+                    data = p.data[:0x400]
+                    self.assertFalse(any(p.data[0x400:]))
+                    path = os.path.join(tmp, f'{n}.bytes')
+                    with open(path, 'wb') as f:
+                        f.write(data)
+                    args.append(f'{0x80060000 + n * 0x10000 if n else p.base:x}={path}')
+                    pieces.append(flow.Program(isa.R3000A, [flow.Piece(p.base, data)], [p.entry]).find())
+                    if n == 0:
+                        args.insert(0, f'{p.entry:x}')
 
-            def files(numbers):
-                out = {}
-                for n in numbers:
-                    out.update(emit.write(pieces[n][0], f'p{n}'))
-                return out
-            # all three known when the game was built: the bytes decide which one runs
-            got, ran, interpreted, _ = self.run_it(tmp, files(range(4)), args, '-DPIECES=X(p0) X(p1) X(p2) X(p3)')
-            self.assertEqual(got[1:], want)
-            self.assertEqual(interpreted, 0)
-            # one of them never seen: it runs in the interpreter, and its addresses are written down
-            got, ran, interpreted, at = self.run_it(tmp, files(range(3)), args, '-DPIECES=X(p0) X(p1) X(p2)')
-            self.assertEqual(got[1:], want)
-            self.assertGreater(interpreted, ran // 10)
-            self.assertTrue(at and all(0x80040000 <= a < 0x80040400 for a in at), at)
+                def files(numbers):
+                    out = {}
+                    for n in numbers:
+                        out.update(emit.write(pieces[n], f'p{n}'))
+                    return out
+                # all three known when the game was built: the bytes decide which one runs
+                got, ran, interpreted, _ = self.run_it(tmp, files(range(4)), args, '-DPIECES=X(p0) X(p1) X(p2) X(p3)')
+                self.assertEqual(got[1:], want)
+                self.assertEqual(interpreted, 0)
+                # one of them never seen: it runs in the interpreter, and its addresses are written down
+                got, ran, interpreted, at = self.run_it(tmp, files(range(3)), args, '-DPIECES=X(p0) X(p1) X(p2)')
+                self.assertEqual(got[1:], want)
+                self.assertGreater(interpreted, ran // 10)
+                self.assertTrue(at and all(0x80040000 <= a < 0x80040400 for a in at), at)
 
 
 if __name__ == '__main__':
-    unittest.main()
+    if '--make' in sys.argv:
+        make()
+    else:
+        unittest.main()
