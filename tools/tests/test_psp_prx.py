@@ -55,6 +55,12 @@ class Loading(unittest.TestCase):
         self.assertEqual([(e.library, e.number, e.address - BASE, e.is_variable) for e in m.exports],
                          [('mylib', 0xD632ACDB, 4, False), ('mylib', 0xAAAA0001, 8, False)])
 
+    def test_a_program_that_does_not_start_at_0(self):
+        # its own addresses all move by the same amount: segments, entry and what its relocations name
+        code = words(1, 2, 3, 4, 5, 0x0C000404)                  # the last one jumps to its segment + 0x1010
+        m = prx.load(made_up.build([(0x1000, code, 5)], relocs=made_up.table([(0, 20, prx.R_26, 0, None)]), entry=0x1010), BASE)
+        self.assertEqual((m.start, m.entry, m.u32(m.entry)), (BASE + 0x1000, BASE + 0x1010, 5))
+
     def test_the_same_address_wherever_it_is_loaded(self):
         # the low half is signed, so the high half is one more for some bases and not for others
         for base in (0x08804000, 0x0880C000, 0x08900000, 0x08917100, 0x08917000):

@@ -220,7 +220,7 @@ def load(data, base=DEFAULT_BASE):
         at = vaddr - low
         m.image[at:at + memsz] = elf.data[offset:offset + filesz] + bytes(memsz - filesz)
     if elf.entry != 0xFFFFFFFF:
-        m.entry = (elf.entry + (m.start if m.relocatable else 0)) & 0xFFFFFFFF
+        m.entry = (elf.entry + shift) & 0xFFFFFFFF
     if m.relocatable:
         _relocate(m, elf)
     _find_code(m, elf, shift)
