@@ -55,7 +55,7 @@ struct Ppu
     uint8_t xer_so, xer_ov, xer_ca; // 0 or 1
     uint8_t xer_count;              // for lswx and stswx
     // What the program wrote, bits 0-31 of the register. The exception flags a calculation would set
-    // aren't kept, and calculations round to nearest whatever it says (fctiw and fctid do follow it).
+    // aren't kept, and calculations round to nearest whatever it says (only fctiw and fctid follow it; fcfid doesn't either).
     uint32_t fpscr;
     uint32_t vscr; // kVscrSaturated, kVscrFlush
     uint32_t vrsave;

@@ -4,6 +4,7 @@
 #include "../../runtime/ps3/loader/ps3_file.h"
 
 #include <cstdio>
+#include <ctime>
 #include <random>
 #include <string>
 #include <vector>
@@ -147,6 +148,13 @@ void TestFiles()
     broken(ppu, 64 + 40, 0x10, 8, "larger in the file than in memory");
     broken(ppu, 64 + 16, 0xFFFFFFF0, 8, "past the console's memory");
     broken(ppu, 64 + 56 + 16, 0x10020, 8, "segments overlap");
+    broken(ppu, 64 + 40, 0x10010, 8, "segments overlap, but only in memory");
+    Bytes narrow = ppu; // one segment that would do, in a table whose entries are said to be too short for it
+    Put(narrow, 56, 1, 2);
+    Put(narrow, 24, 0x10000, 8);
+    Put(narrow, 0x100, 0x10008, 4);
+    Check(bool(ReadProgram(narrow.data(), narrow.size(), p)), "PPU: one segment is enough");
+    broken(narrow, 54, 40, 2, "segment entries of a 32-bit program's size");
     broken(ppu, 24, 0x30000, 8, "start descriptor nowhere");
     broken(ppu, 24, 0x20800, 8, "start descriptor in memory that isn't in the file");
     broken(ppu, 0x180, 0x20008, 4, "start leads to data, not code");
@@ -198,6 +206,21 @@ void TestFiles()
     odd.insert(odd.end(), second.begin(), second.end());
     const auto both = FindSpuPrograms(odd.data(), odd.size());
     Check(both.size() == 2 && both[0].size == odd_size && both[1].offset == odd_size, "SPU programs: a part without bytes doesn't count for the size");
+
+    // thousands of headers that all name one long, empty table: it isn't gone through for each of them
+    constexpr uint32_t kHeaders = 10000, kParts = 65535;
+    Bytes many(size_t(kHeaders) * 52 + size_t(kParts) * 32);
+    Bytes head = second;
+    head.resize(52);
+    Put(head, 44, kParts, 2);
+    for (uint32_t i = 0; i < kHeaders; i++)
+    {
+        Put(head, 28, (kHeaders - i) * 52, 4);
+        std::copy(head.begin(), head.end(), many.begin() + long(i) * 52);
+    }
+    const std::clock_t start = std::clock();
+    Check(FindSpuPrograms(many.data(), many.size()).empty(), "no program in thousands of made-up headers");
+    Check(std::clock() - start < 4 * CLOCKS_PER_SEC, "thousands of made-up headers take too long"); // (0.01 s; 18 s without the limit)
 }
 } // namespace
 

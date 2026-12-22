@@ -1,12 +1,10 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "ppu_run.h"
 
-#include <algorithm>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
 #include <memory>
-#include <vector>
 
 namespace ps3
 {
@@ -30,9 +28,10 @@ void NoNative(Ppu& c)
     std::abort();
 }
 
-// Which C++ function an address has: one place per instruction over the span of the code
-std::vector<PpuFunction> s_functions;
-uint32_t s_first = 0;
+// Which C++ function an address has: one place per instruction, in tables of 4 KiB of the console's memory each.
+// Only those that hold functions exist, so a module may lie at the other end of memory and cost nothing between.
+constexpr uint32_t kTableShift = 12, kTablePlaces = 1u << (kTableShift - 2);
+std::unique_ptr<PpuFunction[]> s_tables[1u << (32 - kTableShift)];
 
 // ---------------------------------------------------------------- from instruction word to meaning
 using Work = void (*)(Ppu&, uint32_t);
@@ -102,25 +101,17 @@ std::atomic<uint64_t> g_ppu_interpreted{ 0 };
 
 void AddPpuFunctions(const PpuFunctionEntry* entries, size_t count)
 {
-    if (count == 0) return;
-    const auto [low, high] = std::minmax_element(entries, entries + count, [](const auto& a, const auto& b) { return a.address < b.address; });
-    uint32_t first = low->address, last = high->address;
-    if (!s_functions.empty())
+    for (size_t k = 0; k < count; k++)
     {
-        first = std::min(first, s_first);
-        last = std::max(last, s_first + uint32_t(s_functions.size() - 1) * 4);
+        auto& table = s_tables[entries[k].address >> kTableShift];
+        if (!table) table = std::make_unique<PpuFunction[]>(kTablePlaces);
+        table[entries[k].address / 4 % kTablePlaces] = entries[k].function;
     }
-    std::vector<PpuFunction> all((last - first) / 4 + 1);
-    std::copy(s_functions.begin(), s_functions.end(), all.begin() + (s_functions.empty() ? 0 : (s_first - first) / 4));
-    for (size_t k = 0; k < count; k++) all[(entries[k].address - first) / 4] = entries[k].function;
-    s_functions = std::move(all);
-    s_first = first;
 }
 
 PpuFunction FindPpuFunction(uint32_t address)
 {
-    const uint32_t place = (address - s_first) / 4; // (below s_first: a huge number)
-    if (place < s_functions.size()) return s_functions[place];
+    if (const PpuFunction* const table = s_tables[address >> kTableShift].get()) return table[address / 4 % kTablePlaces];
     return address >= kPpuNativeFirst && address <= kPpuNativeLast ? g_ppu_native : nullptr;
 }
 

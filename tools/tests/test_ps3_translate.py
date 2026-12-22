@@ -12,7 +12,9 @@ import struct
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
+import unittest.mock
 
 ROOT = pathlib.Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "tools" / "ps3"))
@@ -31,17 +33,18 @@ def b(here, to, link=0):
     return 0x48000000 | (to - here) & 0x3FFFFFC | link
 
 
-def make_elf(code, data=b"", kind=2, headers=(), physical=0):
-    """Code at CODE, data at DATA; the first two words of the data are the start descriptor."""
+def make_elf(code, data=b"", kind=2, headers=(), physical=0, data_at=DATA):
+    """Code at CODE, data at DATA (or further on); the first two words of the data are the start descriptor."""
     text = struct.pack(f">{len(code)}I", *code)
-    segments = [(1, 5, 0x1000, CODE, physical, len(text), len(text)), (1, 6, 0x3000, DATA, 0, len(data), len(data) + 64), *headers]
-    f = bytearray(0x3000 + len(data))
-    f[:64] = struct.pack(">4sBBBB8xHHIQQQIHHHHHH", b"\x7fELF", 2, 2, 1, 0, kind, 21, 1, DATA if kind == 2 else 0, 64, 0, 0, 64, 56,
+    place = max(0x3000, 0x1000 + len(text))  # of the data in the file
+    segments = [(1, 5, 0x1000, CODE, physical, len(text), len(text)), (1, 6, place, data_at, 0, len(data), len(data) + 64), *headers]
+    f = bytearray(place + len(data))
+    f[:64] = struct.pack(">4sBBBB8xHHIQQQIHHHHHH", b"\x7fELF", 2, 2, 1, 0, kind, 21, 1, data_at if kind == 2 else 0, 64, 0, 0, 64, 56,
                          len(segments), 0, 0, 0)
     for k, (t, flags, offset, address, paddr, filesz, memsz) in enumerate(segments):
         struct.pack_into(">IIQQQQQQ", f, 64 + 56 * k, t, flags, offset, address, paddr, filesz, memsz, 4)
     f[0x1000:0x1000 + len(text)] = text
-    f[0x3000:] = data
+    f[place:] = data
     return bytes(f)
 
 
@@ -96,6 +99,52 @@ class FinderTest(unittest.TestCase):
             text = (pathlib.Path(t) / "ppu_code_0.cpp").read_text()
         self.assertIn(f"PPU_TAIL ppu_{CODE + 8:08X}(c);", text)
 
+    def test_much_shared_code(self):
+        # 300 functions that jump to places of their own in one stretch of 6,000 instructions: written out for each it
+        # would be 150 times the program
+        n, length = 300, 6000
+        code = [b(CODE + 4 * k, CODE + 4 * n + 80 * k) for k in range(n)] + [0x38630001] * length + [BLR]
+        data = b"".join(struct.pack(">2I", CODE + 4 * k, DATA + 0x100) for k in range(n))
+        f = find(code, data)
+        self.assertLess(sum(map(len, f.functions.values())), 50000)  # (900,000 without the limit)
+        self.assertEqual({at for c in f.functions.values() for at in c}, {CODE + 4 * k for k in range(len(code))})
+        self.assertTrue(all(start in c for start, c in f.functions.items()))
+
+    def test_long_chain_of_calls(self):
+        # each calls the next and a place inside one long function, which was gone through again for every one of them
+        n, length = 2000, 20000
+        long_one = CODE + 12 * n + 4
+        code = [w for k in range(n) for w in (b(CODE + 12 * k, CODE + 12 * k + 12, 1), b(CODE + 12 * k + 4, long_one + 40 * (n - k), 1), BLR)]
+        code += [BLR] + [0x38630001] * length + [BLR]
+        started = time.process_time()
+        f = find(code, START + struct.pack(">2I", long_one, DATA + 0x100), data_at=CODE + 0x100000)
+        self.assertEqual(len(f.functions), 2 * n + 2)
+        self.assertLess(time.process_time() - started, 5)  # (0.2 s; 11 s before)
+
+    def test_goes_on_over_a_gap(self):
+        # +8 belongs to a function of its own, in the middle of the first, which goes on there and behind it
+        code = [0x4182000C, NOP, BLR, 0x38600001, BLR]
+        f = find(code, START + struct.pack(">2I", CODE + 8, DATA + 0x100))
+        self.assertEqual(sorted(f.functions[CODE]), [CODE, CODE + 4, CODE + 12, CODE + 16])
+        lines = self.written(f)
+        k = next(k for k, line in enumerate(lines) if "op_ori" in line)
+        self.assertEqual(lines[k + 1].strip(), f"PPU_TAIL ppu_{CODE + 8:08X}(c);")
+
+    def test_trap_that_may_strike(self):
+        f = find([0x0C830005, BLR], START)  # tweqi r3,5
+        self.assertEqual(sorted(f.functions[CODE]), [CODE, CODE + 4])
+        f = find([0x7FE00008, BLR], START)  # always
+        self.assertEqual(sorted(f.functions[CODE]), [CODE])
+
+    def test_call_that_may_not_happen(self):
+        text = "\n".join(self.written(find([0x40820009, BLR, BLR], START)))  # bnel
+        self.assertRegex(text, rf"BranchTaken.*PPU_CALL\(ppu_{CODE + 8:08X}\(c\), 0x{CODE + 4:08X}u\) else c\.lr = 0x{CODE + 4:08X}u;")
+
+    def written(self, f):
+        with tempfile.TemporaryDirectory() as t:
+            ppu_translate.translate(f.p, pathlib.Path(t))
+            return (pathlib.Path(t) / "ppu_code_0.cpp").read_text().splitlines()
+
     def jump_table(self, check=0x28030002, entries=(0x20, 0x28, 0x30)):
         code = [check, 0x4181001C,                    # cmplwi r3,2 ; bgt to the end
                 0x81220008, 0x78631764,               # lwz r9,8(r2) ; sldi r3,r3,2
@@ -142,6 +191,24 @@ class ReaderTest(unittest.TestCase):
         struct.pack_into(">HH", elf, 58, 64, 3)
         p = ps3_program.read_program(bytes(elf) + sections)
         self.assertEqual(p.code, [(CODE, CODE + 8)])  # the impossible one left out, the same one twice counted once
+
+    def test_code_section_at_an_odd_place(self):
+        elf = bytearray(make_elf([NOP, BLR], START))
+        struct.pack_into(">Q", elf, 40, len(elf))
+        struct.pack_into(">HH", elf, 58, 64, 1)
+        p = ps3_program.read_program(bytes(elf) + struct.pack(">IIQQQQ24x", 0, 1, 6, CODE + 2, 0x1002, 4))
+        self.assertEqual(p.code, [(CODE, CODE + 8)])  # left out: the segment counts
+
+    def test_damaged_parts(self):
+        elf = bytearray(make_elf([NOP, BLR], START))
+        struct.pack_into(">Q", elf, 64 + 40, 4)  # smaller in memory than in the file
+        with self.assertRaisesRegex(ps3_program.NotReadable, "damaged"):
+            ps3_program.read_program(bytes(elf))
+        for kind in (2, 0xFFA4):  # a program and a module without any parts
+            elf = bytearray(make_elf([NOP, BLR], START, kind=kind))
+            struct.pack_into(">H", elf, 56, 0)
+            with self.assertRaisesRegex(ps3_program.NotReadable, "damaged"):
+                survey.survey(bytes(elf), {})
 
     def test_64_bit_descriptor(self):
         p = ps3_program.read_program(make_elf([NOP, BLR], struct.pack(">3Q", CODE + 4, DATA + 0x100, 0) + bytes(256)))
@@ -196,13 +263,34 @@ class SurveyTest(unittest.TestCase):
         struct.pack_into(">Q", elf, 64 + 56 + 40, 0x1000000)  # 16 MiB in memory
         found = survey.read_imports(ps3_program.read_program(bytes(elf)))
         self.assertLessEqual(sum(map(len, found.values())), len(elf) // 4)
+        # and 200 that all want the same 5,000
+        record = struct.pack(">IHHIIIII4I", 0x2C000001, 9, 5000, 0, 0, DATA + 8, room, 0, 0, 0, 0, 0)
+        elf = make_elf([BLR], data.ljust(0x40, b"\0") + record * 200 + bytes(20000), headers=[(0x60000002, 4, 0x3010, DATA + 0x10, 0, 0x28, 0x28)])
+        found = survey.read_imports(ps3_program.read_program(elf))
+        self.assertLessEqual(sum(map(len, found.values())), len(elf) // 4)
+
+    @staticmethod
+    def spu(parts, table=52, count=None):
+        head = struct.pack(">4sBBBB8xHHIIIIIHHHHHH", b"\x7fELF", 1, 2, 1, 0, 2, 23, 1, 0, table, 0, 0, 52, 32, count or len(parts), 0, 0, 0)
+        return head + b"".join(struct.pack(">8I", *p) for p in parts) + bytes(8 * bool(parts))
+
+    def test_impossible_spu_programs(self):
+        good = (1, 116, 0, 0, 8, 8, 5, 16)
+        self.assertEqual(len(survey.find_spu_programs(self.spu([good, (1, 116, 0x100, 0, 8, 8, 5, 16)]))), 1)
+        for what, part in (("past its memory", (1, 116, 0x3FFFC, 0, 8, 8, 5, 16)), ("more in the file", (1, 116, 0x100, 0, 8, 4, 5, 16)),
+                           ("on top of the first", (1, 116, 4, 0, 8, 8, 5, 16))):
+            self.assertEqual(survey.find_spu_programs(self.spu([good, part])), [], what)
+
+    def test_many_headers_with_one_table(self):
+        n, parts = 1000, 65535
+        data = b"".join(self.spu([], (n - k) * 52, parts) for k in range(n)) + bytes(32 * parts)
+        started = time.process_time()
+        self.assertEqual(survey.find_spu_programs(data), [])
+        self.assertLess(time.process_time() - started, 4)  # (0.05 s; 13 s without the limit)
 
     def test_far_part_of_an_spu_program(self):
-        def spu(parts):
-            head = struct.pack(">4sBBBB8xHHIIIIIHHHHHH", b"\x7fELF", 1, 2, 1, 0, 2, 23, 1, 0, 52, 0, 0, 52, 32, len(parts), 0, 0, 0)
-            return head + b"".join(struct.pack(">8I", *p) for p in parts) + bytes(8)
-        first = spu([(1, 116, 0, 0, 8, 8, 5, 16), (1, 0x7FFFFFF0, 0x1000, 0x1000, 0, 16, 6, 16)])
-        found = survey.find_spu_programs(first + spu([(1, 84, 0, 0, 8, 8, 5, 16)]))
+        first = self.spu([(1, 116, 0, 0, 8, 8, 5, 16), (1, 0x7FFFFFF0, 0x1000, 0x1000, 0, 16, 6, 16)])
+        found = survey.find_spu_programs(first + self.spu([(1, 84, 0, 0, 8, 8, 5, 16)]))
         self.assertEqual([(o, s) for o, s, _ in found], [(0, len(first)), (len(first), 92)])
 
     def test_name_list(self):
@@ -250,6 +338,11 @@ class WholeProgramTest(unittest.TestCase):
 
     def test_flow_small(self):
         self.compare("flow", ["-Os"], 100)
+
+    def test_flow_without_copies(self):
+        # as if there were too much shared code from the start: every shared place a function of its own
+        with unittest.mock.patch.object(ppu_translate, "MOST_COPIES", 0):
+            self.compare("flow", ["-O2"], 100)
 
     def test_numbers(self):
         self.compare("numbers", ["-O2"], 0)

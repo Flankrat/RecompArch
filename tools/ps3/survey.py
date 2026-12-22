@@ -86,11 +86,17 @@ def find_spu_programs(data):
     """Plain SPU programs stored whole inside the file: (offset, size, first instruction). The same rules
     as FindSpuPrograms in runtime/ps3/loader/ps3_file.cpp."""
     found, at = [], 0
+    parts_left = len(data) // 32  # an entry takes 32 bytes: all programs of a file together can't have more
     while True:
         at = data.find(b"\x7fELF\x01\x02", at)
         if at < 0:
             return found
-        end = _spu_program_end(data, at) if at % 4 == 0 else None
+        end = None
+        if at % 4 == 0 and at + 52 <= len(data) and struct.unpack_from(">HH", data, at + 16) == (2, SPU_MACHINE):
+            parts, = struct.unpack_from(">H", data, at + 44)
+            if parts <= parts_left:
+                parts_left -= parts
+                end = _spu_program_end(data, at)
         if end is None:
             at += 4 - at % 4
             continue
@@ -99,13 +105,11 @@ def find_spu_programs(data):
 
 
 def _spu_program_end(data, at):
-    if at + 52 > len(data) or struct.unpack_from(">HH", data, at + 16) != (2, SPU_MACHINE):
-        return None
     entry, table = struct.unpack_from(">II", data, at + 24)
     entry_size, count = struct.unpack_from(">HH", data, at + 42)
     if entry_size < 32 or count == 0 or at + table + count * entry_size > len(data):
         return None
-    end, starts = at + table + count * entry_size, False
+    end, starts, loaded = at + table + count * entry_size, False, []
     for k in range(count):
         kind, offset, address, _, filesz, memsz = struct.unpack_from(">6I", data, at + table + k * entry_size)
         if filesz and at + offset + filesz > len(data):
@@ -114,8 +118,13 @@ def _spu_program_end(data, at):
             return None
         if kind == 1 and address <= entry and entry + 4 <= address + filesz:
             starts = True
+        if kind == 1 and memsz:
+            loaded.append((address, address + memsz))
         if filesz:  # (a part without bytes in the file may name any place)
             end = max(end, at + offset + filesz)
+    loaded.sort()
+    if any(b[0] < a[1] for a, b in zip(loaded, loaded[1:])):
+        return None
     return end if starts and entry % 4 == 0 else None
 
 

@@ -5,7 +5,7 @@
   ppu_translate.py PROGRAM.elf -o FOLDER [--per-file 500]
 
 A function here is everything reachable from its start without passing the start of another one; code that
-two functions share is written out twice. So it doesn't matter for the result where exactly the console's
+two functions share is written out twice (in moderation: see MOST_COPIES). So it doesn't matter for the result where exactly the console's
 compiler drew the lines, only for speed: whatever isn't found is interpreted.
 What an instruction does is not decided here: each becomes a call of its op_ function in ppu_ops.h.
 """
@@ -20,6 +20,9 @@ import ppu_isa as isa  # noqa: E402
 import ps3_program  # noqa: E402
 
 LONGEST = 60000  # instructions in one function; what is beyond becomes a jump to a function of its own
+# How many instructions all functions together may hold, as a multiple of the program's. Compilers share little
+# (1.0 in the test programs); beyond this, shared code becomes a function of its own instead of one more copy.
+MOST_COPIES = 4
 CTR, LR = 9, 8
 
 
@@ -39,6 +42,9 @@ class Finder:
         self.usual_toc = program.toc or (collections.Counter(self.tocs.values()).most_common(1) or [(0, 0)])[0][0]
         self.functions = {}  # start: {address: name}
         self.tables = {}  # address of a bctr: its targets
+        self.kept = 0  # instructions in all functions, copies included
+        self.most = MOST_COPIES * sum((b - a) // 4 for a, b in program.code)
+        self.owner = {}  # address: the last function that took it in
         self.unresolved = set()  # addresses of bctr that may be tables but weren't understood
         self.guessed = set()
 
@@ -54,6 +60,9 @@ class Finder:
         toc = self.tocs.get(start) or self.usual_toc
         while todo:
             at = todo.pop()
+            if self.kept > self.most and at != start and self.owner.get(at, start) != start and at not in code:
+                calls.add(at)  # too much is there twice already
+                continue
             while at not in code and self.p.is_code(at) and not (at in starts and at != start) and len(code) < LONGEST:
                 w = self.word(at)
                 name = code[at] = isa.decode(w)
@@ -202,19 +211,21 @@ class Finder:
         todo = [a for a in starts if a not in self.functions]
         while todo:
             fresh = set()
-            for a in todo:
-                self.functions[a], calls = self.explore(a, starts)
+            for a in todo:  # (grows meanwhile)
+                self.kept -= len(self.functions.get(a, ()))
+                code, calls = self.explore(a, starts)
+                self.functions[a] = code
+                self.kept += len(code)
+                self.owner.update(dict.fromkeys(code, a))
                 for t in calls:
                     if t not in starts and self.p.is_code(t):
                         starts.add(t)
                         self.tocs.setdefault(t, self.tocs.get(a) or self.usual_toc)
                         fresh.add(t)
-            # a new start may lie in the middle of what an earlier function took for its own
-            if fresh:
-                again = [a for a, code in self.functions.items() if a not in fresh and not fresh.isdisjoint(code)]
-                todo = list(fresh) + again
-            else:
-                todo = []
+                        todo.append(t)
+            # A new start may lie in the middle of what an earlier function took for its own. Looked at once for all of
+            # them: a chain of a thousand calls would otherwise go through everything a thousand times.
+            todo = [a for a, code in self.functions.items() if fresh and any(at in fresh and at != a for at in code)]
 
     def _gaps(self, starts):
         """Code between functions that nothing refers to in a way seen here. Only what looks like code throughout."""

@@ -156,11 +156,22 @@ void LoadSpuProgram(const uint8_t* data, const ProgramFile& program, uint8_t* lo
 std::vector<EmbeddedSpuProgram> FindSpuPrograms(const uint8_t* data, size_t size)
 {
     std::vector<EmbeddedSpuProgram> found;
+    // Each part's entry takes 32 bytes, so all programs of a file together can't have more parts than this. Without
+    // the limit, thousands of made-up headers that name one long table would each have it read again.
+    size_t parts_left = size / 32;
     // Every multiple of four is tried: ReadProgram's checks throw out look-alikes
     for (size_t at = 0; size >= 52 && at <= size - 52;)
     {
         ProgramFile p;
-        if (Be32(data + at) != 0x7F454C46 || !ReadProgram(data + at, size - at, p) || p.kind != FileKind::SpuProgram)
+        const uint8_t* const h = data + at;
+        bool good = Be32(h) == 0x7F454C46 && h[4] == 1 && h[5] == 2 && Be16(h + 16) == kTypeExecutable && Be16(h + 18) == kMachineSpu;
+        if (good)
+        {
+            const size_t parts = Be16(h + 44);
+            good = parts <= parts_left;
+            if (good) parts_left -= parts;
+        }
+        if (!good || !ReadProgram(h, size - at, p))
         {
             at += 4;
             continue;
