@@ -269,6 +269,10 @@ jobs:
       - name: recomparch_minidump_test
         run: out/recomparch_minidump_test
 
+      # (nothing is sent anywhere: the report is caught in the test itself)
+      - name: recomparch_report_test
+        run: out/recomparch_report_test
+
       - name: recomparch_cng_test (Windows)
         if: runner.os == 'Windows'
         run: out/recomparch_cng_test
