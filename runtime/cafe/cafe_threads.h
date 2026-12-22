@@ -62,6 +62,9 @@ void RemoveEvent(EventId id);
 // Work the PC may take a while for (a file): `work` runs on a host thread of its own while the guest
 // thread that called waits. The guest sees it done after `cycles`, however long it really took.
 void HostWork(uint64 cycles, const std::function<void()>& work);
+// The same without waiting: `then` runs as an event does, after `cycles`. Works are done one after the
+// other, in the order they were asked for.
+void HostWorkThen(uint64 cycles, std::function<void()> work, std::function<void()> then);
 
 // -- for coreinit_Thread.cpp, all under the scheduler lock --
 void NewThread(OSThread_t* thread);

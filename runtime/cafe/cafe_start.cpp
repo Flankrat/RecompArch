@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Starts and ends a Wii U game (cafe_loader.h RunGame): the order of the steps is coreinit's
 // (Cemu's coreinit.cpp RPLMapped and rpl_entry), the steps themselves are in coreinit/.
+#include "cafe_files.h"
 #include "cafe_legacy.h"
 #include "cafe_loader.h"
 #include "common/PPCCallback.h"
@@ -8,6 +9,7 @@
 #include "coreinit/coreinit_Atomic.h"
 #include "coreinit/coreinit_DynLoad.h"
 #include "coreinit/coreinit_FG.h"
+#include "coreinit/coreinit_FS.h"
 #include "coreinit/coreinit_GHS.h"
 #include "coreinit/coreinit_MEM.h"
 #include "coreinit/coreinit_MEM_BlockHeap.h"
@@ -112,6 +114,7 @@ static void PrepareCoreinit()
     InitializeSpinlock();
     InitializeMessageQueue();
     InitializeReports();
+    InitializeFS();
 }
 
 GameEnd RunGame(const GameSetup& setup)
@@ -127,6 +130,7 @@ GameEnd RunGame(const GameSetup& setup)
         PrepareCoreinit();
         BindImports(setup.code);
         coreinit::InitializeAlarm();
+        InitializeFiles(setup.content, setup.save);
         OSThread_t* first = coreinit::OSGetDefaultThread(1);
         coreinit::OSSetThreadPriority(first, 16);
         coreinit::OSRunThread(first, MakeCallable(cafeOldExport<coreinit_start>), 0, nullptr);
@@ -134,6 +138,7 @@ GameEnd RunGame(const GameSetup& setup)
     }
     else s_end = { GameEnd::Failed, 0, error };
     EndThreads();
+    ResetFiles();
     gCoreinitData.reset();
     return s_end;
 }

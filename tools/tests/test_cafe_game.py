@@ -209,13 +209,179 @@ def game_file():
     a.code(m.lwz(4, 0, 4))
     a.address(3, 'missing')
     a.call('OSReport')
+    a.jump(m.b, 'files')
+    a.label('files_done')
     a.code(m.li(3, 7))
     a.call('exit')
     a.leave()
+    files(a)
     a.label('function')
     a.code(m.li(3, 1), m.addi(3, 3, 10), m.BLR)
     a.file.entry = m.TEXT + a.labels['main']
     return a.build()
+
+
+# what the game opens, one after the other, and what the console answers
+OPENS = [('/vol/content/Data/Hello.txt', 'r', 0), ('/vol/content/dATA/hello.TXT', 'rb', 0),
+         ('/vol/content/data/../Data/./Hello.txt', 'r', 0), ('/vol/content/none.txt', 'r', -6),
+         ('/vol/content/Data', 'r', -7), ('/vol/content/new.txt', 'w', -10), ('/vol/content/Data/Hello.txt', 'r+', -10),
+         ('/vol/content/..\\outside.txt', 'r', -6), ('/vol/content/../outside.txt', 'r', -6),
+         ('/vol/content/../../outside.txt', 'r', -6), ('/vol/content/Data/../../../outside.txt', 'r', -6),
+         ('/vol/outside.txt', 'r', -6), ('/vol/save/new.txt', 'r', -6), ('/vol/save/none/new.txt', 'w', -6)]
+WRITTEN = b'saved by a made-up game, in one go'
+BIG = 300_000
+
+
+def files(a):
+    """The part of main that uses files: jumped to, and back to files_done."""
+    a.data('client', b'\0' * 0x1700, 64)
+    a.data('block', b'\0' * 0xA80, 64)
+    a.data('buffer', b'\0' * (BIG + 64), 64)
+    a.data('written', WRITTEN, 64)
+    a.data('entry', b'\0' * 0x164, 64)
+    a.data('file', b'\0' * 4)
+    a.data('other file', b'\0' * 4)
+    a.data('opened', 'open %d: %d\n')
+    a.data('status', '%s: %d\n')
+    a.data('read', 'read %d: %s\n')
+    a.data('found', 'found %s, %d bytes, folder: %d\n')
+    a.data('second', 'second word of the big file: %d\n')
+    for name in ('r', 'rb', 'w', 'r+', 'a'):
+        a.data('mode ' + name, name)
+    for k, (path, *_) in enumerate(OPENS):
+        a.data(f'path {k}', path)
+    a.data('save', '/vol/save/Slot 1/game.sav')
+    a.data('moved', '/vol/save/Slot 1/moved.sav')
+    a.data('gone', '/vol/save/Slot 1/gone.sav')
+    a.data('slot', '/vol/save/Slot 1')
+    a.data('folder', '/vol/content/Data')
+    a.data('big', 'big.bin')
+
+    def call(name, *arguments):
+        """name(client, block, ..., no errors handled): a text is an address, a tuple a value in memory."""
+        a.address(3, 'client')
+        a.address(4, 'block')
+        for register, value in enumerate(arguments, 5):
+            if isinstance(value, str):
+                a.address(register, value)
+            elif isinstance(value, tuple):
+                a.address(register, value[0])
+                a.code(m.lwz(register, 0, register))
+            else:
+                a.code(m.lis(register, value >> 16), m.ori(register, register, value & 0xFFFF))
+        a.code(m.li(5 + len(arguments), 0))
+        a.call(name)
+
+    def say(label):
+        a.data('says ' + label, label)
+        a.code(m.mr(5, 3))
+        a.address(3, 'status')
+        a.address(4, 'says ' + label)
+        a.call('OSReport')
+
+    a.label('files')
+    a.call('FSInit')
+    a.address(3, 'client')
+    a.code(m.li(4, 0))
+    a.call('FSAddClient')
+    a.address(3, 'block')
+    a.call('FSInitCmdBlock')
+    for k, (path, mode, answer) in enumerate(OPENS):
+        call('FSOpenFile', f'path {k}', 'mode ' + mode, 'file')
+        a.code(m.mr(5, 3), m.li(4, k))
+        a.address(3, 'opened')
+        a.call('OSReport')
+        if not answer:
+            call('FSReadFile', 'buffer', 1, 64, ('file',), 0)
+            a.code(m.mr(4, 3))
+            a.address(3, 'read')
+            a.address(5, 'buffer')
+            a.call('OSReport')
+            call('FSCloseFile', ('file',))
+    # a folder, in the order of the names
+    call('FSOpenDir', 'folder', 'file')
+    a.label('next entry')
+    call('FSReadDir', ('file',), 'entry')
+    a.code(m.cmpwi(3, 0))
+    a.jump(m.bne, 'last entry')
+    a.address(3, 'found')
+    a.address(4, 'entry', 0x64)
+    a.address(6, 'entry')
+    a.code(m.lwz(5, 0x10, 6), m.lwz(6, 0, 6), m.srwi(6, 6, 31))
+    a.call('OSReport')
+    a.jump(m.b, 'next entry')
+    a.label('last entry')
+    say('end of the folder')
+    call('FSCloseDir', ('file',))
+    # a big file, by a name from the current folder
+    call('FSChangeDir', 'folder')
+    call('FSOpenFile', 'big', 'mode r', 'file')
+    call('FSReadFile', 'buffer', 4, BIG // 4 + 10, ('file',), 0)
+    say('words read')
+    call('FSIsEof', ('file',))
+    say('at the end')
+    call('FSSetPosFile', ('file',), 4)
+    call('FSReadFile', 'buffer', 4, 1, ('file',), 0)
+    a.address(3, 'second')
+    a.address(4, 'buffer')
+    a.code(m.lwz(4, 0, 4))
+    a.call('OSReport')
+    call('FSCloseFile', ('file',))
+    call('FSCloseFile', ('file',))
+    say('closed twice')
+    call('FSOpenFile', 'big', 'mode r', 'other file')
+    call('FSCloseFile', ('file',))
+    say('closed the next one by the old handle')
+    call('FSCloseFile', ('other file',))
+    # a save: written, more added, renamed, removed
+    call('FSMakeDir', 'slot')
+    say('folder made')
+    call('FSMakeDir', 'slot')
+    say('made again')
+    call('FSOpenFile', 'save', 'mode w', 'file')
+    call('FSWriteFile', 'written', 1, len(WRITTEN), ('file',), 0)
+    say('written')
+    call('FSCloseFile', ('file',))
+    call('FSOpenFile', 'save', 'mode a', 'file')
+    call('FSWriteFile', 'written', 1, 5, ('file',), 0)
+    say('added')
+    call('FSCloseFile', ('file',))
+    call('FSRename', 'save', 'moved')
+    say('renamed')
+    call('FSOpenFile', 'gone', 'mode w', 'file')
+    call('FSCloseFile', ('file',))
+    call('FSRemove', 'gone')
+    say('removed')
+    call('FSRemove', 'gone')
+    say('removed again')
+    call('FSRemove', 'folder')
+    say('removed a folder of the game')
+    a.address(3, 'client')
+    a.code(m.li(4, 0))
+    a.call('FSDelClient')
+    a.jump(m.b, 'files_done')
+
+
+HELLO = 'hello from the disc'
+SAID = ''.join(f'[OSConsole] open {k}: {answer}\n' + ('' if answer else f'[OSConsole] read {len(HELLO)}: {HELLO}\n')
+               for k, (_, _, answer) in enumerate(OPENS)) + f'''[OSConsole] found Hello.txt, {len(HELLO)} bytes, folder: 0
+[OSConsole] found Zoo, 0 bytes, folder: 1
+[OSConsole] found big.bin, {BIG} bytes, folder: 0
+[OSConsole] end of the folder: -2
+[OSConsole] words read: {BIG // 4}
+[OSConsole] at the end: -2
+[OSConsole] second word of the big file: 1
+[OSConsole] closed twice: -1024
+[OSConsole] closed the next one by the old handle: -1024
+[OSConsole] folder made: 0
+[OSConsole] made again: -5
+[OSConsole] written: {len(WRITTEN)}
+[OSConsole] added: 5
+[OSConsole] renamed: 0
+[OSConsole] removed: 0
+[OSConsole] removed again: -6
+[OSConsole] removed a folder of the game: -10
+'''
 
 
 def late_file():
@@ -238,7 +404,7 @@ EXPECTED = f'''[OSConsole] hello from game.rpx with 1 arguments,  3.14 and 12340
 [OSConsole] interpreted: 15
 [OSConsole] the late library says 42
 [OSConsole] no such library: 0
-end: the game left with 7
+{SAID}end: the game left with 7
 '''
 
 
@@ -257,6 +423,12 @@ class GameTest(unittest.TestCase):
         cls.image = os.path.join(here, 'cafe_image.bin')
         with open(cls.image, 'wb') as out:
             out.write(cafe_recomp.image(linked))
+        cls.content = os.path.join(here, 'disc', 'content')
+        os.makedirs(os.path.join(cls.content, 'Data', 'Zoo'))
+        for name, content in (('Data/Hello.txt', HELLO.encode()), ('Data/big.bin', b''.join(k.to_bytes(4, 'big') for k in range(BIG // 4))),
+                              ('../outside.txt', b'not for the game'), ('../../outside.txt', b'nor this')):
+            with open(os.path.join(cls.content, name), 'wb') as out:
+                out.write(content)
         cls.program = os.path.join(here, 'game.exe')
         windows = os.name == 'nt'
         runtime = os.path.join(ROOT, 'runtime')
@@ -276,7 +448,14 @@ class GameTest(unittest.TestCase):
         subprocess.run([*CXX, *(['-pthread'] if not windows else []), '-o', cls.program, *objects], check=True)
 
     def run_game(self, *options):
-        done = subprocess.run([self.program, self.image, *options], capture_output=True, text=True, timeout=120)
+        with tempfile.TemporaryDirectory(dir=self.folder.name) as folder:
+            save = os.path.join(folder, 'not there yet')
+            done = subprocess.run([self.program, self.image, f'--content={self.content}', f'--save={save}', *options],
+                                  capture_output=True, text=True, timeout=120)
+            left = [os.path.relpath(p, save).replace(os.sep, '/') for p in glob.glob(os.path.join(save, '**', '*.*'), recursive=True)]
+            self.assertEqual(left, ['Slot 1/moved.sav'], done.stdout)
+            with open(os.path.join(save, left[0]), 'rb') as f:
+                self.assertEqual(f.read(), WRITTEN + WRITTEN[:5])
         text, _, decisions = done.stdout.partition('decisions: ')
         lines = text.splitlines(True)
         interpreted = [line for line in lines if 'was not recompiled' in line]

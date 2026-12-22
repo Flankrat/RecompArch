@@ -585,8 +585,9 @@ if(WIN32 OR LINUX)
         target_compile_options(recomparch_cafe_test PRIVATE /EHsc /utf-8 /std:c++latest /FI${CMAKE_SOURCE_DIR}/runtime/cpu/host_fma.h)
         target_compile_definitions(recomparch_cafe_test PRIVATE NOMINMAX WIN32_LEAN_AND_MEAN _CRT_SECURE_NO_WARNINGS)
     else()
-        target_compile_options(recomparch_cafe_test PRIVATE -include ${CMAKE_SOURCE_DIR}/runtime/platform/compat.h
-                                                            -include ${CMAKE_SOURCE_DIR}/runtime/cpu/host_fma.h)
+        # (SHELL: CMake drops the second of two equal options otherwise)
+        target_compile_options(recomparch_cafe_test PRIVATE "SHELL:-include ${CMAKE_SOURCE_DIR}/runtime/platform/compat.h"
+                                                            "SHELL:-include ${CMAKE_SOURCE_DIR}/runtime/cpu/host_fma.h")
         target_link_options(recomparch_cafe_test PRIVATE -static-libstdc++ -static-libgcc)
     endif()
     set_target_properties(recomparch_cafe_test PROPERTIES RUNTIME_OUTPUT_DIRECTORY ${RECOMP_OUT_DIR}

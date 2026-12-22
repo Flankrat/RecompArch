@@ -69,8 +69,7 @@ struct Core
 
 struct Job                            // HostWork
 {
-    const std::function<void()>* work;
-    coreinit::OSThreadQueue* waiting;
+    std::function<void()> work, then;
     bool done = false;
 };
 struct Event
@@ -483,7 +482,7 @@ void Worker()
         Job* job = s_jobs.front();
         s_jobs.pop_front();
         lock.unlock();
-        (*job->work)();
+        job->work();
         lock.lock();
         job->done = true;
         s_changed.notify_all();
@@ -491,7 +490,8 @@ void Worker()
 }
 void JobDue(void* argument)
 {
-    ((Job*)argument)->waiting->wakeupEntireWaitQueue(false);
+    std::unique_ptr<Job> job((Job*)argument);
+    job->then();
 }
 EventId AddEventFor(uint64 cycles, void (*function)(void*), void* argument, const Job* job)
 {
@@ -586,17 +586,24 @@ void RemoveEvent(EventId id)
     s_eventTimes.erase(it);
     SetNextEvent();
 }
+void HostWorkThen(uint64 cycles, std::function<void()> work, std::function<void()> then)
+{
+    __OSLockScheduler();
+    if (!s_worker.joinable()) s_worker = std::thread(Worker);
+    Job* job = new Job{ std::move(work), std::move(then) };
+    s_jobs.push_back(job);
+    s_jobAdded.notify_one();
+    AddEventFor(Cycles() + cycles, JobDue, job, job);
+    __OSUnlockScheduler();
+}
 void HostWork(uint64 cycles, const std::function<void()>& work)
 {
     StackAllocator<coreinit::OSThreadQueue> queue;
-    coreinit::OSInitThreadQueue(queue.GetPointer());
-    Job job{ &work, queue.GetPointer() };
+    coreinit::OSThreadQueue* waiting = queue.GetPointer();
+    coreinit::OSInitThreadQueue(waiting);
     __OSLockScheduler();
-    if (!s_worker.joinable()) s_worker = std::thread(Worker);
-    s_jobs.push_back(&job);
-    s_jobAdded.notify_one();
-    AddEventFor(Cycles() + cycles, JobDue, &job, &job);
-    queue->queueAndWait(coreinit::OSGetCurrentThread());
+    HostWorkThen(cycles, work, [waiting] { waiting->wakeupEntireWaitQueue(false); });
+    waiting->queueAndWait(coreinit::OSGetCurrentThread());
     __OSUnlockScheduler();
 }
 
@@ -710,7 +717,9 @@ void EndThreads()
         s_worker.join();
         s_workerStop = false;
     }
+    // (work that is no longer waited for: its event is still there, the list of those to do may not be)
     s_jobs.clear();
+    for (const auto& [key, event] : s_events) delete event.job;
     for (const auto& [thread, guest] : s_threads) Free(guest);
     s_threads.clear();
     for (Core& core : s_cores)

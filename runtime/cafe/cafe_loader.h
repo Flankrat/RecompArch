@@ -42,7 +42,7 @@ struct GameSetup
     std::string image;               // path of cafe_image.bin
     GameCode code;
     std::vector<std::string> arguments;   // after the program's name
-    std::string content, save;       // the game's folders on the PC: read-only, and its own saves
+    std::string content, save;       // the game's folders on the PC (UTF-8): read-only, and its own saves
     SchedulerSettings threads;
 };
 // Loads the game, runs it to its end on the PC's threads and gives everything back.
