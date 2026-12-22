@@ -333,6 +333,14 @@ void Games()
         const LoadResult result = Load(source, p);
         N3dsCheck(result && result.warnings.size() == 1, "changed code loads, with a warning");
     }
+    Bytes longName = plain;   // the first file's name claims to go on past the end of the table
+    Put32(longName, romfsAt + 0x1000 + 0x28 + 28, 0xFFFFFFF0);
+    {
+        MemorySource source(longName);
+        Program p;
+        const LoadResult result = Load(source, p);
+        N3dsCheck(result && result.warnings.size() == 1 && p.modules.empty(), "a broken file table: loads, with a warning");
+    }
     Bytes package(0x4000);
     Put32(package, 0, 0x2020), Put32(package, 8, 0xA00);
     MustBe(package, LoadStatus::Package, "an installable package");

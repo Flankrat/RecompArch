@@ -160,6 +160,11 @@ void Exclusives()
     MustRun(0xF57FF01F, "clrex");
     MustRun(0xE1813F92, "strex r3,r2,[r1]");
     N3dsEqual(s_cpu.r[3], 1, "strex after clrex fails");
+    MustRun(0xE1910F9F, "ldrex r0,[r1]");
+    s_cpu.r[1] = 0x104;
+    MustRun(0xE1813F92, "strex r3,r2,[r1]");
+    N3dsEqual(s_cpu.r[3], 1, "strex to another address fails");
+    s_cpu.r[1] = 0x100;
     MustRun(0xE1B14F9F, "ldrexd r4,r5,[r1]");
     N3dsEqual((uint64_t)s_cpu.r[5] << 32 | s_cpu.r[4], 0x9ABCDEF000000007ull, "ldrexd");
     s_cpu.r[4] = 1, s_cpu.r[5] = 2;
