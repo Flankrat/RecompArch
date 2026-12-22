@@ -15,6 +15,17 @@ so a game needs no recipe entry for them:
                                which loads r1 from the new one (lwz r1,4(r3)) and pops the
                                frame (Dragon Ball Z: Sagas). runtime/kernel/threads.cpp
                                knows that exact frame.
+  Link                         the SDK's Link() (OSLink.c), which OSLink and OSLinkFixed
+                               call with a code module as it was loaded; in the first SDKs
+                               OSLink itself, with the same arguments. Told by what linking a
+                               module means: it reads the word where the OS keeps the module
+                               name table (0x800030D0), makes the module's section and import
+                               tables addresses (stores at 0x10 and 0x28 of the module) and
+                               clears its .bss (reads its size at 0x20), which OSUnlink, the
+                               other one that uses that word, doesn't. The runtime saves a
+                               module there that no build recompiled, because the game unpacked
+                               or decrypted it itself, and the next build recompiles it
+                               (runtime/cpu/cpu.cpp PPC_OVERRIDE(Link)).
 
   python tools/code_patterns.py <main.dol | .tgc | .elf>
   python tools/code_patterns.py --help
@@ -112,7 +123,7 @@ def _functions(dol, functions=None):
 SAVED = set(range(14, 32))
 
 # bumped whenever a pattern changes, so tools/game_addrs.py's cached results are redone
-VERSION = 2
+VERSION = 3   # 3: Link
 
 
 def _is_context_routine(body):
@@ -164,6 +175,35 @@ def _fiber(dol):
     return {}
 
 
+MODULE_NAME_TABLE = 0x800030D0   # OSStringTable (OSModule.h's low-memory words)
+
+
+def _reads_word(body, address):
+    """Whether the code loads the word at a constant address: lis rX, then lwz at an offset of it
+    (or of what an addi made of it)."""
+    made = {}
+    for w in body:
+        op, d, a = _op(w), _rd(w), _ra(w)
+        if op == 15 and a == 0:                      # lis
+            made[d] = (w & 0xFFFF) << 16
+        elif op == 14 and a in made:                 # addi
+            made[d] = (made[a] + _d(w)) & 0xFFFFFFFF
+        elif op == 32:                               # lwz
+            if a in made and (made[a] + _d(w)) & 0xFFFFFFFF == address:
+                return True
+            made.pop(d, None)
+        elif op in (14, 15, 33, 34, 35, 40, 41, 42, 43):
+            made.pop(d, None)
+    return False
+
+
+def _links_module(body):
+    if not 60 <= len(body) <= 600 or not any(_is_bl(w) for w in body):
+        return False
+    module = {(_op(w), w & 0xFFFF) for w in body if _op(w) in (32, 36) and _ra(w) not in (0, 1, 2, 13)}
+    return {(36, 0x10), (36, 0x28), (32, 0x20)} <= module and _reads_word(body, MODULE_NAME_TABLE)
+
+
 JMP_PAIRS = [('GameSetjmp', 'GameLongjmp'), ('GameSetjmp2', 'GameLongjmp2')]
 
 
@@ -175,7 +215,11 @@ def find(dol, functions=None):
     GameSetjmp2/GameLongjmp2 in address order; more than that are left out."""
     found = {}
     marks = []   # (address, 'set' | 'long')
+    linkers = []
     for addr, body in _functions(dol, functions):
+        if _links_module(body):
+            linkers.append(addr)
+            continue
         if _is_context_routine(body):
             continue
         if _is_setjmp(body):
@@ -188,6 +232,8 @@ def find(dol, functions=None):
         found[sname] = s
         found[lname] = l
     found.update(_fiber(dol))
+    if len(linkers) == 1:
+        found['Link'] = linkers[0]
     return found
 
 

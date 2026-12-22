@@ -53,6 +53,20 @@ class CodePatternsTest(unittest.TestCase):
         self.assertEqual(found['GameLongjmp'], base + 4 * len(SETJMP))
         self.assertEqual(found['GameSetjmp2'], base + 4 * (len(SETJMP) + len(LONGJMP)))
 
+    def test_link_is_told_by_what_it_does_to_a_module(self):
+        lis_low = 0x3CA08000                                   # lis r5,0x8000
+        head = [0x9421FFE0, 0x7C7D1B78] + [NOP] * 60           # a frame; mr r29,r3
+        tables = [stw(7, 0x10, 29), stw(5, 0x28, 29)]          # the module's tables become addresses
+        name_table = [lis_low, lwz(4, 0x30D0, 5)]              # OSStringTable
+        clear_bss = [lwz(5, 0x20, 29), 0x48000101, BLR]        # memset(bss, 0, module->bssSize)
+        link = head + tables + name_table + clear_bss
+        self.assertEqual(code_patterns.find(dol_of([NOP, BLR] + link)), {'Link': 0x80003108})
+        # OSUnlink undoes the same, without the .bss
+        unlink = head + tables + name_table + [NOP, 0x48000101, BLR]
+        self.assertEqual(code_patterns.find(dol_of([NOP, BLR] + unlink)), {})
+        # and two that fit are one too many
+        self.assertEqual(code_patterns.find(dol_of([NOP, BLR] + link + link)), {})
+
     def test_os_context_is_not(self):
         # OSSaveContext/OSLoadContext save r1, r13-r31 and LR like setjmp/longjmp, but also the
         # GQRs (mfspr r4,GQR1 = 0x7C91E2A6) and paired singles (psq_st f14,...): never setjmp

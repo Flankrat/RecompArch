@@ -32,7 +32,11 @@ load at one place: tools/modules.py). Also the modules inside the archives recip
 "module_archives" lists (Brawl .pac files, tools/brawl_arc.py), as "<archive>:<index>"
 (named <archive>_<index>), and those inside the install's archives of modules (a .arc/.szs
 with "rel" in its name, RARC or U8: Skyward Sword's files/rels.arc), as "<archive>:<path in
-it>" (named after the file), each unless the same file is there loose.
+it>" (named after the file), each unless the same file is there loose. And, in a
+game whose recipe names no module, any file with "rel" or "module" in its path that starts with
+a module's header (unpacked first when it is LZ10/LZ11 or Yaz0), and any in a CRI .cvm archive
+(unnamed_modules: how Super Paper Mario's files/rel/relF.bin and Zero Gravity's _MAIN.REL in
+Image2.cvm are found on a disc without a recipe).
 
 Wii .rso modules (the RSO library's, linked by symbol name: Metroid Prime Trilogy's game
 code is ~150 of them, files/<game>/RSO/Production/*.rso) are done the same way
@@ -51,6 +55,7 @@ import functools
 import hashlib
 import json
 import os
+import re
 import struct
 import sys
 
@@ -59,6 +64,7 @@ if __name__ == '__main__' and ('-h' in sys.argv or '--help' in sys.argv):
     sys.exit(0)
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import brawl_arc                                                  # noqa: E402
+import cvm                                                        # noqa: E402
 import rarc                                                       # noqa: E402
 import rel_link                                                   # noqa: E402
 import tgc                                                        # noqa: E402
@@ -393,7 +399,114 @@ def _unpack(name, data):
     """A module file's bytes as the game links them (LZ / Yaz0 decompressed)."""
     if name.lower().endswith('.lz') and lz.is_lz(data):
         return lz.decompress(data)
-    return yaz0.decompress(data) if yaz0.is_yaz0(data) else data
+    if yaz0.is_yaz0(data):
+        return yaz0.decompress(data)
+    # (a file of another name, unnamed_modules: packed when only its unpacked start is a module's)
+    if lz.is_lz(data) and not is_rel_header(data[:HEAD]) and is_rel_header(_unpacked_head(data[:4 * HEAD])):
+        return lz.decompress(data)
+    return data
+
+
+HEAD = 0x200   # enough of a file for a module's header and section table
+
+
+def _unpacked_head(head):
+    """The unpacked start of an LZ10/LZ11 or Yaz0 file, from its first bytes; b'' if it isn't one."""
+    try:
+        if lz.is_lz(head):
+            return lz.decompress(head, HEAD // 4)
+        if yaz0.is_yaz0(head):
+            return yaz0.decompress(head[:4] + struct.pack('>I', min(HEAD // 4, struct.unpack_from('>I', head, 4)[0])) + head[8:])
+    except (ValueError, IndexError, struct.error):
+        pass
+    return b''
+
+
+def is_rel_header(head, size=None):
+    """Whether bytes are the start of a .rel as it is on the disc (OSModuleHeader): not linked to
+    others yet, version 1-3 with the section table right behind the header, sane sections of which
+    the code is one, and the tables inside the file (size, when known)."""
+    if len(head) < 0x4C:
+        return False
+    mod_id, following, previous, count, table, _, _, version, _, relocations, imports, imports_size = \
+        struct.unpack_from('>12I', head, 0)
+    if (following or previous or version not in (1, 2, 3) or table != {1: 0x40, 2: 0x48, 3: 0x4C}[version]
+            or not 1 < count <= 64 or not 0 < mod_id < 1 << 20 or imports_size % 8 or not imports_size):
+        return False
+    if size is not None and not (table < relocations <= size and table < imports <= size - imports_size):
+        return False
+    shown = min(count, (len(head) - table) // 8)
+    sections = [struct.unpack_from('>II', head, table + 8 * i) for i in range(shown)]
+    if size is not None and any(off & ~1 and (off & ~1) + n > size for off, n in sections):
+        return False
+    return any(off & 1 and n for off, n in sections)
+
+
+def unnamed_modules(root, have, cache=None):
+    """The install's code modules that aren't in a file named .rel (install-relative paths,
+    "<archive>.cvm:<name>" inside a CRI archive), leaving out copies of those in `have`. Only files
+    in a CRI archive or with "rel" or "module" as a word of their path are looked at, and of those
+    only the first bytes: reading a little of every file of 110 installed games took 17 minutes
+    and found no module anywhere else. (One that is somewhere else is saved while the game runs:
+    runtime/cpu/cpu.cpp PPC_OVERRIDE(Link).) cache: a file that keeps the answer while the install
+    has the same files with the same sizes."""
+    listing, found = [], []
+    for folder, dirs, names in os.walk(root):
+        dirs.sort()
+        for n in sorted(names):
+            full = os.path.join(folder, n)
+            listing.append((os.path.relpath(full, root).replace(os.sep, '/'), os.path.getsize(full)))
+    key = hashlib.sha1(json.dumps([UNNAMED_VERSION, listing]).encode()).hexdigest()
+    if cache and os.path.exists(cache):
+        with open(cache, encoding='utf-8') as fp:
+            saved = json.load(fp)
+        if saved.get('key') == key:
+            found = saved['found']
+            return _without_copies(root, found, have)
+    for path, size in listing:
+        name = path.rsplit('/', 1)[-1]
+        if not name.lower().endswith('.cvm') and not MODULE_WORDS.search(path.lower()):
+            continue
+        if size < 0x80 or size > MODULE_SIZE_LIMIT and not name.lower().endswith('.cvm') \
+                or is_rel_name(name) or name.lower().endswith('.rso'):
+            continue
+        full = os.path.join(root, *path.split('/'))
+        try:
+            if name.lower().endswith('.cvm'):
+                with open(full, 'rb') as fp:
+                    for inner, (off, inner_size) in sorted(cvm.files(full).items()):
+                        fp.seek(off)
+                        if inner_size <= MODULE_SIZE_LIMIT and _holds_module(fp.read(4 * HEAD), inner_size):
+                            found.append(f'{path}:{inner}')
+                continue
+            with open(full, 'rb') as fp:
+                if _holds_module(fp.read(4 * HEAD), size):
+                    found.append(path)
+        except (OSError, ValueError, struct.error, IndexError):
+            continue
+    if cache:
+        os.makedirs(os.path.dirname(cache), exist_ok=True)
+        with open(cache, 'w', encoding='utf-8') as fp:
+            json.dump({'key': key, 'found': found}, fp)
+    return _without_copies(root, found, have)
+
+
+UNNAMED_VERSION = 1               # raised when what counts as a module changes
+MODULE_WORDS = re.compile(r'(?<![a-z])(rels?|modules?)(?![a-z])')
+MODULE_SIZE_LIMIT = 32 << 20      # (no console memory holds a bigger one)
+
+
+def _holds_module(head, size):
+    if is_rel_header(head, size):
+        return True
+    return is_rel_header(_unpacked_head(head))
+
+
+def _without_copies(root, found, have):
+    if not found:
+        return []
+    same = {hashlib.sha1(read_file(root, p)).digest() for p in have}
+    return [p for p in found if hashlib.sha1(read_file(root, p)).digest() not in same]
 
 
 def read_file(root, path):
@@ -410,7 +523,9 @@ def read_file(root, path):
             data = rarc.files(data)[member]
     else:
         name, _, inner = path.partition(':')
-        if inner and not inner.isdigit():   # a file in a RARC/U8 archive on the disc
+        if inner and name.lower().endswith('.cvm'):
+            data = cvm.read(os.path.join(root, *name.split('/')), inner)
+        elif inner and not inner.isdigit():   # a file in a RARC/U8 archive on the disc
             data = _disc_archive(os.path.join(root, *name.split('/')))[inner]
         else:
             data = open(os.path.join(root, *name.split('/')), 'rb').read()
@@ -447,10 +562,16 @@ def wanted_files(region):
     rsos = [p for p, _ in rso_files(region)]
     if isinstance(region, Executable):
         return program_files(region) + rsos
+    from game_config import CONFIG
     found = loose_files(region)
     if found is None:
         return rsos
-    return found + archived_files(region.data_dir(), found) + disc_archive_files(region.data_dir(), found) + rsos
+    found = found + archived_files(region.data_dir(), found) + disc_archive_files(region.data_dir(), found)
+    # (a recipe that says which module the game links and where, tools/modules.py, knows better:
+    # Super Paper Mario's disc has a second one it never links)
+    if isinstance(CONFIG.get('relocatable_modules'), list) or region.module() or region.recipe_modules():
+        return found + rsos
+    return found + unnamed_modules(region.data_dir(), found, region.out('unnamed_modules.json')) + rsos
 
 
 def program_dol(region):

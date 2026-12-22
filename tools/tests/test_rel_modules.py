@@ -98,6 +98,35 @@ class RelModulesTest(unittest.TestCase):
             self.assertEqual(rel_modules.read_file(d, 'foresta.rel.szs'), raw)
 
 
+    def test_a_module_is_told_by_its_header_whatever_the_file_is_called(self):
+        import tempfile
+        raw = make_rel()
+        other = bytearray(raw)
+        other[-1] ^= 0xFF
+        other = bytes(other)
+        # LZ10 of only literal bytes (each group: a flag byte 0, then 8 bytes)
+        packed = b'\x10' + len(other).to_bytes(3, 'little') + b''.join(b'\0' + other[i:i + 8] for i in range(0, len(other), 8))
+        linked = bytearray(raw)
+        struct.pack_into('>I', linked, 4, 0x80001000)      # "next": a module in use, not a file's
+        files = {'rel/main.bin': packed, 'module_copy.dat': raw, 'relS.rel': raw, 'rel/texture.bin': b'\x10\0\x02\0' + b'\1' * 600,
+                 'rel/zero.bin': bytes(4096), 'rel/short.bin': raw[:0x60], 'rel/dump.bin': bytes(linked),
+                 'barrel.dat': raw}        # ("rel" only inside a word: not looked at)
+        with tempfile.TemporaryDirectory() as d:
+            for name, data in files.items():
+                os.makedirs(os.path.dirname(os.path.join(d, 'files', name)), exist_ok=True)
+                with open(os.path.join(d, 'files', name), 'wb') as f:
+                    f.write(data)
+            cache = os.path.join(d, 'out', 'unnamed_modules.json')
+            root = os.path.join(d, 'files')
+            for _ in range(2):   # found, then remembered
+                self.assertEqual(rel_modules.unnamed_modules(root, ['relS.rel'], cache), ['rel/main.bin'])
+            self.assertEqual(rel_modules.unnamed_modules(root, [], cache), ['module_copy.dat', 'rel/main.bin'])
+            self.assertEqual(rel_modules.read_file(root, 'rel/main.bin'), other)
+            self.assertEqual(rel_modules.read_file(root, 'module_copy.dat'), raw)
+            self.assertEqual(rel_modules.read_file(root, 'rel/texture.bin'), files['rel/texture.bin'])
+            os.remove(os.path.join(root, 'module_copy.dat'))      # the install changed: looked at again
+            self.assertEqual(rel_modules.unnamed_modules(root, [], cache), ['rel/main.bin'])
+
     def test_modules_in_a_disc_u8_archive(self):
         # Skyward Sword keeps its actors' modules in files/rels.arc, a U8 archive: they are
         # found there and read back, named after the file; one that is also loose is left out

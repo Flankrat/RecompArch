@@ -8,5 +8,5 @@
 # this game's SDK build, with this file's old notes on how they were found.
 # tools/recipe_guard.py checks that the search finds exactly those, and that nothing here
 # is what the search finds anyway.
-
-Link                     func 801DD964   the SDK's static Link() of OSLink.c (OSLink/OSLinkFixed call it), from the decompilation's symbols (symbols/main.txt)
+# (Link, the SDK's module linker, was the one line here until Dec 2026: every build finds it by
+# its code now, tools/code_patterns.py.)
