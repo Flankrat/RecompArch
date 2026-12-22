@@ -2905,7 +2905,7 @@ void DrawStatusBar(State& st)
                 ImGui::SetTooltip("%s", tip.c_str());
             }
         }
-    // a newer release on GitHub (updater.h)
+    // a newer release (updater.h)
     if (kGameCount > 1)
     {
         UpdateState us = Updater_State();
@@ -2924,6 +2924,13 @@ void DrawStatusBar(State& st)
             ImGui::TextColored(ImVec4(0.45f, 0.8f, 1.0f, 1), "%s %s%s", what, u.version.c_str(), u.sameVersion ? " (updated build)" : "");
             ImGui::SameLine();
             if (ImGui::SmallButton(us == UpdateState::Ready ? "Restart" : "Update...")) st.updateOpen = true;
+        }
+        else if (Updater_NeedsAttention())   // (update information that can't be trusted, or old ones only)
+        {
+            ImGui::SameLine();
+            ImGui::TextColored(ImVec4(0.95f, 0.75f, 0.30f, 1), "  |  Problem with updates:");
+            ImGui::SameLine();
+            if (ImGui::SmallButton("Details...")) st.updateOpen = true;
         }
     }
     // a report just sent (PollReportSend: dismissed by itself)

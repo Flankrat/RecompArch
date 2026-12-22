@@ -66,6 +66,9 @@ bool Updater_IsReleaseBuild();
 UpdateState Updater_State();
 UpdateInfo Updater_Info();
 std::string Updater_Error();
+// Whether the last check failed for a reason the player should hear of without asking: answers
+// that can't be trusted, or only old ones (being offline isn't one)
+bool Updater_NeedsAttention();
 // 0..1 while downloading (or -1 while the size is unknown)
 float Updater_Progress();
 // Downloads and checks the changed files of the available update on a worker thread (then Ready)

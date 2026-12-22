@@ -720,7 +720,7 @@ void TestUpdater(const char* finisher)
     // GitHub down: a new installation knows no other address, one that has seen a signed file does
     Setup();
     s_down = { "https://api.github.com", kGitHub };
-    CHECK(CheckNow() == UpdateState::Failed && Said("cannot connect") && Untouched());
+    CHECK(CheckNow() == UpdateState::Failed && Said("cannot connect") && Untouched() && !Updater_NeedsAttention());
     s_down.clear();
     CHECK(CheckNow() == UpdateState::Available);
     s_down = { "https://api.github.com", kGitHub };
@@ -730,7 +730,7 @@ void TestUpdater(const char* finisher)
 
     // the wrong key, no signature at all: never installed, and what the thief wrote isn't shown
     Setup({}, { &s_stranger });
-    CHECK(CheckNow() == UpdateState::Failed && Said("can't be trusted") && Install() == UpdateState::Failed && Untouched());
+    CHECK(CheckNow() == UpdateState::Failed && Said("can't be trusted") && Updater_NeedsAttention() && Install() == UpdateState::Failed && Untouched());
     Setup();
     s_web[kGitHubApi].body = "[{\"tag_name\":\"v1.1.0\",\"draft\":false,\"assets\":[{\"name\":\"" + kList + "\"},{\"name\":\"" + kZip + "\"}]}]";
     CHECK(CheckNow() == UpdateState::Failed && Said("none of its releases has a signed update file"));
@@ -745,7 +745,7 @@ void TestUpdater(const char* finisher)
     CHECK(CheckNow() == UpdateState::Failed && Said("older update information"));
     // expired
     Setup([](Manifest& m) { m.expires = kNow - 10; });
-    CHECK(CheckNow() == UpdateState::Failed && Said("valid until"));
+    CHECK(CheckNow() == UpdateState::Failed && Said("valid until") && Updater_NeedsAttention());
     // our own version, packaged again later, and the very same package
     for (const bool later : { true, false })
     {

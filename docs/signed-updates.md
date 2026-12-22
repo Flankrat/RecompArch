@@ -59,6 +59,9 @@ program's start stops at the first good answer. A check by hand asks all of them
 | two different files with the same number | nothing is installed |
 | a file of the release is changed or cut off | the next address; if none has the right one, nothing is installed |
 
+When a check at the program's start ends in one of the "not trusted", "old" or "end date" cases, the hub's status bar says so; being
+offline is only told on a check by hand.
+
 What was learned (the number, the smallest version, retired keys, addresses) is kept in `update_state.json` beside the program.
 
 On **Android** the APK also has its own signature, by another key, which Android checks: an app is only updated by one signed

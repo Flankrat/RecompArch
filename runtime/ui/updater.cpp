@@ -66,6 +66,7 @@ std::mutex s_mutex;
 UpdateState s_state = UpdateState::Idle;
 UpdateInfo s_info;
 std::string s_error;
+bool s_attention = false;  // Updater_NeedsAttention
 std::string s_installed;   // the version RecompArch-Updater installed at this start
 HttpProgress s_progress;
 std::atomic<bool> s_busy{ false };
@@ -75,6 +76,7 @@ void Set(UpdateState st, const std::string& error = {})
     std::lock_guard lk(s_mutex);
     s_state = st;
     s_error = error;
+    s_attention = false;
 }
 
 // "v1.2.3" -> {1, 2, 3}; false for anything else
@@ -248,6 +250,8 @@ void CheckSigned(bool manual)
     {
         LOG_WARN("update check: {}", d.message);
         Set(UpdateState::Failed, d.message);
+        std::lock_guard lk(s_mutex);
+        s_attention = d.outcome != update::Outcome::Unreachable;
         return;
     }
     const update::Manifest& m = d.manifest;
@@ -870,6 +874,12 @@ std::string Updater_Error()
 {
     std::lock_guard lk(s_mutex);
     return s_error;
+}
+
+bool Updater_NeedsAttention()
+{
+    std::lock_guard lk(s_mutex);
+    return s_attention && s_state == UpdateState::Failed;
 }
 
 float Updater_Progress()
