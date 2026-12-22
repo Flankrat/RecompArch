@@ -146,6 +146,14 @@ under GPL-2.0-or-later is tagged `last-gpl2-or-later`); see
   `motion_service.*`); no FRR code is in `cores/`, `family.h` or `recipes/`. Nothing comes from
   the "No Kinect Patch".
 
+- **[Mednafen](https://mednafen.github.io)** by the Mednafen Team (GPL-2.0-or-later): the reference
+  for the Sega Saturn. Files taken from it keep its copyright and licence header, with a note of
+  what was changed. So far (version 1.32.1, `src/ss`):
+
+  | RecompArch | From Mednafen (`src/ss/...`) | How |
+  |---|---|---|
+  | `runtime/saturn/scu_dsp.h`, `scu_dsp.cpp` | `scu_dsp_common.inc`, `scu_dsp_gen.cpp`, `scu_dsp_mvi.cpp`, `scu_dsp_jmp.cpp`, `scu_dsp_misc.cpp`, and the DSP parts of `scu.inc` | adapted (the SCU DSP: every instruction, its DMA, timing and the CPUs' ports) into one set of functions that serves the interpreter and the recompiled programs; the files list the changes |
+
 ## Online services
 
 - **[GameTDB](https://www.gametdb.com)**: the hub's box art (View > Box art) is the cover scans

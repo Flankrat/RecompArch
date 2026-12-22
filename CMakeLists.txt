@@ -451,6 +451,20 @@ if(WIN32 OR LINUX)
                                                   RUNTIME_OUTPUT_DIRECTORY_RELWITHDEBINFO ${RECOMP_OUT_DIR}
                                                   RUNTIME_OUTPUT_DIRECTORY_RELEASE ${RECOMP_OUT_DIR})
 
+    # recomparch_saturn_test: the Saturn family's parts on programs of our own (tools/saturn_test);
+    # programs_aot.cpp is made by tools/scu_dsp.py from the .dsp files beside it
+    add_executable(recomparch_saturn_test tools/saturn_test/main.cpp tools/saturn_test/programs_aot.cpp
+                                          runtime/saturn/scu_dsp.cpp)
+    target_include_directories(recomparch_saturn_test PRIVATE runtime)
+    if(MSVC_FRONTEND)
+        target_compile_options(recomparch_saturn_test PRIVATE /EHsc /utf-8 /std:c++latest)
+    else()
+        target_link_options(recomparch_saturn_test PRIVATE -static-libstdc++ -static-libgcc)
+    endif()
+    set_target_properties(recomparch_saturn_test PROPERTIES RUNTIME_OUTPUT_DIRECTORY ${RECOMP_OUT_DIR}
+                                                  RUNTIME_OUTPUT_DIRECTORY_RELWITHDEBINFO ${RECOMP_OUT_DIR}
+                                                  RUNTIME_OUTPUT_DIRECTORY_RELEASE ${RECOMP_OUT_DIR})
+
     # recomparch_gci_test: checks the .gci memory card folder on made-up saves (tools/gci_test)
     add_executable(recomparch_gci_test tools/gci_test/main.cpp runtime/hw/gci_folder.cpp)
     target_include_directories(recomparch_gci_test PRIVATE runtime)
@@ -1092,6 +1106,8 @@ file(GLOB_RECURSE RUNTIME_SOURCES CONFIGURE_DEPENDS runtime/*.cpp)
 list(FILTER RUNTIME_SOURCES EXCLUDE REGEX "/runtime/(install|platform)/")
 # (the Kinect driver library's own files: cmake/kinect.cmake)
 list(FILTER RUNTIME_SOURCES EXCLUDE REGEX "/runtime/motion/kinect_driver/")
+# (the Saturn family isn't in the program yet: only recomparch_saturn_test uses it)
+list(FILTER RUNTIME_SOURCES EXCLUDE REGEX "/runtime/saturn/")
 # compiled into each game's library, not into the program (tools/build_game_dll.py)
 list(FILTER RUNTIME_SOURCES EXCLUDE REGEX "/(game|hot)_dll_support[.]cpp$")
 if(WIN32)
