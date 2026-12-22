@@ -1057,6 +1057,7 @@ endif()
 # (tools/native_shader_test; runtime/gx/shader_language.h).
 if(WIN32 OR LINUX)
     add_executable(recomparch_native_shader_test tools/native_shader_test/main.cpp runtime/gx/native_shader.cpp
+        runtime/gx/quad_shaders.cpp
         runtime/gx/shader_language.cpp runtime/gx/shadergen.cpp runtime/gx/ubershader.cpp)
     target_include_directories(recomparch_native_shader_test PRIVATE runtime runtime/gx)
     target_link_libraries(recomparch_native_shader_test PRIVATE recomp_shadercross)
