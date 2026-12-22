@@ -402,6 +402,22 @@ def generation_inputs(xbe, recipe_dir, toolkit, generate_py):
     return h.hexdigest()
 
 
+def drop_unread(out):
+    """After the original Xbox's reading step finished (out: <xbox-gen>/<game>/), what nothing reads
+    again goes: xboxrecomp's disassembly listings for people (pipeline/disasm/asm/*.asm: 54 MB for
+    Sonic Riders; no step or build reads them) and the pipeline's own copy of default.xbe (the
+    installed one stays; generate.py copies it again whenever it runs). The C (gen/), the icall
+    databases and the pipeline's JSON (the next reading merges the game's indirect-call record
+    with functions.json) stay, as a GameCube/Wii build keeps its generated code and analysis and
+    nothing that isn't read. A developer running generate.py by hand keeps the listings."""
+    listings = os.path.join(out, 'pipeline', 'disasm', 'asm')
+    if os.path.isdir(listings):
+        shutil.rmtree(listings, ignore_errors=True)
+    xbe = os.path.join(out, 'default.xbe')
+    if os.path.isfile(xbe):
+        os.remove(xbe)
+
+
 def generated_already(mark, want):
     """Whether the last reading finished (its mark is written only after generate.py succeeded)
     from the same inputs and its C is there: then it isn't run again."""
@@ -706,6 +722,7 @@ def main(argv=None):
             # console's code page can't encode, and it stopped on the first one)
             if not b.run(gen, {**os.environ, 'PYTHONUTF8': '1', 'PYTHONIOENCODING': 'utf-8'}, "Reading the game's code"):
                 return b.fail('reading the game\'s code failed (see the log)')
+            drop_unread(os.path.join(gen_root, a.game))
             replace_text(mark, want + '\n')
         bld = os.path.join(work, 'xbox-build')
         fresh_build_dir(bld, src, os.path.join(bins, 'clang.exe'), toolchain)

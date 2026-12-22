@@ -273,6 +273,20 @@ class GenerationSkipTest(unittest.TestCase):
             self.assertFalse(build_xbox_code.generated_already(self.mark, self.inputs()), p)
             self.finished()
 
+    def test_unread_files_dropped_after_reading(self):
+        out = os.path.dirname(self.mark)
+        keep = [os.path.join(out, 'gen', 'sr_recomp_0000.c'), os.path.join(out, 'icall_targets.json'),
+                os.path.join(out, 'pipeline', 'disasm', 'functions.json')]
+        drop = [os.path.join(out, 'pipeline', 'disasm', 'asm', 'text.asm'), os.path.join(out, 'default.xbe')]
+        for p in keep + drop:
+            os.makedirs(os.path.dirname(p), exist_ok=True)
+            with open(p, 'w', encoding='utf-8') as f:
+                f.write('x')
+        build_xbox_code.drop_unread(out)
+        self.assertEqual([os.path.exists(p) for p in keep], [True] * len(keep))
+        self.assertEqual([os.path.exists(p) for p in drop], [False] * len(drop))
+        self.assertTrue(os.path.exists(self.xbe))   # (the installed one is never touched)
+
     def test_no_c_files_reads_again(self):
         self.finished()
         os.remove(os.path.join(os.path.dirname(self.mark), 'gen', 'sr_recomp_0000.c'))
