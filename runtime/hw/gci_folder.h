@@ -98,7 +98,14 @@ struct Folder
     // (to a temporary file first, then renamed over the old one, so a crash mid-write never
     // leaves half a save), and the files of saves the game deleted are removed. Does nothing
     // when the card's directory is not valid at the moment.
+    // A file no save on the card came from is never written over. When the game makes a save of
+    // the same name as one in leftOut (it can't see that one), the old file is renamed to
+    // <name>.gci.left-out first: it stays in the folder, and Load doesn't read it.
     void Sync(const uint8_t* card, size_t size, std::vector<std::string>& notes);
+
+    // Writes a save that is in leftOut and has no file here yet (it came from an old card file)
+    // as a .gci file, so that it is loaded once the card has room for it.
+    void Keep(const File& save, std::vector<std::string>& notes);
 
     // Called right before Sync changes a file in the folder (writes or removes one): the
     // game's memory card backs the folder up there (save_backup.h)
@@ -107,6 +114,15 @@ struct Folder
     std::set<std::string> leftOut;                           // saves here that didn't fit on the card
     std::map<std::string, std::filesystem::path> paths;      // save key -> its file
     std::map<std::string, std::vector<uint8_t>> contents;    // save key -> bytes last written/read
+    std::multimap<std::string, std::filesystem::path> ignored;   // further files here with a key Load had already
+    std::vector<std::filesystem::path> setAside;             // files Sync renamed to .left-out, under their new names
+
+private:
+    // Renames a file so that Load doesn't read it (see Sync). False: it couldn't, and is as it was.
+    bool SetAside(const std::filesystem::path& file, std::vector<std::string>& notes);
+    // The file for a save that has none yet. Never one that exists: a file there is set aside, or,
+    // when it is another save's or can't be renamed, the new save gets another name.
+    std::filesystem::path NewPath(const File& save, std::vector<std::string>& notes);
 };
 
 // The Dolphin region folder for a game ID: "JAP" for ...J.., "USA" for ...E.., else "EUR".
