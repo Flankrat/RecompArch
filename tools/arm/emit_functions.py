@@ -165,7 +165,7 @@ class _Function:
             else:
                 s.lines = [f'{{ const uint32_t t = {self._register(insn.rm, a)}; ARM_R(14) = {back}; {called("(t & 1u ? t : t & ~3u)")} }}']
             s.call, s.syncs = ('unknown',), True
-        elif a in f.tails:
+        elif a in f.tails and a not in f.fixed:     # (what flow.py worked out is for finding code: the jump itself is computed)
             s.lines = [self._enter(f.tails[a])]
             s.leaves.append(('known', f.tails[a]) if f.tails[a] in self.known else ('unknown',))
         elif insn.flow == 'jump':
@@ -182,7 +182,7 @@ class _Function:
             ctx.replaced = lambda value, thumb: f'{{ {SAVE} ARM_TAIL_TO({_with_bit(value, thumb)}); }}'
             s.lines = semantics.emit(insn, a, ctx)
             ctx.replaced = None
-            s.leaves.append(('unknown',))
+            s.leaves.append(('known', f.tails[a]) if f.tails.get(a) in self.known else ('unknown',))
         else:
             s.lines = semantics.emit(insn, a, ctx)
             if insn.ext in ('v5te', 'v6k') and self.o.movable:         # (extensions write PC-relative addresses as numbers)

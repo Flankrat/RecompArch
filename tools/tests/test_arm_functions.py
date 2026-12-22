@@ -11,12 +11,14 @@ import os
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
+import unittest.mock
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
 sys.path.insert(0, os.path.join(HERE, '..'))
-from arm import emit_functions, flow, isa  # noqa: E402
+from arm import emit_functions, flow, isa, unwind  # noqa: E402
 from cxx_compiler import find_cxx  # noqa: E402
 
 RUNTIME = os.path.join(HERE, '..', '..', 'runtime')
@@ -83,6 +85,11 @@ int main()
         arm::vfp::SetHostFpu(m.cpu.fpscr);
         const bool done = arm_run(&m.cpu, 0xFFFFFFF0);
         arm::vfp::LeaveHostFpu();
+        if (nowhere)        // no code there: the run ends, and says where
+        {
+            if (done || m.cpu.r[15] != w.value) bad++, std::printf("run to %x: %s at %x\\n", w.x, done ? "done" : "ended", m.cpu.r[15]);
+            continue;
+        }
         if (!done || m.cpu.r[0] != w.value || m.cpu.r[13] != 0x300000)
         {
             bad++;
@@ -125,7 +132,7 @@ def arm_words(address, *words):
 
 
 class ArmFunctions(unittest.TestCase):
-    def run_it(self, entry, segments, wants, base=0, flags=('-O1',), **options):
+    def run_it(self, entry, segments, wants, base=0, flags=('-O1',), nowhere=False, **options):
         cxx = find_cxx()
         if not cxx:
             self.skipTest('no C++ compiler')
@@ -135,7 +142,7 @@ class ArmFunctions(unittest.TestCase):
             parts = ', '.join(f'{{0x{s.address + shift:x}u, "{s.data.hex()}"}}' for s in segments if any(s.data))
             rows = ', '.join(f'{{{w}, {x}, 0x{v:x}u}}' for w, x, v in wants)
             for name, text in (('console.h', CONSOLE), ('main.cpp', MAIN), (
-                    'data.inc', f'static const uint32_t entry = 0x{entry + shift:x}u, base = 0x{base:x}u;\nstatic const Part parts[] = {{{parts}}};\n'
+                    'data.inc', f'static const uint32_t entry = 0x{entry + shift:x}u, base = 0x{base:x}u;\nstatic const bool nowhere = {str(nowhere).lower()};\nstatic const Part parts[] = {{{parts}}};\n'
                                 f'static const Want wants[] = {{{rows}}};\n')):
                 with open(os.path.join(d, name), 'w', encoding='utf-8') as f:
                     f.write(text)
@@ -189,6 +196,10 @@ class ArmFunctions(unittest.TestCase):
         address = base + 0x40 + 8
         self.run_it(0x1000, [arm_words(0x1000, *words)], [(7, 0, 7), (7, 1, address + 1), (7, 2, 100), (7, 3, 100)], base=base, movable=True, number=2, start=0x1000)
 
+    def test_a_floating_point_constant_in_a_module(self):
+        words = (0xED9F0A01, 0xEE100A10, 0xE12FFF1E, 0x12345678)        # vldr s0, [pc, #4]; vmov r0, s0; bx lr; the constant
+        self.run_it(0x1000, [arm_words(0x1000, *words)], [(0, 0, 0x12345678)], base=0x200000, movable=True, number=0, start=0x1000)
+
     def test_a_system_call_sees_and_changes_the_registers(self):
         words = (0xE0800001,     # add r0, r0, r1
                  0xEF000005,     # svc #5                   (the test's: r0 = r0 * 3 + 5)
@@ -196,6 +207,35 @@ class ArmFunctions(unittest.TestCase):
                  0xE12FFF1E)     # bx lr
         _, last = self.run_it(0x1000, [arm_words(0x1000, *words)], [(2, 4, 24), (0, 0, 6)])
         self.assertIn('2 system calls', last)
+
+    def test_a_call_under_a_condition(self):
+        """When it isn't made, nothing was written back: what changed before it still has to be"""
+        words = (0xE1A0C00E, 0xE2800001, 0xE3510000,        # mov r12, lr; add r0, r0, #1; cmp r1, #0
+                 0x1B000000, 0xE12FFF1C,                    # blne 1f; bx r12
+                 0xE2800064, 0xE12FFF1E)                    # 1: add r0, r0, #100; bx lr
+        self.run_it(0x1000, [arm_words(0x1000, *words)], [(5, 0, 6), (5, 1, 106)])
+
+    def test_code_behind_a_call_under_a_condition(self):
+        """When it isn't made, what is behind it runs, whatever it looks like"""
+        words = (0xE1A0C00E, 0xE3510000, 0x1B000001,        # mov r12, lr; cmp r1, #0; blne 1f
+                 0x00800000, 0xE12FFF1C,                    # addeq r0, r0, r0 (behind any other call taken for data); bx r12
+                 0xE2800064, 0xE12FFF1E)                    # 1: add r0, r0, #100; bx lr
+        program, _ = recompile(0x1000, [arm_words(0x1000, *words)])
+        self.assertEqual(program.functions[0x1000, False].lost, set())
+        self.run_it(0x1000, [arm_words(0x1000, *words)], [(5, 0, 10), (5, 1, 105)])
+
+    def test_flags_across_calls(self):
+        """A flag read after a call through a pointer, and one that a comparison under a condition leaves alone"""
+        words = (0xE1A0C00E, 0xE59F3010, 0xE3510000,        # mov r12, lr; ldr r3, =1f; cmp r1, #0
+                 0xE12FFF33, 0x02800064, 0xE12FFF1C,        # blx r3; addeq r0, r0, #100; bx r12
+                 0xE320F000, 0x1020,
+                 0xE2800001, 0xE12FFF1E)                    # 1: add r0, r0, #1; bx lr
+        self.run_it(0x1000, [arm_words(0x1000, *words)], [(5, 0, 106), (5, 1, 6)])
+        words = (0xE1A0C00E, 0xEB000003,                    # mov r12, lr; bl 1f
+                 0x23510000, 0x42800064, 0xE12FFF1C,        # cmpcs r1, #0; addmi r0, r0, #100; bx r12
+                 0xE320F000,
+                 0xE3500005, 0xE12FFF1E)                    # 1: cmp r0, #5; bx lr
+        self.run_it(0x1000, [arm_words(0x1000, *words)], [(3, 0, 103), (7, 1, 7), (7, 0x80000000, 107)])
 
     def test_time_passes_in_loops(self):
         words = (0xE2511001,     # subs r1, r1, #1
@@ -244,6 +284,157 @@ class ArmFunctions(unittest.TestCase):
         self.assertIn('ARM_UNDEF(0xe7f000f0u, 0x00001008u)', text)
         self.assertIn('arm_call(c, (0x00001020u))', text)
 
+    def test_a_call_that_never_comes_back(self):
+        """Behind it may lie anything: constants the function loads, filler, the next function"""
+        code = arm_words(0x1000, 0xE59F0008, 0xEB000003,                    # ldr r0, =0xE1A00001; bl 1f
+                         0xE320F000, 0xEAFFFFFE, 0xE1A00001,                # nop; b .; the constant, which looks like code
+                         0, 0xE7F000F0)                                     # 1: udf #0
+        program = flow.discover(flow.Image([code]), [(0x1000, False)], isa.V6K)
+        self.assertFalse([f for f in program.functions.values() if f.bad])
+        code = arm_words(0x1000, 0xE59F0000, 0xEB000000, 0xE1A00001,        # ldr r0, =0xE1A00001; bl 1f; the constant
+                         0xE7F000F0)                                        # 1: udf #0
+        program = flow.discover(flow.Image([code]), [(0x1000, False)], isa.V6K)
+        self.assertEqual((set(program.functions[0x1000, False].code), program.functions[0x1000, False].lost), ({0x1000, 0x1004}, {0x1004}))
+
+    def test_a_table_of_labels(self):
+        """An interpreter's loop that jumps by a table of its own labels: one function, not one for each"""
+        code = arm_words(0x1000, 0xE4D01001, 0xE59F2014, 0xE792F101,        # ldrb r1, [r0], #1; ldr r2, =0x2000; ldr pc, [r2, r1, lsl #2]
+                         0xE2833001, 0xEAFFFFFA,                            # 0: add r3, r3, #1; b start
+                         0xE2433001, 0xEAFFFFF8,                            # 1: sub r3, r3, #1; b start
+                         0xE12FFF1E, 0x2000)                                # 2, 3: bx lr
+        table = flow.Segment(0x2000, b''.join(v.to_bytes(4, 'little') for v in (0x100C, 0x1014, 0x101C, 0x101C)))
+        program = flow.discover(flow.Image([code, table]), [(0x1000, False)], isa.V6K)
+        self.assertEqual({a for a, _ in program.functions}, {0x1000})
+        self.assertEqual(program.functions[0x1000, False].tables, {0x1008: [0x100C, 0x1014, 0x101C]})
+
+    def test_a_switch_without_a_limit(self):
+        """Its author ruled the other cases out, so there is no comparison; one case leads back"""
+        code = arm_words(0x1000, 0xE2800001, 0xE28F1004, 0xE7910100,        # back: add r0, r0, #1; add r1, pc, #4; ldr r0, [r1, r0, lsl #2]
+                         0xE081F000, 12, 0xFFFFFFF0, 16,                    # add pc, r1, r0; the table, from 1010
+                         0xE3A00001, 0xE12FFF1E)                            # mov r0, #1; bx lr
+        program = flow.discover(flow.Image([code]), [(0x1000, False)], isa.V6K)
+        self.assertEqual(program.functions[0x1000, False].tables, {0x100C: [0x101C, 0x1000, 0x1020]})
+        self.assertEqual(set(program.functions), {(0x1000, False)})
+
+    def test_a_constant_behind_a_call(self):
+        """A word like 00xxxxxx right behind a call is no instruction, even if nothing seen so far loads it"""
+        code = arm_words(0x1000, 0xEB000002, 0x00200001, 0x00200001, 0, 0xE7F000F0)     # bl 1f; constants; 1: udf
+        program = flow.discover(flow.Image([code]), [(0x1000, False)], isa.V6K)
+        self.assertEqual(set(program.functions[0x1000, False].code), {0x1000})
+
+    def test_a_jump_into_a_row_of_steps(self):
+        """r0 + r1, as a row of eight additions entered further in for fewer (as GCC writes a division)"""
+        step = (0xE2800001, 0xE320F000, 0xE320F000)                     # add r0, r0, #1; nop; nop
+        words = (0xE2611008, 0xE0811081, 0xE08FF101, 0xE320F000,        # rsb r1, r1, #8; add r1, r1, r1, lsl #1; add pc, pc, r1, lsl #2; nop
+                 *step * 8, 0xE12FFF1E)
+        program, _ = recompile(0x1000, [arm_words(0x1000, *words)])
+        self.assertEqual(program.functions[0x1000, False].tables, {0x1008: list(range(0x1010, 0x1074, 12))})
+        self.run_it(0x1000, [arm_words(0x1000, *words)], [(100, n, 100 + n) for n in range(9)])
+
+    def test_a_function_in_pieces(self):
+        """A number in the data that looks like a pointer into a function: still one function, switch and all"""
+        words = (0xE92D4010, 0xEB00000C, 0xE8BD8010,                    # push {r4, lr}; bl 1f; pop {r4, pc}
+                 0xE320F000,
+                 0xE2400001,                                            # back: sub r0, r0, #1           1010
+                 0xE3500002,                                            # middle: cmp r0, #2             1014
+                 0x979FF100, 0xE12FFF1E, 0x102C, 0x1010, 0x1030,        # ldrls pc, [pc, r0, lsl #2]; bx lr; the table
+                 0xE2800005, 0xE12FFF1E,                                # add r0, r0, #5; bx lr          102c
+                 0xE320F000, 0xE320F000,
+                 0xE2811001, 0xE3510007, 0x1AFFFFF2, 0xEAFFFFF1)        # 1: add r1, #1; cmp r1, #7; bne middle; b middle
+        code = arm_words(0x1000, *words)
+        data = flow.Segment(0x2000, (0x1014).to_bytes(4, 'little') + (0x102C).to_bytes(4, 'little'))
+        program = flow.discover(flow.Image([code, data]), [(0x1000, False), (0x1010, False)], isa.V6K)
+        self.assertEqual({a for a, _ in program.functions}, {0x1000, 0x1010, 0x1014, 0x103C})      # (103c jumps to 1014: that stays one)
+        program = flow.discover(flow.Image([arm_words(0x1000, *words[:15]), data]), [(0x1010, False)], isa.V6K)
+        self.assertEqual({a for a, _ in program.functions}, {0x1010})
+        f = program.functions[0x1010, False]
+        self.assertEqual((f.tables, f.unknown, f.doors), ({0x1018: [0x102C, 0x1010, 0x1030]}, set(), {0x1014, 0x102C}))
+
+    def test_a_function_only_a_jump_leads_to(self):
+        """Its caller ends in a jump to it, over a third function that only a pointer or the gap between
+        them speaks for: it stays a function of its own"""
+        words = (0xEB000001, 0xE1A00000, 0xEAFFFFFE,        # bl 1f; nop; b .
+                 0xE2800001, 0xEA000003,                    # 1: add r0, r0, #1; b 2f       100c
+                 0xE92D4010, 0xE2800002, 0xE8BD8010,        # push {r4, lr}; add r0, r0, #2; pop {r4, pc}       1014
+                 0xE320F000,
+                 0xE2800064, 0xE12FFF1E)                    # 2: add r0, r0, #100; bx lr    1024
+        code = arm_words(0x1000, *words)
+        for segments in [code, flow.Segment(0x2000, (0x1014).to_bytes(4, 'little'))], [code]:
+            program = flow.discover(flow.Image(segments), [(0x1000, False)], isa.V6K)
+            self.assertEqual({a for a, _ in program.functions}, {0x1000, 0x100C, 0x1014, 0x1024})
+            self.assertEqual(program.functions[0x100C, False].tails, {0x1010: (0x1024, False)})
+        self.run_it(0x100C, [code, arm_words(0x1100, 0)], [(5, 0, 106)])
+
+    def test_whatever_code_goes_to_is_a_function(self):
+        """If a step of the finder loses one all the same, the last check puts it back, or names it"""
+        code = arm_words(0x1000, 0xE92D4010, 0xEB000001, 0xE8BD8010, 0xE320F000, 0xE2800064, 0xE12FFF1E)
+        lost = 0x1010, False
+
+        def join(program, finder, starts, settle):
+            del program.functions[lost], program.found_by[lost]
+        with unittest.mock.patch.object(flow, '_join', join):
+            program = flow.discover(flow.Image([code]), [(0x1000, False)], isa.V6K)
+        self.assertEqual((set(program.functions), program.missing), ({(0x1000, False), lost}, {}))
+        del program.functions[lost]
+        self.assertEqual(flow._missing(program), {lost: [(0x1000, False)]})
+
+    def test_a_jump_to_where_no_code_is(self):
+        """The run ends there and says where: also at address 0, a pointer nobody set"""
+        words = (0xE12FFF11, 0xE320F000,                        # bx r1; nop
+                 0xE92D4010, 0xE12FFF31, 0xE8BD8010)            # push {r4, lr}; blx r1; pop {r4, pc}
+        for entry in 0x1000, 0x1008:
+            self.run_it(entry, [arm_words(0x1000, *words)], [(0, to, to) for to in (0x5000, 1, 4, 0)], nowhere=True)
+
+    def test_a_constant_on_one_way_only(self):
+        """The switch's register is 1 on the way that is followed first, and the program's second number on the other"""
+        words = (0xE3500005, 0xE1A03001, 0x0A000000, 0xE3A03001,        # cmp r0, #5; mov r3, r1; beq 1f; mov r3, #1
+                 0xE3530001, 0x979FF103, 0xE12FFF1E, 0x1024, 0x102C,    # 1: cmp r3, #1; ldrls pc, [pc, r3, lsl #2]; bx lr; the table
+                 0xE3A0000A, 0xE12FFF1E, 0xE3A00014, 0xE12FFF1E)        # mov r0, #10; bx lr; mov r0, #20; bx lr
+        program, _ = recompile(0x1000, [arm_words(0x1000, *words)])
+        self.assertEqual((program.functions[0x1000, False].tables, program.functions[0x1000, False].tails), ({0x1014: [0x1024, 0x102C]}, {}))
+        self.run_it(0x1000, [arm_words(0x1000, *words)], [(5, 0, 10), (5, 1, 20), (4, 0, 20), (5, 2, 5)])
+
+    def test_a_jump_too_far_for_a_branch(self):
+        words = (0xE59FF000, 0xE320F000, 0x2000)                        # ldr pc, [pc]; nop; the address
+        far = arm_words(0x2000, 0xE2800007, 0xE12FFF1E)                 # add r0, r0, #7; bx lr
+        program, _ = recompile(0x1000, [arm_words(0x1000, *words), far])
+        self.assertEqual(program.functions[0x1000, False].tails, {0x1000: (0x2000, False)})
+        self.run_it(0x1000, [arm_words(0x1000, *words), far], [(5, 0, 12)])
+
+    def test_what_a_switch_is_not(self):
+        def tables(*words, entries=(0x1000,)):
+            program = flow.discover(flow.Image([arm_words(0x1000, *words)]), [(e, False) for e in entries], isa.V6K)
+            f = program.functions[0x1000, False]
+            return f.tables, f.unknown
+        # str r0, [sp]; mov r0, r1; cmp r0, #2; ldr r2, [sp]; ldrls pc, [pc, r2, lsl #2]: the comparison is about another value
+        self.assertEqual(tables(0xE58D0000, 0xE1A00001, 0xE3500002, 0xE59D2000, 0x979FF102, 0xE12FFF1E, 0x1024, 0x1024, 0x1024, 0xE12FFF1E), ({}, {0x1010}))
+        # add r1, pc, #4; ldr r0, [r1, r0, lsl #2]; add pc, r1, r0; no limit, and the last entry would lead into the table
+        self.assertEqual(tables(0xE28F1004, 0xE7910100, 0xE081F000, 12, 16, 0, 0xE3A00001, 0xE12FFF1E), ({0x1008: [0x1018, 0x101C]}, set()))
+        # cmp r0, #2; ldrls pc, [pc, r0, lsl #2]: the last case leads to the next function's start
+        self.assertEqual(tables(0xE3500002, 0x979FF100, 0xE12FFF1E, 0x1018, 0x101C, 0x1020, 0xE3A00001, 0xE12FFF1E, 0xE3A00002, 0xE12FFF1E,
+                                entries=(0x1000, 0x1020)), ({0x1004: [0x1018, 0x101C]}, set()))
+
+    def test_exception_tables(self):
+        """The list of functions, and a place in one of them that only the unwinder jumps to"""
+        mov, back = 0xE3A00004, 0xE12FFF1E
+        code = [0xE3A00001, back, mov, back, mov, back, mov, back, mov, back,       # five functions; 1004 is one's end
+                0xE3A00002, back]                                                   # 1028: the first one's landing pad
+        code[2:4] = [0xE3A00003, back]
+        lists, extra = 0x2000, 0x2048
+        prel = lambda to, at: to - at & 0x7FFFFFFF
+        rows = []
+        for k, f in enumerate((0x1000, 0x1008, 0x1010, 0x1018, 0x1020)):
+            rows += [prel(f, lists + 8 * k), prel(extra, lists + 8 * k + 4) if k == 4 else 1]
+        table = bytes((0xFF, 0xFF, 1, 8, 0, 4, 0, 0, 4, 4, 8, 0))                   # two call sites; the second one's pad is 8 bytes in
+        rows += [prel(0x1030, lists + 40), 1]                                       # the end
+        data = b''.join(w.to_bytes(4, 'little') for w in rows + [0] * 6 + [prel(0x1000, extra), 0x00B0B0B0]) + table
+        image = flow.Image([arm_words(0x1000, *code), flow.Segment(0x2000, data, constant=True)])
+        self.assertEqual(unwind.read(image), ([0x1000, 0x1008, 0x1010, 0x1018, 0x1020], {0x1020: [0x1028]}))
+        program = flow.discover(image, [(0x1000, False)], isa.V6K, pointers=False, gaps=False)
+        self.assertEqual({a for a, _ in program.functions}, {0x1000, 0x1008, 0x1010, 0x1018, 0x1020})
+        self.assertEqual(program.functions[0x1020, False].doors, {0x1028})
+        self.assertIn(0x102C, program.functions[0x1020, False].code)
+
     def test_hints(self):
         """What a relocation table points to: functions nobody calls, and places inside known ones"""
         code = arm_words(0x1000, 0xE3A00001, 0xE12FFF1E,                    # mov r0, #1; bx lr
@@ -252,6 +443,14 @@ class ArmFunctions(unittest.TestCase):
             program = flow.discover(flow.Image([code]), [(0x1000, False)], isa.V6K, pointers=False, gaps=False, hints=hints)
             self.assertEqual({a for a, _ in program.functions}, found)
             self.assertEqual(program.functions[0x1000, False].doors, {0x1004} if hints == (0x1004,) else set())
+
+    def test_many_hints(self):
+        """A big module's table names thousands of functions: the time grows with their number, not its square"""
+        code = arm_words(0, *(0xE2800001, 0xE12FFF1E) * 10000)       # add r0, r0, #1; bx lr
+        began = time.process_time()
+        program = flow.discover(flow.Image([code]), [], isa.V6K, pointers=False, hints=range(0, 80000, 8))
+        self.assertEqual(len(program.functions), 10000)
+        self.assertLess(time.process_time() - began, 12)            # (0.5 s; looking at every function for each took a minute)
 
     def test_same_program_same_files(self):
         entry, segments, _ = load_programs()['odd']

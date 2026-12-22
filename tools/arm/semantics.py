@@ -45,7 +45,7 @@ class Vary:
         self.pc_load_switches = 'V5' in arch            # LDR, LDM, POP into pc choose ARM or Thumb by bit 0
         self.stored_pc = 8 if 'V6' in arch else 12
         self.shifted_pc = 8 if 'V6' in arch else 12     # (v6K: unpredictable, no compiler writes it)
-        # LDM with writeback and the base in the list (nds, from melonDS 068ef39): v4T keeps the
+        # LDM with writeback and the base in the list (nds, from melonDS 068ef39, A_LDM in src/ARMInterpreter_LoadStore.cpp; CREDITS.md): v4T keeps the
         # loaded value; v5TE keeps the moved address if the base is the only register or not the last
         self.ldm_base_moves = 'V5' in arch and 'V6' not in arch
 
