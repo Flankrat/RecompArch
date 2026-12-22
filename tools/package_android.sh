@@ -16,7 +16,7 @@
 # The APK is signed with the project's release key (-k; installable by hand, not on a store yet).
 #
 # Usage:
-#   tools/package_android.sh [-v version] [-n nod dir] [-k keystore] [-t toolchain] [-o out dir] [-s] [-x]
+#   tools/package_android.sh [-v version] [-n nod dir] [-k keystore] [-t toolchain] [-o out dir] [-s] [-u] [-x]
 #     -v  version string (default: $RECOMP_VERSION, else git describe)
 #     -n  libnod built for Android arm64 (its install folder, with lib/cmake/nod): the disc
 #         installer (default $RECOMP_NOD_ANDROID; without it the app can't install games)
@@ -30,6 +30,8 @@
 #         dist/android-toolchain): without it the APK has no build kit
 #     -o  where the APK goes (default dist/publish-android)
 #     -s  skip building the core (use build/android as it is)
+#     -u  upload the library's debug info to the project's Sentry (tools/sentry_symbols.py); without
+#         it nothing is uploaded
 #     -x  also the Xbox 360 core: builds with -DRECOMP_BUILD_CORES=ON and puts ReXGlue's libraries
 #         and the NDK's libc++_shared.so in the app, and with a toolchain (-t) the Xbox 360 build
 #         kit, so the app builds an Xbox 360 game's library on the phone (batch 12 stage 3:
@@ -42,8 +44,8 @@
 # 17+; cmake, ninja and curl. Gradle comes from the wrapper (android/gradlew).
 set -euo pipefail
 root=$(cd "$(dirname "$0")/.." && pwd)
-version="${RECOMP_VERSION:-}" nod="${RECOMP_NOD_ANDROID:-}" key="${RECOMP_KEYSTORE:-}" toolchain=$root/dist/android-toolchain outdir=$root/dist/publish-android skipBuild=0 x360=0
-while getopts "v:n:k:t:o:sxh" o; do
+version="${RECOMP_VERSION:-}" nod="${RECOMP_NOD_ANDROID:-}" key="${RECOMP_KEYSTORE:-}" toolchain=$root/dist/android-toolchain outdir=$root/dist/publish-android skipBuild=0 upload=0 x360=0
+while getopts "v:n:k:t:o:suxh" o; do
     case $o in
         v) version=$OPTARG ;;
         n) nod=$OPTARG ;;
@@ -51,8 +53,9 @@ while getopts "v:n:k:t:o:sxh" o; do
         t) toolchain=$OPTARG ;;
         o) outdir=$OPTARG ;;
         s) skipBuild=1 ;;
+        u) upload=1 ;;
         x) x360=1 ;;
-        *) sed -n '2,41p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
+        *) sed -n '2,43p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
     esac
 done
 [ -n "$version" ] || version=$(git -C "$root" describe --tags --always 2>/dev/null | sed 's/^v//' || echo dev)
@@ -98,8 +101,10 @@ if [ $x360 = 1 ]; then
     fi
 fi
 # the unstripped library's debug info to Sentry, for the crash reports players send of this
-# build (tools/sentry_symbols.py; skipped without sentry-cli and a token)
-python3 "$root/tools/sentry_symbols.py" "$build/out/librecomparch.so" || echo "Warning: the debug files weren't uploaded to Sentry" >&2
+# build (tools/sentry_symbols.py; skipped without sentry-cli and a token), only when asked (-u)
+if [ $upload = 1 ]; then
+    python3 "$root/tools/sentry_symbols.py" "$build/out/librecomparch.so" || echo "Warning: the debug files weren't uploaded to Sentry" >&2
+fi
 
 # 3. the build kit (when clang/lld for Android are there)
 assets=$root/android/app/src/main/assets

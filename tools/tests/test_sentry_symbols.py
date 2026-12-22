@@ -80,5 +80,33 @@ class Require(unittest.TestCase):
             self.assertEqual(self.run_main(['x.pdb', '--require']), 2)
 
 
+class OnlyWhenAsked(unittest.TestCase):
+    """A test package of Dec 22 2026 uploaded its debug files because a signed-in CLI was there."""
+
+    def script(self, name):
+        with open(os.path.join(os.path.dirname(__file__), '..', name), encoding='utf-8-sig') as f:
+            return f.read().replace('\r\n', '\n')
+
+    def test_the_windows_package(self):
+        s = self.script('package_all.ps1')
+        call, gate = s.index("'sentry_symbols.py')"), "($Release -or $UploadSymbols)) {"
+        self.assertEqual(s.count("'sentry_symbols.py')"), 1)
+        self.assertLess(s.index(gate), call)
+        self.assertNotIn('\n    }\n', s[s.index(gate):call])   # still inside that block
+
+    @unittest.skipUnless(os.name == 'posix', 'needs a POSIX shell')
+    def test_the_linux_and_android_packages(self):
+        for name in ('package_linux_hub.sh', 'package_android.sh'):
+            s = self.script(name)
+            i = s.index('if [ $upload = 1 ]; then')
+            block = s[i:s.index('\nfi\n', i) + 4]
+            self.assertEqual(s.count('/tools/sentry_symbols.py" "'), block.count('/tools/sentry_symbols.py" "'), name)
+            self.assertIn(' upload=0', s)
+            for upload in ('0', '1'):
+                r = subprocess.run(['bash', '-c', 'python3() { echo CALLED; }; python=python3; root=x build=x out=x upload=' + upload + '\n' + block],
+                                   capture_output=True, text=True)
+                self.assertEqual('CALLED' in r.stdout, upload == '1', name)
+
+
 if __name__ == '__main__':
     unittest.main()
