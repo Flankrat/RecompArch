@@ -586,6 +586,27 @@ if(WIN32 OR LINUX)
                                                     RUNTIME_OUTPUT_DIRECTORY_RELWITHDEBINFO ${RECOMP_OUT_DIR}
                                                     RUNTIME_OUTPUT_DIRECTORY_RELEASE ${RECOMP_OUT_DIR})
 
+    # recomparch_gb_test: recompiled Game Boy code (tools/gameboy, runtime/gameboy) against SameBoy's
+    # interpreter, compared after every instruction, on programs made here (tools/gb_test)
+    find_package(Python3 3.10 COMPONENTS Interpreter)
+    if(Python3_FOUND)
+        include(cmake/sameboy.cmake)
+        set(GB_TEST_DIR ${CMAKE_BINARY_DIR}/gb_test)
+        execute_process(COMMAND ${Python3_EXECUTABLE} ${CMAKE_SOURCE_DIR}/tools/gb_test/make_tests.py --out ${GB_TEST_DIR}
+                        COMMAND_ERROR_IS_FATAL ANY)
+        file(GLOB GB_TEST_CODE ${GB_TEST_DIR}/code/*.c)
+        set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS tools/gb_test/make_tests.py
+                     tools/gameboy/gb_recomp.py tools/gameboy/sm83.py)
+        add_executable(recomparch_gb_test tools/gb_test/main.c runtime/gameboy/gb_exec.c ${GB_TEST_CODE})
+        target_include_directories(recomparch_gb_test PRIVATE tools/gb_test)
+        target_compile_definitions(recomparch_gb_test PRIVATE GB_TEST_ROMS="${GB_TEST_DIR}/roms")
+        target_link_libraries(recomparch_gb_test PRIVATE recomp_sameboy_core)
+        target_compile_options(recomparch_gb_test PRIVATE -w)
+        set_target_properties(recomparch_gb_test PROPERTIES RUNTIME_OUTPUT_DIRECTORY ${RECOMP_OUT_DIR}
+                                                 RUNTIME_OUTPUT_DIRECTORY_RELWITHDEBINFO ${RECOMP_OUT_DIR}
+                                                 RUNTIME_OUTPUT_DIRECTORY_RELEASE ${RECOMP_OUT_DIR})
+    endif()
+
     # recomparch_family_test: the console-family plumbing (runtime/family/family_core.cpp) driven
     # by a made-up family: table checks, picking, launch order, the hub's commands (tools/family_test)
     add_executable(recomparch_family_test tools/family_test/main.cpp runtime/family/family_core.cpp)

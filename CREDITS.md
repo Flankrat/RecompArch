@@ -291,6 +291,22 @@ The launcher's reader of Xbox and Xbox 360 discs (runtime/install/xbox_disc.cpp:
 file system, XEX2 and XBE headers for the title ID) is written for RecompArch from public
 descriptions of those formats.
 
+### Game Boy and Game Boy Color (in development, `runtime/gameboy/`, `tools/gameboy/`)
+
+[SameBoy](https://github.com/LIJI32/SameBoy) by Lior Halphon (1.0.5, commit ea667ad7; Expat licence) is the reference for the
+Game Boy and Game Boy Color, as Dolphin is for GameCube/Wii. Not in a release yet: only `recomparch_gb_test` uses it.
+
+| What | From SameBoy | How |
+|---|---|---|
+| the hardware (picture, sound, timers, cartridges, DMA) | the files listed in `cmake/sameboy-files.txt` | unchanged, downloaded by the build |
+| `runtime/gameboy/gb_exec.c` | `Core/sm83_cpu.c`, `Core/gb.c` (`GB_run`), `Core/memory.c` (`GB_read_memory`) | includes the first unchanged; what happens between two instructions and in an opcode fetch follows them |
+| `tools/gameboy/sm83.py` | `Core/sm83_cpu.c` | the order of memory accesses in each instruction follows it; the code is our own |
+
+Not used, downloaded or shipped: SameBoy's start-up programs, `Core/sgb.c` and border pictures (`cmake/sameboy.cmake` says why).
+
+Checked with [SingleStepTests/sm83](https://github.com/SingleStepTests/sm83) (MIT) and
+[mooneye-test-suite](https://github.com/Gekkio/mooneye-test-suite) by Joonas Javanainen (MIT); neither is part of the repository.
+
 ## Game patches (recipes)
 
 - **[Slippi](https://slippi.gg)**: Melee's game options are Slippi's Gecko codes, from
