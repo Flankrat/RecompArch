@@ -29,6 +29,7 @@ import json
 import os
 import struct
 import sys
+from collections import Counter
 from dataclasses import dataclass, field
 
 HEADER_SIZE = 0x200
@@ -38,11 +39,14 @@ PLAIN_MARK = 0xE7FFDEFF
 # These two words follow the start-up parameters in a program made with Nintendo's library
 PARAMS_MARK = struct.pack('<2I', 0xDEC00621, 0x2106C0DE)
 PARAMS_WORDS = 7
+SECURE_SIZE = 0x800
 MAIN_RAM = 0x02000000
 MAIN_RAM_END = 0x03000000
 # The packing can't make anything longer than this many times its size (18 bytes from 2, and a
 # flag bit): a larger claim is a damaged file, not a reason to reserve gigabytes
 MAX_GROWTH = 9
+# No path in a game is anywhere near this long; a damaged file can nest its folders without end
+MAX_PATH = 1024
 
 
 class NdsError(Exception):
@@ -239,11 +243,21 @@ class NdsRom:
     @property
     def secure_area(self):
         """The first 2 KB of a cartridge's ARM9 program: 'none' (homebrew has none), 'plain', or
-        'encrypted'."""
-        if not 0x4000 <= self.arm9_offset < 0x8000:
+        'encrypted'.
+
+        Homebrew may put its program at the same place in the file and begin with code at once, so the
+        missing mark alone says nothing. Encrypted bytes are spread evenly over all 256 values; code
+        never is (zeros, the condition in every ARM instruction's top bits)."""
+        size = SECURE_SIZE
+        if not 0x4000 <= self.arm9_offset < 0x8000 or self.arm9_size < size:
             return 'none'
-        first = struct.unpack_from('<2I', self._slice(self.arm9_offset, 0x800, 'the ARM9 program'))
-        return 'plain' if first in ((PLAIN_MARK, PLAIN_MARK), (0, 0)) else 'encrypted'
+        data = self._slice(self.arm9_offset, size, 'the ARM9 program')
+        if struct.unpack_from('<2I', data) in ((PLAIN_MARK, PLAIN_MARK), (0, 0)):
+            return 'plain'
+        # How often two bytes of it are equal. Even spread: one pair in 256, within a few per cent for
+        # this many bytes; code: several times that.
+        pairs = sum(n * (n - 1) for n in Counter(data).values())
+        return 'encrypted' if pairs * 256 < 1.5 * size * (size - 1) else 'none'
 
     # ---- files
 
@@ -281,6 +295,9 @@ class NdsRom:
         folders = struct.unpack_from('<H', fnt, 6)[0]   # (the root's "parent" is the folder count)
         if folders * 8 > len(fnt):
             raise damaged
+        # Folders that share one list of names would make a small file name millions. In a sound table
+        # every name has bytes of its own, so all of them together can't take more than the table has.
+        room = len(fnt)
         out, seen, todo = {}, set(), [(0, '')]
         while todo:
             number, path = todo.pop()
@@ -296,7 +313,8 @@ class NdsRom:
                     break
                 length = kind & 0x7F
                 end = pos + length + (2 if kind & 0x80 else 0)
-                if end > len(fnt):
+                room -= end - pos + 1
+                if end > len(fnt) or room < 0 or len(path) + length > MAX_PATH:
                     raise damaged
                 name = fnt[pos:pos + length].decode('shift_jis', 'replace')
                 if name in ('', '.', '..') or any(c in name for c in '/\\:'):
@@ -460,14 +478,17 @@ def describe(rom, with_files=False):
 
 def write_code(rom, folder):
     """Writes every piece of code as a file named after processor and address, and code.json
-    listing them (address, size, zeroed memory after it, kind, overlay, entry)."""
+    listing them (address, size, zeroed memory after it, kind, overlay, entry). Pieces for the same
+    address get a file each (..._2.bin, ..._3.bin), in the order the start-up code copies them."""
     pieces = [(p.cpu, p.entry, b) for p in rom.programs() for b in p.blocks()] + \
         [(o.cpu, None, o.block()) for o in rom.overlays]
     os.makedirs(folder, exist_ok=True)
-    listing = []
+    listing, taken = [], Counter()
     for cpu, entry, b in pieces:
         number = f'{b.overlay:04d}_' if b.overlay is not None else ''
-        name = f'arm{cpu}_{b.kind}_{number}{b.address:08x}.bin'
+        name = f'arm{cpu}_{b.kind}_{number}{b.address:08x}'
+        taken[name] += 1
+        name += f'_{taken[name]}.bin' if taken[name] > 1 else '.bin'
         with open(os.path.join(folder, name), 'wb') as f:
             f.write(b.data)
         listing.append({'file': name, 'cpu': cpu, 'address': f'{b.address:08x}', 'size': len(b.data), 'bss': b.bss,
