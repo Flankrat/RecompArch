@@ -4,7 +4,7 @@
 // MPL was not distributed with this file, You can obtain one at https://mozilla.org/MPL/2.0/.
 //
 // From Cemu, src/Cafe/OS/libs/coreinit/coreinit_FG.cpp, commit cf79c58637cd.
-// Modified for RecompArch: includes only.
+// Modified for RecompArch: includes; the processor state is PPCContext, its registers r[] (gpr[] in Cemu).
 #include "../cafe_base.h"
 #include "coreinit_FG.h"
 

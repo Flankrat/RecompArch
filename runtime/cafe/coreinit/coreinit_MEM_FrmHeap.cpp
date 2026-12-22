@@ -4,7 +4,8 @@
 // MPL was not distributed with this file, You can obtain one at https://mozilla.org/MPL/2.0/.
 //
 // From Cemu, src/Cafe/OS/libs/coreinit/coreinit_MEM_FrmHeap.cpp, commit cf79c58637cd.
-// Modified for RecompArch: includes only.
+// Modified for RecompArch: includes; the two tests of a mode's bits in MEMFreeToFrmHeap compare with the bit
+// instead of 0 (the same meaning).
 #include "../cafe_base.h"
 #include "coreinit_MEM.h"
 #include "coreinit_MEM_FrmHeap.h"

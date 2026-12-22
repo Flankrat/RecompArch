@@ -1,11 +1,14 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "cafe_files.h"
 
+#include <cerrno>
 #include <cstdio>
 #include <deque>
 #include <filesystem>
 #include <set>
+#include <system_error>
 
+#include "../install/file_names.h"
 #include "../platform/utf8_path.h"
 #include "common/PPCCallback.h"
 #include "coreinit/coreinit_FS.h"
@@ -67,6 +70,13 @@ bool SeekTo(FILE* file, uint64 position)
     return fseeko(file, (off_t)position, SEEK_SET) == 0;
 #endif
 }
+// The name of something in a PC folder; "" for one with no UTF-8 form (Windows allows half a character in a
+// name, and the conversion throws for it): no name a game can ask for.
+std::string NameOf(const fs::path& path)
+{
+    try { return PathToUtf8(path.filename()); }
+    catch (const std::system_error&) { return {}; }
+}
 uint64 SizeOf(const fs::path& path) { std::error_code e; const auto n = fs::file_size(path, e); return e ? 0 : n; }
 
 std::string Lower(std::string text)
@@ -93,6 +103,21 @@ std::vector<std::string> Parts(const Client& client, const char* path)
     add(path);
     return parts;
 }
+// One name of a path as a name on this PC; empty (the game is told "not found") for one that
+//  - could lead out of the folder, or is a device on Windows: what is written to "nul" is gone
+//    (install/file_names.h);
+//  - ends in a dot or a space on Windows, which drops those: "a." would be "a", and "..." the folder itself;
+//  - isn't UTF-8 (Shift-JIS, say) on Windows, whose conversion throws for it.
+// Elsewhere the last two are names like any other.
+fs::path NameOnPc(const std::string& name)
+{
+    if (!FileName_IsPlain(name)) return {};
+#ifdef _WIN32
+    if (name.back() == '.' || name.back() == ' ') return {};
+#endif
+    try { return PathFromUtf8(name); }
+    catch (const std::system_error&) { return {}; }
+}
 struct Place { fs::path path; bool found = false, writable = false; };
 // Where that is on the PC. path: with the names' real spelling as far as they exist.
 Place Locate(const std::vector<std::string>& parts)
@@ -108,15 +133,15 @@ Place Locate(const std::vector<std::string>& parts)
     bool exists = fs::exists(place.path, e);
     for (size_t i = 2; i < parts.size(); i++)
     {
-        // (a name the console can't have; on a PC it could lead out of the folder)
-        if (parts[i].find_first_of("\\:") != std::string::npos) return {};
-        fs::path next = place.path / PathFromUtf8(parts[i]);
+        const fs::path name = NameOnPc(parts[i]);
+        if (name.empty()) return {};
+        fs::path next = place.path / name;
         if (exists && !fs::exists(next, e))
         {
             exists = false;
             const std::string wanted = Lower(parts[i]);
             for (const auto& entry : fs::directory_iterator(place.path, e))
-                if (Lower(PathToUtf8(entry.path().filename())) == wanted) { next = entry.path(); exists = true; break; }
+                if (Lower(NameOf(entry.path())) == wanted) { next = entry.path(); exists = true; break; }
         }
         place.path = std::move(next);
     }
@@ -175,12 +200,17 @@ FSA_RESULT Open(const Client& client, Request& r)
     const bool writes = mode != "r";
     if (writes && !place.writable) return FSA_RESULT::PERMISSION_ERROR;
     // ("a": opened like "r+" and written at its end, since a PC's "a" mode allows no reading back)
-    FILE* file = OpenOnPc(place.path, mode[0] == 'w' ? "w+b" : !writes ? "rb" : place.found ? "r+b" : "w+b");
-    if (!file) return FSA_RESULT::NOT_FOUND;
+    // (the handle first: opening for "w" empties the file, and an answer that says no must leave it as it is)
     uint32 handle;
     OpenFile* open = NewHandle(handle);
-    if (!open) { fclose(file); return FSA_RESULT::MAX_FILES; }
-    open->file = file;
+    if (!open) return FSA_RESULT::MAX_FILES;
+    open->file = OpenOnPc(place.path, mode[0] == 'w' ? "w+b" : !writes ? "rb" : place.found ? "r+b" : "w+b");
+    if (!open->file)
+    {
+        const bool tooMany = errno == EMFILE || errno == ENFILE;     // (the PC's limit, not the console's)
+        Close(*open);
+        return tooMany ? FSA_RESULT::MAX_FILES : FSA_RESULT::NOT_FOUND;
+    }
     open->canWrite = writes;
     open->appends = mode[0] == 'a';
     open->path = place.path;
@@ -201,7 +231,7 @@ FSA_RESULT OpenFolder(const Client& client, Request& r)
     for (const auto& entry : fs::directory_iterator(place.path, e)) open->entries.push_back(entry);
     // (in the order of their names: the PC's own order differs from one to the next)
     std::sort(open->entries.begin(), open->entries.end(), [](const auto& a, const auto& b) {
-        return PathToUtf8(a.path().filename()) < PathToUtf8(b.path().filename());
+        return NameOf(a.path()) < NameOf(b.path());
     });
     r.response.cmdOpenDir.dirHandleOutput = handle;
     return FSA_RESULT::OK;
@@ -213,9 +243,9 @@ FSA_RESULT ReadFolder(Request& r)
     while (open->position < open->entries.size())
     {
         const fs::path& path = open->entries[(size_t)open->position++].path();
-        const std::string name = PathToUtf8(path.filename());
+        const std::string name = NameOf(path);
         FSDirEntry_t& entry = r.response.cmdReadDir.dirEntry;
-        if (name.size() >= sizeof entry.name) continue;      // (longer than a name on the console can be)
+        if (name.empty() || name.size() >= sizeof entry.name) continue;      // (longer than a name on the console can be)
         Describe(path, entry.stat);
         memset(entry.name, 0, sizeof entry.name);
         memcpy(entry.name, name.data(), name.size());
@@ -398,6 +428,10 @@ void InitializeFiles(const std::string& contentFolder, const std::string& saveFo
     coreinit::OSCreateThreadType(s_thread.GetPtr(), MakeCallable(AnswerThread), 0, nullptr, s_stack.GetPtr() + s_stack.GetByteSize(),
                                  (sint32)s_stack.GetByteSize(), 1, 7, OSThread_t::THREAD_TYPE::TYPE_IO);
     coreinit::OSResumeThread(s_thread.GetPtr());
+#ifdef _WIN32
+    // (Microsoft's C library stops at 512 open files, the console at kMostHandles; twice that leaves room for ours)
+    if (_getmaxstdio() < 2 * (int)kMostHandles) _setmaxstdio(2 * (int)kMostHandles);
+#endif
 }
 void ResetFiles()
 {

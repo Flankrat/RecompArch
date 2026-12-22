@@ -4,7 +4,8 @@
 // MPL was not distributed with this file, You can obtain one at https://mozilla.org/MPL/2.0/.
 //
 // From Cemu, src/Cafe/OS/libs/coreinit/coreinit_MPQueue.cpp, commit cf79c58637cd.
-// Modified for RecompArch: the one lock for all queues is the scheduler's.
+// Modified for RecompArch: the one lock for all queues is the scheduler's; MPDequeTasks fills the game's
+// list of 4-byte addresses (MEMPTR), where Cemu writes 8-byte pointers of the PC past its end.
 #include "../cafe_base.h"
 #include "coreinit_MPQueue.h"
 #include "coreinit_Time.h"
@@ -423,7 +424,7 @@ namespace coreinit
 		return result;
 	}
 
-	uint32 MPDequeTasks(MPTaskQ* taskq, MPTask** tasks, sint32 maxTasks)
+	uint32 MPDequeTasks(MPTaskQ* taskq, MEMPTR<MPTask>* tasks, sint32 maxTasks)
 	{
 		uint32 dequeCount = 0;
 		if (taskq->state == MP_TASKQ_STATE_RUN)

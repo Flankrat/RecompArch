@@ -15,7 +15,8 @@ namespace
 constexpr uint32 kCallables = 0x00DF0000, kMostCallables = 0x4000;
 
 std::map<std::pair<std::string, std::string>, PPCFunc> s_exports;
-std::vector<PPCFunc> s_callables;
+PPCFunc s_callables[kMostCallables];
+std::atomic<uint32> s_callableCount = 0;     // raised after the entry is written: Find reads without the lock
 std::mutex s_callablesLock;
 const PPCFuncMapping* s_functions = nullptr;
 uint32 s_functionCount = 0;
@@ -39,17 +40,20 @@ bool HasLibrary(const char* library)
 uint32 MakeCallable(PPCFunc function)
 {
     std::lock_guard lock(s_callablesLock);
-    const auto it = std::find(s_callables.begin(), s_callables.end(), function);
-    if (it != s_callables.end()) return kCallables + 4 * (uint32)(it - s_callables.begin());
-    cemu_assert(s_callables.size() < kMostCallables);
-    s_callables.reserve(kMostCallables);     // (FindFunction reads without the lock: it must not move)
-    s_callables.push_back(function);
-    return kCallables + 4 * (uint32)(s_callables.size() - 1);
+    const uint32 count = s_callableCount.load(std::memory_order_relaxed);
+    const uint32 at = (uint32)(std::find(s_callables, s_callables + count, function) - s_callables);
+    if (at == count)
+    {
+        cemu_assert(count < kMostCallables);
+        s_callables[count] = function;
+        s_callableCount.store(count + 1, std::memory_order_release);
+    }
+    return kCallables + 4 * at;
 }
 static PPCFunc Find(uint32 address)
 {
     const uint32 callable = (address - kCallables) / 4;
-    if (address >= kCallables && callable < s_callables.size()) return s_callables[callable];
+    if (address >= kCallables && callable < s_callableCount.load(std::memory_order_acquire)) return s_callables[callable];
     const PPCFuncMapping* end = s_functions + s_functionCount;
     const PPCFuncMapping* it = std::lower_bound(s_functions, end, address, [](const PPCFuncMapping& f, uint32 a) { return f.guest < a; });
     if (it != end && it->guest == address) return it->host;

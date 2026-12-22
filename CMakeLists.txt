@@ -568,7 +568,7 @@ if(WIN32 OR LINUX)
     # own (tools/cafe_test). CAFE_CHECKS: Cemu's debug assertions in the files that come from it
     file(GLOB_RECURSE RECOMP_CAFE_SOURCES CONFIGURE_DEPENDS runtime/cafe/*.cpp)
     if(WIN32)
-        set(RECOMP_CAFE_FIBER runtime/platform/win32/fiber.cpp)
+        set(RECOMP_CAFE_FIBER runtime/platform/win32/fiber.cpp runtime/platform/win32/stack_reserve.cpp)
     else()
         set(RECOMP_CAFE_FIBER runtime/platform/linux/fiber.cpp)
     endif()

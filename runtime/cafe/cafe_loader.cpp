@@ -77,7 +77,7 @@ void PutInMemory(const std::vector<Segment>& segments)
 {
     for (const Segment& s : segments)
     {
-        memcpy(memory_base + s.address, s.bytes.data(), s.bytes.size());
+        if (!s.bytes.empty()) memcpy(memory_base + s.address, s.bytes.data(), s.bytes.size());
         memset(memory_base + s.address + s.bytes.size(), 0, s.size - s.bytes.size());
     }
 }

@@ -6,7 +6,9 @@ while running, and says so with OSReport.
 
   python -m unittest discover -s tools/tests -p test_cafe_game.py -v
 """
+import atexit
 import concurrent.futures
+import functools
 import glob
 import os
 import subprocess
@@ -562,6 +564,60 @@ EXPECTED = f'''[OSConsole] hello from game.rpx with 1 arguments,  3.14 and 12340
 '''
 
 
+# The compiler's flags for everything here. RECOMP_TEST_SANITIZE=undefined: with that check built in
+# (its reports go to the error output, and make the tests fail)
+SANITIZE = [f'-fsanitize={os.environ["RECOMP_TEST_SANITIZE"]}', '-fno-sanitize-recover=all', '-g'] \
+    if os.environ.get('RECOMP_TEST_SANITIZE') else []
+WINDOWS = os.name == 'nt'
+
+
+def compile_all(sources, folder, *include):
+    """The sources compiled side by side: their object files."""
+    runtime = os.path.join(ROOT, 'runtime')
+    system = ['-DNOMINMAX', '-DWIN32_LEAN_AND_MEAN', '-D_CRT_SECURE_NO_WARNINGS'] if WINDOWS else \
+        ['-pthread', '-include', os.path.join(runtime, 'platform', 'compat.h')]
+    flags = ['-std=c++20', '-O1', '-w', '-DCAFE_CHECKS', *SANITIZE, *system, '-include', os.path.join(runtime, 'cpu', 'host_fma.h'),
+             '-I', runtime, '-I', os.path.join(runtime, 'cpu')]
+    for path in include:
+        flags += ['-I', path]
+    objects = [os.path.join(folder, f'{k}.o') for k in range(len(sources))]
+
+    def compile_one(source, compiled):
+        subprocess.run([*CXX, *flags, '-c', source, '-o', compiled], check=True)
+    with concurrent.futures.ThreadPoolExecutor(max(2, (os.cpu_count() or 2) // 2)) as pool:
+        list(pool.map(compile_one, sources, objects))
+    return objects
+
+
+@functools.lru_cache(None)
+def runtime_objects():
+    """The console's side, the same for every game: compiled once."""
+    folder = tempfile.TemporaryDirectory()
+    atexit.register(folder.cleanup)
+    runtime = os.path.join(ROOT, 'runtime')
+    return compile_all([*glob.glob(os.path.join(ROOT, 'tools', 'cafe_run', '*.cpp')),
+                        *glob.glob(os.path.join(runtime, 'cpu', 'interp', '*.cpp')),
+                        *glob.glob(os.path.join(runtime, 'cafe', '**', '*.cpp'), recursive=True),
+                        *(os.path.join(runtime, 'platform', *name.split('/')) for name in
+                          (('win32/fiber.cpp', 'win32/stack_reserve.cpp') if WINDOWS else ('linux/fiber.cpp',)))], folder.name)
+
+
+def build_game(folder, game, libraries=()):
+    """Links, recompiles and compiles a game (its .rpx as bytes, its own libraries by name): (program, image)."""
+    linked = rpx.link(*rpx.load_order(rpx.Module(game, 'game.rpx'), [rpx.Module(data, name) for name, data in libraries]))
+    assert not linked.problems and not linked.missing, linked.problems
+    for name, text in cafe_recomp.generate(cafe_recomp.CafeProgram(linked)).items():
+        with open(os.path.join(folder, name), 'w', encoding='utf-8') as out:
+            out.write(text)
+    image = os.path.join(folder, 'cafe_image.bin')
+    with open(image, 'wb') as out:
+        out.write(cafe_recomp.image(linked))
+    program = os.path.join(folder, 'game.exe')
+    objects = compile_all(glob.glob(os.path.join(folder, '*.cpp')), folder, folder) + runtime_objects()
+    subprocess.run([*CXX, *SANITIZE, *(['-pthread'] if not WINDOWS else []), '-o', program, *objects], check=True)
+    return program, image
+
+
 @unittest.skipUnless(CXX, 'no C++ compiler on PATH')
 class GameTest(unittest.TestCase):
     @classmethod
@@ -569,37 +625,13 @@ class GameTest(unittest.TestCase):
         cls.folder = tempfile.TemporaryDirectory()
         cls.addClassCleanup(cls.folder.cleanup)
         here = cls.folder.name
-        linked = rpx.link(*rpx.load_order(rpx.Module(game_file(), 'game.rpx'), [rpx.Module(late_file(), 'late.rpl')]))
-        assert not linked.problems and not linked.missing, linked.problems
-        for name, text in cafe_recomp.generate(cafe_recomp.CafeProgram(linked)).items():
-            with open(os.path.join(here, name), 'w', encoding='utf-8') as out:
-                out.write(text)
-        cls.image = os.path.join(here, 'cafe_image.bin')
-        with open(cls.image, 'wb') as out:
-            out.write(cafe_recomp.image(linked))
         cls.content = os.path.join(here, 'disc', 'content')
         os.makedirs(os.path.join(cls.content, 'Data', 'Zoo'))
         for name, content in (('Data/Hello.txt', HELLO.encode()), ('Data/big.bin', b''.join(k.to_bytes(4, 'big') for k in range(BIG // 4))),
                               ('../outside.txt', b'not for the game'), ('../../outside.txt', b'nor this')):
             with open(os.path.join(cls.content, name), 'wb') as out:
                 out.write(content)
-        cls.program = os.path.join(here, 'game.exe')
-        windows = os.name == 'nt'
-        runtime = os.path.join(ROOT, 'runtime')
-        sources = [*glob.glob(os.path.join(here, '*.cpp')), *glob.glob(os.path.join(ROOT, 'tools', 'cafe_run', '*.cpp')),
-                   *glob.glob(os.path.join(runtime, 'cpu', 'interp', '*.cpp')),
-                   *glob.glob(os.path.join(runtime, 'cafe', '**', '*.cpp'), recursive=True),
-                   os.path.join(runtime, 'platform', 'win32' if windows else 'linux', 'fiber.cpp')]
-        system = ['-DNOMINMAX', '-DWIN32_LEAN_AND_MEAN', '-D_CRT_SECURE_NO_WARNINGS'] if windows else \
-            ['-pthread', '-include', os.path.join(runtime, 'platform', 'compat.h')]
-        flags = ['-std=c++20', '-O1', '-w', '-DCAFE_CHECKS', *system, '-include', os.path.join(runtime, 'cpu', 'host_fma.h'), '-I', runtime, '-I', os.path.join(runtime, 'cpu'), '-I', here]
-        objects = [os.path.join(here, f'{k}.o') for k in range(len(sources))]
-
-        def compile_one(source, compiled):
-            subprocess.run([*CXX, *flags, '-c', source, '-o', compiled], check=True)
-        with concurrent.futures.ThreadPoolExecutor(max(2, (os.cpu_count() or 2) // 2)) as pool:
-            list(pool.map(compile_one, sources, objects))
-        subprocess.run([*CXX, *(['-pthread'] if not windows else []), '-o', cls.program, *objects], check=True)
+        cls.program, cls.image = build_game(here, game_file(), [('late.rpl', late_file())])
 
     def run_game(self, *options):
         with tempfile.TemporaryDirectory(dir=self.folder.name) as folder:

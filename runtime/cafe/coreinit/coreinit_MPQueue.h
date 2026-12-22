@@ -4,7 +4,8 @@
 // MPL was not distributed with this file, You can obtain one at https://mozilla.org/MPL/2.0/.
 //
 // From Cemu, src/Cafe/OS/libs/coreinit/coreinit_MPQueue.h, commit cf79c58637cd.
-// Modified for RecompArch: includes only.
+// Modified for RecompArch: includes; MPDequeTasks fills the game's list of 4-byte addresses, not one of
+// the PC's pointers.
 #pragma once
 
 #include "../cafe_legacy.h"
@@ -106,7 +107,7 @@ namespace coreinit
 	bool MPWaitTaskQ(MPTaskQ* taskq, uint32 waitState);
 	bool MPWaitTaskQWithTimeout(MPTaskQ* taskq, uint32 waitState, sint64 timeout);
 	MPTask* MPDequeTask(MPTaskQ* taskq);
-	uint32 MPDequeTasks(MPTaskQ* taskq, MPTask** tasks, sint32 maxTasks);
+	uint32 MPDequeTasks(MPTaskQ* taskq, MEMPTR<MPTask>* tasks, sint32 maxTasks);
 	bool MPResetTaskQ(MPTaskQ* taskq);
 
 	void InitializeMP();
