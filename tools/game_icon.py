@@ -4,6 +4,9 @@
   python tools/game_icon.py INSTALL OUT_DIR       writes OUT_DIR/icon.ico and icon.png
   python tools/game_icon.py INSTALL OUT_DIR --parts '[{"texture": "x.tpl", "band": 0}]'
                                                   the pictures a recipe's "icon" names
+  python tools/game_icon.py INSTALL OUT_DIR --or-placeholder
+                                                  a plain grey disc when the game has no
+                                                  picture that can be read
   python tools/game_icon.py INSTALL --list        lists what the banner holds (Wii: the
                                                   icon's images)
   python tools/game_icon.py --help
@@ -25,8 +28,10 @@ split at fully transparent rows; "regions": the game ID 4th characters it is for
 without "texture" is the game's own picture, and any part can take "crop": [x, y, w, h]:
 the GameCube banner is a 3:1 strip, so a recipe can pick a square of it
 ("icon": [{"crop": [4, 0, 32, 32]}]) instead of a letterboxed strip.
-Xbox 360: the title picture (PNG 0x8000) in the XDBF resource of default.xex, decrypted
-and, when the executable is compressed, LZX-decompressed (tools/lzx.py). Xbox: the
+Xbox 360: the title picture in the header of the disc's nxeart package (a plain PNG). A game
+without one: the title picture (PNG 0x8000) in the XDBF resource of a default.xex that isn't
+encrypted, LZX-decompressed when the executable is compressed (tools/lzx.py). Nothing is
+decrypted; a game with neither has no picture (--or-placeholder). Xbox: the
 $$XTIMAGE section of default.xbe.
 The picture keeps its proportions and is centred in a square with transparent sides, at 256,
 128, 64, 48, 32 and 16 pixels (the sizes Windows uses), smoothed when it is made smaller.
@@ -188,15 +193,49 @@ def unwrap(data):
 
 # ---------------------------------------------------------------- Xbox 360 and Xbox
 
-XEX_RETAIL_KEY = bytes.fromhex('20B185A59D28FDC340583FBB0896BF91')   # the public retail XEX2 key
+def package_picture(path):
+    """The title's picture (PNG bytes) in an Xbox 360 content package's header (STFS: "LIVE",
+    "PIRS" or "CON "). The header is plain: two picture sizes at 0x1712 (the package's own,
+    the title's) and room for 0x4000 bytes of PNG each at 0x171A and 0x571A. A disc's nxeart
+    (the dashboard's artwork for the game) has the title's picture in both."""
+    with open(path, 'rb') as fp:
+        d = fp.read(0x971A)
+    if d[:4] not in (b'LIVE', b'PIRS', b'CON ') or len(d) < 0x971A:
+        raise IconError(f'{os.path.basename(path)} is not a content package')
+    own, title = struct.unpack_from('>II', d, 0x1712)
+    for size, at in ((title, 0x571A), (own, 0x171A)):
+        if 8 <= size <= 0x4000 and d[at:at + 8] == b'\x89PNG\r\n\x1a\n':
+            return d[at:at + size]
+    raise IconError(f'{os.path.basename(path)} has no picture in its header')
+
+
+def xbox360_picture(install, listing=False):
+    """The title picture (PNG bytes) of an installed Xbox 360 game: from its nxeart package,
+    else from a default.xex that isn't encrypted."""
+    name = next((n for n in sorted(os.listdir(install)) if n.lower() == 'nxeart'), None)
+    why = 'the disc has no nxeart'
+    if name:
+        try:
+            data = package_picture(os.path.join(install, name))
+            if listing:
+                print('Xbox 360 title picture (nxeart)')
+            return data
+        except IconError as e:
+            why = str(e)
+    try:
+        data = xdbf_image(xex_resource(os.path.join(install, 'default.xex')))
+    except IconError as e:
+        raise IconError(f'{why}; {e}')
+    if listing:
+        print('Xbox 360 title picture (default.xex, title data)')
+    return data
 
 
 def xex_resource(path, name=None):
     """A resource of an Xbox 360 executable (default.xex): the one named name, by default the
-    title's own (named after its title ID: its XDBF, with the title picture). Only the
-    resource's bytes are decrypted (AES-CBC from the block before them) and only "basic"
-    (uncompressed blocks with zero runs) or no compression is read."""
-    import aes
+    title's own (named after its title ID: its XDBF, with the title picture). Read as stored,
+    "basic" (blocks with zero runs) or "normal" (LZX) compressed; an encrypted executable is
+    not read."""
     with open(path, 'rb') as fp:
         d = fp.read()
     magic, _, data_off, _, sec_off, count = struct.unpack_from('>4sIIIII', d, 0)
@@ -217,28 +256,22 @@ def xex_resource(path, name=None):
     base = struct.unpack_from('>I', d, sec_off + 0x110)[0]   # security info: load address
     fmt = opt[0x000003FF]
     info_size, enc, comp = struct.unpack_from('>IHH', d, fmt)
-    key = aes.decrypt_block(aes.expand_key(XEX_RETAIL_KEY), d[sec_off + 0x150:sec_off + 0x160]) if enc else None
+    if enc:
+        raise IconError('the executable is encrypted')
     want0, want1 = addr - base, addr - base + size
     if comp == 0:
         blocks = [(len(d) - data_off, 0)]
     elif comp == 1:   # basic: (stored bytes, zero bytes) runs
         blocks = [struct.unpack_from('>II', d, fmt + 8 + 8 * i) for i in range((info_size - 8) // 8)]
     elif comp == 2:   # normal: LZX
-        return _xex_lzx(d, data_off, fmt, key, struct.unpack_from('>I', d, sec_off + 4)[0], want0, want1)
+        return _xex_lzx(d, data_off, fmt, struct.unpack_from('>I', d, sec_off + 4)[0], want0, want1)
     else:
         raise IconError(f'the executable uses compression type {comp} (a delta patch?), not read')
-    out, img, stream = bytearray(), 0, 0   # image position, position in the stored (encrypted) data
+    out, img, stream = bytearray(), 0, 0   # image position, position in the stored data
     for stored, zeros in blocks:
         lo, hi = max(want0, img), min(want1, img + stored)
         if lo < hi:
-            s0, s1 = stream + lo - img, stream + hi - img
-            if key:
-                a0, a1 = s0 // 16 * 16, (s1 + 15) // 16 * 16
-                iv = d[data_off + a0 - 16:data_off + a0] if a0 else bytes(16)
-                plain = aes.decrypt_cbc(key, iv, d[data_off + a0:data_off + a1])
-                out += plain[s0 - a0:s1 - a0]
-            else:
-                out += d[data_off + s0:data_off + s1]
+            out += d[data_off + stream + lo - img:data_off + stream + hi - img]
         img += stored
         stream += stored
         lo, hi = max(want0, img), min(want1, img + zeros)
@@ -248,17 +281,14 @@ def xex_resource(path, name=None):
     return bytes(out)
 
 
-def _xex_lzx(d, data_off, fmt, key, image_size, want0, want1):
-    """Image bytes want0..want1 of a "normally" (LZX) compressed XEX. The stored data (one
-    AES-CBC stream from a zero IV when encrypted) is a chain of blocks: each starts with the
-    next block's size and a SHA-1 of it, then chunks (16-bit big-endian size, bytes) up to
-    a zero size; the chunks together are one LZX stream of the whole image."""
-    import aes
+def _xex_lzx(d, data_off, fmt, image_size, want0, want1):
+    """Image bytes want0..want1 of a "normally" (LZX) compressed XEX. The stored data is
+    a chain of blocks: each starts with the next block's size and a SHA-1 of it, then chunks
+    (16-bit big-endian size, bytes) up to a zero size; the chunks together are one LZX stream
+    of the whole image."""
     import lzx
     window, size = struct.unpack_from('>II', d, fmt + 8)   # LZX window, first block's size
     raw = d[data_off:]
-    if key:
-        raw = aes.decrypt_cbc(key, bytes(16), raw[:len(raw) // 16 * 16])
     stream, p = bytearray(), 0
     while size:
         if p + 24 > len(raw):
@@ -423,11 +453,9 @@ def game_picture(install, listing=False):
     """(width, height, RGBA rows) of the game's own picture."""
     path = os.path.join(install, 'files', 'opening.bnr')
     if not os.path.exists(path):
-        # an Xbox 360 or Xbox game: the title picture in its executable
+        # an Xbox 360 or Xbox game: its title picture
         if os.path.exists(os.path.join(install, 'default.xex')):
-            if listing:
-                print('Xbox 360 title picture (default.xex, title data)')
-            return png_rows(xdbf_image(xex_resource(os.path.join(install, 'default.xex'))))
+            return png_rows(xbox360_picture(install, listing))
         if os.path.exists(os.path.join(install, 'default.xbe')):
             if listing:
                 print('Xbox title picture (default.xbe, $$XTIMAGE)')
@@ -541,6 +569,20 @@ def recipe_picture(install, parts):
     return width, height, out
 
 
+def placeholder(size=128):
+    """(size, size, RGBA rows) of a plain grey disc, for a game without a picture that can be
+    read. Drawn here: it comes from no game and no console."""
+    c, rows = (size - 1) / 2, []
+    for y in range(size):
+        row = []
+        for x in range(size):
+            r = ((x - c) ** 2 + (y - c) ** 2) ** 0.5 / (size / 2)   # 0 centre .. 1 edge
+            grey = 96 if 0.30 < r < 0.36 or r > 0.94 else 168       # hub ring and rim
+            row.append((grey, grey, grey, 255) if 0.12 < r < 1 else (0, 0, 0, 0))
+        rows.append(row)
+    return size, size, rows
+
+
 def crop(w, h, rows):
     """Without the fully transparent border."""
     ys = [y for y in range(h) if any(p[3] for p in rows[y])]
@@ -604,7 +646,12 @@ def ico(images):
 
 def write_icon(install, out_dir, parts=None):
     """Writes icon.ico and icon.png; parts: the recipe's "icon" (recipe_picture), or None."""
-    w, h, rows = crop(*(recipe_picture(install, parts) if parts else game_picture(install)))
+    return write_picture(recipe_picture(install, parts) if parts else game_picture(install), out_dir)
+
+
+def write_picture(picture, out_dir):
+    """icon.ico and icon.png of a (width, height, RGBA rows)."""
+    w, h, rows = crop(*picture)
     os.makedirs(out_dir, exist_ok=True)
     pngs = [(s, png(square(w, h, rows, s))) for s in SIZES]
     for name, data in (('icon.ico', ico(pngs)), ('icon.png', pngs[0][1])):
@@ -629,6 +676,10 @@ def main(argv):
         parts = json.loads(argv[argv.index('--parts') + 1]) if '--parts' in argv else None
         w, h = write_icon(argv[0], argv[1], parts)
     except (IconError, KeyError, struct.error, ValueError) as e:
+        if '--or-placeholder' in argv:
+            write_picture(placeholder(), argv[1])
+            print(f'no picture from the game ({e}): a plain one -> {os.path.join(argv[1], "icon.ico")}')
+            return 0
         print(f'{argv[0]}: no icon: {e}', file=sys.stderr)
         return 1
     print(f'icon from the game\'s {w}x{h} picture -> {os.path.join(argv[1], "icon.ico")}')

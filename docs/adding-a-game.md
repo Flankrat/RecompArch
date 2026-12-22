@@ -472,11 +472,13 @@ Where the picture comes from:
   to bottom (`band`: the n-th picture of a texture holding several above each other;
   `regions`: the game ID 4th characters it is for). `python tools/game_icon.py game/<ID>
   --list` lists the pictures.
-- Xbox 360: the title picture in `default.xex` (the title's XDBF resource, decrypted with the
-  public retail key by `tools/aes.py`, which uses the `cryptography` package when it is
-  installed; a "normally" compressed executable's image is LZX-decompressed by
-  `tools/lzx.py` up to the resource, `python tools/lzx.py --cab <file>` checks the decoder
-  against a CAB made with Windows' `makecab /D CompressionType=LZX`).
+- Xbox 360: the title picture in the header of the disc's `nxeart` package (its dashboard
+  artwork; the picture is a plain PNG there). A game without `nxeart`: the title picture in
+  `default.xex` (the title's XDBF resource), when that executable isn't encrypted; a
+  "normally" compressed one is LZX-decompressed by `tools/lzx.py` up to the resource
+  (`python tools/lzx.py --cab <file>` checks the decoder against a CAB made with Windows'
+  `makecab /D CompressionType=LZX`). Nothing is decrypted. With neither, a build keeps the
+  picture an earlier build made, else shows a plain grey disc.
 - Xbox: `default.xbe`'s `$$XTIMAGE` (an XPR0 texture, DXT1/3/5 or ARGB).
 
 ## Adding a game
