@@ -428,14 +428,21 @@ static void CheckCrashes()
         m.Run(100000);
         CHECK(!m.stopped && m.now() >= 100000 && m.illegal > 1000 && m.illegal < 20000 && lines == int(DC_ILLEGAL_LOGGED));
     }
+    {   // the exception itself takes time, whatever the handler does
+        auto p = std::make_unique<DcMachine>();
+        const uint64_t t = p->now();
+        p->cpu.sr = SH_SR_MD;
+        DcTrapa(&p->cpu, 1, 0x8C010000);
+        CHECK(p->now() > t && p->now() < t + 100 && !p->stopped);
+    }
     {   // one of our own calls that returns to itself
         auto p = std::make_unique<DcMachine>();
         DcMachine& m = *p;
         int calls = 0;
         m.host_call = [&](int) { calls++; };
-        Put(m, 0x8C001000, {0xFFFD});
-        Start(m, 0x8C001000);
-        m.cpu.pr = 0x8C001000;
+        Put(m, 0x8C003000, {0xFFFD});
+        Start(m, 0x8C003000);
+        m.cpu.pr = 0x8C003000;
         m.Run(10000);
         CHECK(calls > 100 && calls < 10000 && m.now() >= 10000);
     }
