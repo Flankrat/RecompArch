@@ -116,6 +116,7 @@ void TestMachine(bool pal)
     g_saves.clear(); g_messages.clear();
     saturn::Config config;
     config.pal = pal;
+    config.full_cache = pal;                 // (both ways Mednafen has for the cache)
     saturn::Open(config, TestCallbacks());
 
     Code a;
@@ -141,6 +142,8 @@ void TestMachine(bool pal)
     a.Set(4, 0x40); a.Service(0x06000304); const int handler = a.Keep(0);
     a.Set(4, -2); a.Set(5, 0); a.Service(0x06000344);
     a.Const(0, 0x06000348); a.Load(2, 0); const int mask = a.Keep(2);
+    a.Const(4, 0xFFFFFFEF); a.Set(5, 0x10); a.Service(0x06000344); // open and hold the same one: held
+    a.Const(0, 0x06000348); a.Load(2, 0); const int mask2 = a.Keep(2);
     // semaphores
     a.Set(4, 5); a.Service(0x06000330); const int sem1 = a.Keep(0);
     a.Set(4, 5); a.Service(0x06000330); const int sem2 = a.Keep(0);
@@ -162,7 +165,10 @@ void TestMachine(bool pal)
     a.Set(4, 0); a.Const(5, kInfo); a.Const(6, kData); a.Set(7, 1); a.Bup(4); const int write1 = a.Keep(0);
     a.Set(4, 0); a.Const(5, kInfo); a.Const(6, kData); a.Set(7, 1); a.Bup(4); const int write2 = a.Keep(0);
     a.Set(4, 1); a.Const(5, kInfo); a.Const(6, kData); a.Set(7, 0); a.Bup(4); const int write3 = a.Keep(0);
+    a.Const(1, 0xFFFFFE92); a.Set(0, 0x11); a.StoreB(1, 0); // the cache on, with the old memory in it
+    a.Const(1, kBack); a.Load(0, 1); const int before = a.Keep(0);
     a.Set(4, 0); a.Const(5, kInfo); a.Const(6, kBack); a.Bup(5); const int read = a.Keep(0);
+    a.Const(1, kBack); a.Load(0, 1); const int after = a.Keep(0);
     a.Set(4, 0); a.Const(5, kInfo); a.Const(6, kData); a.Bup(8); const int verify = a.Keep(0);
     a.Set(4, 0); a.Const(5, 0x06022080); a.Set(6, 4); a.Const(7, kDirectory); a.Bup(7); const int listed = a.Keep(0);
     a.Set(4, 1); a.Const(5, kInfo); a.Bup(6); const int removed = a.Keep(0);
@@ -201,6 +207,7 @@ void TestMachine(bool pal)
     a.Write16(0x25D00000, 0); a.Write16(0x25D00002, 0); a.Write16(0x25D00006, 0); a.Write16(0x25D00008, 0);
     a.Write16(0x25D0000A, 0x58FF); a.Write16(0x25D00004, 2);
     a.PoolHere();
+    a.Const(0, 0x12345678); a.Op(0x401E);    // ldc r0,gbr: interrupts must keep it
     // for ever: once a frame ask for the pads and copy the answer
     const uint32_t forever = a.pc;
     a.Const(2, kUncached | kTicks); a.Load(3, 2);
@@ -215,6 +222,8 @@ void TestMachine(bool pal)
     a.LoadB(0, 1); a.StoreB(2, 0); a.Add(1, 2); a.Add(2, 1); a.Op(0x4310); // dt r3
     a.BranchBack(false, copy);
     a.Const(1, 0x25A01000); a.Op(0x6011); a.Const(2, kUncached | 0x06021200); a.Store(2, 0); // mov.w @r1,r0
+    a.Op(0x0012); a.Const(2, 0x12345678); a.Op(0x202A);              // stc gbr,r0; xor r2,r0
+    a.Const(2, kUncached | 0x06021204); a.Load(3, 2); a.Or(0, 3); a.Store(2, 0); // (any difference in any frame stays)
     a.PoolHere();
     a.Const(0, forever); a.Jump(0);
     const saturn::Program program = a.Done();
@@ -232,6 +241,8 @@ void TestMachine(bool pal)
     Same(Result(clock), 1, where + "clock change is remembered");
     Same(Result(handler), vblank, where + "interrupt handler read back");
     Same(Result(mask), 0xFFFFFFFE, where + "interrupt mask");
+    Same(Result(mask2), 0xFFFFFFFE, where + "interrupt mask, opened and held at once");
+    Same(saturn::Peek32(0x06021204), 0, where + "an interrupt keeps the program's registers");
     Same(Result(sem1), 1, where + "semaphore free");
     Same(Result(sem2), 0, where + "semaphore taken");
     Same(Result(sem3), 1, where + "semaphore free again");
@@ -252,6 +263,8 @@ void TestMachine(bool pal)
     Same(Result(write2), 6, where + "write without overwriting");
     Same(Result(write3), 0, where + "write to the cartridge");
     Same(Result(read), 0, where + "read");
+    Same(Result(before), 0, where + "nothing there before");
+    Same(Result(after), 0x030A1118, where + "the cache doesn't hide what was read");
     bool equal = true;
     for (int i = 0; i < 1000; i++) equal &= saturn::Peek(kBack + i) == uint8_t(i * 7 + 3);
     Check(equal, where + "what was read is what was written");
@@ -265,6 +278,8 @@ void TestMachine(bool pal)
     Same(Result(removed), 0, where + "delete");
     Same(Result(removed2), 5, where + "delete again");
     Same(Result(date), 0x01797F2B, where + "date there and back");
+    Same(saturn::Peek32(kDate), 0x2F010E07, where + "year, month, day, hour"); // Thursday, 2027-1-14 07:07
+    Same(saturn::Peek32(kDate + 4) >> 16, 0x0704, where + "minute, day of the week");
     Same(saturn::Peek32(0x06021200) & 0xFFFF, 0x1234, where + "68000's program ran");
     Check(run.peak > 1000 && run.peak <= 32768, where + "sound (peak " + std::to_string(run.peak) + ")");
     Same(saturn::Peek(0x06021100), 0xF1, where + "one pad on the first socket");
