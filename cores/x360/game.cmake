@@ -101,7 +101,7 @@ function(recomparch_x360_game dir)
     configure_file("${CMAKE_CURRENT_FUNCTION_LIST_DIR}/templates/hooks.cpp.in" "${proj}/src/${app_name}_hooks.cpp" @ONLY)
     configure_file("${CMAKE_CURRENT_FUNCTION_LIST_DIR}/templates/family.cpp.in" "${proj}/src/family.cpp" @ONLY)
     add_subdirectory("${proj}" "${CMAKE_BINARY_DIR}/games-build/${game}")
-    # the program's icon: the title picture in the game's own default.xex (no program on Android,
+    # the program's icon: the game's own title picture (no program on Android,
     # nor in a player's build)
     if(NOT ANDROID AND NOT RECOMP_CORE_PLAYER_BUILD)
         get_filename_component(install "${xex}" DIRECTORY)

@@ -64,8 +64,14 @@ work folder when the player asks (runtime/cpu/game_build.cpp GameBuild_ClearCach
 
 --work: the build's own files (games/<Name>/build in the hub); --install: the folder holding the
 installed release's <release id>/ folder (default: <work>/../game, the hub's games/<Name>/game).
---check / --if-changed (the launcher after an update): the library is "unchanged" while its
-stamp equals the kit's, else --check says "changed" and --if-changed builds.
+--check / --if-changed (the launcher after an update): the library is "unchanged" while its stamp
+equals the kit's. With another stamp the game is looked at by itself, as a GameCube/Wii game is:
+the last build left a record of every file it read (tools/xbox_code_inputs.py). All of them the
+same: the library stands for this kit too, its stamp is renewed and nothing is built. A changed code
+generator makes the game's code again, which is then compared. Anything different or unknown: --check
+says "changed", --if-changed builds.
+Nothing is written into the kit: it may sit in a folder the player can't write to. (ReXGlue's codegen
+tool keeps its logs, and whatever else it may write, in <work>/rexglue/: REX_APP_ROOT.)
 """
 import argparse
 import glob
@@ -77,6 +83,10 @@ import shutil
 import subprocess
 import sys
 import time
+
+# no __pycache__ in the kit's tools/, from here or from the scripts started below
+sys.dont_write_bytecode = True
+os.environ['PYTHONDONTWRITEBYTECODE'] = '1'
 
 TOOLS = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(TOOLS)
@@ -271,6 +281,11 @@ def kit_stamp():
         return f.read().strip()
 
 
+def write_stamp(out, stamp):
+    """<library>.stamp: the kit the library stands for (runtime/external.cpp External_Outdated)."""
+    replace_text(out + '.stamp', stamp + '\n')
+
+
 def write_kit_stamp(dest, parts):
     """cores/kit_stamp.txt for a package (tools/stage_build_kit.py): one SHA-256 over the files
     that make a game's library what it is (the cores' sources, the family interface, the Xbox
@@ -373,12 +388,14 @@ def configured(bld, command):
 GENERATED = 'recomparch-generated.sha256'   # <xbox-gen>/<game>/: what the last finished reading read
 
 
-def generation_inputs(xbe, recipe_dir, toolkit, generate_py):
+def generation_inputs(xbe, recipe_dir, toolkit, generate_py, calls=True):
     """One SHA-256 over everything the original Xbox's reading step (cores/xbox/generate.py, xboxrecomp's
     pipeline) reads: the installed default.xbe, the recipe's own files (recipe.json, the icall
     databases a first build starts from), the toolkit's Python pipeline (tools/**/*.py: a kit or
     patch update changes it), generate.py itself, and the indirect-call record the game leaves next
-    to its default.xbe when played (icall_targets.dump, which the next reading merges in)."""
+    to its default.xbe when played (icall_targets.dump, which the next reading merges in). calls=False:
+    without that record, for the check after an update: having played the game changes nothing about
+    whether its library fits the program."""
     h = hashlib.sha256()
 
     def add(path):
@@ -391,7 +408,8 @@ def generation_inputs(xbe, recipe_dir, toolkit, generate_py):
             h.update(b'(missing)')
         h.update(b'\0')
     add(xbe)
-    add(os.path.join(os.path.dirname(xbe), 'icall_targets.dump'))
+    if calls:
+        add(os.path.join(os.path.dirname(xbe), 'icall_targets.dump'))
     for name in sorted(os.listdir(recipe_dir)):
         if os.path.isfile(os.path.join(recipe_dir, name)):
             add(os.path.join(recipe_dir, name))
@@ -458,6 +476,29 @@ def install_library(built, out):
             time.sleep(0.02)
 
 
+def toolchain_files(llvm, mingw, android):
+    """What compiles and links besides the files Ninja knows: clang, lld and ar, clang's runtime
+    libraries, and the C / C++ libraries linked by name (Windows: the MinGW-w64 sysroot's; Android: the
+    NDK's. Linux: the system's, shared libraries that keep their interface)."""
+    from xbox_code_inputs import tree_files
+    if android:
+        import android_cores
+        tc = android_cores.toolchain_root(ROOT)
+        return [llvm, os.environ.get('RECOMP_LLD_DRIVER') or llvm] + tree_files(os.path.join(tc, 'lib')) + \
+            tree_files(os.path.join(tc, 'sysroot', 'usr', 'lib'))
+    files = [os.path.join(llvm, n + EXE) for n in (('clang', 'lld-link', 'llvm-ar') if WINDOWS else ('clang', 'ld.lld'))]
+    for res in glob.glob(os.path.join(llvm, '..', 'lib', 'clang', '*', 'lib')):
+        files += tree_files(res)
+    return files + (tree_files(os.path.join(mingw, 'x86_64-w64-mingw32', 'lib')) if WINDOWS else [])
+
+
+def forget(*paths):
+    """Removes files a build step goes by, so that the step runs again."""
+    for p in paths:
+        if os.path.exists(p):
+            os.remove(p)
+
+
 class Build:
     def __init__(self, a):
         self.a = a
@@ -468,9 +509,23 @@ class Build:
         replace_text(self.a.progress, f'{self.step} {self.steps} {done} {total} {text}\n')
 
     def fail(self, text):
+        if self.a.check:
+            # (a check only answers whether to build: what stands in a build's way is the build's to say)
+            return self.changed(1, text)
         print(f'build_xbox_code: FAILED: {text}', flush=True)
         replace_text(self.a.status, f'failed {text}\n')
         return 1
+
+    def changed(self, count, why):
+        """--check's answer when the game has to be built again; count: the files to compile."""
+        print(f'build_xbox_code: changed: {why}', flush=True)
+        replace_text(self.a.status, f"ok changed {count} This update changes the game's code: it is built again\n")
+        return 0
+
+    def unchanged(self, why):
+        print(f'build_xbox_code: unchanged ({why})', flush=True)
+        replace_text(self.a.status, "ok unchanged This update doesn't change the game's code: nothing to build\n")
+        return 0
 
     def run(self, cmd, env, text, cwd=None):
         """A step's command, its output passed on line by line; Ninja's "[n/m]" counts become the
@@ -551,19 +606,21 @@ def main(argv=None):
     out = os.path.abspath(a.out)
     stamp = kit_stamp()
 
-    # --check / --if-changed: the library stands while it was built with this kit
-    if a.check or a.if_changed:
+    # --check / --if-changed: the library stands while it was built with this kit; built with another
+    # one, it is looked at below (look), once it is known what a build would use
+    look = a.check or a.if_changed
+    if look:
         current = ''
         if os.path.exists(out + '.stamp'):
             with open(out + '.stamp', encoding='utf-8') as f:
                 current = f.read().strip()
         if os.path.exists(out) and current == stamp:
-            replace_text(a.status, "ok unchanged The game's library was built with this program's build kit: nothing to build\n")
-            print('build_xbox_code: unchanged (same kit stamp)', flush=True)
-            return 0
-        if a.check:
-            replace_text(a.status, "ok changed 1 This program's build kit changed: the game's library is built again\n")
-            return 0
+            return b.unchanged('same kit stamp')
+        if not current or not os.path.exists(out):
+            # (no library, or one this program didn't build: nothing to compare)
+            look = False
+            if a.check:
+                return b.changed(1, 'no library built here')
 
     if android:
         if not x360:
@@ -610,6 +667,10 @@ def main(argv=None):
         bins, gnu_flags, cl_flags = compiler_names(llvm, work)
     env = dict(env)
     env['PATH'] = bins + os.pathsep + env.get('PATH', env.get('Path', ''))
+    # ReXGlue's codegen tool opens a log when it starts, by default in logs/ next to itself, which is in
+    # the kit. (Its --log-file is another, second log, and doesn't stop that one.) Its settings can be
+    # given as environment variables: app.root, the folder for everything it writes by itself.
+    env['REX_APP_ROOT'] = os.path.join(work, 'rexglue')
     cmake, ninja = tools['cmake'], tools['ninja']
     app = recipe['app_name']
     # (Linux: <program's name>_family/recomparch_x360.so, cores/x360/templates/CMakeLists.txt.in;
@@ -627,6 +688,31 @@ def main(argv=None):
               f'-DRECOMP_GAME_INSTALL_DIR={fwd(install)}']
     mingw = []
     toolchain = None
+    from xbox_code_inputs import Inputs
+    core_out = {'sdk', 'xboxrecomp', 'patches', 'selftest'}   # (not sources of a game's library)
+    name_roots = [(src, core_out, ()), (recipe_dir, (), ()), (os.path.join(ROOT, 'runtime', 'family'), (), ('.h',))]
+    if android:
+        name_roots.append((os.path.join(android_cores.toolchain_root(ROOT), 'sysroot', 'usr', 'include'), (), ()))
+    elif WINDOWS:
+        name_roots.append((os.path.join(tools['MinGW-w64 sysroot'], 'include'), (), ()))
+    about = dict(root=ROOT, work=work, out=out, ninja=ninja, env=env, kit=stamp, install=install,
+                 cmake_file=os.path.join(src, 'CMakeLists.txt'),
+                 own_files=[os.path.join(recipe_dir, n) for n in os.listdir(recipe_dir)
+                            if os.path.isfile(os.path.join(recipe_dir, n))],
+                 toolchain=toolchain_files(llvm, tools.get('MinGW-w64 sysroot'), android))
+
+    def settle(inputs, regenerate):
+        """--check / --if-changed with a library of another kit: 0 when that is the end of it (it stands,
+        or --check has its answer), None to go on and build."""
+        same, count, why = inputs.check(regenerate)
+        if same:
+            write_stamp(out, stamp)
+            return b.unchanged(why)
+        if a.check:
+            return b.changed(count, why)
+        print(f'build_xbox_code: changed: {why}', flush=True)
+        return None
+
     if WINDOWS:
         # the MinGW-w64 build (cmake/llvm-mingw-toolchain.cmake): the kit's clang under the names
         # it needs in <work>/llvm/bin (compiler_names), clang's resource folder in the kit
@@ -645,8 +731,6 @@ def main(argv=None):
             return b.fail('the kit has no ReXGlue SDK (cores/x360/lib/cmake/rexglue)')
         b.steps = 2
         bld = os.path.join(work, 'x360-build')
-        fresh_build_dir(bld, src, os.path.join(bins, 'clang' + EXE),
-                        android_cores.toolchain_file(ROOT).replace('\\', '/') if android else toolchain)
         if android:
             # the NDK's toolchain file (clang, lld, the sysroot, its flags) as the PC's cross build
             # uses it, ReXGlue's codegen tool built for Android (tools/android_cores.py)
@@ -671,6 +755,31 @@ def main(argv=None):
             # CMakeLists.txt.in, RECOMP_X360_FAMILY_RPATH
             configure += [f'-DREXGLUE_LLD={fwd(os.path.join(bins, "ld.lld"))}',
                           '-DRECOMP_X360_FAMILY_RPATH=$ORIGIN/' + fwd(os.path.relpath(os.path.join(sdk, 'lib'), os.path.dirname(out)))]
+        # the generated code, and what it is made from: ReXGlue's codegen tool with its libraries, the
+        # game's executable (its settings, the manifest, come from the recipe and a template, which are
+        # files of the build like any other)
+        proj = os.path.join(bld, 'games', a.game)
+        gen_dir = os.path.join(proj, 'generated', 'default')
+        codegen = tools.get('codegen') or os.path.join(sdk, 'bin', 'rexglue' + EXE)
+        codegen_stamps = [os.path.join(gen_dir, n) for n in ('codegen.stamp', 'codegen.build.stamp')]
+        sdk_libs = [p for p in glob.glob(os.path.join(sdk, 'bin', '*')) + glob.glob(os.path.join(sdk, 'lib', '*.so*'))
+                    if os.path.isfile(p) and p.lower().endswith(('.dll', '.exe', '.so'))]
+        inputs = Inputs(bld=bld, gen_dir=gen_dir, configure=configure, generated_skip=('codegen.stamp', 'codegen.build.stamp'),
+                        source_files=[codegen, os.path.join(install, release['id'], exe_name)] + sdk_libs,
+                        name_roots=name_roots + [(os.path.join(sdk, 'include'), (), ())], **about)
+
+        def codegen_again():
+            # (the tool skips a game whose stamp names the same inputs and SDK version; a new build of the
+            # same version isn't in there, so its stamps go first. It leaves unchanged files alone.)
+            forget(*codegen_stamps)
+            b.step = 1
+            return b.run([codegen, 'codegen', os.path.join(proj, app + '_manifest.toml'),
+                          '--depfile', os.path.join(work, 'codegen-check.d')], env, "Making the game's code again to compare it", cwd=proj)
+        if look and (done := settle(inputs, codegen_again)) is not None:
+            return done
+        inputs.before_build(lambda: forget(*codegen_stamps), lambda: forget(os.path.join(bld, CONFIGURED)))
+        fresh_build_dir(bld, src, os.path.join(bins, 'clang' + EXE),
+                        android_cores.toolchain_file(ROOT).replace('\\', '/') if android else toolchain)
         compile_text = ("Turning the game's code into this phone's code and compiling it" if android else
                         "Turning the game's code into PC code and compiling it")
         b.step = 1
@@ -713,22 +822,32 @@ def main(argv=None):
         xbe = os.path.join(install, release['id'], 'default.xbe')
         mark = os.path.join(gen_root, a.game, GENERATED)
         want = generation_inputs(xbe, recipe_dir, toolkit, os.path.join(src, 'generate.py'))
-        if generated_already(mark, want):
-            print('build_xbox_code: the game\'s code was read from these same files before: not read again', flush=True)
-        else:
-            if os.path.exists(mark):
-                os.remove(mark)   # (a run stopped half way must not count as done)
+
+        def read_again():
+            forget(mark)   # (a run stopped half way must not count as done)
             # (UTF-8 output: the pipeline prints arrows and the like, which a redirected Windows
             # console's code page can't encode, and it stopped on the first one)
             if not b.run(gen, {**os.environ, 'PYTHONUTF8': '1', 'PYTHONIOENCODING': 'utf-8'}, "Reading the game's code"):
-                return b.fail('reading the game\'s code failed (see the log)')
+                return False
             drop_unread(os.path.join(gen_root, a.game))
             replace_text(mark, want + '\n')
+            return True
         bld = os.path.join(work, 'xbox-build')
-        fresh_build_dir(bld, src, os.path.join(bins, 'clang.exe'), toolchain)
         configure = [cmake, '-S', src, '-B', bld] + common + mingw + [
             f'-DXBOXRECOMP_DIR={fwd(toolkit)}', f'-DRECOMP_XBOX_GEN_ROOT={fwd(gen_root)}',
             f'-DRECOMP_XBOX_OUT_DIR={fwd(os.path.join(work, "xbox-out"))}']
+        inputs = Inputs(bld=bld, gen_dir=os.path.join(gen_root, a.game, 'gen'), configure=configure,
+                        source=generation_inputs(xbe, recipe_dir, toolkit, os.path.join(src, 'generate.py'), calls=False),
+                        name_roots=name_roots + [(toolkit, ('tools', 'docs', 'cases', '.git'), ())], **about)
+        if look and (done := settle(inputs, read_again)) is not None:
+            return done
+        # (the reading step's own mark says by content whether it has to run: nothing to forget)
+        inputs.before_build(lambda: None, lambda: forget(os.path.join(bld, CONFIGURED)))
+        if generated_already(mark, want):
+            print('build_xbox_code: the game\'s code was read from these same files before: not read again', flush=True)
+        elif not read_again():
+            return b.fail('reading the game\'s code failed (see the log)')
+        fresh_build_dir(bld, src, os.path.join(bins, 'clang.exe'), toolchain)
         # (as the Xbox 360 build above: a folder the same command set up isn't set up again, and
         # generate.py leaves the files it wrote the same as before untouched, so Ninja compiles
         # only what changed or was left: a stopped build goes on, as a GameCube/Wii one does)
@@ -762,16 +881,18 @@ def main(argv=None):
     pdb = os.path.splitext(built)[0] + '.pdb'
     if os.path.exists(pdb):
         install_library(pdb, os.path.splitext(out)[0] + '.pdb')
-    # its picture for the game list (the title picture in the game's executable)
-    icon_dir = os.path.join(work, 'icon')
-    r = subprocess.run([sys.executable, os.path.join(TOOLS, 'game_icon.py'), os.path.join(install, release['id']), icon_dir],
-                       capture_output=True, text=True)
+    # its picture for the game list (the game's title picture; when the game has none that can be
+    # read, the picture an earlier build made stays, and without one it is a plain grey disc)
+    icon_dir, picture = os.path.join(work, 'icon'), os.path.splitext(out)[0] + '.png'
+    r = subprocess.run([sys.executable, os.path.join(TOOLS, 'game_icon.py'), os.path.join(install, release['id']), icon_dir,
+                        *([] if os.path.exists(picture) else ['--or-placeholder'])], capture_output=True, text=True)
     if r.returncode == 0 and os.path.exists(os.path.join(icon_dir, 'icon.png')):
-        install_library(os.path.join(icon_dir, 'icon.png'), os.path.splitext(out)[0] + '.png')
+        install_library(os.path.join(icon_dir, 'icon.png'), picture)
     else:
         print(f'build_xbox_code: no picture from the game ({r.stderr.strip() or r.stdout.strip()})', flush=True)
-    with open(out + '.stamp', 'w', encoding='utf-8', newline='\n') as f:
-        f.write(stamp + '\n')
+    if not inputs.record():
+        print('build_xbox_code: no record of what this was built from (it is built again after the next update)', flush=True)
+    write_stamp(out, stamp)
     replace_text(a.status, f"ok Built the game's library in {time.time() - t0:.0f} s\n")
     print(f'build_xbox_code: done in {time.time() - t0:.0f} s: {out}', flush=True)
     return 0
