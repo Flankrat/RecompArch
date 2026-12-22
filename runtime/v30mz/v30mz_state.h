@@ -27,7 +27,8 @@ typedef struct V30
     uint8_t halted; /* HLT: until it does */
     uint8_t color;  /* the chip of the Color and later: a multiplication leaves another zero flag */
 
-    /* the bytes fetched ahead: only how many and from where, for the time it takes */
+    /* the bytes fetched ahead: how many (for the time it takes) and up to where. q_cs is the segment the program is
+     * read from: that of the last jump, whatever MOV CS did since */
     uint8_t q_size, q_wait;
     uint16_t q_cs, q_ip;
 

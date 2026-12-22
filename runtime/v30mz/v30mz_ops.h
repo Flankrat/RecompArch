@@ -68,13 +68,19 @@ static inline void v30_refetch(V30* c) /* a repeated instruction puts its own by
     }
     c->q_size++;
 }
+/* Where the program is read: at ip in the segment of the last jump. MOV CS, x changes CS for data and for what a
+ * call saves, but the chip goes on fetching where it was until the next jump. */
+static inline uint32_t v30_code_addr(const V30* c)
+{
+    return (((uint32_t)c->q_cs << 4) + c->ip) & 0xFFFFFu;
+}
 /* The interpreter's program bytes. They are read when they are used, not when they were fetched ahead: a program
  * that changes the next 16 bytes of itself would see a difference. */
 static inline uint32_t v30_code8(V30* c)
 {
     uint32_t v;
     v30_took(c, 1);
-    v = V30_FETCH(c, (((uint32_t)c->s[V30_CS] << 4) + c->ip) & 0xFFFFFu);
+    v = V30_FETCH(c, v30_code_addr(c));
     c->ip++;
     return v & 0xFF;
 }
