@@ -472,11 +472,13 @@ Where the picture comes from:
   to bottom (`band`: the n-th picture of a texture holding several above each other;
   `regions`: the game ID 4th characters it is for). `python tools/game_icon.py game/<ID>
   --list` lists the pictures.
-- Xbox 360: the title picture in `default.xex` (the title's XDBF resource, decrypted with the
-  public retail key by `tools/aes.py`, which uses the `cryptography` package when it is
-  installed; a "normally" compressed executable's image is LZX-decompressed by
-  `tools/lzx.py` up to the resource, `python tools/lzx.py --cab <file>` checks the decoder
-  against a CAB made with Windows' `makecab /D CompressionType=LZX`).
+- Xbox 360: the title picture in the header of the disc's `nxeart` package (its dashboard
+  artwork; the picture is a plain PNG there). A game without `nxeart`: the title picture in
+  `default.xex` (the title's XDBF resource), when that executable isn't encrypted; a
+  "normally" compressed one is LZX-decompressed by `tools/lzx.py` up to the resource
+  (`python tools/lzx.py --cab <file>` checks the decoder against a CAB made with Windows'
+  `makecab /D CompressionType=LZX`). Nothing is decrypted. With neither, a build keeps the
+  picture an earlier build made, else shows a plain grey disc.
 - Xbox: `default.xbe`'s `$$XTIMAGE` (an XPR0 texture, DXT1/3/5 or ARGB).
 
 ## Adding a game
@@ -901,7 +903,11 @@ library; xboxrecomp's switches are all opt-in, and a value already in the enviro
 - One CPU, as on the Xbox: the title's threads run on one host core (`RECOMP_GUEST_CPUS`;
   core 2 when the PC has more than two). Titles rely on one processor's ordering: Sonic
   Riders parks worker threads with `NtSuspendThread` and wakes them with `NtResumeThread`,
-  and on several cores a wake could come before the park and be lost.
+  and on several cores a wake could come before the park and be lost. On that core the
+  title's threads keep their own order but rank above the PC's ordinary threads (toolkit
+  patch 0011; `RECOMP_GUEST_PRIORITY=host` for the old way): a worker below normal got next
+  to no time on a busy PC, and loading never ended. A resume of a lower-priority thread
+  takes effect when the resumer next waits, as on the console.
 - From the XDK libraries the game linked into its XBE (its section names): `DSOUND` turns
   on the emulated APU (`RECOMP_AC97_READY`); `D3D` turns on the pushbuffer executor
   (`RECOMP_PB_EXEC`), paced vertical blanks (`RECOMP_VBLANK=paced`) and events the title
@@ -928,6 +934,9 @@ library; xboxrecomp's switches are all opt-in, and a value already in the enviro
 - `RECOMP_MUTE=1` plays no sound (test runs). The hub passes its own `--mute` / `--hidden`
   on to the program it starts; the Xbox 360 programs then run with `apu.driver=none` (no audio
   device at all), the Xbox programs open no XAudio2 / waveOut device.
+- `RECOMP_TEST_WINDOW=1` (Windows, test runs on a PC somebody is using) opens the hub's window,
+  and a game's own, on the second monitor and never gives it the keyboard focus; with one
+  monitor it opens beside the desktop.
 
 ### Original Xbox on Linux
 
