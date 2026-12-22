@@ -341,6 +341,45 @@ void Games()
         const LoadResult result = Load(source, p);
         N3dsCheck(result && result.warnings.size() == 1 && p.modules.empty(), "a broken file table: loads, with a warning");
     }
+    // a file that stops too early, wherever it does
+    const Bytes card = MakeCard(plain);
+    for (const size_t missing : { 1u, 16u, 200u, 300u, 0x200u, 0x300u })
+    {
+        MustBe(Bytes(plain.begin(), plain.end() - (ptrdiff_t)missing), LoadStatus::Damaged, "a program without its last " + Hex(missing) + " bytes");
+        MustBe(Bytes(card.begin(), card.end() - (ptrdiff_t)missing), LoadStatus::Damaged, "a card image without its last " + Hex(missing) + " bytes");
+    }
+    MustBe(Bytes(plain.begin(), plain.begin() + (ptrdiff_t)romfsAt), LoadStatus::Damaged, "a program without any of its files");
+    {
+        const Bytes none = MakeProgram({ .romFs = false });
+        MustBe(Bytes(none.begin(), none.end() - 1), LoadStatus::Damaged, "a program without files that stops too early");
+    }
+    Bytes outside = plain;    // the second file (a code module) lies behind the end of the file system
+    const size_t secondFile = romfsAt + 0x1000 + 0x28 + 0x20 + 20;
+    Put32(outside, secondFile + 8, 0x10000);
+    MustBe(outside, LoadStatus::Damaged, "a module outside the file system");
+    outside = plain;
+    Put32(outside, secondFile + 16, 0x10000);
+    MustBe(outside, LoadStatus::Damaged, "a module that goes on past the end of the file system");
+
+    Bytes units = card;       // sizes counted in units of 0x400 bytes
+    units[0x18E] = 1;
+    Put32(units, 0x120, 0x4000 / 0x400);
+    MustBe(units, LoadStatus::Ok, "a card image with larger units");
+    Bytes reaching = plain;   // the code would go on into the game's files
+    Put32(reaching, 0xA00 + 12, (uint32_t)(romfsAt - 0xA00));
+    MustBe(reaching, LoadStatus::Damaged, "code that ends outside its container");
+    const struct { size_t at; uint32_t address; const char* what; } places[] = {
+        { 0x20, kText + 0x1000, "read-only data on top of the code" }, { 0x30, kReadOnly, "data on top of the read-only data" },
+        { 0x30, kText - 0x1000, "data that reaches into the code" },    { 0x30, 0x3FFFF000, "data past a program's own memory" },
+        { 0x20, 0x50000000, "read-only data past a program's own memory" },
+    };
+    for (const auto& place : places)
+    {
+        Bytes bad = plain;
+        Put32(bad, 0x200 + place.at, place.address);
+        MustBe(bad, LoadStatus::Damaged, place.what);
+    }
+
     Bytes package(0x4000);
     Put32(package, 0, 0x2020), Put32(package, 8, 0xA00);
     MustBe(package, LoadStatus::Package, "an installable package");
@@ -397,6 +436,28 @@ void Compression()
     }
     Bytes out;
     N3dsCheck(!DecompressCode(Bytes(7), out) && !DecompressCode(Bytes(64), out), "no footer, no unpacking");
+
+    // By hand, read from the end: a byte of kinds (three bytes, a repetition of 18, four bytes) = 25 bytes
+    const Bytes body = { 'g', 'f', 'e', 'd', 0x00, 0xF0, 'c', 'b', 'a', 0x10 };
+    const auto pack = [](Bytes bytes, uint32_t compressed, uint32_t footer, uint32_t grows) {
+        bytes.resize(bytes.size() + 8);
+        Put32(bytes, bytes.size() - 8, compressed | footer << 24);
+        Put32(bytes, bytes.size() - 4, grows);
+        return bytes;
+    };
+    N3dsCheck(DecompressCode(pack(body, 18, 8, 7), out), "a block packed by hand");
+    N3dsEqualText(std::string(out.begin(), out.end()), "gfedcbacbacbacbacbacbacba", "and what is in it");
+    Bytes tooFar = body, cutOff = { 'x', 0x80 };
+    tooFar[4] = 1;
+    const struct { Bytes bytes; const char* what; } wrong[] = {
+        { pack(body, 18, 8, 6), "a byte too many" },          { pack(body, 18, 8, 0), "a repetition too long for the room left" },
+        { pack(body, 18, 8, 8), "a byte too few" },           { pack(tooFar, 18, 8, 7), "a repetition of something not there yet" },
+        { pack(cutOff, 10, 8, 1), "half a repetition" },      { pack(body, 18, 7, 7), "a footer that is too short" },
+        { pack(body, 18, 19, 7), "a footer longer than all of it" }, { pack(body, 19, 8, 7), "more than there is" },
+    };
+    for (const auto& w : wrong) N3dsCheck(!DecompressCode(w.bytes, out), std::string("refused: ") + w.what);
+    out.clear();
+    N3dsCheck(!DecompressCode(pack(body, 18, 8, 100u << 20), out) && out.empty(), "an impossible size is refused before memory is taken");
 }
 
 // Homebrew: three parts, each with a pointer to another
@@ -452,6 +513,18 @@ void Homebrew()
     bad = file;
     Put32(bad, 0x1C, 0x1000);
     MustBe(bad, LoadStatus::Damaged, "homebrew with more zeroed data than data");
+    bad = file;
+    Put16(bad, listsAt, 4);
+    MustBe(bad, LoadStatus::Damaged, "homebrew with a relocation right behind the code");
+    const size_t textAt = listsAt - 0x20;
+    bad = file;
+    Put32(bad, textAt + 8, 0x3000);
+    MustBe(bad, LoadStatus::Ok, "homebrew that points to the program's end");
+    Put32(bad, textAt + 8, 0x3001);
+    MustBe(bad, LoadStatus::Damaged, "homebrew that points past the program's end");
+    const size_t filesAt = Get32(file, 0x28);
+    for (size_t size = filesAt + 1; size < file.size(); size++)
+        MustBe(Bytes(file.begin(), file.begin() + (ptrdiff_t)size), LoadStatus::Damaged, "homebrew cut off in its files at " + Hex(size));
     for (size_t size = 0; size < listsAt + 16; size++) StatusOf(Bytes(file.begin(), file.begin() + (ptrdiff_t)size));
     N3dsRandom random;
     for (int i = 0; i < 4000; i++)
@@ -465,8 +538,30 @@ void Homebrew()
 
 void LoaderSuite()
 {
-    const Sha256::Digest digest = Sha256::Of("abc", 3);   // the standard's own example
-    N3dsCheck(digest[0] == 0xBA && digest[1] == 0x78 && digest[31] == 0xAD, "SHA-256");
+    // The standard's own examples (FIPS 180-4), and every length up to two blocks and a bit: the
+    // digests of those, hashed together, as Python's hashlib has it
+    const auto hex = [](const Sha256::Digest& d) {
+        std::string text;
+        for (const uint8_t b : d) text += "0123456789abcdef"[b >> 4], text += "0123456789abcdef"[b & 15];
+        return text;
+    };
+    const std::string two = "abcdbcdecdefdefgefghfghighijhijkijkljklmklmnlmnomnopnopq", million(1000000, 'a');
+    N3dsEqualText(hex(Sha256::Of("", 0)), "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855", "SHA-256 of nothing");
+    N3dsEqualText(hex(Sha256::Of("abc", 3)), "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad", "SHA-256 of abc");
+    N3dsEqualText(hex(Sha256::Of(two.data(), two.size())), "248d6a61d20638b8e5c026930c3e6039a33ce45964ff2167f6ecedd419db06c1", "SHA-256 of two blocks");
+    N3dsEqualText(hex(Sha256::Of(million.data(), million.size())), "cdc76e5c9914fb9281a1c7e284d73e67f1809a48a497200e046d39ccc7112cd0", "SHA-256 of a million");
+    Sha256 all;
+    for (size_t n = 0; n < 130; n++)
+    {
+        Bytes bytes(n);
+        for (size_t i = 0; i < n; i++) bytes[i] = (uint8_t)(i * 7 + n);
+        Sha256 pieces;        // (fed in two pieces, so that both ways into a block are used)
+        pieces.Add(bytes.data(), n / 3);
+        pieces.Add(bytes.data() + n / 3, n - n / 3);
+        const Sha256::Digest digest = pieces.Finish();
+        all.Add(digest.data(), digest.size());
+    }
+    N3dsEqualText(hex(all.Finish()), "f0a356ea9e6f1782f5f990ba58676d20f035df61db3b6545e977112d486331c9", "SHA-256 of every length");
     Compression();
     Games();
     Broken();

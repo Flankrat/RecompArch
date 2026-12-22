@@ -93,6 +93,11 @@ void Media()
         { 0xE75032D1, "smmls r0,r1,r2,r3", 1, 1, 5, 4 },
         { 0xE780F211, "usad8 r0,r1,r2", 0x01FF0510, 0xFF010610, 0, 254 + 254 + 1 },
         { 0xE7803211, "usada8 r0,r1,r2,r3", 0x01FF0510, 0xFF010610, 1000, 1509 },
+        { 0xE6A70051, "ssat r0,#8,r1,asr #32", 0x80000000, 0, 0, 0xFFFFFFFF, 0 },
+        { 0xE7503231, "smmlar r0,r1,r2,r3", 0x40000000, 2, 5, 6 },                   // exactly a half: up
+        { 0xE75032F1, "smmlsr r0,r1,r2,r3", 1, 1, 0, 0 },
+        { 0xE7003211, "smlad r0,r1,r2,r3", 0x80008000, 0x7FFF7FFF, 0x80000000, 0x00010000, 1 },   // too far below
+        { 0xE6820071, "sxtab16 r0,r2,r1", 0x00010001, 0x0000FFFF, 0, 0x00010000 },   // no carry into the upper half
     };
     for (const Example& e : examples)
     {
@@ -116,6 +121,9 @@ void Media()
     s_cpu.r[1] = 0xFFFFFFFF, s_cpu.r[2] = 0xFFFFFFFF, s_cpu.r[4] = 0xFFFFFFFF, s_cpu.r[5] = 0xFFFFFFFF;
     MustRun(0xE0454291, "umaal r4,r5,r1,r2");
     N3dsEqual((uint64_t)s_cpu.r[5] << 32 | s_cpu.r[4], ~0ull, "umaal: the largest possible");
+    s_cpu.r[1] = 0x10000, s_cpu.r[2] = 0x10000, s_cpu.r[4] = 5, s_cpu.r[5] = 7;
+    MustRun(0xE0454291, "umaal r4,r5,r1,r2");
+    N3dsCheck(s_cpu.r[4] == 12 && s_cpu.r[5] == 1, "umaal: which register gets which half");
     s_cpu.r[1] = 0x00020003, s_cpu.r[2] = 0x00050007, s_cpu.r[4] = 0xFFFFFFFF, s_cpu.r[5] = 0;
     MustRun(0xE7454211, "smlald r4,r5,r1,r2");
     N3dsEqual((uint64_t)s_cpu.r[5] << 32 | s_cpu.r[4], 0x10000001Eull, "smlald");
@@ -175,6 +183,30 @@ void Exclusives()
     N3dsEqual(s_memory.Read32(0x100), 9, "strexb");
     s_cpu.r[1] = 0x102;
     N3dsCheck(Run(0xE1910F9F) == Arm11Result::Undefined, "an unaligned ldrex is refused");
+
+    // halfwords, and a store of another size than the load
+    s_memory.Write32(0x100, 0x12345678);
+    s_cpu.r[2] = 0xABCD9999;
+    MustRun(0xE1F10F9F, "ldrexh r0,[r1]");
+    N3dsEqual(s_cpu.r[0], 0x1234, "ldrexh");
+    MustRun(0xE1E13F92, "strexh r3,r2,[r1]");
+    N3dsEqual(s_cpu.r[3], 0, "strexh succeeds");
+    N3dsEqual(s_memory.Read32(0x100), 0x99995678, "strexh stores two bytes");
+    s_cpu.r[1] = 0x101;
+    N3dsCheck(Run(0xE1F10F9F) == Arm11Result::Undefined, "an unaligned ldrexh is refused");
+    s_cpu.r[1] = 0x100;
+    MustRun(0xE1910F9F, "ldrex r0,[r1]");
+    MustRun(0xE1C13F92, "strexb r3,r2,[r1]");
+    N3dsEqual(s_cpu.r[3], 1, "strexb after ldrex fails");
+    N3dsEqual(s_memory.Read32(0x100), 0x99995678, "and stores nothing");
+
+    s_cpu.r[0] = 0x1234;
+    MustRun(0xEE0D0F50, "mcr p15,0,r0,c13,c0,2");
+    N3dsEqual(s_cpu.threadLocalUser, 0x1234, "the program's own word");
+    s_cpu.r[0] = 0;
+    MustRun(0xEE1D0F50, "mrc p15,0,r0,c13,c0,2");
+    N3dsEqual(s_cpu.r[0], 0x1234, "the program's own word, read");
+    N3dsCheck(Run(0xEE0D0F70) == Arm11Result::Undefined, "the address of the thread's storage can't be written");
 
     s_cpu.threadLocal = 0x1FF82000;
     MustRun(0xEE1D0F70, "mrc p15,0,r0,c13,c0,3");
@@ -291,6 +323,65 @@ void VfpInstructions()
     s_cpu.s[1] = F(5.0f);
     MustRun(0xEEB07A60, "fcpys s14,s1 (length 3, stride 2)");
     N3dsCheck(s_cpu.s[14] == F(5.0f) && s_cpu.s[8] == F(5.0f) && s_cpu.s[10] == F(5.0f), "a vector wraps inside its bank");
+    // the first operand wraps too: s30, s31, s24, s25
+    s_cpu.fpscr = 3u << 16;
+    for (int i = 0; i < 8; i++) s_cpu.s[16 + i] = F(100.0f), s_cpu.s[24 + i] = F((float)i);
+    MustRun(0xEE3F4A08, "fadds s8,s30,s16 (length 4)");
+    N3dsCheck(s_cpu.s[8] == F(106.0f) && s_cpu.s[9] == F(107.0f) && s_cpu.s[10] == F(100.0f) && s_cpu.s[11] == F(101.0f), "a first operand wraps");
+    // doubles have banks of four: d7, d4 = d11, d8 + d15, d12
+    s_cpu.fpscr = 1u << 16;
+    for (int i = 0; i < 16; i++) s_cpu.SetD(i, F((double)i));
+    MustRun(0xEE3B7B0F, "faddd d7,d11,d15 (length 2)");
+    N3dsCheck(s_cpu.D(7) == F(26.0) && s_cpu.D(4) == F(20.0) && s_cpu.D(5) == F(5.0) && s_cpu.D(8) == F(8.0), "vectors of doubles");
+    N3dsCheck(Run(0xEE3B7B0F) == Arm11Result::Done && (s_cpu.fpscr = 4u << 16, Run(0xEE3B7B0F)) == Arm11Result::Undefined, "five doubles don't fit a bank");
+
+    // ---- one thing each ----
+    s_cpu = Arm11State();
+    s_cpu.s[1] = F(-2.5f), s_cpu.SetD(1, F(-2.5));
+    MustRun(0xEEB00AE0, "fabss s0,s1");
+    N3dsEqual(s_cpu.s[0], F(2.5f), "fabss");
+    MustRun(0xEEB00BC1, "fabsd d0,d1");
+    N3dsEqual(s_cpu.D(0), F(2.5), "fabsd");
+    s_cpu.s[0] = 0x7FC00000, s_cpu.s[1] = 0;
+    MustRun(0xEEB40A60, "fcmps s0,s1");
+    N3dsCheck(!(s_cpu.fpscr & vfp::kInvalid), "fcmps takes a quiet NaN quietly");
+    MustRun(0xEEB40AE0, "fcmpes s0,s1");
+    N3dsCheck(s_cpu.fpscr & vfp::kInvalid, "fcmpes doesn't");
+    for (int i = 0; i < 32; i++) s_cpu.s[i] = 0x55555555;
+    s_cpu.SetD(1, F(-9.75));
+    MustRun(0xEEFD2BC1, "ftosizd s5,d1");
+    N3dsCheck(s_cpu.s[5] == (uint32_t)-9 && s_cpu.s[4] == 0x55555555 && s_cpu.s[10] == 0x55555555, "ftosizd writes one single register");
+    s_cpu.SetD(8, 0x2222222211111111ull);
+    MustRun(0xEC510B18, "fmrrd r0,r1,d8");
+    N3dsCheck(s_cpu.r[0] == 0x11111111 && s_cpu.r[1] == 0x22222222, "fmrrd: the low word first");
+    s_cpu.r[0] = 3, s_cpu.r[1] = 4;
+    MustRun(0xEC410A31, "fmsrr s3,s4,r0,r1");
+    s_cpu.r[0] = s_cpu.r[1] = 0;
+    MustRun(0xEC510A31, "fmrrs r0,r1,s3,s4");
+    N3dsCheck(s_cpu.s[3] == 3 && s_cpu.s[4] == 4 && s_cpu.r[0] == 3 && s_cpu.r[1] == 4, "fmsrr, fmrrs");
+    s_cpu.r[0] = 0xFFFFFFFF;
+    MustRun(0xEEE10A10, "fmxr fpscr,r0");
+    MustRun(0xEEF12A10, "fmrx r2,fpscr");
+    N3dsEqual(s_cpu.r[2], 0xF3F79F9F, "fpscr keeps the bits that exist");
+    s_cpu.fpscr = 0;
+
+    // FLDMX and FSTMX: an odd number of words, of which the last is no data
+    s_memory.bytes.clear();
+    for (uint32_t i = 0; i < 6; i++) s_memory.Write32(0x200 + 4 * i, i + 1);
+    for (int i = 0; i < 32; i++) s_cpu.s[i] = 0x55555555;
+    s_cpu.r[1] = 0x200;
+    MustRun(0xECB18B03, "fldmiax r1!,{d8}");
+    N3dsCheck(s_cpu.s[16] == 1 && s_cpu.s[17] == 2 && s_cpu.s[18] == 0x55555555 && s_cpu.r[1] == 0x20C, "fldmiax");
+    MustRun(0xECA18B03, "fstmiax r1!,{d8}");
+    N3dsCheck(s_memory.Read32(0x20C) == 1 && s_memory.Read32(0x210) == 2 && s_memory.Read32(0x214) == 6 && s_cpu.r[1] == 0x218, "fstmiax");
+    s_cpu.r[1] = 0x210;
+    MustRun(0xED318B03, "fldmdbx r1!,{d8}");
+    N3dsCheck(s_cpu.s[16] == 2 && s_cpu.s[17] == 3 && s_cpu.r[1] == 0x204, "fldmdbx");
+    s_cpu.r[15] = 0x200;
+    MustRun(0xEDDF0A02, "flds s1,[pc,#8]");
+    N3dsEqual(s_cpu.s[1], 3, "flds from beside the code");
+    for (const uint32_t high : { 0xEE754B06u, 0xEE354B26u, 0xEE354B86u, 0xEDDF0B02u, 0xEC510B38u, 0xEEF12BC1u })
+        N3dsCheck(Run(high) == Arm11Result::Undefined, "there is no d16: " + Hex(high));
 }
 
 // ---- floating point against the PC's own ----
@@ -361,6 +452,12 @@ void FloatRules()
     uint32_t f = kFlushToZero;
     N3dsEqual(Mul(0x00800000u, F(0.5f), f), 0, "a tiny result is flushed");
     N3dsEqual(f & 0x9F, kUnderflow, "with underflow and nothing else");
+    N3dsEqual(Mul(0x80800000u, F(0.5f), f), 0x80000000, "and keeps its sign");
+    f = kFlushToZero;
+    N3dsEqual(Compare<uint32_t>(0x80000001u, 0x00000001u, false, f), 0x60000000, "flushed operands compare equal");
+    N3dsEqual(f & 0x9F, kInputDenormal, "and leave their mark");
+    f = 0;
+    N3dsEqual(Compare<uint32_t>(0x80000001u, 0x00000001u, false, f), 0x80000000, "unflushed ones don't");
     f = kFlushToZero;
     N3dsEqual(Add(0x80000001u, 0x80000000u, f), 0x80000000, "a denormal operand counts as a zero of its sign");
     N3dsEqual(f & 0x9F, kInputDenormal, "and leaves its mark");
@@ -381,6 +478,11 @@ void FloatRules()
     f = 0;
     N3dsEqual(ToInt(F(2147483648.0f), true, Round::Zero, f), 0x7FFFFFFF, "too big for an integer");
     N3dsEqual(f, kInvalid, "is invalid, not inexact");
+    f = 0;
+    N3dsEqual(ToInt(F(-2147483648.0f), true, Round::Zero, f), 0x80000000, "the lowest integer fits");
+    N3dsEqual(f, 0, "exactly");
+    N3dsEqual(ToInt(F(-2147483904.0f), true, Round::Zero, f), 0x80000000, "the next number below doesn't");
+    N3dsEqual(f, kInvalid, "and is invalid");
     f = 0;
     N3dsEqual(ToInt(F(-0.5f), false, Round::Nearest, f), 0, "-0.5 rounds to 0, which fits");
     N3dsEqual(f, kInexact, "inexactly");

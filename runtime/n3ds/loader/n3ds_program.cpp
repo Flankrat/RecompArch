@@ -126,32 +126,33 @@ bool EndsWith(const std::string& text, const char* lowerCaseEnd)
     }
     return true;
 }
-// The code modules among the game's files: a walk over the file table of the RomFS. False if the
-// table makes no sense.
-bool FindModules(ByteSource& file, Program& out)
+// Walks over the file table of the RomFS: notes the code modules among the game's files, and checks
+// that every file really is there. A dump or download that stopped too early is the commonest damage,
+// and the game would only notice while it is played.
+enum class FileTable { Good, Unreadable, FilesMissing };
+FileTable ReadFileTable(ByteSource& file, Program& out)
 {
     uint8_t h[0x28];
-    if (out.romFs.size < sizeof h || !file.Read(out.romFs.offset, h, sizeof h) || U32(h) != sizeof h) return false;
+    if (out.romFs.size < sizeof h || !file.Read(out.romFs.offset, h, sizeof h)) return FileTable::FilesMissing;
+    if (U32(h) != sizeof h) return FileTable::Unreadable;
     const uint32_t tableOffset = U32(h + 0x1C), tableSize = U32(h + 0x20), dataOffset = U32(h + 0x24);
-    if (tableOffset > out.romFs.size || tableSize > out.romFs.size - tableOffset || dataOffset > out.romFs.size) return false;
+    if (tableOffset > out.romFs.size || tableSize > out.romFs.size - tableOffset || dataOffset > out.romFs.size) return FileTable::FilesMissing;
+    const uint64_t room = out.romFs.size - dataOffset;
     std::vector<uint8_t> table;
-    if (!ReadBytes(file, out.romFs.offset + tableOffset, tableSize, table)) return false;
+    if (!ReadBytes(file, out.romFs.offset + tableOffset, tableSize, table)) return FileTable::FilesMissing;
     for (size_t at = 0; at + 0x20 <= table.size();)
     {
         const uint8_t* entry = table.data() + at;
         const uint64_t offset = U64(entry + 8), size = U64(entry + 16);
         const uint32_t nameBytes = U32(entry + 28);
-        if (nameBytes > table.size() - at - 0x20) return false;
+        if (nameBytes > table.size() - at - 0x20) return FileTable::Unreadable;
+        if (size && (offset > room || size > room - offset)) return FileTable::FilesMissing;
         const std::string name = Utf16(entry + 0x20, nameBytes / 2);
         if (EndsWith(name, ".cro") || EndsWith(name, ".crs"))
-        {
-            const uint64_t room = out.romFs.size - dataOffset;
-            if (offset > room || size > room - offset) return false;
             out.modules.push_back({ name, { out.romFs.offset + dataOffset + offset, size } });
-        }
         at += 0x20 + (((size_t)nameBytes + 3) & ~(size_t)3);
     }
-    return true;
+    return FileTable::Good;
 }
 
 // Cuts the code file into its three parts: text, read-only and data follow each other in whole pages
@@ -202,8 +203,9 @@ LoadResult LoadProgram(ByteSource& file, uint64_t base, Program& out)
     if (!(flags[5] & 2) || U32(h + 0x180) == 0 || exefs.size == 0)
         return Fail(LoadStatus::NoProgram, "This 3DS file holds no game that can be run, only data (a manual or an add-on).");
 
+    const auto isWhole = [&](const FileRange& r) { return r.offset <= file.Size() && r.size <= file.Size() - r.offset; };
     std::vector<uint8_t> exheader, header;
-    if (!ReadBytes(file, base + 0x200, 0x800, exheader) || !ReadBytes(file, exefs.offset, 0x200, header))
+    if (!ReadBytes(file, base + 0x200, 0x800, exheader) || !isWhole(exefs) || !ReadBytes(file, exefs.offset, 0x200, header))
         return Damaged("it ends before the program does");
 
     // The header has a mark for "not encrypted", and hashes of the readable contents. A file can be
@@ -237,7 +239,7 @@ LoadResult LoadProgram(ByteSource& file, uint64_t base, Program& out)
     const bool hasRomFs = !noRomFs && romfs.size > kPage;
     if (hasRomFs)
     {
-        if (!file.Read(romfs.offset, ivfc, 4)) return Damaged("it ends before the game's files do");
+        if (!isWhole(romfs) || !file.Read(romfs.offset, ivfc, 4)) return Damaged("it ends before the game's files do");
         if (saysEncrypted) allMatch &= HashMatches(file, romfs.offset, (uint64_t)U32(h + 0x1B8) * unit, h + 0x1E0);
     }
     LoadResult result;
@@ -278,8 +280,9 @@ LoadResult LoadProgram(ByteSource& file, uint64_t base, Program& out)
     {
         // the hash tree's header takes the first page; the file system follows it
         out.romFs = { romfs.offset + kPage, romfs.size - kPage };
-        if (out.romFs.offset > file.Size()) return Damaged("it ends before the game's files do");
-        if (!FindModules(file, out)) result.warnings.push_back("the list of the game's files couldn't be read");
+        const FileTable table = ReadFileTable(file, out);
+        if (table == FileTable::FilesMissing) return Damaged("some of the game's files are missing");
+        if (table == FileTable::Unreadable) result.warnings.push_back("the list of the game's files couldn't be read");
     }
     return result;
 }
@@ -355,8 +358,11 @@ LoadResult LoadHomebrew(ByteSource& file, Program& out)
         if (fsOffset && fsOffset < file.Size())
         {
             out.romFs = { fsOffset, file.Size() - fsOffset };
-            if (!FindModules(file, out)) result.warnings.push_back("the list of the program's files couldn't be read");
+            const FileTable table = ReadFileTable(file, out);
+            if (table == FileTable::FilesMissing) return Damaged("some of the program's files are missing");
+            if (table == FileTable::Unreadable) result.warnings.push_back("the list of the program's files couldn't be read");
         }
+        else if (fsOffset) result.warnings.push_back("the program's files are missing");
     }
     return result;
 }
@@ -426,6 +432,8 @@ bool DecompressCode(const std::vector<uint8_t>& in, std::vector<uint8_t>& out)
     const uint8_t* footer = in.data() + in.size() - 8;
     const uint32_t compressed = U32(footer) & 0xFFFFFF, footerSize = footer[3], grows = U32(footer + 4);
     if (footerSize < 8 || footerSize > compressed || compressed > in.size() || grows > kMaxCode) return false;
+    // Two bytes become 18 at most, and every eight such pairs take a byte more: never nine times as much
+    if ((uint64_t)compressed + grows > 9ull * (compressed - footerSize)) return false;
     out.assign(in.size() + grows, 0);
     const size_t start = in.size() - compressed;   // before this: stored as it is
     std::copy(in.begin(), in.begin() + (ptrdiff_t)start, out.begin());
