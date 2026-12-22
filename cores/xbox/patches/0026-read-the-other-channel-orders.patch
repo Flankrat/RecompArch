@@ -1,0 +1,19 @@
+RecompArch patch to xboxrecomp 0.18.0 (github.com/sp00nznet/xboxrecomp, MIT), applied by
+cores/xbox/CMakeLists.txt. The software rasteriser read the linear
+A8B8G8R8, B8G8R8A8 and R8G8B8A8 textures (0x3F to 0x41) but not their swizzled twins (0x3A to 0x3C, the
+console's usual layout). Such a texture was drawn as a filled rectangle: Sonic Riders' boost flash was a
+bright see-through box over the middle of the picture instead of a round glow with rays.
+diff --git a/src/kernel/nv2a_pb_exec.c b/src/kernel/nv2a_pb_exec.c
+index a5b2b55..90ddff5 100644
+--- a/src/kernel/nv2a_pb_exec.c
++++ b/src/kernel/nv2a_pb_exec.c
+@@ -1154,6 +1154,9 @@ static uint32_t linear_twin(uint32_t fmt)
+     case 0x06: return 0x12;                /* A8R8G8B8  -> LIN_A8R8G8B8  */
+     case 0x07: return 0x1E;                /* X8R8G8B8  -> LIN_X8R8G8B8  */
+     case 0x19: return 0x1F;                /* A8        -> LIN_A8        */
++    case 0x3A: return 0x3F;                /* A8B8G8R8  -> LIN_A8B8G8R8  */
++    case 0x3B: return 0x40;                /* B8G8R8A8  -> LIN_B8G8R8A8  */
++    case 0x3C: return 0x41;                /* R8G8B8A8  -> LIN_R8G8B8A8  */
+     default:   return fmt;                 /* already linear, or unhandled */
+     }
+ }

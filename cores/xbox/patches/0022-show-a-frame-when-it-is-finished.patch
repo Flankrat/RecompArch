@@ -4,17 +4,17 @@ frame every 16 ms (Sleep), on its own clock. At 60 frames a second that shows so
 never. With a host's presenter (patch 0006) the window's thread now wakes when a frame is finished, and
 looks by itself only after 20 ms without one (the video overlay of movies needs that).
 diff --git a/src/video/fb_present.c b/src/video/fb_present.c
-index 1523278..897056d 100644
+index 1523278..c7be0b5 100644
 --- a/src/video/fb_present.c
 +++ b/src/video/fb_present.c
-@@ -64,6 +64,7 @@ static uint32_t     *s_rgb;           /* converted 32-bit copy for GDI */
- static uint32_t     *s_present[2];
- static LONG          s_present_idx = -1;   /* -1 until the first flip */
- static SRWLOCK       s_present_lock = SRWLOCK_INIT;
-+static HANDLE        s_frame_event;        /* set by each flip (RecompArch patch) */
+@@ -49,6 +49,7 @@ extern ptrdiff_t xbox_GetMemoryOffset(void);
+ static volatile LONG s_fb_running;
+ static uint32_t      s_fb_va, s_fb_pitch, s_fb_width = 640, s_fb_height = 480;
+ static uint32_t     *s_rgb;           /* converted 32-bit copy for GDI */
++static HANDLE        s_frame_event;   /* set by each flip (RecompArch patch) */
  
- /* The last PVIDEO frame shown. A frame stays on screen until the next one or
-  * STOP, but once its bank is consumed the title may reuse the memory, so the
+ /* A finished frame, taken at the flip and shown until the next one.
+  *
 @@ -203,6 +204,8 @@ void xbox_FramebufferWindowPresent(uint32_t fb_va, uint32_t pitch)
      }
      s_present_idx = next;
