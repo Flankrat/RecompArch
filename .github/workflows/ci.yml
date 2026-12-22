@@ -245,6 +245,12 @@ jobs:
       - name: recomparch_gb_test
         run: out/recomparch_gb_test --instructions 200000
 
+      - name: recomparch_gb_family_test
+        run: out/recomparch_gb_family_test
+
+      - name: recomparch_retro_test
+        run: out/recomparch_retro_test
+
       - name: recomparch_family_test
         run: out/recomparch_family_test
 

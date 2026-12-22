@@ -76,6 +76,28 @@ class FindTest(unittest.TestCase):
         self.assertEqual(p.functions(2), [[0x100, 0x101], [0x103], [0x200, 0x201]])
 
 
+class RamTest(unittest.TestCase):
+    NOTE = 'sm83 ram ff88 0 ff80 ' + '00' * 8 + '3e283d20fdc9' + '55' * 4
+
+    def test_missed_list(self):
+        with tempfile.TemporaryDirectory() as d:
+            p = os.path.join(d, 'm.txt')
+            with open(p, 'w', encoding='utf-8') as f:
+                f.write('# comment\nsm83 rom 4a7f 0\nz80 rom 12 0\nsm83 rom xyz 0\nsm83 ram c000 0 c001 00\n' + self.NOTE + '\n')
+            places, ram = gb_recomp.read_missed(p)
+            self.assertEqual(places, [0x4A7F])
+            self.assertEqual([(a, f) for a, f, _ in ram], [(0xFF88, 0xFF80)])
+            self.assertEqual(gb_recomp.read_missed(os.path.join(d, 'none')), ([], []))
+
+    def test_only_the_code_counts_in_a_piece(self):
+        data = bytes(8) + bytes.fromhex('3e283d20fdc9') + b'\x55' * 4
+        pieces = gb_recomp.ram_pieces([(0xFF88, 0xFF80, data), (0xFF88, 0xFF80, b'\x01' + data[1:])], 1500)
+        self.assertEqual(len(pieces), 1)                      # what lies around it doesn't matter
+        lo, body, used, offs, _ = pieces[0]
+        self.assertEqual((lo, body, used), (0xFF88, bytes.fromhex('3e283d20fdc9'), b'\x01' * 6))
+        self.assertEqual(offs, [0xFF88, 0xFF8A, 0xFF8B, 0xFF8D])
+
+
 class OutputTest(unittest.TestCase):
     def test_same_rom_same_files_untouched(self):
         rom = make_tests.make_rom(1, 20)

@@ -10,10 +10,10 @@ registers, picture and sound register writes in the middle of lines, jump tables
 
 Usage:
   python tools/gb_test/make_tests.py --out <folder> [--seeds 6] [--size 90] [--roms <folder of .gb files>]
-      [--missed <file>]
+      [--missed <folder>]
 Output: roms/*.gb, code/*.c, code/games.c (the table main.c runs). --roms also takes other test
 programs (.gb files): local use only, for freely licensed test suites such as mooneye-test-suite.
---missed: what `recomparch_gb_test --missed <file>` wrote: the places the code finder hadn't seen,
+--missed: what `recomparch_gb_test --missed <folder>` wrote: the places the code finder hadn't seen,
 compiled this time (what the hub will do by itself after a game was played).
 """
 import argparse
@@ -254,21 +254,13 @@ def main():
                     games.append((os.path.relpath(path, a.roms).replace('\\', '/'), open(path, 'rb').read()))
     else:
         games = [(f'soak{s}.gb', make_rom(s, a.size)) for s in range(1, a.seeds + 1)]
-    missed, title = {}, None
-    if a.missed:
-        with open(a.missed, encoding='utf-8') as f:
-            for line in f:
-                if line.startswith('# '):
-                    title = line[2:].strip()
-                elif ':' in line:
-                    bank, addr = (int(x, 16) for x in line.split(':'))
-                    missed.setdefault(title, []).append((bank * 0x4000 + (addr & 0x3FFF), bank or None))
     decls, rows = [], []
     for title, rom in games:
         name = re.sub(r'\W', '_', title[:-3])
         with open(os.path.join(roms, name + '.gb'), 'wb') as f:
             f.write(rom)
-        _, prog, funcs = gb_recomp.recompile(rom, name, code, missed.get(title, ()))
+        _, prog, funcs = gb_recomp.recompile(
+            rom, name, code, gb_recomp.read_missed(os.path.join(a.missed, name + '.txt')) if a.missed else ((), ()))
         decls.append(f'const GbrGame* gbr_{name}(void);')
         rows.append(f'    {{ "{title}", "{name}.gb", gbr_{name} }},')
         if not a.roms:

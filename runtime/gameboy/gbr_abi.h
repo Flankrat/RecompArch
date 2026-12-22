@@ -15,9 +15,9 @@
 #ifndef RECOMP_GBR_ABI_H
 #define RECOMP_GBR_ABI_H
 
-#include <stdint.h>
+#include "../retro/retro_abi.h"
 
-#define GBR_ABI 1
+#define GBR_ABI 2
 
 typedef struct GbrCtx GbrCtx;
 
@@ -46,17 +46,11 @@ struct GbrCtx
     void* owner;      /* the host's */
 };
 
+/* One compiled function (a RetroFunc's fn): it can be entered at every instruction in it, label
+ * being that entry's index. Its place is the ROM offset (bank * 0x4000 + the address inside the
+ * bank), or the address for code in RAM. So after an interrupt or a stay in the interpreter,
+ * compiled code takes over again at once. */
 typedef void (*GbrFn)(GbrCtx* c, uint32_t label);
-
-/* One compiled function. It can be entered at every instruction in it: rom[label] is the ROM
- * offset (bank * 0x4000 + the address inside the bank) of label's instruction. So after an
- * interrupt or a stay in the interpreter, compiled code takes over again at once. */
-typedef struct GbrFunc
-{
-    GbrFn fn;
-    const uint32_t* rom;
-    uint32_t count;
-} GbrFunc;
 
 typedef struct GbrGame
 {
@@ -64,9 +58,15 @@ typedef struct GbrGame
     uint32_t rom_size;
     uint32_t rom_crc32;      /* the ROM the code was made from: it fits no other */
     uint32_t func_count;
-    const GbrFunc* funcs;
-    uint32_t instructions;   /* how many ROM instructions were compiled (for reports) */
+    const RetroFunc* const* funcs;
+    uint32_t piece_count;
+    const RetroPiece* const* pieces;   /* code that runs from RAM, seen while the game was played */
+    uint32_t instructions;   /* how many instructions were compiled (for reports) */
 } GbrGame;
+
+/* What a game's library exports, under this name */
+typedef const GbrGame* (*GbrGetGame)(void);
+#define GBR_LIBRARY_EXPORT "recomp_gb_game"
 
 /* ---- what the generated code is written with ---- */
 

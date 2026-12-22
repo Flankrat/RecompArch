@@ -1,0 +1,95 @@
+/* SPDX-License-Identifier: GPL-3.0-or-later */
+/* gb_start.c: our own start-up program (gb_console.h gb_start_program).
+ *
+ * A game starts at 0100 and may rely on what the console left behind: the registers, the timer's
+ * phase, where the picture is, which sound registers are set. Those values are publicly
+ * documented (the community's Pan Docs, "Power-Up Sequence"); no console program was looked at to
+ * write this. The timings are ours, chosen so the documented state is reached, and checked with
+ * mooneye-test-suite's boot_* programs (MIT).
+ *
+ * The first sound channel must be left on, faded to silence. It is started here with the output
+ * switched off, so nothing is heard. */
+#include "gb_console.h"
+#include <string.h>
+
+typedef struct Out { uint8_t* p; unsigned n; } Out;
+static void b1(Out* o, uint8_t a) { o->p[o->n++] = a; }
+static void b2(Out* o, uint8_t a, uint8_t b) { b1(o, a); b1(o, b); }
+static void b3(Out* o, uint8_t a, uint16_t v) { b1(o, a); b1(o, (uint8_t)v); b1(o, (uint8_t)(v >> 8)); }
+static void io(Out* o, uint8_t reg, uint8_t v) { b2(o, 0x3E, v); b2(o, 0xE0, reg); }   /* ld a,v; ldh (reg),a */
+
+/* Waits exactly `cycles` machine cycles (at least 20): bc counts down, then single steps */
+static void wait_cycles(Out* o, unsigned cycles)
+{
+    const unsigned loops = (cycles - 2) / 7;   /* ld bc = 3, each turn 7, the last one 1 less */
+    unsigned rest = cycles - (3 + loops * 7 - 1);
+    b3(o, 0x01, (uint16_t)loops);
+    b1(o, 0x0B);                               /* dec bc         */
+    b1(o, 0x78);                               /* ld a,b         */
+    b1(o, 0xB1);                               /* or c           */
+    b2(o, 0x20, 0xFB);                         /* jr nz, dec bc  */
+    while (rest--) b1(o, 0x00);
+}
+
+/* Machine cycles from the last timer reset to 0100, and from switching the picture on to that reset */
+enum { TIMER_CYCLES = 0xABCC / 4, PICTURE_CYCLES = 17556 * 2 };
+
+void gb_start_program(uint8_t* out, GbModel model, uint8_t flag)
+{
+    memset(out, 0, 0x900);
+    Out o = { out, 0 };
+    b3(&o, 0x31, 0xFFFE);                      /* ld sp,FFFE */
+    b3(&o, 0x21, 0x8000);                      /* video memory cleared: ld hl,8000; xor a */
+    b1(&o, 0xAF);
+    b1(&o, 0x22);                              /* ld (hl+),a     */
+    b2(&o, 0xCB, 0x6C);                        /* bit 5,h: A000? */
+    b2(&o, 0x28, 0xFB);                        /* jr z           */
+    io(&o, 0x26, 0x80);                        /* sound on, output off */
+    io(&o, 0x25, 0x00);
+    io(&o, 0x11, 0x80);
+    io(&o, 0x12, 0xF3);
+    io(&o, 0x13, 0xC1);
+    io(&o, 0x14, 0x87);
+    io(&o, 0x24, 0x77);
+    io(&o, 0x47, 0xFC);
+    if (model == GB_CONSOLE_COLOR)
+    {
+        /* the cartridge's own flag decides between a Color game and an original one */
+        io(&o, 0x4C, flag & 0x80 ? flag : 0x04);
+        io(&o, 0x6C, flag & 0x80 ? 0xFE : 0xFF);
+        io(&o, 0x68, 0x80);                    /* the background palettes white */
+        b2(&o, 0x3E, 0xFF);
+        b2(&o, 0x06, 64);
+        b2(&o, 0xE0, 0x69);
+        b1(&o, 0x05);
+        b2(&o, 0x20, 0xFB);
+    }
+    for (int i = 0; i < 6; i++) wait_cycles(&o, 45000);   /* the channel fades out: 0.7 s and more */
+    io(&o, 0x40, 0x91);                        /* the picture on */
+    wait_cycles(&o, PICTURE_CYCLES);
+    b2(&o, 0xE0, 0x04);                        /* the timer starts over */
+    /* from here to 0100 everything is counted: 20 before the wait's end, 27 after it */
+    wait_cycles(&o, TIMER_CYCLES - (model == GB_CONSOLE_COLOR ? 28 : 29));
+    io(&o, 0x25, 0xF3);                        /* 5 */
+    if (model == GB_CONSOLE_COLOR)
+    {
+        b3(&o, 0x01, 0x1180);                  /* af = 1180: 3 + 4 + 3 */
+        b1(&o, 0xC5);
+        b1(&o, 0xF1);
+        b3(&o, 0x01, 0x0000);                  /* bc, de, hl: 9 */
+        b3(&o, 0x11, 0xFF56);
+        b3(&o, 0x21, 0x000D);
+    }
+    else
+    {
+        b3(&o, 0x01, model == GB_CONSOLE_POCKET ? 0xFFB0 : 0x01B0);
+        b1(&o, 0xC5);
+        b1(&o, 0xF1);
+        b3(&o, 0x01, 0x0013);
+        b3(&o, 0x11, 0x00D8);
+        b3(&o, 0x21, 0x014D);
+    }
+    b3(&o, 0xC3, 0x00FE);                      /* 4 */
+    out[0xFE] = 0xE0;                          /* ldh (50),a: 3; the game's memory shows */
+    out[0xFF] = 0x50;
+}

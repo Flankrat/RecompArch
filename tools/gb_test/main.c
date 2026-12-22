@@ -8,11 +8,11 @@
  * sound units, timers, cartridge) must be byte-equal; every picture and all sound must be equal.
  *
  * Usage: recomparch_gb_test [--roms <folder>] [--instructions N] [--only text] [--model dmg|mgb|cgb]
- *            [--mooneye] [--speed] [--missed <file>] [--force-fault]
+ *            [--mooneye] [--speed] [--missed <folder>] [--force-fault]
  *   --mooneye      also report each program's own verdict (mooneye-test-suite's: `ld b,b` with
  *                  3 5 8 13 21 34 in B C D E H L means passed)
  *   --speed        then time compiled code and the interpreter alone, without comparing
- *   --missed       write the ROM addresses that ran uncompiled, for gb_recomp.py --entries
+ *   --missed       write each program's list of code that ran uncompiled (<folder>/<name>.txt)
  *   --force-fault  spoil one register once: the test must fail (checks the test itself)
  * Exit code: 0 when everything was equal. */
 #include "gb_exec.h"
@@ -175,14 +175,6 @@ static uint8_t* read_file(const char* folder, const char* name, size_t* size)
     return p;
 }
 
-typedef struct MissedOut { FILE* f; unsigned count; } MissedOut;
-static void on_missed(void* user, uint32_t bank, uint16_t addr)
-{
-    MissedOut* m = user;
-    m->count++;
-    if (m->f) fprintf(m->f, "%02x:%04x\n", bank, addr);
-}
-
 static double seconds(void)
 {
     struct timespec t;
@@ -205,7 +197,7 @@ static double time_run(GB_model_t model, const uint8_t* rom, size_t size, const 
 
 int main(int argc, char** argv)
 {
-    const char *roms = GB_TEST_ROMS, *only = NULL, *missed_file = NULL;
+    const char *roms = GB_TEST_ROMS, *only = NULL, *missed_dir = NULL;
     uint64_t instructions = 400000;
     GB_model_t model = GB_MODEL_DMG_B;
     bool mooneye = false, speed = false, fault = false;
@@ -215,7 +207,7 @@ int main(int argc, char** argv)
         if (!strcmp(argv[i], "--roms")) roms = v, i++;
         else if (!strcmp(argv[i], "--instructions")) instructions = strtoull(v, NULL, 10), i++;
         else if (!strcmp(argv[i], "--only")) only = v, i++;
-        else if (!strcmp(argv[i], "--missed")) missed_file = v, i++;
+        else if (!strcmp(argv[i], "--missed")) missed_dir = v, i++;
         else if (!strcmp(argv[i], "--mooneye")) mooneye = true;
         else if (!strcmp(argv[i], "--speed")) speed = true;
         else if (!strcmp(argv[i], "--force-fault")) fault = true;
@@ -223,7 +215,6 @@ int main(int argc, char** argv)
             model = !strcmp(v, "cgb") ? GB_MODEL_CGB_E : !strcmp(v, "mgb") ? GB_MODEL_MGB : GB_MODEL_DMG_B, i++;
         else { printf("unknown option %s\n", argv[i]); return 2; }
     }
-    FILE* mf = missed_file ? fopen(missed_file, "w") : NULL;
     int ran = 0, bad = 0, passed = 0;
     uint64_t total = 0;
     GbrStats sum = { 0 };
@@ -260,16 +251,19 @@ int main(int argc, char** argv)
         if (!r.failed && !r.done) compare_state(&r);
         const GbrStats* s = GbrExec_Stats(r.x);
         const uint64_t all = s->compiled + s->interp_ram + s->interp_rom + s->interp_event;
-        MissedOut m = { mf, 0 };
-        if (mf) fprintf(mf, "# %s\n", g->title);
-        GbrExec_Missed(r.x, on_missed, &m);
+        if (missed_dir)
+        {
+            char path[1024];
+            snprintf(path, sizeof path, "%s/%.*s.txt", missed_dir, (int)strlen(g->file) - 3, g->file);
+            if (retro_code_write_missed(GbrExec_Code(r.x), path) < 0) printf("  can't write %s\n", path);
+        }
         const GB_registers_t* q = GB_get_registers(r.b.gb);
         const bool ok = r.done && q->bc == 0x0305 && q->de == 0x080D && q->hl == 0x1522;
         printf("%s %s: %llu steps (%.0f %% asleep), %u pictures; of the instructions: compiled %.2f %%, RAM code %.2f %%, events %.2f %%, "
                "not found %.2f %% (%u places)%s\n",
                r.failed ? "FAIL" : "same", g->title, (unsigned long long)r.steps, 100.0 * s->waiting / (all + s->waiting), pictures,
                100.0 * s->compiled / all, 100.0 * s->interp_ram / all, 100.0 * s->interp_event / all,
-               100.0 * s->interp_rom / all, m.count, !mooneye ? "" : ok ? "; mooneye: passed" : "; mooneye: not passed");
+               100.0 * s->interp_rom / all, retro_code_missed_count(GbrExec_Code(r.x)), !mooneye ? "" : ok ? "; mooneye: passed" : "; mooneye: not passed");
         if (speed && !r.failed)
         {
             const double c = time_run(model, rom, size, g->code(), 600), p = time_run(model, rom, size, NULL, 600);
@@ -291,7 +285,6 @@ int main(int argc, char** argv)
         free(rom);
         fflush(stdout);
     }
-    if (mf) fclose(mf);
     const double all = (double)(sum.compiled + sum.interp_ram + sum.interp_rom + sum.interp_event) + 1e-9;
     printf("%d programs, %d different; %llu steps compared; of the instructions %.2f %% compiled (RAM code %.2f, events %.2f, not found %.2f)\n",
            ran, bad, (unsigned long long)total, 100.0 * sum.compiled / all, 100.0 * sum.interp_ram / all,

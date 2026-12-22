@@ -10,6 +10,7 @@
 #define RECOMP_GB_EXEC_H
 
 #include "gbr_abi.h"
+#include "../retro/retro_code.h"
 #include "gb.h"
 
 #ifdef __cplusplus
@@ -40,9 +41,9 @@ int GbrExec_Run(GbrExec* x, uint64_t max_instructions);
 
 const GbrStats* GbrExec_Stats(const GbrExec* x);
 
-/* ROM addresses that ran but weren't compiled: calls fn once per address where the interpreter
- * entered such code, for gb_recomp.py --entries. */
-void GbrExec_Missed(const GbrExec* x, void (*fn)(void* user, uint32_t bank, uint16_t addr), void* user);
+/* The compiled code's tables, and what ran without being compiled (retro_code_write_missed: for
+ * the next build, gb_recomp.py --missed) */
+RetroCode* GbrExec_Code(GbrExec* x);
 
 /* Tests: called between every two instructions, whoever runs them, with the processor's state
  * complete. Must not run the console. */

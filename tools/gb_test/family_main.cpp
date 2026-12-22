@@ -1,0 +1,353 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// recomparch_gb_family_test: the Game Boy family as the hub drives it, with a made-up hub: opening
+// a game file, pictures and sound coming out, buttons and settings going in, saves and their
+// backups, pause, reset and stop, the list of missed code, files that aren't games.
+// Usage: recomparch_gb_family_test [--play <rom.gb> [--library <file>] [--pictures N] [--shot <file.ppm>]]
+//   --play: runs one game file as fast as it goes and says what it did (for looking at a program)
+#include "gameboy/gb_console.h"
+#include "gameboy/gb_family.h"
+#include "retro/retro_family.h"
+
+#include <chrono>
+#include <cstdio>
+#include <cstdlib>
+#include <cstring>
+#include <filesystem>
+#include <fstream>
+#include <iterator>
+#include <map>
+#include <mutex>
+#include <string>
+#include <thread>
+#include <vector>
+
+namespace fs = std::filesystem;
+
+namespace
+{
+int s_checks = 0, s_failed = 0;
+void Check(bool ok, const char* what)
+{
+    s_checks++;
+    if (!ok) s_failed++, std::printf("FAILED: %s\n", what);
+}
+
+// ---- the made-up hub
+struct Hub
+{
+    std::mutex lock;
+    fs::path game;
+    std::map<std::string, std::string> settings;
+    RaPad pad{};
+    uint64_t pictures = 0, sound = 0, loud = 0;
+    uint32_t rate = 0, w = 0, h = 0;
+    std::vector<uint32_t> last;
+    std::string log;
+} s_hub;
+
+int Path(const RaHost*, RaPathKind kind, char* out, size_t n)
+{
+    fs::path p = s_hub.game;
+    if (kind == RA_PATH_SAVES) p /= "saves";
+    fs::create_directories(p);
+    std::snprintf(out, n, "%s", p.string().c_str());
+    return RA_OK;
+}
+const char* Setting(const RaHost*, const char* key)
+{
+    std::lock_guard g(s_hub.lock);
+    auto it = s_hub.settings.find(key);
+    return it == s_hub.settings.end() ? nullptr : it->second.c_str();
+}
+int Present(const RaHost*, const RaFrame* f)
+{
+    std::lock_guard g(s_hub.lock);
+    s_hub.pictures++;
+    s_hub.w = f->width;
+    s_hub.h = f->height;
+    s_hub.last.resize((size_t)f->width * f->height);
+    for (uint32_t y = 0; y < f->height; y++)
+        std::memcpy(&s_hub.last[(size_t)y * f->width], (const char*)f->pixels + (size_t)y * f->pitch, f->width * 4u);
+    return RA_OK;
+}
+int Audio(const RaHost*, const RaAudioBlock* b)
+{
+    std::lock_guard g(s_hub.lock);
+    s_hub.sound += b->frames;
+    s_hub.rate = b->rate;
+    for (uint32_t i = 0; i < b->frames * b->channels; i++) s_hub.loud += std::abs(((const int16_t*)b->samples)[i]) > 200;
+    return RA_OK;
+}
+int Pad(const RaHost*, uint32_t port, RaPad* out)
+{
+    std::lock_guard g(s_hub.lock);
+    if (port) return RA_ERR_ARGS;
+    *out = s_hub.pad;
+    return RA_OK;
+}
+int Rumble(const RaHost*, uint32_t, uint16_t, uint16_t) { return RA_OK; }
+void Log(const RaHost*, RaLogLevel, const char*, const char* text)
+{
+    std::lock_guard g(s_hub.lock);
+    s_hub.log += std::string(text) + "\n";
+}
+void Notice(const RaHost*, RaNoticeKind, const char*, const char* text) { Log(nullptr, RA_LOG_INFO, "", text); }
+
+RaHost MakeHost()
+{
+    RaHost h{};
+    h.struct_size = sizeof(h);
+    h.abi = RA_FAMILY_ABI;
+    h.path = Path;
+    h.setting = Setting;
+    h.present = Present;
+    h.audio_push = Audio;
+    h.pad = Pad;
+    h.rumble = Rumble;
+    h.log = Log;
+    h.notice = Notice;
+    return h;
+}
+const RaHost s_host = MakeHost();
+
+void Write(const fs::path& p, const std::vector<uint8_t>& d)
+{
+    fs::create_directories(p.parent_path());
+    std::ofstream(p, std::ios::binary).write((const char*)d.data(), (std::streamsize)d.size());
+}
+std::vector<uint8_t> Read(const fs::path& p)
+{
+    std::ifstream f(p, std::ios::binary);
+    return { std::istreambuf_iterator<char>(f), std::istreambuf_iterator<char>() };
+}
+
+// A small program of ours: shows the held buttons in the picture's scroll register and counts its
+// starts in the cartridge's kept memory (which is FF everywhere when new: the first start makes 0).
+std::vector<uint8_t> CounterGame()
+{
+    std::vector<uint8_t> rom(0x8000, 0);
+    static const uint8_t start[] = { 0x00, 0xC3, 0x50, 0x01 };
+    std::memcpy(&rom[0x100], start, sizeof(start));
+    rom[0x147] = 0x03;                                  // MBC1 + RAM + battery
+    rom[0x149] = 0x02;                                  // 8 KB of it
+    static const uint8_t code[] = {
+        0xF3, 0x3E, 0x0A, 0xEA, 0x00, 0x00,             // cartridge memory on
+        0x21, 0x00, 0xA0, 0x34,                         // count this start
+        0x3E, 0x80, 0xE0, 0x26, 0x3E, 0x77, 0xE0, 0x24, // a steady tone
+        0x3E, 0xFF, 0xE0, 0x25, 0x3E, 0xF0, 0xE0, 0x12, 0x3E, 0x00, 0xE0, 0x13, 0x3E, 0x87, 0xE0, 0x14,
+        0x3E, 0x10, 0xE0, 0x00,                         // loop: read the buttons (A B Select Start)
+        0xF0, 0x00, 0xF0, 0x00, 0xE6, 0x0F, 0xE0, 0x47, // held ones become the background's colours
+        0xEA, 0x01, 0xA0,                               // and are kept in A001
+        0x18, 0xEF,
+    };
+    std::memcpy(&rom[0x150], code, sizeof(code));
+    return rom;
+}
+
+struct Session
+{
+    RaGame* game = nullptr;
+    std::thread thread;
+    char error[512] = {};
+    const RaFamily* family = Gb_Family(RA_FAMILY_ABI);
+
+    bool Open(const fs::path& install, const std::string& library = "")
+    {
+        static std::string dir, lib;
+        dir = install.string();
+        lib = library;
+        RaGameInfo info{};
+        info.struct_size = sizeof(info);
+        info.game_id = "GB00000000";
+        info.console = "gb";
+        info.core = "core_gb";
+        info.install_dir = dir.c_str();
+        info.game_code_lib = lib.c_str();
+        if (!family->probe(&s_host, &info)) return false;
+        game = family->open(&s_host, &info, error, sizeof(error));
+        return game != nullptr;
+    }
+    void Start() { thread = std::thread([this] { family->start(game); }); }
+    void Stop()
+    {
+        family->stop(game);
+        if (thread.joinable()) thread.join();
+    }
+};
+
+uint64_t Pictures()
+{
+    std::lock_guard g(s_hub.lock);
+    return s_hub.pictures;
+}
+bool WaitPictures(uint64_t more)
+{
+    const uint64_t want = Pictures() + more;
+    for (int i = 0; i < 2000 && Pictures() < want; i++) std::this_thread::sleep_for(std::chrono::milliseconds(5));
+    return Pictures() >= want;
+}
+
+void Family()
+{
+    const fs::path root = fs::temp_directory_path() / "recomparch_gb_family_test";
+    fs::remove_all(root);
+    s_hub.game = root / "Counter";
+    const fs::path install = s_hub.game / "game" / "GB00000000", save = s_hub.game / "saves" / "Counter.sav";
+    Write(install / kRetroGameFile, CounterGame());
+
+    const RaFamily* f = Gb_Family(RA_FAMILY_ABI);
+    Check(f && !Gb_Family(RA_FAMILY_ABI + 1), "only this program's interface version");
+    RaGameInfo other{};
+    other.core = "core_gc_wii";
+    Check(f && !f->probe(&s_host, &other), "another console's game isn't its own");
+
+    s_hub.settings["gb.colours"] = "contrast";
+    Session s;
+    Check(s.Open(install), "opens a game file");
+    Check(f->state(s.game) == RA_STATE_STARTING, "open doesn't run it");
+    const auto t0 = std::chrono::steady_clock::now();
+    s.Start();
+    Check(WaitPictures(60), "pictures come");
+    const double took = std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count();
+    Check(took > 0.8, "at the console's speed, not faster");
+    {
+        std::lock_guard g(s_hub.lock);
+        Check(s_hub.w == 160 && s_hub.h == 144 && s_hub.rate == 48000, "the picture's size and the sound's rate");
+        Check(s_hub.sound > 40000 && s_hub.loud > 10000, "sound comes with them");
+        Check(s_hub.last[0] == 0xFF000000u, "nothing held: every shade black");   // (palette register 0F: colour 0 = 3)
+        s_hub.pad.connected = 1;
+        s_hub.pad.buttons = 0x1000 | 0x4000 | 0x0010 | 0x0020;   // A, B, Start, Select
+    }
+    WaitPictures(5);
+    {
+        std::lock_guard g(s_hub.lock);
+        Check(s_hub.last[0] == 0xFFFFFFFFu, "all four buttons held reach the game");
+        s_hub.settings["gb.colours"] = "night";
+    }
+    f->apply_settings(s.game);
+    WaitPictures(5);
+    {
+        std::lock_guard g(s_hub.lock);
+        Check(s_hub.last[0] == 0xFFDCEBFAu, "a new colour set while playing");
+    }
+    f->pause(s.game, 1);
+    std::this_thread::sleep_for(std::chrono::milliseconds(60));
+    const uint64_t held = Pictures();
+    std::this_thread::sleep_for(std::chrono::milliseconds(200));
+    Check(Pictures() == held && f->state(s.game) == RA_STATE_PAUSED, "pause holds it");
+    f->pause(s.game, 0);
+    Check(WaitPictures(3), "and lets it go on");
+    Check(Read(save).size() >= 0x2000 && Read(save)[0] == 0, "the save is written while playing, once it is quiet");
+    f->reset(s.game);
+    WaitPictures(5);
+    s.Stop();
+    Check(Read(save)[0] == 1, "reset starts the program again and keeps the cartridge's memory");
+    const std::vector<uint8_t> missed = Read(s_hub.game / kRetroMissedFile);
+    Check(std::string(missed.begin(), missed.end()).find("sm83 rom 150 0") != std::string::npos, "code that wasn't compiled is noted");
+    Check(!fs::exists(s_hub.game / "save_backups"), "no backup of a save there wasn't");
+
+    Session again;
+    Check(again.Open(install), "opens again");
+    again.Start();
+    WaitPictures(40);
+    again.Stop();
+    Check(Read(save)[0] == 2, "the save is loaded");
+    size_t backups = 0;
+    for (const auto& e : fs::directory_iterator(s_hub.game / "save_backups")) backups += Read(e.path())[0] == 1;
+    Check(backups == 1, "the save before this session is backed up, once");
+
+    // stopped while paused, before a picture, and twice
+    Session quick;
+    quick.Open(install);
+    quick.Start();
+    f->pause(quick.game, 1);
+    quick.Stop();
+    quick.family->stop(quick.game);
+    Check(Read(save)[0] >= 2, "stop while paused");
+
+    // files that aren't games
+    Session bad;
+    Write(root / "Bad" / kRetroGameFile, std::vector<uint8_t>(20, 7));
+    Check(!bad.Open(root / "Bad") && std::strstr(bad.error, "too small"), "a file too small to be a game");
+    Check(!bad.Open(root / "None") && std::strstr(bad.error, "can't be read"), "no file at all");
+    Write(root / "Odd" / kRetroGameFile, std::vector<uint8_t>(0x4321, 0xFF));
+    Session odd;
+    Check(odd.Open(root / "Odd"), "a file of an odd size full of nothing opens");
+    odd.Start();
+    WaitPictures(3);
+    odd.Stop();
+    fs::remove_all(root);
+}
+
+// A blank header twice isn't a multi-game cartridge (gb_console.c)
+void BlankHeader()
+{
+    std::vector<uint8_t> rom(0x80000, 0xFF);
+    static const uint8_t code[] = {
+        0x00, 0xC3, 0x50, 0x01,
+    };
+    static const uint8_t body[] = {
+        0x3E, 0x01, 0xEA, 0x00, 0x40, 0x3E, 0x02, 0xEA, 0x00, 0x20,   // bank 34 (hex 22)
+        0xFA, 0x00, 0x40, 0xE0, 0x80, 0x18, 0xFE,
+    };
+    std::memcpy(&rom[0x100], code, sizeof(code));
+    std::memcpy(&rom[0x150], body, sizeof(body));
+    rom[0x147] = 0x01;
+    rom[0x148] = 0x04;
+    rom[0x149] = 0x00;
+    for (int b = 0; b < 32; b++)
+        if (b) rom[(size_t)b * 0x4000] = (uint8_t)b;
+    const char* why = nullptr;
+    GbConsole* g = gb_console_new(rom.data(), rom.size(), nullptr, GB_CONSOLE_DMG, &why);
+    Check(g != nullptr, "a big home-made cartridge");
+    for (int i = 0; i < 3; i++) gb_console_run(g, 0);
+    Check(gb_console_peek(g, 0xFF80) == 2, "its banks are those of an ordinary cartridge (34 of 32 is bank 2)");
+    gb_console_free(g);
+}
+
+int Play(const char* file, const char* library, int pictures, const char* shot)
+{
+    const fs::path dir = fs::temp_directory_path() / "recomparch_gb_play";
+    fs::remove_all(dir);
+    s_hub.game = dir;
+    Write(dir / kRetroGameFile, Read(file));
+#ifdef _WIN32
+    _putenv_s("RECOMP_RETRO_FAST", "1");
+#else
+    setenv("RECOMP_RETRO_FAST", "1", 1);
+#endif
+    Session s;
+    if (!s.Open(dir, library)) { std::printf("%s\n", s.error); return 1; }
+    s.Start();
+    while ((int)Pictures() < pictures) std::this_thread::sleep_for(std::chrono::milliseconds(2));
+    s.Stop();
+    std::printf("%s%llu pictures, %u sound pairs, %llu of them loud\n", s_hub.log.c_str(), (unsigned long long)s_hub.pictures,
+                (unsigned)s_hub.sound, (unsigned long long)s_hub.loud);
+    if (shot)
+    {
+        std::ofstream f(shot, std::ios::binary);
+        f << "P6 " << s_hub.w << " " << s_hub.h << " 255\n";
+        for (uint32_t p : s_hub.last) f << (char)(p >> 16) << (char)(p >> 8) << (char)p;
+    }
+    fs::remove_all(dir);
+    return 0;
+}
+}   // namespace
+
+int main(int argc, char** argv)
+{
+    const char *play = nullptr, *library = "", *shot = nullptr;
+    int pictures = 600;
+    for (int i = 1; i + 1 < argc; i += 2)
+    {
+        if (!std::strcmp(argv[i], "--play")) play = argv[i + 1];
+        else if (!std::strcmp(argv[i], "--library")) library = argv[i + 1];
+        else if (!std::strcmp(argv[i], "--pictures")) pictures = std::atoi(argv[i + 1]);
+        else if (!std::strcmp(argv[i], "--shot")) shot = argv[i + 1];
+    }
+    if (play) return Play(play, library, pictures, shot);
+    Family();
+    BlankHeader();
+    std::printf("%d checks, %d failed\n", s_checks, s_failed);
+    return s_failed ? 1 : 0;
+}

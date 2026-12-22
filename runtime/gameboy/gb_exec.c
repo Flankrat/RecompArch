@@ -21,8 +21,10 @@ struct GbrExec
     GbrCtx c;               /* first: GbrCtx* and GbrExec* are the same address */
     GB_gameboy_t* gb;
     const GbrGame* game;
-    uint32_t* where;        /* per ROM byte: function << 12 | label, + 1; 0: not compiled there  */
-    uint8_t* missed;        /* one bit per ROM byte: the interpreter entered uncompiled code here */
+    RetroCode* code;        /* where compiled code is, and what was missed                        */
+    const RetroPiece* piece;        /* the running code is this piece of RAM code (NULL: ROM)     */
+    bool leave;             /* it wrote into itself, or mapped other RAM: back to the dispatcher  */
+    uint8_t* noted;         /* per RAM address: how often code there was noted as missed          */
     uint32_t rom0_bank, rom_bank;   /* the banks mapped when the running function was entered      */
     uint64_t left;          /* instructions still allowed in this GbrExec_Run */
     int picture;
@@ -31,8 +33,6 @@ struct GbrExec
     void (*on_instruction)(void* user, int compiled);
     void* user;
 };
-
-#define LABEL_BITS 12
 
 /* What GB_run and GB_cpu_run do when an instruction has ended (Core/gb.c, Core/sm83_cpu.c) */
 static inline void finish_instruction(GB_gameboy_t* gb)
@@ -67,6 +67,18 @@ static inline void fetch_known(GB_gameboy_t* gb, uint16_t pc, uint8_t value)
     gb->pc = (uint16_t)(pc + 1);
 }
 
+/* Code in RAM is read the ordinary way: which bus the byte comes over depends on where it is. Its
+ * bytes were compared when it was entered, and it is left when it writes over itself. */
+static inline void fetch(GbrExec* x, uint16_t pc, uint8_t value)
+{
+    if (likely(!x->piece)) fetch_known(x->gb, pc, value);
+    else
+    {
+        cycle_read(x->gb, pc);
+        x->gb->pc = (uint16_t)(pc + 1);
+    }
+}
+
 static int host_next(GbrCtx* c, uint16_t pc, uint8_t op)
 {
     GbrExec* x = (GbrExec*)c;
@@ -77,22 +89,31 @@ static int host_next(GbrCtx* c, uint16_t pc, uint8_t op)
     x->last_compiled = false;
     if (unlikely(gb->vblank_just_occured)) return 1;
     if (unlikely(needs_interpreter(gb))) return 1;
-    if (unlikely(gb->mbc_rom_bank != x->rom_bank || gb->mbc_rom0_bank != x->rom0_bank)) return 1;
+    if (unlikely(x->piece ? x->leave : gb->mbc_rom_bank != x->rom_bank || gb->mbc_rom0_bank != x->rom0_bank)) return 1;
     if (unlikely(x->left == 0)) return 1;
     x->left--;
     x->stats.compiled++;
     x->last_compiled = true;
     if ((gb->interrupt_enable & 0x10) && gb->ime) GB_timing_sync(gb);
-    fetch_known(gb, pc, op);
+    fetch(x, pc, op);
     if (unlikely(gb->hdma_on)) GB_hdma_run(gb);
     return 0;
 }
 
 /* The operand bytes: SameBoy has them read by the running instruction, after a colour Game Boy's
  * picture DMA may have moved the clock on, never after a sprite DMA started (that takes a write) */
-static void host_imm(GbrCtx* c, uint16_t pc, uint8_t value) { fetch_known(((GbrExec*)c)->gb, pc, value); }
+static void host_imm(GbrCtx* c, uint16_t pc, uint8_t value) { fetch((GbrExec*)c, pc, value); }
 static uint8_t host_rd(GbrCtx* c, uint16_t addr) { return cycle_read(((GbrExec*)c)->gb, addr); }
-static void host_wr(GbrCtx* c, uint16_t addr, uint8_t value) { cycle_write(((GbrExec*)c)->gb, addr, value); }
+static void host_wr(GbrCtx* c, uint16_t addr, uint8_t value)
+{
+    GbrExec* x = (GbrExec*)c;
+    cycle_write(x->gb, addr, value);
+    if (unlikely(x->piece != NULL))
+        /* into its own code (work RAM shows up twice, 2000 apart), another work RAM bank, or a
+         * cartridge register (it may map other cartridge RAM) */
+        x->leave |= retro_piece_holds(x->piece, addr) || retro_piece_holds(x->piece, addr ^ 0x2000) ||
+                    addr == 0xFF00 + GB_IO_SVBK || addr < 0x8000;
+}
 static void host_idle(GbrCtx* c) { cycle_no_access(((GbrExec*)c)->gb); }
 static void host_oam(GbrCtx* c, uint16_t addr)
 {
@@ -136,16 +157,10 @@ GbrExec* GbrExec_Create(GB_gameboy_t* gb, const GbrGame* game, const char** why)
     x->c.h = &s_host;
     x->gb = gb;
     x->game = game;
-    x->missed = calloc(gb->rom_size / 8 + 1, 1);
-    if (game)
-    {
-        x->where = calloc(gb->rom_size, sizeof *x->where);
-        if (x->where)
-            for (uint32_t f = 0; f < game->func_count; f++)
-                for (uint32_t i = 0; i < game->funcs[f].count && i < 1u << LABEL_BITS; i++)
-                    x->where[game->funcs[f].rom[i]] = (f << LABEL_BITS | i) + 1;
-    }
-    if (!x->missed || (game && !x->where))
+    x->noted = calloc(0x10000, 1);
+    x->code = game ? retro_code_new("sm83", game->funcs, game->func_count, game->pieces, game->piece_count)
+                   : retro_code_new("sm83", NULL, 0, NULL, 0);
+    if (!x->noted || !x->code)
     {
         GbrExec_Destroy(x);
         *why = "out of memory";
@@ -157,8 +172,8 @@ GbrExec* GbrExec_Create(GB_gameboy_t* gb, const GbrGame* game, const char** why)
 void GbrExec_Destroy(GbrExec* x)
 {
     if (!x) return;
-    free(x->where);
-    free(x->missed);
+    retro_code_free(x->code);
+    free(x->noted);
     free(x);
 }
 
@@ -173,6 +188,27 @@ static int64_t rom_offset(const GB_gameboy_t* gb, uint16_t pc)
     return (off < 0x4000) == (pc < 0x4000) ? (int64_t)off : -2;
 }
 
+static uint8_t peek(void* gb, uint32_t address) { return GB_safe_read_memory(gb, (uint16_t)address); }
+
+/* Notes RAM code the interpreter just entered, with the memory around it: from a little before
+ * (loops jump back) to the end of that RAM. A few times per address: other code may follow there. */
+static void note_ram(GbrExec* x, uint16_t pc)
+{
+    static const uint16_t areas[][2] = { { 0xA000, 0xBFFF }, { 0xC000, 0xDFFF }, { 0xFF80, 0xFFFE } };
+    if (x->noted[pc] >= 4) return;
+    x->noted[pc]++;
+    for (unsigned a = 0; a < 3; a++)
+        if (pc >= areas[a][0] && pc <= areas[a][1])
+        {
+            uint8_t bytes[RETRO_MAX_SNAPSHOT];
+            const uint32_t first = pc - areas[a][0] > 64 ? pc - 64u : areas[a][0];
+            uint32_t n = areas[a][1] + 1u - first;
+            if (n > sizeof bytes) n = sizeof bytes;
+            for (uint32_t i = 0; i < n; i++) bytes[i] = peek(x->gb, first + i);
+            retro_code_miss_ram(x->code, pc, 0, first, bytes, n);
+        }
+}
+
 int GbrExec_Run(GbrExec* x, uint64_t max_instructions)
 {
     GB_gameboy_t* gb = x->gb;
@@ -184,14 +220,19 @@ int GbrExec_Run(GbrExec* x, uint64_t max_instructions)
     {
         const int64_t off = rom_offset(gb, gb->pc);
         const bool event = needs_interpreter(gb) || gb->sgb || gb->cheat_enabled || gb->read_memory_callback;
-        if (!event && off >= 0 && x->where && x->where[off])
+        RetroEntry found = { 0 };
+        if (!event && x->game)
+            found = off >= 0 ? retro_code_find(x->code, (uint32_t)off, 0)
+                  : off == -1 ? retro_code_find_ram(x->code, gb->pc, 0, peek, gb) : found;
+        if (found.func)
         {
-            const uint32_t w = x->where[off] - 1;
+            x->piece = found.piece;
+            x->leave = false;
             x->rom_bank = gb->mbc_rom_bank;
             x->rom0_bank = gb->mbc_rom0_bank;
             x->stats.entered++;
             x->last_missed = false;
-            x->game->funcs[w >> LABEL_BITS].fn(&x->c, w & ((1u << LABEL_BITS) - 1));
+            ((GbrFn)found.func->fn)(&x->c, found.index);
             /* left between two instructions, or by a jump out of the function: either way the last
              * instruction is finished here if host_next hasn't done it */
             finish_instruction(gb);
@@ -202,12 +243,16 @@ int GbrExec_Run(GbrExec* x, uint64_t max_instructions)
             }
             continue;
         }
-        const bool missed = !event && off >= 0;
-        if (missed && !x->last_missed) x->missed[off >> 3] |= (uint8_t)(1u << (off & 7));
+        const bool missed = !event && off != -2;
+        if (missed && !x->last_missed)
+        {
+            if (off >= 0) retro_code_miss(x->code, (uint32_t)off, 0);
+            else note_ram(x, gb->pc);
+        }
         x->last_missed = missed;
         if (gb->halted || gb->stopped) x->stats.waiting++;
         else if (event) x->stats.interp_event++;
-        else if (missed) x->stats.interp_rom++;
+        else if (off >= 0) x->stats.interp_rom++;
         else x->stats.interp_ram++;
         x->left--;
         GB_cpu_run(gb);
@@ -222,12 +267,7 @@ int GbrExec_Run(GbrExec* x, uint64_t max_instructions)
 
 const GbrStats* GbrExec_Stats(const GbrExec* x) { return &x->stats; }
 
-void GbrExec_Missed(const GbrExec* x, void (*fn)(void* user, uint32_t bank, uint16_t addr), void* user)
-{
-    for (uint32_t off = 0; off < x->gb->rom_size; off++)
-        if (x->missed[off >> 3] >> (off & 7) & 1)
-            fn(user, off >> 14, (uint16_t)(off < 0x4000 ? off : 0x4000 + (off & 0x3FFF)));
-}
+RetroCode* GbrExec_Code(GbrExec* x) { return x->code; }
 
 void GbrExec_OnInstruction(GbrExec* x, void (*fn)(void* user, int compiled), void* user)
 {

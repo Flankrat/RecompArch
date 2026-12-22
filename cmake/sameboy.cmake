@@ -62,3 +62,8 @@ else()
     target_compile_options(recomp_sameboy INTERFACE $<$<COMPILE_LANGUAGE:C>:-std=gnu11>)
     target_link_libraries(recomp_sameboy INTERFACE m)
 endif()
+
+# The Game Boy family (runtime/gameboy) with the kit it shares (runtime/retro), for the program and
+# its tests: these need recomp_sameboy_core
+set(RECOMP_GAMEBOY_SOURCES runtime/gameboy/gb_exec.c runtime/gameboy/gb_console.c runtime/gameboy/gb_start.c
+    runtime/gameboy/gb_family.cpp runtime/retro/retro_code.c runtime/retro/retro_family.cpp)
