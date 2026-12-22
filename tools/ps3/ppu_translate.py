@@ -266,12 +266,26 @@ def write_function(f, start, starts, out):
         return f"ppu_{target:08X}(c)" if target in starts else f"ps3::Go(c, 0x{target:08X}u)"
 
     lines = []  # (address or None, text)
+    done = 0  # instructions not yet taken off the thread's budget
+
+    def pay():
+        nonlocal done
+        if done:
+            lines.append((None, f"c.budget -= {done};"))
+            done = 0
+
     if order[0] != start:
         lines.append((None, jump(start)))
     for k, at in enumerate(order):
         w, name, behind = f.word(at), code[at], at + 4
         test = f"if (ps3::BranchTaken(c, 0x{w:08X}u)) "
         falls = True
+        if at in labels:
+            pay()  # by those who come from above
+        first = len(lines)
+        done += 1
+        if name in ("b", "bc", "bclr", "bcctr", "sc", "tw", "twi", "td", "tdi", "mftb", "mfspr", None):
+            pay()
         if name is None:
             text = f"ps3::g_ppu_fault(c, 0x{at:08X}u, ps3::PpuFault::NotAnInstruction);"
         elif name in ("b", "bc"):
@@ -279,23 +293,25 @@ def write_function(f, start, starts, out):
             if w & 1 and target == behind:
                 text = ("" if sure else f"ps3::BranchTaken(c, 0x{w:08X}u); ") + f"c.lr = 0x{behind:08X}u;"
             elif w & 1:
-                text = f"PPU_CALL({call(target)}, 0x{behind:08X}u)"
+                text = f"{{ PPU_STOP_POINT PPU_CALL({call(target)}, 0x{behind:08X}u) }}"
                 text = text if sure else f"{test}{text} else c.lr = 0x{behind:08X}u;"
             else:
-                text = jump(target) if sure else f"{test}{{ {jump(target)} }}"
+                go = ("PPU_STOP_POINT " if target <= at else "") + jump(target)
+                text = f"{{ {go} }}" if sure and target <= at else go if sure else f"{test}{{ {go} }}"
                 falls = not sure
         elif name in ("bclr", "bcctr"):
             where = f"uint32_t(c.{'lr' if name == 'bclr' else 'ctr'}) & ~3u"
             sure = isa.always(w)
             if w & 1:
-                text = f"{{ const uint32_t to = {where}; PPU_CALL(ps3::Go(c, to), 0x{behind:08X}u) }}"
+                text = f"{{ const uint32_t to = {where}; if (to != 0x{behind:08X}u) PPU_STOP_POINT PPU_CALL(ps3::Go(c, to), 0x{behind:08X}u) }}"
                 text = text if sure else f"{test}{text} else c.lr = 0x{behind:08X}u;"
             else:
                 if name == "bclr":
                     text = "PPU_RETURN"
                 else:
                     cases = " ".join(f"case 0x{t:08X}u: {jump(t)}" for t in f.tables.get(at, ()))
-                    text = f"{{ switch ({where}) {{ {cases} }} PPU_JUMP({where}) }}" if cases else f"PPU_JUMP({where})"
+                    cases = f"switch (to) {{ {cases} }} " if cases else ""
+                    text = f"{{ const uint32_t to = {where}; if (to <= 0x{at:08X}u) PPU_STOP_POINT {cases}PPU_JUMP(to) }}"
                 text = text if sure else f"{test}{text}"
                 falls = not sure
         elif name == "sc":
@@ -304,8 +320,12 @@ def write_function(f, start, starts, out):
             text = f"if (ps3::TrapStrikesHere(c, 0x{w:08X}u)) ps3::g_ppu_fault(c, 0x{at:08X}u, ps3::PpuFault::Trap);"
         else:
             text = f"ps3::op_{name}(c, 0x{w:08X}u);"
-        lines.append((at, text))
+        if at in labels and len(lines) > first:  # what was paid just now belongs behind the label
+            lines[first:] = [(at, lines[first][1]), *lines[first + 1:], (None, text)]
+        else:
+            lines.append((at, text))
         if falls and (k + 1 == len(order) or order[k + 1] != behind):
+            pay()
             lines.append((None, jump(behind)))
     out.append(f"void ppu_{start:08X}(ps3::Ppu& c)\n{{")
     for at, text in lines:

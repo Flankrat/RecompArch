@@ -65,6 +65,7 @@ struct Ppu
     uint32_t reserved_address;
     uint8_t reserved_size; // 0: no reservation
     uint8_t* memory;       // where the console's address 0 lies; 4 GiB follow
+    int64_t budget;        // instructions the thread may still do before others get their turn (ppu_run.h)
     uint32_t next;         // the interpreter's place, and where a jump to an unknown address wants to go
 };
 

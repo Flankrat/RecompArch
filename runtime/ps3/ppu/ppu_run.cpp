@@ -23,6 +23,13 @@ void NoFault(Ppu&, uint32_t address, PpuFault fault)
     std::abort();
 }
 
+void MoreTime(Ppu& c) { c.budget = INT64_MAX / 2; }
+void NoNative(Ppu& c)
+{
+    std::fprintf(stderr, "PPU: a system library's function (%08X), but no system is there\n", c.next);
+    std::abort();
+}
+
 // Which C++ function an address has: one place per instruction over the span of the code
 std::vector<PpuFunction> s_functions;
 uint32_t s_first = 0;
@@ -89,6 +96,8 @@ struct Decoder
 
 void (*g_ppu_system_call)(Ppu&) = NoSystem;
 void (*g_ppu_fault)(Ppu&, uint32_t, PpuFault) = NoFault;
+void (*g_ppu_out_of_time)(Ppu&) = MoreTime;
+void (*g_ppu_native)(Ppu&) = NoNative;
 std::atomic<uint64_t> g_ppu_interpreted{ 0 };
 
 void AddPpuFunctions(const PpuFunctionEntry* entries, size_t count)
@@ -111,7 +120,8 @@ void AddPpuFunctions(const PpuFunctionEntry* entries, size_t count)
 PpuFunction FindPpuFunction(uint32_t address)
 {
     const uint32_t place = (address - s_first) / 4; // (below s_first: a huge number)
-    return place < s_functions.size() ? s_functions[place] : nullptr;
+    if (place < s_functions.size()) return s_functions[place];
+    return address >= kPpuNativeFirst && address <= kPpuNativeLast ? g_ppu_native : nullptr;
 }
 
 void GoNext(Ppu& c)
@@ -125,7 +135,8 @@ void InterpretNext(Ppu& c)
     static const Decoder decoder;
     uint32_t at = c.next;
     uint64_t done = 0;
-    const auto count = [&done] {
+    const auto count = [&c, &done] {
+        c.budget -= int64_t(done);
         g_ppu_interpreted.fetch_add(done, std::memory_order_relaxed);
         done = 0;
     };
@@ -138,10 +149,15 @@ void InterpretNext(Ppu& c)
         uint32_t target = 0;
         switch (m.flow)
         {
-        case Flow::None: m.work(c, i); at = behind; continue;
-        case Flow::Unknown: g_ppu_fault(c, at, PpuFault::NotAnInstruction); at = behind; continue;
+        case Flow::None:
+            if (IsReadingTime(i)) count();
+            m.work(c, i);
+            at = behind;
+            continue;
+        case Flow::Unknown: count(); g_ppu_fault(c, at, PpuFault::NotAnInstruction); at = behind; continue;
         case Flow::System: count(); g_ppu_system_call(c); at = behind; continue;
         case Flow::Trap:
+            count();
             if (TrapStrikesHere(c, i)) g_ppu_fault(c, at, PpuFault::Trap);
             at = behind;
             continue;
@@ -165,13 +181,15 @@ void InterpretNext(Ppu& c)
             go = BranchTaken(c, i);
             break;
         }
+        count();
+        if (go && target != behind && ((i & 1) || target <= at)) PPU_STOP_POINT // (the translator puts them at the same places)
         if (i & 1) c.lr = behind; // (whether it goes or not)
         if (!go) at = behind;
         else if (!(i & 1))
         {
             if (const PpuFunction f = FindPpuFunction(target))
             {
-                count();
+                c.next = target;
                 PPU_TAIL f(c);
             }
             at = target;
@@ -179,7 +197,6 @@ void InterpretNext(Ppu& c)
         else if (target == behind) at = behind; // how code asks where it is
         else
         {
-            count();
             Go(c, target);
             if (c.next != behind) return;
             at = behind;

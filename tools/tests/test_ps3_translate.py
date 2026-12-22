@@ -124,7 +124,7 @@ class FinderTest(unittest.TestCase):
         self.assertEqual(f.unresolved, {CODE + 4})
         with tempfile.TemporaryDirectory() as t:
             ppu_translate.translate(f.p, pathlib.Path(t))
-            self.assertIn("PPU_JUMP(uint32_t(c.ctr) & ~3u)", (pathlib.Path(t) / "ppu_code_0.cpp").read_text())
+            self.assertIn("const uint32_t to = uint32_t(c.ctr) & ~3u; if (to <= 0x00010004u) PPU_STOP_POINT PPU_JUMP(to)", (pathlib.Path(t) / "ppu_code_0.cpp").read_text())
 
 
 class ReaderTest(unittest.TestCase):
@@ -233,14 +233,17 @@ class WholeProgramTest(unittest.TestCase):
             run = ROOT / "runtime/ps3/ppu"
             subprocess.run([*CXX, "-std=c++20", "-O1", "-DPS3_TRANSLATED", f"-I{run}", "-o", str(t / "run"), str(ROOT / "tools/ps3_test/ppu_programs.cpp"),
                             str(run / "ppu_run.cpp"), *map(str, files)], check=True)
+            counted = set()
             for how in ([], ["--translated"]):
                 got = subprocess.run([str(t / "run"), str(elf), *how], capture_output=True, timeout=300)
                 self.assertEqual((got.stdout, got.returncode), (want.stdout, want.returncode), f"{name} {options} {how}")
-                interpreted = int(re.search(rb"interpreted (\d+)", got.stderr).group(1))
+                interpreted, count = map(int, re.search(rb"interpreted (\d+) counted (\d+)", got.stderr).groups())
+                counted.add(count)
                 if how:
                     self.assertLessEqual(interpreted, most_interpreted)
                 else:
                     self.assertGreater(interpreted, 100000)
+            self.assertEqual(len(counted), 1, "guest time is the same, translated or not")
 
     def test_flow(self):
         self.compare("flow", ["-O2"], 100)
