@@ -230,6 +230,9 @@ jobs:
       - name: recomparch_hw_test
         run: out/recomparch_hw_test
 
+      - name: recomparch_n3ds_test
+        run: out/recomparch_n3ds_test
+
       - name: recomparch_steam_test
         run: out/recomparch_steam_test
 
