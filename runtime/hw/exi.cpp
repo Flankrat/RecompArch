@@ -26,10 +26,12 @@
 #include "../input/gc_mapping.h"
 #include "../ios/disc.h"
 #include "../ios/ios.h"
+#include "../platform/utf8_path.h"
 #include "../cpu/cpu.h"
 #include "../kernel/memory.h"
 #include "../kernel/scheduler.h"
 #include "../log.h"
+#include "../notices.h"
 
 #include <algorithm>
 #include <array>
@@ -267,6 +269,12 @@ struct MemoryCard : EXIDevice
                             done.filename().string());
         }
         LogNotes(notes);
+        // (the log alone wouldn't tell the player why the game doesn't show a save that is there)
+        if (!folder.leftOut.empty())
+            Notice_Post(NoticeKind::Warning, "Memory card full",
+                        std::to_string(folder.leftOut.size()) + (folder.leftOut.size() == 1 ? " save isn't" : " saves aren't") +
+                            " on the card in slot " + slotName + ": it has no room. Nothing was deleted; the files are in " +
+                            PathToUtf8(folder.dir));
         LOG_INFO("memory card: slot {} holds {} saves ({} from .gci files) in {}", slotName, files.size(), fromFolder,
                  folder.dir.string());
     }
