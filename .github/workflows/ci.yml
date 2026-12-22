@@ -209,6 +209,11 @@ jobs:
       - name: recomparch_config_test
         run: out/recomparch_config_test
 
+      - name: recomparch_key_test
+        run: |
+          out/recomparch_key_test
+          out/recomparch_key_test_off   # as RECOMP_PLAYER_KEYS=OFF builds it
+
       - name: recomparch_gecko_test
         run: out/recomparch_gecko_test
 
@@ -285,6 +290,15 @@ jobs:
           out=$(build/${{ matrix.preset }}/cores/x360-build/recomparch_x360_check)
           echo "$out"
           echo "$out" | grep -q "ReXGlue SDK 0.15.0"
+
+      # ReXGlue as built here holds no key of the console (tools/fetch_cores.py cuts them out): the
+      # libraries and the tool that read an Xbox 360 executable, byte by byte
+      - name: No console key in the built ReXGlue
+        run: |
+          kit=build/${{ matrix.preset }}/cores/rexglue-install
+          python tools/tests/test_no_console_keys.py --built $(find $kit \( -name '*rexglue*' -o -name '*rexfilesystem*' \
+            -o -name '*rexkernel*' -o -name '*rexcodegen*' -o -name '*excrypt*' \) -type f \( -name '*.dll' -o -name '*.exe' \
+            -o -name '*.so*' -o -name '*.a' -o -name '*.lib' -o -name rexglue \))
 
       - name: recomparch_xbox_check
         run: build/${{ matrix.preset }}/cores/xbox-build/recomparch_xbox_check
