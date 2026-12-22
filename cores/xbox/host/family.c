@@ -54,6 +54,10 @@ typedef void (*xbox_ApuMixSink)(const int16_t *lr, int frames, int rate);
 void xbox_ApuSetMixSink(xbox_ApuMixSink sink);
 /* and where the kernel's log file goes (0008, kernel.h) */
 void xbox_KernelSetLogPath(const char *utf8_path);
+#ifdef RECOMP_XBOX_GPU_PROTOTYPE
+#include "../gpu/nv2a_vk.h"   /* drawing on the graphics card (prototype, RECOMP_XBOX_GPU=1) */
+ptrdiff_t xbox_GetMemoryOffset(void);
+#endif
 
 struct RaGame
 {
@@ -585,6 +589,16 @@ static int family_start(RaGame *game)
     s_main_tid = GetCurrentThreadId();
     /* every frame to the host's compositor, the window hidden; the final mix to its output */
     xbox_FramebufferSetPresentHook(present_hook, 1);
+#ifdef RECOMP_XBOX_GPU_PROTOTYPE
+    /* The finished picture is copied back into the game's framebuffer, so everything after it
+     * (this window path, the hub) stays as it is with the software rasteriser */
+    if (getenv("RECOMP_XBOX_GPU") && atoi(getenv("RECOMP_XBOX_GPU")) > 0) {
+        const int on = nv2a_vk_start((uint8_t *)xbox_GetMemoryOffset());
+        if (on) nv2a_vk_write_back(1);
+        s_host->log(s_host, on ? RA_LOG_INFO : RA_LOG_WARN, "xbox", on ? "graphics: drawn on the graphics card (prototype)"
+                                                                      : "graphics: no usable Vulkan 1.3; drawn by the processor");
+    }
+#endif
     xbox_ApuSetMixSink(mix_sink);
     /* xbox_kernel.log in the game's own folder (games\<Name>\), not the hub's (patch 0008; the
      * child's current folder is the hub's). Before the boot: the kernel opens it at its start. */

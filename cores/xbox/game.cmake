@@ -92,6 +92,14 @@ function(recomparch_xbox_game dir)
         "${host}/family.c"
         $<TARGET_OBJECTS:${app_name}_code>)
     target_compile_definitions(${app_name}_family PRIVATE RX_TITLE="${app_title}" RX_RELEASE="${release}")
+    # PROTOTYPE, off by default: the NV2A drawn on the graphics card (gpu/nv2a_vk.c; needs the
+    # toolkit patch 0021 and the Vulkan headers' folder, RECOMP_VULKAN_HEADERS; nothing is linked)
+    if(RECOMP_XBOX_GPU_PROTOTYPE)
+        target_sources(${app_name}_family PRIVATE "${CMAKE_CURRENT_FUNCTION_LIST_DIR}/gpu/nv2a_vk.c")
+        target_compile_definitions(${app_name}_family PRIVATE RECOMP_XBOX_GPU_PROTOTYPE)
+        target_include_directories(${app_name}_family PRIVATE "${RECOMP_VULKAN_HEADERS}"
+                                   "${XBOXRECOMP_DIR}/src/kernel" "${XBOXRECOMP_DIR}/src")
+    endif()
     # (family.h: RecompArch's family interface, MIT like this core)
     target_include_directories(${app_name}_family PRIVATE "${XBOXRECOMP_DIR}/include" "${RECOMPARCH_ROOT}/runtime/family" "${host}")
     target_link_libraries(${app_name}_family PRIVATE xboxrecomp d3d11 dxgi dxguid d3dcompiler ${RECOMP_XINPUT_LIB} winmm dbghelp)
