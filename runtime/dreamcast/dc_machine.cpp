@@ -1,0 +1,541 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// dc_machine.cpp: the clock, the order of events, interrupts, the address map, and the main
+// processor's own units (timers, transfers, serial port). See dc_machine.h.
+#ifdef __clang__
+#pragma STDC FENV_ACCESS ON         // the program chooses the PC's rounding here: nothing worked out beforehand or moved across that
+#endif
+#include "dreamcast/dc_machine.h"
+
+#include <algorithm>
+#include <cstdio>
+#include <cstring>
+
+#include "superh/sh4_interp.inc"
+
+static DcMachine& Of(ShCpu* cpu) { return *static_cast<DcMachine*>(static_cast<DcBusHead*>(cpu->user)); }
+
+// ---- the hooks of dc_bus.h
+uint32_t DcRead(ShCpu* cpu, uint32_t a, int size) { return Of(cpu).Read(a, size); }
+void DcWrite(ShCpu* cpu, uint32_t a, uint32_t v, int size) { Of(cpu).Write(a, v, size); }
+void DcSrWritten(ShCpu* cpu) { Of(cpu).attention = true; }     // (recompiled code returns by itself after these two)
+void DcSleep(ShCpu* cpu) { Of(cpu).sleeping = Of(cpu).attention = true; }
+
+void DcTrapa(ShCpu* cpu, uint32_t imm, uint32_t next_pc)
+{
+    Of(cpu).tra = imm << 2;
+    Of(cpu).expevt = 0x160;
+    sh4_enter_exception(cpu, next_pc, 0x100);
+}
+// The opcode a call into our own BIOS replacement lies behind (dc_bios.h); no SH-4 has it
+constexpr uint32_t HOST_CALL = 0xFFFD;
+void DcIllegal(ShCpu* cpu, uint32_t op, uint32_t pc, int in_slot)
+{
+    DcMachine& m = Of(cpu);
+    if (op == HOST_CALL && !in_slot && m.host_call)
+    {
+        cpu->pc = cpu->pr;                          // the call returns to its caller unless it decides otherwise
+        m.host_call(int((pc & DC_RAM_MASK) / 2));
+        m.attention = true;
+        return;
+    }
+    if (m.log)
+    {
+        char text[80];
+        std::snprintf(text, sizeof text, "illegal instruction %04X at %08X%s", op, pc, in_slot ? " in a delay slot" : "");
+        m.log(text);
+    }
+    m.expevt = in_slot ? 0x1A0 : 0x180;
+    sh4_enter_exception(cpu, in_slot ? pc - 2 : pc, 0x100);
+}
+void DcFpuOff(ShCpu* cpu, uint32_t pc, int in_slot)
+{
+    Of(cpu).expevt = in_slot ? 0x820 : 0x800;
+    sh4_enter_exception(cpu, in_slot ? pc - 2 : pc, 0x100);
+}
+// PREF on E0000000-E3FFFFFF sends one of the two 32-byte store queues; elsewhere it only warms the cache
+void DcPref(ShCpu* cpu, uint32_t a)
+{
+    if (a >> 26 != 0x38) return;
+    DcMachine& m = Of(cpu);
+    const uint32_t which = a >> 5 & 1, to = (m.qacr[which] & 0x1C) << 24 | (a & 0x03FFFFE0);
+    const uint8_t* q = m.store_queue + which * 32;
+    if (dc_is_ram(to)) std::memcpy(m.ram + (to & DC_RAM_MASK), q, 32);
+    else if ((to >> 26 & 7) == 4) m.Area4(to, q, 32);
+    else
+        for (int i = 0; i < 32; i += 4)
+        {
+            uint32_t v;
+            std::memcpy(&v, q + i, 4);
+            m.Write(to + i, v, 4);
+        }
+}
+
+// ---- making one
+DcMachine::DcMachine()
+    : ram_(0x1000000 + 16), vram(0x800000 + 16), sound_ram(0x200000 + 16), flash(0x20000, 0xFF), on_chip_ram(0x2000 + 16)
+{                                                   // (16 bytes more: an access may start on the last one)
+    ram = ram_.data();
+    cpu.user = static_cast<DcBusHead*>(this);
+    Reset();
+}
+
+void DcMachine::Reset()
+{
+    void* self = cpu.user;
+    cpu = ShCpu{};
+    cpu.user = self;
+    cpu.sr = SH_SR_MD | SH_SR_RB | SH_SR_BL | SH_SR_IMASK;
+    cpu.fpscr = SH_FPSCR_DN | 1;
+    cpu.pc = 0xA0000000;
+    std::fill(std::begin(due), std::end(due), DC_NEVER);
+    slice_end = 0;
+    sleeping = attention = false;
+    plain.clear();
+    plain[0x1F000030] = 0x040205C1;                 // which SH-4 this is
+    tra = expevt = intevt = ccr = mmucr = dmaor = 0;
+    qacr[0] = qacr[1] = 0;
+    icr = 0, tstr = 0, scif_control = 0;
+    for (auto& x : ipr) x = 0;
+    for (auto& x : timer) x = DcTimer();
+    for (auto& x : dma) x = DcDmaChannel();
+    std::fill(&irq_state[0], &irq_state[3], 0u);
+    std::fill(&irq_mask[0][0], &irq_mask[0][0] + 9, 0u);
+    std::fill(std::begin(sb), std::end(sb), 0u);
+    std::fill(std::begin(pvr), std::end(pvr), 0u);
+    pvr[0] = 0x17FD11DB, pvr[1] = 0x11;             // the graphics chip's name and version
+    pvr[0xCC / 4] = 0x00150104, pvr[0xD8 / 4] = 0x01060359, pvr[0xD0 / 4] = 0x100;     // 262 lines, about 60 a second
+    frame_start = 0;
+    field = frames = 0;
+    ta = DcTa();
+    unknown.clear();
+    ScheduleLine();
+}
+
+bool DcMachine::LoadRam(uint32_t addr, const void* data, size_t size)
+{
+    uint8_t* p = size <= 0x1000000 ? Ptr(addr, uint32_t(size)) : nullptr;
+    if (p) std::memcpy(p, data, size);
+    code_check_++;
+    return p;
+}
+uint8_t* DcMachine::Ptr(uint32_t a, uint32_t size)
+{
+    return dc_is_ram(a) && size <= 0x1000000 - (a & DC_RAM_MASK) ? ram + (a & DC_RAM_MASK) : nullptr;
+}
+
+void DcMachine::AddCode(const ShCode* code, unsigned count)
+{
+    for (unsigned i = 0; i < count; i++)
+    {
+        for (uint32_t k = 0; k < code[i].entry_count; k++) code_[code[i].entries[k]].push_back(uint32_t(pieces_.size()));
+        pieces_.push_back({&code[i], 0, false});
+    }
+}
+const ShCode* DcMachine::Native(uint32_t pc)
+{
+    const auto it = code_.find(pc);
+    if (it == code_.end()) return nullptr;
+    for (const uint32_t i : it->second)
+    {
+        Piece& p = pieces_[i];
+        if (p.checked != code_check_)
+        {
+            const uint32_t size = p.code->end - p.code->start;
+            const uint8_t* bytes = Ptr(p.code->start, size);
+            p.fits = bytes && sh_code_hash(bytes, size) == p.code->hash;
+            p.checked = code_check_;
+        }
+        if (p.fits) return p.code;
+    }
+    return nullptr;
+}
+
+// ---- time
+void DcMachine::Schedule(DcEvent e, uint64_t at)
+{
+    due[e] = at;
+    if (at < slice_end) Reslice();
+}
+// Something changed that may let an interrupt in: the processor stops at the next instruction, and
+// recompiled code at the next loop end or call (it only looks at the cycles)
+void DcMachine::Attend()
+{
+    slice_end = now();
+    cpu.cycles = 0;
+    attention = true;
+}
+// Something is due before the processor would have stopped by itself: stop it earlier. The time that
+// has passed stays the same; only the rest of the slice gets shorter.
+void DcMachine::Reslice()
+{
+    const uint64_t t = now(), next = std::max(t, *std::min_element(std::begin(due), std::end(due)));
+    if (next >= slice_end) return;
+    cpu.cycles = int32_t(next - t);
+    slice_end = next;
+}
+
+void DcMachine::Run(uint64_t until)
+{
+    const uint64_t host = sh4_host_fpu_enter(cpu.fpscr);
+    while (now() < until)
+    {
+        // everything that is due, the earliest first; equals in the order of DcEvent
+        for (;;)
+        {
+            const auto e = std::min_element(std::begin(due), std::end(due));
+            if (*e > now()) break;
+            *e = DC_NEVER;
+            Happen(int(e - std::begin(due)));
+        }
+        attention = false;
+        TakeInterrupt();
+        const uint64_t t = now(), next = std::min(until, *std::min_element(std::begin(due), std::end(due)));
+        if (sleeping)                               // nothing runs until the next event
+        {
+            slice_end = std::max(t + 1, next);
+            cpu.cycles = 0;
+            continue;
+        }
+        const uint64_t length = std::min<uint64_t>(next - t, 1u << 20);
+        cpu.cycles = int32_t(length);
+        slice_end = t + length;
+        while (cpu.cycles > 0 && !attention)
+        {
+            if (!code_.empty())
+            {
+                if (const ShCode* code = Native(cpu.pc))
+                {
+                    const uint32_t pc = cpu.pc;
+                    const int32_t before = cpu.cycles;
+                    code->run(&cpu);
+                    native_entries++;
+                    if (cpu.pc != pc || cpu.cycles != before) continue;
+                }
+            }
+            instructions += uint64_t(sh4_step(&cpu));
+        }
+    }
+    sh4_host_fpu_leave(host);
+}
+
+void DcMachine::Happen(int event)
+{
+    switch (event)
+    {
+    case DC_EV_LINE: Line(); break;
+    case DC_EV_TMU0: case DC_EV_TMU1: case DC_EV_TMU2: TimerSync(event - DC_EV_TMU0); TimerSchedule(event - DC_EV_TMU0); break;
+    case DC_EV_RENDER:
+        Raise(DC_IRQ_RENDER_VIDEO), Raise(DC_IRQ_RENDER_ISP), Raise(DC_IRQ_RENDER_TSP);
+        break;
+    case DC_EV_CH2:
+        dma[2].control |= 2, dma[2].count = 0;      // the transfer is done
+        sb[0x808 / 4] = 0;
+        Raise(DC_IRQ_CH2);
+        break;
+    case DC_EV_PVR_DMA: sb[0x1C18 / 4] = 0; Raise(DC_IRQ_PVR_DMA); break;
+    case DC_EV_MAPLE: sb[0xC18 / 4] = 0; Raise(DC_IRQ_MAPLE); break;
+    case DC_EV_G2_0: case DC_EV_G2_1: case DC_EV_G2_2: case DC_EV_G2_3:
+        sb[(0x1818 + (event - DC_EV_G2_0) * 0x20) / 4] = 0;
+        Raise(DC_IRQ_G2_0 + event - DC_EV_G2_0);
+        break;
+    default: break;                                 // (an ended DMAC transfer only needs the interrupt looked at)
+    }
+}
+
+// ---- interrupts
+void DcMachine::Raise(int irq)
+{
+    irq_state[irq >> 5] |= 1u << (irq & 31);
+    Attend();
+}
+
+bool DcMachine::TakeInterrupt()
+{
+    // the system chip has three wires; the processor sees them as levels 6, 4 and 2
+    int level = 0;
+    uint32_t code = 0;
+    auto offer = [&](int l, uint32_t c) { if (l > level) level = l, code = c; };
+    for (int wire = 0; wire < 3; wire++)            // mask[0]: the strongest
+        for (int r = 0; r < 3; r++)
+            if (irq_state[r] & irq_mask[wire][r]) offer(6 - wire * 2, 0x320 + uint32_t(wire) * 0x40);
+    for (int i = 0; i < 3; i++)
+        if ((timer[i].control & 0x120) == 0x120) offer(ipr[0] >> (12 - i * 4) & 15, 0x400 + uint32_t(i) * 0x20);
+    for (int i = 0; i < 4; i++)
+        if ((dma[i].control & 6) == 6) offer(ipr[2] >> 8 & 15, 0x640 + uint32_t(i) * 0x20);
+    if (scif_control & 0x80) offer(ipr[2] >> 4 & 15, 0x760);     // serial port: always ready to send
+    if (level <= int(cpu.sr >> 4 & 15) || (cpu.sr & SH_SR_BL && !sleeping)) return false;
+    sleeping = false;
+    interrupts++;
+    intevt = code;
+    sh4_enter_exception(&cpu, cpu.pc, 0x600);
+    attention = false;
+    return true;
+}
+
+// ---- the address map
+uint32_t DcMachine::Read(uint32_t a, int size)
+{
+    auto from = [&](const std::vector<uint8_t>& v, uint32_t at) {
+        uint32_t x = 0;
+        std::memcpy(&x, &v[at], size_t(size));
+        return x;
+    };
+    if (a >= 0xE0000000)
+    {
+        if (a >= 0xFC000000) return OnChipRead(a & 0x1FFFFFFF, size);
+        if (a < 0xE4000000)
+        {
+            uint32_t x = 0;
+            std::memcpy(&x, store_queue + std::min<uint32_t>(a & 63, 64 - uint32_t(size)), size_t(size));
+            return x;
+        }
+        return 0;                                   // the caches' and address tables' own memory
+    }
+    if (a >= 0x7C000000 && a < 0x80000000) return from(on_chip_ram, (a >> (ccr & 0x80 ? 13 : 1) & 0x1000) | (a & 0xFFF));
+    const uint32_t p = a & 0x1FFFFFFF;
+    switch (p >> 26)
+    {
+    case 0:
+        if (p >= 0x00800000 && p < 0x01000000) return from(sound_ram, p & 0x1FFFFF);
+        if (p >= 0x00200000 && p < 0x00240000) return from(flash, p & 0x1FFFF);
+        if (p >= 0x005F6000 && p < 0x005F8000) return SystemRead(p & 0x1FFC) >> (p & 3) * 8;
+        if (p >= 0x005F8000 && p < 0x005FA000) return PvrRead(p & 0x1FFC);
+        if (p == 0x00710000 || p == 0x00710004)     // the clock that runs on a battery, in two halves
+        {
+            const uint32_t seconds = clock_base + uint32_t(now() / DC_CLOCK);
+            return p & 4 ? seconds & 0xFFFF : seconds >> 16;
+        }
+        if (p >= 0x00700000 && p < 0x00710000) return plain[p & ~3u] >> (p & 3) * 8;     // the sound chip: only remembers, so far
+        break;
+    case 1:
+        if (!(p & 0x01000000)) return from(vram, p & 0x7FFFFF);
+        {
+            uint32_t x = 0;
+            for (int i = 0; i < size; i++) x |= uint32_t(vram[DcVram32(p + uint32_t(i))]) << i * 8;
+            return x;
+        }
+    case 3: { uint32_t x = 0; std::memcpy(&x, ram + (p & DC_RAM_MASK), size_t(size)); return x; }
+    case 7: return OnChipRead(p, size);
+    }
+    Unknown(p, false, 0);
+    return 0;
+}
+
+void DcMachine::Write(uint32_t a, uint32_t v, int size)
+{
+    auto to = [&](std::vector<uint8_t>& m, uint32_t at) { std::memcpy(&m[at], &v, size_t(size)); };
+    if (a >= 0xE0000000)
+    {
+        if (a >= 0xFC000000) OnChipWrite(a & 0x1FFFFFFF, v, size);
+        else if (a < 0xE4000000) std::memcpy(store_queue + std::min<uint32_t>(a & 63, 64 - uint32_t(size)), &v, size_t(size));
+        else if (a >> 24 == 0xF0) code_check_++;    // one line of the instruction cache
+        return;
+    }
+    if (a >= 0x7C000000 && a < 0x80000000) return to(on_chip_ram, (a >> (ccr & 0x80 ? 13 : 1) & 0x1000) | (a & 0xFFF));
+    const uint32_t p = a & 0x1FFFFFFF;
+    switch (p >> 26)
+    {
+    case 0:
+        if (p >= 0x00800000 && p < 0x01000000) return to(sound_ram, p & 0x1FFFFF);
+        if (p >= 0x005F6000 && p < 0x005F8000) return SystemWrite(p & 0x1FFC, v);
+        if (p >= 0x005F8000 && p < 0x005FA000) return PvrWrite(p & 0x1FFC, v);
+        if (p >= 0x00700000 && p < 0x00710000) { plain[p & ~3u] = v; return; }
+        break;
+    case 1:
+        if (!(p & 0x01000000)) return to(vram, p & 0x7FFFFF);
+        for (int i = 0; i < size; i++) vram[DcVram32(p + uint32_t(i))] = uint8_t(v >> i * 8);
+        return;
+    case 3: std::memcpy(ram + (p & DC_RAM_MASK), &v, size_t(size)); return;
+    case 4:                                         // single writes gather until 32 bytes are there
+    {
+        std::memcpy(gather_ + (p & 31), &v, size_t(std::min<uint32_t>(uint32_t(size), 32 - (p & 31))));
+        if ((p & 31) + uint32_t(size) >= 32) Area4(p & ~31u, gather_, 32);
+        return;
+    }
+    case 7: OnChipWrite(p, v, size); return;
+    }
+    Unknown(p, true, v);
+}
+
+void DcMachine::Unknown(uint32_t a, bool write, uint32_t v)
+{
+    if (unknown[a]++ || !log) return;
+    char text[80];
+    if (write) std::snprintf(text, sizeof text, "nothing takes a write of %08X to %08X (pc %08X)", v, a, cpu.pc);
+    else std::snprintf(text, sizeof text, "nothing answers a read of %08X (pc %08X)", a, cpu.pc);
+    log(text);
+}
+
+// ---- timers: worked out from the clock when somebody looks, not counted
+static uint64_t Tick(uint16_t control)              // processor cycles per count: 4, 16, 64, 256, 1024 of its 50 MHz bus
+{
+    const int k = control & 7;
+    return k < 5 ? 16ull << 2 * k : 0;
+}
+void DcMachine::TimerSync(int i)
+{
+    DcTimer& t = timer[i];
+    const uint64_t tick = Tick(t.control);
+    if (!(tstr >> i & 1) || !tick) { t.since = now(); return; }
+    uint64_t passed = (now() - t.since) / tick;
+    t.since += passed * tick;
+    if (passed > t.count)                           // ran below zero: starts again from the reload value
+    {
+        passed -= uint64_t(t.count) + 1;
+        t.control |= 0x100;
+        Attend();
+        t.count = t.reload - uint32_t(passed % (uint64_t(t.reload) + 1));
+    }
+    else
+        t.count -= uint32_t(passed);
+}
+void DcMachine::TimerSchedule(int i)
+{
+    const DcTimer& t = timer[i];
+    const uint64_t tick = Tick(t.control);
+    // (only when an interrupt is wanted: otherwise nobody needs to be told)
+    const bool wanted = (tstr >> i & 1) && tick && (t.control & 0x20);
+    Schedule(DcEvent(DC_EV_TMU0 + i), wanted ? t.since + (uint64_t(t.count) + 1) * tick : DC_NEVER);
+}
+
+// ---- the processor's own registers (addresses with the top three bits off)
+uint32_t DcMachine::OnChipRead(uint32_t a, int)
+{
+    if (a >= 0x1FD80008 && a < 0x1FD8002C)
+    {
+        const uint32_t i = (a - 0x1FD80008) / 12;
+        TimerSync(int(i));
+        const DcTimer& t = timer[i];
+        switch ((a - 0x1FD80008) % 12) { case 0: return t.reload; case 4: return t.count; default: return t.control; }
+    }
+    if (a >= 0x1FA00000 && a < 0x1FA00040)
+    {
+        const DcDmaChannel& d = dma[a >> 4 & 3];
+        switch (a & 12) { case 0: return d.source; case 4: return d.target; case 8: return d.count; default: return d.control; }
+    }
+    switch (a)
+    {
+    case 0x1F000010: return mmucr;
+    case 0x1F00001C: return ccr;
+    case 0x1F000020: return tra;
+    case 0x1F000024: return expevt;
+    case 0x1F000028: return intevt;
+    case 0x1F000038: return qacr[0];
+    case 0x1F00003C: return qacr[1];
+    case 0x1F800030: return (plain[a] & ~0x300u);   // port A: bits 8 and 9 say which cable: 0 = VGA
+    case 0x1FA00040: return dmaor;
+    case 0x1FD00000: return icr;
+    case 0x1FD00004: case 0x1FD00008: case 0x1FD0000C: return ipr[(a - 0x1FD00004) / 4];
+    case 0x1FD80004: return tstr;
+    case 0x1FE80008: return scif_control;
+    case 0x1FE80010: return 0x60;                   // serial port: everything sent, room for more
+    case 0x1FE8001C: return 0;
+    }
+    return plain[a];
+}
+
+void DcMachine::OnChipWrite(uint32_t a, uint32_t v, int)
+{
+    if (a >= 0x1FD80008 && a < 0x1FD8002C)
+    {
+        const int i = int(a - 0x1FD80008) / 12;
+        TimerSync(i);
+        DcTimer& t = timer[i];
+        switch ((a - 0x1FD80008) % 12)
+        {
+        case 0: t.reload = v; break;
+        case 4: t.count = v; break;
+        default: t.control = uint16_t((v & 0xFF) | (t.control & v & 0x100)); break;     // the underflow flag can only be cleared
+        }
+        Attend();
+        return TimerSchedule(i);
+    }
+    if (a >= 0x1FA00000 && a < 0x1FA00040)
+    {
+        const int i = int(a >> 4 & 3);
+        DcDmaChannel& d = dma[i];
+        switch (a & 12)
+        {
+        case 0: d.source = v; break;
+        case 4: d.target = v; break;
+        case 8: d.count = v & 0xFFFFFF; break;
+        default: d.control = (v & ~2u) | (d.control & v & 2); break;                    // "done" can only be cleared
+        }
+        return DmaTry(i);
+    }
+    switch (a)
+    {
+    case 0x1F000010: mmucr = v; if ((v & 1) && log) log("the program turned address translation on: not done yet"); return;
+    case 0x1F00001C: ccr = v & ~0x808u; if (v & 0x800) code_check_++; return;     // ("empty the caches" reads as 0)
+    case 0x1F000020: tra = v; return;
+    case 0x1F000024: expevt = v; return;
+    case 0x1F000028: intevt = v; return;
+    case 0x1F000038: qacr[0] = v; return;
+    case 0x1F00003C: qacr[1] = v; return;
+    case 0x1FA00040: dmaor = v; for (int i = 0; i < 4; i++) DmaTry(i); return;
+    case 0x1FD00000: icr = uint16_t(v); return;
+    case 0x1FD00004: case 0x1FD00008: case 0x1FD0000C: ipr[(a - 0x1FD00004) / 4] = uint16_t(v); Attend(); return;
+    case 0x1FD80004:
+        for (int i = 0; i < 3; i++) TimerSync(i);
+        tstr = uint8_t(v & 7);
+        for (int i = 0; i < 3; i++) timer[i].since = now(), TimerSchedule(i);
+        return;
+    case 0x1FE80008: scif_control = uint16_t(v); Attend(); return;
+    case 0x1FE8000C: if (serial) serial(uint8_t(v)); return;
+    }
+    plain[a] = v;
+}
+
+// A transfer the program starts by itself (channel 2 belongs to the graphics chip: Channel2). The
+// bytes move at once; "done" is told when the console would have finished.
+void DcMachine::DmaTry(int i)
+{
+    DcDmaChannel& d = dma[i];
+    if (!(dmaor & 1) || (d.control & 3) != 1 || (d.control >> 8 & 15) != 4) return;     // on, not done, "start by itself"
+    static const uint32_t sizes[8] = {8, 1, 2, 4, 32, 4, 4, 4};
+    const uint32_t size = sizes[d.control >> 4 & 7];
+    const uint64_t units = d.count ? d.count : 0x1000000;
+    auto step = [&](uint32_t mode) { return mode == 1 ? size : mode == 2 ? 0u - size : 0u; };
+    const uint32_t s = step(d.control >> 12 & 3), t = step(d.control >> 14 & 3), part = std::min(size, 4u);
+    for (uint64_t k = 0; k < units; k++, d.source += s, d.target += t)
+        for (uint32_t o = 0; o < size; o += part) DcWrite(&cpu, d.target + o, DcRead(&cpu, d.source + o, int(part)), int(part));
+    d.count = 0;
+    d.control |= 2;
+    Schedule(DC_EV_DMAC, now() + units * 8);
+}
+
+// ---- the disc and our own system calls
+// Rough: the arm needs 20 to 200 ms depending on how far it goes, then about 1.8 MB a second arrive.
+uint32_t DcMachine::DiscTime(uint32_t sector, uint32_t count) const
+{
+    const uint64_t far = sector > disc_head ? sector - disc_head : disc_head - sector;
+    const uint64_t seek = far ? DC_CLOCK / 50 + far * (DC_CLOCK * 9 / 50) / 549150 : 0;
+    return uint32_t(std::min<uint64_t>(seek + uint64_t(count) * (DC_CLOCK / 880), 0xFFFFFFFF));
+}
+
+DcBiosHost DcMachine::BiosHost()
+{
+    DcBiosHost h;
+    h.m = this;
+    h.ram = [](void* m, uint32_t addr, uint32_t size) { return static_cast<DcMachine*>(m)->Ptr(addr, size); };
+    h.disc_tracks = [](void* m, DcTrack* out, int max) {
+        const DcDisc* d = static_cast<DcMachine*>(m)->disc;
+        if (!d) return 0;
+        for (int i = 0; i < max && i < int(d->tracks.size()); i++) out[i] = d->tracks[size_t(i)];
+        return int(d->tracks.size());
+    };
+    h.disc_read = [](void* m, uint32_t sector, uint32_t count, uint8_t* out) {
+        DcMachine& x = *static_cast<DcMachine*>(m);
+        if (!x.disc || !x.disc->Read(sector, count, out)) return 0;
+        x.disc_head = sector + count;
+        return 1;
+    };
+    h.now = [](void* m) { return static_cast<DcMachine*>(m)->now(); };
+    h.disc_ready_at = [](void* m, uint32_t sector, uint32_t count) { return static_cast<DcMachine*>(m)->DiscTime(sector, count); };
+    h.flash = flash.data();
+    h.leave_game = [](void* m, int reason) {
+        DcMachine& x = *static_cast<DcMachine*>(m);
+        if (x.leave_game) x.leave_game(reason);
+    };
+    return h;
+}

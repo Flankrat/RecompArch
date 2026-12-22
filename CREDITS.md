@@ -336,6 +336,9 @@ documentation.
   (MIT): planned base of the N64 support.
 - [Cemu](https://github.com/cemu-project/Cemu) (MPL-2.0): Wii U GX2 / Cafe OS reference
   (planned).
+- [KallistiOS](https://github.com/KallistiOS/KallistiOS) (KOS License, BSD-like): the open-source
+  Dreamcast library. Its headers are the reference for what the hardware's registers mean
+  (runtime/dreamcast); no code is taken from it.
 - Delfinovin: GameCube adapter to XInput
   bridge supported without admin rights (planned).
 
