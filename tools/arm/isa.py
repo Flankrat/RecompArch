@@ -387,8 +387,8 @@ def _decode_thumb(h, arch):
         cond = h >> 8 & 15
         if cond == 15:
             return Insn('SVC', imm=h & 0xFF, **f)
-        if cond == 14:
-            return None
+        if cond == 14:          # UDF, which programs stop themselves with. (Only for ARMv7 so far: see test_arm_isa)
+            return Insn('UNDEF', flow='exception', regular=False, **f) if 'THUMB2' in arch else None
         return Insn('B', cond=cond, flow='jump', target=signed(h & 0xFF, 8) * 2, **f)
     kind = h >> 11 & 3
     if kind == 0:

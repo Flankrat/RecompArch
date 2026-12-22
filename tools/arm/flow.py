@@ -658,11 +658,11 @@ class Finder:
         after = history[-1][0] + history[-1][1].size
         for k in range(len(history) - 1, -1, -1):
             _, insn, _ = history[k]
-            if insn.op == 'LDR' and insn.rn != PC and insn.cond == ALWAYS:
+            if insn.op == 'LDR' and insn.rn != PC and insn.cond == ALWAYS or insn.op in ('TBB', 'TBH') and insn.rn == PC:
                 break
         else:
             return None
-        where, register, step = k, insn.rm, 1 if insn.shift else insn.mem.size
+        where, register, step = k, insn.rm, 1 if insn.shift or insn.op in ('TBB', 'TBH') else insn.mem.size
         if insn.rm is None:         # (Thumb: ADD r, PC; LDRH r, [r, #n]: the register before the ADD counts the table's bytes)
             for where in range(k - 1, -1, -1):
                 add = history[where][1]

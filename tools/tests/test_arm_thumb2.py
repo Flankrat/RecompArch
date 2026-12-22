@@ -530,6 +530,27 @@ class ItTest(unittest.TestCase):
         f = self.walk(0x4601, 0x9101, 0x2801, 0xD805, 0x9901, 0xE8DF, 0xF001, 0x0201, 0x4770, 0x4770)
         self.assertEqual(f.tables, {0x100A: [0x1010, 0x1012]})
 
+    def test_table_without_a_comparison(self):
+        """The author ruled the other cases out (__builtin_unreachable), so only the table says where it ends"""
+        # tbb [pc,r0]; .byte 2,4,2,0; case 0: movs r0,#1; bx lr; case 1: movs r0,#2; bx lr
+        f = self.walk(0xE8DF, 0xF000, 0x0402, 0x0002, 0x2001, 0x4770, 0x2002, 0x4770)
+        self.assertEqual((f.tables, f.unknown), ({0x1000: [0x1008, 0x100C]}, set()))
+        self.assertEqual(f.data, {0x1004, 0x1006})          # (the table's bytes are data: no function begins there)
+
+    def test_a_call_in_a_block_may_not_be_made(self):
+        """Nonsense behind a call: it never comes back. Behind a call under IT's condition the code must go on"""
+        nonsense = 0xB600, 0
+        f = self.walk(0xBF00, 0xF000, 0xF802, *nonsense, 0x4770, 0x4770)         # nop; bl 100a
+        self.assertEqual((f.lost, f.bad), ({0x1002}, {}))
+        f = self.walk(0xBF18, 0xF000, 0xF802, *nonsense, 0x4770, 0x4770)         # it ne; blne 100a
+        self.assertEqual((f.lost, set(f.bad)), (set(), {0x1006}))
+
+    def test_a_trap_ends_a_path_unless_it_is_conditional(self):
+        f = self.walk(0x2000, 0xDEFE)                       # movs r0,#0; udf #254
+        self.assertEqual((sorted(f.code), f.bad, f.next(0x1002)), ([0x1000, 0x1002], {}, None))
+        f = self.walk(0xBF18, 0xDEFE, 0x4770)               # it ne; udfne #254; bx lr
+        self.assertEqual((sorted(f.code), f.bad, f.next(0x1002)), ([0x1000, 0x1002, 0x1004], {}, 0x1004))
+
 
 class RegisterTest(unittest.TestCase):
     def check(self, pieces, reads, writes):

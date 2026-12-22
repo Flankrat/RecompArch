@@ -174,7 +174,9 @@ class Programs(unittest.TestCase):
             f.write('#include <stdio.h>\n#include <stdint.h>\nuint32_t test_main(uint32_t);\nint main(void) {'
                     + ''.join(f'printf("%u\\n", test_main({s}u));' for s in SEEDS) + '}\n')
         cc = [c for c in self.cxx if c != '--driver-mode=g++'] + ['-x', 'c']
-        run(cc + ['-O1', '-ffp-contract=off', '-fno-builtin', '-w', main, os.path.join(PROGRAMS, name), '-o', exe], name)
+        # (the program brings its own memcpy and memset, and so does Windows' C library: other names here)
+        names = ['-Dmemcpy=our_memcpy', '-Dmemset=our_memset']
+        run(cc + ['-O1', '-ffp-contract=off', '-fno-builtin', '-w', *names, main, os.path.join(PROGRAMS, name), '-o', exe], name)
         return [int(v) for v in run([exe], name).split()]
 
     def check(self, name, variants):
