@@ -7,6 +7,7 @@
 //   recomparch_config_test     prints PASS/FAIL per check; exit code 1 if any failed
 #include "config.h"
 #include "app_info.h"
+#include "consoles.h"
 #include "family/family_settings.h"
 
 #include <cstdio>
@@ -54,6 +55,33 @@ static bool SamePath(const std::string& a, const fs::path& b)
 // ---- round trips (relicense unit B6): every setting survives Config_Text -> Config_ParseText,
 // the read rules of each key (clamps, value names, old keys) and the line format other readers
 // rely on (the Android app, tools/build_game_code.py). Written from the B6 interface note.
+
+// ---- the table of consoles (runtime/consoles.h)
+static void ConsoleTable()
+{
+    const bool built[] = { AppInfo::kHasGameCube, AppInfo::kHasWii, AppInfo::kHasXbox360, AppInfo::kHasXbox };
+    const char* const ids[] = { "gc", "wii", "x360", "xbox" };
+    const char* const names[] = { "GameCube", "Wii", "Xbox 360", "Xbox" };
+    size_t want = 0;
+    for (int i = 0; i < 4; i++)
+    {
+        want += built[i];
+        const ConsoleInfo* c = Console_Find(ids[i]);
+        // only this program's consoles, found by id and by name
+        CHECK((c != nullptr) == built[i]);
+        CHECK(c == Console_ByName(names[i]));
+        CHECK(Console_Name(ids[i]) == (built[i] ? names[i] : ids[i]));
+        // a console family's row leads to its settings rows, and the other way round
+        if (c && *c->family) CHECK(FamilySettings_ForId(c->family) && FamilySettings_ForConsole(c->id) == FamilySettings_ForId(c->family));
+    }
+    CHECK(Consoles_Count() == want);
+    for (size_t i = 1; i < Consoles_Count(); i++) CHECK(std::string(Consoles_At(i - 1).name) < Consoles_At(i).name);
+    size_t tables = 0;
+    const FamilySettingsTable* t = FamilySettings_Tables(tables);
+    for (size_t i = 0; i < tables; i++)
+        if (const ConsoleInfo* c = Console_Find(t[i].console)) CHECK(std::string(c->name) == t[i].name);
+    CHECK(Console_Name(nullptr).empty() && Console_Name("other") == "other" && !Console_Find("other") && !Console_ByName(""));
+}
 
 // Every member of two Configs equal; the names of the ones that differ go to out
 static bool SameConfig(const Config& x, const Config& y, std::string& out)
@@ -846,6 +874,7 @@ int main()
         CHECK(g_config.shaderMode == 2);
     }
 
+    ConsoleTable();
     RoundTrips(tmp);
     UnpinnedRules(tmp);
     GoldenDefaults();

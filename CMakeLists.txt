@@ -442,8 +442,9 @@ if(WIN32 OR LINUX)
                                                   RUNTIME_OUTPUT_DIRECTORY_RELEASE ${RECOMP_OUT_DIR})
 
     # recomparch_config_test: checks that config.ini paths keep the program folder portable
-    # (relative inside the folder, tools/config_test)
-    add_executable(recomparch_config_test tools/config_test/main.cpp runtime/config.cpp runtime/family/family_settings.cpp)
+    # (relative inside the folder, tools/config_test); also the table of consoles (runtime/consoles.h)
+    add_executable(recomparch_config_test tools/config_test/main.cpp runtime/config.cpp runtime/family/family_settings.cpp
+                                          runtime/consoles.cpp)
     target_include_directories(recomparch_config_test PRIVATE runtime)
     if(MSVC_FRONTEND)
         target_compile_options(recomparch_config_test PRIVATE /EHsc /utf-8 /std:c++latest)

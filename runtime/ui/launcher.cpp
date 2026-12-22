@@ -12,6 +12,7 @@
 #include "ui_shot.h"
 #include "ui_console.h"
 #include "../config.h"
+#include "../consoles.h"
 #include "../external.h"
 #include "../gecko/gecko.h"
 #include "../install/install.h"
@@ -2824,8 +2825,8 @@ void OpenBuildAll(State& st)
     // Xbox and Xbox 360 ones a recipe here knows too (their libraries are built the same way;
     // batch 10)
     for (const GameListEntry& e : st.list)
-        if (e.data.empty() && !e.image.empty() && !e.id.empty() &&
-            (e.console == "GameCube" || e.console == "Wii" || ((e.console == "Xbox" || e.console == "Xbox 360") && e.release)))
+        if (const ConsoleInfo* c = Console_ByName(e.console);
+            c && e.data.empty() && !e.image.empty() && !e.id.empty() && (!*c->family || e.release))
             found.push_back(BuildQueue_NotInstalled(e.image, e.id, e.title, GameFolder_InstallDir(e.id, st.gameDir, e.title)));
     st.buildAllFind = std::thread([&st, found]() mutable {
         BuildQueue_CheckStamps(found);

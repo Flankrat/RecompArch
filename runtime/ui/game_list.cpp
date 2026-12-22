@@ -2,6 +2,7 @@
 // The hub's game list: a sortable table or a grid of tiles (game_list.h).
 #include "game_list.h"
 #include "game.h"
+#include "../consoles.h"
 #include "../cpu/game_dll.h"
 #include "../external.h"
 #include "../install/releases.h"
@@ -34,7 +35,8 @@ static std::string Utf8Name(const std::filesystem::path& p)
 // its banner / icon (game_art.h, or the one made next to its code)
 static std::string PictureOf(const GameListEntry& e)
 {
-    if (g_config.gameCovers && (e.console == "GameCube" || e.console == "Wii"))
+    const ConsoleInfo* console = Console_ByName(e.console);
+    if (g_config.gameCovers && console && *console->covers)
     {
         // as Dolphin's game list: a custom cover first, then GameTDB's under the disc's own ID
         if (!e.customCover.empty()) return "file:" + Utf8Name(e.customCover);
@@ -75,15 +77,10 @@ namespace fs = std::filesystem;
 
 namespace
 {
-// The name players know a console by, from the recipe's console folder (game.h)
-const char* ConsoleName(const GameInfo* g)
+// The name players know a game's console by (consoles.h)
+std::string ConsoleName(const GameInfo* g)
 {
-    if (!g || !g->console) return "";
-    if (!strcmp(g->console, "gc")) return "GameCube";
-    if (!strcmp(g->console, "wii")) return "Wii";
-    if (!strcmp(g->console, "x360")) return "Xbox 360";
-    if (!strcmp(g->console, "xbox")) return "Xbox";
-    return g->console;
+    return g ? Console_Name(g->console) : std::string();
 }
 
 // Discs without a recipe (experimental games, local_games.h) that we have built and run in
@@ -106,10 +103,7 @@ namespace
 // A colour per console for its badge, so a long list is easy to scan
 ImVec4 ConsoleColor(const std::string& console)
 {
-    if (console == "GameCube") return ImVec4(0.55f, 0.45f, 0.85f, 1);
-    if (console == "Wii") return ImVec4(0.45f, 0.75f, 0.95f, 1);
-    if (console == "Xbox 360") return ImVec4(0.50f, 0.85f, 0.35f, 1);
-    if (console == "Xbox") return ImVec4(0.30f, 0.65f, 0.30f, 1);
+    if (const ConsoleInfo* c = Console_ByName(console)) return ImVec4(c->color[0], c->color[1], c->color[2], 1);
     return ImVec4(0.7f, 0.7f, 0.7f, 1);
 }
 
@@ -246,8 +240,8 @@ std::vector<GameListEntry> GameList_Build(const std::vector<fs::path>& installs,
         if (e.title.empty()) e.title = !img.title.empty() ? img.title : Utf8Name(img.path.stem());
         e.region = e.release ? e.release->name : RegionOf(e.id);
         e.console = g ? ConsoleName(g)
-                      : e.id.size() == 6 ? (e.id[0] == 'R' || e.id[0] == 'S' ? "Wii" : "GameCube")
-                      : e.id.size() == 8 ? "Xbox" : "";
+                      : e.id.size() == 6 ? Console_Name(e.id[0] == 'R' || e.id[0] == 'S' ? "wii" : "gc")
+                      : e.id.size() == 8 ? Console_Name("xbox") : "";
         // a GameCube or Wii disc no recipe knows installs as an experimental game
         // (local_games.h), unless we have tested it; an Xbox one (its ID is the 8-digit title
         // ID, Install_GameId) can't: only the Xbox games with a recipe have a program
