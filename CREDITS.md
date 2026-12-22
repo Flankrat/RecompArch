@@ -267,7 +267,7 @@ a busy PC) change xboxrecomp's own files (MIT);
 `src/apu/apu_core.c`, which comes from xemu, so those patches are under LGPL-2.1-or-later like
 the file they change.
 The patches in `cores/x360/patches/rexglue/` are changes to ReXGlue's files and stay under
-ReXGlue's licence, BSD-3-Clause (written by RecompArch's contributors and offered upstream):
+ReXGlue's licence, BSD-3-Clause (written by RecompArch's contributors):
 `0001-gpu-frame-export-hand-each-title-frame-to-the-host-p.patch` (the frame export: each
 title frame handed to the host program as a shared Direct3D 12 image),
 `0002-gpu-frame-export-vulkan-frames-and-the-host-s-graphics.patch` (the same for Vulkan, into
@@ -283,14 +283,19 @@ copied through memory when the Vulkan device can share neither images nor semaph
 `0040-gpu-frame-export-AHardwareBuffer-targets-on-Android.patch` (images the host provides as
 Android AHardwareBuffers, and frames through memory when shared images can't be made),
 `0050-build-MinGW-w64-clang-for-x86_64-w64-mingw32-with-libc.patch` (the SDK built for
-x86_64-w64-mingw32 with libc++, so it ships without Visual Studio's C++ library) and
+x86_64-w64-mingw32 with libc++, so it ships without Visual Studio's C++ library),
 `0060-build-one-shared-C-runtime-rexcxx-for-MinGW-w64.patch` (one shared C++ runtime,
 rexcxx.dll: libc++, libunwind and ReXGlue's host allocator together, used by every DLL and
-program instead of a static libc++ in each).
+program instead of a static libc++ in each) and
+`0070-xex-hold-no-console-keys-read-only-images-that-are-not-encrypted.patch` (the SDK holds no
+key of a console and reads only executables that aren't encrypted; `tools/fetch_cores.py` cuts
+the key tables out of the source first).
 
 The launcher's reader of Xbox and Xbox 360 discs (runtime/install/xbox_disc.cpp: the XDVDFS
 file system, XEX2 and XBE headers for the title ID) is written for RecompArch from public
-descriptions of those formats.
+descriptions of those formats. So is `runtime/install/xex_plain.cpp`, which stores an encrypted
+`default.xex` decrypted with the key file the player supplies; for the layout of the image data it
+follows ReXGlue's `src/filesystem/xex.cpp` (BSD-3-Clause) without its code.
 
 ### Game Boy and Game Boy Color (in development, `runtime/gameboy/`, `tools/gameboy/`)
 

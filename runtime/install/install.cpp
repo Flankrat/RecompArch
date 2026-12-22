@@ -6,6 +6,7 @@
 #include "xbox_disc.h"
 #include "../platform/sha1.h"
 #include "wii_key.h"
+#include "xex_plain.h"
 #include "file_names.h"
 
 #include <nod.h>
@@ -53,7 +54,7 @@ using OwnedDiscHandle = std::unique_ptr<NodHandle, DiscHandleReleaser>;
 std::string LastDiscLibraryMessage()
 {
     const char* message = nod_error_message();
-    return message && *message ? message : "nod did not say why";
+    return message && *message ? PlayerKey_ShownError(message) : "nod did not say why";
 }
 
 // A path as UTF-8, for messages (path::string() can throw on Windows for some names)
@@ -301,6 +302,14 @@ InstallResult InstallXbox(const fs::path& image, const fs::path& dest, InstallPr
     if (rel->titleId == 0)
         fprintf(stderr, "note: the recipe of %s %s lists no title ID yet; taking title %s to be that game\n", rel->gameId, rel->name,
                 XboxDisc_TitleHex(t.titleId).c_str());
+    // an encrypted Xbox 360 program is stored decrypted, with the player's key (xex_plain.h):
+    // asked for before anything is copied
+    KeyBytes key;
+    if (t.encrypted && !PlayerKey_Load(PlayerKey::Xbox360, key))
+    {
+        error = Xex_KeyNeeded();
+        return InstallResult::OpenFailed;
+    }
     // the files go to <dest>.partial first, which is removed again however this ends
     fs::path tmp = PartialDir(dest);
     RemoveOnExit cleanup{ tmp };
@@ -316,6 +325,14 @@ InstallResult InstallXbox(const fs::path& image, const fs::path& dest, InstallPr
         return canceled ? InstallResult::Canceled
                         : error.rfind("cannot write", 0) == 0 || error.rfind("cannot create", 0) == 0 ? InstallResult::WriteFailed
                                                                                                       : InstallResult::OpenFailed;
+    if (t.encrypted)
+    {
+        std::string note;
+        const bool ok = Xex_DecryptInstall(tmp, key, error, &note);
+        PlayerKey_Wipe(key.data(), key.size());
+        if (!note.empty()) fprintf(stderr, "note: %s\n", note.c_str());
+        if (!ok) return InstallResult::OpenFailed;
+    }
     // which release this is (Release_InstalledId), and the title ID the disc had
     std::string marker = std::string(rel->gameId) + "\n" + XboxDisc_TitleHex(t.titleId) + "\n";
     if (!WriteFile(tmp / kReleaseMarker, marker.data(), marker.size()))

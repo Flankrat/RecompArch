@@ -777,6 +777,12 @@ project with the same pinned LLVM (`cmake/cores.cmake`, `-DRECOMP_BUILD_CORES=ON
    recipe). The release id is the install folder, `game/<release id>/`. (ReXGlue's own
    `rexglue vfs dump` also works and additionally reads STFS and SVOD packages; add a
    `recomparch_release.txt` holding the release id so the launcher sees the install.)
+   ReXGlue as patched here reads only executables that aren't encrypted. A disc's
+   `default.xex` normally is, so the installer stores it decrypted, with the Xbox 360
+   executable key the player supplies (`runtime/install/player_key.h`, `xex_plain.h`: asked
+   for once, checked by its hash, kept in `keys/` next to the program). Building and playing
+   never need the key, and a `default.xex` that isn't encrypted never does. A game installed
+   by an older version is changed over the same way the first time it is built or played.
 3. The recipe, `recipes/x360/<game>/`: `recipe.json` (`"core": "core_x360"`, `app_name` is
    the program's name: letters, digits and `_`; `releases`: `id`, `name`, `title_id`),
    optional `manifest.toml` (what codegen needs beyond its defaults:
