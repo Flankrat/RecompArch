@@ -16,7 +16,7 @@ import unittest
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
 sys.path.insert(0, os.path.join(HERE, '..'))
-from arm import emit_functions, flow, isa  # noqa: E402
+from arm import emit_functions, flow, isa, unwind  # noqa: E402
 from cxx_compiler import find_cxx  # noqa: E402
 
 RUNTIME = os.path.join(HERE, '..', '..', 'runtime')
@@ -318,6 +318,26 @@ class ArmFunctions(unittest.TestCase):
         # cmp r0, #2; ldrls pc, [pc, r0, lsl #2]: the last case leads to the next function's start
         self.assertEqual(tables(0xE3500002, 0x979FF100, 0xE12FFF1E, 0x1018, 0x101C, 0x1020, 0xE3A00001, 0xE12FFF1E, 0xE3A00002, 0xE12FFF1E,
                                 entries=(0x1000, 0x1020)), ({0x1004: [0x1018, 0x101C]}, set()))
+
+    def test_exception_tables(self):
+        """The list of functions, and a place in one of them that only the unwinder jumps to"""
+        nop, back = 0xE320F000, 0xE12FFF1E
+        code = [0xE3A00001, back, nop, back, nop, back, nop, back, nop, back,       # five functions; 1004 is one's end
+                0xE3A00002, back]                                                   # 1028: the first one's landing pad
+        code[2:4] = [0xE3A00003, back]
+        lists, extra = 0x2000, 0x2040
+        prel = lambda to, at: to - at & 0x7FFFFFFF
+        rows = []
+        for k, f in enumerate((0x1000, 0x1008, 0x1010, 0x1018, 0x1020)):
+            rows += [prel(f, lists + 8 * k), prel(extra, lists + 8 * k + 4) if k == 4 else 1]
+        table = bytes((0xFF, 0xFF, 1, 8, 0, 4, 0, 0, 4, 4, 8, 0))                   # two call sites; the second one's pad is 8 bytes in
+        data = b''.join(w.to_bytes(4, 'little') for w in rows + [0] * 6 + [prel(0x1000, extra), 0x00B0B0B0]) + table
+        image = flow.Image([arm_words(0x1000, *code), flow.Segment(0x2000, data, constant=True)])
+        self.assertEqual(unwind.read(image), ([0x1000, 0x1008, 0x1010, 0x1018, 0x1020], {0x1020: [0x1028]}))
+        program = flow.discover(image, [(0x1000, False)], isa.V6K, pointers=False, gaps=False)
+        self.assertEqual({a for a, _ in program.functions}, {0x1000, 0x1008, 0x1010, 0x1018, 0x1020})
+        self.assertEqual(program.functions[0x1020, False].doors, {0x1028})
+        self.assertIn(0x102C, program.functions[0x1020, False].code)
 
     def test_hints(self):
         """What a relocation table points to: functions nobody calls, and places inside known ones"""
