@@ -44,7 +44,8 @@ struct Mutex
     uint32_t owner = 0; // a thread's id; 0: free
     uint32_t count = 0; // how many times over it has it
     WaitList waiting;
-    int conditions = 0;
+    int conditions = 0; // that belong to it
+    int returning = 0;  // threads that wait on one of them, or were woken and haven't had the mutex back yet
 };
 Table<Mutex, 0x85> s_mutexes;
 
@@ -98,6 +99,7 @@ uint32_t MutexDestroy(uint32_t id)
     if (!m) return kNoSuchId;
     if (m->owner) return kBusy;
     if (m->conditions) return kNotAllowed;
+    if (m->returning) return kBusy; // (its condition is gone already, but somebody woken there is on the way back to it)
     s_mutexes.all.erase(id);
     return kOk;
 }
@@ -151,9 +153,11 @@ uint32_t CondWait(uint32_t id, uint64_t timeout)
     Mutex& m = *s_mutexes.Find(c->mutex);
     if (m.owner != Self().id) return kNotAllowed;
     const uint32_t count = m.count;
+    m.returning++; // nobody may destroy it meanwhile
     HandOver(m);
-    const uint32_t result = Wait(c->waiting, After(timeout));
+    const uint32_t result = Wait(c->waiting, After(timeout)); // (afterwards the condition may be gone)
     LockMutex(m, kNever, false, count);
+    m.returning--;
     return result;
 }
 uint32_t CondSignal(uint32_t id)
@@ -410,7 +414,7 @@ uint32_t LightDestroy(uint32_t at)
 {
     const Mutex* const m = LightMutex(at);
     if (!m) return kInvalid;
-    if (m->owner || m->conditions) return kBusy;
+    if (m->owner || m->returning) return kBusy;
     s_light_mutexes.all.erase(Read<uint32_t>(at + kLwQueue));
     Write<uint32_t>(at + kLwQueue, 0);
     return kOk;
@@ -420,7 +424,8 @@ uint32_t LightLock(uint32_t at, uint64_t timeout)
     Mutex* const m = LightMutex(at);
     if (!m) return kInvalid;
     const uint32_t e = LockMutex(*m, After(timeout), false);
-    ShowLight(at, *m);
+    // (a thread that waited in vain has nothing that keeps it: it may be gone, or another one in its place)
+    if (const Mutex* const still = LightMutex(at)) ShowLight(at, *still);
     return e;
 }
 uint32_t LightTryLock(uint32_t at)
@@ -470,13 +475,13 @@ uint32_t LightCondWait(uint32_t at, uint64_t timeout)
     Mutex* const m = LightMutex(mutex);
     if (!m) return kNoSuchId;
     if (m->owner != Self().id) return kNotAllowed;
-    m->conditions++; // nobody may destroy it meanwhile
+    m->returning++; // nobody may destroy it meanwhile
     const uint32_t count = m->count;
     HandOver(*m);
     ShowLight(mutex, *m);
     const uint32_t e = Wait(c->waiting, After(timeout));
     LockMutex(*m, kNever, false, count);
-    m->conditions--;
+    m->returning--;
     ShowLight(mutex, *m);
     return e;
 }

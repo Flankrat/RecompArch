@@ -293,6 +293,8 @@ uint32_t Rename(uint32_t from, uint32_t to)
     if (a.empty() || b.empty() || !fs::exists(a, e)) return kNoSuchFile;
     if (a_itself || b_itself) return kNotAllowed;
     if (fs::exists(b, e)) return kExists;
+    for (const auto& [number, o] : s_open) // the file itself, or one somewhere in the folder (Windows can't, so nobody can)
+        if (!o.folder && std::mismatch(a.begin(), a.end(), o.path.begin(), o.path.end()).first == a.end()) return kBusy;
     fs::rename(a, b, e);
     return e ? ErrorOf(e) : kOk;
 }

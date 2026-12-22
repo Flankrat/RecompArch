@@ -52,6 +52,15 @@ uint32_t From565(uint32_t v)
 uint32_t To565(uint32_t v) { return (v >> 19 & 31) << 11 | (v >> 10 & 63) << 5 | (v >> 3 & 31); }
 uint32_t SwapRedBlue(uint32_t v) { return (v & 0xFF00FF00) | (v >> 16 & 0xFF) | (v & 0xFF) << 16; }
 
+// Commands come from the program, and their numbers may be anything: a pitch of 0 would let one command write the same line
+// four billion times. More than this many pixels or bytes (four times the largest picture, 4096 x 4096) is no real command.
+bool TooMuch(uint64_t width, uint64_t height)
+{
+    if (width * height <= 4 * 4096 * 4096) return false;
+    Missing("a command on more than 64 million pixels");
+    return true;
+}
+
 struct Area
 {
     uint32_t left, top, right, bottom;
@@ -73,7 +82,7 @@ void Clear(uint32_t what)
     if (format >> 12 & 15) Missing("smoothed edges (clearing only the first sample)");
     if ((format >> 8 & 15) != 1) return Missing("clearing a swizzled target");
     const Area a = Drawable();
-    if (a.left == a.right || a.top == a.bottom) return;
+    if (a.left == a.right || a.top == a.bottom || TooMuch(a.right - a.left, a.bottom - a.top)) return;
 
     if (what & 0xF0)
     {
@@ -96,7 +105,7 @@ void Clear(uint32_t what)
             for (int t = 0; t < 4; t++)
             {
                 if (!(targets >> t & 1)) continue;
-                const uint32_t pitch = Reg(0, target[t].pitch), base = Address(Reg(0, target[t].place), Reg(0, target[t].offset), pitch * (a.bottom - 1) + a.right * size);
+                const uint32_t pitch = Reg(0, target[t].pitch), base = Address(Reg(0, target[t].place), Reg(0, target[t].offset), uint64_t(pitch) * (a.bottom - 1) + uint64_t(a.right) * size);
                 if (!base) continue;
                 for (uint32_t y = a.top; y < a.bottom; y++)
                     for (uint32_t x = a.left; x < a.right; x++)
@@ -111,7 +120,7 @@ void Clear(uint32_t what)
     {
         const uint32_t size = depth == 1 ? 2 : 4, value = Reg(0, kClearDepth), pitch = Reg(0, kDepthPitch);
         const uint32_t mask = (what & 1 ? 0xFFFFFF00 : 0) | (what & 2 ? 0xFF : 0);
-        const uint32_t base = Address(Reg(0, kDepthPlace), Reg(0, kDepthOffset), pitch * (a.bottom - 1) + a.right * size);
+        const uint32_t base = Address(Reg(0, kDepthPlace), Reg(0, kDepthOffset), uint64_t(pitch) * (a.bottom - 1) + uint64_t(a.right) * size);
         if (base && (depth == 1 || depth == 2))
             for (uint32_t y = a.top; y < a.bottom; y++)
                 for (uint32_t x = a.left; x < a.right; x++)
@@ -128,11 +137,11 @@ void Copy()
 {
     const uint32_t length = Reg(1, 0x31C), lines = Reg(1, 0x320), format = Reg(1, 0x324), step_in = format & 255, step_out = format >> 8 & 255;
     const int32_t pitch_in = int32_t(Reg(1, 0x314)), pitch_out = int32_t(Reg(1, 0x318));
-    if (!length || !lines || !step_in || !step_out) return;
+    if (!length || !lines || !step_in || !step_out || TooMuch(length / 4 + 16, lines)) return; // (starting a line takes time too)
     for (uint32_t y = 0; y < lines; y++)
     {
-        const uint32_t from = Address(Reg(1, 0x184), Reg(1, 0x30C) + y * uint32_t(pitch_in), (length - 1) * step_in + 1);
-        const uint32_t to = Address(Reg(1, 0x188), Reg(1, 0x310) + y * uint32_t(pitch_out), (length - 1) * step_out + 1);
+        const uint32_t from = Address(Reg(1, 0x184), Reg(1, 0x30C) + y * uint32_t(pitch_in), uint64_t(length - 1) * step_in + 1);
+        const uint32_t to = Address(Reg(1, 0x188), Reg(1, 0x310) + y * uint32_t(pitch_out), uint64_t(length - 1) * step_out + 1);
         if (!from || !to) return;
         if (step_in == 1 && step_out == 1) std::memmove(lv2::g_memory + to, lv2::g_memory + from, length);
         else
@@ -158,6 +167,7 @@ void Scale()
     const uint32_t to_pitch = Reg(3, 0x304) >> 16;
     // "centre": a pixel's place is its middle, so half a step is added
     const int64_t half_x = origin == 1 ? step_x / 2 : 0, half_y = origin == 1 ? step_y / 2 : 0;
+    if (TooMuch(uint64_t(std::min(out_w, clip_w)), uint64_t(std::min(out_h, clip_h)))) return;
     for (int32_t y = std::max({ out_y, clip_y, 0 }); y < std::min(out_y + out_h, clip_y + clip_h); y++)
         for (int32_t x = std::max({ out_x, clip_x, 0 }); x < std::min(out_x + out_w, clip_x + clip_w); x++)
         {
@@ -231,12 +241,13 @@ bool Method(uint32_t unit, uint32_t method, uint32_t value)
 }
 } // namespace
 
-uint32_t Address(uint32_t location, uint32_t offset, uint32_t size)
+uint32_t Address(uint32_t location, uint32_t offset, uint64_t size)
 {
     if (size == 0) return 0;
     if (location != kMainMemory) return offset < kLocalSize && size <= kLocalSize - offset ? kLocal + offset : 0;
-    if (uint64_t(offset) + size > sizeof s_main / sizeof *s_main * uint64_t(kMegabyte)) return 0;
-    const uint32_t first = offset / kMegabyte, last = (offset + size - 1) / kMegabyte;
+    constexpr uint64_t all = sizeof s_main / sizeof *s_main * uint64_t(kMegabyte);
+    if (offset >= all || size > all - offset) return 0;
+    const uint32_t first = offset / kMegabyte, last = uint32_t((offset + size - 1) / kMegabyte);
     for (uint32_t k = first; k <= last; k++) // in one piece, or not at all
         if (s_main[k] == 0xFFFF || s_main[k] != uint32_t(s_main[first]) + (k - first)) return 0;
     const uint32_t at = uint32_t(s_main[first]) * kMegabyte + offset % kMegabyte;

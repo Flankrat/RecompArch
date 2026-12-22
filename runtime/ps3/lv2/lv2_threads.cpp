@@ -148,7 +148,14 @@ void HandOutTurns()
             {
                 const auto what = std::move(s_events.begin()->second);
                 s_events.erase(s_events.begin());
-                what();
+                try
+                {
+                    what();
+                }
+                catch (const BadAddress&)
+                {
+                    Log("a device stopped: the memory it works with isn't there any more");
+                }
             }
             continue;
         }
@@ -195,6 +202,7 @@ void HandOutTurns()
 } // namespace
 
 Thread& Self() { return *s_self; }
+Thread* Threads_Current() { return s_self; }
 uint64_t Now() { return s_self ? s_pace.Clock(s_self->core) + uint64_t(s_turn - s_self->c.budget) : s_event_time; }
 
 uint32_t Wait(WaitList& list, uint64_t deadline)
@@ -217,8 +225,13 @@ void Sleep(uint64_t deadline)
 }
 void Yield()
 {
+    // Behind its equals: one of them that has to change cores first takes a moment longer, and this thread,
+    // which could go on at once, would have the turn back before it. So it is ready when the last of them can start.
     Thread& t = *s_self;
-    MakeReady(t, Now());
+    uint64_t at = Now();
+    for (const Thread* r : s_ready)
+        if (r->priority <= t.priority) at = std::max(at, r->ready_at + (r->core == t.core ? 0 : s_pace.Get().wakeDelay));
+    MakeReady(t, at);
     Switch();
 }
 Thread* First(const WaitList& list, Order order)
@@ -337,10 +350,12 @@ uint32_t Join(uint64_t id, uint32_t answer)
     Thread* const t = Find(id);
     if (!t) return kNoSuchId;
     if (t == &Self()) return kDeadlock;
-    if (!t->joinable || !t->joiners.empty()) return kInvalid;
+    if (!t->joinable || t->taken) return kInvalid;
+    t->taken = true;
     if (t->state != Thread::State::Ended) Wait(t->joiners, kNever);
-    if (answer) Write<uint64_t>(answer, t->exit_value);
+    const uint64_t value = t->exit_value;
     std::erase_if(s_threads, [&](const auto& p) { return p.get() == t; });
+    if (answer) Write<uint64_t>(answer, value);
     return kOk;
 }
 uint32_t Detach(uint64_t id)
@@ -348,7 +363,7 @@ uint32_t Detach(uint64_t id)
     Thread* const t = Find(id);
     if (!t) return kNoSuchId;
     if (!t->joinable) return kInvalid;
-    if (!t->joiners.empty()) return kBusy;
+    if (t->taken) return kBusy;
     t->joinable = false;
     if (t->state == Thread::State::Ended) std::erase_if(s_threads, [&](const auto& p) { return p.get() == t; });
     return kOk;
@@ -396,15 +411,29 @@ uint32_t YieldCall()
     Yield();
     return kOk;
 }
-void Once(Ppu& c) // the word is 0 until the function has been called
+// Calls a function the first time only: the word is 0 until then. Who comes while it still runs waits for its end
+// (unsettled: PSL1GHT doesn't say so, but what the function sets up can't be used before).
+struct RunningOnce
+{
+    uint32_t thread;
+    WaitList waiting;
+};
+std::map<uint32_t, RunningOnce> s_once; // by the word's address
+void Once(Ppu& c)
 {
     const uint32_t word = uint32_t(c.r[3]);
     const uint32_t function = uint32_t(c.r[4]);
     if (Read<uint32_t>(word) == 0)
     {
+        Read<uint64_t>(function); // (it is there)
         Write<uint32_t>(word, 1);
+        s_once[word] = { Self().id, {} };
         CallProgram(c, function, {});
+        WaitList& waiting = s_once[word].waiting;
+        while (!waiting.empty()) Wake(*waiting.front());
+        s_once.erase(word);
     }
+    else if (const auto running = s_once.find(word); running != s_once.end() && running->second.thread != Self().id) Wait(running->second.waiting, kNever);
     AnswerError(c, kOk);
 }
 
@@ -415,7 +444,12 @@ uint32_t Usleep(uint32_t microseconds)
     else Sleep(After(microseconds));
     return kOk;
 }
-uint32_t SleepCall(uint32_t seconds) { return Usleep(seconds * 1'000'000); }
+uint32_t SleepCall(uint32_t seconds)
+{
+    if (seconds == 0) Yield();
+    else Sleep(Now() + seconds * kUnitsPerSecond); // (even the longest fits into 64 bits)
+    return kOk;
+}
 void SystemTime(Ppu& c) { Answer(c, uint64_t(double(Now()) * 1e6 / double(kUnitsPerSecond))); }
 uint64_t s_date = 0; // the PC's clock when the program started, in seconds since 1970
 uint32_t CurrentTime(uint32_t seconds, uint32_t nanoseconds)

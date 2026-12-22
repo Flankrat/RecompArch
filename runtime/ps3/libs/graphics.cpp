@@ -79,7 +79,8 @@ void ShowNow()
     s_waiting = -1;
     s_status = 0;
     s_last_shown = Microseconds();
-    if (g_options.picture && b.width && b.height && b.offset < rsx::kLocalSize && uint64_t(b.pitch) * (b.height - 1) + b.width * 4 <= rsx::kLocalSize - b.offset)
+    if (g_options.picture && b.width && b.height && b.offset < rsx::kLocalSize && b.width <= 4096 && b.height <= 4096
+        && uint64_t(b.pitch) * (b.height - 1) + b.width * 4 <= rsx::kLocalSize - b.offset)
         g_options.picture(g_memory + rsx::kLocal + b.offset, int(b.width), int(b.height), int(b.pitch));
     Tell(kPicture);
 }
@@ -276,7 +277,7 @@ void LastFlip(Ppu& c) { Answer(c, uint64_t(s_last_shown)); }
 void BeatCount(Ppu& c) { Answer(c, s_beats); }
 uint32_t CurrentBuffer(uint32_t answer)
 {
-    g_memory[answer] = uint8_t(s_shown);
+    Write<uint8_t>(answer, uint8_t(s_shown));
     return kOk;
 }
 uint32_t Fine() { return kOk; } // tiles and depth culling only make the console faster
@@ -324,6 +325,7 @@ uint32_t ConfigureVideo(uint32_t out, uint32_t at)
 }
 uint32_t VideoConfiguration(uint32_t, uint32_t at)
 {
+    if (!Memory_Usable(at, 16)) return kInvalid;
     std::memset(g_memory + at, 0, 16);
     g_memory[at] = uint8_t(s_mode);
     g_memory[at + 1] = uint8_t(s_format);
@@ -332,6 +334,7 @@ uint32_t VideoConfiguration(uint32_t, uint32_t at)
 }
 uint32_t VideoState(uint32_t, uint32_t, uint32_t at)
 {
+    if (!Memory_Usable(at, 16)) return kInvalid;
     std::memset(g_memory + at, 0, 16);
     g_memory[at] = 1;     // on
     g_memory[at + 1] = 1; // RGB

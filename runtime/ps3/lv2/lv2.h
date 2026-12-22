@@ -54,7 +54,7 @@ enum class End
     Exited,      // the program ended itself
     NotReadable, // see message
     Stuck,       // every thread waits for something that will never come
-    Fault,       // a trap or something that isn't an instruction
+    Fault,       // a trap, something that isn't an instruction, or memory that isn't there
 };
 struct Outcome
 {
@@ -102,17 +102,28 @@ constexpr uint64_t kTimebasePerSecond = 79'800'000;
 constexpr uint64_t kNever = ~0ull;
 
 extern uint8_t* g_memory; // where the console's address 0 lies
+constexpr uint32_t kProgramEnd = 0x30000000; // a program file's own parts lie below; what is above is handed out (lv2_memory.cpp)
+bool Memory_Usable(uint32_t address, uint64_t size);
+extern uint8_t g_usable[65536]; // 1 for each 64 KiB that is there
+template <typename T> inline bool Usable(uint32_t address) { return g_usable[address >> 16] && g_usable[uint32_t(address + sizeof(T) - 1) >> 16]; }
+// What Read and Write throw when a program names a place that isn't there. The system function then ends with
+// kBadAddress (lv2_process.cpp), so no function can bring the PC's program down by forgetting to ask.
+struct BadAddress
+{
+};
 extern Options g_options;
 void Log(const std::string& text);
 
 template <typename T> inline T Read(uint32_t address)
 {
+    if (!Usable<T>(address)) throw BadAddress();
     T v;
     std::memcpy(&v, g_memory + address, sizeof v);
     return Swap(v);
 }
 template <typename T> inline void Write(uint32_t address, T v)
 {
+    if (!Usable<T>(address)) throw BadAddress();
     v = Swap(v);
     std::memcpy(g_memory + address, &v, sizeof v);
 }
@@ -123,7 +134,6 @@ bool Memory_Start();
 // Makes a part of the console's memory usable (whole 64 KiB pages; zeroed when new). Usable parts stay so until Give is called.
 bool Memory_Take(uint32_t address, uint32_t size);
 void Memory_Give(uint32_t address, uint32_t size);
-bool Memory_Usable(uint32_t address, uint64_t size);
 uint32_t Memory_NewStack(uint32_t size); // its lowest address; 0: none left
 void Memory_FreeStack(uint32_t address);
 
@@ -146,6 +156,7 @@ struct Thread
     bool joinable = false;
     bool ours = false; // not one of the program's: it may end without it
     std::vector<Thread*> joiners;
+    bool taken = false; // a thread has begun to join it: from then on it belongs to that one, until it has run and fetched the value
     int core = -1;
     void* fiber = nullptr;
 };
@@ -158,7 +169,9 @@ inline uint64_t After(uint64_t microseconds) // 0: never ends by itself
 {
     return microseconds == 0 || microseconds > (1ull << 40) ? kNever : Now() + microseconds * (kUnitsPerSecond / 1'000'000);
 }
-// Lets others run until somebody wakes this thread (kOk or what they say) or the deadline comes (kTimedOut)
+// Lets others run until somebody wakes this thread (kOk or what they say) or the deadline comes (kTimedOut).
+// A woken thread is on nobody's list any more but runs only later, and others may destroy things in between. So
+// after Wait, Sleep and CallProgram nothing looked up before may be used, unless something keeps it alive.
 uint32_t Wait(WaitList& list, uint64_t deadline);
 void Sleep(uint64_t deadline);
 void Yield();

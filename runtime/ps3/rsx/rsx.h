@@ -15,7 +15,9 @@
 namespace ps3::rsx
 {
 // ---- where its memory lies among the console's addresses (chosen by us, as the system does it on the console)
-constexpr uint32_t kLocal = 0xC0000000, kLocalSize = 0x0F900000; // its own 249 MiB for programs
+constexpr uint32_t kLocal = 0xC0000000, kLocalSize = 0x0F900000;
+// (The size, 249 of its 256 MiB, is unsettled: PSL1GHT names no number. It was put down from general knowledge of the
+// console, without a source to check it against. Programs ask for it, cellGcmGetConfiguration.)
 constexpr uint32_t kSystem = 0xE1000000, kSystemSize = 0x100000;
 constexpr uint32_t kLabels = kSystem;             // 256 of them, 16 bytes each
 constexpr uint32_t kReports = kSystem + 0x10000;  // 2048, 16 bytes each
@@ -23,7 +25,7 @@ constexpr uint32_t kControl = kSystem + 0x40000;  // put, get, reference
 
 // A picture's memory as commands name it: an offset in the RSX's own memory, or one in the program's memory
 // that the program has opened to the RSX (MapMain). 0: nothing there.
-uint32_t Address(uint32_t location, uint32_t offset, uint32_t size);
+uint32_t Address(uint32_t location, uint32_t offset, uint64_t size);
 void MapMain(uint32_t offset, uint32_t address, uint32_t size); // whole MiB
 void UnmapMain(uint32_t offset);
 bool OffsetOf(uint32_t address, uint32_t& offset);              // the other way round, for both memories

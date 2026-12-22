@@ -15,6 +15,7 @@
 namespace ps3::lv2
 {
 uint8_t* g_memory = nullptr;
+uint8_t g_usable[65536] = {};
 
 namespace
 {
@@ -22,12 +23,12 @@ constexpr uint32_t kPage = 0x10000; // 64 KiB: the console's smaller size for pr
 constexpr uint32_t kMegabyte = 0x100000;
 // Where things go. The program itself lies from 0x00010000 on, homebrew's data from 0x10000000 on.
 // The other places are chosen here (unsettled: the console's own choice may differ).
-constexpr uint32_t kFreeFirst = 0x30000000, kFreeEnd = 0x40000000;  // sysMemoryAllocate
+constexpr uint32_t kFreeFirst = kProgramEnd, kFreeEnd = 0x40000000;  // sysMemoryAllocate
 constexpr uint32_t kMapFirst = 0x40000000, kMapEnd = 0xC0000000;    // sysMMapperAllocateAddress
 constexpr uint32_t kStackFirst = 0xD0000000, kStackEnd = 0xE0000000;
-constexpr uint32_t kUserMemory = 0x0D500000; // 213 MiB belong to a program
-
-std::vector<bool> s_usable(65536); // one per page
+// How much of the console's 256 MiB belongs to a program: 213 MiB (unsettled: PSL1GHT names no number. It was put
+// down from general knowledge of the console, without a source to check it against.)
+constexpr uint32_t kUserMemory = 0x0D500000;
 
 struct Piece
 {
@@ -58,7 +59,7 @@ uint32_t FindGap(const std::map<uint32_t, Piece>& pieces, uint32_t first, uint32
 
 bool Memory_Start()
 {
-    constexpr size_t all = size_t(1) << 32;
+    constexpr size_t all = (size_t(1) << 32) + kPage; // (a number read from the last address ends behind it)
 #ifdef _WIN32
     g_memory = static_cast<uint8_t*>(VirtualAlloc(nullptr, all, MEM_RESERVE, PAGE_NOACCESS));
 #else
@@ -72,17 +73,17 @@ bool Memory_Take(uint32_t address, uint32_t size)
 {
     if (size == 0) return true;
     const uint32_t first = address / kPage, last = uint32_t((uint64_t(address) + size - 1) / kPage);
-    if (last >= s_usable.size()) return false;
+    if (last >= std::size(g_usable)) return false;
     for (uint32_t page = first; page <= last; page++)
     {
-        if (s_usable[page]) continue;
+        if (g_usable[page]) continue;
         uint8_t* const at = g_memory + uint64_t(page) * kPage;
 #ifdef _WIN32
         if (!VirtualAlloc(at, kPage, MEM_COMMIT, PAGE_READWRITE)) return false;
 #else
         if (mprotect(at, kPage, PROT_READ | PROT_WRITE) != 0) return false;
 #endif
-        s_usable[page] = true;
+        g_usable[page] = 1;
     }
     return true;
 }
@@ -90,7 +91,7 @@ void Memory_Give(uint32_t address, uint32_t size)
 {
     for (uint32_t page = address / kPage; page < (uint64_t(address) + size) / kPage; page++)
     {
-        if (!s_usable[page]) continue;
+        if (!g_usable[page]) continue;
         uint8_t* const at = g_memory + uint64_t(page) * kPage;
 #ifdef _WIN32
         VirtualFree(at, kPage, MEM_DECOMMIT);
@@ -98,14 +99,14 @@ void Memory_Give(uint32_t address, uint32_t size)
         // (a fresh mapping in the same place: the old contents are gone, the addresses stay ours)
         mmap(at, kPage, PROT_NONE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE | MAP_FIXED, -1, 0);
 #endif
-        s_usable[page] = false;
+        g_usable[page] = 0;
     }
 }
 bool Memory_Usable(uint32_t address, uint64_t size)
 {
-    if (address + size > uint64_t(1) << 32) return false;
+    if (size > (uint64_t(1) << 32) - address) return false; // (not added up: a size may be anything)
     for (uint64_t page = address / kPage; page * kPage < address + size; page++)
-        if (!s_usable[page]) return false;
+        if (!g_usable[page]) return false;
     return true;
 }
 

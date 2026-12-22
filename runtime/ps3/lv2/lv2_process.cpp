@@ -17,6 +17,8 @@ void Log(const std::string& text)
 void Threads_SetTls(uint32_t address, uint32_t file_size, uint32_t size);
 void Threads_AfterCall();
 Outcome Threads_Run();
+// lv2_fault.cpp
+bool Fault_Start();
 
 namespace
 {
@@ -46,6 +48,22 @@ void Missing(const std::string& what)
     if (s_missing.insert(what).second) Log("not there yet: " + what);
 }
 
+// A system function, whatever addresses the program gave it
+void Do(Function f, Ppu& c)
+{
+    const uint64_t stack = c.r[1], toc = c.r[2], lr = c.lr;
+    const uint32_t next = c.next;
+    try
+    {
+        f(c);
+    }
+    catch (const BadAddress&)
+    {
+        c.r[1] = stack, c.r[2] = toc, c.lr = lr, c.next = next; // (it may have been about to call the program)
+        AnswerError(c, kBadAddress);
+    }
+}
+
 void SystemCall(Ppu& c)
 {
     c.budget -= kCallCost;
@@ -56,14 +74,14 @@ void SystemCall(Ppu& c)
         Missing("system call " + std::to_string(number));
         AnswerError(c, kNotThere);
     }
-    else f->second(c);
+    else Do(f->second, c);
     Threads_AfterCall();
 }
 void NativeCall(Ppu& c)
 {
     const uint32_t place = (c.next - kPpuNativeFirst) / 4;
     c.budget -= kCallCost;
-    if (place < s_natives.size() && s_natives[place].function) s_natives[place].function(c);
+    if (place < s_natives.size() && s_natives[place].function) Do(s_natives[place].function, c);
     else
     {
         Missing(place < s_natives.size() ? s_natives[place].library + " " + Hex(s_natives[place].id) : "a jump to nowhere");
@@ -142,13 +160,14 @@ Outcome RunProgram(const std::vector<uint8_t>& file, const Options& options)
     ProgramFile p;
     if (const ReadResult r = ReadProgram(file.data(), file.size(), p); !r) return Refuse(r.message);
     if (p.kind != FileKind::PpuProgram) return Refuse("This is a part of a PlayStation 3 program, not one that can be started.");
-    if (!Memory_Start()) return Refuse("Not enough address space for the console's memory.");
+    if (!Memory_Start() || !Fault_Start()) return Refuse("Not enough address space for the console's memory.");
     int priority = 1001;
     uint32_t stack = 0x10000, imports = 0, imports_end = 0;
     if (!Memory_Take(kDescriptors, 0x80000)) return Refuse("Not enough memory.");
     for (const Segment& s : p.segments)
     {
         if (s.type != kSegmentLoad || s.memory_size == 0) continue;
+        if (s.address >= kProgramEnd || s.memory_size > kProgramEnd - s.address) return Refuse("This program lies where the console keeps other things.");
         if (!Memory_Take(uint32_t(s.address), uint32_t(s.memory_size))) return Refuse("Not enough memory for the program.");
         std::memcpy(g_memory + s.address, file.data() + s.file_offset, size_t(s.file_size));
     }

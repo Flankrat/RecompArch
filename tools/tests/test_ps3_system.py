@@ -65,7 +65,7 @@ class SystemTest(unittest.TestCase):
         for s in SOURCES:  # once for all programs
             objects.append(cls.folder / (s.stem + ".o"))
             subprocess.run([*CXX, "-std=c++20", "-O1", "-DPS3_TRANSLATED", "-c", "-o", str(objects[-1]), str(s)], check=True)
-        for name in ("threads", "files", "stuck", "devices", "picture", "rest"):
+        for name in ("threads", "files", "stuck", "devices", "picture", "rest", "order", "wrong"):
             elf = cls.folder / f"{name}.elf"
             build_program(name, elf)
             _, files = ppu_translate.translate(ps3_program.read_program(elf.read_bytes()), cls.folder / name)
@@ -167,6 +167,40 @@ class SystemTest(unittest.TestCase):
             for how in ((), ("--interpret",), *(("--seed", str(k)) for k in range(1, 7))):
                 text, end, code, _, _ = self.run_program("rest", "--pads", str(script), "--folder", f"/dev_hdd0={disk}", *how)
                 self.assertEqual((text, end, code), ((PROGRAMS / "rest.txt").read_text(), "exited", 0), how)
+
+    def test_woken_but_not_yet_running(self):
+        want = (PROGRAMS / "order.txt").read_text()
+        for how in ((), ("--interpret",), *(("--seed", str(k)) for k in range(1, 13))):
+            self.assertEqual(self.run_program("order", *how)[:3], (want, "exited", 0), how)
+
+    def test_numbers_that_cannot_be(self):
+        with tempfile.TemporaryDirectory() as disk, tempfile.TemporaryDirectory() as pictures:
+            for how in ((), ("--interpret",)):
+                got = self.run_program("wrong", "--folder", f"/dev_hdd0={disk}", "--pictures", pictures, *how)
+                self.assertEqual(got[:3], ((PROGRAMS / "wrong.txt").read_text(), "exited", 0), how)
+                self.assertEqual((os.listdir(disk), os.listdir(pictures)), ([], []))
+
+    def test_memory_that_is_not_there(self):
+        for letter in "rwjd":
+            for how in ((), ("--interpret",)):
+                self.assertEqual(self.run_program("wrong", *how, arguments=(letter,))[:2], ("", "fault"), f"{letter} {how}")
+
+    def test_programs_in_a_wrong_place(self):
+        # the code's part made 4 GiB large, or moved to where the system hands out memory
+        elf = (self.folder / "stuck.elf").read_bytes()
+        table, count = struct.unpack_from(">Q", elf, 32)[0], struct.unpack_from(">H", elf, 56)[0]
+        k = next(k for k in range(count) if struct.unpack_from(">I", elf, table + 56 * k)[0] == 1)
+        for address, size in ((0, 1 << 32), (0x2FFF0000, 0x20000), (0x60000000, 0x10000)):
+            bad = bytearray(elf)
+            struct.pack_into(">QQ", bad, table + 56 * k + 16, address, address)
+            struct.pack_into(">Q", bad, table + 56 * k + 40, size)
+            for other in range(count):  # (nothing else in the way)
+                if other != k and struct.unpack_from(">I", elf, table + 56 * other)[0] == 1:
+                    struct.pack_into(">I", bad, table + 56 * other, 0)
+            program = self.folder / "misplaced.elf"
+            program.write_bytes(bad)
+            r = subprocess.run([str(self.folder / "stuck.run"), str(program), "--interpret"], capture_output=True, timeout=60)
+            self.assertIn(b"ended not-readable", r.stderr, hex(address))
 
     def test_bad_ends(self):
         self.assertEqual(self.run_program("stuck")[:2], ("now\n", "stuck"))
