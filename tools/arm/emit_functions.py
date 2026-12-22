@@ -436,10 +436,7 @@ def _put(path, text):
 def write(program, folder, options):
     os.makedirs(folder, exist_ok=True)
     known = program.functions
-    functions = {key: _Function(known[key], program, options, known) for key in sorted(known) if known[key].code}
-    empty = {key for key in known if key not in functions}
-    if empty:       # (a call into something that is no code)
-        raise ValueError('functions without code: ' + ', '.join(name_of(k) for k in sorted(empty)[:5]))
+    functions = {key: _Function(known[key], program, options, known) for key in sorted(known)}
     entry = _settle_flags(functions)
     head = '// Written by RecompArch from a game\'s own code. Not to be passed on.\n'
     declare = [head + '#pragma once', f'#include "{options.header}"']

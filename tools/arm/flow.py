@@ -127,8 +127,8 @@ class Function:
 
     @property
     def end(self):
-        last = max(self.code)
-        return last + self.code[last].size
+        last = max(self.code, default=None)
+        return self.entry if last is None else last + self.code[last].size
 
 
 @dataclass
@@ -137,6 +137,7 @@ class Program:
     arch: frozenset
     functions: dict = field(default_factory=dict)   # (address, thumb) -> Function
     found_by: dict = field(default_factory=dict)    # (address, thumb) -> entry, call, pointer or gap
+    without_code: set = field(default_factory=set)  # (address, thumb) that something calls, but no instruction is there
     pointed: set = field(default_factory=set)       # values found that point into a known function's middle
 
     def bytes_of_code(self):
@@ -152,6 +153,11 @@ def _writes(insn):
     if isinstance(insn, isa.Insn):
         return insn.writes
     return sum(1 << n for n in {insn.rd, insn.rn, None if insn.rd is None else insn.rd + 1} if n is not None and n < 15)
+
+
+def _is_trap(insn):
+    """The instructions ARM keeps undefined for good (UDF): a program stops itself with them"""
+    return insn.op == 'UNDEF' and (insn.word & 0x0FF000F0 == 0x07F000F0 if insn.size == 4 else insn.word >> 8 == 0xDE)
 
 
 class _Tracer:
@@ -311,7 +317,7 @@ class Finder:
                     f.falls[history[-1][0]] = at, thumb      # runs on into the next function
                     break
                 insn = self.at(at, thumb)
-                if insn is None or not insn.regular:
+                if insn is None or not insn.regular and not _is_trap(insn):
                     f.bad[at] = 'no instruction' if insn is None else 'an instruction no compiler writes'
                     break
                 f.code[at] = insn
@@ -659,6 +665,9 @@ def discover(image, entries, arch, pointers=True, gaps=True, hints=(), progress=
 
     if gaps:
         _fill_gaps(program, finder, starts, add, settle)
+    program.without_code = {key for key, f in program.functions.items() if not f.code}
+    for key in program.without_code:
+        del program.functions[key], program.found_by[key]
     _find_doors(program)
     return program
 
