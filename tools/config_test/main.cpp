@@ -101,7 +101,7 @@ static void ConsoleLayer(const fs::path& tmp)
     const std::string globalText = "[Video]\ninternal_scale = 4\nvsync = true\n[System]\nsettings_version = 4\n";
     const std::string gameText = "; game settings: only what differs from the global settings\n[Video]\nanisotropy = 8\n"
                                  "[Mods]\non = Hat\n[Options]\nG.x = on\n[x360]\nanisotropy = 4\n";
-    std::ofstream(ini) << globalText;
+    std::ofstream(ini, std::ios::binary) << globalText;
     std::ofstream(gi) << gameText;
     // 1. no console file: the same settings, marks and saved file as without the layer
     Config_UseLayered(ini.string(), gi.string());
