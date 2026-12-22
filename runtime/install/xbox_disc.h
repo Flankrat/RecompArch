@@ -28,6 +28,7 @@ struct XboxTitle
 {
     XboxConsole console = XboxConsole::None;
     uint32_t titleId = 0;   // e.g. 0x4D5307E6: publisher letters + game number
+    bool encrypted = false;   // default.xex is encrypted (xex_plain.h)
 };
 
 // True if the file is an Xbox / Xbox 360 disc image or a game folder's default.xex/.xbe.

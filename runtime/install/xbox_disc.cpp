@@ -15,6 +15,7 @@
 #include "xbox_disc.h"
 #include "file_names.h"
 #include "install.h"
+#include "xex_plain.h"
 
 #include <algorithm>
 #include <cstdio>
@@ -150,6 +151,7 @@ bool TitleFromExecutable(const std::vector<uint8_t>& h, XboxTitle& out, std::str
             if (off + 0x10 > h.size()) break;
             out.console = XboxConsole::Xbox360;
             out.titleId = Be32(h.data() + off + 0x0C);
+            out.encrypted = Xex_IsEncrypted(h.data(), h.size());
             return true;
         }
         error = "default.xex has no execution info (title ID)";

@@ -20,7 +20,11 @@ never patched twice and two checkouts with different patches never share one):
 
   <cache>/rexglue-sdk-0.15.0-<patches>/    <cache>/xboxrecomp-0.18.0-<patches>/
 
-with a .recomparch-source file that records the commit and each patch's SHA-256. The cache
+with a .recomparch-source file that records the commit, what was cut out and each patch's
+SHA-256. ReXGlue's source writes out keys of the console: those tables are cut out before the
+patches apply, so nothing here is built with them (CUTS; a patch can't do it, because the lines
+it removes would stand in the patch), and the files that hold others, which it doesn't compile,
+are removed. The cache
 is $RECOMP_TOOLCHAIN_CACHE when set (the pinned LLVM's cache too), else build/toolchain-cache
 in this checkout.
 
@@ -45,6 +49,20 @@ REPO = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 # The pins. "commit" is what the tag pointed at when it was pinned; the fetch refuses any other.
 # "release_sha256" records the official release package's digest (GitHub's asset digest) for
 # the record only: the cores build from source.
+#
+# "cuts": pieces taken out of the source before the patches: (file, from this text, up to and
+# including this text). Each must be found exactly once. "drops": files removed; nothing compiles them.
+CUTS = {
+    'rexglue': [
+        ('src/filesystem/xex.cpp', 'constexpr std::array<Key, 4> kMasterKeys = {{\n', '\n}};\n\n'),
+        ('tests/unit/base/xex_builder.h', 'inline constexpr std::array<Key, 4> kMasterKeys = {{\n', '\n}};\n'),
+        ('src/kernel/xboxkrnl/xboxkrnl_crypt.cpp', '/** Retail key 0x19. */\nstatic const u8 kKey19[] = {', '};\n\n'),
+    ],
+}
+DROPS = {
+    'rexglue': ['thirdparty/excrypt/src/exkeys.cpp', 'thirdparty/excrypt/src/excrypt_bn_rsa.cpp'],
+}
+
 TOOLKITS = {
     'rexglue': {
         'name': 'rexglue-sdk',
@@ -110,9 +128,45 @@ def apply_patch(path, cwd):
         git('apply', '--whitespace=nowarn', lf, cwd=cwd)
 
 
+def key_of(kit):
+    return next(k for k, v in TOOLKITS.items() if v is kit)
+
+
+def cut(root, name, start, end):
+    """Takes the text from start up to and including end out of a toolkit's file."""
+    path = os.path.join(root, *name.split('/'))
+    with open(path, 'rb') as f:
+        data = f.read()
+    start, end = start.encode(), end.encode()
+    at = data.find(start)
+    stop = data.find(end, at + len(start)) if at >= 0 else -1
+    if stop < 0 or data.count(start) != 1:
+        # (never the text itself in the message)
+        sys.exit(f'{name}: the piece to cut out was not found once; the source changed (CUTS in tools/fetch_cores.py)')
+    with open(path, 'wb') as f:
+        f.write(data[:at] + data[stop + len(end):])
+
+
+def check_cut(key, root):
+    """Stops the fetch when a file that was cut still holds a key the repository's own test knows by
+    its hash (tools/tests/test_no_console_keys.py), or a dropped file is still there."""
+    sys.path.insert(0, os.path.join(REPO, 'tools', 'tests'))
+    import test_no_console_keys as keys
+    for name in sorted({name for name, _, _ in CUTS.get(key, [])}):
+        with open(os.path.join(root, *name.split('/')), 'rb') as f:
+            if keys.find(f.read()):
+                sys.exit(f'{name} still holds a console key after the cut (CUTS in tools/fetch_cores.py)')
+    for name in DROPS.get(key, []):
+        if os.path.exists(os.path.join(root, *name.split('/'))):
+            sys.exit(f'{name} is still there (DROPS in tools/fetch_cores.py)')
+
+
 def stamp_text(kit):
-    """What the folder's stamp file holds: the pin and every patch's SHA-256."""
+    """What the folder's stamp file holds: the pin, what is cut out and every patch's SHA-256."""
     lines = [f"{kit['name']} {kit['version']} {kit['url']} tag {kit['tag']} commit {kit['commit']}"]
+    for name, start, end in CUTS.get(key_of(kit), []):
+        lines.append(f'cut {name} {hashlib.sha256((start + chr(0) + end).encode()).hexdigest()[:16]}')
+    lines += [f'dropped {name}' for name in DROPS.get(key_of(kit), [])]
     for p in patch_files(kit):
         lines.append(f'patch {os.path.basename(p)} sha256 {file_sha256(p)}')
     return '\n'.join(lines) + '\n'
@@ -167,6 +221,11 @@ def fetch(key, cache):
     if head != kit['commit']:
         sys.exit(f"{key}: tag {kit['tag']} is commit {head}, not the pinned {kit['commit']}; "
                  'the tag moved upstream. Check the release and update the pin in tools/fetch_cores.py.')
+    for piece in CUTS.get(key, []):
+        cut(tmp, *piece)
+    for name in DROPS.get(key, []):
+        os.remove(os.path.join(tmp, *name.split('/')))
+    check_cut(key, tmp)
     for p in patch_files(kit):
         apply_patch(p, tmp)
     with open(os.path.join(tmp, STAMP), 'w', encoding='utf-8', newline='\n') as f:

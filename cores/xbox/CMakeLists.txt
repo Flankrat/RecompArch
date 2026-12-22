@@ -118,14 +118,11 @@ if(NOT RECOMP_CORE_PLAYER_BUILD)
     # No game needed: the toolkit's libraries build and link with this project (a player's build
     # makes only its game's library: none of these checks)
     add_executable(recomparch_xbox_check selftest/main.c)
-    # (xboxrecomp's input layer too, as a game's program links it)
+    # (every runtime library, as a game links them, through xboxrecomp's umbrella target, so CI shows
+    # they build and link here with the pinned compiler; on Linux with SDL2, OpenGL and OpenSSL: batch 11)
+    target_link_libraries(recomparch_xbox_check PRIVATE xboxrecomp)
     if(WIN32)
-        target_link_libraries(recomparch_xbox_check PRIVATE xbox_kernel xbox_input ${RECOMP_XINPUT_LIB})
-    else()
-        # Linux (batch 11 of the Xbox cores plan): every runtime library, as a game links them
-        # (xboxrecomp's umbrella target: SDL2, OpenGL, OpenSSL), so CI shows they build and
-        # link here with the pinned clang
-        target_link_libraries(recomparch_xbox_check PRIVATE xboxrecomp)
+        target_link_libraries(recomparch_xbox_check PRIVATE d3d11 dxgi dxguid d3dcompiler ${RECOMP_XINPUT_LIB} winmm)
     endif()
     target_include_directories(recomparch_xbox_check PRIVATE "${XBOXRECOMP_DIR}/src/input" "${XBOXRECOMP_DIR}/src")
 endif()
