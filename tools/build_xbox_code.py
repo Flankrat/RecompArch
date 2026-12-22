@@ -762,12 +762,13 @@ def main(argv=None):
     pdb = os.path.splitext(built)[0] + '.pdb'
     if os.path.exists(pdb):
         install_library(pdb, os.path.splitext(out)[0] + '.pdb')
-    # its picture for the game list (the title picture in the game's executable)
-    icon_dir = os.path.join(work, 'icon')
-    r = subprocess.run([sys.executable, os.path.join(TOOLS, 'game_icon.py'), os.path.join(install, release['id']), icon_dir],
-                       capture_output=True, text=True)
+    # its picture for the game list (the game's title picture; when the game has none that can be
+    # read, the picture an earlier build made stays, and without one it is a plain grey disc)
+    icon_dir, picture = os.path.join(work, 'icon'), os.path.splitext(out)[0] + '.png'
+    r = subprocess.run([sys.executable, os.path.join(TOOLS, 'game_icon.py'), os.path.join(install, release['id']), icon_dir,
+                        *([] if os.path.exists(picture) else ['--or-placeholder'])], capture_output=True, text=True)
     if r.returncode == 0 and os.path.exists(os.path.join(icon_dir, 'icon.png')):
-        install_library(os.path.join(icon_dir, 'icon.png'), os.path.splitext(out)[0] + '.png')
+        install_library(os.path.join(icon_dir, 'icon.png'), picture)
     else:
         print(f'build_xbox_code: no picture from the game ({r.stderr.strip() or r.stdout.strip()})', flush=True)
     with open(out + '.stamp', 'w', encoding='utf-8', newline='\n') as f:

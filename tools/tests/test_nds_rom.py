@@ -1,0 +1,371 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+"""Tests of tools/nds_rom.py on DS game files made here (made-up bytes and names, no game data).
+
+  python -m unittest discover -s tools/tests -v
+"""
+import contextlib
+import io
+import json
+import os
+import struct
+import sys
+import tempfile
+import unittest
+from unittest import mock
+
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), '..'))
+import nds_rom  # noqa: E402
+from nds_rom import NdsError, NdsRom, crc16, shared_places, unpack_backward  # noqa: E402
+
+RAM9, RAM7 = 0x02000000, 0x02380000
+MARK = struct.pack('<2I', 0xDEC00621, 0x2106C0DE)
+
+
+def pattern(n, seed=1):
+    """n bytes that don't repeat in a way a mistake could hide in."""
+    out, v = bytearray(), seed
+    for _ in range(n):
+        v = (v * 1103515245 + 12345) & 0x7FFFFFFF
+        out.append(v >> 16 & 0xFF)
+    return bytes(out)
+
+
+def pack_backward(data, plain=0):
+    """Packs data the way unpack_backward undoes it; the first `plain` bytes stay as they are."""
+    rev, out, pos = data[plain:][::-1], bytearray(), 0
+    while pos < len(rev):
+        flags, group = 0, bytearray()
+        for bit in range(7, -1, -1):
+            if pos >= len(rev):
+                break
+            best, dist = 0, 0
+            for d in range(3, min(pos, 0x1002) + 1):
+                n = 0
+                while n < 18 and pos + n < len(rev) and rev[pos + n] == rev[pos + n - d]:
+                    n += 1
+                if n > best:
+                    best, dist = n, d
+            if best >= 3:
+                flags |= 1 << bit
+                pair = best - 3 << 12 | dist - 3
+                group += bytes([pair >> 8, pair & 0xFF])
+                pos += best
+            else:
+                group.append(rev[pos])
+                pos += 1
+        out += bytes([flags]) + group
+    body = data[:plain] + bytes(out[::-1])
+    pad = -len(body) % 4
+    body += b'\xff' * pad
+    return body + struct.pack('<2I', 8 + pad << 24 | len(out) + pad + 8, len(data) - len(body) - 8)
+
+
+class RomMaker:
+    """Puts a .nds file together from parts."""
+
+    def __init__(self):
+        self.arm9, self.arm7 = pattern(0x900, 9), pattern(0x200, 7)
+        self.arm9_at = 0x4000
+        self.mark = struct.pack('<2I', 0xE7FFDEFF, 0xE7FFDEFF)
+        self.overlays9, self.overlays7 = [], []   # (number, address, size, bss, stored, flags)
+        self.files = []                           # contents, numbered after the overlays
+        self.names = None                         # makes the file name table from the first number
+        self.unit, self.titles, self.header = 0, {}, {}
+
+    def build(self):
+        d = bytearray(self.arm9_at)
+        d[0:12], d[12:16], d[16:18] = b'MADE UP GAME', b'ZZZE', b'00'
+        d[0x12] = self.unit
+
+        def add(data):
+            d.extend(b'\xff' * (-len(d) % 0x200))
+            at = len(d)
+            d.extend(data)
+            return at
+        arm9 = self.mark + self.arm9[len(self.mark):] if self.arm9_at >= 0x4000 else self.arm9
+        struct.pack_into('<4I', d, 0x20, add(arm9), RAM9 + 0x800, RAM9, len(arm9))
+        struct.pack_into('<4I', d, 0x30, add(self.arm7), RAM7, RAM7, len(self.arm7))
+        fat = []
+        for i, overlays in enumerate((self.overlays9, self.overlays7)):
+            table = b''
+            for number, address, size, bss, stored, flags in overlays:
+                at = add(stored)
+                table += struct.pack('<8I', number, address, size, bss, address, address + 4, len(fat), flags)
+                fat.append((at, at + len(stored)))
+            if table:
+                struct.pack_into('<2I', d, 0x50 + i * 8, add(table), len(table))
+        first = len(fat)
+        for content in self.files:
+            at = add(content)
+            fat.append((at, at + len(content)))
+        names = self.names(first) if self.names else struct.pack('<IHH', 8, first, 1) + b'\0'
+        struct.pack_into('<2I', d, 0x40, add(names), len(names))
+        raw = b''.join(struct.pack('<2I', *f) for f in fat)
+        struct.pack_into('<2I', d, 0x48, add(raw), len(raw))
+        if self.titles:
+            banner = bytearray(0xA40)
+            banner[0] = 3
+            for i, text in self.titles.items():
+                t = text.encode('utf-16-le')
+                banner[0x240 + i * 0x100:0x240 + i * 0x100 + len(t)] = t
+            struct.pack_into('<I', d, 0x68, add(banner))
+        struct.pack_into('<I', d, 0x84, 0x4000)
+        for at, value in self.header.items():
+            struct.pack_into('<I', d, at, value)
+        struct.pack_into('<H', d, 0x15E, crc16(d[:0x15E]))
+        return bytes(d)
+
+
+def with_autoload(blocks, step, packed=False):
+    """An ARM9 program whose start-up code copies blocks [(address, data, bss)] elsewhere:
+    (as stored, unpacked)."""
+    code = bytearray(pattern(0x880, 9) + bytes(0x80))   # (zeros: something the packing can shrink)
+    code[0:8] = struct.pack('<2I', 0xE7FFDEFF, 0xE7FFDEFF)   # (what RomMaker puts there anyway)
+    start = RAM9 + len(code)
+    body = b''.join(b for _, b, _ in blocks)
+    entries = b''.join(struct.pack('<3I', a, len(b), z) if step == 3 else struct.pack('<4I', a, len(b), 0x11111111, z)
+                       for a, b, z in blocks)
+    lst = start + len(body)
+
+    def whole(packed_end):
+        code[0x820:0x844] = struct.pack('<7I', lst, lst + len(entries), start, start, start + 0x100, packed_end,
+                                        0x5012774) + MARK
+        return bytes(code) + body + entries
+    if not packed:
+        return whole(0), whole(0)
+    # (the parameters lie in the part that stays plain, so they don't change the packed size)
+    size = len(pack_backward(whole(0), 0x880))
+    return pack_backward(whole(RAM9 + size), 0x880), whole(RAM9 + size)
+
+
+class PackingTest(unittest.TestCase):
+    def test_by_hand(self):
+        # Read from the end: the note (8 bytes), flags 0x10, then z y x as they are, then "copy
+        # 18 from 3 back" (which overlaps itself), then w. A and B lie before the packed part.
+        body = b'AB' + b'w' + bytes([0x00, 0xF0]) + b'xyz' + bytes([0x10])
+        whole = b'AB' + b'w' + b'xyz' * 7
+        packed = body + struct.pack('<2I', 8 << 24 | 7 + 8, len(whole) - len(body) - 8)
+        self.assertEqual(unpack_backward(packed), whole)
+
+    def test_there_and_back(self):
+        for data in (b'\0' * 1000, pattern(100) * 9, bytes(range(256)) * 5 + pattern(301) + b'abc' * 200):
+            for plain in (0, 40):
+                packed = pack_backward(data, plain)
+                self.assertLess(len(packed), len(data))
+                self.assertEqual(unpack_backward(packed), data)
+
+    def test_absurd_size_is_refused_before_reserving_memory(self):
+        good = pack_backward(pattern(50) * 20)
+        with self.assertRaisesRegex(NdsError, 'end note'):
+            unpack_backward(good[:-4] + struct.pack('<I', 0x4000000))
+
+    def test_leftover_packed_bytes(self):
+        # Read from the end: flags 0x01, seven bytes as they are, a copy of 18, and that is all of
+        # it; but the note counts two more bytes to the packed part
+        body = b'\x55\x55' + bytes([0x00, 0xF0]) + b'abcdefg' + bytes([0x01])
+        packed = body + struct.pack('<2I', 8 << 24 | len(body) + 8, 25 - len(body) - 8)
+        with self.assertRaisesRegex(NdsError, 'longer than what'):
+            unpack_backward(packed)
+
+    def test_marked_but_plain(self):
+        data = pattern(32) + struct.pack('<2I', 0, 0)
+        self.assertEqual(unpack_backward(data), data)
+
+    def test_damaged(self):
+        good = pack_backward(pattern(50) * 20)
+        extra, = struct.unpack('<I', good[-4:])
+        for what, bad in (('no room for a note', b'\1' * 4),
+                          ('shorter than its note', good[:-8] + struct.pack('<2I', 0x08000004, 100)),
+                          ('longer than the data', good[:-8] + struct.pack('<2I', 0x08FFFFFF, 100)),
+                          ('ends too early', good[:-4] + struct.pack('<I', extra + 40)),
+                          ('unpacks to more than it says', good[:-4] + struct.pack('<I', extra - 40)),
+                          # flags, then a copy from beyond the end
+                          ('copies from outside', b'\x05\x00\x80' + struct.pack('<2I', 8 << 24 | 11, 8))):
+            with self.assertRaises(NdsError, msg=what):
+                unpack_backward(bad)
+
+
+class RomTest(unittest.TestCase):
+    def test_header_and_programs(self):
+        m = RomMaker()
+        m.titles = {0: 'Tsukuri', 1: 'Made up\nSomebody'}
+        rom = NdsRom(m.build())
+        self.assertEqual((rom.title, rom.game_code, rom.maker, rom.console), ('MADE UP GAME', 'ZZZE', '00', 'DS'))
+        self.assertTrue(rom.header_crc_ok)
+        self.assertEqual(rom.secure_area, 'plain')
+        self.assertEqual(rom.banner_titles, {'Japanese': 'Tsukuri', 'English': 'Made up\nSomebody'})
+        arm9, arm7 = rom.programs()
+        self.assertEqual((arm9.cpu, arm9.address, arm9.entry, arm9.data[8:]), (9, RAM9, RAM9 + 0x800, m.arm9[8:]))
+        self.assertEqual((arm7.cpu, arm7.address, arm7.entry, arm7.data), (7, RAM7, RAM7, m.arm7))
+        self.assertFalse(arm9.packed)
+        self.assertEqual([b.kind for b in arm9.blocks()], ['main'])
+        self.assertEqual(rom.warnings, [])
+
+    def test_known_checksum(self):
+        self.assertEqual(crc16(b'123456789'), 0x4B37)   # (this CRC's published check value)
+
+    def test_autoload_in_both_forms_plain_and_packed(self):
+        blocks = [(0x01FF8000, pattern(0x60, 3), 0x20), (0x027E0000, pattern(0x44, 4), 0x100),
+                  (0x02F00000, pattern(0x10, 5), 0)]
+        for step in (3, 4):
+            for packed in (False, True):
+                with self.subTest(step=step, packed=packed):
+                    m = RomMaker()
+                    m.arm9, whole = with_autoload(blocks, step, packed)
+                    p = NdsRom(m.build()).programs()[0]
+                    self.assertEqual(p.packed, packed)
+                    self.assertEqual(p.data, whole)
+                    main, *copied = p.blocks()
+                    self.assertEqual((main.address, main.data), (RAM9, whole[:0x900]))
+                    self.assertEqual([(b.address, b.data, b.bss) for b in copied], blocks)
+                    self.assertEqual([b.kind for b in copied], ['itcm', 'autoload', 'autoload'])
+
+    def test_dtcm_above_main_memory(self):
+        m = RomMaker()
+        m.arm9, _ = with_autoload([(0x01FF8000, pattern(8), 0), (0x0B000000, pattern(8), 4)], 3)
+        self.assertEqual([b.kind for b in NdsRom(m.build()).programs()[0].autoload], ['itcm', 'dtcm'])
+
+    def test_autoload_that_does_not_add_up(self):
+        m = RomMaker()
+        program, _ = with_autoload([(0x01FF8000, pattern(0x40), 0)], 3)
+        m.arm9 = program[:-8] + struct.pack('<I', 0x44) + program[-4:]
+        with self.assertRaisesRegex(NdsError, 'autoload'):
+            NdsRom(m.build()).programs()
+
+    def test_overlays(self):
+        code = pattern(64, 2) * 12
+        packed = pack_backward(code)
+        m = RomMaker()
+        m.overlays9 = [(0, 0x02100000, len(code), 0x40, packed + b'\xff' * 12, 1 << 24 | len(packed)),
+                       (1, 0x02100000, 0x80, 0, pattern(0x80, 6), 0),
+                       (2, 0x02100080, 0x40, 0, pattern(0x40, 8), 0),
+                       (3, 0x02200000, 0x40, 0, pattern(0x40, 9), 0)]
+        m.overlays7 = [(0, 0x02100000, 0x20, 0, pattern(0x20, 10), 0)]
+        rom = NdsRom(m.build())
+        self.assertEqual([(o.cpu, o.number, o.packed) for o in rom.overlays],
+                         [(9, 0, True), (9, 1, False), (9, 2, False), (9, 3, False), (7, 0, False)])
+        self.assertEqual(rom.overlays[0].data, code)
+        self.assertEqual(rom.overlays[1].data, pattern(0x80, 6))
+        block = rom.overlays[0].block()
+        self.assertEqual((block.address, block.bss, block.kind, block.overlay), (0x02100000, 0x40, 'overlay', 0))
+        # 0 lies over 1 and 2; 1 ends where 2 begins; the other processor's is another matter
+        self.assertEqual(shared_places(rom.overlays),
+                         {(9, 0): [1, 2], (9, 1): [0], (9, 2): [0], (9, 3): [], (7, 0): []})
+
+    def test_overlay_places_count_zeroed_memory_and_leave_padding_out(self):
+        m = RomMaker()
+        m.overlays9 = [(0, 0x02100000, 0x20, 0x20, pattern(0x40, 3), 0), (1, 0x02100030, 0x20, 0, pattern(0x20), 0)]
+        rom = NdsRom(m.build())
+        self.assertEqual(rom.overlays[0].data, pattern(0x40, 3)[:0x20])
+        self.assertEqual(shared_places(rom.overlays), {(9, 0): [1], (9, 1): [0]})
+
+    def test_overlay_shorter_than_its_entry(self):
+        m = RomMaker()
+        m.overlays9 = [(5, 0x02100000, 0x100, 0, pattern(0x80), 0)]
+        with self.assertRaisesRegex(NdsError, 'overlay 5'):
+            NdsRom(m.build()).overlays[0].data
+
+    @staticmethod
+    def names(first):
+        # a.bin, data/ {b.txt, data/deep/ {c}}
+        root = b'\x05a.bin' + b'\x84data' + struct.pack('<H', 0xF001) + b'\0'
+        data = b'\x05b.txt' + b'\x84deep' + struct.pack('<H', 0xF002) + b'\0'
+        deep = b'\x01c\0'
+        return struct.pack('<IHHIHHIHH', 24, first, 3, 24 + len(root), first + 1, 0xF000,
+                           24 + len(root) + len(data), first + 2, 0xF001) + root + data + deep
+
+    def test_files(self):
+        m = RomMaker()
+        m.overlays9 = [(0, 0x02100000, 4, 0, b'code', 0)]
+        m.files = [b'first', b'second one', b'']
+        m.names = self.names
+        rom = NdsRom(m.build())
+        self.assertEqual(rom.files, {'a.bin': 1, 'data/b.txt': 2, 'data/deep/c': 3})
+        self.assertEqual([rom.file(i) for i in rom.files.values()], [b'first', b'second one', b''])
+        with self.assertRaises(NdsError):
+            rom.file(4)
+
+    def test_file_names_that_lead_astray(self):
+        for entry in (b'\x02..', b'\x04a/bc', b'\x03a\\b', b'\x02c:',
+                      b'\x81d' + struct.pack('<H', 0xF000),       # a folder that holds the root
+                      b'\x81d' + struct.pack('<H', 0xF009),       # one that doesn't exist
+                      b'\x7fshort'):
+            m = RomMaker()
+            m.names = lambda first: struct.pack('<IHHIHH', 16, first, 2, 16, first, 0xF000) + entry + b'\0'
+            rom = NdsRom(m.build())
+            with self.assertRaises(NdsError, msg=entry):
+                rom.files
+
+    def test_encrypted_is_refused(self):
+        m = RomMaker()
+        m.mark = pattern(0x800, 77)
+        rom = NdsRom(m.build())
+        self.assertEqual(rom.secure_area, 'encrypted')
+        with self.assertRaisesRegex(NdsError, "^this game file is encrypted and can't be used$"):
+            rom.programs()
+
+    def test_homebrew_has_no_secure_area(self):
+        m = RomMaker()
+        m.arm9_at = 0x200
+        rom = NdsRom(m.build())
+        self.assertEqual(rom.secure_area, 'none')
+        self.assertEqual(rom.programs()[0].data, m.arm9)
+
+    def test_dsi_programs(self):
+        extra = pattern(0x40, 21)
+        m = RomMaker()
+        m.unit, m.files = 2, [extra]
+        at = NdsRom(m.build()).fat[0][0]
+        m.header = {0x1C0: at, 0x1C8: 0x02400000, 0x1CC: 0x40}
+        programs = NdsRom(m.build()).programs()
+        self.assertEqual([(p.cpu, p.dsi) for p in programs], [(9, False), (7, False), (9, True)])
+        self.assertEqual((programs[2].address, programs[2].data, programs[2].entry), (0x02400000, extra, None))
+        m.header[0x1C] = 2   # encrypted: left out, the DS programs stay
+        rom = NdsRom(m.build())
+        self.assertEqual([p.dsi for p in rom.programs()], [False, False])
+        rom.programs()
+        self.assertEqual(rom.warnings, ['its DSi programs are encrypted and were left out'])
+
+    def test_not_a_game_cut_off_or_odd(self):
+        good = RomMaker().build()
+        for bad in (b'', b'\0' * 0x4000, pattern(0x8000), good[:0x100]):
+            with self.assertRaises(NdsError):
+                NdsRom(bad)
+        with self.assertRaisesRegex(NdsError, 'cut off'):
+            NdsRom(good[:0x4400]).programs()
+        changed = bytearray(good)
+        changed[0] ^= 1
+        rom = NdsRom(bytes(changed))
+        self.assertFalse(rom.header_crc_ok)
+        self.assertEqual(len(rom.warnings), 1)
+
+    def test_command_line(self):
+        m = RomMaker()
+        m.arm9, whole = with_autoload([(0x01FF8000, pattern(0x40), 8)], 3, True)
+        m.overlays9 = [(7, 0x02100000, 0x20, 0, pattern(0x20), 0)]
+        with tempfile.TemporaryDirectory() as d:
+            path, out = os.path.join(d, 'g.nds'), os.path.join(d, 'code')
+            with open(path, 'wb') as f:
+                f.write(m.build())
+            text = io.StringIO()
+            with mock.patch.object(sys, 'argv', ['nds_rom.py', path, '--files', '--code', out]), \
+                    contextlib.redirect_stdout(text):
+                self.assertEqual(nds_rom.main(), 0)
+            self.assertIn('copied to 01ff8000 (itcm): 64 bytes, then 8 zeroed', text.getvalue())
+            with open(os.path.join(out, 'code.json'), encoding='utf-8') as f:
+                pieces = {p['file']: p for p in json.load(f)['pieces']}
+            self.assertEqual(sorted(pieces), ['arm7_main_02380000.bin', 'arm9_itcm_01ff8000.bin',
+                                              'arm9_main_02000000.bin', 'arm9_overlay_0007_02100000.bin'])
+            self.assertEqual(pieces['arm9_main_02000000.bin']['entry'], '02000800')
+            with open(os.path.join(out, 'arm9_main_02000000.bin'), 'rb') as f:
+                self.assertEqual(f.read(), whole[:0x900])
+            errors = io.StringIO()
+            with open(path, 'wb') as f:
+                f.write(b'nothing')
+            with mock.patch.object(sys, 'argv', ['nds_rom.py', path]), contextlib.redirect_stderr(errors):
+                self.assertEqual(nds_rom.main(), 1)
+            self.assertIn('too small', errors.getvalue())
+
+
+if __name__ == '__main__':
+    unittest.main()
