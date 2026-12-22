@@ -103,6 +103,13 @@ def sample(seed):
         n = rng.choice(calc + real)
         p.add(VALUE[n] | (0 if n in real else a << 21) | b << 16 | (a if n in real else d) << 11 |
               (d << 6 if n in real else rng.randrange(32) << 6 if n in ("psllh", "psrlh", "psrah", "psllw", "psrlw", "psraw") else 0))
+        if rng.random() < 0.05:  # the clock, read in a straight run and in the slots of three kinds of branch
+            here = len(p.words)
+            p.add(ins("mfc0", rt=d, rd=9))
+            for k, name in enumerate(("beq", "bne", "bnel")):  # taken, not taken, not taken without its slot
+                p.branch(name, f"clock {here} {k}")
+                p.add(ins("mfc0", rt=rng.randrange(8, 24), rd=9))
+                p.label(f"clock {here} {k}")
         if rng.random() < 0.2:
             p.add(ins("sq", 4, d, imm=16 * rng.randrange(8)), ins("lwr", 4, a, imm=rng.randrange(120)))
     p.add(ins("ori", 10, 10, imm=1), ins("divu", 9, 10))
@@ -170,7 +177,7 @@ int main(int argc, char** argv)
     const bool same = !std::memcmp(s[0].r, s[1].r, sizeof s[0].r) && !std::memcmp(&s[0].hi, &s[1].hi, 32) && !std::memcmp(s[0].f, s[1].f, sizeof s[0].f)
         && s[0].acc == s[1].acc && s[0].fcr31 == s[1].fcr31 && s[0].pc == s[1].pc && s[0].cycles == s[1].cycles && ram[0] == ram[1];
     std::printf("%s after %llu instructions, %llu of them interpreted\n", same ? "same" : "DIFFERENT", (unsigned long long)s[1].cycles, left);
-    return same && s[1].cycles > 5000 ? 0 : 1;
+    return same && (s[1].cycles > 5000 || argc > 2) ? 0 : 1;
 }
 """
 
@@ -208,31 +215,56 @@ class TranslateTest(unittest.TestCase):
 
     def test_refuses_other_files(self):
         good = sample(1).elf()
-        for bad in (b"", b"MZ" + bytes(100), good[:60], good[:18] + b"\x03\x00" + good[20:]):
+        for bad in (b"", b"MZ" + bytes(100), good[:60], good[:18] + b"\x03\x00" + good[20:],
+                    good[:44] + b"\0\0" + good[46:],  # no parts
+                    good[:24] + bytes(4) + good[28:],  # starts outside of them
+                    good[:60] + b"\0\0\xff\x01" + good[64:]):  # reaches past the end of the memory
             with self.assertRaises(ee_translate.ElfError):
                 ee_translate.read_program(bad)
 
+    def test_reads_all_views_of_the_memory(self):
+        good = sample(1).elf()
+        for view in (0x20000000, 0x30000000, 0x80000000, 0xA0000000):
+            moved = bytearray(good)
+            struct.pack_into("<I", moved, 24, BASE | view)
+            struct.pack_into("<I", moved, 60, BASE | view)
+            entry, parts = ee_translate.read_program(bytes(moved))
+            self.assertEqual((entry, parts[0][0]), (BASE | view, BASE | view))
+            ee_translate.translate(bytes(moved))
+
+    def test_trap_knows_its_place(self):
+        """An instruction this version can't run stops the program right there, compiled or not."""
+        p = Program()
+        p.label("start")
+        p.add(ins("addiu", 0, 8, imm=1), 0x4A0002FF, ins("addiu", 0, 9, imm=2), ins("jr", 31), 0)
+        with tempfile.TemporaryDirectory() as d:
+            r = self.run_both(d, p.elf(), "short")
+            self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+            self.assertEqual(r.stdout.count(f"trap 5 at {BASE + 8:x}\n"), 2, r.stdout)
+
     def test_compiled_equals_interpreted(self):
+        for seed in range(1, 1 + int(os.environ.get("RECOMP_PS2_SEEDS", 4))):
+            with tempfile.TemporaryDirectory() as d:
+                r = self.run_both(d, sample(seed).elf())
+                self.assertEqual(r.returncode, 0, f"seed {seed}: {r.stdout}{r.stderr}")
+                self.assertIn(", 0 of them interpreted", r.stdout)
+
+    def run_both(self, d, elf, *args):
+        """Builds DRIVER with the translated program in the folder d and runs it."""
         cxx = find_cxx()
         if not cxx or "g++" in os.path.basename(cxx[0]).replace("clang++", ""):
             self.skipTest("no clang++")
-        for seed in (1, 2, 3):
-            with tempfile.TemporaryDirectory() as d:
-                elf = sample(seed).elf()
-                with open(os.path.join(d, "p.elf"), "wb") as f:
-                    f.write(elf)
-                with open(os.path.join(d, "code.cpp"), "w", encoding="utf-8") as f:
-                    f.write(ee_translate.translate(elf)[0])
-                with open(os.path.join(d, "driver.cpp"), "w", encoding="utf-8") as f:
-                    f.write(DRIVER)
-                exe = os.path.join(d, "t.exe")
-                inc = os.path.join(ROOT, "runtime")
-                r = subprocess.run(cxx + ["-std=c++20", "-O1", "-w", "-I", inc, "-I", d, os.path.join(d, "driver.cpp"),
-                                          os.path.join(inc, "ps2", "ee_interp.cpp"), "-o", exe], capture_output=True, text=True)
-                self.assertEqual(r.returncode, 0, r.stderr[-3000:])
-                r = subprocess.run([exe, os.path.join(d, "p.elf")], capture_output=True, text=True)
-                self.assertEqual(r.returncode, 0, f"seed {seed}: {r.stdout}{r.stderr}")
-                self.assertIn(", 0 of them interpreted", r.stdout)
+        with open(os.path.join(d, "p.elf"), "wb") as f:
+            f.write(elf)
+        with open(os.path.join(d, "code.cpp"), "w", encoding="utf-8") as f:
+            f.write(ee_translate.translate(elf)[0])
+        with open(os.path.join(d, "driver.cpp"), "w", encoding="utf-8") as f:
+            f.write(DRIVER)
+        exe, inc = os.path.join(d, "t.exe"), os.path.join(ROOT, "runtime")
+        r = subprocess.run(cxx + ["-std=c++20", "-O1", "-w", "-I", inc, "-I", d, os.path.join(d, "driver.cpp"),
+                                  os.path.join(inc, "ps2", "ee_interp.cpp"), "-o", exe], capture_output=True, text=True)
+        self.assertEqual(r.returncode, 0, r.stderr[-3000:])
+        return subprocess.run([exe, os.path.join(d, "p.elf"), *args], capture_output=True, text=True)
 
 
 if __name__ == "__main__":

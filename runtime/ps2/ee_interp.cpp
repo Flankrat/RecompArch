@@ -163,9 +163,9 @@ uint32_t InterpretBlock(State& s)
             return done;
         }
         s.pc = next; // where a trap in the slot goes on
-        d->fn(s, slot);
         done++;
-        s.cycles++;
+        s.cycles++; // (before it runs, as everywhere: it may read the clock)
+        d->fn(s, slot);
         return done;
     }
 }

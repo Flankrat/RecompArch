@@ -1,8 +1,9 @@
 // Copyright 2002-2026 PCSX2 Dev Team
 // SPDX-License-Identifier: GPL-3.0-or-later
 //
-// Modified for RecompArch: adapted from PCSX2's exact software floats (PS2Float.cpp of PCSX2 pull
-// request 12001, commit 81fe6c9a8d33, GPL-3.0+): the multiplier's Booth recoding and adder tree,
+// Modified for RecompArch: adapted from the exact software floats GitHubProUser67 wrote for PCSX2
+// (PS2Float.cpp in pull request 12001, commit 81fe6c9a8d33, GPL-3.0+; not merged into PCSX2 when this
+// was written, December 2026, so it is no part of a PCSX2 release): the multiplier's Booth recoding and adder tree,
 // the divide and square root digit selection, the bits an addition drops, and which result wins when
 // a multiply-add overflows. Rewritten as plain functions on 32-bit numbers, with a shortcut in the
 // multiplication that skips the slow part where it can't matter.

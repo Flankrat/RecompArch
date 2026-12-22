@@ -154,7 +154,7 @@ under GPL-2.0-or-later is tagged `last-gpl2-or-later`); see
 
   | RecompArch | From PCSX2 | How |
   |---|---|---|
-  | `runtime/ps2/ee_float.h` | `pcsx2/PS2Float.cpp` of pull request [12001](https://github.com/PCSX2/pcsx2/pull/12001) (commit 81fe6c9a) | adapted (the console's exact floating point: multiplier, divider, square root, overflow rules), rewritten as plain functions; `tools/ps2_test/fpu_pcsx2.inc` holds results worked out with the original |
+  | `runtime/ps2/ee_float.h` | `pcsx2/PS2Float.cpp` by [GitHubProUser67](https://github.com/GitHubProUser67), from pull request [12001](https://github.com/PCSX2/pcsx2/pull/12001) (commit 81fe6c9a; offered to PCSX2, not merged as of December 22, 2026) | adapted (the console's exact floating point: multiplier, divider, square root, overflow rules), rewritten as plain functions; `tools/ps2_test/fpu_pcsx2.inc` holds results worked out with the original |
   | `runtime/ps2/ee_ops.h` | `pcsx2/MMI.cpp`, `R5900OpcodeImpl.cpp`, `FPU.cpp` (commit af289635) | follows (what each instruction does; its undocumented results are marked in the file), rewritten |
   | `tools/mips/r5900.py`, `runtime/ps2/ee_isa.inc` | `pcsx2/R5900OpcodeTables.cpp` (commit af289635) | follows (which instructions exist, and their names) |
 

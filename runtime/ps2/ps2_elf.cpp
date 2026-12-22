@@ -184,7 +184,7 @@ bool ReadProgram(Bytes file, Program& out, std::string& error)
         if (in_file > in_memory || !r.Has(offset, in_file))
             return error = "part " + std::to_string(n) + " of the program lies past the end of the file", false;
         const bool scratchpad = address >> 28 == 7;
-        const uint32_t where = address & (scratchpad ? 0x0FFFFFFF : 0x1FFFFFFF);
+        const uint32_t where = address & (scratchpad || address >> 28 == 3 ? 0x0FFFFFFF : 0x1FFFFFFF); // (0x3...: RAM too)
         const uint32_t room = scratchpad ? 16u << 10 : EE_RAM;
         if (where >= room || in_memory > room - where)
             return error = "part " + std::to_string(n) + " of the program doesn't fit the console's memory", false;

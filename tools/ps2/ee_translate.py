@@ -26,6 +26,7 @@ sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."
 import r5900  # noqa: E402
 
 RAM = 32 << 20
+SCRATCHPAD = 16 << 10
 
 
 class ElfError(Exception):
@@ -49,8 +50,13 @@ def read_program(data):
             continue
         if off + fsz > len(data) or fsz > msz:
             raise ElfError("a part of the program lies past the end of the file")
-        if va + msz <= RAM:
-            parts.append((va, data[off:off + fsz]))
+        scratchpad = va >> 28 == 7  # else RAM, seen at 0, 0x2..., 0x3... (uncached), 0x8... or 0xA... (the kernel's view)
+        where, room = va & (0x0FFFFFFF if va >> 28 in (3, 7) else 0x1FFFFFFF), SCRATCHPAD if scratchpad else RAM
+        if where + msz > room:
+            raise ElfError(f"part {n} of the program doesn't fit the console's memory")
+        parts.append((va, data[off:off + fsz]))
+    if entry & 3 or not any(va <= entry < va + len(blob) for va, blob in parts):
+        raise ElfError("the program's start address lies outside it" if parts else "the program is empty")
     return entry, parts
 
 

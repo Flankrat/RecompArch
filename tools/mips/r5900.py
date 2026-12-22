@@ -52,7 +52,9 @@ _group("beql bnel blezl bgtzl", 26, _MAIN, 0x14 << 26, LIKELY)
 _add("daddi", _MAIN, 0x18 << 26, TRAP)
 _group("daddiu ldl ldr - - lq sq", 26, _MAIN, 0x19 << 26)
 _group("lb lh lwl lw lbu lhu lwr lwu sb sh swl sw sdl sdr swr cache", 26, _MAIN, 0x20 << 26)
-_group("lwc1 - pref - - lqc2 ld - swc1 - - - - sqc2 sd", 26, _MAIN, 0x31 << 26)
+_group("lwc1 - pref - - - ld - swc1 - - - - - sd", 26, _MAIN, 0x31 << 26)
+_add("lqc2", _MAIN, 0x36 << 26, TRAP)
+_add("sqc2", _MAIN, 0x3E << 26, TRAP)
 
 # --- SPECIAL (opcode 0), by bits 5-0 ---
 _FN = 0xFC00003F
@@ -130,14 +132,14 @@ _group("c_f_s - c_eq_s - c_lt_s - c_le_s", 0, _FS, 0x46000030)
 _add("cvt_s_w", _FS, 0x46800020)
 
 # --- COP2 (opcode 0x12): vector unit 0 used as a coprocessor. Its calculations (bit 25 set) are one
-# row until the vector units' own table exists; running one stops with a message. ---
-_add("qmfc2", _CO, 0x48200000)
-_add("cfc2", _CO, 0x48400000)
-_add("qmtc2", _CO, 0x48A00000)
-_add("ctc2", _CO, 0x48C00000)
+# row until the vector units' own table exists; running one stops with a message (so all are TRAP). ---
+_add("qmfc2", _CO, 0x48200000, TRAP)
+_add("cfc2", _CO, 0x48400000, TRAP)
+_add("qmtc2", _CO, 0x48A00000, TRAP)
+_add("ctc2", _CO, 0x48C00000, TRAP)
 _group("bc2f bc2t", 16, 0xFFFF0000, 0x49000000, BRANCH)
 _group("bc2fl bc2tl", 16, 0xFFFF0000, 0x49020000, LIKELY)
-_add("vu0_macro", 0xFE000000, 0x4A000000)
+_add("vu0_macro", 0xFE000000, 0x4A000000, TRAP)
 
 _BY_OPCODE = [[] for _ in range(64)]
 for _row in ROWS:

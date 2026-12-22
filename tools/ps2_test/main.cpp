@@ -199,6 +199,23 @@ void TestInstructions()
         const bool around = (off == 0 || b.ram[0x2000 + off - 1] == off) && b.ram[0x2000 + off + 8] == off + 9;
         Check(got == 0x8877665544332211 && around, "sdl/sdr at offset " + std::to_string(off));
     }
+    // At the very end of a memory, with every offset an address can have: never past it (the sanitizer
+    // build looks), and the low bits of the address don't count.
+    for (uint32_t end : {RAM_SIZE, 0x70000000 + SCRATCH_SIZE})
+        for (uint32_t back = 1; back <= 16; back++)
+        {
+            Store<uint64_t>(s, end - back, 0x1122334455667788);
+            Store<Reg>(s, end - back, s.r[4]);
+            Store<uint32_t>(s, end - back, 0x99AABBCC);
+            Store<uint16_t>(s, end - back, 0xDDEE);
+            Check(Load<uint16_t>(s, end - back) == 0xDDEE && Load<uint64_t>(s, end - 8) == Load<uint64_t>(s, end - 1),
+                  "memory's end, " + std::to_string(back) + " bytes before it");
+        }
+    for (uint32_t view : {0x00000000u, 0x20000000u, 0x30000000u, 0x80000000u, 0xA0000000u}) // one memory, five addresses
+    {
+        Store<uint32_t>(s, view + 0x3000, view + 1);
+        Check(Load<uint32_t>(s, view + 0x3000) == view + 1 && Load<uint32_t>(s, 0x3000) == view + 1, "RAM seen at " + Hex(view));
+    }
     // Branches: the slot always runs, except after a "likely" branch that isn't taken; a link is made
     // either way.
     auto branch = [&](uint32_t word, uint32_t pc, bool slot, const char* what) {

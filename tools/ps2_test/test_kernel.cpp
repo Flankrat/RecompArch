@@ -60,7 +60,7 @@ void TestMachine::WriteHardware(void* user, uint32_t address, const void* in, ui
 bool TestMachine::Run(const ps2::Program& program, const CompiledCode* compiled, uint64_t max_instructions)
 {
     for (const auto& seg : program.segments)
-        if (uint8_t* to = Direct(s_, seg.address))
+        if (uint8_t* to = Plain(s_, seg.address))
             std::memcpy(to, seg.data.data(), seg.data.size());
     Put32(EXIT_STUB, 0x24030023); // li v1, ExitThread
     Put32(EXIT_STUB + 4, 0x0000000C);
@@ -515,7 +515,7 @@ void TestMachine::SifTransfer(uint32_t list, uint32_t count)
     {
         const uint32_t src = U32(list + k * 16), dest = U32(list + k * 16 + 4) & 0x1FFFFF, size = U32(list + k * 16 + 8),
                        attr = U32(list + k * 16 + 12);
-        const uint8_t* from = Direct(s_, src);
+        const uint8_t* from = Plain(s_, src);
         if (!from || size > IOP_RAM - dest || size > RAM_SIZE - (src & 0x1FFFFFFF))
             return Fail("a transfer to the I/O processor leaves memory");
         std::memcpy(&iop_[dest], from, size);

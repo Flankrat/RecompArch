@@ -114,19 +114,32 @@ inline uint8_t* Direct(State& s, uint32_t address)
     const uint32_t p = address & 0x1FFFFFFF;
     return p < RAM_SIZE ? s.bus.ram + p : nullptr;
 }
+// The same with the rare third view (0x3...), which compiled loads and stores leave to the slow way.
+inline uint8_t* Plain(State& s, uint32_t address)
+{
+    return address >> 28 == 3 && (address & 0x0FFFFFFF) < RAM_SIZE ? s.bus.ram + (address & 0x0FFFFFFF) : Direct(s, address);
+}
 // The rare way out, kept apart so that every load and store stays small in compiled code.
 [[gnu::noinline, gnu::cold]] inline void ReadElsewhere(State& s, uint32_t address, void* out, uint32_t size)
 {
-    s.bus.read(s.bus.user, address, out, size);
+    if (const uint8_t* p = Plain(s, address))
+        std::memcpy(out, p, size);
+    else
+        s.bus.read(s.bus.user, address, out, size);
 }
 [[gnu::noinline, gnu::cold]] inline void WriteElsewhere(State& s, uint32_t address, const void* in, uint32_t size)
 {
-    s.bus.write(s.bus.user, address, in, size);
+    if (uint8_t* p = Plain(s, address))
+        std::memcpy(p, in, size);
+    else
+        s.bus.write(s.bus.user, address, in, size);
 }
-// An address that isn't a multiple of the size is an error on the console; it isn't checked here.
+// An address that isn't a multiple of the size is an error on the console. That error isn't raised here;
+// the low bits are dropped, so an access never reaches past the end of a memory.
 template <typename T> inline T Load(State& s, uint32_t address)
 {
     T v;
+    address &= ~(uint32_t)(sizeof(T) - 1);
     if (const uint8_t* p = Direct(s, address))
         std::memcpy(&v, p, sizeof(T));
     else
@@ -135,6 +148,7 @@ template <typename T> inline T Load(State& s, uint32_t address)
 }
 template <typename T> inline void Store(State& s, uint32_t address, const T& v)
 {
+    address &= ~(uint32_t)(sizeof(T) - 1);
     if (uint8_t* p = Direct(s, address))
         std::memcpy(p, &v, sizeof(T));
     else
