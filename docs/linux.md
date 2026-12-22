@@ -59,6 +59,8 @@ trash.
 Requirements: a 64-bit x86 processor, a Vulkan driver (NVIDIA's or Mesa's) and glibc 2.35 or
 newer, for example Fedora 36, Debian 12, Ubuntu 22.04 or a current SteamOS 3.
 
+A Flatpak of the hub is a prototype, not yet published anywhere: [flatpak.md](flatpak.md).
+
 ### Steam Deck
 
 1. In Desktop Mode, extract the `.tar.xz` into your home folder (for example

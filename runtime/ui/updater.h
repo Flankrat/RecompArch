@@ -47,6 +47,8 @@ struct UpdateInfo
     bool sameVersion = false;   // a rebuilt release of the version we are
 };
 
+// Whether this build updates itself at all (not in a Flatpak: Flatpak installs its updates)
+bool Updater_Enabled();
 // Starts a check on a worker thread (nothing if one runs). manual: also for a development
 // build (by version number only).
 void Updater_StartCheck(bool manual);

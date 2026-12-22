@@ -830,9 +830,18 @@ bool Updater_IsReleaseBuild()
     return ParseVersion(OurVersion(), v);
 }
 
+bool Updater_Enabled()
+{
+#ifdef RECOMP_FLATPAK
+    return false;
+#else
+    return true;
+#endif
+}
+
 void Updater_StartCheck(bool manual)
 {
-    if (s_busy.exchange(true)) return;
+    if (!Updater_Enabled() || s_busy.exchange(true)) return;
     Set(UpdateState::Checking);
     std::thread([manual] {
         // (a last resort: anything unexpected in an answer fails the check, not the program)

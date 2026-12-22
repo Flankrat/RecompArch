@@ -52,6 +52,13 @@ endif()
 set(RECOMP_GAMES "" CACHE STRING "Games to build in (recipe folder names, ;-separated); empty: all of them")
 set(RECOMP_APP_NAME "" CACHE STRING "Name of the exe, log file and data folder (empty: automatic)")
 set(RECOMP_APP_TITLE "" CACHE STRING "Title of the launcher window (empty: automatic)")
+# A Flatpak build (data/linux/flatpak/, docs/flatpak.md): the program's folder is read-only and Flatpak
+# installs the updates, so the program's own updater and "Add to Steam" are off, and the hub can bring
+# in the data of an older folder.
+option(RECOMP_FLATPAK "Build for a Flatpak" OFF)
+if(RECOMP_FLATPAK)
+    add_compile_definitions(RECOMP_FLATPAK)
+endif()
 # where the programs and tools are built (tools/package_all.ps1 builds each game's program
 # in its own folder, so the development build's out/ isn't overwritten)
 set(RECOMP_OUT_DIR "${CMAKE_SOURCE_DIR}/out" CACHE PATH "Folder the programs and tools are built into")
@@ -1370,7 +1377,7 @@ set_target_properties(RecompArch PROPERTIES OUTPUT_NAME ${APP_NAME} LIBRARY_OUTP
 # RecompArch-Updater: installs an update the hub downloaded, while the hub is closed
 # (tools/recomparch_updater/main.cpp, runtime/ui/updater.h); built with the program and
 # shipped next to it. No libraries: the standard library and the system only.
-if(NOT ANDROID)   # (the app updates as an app does)
+if(NOT ANDROID AND NOT RECOMP_FLATPAK)   # (an app, or a Flatpak, is updated by its store)
 add_executable(RecompArch-Updater WIN32 tools/recomparch_updater/main.cpp)
 if(WIN32)
     target_sources(RecompArch-Updater PRIVATE data/icons/recomparch.rc)   # RecompArch's icon
