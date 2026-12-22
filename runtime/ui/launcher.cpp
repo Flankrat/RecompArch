@@ -1976,6 +1976,12 @@ void DrawMenuBar(State& st, bool& play, const std::string& isoPath, bool hub)
 // The hub's toolbar: Play, install, refresh, list/grid, search
 void DrawToolbar(State& st, bool& play, const std::string& isoPath)
 {
+    // the next one beside the last, or on a new line where the window is too narrow for it
+    auto beside = [](float w) {
+        if (ImGui::GetItemRectMax().x + ImGui::GetStyle().ItemSpacing.x + w <= ImGui::GetCursorScreenPos().x + ImGui::GetContentRegionAvail().x)
+            ImGui::SameLine();
+    };
+    auto besideButton = [&](const char* label) { beside(ImGui::CalcTextSize(label).x + ImGui::GetStyle().FramePadding.x * 2); };
     bool busy = st.verifying || Building(st);
     bool ready = st.status == DataStatus::Ok && st.unplayableReason.empty() && !busy;
     if (!st.chosenImage.empty())
@@ -1997,11 +2003,11 @@ void DrawToolbar(State& st, bool& play, const std::string& isoPath)
             if (ImGui::Button(HubGame_Paused() ? "Resume" : "Pause")) HubGame_Send(HubGame_Paused() ? "resume" : "pause");
             ImGui::SameLine();
             if (ImGui::Button("Stop")) HubGame_Stop();
-            ImGui::SameLine();
+            besideButton("Reset");
             if (ImGui::Button("Reset")) HubGame_Reset();
-            ImGui::SameLine();
+            besideButton("Fullscreen");
             if (ImGui::Button("Fullscreen")) ToggleGameFullscreen();
-            ImGui::SameLine();
+            besideButton("Screenshot");
             if (ImGui::Button("Screenshot")) HubGame_Send("screenshot");
         }
         else
@@ -2011,23 +2017,23 @@ void DrawToolbar(State& st, bool& play, const std::string& isoPath)
             ImGui::EndDisabled();
         }
     }
-    ImGui::SameLine();
+    besideButton("Install a game...");
     ImGui::BeginDisabled(busy);
     if (ImGui::Button("Install a game...")) RunInstall(st, isoPath, true);
-    ImGui::SameLine();
+    besideButton("Refresh");
     if (ImGui::Button("Refresh") || (ImGui::IsKeyPressed(ImGuiKey_F5, false) && !ImGui::GetIO().WantTextInput))
     {
         Rescan(st);
         Library_StartScan();
     }
-    ImGui::SameLine();
+    besideButton("Game folders...");
     if (ImGui::Button("Game folders...")) st.foldersOpen = true;
     ImGui::EndDisabled();
-    ImGui::SameLine();
+    besideButton("Grid view");
     if (ImGui::Button(st.view == GameListView::List ? "Grid view" : "List view"))
         st.view = st.view == GameListView::List ? GameListView::Grid : GameListView::List;
-    ImGui::SameLine();
-    ImGui::SetNextItemWidth(ImGui::GetFontSize() * 14);
+    beside(ImGui::GetFontSize() * 14);
+    ImGui::SetNextItemWidth(std::min(ImGui::GetFontSize() * 14, ImGui::GetContentRegionAvail().x));
     ImGui::InputTextWithHint("##search", "Search titles or IDs", st.filter, sizeof(st.filter));
 }
 
@@ -2072,6 +2078,29 @@ void DrawConsoleList(State& st, const std::map<std::string, int>& consoles)
     ImGui::EndGroup();
 }
 
+// The same choice in a narrow window (a handheld, half a screen): a drop-down above the games, so they
+// keep the width
+void DrawConsoleChoice(State& st, const std::map<std::string, int>& consoles)
+{
+    const float button = ImGui::CalcTextSize("Console settings...").x + ImGui::GetStyle().FramePadding.x * 2 + ImGui::GetStyle().ItemSpacing.x;
+    ImGui::SetNextItemWidth(std::min(ImGui::GetFontSize() * 18, ImGui::GetContentRegionAvail().x - button));
+    auto label = [](const std::string& name, int games) { return std::format("{} ({})", name, games); };
+    const std::string all = label("All games", (int)st.list.size());
+    if (ImGui::BeginCombo("##consoles", (st.console.empty() ? all : label(st.console, consoles.at(st.console))).c_str(), ImGuiComboFlags_HeightLarge))
+    {
+        if (ImGui::Selectable(all.c_str(), st.console.empty())) st.console.clear();
+        for (const auto& [name, games] : consoles)
+            if (ImGui::Selectable(label(name, games).c_str(), st.console == name)) st.console = name;
+        ImGui::EndCombo();
+    }
+    ImGui::SameLine();
+    if (ImGui::Button("Console settings..."))
+    {
+        const ConsoleInfo* c = Console_ByName(st.console);
+        OpenConsoles(st, c ? c->id : "");
+    }
+}
+
 // The hub's game list; picking a game shows it in the details (Check)
 void DrawLibrary(State& st, bool& play)
 {
@@ -2094,7 +2123,9 @@ void DrawLibrary(State& st, bool& play)
     const std::map<std::string, int> consoles = ConsolesWithGames(st);
     const bool side = g_config.consoleList && consoles.size() >= kConsoleListFrom;
     if (!side || !consoles.count(st.console)) st.console.clear();   // (its last game is gone, or the list is hidden)
-    if (side)
+    if (side && ImGui::GetContentRegionAvail().x < ImGui::GetFontSize() * 40)
+        DrawConsoleChoice(st, consoles);
+    else if (side)
     {
         DrawConsoleList(st, consoles);
         ImGui::SameLine();
@@ -2562,6 +2593,14 @@ void OpenConsoles(State& st, const std::string& console)
     st.consolesOpen = true;
 }
 
+// A settings window's first size: that share of the hub's window, but nearly all of a small one
+ImVec2 SettingsWindowSize(float shareX, float shareY)
+{
+    const ImVec2 all = ImGui::GetMainViewport()->Size;
+    const float em = ImGui::GetFontSize();
+    return ImVec2(std::max(all.x * shareX, std::min(all.x * 0.97f, em * 38)), std::max(all.y * shareY, std::min(all.y * 0.97f, em * 28)));
+}
+
 void DrawConfiguration(State& st)
 {
     if (!st.configOpen) return;
@@ -2569,7 +2608,7 @@ void DrawConfiguration(State& st)
     Config_Switch((Platform_UserDir() / "config.ini").string());
     // (sized from the main viewport the first time it opens)
     const ImGuiViewport* vp = ImGui::GetMainViewport();
-    ImGui::SetNextWindowSize(ImVec2(vp->Size.x * 0.72f, vp->Size.y * 0.85f), ImGuiCond_Appearing);
+    ImGui::SetNextWindowSize(SettingsWindowSize(0.72f, 0.85f), ImGuiCond_Appearing);
     ImGui::SetNextWindowPos(ImVec2(vp->Pos.x + vp->Size.x * 0.5f, vp->Pos.y + vp->Size.y * 0.5f), ImGuiCond_Appearing,
                             ImVec2(0.5f, 0.5f));
     ImGui::SetNextWindowBgAlpha(1.0f);
@@ -2587,9 +2626,9 @@ void DrawConfiguration(State& st)
         for (size_t i = 0; i < Consoles_Count(); i++) names += (i ? ", " : "") + std::string(Consoles_At(i).name);
         ImGui::SameLine();
         if (ImGui::Button("Consoles...")) toConsoles = true;
-        ImGui::SameLine();
-        ImGui::AlignTextToFramePadding();
-        ImGui::TextDisabled("Settings of one console (%s): on its own page.", names.c_str());
+        ImGui::PushStyleColor(ImGuiCol_Text, ImGui::GetStyleColorVec4(ImGuiCol_TextDisabled));
+        ImGui::TextWrapped("Settings of one console (%s): on its own page.", names.c_str());
+        ImGui::PopStyleColor();
 
         ImGui::Spacing();
         // what every console's games share (ui_console.h)
@@ -2628,18 +2667,34 @@ void DrawConsoles(State& st)
     Config_UseConsole((Platform_UserDir() / "config.ini").string(), file.string());
 
     const ImGuiViewport* vp = ImGui::GetMainViewport();
-    ImGui::SetNextWindowSize(ImVec2(vp->Size.x * 0.76f, vp->Size.y * 0.88f), ImGuiCond_Appearing);
+    ImGui::SetNextWindowSize(SettingsWindowSize(0.76f, 0.88f), ImGuiCond_Appearing);
     ImGui::SetNextWindowPos(ImVec2(vp->Pos.x + vp->Size.x * 0.5f, vp->Pos.y + vp->Size.y * 0.5f), ImGuiCond_Appearing,
                             ImVec2(0.5f, 0.5f));
     ImGui::SetNextWindowBgAlpha(1.0f);
     bool open = true, toControllers = false;
     if (ImGui::Begin("Consoles###consoles", &open, ImGuiWindowFlags_NoSavedSettings | ImGuiWindowFlags_NoCollapse))
     {
-        ImGui::BeginChild("list", ImVec2(ImGui::GetFontSize() * 11.5f, 0), ImGuiChildFlags_Borders | ImGuiChildFlags_NavFlattened);
-        for (size_t i = 0; i < Consoles_Count(); i++)
-            if (ImGui::Selectable(Consoles_At(i).name, &Consoles_At(i) == c)) st.consolePage = Consoles_At(i).id;   // (drawn next frame)
-        ImGui::EndChild();
-        ImGui::SameLine();
+        auto rows = [&] {
+            for (size_t i = 0; i < Consoles_Count(); i++)
+                if (ImGui::Selectable(Consoles_At(i).name, &Consoles_At(i) == c)) st.consolePage = Consoles_At(i).id;   // (drawn next frame)
+        };
+        if (ImGui::GetContentRegionAvail().x < ImGui::GetFontSize() * 32)
+        {
+            // (a narrow window: the page needs the width, so the list is a drop-down)
+            ImGui::SetNextItemWidth(-1);
+            if (ImGui::BeginCombo("##console", c->name, ImGuiComboFlags_HeightLarge))
+            {
+                rows();
+                ImGui::EndCombo();
+            }
+        }
+        else
+        {
+            ImGui::BeginChild("list", ImVec2(ImGui::GetFontSize() * 11.5f, 0), ImGuiChildFlags_Borders | ImGuiChildFlags_NavFlattened);
+            rows();
+            ImGui::EndChild();
+            ImGui::SameLine();
+        }
         ImGui::BeginChild("page", ImVec2(0, 0), ImGuiChildFlags_NavFlattened);
         ImGui::PushFont(nullptr, ImGui::GetStyle().FontSizeBase * 1.6f);
         ImGui::TextColored(ImGui::GetStyleColorVec4(ImGuiCol_CheckMark), "%s", c->name);
@@ -2651,7 +2706,9 @@ void DrawConsoles(State& st)
                 games++;
                 ready += e.ready;
             }
-        ImGui::TextDisabled("%d game%s, %d ready to play. Installs from %s.", games, games == 1 ? "" : "s", ready, c->files);
+        ImGui::PushStyleColor(ImGuiCol_Text, ImGui::GetStyleColorVec4(ImGuiCol_TextDisabled));
+        ImGui::TextWrapped("%d game%s, %d ready to play. Installs from %s.", games, games == 1 ? "" : "s", ready, c->files);
+        ImGui::PopStyleColor();
         if (c->needsKey && PlayerKey_Supported())
         {
             const PlayerKeyInfo& key = PlayerKey_Info(c->key);
