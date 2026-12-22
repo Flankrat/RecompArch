@@ -597,8 +597,8 @@ if(WIN32 OR LINUX)
         file(GLOB GB_TEST_CODE ${GB_TEST_DIR}/code/*.c)
         set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS tools/gb_test/make_tests.py
                      tools/gameboy/gb_recomp.py tools/gameboy/sm83.py)
-        add_executable(recomparch_gb_test tools/gb_test/main.c runtime/gameboy/gb_exec.c runtime/retro/retro_code.c
-                                          ${GB_TEST_CODE})
+        add_executable(recomparch_gb_test tools/gb_test/main.c runtime/gameboy/gb_exec.c runtime/gameboy/gb_start.c
+                                          runtime/retro/retro_code.c ${GB_TEST_CODE})
         target_include_directories(recomparch_gb_test PRIVATE tools/gb_test)
         target_compile_definitions(recomparch_gb_test PRIVATE GB_TEST_ROMS="${GB_TEST_DIR}/roms")
         target_link_libraries(recomparch_gb_test PRIVATE recomp_sameboy_core)

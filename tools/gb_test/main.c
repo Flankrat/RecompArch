@@ -15,6 +15,7 @@
  *   --missed       write each program's list of code that ran uncompiled (<folder>/<name>.txt)
  *   --force-fault  spoil one register once: the test must fail (checks the test itself)
  * Exit code: 0 when everything was equal. */
+#include "gb_console.h"
 #include "gb_exec.h"
 #include "gb_test.h"
 
@@ -48,30 +49,12 @@ typedef struct Run
     const char* title;
 } Run;
 
-/* The start-up program: our own. It switches the picture on and leaves the registers as the
- * console's does; it shows nothing and checks nothing. */
-static void make_boot(uint8_t* p, size_t size, GB_model_t model)
-{
-    static const uint8_t code[] = {
-        0x31, 0xFE, 0xFF,                   /* ld sp,FFFE                */
-        0x3E, 0xFC, 0xE0, 0x47,             /* the background's colours  */
-        0x3E, 0x91, 0xE0, 0x40,             /* the picture on            */
-        0x01, 0xB0, 0x01, 0xC5, 0xF1,       /* af = 01B0                 */
-        0x01, 0x13, 0x00, 0x11, 0xD8, 0x00, /* bc = 0013, de = 00D8      */
-        0x21, 0x4D, 0x01,                   /* hl = 014D                 */
-        0xC3, 0xFE, 0x00                    /* jp 00FE                   */
-    };
-    memset(p, 0, size);
-    memcpy(p, code, sizeof code);
-    if (model >= GB_MODEL_CGB_0) p[12] = 0x80, p[13] = 0x11;   /* af = 1180: "I am a colour one" */
-    p[0xFE] = 0xE0;                         /* ldh (50),a: hands over to the game at 0100 */
-    p[0xFF] = 0x50;
-}
-
 static void boot_rom(GB_gameboy_t* gb, GB_boot_rom_t type)
 {
     static uint8_t rom[0x900];
-    make_boot(rom, sizeof rom, GB_get_model(gb));
+    (void)type;
+    gb_start_program(rom, GB_is_cgb(gb) ? GB_CONSOLE_COLOR : GB_get_model(gb) == GB_MODEL_MGB ? GB_CONSOLE_POCKET : GB_CONSOLE_DMG,
+                     gb->rom ? gb->rom[0x143] : 0);
     GB_load_boot_rom_from_buffer(gb, rom, GB_is_cgb(gb) ? 0x900 : 0x100);
 }
 

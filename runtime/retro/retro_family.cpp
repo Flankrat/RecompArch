@@ -128,7 +128,12 @@ struct RaGame
     void BackUp()
     {
         std::error_code ec;
-        if (backedUp || !fs::exists(saveFile, ec)) return;
+        if (backedUp) return;
+        if (!fs::exists(saveFile, ec))
+        {
+            backedUp = true;   // (this session makes it: nothing of an earlier one to keep)
+            return;
+        }
         fs::create_directories(backups, ec);
         char when[32] = {};
         const std::time_t now = std::time(nullptr);
