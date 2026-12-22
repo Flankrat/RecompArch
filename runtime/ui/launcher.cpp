@@ -1953,6 +1953,12 @@ void DrawMenuBar(State& st, bool& play, const std::string& isoPath, bool hub)
 // The hub's toolbar: Play, install, refresh, list/grid, search
 void DrawToolbar(State& st, bool& play, const std::string& isoPath)
 {
+    // the next one beside the last, or on a new line where the window is too narrow for it
+    auto beside = [](float w) {
+        if (ImGui::GetItemRectMax().x + ImGui::GetStyle().ItemSpacing.x + w <= ImGui::GetCursorScreenPos().x + ImGui::GetContentRegionAvail().x)
+            ImGui::SameLine();
+    };
+    auto besideButton = [&](const char* label) { beside(ImGui::CalcTextSize(label).x + ImGui::GetStyle().FramePadding.x * 2); };
     bool busy = st.verifying || Building(st);
     bool ready = st.status == DataStatus::Ok && st.unplayableReason.empty() && !busy;
     if (!st.chosenImage.empty())
@@ -1974,11 +1980,11 @@ void DrawToolbar(State& st, bool& play, const std::string& isoPath)
             if (ImGui::Button(HubGame_Paused() ? "Resume" : "Pause")) HubGame_Send(HubGame_Paused() ? "resume" : "pause");
             ImGui::SameLine();
             if (ImGui::Button("Stop")) HubGame_Stop();
-            ImGui::SameLine();
+            besideButton("Reset");
             if (ImGui::Button("Reset")) HubGame_Reset();
-            ImGui::SameLine();
+            besideButton("Fullscreen");
             if (ImGui::Button("Fullscreen")) ToggleGameFullscreen();
-            ImGui::SameLine();
+            besideButton("Screenshot");
             if (ImGui::Button("Screenshot")) HubGame_Send("screenshot");
         }
         else
@@ -1988,23 +1994,23 @@ void DrawToolbar(State& st, bool& play, const std::string& isoPath)
             ImGui::EndDisabled();
         }
     }
-    ImGui::SameLine();
+    besideButton("Install a game...");
     ImGui::BeginDisabled(busy);
     if (ImGui::Button("Install a game...")) RunInstall(st, isoPath, true);
-    ImGui::SameLine();
+    besideButton("Refresh");
     if (ImGui::Button("Refresh") || (ImGui::IsKeyPressed(ImGuiKey_F5, false) && !ImGui::GetIO().WantTextInput))
     {
         Rescan(st);
         Library_StartScan();
     }
-    ImGui::SameLine();
+    besideButton("Game folders...");
     if (ImGui::Button("Game folders...")) st.foldersOpen = true;
     ImGui::EndDisabled();
-    ImGui::SameLine();
+    besideButton("Grid view");
     if (ImGui::Button(st.view == GameListView::List ? "Grid view" : "List view"))
         st.view = st.view == GameListView::List ? GameListView::Grid : GameListView::List;
-    ImGui::SameLine();
-    ImGui::SetNextItemWidth(ImGui::GetFontSize() * 14);
+    beside(ImGui::GetFontSize() * 14);
+    ImGui::SetNextItemWidth(std::min(ImGui::GetFontSize() * 14, ImGui::GetContentRegionAvail().x));
     ImGui::InputTextWithHint("##search", "Search titles or IDs", st.filter, sizeof(st.filter));
 }
 
@@ -2035,6 +2041,22 @@ void DrawConsoleList(State& st, const std::map<std::string, int>& consoles)
     ImGui::EndChild();
 }
 
+// The same choice in a narrow window (a handheld, half a screen): a drop-down above the games, so they
+// keep the width
+void DrawConsoleChoice(State& st, const std::map<std::string, int>& consoles)
+{
+    ImGui::SetNextItemWidth(std::min(ImGui::GetFontSize() * 18, ImGui::GetContentRegionAvail().x));
+    auto label = [](const std::string& name, int games) { return std::format("{} ({})", name, games); };
+    const std::string all = label("All games", (int)st.list.size());
+    if (ImGui::BeginCombo("##consoles", (st.console.empty() ? all : label(st.console, consoles.at(st.console))).c_str(), ImGuiComboFlags_HeightLarge))
+    {
+        if (ImGui::Selectable(all.c_str(), st.console.empty())) st.console.clear();
+        for (const auto& [name, games] : consoles)
+            if (ImGui::Selectable(label(name, games).c_str(), st.console == name)) st.console = name;
+        ImGui::EndCombo();
+    }
+}
+
 // The hub's game list; picking a game shows it in the details (Check)
 void DrawLibrary(State& st, bool& play)
 {
@@ -2057,7 +2079,9 @@ void DrawLibrary(State& st, bool& play)
     const std::map<std::string, int> consoles = ConsolesWithGames(st);
     const bool side = g_config.consoleList && consoles.size() >= kConsoleListFrom;
     if (!side || !consoles.count(st.console)) st.console.clear();   // (its last game is gone, or the list is hidden)
-    if (side)
+    if (side && ImGui::GetContentRegionAvail().x < ImGui::GetFontSize() * 40)
+        DrawConsoleChoice(st, consoles);
+    else if (side)
     {
         DrawConsoleList(st, consoles);
         ImGui::SameLine();
