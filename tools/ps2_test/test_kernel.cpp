@@ -1,0 +1,597 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+//
+// The system calls by number, as programs built with the freely licensed PS2SDK make them.
+#include "test_kernel.h"
+
+#include <algorithm>
+#include <cstdio>
+#include <cstring>
+#include <utility>
+
+using namespace ee;
+
+namespace
+{
+constexpr uint32_t END_PC = 0x80000200, EXIT_STUB = 0x80000100, KERNEL_STACK = 0x8007FF00;
+constexpr uint32_t IOP_RAM = 2u << 20, IOP_COMMANDS = 0x1000, IOP_CALL_BUFFER = 0x2000, IOP_SERVER = 0x0BADF00D;
+std::string Hex(uint32_t v)
+{
+    char t[16];
+    std::snprintf(t, sizeof t, "%08x", v);
+    return t;
+}
+} // namespace
+
+TestMachine::TestMachine() : ram_(RAM_SIZE), scratch_(SCRATCH_SIZE), hardware_(0x10000), iop_(IOP_RAM)
+{
+    s_.bus = {ram_.data(), scratch_.data(), this, ReadHardware, WriteHardware};
+    s_.user = this;
+    s_.trap = Trapped;
+    s_.until = ~0ull;
+    threads_.resize(1);
+}
+
+void TestMachine::Fail(const std::string& why)
+{
+    if (problem.empty())
+        problem = why + " (at " + Hex(s_.pc) + ", called from " + Hex(s_.r[31].w[0]) + ")";
+    done_ = true;
+    s_.until = 0;
+}
+
+void TestMachine::ReadHardware(void* user, uint32_t address, void* out, uint32_t size)
+{
+    auto& m = *(TestMachine*)user;
+    const uint32_t p = address & 0x1FFFFFFF;
+    std::memset(out, 0, size);
+    if (p >= 0x10000000 && p - 0x10000000 + size <= m.hardware_.size())
+        std::memcpy(out, &m.hardware_[p - 0x10000000], size);
+    if (p == 0x10000000) // timer 0 counts
+        std::memcpy(out, &m.s_.cycles, std::min(size, 4u));
+}
+void TestMachine::WriteHardware(void* user, uint32_t address, const void* in, uint32_t size)
+{
+    auto& m = *(TestMachine*)user;
+    const uint32_t p = address & 0x1FFFFFFF;
+    if (p >= 0x10000000 && p - 0x10000000 + size <= m.hardware_.size())
+        std::memcpy(&m.hardware_[p - 0x10000000], in, size);
+}
+
+bool TestMachine::Run(const ps2::Program& program, const CompiledCode* compiled, uint64_t max_instructions)
+{
+    for (const auto& seg : program.segments)
+        if (uint8_t* to = Direct(s_, seg.address))
+            std::memcpy(to, seg.data.data(), seg.data.size());
+    Put32(EXIT_STUB, 0x24030023); // li v1, ExitThread
+    Put32(EXIT_STUB + 4, 0x0000000C);
+    compiled_ = compiled;
+    max_ = max_instructions;
+    threads_.push_back({});
+    threads_[1].status = RUN;
+    threads_[1].priority = threads_[1].initial_priority = 1;
+    current_ = 1;
+    s_.pc = program.entry;
+    Loop(END_PC);
+    return problem.empty();
+}
+
+void TestMachine::Loop(uint32_t end_pc)
+{
+    while (!done_ && s_.pc != end_pc)
+    {
+        const uint32_t n = compiled_ ? (s_.pc - compiled_->base) / 4 : 0;
+        if (compiled_ && n < compiled_->count && (s_.pc & 3) == 0 && compiled_->entry[n])
+        {
+            s_.until = s_.cycles + 100000;
+            compiled_->entry[n](s_);
+        }
+        else
+        {
+            if (compiled_)
+                missed[s_.pc]++;
+            interpreted += InterpretBlock(s_);
+        }
+        instructions = s_.cycles;
+        if (instructions > max_)
+            Fail("still running after " + std::to_string(max_) + " instructions");
+        if (!to_main_.empty())
+            Interrupts();
+    }
+}
+
+TestMachine::Context TestMachine::Save() const
+{
+    Context c;
+    std::memcpy(c.r, s_.r, sizeof c.r);
+    std::memcpy(c.f, s_.f, sizeof c.f);
+    c.hi = s_.hi, c.lo = s_.lo, c.sa = s_.sa, c.acc = s_.acc, c.fcr31 = s_.fcr31, c.pc = s_.pc, c.acc_over = s_.acc_over;
+    return c;
+}
+void TestMachine::Restore(const Context& c)
+{
+    std::memcpy(s_.r, c.r, sizeof c.r);
+    std::memcpy(s_.f, c.f, sizeof c.f);
+    s_.hi = c.hi, s_.lo = c.lo, s_.sa = c.sa, s_.acc = c.acc, s_.fcr31 = c.fcr31, s_.pc = c.pc, s_.acc_over = c.acc_over;
+}
+uint32_t TestMachine::CallGuest(uint32_t func, uint32_t a0, uint32_t a1)
+{
+    const Context before = Save();
+    Set32(s_, 4, a0);
+    Set32(s_, 5, a1);
+    Set32(s_, 29, KERNEL_STACK);
+    Set32(s_, 31, END_PC);
+    s_.pc = func;
+    Loop(END_PC);
+    const uint32_t v = s_.r[2].w[0];
+    if (!done_)
+        Restore(before);
+    return v;
+}
+
+// --- threads ---
+void TestMachine::MakeReady(uint32_t id)
+{
+    Thread& t = threads_[id];
+    t.wait_type = t.wait_id = 0;
+    if (t.status & SUSPEND)
+    {
+        t.status = SUSPEND;
+        return;
+    }
+    t.status = READY;
+    ready_[t.priority].push_back(id);
+}
+void TestMachine::Leave(uint32_t status)
+{
+    if (!current_)
+        return;
+    threads_[current_].context = Save();
+    threads_[current_].status = status;
+    current_ = 0;
+}
+void TestMachine::Schedule()
+{
+    if (in_interrupt_)
+        return; // threads change places when the handler is through
+    while (!done_)
+    {
+        for (auto& [priority, queue] : ready_)
+        {
+            if (queue.empty())
+                continue;
+            if (current_ && threads_[current_].priority <= priority)
+                return;
+            const uint32_t next = queue.front(), old = current_;
+            queue.pop_front();
+            if (old)
+            {
+                Leave(READY);
+                ready_[threads_[old].priority].push_front(old);
+            }
+            current_ = next;
+            threads_[next].status = RUN;
+            Restore(threads_[next].context);
+            return;
+        }
+        if (current_)
+            return;
+        if (std::none_of(threads_.begin(), threads_.end(), [](const Thread& t) { return t.status & (WAIT | SUSPEND); }))
+        {
+            done_ = true; // every thread has ended: so has the program
+            s_.until = 0;
+            return;
+        }
+        if (to_main_.empty())
+            return Fail("every thread waits and nothing is left that could wake one");
+        Interrupts();
+    }
+}
+int32_t TestMachine::StartThread(uint32_t id, uint32_t arg)
+{
+    if (id == 0 || id >= threads_.size() || threads_[id].status != DORMANT)
+        return -1;
+    Thread& t = threads_[id];
+    t.context = {};
+    t.priority = t.initial_priority;
+    t.wakeups = 0;
+    t.context.pc = t.func;
+    t.context.r[4].d[0] = Sext(arg);
+    t.context.r[28].d[0] = Sext(t.gp);
+    t.context.r[29].d[0] = Sext(t.stack + t.stack_size - 0x2A0); // room for the kernel's register copy
+    t.context.r[31].d[0] = Sext(EXIT_STUB);
+    MakeReady(id);
+    return (int32_t)id;
+}
+int32_t TestMachine::EndThread(uint32_t id)
+{
+    if (id == 0 || id >= threads_.size() || !threads_[id].status || threads_[id].status == DORMANT)
+        return -1;
+    if (id == current_)
+        Leave(DORMANT);
+    for (auto& [p, q] : ready_)
+        std::erase(q, id);
+    for (auto& s : semas_)
+        std::erase(s.waiting, id);
+    Thread& t = threads_[id];
+    t.status = DORMANT;
+    t.priority = t.initial_priority;
+    t.wait_type = t.wait_id = 0;
+    return (int32_t)id;
+}
+int32_t TestMachine::Wakeup(uint32_t id)
+{
+    if (id == 0 || id >= threads_.size() || !threads_[id].status || threads_[id].status == DORMANT)
+        return -1;
+    if ((threads_[id].status & WAIT) && threads_[id].wait_type == 1)
+        MakeReady(id);
+    else
+        threads_[id].wakeups++;
+    return (int32_t)id;
+}
+void TestMachine::Signal(uint32_t id)
+{
+    Semaphore& s = semas_[id];
+    if (s.waiting.empty())
+    {
+        s.count++;
+        return;
+    }
+    const uint32_t t = s.waiting.front();
+    s.waiting.pop_front();
+    threads_[t].context.r[2].d[0] = Sext(id);
+    MakeReady(t);
+}
+
+void TestMachine::Trapped(State& s, Trap what, uint32_t word)
+{
+    auto& m = *(TestMachine*)s.user;
+    if (what == Trap::Syscall)
+        return m.Syscall(s.r[3].sw[0]);
+    const OpInfo* op = Decode(word);
+    m.Fail(std::string(what == Trap::Unimplemented ? "can't run " : "trap: ") + (op ? op->name : "") + " " + Hex(word));
+}
+
+void TestMachine::Syscall(int32_t number)
+{
+    // A negative number is the same call made from an interrupt handler.
+    const uint32_t n = (uint32_t)(number < 0 ? -number : number) & 0xFF;
+    if (auto own = own_syscalls_.find(n); own != own_syscalls_.end())
+        return Set32(s_, 2, CallGuest(own->second, Arg(0), Arg(1)));
+    int32_t v = 0;
+    const uint32_t a0 = Arg(0), a1 = Arg(1), a2 = Arg(2);
+    const bool thread_ok = a0 && a0 < threads_.size() && threads_[a0].status;
+    const bool sema_ok = a0 < semas_.size() && semas_[a0].max >= 0;
+    const uint32_t self_or = a0 ? a0 : current_; // calls where 0 means "myself"
+    const bool other_ok = self_or < threads_.size() && threads_[self_or].status;
+    switch (n)
+    {
+    case 4: // Exit
+        done_ = true;
+        s_.until = 0;
+        return;
+    case 16: case 18: // Add(Intc|Dmac)Handler(cause, func, before, arg)
+        handlers_.push_back({(uint32_t)handlers_.size() + 1, a0, a1, Arg(3), n == 18});
+        v = (int32_t)handlers_.size();
+        break;
+    case 17: case 19:
+        std::erase_if(handlers_, [&](const Handler& h) { return h.id == a1 && h.cause == a0 && h.dma == (n == 19); });
+        break;
+    case 20: case 21: case 22: case 23: case 26: case 27: case 28: case 29: // interrupt masks
+        v = 1;
+        break;
+    case 32: // CreateThread
+    {
+        Thread t;
+        t.status = DORMANT;
+        t.func = U32(a0 + 4), t.stack = U32(a0 + 8), t.stack_size = U32(a0 + 12), t.gp = U32(a0 + 16);
+        t.priority = t.initial_priority = (int32_t)U32(a0 + 20);
+        t.attr = U32(a0 + 28), t.option = U32(a0 + 32);
+        threads_.push_back(t);
+        v = (int32_t)threads_.size() - 1;
+        break;
+    }
+    case 33: // DeleteThread
+        v = thread_ok && threads_[a0].status == DORMANT ? (int32_t)a0 : -1;
+        if (v > 0)
+            threads_[a0].status = 0;
+        break;
+    case 34:
+        v = StartThread(a0, a1);
+        break;
+    case 35: case 36: // ExitThread, ExitDeleteThread
+    {
+        const uint32_t id = current_;
+        EndThread(id);
+        if (n == 36)
+            threads_[id].status = 0;
+        return Schedule();
+    }
+    case 37: case 38: // TerminateThread
+        v = a0 == current_ ? -1 : EndThread(a0);
+        break;
+    case 41: case 42: // ChangeThreadPriority: gives the old one
+        v = -1;
+        if (other_ok && threads_[self_or].status != DORMANT && a1 < 128)
+        {
+            Thread& t = threads_[self_or];
+            v = t.priority;
+            t.priority = (int32_t)a1;
+            if (t.status == READY)
+            {
+                std::erase(ready_[v], self_or);
+                ready_[t.priority].push_back(self_or);
+            }
+        }
+        break;
+    case 43: case 44: // RotateThreadReadyQueue
+        v = (int32_t)a0;
+        if (current_ && threads_[current_].priority == (int32_t)a0 && !ready_[(int32_t)a0].empty())
+        {
+            const uint32_t old = current_;
+            Set32(s_, 2, a0);
+            Leave(READY);
+            ready_[(int32_t)a0].push_back(old);
+            return Schedule();
+        }
+        break;
+    case 45: case 46: // ReleaseWaitThread
+        v = -1;
+        if (thread_ok && a0 != current_ && (threads_[a0].status & WAIT))
+        {
+            if (threads_[a0].wait_type == 2)
+                std::erase(semas_[threads_[a0].wait_id].waiting, a0);
+            threads_[a0].context.r[2].d[0] = ~0ull;
+            MakeReady(a0);
+            v = (int32_t)a0;
+        }
+        break;
+    case 47:
+        v = (int32_t)current_;
+        break;
+    case 48: case 49: // ReferThreadStatus
+        v = -1;
+        if (other_ok)
+        {
+            const Thread& t = threads_[self_or];
+            v = (int32_t)t.status;
+            const uint32_t words[] = {t.status, t.func, t.stack, t.stack_size, t.gp, (uint32_t)t.initial_priority,
+                                      (uint32_t)t.priority, t.attr, t.option, t.wait_type, t.wait_id, (uint32_t)t.wakeups};
+            for (uint32_t k = 0; a1 && k < 12; k++)
+                Put32(a1 + k * 4, words[k]);
+        }
+        break;
+    case 50: // SleepThread
+        v = (int32_t)current_;
+        if (threads_[current_].wakeups > 0)
+        {
+            threads_[current_].wakeups--;
+            break;
+        }
+        Set32(s_, 2, current_);
+        threads_[current_].wait_type = 1;
+        Leave(WAIT);
+        return Schedule();
+    case 51: case 52:
+        v = n == 51 && a0 == current_ ? -1 : Wakeup(a0);
+        break;
+    case 53: case 54: // CancelWakeupThread
+        v = -1;
+        if (other_ok && threads_[self_or].status != DORMANT)
+            v = threads_[self_or].wakeups, threads_[self_or].wakeups = 0;
+        break;
+    case 55: case 56: // SuspendThread
+        v = -1;
+        if (thread_ok && a0 == current_)
+        {
+            Set32(s_, 2, a0);
+            Leave(SUSPEND);
+            return Schedule();
+        }
+        if (thread_ok && !(threads_[a0].status & (DORMANT | SUSPEND)))
+        {
+            Thread& t = threads_[a0];
+            if (t.status == READY)
+                std::erase(ready_[t.priority], a0), t.status = SUSPEND;
+            else
+                t.status |= SUSPEND;
+            v = (int32_t)a0;
+        }
+        break;
+    case 57: case 58: // ResumeThread
+        v = -1;
+        if (thread_ok && (threads_[a0].status & SUSPEND))
+        {
+            if ((threads_[a0].status &= ~(uint32_t)SUSPEND) == 0)
+                MakeReady(a0);
+            v = (int32_t)a0;
+        }
+        break;
+    case 60: // SetupThread(gp, stack, size, args, root): gives the stack pointer to use
+    {
+        const uint32_t stack = a1 == ~0u ? RAM_SIZE - a2 : a1;
+        Thread& t = threads_[current_];
+        t.gp = a0, t.stack = stack, t.stack_size = a2;
+        for (uint32_t k = 0; k < 17; k++) // no arguments
+            Put32(Arg(3) + k * 4, 0);
+        v = (int32_t)(stack + a2 - 0x2A0);
+        break;
+    }
+    case 61: // SetupHeap(start, size)
+        heap_end_ = a1 == ~0u ? threads_[current_].stack : a0 + a1;
+        v = (int32_t)heap_end_;
+        break;
+    case 62:
+        v = (int32_t)heap_end_;
+        break;
+    case 64: // CreateSema
+        semas_.push_back({(int32_t)U32(a0 + 8), (int32_t)U32(a0 + 4), (int32_t)U32(a0 + 8), U32(a0 + 16), U32(a0 + 20), {}});
+        v = (int32_t)semas_.size() - 1;
+        break;
+    case 65: case 73: // DeleteSema: who waits is let go with an error
+        v = -1;
+        if (sema_ok)
+        {
+            for (uint32_t t : std::exchange(semas_[a0].waiting, {}))
+            {
+                threads_[t].context.r[2].d[0] = ~0ull;
+                MakeReady(t);
+            }
+            semas_[a0].max = -1;
+            v = (int32_t)a0;
+        }
+        break;
+    case 66: case 67:
+        v = sema_ok ? (int32_t)a0 : -1;
+        if (sema_ok)
+            Signal(a0);
+        break;
+    case 68: // WaitSema
+        v = sema_ok ? (int32_t)a0 : -1;
+        if (!sema_ok)
+            break;
+        if (semas_[a0].count > 0)
+        {
+            semas_[a0].count--;
+            break;
+        }
+        semas_[a0].waiting.push_back(current_);
+        threads_[current_].wait_type = 2;
+        threads_[current_].wait_id = a0;
+        Leave(WAIT);
+        return Schedule();
+    case 69: case 70: // PollSema
+        v = sema_ok && semas_[a0].count > 0 ? (int32_t)a0 : -1;
+        if (v >= 0)
+            semas_[a0].count--;
+        break;
+    case 71: case 72: // ReferSemaStatus
+        v = sema_ok ? (int32_t)a0 : -1;
+        if (sema_ok)
+        {
+            const Semaphore& q = semas_[a0];
+            const uint32_t words[] = {(uint32_t)q.count, (uint32_t)q.max, (uint32_t)q.init, (uint32_t)q.waiting.size(), q.attr, q.option};
+            for (uint32_t k = 0; k < 6; k++)
+                Put32(a1 + k * 4, words[k]);
+        }
+        break;
+    case 2: case 100: case 104: case 112: case 113: case 120: // screen mode, cache, GS mask, SifSetDChain
+        break;
+    case 74: // SetOsdConfigParam: language, clock and screen settings, one word
+        settings_ = U32(a0);
+        break;
+    case 75: // GetOsdConfigParam
+        Put32(a0, settings_);
+        break;
+    case 116: // SetSyscall
+        own_syscalls_[a0 & 0xFF] = a1;
+        break;
+    case 118: // SifDmaStat: always finished
+        v = -1;
+        break;
+    case 119:
+        SifTransfer(a0, a1);
+        v = 1;
+        break;
+    case 121: // SifSetReg
+        sif_regs_[a0] = a1;
+        break;
+    case 122: // SifGetReg: 2 the I/O side's command buffer, 4 its status ("commands ready, started up")
+        v = (int32_t)(a0 == 2 ? IOP_COMMANDS : a0 == 4 ? 0x60000 : sif_regs_[a0]);
+        break;
+    case 127:
+        v = (int32_t)RAM_SIZE;
+        break;
+    default:
+        return Fail("unknown system call " + std::to_string(number));
+    }
+    Set32(s_, 2, (uint32_t)v);
+    Schedule();
+}
+
+// --- the pretend I/O processor: takes commands over the link (SIF) and answers remote calls ---
+void TestMachine::SifTransfer(uint32_t list, uint32_t count)
+{
+    for (uint32_t k = 0; k < count; k++)
+    {
+        const uint32_t src = U32(list + k * 16), dest = U32(list + k * 16 + 4) & 0x1FFFFF, size = U32(list + k * 16 + 8),
+                       attr = U32(list + k * 16 + 12);
+        const uint8_t* from = Direct(s_, src);
+        if (!from || size > IOP_RAM - dest || size > RAM_SIZE - (src & 0x1FFFFFFF))
+            return Fail("a transfer to the I/O processor leaves memory");
+        std::memcpy(&iop_[dest], from, size);
+        if (attr & 4)
+            SifCommand(dest);
+    }
+}
+void TestMachine::SifCommand(uint32_t at)
+{
+    uint32_t w[16];
+    std::memcpy(w, &iop_[at], sizeof w); // 0-3 the header (sizes, data address, command, option)
+    switch (w[2])
+    {
+    case 0x80000000: // the main processor's command buffer moved
+        main_buffer_ = w[4];
+        break;
+    case 0x80000002: // start: of the commands (option 0), of the remote calls (1)
+        if (w[3] == 0)
+            main_buffer_ = w[4];
+        else
+            ToMain(0x80000001, {0, 1});
+        break;
+    case 0x80000009: // find a server: we have the one that prints; 7 client, 8 which
+        ToMain(0x80000008, {w[4], w[5], w[6], w[7], w[2], w[8] == 0x80000001 ? IOP_SERVER : IOP_SERVER + 1, IOP_CALL_BUFFER,
+                            IOP_CALL_BUFFER});
+        break;
+    case 0x8000000A: // call: 8 function, 9 bytes sent, 10 and 11 the answer's place and size
+    {
+        uint32_t answer = 0;
+        if (w[13] == IOP_SERVER && w[8] == 3) // write(fd, ptr, size, n, first n bytes)
+        {
+            uint32_t a[4];
+            std::memcpy(a, &iop_[IOP_CALL_BUFFER], sizeof a);
+            const uint32_t early = std::min(std::min(a[3], 16u), a[2]);
+            output.append((const char*)&iop_[IOP_CALL_BUFFER + 16], early);
+            for (uint32_t k = early; k < a[2]; k++)
+                output += (char)Load<uint8_t>(s_, a[1] + k);
+            answer = a[2];
+        }
+        if (w[11] >= 4)
+            Put32(w[10], answer);
+        ToMain(0x80000008, {w[4], w[5], w[6], w[7], w[2]});
+        break;
+    }
+    default:
+        break;
+    }
+}
+void TestMachine::ToMain(uint32_t cid, const std::vector<uint32_t>& words)
+{
+    std::vector<uint32_t> packet = {(uint32_t)(16 + words.size() * 4), 0, cid, 0};
+    packet.insert(packet.end(), words.begin(), words.end());
+    to_main_.push_back(std::move(packet));
+}
+void TestMachine::Interrupts()
+{
+    if (in_interrupt_)
+        return;
+    const auto h = std::find_if(handlers_.begin(), handlers_.end(), [](const Handler& x) { return x.dma && x.cause == 5; });
+    if (h == handlers_.end() || !main_buffer_)
+    {
+        if (!current_)
+            Fail("the I/O side answered, but the program doesn't listen");
+        return;
+    }
+    const Handler handler = *h;
+    in_interrupt_ = true;
+    while (!to_main_.empty() && !done_)
+    {
+        const std::vector<uint32_t> packet = to_main_.front();
+        to_main_.pop_front();
+        for (uint32_t k = 0; k < packet.size(); k++)
+            Put32(main_buffer_ + k * 4, packet[k]);
+        CallGuest(handler.func, 5, handler.arg);
+    }
+    in_interrupt_ = false;
+    if (current_)
+        Schedule();
+}

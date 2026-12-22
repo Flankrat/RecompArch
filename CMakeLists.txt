@@ -405,6 +405,23 @@ if(WIN32 OR LINUX)
                                                   RUNTIME_OUTPUT_DIRECTORY_RELWITHDEBINFO ${RECOMP_OUT_DIR}
                                                   RUNTIME_OUTPUT_DIRECTORY_RELEASE ${RECOMP_OUT_DIR})
 
+    # recomparch_ps2_test: checks the PlayStation 2 family's groundwork (tools/ps2_test): the main
+    # processor's instructions and floating point, the readers of its program files
+    add_executable(recomparch_ps2_test tools/ps2_test/main.cpp tools/ps2_test/test_kernel.cpp
+                                       runtime/ps2/ee_interp.cpp runtime/ps2/ps2_elf.cpp)
+    target_include_directories(recomparch_ps2_test PRIVATE runtime tools/ps2_test)
+    if(MSVC_FRONTEND)
+        target_compile_options(recomparch_ps2_test PRIVATE /EHsc /utf-8 /std:c++latest)
+        target_compile_definitions(recomparch_ps2_test PRIVATE NOMINMAX _CRT_SECURE_NO_WARNINGS)
+    else()
+        target_compile_features(recomparch_ps2_test PRIVATE cxx_std_20)
+        target_link_options(recomparch_ps2_test PRIVATE -static-libstdc++ -static-libgcc)
+        target_link_libraries(recomparch_ps2_test PRIVATE ${CMAKE_DL_LIBS})
+    endif()
+    set_target_properties(recomparch_ps2_test PROPERTIES RUNTIME_OUTPUT_DIRECTORY ${RECOMP_OUT_DIR}
+                                                RUNTIME_OUTPUT_DIRECTORY_RELWITHDEBINFO ${RECOMP_OUT_DIR}
+                                                RUNTIME_OUTPUT_DIRECTORY_RELEASE ${RECOMP_OUT_DIR})
+
     # recomparch_config_test: checks that config.ini paths keep the program folder portable
     # (relative inside the folder, tools/config_test)
     add_executable(recomparch_config_test tools/config_test/main.cpp runtime/config.cpp runtime/family/family_settings.cpp)

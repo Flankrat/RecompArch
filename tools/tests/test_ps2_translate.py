@@ -1,0 +1,239 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+"""Tests for the PlayStation 2 build tools (tools/mips/r5900.py, tools/ps2/ee_translate.py) on
+programs put together here (no game data):
+  * the C++ instruction table is the Python one, and no word is two instructions;
+  * a program's code is found through branches, calls, a pointer in its data and an address built by
+    two instructions, and a file that isn't a PS2 program is refused with a sentence;
+  * the translated program, compiled, ends with the same registers and memory as the interpreter
+    (skipped without a C++ compiler that knows clang's vector types).
+
+  python -m unittest discover -s tools/tests      (from the repo root)
+"""
+import os
+import random
+import struct
+import subprocess
+import sys
+import tempfile
+import unittest
+
+TOOLS = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+ROOT = os.path.dirname(TOOLS)
+sys.path[:0] = [os.path.join(TOOLS, "ps2"), os.path.join(TOOLS, "mips"), os.path.join(TOOLS, "tests")]
+import ee_translate  # noqa: E402
+import r5900  # noqa: E402
+from cxx_compiler import find_cxx  # noqa: E402
+
+VALUE = {name: value for name, _, value, _ in r5900.ROWS}
+BASE = 0x100000
+
+
+def ins(name, rs=0, rt=0, rd=0, sa=0, imm=0):
+    """One instruction word. For the floating-point unit: rd = fs, rt = ft, sa = fd."""
+    return VALUE[name] | rs << 21 | rt << 16 | rd << 11 | sa << 6 | (imm & 0xFFFF)
+
+
+class Program:
+    """Words from BASE on, with labels for branches."""
+
+    def __init__(self):
+        self.words, self.labels, self.fixes = [], {}, []
+
+    def here(self):
+        return BASE + 4 * len(self.words)
+
+    def label(self, name):
+        self.labels[name] = self.here()
+
+    def add(self, *words):
+        self.words += words
+
+    def branch(self, name, to, rs=0, rt=0):
+        self.fixes.append((len(self.words), "b", to))
+        self.add(ins(name, rs, rt))
+
+    def jump(self, name, to):
+        self.fixes.append((len(self.words), "j", to))
+        self.add(VALUE[name])
+
+    def address(self, reg, to):
+        self.fixes.append((len(self.words), "a", to))
+        self.add(ins("lui", rt=reg), ins("addiu", reg, reg))
+
+    def word(self, to):
+        self.fixes.append((len(self.words), "w", to))
+        self.add(0)
+
+    def elf(self, entry="start"):
+        w = list(self.words)
+        for n, kind, to in self.fixes:
+            a = self.labels[to]
+            if kind == "b":
+                w[n] |= (a - (BASE + 4 * n + 4)) >> 2 & 0xFFFF
+            elif kind == "j":
+                w[n] |= a >> 2 & 0x03FFFFFF
+            elif kind == "w":
+                w[n] = a
+            else:
+                w[n] |= (a + 0x8000) >> 16
+                w[n + 1] |= a & 0xFFFF
+        code = struct.pack(f"<{len(w)}I", *w)
+        head = b"\x7fELF\x01\x01\x01" + bytes(9) + struct.pack("<HHIIIIIHHHHHH", 2, 8, 1, self.labels[entry], 52, 0, 0,
+                                                              52, 32, 1, 40, 0, 0)
+        return head + struct.pack("<8I", 1, 0x80, BASE, BASE, len(code), len(code) + 64, 7, 16) + bytes(0x80 - 84) + code
+
+
+def sample(seed):
+    """A loop, both kinds of branch, calls (direct, through data, through an address made by code), a
+    checked division, loads and stores, and a run of random calculations."""
+    rng = random.Random(seed)
+    p = Program()
+    p.label("start")
+    for r in range(8, 24):
+        p.add(ins("lui", rt=r, imm=rng.getrandbits(16)), ins("ori", r, r, imm=rng.getrandbits(16)),
+              ins("pcpyld", r, r - 1 if r > 8 else r, r))
+        p.add(ins("mtc1", rt=r, rd=r))
+    p.add(ins("lui", rt=4, imm=0x20), ins("addiu", 0, 5, imm=50))
+    p.label("loop")
+    calc = [n for n, _, _, f in r5900.ROWS if f == r5900.PLAIN and (n.startswith("p") and n not in ("pref", "pmfhl", "pmthl"))]
+    calc += ["addu", "subu", "daddu", "slt", "sltu", "xor", "nor", "mult", "mult1", "maddu", "movn", "movz", "dsllv", "dsrav", "qfsrv"]
+    real = ["add_s", "sub_s", "mul_s", "div_s", "madd_s", "msub_s", "max_s", "rsqrt_s", "adda_s", "mula_s", "cvt_w_s", "cvt_s_w", "c_lt_s"]
+    for _ in range(120):
+        a, b, d = (rng.randrange(8, 24) for _ in range(3))
+        n = rng.choice(calc + real)
+        p.add(VALUE[n] | (0 if n in real else a << 21) | b << 16 | (a if n in real else d) << 11 |
+              (d << 6 if n in real else rng.randrange(32) << 6 if n in ("psllh", "psrlh", "psrah", "psllw", "psrlw", "psraw") else 0))
+        if rng.random() < 0.2:
+            p.add(ins("sq", 4, d, imm=16 * rng.randrange(8)), ins("lwr", 4, a, imm=rng.randrange(120)))
+    p.add(ins("ori", 10, 10, imm=1), ins("divu", 9, 10))
+    p.branch("bnel", "divided", 10, 0)
+    p.add(ins("mflo", rd=11))
+    p.add(ins("break"))
+    p.label("divided")
+    p.jump("jal", "leaf")
+    p.add(ins("addiu", 4, 4, imm=128))  # the delay slot of the call
+    p.address(6, "table")
+    p.add(ins("lw", 6, 7), ins("jalr", 7, rd=31), 0)
+    p.address(7, "built")
+    p.add(ins("jalr", 7, rd=31), ins("daddu", 12, 0, 13))
+    p.add(ins("addiu", 5, 5, imm=-1))
+    p.branch("bne", "loop", 5, 0)
+    p.add(ins("mtsab", 5, imm=3))
+    p.add(ins("syscall"), 0)
+    p.label("leaf")
+    p.branch("bgezal", "leaf2", 0)
+    p.add(ins("daddu", 31, 0, 3))  # sees the link the branch just made
+    p.label("leaf2")
+    p.address(31, "back")  # returns somewhere else than to its caller, as thread switches do
+    p.add(ins("jr", 31), 0)
+    p.label("back")
+    p.jump("j", "after")
+    p.add(0)
+    p.label("pointed")
+    p.add(ins("jr", 31), ins("xor", 14, 15, 14))
+    p.label("built")
+    p.add(ins("jr", 31), ins("paddb", 16, 17, 16))
+    p.label("table")
+    p.word("pointed")
+    p.add(1)  # the list's end: no instruction, so the list isn't taken for code
+    # "leaf" came back here instead of to its caller: go on where the caller would.
+    p.label("after")
+    p.jump("j", "resume")
+    p.add(0)
+    p.labels["resume"] = p.labels["divided"] + 8
+    return p
+
+
+DRIVER = r"""
+#include <cstdio>
+#include <vector>
+#include "ps2/ee_interp.h"
+#include "code.cpp"
+static bool g_done;
+static void Trap(ee::State& s, ee::Trap what, uint32_t) { g_done = true; s.until = 0; if (what != ee::Trap::Syscall) std::printf("trap %d at %x\n", (int)what, s.pc); }
+int main(int argc, char** argv)
+{
+    std::vector<uint8_t> ram[2]; ee::State s[2]{}; std::vector<uint8_t> scratch(ee::SCRATCH_SIZE);
+    unsigned long long left = 0;
+    for (int k = 0; k < 2; k++)
+    {
+        ram[k].resize(ee::RAM_SIZE);
+        FILE* f = std::fopen(argv[1], "rb"); std::fseek(f, 0x80, SEEK_SET); (void)!std::fread(&ram[k][0x100000], 1, 1 << 20, f); std::fclose(f);
+        s[k].bus = {ram[k].data(), scratch.data(), nullptr, nullptr, nullptr}; s[k].trap = Trap; s[k].pc = 0x100000; g_done = false;
+        for (int n = 0; n < 1000000 && !g_done; n++)
+        {
+            const uint32_t i = (s[k].pc - ee_base) / 4; s[k].until = s[k].cycles + 1000;
+            if (k && i < ee_count && ee_entry[i]) ee_entry[i](s[k]); else left += k * ee::InterpretBlock(s[k]);
+        }
+        if (!g_done) return std::printf("never ends\n"), 1;
+    }
+    const bool same = !std::memcmp(s[0].r, s[1].r, sizeof s[0].r) && !std::memcmp(&s[0].hi, &s[1].hi, 32) && !std::memcmp(s[0].f, s[1].f, sizeof s[0].f)
+        && s[0].acc == s[1].acc && s[0].fcr31 == s[1].fcr31 && s[0].pc == s[1].pc && s[0].cycles == s[1].cycles && ram[0] == ram[1];
+    std::printf("%s after %llu instructions, %llu of them interpreted\n", same ? "same" : "DIFFERENT", (unsigned long long)s[1].cycles, left);
+    return same && s[1].cycles > 5000 ? 0 : 1;
+}
+"""
+
+
+class TableTest(unittest.TestCase):
+    def test_cpp_table_is_current(self):
+        with open(os.path.join(ROOT, "runtime", "ps2", "ee_isa.inc"), encoding="utf-8") as f:
+            self.assertEqual(f.read(), r5900.inc_text(), "run tools/mips/r5900.py --inc runtime/ps2/ee_isa.inc")
+
+    def test_no_word_is_two_instructions(self):
+        names = [row[0] for row in r5900.ROWS]
+        self.assertEqual(len(names), len(set(names)))
+        for a in r5900.ROWS:
+            self.assertEqual(r5900.lookup(a[2])[0], a[0])
+            for b in r5900.ROWS:
+                if a is not b:
+                    self.assertTrue((a[2] ^ b[2]) & a[1] & b[1], f"{a[0]} and {b[0]}")
+
+    def test_known_words(self):
+        for word, name in [(0x03E00008, "jr"), (0x27BDFFE0, "addiu"), (0x7FB00000, "sq"), (0x70A41588, "pextlh"),
+                           (0x46010002, "mul_s"), (0x4A0002FF, "vu0_macro"), (0, "sll")]:
+            self.assertEqual(r5900.lookup(word)[0], name)
+        self.assertIsNone(r5900.lookup(0x0000001C))  # dmult: not on this processor
+        self.assertEqual(r5900.branch_target(0x1000FFFF, 0x1000), 0x1000)
+
+
+class TranslateTest(unittest.TestCase):
+    def test_finds_code(self):
+        p = sample(1)
+        entry, parts = ee_translate.read_program(p.elf())
+        finder = ee_translate.Finder(entry, parts)
+        for name in ("start", "loop", "divided", "leaf", "pointed", "built"):
+            self.assertTrue(p.labels[name] in finder.leaders, name)
+        self.assertFalse(p.labels["table"] in finder.code, "a list of addresses was taken for code")
+
+    def test_refuses_other_files(self):
+        good = sample(1).elf()
+        for bad in (b"", b"MZ" + bytes(100), good[:60], good[:18] + b"\x03\x00" + good[20:]):
+            with self.assertRaises(ee_translate.ElfError):
+                ee_translate.read_program(bad)
+
+    def test_compiled_equals_interpreted(self):
+        cxx = find_cxx()
+        if not cxx or "g++" in os.path.basename(cxx[0]).replace("clang++", ""):
+            self.skipTest("no clang++")
+        for seed in (1, 2, 3):
+            with tempfile.TemporaryDirectory() as d:
+                elf = sample(seed).elf()
+                with open(os.path.join(d, "p.elf"), "wb") as f:
+                    f.write(elf)
+                with open(os.path.join(d, "code.cpp"), "w", encoding="utf-8") as f:
+                    f.write(ee_translate.translate(elf)[0])
+                with open(os.path.join(d, "driver.cpp"), "w", encoding="utf-8") as f:
+                    f.write(DRIVER)
+                exe = os.path.join(d, "t.exe")
+                inc = os.path.join(ROOT, "runtime")
+                r = subprocess.run(cxx + ["-std=c++20", "-O1", "-w", "-I", inc, "-I", d, os.path.join(d, "driver.cpp"),
+                                          os.path.join(inc, "ps2", "ee_interp.cpp"), "-o", exe], capture_output=True, text=True)
+                self.assertEqual(r.returncode, 0, r.stderr[-3000:])
+                r = subprocess.run([exe, os.path.join(d, "p.elf")], capture_output=True, text=True)
+                self.assertEqual(r.returncode, 0, f"seed {seed}: {r.stdout}{r.stderr}")
+                self.assertIn(", 0 of them interpreted", r.stdout)
+
+
+if __name__ == "__main__":
+    unittest.main()
