@@ -170,7 +170,21 @@ if(RECOMP_CORES_MINGW)
     # up, so a changed file starts the sub-builds afresh too)
     file(SHA256 "${CMAKE_SOURCE_DIR}/cmake/llvm-mingw-toolchain.cmake" _mingw_tc_hash)
     string(SUBSTRING "${_mingw_tc_hash}" 0 12 _mingw_tc_hash)
-    set(_cores_mode "mingw ${_mingw_dir} ${_mingw_tc_hash}")
+    # One C++ library for the whole hub (owner ruling Dec 21): ReXGlue's DLLs, its codegen tool and
+    # every game's library use libc++ from one shared rexcxx.dll (ReXGlue patch 0060: libc++,
+    # libunwind and ReXGlue's host allocator together, so every operator new / delete of the
+    # process, libc++'s own included, ends in the same allocator), instead of a static copy in each.
+    # OFF: libc++ linked statically into each binary, as PR #42 first did (for a game exported as a
+    # program of its own, which carries its C++ library with it, and for comparisons).
+    option(RECOMP_CORES_SHARED_CXX "Windows MinGW cores: one shared C++ library (rexcxx.dll) instead of a static libc++ in each DLL" ON)
+    if(RECOMP_CORES_SHARED_CXX)
+        list(APPEND _mingw_args -DREXGLUE_SHARED_CXX_RUNTIME=ON)
+        set(_mingw_cxx shared-cxx)
+    else()
+        list(APPEND _mingw_args -DREXGLUE_SHARED_CXX_RUNTIME=OFF)
+        set(_mingw_cxx static-cxx)
+    endif()
+    set(_cores_mode "mingw ${_mingw_dir} ${_mingw_tc_hash} ${_mingw_cxx}")
     set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${CMAKE_SOURCE_DIR}/cmake/llvm-mingw-toolchain.cmake")
 else()
     set(_cores_mode "default")

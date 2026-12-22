@@ -1,0 +1,407 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: RecompArch contributors <noreply@github.com>
+Date: Mon, 21 Dec 2026 20:30:00 -0500
+Subject: [PATCH] build: one shared C++ runtime, rexcxx, for MinGW-w64
+
+New option REXGLUE_SHARED_CXX_RUNTIME (default OFF; MinGW-w64 with clang and libc++ only). With it
+every DLL and program of the SDK, and every project built against the installed SDK, takes its C++
+library from one shared rexcxx.dll instead of linking a static copy of libc++ and libunwind into
+each binary. A host that carries many titles' libraries (each one a DLL) then has one copy of the
+C++ library, not one per title.
+
+rexcxx.dll is LLVM's libc++ (with libc++abi, which its static library carries) and libunwind
+linked whole, plus the host allocator (base/host_alloc.cpp) and the operator new / delete
+forwarders (cmake/rexglue_host_alloc_stub.cpp). The allocator has to be inside it: Windows DLLs
+don't interpose symbols as ELF libraries do, so a shared libc++ DLL always calls its own operator
+new / delete from the code it runs itself (strings grown by append, std::to_string,
+error_category::message, locale and stream buffers, threads); an import can't redirect those calls.
+With LLVM's ordinary libc++.dll (malloc inside) and the forwarders in each binary, both directions
+break: a block made inside libc++ and freed by a binary reaches the host allocator without its
+header ("pointer was not made by the host allocator"), and a block a binary made and libc++ frees
+reaches free() 16 bytes into a malloc block (heap corruption). In rexcxx the forwarders replace
+libc++'s weak operator new / delete inside the DLL, so every new and every delete of every binary,
+libc++'s own included, ends in the same allocator. Its state is constant-initialized, so it also
+serves libc++'s start-up.
+
+- CMakeLists.txt: the option; with it cmake/rexglue_cxx_runtime.cmake before the vendored
+  libraries, and every SDK target made after them links rexcxx (link_libraries), as does the one
+  vendored C++ DLL, TracyClient. The other vendored targets don't (their static libraries end up
+  in binaries that link it; SDL3 is C and exports its own targets, which may not name rexcxx).
+- cmake/rexglue_cxx_runtime.cmake (new): finds libc++.a and libunwind.a through the compiler
+  (-print-file-name), writes the export list rexcxx.def from their symbol tables with llvm-nm
+  (libc++'s static library marks its symbols hidden, which lld's export of all symbols honours;
+  data is marked DATA, which MinGW's auto-import serves to code that reads it without dllimport),
+  builds rexcxx (--whole-archive, -nostdlib++ -unwindlib=none), gives whatever links it
+  -nostdlib++ -unwindlib=none (so its libc++ is the only one in a binary) and exports it as
+  rex::cxx.
+- src/base/cxx_runtime_abort.cpp (new, rexcxx only): a strong std::__libcpp_verbose_abort (the
+  message to stderr, then abort, as libc++'s own). libc++ defines it weak, and lld's import
+  library names an exported weak symbol by the symbol it resolved to
+  (".weak.<name>.default.<other>"), so code built with -fno-exceptions (glslang's SPIRV) found no
+  __libcpp_verbose_abort to link. Configure stops if a newer libc++ brings another weak symbol
+  that rexcxx doesn't define (operator new / delete are the stub's).
+- src/base/CMakeLists.txt: host_alloc.cpp is rexbase's only without the option; with it rexbase
+  links rexcxx PUBLIC, so the installed SDK passes it on.
+- src/base/host_alloc.cpp: in rexcxx (REX_HOST_ALLOC_IN_CXX_RUNTIME) ReportError breaks with
+  __debugbreak itself, as rex::platform::Break (rexbase's) does on Windows.
+- cmake/rexglue_target.cmake: rexglue_link_host_allocator links rexcxx (in the tree) or rex::cxx
+  (an installed SDK) instead of adding the forwarders, when it exists; rexcxx is a name the EXCLUDE
+  keyword of rexglue_configure_target knows. Hosts stage rexcxx.dll with the other runtime DLLs
+  ($<TARGET_RUNTIME_DLLS>).
+- cmake/rexglue_link_audit.cmake: a binary that links rexcxx passes the host allocator audit; the
+  modules' link allow lists take rexcxx.
+- cmake/rexglue_export_targets.cmake: rexcxx is installed and exported (rex::cxx).
+
+Exceptions and RTTI across DLLs, thread_local in DLLs and the allocator's accounting were checked
+with small programs (an exception of each kind thrown in one DLL and caught in another, 4/4; a
+block made in libc++ freed in a program and the other way, no abort; every block made was freed
+through the same allocator). Without the option nothing changes.
+---
+ CMakeLists.txt                     |  19 ++++++
+ cmake/rexglue_cxx_runtime.cmake    | 136 +++++++++++++++++++++++++++++++++++++
+ cmake/rexglue_export_targets.cmake |   5 ++
+ cmake/rexglue_link_audit.cmake     |  11 +++
+ cmake/rexglue_target.cmake         |  14 +++-
+ src/base/CMakeLists.txt            |   9 ++-
+ src/base/cxx_runtime_abort.cpp     |  33 +++++++++
+ src/base/host_alloc.cpp            |   6 ++
+ 8 files changed, 230 insertions(+), 3 deletions(-)
+
+diff --git a/CMakeLists.txt b/CMakeLists.txt
+index cc53a7a..0705157 100644
+--- a/CMakeLists.txt
++++ b/CMakeLists.txt
+@@ -312,9 +312,28 @@ if (REXGLUE_BUILD_TESTS)
+   list(APPEND CMAKE_MODULE_PATH "${REXGLUE_ROOT}/thirdparty/catch2/extras")
+ endif ()
+ 
++# MinGW-w64: one shared C++ runtime (libc++, libunwind and the host allocator in rexcxx.dll) for
++# every binary, instead of a static copy of libc++ in each (cmake/rexglue_cxx_runtime.cmake).
++option(REXGLUE_SHARED_CXX_RUNTIME
++       "MinGW-w64: libc++, libunwind and the host allocator in one shared rexcxx.dll" OFF
++)
++if (REXGLUE_SHARED_CXX_RUNTIME)
++  include(${CMAKE_CURRENT_SOURCE_DIR}/cmake/rexglue_cxx_runtime.cmake)
++endif ()
++
+ # Third party dependencies (vendored sources only)
+ add_subdirectory(thirdparty)
+ 
++if (REXGLUE_SHARED_CXX_RUNTIME)
++  # Every SDK target made from here on links rexcxx. The vendored libraries don't (their static
++  # libraries end up in binaries that link it; SDL3 is C and exports its own targets): only the
++  # one vendored C++ DLL, TracyClient, links it too.
++  link_libraries(rexcxx)
++  if (TARGET TracyClient)
++    target_link_libraries(TracyClient PRIVATE rexcxx)
++  endif ()
++endif ()
++
+ # ThreadSanitizer covers SDK targets only, vendored shared libraries do not link its runtime
+ if (REXGLUE_ENABLE_TSAN)
+   add_compile_options(-fsanitize=thread -fno-omit-frame-pointer -g)
+diff --git a/cmake/rexglue_cxx_runtime.cmake b/cmake/rexglue_cxx_runtime.cmake
+new file mode 100644
+index 0000000..29a0366
+--- /dev/null
++++ b/cmake/rexglue_cxx_runtime.cmake
+@@ -0,0 +1,136 @@
++# rexcxx: one shared C++ runtime for every binary of the SDK and every program built against it,
++# on MinGW-w64 (clang for x86_64-w64-mingw32 with LLVM's libc++). REXGLUE_SHARED_CXX_RUNTIME.
++#
++# rexcxx.dll holds LLVM's libc++ (with libc++abi, which its static library carries) and libunwind
++# whole, and the host allocator (base/host_alloc.cpp) with the operator new / delete forwarders
++# (rexglue_host_alloc_stub.cpp). Every other binary links it instead of a C++ library of its own
++# (-nostdlib++ -unwindlib=none, passed on to whatever links rexcxx), so a process has one copy of
++# libc++ and one operator new / delete: the host allocator's.
++#
++# Why the allocator has to be inside it: Windows DLLs don't interpose symbols as ELF libraries do.
++# A shared libc++ DLL calls its OWN operator new / delete from the code it runs itself (strings
++# grown by append, std::to_string, error_category::message, locale and stream buffers, threads):
++# an import can't redirect those calls. With LLVM's ordinary libc++.dll (malloc inside) and the
++# host allocator's forwarders in each binary, a block made inside libc++ and freed by a binary
++# reached the host allocator without its header ("pointer was not made by the host allocator"),
++# and a block a binary made and libc++ freed reached free() 16 bytes into a block (heap
++# corruption). Here libc++'s weak operator new / delete are replaced, inside the DLL, by the
++# forwarders, so every new and every delete of every binary, and of libc++ itself, ends in the
++# same allocator. Its state is constant-initialized, so it serves libc++'s own start-up as well.
++#
++# Exports: libc++'s static library marks its symbols hidden (-exclude-symbols directives), which
++# lld's export of all symbols honours, so the export list is written out (rexcxx.def): every
++# symbol the two archives define, data marked DATA (a program that reads one without dllimport
++# gets it through MinGW's auto-import).
++if (NOT MINGW OR NOT CMAKE_CXX_COMPILER_ID STREQUAL "Clang")
++  message(FATAL_ERROR "REXGLUE_SHARED_CXX_RUNTIME is for MinGW-w64 builds with clang and libc++")
++endif ()
++
++set(_cxxrt_query "${CMAKE_CXX_COMPILER}")
++if (CMAKE_CXX_COMPILER_TARGET)
++  list(APPEND _cxxrt_query "--target=${CMAKE_CXX_COMPILER_TARGET}")
++endif ()
++if (CMAKE_SYSROOT)
++  list(APPEND _cxxrt_query "--sysroot=${CMAKE_SYSROOT}")
++endif ()
++set(_cxxrt_archives "")
++foreach (_cxxrt_lib libc++.a libunwind.a)
++  execute_process(
++    COMMAND ${_cxxrt_query} -stdlib=libc++ -print-file-name=${_cxxrt_lib}
++    OUTPUT_VARIABLE _cxxrt_path
++    OUTPUT_STRIP_TRAILING_WHITESPACE
++    RESULT_VARIABLE _cxxrt_rc
++  )
++  if (NOT _cxxrt_rc EQUAL 0
++      OR NOT IS_ABSOLUTE "${_cxxrt_path}"
++      OR NOT EXISTS "${_cxxrt_path}"
++  )
++    message(FATAL_ERROR "rexcxx: the compiler has no ${_cxxrt_lib} (got '${_cxxrt_path}')")
++  endif ()
++  file(TO_CMAKE_PATH "${_cxxrt_path}" _cxxrt_path)
++  list(APPEND _cxxrt_archives "${_cxxrt_path}")
++endforeach ()
++
++get_filename_component(_cxxrt_bin "${CMAKE_CXX_COMPILER}" DIRECTORY)
++set(_cxxrt_hints "${_cxxrt_bin}")
++if (CMAKE_AR)
++  get_filename_component(_cxxrt_ar_bin "${CMAKE_AR}" DIRECTORY)
++  list(APPEND _cxxrt_hints "${_cxxrt_ar_bin}")
++endif ()
++find_program(REXGLUE_LLVM_NM NAMES llvm-nm HINTS ${_cxxrt_hints} REQUIRED)
++
++# the export list, from the archives' own symbol tables (rewritten when the archives change: a
++# new sysroot is a new path, which also re-runs this)
++set(_cxxrt_def "${CMAKE_CURRENT_BINARY_DIR}/rexcxx.def")
++execute_process(
++  COMMAND "${REXGLUE_LLVM_NM}" --defined-only --extern-only --format=posix ${_cxxrt_archives}
++  OUTPUT_VARIABLE _cxxrt_nm
++  RESULT_VARIABLE _cxxrt_rc
++)
++if (NOT _cxxrt_rc EQUAL 0)
++  message(FATAL_ERROR "rexcxx: llvm-nm failed on ${_cxxrt_archives}")
++endif ()
++string(REPLACE "\n" ";" _cxxrt_nm "${_cxxrt_nm}")
++set(_cxxrt_entries "")
++foreach (_cxxrt_line IN LISTS _cxxrt_nm)
++  if (NOT _cxxrt_line MATCHES "^([^ :]+) ([A-Za-z]) ")
++    continue()
++  endif ()
++  set(_cxxrt_name "${CMAKE_MATCH_1}")
++  set(_cxxrt_type "${CMAKE_MATCH_2}")
++  if (_cxxrt_name MATCHES "^(\\.|__imp_)")
++    continue()
++  endif ()
++  # A weak symbol must be defined again, strongly, in rexcxx's own sources: lld's import library
++  # names an exported weak symbol by what it resolved to, and programs wouldn't find it. Those are
++  # operator new / delete (rexglue_host_alloc_stub.cpp) and __libcpp_verbose_abort
++  # (src/base/cxx_runtime_abort.cpp); a newer libc++ with another one stops here.
++  if (_cxxrt_type STREQUAL "W"
++      AND NOT _cxxrt_name MATCHES "^_Z(nw|na|dl|da)"
++      AND NOT _cxxrt_name STREQUAL "_ZNSt3__122__libcpp_verbose_abortEPKcz"
++  )
++    message(FATAL_ERROR "rexcxx: libc++ has a weak ${_cxxrt_name} that rexcxx doesn't define")
++  endif ()
++  if (_cxxrt_type MATCHES "^[RBD]$")
++    list(APPEND _cxxrt_entries "  ${_cxxrt_name} DATA")
++  else ()
++    list(APPEND _cxxrt_entries "  ${_cxxrt_name}")
++  endif ()
++endforeach ()
++list(REMOVE_DUPLICATES _cxxrt_entries)
++list(LENGTH _cxxrt_entries _cxxrt_count)
++if (_cxxrt_count LESS 1000)
++  message(FATAL_ERROR "rexcxx: only ${_cxxrt_count} symbols in ${_cxxrt_archives}")
++endif ()
++list(JOIN _cxxrt_entries "\n" _cxxrt_lines)
++# (written only when it changes, so a configure doesn't relink rexcxx and everything after it)
++file(CONFIGURE OUTPUT "${_cxxrt_def}" CONTENT "LIBRARY rexcxx.dll\nEXPORTS\n${_cxxrt_lines}\n" @ONLY)
++message(STATUS "rexcxx: shared C++ runtime, ${_cxxrt_count} exports from ${_cxxrt_archives}")
++
++add_library(rexcxx SHARED)
++target_sources(
++  rexcxx PRIVATE "${REXGLUE_ROOT}/src/base/host_alloc.cpp"
++                 "${REXGLUE_ROOT}/cmake/rexglue_host_alloc_stub.cpp"
++                 "${REXGLUE_ROOT}/src/base/cxx_runtime_abort.cpp" "${_cxxrt_def}"
++)
++target_include_directories(
++  rexcxx PRIVATE "${REXGLUE_ROOT}/include" "${PROJECT_BINARY_DIR}/include"
++)
++# (host.h's REX_API is dllexport here: rexcxx defines rex::memory's functions for everyone)
++target_compile_definitions(
++  rexcxx PRIVATE REX_BUILDING_BASE REX_HOST_ALLOC_IN_CXX_RUNTIME
++                 REX_PHYSICAL_OFFSET_IN_CODE=${REX_PHYSICAL_OFFSET_IN_CODE_VALUE}
++)
++set_target_properties(rexcxx PROPERTIES CXX_VISIBILITY_PRESET hidden VISIBILITY_INLINES_HIDDEN ON)
++# libc++ and libunwind whole (every member, not only what the two sources use), and no C++
++# library of the toolchain's own beside them
++target_link_libraries(
++  rexcxx PRIVATE "-Wl,--whole-archive" ${_cxxrt_archives} "-Wl,--no-whole-archive"
++)
++target_link_options(rexcxx PRIVATE -nostdlib++ -unwindlib=none)
++# whatever links rexcxx takes its C++ library from it, and only from it
++target_link_options(rexcxx INTERFACE -nostdlib++ -unwindlib=none)
++set_target_properties(rexcxx PROPERTIES EXPORT_NAME cxx)
++add_library(rex::cxx ALIAS rexcxx)
++# (CMakeLists.txt makes every SDK target made after the vendored libraries link it, and the
++# vendored C++ DLL, TracyClient; rexbase passes it on to projects built against the installed SDK)
+diff --git a/cmake/rexglue_export_targets.cmake b/cmake/rexglue_export_targets.cmake
+index 6031630..fe28d06 100644
+--- a/cmake/rexglue_export_targets.cmake
++++ b/cmake/rexglue_export_targets.cmake
+@@ -42,3 +42,8 @@ endif ()
+ if (REXGLUE_ENABLE_TRACY)
+   list(APPEND REXGLUE_INSTALL_TARGETS TracyClient)
+ endif ()
++
++# the shared C++ runtime (REXGLUE_SHARED_CXX_RUNTIME): rex::cxx, rexcxx.dll next to the others
++if (TARGET rexcxx)
++  list(APPEND REXGLUE_INSTALL_TARGETS rexcxx)
++endif ()
+diff --git a/cmake/rexglue_link_audit.cmake b/cmake/rexglue_link_audit.cmake
+index f1b3037..976baba 100644
+--- a/cmake/rexglue_link_audit.cmake
++++ b/cmake/rexglue_link_audit.cmake
+@@ -206,6 +206,10 @@ function (rexglue_audit_host_service_links)
+     list(GET pair 0 module)
+     list(GET pair 1 allowed)
+     string(REPLACE "|" ";" allowed "${allowed}")
++    # (the shared C++ runtime sits under every binary, as the C++ library does)
++    if (TARGET rexcxx)
++      list(APPEND allowed rexcxx)
++    endif ()
+     if (NOT TARGET ${module})
+       continue()
+     endif ()
+@@ -296,6 +300,13 @@ function (rexglue_audit_host_allocator)
+         set(has_stub TRUE)
+       endif ()
+     endforeach ()
++    # (the shared C++ runtime: the forwarders are rexcxx's, and a binary that links it uses them)
++    if (TARGET rexcxx AND NOT has_stub)
++      get_target_property(links ${target_name} LINK_LIBRARIES)
++      if ("rexcxx" IN_LIST links)
++        set(has_stub TRUE)
++      endif ()
++    endif ()
+     if (NOT has_stub)
+       list(APPEND missing ${target_name})
+     endif ()
+diff --git a/cmake/rexglue_target.cmake b/cmake/rexglue_target.cmake
+index fd48632..8522d49 100644
+--- a/cmake/rexglue_target.cmake
++++ b/cmake/rexglue_target.cmake
+@@ -186,9 +186,19 @@ endfunction ()
+ # Adds the operator new and delete forwarders to an executable or a shared library, so memory
+ # allocated in one binary can be freed in another. Static libraries are skipped because they link
+ # into a binary that has the forwarders.
++# With the shared C++ runtime (REXGLUE_SHARED_CXX_RUNTIME, MinGW-w64) the forwarders and the
++# allocator are in rexcxx, whose operator new / delete every binary uses: the binary links it.
+ function (rexglue_link_host_allocator target_name)
+   get_target_property(target_type ${target_name} TYPE)
+-  if (target_type STREQUAL "EXECUTABLE"
++  if (TARGET rexcxx OR TARGET rex::cxx)
++    if (target_type MATCHES "^(EXECUTABLE|SHARED_LIBRARY|MODULE_LIBRARY)$")
++      if (TARGET rexcxx)
++        target_link_libraries(${target_name} PRIVATE rexcxx)
++      else ()
++        target_link_libraries(${target_name} PRIVATE rex::cxx)
++      endif ()
++    endif ()
++  elseif (target_type STREQUAL "EXECUTABLE"
+       OR target_type STREQUAL "SHARED_LIBRARY"
+       OR target_type STREQUAL "MODULE_LIBRARY"
+   )
+@@ -252,7 +262,7 @@ endfunction ()
+ function (_rexglue_get_copy_names out_var)
+   _rexglue_get_staged_modules(modules aliases)
+   set(${out_var}
+-      "${modules};rexbase;rexppc;rexkernel;rexapp;TracyClient;SDL3"
++      "${modules};rexcxx;rexbase;rexppc;rexkernel;rexapp;TracyClient;SDL3"
+       PARENT_SCOPE
+   )
+ endfunction ()
+diff --git a/src/base/CMakeLists.txt b/src/base/CMakeLists.txt
+index b6129e4..ac7b4b9 100644
+--- a/src/base/CMakeLists.txt
++++ b/src/base/CMakeLists.txt
+@@ -16,7 +16,6 @@ target_sources(
+           hash.cpp
+           init.cpp
+           input_source.cpp
+-          host_alloc.cpp
+           key_chord.cpp
+           library_name.cpp
+           lock_order.cpp
+@@ -52,6 +51,14 @@ target_sources(
+ 
+ # rexapp
+ 
++# The host allocator: here, or (REXGLUE_SHARED_CXX_RUNTIME) in rexcxx with the C++ library, which
++# rexbase then passes on to everything built against it (cmake/rexglue_cxx_runtime.cmake)
++if (REXGLUE_SHARED_CXX_RUNTIME)
++  target_link_libraries(rexbase PUBLIC rexcxx)
++else ()
++  target_sources(rexbase PRIVATE host_alloc.cpp)
++endif ()
++
+ add_library(rex::base ALIAS rexbase)
+ rex_target_headers(
+   rexbase
+diff --git a/src/base/cxx_runtime_abort.cpp b/src/base/cxx_runtime_abort.cpp
+new file mode 100644
+index 0000000..e3e2dd5
+--- /dev/null
++++ b/src/base/cxx_runtime_abort.cpp
+@@ -0,0 +1,33 @@
++/**
++ * @file        base/cxx_runtime_abort.cpp
++ *
++ * @copyright   Copyright (c) 2026 RecompArch contributors
++ *
++ * @license     BSD 3-Clause License
++ *              See LICENSE file in the project root for full license text.
++ */
++
++// Part of rexcxx, the shared C++ runtime (REXGLUE_SHARED_CXX_RUNTIME, cmake/rexglue_cxx_runtime.cmake).
++//
++// libc++ defines std::__libcpp_verbose_abort (what a failed libc++ check, or a throw with exceptions
++// off, ends in) as a weak symbol, so a program may replace it. lld's import library names an
++// exported weak symbol by the symbol it resolved to (".weak.<name>.default.<other>"), so programs
++// that link rexcxx could not find it under its own name. This strong definition, which does what
++// libc++'s does (the message to stderr, then abort), is exported under the right name.
++
++#include <cstdarg>
++#include <cstdio>
++#include <cstdlib>
++
++namespace std::inline _LIBCPP_ABI_NAMESPACE {
++
++void __libcpp_verbose_abort(char const* format, ...) noexcept {
++  va_list list;
++  va_start(list, format);
++  std::vfprintf(stderr, format, list);
++  va_end(list);
++  std::fflush(stderr);
++  std::abort();
++}
++
++}  // namespace std::inline _LIBCPP_ABI_NAMESPACE
+diff --git a/src/base/host_alloc.cpp b/src/base/host_alloc.cpp
+index 9106ae8..2762660 100644
+--- a/src/base/host_alloc.cpp
++++ b/src/base/host_alloc.cpp
+@@ -252,7 +252,13 @@ void ReportError(detail::BlockError error, const void* ptr) noexcept {
+       "size given to delete differs from the size requested",
+   };
+   std::fprintf(stderr, "host allocator: %p: %s\n", ptr, kText[static_cast<size_t>(error)]);
++#ifdef REX_HOST_ALLOC_IN_CXX_RUNTIME
++  // (built into the shared C++ runtime, rexcxx, which rexbase links: rex::platform::Break, which
++  // is this same instruction on Windows, is rexbase's)
++  __debugbreak();
++#else
+   rex::platform::Break();
++#endif
+   std::abort();
+ }
+ 
+-- 
+2.47.0
+

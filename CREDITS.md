@@ -217,7 +217,7 @@ Their licence ships in the app's `licenses/` folder (`androidx-material-kotlin-L
 | [xboxrecomp](https://github.com/sp00nznet/xboxrecomp) | original Xbox core (`cores/xbox`): x86-to-C pipeline and runtime (kernel, D3D8, DirectSound, input) | MIT; its APU library comes from [xemu](https://github.com/xemu-project/xemu), LGPL-2.1-or-later |
 | [capstone](https://www.capstone-engine.org) | the disassembler xboxrecomp's pipeline reads an Xbox game's code with (in the Windows build kit's Python) | BSD-3-Clause |
 | [MinGW-w64](https://www.mingw-w64.org), from [llvm-mingw](https://github.com/mstorsjo/llvm-mingw) | the Windows headers, start-up code and import libraries the Xbox cores' code is built against (x86_64-w64-mingw32), in the Windows build kit's `tools/mingw` | Zope Public License 2.1, with public-domain and MIT-style parts (`licenses/mingw-w64/`) |
-| LLVM's [libc++, libc++abi, libunwind and compiler-rt](https://llvm.org) (as built by llvm-mingw) | the C++ standard library and run-time support of the Xbox cores' code, linked into ReXGlue's DLLs and each game's library | Apache-2.0 WITH LLVM-exception (`licenses/llvm-mingw-LICENSE.txt`) |
+| LLVM's [libc++, libc++abi, libunwind and compiler-rt](https://llvm.org) (as built by llvm-mingw) | the C++ standard library and run-time support of the Xbox cores' code: libc++ (with libc++abi) and libunwind in one shared `rexcxx.dll` beside ReXGlue's DLLs that ReXGlue's DLLs, its codegen tool and each game's library use (compiler-rt's builtins linked into each) | Apache-2.0 WITH LLVM-exception (`licenses/llvm-mingw-LICENSE.txt`) |
 | [DirectX-Headers](https://github.com/microsoft/DirectX-Headers) | Microsoft's Direct3D 12 / DXGI headers for that build (ReXGlue's Direct3D 12 driver) | MIT |
 | [CMake](https://cmake.org) and [Ninja](https://ninja-build.org) | the build tools of the Xbox cores' CMake projects on a player's PC (Windows build kit's `tools/cmake`, `tools/ninja`) | BSD-3-Clause (with the licences of the libraries CMake contains, `licenses/cmake/`); Apache-2.0 |
 
@@ -280,9 +280,12 @@ forgets the old write pointer),
 `0030-gpu-frame-export-frames-through-memory-when-the-vulkan-device-can-t-share.patch` (frames
 copied through memory when the Vulkan device can share neither images nor semaphores),
 `0040-gpu-frame-export-AHardwareBuffer-targets-on-Android.patch` (images the host provides as
-Android AHardwareBuffers, and frames through memory when shared images can't be made) and
+Android AHardwareBuffers, and frames through memory when shared images can't be made),
 `0050-build-MinGW-w64-clang-for-x86_64-w64-mingw32-with-libc.patch` (the SDK built for
-x86_64-w64-mingw32 with libc++, so it ships without Visual Studio's C++ library).
+x86_64-w64-mingw32 with libc++, so it ships without Visual Studio's C++ library) and
+`0060-build-one-shared-C-runtime-rexcxx-for-MinGW-w64.patch` (one shared C++ runtime,
+rexcxx.dll: libc++, libunwind and ReXGlue's host allocator together, used by every DLL and
+program instead of a static libc++ in each).
 
 The launcher's reader of Xbox and Xbox 360 discs (runtime/install/xbox_disc.cpp: the XDVDFS
 file system, XEX2 and XBE headers for the title ID) is written for RecompArch from public
