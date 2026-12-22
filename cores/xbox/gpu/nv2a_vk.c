@@ -1309,6 +1309,36 @@ static void vk_clear(const Nv2aRawTarget *t, uint32_t flags)
     }
 }
 
+/* A 2D copy whose source was drawn here: between the images. (Written by the processor since? surface_for
+ * and surface_check take that in first.) */
+static int vk_copy(uint32_t src, uint32_t sp, uint32_t sx, uint32_t sy, uint32_t dst, uint32_t dp, uint32_t dx, uint32_t dy, uint32_t w, uint32_t h, uint32_t bpp)
+{
+    Surface *s = surface_at(src), *d;
+    Nv2aRawTarget t;
+    VkImageCopy c;
+    if (s_failed) return 0;
+    if (!s || s->swizzled || src == dst || s->bpp != bpp || s->pitch != sp || sx + w > s->im.w || sy + h > s->im.h) return 0;
+    if (!surface_check(s)) return 0;
+    memset(&t, 0, sizeof t);
+    t.surface.color_va = dst; t.surface.pitch = dp; t.surface.bytes_per_pixel = bpp;
+    t.surface.width = dx + w; t.surface.height = dy + h;
+    t.format = 0x100; /* (linear) */
+    d = surface_for(&t);
+    s = surface_at(src); /* (surface_for may have given a surface up) */
+    if (s_failed || !d || !s || dx + w > d->im.w || dy + h > d->im.h) return 0;
+    pass_end();
+    memset(&c, 0, sizeof c);
+    c.srcSubresource.aspectMask = c.dstSubresource.aspectMask = VK_IMAGE_ASPECT_COLOR_BIT;
+    c.srcSubresource.layerCount = c.dstSubresource.layerCount = 1;
+    c.srcOffset.x = (int32_t)sx; c.srcOffset.y = (int32_t)sy;
+    c.dstOffset.x = (int32_t)dx; c.dstOffset.y = (int32_t)dy;
+    c.extent.width = w; c.extent.height = h; c.extent.depth = 1;
+    barrier(s_f->cmd);
+    vkCmdCopyImage(s_f->cmd, s->im.img, VK_IMAGE_LAYOUT_GENERAL, d->im.img, VK_IMAGE_LAYOUT_GENERAL, 1, &c);
+    barrier(s_f->cmd);
+    return 1;
+}
+
 static uint32_t vk_pixels_passed(int clear)
 {
     if (s_failed) return 0x1000;
@@ -1481,7 +1511,7 @@ static int pick_device(void)
 
 int nv2a_vk_start(uint8_t *guest)
 {
-    static const Nv2aRawBackend back = { vk_clear, vk_draw, vk_flip, vk_pixels_passed };
+    static const Nv2aRawBackend back = { vk_clear, vk_draw, vk_flip, vk_pixels_passed, vk_copy };
     VkApplicationInfo app = { VK_STRUCTURE_TYPE_APPLICATION_INFO };
     VkInstanceCreateInfo ic = { VK_STRUCTURE_TYPE_INSTANCE_CREATE_INFO };
     VkDeviceQueueCreateInfo qc = { VK_STRUCTURE_TYPE_DEVICE_QUEUE_CREATE_INFO };

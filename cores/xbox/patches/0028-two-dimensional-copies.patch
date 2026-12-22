@@ -1,0 +1,86 @@
+RecompArch patch to xboxrecomp 0.18.0 (github.com/sp00nznet/xboxrecomp, MIT), applied by
+cores/xbox/CMakeLists.txt. The graphics chip's 2D side (D3D's CopyRects) was
+ignored: a surface pair on subchannel 3 (format, pitches, source, destination), then point, point and size on
+subchannel 2, where the XDK's Direct3D puts them. Sonic Riders copies its picture that way for Egg Factory's
+heat haze. A raw back end copies between its own surfaces; otherwise guest memory is copied.
+diff --git a/src/kernel/nv2a_backend.h b/src/kernel/nv2a_backend.h
+index c17eb49..4d5efd2 100644
+--- a/src/kernel/nv2a_backend.h
++++ b/src/kernel/nv2a_backend.h
+@@ -184,6 +184,12 @@ typedef struct {
+      * and stencil tests since the last clear (waits for them); clear: 1
+      * starts a new count and returns 0. */
+     uint32_t (*pixels_passed)(int clear);
++    /* A 2D copy from one surface to another (guest addresses, pitches, points
++     * and size in pixels). 0: not a surface of the back end's; the executor
++     * copies guest memory then. */
++    int (*copy)(uint32_t src, uint32_t src_pitch, uint32_t sx, uint32_t sy,
++                uint32_t dst, uint32_t dst_pitch, uint32_t dx, uint32_t dy,
++                uint32_t w, uint32_t h, uint32_t bytes_per_pixel);
+ } Nv2aRawBackend;
+ void nv2a_raw_backend_register(const Nv2aRawBackend *backend);
+ 
+diff --git a/src/kernel/nv2a_pb_exec.c b/src/kernel/nv2a_pb_exec.c
+index 7ca79a7..728d81d 100644
+--- a/src/kernel/nv2a_pb_exec.c
++++ b/src/kernel/nv2a_pb_exec.c
+@@ -4811,6 +4811,49 @@ static void flip_hold_report(void)
+ 
+ static int s_exec_inited;
+ 
++/* The 2D copy (NV062 surfaces on subchannel 3, NV09F image blit on 2, as XDK
++ * D3D binds them); SIZE starts it. Only plain copies of 1, 2 or 4 bytes a
++ * pixel. (RecompArch patch) */
++static int copy_2d(uint32_t subch, uint32_t method, uint32_t param)
++{
++    static uint32_t format, pitch, src, dst, in, out;
++    uint32_t bpp, sp, dp, w, h, y, from, to;
++    uint8_t *mem = (uint8_t *)xbox_GetMemoryOffset();
++
++    if (subch == 3) {
++        switch (method) {
++        case 0x0300: format = param; return 1;
++        case 0x0304: pitch = param; return 1;
++        case 0x0308: src = param; return 1;
++        case 0x030C: dst = param; return 1;
++        }
++        return 0;
++    }
++    if (subch != 2)
++        return 0;
++    if (method == 0x0300) { in = param; return 1; }
++    if (method == 0x0304) { out = param; return 1; }
++    if (method != 0x0308)
++        return 0;
++    bpp = format == 1 ? 1 : format >= 2 && format <= 5 ? 2 : format >= 6 && format <= 0xB ? 4 : 0;
++    w = param & 0xFFFF; h = param >> 16;
++    sp = pitch & 0xFFFF; dp = pitch >> 16;
++    if (!bpp || !src || !dst || !w || !h || w > 4096 || h > 4096
++            || ((in & 0xFFFF) + w) * bpp > sp || ((out & 0xFFFF) + w) * bpp > dp)
++        return 0;
++    from = dma_resolve(src); to = dma_resolve(dst);
++    if (surface_hits_image(to, ((out >> 16) + h) * dp))
++        return 0;
++    if (s_raw && s_raw->copy(from, sp, in & 0xFFFF, in >> 16, to, dp,
++                             out & 0xFFFF, out >> 16, w, h, bpp))
++        return 1;
++    from += (in >> 16) * sp + (in & 0xFFFF) * bpp;
++    to += (out >> 16) * dp + (out & 0xFFFF) * bpp;
++    for (y = 0; y < h; y++)
++        memmove(mem + to + (size_t)y * dp, mem + from + (size_t)y * sp, (size_t)w * bpp);
++    return 1;
++}
++
+ /* SET_TRANSFORM_CONSTANT(i), 0x0B80..0x0BFC on the 3D subchannel, without
+  * the general dispatch. A title that skins or animates on the GPU uploads
+  * these by the hundred thousand a frame -- most of its pushbuffer words --
+@@ -4953,7 +4996,8 @@ void nv2a_pb_exec_method(uint32_t subch, uint32_t method, uint32_t param)
+         return;
+     }
+     if (subch != 0) {                      /* 3D class lives on subchannel 0 */
+-        note_unhandled(method, param);
++        if (!copy_2d(subch, method, param))
++            note_unhandled(method, param);
+         return;
+     }
+     switch (method) {

@@ -72,6 +72,7 @@ def main():
         check('word at 80B00008: 1200\n' in r.stdout, 'software: the visibility test counts the 1200 pixels that show')
         check(pixel(soft, 508, 28) == (255, 0, 0), 'software: the small square is red (no mip levels)')
         check(pixel(soft, 470, 30) == (40, 80, 255), 'software: two dot products find texel (10, 20)')
+        check(pixel(soft, 430, 30) == (40, 80, 255), 'software: a 2D copy of the picture is drawn from')
         r, gpu = play('gpu', plain, '--gpu', NV2A_VK_NO_MIPS='1')
         if r.returncode == 3:
             print(r.stdout.strip())
@@ -93,6 +94,7 @@ def main():
         if full:
             check(pixel(full, 508, 28) == (0, 0, 255), 'graphics card: the small square is blue (mip level 2)')
             check(pixel(full, 470, 30) == (40, 80, 255), 'graphics card: two dot products find texel (10, 20)')
+            check(pixel(full, 430, 30) == (40, 80, 255), 'graphics card: a 2D copy of the picture is drawn from')
             check(pixel(full, 70, 60) == (0, 255, 0), 'graphics card: lines are drawn')
             check(pixel(full, 20, 20) == (255, 255, 0), 'graphics card: points are drawn')
         r, over = play('over', plain, '--gpu', '--window', NV2A_VK_FAIL_AT='5')
