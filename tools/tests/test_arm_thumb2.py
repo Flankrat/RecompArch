@@ -521,11 +521,15 @@ class ItTest(unittest.TestCase):
         self.assertFalse(f.bad or f.unknown)
 
     def test_table_behind_a_conditional_return(self):
-        # cmp r1,#1; it hi; bxhi lr; tbb [pc,r1]; .byte 1,2; bx lr; bx lr
-        f = self.walk(0x2901, 0xBF88, 0x4770, 0xE8DF, 0xF001, 0x0201, 0x4770, 0x4770)
-        self.assertEqual(f.tables, {0x1006: [0x100C, 0x100E]})
+        # cmp r1,#1; it hi; bxhi lr; tbb [pc,r1]; .byte 2,3,4,4; bx lr; bx lr; bx lr      (the comparison leaves two cases,
+        # the table alone would give three: so the comparison was found)
+        f = self.walk(0x2901, 0xBF88, 0x4770, 0xE8DF, 0xF001, 0x0302, 0x0404, 0x4770, 0x4770, 0x4770)
+        self.assertEqual(f.tables, {0x1006: [0x100E, 0x1010]})
 
     def test_table_by_a_copy_of_the_compared_register(self):
+        # mov r1,r0; cmp r0,#1; bhi end; tbb [pc,r1]; .byte 2,3,4,4; bx lr; bx lr; bx lr; end: bx lr
+        f = self.walk(0x4601, 0x2801, 0xD806, 0xE8DF, 0xF001, 0x0302, 0x0404, 0x4770, 0x4770, 0x4770, 0x4770)
+        self.assertEqual(f.tables, {0x1006: [0x100E, 0x1010]})
         # mov r1,r0; str r1,[sp,#4]; cmp r0,#1; bhi end; ldr r1,[sp,#4]; tbb [pc,r1]; .byte 1,2; bx lr; end: bx lr
         f = self.walk(0x4601, 0x9101, 0x2801, 0xD805, 0x9901, 0xE8DF, 0xF001, 0x0201, 0x4770, 0x4770)
         self.assertEqual(f.tables, {0x100A: [0x1010, 0x1012]})
@@ -541,7 +545,7 @@ class ItTest(unittest.TestCase):
         """Nonsense behind a call: it never comes back. Behind a call under IT's condition the code must go on"""
         nonsense = 0xB600, 0
         f = self.walk(0xBF00, 0xF000, 0xF802, *nonsense, 0x4770, 0x4770)         # nop; bl 100a
-        self.assertEqual((f.lost, f.bad), ({0x1002}, {}))
+        self.assertEqual((f.lost, f.bad, f.next(0x1002)), ({0x1002}, {}, None))
         f = self.walk(0xBF18, 0xF000, 0xF802, *nonsense, 0x4770, 0x4770)         # it ne; blne 100a
         self.assertEqual((f.lost, set(f.bad)), (set(), {0x1006}))
 
