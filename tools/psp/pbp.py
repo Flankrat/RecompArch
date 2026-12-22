@@ -41,12 +41,13 @@ def sfo(data):
     keys, values, count = struct.unpack_from('<3I', data, 8)
     if 20 + 16 * count > len(data):
         raise PackageError('The title block (PARAM.SFO) is damaged.')
-    result = {}
+    result, budget = {}, len(data)       # (a damaged block can name the same bytes again and again)
     for i in range(count):
         key, kind, used, _room, value = struct.unpack_from('<HHIII', data, 20 + 16 * i)
-        end = data.find(b'\0', keys + key)
+        end = data.find(b'\0', keys + key, keys + key + 256)
         at = values + value
-        if keys + key >= len(data) or end < 0 or at + used > len(data):
+        budget -= used
+        if keys + key >= len(data) or end < 0 or at + used > len(data) or budget < 0:
             raise PackageError('The title block (PARAM.SFO) is damaged.')
         name = data[keys + key:end].decode('ascii', 'replace')
         raw = data[at:at + used]

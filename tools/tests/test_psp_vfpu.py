@@ -67,6 +67,11 @@ class Decoding(unittest.TestCase):
     def test_what_is_left_to_the_interpreter(self):
         self.assertEqual(sorted(allegrex.interpreted_only()), ['halt', 'mfic', 'mtic'])
 
+    def test_vector_branches(self):
+        for word, want in ((0x49000000, ('!((MIPS_VCTRL(3) >> 0) & 1)', False)), (0x49150000, ('((MIPS_VCTRL(3) >> 5) & 1)', False)),
+                           (0x490E0000, ('!((MIPS_VCTRL(3) >> 3) & 1)', True)), (0x49130000, ('((MIPS_VCTRL(3) >> 4) & 1)', True))):
+            self.assertEqual(vfpu.branch_condition(word), want, f'{word:08X}')
+
 
 class PendingPrefix(unittest.TestCase):
     VADD = 0x60000000 | 1 << 15 | 1 << 7 | 4 << 16 | 8 << 8 | 12
@@ -91,6 +96,16 @@ class PendingPrefix(unittest.TestCase):
         vfpu.emit(0x48E20080, p)        # mtvc r2, the S prefix
         self.assertEqual(vfpu.emit(self.VADD, p), [f'MIPS_INTERP(s, {vfpu.hexu(self.VADD)});'])
         self.assertTrue(p.is_default())
+
+    def test_only_the_bits_that_exist(self):
+        p = vfpu.Prefixes()
+        vfpu.emit(0xDEFFFFFF, p)                                                 # D: 12 bits, S and T: 20
+        self.assertEqual(p.known[2], 0xFFF)
+        self.assertIn('& 0x00000FFFu)', vfpu.emit(0x48E00000 | 2 << 16 | 0x82, vfpu.Prefixes())[-1])     # mtvc r2, the D prefix
+
+    def test_16_byte_accesses_are_announced(self):
+        for word in (0xD8A40000, 0xF8A40000):       # lv.q, sv.q
+            self.assertTrue(any('MIPS_ALIGN16(' in line for line in vfpu.emit(word, vfpu.Prefixes())))
 
     def test_loads_leave_it_waiting(self):
         p = vfpu.Prefixes()

@@ -18,7 +18,7 @@ def packed(entries, own_segment):
     seg_bits = 1
     while 1 << seg_bits < own_segment:
         seg_bits += 1
-    out = bytearray(b'\0\0' + bytes([2, 3]) + bytes([len(flags) + 1] + flags) + bytes([len(types) + 1] + types))
+    out = bytearray(b'\0\0' + bytes([2, 4]) + bytes([len(flags) + 1] + flags) + bytes([len(types) + 1] + types))
 
     def command(flag, segment, kind):
         out.extend(struct.pack('<H', flag + 1 | segment << 2 | (kind + 1) << (2 + seg_bits)))
@@ -29,6 +29,56 @@ def packed(entries, own_segment):
         if low is not None:
             out.extend(struct.pack('<H', low & 0xFFFF))
     return bytes(out)
+
+
+def packed_short(entries, own_segment):
+    """The same in the short forms real programs use: a place as the distance from the one before, forwards
+    or backwards, in what is left of the command or with 16 more bits; and one low half for several high ones."""
+    flags = [0x04, 0x01, 0x03, 0x11, 0x13, 0x09, 0x0B]     # go to; here: small step, large step; each with its low half; with the last one
+    types = [0, 1, 2, 3, 4, 5, 6, 7]
+    seg_bits = 1
+    while 1 << seg_bits < own_segment:
+        seg_bits += 1
+    head = 3 + seg_bits + 4
+    small = 1 << 15 - head
+    out = bytearray(b'\0\0' + bytes([3, 4]) + bytes([len(flags) + 1] + flags) + bytes([len(types) + 1] + types))
+    at_segment, at, last = None, 0, None
+    for place_segment, place, kind, segment, low in entries:
+        if place_segment != at_segment:
+            out += struct.pack('<HI', 1 | place_segment << 3, 0)
+            at_segment, at = place_segment, 0
+        step = place - at
+        short = -small <= step < small
+        again = kind == 4 and last == (4, low)
+        form = (1 if short else 2) + (0 if low is None else 4 if again else 2)
+        rest = step if short else step >> 16
+        out += struct.pack('<H', (rest << head | (kind + 1) << 3 + seg_bits | segment << 3 | form + 1) & 0xFFFF)
+        if not short:
+            out += struct.pack('<H', step & 0xFFFF)
+        if low is not None and not again:
+            out += struct.pack('<H', low & 0xFFFF)
+        at, last = place, (kind, low)
+    return bytes(out)
+
+
+def clean_packed_program(seed, pack):
+    """A program with a packed list and nothing broken in it; pack: packed or packed_short."""
+    rng = random.Random(seed)
+    segments = [(0, rng.randbytes(0x24000), 5), (0x24000, rng.randbytes(0x800), 6)]
+    entries, low = [], 0
+    for _ in range(300):
+        s = rng.randrange(2)
+        near = [e for e in entries[-1:] if e[0] == s]
+        place = rng.randrange(0, len(segments[s][1]), 4)
+        if near and rng.random() < 0.7:         # mostly close to the one before, on either side
+            place = max(0, min(len(segments[s][1]) - 4, near[0][1] + 4 * rng.randrange(-40, 60)))
+        kind = rng.randrange(1, 8)
+        if kind == 4 and not (entries and entries[-1][2] == 4 and rng.random() < 0.6):
+            low = rng.getrandbits(16)
+        entries.append((s, place, kind, rng.randrange(2), low if kind == 4 else None))
+        if kind == 4 and rng.random() < 0.6:
+            entries.append((s, min(place + 4, len(segments[s][1]) - 4), 4, rng.randrange(2), low))
+    return build(segments, relocs2=pack(entries, 2), entry=0x10)
 
 
 def table(entries):
