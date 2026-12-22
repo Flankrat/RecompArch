@@ -103,6 +103,10 @@ static Pipe s_pipe[512];
 static Image s_white2, s_whiteC, s_snap;
 static VkSampler s_samp[2][5][5][3];
 static Buffer s_read;
+/* NV2A_VK_LATE=1: the picture copied back is the one of the frame before, so nothing waits for the
+ * graphics card (what handing the image itself to the compositor will do, minus one frame of delay) */
+static int s_late;
+static struct { Buffer b; uint32_t frame, w, h, bpp; } s_back[FRAMES];
 /* the open pass */
 static int s_open;
 static Surface *s_c;
@@ -922,6 +926,25 @@ static void vk_flip(uint32_t va, uint32_t pitch, uint32_t w, uint32_t h, uint32_
 {
     Surface *s = surface_at(va);
     if (s_failed) return;
+    if (s_write_back && s_late && s && s->bpp == bpp && w <= s->im.w && h <= s->im.h && (size_t)w * h * bpp <= (8u << 20)) {
+        VkBufferImageCopy c;
+        uint32_t y, k = s_frame % FRAMES, o = (s_frame + FRAMES - 1) % FRAMES;
+        pass_end();
+        barrier(s_f->cmd);
+        memset(&c, 0, sizeof c);
+        c.imageSubresource.aspectMask = VK_IMAGE_ASPECT_COLOR_BIT;
+        c.imageSubresource.layerCount = 1;
+        c.imageExtent.width = w; c.imageExtent.height = h; c.imageExtent.depth = 1;
+        vkCmdCopyImageToBuffer(s_f->cmd, s->im.img, VK_IMAGE_LAYOUT_GENERAL, s_back[k].b.buf, 1, &c);
+        barrier(s_f->cmd);
+        s_back[k].frame = s_frame + 1; s_back[k].w = w; s_back[k].h = h; s_back[k].bpp = bpp;
+        frame_submit(0);
+        if (s_back[o].frame + 1 == s_back[k].frame && s_back[o].w == w && s_back[o].h == h && s_back[o].bpp == bpp) {
+            CHECK(vkWaitForFences(s_dev, 1, &s_fr[o].fence, VK_TRUE, UINT64_MAX));
+            for (y = 0; y < h; y++) memcpy(s_guest + va + (size_t)y * pitch, s_back[o].b.map + (size_t)y * w * bpp, w * bpp);
+        }
+        return;
+    }
     if (s_write_back && s && s->bpp == bpp && w <= s->im.w && h <= s->im.h && (size_t)w * h * bpp <= (8u << 20)) {
         VkBufferImageCopy r;
         uint32_t y;
@@ -1110,6 +1133,8 @@ int nv2a_vk_start(uint8_t *guest)
         }
     }
     make_buffer(&s_read, 8u << 20, VK_BUFFER_USAGE_TRANSFER_DST_BIT, 1);
+    s_late = getenv("NV2A_VK_LATE") != NULL;
+    for (k = 0; k < FRAMES && s_late; k++) make_buffer(&s_back[k].b, 8u << 20, VK_BUFFER_USAGE_TRANSFER_DST_BIT, 1);
     s_vs = module_of(nv2a_vert, sizeof nv2a_vert);
     s_fs = module_of(nv2a_frag, sizeof nv2a_frag);
     if (s_failed) return 0;
