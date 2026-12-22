@@ -239,7 +239,15 @@ def ram_pieces(notes, limit):
             if (lo, body, used) not in seen:
                 seen.add((lo, body, used))
                 out.append((lo, body, used, offs, prog))
-    return out
+    # a note made on the way back from an interrupt holds the end of a routine that another note
+    # holds whole: only the whole one is kept
+    out.sort(key=lambda p: -len(p[3]))
+    kept = []
+    for p in out:
+        code = {a: p[4].code[a] for a in p[3]}
+        if not any(all(q[4].code.get(a) == c and a in q[3] for a, c in code.items()) for q in kept):
+            kept.append(p)
+    return kept
 
 
 def recompile(rom, name, out_dir, missed=((), ()), max_function=1500, per_file=6000):

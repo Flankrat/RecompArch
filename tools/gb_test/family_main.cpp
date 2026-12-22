@@ -243,7 +243,7 @@ void Family()
     s.Stop();
     Check(Read(save)[0] == 1, "reset starts the program again and keeps the cartridge's memory");
     const std::vector<uint8_t> missed = Read(s_hub.game / kRetroMissedFile);
-    Check(std::string(missed.begin(), missed.end()).find("sm83 rom 150 0") != std::string::npos, "code that wasn't compiled is noted");
+    Check(std::string(missed.begin(), missed.end()).find("sm83 rom 100 0") != std::string::npos, "code that wasn't compiled is noted");
     Check(!fs::exists(s_hub.game / "save_backups"), "no backup of a save there wasn't");
 
     Session again;
@@ -253,7 +253,8 @@ void Family()
     again.Stop();
     Check(Read(save)[0] == 2, "the save is loaded");
     size_t backups = 0;
-    for (const auto& e : fs::directory_iterator(s_hub.game / "save_backups")) backups += Read(e.path())[0] == 1;
+    std::error_code ec;
+    for (const auto& e : fs::directory_iterator(s_hub.game / "save_backups", ec)) backups += Read(e.path())[0] == 1;
     Check(backups == 1, "the save before this session is backed up, once");
 
     // stopped while paused, before a picture, and twice
@@ -345,6 +346,7 @@ int main(int argc, char** argv)
         else if (!std::strcmp(argv[i], "--pictures")) pictures = std::atoi(argv[i + 1]);
         else if (!std::strcmp(argv[i], "--shot")) shot = argv[i + 1];
     }
+    std::setvbuf(stdout, nullptr, _IONBF, 0);   // (what failed is seen also when the program stops)
     if (play) return Play(play, library, pictures, shot);
     Family();
     BlankHeader();

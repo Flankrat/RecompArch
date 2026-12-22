@@ -76,10 +76,12 @@ static void load_rom(GbConsole* g, const uint8_t* rom, size_t size)
 /* Tests: a byte of the console's memory as the program sees it */
 uint8_t gb_console_peek(GbConsole* g, uint16_t address) { return GB_safe_read_memory(g->gb, address); }
 
-/* The start-up program's run: nothing of it is shown or heard */
+/* The start-up program's run: nothing of it is shown or heard. One instruction at a time, so it ends
+ * exactly where the game begins: the game must not run a single instruction before its save is in
+ * (gb_family loads it after this). */
 static void start(GbConsole* g)
 {
-    for (int i = 0; i < 600 && !g->gb->boot_rom_finished; i++) GbrExec_Run(g->x, 0);
+    for (int i = 0; i < 2000000 && !g->gb->boot_rom_finished; i++) GbrExec_Run(g->x, 1);
     memset(g->pixels, 0xFF, sizeof g->pixels);
     g->sound_count = g->sound_given = 0;
 }

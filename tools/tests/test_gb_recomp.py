@@ -96,6 +96,8 @@ class RamTest(unittest.TestCase):
         lo, body, used, offs, _ = pieces[0]
         self.assertEqual((lo, body, used), (0xFF88, bytes.fromhex('3e283d20fdc9'), b'\x01' * 6))
         self.assertEqual(offs, [0xFF88, 0xFF8A, 0xFF8B, 0xFF8D])
+        # entered in its middle (back from an interrupt): the same routine, not a second piece
+        self.assertEqual(len(gb_recomp.ram_pieces([(0xFF8D, 0xFF80, data), (0xFF88, 0xFF80, data)], 1500)), 1)
 
 
 class OutputTest(unittest.TestCase):
