@@ -228,6 +228,22 @@ class ArmFunctions(unittest.TestCase):
                 with open(os.path.join(d, 'code_000.cpp'), encoding='utf-8') as f:
                     self.assertEqual('0x12345678u' in f.read(), folded)
 
+    def test_what_is_no_code(self):
+        """A trap ends a path like a return; a call to something that is no instruction is no function"""
+        code = arm_words(0x1000, 0xE3500000, 0x0A000001,        # cmp r0, #0; beq 1f
+                         0xE7F000F0, 0xE320F000,                # udf #0; nop
+                         0xE92D4010, 0xEB000001, 0xE8BD8010,    # 1: push {r4, lr}; bl 2f; pop {r4, pc}
+                         0, 0xFFFFFFFF)                         # 2: no instruction
+        program = flow.discover(flow.Image([code]), [(0x1000, False)], isa.V6K)
+        self.assertEqual((set(program.functions), program.without_code), ({(0x1000, False)}, {(0x1020, False)}))
+        self.assertFalse(program.functions[0x1000, False].bad)
+        with tempfile.TemporaryDirectory() as d:
+            emit_functions.write(program, d, emit_functions.Options(header='console.h'))
+            with open(os.path.join(d, 'code_000.cpp'), encoding='utf-8') as f:
+                text = f.read()
+        self.assertIn('ARM_UNDEF(0xe7f000f0u, 0x00001008u)', text)
+        self.assertIn('arm_call(c, (0x00001020u))', text)
+
     def test_hints(self):
         """What a relocation table points to: functions nobody calls, and places inside known ones"""
         code = arm_words(0x1000, 0xE3A00001, 0xE12FFF1E,                    # mov r0, #1; bx lr
