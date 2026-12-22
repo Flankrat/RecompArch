@@ -4,9 +4,10 @@
  *
  * Taken from PCSX-ReARMed, libpcsxcore/psxbios.c as of October 2022 (commit a94ccc7), and changed for RecompArch in December
  * 2026: works on ps1_bus.h's state; handlers the program registered are not run inside a system call but
- * one after the other through a list of what is still to do, so that a frame may end, a thread change or a
- * state be saved at any moment; the plain C library functions are written new; drawing calls as they were
- * before October 2021. Not taken: the rework of 2023 and later, machine code that imitates the ROM, the fonts'
+ * one after the other, with a note of what is still to do, so that a frame may end, a thread change or a
+ * state be saved at any moment; events, the handlers' chains and the way through an interrupt are written new after
+ * nocash's public description ("PlayStation Specifications", kernel chapter); so are the plain C library functions;
+ * drawing calls as they were before October 2021. Not taken: the rework of 2023 and later, machine code that imitates the ROM, the fonts'
  * place in the ROM. Its notice:
  *
  *   Copyright (C) 2019 Ryan Schultz, PCSX-df Team, PCSX team, gameblabla,
@@ -37,39 +38,36 @@
 enum { V0 = 2, A0 = 4, A1, A2, A3, S0 = 16, K0 = 26, GP = 28, SP, FP, RA };
 enum { STATUS = 12, CAUSE = 13, EPC = 14 };
 #define REG(n) (s->r[n])
-#define BACK 0x80001000u        /* where a handler we called returns to */
+#define BACK 0x80001000u        /* where an event's function returns to when the program set the event off */
+#define BACK_INTERRUPT 0x80001010u /* where a handler returns to that we called for an interrupt */
 /* The stack handlers run on: just under the end of the 64 KB that belong to the system. Our own choice, as is
  * the first random number below; neither is a value of the console's ROM. */
 #define INTERRUPT_STACK 0x8000FF00u
 /* What lies at the system's entries: a branch to itself. The core's interpreter may run an instruction or two
  * further than asked (those behind a load cost nothing); so it can't run past an entry before we look. */
 #define STAY 0x1000FFFFu
+#define NOT_SAID 2u
 
 /* events */
-enum { UNUSED = 0, WAITING = 0x1000, ACTIVE = 0x2000, HAPPENED = 0x4000, CALLS_BACK = 0x1000 };
-typedef struct { uint32_t status, mode, handler; } Event;
+enum { UNUSED = 0, WAITING = 0x1000, ACTIVE = 0x2000, HAPPENED = 0x4000, CALLS_BACK = 0x1000, EVENTS = 64, EVENT_HANDLE = 0xF1000000 };
+typedef struct { uint32_t status, class, spec, mode, handler; } Event;
 typedef struct { uint32_t status, reg[34], pc; } Thread; /* status 0 free, 1 waiting, 2 running */
-
-/* what is left to do when a called handler comes back */
-typedef struct
-{
-    uint32_t call[24], arg[24], count, next; /* handlers to call; arg goes into s0 */
-    uint32_t ra;        /* a system call's caller... */
-    uint32_t interrupt; /* ...or 1: an interrupted program */
-} Todo;
 
 static struct
 {
-    Event events[6][32][32]; /* kind, number, what happened */
+    Event events[EVENTS];
     Thread threads[8];
     uint32_t thread;
-    uint32_t saved[35];
-    uint32_t chain[8], exit_jump;
+    /* the interrupted program, and how far its interrupt has got: one at a time, as in the console */
+    uint32_t saved[34], saved_pc, saved_status;
+    struct { uint32_t stage, element, second, source, next, left, handled; } irq;
+    uint32_t chain[4], exit_jump;
     uint32_t heap, heap_end;
     uint32_t pad_word, pad_buffer[2], pad_length[2], pads_on;
-    uint32_t random, clear_timer[4];
-    Todo todo[8];
-    uint32_t depth;
+    uint32_t random;
+    /* 1: the system takes that interrupt back (3: the vertical blank), 0: the program does. NOT_SAID, until the program says
+     * something: the system does if it had an event for it, or if the program has no way out of its own that could */
+    uint32_t clear_timer[4], clear_pad;
 } sys;
 
 static void (*text_out)(char);
@@ -88,73 +86,50 @@ static inline void put8(MipsState* s, uint32_t a, uint8_t v) { *at(s, a) = v; ps
 static uint32_t io_read(MipsState* s, uint32_t a, unsigned size) { return s->bus->load(s, a, size, 0); }
 static void io_write(MipsState* s, uint32_t a, uint32_t v, unsigned size) { s->bus->store(s, a, v, size, 0); }
 
-/* ---- calling the program's handlers ---- */
+/* ---- events ----
+ * Setting one off goes through all of them; one that calls back is called when it is met, so the search goes on
+ * afterwards from where it was (*next). */
+static uint32_t next_handler(uint32_t cls, uint32_t spec, uint32_t* next)
+{
+    while (*next < EVENTS)
+    {
+        Event* e = &sys.events[(*next)++];
+        if (e->status != ACTIVE || e->class != cls || e->spec != spec) continue;
+        sys.irq.handled = 1;
+        if (e->mode != CALLS_BACK) e->status = HAPPENED;
+        else if (e->handler) return e->handler;
+    }
+    return 0;
+}
+static Event* by_handle(uint32_t h) /* (a wrong one gets an event that is never used) */
+{
+    static Event none;
+    memset(&none, 0, sizeof none);
+    return (h & ~0xFFFFu) == EVENT_HANDLE && (h & 0xFFFF) < EVENTS ? &sys.events[h & 0xFFFF] : &none;
+}
+/* The program sets an event off itself. What is still to do lies on its own stack, as a function's variables do: so calls
+ * within calls, other threads, and functions that leave by a jump and never come back are all right. The first 16 bytes
+ * belong to the function that is called. */
+enum { NOTE = 32, NOTE_RA = 16, NOTE_CLASS = 20, NOTE_SPEC = 24, NOTE_NEXT = 28 };
 static void go_on(MipsState* s)
 {
-    Todo* t = &sys.todo[sys.depth - 1];
-    if (t->next < t->count)
-    {
-        REG(S0) = t->arg[t->next] ? t->arg[t->next] : REG(S0);
-        REG(RA) = BACK;
-        s->pc = t->call[t->next++];
-        return;
-    }
-    sys.depth--;
-    if (!t->interrupt) { REG(RA) = t->ra; s->pc = t->ra; return; }
-    if (sys.exit_jump)
-    {
-        /* the program wants to come back at a place of its own (setjmp's buffer) */
-        uint32_t i, b = sys.exit_jump;
-        io_write(s, 0x1F801070, 0, 4);
-        REG(RA) = get32(s, b); REG(SP) = get32(s, b + 4); REG(FP) = get32(s, b + 8);
-        for (i = 0; i < 8; i++) REG(S0 + i) = get32(s, b + 12 + 4 * i);
-        REG(GP) = get32(s, b + 44);
-        REG(V0) = 1;
-        s->pc = REG(RA);
-        return;
-    }
-    io_write(s, 0x1F801070, 0, 4);
-    ps1_system_resume(s);
+    const uint32_t note = REG(SP);
+    uint32_t next = get32(s, note + NOTE_NEXT);
+    const uint32_t handler = next_handler(get32(s, note + NOTE_CLASS), get32(s, note + NOTE_SPEC), &next);
+    put32(s, note + NOTE_NEXT, next);
+    REG(RA) = handler ? BACK : get32(s, note + NOTE_RA);
+    s->pc = handler ? handler : REG(RA);
+    if (!handler) REG(SP) += NOTE;
 }
-/* ReturnFromException: the program as it was */
-void ps1_system_resume(MipsState* s)
+static void deliver(MipsState* s, uint32_t cls, uint32_t spec)
 {
-    memcpy(s->r, sys.saved, 34 * 4);
-    s->pc = s->cop0[EPC]; /* (in a delay slot that is the branch: it runs again) */
-    REG(K0) = s->cop0[EPC];
-    s->cop0[STATUS] = (s->cop0[STATUS] & ~0xFu) | (s->cop0[STATUS] >> 2 & 0xFu);
+    REG(SP) -= NOTE;
+    put32(s, REG(SP) + NOTE_RA, REG(RA));
+    put32(s, REG(SP) + NOTE_CLASS, cls);
+    put32(s, REG(SP) + NOTE_SPEC, spec);
+    put32(s, REG(SP) + NOTE_NEXT, 0);
+    go_on(s);
 }
-static Todo* new_todo(uint32_t ra, uint32_t interrupt)
-{
-    Todo* t = &sys.todo[sys.depth < 7 ? sys.depth++ : 7];
-    t->count = t->next = 0;
-    t->ra = ra;
-    t->interrupt = interrupt;
-    return t;
-}
-static void add_call(Todo* t, uint32_t handler, uint32_t arg)
-{
-    if (handler && t->count < 24) { t->arg[t->count] = arg; t->call[t->count++] = handler; }
-}
-static void deliver(Todo* t, uint32_t kind, uint32_t n, uint32_t what)
-{
-    Event* e = &sys.events[kind][n][what];
-    if (e->status != ACTIVE) return;
-    if (e->mode == CALLS_BACK) add_call(t, e->handler, 0);
-    else e->status = HAPPENED;
-}
-
-/* ---- events ---- */
-static void which_event(uint32_t cls, uint32_t spec, uint32_t* kind, uint32_t* n, uint32_t* what)
-{
-    uint32_t i;
-    *kind = cls >> 24 & 0xF;
-    if (*kind > 5) *kind = 5;
-    *n = cls & 0x1F;
-    *what = spec == 0x0301 ? 16 : spec == 0x0302 ? 17 : 0;
-    if (!*what) for (i = 0; i < 16; i++) if (spec >> i & 1) { *what = i; break; }
-}
-static Event* by_handle(uint32_t h) { return &sys.events[(h >> 5 & 7) % 6][h & 31][h >> 8 & 31]; }
 
 /* ---- controllers: read once a vertical blank ---- */
 static void read_pads(MipsState* s)
@@ -182,8 +157,9 @@ static void print(MipsState* s, uint32_t format)
 {
     char c, spec[16];
     uint32_t n = 1;
+    const uint32_t end = format + s->ram_mask; /* (a text without an end is all of memory, once) */
 #define ARGUMENT (n < 4 ? REG(A0 + n) : get32(s, REG(SP) + 4 * n))
-    while ((c = (char)get8(s, format++)) != 0)
+    while (end - format <= s->ram_mask && (c = (char)get8(s, format++)) != 0)
     {
         char text[80];
         unsigned k = 0, i;
@@ -198,7 +174,23 @@ static void print(MipsState* s, uint32_t format)
         if (c == 'D') c = 'd';
         if (c == 'p') c = 'x';
         spec[k] = c; spec[k + 1] = 0;
-        if (c == 's') { uint32_t a = ARGUMENT; n++; if (!a) continue; while ((c = (char)get8(s, a++)) != 0) out(c); continue; }
+        if (c == 's')
+        {
+            const char* point = strchr(spec, '.');
+            const int left = strchr(spec, '-') != NULL;
+            uint32_t a = ARGUMENT, wide = 0, most = 0, len = 0;
+            n++;
+            if (!a) continue;
+            for (i = 1; i < k && strchr("-+ #0", spec[i]); i++) {}
+            for (; i < k && spec[i] >= '0' && spec[i] <= '9'; i++) wide = wide * 10 + (uint32_t)(spec[i] - '0');
+            if (wide > 1000) wide = 1000;
+            if (point) for (i = (unsigned)(point - spec) + 1; i < k && spec[i] >= '0' && spec[i] <= '9'; i++) most = most * 10 + (uint32_t)(spec[i] - '0');
+            while ((!point || len < most) && len <= s->ram_mask && get8(s, a + len)) len++;
+            if (!left) for (i = len; i < wide; i++) out(' ');
+            for (i = 0; i < len; i++) out((char)get8(s, a + i));
+            if (left) for (i = len; i < wide; i++) out(' ');
+            continue;
+        }
         if (!strchr("diuoxXc", c)) { out(c); continue; }
         snprintf(text, sizeof text, spec, ARGUMENT); /* (only the six conversions above get here) */
         n++;
@@ -282,10 +274,11 @@ static uint32_t to_number(MipsState* s, uint32_t a)
 {
     uint32_t n = 0;
     int minus = 0;
-    while (get8(s, a) == ' ' || get8(s, a) == '\t') a++;
+    const uint32_t end = a + s->ram_mask;
+    while (a != end && (get8(s, a) == ' ' || get8(s, a) == '\t')) a++;
     if (get8(s, a) == '-') { minus = 1; a++; }
     else if (get8(s, a) == '+') a++;
-    while (get8(s, a) >= '0' && get8(s, a) <= '9') n = n * 10 + get8(s, a++) - '0';
+    while (a != end && get8(s, a) >= '0' && get8(s, a) <= '9') n = n * 10 + get8(s, a++) - '0';
     return minus ? 0u - n : n;
 }
 static uint32_t next_random(void) { sys.random = sys.random * 1103515245u + 12345u; return sys.random >> 16 & 0x7FFF; }
@@ -345,9 +338,9 @@ static int call_a(MipsState* s, uint32_t n)
         put32(s, sys.heap, 0);
         return 1;
     case 0x3C: out((char)a); REG(V0) = a; return 1;
-    case 0x3E: while ((v = get8(s, a++)) != 0) out((char)v); out('\n'); return 1;
+    case 0x3E: for (i = 0; i <= s->ram_mask && (v = get8(s, a++)) != 0; i++) out((char)v); out('\n'); return 1;
     case 0x3F: print(s, a); return 1;
-    case 0x44: ps1_join_written(0x80000000u, s->ram_mask + 1); return 1; /* FlushCache */
+    case 0x44: ps1_join_flush(); return 1; /* FlushCache */
     case 0x46: /* a picture into video memory */
         io_write(s, 0x1F801810, 0xA0000000u, 4);
         io_write(s, 0x1F801810, b << 16 | (a & 0xFFFF), 4);
@@ -386,7 +379,7 @@ static int call_b(MipsState* s, uint32_t n)
 {
     static const uint32_t TIMER = 0x1F801100;
     const uint32_t a = REG(A0), b = REG(A1), c = REG(A2), t = a & 3;
-    uint32_t kind, number, what, i;
+    uint32_t i;
     switch (n)
     {
     case 0x02: /* a timer: its target and how it counts */
@@ -401,17 +394,16 @@ static int call_b(MipsState* s, uint32_t n)
     case 0x04: io_write(s, 0x1F801074, io_read(s, 0x1F801074, 4) | (t != 3 ? 16u << t : 1u), 4); REG(V0) = 1; return 1;
     case 0x05: io_write(s, 0x1F801074, io_read(s, 0x1F801074, 4) & ~(t != 3 ? 16u << t : 1u), 4); REG(V0) = 1; return 1;
     case 0x06: if (t != 3) { io_write(s, TIMER + 16 * t + 4, 0, 2); io_write(s, TIMER + 16 * t + 8, 0, 2); io_write(s, TIMER + 16 * t, 0, 2); } return 1;
-    case 0x07:
-        which_event(a, b, &kind, &number, &what);
-        deliver(new_todo(REG(RA), 0), kind, number, what);
-        go_on(s);
-        return 2;
+    case 0x07: deliver(s, a, b); return 2;
     case 0x08:
-        which_event(a, b, &kind, &number, &what);
-        sys.events[kind][number][what].status = WAITING;
-        sys.events[kind][number][what].mode = c;
-        sys.events[kind][number][what].handler = REG(A3);
-        REG(V0) = 0xF1000000u | what << 8 | kind << 5 | number;
+        for (i = 0; i < EVENTS && sys.events[i].status; i++) {}
+        if (i == EVENTS) { REG(V0) = 0xFFFFFFFFu; return 1; }
+        sys.events[i].status = WAITING;
+        sys.events[i].class = a;
+        sys.events[i].spec = b;
+        sys.events[i].mode = c;
+        sys.events[i].handler = REG(A3);
+        REG(V0) = EVENT_HANDLE | i;
         return 1;
     case 0x09: by_handle(a)->status = UNUSED; REG(V0) = 1; return 1;
     case 0x0A: /* waits: the program stays in this call until the event has happened */
@@ -465,45 +457,134 @@ static int call_b(MipsState* s, uint32_t n)
         REG(V0) = 2;
         return 1;
     case 0x16: REG(V0) = sys.pad_word ? get32(s, sys.pad_word) : 0xFFFFFFFFu; return 1;
-    case 0x17: sys.depth = 0; ps1_system_resume(s); return 2;
+    case 0x17: ps1_system_resume(s); return 2;
     case 0x18: sys.exit_jump = 0; return 1;
     case 0x19: sys.exit_jump = a; return 1;
     case 0x20:
-        which_event(a, b, &kind, &number, &what);
-        if (sys.events[kind][number][what].status == HAPPENED) sys.events[kind][number][what].status = ACTIVE;
+        for (i = 0; i < EVENTS; i++)
+            if (sys.events[i].status == HAPPENED && sys.events[i].class == a && sys.events[i].spec == b) sys.events[i].status = ACTIVE;
         return 1;
     case 0x3D: return call_a(s, 0x3C);
     case 0x3F: return call_a(s, 0x3E);
-    case 0x5B: return 1;
+    case 0x5B: REG(V0) = sys.clear_pad; sys.clear_pad = a != 0; return 1;
     }
     return 0;
 }
 static int call_c(MipsState* s, uint32_t n)
 {
-    const uint32_t a = REG(A0) & 7, b = REG(A1);
+    const uint32_t a = REG(A0) & 3, b = REG(A1);
+    uint32_t e, before, left;
     switch (n)
     {
-    case 0x02: sys.chain[a] = b; REG(V0) = 0; return 1;
-    case 0x03: sys.chain[a] = 0; REG(V0) = 0; return 1;
-    case 0x0A: REG(V0) = sys.clear_timer[a & 3]; sys.clear_timer[a & 3] = b; return 1;
+    case 0x02: /* a new element goes first in its chain: { the next one, second function, first function } */
+        put32(s, b, sys.chain[a]);
+        sys.chain[a] = b;
+        REG(V0) = 0;
+        return 1;
+    case 0x03:
+        for (before = 0, e = sys.chain[a], left = 64; e && e != b && left; left--) { before = e; e = get32(s, e); }
+        REG(V0) = e == b ? b : 0;
+        if (!e || e != b) return 1;
+        if (before) put32(s, before, get32(s, e)); else sys.chain[a] = get32(s, e);
+        return 1;
+    case 0x0A: REG(V0) = sys.clear_timer[a] != 0; sys.clear_timer[a] = b != 0; return 1;
     }
     return 0;
 }
 
+/* ---- interrupts ----
+ * In the order of the public description: the program's handlers in chains 0 and 1, our own (blank and timers), chains 2 and
+ * 3, then the program's own way out if it has set one. Everybody looks at the interrupt register himself and takes back what he
+ * has handled, so an interrupt that nobody took back, or that came meanwhile, is still there when the program goes on:
+ * the processor comes here again at once. */
+static void take_back(MipsState* s, uint32_t bit) { io_write(s, 0x1F801070, ~bit, 4); }
+static void call_for_interrupt(MipsState* s, uint32_t handler, uint32_t argument)
+{
+    REG(SP) = INTERRUPT_STACK;
+    REG(A0) = argument;
+    REG(RA) = BACK_INTERRUPT;
+    s->pc = handler;
+}
+static void enter_stage(uint32_t stage)
+{
+    static const uint8_t CHAIN[5] = { 0, 1, 0xFF, 2, 3 };
+    sys.irq.stage = stage;
+    sys.irq.element = stage < 5 && CHAIN[stage] != 0xFF ? sys.chain[CHAIN[stage]] : 0;
+    sys.irq.source = sys.irq.next = 0;
+    sys.irq.left = 64; /* (a chain the program has damaged may lead in circles) */
+}
+static void interrupt_goes_on(MipsState* s)
+{
+    if (sys.irq.second)
+    {
+        /* a chain element's first function has answered: with something other than 0 the second gets that answer */
+        const uint32_t second = sys.irq.second;
+        sys.irq.second = 0;
+        if (REG(V0)) { call_for_interrupt(s, second, REG(V0)); return; }
+    }
+    while (sys.irq.stage < 5)
+    {
+        if (sys.irq.stage == 2)
+        {
+            static const uint32_t TIMER[4] = { 3, 2, 1, 0 }; /* 3: the blank */
+            const uint32_t n = sys.irq.source < 4 ? TIMER[sys.irq.source] : 0, bit = n == 3 ? 1u : 16u << n;
+            uint32_t handler;
+            if (sys.irq.source == 4) { enter_stage(3); continue; }
+            if (!sys.irq.next)
+            {
+                if (!(io_read(s, 0x1F801070, 4) & io_read(s, 0x1F801074, 4) & bit)) { sys.irq.source++; continue; }
+                sys.irq.handled = 0;
+                if (n == 3) read_pads(s);
+            }
+            if ((handler = next_handler(0xF2000000u | n, 2, &sys.irq.next)) != 0) { call_for_interrupt(s, handler, 0); return; }
+            if (n == 3 && sys.clear_pad && (sys.pads_on || sys.pad_word)) sys.irq.handled = 2;
+            if (sys.irq.handled == 2 || sys.clear_timer[n] == 1 || (sys.clear_timer[n] == NOT_SAID && (sys.irq.handled || !sys.exit_jump))) take_back(s, bit);
+            sys.irq.source++;
+            sys.irq.next = 0;
+        }
+        else
+        {
+            const uint32_t e = sys.irq.element;
+            uint32_t first, second;
+            if (!e || !sys.irq.left--) { enter_stage(sys.irq.stage + 1); continue; }
+            sys.irq.element = get32(s, e);
+            second = get32(s, e + 4);
+            first = get32(s, e + 8);
+            if (first) sys.irq.second = second;
+            else first = second; /* (nobody to ask) */
+            if (first) { call_for_interrupt(s, first, 0); return; }
+        }
+    }
+    if (sys.exit_jump)
+    {
+        /* the program wants to come back at a place of its own (setjmp's buffer) */
+        uint32_t i, b = sys.exit_jump;
+        REG(RA) = get32(s, b); REG(SP) = get32(s, b + 4); REG(FP) = get32(s, b + 8);
+        for (i = 0; i < 8; i++) REG(S0 + i) = get32(s, b + 12 + 4 * i);
+        REG(GP) = get32(s, b + 44);
+        REG(V0) = 1;
+        s->pc = REG(RA);
+        return;
+    }
+    ps1_system_resume(s);
+}
 static void interrupt(MipsState* s)
 {
-    const uint32_t due = io_read(s, 0x1F801070, 4) & io_read(s, 0x1F801074, 4);
-    Todo* t;
-    unsigned i;
     memcpy(sys.saved, s->r, 34 * 4);
-    REG(SP) = REG(FP) = INTERRUPT_STACK;
-    t = new_todo(0, 1);
-    if (due & 1) { read_pads(s); deliver(t, 2, 3, 1); }
-    for (i = 0; i < 3; i++)
-        if (due >> (4 + i) & 1) { deliver(t, 2, i, 1); io_write(s, 0x1F801070, ~(16u << i), 4); }
-    for (i = 0; i < 8; i++)
-        if (sys.chain[i]) add_call(t, get32(s, sys.chain[i] + 4), get32(s, sys.chain[i] + 8));
-    go_on(s);
+    sys.saved_pc = s->cop0[EPC];
+    sys.saved_status = s->cop0[STATUS];
+    REG(FP) = INTERRUPT_STACK;
+    sys.irq.second = 0;
+    enter_stage(0);
+    interrupt_goes_on(s);
+}
+/* ReturnFromException: the program as it was */
+void ps1_system_resume(MipsState* s)
+{
+    memcpy(s->r, sys.saved, 34 * 4);
+    s->pc = sys.saved_pc; /* (in a delay slot that is the branch: it runs again) */
+    REG(K0) = sys.saved_pc;
+    s->cop0[STATUS] = (sys.saved_status & ~0xFu) | (sys.saved_status >> 2 & 0xFu);
 }
 static void system_call(MipsState* s)
 {
@@ -524,8 +605,11 @@ int ps1_system(MipsState* s)
     case 0xB0: table = 1; break;
     case 0xC0: table = 2; break;
     case BACK & 0x1FFFFFFF:
-        if (!sys.depth) return 0;
         go_on(s);
+        s->cycles += 20;
+        return 1;
+    case BACK_INTERRUPT & 0x1FFFFFFF:
+        interrupt_goes_on(s);
         s->cycles += 20;
         return 1;
     case 0x80:
@@ -547,13 +631,16 @@ int ps1_system(MipsState* s)
 }
 void ps1_system_start(MipsState* s, void (*text)(char))
 {
-    static const uint32_t ENTRIES[5] = { 0x80, 0xA0, 0xB0, 0xC0, BACK };
+    static const uint32_t ENTRIES[6] = { 0x80, 0xA0, 0xB0, 0xC0, BACK, BACK_INTERRUPT };
     unsigned i;
     memset(&sys, 0, sizeof sys);
     memset(unknown_calls, 0, sizeof unknown_calls);
-    for (i = 0; i < 5; i++) { put32(s, ENTRIES[i], STAY); put32(s, ENTRIES[i] + 4, 0); }
+    for (i = 0; i < 6; i++) { put32(s, ENTRIES[i], STAY); put32(s, ENTRIES[i] + 4, 0); }
     sys.threads[0].status = 2;
     sys.random = 1;
+    sys.irq.stage = 5;
+    for (i = 0; i < 4; i++) sys.clear_timer[i] = NOT_SAID;
+    sys.clear_pad = 1;
     text_out = text;
     s->cop0[STATUS] = 0x40000000u;
     io_write(s, 0xFFFE0130u, 0x1E988u, 4); /* instruction cache on */

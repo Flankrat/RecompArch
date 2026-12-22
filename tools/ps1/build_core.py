@@ -52,22 +52,26 @@ def objects(compiler, out, cache=None):
         sources = [os.path.join(core, *line.split('/')) for line in f.read().split('\n') if line and line[0] != '#']
     sources += [os.path.join(RUNTIME, 'ps1', n) for n in OWN]
     os.makedirs(out, exist_ok=True)
-    # one stamp for everything our own headers, the flags and the core's own headers decide (the core's folder name holds
-    # its commit and a hash of the patches and file lists)
-    state = hashlib.sha256(repr((compiler, FLAGS, ON_WINDOWS, os.name, os.path.basename(core))).encode())
-    for folder in ('ps1', os.path.join('ps1', 'windows'), 'mips'):
-        for name in sorted(os.listdir(os.path.join(RUNTIME, folder))):
-            if name.endswith('.h'):
-                with open(os.path.join(RUNTIME, folder, name), 'rb') as f:
-                    state.update(f.read())
+    # what decides an object besides its source: the compiler, the flags and the core's own headers (the core's folder name
+    # holds its commit and a hash of the patches and file lists); our headers only for the files that include them
+    def headers(state, *folders):
+        for folder in folders:
+            for name in sorted(os.listdir(os.path.join(RUNTIME, folder))):
+                if name.endswith('.h'):
+                    with open(os.path.join(RUNTIME, folder, name), 'rb') as f:
+                        state.update(f.read())
+        return state
+    state = headers(hashlib.sha256(repr((compiler, FLAGS, ON_WINDOWS, os.name, os.path.basename(core))).encode()), os.path.join('ps1', 'windows'))
+    with_ours = headers(state.copy(), 'ps1', 'mips').hexdigest()[:12]
     state = state.hexdigest()[:12]
 
     failed = []
 
     def one(source):
         with open(source, 'rb') as f:
-            key = hashlib.sha256(f.read()).hexdigest()[:12]
-        o = os.path.join(out, f'{os.path.basename(os.path.dirname(source))}_{os.path.basename(source)[:-2]}.{key}.{state}.o')
+            text = f.read()
+        key = hashlib.sha256(text).hexdigest()[:12] + '.' + (with_ours if b'#include "ps1_' in text else state)
+        o = os.path.join(out, f'{os.path.basename(os.path.dirname(source))}_{os.path.basename(source)[:-2]}.{key}.o')
         if not os.path.isfile(o):
             r = subprocess.run([*compiler, *FLAGS, *file_flags(source), *include_flags(core), '-c', source, '-o', o + '.tmp'], capture_output=True, text=True)
             if r.returncode:

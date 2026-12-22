@@ -85,6 +85,12 @@ void ps1_join_written(uint32_t addr, uint32_t bytes)
     if (!ps1_state.code) return;
     for (a = addr & ~15u; a < addr + bytes; a += 16) MIPS_CODE_WRITTEN(&ps1_state, 0x80000000u | (a & ps1_state.ram_mask));
 }
+void ps1_join_flush(void)
+{
+    unsigned i;
+    for (i = 0; i < 1024; i++) ICache[i].TV |= 0x2; /* the interpreter's cache: every word is one it hasn't got */
+    ps1_join_written(0x80000000u, ps1_state.ram_mask + 1);
+}
 /* what the DMA (dma.c) calls after it wrote `words` words */
 void CPU_LightrecClear(uint32_t addr, uint32_t words) { ps1_join_written(addr, words * 4); }
 void ps1_join_start(uint32_t pc)

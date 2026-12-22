@@ -243,7 +243,7 @@ notices (`runtime/ps1/`): `ps1_machine.c` has the memory map, the bus timing, th
 order of Mednafen's `psx.cpp`; `ps1_system.c`, the console's system as native code, comes from
 [PCSX-ReARMed](https://github.com/notaz/pcsx_rearmed)'s `psxbios.c` (October 2022), by the PCSX team, the PCSX-df team,
 Ryan Schultz, gameblabla, dmitrysmagin and senquack (GPL-2.0-or-later). Its comments name nocash's public
-hardware documents as a source. No system file of the console is used,
+hardware documents as a source; its events, interrupts and handlers' chains are our own, written after the same documents. No system file of the console is used,
 needed or included.
 
 An Xbox or Xbox 360 game plays inside RecompArch's own program, as a "console family": its

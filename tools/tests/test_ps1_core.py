@@ -48,6 +48,8 @@ def file_sum():
 
 
 WORD = struct.Struct('<I')
+PRODUCT = 0x12345678 * 0x9ABCDEF0
+HI_LO = (PRODUCT >> 32 ^ PRODUCT) & 0xFFFFFFFF
 # program: (frames to run, what it leaves, picture size). None: only "the same both ways"
 PROGRAMS = {
     # two pixels each: the background, a rectangle, the triangle's middle, the see-through rectangle on it, the texture's
@@ -57,9 +59,19 @@ PROGRAMS = {
     'geometry': (5, [110, 220, 2000, 2000, 148 << 16 | 174, 0, 5000, 200 << 16 | 100, 1000, 15], None),
     # the pad's answers (nothing, nothing, then frame * 111h pressed), five blanks, timer ticks, undisturbed
     'irqpad': (30, [0x415AFFFF, 0x415AFFFF, 0x415AEEFE, 0x415ADDFD, 0x415ACCFC, 5, None, 1, 1], '350x240'),
-    'disc': (60, [3, 2, 3, 2, 3, 1, WORD.unpack(b'\1CD0')[0], WORD.unpack(b'TEST')[0], 1, 1, 1, file_sum()], None),
+    'disc': (60, [3, 2, 3, 2, 3, 2, 0, int.from_bytes(b'SCEA', 'big'), 3, 1, WORD.unpack(b'\1CD0')[0], WORD.unpack(b'TEST')[0], 1, 1, 1, file_sum()], None),
+    # the program's way out sees the drive's, a timer's and the blank's interrupt, a function runs on after that; ticks; chains
+    # (no answer, taken out, not there; order, answer, both; not called any more); jumps; depth; memmove; new code
+    'interrupts': (60, [4, 0x20, 1, 1, 1, 0, 1, 0, 1, 0x55, 1, 0, 20, 20, 10, 0x447A3, 1, 21, 0x1F24, 0x1F1C, 8], None),
+    # the same program with a disc that has no region letters
+    'unmarked': (60, [3, 2, 3, 2, 3, 5, 0x80], None),
+    'corners': (60, [5 * 1500 + 50, 11, 12, 13, 14, 6, 110, 210, 15, 0xFFFFFF, 510, 16, 17, 5 << 16 | 77, 77, 1, 1, 1, 1], '350x240'),
+    'services': (60, [0x4321, 12, 0, 1, HI_LO, 0, 1, 1, 1, 0x41, 1, 1, 0x10002, 0x400080, 0x400080, 0x1F001F, 0x03E003E0], '350x240'),
     'system': (30, [6, 0, 1, -1234 & 0xFFFFFFFF, 1, 1, 0, 1, 12, 1, 0, 0, 0, 1, 0, 2, 123, 1, 1, 1, None, 0x41, None, 1, 1, 1], None),
 }
+
+SOURCE = {'unmarked': 'disc'}
+DISC_LETTERS = {'disc': 'SCEA', 'unmarked': '-'}
 
 
 def compile_all():
@@ -69,7 +81,7 @@ def compile_all():
         with open(x + '.ld', 'w') as f:
             f.write('SECTIONS { . = 0x80010000; .all : { *(.start) *(.text*) *(.rodata*) *(.data*) *(.bss*) *(COMMON) }'
                     ' /DISCARD/ : { *(.reginfo) *(.MIPS*) *(.pdr) *(.comment) *(.note*) } }')
-        for name in PROGRAMS:
+        for name in sorted(set(PROGRAMS) - set(SOURCE)):
             for level in LEVELS:
                 subprocess.run([*CXX, '-x', 'c', *FOR_MIPS, level, f'-DFILE_AT={FILE_AT}', os.path.join(HERE, 'ps1', name + '.c'), '-o', x + '.o'], check=True)
                 subprocess.run([linker(), '-T', x + '.ld', '-e', '_start', x + '.o', '-o', x], check=True)
@@ -89,13 +101,14 @@ class Core(unittest.TestCase):
             cls.programs = {n: z.read(n) for n in z.namelist()}
 
     def run_one(self, tmp, name, level, disc):
-        game = exe.PsxExe.read(self.programs[name + level])
+        program = self.programs[SOURCE.get(name, name) + level]
+        game = exe.PsxExe.read(program)
         prog = flow.Program(isa.R3000A, [flow.Piece(game.base, game.data)], [game.entry]).find()
         for file, text in emit.write(prog, bus='ps1_bus.h').items():
             with open(os.path.join(tmp, file), 'w') as f:
                 f.write(text)
         with open(os.path.join(tmp, 'program'), 'wb') as f:
-            f.write(self.programs[name + level])
+            f.write(program)
         host = os.path.join(tmp, 'host.exe')
         includes = [f'-I{d}' for d in (tmp, os.path.join(build_core.RUNTIME, 'ps1'), os.path.join(build_core.RUNTIME, 'mips'))]
         subprocess.run([*CXX, '-x', 'c', '-O1', '-Wall', '-Werror', '-Wno-unused', '-D_CRT_SECURE_NO_WARNINGS', *includes,
@@ -103,7 +116,7 @@ class Core(unittest.TestCase):
                         '-x', 'none', *self.objects, *([] if os.name == 'nt' else ['-lm', '-lpthread', '-ldl']), '-o', host], check=True)
         out = []
         for how in ('compiled', 'interpreted'):
-            r = subprocess.run([host, os.path.join(tmp, 'program'), str(PROGRAMS[name][0]), how, *([disc] if name == 'disc' else [])],
+            r = subprocess.run([host, os.path.join(tmp, 'program'), str(PROGRAMS[name][0]), how, *([disc, DISC_LETTERS[name]] if name in DISC_LETTERS else [])],
                                capture_output=True, text=True, timeout=300)
             self.assertEqual(r.returncode, 0, r.stdout[-500:] + r.stderr[-500:])
             numbers, _, rest = r.stdout.partition('\n')
@@ -146,6 +159,8 @@ class Core(unittest.TestCase):
                         self.assertEqual(other_info['compiled'], '0')
                         if name == 'system':
                             self.assertEqual(text, 'text -5 00042 beef ok z%\n')
+                        if name == 'interrupts':
+                            self.assertEqual(text, '[   ab|cd   |ef|    i|  kl]\n')
 
 
 @unittest.skipUnless(CXX, 'no C compiler')

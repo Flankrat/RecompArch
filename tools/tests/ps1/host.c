@@ -1,8 +1,8 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later */
 /* Runs a PlayStation program in the core without a window, until its `break`, and prints the numbers it left at 801F0000,
- * then one line about the run. Every frame other buttons are pressed on the first controller.
+ * then one line about the run. Every frame other buttons are pressed on both controllers.
  *
- *   host PROGRAM FRAMES compiled|interpreted [DISC.CUE] */
+ *   host PROGRAM FRAMES compiled|interpreted [DISC.CUE [LETTERS]]   (its region letters; "-": a disc without any) */
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -42,7 +42,7 @@ int main(int argc, char** argv)
     n = (uint32_t)fread(program, 1, sizeof program, file);
     fclose(file);
     if (n < 2048 || !ps1_machine_open(false) || !ps1_join_init(on_system)) return 2;
-    if (argc > 4 && !ps1_machine_disc(argv[4], "SCEA")) { printf("the disc can't be opened\n"); return 2; }
+    if (argc > 4 && !ps1_machine_disc(argv[4], argc < 6 ? "SCEA" : argv[5][0] == '-' ? NULL : argv[5])) { printf("the disc can't be opened\n"); return 2; }
     if (argv[3][0] == 'c' && !ps1_join_add(&mips_piece_main)) return 2;
     ram = ps1_machine_ram();
     s = ps1_join_state();
@@ -64,6 +64,7 @@ int main(int argc, char** argv)
     for (k = 0; k < (uint32_t)atoi(argv[2]); k++)
     {
         ps1_machine_pad(0, (uint16_t)(k * 0x111));
+        ps1_machine_pad(1, (uint16_t)(k * 0x1003));
         ps1_machine_frame(&f);
         now += f.cycles;
     }

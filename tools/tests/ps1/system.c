@@ -2,17 +2,15 @@
 /* The system's calls: text, heap, jumps, critical sections, events (asked for, waited for, calling back), threads, pads, the
  * interrupt chain. The first numbers don't depend on time; nothing here comes from a library of the console maker. */
 #include "console.h"
+#include "calls.h"
 #undef on_interrupt
 __asm__(".section .start,\"ax\",@progbits\n.globl _start\n_start:\nj main\nnop\n.text\n");
 void on_interrupt(void) {}
-#define CALL(name, table, n) int name(); __asm__(".text\n.globl " #name "\n" #name ":\n.set push\n.set noreorder\naddiu $10, $0, " #table "\njr $10\naddiu $9, $0, " #n "\n.set pop\n")
 CALL(sys_setjmp, 0xA0, 0x13); CALL(sys_longjmp, 0xA0, 0x14); CALL(sys_strcmp, 0xA0, 0x17); CALL(sys_strlen, 0xA0, 0x1B); CALL(sys_strcat, 0xA0, 0x15);
 CALL(sys_atoi, 0xA0, 0x10); CALL(sys_memset, 0xA0, 0x2B); CALL(sys_malloc, 0xA0, 0x33); CALL(sys_free, 0xA0, 0x34); CALL(sys_heap, 0xA0, 0x39); CALL(sys_printf, 0xA0, 0x3F);
 CALL(sys_settimer, 0xB0, 0x02); CALL(sys_starttimer, 0xB0, 0x04); CALL(sys_deliver, 0xB0, 0x07); CALL(sys_open, 0xB0, 0x08); CALL(sys_wait, 0xB0, 0x0A); CALL(sys_test, 0xB0, 0x0B);
 CALL(sys_enable, 0xB0, 0x0C); CALL(sys_openth, 0xB0, 0x0E); CALL(sys_changeth, 0xB0, 0x10); CALL(sys_initpad, 0xB0, 0x12); CALL(sys_startpad, 0xB0, 0x13);
 CALL(sys_return, 0xB0, 0x17); CALL(sys_hook, 0xB0, 0x19); CALL(sys_chain, 0xC0, 0x02);
-__asm__(".text\n.globl lock\nlock:\nli $4, 1\nsyscall\njr $31\n.globl unlock\nunlock:\nli $4, 2\nsyscall\njr $31\n");
-int lock(void); void unlock(void);
 static volatile u32 called, chained, hooked, steps;
 static int main_thread, other_thread;
 static u32 other_stack[256], buffer[12], jump[12], hook[12], hook_stack[256];

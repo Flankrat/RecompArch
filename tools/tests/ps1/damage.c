@@ -18,6 +18,7 @@ static const Ps1Bus bus = { load, store, 0, 0, 0, 0 };
 static MipsState s;
 
 void ps1_join_written(uint32_t a, uint32_t n) { (void)a; (void)n; }
+void ps1_join_flush(void) {}
 uint16_t ps1_machine_pad_lines(unsigned port) { (void)port; return 0xFFFF; }
 
 static void word(uint32_t a, uint32_t v) { memcpy(ram + (a & (SIZE - 1)), &v, 4); }
@@ -53,6 +54,8 @@ int main(void)
     SAME(call(0x29, HEAP, HEAP, 0xF1000000u), 0); SAME(call(0x2D, HEAP, HEAP + 1, 0xFFFFFFFFu), 0);
     SAME(call(0x2E, HEAP, 'y', 0xF1000000u), 0); SAME(call(0x17, HEAP, HEAP + 1, 0), 0); SAME(call(0x18, HEAP, HEAP, 0xFFFFFFFFu), 0);
     SAME(call(0x1E, HEAP, 'y', 0), 0); SAME(call(0x1F, HEAP, 'y', 0), 0);
+    call(0x3E, HEAP, 0, 0); call(0x3F, HEAP, 0, 0); /* (texts too) */
+    memset(ram, '7', SIZE); call(0x10, HEAP, 0, 0); memset(ram, ' ', SIZE); call(0x10, HEAP, 0, 0); memset(ram, 'x', SIZE);
     ram[5] = 'y'; /* (still found where memory starts again) */
     SAME(call(0x2E, HEAP, 'y', 0xF1000000u), HEAP + 0x100005u); SAME(call(0x29, HEAP, HEAP + 1, 0xFFFFFFFFu), (uint32_t)('x' - 'y'));
     if (!wrong) printf("ok\n");

@@ -14,6 +14,7 @@ void ps1_join_free(void);
 int ps1_join_add(const MipsPiece* piece);
 MipsState* ps1_join_state(void);
 void ps1_join_written(uint32_t addr, uint32_t bytes); /* memory changed without the processor (DMA) */
+void ps1_join_flush(void); /* FlushCache: nobody goes on with instructions that memory no longer holds */
 void ps1_join_start(uint32_t pc);
 
 #endif
