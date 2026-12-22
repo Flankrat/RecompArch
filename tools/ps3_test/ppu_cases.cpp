@@ -771,7 +771,7 @@ void TestReservations()
         load == kLoadW ? op_lwarx(s, load) : op_ldarx(s, load);
         if (change >= 0) memory[change] = 1;
         s.r[4] = store_at;
-        s.r[5] = 0x1122334455667788;
+        s.r[5] = times == 1 ? 0x1122334455667788 : 0; // (twice: what is there already, or the second would fail for that alone)
         for (int k = 0; k < times; k++) store == kStoreW ? op_stwcx(s, store) : op_stdcx(s, store);
         const bool there = store == kStoreW ? Load<uint32_t>(s, store_at) == 0x55667788 : Load<uint64_t>(s, store_at) == s.r[5];
         const bool said = s.cr[0] & kEqual;
