@@ -112,6 +112,7 @@ class Module:
         self.variable_imports = []  # [(library, number, address of the place, relocation type)]
         self.exports = []
         self.problems = []          # what was skipped, in words
+        self.budget = 0             # bytes of tables that may still be read (_spend)
 
     def contains(self, address, size=1):
         return self.start <= address and address + size <= self.start + len(self.image)
@@ -201,10 +202,11 @@ def load(data, base=DEFAULT_BASE):
     if not loadable:
         raise ProgramError('The program file has nothing to load.')
     m = Module()
+    m.budget = len(elf.data)
     m.relocatable = elf.type != ET_EXEC
     low = min(p[2] for _, p in loadable)
     high = max(p[2] + p[5] for _, p in loadable)
-    if high - low > MAX_IMAGE:
+    if high - low > MAX_IMAGE or sum(p[5] for _, p in loadable) > MAX_IMAGE:       # (parts may lie over each other)
         raise ProgramError('The program file is damaged (larger than the PSP\'s memory).')
     shift = base if m.relocatable else 0
     m.start = low + shift
@@ -473,6 +475,16 @@ def _read_module_info(m, elf):
     _read_exports(m, exports, exports_end)
 
 
+def _spend(m, size):
+    """Every list of functions and variables is in the file once, so together they can't be longer than the
+    file. A damaged one can name the same list again and again."""
+    m.budget -= size
+    if m.budget < 0:
+        m.problem('longer import and export lists than the file can hold; the rest is ignored')
+        return False
+    return True
+
+
 def _entries(m, start, end, least, what):
     """The tables' entries: each says its own length in words in byte 8."""
     if start == end:
@@ -497,6 +509,8 @@ def _read_imports(m, start, end):
             m.problem('an import without a library name')
             library = ''
         if functions and m.contains(numbers, 4 * functions) and stubs & 3 == 0 and m.contains(stubs, 8 * functions):
+            if not _spend(m, 12 * functions):
+                return
             m.imports += [Import(library, m.u32(numbers + 4 * i), stubs + 8 * i) for i in range(functions)]
         elif functions:
             m.problem(f'the functions imported from {library} are outside the program')
@@ -509,8 +523,12 @@ def _read_variable_imports(m, library, table, count):
         m.problem(f'the variables imported from {library} are outside the program')
         return
     for i in range(count):
+        if not _spend(m, 8):
+            return
         places, number = m.u32(table + 8 * i), m.u32(table + 8 * i + 4)
         while places & 3 == 0 and m.contains(places, 4):
+            if not _spend(m, 4):
+                return
             word = m.u32(places)
             if word == 0:
                 break
@@ -530,6 +548,8 @@ def _read_exports(m, start, end):
         if not m.contains(table, 8 * total):
             m.problem(f'the exports of {library or m.name} are outside the program')
             continue
+        if not _spend(m, 8 * total):
+            return
         for i in range(total):
             m.exports.append(Export(library, m.u32(table + 4 * i), m.u32(table + 4 * (total + i)), i >= functions))
 

@@ -93,11 +93,57 @@ class Loading(unittest.TestCase):
         """Random programs in both relocation formats, with a few broken entries: PPSSPP's loader
         (Core/ELF/ElfReader.cpp) made the recorded checksums."""
         with open(os.path.join(HERE, 'data', 'psp_golden.json'), encoding='utf-8') as f:
-            golden = json.load(f)['programs']
-        for seed, want in golden.items():
+            golden = json.load(f)
+        for seed, want in golden['programs'].items():
             m = prx.load(made_up.random_program(int(seed)), BASE)
             self.assertEqual(hashlib.sha256(m.image).hexdigest()[:16], want, f'program {seed}')
-        self.assertGreaterEqual(len(golden), 80)
+        for seed, want in golden['packed'].items():
+            m = prx.load(made_up.clean_packed_program(int(seed), made_up.packed_short), BASE)
+            self.assertEqual(hashlib.sha256(m.image).hexdigest()[:16], want, f'packed program {seed}')
+        self.assertGreaterEqual(len(golden['programs']), 80)
+        self.assertGreaterEqual(len(golden['packed']), 20)
+
+    def test_packed_list_in_its_short_forms(self):
+        for seed in range(12):
+            plain = prx.load(made_up.clean_packed_program(seed, made_up.packed), BASE)
+            short = prx.load(made_up.clean_packed_program(seed, made_up.packed_short), BASE)
+            self.assertFalse([p for p in plain.problems + short.problems if 'relocation' in p])
+            self.assertEqual(plain.image, short.image)
+            self.assertEqual(plain.relocs, short.relocs)
+            self.assertGreater(len(plain.relocs), 250)
+
+    def test_packed_jumps(self):
+        # 3 keeps what the word is, 6 always makes a j of it, 7 always a jal
+        data = words(0x08000004, 0x0C000004, 0x0C000004, 0x08000004)
+        entries = [(0, 0, 3, 0, None), (0, 4, 3, 0, None), (0, 8, 6, 0, None), (0, 12, 7, 0, None)]
+        m = prx.load(made_up.build([(0, data, 5)], relocs2=made_up.packed_short(entries, 1)), BASE)
+        to = BASE + 0x10 >> 2
+        self.assertEqual([m.u32(BASE + 4 * i) for i in range(4)], [0x08000000 | to, 0x0C000000 | to, 0x08000000 | to, 0x0C000000 | to])
+
+    def test_variables_and_flags(self):
+        # an imported variable used in two places, an exported one, and a module of the system
+        library, places, table = 0x34, 0x40, 0x4C
+        info = struct.pack('<HH28s5I', 0x1000, 0x101, b'inner', 0, 0x54, 0x64, 0x64, 0x7C)
+        data = (info + b'lib\0'.ljust(12, b'\0') + words(9 << 26 | 0x08900000 >> 2, 5 << 26 | 0x08900010 >> 2, 0) + words(places, 0x77) +
+                struct.pack('<IHHBBHI', library, 0, 0, 4, 1, 1, 0x7C) +
+                struct.pack('<IHHBBHIII', library, 0, 0, 6, 1, 0, 0, 0, table) + words(0x11, 0x22, 0x100, 0x200))
+        self.assertEqual(len(data), 0x8C)
+        m = prx.load(made_up.build([(0, data, 7)], info_at=(0, 0), kind=prx.ET_EXEC), 0)
+        self.assertEqual((m.problems, m.kernel, m.name), ([], True, 'inner'))
+        self.assertEqual(m.variable_imports, [('lib', 0x77, 0x08900000, 9), ('lib', 0x77, 0x08900010, 5)])
+        self.assertEqual([(e.number, e.address, e.is_variable) for e in m.exports], [(0x11, 0x100, False), (0x22, 0x200, True)])
+
+    def test_wrapper_with_version_details(self):
+        self.assertEqual(prx.load(b'~SCE' + words(0x40) + bytes(0x38) + small_module(), BASE).name, 'tester')
+
+    def test_table_of_a_part_that_is_not_loaded(self):
+        # the same file twice: the table's section says which part it is for, and that part is loaded or it isn't
+        data = made_up.build([(0, words(0x100, 0), 5)], relocs=made_up.table([(0, 0, prx.R_32, 0, None)]), with_sections=True)
+        self.assertEqual(prx.load(data, BASE).u32(BASE), BASE + 0x100)
+        sections, = struct.unpack_from('<I', data, 32)
+        not_loaded = bytearray(data)
+        struct.pack_into('<I', not_loaded, sections + 40 + 8, 0)        # the first real section's flags
+        self.assertEqual(prx.load(bytes(not_loaded), BASE).u32(BASE), 0x100)
 
     def test_fixed_address_program(self):
         m = prx.load(made_up.build([(0x08900000, words(1, 2, 3, 4), 5)], entry=0x08900004, kind=prx.ET_EXEC), BASE)
@@ -125,6 +171,44 @@ class RefusedFiles(unittest.TestCase):
         self.assertIn('cut off', str(self.message(small_module()[:60])))
         self.assertIn('PBP', str(self.message(b'\0PBP' + bytes(100))))
 
+    def test_small_files_that_ask_for_much(self):
+        """The same bytes named again and again: refused or cut short, not gigabytes."""
+        with self.assertRaises(prx.ProgramError):       # a hundred parts of 60 MB over each other
+            prx.load(self.many_parts())
+        for entry in (struct.pack('<IHHBBHIII', 0, 0, 0, 6, 200, 0, 0, 0, 0x100),       # variables that share a list of places
+                      struct.pack('<IHHBBHII', 0, 0, 0, 5, 0, 200, 0x100, 0x100)):      # functions that share their numbers
+            m = self.tables(imports=entry * 400)
+            self.assertIn('longer import and export lists than the file can hold; the rest is ignored', m.problems)
+            self.assertLess(len(m.imports) + len(m.variable_imports), 40000)
+        m = self.tables(exports=struct.pack('<IHHBBHI', 0, 0, 0, 4, 0, 1000, 0x100) * 400)
+        self.assertLess(len(m.exports), 40000)
+        # relocation tables: every program header names the one table there is
+        data = bytearray(made_up.build([(0, bytes(4096), 6)] , relocs=made_up.table([(0, 0, prx.R_32, 0, None)] * 100)))
+        extra = bytes(data[52 + 32:52 + 64]) * 50
+        offset = len(data)
+        data += data[52:52 + 32] + extra
+        struct.pack_into('<I', data, 28, offset)
+        struct.pack_into('<H', data, 44, 51)
+        self.assertIn('more relocations than the file can hold; the rest is ignored', prx.load(bytes(data), BASE).problems)
+
+    @staticmethod
+    def many_parts():
+        header = bytearray(made_up.build([(0, words(1), 6)]))
+        part = struct.pack('<8I', prx.PT_LOAD, 0, 0, 0, 0, 60 << 20, 6, 16)
+        struct.pack_into('<I', header, 28, len(header))
+        struct.pack_into('<H', header, 44, 100)
+        return bytes(header) + part * 100
+
+    @staticmethod
+    def tables(imports=b'', exports=b''):
+        """A program whose tables all use the same 16 KB behind 0x100: numbers that are never 0, then the end."""
+        shared = 0x100
+        body = b''.join(words(shared + 0x1000, 7) if i < 0x200 else words(1, 1) for i in range(0x800))
+        at = shared + len(body) + 4
+        info = struct.pack('<HH28s5I', 0, 0x101, b'greedy', 0, at, at + len(exports), at + len(exports), at + len(exports) + len(imports))
+        data = info.ljust(shared, b'\0') + body + bytes(4) + exports + imports
+        return prx.load(made_up.build([(0, data, 7)], info_at=(0, 0), kind=prx.ET_EXEC), 0)
+
     def test_damaged_files_never_crash(self):
         rng = random.Random(5)
         good = [small_module(), made_up.random_program(4), made_up.random_program(5), made_up.random_program(8)]
@@ -148,6 +232,12 @@ class Package(unittest.TestCase):
         rows = struct.pack('<HHIII', 0, 0x0204, 10, 12, 0) + struct.pack('<HHIII', 8, 0x0404, 4, 4, 12) + struct.pack('<HHIII', 14, 0x0204, 9, 9, 16)
         start = 20 + len(rows)
         return struct.pack('<4s4I', b'\0PSF', 0x101, start, start + len(keys), 3) + rows + keys + values
+
+    def test_values_that_share_their_bytes(self):
+        rows = b''.join(struct.pack('<HHIII', 0, 4, 8000, 8000, 0) for _ in range(500))
+        start = 20 + len(rows)
+        with self.assertRaises(pbp.PackageError):
+            pbp.sfo(struct.pack('<4s4I', b'\0PSF', 0x101, start, start + 2, 500) + rows + b'A\0' + bytes(8000))
 
     def test_parts_and_title(self):
         title, program = self.sfo(), small_module()
