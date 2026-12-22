@@ -20,7 +20,8 @@
 # Ported for RecompArch (December 2026) from Vita3K's vita3k/kernel/src/relocation.cpp, commit
 # 187b09edef29b162c7d169c7aa3f30a197e218a0. Modified: Python; reading the list is split from
 # applying it, so the recompiler can ask which words hold addresses; everything is bounds-checked;
-# an unknown relocation kind is an error instead of being skipped.
+# an unknown relocation kind is an error instead of being skipped; the unpacked list is stored in
+# arrays and has a limit, so that a damaged one can't fill the memory.
 #
 # Vita3K's file says that its writers for Thumb calls and Thumb MOVW/MOVT were adapted from UVLoader
 # (https://github.com/yifanlu/UVLoader, Copyright 2012 Yifan Lu, Apache License 2.0:
@@ -35,11 +36,13 @@ The list also helps the recompiler: a word named here that points into code is a
 known for certain, not guessed.
 """
 import struct
+from array import array
 from dataclasses import dataclass
 
 NONE, ABS32, REL32, ABS8, THM_CALL, CALL, JUMP24 = 0, 2, 3, 8, 10, 28, 29
 TARGET1, V4BX, TARGET2, PREL31, MOVW, MOVT, THM_MOVW, THM_MOVT, RBASE = 38, 40, 41, 42, 43, 44, 47, 48, 255
 NO_SEGMENT = 15
+MOST = 1 << 22              # places in one program; far more than any program that fits in the console
 
 
 class BadRelocation(Exception):
@@ -55,6 +58,31 @@ class Relocation:
     to_offset: int
 
 
+class Relocations:
+    """A long list of Relocation, 12 bytes each. A list may hold as many places as the program has bytes
+    for, and never more than MOST: a few bytes of a damaged one can name the same place again and again."""
+
+    def __init__(self, room=MOST):
+        self.room = min(room, MOST)
+        self._what, self._offset, self._to = array('I'), array('I'), array('I')
+
+    def add(self, kind, segment, offset, to_segment, to_offset):
+        if len(self._what) >= self.room:
+            raise BadRelocation('the relocation list names more places than the program has')
+        if offset >> 32:
+            raise BadRelocation(f'segment {segment} offset {offset:#x} is outside the program')
+        self._what.append(kind | segment << 8 | to_segment << 12)
+        self._offset.append(offset)
+        self._to.append(to_offset)
+
+    def __len__(self):
+        return len(self._what)
+
+    def __iter__(self):
+        for what, offset, to in zip(self._what, self._offset, self._to):
+            yield Relocation(what & 0xFF, what >> 8 & 15, offset, what >> 12, to)
+
+
 def _bits(word, *widths):
     out = []
     for width in widths:
@@ -63,16 +91,17 @@ def _bits(word, *widths):
     return out
 
 
-def read(table, segments):
-    """Every Relocation in `table`. segments: [(vaddr, bytes, size in memory)] of the program's
+def read(table, segments, out=None):
+    """Every Relocation in `table` (added to `out`, for a program with several lists). segments: [(vaddr, bytes, size in memory)] of the program's
     loadable segments as in the file; the shortest forms keep the target's original address in the
     word itself."""
-    out = []
+    if out is None:
+        out = Relocations(sum(len(data) for _vaddr, data, _size in segments))
     at = seg = offset = to = addend = kind = kind2 = 0
 
     def emit(what, where):
         if what not in (NONE, V4BX, RBASE):
-            out.append(Relocation(what, seg, where, to, addend))
+            out.add(what, seg, where, to, addend)
 
     def words(count):
         if at + 4 * count > len(table):

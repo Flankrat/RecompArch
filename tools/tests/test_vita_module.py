@@ -16,8 +16,10 @@ import unittest
 import zipfile
 import zlib
 from contextlib import redirect_stderr, redirect_stdout
+from unittest import mock
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), 'vita'))
+import container   # noqa: E402
 import module   # noqa: E402
 import relocations as rel   # noqa: E402
 import survey   # noqa: E402
@@ -242,6 +244,22 @@ class PackageTest(unittest.TestCase):
     def test_a_locked_program_counts_before_a_damaged_one(self):
         self.assertEqual(self.state(self.vpk(**{'eboot.bin': b'hello', 'second.self': make_self(make_program(), secrecy=1)}))[0], 'protected')
 
+    def test_one_limit_for_all_programs(self):
+        """Five libraries, each within the limit, together beyond it"""
+        def library(size, memsize=0):
+            return make_self(make_elf([(PT_LOAD, CODE, 5, max(size, memsize), bytes(size))], 0), packed=True)
+        plain = make_elf([(PT_LOAD, CODE, 5, 40000, bytes(40000))], 0)
+        with mock.patch.object(container, 'MAX_FILE', 200000):
+            for what in (library(40000), library(100, 40000), plain, b'no program'.ljust(40000)):
+                self.assertNotIn('too large', self.state(self.vpk(**{'a.suprx': what}))[1])
+                state, problem = self.state(self.vpk(**{f'{n}.suprx': what for n in range(5)}))
+                self.assertEqual(state, 'damaged')
+                self.assertRegex(problem, 'too large|larger than')
+                state, problem = self.state(self.folder('five', {**self.files, **{f'{n}.suprx': what for n in range(5)}}))
+                self.assertRegex(problem, 'too large|larger than')
+        state, problem = self.state(self.vpk(**{'sce_sys/param.sfo': make_sfo(TITLE='x' * 70000)}))
+        self.assertEqual((state, 'too large' in problem), ('damaged', True))
+
     def test_a_copy_with_a_foreign_loader(self):
         state, problem = self.state(self.vpk(**{'sce_module/steroid.suprx': make_self(make_program())}))
         self.assertEqual(state, 'incomplete')
@@ -385,6 +403,44 @@ class DamageTest(unittest.TestCase):
         for size in range(len(good)):
             with self.assertRaises(BadFile):
                 read_sfo(good[:size])
+        # many values that are all the same bytes
+        many = struct.pack('<4sIIII', b'\0PSF', 0x101, 20 + 16 * 100, 20 + 16 * 100, 100) + struct.pack('<HHIII', 0, 0x204, 1000, 1000, 0) * 100
+        with self.assertRaisesRegex(BadFile, 'larger than the file'):
+            read_sfo(many + b'x' * 1000)
+
+    def tables(self, counts, exports=False, size=0x80000):
+        """A program whose tables, one per count, all name the functions at the same place in its memory"""
+        step = 0x20 if exports else 0x24
+        head = struct.pack('<HH27sB11I', 0, 0, b'x', 0, 0, *((76, 76 + step * len(counts), 0, 0) if exports else (0, 0, 76, 76 + step * len(counts))),
+                           0, 0, 0, 0, 0, 0)
+        for count in counts:
+            head += (struct.pack('<4H6I', step, 0, 0, count, 0, 0, 0, 0, CODE, CODE) if exports else
+                     struct.pack('<6H6I', step, 0, 0, count, 0, 0, 0, 0, CODE, CODE, 0, 0))
+        return read_program(make_elf([(PT_LOAD, CODE, 5, 0x80000, head.ljust(size, b'\0'))], 0, ET_SCE_EXEC))
+
+    def test_tables_that_name_the_same_functions(self):
+        for exports in (False, True):
+            m = module.Module(self.tables([30000, 30000], exports))
+            self.assertEqual(len(m.exports if exports else m.imports), 60000)
+            with self.assertRaisesRegex(BadFile, 'more functions'):         # each fits, together they are too many
+                module.Module(self.tables([30000] * 3, exports))
+            with self.assertRaisesRegex(BadFile, 'more functions'):         # more than so short a file can hold
+                module.Module(self.tables([100] * 3, exports, 0x800))
+
+    def test_lists_that_name_the_same_places(self):
+        """14 places in every 4 bytes, all in the same few words"""
+        table = long_entry(rel.ABS32, 0, 0, 0, 0) + struct.pack('<I', 9 | 1 << 30) * 50
+        def program(lists):
+            code = make_code()[0]
+            return read_program(make_elf([(PT_LOAD, CODE, 5, len(code), code)] + [(PT_SCE_RELA, 0, 0, 0, table)] * lists, 0x100))
+        parts = [(CODE, bytes(0x400), 0x400)]
+        self.assertEqual(len(rel.read(table, parts)), 701)
+        with self.assertRaisesRegex(rel.BadRelocation, 'more places'):
+            rel.read(table * 2, parts)
+        with self.assertRaisesRegex(BadFile, 'more places'):                # two lists count together
+            module.Module(program(2))
+        with mock.patch.object(rel, 'MOST', 700), self.assertRaisesRegex(rel.BadRelocation, 'more places'):
+            rel.read(table, parts)
 
 
 class RelocationTest(unittest.TestCase):

@@ -30,7 +30,7 @@ Import = namedtuple('Import', 'library library_nid nid stub')            # stub:
 Export = namedtuple('Export', 'library library_nid nid address')
 DEFAULT_BASE = 0x81000000
 START = 0x935CD196              # the number of the program's own start function
-_MOST = 0x10000                 # entries in one table; real ones have a few hundred
+_MOST = 0x10000                 # functions in all tables together; real programs have a few thousand at most
 
 
 class Module:
@@ -44,7 +44,7 @@ class Module:
         self.images = [bytearray(s.data) + bytearray(s.memsize - len(s.data)) for s in parts]
         self.bases = [s.vaddr for s in parts]
         self.executable = [s.executable for s in parts]
-        self.relocations = []
+        self.relocations = ()
         self.movable = program.type == ET_SCE_RELEXEC
         if base is not None and not self.movable:
             raise ValueError('this program has fixed addresses')
@@ -58,9 +58,10 @@ class Module:
         if any(at + s.memsize > 1 << 32 for at, s in zip(self.bases, parts)):
             raise BadFile('does not fit at that address')
         try:
+            self.relocations = relocations.Relocations(sum(len(p.data) for p in parts))
             for s in self.program.segments:
                 if s.type == PT_SCE_RELA:
-                    self.relocations += relocations.read(s.data, [(p.vaddr, p.data, p.memsize) for p in parts])
+                    relocations.read(s.data, [(p.vaddr, p.data, p.memsize) for p in parts], self.relocations)
             relocations.apply(self.relocations, self.images, self.bases)
         except relocations.BadRelocation as e:
             raise BadFile(str(e)) from None
@@ -73,8 +74,6 @@ class Module:
         raise BadFile(f'address {address:#010x} is outside the program')
 
     def _words(self, address, count):
-        if count > _MOST:
-            raise BadFile(f'a table of {count} entries')
         return struct.unpack(f'<{count}I', self.read(address, count * 4)) if count else ()
 
     def _text(self, address):
@@ -96,10 +95,13 @@ class Module:
         self.name = name.split(b'\0', 1)[0].decode('ascii', 'replace')
         self.exports, self.imports, self.variables = [], [], 0
         self.start = home + start if start else None
+        # Every function takes 8 bytes of the file, a number and an address. Damaged tables can all
+        # name the same bytes, so what counts is their sum.
+        self._room = min(_MOST, sum(len(s.data) for s in self.program.segments if s.type == PT_LOAD) // 8)
         for at in self._tables(home + exports, home + exports_end, (0x20,)):
             _size, _version, _flags, functions, variables, _tls, lib, text, nids, places = struct.unpack('<4H6I', self.read(at, 32))
             library = self._text(text)
-            pairs = list(zip(self._words(nids, functions), self._words(places, functions)))
+            pairs = self._pairs(nids, places, functions)
             self.exports += [Export(library, lib, nid, place) for nid, place in pairs]
             if not library:             # the program's own entry points
                 self.start = dict(pairs).get(START, self.start)
@@ -110,10 +112,16 @@ class Module:
             else:
                 lib, text, nids, stubs = self._words(at + 12, 4)
             library = self._text(text)
-            self.imports += [Import(library, lib, nid, stub) for nid, stub in
-                             zip(self._words(nids, functions), self._words(stubs, functions))]
+            self.imports += [Import(library, lib, nid, stub) for nid, stub in self._pairs(nids, stubs, functions)]
             self.variables += variables
         self._stubs = {i.stub & ~1: i for i in self.imports}
+
+    def _pairs(self, nids, places, count):
+        """[(a function's number, its address)]"""
+        self._room -= count
+        if self._room < 0:
+            raise BadFile('its import and export tables name more functions than the program has room for')
+        return list(zip(self._words(nids, count), self._words(places, count)))
 
     def _tables(self, at, end, sizes):
         count = 0
@@ -144,7 +152,7 @@ class Module:
                 # An odd address inside code may be a Thumb function or an odd byte of text kept beside
                 # the code. Only a pointer whose target decodes should be believed; the code finder
                 # checks that. An even one may be ARM code or data: left out.
-                if target & 1:
+                if target & 1 and target not in found and self.is_code(target):
                     found.add(target)
         return sorted(a for a in found if self.is_code(a) and not self.import_at(a))
 

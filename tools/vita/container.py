@@ -18,8 +18,9 @@ decided by its program files alone, by what their own tables say (find_games, Ga
     damaged      a file is not what it should be; the problem names it
     incomplete   something is missing, or the copy replaced a file of the game with one of its own
 
-Every size and offset in a file is checked before it is used: a damaged or malicious file ends in
-BadFile, never in a crash or in gigabytes of memory.
+Every size and offset in a file is checked before it is used, and a game's programs together may be no
+larger than the console's memory: a damaged or malicious file ends in BadFile, never in a crash or in
+gigabytes of memory.
 
 SELF layout: vita-toolchain's src/self.h (MIT, Copyright 2015 Sergi Granell, Danielle Church), read
 as documentation of the format; no code from it is used.
@@ -30,7 +31,8 @@ import zipfile
 import zlib
 from dataclasses import dataclass, field
 
-MAX_FILE = 512 << 20            # nothing on a Vita comes near this
+MAX_FILE = 512 << 20            # the console's memory: all programs of a game together, as files and unpacked
+MAX_SFO = 64 << 10              # param.sfo; real ones have a few thousand bytes
 ENCRYPTED = "This file is encrypted. RecompArch can only open files that aren't."
 
 SELF_MAGIC = b'SCE\0'
@@ -57,6 +59,10 @@ class BadFile(Exception):
     """Damaged, or not what it says it is."""
 
 
+class TooLarge(BadFile):
+    """More than the limit for all of a game's programs: the rest isn't looked at any more."""
+
+
 class Refused(Exception):
     """A file RecompArch doesn't open. The text is meant for the player."""
 
@@ -80,6 +86,11 @@ class Program:
     type: int                   # ET_SCE_EXEC: fixed addresses; ET_SCE_RELEXEC: can load anywhere
     entry: int                  # where the module information is: segment << 30 | offset
     segments: list
+
+    @property
+    def size(self):
+        """Bytes it takes, unpacked and with its zeroed memory"""
+        return sum(max(len(s.data), s.memsize if s.type == PT_LOAD else 0) for s in self.segments)
 
 
 @dataclass
@@ -116,8 +127,8 @@ def _inflate(packed, size, what):
     return out
 
 
-def read_program(data):
-    """Program from the bytes of a SELF or a plain ELF."""
+def read_program(data, room=MAX_FILE):
+    """Program from the bytes of a SELF or a plain ELF. room: how much it may take, unpacked."""
     if data.startswith(_PACKAGES):
         raise Refused(ENCRYPTED)
     is_self = data[:4] == SELF_MAGIC
@@ -154,8 +165,8 @@ def read_program(data):
         name = f'segment {n}'
         ptype, offset, vaddr, _paddr, filesize, memsize, flags, _align = _unpack('<8I', data, phdr_at + n * 32, name)
         total += max(filesize, memsize if ptype == PT_LOAD else 0)
-        if total > MAX_FILE:
-            raise BadFile("its segments are larger than the console's memory")
+        if total > room:
+            raise TooLarge("its segments are larger than the console's memory")
         if ptype == PT_LOAD and (memsize < filesize or vaddr + memsize > 1 << 32):
             raise BadFile(f'{name} has impossible sizes')
         packed = False
@@ -176,11 +187,14 @@ def read_sfo(data):
     magic, _version, keys, values, count = _unpack('<4sIIII', data, 0, 'param.sfo')
     if magic != b'\0PSF' or count > 1024:
         raise BadFile('param.sfo is not a parameter file')
-    out = {}
+    out, room = {}, len(data)
     for n in range(count):
         key, form, size, _room, value = _unpack('<HHIII', data, 20 + n * 16, 'param.sfo')
         name = data[keys + key:keys + key + 64].split(b'\0', 1)[0].decode('ascii', 'replace')
         raw = _cut(data, values + value, size, f'param.sfo: {name}')
+        room -= size
+        if room < 0:                            # (values that lie on top of each other)
+            raise BadFile('param.sfo: its values are larger than the file')
         if form == 0x404:
             out[name] = int.from_bytes(raw[:4], 'little')
         else:
@@ -215,12 +229,13 @@ class _Zip:
     def additions(self, top):
         return sorted({n[len(top):].split('/')[0] for n in self.names if n.startswith(top) and '/' in n[len(top):]})
 
-    def read(self, name, limit=MAX_FILE):
+    def read(self, name, limit=MAX_FILE, part=False):
+        """The file, which may be no larger than limit; part: its first `limit` bytes"""
         info = self.names[name]
         if info.flag_bits & 1:
             raise Refused(ENCRYPTED)
-        if limit == MAX_FILE and info.file_size > MAX_FILE:
-            raise BadFile(f'{name} is too large')
+        if not part and info.file_size > limit:
+            raise TooLarge(f'{name} is too large')
         try:
             with self.zip.open(info) as fp:
                 return fp.read(limit)
@@ -268,11 +283,11 @@ class _Folder:
     def additions(self, top):
         return [e.name for e in self._entries(top) if e.is_dir(follow_symlinks=False)]
 
-    def read(self, name, limit=MAX_FILE):
+    def read(self, name, limit=MAX_FILE, part=False):
         full = self._full(name)
         try:
-            if limit == MAX_FILE and os.path.getsize(full) > MAX_FILE:
-                raise BadFile(f'{name} is too large')
+            if not part and os.path.getsize(full) > limit:
+                raise TooLarge(f'{name} is too large')
             with open(full, 'rb') as fp:
                 return fp.read(limit)
         except OSError as e:
@@ -302,8 +317,8 @@ class Game:
             self.additions = files.additions(more)
         self.state, self.problem, self.package = None, '', None
 
-    def read(self, name, limit=MAX_FILE):
-        return self.files.read(self.names[name], limit)
+    def read(self, name, limit=MAX_FILE, part=False):
+        return self.files.read(self.names[name], limit, part)
 
     def programs(self):
         return ['eboot.bin'] + sorted(n for n in self.names if n.endswith(_PROGRAMS))
@@ -315,17 +330,23 @@ class Game:
         info, bad_info = {}, None
         if sfo in self.names:
             try:
-                info = read_sfo(self.read(sfo))
+                info = read_sfo(self.read(sfo, MAX_SFO))
             except BadFile as e:                            # (it may be encrypted: the programs decide)
                 bad_info = e
         package = Package(info, None, updated=self.updated, additions=self.additions)
         self.package = package
         damaged = None
+        unread = room = MAX_FILE                            # for all programs together: as files, unpacked
         for name in self.programs():
             try:
-                program = read_program(self.read(name))
+                data = self.read(name, unread)
+                unread -= len(data)
+                program = read_program(data, room)
+                room -= program.size
             except Refused as e:
                 return PROTECTED, str(e)
+            except TooLarge as e:
+                return DAMAGED, f'{name}: {e}' if name not in str(e) else str(e)
             except BadFile as e:
                 damaged = damaged or (DAMAGED, f'{name}: {e}')
                 continue
@@ -347,7 +368,7 @@ class Game:
         step = max(1, len(known) // _SAMPLE)
         wrong = seen = 0
         for name in known[::step][:_SAMPLE]:
-            start = self.read(name, 8)
+            start = self.read(name, 8, part=True)
             if start:
                 seen += 1
                 wrong += not start.startswith(_KINDS[os.path.splitext(name)[1]])
