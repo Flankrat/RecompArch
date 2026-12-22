@@ -28,6 +28,7 @@
 //
 // Anything this doesn't know (a priority table or handler of another shape, a name the build
 // didn't find) runs the game's own code, as before. RECOMP_NATIVE_IRQ=0: off (test aid).
+#include "../cpu/code_shape.h"
 #include "../cpu/cpu.h"
 #include "../game_addrs.h"
 #include "../hw/hw.h"
@@ -335,69 +336,16 @@ const HandlerVars* KnownHandler(int interrupt, uint32_t handler)
 // is the same position in both; and in the older GameCube SDK's (kTokenOld, kFinishOld).
 // Another shape is left to the game.
 constexpr int kIntPeToken = 18, kIntPeFinish = 19;   // __OS_INTERRUPT_PI_PE_TOKEN, _PE_FINISH
-const uint32_t kTokenGC[] = {
-    0x7C0802A6, 0x90010004, 0x9421FD20, 0x93E102DC, 0x93C102D8, 0x7C9E2378, 0x800D0000, 0x806D0000, 0x28000000, 0xA3E3000E,
-    0x41820034, 0x38610010, 0x48000001, 0x38610010, 0x48000001, 0x818D0000, 0x387F0000, 0x7D8803A6, 0x4E800021, 0x38610010,
-    0x48000001, 0x7FC3F378, 0x48000001, 0x806D0000, 0x38000001, 0xA083000A, 0x5004177A, 0xB083000A, 0x800102E4, 0x83E102DC,
-    0x83C102D8, 0x382102E0, 0x7C0803A6, 0x4E800020 };
-const uint32_t kTokenWii[] = {
-    0x9421FD20, 0x7C0802A6, 0x900102E4, 0x93E102DC, 0x93C102D8, 0x7C9E2378, 0x800D0000, 0x806D0000, 0x2C000000, 0xA3E3000E,
-    0x41820034, 0x38610008, 0x48000001, 0x38610008, 0x48000001, 0x818D0000, 0x7FE3FB78, 0x7D8903A6, 0x4E800421, 0x38610008,
-    0x48000001, 0x7FC3F378, 0x48000001, 0x806D0000, 0xA003000A, 0x60000004, 0xB003000A, 0x800102E4, 0x83E102DC, 0x83C102D8,
-    0x7C0803A6, 0x382102E0, 0x4E800020 };
-const uint32_t kFinishGC[] = {
-    0x7C0802A6, 0x38600001, 0x90010004, 0x9421FD20, 0x93E102DC, 0x3BE40000, 0x80AD0000, 0xA005000A, 0x50601F38, 0xB005000A,
-    0x800D0000, 0x986D0000, 0x28000000, 0x41820030, 0x38610010, 0x48000001, 0x38610010, 0x48000001, 0x818D0000, 0x7D8803A6,
-    0x4E800021, 0x38610010, 0x48000001, 0x7FE3FB78, 0x48000001, 0x386D0000, 0x48000001, 0x800102E4, 0x83E102DC, 0x382102E0,
-    0x7C0803A6, 0x4E800020 };
-const uint32_t kFinishWii[] = {
-    0x9421FD20, 0x7C0802A6, 0x38600001, 0x900102E4, 0x93E102DC, 0x7C9F2378, 0x80AD0000, 0xA005000A, 0x60000008, 0xB005000A,
-    0x800D0000, 0x986D0000, 0x2C000000, 0x41820030, 0x38610008, 0x48000001, 0x38610008, 0x48000001, 0x818D0000, 0x7D8903A6,
-    0x4E800421, 0x38610008, 0x48000001, 0x7FE3FB78, 0x48000001, 0x386D0000, 0x48000001, 0x800102E4, 0x83E102DC, 0x7C0803A6,
-    0x382102E0, 0x4E800020 };
+constexpr CodeShape kTokenGC(34, "6-7h 12b 14b 15h 20b 22b 23h", 0x83361f35e317fb46, 0x6dbdf6342ff00e36);
+constexpr CodeShape kTokenWii(33, "6-7h 12b 14b 15h 20b 22b 23h", 0xdffd7d18745428a3, 0x30cdfeefae01e49c);
+constexpr CodeShape kFinishGC(32, "6h 10-11h 15b 17b 18h 22b 24b 25h 26b", 0x32898a38e789f4e5, 0xa58db1f51a657a07);
+constexpr CodeShape kFinishWii(32, "6h 10-11h 15b 17b 18h 22b 24b 25h 26b", 0x351ad8bf7ac03185, 0x105742ae33fd9908);
 // The older GameCube SDK's (Star Fox Adventures, Super Mario Sunshine, Melee, ...): its
 // acknowledgement also clears the other interrupt's bit before setting its own (lhzu/rlwinm/
 // ori/sth), so the token handler is the same length with other words at 24-28, and the draw-
 // done handler has one more word (the rlwinm at 9): its later fields are one word on
-const uint32_t kTokenOld[] = {
-    0x7C0802A6, 0x90010004, 0x9421FD20, 0x93E102DC, 0x93C102D8, 0x7C9E2378, 0x800D0000, 0x806D0000, 0x28000000, 0xA3E3000E,
-    0x41820034, 0x38610010, 0x48000001, 0x38610010, 0x48000001, 0x818D0000, 0x387F0000, 0x7D8803A6, 0x4E800021, 0x38610010,
-    0x48000001, 0x7FC3F378, 0x48000001, 0x806D0000, 0xA403000A, 0x540007B8, 0x60000004, 0xB0030000, 0x800102E4, 0x83E102DC,
-    0x83C102D8, 0x382102E0, 0x7C0803A6, 0x4E800020 };
-const uint32_t kFinishOld[] = {
-    0x7C0802A6, 0x38600001, 0x90010004, 0x9421FD20, 0x93E102DC, 0x3BE40000, 0x80AD0000, 0xA005000A, 0x54000776, 0x60000008,
-    0xB005000A, 0x800D0000, 0x986D0000, 0x28000000, 0x41820030, 0x38610010, 0x48000001, 0x38610010, 0x48000001, 0x818D0000,
-    0x7D8803A6, 0x4E800021, 0x38610010, 0x48000001, 0x7FE3FB78, 0x48000001, 0x386D0000, 0x48000001, 0x800102E4, 0x83E102DC,
-    0x382102E0, 0x7C0803A6, 0x4E800020 };
-
-
-// Whether the code at f is shape (small-data offsets and bl targets masked)
-bool SameCode(uint32_t f, const uint32_t* shape, size_t n)
-{
-    for (size_t i = 0; i < n; i++)
-    {
-        const uint32_t w = CodeWord(f + 4 * (uint32_t)i), want = shape[i];
-        const uint32_t op = want >> 26, ra = (want >> 16) & 31;
-        const uint32_t mask = ((op >= 32 && op <= 55) || op == 14) && ra == 13 ? 0xFFFF0000
-                            : op == 18 && (want & 1) ? 0xFC000003 : 0xFFFFFFFF;
-        if ((w & mask) != want) return false;
-    }
-    return true;
-}
-
-// SameCode with small-data offsets from r2 masked too
-bool SameCode2(uint32_t f, const uint32_t* shape, size_t n)
-{
-    for (size_t i = 0; i < n; i++)
-    {
-        const uint32_t w = CodeWord(f + 4 * (uint32_t)i), want = shape[i];
-        const uint32_t op = want >> 26, ra = (want >> 16) & 31;
-        const uint32_t mask = ((op >= 32 && op <= 55) || op == 14) && (ra == 13 || ra == 2) ? 0xFFFF0000
-                            : op == 18 && (want & 1) ? 0xFC000003 : 0xFFFFFFFF;
-        if ((w & mask) != want) return false;
-    }
-    return true;
-}
+constexpr CodeShape kTokenOld(34, "6-7h 12b 14b 15h 20b 22b 23h", 0xc11c85d9effec000, 0xe5bf2821fd39fcdb);
+constexpr CodeShape kFinishOld(33, "6h 11-12h 16b 18b 19h 23b 25b 26h 27b", 0xc429d92da371b842, 0x1f6ab81b621cfb7f);
 
 // What a pixel engine handler keeps in small data, read from its code (word positions are the
 // same in both builds): the callback (TokenCB / DrawDoneCB), for the draw-done one DrawDone and
@@ -423,11 +371,11 @@ const PeHandler* KnownPeHandler(int interrupt, uint32_t handler)
         seen[i] = handler;
         PeHandler v;
         auto sda = [&](uint32_t word) { return (int16_t)(CodeWord(handler + 4 * word) & 0xFFFF); };
-        const bool finishOld = !token && SameCode(handler, kFinishOld, std::size(kFinishOld));
+        const bool finishOld = !token && CodeIs(handler, kFinishOld, CodeWord);
         const int k = finishOld ? 1 : 0;   // (the older draw-done handler's fields after word 9: one word on)
-        if (token ? SameCode(handler, kTokenGC, std::size(kTokenGC)) || SameCode(handler, kTokenWii, std::size(kTokenWii)) ||
-                        SameCode(handler, kTokenOld, std::size(kTokenOld))
-                  : finishOld || SameCode(handler, kFinishGC, std::size(kFinishGC)) || SameCode(handler, kFinishWii, std::size(kFinishWii)))
+        if (token ? CodeIs(handler, kTokenGC, CodeWord) || CodeIs(handler, kTokenWii, CodeWord) ||
+                        CodeIs(handler, kTokenOld, CodeWord)
+                  : finishOld || CodeIs(handler, kFinishGC, CodeWord) || CodeIs(handler, kFinishWii, CodeWord))
         {
             // (token: lwz r0,TokenCB at word 6, its context calls at 12 and 14; draw done:
             // lwz r0,DrawDoneCB at 10, stb DrawDone at 11, calls at 15 and 17, addi r3,r13,
@@ -486,48 +434,32 @@ void RunPeHandler(PPCContext& ctx, uint8_t* base, const PeHandler& v, bool token
 // control register through the game's code. The GameCube SDK's later build (Chibi-Robo, Pokemon
 // XD, Sonic Heroes, TTYD, Timesplitters, TMNT 2 and 3), the older one (kCPHandlerOld) and the Wii's
 // (kCPHandlerWii), checked
-// word for word; the later build's variables at
+// by hash; the later build's variables at
 // the words that use them: __GXData (6), __GXCurrentThread (15), OSResumeThread (16),
 // GXOverflowSuspendInProgress (18), __GXOverflowCount (32), OSSuspendThread (44), BreakPointCB
 // (58), the context calls (62, 64).
 constexpr int kIntCP = 17;   // __OS_INTERRUPT_PI_CP
-const uint32_t kCPHandler[] = {
-    0x7C0802A6, 0x90010004, 0x9421FD20, 0x93E102DC, 0x7C9F2378, 0x80AD0000, 0x80620000, 0xA0050000, 0x9003000C, 0x80030008,
-    0x5400EFFF, 0x41820038, 0x8003000C, 0x5400FFFF, 0x4182002C, 0x806D0000, 0x48000001, 0x38000000, 0x900D0000, 0x38600001,
-    0x38800001, 0x48000001, 0x38600001, 0x38800000, 0x48000001, 0x80620000, 0x80030008, 0x5400F7FF, 0x41820044, 0x8003000C,
-    0x540007FF, 0x41820038, 0x80AD0000, 0x38600000, 0x38800001, 0x38050001, 0x900D0000, 0x48000001, 0x38600001, 0x38800000,
-    0x48000001, 0x38000001, 0x806D0000, 0x900D0000, 0x48000001, 0x80620000, 0x80830008, 0x5480DFFF, 0x41820060, 0x8003000C,
-    0x5400E7FF, 0x41820054, 0x38000000, 0x50042EB4, 0x90830008, 0x80030008, 0x806D0000, 0xB0030002, 0x800D0000, 0x28000000,
-    0x41820030, 0x38610010, 0x48000001, 0x38610010, 0x48000001, 0x818D0000, 0x7D8803A6, 0x4E800021, 0x38610010, 0x48000001,
-    0x7FE3FB78, 0x48000001, 0x800102E4, 0x83E102DC, 0x382102E0, 0x7C0803A6, 0x4E800020 };
+constexpr CodeShape kCPHandler(77,
+    "5-6h 15h 16b 18h 21b 24b 25h 32h 36h 37b 40b 42-43h 44b 45h 56h 58h 62b 64b 65h 69b 71b", 0xd13e5017f134ab9a, 0x23ebbe6b311e3f89);
+constexpr CodeShape kCPHandlerR13(77,
+    "5-6h 15h 16b 18h 21b 24b 25h 32h 36h 37b 40b 42-43h 44b 45h 56h 58h 62b 64b 65h 69b 71b", 0xa92a1858b3123b1d, 0x131d455ac5850286);
+constexpr CodeShape kCPHandler2002(77,
+    "5-6h 15h 16b 18h 21b 24b 25h 32h 36h 37b 40b 42-43h 44b 45h 56h 58h 62b 64b 65h 69b 71b", 0x81a8424761552ea6, 0xc03b25d76e9f1aef);
 // The older GameCube SDK's (Star Fox Adventures, Super Mario Sunshine, ...): __GXData from r13
 // and loaded once more before the underflow check, so its later fields are one word on (two from
 // the breakpoint part, which keeps the shadow's address in a register: thread 16, OSResumeThread
 // 17, GXOverflowSuspendInProgress 19, __GXOverflowCount 33, OSSuspendThread 45, BreakPointCB 60,
 // context calls 64 and 66)
-const uint32_t kCPHandlerOld[] = {
-    0x7C0802A6, 0x90010004, 0x9421FD20, 0x93E102DC, 0x7C9F2378, 0x80AD0000, 0x806D0000, 0xA0050000, 0x9003000C, 0x806D0000,
-    0x80030008, 0x5400EFFF, 0x41820038, 0x8003000C, 0x5400FFFF, 0x4182002C, 0x806D0000, 0x48000001, 0x38000000, 0x900D0000,
-    0x38600001, 0x38800001, 0x48000001, 0x38600001, 0x38800000, 0x48000001, 0x806D0000, 0x80030008, 0x5400F7FF, 0x41820044,
-    0x8003000C, 0x540007FF, 0x41820038, 0x80AD0000, 0x38600000, 0x38800001, 0x38050001, 0x900D0000, 0x48000001, 0x38600001,
-    0x38800000, 0x48000001, 0x38000001, 0x806D0000, 0x900D0000, 0x48000001, 0x806D0000, 0x80830008, 0x38A30008, 0x5480DFFF,
-    0x41820060, 0x8003000C, 0x5400E7FF, 0x41820054, 0x548006F2, 0x90050000, 0x808D0000, 0x806D0000, 0x80040008, 0xB0030002,
-    0x800D0000, 0x28000000, 0x41820030, 0x38610010, 0x48000001, 0x38610010, 0x48000001, 0x818D0000, 0x7D8803A6, 0x4E800021,
-    0x38610010, 0x48000001, 0x7FE3FB78, 0x48000001, 0x800102E4, 0x83E102DC, 0x382102E0, 0x7C0803A6, 0x4E800020 };
+constexpr CodeShape kCPHandlerOld(79,
+    "5-6h 9h 16h 17b 19h 22b 25b 26h 33h 37h 38b 41b 43-44h 45b 46h 56-57h 60h 64b 66b 67h 71b 73b", 0x0d659a4bdf739d7e, 0xd55744733c275ce1);
 // The Wii SDK's (Black Knight, Brawl, DKC Returns, Excite Truck, Mario Kart Wii, Metroid Prime
 // Trilogy, Super Paper Mario, Zero Gravity): the helpers inlined, __GXData kept in r31 (word 4,
 // from r2); thread 16, OSResumeThread 17, GXOverflowSuspendInProgress 20, __GXOverflowCount 38,
 // OSSuspendThread 57, BreakPointCB 68, context calls 72 and 74
-const uint32_t kCPHandlerWii[] = {
-    0x9421FD20, 0x7C0802A6, 0x900102E4, 0x93E102DC, 0x83E20000, 0x93C102D8, 0x7C9E2378, 0x806D0000, 0xA0030000, 0x901F000C,
-    0x801F0008, 0x5400EFFF, 0x41820050, 0x801F000C, 0x5400FFFF, 0x41820044, 0x806D0000, 0x48000001, 0x38000000, 0x80620000,
-    0x900D0000, 0x80030010, 0x60000003, 0x90030010, 0x806D0000, 0xB0030004, 0x801F0008, 0x60000004, 0x54000776, 0x901F0008,
-    0x806D0000, 0xB0030002, 0x801F0008, 0x5400F7FF, 0x41820060, 0x801F000C, 0x540007FF, 0x41820054, 0x806D0000, 0x38000001,
-    0x80A20000, 0x38630001, 0x906D0000, 0x807F0008, 0x546407B8, 0x60840008, 0x909F0008, 0x806D0000, 0xB0830002, 0x80650010,
-    0x60630001, 0x546407FA, 0x90850010, 0x806D0000, 0xB0830004, 0x900D0000, 0x806D0000, 0x48000001, 0x807F0008, 0x5460DFFF,
-    0x41820058, 0x801F000C, 0x5400E7FF, 0x4182004C, 0x546006F2, 0x901F0008, 0x806D0000, 0xB0030002, 0x800D0000, 0x2C000000,
-    0x41820030, 0x38610008, 0x48000001, 0x38610008, 0x48000001, 0x818D0000, 0x7D8903A6, 0x4E800421, 0x38610008, 0x48000001,
-    0x7FC3F378, 0x48000001, 0x800102E4, 0x83E102DC, 0x83C102D8, 0x7C0803A6, 0x382102E0, 0x4E800020 };
+constexpr CodeShape kCPHandlerWii(88,
+    "4h 7h 16h 17b 19-20h 24h 30h 38h 40h 42h 47h 53h 55-56h 57b 66h 68h 72b 74b 75h 79b 81b", 0xec320cc352a87097, 0x3dd7e8f4c5f32c55);
+constexpr CodeShape kCPHandlerWiiLater(88,
+    "4h 7h 16h 17b 19-20h 24h 30h 38h 40h 42h 47h 53h 55-56h 57b 66h 68h 72b 74b 75h 79b 81b", 0x0be44a4329950065, 0xacb9009a0ac6e50a);
 
 
 
@@ -551,40 +483,20 @@ const CpHandler* KnownCpHandler(int interrupt, uint32_t handler)
         seen = handler;
         v = CpHandler{};
         auto sda = [&](uint32_t word) { return (int16_t)(CodeWord(handler + 4 * word) & 0xFFFF); };
-        const bool laterR2 = SameCode2(handler, kCPHandler, std::size(kCPHandler));
+        const bool laterR2 = CodeIs(handler, kCPHandler, CodeWord);
         // (the later build with __GXData's word in r13's small data instead of r2's: Call of Duty 2,
         // whose CP interrupt comes some 1,000 times in 45 s; the same code otherwise)
-        bool laterR13 = false;
-        if (!laterR2)
-        {
-            uint32_t r13Shape[std::size(kCPHandler)];
-            std::copy(std::begin(kCPHandler), std::end(kCPHandler), r13Shape);
-            for (size_t w : { 6, 25, 45 }) r13Shape[w] = (r13Shape[w] & ~0x001F0000u) | (13u << 16);   // (lwz r3,__GXData)
-            laterR13 = SameCode2(handler, r13Shape, std::size(r13Shape));
-        }
-        // (the 2002 build: the later code with the older breakpoint part, "addi r5,r3,8 ... rlwinm
-        // r0,r4,0,27,25; stw r0,0(r5)" for "li r0,0; rlwimi r4,r0,5,26,26; stw r4,8(r3)", the same
-        // cpEnable with the breakpoint interrupt off; one word more before it and one fewer in it,
-        // so every variable and call is where the later build has it: Batman: Dark Tomorrow, the
-        // Ocarina of Time MultiPack disc)
-        bool later2002 = false;
-        if (!laterR2 && !laterR13)
-        {
-            static const uint32_t kBp2002[] = { 0x38A30008, 0x5480DFFF, 0x4182005C, 0x8003000C,
-                                                0x5400E7FF, 0x41820050, 0x548006F2, 0x90050000 };   // (words 47-54)
-            uint32_t shape[std::size(kCPHandler)];
-            std::copy(std::begin(kCPHandler), std::end(kCPHandler), shape);
-            std::copy(std::begin(kBp2002), std::end(kBp2002), shape + 47);
-            later2002 = SameCode2(handler, shape, std::size(shape));
-        }
+        const bool laterR13 = !laterR2 && CodeIs(handler, kCPHandlerR13, CodeWord);
+        // (the 2002 build: the later code with the older breakpoint part, words 47-54, which works
+        // out the same cpEnable with the breakpoint interrupt off; one word more before it and one
+        // fewer in it, so every variable and call is where the later build has it: Batman: Dark
+        // Tomorrow, the Ocarina of Time MultiPack disc)
+        const bool later2002 = !laterR2 && !laterR13 && CodeIs(handler, kCPHandler2002, CodeWord);
         const bool later = laterR2 || laterR13 || later2002;
         // (the later Wii SDK's, Xenoblade, Kirby's Epic Yarn, Skyward Sword, Angry Birds Trilogy:
-        // words 19 and 20 in the other order, "stw r0,GXOverflowSuspendInProgress" first)
-        uint32_t wiiSwapped[std::size(kCPHandlerWii)];
-        std::copy(std::begin(kCPHandlerWii), std::end(kCPHandlerWii), wiiSwapped);
-        std::swap(wiiSwapped[19], wiiSwapped[20]);
-        const bool wiiLater = SameCode2(handler, wiiSwapped, std::size(wiiSwapped));
-        if (wiiLater || SameCode2(handler, kCPHandlerWii, std::size(kCPHandlerWii)))
+        // words 19 and 20 in the other order, GXOverflowSuspendInProgress stored first)
+        const bool wiiLater = CodeIs(handler, kCPHandlerWiiLater, CodeWord);
+        if (wiiLater || CodeIs(handler, kCPHandlerWii, CodeWord))
         {
             v.gxBase = 2;
             v.gxData = sda(4);
@@ -598,7 +510,7 @@ const CpHandler* KnownCpHandler(int interrupt, uint32_t handler)
             v.setCtx = BlTarget(handler + 4 * 74);
             v.ok = v.resume && v.suspend && v.clearCtx && v.setCtx;
         }
-        else if (later || SameCode2(handler, kCPHandlerOld, std::size(kCPHandlerOld)))
+        else if (later || CodeIs(handler, kCPHandlerOld, CodeWord))
         {
             const uint32_t k = later ? 0 : 1, kb = later ? 0 : 2;   // (the older build's words one / two on)
             v.gxBase = laterR2 || later2002 ? 2 : 13;

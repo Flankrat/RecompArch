@@ -5,6 +5,7 @@
 #include "app_info.h"
 #include "../game_folder.h"
 #include "../install/releases.h"
+#include "../install/xex_plain.h"
 #include "../log.h"
 #include "../platform/platform.h"
 #ifdef __ANDROID__
@@ -154,6 +155,11 @@ bool GameBuild_Start(const GameInfo& game, std::string& error, const std::vector
         GameBuild_Available(error);
         return false;
     }
+    // (an Xbox 360 game an older version installed: its program is stored decrypted first)
+    for (size_t i = 0, n = Release_Count(); i < n; i++)
+        if (const GameRelease* r = Release_At(i); r->gameInfo == &game && Game_IsExternal(&game) &&
+                                                  !Xex_PrepareInstall(GameFolder_Of(game) / "game" / r->gameId, error))
+            return false;
     // (with code mods: the library of that set of them, game_dll.h, so the plain game's and
     // other sets' builds stay)
     fs::path out = GameDll_Path(game, mods), dir = out.parent_path(), log = GameBuild_Log(game);

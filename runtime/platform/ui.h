@@ -42,7 +42,7 @@ void UiBackend_NewFrame();
 bool Dialog_PickDiscImage(std::filesystem::path& picked);
 // A .zip (e.g. a mod download).
 bool Dialog_PickZip(std::filesystem::path& out, const std::string& title);
-// A key file (Wii common key, install/wii_key.h).
+// A key file (install/player_key.h).
 bool Dialog_PickKeyFile(std::filesystem::path& out, const std::string& title);
 // A folder (hub game folders, ui/library.h).
 bool Dialog_PickFolder(std::filesystem::path& out, const std::string& title);

@@ -18,6 +18,7 @@
 #include "../install/local_games.h"
 #include "../install/verify.h"
 #include "../install/wii_key.h"
+#include "../install/xex_plain.h"
 #include "../log.h"
 #include "../platform/platform.h"
 #include "../platform/ui.h"
@@ -71,7 +72,7 @@ void ImGui_ImplDX11_SetSwapChainDescs(const DXGI_SWAP_CHAIN_DESC* desc_templates
 namespace fs = std::filesystem;
 
 bool InstallUI_RunEx(const fs::path& dest, const std::string& discCandidate, const std::string& damage, fs::path& installedTo,
-                     bool newInstall, fs::path* needsKey, const fs::path& useImage);
+                     bool newInstall, fs::path* needsKey, const fs::path& useImage, PlayerKey* whichKey = nullptr);
 
 namespace
 {
@@ -230,12 +231,15 @@ struct State
     std::string release;            // the installed release, e.g. "USA (RENE8P)"
     std::string unplayableReason;       // why that release can't be played (yet), if so
     bool promptInstall = false;   // true when nothing usable is installed: the disc image picker opens once the window shows
-    // a Wii disc that needs the Wii common key, asked for when installing it (DrawWiiKeyPrompt)
-    fs::path wiiKeyImage;           // the disc image waiting for the key
-    bool wiiKeyNewInstall = false;  // ... and how it was being installed (RunInstall)
-    bool wiiKeyOpen = false;        // the prompt is to be opened
-    char wiiKeyText[96] = {};       // the key as typed
-    std::string wiiKeyMsg;          // why the last key given wasn't taken
+    // a console key the player has to supply, asked for when a game needs it (DrawKeyPrompt)
+    PlayerKey keyWhich = PlayerKey::Wii;   // which one
+    fs::path keyImage;              // the disc image waiting for the key (none: an installed game)
+    bool keyNewInstall = false;     // ... and how it was being installed (RunInstall)
+    bool keyThenPlay = false;       // an installed game: play it once the key is there
+    bool keyOpen = false;           // the prompt is to be opened
+    // the key as typed (its own memory, not this struct's: a crash report's minidump holds the stacks)
+    std::vector<char> keyText = std::vector<char>(96);
+    std::string keyMsg;             // why the last key given wasn't taken
     // Tools > Save Manager (DrawSaveManager, save_import.h): whether it's open, the installed
     // games with how many saves each has, Dolphin's saves of them (GameCube, Wii), and what
     // the last import did. Looked up as it opens and after each import.
@@ -386,19 +390,21 @@ void Rescan(State& st)
 void RunInstall(State& st, const std::string& isoPath, bool newInstall, const fs::path& useImage = {})
 {
     fs::path installed, needsKey;
+    PlayerKey which = PlayerKey::Wii;
     if (InstallUI_RunEx(newInstall ? st.gameDir : st.data, isoPath, st.status == DataStatus::Corrupt ? st.problem : "",
-                        installed, newInstall, &needsKey, useImage))
+                        installed, newInstall, &needsKey, useImage, &which))
     {
         st.data = installed;
         st.chosenImage.clear();   // (a game folder's image: it is installed now)
     }
     else if (!needsKey.empty())
     {
-        // a Wii disc and no Wii common key yet: asked for (DrawWiiKeyPrompt), then installed
-        st.wiiKeyImage = needsKey;
-        st.wiiKeyNewInstall = newInstall;
-        st.wiiKeyOpen = true;
-        st.wiiKeyMsg.clear();
+        // a disc that needs a console key not given yet: asked for (DrawKeyPrompt), then installed
+        st.keyWhich = which;
+        st.keyImage = needsKey;
+        st.keyNewInstall = newInstall;
+        st.keyOpen = true;
+        st.keyMsg.clear();
     }
     Rescan(st);
 }
@@ -462,15 +468,16 @@ bool Building(const State& st) { return st.build.running; }
 bool BuildingShown(const State& st) { return Building(st) && !BuildQueue_Active(); }
 
 // A report the hub just wrote (a failed build, a version's details): first in the Reports
-// section, with Send, and the hub's Reports window opens on it (one click to send)
-void OfferReport(State& st, const fs::path& dir)
+// section, with Send, and the hub's Reports window opens on it (one click to send). openWindow
+// false: the window that shows what went wrong offers it itself (DrawBuildAll)
+void OfferReport(State& st, const fs::path& dir, bool openWindow = true)
 {
     if (dir.empty()) return;
     if (!st.reportsRead) st.reports = ReportSend_Pending();   // (it is among them already)
     else st.reports.insert(st.reports.begin(), ReportSend_Read(dir));
     st.reportsRead = true;
     st.sendResult.clear();
-    st.reportsOpen = true;
+    if (openWindow) st.reportsOpen = true;
 }
 
 // A game the hub played (a process of its own, ui/hub_game.h) has ended. If it crashed, hung
@@ -606,7 +613,9 @@ void PollBuild(State& st)
                 if (it.state == BuildQueueItem::State::Failed && offered < 3)
                     if (const GameRelease* rel = Release_Find(it.releaseId))
                     {
-                        OfferReport(st, ReportSend_MakeBuildReport(*rel, it.data.string(), it.message));
+                        // (the Build all window says why each one failed: the Reports window, which
+                        // opens in the middle too, would cover just that. It has a button for them)
+                        OfferReport(st, ReportSend_MakeBuildReport(*rel, it.data.string(), it.message), !st.buildAllOpen);
                         offered++;
                     }
             if (kGameCount > 1 && (q.built > 0 || q.installed > 0))
@@ -663,6 +672,7 @@ void PollBuild(State& st)
 }
 
 void OpenBuildAll(State& st);
+bool AskForMissingKey(State& st, const std::string& error, bool thenPlay);
 
 // The game's code isn't built on this PC (or not for this release, or for another version of
 // the program): build it here from the installed disc, with a progress bar.
@@ -804,7 +814,7 @@ void DrawBuild(State& st)
             if (GameBuild_Start(*rel->gameInfo, error, ModsUI_CodeMods(),
                                 st.outdated ? GameBuildMode::IfChanged : GameBuildMode::Build))
                 st.buildResult.clear();
-            else st.buildResult = error;
+            else if (!AskForMissingKey(st, error, false)) st.buildResult = error;
         }
         ImGui::EndDisabled();
         if (!can && !why.empty()) ImGui::TextColored(red, "It can't be built here: %s.", why.c_str());
@@ -901,66 +911,97 @@ void DrawModSetup(State& st)
     }
 }
 
-// The Wii common key, asked for only when a Wii disc being installed needs it
-// (install/wii_key.h): Wii discs are encrypted, and RecompArch ships no console keys. Once a
-// right key is given it is kept (keys/wii_common.key) and never asked for again. The prompt
-// only says that Wii games need it, not where it comes from.
-void DrawWiiKeyPrompt(State& st, const std::string& isoPath)
+// A console key, asked for only when a disc being installed needs it (install/player_key.h): Wii
+// discs and the programs on Xbox 360 discs are encrypted, and RecompArch ships no console keys.
+// Once a right key is given it is kept (keys/ in the program's folder) and never asked for again.
+// The prompt only says which key the game needs, not where it comes from.
+void DrawKeyPrompt(State& st, bool& play, const std::string& isoPath)
 {
     const ImVec4 red(0.90f, 0.40f, 0.30f, 1);
-    if (st.wiiKeyOpen)
+    const PlayerKeyInfo& key = PlayerKey_Info(st.keyWhich);
+    const size_t size = PlayerKey_Size(st.keyWhich);
+    const std::string title = std::string(key.name) + "###playerkey";
+    if (st.keyOpen)
     {
-        ImGui::OpenPopup("Wii common key");
-        st.wiiKeyOpen = false;
+        ImGui::OpenPopup(title.c_str());
+        st.keyOpen = false;
     }
     ImGui::SetNextWindowSize(ImVec2(ImGui::GetFontSize() * 34, 0));
-    if (!ImGui::BeginPopupModal("Wii common key", nullptr, ImGuiWindowFlags_AlwaysAutoResize)) return;
+    if (!ImGui::BeginPopupModal(title.c_str(), nullptr, ImGuiWindowFlags_AlwaysAutoResize)) return;
     ImGui::PushTextWrapPos(ImGui::GetFontSize() * 33);
-    ImGui::TextWrapped("This is a Wii disc. Wii games need the Wii common key to decrypt them. Choose a key file, "
-                       "or type the key (32 hex digits). It is only asked for once.");
+    ImGui::TextWrapped("This is %s %s %s. %s games need the %s to decrypt them. %s It is only asked for once.",
+                       key.console[0] == 'X' ? "an" : "a", key.console, st.keyImage.empty() ? "game" : "disc", key.console, key.name,
+                       key.count > 1 ? "Choose a key file." : std::format("Choose a key file, or type the key ({} hex digits).", size * 2).c_str());
+    if (st.keyImage.empty())
+        // (only an Xbox 360 game from before the installer stored its program decrypted)
+        ImGui::TextWrapped("An older version of this program installed the game. Its program file has to be stored "
+                           "decrypted once now; without the key the game can't be built or played.");
     bool done = false;
-    auto take = [&](bool parsed, const uint8_t* key) {
+    auto take = [&](bool parsed, const KeyBytes& bytes) {
         std::string error;
-        if (!parsed) st.wiiKeyMsg = "That isn't a key: a key file holds 16 bytes, or type 32 hex digits.";
-        else if (!WiiKey_Save(key, error)) st.wiiKeyMsg = error;
+        if (!parsed)
+            st.keyMsg = key.count > 1 ? "That file doesn't hold these keys."
+                                      : std::format("That isn't a key: a key file holds {} bytes, or type {} hex digits.", size, size * 2);
+        else if (!(st.keyWhich == PlayerKey::Wii ? WiiKey_Save(bytes, error) : PlayerKey_Save(st.keyWhich, bytes, error)))
+            st.keyMsg = error;
         else done = true;
     };
     if (ImGui::Button("Choose key file..."))
     {
         fs::path file;
-        uint8_t key[16];
-        if (Dialog_PickKeyFile(file, "Select the Wii common key file")) take(WiiKey_ParseFile(file, key), key);
+        KeyBytes bytes;
+        if (Dialog_PickKeyFile(file, std::string("Select the ") + key.name + " file")) take(PlayerKey_ParseFile(st.keyWhich, file, bytes), bytes);
+        PlayerKey_Wipe(bytes.data(), bytes.size());
     }
-    ImGui::SetNextItemWidth(ImGui::GetFontSize() * 18);
-    bool enter = ImGui::InputTextWithHint("##wiikey", "or type the key", st.wiiKeyText, sizeof(st.wiiKeyText),
-                                          ImGuiInputTextFlags_EnterReturnsTrue);
-    ImGui::SameLine();
-    ImGui::BeginDisabled(!st.wiiKeyText[0]);
-    if (ImGui::Button("OK") || (enter && st.wiiKeyText[0]))
+    if (key.count == 1)   // (several values: only as a file)
     {
-        uint8_t key[16];
-        take(WiiKey_Parse(st.wiiKeyText, key), key);
+        ImGui::SetNextItemWidth(ImGui::GetFontSize() * 18);
+        bool enter = ImGui::InputTextWithHint("##playerkeytext", "or type the key", st.keyText.data(), st.keyText.size(),
+                                              ImGuiInputTextFlags_EnterReturnsTrue);
+        ImGui::SameLine();
+        ImGui::BeginDisabled(!st.keyText[0]);
+        if (ImGui::Button("OK") || (enter && st.keyText[0]))
+        {
+            KeyBytes bytes;
+            std::string typed(st.keyText.data());
+            take(PlayerKey_Parse(st.keyWhich, typed, bytes), bytes);
+            PlayerKey_Wipe(typed.data(), typed.size());
+            PlayerKey_Wipe(bytes.data(), bytes.size());
+        }
+        ImGui::EndDisabled();
     }
-    ImGui::EndDisabled();
-    if (!st.wiiKeyMsg.empty()) ImGui::TextColored(red, "%s", st.wiiKeyMsg.c_str());
+    if (!st.keyMsg.empty()) ImGui::TextColored(red, "%s", st.keyMsg.c_str());
     bool cancel = ImGui::Button("Cancel");
     ImGui::PopTextWrapPos();
     if (done || cancel)
     {
         ImGui::CloseCurrentPopup();
-        st.wiiKeyText[0] = 0;
-        st.wiiKeyMsg.clear();
+        PlayerKey_Wipe(st.keyText.data(), st.keyText.size());
+        st.keyMsg.clear();
     }
     ImGui::EndPopup();
     if (done)
     {
-        // the key is kept: install the disc that needed it
-        fs::path image = st.wiiKeyImage;
-        st.wiiKeyImage.clear();
-        RunInstall(st, isoPath, st.wiiKeyNewInstall, image);
+        // the key is kept: go on with what needed it
+        fs::path image = st.keyImage;
+        st.keyImage.clear();
+        if (!image.empty()) RunInstall(st, isoPath, st.keyNewInstall, image);
+        else if (st.keyThenPlay) play = true;
     }
     else if (cancel)
-        st.wiiKeyImage.clear();
+        st.keyImage.clear();
+}
+
+// Asks for the key an installed game's build or start said is missing (an Xbox 360 game that an
+// older version installed: install/xex_plain.h Xex_PrepareInstall). False: that isn't why.
+bool AskForMissingKey(State& st, const std::string& error, bool thenPlay)
+{
+    if (!PlayerKey_IsMissingError(error, &st.keyWhich)) return false;
+    st.keyImage.clear();
+    st.keyThenPlay = thenPlay;
+    st.keyOpen = true;
+    st.keyMsg.clear();
+    return true;
 }
 
 // The installed GameCube and Wii games saves can go to (save_import.h SaveImport_Games): each
@@ -1299,8 +1340,9 @@ void DrawReports(State& st, bool picked)
         // 4. what is (not) in it, and where it goes
         ImGui::PushStyleColor(ImGuiCol_Text, ImGui::GetStyleColorVec4(ImGuiCol_TextDisabled));
         ImGui::TextWrapped("None of the game's files are sent, only facts about them (sizes, checksums, code addresses). "
-                           "Paths inside your user folder appear as ~, except in the module list of a minidump. The "
-                           "report goes to the project's crash reporting service, Sentry.");
+                           "Paths inside your user folder appear as ~, and your user name is blanked in a minidump "
+                           "too (only a cut-off piece of it could remain there). The report goes to the project's "
+                           "crash reporting service, Sentry.");
         ImGui::PopStyleColor();
         // 5. the player's own words, if any
         ImGui::SetNextItemWidth(ImGui::GetFontSize() * 24);
@@ -1551,7 +1593,7 @@ void DrawHome(State& st, bool& play, const std::string& isoPath)
         {
             std::string error;
             if (GameBuild_Start(*rel->gameInfo, error, ModsUI_CodeMods())) st.buildResult.clear();
-            else st.buildResult = error;
+            else if (!AskForMissingKey(st, error, false)) st.buildResult = error;
         }
         ImGui::EndDisabled();
         if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled))
@@ -1587,9 +1629,9 @@ void DrawHome(State& st, bool& play, const std::string& isoPath)
         if (!external) text += " The file checks cover only the installed game files; mods are layered over them while the game runs, so they are not checked.";
         ImGui::TextDisabled("%s", text.c_str());
     }
-    // 12. the Wii common key, asked for when a Wii disc needs it (the hub asks from its own window)
-    if constexpr (AppInfo::kHasWii)
-        if (!hub) DrawWiiKeyPrompt(st, isoPath);
+    // 12. a console key, asked for when a disc needs it (the hub asks from its own window)
+    if constexpr (AppInfo::kHasWii || AppInfo::kHasXbox360)
+        if (!hub) DrawKeyPrompt(st, play, isoPath);
     // 13. reports about this game
     DrawReports(st, true);
     // 14. how it is played
@@ -2748,6 +2790,13 @@ void DrawBuildAll(State& st)
                 if (q.built > 0 && kGameCount <= 1)
                     ImGui::TextWrapped("The program starts again to load the new builds when this window closes.");
                 if (ImGui::Button("Close")) open = false;
+                // the failed games' reports (PollBuild made them): opened only when asked, so the
+                // reasons above stay readable
+                if (q.failed > 0 && !st.reports.empty() && !st.reportsOpen)
+                {
+                    ImGui::SameLine();
+                    if (ImGui::Button("Send a report...")) st.reportsOpen = true;
+                }
             }
         }
     }
@@ -3364,7 +3413,7 @@ bool Launcher_Run(std::string& dataDir, const std::string& isoPath, const fs::pa
 #endif
             DrawSaveManager(st);
             // (in a one-game program these are on its Play tab: DrawHome)
-            if constexpr (AppInfo::kHasWii) DrawWiiKeyPrompt(st, isoPath);
+            if constexpr (AppInfo::kHasWii || AppInfo::kHasXbox360) DrawKeyPrompt(st, play, isoPath);
         }
         ImGui::End();
         if (hub)
@@ -3431,6 +3480,18 @@ bool Launcher_Run(std::string& dataDir, const std::string& isoPath, const fs::pa
         {
             seen.push_back(presented);
             LOG_INFO("launcher: Present answered {:08x}", (uint32_t)presented);
+        }
+        // (an Xbox 360 game an older version installed: its program is stored decrypted first,
+        // which needs the player's key once, install/xex_plain.h)
+        if (play && !HubGame_Running())
+        {
+            std::string error;
+            if (!Xex_PrepareInstall(st.data, error))
+            {
+                play = false;
+                if (!AskForMissingKey(st, error, true))
+                    Platform_ErrorBox(AppInfo::kTitle, "The game failed to launch. Reason: " + error);
+            }
         }
         // Play: the chosen game in its own window (the hub stays)
         if (play)
