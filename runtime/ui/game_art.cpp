@@ -70,7 +70,15 @@ bool FromBanner(const std::string& gameId, const std::vector<uint8_t>& bnr)
 uint32_t Be32(const std::vector<uint8_t>& d, size_t o) { return o + 4 <= d.size() ? (uint32_t)d[o] << 24 | d[o + 1] << 16 | d[o + 2] << 8 | d[o + 3] : 0; }
 uint16_t Be16(const std::vector<uint8_t>& d, size_t o) { return o + 2 <= d.size() ? (uint16_t)(d[o] << 8 | d[o + 1]) : 0; }
 
-// A U8 archive's files by path (Wii banners and icons; as game_icon.py u8_files)
+// What a banner may unpack to, over all its files and pictures together. Real ones are a few hundred
+// KB; without a limit a small damaged file whose entries all name the same bytes, or a picture list
+// that repeats one picture, takes all the memory there is.
+constexpr size_t kMaxArchiveBytes = 64u << 20;
+constexpr size_t kMaxPicturePixels = 16u << 20;
+constexpr size_t kMaxNameLength = 255, kMaxPathLength = 1024;
+
+// A U8 archive's files by path (Wii banners and icons; as game_icon.py u8_files); none at all
+// for one that goes past those limits
 std::map<std::string, std::vector<uint8_t>> U8Files(const std::vector<uint8_t>& d)
 {
     std::map<std::string, std::vector<uint8_t>> out;
@@ -79,6 +87,7 @@ std::map<std::string, std::vector<uint8_t>> U8Files(const std::vector<uint8_t>& 
     uint32_t count = Be32(d, root + 8);
     size_t names = root + 12ull * count;
     if (count == 0 || names > d.size()) return out;
+    size_t unpacked = 0;
     std::vector<std::pair<uint32_t, std::string>> dirs{ { count, "" } };   // (end index, path)
     for (uint32_t i = 1; i < count; i++)
     {
@@ -87,12 +96,21 @@ std::map<std::string, std::vector<uint8_t>> U8Files(const std::vector<uint8_t>& 
         uint32_t kind = Be32(d, e), a = Be32(d, e + 4), b = Be32(d, e + 8);
         size_t no = names + (kind & 0xFFFFFF);
         std::string name;
-        for (size_t k = no; k < d.size() && d[k]; k++) name += (char)d[k];
+        for (size_t k = no; k < d.size() && d[k]; k++)
+        {
+            if (name.size() >= kMaxNameLength) return {};
+            name += (char)d[k];
+        }
         std::string path = dirs.empty() || dirs.back().second.empty() ? name : dirs.back().second + "/" + name;
+        if (path.size() > kMaxPathLength) return {};
         if (kind >> 24)
             dirs.push_back({ b, path });
         else if ((size_t)a + b <= d.size())
+        {
+            unpacked += b;
+            if (unpacked > kMaxArchiveBytes) return {};
             out[path].assign(d.begin() + a, d.begin() + a + b);
+        }
     }
     return out;
 }
@@ -136,8 +154,9 @@ std::vector<uint8_t> Unwrap(std::vector<uint8_t> d)
 
 struct Picture { uint32_t w = 0, h = 0; std::vector<uint8_t> rgba; };
 
-// The images of a TPL file, decoded with the GPU texture decoder (gx/texture_decode.h)
-std::vector<Picture> TplImages(const std::vector<uint8_t>& d)
+// The images of a TPL file, decoded with the GPU texture decoder (gx/texture_decode.h).
+// pixelsLeft: what the banner's pictures may still take (kMaxPicturePixels for all of them)
+std::vector<Picture> TplImages(const std::vector<uint8_t>& d, size_t& pixelsLeft)
 {
     std::vector<Picture> out;
     if (Be32(d, 0) != 0x0020AF30) return out;
@@ -149,14 +168,25 @@ std::vector<Picture> TplImages(const std::vector<uint8_t>& d)
         if (!w || !h || w > 1024 || h > 1024 || fmt > 14) continue;
         if ((size_t)off + GXTex_Size(fmt, w, h) > d.size()) continue;
         const uint8_t* tlut = nullptr;
+        std::vector<uint8_t> palette;
         uint32_t tlutFmt = 0;
         if (palOff)
         {
             tlutFmt = Be32(d, palOff + 4);
             uint32_t palData = Be32(d, palOff + 8);
-            if (palData < d.size()) tlut = d.data() + palData;
+            if (palData < d.size())
+            {
+                // (the decoder takes any index a texel can name, up to 16384 entries of 2 bytes: a
+                // palette the file cuts short is filled up with zeros, or it reads past the file)
+                const size_t want = fmt == TF_C4 ? 16 * 2 : fmt == TF_C8 ? 256 * 2 : 16384 * 2;
+                palette.assign(d.begin() + palData, d.begin() + palData + std::min(want, d.size() - palData));
+                palette.resize(want);
+                tlut = palette.data();
+            }
         }
         if ((fmt == TF_C4 || fmt == TF_C8 || fmt == TF_C14X2) && !tlut) continue;
+        if ((size_t)w * h > pixelsLeft) break;
+        pixelsLeft -= (size_t)w * h;
         Picture p;
         p.w = w;
         p.h = h;
@@ -195,6 +225,7 @@ bool GameArt_DecodeWiiIcon(const std::vector<uint8_t>& bnr, bool japan, uint32_t
     auto icon = U8Files(Unwrap(it->second));
     // the icon's pictures, scored as tools/game_icon.py does: a texture named "logo" (not its
     // shadow) for the release's region first, then the number of colours times the size
+    size_t pixelsLeft = kMaxPicturePixels;
     long long bestScore = -1;
     Picture best;
     for (auto& [name, data] : icon)
@@ -207,7 +238,7 @@ bool GameArt_DecodeWiiIcon(const std::vector<uint8_t>& bnr, bool japan, uint32_t
                     low.find("shadow") == std::string::npos;
         bool jp = stem.find("_j") != std::string::npos || (!stem.empty() && stem.back() == 'j');
         bool regionOk = logo ? jp == japan : true;
-        for (Picture& p : TplImages(data))
+        for (Picture& p : TplImages(data, pixelsLeft))
         {
             std::set<uint32_t> colours;
             for (size_t k = 0; k + 3 < p.rgba.size(); k += 4)
@@ -242,8 +273,9 @@ bool GameArt_FromInstall(const std::string& gameId, const fs::path& data)
     std::error_code ec;
     if (!IsGameCube(gameId) && !IsWii(gameId)) return false;
     if (fs::exists(ArtPath(gameId), ec)) return true;
-    std::ifstream f(data / "files" / "opening.bnr", std::ios::binary);
-    if (!f) return false;
+    const fs::path banner = data / "files" / "opening.bnr";
+    std::ifstream f(banner, std::ios::binary);
+    if (!f || !fs::is_regular_file(banner, ec)) return false;   // (a folder opens as a file on Linux, and reading it throws)
     std::vector<uint8_t> bnr((std::istreambuf_iterator<char>(f)), {});
     return FromBanner(gameId, bnr);
 }
