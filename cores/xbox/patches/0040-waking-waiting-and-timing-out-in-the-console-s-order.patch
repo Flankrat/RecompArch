@@ -1,0 +1,1269 @@
+RecompArch patch to xboxrecomp 0.18.0 (github.com/sp00nznet/xboxrecomp, MIT), applied by
+cores/xbox/CMakeLists.txt. Waking, waiting and timing out in the console's order; follows 0011.
+Threads:
+- Each guest thread has the console's suspend count, which is what NtSuspendThread, NtResumeThread,
+  KeSuspendThread and KeResumeThread report. A resume that is held back until its maker waits is
+  noted at the resumed thread: two threads that resume it wake it once, not twice.
+- Such a resume also takes effect when a new priority changes who ranks above whom. Before, a
+  thread that raised its worker above itself and then polled for the result waited for ever.
+- It no longer takes effect at a wait that is satisfied at once, at a poll, or at a read or write
+  on an asynchronous handle: the console switches nobody there.
+- A thread's place in the table is freed when it ends. There are 128; a title that starts a
+  thread for every load ran out of them, and early wakes were lost again.
+USB:
+- Sonic Riders' driver gives the pad 50 ms and then cancels the request. On a busy PC the finished
+  request could still be on its way (its interrupt or DPC runs on another host thread), arrived
+  inside the cancel, and the driver, which has no case for that, followed a wild pointer. On the
+  console interrupts and DPCs come before any time-out is noticed. So before a wait times out, the
+  controller makes the pass it owes, and its interrupt and the queued DPCs run.
+- The controller thread logs its first interrupts after it has let go of the one-CPU gate, not before.
+- HcInterruptStatus is changed atomically: the controller sets bits while the driver clears others.
+
+diff --git a/src/kernel/kernel.h b/src/kernel/kernel.h
+index 35da469..4005437 100644
+--- a/src/kernel/kernel.h
++++ b/src/kernel/kernel.h
+@@ -800,13 +800,32 @@ void      xbox_GuestThreadPin(const char *role);
+  * priority 0, nothing kept from an earlier thread with the same host id
+  * (kernel_thread.c). */
+ void      xbox_GuestThreadInit(HANDLE thread);
++/* ... the title created it suspended (its suspend count is 1); the calling
++ * guest thread ends (its last resumes take effect, its slot is free). */
++void      xbox_GuestThreadHeld(HANDLE thread);
++void      xbox_GuestThreadDone(void);
+ 
+ /* The calling guest thread is about to wait, or ends: the resumes it made of
+  * lower-priority threads take effect now (kernel_thread.c). */
+ void      xbox_GuestThreadResumesDue(void);
+-/* Can this kernel call block the caller? (kernel_guest_cpu.c) */
++/* Does the caller give up the CPU at this kernel call? The waits, the sleep
++ * and the self-suspend aren't among them: they find out for themselves
++ * whether they really wait. (kernel_guest_cpu.c) */
+ int       xbox_OrdinalMayBlock(uint32_t ordinal);
+ 
++/* A device model that runs on a host thread of its own can be late; the
++ * console's devices never were. mark() is a number that changes with every
++ * pass the model makes over the title's requests. catch_up(mark) makes the
++ * pass a late model still owes since that mark, on the calling thread, and
++ * returns 1 while the device has its interrupt line up. (kernel_hal.c) */
++void      xbox_SetDeviceCatchUp(int line, unsigned (*mark)(void),
++                                int (*catch_up)(unsigned mark));
++unsigned  xbox_DevicesMark(void);
++/* The calling guest thread's timed wait has run out: what the devices would
++ * have done by now is done, interrupts and DPCs included. 1 when something
++ * ran, so the wait must look once more. */
++int       xbox_DevicesCatchUp(unsigned mark);
++
+ /* The guest CPU (kernel_guest_cpu.c, RECOMP_GUEST_LOCK=1): one guest thread
+  * runs guest code at a time, as on the console. A guest thread joins before
+  * its first guest instruction and parts at its end; the kernel thunk
+diff --git a/src/kernel/kernel_bridge.c b/src/kernel/kernel_bridge.c
+index 2f733f9..697d0ac 100644
+--- a/src/kernel/kernel_bridge.c
++++ b/src/kernel/kernel_bridge.c
+@@ -752,7 +752,7 @@ static DWORD WINAPI bridge_thread_main(LPVOID param)
+     xbox_GuestThreadPin("guest-worker");
+     guest_cpu_join();
+     bridge_run_thread_inline(fn, ctx1, ctx2);
+-    xbox_GuestThreadResumesDue();   /* it returned: its last resumes count too */
++    xbox_GuestThreadDone();
+     guest_cpu_part();
+ 
+     fprintf(stderr, "  [KERNEL] worker thread returned (eax=0x%08X)\n", g_eax);
+@@ -787,7 +787,9 @@ static HANDLE bridge_spawn_thread(recomp_func_t fn, uint32_t ctx1,
+     th = CreateThread(NULL, 0, bridge_thread_main, s, CREATE_SUSPENDED, NULL);
+     if (th) {
+         xbox_GuestThreadInit(th);
+-        if (!suspended)
++        if (suspended)
++            xbox_GuestThreadHeld(th);
++        else
+             ResumeThread(th);
+     }
+     if (!th) free(s);
+@@ -2506,6 +2508,7 @@ static void bridge_PsTerminateSystemThread(void)
+         /* The normal exit for a worker, and therefore the one that has to
+          * return the stack -- ExitThread never comes back to bridge_thread_main
+          * to do it. */
++        xbox_GuestThreadDone();
+         xbox_FreeThreadStack(g_thread_stack_top);
+         g_thread_stack_top = 0;
+         thobj_exit(g_thread_obj_va, exit_status);
+@@ -8594,27 +8597,29 @@ static void bridge_KeResetEvent(void)
+ /* --- KeResumeThread (ordinal 140, 1 arg = 4 bytes) --- */
+ static void bridge_KeResumeThread(void)
+ {
+-    HANDLE hThread = bridge_resolve_handle(STACK_ARG(0));
+-    if (!hThread)
+-        hThread = XBOX_TO_NATIVE(STACK_ARG(0));
++    /* A PKTHREAD, as in KeSetBasePriorityThread; the count is kept in one
++     * place for these and the Nt calls (kernel_thread.c). */
++    HANDLE hThread = bridge_thread_host(STACK_ARG(0));
++    ULONG previous = 0;
+ 
++    if (!hThread)
++        hThread = bridge_resolve_handle(STACK_ARG(0));
+     if (hThread)
+-        g_eax = (uint32_t)ResumeThread(hThread);
+-    else
+-        g_eax = 0;
++        xbox_NtResumeThread(hThread, &previous);
++    g_eax = previous;
+ }
+ 
+ /* --- KeSuspendThread (ordinal 152, 1 arg = 4 bytes) --- */
+ static void bridge_KeSuspendThread(void)
+ {
+-    HANDLE hThread = bridge_resolve_handle(STACK_ARG(0));
+-    if (!hThread)
+-        hThread = XBOX_TO_NATIVE(STACK_ARG(0));
++    HANDLE hThread = bridge_thread_host(STACK_ARG(0));
++    ULONG previous = 0;
+ 
++    if (!hThread)
++        hThread = bridge_resolve_handle(STACK_ARG(0));
+     if (hThread)
+-        g_eax = (uint32_t)SuspendThread(hThread);
+-    else
+-        g_eax = 0;
++        xbox_NtSuspendThread(hThread, &previous);
++    g_eax = previous;
+ }
+ 
+ /* --- KeAlertResumeThread (ordinal 92, 1 arg = 4 bytes) --- */
+@@ -10899,7 +10904,10 @@ static void kernel_thunk_dispatch(void)
+                        ? g_slot_ordinals[slot] : 0;
+     int held;
+ 
+-    if (xbox_OrdinalMayBlock(ordinal))
++    /* A read or write on an asynchronous handle only queues the transfer on
++     * the console, and the caller goes on. */
++    if (xbox_OrdinalMayBlock(ordinal)
++        && !((ordinal == 219 || ordinal == 236) && bridge_handle_is_async(STACK_ARG(0))))
+         xbox_GuestThreadResumesDue();
+     held = xbox_GuestCpuRelease(XBOX_GUEST_CPU_KERNEL, ordinal);
+     kernel_thunk_dispatch_body();
+diff --git a/src/kernel/kernel_guest_cpu.c b/src/kernel/kernel_guest_cpu.c
+index 90ba2d5..5253fd9 100644
+--- a/src/kernel/kernel_guest_cpu.c
++++ b/src/kernel/kernel_guest_cpu.c
+@@ -327,12 +327,24 @@ static int ordinal_may_block(uint32_t ordinal)
+ /* ── The entry points (kernel.h) ─────────────────────────── */
+ 
+ /* The calls at which a waiting thread's turn comes, for kernel_thread.c's kept
+- * resumes: those above, a yield, and the thread's end. */
++ * resumes: a yield, the thread's end, and those above that wait for a disc or
++ * disk on the console, however fast they are here. The others above do it
++ * themselves, once they know that they wait: a wait that is satisfied at
++ * once, or a poll, switches nobody. */
+ int xbox_OrdinalMayBlock(uint32_t ordinal)
+ {
+-    return ordinal == 238 /* NtYieldExecution */
+-        || ordinal == 258 /* PsTerminateSystemThread */
+-        || ordinal_may_block(ordinal);
++    switch (ordinal) {
++    case 238:                           /* NtYieldExecution */
++    case 258:                           /* PsTerminateSystemThread */
++        return 1;
++    case 99:                            /* KeDelayExecutionThread */
++    case 158: case 159:                 /* KeWaitFor{Multiple,Single}Object(s) */
++    case 230: case 231:                 /* NtSignalAndWait..., NtSuspendThread */
++    case 233: case 234: case 235:       /* NtWaitFor{Single,SingleEx,MultipleEx} */
++        return 0;
++    default:
++        return ordinal_may_block(ordinal);
++    }
+ }
+ 
+ void xbox_GuestCpuJoin(void)
+diff --git a/src/kernel/kernel_hal.c b/src/kernel/kernel_hal.c
+index 45d548c..fcbafcf 100644
+--- a/src/kernel/kernel_hal.c
++++ b/src/kernel/kernel_hal.c
+@@ -668,6 +668,62 @@ static void irq_release_point(void)
+     gate_leave_raw();
+ }
+ 
++/* The devices on host threads of their own, and a title's time-outs: see
++ * guest_wait (kernel_sync.c). One model has something to catch up on, the USB
++ * controller: nothing else here answers a request the title waits for. */
++static int s_late_line = -1;
++static unsigned (*s_late_mark)(void);
++static int (*volatile s_late_catch_up)(unsigned mark);
++
++void xbox_SetDeviceCatchUp(int line, unsigned (*mark)(void), int (*catch_up)(unsigned mark))
++{
++    s_late_line = line;
++    s_late_mark = mark;
++    s_late_catch_up = catch_up;
++}
++
++unsigned xbox_DevicesMark(void)
++{
++    return s_late_catch_up ? s_late_mark() : 0;
++}
++
++/* The device makes the pass it owes, its interrupt runs here, and then the
++ * DPCs, on this thread and under the gate: exactly what happens at a guest
++ * thread's safe points. Nothing depends on the late threads: where one of
++ * them is in the middle of it, the gate (and the model's own lock) wait for
++ * it to finish. A few rounds, as a done queue the driver hasn't taken yet
++ * must be taken before the next pass. */
++int xbox_DevicesCatchUp(unsigned mark)
++{
++    int round, ran = 0;
++
++    if (!xbox_IrqSafePointsOn() || !xbox_DpcOnRaise() || !t_guest_thread
++        || t_gate_depth || t_in_dpc || t_in_isr || g_current_irql >= DISPATCH_LEVEL)
++        return 0;
++    for (round = 0; round < 4; round++) {
++        int busy = 0;
++        if (s_late_catch_up && s_late_catch_up(mark)) {
++            s_irq_post_ns[s_late_line] = xbox_HostNowNs();
++            InterlockedOr(&s_irq_pending, 1L << s_late_line);
++            busy = 1;
++        }
++        /* The queue before the owner: a DPC leaves the queue only after its
++         * thread has become the owner. */
++        if (InterlockedCompareExchange(&s_irq_pending, 0, 0) || xbox_DpcPending())
++            busy = 1;
++        if (!busy && (round || !xbox_DispatchGateOwner()))
++            break;
++        gate_enter();
++        irq_run_pending();
++        dpc_run_here();
++        gate_leave_raw();
++        ran = 1;
++    }
++    if (ran)
++        irq_release_point();
++    return ran;
++}
++
+ static void irql_release_due(void)
+ {
+     t_release_due = 0;
+diff --git a/src/kernel/kernel_rtl.c b/src/kernel/kernel_rtl.c
+index a9853dd..26a3a67 100644
+--- a/src/kernel/kernel_rtl.c
++++ b/src/kernel/kernel_rtl.c
+@@ -608,6 +608,7 @@ VOID __stdcall xbox_RtlEnterCriticalSection(PRTL_CRITICAL_SECTION CriticalSectio
+                     return;
+                 }
+                 HANDLE sem = xbox_cs_sem(gva, 1);
++                xbox_GuestCpuBlocked();     /* as on the shadow path below */
+                 if (sem) {
+                     WaitForSingleObject(sem, INFINITE);
+                     *owner = me;
+diff --git a/src/kernel/kernel_sync.c b/src/kernel/kernel_sync.c
+index 2df1169..0e498d2 100644
+--- a/src/kernel/kernel_sync.c
++++ b/src/kernel/kernel_sync.c
+@@ -224,6 +224,43 @@ static void wait_log(const char *who, HANDLE h, DWORD ms, DWORD result,
+             (unsigned long)ms, (unsigned long)result, (unsigned long long)waited);
+ }
+ 
++/*
++ * Every wait of the title goes through here. (RecompArch patch)
++ *
++ * Two things the console does in the same order each time, and a host that
++ * runs devices and threads side by side doesn't:
++ *  - A wait that is satisfied at once, or a poll, doesn't switch threads. Only
++ *    one that really waits gives a lower thread its turn, and with it the
++ *    resumes this thread made (kernel_thread.c).
++ *  - A time-out comes from the clock interrupt, and what a device did before
++ *    it has been delivered by then: interrupts and DPCs run before any thread
++ *    does. Here the device models and the DPCs have host threads of their own,
++ *    which a busy PC can hold up for longer than the title waits. Sonic
++ *    Riders' USB driver gives the pad 50 ms, many times what it needs, and
++ *    then cancels the request; its cancel has no case for a request whose
++ *    completion is still on its way, because on the console there is none,
++ *    and follows a wild pointer. So before a time-out is reported, the
++ *    devices catch up, and the objects are looked at once more.
++ */
++static DWORD guest_wait(DWORD n, const HANDLE *h, BOOL all, DWORD ms, BOOL alertable)
++{
++    DWORD r;
++    unsigned mark;
++
++    r = n == 1 ? WaitForSingleObjectEx(h[0], 0, alertable)
++               : WaitForMultipleObjectsEx(n, h, all, 0, alertable);
++    if (r != WAIT_TIMEOUT || !ms)
++        return r;
++    xbox_GuestThreadResumesDue();
++    mark = xbox_DevicesMark();
++    r = n == 1 ? WaitForSingleObjectEx(h[0], ms, alertable)
++               : WaitForMultipleObjectsEx(n, h, all, ms, alertable);
++    if (r == WAIT_TIMEOUT && xbox_DevicesCatchUp(mark))
++        r = n == 1 ? WaitForSingleObjectEx(h[0], 0, alertable)
++                   : WaitForMultipleObjectsEx(n, h, all, 0, alertable);
++    return r;
++}
++
+ NTSTATUS __stdcall xbox_NtWaitForSingleObject(
+     HANDLE Handle,
+     BOOLEAN Alertable,
+@@ -231,7 +268,7 @@ NTSTATUS __stdcall xbox_NtWaitForSingleObject(
+ {
+     DWORD ms = xbox_nt_timeout_to_ms(Timeout);
+     ULONGLONG t0 = wait_log_on() ? GetTickCount64() : 0;
+-    DWORD result = WaitForSingleObjectEx(Handle, ms, Alertable);
++    DWORD result = guest_wait(1, &Handle, FALSE, ms, Alertable);
+     if (wait_log_on())
+         wait_log("NtWaitForSingleObject", Handle, ms, result, t0);
+     return xbox_wait_result_to_ntstatus(result, 1);
+@@ -254,7 +291,7 @@ NTSTATUS __stdcall xbox_NtWaitForSingleObjectEx(
+     (void)WaitMode;
+ 
+     ULONGLONG t0 = wait_log_on() ? GetTickCount64() : 0;
+-    result = WaitForSingleObjectEx(Handle, ms, Alertable);
++    result = guest_wait(1, &Handle, FALSE, ms, Alertable);
+     if (wait_log_on())
+         wait_log("NtWaitForSingleObjectEx", Handle, ms, result, t0);
+     return xbox_wait_result_to_ntstatus(result, 1);
+@@ -274,7 +311,7 @@ NTSTATUS __stdcall xbox_NtWaitForMultipleObjectsEx(
+     /* WaitType: 0 = WaitAll, 1 = WaitAny (matches NT definitions) */
+     bWaitAll = (WaitType == 0) ? TRUE : FALSE;
+ 
+-    result = WaitForMultipleObjectsEx(Count, Handles, bWaitAll, ms, Alertable);
++    result = guest_wait(Count, Handles, bWaitAll, ms, Alertable);
+     return xbox_wait_result_to_ntstatus(result, Count);
+ }
+ 
+@@ -302,7 +339,7 @@ NTSTATUS __stdcall xbox_KeWaitForSingleObject(
+     HANDLE hObject = (HANDLE)Object;
+     DWORD ms = xbox_nt_timeout_to_ms(Timeout);
+     ULONGLONG t0 = wait_log_on() ? GetTickCount64() : 0;
+-    DWORD result = WaitForSingleObjectEx(hObject, ms, Alertable);
++    DWORD result = guest_wait(1, &hObject, FALSE, ms, Alertable);
+     if (wait_log_on())
+         wait_log("KeWaitForSingleObject", hObject, ms, result, t0);
+     return xbox_wait_result_to_ntstatus(result, 1);
+@@ -326,8 +363,7 @@ NTSTATUS __stdcall xbox_KeWaitForMultipleObjects(
+     DWORD ms = xbox_nt_timeout_to_ms(Timeout);
+ 
+     /* Objects[] is an array of PVOID which we treat as HANDLE[] */
+-    DWORD result = WaitForMultipleObjectsEx(Count, (HANDLE*)Objects,
+-                                            bWaitAll, ms, Alertable);
++    DWORD result = guest_wait(Count, (const HANDLE *)Objects, bWaitAll, ms, Alertable);
+     return xbox_wait_result_to_ntstatus(result, Count);
+ }
+ 
+diff --git a/src/kernel/kernel_thread.c b/src/kernel/kernel_thread.c
+index 57b3c66..e4bb5e0 100644
+--- a/src/kernel/kernel_thread.c
++++ b/src/kernel/kernel_thread.c
+@@ -175,6 +175,7 @@ NTSTATUS __stdcall xbox_KeDelayExecutionThread(
+ 
+     if (Interval->QuadPart == 0) {
+         /* Zero interval = yield the thread's time slice */
++        xbox_GuestThreadResumesDue();
+         SwitchToThread();
+         return STATUS_SUCCESS;
+     }
+@@ -196,6 +197,7 @@ NTSTATUS __stdcall xbox_KeDelayExecutionThread(
+         ms = (DWORD)(diff / 10000);
+     }
+ 
++    xbox_GuestThreadResumesDue();
+     if (Alertable) {
+         DWORD result = SleepEx(ms, TRUE);
+         if (result == WAIT_IO_COMPLETION)
+@@ -291,40 +293,67 @@ static int guest_priority_to_host(LONG increment)
+     else                        return THREAD_PRIORITY_TIME_CRITICAL;
+ }
+ 
+-/* What is kept about a guest thread, by its host thread id: its priority as
+- * the title set it, and its self-suspend (xbox_NtSuspendThread below). */
++/* What is kept about a guest thread, by its host thread id: its priority and
++ * its suspend count as the title set them, and how it is being held.
++ *
++ * The count is the console's: a thread runs while it is 0, a suspend adds one
++ * and a resume takes one off. What holds the host thread meanwhile is either
++ * its own wait on sem (it suspended itself: parked) or the host's suspend
++ * (another thread did, or it was created suspended: host_held). */
+ #define GUEST_THREAD_SLOTS 128
+ static struct {
+-    DWORD tid;
++    DWORD tid;          /* 0: free */
+     LONG priority;
++    ULONG count;
++    int parked, host_held;
+     HANDLE sem;
+-    int parked;
+-    int has_parked;     /* it has parked itself at least once */
+-    LONG pending;
++    int has_parked;     /* it has suspended itself at least once */
++    LONG pending;       /* wakes that came before it suspended itself */
++    DWORD kept_by;      /* its count is 0, but it is held until this thread waits */
++    unsigned kept_seq;  /* ... the order of such resumes */
++    HANDLE kept_handle; /* ... and what to resume it with, when host_held */
+ } s_thread[GUEST_THREAD_SLOTS];
+ static SRWLOCK s_thread_lock = SRWLOCK_INIT;
++static unsigned s_kept_seq;
+ 
+ /* The slot of a thread id, made when asked (under s_thread_lock); -1 when
+- * full. (Slots aren't freed when a thread ends: 128 covers a title's threads,
+- * and xbox_GuestThreadInit clears one whose id the host uses again.) */
++ * there is none. A guest thread's slot is freed when it ends
++ * (xbox_GuestThreadDone). */
+ static int thread_slot(DWORD tid, int make)
+ {
+     int i, free_i = -1;
++    HANDLE sem;
++
++    if (!tid) return -1;
+     for (i = 0; i < GUEST_THREAD_SLOTS; i++) {
+         if (s_thread[i].tid == tid) return i;
+         if (!s_thread[i].tid && free_i < 0) free_i = i;
+     }
+-    if (!make || free_i < 0) return -1;
++    if (!make) return -1;
++    if (free_i < 0) {
++        static int said;
++        if (!said) {
++            said = 1;
++            fprintf(stderr, "  [KERNEL] more than %d guest threads at once: the others' priorities"
++                            " and early wakes are not kept\n", GUEST_THREAD_SLOTS);
++            fflush(stderr);
++        }
++        return -1;
++    }
++    sem = s_thread[free_i].sem;
++    memset(&s_thread[free_i], 0, sizeof s_thread[free_i]);
+     s_thread[free_i].tid = tid;
+-    s_thread[free_i].priority = 0;
+-    s_thread[free_i].parked = 0;
+-    s_thread[free_i].has_parked = 0;
+-    s_thread[free_i].pending = 0;
+-    if (!s_thread[free_i].sem)
+-        s_thread[free_i].sem = CreateSemaphoreA(NULL, 0, 0x7FFFFFFF, NULL);
++    s_thread[free_i].sem = sem ? sem : CreateSemaphoreA(NULL, 0, 0x7FFFFFFF, NULL);
+     return free_i;
+ }
+ 
++/* The slot of a thread the title names. One that has ended gets none: nobody
++ * would free it. */
++static int thread_slot_of(HANDLE thread)
++{
++    return thread_slot(GetThreadId(thread), WaitForSingleObject(thread, 0) == WAIT_TIMEOUT);
++}
++
+ /* The guest priority of a host thread id (under s_thread_lock); 0, a new
+  * thread's, when nothing is known about it. */
+ static LONG guest_priority_of(DWORD tid)
+@@ -333,6 +362,30 @@ static LONG guest_priority_of(DWORD tid)
+     return s >= 0 ? s_thread[s].priority : 0;
+ }
+ 
++/* Nobody holds the thread's resume back any more (under s_thread_lock). */
++static void forget_kept(int s)
++{
++    s_thread[s].kept_by = 0;
++    if (s_thread[s].kept_handle)
++        CloseHandle(s_thread[s].kept_handle);
++    s_thread[s].kept_handle = NULL;
++}
++
++/* A thread whose count has reached 0 runs on (under s_thread_lock). thread: a
++ * handle of it, NULL for the one kept with its resume. */
++static void let_run(int s, HANDLE thread)
++{
++    if (s_thread[s].host_held) {
++        s_thread[s].host_held = 0;
++        ResumeThread(thread ? thread : s_thread[s].kept_handle);
++    }
++    if (s_thread[s].parked) {
++        s_thread[s].parked = 0;
++        ReleaseSemaphore(s_thread[s].sem, 1, NULL);
++    }
++    forget_kept(s);
++}
++
+ /* A new guest thread: priority 0, not parked, no wake kept from an earlier
+  * thread with the same id. Its creator calls this before the thread runs and
+  * before the title has its handle, so no priority set later is undone. */
+@@ -341,17 +394,47 @@ void xbox_GuestThreadInit(HANDLE thread)
+     int s;
+ 
+     AcquireSRWLockExclusive(&s_thread_lock);
+-    s = thread_slot(GetThreadId(thread), 1);
++    s = thread_slot(GetThreadId(thread), 0);
+     if (s >= 0) {
+-        s_thread[s].priority = 0;
+-        s_thread[s].parked = 0;
+-        s_thread[s].has_parked = 0;
+-        s_thread[s].pending = 0;
++        forget_kept(s);
++        s_thread[s].tid = 0;
+     }
++    thread_slot(GetThreadId(thread), 1);
+     ReleaseSRWLockExclusive(&s_thread_lock);
+     SetThreadPriority(thread, guest_priority_to_host(0));
+ }
+ 
++/* The title created it suspended: the host holds it, and its count is 1. */
++void xbox_GuestThreadHeld(HANDLE thread)
++{
++    int s;
++
++    AcquireSRWLockExclusive(&s_thread_lock);
++    s = thread_slot(GetThreadId(thread), 1);
++    if (s >= 0) {
++        s_thread[s].count = 1;
++        s_thread[s].host_held = 1;
++    }
++    ReleaseSRWLockExclusive(&s_thread_lock);
++}
++
++/* The calling guest thread ends: what it resumed runs on, and its slot is
++ * free for a later thread. (Without that a title that starts a thread for
++ * every load ran out of slots, and from then on lost early wakes again.) */
++void xbox_GuestThreadDone(void)
++{
++    int s;
++
++    xbox_GuestThreadResumesDue();
++    AcquireSRWLockExclusive(&s_thread_lock);
++    s = thread_slot(GetCurrentThreadId(), 0);
++    if (s >= 0) {
++        forget_kept(s);
++        s_thread[s].tid = 0;
++    }
++    ReleaseSRWLockExclusive(&s_thread_lock);
++}
++
+ /* Thread is the *resolved host handle* for the guest thread object, not the
+  * object itself: the Xbox API takes a PKTHREAD, and the bridge turns it into a
+  * handle (thobj_handle_from_object) before calling here, because a KTHREAD
+@@ -365,12 +448,20 @@ LONG __stdcall xbox_KeSetBasePriorityThread(PVOID Thread, LONG Increment)
+     int s;
+ 
+     AcquireSRWLockExclusive(&s_thread_lock);
+-    s = thread_slot(GetThreadId(hThread), 1);
++    s = thread_slot_of(hThread);
+     if (s >= 0) {
+         previous = s_thread[s].priority;
+         s_thread[s].priority = Increment;
+     }
+     SetThreadPriority(hThread, host);
++    /* The order has changed. A resume is kept only while the thread that made
++     * it ranks above the resumed one; where that is no longer so, the console
++     * switches here (or, between equals, at the next tick), not when the
++     * resumer next waits: it may never wait, but poll for the other's work. */
++    for (s = 0; s < GUEST_THREAD_SLOTS; s++)
++        if (s_thread[s].tid && s_thread[s].kept_by
++            && s_thread[s].priority >= guest_priority_of(s_thread[s].kept_by))
++            let_run(s, NULL);
+     ReleaseSRWLockExclusive(&s_thread_lock);
+ 
+     xbox_log(XBOX_LOG_DEBUG, XBOX_LOG_THREAD,
+@@ -485,60 +576,69 @@ NTSTATUS __stdcall xbox_NtDuplicateObject(
+  * suspended does nothing, the worker then parks for good, and loading never
+  * ends (the first loading screen, or a race's, stayed black at 60 fps).
+  *
+- * Threads suspended by another thread, or created suspended, still use
+- * SuspendThread/ResumeThread: a resume tries the host first, and only when
+- * the host says the thread wasn't suspended does it wake a parked thread or
+- * keep the wake for its next self-park.
++ * Threads suspended by another thread, or created suspended, are held by the
++ * host (SuspendThread); the count the title sees is kept in s_thread for both.
+  */
+ static int is_current_thread(HANDLE h)
+ {
+     return h == (HANDLE)(LONG_PTR)-2 || GetThreadId(h) == GetCurrentThreadId();
+ }
+ 
++#define XBOX_MAXIMUM_SUSPEND_COUNT 127
++#define XBOX_STATUS_SUSPEND_COUNT_EXCEEDED ((NTSTATUS)0xC000004AL)
++
+ NTSTATUS __stdcall xbox_NtSuspendThread(
+     HANDLE ThreadHandle,
+     PULONG PreviousSuspendCount)
+ {
++    int self = is_current_thread(ThreadHandle), s;
++    HANDLE sem = NULL;
+     DWORD prev;
+ 
+-    xbox_GuestThreadResumesDue();   /* (this may block, and a resume came first) */
++    if (self)
++        xbox_GuestThreadResumesDue();   /* it stops here, and a resume came first */
+ 
+-    if (is_current_thread(ThreadHandle)) {
+-        int s;
+-        HANDLE sem = NULL;
+-        AcquireSRWLockExclusive(&s_thread_lock);
+-        s = thread_slot(GetCurrentThreadId(), 1);
+-        if (s >= 0) {
++    AcquireSRWLockExclusive(&s_thread_lock);
++    s = self ? thread_slot(GetCurrentThreadId(), 1) : thread_slot_of(ThreadHandle);
++    if (s >= 0) {
++        prev = s_thread[s].count;
++        if (prev >= XBOX_MAXIMUM_SUSPEND_COUNT) {
++            ReleaseSRWLockExclusive(&s_thread_lock);
++            return XBOX_STATUS_SUSPEND_COUNT_EXCEEDED;
++        }
++        if (self) {
+             s_thread[s].has_parked = 1;
+             if (s_thread[s].pending > 0) {
+                 s_thread[s].pending--;          /* woken before parking: go on */
+             } else {
++                s_thread[s].count = prev + 1;
+                 s_thread[s].parked = 1;
+                 sem = s_thread[s].sem;
+             }
++        } else if (s_thread[s].kept_by) {
++            /* Resumed, but it hasn't had the CPU since: it stays where it is. */
++            forget_kept(s);
++            s_thread[s].count = 1;
++        } else if (prev) {
++            s_thread[s].count = prev + 1;       /* held already */
++        } else if (SuspendThread(ThreadHandle) == (DWORD)-1) {
++            ReleaseSRWLockExclusive(&s_thread_lock);
++            goto failed;
++        } else {
++            s_thread[s].count = 1;
++            s_thread[s].host_held = 1;
+         }
+         ReleaseSRWLockExclusive(&s_thread_lock);
+-        if (s >= 0) {
+-            if (sem)
+-                WaitForSingleObject(sem, INFINITE);
+-            if (PreviousSuspendCount)
+-                *PreviousSuspendCount = 0;
+-            return STATUS_SUCCESS;
+-        }
+-        /* (no slot left: the host's own suspend, as before) */
+-    }
+-
+-    /*
+-     * SuspendThread returns the previous suspend count, or (DWORD)-1 on
+-     * failure. The Xbox call reports that count through an out-parameter, so
+-     * the two are not interchangeable: -1 must become an error status rather
+-     * than a suspend count of 0xFFFFFFFF.
+-     */
+-    prev = SuspendThread(ThreadHandle);
+-    if (prev == (DWORD)-1) {
+-        xbox_log(XBOX_LOG_ERROR, XBOX_LOG_THREAD,
+-            "NtSuspendThread: SuspendThread failed (error %u)", GetLastError());
+-        return STATUS_UNSUCCESSFUL;
++        if (sem)
++            WaitForSingleObject(sem, INFINITE);
++    } else {
++        /* No slot left, or it has ended: the host's own suspend. That returns
++         * the count before, or (DWORD)-1 on failure, which must become an
++         * error status rather than a suspend count of 0xFFFFFFFF. */
++        ReleaseSRWLockExclusive(&s_thread_lock);
++        prev = SuspendThread(ThreadHandle);
++        if (prev == (DWORD)-1)
++            goto failed;
+     }
+ 
+     if (PreviousSuspendCount)
+@@ -548,56 +648,11 @@ NTSTATUS __stdcall xbox_NtSuspendThread(
+         "NtSuspendThread: thread=%p previous_count=%u", ThreadHandle, prev);
+ 
+     return STATUS_SUCCESS;
+-}
+-
+-/* The resume itself, by a thread of guest priority waker. The count before
+- * it, or (DWORD)-1. */
+-static DWORD resume_now(HANDLE ThreadHandle, LONG waker)
+-{
+-    DWORD prev;
+ 
+-    /* Mirror of NtSuspendThread: (DWORD)-1 is failure, not a count. */
+-    AcquireSRWLockExclusive(&s_thread_lock);
+-    prev = ResumeThread(ThreadHandle);
+-    if (prev == (DWORD)-1) {
+-        ReleaseSRWLockExclusive(&s_thread_lock);
+-        xbox_log(XBOX_LOG_ERROR, XBOX_LOG_THREAD,
+-            "NtResumeThread: ResumeThread failed (error %u)", GetLastError());
+-        return (DWORD)-1;
+-    }
+-    if (prev == 0) {
+-        /* not suspended by the host: wake its self-park, or keep the wake
+-         * for when it parks (see xbox_NtSuspendThread) */
+-        int s = thread_slot(GetThreadId(ThreadHandle), 1);
+-        if (s >= 0) {
+-            if (s_thread[s].parked) {
+-                s_thread[s].parked = 0;
+-                ReleaseSemaphore(s_thread[s].sem, 1, NULL);
+-                prev = 1;                     /* it was suspended, by itself */
+-            } else if (s_thread[s].priority > waker) {
+-                /* Only a thread that outranks the waker: on the Xbox's one CPU
+-                 * a higher-priority thread that hasn't parked yet would still
+-                 * be running, so the waker couldn't be here yet -- this wake is
+-                 * one the hardware would have delivered to the parked thread.
+-                 * A resume of an equal or lower one that is busy is lost there
+-                 * too, and titles count on that: Sonic Riders kicks its busy
+-                 * decompressor, and keeping that wake ran it on data not yet
+-                 * read (a crash in 0x000324FB). */
+-                s_thread[s].pending++;
+-            } else if (!s_thread[s].has_parked) {
+-                /* A lower one still on its way to its first park isn't busy:
+-                 * the console ran it that far the first time its creator
+-                 * waited, so there it was parked by now. One wake is kept,
+-                 * however many come: more resumes of a thread that is awake
+-                 * change nothing. (The resume that starts a thread created
+-                 * suspended is not such a wake: the host's own suspend count
+-                 * took it, above.) */
+-                s_thread[s].pending = 1;
+-            }
+-        }
+-    }
+-    ReleaseSRWLockExclusive(&s_thread_lock);
+-    return prev;
++failed:
++    xbox_log(XBOX_LOG_ERROR, XBOX_LOG_THREAD,
++        "NtSuspendThread: SuspendThread failed (error %u)", GetLastError());
++    return STATUS_UNSUCCESSFUL;
+ }
+ 
+ /*
+@@ -610,49 +665,35 @@ static DWORD resume_now(HANDLE ThreadHandle, LONG waker)
+  * The host's priorities alone don't promise that order: the resumer can stop
+  * for reasons the title doesn't know (the log's pipe, another program on the
+  * core), Windows lifts a thread that has starved for seconds above all others
+- * for a moment, and raises may not be granted at all. So the resume is kept
+- * with the resumer, and done when it is about to wait: at the kernel calls
+- * that can block (kernel_thunk_dispatch), or when it ends.
++ * for a moment, and raises may not be granted at all. So the title sees the
++ * resume at once (the count is 0, and a second resume finds a thread that is
++ * awake), but the thread is held until the resumer gives up the CPU: where a
++ * call really waits (kernel_sync.c, the sleep above, a contended critical
++ * section, a file call), yields, suspends itself or ends; or until a new
++ * priority changes who ranks above whom.
+  */
+-#define KEPT_RESUMES 16
+-static XBOX_THREAD_LOCAL struct { HANDLE thread; LONG waker; } t_kept[KEPT_RESUMES];
+-static XBOX_THREAD_LOCAL int t_kept_n;
++static XBOX_THREAD_LOCAL int t_keeps;    /* it has kept some since it last waited */
+ 
+ void xbox_GuestThreadResumesDue(void)
+ {
+-    int i, n = t_kept_n;
++    DWORD me;
+ 
+-    t_kept_n = 0;
+-    for (i = 0; i < n; i++) {
+-        resume_now(t_kept[i].thread, t_kept[i].waker);
+-        CloseHandle(t_kept[i].thread);
+-    }
+-}
+-
+-/* 1 when the resume is kept for later (its count before it in *prev). */
+-static int keep_resume(HANDLE ThreadHandle, LONG *waker, DWORD *prev)
+-{
+-    HANDLE own;
+-    int s, me, lower = 0;
+-
+-    AcquireSRWLockShared(&s_thread_lock);
+-    me = thread_slot(GetCurrentThreadId(), 0);
+-    s = thread_slot(GetThreadId(ThreadHandle), 0);
+-    *waker = me >= 0 ? s_thread[me].priority : 0;
+-    if (me >= 0 && s >= 0 && s_thread[s].priority < *waker) {
+-        lower = 1;
+-        *prev = s_thread[s].parked ? 1 : 0;
++    if (!t_keeps)
++        return;
++    t_keeps = 0;
++    me = GetCurrentThreadId();
++    AcquireSRWLockExclusive(&s_thread_lock);
++    for (;;) {
++        int i, first = -1;
++        for (i = 0; i < GUEST_THREAD_SLOTS; i++)
++            if (s_thread[i].tid && s_thread[i].kept_by == me
++                && (first < 0 || (int)(s_thread[i].kept_seq - s_thread[first].kept_seq) < 0))
++                first = i;
++        if (first < 0)
++            break;
++        let_run(first, NULL);
+     }
+-    ReleaseSRWLockShared(&s_thread_lock);
+-    /* (its own handle: the title may close the one it used before then) */
+-    if (!lower || t_kept_n == KEPT_RESUMES
+-        || !DuplicateHandle(GetCurrentProcess(), ThreadHandle, GetCurrentProcess(),
+-                            &own, 0, FALSE, DUPLICATE_SAME_ACCESS))
+-        return 0;
+-    t_kept[t_kept_n].thread = own;
+-    t_kept[t_kept_n].waker = *waker;
+-    t_kept_n++;
+-    return 1;
++    ReleaseSRWLockExclusive(&s_thread_lock);
+ }
+ 
+ NTSTATUS __stdcall xbox_NtResumeThread(
+@@ -660,12 +701,63 @@ NTSTATUS __stdcall xbox_NtResumeThread(
+     PULONG PreviousSuspendCount)
+ {
+     DWORD prev;
+-    LONG waker;
++    int s, me;
+ 
+-    if (!keep_resume(ThreadHandle, &waker, &prev)) {
+-        prev = resume_now(ThreadHandle, waker);
+-        if (prev == (DWORD)-1)
++    AcquireSRWLockExclusive(&s_thread_lock);
++    me = thread_slot(GetCurrentThreadId(), 0);
++    s = thread_slot_of(ThreadHandle);
++    if (s < 0) {
++        /* (DWORD)-1 is failure, not a count, as in NtSuspendThread */
++        ReleaseSRWLockExclusive(&s_thread_lock);
++        prev = ResumeThread(ThreadHandle);
++        if (prev == (DWORD)-1) {
++            xbox_log(XBOX_LOG_ERROR, XBOX_LOG_THREAD,
++                "NtResumeThread: ResumeThread failed (error %u)", GetLastError());
+             return STATUS_UNSUCCESSFUL;
++        }
++    } else {
++        LONG waker = me >= 0 ? s_thread[me].priority : 0;
++
++        prev = s_thread[s].count;
++        if (prev > 1) {
++            s_thread[s].count = prev - 1;
++        } else if (prev == 1) {
++            s_thread[s].count = 0;
++            /* (its own handle: the title may close this one before then) */
++            if (me >= 0 && s_thread[s].priority < waker
++                && (!s_thread[s].host_held
++                    || DuplicateHandle(GetCurrentProcess(), ThreadHandle, GetCurrentProcess(),
++                                       &s_thread[s].kept_handle, 0, FALSE, DUPLICATE_SAME_ACCESS))) {
++                s_thread[s].kept_by = GetCurrentThreadId();
++                s_thread[s].kept_seq = s_kept_seq++;
++                t_keeps = 1;
++            } else {
++                let_run(s, ThreadHandle);
++            }
++        } else if (s_thread[s].kept_by) {
++            /* Awake already for the title: one more resume changes nothing. */
++        } else if (s_thread[s].priority > waker) {
++            /* Only a thread that outranks the waker: on the Xbox's one CPU
++             * a higher-priority thread that hasn't parked yet would still
++             * be running, so the waker couldn't be here yet -- this wake is
++             * one the hardware would have delivered to the parked thread.
++             * A resume of an equal or lower one that is busy is lost there
++             * too, and titles count on that: Sonic Riders kicks its busy
++             * decompressor, and keeping that wake ran it on data not yet
++             * read (a crash in 0x000324FB). */
++            s_thread[s].pending++;
++        } else if (!s_thread[s].has_parked) {
++            /* A lower one still on its way to its first park isn't busy:
++             * the console ran it that far the first time its creator
++             * waited, so there it was parked by now. One wake is kept,
++             * however many come: more resumes of a thread that is awake
++             * change nothing. (One that has work to do before its first
++             * park looks the same from here, and then runs once more than
++             * on the console: losing the wake would be the worse mistake,
++             * as it hangs the title.) */
++            s_thread[s].pending = 1;
++        }
++        ReleaseSRWLockExclusive(&s_thread_lock);
+     }
+ 
+     if (PreviousSuspendCount)
+diff --git a/src/usb/ohci.c b/src/usb/ohci.c
+index 94c6b17..c391c50 100644
+--- a/src/usb/ohci.c
++++ b/src/usb/ohci.c
+@@ -176,6 +176,8 @@ typedef struct {
+      * thread watches it to tell a source nobody is servicing from one that
+      * is simply busy -- see the delivery loop. */
+     volatile unsigned ack_seq;
++    /* Passes over the lists: see ohci_catch_up. */
++    volatile unsigned walks;
+ } OhciController;
+ 
+ static OhciController s_hc[2];
+@@ -196,6 +198,16 @@ static uint32_t *reg_of(OhciController *hc, uint32_t off)
+     return (off < OHCI_REG_MAX) ? &hc->reg[off / 4] : NULL;
+ }
+ 
++/* The controller sets bits of HcInterruptStatus while the driver clears others,
++ * on another host core. On hardware a write of 1 clears that bit and touches no
++ * other; a plain read, change and write here could put back a bit the other
++ * side had just changed, and a lost WritebackDoneHead is a finished transfer
++ * the driver never hears of. */
++static void ohci_status_set(OhciController *hc, uint32_t bits)
++{
++    InterlockedOr((volatile LONG *)&hc->reg[HcInterruptStatus / 4], (LONG)bits);
++}
++
+ /* ---- register semantics ------------------------------------------------ */
+ 
+ static uint64_t ohci_read(void *dev, uint32_t off, int size)
+@@ -286,7 +298,7 @@ static void ohci_write(void *dev, uint32_t off, uint64_t val, int size)
+                 wr32(hcca + HCCA_DONE_HEAD, 0);
+             hc->reg[HcDoneHead / 4] = 0;
+         }
+-        *r &= ~v;                       /* write 1 to clear                 */
++        InterlockedAnd((volatile LONG *)r, ~(LONG)v);   /* write 1 to clear */
+         hc->ack_seq++;
+         return;
+ 
+@@ -357,7 +369,7 @@ static void ohci_write(void *dev, uint32_t off, uint64_t val, int size)
+             if (*ps & PORT_CCS)
+                 *ps |= PORT_PES;
+             *ps |= PORT_PRSC;
+-            hc->reg[HcInterruptStatus / 4] |= INTR_RHSC;
++            ohci_status_set(hc, INTR_RHSC);
+         }
+         return;
+     }
+@@ -779,7 +791,7 @@ static void ohci_publish_done(OhciController *hc, uint32_t done_head)
+     if (hcca)
+         wr32(hcca + HCCA_DONE_HEAD, done_head);
+     hc->reg[HcDoneHead / 4] = done_head;
+-    hc->reg[HcInterruptStatus / 4] |= INTR_WDH;
++    ohci_status_set(hc, INTR_WDH);
+ }
+ 
+ /* Both runners add to the caller's done queue rather than publishing their
+@@ -973,28 +985,38 @@ static void ohci_isr_on_holder(void)
+  * MIE is the master enable and HcInterruptEnable is the per-source mask; a
+  * controller that interrupts through either of those while they are clear is
+  * a controller the driver has every right to be confused by.
++ *
++ * Returns what the ISR said, -1 when it could not be called, -2 when the
++ * driver has the source masked.
+  */
+-static void ohci_raise(OhciController *hc, uint32_t source)
++static int ohci_raise(OhciController *hc, uint32_t source)
+ {
+     uint32_t enable = hc->reg[HcInterruptEnable / 4];
+-    int claimed;
+ 
+-    hc->reg[HcInterruptStatus / 4] |= source;
++    ohci_status_set(hc, source);
+ 
+     if (!(enable & INTR_MIE) || !(enable & source))
+-        return;
++        return -2;
+ 
+-    claimed = ohci_call_isr(hc);
+-    if (s_trace || claimed >= 0) {
+-        static unsigned n;
+-        if (n++ < 20) {
+-            fprintf(stderr, "  [OHCI%d] raised %08X -> ISR %s\n",
+-                    hc->index, source,
+-                    claimed < 0 ? "not callable" :
+-                    claimed ? "claimed it" : "declined it");
+-            fflush(stderr);
+-        }
+-    }
++    return ohci_call_isr(hc);
++}
++
++/* Said once the gate is free again. The line goes to a pipe or a file, which
++ * can take tens of milliseconds on a busy PC, and while the gate is held no
++ * DPC runs: the driver's DPC for this very interrupt had to wait for it, past
++ * the 50 ms Sonic Riders gives a request. And these are the first interrupts,
++ * the ones that set the pad up. */
++static void ohci_raised_log(OhciController *hc, uint32_t source, int claimed)
++{
++    static unsigned n;
++
++    if (claimed == -2 || !(s_trace || claimed >= 0) || n++ >= 20)
++        return;
++    fprintf(stderr, "  [OHCI%d] raised %08X -> ISR %s\n",
++            hc->index, source,
++            claimed < 0 ? "not callable" :
++            claimed ? "claimed it" : "declined it");
++    fflush(stderr);
+ }
+ 
+ /* ---- bring-up ---------------------------------------------------------- */
+@@ -1046,6 +1068,139 @@ static void ohci_reset(OhciController *hc, uint32_t base, int index)
+     }
+ }
+ 
++/* One pass of the controller over what the driver has queued: the frame clock,
++ * the lists, and the done queue. Under s_pass_lock: the controller thread
++ * makes one every tick, and a guest thread whose wait ran out makes the one
++ * that thread still owes (ohci_catch_up). */
++static CRITICAL_SECTION s_pass_lock;
++
++static void ohci_frame(OhciController *hc, uint32_t control)
++{
++    uint32_t pass_done = 0;     /* this pass's done queue, newest first */
++
++    /* The frame clock.
++     *
++     * INTR_SF was defined and never raised, and HcFmNumber only moved when
++     * something read it. That is enough for a driver that polls, and not
++     * enough for one that waits: USB enumeration is full of delays counted
++     * in frames -- the recovery time after SET_ADDRESS is the first -- and
++     * the Xbox stack enables StartOfFrame precisely to count them. Without
++     * a frame ever starting, enumeration stops one transfer past
++     * SET_ADDRESS with the driver waiting for time to pass.
++     *
++     * Twenty frames a tick because a frame is 1 ms and this loop sleeps
++     * 20. The count is what drivers compare; the rate is what they feel,
++     * and both are closer to right this way than a counter that never
++     * moves. */
++    {
++        uint32_t hcca = hc->reg[HcHCCA / 4];
++
++        hc->reg[HcFmNumber / 4] =
++            (hc->reg[HcFmNumber / 4] + OHCI_TICK_MS) & 0xFFFFu;
++        /* HccaFrameNumber is 16 bits at +0x80 with a pad above it that the
++         * controller zeroes, so a dword write is what hardware does. */
++        if (hcca)
++            wr32(hcca + 0x80, hc->reg[HcFmNumber / 4]);
++        ohci_status_set(hc, INTR_SF);
++    }
++
++    /* Be the bus master. ControlListEnable in HcControl says the driver
++     * wants the list walked; ControlListFilled says it has put something
++     * on it. Walking on the tick rather than only when CLF is written
++     * costs a read of a guest dword and means a descriptor queued without
++     * rewriting CLF is still moved -- which is legal, and drivers do it. */
++    /* Not while the driver still owes us an acknowledgement.
++     *
++     * HccaDoneHead belongs to the driver from the moment WDH is set
++     * until it clears it. Writing a second done list over the first
++     * loses every descriptor on it -- the driver walks a chain whose
++     * links now point into the new list, and the structures it keeps
++     * alongside go with it. At a twenty-millisecond tick that overlap
++     * was rare enough to look like bad luck; at four it corrupted the
++     * host controller's pending list within a second or two of the
++     * gamepad's reports starting. Leaving the descriptors on their
++     * endpoints for another pass costs a few milliseconds of latency
++     * and is what the controller is specified to do. */
++    if (hc->reg[HcInterruptStatus / 4] & INTR_WDH)
++        return;
++    hc->walks++;
++
++    /* PeriodicListEnable, bit 2 of HcControl. */
++    if (control & 0x04u) {
++        if (!hc->ple_seen) {
++            hc->ple_seen = 1;
++            fprintf(stderr, "  [OHCI%d] periodic list enabled "
++                    "(HcControl=%08X HCCA=%08X)\n",
++                    hc->index, control, hc->reg[HcHCCA / 4]);
++            fflush(stderr);
++        }
++        ohci_run_periodic_list(hc, &pass_done);
++    }
++
++    /* BulkListEnable, bit 5. Nothing on this device uses bulk, but the
++     * list is walked the same way and a driver that puts a transfer
++     * there is owed the same service. */
++    if ((control & 0x20u)
++     && guest_ok(hc->reg[HcBulkHeadED / 4] & ED_PTR_MASK, 16)) {
++        if (ohci_walk_eds(hc, hc->reg[HcBulkHeadED / 4] & ED_PTR_MASK,
++                          &pass_done))
++            hc->reg[HcCommandStatus / 4] &= ~0x04u;   /* BLF consumed */
++    }
++
++    if ((control & 0x10u)
++     && guest_ok(hc->reg[HcControlHeadED / 4] & ED_PTR_MASK, 16)) {
++        if (ohci_run_control_list(hc, &pass_done))
++            hc->reg[HcCommandStatus / 4] &= ~0x02u;   /* CLF consumed */
++    }
++
++    /* One done queue per pass, covering all three lists.
++     *
++     * The lists used to publish one after another, so the control list
++     * wrote HccaDoneHead straight over what the periodic list had just
++     * put there. That stayed invisible until a title used both at once:
++     * Burnout 3 sends its pad a rumble report (SET_REPORT, 21 09) on the
++     * control pipe every frame once its menus are up, the input report
++     * completing in the same pass was lost, and the driver -- which
++     * re-arms the interrupt endpoint from that completion -- stopped
++     * polling the pad. A real controller accumulates everything that
++     * retires in a frame and writes the queue back once; so does this. */
++    if (pass_done)
++        ohci_publish_done(hc, pass_done);
++}
++
++/* The title's timed wait has run out (guest_wait, kernel_sync.c). On the
++ * console the controller goes over its lists every millisecond whatever the
++ * CPU does; here its thread may not have had the PC's attention since the wait
++ * began. Then that pass is made now, by the waiting thread, so that a transfer
++ * queued before the wait is done when the time is up, as it always was there.
++ * A pass that began after the mark has seen everything the wait can be for.
++ * 1 while the interrupt line is up: the caller delivers it. */
++static unsigned ohci_mark(void)
++{
++    return s_hc[s_device_hc].walks;
++}
++
++static int ohci_catch_up(unsigned mark)
++{
++    OhciController *hc = &s_hc[s_device_hc];
++    uint32_t control;
++    int line = 0;
++
++    EnterCriticalSection(&s_pass_lock);
++    control = hc->reg[HcControl / 4];
++    if ((control & 0xC0u) == 0x80u && (hc->reg[HcInterruptEnable / 4] & INTR_MIE)) {
++        if (hc->walks == mark && !(hc->reg[HcInterruptStatus / 4] & INTR_WDH))
++            ohci_frame(hc, control);
++        if (hc->reg[HcInterruptStatus / 4] & hc->reg[HcInterruptEnable / 4] & 0x7Fu) {
++            s_posting_hc = hc->index;
++            xbox_IrqSetHandler(XBOX_IRQ_OHCI, ohci_isr_on_holder);
++            line = 1;
++        }
++    }
++    LeaveCriticalSection(&s_pass_lock);
++    return line;
++}
++
+ /* The controller, running on its own thread.
+  *
+  * It has to be its own thread for a reason that is easy to get wrong: the
+@@ -1096,7 +1251,6 @@ static DWORD WINAPI ohci_thread(LPVOID unused)
+     for (;;) {
+         OhciController *hc = &s_hc[s_device_hc];
+         uint32_t control, enable, status;
+-        uint32_t pass_done = 0;     /* this pass's done queue, newest first */
+ 
+         Sleep(OHCI_TICK_MS);
+         control = hc->reg[HcControl / 4];
+@@ -1127,7 +1281,7 @@ static DWORD WINAPI ohci_thread(LPVOID unused)
+             unsigned port = pspec ? (unsigned)atoi(pspec) : (s_ndp >= 4 ? 2u : 0u);
+             if (port >= s_ndp) port = s_ndp - 1u;
+             hc->reg[(HcRhPortStatus1 + port * 4) / 4] |= PORT_CCS | PORT_CSC;
+-            hc->reg[HcInterruptStatus / 4] |= INTR_RHSC;
++            ohci_status_set(hc, INTR_RHSC);
+             plugged = 1;
+             s_plugged_pads = 1;
+             first_port = port;
+@@ -1145,7 +1299,7 @@ static DWORD WINAPI ohci_thread(LPVOID unused)
+             if (++settle > 50) {                 /* ~1 s after the last */
+                 unsigned port = (first_port + (unsigned)s_plugged_pads) % s_ndp;
+                 hc->reg[(HcRhPortStatus1 + port * 4) / 4] |= PORT_CCS | PORT_CSC;
+-                hc->reg[HcInterruptStatus / 4] |= INTR_RHSC;
++                ohci_status_set(hc, INTR_RHSC);
+                 fprintf(stderr, "  [OHCI0] pad %d arriving on port %u%c",
+                         s_plugged_pads + 1, port + 1, 10);
+                 fflush(stderr);
+@@ -1154,99 +1308,14 @@ static DWORD WINAPI ohci_thread(LPVOID unused)
+             }
+         }
+ 
+-        /* The frame clock.
+-         *
+-         * INTR_SF was defined and never raised, and HcFmNumber only moved when
+-         * something read it. That is enough for a driver that polls, and not
+-         * enough for one that waits: USB enumeration is full of delays counted
+-         * in frames -- the recovery time after SET_ADDRESS is the first -- and
+-         * the Xbox stack enables StartOfFrame precisely to count them. Without
+-         * a frame ever starting, enumeration stops one transfer past
+-         * SET_ADDRESS with the driver waiting for time to pass.
+-         *
+-         * Twenty frames a tick because a frame is 1 ms and this loop sleeps
+-         * 20. The count is what drivers compare; the rate is what they feel,
+-         * and both are closer to right this way than a counter that never
+-         * moves. */
+-        {
+-            uint32_t hcca = hc->reg[HcHCCA / 4];
+-
+-            hc->reg[HcFmNumber / 4] =
+-                (hc->reg[HcFmNumber / 4] + OHCI_TICK_MS) & 0xFFFFu;
+-            /* HccaFrameNumber is 16 bits at +0x80 with a pad above it that the
+-             * controller zeroes, so a dword write is what hardware does. */
+-            if (hcca)
+-                wr32(hcca + 0x80, hc->reg[HcFmNumber / 4]);
+-            hc->reg[HcInterruptStatus / 4] |= INTR_SF;
+-        }
+-
+-        /* Be the bus master. ControlListEnable in HcControl says the driver
+-         * wants the list walked; ControlListFilled says it has put something
+-         * on it. Walking on the tick rather than only when CLF is written
+-         * costs a read of a guest dword and means a descriptor queued without
+-         * rewriting CLF is still moved -- which is legal, and drivers do it. */
+-        /* Not while the driver still owes us an acknowledgement.
+-         *
+-         * HccaDoneHead belongs to the driver from the moment WDH is set
+-         * until it clears it. Writing a second done list over the first
+-         * loses every descriptor on it -- the driver walks a chain whose
+-         * links now point into the new list, and the structures it keeps
+-         * alongside go with it. At a twenty-millisecond tick that overlap
+-         * was rare enough to look like bad luck; at four it corrupted the
+-         * host controller's pending list within a second or two of the
+-         * gamepad's reports starting. Leaving the descriptors on their
+-         * endpoints for another pass costs a few milliseconds of latency
+-         * and is what the controller is specified to do. */
+-        if (hc->reg[HcInterruptStatus / 4] & INTR_WDH)
+-            goto deliver;
+-
+-        /* PeriodicListEnable, bit 2 of HcControl. */
+-        if (control & 0x04u) {
+-            if (!hc->ple_seen) {
+-                hc->ple_seen = 1;
+-                fprintf(stderr, "  [OHCI%d] periodic list enabled "
+-                        "(HcControl=%08X HCCA=%08X)\n",
+-                        hc->index, control, hc->reg[HcHCCA / 4]);
+-                fflush(stderr);
+-            }
+-            ohci_run_periodic_list(hc, &pass_done);
+-        }
+-
+-        /* BulkListEnable, bit 5. Nothing on this device uses bulk, but the
+-         * list is walked the same way and a driver that puts a transfer
+-         * there is owed the same service. */
+-        if ((control & 0x20u)
+-         && guest_ok(hc->reg[HcBulkHeadED / 4] & ED_PTR_MASK, 16)) {
+-            if (ohci_walk_eds(hc, hc->reg[HcBulkHeadED / 4] & ED_PTR_MASK,
+-                              &pass_done))
+-                hc->reg[HcCommandStatus / 4] &= ~0x04u;   /* BLF consumed */
+-        }
+-
+-        if ((control & 0x10u)
+-         && guest_ok(hc->reg[HcControlHeadED / 4] & ED_PTR_MASK, 16)) {
+-            if (ohci_run_control_list(hc, &pass_done))
+-                hc->reg[HcCommandStatus / 4] &= ~0x02u;   /* CLF consumed */
+-        }
+-
+-        /* One done queue per pass, covering all three lists.
+-         *
+-         * The lists used to publish one after another, so the control list
+-         * wrote HccaDoneHead straight over what the periodic list had just
+-         * put there. That stayed invisible until a title used both at once:
+-         * Burnout 3 sends its pad a rumble report (SET_REPORT, 21 09) on the
+-         * control pipe every frame once its menus are up, the input report
+-         * completing in the same pass was lost, and the driver -- which
+-         * re-arms the interrupt endpoint from that completion -- stopped
+-         * polling the pad. A real controller accumulates everything that
+-         * retires in a frame and writes the queue back once; so does this. */
+-        if (pass_done)
+-            ohci_publish_done(hc, pass_done);
++        EnterCriticalSection(&s_pass_lock);
++        ohci_frame(hc, control);
++        LeaveCriticalSection(&s_pass_lock);
+ 
+         /* Level-triggered, which is what OHCI is: while an enabled source is
+          * set, the line is asserted. The handler clears the status bit, so
+          * this stops on its own -- and if it ever does not, the cap below says
+          * so rather than spinning the ISR forever. */
+-    deliver:
+         status = hc->reg[HcInterruptStatus / 4] & enable & 0x7Fu;
+         if (!status)
+             continue;
+@@ -1332,9 +1401,12 @@ static DWORD WINAPI ohci_thread(LPVOID unused)
+             last_ack    = hc->ack_seq;
+             repeats     = 0;
+         }
+-        ohci_raise(hc, status);
+-        if (gated)
+-            xbox_DispatchGateLeave();
++        {
++            int claimed = ohci_raise(hc, status);
++            if (gated)
++                xbox_DispatchGateLeave();
++            ohci_raised_log(hc, status, claimed);
++        }
+     }
+     return 0;
+ }
+@@ -1423,6 +1495,8 @@ void xbox_OhciInit(void)
+             XBOX_OHCI0_BASE, XBOX_OHCI1_BASE, OHCI_PORTS);
+     fflush(stderr);
+ 
++    InitializeCriticalSection(&s_pass_lock);
++    xbox_SetDeviceCatchUp(XBOX_IRQ_OHCI, ohci_mark, ohci_catch_up);
+     {
+         HANDLE th = CreateThread(NULL, 0, ohci_thread, NULL, 0, NULL);
+         if (th)
