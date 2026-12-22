@@ -7,8 +7,8 @@
  *
  * xboxrecomp's software rasteriser stays the reference, and takes over by itself, with a line in the
  * log, when the start fails or the graphics card fails while a game runs. Drawn by neither, or here
- * only as zeros like there: bump mapping and dot-product textures, point sprites, 3D textures (the
- * log says when a game uses one). Unlike the rasteriser this draws mip levels, points and lines. */
+ * only as zeros like there: bump mapping, the dot-product textures other than DOT_ST, point sprites,
+ * 3D textures (the log says when a game uses one). Unlike the rasteriser this draws mip levels, points and lines. */
 #ifndef RECOMPARCH_NV2A_VK_H
 #define RECOMPARCH_NV2A_VK_H
 #include <stdint.h>

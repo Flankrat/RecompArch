@@ -25,6 +25,7 @@
 #include "shaders/nv2a_frag.h"
 
 void xbox_FramebufferWindowPresent(uint32_t fb_va, uint32_t pitch);
+uint64_t xbox_HostNowNs(void);
 
 #define VK_FUNCS_I(X) X(vkDestroyInstance) X(vkEnumeratePhysicalDevices) X(vkGetPhysicalDeviceProperties) \
     X(vkGetPhysicalDeviceQueueFamilyProperties) X(vkGetPhysicalDeviceMemoryProperties) X(vkGetPhysicalDeviceFormatProperties) \
@@ -89,7 +90,8 @@ typedef struct {
 typedef struct {
     uint32_t icw[8][4];
     float c0[8][4], c1[8][4], fc0[4], fc1[4], fog_colour[4];
-    uint32_t fin[4], alpha[4], clip[4], border[4];
+    uint32_t fin[4], alpha[4], clip[4], border[4], dot[4];
+    float dot_scale[4][4];
 } PixelBlock;
 
 static uint8_t *s_guest;
@@ -125,7 +127,7 @@ static struct { uint64_t key; VkSampler s; } s_samp[1024];
 static uint32_t s_nsamp;
 static Buffer s_read;
 /* finished pictures on their way to the window (show_thread): added at s_in, shown at s_out */
-static struct { Buffer b; uint64_t value; uint32_t va, pitch, w, h, bpp; } s_back[FRAMES];
+static struct { Buffer b; uint64_t value, at; uint32_t va, pitch, w, h, bpp; } s_back[FRAMES];
 static uint32_t s_in, s_out;           /* under the lock, like every surface's known, known_ok */
 /* images no longer used, kept until the frames that may read them are done */
 static struct { Image im; uint32_t frame; } *s_old;
@@ -1062,8 +1064,8 @@ static void vk_draw(const Nv2aRawBatch *b)
         int normalised = d3d8_format_is_swizzled(t->color) || d3d8_format_dxt_block_bytes(t->color);
         d.tex_scale[i][2] = d.tex_scale[i][3] = 1;
         smp[i] = s_samp[0].s;
-        if (mode >= 6) say(3, "bump mapping or dot-product textures");
-        if (t->valid && mode >= 1 && mode <= 3) {
+        if (mode >= 6 && mode != 9 && mode != 17) say(3, "bump mapping or a kind of dot-product textures");
+        if (t->valid && ((mode >= 1 && mode <= 3) || mode == 9)) {
             Surface *s = t->cube ? NULL : surface_at(t->offset);
             if (s && t->width <= s->im.w && t->height <= s->im.h && s->va != b->target.surface.color_va && !surface_check(s)) {
                 pass_end(); /* its memory holds something else by now: an ordinary texture */
@@ -1105,6 +1107,9 @@ static void vk_draw(const Nv2aRawBatch *b)
             smp[i] = sampler_for(t, img[i] && img[i]->levels > 1);
         }
         view[i] = !img[i] ? s_white2.view : (t->color == 0x1E || t->color == 0x07) && img[i]->opaque ? img[i]->opaque : img[i]->view;
+        px.dot_scale[i][0] = su;
+        px.dot_scale[i][1] = sv;
+        if (mode == 9 || mode == 17) su = sv = 1; /* (a dot product takes the coordinates as they are) */
         d.tex_scale[i][0] = su;
         d.tex_scale[i][1] = sv;
     }
@@ -1185,6 +1190,7 @@ static void vk_draw(const Nv2aRawBatch *b)
     nv2a_rc_unpack(b->fog_color, px.fog_colour);
     { float t = px.fog_colour[0]; px.fog_colour[0] = px.fog_colour[2]; px.fog_colour[2] = t; } /* (red is the low byte) */
     px.alpha[0] = r->alpha_test_enable; px.alpha[1] = r->alpha_func; px.alpha[2] = r->alpha_ref;
+    px.dot[0] = b->dot_mapping; px.dot[1] = b->other_input;
     px.clip[0] = b->clip_plane_mode; px.clip[2] = img[0] != NULL;
 
     off[0] = s_prog_at; off[1] = s_const_at;
@@ -1350,6 +1356,7 @@ static int vk_flip(uint32_t va, uint32_t pitch, uint32_t w, uint32_t h, uint32_t
     vkCmdCopyImageToBuffer(s_f->cmd, s->im.img, VK_IMAGE_LAYOUT_GENERAL, s_back[j].b.buf, 1, &c);
     barrier(s_f->cmd);
     s_back[j].va = va; s_back[j].pitch = pitch; s_back[j].w = w; s_back[j].h = h; s_back[j].bpp = bpp;
+    s_back[j].at = xbox_HostNowNs();
     s_back[j].value = s_value + 1; /* (the frame about to be submitted) */
     frame_submit(0);
     if (s_failed) { fail_over(); return 0; }
@@ -1366,6 +1373,11 @@ static DWORD WINAPI show_thread(LPVOID unused)
 static void *show_thread(void *unused)
 #endif
 {
+    /* RECOMP_NV2A_TIMES: also how long a finished picture takes to the window, all this adds to the
+     * delay between a button and the screen */
+    const int times = getenv("RECOMP_NV2A_TIMES") != NULL;
+    uint64_t sum = 0, most = 0;
+    uint32_t n = 0;
     (void)unused;
     for (;;) {
         uint32_t j, y;
@@ -1386,6 +1398,16 @@ static void *show_thread(void *unused)
             }
             unlock();
             xbox_FramebufferWindowPresent(va, pitch);
+            if (times) {
+                const uint64_t took = xbox_HostNowNs() - s_back[j].at;
+                sum += took;
+                if (took > most) most = took;
+                if (++n == 600) {
+                    fprintf(stderr, "[NV2A-VK] from the end of a frame to the window: %.2f ms on average, %.2f at most (600 frames)\n",
+                            (double)sum / 6e8, (double)most / 1e6);
+                    sum = most = n = 0;
+                }
+            }
         }
         lock();
         s_out++;

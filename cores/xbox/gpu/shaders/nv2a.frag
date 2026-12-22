@@ -15,6 +15,8 @@ layout(std140, set = 0, binding = 4) uniform Pixel {
     uvec4 alpha;         // test on, function, reference, -
     uvec4 clip;          // clip plane mode, combiners in use, stage 0 textured, -
     uvec4 border;        // per stage: 1 cube, 2 valid, 4 with mip levels
+    uvec4 dots;          // dot-product stages: how colours are mapped, which stage they come from
+    vec4 dotScale[4];    // what their results are multiplied by (texels to 0..1; part of an image)
 } p;
 layout(set = 1, binding = 0) uniform sampler2D tex2[4];
 layout(set = 1, binding = 1) uniform samplerCube texC[4];
@@ -89,6 +91,18 @@ vec4 sampleC(int st, vec3 v)
     return m ? texture(texC[3], v) : textureLod(texC[3], v, 0.0);
 }
 
+// What a dot-product stage multiplies with its coordinates (rc_stage_dot of the toolkit's patch 0027)
+float dotOf(int st, vec4 c)
+{
+    uint from = st == 3 ? (p.dots.y >> 20) & 3u : st == 2 ? (p.dots.y >> 16) & 1u : 0u;
+    uint map = st == 0 ? 0u : (p.dots.x >> ((st - 1) * 4)) & 15u;
+    vec3 v = R[8u + from].rgb;
+    if (map == 1u) v = (v * 255.0 - 128.0) / 127.0;
+    else if (map == 2u) v = v * 2.0 - 1.0;
+    return dot(c.xyz, v);
+}
+float lastDot;
+
 vec4 stage(int st, vec4 c)
 {
     uint mode = (p.fin.w >> (st * 5)) & 31u;
@@ -98,6 +112,12 @@ vec4 stage(int st, vec4 c)
     case 1u: case 2u: return valid ? sample2(st, c.xy / (c.w != 0.0 ? c.w : 1.0)) : vec4(1);
     case 3u: return !valid ? vec4(1) : cube ? sampleC(st, c.xyz) : sample2(st, c.xy);
     case 4u: return clamp(c, 0.0, 1.0);
+    case 17u: lastDot = dotOf(st, c); return vec4(0);
+    case 9u: {
+        vec2 at = vec2(lastDot, dotOf(st, c));
+        lastDot = at.y;
+        return valid ? sample2(st, at * p.dotScale[st].xy) : vec4(1);
+    }
     case 5u:
         for (int j = 0; j < 4; j++) {
             bool ge = ((p.clip.x >> (st * 4 + j)) & 1u) != 0u;
@@ -118,6 +138,7 @@ void main()
     } else {
         uint n = min(p.fin.z & 0xFFu, 8u), flags = p.fin.z >> 8;
         for (int i = 0; i < 16; i++) R[i] = vec4(0);
+        lastDot = 0.0;
         R[3] = vec4(p.fogColour.rgb, fog);
         R[4] = d0;
         R[5] = d1;

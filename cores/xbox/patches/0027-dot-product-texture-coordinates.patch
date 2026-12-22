@@ -1,0 +1,88 @@
+RecompArch patch to xboxrecomp 0.18.0 (github.com/sp00nznet/xboxrecomp, MIT), applied by
+cores/xbox/CMakeLists.txt. Two texture stages working as dot
+products (SHADER_STAGE_PROGRAM: DOT_PRODUCT, then DOT_ST) read zero. Each multiplies its coordinates with the
+colour an earlier stage read (stage 1: stage 0's; later stages: SHADER_OTHER_STAGE_INPUT), taken from 0..1 to
+-1..1 as SET_DOT_RGBMAPPING says; the two results are where the second stage's texture is read. Sonic Riders'
+Egg Factory bends a copy of the picture with it: the heat haze. A raw back end gets the two registers.
+diff --git a/src/kernel/nv2a_backend.h b/src/kernel/nv2a_backend.h
+index 1c54696..c17eb49 100644
+--- a/src/kernel/nv2a_backend.h
++++ b/src/kernel/nv2a_backend.h
+@@ -169,6 +169,7 @@ typedef struct {
+     int count_pixels;                   /* a visibility test counts this one  */
+     float point_size;                   /* prim 1, in the surface's own scale */
+     int point_sprites;
++    uint32_t dot_mapping, other_input;  /* dot-product and bump stages        */
+ } Nv2aRawBatch;
+ typedef struct {
+     void (*clear)(const Nv2aRawTarget *t, uint32_t flags);
+diff --git a/src/kernel/nv2a_pb_exec.c b/src/kernel/nv2a_pb_exec.c
+index 90ddff5..7ca79a7 100644
+--- a/src/kernel/nv2a_pb_exec.c
++++ b/src/kernel/nv2a_pb_exec.c
+@@ -2662,6 +2662,28 @@ static int rc_stage_fetch(int st, const float c[4], const float *cx,
+     }
+ }
+ 
++/* What a dot-product stage multiplies with its coordinates: the colour of the
++ * stage it takes as input, mapped (SET_DOT_RGBMAPPING, 4 bits a stage; the
++ * mappings that read 16-bit pairs are not known here and count as 0, 0..1).
++ * (RecompArch patch) */
++static float rc_stage_dot(int st, const float c[4], const float (*t)[4])
++{
++    uint32_t other = s_reg[0x1E78 / 4];         /* SET_SHADER_OTHER_STAGE_INPUT */
++    uint32_t map = (s_reg[0x1E74 / 4] >> ((st - 1) * 4)) & 0xF;
++    int from = st == 3 ? (int)((other >> 20) & 3) : st == 2 ? (int)((other >> 16) & 1) : 0, k;
++    float sum = 0.0f;
++
++    for (k = 0; k < 3; k++) {
++        float v = t[from][k];
++        if (map == 1)                           /* D3D: 0x80 is 0 */
++            v = (v * 255.0f - 128.0f) / 127.0f;
++        else if (map == 2)                      /* OpenGL */
++            v = (v * 255.0f * 2.0f - 255.0f) / 255.0f;
++        sum += c[k] * v;
++    }
++    return sum;
++}
++
+ /* The fixed-function fog unit, per vertex, from the program's oFog.x
+  * (xemu vsh.c). Fog disabled reads as factor 1: no fog. */
+ static float fog_factor(float d)
+@@ -2818,7 +2840,7 @@ static void xf_rows(const XfTri *T, int y0, int step, XfCount *cnt)
+                         col[k] = l0 * va->d0[k] + l1 * vb->d0[k] + l2 * vc->d0[k];
+                     pw = l0 * T->iw[0] + l1 * T->iw[1] + l2 * T->iw[2];
+                     if (T->use_rc) {
+-                        float d1[4], fog[4], t[4][4], out[4], tc[4];
++                        float d1[4], fog[4], t[4][4], out[4], tc[4], dot = 0.0f;
+                         int st, j, keep = 1;
+                         for (k = 0; k < 4; k++)
+                             d1[k] = l0 * va->d1[k] + l1 * vb->d1[k] + l2 * vc->d1[k];
+@@ -2833,6 +2855,18 @@ static void xf_rows(const XfTri *T, int y0, int step, XfCount *cnt)
+                             for (j = 0; j < 4; j++)
+                                 tc[j] = (l0 * T->stc[0][st][j] + l1 * T->stc[1][st][j]
+                                        + l2 * T->stc[2][st][j]) / pw;
++                            {   /* DOT_PRODUCT, DOT_ST (RecompArch patch) */
++                                uint32_t md = (s_gpu.rc.stage_program >> (st * 5)) & 0x1F;
++                                if (st && (md == 17 || md == 9)) {
++                                    float d = rc_stage_dot(st, tc, (const float (*)[4])t);
++                                    if (md == 17)
++                                        t[st][0] = t[st][1] = t[st][2] = t[st][3] = 0.0f;
++                                    else
++                                        rc_texel(&s_gpu.texs[st], 0, dot, d, NULL, t[st]);
++                                    dot = d;
++                                    continue;
++                                }
++                            }
+                             if (aniso) {
+                                 /* The same coordinate one pixel right and one
+                                  * down: the difference is the gradient. */
+@@ -3842,6 +3876,8 @@ static void raw_batch(void)
+     b.aa_sx = aa_scale_x();
+     b.aa_sy = aa_scale_y();
+     b.count_pixels = s_gpu.zpass_enable != 0;
++    b.dot_mapping = s_reg[0x1E74 / 4];
++    b.other_input = s_reg[0x1E78 / 4];
+     b.point_size = (float)(s_reg[0x043C / 4] & 0x1FF) / 8.0f;   /* SET_POINT_SIZE */
+     b.point_sprites = s_reg[0x0318 / 4] != 0;     /* SET_POINT_PARAMS_ENABLE */
+     t1 = xbox_HostNowNs();

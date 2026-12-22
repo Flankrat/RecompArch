@@ -3,7 +3,7 @@
 """Makes a small capture (.nvcap) with no game data in it, to test nv2a_replay and the GPU renderer:
 a checked texture on a tilted quad drawn by a vertex program, a blended triangle over it, a
 stencil-masked quad, a render target used as a texture, and a texture drawn small, with its mip levels in
-other colours. A visibility test counts a quad of 60x40 pixels half behind another (GET_REPORT at 80B00000:
+other colours, and a square whose texel is found by two dot products. A visibility test counts a quad of 60x40 pixels half behind another (GET_REPORT at 80B00000:
 the count is at 80B00008). With --lines also points, lines, a strip and a loop, which the software
 rasteriser leaves out. Two frames, the picture is what the
 software rasteriser draws (nv2a_replay prints how a renderer differs from it; the capture itself
@@ -17,7 +17,7 @@ import sys
 out = bytearray()
 u32 = lambda *v: out.extend(struct.pack('<%dI' % len(v), *v))
 f2u = lambda f: struct.unpack('<I', struct.pack('<f', f))[0]
-FB, ZB, TEX, VB, RT, REPORT, MIP = 0x80100000, 0x80400000, 0x80800000, 0x80900000, 0x80A00000, 0x80B00000, 0x80B10000
+FB, ZB, TEX, VB, RT, REPORT, MIP, ONE = 0x80100000, 0x80400000, 0x80800000, 0x80900000, 0x80A00000, 0x80B00000, 0x80B10000, 0x80B20000
 P = 0x7FFFFFFF
 
 
@@ -42,6 +42,7 @@ u32(0x50414356, 1, 0x4000000, 0, 0, 0, 0, 0)
 tex = b''.join(struct.pack('<I', 0xFF000000 | ((x * 4) << 16) | ((y * 4) << 8) | (255 if (x // 8 + y // 8) & 1 else 0)) for y in range(64) for x in range(64))
 page(TEX, tex)
 page(REPORT, bytes(4096))
+page(ONE, struct.pack('<I', 0xFFFF8080) * 1024)          # (1, 0, 0) when 0..1 is read as -1..1
 # 64x64 swizzled X8R8G8B8 (one colour a level, so the order of its texels doesn't matter), 7 levels
 page(MIP, b''.join(struct.pack('<I', c) * (64 >> l) ** 2 for l, c in enumerate((0xFFFF0000, 0xFF00FF00, 0xFF0000FF, 0xFFFFFF00, 0xFFFF00FF, 0xFF00FFFF, 0xFFFFFFFF))))
 # position (x, y, z, w), colour, coordinate
@@ -54,12 +55,13 @@ verts = [V(60, 60, .2 * Z, 1, 0xFFFFFFFF, 0, 0), V(580, 100, .8 * Z, 5, 0xFFFFFF
 verts += [V(500, 20, .1 * Z, 1, 0xFFFFFFFF, 0, 0), V(516, 20, .1 * Z, 1, 0xFFFFFFFF, 1, 0), V(516, 36, .1 * Z, 1, 0xFFFFFFFF, 1, 1), V(500, 36, .1 * Z, 1, 0xFFFFFFFF, 0, 1),
           # the visibility test: a near quad over the left half, then the counted one behind it
           V(530, 420, .05 * Z, 1, 0xFF404040, 0, 0), V(560, 420, .05 * Z, 1, 0xFF404040, 0, 0), V(560, 460, .05 * Z, 1, 0xFF404040, 0, 0), V(530, 460, .05 * Z, 1, 0xFF404040, 0, 0),
-          V(530, 420, .09 * Z, 1, 0xFF808080, 0, 0), V(590, 420, .09 * Z, 1, 0xFF808080, 0, 0), V(590, 460, .09 * Z, 1, 0xFF808080, 0, 0), V(530, 460, .09 * Z, 1, 0xFF808080, 0, 0)]
+          V(530, 420, .09 * Z, 1, 0xFF808080, 0, 0), V(590, 420, .09 * Z, 1, 0xFF808080, 0, 0), V(590, 460, .09 * Z, 1, 0xFF808080, 0, 0), V(530, 460, .09 * Z, 1, 0xFF808080, 0, 0),
+          V(460, 20, .1 * Z, 1, 0xFFFFFFFF, 0, 0), V(480, 20, .1 * Z, 1, 0xFFFFFFFF, 1, 0), V(480, 40, .1 * Z, 1, 0xFFFFFFFF, 1, 1), V(460, 40, .1 * Z, 1, 0xFFFFFFFF, 0, 1)]
 LINES = len(verts)
 verts += [V(20.5 + 30 * k, 20.5, .01 * Z, 1, 0xFFFFFF00, 0, 0) for k in range(4)] + [V(20, 60 + 10 * k + .5, .01 * Z, 1, 0xFF00FF00, 0, 0) if s == 0 else V(120, 60 + 10 * k + .5, .01 * Z, 1, 0xFF00FF00, 0, 0) for k in range(3) for s in range(2)]
 verts += [V(20, 100.5, .01 * Z, 1, 0xFF00FFFF, 0, 0), V(60, 130.5, .01 * Z, 1, 0xFF00FFFF, 0, 0), V(100, 100.5, .01 * Z, 1, 0xFF00FFFF, 0, 0), V(140, 130.5, .01 * Z, 1, 0xFF00FFFF, 0, 0)]
 page(VB, b''.join(verts))
-prog = [mov(0, 0), mov(3, 3), mov(9, 9, 1)]
+prog = [mov(0, 0), mov(3, 3), mov(9, 9), mov(10, 10), mov(11, 11, 1)]
 u32(ord('V'))
 for i in range(192):
     u32(0, 0, 0, 0)
@@ -96,6 +98,10 @@ for frame in range(2):
     m += [(0x200, 640 << 16), (0x204, 480 << 16), (0x358, 0x01010101), (0x364, 0x205), (0x378, 0x1E00)] + texture(RT, 128, 128, 512, 3) + quad(7) + [(0x32C, 0)]
     # 64 texels on 16 pixels: level 2, which is blue (the rasteriser shows level 0, red)
     m += texture(MIP, 64, 64, 256) + [(0x1B04, 0x07 << 8 | 7 << 16 | 6 << 20 | 6 << 24), (0x1B14, 2 << 24 | 4 << 16), (0x1B0C, 0x4003FFC0)] + quad(15)
+    # stage 1 multiplies (10.5, 0, 0) with stage 0's colour, stage 2 (20.5, 0, 0): texel (10, 20) of the checked texture
+    at = lambda s, tex: [(r + 64 * s, v) for r, v in texture(tex, 64, 64, 256, 3)]
+    m += at(0, ONE) + at(2, TEX) + [(0x1E70, 1 | 17 << 5 | 9 << 10), (0x1E74, 0x11), (0x1E78, 0), (0xAC0, 0xA << 24 | 0x20 << 16), (0x260, 0x1A << 24 | 0x30 << 16)]
+    m += [(0x1AA0 + 4 * k, v) for k, v in enumerate((f2u(10.5), 0, 0, f2u(1)))] + [(0x1AB0 + 4 * k, v) for k, v in enumerate((f2u(20.5), 0, 0, f2u(1)))] + quad(27)
     m += [(0x1E70, 0), (0xAC0, 0x20 << 24 | 4 << 16), (0x260, 0x30 << 24 | 0x14 << 16), (0x30C, 1), (0x35C, 1)] + quad(19)
     m += [(0x17C8, 1), (0x17CC, 1)] + quad(23) + [(0x17CC, 0), (0x17D0, 1 << 24 | REPORT & 0xFFFFFF)]
     if '--lines' in sys.argv:
