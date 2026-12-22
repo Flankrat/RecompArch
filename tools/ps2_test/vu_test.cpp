@@ -399,12 +399,13 @@ void Corners()
         Is(ran, 1 << 4 | 1 << 7, "the pairs that run after a branch in a branch's slot");
         Is(b.m.vi[5], 5, "the way back of a call in a branch's slot");
     }
-    {   // a branch waits until a loaded number is there, but only for its own
+    for (uint32_t side = 0; side < 2; side++) // a branch waits until a loaded number is there, but only for its own two
+    {
         int64_t took[2];
         for (uint32_t k = 0; k < 2; k++)
         {
             Bench b;
-            b.Low(Li("ilw", 1 + k, 0, 2) | X << 21).Low(Li("ibne", 1, 0, 1)).Wait(1).Go();
+            b.Low(Li("ilw", 1 + k, 0, 2) | X << 21).Low(Li("ibne", side ? 1 : 0, side ? 0 : 1, 1)).Wait(1).Go();
             took[k] = b.m.cycles;
         }
         Is((uint32_t)(took[0] - took[1]), 3, "how long a branch waits for a load");
