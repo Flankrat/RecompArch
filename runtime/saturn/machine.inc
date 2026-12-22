@@ -1,7 +1,25 @@
+/* ss.cpp - Saturn Core Emulation and Support Functions
+**  Copyright (C) 2015-2023 Mednafen Team
+**
+** This program is free software; you can redistribute it and/or
+** modify it under the terms of the GNU General Public License
+** as published by the Free Software Foundation; either version 2
+** of the License, or (at your option) any later version.
+**
+** This program is distributed in the hope that it will be useful,
+** but WITHOUT ANY WARRANTY; without even the implied warranty of
+** MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+** GNU General Public License for more details.
+**
+** You should have received a copy of the GNU General Public License
+** along with this program; if not, write to the Free Software Foundation, Inc.,
+** 51 Franklin Street, Fifth Floor, Boston, MA  02110-1301, USA.
+*/
 // SPDX-License-Identifier: GPL-2.0-or-later
-// The end of mednafen/ss/ss.cpp: opens, starts and runs the machine for saturn.h. After Mednafen's InitCommon, Cleanup,
-// SaveCartNV and LoadCartNV (Copyright (C) 2015-2023 Mednafen Team), without files and settings: no BIOS file (bios.cpp
-// writes the BIOS's place), and saves go through callbacks.
+//
+// Modified for RecompArch (Dec 2026): the end of mednafen/ss/ss.cpp (Mednafen 1.32.1, src/ss/ss.cpp). Opens, starts and
+// runs the machine for saturn.h: InitCommon, Cleanup, SaveCartNV and LoadCartNV written again without files and settings;
+// no BIOS file (bios.cpp writes the BIOS's place), and saves go through callbacks.
 #include <chrono>
 #include <ctime>
 

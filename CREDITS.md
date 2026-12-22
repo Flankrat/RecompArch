@@ -160,8 +160,9 @@ under GPL-2.0-or-later is tagged `last-gpl2-or-later`); see
 - **[Yabause](https://github.com/Yabause/yabause)** by Theo Berkau, Guillaume Duhamel and others, as kept in
   **[Kronos](https://github.com/FCare/Kronos)** by FCare and others (GPL-2.0-or-later): `runtime/saturn/bios.cpp`, our
   replacement for the Saturn's BIOS, follows its high-level BIOS (`yabause/src/sys/bios/src/bios.c`, commit
-  e21fe2f9): which services there are, their arguments and results, the starting state and the layout of the backup
-  memory. The services themselves are SH-2 programs of our own. No file of the console was used.
+  e21fe2f9): which services there are, their arguments and results, and the layout of the backup memory. The picture
+  and SCU registers' starting values are those of `yabause/src/ctrl/src/yabause.c` (Guillaume Duhamel, Theo Berkau,
+  Anders Montonen). The services themselves are SH-2 programs of our own. No file of the console was used.
 
 ## Online services
 
