@@ -144,6 +144,9 @@ class Program:
     functions: dict = field(default_factory=dict)   # (address, thumb) -> Function
     found_by: dict = field(default_factory=dict)    # (address, thumb) -> entry, call, table, pointer or gap
     without_code: set = field(default_factory=set)  # (address, thumb) that something calls, but no instruction is there
+    missing: dict = field(default_factory=dict)     # (address, thumb) that code goes to, where instructions are,
+                                                    # but that is no function -> who goes there. A fault of
+                                                    # the finder's; nothing else tells of it
     pointed: set = field(default_factory=set)       # values found that point into a known function's middle
 
     def bytes_of_code(self):
@@ -882,11 +885,30 @@ def discover(image, entries, arch, pointers=True, gaps=True, hints=(), progress=
     if gaps:
         _fill_gaps(program, finder, starts, add, settle)
     _join(program, finder, starts, settle)
+    while True:                 # (whatever the steps above did: what code goes to is a function)
+        for key in _missing(program):
+            program.found_by.pop(key, None)
+            add(key, 'call')
+        if not pending:
+            break
+        settle()
     program.without_code = {key for key, f in program.functions.items() if not f.code}
     for key in program.without_code:
         del program.functions[key], program.found_by[key]
+    program.missing = _missing(program)
     _find_doors(program)
     return program
+
+
+def _missing(program):
+    """Where calls and jumps go to that is no function, though the program has code there -> from where"""
+    out = {}
+    for key, f in program.functions.items():
+        for to in f.leaves_to():
+            if to not in program.functions and to not in program.without_code and program.image.is_code(to[0]) and not (
+                    to[0] & (1 if to[1] else 3)):
+                out.setdefault(to, []).append(key)
+    return out
 
 
 def _join(program, finder, starts, settle):
@@ -912,11 +934,17 @@ def _join(program, finder, starts, settle):
         for entry, pieces in doubtful.items():
             whole = finder.walk(entry, thumb, sure)
             own = {p for p in pieces if p[0] in whole.code}
-            while own:                      # (what others jump to as well stays a function)
-                shared = {p for p in own if came_from.get(p, set()) - own - {(entry, thumb)}}
-                if not shared:
+            joined = None
+            while own:
+                apart = {p for p in own if came_from.get(p, set()) - own - {(entry, thumb)}}
+                if not apart:       # (what others jump to as well stays a function)
+                    # So does what the function doesn't reach by itself: a start that stays between the two
+                    # still ends it there, and its jump past that start goes to another function
+                    joined = finder.walk(entry, thumb, [a for a in starts[thumb] if (a, thumb) not in own])
+                    apart = {p for p in own if p[0] not in joined.code}
+                if not apart:
                     break
-                own -= shared
+                own -= apart
             if not own:
                 continue
             for p in own:
@@ -924,7 +952,7 @@ def _join(program, finder, starts, settle):
                     program.pointed.add(p[0] | int(thumb))
                 del program.functions[p]
             starts[thumb][:] = [a for a in starts[thumb] if (a, thumb) not in own]
-            program.functions[entry, thumb] = finder.walk(entry, thumb, starts[thumb])
+            program.functions[entry, thumb] = joined
     settle()
 
 
@@ -1026,6 +1054,8 @@ def main():
         f = program.functions[key]
         print(f'{f.entry:08x}{"t" if f.thumb else " "} {len(f.code):5} instructions, {len(f.calls)} calls, {len(f.tables)} switches, '
               f'{len(f.unknown)} unknown jumps{", bad: " + str(len(f.bad)) if f.bad else ""}  ({program.found_by[key]})')
+    for (address, thumb), who in sorted(program.missing.items()):
+        print(f'{address:08x}{"t" if thumb else " "} is no function, but {len(who)} go there')
     print(f'{len(program.functions)} functions, {program.bytes_of_code()} bytes of code')
 
 

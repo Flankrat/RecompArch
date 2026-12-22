@@ -48,9 +48,10 @@ struct ArmCode
 {
     struct Slot
     {
-        uint32_t address;   // 0: empty (nothing runs at address 0)
+        uint32_t address;
         uint32_t at;
-        ArmFunction function;
+        ArmFunction function;   // null: the place is empty. (Not address 0: a program that jumps through a
+                                // pointer nobody set asks for just that address, and must get "no code there")
     };
     std::vector<Slot> slots;    // a hash table, at most half full
     uint32_t shift = 32;
@@ -68,8 +69,8 @@ struct ArmCode
         for (uint32_t k = (address * 0x9E3779B1u) >> shift;; k = (k + 1) & (uint32_t)(slots.size() - 1))
         {
             const Slot& s = slots[k];
+            if (!s.function) return nullptr;
             if (s.address == address) return &s;
-            if (!s.address) return nullptr;
         }
     }
 

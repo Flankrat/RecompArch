@@ -12,6 +12,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+import unittest.mock
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
@@ -83,6 +84,11 @@ int main()
         arm::vfp::SetHostFpu(m.cpu.fpscr);
         const bool done = arm_run(&m.cpu, 0xFFFFFFF0);
         arm::vfp::LeaveHostFpu();
+        if (nowhere)        // no code there: the run ends, and says where
+        {
+            if (done || m.cpu.r[15] != w.value) bad++, std::printf("run to %x: %s at %x\\n", w.x, done ? "done" : "ended", m.cpu.r[15]);
+            continue;
+        }
         if (!done || m.cpu.r[0] != w.value || m.cpu.r[13] != 0x300000)
         {
             bad++;
@@ -125,7 +131,7 @@ def arm_words(address, *words):
 
 
 class ArmFunctions(unittest.TestCase):
-    def run_it(self, entry, segments, wants, base=0, flags=('-O1',), **options):
+    def run_it(self, entry, segments, wants, base=0, flags=('-O1',), nowhere=False, **options):
         cxx = find_cxx()
         if not cxx:
             self.skipTest('no C++ compiler')
@@ -135,7 +141,7 @@ class ArmFunctions(unittest.TestCase):
             parts = ', '.join(f'{{0x{s.address + shift:x}u, "{s.data.hex()}"}}' for s in segments if any(s.data))
             rows = ', '.join(f'{{{w}, {x}, 0x{v:x}u}}' for w, x, v in wants)
             for name, text in (('console.h', CONSOLE), ('main.cpp', MAIN), (
-                    'data.inc', f'static const uint32_t entry = 0x{entry + shift:x}u, base = 0x{base:x}u;\nstatic const Part parts[] = {{{parts}}};\n'
+                    'data.inc', f'static const uint32_t entry = 0x{entry + shift:x}u, base = 0x{base:x}u;\nstatic const bool nowhere = {str(nowhere).lower()};\nstatic const Part parts[] = {{{parts}}};\n'
                                 f'static const Want wants[] = {{{rows}}};\n')):
                 with open(os.path.join(d, name), 'w', encoding='utf-8') as f:
                     f.write(text)
@@ -333,6 +339,41 @@ class ArmFunctions(unittest.TestCase):
         self.assertEqual({a for a, _ in program.functions}, {0x1010})
         f = program.functions[0x1010, False]
         self.assertEqual((f.tables, f.unknown, f.doors), ({0x1018: [0x102C, 0x1010, 0x1030]}, set(), {0x1014, 0x102C}))
+
+    def test_a_function_only_a_jump_leads_to(self):
+        """Its caller ends in a jump to it, over a third function that only a pointer or the gap between
+        them speaks for: it stays a function of its own"""
+        words = (0xEB000001, 0xE1A00000, 0xEAFFFFFE,        # bl 1f; nop; b .
+                 0xE2800001, 0xEA000003,                    # 1: add r0, r0, #1; b 2f       100c
+                 0xE92D4010, 0xE2800002, 0xE8BD8010,        # push {r4, lr}; add r0, r0, #2; pop {r4, pc}       1014
+                 0xE320F000,
+                 0xE2800064, 0xE12FFF1E)                    # 2: add r0, r0, #100; bx lr    1024
+        code = arm_words(0x1000, *words)
+        for segments in [code, flow.Segment(0x2000, (0x1014).to_bytes(4, 'little'))], [code]:
+            program = flow.discover(flow.Image(segments), [(0x1000, False)], isa.V6K)
+            self.assertEqual({a for a, _ in program.functions}, {0x1000, 0x100C, 0x1014, 0x1024})
+            self.assertEqual(program.functions[0x100C, False].tails, {0x1010: (0x1024, False)})
+        self.run_it(0x100C, [code, arm_words(0x1100, 0)], [(5, 0, 106)])
+
+    def test_whatever_code_goes_to_is_a_function(self):
+        """If a step of the finder loses one all the same, the last check puts it back, or names it"""
+        code = arm_words(0x1000, 0xE92D4010, 0xEB000001, 0xE8BD8010, 0xE320F000, 0xE2800064, 0xE12FFF1E)
+        lost = 0x1010, False
+
+        def join(program, finder, starts, settle):
+            del program.functions[lost], program.found_by[lost]
+        with unittest.mock.patch.object(flow, '_join', join):
+            program = flow.discover(flow.Image([code]), [(0x1000, False)], isa.V6K)
+        self.assertEqual((set(program.functions), program.missing), ({(0x1000, False), lost}, {}))
+        del program.functions[lost]
+        self.assertEqual(flow._missing(program), {lost: [(0x1000, False)]})
+
+    def test_a_jump_to_where_no_code_is(self):
+        """The run ends there and says where: also at address 0, a pointer nobody set"""
+        words = (0xE12FFF11, 0xE320F000,                        # bx r1; nop
+                 0xE92D4010, 0xE12FFF31, 0xE8BD8010)            # push {r4, lr}; blx r1; pop {r4, pc}
+        for entry in 0x1000, 0x1008:
+            self.run_it(entry, [arm_words(0x1000, *words)], [(0, to, to) for to in (0x5000, 1, 4, 0)], nowhere=True)
 
     def test_a_constant_on_one_way_only(self):
         """The switch's register is 1 on the way that is followed first, and the program's second number on the other"""
