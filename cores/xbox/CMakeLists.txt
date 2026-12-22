@@ -64,12 +64,16 @@ if(MSVC AND NOT CMAKE_C_COMPILER_ID STREQUAL "Clang")
                     "Configure with -DCMAKE_C_COMPILER=clang-cl -DCMAKE_CXX_COMPILER=clang-cl instead.")
 endif()
 
-# the licences the games' programs need next to them; tools/package.ps1 ships the folder
-configure_file("${XBOXRECOMP_DIR}/LICENSE" "${RECOMP_XBOX_OUT_DIR}/licenses/xboxrecomp-LICENSE.txt" COPYONLY)
-if(EXISTS "${XBOXRECOMP_DIR}/LICENSES/LGPL-2.1.txt")
-    configure_file("${XBOXRECOMP_DIR}/LICENSES/LGPL-2.1.txt" "${RECOMP_XBOX_OUT_DIR}/licenses/xemu-apu-LGPL-2.1.txt" COPYONLY)
+# the licences the games' programs need next to them; tools/package.ps1 ships the folder.
+# Not in a player's build: only the game's library is made, the hub keeps it in
+# games/<Name>/game_code/ and its own licenses/ folder already has these (as for cores/x360).
+if(NOT RECOMP_CORE_PLAYER_BUILD)
+    configure_file("${XBOXRECOMP_DIR}/LICENSE" "${RECOMP_XBOX_OUT_DIR}/licenses/xboxrecomp-LICENSE.txt" COPYONLY)
+    if(EXISTS "${XBOXRECOMP_DIR}/LICENSES/LGPL-2.1.txt")
+        configure_file("${XBOXRECOMP_DIR}/LICENSES/LGPL-2.1.txt" "${RECOMP_XBOX_OUT_DIR}/licenses/xemu-apu-LGPL-2.1.txt" COPYONLY)
+    endif()
+    configure_file("${CMAKE_CURRENT_SOURCE_DIR}/LICENSE" "${RECOMP_XBOX_OUT_DIR}/licenses/RecompArch-xbox-LICENSE.txt" COPYONLY)
 endif()
-configure_file("${CMAKE_CURRENT_SOURCE_DIR}/LICENSE" "${RECOMP_XBOX_OUT_DIR}/licenses/RecompArch-xbox-LICENSE.txt" COPYONLY)
 # Indirect-call feedback (xboxrecomp src/kernel/icall_feedback.c) in the toolkit's libraries
 # and every game: the program records where the game's indirect calls go (host/main.c writes
 # it into the game's folder) and generate.py feeds it back into the next build, so calls into
