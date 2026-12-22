@@ -19,6 +19,13 @@ through the shared front end's macros, which each console defines:
   ARM_GOTO(addr, thumb)       go on at addr, as Thumb code when thumb is 1
   ARM_UNDEF(word, pc)         the processor's "undefined instruction" exception
 
+One change is not in new instructions and so not in here: loading r15 from memory (LDR, LDM, POP).
+On ARMv4T the processor stays in the state it is in and drops the address's low bits; on ARMv5TE bit 0
+of the loaded word chooses, 1 for Thumb and 0 for ARM, as BX does. Compilers return from functions
+that way, so code for the DS's main processor goes wrong without it, and code for the second one goes
+wrong with it. decode_v5te answers None for these; the shared front end emits them and has to be told
+which processor it compiles for.
+
 A condition (`cond`, 0-14) is the caller's business, as for every ARM instruction: the
 statements here are what happens when it holds.
 
@@ -260,7 +267,7 @@ def emit(insn, pc):
                 f'ARM_R(14) = 0x{(after | 1) & 0xFFFFFFFF:08x}u; ARM_GOTO(t, 0); }}']
     if op in ('BKPT', 'COP2', 'UNDEF'):
         # BKPT too: with no debugger on it a DS never gets past one, and melonDS
-        # (ARM_InstrTable.h) raises the same exception for it
+        # (src/ARM_InstrTable.h, commit 068ef39: A_UNK) raises the same exception for it
         return [f'ARM_UNDEF(0x{insn.word:0{insn.size * 2}x}u, 0x{pc & 0xFFFFFFFF:08x}u);']
     raise ValueError(f'no C for {op}')
 
@@ -270,7 +277,8 @@ def _emit_double(insn, r):
     offset = f'{insn.imm}u' if insn.rm is None else r(insn.rm)
     moved = f'{base} {"+" if insn.up else "-"} {offset}'
     # Both addresses are worked out before any register changes. The base is written before the
-    # loaded values, so when it is one of them the loaded value stays (as in melonDS's A_LDRD).
+    # loaded values, so when it is one of them the loaded value stays (as in melonDS's
+    # A_LDRD, src/ARMInterpreter_LoadStore.cpp, commit 068ef39).
     out = [f'{{ const uint32_t n = {moved};',
            f'  const uint32_t a = {"n" if insn.pre else base};']
     # (Base r15 with writeback is unpredictable: the write is left out)

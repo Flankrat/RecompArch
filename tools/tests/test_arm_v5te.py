@@ -169,6 +169,21 @@ class ArmV5teTest(unittest.TestCase):
         for half in (0x4718, 0xF000, 0xF800, 0xE000, 0xBD00, 0xDF00):   # bx, bl (both parts), b, pop {pc}, swi
             self.assertIsNone(decode_v5te(half, thumb=True), f'{half:04x}')
 
+    def test_loads_into_pc_are_left_to_the_front_end(self):
+        # On ARMv5TE they choose ARM or Thumb by bit 0, on ARMv4T they don't: the same instruction,
+        # so it isn't one of the additions here. Whoever emits it must know the processor; the
+        # description at the top says so.
+        for word in (0xE59FF004,   # ldr pc, [pc, #4]
+                     0xE49DF004,   # ldr pc, [sp], #4
+                     0xE79FF102,   # ldr pc, [pc, r2, lsl #2]
+                     0xE8BD8010,   # pop {r4, pc}
+                     0xE89DA800,   # ldm sp, {r11, sp, pc}
+                     0x08BD8000):  # popeq {pc}
+            self.assertIsNone(decode_v5te(word), f'{word:08x}')
+        for half in (0xBD00, 0xBD10, 0xBDF0):   # pop {pc}, {r4, pc}, {r4-r7, pc}
+            self.assertIsNone(decode_v5te(half, thumb=True), f'{half:04x}')
+        self.assertIn('loading r15 from memory (LDR, LDM, POP)', sys.modules[decode_v5te.__module__].__doc__)
+
     def test_undefined_forms_raise_the_exception(self):
         for word, thumb in ((0xE1C110D0, False),   # ldrd r1, ...: an odd first register
                             (0xE1200070, False),   # bkpt
