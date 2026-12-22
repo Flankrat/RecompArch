@@ -398,6 +398,370 @@ static void CheckDrawing()
     }
 }
 
+// A program that crashes ends; it doesn't take RecompArch with it. (Before: such an exception cost no console
+// time, so the clock stood still and Run() never came back.)
+static void CheckCrashes()
+{
+    for (const uint16_t word : {0x0000, 0xC301, 0xFFFD})     // no instruction; a system call; our own call with nobody behind it
+    {
+        auto p = std::make_unique<DcMachine>();
+        DcMachine& m = *p;
+        int lines = 0;
+        m.log = [&](const std::string&) { lines++; };
+        Put(m, 0x8C010000, {word});                 // and nothing at all where the handler should be
+        Start(m, 0x8C010000);
+        m.Run(2000);
+        CHECK(m.stopped && m.now() >= 2000 && m.now() < 2100 && lines > 0 && lines < 5);
+        m.Write(0xA05F6930, 1 << 3, 4);             // an interrupt doesn't wake it, and pictures go on
+        m.Run(DC_CLOCK / 25);
+        CHECK(m.stopped && m.interrupts == 0 && m.frames >= 2 && m.instructions < 10);
+        m.Reset();
+        CHECK(!m.stopped);
+    }
+    {   // a handler that goes back to the same word: endless, but time passes, and the log stays short
+        auto p = std::make_unique<DcMachine>();
+        DcMachine& m = *p;
+        int lines = 0;
+        m.log = [&](const std::string&) { lines++; };
+        Put(m, 0x8C010000, {0x0000}), Put(m, 0x8C000100, {0x002B, 0x0009});     // rte
+        Start(m, 0x8C010000);
+        m.Run(100000);
+        CHECK(!m.stopped && m.now() >= 100000 && m.illegal > 1000 && m.illegal < 20000 && lines == int(DC_ILLEGAL_LOGGED));
+    }
+    {   // one of our own calls that returns to itself
+        auto p = std::make_unique<DcMachine>();
+        DcMachine& m = *p;
+        int calls = 0;
+        m.host_call = [&](int) { calls++; };
+        Put(m, 0x8C001000, {0xFFFD});
+        Start(m, 0x8C001000);
+        m.cpu.pr = 0x8C001000;
+        m.Run(10000);
+        CHECK(calls > 100 && calls < 10000 && m.now() >= 10000);
+    }
+    for (const bool slot : {false, true})           // floating point switched off: which code, and where to go back to
+    {
+        auto p = std::make_unique<DcMachine>();
+        DcMachine& m = *p;
+        if (slot) Put(m, 0x8C010000, {0xA002, 0xF000, 0x0009, 0x0009});         // bra; fadd in its slot
+        else Put(m, 0x8C010000, {0xF000, 0x0009});
+        Put(m, 0x8C000100, {0xAFFE, 0x0009});
+        Start(m, 0x8C010000);
+        m.cpu.sr |= 0x8000;
+        m.Run(100);
+        CHECK(m.expevt == (slot ? 0x820u : 0x800u) && m.cpu.spc == 0x8C010000 && !m.stopped);
+    }
+}
+
+// "Start drawing" while the chip draws changes nothing, whoever writes it, and the end is told in time
+static void CheckDrawStart()
+{
+    auto p = std::make_unique<DcMachine>();
+    DcMachine& m = *p;
+    m.Write(0x8C100000, 1, 4);
+    m.Write(0xFFA00040, 1, 4);                      // channel 1: 200 words, all to that register
+    m.Write(0xFFA00010, 0x8C100000, 4), m.Write(0xFFA00014, 0xA05F8014, 4), m.Write(0xFFA00018, 200, 4), m.Write(0xFFA0001C, 0x0431, 4);
+    CHECK(m.drawings == 1);
+    Put(m, 0x8C010000, {0x2102, 0xAFFD, 0x0009});   // mov.l r0,@r1; bra back
+    Start(m, 0x8C010000);
+    m.cpu.r[0] = 1, m.cpu.r[1] = 0xA05F8014;
+    m.Run(DC_CLOCK / 600 - 1000);
+    CHECK(m.drawings == 1 && !(m.irq_state[0] & 7));
+    m.Run(DC_CLOCK / 600 + 1000);
+    CHECK(m.drawings == 2 && (m.irq_state[0] & 7) == 7);       // told, and the next start counts again
+}
+
+// Pictures of one dot are counted, not shown a million times a second; ordinary ones are all shown
+static void CheckShown()
+{
+    for (const bool tiny : {true, false})
+    {
+        auto p = std::make_unique<DcMachine>();
+        DcMachine& m = *p;
+        uint32_t shown = 0;
+        m.frame = [&](const uint32_t*, int, int) { shown++; };
+        Put(m, 0x8C010000, {0xAFFE, 0x0009});
+        Start(m, 0x8C010000);
+        if (tiny) m.Write(0xA05F80D8, 0, 4), m.Write(0xA05F80CC, 0, 4);
+        m.Run(tiny ? 100000 : DC_CLOCK / 5);
+        CHECK(tiny ? shown == 1 && m.frames > 1000 : shown == m.frames && shown >= 11);
+    }
+}
+
+// The rest of the interrupts: who may, with which number, and when
+static void CheckMoreInterrupts()
+{
+    for (const uint32_t level : {0u, 5u})           // the processor's transfers: their level stands in bits 8-11
+        for (uint32_t c = 0; c < 4; c++)
+        {
+            auto p = std::make_unique<DcMachine>();
+            DcMachine& m = *p;
+            Put(m, 0x8C010000, {0xAFFE, 0x0009}), Put(m, 0x8C000600, {0xAFFE, 0x0009});
+            Start(m, 0x8C010000);
+            m.Write(0xFFD0000C, 0xF00F | level << 8, 2);      // (their neighbours' levels are high)
+            m.Write(0xFFA00040, 1, 4);
+            const uint32_t at = 0xFFA00000 + c * 16;
+            m.Write(at, 0x8C100000, 4), m.Write(at + 4, 0x8C200000, 4), m.Write(at + 8, 4, 4), m.Write(at + 12, 0x5435, 4);
+            m.Run(1000);
+            CHECK(m.interrupts == (level ? 1u : 0u) && (!level || m.intevt == 0x640 + c * 0x20));
+        }
+    {   // SLEEP ends with an interrupt even while SR.BL holds them off
+        auto p = std::make_unique<DcMachine>();
+        DcMachine& m = *p;
+        Put(m, 0x8C010000, {0x001B, 0xAFFE, 0x0009}), Put(m, 0x8C000600, {0xAFFE, 0x0009});
+        Start(m, 0x8C010000);
+        m.cpu.sr |= SH_SR_BL;
+        m.Write(0xA05F6930, 1 << 3, 4);
+        m.Run(1000);
+        CHECK(m.sleeping && m.interrupts == 0);
+        m.Raise(DC_IRQ_VBLANK_IN);
+        m.Run(2000);
+        CHECK(!m.sleeping && m.interrupts == 1 && m.cpu.pc == 0x8C000600);
+    }
+    {   // the end of the time between pictures, by the beam alone; and the controllers read at its start
+        auto p = std::make_unique<DcMachine>();
+        DcMachine& m = *p;
+        Put(m, 0x8C010000, {0xAFFE, 0x0009});
+        Start(m, 0x8C010000);
+        m.Write(0xA05F80CC, 40 << 16 | 200, 4);
+        for (uint32_t i = 0; i < 2; i++) m.Write(0x8C100000 + i * 4, i ? 0x0C200000 : 0x80000000, 4);
+        m.Write(0xA05F6C04, 0x0C100000, 4), m.Write(0xA05F6C14, 1, 4), m.Write(0xA05F6C10, 1, 4);
+        const uint64_t line = 858 * DC_CLOCK / 13'500'000;
+        m.Run(line * 39);
+        CHECK(!(m.irq_state[0] & (1 << DC_IRQ_VBLANK_OUT | 1 << DC_IRQ_VBLANK_IN)) && Word(m, 0x8C200000) == 0);
+        m.Run(line * 42);
+        CHECK((m.irq_state[0] >> DC_IRQ_VBLANK_OUT & 1) && !(m.irq_state[0] >> DC_IRQ_VBLANK_IN & 1));
+        m.Run(line * 202);
+        CHECK((m.irq_state[0] >> DC_IRQ_VBLANK_IN & 1) && Word(m, 0x8C200000) == 0xFFFFFFFF);
+        m.Run(line * 230);
+        CHECK(m.irq_state[0] >> DC_IRQ_MAPLE & 1);
+    }
+    {   // interlaced: half the lines a picture, and the field changes with each
+        auto p = std::make_unique<DcMachine>();
+        DcMachine& m = *p;
+        Put(m, 0x8C010000, {0xAFFE, 0x0009});
+        Start(m, 0x8C010000);
+        m.Write(0xA05F80D8, 523 << 16 | 857, 4), m.Write(0xA05F80D0, 0x110, 4);
+        const uint64_t half = 262 * 858 * DC_CLOCK / 13'500'000;
+        m.Run(half * 10 + half / 2);
+        CHECK(m.field == 10 && !(Word(m, 0xA05F810C) >> 10 & 1) && (Word(m, 0xA05F810C) & 0x3FF) <= 132);
+        m.Run(half * 11 + half / 2);
+        CHECK(m.field == 11 && (Word(m, 0xA05F810C) >> 10 & 1));
+    }
+}
+
+// The processor's transfers and registers in all the forms the demo doesn't use
+static void CheckMoreTransfers()
+{
+    auto p = std::make_unique<DcMachine>();
+    DcMachine& m = *p;
+    auto channel1 = [&](uint32_t from, uint32_t to, uint32_t count, uint32_t control) {
+        m.Write(0xFFA0001C, 0, 4), m.Write(0xFFA00010, from, 4), m.Write(0xFFA00014, to, 4), m.Write(0xFFA00018, count, 4), m.Write(0xFFA0001C, control, 4);
+    };
+    for (uint32_t i = 0; i < 8; i++) m.Write(0x8C100000 + i * 4, 0x11110000 + i, 4);
+    m.Write(0xFFA00040, 1, 4);
+    channel1(0x8C10001C, 0x8C20001C, 8, 0xA431);    // both addresses count down
+    CHECK(Word(m, 0x8C200000) == 0x11110000 && Word(m, 0x8C20001C) == 0x11110007 && Word(m, 0x8C200020) == 0 && m.dma[1].source == 0x8C0FFFFC);
+    channel1(0x8C100000, 0x8C300000, 2, 0x5401);    // 8 bytes a unit
+    CHECK(Word(m, 0x8C30000C) == 0x11110003 && Word(m, 0x8C300010) == 0);
+    const uint64_t t = m.now();
+    channel1(0x8C100000, 0x8C300100, 0, 0x0411);    // a count of 0 means 16777216
+    CHECK(m.due[DC_EV_DMAC] == t + 0x1000000ull * 8);
+    // flags that can only be cleared: writing 1 doesn't set them
+    m.Write(0xFFA0003C, 2, 4), m.Write(0xFFD8001C, 0x100, 2);
+    CHECK(m.dma[3].control == 0 && m.Read(0xFFD8001C, 2) == 0);
+    CHECK(m.dma[1].control & 2);
+    m.Write(0xFFA0001C, 0x0413, 4);
+    CHECK(m.dma[1].control & 2);
+    m.Write(0xFFA0001C, 0x0410, 4);
+    CHECK(!(m.dma[1].control & 2));
+    // each store queue has a target of its own
+    m.Write(0xFF000038, 0x10, 4), m.Write(0xFF00003C, 0x0C, 4);
+    for (uint32_t i = 0; i < 8; i++) m.Write(0xE0000020 + i * 4, 0x22220000 + i, 4);
+    DcPref(&m.cpu, 0xE0400020);
+    CHECK(Word(m, 0x8C400020) == 0x22220000 && Word(m, 0x8C40003C) == 0x22220007);
+    // single writes for the graphics chip gather until 32 bytes are there, and go to where the first one belongs
+    for (uint32_t i = 0; i < 8; i++) m.Write(0xB1000040 + i * 4, 0x33330000 + i, 4);
+    CHECK(Word(m, 0xA4000040) == 0x33330000 && Word(m, 0xA400005C) == 0x33330007 && Word(m, 0xA4000060) == 0);
+    // the battery clock's halves, the cable (VGA: both bits 0, whatever was written), where the object list starts
+    const uint32_t seconds = m.clock_base + uint32_t(m.now() / DC_CLOCK);
+    CHECK(Word(m, 0xA0710000) == seconds >> 16 && Word(m, 0xA0710004) == (seconds & 0xFFFF) && seconds >> 16 != (seconds & 0xFFFF));
+    m.Write(0xFF800030, 0xF00, 4);
+    CHECK(Word(m, 0xFF800030) == 0xC00);
+    m.Write(0xA05F8164, 0x123400, 4), m.Write(0xA05F8144, 0x80000000, 4);
+    CHECK(Word(m, 0xA05F8134) == 0x123400 >> 2);
+    // to the sound chip: longer than 2 MB, and "switch off when done"
+    for (const uint32_t once : {0u, 1u << 31})
+    {
+        auto q = std::make_unique<DcMachine>();
+        DcMachine& x = *q;
+        x.Write(0x8C300000, 0x44440000 + (once >> 31), 4);
+        const uint32_t set[7] = {0x00800000, 0x8C100000, 0x200020 | once, 0, 0, 1, 1};
+        for (uint32_t i = 0; i < 7; i++) x.Write(0xA05F7800 + i * 4, set[i], 4);
+        CHECK(Word(x, 0xA0800000) == 0x44440000 + (once >> 31) && x.due[DC_EV_G2_0] == x.now() + 0x200020ull * 8);
+        CHECK(Word(x, 0xA05F7814) == (once ? 0u : 1u));
+    }
+}
+
+// Requests to a memory unit that would reach past its 128 KB, or past the block they name
+static void CheckVmuGuards()
+{
+    auto p = std::make_unique<DcMachine>();
+    DcMachine& m = *p;
+    m.pad[0].connected = m.vmu[0].connected = true;
+    DcVmu_Format(m.vmu[0]);
+    for (size_t i = 0; i < m.vmu[0].data.size(); i++) m.vmu[0].data[i] = uint8_t(i / 512 + 1);
+    const std::vector<uint8_t> before = m.vmu[0].data;
+    // sends `data` words of 77h to a block and part of it (or asks for that block); returns the answer's first byte
+    auto ask = [&](uint32_t command, uint32_t block, uint32_t part, uint32_t data) {
+        const uint32_t n = 3 + data;
+        m.Write(0x8C100000, 0x80000000 | (n - 1), 4), m.Write(0x8C100004, 0x0C200000, 4);
+        m.Write(0x8C100008, command | 0x01 << 8 | (n - 1) << 24, 4), m.Write(0x8C10000C, 0x02000000, 4);
+        m.Write(0x8C100010, part << 8 | (block >> 8) << 16 | (block & 255) << 24, 4);
+        for (uint32_t i = 0; i < data; i++) m.Write(0x8C100014 + i * 4, 0x77777777, 4);
+        m.due[DC_EV_MAPLE] = DC_NEVER;
+        m.Write(0xA05F6C04, 0x0C100000, 4), m.Write(0xA05F6C14, 1, 4), m.Write(0xA05F6C18, 1, 4);
+        return Word(m, 0x8C200000) & 0xFF;
+    };
+    constexpr uint32_t READ = 11, WRITE = 12, DONE = 7, DATA = 8, REFUSED = 0xFB;
+    CHECK(ask(READ, 255, 0, 0) == DATA && Word(m, 0x8C20000C) == 0x00000000 && Word(m, 0x8C200008) == 0xFF000000);
+    CHECK(ask(READ, 254, 0, 0) == DATA && Word(m, 0x8C20000C) == 0xFFFFFFFF);
+    CHECK(ask(READ, 256, 0, 0) == REFUSED && ask(READ, 0xFFFF, 0, 0) == REFUSED);
+    CHECK(ask(WRITE, 256, 0, 32) == REFUSED && ask(WRITE, 5, 4, 32) == REFUSED);
+    CHECK(ask(WRITE, 5, 3, 33) == REFUSED && ask(WRITE, 5, 0, 129) == REFUSED && ask(WRITE, 255, 3, 253) == REFUSED);
+    CHECK(m.vmu[0].data == before);                 // nothing was touched
+    CHECK(ask(WRITE, 5, 3, 32) == DONE);
+    size_t changed = 0;
+    for (size_t i = 0; i < before.size(); i++) changed += m.vmu[0].data[i] != before[i];
+    CHECK(changed == 128 && m.vmu[0].data[5 * 512 + 384] == 0x77 && m.vmu[0].data[6 * 512 - 1] == 0x77);
+    CHECK(ask(WRITE, 255, 0, 128) == DONE && m.vmu[0].data[131071] == 0x77);
+}
+
+// What the graphics chip is sent: a list has an end, and some headers are two pieces long
+static void CheckLists()
+{
+    DcTa ta;
+    DcScene scene;
+    uint32_t piece[8] = {0x80000000};
+    auto send = [&] { return ta.Piece(reinterpret_cast<const uint8_t*>(piece)); };
+    ta.Begin(0);
+    for (uint32_t i = 0; i < (32u << 20) / 32; i++) send();
+    piece[0] = 0;
+    CHECK(send() == -1);                            // the 32 MB are full: not even the list's end is taken
+    ta.Begin(0);
+    // brightness instead of colours, with two volumes: the colours come in a second piece, which starts with a 0 here
+    const uint32_t head[8] = {0x80000000 | 0x40 | 2 << 4, 7u << 29, 1u << 29 | 2 << 22, 0, 1u << 29, 0, 0, 0};
+    std::memcpy(piece, head, 32);
+    CHECK(send() == -1);
+    const float faces[8] = {0, 0.5f, 0.25f, 0.125f, 1, 1, 1, 1};
+    std::memcpy(piece, faces, 32);
+    CHECK(send() == -1);
+    for (int i = 0; i < 3; i++)
+    {
+        const uint32_t v[8] = {i == 2 ? 0xF0000000u : 0xE0000000u, F(i == 1 ? 8.f : 0), F(i == 2 ? 8.f : 0), F(1), F(1), F(1), 0, 0};
+        std::memcpy(piece, v, 32);
+        CHECK(send() == -1);
+    }
+    piece[0] = 0;
+    CHECK(send() == DC_LIST_OPAQUE);
+    CHECK(ta.Take(0, scene) && scene.vertices.size() == 3 && scene.vertices[0].base[1] == 0.5f && scene.vertices[2].base[3] == 0.125f);
+}
+
+// Textures and surfaces in the forms the demo doesn't show
+static void CheckMoreDrawing()
+{
+    constexpr uint32_t AT = 0x300000, TEX = AT >> 3, RGB565 = 1u << 27, PLAIN = 1u << 26, NEAR_ONLY = 0;
+    auto colour = [](Scene& s, int x, int y) { return s.Dot(x, y) & 0xFFFFFF; };
+    {   // 16 dots wide, 8 high, taking turns: the second square of 8x8 lies behind the first
+        Scene s;
+        for (uint32_t i = 0; i < 128; i++) s.m.Write(0xA4000000 + AT + i * 2, i < 64 ? 0xF800 : 0x001F, 2);
+        s.Triangle(0, 1 << 25, SOLID | 1 << 3, RGB565 | TEX | NEAR_ONLY, ~0u);     // 1 dot of the screen = 1/8 of u: 2 texels
+        s.Draw();
+        CHECK(colour(s, 1, 1) == 0xFF0000 && colour(s, 5, 1) == 0x0000FF && colour(s, 9, 1) == 0xFF0000);
+    }
+    for (const uint32_t flip : {0u, 1u << 18, 1u << 17})        // mirrored across, down, or not at all
+    {
+        Scene s;                                    // dots in rows; the first of each row, or the first row, is red
+        for (uint32_t i = 0; i < 64; i++) s.m.Write(0xA4000000 + AT + i * 2, (flip == 1u << 17 ? i / 8 : i % 8) == 0 ? 0xF800 : 0x001F, 2);
+        s.Triangle(0, 1 << 25, SOLID | flip, RGB565 | PLAIN | TEX, ~0u);
+        s.Draw();
+        const bool down = flip == 1u << 17;
+        auto at = [&](int i) { return down ? colour(s, 3, i) : colour(s, i, 3); };
+        CHECK(at(0) == 0xFF0000 && at(8) == (flip ? 0x0000FFu : 0xFF0000u) && at(15) == (flip ? 0xFF0000u : 0x0000FFu) && at(16) == 0xFF0000);
+    }
+    for (const bool equal : {false, true})          // "less or equal" at the same depth, and at a nearer one
+    {
+        Scene s;
+        s.Triangle(0, 0, SOLID, 0, 0xFF0000FF);
+        Send(s.m, {0x80000000, 3u << 29, SOLID, 0, 0, 0, 0, 0});
+        for (int i = 0; i < 3; i++) Send(s.m, {i == 2 ? 0xF0000000u : 0xE0000000u, F(i == 2 ? 64.f : 0), F(i == 1 ? 64.f : 0), F(equal ? 1.f : 2.f), 0, 0, 0xFFFF0000, 0});
+        s.Draw();
+        CHECK(colour(s, 4, 4) == (equal ? 0xFF0000u : 0x0000FFu));
+    }
+    for (const uint32_t keep : {0u, 1u << 26})      // a near surface that doesn't write its depth doesn't hide a later, farther one
+    {
+        Scene s;
+        const float depth[2] = {2, 1};
+        for (int k = 0; k < 2; k++)
+        {
+            Send(s.m, {0x80000000, 6u << 29 | (k ? 0 : keep), SOLID, 0, 0, 0, 0, 0});
+            for (int i = 0; i < 3; i++) Send(s.m, {i == 2 ? 0xF0000000u : 0xE0000000u, F(i == 2 ? 64.f : 0), F(i == 1 ? 64.f : 0), F(depth[k]), 0, 0, k ? 0xFF00FF00 : 0xFFFF0000, 0});
+        }
+        s.Draw();
+        CHECK(colour(s, 4, 4) == (keep ? 0x00FF00u : 0xFF0000u));
+    }
+    {   // texture mode 2: the picture lies on the colour by its own alpha; the alpha that counts is the colour's
+        Scene s;
+        for (uint32_t i = 0; i < 64; i++) s.m.Write(0xA4000000 + AT + i * 2, 0x0F00, 2);       // 4444: red, alpha 0
+        s.Triangle(0, 1 << 25, SOLID | 2 << 6 | 1 << 20, 2u << 27 | TEX, 0x80204060);
+        s.Draw();
+        CHECK(s.Dot(4, 4) == 0x80204060);
+    }
+    {   // fog from the table: depth 3 lies half way between entry 16 (2 to 2.125) + 8 and the next
+        Scene s;
+        s.m.Write(0xA05F80B0, 0x0000FF, 4), s.m.Write(0xA05F80B8, 0x8000, 4);
+        for (uint32_t i = 0; i < 128; i++) s.m.Write(0xA05F8200 + i * 4, i == 24 ? 0xFFFF : 0, 4);
+        Send(s.m, {0x80000000, 7u << 29, 1u << 29, 0, 0, 0, 0, 0});
+        for (int i = 0; i < 3; i++) Send(s.m, {i == 2 ? 0xF0000000u : 0xE0000000u, F(i == 2 ? 64.f : 0), F(i == 1 ? 64.f : 0), F(3), 0, 0, 0xFFFF0000, 0});
+        s.Draw();
+        CHECK(colour(s, 4, 4) == 0x0000FF);
+    }
+    {   // compressed, with its smaller copies in front: 8x8 dots are 16 blocks, the copies take 21/4 + 1 = 6 bytes
+        Scene s;
+        const uint16_t block[2] = {0xF800, 0x001F};
+        for (uint32_t b = 0; b < 2; b++)
+            for (uint32_t i = 0; i < 4; i++) s.m.Write(0xA4000000 + AT + b * 8 + i * 2, block[b], 2);
+        for (uint32_t i = 0; i < 6 + 16; i++) s.m.Write(0xA4000800 + AT + i, i < 6 ? 0 : i == 6 ? 0 : 1, 1);
+        s.Triangle(0, 1 << 25, SOLID, 1u << 31 | 1u << 30 | RGB565 | TEX, ~0u);
+        s.Draw();
+        CHECK(colour(s, 1, 1) == 0xFF0000 && colour(s, 2, 1) == 0x0000FF && colour(s, 1, 2) == 0x0000FF && colour(s, 7, 7) == 0x0000FF);
+    }
+}
+
+// More see-through surfaces over each other than are kept at a time: the picture is done in parts, and is the same
+static void CheckManyLayers()
+{
+    constexpr uint32_t LAYERS = 2500;               // times 1024 dots
+    static_assert(LAYERS * 1024 > DC_FRAGMENT_LIMIT);
+    for (const bool nearest_last : {false, true})
+    {
+        Scene s;
+        Send(s.m, {0x82000000, 7u << 29, 4u << 29 | 5u << 26 | 2 << 22 | 1 << 20, 0, 0, 0, 0, 0});
+        for (uint32_t k = 0; k < LAYERS; k++)
+        {
+            const uint32_t rank = nearest_last ? k : LAYERS - 1 - k;     // the nearest covers all with green, the one behind it is red
+            const uint32_t c = rank == LAYERS - 1 ? 0x8000FF00 : rank == LAYERS - 2 ? 0xFFFF0000 : 0xFF0000FF;
+            for (int i = 0; i < 3; i++) Send(s.m, {i == 2 ? 0xF0000000u : 0xE0000000u, F(i == 2 ? 64.f : 0), F(i == 1 ? 64.f : 0), F(1.f + float(rank)), 0, 0, c, 0});
+        }
+        s.Draw();
+        bool same = true;
+        for (int y = 0; y < 32; y++)
+            for (int x = 0; x < 32; x++) same &= s.Dot(x, y) == s.Dot(0, 0);
+        CHECK(same && (s.Dot(0, 0) & 0xFFFFFF) == 0x7F8000);
+        CHECK(s.m.most_fragments == DC_FRAGMENT_LIMIT);
+    }
+}
+
 static void CheckVmu()
 {
     DcVmu v;
@@ -484,6 +848,7 @@ int main(int argc, char** argv)
         if (a == "--check")
         {
             CheckMemory(), CheckLimits(), CheckTransfers(), CheckScanLines(), CheckTimers(), CheckInterrupts(), CheckTwo(), CheckBeam(), CheckDrawing(), CheckVmu(), CheckDisc();
+            CheckCrashes(), CheckDrawStart(), CheckShown(), CheckMoreInterrupts(), CheckMoreTransfers(), CheckVmuGuards(), CheckLists(), CheckMoreDrawing(), CheckManyLayers();
             std::printf("%s\n", bad ? "FAILED" : "all right");
             return bad != 0;
         }

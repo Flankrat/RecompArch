@@ -37,8 +37,10 @@ struct Canvas
     struct Fragment { float z; uint32_t order; uint32_t tsp; Colour c; int next; };
     std::vector<Fragment> fragments;
     std::vector<int> head;
+    struct Area { int x0, y0, x1, y1; } area;        // where triangles may draw right now
+    bool full = false;                              // DC_FRAGMENT_LIMIT reached: this area must be done in smaller parts
     Canvas(const DcMachine& machine, int width, int height)
-        : m(machine), w(width), h(height), colour(size_t(w) * h, Colour{0, 0, 0, 0}), depth(size_t(w) * h, 0.0f), head(size_t(w) * h, -1) {}
+        : m(machine), w(width), h(height), colour(size_t(w) * h, Colour{0, 0, 0, 0}), depth(size_t(w) * h, 0.0f), head(size_t(w) * h, -1), area{0, 0, width, height} {}
     uint32_t reg(uint32_t at) const { return m.pvr[at / 4]; }
 };
 
@@ -75,7 +77,7 @@ Colour From32(uint32_t v)
 struct Texture
 {
     const Canvas& c;
-    uint32_t at, w, h, stride, tsp;
+    uint32_t at, book, w, h, stride, tsp;           // book: a compressed texture's 256 blocks
     int form;
     bool vq, twiddled, strided;
     uint32_t bank = 0;
@@ -88,7 +90,7 @@ struct Texture
         twiddled = palette || !(tcw >> 26 & 1);
         strided = !twiddled && (tcw >> 25 & 1);
         stride = strided ? (c.reg(PVR_STRIDE) & 31) * 32 : w;
-        at = (tcw & 0x1FFFFF) << 3;
+        at = book = (tcw & 0x1FFFFF) << 3;          // (the book stays in front of all sizes, whichever is used)
         if (palette) bank = form == 5 ? (tcw >> 21 & 63) << 4 : (tcw >> 25 & 3) << 8;
         if ((tcw >> 31) && twiddled)                // smaller copies lie before the full size one
         {
@@ -106,7 +108,6 @@ struct Texture
         {
             const uint32_t i = twiddled ? Twiddle(u / 2, v / 2, w / 2, h / 2) : (v / 2) * (stride / 2) + u / 2;
             const uint32_t block = c.m.vram[(at + 2048 + i) & 0x7FFFFF];
-            const uint32_t book = at;
             return read16(book + block * 8 + ((v & 1) | (u & 1) << 1) * 2);
         }
         return read16(at + (twiddled ? Twiddle(u, v, w, h) : v * stride + u) * 2);
@@ -249,11 +250,11 @@ void Triangle(Canvas& c, const DcBatch& b, const DcVertex* v, const Texture* tex
     if (!everywhere && ((cull == 2 && area < 0) || (cull == 3 && area > 0))) return;
     for (int i = 0; i < 3; i++)
         if (!(v[i].x > -1e6f && v[i].x < 1e6f && v[i].y > -1e6f && v[i].y < 1e6f)) return;
-    int x0 = 0, y0 = 0, x1 = c.w, y1 = c.h;
+    int x0 = c.area.x0, y0 = c.area.y0, x1 = c.area.x1, y1 = c.area.y1;
     if (!everywhere)
     {
-        x0 = std::max(0, int(std::min({v[0].x, v[1].x, v[2].x})) - 1), x1 = std::min(c.w, int(std::max({v[0].x, v[1].x, v[2].x})) + 2);
-        y0 = std::max(0, int(std::min({v[0].y, v[1].y, v[2].y})) - 1), y1 = std::min(c.h, int(std::max({v[0].y, v[1].y, v[2].y})) + 2);
+        x0 = std::max(x0, int(std::min({v[0].x, v[1].x, v[2].x})) - 1), x1 = std::min(x1, int(std::max({v[0].x, v[1].x, v[2].x})) + 2);
+        y0 = std::max(y0, int(std::min({v[0].y, v[1].y, v[2].y})) - 1), y1 = std::min(y1, int(std::max({v[0].y, v[1].y, v[2].y})) + 2);
     }
     const float turn = area > 0 ? 1.0f : -1.0f;
     // a pixel on an edge two triangles share belongs to exactly one of them: the one it is the top or left edge of
@@ -290,6 +291,7 @@ void Triangle(Canvas& c, const DcBatch& b, const DcVertex* v, const Texture* tex
             Colour& d = c.colour[size_t(y) * c.w + x];
             if (pass == Sorted)
             {
+                if (c.fragments.size() >= DC_FRAGMENT_LIMIT) { c.full = true; return; }
                 int& first = c.head[size_t(y) * c.w + x];
                 c.fragments.push_back({z, uint32_t(c.fragments.size()), b.tsp, s, first});
                 first = int(c.fragments.size()) - 1;
@@ -358,7 +360,7 @@ void DcDraw(DcMachine& m)
         for (const DcBatch& b : scene.lists[which])
         {
             const Texture tex(c, b.tsp, b.tcw);
-            for (uint32_t i = 0; i < b.count; i += 3) Triangle(c, b, &scene.vertices[b.first + i], b.textured() ? &tex : nullptr, pass);
+            for (uint32_t i = 0; i < b.count && !c.full; i += 3) Triangle(c, b, &scene.vertices[b.first + i], b.textured() ? &tex : nullptr, pass);
         }
     };
     // has the program sorted its see-through surfaces itself? (said per tile or for the whole picture)
@@ -367,18 +369,48 @@ void DcDraw(DcMachine& m)
     const bool sorted_already = reg(PVR_PARAM_CFG) >> 21 & 1 ? region >> 29 & 1 : reg(PVR_SORT) & 1;
     list(DC_LIST_OPAQUE, Opaque);
     list(DC_LIST_PUNCH, Punch);
-    list(DC_LIST_TRANSLUCENT, sorted_already ? InOrder : Sorted);
-    std::vector<int> order;
-    for (size_t i = 0; i < c.head.size(); i++)
+    if (sorted_already) list(DC_LIST_TRANSLUCENT, InOrder);
+    else
     {
-        if (c.head[i] < 0) continue;
-        order.clear();
-        for (int f = c.head[i]; f >= 0; f = c.fragments[f].next) order.push_back(f);
-        std::sort(order.begin(), order.end(), [&](int p, int q) {       // farthest first; equals as they were sent
-            const auto &a = c.fragments[p], &b = c.fragments[q];
-            return a.z != b.z ? a.z < b.z : a.order < b.order;
-        });
-        for (int f : order) c.colour[i] = Blend(c.fragments[f].tsp, c.fragments[f].c, c.colour[i]);
+        // To sort, every see-through dot must be kept until all are known, and there is no end to how many
+        // surfaces lie over each other. The chip works tile by tile; here the picture is done in one go when
+        // its dots fit, else in halves, and those in halves again. Nothing is left out: the dots don't depend on
+        // each other, and one dot alone always fits (a list has room for a million triangles).
+        static_assert(DC_FRAGMENT_LIMIT > (32u << 20) / 32);
+        std::vector<Canvas::Area> todo{c.area};
+        std::vector<int> order;
+        while (!todo.empty())
+        {
+            const Canvas::Area a = c.area = todo.back();
+            todo.pop_back();
+            c.fragments.clear();
+            c.full = false;
+            list(DC_LIST_TRANSLUCENT, Sorted);
+            m.most_fragments = std::max(m.most_fragments, c.fragments.size());
+            const int wide = a.x1 - a.x0, high = a.y1 - a.y0;
+            if (c.full && wide * high > 1)
+            {
+                for (int y = a.y0; y < a.y1; y++) std::fill_n(c.head.begin() + ptrdiff_t(y) * c.w + a.x0, wide, -1);
+                Canvas::Area p = a, q = a;
+                if (high > 1) p.y1 = q.y0 = a.y0 + high / 2;
+                else p.x1 = q.x0 = a.x0 + wide / 2;
+                todo.push_back(p), todo.push_back(q);
+                continue;
+            }
+            for (int y = a.y0; y < a.y1; y++)
+                for (int x = a.x0; x < a.x1; x++)
+                {
+                    const size_t i = size_t(y) * c.w + x;
+                    if (c.head[i] < 0) continue;
+                    order.clear();
+                    for (int f = c.head[i]; f >= 0; f = c.fragments[f].next) order.push_back(f);
+                    std::sort(order.begin(), order.end(), [&](int l, int r) {       // farthest first; equals as they were sent
+                        const auto &s = c.fragments[l], &t = c.fragments[r];
+                        return s.z != t.z ? s.z < t.z : s.order < t.order;
+                    });
+                    for (int f : order) c.colour[i] = Blend(c.fragments[f].tsp, c.fragments[f].c, c.colour[i]);
+                }
+        }
     }
 
     // into video memory, in the form the program asked for

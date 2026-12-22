@@ -36,6 +36,9 @@ constexpr uint64_t DC_NEVER = ~0ull;
 constexpr size_t DC_FLASH_SIZE = 0x20000;           // the settings memory, 128 KB
 constexpr size_t DC_UNKNOWN_LIMIT = 4096;           // addresses nothing answers that are counted one by one
 constexpr size_t DC_PLAIN_LIMIT = 32768;            // from here on no new registers that only hold a value
+constexpr uint32_t DC_ILLEGAL_LOGGED = 16;          // so many illegal instructions get a line in the log
+constexpr uint64_t DC_SHOW_GAP = DC_CLOCK / 125;    // pictures closer together than any television takes them aren't shown
+constexpr size_t DC_FRAGMENT_LIMIT = 2u << 20;      // see-through dots kept at a time while drawing (64 MB)
 
 // What can be due. Two things at the same cycle happen in this order.
 enum DcEvent { DC_EV_LINE, DC_EV_TMU0, DC_EV_TMU1, DC_EV_TMU2, DC_EV_TA, DC_EV_RENDER, DC_EV_CH2, DC_EV_PVR_DMA,
@@ -91,6 +94,7 @@ struct DcMachine : DcBusHead
     uint64_t now() const { return slice_end - uint64_t(int64_t(cpu.cycles)); }
     bool attention = false;                         // leave the processor loop: something to decide (Attend)
     bool sleeping = false;
+    bool stopped = false;                           // the program crashed (Exception): time goes on, it doesn't. Reset() ends that
     void Schedule(DcEvent e, uint64_t at);
 
     // the processor's own registers, by their offset; the ones with behaviour have fields below
@@ -111,6 +115,7 @@ struct DcMachine : DcBusHead
     uint32_t pvr[0x2000 / 4] = {};                  // 005F8000-005F9FFF
     uint64_t frame_start = 0;                       // when scan line 0 began
     uint32_t field = 0, frames = 0;
+    uint64_t next_show = 0;                         // no picture goes to `frame` before this
     int next_line = 0;
     DcTa ta;
     // controllers
@@ -118,6 +123,8 @@ struct DcMachine : DcBusHead
     DcVmu vmu[4];
 
     uint64_t interrupts = 0, instructions = 0, native_entries = 0;     // counters for reports
+    uint32_t illegal = 0, drawings = 0;             // illegal instructions met, scenes drawn
+    size_t most_fragments = 0;                      // see-through dots kept at once, at most
     std::unordered_map<uint32_t, uint32_t> unknown;      // accesses nothing answers, by address
     uint64_t unknown_more = 0;                      // ... and those to further addresses, together
     uint32_t clock_base = 1'600'000'000;            // the console's date at time 0: seconds since 1950 (fixed: same run, same result)
@@ -135,6 +142,7 @@ struct DcMachine : DcBusHead
     uint8_t* Ptr(uint32_t a, uint32_t size);        // main memory for a transfer, or null
     void Raise(int irq);
     void ShowFrame();                               // video memory to `frame`
+    void Exception(uint32_t code, uint32_t return_pc);      // an instruction that needs the program's handler
 
     DcDisc* disc = nullptr;
     uint32_t disc_head = 0;                         // the sector the drive would read next

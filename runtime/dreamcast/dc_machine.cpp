@@ -20,11 +20,28 @@ void DcWrite(ShCpu* cpu, uint32_t a, uint32_t v, int size) { Of(cpu).Write(a, v,
 void DcSrWritten(ShCpu* cpu) { Of(cpu).attention = true; }     // (recompiled code returns by itself after these two)
 void DcSleep(ShCpu* cpu) { Of(cpu).sleeping = Of(cpu).attention = true; }
 
+// Into the program's own handler for something an instruction caused. That takes time like everything
+// else: if it didn't, a handler that causes the same thing again would stop the clock, and Run() would
+// never come back. While SR.BL is set the processor can't take another one; a console starts again from
+// its BIOS then. There is nothing to start again from here, so the program has come to its end.
+constexpr int EXCEPTION_COST = 8;                   // cycles, roughly
+void DcMachine::Exception(uint32_t code, uint32_t return_pc)
+{
+    expevt = code;
+    cpu.cycles -= EXCEPTION_COST;
+    if (!(cpu.sr & SH_SR_BL)) return sh4_enter_exception(&cpu, return_pc, 0x100);
+    stopped = attention = true;
+    cpu.pc = return_pc;
+    if (!log) return;
+    char text[100];
+    std::snprintf(text, sizeof text, "exception %03X at %08X while handling another one: the program has stopped", code, return_pc);
+    log(text);
+}
+
 void DcTrapa(ShCpu* cpu, uint32_t imm, uint32_t next_pc)
 {
     Of(cpu).tra = imm << 2;
-    Of(cpu).expevt = 0x160;
-    sh4_enter_exception(cpu, next_pc, 0x100);
+    Of(cpu).Exception(0x160, next_pc);
 }
 // The opcode a call into our own BIOS replacement lies behind (dc_bios.h); no SH-4 has it
 constexpr uint32_t HOST_CALL = 0xFFFD;
@@ -34,23 +51,22 @@ void DcIllegal(ShCpu* cpu, uint32_t op, uint32_t pc, int in_slot)
     if (op == HOST_CALL && !in_slot && m.host_call)
     {
         cpu->pc = cpu->pr;                          // the call returns to its caller unless it decides otherwise
+        cpu->cycles -= EXCEPTION_COST;              // (a caller at the call's own address mustn't stop the clock either)
         m.host_call(int((pc & DC_RAM_MASK) / 2));
         m.attention = true;
         return;
     }
-    if (m.log)
+    if (++m.illegal <= DC_ILLEGAL_LOGGED && m.log)
     {
         char text[80];
         std::snprintf(text, sizeof text, "illegal instruction %04X at %08X%s", op, pc, in_slot ? " in a delay slot" : "");
         m.log(text);
     }
-    m.expevt = in_slot ? 0x1A0 : 0x180;
-    sh4_enter_exception(cpu, in_slot ? pc - 2 : pc, 0x100);
+    m.Exception(in_slot ? 0x1A0 : 0x180, in_slot ? pc - 2 : pc);
 }
 void DcFpuOff(ShCpu* cpu, uint32_t pc, int in_slot)
 {
-    Of(cpu).expevt = in_slot ? 0x820 : 0x800;
-    sh4_enter_exception(cpu, in_slot ? pc - 2 : pc, 0x100);
+    Of(cpu).Exception(in_slot ? 0x820 : 0x800, in_slot ? pc - 2 : pc);
 }
 // PREF on E0000000-E3FFFFFF sends one of the two 32-byte store queues; elsewhere it only warms the cache
 void DcPref(ShCpu* cpu, uint32_t a)
@@ -89,7 +105,10 @@ void DcMachine::Reset()
     cpu.pc = 0xA0000000;
     std::fill(std::begin(due), std::end(due), DC_NEVER);
     slice_end = 0;
-    sleeping = attention = false;
+    sleeping = attention = stopped = false;
+    illegal = drawings = 0;
+    most_fragments = 0;
+    next_show = 0;
     plain.clear();
     // The four numbers marked [F] are credited to Flycast, see dc_machine.h
     plain[0x1F000030] = 0x040205C1;                 // which SH-4 this is [F]
@@ -192,7 +211,7 @@ void DcMachine::Run(uint64_t until)
         attention = false;
         TakeInterrupt();
         const uint64_t t = now(), next = std::min(until, *std::min_element(std::begin(due), std::end(due)));
-        if (sleeping)                               // nothing runs until the next event
+        if (sleeping || stopped)                    // nothing runs until the next event
         {
             slice_end = std::max(t + 1, next);
             cpu.cycles = 0;
@@ -256,6 +275,7 @@ void DcMachine::Raise(int irq)
 
 bool DcMachine::TakeInterrupt()
 {
+    if (stopped) return false;
     // the system chip has three wires; the processor sees them as levels 6, 4 and 2
     int level = 0;
     uint32_t code = 0;

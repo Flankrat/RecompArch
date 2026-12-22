@@ -139,6 +139,10 @@ void DcMachine::PvrWrite(uint32_t a, uint32_t v)
         ta.Begin(pvr[PVR_LIST_START / 4] & 0xF00000);
         break;
     case PVR_START:
+        // The chip draws one scene at a time. A start while it draws is ignored: otherwise a transfer or a
+        // loop that writes here again and again would draw every time and push the end away for ever.
+        if (Running(DC_EV_RENDER)) break;
+        drawings++;
         DcDraw(*this);
         // how long the console takes depends on the scene; programs wait for the end, which is all that
         // counts here: a tenth of a picture
@@ -204,7 +208,11 @@ void DcMachine::Line()
     {
         Raise(DC_IRQ_VBLANK_IN);
         frames++;
-        ShowFrame();
+        if (now() >= next_show)                     // (a program may set up "pictures" of one dot, millions a second)
+        {
+            next_show = now() + DC_SHOW_GAP;
+            ShowFrame();
+        }
         if ((sb[SB_MAPLE_ON_VBLANK / 4] & 1) && (sb[SB_MAPLE_ON / 4] & 1)) Maple();
     }
     if (line == int(pvr[PVR_VBLANK / 4] >> 16 & 0x3FF)) Raise(DC_IRQ_VBLANK_OUT);
