@@ -28,8 +28,8 @@ what an Xbox or Xbox 360 game's library is built with on the player's PC (tools/
                            lib/, licenses/; BSD-3-Clause and its parts' licences)
   <app>/cores/xbox/        the core's CMake project and generate.py (MIT), and in xboxrecomp/ the
                            patched xboxrecomp source tools/fetch_cores.py fetched (MIT; its APU
-                           from xemu LGPL-2.1-or-later), without its docs and sample cases; in
-                           vulkan-headers/ Khronos' Vulkan headers (Apache-2.0) for the graphics-card
+                           from xemu LGPL-2.1-or-later): the files cores/xbox/toolkit-files.txt names;
+                           in vulkan-headers/ Khronos' Vulkan headers (Apache-2.0) for the graphics-card
                            renderer, from the program's build (<build>/_deps/vulkan_headers-src)
   <app>/python/capstone/   the disassembler xboxrecomp's pipeline uses (BSD-3-Clause), from a
                            Python on this PC that has it (pip install capstone)
@@ -43,7 +43,7 @@ what an Xbox or Xbox 360 game's library is built with on the player's PC (tools/
                            All of it may be shipped, so the player installs nothing (no Visual Studio:
                            its C++ library and the Windows SDK may not be shipped, and aren't used)
   <app>/licenses/          rexglue/ (with SOURCE.txt), xboxrecomp-LICENSE.txt, xboxrecomp-LGPL-2.1.txt (xemu's
-                           APU), capstone-LICENSE.txt, RecompArch-cores-x360/xbox-LICENSE.txt, mingw-w64/,
+                           APU), xboxrecomp-ADPCM-XQ.txt, capstone-LICENSE.txt, RecompArch-cores-x360/xbox-LICENSE.txt, mingw-w64/,
                            llvm-mingw-LICENSE.txt, DirectX-Headers-LICENSE.txt, cmake/, ninja-LICENSE.txt,
                            README-build-kit.txt
 
@@ -234,13 +234,15 @@ def stage_cores(dest, cores_build, platform='windows', ndk=None, android_toolcha
     stamp_parts = []
     # the cores' own CMake projects as committed (their sources, templates, patches, licences)
     for rel in tracked(*(f'cores/{c}' for c in consoles)):
+        if rel.startswith('cores/xbox/toolkit'):
+            continue   # (tools/fetch_cores.py's: what they say is in cores/xbox/xboxrecomp/ already)
         copy_file(os.path.join(REPO, *rel.split('/')), os.path.join(dest, *rel.split('/')))
         stamp_parts.append((rel, os.path.join(REPO, *rel.split('/'))))
         n += 1
     # what they build against that the program's own files hold: the family interface (already
     # in the kit's runtime/), the Xbox recipes (already in recipes/), the pinned compiler
     for rel in tracked('runtime/family/family.h', *(f'recipes/{c}' for c in consoles), 'tools/fetch_toolchain.py',
-                       'tools/build_xbox_code.py'):
+                       'tools/build_xbox_code.py', 'tools/xbox_code_inputs.py'):
         stamp_parts.append((rel, os.path.join(REPO, *rel.split('/'))))
     if windows:
         # the MinGW-w64 toolchain file the player's build uses (tools/build_xbox_code.py) and what
@@ -309,14 +311,12 @@ def stage_cores(dest, cores_build, platform='windows', ndk=None, android_toolcha
                         'this release was built from; tools/fetch_cores.py there fetches the source, takes out what is\n'
                         'named above as cut or dropped, and patches it, the same way.\n')
             continue
-        # its committed files (as patched) and the files the patches added, without its docs and
-        # sample cases, and never what a run of its pipeline left in the folder. (Its tests stay:
-        # src/d3d's CMakeLists adds tests/d3d8_smoke as a subdirectory whatever is configured,
-        # and the first packaged Sonic Riders build stopped at configure without it.)
+        # the files fetched of it (cores/xbox/toolkit-files.txt; as patched) and the ones the patches
+        # and cores/xbox/toolkit/ added, and never what a run of its pipeline left in the folder
         listed = subprocess.run(['git', '-C', d, 'ls-files', '-z', '--cached', '--others', '--exclude-standard'],
                                 capture_output=True, check=True).stdout.decode('utf-8').split('\0')
         for rel in [p for p in listed if p] + ['.recomparch-source']:
-            if rel.split('/')[0] in ('docs', 'cases', '.github') or '/output/' in f'/{rel}':
+            if '/output/' in f'/{rel}':
                 continue
             src = os.path.join(d, *rel.split('/'))
             if os.path.isfile(src):

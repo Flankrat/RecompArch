@@ -568,7 +568,8 @@ if(WIN32 OR LINUX)
     # guest memory (tools/hw_test)
     add_executable(recomparch_hw_test tools/hw_test/main.cpp runtime/hw/dsp.cpp runtime/hw/vi.cpp
                                       runtime/hw/exi.cpp runtime/hw/hollywood.cpp runtime/hw/mmio.cpp
-                                      runtime/hw/si.cpp runtime/hw/gci_folder.cpp runtime/input/pad_status.cpp)
+                                      runtime/hw/si.cpp runtime/hw/gci_folder.cpp runtime/input/pad_status.cpp
+                                      runtime/cpu/code_shape.cpp)
     target_include_directories(recomparch_hw_test PRIVATE runtime)
     if(MSVC_FRONTEND)
         target_compile_options(recomparch_hw_test PRIVATE /EHsc /utf-8 /std:c++latest)
@@ -580,6 +581,23 @@ if(WIN32 OR LINUX)
     set_target_properties(recomparch_hw_test PROPERTIES RUNTIME_OUTPUT_DIRECTORY ${RECOMP_OUT_DIR}
                                                RUNTIME_OUTPUT_DIRECTORY_RELWITHDEBINFO ${RECOMP_OUT_DIR}
                                                RUNTIME_OUTPUT_DIRECTORY_RELEASE ${RECOMP_OUT_DIR})
+
+    # recomparch_n3ds_test: the start of the Nintendo 3DS family (runtime/n3ds): the ARM11's own
+    # instructions and the game file loader, on made-up files (tools/n3ds_test). Nothing in
+    # RecompArch uses runtime/n3ds yet
+    add_executable(recomparch_n3ds_test tools/n3ds_test/main.cpp tools/n3ds_test/cpu_test.cpp tools/n3ds_test/loader_test.cpp
+                                        runtime/n3ds/cpu/vfp11.cpp runtime/n3ds/cpu/arm11_execute.cpp
+                                        runtime/n3ds/loader/n3ds_program.cpp)
+    target_include_directories(recomparch_n3ds_test PRIVATE runtime)
+    if(MSVC_FRONTEND)
+        target_compile_options(recomparch_n3ds_test PRIVATE /EHsc /utf-8 /std:c++latest)
+        target_compile_definitions(recomparch_n3ds_test PRIVATE NOMINMAX WIN32_LEAN_AND_MEAN _CRT_SECURE_NO_WARNINGS)
+    else()
+        target_link_options(recomparch_n3ds_test PRIVATE -static-libstdc++ -static-libgcc)
+    endif()
+    set_target_properties(recomparch_n3ds_test PROPERTIES RUNTIME_OUTPUT_DIRECTORY ${RECOMP_OUT_DIR}
+                                                 RUNTIME_OUTPUT_DIRECTORY_RELWITHDEBINFO ${RECOMP_OUT_DIR}
+                                                 RUNTIME_OUTPUT_DIRECTORY_RELEASE ${RECOMP_OUT_DIR})
 
     # recomparch_steam_test: checks "Add to Steam" (Steam's shortcuts.vdf) on made-up Steam
     # folders (tools/steam_test)
@@ -621,6 +639,35 @@ if(WIN32 OR LINUX)
     set_target_properties(recomparch_gamedll_test PROPERTIES RUNTIME_OUTPUT_DIRECTORY ${RECOMP_OUT_DIR}
                                                     RUNTIME_OUTPUT_DIRECTORY_RELWITHDEBINFO ${RECOMP_OUT_DIR}
                                                     RUNTIME_OUTPUT_DIRECTORY_RELEASE ${RECOMP_OUT_DIR})
+
+    # recomparch_m68k_test: the 68000 of the Genesis and the Saturn's sound side (tools/m68k, runtime/m68k):
+    # arithmetic, and recompiled code against the interpreter, access by access, on programs made
+    # here (tools/m68k_test). Both are written out by Python at build time.
+    find_package(Python3 3.10 COMPONENTS Interpreter)
+    if(Python3_FOUND)
+        set(M68K_GEN ${CMAKE_BINARY_DIR}/m68k)
+        file(MAKE_DIRECTORY ${M68K_GEN})
+        set(M68K_TOOLS ${CMAKE_SOURCE_DIR}/tools/m68k/isa.py ${CMAKE_SOURCE_DIR}/tools/m68k/semantics.py)
+        add_custom_command(OUTPUT ${M68K_GEN}/m68k_interp.inc
+            COMMAND ${Python3_EXECUTABLE} ${CMAKE_SOURCE_DIR}/tools/m68k/gen_interp.py ${M68K_GEN}/m68k_interp.inc
+            DEPENDS ${M68K_TOOLS} ${CMAKE_SOURCE_DIR}/tools/m68k/gen_interp.py VERBATIM)
+        add_custom_command(OUTPUT ${M68K_GEN}/m68k_programs.inc
+            COMMAND ${Python3_EXECUTABLE} ${CMAKE_SOURCE_DIR}/tools/m68k_test/make_tests.py ${M68K_GEN}/m68k_programs.inc
+            DEPENDS ${M68K_TOOLS} ${CMAKE_SOURCE_DIR}/tools/m68k/emit_blocks.py ${CMAKE_SOURCE_DIR}/tools/m68k/flow.py
+                    ${CMAKE_SOURCE_DIR}/tools/m68k_test/make_tests.py VERBATIM)
+        add_executable(recomparch_m68k_test tools/m68k_test/main.cpp ${M68K_GEN}/m68k_interp.inc
+                       ${M68K_GEN}/m68k_programs.inc)
+        target_include_directories(recomparch_m68k_test PRIVATE runtime tools/m68k_test ${M68K_GEN})
+        if(MSVC_FRONTEND)
+            target_compile_options(recomparch_m68k_test PRIVATE /EHsc /utf-8 /std:c++latest)
+            target_compile_definitions(recomparch_m68k_test PRIVATE _CRT_SECURE_NO_WARNINGS)
+        else()
+            target_link_options(recomparch_m68k_test PRIVATE -static-libstdc++ -static-libgcc)
+        endif()
+        set_target_properties(recomparch_m68k_test PROPERTIES RUNTIME_OUTPUT_DIRECTORY ${RECOMP_OUT_DIR}
+                                                     RUNTIME_OUTPUT_DIRECTORY_RELWITHDEBINFO ${RECOMP_OUT_DIR}
+                                                     RUNTIME_OUTPUT_DIRECTORY_RELEASE ${RECOMP_OUT_DIR})
+    endif()
 
     # recomparch_family_test: the console-family plumbing (runtime/family/family_core.cpp) driven
     # by a made-up family: table checks, picking, launch order, the hub's commands (tools/family_test)
@@ -976,6 +1023,36 @@ if(WIN32 OR LINUX)
                                                        RUNTIME_OUTPUT_DIRECTORY_RELEASE ${RECOMP_OUT_DIR})
 endif()
 
+# recomparch_stack_test (Windows only): a thread or game fiber that runs out of stack still gets its
+# crash handler, and a big unprobed frame just works (runtime/platform/win32/stack_reserve.h)
+if(WIN32)
+    add_executable(recomparch_stack_test tools/stack_test/main.cpp runtime/platform/win32/fiber.cpp
+                                         runtime/platform/win32/stack_reserve.cpp runtime/platform/win32/host_info.cpp)
+    target_include_directories(recomparch_stack_test PRIVATE runtime)
+    target_compile_options(recomparch_stack_test PRIVATE /EHsc /utf-8 /std:c++latest)
+    target_compile_definitions(recomparch_stack_test PRIVATE NOMINMAX WIN32_LEAN_AND_MEAN _CRT_SECURE_NO_WARNINGS)
+    set_target_properties(recomparch_stack_test PROPERTIES RUNTIME_OUTPUT_DIRECTORY ${RECOMP_OUT_DIR}
+                                                  RUNTIME_OUTPUT_DIRECTORY_RELWITHDEBINFO ${RECOMP_OUT_DIR}
+                                                  RUNTIME_OUTPUT_DIRECTORY_RELEASE ${RECOMP_OUT_DIR})
+endif()
+
+# recomparch_minidump_test: the player's folder and name taken out of a minidump (runtime/minidump_private.cpp),
+# on made-up ones and, on Windows, a real one of a copy of itself in a made-up user folder
+if(WIN32 OR LINUX)
+    add_executable(recomparch_minidump_test tools/minidump_test/main.cpp runtime/minidump_private.cpp)
+    target_include_directories(recomparch_minidump_test PRIVATE runtime)
+    if(MSVC_FRONTEND)
+        target_compile_options(recomparch_minidump_test PRIVATE /EHsc /utf-8 /std:c++latest)
+        target_compile_definitions(recomparch_minidump_test PRIVATE NOMINMAX WIN32_LEAN_AND_MEAN _CRT_SECURE_NO_WARNINGS)
+        target_link_libraries(recomparch_minidump_test PRIVATE dbghelp user32 shell32)
+    else()
+        target_link_options(recomparch_minidump_test PRIVATE -static-libstdc++ -static-libgcc)
+    endif()
+    set_target_properties(recomparch_minidump_test PROPERTIES RUNTIME_OUTPUT_DIRECTORY ${RECOMP_OUT_DIR}
+                                                     RUNTIME_OUTPUT_DIRECTORY_RELWITHDEBINFO ${RECOMP_OUT_DIR}
+                                                     RUNTIME_OUTPUT_DIRECTORY_RELEASE ${RECOMP_OUT_DIR})
+endif()
+
 # recomparch_cng_test (Windows only): the SHA-1 / MD5 wrappers' failure paths with the CNG hash calls
 # replaced by ones that fail on demand (tools/platform_test/cng_*). The two wrappers are compiled through
 # one-line files that include cng_fault.h first, so the replacement applies to this test's copy only.
@@ -1015,7 +1092,7 @@ endif()
 # https://github.com/getsentry/sentry-native (MIT), downloaded at configure time. Only sends
 # a report to the developers when the player presses Send (runtime/report_send.cpp: a crash
 # report, or the launcher's "Report this game"); nothing is sent otherwise. No crash backend
-# (the program's own handler makes the reports, kernel/crash.cpp; the minidump is never sent)
+# (the program's own handler makes the reports, kernel/crash.cpp; a minidump goes as a file)
 # and no automatic sessions. Windows sends with Sentry's WinHTTP transport. Linux has none
 # built in (SENTRY_TRANSPORT none): Sentry's curl transport would link libcurl into the
 # program, which then wouldn't start without it, so report_send.cpp gives Sentry its own
@@ -1127,6 +1204,8 @@ endif()
 # shared sources plus one platform's code
 # from runtime/platform/ (picked below)
 file(GLOB_RECURSE RUNTIME_SOURCES CONFIGURE_DEPENDS runtime/*.cpp)
+# (runtime/n3ds: the Nintendo 3DS family, which will be a library of its own; only its test uses it today)
+list(FILTER RUNTIME_SOURCES EXCLUDE REGEX "/runtime/n3ds/")
 list(FILTER RUNTIME_SOURCES EXCLUDE REGEX "/runtime/(install|platform)/")
 # (the Kinect driver library's own files: cmake/kinect.cmake)
 list(FILTER RUNTIME_SOURCES EXCLUDE REGEX "/runtime/motion/kinect_driver/")

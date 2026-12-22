@@ -853,8 +853,13 @@ stay MIT they don't take code from `runtime/` or `tools/` (GPL).
 
 Built on [xboxrecomp](https://github.com/sp00nznet/xboxrecomp) (MIT; its APU library from
 xemu is LGPL-2.1-or-later): a Python pipeline (Python 3.10+ with `capstone`) turns a game's
-`default.xbe` (x86) into C, and its runtime libraries supply the Xbox kernel, D3D8 on D3D11,
-DirectSound, the APU and input. Version 0.18.0 is the one this was set up with.
+`default.xbe` (x86) into C, and its runtime libraries supply the Xbox kernel, the graphics
+chip, the APU and input (Direct3D and DirectSound are the game's own, recompiled with it).
+Version 0.18.0 is the one this was set up with, and only the files the core needs of it are
+fetched: `cores/xbox/toolkit-files.txt` lists them. A new patch in `cores/xbox/patches/` for a
+file that isn't listed adds it there. `cores/xbox/toolkit/` holds the files RecompArch has
+instead of the toolkit's: the reader of the XBE's header, and the kernel's function names, which
+come from nxdk.
 
 1. Install the game from the launcher or with `out/recomparch_install <image> game/<release id>`
    (an ISO of the disc or the extracted folder's `default.xbe`; the title ID comes from the
@@ -866,8 +871,7 @@ DirectSound, the APU and input. Version 0.18.0 is the one this was set up with.
    disassembler names the ones calls go into ("Add it with --extra-sections ..."). Optional
    `hooks/*.c`: the game's own replacement functions.
 3. `python cores/xbox/generate.py <game> --toolkit <xboxrecomp clone>` runs the pipeline on
-   the installed XBE (parser, disassembler, function identification, calling conventions,
-   recompiler) and writes the C to `out/xbox/<game>/gen/`. It is the game's own code, so it
+   the installed XBE (parser, disassembler, calling conventions, recompiler) and writes the C to `out/xbox/<game>/gen/`. It is the game's own code, so it
    never goes into the repo. Sonic Riders: 7,244 functions, 1.2 million lines, under two
    minutes.
 4. Build it with the main build (clang-cl of the pinned LLVM, as the launcher; MSVC's cl
@@ -900,8 +904,8 @@ DirectSound, the APU and input. Version 0.18.0 is the one this was set up with.
    makes the launcher's Play start it instead of the library; it reads its controllers with
    XInput itself).
 5. Start it from the launcher (Play), or the program directly (`--game <install>`). Bringing a
-   game up is iterative from here: xboxrecomp's `docs/GETTING_STARTED.md` (steps 7 to 9)
-   describes reading the log and adding overrides.
+   game up is iterative from here: `docs/GETTING_STARTED.md` in xboxrecomp's repository (steps 7
+   to 9; not fetched) describes reading the log and adding overrides.
 
 What the host sets up by itself (`cores/xbox/host/boot.c`, shared by the program and the
 library; xboxrecomp's switches are all opt-in, and a value already in the environment wins):
@@ -943,6 +947,10 @@ library; xboxrecomp's switches are all opt-in, and a value already in the enviro
 - `RECOMP_TEST_WINDOW=1` (Windows, test runs on a PC somebody is using) opens the hub's window,
   and a game's own, on the second monitor and never gives it the keyboard focus; with one
   monitor it opens beside the desktop.
+- `RECOMP_TEST_CRASH=<kind>:<seconds>` (Windows) makes the game's own thread crash that long after the
+  start, to see that a crash report comes of it: `fault` (a bad write), `overflow` (the stack runs
+  out) or `frame` (a big stack frame nothing probed, then a bad write); any console
+  (`runtime/platform/win32/crash.cpp`, `stack_reserve.h`).
 
 ### Original Xbox on Linux
 
