@@ -19,6 +19,7 @@
 #include <monocypher-ed25519.h>
 
 #include <chrono>
+#include <cstring>
 #include <cstdio>
 #include <cstdlib>
 #include <ctime>
@@ -686,6 +687,31 @@ void TestUpdater(const char* finisher)
         if (both) s_web[kAt2 + kZip].body = evil.Done();
         CHECK(CheckNow() == UpdateState::Available && Install() == (both ? UpdateState::Failed : UpdateState::Ready) && Untouched());
         CHECK(Read(s_root / "update/files/RecompArch") == (both ? "" : "program two"));
+    }
+    // a damaged directory: the last file is said to start in the directory itself
+    for (const bool both : { false, true })
+    {
+        Setup();
+        Zip bad;
+        for (const char* name : { "big1.dat", "big2.dat", "README.md", "RecompArch", "zz/new.txt" })
+            bad.Add(std::string("RecompArch/") + name, kNew.at(name));
+        std::string offset;
+        Zip::Le(offset, bad.data.size() + 50, 4);
+        bad.directory.replace(bad.directory.size() - std::strlen("RecompArch/zz/new.txt") - 4, 4, offset);
+        s_web[kAt1 + kZip].body = bad.Done();
+        if (both) s_web[kAt2 + kZip].body = bad.Done();
+        CHECK(CheckNow() == UpdateState::Available && Install() == (both ? UpdateState::Failed : UpdateState::Ready) && Untouched());
+        CHECK(!both || Said("damaged directory"));
+    }
+    // a name in the list that would be more than one line of the plan
+    {
+        const std::string list = "{\"format\":1,\"version\":\"v1.1.0\",\"files\":[{\"path\":\"a\\nremove\\tsaves/mine.sav\",\"size\":1,\"sha256\":\"\"}]}";
+        Setup([&](Manifest& m) {
+            m.files[0].size = list.size();
+            m.files[0].sha256 = Sha256Hex(list);
+        });
+        for (const std::string& at : { kAt1, kAt2 }) s_web[at + kList].body = list;
+        CHECK(CheckNow() == UpdateState::Available && Install() == UpdateState::Failed && Said("can't be read") && Untouched());
     }
     // the whole zip at once, changed at the first address
     Setup();

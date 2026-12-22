@@ -384,6 +384,7 @@ void CheckWorker(bool manual)
 // out the plan once the hub has quit, and undoes it if a step fails.
 
 // A path from a list or a zip as a relative path with /, or "" for one that would leave the folder
+// or that has a control character (the plan for RecompArch-Updater has a line for each file)
 std::string SafeRelative(const std::string& name)
 {
     if (name.empty()) return {};
@@ -391,6 +392,8 @@ std::string SafeRelative(const std::string& name)
     for (char& c : s)
         if (c == '\\') c = '/';
     if (s[0] == '/' || s.find(':') != std::string::npos) return {};
+    for (unsigned char c : s)
+        if (c < 32 || c == 127) return {};
     std::string out;
     size_t pos = 0;
     while (pos <= s.size())
@@ -493,7 +496,8 @@ bool ReadZipDirectory(const std::string& url, uint64_t zipSize, std::map<std::st
         dirSize = U64(z + 40);
         dirOffset = U64(z + 48);
     }
-    if (dirSize == 0 || dirOffset > zipSize || dirSize > zipSize - dirOffset)   // (no wrapping sum)
+    // (no wrapping sum; the directory is read into memory: ours is under 1 MB)
+    if (dirSize == 0 || dirSize > (64u << 20) || dirOffset > zipSize || dirSize > zipSize - dirOffset)
     {
         error = "the release's zip has a damaged directory";
         return false;
@@ -538,7 +542,15 @@ bool ReadZipDirectory(const std::string& url, uint64_t zipSize, std::map<std::st
         size_t slash = rel.find('/');
         if (slash == std::string::npos) continue;   // (everything is under RecompArch/)
         rel = rel.substr(slash + 1);
-        out[rel] = { starts[i].first, i + 1 < starts.size() ? starts[i + 1].first : dirOffset };
+        const ZipPart part = { starts[i].first, i + 1 < starts.size() ? starts[i + 1].first : dirOffset };
+        // every file has bytes of its own, all before the directory (the sizes made from these
+        // places are what is downloaded and read)
+        if (part.begin >= part.end || part.end > dirOffset)
+        {
+            error = "the release's zip has a damaged directory";
+            return false;
+        }
+        out[rel] = part;
     }
     if (out.empty())
     {
@@ -612,6 +624,7 @@ bool StageFromArchive(archive* a, const std::map<std::string, FileEntry>& want, 
             }
             if (got == 0) break;
             data.append(buf.data(), (size_t)got);
+            if (data.size() > it->second.size) break;   // (not the listed file: StageFile says so)
         }
         if (!StageFile(name, data, it->second, error)) return false;
         staged.insert(name);
