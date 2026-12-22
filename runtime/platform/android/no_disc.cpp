@@ -50,15 +50,9 @@ bool Install_DiffIso(const uint8_t*, uint64_t, const std::filesystem::path&, con
     return false;
 }
 
-bool WiiKey_Parse(const std::string&, uint8_t[16]) { return false; }
-bool WiiKey_ParseFile(const std::filesystem::path&, uint8_t[16]) { return false; }
-bool WiiKey_Check(const uint8_t[16]) { return false; }
-std::filesystem::path WiiKey_Path() { return {}; }
-bool WiiKey_Have() { return false; }
-bool WiiKey_Save(const uint8_t[16], std::string& error)
+bool WiiKey_Save(const KeyBytes&, std::string& error)
 {
     error = kNoDisc;
     return false;
 }
 void WiiKey_Apply() {}
-bool WiiKey_IsMissingError(const std::string&) { return false; }
