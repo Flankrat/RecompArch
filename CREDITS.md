@@ -337,7 +337,7 @@ Checked with [SingleStepTests/sm83](https://github.com/SingleStepTests/sm83) (MI
 ### Motorola 68000 (in development, `tools/m68k/`, `runtime/m68k/`)
 
 The 68000 front end (for the Genesis / Mega Drive and the Saturn's sound processor) is written for RecompArch,
-except for the two functions named below. Not in a release yet: only `recomparch_m68k_test` uses it. What an instruction does follows Motorola's
+except for the two functions named below. Not in a release yet: only `recomparch_m68k_test` and `recomparch_sega_test` use it. What an instruction does follows Motorola's
 *M68000 Family Programmer's Reference Manual*; the order and time of its bus accesses, and what an address error
 leaves behind, were worked out and checked with
 [SingleStepTests/m68000](https://github.com/SingleStepTests/m68000) (MIT), whose data was made with
@@ -346,6 +346,33 @@ The times of divisions (`m68k_divu_idle` and `m68k_divs_idle` in `runtime/m68k/m
 routine (Copyright (c) 2005, GPL-2.0-or-later, used under GPL-3.0-or-later; compared with the copy in
 [Moira](https://github.com/dirkwhoffmann/Moira) 990e3d57, `Tests/ThirdParty/UAE/src/newcpu_common.cpp`). The count of legal opcodes was
 compared with [Musashi](https://github.com/kstenerud/Musashi) by Karl Stenerud (MIT). The tests and Musashi aren't part of the repository.
+
+### Zilog Z80 (in development, `tools/z80/`, `tools/cpu8/`, `runtime/z80/`)
+
+Written for RecompArch like the 68000 (for the Genesis / Mega Drive's sound, Master System and Game Gear); only
+`recomparch_z80_test` and `recomparch_sega_test` use it yet. The behaviour Zilog's manual leaves out (the WZ and Q registers, undocumented
+instructions, flags of block instructions) was found out by the emulation community over many years; the code for it is
+written from memory of those published rules. One piece follows a known implementation closely and is marked as derived:
+the flags of INIR and its kin while they repeat (`z80_block_again` in `runtime/z80/z80_ops.h`), from
+[MAME](https://github.com/mamedev/mame)'s `z80.cpp` by Juergen Buchmueller (BSD-3-Clause; its text is in the file). Checked
+with [SingleStepTests/z80](https://github.com/SingleStepTests/z80) (MIT), which isn't part of the repository.
+
+### Sega Genesis / Mega Drive (in development, `runtime/retro_sega/`, `tools/sega_test/`)
+
+The console is **[BlastEm](https://www.retrodev.com/blastem/)** by Michael Pavone and contributors (GPL-3.0-or-later): its
+picture and sound chips, bus, controllers and cartridge hardware, and its list of cartridges with unusual hardware. None of
+its files is in this repository: `cmake/blastem.cmake` downloads the ones it lists, unchanged, from commit
+b910633a2564a167939891c1c66b8b8de0c6f22f of [libretro's mirror](https://github.com/libretro/blastem). BlastEm's own
+processors aren't used; RecompArch's 68000 and Z80 take their place. Only `recomparch_sega_test` uses it yet, with a test program
+written for RecompArch; it isn't in a release.
+
+| RecompArch | From BlastEm | How |
+|---|---|---|
+| `runtime/retro_sega/m68k.h`, `sega_m68k.c` | `m68k.cpu`, `m68k_util.c` | derived: the names and fields the console uses, when it is called, when an interrupt is taken, what an access does, the saved state's layout |
+| `runtime/retro_sega/z80.h`, `sega_z80.c` | `z80.cpu`, `z80_util.c` | derived: the same for the Z80, with its reset and bus requests |
+| `runtime/retro_sega/sega_console.c` | `libblastem.c`, `util.c`, `config.c` | derived: pictures, sound, the save file's layout, small helpers, the reader of its lists |
+| `runtime/retro_sega/sega_left_out.c`, `left_out/` | the headers of its Sega CD, 32X, Pico, Copera and other parts | empty stand-ins for functions this build leaves out |
+| `tools/sega_test/expected.inc` | run, not copied | the numbers the test program gets on BlastEm with its own processors |
 
 ## Game patches (recipes)
 
