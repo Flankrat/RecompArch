@@ -73,6 +73,7 @@ PLAIN = ([0x07, 0x0F, 0x17, 0x1F, 0x27, 0x2F, 0x37, 0x3F, 0x13, 0x1B, 0x23, 0x2B
          [0x80 | o << 3 | s for o in range(8) for s in (0, 1, 2, 3, 4, 5, 7)])
 RAM_CODE = 0xC800
 DMA_CODE = 0xFF80
+DMA_PAGE = 0xD000
 BANKS = 8
 
 
@@ -136,6 +137,13 @@ def body(a, rng, n, tag, depth=0):
             a.abs(0x21, t)
             a.db(0xE9, 0x00, 0x00)
             a.label(t)
+        elif k < 0.994:                                    # the wave channel, stopped at a random moment: what stays
+            a.db(0x3E, 0x80, 0xE0, 0x1A, 0x3E, 0x20, 0xE0, 0x1C)      # in it depends on the program counter
+            a.db(0x3E, 0xF0 | rng.randrange(16), 0xE0, 0x1D, 0x3E, 0x87, 0xE0, 0x1E)
+            a.db(*([0x00] * rng.randrange(12)), 0xAF, 0xE0, 0x1A)
+        elif k < 0.996 and depth == 0:                     # sprite DMA started from ROM code: until it ends the
+            a.db(0xF3, 0x3E, DMA_PAGE >> 8, 0xE0, 0x46)    # processor gets the DMA's bytes in place of its program
+            a.db(*(rng.choice(PLAIN) for _ in range(170)), 0xFB)
         else:
             a.abs(0x08, rng.randrange(0xC000, 0xC700))
 
@@ -172,7 +180,7 @@ def make_rom(seed, size):
     a.label('main')
     a.db(0xF3)
     a.abs(0x31, 0xDFF0)
-    for src, dst, n in (('ramcode', RAM_CODE, 32), ('dmacode', DMA_CODE, 12)):
+    for src, dst, n in (('ramcode', RAM_CODE, 32), ('dmacode', DMA_CODE, 12), ('dmapage', DMA_PAGE, 160)):
         a.abs(0x21, src)
         a.abs(0x11, dst)
         a.db(0x06, n)
@@ -206,6 +214,8 @@ def make_rom(seed, size):
     a.db(*(rng.choice(PLAIN) for _ in range(30)), 0xC9, 0x00)
     a.label('dmacode')                                     # start the copy and wait it out
     a.db(0xF3, 0x3E, 0xC0, 0xE0, 0x46, 0x3E, 0x28, 0x3D, 0x20, 0xFD, 0xFB, 0xC9)
+    a.label('dmapage')                                     # one-byte instructions too
+    a.db(*(rng.choice(PLAIN) for _ in range(160)))
     rom = bytearray(0x4000 * BANKS)
     low = a.done()
     assert len(low) <= 0x4000
