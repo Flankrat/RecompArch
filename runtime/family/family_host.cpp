@@ -193,7 +193,7 @@ const char* Setting(const RaHost*, const char* key)
 void ScreenshotIfAsked(const RaFrame& f)
 {
     fs::path path;
-    if (f.kind != RA_FRAME_CPU_BGRA8 || !f.pixels || f.pitch < f.width * 4 || !Hotkeys_TakeScreenshot(path)) return;
+    if (f.kind != RA_FRAME_CPU_BGRA8 || !f.pixels || f.pitch < f.width * 4 || !Hotkeys_TakeScreenshot(path, GameDir())) return;
     std::vector<uint32_t> rgba((size_t)f.width * f.height);
     for (uint32_t y = 0; y < f.height; y++)
     {
