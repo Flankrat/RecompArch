@@ -292,6 +292,17 @@ The launcher's reader of Xbox and Xbox 360 discs (runtime/install/xbox_disc.cpp:
 file system, XEX2 and XBE headers for the title ID) is written for RecompArch from public
 descriptions of those formats.
 
+### NEC V810 (in development, `tools/v810/`, `runtime/v810/`)
+
+The V810 front end (the Virtual Boy's processor) is written for RecompArch; no emulator code is in it. Not in a release
+yet: only `recomparch_v810_test` uses it. What an instruction does follows the *Virtual Boy Sacred Tech Scroll* by Guy
+Perfect. Three things it leaves open were settled by reading two emulators, and the comments name the places: how a float
+result of zero sets the flags and where a bit search stops
+([Beetle VB](https://github.com/libretro/beetle-vb-libretro), that is Mednafen's Virtual Boy with David Tucker's V810,
+GPL-2.0-or-later), the same search and the time bit strings take ([MAME](https://www.mamedev.org/)'s V810 by Tomasz Slanina
+and Angelo Salese, BSD-3-Clause, which quotes NEC's tables). That an overflowing float result keeps its exponent less 192
+follows Mednafen too. The finished front end was compared with both, instruction by instruction, outside the repository.
+
 ## Game patches (recipes)
 
 - **[Slippi](https://slippi.gg)**: Melee's game options are Slippi's Gecko codes, from
