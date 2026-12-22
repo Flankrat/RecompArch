@@ -211,10 +211,13 @@ def game_file():
     a.call('OSReport')
     a.jump(m.b, 'files')
     a.label('files_done')
+    a.jump(m.b, 'others')
+    a.label('others_done')
     a.code(m.li(3, 7))
     a.call('exit')
     a.leave()
     files(a)
+    others(a)
     a.label('function')
     a.code(m.li(3, 1), m.addi(3, 3, 10), m.BLR)
     a.file.entry = m.TEXT + a.labels['main']
@@ -362,6 +365,157 @@ def files(a):
     a.jump(m.b, 'files_done')
 
 
+def others(a):
+    """Coroutines, queues of tasks, the cores' own fast memory, code made while running."""
+    a.data('main routine', b'\0' * 0x180, 8)
+    a.data('routine', b'\0' * 0x180, 8)
+    a.data('routine stack', b'\0' * 0x2000, 8)
+    a.data('said', '%s: %d\n')
+    a.data('tasks', b'\0' * 0x2C * 9, 8)
+    a.data('task list', b'\0' * 4 * 9)
+    a.data('queue', b'\0' * 0x50, 8)
+    a.data('total', b'\0' * 4)
+    a.data('helpers', b'\0' * 0x6A0 * 2, 8)
+    a.data('helper stacks', b'\0' * 0x2000 * 2, 8)
+    a.data('fast', bytes(range(64)), 32)
+    a.data('from fast', b'\0' * 64, 32)
+    a.data('made start', b'\0' * 8)
+    a.data('made answer', b''.join(w.to_bytes(4, 'big') for w in (m.addi(3, 3, 1000), m.BLR)))
+
+    def say(label):
+        a.data('says ' + label, label)
+        a.code(m.mr(5, 3))
+        a.address(3, 'said')
+        a.address(4, 'says ' + label)
+        a.call('OSReport')
+
+    def switch(source, target):
+        a.address(3, source)
+        a.address(4, target)
+        a.call('OSSwitchCoroutine')
+
+    # counts 1, 2, 3 ... in r29, which is its own, and gives each to the other side in 'total'
+    a.label('routine code')
+    a.code(m.li(29, 0))
+    a.label('routine next')
+    a.jump(m.bl, 'routine step')
+    a.jump(m.b, 'routine next')
+    a.enter('routine step')           # (switches from inside a call)
+    a.address(4, 'total')
+    a.code(m.addi(29, 29, 1), m.stw(29, 0, 4))
+    switch('routine', 'main routine')
+    a.leave()
+    # a task: adds its number to 'total', which all cores do
+    a.enter('task', 31)
+    a.code(m.mr(31, 3))
+    a.address(3, 'total')
+    a.code(m.mr(4, 31))
+    a.call('OSAddAtomic')
+    a.code(m.mr(3, 31))
+    a.leave()
+    # a helper thread: does tasks until there are none
+    a.enter('helper')
+    a.address(3, 'queue')
+    a.code(m.li(4, 1))
+    a.call('MPRunTasksFromTaskQ')
+    a.code(m.li(3, 0))
+    a.leave()
+
+    a.label('others')
+    a.address(3, 'routine')
+    a.address(4, 'routine code')
+    a.address(5, 'routine stack', 0x1FF0)
+    a.call('OSInitCoroutine')
+    a.code(m.li(31, 5), m.li(30, 0), m.li(29, 77))
+    a.label('switch again')
+    switch('main routine', 'routine')
+    a.address(4, 'total')
+    a.code(m.lwz(4, 0, 4), m.add(30, 30, 4), m.addic_(31, 31, -1))
+    a.jump(m.bne, 'switch again')
+    a.code(m.mr(3, 30))
+    say('sum of what the coroutine counted')
+    a.code(m.mr(3, 29))
+    say('its register here')
+    # nine tasks for two helpers
+    a.address(4, 'total')
+    a.code(m.li(3, 0), m.stw(3, 0, 4))
+    a.address(3, 'queue')
+    a.address(4, 'task list')
+    a.code(m.li(5, 9))
+    a.call('MPInitTaskQ')
+    a.address(30, 'tasks')
+    a.code(m.li(31, 1))
+    a.label('next task')
+    a.code(m.mr(3, 30), m.mr(5, 31), m.li(6, 0))
+    a.address(4, 'task')
+    a.call('MPInitTask')
+    a.address(3, 'queue')
+    a.code(m.mr(4, 30))
+    a.call('MPEnqueTask')
+    a.code(m.addi(30, 30, 0x2C), m.addi(31, 31, 1), m.cmpwi(31, 10))
+    a.jump(m.bne, 'next task')
+    a.address(3, 'queue')
+    a.call('MPStartTaskQ')
+    for k, core in enumerate((1, 4)):
+        a.address(3, 'helpers', 0x6A0 * k)
+        a.address(4, 'helper')
+        a.address(7, 'helper stacks', 0x2000 * (k + 1))
+        a.code(m.li(5, 0), m.li(6, 0), m.li(8, 0x2000), m.li(9, 16), m.li(10, core))
+        a.call('OSCreateThread')
+        a.address(3, 'helpers', 0x6A0 * k)
+        a.call('OSResumeThread')
+    a.address(3, 'queue')
+    a.code(m.li(4, 16))
+    a.call('MPWaitTaskQ')
+    a.address(3, 'total')
+    a.code(m.lwz(3, 0, 3))
+    say('sum of the tasks')
+    for k in range(2):
+        a.address(3, 'helpers', 0x6A0 * k)
+        a.code(m.li(4, 0))
+        a.call('OSJoinThread')
+    # the core's fast memory: 0x300 bytes take two of its blocks of 0x200
+    a.call('LCEnableDMA')
+    a.code(m.li(3, 0x300))
+    a.call('LCAlloc')
+    a.code(m.mr(31, 3), m.mr(3, 31))
+    a.address(4, 'fast')
+    a.code(m.li(5, 2))
+    a.call('LCLoadDMABlocks')
+    a.address(3, 'from fast')
+    a.code(m.mr(4, 31), m.li(5, 2))
+    a.call('LCStoreDMABlocks')
+    a.address(3, 'from fast')
+    a.code(m.lwz(3, 60, 3))
+    say('through the fast memory')
+    a.call('LCGetUnallocated')
+    say('left of it')
+    a.code(m.mr(3, 31))
+    a.call('LCDealloc')
+    a.call('LCGetAllocatableSize')
+    say('and after')
+    a.call('LCDisableDMA')
+    # code made now
+    a.address(3, 'made start')
+    a.address(4, 'made start', 4)
+    a.call('OSGetCodegenVirtAddrRange')
+    a.address(3, 'made start')
+    a.code(m.lwz(3, 0, 3), m.mr(31, 3), m.li(5, 8))
+    a.address(4, 'made answer')
+    a.call('OSCodegenCopy')
+    a.code(m.mtctr(31), m.li(3, 11), m.BCTRL)
+    say('the code made now')
+    a.jump(m.b, 'others_done')
+
+
+OTHERS = f'''[OSConsole] sum of what the coroutine counted: 15
+[OSConsole] its register here: 77
+[OSConsole] sum of the tasks: 45
+[OSConsole] through the fast memory: {0x3C3D3E3F}
+[OSConsole] left of it: {0x4000 - 0x400}
+[OSConsole] and after: {0x4000}
+[OSConsole] the code made now: 1011
+'''
 HELLO = 'hello from the disc'
 SAID = ''.join(f'[OSConsole] open {k}: {answer}\n' + ('' if answer else f'[OSConsole] read {len(HELLO)}: {HELLO}\n')
                for k, (_, _, answer) in enumerate(OPENS)) + f'''[OSConsole] found Hello.txt, {len(HELLO)} bytes, folder: 0
@@ -404,7 +558,7 @@ EXPECTED = f'''[OSConsole] hello from game.rpx with 1 arguments,  3.14 and 12340
 [OSConsole] interpreted: 15
 [OSConsole] the late library says 42
 [OSConsole] no such library: 0
-{SAID}end: the game left with 7
+{SAID}{OTHERS}end: the game left with 7
 '''
 
 
@@ -459,7 +613,7 @@ class GameTest(unittest.TestCase):
         text, _, decisions = done.stdout.partition('decisions: ')
         lines = text.splitlines(True)
         interpreted = [line for line in lines if 'was not recompiled' in line]
-        self.assertEqual(len(interpreted), 2, text)       # (each address is named once)
+        self.assertEqual(len(interpreted), 3, text)       # (each address is named once)
         return done.returncode, ''.join(line for line in lines if line not in interpreted), decisions
 
     def test_taking_turns(self):

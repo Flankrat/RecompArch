@@ -66,6 +66,13 @@ void HostWork(uint64 cycles, const std::function<void()>& work);
 // other, in the order they were asked for.
 void HostWorkThen(uint64 cycles, std::function<void()> work, std::function<void()> then);
 
+// -- coroutines: several stacks of calls that take turns within one guest thread --
+// Goes from the coroutine at guest address `from` to the one at `to`, whose registers are loaded already.
+// known: `to` was left by a switch before and goes on from there; otherwise it starts at its lr.
+// Comes back when something switches to `from`.
+void SwitchCoroutine(uint32 from, uint32 to, bool known);
+void ForgetCoroutine(uint32 coroutine);      // the game makes a new one in its place
+
 // -- for coreinit_Thread.cpp, all under the scheduler lock --
 void NewThread(OSThread_t* thread);
 void ForgetThread(OSThread_t* thread);

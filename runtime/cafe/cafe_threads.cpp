@@ -5,11 +5,13 @@
 #include <condition_variable>
 #include <cstdlib>
 #include <deque>
+#include <map>
 #include <thread>
 #include <unordered_map>
 
 #include "../kernel/core_pace.h"
 #include "../platform/fiber.h"
+#include "cafe_loader.h"
 #include "coreinit/coreinit_Scheduler.h"
 #include "coreinit/coreinit_Thread.h"
 
@@ -67,6 +69,12 @@ struct Core
     uint32 jitter = 0;
 };
 
+struct Coroutine                      // one that waits for its turn
+{
+    GuestThread* thread;
+    void* fiber;
+};
+
 struct Job                            // HostWork
 {
     std::function<void()> work, then;
@@ -82,6 +90,7 @@ struct Event
 SchedulerSettings s_settings;
 CorePace s_pace;
 Core s_cores[kCores];
+std::map<uint32, Coroutine> s_coroutines;   // by guest address
 std::mutex s_mutex;                   // the scheduler lock
 std::condition_variable s_changed;    // side by side, and for what comes from other host threads
 int s_sleepers = 0;
@@ -331,7 +340,19 @@ void TakeOff(Core& core)
 void Free(GuestThread* thread)
 {
     if (thread->fiber) Fiber_Delete(thread->fiber);
+    std::erase_if(s_coroutines, [thread](const auto& entry) {
+        if (entry.second.thread != thread) return false;
+        Fiber_Delete(entry.second.fiber);
+        return true;
+    });
     delete thread;
+}
+void CoroutineFiber(void* argument)
+{
+    __OSUnlockScheduler();
+    PPCContext& cpu = ((GuestThread*)argument)->cpu.ppc;
+    // (a coroutine whose function returns starts it again: that is where its lr still points)
+    for (const uint32 function = cpu.lr;;) CallGuest(cpu, function);
 }
 
 void GuestFiber(void* argument)
@@ -604,6 +625,47 @@ void HostWork(uint64 cycles, const std::function<void()>& work)
     __OSLockScheduler();
     HostWorkThen(cycles, work, [waiting] { waiting->wakeupEntireWaitQueue(false); });
     waiting->queueAndWait(coreinit::OSGetCurrentThread());
+    __OSUnlockScheduler();
+}
+
+void SwitchCoroutine(uint32 from, uint32 to, bool known)
+{
+    if (from == to && known) return;
+    __OSLockScheduler();              // (until the other side is running: nobody may take `from` before we left it)
+    GuestThread* thread = Current();
+    const auto next = s_coroutines.find(to);
+    if (known && (next == s_coroutines.end() || next->second.thread != thread))
+    {
+        __OSUnlockScheduler();
+        GameFailed("The game goes on with a coroutine that it copied, that has ended, or that belongs to another thread.");
+    }
+    void* fiber = nullptr;
+    if (next != s_coroutines.end())
+    {
+        if (known) fiber = next->second.fiber;
+        else Fiber_Delete(next->second.fiber);
+        s_coroutines.erase(next);
+    }
+    if (!fiber) fiber = Fiber_Create(kFiberStack, CoroutineFiber, thread);
+    cemu_assert(fiber);
+    const auto [entry, isNew] = s_coroutines.try_emplace(from, Coroutine{ thread, thread->fiber });
+    if (!isNew)
+    {
+        Fiber_Delete(entry->second.fiber);
+        entry->second = { thread, thread->fiber };
+    }
+    thread->fiber = fiber;
+    Fiber_Switch(fiber);
+    __OSUnlockScheduler();
+}
+void ForgetCoroutine(uint32 coroutine)
+{
+    __OSLockScheduler();
+    if (const auto it = s_coroutines.find(coroutine); it != s_coroutines.end())
+    {
+        Fiber_Delete(it->second.fiber);
+        s_coroutines.erase(it);
+    }
     __OSUnlockScheduler();
 }
 

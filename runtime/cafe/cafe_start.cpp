@@ -7,9 +7,12 @@
 #include "common/PPCCallback.h"
 #include "coreinit/coreinit_Alarm.h"
 #include "coreinit/coreinit_Atomic.h"
+#include "coreinit/coreinit_Coroutine.h"
 #include "coreinit/coreinit_DynLoad.h"
 #include "coreinit/coreinit_FG.h"
 #include "coreinit/coreinit_FS.h"
+#include "coreinit/coreinit_LockedCache.h"
+#include "coreinit/coreinit_MPQueue.h"
 #include "coreinit/coreinit_GHS.h"
 #include "coreinit/coreinit_MEM.h"
 #include "coreinit/coreinit_MEM_BlockHeap.h"
@@ -50,8 +53,30 @@ static void coreinit_exit(sint32 code)
 }
 static void __PPCExit(sint32 code) { cafe::GameLeft(code); }
 
+// -- code a game makes while it runs: the interpreter runs it from where it lies (cafe_cpu.h), so there
+// is no copy of it that a change would have to be told to --
+constexpr uint32 kMadeCodeSize = 0x01000000;
+static void OSGetCodegenVirtAddrRange(uint32be* start, uint32be* size)
+{
+    constexpr uint32 kStart = cafe::kSystemArea - kMadeCodeSize;     // the end of the code area
+    if (cafe::CodeEnd() > kStart) cafe::GameFailed("The game's code leaves no room for the code it makes itself.");
+    *start = kStart;
+    *size = kMadeCodeSize;
+}
+static uint32 OSCodegenCopy(void* to, const void* from, uint32 size)
+{
+    memmove(to, from, size);
+    return 0;
+}
+static bool OSSwitchSecCodeGenMode(bool) { return true; }
+static void ICInvalidateRange(uint32, uint32) {}
+
 static void InitializeCore()
 {
+    cafeExportRegister("coreinit", OSGetCodegenVirtAddrRange, 0);
+    cafeExportRegister("coreinit", OSCodegenCopy, 0);
+    cafeExportRegister("coreinit", OSSwitchSecCodeGenMode, 0);
+    cafeExportRegister("coreinit", ICInvalidateRange, 0);
     cafeExportRegister("coreinit", OSGetCoreCount, 0);
     cafeExportRegister("coreinit", OSGetMainCoreId, 0);
     cafeExportRegister("coreinit", OSIsMainCore, 0);
@@ -115,6 +140,9 @@ static void PrepareCoreinit()
     InitializeMessageQueue();
     InitializeReports();
     InitializeFS();
+    InitializeCoroutine();
+    InitializeMP();
+    InitializeLC();
 }
 
 GameEnd RunGame(const GameSetup& setup)

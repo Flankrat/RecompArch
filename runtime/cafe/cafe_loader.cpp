@@ -212,6 +212,12 @@ uint32 DataItemAddress(const char* library, const char* name, uint32 size)
     else cemu_assert(size <= 0x800);         // (the room tools/rpx.py gives each)
     return address;
 }
+MPTR CodeEnd()
+{
+    MPTR end = 0;
+    for (const auto& module : s_modules) end = std::max<MPTR>(end, module.codeEnd);
+    return end;
+}
 MPTR ProgramEntry() { return s_modules[0].entry; }
 MPTR ProgramExport(const char* name)
 {

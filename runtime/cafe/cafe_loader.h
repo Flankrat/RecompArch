@@ -60,6 +60,7 @@ T* DataItem(const char* library, const char* name, uint32 count = 1)
     return (T*)(memory_base + DataItemAddress(library, name, (uint32)sizeof(T) * count));
 }
 
+MPTR CodeEnd();                     // where the last module's code ends
 MPTR ProgramEntry();
 MPTR ProgramExport(const char* name);  // a function the program itself offers (0: it has none)
 const std::vector<std::string>& ProgramArguments();   // its file name first
