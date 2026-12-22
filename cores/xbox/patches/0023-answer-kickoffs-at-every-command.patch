@@ -1,0 +1,59 @@
+RecompArch patch to xboxrecomp 0.18.0 (github.com/sp00nznet/xboxrecomp, MIT), applied by
+cores/xbox/CMakeLists.txt. Each time a game's Direct3D hands
+commands to the graphics chip (KickOff) it asks for a write-buffer flush, PFB 0x100410 bit 16, and spins
+until the bit clears; on the console that is over in an instant. While the executor walked a frame the bit
+was cleared only every 256 commands, so the game stood still for that long at every kickoff (a quarter of
+Sonic Riders' main thread in a race). It is now looked at before every command, which costs one read. The
+meaning is the same: the walk already answered from the middle of a frame, only seldom.
+diff --git a/src/kernel/nv2a_pb_scan.c b/src/kernel/nv2a_pb_scan.c
+index 5fab4c3..8459258 100644
+--- a/src/kernel/nv2a_pb_scan.c
++++ b/src/kernel/nv2a_pb_scan.c
+@@ -62,6 +62,10 @@ static int s_scan_enabled = -1;
+ /* Clears the NV2A request bits (xbox_memory_layout.c); called every 256
+  * words while executing, so kickoffs are answered mid-walk. */
+ extern void xbox_Nv2aAckBusyBits(void);
++/* The one request a title spins on at every kickoff, looked at before each
++ * command: 256 commands are a tenth of a millisecond and more, and a frame
++ * has dozens of kickoffs. (RecompArch patch) */
++extern void xbox_Nv2aAckFlush(void);
+ static uint32_t s_ack_tick;
+ 
+ /* Either switch, read once. The answer "not set" has to be cached as well as
+@@ -346,8 +350,11 @@ void nv2a_pb_scan(uint32_t put_phys)
+         at = s_get;
+ 
+         /* Keep answering kickoffs while executing; see xbox_Nv2aAckBusyBits. */
+-        if (s_exec_enabled && (++s_ack_tick & 0xFFu) == 0)
+-            xbox_Nv2aAckBusyBits();
++        if (s_exec_enabled) {
++            xbox_Nv2aAckFlush();
++            if ((++s_ack_tick & 0xFFu) == 0)
++                xbox_Nv2aAckBusyBits();
++        }
+ 
+         if (s_get >= PB_RAM_BYTES) {
+             s_get = put, s_pend_left = 0;
+diff --git a/src/kernel/xbox_memory_layout.c b/src/kernel/xbox_memory_layout.c
+index 0f1c02e..063e6d3 100644
+--- a/src/kernel/xbox_memory_layout.c
++++ b/src/kernel/xbox_memory_layout.c
+@@ -1439,6 +1439,18 @@ void xbox_Nv2aAckBusyBits(void)
+     nv2a_ack_busy_bits(0);
+ }
+ 
++/* Only the PFB flush a kickoff spins on. (RecompArch patch) */
++void xbox_Nv2aAckFlush(void)
++{
++    volatile uint32_t *r;
++
++    if (!g_nv2a_memory)
++        return;
++    r = (volatile uint32_t *)((char *)g_nv2a_memory + NV2A_ACK_PFB_FLUSH);
++    if (*r & 0x10000u)
++        InterlockedAnd((volatile LONG *)r, (LONG)~0x10000u);
++}
++
+ /* One word of the NV2A register file (offset from the register base), or NULL
+  * before it is mapped. The pushbuffer executor writes what the GPU would when
+  * it executes a command: PGRAPH state a title reads back, and DMA_GET. */

@@ -54,8 +54,8 @@ typedef void (*xbox_ApuMixSink)(const int16_t *lr, int frames, int rate);
 void xbox_ApuSetMixSink(xbox_ApuMixSink sink);
 /* and where the kernel's log file goes (0008, kernel.h) */
 void xbox_KernelSetLogPath(const char *utf8_path);
-#ifdef RECOMP_XBOX_GPU_PROTOTYPE
-#include "../gpu/nv2a_vk.h"   /* drawing on the graphics card (prototype, RECOMP_XBOX_GPU=1) */
+#ifdef RECOMP_XBOX_VULKAN
+#include "../gpu/nv2a_vk.h"   /* drawing on the graphics card ([xbox] renderer = gpu) */
 ptrdiff_t xbox_GetMemoryOffset(void);
 #endif
 
@@ -537,6 +537,7 @@ static void apply_switches(void)
     const char *filter = row_value("texture_filter", "nearest");
     const int bilinear = strcmp(filter, "bilinear") == 0;
     const char *aniso = strcmp(filter, "aniso8") == 0 ? "8" : strcmp(filter, "aniso16") == 0 ? "16" : NULL;
+    set_switch("RECOMP_XBOX_GPU", strcmp(row_value("renderer", "software"), "gpu") == 0 ? "1" : NULL, "renderer");
     set_switch("RECOMP_TEX_BILINEAR", bilinear ? "1" : NULL, "texture_filter");
     set_switch("RECOMP_TEX_ANISO", aniso, "texture_filter");   /* (implies bilinear in xboxrecomp) */
     set_switch("RECOMP_VIDEO_WIDESCREEN", strcmp(row_value("widescreen", "0"), "1") == 0 ? "1" : NULL, "widescreen");
@@ -582,6 +583,31 @@ static RaGame *family_open(const RaHost *host, const RaGameInfo *game, char *err
     return &s_game;
 }
 
+/* Who draws: RecompArch's renderer on the graphics card when the player chose it (RECOMP_XBOX_GPU=1),
+ * else, or when that can't be used here, xboxrecomp's software rasteriser. Its finished pictures go
+ * into the game's framebuffer in guest memory, so everything after it (the window path, the hub) is
+ * the same for both. (If the graphics card fails later on, nv2a_vk.c says so and hands back.) */
+static void choose_renderer(void)
+{
+    const char *want = getenv("RECOMP_XBOX_GPU");
+    char line[256];
+    if (!want || atoi(want) <= 0) {
+        s_host->log(s_host, RA_LOG_INFO, "xbox", "renderer: software");
+        return;
+    }
+#ifdef RECOMP_XBOX_VULKAN
+    if (nv2a_vk_start((uint8_t *)xbox_GetMemoryOffset())) {
+        nv2a_vk_write_back(1);
+        s_host->log(s_host, RA_LOG_INFO, "xbox", "renderer: graphics card (Vulkan)");
+        return;
+    }
+    snprintf(line, sizeof(line), "renderer: software, not the graphics card as set: %s", nv2a_vk_why());
+#else
+    snprintf(line, sizeof(line), "renderer: software, not the graphics card as set: this build has no graphics-card renderer");
+#endif
+    s_host->log(s_host, RA_LOG_WARN, "xbox", line);
+}
+
 static int family_start(RaGame *game)
 {
     const char *crash = getenv("RECOMP_XBOX_TEST_CRASH_AFTER");
@@ -589,16 +615,7 @@ static int family_start(RaGame *game)
     s_main_tid = GetCurrentThreadId();
     /* every frame to the host's compositor, the window hidden; the final mix to its output */
     xbox_FramebufferSetPresentHook(present_hook, 1);
-#ifdef RECOMP_XBOX_GPU_PROTOTYPE
-    /* The finished picture is copied back into the game's framebuffer, so everything after it
-     * (this window path, the hub) stays as it is with the software rasteriser */
-    if (getenv("RECOMP_XBOX_GPU") && atoi(getenv("RECOMP_XBOX_GPU")) > 0) {
-        const int on = nv2a_vk_start((uint8_t *)xbox_GetMemoryOffset());
-        if (on) nv2a_vk_write_back(1);
-        s_host->log(s_host, on ? RA_LOG_INFO : RA_LOG_WARN, "xbox", on ? "graphics: drawn on the graphics card (prototype)"
-                                                                      : "graphics: no usable Vulkan 1.3; drawn by the processor");
-    }
-#endif
+    choose_renderer();
     xbox_ApuSetMixSink(mix_sink);
     /* xbox_kernel.log in the game's own folder (games\<Name>\), not the hub's (patch 0008; the
      * child's current folder is the hub's). Before the boot: the kernel opens it at its start. */

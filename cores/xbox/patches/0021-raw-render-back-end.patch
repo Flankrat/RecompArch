@@ -1,14 +1,85 @@
 RecompArch patch to xboxrecomp 0.18.0 (github.com/sp00nznet/xboxrecomp, MIT), applied by
-cores/xbox/CMakeLists.txt. PROTOTYPE branch of lane xgpu. A second kind of render back end
+cores/xbox/CMakeLists.txt. A second kind of render back end
 (Nv2aRawBackend, nv2a_backend.h) that gets each batch as the title sent it: vertex arrays, the vertex
 program with its constants, all four texture stages, combiners, fog, depth and stencil. xboxrecomp's own
 Nv2aBackend gets finished triangles with one texture and no combiners, so it can neither draw a game's 3D
 scene right nor take the vertex work off the processor. Fixed-function batches are still transformed here.
+It also answers visibility tests, and may hand a finished frame to the window itself, later, from another
+thread. It can be taken away again at any batch (register NULL): the software rasteriser then goes on.
 Without a registered raw back end nothing changes.
+diff --git a/src/kernel/nv2a_backend.h b/src/kernel/nv2a_backend.h
+index 87788ed..1c54696 100644
+--- a/src/kernel/nv2a_backend.h
++++ b/src/kernel/nv2a_backend.h
+@@ -127,4 +127,63 @@ int nv2a_backend_decode_texture(const Nv2aTexture *tex, uint32_t *argb_out);
+  * the semaphore context DMA object through RAMIN. */
+ void nv2a_pb_set_semaphore_target(uint32_t guest_va);
+ 
++/* ---- A back end that takes the title's own data (RecompArch patch) --------
++ *
++ * Nv2aBackend above gets finished triangles: the executor has run the vertex
++ * program for every vertex on the CPU, which is where a 3D frame's time goes.
++ * This one gets a batch as the title sent it -- vertex arrays, the vertex
++ * program and its constants, combiners, textures -- so the graphics card can
++ * do that work. Everything is called on the thread that walks the pushbuffer. */
++#include "nv2a_combiner.h"
++#include "nv2a_vsh_interp.h"
++
++typedef struct { uint32_t offset, type, size, stride; } Nv2aRawAttr;
++typedef struct {
++    uint32_t offset, width, height, pitch, color, addr_u, addr_v;
++    uint32_t palette, levels, filter, border, face_stride, control0;
++    int border_color, cube, valid;
++} Nv2aRawTexture;
++typedef struct {
++    Nv2aSurface surface;                /* clip size; see clip_x, clip_y      */
++    uint32_t clip_x, clip_y, format;    /* format: SET_SURFACE_FORMAT         */
++    Nv2aRenderState state;
++    uint32_t zstencil_clear, clear_color;
++} Nv2aRawTarget;
++typedef struct {
++    Nv2aRawTarget target;
++    uint32_t prim, index_count;
++    const uint32_t *index;
++    Nv2aRawAttr attr[16];               /* size 0: current[] is used instead  */
++    const float (*current)[4];
++    const uint8_t *inline_data;         /* not NULL: offsets are into this    */
++    uint32_t inline_bytes;
++    const Nv2aVshOutput *transformed;   /* not NULL: one per index, done      */
++    const uint32_t (*program)[4];
++    const float (*constants)[4];
++    uint32_t start_slot, program_revision, constant_revision;
++    const Nv2aCombiner *combiner;       /* NULL: texture 0 times the colour   */
++    int textured;
++    Nv2aRawTexture texture[4];
++    uint32_t clip_plane_mode, fog_enable, fog_mode, fog_color;
++    float fog_param[2], aa_sx, aa_sy, near_z;
++    int count_pixels;                   /* a visibility test counts this one  */
++    float point_size;                   /* prim 1, in the surface's own scale */
++    int point_sprites;
++} Nv2aRawBatch;
++typedef struct {
++    void (*clear)(const Nv2aRawTarget *t, uint32_t flags);
++    void (*draw)(const Nv2aRawBatch *b);
++    /* `va`: the surface being shown. A back end that wants the ordinary
++     * window path writes it back to guest memory, now (returns 0: the
++     * executor hands it to the window) or later, from a thread of its own
++     * that then calls xbox_FramebufferWindowPresent itself (returns 1). */
++    int (*flip)(uint32_t va, uint32_t pitch, uint32_t width, uint32_t height,
++                uint32_t bytes_per_pixel);
++    /* Visibility tests: pixels of count_pixels batches that passed the depth
++     * and stencil tests since the last clear (waits for them); clear: 1
++     * starts a new count and returns 0. */
++    uint32_t (*pixels_passed)(int clear);
++} Nv2aRawBackend;
++void nv2a_raw_backend_register(const Nv2aRawBackend *backend);
++
+ #endif /* NV2A_BACKEND_H */
 diff --git a/src/kernel/nv2a_pb_exec.c b/src/kernel/nv2a_pb_exec.c
+index ca26878..1be181a 100644
 --- a/src/kernel/nv2a_pb_exec.c
 +++ b/src/kernel/nv2a_pb_exec.c
-@@ -382,6 +382,7 @@
+@@ -382,6 +382,7 @@ static float reg_f(uint32_t method)
  
  /* Where BACK_END_WRITE_SEMAPHORE_RELEASE lands; see nv2a_backend.h. */
  static uint32_t s_sem_va;
@@ -16,7 +87,7 @@ diff --git a/src/kernel/nv2a_pb_exec.c b/src/kernel/nv2a_pb_exec.c
  void nv2a_pb_set_semaphore_target(uint32_t guest_va) { s_sem_va = guest_va; }
  
  /* Unhandled methods, ranked. The interesting output is not that something was
-@@ -3642,6 +3643,110 @@
+@@ -3671,12 +3672,131 @@ static void raster_batch_program(void)
          backend_flush(!s_xf_no_tex);
  }
  
@@ -41,6 +112,7 @@ diff --git a/src/kernel/nv2a_pb_exec.c b/src/kernel/nv2a_pb_exec.c
 +    Nv2aRawBatch b;
 +    uint32_t i, k, n = s_gpu.idx_count;
 +    int program = batch_uses_program(), ffp = !program && batch_is_ffp();
++    uint64_t t0 = xbox_HostNowNs(), t1;
 +
 +    memset(&b, 0, sizeof b);
 +    raw_target(&b.target);
@@ -109,6 +181,7 @@ diff --git a/src/kernel/nv2a_pb_exec.c b/src/kernel/nv2a_pb_exec.c
 +        o->palette = t->palette; o->levels = t->levels; o->filter = t->filter;
 +        o->border = t->border; o->border_color = t->border_color;
 +        o->cube = t->cube; o->valid = t->valid;
++        o->control0 = s_reg[(0x1B0C + 64 * k) / 4];  /* SET_TEXTURE_CONTROL0 */
 +        o->face_stride = t->valid ? tex_face_stride(t) : 0;
 +    }
 +    b.clip_plane_mode = s_gpu.clip_plane_mode;
@@ -119,7 +192,13 @@ diff --git a/src/kernel/nv2a_pb_exec.c b/src/kernel/nv2a_pb_exec.c
 +    b.fog_param[1] = s_gpu.fog_param[1];
 +    b.aa_sx = aa_scale_x();
 +    b.aa_sy = aa_scale_y();
++    b.count_pixels = s_gpu.zpass_enable != 0;
++    b.point_size = (float)(s_reg[0x043C / 4] & 0x1FF) / 8.0f;   /* SET_POINT_SIZE */
++    b.point_sprites = s_reg[0x0318 / 4] != 0;     /* SET_POINT_PARAMS_ENABLE */
++    t1 = xbox_HostNowNs();
++    nv2a_time_ns[0] += t1 - t0;
 +    s_raw->draw(&b);
++    nv2a_time_ns[2] += xbox_HostNowNs() - t1;
 +    s_gpu.tris_drawn += n / 3;
 +    note_drawn();
 +}
@@ -127,28 +206,38 @@ diff --git a/src/kernel/nv2a_pb_exec.c b/src/kernel/nv2a_pb_exec.c
  static void raster_batch(void)
  {
      uint32_t i;
-@@ -3650,6 +3755,10 @@
+     uint32_t before = s_gpu.tris_drawn;
+     int textured = 0;
  
-     if (s_gpu.idx_count < 3)
-         return;
 +    if (s_raw) {
-+        raw_batch();
++        /* (points and lines too, which the rasteriser below leaves out) */
++        if (s_gpu.idx_count >= (s_gpu.prim >= NV_PRIM_TRIANGLES ? 3u
++                                : s_gpu.prim == NV_PRIM_POINTS ? 1u : 2u))
++            raw_batch();
 +        return;
 +    }
-     if (batch_uses_program() || batch_is_ffp()) {
-         raster_batch_program();
+     if (s_gpu.idx_count < 3)
          return;
-@@ -4784,6 +4893,9 @@
+     if (batch_uses_program() || batch_is_ffp()) {
+@@ -4797,6 +4917,8 @@ void nv2a_pb_exec_method(uint32_t subch, uint32_t method, uint32_t param)
+     case 0x09C4: memcpy(&s_gpu.fog_param[1], &param, 4); break;
+     case 0x17C8:                                  /* CLEAR_REPORT_VALUE */
+         s_gpu.zpass_count = 0;
++        if (s_raw)
++            s_raw->pixels_passed(1);
+         break;
+     case 0x17CC:                                  /* SET_ZPASS_PIXEL_COUNT_ENABLE */
+         s_gpu.zpass_enable = param;
+@@ -4813,6 +4935,8 @@ void nv2a_pb_exec_method(uint32_t subch, uint32_t method, uint32_t param)
          uint32_t at = dma_resolve(param & 0x00FFFFFFu);
          uint64_t stamp = (uint64_t)s_gpu.reports++ * 1000u;
          memcpy(mem + at, &stamp, 8);
-+        /* (a raw back end does not count pixels yet: every test reads "visible") */
 +        if (s_raw)
-+            s_gpu.zpass_count = 0x1000;
++            s_gpu.zpass_count = s_raw->pixels_passed(0);
          memcpy(mem + at + 8, &s_gpu.zpass_count, 4);
          memset(mem + at + 12, 0, 4);
          break;
-@@ -4802,6 +4914,18 @@
+@@ -4831,6 +4955,18 @@ void nv2a_pb_exec_method(uint32_t subch, uint32_t method, uint32_t param)
              fprintf(stderr, "[FTRACE] clear %X surf %08X %ux%u colour %08X%c",
                      param, s_gpu.color_offset, s_gpu.clip_w, s_gpu.clip_h,
                      s_gpu.clear_color, 10);
@@ -167,20 +256,42 @@ diff --git a/src/kernel/nv2a_pb_exec.c b/src/kernel/nv2a_pb_exec.c
          clear_surface(param);
          if (s_cap.state == 2)
              cap_surface(0);
-@@ -4933,6 +5057,9 @@
+@@ -4947,6 +5083,7 @@ void nv2a_pb_exec_method(uint32_t subch, uint32_t method, uint32_t param)
+          * host frame, and that time counts against the hold. */
+         uint64_t stall_ns = xbox_HostNowNs();
+         int clock_ok;
++        int shown = 0;                /* a raw back end shows the frame */
+         uint32_t stall_vbl;
+         (void)flip_clock(stall_ns, &clock_ok);
+         stall_vbl = s_walk_vbl;
+@@ -4962,6 +5099,12 @@ void nv2a_pb_exec_method(uint32_t subch, uint32_t method, uint32_t param)
          xbox_Nv2aFrameCounterFlip();
          if (s_backend_present_sync)
              s_backend_present_sync();
-+        if (s_raw && s_gpu.drawn_offset)
-+            s_raw->flip(dma_resolve(s_gpu.drawn_offset), s_gpu.drawn_pitch,
-+                        s_gpu.drawn_w, s_gpu.drawn_h, s_gpu.drawn_bpp);
++        if (s_raw && s_gpu.drawn_offset) {
++            uint64_t t0 = xbox_HostNowNs();
++            shown = s_raw->flip(dma_resolve(s_gpu.drawn_offset), s_gpu.drawn_pitch,
++                                s_gpu.drawn_w, s_gpu.drawn_h, s_gpu.drawn_bpp);
++            nv2a_time_ns[1] += xbox_HostNowNs() - t0;
++        }
          /* Hand the window a copy of the frame just finished.
           *
           * The buffer the title has finished is the one the last batch drew
+@@ -4985,7 +5128,8 @@ void nv2a_pb_exec_method(uint32_t subch, uint32_t method, uint32_t param)
+             if (done) {
+                 xbox_FramebufferWindowSet(dma_resolve(done), pitch);
+                 xbox_FramebufferWindowSetAA(s_gpu.aa_sy > 1.5f ? 2 : 1);
+-                xbox_FramebufferWindowPresent(dma_resolve(done), pitch);
++                if (!shown)
++                    xbox_FramebufferWindowPresent(dma_resolve(done), pitch);
+             }
+         }
+         {
 diff --git a/src/kernel/nv2a_vsh_interp.c b/src/kernel/nv2a_vsh_interp.c
+index 9af8ac1..bf82283 100644
 --- a/src/kernel/nv2a_vsh_interp.c
 +++ b/src/kernel/nv2a_vsh_interp.c
-@@ -43,6 +43,7 @@
+@@ -43,6 +43,7 @@ static int      s_const_trace = -1;      /* RECOMP_VSH_DUMP: constant traffic */
  /* Changes whenever the program memory or the start slot does, so the decoded
   * copy below knows when to decode again. */
  static uint32_t s_program_revision;
@@ -188,7 +299,7 @@ diff --git a/src/kernel/nv2a_vsh_interp.c b/src/kernel/nv2a_vsh_interp.c
  
  static int vsh_dump_enabled(void)
  {
-@@ -95,6 +96,7 @@
+@@ -95,6 +96,7 @@ void nv2a_vsh_set_constant_load(uint32_t index)
  
  void nv2a_vsh_constant_word(uint32_t word)
  {
@@ -196,7 +307,7 @@ diff --git a/src/kernel/nv2a_vsh_interp.c b/src/kernel/nv2a_vsh_interp.c
      if (s_const_load < NV2A_VSH_CONSTANTS)
          memcpy(&s_const[s_const_load][s_const_word], &word, 4);
      else if (vsh_dump_enabled()) {
-@@ -119,6 +121,7 @@
+@@ -119,6 +121,7 @@ void nv2a_vsh_constant_word(uint32_t word)
  
  void nv2a_vsh_set_constant(uint32_t index, const float v[4])
  {
@@ -204,15 +315,15 @@ diff --git a/src/kernel/nv2a_vsh_interp.c b/src/kernel/nv2a_vsh_interp.c
      if (index < NV2A_VSH_CONSTANTS)
          memcpy(s_const[index], v, sizeof s_const[index]);
  }
-@@ -203,8 +206,20 @@
+@@ -203,10 +206,22 @@ const float *nv2a_vsh_constant(uint32_t index)
  
  void nv2a_vsh_constant_component(uint32_t index, uint32_t comp, uint32_t word)
  {
 +    s_const_revision++;
      if (index < NV2A_VSH_CONSTANTS && comp < 4)
          memcpy(&s_const[index][comp], &word, 4);
-+}
-+
+ }
+ 
 +void nv2a_vsh_memory(const uint32_t (**program)[4], const float (**constants)[4],
 +                     uint32_t *start, uint32_t *program_revision,
 +                     uint32_t *constant_revision)
@@ -222,13 +333,16 @@ diff --git a/src/kernel/nv2a_vsh_interp.c b/src/kernel/nv2a_vsh_interp.c
 +    *start = s_start_slot;
 +    *program_revision = s_program_revision;
 +    *constant_revision = s_const_revision;
- }
- 
++}
++
  /* The whole program memory, raw (the executor's frame capture; RecompArch patch). */
+ void nv2a_vsh_write_program(FILE *f) { fwrite(s_program, 1, sizeof s_program, f); }
+ 
 diff --git a/src/kernel/nv2a_vsh_interp.h b/src/kernel/nv2a_vsh_interp.h
+index 8acb0af..e96acc4 100644
 --- a/src/kernel/nv2a_vsh_interp.h
 +++ b/src/kernel/nv2a_vsh_interp.h
-@@ -50,6 +50,12 @@
+@@ -50,6 +50,12 @@ void nv2a_vsh_set_cxt_write(uint32_t enable);         /* _CXT_WRITE_EN      */
   * transform this batch" rather than drawing garbage. */
  int  nv2a_vsh_run(const float in[NV2A_VSH_INPUTS][4], Nv2aVshOutput *out);
  
@@ -241,61 +355,3 @@ diff --git a/src/kernel/nv2a_vsh_interp.h b/src/kernel/nv2a_vsh_interp.h
  /* Direct access, for the self-test. */
  void nv2a_vsh_set_constant(uint32_t index, const float v[4]);
  const float *nv2a_vsh_constant(uint32_t index);   /* for traces */
-diff --git a/src/kernel/nv2a_backend.h b/src/kernel/nv2a_backend.h
---- a/src/kernel/nv2a_backend.h
-+++ b/src/kernel/nv2a_backend.h
-@@ -127,4 +127,54 @@
-  * the semaphore context DMA object through RAMIN. */
- void nv2a_pb_set_semaphore_target(uint32_t guest_va);
- 
-+/* ---- A back end that takes the title's own data (RecompArch patch) --------
-+ *
-+ * Nv2aBackend above gets finished triangles: the executor has run the vertex
-+ * program for every vertex on the CPU, which is where a 3D frame's time goes.
-+ * This one gets a batch as the title sent it -- vertex arrays, the vertex
-+ * program and its constants, combiners, textures -- so the graphics card can
-+ * do that work. Everything is called on the thread that walks the pushbuffer. */
-+#include "nv2a_combiner.h"
-+#include "nv2a_vsh_interp.h"
-+
-+typedef struct { uint32_t offset, type, size, stride; } Nv2aRawAttr;
-+typedef struct {
-+    uint32_t offset, width, height, pitch, color, addr_u, addr_v;
-+    uint32_t palette, levels, filter, border, face_stride;
-+    int border_color, cube, valid;
-+} Nv2aRawTexture;
-+typedef struct {
-+    Nv2aSurface surface;                /* clip size; see clip_x, clip_y      */
-+    uint32_t clip_x, clip_y, format;    /* format: SET_SURFACE_FORMAT         */
-+    Nv2aRenderState state;
-+    uint32_t zstencil_clear, clear_color;
-+} Nv2aRawTarget;
-+typedef struct {
-+    Nv2aRawTarget target;
-+    uint32_t prim, index_count;
-+    const uint32_t *index;
-+    Nv2aRawAttr attr[16];               /* size 0: current[] is used instead  */
-+    const float (*current)[4];
-+    const uint8_t *inline_data;         /* not NULL: offsets are into this    */
-+    uint32_t inline_bytes;
-+    const Nv2aVshOutput *transformed;   /* not NULL: one per index, done      */
-+    const uint32_t (*program)[4];
-+    const float (*constants)[4];
-+    uint32_t start_slot, program_revision, constant_revision;
-+    const Nv2aCombiner *combiner;       /* NULL: texture 0 times the colour   */
-+    int textured;
-+    Nv2aRawTexture texture[4];
-+    uint32_t clip_plane_mode, fog_enable, fog_mode, fog_color;
-+    float fog_param[2], aa_sx, aa_sy, near_z;
-+} Nv2aRawBatch;
-+typedef struct {
-+    void (*clear)(const Nv2aRawTarget *t, uint32_t flags);
-+    void (*draw)(const Nv2aRawBatch *b);
-+    /* `va`: the surface being shown. A back end that wants the ordinary
-+     * window path writes it back to guest memory here. */
-+    void (*flip)(uint32_t va, uint32_t pitch, uint32_t width, uint32_t height,
-+                 uint32_t bytes_per_pixel);
-+} Nv2aRawBackend;
-+void nv2a_raw_backend_register(const Nv2aRawBackend *backend);
-+
- #endif /* NV2A_BACKEND_H */

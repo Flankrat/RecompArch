@@ -92,11 +92,11 @@ function(recomparch_xbox_game dir)
         "${host}/family.c"
         $<TARGET_OBJECTS:${app_name}_code>)
     target_compile_definitions(${app_name}_family PRIVATE RX_TITLE="${app_title}" RX_RELEASE="${release}")
-    # PROTOTYPE, off by default: the NV2A drawn on the graphics card (gpu/nv2a_vk.c; needs the
-    # toolkit patch 0021 and the Vulkan headers' folder, RECOMP_VULKAN_HEADERS; nothing is linked)
-    if(RECOMP_XBOX_GPU_PROTOTYPE)
+    # the graphics-card renderer (gpu/nv2a_vk.c, toolkit patch 0021; the player's setting [xbox]
+    # renderer chooses). Only Vulkan's headers are needed: nothing is linked, Vulkan is loaded at run time.
+    if(RECOMP_VULKAN_HEADERS)
         target_sources(${app_name}_family PRIVATE "${CMAKE_CURRENT_FUNCTION_LIST_DIR}/gpu/nv2a_vk.c")
-        target_compile_definitions(${app_name}_family PRIVATE RECOMP_XBOX_GPU_PROTOTYPE)
+        target_compile_definitions(${app_name}_family PRIVATE RECOMP_XBOX_VULKAN)
         target_include_directories(${app_name}_family PRIVATE "${RECOMP_VULKAN_HEADERS}"
                                    "${XBOXRECOMP_DIR}/src/kernel" "${XBOXRECOMP_DIR}/src")
     endif()

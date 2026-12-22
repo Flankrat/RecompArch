@@ -14,7 +14,7 @@ layout(std140, set = 0, binding = 4) uniform Pixel {
     uvec4 fin;           // final combiner words 0 and 1, control, stage program
     uvec4 alpha;         // test on, function, reference, -
     uvec4 clip;          // clip plane mode, combiners in use, stage 0 textured, -
-    uvec4 border;        // per stage: 1 cube, 2 valid
+    uvec4 border;        // per stage: 1 cube, 2 valid, 4 with mip levels
 } p;
 layout(set = 1, binding = 0) uniform sampler2D tex2[4];
 layout(set = 1, binding = 1) uniform samplerCube texC[4];
@@ -69,22 +69,24 @@ vec3 out3(vec3 x, uint m)
 
 vec4 sample2(int st, vec2 uv)
 {
-    // (level 0 on purpose: the reference has no mip levels)
+    // (texture() only where there are levels: elsewhere level 0, wherever the coordinate jumps)
+    bool m = (p.border[st] & 4u) != 0u;
     switch (st) {
-    case 0: return textureLod(tex2[0], uv, 0.0);
-    case 1: return textureLod(tex2[1], uv, 0.0);
-    case 2: return textureLod(tex2[2], uv, 0.0);
+    case 0: return m ? texture(tex2[0], uv) : textureLod(tex2[0], uv, 0.0);
+    case 1: return m ? texture(tex2[1], uv) : textureLod(tex2[1], uv, 0.0);
+    case 2: return m ? texture(tex2[2], uv) : textureLod(tex2[2], uv, 0.0);
     }
-    return textureLod(tex2[3], uv, 0.0);
+    return m ? texture(tex2[3], uv) : textureLod(tex2[3], uv, 0.0);
 }
 vec4 sampleC(int st, vec3 v)
 {
+    bool m = (p.border[st] & 4u) != 0u;
     switch (st) {
-    case 0: return textureLod(texC[0], v, 0.0);
-    case 1: return textureLod(texC[1], v, 0.0);
-    case 2: return textureLod(texC[2], v, 0.0);
+    case 0: return m ? texture(texC[0], v) : textureLod(texC[0], v, 0.0);
+    case 1: return m ? texture(texC[1], v) : textureLod(texC[1], v, 0.0);
+    case 2: return m ? texture(texC[2], v) : textureLod(texC[2], v, 0.0);
     }
-    return textureLod(texC[3], v, 0.0);
+    return m ? texture(texC[3], v) : textureLod(texC[3], v, 0.0);
 }
 
 vec4 stage(int st, vec4 c)

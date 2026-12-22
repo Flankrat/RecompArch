@@ -46,6 +46,18 @@ option(RECOMP_CORE_PLAYER_BUILD "Build only the games' console family libraries 
 # No game at all (a release's own build: cmake/cores.cmake sets it when RECOMP_BUILD_GAME_CODE is off)
 option(RECOMP_CORE_NO_GAMES "Build no game, even one with recompiled code" OFF)
 
+# Vulkan's headers (vulkan/vulkan_core.h) for the graphics-card renderer, gpu/: from the main build
+# (cmake/cores.cmake), or in a player's build kit beside this file (tools/stage_build_kit.py)
+set(RECOMP_VULKAN_HEADERS "" CACHE PATH "Folder holding vulkan/vulkan_core.h (Khronos' Vulkan-Headers, include/)")
+if(NOT RECOMP_VULKAN_HEADERS AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/vulkan-headers/vulkan/vulkan_core.h")
+    set(RECOMP_VULKAN_HEADERS "${CMAKE_CURRENT_SOURCE_DIR}/vulkan-headers")
+endif()
+if(RECOMP_VULKAN_HEADERS AND NOT EXISTS "${RECOMP_VULKAN_HEADERS}/vulkan/vulkan_core.h")
+    message(FATAL_ERROR "RECOMP_VULKAN_HEADERS: no vulkan/vulkan_core.h in ${RECOMP_VULKAN_HEADERS}")
+elseif(NOT RECOMP_VULKAN_HEADERS)
+    message(STATUS "cores/xbox: no Vulkan headers (RECOMP_VULKAN_HEADERS): games get the software renderer only")
+endif()
+
 add_compile_definitions(WIN32_LEAN_AND_MEAN NOMINMAX)
 # XInput's import library: the Windows SDK's xinput.lib is XInput 1.4 (xinput1_4.dll, part of
 # Windows 8 and later); MinGW-w64's libxinput.a is XInput 1.3 (xinput1_3.dll, only from the old
@@ -136,6 +148,20 @@ if(WIN32 AND NOT RECOMP_CORE_PLAYER_BUILD)
     target_include_directories(recomparch_xbox_family_compile PRIVATE "${RECOMPARCH_ROOT}/runtime/family"
                                "${CMAKE_CURRENT_SOURCE_DIR}/host" "${XBOXRECOMP_DIR}/include")
     target_link_libraries(recomparch_xbox_family_compile PRIVATE xboxrecomp)
+endif()
+
+# The graphics-card renderer compiled without a game, on every system, and the program that plays a
+# captured frame through it (gpu/replay; make_test_capture.py makes a frame with no game data in it).
+if(RECOMP_VULKAN_HEADERS AND NOT RECOMP_CORE_PLAYER_BUILD)
+    set(_k "${XBOXRECOMP_DIR}/src/kernel")
+    add_executable(recomparch_xbox_replay gpu/replay/nv2a_replay.c gpu/nv2a_vk.c
+        ${_k}/nv2a_pb_exec.c ${_k}/nv2a_vsh_interp.c ${_k}/nv2a_combiner.c ${_k}/nv2a_flip_hold.c)
+    target_compile_definitions(recomparch_xbox_replay PRIVATE NV2A_REPLAY_GPU)
+    target_include_directories(recomparch_xbox_replay PRIVATE "${RECOMP_VULKAN_HEADERS}" "${_k}" "${XBOXRECOMP_DIR}/src")
+    if(NOT WIN32)
+        find_package(Threads REQUIRED)
+        target_link_libraries(recomparch_xbox_replay PRIVATE m Threads::Threads ${CMAKE_DL_LIBS})
+    endif()
 endif()
 
 include(game.cmake)

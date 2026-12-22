@@ -12,7 +12,7 @@ layout(std140, set = 0, binding = 3) uniform Draw {
     uvec4 attr[16];      // byte offset of vertex 0, type, components (0: not an array), stride
     vec4 current[16];    // an attribute's current value, for those with no array
     vec4 target;         // width, height of the image drawn into; the anti-aliasing scale x, y
-    vec4 depth;          // 1 / depth range; near plane z; -; -
+    vec4 depth;          // 1 / depth range; near plane z; size of a point; -
     uvec4 mode;          // 0: run the program, 1: vertices transformed already; start slot
     vec4 fog;            // param 0, param 1
     uvec4 fogMode;       // enabled, mode
@@ -29,7 +29,7 @@ layout(location = 6) out float oFog;
 layout(location = 7) noperspective out vec4 oL0; // the same colours and fog, linear on the screen
 layout(location = 8) noperspective out vec4 oL1;
 layout(location = 9) noperspective out float oLFog;
-out gl_PerVertex { vec4 gl_Position; float gl_ClipDistance[1]; };
+out gl_PerVertex { vec4 gl_Position; float gl_PointSize; float gl_ClipDistance[1]; };
 
 uint word(uint at) { return bytes_[at >> 2]; }
 int short_(uint at) { return bitfieldExtract(int(bytes_[at >> 2]), int(at & 2u) * 8, 16); }
@@ -199,6 +199,7 @@ void main()
     // clips and interpolates it itself
     float w = pos.w;
     gl_Position = vec4((pos.x / d.target.x * 2.0 - 1.0) * w, (pos.y / d.target.y * 2.0 - 1.0) * w, pos.z * d.depth.x * w, w);
+    gl_PointSize = d.depth.z;
     gl_ClipDistance[0] = (pos.z - d.depth.y) * d.depth.x * w;
     oD0 = d0; oD1 = d1; oFog = fogFactor(fog.x);
     oL0 = d0; oL1 = d1; oLFog = oFog;

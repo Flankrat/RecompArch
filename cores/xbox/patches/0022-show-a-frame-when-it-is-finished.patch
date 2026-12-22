@@ -1,0 +1,49 @@
+RecompArch patch to xboxrecomp 0.18.0 (github.com/sp00nznet/xboxrecomp, MIT), applied by
+cores/xbox/CMakeLists.txt. The framebuffer window looked for a new
+frame every 16 ms (Sleep), on its own clock. At 60 frames a second that shows some frames twice and others
+never. With a host's presenter (patch 0006) the window's thread now wakes when a frame is finished, and
+looks by itself only after 20 ms without one (the video overlay of movies needs that).
+diff --git a/src/video/fb_present.c b/src/video/fb_present.c
+index 1523278..897056d 100644
+--- a/src/video/fb_present.c
++++ b/src/video/fb_present.c
+@@ -64,6 +64,7 @@ static uint32_t     *s_rgb;           /* converted 32-bit copy for GDI */
+ static uint32_t     *s_present[2];
+ static LONG          s_present_idx = -1;   /* -1 until the first flip */
+ static SRWLOCK       s_present_lock = SRWLOCK_INIT;
++static HANDLE        s_frame_event;        /* set by each flip (RecompArch patch) */
+ 
+ /* The last PVIDEO frame shown. A frame stays on screen until the next one or
+  * STOP, but once its bank is consumed the title may reuse the memory, so the
+@@ -203,6 +204,8 @@ void xbox_FramebufferWindowPresent(uint32_t fb_va, uint32_t pitch)
+     }
+     s_present_idx = next;
+     ReleaseSRWLockExclusive(&s_present_lock);
++    if (s_frame_event)
++        SetEvent(s_frame_event);
+ }
+ 
+ static int fb_copy_presented_frame(uint32_t *dst)
+@@ -644,7 +647,13 @@ static DWORD WINAPI fb_thread(LPVOID unused)
+                 t0 = now; f0 = f;
+             }
+         }
+-        if (!paced)
++        /* With a host's presenter: as soon as the next frame is finished, or
++         * after 20 ms without one, which is what a movie in the video overlay
++         * needs. On a clock of its own (the Sleep) this loop showed some
++         * frames of a 60 Hz game twice and others never. (RecompArch patch) */
++        if (!paced && s_present_hook && s_frame_event)
++            WaitForSingleObject(s_frame_event, 20);
++        else if (!paced)
+             Sleep(16);                  /* D3D11's Present waited for vsync */
+     }
+ 
+@@ -666,6 +675,7 @@ void xbox_FramebufferWindowStart(void)
+         return;
+     if (InterlockedCompareExchange(&s_fb_running, 1, 0) != 0)
+         return;
++    s_frame_event = CreateEventA(NULL, FALSE, FALSE, NULL);
+     th = CreateThread(NULL, 0, fb_thread, NULL, 0, NULL);
+     if (th)
+         CloseHandle(th);

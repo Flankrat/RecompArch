@@ -1,0 +1,74 @@
+RecompArch patch to xboxrecomp 0.18.0 (github.com/sp00nznet/xboxrecomp, MIT), applied by
+cores/xbox/CMakeLists.txt. (src/apu is from xemu and stays
+under its LGPL-2.1-or-later; this is RecompArch's own code, written from the game's side of it.)
+When the APU's encode processor (EP) leaves reset, the hardware loads its program from the scratch memory
+the game set up (EPSADDR, a table of pages) into its program memory at 0xFE85A000. The toolkit runs no EP
+program, and left that memory empty. The XDK's DirectSoundDoWork looks at word 6 there every frame: the
+program holds the marker 0xCCCCCC in it. Anything else means the processor has crashed, and DirectSound
+resets the sound hardware and waits 10 ms (KeStallExecutionProcessor(10000)), so a game that calls it every
+frame (Sonic Riders) lost 10 ms of every frame. The first 2048 words are now copied as the hardware does.
+diff --git a/src/apu/apu_dsp.c b/src/apu/apu_dsp.c
+index bd36f2a..f933322 100644
+--- a/src/apu/apu_dsp.c
++++ b/src/apu/apu_dsp.c
+@@ -155,6 +155,52 @@ static uint32_t *dsp_ack_auto_slot(MCPXAPUState *d)
+     return (uint32_t *)(mcpx_apu_phys(page) + GP_DOORBELL_OFFSET);
+ }
+ 
++/* ---- the EP's program memory (RecompArch patch) ------------------------
++ * The EP's memories are plain RAM in the guest's address space (0xFE850000,
++ * xbox_memory_layout.c), which the host names here. Leaving reset, the
++ * hardware loads the EP's program: 2048 words, one a dword, from the first
++ * pages of its scratch space, which EPSADDR's table names as GPSADDR's does
++ * the GP's. DirectSoundDoWork checks a marker in it every frame and takes a
++ * missing one for a crashed EP. */
++#define EP_PROGRAM_WORDS 2048u
++static volatile uint32_t *s_ep_window;
++static uint32_t s_ep_loaded_from;
++
++void mcpx_apu_dsp_ep_window(void *window)
++{
++    s_ep_window = (volatile uint32_t *)window;
++    s_ep_loaded_from = 0;
++}
++
++static void ep_program_poll(MCPXAPUState *d)
++{
++    const uint32_t run = NV_PAPU_GPRST_GPRST | NV_PAPU_GPRST_GPDSPRST;
++    uint32_t sge, i, page = 0;
++
++    if (!s_ep_window)
++        return;
++    if ((s_ep_window[NV_PAPU_EPRST / 4] & run) != run) {
++        s_ep_loaded_from = 0;              /* held: loads again when let go */
++        return;
++    }
++    sge = qatomic_read(&d->regs[NV_PAPU_EPSADDR]);
++    if (!sge || s_ep_loaded_from == sge)
++        return;
++    for (i = 0; i < EP_PROGRAM_WORDS; i++) {
++        if (i % 1024 == 0) {
++            page = *(const uint32_t *)mcpx_apu_phys(sge + i / 1024 * 8);
++            if (!page || (page & 0xFFF))
++                return;                    /* the table isn't filled in yet */
++        }
++        s_ep_window[NV_PAPU_EPPMEM / 4 + i] =
++            *(const uint32_t *)mcpx_apu_phys(page + i % 1024 * 4) & 0xFFFFFFu;
++    }
++    s_ep_loaded_from = sge;
++    fprintf(stderr, "[APU] EP program loaded from scratch table 0x%08X"
++                    " (word 6: 0x%06X)\n", sge,
++            s_ep_window[NV_PAPU_EPPMEM / 4 + 6]);
++}
++
+ void mcpx_apu_dsp_ack_poll(MCPXAPUState *d)
+ {
+     int i;
+@@ -163,6 +209,7 @@ void mcpx_apu_dsp_ack_poll(MCPXAPUState *d)
+         dsp_ack_init();
+     if (!d->ram_ptr)
+         return;
++    ep_program_poll(d);
+     if (s_dsp_ack_auto) {
+         uint32_t *slot = dsp_ack_auto_slot(d);
+         if (slot && *slot) {

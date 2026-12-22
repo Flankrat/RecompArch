@@ -18,6 +18,9 @@ reg, i, batch, idx = {}, 8, 0, 0
 prims, fmts, programs, combiners, states, slots = (collections.Counter() for _ in range(6))
 prog, load, word = [0] * 544, 0, 0
 events, attrs, pages, inline, consts, modes = [], collections.Counter(), 0, 0, 0, collections.Counter()
+stages, filters, lods, culls = (collections.Counter() for _ in range(4))
+STAGE = ['none', '2D', '3D', 'cube', 'passthru', 'clip plane', 'bump env', 'bump env lum', 'BRDF', 'dot ST', 'dot ZW', 'dot reflect diffuse',
+         'dot reflect specular', 'dot STR 3D', 'dot STR cube', 'dependent AR', 'dependent GB', 'dot product', 'dot reflect specular const']
 NAMES = {0x1D94: 'CLEAR', 0x12C: 'FLIP_INCREMENT', 0x130: 'FLIP_STALL', 0x210: 'colour surface', 0x214: 'depth surface', 0x208: 'surface format',
          0x17C8: 'visibility clear', 0x17CC: 'visibility on', 0x17D0: 'visibility report', 0x1D8C: 'depth clear value', 0x200: 'clip x', 0x204: 'clip y'}
 
@@ -77,17 +80,25 @@ while i < len(u):
             elif m == 0x17FC:
                 modes['program' if reg.get(0x1E94, 0) & 3 == 2 else 'fixed function'] += 1
                 programs[program_key()] += 1
+                culls['cull %d face %X front %X' % (reg.get(0x308, 0), reg.get(0x39C, 0), reg.get(0x3A0, 0))] += 1
                 combiners[hashlib.md5(repr([reg.get(r, 0) for r in list(range(0x260, 0x280, 4)) + list(range(0xAC0, 0xAE0, 4)) + list(range(0x1E40, 0x1E60, 4))
                                             + list(range(0xAA0, 0xAC0, 4)) + [0x288, 0x28C, 0x1E60, 0x1E70]]).encode()).hexdigest()[:8]] += 1
                 states[tuple(reg.get(r, 0) for r in (0x300, 0x304, 0x344, 0x348, 0x350, 0x358, 0x30C, 0x354, 0x35C, 0x32C, 0x308))] += 1
                 for s in range(4):
-                    if (reg.get(0x1E70, 0) >> (5 * s)) & 31:
+                    mode, f = (reg.get(0x1E70, 0) >> (5 * s)) & 31, reg.get(0x1B14 + 64 * s, 0)
+                    if mode:
+                        stages['%d: %s' % (s, STAGE[mode] if mode < len(STAGE) else mode)] += 1
+                        c0 = reg.get(0x1B0C + 64 * s, 0)
+                        filters['min %d mag %d, %d levels' % (f >> 16 & 255, f >> 24 & 15, reg.get(0x1B04 + 64 * s, 0) >> 16 & 15)] += 1
+                        lods['bias %.2f, lod %.2f to %.2f' % (((f & 0x1FFF) ^ 0x1000) / 256 - 16, (c0 >> 18 & 0xFFF) / 256, (c0 >> 6 & 0xFFF) / 256)] += 1
                         fmts['%02X' % ((reg.get(0x1B04 + 64 * s, 0) >> 8) & 255)] += 1
     else:
         break
 print('%d batches %s, %d vertices sent by index or run, %d words inline, %d pages, %d constant words' % (batch, dict(prims), idx, inline, pages, consts))
 print('transform: %s; %d vertex programs, lengths %s; %d combiner set-ups; %d render states' % (dict(modes), len(programs), dict(sorted(slots.items())), len(combiners), len(states)))
 print('texture formats (stages in use): %s' % dict(fmts))
+for name, c in (('stage programs', stages), ('filters', filters), ('mip settings', lods), ('culling', culls)):
+    print('%s: %s' % (name, '; '.join('%s x%d' % x for x in c.most_common(14))))
 c = collections.Counter(e.split(' ', 1)[1] if e[0] == ' ' else e for e in [x[5:] for x in events])
 print('events: ' + ', '.join('%s x%d' % (k, v) for k, v in c.most_common(14)))
 if '--events' in sys.argv:

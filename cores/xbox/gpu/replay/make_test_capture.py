@@ -2,11 +2,14 @@
 # SPDX-License-Identifier: MIT (cores/xbox/LICENSE)
 """Makes a small capture (.nvcap) with no game data in it, to test nv2a_replay and the GPU renderer:
 a checked texture on a tilted quad drawn by a vertex program, a blended triangle over it, a
-stencil-masked quad, and a render target used as a texture. Two frames, the picture is what the
+stencil-masked quad, a render target used as a texture, and a texture drawn small, with its mip levels in
+other colours. A visibility test counts a quad of 60x40 pixels half behind another (GET_REPORT at 80B00000:
+the count is at 80B00008). With --lines also points, lines, a strip and a loop, which the software
+rasteriser leaves out. Two frames, the picture is what the
 software rasteriser draws (nv2a_replay prints how a renderer differs from it; the capture itself
 holds an empty picture, so compare the two renderers' --out files).
 
-  make_test_capture.py <out.nvcap>
+  make_test_capture.py <out.nvcap> [--lines]
 """
 import struct
 import sys
@@ -14,7 +17,7 @@ import sys
 out = bytearray()
 u32 = lambda *v: out.extend(struct.pack('<%dI' % len(v), *v))
 f2u = lambda f: struct.unpack('<I', struct.pack('<f', f))[0]
-FB, ZB, TEX, VB, RT = 0x80100000, 0x80400000, 0x80800000, 0x80900000, 0x80A00000
+FB, ZB, TEX, VB, RT, REPORT, MIP = 0x80100000, 0x80400000, 0x80800000, 0x80900000, 0x80A00000, 0x80B00000, 0x80B10000
 P = 0x7FFFFFFF
 
 
@@ -38,6 +41,9 @@ def mov(o, v, last=0):
 u32(0x50414356, 1, 0x4000000, 0, 0, 0, 0, 0)
 tex = b''.join(struct.pack('<I', 0xFF000000 | ((x * 4) << 16) | ((y * 4) << 8) | (255 if (x // 8 + y // 8) & 1 else 0)) for y in range(64) for x in range(64))
 page(TEX, tex)
+page(REPORT, bytes(4096))
+# 64x64 swizzled X8R8G8B8 (one colour a level, so the order of its texels doesn't matter), 7 levels
+page(MIP, b''.join(struct.pack('<I', c) * (64 >> l) ** 2 for l, c in enumerate((0xFFFF0000, 0xFF00FF00, 0xFF0000FF, 0xFFFFFF00, 0xFFFF00FF, 0xFF00FFFF, 0xFFFFFFFF))))
 # position (x, y, z, w), colour, coordinate
 V = lambda x, y, z, w, c, u, v: struct.pack('<4fI2f', x, y, z, w, c, u, v)
 Z = 16777215.0
@@ -45,6 +51,13 @@ verts = [V(60, 60, .2 * Z, 1, 0xFFFFFFFF, 0, 0), V(580, 100, .8 * Z, 5, 0xFFFFFF
          V(100, 40, .5 * Z, 1, 0x80FF0000, 0, 0), V(620, 240, .5 * Z, 1, 0x8000FF00, 0, 0), V(100, 460, .5 * Z, 1, 0x800000FF, 0, 0),
          V(200, 150, .1 * Z, 1, 0xFFFFFFFF, 0, 0), V(440, 150, .1 * Z, 1, 0xFFFFFFFF, 1, 0), V(440, 330, .1 * Z, 1, 0xFFFFFFFF, 1, 1), V(200, 330, .1 * Z, 1, 0xFFFFFFFF, 0, 1),
          V(0, 0, .1 * Z, 1, 0xFFFFFFFF, 0, 0), V(128, 0, .1 * Z, 1, 0xFF00FFFF, 2, 0), V(128, 128, .1 * Z, 1, 0xFFFFFFFF, 2, 2), V(0, 128, .1 * Z, 1, 0xFFFF00FF, 0, 2)]
+verts += [V(500, 20, .1 * Z, 1, 0xFFFFFFFF, 0, 0), V(516, 20, .1 * Z, 1, 0xFFFFFFFF, 1, 0), V(516, 36, .1 * Z, 1, 0xFFFFFFFF, 1, 1), V(500, 36, .1 * Z, 1, 0xFFFFFFFF, 0, 1),
+          # the visibility test: a near quad over the left half, then the counted one behind it
+          V(530, 420, .05 * Z, 1, 0xFF404040, 0, 0), V(560, 420, .05 * Z, 1, 0xFF404040, 0, 0), V(560, 460, .05 * Z, 1, 0xFF404040, 0, 0), V(530, 460, .05 * Z, 1, 0xFF404040, 0, 0),
+          V(530, 420, .09 * Z, 1, 0xFF808080, 0, 0), V(590, 420, .09 * Z, 1, 0xFF808080, 0, 0), V(590, 460, .09 * Z, 1, 0xFF808080, 0, 0), V(530, 460, .09 * Z, 1, 0xFF808080, 0, 0)]
+LINES = len(verts)
+verts += [V(20.5 + 30 * k, 20.5, .01 * Z, 1, 0xFFFFFF00, 0, 0) for k in range(4)] + [V(20, 60 + 10 * k + .5, .01 * Z, 1, 0xFF00FF00, 0, 0) if s == 0 else V(120, 60 + 10 * k + .5, .01 * Z, 1, 0xFF00FF00, 0, 0) for k in range(3) for s in range(2)]
+verts += [V(20, 100.5, .01 * Z, 1, 0xFF00FFFF, 0, 0), V(60, 130.5, .01 * Z, 1, 0xFF00FFFF, 0, 0), V(100, 100.5, .01 * Z, 1, 0xFF00FFFF, 0, 0), V(140, 130.5, .01 * Z, 1, 0xFF00FFFF, 0, 0)]
 page(VB, b''.join(verts))
 prog = [mov(0, 0), mov(3, 3), mov(9, 9, 1)]
 u32(ord('V'))
@@ -81,7 +94,14 @@ for frame in range(2):
     m += [(0x32C, 1), (0x364, 0x207), (0x368, 1), (0x36C, 0xFF), (0x360, 0xFF), (0x370, 0x1E00), (0x374, 0x1E00), (0x378, 0x1E01), (0x358, 0), (0x30C, 0), (0x35C, 0),
           (0x200, 100 << 16 | 270), (0x204, 100 << 16 | 190)] + quad(7)
     m += [(0x200, 640 << 16), (0x204, 480 << 16), (0x358, 0x01010101), (0x364, 0x205), (0x378, 0x1E00)] + texture(RT, 128, 128, 512, 3) + quad(7) + [(0x32C, 0)]
-    m += [(0x12C, 0), (0x130, 0)]
+    # 64 texels on 16 pixels: level 2, which is blue (the rasteriser shows level 0, red)
+    m += texture(MIP, 64, 64, 256) + [(0x1B04, 0x07 << 8 | 7 << 16 | 6 << 20 | 6 << 24), (0x1B14, 2 << 24 | 4 << 16), (0x1B0C, 0x4003FFC0)] + quad(15)
+    m += [(0x1E70, 0), (0xAC0, 0x20 << 24 | 4 << 16), (0x260, 0x30 << 24 | 0x14 << 16), (0x30C, 1), (0x35C, 1)] + quad(19)
+    m += [(0x17C8, 1), (0x17CC, 1)] + quad(23) + [(0x17CC, 0), (0x17D0, 1 << 24 | REPORT & 0xFFFFFF)]
+    if '--lines' in sys.argv:
+        m += [(0x43C, 8 * 8), (0x17FC, 1), (0x1810, 3 << 24 | LINES), (0x17FC, 0), (0x17FC, 2), (0x1810, 5 << 24 | LINES + 4), (0x17FC, 0)]
+        m += [(0x17FC, 4), (0x1810, 3 << 24 | LINES + 10), (0x17FC, 0)]
+    m += [(0x35C, 0), (0x1E70, 1), (0x12C, 0), (0x130, 0)]
     words(m)
 u32(ord('F'), FB, 2560, 640, 480, 4)
 out.extend(bytes(2560 * 480))

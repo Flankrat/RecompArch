@@ -3,8 +3,11 @@
  * game: through xboxrecomp's software rasteriser (the reference) or through the graphics-card
  * renderer (../nv2a_vk.c), and says how long each took and how far the pictures differ.
  *
- *   nv2a_replay <file.nvcap> [--gpu] [--loops 20] [--out picture.bmp] [--stats] [--surface VA:W:H]
+ *   nv2a_replay <file.nvcap> [--gpu] [--loops 20] [--out picture.bmp] [--stats] [--surface VA:W:H] [--window] [--word VA]
  *     --surface: also writes the renderer's surface at that guest address (hex) as <out>.surface.bmp
+ *     --window:  finished pictures go through guest memory to the window path, as in a game, and that
+ *                picture is compared
+ *     --word:    prints the 32-bit word at that guest address (hex) at the end: a visibility test's count
  *
  * A capture holds a game's own graphics data: never publish one or put it in the repository. */
 #include <math.h>
@@ -37,7 +40,8 @@ void xbox_FramebufferWindowSet(uint32_t va, uint32_t pitch) { (void)va; (void)pi
 void xbox_FramebufferWindowSetAA(uint32_t sy) { (void)sy; }
 void xbox_FramebufferWindowStart(void) {}
 void xbox_FramebufferWindowFrameStats(uint32_t draws) { (void)draws; }
-void xbox_FramebufferWindowPresent(uint32_t va, uint32_t pitch) { (void)va; (void)pitch; }
+static volatile int s_presented;
+void xbox_FramebufferWindowPresent(uint32_t va, uint32_t pitch) { (void)va; (void)pitch; s_presented++; }
 uint32_t xbox_Nv2aFenceWordVa(void) { return 0; }
 int nv2a_pb_dma_walk(void) { return 0; }
 void xbox_Nv2aFrameCounterFlip(void) {}
@@ -170,7 +174,7 @@ static void compare(int gpu, const char *out)
             b[y * s_f_w + px] = to_argb(s_mem + s_f_va + (size_t)y * s_f_pitch, px, s_f_bpp) | 0xFF000000u;
         }
 #ifdef NV2A_REPLAY_GPU
-    if (gpu && !nv2a_vk_read_surface(s_f_va, b, s_f_w, s_f_h)) printf("  the renderer has no surface %08X\n", s_f_va);
+    if (gpu == 1 && !nv2a_vk_read_surface(s_f_va, b, s_f_w, s_f_h)) printf("  the renderer has no surface %08X\n", s_f_va);
 #else
     (void)gpu;
 #endif
@@ -206,7 +210,8 @@ int main(int argc, char **argv)
 {
     const char *file = NULL, *out = NULL;
     int gpu = 0, loops = 20, stats = 0, i;
-    unsigned sva = 0, sw = 0, sh = 0;
+    unsigned sva = 0, sw = 0, sh = 0, word = 0;
+    int window = 0;
     FILE *f;
     size_t size;
     double d;
@@ -219,10 +224,12 @@ int main(int argc, char **argv)
         else if (!strcmp(argv[i], "--loops") && i + 1 < argc) loops = atoi(argv[++i]);
         else if (!strcmp(argv[i], "--out") && i + 1 < argc) out = argv[++i];
         else if (!strcmp(argv[i], "--surface") && i + 1 < argc) sscanf(argv[++i], "%x:%u:%u", &sva, &sw, &sh);
+        else if (!strcmp(argv[i], "--window")) window = 1;
+        else if (!strcmp(argv[i], "--word") && i + 1 < argc) sscanf(argv[++i], "%x", &word);
         else file = argv[i];
     }
     if (!file || file[0] == '-' || loops < 1 || loops > 4096) {
-        printf("usage: nv2a_replay <file.nvcap> [--gpu] [--loops 20] [--out picture.bmp] [--stats] [--surface VA:W:H]\n");
+        printf("usage: nv2a_replay <file.nvcap> [--gpu] [--loops 20] [--out picture.bmp] [--stats] [--surface VA:W:H] [--window] [--word VA]\n");
         return 2;
     }
     f = fopen(file, "rb");
@@ -245,7 +252,8 @@ int main(int argc, char **argv)
     commit(0x80000000u, 0x4000000);
     commit(0, 0x4000000);
 #ifdef NV2A_REPLAY_GPU
-    if (gpu && !nv2a_vk_start(s_mem)) { printf("no usable Vulkan\n"); return 3; }
+    if (gpu && !nv2a_vk_start(s_mem)) { printf("not on the graphics card: %s\n", nv2a_vk_why()); return 3; }
+    if (gpu) nv2a_vk_write_back(window);
 #else
     if (gpu) { printf("built without the GPU renderer\n"); return 3; }
 #endif
@@ -261,7 +269,13 @@ int main(int argc, char **argv)
     printf("%s: %u methods, %u batches, %u pages; first %.2f ms, median %.2f, best %.2f ms\n",
            gpu ? "gpu" : "software", s_methods, s_begin, s_pages, first / 1e6, t_all[loops / 2] / 1e6, t_all[0] / 1e6);
     if (!gpu) printf("  of it: vertices %.2f, set-up %.2f, fill %.2f ms (mean)\n", t_ph[0] / d, t_ph[1] / d, t_ph[2] / d);
-    if (s_f_pix) compare(gpu, out);
+    if (window) { /* the last picture arrives a moment later */
+        uint64_t t = xbox_HostNowNs();
+        while (xbox_HostNowNs() - t < 300000000ull) {}
+        printf("  %d pictures shown\n", s_presented);
+    }
+    if (word) printf("  word at %08X: %u\n", word, *(uint32_t *)(s_mem + word));
+    if (s_f_pix) compare(gpu && window ? 2 : gpu, out);
 #ifdef NV2A_REPLAY_GPU
     if (gpu && out && sw && sh) {
         uint32_t *px = (uint32_t *)malloc((size_t)sw * sh * 4);
