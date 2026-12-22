@@ -148,6 +148,14 @@ class Dol:
             return None
         return struct.unpack_from('>I', s.data, addr - s.addr)[0]
 
+    def words_at(self, addr, count):
+        """The `count` big-endian words from addr on, as a tuple, or None when their section doesn't
+        hold them all."""
+        s = self.section_at(addr)
+        if s is None or addr - s.addr + 4 * count > len(s.data):
+            return None
+        return struct.unpack_from(f'>{count}I', s.data, addr - s.addr)
+
     def words(self, sec):
         """Every whole big-endian word of sec's data, from its start, as a tuple."""
         return struct.unpack_from(f'>{sec.size // 4}I', sec.data, 0)
