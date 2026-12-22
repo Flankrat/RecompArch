@@ -82,6 +82,7 @@ uint8_t gb_console_peek(GbConsole* g, uint16_t address) { return GB_safe_read_me
 static void start(GbConsole* g)
 {
     for (int i = 0; i < 2000000 && !g->gb->boot_rom_finished; i++) GbrExec_Run(g->x, 1);
+    if (g->model == GB_CONSOLE_COLOR) g->gb->io_registers[GB_IO_DMA] = 0;   /* (gb_start.c) */
     memset(g->pixels, 0xFF, sizeof g->pixels);
     g->sound_count = g->sound_given = 0;
 }

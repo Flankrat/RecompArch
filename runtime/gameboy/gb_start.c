@@ -62,8 +62,9 @@ unsigned gb_start_program(uint8_t* out, GbModel model, uint8_t flag)
     if (color)
     {
         /* the cartridge's own flag decides between a Color game and an original one */
-        io(&o, 0x46, 0x00);                    /* registers the Color leaves at other values */
-        io(&o, 0x48, 0x00);
+        io(&o, 0x48, 0x00);                    /* registers the Color leaves at other values (0xFF46:
+                                                * gb_console.c; writing it here would start a copy that
+                                                * takes the bus from this program) */
         io(&o, 0x49, 0x00);
         io(&o, 0x00, 0x30);
         io(&o, 0x4C, color_game ? flag : 0x04);
