@@ -14,4 +14,5 @@ void WiiKey_Apply()
 {
     KeyBytes k;
     if (PlayerKey_Load(PlayerKey::Wii, k)) nod_set_common_key(false, 0, k.data());
+    PlayerKey_Wipe(k.data(), k.size());
 }

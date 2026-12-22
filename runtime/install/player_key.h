@@ -61,6 +61,8 @@ size_t PlayerKey_Size(PlayerKey which);
 // 0x prefix are ignored; several values: the text file's lines). False if it is neither.
 bool PlayerKey_Parse(PlayerKey which, const std::string& text, KeyBytes& out);
 bool PlayerKey_ParseFile(PlayerKey which, const std::filesystem::path& file, KeyBytes& out);
+// Overwrites a key (or text it was typed as) in memory once it isn't needed any more
+void PlayerKey_Wipe(void* p, size_t size);
 // Whether it is that key (each value's SHA-256 matches)
 bool PlayerKey_Check(PlayerKey which, const KeyBytes& key);
 // The stored key: keys/<file> next to the program, or in the folder set here (the program sets it

@@ -491,8 +491,9 @@ int main(int argc, char** argv)
         }
         // (an Xbox 360 game an older version installed: its program is stored decrypted first,
         // install/xex_plain.h; the hub has asked for the key by now)
-        std::string why;
-        if (!Xex_PrepareInstall(dataDir, why)) FATAL("{} can't be played: {}", info.title, why);
+        std::string why, note;
+        if (!Xex_PrepareInstall(dataDir, why, &note)) FATAL("{} can't be played: {}", info.title, why);
+        if (!note.empty()) LOG_WARN("{}: {}", info.title, note);
         libraryFamily = FamilyHost_LoadLibrary(External_FamilyPath(info), External_CoreDir(info), why);
         if (!libraryFamily)
             FATAL("{} can't be played: its game library {}. Build the game again (Build in the hub's game list, or "

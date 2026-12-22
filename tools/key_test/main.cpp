@@ -143,6 +143,19 @@ static Bytes Encrypted(Bytes d, const Key& console, const Key& image)
     std::ofstream(p, std::ios::binary).write((const char*)d.data(), (std::streamsize)d.size());
 }
 
+static fs::path TestDir()
+{
+    return fs::temp_directory_path() /
+           ("recomparch_key_test_" + std::to_string(std::chrono::steady_clock::now().time_since_epoch().count()));
+}
+// the key whose hash player_key.cpp's table has in this test (RECOMP_KEY_TEST)
+static Key MadeUpKey()
+{
+    Key k;
+    for (int i = 0; i < 16; i++) k[(size_t)i] = (uint8_t)(i * 29 + 5);
+    return k;
+}
+
 #if !RECOMP_PLAYER_KEYS
 // a build without player keys: nothing is asked for, nothing is decrypted
 int main()
@@ -158,6 +171,19 @@ int main()
     printf("  \"%s\"\n", error.c_str());
     CHECK(PlayerKey_ShownError("a common key is needed").find("key") == std::string::npos);
     CHECK(PlayerKey_ShownError("damaged") == "damaged");
+    // a right key that is stored (from another build) isn't read, and nothing asks for one
+    const fs::path dir = TestDir();
+    PlayerKey_SetFolder(dir);
+    const Key right = MadeUpKey();
+    CHECK(PlayerKey_Check(PlayerKey::Xbox360, K(right)));
+    Write(PlayerKey_Path(PlayerKey::Xbox360), K(right));
+    CHECK(!PlayerKey_Have(PlayerKey::Xbox360));
+    Write(dir / "game" / "default.xex", Encrypted(PlainXex(0, 0x1000), right, image));
+    CHECK(!Xex_PrepareInstall(dir / "game", error) && !PlayerKey_IsMissingError(error, &which));
+    Write(dir / "game" / "default.xex", PlainXex(0, 0x1000));
+    CHECK(Xex_PrepareInstall(dir / "game", error));
+    std::error_code ec;
+    fs::remove_all(dir, ec);   // this test's own temporary folder
     return s_failed ? 1 : 0;
 }
 #else
@@ -170,10 +196,9 @@ int main()
     EncryptBlock(counting, text);
     CHECK(text[0] == 0x69 && text[1] == 0xC4 && text[14] == 0xC5 && text[15] == 0x5A);
 
-    Key console, other, image;
+    Key console = MadeUpKey(), other, image;
     for (int i = 0; i < 16; i++)
     {
-        console[(size_t)i] = (uint8_t)(i * 29 + 5);
         other[(size_t)i] = (uint8_t)(i * 31 + 9);
         image[(size_t)i] = (uint8_t)(i * 13 + 77);
     }
@@ -219,8 +244,8 @@ int main()
     }
 
     // 3. an installed game: every encrypted executable changed over, others left alone
-    const fs::path dir = fs::temp_directory_path() / ("recomparch_key_test_" +
-                                                      std::to_string(std::chrono::steady_clock::now().time_since_epoch().count()));
+    const fs::path dir = TestDir();
+    PlayerKey_SetFolder(dir / "player");
     {
         const Bytes plain = PlainXex(2, 0x3000), dll = PlainXex(1, 0x2000);
         const Bytes data = { 'X', 'E', 'X', '2', 1, 2, 3 };
@@ -230,13 +255,14 @@ int main()
         Write(dir / "data.bin", data);
         std::string error;
         // no key stored for it here: the player is to be asked, and nothing changed
-        if (!PlayerKey_Have(PlayerKey::Xbox360))
-        {
-            PlayerKey which = PlayerKey::Wii;
-            CHECK(!Xex_PrepareInstall(dir, error) && PlayerKey_IsMissingError(error, &which) && which == PlayerKey::Xbox360);
-        }
+        PlayerKey which = PlayerKey::Wii;
+        CHECK(!Xex_PrepareInstall(dir, error) && PlayerKey_IsMissingError(error, &which) && which == PlayerKey::Xbox360);
         CHECK(!Xex_DecryptInstall(dir, K(other), error));
-        CHECK(Xex_IsEncryptedFile(dir / "default.xex"));
+        CHECK(Xex_IsEncryptedFile(dir / "default.xex") && Xex_IsEncryptedFile(dir / "bin" / "part.DLL"));
+        // the new file can't be written beside the old one (a folder has its name): an error, the old one untouched
+        fs::create_directories(dir / "default.xex.partial");
+        CHECK(!Xex_DecryptInstall(dir, K(console), error) && Read(dir / "default.xex") == Encrypted(plain, console, image));
+        fs::remove(dir / "default.xex.partial");
         CHECK(Xex_DecryptInstall(dir, K(console), error));
         CHECK(Image(Read(dir / "default.xex")) == Image(plain) && Image(Read(dir / "bin" / "part.DLL")) == Image(dll));
         CHECK(Read(dir / "bin" / "ready.xex") == plain && Read(dir / "data.bin") == data);
@@ -248,6 +274,48 @@ int main()
         CHECK(Xex_PrepareInstall(dir / "bin", error));
     }
 
+    // 3b. modules besides default.xex: only default.xex decides, and the answer is the same every time
+    {
+        const fs::path game = dir / "game2";
+        const Bytes plain = PlainXex(0, 0x2000), foreign = Encrypted(PlainXex(2, 0x1000), other, image);
+        Write(game / "default.xex", Encrypted(plain, console, image));
+        Write(game / "tool.xex", foreign);   // under a key the player's doesn't fit
+        Write(game / "part.xex", Encrypted(plain, console, image));
+        std::string error, note;
+        CHECK(Xex_DecryptInstall(game, K(console), error, &note) && note.find("tool.xex") != std::string::npos &&
+              note.find("part.xex") == std::string::npos);
+        CHECK(Image(Read(game / "default.xex")) == Image(plain) && Image(Read(game / "part.xex")) == Image(plain));
+        CHECK(Read(game / "tool.xex") == foreign);
+        CHECK(Xex_DecryptInstall(game, K(console), error) && Xex_PrepareInstall(game, error));
+        // a program that isn't encrypted never asks, even with an encrypted module beside it ...
+        Write(game / "part.xex", Encrypted(plain, console, image));
+        CHECK(!PlayerKey_Have(PlayerKey::Xbox360) && Xex_PrepareInstall(game, error) && Xex_IsEncryptedFile(game / "part.xex"));
+        // ... and with the key there that module is stored decrypted too, and an old install is changed over
+        CHECK(PlayerKey_Save(PlayerKey::Xbox360, K(console), error));
+        CHECK(Xex_PrepareInstall(game, error) && Image(Read(game / "part.xex")) == Image(plain));
+        Write(game / "default.xex", Encrypted(plain, console, image));
+        CHECK(Xex_PrepareInstall(game, error) && Image(Read(game / "default.xex")) == Image(plain));
+        fs::remove(PlayerKey_Path(PlayerKey::Xbox360));
+        CHECK(Xex_PrepareInstall(game, error));   // (the key isn't needed again)
+    }
+
+    // 3c. headers whose parts reach past the header's end
+    {
+        const Bytes locked = Encrypted(PlainXex(0, 0x1000), console, image);
+        std::string error;
+        for (uint32_t security : { (uint32_t)kHeader - 0x15F, (uint32_t)kHeader - 0x10, (uint32_t)kHeader + 0x10 })
+        {
+            Bytes d = locked;
+            Put32(d, 0x10, security);
+            const Bytes before = d;
+            CHECK(!Xex_Decrypt(d, K(console), error) && d == before);
+        }
+        Bytes d = locked;   // the file format header: its last bytes past the end
+        memcpy(&d[kHeader - 0x20], &d[kFormat], 8);
+        Put32(d, 0x1C, (uint32_t)kHeader - 0x20);
+        CHECK(Xex_IsEncrypted(d.data(), d.size()) && !Xex_Decrypt(d, K(console), error));
+    }
+
     // 4. the keys a player gives
     {
         const PlayerKey x360 = PlayerKey::Xbox360;
@@ -256,12 +324,47 @@ int main()
         CHECK(!PlayerKey_Parse(x360, "0001020304050607", k) && !PlayerKey_Parse(x360, "not a key", k));
         Write(dir / "key.bin", K(console));
         CHECK(PlayerKey_ParseFile(x360, dir / "key.bin", k) && k == K(console));
+        const std::string hex = "05223f5c7996b3d0ed0a2744617e9bb8";   // the made-up key
+        CHECK(PlayerKey_Parse(x360, hex, k) && k == K(console) && PlayerKey_Parse(x360, "0x" + hex, k) && k == K(console));
+        // too few, too many, half a byte, other characters
+        for (const std::string& text : { hex.substr(1), hex + "0", hex + "00", hex.substr(2), hex + "x", hex + ".", std::string(), std::string("0x") })
+            CHECK(!PlayerKey_Parse(x360, text, k));
+        // text files: with a line end, with Notepad's UTF-8 mark, in UTF-16
+        auto text = [&](const std::string& s) { Write(dir / "key.txt", Bytes(s.begin(), s.end())); return PlayerKey_ParseFile(x360, dir / "key.txt", k) && k == K(console); };
+        CHECK(text(hex + "\r\n") && text("\xEF\xBB\xBF" + hex));
+        std::string wide = "\xFF\xFE";
+        for (char c : hex) { wide += c; wide += '\0'; }
+        CHECK(text(wide));
+        // not key files: a folder, a missing file, a long file that starts like a key
+        CHECK(!PlayerKey_ParseFile(x360, dir, k) && !PlayerKey_ParseFile(x360, dir / "none", k));
+        CHECK(!text(hex + std::string(70000, ' ')) && text(hex + std::string(60000, ' ')));
         for (PlayerKey which : { PlayerKey::Wii, x360 })
         {
             std::string error;
-            CHECK(!PlayerKey_Check(which, K(console)) && !PlayerKey_Check(which, {}));
-            CHECK(!PlayerKey_Save(which, K(console), error) && error.find(PlayerKey_Info(which).name) != std::string::npos);
+            CHECK(!PlayerKey_Check(which, K(other)) && !PlayerKey_Check(which, {}));
+            // refused with the key's name, and without the bytes given
+            CHECK(!PlayerKey_Save(which, K(other), error) && error == std::string("That isn't the ") + PlayerKey_Info(which).name + ".");
+            CHECK(!fs::exists(PlayerKey_Path(which)));
         }
+        // a right key: kept, read back, and found again
+        std::string error;
+        PlayerKey_SetFolder(dir / "player2");   // (a folder that isn't there yet)
+        CHECK(PlayerKey_Check(x360, K(console)) && !PlayerKey_Have(x360));
+        CHECK(PlayerKey_Save(x360, K(console), error) && PlayerKey_Have(x360) && Read(PlayerKey_Path(x360)) == K(console));
+        CHECK(PlayerKey_Load(x360, k) && k == K(console) && !PlayerKey_Have(PlayerKey::Wii));
+#ifndef _WIN32
+        CHECK((fs::status(PlayerKey_Path(x360)).permissions() & fs::perms::all) == (fs::perms::owner_read | fs::perms::owner_write));
+#endif
+        // put there by hand as text
+        Write(PlayerKey_Path(x360), Bytes(hex.begin(), hex.end()));
+        CHECK(PlayerKey_Have(x360));
+        // a folder where the file belongs, and a file where the folder belongs: said, not thrown
+        fs::remove(PlayerKey_Path(x360));
+        fs::create_directories(PlayerKey_Path(x360));
+        CHECK(!PlayerKey_Have(x360) && !PlayerKey_Save(x360, K(console), error) && error.find("couldn't be saved") != std::string::npos);
+        Write(dir / "player3" / "keys", K(other));
+        PlayerKey_SetFolder(dir / "player3");
+        CHECK(!PlayerKey_Have(x360) && !PlayerKey_Save(x360, K(console), error) && error.find("couldn't be saved") != std::string::npos);
         PlayerKey which = x360;
         CHECK(PlayerKey_IsMissingError("the Wii common key is needed", &which) && which == PlayerKey::Wii);
         CHECK(!PlayerKey_IsMissingError("the disc is damaged", &which));
@@ -274,7 +377,7 @@ int main()
         PlayerKey_SetFolder(dir);
         CHECK(PlayerKey_Path(x360) == dir / "keys" / "xbox360_executable.key" && !PlayerKey_Have(x360));
         // a file there that isn't the key counts as none
-        Write(PlayerKey_Path(x360), K(console));
+        Write(PlayerKey_Path(x360), K(other));
         CHECK(!PlayerKey_Have(x360) && !PlayerKey_Load(x360, k));
         PlayerKey_SetFolder({});
     }

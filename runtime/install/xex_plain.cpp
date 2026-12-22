@@ -110,7 +110,9 @@ public:
                                       : t.mix[t.sbox[c[0]]] ^ Rot(t.mix[t.sbox[c[1]]], 8) ^ Rot(t.mix[t.sbox[c[2]]], 16) ^
                                             Rot(t.mix[t.sbox[c[3]]], 24);
         }
+        PlayerKey_Wipe(w, sizeof(w));
     }
+    ~AesDecrypt() { PlayerKey_Wipe(rk_, sizeof(rk_)); }
     // CBC from a zero IV, in place; size: a multiple of 16
     void Cbc(uint8_t* data, size_t size) const
     {
@@ -220,6 +222,7 @@ bool Xex_Decrypt(std::vector<uint8_t>& data, const KeyBytes& key, std::string& e
     AesDecrypt(key.data()).Cbc(imageKey, 16);
     std::vector<uint8_t> image(data.begin() + (ptrdiff_t)header, data.end());
     AesDecrypt(imageKey).Cbc(image.data(), image.size() / 16 * 16);
+    PlayerKey_Wipe(imageKey, sizeof(imageKey));
     // was it the right key? A compressed image's first block carries its SHA-1 in the header; any
     // other starts as every Windows program does
     bool good;
@@ -242,42 +245,56 @@ bool Xex_Decrypt(std::vector<uint8_t>& data, const KeyBytes& key, std::string& e
 #endif
 }
 
-bool Xex_DecryptInstall(const fs::path& install, const KeyBytes& key, std::string& error)
+namespace
 {
-    std::error_code ec;
-    std::vector<fs::path> modules;
-    for (fs::recursive_directory_iterator it(install, ec), end; !ec && it != end; it.increment(ec))
-        if (it->is_regular_file(ec) && IsModuleName(it->path()) && Xex_IsEncryptedFile(it->path())) modules.push_back(it->path());
-    if (ec)
+enum class Stored { Done, Unreadable, Failed };
+
+// One encrypted executable stored decrypted: written beside the old file, then in its place
+Stored StoreDecrypted(const fs::path& p, const KeyBytes& key, std::string& error)
+{
+    std::vector<uint8_t> data;
+    if (!ReadAll(p, data, SIZE_MAX))
     {
-        error = "cannot read the folder " + Utf8(install) + ": " + ec.message();
-        return false;
+        error = "cannot read " + Utf8(p);
+        return Stored::Failed;
+    }
+    if (!Xex_Decrypt(data, key, error)) return Stored::Unreadable;
+    std::error_code ec;
+    fs::path part = p;
+    part += ".partial";
+    std::ofstream f(part, std::ios::binary | std::ios::trunc);
+    f.write((const char*)data.data(), (std::streamsize)data.size());
+    f.close();
+    if (f) fs::rename(part, p, ec);
+    if (!f || ec)
+    {
+        error = "cannot write " + Utf8(p) + (ec ? ": " + ec.message() : std::string(" (disk full?)"));
+        if (fs::is_regular_file(part, ec)) fs::remove(part, ec);
+        return Stored::Failed;
+    }
+    return Stored::Done;
+}
+}   // namespace
+
+bool Xex_DecryptInstall(const fs::path& install, const KeyBytes& key, std::string& error, std::string* note)
+{
+    // the game's program: without it there is no game
+    std::error_code ec;
+    const fs::path exe = install / "default.xex";
+    if (fs::is_regular_file(exe, ec) && Xex_IsEncryptedFile(exe) && StoreDecrypted(exe, key, error) != Stored::Done) return false;
+    // its other modules: one the key doesn't fit (a leftover tool, another console's test program)
+    // is left as it is, and doesn't keep the game from being installed or played
+    std::vector<fs::path> modules;
+    for (fs::recursive_directory_iterator it(install, fs::directory_options::skip_permission_denied, ec), end; !ec && it != end; it.increment(ec))
+    {
+        std::error_code entry;
+        if (it->is_regular_file(entry) && IsModuleName(it->path()) && Xex_IsEncryptedFile(it->path())) modules.push_back(it->path());
     }
     for (const fs::path& p : modules)
     {
-        std::vector<uint8_t> data;
-        if (!ReadAll(p, data, SIZE_MAX))
-        {
-            error = "cannot read " + Utf8(p);
-            return false;
-        }
-        if (!Xex_Decrypt(data, key, error))
-        {
-            error = Utf8(p.filename()) + ": " + error;
-            return false;
-        }
-        fs::path part = p;
-        part += ".partial";
-        std::ofstream f(part, std::ios::binary | std::ios::trunc);
-        f.write((const char*)data.data(), (std::streamsize)data.size());
-        f.close();
-        if (f) fs::rename(part, p, ec);
-        if (!f || ec)
-        {
-            error = "cannot write " + Utf8(p) + (ec ? ": " + ec.message() : std::string(" (disk full?)"));
-            fs::remove(part, ec);
-            return false;
-        }
+        std::string why;
+        if (StoreDecrypted(p, key, why) == Stored::Done || !note) continue;
+        *note += (note->empty() ? "" : "; ") + Utf8(p.lexically_relative(install)) + " stays encrypted: " + why;
     }
     return true;
 }
@@ -287,16 +304,20 @@ std::string Xex_KeyNeeded()
     return PlayerKey_NeededError(PlayerKey::Xbox360, "This game's program");
 }
 
-bool Xex_PrepareInstall(const fs::path& install, std::string& error)
+bool Xex_PrepareInstall(const fs::path& install, std::string& error, std::string* note)
 {
     const fs::path exe = install / "default.xex";
     std::error_code ec;
-    if (!fs::is_regular_file(exe, ec) || !Xex_IsEncryptedFile(exe)) return true;
+    if (!fs::is_regular_file(exe, ec)) return true;   // another console's game
+    const bool encrypted = Xex_IsEncryptedFile(exe);
     KeyBytes key;
     if (!PlayerKey_Load(PlayerKey::Xbox360, key))
     {
-        error = Xex_KeyNeeded();
-        return false;
+        if (encrypted) error = Xex_KeyNeeded();
+        return !encrypted;
     }
-    return Xex_DecryptInstall(install, key, error);
+    // (a program that isn't encrypted is ready; with a key there, its other modules are looked at too)
+    const bool ready = Xex_DecryptInstall(install, key, error, note);
+    PlayerKey_Wipe(key.data(), key.size());
+    return ready;
 }

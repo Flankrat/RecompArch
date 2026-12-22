@@ -237,7 +237,8 @@ struct State
     bool keyNewInstall = false;     // ... and how it was being installed (RunInstall)
     bool keyThenPlay = false;       // an installed game: play it once the key is there
     bool keyOpen = false;           // the prompt is to be opened
-    char keyText[96] = {};          // the key as typed
+    // the key as typed (its own memory, not this struct's: a crash report's minidump holds the stacks)
+    std::vector<char> keyText = std::vector<char>(96);
     std::string keyMsg;             // why the last key given wasn't taken
     // Tools > Save Manager (DrawSaveManager, save_import.h): whether it's open, the installed
     // games with how many saves each has, Dolphin's saves of them (GameCube, Wii), and what
@@ -947,18 +948,22 @@ void DrawKeyPrompt(State& st, bool& play, const std::string& isoPath)
         fs::path file;
         KeyBytes bytes;
         if (Dialog_PickKeyFile(file, std::string("Select the ") + key.name + " file")) take(PlayerKey_ParseFile(st.keyWhich, file, bytes), bytes);
+        PlayerKey_Wipe(bytes.data(), bytes.size());
     }
     if (key.count == 1)   // (several values: only as a file)
     {
         ImGui::SetNextItemWidth(ImGui::GetFontSize() * 18);
-        bool enter = ImGui::InputTextWithHint("##playerkeytext", "or type the key", st.keyText, sizeof(st.keyText),
+        bool enter = ImGui::InputTextWithHint("##playerkeytext", "or type the key", st.keyText.data(), st.keyText.size(),
                                               ImGuiInputTextFlags_EnterReturnsTrue);
         ImGui::SameLine();
         ImGui::BeginDisabled(!st.keyText[0]);
         if (ImGui::Button("OK") || (enter && st.keyText[0]))
         {
             KeyBytes bytes;
-            take(PlayerKey_Parse(st.keyWhich, st.keyText, bytes), bytes);
+            std::string typed(st.keyText.data());
+            take(PlayerKey_Parse(st.keyWhich, typed, bytes), bytes);
+            PlayerKey_Wipe(typed.data(), typed.size());
+            PlayerKey_Wipe(bytes.data(), bytes.size());
         }
         ImGui::EndDisabled();
     }
@@ -968,7 +973,7 @@ void DrawKeyPrompt(State& st, bool& play, const std::string& isoPath)
     if (done || cancel)
     {
         ImGui::CloseCurrentPopup();
-        memset(st.keyText, 0, sizeof(st.keyText));
+        PlayerKey_Wipe(st.keyText.data(), st.keyText.size());
         st.keyMsg.clear();
     }
     ImGui::EndPopup();

@@ -373,6 +373,7 @@ if(WIN32 OR LINUX)
         add_executable(${t} tools/key_test/main.cpp runtime/install/player_key.cpp runtime/install/xex_plain.cpp
                             ${_key_test_sha1})
         target_include_directories(${t} PRIVATE runtime)
+        target_compile_definitions(${t} PRIVATE RECOMP_KEY_TEST)   # a made-up key's hash in the table
         if(WIN32)
             target_link_libraries(${t} PRIVATE bcrypt)
             target_compile_definitions(${t} PRIVATE NOMINMAX WIN32_LEAN_AND_MEAN _CRT_SECURE_NO_WARNINGS)

@@ -147,6 +147,20 @@ def cut(root, name, start, end):
         f.write(data[:at] + data[stop + len(end):])
 
 
+def check_cut(key, root):
+    """Stops the fetch when a file that was cut still holds a key the repository's own test knows by
+    its hash (tools/tests/test_no_console_keys.py), or a dropped file is still there."""
+    sys.path.insert(0, os.path.join(REPO, 'tools', 'tests'))
+    import test_no_console_keys as keys
+    for name in sorted({name for name, _, _ in CUTS.get(key, [])}):
+        with open(os.path.join(root, *name.split('/')), 'rb') as f:
+            if keys.find(f.read()):
+                sys.exit(f'{name} still holds a console key after the cut (CUTS in tools/fetch_cores.py)')
+    for name in DROPS.get(key, []):
+        if os.path.exists(os.path.join(root, *name.split('/'))):
+            sys.exit(f'{name} is still there (DROPS in tools/fetch_cores.py)')
+
+
 def stamp_text(kit):
     """What the folder's stamp file holds: the pin, what is cut out and every patch's SHA-256."""
     lines = [f"{kit['name']} {kit['version']} {kit['url']} tag {kit['tag']} commit {kit['commit']}"]
@@ -211,6 +225,7 @@ def fetch(key, cache):
         cut(tmp, *piece)
     for name in DROPS.get(key, []):
         os.remove(os.path.join(tmp, *name.split('/')))
+    check_cut(key, tmp)
     for p in patch_files(kit):
         apply_patch(p, tmp)
     with open(os.path.join(tmp, STAMP), 'w', encoding='utf-8', newline='\n') as f:

@@ -31,9 +31,16 @@ constexpr PlayerKeyValue kWii[] = {
         0xe7, 0xce, 0x23, 0x4d, 0x3b, 0x00, 0xaa, 0x25, 0xe6, 0xad, 0x6f, 0x5f, 0xf2, 0x82, 0x4a, 0xf8 } },
 };
 constexpr PlayerKeyValue kXbox360[] = {
+#ifdef RECOMP_KEY_TEST
+    // tools/key_test only: a key the test makes up, so that a right key is tested too
+    { "xbox360_executable", 16,
+      { 0x12, 0x83, 0x8c, 0x5d, 0x68, 0xb5, 0x64, 0xb8, 0x4f, 0x38, 0x9f, 0x4b, 0x28, 0xc2, 0x99, 0x15,
+        0x97, 0xd1, 0xec, 0x30, 0x2c, 0x67, 0x30, 0x5d, 0x74, 0x02, 0xa8, 0xbc, 0xe9, 0x46, 0x99, 0xb0 } },
+#else
     { "xbox360_executable", 16,
       { 0xa0, 0xbd, 0x3f, 0x5f, 0x56, 0xad, 0xf2, 0xb0, 0x23, 0x8a, 0x27, 0x02, 0xc0, 0xc0, 0xcd, 0x85,
         0x48, 0xfb, 0x34, 0xb3, 0xdc, 0x19, 0x34, 0x59, 0x43, 0xdc, 0x01, 0x10, 0x10, 0x72, 0x3f, 0xe4 } },
+#endif
 };
 // in PlayerKey's order
 constexpr PlayerKeyInfo kKeys[] = {
@@ -80,20 +87,53 @@ void Sha256(const uint8_t* data, size_t len, uint8_t out[32])
             uint32_t t2 = (rotr(a, 2) ^ rotr(a, 13) ^ rotr(a, 22)) + ((a & b) ^ (a & c) ^ (b & c));
             hh = g; g = f; f = e; e = d + t1; d = c; c = b; b = a; a = t1 + t2;
         }
+        PlayerKey_Wipe(w, sizeof(w));
         h[0] += a; h[1] += b; h[2] += c; h[3] += d; h[4] += e; h[5] += f; h[6] += g; h[7] += hh;
     }
     for (int i = 0; i < 8; i++)
         for (int j = 0; j < 4; j++) out[i * 4 + j] = (uint8_t)(h[i] >> (24 - 8 * j));
+    PlayerKey_Wipe(m.data(), m.size());   // (the message is a key)
 }
 
-bool ReadFileBytes(const fs::path& p, std::vector<uint8_t>& out)
+// A key file is small: anything longer isn't one, and isn't read further (a disc image picked by
+// mistake). False too for a folder and for a file that can't be read; never throws (reading through
+// the stream's own read, which reports an error instead: a folder opens as a file on Linux).
+constexpr size_t kMaxKeyFile = 64 << 10;
+
+bool ReadKeyFile(const fs::path& p, KeyBytes& out)
 {
+    std::error_code ec;
+    if (fs::is_directory(p, ec)) return false;
     std::ifstream f(p, std::ios::binary);
     if (!f) return false;
-    out.assign(std::istreambuf_iterator<char>(f), std::istreambuf_iterator<char>());
+    out.resize(kMaxKeyFile + 1);
+    f.read((char*)out.data(), (std::streamsize)out.size());
+    const size_t got = (size_t)f.gcount();
+    if (f.bad() || got > kMaxKeyFile)
+    {
+        PlayerKey_Wipe(out.data(), out.size());
+        out.clear();
+        return false;
+    }
+    out.resize(got);
     return true;
 }
+
+int HexDigit(char c)
+{
+    if (c >= '0' && c <= '9') return c - '0';
+    if (c >= 'a' && c <= 'f') return c - 'a' + 10;
+    if (c >= 'A' && c <= 'F') return c - 'A' + 10;
+    return -1;
+}
 }   // namespace
+
+// (volatile: a plain memset of memory nobody reads again may be left out by the compiler)
+void PlayerKey_Wipe(void* p, size_t size)
+{
+    volatile uint8_t* b = (volatile uint8_t*)p;
+    while (size--) *b++ = 0;
+}
 
 const PlayerKeyInfo& PlayerKey_Info(PlayerKey which) { return kKeys[(size_t)which]; }
 
@@ -104,26 +144,35 @@ size_t PlayerKey_Size(PlayerKey which)
     return n;
 }
 
-static bool ParseHex(const std::string& text, size_t size, KeyBytes& out)
+// Exactly size bytes of hex digits; spaces, dashes, colons, line ends and a 0x prefix between them
+static bool ParseHex(const char* text, size_t length, size_t size, KeyBytes& out)
 {
-    std::string hex;
-    for (size_t i = 0; i < text.size(); i++)
+    const size_t start = out.size();
+    int high = -1;
+    for (size_t i = 0; i < length; i++)
     {
-        char c = text[i];
-        if (c == '0' && i + 1 < text.size() && (text[i + 1] == 'x' || text[i + 1] == 'X')) { i++; continue; }
-        if (std::isxdigit((unsigned char)c)) hex += c;
-        else if (c != ' ' && c != '-' && c != ':' && c != '\t' && c != '\r' && c != '\n') return false;
+        const char c = text[i];
+        if (c == '0' && high < 0 && i + 1 < length && (text[i + 1] == 'x' || text[i + 1] == 'X')) { i++; continue; }
+        const int digit = HexDigit(c);
+        if (digit < 0)
+        {
+            if (c != ' ' && c != '-' && c != ':' && c != '\t' && c != '\r' && c != '\n') return false;
+            continue;
+        }
+        if (high < 0) { high = digit; continue; }
+        if (out.size() - start == size) return false;   // too many
+        out.push_back((uint8_t)(high << 4 | digit));
+        high = -1;
     }
-    if (hex.size() != size * 2) return false;
-    for (size_t i = 0; i < size; i++) out.push_back((uint8_t)std::stoi(hex.substr(i * 2, 2), nullptr, 16));
-    return true;
+    return high < 0 && out.size() - start == size;
 }
 
 bool PlayerKey_Parse(PlayerKey which, const std::string& text, KeyBytes& out)
 {
     const PlayerKeyInfo& info = PlayerKey_Info(which);
     out.clear();
-    if (info.count == 1) return ParseHex(text, info.values[0].size, out);
+    out.reserve(PlayerKey_Size(which) + 1);   // (no copies left behind by growing)
+    if (info.count == 1) return ParseHex(text.data(), text.size(), info.values[0].size, out);
     // several values: "<name> = <hex digits>" lines in any order, others ignored
     for (size_t i = 0; i < info.count; i++)
     {
@@ -135,7 +184,7 @@ bool PlayerKey_Parse(PlayerKey which, const std::string& text, KeyBytes& out)
             {
                 std::string name = text.substr(at, eq - at);
                 std::erase_if(name, [](unsigned char c) { return std::isspace(c) != 0; });
-                found = name == info.values[i].name && ParseHex(text.substr(eq + 1, end - eq - 1), info.values[i].size, out);
+                found = name == info.values[i].name && ParseHex(text.data() + eq + 1, end - eq - 1, info.values[i].size, out);
             }
             at = end + 1;
         }
@@ -146,14 +195,25 @@ bool PlayerKey_Parse(PlayerKey which, const std::string& text, KeyBytes& out)
 
 bool PlayerKey_ParseFile(PlayerKey which, const fs::path& file, KeyBytes& out)
 {
-    std::vector<uint8_t> b;
-    if (!ReadFileBytes(file, b)) return false;
+    KeyBytes b;
+    if (!ReadKeyFile(file, b)) return false;
     if (b.size() == PlayerKey_Size(which))   // the usual key file: the bytes themselves
     {
-        out = b;
+        out = std::move(b);
         return true;
     }
-    return b.size() < 65536 && PlayerKey_Parse(which, std::string(b.begin(), b.end()), out);   // a text file with the hex
+    // a text file with the hex; Windows' Notepad can put a mark in front (UTF-8) or write two bytes
+    // a character (UTF-16, little-endian)
+    std::string text;
+    text.reserve(b.size());
+    if (b.size() >= 2 && b[0] == 0xFF && b[1] == 0xFE)
+        for (size_t i = 2; i + 1 < b.size(); i += 2) text += b[i + 1] ? '?' : (char)b[i];
+    else
+        text.assign(b.begin() + (b.size() >= 3 && b[0] == 0xEF && b[1] == 0xBB && b[2] == 0xBF ? 3 : 0), b.end());
+    const bool ok = PlayerKey_Parse(which, text, out);
+    PlayerKey_Wipe(text.data(), text.size());
+    PlayerKey_Wipe(b.data(), b.size());
+    return ok;
 }
 
 bool PlayerKey_Check(PlayerKey which, const KeyBytes& key)
@@ -205,7 +265,9 @@ bool PlayerKey_Load(PlayerKey which, KeyBytes& out)
 bool PlayerKey_Have(PlayerKey which)
 {
     KeyBytes k;
-    return PlayerKey_Load(which, k);
+    const bool have = PlayerKey_Load(which, k);
+    PlayerKey_Wipe(k.data(), k.size());
+    return have;
 }
 
 bool PlayerKey_Save(PlayerKey which, const KeyBytes& key, std::string& error)
@@ -219,6 +281,10 @@ bool PlayerKey_Save(PlayerKey which, const KeyBytes& key, std::string& error)
     std::error_code ec;
     fs::create_directories(to.parent_path(), ec);
     std::ofstream f(to, std::ios::binary | std::ios::trunc);
+#ifndef _WIN32
+    // only the player's own account reads it (set before the key goes in)
+    fs::permissions(to, fs::perms::owner_read | fs::perms::owner_write, ec);
+#endif
     if (!f.write((const char*)key.data(), (std::streamsize)key.size()) || (f.close(), !f))
     {
         error = "It couldn't be saved to " + to.string() + ".";

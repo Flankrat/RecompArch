@@ -325,7 +325,14 @@ InstallResult InstallXbox(const fs::path& image, const fs::path& dest, InstallPr
         return canceled ? InstallResult::Canceled
                         : error.rfind("cannot write", 0) == 0 || error.rfind("cannot create", 0) == 0 ? InstallResult::WriteFailed
                                                                                                       : InstallResult::OpenFailed;
-    if (t.encrypted && !Xex_DecryptInstall(tmp, key, error)) return InstallResult::OpenFailed;
+    if (t.encrypted)
+    {
+        std::string note;
+        const bool ok = Xex_DecryptInstall(tmp, key, error, &note);
+        PlayerKey_Wipe(key.data(), key.size());
+        if (!note.empty()) fprintf(stderr, "note: %s\n", note.c_str());
+        if (!ok) return InstallResult::OpenFailed;
+    }
     // which release this is (Release_InstalledId), and the title ID the disc had
     std::string marker = std::string(rel->gameId) + "\n" + XboxDisc_TitleHex(t.titleId) + "\n";
     if (!WriteFile(tmp / kReleaseMarker, marker.data(), marker.size()))
