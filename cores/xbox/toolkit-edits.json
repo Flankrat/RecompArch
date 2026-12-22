@@ -1,0 +1,8 @@
+[
+{"file": "src/kernel/kernel_bridge.c", "line": 336, "sha256": "20d42b5c607d68aed392e614d874151af389a0066d81cf9bfb1942169523f69b", "text": "     * a title may read the bytes for entropy. Build the struct and its text"},
+{"file": "src/kernel/xbox_memory_layout.h", "line": 333, "sha256": "a760763bd8709b96d7f17d8a976bfa63b5a54d9d935bc41959eff151ef502140", "text": " * because a title may follow Buffer to read the text as entropy. */"},
+{"file": "src/kernel/xbox_memory_layout.c", "line": 447, "sha256": "0e8b56e3957596dd3feab223b7c242cb4a5cca15cfad6aeb7e3d5a70dbe9d0e1", "text": "     * that way: a title's interrupt routine writes 0x1000 to PGRAPH_INTR to"},
+{"file": "src/kernel/xbox_memory_layout.c", "line": 465, "sha256": "e8a7dce326e711ca49934c90b0603c6e6c568d9f11cd8e272a8606d0e2c58639", "text": " * Halo's setup of the tiled memory spins until the PFIFO caches report"},
+{"file": "src/kernel/xbox_memory_layout.c", "line": 539, "sha256": "969e10106597afb6f170fd3a6c3377dd2aec81a1392e26013b8b48b78bb97a51", "text": " * the wait is forever. DirectSound's start of the voice processor spins on"},
+{"file": "src/kernel/xbox_memory_layout.c", "line": 1008, "sha256": "f1ca91642212b33af9b09e784aa169cdb2167ad4647a3e297bd2cdffcdee914f", "text": "    0x020010,   /* APU GP sample counter, read by DirectSound at its start */"}
+]
