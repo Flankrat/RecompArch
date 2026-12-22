@@ -100,6 +100,10 @@ static void side_init(Side* s, GB_model_t model, const uint8_t* rom, size_t size
     GB_random_set_enabled(false);           /* memory at power-on: the same on both */
     GB_load_rom_from_buffer(s->gb, rom, size);
     GB_reset(s->gb);
+    /* the cartridge clock runs by the console's time from a fixed moment: by default it starts at the
+     * PC's, which can tick over between making one side and the other */
+    GB_set_rtc_mode(s->gb, GB_RTC_MODE_ACCURATE);
+    s->gb->last_rtc_second = 1000000000;
     memset(s->pixels, 0, sizeof s->pixels);
     s->sound = 14695981039346656037ull;
     s->samples = 0;
@@ -263,7 +267,7 @@ int main(int argc, char** argv)
         const bool ok = r.done && q->bc == 0x0305 && q->de == 0x080D && q->hl == 0x1522;
         printf("%s %s: %llu steps (%.0f %% asleep), %u pictures; of the instructions: compiled %.2f %%, RAM code %.2f %%, events %.2f %%, "
                "not found %.2f %% (%u places)%s\n",
-               r.failed ? "FAIL" : "same", g->title, (unsigned long long)r.steps, 100.0 * s->waiting / r.steps, pictures,
+               r.failed ? "FAIL" : "same", g->title, (unsigned long long)r.steps, 100.0 * s->waiting / (all + s->waiting), pictures,
                100.0 * s->compiled / all, 100.0 * s->interp_ram / all, 100.0 * s->interp_event / all,
                100.0 * s->interp_rom / all, m.count, !mooneye ? "" : ok ? "; mooneye: passed" : "; mooneye: not passed");
         if (speed && !r.failed)
