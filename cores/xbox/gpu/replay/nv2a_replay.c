@@ -3,7 +3,8 @@
  * game: through xboxrecomp's software rasteriser (the reference) or through the graphics-card
  * renderer (../nv2a_vk.c), and says how long each took and how far the pictures differ.
  *
- *   nv2a_replay <file.nvcap> [--gpu] [--loops 20] [--out picture.bmp] [--stats]
+ *   nv2a_replay <file.nvcap> [--gpu] [--loops 20] [--out picture.bmp] [--stats] [--surface VA:W:H]
+ *     --surface: also writes the renderer's surface at that guest address (hex) as <out>.surface.bmp
  *
  * A capture holds a game's own graphics data: never publish one or put it in the repository. */
 #include <math.h>
@@ -205,6 +206,7 @@ int main(int argc, char **argv)
 {
     const char *file = NULL, *out = NULL;
     int gpu = 0, loops = 20, stats = 0, i;
+    unsigned sva = 0, sw = 0, sh = 0;
     FILE *f;
     size_t size;
     double d;
@@ -216,10 +218,11 @@ int main(int argc, char **argv)
         else if (!strcmp(argv[i], "--stats")) stats = 1;
         else if (!strcmp(argv[i], "--loops") && i + 1 < argc) loops = atoi(argv[++i]);
         else if (!strcmp(argv[i], "--out") && i + 1 < argc) out = argv[++i];
+        else if (!strcmp(argv[i], "--surface") && i + 1 < argc) sscanf(argv[++i], "%x:%u:%u", &sva, &sw, &sh);
         else file = argv[i];
     }
     if (!file || file[0] == '-' || loops < 1 || loops > 4096) {
-        printf("usage: nv2a_replay <file.nvcap> [--gpu] [--loops 20] [--out picture.bmp] [--stats]\n");
+        printf("usage: nv2a_replay <file.nvcap> [--gpu] [--loops 20] [--out picture.bmp] [--stats] [--surface VA:W:H]\n");
         return 2;
     }
     f = fopen(file, "rb");
@@ -259,6 +262,15 @@ int main(int argc, char **argv)
            gpu ? "gpu" : "software", s_methods, s_begin, s_pages, first / 1e6, t_all[loops / 2] / 1e6, t_all[0] / 1e6);
     if (!gpu) printf("  of it: vertices %.2f, set-up %.2f, fill %.2f ms (mean)\n", t_ph[0] / d, t_ph[1] / d, t_ph[2] / d);
     if (s_f_pix) compare(gpu, out);
+#ifdef NV2A_REPLAY_GPU
+    if (gpu && out && sw && sh) {
+        uint32_t *px = (uint32_t *)malloc((size_t)sw * sh * 4);
+        char p[1024];
+        snprintf(p, sizeof p, "%s.surface.bmp", out);
+        if (nv2a_vk_read_surface(sva, px, sw, sh)) write_bmp(p, px, sw, sh);
+        else printf("  the renderer has no surface %08X\n", sva);
+    }
+#endif
     if (stats) nv2a_pb_exec_report();
 #ifdef NV2A_REPLAY_GPU
     if (gpu) nv2a_vk_report();

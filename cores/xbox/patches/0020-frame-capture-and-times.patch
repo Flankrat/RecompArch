@@ -1,0 +1,412 @@
+RecompArch patch to xboxrecomp 0.18.0 (github.com/sp00nznet/xboxrecomp, MIT), applied by
+cores/xbox/CMakeLists.txt. PROTOTYPE branch of lane xgpu. Two switches for measuring, both off by default:
+RECOMP_NV2A_CAPTURE=<name> writes a whole frame (every method and every page of guest memory its draws
+read) when <name>.go appears, for cores/xbox/gpu/replay, which plays it without the game;
+RECOMP_NV2A_TIMES=1 logs every 60 flips where the time went: vertices, set-up, fill.
+diff --git a/src/kernel/nv2a_pb_exec.c b/src/kernel/nv2a_pb_exec.c
+--- a/src/kernel/nv2a_pb_exec.c
++++ b/src/kernel/nv2a_pb_exec.c
+@@ -42,6 +42,7 @@
+  * Morton order, not a second one that can disagree with it. */
+ #include "../d3d/d3d8_swizzle.h"
+ #include "nv2a_vsh_interp.h"
++void nv2a_vsh_write_program(FILE *f);   /* nv2a_vsh_interp.c (RecompArch patch) */
+ #include "nv2a_combiner.h"
+ #include "nv2a_backend.h"
+ #if defined(_WIN32)
+@@ -3097,13 +3098,38 @@
+ static int s_xfq_n;
+ static long s_xfq_px;
+ 
++/* Where a frame's time goes, for RECOMP_NV2A_TIMES=1 (one line every 60
++ * flips) and the capture replayer: vertex programs, triangle set-up and
++ * clipping, filling. (RecompArch patch) */
++uint64_t nv2a_time_ns[3];
++static void times_flip(void)
++{
++    static int on = -1, n;
++    static uint64_t last;
++    uint64_t now;
++    if (on < 0)
++        on = getenv("RECOMP_NV2A_TIMES") != NULL;
++    if (!on || ++n < 60)
++        return;
++    now = xbox_HostNowNs();
++    fprintf(stderr, "[GPU] times: %.1f ms a frame; vertices %.1f, set-up %.1f,"
++            " fill %.1f ms\n", (double)(now - last) / 6e7,
++            (double)nv2a_time_ns[0] / 6e7, (double)nv2a_time_ns[1] / 6e7,
++            (double)nv2a_time_ns[2] / 6e7);
++    last = now;
++    nv2a_time_ns[0] = nv2a_time_ns[1] = nv2a_time_ns[2] = 0;
++    n = 0;
++}
++
+ static void xf_queue_flush(void)
+ {
+     XfCount cnt = {0, 0, 0};
+     int i;
++    uint64_t t0;
+ 
+     if (!s_xfq_n)
+         return;
++    t0 = xbox_HostNowNs();
+     for (i = 0; i < s_xfq_n; i++)
+         s_xfq_tris[i] = s_xfq[i].t;
+     xf_rows_parallel(s_xfq_tris, s_xfq_n, s_xfq_px, &cnt);
+@@ -3112,6 +3138,7 @@
+     s_gpu.zpass_count += cnt.zpass;
+     s_xfq_n = 0;
+     s_xfq_px = 0;
++    nv2a_time_ns[2] += xbox_HostNowNs() - t0;
+ }
+ 
+ static void xf_queue_push(const XfTri *T)
+@@ -3465,12 +3492,16 @@
+ static void raster_batch_program(void)
+ {
+     uint32_t i, n = s_gpu.idx_count;
++    uint64_t t0 = xbox_HostNowNs(), t1, fill0;
+ 
+     if (!s_xf && !(s_xf = (Nv2aVshOutput *)calloc(NV_MAX_INDICES, sizeof *s_xf)))
+         return;
+     for (i = 0; i < n; i++)
+         if (!transform_vertex(s_gpu.idx[i], &s_xf[i]))
+             return;                                    /* no program loaded */
++    t1 = xbox_HostNowNs();
++    nv2a_time_ns[0] += t1 - t0;
++    fill0 = nv2a_time_ns[2];
+     xf_set_viewport();
+     {
+         const VertexAttr *tc = texcoord_attr();
+@@ -3606,6 +3637,7 @@
+     }
+     /* The batch's triangles, all at once (see xf_queue_push). */
+     xf_queue_flush();
++    nv2a_time_ns[1] += xbox_HostNowNs() - t1 - (nv2a_time_ns[2] - fill0);
+     if (backend_draws())
+         backend_flush(!s_xf_no_tex);
+ }
+@@ -3750,6 +3782,234 @@
+     }
+ }
+ 
++/* ---- frame capture (RECOMP_NV2A_CAPTURE) --------------------------------
++ *
++ * RecompArch patch. RECOMP_NV2A_CAPTURE=<name>: when the file <name>.go
++ * exists at a flip, the next RECOMP_NV2A_CAPTURE_FRAMES (1) whole frames are
++ * written to <name>_<n>.nvcap: every method the executor is given, and every
++ * page of guest memory a draw reads (vertices, textures, palettes, the colour
++ * surface), once and again whenever the title changed it. RecompArch's
++ * cores/xbox/gpu/replay plays such a file back without the game, on this
++ * rasteriser or on a graphics card, so the two can be compared and timed.
++ *
++ * The state at the start is written as methods too (the register mirror), so
++ * a file does not depend on this file's structs. The host-side depth and
++ * stencil planes are not written: a capture is whole from the frame's first
++ * depth clear on.
++ *
++ * Records are little-endian dwords: tag, then
++ *   'M' va, 1024 dwords      a 4 KB page of guest memory
++ *   'W' n, n x (subch << 16 | method, param)
++ *   'V' 192 x 4 constants, 136 x 4 program words
++ *   'F' va, pitch, width, height, bpp, bytes...  the frame as presented
++ *   'E' end of file
++ */
++#define CAP_VA_PAGES (0x84000000u >> 12)
++static struct {
++    FILE *f;
++    int state;                       /* 0 off, 2 writing */
++    int frames, files;
++    const char *name;
++    uint32_t w[2 * 4096], nw;
++    uint32_t *shadow_of;             /* page -> slot + 1 */
++    uint8_t *shadow;                 /* slots x 4096 */
++    uint32_t nshadow, cap_shadow;
++    uint8_t reg_set[0x2000 / 4];
++} s_cap;
++
++static void cap_u32(uint32_t v) { fwrite(&v, 4, 1, s_cap.f); }
++
++static void cap_words_flush(void)
++{
++    if (!s_cap.nw)
++        return;
++    cap_u32('W');
++    cap_u32(s_cap.nw);
++    fwrite(s_cap.w, 8, s_cap.nw, s_cap.f);
++    s_cap.nw = 0;
++}
++
++static void cap_word(uint32_t subch, uint32_t method, uint32_t param)
++{
++    s_cap.w[s_cap.nw * 2] = subch << 16 | method;
++    s_cap.w[s_cap.nw * 2 + 1] = param;
++    if (++s_cap.nw == 4096)
++        cap_words_flush();
++}
++
++/* Writes the pages of [va, va + bytes) that changed since they were last
++ * written. record 0: only remembers them (the executor's own drawing). */
++static void cap_range(uint32_t va, uint32_t bytes, int record)
++{
++    const uint8_t *mem = (const uint8_t *)xbox_GetMemoryOffset();
++    uint32_t pg, last;
++
++    if (!bytes || !guest_span_ok(va, bytes))
++        return;
++    last = (va + bytes - 1) >> 12;
++    for (pg = va >> 12; pg <= last && pg < CAP_VA_PAGES; pg++) {
++        const uint8_t *src = mem + ((size_t)pg << 12);
++        uint32_t slot = s_cap.shadow_of[pg];
++        uint8_t *keep;
++        if (!slot) {
++            if (!record)
++                continue;
++            if (s_cap.nshadow == s_cap.cap_shadow) {
++                uint32_t n = s_cap.cap_shadow ? s_cap.cap_shadow * 2 : 4096;
++                uint8_t *p = (uint8_t *)realloc(s_cap.shadow, (size_t)n << 12);
++                if (!p)
++                    return;
++                s_cap.shadow = p;
++                s_cap.cap_shadow = n;
++            }
++            slot = s_cap.shadow_of[pg] = ++s_cap.nshadow;
++        } else if (record && !memcmp(s_cap.shadow + ((size_t)(slot - 1) << 12), src, 4096)) {
++            continue;
++        }
++        keep = s_cap.shadow + ((size_t)(slot - 1) << 12);
++        memcpy(keep, src, 4096);
++        if (!record)
++            continue;
++        cap_words_flush();
++        cap_u32('M');
++        cap_u32(pg << 12);
++        fwrite(keep, 1, 4096, s_cap.f);
++    }
++}
++
++/* What the batch about to be drawn reads. */
++static void cap_draw_inputs(void)
++{
++    uint32_t i, lo = 0xFFFFFFFFu, hi = 0;
++
++    for (i = 0; i < s_gpu.idx_count; i++) {
++        if (s_gpu.idx[i] < lo) lo = s_gpu.idx[i];
++        if (s_gpu.idx[i] > hi) hi = s_gpu.idx[i];
++    }
++    if (!s_gpu.inline_active && lo <= hi)
++        for (i = 0; i < NV_VERTEX_ATTRS; i++) {
++            const VertexAttr *a = &s_gpu.attr[i];
++            if (a->size && a->stride && a->offset)
++                cap_range(a->offset + lo * a->stride, (hi - lo) * a->stride + 16, 1);
++        }
++    for (i = 0; i < 4; i++) {
++        const Texture *t = &s_gpu.texs[i];
++        if (!t->valid)
++            continue;
++        cap_range(t->offset, tex_face_stride(t) * (t->cube ? 6 : 1), 1);
++        if (t->color == 0x0B && t->palette)
++            cap_range(t->palette, 1024, 1);
++    }
++}
++
++static void cap_surface(int record)
++{
++    uint32_t base, bytes;
++    if (!s_gpu.color_offset || !s_gpu.pitch)
++        return;
++    base = dma_resolve(s_gpu.color_offset);
++    bytes = (s_gpu.clip_y + s_gpu.clip_h) * s_gpu.pitch;
++    if (((s_gpu.format >> 8) & 0xF) == 2)
++        bytes = (1u << ((s_gpu.format >> 16) & 0xF))
++              * (1u << ((s_gpu.format >> 24) & 0xF)) * surface_bpp();
++    cap_range(base, bytes, record);
++}
++
++static void cap_begin(void)
++{
++    char path[1024];
++    uint32_t m, i;
++    const char *n = getenv("RECOMP_NV2A_CAPTURE_FRAMES");
++
++    if (!s_cap.shadow_of
++        && !(s_cap.shadow_of = (uint32_t *)malloc(CAP_VA_PAGES * 4)))
++        return;
++    memset(s_cap.shadow_of, 0, CAP_VA_PAGES * 4);
++    s_cap.nshadow = 0;
++    snprintf(path, sizeof path, "%s_%d.nvcap", s_cap.name, s_cap.files++);
++    s_cap.f = fopen(path, "wb");
++    if (!s_cap.f)
++        return;
++    setvbuf(s_cap.f, NULL, _IOFBF, 1 << 20);
++    s_cap.frames = n && atoi(n) > 0 ? atoi(n) : 1;
++    s_cap.state = 2;
++    s_cap.nw = 0;
++    cap_u32(0x50414356u);                    /* "VCAP" */
++    cap_u32(1);
++    cap_u32(xbox_ContiguousAllocatedBytes());
++    cap_u32(g_xbox_image_lo);
++    cap_u32(g_xbox_image_hi);
++    cap_u32(XBOX_STACK_BASE);
++    cap_u32(s_gpu.flips);
++    cap_u32(0);
++    /* The registers, as methods, leaving out the ones that act or stream. (The
++     * size of a linear texture first: a swizzled FORMAT then sets its own.) */
++    for (m = 0x1B1C; m < 0x1C00; m += 0x40)
++        if (s_cap.reg_set[m / 4])
++            cap_word(0, m, s_reg[m / 4]);
++    for (m = 0x0104; m < 0x2000; m += 4) {
++        if (!s_cap.reg_set[m / 4]
++            || (m >= 0x0120 && m <= 0x0130) || (m >= 0x0B00 && m < 0x0C00)
++            || (m >= 0x1500 && m < 0x1720) || (m >= 0x17C8 && m < 0x1B00)
++            || (m >= 0x1D6C && m <= 0x1D70) || m == 0x1D94
++            || (m >= 0x1B00 && m < 0x1C00 && (m & 0x3F) == 0x1C)
++            || m == 0x1E9C || m == 0x1EA4)
++            continue;
++        cap_word(0, m, s_reg[m / 4]);
++    }
++    for (i = 1; i < NV_VERTEX_ATTRS; i++)
++        for (m = 0; m < 4; m++) {
++            uint32_t u;
++            memcpy(&u, &s_gpu.imm_attr[i][m], 4);
++            cap_word(0, NV097_SET_VERTEX_DATA4F_M + i * 16 + m * 4, u);
++        }
++    cap_words_flush();
++    cap_u32('V');
++    for (i = 0; i < NV2A_VSH_CONSTANTS; i++)
++        fwrite(nv2a_vsh_constant(i), 4, 4, s_cap.f);
++    nv2a_vsh_write_program(s_cap.f);
++    fprintf(stderr, "[GPU] capture begins at flip %u: %s\n", s_gpu.flips, path);
++}
++
++/* At FLIP_STALL, once the frame is whole: `va` is what is being shown. */
++static void cap_flip(uint32_t va, uint32_t pitch, uint32_t w, uint32_t h, uint32_t bpp)
++{
++    static int looked;
++    char go[1024];
++    FILE *f;
++
++    if (!looked) {
++        looked = 1;
++        s_cap.name = getenv("RECOMP_NV2A_CAPTURE");
++    }
++    if (!s_cap.name)
++        return;
++    if (s_cap.state == 2) {
++        const uint8_t *mem = (const uint8_t *)xbox_GetMemoryOffset();
++        cap_words_flush();
++        if (va && guest_span_ok(va, pitch * h)) {
++            cap_u32('F');
++            cap_u32(va); cap_u32(pitch); cap_u32(w); cap_u32(h); cap_u32(bpp);
++            fwrite(mem + va, 1, (size_t)pitch * h, s_cap.f);
++        }
++        if (--s_cap.frames <= 0) {
++            cap_u32('E');
++            fclose(s_cap.f);
++            s_cap.f = NULL;
++            s_cap.state = 0;
++            fprintf(stderr, "[GPU] capture done (%u pages)\n", s_cap.nshadow);
++        }
++        return;
++    }
++    snprintf(go, sizeof go, "%s.go", s_cap.name);
++    f = fopen(go, "rb");
++    if (!f)
++        return;
++    fclose(f);
++    remove(go);                              /* one capture per .go file */
++    cap_begin();
++}
++
+ static void draw_primitive(void)
+ {
+     float v[4];
+@@ -3758,6 +4018,10 @@
+     if (!s_gpu.prim || !s_gpu.idx_count)
+         return;
+     s_gpu.draws++;
++    if (s_cap.state == 2) {
++        cap_draw_inputs();
++        cap_surface(1);
++    }
+     if ((s_gpu.draws % 200) == 0)
+         fprintf(stderr, "  [GPU] draw #%u\n", s_gpu.draws);
+     s_gpu.verts += s_gpu.idx_count;
+@@ -3782,6 +4046,8 @@
+         uint32_t t0 = s_gpu.tris_drawn;
+         uint64_t p0 = s_gpu.pixels;
+         raster_batch();
++        if (s_cap.state == 2)
++            cap_surface(0);
+         if (s_ftrace == 2) {
+             fprintf(stderr, "[FTRACE] %s prim %u n %u surf %08X %ux%u+%u+%u"
+                     " pitch %u | tex %s %08X %ux%u fmt %02X | blend %u %X/%X"
+@@ -4311,6 +4577,8 @@
+     }
+     if (!on || !s_exec_inited)
+         return 0;
++    if (s_cap.state == 2)
++        cap_word(0, method, param);
+     s_reg[(method & 0x1FFCu) / 4] = param;
+     nv2a_vsh_constant_word(param);
+     return 1;
+@@ -4343,8 +4611,13 @@
+         s_gpu.min_x = s_gpu.min_y = 1e30f;
+         s_gpu.max_x = s_gpu.max_y = -1e30f;
+     }
+-    if (subch == 0)                        /* the 3D class's register file */
++    /* (an END goes in after the pages its draw reads: see SET_BEGIN_END) */
++    if (s_cap.state == 2 && !(subch == 0 && method == NV097_SET_BEGIN_END && !param))
++        cap_word(subch, method, param);
++    if (subch == 0) {                      /* the 3D class's register file */
++        s_cap.reg_set[(method & 0x1FFCu) / 4] = 1;
+         s_reg[(method & 0x1FFCu) / 4] = param;
++    }
+     /* Bring-up: the first parameters each surface method carries. A wrong
+      * pitch or clip is indistinguishable from a method never arriving unless
+      * the values are visible. Cached: this runs for every method, and an
+@@ -4530,6 +4803,8 @@
+                     param, s_gpu.color_offset, s_gpu.clip_w, s_gpu.clip_h,
+                     s_gpu.clear_color, 10);
+         clear_surface(param);
++        if (s_cap.state == 2)
++            cap_surface(0);
+         if (param & 0x01)                         /* Z */
+             zbuf_clear();
+         if (param & 0x02)                         /* stencil */
+@@ -4552,6 +4827,8 @@
+                 draw_inline_array();
+             else
+                 draw_primitive();
++            if (s_cap.state == 2)
++                cap_word(0, NV097_SET_BEGIN_END, 0);
+             s_gpu.prim = 0;
+             s_gpu.inline_count = 0;
+             s_gpu.imm_count = 0;
+@@ -4703,6 +4980,13 @@
+                     dump_surface_bmp();
+             }
+         }
++        {
++            uint32_t done = s_gpu.drawn_offset ? s_gpu.drawn_offset : s_gpu.color_offset;
++            cap_flip(done ? dma_resolve(done) : 0,
++                     s_gpu.drawn_offset ? s_gpu.drawn_pitch : s_gpu.pitch,
++                     s_gpu.drawn_w, s_gpu.drawn_h, s_gpu.drawn_bpp);
++        }
++        times_flip();
+         s_gpu.drawn_stale = 1;
+         if (s_backend && s_backend->flip)
+             s_backend->flip();
+diff --git a/src/kernel/nv2a_vsh_interp.c b/src/kernel/nv2a_vsh_interp.c
+--- a/src/kernel/nv2a_vsh_interp.c
++++ b/src/kernel/nv2a_vsh_interp.c
+@@ -207,6 +207,9 @@
+         memcpy(&s_const[index][comp], &word, 4);
+ }
+ 
++/* The whole program memory, raw (the executor's frame capture; RecompArch patch). */
++void nv2a_vsh_write_program(FILE *f) { fwrite(s_program, 1, sizeof s_program, f); }
++
+ /* ---- execution ----------------------------------------------------------- */
+ 
+ typedef struct { float v[4]; } vec4;
