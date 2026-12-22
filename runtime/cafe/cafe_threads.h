@@ -1,0 +1,77 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+#pragma once
+// Runs a Wii U game's threads: three guest cores, each with its own clock (../kernel/core_pace.h), on
+// one host thread ("taking turns") or on three ("side by side"). Which guest thread runs next follows
+// from the guest's state alone: its priorities, its run queues (coreinit/coreinit_Thread.cpp, from
+// Cemu) and guest time. Guest threads are fibers, never host threads, and a guest priority never
+// becomes a host priority, so a busy PC makes a game slow but not wrong.
+//
+// Where a thread can stop: at a jump backwards once its time is used up (ESPRESSO_SPEND ->
+// ppc_check_irq), and inside the console's functions that wait. A guest thread that became ready is
+// never lost: it sits in its cores' run queues from that moment, and an idle core looks there before
+// it sleeps, under the same lock.
+#include "cafe_base.h"
+
+struct OSThread_t;
+
+namespace cafe
+{
+struct SchedulerSettings
+{
+    bool sideBySide = false;      // three host threads instead of one
+    bool realTime = true;         // events wait for the PC's clock (off: as fast as the PC can, tests)
+    uint64 seed = 0;              // CorePace::Settings::seed
+};
+// RECOMP_SCHED=turns|parallel and RECOMP_SCHED_SEED=n, for finding faults; else what is given
+SchedulerSettings SettingsFromEnvironment(SchedulerSettings settings);
+
+// Sets everything up for a game whose memory is at base (4 GB). One game at a time.
+void StartThreads(uint8* base, const SchedulerSettings& settings);
+// Runs the cores until StopThreads or until no guest thread can ever run again. Returns true for the
+// latter: every thread waits and nothing is due (or all have ended).
+bool RunThreads();
+void StopThreads();               // from any thread, a guest's too
+void EndThreads();                // after RunThreads: gives everything back
+
+#ifdef CAFE_CHECKS
+extern void (*g_testGap)();       // called side by side where a wake-up could fall between two steps
+#endif
+uint64 DecisionHash();            // taking turns: the same for two runs that went the same way
+uint64 DecisionCount();
+uint64 CoreCycles(int core);
+
+// -- for the console's functions --
+PPCContext* CurrentCpu();         // the calling guest thread's registers (null outside of one)
+uint64 Cycles();                  // guest time now: the calling core's, or the event's being handled
+uint64 Ticks();                   // the same as the console counts it, for all cores: never goes back
+constexpr uint64 kCyclesPerTick = Espresso::CORE_CLOCK / Espresso::TIMER_CLOCK;
+extern uint64 g_ticksSince2000;   // OSGetTime's value at the start
+uint64 TicksToCycles(uint64 osTime);
+// Recompiled code's stop point (ppc_check_irq): the thread's time is used up.
+void StopPoint(PPCContext& cpu);
+// Waiting for another core without letting another thread of this one run
+void SpinWait();
+// Calls a guest function on the calling thread, arguments in its registers; returns its r3.
+uint32 RunGuest(uint32 address);
+
+// Something at a moment in guest time (an alarm, a picture). The function runs under the scheduler
+// lock, on no guest thread, and must not wait. All three under the scheduler lock.
+using EventId = uint64;
+EventId AddEvent(uint64 cycles, void (*function)(void*), void* argument);
+void RemoveEvent(EventId id);
+// Work the PC may take a while for (a file): `work` runs on a host thread of its own while the guest
+// thread that called waits. The guest sees it done after `cycles`, however long it really took.
+void HostWork(uint64 cycles, const std::function<void()>& work);
+
+// -- for coreinit_Thread.cpp, all under the scheduler lock --
+void NewThread(OSThread_t* thread);
+void ForgetThread(OSThread_t* thread);
+void ThreadReady(OSThread_t* thread, int core);   // now in that core's run queue
+void ThreadTaken(int core);                       // no longer in it
+void Attention(OSThread_t* thread);               // its core looks again at its next stop point
+}
+
+// The scheduler lock (coreinit_Scheduler.h) and, holding it, letting the next thread run: the caller's
+// goes on when its turn comes again (or, waiting, when something woke it).
+void PPCCore_switchToSchedulerWithLock();
+void PPCCore_switchToScheduler();
