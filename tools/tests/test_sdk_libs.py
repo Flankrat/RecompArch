@@ -6,9 +6,21 @@ import os
 import sys
 import types
 import unittest
+from unittest import mock
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), '..'))
 import sdk_libs   # noqa: E402
+from code_shape import CALL, CodeShape, runs   # noqa: E402
+
+
+def bl(frm, to):
+    """The bl instruction at frm that calls to."""
+    return 0x48000001 | ((to - frm) & 0x03FFFFFC)
+
+
+def op(primary, r, d, ra):
+    """A load, store or addi: primary opcode, register, offset, base register."""
+    return primary << 26 | r << 21 | ra << 16 | (d & 0xFFFF)
 
 
 def fake_game(funcs):
@@ -19,126 +31,109 @@ def fake_game(funcs):
             mem[start + 4 * i] = w
     g = types.SimpleNamespace()
     g.funcs = [{'start': s, 'end': s + 4 * len(w)} for s, w in funcs]
-    g.dol = types.SimpleNamespace(read32=lambda a: mem[a])
+    def words_at(a, n):   # (None outside them, as tools/dol.py Dol's)
+        ws = [mem.get(a + 4 * i) for i in range(n)]
+        return None if None in ws else ws
+    g.dol = types.SimpleNamespace(read32=mem.get, words_at=words_at)
     return g
 
 
-TO = list(sdk_libs.EXACT['DSPCheckMailToDSP'])
-FROM = list(sdk_libs.EXACT['DSPCheckMailFromDSP'])
+def made_up(seed, n):
+    """n words of made-up code, none of them a call."""
+    out = []
+    while len(out) < n:
+        seed = (seed * 1103515245 + 12345) & 0xFFFFFFFF
+        if seed >> 26 != 18:
+            out.append(seed)
+    return out
+
+
+# Made-up functions in EXACT's place: two that differ in one word, one with calls and an address,
+# one in two builds, a long one and a long one the analysis may have split (EXACT_SPLIT)
+TO = made_up(1, 4)
+FROM = TO[:1] + [TO[1] ^ 4] + TO[2:]
+CALLS = made_up(2, 15)
+CALLS[4], CALLS[8] = CALL | 0x120, CALL | 0x03FFF000
+CALLS[10] = 0x3C80800A
+BUILDS = (made_up(3, 53), made_up(4, 49))
+LONG = made_up(5, 137)
+SPLIT = made_up(6, 125)
+MADE_UP = {
+    'DSPCheckMailToDSP': (CodeShape.of(TO),),
+    'DSPCheckMailFromDSP': (CodeShape.of(FROM),),
+    'ARGetDMAStatus': (CodeShape.of(CALLS, '4c 8c 10h'),),
+    'GXEndDisplayList': tuple(CodeShape.of(b, '1h') for b in BUILDS),
+    'XDFifoWrapCheck': (CodeShape.of(LONG),),
+    'OSGetResetSwitchState': (CodeShape.of(SPLIT),),
+}
 
 
 class ExactTest(unittest.TestCase):
-    def test_dsp_mail_checks_named(self):
-        # (Melee's: the two checks right before DSPReadMailFromDSP)
-        g = fake_game([(0x80335FC8, TO), (0x80335FD8, FROM), (0x80335FE8, [0x3C60CC00, 0x4E800020])])
-        self.assertEqual(sdk_libs._exact(g, set()),
+    def setUp(self):
+        patched = mock.patch.object(sdk_libs, 'EXACT', MADE_UP)
+        patched.start()
+        self.addCleanup(patched.stop)
+
+    def named(self, *funcs, have=()):
+        return sdk_libs._exact(fake_game(funcs), set(have))
+
+    def test_named(self):
+        # two functions side by side that differ in one word: each by its own name
+        self.assertEqual(self.named((0x80335FC8, TO), (0x80335FD8, FROM), (0x80335FE8, [0x60000000, 0x4E800020])),
                          {0x80335FC8: 'DSPCheckMailToDSP', 0x80335FD8: 'DSPCheckMailFromDSP'})
 
     def test_twice_left_out(self):
         # a code the game has twice names neither copy
-        g = fake_game([(0x80001000, TO), (0x80002000, TO), (0x80003000, FROM)])
-        self.assertEqual(sdk_libs._exact(g, set()), {0x80003000: 'DSPCheckMailFromDSP'})
+        self.assertEqual(self.named((0x80001000, TO), (0x80002000, TO), (0x80003000, FROM)), {0x80003000: 'DSPCheckMailFromDSP'})
 
     def test_longer_function_not_named(self):
-        # the same first instructions in a longer function aren't the check
-        g = fake_game([(0x80001000, TO + [0x60000000])])
-        self.assertEqual(sdk_libs._exact(g, set()), {})
+        # the same first instructions in a longer function aren't the function
+        self.assertEqual(self.named((0x80001000, TO + [0x60000000])), {})
 
     def test_hash_name_kept(self):
-        # a name the hash already gave stays where the hash put it
-        g = fake_game([(0x80001000, TO)])
-        self.assertEqual(sdk_libs._exact(g, {'DSPCheckMailToDSP'}), {})
+        # a name the reference pack already gave stays where the pack put it
+        self.assertEqual(self.named((0x80001000, TO), have=['DSPCheckMailToDSP']), {})
 
-    def test_any_call(self):
-        # ARGetDMAStatus: its calls (None in EXACT) match any bl
-        code = [0x48000001 if w is None else w for w in sdk_libs.EXACT['ARGetDMAStatus']]
-        self.assertEqual(sdk_libs._exact(fake_game([(0x80040020, code)]), set()), {0x80040020: 'ARGetDMAStatus'})
-        code[4] = 0x60000000   # (no call there: not it)
-        self.assertEqual(sdk_libs._exact(fake_game([(0x80040020, code)]), set()), {})
+    def test_varying_words(self):
+        # its calls match any bl, and the address half any low half
+        self.assertEqual(self.named((0x80040020, CALLS)), {0x80040020: 'ARGetDMAStatus'})
+        for i, w, name in ((4, CALL | 0x4000, True), (4, 0x60000000, False), (10, 0x3C801234, True), (10, 0x3CA0800A, False),
+                           (0, CALLS[0] ^ 1, False)):
+            code = list(CALLS)
+            code[i] = w
+            self.assertEqual(self.named((0x80040020, code)), {0x80040020: 'ARGetDMAStatus'} if name else {}, (i, hex(w)))
 
-    def test_masked_word(self):
-        # DSPInit2 (Animal Crossing's): the panic message's halves masked
-        code = [0x48000001 if w is None else (w[0] | 0x1234) if isinstance(w, tuple) else w
-                for w in sdk_libs.EXACT['DSPInit2'][0]]
-        self.assertEqual(sdk_libs._exact(fake_game([(0x8002CC00, code)]), set()), {0x8002CC00: 'DSPInit2'})
-        code[30] = 0x38800166   # (another line number: not it)
-        self.assertEqual(sdk_libs._exact(fake_game([(0x8002CC00, code)]), set()), {})
-
-    def test_either_build(self):
-        # AIGetDMAStartAddr in its GameCube SDK build (Chibi-Robo's) or its RVL SDK build (Brawl's)
-        gc, rvl = sdk_libs.EXACT['AIGetDMAStartAddr']
-        self.assertEqual(sdk_libs._exact(fake_game([(0x801747F0, list(gc))]), set()), {0x801747F0: 'AIGetDMAStartAddr'})
-        self.assertEqual(sdk_libs._exact(fake_game([(0x801F6000, list(rvl))]), set()), {0x801F6000: 'AIGetDMAStartAddr'})
-
-    def test_efb_accessors(self):
-        # Enter the Matrix's four (GMXE70 80304F9C-80305028), side by side: each named, none mistaken
-        # for the next though they share their first five words; the GXPeekARGB the hash named stays
-        names = ('GXPeekARGB', 'GXPokeARGB', 'GXPeekZ', 'GXPokeZ')
-        funcs, at = [], 0x80304F9C
-        for n in names:
-            funcs.append((at, list(sdk_libs.EXACT[n])))
-            at += 4 * len(sdk_libs.EXACT[n])
-        g = fake_game(funcs)
-        self.assertEqual(sdk_libs._exact(g, set()), {a: n for (a, _), n in zip(funcs, names)})
-        self.assertEqual(sdk_libs._exact(g, {'GXPeekARGB'}), {a: n for (a, _), n in zip(funcs[1:], names[1:])})
-
-    @staticmethod
-    def concrete(code):
-        """EXACT's code as one game's words (any bl for None, a masked word's value)."""
-        return [0x48000001 if w is None else w[0] if isinstance(w, tuple) else w for w in code]
+    def test_any_build(self):
+        for build in BUILDS:
+            self.assertEqual(self.named((0x801F9EC0, build)), {0x801F9EC0: 'GXEndDisplayList'})
+        # one build's start with the other's end is neither
+        self.assertEqual(self.named((0x801F9EC0, BUILDS[0][:45] + BUILDS[1][45:])), {})
 
     def test_split_named(self):
         # OSGetResetSwitchState (EXACT_SPLIT): Rogue Leader's, split after 25 of its 125 words
-        code = self.concrete(sdk_libs.EXACT['OSGetResetSwitchState'])
-        g = fake_game([(0x8002CD64, code[:25]), (0x8002CD64 + 100, code[25:])])
-        self.assertEqual(sdk_libs._exact(g, set()), {0x8002CD64: 'OSGetResetSwitchState'})
+        self.assertEqual(self.named((0x8002CD64, SPLIT[:25]), (0x8002CD64 + 100, SPLIT[25:])),
+                         {0x8002CD64: 'OSGetResetSwitchState'})
 
     def test_split_needs_its_name_listed(self):
-        # another name's code split that early stays unnamed (Pokemon XD's FIFO check, 137 words)
-        code = self.concrete(sdk_libs.EXACT['XDFifoWrapCheck'])
-        g = fake_game([(0x802AAD5C, code[:25]), (0x802AAD5C + 100, code[25:])])
-        self.assertEqual(sdk_libs._exact(g, set()), {})
-        g = fake_game([(0x802AAD5C, code)])
-        self.assertEqual(sdk_libs._exact(g, set()), {0x802AAD5C: 'XDFifoWrapCheck'})
-
-    # GXEndDisplayList's three GameCube builds, the games' own words
-    EDL_GLME01 = [  # Luigi's Mansion 801F9EC0 (the first SDK's: 32-byte frame, dirty check)
-        0x7C0802A6, 0x3C80804D, 0x90010004, 0x9421FFE0, 0x93E1001C, 0x3BE4CBF0, 0x93C10018, 0x93A10014, 0x93810010,
-        0x806DFFC0, 0x800304F0, 0x28000000, 0x41820008, 0x4BFFAFCD, 0x808D1870, 0x7FE3FB78, 0x80040014, 0x541E37FE,
-        0x4BFF8F91, 0x806D18B8, 0x4BFF8CE1, 0x806DFFC0, 0x880304ED, 0x28000000, 0x41820034, 0x4BFE3BED, 0x808DFFC0,
-        0x7C7D1B78, 0x38A004F4, 0x83840008, 0x38640000, 0x389F0024, 0x4BE094D5, 0x808DFFC0, 0x7FA3EB78, 0x93840008,
-        0x4BFE3BE9, 0x806DFFC0, 0x38000000, 0x281E0000, 0x980304EC, 0x4082000C, 0x807F001C, 0x48000008, 0x38600000,
-        0x80010024, 0x83E1001C, 0x83C10018, 0x7C0803A6, 0x83A10014, 0x83810010, 0x38210020, 0x4E800020]
-    EDL_GSAE01 = [  # Star Fox Adventures 8025D568 (24-byte frame, other __GXData field offsets)
-        0x7C0802A6, 0x3C80803B, 0x90010004, 0x9421FFE8, 0x93E10014, 0x3BE4F920, 0x93C10010, 0x93A1000C, 0x93810008,
-        0x806D93D0, 0x800304F4, 0x28000000, 0x41820008, 0x4BFFB9C5, 0x808DAEE8, 0x7FE3FB78, 0x80040014, 0x541E37FE,
-        0x4BFF943D, 0x806DAF30, 0x4BFF918D, 0x806D93D0, 0x880304F1, 0x28000000, 0x41820034, 0x4BFE68A9, 0x808D93D0,
-        0x7C7D1B78, 0x38A004F8, 0x83840008, 0x38640000, 0x389F0024, 0x4BDA5EAD, 0x808D93D0, 0x7FA3EB78, 0x93840008,
-        0x4BFE68A5, 0x806D93D0, 0x38000000, 0x281E0000, 0x980304F0, 0x4082000C, 0x807F001C, 0x48000008, 0x38600000,
-        0x8001001C, 0x83E10014, 0x83C10010, 0x83A1000C, 0x83810008, 0x38210018, 0x7C0803A6, 0x4E800020]
-    EDL_G8ME01 = [  # Thousand-Year Door 802B9EDC (24-byte frame, GXFlush first, __GXData from r2)
-        0x7C0802A6, 0x3C608041, 0x90010004, 0x9421FFE8, 0x93E10014, 0x3BE34678, 0x93C10010, 0x93A1000C, 0x93810008,
-        0x4BFFB255, 0x808D2470, 0x7FE3FB78, 0x80040014, 0x541E37FE, 0x4BFF9939, 0x806D24D0, 0x4BFF965D, 0x80621F98,
-        0x880305A9, 0x28000000, 0x41820034, 0x4BFDFBA5, 0x80821F98, 0x7C7D1B78, 0x38A005B0, 0x83840008, 0x38640000,
-        0x389F0024, 0x4BD4B251, 0x80821F98, 0x7FA3EB78, 0x93840008, 0x4BFDFBA1, 0x80621F98, 0x38000000, 0x281E0000,
-        0x980305A8, 0x4082000C, 0x807F001C, 0x48000008, 0x38600000, 0x8001001C, 0x83E10014, 0x83C10010, 0x83A1000C,
-        0x83810008, 0x38210018, 0x7C0803A6, 0x4E800020]
-
-    def test_end_display_list_builds(self):
-        # each build's real code is named; the 24-byte frame's epilogue with the 32-byte frame isn't
-        for start, code in ((0x801F9EC0, self.EDL_GLME01), (0x8025D568, self.EDL_GSAE01), (0x802B9EDC, self.EDL_G8ME01)):
-            self.assertEqual(sdk_libs._exact(fake_game([(start, list(code))]), set()), {start: 'GXEndDisplayList'})
-        mixed = self.EDL_GLME01[:45] + self.EDL_GSAE01[45:]
-        self.assertEqual(sdk_libs._exact(fake_game([(0x801F9EC0, mixed)]), set()), {})
-        # (TTYD's with its GXFlush call gone: not it)
-        code = list(self.EDL_G8ME01)
-        code[9] = 0x60000000
-        self.assertEqual(sdk_libs._exact(fake_game([(0x802B9EDC, code)]), set()), {})
+        # another name's code split that early stays unnamed; from half its length on it is named
+        self.assertEqual(self.named((0x802AAD5C, LONG[:25]), (0x802AAD5C + 100, LONG[25:])), {})
+        self.assertEqual(self.named((0x802AAD5C, LONG[:68]), (0x802AAD5C + 272, LONG[68:])), {0x802AAD5C: 'XDFifoWrapCheck'})
 
 
-def bl(frm, to):
-    """The bl instruction at frm that calls to."""
-    return 0x48000001 | ((to - frm) & 0x03FFFFFC)
+class ExactTableTest(unittest.TestCase):
+    """The table itself: every build is a usable shape, and no two are the same."""
+
+    def test_shapes(self):
+        seen = {}
+        for name, builds in sdk_libs.EXACT.items():
+            self.assertTrue(builds, name)
+            for s in builds:
+                self.assertRegex(s.digest, '^[0-9a-f]{32}$', name)
+                varying = runs(s.vary)
+                self.assertTrue(not varying or varying[-1][1] < s.words, name)
+                self.assertNotIn(s.digest, seen, name)
+                seen[s.digest] = name
+        self.assertLessEqual(set(sdk_libs.EXACT_SPLIT), set(sdk_libs.EXACT))
 
 
 class CodeGame:
@@ -243,10 +238,10 @@ class LibraryNameTest(unittest.TestCase):
 
 class PeTokenTest(unittest.TestCase):
     """GXReadDrawSync named by its code and the small-data word it reads (_pe_token)."""
-    # Xenoblade Chronicles': "lwz r3,-18512(r13); lhz r3,14(r3); blr", and GXInit's stores
-    # of the register bases (lis r4,0xCC00 ... addi r3,r4,0x1000; stw r3,-18512(r13))
-    READ = [0x806DB7B0, 0xA063000E, 0x4E800020]
-    INIT = [0x3C80CC00, 0x908DB7AC, 0x38A43000, 0x38641000, 0x38044000, 0x90ADB7A8, 0x906DB7B0, 0x4E800020]
+    # the reader of a register base kept in small data (lwz r3,d(r13); lhz r3,14(r3); blr), and a
+    # made-up stand-in for GXInit that puts the PE's base there (lis r7; addi r9,r7,0x1000; stw r9,d(r13))
+    READ = [0x806D8420, 0xA063000E, 0x4E800020]
+    INIT = [0x3CE0CC00, 0x39271000, 0x912D8420, 0x4E800020]
 
     def game(self, funcs):
         g = fake_game(funcs)
@@ -261,7 +256,7 @@ class PeTokenTest(unittest.TestCase):
     def test_other_register_base_not_named(self):
         # the same reader of another word (the CP's base, +0x0000: lis alone) is not it
         init = list(self.INIT)
-        init[3] = 0x38640000   # (addi r3,r4,0: not the PE's 0x1000)
+        init[1] = 0x39270000   # (addi r9,r7,0: not the PE's 0x1000)
         g = self.game([(0x8031C720, self.READ), (0x80319D50, init)])
         self.assertEqual(sdk_libs._pe_token(g, set()), {})
 
@@ -277,16 +272,17 @@ class PeTokenTest(unittest.TestCase):
 
 
 class BreakPointTest(unittest.TestCase):
-    """GXEnableBreakPt / GXDisableBreakPt named by what they do (_breakpoints): Call of Duty's."""
+    """GXEnableBreakPt / GXDisableBreakPt named by what they do (_breakpoints): made-up functions
+    that do it."""
     DIS_INTS = 0x801824A4
-    ENABLE = (0x801A17E8, [0x7C0802A6, 0x90010004, 0x9421FFE8, 0x93E10014, 0x93C10010, 0x7C7E1B78, 0x4BFE0CA5,
-                           0x7C7F1B78, 0x48000131, 0x806DAA8C, 0x57C084BE, 0xB3C3003C, 0x38600001, 0x808DAA8C,
-                           0xB004003E, 0x808DBF00, 0x80040008, 0x50600FBC, 0x90040008, 0x80040008, 0x50602EB4,
-                           0x90040008, 0x80040008, 0x806DAA8C, 0xB0030002, 0x93CDAA64, 0x480000C5, 0x7FE3FB78,
-                           0x4BFE0C75, 0x8001001C, 0x83E10014, 0x83C10010, 0x38210018, 0x7C0803A6, 0x4E800020])
-    DISABLE = (0x801A1874, [0x7C0802A6, 0x90010004, 0x9421FFF8, 0x4BFE0C25, 0x808DBF00, 0x38A00000, 0x80040008,
-                            0x50A00FBC, 0x90040008, 0x80040008, 0x50A02EB4, 0x90040008, 0x80040008, 0x808DAA8C,
-                            0xB0040002, 0x90ADAA64, 0x4BFE0C19, 0x8001000C, 0x38210008, 0x7C0803A6, 0x4E800020])
+    LWZ, STW, STH = 32, 36, 44
+    MR_R9_R3, BLR = 0x7C691B78, 0x4E800020
+    # interrupts off; the argument (r3, kept in r9) to the CP's 0x3C and 0x3E, and to a small-data word
+    ENABLE = (0x801A17E8, [MR_R9_R3, bl(0x801A17EC, DIS_INTS), op(LWZ, 5, -0x7F00, 13), op(STH, 9, 0x3C, 5),
+                           0x5520843E, op(STH, 0, 0x3E, 5), op(STW, 9, -0x7EFC, 13), BLR])
+    # interrupts off; the CP's control register, and 0 to the same small-data word
+    DISABLE = (0x801A1874, [bl(0x801A1874, DIS_INTS), op(LWZ, 5, -0x7F00, 13), 0x39000000, op(STH, 8, 2, 5),
+                            op(STW, 8, -0x7EFC, 13), BLR])
 
     def game(self, funcs):
         g = fake_game(funcs)
@@ -307,7 +303,7 @@ class BreakPointTest(unittest.TestCase):
     def test_other_word_not_disable(self):
         # a function that stores to another small-data word is not the disable
         words = list(self.DISABLE[1])
-        words[15] = 0x90ADAA68   # (stw r5,-21912(r13))
+        words[4] = op(self.STW, 8, -0x7EF8, 13)
         g = self.game([self.ENABLE, (self.DISABLE[0], words)])
         self.assertEqual(sdk_libs._breakpoints(g, {self.DIS_INTS: 'OSDisableInterrupts'}),
                          {0x801A17E8: 'GXEnableBreakPt'})
@@ -322,10 +318,10 @@ class SetGPFifoTest(unittest.TestCase):
     def code(self, keep=True, regs=range(32, 60, 2)):
         ws = [0x7C0802A6, 0x7C7E1B78]                            # mflr r0; mr r30,r3
         ws.append(0x48000001 | ((self.DIS_INTS - (self.START + 8)) & 0x03FFFFFC))   # bl OSDisableInterrupts
-        ws.append(0x93CDAFA4 if keep else 0x93CDAFA8)              # stw r30,GPFifo(r13)
+        ws.append(op(36, 30, -0x505C if keep else -0x5058, 13))   # stw r30,GPFifo(r13)
         for r in regs:
-            ws += [0x806DAF7C, 0xB0030000 | r]                     # lwz r3,__cpReg; sth r0,reg(r3)
-        ws += [0x806DAFA0, 0x800DAFA4, 0x7C030040]                 # lwz r3,CPUFifo; lwz r0,GPFifo; cmplw
+            ws += [op(32, 3, -0x5084, 13), op(44, 0, r, 3)]   # lwz r3,__cpReg; sth r0,reg(r3)
+        ws += [op(32, 3, -0x5060, 13), op(32, 0, -0x505C, 13), 0x7C030040]   # lwz r3,CPUFifo; lwz r0,GPFifo; cmplw
         ws += [0x60000000] * 30 + [0x4E800020]   # (padding to the real one's length)
         return ws
 
