@@ -1,0 +1,121 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+#pragma once
+// ppc_espresso.h: what the Wii U's processor (Espresso) adds to ppc_context.h
+//
+// Espresso is three cores of the GameCube/Wii's processor family in one chip: the instructions,
+// the floating point and the paired singles are the same, so its recompiled code uses
+// ppc_context.h like theirs. What differs is that three threads of a game really run at the same
+// time, and that a game runs above an operating system. Hence this file, which only Wii U
+// code includes (tools/cafe_recomp.py); GameCube/Wii code doesn't change by a byte. (Any change
+// to ppc_context.h itself would make every player build every game again: tools/code_stamp.py.)
+#include "ppc_context.h"
+
+// One core's state while it runs a guest thread. The recompiled functions get a PPCContext, as
+// on GameCube/Wii; the Wii U's runtime always passes the one inside an EspressoContext.
+struct EspressoContext
+{
+    PPCContext ppc;            // must stay first (espresso() below)
+    int32_t cycles_left;       // instructions until the scheduler is asked again (ESPRESSO_SPEND)
+    uint32_t core;             // 0, 1 or 2 (the UPIR register)
+    uint32_t reserved_value;   // what lwarx read, as it lies in memory
+};
+static_assert(__builtin_offsetof(EspressoContext, ppc) == 0, "espresso() counts on it");
+
+PPC_FORCEINLINE EspressoContext& espresso(PPCContext& ctx)
+{
+    return reinterpret_cast<EspressoContext&>(ctx);
+}
+
+// ------------------------------------------------------------------ lwarx / stwcx.
+// The PowerPC's way to change a word that other cores change too: lwarx reads it and "reserves" it,
+// stwcx. writes only if nobody else wrote it in between, and says whether it did (CR0 EQ). On
+// GameCube/Wii one thread runs at a time, so remembering the address is enough. Here the word itself
+// has to be compared and swapped in one step. Like Cemu (PPCInterpreterLoadStore.hpp,
+// cf79c586) the reservation is "the word still holds the value read"; a thread switch ends it
+// (the scheduler clears ctx.reserve).
+PPC_FORCEINLINE uint32_t espresso_lwarx(PPCContext& ctx, uint8_t* base, uint32_t ea)
+{
+    const uint32_t raw = __atomic_load_n((uint32_t*)(base + ea), __ATOMIC_RELAXED);
+    ctx.reserve = 1;
+    ctx.reserve_addr = ea;
+    espresso(ctx).reserved_value = raw;
+    return ppc_bswap32(raw);
+}
+PPC_FORCEINLINE void espresso_stwcx(PPCContext& ctx, uint8_t* base, uint32_t ea, uint32_t value)
+{
+    bool stored = false;
+    if (ctx.reserve && ctx.reserve_addr == ea)
+    {
+        uint32_t expected = espresso(ctx).reserved_value;
+        stored = __atomic_compare_exchange_n((uint32_t*)(base + ea), &expected, ppc_bswap32(value), false,
+                                             __ATOMIC_RELAXED, __ATOMIC_RELAXED);
+    }
+    ctx.reserve = 0;   // (any stwcx. ends the reservation, whether it stored or not)
+    ctx.cr[0] = 0;
+    ctx.cr[1] = 0;
+    ctx.cr[2] = stored;
+    ctx.cr[3] = ctx.xer_so;
+}
+
+// ------------------------------------------------------------------ order between cores
+// sync, lwsync, eieio and isync say in which order other cores may see this one's loads and stores.
+// On one core they do nothing; here each holds back both the PC's processor and the compiler, which
+// may otherwise move plain memory accesses past each other.
+#define ESPRESSO_SYNC() __atomic_thread_fence(__ATOMIC_SEQ_CST)     // everything before, then everything after
+#define ESPRESSO_LWSYNC() __atomic_thread_fence(__ATOMIC_ACQ_REL)   // the same, but a store may still pass a later load
+#define ESPRESSO_ISYNC() __atomic_thread_fence(__ATOMIC_ACQUIRE)    // after taking a lock: what follows stays after it
+
+// ------------------------------------------------------------------ stop points
+// At every jump backwards: n instructions done; when a thread's share is used up, the runtime's
+// ppc_check_irq (here: the scheduler) may let another thread run. The empty asm makes the
+// compiler read memory again on every turn: a loop that waits for another core to change
+// a word would otherwise be allowed to look only once.
+#define ESPRESSO_SPEND(n)                                                                  \
+    do {                                                                                   \
+        __asm__ volatile("" ::: "memory");                                                 \
+        if ((espresso(ctx).cycles_left -= (n)) < 0) [[unlikely]] ppc_check_irq(ctx, base); \
+    } while (0)
+
+// ------------------------------------------------------------------ memory
+// A Wii U game has no hardware registers in its address space (it asks the system for everything), so
+// its loads and stores skip the test GameCube/Wii code makes for them: integers through ppc_context.h's
+// ld32n and friends, the rest here.
+PPC_FORCEINLINE uint64_t espresso_ld64(uint8_t* base, uint32_t ea)
+{
+    uint64_t raw;
+    memcpy(&raw, base + ea, 8);
+    return ppc_bswap64(raw);
+}
+PPC_FORCEINLINE void espresso_st64(uint8_t* base, uint32_t ea, uint64_t v)
+{
+    const uint64_t raw = ppc_bswap64(v);
+    memcpy(base + ea, &raw, 8);
+}
+PPC_FORCEINLINE float espresso_ldf32(uint8_t* base, uint32_t ea)
+{
+    return __builtin_bit_cast(float, ld32n(base, ea));
+}
+PPC_FORCEINLINE void espresso_stf32(uint8_t* base, uint32_t ea, float f)
+{
+    st32n(base, ea, __builtin_bit_cast(uint32_t, f));
+}
+PPC_FORCEINLINE void espresso_dcbz(uint8_t* base, uint32_t ea)
+{
+    memset(base + (ea & ~31u), 0, 32);
+}
+
+// ------------------------------------------------------------------ the console's own libraries
+// The runtime's functions the game imports by name (coreinit's OSReport...): the generated tables
+// (cafe_tables.cpp) name them, the runtime fills in the pointers when it loads the game's code.
+struct CafeImport
+{
+    const char* library;
+    const char* name;
+    uint32_t address;          // its stub, for calls through a pointer
+};
+extern "C" PPCFunc g_cafeImports[];
+// a function of the game: its address and its recompiled code
+extern "C" const PPCFuncMapping g_cafeFunctions[];
+extern "C" const uint32_t g_cafeFunctionCount;
+extern "C" const CafeImport g_cafeImportNames[];
+extern "C" const uint32_t g_cafeImportCount;

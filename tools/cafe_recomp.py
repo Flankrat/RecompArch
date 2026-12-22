@@ -1,0 +1,299 @@
+#!/usr/bin/env python3
+# SPDX-License-Identifier: GPL-3.0-or-later
+"""Recompiles a Wii U game: every function of its .rpx and .rpl files from PowerPC into C++.
+
+  python tools/cafe_recomp.py <game.rpx | folder with the .rpx and its .rpl files> <output folder>
+  python tools/cafe_recomp.py --help
+
+The Wii U's processor is of the GameCube/Wii's family, so this is a MODE of their recompiler, not another
+one: tools/ppc.py decodes, tools/analyze.py finds the functions and the switch tables, and
+tools/recomp.py's FuncGen translates. EspressoGen below replaces only what three cores and an
+operating system change (runtime/cpu/ppc_espresso.h explains each):
+  lwarx / stwcx.             a real compare-and-swap
+  sync lwsync isync eieio    real barriers (GameCube/Wii: nothing)
+  jumps backwards            count instructions and let the scheduler in (GameCube/Wii: interrupts)
+  loads and stores           no test for hardware registers
+  UPIR, UGQR0-7              the core's number; the quantization registers' user-mode names
+None of the files a GameCube/Wii build uses is changed, so existing games' code and their stamps
+(tools/code_stamp.py) stay as they are.
+
+No recipe is needed to find a game's functions. A Wii U file says where code is: its exports, its
+entry point, its symbols where it kept them, and above all its relocations, which mark every
+place that holds a code address (callbacks, virtual tables, switch tables).
+
+Written to the output folder:
+  cafe_code.h, cafe_code_NNN.cpp   the functions
+  cafe_tables.cpp                  address -> function, and the system functions wanted by name
+  functions.json                   the functions found, per module
+  report.json                      the link (tools/rpx.py) and what the analysis could not settle
+"""
+import argparse
+import json
+import os
+import struct
+import sys
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import rpx                                              # noqa: E402
+from recipes import all_games                           # noqa: E402
+# (recomp.py is written for "the selected game" and wants one named when it is imported. What is
+# used of it here, the translator, never looks at it. Splitting it now would change the stamp of every
+# GameCube/Wii game; that waits until it changes for a reason of theirs.)
+os.environ.setdefault('RECOMP_GAME', all_games()[0])
+import recomp                                           # noqa: E402
+from analyze import find_functions                      # noqa: E402
+from dol import Section                                 # noqa: E402
+from ppc import decode                                  # noqa: E402
+from rso import Image                                   # noqa: E402
+
+FIRST_USER_QUANTIZATION_REGISTER_SPR = 896   # UGQR0; UGQR1-7 follow
+CORE_NUMBER_SPR = 1007                       # UPIR
+LINES_PER_FILE = 6000
+LIGHTWEIGHT_SYNC = 1                         # sync's L field: lwsync
+
+
+class EspressoGen(recomp.FuncGen):
+    """FuncGen for the Wii U: the instructions that mean something else with three cores."""
+
+    def _translate_site(self, site):
+        # (FuncGen looks its translators up in a table of its own methods, so replacements for
+        # whole instructions are looked up here first)
+        own = OWN_TRANSLATORS.get(site.decoded.op)
+        return own(self, site) if own is not None else super()._translate_site(site)
+
+    def _branch_target(self, address, decoded):
+        """A branch that was too far away goes through a short jump (rpx.Linked.far_jumps): the
+        recompiled code goes where that leads."""
+        target = recomp.FuncGen._branch_target(address, decoded)
+        return self.unit.far_jumps.get(target, target)
+
+    def _jump_to_function_address(self, source, target):
+        if self._inside_function(target) and target <= source:
+            return [f'ESPRESSO_SPEND({(source - target) // 4 + 1});', f'goto {self._label(target)};']
+        return super()._jump_to_function_address(source, target)
+
+    def _lowering_allowed(self):
+        return False   # (no hardware registers to lower)
+
+    # -- memory --
+
+    def _access_path(self, kind, base_register, updates, generic_only=False):
+        return 'fast'
+
+    def _load_text(self, kind, path, address='ea'):
+        if kind in ('f32', 'f64'):
+            return f'espresso_ld{"f32" if kind == "f32" else "64"}(base, {address})'
+        return super()._load_text(kind, path, address)
+
+    def _store_line(self, kind, path, value, address='ea'):
+        if kind in ('f32', 'f64'):
+            return f'espresso_st{"f32" if kind == "f32" else "64"}(base, {address}, {value});'
+        return super()._store_line(kind, path, value, address)
+
+    # -- instructions --
+
+    def _translate_reserved_access(self, site):
+        decoded = site.decoded
+        lines = [self._effective_address_line(site, True, False)]
+        if decoded.op == 'lwarx':
+            return lines + [f'ctx.r[{decoded.rd}] = espresso_lwarx(ctx, base, ea);'], True
+        return lines + [f'espresso_stwcx(ctx, base, ea, ctx.r[{decoded.rs}]);'], True
+
+    def _translate_barrier(self, site):
+        op = site.decoded.op
+        if op == 'isync':
+            return ['ESPRESSO_ISYNC();'], True
+        light = op == 'eieio' or (site.word >> 21) & 3 == LIGHTWEIGHT_SYNC
+        return ['ESPRESSO_LWSYNC();' if light else 'ESPRESSO_SYNC();'], True
+
+    def _translate_cache_line(self, site):
+        """dcbz clears a line; dcbf, dcbst and the hints do nothing a program can see (the graphics
+        side is told by GX2Invalidate, a system function)."""
+        if site.decoded.op == 'dcbz':
+            return [self._effective_address_line(site, True, False), 'espresso_dcbz(base, ea);'], True
+        return [], True
+
+    def _translate_user_register(self, site):
+        decoded = site.decoded
+        quantization = decoded.spr - FIRST_USER_QUANTIZATION_REGISTER_SPR
+        if 0 <= quantization < 8:
+            if decoded.op == 'mfspr':
+                return [f'ctx.r[{decoded.rd}] = ctx.gqr[{quantization}];'], True
+            return [f'ctx.gqr[{quantization}] = ctx.r[{decoded.rs}];'], True
+        if decoded.op == 'mfspr' and decoded.spr == CORE_NUMBER_SPR:
+            return [f'ctx.r[{decoded.rd}] = espresso(ctx).core;'], True
+        return super()._translate_site(site)
+
+
+OWN_TRANSLATORS = {
+    'lwarx': EspressoGen._translate_reserved_access, 'stwcx.': EspressoGen._translate_reserved_access,
+    'sync': EspressoGen._translate_barrier, 'isync': EspressoGen._translate_barrier,
+    'eieio': EspressoGen._translate_barrier,
+    'dcbz': EspressoGen._translate_cache_line, 'dcbf': EspressoGen._translate_cache_line,
+    'dcbi': EspressoGen._translate_cache_line,
+    'mfspr': EspressoGen._translate_user_register, 'mtspr': EspressoGen._translate_user_register,
+}
+
+
+class ModuleImage(Image):
+    """One linked module as the analysis sees it: its code sections and its data."""
+
+    def __init__(self, placed):
+        text, data = [], []
+        for section in placed.module.sections:
+            if section.index in placed.addresses and section.type not in (rpx.SHT_RPL_IMPORTS, rpx.SHT_RPL_EXPORTS):
+                (text if section.is_code else data).append(
+                    Section('text' if section.is_code else 'data', section.index, None,
+                            placed.addresses[section.index], bytes(placed.images[section.index])))
+        if not text:
+            text = [Section('text', 0, None, placed.code[0], b'')]
+        super().__init__(text[0], data)
+        self.text = sorted(text, key=lambda s: s.addr)
+        self.sections = self.text + data
+        self.entry = placed.entry
+
+
+class CafeProgram:
+    """A linked game with its functions found; what EspressoGen needs of a unit."""
+
+    def __init__(self, linked):
+        self.linked, self.far_jumps, self.dyn = linked, linked.far_jumps, linked.dyn
+        self.dol = self          # (FuncGen reads the program through unit.dol.read32)
+        self.overrides, self.probes, self.patches = {}, {}, {}
+        self.images = [ModuleImage(placed) for placed in linked.modules]
+        self.functions = [self._analyse(placed, image) for placed, image in zip(linked.modules, self.images)]
+        self.names = {f['start']: f'fn_{f["start"]:08X}' for functions in self.functions for f in functions}
+        # a system function is called by name, through the table the runtime fills in
+        for imported in linked.imported_functions.values():
+            self.names[imported.address] = 'imp_' + ''.join(
+                c if c.isalnum() and c.isascii() else '_' for c in f'{imported.number}_{imported.library}_{imported.name}')
+
+    def read32(self, address):
+        for image in self.images:
+            section = image.section_at(address)
+            if section is not None:
+                return struct.unpack_from('>I', section.data, address - section.addr)[0] if address + 4 <= section.end else None
+        return None
+
+    def is_func(self, address):
+        return address in self.names
+
+    def fname(self, address):
+        return self.names[address]
+
+    def _analyse(self, placed, image):
+        """The functions of one module. Every address the file itself calls code is a start, except
+        those only a data word holds: they may be a switch's cases, so the ones a recognised
+        table explains are left out."""
+        def inside(addresses):
+            return {a for a in addresses if a % 4 == 0 and image.is_text(a)}
+        seeds = inside(set(placed.functions.values()) - {None}) | inside(self.linked.code_references)
+        names = {}
+        for symbols in placed.module.symbols.values():
+            for symbol in symbols:
+                if symbol.kind == rpx.STT_FUNC and symbol.section in placed.addresses:
+                    section = placed.module.sections[symbol.section]
+                    if section.is_code and section.holds(symbol.value):
+                        address = placed.address_of(symbol.value)
+                        seeds.add(address)
+                        names[address] = symbol.name
+        for name, address in placed.functions.items():
+            names.setdefault(address, name)
+        functions = find_functions(image, sorted(seeds))[1]
+        cases = {case for f in functions for table in f.switch_tables.values() for case in table}
+        starts = {f.start for f in functions}
+        pointed = inside(self.linked.code_pointers) - cases - starts
+        if pointed:
+            functions = find_functions(image, sorted(seeds | pointed))[1]
+        found = []
+        for f in functions:
+            f.symbol_name = names.get(f.start)
+            found.append(f.to_json())
+        return found
+
+    def summary(self):
+        """How much is settled: the share of the code words inside functions, words that are no
+        instruction, and jumps through a register whose table was not recognised."""
+        words = covered = strange = 0
+        open_jumps = []
+        for image, functions in zip(self.images, self.functions):
+            words += sum(1 for section in image.text for word in image.words(section) if word)
+            for f in functions:
+                for address in range(f['start'], f['end'], 4):
+                    word = image.read32(address)
+                    covered += bool(word)
+                    op = decode(word).op
+                    strange += op == 'illegal'
+                    if (op == 'bcctr' and not word & 1 and str(address) not in f.get('jt', {})):
+                        open_jumps.append(address)
+        return {'functions': sum(map(len, self.functions)), 'code_words': words, 'in_functions': covered,
+                'not_instructions': strange, 'jumps_through_a_register': open_jumps}
+
+
+def generate(program):
+    """The C++ files: {name: text}."""
+    declarations, files, lines, chunk = [], {}, 0, []
+    head = '// SPDX-License-Identifier: GPL-3.0-or-later\n// Made by tools/cafe_recomp.py from the player\'s game; not to be shared\n'
+
+    def close_file():
+        nonlocal chunk, lines
+        if chunk:
+            files[f'cafe_code_{len(files):03}.cpp'] = f'{head}#include "cafe_code.h"\nnamespace cafe {{\n{"".join(chunk)}}}\n'
+        chunk, lines = [], 0
+
+    everything = [f for functions in program.functions for f in functions]
+    for f in everything:
+        name = program.fname(f['start'])
+        body = EspressoGen(program, f).gen()
+        text = recomp.Generator.func_text(name, body.name, body.labels, body.entries)
+        declarations.append(f'PPC_GEN_FUNC({name});\n')
+        chunk.append(text)
+        lines += text.count('\n')
+        if lines > LINES_PER_FILE:
+            close_file()
+    close_file()
+    imports = sorted(program.linked.imported_functions.values())
+    calls = [f'PPC_FORCEINLINE PPC_GEN_FUNC({program.fname(i.address)}) {{ g_cafeImports[{i.number}](ctx, base); }}\n'
+             for i in imports]
+    files['cafe_code.h'] = (f'{head}#pragma once\n#include "ppc_espresso.h"\nnamespace cafe {{\n'
+                            f'{"".join(calls)}{"".join(declarations)}}}\n')
+    table = ''.join(f'\t{{ 0x{f["start"]:08X}u, cafe::{program.fname(f["start"])} }},\n'
+                    for f in sorted(everything, key=lambda f: f['start']))
+    names = ''.join(f'\t{{ {recomp.c_str(i.library)}, {recomp.c_str(i.name)}, 0x{i.address:08X}u }},\n' for i in imports)
+    files['cafe_tables.cpp'] = (
+        f'{head}#include "cafe_code.h"\n'
+        f'extern "C" const PPCFuncMapping g_cafeFunctions[] = {{\n{table}\t{{ 0, nullptr }}\n}};\n'
+        f'extern "C" const uint32_t g_cafeFunctionCount = {len(everything)};\n'
+        f'extern "C" const CafeImport g_cafeImportNames[] = {{\n{names}\t{{ nullptr, nullptr, 0 }}\n}};\n'
+        f'extern "C" const uint32_t g_cafeImportCount = {len(imports)};\n'
+        f'extern "C" PPCFunc g_cafeImports[{len(imports) + 1}] = {{}};\n')
+    return files
+
+
+def main(arguments=None):
+    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    parser.add_argument('game', help='the .rpx file, or the folder it is in')
+    parser.add_argument('output', help='folder for the C++ (made if needed)')
+    options = parser.parse_args(arguments)
+    try:
+        linked = rpx.link_folder(options.game)
+    except (rpx.RpxError, OSError) as error:
+        sys.exit(f'cafe_recomp: {error}')
+    program = CafeProgram(linked)
+    os.makedirs(options.output, exist_ok=True)
+    files = generate(program)
+    for stale in os.listdir(options.output):
+        if stale.startswith('cafe_code_') and stale.endswith('.cpp') and stale not in files:
+            os.remove(os.path.join(options.output, stale))
+    summary = program.summary()
+    files['functions.json'] = json.dumps({p.name: f for p, f in zip(linked.modules, program.functions)}, indent=1)
+    files['report.json'] = json.dumps({**linked.report(), 'analysis': summary}, indent=1)
+    for name, text in files.items():
+        recomp.write_if_changed(os.path.join(options.output, name), text)
+    print(f"{summary['functions']} functions; {summary['in_functions']} of {summary['code_words']} code words in them; "
+          f"{summary['not_instructions']} words are no instruction; {len(summary['jumps_through_a_register'])} jumps "
+          f"through a register without a known table; {len(linked.imported_functions)} system functions")
+
+
+if __name__ == '__main__':
+    main()

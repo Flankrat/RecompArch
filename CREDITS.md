@@ -334,8 +334,14 @@ documentation.
   input mapping and real Wii Remote support (planned).
 - [N64Recomp](https://github.com/N64Recomp/N64Recomp) and [RT64](https://github.com/rt64/rt64)
   (MIT): planned base of the N64 support.
-- [Cemu](https://github.com/cemu-project/Cemu) (MPL-2.0): Wii U GX2 / Cafe OS reference
-  (planned).
+- [Cemu](https://github.com/cemu-project/Cemu) (MPL-2.0): the reference for the Wii U support in
+  preparation. No Cemu code is in RecompArch so far; what follows Cemu's behaviour names the file
+  (commit cf79c58):
+
+  | RecompArch | Cemu (`src/Cafe/...`) | How |
+  |---|---|---|
+  | `tools/rpx.py` | `OS/RPL/rpl.cpp`, `OS/RPL/rpl_structs.h`, `HW/MMU/MMU.h` | the layout of `.rpx` / `.rpl` files, the order of the linking steps, the memory areas, the names of the system libraries; written new |
+  | `runtime/cpu/ppc_espresso.h`, `tools/cafe_recomp.py` | `HW/Espresso/Interpreter/PPCInterpreterLoadStore.hpp`, `PPCInterpreterInternal.h` | what a reservation (`lwarx` / `stwcx.`) means between cores, the numbers of the user-mode registers; written new |
 - Delfinovin: GameCube adapter to XInput
   bridge supported without admin rights (planned).
 
