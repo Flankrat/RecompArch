@@ -78,13 +78,16 @@ object NativeLibrary {
     // ---- the app's screens
     /** One row per installed release: data folder, game folder, release ID, title, release name, code library path, "1" if it's there. */
     @JvmStatic external fun listGames(): Array<String>
-    /** Installs a disc image (blocks): "" when done, else why not ("wii-key: …" when the Wii key is needed). */
+    /** Installs a disc image (blocks): "" when done, else why not ("key-<n>: …" when a key of the player's is needed: KEY_…). */
     @JvmStatic external fun installDisc(imagePath: String): String
     /** [bytes written, bytes in all (0 while unknown)] of the install running. */
     @JvmStatic external fun installProgress(): LongArray
     @JvmStatic external fun installCancel()
-    /** Saves the Wii common key from the player's own key file: "" when done, else why not. */
-    @JvmStatic external fun setWiiKey(path: String): String
+    // the console keys a player supplies (runtime/install/player_key.h, enum PlayerKey)
+    const val KEY_WII = 0
+    const val KEY_XBOX360 = 1
+    /** Saves one from the player's own key file: "" when done, else why not. */
+    @JvmStatic external fun setKeyFile(which: Int, path: String): String
     /** Copies a game's code library built elsewhere to where the game loads it from (testing). */
     @JvmStatic external fun importGameCode(source: String, codePath: String): String
     // ---- graphics mods (GraphicsModsActivity; runtime/gx/graphics_mods.h)
@@ -127,10 +130,10 @@ object NativeLibrary {
     @JvmStatic external fun gamePresets(): Array<String>
     @JvmStatic external fun applyPreset(index: Int)
 
-    // ---- the Wii common key typed in
+    // ---- a console key typed in
     /** 32 hex digits: "" when saved, else why not. */
-    @JvmStatic external fun setWiiKeyText(text: String): String
-    @JvmStatic external fun haveWiiKey(): Boolean
+    @JvmStatic external fun setKeyText(which: Int, text: String): String
+    @JvmStatic external fun haveKey(which: Int): Boolean
 
     // ---- building a game's code on the phone (the build kit: scripts in filesDir, Python and
     // clang/lld in the native library folder)

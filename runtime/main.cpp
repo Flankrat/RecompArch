@@ -36,6 +36,7 @@
 #include "platform/embed.h"
 #include "report_send.h"
 #include "install/title_db.h"
+#include "install/xex_plain.h"
 #include <algorithm>
 #include <clocale>
 #include <cstdint>
@@ -482,7 +483,10 @@ int main(int argc, char** argv)
             External_RunProgram(*release, dataDir, hubChild, error);
             FATAL("{}", error);
         }
+        // (an Xbox 360 game an older version installed: its program is stored decrypted first,
+        // install/xex_plain.h; the hub has asked for the key by now)
         std::string why;
+        if (!Xex_PrepareInstall(dataDir, why)) FATAL("{} can't be played: {}", info.title, why);
         libraryFamily = FamilyHost_LoadLibrary(External_FamilyPath(info), External_CoreDir(info), why);
         if (!libraryFamily)
             FATAL("{} can't be played: its game library {}. Build the game again (Build in the hub's game list, or "

@@ -127,7 +127,9 @@ held).
      for it (a key file, or the key as 32 hex digits) and keeps it. RecompArch comes with no
      console keys. GameCube discs need no key.
    * Xbox and Xbox 360: an ISO of the disc (a full dump or an XISO), or the `default.xbe` /
-     `default.xex` of an already extracted game folder.
+     `default.xex` of an already extracted game folder. The program on an Xbox 360 disc is
+     encrypted: installing it needs the Xbox 360 executable key, which the launcher asks for once
+     in the same way. A game whose `default.xex` isn't encrypted, and Xbox games, need no key.
 2. The launcher installs the game into its folder, `games/<game>/game/<game ID>/` (a minute
    or two, a few GB). The image isn't needed afterwards.
 3. GameCube and Wii games: press **Build the game's code**. The launcher makes the game's

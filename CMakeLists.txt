@@ -323,7 +323,7 @@ endif()
 # under both Apache-2.0 and MIT; we use it under MIT. CMake fetches a prebuilt package of it
 # at configure time. The package is built from our fork https://github.com/Flankrat/nod
 # (branch user-keys): nod release 2.0.0-alpha.12 minus the built-in Wii common keys. The
-# player provides the key (runtime/install/wii_key.h); RecompArch includes no console keys.
+# player provides the key (runtime/install/player_key.h); RecompArch includes no console keys.
 include(FetchContent)
 include(cmake/rcheevos.cmake)   # RetroAchievements (the installer hashes discs with it too)
 include(cmake/shadercross.cmake)   # glslang + SPIRV-Cross: Dolphin's post-processing shaders
@@ -339,6 +339,13 @@ elseif(LINUX)
         URL_HASH SHA256=8243b6f7e17917cc6087c9f8571ca7da22f2509050c7e21837467100e2f5c6c0
         DOWNLOAD_EXTRACT_TIMESTAMP FALSE)
 endif()
+# Encrypted discs and programs with the player's own key files (runtime/install/player_key.h). Off:
+# the program asks for no keys and leaves its own decryption out; only games that aren't encrypted
+# install (GameCube, Xbox, and dumps that are already decrypted).
+option(RECOMP_PLAYER_KEYS "Read encrypted games with key files the player supplies" ON)
+if(NOT RECOMP_PLAYER_KEYS)
+    add_compile_definitions(RECOMP_PLAYER_KEYS=0)
+endif()
 # GameTDB's game titles, built in (titles.inc, for install/title_db.cpp; cmake/titles.cmake)
 include(cmake/titles.cmake)
 include(cmake/pose.cmake)   # webcam body tracking: ONNX Runtime and the pose models (batch 14)
@@ -349,9 +356,37 @@ if(WIN32 OR LINUX)
 
     add_library(recomp_installer STATIC runtime/install/install.cpp runtime/install/verify.cpp runtime/install/releases.cpp
                               runtime/install/local_games.cpp runtime/install/title_db.cpp runtime/install/xbox_disc.cpp
-                              runtime/install/wii_key.cpp runtime/install/tested_games.cpp ${GAME_REGISTRY})
+                              runtime/install/wii_key.cpp runtime/install/player_key.cpp runtime/install/xex_plain.cpp
+                              runtime/install/tested_games.cpp ${GAME_REGISTRY})
     target_include_directories(recomp_installer PUBLIC runtime)
     target_link_libraries(recomp_installer PUBLIC nod::nod_static recomp_rcheevos)
+    # recomparch_key_test: the player's console keys and Xbox 360 executables stored decrypted
+    # (install/player_key.h, xex_plain.h), with keys and executables made up in the test. Its _off
+    # twin is the same as a build with RECOMP_PLAYER_KEYS=OFF has it (every use of that switch is in
+    # those two files), so both are built and run everywhere.
+    if(WIN32)
+        set(_key_test_sha1 runtime/platform/win32/sha1.cpp)
+    else()
+        set(_key_test_sha1 runtime/platform/linux/sha1.cpp)
+    endif()
+    foreach(t recomparch_key_test recomparch_key_test_off)
+        add_executable(${t} tools/key_test/main.cpp runtime/install/player_key.cpp runtime/install/xex_plain.cpp
+                            ${_key_test_sha1})
+        target_include_directories(${t} PRIVATE runtime)
+        if(WIN32)
+            target_link_libraries(${t} PRIVATE bcrypt)
+            target_compile_definitions(${t} PRIVATE NOMINMAX WIN32_LEAN_AND_MEAN _CRT_SECURE_NO_WARNINGS)
+        endif()
+        if(MSVC_FRONTEND)
+            target_compile_options(${t} PRIVATE /EHsc /std:c++latest /utf-8)
+        endif()
+        set_target_properties(${t} PROPERTIES RUNTIME_OUTPUT_DIRECTORY ${RECOMP_OUT_DIR}
+                                              RUNTIME_OUTPUT_DIRECTORY_RELWITHDEBINFO ${RECOMP_OUT_DIR}
+                                              RUNTIME_OUTPUT_DIRECTORY_RELEASE ${RECOMP_OUT_DIR})
+    endforeach()
+    if(RECOMP_PLAYER_KEYS)
+        target_compile_definitions(recomparch_key_test_off PRIVATE RECOMP_PLAYER_KEYS=0)
+    endif()
     if(WIN32)
         target_compile_definitions(recomp_installer PUBLIC NOMINMAX WIN32_LEAN_AND_MEAN _CRT_SECURE_NO_WARNINGS)
         target_sources(recomp_installer PRIVATE runtime/platform/win32/sha1.cpp)
@@ -679,6 +714,7 @@ if(WIN32 OR LINUX)
                                  runtime/mods/mod_install.cpp runtime/mods/gamebanana.cpp runtime/net/http.cpp
                                  runtime/mods/patch_apply.cpp runtime/mods/image_patch.cpp runtime/mods/file_map.cpp
                                  runtime/install/install.cpp runtime/install/xbox_disc.cpp runtime/install/wii_key.cpp
+                                 runtime/install/player_key.cpp runtime/install/xex_plain.cpp
                                  ${RECOMP_PLATFORM_DIR}/http.cpp ${RECOMP_PLATFORM_DIR}/image_decode.cpp
                                  ${RECOMP_PLATFORM_DIR}/sha1.cpp)
     # nod: --install --image applies a whole-image patch for real
@@ -707,7 +743,8 @@ elseif(ANDROID)
     set(RECOMP_NOD_ANDROID "" CACHE PATH "libnod for Android arm64: its install folder (with lib/cmake/nod); empty: no installer")
     set(RECOMP_INSTALL_COMMON runtime/install/verify.cpp runtime/install/releases.cpp runtime/install/local_games.cpp
                            runtime/install/title_db.cpp runtime/install/tested_games.cpp
-                           runtime/install/xbox_disc.cpp ${GAME_REGISTRY} runtime/platform/linux/sha1.cpp)
+                           runtime/install/xbox_disc.cpp runtime/install/player_key.cpp runtime/install/xex_plain.cpp
+                           ${GAME_REGISTRY} runtime/platform/linux/sha1.cpp)
     if(RECOMP_NOD_ANDROID)
         find_package(nod REQUIRED CONFIG PATHS ${RECOMP_NOD_ANDROID} NO_DEFAULT_PATH NO_CMAKE_FIND_ROOT_PATH)
         add_library(recomp_installer STATIC ${RECOMP_INSTALL_COMMON} runtime/install/install.cpp runtime/install/wii_key.cpp)

@@ -1,0 +1,80 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+#pragma once
+// Console keys the player supplies. RecompArch ships none: a disc whose contents are encrypted
+// can only be installed with the player's own key file, asked for by name when it is needed
+// (ui/launcher.cpp DrawKeyPrompt, the Android app's dialog) and only once:
+//   Wii discs            the Wii common key            (wii_key.h: the disc reader decrypts)
+//   Xbox 360 discs       the Xbox 360 executable key   (xex_plain.h: default.xex is stored
+//                        decrypted when the game is installed, so building and playing it
+//                        never need the key)
+// GameCube and Xbox discs, and an Xbox 360 game whose default.xex isn't encrypted, need none.
+//
+// The player picks a key file (16 bytes, or a text file with 32 hex digits) or types the key. It
+// is checked against a SHA-256 of the right key (a one-way hash: the key itself isn't in the
+// program) and kept in the program's folder, keys/<file>, outside any source tree. It is never
+// sent, logged, or put into a report or a package.
+//
+// Another console adds an entry to PlayerKey and to the table in player_key.cpp, and decrypts while it installs, in a file
+// of its own as xex_plain.h: a console family's library and the build kit never get a key.
+//
+// The build switch RECOMP_PLAYER_KEYS (CMake, on by default) off: a program that takes no keys and
+// holds no decryption of its own; an encrypted disc or program is then refused.
+#include <cstddef>
+#include <cstdint>
+#include <filesystem>
+#include <string>
+#include <vector>
+
+#ifndef RECOMP_PLAYER_KEYS
+#define RECOMP_PLAYER_KEYS 1
+#endif
+
+using KeyBytes = std::vector<uint8_t>;
+
+enum class PlayerKey
+{
+    Wii,
+    Xbox360,
+};
+
+// One value of a key file: most hold a single one, a console with several keys names each
+struct PlayerKeyValue
+{
+    const char* name;      // in a text file with several: "<name> = <hex digits>", a line each
+    size_t size;           // its bytes
+    uint8_t sha256[32];
+};
+struct PlayerKeyInfo
+{
+    const char* name;      // "Wii common key", as the player is asked for it
+    const char* file;      // its file in keys/
+    const char* console;   // "Wii": "This is a Wii game"
+    const char* missing;   // the words an error holds when this key is what is missing
+    const PlayerKeyValue* values;
+    size_t count;
+};
+const PlayerKeyInfo& PlayerKey_Info(PlayerKey which);
+// All its values' bytes together. KeyBytes holds them one after another, in the table's order.
+size_t PlayerKey_Size(PlayerKey which);
+
+// A key from what the player gave: a file with its bytes, or its hex digits (spaces, dashes and a
+// 0x prefix are ignored; several values: the text file's lines). False if it is neither.
+bool PlayerKey_Parse(PlayerKey which, const std::string& text, KeyBytes& out);
+bool PlayerKey_ParseFile(PlayerKey which, const std::filesystem::path& file, KeyBytes& out);
+// Whether it is that key (each value's SHA-256 matches)
+bool PlayerKey_Check(PlayerKey which, const KeyBytes& key);
+// The stored key: keys/<file> next to the program
+std::filesystem::path PlayerKey_Path(PlayerKey which);
+bool PlayerKey_Load(PlayerKey which, KeyBytes& out);
+bool PlayerKey_Have(PlayerKey which);
+// Stores a checked key (false: not the key, or not written). A Wii key: WiiKey_Save (wii_key.h)
+// instead, which also hands it to the disc reader.
+bool PlayerKey_Save(PlayerKey which, const KeyBytes& key, std::string& error);
+// What to say when a game needs it: "<what> is encrypted: the <name> is needed." (which
+// PlayerKey_IsMissingError recognises), or without player keys that it can't be read
+std::string PlayerKey_NeededError(PlayerKey which, const std::string& what);
+// Whether an error says that a key is missing, and which (never without player keys: there is
+// nothing to ask for)
+bool PlayerKey_IsMissingError(const std::string& error, PlayerKey* which = nullptr);
+// A disc reader's own message as the player is to see it (without player keys it doesn't ask for one)
+std::string PlayerKey_ShownError(const std::string& error);

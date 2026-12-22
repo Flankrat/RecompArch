@@ -292,7 +292,8 @@ def stage_cores(dest, cores_build, platform='windows', ndk=None, android_toolcha
                         'FFmpeg and libmspack among them, are its submodules at the commits that commit pins).\n'
                         'The patches named above are in RecompArch\'s repository,\n'
                         'https://github.com/Flankrat/RecompArch, folder cores/x360/patches/rexglue, at the commit\n'
-                        'this release was built from; tools/fetch_cores.py there fetches and patches it the same way.\n')
+                        'this release was built from; tools/fetch_cores.py there fetches the source, takes out what is\n'
+                        'named above as cut or dropped, and patches it, the same way.\n')
             continue
         # its committed files (as patched) and the files the patches added, without its docs and
         # sample cases, and never what a run of its pipeline left in the folder. (Its tests stay:

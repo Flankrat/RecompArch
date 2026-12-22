@@ -6,12 +6,18 @@ kept here; a hash can't be turned back into its key. A key a console needs is th
 (as the Wii common key, runtime/install/wii_key.h) and never belongs in the repository.
 
   python -m unittest discover -s tools/tests      (from the repo root)
+  python tools/tests/test_no_console_keys.py --built PATH...
+                    built files (a folder: every file below it), read byte by byte whatever
+                    their size, on every processor; exit code 1 if one holds a key
 """
 import base64
 import hashlib
+import multiprocessing
 import os
 import re
 import subprocess
+import sys
+import tempfile
 import unittest
 
 ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
@@ -21,6 +27,8 @@ KEYS = {   # SHA-256 of the key: what it is
     'a0bd3f5f56adf2b0238a2702c0c0cd8548fb34b3dc19345943dc011010723fe4': 'Xbox 360 executable key',
     '0319110bc9489692b500dc9c4cf7ff1c858118f79e76253a645b98e27d5d7279': 'Xbox 360 executable key',
     'fc5ee3cfbc513db746715ee70e6b3401283cb52eaca9798c0aa7357447eab3f2': 'Xbox 360 executable key',
+    '9e119c1592378d53a7668b6f78b2fba5f3b18e91b1dd27a46aa59f5f49c4f79f': 'Xbox 360 system key 0x19',
+    '1a72b88d221c082760ed12c747a6b56c0a2c506f577b083cd5b8fa9a3aa96619': 'Xbox 360 system key',
 }
 BINARY_LIMIT = 2 << 20   # a larger binary file (a font, a compressed table) is not read byte by byte
 
@@ -76,6 +84,42 @@ def find(data, keys=KEYS):
     return found
 
 
+def scan_piece(piece):
+    """Part of a built file: (path, first byte, bytes to start a key at) -> the keys in it."""
+    path, start, length = piece
+    with open(path, 'rb') as f:
+        f.seek(start)
+        data = f.read(length + 15)
+    sha, found = hashlib.sha256, set()
+    known = {bytes.fromhex(h) for h in KEYS}
+    for i in range(len(data) - 15):
+        d = sha(data[i:i + 16]).digest()
+        if d in known:
+            found.add(KEYS[d.hex()])
+    return path, found
+
+
+def scan_built(paths):
+    """0 when no built file below paths holds a key, else 1; says what it read."""
+    files = []
+    for p in paths:
+        files += [os.path.join(r, f) for r, _, names in os.walk(p) for f in names] if os.path.isdir(p) else [p]
+    files = [f for f in files if os.path.isfile(f) and not os.path.islink(f)]
+    if not files:
+        print('no files in ' + ', '.join(paths))
+        return 1
+    step = 1 << 20
+    pieces = [(f, at, step) for f in files for at in range(0, max(os.path.getsize(f), 1), step)]
+    bad = {}
+    with multiprocessing.Pool() as pool:
+        for path, found in pool.imap_unordered(scan_piece, pieces):
+            if found:
+                bad.setdefault(path, set()).update(found)
+    for f in files:
+        print(f'{f}: {os.path.getsize(f)} bytes: ' + (', '.join(sorted(bad[f])) if f in bad else 'no key'))
+    return 1 if bad else 0
+
+
 def tracked():
     """The repository's files (git's list; a tree without git has nothing to check)."""
     r = subprocess.run(['git', '-C', ROOT, 'ls-files', '-z'], capture_output=True)
@@ -113,5 +157,24 @@ class NoConsoleKeysTest(unittest.TestCase):
         self.assertEqual(find(h[1:].encode() + b' ' + bytes(range(1, 9)), keys), set())
 
 
+    def test_built_files_are_read_whole(self):
+        # a key across the border of two pieces of a file is found too
+        self.assertEqual(scan_piece((os.path.abspath(__file__), 0, 64))[1], set())
+        key = bytes(range(200, 216))
+        h = hashlib.sha256(key).hexdigest()
+        with tempfile.TemporaryDirectory() as folder:
+            path = os.path.join(folder, 'lib.bin')
+            with open(path, 'wb') as f:
+                f.write(bytes(1000 - 7) + key + bytes(500))
+            KEYS[h] = 'made up'
+            try:
+                self.assertEqual(scan_piece((path, 0, 1000))[1], {'made up'})
+                self.assertEqual(scan_piece((path, 1000, 1000))[1], set())
+            finally:
+                del KEYS[h]
+
+
 if __name__ == '__main__':
+    if len(sys.argv) > 2 and sys.argv[1] == '--built':
+        sys.exit(scan_built(sys.argv[2:]))
     unittest.main()

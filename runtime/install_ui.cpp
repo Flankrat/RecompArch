@@ -66,7 +66,7 @@ InstallResult InstallWithProgress(const fs::path& image, const fs::path& dest, s
 }   // namespace
 
 bool InstallUI_RunEx(const fs::path& dest, const std::string& discCandidate, const std::string& damage, fs::path& installedTo,
-                     bool newInstall, fs::path* needsKey, const fs::path& useImage)
+                     bool newInstall, fs::path* needsKey, const fs::path& useImage, PlayerKey* whichKey)
 {
     // why the installer is up at all
     const std::string why = damage.empty() ? "The game data isn't installed yet."
@@ -130,14 +130,17 @@ bool InstallUI_RunEx(const fs::path& dest, const std::string& discCandidate, con
         }
         if (r == InstallResult::Canceled) break;
         LOG_ERROR("installer: install from {} failed: {}", Utf8(image), error);
-        const bool noKey = WiiKey_IsMissingError(error);
+        PlayerKey which{};
+        const bool noKey = PlayerKey_IsMissingError(error, &which);
         if (noKey && needsKey)
         {
-            // the launcher asks for the Wii common key, then calls again with this image
+            // the launcher asks for the key (player_key.h), then calls again with this image
             *needsKey = image;
+            if (whichKey) *whichKey = which;
             break;
         }
-        std::string message = noKey ? "This is a Wii disc, and Wii discs need the Wii common key to be read.\n\n"
+        const PlayerKeyInfo& key = PlayerKey_Info(which);
+        std::string message = noKey ? std::string("This is a ") + key.console + " disc, and reading it needs the " + key.name + ".\n\n"
                                       "Start the program normally and install the game from its launcher, which asks for the key."
                                     : "The game couldn't be installed:\n\n" + error;
         if (r == InstallResult::WriteFailed)
@@ -157,5 +160,5 @@ bool InstallUI_RunEx(const fs::path& dest, const std::string& discCandidate, con
 bool InstallUI_Run(const fs::path& dest, const std::string& discCandidate, const std::string& damage, fs::path& installedTo,
                    bool newInstall)
 {
-    return InstallUI_RunEx(dest, discCandidate, damage, installedTo, newInstall, nullptr, {});
+    return InstallUI_RunEx(dest, discCandidate, damage, installedTo, newInstall, nullptr, {}, nullptr);
 }

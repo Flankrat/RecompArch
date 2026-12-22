@@ -13,6 +13,6 @@ __pycache__/
 # the emulated NAND the program writes next to itself
 nand/
 
-# console keys the player supplies (the Wii common key: runtime/install/wii_key.h); never in the repo
+# console keys the player supplies (runtime/install/player_key.h); never in the repo
 keys/
 *.key

@@ -4,6 +4,7 @@
     <string name="app_name">RecompArch</string>
     <string name="install_disc">Install a game from a disc image</string>
     <string name="wii_key">Wii common key</string>
+    <string name="xbox360_key">Xbox 360 executable key</string>
     <string name="import_code">Import game code…</string>
     <!-- a GameCube save (.gci, .gcs, .sav) or memory card file into the game's saves (runtime/save_import.h) -->
     <string name="save_manager">Save Manager</string>
@@ -69,9 +70,9 @@ Install one from your own disc image (ISO, RVZ, WBFS, GCZ, CISO, NFS…) with th
     <string name="credits">RecompArch is a static recompiler for GameCube and Wii games. Much of what makes it work is learned from the Dolphin emulator (dolphin-emu.org), with thanks. No game data or keys are included: everything comes from your own discs.</string>
     <string name="about">About</string>
     <string name="cant_open">Couldn\'t open that file.</string>
-    <string name="wii_key_needed">This Wii game needs the Wii common key</string>
+    <string name="key_needed">This game needs the %1$s</string>
     <string name="choose_key">Choose key file…</string>
-    <string name="wii_key_saved">The Wii common key is saved. Wii games can be installed now.</string>
+    <string name="key_saved">The %1$s is saved. Games that need it can be installed now.</string>
     <string name="code_imported">%1$s\'s game code is in place.</string>
     <string name="share_log">Share log</string>
     <string name="no_log">There is no log yet: it is written when a game is played.</string>
@@ -187,9 +188,10 @@ Install one from your own disc image (ISO, RVZ, WBFS, GCZ, CISO, NFS…) with th
     </string-array>
     <string name="save">Save</string>
     <string name="enter_key">Enter the key…</string>
-    <string name="wii_key_hint">Wii common key (32 hex digits)</string>
+    <string name="key_hint">%1$s (32 hex digits)</string>
     <string name="wii_key_enter">Type or paste the Wii common key from your own Wii, or choose your key file (keys.bin or a text file). Only GameCube games work without it.</string>
-    <string name="wii_key_have">A Wii common key is saved. Enter another one to replace it.</string>
+    <string name="key_have">The %1$s is saved. Enter another one to replace it.</string>
+    <string name="xbox360_key_enter">Type or paste the Xbox 360 executable key, or choose your key file. Games whose program isn\'t encrypted work without it.</string>
     <string name="touch_controls">Touch controls</string>
     <string name="touch_auto">Shown until a controller is used</string>
     <string name="touch_always">Always shown</string>
