@@ -40,7 +40,9 @@ typedef struct Run
 {
     Side a, b;           /* a: compiled code, b: the reference */
     GbrExec* x;
-    uint64_t steps;
+    uint64_t steps;      /* counted from 0100 on: the start-up program is compared too, but isn't the game */
+    bool started;
+    GbrStats before;     /* what ran until then */
     unsigned every;
     bool failed, stop_at_ldbb, done;
     int fault_at;
@@ -126,9 +128,14 @@ static void after_instruction(void* user, int compiled)
 {
     Run* r = user;
     if (r->failed || r->done) return;
-    r->steps++;
     GB_run(r->b.gb);
     GB_gameboy_t *a = r->a.gb, *b = r->b.gb;
+    if (r->started) r->steps++;
+    else if (b->boot_rom_finished)
+    {
+        r->started = true;
+        r->before = *GbrExec_Stats(r->x);
+    }
     if (r->fault_at && r->steps > (uint64_t)r->fault_at && compiled)
     {
         a->registers[GB_REGISTER_DE] ^= 1;
@@ -139,7 +146,7 @@ static void after_instruction(void* user, int compiled)
     else if (a->double_speed_alignment != b->double_speed_alignment || a->div_counter != b->div_counter) fail(r, "the clock");
     else if (memcmp(a->io_registers, b->io_registers, sizeof a->io_registers)) fail(r, "a hardware register");
     else if (a->joyp_accessed != b->joyp_accessed) fail(r, "the note that the buttons were read");
-    else if (r->steps % r->every == 0) compare_state(r);
+    else if (r->started && r->steps % r->every == 0) compare_state(r);
     if (r->stop_at_ldbb && GB_safe_read_memory(b, b->pc) == 0x40) r->done = true;
 }
 
@@ -232,7 +239,14 @@ int main(int argc, char** argv)
             if (r.a.sound != r.b.sound || r.a.samples != r.b.samples) fail(&r, "the sound");
         }
         if (!r.failed && !r.done) compare_state(&r);
-        const GbrStats* s = GbrExec_Stats(r.x);
+        GbrStats ran_all = *GbrExec_Stats(r.x), *s = &ran_all;
+        s->compiled -= r.before.compiled;
+        s->interp_ram -= r.before.interp_ram;
+        s->interp_rom -= r.before.interp_rom;
+        s->interp_event -= r.before.interp_event;
+        s->waiting -= r.before.waiting;
+        /* (a run without any compiled code compares SameBoy with itself: that is no test) */
+        if (!r.failed && !mooneye && !s->compiled) fail(&r, "nothing: no compiled code ran, which");
         const uint64_t all = s->compiled + s->interp_ram + s->interp_rom + s->interp_event;
         if (missed_dir)
         {
