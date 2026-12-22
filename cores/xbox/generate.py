@@ -10,14 +10,16 @@ names another. The toolkit is --toolkit or the XBOXRECOMP_DIR environment variab
 
 Runs the pipeline's steps in order (xboxrecomp docs/GETTING_STARTED.md, steps 2 to 5):
 xbe_parser (section layout), disasm (functions; the recipe's "extra_sections" are swept too:
-the XDK libraries the game links, e.g. D3D and DSOUND), func_id, abi_analysis (calling
-conventions) and recomp (--split 250). The C goes to out/xbox/<game>/gen/ in the repo,
+the XDK libraries the game links, e.g. D3D and DSOUND), abi_analysis (calling conventions) and
+recomp (--split 250). The C goes to out/xbox/<game>/gen/ in the repo,
 which cores/xbox's CMake build picks up; it is the game's own code, so it stays out of the
-repo (out/ is ignored). The pipeline's intermediate files (functions, identified functions, calling
-conventions, summaries) go to <out>/<game>/pipeline/ next to gen/: every step is told where to read
-and write, so nothing lands in the toolkit's own tools/*/output/ folders, and no Python bytecode is
-written into the toolkit either (a packaged build kit stays read-only; a developer's checkout stays
-clean). Needs Python 3.10+ with capstone (pip install capstone).
+repo (out/ is ignored). The toolkit's func_id step isn't run: it sorts functions into kinds
+(library, engine, menu, ...), and all that changes in the C is two comment lines above a function
+(its kind, and a guess at its calling convention). The pipeline's intermediate files (functions,
+calling conventions, summaries) go to <out>/<game>/pipeline/ next to gen/: every step is told where
+to read and write, so nothing lands in the toolkit's own tools/*/output/ folders, and no Python
+bytecode is written into the toolkit either (a packaged build kit stays read-only; a developer's
+checkout stays clean). Needs Python 3.10+ with capstone (pip install capstone).
 """
 import argparse
 import json
@@ -105,9 +107,13 @@ def main():
     # <toolkit>/tools/<step>/output/, which a packaged kit must not be written to, and which
     # would also mix two games' files in one place).
     pipe = os.path.join(out, 'pipeline')
-    d_disasm, d_func_id, d_abi, d_recomp = (os.path.join(pipe, n) for n in ('disasm', 'func_id', 'abi_analysis', 'recomp'))
-    for d in (d_disasm, d_func_id, d_abi, d_recomp):
+    d_disasm, d_abi, d_recomp = (os.path.join(pipe, n) for n in ('disasm', 'abi_analysis', 'recomp'))
+    for d in (d_disasm, d_abi, d_recomp):
         os.makedirs(d, exist_ok=True)
+    # (abi_analysis and recomp want func_id's list: an empty one)
+    kinds = os.path.join(pipe, 'identified_functions.json')
+    with open(kinds, 'w', encoding='utf-8') as f:
+        f.write('[]')
     functions = os.path.join(d_disasm, 'functions.json')
     dump = os.path.join(os.path.dirname(xbe), 'icall_targets.dump')
     if os.path.exists(dump):
@@ -122,10 +128,7 @@ def main():
     if os.path.exists(targets_db):
         disasm += ['--seed-functions', targets_db]
     run(a.toolkit, disasm)
-    run(a.toolkit, ['tools.func_id', work_xbe, '--functions', functions,
-                    '--strings', os.path.join(d_disasm, 'strings.json'),
-                    '--xrefs', os.path.join(d_disasm, 'xrefs.json'), '-o', d_func_id])
-    run(a.toolkit, ['tools.abi_analysis', work_xbe, '--disasm-dir', d_disasm, '--func-id-dir', d_func_id,
+    run(a.toolkit, ['tools.abi_analysis', work_xbe, '--disasm-dir', d_disasm, '--identified', kinds,
                     '--output-dir', d_abi])
     # gen/ is written over in place, not emptied first: the recompiler writes a file only when
     # its content changed (xboxrecomp tools/recomp/translator.py write_if_changed) and removes
@@ -137,7 +140,7 @@ def main():
     # recomp_types.h is still kept: the pipeline never overwrites it.)
     os.makedirs(gen, exist_ok=True)
     recomp = ['tools.recomp', work_xbe, '--all', '--split', '250', '--gen-dir', gen, '-o', d_recomp,
-              '--disasm-dir', d_disasm, '--func-id-dir', d_func_id, '--abi-dir', d_abi]
+              '--disasm-dir', d_disasm, '--identified', kinds, '--abi-dir', d_abi]
     if os.path.exists(sites_db):
         recomp += ['--icall-sites', sites_db]
     run(a.toolkit, recomp)

@@ -54,6 +54,13 @@ touches that layer's hardware:
   EFB stay generic. `RECOMP_NO_MMIO_LOWER=1` while generating (no lowering) or while playing
   (the lowered calls take the generic path).
 
+A native function does its work only when the game's copy is a build it knows. A known build is a
+`CodeShape` (`runtime/cpu/code_shape.h`; `tools/code_shape.py` for naming functions at build time):
+the function's length, which words differ from game to game and in what way (a call's target, half
+of an address, a small-data offset), and a hash of all the rest. The variables and calls the
+native needs are then read from the game's own copy. The sources hold no game code
+(`tools/tests/test_no_game_code.py`).
+
 The scan sees the SDK's register pointers too (GX keeps `__cpReg` / `__peReg` in globals set in
 GXInit), and an unnamed function between two named functions of one library counts as that
 library's (the linker keeps a library together; small helpers such as GXClearGPMetric have
@@ -160,7 +167,7 @@ The memory card layer's EXI library, natively (`runtime/hw/native_exi.cpp`, Dec 
 `EXISelect`, `EXIImm`, `EXIDma`, `EXISync`, `EXIDeselect`. They reach the runtime's EXI devices
 directly, keep their state in the game's own `Ecb[]` and call the game's OS for interrupts. The
 transfer functions are the GameCube SDK's three builds (`native_exi_sdk.inc`, 25 games, checked
-word for word; the first SDK's `Ecb[]` entries are 56 bytes, the later ones 64). EXI accesses a
+by hash; the first SDK's `Ecb[]` entries are 56 bytes, the later ones 64). EXI accesses a
 second: Thousand-Year Door 1,700 to 188, Pikmin 2,400 to 522 (then 234), Melee 2,000 to 212,
 TimeSplitters Future Perfect 2,200 to 228. The first SDK has no `__EXIProbe`: its `EXIProbe` does
 the same check itself (56-byte `Ecb[]` entries, no ID time), natively too (Rogue Leader, Pikmin,
@@ -776,7 +783,7 @@ Plan:
       `RECOMP_TRACE_REG=<address>` / `RECOMP_TRACE_REGPAGE=<address >> 12>` (hw/mmio.cpp) logs
       which game code reads or writes a register (or a 4 KB page of them) and how often.
       `GXGetFifoPtrs` (a FIFO's read and write pointers, which Spider-Man 2, Timesplitters and
-      Star Fox Adventures poll until the GPU has drained it) the same way: checked word for word
+      Star Fox Adventures poll until the GPU has drained it) the same way: checked by hash
       against the SDK's code (the same in every game seen but for four small-data offsets) and
       kept the game's own otherwise. Command processor reads in a 45 s boot with it: Spider-Man 2
       about 462,000 to 1,840, Timesplitters 3.2 million to 2,086, Call of Duty 2 13,700 to 749.
@@ -787,7 +794,7 @@ Plan:
       The pixel engine's token and draw-done interrupt handlers run natively in the native
       dispatcher (`audio/native_irq.cpp` `KnownPeHandler`, Dec 13 2026): the SDK's two handlers
       in the older and newer GameCube builds and the Wii build (37 of the hub's games), checked
-      word for word, the callbacks still the
+      by hash, the callbacks still the
       game's, DrawDone and the waiting threads (`GXWaitDrawDone`) set and woken as the SDK does.
       Pixel engine register accesses in play: none left (only GXInit's setup).
       The FIFO functions followed (Dec 13 2026, `native_gx.cpp`): breakpoints,

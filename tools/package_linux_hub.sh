@@ -17,7 +17,7 @@
 # still makes an AppImage of a one-game program.)
 #
 # Usage:
-#   tools/package_linux_hub.sh [-v version] [-c shader cache dir] [-p python3.14+] [-o out dir] [-s]
+#   tools/package_linux_hub.sh [-v version] [-c shader cache dir] [-p python3.14+] [-o out dir] [-s] [-u]
 #     -v  version string (default: $RECOMP_VERSION, else git describe)
 #     -c  a shader cache to ship (*.cso + *_keys.bin), normally the Windows package's
 #         shadercache/ (DXBC from Microsoft's compiler, used by DXVK the same way); without
@@ -26,15 +26,17 @@
 #         (default python3)
 #     -o  where the folder and the .tar.xz go (default dist/publish-linux)
 #     -s  skip the build (use build/pub-hub-linux as it is)
+#     -u  upload the program's debug files to the project's Sentry (tools/sentry_symbols.py); without
+#         it nothing is uploaded
 #   tools/package_linux_hub.sh -h      this text
 # Needs the packages of docs/linux.md (Building).
 set -euo pipefail
 root=$(cd "$(dirname "$0")/.." && pwd)
-version="${RECOMP_VERSION:-}" cache="" python=python3 outdir=$root/dist/publish-linux skipBuild=0
-while getopts "v:c:p:o:sh" o; do
+version="${RECOMP_VERSION:-}" cache="" python=python3 outdir=$root/dist/publish-linux skipBuild=0 upload=0
+while getopts "v:c:p:o:suh" o; do
     case $o in
-        v) version=$OPTARG ;; c) cache=$OPTARG ;; p) python=$OPTARG ;; o) outdir=$OPTARG ;; s) skipBuild=1 ;;
-        h) sed -n '2,29p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
+        v) version=$OPTARG ;; c) cache=$OPTARG ;; p) python=$OPTARG ;; o) outdir=$OPTARG ;; s) skipBuild=1 ;; u) upload=1 ;;
+        h) sed -n '2,31p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
         *) exit 2 ;;
     esac
 done
@@ -90,8 +92,10 @@ mkdir -p "$dist/licenses" "$dist/shadercache" "$dist/games"
 cp "$out/RecompArch" "$out/RecompArch-Updater" "$dist/"   # (the updater: runtime/ui/updater.h)
 strip --strip-debug "$dist/RecompArch" "$dist/RecompArch-Updater"
 # the unstripped program's debug info to Sentry, for the crash reports players send of this
-# build (tools/sentry_symbols.py; skipped without sentry-cli and a token)
-"$python" "$root/tools/sentry_symbols.py" "$out/RecompArch" || echo "Warning: the debug files weren't uploaded to Sentry" >&2
+# build (tools/sentry_symbols.py; skipped without sentry-cli and a token), only when asked (-u)
+if [ $upload = 1 ]; then
+    "$python" "$root/tools/sentry_symbols.py" "$out/RecompArch" || echo "Warning: the debug files weren't uploaded to Sentry" >&2
+fi
 cp -L "$out/libSDL3.so.0" "$out/libdxvk_d3d11.so.0" "$out/libdxvk_dxgi.so.0" "$dist/"
 # webcam body tracking (batch 14; cmake/pose.cmake): ONNX Runtime and the pose models in pose/,
 # loaded only when a game's Kinect input is Webcam (their licences: out/licenses, below)

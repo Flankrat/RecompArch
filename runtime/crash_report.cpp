@@ -4,6 +4,7 @@
 #include "app_info.h"
 #include "game.h"
 #include "log.h"
+#include "minidump_private.h"
 #include "version.h"
 #include "cpu/cpu.h"
 #include "cpu/game_build.h"
@@ -215,8 +216,11 @@ static std::string ReportText(const char* kind, const std::string& what, const s
     r += "\nFiles in this folder:\n  report.txt   this summary\n";
     r += std::format("  {}.log  the program's log{}\n", AppInfo::kName, log.empty() ? " (none)" : "");
     r += "  config.ini   the settings\n" + extraFiles;
-    r += "Nothing here contains game data; paths under your user folder are shown as ~ (except in\n"
-         "minidump.dmp, which lists the program's files where they are).\n";
+    r += "Nothing here contains game data; paths under your user folder are shown as ~.\n";
+    if (extraFiles.find("minidump.dmp") != std::string::npos)
+        r += "(minidump.dmp names files without their folders, Windows' own excepted. The threads' stacks in\n"
+             "it are copied as they were: your user folder and name are blanked there too, but a cut-off\n"
+             "piece of them can remain.)\n";
     if (fs::exists(s_userDir / "hang_dump"))
         r += "Not included: hang_dump/ next to the program holds the game's memory (game data, keep it\n"
              "private: only for the person debugging this on their own copy of the game).\n";
@@ -407,7 +411,7 @@ fs::path CrashReport_Write(const char* kind, const std::string& what, void* exce
     std::string extra;
     if (exceptionInfo && Platform_WriteMiniDump(dir / "minidump.dmp", exceptionInfo))
         extra = "  minidump.dmp the program's threads, their stacks and registers at the crash, and the\n"
-                "               loaded modules with their paths (no other memory: no game data)\n";
+                "               names of the loaded files (no other memory: no game data)\n";
     std::string log = ReadFile(LogPath());
     // a player's report: not another game's log (LogOfOtherGame)
     bool isReport = std::string(kind) == "report";
@@ -472,6 +476,12 @@ fs::path CrashReport_Write(const char* kind, const std::string& what, void* exce
                  "               we need to add it)\n";
     }
     WriteFile(dir / "report.txt", ReportText(kind, what, log, true, extra));
+    // the account's name and paths out of the minidump: last, so that a program in a bad way has
+    // everything else written by now (sending does it again, and leaves the file out if it can't:
+    // report_send.cpp)
+    if (std::error_code ec; fs::exists(dir / "minidump.dmp", ec))
+        if (std::string why; !Minidump_MakePrivateFile(dir / "minidump.dmp", PrivateNames_Here(), why))
+            LOG_WARN("crash report: paths couldn't be taken out of minidump.dmp ({}): it won't be sent", why);
     LOG_INFO("crash report saved to {}", Private(dir.string()));
     return dir;
 }
