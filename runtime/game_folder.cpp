@@ -54,9 +54,14 @@ fs::path GameFolder_ConsoleSettings(const char* console)
     return Platform_UserDir() / "consoles" / (std::string(console) + ".ini");
 }
 
+static std::string s_settingsConsole;
+
+const char* GameFolder_SettingsConsole() { return s_settingsConsole.c_str(); }
+
 void GameFolder_UseSettings(const GameInfo& game)
 {
     if (!GameFolder_PerGame()) return;
+    s_settingsConsole = game.console ? game.console : "";
     fs::path dir = GameFolder_Of(game);
     std::error_code ec;
     fs::create_directories(dir, ec);

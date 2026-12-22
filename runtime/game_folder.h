@@ -41,6 +41,8 @@ std::filesystem::path GameFolder_ConsoleSettings(const char* console);
 // settings), its console's file and the game's own config.ini on top, each holding only what differs
 // (config.h Config_UseLayered). Called whenever a game is picked.
 void GameFolder_UseSettings(const GameInfo& game);
+// The console (its id, "gc") of the game whose settings were last taken into use that way; "": none yet
+const char* GameFolder_SettingsConsole();
 // A game's settings as it would play with them (the global settings, its console's and its own
 // config.ini on top), without making them the ones in use: what its build needs to know (fully native,
 // recompiled sound). The one-game program: the settings in use.
