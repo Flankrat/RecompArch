@@ -3209,6 +3209,7 @@ bool Launcher_Run(std::string& dataDir, const std::string& isoPath, const fs::pa
         {
             EmbedView_End();   // (its shared textures and block)
             OfferGameReport(st, gameStarted);
+            if (UiRom()) Check(st);   // (it may have noted code to build in: cpu/rom_build.h)
             // started by --play: closed with the game, unless it wrote a crash report (the
             // hub stays open with it, for the player to send or not)
             if (s_quitWhenGameEnds && !st.reportsOpen) s_quit = true;

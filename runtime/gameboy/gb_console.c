@@ -16,6 +16,7 @@ struct GbConsole
     size_t sound_count, sound_room, sound_given;
     double rumble;
     GbModel model;
+    RetroCounts before;   /* what ran in the start-up program: not the game's */
 };
 
 static void boot_rom(GB_gameboy_t* gb, GB_boot_rom_t type)
@@ -81,10 +82,16 @@ uint8_t gb_console_peek(GbConsole* g, uint16_t address) { return GB_safe_read_me
  * (gb_family loads it after this). */
 static void start(GbConsole* g)
 {
+    const GbrStats was = *GbrExec_Stats(g->x);
     for (int i = 0; i < 2000000 && !g->gb->boot_rom_finished; i++) GbrExec_Run(g->x, 1);
     if (g->model == GB_CONSOLE_COLOR) g->gb->io_registers[GB_IO_DMA] = 0;   /* (gb_start.c) */
     memset(g->pixels, 0xFF, sizeof g->pixels);
     g->sound_count = g->sound_given = 0;
+    const GbrStats* s = GbrExec_Stats(g->x);
+    g->before.compiled += s->compiled - was.compiled;
+    g->before.missed_rom += s->interp_rom - was.interp_rom;
+    g->before.missed_ram += s->interp_ram - was.interp_ram;
+    g->before.events += s->interp_event - was.interp_event;
 }
 
 GbConsole* gb_console_new(const uint8_t* rom, size_t size, const GbrGame* code, GbModel model, const char** why)
@@ -199,6 +206,8 @@ uint64_t gb_console_save_mark(const GbConsole* g)
 RetroCounts gb_console_counts(const GbConsole* g)
 {
     const GbrStats* s = GbrExec_Stats(g->x);
-    return (RetroCounts){ s->compiled, s->interp_rom, s->interp_ram, s->interp_event };
+    const RetroCounts* b = &g->before;
+    return (RetroCounts){ s->compiled - b->compiled, s->interp_rom - b->missed_rom, s->interp_ram - b->missed_ram,
+                          s->interp_event - b->events };
 }
 RetroCode* gb_console_code(GbConsole* g) { return GbrExec_Code(g->x); }

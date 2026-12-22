@@ -44,8 +44,8 @@ bool IsGameBoyColor(const uint8_t* rom, size_t size, std::string& title)
 
 constexpr RomConsole kConsoles[] = {
 #ifndef __ANDROID__   // (the app can't play them yet)
-    { "gb", "Game Boy", "core_gb", "gb", "GB", ".gb .gbc", { 0.62f, 0.70f, 0.30f }, IsGameBoy },
-    { "gbc", "Game Boy Color", "core_gb", "gb", "GBC", ".gb .gbc", { 0.80f, 0.45f, 0.75f }, IsGameBoyColor },
+    { "gb", "Game Boy", "core_gb", "gb", "GB", ".gb .gbc", 1, { 0.62f, 0.70f, 0.30f }, IsGameBoy },
+    { "gbc", "Game Boy Color", "core_gb", "gb", "GBC", ".gb .gbc", 1, { 0.80f, 0.45f, 0.75f }, IsGameBoyColor },
 #endif
     {},
 };

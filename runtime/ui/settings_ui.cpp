@@ -1035,11 +1035,17 @@ void DrawControlsPane(SettingsHost host)
         // (its console family reads four Xbox controllers from this program's mappings:
         // family/family_host.cpp RaHost.pad, input/xbox_mapping.h)
         ImGui::Spacing();
-        if (const RomConsole* rom = UiRom())
-            ImGui::TextDisabled("Player 1's PC controller plays the %s: the D-pad or left stick, A or B for A, X or Y for B. It can have its", rom->name);
+        const RomConsole* rom = UiRom();
+        if (rom)
+        {
+            ImGui::TextDisabled("Player 1's PC controller: the D-pad or left stick moves, A or B is A, X or Y is B.");
+            ImGui::TextDisabled("Another mapping (or the keyboard): Options > Controllers > Xbox Controllers, port 1.");
+        }
         else
-        ImGui::TextDisabled("Each player's PC controller is that player's Xbox controller, as it is. A port can have its");
-        ImGui::TextDisabled("own mapping (any controller, the keyboard) in Options > Controllers > Xbox Controllers.");
+        {
+            ImGui::TextDisabled("Each player's PC controller is that player's Xbox controller, as it is. A port can have its");
+            ImGui::TextDisabled("own mapping (any controller, the keyboard) in Options > Controllers > Xbox Controllers.");
+        }
         // a Kinect game played without a sensor (batch 9): which Xbox control makes which body
         // action, so each can be put on any key or controller through those mappings
         const GameInfo* g = Game_Current();
@@ -1125,7 +1131,7 @@ void DrawControlsPane(SettingsHost host)
         {
             ImGui::SeparatorText("Controller profiles for this game");
             ImGui::TextDisabled("A profile saved in Options > Controllers that this game uses instead of the port's own mapping.");
-            for (int i = 0; i < 4; i++)
+            for (int i = 0, pads = rom ? rom->pads : 4; i < pads; i++)
             {
                 ImGui::PushID(300 + i);
                 ProfileCombo(host, std::format("Player {} Xbox controller", i + 1).c_str(), XboxPad_Kind(), i, c.xboxProfile[i]);

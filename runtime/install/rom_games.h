@@ -33,6 +33,7 @@ struct RomConsole
     const char* family;       // that family's id, its settings' section: "gb"
     const char* idPrefix;     // "GB" (an ID is this and 8 digits, so its length tells "GB" from "GBC")
     const char* extensions;   // ".gb .gbc"
+    int pads;                 // how many controllers it takes
     float color[3];           // its badge in the game list
     // whether the file is one of its games; headerTitle: the name inside it ("" if none)
     bool (*recognise)(const uint8_t* rom, size_t size, std::string& headerTitle);
