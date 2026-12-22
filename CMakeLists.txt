@@ -976,6 +976,19 @@ if(WIN32 OR LINUX)
                                                        RUNTIME_OUTPUT_DIRECTORY_RELEASE ${RECOMP_OUT_DIR})
 endif()
 
+# recomparch_stack_test (Windows only): a thread or game fiber that runs out of stack still gets its
+# crash handler, and a big unprobed frame just works (runtime/platform/win32/stack_reserve.h)
+if(WIN32)
+    add_executable(recomparch_stack_test tools/stack_test/main.cpp runtime/platform/win32/fiber.cpp
+                                         runtime/platform/win32/stack_reserve.cpp runtime/platform/win32/host_info.cpp)
+    target_include_directories(recomparch_stack_test PRIVATE runtime)
+    target_compile_options(recomparch_stack_test PRIVATE /EHsc /utf-8 /std:c++latest)
+    target_compile_definitions(recomparch_stack_test PRIVATE NOMINMAX WIN32_LEAN_AND_MEAN _CRT_SECURE_NO_WARNINGS)
+    set_target_properties(recomparch_stack_test PROPERTIES RUNTIME_OUTPUT_DIRECTORY ${RECOMP_OUT_DIR}
+                                                  RUNTIME_OUTPUT_DIRECTORY_RELWITHDEBINFO ${RECOMP_OUT_DIR}
+                                                  RUNTIME_OUTPUT_DIRECTORY_RELEASE ${RECOMP_OUT_DIR})
+endif()
+
 # recomparch_cng_test (Windows only): the SHA-1 / MD5 wrappers' failure paths with the CNG hash calls
 # replaced by ones that fail on demand (tools/platform_test/cng_*). The two wrappers are compiled through
 # one-line files that include cng_fault.h first, so the replacement applies to this test's copy only.
