@@ -2,7 +2,8 @@
 """Tests for tools/arm/thumb2.py, the Thumb-2 decoder.
 
 SAMPLES has one or more encodings of every operation, with the text LLVM's disassembler gives them:
-the decoder's answer, written out by text() below, must read the same. When llvm-mc is on the
+thumb2.spelling()'s answer, written out by text() below, must read the same. What the
+instructions do, and that decode() gives them their right meaning, is tested by test_arm_v7.py. When llvm-mc is on the
 machine, LiveTest also compares thousands of random words with it; it is skipped otherwise.
 
   python -m unittest discover -s tools/tests      (from the repo root)
@@ -15,9 +16,9 @@ import subprocess
 import sys
 import unittest
 
-sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), 'arm'))
-import thumb2   # noqa: E402
-from thumb2 import ItState, decode, expand_imm, is_wide   # noqa: E402
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+from arm import flow, isa, thumb2   # noqa: E402
+from arm.thumb2 import decode, expand_imm, is_wide, spelling   # noqa: E402
 
 REGS = 'r0 r1 r2 r3 r4 r5 r6 r7 r8 r9 r10 r11 r12 sp lr pc'.split()
 CONDS = 'eq ne hs lo mi pl vs vc hi ls ge lt gt le al'.split()
@@ -422,7 +423,7 @@ class SampleTest(unittest.TestCase):
         seen = set()
         for line in SAMPLES.strip().splitlines():
             code, want = line.split('  ', 1)
-            insn = decode(*(int(piece, 16) for piece in code.split()))
+            insn = spelling(*(int(piece, 16) for piece in code.split()))
             self.assertIsNotNone(insn, line)
             self.assertEqual(text(insn), want, line)
             self.assertEqual(insn.size, 4)
@@ -440,21 +441,21 @@ class SampleTest(unittest.TestCase):
                        (0xE8BD, 0x2010),        # pops sp from a list
                        (0xF851, 0x1B04),        # loads r1 and moves r1
                        (0xFB90, 0xF1F1)):       # SDIV: not on the Vita's processor
-            self.assertIsNone(decode(*pieces), '%04X %04X' % pieces)
-        self.assertEqual(decode(0xFB90, 0xF1F1, thumb2.V7A | {thumb2.DIV}).op, 'SDIV')
+            self.assertIsNone(spelling(*pieces), '%04X %04X' % pieces)
+        self.assertEqual(spelling(0xFB90, 0xF1F1, isa.V7A | {thumb2.DIV}).op, 'SDIV')
 
     def test_older_thumb_is_left_to_the_base(self):
         for hw1 in (0x4770, 0xB510, 0x2001, 0x6808, 0xD0FE, 0xE7FE, 0xDF01):     # bx lr, push, movs, ldr, beq, b, svc
             self.assertIsNone(decode(hw1))
 
     def test_not_on_older_processors(self):
-        for pieces in ((0xF04F, 0x30FF), (0xBF08, 0), (0xB100, 0), (0xB200, 0)):
+        for pieces in ((0xF04F, 0x30FF), (0xBF08, 0), (0xB100, 0)):
             self.assertIsNone(decode(*pieces, arch=frozenset()))
 
     def test_floating_point_is_recognised(self):
         for pieces, ext in (((0xEE30, 0x0A20), 'vfp'), ((0xEF00, 0x0840), 'neon'), ((0xF920, 0x078F), 'neon'),
                             ((0xEE1D, 0x0F70), 'cp15'), ((0xED2D, 0x8B02), 'vfp')):
-            self.assertEqual(decode(*pieces).ext, ext)
+            self.assertEqual(spelling(*pieces).ext, ext)
 
 
 class ImmediateTest(unittest.TestCase):
@@ -475,25 +476,12 @@ class ImmediateTest(unittest.TestCase):
 
 
 class ItTest(unittest.TestCase):
-    def conds(self, *pieces):
-        state, out = ItState(), []
-        for hw1 in pieces:
-            out.append(state.cond)
-            state = state.after(decode(hw1))
-        return out
-
-    def test_block(self):
-        # ITE EQ: the next runs on equal, the one after on not equal, then all is unconditional again
-        self.assertEqual(self.conds(0xBF0C, 0x2001, 0x2000, 0x4770), [14, 0, 1, 14])
-        # ITTEE GT: greater, greater, not greater, not greater
-        self.assertEqual(self.conds(0xBFC7, 0, 0, 0, 0, 0), [14, 12, 12, 13, 13, 14])
-
     def test_all_forms(self):
         for low in range(1, 256):
             first, mask = low >> 4, low & 15
             if not mask:
                 continue
-            insn = decode(0xBF00 | low)
+            insn = spelling(0xBF00 | low)
             count = 4 - [mask >> n & 1 for n in range(4)].index(1)
             if first == 15 or (first == 14 and count > 1 and mask >> (5 - count) != 0):
                 self.assertIsNone(insn)
@@ -503,10 +491,44 @@ class ItTest(unittest.TestCase):
             for n, cond in enumerate(insn.it[1:]):
                 self.assertEqual(cond, first & 14 | mask >> (3 - n) & 1)
 
-    def test_last(self):
-        state = ItState().after(decode(0xBF08))
-        self.assertTrue(state.last)
-        self.assertFalse(ItState().last)
+    def walk(self, *pieces):
+        data = b''.join(p.to_bytes(2, 'little') for p in pieces)
+        image = flow.Image([flow.Segment(0x1000, data, code=True)])
+        return flow.Finder(image, isa.V7A).walk(0x1000, True)
+
+    def test_the_walker_hands_the_conditions_out(self):
+        # ITE EQ; moveq r0,#1; movne r0,#0; adds r0,r0,#1; bx lr
+        f = self.walk(0xBF0C, 0x2001, 0x2000, 0x1C40, 0x4770)
+        self.assertEqual([(i.op, i.cond, i.sets_flags) for _, i in sorted(f.code.items())],
+                         [('IT', 14, False), ('MOV', 0, False), ('MOV', 1, False), ('ADD', 14, True), ('BX', 14, False)])
+        self.assertFalse(f.bad)
+
+    def test_compares_and_wide_ones_still_set_flags(self):
+        # ITTT GT; cmpgt r1,#0; addsgt.w r0,r1,r2; bxgt lr; movs r0,#0; bx lr
+        f = self.walk(0xBFC2, 0x2900, 0xEB11, 0x0002, 0x4770, 0x2000, 0x4770)
+        self.assertEqual([(i.op, i.cond, i.sets_flags) for _, i in sorted(f.code.items())],
+                         [('IT', 14, False), ('CMP', 12, True), ('ADD', 12, True), ('BX', 12, False), ('MOV', 14, True), ('BX', 14, False)])
+
+    def test_jump_on_zero_goes_both_ways(self):
+        f = self.walk(0xB108, 0x2001, 0x4770, 0x4770)       # cbz r0, +2
+        self.assertEqual(sorted(f.code), [0x1000, 0x1002, 0x1004, 0x1006])
+        self.assertEqual(f.next(0x1000), 0x1002)
+
+    def test_table_of_bytes(self):
+        # cmp r0,#2; bhi end; tbb [pc,r0]; .byte 2,3,2,0; bx lr; movs r0,#1; end: bx lr
+        f = self.walk(0x2802, 0xD805, 0xE8DF, 0xF000, 0x0302, 0x0002, 0x4770, 0x2001, 0x4770)
+        self.assertEqual(f.tables, {0x1004: [0x100C, 0x100E]})
+        self.assertFalse(f.bad or f.unknown)
+
+    def test_table_behind_a_conditional_return(self):
+        # cmp r1,#1; it hi; bxhi lr; tbb [pc,r1]; .byte 1,2; bx lr; bx lr
+        f = self.walk(0x2901, 0xBF88, 0x4770, 0xE8DF, 0xF001, 0x0201, 0x4770, 0x4770)
+        self.assertEqual(f.tables, {0x1006: [0x100C, 0x100E]})
+
+    def test_table_by_a_copy_of_the_compared_register(self):
+        # mov r1,r0; str r1,[sp,#4]; cmp r0,#1; bhi end; ldr r1,[sp,#4]; tbb [pc,r1]; .byte 1,2; bx lr; end: bx lr
+        f = self.walk(0x4601, 0x9101, 0x2801, 0xD805, 0x9901, 0xE8DF, 0xF001, 0x0201, 0x4770, 0x4770)
+        self.assertEqual(f.tables, {0x100A: [0x1010, 0x1012]})
 
 
 class RegisterTest(unittest.TestCase):
@@ -559,12 +581,12 @@ class LiveTest(unittest.TestCase):
             word = rng.choice((0xE800, 0xF000, 0xF800)) << 16 | rng.getrandbits(27)
             if rng.random() < .4:
                 word |= 0xF000
-            insn = decode(word >> 16, word & 0xFFFF)
+            insn = spelling(word >> 16, word & 0xFFFF)
             if not (insn and insn.ext):
                 words.append(word)
         compared = 0
         for word, theirs in zip(words, self.disassemble(words)):
-            insn = decode(word >> 16, word & 0xFFFF)
+            insn = spelling(word >> 16, word & 0xFFFF)
             if theirs is None:
                 self.assertIsNone(insn, f'{word:08X}')
             elif insn and insn.op not in ('DSB', 'DMB', 'ISB', 'NOP'):      # LLVM names their numbers

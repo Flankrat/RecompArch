@@ -4,18 +4,19 @@
 Shared by every console with an ARM processor. This file knows ARMv4T, the version all of them
 have; what later versions added comes from extension files that are asked first:
 
-  v5te.py     ARMv5TE       v6k.py   ARMv6K, VFPv2       thumb2.py   ARMv7's Thumb-2
+  v5te.py     ARMv5TE       v6k.py      ARMv6K, VFPv2
+  v7a.py      ARMv7-A, VFPv3, NEON (neon.py)       thumb2.py   ARMv7's Thumb-2
 
   decode(word, thumb, arch)                        one word (ARM) or halfword (Thumb) -> Insn, or
                                                    None when it is no instruction on that version
   decode_at(read16, read32, address, thumb, arch)  the instruction at an address, whatever its
                                                    length: joins the two halves of a Thumb BL
 
-`arch` is an open set of features (V4, V4T, V5TE, V6K below), so a new version is a few more names,
+`arch` is an open set of features (V4, V4T, V5TE, V6K, V7A below), so a new version is a few more names,
 not a new table. An instruction has one `op` per meaning: Thumb's ADDS r0,#1 and ARM's ADDS
 r0,r0,#1 are the same op with the same fields. No console, no memory map and no timing in here.
 
-  python tools/arm/isa.py [--arch v4|v4t|v5te|v6k] [--thumb] <hex word> ...
+  python tools/arm/isa.py [--arch v4|v4t|v5te|v6k|v7a] [--thumb] <hex word> ...
 """
 import argparse
 import importlib
@@ -31,7 +32,8 @@ V4 = frozenset({'V4'})                      # ARM state only
 V4T = V4 | {'THUMB'}
 V5TE = V4T | {'V5', 'BLX', 'CLZ', 'DSP', 'LDRD', 'PLD', 'BKPT'}
 V6K = V5TE | {'V6', 'SIMD', 'EXCL', 'HINTS', 'VFP2', 'UNALIGNED'}
-ARCHES = {'v4': V4, 'v4t': V4T, 'v5te': V5TE, 'v6k': V6K}
+V7A = V6K | {'V7', 'THUMB2', 'VFP3', 'NEON'}     # (no divide: that came with later processors, feature 'DIV')
+ARCHES = {'v4': V4, 'v4t': V4T, 'v5te': V5TE, 'v6k': V6K, 'v7a': V7A}
 
 ALWAYS = 14
 SP, LR, PC = 13, 14, 15
@@ -86,8 +88,10 @@ class Insn:
         """The registers it reads, as a bit mask."""
         m = _mask(self.rn, self.rm, self.rs, self.ra)
         if self.mem and self.mem.store and self.op not in ('SWP', 'SWPB'):
-            m |= self.reglist if self.reglist is not None else _mask(self.rd, self.rt2)
-        if self.op in ('UMLAL', 'SMLAL'):
+            m |= self.reglist if self.reglist is not None else _mask(None if self.mem.exclusive else self.rd, self.rt2)
+        if self.op in ('MOVT', 'BFI', 'BFC'):
+            m |= _mask(self.rd)
+        if self.op in ('UMLAL', 'SMLAL', 'UMAAL', 'DUALMULL'):
             m |= _mask(self.rd, self.rt2)
         if self.op == 'BL_SUFFIX':
             m |= _mask(LR)
@@ -100,7 +104,7 @@ class Insn:
         if self.mem:
             if not self.mem.store:
                 m = self.reglist if self.reglist is not None else _mask(self.rd, self.rt2)
-            elif self.op in ('SWP', 'SWPB'):
+            elif self.op in ('SWP', 'SWPB') or self.mem.exclusive:
                 m = _mask(self.rd)
             if self.mem.writeback:
                 m |= _mask(self.rn)
@@ -121,9 +125,10 @@ def _mask(*registers):
     return m
 
 
-DATA_OPS = ('AND', 'EOR', 'SUB', 'RSB', 'ADD', 'ADC', 'SBC', 'RSC', 'TST', 'TEQ', 'CMP', 'CMN', 'ORR', 'MOV', 'BIC', 'MVN')
+DATA_OPS = ('AND', 'EOR', 'SUB', 'RSB', 'ADD', 'ADC', 'SBC', 'RSC', 'TST', 'TEQ', 'CMP', 'CMN', 'ORR', 'MOV', 'BIC', 'MVN',
+            'ORN')      # (Thumb-2 only; the first sixteen stand in the order of their ARM encoding)
 COMPARES = ('TST', 'TEQ', 'CMP', 'CMN')
-LOGICAL = ('AND', 'EOR', 'TST', 'TEQ', 'ORR', 'MOV', 'BIC', 'MVN')   # C comes from the shifter, V stays
+LOGICAL = ('AND', 'EOR', 'TST', 'TEQ', 'ORR', 'MOV', 'BIC', 'MVN', 'ORN')   # C comes from the shifter, V stays
 SHIFTS = ('lsl', 'lsr', 'asr', 'ror')
 
 
@@ -398,7 +403,7 @@ def _decode_thumb(h, arch):
 # ----------------------------------------------------------------------------------- everything
 
 # (feature, module, its decode function): asked in this order, before this file's own tables
-_EXTENSIONS = (('V6', 'v6k', 'decode_v6k'), ('V5', 'v5te', 'decode_v5te'))
+_EXTENSIONS = (('V7', 'v7a', 'decode_v7a'), ('V6', 'v6k', 'decode_v6k'), ('V5', 'v5te', 'decode_v5te'))
 _loaded = {}
 
 
@@ -433,7 +438,7 @@ def decode_at(read16, read32, address, thumb, arch=V4T):
         return None
     if 'THUMB2' in arch:
         insn = extension('thumb2').decode(first, read16(address + 2) or 0, arch)
-        if insn is not None:
+        if insn is not None or first >= 0xE800:     # (the first half of a two-piece instruction, whatever it is)
             return insn
     insn = decode(first, True, arch)
     if insn is None or insn.op != 'BL_PREFIX':
@@ -470,6 +475,11 @@ def with_condition(insn, cond, sets_flags=None):
     """The same instruction under a condition that isn't in its own bits, for a walker that knows of
     one (Thumb-2's IT); it may also take the flag setting away."""
     return replace(insn, cond=cond, **({} if sets_flags is None else {'sets_flags': sets_flags}))
+
+
+def conditional(insn):
+    """Whether it may also do nothing: a condition of its own (or IT's), or Thumb-2's jump on a register being 0"""
+    return insn.cond != ALWAYS or insn.op in ('CBZ', 'CBNZ')
 
 
 def main():

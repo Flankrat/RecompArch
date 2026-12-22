@@ -3,27 +3,23 @@
 
 Thumb code is a stream of 16-bit pieces. ARMv7 (PlayStation Vita) adds instructions made of TWO
 pieces, which give Thumb nearly everything the 32-bit ARM instructions can do, and a few new
-16-bit ones. This file only DECODES them: bytes in, a description (Insn) out. Most have the same
-meaning as an ARM instruction, so they carry the same `op` name and share its meaning; new
-meanings (BFI, UBFX, MOVW, TBB, CBZ, IT...) have names of their own.
+16-bit ones.
 
-    decode(hw1, hw2, arch=V7A) -> Insn or None
+    decode(hw1, hw2, arch) -> isa.Insn or None
         None means "not mine": a 16-bit instruction older Thumb already had, something undefined, an
         encoding the ARM manual calls UNPREDICTABLE, or one only an operating system may use.
     is_wide(hw1) -> bool      whether hw1 is the first half of a two-piece instruction
 
 One wrong length puts every later instruction out of step, so is_wide() is the most important line.
 
+It works in two steps. spelling() takes the bits apart and names the instruction as ARM's manual does
+(LDRSB, SMLABT, UXTAH...). share() turns that into the shared front end's instruction: plain data,
+memory and jump instructions directly; everything else is written as the ARM word with the same
+meaning and decoded by v7a.py, v6k.py or v5te.py, so that no meaning exists twice.
+
 IT blocks: `IT` makes the next one to four instructions conditional, though their own bits don't say
-so. The condition is part of where the code is. ItState carries it along:
-
-    it = ItState()
-    for each instruction:
-        cond = it.cond                  # 14 (always) outside a block
-        it = it.after(insn)
-
-Floating point and NEON (`ext` = 'vfp', 'neon', 'cp15', 'cp') are recognised, so lengths stay right
-and the code finder can walk past them, but not taken apart here.
+so. The condition is part of where the code is: `insn.it` lists the conditions, and flow.py's walker
+hands them out with isa.with_condition(). In a block, 16-bit data instructions don't set flags.
 
 Written from the published ARM Architecture Reference Manual (ARMv7-A), checked against LLVM's
 disassembler (tools/tests/test_arm_thumb2.py). No code comes from an emulator.
@@ -31,66 +27,21 @@ disassembler (tools/tests/test_arm_thumb2.py). No code comes from an emulator.
     python tools/arm/thumb2.py F04F 30FF      decodes one instruction
 """
 import argparse
-from dataclasses import dataclass
+import os
+import sys
+from dataclasses import replace
 
-V7A = frozenset({'THUMB2', 'HINTS', 'V6THUMB'})
+if __name__ == '__main__':
+    sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+from arm import isa  # noqa: E402
+from arm.isa import Insn, Mem  # noqa: E402
+
 DIV = 'DIV'     # SDIV/UDIV: not on the Cortex-A9 (the Vita), there on later ARMv7 processors
 
 ALWAYS = 14
 SP, LR, PC = 13, 14, 15
 _BAD = (SP, PC)
 SHIFTS = ('lsl', 'lsr', 'asr', 'ror', 'rrx')
-
-
-@dataclass(frozen=True)
-class Mem:
-    """A memory access: bytes per item, sign extension, count of registers, how the address moves."""
-    size: int
-    store: bool = False
-    signed: bool = False
-    count: int = 1
-    add: bool = True            # the offset is added (else subtracted)
-    index: bool = True          # offset applied before the access (else after)
-    writeback: bool = False
-    exclusive: bool = False
-    user: bool = False          # LDRT and kin: as unprivileged code; plain in user mode
-
-
-@dataclass(frozen=True)
-class Insn:
-    """One decoded instruction. Field names follow the shared front end's Insn."""
-    op: str
-    size: int                   # bytes: 2 or 4
-    rd: int = None
-    rn: int = None
-    rm: int = None
-    rs: int = None              # a register-given shift amount
-    ra: int = None              # the register an MLA-type instruction adds
-    rt2: int = None             # second data register (LDRD, STRD, the high half of a long multiply)
-    imm: int = None
-    shift: tuple = None         # (kind, amount) applied to rm
-    reglist: int = None
-    lsb: int = None
-    width: int = None
-    cond: int = ALWAYS          # only B<cond> has one of its own; IT conditions come from ItState
-    sets_flags: bool = False
-    mem: Mem = None
-    flow: str = None            # jump, call, callx (call, switch to ARM), computed, table
-    target: int = None          # distance from the instruction's address + 4 (callx: that, rounded down to 4)
-    carry: int = None           # the carry a flag-setting logical takes from its immediate, or None
-    ext: str = None             # 'vfp', 'neon', 'cp15', 'cp': recognised, not decoded here
-    it: tuple = None            # IT: the conditions of the instructions it covers
-    word: int = 0
-
-    @property
-    def reads(self):
-        """Mask of the registers the instruction reads."""
-        return _reads(self)
-
-    @property
-    def writes(self):
-        """Mask of the registers the instruction writes."""
-        return _writes(self)
 
 
 def is_wide(hw1):
@@ -125,28 +76,6 @@ def _sx(value, bits):
     return value - (1 << bits) if value >> (bits - 1) & 1 else value
 
 
-class ItState:
-    """Where we are inside an IT block (immutable)."""
-    __slots__ = ('left',)
-
-    def __init__(self, left=()):
-        self.left = left
-
-    @property
-    def cond(self):
-        return self.left[0] if self.left else ALWAYS
-
-    @property
-    def last(self):
-        """True for the block's last instruction, the only one that may be a branch."""
-        return len(self.left) == 1
-
-    def after(self, insn):
-        if insn is not None and insn.op == 'IT':
-            return ItState(insn.it)
-        return ItState(self.left[1:])
-
-
 # ---------------------------------------------------------------- 16-bit additions
 _HINTS = ('NOP', 'YIELD', 'WFE', 'WFI', 'SEV')      # hints without a meaning yet do nothing: NOP too
 
@@ -164,11 +93,6 @@ def _decode16(h, arch):
     if h & 0xF500 == 0xB100 and 'THUMB2' in arch:
         return Insn('CBNZ' if h >> 11 & 1 else 'CBZ', 2, rn=h & 7, flow='jump',
                     target=(h >> 9 & 1) << 6 | (h >> 3 & 31) << 1, word=h)
-    if 'V6THUMB' in arch:
-        if h >> 8 == 0xB2:
-            return Insn(('SXTH', 'SXTB', 'UXTH', 'UXTB')[h >> 6 & 3], 2, rd=h & 7, rm=h >> 3 & 7, imm=0, word=h)
-        if h >> 8 == 0xBA and h >> 6 & 3 != 2:
-            return Insn(('REV', 'REV16', None, 'REVSH')[h >> 6 & 3], 2, rd=h & 7, rm=h >> 3 & 7, word=h)
     return None
 
 
@@ -465,8 +389,9 @@ def _long_multiply(w, arch):
 
 
 # ---------------------------------------------------------------- the whole
-def decode(hw1, hw2=0, arch=V7A):
-    """See the top of this file. hw2 is ignored for a 16-bit instruction."""
+def spelling(hw1, hw2=0, arch=isa.V7A):
+    """The instruction named as ARM's manual names it, or None as decode() says. Floating point and NEON
+    (ext 'vfp', 'neon', 'cp15', 'cp') are recognised, not taken apart."""
     if not is_wide(hw1):
         return _decode16(hw1, arch)
     if 'THUMB2' not in arch:
@@ -496,48 +421,141 @@ def decode(hw1, hw2=0, arch=V7A):
     return _long_multiply(w, arch) if hw1 >> 7 & 1 else _multiply(w)
 
 
-# Instructions that also read the register they write
-_KEEPS = ('MOVT', 'BFI', 'BFC')
-_ACCUMULATE = ('SMLAL', 'SMLSLD', 'UMLAL', 'UMAAL')
+# ---------------------------------------------------------------- the same in the shared front end's words
+_LOADS = {'': (4, 0), 'B': (1, 0), 'H': (2, 0), 'SB': (1, 1), 'SH': (2, 1)}
+_SHIFT_OPS = ('LSL', 'LSR', 'ASR', 'ROR')
+_HALVES = {'BB': 0, 'TB': 0x20, 'BT': 0x40, 'TT': 0x60}         # bit 5: rm's half, bit 6: rs's
+
+# name -> (the ARM word without registers, where the bit fields n, d, m, a of the Thumb word go)
+#   n: bits 19-16, a: 15-12, d: 11-8, m: 3-0 of the Thumb word
+_PLAIN, _PRODUCT, _LONG_PRODUCT = dict(n=16, d=12, m=0), dict(d=16, a=12, m=8, n=0), dict(d=16, a=12, m=8, n=0)
+_ARM = {'SEL': (0x06800FB0, _PLAIN), 'CLZ': (0x016F0F10, dict(d=12, m=0)), 'RBIT': (0x06FF0F30, dict(d=12, m=0)),
+        'REV': (0x06BF0F30, dict(d=12, m=0)), 'REV16': (0x06BF0FB0, dict(d=12, m=0)), 'REVSH': (0x06FF0FB0, dict(d=12, m=0)),
+        'QADD': (0x01000050, _PLAIN), 'QSUB': (0x01200050, _PLAIN), 'QDADD': (0x01400050, _PLAIN), 'QDSUB': (0x01600050, _PLAIN),
+        'MLS': (0x00600090, _PRODUCT), 'UMAAL': (0x00400090, _LONG_PRODUCT)}
+for _k, (_wide, _narrow) in enumerate(_EXTENDS):
+    _ARM[_wide] = _ARM[_narrow] = ((0x06B00070, 0x06F00070, 0x06800070, 0x06C00070, 0x06A00070, 0x06E00070)[_k], _PLAIN)
+for _code, _prefix in _PREFIX.items():
+    for _lane, _name in _PARALLEL.items():
+        _ARM[_prefix + _name] = (0x06000F10 | {0: 1, 1: 2, 2: 3, 4: 5, 5: 6, 6: 7}[_code] << 20
+                                 | {'ADD16': 0, 'ASX': 1, 'SAX': 2, 'SUB16': 3, 'ADD8': 4, 'SUB8': 7}[_name] << 5, _PLAIN)
+for _tail, _bits in _HALVES.items():
+    _ARM['SMUL' + _tail] = (0x01600080 | _bits, dict(d=16, m=8, n=0))
+    _ARM['SMLA' + _tail] = (0x01000080 | _bits, _PRODUCT)
+    _ARM['SMLAL' + _tail] = (0x01400080 | _bits, _LONG_PRODUCT)
+for _tail, _bits in (('B', 0), ('T', 0x40)):
+    _ARM['SMULW' + _tail] = (0x012000A0 | _bits, dict(d=16, m=8, n=0))
+    _ARM['SMLAW' + _tail] = (0x01200080 | _bits, _PRODUCT)
+for _tail, _bits in (('', 0), ('X', 0x20)):         # (without an added register the Thumb word says 15 there, and so does ARM's)
+    _ARM['SMUAD' + _tail] = _ARM['SMLAD' + _tail] = (0x07000010 | _bits, _PRODUCT)
+    _ARM['SMUSD' + _tail] = _ARM['SMLSD' + _tail] = (0x07000050 | _bits, _PRODUCT)
+    _ARM['SMLALD' + _tail] = (0x07400010 | _bits, _LONG_PRODUCT)
+    _ARM['SMLSLD' + _tail] = (0x07400050 | _bits, _LONG_PRODUCT)
+for _tail, _bits in (('', 0), ('R', 0x20)):
+    _ARM['SMMUL' + _tail] = _ARM['SMMLA' + _tail] = (0x07500010 | _bits, _PRODUCT)
+    _ARM['SMMLS' + _tail] = (0x075000D0 | _bits, _PRODUCT)
+_ARM['USAD8'] = _ARM['USADA8'] = (0x07800010, _PRODUCT)
+_SATURATE = {'SSAT': 0x06A00010, 'USAT': 0x06E00010, 'SSAT16': 0x06A00F30, 'USAT16': 0x06E00F30}
+_FIELDS = dict(n=16, a=12, d=8, m=0)
 
 
-def _bit(reg):
-    return 0 if reg is None else 1 << reg
+def arm_word(i):
+    """The ARM instruction that does the same as spelling `i`, or None if it isn't looked up that way"""
+    w, op = i.word, i.op
+    if op in _SATURATE:
+        word = _SATURATE[op] | (i.imm - (op[0] == 'S')) << 16 | i.rd << 12 | i.rm
+        return word if '16' in op else word | _shift_bits(i.shift)
+    if op in ('PKHBT', 'PKHTB'):
+        return 0x06800010 | i.rn << 16 | i.rd << 12 | i.rm | _shift_bits(i.shift, 0x40 if op == 'PKHTB' else 0)
+    if op == 'BFI':
+        return 0x07C00010 | i.lsb + i.width - 1 << 16 | i.rd << 12 | i.lsb << 7 | i.rn
+    if op == 'BFC':
+        return 0x07C0001F | i.lsb + i.width - 1 << 16 | i.rd << 12 | i.lsb << 7
+    if op in ('SBFX', 'UBFX'):
+        return (0x07A00050 if op == 'SBFX' else 0x07E00050) | i.width - 1 << 16 | i.rd << 12 | i.lsb << 7 | i.rn
+    if op in ('MOVW', 'MOVT'):
+        return (0x03000000 if op == 'MOVW' else 0x03400000) | (i.imm & 0xF000) << 4 | i.rd << 12 | i.imm & 0xFFF
+    if i.ext == 'neon':
+        if w >> 24 == 0xF9:
+            return 0xF4000000 | w & 0xFFFFFF
+        return 0xF2000000 | (w >> 28 & 1) << 24 | w & 0xFFFFFF
+    if i.ext in ('vfp', 'cp15') and w >> 28 == 0xE:
+        return w & 0x0FFFFFFF           # (the same bits)
+    if op not in _ARM:
+        return None
+    word, places = _ARM[op]
+    for name, to in places.items():
+        word |= (w >> _FIELDS[name] & 15) << to
+    if op in ('SXTB', 'SXTH', 'UXTB', 'UXTH', 'SXTB16', 'UXTB16') or 'XTA' in op:
+        word |= i.imm << 7
+    return word
 
 
-def _reads(i):
-    mask = _bit(i.rn) | _bit(i.rm) | _bit(i.rs) | _bit(i.ra)
-    if i.op in _KEEPS or (i.mem and i.mem.store and not i.mem.exclusive):
-        mask |= _bit(i.rd)
-    if i.op.startswith(_ACCUMULATE):
-        mask |= _bit(i.rd) | _bit(i.rt2)
-    if i.mem and i.mem.store:
-        mask |= _bit(i.rt2) | (i.reglist or 0)
-    if i.flow == 'table' or i.op == 'ADR':
-        mask |= 1 << PC
-    return mask
+def _shift_bits(shift, right=0):
+    if not shift:
+        return right
+    return (shift[1] & 31) << 7 | (0x40 if shift[0] == 'asr' else 0) | right
 
 
-def _writes(i):
-    mask = 0
-    if i.mem is None or not i.mem.store:
-        mask = _bit(i.rd) | _bit(i.rt2) | (i.reglist or 0)
-    elif i.mem.exclusive:
-        mask = _bit(i.rd)
-    if i.mem and i.mem.writeback:
-        mask |= _bit(i.rn)
-    if i.flow in ('call', 'callx'):
-        mask |= 1 << LR
-    if i.flow:
-        mask |= 1 << PC
-    return mask
+def share(i, arch):
+    """spelling()'s instruction as the shared front end has it, or None"""
+    op, w = i.op, i.word
+    f = dict(size=i.size, word=w)
+    if op in isa.DATA_OPS or op in ('ADR', 'B', 'BL', 'BLX'):
+        return i
+    if op in ('LDM', 'STM'):
+        return replace(i, flow='return') if i.flow and i.rn == SP and i.mem.writeback else i
+    if op in _SHIFT_OPS:
+        return replace(i, op='MOV', shift=(op.lower(), None))
+    if op in ('MUL', 'MLA'):
+        return Insn(op, rd=i.rd, rm=i.rn, rs=i.rm, ra=i.ra, **f)
+    if op in ('UMULL', 'SMULL', 'UMLAL', 'SMLAL'):
+        return Insn(op, rd=i.rd, rt2=i.rt2, rm=i.rn, rs=i.rm, **f)
+    if op in ('LDRD', 'STRD', 'TBB', 'TBH', 'IT', 'CBZ', 'CBNZ'):
+        return replace(i, ext='v7a')
+    if op[:3] in ('LDR', 'STR') and op[3:] in _LOADS:
+        flow = 'return' if i.flow and i.rn == SP and i.mem.writeback else i.flow
+        return replace(i, op=op[:3], flow=flow)
+    if op[:5] in ('LDREX', 'STREX'):
+        return replace(i, op=op[:5], ext='v7a', mem=Mem(i.mem.size * i.mem.count, store=i.mem.store, exclusive=True))
+    if op in _HINTS or op == 'DBG':
+        return Insn('HINT', imm=_HINTS.index(op) if op in _HINTS else 0, ext='v6k', **f)
+    if op == 'CLREX':
+        return Insn('CLREX', ext='v6k', **f)
+    if op in ('DSB', 'DMB', 'ISB'):
+        return Insn('BARRIER', ext='v7a', **f)
+    if op in ('PLD', 'PLDW', 'PLI'):
+        return Insn('PRELOAD', ext='v7a', **f)
+    if op == 'MRS':
+        return Insn('MRS', rd=i.rd, imm=0, **f)
+    if op == 'MSR':
+        return Insn('MSR', rm=i.rn, reglist=i.imm << 2, lsb=0, **f)
+    if op == 'UDF':                     # (compilers write it where a program must not get to)
+        return Insn('UNDEF', ext='v7a', flow='exception', **f)
+    word = arm_word(i)
+    if word is None:
+        return Insn('UNDEF', ext='v7a', flow='exception', regular=False, **f)
+    insn = isa.decode(word if i.ext == 'neon' else 0xE0000000 | word, False, arch)
+    if insn is None:
+        return None
+    if insn.op == 'UNDEF' or insn.ext == 'v5te' or insn.ext in ('v7a', 'v6k') or insn.op == 'MOV':
+        return replace(insn, ext='v7a' if insn.op == 'UNDEF' else insn.ext, **f)
+    return Insn('UNDEF', ext='v7a', flow='exception', regular=False, **f)
+
+
+def decode(hw1, hw2=0, arch=isa.V7A):
+    """See the top of this file. hw2 is ignored for a 16-bit instruction."""
+    insn = spelling(hw1, hw2, arch)
+    return None if insn is None else share(insn, arch)
 
 
 def main():
     ap = argparse.ArgumentParser(description='Decode one Thumb-2 instruction, given as one or two 16-bit hex pieces.')
     ap.add_argument('piece', nargs='+', type=lambda t: int(t, 16), help='e.g. F04F 30FF')
     args = ap.parse_args()
-    print(decode(args.piece[0], args.piece[1] if len(args.piece) > 1 else 0))
+    pieces = args.piece[0], args.piece[1] if len(args.piece) > 1 else 0
+    print(spelling(*pieces))
+    print(decode(*pieces))
 
 
 if __name__ == '__main__':
