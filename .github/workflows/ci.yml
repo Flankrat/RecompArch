@@ -236,6 +236,9 @@ jobs:
       - name: recomparch_kernel_test
         run: out/recomparch_kernel_test
 
+      - name: recomparch_cafe_test
+        run: out/recomparch_cafe_test
+
       - name: recomparch_hw_test
         run: out/recomparch_hw_test
 

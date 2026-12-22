@@ -563,6 +563,37 @@ if(WIN32 OR LINUX)
                                                    RUNTIME_OUTPUT_DIRECTORY_RELWITHDEBINFO ${RECOMP_OUT_DIR}
                                                    RUNTIME_OUTPUT_DIRECTORY_RELEASE ${RECOMP_OUT_DIR})
 
+    # recomparch_cafe_test: checks how a Wii U game's threads are run on three cores (runtime/cafe,
+    # runtime/kernel/core_pace.h) on a quiet and on a busy PC, with threads and guest memory of its
+    # own (tools/cafe_test). CAFE_CHECKS: Cemu's debug assertions in the files that come from it
+    file(GLOB_RECURSE RECOMP_CAFE_SOURCES CONFIGURE_DEPENDS runtime/cafe/*.cpp)
+    if(WIN32)
+        set(RECOMP_CAFE_FIBER runtime/platform/win32/fiber.cpp runtime/platform/win32/stack_reserve.cpp)
+    else()
+        set(RECOMP_CAFE_FIBER runtime/platform/linux/fiber.cpp)
+    endif()
+    find_package(Threads REQUIRED)
+    file(GLOB RECOMP_CAFE_INTERPRETER CONFIGURE_DEPENDS runtime/cpu/interp/*.cpp)
+    add_executable(recomparch_cafe_test tools/cafe_test/main.cpp tools/cafe_run/cafe_host.cpp ${RECOMP_CAFE_SOURCES}
+                                        ${RECOMP_CAFE_INTERPRETER} ${RECOMP_CAFE_FIBER})
+    target_include_directories(recomparch_cafe_test PRIVATE runtime)
+    target_compile_definitions(recomparch_cafe_test PRIVATE CAFE_CHECKS)
+    # (Cemu writes the console's magic numbers as 'tHrD')
+    target_compile_options(recomparch_cafe_test PRIVATE -Wno-multichar -Wno-invalid-offsetof)
+    target_link_libraries(recomparch_cafe_test PRIVATE Threads::Threads)
+    if(MSVC_FRONTEND)
+        target_compile_options(recomparch_cafe_test PRIVATE /EHsc /utf-8 /std:c++latest /FI${CMAKE_SOURCE_DIR}/runtime/cpu/host_fma.h)
+        target_compile_definitions(recomparch_cafe_test PRIVATE NOMINMAX WIN32_LEAN_AND_MEAN _CRT_SECURE_NO_WARNINGS)
+    else()
+        # (SHELL: CMake drops the second of two equal options otherwise)
+        target_compile_options(recomparch_cafe_test PRIVATE "SHELL:-include ${CMAKE_SOURCE_DIR}/runtime/platform/compat.h"
+                                                            "SHELL:-include ${CMAKE_SOURCE_DIR}/runtime/cpu/host_fma.h")
+        target_link_options(recomparch_cafe_test PRIVATE -static-libstdc++ -static-libgcc)
+    endif()
+    set_target_properties(recomparch_cafe_test PROPERTIES RUNTIME_OUTPUT_DIRECTORY ${RECOMP_OUT_DIR}
+                                                 RUNTIME_OUTPUT_DIRECTORY_RELWITHDEBINFO ${RECOMP_OUT_DIR}
+                                                 RUNTIME_OUTPUT_DIRECTORY_RELEASE ${RECOMP_OUT_DIR})
+
     # recomparch_hw_test: drives the hardware register blocks (DSP, AI, VI, EXI, Hollywood, PI/MI
     # and the register dispatcher, SI) through register sequences, with a made-up scheduler and
     # guest memory (tools/hw_test)
@@ -1211,6 +1242,8 @@ list(FILTER RUNTIME_SOURCES EXCLUDE REGEX "/runtime/(install|platform)/")
 list(FILTER RUNTIME_SOURCES EXCLUDE REGEX "/runtime/motion/kinect_driver/")
 # compiled into each game's library, not into the program (tools/build_game_dll.py)
 list(FILTER RUNTIME_SOURCES EXCLUDE REGEX "/(game|hot)_dll_support[.]cpp$")
+# the Wii U's system (in preparation): only in recomparch_cafe_test so far
+list(FILTER RUNTIME_SOURCES EXCLUDE REGEX "/runtime/cafe/")
 if(WIN32)
     file(GLOB PLATFORM_SOURCES CONFIGURE_DEPENDS runtime/platform/win32/*.cpp)
 elseif(ANDROID)
