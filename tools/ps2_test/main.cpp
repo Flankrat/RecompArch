@@ -248,9 +248,12 @@ void TestMoreInstructions()
 {
     Bench b;
     State& s = b.s;
-    s.r[4].d[0] = 5, s.r[2] = {};
+    s.r[4].d[0] = 0x10000, s.r[2] = {}; // (more than 0xFFFF, less than -1 without its sign)
     op_sltiu(s, 0x0Bu << 26 | 4 << 21 | 2 << 16 | 0xFFFF);
     Check(s.r[2].d[0] == 1, "sltiu compares with a number whose sign was extended");
+    s.r[5].d[0] = 0x80000000;
+    op_srl(s, R(0, 0, 5, 2, 0, 0x02));
+    Check(s.r[2].d[0] == 0xFFFFFFFF80000000, "srl by 0 extends the sign");
     s.r[4].d[0] = 0x7FFFFFFF, s.r[5].d[0] = 1;
     op_dadd(s, R(0, 4, 5, 2, 0, 0x2C));
     Check(b.traps == 0 && s.r[2].d[0] == 0x80000000, "dadd of numbers that fit 64 bits");
@@ -287,6 +290,10 @@ void TestMoreInstructions()
     Check(s.fcr31 == (FCR_O | FCR_SO), "flags of a product that is too big: " + Hex(s.fcr31));
     real(0x02, 0x00800000, 0x00800000); // too small
     Check(s.fcr31 == (FCR_U | FCR_SU | FCR_SO), "flags of a product that is too small: " + Hex(s.fcr31));
+    Check(real(0x02, 0x00800000, 0x3F000000) == 0 && (s.fcr31 & FCR_U), "half of the smallest number is 0");
+    Check(real(0x01, 0x3F800000, 0x33800000) == 0x3F7FFFFF, "1 - 2^-24: the smaller number still counts");
+    real(0x1A, 0x7F000000, 0x7F000000); // the accumulator overflows, and madd knows
+    Check(real(0x1C, 0xFF000000, 0x3F800000) == FMAX && (s.fcr31 & FCR_O), "madd after an accumulator that was too big");
     real(0x02, 0x3F800000, 0x3F800000);
     Check(s.fcr31 == (FCR_SU | FCR_SO), "flags that stay: " + Hex(s.fcr31));
     s.fcr31 = 0;
