@@ -17,11 +17,34 @@ from . import isa
 
 
 class Piece:
-    """Bytes of the program at the address they run at."""
+    """Bytes of the program at the address they run at.
+    relocs: for a module the console loads wherever there is room, {address: (kind, target)} of
+    every field the loader changes, given for `base`. kind 'hi', 'lo', '16' (the low half too),
+    '26' (j, jal) or '32' (a word of data); target: the full address (for 'lo' and '16' its low
+    half is enough). The bytes needn't be relocated yet: the fields are filled in here."""
 
-    def __init__(self, base, data, name='main'):
-        self.base, self.data, self.name = base, bytes(data), name
+    def __init__(self, base, data, name='main', relocs=None):
+        self.base, self.data, self.name, self.relocs = base, bytes(data), name, relocs
         self.end = base + len(self.data) // 4 * 4
+
+
+RELOC_FIELD = {'hi': 0xFFFF, 'lo': 0xFFFF, '16': 0xFFFF, '26': 0x3FFFFFF, '32': 0xFFFFFFFF}
+
+
+def reloc_value(kind, target):
+    """What the loader writes into the field."""
+    if kind == 'hi':
+        target = target + 0x8000 >> 16   # (its other half is added as a signed number)
+    elif kind == '26':
+        target >>= 2
+    return target & RELOC_FIELD[kind]
+
+
+def goes_always(insn):
+    """Whether nothing follows the instruction and its delay slot: `j`, `jr`, and the branch compilers
+    write for a near jump (beq zero, zero; bgez zero)."""
+    return insn.flow in ('jump', 'jump_reg') or (insn.flow == 'branch' and not insn.writes and not insn.reads
+                                                 and insn.op in ('beq', 'bgez', 'blez'))
 
 
 class Block:
@@ -30,7 +53,8 @@ class Block:
          jump and its delay slot; `target` its fixed target, `table` a jump_reg's known ones
     kind 'next': runs on into `next` (another block starts there, or the console has to look at
          interrupts, `sync`, or the finder can't say what the next word is)
-    kind 'trap': ends with an instruction that always raises an exception"""
+    kind 'trap': ends with an instruction that always raises an exception
+    kind 'eret': ends with a return from an exception"""
     __slots__ = ('start', 'insns', 'kind', 'target', 'table', 'next', 'sync')
 
     def __init__(self, start):
@@ -58,12 +82,33 @@ class Function:
 
 
 class Program:
-    def __init__(self, variant, pieces, entries, max_block=256):
+    """imports: {address of a stub: (library, number)}, the functions of the console's system that the
+    program calls through stubs in itself. When a piece has relocs, all pieces of the program move
+    together, by one distance."""
+
+    def __init__(self, variant, pieces, entries, max_block=256, imports=None):
         self.variant, self.pieces, self.max_block = variant, sorted(pieces, key=lambda p: p.base), max_block
+        self.imports = dict(imports or {})
+        self.moves = any(p.relocs is not None for p in self.pieces)
+        self.relocs = {}
         self.entries = [e for e in entries if self.is_code_address(e)]
         self.functions = []
         self._insns = {}
+        self._inside = {}   # function start -> addresses in it that only data leads to (see _scan)
         self._fmt = '<I' if variant.little else '>I'
+        for p in self.pieces:
+            self._fill_in(p)
+
+    def _fill_in(self, piece):
+        data = bytearray(piece.data)
+        for a, (kind, target) in (piece.relocs or {}).items():
+            at = a - piece.base
+            if not 0 <= at <= len(data) - 4 or at & 3:
+                raise ValueError(f'a relocation that is not a whole word of its piece: {a:08x}')
+            w, = struct.unpack_from(self._fmt, data, at)
+            struct.pack_into(self._fmt, data, at, w & ~RELOC_FIELD[kind] | reloc_value(kind, target))
+            self.relocs[a] = (kind, target)
+        piece.data = bytes(data)
 
     # ---- reading ----
     def word(self, addr):
@@ -76,11 +121,14 @@ class Program:
         return not addr & 3 and any(p.base <= addr < p.end for p in self.pieces)
 
     def insn(self, addr):
-        """The instruction at addr; None where there is none (not in the program, or a word the
-        table has no row for)."""
+        """The instruction at addr; None where there is none (not in the program, a word the table
+        has no row for, or the stub of an import: what is there is the console's)."""
         if addr not in self._insns:
             w = self.word(addr)
-            self._insns[addr] = None if w is None else isa.decode(w, self.variant, addr)
+            i = None if w is None or addr in self.imports else isa.decode(w, self.variant, addr)
+            if i and self.moves and i.flow in ('jump', 'call') and addr not in self.relocs:
+                i = None   # a jump to a fixed address out of code that moves: the interpreter's
+            self._insns[addr] = i
         return self._insns[addr]
 
     # ---- finding ----
@@ -99,8 +147,11 @@ class Program:
                             starts.add(a)
             if not scan:
                 break
-            more = self._scan(seen) - seen
-            if not more:
+            more, grown = self._scan(seen)
+            more -= seen
+            if grown:   # (what the new parts of known functions call and point at)
+                seen -= grown
+            elif not more:
                 break
             starts |= more
         self._build(sorted(seen))
@@ -108,7 +159,7 @@ class Program:
 
     def _walk(self, start, limit=20000):
         """The blocks reached from start without following calls (cut at each other's starts)."""
-        blocks, todo = {}, [start]
+        blocks, todo = {}, [start, *self._inside.get(start, ())]
         while todo and len(blocks) < limit:
             a = todo.pop()
             if a in blocks or self.insn(a) is None:
@@ -121,7 +172,7 @@ class Program:
         """Addresses the block goes to inside its function."""
         out = []
         if b.kind == 'branch':
-            out = [b.target, b.end]
+            out = [b.target] if goes_always(b.insns[-2]) else [b.target, b.end]
         elif b.kind == 'jump':
             out = [b.target]
         elif b.kind == 'jump_reg':
@@ -151,8 +202,8 @@ class Program:
                 return b
             b.insns.append(i)
             a += 4
-            if i.flow == 'trap':
-                b.kind = 'trap'
+            if i.flow in ('trap', 'eret'):
+                b.kind, b.next = i.flow, a
                 return b
             if i.flow == 'sync':
                 b.sync = True
@@ -230,7 +281,7 @@ class Program:
 
     def _looks_like_start(self, a):
         """Whether a function may start at a: it makes room on the stack, or follows the end of
-        another (jr ra and its slot, then perhaps padding), and its first block is code."""
+        another (a jump that always goes and its slot, then perhaps padding), and its first block is code."""
         if not self.is_code_address(a) or self.insn(a) is None:
             return False
         w = self.word(a)
@@ -239,7 +290,8 @@ class Program:
             back = a - 4
             while self.word(back) == 0:
                 back -= 4
-            if self.word(back) != 0x03E00008 and self.word(back - 4) != 0x03E00008:
+            # (the slot itself may be a zero word: then `back` is the jump)
+            if not any(i and goes_always(i) for i in (self.insn(back), self.insn(back - 4))):
                 return False
         return self._sound(a)
 
@@ -254,11 +306,19 @@ class Program:
         return True
 
     def _scan(self, seen):
-        covered = set()
-        for s in seen:
+        """(new starts, known functions that got larger). When a function has a jump through a register
+        whose table wasn't recognised (compilers work its address out far away from it, before a loop),
+        words of data that point behind the function's start, before the next one, are taken for the
+        cases of that switch. If one is a function after all, it is still compiled, as a part of this."""
+        covered, starts, open_ended = set(), sorted(seen), set()
+        for n, s in enumerate(starts):
+            after = starts[n + 1] if n + 1 < len(starts) else 1 << 32
             for b in self._walk(s).values():
                 covered.update(range(b.start, b.end, 4))
-        found = set()
+                if s <= b.start < after and b.kind == 'jump_reg' and not b.table and b.insns[-2].rs != 31:
+                    open_ended.add(s)
+        found, grown = set(), set()
+        words = []
         for p in self.pieces:
             for a in range(p.base, p.end, 4):
                 if a in covered:
@@ -266,9 +326,19 @@ class Program:
                 w = self.word(a)
                 if w >> 16 == 0x27BD and w & 0x8000 and self._looks_like_start(a):
                     found.add(a)
-                elif self.is_code_address(w) and w not in covered and self._looks_like_start(w):
-                    found.add(w)    # (a word of data that points at a function)
-        return found
+                elif self.is_code_address(w) and w not in covered:
+                    words.append(w)
+        if found:
+            return found, grown   # (words of data come last: most are the switches of functions still to be found)
+        for w in sorted(set(words)):
+            k = bisect.bisect_right(starts, w) - 1
+            if k >= 0 and starts[k] in open_ended:
+                if self._sound(w):
+                    self._inside.setdefault(starts[k], set()).add(w)
+                    grown.add(starts[k])
+            elif self._looks_like_start(w):
+                found.add(w)
+        return found, grown
 
     # ---- the result ----
     def _build(self, starts):
@@ -277,7 +347,7 @@ class Program:
         start_set = set(starts)
         owner, leaders = {}, {}
         for f in starts:
-            todo = [f]
+            todo = [f, *self._inside.get(f, ())]
             while todo:
                 a = todo.pop()
                 if a in owner or (a != f and a in start_set) or self.insn(a) is None:

@@ -66,7 +66,7 @@ class FileSystem:
         xa = int.from_bytes(r[xa_at + 4:xa_at + 6], 'big') if r[xa_at + 6:xa_at + 8] == b'XA' else 0
         return File(f'{folder}/{base}' if folder else base, int.from_bytes(r[2:6], 'little'),
                     int.from_bytes(r[10:14], 'little'), bool(r[25] & 2),
-                    int(version) if version.isdigit() else 1, xa, (r[26], r[27]))
+                    int(version) if version.isascii() and version.isdigit() and len(version) < 6 else 1, xa, (r[26], r[27]))
 
     def list(self, folder):
         """The records of a directory (a File), in disc order, without '.' and '..'."""

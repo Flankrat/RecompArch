@@ -10,6 +10,12 @@
 
 #define RAM_SIZE 0x200000u
 #define RAM_AT(a) ((a) & (RAM_SIZE - 1))
+/* TEST_BIG (writer.c): a big-endian processor; memory still holds its bytes in address order */
+#ifdef TEST_BIG
+#define TEST_BYTE(i, size) ((size) - 1 - (i))
+#else
+#define TEST_BYTE(i, size) (i)
+#endif
 
 typedef struct TestConsole
 {
@@ -50,12 +56,13 @@ static inline uint32_t test_ld8(MipsState* s, uint32_t a) { return con(s)->ram[R
 static inline uint32_t test_ld16(MipsState* s, uint32_t a)
 {
     const uint8_t* p = con(s)->ram + RAM_AT(a);
-    return (uint32_t)(p[0] | p[1] << 8);
+    return (uint32_t)(p[TEST_BYTE(0, 2)] | p[TEST_BYTE(1, 2)] << 8);
 }
 static inline uint32_t test_ld32(MipsState* s, uint32_t a)
 {
     const uint8_t* p = con(s)->ram + RAM_AT(a);
-    return (uint32_t)p[0] | (uint32_t)p[1] << 8 | (uint32_t)p[2] << 16 | (uint32_t)p[3] << 24;
+    return (uint32_t)p[TEST_BYTE(0, 4)] | (uint32_t)p[TEST_BYTE(1, 4)] << 8 | (uint32_t)p[TEST_BYTE(2, 4)] << 16 |
+           (uint32_t)p[TEST_BYTE(3, 4)] << 24;
 }
 void test_code_written(MipsState* s, uint32_t a); /* the test's: MIPS_CODE_WRITTEN */
 static inline void test_st(MipsState* s, uint32_t a, uint32_t v, unsigned size, int left)
@@ -71,7 +78,7 @@ static inline void test_st(MipsState* s, uint32_t a, uint32_t v, unsigned size, 
         return;
     }
 #endif
-    for (i = 0; i < size; i++) con(s)->ram[RAM_AT(a) + i] = (uint8_t)(v >> 8 * i);
+    for (i = 0; i < size; i++) con(s)->ram[RAM_AT(a) + i] = (uint8_t)(v >> 8 * TEST_BYTE(i, size));
 #ifndef TEST_HOLD_CODE_STORES
     test_code_written(s, a);
 #endif

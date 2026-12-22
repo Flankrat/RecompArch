@@ -56,6 +56,26 @@ class Table(unittest.TestCase):
 
 
 class Flow(unittest.TestCase):
+    def test_cases_of_a_switch_that_only_its_table_leads_to(self):
+        # the table's address comes from the stack, so the jump doesn't tell where it is
+        words = [0x8FA20010, 0, 0x00400008, 0,                    # lw v0, 16(sp) / jr v0
+                 0x24020001, 0x10000003, 0, 0x24020002, 0,        # case 0: b to the end; case 1 at +1C
+                 0x03E00008, 0, 0x80010010, 0x8001001C, 0x80010024]
+        p = program(words)
+        self.assertEqual([f.start for f in p.functions], [0x80010000])
+        self.assertLessEqual({0x80010010, 0x8001001C, 0x80010024}, set(p.functions[0].blocks))
+        # without such a jump they are functions of their own
+        words[2:4] = [0x03E00008, 0]
+        self.assertEqual([f.start for f in program(words).functions], [0x80010000, 0x80010010, 0x8001001C])
+
+    def test_a_branch_that_always_goes_is_a_jump(self):
+        # b over data to a return; then a function without a stack frame that only a pointer in data leads to
+        # (its shape is from real PlayStation 2 programs: b, slot, padding, function)
+        words = [0x10000003, 0, 0xFFFFFFFF, 0xFFFFFFFF, 0x1000FFFB, 0xAFA40088, 0, 0x24020001, 0x03E00008, 0, 0x8001001C]
+        p = program(words)
+        self.assertEqual([f.start for f in p.functions], [0x80010000, 0x8001001C])
+        self.assertEqual(p.functions[0].ranges(), [(0x80010000, 0x80010008), (0x80010010, 0x80010018)])
+
     def test_function_and_its_call(self):
         p = program([0x27BDFFE8, 0xAFBF0010, 0x0C004008, 0, 0x8FBF0010, 0, 0x03E00008, 0x27BD0018,
                      0x03E00008, 0x24020001])

@@ -5,22 +5,26 @@ and the coprocessors, through the macros of runtime/mips/mips_state.h and the he
 mips_ops.h.
 
 `ctx` (emit.BlockWriter) gives
-  ctx.src(n)           the C value of register n ('0u' for register 0)
-  ctx.put(n, value)    the line(s) writing register n now
+  ctx.src(n)           the C value of register n ('0u' for register 0), its low 32 bits
+  ctx.put(n, value)    the line(s) writing register n now, a 32-bit result
+  ctx.full(n), ctx.put_full(n, value)  the same for a whole register (64 bits on some processors)
+  ctx.imm(insn), ctx.upper(insn), ctx.pc(insn)  the immediate, LUI's value and the instruction's
+                       address: constants, or worked out from where a module was loaded
   ctx.load(insn, v)    the same for a load's target, which may have to wait one instruction
   ctx.old_target(insn) the bytes LWL / LWR keep: the register's, or those of a load on its way
   ctx.trap(code, ...)  the statement that raises an exception at this instruction and leaves
+  ctx.leave_as_is()    the statement that leaves after an access that faulted
   ctx.left             cycles already charged for instructions after this one
 """
 
 SHIFT = {'sll': '{t} << {n}', 'srl': '{t} >> {n}', 'sra': '(uint32_t)((int32_t){t} >> {n})'}
-THREE = {
-    'addu': '{s} + {t}', 'subu': '{s} - {t}', 'and': '{s} & {t}', 'or': '{s} | {t}', 'xor': '{s} ^ {t}',
-    'nor': '~({s} | {t})', 'slt': '(int32_t){s} < (int32_t){t}', 'sltu': '{s} < {t}',
-}
-IMMEDIATE = {
-    'addiu': '{s} + {i}', 'slti': '(int32_t){s} < (int32_t){i}', 'sltiu': '{s} < {i}',
-    'andi': '{s} & {u}', 'ori': '{s} | {u}', 'xori': '{s} ^ {u}',
+THREE = {'addu': '{s} + {t}', 'subu': '{s} - {t}'}
+# these work on the whole register
+FULL = {
+    'and': '{s} & {t}', 'or': '{s} | {t}', 'xor': '{s} ^ {t}', 'nor': '~({s} | {t})',
+    'slt': '(MipsSigned){s} < (MipsSigned){t}', 'sltu': '{s} < {t}',
+    'slti': '(MipsSigned){s} < (MipsSigned){i}', 'sltiu': '{s} < {i}',
+    'andi': '{s} & {i}', 'ori': '{s} | {i}', 'xori': '{s} ^ {i}',
 }
 LOADS = {'lb': '(uint32_t)(int32_t)(int8_t)MIPS_LD8', 'lbu': 'MIPS_LD8',
          'lh': '(uint32_t)(int32_t)(int16_t)MIPS_LD16', 'lhu': 'MIPS_LD16', 'lw': 'MIPS_LD32'}
@@ -32,8 +36,8 @@ def hexu(v):
 
 
 def _address(insn, ctx):
-    s = ctx.src(insn.rs)
-    return f'const uint32_t a = {s} + {hexu(insn.imm)};' if insn.imm else f'const uint32_t a = {s};'
+    s, i = ctx.src(insn.rs), ctx.imm(insn)
+    return f'const uint32_t a = {s};' if i == '0x0u' else f'const uint32_t a = {s} + {i};'
 
 
 def _aligned(insn, ctx, store):
@@ -46,7 +50,12 @@ def _aligned(insn, ctx, store):
 
 def _around_access(insn, ctx, line):
     """A memory access on consoles whose accesses can fault: say where before, look after."""
-    return [f'MIPS_AT(s, {hexu(insn.pc)}, {ctx.slot});', line, f'if (MIPS_FAULTED(s)) {ctx.leave_as_is()}']
+    return [f'MIPS_AT(s, {ctx.pc(insn)}, {ctx.slot});', line, f'if (MIPS_FAULTED(s)) {ctx.leave_as_is()}']
+
+
+def _part(ctx):
+    """The address for LWL and its like, which count bytes from the other end on a big-endian processor."""
+    return 'a' if ctx.fw.prog.variant.little else '(a ^ 3u)'
 
 
 def emit(insn, ctx):
@@ -61,37 +70,41 @@ def emit(insn, ctx):
         return ctx.put(insn.rd, SHIFT[op[:3]].format(t=t, n=f'({s} & 31)'))
     if op in THREE:
         return ctx.put(insn.rd, THREE[op].format(s=s, t=t))
-    if op in IMMEDIATE:
-        return ctx.put(insn.rt, IMMEDIATE[op].format(s=s, i=hexu(insn.imm), u=hexu(insn.uimm)))
+    if op in FULL:
+        three = row.form == 'd,s,t'
+        text = FULL[op].format(s=ctx.full(insn.rs), t=ctx.full(insn.rt), i='' if three else ctx.imm(insn, True))
+        return ctx.put_full(insn.rd if three else insn.rt, text)
+    if op == 'addiu':
+        return ctx.put(insn.rt, f'{s} + {ctx.imm(insn)}')
     if op == 'lui':
-        return ctx.put(insn.rt, hexu(insn.uimm << 16))
+        return ctx.put(insn.rt, ctx.upper(insn))
     if op in ('add', 'sub', 'addi'):
-        other = hexu(insn.imm) if op == 'addi' else t
+        other = ctx.imm(insn) if op == 'addi' else t
         check = 'mips_sub_overflows' if op == 'sub' else 'mips_add_overflows'
         sign = '-' if op == 'sub' else '+'
         return [f'if ({check}({s}, {other})) {ctx.trap("MIPS_EXC_OV")}',
                 *ctx.put(insn.rt if op == 'addi' else insn.rd, f'{s} {sign} {other}')]
 
     if op == 'mfhi':
-        return ctx.put(insn.rd, 'MIPS_HI')
+        return ctx.put_full(insn.rd, 'MIPS_HI')
     if op == 'mflo':
-        return ctx.put(insn.rd, 'MIPS_LO')
+        return ctx.put_full(insn.rd, 'MIPS_LO')
     if op == 'mthi':
-        return [f'MIPS_HI = {s};']
+        return [f'MIPS_HI = {ctx.full(insn.rs)};']
     if op == 'mtlo':
-        return [f'MIPS_LO = {s};']
+        return [f'MIPS_LO = {ctx.full(insn.rs)};']
     if op in ('mult', 'multu'):
         wide = f'(int64_t)(int32_t){s} * (int32_t){t}' if op == 'mult' else f'(uint64_t){s} * {t}'
-        return [f'{{ const uint64_t p = (uint64_t)({wide}); MIPS_LO = (uint32_t)p; MIPS_HI = (uint32_t)(p >> 32); }}']
+        return [f'{{ const uint64_t p = (uint64_t)({wide}); MIPS_LO = MIPS_SX32(p); MIPS_HI = MIPS_SX32(p >> 32); }}']
     if op in ('div', 'divu'):
-        return [f'{{ uint32_t hi, lo; mips_{op}({s}, {t}, &hi, &lo); MIPS_HI = hi; MIPS_LO = lo; }}']
+        return [f'{{ uint32_t hi, lo; mips_{op}({s}, {t}, &hi, &lo); MIPS_HI = MIPS_SX32(hi); MIPS_LO = MIPS_SX32(lo); }}']
 
     if op in LOADS:
         value = f'{LOADS[op]}(s, a, {ctx.left})'
         return ['{', _address(insn, ctx), *_aligned(insn, ctx, False),
                 *_around_access(insn, ctx, f'const uint32_t v = {value};'), *ctx.load(insn, 'v'), '}']
     if op in ('lwl', 'lwr'):
-        value = f'mips_{op}({ctx.old_target(insn)}, m, a)'
+        value = f'mips_{op}({ctx.old_target(insn)}, m, {_part(ctx)})'
         return ['{', _address(insn, ctx),
                 *_around_access(insn, ctx, f'const uint32_t m = MIPS_LD32(s, a & ~3u, {ctx.left});'),
                 *ctx.load(insn, value), '}']
@@ -101,7 +114,7 @@ def emit(insn, ctx):
                 *_around_access(insn, ctx, f'{store}(s, a, {t}{mask}, {ctx.left});'), '}']
     if op in ('swl', 'swr'):
         return ['{', _address(insn, ctx),
-                *_around_access(insn, ctx, f'MIPS_{op.upper()}(s, a, {t}, {ctx.left});'), '}']
+                *_around_access(insn, ctx, f'MIPS_{op.upper()}(s, {_part(ctx)}, {t}, {ctx.left});'), '}']
 
     if op == 'syscall':
         return [ctx.trap('MIPS_EXC_SYS')]
@@ -135,11 +148,12 @@ def emit(insn, ctx):
 
 # a branch's condition on the registers before its delay slot
 CONDITIONS = {
-    'beq': '{s} == {t}', 'bne': '{s} != {t}', 'blez': '(int32_t){s} <= 0', 'bgtz': '(int32_t){s} > 0',
-    'bltz': '(int32_t){s} < 0', 'bgez': '(int32_t){s} >= 0', 'bltzal': '(int32_t){s} < 0',
-    'bgezal': '(int32_t){s} >= 0',
+    'beq': '{s} == {t}', 'bne': '{s} != {t}', 'blez': '(MipsSigned){s} <= 0', 'bgtz': '(MipsSigned){s} > 0',
+    'bltz': '(MipsSigned){s} < 0', 'bgez': '(MipsSigned){s} >= 0', 'bltzal': '(MipsSigned){s} < 0',
+    'bgezal': '(MipsSigned){s} >= 0',
 }
 
 
 def condition(insn, ctx):
-    return CONDITIONS[insn.op].format(s=ctx.src(insn.rs), t=ctx.src(insn.rt))
+    name = insn.op if insn.op in CONDITIONS else insn.op[:-1]   # (beql: beq's)
+    return CONDITIONS[name].format(s=ctx.full(insn.rs), t=ctx.full(insn.rt))

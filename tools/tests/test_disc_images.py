@@ -220,12 +220,17 @@ class Discs(unittest.TestCase):
                            ('FILE "x.bin" BINARY\n TRACK 01 AUDIO\n INDEX 01 00:61:00\n', 'not mm:ss:ff'),
                            ('FILE "x.bin" BINARY\n TRACK 01 AUDIO\n INDEX 01 00:09:00\n', 'shorter than'),
                            ('FILE "x.bin" BINARY\n' + track + ' TRACK 02 AUDIO\n  INDEX 01 01:00:00\n', 'shorter than'),
-                           ('FILE "x.bin" BINARY\n' + track + ' TRACK 04 AUDIO\n  INDEX 01 00:00:05\n', 'not in order')):
+                           ('FILE "x.bin" BINARY\n' + track + ' TRACK 04 AUDIO\n  INDEX 01 00:00:05\n', 'not in order'),
+                           # digits that aren't numbers to int()
+                           ('FILE "x.bin" BINARY\n TRACK 01 AUDIO\n INDEX 0\u00b2 00:00:00\n', 'no INDEX 01'),
+                           ('FILE "x.bin" BINARY\n TRACK 0\u00b9 AUDIO\n INDEX 01 00:00:00\n', 'kind of track'),
+                           ('FILE "x.bin" BINARY\n TRACK ' + '1' * 5000 + ' AUDIO\n INDEX 01 00:00:00\n', 'kind of track')):
             with self.subTest(says=says):
                 with self.assertRaises(image.DiscError) as e:
                     image.open_image(self.file('x.cue', text))
                 self.assertIn(says, str(e.exception))
-        for name, data in (('y.bin', b'hello'), ('z.iso', b'')):
+        for name, data in (('y.bin', b'hello'), ('z.iso', b''), ('a.gdi', '\u00b2\n'.encode()),
+                           ('b.gdi', b'1\n1 0 4 2048 x.bin ' + b'1' * 5000)):
             with self.assertRaises(image.DiscError):
                 image.open_image(self.file(name, data))
         with self.assertRaises(image.DiscError):

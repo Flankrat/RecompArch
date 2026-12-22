@@ -15,19 +15,31 @@
  * The state may be the console's own struct (an emulator core's, so that core's interpreter can
  * take over): define MIPS_STATE_FROM_CONSOLE, typedef MipsState, and the accessors R32, W32,
  * MIPS_HI, MIPS_LO; generated code uses nothing else but `pc`, `cycles`, `limit`, `pend_reg`,
- * `pend_val` and `code_ok` by name.
+ * `pend_val`, `code_ok`, `code_move` and `interp_next` by name.
  */
 #ifndef RECOMPARCH_MIPS_STATE_H
 #define RECOMPARCH_MIPS_STATE_H
 
 #include <stdint.h>
 
+/* the width of a general register: 32, or 64 for the later processors */
+#ifndef MIPS_BITS
+#define MIPS_BITS 32
+#endif
+#if MIPS_BITS == 64
+typedef uint64_t MipsReg;
+typedef int64_t MipsSigned;
+#else
+typedef uint32_t MipsReg;
+typedef int32_t MipsSigned;
+#endif
+
 #ifndef MIPS_STATE_FROM_CONSOLE
 typedef struct MipsState MipsState;
 struct MipsState
 {
-    uint32_t r[32]; /* r[0] is always 0: nothing ever writes it */
-    uint32_t hi, lo;
+    MipsReg r[32]; /* r[0] is always 0: nothing ever writes it */
+    MipsReg hi, lo;
     uint32_t pc;       /* the next instruction */
     uint32_t npc;      /* the one after it (interpreter only: compiled code leaves only where it is pc + 4) */
     uint32_t slot;     /* 1: the instruction at pc is in a branch's delay slot (interpreter only) */
@@ -37,6 +49,8 @@ struct MipsState
     int64_t cycles;    /* console time in processor cycles */
     int64_t limit;     /* compiled code leaves at the first block that starts at or after this */
     uint8_t* code_ok;  /* per compiled function: 1 while memory still holds the bytes it was made from */
+    uint32_t* code_move;  /* per piece: how far it lies from the address it was built for */
+    uint32_t interp_next; /* 1: the instruction at pc is the interpreter's, whatever is compiled there */
     struct MipsCode* code;
     uint64_t interpreted; /* instructions the interpreter ran: the number to bring down */
     void* user;           /* the console's own */
@@ -45,13 +59,21 @@ struct MipsState
 
 typedef void (*MipsFn)(MipsState*);
 
-/* registers */
+/* registers. R32 / W32: the low half; a 32-bit result fills a 64-bit register sign-extended.
+ * RFULL / WFULL: the whole register (used only when MIPS_BITS is 64). */
+#define MIPS_SX32(v) ((MipsReg)(MipsSigned)(int32_t)(uint32_t)(v))
 #ifndef R32
-#define R32(n) (s->r[n])
-#define W32(n, v) (s->r[n] = (uint32_t)(v))
+#define R32(n) ((uint32_t)s->r[n])
+#define W32(n, v) (s->r[n] = MIPS_SX32(v))
+#define RFULL(n) (s->r[n])
+#define WFULL(n, v) (s->r[n] = (MipsReg)(v))
 #define MIPS_HI (s->hi)
 #define MIPS_LO (s->lo)
 #endif
+
+/* the fields a module's loader fills in, as instructions use them */
+#define MIPS_HI16(v) (((v) + 0x8000u) & 0xFFFF0000u)
+#define MIPS_LO16(v) ((uint32_t)(int32_t)(int16_t)(uint16_t)(v))
 
 /* time: a block charges its whole cost at its start; a trap in the middle gives the rest back */
 #ifndef MIPS_CYCLES
@@ -68,8 +90,20 @@ typedef void (*MipsFn)(MipsState*);
  * PlayStations' can't: nothing. */
 #ifndef MIPS_AT
 #define MIPS_AT(s, addr, slot) ((void)0)
+#endif
+#ifndef MIPS_FAULTED
 #define MIPS_FAULTED(s) 0
 #endif
+/* A call of the console's system through a stub in the program (flow.Program's `imports`). s->pc is
+ * already the return address; the system may set another (a thread switch). */
+#ifndef MIPS_IMPORT
+#define MIPS_IMPORT(s, import) ((void)0)
+#endif
+/* the next instruction is for the interpreter (a variant's plug asked for it) */
+#ifndef MIPS_TO_INTERPRETER
+#define MIPS_TO_INTERPRETER(s) ((void)((s)->interp_next = 1))
+#endif
+
 /* 1: halfword and word accesses check their alignment (every console with the R3000A) */
 #ifndef MIPS_ALIGN_CHECK
 #define MIPS_ALIGN_CHECK 1
@@ -139,7 +173,11 @@ typedef struct MipsFuncInfo
 } MipsFuncInfo;
 typedef struct MipsRange { uint32_t lo, hi, func; } MipsRange;
 typedef struct MipsEntry { uint32_t addr, func; } MipsEntry;
-/* one piece of code: the program, or an overlay. Pieces may share addresses: the bytes decide. */
+/* a field the console's loader fills in. kind: 'h' high half, 'l' low half, 'j' jump target, 'w' word */
+typedef struct MipsReloc { uint32_t addr, target; char kind; } MipsReloc;
+typedef struct MipsImport { uint32_t addr; const char* library; uint32_t number; } MipsImport;
+/* one piece of code: the program, an overlay or a module. Pieces may share addresses: the bytes
+ * decide. All addresses here are those it was built for. */
 typedef struct MipsPiece
 {
     const char* name;
@@ -149,6 +187,10 @@ typedef struct MipsPiece
     const MipsRange* sorted; /* all ranges in address order (two may share a delay slot) */
     const MipsEntry* entries; /* every address the dispatcher may enter at, in address order */
     uint32_t func_count, range_count, entry_count;
+    uint32_t* number; /* its place in code_move, set when it is added */
+    const MipsReloc* relocs; /* in address order */
+    const MipsImport* imports;
+    uint32_t reloc_count, import_count, big_endian;
 } MipsPiece;
 
 #endif

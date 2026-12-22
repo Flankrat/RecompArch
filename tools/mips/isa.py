@@ -47,8 +47,9 @@ FORMS = {
 class Row:
     """One instruction: `name`, the bits that must match (`word & mask == match`), its operand
     `form` (FORMS), the features a processor needs to have it, and facts for the shared parts:
-    flow   None, 'branch', 'jump', 'call', 'jump_reg', 'call_reg', 'trap', or 'sync' (after it
-           the console must look at interrupts again, so the block ends)
+    flow   None, 'branch', 'jump', 'call', 'jump_reg', 'call_reg', 'trap', 'eret' (goes where the
+           system coprocessor says, no delay slot), or 'sync' (after it the console must look at
+           interrupts again, so the block ends)
     likely the delay slot runs only when the branch is taken
     mem    (bytes, signed, is a store) for a memory access
     cop    the coprocessor it belongs to
@@ -139,11 +140,18 @@ GTE_ROWS = [
 class Variant:
     """One processor: its name, features, table rows, byte order and register width in bits.
     `emit(insn, ctx)` is its meaning plug (semantics.emit for the R3000A), `block_end(ctx)` an
-    optional one called before a block's last jump (the PSP's vector prefixes need it)."""
+    optional one called before a block's last jump (the PSP's vector prefixes need it),
+    `cost(insn)` the cycles an instruction is charged (default 1; what the console's reference charges),
+    `skipped_slot_costs` whether a likely branch that isn't taken pays for the slot it skips,
+    `condition(insn, ctx)` a branch's condition as C (default semantics.condition), `headers` what
+    the generated files include besides mips_ops.h."""
 
-    def __init__(self, name, features, rows, little=True, bits=32, emit=None, block_end=None):
+    def __init__(self, name, features, rows, little=True, bits=32, emit=None, block_end=None, condition=None,
+                 headers=('r3000a_cop0.h',), cost=None, skipped_slot_costs=False):
         self.name, self.features = name, frozenset(features)
         self.little, self.bits, self.emit, self.block_end = little, bits, emit, block_end
+        self.cost, self.skipped_slot_costs = cost or (lambda insn: 1), skipped_slot_costs
+        self.condition, self.headers = condition or _condition, tuple(headers)
         self.rows = [r for r in rows if r.needs <= self.features]
         self._by_op = {}
         for r in sorted(self.rows, key=lambda r: -bin(r.mask).count('1')):
@@ -227,6 +235,11 @@ def check_table(variant):
 def _emit32(insn, ctx):
     from . import semantics
     return semantics.emit(insn, ctx)
+
+
+def _condition(insn, ctx):
+    from . import semantics
+    return semantics.condition(insn, ctx)
 
 
 _R3000 = ['MIPS1', 'COP0_R3000', 'LOAD_DELAY', 'REGIMM_LOOSE']

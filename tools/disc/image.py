@@ -204,6 +204,12 @@ KINDS = {'AUDIO': ('audio', RAW), 'MODE1/2048': ('mode1', USER), 'MODE1/2352': (
          'MODE2/2336': ('mode2', 2336), 'MODE2/2352': ('mode2', RAW), 'CDI/2352': ('mode2', RAW)}
 
 
+def is_number(text):
+    """Whether int() takes it: isdigit alone also says yes to a superscript 2, and int() refuses thousands
+    of digits."""
+    return text.isascii() and text.isdigit() and len(text) <= 9
+
+
 def _msf(text, line):
     m = re.fullmatch(r'(\d{1,3}):(\d{2}):(\d{2})', text)
     if not m or int(m[2]) > 59 or int(m[3]) > 74:
@@ -241,18 +247,18 @@ def _open_cue(path):
                 raise DiscError(f'The CUE sheet uses a {words[-1]} file; only BINARY ones are supported.')
             files.append(' '.join(words[1:-1]))
         elif what == 'TRACK' and len(words) >= 3:
-            if words[2].upper() not in KINDS or not words[1].isdigit():
+            if words[2].upper() not in KINDS or not is_number(words[1]):
                 raise DiscError(f'The CUE sheet has a kind of track this program does not know: {words[2]}.')
             if not files:
                 raise DiscError('The CUE sheet has a track before its first FILE line.')
             tracks.append(dict(number=int(words[1]), type=words[2].upper(), file=len(files) - 1, index={},
                                pregap=0, postgap=0, session=session))
         elif what in ('INDEX', 'PREGAP', 'POSTGAP') and tracks and len(words) >= 2:
-            if what == 'INDEX' and len(words) >= 3 and words[1].isdigit():
+            if what == 'INDEX' and len(words) >= 3 and is_number(words[1]):
                 tracks[-1]['index'][int(words[1])] = _msf(words[2], line)
             elif what != 'INDEX':
                 tracks[-1][what.lower()] = _msf(words[1], line)
-        elif what == 'REM' and len(words) >= 3 and words[1].upper() == 'SESSION' and words[2].isdigit():
+        elif what == 'REM' and len(words) >= 3 and words[1].upper() == 'SESSION' and is_number(words[2]):
             session = int(words[2])
         # (CATALOG, FLAGS, ISRC, TITLE...: nothing a reader needs)
     if not tracks:
@@ -318,10 +324,10 @@ def _open_gdi(path):
         lines = [x for x in f.read(1 << 16).decode('utf-8-sig', 'replace').splitlines() if x.strip()]
     tracks, extents, handles, folder = [], [], [], os.path.dirname(path)
     try:
-        if not lines or not lines[0].strip().isdigit() or int(lines[0]) != len(lines) - 1:
+        if not lines or not is_number(lines[0].strip()) or int(lines[0]) != len(lines) - 1:
             raise DiscError('The GDI file does not list as many tracks as it says.')
         for line in lines[1:]:
-            m = re.fullmatch(r'\s*(\d+)\s+(\d+)\s+([04])\s+(2048|2352)\s+(?:"([^"]+)"|(\S+))\s+(\d+)\s*', line)
+            m = re.fullmatch(r'\s*(\d{1,9})\s+(\d{1,9})\s+([04])\s+(2048|2352)\s+(?:"([^"]+)"|(\S+))\s+(\d{1,9})\s*', line)
             if not m:
                 raise DiscError(f'The GDI file has a line this program does not understand: {line.strip()}')
             number, start, size, offset = int(m[1]), int(m[2]), int(m[4]), int(m[7])

@@ -3,7 +3,11 @@
  * only, stopping both at the same console time again and again, and compares everything.
  *
  *   lockstep IMAGE STARTS SEED ROUNDS      (image: 2 MB; starts: 32-bit addresses to begin at)
- */
+ *
+ * Stores into code are held back until both sides have stopped, so what a store does to the rest of its own
+ * block isn't compared.
+ *
+ * MOVED: how far the program lies from the address its compiled code was made for. */
 #include <stdio.h>
 #include <stdlib.h>
 
@@ -11,7 +15,10 @@
 #include "r3000a_interp.h"
 #include "mips_run.h"
 
-extern const MipsPiece mips_piece_main;
+extern const MipsPiece mips_piece_main, mips_piece_handler;
+#ifndef MOVED
+#define MOVED 0u
+#endif
 
 /* the held stores reach memory; the compiled side is told, as a console's bus would */
 static unsigned let_stores_through(MipsState* s, int compiled)
@@ -97,7 +104,7 @@ int main(int argc, char** argv)
     ca.ram = (uint8_t*)malloc(RAM_SIZE);
     cb = ca;
     cb.ram = (uint8_t*)malloc(RAM_SIZE);
-    if (!mips_code_init(&a) || !mips_code_init(&b) || !mips_code_add(&a, &mips_piece_main)) return 2;
+    if (!mips_code_init(&a) || !mips_code_init(&b) || !mips_code_add(&a, &mips_piece_handler) || !mips_code_add_at(&a, &mips_piece_main, MOVED)) return 2;
     code_a = a.code; code_b = b.code;
 
     for (round = 0; round < rounds; round++)
@@ -125,7 +132,7 @@ int main(int argc, char** argv)
         ca.trace = cb.trace = 0;
         ca.held_count = cb.held_count = 0;
         b = a;
-        a.user = &ca; a.code = code_a; a.code_ok = code_a->ok;
+        a.user = &ca; a.code = code_a; a.code_ok = code_a->ok; a.code_move = code_a->move;
         b.user = &cb; b.code = code_b;
         for (k = 0; k < 40; k++)
         {

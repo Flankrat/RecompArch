@@ -5,6 +5,8 @@
  *
  *   MIPS_INTERP_STEP(s)          runs one instruction (default: r3000a_step)
  *   MIPS_NOTE_INTERPRETED(s, pc) optional: called for every interpreted instruction
+ *   MIPS_MUST_INTERPRET(s)       optional: 1 while the processor is in a state compiled code doesn't
+ *                                know (a PSP vector prefix that waits for its instruction)
  *
  * and what mips_code.h, which finds the compiled code, asks for.
  */
@@ -22,8 +24,12 @@
 #define MIPS_NOTE_INTERPRETED(s, pc) ((void)0)
 #endif
 
+#ifndef MIPS_MUST_INTERPRET
+#define MIPS_MUST_INTERPRET(s) 0
+#endif
+
 /* runs until s->cycles reaches `until` (a block may end a few cycles after it) */
-static void mips_run(MipsState* s, int64_t until)
+static inline void mips_run(MipsState* s, int64_t until)
 {
     while (s->cycles < until)
     {
@@ -41,7 +47,7 @@ static void mips_run(MipsState* s, int64_t until)
         }
         if (!s->slot && !s->pend_reg)
         {
-            MipsFn fn;
+            MipsFn fn = NULL;
             if (mips_irq_due(s))
             {
 #ifndef R3000A_NO_GTE
@@ -54,7 +60,9 @@ static void mips_run(MipsState* s, int64_t until)
                 mips_raise(s, MIPS_EXC_INT, s->pc, 0, 0);
                 continue;
             }
-            if ((fn = mips_code_find(s, s->pc)) != NULL)
+            if (!s->interp_next && !MIPS_MUST_INTERPRET(s)) fn = mips_code_find(s, s->pc);
+            s->interp_next = 0;
+            if (fn)
             {
                 fn(s);
                 s->npc = s->pc + 4;
