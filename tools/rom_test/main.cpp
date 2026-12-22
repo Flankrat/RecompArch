@@ -68,6 +68,7 @@ int main()
     CHECK(id.size() == 10 && id.compare(0, 2, "GB") == 0 && Rom_IsId(id));
     CHECK(Rom_Read(color, rom, error));
     CHECK(rom.title == "sky quest" && rom.region.empty() && !std::strcmp(rom.console->console, "gbc"));
+    CHECK(rom.id.size() == 11 && RomConsole_OfId(rom.id) == rom.console && RomConsole_OfId(id) != rom.console);
     CHECK(Rom_Read(nameless, rom, error) && rom.title == "INSIDE" && rom.region == "Japan");
     CHECK(!Rom_Read(bad, rom, error) && !error.empty());
     CHECK(!Rom_Read(tiny, rom, error));

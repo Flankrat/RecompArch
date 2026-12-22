@@ -31,7 +31,7 @@ struct RomConsole
     const char* name;         // for the player: "Game Boy"
     const char* core;         // the family that plays them: "core_gb" (retro_family.h RetroFamilyDef)
     const char* family;       // that family's id, its settings' section: "gb"
-    const char* idPrefix;     // two letters: "GB"
+    const char* idPrefix;     // "GB" (an ID is this and 8 digits, so its length tells "GB" from "GBC")
     const char* extensions;   // ".gb .gbc"
     float color[3];           // its badge in the game list
     // whether the file is one of its games; headerTitle: the name inside it ("" if none)

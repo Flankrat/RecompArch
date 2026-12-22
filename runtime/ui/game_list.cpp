@@ -299,7 +299,7 @@ GameListAction GameList_Draw(const std::vector<GameListEntry>& entries, int curr
         ImGui::TableSetupColumn("Title", ImGuiTableColumnFlags_DefaultSort | ImGuiTableColumnFlags_WidthStretch);
         ImGui::TableSetupColumn("Console", ImGuiTableColumnFlags_WidthFixed, fixed(AppInfo::kHasGameBoy ? "Game Boy Color " : "Xbox 360 "));
         ImGui::TableSetupColumn("Region", ImGuiTableColumnFlags_WidthFixed, fixed("Project+ "));
-        ImGui::TableSetupColumn("ID", ImGuiTableColumnFlags_WidthFixed, fixed(AppInfo::kHasGameBoy ? "GB00000000 " : "RSBEPP "));
+        ImGui::TableSetupColumn("ID", ImGuiTableColumnFlags_WidthFixed, fixed(AppInfo::kHasGameBoy ? "GBC00000000 " : "RSBEPP "));
         ImGui::TableSetupColumn("Status", ImGuiTableColumnFlags_WidthFixed, fixed("Program not built "));
         ImGui::TableHeadersRow();
         // sort by the clicked column (ties: by title)
