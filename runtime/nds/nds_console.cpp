@@ -30,19 +30,27 @@ bool ProgramFits(const std::vector<uint8_t>& rom, size_t header, bool second)
     return in(0x02000000, 0x02400000) || (second && in(0x037F8000, 0x03810000));
 }
 
+// The first 2 KB of a cartridge game's code can be encrypted. The same rule as tools/nds_rom.py's
+// secure_area, which says why: marks, homebrew's game codes, then how evenly the bytes are spread.
+bool LooksEncrypted(const std::vector<uint8_t>& rom)
+{
+    constexpr uint32_t kSize = 0x800;
+    const uint32_t at = Word(rom, 0x20), gameCode = Word(rom, 0x0C);
+    if (at < 0x4000 || at >= 0x8000 || Word(rom, 0x2C) < kSize) return false;
+    const uint32_t a = Word(rom, at), b = Word(rom, at + 4);
+    if ((a == kPlainMark && b == kPlainMark) || (a == 0 && b == 0) || gameCode == 0 || gameCode == 0x23232323) return false;   // ("####")
+    uint32_t count[256] = {}, pairs = 0;
+    for (uint32_t i = 0; i < kSize; i++) count[rom[at + i]]++;
+    for (const uint32_t n : count) pairs += n * (n - (n ? 1 : 0));
+    return pairs * 256.0 < 1.2 * kSize * (kSize - 1);
+}
+
 const char* WhyNot(const std::vector<uint8_t>& rom)
 {
     if (rom.size() < 0x1000 || rom.size() > 512u * 1024 * 1024) return "This isn't a Nintendo DS game file.";
     if (rom[0x12] == 3) return "This game needs a Nintendo DSi, which RecompArch can't play yet.";
     if (!ProgramFits(rom, 0x20, false) || !ProgramFits(rom, 0x30, true)) return "This game file is damaged, or it isn't a Nintendo DS game.";
-    const uint32_t code = Word(rom, 0x20);
-    if (code >= 0x4000 && code < 0x8000)
-    {
-        if (code + 0x800 > rom.size() || Word(rom, 0x2C) < 0x800) return "This game file is damaged, or it isn't a Nintendo DS game.";
-        const uint32_t a = Word(rom, code), b = Word(rom, code + 4);
-        if (!((a == kPlainMark && b == kPlainMark) || (a == 0 && b == 0))) return "This game file is encrypted and can't be used.";
-    }
-    return nullptr;
+    return LooksEncrypted(rom) ? "This game file looks encrypted and can't be used." : nullptr;
 }
 
 class Console final : public NdsConsole, private NdsPlatformEvents

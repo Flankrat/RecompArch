@@ -41,12 +41,12 @@ static void Put(std::vector<uint8_t>& d, size_t at, uint32_t v)
 }
 
 // A game file around a program, as make_programs.py's rom()
-static std::vector<uint8_t> MakeRom(const char* name)
+static std::vector<uint8_t> MakeRom(const char* name, uint32_t place = 0, uint32_t leastSize = 0)
 {
     const Program& p = *std::find_if(std::begin(kPrograms), std::end(kPrograms), [&](const Program& q) { return !std::strcmp(q.name, name); });
     const bool game = !std::strcmp(name, "save");   // (only a cartridge game has save memory)
-    const uint32_t at9 = game ? 0x4000 : 0x200, start = game ? 0x800 : 0;
-    const uint32_t size9 = start + (uint32_t)p.words9 * 4, size7 = (uint32_t)p.words7 * 4, at7 = (at9 + size9 + 511) & ~511u;
+    const uint32_t at9 = place ? place : game ? 0x4000 : 0x200, start = game ? 0x800 : 0;
+    const uint32_t size9 = std::max(leastSize, start + (uint32_t)p.words9 * 4), size7 = (uint32_t)p.words7 * 4, at7 = (at9 + size9 + 511) & ~511u;
     std::vector<uint8_t> d(0x20000);
     std::memcpy(d.data(), "RATEST", 6);
     std::memcpy(d.data() + 12, game ? "ZRAE" : "####", 4);
@@ -279,7 +279,22 @@ static void BadFiles()
     refused(std::vector<uint8_t>(rom.begin(), rom.begin() + 0x800), "isn't", "short");
     refused(std::vector<uint8_t>(0x20000), "damaged", "zeros");
     refused(std::vector<uint8_t>(0x20000, 0xFF), "damaged", "ones");
-    refused(with(game, 0x4000, 0x12345678), "encrypted", "encrypted");
+    uint32_t seed = 12345;
+    const auto spread = [&](std::vector<uint8_t> d, size_t from, size_t to) {
+        for (size_t i = from; i < to; i++) seed = seed * 1664525 + 1013904223, d[i] = (uint8_t)(seed >> 24);
+        return d;
+    };
+    const auto encrypted = spread(game, 0x4000, 0x4800);
+    refused(encrypted, "encrypted", "encrypted");
+    std::string error;
+    CHECK(NdsConsole::Open(with(encrypted, 0x0C, 0x23232323), {}, {}, error), "homebrew's game code: %s", error.c_str());
+    // homebrew may have its code right there, under its own game code or a made-up one, and be short
+    for (const uint32_t gameCode : { 0x23232323u, 0x4541525Au })
+        for (const uint32_t size : { 0x900u, 0u })
+        {
+            auto c = NdsConsole::Open(with(MakeRom("cpu", 0x4000, size), 0x0C, gameCode), {}, {}, error);
+            CHECK(c && RunUntilDone(*c) && Result(*c, 0) == kCpuAnswers[0], "code at 0x4000, %08x, size %x: %s", gameCode, size, error.c_str());
+        }
     refused(with(rom, 0x10, 0x00030000), "DSi", "DSi only");
     refused(with(rom, 0x20, 0xFFFFFE00), "damaged", "offset that wraps round");
     refused(with(rom, 0x20, 0x1FFFC), "damaged", "program past the end");
@@ -290,12 +305,9 @@ static void BadFiles()
     refused(with(rom, 0x30, 0x20001), "damaged", "second program's offset");
     refused(with(rom, 0x38, 0x03810000), "damaged", "second program's address");
     // a sound header around random code must not take the test down with it
-    uint32_t seed = 12345;
     for (int n = 0; n < 40; n++)
     {
-        auto d = rom;
-        for (size_t i = 0x200; i < d.size(); i++) seed = seed * 1664525 + 1013904223, d[i] = (uint8_t)(seed >> 24);
-        std::string error;
+        const auto d = spread(rom, 0x200, rom.size());
         if (auto c = NdsConsole::Open(d, {}, {}, error))
             for (int i = 0; i < 3; i++) c->Run({});
     }

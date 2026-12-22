@@ -327,16 +327,16 @@ void NDS::SetupDirectBoot()
     u32 arm9start = 0;
 
     // load the ARM9 secure area
-    if (header.ARM9ROMOffset >= 0x4000 && header.ARM9ROMOffset < 0x8000)
+    if (header.ARM9ROMOffset >= 0x4000 && header.ARM9ROMOffset < 0x8000 && header.ARM9Size >= 0x800)
     {
         // (RecompArch: game files are taken in plain only, nds_family checks that before)
         const u8* securearea = &cartrom[header.ARM9ROMOffset];
 
         for (u32 i = 0; i < 0x800; i+=4)
         {
-            // (as the console: an area that isn't valid is filled with this mark)
-            const bool plain = *(const u32*)securearea == 0xE7FFDEFF;
-            NDS::ARM9Write32(header.ARM9RAMAddress+i, plain ? *(const u32*)&securearea[i] : 0xE7FFDEFF);
+            // (as the console: an empty area is filled with this mark. Homebrew may have code here)
+            const bool empty = !((const u32*)securearea)[0] && !((const u32*)securearea)[1];
+            NDS::ARM9Write32(header.ARM9RAMAddress+i, empty ? 0xE7FFDEFF : *(const u32*)&securearea[i]);
             arm9start += 4;
         }
     }
