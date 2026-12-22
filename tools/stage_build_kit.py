@@ -64,6 +64,7 @@ Usage:
   python tools/stage_build_kit.py --dest <app folder> [--app RecompArch_Brawl] [--platform windows|linux|android]
       [--cores-build <the program's build folder, with cores/rexglue-install>]
       [--ndk <NDK> --android-toolchain <tools/build_android_toolchain.sh output>]   (android with --cores-build)
+      [--no-toolchain]   (the project files only: the Flatpak brings its compiler and Python itself)
 """
 import argparse
 import glob
@@ -358,6 +359,9 @@ def main():
     # (tools/package_android.sh, tools/build_android_toolchain.sh)
     ap.add_argument('--platform', choices=sorted([*fetch_toolchain.FILES, 'android']), default='windows')
     ap.add_argument('--cache', default=fetch_toolchain.default_cache())
+    # a Flatpak (data/linux/flatpak): clang and lld come from the SDK, Python from the runtime
+    ap.add_argument('--no-toolchain', action='store_true', help='the project files only: the compiler and Python '
+                                                                'come from elsewhere (the Flatpak)')
     ap.add_argument('--cores-build', help="Windows: the program's build folder (with cores/rexglue-install): "
                                           'also stage the Xbox / Xbox 360 build kit (see the top)')
     ap.add_argument('--ndk', help='Android with --cores-build: the NDK the app was built with')
@@ -381,6 +385,8 @@ def main():
         return
     if a.cores_build:
         stage_cores(a.dest, os.path.abspath(a.cores_build), a.platform, cache=a.cache, app=a.app)
+    if a.no_toolchain:
+        return
     sys.argv = [sys.argv[0], '--dest', a.dest, '--app', a.app, '--platform', a.platform, '--cache', a.cache]
     fetch_toolchain.main()
 

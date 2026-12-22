@@ -52,6 +52,13 @@ endif()
 set(RECOMP_GAMES "" CACHE STRING "Games to build in (recipe folder names, ;-separated); empty: all of them")
 set(RECOMP_APP_NAME "" CACHE STRING "Name of the exe, log file and data folder (empty: automatic)")
 set(RECOMP_APP_TITLE "" CACHE STRING "Title of the launcher window (empty: automatic)")
+# A Flatpak build (data/linux/flatpak/, docs/flatpak.md): the program's folder is read-only and Flatpak
+# installs the updates, so the program's own updater and "Add to Steam" are off, and the hub can bring
+# in the data of an older folder.
+option(RECOMP_FLATPAK "Build for a Flatpak" OFF)
+if(RECOMP_FLATPAK)
+    add_compile_definitions(RECOMP_FLATPAK)
+endif()
 # where the programs and tools are built (tools/package_all.ps1 builds each game's program
 # in its own folder, so the development build's out/ isn't overwritten)
 set(RECOMP_OUT_DIR "${CMAKE_SOURCE_DIR}/out" CACHE PATH "Folder the programs and tools are built into")
@@ -654,6 +661,23 @@ if(WIN32 OR LINUX)
         target_link_options(recomparch_app_rename_test PRIVATE -static-libstdc++ -static-libgcc)
     endif()
     set_target_properties(recomparch_app_rename_test PROPERTIES RUNTIME_OUTPUT_DIRECTORY ${RECOMP_OUT_DIR}
+                                                       RUNTIME_OUTPUT_DIRECTORY_RELWITHDEBINFO ${RECOMP_OUT_DIR}
+                                                       RUNTIME_OUTPUT_DIRECTORY_RELEASE ${RECOMP_OUT_DIR})
+
+    # recomparch_old_folder_test: bringing in an older RecompArch folder (runtime/ui/old_folder.cpp) on
+    # made-up folders: no save lost or made of two, whatever is here already and wherever it was stopped
+    # (tools/old_folder_test)
+    find_package(Threads REQUIRED)
+    add_executable(recomparch_old_folder_test tools/old_folder_test/main.cpp runtime/ui/old_folder.cpp
+                                              runtime/hw/gci_folder.cpp)
+    target_include_directories(recomparch_old_folder_test PRIVATE runtime)
+    target_link_libraries(recomparch_old_folder_test PRIVATE Threads::Threads)
+    if(MSVC_FRONTEND)
+        target_compile_options(recomparch_old_folder_test PRIVATE /EHsc /utf-8 /std:c++latest)
+    else()
+        target_link_options(recomparch_old_folder_test PRIVATE -static-libstdc++ -static-libgcc)
+    endif()
+    set_target_properties(recomparch_old_folder_test PROPERTIES RUNTIME_OUTPUT_DIRECTORY ${RECOMP_OUT_DIR}
                                                        RUNTIME_OUTPUT_DIRECTORY_RELWITHDEBINFO ${RECOMP_OUT_DIR}
                                                        RUNTIME_OUTPUT_DIRECTORY_RELEASE ${RECOMP_OUT_DIR})
 
@@ -1491,7 +1515,7 @@ set_target_properties(RecompArch PROPERTIES OUTPUT_NAME ${APP_NAME} LIBRARY_OUTP
 # RecompArch-Updater: installs an update the hub downloaded, while the hub is closed
 # (tools/recomparch_updater/main.cpp, runtime/ui/updater.h); built with the program and
 # shipped next to it. No libraries: the standard library and the system only.
-if(NOT ANDROID)   # (the app updates as an app does)
+if(NOT ANDROID AND NOT RECOMP_FLATPAK)   # (an app, or a Flatpak, is updated by its store)
 add_executable(RecompArch-Updater WIN32 tools/recomparch_updater/main.cpp)
 if(WIN32)
     target_sources(RecompArch-Updater PRIVATE data/icons/recomparch.rc)   # RecompArch's icon

@@ -41,6 +41,7 @@
 #include "camera_ui.h"
 #include "embed_view.h"
 #include "updater.h"
+#include "old_folder_ui.h"
 #include "../version.h"
 #include "../steam_shortcuts.h"
 #include "covers.h"
@@ -1847,8 +1848,10 @@ void DrawMenuBar(State& st, bool& play, const std::string& isoPath, bool hub)
             }
         }
         // (not in Dolphin; Steam ROM Manager and the Heroic and Lutris launchers do the same)
+#ifndef RECOMP_FLATPAK   // (the sandbox can't see Steam's library: docs/flatpak.md)
         if (hub && ImGui::MenuItem("Add to Steam", nullptr, false, st.status == DataStatus::Ok && st.unplayableReason.empty()))
             AddToSteam(st);
+#endif
         ImGui::EndMenu();
     }
     // (no Emulation menu: the toolbar's Play / Pause / Stop / Reset / Fullscreen / Screenshot
@@ -1868,6 +1871,11 @@ void DrawMenuBar(State& st, bool& play, const std::string& isoPath, bool hub)
     if (hub && Menu("Tools"))
     {
         if (ImGui::MenuItem("Build all games...", nullptr, false, !st.verifying)) OpenBuildAll(st);
+#ifdef RECOMP_FLATPAK
+        if (ImGui::MenuItem("Bring in an older RecompArch folder...", nullptr, false,
+                            !Building(st) && !HubGame_Running()))
+            OldFolderUI_Open();
+#endif
         if (ImGui::MenuItem("RetroAchievements...")) st.achievementsOpen = true;
         // every installed game's saves, a tab per console, and importing them (Dolphin's
         // Tools > Import Wii Save and Memory Card Manager in one place)
@@ -1901,7 +1909,12 @@ void DrawMenuBar(State& st, bool& play, const std::string& isoPath, bool hub)
         if (ImGui::MenuItem("Project page")) Shell_OpenUrl("https://github.com/Flankrat/RecompArch");
         if (hub && ImGui::MenuItem("Reports...")) st.reportsOpen = true;
 #ifndef __ANDROID__
-        if (hub)
+        if (hub && !Updater_Enabled())
+        {
+            ImGui::Separator();
+            ImGui::MenuItem("Updates come from Flatpak", nullptr, false, false);
+        }
+        if (hub && Updater_Enabled())
         {
             // updates from the project's GitHub releases (updater.h)
             ImGui::Separator();
@@ -2087,6 +2100,14 @@ void DrawWelcome(State& st, const std::string& isoPath)
         }
     }
     ImGui::Spacing();
+#ifdef RECOMP_FLATPAK
+    if (ImGui::Button("Bring in an older RecompArch folder..."))
+    {
+        ImGui::CloseCurrentPopup();
+        OldFolderUI_Open();
+    }
+    ImGui::Spacing();
+#endif
     ImGui::TextDisabled("Or install a single game from one disc image:");
     if (ImGui::Button("Install one game..."))
     {
@@ -3085,7 +3106,7 @@ bool Launcher_Run(std::string& dataDir, const std::string& isoPath, const fs::pa
     // Test aid: RECOMP_UI_UPDATE=check checks in any build; =install also downloads what it finds
     // and restarts through RecompArch-Updater, and the program it starts quits.
     static const char* updateTest = getenv("RECOMP_UI_UPDATE");
-    if (kGameCount > 1)
+    if (kGameCount > 1 && Updater_Enabled())
     {
         std::string failed = Updater_CleanUp();
         if (updateTest && !strcmp(updateTest, "install") && (!failed.empty() || !Updater_JustInstalled().empty()))
@@ -3412,6 +3433,9 @@ bool Launcher_Run(std::string& dataDir, const std::string& isoPath, const fs::pa
             DrawUpdate(st);
 #endif
             DrawSaveManager(st);
+#ifdef RECOMP_FLATPAK
+            if (OldFolderUI_Draw()) s_quit = true;
+#endif
             // (in a one-game program these are on its Play tab: DrawHome)
             if constexpr (AppInfo::kHasWii || AppInfo::kHasXbox360) DrawKeyPrompt(st, play, isoPath);
         }
@@ -3481,6 +3505,9 @@ bool Launcher_Run(std::string& dataDir, const std::string& isoPath, const fs::pa
             seen.push_back(presented);
             LOG_INFO("launcher: Present answered {:08x}", (uint32_t)presented);
         }
+#ifdef RECOMP_FLATPAK
+        if (OldFolderUI_Busy()) play = false;   // (no game starts while saves are being copied in)
+#endif
         // (an Xbox 360 game an older version installed: its program is stored decrypted first,
         // which needs the player's key once, install/xex_plain.h)
         if (play && !HubGame_Running())
@@ -3580,6 +3607,9 @@ bool Launcher_Run(std::string& dataDir, const std::string& isoPath, const fs::pa
         }
     }
     HubGame_Stop();   // (closing the hub stops the game it plays, as Dolphin's does)
+#ifdef RECOMP_FLATPAK
+    OldFolderUI_Stop();
+#endif
 
     st.verifyProgress.cancel = true;   // (a file check still running stops early)
     Library_Stop();

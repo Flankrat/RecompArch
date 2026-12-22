@@ -254,6 +254,9 @@ jobs:
       - name: recomparch_app_rename_test
         run: out/recomparch_app_rename_test
 
+      - name: recomparch_old_folder_test
+        run: out/recomparch_old_folder_test
+
       - name: recomparch_gamedll_test
         run: out/recomparch_gamedll_test
 

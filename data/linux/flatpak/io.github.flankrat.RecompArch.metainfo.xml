@@ -1,0 +1,38 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- SPDX-License-Identifier: GPL-3.0-or-later. Written by an AI (Claude): see docs/flatpak.md. -->
+<component type="desktop-application">
+  <id>io.github.flankrat.RecompArch</id>
+  <metadata_license>CC0-1.0</metadata_license>
+  <project_license>GPL-3.0-or-later</project_license>
+  <name>RecompArch</name>
+  <summary>Play your GameCube and Wii discs</summary>
+  <developer id="io.github.flankrat">
+    <name>Flankrat</name>
+  </developer>
+  <description>
+    <p>
+      RecompArch turns the GameCube and Wii games you own into programs for your computer. It reads
+      your own disc image, translates the game's code and compiles it on your computer, then plays it.
+    </p>
+    <p>No games, console files or keys are included. You provide your own disc images.</p>
+  </description>
+  <launchable type="desktop-id">io.github.flankrat.RecompArch.desktop</launchable>
+  <url type="homepage">https://github.com/Flankrat/RecompArch</url>
+  <url type="bugtracker">https://github.com/Flankrat/RecompArch/issues</url>
+  <url type="vcs-browser">https://github.com/Flankrat/RecompArch</url>
+  <screenshots>
+    <screenshot type="default">
+      <image>https://raw.githubusercontent.com/Flankrat/RecompArch/c95e91bd99283ce02671ea03c24957826f84c091/data/linux/flatpak/screenshots/hub.png</image>
+      <caption>A game in the list, installed and built on this computer</caption>
+    </screenshot>
+  </screenshots>
+  <content_rating type="oars-1.1"/>
+  <supports>
+    <control>keyboard</control>
+    <control>pointing</control>
+    <control>gamepad</control>
+  </supports>
+  <releases>
+    <release version="0.1.54" date="2026-12-22"/>
+  </releases>
+</component>

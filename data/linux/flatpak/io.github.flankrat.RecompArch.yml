@@ -1,0 +1,194 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+# RecompArch as a Flatpak (docs/flatpak.md).
+#
+# DO NOT SUBMIT THIS FILE TO FLATHUB. It was written by an AI (Claude), and Flathub's rules say
+# that manifests must not contain AI-generated or AI-assisted content, disclosed or not
+# (docs/flatpak.md, "Flathub"). It is for testing, and for packages the project hands out itself.
+id: io.github.flankrat.RecompArch
+runtime: org.freedesktop.Platform
+runtime-version: '26.08'
+sdk: org.freedesktop.Sdk
+sdk-extensions:
+  - org.freedesktop.Sdk.Extension.llvm23
+  - org.freedesktop.Sdk.Extension.rust-stable
+command: RecompArch
+
+finish-args:
+  # the window (X11 only where there is no Wayland; in the Deck's Game Mode that is Gamescope's X server)
+  - --socket=wayland
+  - --socket=fallback-x11
+  - --share=ipc
+  # sound
+  - --socket=pulseaudio
+  # mod browser, achievements, online play, the reports a player chooses to send
+  - --share=network
+  # the GPU, controllers, real Wii Remotes (hidraw) and USB adapters; no narrower permission
+  # covers hidraw and USB together
+  - --device=all
+  # real Wii Remotes paired by the program itself
+  - --allow=bluetooth
+  # the window's app id, so the desktop finds the program's name and icon
+  - --env=SDL_APP_ID=io.github.flankrat.RecompArch
+# no --filesystem: the folders of disc images (and an older RecompArch folder) are picked in the
+# file dialog, which grants just those through the document portal
+
+cleanup:
+  - /build-deps
+
+modules:
+  # nod, the GameCube / Wii disc image library (our fork without console keys), from source.
+  # cargo-sources.json lists its crates (from the fork's Cargo.lock), so nothing is downloaded
+  # while building.
+  - name: nod
+    buildsystem: simple
+    build-options:
+      append-path: /usr/lib/sdk/rust-stable/bin:/usr/lib/sdk/llvm23/bin
+      prepend-ld-library-path: /usr/lib/sdk/llvm23/lib
+      env:
+        CARGO_HOME: /run/build/nod/cargo
+        CARGO_NET_OFFLINE: 'true'
+    build-commands:
+      - cmake -S . -B b -G Ninja -DCMAKE_BUILD_TYPE=Release -DBUILD_SHARED_LIBS=OFF
+        -DFETCHCONTENT_FULLY_DISCONNECTED=ON -DFETCHCONTENT_SOURCE_DIR_CORROSION=$PWD/deps/corrosion
+        -DCMAKE_INSTALL_PREFIX=/app/build-deps/nod -DCMAKE_INSTALL_LIBDIR=lib
+      - cmake --build b
+      - cmake --install b
+      - install -Dm0644 LICENSE-MIT -t /app/share/licenses/io.github.flankrat.RecompArch/nod
+    sources:
+      - type: git
+        url: https://github.com/Flankrat/nod.git
+        tag: v2.0.0-alpha.12.userkeys.1
+        commit: 07cffa3e7af852d890bc2fce8d5a681573870686
+      - type: git
+        url: https://github.com/corrosion-rs/corrosion.git
+        tag: v0.6.1
+        dest: deps/corrosion
+      - cargo-sources.json
+
+  # DXVK's native build (Direct3D 11 over Vulkan), from source, with its SDL3 window layer
+  - name: dxvk
+    buildsystem: meson
+    build-options:
+      prefix: /app/build-deps/dxvk
+      libdir: /app/build-deps/dxvk/lib
+    config-opts:
+      - -Denable_d3d8=false
+      - -Denable_d3d9=false
+      - -Denable_d3d10=false
+      - -Dnative_sdl3=enabled
+      - -Dnative_sdl2=disabled
+      - -Dnative_glfw=disabled
+    post-install:
+      - install -Dm0644 ../LICENSE -t /app/share/licenses/io.github.flankrat.RecompArch/dxvk
+    sources:
+      - type: git
+        url: https://github.com/doitsujin/dxvk.git
+        tag: v3.1.1
+        commit: b1a1c99ab52b687cf950d62c88bc2fa316b41663
+
+  - name: recomparch
+    buildsystem: simple
+    build-options:
+      append-path: /usr/lib/sdk/llvm23/bin
+      prepend-ld-library-path: /usr/lib/sdk/llvm23/lib
+    build-commands:
+      # (a variant without any reading of encrypted games: add -DRECOMP_PLAYER_KEYS=OFF here)
+      - sh data/linux/flatpak/build-app.sh
+    sources:
+      - type: dir
+        path: ../../..
+        skip: [build, out, dist, generated, game, .flatpak-builder, flatpak-build]
+      # what CMake would download at configure time, at the same pins (CMakeLists.txt, cmake/*.cmake)
+      - type: archive
+        url: https://github.com/libsdl-org/SDL/releases/download/release-3.4.18/SDL3-3.4.18.tar.gz
+        sha256: 9c75cf16330322c217dedd2e0609f1124f1b54b8633e763467b4684d0f4334a3
+        dest: deps/sdl3
+      - type: archive
+        url: https://github.com/KhronosGroup/Vulkan-Headers/archive/refs/tags/vulkan-sdk-1.4.341.0.tar.gz
+        sha256: d73bc5036b6556b741f6985ff600ca720308c5f2850e4a43ceb498bd3de069e7
+        dest: deps/vulkan_headers
+      - type: archive
+        url: https://github.com/KhronosGroup/SPIRV-Headers/archive/refs/tags/vulkan-sdk-1.4.341.0.tar.gz
+        sha256: cab0a654c4917e16367483296b44cdb1d614e3120c721beafcd37e3a8580486c
+        dest: deps/spirv_headers
+      - type: archive
+        url: https://github.com/ocornut/imgui/archive/refs/tags/v1.92.9b-docking.tar.gz
+        sha256: 90ded916bd57db2e0e171b6b098940a47c6f5042725dcdc67fb19940ca8bfdcc
+        dest: deps/imgui
+      - type: archive
+        url: https://github.com/getsentry/sentry-native/releases/download/0.17.7/sentry-native.zip
+        sha256: abd241373670bcdc35d8ecf8e557dd1555eb38e1e65e3925fdbe36265b9438bf
+        dest: deps/sentry
+        strip-components: 0
+      - type: git
+        url: https://github.com/RetroAchievements/rcheevos.git
+        commit: 1433173220a7eaede6a9ed7a18e94117be1821e0
+        dest: deps/rcheevos
+      - type: archive
+        url: https://github.com/OpenKinect/libfreenect/archive/09a1f098040d00e6070c18174904547ec31d2774.tar.gz
+        sha256: 9c32e8b7fad220ef34e1423fd532a32f6f0df8f782d872bb35d982e90fc359a8
+        dest: deps/libfreenect
+      - type: archive
+        url: https://github.com/OpenKinect/libfreenect2/archive/fd64c5d9b214df6f6a55b4419357e51083f15d93.tar.gz
+        sha256: 4d47aaf2c3c3c64ddcdbe9a9c266b081128074ef7936d1caca3b083b0324f8f1
+        dest: deps/libfreenect2
+      - type: archive
+        url: https://github.com/nothings/stb/archive/21866938dc8288aec83f31bb02e655a0d3847cd7.tar.gz
+        sha256: 53acae7521c3456309e5ca44a738819040e2c458b1a8e808d2950abbea5e146c
+        dest: deps/stb
+      - type: archive
+        url: https://github.com/libusb/libusb/archive/15a7ebb4d426c5ce196684347d2b7cafad862626.tar.gz
+        sha256: 4ae78a9c6c540a3ccd7153c77e24947fa2ba50d845714bbbfccf8783832ed704
+        dest: deps/libusb
+      - type: archive
+        url: https://github.com/mgba-emu/mgba/archive/0b40863f64d0940f333fa1c638e75f86f8a26a33.tar.gz
+        sha256: 9b59ed1422914f605ce912e9cafcd84d1c5b1bf9abcf0fef1b49e1d810f6f5e5
+        dest: deps/mgba
+      - type: archive
+        url: https://github.com/KhronosGroup/glslang/archive/refs/tags/vulkan-sdk-1.4.341.0.tar.gz
+        sha256: 18cdf7d40a39001dde842c6a1338b2c9321ac5e487139b9d52b4b9c666da3c86
+        dest: deps/glslang
+      - type: archive
+        url: https://github.com/KhronosGroup/SPIRV-Cross/archive/refs/tags/vulkan-sdk-1.4.341.0.tar.gz
+        sha256: b2665ac9ddb65ff75a7ca2f6d410e73da443692742a1e3a5b7728ca6069a400c
+        dest: deps/spirv_cross
+      - type: archive
+        url: https://github.com/jmacd/xdelta-gpl/archive/refs/tags/v3.1.0.tar.gz
+        sha256: 40188ac0ae07d682b102c665a9c4d37cea414393eeeaf9a1d36209e87722d032
+        dest: deps/xdelta
+      - type: file
+        url: https://github.com/nlohmann/json/releases/download/v3.12.0/json.hpp
+        sha256: aaf127c04cb31c406e5b04a63f1ae89369fccde6d8fa7cdda1ed4f32dfc5de63
+        dest: deps/nlohmann_json
+      # (CMake finds these where it would have downloaded them to, checks the hash and uses them)
+      - type: file
+        url: https://dl.winehq.org/vkd3d/source/vkd3d-2.1.tar.xz
+        sha256: 7510146aff2adfb4ae07ab890701a607e5ff7c66e57100cfc9f630ec92eeda6a
+        dest: flatpak-build/vkd3d-2.1/src
+      - type: file
+        url: https://github.com/madler/zlib/releases/download/v1.3.2/zlib-1.3.2.tar.gz
+        sha256: bb329a0a2cd0274d05519d61c667c062e06990d72e125ee2dfa8de64f0119d16
+        dest: flatpak-build/deps/zlib/src
+      - type: file
+        url: https://github.com/tukaani-project/xz/releases/download/v5.8.4/xz-5.8.4.tar.gz
+        sha256: 0014c7886930454fe8bd4228665b51af55eeae560ea135c9c4cd33f55b2591d9
+        dest: flatpak-build/deps/xz/src
+      - type: file
+        url: https://github.com/libarchive/libarchive/releases/download/v3.8.9/libarchive-3.8.9.tar.gz
+        sha256: f5a6539059cf5e597dbeda37bfa4874b1e8dea063c8d93bf85a2b44af90a5bd4
+        dest: flatpak-build/deps/libarchive/src
+      - type: file
+        url: https://raw.githubusercontent.com/encounter/nod/v2.0.0-alpha.12/LICENSE-MIT
+        sha256: 544ffe9befaefa6b59ab1fdde58789069ba7c1b65432bdea273a16b2117909b7
+        dest: flatpak-build/licenses
+        dest-filename: nod-LICENSE-MIT.txt
+      - type: file
+        url: https://raw.githubusercontent.com/nlohmann/json/v3.12.0/LICENSE.MIT
+        sha256: 46a65cffd1ea955132d95a8dd921640714a8d6b537d2e4e482d31145ae95b603
+        dest: flatpak-build/licenses
+        dest-filename: nlohmann-json-LICENSE.MIT.txt
+      # vkd3d's build needs Perl's JSON module (build only; pure Perl)
+      - type: archive
+        url: https://cpan.metacpan.org/authors/id/I/IS/ISHIGAKI/JSON-4.10.tar.gz
+        sha256: df8b5143d9a7de99c47b55f1a170bd1f69f711935c186a6dc0ab56dd05758e35
+        dest: deps/perl-json
