@@ -1,5 +1,6 @@
-	// Copyright (c) 2012- PPSSPP Project. SPDX-License-Identifier: GPL-2.0-or-later
-	// Modified for RecompArch.
+	// Copyright (c) 2012- PPSSPP Project.
+	// SPDX-License-Identifier: GPL-2.0-or-later
+	// Modified for RecompArch (2026-12; used here under GPL-3.0-or-later).
 	// A program behind Sony's header is used when it is plain, which homebrew
 	// tools make. An encrypted one isn't opened: a library PPSSPP has a version of its own for is taken from
 	// there, by the name in the header; anything else is refused. (Adapted from the place it stands in, in
