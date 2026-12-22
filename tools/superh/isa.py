@@ -221,7 +221,7 @@ for _r, _f, _a, _stc, _stcl, _ldc, _ldcl in (
         ('Rm_BANK', '1mmm', SH4, (0, 2), (0, 2), (0, 1), (0, 1))):
     _get = {'SR': 'GETSR()', 'Rm_BANK': 'RB(M)'}.get(_r, _r)
     _set = 'SETSR(v);' if _r == 'SR' else f'{_get} = v;'
-    _fl = 'hold sr noslot' if _r == 'SR' else 'hold'     # (LDC to SR in a slot: illegal)
+    _fl = 'hold sr' if _r == 'SR' else 'hold'
     op(f'0000nnnn{_f}0010', f'stc {_r},Rn', f'R(N) = {_get};', arch=_a, cost=_stc, flags='hold')
     op(f'0100nnnn{_f}0011', f'stc.l {_r},@-Rn', f'uint32_t a = R(N) - 4; WR32(a, {_get}); R(N) = a;', arch=_a, cost=_stcl, flags='hold')
     op(f'0100nnnn{_f}1110', f'ldc Rn,{_r}', f'uint32_t v = R(N); {_set}', arch=_a, cost=_ldc, flags=_fl)
@@ -331,6 +331,12 @@ def decode(word, arch):
 
 def sign(v, bits):
     return v - (1 << bits) if v >> (bits - 1) & 1 else v
+
+
+def slot_ok(row, arch):
+    """Whether the instruction may stand in a delay slot. The SH-4 also refuses the PC-relative ones and
+    writes to SR; on the SH-2 `rts; ldc r0,sr` is a usual way to give the interrupt mask back."""
+    return 'noslot' not in row.flags and not (arch == SH4 and row.flags & {'pcrel', 'sr'})
 
 
 def branch_target(insn, pc):

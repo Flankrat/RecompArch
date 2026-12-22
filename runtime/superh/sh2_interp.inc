@@ -1118,7 +1118,6 @@ static int sh2_op(ShCpu* cpu, uint32_t op, uint32_t pc, uint32_t pcb, int in_slo
     }
     case 121:   // ldc Rn,SR
     {
-        if (in_slot) { SH_ILLEGAL(cpu, op, pc, 1); return 0; }
         const uint32_t N = (op >> 8) & 0xf;
         SH_COST(cpu, 1);
         uint32_t v = SH_R(N); sh2_set_sr(cpu, v);
@@ -1126,7 +1125,6 @@ static int sh2_op(ShCpu* cpu, uint32_t op, uint32_t pc, uint32_t pcb, int in_slo
     }
     case 122:   // ldc.l @Rn+,SR
     {
-        if (in_slot) { SH_ILLEGAL(cpu, op, pc, 1); return 0; }
         const uint32_t N = (op >> 8) & 0xf;
         SH_COST(cpu, 3);
         uint32_t v = SH_LOAD32(SH_R(N)); SH_R(N) += 4; sh2_set_sr(cpu, v);

@@ -27,7 +27,7 @@ from cxx_compiler import find_cxx   # noqa: E402
 from superh import cgen, flow, isa   # noqa: E402
 
 CXX = find_cxx()
-FLAGS = ['-std=c++20', '-O1', '-Wall', '-Wextra', '-Wno-unused-function', '-Wno-unused-parameter',
+FLAGS = ['-std=c++20', '-O1', '-Wall', '-Wextra', '-Wno-unused-function', '-Wno-unused-parameter', '-Wno-unused-variable',
          '-ffp-contract=off', '-frounding-math', '-I', ROOT]
 
 
@@ -87,6 +87,10 @@ class Table(unittest.TestCase):
         img = Image(isa.SH2, 0x100C, [0xA006, 0x0009] + [0x0009] * 6 + [0x000B, 0x0009])     # over a line, into another
         code = cgen.emit_function(flow.find(img, [0x100C])[0x100C], 'f', line=16)
         self.assertEqual([x.split('0x')[1][4:8] for x in code.split('\n') if 'SH_FETCH_LINE' in x], ['1000', '1010'])
+
+        img = Image(isa.SH2, 0x100E, [0xA001, 0x0009, 0x0009, 0x000B, 0x0009])             # the slot in the next line
+        code = cgen.emit_function(flow.find(img, [0x100E])[0x100E], 'f', line=16)
+        self.assertEqual([x.split('0x')[1][4:8] for x in code.split('\n') if 'SH_FETCH_LINE' in x], ['1000', '1010', '1010'])
 
     def test_targets(self):
         at = lambda w: isa.branch_target(isa.decode(w, isa.SH4), 0x1000)
@@ -159,6 +163,30 @@ class Finding(unittest.TestCase):
             img = Image(arch, 0x1000, words)
             found = flow.find(img, [0x1000])
             self.assertEqual(flow.pointers(img, 0x1000, 0x1000 + len(words) * 2, found), [0x1004])
+
+    def test_pointers_many(self):
+        # 3,000 pointers into one long piece of straight code: once took minutes, and would be written out 3,000 times
+        for arch in isa.ARCHS:
+            img = Image(arch, 0, [])
+            words = [0x7101] * 9000 + [0x000B, 0x0009]
+            words += [w for k in range(3000) for w in img.long(0x1000 + k * 6)]
+            found = flow.pointers(Image(arch, 0x1000, words), 0x1000, 0x1000 + len(words) * 2, {})
+            self.assertEqual(found[0], 0x1000)
+            self.assertLess(len(found), 40)
+
+    def test_table_without_a_length(self):
+        # mova; add r1,r1; mov.w @(r0,r1),r1; braf r1; nop. The table ends where its first target begins: the
+        # word there (clrt) would do as a distance too
+        for arch in isa.ARCHS:
+            words = [0xC702, 0x311C, 0x011D, 0x0123, 0x0009, 0x0009, 6, 10, 0x0008, 0x0009, 0x000B, 0x0009]
+            f = flow.find(Image(arch, 0x1000, words), [0x1000])[0x1000]
+            self.assertEqual(f.switches, {0x1006: [0x1010, 0x1014]})
+
+    def test_calls_change_registers(self):
+        for arch in isa.ARCHS:                      # mov.l lit,r1; jsr @r1; nop; jsr @r1; nop; rts; nop; lit; rts; nop
+            words = [0xD103, 0x410B, 0x0009, 0x410B, 0x0009, 0x000B, 0x0009, 0x0009, *Image(arch, 0, []).long(0x1014), 0x000B, 0x0009]
+            f = flow.find(Image(arch, 0x1000, words), [0x1000])[0x1000]
+            self.assertEqual((f.calls, f.unknown), ({0x1014}, {0x1006}))
 
     def test_unknown_is_reported(self):
         f = flow.find(Image(isa.SH4, 0x1000, [0x412B, 0x0009]), [0x1000])[0x1000]      # jmp @r1
@@ -263,6 +291,54 @@ int main()
 '''
 
 
+# Small programs whose end is known: (versions, name, words from 1000, start, what must hold after ONE
+# entry into the recompiled code, how many instructions the interpreter needs to get there)
+SWITCH_LOOP = [0xE203, 0x3126, 0x890D, 0xC702, 0x311C, 0x011D, 0x0123, 0xE100] + [0xFFF0] * 4 + [0x0009] * 6 + [0x000B, 0x0009]
+CASES = [
+    ('sh2 sh4', 'a branch to itself stops when the time is up', [0xAFFE, 0x0009], '', 'c.pc == 0x1000 && c.cycles < 0', 0),
+    ('sh2 sh4', 'a loop through a switch stops, and its distances have a sign', SWITCH_LOOP, 'c.r[1] = 0;', 'c.pc == 0x1000 && c.cycles < 0 && c.r[1] == 0', 0),
+    ('sh2 sh4', 'after a write to SR the console decides', [0x400E, 0x7101, 0x000B, 0x0009], 'c.r[0] = SR | 0xF0; c.r[1] = 5;',
+     'c.pc == 0x1002 && c.r[1] == 5 && (c.sr & 0xF0) == 0xF0', 1),
+    ('sh2', 'rts; ldc r0,sr', [0x000B, 0x400E], 'c.r[0] = 0xF1;', 'c.pc == 0x9000 && (c.sr & 0xF0) == 0xF0 && c.t == 1 && !c.fault', 1),
+    ('sh2', 'bra, inside the function; ldc.l @r2+,sr', [0xA001, 0x4207, 0x0009, 0x7101, 0x000B, 0x0009], 'c.r[2] = 0x8000; c.r[1] = 5;',
+     'c.pc == 0x1006 && c.r[1] == 5 && c.r[2] == 0x8004 && !c.fault', 1),
+    ('sh2', 'bt/s, not taken; ldc r0,sr', [0x8D01, 0x400E, 0x7101, 0x000B, 0x0009], 'c.t = 0; c.r[0] = 0xF0; c.r[1] = 5;', 'c.pc == 0x1004 && c.r[1] == 5 && !c.fault', 1),
+    ('sh4', 'the SH-4 refuses it', [0x000B, 0x400E], 'c.r[0] = 0xF0;', 'c.fault && c.pc == 0x1000 && (c.sr & 0xF0) == 0', 1),
+    ('sh2 sh4', 'a branch in a slot is refused', [0xA001, 0xA001, 0x7101, 0x7101, 0x000B, 0x0009], 'c.r[1] = 5;', 'c.fault && c.pc == 0x1000 && c.r[1] == 5', 1),
+    ('sh2', 'a slot after a jump counts from the target', [0x412B, 0x9201, 9, 9, 0x5678, 9, 9, 9, 0x000B, 9, 0x1234], 'c.r[1] = 0x1010;', 'c.pc == 0x1010 && c.r[2] == 0x1234', 1),
+    ('sh2 sh4', 'the time before a word that is no instruction', [0x7101, 0x7101, 0x7101, 0xFFFF], 'c.r[1] = 0;', 'c.fault && c.pc == 0x1006 && c.r[1] == 3', 4),
+    ('sh4', 'FPU off in a slot: again from the branch', [0x000B, 0xF120], 'c.sr = SR | SH_SR_FD;', 'c.fault && c.pc == 0x1000 && fpu_off == 0x1002', 1),
+    ('sh4', 'denormal operands count as zero with DN', [0xF122, 0x000B, 0x0009], 'c.fpscr = SH_FPSCR_DN; c.fr[1] = 0x00400000; c.fr[2] = 0x7E000000;', 'c.fr[1] == 0', 2),
+    ('sh4', 'and as they are without it', [0xF122, 0x000B, 0x0009], 'c.fpscr = 0; c.fr[1] = 0x00400000; c.fr[2] = 0x7E000000;', 'c.fr[1] == 0x3E800000', 2),
+]
+CASE_MAIN = r'''
+int main()
+{
+    int bad = 0;
+    for (int way = 0; way < 2; way++)
+        for (unsigned k = 0; k < sizeof cases / sizeof *cases; k++)
+        {
+            for (auto& b : m1) b = 0;
+            memcpy(m1 + 0x1000, cases[k].image, cases[k].size);
+            ShCpu c{};
+            c.user = m1, c.sr = SR, c.pr = 0x9000, c.pc = 0x1000, c.cycles = 500;
+            fpu_off = 0;
+            cases[k].start(c);
+            sh4_host_fpu_set(c.fpscr);
+            if (way) code[k].run(&c);
+            else if (cases[k].steps) for (int i = 0; i < cases[k].steps && !c.fault; i++) STEP(&c);
+            else while (c.cycles >= 0 || c.pc != 0x1000) STEP(&c);
+            const bool ok = cases[k].holds(c);
+            sh4_host_fpu_set(0);
+            if (!way) spent[k] = c.cycles;
+            const bool same = !cases[k].steps || fpu_off || spent[k] == c.cycles;    // (an exception: the block's time is charged whole)
+            if (!ok || !same) bad++, printf("%s, %s: pc %x fault %d cycles %d%s\n", cases[k].name, way ? "recompiled" : "interpreted", c.pc, c.fault, c.cycles, same ? "" : " (not the interpreter's)");
+        }
+    return bad != 0;
+}
+'''
+
+
 def random_program(rng, arch):
     """A made-up function: straight stretches, forward branches with random delay slots, counted
     loops, ending in rts. R14 counts the loops, so nothing else may write it."""
@@ -307,6 +383,33 @@ class Running(unittest.TestCase):
             r = subprocess.run([exe], capture_output=True, text=True)
             print('\n' + r.stdout.strip())
             self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+
+    def test_known_ends(self):
+        for arch in isa.ARCHS:
+            for cost in ('block', 'access'):
+                rows, code, table, image = [], [], [], []
+                for versions, name, words, start, holds, steps in CASES:
+                    if arch not in versions.split():
+                        continue
+                    k, img = len(rows), Image(arch, 0x1000, words)
+                    f = flow.find(img, [0x1000])[0x1000]
+                    code.append(cgen.emit_function(f, f'p{k}', cost=cost))
+                    table.append((f, f'p{k}', img.data[:f.end - f.start]))
+                    image.append(f'static const uint8_t image{k}[] = {{{",".join(map(str, img.data))}}};')
+                    rows.append(f'{{"{name}", image{k}, sizeof image{k}, [](ShCpu& c) {{ (void)c; {start} }}, [](const ShCpu& c) {{ return {holds}; }}, {steps}}},')
+                head = LOCKSTEP.split('#include "code.inc"')[0].replace('#include "runtime/superh/sh_state.h"', '''static uint32_t fpu_off;
+#define SH_FPU_OFF(cpu, at, in_slot) ((void)(fpu_off = (at), (cpu)->fault = 1))
+#include "runtime/superh/sh_state.h"''', 1)
+                source = (f'#define BIG {int(arch == isa.SH2)}\n#define STEP {arch}_step\n#define SR {"0u" if arch == isa.SH2 else "0x40000000u"}\n'
+                          f'#define INTERP "runtime/superh/{arch}_interp.inc"\n{head}static uint8_t m1[0x10000];\nstatic int spent[99];\n'
+                          'static void note(ShCpu*, uint32_t) {}\n' + '\n'.join(code + image) + cgen.emit_table(table, 'code')
+                          + 'static const struct { const char* name; const uint8_t* image; size_t size; void (*start)(ShCpu&); bool (*holds)(const ShCpu&); int steps; } cases[] = {\n'
+                          + '\n'.join(rows) + '\n};' + CASE_MAIN)
+                with tempfile.TemporaryDirectory() as d:
+                    with open(os.path.join(d, 'main.cpp'), 'w') as f:
+                        f.write(source)
+                    r = subprocess.run([build(d, 'ends', os.path.join(d, 'main.cpp'))], capture_output=True, text=True, timeout=60)
+                    self.assertEqual((r.returncode, r.stdout), (0, ''), f'{arch} {cost}')
 
     def test_recompiled_matches_interpreter(self):
         count = int(os.environ.get('SUPERH_PROGRAMS', '60'))

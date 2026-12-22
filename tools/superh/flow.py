@@ -258,18 +258,75 @@ def pointers(console, first, last, functions):
     range at something that reads as a whole function (every path decodes; one returns or jumps on
     to a known function). Finds tables of functions and callbacks; pass them to find() as more
     entries. A wrong guess costs a little space, never correctness: code runs only when the game
-    goes to exactly that address."""
+    goes to exactly that address.
+
+    Every instruction is looked at once, however many pointers lead over it. Data that reads as one long
+    piece of code can hold thousands of such pointers, and find() would write that piece out for each:
+    past a limit only those are kept that no other found code just runs into."""
     inside = {pc for f in functions.values() for b in f.blocks.values() for pc, _ in b.insns}
-    out, tried = [], set()
+    wanted = set()
     for at in range(first + 3 & ~3, last - 3, 4):
         v = console.read(at, 4)
-        if v is None or v & 1 or not first <= v < last or v in inside or v in tried:
+        if v is not None and not v & 1 and first <= v < last and v not in inside:
+            wanted.add(v)
+    # everything they lead to: address -> the addresses after it
+    after, wrong, ends, runs_into = {}, set(), set(), set()
+    work = list(wanted)
+    while work:
+        pc = work.pop()
+        if pc in after:
             continue
-        tried.add(v)
-        f = _walk(console, v, set(functions))
-        insns = [i for b in f.blocks.values() for _, i in b.insns]
-        if f.end <= last and None not in insns and (f.tail_jumps or any(i.row.flow == isa.RET for i in insns)):
-            out.append(v)
+        after[pc] = ()
+        word = console.read(pc, 2) if first <= pc and pc + 2 <= last else None
+        insn = isa.decode(word, console.arch) if word is not None else None
+        if insn is None:
+            wrong.add(pc)
+            continue
+        r = insn.row
+        if r.name.startswith('mov.') and '(disp,PC)' in r.name:
+            size = 4 if r.name[4] == 'l' else 2
+            if ((pc + 4 & ~3) + insn.d * 4 if size == 4 else pc + 4 + insn.d * 2) + size > last:
+                wrong.add(pc)
+        if r.delayed:
+            slot = console.read(pc + 2, 2) if pc + 4 <= last else None
+            if slot is None or isa.decode(slot, console.arch) is None:
+                wrong.add(pc)
+                continue
+        follows, target = pc + (4 if r.delayed else 2), isa.branch_target(insn, pc)
+        if r.flow in (isa.RET, isa.JUMPR) or (r.flow == isa.JUMP and target in functions):
+            ends.add(pc)              # (a jump to a register: a switch or a jump to another function)
+        elif r.flow == isa.JUMP:
+            after[pc] = (target,)
+        else:
+            after[pc] = (follows, target) if r.flow == isa.COND else (follows,)
+            runs_into.add(follows)
+        work += after[pc]
+    before = {}
+    for pc, others in after.items():
+        for t in others:
+            before.setdefault(t, []).append(pc)
+
+    def leading_to(goals):
+        seen, work = set(goals), list(goals)
+        while work:
+            for pc in before.get(work.pop(), ()):
+                if pc not in seen:
+                    seen.add(pc)
+                    work.append(pc)
+        return seen
+
+    out, left = [], 65536 + 2 * (last - first)        # instructions find() may write more than once
+    for v in sorted((wanted & leading_to(ends)) - leading_to(wrong)):
+        if left <= 0 and v in runs_into:
+            continue
+        out.append(v)
+        seen, work = {v}, [v]
+        while work and left > 0:
+            left -= 1
+            for t in after[work.pop()]:
+                if t not in seen:
+                    seen.add(t)
+                    work.append(t)
     return out
 
 

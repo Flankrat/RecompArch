@@ -23,6 +23,9 @@
 #error "sh_fpu.h: add this host's rounding and denormal modes"
 #endif
 
+// Not like the console: FPSCR's cause and flag bits are never set, so a program that reads them finds what
+// it wrote. With DN set, a result that rounding lifts to the smallest normal number is kept on a PC and
+// becomes 0 on ARM, which decides before it rounds.
 // FPSCR.RM 0 = to nearest, 1 = towards zero (2, 3 are reserved); DN = denormals count as zero.
 static inline void sh4_host_fpu_set(uint32_t fpscr)
 {

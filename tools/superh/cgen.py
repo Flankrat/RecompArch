@@ -157,8 +157,7 @@ def interpreter(arch):
     values = dict(_FP_MODES, PCB='pcb', NEXT='(pc + 2)')
     for i, r in enumerate(rows):
         lines = [f'    case {i + 1}:   // {r.name}', '    {']
-        illegal = 'noslot' in r.flags or (arch == isa.SH4 and 'pcrel' in r.flags)
-        if illegal:
+        if not isa.slot_ok(r, arch):
             lines.append('        if (in_slot) { SH_ILLEGAL(cpu, op, pc, 1); return 0; }')
         if 'fpu' in r.flags:
             lines.append('        if (SH_UNLIKELY(SH_SR & SH_SR_FD)) { SH_FPU_OFF(cpu, pc, in_slot); return 0; }')
@@ -229,9 +228,9 @@ def emit_function(func, name, static=True, cost='block', line=0):
     out += [f'    case {_hex(b)}: goto L_{b:08X};' for b in sorted(func.blocks)]
     out += ['    default: return;', '    }']
 
-    def go(target, here):
+    def go(target, here, leave=False):
         """Lines that continue at `target`: inside the function, or by leaving it."""
-        if target not in func.blocks:
+        if leave or target not in func.blocks:
             return [f'cpu->pc = {_hex(target)};', 'return;']
         lines = []
         if target <= here:          # a loop: the place to stop when the time is up
@@ -241,7 +240,9 @@ def emit_function(func, name, static=True, cost='block', line=0):
     for start in sorted(func.blocks):
         block = func.blocks[start]
         out.append(f'L_{start:08X}:;')
-        costs = [i.row.cost[arch] if i else 0 for _, i in block.insns]
+        # (an instruction refused in a slot takes no time, as in the interpreter)
+        costs = [i.row.cost[arch] if i and (k == 0 or not block.insns[k - 1][1].row.delayed or isa.slot_ok(i.row, arch)) else 0
+                 for k, (_, i) in enumerate(block.insns)]
         lines, pending = [], 0             # pending: cycles not charged yet ('access' only)
         if cost == 'block' and sum(costs):
             lines.append(f'SH_COST(cpu, {sum(costs)});')
@@ -266,6 +267,8 @@ def emit_function(func, name, static=True, cost='block', line=0):
         while k < len(block.insns):
             pc, insn = block.insns[k]
             if insn is None:
+                if pending:
+                    lines.append(f'SH_COST(cpu, {pending});')
                 lines += [f'cpu->pc = {_hex(pc)};', f'SH_ILLEGAL(cpu, {block.words[k]:#06x}, {_hex(pc)}, 0);', 'return;']
                 ended = True
                 break
@@ -298,12 +301,14 @@ def emit_function(func, name, static=True, cost='block', line=0):
                 lines.append(f'const int taken = {to_c(r.cond, arch, values)};')
                 lines.append(f'if (taken) SH_COST(cpu, {r.taken[arch]});')
             lines += body
+            leave = False                   # after a slot that wrote SR: through the dispatcher, as above
             if r.delayed:
                 spc, slot = block.insns[k + 1]
-                illegal = slot is None or 'noslot' in slot.row.flags or (arch == isa.SH4 and 'pcrel' in slot.row.flags)
-                if illegal:
+                if slot is None or not isa.slot_ok(slot.row, arch):
+                    lines += ['(void)target;'] if target is None else []
                     lines += [f'cpu->pc = {_hex(pc)};', f'SH_ILLEGAL(cpu, {block.words[k + 1]:#06x}, {_hex(spc)}, 1);', 'return;', '}']
                     break
+                leave = 'sr' in slot.row.flags
                 fetch(spc)
                 lines.append(f'// {spc:08X}   {isa.text(slot, spc)}')
                 charge(k + 1, slot)
@@ -325,9 +330,11 @@ def emit_function(func, name, static=True, cost='block', line=0):
                 pending = 0
             after = pc + (4 if r.delayed else 2)
             if r.flow == isa.COND:
-                lines += ['if (taken) {'] + go(target, pc) + ['}'] + go(after, pc)
+                lines += ['if (taken) {'] + go(target, pc, leave) + ['}'] + go(after, pc, leave)
             elif r.flow == isa.JUMP:
-                lines += go(target, pc)
+                lines += go(target, pc, leave)
+            elif leave:
+                lines += [f'cpu->pc = {_hex(target) if target is not None else "target"};', 'return;']
             elif r.flow in (isa.CALL, isa.CALLR):
                 where = _hex(target) if target is not None else 'target'
                 lines.append(f'SH_CALL(cpu, {where}, {_hex(after)});')
