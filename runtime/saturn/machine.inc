@@ -1,0 +1,295 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+// The end of mednafen/ss/ss.cpp: opens, starts and runs the machine for saturn.h. After Mednafen's InitCommon, Cleanup,
+// SaveCartNV and LoadCartNV (Copyright (C) 2015-2023 Mednafen Team), without files and settings: no BIOS file (bios.cpp
+// writes the BIOS's place), and saves go through callbacks.
+#include <chrono>
+#include <ctime>
+
+namespace
+{
+using namespace MDFN_IEN_SS;
+
+saturn::Config s_config;
+saturn::Callbacks s_callbacks;
+bool s_open, s_pal, s_was_interlaced;
+int32 s_master_clock;
+uint8 s_pads[12][2];
+uint8 s_misc;   // the reset button
+bool s_connected[12];
+uint32 s_picture[704 * 576];
+int32 s_widths[576];
+uint32 s_out[704 * 576];
+uint32 s_out_width, s_out_height;
+int16 s_sound[2 * 8192];
+uint32 s_bios_call_high;
+
+uint8* RamByte(uint32 a)
+{
+ a &= 0x1FFFFFFF;
+ if(a >= 0x06000000 && a < 0x08000000)
+  return (uint8*)WorkRAMH + ((a & 0xFFFFF) ^ 1);
+ if(a >= 0x00200000 && a < 0x00400000)
+  return (uint8*)WorkRAML + ((a & 0xFFFFF) ^ 1);
+ return nullptr;
+}
+
+void Log(bool warning, const char* text) { s_callbacks.log(s_callbacks.user, warning, text); }
+}
+
+void MDFN_IEN_SS::RA_BiosCallWrite(uint32 A, uint32 DB)
+{
+ if(!(A & 2))
+  s_bios_call_high = DB & 0xFFFF;
+ else
+  saturn::BiosCall(s_bios_call_high << 16 | (DB & 0xFFFF));
+}
+
+void MDFN_IEN_SS::SaveBackupRAM(void)
+{
+ s_callbacks.save(s_callbacks.user, saturn::SaveKind::Internal, BackupRAM, sizeof(BackupRAM));
+}
+
+void MDFN_IEN_SS::LoadBackupRAM(void)
+{
+ s_callbacks.load(s_callbacks.user, saturn::SaveKind::Internal, BackupRAM, sizeof(BackupRAM));
+}
+
+// (only the backup memory cartridge has anything to keep; its memory is plain bytes)
+void MDFN_IEN_SS::SaveCartNV(void)
+{
+ const char* ext = nullptr;
+ void* data = nullptr;
+ bool nv16 = false;
+ uint64 size = 0;
+
+ CART_GetNVInfo(&ext, &data, &nv16, &size);
+ if(ext)
+  s_callbacks.save(s_callbacks.user, saturn::SaveKind::Cartridge, data, (size_t)size);
+}
+
+void MDFN_IEN_SS::LoadCartNV(void)
+{
+ const char* ext = nullptr;
+ void* data = nullptr;
+ bool nv16 = false;
+ uint64 size = 0;
+
+ CART_GetNVInfo(&ext, &data, &nv16, &size);
+ if(ext)
+  s_callbacks.load(s_callbacks.user, saturn::SaveKind::Cartridge, data, (size_t)size);
+}
+
+void MDFN_IEN_SS::SaveRTC(void)
+{
+ uint8 raw[SMPC_NV_SIZE];
+
+ SMPC_SaveNV(raw);
+ s_callbacks.save(s_callbacks.user, saturn::SaveKind::Clock, raw, sizeof(raw));
+}
+
+void MDFN_IEN_SS::LoadRTC(void)
+{
+ uint8 raw[SMPC_NV_SIZE];
+
+ if(s_callbacks.load(s_callbacks.user, saturn::SaveKind::Clock, raw, sizeof(raw)))
+  SMPC_LoadNV(raw);
+}
+
+namespace saturn
+{
+using namespace MDFN_IEN_SS;
+
+void Open(const Config& config, const Callbacks& callbacks)
+{
+ if(s_open)
+  throw MDFN_Error(0, "a Saturn is already running in this program");
+
+ s_config = config;
+ s_callbacks = callbacks;
+ s_pal = config.pal;
+
+ NeedEmuICache = config.full_cache;
+ for(unsigned c = 0; c < 2; c++)
+ {
+  CPU[c].Init(config.full_cache, !config.full_cache);
+  CPU[c].SetMD5((bool)c);
+ }
+ SH7095_mem_timestamp = 0;
+ SH7095_DB = 0;
+ ss_horrible_hacks = 0;
+
+ memset(BackupRAM, 0x00, sizeof(BackupRAM));
+
+ // (before functions like SOUND_Init())
+ InitFastMemMap();
+ SS_SetPhysMemMap(0x00000000, 0x000FFFFF, BIOSROM, sizeof(BIOSROM));
+ SS_SetPhysMemMap(0x00200000, 0x003FFFFF, WorkRAML, sizeof(WorkRAML), true);
+ SS_SetPhysMemMap(0x06000000, 0x07FFFFFF, WorkRAMH, sizeof(WorkRAMH), true);
+
+ ActiveCartType = config.cartridge_mb == 4 ? CART_EXTRAM_4M : config.cartridge_mb == 1 ? CART_EXTRAM_1M :
+		  config.memory_cartridge ? CART_BACKUP_MEM : CART_NONE;
+ CART_Init(ActiveCartType, nullptr, nullptr, nullptr);
+
+ s_master_clock = s_pal ? 1734687500 : 1746818182;
+ MDFNGameInfo->MasterClock = MDFN_MASTERCLOCK_FIXED(s_master_clock);
+
+ SCU_Init();
+ SMPC_Init(s_pal ? SMPC_AREA_EU_PAL : SMPC_AREA_NA, s_master_clock, false);
+ VDP1::Init();
+ VDP2::Init(s_pal, 0);
+ CDB_Init();
+ SOUND_Init(false);
+ SOUND_SetMIDIOutput(nullptr);
+ InitEvents();
+ UpdateInputLastBigTS = 0;
+ VDP2::SetGetVideoParams(MDFNGameInfo, true, 0, s_pal ? 287 : 239, true, false);
+
+ for(unsigned sp = 0; sp < 2; sp++)
+  SMPC_SetMultitap(sp, false);
+ for(unsigned vp = 0; vp < 12; vp++)
+ {
+  s_connected[vp] = false;
+  s_pads[vp][0] = s_pads[vp][1] = 0;
+  SMPC_SetInput(vp, "none", s_pads[vp]);
+ }
+ SMPC_SetInput(12, "none", &s_misc);
+
+ LoadRTC();     // (its four bytes of memory: language and the like)
+ LoadBackupRAM();
+ LoadCartNV();
+ BackupRAM_Dirty = false;
+ BackupRAM_SaveDelay = 0;
+ CART_GetClearNVDirty();
+ CartNV_SaveDelay = 0;
+
+ {              // the console's clock shows the computer's time
+  const time_t now = time(nullptr);
+  const struct tm* local = localtime(&now);
+
+  if(local)
+   SMPC_SetRTC(local, SMPC_RTC_LANG_ENGLISH);
+ }
+
+ memset(s_out, 0, sizeof(s_out));
+ s_out_width = 320;
+ s_out_height = s_pal ? 288 : 240;
+ s_was_interlaced = false;
+ s_open = true;
+}
+
+void Start(const Program& program)
+{
+ SS_Reset(true);
+
+ BiosHost host = {};
+ host.read = Peek;
+ host.write = Poke;
+ host.log = Log;
+ host.device[0] = { BackupRAM, sizeof(BackupRAM), 64, 0, [] { BackupRAM_Dirty = true; } };
+ {
+  const char* ext = nullptr;
+  void* data = nullptr;
+  bool nv16 = false;
+  uint64 size = 0;
+
+  CART_GetNVInfo(&ext, &data, &nv16, &size);
+  if(ext)
+   host.device[1] = { (uint8*)data, (size_t)size, 512, 0, [] { CartNV_SaveDelay = (int64)3 * s_master_clock; } };
+ }
+ BiosInstall(BIOSROM, host, s_config, program.entry);
+
+ for(const Program::Part& part : program.parts)
+  for(size_t i = 0; i < part.data.size(); i++)
+   Poke(part.address + (uint32)i, part.data[i]);
+}
+
+void RunFrame(Frame& out)
+{
+ static MDFN_Surface surface(s_picture, 704, 576, 704, MDFN_PixelFormat(MDFN_PixelFormat::ARGB32_8888));
+ EmulateSpecStruct es;
+
+ es.surface = &surface;
+ es.LineWidths = s_widths;
+ es.SoundRate = 44100;
+ es.SoundBuf = s_sound;
+ es.SoundBufMaxSize = sizeof(s_sound) / sizeof(s_sound[0]) / 2;
+
+ Emulate(&es);
+
+ // One width for the whole picture: the widest line's. Interlaced: this field's lines go between the last one's
+ // (after a change of mode, into them too, so no old picture shows).
+ const uint32 top = es.DisplayRect.y, height = es.DisplayRect.h, step = es.InterlaceOn ? 2 : 1;
+ const uint32 first = es.InterlaceOn ? es.InterlaceField : 0;
+ uint32 width = 1;
+
+ for(uint32 y = first; y < height; y += step)
+  width = std::max<uint32>(width, s_widths[top + y]);
+ if(width < 320)
+  width = s_out_width;  // (picture off: nothing but border lines)
+ const bool both = es.InterlaceOn && (!s_was_interlaced || width != s_out_width || height != s_out_height);
+ s_was_interlaced = es.InterlaceOn;
+ s_out_width = width;
+ s_out_height = height;
+
+ for(uint32 y = first; y < height; y += step)
+ {
+  const uint32* from = s_picture + (top + y) * 704 + es.DisplayRect.x;
+  const uint32 have = std::max<int32>(1, s_widths[top + y]);
+  uint32* to = s_out + y * 704;
+
+  if(have == width)
+   memcpy(to, from, width * sizeof(uint32));
+  else
+   for(uint32 x = 0; x < width; x++)
+    to[x] = from[x * have / width];
+  if(both)
+   memcpy(s_out + (y ^ 1) * 704, to, width * sizeof(uint32));
+ }
+
+ out.pixels = s_out;
+ out.width = width;
+ out.height = height;
+ out.pitch = 704;
+ out.aspect = (float)MDFNGameInfo->nominal_width / MDFNGameInfo->nominal_height;
+ out.sound = s_sound;
+ out.sound_frames = es.SoundBufSize;
+ out.seconds = (double)es.MasterCycles / s_master_clock;
+}
+
+void Close()
+{
+ if(!s_open)
+  return;
+ s_open = false;
+
+ if(BackupRAM_Dirty || BackupRAM_SaveDelay > 0)
+  SaveBackupRAM();
+ if(CART_GetClearNVDirty() || CartNV_SaveDelay > 0)
+  SaveCartNV();
+ SaveRTC();
+
+ CART_Kill();
+ VDP1::Kill();
+ VDP2::Kill();
+ SOUND_Kill();
+ CDB_Kill();
+}
+
+void SetPad(unsigned port, bool connected, uint16_t buttons)
+{
+ if(port >= 12)
+  return;
+ if(connected != s_connected[port])
+ {
+  s_connected[port] = connected;
+  SMPC_SetInput(port, connected ? "gamepad" : "none", s_pads[port]);
+ }
+ s_pads[port][0] = (uint8)buttons;
+ s_pads[port][1] = (uint8)(buttons >> 8);
+}
+
+void SetMultitap(unsigned socket, bool on) { if(socket < 2) SMPC_SetMultitap(socket, on); }
+
+uint8_t Peek(uint32_t address) { const uint8* p = RamByte(address); return p ? *p : 0; }
+void Poke(uint32_t address, uint8_t value) { if(uint8* p = RamByte(address)) *p = value; }
+}

@@ -57,8 +57,9 @@ struct ScuDspBus
     void* user;
     uint32_t (*read32)(void* user, uint32_t addr, int32_t* until);              // A-bus, work RAM
     void (*write32)(void* user, uint32_t addr, uint32_t value, int32_t* until); // A-bus, work RAM
-    uint16_t (*read16)(void* user, uint32_t addr, int32_t* until);              // B-bus
-    void (*write16)(void* user, uint32_t addr, uint16_t value, int32_t* until); // B-bus
+    uint16_t (*read16)(void* user, uint32_t addr, int32_t* until);              // B-bus, twice a word
+    // (second: the lower half of a 32-bit word, which costs some chips less)
+    void (*write16)(void* user, uint32_t addr, uint16_t value, bool second, int32_t* until);
     void (*end_irq)(void* user, bool active);                                   // the DSP-end interrupt line
 };
 
@@ -345,9 +346,9 @@ inline void Dma(ScuDsp& d, uint32_t w)
             }
             if (bus == 1)
             {
-                d.bus.write16(d.bus.user, addr, uint16_t(val >> 16), &d.t0_until);
+                d.bus.write16(d.bus.user, addr, uint16_t(val >> 16), false, &d.t0_until);
                 addr += add;
-                d.bus.write16(d.bus.user, addr, uint16_t(val), &d.t0_until);
+                d.bus.write16(d.bus.user, addr, uint16_t(val), true, &d.t0_until);
             }
             else
             {

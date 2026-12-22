@@ -1,0 +1,468 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// recomparch_saturn_machine_test: the whole Saturn (runtime/saturn) without a window, on programs made here with the
+// small assembler: the BIOS replacement's services, interrupts, both processors, the 68000, sound, both picture chips,
+// pads, backup memory. No console file, no game. Usage: recomparch_saturn_machine_test [program file [frames [out.ppm]]]
+#include "family/family.h"
+#include "saturn/saturn.h"
+#include "saturn/sh2_asm.h"
+
+#include <algorithm>
+#include <atomic>
+#include <chrono>
+#include <cmath>
+#include <cstdio>
+#include <cstdlib>
+#include <cstring>
+#include <exception>
+#include <filesystem>
+#include <fstream>
+#include <iterator>
+#include <map>
+#include <string>
+#include <thread>
+#include <vector>
+
+extern "C" const RaFamily* ra_family_get(uint32_t host_abi);
+
+namespace {
+
+int g_checks, g_failed;
+void Check(bool ok, const std::string& what)
+{
+    g_checks++;
+    if (ok) return;
+    g_failed++;
+    std::printf("FAILED: %s\n", what.c_str());
+}
+void Same(uint32_t have, uint32_t want, const std::string& what)
+{
+    char text[64];
+    std::snprintf(text, sizeof text, ": 0x%X instead of 0x%X", have, want);
+    Check(have == want, what + (have == want ? "" : text));
+}
+
+std::map<int, std::vector<uint8_t>> g_saves;
+std::string g_messages;
+
+saturn::Callbacks TestCallbacks()
+{
+    saturn::Callbacks c{};
+    c.log = [](void*, bool warning, const char* text) { g_messages += std::string(warning ? "warning: " : "") + text + "\n"; };
+    c.load = [](void*, saturn::SaveKind kind, void* data, size_t size) {
+        auto it = g_saves.find(int(kind));
+        if (it == g_saves.end() || it->second.size() != size) return false;
+        std::memcpy(data, it->second.data(), size);
+        return true;
+    };
+    c.save = [](void*, saturn::SaveKind kind, const void* data, size_t size) {
+        g_saves[int(kind)].assign(static_cast<const uint8_t*>(data), static_cast<const uint8_t*>(data) + size);
+    };
+    return c;
+}
+
+constexpr uint32_t kCode = 0x06004000, kResults = 0x06020000, kUncached = 0x20000000;
+
+// A program under construction: the assembler plus what these tests repeat.
+struct Code : saturn::Asm
+{
+    std::vector<uint16_t> memory;
+    int result = 0;
+    explicit Code(size_t halfwords = 0x4000) : Asm(nullptr, kCode, kCode), memory(halfwords) { words = memory.data(); }
+
+    void Service(uint32_t pointer) { Const(0, pointer); Load(0, 0); Call(0); }
+    void Bup(int function) { Const(0, 0x06000354); Load(0, 0); LoadAt(0, 0, function * 4); Call(0); }
+    int Keep(int reg) { Const(1, kUncached | (kResults + result * 4)); Store(1, reg); PoolHere(); return result++; }
+    void Write32(uint32_t address, uint32_t v) { Const(1, address); Const(0, v); Store(1, 0); }
+    void Write16(uint32_t address, uint32_t v) { Const(1, address); Const(0, v); StoreW(1, 0); }
+    void Write8(uint32_t address, int v) { Const(1, address); Set(0, v); StoreB(1, 0); }
+    void WaitSmpc() { Const(1, 0x20100063); const uint32_t again = pc; LoadB(0, 1); Op(0xC801); BranchBack(false, again); }
+    void Smpc(int command) { WaitSmpc(); Write8(0x20100063, 1); Write8(0x2010001F, command); }
+    saturn::Program Done()
+    {
+        Pool();
+        saturn::Program p;
+        p.entry = kCode;
+        std::vector<uint8_t> bytes;
+        for (uint32_t a = kCode; a < pc; a += 2) { bytes.push_back(uint8_t(Word(a) >> 8)); bytes.push_back(uint8_t(Word(a))); }
+        p.parts.push_back({ kCode, bytes });
+        return p;
+    }
+};
+
+uint32_t Result(int i) { return saturn::Peek32(kResults + i * 4); }
+
+void PutText(uint32_t address, const char* text) { for (size_t i = 0; i <= std::strlen(text); i++) saturn::Poke(address + uint32_t(i), uint8_t(text[i])); }
+
+struct Run { saturn::Frame last{}; int peak = 0; double seconds = 0; uint64_t sound_frames = 0; };
+Run Frames(int n)
+{
+    Run r;
+    for (int i = 0; i < n; i++)
+    {
+        saturn::RunFrame(r.last);
+        r.seconds += r.last.seconds;
+        r.sound_frames += r.last.sound_frames;
+        for (uint32_t s = 0; s < r.last.sound_frames * 2; s++) r.peak = std::max(r.peak, std::abs(int(r.last.sound[s])));
+    }
+    return r;
+}
+
+constexpr uint32_t kTicks = 0x06021000, kInfo = 0x06022000, kData = 0x06022100, kBack = 0x06022800, kDirectory = 0x06023000,
+                   kLibrary = 0x06024000, kConfig = 0x06023F00, kSlaveCount = 0x06021010, kTrapFlag = 0x06021020, kDate = 0x06023E00;
+
+void TestMachine(bool pal)
+{
+    const std::string where = pal ? "50 Hz: " : "60 Hz: ";
+    g_saves.clear(); g_messages.clear();
+    saturn::Config config;
+    config.pal = pal;
+    saturn::Open(config, TestCallbacks());
+
+    Code a;
+    // handlers first, jumped over
+    const uint32_t start = a.Op(0xA000);
+    a.Nop();
+    const uint32_t vblank = a.pc;            // (called as a function)
+    a.Const(1, kUncached | kTicks); a.Load(0, 1); a.Add(0, 1); a.Store(1, 0); a.Return();
+    const uint32_t trap = a.pc;              // (the processor's own vector: ends with RTE)
+    a.Push(0); a.Push(1); a.Const(1, kUncached | kTrapFlag); a.Const(0, 0xCAFE); a.Store(1, 0); a.Pop(1); a.Pop(0); a.ReturnFromInterrupt();
+    const uint32_t second = a.pc;            // the second processor's program
+    a.Const(1, kUncached | kSlaveCount);
+    const uint32_t again = a.pc;
+    a.Load(0, 1); a.Add(0, 1); a.Store(1, 0); a.Bra(again); a.Nop();
+    a.Pool();
+    a.Word(start) |= uint16_t((a.pc - start - 4) / 2);
+
+    // the 352-dot clock (halts everything, ends with an NMI)
+    a.Set(4, 1); a.Service(0x06000320);
+    a.Const(0, 0x06000324); a.Load(2, 0); const int clock = a.Keep(2);
+    // interrupts: registered, read back, opened
+    a.Set(4, 0x40); a.Const(5, vblank); a.Service(0x06000300);
+    a.Set(4, 0x40); a.Service(0x06000304); const int handler = a.Keep(0);
+    a.Set(4, -2); a.Set(5, 0); a.Service(0x06000344);
+    a.Const(0, 0x06000348); a.Load(2, 0); const int mask = a.Keep(2);
+    // semaphores
+    a.Set(4, 5); a.Service(0x06000330); const int sem1 = a.Keep(0);
+    a.Set(4, 5); a.Service(0x06000330); const int sem2 = a.Keep(0);
+    a.Set(4, 5); a.Service(0x06000334);
+    a.Set(4, 5); a.Service(0x06000330); const int sem3 = a.Keep(0);
+    // a vector of the processor's own
+    a.Set(4, 0x20); a.Const(5, trap); a.Service(0x06000310);
+    a.Set(4, 0x20); a.Service(0x06000314); const int trap_back = a.Keep(0);
+    a.Op(0xC320);                            // trapa #0x20
+    // the second processor
+    a.Write32(kUncached | 0x06000250, second);
+    a.Smpc(0x02); a.PoolHere();
+    // backup memory
+    a.Const(4, 0x06025000); a.Const(5, kLibrary); a.Const(6, kConfig); a.Service(0x06000358);
+    a.Set(4, 0); a.Set(5, 0); a.Bup(1); const int select = a.Keep(0);
+    a.Set(4, 2); a.Set(5, 0); a.Bup(1); const int floppy = a.Keep(0);
+    a.Set(4, 0); a.Const(5, 1000); a.Const(6, 0x06023D00); a.Bup(3); const int stat = a.Keep(0);
+    a.Set(4, 0); a.Const(5, kInfo); a.Const(6, kBack); a.Bup(5); const int missing = a.Keep(0);
+    a.Set(4, 0); a.Const(5, kInfo); a.Const(6, kData); a.Set(7, 1); a.Bup(4); const int write1 = a.Keep(0);
+    a.Set(4, 0); a.Const(5, kInfo); a.Const(6, kData); a.Set(7, 1); a.Bup(4); const int write2 = a.Keep(0);
+    a.Set(4, 1); a.Const(5, kInfo); a.Const(6, kData); a.Set(7, 0); a.Bup(4); const int write3 = a.Keep(0);
+    a.Set(4, 0); a.Const(5, kInfo); a.Const(6, kBack); a.Bup(5); const int read = a.Keep(0);
+    a.Set(4, 0); a.Const(5, kInfo); a.Const(6, kData); a.Bup(8); const int verify = a.Keep(0);
+    a.Set(4, 0); a.Const(5, 0x06022080); a.Set(6, 4); a.Const(7, kDirectory); a.Bup(7); const int listed = a.Keep(0);
+    a.Set(4, 1); a.Const(5, kInfo); a.Bup(6); const int removed = a.Keep(0);
+    a.Set(4, 1); a.Const(5, kInfo); a.Bup(6); const int removed2 = a.Keep(0);
+    a.Const(4, 0x01797F2B); a.Const(5, kDate); a.Bup(9);
+    a.Const(4, kDate); a.Bup(10); const int date = a.Keep(0);
+    // the 68000: its vectors and program into sound memory, then on
+    a.Smpc(0x07);
+    a.WaitSmpc();
+    a.Write16(0x25B00400, 0x020F);
+    a.Write32(0x25A00000, 0x00000800); a.Write32(0x25A00004, 0x00000400);
+    a.Write32(0x25A00400, 0x33FC1234); a.Write32(0x25A00404, 0x00001000); a.Write16(0x25A00408, 0x60FE); // move.w #$1234,$1000; bra *
+    a.PoolHere();
+    a.Smpc(0x06); a.PoolHere();
+    // sound: noise on slot 0, straight out
+    static const uint16_t slot[] = { 0x0000, 0x0000, 0x0000, 0x0100, 0x001F, 0x001F, 0x0000, 0x0000, 0x0000, 0x0000, 0x0000, 0xE000 };
+    for (int i = 11; i > 0; i--) a.Write16(0x25B00000 + i * 2, slot[i]);
+    a.Write16(0x25B00000, 0x18A0);
+    a.PoolHere();
+    // the background picture chip: a blue backdrop, no layers, sprites in front
+    a.Write16(0x25E08000, 0xFC00); a.Write16(0x25F80020, 0x0000); a.Write16(0x25F800AC, 0x0000); a.Write16(0x25F800AE, 0x4000);
+    a.Write16(0x25F800F0, 0x0707); a.Write16(0x25F800E0, 0x0020); a.Write16(0x25F80000, 0x8001);
+    a.PoolHere();
+    // the sprite chip: clip, origin, a green rectangle, end
+    static const uint16_t list[4][16] = {
+        { 0x0009, 0, 0, 0, 0, 0, 0, 0, 0, 0, 351, 223 },
+        { 0x000A },
+        { 0x0004, 0, 0x00C0, 0x83E0, 0, 0, 50, 60, 149, 60, 149, 99, 50, 99 },
+        { 0x8000 },
+    };
+    for (int c = 0; c < 4; c++)
+    {
+        for (int i = 0; i < 16; i++) a.Write16(0x25C00000 + c * 32 + i * 2, list[c][i]);
+        a.PoolHere();
+    }
+    a.Write16(0x25D00000, 0); a.Write16(0x25D00002, 0); a.Write16(0x25D00006, 0); a.Write16(0x25D00008, 0);
+    a.Write16(0x25D0000A, 0x58FF); a.Write16(0x25D00004, 2);
+    a.PoolHere();
+    // for ever: once a frame ask for the pads and copy the answer
+    const uint32_t forever = a.pc;
+    a.Const(2, kUncached | kTicks); a.Load(3, 2);
+    const uint32_t same = a.pc;
+    a.Load(0, 2); a.Op(0x3030);              // cmp/eq r3,r0
+    a.BranchBack(true, same);
+    a.WaitSmpc();
+    a.Write8(0x20100001, 0); a.Write8(0x20100003, 8); a.Write8(0x20100005, int8_t(0xF0));
+    a.Smpc(0x10); a.WaitSmpc();
+    a.Const(1, 0x20100021); a.Const(2, kUncached | 0x06021100); a.Set(3, 8);
+    const uint32_t copy = a.pc;
+    a.LoadB(0, 1); a.StoreB(2, 0); a.Add(1, 2); a.Add(2, 1); a.Op(0x4310); // dt r3
+    a.BranchBack(false, copy);
+    a.Const(1, 0x25A01000); a.Op(0x6011); a.Const(2, kUncached | 0x06021200); a.Store(2, 0); // mov.w @r1,r0
+    a.PoolHere();
+    a.Const(0, forever); a.Jump(0);
+    const saturn::Program program = a.Done();
+
+    saturn::Start(program);
+    for (int i = 0; i < 1000; i++) saturn::Poke(kData + i, uint8_t(i * 7 + 3));
+    PutText(kInfo, "OWNTEST_01");
+    PutText(kInfo + 12, "a comment");
+    saturn::Poke(kInfo + 22, 1);
+    saturn::Poke(kInfo + 30, 1000 >> 8); saturn::Poke(kInfo + 31, 1000 & 0xFF);
+    PutText(0x06022080, "OWN");
+    saturn::SetPad(0, true, saturn::kA | saturn::kRight | saturn::kL);
+    const Run run = Frames(40);
+
+    Same(Result(clock), 1, where + "clock change is remembered");
+    Same(Result(handler), vblank, where + "interrupt handler read back");
+    Same(Result(mask), 0xFFFFFFFE, where + "interrupt mask");
+    Same(Result(sem1), 1, where + "semaphore free");
+    Same(Result(sem2), 0, where + "semaphore taken");
+    Same(Result(sem3), 1, where + "semaphore free again");
+    Same(Result(trap_back), trap, where + "processor vector read back");
+    Same(saturn::Peek32(kTrapFlag), 0xCAFE, where + "trap handler ran");
+    const uint32_t ticks = saturn::Peek32(kTicks);
+    Check(ticks >= 30 && ticks <= 40, where + "one interrupt a frame (" + std::to_string(ticks) + ")");
+    Check(saturn::Peek32(kSlaveCount) > 100000, where + "second processor runs (" + std::to_string(saturn::Peek32(kSlaveCount)) + ")");
+    Same(Result(select), 0, where + "backup memory there");
+    Same(Result(floppy), 1, where + "floppy drive not there");
+    Same(Result(stat), 0, where + "backup status");
+    Same(saturn::Peek32(0x06023D00), 0x8000, where + "backup size");
+    Same(saturn::Peek32(0x06023D04), 512, where + "backup blocks");
+    Same(saturn::Peek32(0x06023D08), 64, where + "backup block size");
+    Same(saturn::Peek32(0x06023D10), 510, where + "backup free blocks");
+    Same(Result(missing), 5, where + "reading what isn't there");
+    Same(Result(write1), 0, where + "write");
+    Same(Result(write2), 6, where + "write without overwriting");
+    Same(Result(write3), 0, where + "write to the cartridge");
+    Same(Result(read), 0, where + "read");
+    bool equal = true;
+    for (int i = 0; i < 1000; i++) equal &= saturn::Peek(kBack + i) == uint8_t(i * 7 + 3);
+    Check(equal, where + "what was read is what was written");
+    Same(Result(verify), 0, where + "verify");
+    Same(Result(listed), 1, where + "directory count");
+    std::string name;
+    for (int i = 0; i < 11 && saturn::Peek(kDirectory + i); i++) name += char(saturn::Peek(kDirectory + i));
+    Check(name == "OWNTEST_01", where + "directory name '" + name + "'");
+    Same(saturn::Peek32(kDirectory + 28), 1000, where + "directory size");
+    Same(saturn::Peek32(kDirectory + 32) >> 16, 18, where + "directory blocks");
+    Same(Result(removed), 0, where + "delete");
+    Same(Result(removed2), 5, where + "delete again");
+    Same(Result(date), 0x01797F2B, where + "date there and back");
+    Same(saturn::Peek32(0x06021200) & 0xFFFF, 0x1234, where + "68000's program ran");
+    Check(run.peak > 1000 && run.peak <= 32768, where + "sound (peak " + std::to_string(run.peak) + ")");
+    Same(saturn::Peek(0x06021100), 0xF1, where + "one pad on the first socket");
+    Same(saturn::Peek(0x06021101), 0x02, where + "it's a standard pad");
+    Same(saturn::Peek(0x06021102), 0x7B, where + "A and right pressed");
+    Same(saturn::Peek(0x06021103) & 0xF8, 0xF0, where + "L pressed");
+    Same(saturn::Peek(0x06021104), 0xF0, where + "nothing on the second socket");
+    const saturn::Frame& f = run.last;
+    Same(f.width, 352, where + "picture width");
+    Same(f.height, pal ? 288 : 240, where + "picture height");
+    const uint32_t border = (f.height - 224) / 2;
+    const auto at = [&](uint32_t x, uint32_t y) { return f.pixels[(y + border) * f.pitch + x] & 0xFFFFFF; };
+    if (f.width == 352)
+    {
+        Check((at(10, 10) & 0xFF) >= 0xF8 && !(at(10, 10) & 0xFFFF00), where + "blue backdrop");
+        Check(((at(100, 80) >> 8) & 0xFF) >= 0xF8 && !(at(100, 80) & 0xFF00FF), where + "green rectangle");
+        Same(at(49, 80), at(10, 10), where + "left of the rectangle");
+        Same(at(50, 60), at(100, 80), where + "its corner");
+        Same(at(149, 99), at(100, 80), where + "its other corner");
+        Same(at(150, 80), at(10, 10), where + "right of it");
+        Same(at(100, 100), at(10, 10), where + "below it");
+    }
+    const double rate = 40 / run.seconds;
+    Check(std::fabs(rate - (pal ? 50.0 : 59.9)) < 0.7, where + "frame rate " + std::to_string(rate));
+    Check(std::fabs(run.sound_frames / run.seconds - 44100) < 100, where + "sound rate " + std::to_string(run.sound_frames / run.seconds));
+    Check(g_messages.empty(), where + "messages: " + g_messages);
+
+    saturn::Close();
+    Check(g_saves[0].size() == 0x8000 && g_saves[1].size() == 0x80000 && g_saves[2].size() == 12, where + "saves were kept");
+    // on again: the save is still there
+    saturn::Open(config, TestCallbacks());
+    Code b;
+    b.Const(4, 0x06025000); b.Const(5, kLibrary); b.Const(6, kConfig); b.Service(0x06000358);
+    b.Set(4, 0); b.Const(5, kInfo); b.Const(6, kBack); b.Bup(5); const int read2 = b.Keep(0);
+    b.Op(0xFFFF);                            // an instruction that doesn't exist
+    saturn::Start(b.Done());
+    PutText(kInfo, "OWNTEST_01");
+    Frames(5);
+    Same(Result(read2), 0, where + "save read after switching off");
+    Same(saturn::Peek(kBack + 999), uint8_t(999 * 7 + 3), where + "its last byte");
+    Check(g_messages.find("stopped") != std::string::npos, where + "a fault is said: " + g_messages);
+    saturn::Close();
+}
+
+void TestReader()
+{
+    saturn::Program p;
+    std::string error;
+    Check(!saturn::ReadProgram({}, p, error) && !error.empty(), "empty file refused");
+    std::vector<uint8_t> flat(100, 9);
+    Check(saturn::ReadProgram(flat, p, error) && p.entry == 0x06004000 && p.parts.size() == 1, "plain code");
+    Check(!saturn::ReadProgram(std::vector<uint8_t>(0x100000), p, error), "too big refused");
+    std::vector<uint8_t> elf(52 + 32 + 8);
+    const auto put = [&](size_t at, uint32_t v, int n) { for (int i = 0; i < n; i++) elf[at + i] = uint8_t(v >> 8 * (n - 1 - i)); };
+    put(0, 0x7F454C46, 4); elf[4] = 1; elf[5] = 2; put(18, 42, 2); put(24, 0x06004000, 4); put(28, 52, 4); put(42, 32, 2); put(44, 1, 2);
+    put(52, 1, 4); put(56, 84, 4); put(60, 0x06004000, 4); put(68, 8, 4); put(72, 64, 4); put(84, 0xAFFE0009, 4);
+    Check(saturn::ReadProgram(elf, p, error) && p.parts.size() == 1 && p.parts[0].data.size() == 64 && p.parts[0].data[0] == 0xAF, "ELF: " + error);
+    for (size_t cut = 4; cut < elf.size(); cut++) // must refuse, not crash
+        Check(!saturn::ReadProgram(std::vector<uint8_t>(elf.begin(), elf.begin() + cut), p, error), "cut ELF refused");
+    put(60, 0x06100000 - 8, 4);
+    Check(!saturn::ReadProgram(elf, p, error), "outside memory refused");
+    put(60, 0x06004000, 4); elf[5] = 1;
+    Check(!saturn::ReadProgram(elf, p, error), "little-endian refused");
+}
+
+// The console family's library as the hub uses it, with a stand-in for the hub.
+std::filesystem::path g_folder;
+std::atomic<int> g_pictures{ 0 }, g_sound_frames{ 0 };
+std::atomic<uint32_t> g_picture_size{ 0 };
+void TestFamily()
+{
+    namespace fs = std::filesystem;
+    g_folder = fs::temp_directory_path() / ("saturn_test_" + std::to_string(std::chrono::steady_clock::now().time_since_epoch().count()));
+    fs::create_directories(g_folder);
+    RaHost host{};
+    host.struct_size = sizeof(host);
+    host.abi = RA_FAMILY_ABI;
+    host.path = [](const RaHost*, RaPathKind, char* out, size_t size) {
+        const std::u8string s = g_folder.u8string();
+        if (s.size() >= size) return RA_ERR_ARGS;
+        std::memcpy(out, s.c_str(), s.size() + 1);
+        return RA_OK;
+    };
+    host.setting = [](const RaHost*, const char* key) -> const char* { return std::strcmp(key, "saturn.television") ? nullptr : "50"; };
+    host.present = [](const RaHost*, const RaFrame* f) { g_pictures++; g_picture_size = f->width << 16 | f->height; return RA_OK; };
+    host.audio_push = [](const RaHost*, const RaAudioBlock* b) { g_sound_frames += int(b->frames); return RA_OK; };
+    host.pad = [](const RaHost*, uint32_t port, RaPad* p) { p->connected = port == 0; p->buttons = 0x1000; return RA_OK; };
+    host.log = [](const RaHost*, RaLogLevel, const char*, const char* text) { g_messages += std::string(text) + "\n"; };
+    g_messages.clear();
+
+    const RaFamily* f = ra_family_get(RA_FAMILY_ABI);
+    Check(f && !ra_family_get(RA_FAMILY_ABI + 1), "family: only its own interface version");
+    if (!f) return;
+    RaGameInfo game{};
+    game.struct_size = sizeof(game);
+    game.console = "gc";
+    Check(f->probe(&host, &game) == 0, "family: another console's game");
+    game.console = "saturn";
+    Check(f->probe(&host, &game) == 1, "family: its own console");
+    char error[256] = "";
+    const std::string nothing = (g_folder / "none.elf").string();
+    game.disc_image = nothing.c_str();
+    Check(!f->open(&host, &game, error, sizeof error) && *error, "family: a missing file is said");
+
+    Code a;                                  // writes a save, then stays
+    a.Const(4, 0x06025000); a.Const(5, kLibrary); a.Const(6, kConfig); a.Service(0x06000358);
+    a.Set(4, 0); a.Const(5, kCode + 0x1000); a.Const(6, kCode); a.Set(7, 0); a.Bup(4);
+    const uint32_t stay = a.pc;
+    a.Bra(stay); a.Nop();
+    std::vector<uint8_t> bytes = a.Done().parts[0].data;
+    bytes.resize(0x1000 + 32);
+    std::memcpy(&bytes[0x1000], "FAMILYTEST", 10);
+    bytes[0x1000 + 31] = 100;
+    const std::string file = (g_folder / "program.bin").string();
+    std::ofstream(file, std::ios::binary).write(reinterpret_cast<const char*>(bytes.data()), std::streamsize(bytes.size()));
+    game.disc_image = file.c_str();
+    RaGame* g = f->open(&host, &game, error, sizeof error);
+    Check(g != nullptr, std::string("family: opens: ") + error);
+    if (!g) return;
+    std::thread player([&] { f->start(g); });
+    const auto wait = [](auto ready) { for (int i = 0; i < 1000 && !ready(); i++) std::this_thread::sleep_for(std::chrono::milliseconds(20)); return ready(); };
+    Check(wait([&] { return g_pictures > 20; }), "family: pictures come");
+    Same(g_picture_size & 0xFFFF, 288, "family: the setting for 50 Hz is used");
+    Check(g_sound_frames > 10000, "family: sound comes");
+    f->pause(g, 1);
+    Check(f->state(g) == RA_STATE_PAUSED, "family: pauses");
+    const int before = g_pictures;
+    std::this_thread::sleep_for(std::chrono::milliseconds(200));
+    Check(g_pictures == before, "family: nothing runs while paused");
+    f->pause(g, 0);
+    Check(wait([&] { return g_pictures > before + 3; }), "family: goes on");
+    f->reset(g);
+    Check(wait([&] { return g_pictures > before + 10; }), "family: goes on after a reset");
+    Same(uint32_t(f->stop(g)), RA_OK, "family: stops");
+    player.join();
+    std::error_code ec;
+    Same(uint32_t(fs::file_size(g_folder / "backup.bkr", ec)), 0x8000, "family: the save is there after stopping");
+    std::ifstream in(g_folder / "backup.bkr", std::ios::binary);
+    const std::string saved((std::istreambuf_iterator<char>(in)), {});
+    Check(saved.find("FAMILYTEST") != std::string::npos, "family: with the game's name in it");
+    in.close();
+    Check(g_messages.empty(), "family: messages: " + g_messages);
+    fs::remove_all(g_folder, ec);
+}
+
+int Play(const char* file, int frames, const char* picture)
+{
+    std::ifstream in(file, std::ios::binary);
+    const std::vector<uint8_t> bytes((std::istreambuf_iterator<char>(in)), {});
+    saturn::Program p;
+    std::string error;
+    if (!saturn::ReadProgram(bytes, p, error)) { std::printf("%s: %s\n", file, error.c_str()); return 1; }
+    saturn::Open({}, TestCallbacks());
+    saturn::Start(p);
+    saturn::SetPad(0, true, 0);
+    Run r;
+    for (int i = 0; i < frames; i++) // the A button now and then, for programs that wait for it
+    {
+        saturn::SetPad(0, true, i % 120 >= 60 && i % 120 < 66 ? saturn::kA : 0);
+        const Run one = Frames(1);
+        r.last = one.last;
+        r.peak = std::max(r.peak, one.peak);
+        r.seconds += one.seconds;
+    }
+    std::printf("%s: %d frames, %.2f a second on the console, picture %ux%u, sound peak %d\n%s", file, frames, frames / r.seconds, r.last.width,
+                r.last.height, r.peak, g_messages.c_str());
+    if (picture)
+    {
+        std::ofstream out(picture, std::ios::binary);
+        out << "P6\n" << r.last.width << " " << r.last.height << "\n255\n";
+        for (uint32_t y = 0; y < r.last.height; y++)
+            for (uint32_t x = 0; x < r.last.width; x++)
+            {
+                const uint32_t c = r.last.pixels[y * r.last.pitch + x];
+                out.put(char(c >> 16)).put(char(c >> 8)).put(char(c));
+            }
+    }
+    saturn::Close();
+    return 0;
+}
+
+} // namespace
+
+int main(int argc, char** argv)
+{
+    try
+    {
+        if (argc > 1) return Play(argv[1], argc > 2 ? std::max(1, std::atoi(argv[2])) : 300, argc > 3 ? argv[3] : nullptr);
+        TestReader();
+        TestMachine(false);
+        TestMachine(true);
+        TestFamily();
+    }
+    catch (const std::exception& e)
+    {
+        std::printf("FAILED: %s\n", e.what());
+        return 1;
+    }
+    std::printf("%d checks, %d failed\n", g_checks, g_failed);
+    return g_failed ? 1 : 0;
+}

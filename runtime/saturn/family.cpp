@@ -1,0 +1,308 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// The Saturn as a console family (runtime/family/family.h): a library beside the program, which gives the host finished
+// pictures and sound and takes pads and settings from it. For now it plays program files (saturn.h, ReadProgram), not
+// discs.
+#include "family/family.h"
+#include "saturn.h"
+
+#include <atomic>
+#include <chrono>
+#include <condition_variable>
+#include <cstdio>
+#include <cstdlib>
+#include <cstring>
+#include <exception>
+#include <filesystem>
+#include <fstream>
+#include <iterator>
+#include <memory>
+#include <mutex>
+#include <string>
+#include <thread>
+
+#ifdef _WIN32
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#define WIN32_LEAN_AND_MEAN
+#include <windows.h>
+#endif
+
+namespace fs = std::filesystem;
+
+struct RaGame
+{
+    const RaHost* host = nullptr;
+    saturn::Program program;
+    fs::path saves;
+    std::atomic<bool> stop{ false }, paused{ false }, reset{ false };
+    std::atomic<int> state{ RA_STATE_STARTING };
+    std::mutex lock;
+    std::condition_variable changed; // paused, stop, ended
+    bool ended = false;
+};
+
+namespace {
+
+fs::path Utf8(const char* text) { return fs::path(reinterpret_cast<const char8_t*>(text)); }
+
+void Say(RaGame* g, RaLogLevel level, const char* text) { g->host->log(g->host, level, "saturn", text); }
+
+std::string Setting(const RaHost* host, const char* key)
+{
+    const char* v = host->setting(host, key);
+    return v ? v : "";
+}
+
+const char* SaveName(saturn::SaveKind kind)
+{
+    switch (kind)
+    {
+    case saturn::SaveKind::Internal: return "backup.bkr";      // (Mednafen's endings: same contents)
+    case saturn::SaveKind::Cartridge: return "cartridge.bcr";
+    default: return "clock.smpc";
+    }
+}
+
+bool LoadSave(void* user, saturn::SaveKind kind, void* data, size_t size)
+{
+    std::ifstream in(static_cast<RaGame*>(user)->saves / SaveName(kind), std::ios::binary);
+    const std::string bytes((std::istreambuf_iterator<char>(in)), {});
+    if (bytes.size() != size) return false;
+    std::memcpy(data, bytes.data(), size);
+    return true;
+}
+
+// Written beside the old one first, so that a crash or a full disk never leaves half a save.
+void StoreSave(void* user, saturn::SaveKind kind, const void* data, size_t size)
+{
+    RaGame* g = static_cast<RaGame*>(user);
+    const fs::path file = g->saves / SaveName(kind);
+    fs::path fresh = file;
+    fresh += ".new";
+    std::error_code ec;
+    {
+        std::ofstream out(fresh, std::ios::binary | std::ios::trunc);
+        out.write(static_cast<const char*>(data), std::streamsize(size));
+        out.close();
+        if (!out) ec = std::make_error_code(std::errc::io_error);
+    }
+    if (!ec) fs::rename(fresh, file, ec);
+    if (ec) Say(g, RA_LOG_ERROR, (std::string("the console's memory could not be saved to ") + SaveName(kind) + ": " + ec.message()).c_str());
+}
+
+// The host's pad (an Xbox 360 controller's layout) as the Saturn's six-button pad.
+uint16_t Buttons(const RaPad& p)
+{
+    static const struct { uint16_t host, console; } kMap[] = {
+        { 0x0001, saturn::kUp }, { 0x0002, saturn::kDown }, { 0x0004, saturn::kLeft }, { 0x0008, saturn::kRight }, { 0x0010, saturn::kStart },
+        { 0x1000, saturn::kA }, { 0x2000, saturn::kB }, { 0x0200, saturn::kC }, { 0x4000, saturn::kX }, { 0x8000, saturn::kY }, { 0x0100, saturn::kZ },
+    };
+    uint16_t b = 0;
+    for (const auto& m : kMap)
+        if (p.buttons & m.host) b |= m.console;
+    if (p.lt > 64) b |= saturn::kL;
+    if (p.rt > 64) b |= saturn::kR;
+    constexpr int kFar = 16000; // the stick as directions
+    if (p.ly > kFar) b |= saturn::kUp;
+    if (p.ly < -kFar) b |= saturn::kDown;
+    if (p.lx < -kFar) b |= saturn::kLeft;
+    if (p.lx > kFar) b |= saturn::kRight;
+    for (const uint16_t both : { uint16_t(saturn::kUp | saturn::kDown), uint16_t(saturn::kLeft | saturn::kRight) })
+        if ((b & both) == both) b &= uint16_t(~both); // (no real pad does it)
+    return b;
+}
+
+void Play(RaGame* g)
+{
+    using Clock = std::chrono::steady_clock;
+    const RaHost* host = g->host;
+    saturn::Start(g->program);
+    g->state = RA_STATE_RUNNING;
+    Clock::time_point due = Clock::now();
+    while (!g->stop)
+    {
+        if (g->paused)
+        {
+            std::unique_lock<std::mutex> l(g->lock);
+            g->state = RA_STATE_PAUSED;
+            g->changed.notify_all();
+            g->changed.wait(l, [&] { return !g->paused || g->stop; });
+            g->state = RA_STATE_RUNNING;
+            due = Clock::now();
+            continue;
+        }
+        if (g->reset.exchange(false)) saturn::Start(g->program);
+        for (uint32_t port = 0; port < 2; port++) // (more with the multitap, once the host has more ports)
+        {
+            RaPad pad{};
+            pad.struct_size = sizeof(pad);
+            const bool there = host->pad(host, port, &pad) == RA_OK && pad.connected;
+            saturn::SetPad(port, there, there ? Buttons(pad) : 0);
+        }
+        saturn::Frame f;
+        saturn::RunFrame(f);
+
+        RaAudioBlock sound{};
+        sound.struct_size = sizeof(sound);
+        sound.format = RA_SAMPLES_S16;
+        sound.samples = f.sound;
+        sound.frames = f.sound_frames;
+        sound.channels = 2;
+        sound.rate = 44100;
+        if (f.sound_frames) host->audio_push(host, &sound);
+
+        RaFrame picture{};
+        picture.struct_size = sizeof(picture);
+        picture.kind = RA_FRAME_CPU_BGRA8;
+        picture.width = f.width;
+        picture.height = f.height;
+        picture.aspect = f.aspect;
+        picture.pixels = f.pixels;
+        picture.pitch = f.pitch * 4;
+        picture.done_us = uint64_t(std::chrono::duration_cast<std::chrono::microseconds>(Clock::now().time_since_epoch()).count());
+        host->present(host, &picture);
+
+        // the console's own speed; after a long stop (the computer slept, say) it doesn't try to catch up
+        due += std::chrono::duration_cast<Clock::duration>(std::chrono::duration<double>(f.seconds));
+        const Clock::time_point now = Clock::now();
+        if (now > due + std::chrono::milliseconds(100)) due = now;
+        if (due > now + std::chrono::milliseconds(2)) std::this_thread::sleep_until(due - std::chrono::milliseconds(2));
+        while (Clock::now() < due) std::this_thread::yield();
+    }
+}
+
+// ---- the table's functions ----------------------------------------------------------------------
+
+int Probe(const RaHost*, const RaGameInfo* game) { return game->console && !std::strcmp(game->console, "saturn") ? 1 : 0; }
+
+RaGame* Open(const RaHost* host, const RaGameInfo* game, char* err, size_t err_size)
+{
+    static bool opened; // Mednafen's state is global: one per process
+    const auto fail = [&](const std::string& why) -> RaGame* {
+        if (err && err_size) std::snprintf(err, err_size, "%s", why.c_str());
+        return nullptr;
+    };
+    if (opened) return fail("a Saturn game is already open");
+    fs::path file;
+    std::error_code ec;
+    if (game->disc_image && *game->disc_image) file = Utf8(game->disc_image);
+    else if (game->install_dir)
+        for (const char* name : { "program.elf", "program.bin" })
+            if (file.empty() && fs::is_regular_file(Utf8(game->install_dir) / name, ec)) file = Utf8(game->install_dir) / name;
+    if (file.empty()) return fail("there is no program file to play");
+    const auto size = fs::file_size(file, ec);
+    if (ec) return fail("the program file could not be opened");
+    if (size > (64u << 20)) return fail("that file is not a Saturn program (discs can't be played yet)");
+    std::ifstream in(file, std::ios::binary);
+    const std::vector<uint8_t> bytes((std::istreambuf_iterator<char>(in)), {});
+
+    auto g = std::make_unique<RaGame>();
+    g->host = host;
+    std::string error;
+    if (!saturn::ReadProgram(bytes, g->program, error)) return fail(error);
+    char saves[4096];
+    if (host->path(host, RA_PATH_SAVES, saves, sizeof saves) != RA_OK) return fail("there is no folder for saves");
+    g->saves = Utf8(saves);
+
+    saturn::Config config;
+    config.pal = Setting(host, "saturn.television") == "50";
+    config.cartridge_mb = std::atoi(Setting(host, "saturn.cartridge").c_str());
+    config.full_cache = Setting(host, "saturn.full_cache") == "1";
+    saturn::Callbacks calls{};
+    calls.user = g.get();
+    calls.log = [](void* user, bool warning, const char* text) { Say(static_cast<RaGame*>(user), warning ? RA_LOG_WARN : RA_LOG_INFO, text); };
+    calls.load = LoadSave;
+    calls.save = StoreSave;
+    try { saturn::Open(config, calls); }
+    catch (const std::exception& e) { return fail(e.what()); }
+    opened = true;
+    return g.release();
+}
+
+// Runs the game to its end. The console has a thread of its own, so that a slow window never slows it.
+int Start(RaGame* g)
+{
+    std::thread console([g] {
+        try { Play(g); }
+        catch (const std::exception& e) { Say(g, RA_LOG_ERROR, e.what()); }
+        saturn::Close();
+        std::lock_guard<std::mutex> l(g->lock);
+        g->state = RA_STATE_STOPPING;
+        g->ended = true;
+        g->changed.notify_all();
+    });
+    for (std::unique_lock<std::mutex> l(g->lock); !g->ended;)
+    {
+#ifdef _WIN32
+        l.unlock(); // the host's window lives on this thread
+        MsgWaitForMultipleObjects(0, nullptr, FALSE, 10, QS_ALLINPUT);
+        for (MSG m; PeekMessageW(&m, nullptr, 0, 0, PM_REMOVE);)
+        {
+            if (m.message == WM_QUIT) g->stop = true;
+            TranslateMessage(&m);
+            DispatchMessageW(&m);
+        }
+        l.lock();
+#else
+        g->changed.wait(l);
+#endif
+    }
+    console.join();
+    return RA_OK;
+}
+
+int Pause(RaGame* g, int paused)
+{
+    std::unique_lock<std::mutex> l(g->lock);
+    g->paused = paused != 0;
+    g->changed.notify_all();
+    if (paused) g->changed.wait_for(l, std::chrono::seconds(1), [&] { return g->state == RA_STATE_PAUSED || g->ended; });
+    return RA_OK;
+}
+
+RaRunState State(RaGame* g) { return RaRunState(g->state.load()); }
+
+int Reset(RaGame* g) { g->reset = true; return RA_OK; }
+
+// Returns once the console's memory is saved.
+int Stop(RaGame* g)
+{
+    std::unique_lock<std::mutex> l(g->lock);
+    g->stop = true;
+    g->changed.notify_all();
+    if (g->state == RA_STATE_STARTING) return RA_OK;
+    return g->changed.wait_for(l, std::chrono::seconds(5), [&] { return g->ended; }) ? RA_OK : RA_ERR_FAILED;
+}
+
+const RaSetting kSettings[] = {
+    { "television", "Television", "The console's region: 60 pictures a second (Japan, America) or 50 (Europe). Some games only play right on one.", "system",
+      RA_SETTING_CHOICE, "60", "60=60 Hz|50=50 Hz", 0, 0, 0 },
+    { "cartridge", "Cartridge", "What sits in the cartridge slot. Some fighting games need the 1 MB or 4 MB memory cartridge.", "system", RA_SETTING_CHOICE,
+      "0", "0=Saves|1=1 MB memory|4=4 MB memory", 0, 0, 0 },
+    { "full_cache", "Exact processor cache", "Slower. A few games need it to work.", "system", RA_SETTING_BOOL, "0", nullptr, 0, 0, 0 },
+};
+
+} // namespace
+
+extern "C" RA_FAMILY_EXPORT const RaFamily* ra_family_get(uint32_t host_abi)
+{
+    static const RaFamily family = [] {
+        RaFamily f{};
+        f.struct_size = sizeof(f);
+        f.abi = RA_FAMILY_ABI;
+        f.id = "saturn";
+        f.name = "Sega Saturn";
+        f.settings = kSettings;
+        f.setting_count = uint32_t(std::size(kSettings));
+        f.probe = Probe;
+        f.open = Open;
+        f.start = Start;
+        f.pause = Pause;
+        f.state = State;
+        f.reset = Reset;
+        f.stop = Stop;
+        return f;
+    }();
+    return host_abi == RA_FAMILY_ABI ? &family : nullptr;
+}

@@ -1,0 +1,76 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// The Saturn as the rest of the family sees it: open it, give it a program, run it frame by frame.
+//
+// Behind this stands Mednafen's hardware (runtime/saturn/mednafen, machine.inc joins it to this) with the interpreter
+// for the processors, and our own replacement for the console's BIOS (bios.cpp). No console file is read or needed.
+// One Saturn per process for now: Mednafen keeps its state in globals.
+#pragma once
+#include <cstddef>
+#include <cstdint>
+#include <string>
+#include <vector>
+
+namespace saturn {
+
+struct Config
+{
+    bool pal = false;             // 50 Hz console
+    int cartridge_mb = 0;         // RAM cartridge: 0, 1 or 4
+    bool memory_cartridge = true; // a 512 KB backup memory cartridge when there is no RAM cartridge
+    bool full_cache = false;      // the instruction cache too (Mednafen's list says which games need it)
+    uint32_t master_stack = 0x06002000, slave_stack = 0x06001000;
+};
+
+// A program ready to be put into memory (ReadProgram).
+struct Program
+{
+    struct Part { uint32_t address; std::vector<uint8_t> data; };
+    std::vector<Part> parts;
+    uint32_t entry = 0;
+};
+
+// Reads a program file: a big-endian SuperH ELF, or plain code for 0x06004000. False: `error` says why, for the player.
+bool ReadProgram(const std::vector<uint8_t>& file, Program& out, std::string& error);
+
+struct Frame
+{
+    const uint32_t* pixels; // 0x00RRGGBB
+    uint32_t width, height, pitch; // pitch in pixels
+    float aspect;           // the picture's shape on a television
+    const int16_t* sound;   // 44,100 stereo frames a second
+    uint32_t sound_frames;
+    double seconds;         // how long this frame took on the console
+};
+
+enum class SaveKind { Internal, Cartridge, Clock };
+
+// What the machine needs from outside. All called on the thread that runs it.
+struct Callbacks
+{
+    void* user;
+    void (*log)(void* user, bool warning, const char* text);
+    // Fills `data` with what was kept; false if there is nothing yet.
+    bool (*load)(void* user, SaveKind kind, void* data, size_t size);
+    void (*save)(void* user, SaveKind kind, const void* data, size_t size);
+};
+
+void Open(const Config& config, const Callbacks& callbacks); // throws std::exception with the reason
+void Start(const Program& program);                          // power on, program in memory, ready to run it
+void RunFrame(Frame& out);
+void Close();                                                // saves what changed
+
+// Pads: ports 0 and 1; 0-11 with both multitaps (0-5 on the first socket, 6-11 on the second).
+enum PadButton : uint16_t // (Mednafen's order)
+{
+    kZ = 1 << 0, kY = 1 << 1, kX = 1 << 2, kR = 1 << 3, kUp = 1 << 4, kDown = 1 << 5, kLeft = 1 << 6, kRight = 1 << 7,
+    kB = 1 << 8, kC = 1 << 9, kA = 1 << 10, kStart = 1 << 11, kL = 1 << 15
+};
+void SetPad(unsigned port, bool connected, uint16_t buttons);
+void SetMultitap(unsigned socket, bool on); // between Open and Start
+
+// Work RAM by console address, for tests and tools (elsewhere: 0, and nothing is written).
+uint8_t Peek(uint32_t address);
+void Poke(uint32_t address, uint8_t value);
+inline uint32_t Peek32(uint32_t a) { return uint32_t(Peek(a)) << 24 | Peek(a + 1) << 16 | Peek(a + 2) << 8 | Peek(a + 3); }
+
+} // namespace saturn

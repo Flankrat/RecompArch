@@ -83,9 +83,9 @@ static ScuDspBus BusTo(Console& c)
         c.Log(3); c.Log(a); *until -= 1 + int(a >> 7 & 3);
         return uint16_t(Mix(a));
     };
-    b.write16 = [](void* u, uint32_t a, uint16_t v, int32_t* until) {
+    b.write16 = [](void* u, uint32_t a, uint16_t v, bool second, int32_t* until) {
         Console& c = *static_cast<Console*>(u);
-        c.Log(4); c.Log(a); c.Log(v); *until -= 1 + int(a >> 5 & 3);
+        c.Log(4 + 8 * second); c.Log(a); c.Log(v); *until -= 1 + int(a >> 5 & 3);
     };
     b.end_irq = [](void* u, bool on) { static_cast<Console*>(u)->irq = on; };
     return b;
