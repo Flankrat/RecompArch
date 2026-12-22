@@ -287,6 +287,15 @@ x86_64-w64-mingw32 with libc++, so it ships without Visual Studio's C++ library)
 rexcxx.dll: libc++, libunwind and ReXGlue's host allocator together, used by every DLL and
 program instead of a static libc++ in each).
 
+The Nintendo 64 part (in progress, not in a release; `cores/n64/` is MIT) follows the emulator
+[ares](https://github.com/ares-emulator/ares) (ISC licence, `cores/n64/LICENSE-ares`; commit
+99a40a48) for what the console's processor really does where its manual leaves it open. From ares:
+the rules in `cores/n64/vr4300_ops.h` (its `ares/n64/cpu/interpreter-ipu.cpp`: 32-bit arithmetic on
+registers that hold no 32-bit number, division by zero) and `cores/n64/vr4300_fpu.h` (its
+`interpreter-fpu.cpp`: refused operands, NaNs, flushed results, conversion ranges, register pairs),
+written anew here; and the results in `tools/tests/n64/vectors.txt`, measured by running ares's
+interpreter on random operands. Its bundled console boot ROMs are not used or shipped.
+
 The launcher's reader of Xbox and Xbox 360 discs (runtime/install/xbox_disc.cpp: the XDVDFS
 file system, XEX2 and XBE headers for the title ID) is written for RecompArch from public
 descriptions of those formats.
@@ -332,8 +341,10 @@ documentation.
   multi-`.rel` lifting and CodeWarrior `.map` ingestion concepts (planned).
 - [WiiCompiled](https://github.com/patchzyy/WiiCompiled) (GPL-3.0): ideas for Dolphin-style
   input mapping and real Wii Remote support (planned).
-- [N64Recomp](https://github.com/N64Recomp/N64Recomp) and [RT64](https://github.com/rt64/rt64)
-  (MIT): planned base of the N64 support.
+- [N64Recomp](https://github.com/N64Recomp/N64Recomp) (MIT): showed that N64 games can be recompiled
+  this way. None of its code is used.
+- [parallel-RDP](https://github.com/Themaister/parallel-rdp) and [RT64](https://github.com/rt64/rt64)
+  (MIT): planned renderers of the N64 support.
 - [Cemu](https://github.com/cemu-project/Cemu) (MPL-2.0): Wii U GX2 / Cafe OS reference
   (planned).
 - Delfinovin: GameCube adapter to XInput

@@ -970,6 +970,25 @@ is not built there yet (`cores/xbox/game.cmake` skips the games). What it still 
   writes uses SSE intrinsics, fine on x86-64.
 
 
+## Nintendo 64 games (`cores/n64`, in progress: nothing to play yet)
+
+What exists is the way from a game file to C, without a list of functions from anybody:
+- `tools/n64/n64_rom.py GAME` reads the file in any of its three byte orders and can write a first,
+  "experimental" recipe (`--recipe FOLDER`).
+- `tools/n64/n64_code.py GAME` finds the code: from the start address through every call and switch
+  table, then pieces that are loaded later. Those are put at the address where their own calls land
+  on their own functions. Packed code can't be seen; `--loads` takes a list of what a game loaded
+  while it was played.
+- `tools/n64/n64_recompile.py GAME --out FOLDER` writes the C. It is made from the game: never commit
+  or share it. It needs only the headers in `cores/n64` and clang, no system headers.
+
+Compiled code can be entered at every block and leaves with the next address, so an interrupt or a
+game's own thread switch is only a new address. A piece of code is known by its address and its bytes,
+since most N64 games load many pieces to one place (`cores/n64/code_table.h`). What wasn't compiled runs
+in the interpreter (`cores/n64/vr4300_interp.h`). The console around the processor (from ares),
+the picture and the sound are the next stages. `cores/n64` is MIT and takes no code from
+`runtime/` or `tools/` (GPL).
+
 ## Still Black Knight-specific (not yet per-game)
 
 - `runtime/input/motion.cpp`: the sword swings only run for games whose `motion_profile` is
