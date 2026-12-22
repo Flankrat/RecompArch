@@ -38,7 +38,8 @@ program; see [Playing](#playing)).
 
 ## Games
 
-The hub's game list shows each game's status:
+The hub's game list shows how well each game runs in its Compatibility column (Status beside it says
+what can be done now, such as *Ready* or *Not built yet*):
 
 * **Playable**: plays through from start to end (Sonic and the Black Knight).
 * **Functional**: builds, starts and runs in our tests (menus, gameplay), but nobody has
