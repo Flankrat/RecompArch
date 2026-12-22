@@ -57,7 +57,9 @@ typedef struct {
     int submitted;
     struct { uint64_t key; VkDescriptorSet set; } sets[MAX_SETS];
 } Frame;
-typedef struct { VkImage img; VkImageView view, view2; uint32_t w, h; VkFormat fmt; } Image;
+/* opaque: the same image with alpha read as 1 (a surface read through a texture format without
+ * alpha: Sonic Riders copies its picture that way for its speed blur) */
+typedef struct { VkImage img; VkImageView view, opaque; uint32_t w, h; VkFormat fmt; } Image;
 typedef struct { uint32_t va, bpp, pitch; int swizzled, written, uploaded; Image im; } Surface;
 typedef struct { uint32_t va; int fresh; Image im; } Depth;
 typedef struct { Nv2aRawTexture t; uint64_t hash; uint32_t frame; Image im; } Tex;
@@ -198,6 +200,10 @@ static void make_image(Image *im, uint32_t w, uint32_t h, VkFormat fmt, VkImageU
     vi.subresourceRange.levelCount = 1;
     vi.subresourceRange.layerCount = ci.arrayLayers;
     CHECK(vkCreateImageView(s_dev, &vi, NULL, &im->view));
+    if (fmt == VK_FORMAT_B8G8R8A8_UNORM && !cube) {
+        vi.components.a = VK_COMPONENT_SWIZZLE_ONE;
+        CHECK(vkCreateImageView(s_dev, &vi, NULL, &im->opaque));
+    }
     b.newLayout = VK_IMAGE_LAYOUT_GENERAL;
     b.dstAccessMask = VK_ACCESS_MEMORY_READ_BIT | VK_ACCESS_MEMORY_WRITE_BIT;
     b.srcQueueFamilyIndex = b.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
@@ -604,6 +610,9 @@ static VkPipeline pipeline_for(const Nv2aRenderState *r, VkFormat cf, int has_z)
         vp.viewportCount = vp.scissorCount = 1;
         rs.polygonMode = VK_POLYGON_MODE_FILL;
         rs.lineWidth = 1;
+        /* The far plane doesn't cut (as in the software rasteriser): a game's full-screen quads lie
+         * exactly on it, and rounding would drop them. The near plane is gl_ClipDistance[0]. */
+        rs.depthClampEnable = VK_TRUE;
         ms.rasterizationSamples = VK_SAMPLE_COUNT_1_BIT;
         ba.blendEnable = (VkBool32)blend;
         ba.srcColorBlendFactor = ba.srcAlphaBlendFactor = sf;
@@ -672,6 +681,7 @@ static void vk_draw(const Nv2aRawBatch *b)
     struct { uint32_t from, to, at; } range[16];
     uint32_t nrange = 0;
     Image *img[4] = { 0 };
+    VkImageView view[4];
     VkSampler smp[4];
     VkDescriptorSet set;
     VkRect2D sc;
@@ -721,6 +731,7 @@ static void vk_draw(const Nv2aRawBatch *b)
             } else img[i] = texture_for(t);
             if (img[i]) px.border[i] = 2 | (t->cube ? 1 : 0);
         }
+        view[i] = !img[i] ? s_white2.view : (t->color == 0x1E || t->color == 0x07) && img[i]->opaque ? img[i]->opaque : img[i]->view;
         d.tex_scale[i][0] = su;
         d.tex_scale[i][1] = sv;
     }
@@ -808,7 +819,7 @@ static void vk_draw(const Nv2aRawBatch *b)
         uint64_t key = 1469598103934665603ull;
         uint32_t slot;
         for (i = 0; i < 4; i++) {
-            VkImageView v = img[i] ? img[i]->view : s_white2.view;
+            VkImageView v = view[i];
             key = (key ^ (uint64_t)(uintptr_t)v) * 1099511628211ull;
             key = (key ^ (uint64_t)(uintptr_t)smp[i] ^ (px.border[i] & 1)) * 1099511628211ull;
         }
@@ -826,7 +837,7 @@ static void vk_draw(const Nv2aRawBatch *b)
             for (i = 0; i < 4; i++) {
                 int cube = img[i] && (px.border[i] & 1);
                 ii[i].sampler = ii[4 + i].sampler = smp[i];
-                ii[i].imageView = img[i] && !cube ? img[i]->view : s_white2.view;
+                ii[i].imageView = !cube ? view[i] : s_white2.view;
                 ii[4 + i].imageView = cube ? img[i]->view : s_whiteC.view;
                 ii[i].imageLayout = ii[4 + i].imageLayout = VK_IMAGE_LAYOUT_GENERAL;
             }
@@ -1025,6 +1036,7 @@ int nv2a_vk_start(uint8_t *guest)
     vkGetPhysicalDeviceFeatures2(s_phys, &have);
     s_bc = have.features.textureCompressionBC != 0;
     f2.features.shaderClipDistance = VK_TRUE;
+    f2.features.depthClamp = VK_TRUE;
     f2.features.textureCompressionBC = have.features.textureCompressionBC;
     f13.dynamicRendering = VK_TRUE;
     f2.pNext = &f13;
