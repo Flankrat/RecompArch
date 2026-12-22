@@ -622,6 +622,35 @@ if(WIN32 OR LINUX)
                                                     RUNTIME_OUTPUT_DIRECTORY_RELWITHDEBINFO ${RECOMP_OUT_DIR}
                                                     RUNTIME_OUTPUT_DIRECTORY_RELEASE ${RECOMP_OUT_DIR})
 
+    # recomparch_m68k_test: the 68000 of the Genesis and the Saturn's sound side (tools/m68k, runtime/m68k):
+    # arithmetic, and recompiled code against the interpreter, access by access, on programs made
+    # here (tools/m68k_test). Both are written out by Python at build time.
+    find_package(Python3 3.10 COMPONENTS Interpreter)
+    if(Python3_FOUND)
+        set(M68K_GEN ${CMAKE_BINARY_DIR}/m68k)
+        file(MAKE_DIRECTORY ${M68K_GEN})
+        set(M68K_TOOLS ${CMAKE_SOURCE_DIR}/tools/m68k/isa.py ${CMAKE_SOURCE_DIR}/tools/m68k/semantics.py)
+        add_custom_command(OUTPUT ${M68K_GEN}/m68k_interp.inc
+            COMMAND ${Python3_EXECUTABLE} ${CMAKE_SOURCE_DIR}/tools/m68k/gen_interp.py ${M68K_GEN}/m68k_interp.inc
+            DEPENDS ${M68K_TOOLS} ${CMAKE_SOURCE_DIR}/tools/m68k/gen_interp.py VERBATIM)
+        add_custom_command(OUTPUT ${M68K_GEN}/m68k_programs.inc
+            COMMAND ${Python3_EXECUTABLE} ${CMAKE_SOURCE_DIR}/tools/m68k_test/make_tests.py ${M68K_GEN}/m68k_programs.inc
+            DEPENDS ${M68K_TOOLS} ${CMAKE_SOURCE_DIR}/tools/m68k/emit_blocks.py ${CMAKE_SOURCE_DIR}/tools/m68k/flow.py
+                    ${CMAKE_SOURCE_DIR}/tools/m68k_test/make_tests.py VERBATIM)
+        add_executable(recomparch_m68k_test tools/m68k_test/main.cpp ${M68K_GEN}/m68k_interp.inc
+                       ${M68K_GEN}/m68k_programs.inc)
+        target_include_directories(recomparch_m68k_test PRIVATE runtime tools/m68k_test ${M68K_GEN})
+        if(MSVC_FRONTEND)
+            target_compile_options(recomparch_m68k_test PRIVATE /EHsc /utf-8 /std:c++latest)
+            target_compile_definitions(recomparch_m68k_test PRIVATE _CRT_SECURE_NO_WARNINGS)
+        else()
+            target_link_options(recomparch_m68k_test PRIVATE -static-libstdc++ -static-libgcc)
+        endif()
+        set_target_properties(recomparch_m68k_test PROPERTIES RUNTIME_OUTPUT_DIRECTORY ${RECOMP_OUT_DIR}
+                                                     RUNTIME_OUTPUT_DIRECTORY_RELWITHDEBINFO ${RECOMP_OUT_DIR}
+                                                     RUNTIME_OUTPUT_DIRECTORY_RELEASE ${RECOMP_OUT_DIR})
+    endif()
+
     # recomparch_family_test: the console-family plumbing (runtime/family/family_core.cpp) driven
     # by a made-up family: table checks, picking, launch order, the hub's commands (tools/family_test)
     add_executable(recomparch_family_test tools/family_test/main.cpp runtime/family/family_core.cpp)
