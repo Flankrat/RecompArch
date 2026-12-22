@@ -9,6 +9,7 @@ import struct
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -232,6 +233,34 @@ class N3dsRecompile(unittest.TestCase):
                     modules.read(bytes(changed))
                 except modules.BadModule:
                     pass
+
+    def test_tables_over_and_over(self):
+        """A megabyte of tables that name the same bytes again and again: refused, or read in one go"""
+        size = 1 << 20
+
+        def made(entries, table, names=b''):
+            """A module with one segment (or the ones in table) and a table of exports that takes half of it"""
+            out = bytearray(size)
+            head = [0] * 46
+            head[0], head[8:12] = 0x304F5243, [modules.NOWHERE] * 4
+            head[modules.SEGMENTS:modules.SEGMENTS + 2] = 0x138, len(table) // 3
+            struct.pack_into(f'<{len(table)}I', out, 0x138, *table)
+            at = 0x138 + 4 * len(table)
+            head[modules.NAMED_EXPORTS:modules.NAMED_EXPORTS + 2] = at, len(entries) // 2
+            struct.pack_into(f'<{len(entries)}I', out, at, *entries)
+            out[size - 1 - len(names):size - 1] = names
+            struct.pack_into('<46I', out, 0x80, *head)
+            return bytes(out)
+        whole = 0, size, modules.CODE
+        long_name = b'a' * (size // 2)
+        first = size - 1 - len(long_name)
+        self.assertRaisesRegex(modules.BadModule, 'more segments', modules.read, made([], whole * 40000))
+        self.assertRaisesRegex(modules.BadModule, 'segments lie over', modules.read, made([], whole * 2))
+        self.assertRaisesRegex(modules.BadModule, 'names lie over', modules.read, made([v for k in range(60000) for v in (first + k, 0)], whole, long_name))
+        began = time.process_time()
+        m = modules.read(made([first, 0] * 60000, whole, long_name))        # one name, many times
+        self.assertEqual(len(m.exports[0]), len(long_name))
+        self.assertLess(time.process_time() - began, 5)                     # (0.1 s; reading it each time took 20)
 
     def test_the_main_programs_description(self):
         """A .crs names functions of the main program at their real addresses"""

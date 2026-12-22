@@ -18,6 +18,7 @@ CODE, READ_ONLY, DATA, ZEROED = 0, 1, 2, 3          # kinds of segments
 ABSOLUTE, RELATIVE = (2, 38), (3,)                  # kinds of relocations a module is known to have
 OTHER_KINDS = (10, 28, 29, 42)                      # these patch branches; seen in no game yet
 NOWHERE = 0xFFFFFFFF
+MOST_SEGMENTS = 16                                  # a position has four bits for the segment's number
 # The header's numbers, counted from 0x80. A table is two of them: where it is, how many entries
 NAME, STARTERS, CODE_AT = 1, slice(8, 12), 12
 SEGMENTS, NAMED_EXPORTS, NUMBERED_EXPORTS, FROM_OTHERS, OWN, FROM_MAIN = 18, 20, 22, 30, 42, 44
@@ -54,11 +55,17 @@ def read(data, main_program=False):
             raise BadModule(f'its {what} go past its end')
         return struct.iter_unpack(layout, data[at:at + count * size])
 
-    segments = []
+    if head[SEGMENTS + 1] > MOST_SEGMENTS:
+        raise BadModule('it has more segments than a position can name')
+    segments, in_file = [], 0
     for address, size, kind in table(SEGMENTS, '<3I', 'segments'):
-        if not main_program and kind != ZEROED and (address > len(data) or size > len(data) - address):
-            raise BadModule('a segment goes past its end')
+        if not main_program and kind != ZEROED:
+            if address > len(data) or size > len(data) - address:
+                raise BadModule('a segment goes past its end')
+            in_file += size             # (each has bytes of its own, and is copied when it is recompiled)
         segments.append((address, size, kind))
+    if in_file > len(data):
+        raise BadModule('its segments lie over each other')
 
     def place(tag):
         """A position: the segment's number in the lowest four bits, then the distance from its start"""
@@ -67,11 +74,20 @@ def read(data, main_program=False):
             raise BadModule('a position lies outside its segment')
         return segments[index][0] + offset, segments[index][2]
 
+    names, room = {}, len(data)         # names read so far, by place; every name has bytes of its own, so
+                                        # all of them together can't be longer than the file
+
     def text(at):
-        end = data.find(b'\0', at)
-        if at >= len(data) or end < 0:
-            raise BadModule('a name goes past its end')
-        return data[at:end].decode('ascii', 'replace')
+        nonlocal room
+        if at not in names:
+            end = data.find(b'\0', at)
+            if at >= len(data) or end < 0:
+                raise BadModule('a name goes past its end')
+            room -= end + 1 - at
+            if room < 0:
+                raise BadModule('its names lie over each other')
+            names[at] = data[at:end].decode('ascii', 'replace')
+        return names[at]
 
     exports, pointers, patched, odd = {}, [], set(), set()
     for (tag,) in table(NUMBERED_EXPORTS, '<I', 'numbered exports'):
