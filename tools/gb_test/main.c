@@ -260,9 +260,9 @@ int main(int argc, char** argv)
         GbrExec_Missed(r.x, on_missed, &m);
         const GB_registers_t* q = GB_get_registers(r.b.gb);
         const bool ok = r.done && q->bc == 0x0305 && q->de == 0x080D && q->hl == 0x1522;
-        printf("%s %s: %llu instructions, %u pictures; compiled %.2f %%, RAM code %.2f %%, events %.2f %%, "
+        printf("%s %s: %llu steps (%.0f %% asleep), %u pictures; of the instructions: compiled %.2f %%, RAM code %.2f %%, events %.2f %%, "
                "not found %.2f %% (%u places)%s\n",
-               r.failed ? "FAIL" : "same", g->title, (unsigned long long)r.steps, pictures,
+               r.failed ? "FAIL" : "same", g->title, (unsigned long long)r.steps, 100.0 * s->waiting / r.steps, pictures,
                100.0 * s->compiled / all, 100.0 * s->interp_ram / all, 100.0 * s->interp_event / all,
                100.0 * s->interp_rom / all, m.count, !mooneye ? "" : ok ? "; mooneye: passed" : "; mooneye: not passed");
         if (speed && !r.failed)
@@ -288,7 +288,7 @@ int main(int argc, char** argv)
     }
     if (mf) fclose(mf);
     const double all = (double)(sum.compiled + sum.interp_ram + sum.interp_rom + sum.interp_event) + 1e-9;
-    printf("%d programs, %d different; %llu instructions compared, %.2f %% compiled (RAM code %.2f, events %.2f, not found %.2f)\n",
+    printf("%d programs, %d different; %llu steps compared; of the instructions %.2f %% compiled (RAM code %.2f, events %.2f, not found %.2f)\n",
            ran, bad, (unsigned long long)total, 100.0 * sum.compiled / all, 100.0 * sum.interp_ram / all,
            100.0 * sum.interp_event / all, 100.0 * sum.interp_rom / all);
     if (mooneye) printf("mooneye's own verdict: %d of %d passed\n", passed, ran);

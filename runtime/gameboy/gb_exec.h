@@ -25,6 +25,7 @@ typedef struct GbrStats
     uint64_t interp_ram;     /* code outside the ROM (sprite DMA routines in HRAM, loaders) */
     uint64_t interp_rom;     /* ROM code the recompiler hadn't found (see GbrExec_Missed)    */
     uint64_t interp_event;   /* HALT, STOP, taking an interrupt, EI's delay, during DMA      */
+    uint64_t waiting;        /* steps asleep in HALT or STOP: no instruction runs, nothing to compile */
     uint64_t entered;        /* how often compiled code was entered                          */
 } GbrStats;
 

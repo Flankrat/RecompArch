@@ -205,7 +205,8 @@ int GbrExec_Run(GbrExec* x, uint64_t max_instructions)
         const bool missed = !event && off >= 0;
         if (missed && !x->last_missed) x->missed[off >> 3] |= (uint8_t)(1u << (off & 7));
         x->last_missed = missed;
-        if (event) x->stats.interp_event++;
+        if (gb->halted || gb->stopped) x->stats.waiting++;
+        else if (event) x->stats.interp_event++;
         else if (missed) x->stats.interp_rom++;
         else x->stats.interp_ram++;
         x->left--;
