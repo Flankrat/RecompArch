@@ -63,7 +63,9 @@ bool PlayerKey_Parse(PlayerKey which, const std::string& text, KeyBytes& out);
 bool PlayerKey_ParseFile(PlayerKey which, const std::filesystem::path& file, KeyBytes& out);
 // Whether it is that key (each value's SHA-256 matches)
 bool PlayerKey_Check(PlayerKey which, const KeyBytes& key);
-// The stored key: keys/<file> next to the program
+// The stored key: keys/<file> next to the program, or in the folder set here (the program sets it
+// on Linux, before any key is read: an AppImage's own folder is read-only)
+void PlayerKey_SetFolder(const std::filesystem::path& folder);
 std::filesystem::path PlayerKey_Path(PlayerKey which);
 bool PlayerKey_Load(PlayerKey which, KeyBytes& out);
 bool PlayerKey_Have(PlayerKey which);

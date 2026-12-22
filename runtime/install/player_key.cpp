@@ -189,7 +189,11 @@ static fs::path ExeDir()
 #endif
 }
 
-fs::path PlayerKey_Path(PlayerKey which) { return ExeDir() / "keys" / PlayerKey_Info(which).file; }
+static fs::path s_folder;   // PlayerKey_SetFolder's; empty: the program's own
+
+void PlayerKey_SetFolder(const fs::path& folder) { s_folder = folder; }
+
+fs::path PlayerKey_Path(PlayerKey which) { return (s_folder.empty() ? ExeDir() : s_folder) / "keys" / PlayerKey_Info(which).file; }
 
 // (PlayerKey_Save writes the bytes; a key file put there by hand may be the hex as text, as
 // the key is often written down: both are read, as when picking a key file)

@@ -271,6 +271,12 @@ int main()
         CHECK(PlayerKey_ShownError("the disc is damaged") == "the disc is damaged");
         CHECK(PlayerKey_Path(PlayerKey::Wii).filename() == "wii_common.key" &&
               PlayerKey_Path(x360).filename() == "xbox360_executable.key");
+        PlayerKey_SetFolder(dir);
+        CHECK(PlayerKey_Path(x360) == dir / "keys" / "xbox360_executable.key" && !PlayerKey_Have(x360));
+        // a file there that isn't the key counts as none
+        Write(PlayerKey_Path(x360), K(console));
+        CHECK(!PlayerKey_Have(x360) && !PlayerKey_Load(x360, k));
+        PlayerKey_SetFolder({});
     }
 
     // 5. speed: a program of a usual size

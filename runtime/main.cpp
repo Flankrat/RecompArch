@@ -36,6 +36,7 @@
 #include "platform/embed.h"
 #include "report_send.h"
 #include "install/title_db.h"
+#include "install/player_key.h"
 #include "install/xex_plain.h"
 #include <algorithm>
 #include <clocale>
@@ -273,6 +274,11 @@ int main(int argc, char** argv)
 #endif
 
     LocalGames_SetHubDir(Platform_UserDir());
+#if defined(__linux__) && !defined(__ANDROID__)
+    // the player's key files (keys/): the same folder as before, except where the program's own is
+    // read-only (an AppImage), where a key couldn't be kept
+    PlayerKey_SetFolder(Platform_UserDir());
+#endif
 
     // --send-report <folder> [note]: send a crash report and quit
     if (argc >= 3 && std::strcmp(argv[1], "--send-report") == 0)
