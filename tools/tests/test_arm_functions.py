@@ -1,0 +1,230 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+"""Tests of tools/arm/flow.py, tools/arm/emit_functions.py and runtime/arm/arm_functions.*: whole ARM
+programs, recompiled and run.
+
+arm_programs.txt holds RecompArch's own test programs (arm_program.c in ARM and Thumb code, with and
+without optimisation; arm_program.s) as a compiler for the ARM11 made them, with the results an
+outside reference got for them. The test finds their functions, writes them as C++, compiles that
+for this computer and compares the results.
+"""
+import os
+import subprocess
+import sys
+import tempfile
+import unittest
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+sys.path.insert(0, HERE)
+sys.path.insert(0, os.path.join(HERE, '..'))
+from arm import emit_functions, flow, isa  # noqa: E402
+from cxx_compiler import find_cxx  # noqa: E402
+
+RUNTIME = os.path.join(HERE, '..', '..', 'runtime')
+
+# The smallest console there can be: 4 MB of memory at address 0, and nothing else
+CONSOLE = '''
+#pragma once
+#include <cstdio>
+#include <cstdlib>
+#include <cstring>
+#include "arm/arm_state.h"
+#include "arm/arm_ops.h"
+#include "arm/arm_v5te.h"
+#include "arm/arm_v6_media.h"
+#include "arm/arm_vfp_host.h"
+#include "arm/arm_functions.h"
+struct Machine { ArmCtx cpu; uint8_t mem[0x400000]; uint32_t marked, markedBytes, swi; };
+inline Machine& M(ArmCtx* c) { return *(Machine*)c; }
+template <class T> inline T Load(ArmCtx* c, uint32_t a) { T v; std::memcpy(&v, M(c).mem + (a & 0x3FFFFF), sizeof v); return v; }
+template <class T> inline void Store(ArmCtx* c, uint32_t a, T v) { std::memcpy(M(c).mem + (a & 0x3FFFFF), &v, sizeof v); }
+#define ARM_LD8(a, s) Load<uint8_t>(c, (a))
+#define ARM_LD16(a, s) Load<uint16_t>(c, (a) & ~1u)
+#define ARM_LD32(a, s) Load<uint32_t>(c, (a) & ~3u)
+#define ARM_LD16U(a, s) Load<uint16_t>(c, (a))
+#define ARM_LD32U(a, s) Load<uint32_t>(c, (a))
+#define ARM_ST8(a, v, s) Store<uint8_t>(c, (a), (uint8_t)(v))
+#define ARM_ST16(a, v, s) Store<uint16_t>(c, (a) & ~1u, (uint16_t)(v))
+#define ARM_ST32(a, v, s) Store<uint32_t>(c, (a) & ~3u, (v))
+#define ARM_ST16U(a, v, s) Store<uint16_t>(c, (a), (uint16_t)(v))
+#define ARM_ST32U(a, v, s) Store<uint32_t>(c, (a), (v))
+[[noreturn]] inline void Undefined(uint32_t word, uint32_t pc) { std::printf("undefined %08x at %08x\\n", word, pc); std::exit(1); }
+#define ARM_SWI(n, pc) (c->r[0] = c->r[0] * 3 + (n), M(c).swi++)
+#define ARM_UNDEF(w, pc) Undefined((w), (pc))
+inline uint32_t Take(Machine& m, uint32_t a, uint32_t n) { const bool ok = m.marked == a && m.markedBytes == n; m.markedBytes = 0; return ok; }
+#define ARM_EXCL_MARK(a, n) (M(c).marked = (a), M(c).markedBytes = (n))
+#define ARM_EXCL_TAKE(a, n) Take(M(c), (a), (n))
+#define ARM_EXCL_CLEAR() (M(c).markedBytes = 0)
+#define ARM_HINT(n) ((void)0)
+#define ARM_CP15_READ(key) 0u
+#define ARM_CP15_WRITE(key, v) ((void)(v))
+#define ARM_VFP_VECTOR(w) Undefined((w), 0)
+'''
+MAIN = '''
+#include "console.h"
+extern const ArmModule test_program;
+static int64_t given;
+void arm_tick(ArmCtx* c) { c->ticks += 1000; given += 1000; }
+struct Part { uint32_t address; const char* hex; };
+struct Want { uint32_t which, x, value; };
+#include "data.inc"
+int main()
+{
+    static Machine m;
+    for (const Part& p : parts)
+        for (uint32_t i = 0; p.hex[2 * i]; i++) { unsigned b; std::sscanf(p.hex + 2 * i, "%2x", &b); m.mem[p.address + i] = (uint8_t)b; }
+    ArmCode code;
+    code.Add(test_program, base);
+    m.cpu.code = &code;
+    int bad = 0;
+    for (const Want& w : wants)
+    {
+        m.cpu.r[0] = w.which; m.cpu.r[1] = w.x; m.cpu.r[13] = 0x300000; m.cpu.r[14] = 0xFFFFFFF0; m.cpu.r[15] = entry;
+        arm::vfp::SetHostFpu(m.cpu.fpscr);
+        const bool done = arm_run(&m.cpu, 0xFFFFFFF0);
+        arm::vfp::LeaveHostFpu();
+        if (!done || m.cpu.r[0] != w.value || m.cpu.r[13] != 0x300000)
+        {
+            bad++;
+            std::printf("run(%u, %u) = %x, not %x; at %x, stack %x\\n", w.which, w.x, m.cpu.r[0], w.value, m.cpu.r[15], m.cpu.r[13]);
+        }
+    }
+    std::printf("done %d, %lld ticks, %u system calls\\n", bad, (long long)(given - m.cpu.ticks), m.swi);
+    return 0;
+}
+'''
+
+
+def load_programs():
+    """-> {name: (entry, [Segment], [(which, x, value)])}"""
+    out = {}
+    with open(os.path.join(HERE, 'arm_programs.txt'), encoding='utf-8') as f:
+        for line in f:
+            word, *rest = line.split()
+            if word == 'program':
+                name = rest[0]
+                out[name] = int(rest[1], 16), [], []
+            elif word in ('code', 'data'):
+                data = bytes(int(rest[1][1:])) if rest[1][0] == 'z' else bytes.fromhex(rest[1])
+                out[name][1].append(flow.Segment(int(rest[0], 16), data, code=word == 'code'))
+            elif word == 'result':
+                for pair in rest[1:]:
+                    x, value = pair.split('=')
+                    out[name][2].append((int(rest[0]), int(x), int(value, 16)))
+    return out
+
+
+def recompile(entry, segments, arch=isa.V6K, folder=None, **options):
+    program = flow.discover(flow.Image(segments), [(entry & ~1, bool(entry & 1))], arch)
+    report = emit_functions.write(program, folder, emit_functions.Options(header='console.h', name='test_program', **options)) if folder else None
+    return program, report
+
+
+def arm_words(address, *words):
+    return flow.Segment(address, b''.join(w.to_bytes(4, 'little') for w in words), code=True)
+
+
+class ArmFunctions(unittest.TestCase):
+    def run_it(self, entry, segments, wants, base=0, flags=('-O1',), **options):
+        cxx = find_cxx()
+        if not cxx:
+            self.skipTest('no C++ compiler')
+        with tempfile.TemporaryDirectory() as d:
+            _, report = recompile(entry, segments, folder=d, **options)
+            shift = base - options['start'] if options.get('movable') else 0
+            parts = ', '.join(f'{{0x{s.address + shift:x}u, "{s.data.hex()}"}}' for s in segments if any(s.data))
+            rows = ', '.join(f'{{{w}, {x}, 0x{v:x}u}}' for w, x, v in wants)
+            for name, text in (('console.h', CONSOLE), ('main.cpp', MAIN), (
+                    'data.inc', f'static const uint32_t entry = 0x{entry + shift:x}u, base = 0x{base:x}u;\nstatic const Part parts[] = {{{parts}}};\n'
+                                f'static const Want wants[] = {{{rows}}};\n')):
+                with open(os.path.join(d, name), 'w', encoding='utf-8') as f:
+                    f.write(text)
+            exe = os.path.join(d, 't.exe')
+            sources = [os.path.join(d, n) for n in ['main.cpp', *report.files]] + [os.path.join(RUNTIME, 'arm', n) for n in ('arm_functions.cpp', 'arm_vfp.cpp')]
+            r = subprocess.run(cxx + ['-std=c++20', *flags, '-frounding-math', '-ffp-contract=off', '-I', RUNTIME, '-I', d, *sources, '-o', exe],
+                               capture_output=True, text=True)
+            self.assertEqual(r.returncode, 0, r.stderr[-3000:])
+            out = subprocess.run([exe], capture_output=True, text=True, timeout=300).stdout.split('\n')
+        self.assertTrue(out[-2].startswith('done'), out[-4:])
+        self.assertEqual(out[:-2], [])
+        return report, out[-2]
+
+    def test_whole_programs(self):
+        for name, (entry, segments, wants) in load_programs().items():
+            with self.subTest(name):
+                self.assertGreater(len(wants), 80)
+                report, _ = self.run_it(entry, segments, wants)
+                self.assertEqual(report.bad, [])
+
+    def test_every_function_is_found(self):
+        """The C programs' functions in number, and no path that ends in something else than code"""
+        for name, (entry, segments, _) in load_programs().items():
+            program, _ = recompile(entry, segments)
+            self.assertFalse([f for f in program.functions.values() if f.bad], name)
+            self.assertGreaterEqual(len(program.functions), 18, name)
+            self.assertGreaterEqual(sum(len(f.tables) for f in program.functions.values()), 2, name)
+            code = sum(len(s.data) for s in segments if s.code)
+            self.assertGreater(program.bytes_of_code(), 0.8 * code, name)
+
+    def test_a_module_anywhere(self):
+        """Code that is loaded somewhere else than it was made for: nothing in it may be a fixed address"""
+        words = (0xE92D4010,     # 1000 push {r4, lr}
+                 0xE3510002,     #      cmp r1, #2
+                 0x908FF101,     #      addls pc, pc, r1, lsl #2
+                 0xEA000002,     #      b 1f
+                 0xEA000003,     #      b 2f
+                 0xEA000003,     #      b 3f
+                 0xEA000000,     #      b 1f
+                 0xEAFFFFFF,     #      b 1f
+                 0xE3A00064,     # 1:   mov r0, #100        1020
+                 0xE8BD8010,     # 2:   pop {r4, pc}        1024
+                 0xEB000001,     # 3:   bl 4f               1028
+                 0xE0800001,     #      add r0, r0, r1
+                 0xE8BD8010,     #      pop {r4, pc}
+                 0xE59F0004,     # 4:   ldr r0, [pc, #4]    1034 (the word at 1040)
+                 0xE08F0000,     #      add r0, pc, r0      (1040 + 8)
+                 0xE12FFF1E,     #      bx lr
+                 0x00000008)
+        base = 0x200000
+        address = base + 0x40 + 8
+        self.run_it(0x1000, [arm_words(0x1000, *words)], [(7, 0, 7), (7, 1, address + 1), (7, 2, 100), (7, 3, 100)], base=base, movable=True, number=2, start=0x1000)
+
+    def test_a_system_call_sees_and_changes_the_registers(self):
+        words = (0xE0800001,     # add r0, r0, r1
+                 0xEF000005,     # svc #5                   (the test's: r0 = r0 * 3 + 5)
+                 0xE2800001,     # add r0, r0, #1
+                 0xE12FFF1E)     # bx lr
+        _, last = self.run_it(0x1000, [arm_words(0x1000, *words)], [(2, 4, 24), (0, 0, 6)])
+        self.assertIn('2 system calls', last)
+
+    def test_time_passes_in_loops(self):
+        words = (0xE2511001,     # subs r1, r1, #1
+                 0x1AFFFFFD,     # bne back
+                 0xE12FFF1E)     # bx lr
+        _, last = self.run_it(0x1000, [arm_words(0x1000, *words)], [(3, 100000, 3)])
+        self.assertIn(' 200001 ticks', last)
+
+    def test_flags_nobody_reads_are_not_written_back(self):
+        words = (0xE3500005,     # cmp r0, #5
+                 0xEB000001,     # bl 1f
+                 0xE8BD8010,     # pop {r4, pc}
+                 0xE1A00000,
+                 0xE2800001,     # 1: add r0, r0, #1
+                 0xE12FFF1E)     # bx lr
+        with tempfile.TemporaryDirectory() as d:
+            for exact in (False, True):
+                recompile(0x1000, [arm_words(0x1000, *words)], folder=d, exact_flags=exact)
+                with open(os.path.join(d, 'code_000.cpp'), encoding='utf-8') as f:
+                    # exact_flags: whoever called this function might read them after it
+                    self.assertEqual('c->z =' in f.read(), exact)
+
+    def test_same_program_same_files(self):
+        entry, segments, _ = load_programs()['odd']
+        with tempfile.TemporaryDirectory() as d:
+            recompile(entry, segments, folder=d)
+            before = {n: os.stat(os.path.join(d, n)).st_mtime_ns for n in os.listdir(d)}
+            recompile(entry, segments, folder=d)
+            self.assertEqual(before, {n: os.stat(os.path.join(d, n)).st_mtime_ns for n in os.listdir(d)})
+
+
+if __name__ == '__main__':
+    unittest.main()

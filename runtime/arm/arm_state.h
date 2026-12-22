@@ -23,6 +23,8 @@ typedef struct ArmCtx
     uint8_t reserved[2];
     uint32_t fpscr;         /* VFP: modes and flags */
     uint32_t s[64];         /* VFP registers (s0-s31; d16-d31 on processors that have them) */
+    int32_t ticks;          /* what this processor may still do before others get their turn */
+    const struct ArmCode* code;     /* the recompiled functions (arm_functions.h) */
     void* console;          /* whatever the console hangs on it */
 } ArmCtx;
 

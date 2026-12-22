@@ -60,6 +60,10 @@ class Context:
         """An address inside the program, as C"""
         return f'0x{value & 0xFFFFFFFF:08x}u'
 
+    def goto(self, value, thumb):
+        """Leaves for an address (C text) in a state ('0', '1' or C text), as one C statement"""
+        return f'ARM_GOTO({value}, {thumb});'
+
     def literal(self, address):
         """The word at a fixed address if it can never change (C text), else None"""
         return None
@@ -82,8 +86,8 @@ class _Emitter:
     def goto(self, value, switches):
         """Leave for the address in `value`; switches: its bit 0 chooses the state"""
         if switches:
-            return f'{{ const uint32_t t = {value}; ARM_GOTO(t & (t & 1u ? ~1u : ~3u), t & 1u); }}'
-        return f'ARM_GOTO(({value}) & {"~1u, 1" if self.ctx.thumb else "~3u, 0"});'
+            return f'{{ const uint32_t t = {value}; {self.ctx.goto("t & (t & 1u ? ~1u : ~3u)", "t & 1u")} }}'
+        return self.ctx.goto(f'({value}) & {"~1u" if self.ctx.thumb else "~3u"}', str(int(self.ctx.thumb)))
 
     # ---- data processing ----
     def operand(self, want_carry):
@@ -257,9 +261,9 @@ class _Emitter:
         if i.op == 'BL_PREFIX':
             return [f'ARM_R({LR}) = {self.ctx.address(self.pc + 4 + i.imm)};']
         if i.op == 'BL_SUFFIX':
-            return [f'{{ const uint32_t t = ARM_R({LR}) + {i.imm}u; ARM_R({LR}) = {after}; ARM_GOTO(t & ~1u, 1); }}']
+            return [f'{{ const uint32_t t = ARM_R({LR}) + {i.imm}u; ARM_R({LR}) = {after}; {self.ctx.goto("t & ~1u", "1")} }}']
         to, state = isa.target_of(i, self.pc, thumb)
-        jump = f'ARM_GOTO({self.ctx.address(to)}, {int(state)});'
+        jump = self.ctx.goto(self.ctx.address(to), str(int(state)))
         return [jump] if i.op == 'B' else [f'ARM_R({LR}) = {after};', jump]
 
     def status(self):
