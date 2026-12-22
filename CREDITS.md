@@ -145,6 +145,21 @@ under GPL-2.0-or-later is tagged `last-gpl2-or-later`); see
   (`runtime/family/family.h`, `runtime/motion/motion_voice.*`, `motion_depth.*`,
   `motion_service.*`); no FRR code is in `cores/`, `family.h` or `recipes/`. Nothing comes from
   the "No Kinect Patch".
+- **[melonDS](https://github.com/melonDS-emu/melonDS)** by Arisotura and the melonDS team
+  (GPL-3.0-or-later): the base of the Nintendo DS support in preparation (not in the program yet).
+  Its files keep their names, copyright and licence headers; a changed one says so right below its
+  header (commit 068ef39). The melonDS team has no part in RecompArch and doesn't support it.
+
+  | RecompArch | melonDS (`src/...`) | How |
+  |---|---|---|
+  | `runtime/nds/melonds/` (the console: both processors, memory, 2D and 3D pictures, sound, cartridge, touch, clock) | the same names in `src/`, and `freebios/` | taken as they are; in 17 files the parts for the Nintendo DSi, the encryption of cartridges, a real console's wireless calibration or an unused include are left out. `README.txt` there lists what else is left out |
+  | `runtime/nds/nds_platform.cpp` | `Platform.h` | written new to its declarations |
+
+  In that folder with licences of their own: **FreeBIOS** by Gilead Kutnick (BSD-2-Clause,
+  `freebios/drastic_bios_readme.txt`), the free replacement of the console's system calls;
+  **[FatFs](http://elm-chan.org/fsw/ff/)** by ChaN (`fatfs/LICENSE.txt`);
+  **[blip-buf](https://code.google.com/archive/p/blip-buf/)** by Shay Green (LGPL-2.1-or-later,
+  `blip-buf/license.txt`).
 
 ## Online services
 

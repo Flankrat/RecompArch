@@ -1,0 +1,177 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// nds_console.cpp: see nds_console.h
+#include "nds_console.h"
+#include "nds_platform.h"
+
+#include "Args.h"
+#include "NDS.h"
+#include "NDSCart.h"
+#include "RTC.h"
+
+#include <algorithm>
+#include <cstring>
+
+namespace
+{
+constexpr uint32_t kPlainMark = 0xE7FFDEFF;   // what a cartridge's plain code begins with (tools/nds_rom.py)
+
+uint32_t Word(const std::vector<uint8_t>& d, size_t at)
+{
+    return d[at] | d[at + 1] << 8 | d[at + 2] << 16 | (uint32_t)d[at + 3] << 24;
+}
+
+// A program of the game: inside the file, and loaded to memory a program can be in. melonDS copies
+// it without asking, so a damaged file is stopped here.
+bool ProgramFits(const std::vector<uint8_t>& rom, size_t header, bool second)
+{
+    const uint64_t offset = Word(rom, header), entry = Word(rom, header + 4), to = Word(rom, header + 8), size = Word(rom, header + 12);
+    if (offset < 0x200 || offset % 4 || to % 4 || offset + size > rom.size()) return false;
+    const auto in = [&](uint64_t from, uint64_t end) { return to >= from && to + size <= end && entry >= from && entry < end; };
+    return in(0x02000000, 0x02400000) || (second && in(0x037F8000, 0x03810000));
+}
+
+const char* WhyNot(const std::vector<uint8_t>& rom)
+{
+    if (rom.size() < 0x1000 || rom.size() > 512u * 1024 * 1024) return "This isn't a Nintendo DS game file.";
+    if (rom[0x12] == 3) return "This game needs a Nintendo DSi, which RecompArch can't play yet.";
+    if (!ProgramFits(rom, 0x20, false) || !ProgramFits(rom, 0x30, true)) return "This game file is damaged, or it isn't a Nintendo DS game.";
+    const uint32_t code = Word(rom, 0x20);
+    if (code >= 0x4000 && code < 0x8000)
+    {
+        if (code + 0x800 > rom.size() || Word(rom, 0x2C) < 0x800) return "This game file is damaged, or it isn't a Nintendo DS game.";
+        const uint32_t a = Word(rom, code), b = Word(rom, code + 4);
+        if (!((a == kPlainMark && b == kPlainMark) || (a == 0 && b == 0))) return "This game file is encrypted and can't be used.";
+    }
+    return nullptr;
+}
+
+class Console final : public NdsConsole, private NdsPlatformEvents
+{
+public:
+    Console(const std::vector<uint8_t>& rom, const std::vector<uint8_t>& save, const Clock& clock) : m_clock(clock), m_picture(kWidth * kHeight)
+    {
+        melonDS::NDSArgs args;
+        args.JIT = std::nullopt;
+        args.OutputSampleRate = kSoundRate;
+        auto& user = args.Firmware.GetEffectiveUserData();
+        static constexpr char16_t kName[] = u"Player";   // (the hub's player name later)
+        std::memset(user.Nickname, 0, sizeof(user.Nickname));
+        std::memcpy(user.Nickname, kName, sizeof(kName) - sizeof(kName[0]));
+        user.NameLength = std::size(kName) - 1;
+        user.UpdateChecksum();
+        m_nds = std::make_unique<melonDS::NDS>(std::move(args), static_cast<NdsPlatformEvents*>(this));
+
+        melonDS::NDSCart::NDSCartArgs cart;
+        if (!save.empty())
+        {
+            cart.SRAM = std::make_unique<melonDS::u8[]>(save.size());
+            std::memcpy(cart.SRAM.get(), save.data(), save.size());
+            cart.SRAMLength = (melonDS::u32)save.size();
+        }
+        m_cart = melonDS::NDSCart::ParseROM(rom.data(), (melonDS::u32)rom.size(), static_cast<NdsPlatformEvents*>(this), std::move(cart));
+    }
+
+    bool Start()
+    {
+        if (!m_cart) return false;
+        m_nds->Reset();
+        m_nds->SetNDSCart(std::move(m_cart));
+        PowerOn();
+        return true;
+    }
+
+    void Run(const Input& in) override
+    {
+        if (m_stopped) return;
+        m_nds->SetKeyMask(~in.buttons & 0xFFF);
+        if (in.touching) m_nds->TouchScreen((melonDS::u16)std::clamp(in.touchX, 0, kWidth - 1), (melonDS::u16)std::clamp(in.touchY, 0, kScreenHeight - 1));
+        else m_nds->ReleaseScreen();
+        m_nds->RunFrame();
+        void *upper = nullptr, *lower = nullptr;
+        if (m_nds->GPU.GetFramebuffers(&upper, &lower) && upper && lower)
+        {
+            constexpr size_t kScreen = kWidth * kScreenHeight;
+            std::memcpy(m_picture.data(), upper, kScreen * 4);
+            std::memcpy(m_picture.data() + kScreen, lower, kScreen * 4);
+        }
+    }
+
+    const uint32_t* Picture() const override { return m_picture.data(); }
+
+    const int16_t* Sound(size_t& pairs) override
+    {
+        pairs = (size_t)m_nds->SPU.GetOutputSize();
+        m_sound.resize(std::max<size_t>(pairs, 1) * 2);
+        if (pairs) pairs = (size_t)m_nds->SPU.ReadOutput(m_sound.data(), (int)pairs);
+        return m_sound.data();
+    }
+
+    void Reset() override
+    {
+        m_stopped = nullptr;
+        m_nds->Reset();
+        PowerOn();
+    }
+
+    const char* Stopped() const override { return m_stopped; }
+    uint64_t SaveMark() const override { return m_saveMark; }
+    std::vector<uint8_t> Save() const override
+    {
+        const melonDS::u8* data = m_nds->GetNDSSave();
+        return data ? std::vector<uint8_t>(data, data + m_nds->GetNDSSaveLength()) : std::vector<uint8_t>();
+    }
+
+    uint32_t MemoryWord(uint32_t address) const override
+    {
+        uint32_t v;
+        std::memcpy(&v, &m_nds->MainRAM[address & 0x3FFFFC], 4);
+        return v;
+    }
+    uint64_t MemoryHash() const override
+    {
+        uint64_t h = 0xCBF29CE484222325ull;   // FNV-1a, eight bytes at a time
+        for (size_t i = 0; i < 0x400000; i += 8)
+        {
+            uint64_t v;
+            std::memcpy(&v, &m_nds->MainRAM[i], 8);
+            h = (h ^ v) * 0x100000001B3ull;
+            h ^= h >> 32;
+        }
+        return h;
+    }
+
+private:
+    void PowerOn()
+    {
+        m_nds->RTC.SetDateTime(m_clock.year, m_clock.month, m_clock.day, m_clock.hour, m_clock.minute, m_clock.second);
+        m_nds->SetupDirectBoot("game.nds");
+        m_nds->Start();
+    }
+    void SaveChanged() override { m_saveMark++; }
+    void SwitchedOff(const char* why) override { m_stopped = why; }
+
+    Clock m_clock;
+    std::vector<uint32_t> m_picture;
+    std::vector<int16_t> m_sound;
+    std::unique_ptr<melonDS::NDS> m_nds;
+    std::unique_ptr<melonDS::NDSCart::CartCommon> m_cart;
+    uint64_t m_saveMark = 0;
+    const char* m_stopped = nullptr;
+};
+}   // namespace
+
+std::unique_ptr<NdsConsole> NdsConsole::Open(const std::vector<uint8_t>& rom, const std::vector<uint8_t>& save, const Clock& clock, std::string& error)
+{
+    if (const char* why = WhyNot(rom))
+    {
+        error = why;
+        return nullptr;
+    }
+    auto console = std::make_unique<Console>(rom, save, clock);
+    if (!console->Start())
+    {
+        error = "This game file is damaged, or it isn't a Nintendo DS game.";
+        return nullptr;
+    }
+    return console;
+}
