@@ -1,0 +1,78 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+#include "found_games.h"
+
+#include <algorithm>
+
+namespace fs = std::filesystem;
+
+namespace
+{
+bool In(const fs::path& file, const std::vector<fs::path>& folders)
+{
+    // (by whole folder names: C:\Games2 isn't in C:\Games)
+    return std::any_of(folders.begin(), folders.end(), [&](fs::path dir) {
+        if (!dir.has_filename()) dir = dir.parent_path();   // ("C:\Games\")
+        return std::mismatch(dir.begin(), dir.end(), file.begin(), file.end()).first == dir.end();
+    });
+}
+}   // namespace
+
+std::vector<FoundGame> FoundGames_List(const std::vector<fs::path>& folders, const std::vector<FoundImage>& images,
+                                       const std::vector<fs::path>& unknown, const std::vector<fs::path>& crashed,
+                                       const std::vector<KnownGame>& games)
+{
+    std::vector<FoundGame> out;
+    for (const FoundImage& img : images)
+    {
+        if (!In(img.file, folders)) continue;
+        FoundGame f;
+        f.file = img.file;
+        f.id = img.id;
+        auto g = std::find_if(games.begin(), games.end(), [&](const KnownGame& k) { return k.id == img.id; });
+        if (g != games.end())
+        {
+            f.title = g->title;
+            f.console = g->console;
+            f.state = g->installed           ? FoundGame::State::Installed
+                      : g->noRecipe          ? FoundGame::State::NoRecipe
+                      : g->image == img.file ? FoundGame::State::Ready
+                                             : FoundGame::State::Copy;
+        }
+        out.push_back(std::move(f));
+    }
+    for (const fs::path& p : crashed)
+        if (In(p, folders)) out.push_back({ FoundGame::State::Unreadable, p, "", "", "" });
+    for (const fs::path& p : unknown)
+        if (In(p, folders)) out.push_back({ FoundGame::State::Unknown, p, "", "", "" });
+    std::stable_sort(out.begin(), out.end(), [](const FoundGame& a, const FoundGame& b) {
+        return a.state != b.state ? a.state < b.state : a.title < b.title;
+    });
+    return out;
+}
+
+const char* FoundGame_StateText(FoundGame::State state)
+{
+    switch (state)
+    {
+    case FoundGame::State::Ready: return "Ready to install";
+    case FoundGame::State::Installed: return "Already installed";
+    case FoundGame::State::Copy: return "Another copy";
+    case FoundGame::State::NoRecipe: return "Not supported yet";
+    case FoundGame::State::Unreadable: return "Can't be read";
+    case FoundGame::State::Unknown: break;
+    }
+    return "Not recognized";
+}
+
+const char* FoundGame_Why(FoundGame::State state)
+{
+    switch (state)
+    {
+    case FoundGame::State::Copy: return "The game list shows this game once, with another file from your game folders.";
+    case FoundGame::State::NoRecipe: return "An Xbox or Xbox 360 game has to be added to RecompArch before it can be played.";
+    case FoundGame::State::Unreadable:
+        return "Reading this file ended the program before, so it is skipped until the file changes. It may be damaged.";
+    case FoundGame::State::Unknown: return "This is not a game of a console RecompArch plays, or the file is damaged.";
+    default: return "";
+    }
+}

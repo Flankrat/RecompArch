@@ -38,6 +38,8 @@ fs::path ProbeFile() { return Platform_UserDir() / "library_reading.txt"; }
 constexpr const char* kCrashed = "!crashed";
 std::vector<fs::path> s_crashed;   // files skipped for that, for the hub to tell the player (s_mutex)
 
+std::vector<fs::path> s_unknown;   // files that aren't a game we know (s_mutex)
+
 // paths are kept as UTF-8 in the text files
 std::string ToUtf8(const fs::path& p) { return PathToUtf8(p); }
 fs::path FromUtf8(const std::string& s) { return PathFromUtf8(s); }
@@ -117,7 +119,7 @@ void Scan(std::vector<fs::path> folders, bool subfolders)
     std::map<std::string, CacheEntry> cache = LoadCache(), seen;
     RecordCrashedProbe(cache);
     std::vector<LibraryImage> found;
-    std::vector<fs::path> crashed;
+    std::vector<fs::path> crashed, unknown;
     std::error_code ec;
     auto visit = [&](const fs::directory_entry& de) {
         if (!de.is_regular_file(ec) || !IsGameFile(de.path())) return;
@@ -153,7 +155,11 @@ void Scan(std::vector<fs::path> folders, bool subfolders)
             crashed.push_back(de.path());
             return;
         }
-        if (e.id.empty()) return;
+        if (e.id.empty())
+        {
+            unknown.push_back(de.path());
+            return;
+        }
         found.push_back({ de.path(), e.id, e.title });
     };
     // one file that can't be read (a name the system can't convert, a damaged image) is
@@ -192,6 +198,7 @@ void Scan(std::vector<fs::path> folders, bool subfolders)
     std::lock_guard lk(s_mutex);
     s_result = std::move(found);
     s_crashed = std::move(crashed);
+    s_unknown = std::move(unknown);
     s_changed = true;
 }
 }   // namespace
@@ -246,6 +253,12 @@ std::vector<fs::path> Library_Crashed()
 {
     std::lock_guard lk(s_mutex);
     return s_crashed;
+}
+
+std::vector<fs::path> Library_Unknown()
+{
+    std::lock_guard lk(s_mutex);
+    return s_unknown;
 }
 
 bool Library_Poll(std::vector<LibraryImage>& out)

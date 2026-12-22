@@ -9,6 +9,7 @@
 #include "app_info.h"
 #include "consoles.h"
 #include "credits.h"
+#include "ui/found_games.h"
 #include "family/family_settings.h"
 
 #include <cstdio>
@@ -56,6 +57,29 @@ static bool SamePath(const std::string& a, const fs::path& b)
 // ---- round trips (relicense unit B6): every setting survives Config_Text -> Config_ParseText,
 // the read rules of each key (clamps, value names, old keys) and the line format other readers
 // rely on (the Android app, tools/build_game_code.py). Written from the B6 interface note.
+
+// ---- what is found in an added folder (runtime/ui/found_games.h)
+static void FoundGames()
+{
+    using S = FoundGame::State;
+    const fs::path a = fs::path("lib") / "Games", b = fs::path("lib") / "Games2";
+    const std::vector<KnownGame> games = { { "GAAE01", "Kite", "GameCube", {}, true, false },
+                                           { "RBBE01", "Moth", "Wii", a / "moth.rvz", false, false },
+                                           { "GCCE01", "Lamp", "GameCube", a / "sub" / "lamp.iso", false, false },
+                                           { "12345678", "Tram", "Xbox", a / "tram" / "default.xbe", false, true } };
+    const std::vector<FoundImage> images = { { a / "moth.rvz", "RBBE01" }, { a / "moth2.iso", "RBBE01" }, { a / "kite.iso", "GAAE01" },
+                                             { a / "sub" / "lamp.iso", "GCCE01" }, { a / "tram" / "default.xbe", "12345678" },
+                                             { b / "other.iso", "RBBE01" } };
+    const std::vector<FoundGame> f = FoundGames_List({ a }, images, { a / "linux.iso", b / "x.iso" }, { a / "bad.iso" }, games);
+    const S want[] = { S::Ready, S::Ready, S::Installed, S::Copy, S::NoRecipe, S::Unreadable, S::Unknown };
+    CHECK(f.size() == std::size(want));   // (nothing of Games2, though its name starts the same)
+    if (f.size() != std::size(want)) return;
+    for (size_t i = 0; i < f.size(); i++) CHECK(f[i].state == want[i]);
+    CHECK(f[0].title == "Lamp" && f[1].title == "Moth" && f[3].file == a / "moth2.iso" && f[4].console == "Xbox");
+    CHECK(FoundGames_List({ a / "" }, images, {}, {}, games).size() == 5);   // (a folder written with a "/" at its end)
+    CHECK(FoundGames_List({}, images, {}, {}, games).empty());
+    CHECK(!*FoundGame_Why(S::Ready) && *FoundGame_Why(S::Copy) && *FoundGame_Why(S::Unknown));
+}
 
 // ---- the credits as the hub shows them (runtime/credits.h)
 static void CreditsText()
@@ -1015,6 +1039,7 @@ int main()
 
     ConsoleTable();
     CreditsText();
+    FoundGames();
     RoundTrips(tmp);
     UnpinnedRules(tmp);
     GoldenDefaults();

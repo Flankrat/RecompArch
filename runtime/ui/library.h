@@ -31,5 +31,7 @@ bool Library_Poll(std::vector<LibraryImage>& out);
 // The images the last scan skipped because reading one crashed the program on an earlier run
 // (library_reading.txt); they stay skipped until the file changes
 std::vector<std::filesystem::path> Library_Crashed();
+// The files of the last scan that look like a disc image but aren't a game we know
+std::vector<std::filesystem::path> Library_Unknown();
 // Stops a running scan (before the program exits)
 void Library_Stop();

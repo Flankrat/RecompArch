@@ -14,6 +14,7 @@
 #include "../config.h"
 #include "../consoles.h"
 #include "../credits.h"
+#include "found_games.h"
 #include "../external.h"
 #include "../gecko/gecko.h"
 #include "../install/install.h"
@@ -65,6 +66,7 @@
 void ImGui_ImplDX11_SetSwapChainDescs(const DXGI_SWAP_CHAIN_DESC* desc_templates, int desc_templates_count);
 #include <algorithm>
 #include <map>
+#include <set>
 #include <chrono>
 #include <cstring>
 #include <filesystem>
@@ -218,6 +220,12 @@ struct State
     std::atomic<bool> buildAllFinding{ false };
     std::vector<BuildQueueItem> buildAllFound;
     std::vector<char> buildAllPick;
+    std::vector<std::string> buildAllConsoles;   // each found game's console (as in the list)
+    std::string buildAllConsole;           // only this console's games are shown and built ("": all)
+    // the games found in a folder just added (DrawFoundGames, found_games.h)
+    std::vector<fs::path> foundFolders;    // the added folders ("Games found" is open while there are any)
+    std::vector<FoundGame> found;
+    bool foundReady = false;               // the scan that reads them has finished
     bool buildAllAuto = false;   // opened by itself after an update: closes again if no game needs building
     // after an update, the games built by the older version are first checked for whether
     // their code changed at all (GameBuildMode::Check): checking now, and done for this window
@@ -679,7 +687,7 @@ void PollBuild(State& st)
     st.build = b;
 }
 
-void OpenBuildAll(State& st);
+void OpenBuildAll(State& st, const std::string& console = {}, const std::vector<fs::path>* only = nullptr);
 bool AskForMissingKey(State& st, const std::string& error, bool thenPlay);
 
 // The game's code isn't built on this PC (or not for this release, or for another version of
@@ -2036,6 +2044,7 @@ void DrawConsoleList(State& st, const std::map<std::string, int>& consoles)
         if (const ConsoleInfo* c = Console_ByName(console); c && ImGui::BeginPopupContextItem())
         {
             if (ImGui::MenuItem("Settings of this console...")) OpenConsoles(st, c->id);
+            if (ImGui::MenuItem("Build all its games...", nullptr, false, !st.verifying)) OpenBuildAll(st, console);
             ImGui::EndPopup();
         }
         // the number at the right, the name cut before it
@@ -2141,6 +2150,87 @@ void DrawLibrary(State& st, bool& play)
     }
 }
 
+// Reads the game folders again; what is in the folders just added is then listed ("Games found")
+void ShowFoundGames(State& st, const std::vector<fs::path>& added)
+{
+    st.foundFolders = added;
+    st.found.clear();
+    st.foundReady = false;
+    Library_StartScan();
+}
+
+// "Games found": every game file in the folders just added, with what can be done with it
+void DrawFoundGames(State& st)
+{
+    if (st.foundFolders.empty()) return;
+    const float em = ImGui::GetFontSize();
+    const ImGuiViewport* vp = ImGui::GetMainViewport();
+    ImGui::SetNextWindowSize(ImVec2(std::min(em * 46, vp->Size.x * 0.9f), std::min(em * 30, vp->Size.y * 0.8f)), ImGuiCond_Appearing);
+    ImGui::SetNextWindowPos(ImVec2(vp->Pos.x + vp->Size.x * 0.5f, vp->Pos.y + vp->Size.y * 0.5f), ImGuiCond_Appearing, ImVec2(0.5f, 0.5f));
+    ImGui::SetNextWindowBgAlpha(1.0f);
+    bool open = true;
+    if (ImGui::Begin("Games found###found", &open, ImGuiWindowFlags_NoSavedSettings | ImGuiWindowFlags_NoCollapse))
+    {
+        std::string where;
+        for (const fs::path& f : st.foundFolders) where += (where.empty() ? "" : ", ") + PathUtf8(f);
+        std::vector<fs::path> ready;
+        for (const FoundGame& f : st.found)
+            if (f.state == FoundGame::State::Ready) ready.push_back(f.file);
+        if (!st.foundReady) ImGui::TextWrapped("Looking through %s...", where.c_str());
+        else if (st.found.empty())
+            ImGui::TextWrapped("No games were found in %s. RecompArch looks for disc images (ISO, GCM, RVZ, WBFS, WIA, CISO, GCZ) and for "
+                               "an Xbox game's folder.", where.c_str());
+        else
+            ImGui::TextWrapped("%zu ready to install, in %s. Your files are only read, never changed.", ready.size(), where.c_str());
+        if (!st.found.empty() &&
+            ImGui::BeginTable("found", 3, ImGuiTableFlags_RowBg | ImGuiTableFlags_ScrollY | ImGuiTableFlags_SizingStretchProp | ImGuiTableFlags_BordersOuter,
+                              ImVec2(0, -ImGui::GetFrameHeightWithSpacing())))
+        {
+            ImGui::TableSetupScrollFreeze(0, 1);
+            ImGui::TableSetupColumn("Game", ImGuiTableColumnFlags_WidthStretch, 3);
+            ImGui::TableSetupColumn("Console", ImGuiTableColumnFlags_WidthStretch, 1);
+            ImGui::TableSetupColumn("What can be done", ImGuiTableColumnFlags_WidthStretch, 1.5f);
+            ImGui::TableHeadersRow();
+            ImGuiListClipper rows;
+            rows.Begin((int)st.found.size());
+            while (rows.Step())
+                for (int i = rows.DisplayStart; i < rows.DisplayEnd; i++)
+                {
+                    const FoundGame& f = st.found[i];
+                    const std::string file = PathUtf8(f.file);
+                    ImGui::TableNextRow();
+                    ImGui::TableNextColumn();
+                    ImGui::TextUnformatted(f.title.empty() ? PathUtf8(f.file.filename()).c_str() : f.title.c_str());
+                    if (ImGui::IsItemHovered()) ImGui::SetTooltip("%s", file.c_str());
+                    ImGui::TableNextColumn();
+                    ImGui::TextUnformatted(f.console.c_str());
+                    ImGui::TableNextColumn();
+                    if (f.state == FoundGame::State::Ready)
+                        ImGui::TextColored(ImVec4(0.45f, 0.80f, 0.40f, 1), "%s", FoundGame_StateText(f.state));
+                    else
+                        ImGui::TextDisabled("%s", FoundGame_StateText(f.state));
+                    if (const char* why = FoundGame_Why(f.state); *why && ImGui::IsItemHovered()) ImGui::SetTooltip("%s", why);
+                }
+            ImGui::EndTable();
+        }
+        if (!ready.empty())
+        {
+            // (Build all games, with these ticked: the player still chooses and starts it there)
+            ImGui::BeginDisabled(st.verifying || Building(st) || st.buildAllFinding);
+            if (ImGui::Button("Install and build..."))
+            {
+                OpenBuildAll(st, {}, &ready);
+                open = false;
+            }
+            ImGui::EndDisabled();
+            ImGui::SameLine();
+        }
+        if (ImGui::Button("Close")) open = false;
+    }
+    ImGui::End();
+    if (!open) st.foundFolders.clear();
+}
+
 // The hub's first start: what it does and the two ways to get games into it (a folder of
 // disc images, recommended, or one image), like Dolphin's empty game list asking for a folder
 void DrawWelcome(State& st, const std::string& isoPath)
@@ -2171,7 +2261,7 @@ void DrawWelcome(State& st, const std::string& isoPath)
         if (Dialog_PickFolder(dir, "Pick the folder with your disc images"))
         {
             Library_SetFolders({ dir }, true);
-            Library_StartScan();
+            ShowFoundGames(st, { dir });
             ImGui::CloseCurrentPopup();
         }
     }
@@ -2233,8 +2323,12 @@ void DrawGameFolders(State& st)
     ImGui::Separator();
     if (ImGui::Button("OK", ImVec2(ImGui::GetFontSize() * 6, 0)))
     {
+        const std::vector<fs::path> before = Library_Folders();
+        std::vector<fs::path> added;
+        for (const fs::path& f : folders)
+            if (std::find(before.begin(), before.end(), f) == before.end()) added.push_back(f);
         Library_SetFolders(folders, subfolders);
-        Library_StartScan();
+        ShowFoundGames(st, added);
         loaded = false;
         ImGui::CloseCurrentPopup();
     }
@@ -2903,9 +2997,25 @@ void DrawBuildAll(State& st)
                 ImGui::TextWrapped("These games' code needs building on this PC. They are built one after another from "
                                    "your installed discs (a few minutes each, longer for big games; nothing is "
                                    "downloaded). One that fails doesn't stop the others.");
+                // one console's games or all: only what is shown here is built
+                const std::set<std::string> consoles(st.buildAllConsoles.begin(), st.buildAllConsoles.end());
+                if (consoles.size() > 1 || !st.buildAllConsole.empty())
+                {
+                    ImGui::SetNextItemWidth(ImGui::GetFontSize() * 14);
+                    if (ImGui::BeginCombo("Console", st.buildAllConsole.empty() ? "All consoles" : st.buildAllConsole.c_str()))
+                    {
+                        if (ImGui::Selectable("All consoles", st.buildAllConsole.empty())) st.buildAllConsole.clear();
+                        for (const std::string& c : consoles)
+                            if (!c.empty() && ImGui::Selectable(c.c_str(), st.buildAllConsole == c)) st.buildAllConsole = c;
+                        ImGui::EndCombo();
+                    }
+                    if (!st.buildAllConsole.empty() && !consoles.count(st.buildAllConsole))
+                        ImGui::Text("No %s game needs building.", st.buildAllConsole.c_str());
+                }
+                auto shown = [&](size_t i) { return st.buildAllConsole.empty() || st.buildAllConsoles[i] == st.buildAllConsole; };
                 // the installed games first, then the ones in the game folders not installed yet
                 size_t notInstalled = 0;
-                for (const BuildQueueItem& it : st.buildAllFound) notInstalled += !it.image.empty();
+                for (size_t i = 0; i < st.buildAllFound.size(); i++) notInstalled += shown(i) && !st.buildAllFound[i].image.empty();
                 for (int pass = 0; pass < 2; pass++)
                 {
                     if (pass == 1 && notInstalled)
@@ -2915,16 +3025,16 @@ void DrawBuildAll(State& st)
                                            "(as Install does), then built.");
                         if (ImGui::SmallButton("Tick all"))
                             for (size_t i = 0; i < st.buildAllFound.size(); i++)
-                                if (!st.buildAllFound[i].image.empty()) st.buildAllPick[i] = 1;
+                                if (shown(i) && !st.buildAllFound[i].image.empty()) st.buildAllPick[i] = 1;
                         ImGui::SameLine();
                         if (ImGui::SmallButton("Tick none"))
                             for (size_t i = 0; i < st.buildAllFound.size(); i++)
-                                if (!st.buildAllFound[i].image.empty()) st.buildAllPick[i] = 0;
+                                if (shown(i) && !st.buildAllFound[i].image.empty()) st.buildAllPick[i] = 0;
                     }
                     for (size_t i = 0; i < st.buildAllFound.size(); i++)
                     {
                         const BuildQueueItem& it = st.buildAllFound[i];
-                        if (it.image.empty() != (pass == 0)) continue;
+                        if (it.image.empty() != (pass == 0) || !shown(i)) continue;
                         bool pick = st.buildAllPick[i];
                         std::string label = std::format("{}##ba{}", it.title, i);
                         if (ImGui::Checkbox(label.c_str(), &pick)) st.buildAllPick[i] = pick;
@@ -2935,7 +3045,9 @@ void DrawBuildAll(State& st)
                         std::string reason = pass == 0 && ch != st.buildAllChangedFiles.end()
                                                  ? std::format("its code changed: {} files to compile", ch->second)
                                                  : it.reason;
-                        ImGui::TextDisabled("(%s)", pass == 0 ? reason.c_str() : std::string(file.begin(), file.end()).c_str());
+                        if (pass == 1) reason.assign(file.begin(), file.end());
+                        if (consoles.size() > 1 && !st.buildAllConsoles[i].empty()) reason = st.buildAllConsoles[i] + ", " + reason;
+                        ImGui::TextDisabled("(%s)", reason.c_str());
                     }
                 }
                 std::string why;
@@ -2945,7 +3057,7 @@ void DrawBuildAll(State& st)
                 {
                     std::vector<BuildQueueItem> items;
                     for (size_t i = 0; i < st.buildAllFound.size(); i++)
-                        if (st.buildAllPick[i]) items.push_back(st.buildAllFound[i]);
+                        if (st.buildAllPick[i] && shown(i)) items.push_back(st.buildAllFound[i]);
                     st.buildAllError.clear();
                     if (!items.empty() && !BuildQueue_Start(items, st.buildAllError)) LOG_WARN("build all: {}", st.buildAllError);
                 }
@@ -3063,10 +3175,14 @@ void DrawBuildAll(State& st)
         st.buildAllOpen = false;   // (it goes on: Tools > Build all games shows it again)
 }
 
-void OpenBuildAll(State& st)
+// console: shows only its games ("": all). only: just these images of games not installed are ticked
+void OpenBuildAll(State& st, const std::string& console, const std::vector<fs::path>* only)
 {
     st.buildAllOpen = true;
     if (BuildQueue_Active() || st.buildAllFinding) return;
+    // (asked for these games: the results of a queue that has ended make room)
+    if (only || !console.empty()) BuildQueue_Clear();
+    st.buildAllConsole = console;
     if (st.buildAllFind.joinable()) st.buildAllFind.join();
     st.buildAllFound.clear();
     st.buildAllFinding = true;
@@ -3080,10 +3196,18 @@ void OpenBuildAll(State& st)
         if (const ConsoleInfo* c = Console_ByName(e.console);
             c && e.data.empty() && !e.image.empty() && !e.id.empty() && (!*c->family || e.release))
             found.push_back(BuildQueue_NotInstalled(e.image, e.id, e.title, GameFolder_InstallDir(e.id, st.gameDir, e.title)));
-    st.buildAllFind = std::thread([&st, found]() mutable {
+    std::map<fs::path, std::string> consoles;   // by install folder or disc image
+    for (const GameListEntry& e : st.list) consoles[e.data.empty() ? e.image : e.data] = e.console;
+    st.buildAllFind = std::thread([&st, found, consoles, some = only != nullptr, only = only ? *only : std::vector<fs::path>()]() mutable {
         BuildQueue_CheckStamps(found);
         st.buildAllPick.clear();
-        for (const BuildQueueItem& it : found) st.buildAllPick.push_back(it.image.empty() ? 1 : 0);
+        st.buildAllConsoles.clear();
+        for (const BuildQueueItem& it : found)
+        {
+            const bool wanted = std::find(only.begin(), only.end(), it.image) != only.end();
+            st.buildAllPick.push_back(it.image.empty() ? !some : wanted);
+            st.buildAllConsoles.push_back(consoles[it.image.empty() ? it.data : it.image]);
+        }
         st.buildAllFound = found;
         st.buildAllFinding = false;
     });
@@ -3582,6 +3706,7 @@ bool Launcher_Run(std::string& dataDir, const std::string& isoPath, const fs::pa
         }
 #endif
         // a game folder scan finished: the list shows what it found
+        const bool scanned = !Library_Scanning();   // (before the poll: then its result is the newest)
         if (Library_Poll(st.images))
         {
             // (a disc image that crashed the last run made a crash report: Help > Reports)
@@ -3598,6 +3723,22 @@ bool Launcher_Run(std::string& dataDir, const std::string& isoPath, const fs::pa
                 buildAllTest = false;
                 OpenBuildAll(st);
             }
+        }
+        // test aid: RECOMP_UI_FOUND=1 shows what is in all the game folders as if just added
+        static bool foundTest = getenv("RECOMP_UI_FOUND") != nullptr;
+        if (foundTest && scanned)
+        {
+            foundTest = false;
+            st.foundFolders = Library_Folders();
+        }
+        if (scanned && !st.foundFolders.empty() && !st.foundReady)
+        {
+            std::vector<FoundImage> images;
+            for (const LibraryImage& i : st.images) images.push_back({ i.path, i.id });
+            std::vector<KnownGame> games;
+            for (const GameListEntry& e : st.list) games.push_back({ e.id, e.title, e.console, e.image, !e.data.empty(), e.unplayable });
+            st.found = FoundGames_List(st.foundFolders, images, Library_Unknown(), Library_Crashed(), games);
+            st.foundReady = true;
         }
         // the game inside this window: its fullscreen requests (the game is part of this window's
         // own picture, under its menus, so nothing the hub opens needs a window of its own)
@@ -3678,6 +3819,7 @@ bool Launcher_Run(std::string& dataDir, const std::string& isoPath, const fs::pa
             DrawProperties(st, play, isoPath, screenshotTabName, frames);
             DrawReportsWindow(st);
             DrawCredits(st);
+            DrawFoundGames(st);
             DrawBuildAll(st);
             AchievementsUI_Draw(st.achievementsOpen);
             DrawConfiguration(st);
