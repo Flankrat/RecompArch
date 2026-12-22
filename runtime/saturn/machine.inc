@@ -47,6 +47,7 @@ void MDFN_IEN_SS::RA_BiosCallWrite(uint32 A, uint32 DB)
 void MDFN_IEN_SS::SaveBackupRAM(void)
 {
  s_callbacks.save(s_callbacks.user, saturn::SaveKind::Internal, BackupRAM, sizeof(BackupRAM));
+ SaveRTC();
 }
 
 void MDFN_IEN_SS::LoadBackupRAM(void)
@@ -215,6 +216,9 @@ void RunFrame(Frame& out)
  es.SoundBufMaxSize = sizeof(s_sound) / sizeof(s_sound[0]) / 2;
 
  Emulate(&es);
+ // Mednafen waits 3 seconds after a save's last change; closing the hub's window ends the program at once
+ BackupRAM_SaveDelay = std::min<int64>(BackupRAM_SaveDelay, s_master_clock / 4);
+ CartNV_SaveDelay = std::min<int64>(CartNV_SaveDelay, s_master_clock / 4);
 
  // One width for the whole picture: the widest line's. Interlaced: this field's lines go between the last one's
  // (after a change of mode, into them too, so no old picture shows).

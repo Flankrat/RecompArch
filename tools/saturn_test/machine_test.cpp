@@ -404,6 +404,11 @@ void TestFamily()
     Check(wait([&] { return g_pictures > 20; }), "family: pictures come");
     Same(g_picture_size & 0xFFFF, 288, "family: the setting for 50 Hz is used");
     Check(g_sound_frames > 10000, "family: sound comes");
+    const auto saved_now = [] {
+        std::ifstream in(g_folder / "backup.bkr", std::ios::binary);
+        return std::string((std::istreambuf_iterator<char>(in)), {}).find("FAMILYTEST") != std::string::npos;
+    };
+    Check(wait([&] { return g_pictures > 45; }) && saved_now(), "family: a save is on the disk within a second");
     f->pause(g, 1);
     Check(f->state(g) == RA_STATE_PAUSED, "family: pauses");
     const int before = g_pictures;
