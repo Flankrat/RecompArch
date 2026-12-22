@@ -1,0 +1,153 @@
+#!/usr/bin/env python3
+# SPDX-License-Identifier: GPL-3.0-or-later
+"""Fetches the parts of PPSSPP the PSP family is built on (families/psp, -DRECOMP_BUILD_PSP=ON).
+
+  python tools/psp/fetch_ppsspp.py [--cache DIR]       fetches (network the first time) and prints the folder
+  python tools/psp/fetch_ppsspp.py --print-dir         only the folder
+  python tools/psp/fetch_ppsspp.py --check             exit code 1 when it isn't there
+
+From the official repository, at one fixed commit (a git commit id is a checksum of the whole tree). The
+files in ppsspp_cuts.LEFT_OUT are not only deleted afterwards: git asks the server for file contents one by
+one, and theirs are never asked for. Then the pieces in ppsspp_cuts.CUTS are taken out of the rest, and the
+git data goes, so that nothing can be fetched later by accident. The folder is named after the commit and
+the cuts, so another set of cuts makes another folder. PPSSPP is GPL-2.0-or-later (its LICENSE.TXT stays with it).
+"""
+import argparse
+import hashlib
+import os
+import shutil
+import subprocess
+import sys
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+REPO = os.path.dirname(os.path.dirname(HERE))
+sys.path.insert(0, HERE)
+import ppsspp_cuts as cuts      # noqa: E402
+
+URL = 'https://github.com/hrydgard/ppsspp.git'
+COMMIT = '161d8cfd7f0f7b5327a786b1db1f9cd28ab36866'     # Dec 22 2026
+STAMP = '.recomparch-source'
+
+
+def left_out():
+    return [line for line in cuts.LEFT_OUT.split('\n') if line and not line.startswith('#')]
+
+
+def sparse():
+    """The patterns git gets."""
+    return cuts.PATTERNS.strip() + '\n' + ''.join(f'!{line}\n' for line in left_out())
+
+
+def stamp():
+    text = '\0'.join([COMMIT, sparse(), *cuts.SUBMODULES, *('\0'.join(c) for c in cuts.CUTS)])
+    return f'PPSSPP {COMMIT} {hashlib.sha256(text.encode()).hexdigest()}\n'
+
+
+def folder(cache):
+    return os.path.join(cache, f'ppsspp-{COMMIT[:8]}-{stamp().split()[2][:10]}')
+
+
+def is_fetched(cache):
+    path = os.path.join(folder(cache), STAMP)
+    if not os.path.isfile(path):
+        return False
+    with open(path, encoding='utf-8') as f:
+        return f.read() == stamp()
+
+
+def cut(text, first, last, instead, name=''):
+    """The text without the lines from the one that starts with `first` to the next that starts with `last`.
+    When both are the same text, or `last` is only the beginning of `first`, that one line goes."""
+    lines = text.splitlines(True)
+    at = [i for i, line in enumerate(lines) if line.startswith(first)]
+    if len(at) != 1:
+        raise ValueError(f'{name}: a piece to take out is there {len(at)} times, not once: {first.strip()[:50]!r}')
+    end = at[0]
+    if not (last.strip() not in ('', '}') and first.startswith(last)):
+        end = next((i for i in range(end + 1, len(lines)) if lines[i].startswith(last)), None)
+        if end is None:
+            raise ValueError(f'{name}: no end for the piece to take out: {first.strip()[:50]!r}')
+    return ''.join(lines[:at[0]]) + instead + ''.join(lines[end + 1:])
+
+
+def apply_cuts(root):
+    texts = {}
+    for name, first, last, instead in cuts.CUTS:
+        if name not in texts:
+            with open(os.path.join(root, *name.split('/')), encoding='utf-8', newline='') as f:
+                texts[name] = f.read().replace('\r\n', '\n')
+        texts[name] = cut(texts[name], first, last, instead, name)
+    for name, text in texts.items():
+        with open(os.path.join(root, *name.split('/')), 'w', encoding='utf-8', newline='\n') as f:
+            f.write(text)
+
+
+def still_there(root):
+    """Files of LEFT_OUT that are in the folder all the same."""
+    import glob
+    found = []
+    for pattern in left_out():
+        found += glob.glob(root + pattern.rstrip('/').replace('/', os.sep))
+    return found
+
+
+def git(*args, cwd):
+    command = ['git', '-c', 'core.autocrlf=false', '-c', 'advice.detachedHead=false', *args]
+    print('>', ' '.join(command), file=sys.stderr, flush=True)
+    subprocess.run(command, cwd=cwd, check=True, stdout=sys.stderr)
+
+
+def _remove(path):
+    def writable(function, name, _error):       # (git's own files are read-only on Windows)
+        os.chmod(name, 0o700)
+        function(name)
+    shutil.rmtree(path, onerror=writable)
+
+
+def fetch(cache):
+    out = folder(cache)
+    if is_fetched(cache):
+        return out
+    work = out + '.tmp'
+    for old in (work, out):         # (only ever this script's own unfinished folders)
+        if os.path.exists(old):
+            _remove(old)
+    os.makedirs(work)
+    git('init', '-q', cwd=work)
+    git('remote', 'add', 'origin', URL, cwd=work)
+    git('config', 'remote.origin.promisor', 'true', cwd=work)
+    git('config', 'remote.origin.partialclonefilter', 'blob:none', cwd=work)
+    git('sparse-checkout', 'init', '--no-cone', cwd=work)
+    with open(os.path.join(work, '.git', 'info', 'sparse-checkout'), 'w', encoding='utf-8', newline='\n') as f:
+        f.write(sparse())
+    git('fetch', '-q', '--depth', '1', '--filter=blob:none', 'origin', COMMIT, cwd=work)
+    git('checkout', '-q', COMMIT, cwd=work)
+    git('submodule', 'update', '--init', '--depth', '1', *cuts.SUBMODULES, cwd=work)
+    head = subprocess.run(['git', 'rev-parse', 'HEAD'], cwd=work, check=True, capture_output=True, text=True).stdout.strip()
+    if head != COMMIT:
+        sys.exit(f'PPSSPP: got commit {head}, not {COMMIT}')
+    if still_there(work):
+        sys.exit('PPSSPP: files that must not come along are there: ' + ', '.join(still_there(work)))
+    apply_cuts(work)
+    _remove(os.path.join(work, '.git'))
+    with open(os.path.join(work, STAMP), 'w', encoding='utf-8', newline='\n') as f:
+        f.write(stamp())
+    os.rename(work, out)
+    return out
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    parser.add_argument('--cache', help='cache folder (default: $RECOMP_TOOLCHAIN_CACHE, else build/toolchain-cache)')
+    parser.add_argument('--print-dir', action='store_true')
+    parser.add_argument('--check', action='store_true')
+    args = parser.parse_args()
+    cache = os.path.abspath(args.cache or os.environ.get('RECOMP_TOOLCHAIN_CACHE') or os.path.join(REPO, 'build', 'toolchain-cache'))
+    if args.check:
+        return 0 if is_fetched(cache) else 1
+    print(folder(cache) if args.print_dir else fetch(cache))
+    return 0
+
+
+if __name__ == '__main__':
+    sys.exit(main())

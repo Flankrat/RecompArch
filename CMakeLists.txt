@@ -1588,3 +1588,8 @@ endif()
 # The Xbox 360 and original Xbox cores (cores/x360, cores/xbox) with the pinned LLVM, when
 # -DRECOMP_BUILD_CORES=ON (cmake/cores.cmake; their toolkits: python tools/fetch_cores.py)
 include(cmake/cores.cmake)
+# -DRECOMP_BUILD_PSP=ON: the PSP family's base (families/psp; its source: python tools/psp/fetch_ppsspp.py)
+option(RECOMP_BUILD_PSP "Also build the PSP family's base (families/psp)" OFF)
+if(RECOMP_BUILD_PSP)
+    add_subdirectory(families/psp)
+endif()
