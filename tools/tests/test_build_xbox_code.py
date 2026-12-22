@@ -179,6 +179,131 @@ class CheckTest(unittest.TestCase):
         self.assertTrue(status.startswith('failed '))
 
 
+class InstallLibraryTest(unittest.TestCase):
+    """The finished library is MOVED into game_code/ (no second copy in <work>/<console>-out/), as a
+    GameCube/Wii build keeps its library only there (DESIGN.md "Build files like GC/Wii")."""
+    def setUp(self):
+        self.dir = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, self.dir)
+        self.built = os.path.join(self.dir, 'work', 'x360-out', 'FreeRiders', 'recomparch_x360.dll')
+        self.out = os.path.join(self.dir, 'game_code', 'freeriders.dll')
+        os.makedirs(os.path.dirname(self.built))
+
+    def write(self, path, text):
+        with open(path, 'w', encoding='utf-8') as f:
+            f.write(text)
+
+    def read(self, path):
+        with open(path, encoding='utf-8') as f:
+            return f.read()
+
+    def test_moved_not_copied(self):
+        self.write(self.built, 'new library')
+        build_xbox_code.install_library(self.built, self.out)   # (game_code/ made as needed)
+        self.assertEqual(self.read(self.out), 'new library')
+        self.assertFalse(os.path.exists(self.built))
+        self.assertFalse(os.path.exists(self.out + '.new'))
+
+    def test_replaces_the_old_library(self):
+        os.makedirs(os.path.dirname(self.out))
+        self.write(self.out, 'old library')
+        self.write(self.built, 'new library')
+        build_xbox_code.install_library(self.built, self.out)
+        self.assertEqual(self.read(self.out), 'new library')
+        self.assertEqual(os.listdir(os.path.dirname(self.out)), ['freeriders.dll'])
+
+    def test_another_drive_copies_then_removes(self):
+        # (os.replace refuses across drives: copied, then the build's file removed)
+        self.write(self.built, 'new library')
+        real = os.replace
+        calls = []
+
+        def replace(src, dst):
+            calls.append(src)
+            if src == self.built:
+                raise OSError(18, 'Invalid cross-device link')
+            return real(src, dst)
+        with mock.patch.object(build_xbox_code.os, 'replace', side_effect=replace):
+            build_xbox_code.install_library(self.built, self.out)
+        self.assertEqual(calls[0], self.built)
+        self.assertEqual(self.read(self.out), 'new library')
+        self.assertFalse(os.path.exists(self.built))
+
+
+class GenerationSkipTest(unittest.TestCase):
+    """The original Xbox's reading step is skipped when it finished before from the same inputs
+    (as GameCube/Wii's analysis reruns only when its inputs changed)."""
+    def setUp(self):
+        self.dir = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, self.dir)
+        d = self.dir
+        self.xbe = os.path.join(d, 'game', 'SR', 'default.xbe')
+        self.recipe = os.path.join(d, 'recipe')
+        self.toolkit = os.path.join(d, 'toolkit')
+        self.gen_py = os.path.join(d, 'generate.py')
+        for p, text in ((self.xbe, 'xbe'), (os.path.join(self.recipe, 'recipe.json'), '{}'),
+                        (os.path.join(self.toolkit, 'tools', 'recomp', 'translator.py'), 'v1'), (self.gen_py, 'g')):
+            os.makedirs(os.path.dirname(p), exist_ok=True)
+            with open(p, 'w', encoding='utf-8') as f:
+                f.write(text)
+        self.mark = os.path.join(d, 'xbox-gen', 'sr', build_xbox_code.GENERATED)
+        os.makedirs(os.path.join(os.path.dirname(self.mark), 'gen'))
+
+    def inputs(self):
+        return build_xbox_code.generation_inputs(self.xbe, self.recipe, self.toolkit, self.gen_py)
+
+    def finished(self):
+        with open(self.mark, 'w', encoding='utf-8') as f:
+            f.write(self.inputs() + '\n')
+        with open(os.path.join(os.path.dirname(self.mark), 'gen', 'sr_recomp_0000.c'), 'w') as f:
+            f.write('/* c */')
+
+    def test_same_inputs_skip(self):
+        self.assertFalse(build_xbox_code.generated_already(self.mark, self.inputs()))   # (never ran)
+        self.finished()
+        self.assertTrue(build_xbox_code.generated_already(self.mark, self.inputs()))
+
+    def test_any_input_change_reads_again(self):
+        self.finished()
+        for p, text in ((os.path.join(self.toolkit, 'tools', 'recomp', 'translator.py'), 'v2'),
+                        (os.path.join(os.path.dirname(self.xbe), 'icall_targets.dump'), 'calls'),
+                        (os.path.join(self.recipe, 'icall_sites.json'), '[]')):
+            with open(p, 'w', encoding='utf-8') as f:
+                f.write(text)
+            self.assertFalse(build_xbox_code.generated_already(self.mark, self.inputs()), p)
+            self.finished()
+
+    def test_unread_files_dropped_after_reading(self):
+        out = os.path.dirname(self.mark)
+        keep = [os.path.join(out, 'gen', 'sr_recomp_0000.c'), os.path.join(out, 'icall_targets.json'),
+                os.path.join(out, 'pipeline', 'disasm', 'functions.json')]
+        drop = [os.path.join(out, 'pipeline', 'disasm', 'asm', 'text.asm'), os.path.join(out, 'default.xbe')]
+        for p in keep + drop:
+            os.makedirs(os.path.dirname(p), exist_ok=True)
+            with open(p, 'w', encoding='utf-8') as f:
+                f.write('x')
+        build_xbox_code.drop_unread(out)
+        self.assertEqual([os.path.exists(p) for p in keep], [True] * len(keep))
+        self.assertEqual([os.path.exists(p) for p in drop], [False] * len(drop))
+        self.assertTrue(os.path.exists(self.xbe))   # (the installed one is never touched)
+
+    def test_no_c_files_reads_again(self):
+        self.finished()
+        os.remove(os.path.join(os.path.dirname(self.mark), 'gen', 'sr_recomp_0000.c'))
+        self.assertFalse(build_xbox_code.generated_already(self.mark, self.inputs()))
+
+
+class GenerateKeepsGenTest(unittest.TestCase):
+    """cores/xbox/generate.py writes gen/ over in place: it no longer empties it first, so the
+    recompiler's write_if_changed leaves unchanged chunks with their old time and Ninja compiles
+    only what changed (a stopped original Xbox build goes on, as a GameCube/Wii one does)."""
+    def test_gen_is_not_emptied(self):
+        with open(os.path.join(build_xbox_code.ROOT, 'cores', 'xbox', 'generate.py'), encoding='utf-8') as f:
+            code = f.read()
+        self.assertNotIn('os.remove(os.path.join(gen', code)
+        self.assertIn('write_if_changed', code)
+
+
 @unittest.skipIf(os.name == 'nt', 'the Linux build: the system C++ library, CMake and Ninja')
 class LinuxTest(unittest.TestCase):
     """Xbox 360 games build on Linux with the kit plus the system's tools; the original Xbox's don't yet."""

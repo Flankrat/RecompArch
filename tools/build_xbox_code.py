@@ -52,6 +52,16 @@ What it builds with:
 A build folder set up by the same configure command is not set up again (configure_again): Ninja then
 compiles only what changed or was left, so a stopped build goes on where it was.
 
+What a build keeps (the same rules as a GameCube/Wii build, tools/build_game_code.py; DESIGN.md
+"Build files like GC/Wii"): the finished library only in games/<Name>/game_code/ (moved there from
+CMake's output folder, install_library: no second copy), and in the work folder what a quicker
+rebuild needs: the generated code (Xbox 360: ReXGlue's C++ and its precompiled header; Xbox:
+xbox-gen/), the objects and Ninja's records. The original Xbox's reading step (generate.py) runs
+again only when what it reads changed (generation_inputs), as GameCube/Wii's analysis does, and
+leaves unchanged C files as they were. Nothing is removed after a successful build, as a
+GameCube/Wii build removes nothing; the hub's "Kept for quicker rebuilds" line removes the whole
+work folder when the player asks (runtime/cpu/game_build.cpp GameBuild_ClearCache).
+
 --work: the build's own files (games/<Name>/build in the hub); --install: the folder holding the
 installed release's <release id>/ folder (default: <work>/../game, the hub's games/<Name>/game).
 --check / --if-changed (the launcher after an update): the library is "unchanged" while its
@@ -360,6 +370,94 @@ def configured(bld, command):
         json.dump(command, f)
 
 
+GENERATED = 'recomparch-generated.sha256'   # <xbox-gen>/<game>/: what the last finished reading read
+
+
+def generation_inputs(xbe, recipe_dir, toolkit, generate_py):
+    """One SHA-256 over everything the original Xbox's reading step (cores/xbox/generate.py, xboxrecomp's
+    pipeline) reads: the installed default.xbe, the recipe's own files (recipe.json, the icall
+    databases a first build starts from), the toolkit's Python pipeline (tools/**/*.py: a kit or
+    patch update changes it), generate.py itself, and the indirect-call record the game leaves next
+    to its default.xbe when played (icall_targets.dump, which the next reading merges in)."""
+    h = hashlib.sha256()
+
+    def add(path):
+        h.update(os.path.basename(path).encode('utf-8') + b'\0')
+        try:
+            with open(path, 'rb') as f:
+                for block in iter(lambda: f.read(1 << 20), b''):
+                    h.update(block)
+        except OSError:
+            h.update(b'(missing)')
+        h.update(b'\0')
+    add(xbe)
+    add(os.path.join(os.path.dirname(xbe), 'icall_targets.dump'))
+    for name in sorted(os.listdir(recipe_dir)):
+        if os.path.isfile(os.path.join(recipe_dir, name)):
+            add(os.path.join(recipe_dir, name))
+    for p in sorted(glob.glob(os.path.join(toolkit, 'tools', '**', '*.py'), recursive=True)):
+        h.update(os.path.relpath(p, toolkit).replace('\\', '/').encode('utf-8'))
+        add(p)
+    add(generate_py)
+    return h.hexdigest()
+
+
+def drop_unread(out):
+    """After the original Xbox's reading step finished (out: <xbox-gen>/<game>/), what nothing reads
+    again goes: xboxrecomp's disassembly listings for people (pipeline/disasm/asm/*.asm: 54 MB for
+    Sonic Riders; no step or build reads them) and the pipeline's own copy of default.xbe (the
+    installed one stays; generate.py copies it again whenever it runs). The C (gen/), the icall
+    databases and the pipeline's JSON (the next reading merges the game's indirect-call record
+    with functions.json) stay, as a GameCube/Wii build keeps its generated code and analysis and
+    nothing that isn't read. A developer running generate.py by hand keeps the listings."""
+    listings = os.path.join(out, 'pipeline', 'disasm', 'asm')
+    if os.path.isdir(listings):
+        shutil.rmtree(listings, ignore_errors=True)
+    xbe = os.path.join(out, 'default.xbe')
+    if os.path.isfile(xbe):
+        os.remove(xbe)
+
+
+def generated_already(mark, want):
+    """Whether the last reading finished (its mark is written only after generate.py succeeded)
+    from the same inputs and its C is there: then it isn't run again."""
+    try:
+        with open(mark, encoding='utf-8') as f:
+            same = f.read().strip() == want
+    except OSError:
+        return False
+    gen = os.path.join(os.path.dirname(mark), 'gen')
+    return same and os.path.isdir(gen) and any(n.endswith('.c') for n in os.listdir(gen))
+
+
+def install_library(built, out):
+    """Moves what the build made (built: the library in <work>/<console>-out/) to where the hub
+    loads it (out: games/<Name>/game_code/<game>.dll), replaced in one step so a hub reading the
+    old one never sees half a file. Moved, not copied: a GameCube/Wii build (tools/build_game_dll.py)
+    links its library straight into game_code/ and keeps no second copy of it, and neither does
+    this one now (an Xbox 360 library is ~39 MB). What the build keeps for a quicker rebuild
+    (generated code, objects, the precompiled header) stays in the work folder, as GameCube/Wii's
+    generated/ and objs/ do; only the finished library leaves it. CMake's next build of the
+    folder finds its library gone and links it again from the kept objects (seconds; nothing is
+    compiled for it). Another drive (a work folder the hub doesn't make): copied, then removed."""
+    os.makedirs(os.path.dirname(os.path.abspath(out)), exist_ok=True)
+    tmp = out + '.new'
+    try:
+        os.replace(built, tmp)
+    except OSError:
+        shutil.copy2(built, tmp)
+        os.remove(built)
+    for attempt in range(50):
+        try:
+            os.replace(tmp, out)
+            return
+        except PermissionError:
+            # (a reader holding the old file open for a moment on Windows)
+            if attempt == 49:
+                raise
+            time.sleep(0.02)
+
+
 class Build:
     def __init__(self, a):
         self.a = a
@@ -609,37 +707,67 @@ def main(argv=None):
         b.step = 1
         gen = [sys.executable, os.path.join(src, 'generate.py'), a.game, '--toolkit', toolkit,
                '--xbe', os.path.join(install, release['id'], 'default.xbe'), '--out-root', gen_root]
-        # (UTF-8 output: the pipeline prints arrows and the like, which a redirected Windows
-        # console's code page can't encode, and it stopped on the first one)
-        if not b.run(gen, {**os.environ, 'PYTHONUTF8': '1', 'PYTHONIOENCODING': 'utf-8'}, "Reading the game's code"):
-            return b.fail('reading the game\'s code failed (see the log)')
+        # (as a GameCube/Wii build analyses the game again only when what it reads changed,
+        # tools/build_generated.py: the pipeline takes one to three minutes for Sonic Riders and
+        # comes out the same from the same inputs, so a rebuild or a stopped build skips it)
+        xbe = os.path.join(install, release['id'], 'default.xbe')
+        mark = os.path.join(gen_root, a.game, GENERATED)
+        want = generation_inputs(xbe, recipe_dir, toolkit, os.path.join(src, 'generate.py'))
+        if generated_already(mark, want):
+            print('build_xbox_code: the game\'s code was read from these same files before: not read again', flush=True)
+        else:
+            if os.path.exists(mark):
+                os.remove(mark)   # (a run stopped half way must not count as done)
+            # (UTF-8 output: the pipeline prints arrows and the like, which a redirected Windows
+            # console's code page can't encode, and it stopped on the first one)
+            if not b.run(gen, {**os.environ, 'PYTHONUTF8': '1', 'PYTHONIOENCODING': 'utf-8'}, "Reading the game's code"):
+                return b.fail('reading the game\'s code failed (see the log)')
+            drop_unread(os.path.join(gen_root, a.game))
+            replace_text(mark, want + '\n')
         bld = os.path.join(work, 'xbox-build')
         fresh_build_dir(bld, src, os.path.join(bins, 'clang.exe'), toolchain)
         configure = [cmake, '-S', src, '-B', bld] + common + mingw + [
             f'-DXBOXRECOMP_DIR={fwd(toolkit)}', f'-DRECOMP_XBOX_GEN_ROOT={fwd(gen_root)}',
             f'-DRECOMP_XBOX_OUT_DIR={fwd(os.path.join(work, "xbox-out"))}']
+        # (as the Xbox 360 build above: a folder the same command set up isn't set up again, and
+        # generate.py leaves the files it wrote the same as before untouched, so Ninja compiles
+        # only what changed or was left: a stopped build goes on, as a GameCube/Wii one does)
         b.step = 2
-        if not b.run(configure, env, 'Setting up the build'):
+        skipped = not configure_again(bld, configure)
+        if skipped:
+            print('build_xbox_code: the build folder is set up as this build asks: not set up again', flush=True)
+        elif not b.run(configure, env, 'Setting up the build'):
             return b.fail('setting up the build failed (see the log)')
+        else:
+            configured(bld, configure)
         b.step = 3
-        if not b.run([cmake, '--build', bld, '-j', str(jobs)], env, "Compiling the game's code"):
+        ok = b.run([cmake, '--build', bld, '-j', str(jobs)], env, "Compiling the game's code")
+        if not ok and skipped:
+            print('build_xbox_code: the build failed in a folder not set up again: setting it up and building once more',
+                  flush=True)
+            b.step = 2
+            if not b.run(configure, env, 'Setting up the build'):
+                return b.fail('setting up the build failed (see the log)')
+            configured(bld, configure)
+            b.step = 3
+            ok = b.run([cmake, '--build', bld, '-j', str(jobs)], env, "Compiling the game's code")
+        if not ok:
             return b.fail('compiling the game\'s code failed (see the log)')
     if not os.path.exists(built):
         return b.fail(f'the build made no {built}')
 
-    # the library (replaced in one step: a hub reading the old one never sees half a file)
-    os.makedirs(os.path.dirname(out), exist_ok=True)
-    shutil.copy2(built, out + '.new')
-    os.replace(out + '.new', out)
+    # the library, MOVED to where the hub loads it (as a GameCube/Wii build links its library
+    # straight into games/<Name>/game_code/ and keeps no other copy of it)
+    install_library(built, out)
     pdb = os.path.splitext(built)[0] + '.pdb'
     if os.path.exists(pdb):
-        shutil.copy2(pdb, os.path.splitext(out)[0] + '.pdb')
+        install_library(pdb, os.path.splitext(out)[0] + '.pdb')
     # its picture for the game list (the title picture in the game's executable)
     icon_dir = os.path.join(work, 'icon')
     r = subprocess.run([sys.executable, os.path.join(TOOLS, 'game_icon.py'), os.path.join(install, release['id']), icon_dir],
                        capture_output=True, text=True)
     if r.returncode == 0 and os.path.exists(os.path.join(icon_dir, 'icon.png')):
-        shutil.copy2(os.path.join(icon_dir, 'icon.png'), os.path.splitext(out)[0] + '.png')
+        install_library(os.path.join(icon_dir, 'icon.png'), os.path.splitext(out)[0] + '.png')
     else:
         print(f'build_xbox_code: no picture from the game ({r.stderr.strip() or r.stdout.strip()})', flush=True)
     with open(out + '.stamp', 'w', encoding='utf-8', newline='\n') as f:
