@@ -9,7 +9,9 @@
 #include "app_info.h"
 #include "game.h"
 #include "ui_image.h"
+#ifndef RECOMP_UI_SDL
 #include "ui_shot.h"
+#endif
 #include "ui_console.h"
 #include "../config.h"
 #include "../external.h"
@@ -49,9 +51,14 @@
 #include "../input/xbox_mapping.h"
 
 #include <imgui.h>
-#include <imgui_impl_dx11.h>
 #include <atomic>
 #include <cfloat>
+#include "ui_gfx.h"
+#ifdef RECOMP_UI_SDL   // (macOS: no Direct3D, ui_gfx.h; these two only as names for a pointer)
+using HWND = void*;
+using HANDLE = void*;
+#else
+#include <imgui_impl_dx11.h>
 #include <d3d11.h>
 #include <dxgi.h>
 #ifdef _WIN32
@@ -61,6 +68,7 @@
 // the swap chains of ImGui's windows of their own: its DX11 backend defines this but leaves
 // it out of the header for now (its comment asks for the declaration to be copied)
 void ImGui_ImplDX11_SetSwapChainDescs(const DXGI_SWAP_CHAIN_DESC* desc_templates, int desc_templates_count);
+#endif
 #include <algorithm>
 #include <map>
 #include <chrono>
@@ -145,6 +153,9 @@ void PressShotKeys()
     }
 }
 
+#ifdef RECOMP_UI_SDL
+UiDevice* s_graphicsDevice = nullptr;   // the launcher's own renderer (ui_gfx.h)
+#else
 // the launcher's own Direct3D 11 device, its immediate context and the window's swap chain
 ID3D11Device* s_graphicsDevice = nullptr;
 ID3D11DeviceContext* s_deviceContext = nullptr;
@@ -158,6 +169,7 @@ UINT s_swapFlags = 0;
 // with VSync off is shown at once (ui/embed_view.h), as its own swap chain did
 bool s_tearing = false;
 ID3D11RenderTargetView* s_backBufferRTV = nullptr;   // the back buffer, as a render target
+#endif
 bool s_quit = false;                       // leave the launcher's loop
 bool s_quitAtStart = false;   // (test aid: RECOMP_UI_UPDATE=install, after the update)
 
@@ -179,6 +191,7 @@ bool UiWait(HANDLE handle, uint32_t ms)
 #endif
 }
 
+#ifndef RECOMP_UI_SDL
 // The render target view of the swap chain's back buffer (again after each resize)
 void MakeTargetView()
 {
@@ -187,6 +200,7 @@ void MakeTargetView()
     s_graphicsDevice->CreateRenderTargetView(back, nullptr, &s_backBufferRTV);
     back->Release();   // (the view holds on to it)
 }
+#endif
 
 // Everything the launcher shows and remembers between frames
 struct State
@@ -493,7 +507,11 @@ void OfferGameReport(State& st, std::chrono::system_clock::time_point started)
     std::error_code ec;
     auto written = fs::last_write_time(st.reports.front().dir / "report.txt", ec);
     if (ec) return;
+#ifdef __APPLE__   // (its C++ library has no clock_cast yet; the file clock converts by itself)
+    auto when = decltype(written)::clock::to_sys(written);
+#else
     auto when = std::chrono::clock_cast<std::chrono::system_clock>(written);
+#endif
     if (when + std::chrono::seconds(2) >= started)
     {
         LOG_INFO("hub: the game wrote a report ({}): offered", st.reports.front().dir.filename().string());
@@ -1681,7 +1699,7 @@ void DrawSharedGame(ImVec2 at, ImVec2 size, HWND hwnd)
     s_gameAt = at;
     s_gameSize = size;
     int w = 0, h = 0;
-    ID3D11ShaderResourceView* frame = EmbedView_Frame(w, h);
+    auto* frame = EmbedView_Frame(w, h);
     ImGui::SetCursorScreenPos(at);
     if (frame) ImGui::Image((ImTextureID)(intptr_t)frame, size);
     else
@@ -2988,6 +3006,14 @@ bool Launcher_Run(std::string& dataDir, const std::string& isoPath, const fs::pa
         return true;
     }
     Crash_WatchWindowThread(hwnd, "hub");
+#ifdef RECOMP_UI_SDL
+    s_graphicsDevice = UiGfx_Start(hwnd);
+    if (!s_graphicsDevice)
+    {
+        UiWindow_Destroy();
+        return true;
+    }
+#else
     // two back buffers in the flip model, drawn to as render targets
     DXGI_SWAP_CHAIN_DESC sd = {};
     sd.BufferCount = 2;
@@ -3035,6 +3061,7 @@ bool Launcher_Run(std::string& dataDir, const std::string& isoPath, const fs::pa
         swap2->Release();
     }
 #endif
+#endif   // RECOMP_UI_SDL
     UiWindow_Show();
     IMGUI_CHECKVERSION();   // (debug builds: the ImGui headers match the compiled library)
     ImGui::CreateContext();
@@ -3056,6 +3083,9 @@ bool Launcher_Run(std::string& dataDir, const std::string& isoPath, const fs::pa
     SettingsUI_AddFallbackFonts();
     SettingsUI_ApplyStyle();
     UiBackend_Init(hwnd);
+#ifdef RECOMP_UI_SDL
+    UiGfx_StartImGui(s_graphicsDevice);
+#else
     ImGui_ImplDX11_Init(s_graphicsDevice, s_deviceContext);
     // the windows of their own get flip-model swap chains, as this window's. ImGui's default
     // for them is the old blit model (DXGI_SWAP_EFFECT_DISCARD), and on Windows 11 its
@@ -3072,6 +3102,7 @@ bool Launcher_Run(std::string& dataDir, const std::string& isoPath, const fs::pa
         vsd.SwapEffect = DXGI_SWAP_EFFECT_FLIP_DISCARD;
         ImGui_ImplDX11_SetSwapChainDescs(&vsd, 1);
     }
+#endif
     UiImage_SetDevice(s_graphicsDevice);   // (thumbnails and covers become textures of this device)
     State st;
     st.gameDir = installDest;
@@ -3224,6 +3255,7 @@ bool Launcher_Run(std::string& dataDir, const std::string& isoPath, const fs::pa
         uint32_t newW = 0, newH = 0;
         if (!UiWindow_Pump(newW, newH)) s_quit = true;
         if (s_quit) break;
+#ifndef RECOMP_UI_SDL   // (SDL's renderer follows the window by itself)
         if (newW && newH)
         {
             if (s_backBufferRTV)
@@ -3234,6 +3266,7 @@ bool Launcher_Run(std::string& dataDir, const std::string& isoPath, const fs::pa
             s_windowSwapChain->ResizeBuffers(0, newW, newH, DXGI_FORMAT_UNKNOWN, s_swapFlags);
             MakeTargetView();
         }
+#endif
         // Never wait long to show a frame: a hub stuck in Present stops answering its window
         // ("Not responding"). That happened with a menu open and the player tabbing away: the
         // desktop stopped taking the hub's frames, so Present waited for a buffer to come back
@@ -3246,6 +3279,7 @@ bool Launcher_Run(std::string& dataDir, const std::string& isoPath, const fs::pa
         //   this frame is skipped and the window's messages are answered again first.
         //   (Not while a game plays inside this window: its window covers this one's picture,
         //   but the hub's dialogs, windows of their own then, still have to be drawn.)
+#ifndef RECOMP_UI_SDL
         static bool occluded = false;
         if (occluded && !HubGame_Embedded())
         {
@@ -3256,6 +3290,7 @@ bool Launcher_Run(std::string& dataDir, const std::string& isoPath, const fs::pa
             }
             occluded = false;
         }
+#endif
 #ifdef _WIN32
         // a game drawn here through shared textures: draw when its next frame is ready (so it
         // is presented at once, not up to a refresh later), or after a frame's time without one
@@ -3349,15 +3384,21 @@ bool Launcher_Run(std::string& dataDir, const std::string& isoPath, const fs::pa
         // the game inside has Keep window on top: this window is, while it plays
         static bool onTop = false;
         if (HubGame_OnTop() != onTop) UiWindow_SetOnTop(onTop = HubGame_OnTop());
+#ifdef RECOMP_UI_SDL
+        UiGfx_NewFrame();
+#else
         ImGui_ImplDX11_NewFrame();
+#endif
         UiBackend_NewFrame();
         if (shot)
         {
             PressShotKeys();
+#ifndef RECOMP_UI_SDL
             // Lay out by the back buffer's size, not the client area: a test may run with the window minimised.
             DXGI_SWAP_CHAIN_DESC now;
             if (SUCCEEDED(s_windowSwapChain->GetDesc(&now)))
                 io.DisplaySize = ImVec2((float)now.BufferDesc.Width, (float)now.BufferDesc.Height);
+#endif
         }
         ImGui::NewFrame();
         // the launcher's main window fills the whole main viewport
@@ -3446,6 +3487,11 @@ bool Launcher_Run(std::string& dataDir, const std::string& isoPath, const fs::pa
         // draw: the back buffer cleared to near black, then the UI over it
         ImGui::Render();
         const float clear[4] = { 0.035f, 0.04f, 0.05f, 1.0f };
+#ifdef RECOMP_UI_SDL
+        UiGfx_Draw(s_graphicsDevice, clear);
+        auto saveShot = [](const char* path) { return UiGfx_Save(s_graphicsDevice, path); };
+#else
+        auto saveShot = [](const char* path) { return UI_SaveBoundTarget(s_graphicsDevice, s_deviceContext, path); };
         s_deviceContext->OMSetRenderTargets(1, &s_backBufferRTV, nullptr);
         s_deviceContext->ClearRenderTargetView(s_backBufferRTV, clear);
         ImGui_ImplDX11_RenderDrawData(ImGui::GetDrawData());
@@ -3456,20 +3502,24 @@ bool Launcher_Run(std::string& dataDir, const std::string& isoPath, const fs::pa
             ImGui::RenderPlatformWindowsDefault();
             s_deviceContext->OMSetRenderTargets(1, &s_backBufferRTV, nullptr);   // (they bound their own targets)
         }
+#endif
         if (hubShotNow)
         {
             hubShotNow = false;
             const char* base = getenv("RECOMP_UI_HUBTEST_SHOT");
-            if (base) UI_SaveBoundTarget(s_graphicsDevice, s_deviceContext, (std::string(base) + std::to_string(++hubShots) + ".bmp").c_str());
+            if (base) saveShot((std::string(base) + std::to_string(++hubShots) + ".bmp").c_str());
         }
         frames++;
         // test aid: the screenshot, once a few frames are drawn and the wait is over; then quit
         if (shot && frames > 5 && Platform_TickMs() >= shotDeadlineMs)
         {
-            bool saved = UI_SaveBoundTarget(s_graphicsDevice, s_deviceContext, shot);
+            bool saved = saveShot(shot);
             LOG_INFO("launcher: screenshot {} {}", shot, saved ? "saved" : "could not be saved");
             s_quit = true;
         }
+#ifdef RECOMP_UI_SDL
+        UiGfx_Present(s_graphicsDevice);
+#else
         // (a game drawn here: its VSync setting, ui/embed_view.h; off shows the frame at once)
         int vsync = HubGame_Embedded() ? EmbedView_VSync() : 1;
         HRESULT presented = s_windowSwapChain->Present(vsync ? 1 : 0, !vsync && s_tearing ? DXGI_PRESENT_ALLOW_TEARING : 0);
@@ -3481,6 +3531,7 @@ bool Launcher_Run(std::string& dataDir, const std::string& isoPath, const fs::pa
             seen.push_back(presented);
             LOG_INFO("launcher: Present answered {:08x}", (uint32_t)presented);
         }
+#endif
         // (an Xbox 360 game an older version installed: its program is stored decrypted first,
         // which needs the player's key once, install/xex_plain.h)
         if (play && !HubGame_Running())
@@ -3589,6 +3640,13 @@ bool Launcher_Run(std::string& dataDir, const std::string& isoPath, const fs::pa
     BuildQueue_Cancel();   // (Build all: the build under way stops with the hub)
     // tear down in the reverse order: textures, ImGui's backends and context, then D3D11
     UiImage_SetDevice(nullptr);
+#ifdef RECOMP_UI_SDL
+    UiGfx_StopImGui();
+    UiBackend_Shutdown();
+    ImGui::DestroyContext();
+    UiGfx_Stop(s_graphicsDevice);
+    s_graphicsDevice = nullptr;
+#else
     ImGui_ImplDX11_Shutdown();
     UiBackend_Shutdown();
     ImGui::DestroyContext();
@@ -3604,6 +3662,7 @@ bool Launcher_Run(std::string& dataDir, const std::string& isoPath, const fs::pa
     s_deviceContext = nullptr;
     s_graphicsDevice = nullptr;
     s_backBufferRTV = nullptr;
+#endif
     UiWindow_Destroy();
     (void)dataDir;   // (the games play in their own process now: this one never becomes a game)
     LOG_INFO("launcher: quit");

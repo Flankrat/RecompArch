@@ -222,7 +222,7 @@ int RecompArch_Main(int argc, char** argv)   // platform/android/jni.cpp calls i
 int main(int argc, char** argv)
 #endif
 {
-#if defined(__linux__) && !defined(__ANDROID__)
+#if (defined(__linux__) && !defined(__ANDROID__)) || defined(__APPLE__)
     // Text conversions in UTF-8. A program starts in the plain C locale, where libarchive
     // cannot turn a zip entry's non-ASCII name into text, so an update holding such a file
     // failed. Only LC_CTYPE changes: numbers and messages keep the C rules. The first of
@@ -269,7 +269,7 @@ int main(int argc, char** argv)
     CrashReport_SetLogPath(logPath);
     Log_Open(logPath.c_str());
     for (const std::string& line : AppRename_TakeNotes()) LOG_INFO("{}", line);
-#if defined(__linux__) && !defined(__ANDROID__)
+#if (defined(__linux__) && !defined(__ANDROID__)) || defined(__APPLE__)
     if (!utf8Ctype) LOG_WARN("no UTF-8 locale found (tried C.UTF-8, C.utf8, en_US.UTF-8): files with non-ASCII names in an update or mod archive cannot be read");
 #endif
 
@@ -551,8 +551,8 @@ int main(int argc, char** argv)
     services.gameId = gameId;
     services.hubChild = hubChild;
     std::string error;
-#if defined(__linux__) && !defined(__ANDROID__)
-    // Linux: SDL keeps a window's events on the main thread (platform/linux/window.cpp), and a
+#if (defined(__linux__) && !defined(__ANDROID__)) || defined(__APPLE__)
+    // Linux and macOS: SDL keeps a window's events on the main thread (platform/linux/window.cpp), and a
     // library family's start runs its game until the end (the Xbox 360's ReXGlue, the Xbox's
     // boot): so the family plays on a game thread, as GameCube/Wii games do (Platform_RunGame),
     // and the main thread keeps the compositor's window (close, resize, focus, fullscreen). (On

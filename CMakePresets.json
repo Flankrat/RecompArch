@@ -42,6 +42,21 @@
             }
         },
         {
+            "name": "macos-clang",
+            "inherits": "clang-base",
+            "displayName": "macOS (Apple silicon) with the pinned LLVM's clang",
+            "description": "clang of the LLVM release pinned for macOS in tools/fetch_toolchain.py (python3 tools/fetch_toolchain.py --developer once) with Xcode's SDK and linker + Ninja; experimental, see docs/macos.md",
+            "toolchainFile": "${sourceDir}/cmake/llvm-toolchain.cmake",
+            "cacheVariables": {
+                "RECOMP_REQUIRE_PINNED_LLVM": "ON"
+            },
+            "condition": {
+                "type": "equals",
+                "lhs": "${hostSystemName}",
+                "rhs": "Darwin"
+            }
+        },
+        {
             "name": "windows-clang-system",
             "inherits": "clang-base",
             "displayName": "Windows with your own clang-cl (unsupported if older than the pin)",
@@ -82,6 +97,10 @@
         {
             "name": "linux-clang",
             "configurePreset": "linux-clang"
+        },
+        {
+            "name": "macos-clang",
+            "configurePreset": "macos-clang"
         },
         {
             "name": "windows-clang-system",

@@ -198,8 +198,9 @@ under GPL-2.0-or-later is tagged `last-gpl2-or-later`); see
 | [libunwindstack-ndk](https://github.com/getsentry/libunwindstack-ndk) (inside sentry-native, Android only; from the Android Open Source Project) | stack traces for crash reports on Android (sentry-native always builds it in on Android) | Apache-2.0 |
 | [libunwind](https://github.com/libunwind/libunwind) (sentry-native's copy, Linux only) | stack traces for crash reports on Linux | MIT |
 | nod's Rust crate dependencies (built into nod's static library) | what nod uses inside: decompression, hashing, encryption and the like | each crate's own licence (MIT, Apache-2.0, BSD, zlib, ...); the list and texts ship as `licenses/nod-crates.txt` |
-| [SDL3](https://libsdl.org) (Linux) | window, input, audio | zlib |
+| [SDL3](https://libsdl.org) (Linux, macOS) | window, input, audio; on macOS also draws the hub | zlib |
 | [dxvk-native](https://github.com/doitsujin/dxvk) (Linux) | Direct3D 11 on Vulkan | zlib |
+| [MoltenVK](https://github.com/KhronosGroup/MoltenVK) 1.4.2 (macOS, experimental: its `libMoltenVK.dylib`, unchanged, beside the program) | Vulkan on Apple's Metal | Apache-2.0 (`licenses/MoltenVK-LICENSE.txt`) |
 | [vkd3d-shader](https://gitlab.winehq.org/wine/vkd3d) (Linux: linked; Windows: libvkd3d-shader-1.dll, built unchanged from its 2.1 release with `tools/build_vkd3d_windows.sh`) | shader compilation for the Vulkan and OpenGL backends | LGPL-2.1-or-later |
 | [xdelta3](https://github.com/jmacd/xdelta-gpl) by Joshua MacDonald (its GPL line, v3.1.0) | applying the xdelta/VCDIFF patches a mod brings | GPL-2.0-or-later |
 | [mGBA](https://mgba.io) by Vicki Pfau and contributors (the commit Dolphin's submodule pins) | the integrated GBA | MPL-2.0 |

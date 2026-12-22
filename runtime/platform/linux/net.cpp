@@ -15,6 +15,10 @@
 #include <cerrno>
 #include <map>
 
+#ifndef MSG_NOSIGNAL
+#define MSG_NOSIGNAL 0   // (macOS: the socket has SO_NOSIGPIPE instead, see where it is made)
+#endif
+
 struct UdpSocket
 {
     int s = -1;
@@ -123,6 +127,9 @@ TcpSocket* Tcp_Accept(TcpListener* l)
     fcntl(c, F_SETFL, fcntl(c, F_GETFL) | O_NONBLOCK);
     int one = 1;
     setsockopt(c, IPPROTO_TCP, TCP_NODELAY, &one, sizeof(one));   // (small messages go at once)
+#ifdef SO_NOSIGPIPE
+    setsockopt(c, SOL_SOCKET, SO_NOSIGPIPE, &one, sizeof(one));   // (macOS's way of MSG_NOSIGNAL, Tcp_Send)
+#endif
     return new TcpSocket{ c };
 }
 

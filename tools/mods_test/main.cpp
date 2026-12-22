@@ -37,6 +37,9 @@
 #include "net/http.h"
 #include "platform/image.h"
 #include "platform/platform.h"
+#ifndef _WIN32
+#include "platform/self_path.h"
+#endif
 #include "tas/tas.h"
 #include "version.h"
 
@@ -804,10 +807,10 @@ static bool Refused(const Decoded& d)
     return !d.ok && d.bytes == 0;
 }
 
-// Damaged input: Linux refuses; Windows (WIC) may decode part of it, within the size limit
+// Damaged input: Linux refuses; Windows (WIC) and macOS (ImageIO) may decode part of it, within the size limit
 static bool DamagedOk(const Decoded& d)
 {
-#ifdef _WIN32
+#if defined(_WIN32) || defined(__APPLE__)
     return !d.ok || (d.w <= 4096 && d.h <= 4096 && d.bytes == (size_t)d.w * d.h * 4);
 #else
     return Refused(d);
@@ -2357,9 +2360,7 @@ static fs::path FindSelf(const char* argv0)
     const DWORD n = GetModuleFileNameW(nullptr, buf, 32768);
     if (n > 0 && n < 32768) return fs::path(std::wstring(buf, n));
 #else
-    std::error_code ec;
-    const fs::path p = fs::read_symlink("/proc/self/exe", ec);
-    if (!ec) return p;
+    if (const fs::path p = Platform_SelfPath(); !p.empty()) return p;
 #endif
     std::error_code ec2;
     return fs::absolute(fs::path(argv0 ? argv0 : ""), ec2);

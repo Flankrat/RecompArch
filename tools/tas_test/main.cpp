@@ -39,6 +39,9 @@
 #include "kernel/memory.h"
 #include "log.h"
 #include "platform/platform.h"
+#ifndef _WIN32
+#include "platform/self_path.h"
+#endif
 
 #include <atomic>
 #include <cctype>
@@ -2418,9 +2421,8 @@ static std::string SelfExe(const char* argv0)
     if (n == 0 || n >= 4096) return argv0;
     return fs::path(std::wstring(buf, n)).string();
 #else
-    std::error_code ec;
-    fs::path p = fs::read_symlink("/proc/self/exe", ec);
-    return ec ? std::string(argv0) : p.string();
+    const fs::path p = Platform_SelfPath();
+    return p.empty() ? std::string(argv0) : p.string();
 #endif
 }
 static std::string Quote(const std::string& s)

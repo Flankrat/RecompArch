@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //
-// Cooperative fibers for Linux and Android on x86-64 and AArch64 (the interface is ../fiber.h).
+// Cooperative fibers for Linux, Android and macOS on x86-64 and AArch64 (the interface is ../fiber.h).
 // The guest thread scheduler switches between fibers very often, so the switch is a few lines of
 // assembly that store and load only the registers the calling convention tells a callee to keep.
 // swapcontext() is not used: it saves and restores the signal mask with a system call on every
@@ -139,12 +139,33 @@ recomp_fiber_start:
 // AArch64 frame, from the saved stack pointer upwards (176 bytes, sp stays 16-byte aligned):
 //   +0 x29  +8 x30 (return address)  +16..+88 x19-x28  +96..+152 d8-d15  +160 FPCR  +168 unused
 // A new fiber's frame carries the record f in x19 and FiberEntry's address in x20.
-asm(R"(
-    .pushsection .text
-    .p2align 4
-    .globl recomp_fiber_switch
-    .type recomp_fiber_switch, %function
-recomp_fiber_switch:
+// The code is the same on macOS; only the directives around it differ: C names start with an
+// underscore in Apple's object format, and it has no .type / .size.
+#ifdef __APPLE__
+#define FIBER_SECTION ".section __TEXT,__text,regular,pure_instructions\n"
+#define FIBER_NAME(n) "_" #n
+#define FIBER_TYPE(n)
+#define FIBER_SIZE(n)
+#define FIBER_SECTION_END
+// (Apple's format wants a function's unwind rules to begin at its name, so the padding described
+// above, which only serves an unwinder looking at a fiber that never ran, can't come before it)
+#define FIBER_START_BEFORE_RULES ".globl _recomp_fiber_start\n_recomp_fiber_start:\n"
+#define FIBER_START_AFTER_PADDING
+#else
+#define FIBER_SECTION ".pushsection .text\n"
+#define FIBER_NAME(n) #n
+#define FIBER_TYPE(n) ".type " #n ", %function\n"
+#define FIBER_SIZE(n) ".size " #n ", .-" #n "\n"
+#define FIBER_SECTION_END ".popsection\n"
+#define FIBER_START_BEFORE_RULES
+#define FIBER_START_AFTER_PADDING ".globl recomp_fiber_start\nrecomp_fiber_start:\n"
+#endif
+asm(FIBER_SECTION
+    ".p2align 4\n"
+    ".globl " FIBER_NAME(recomp_fiber_switch) "\n"
+    FIBER_TYPE(recomp_fiber_switch)
+    FIBER_NAME(recomp_fiber_switch) ":\n"
+    R"(
     .cfi_startproc
     // "bti c": a landing pad for calls through a register (a PLT), needed when the code is built
     // with branch target identification; on cores without it this is a no-op.
@@ -231,26 +252,24 @@ recomp_fiber_switch:
     // Returns into the other fiber's Fiber_Switch, or into recomp_fiber_start for a new fiber.
     ret
     .cfi_endproc
-    .size recomp_fiber_switch, .-recomp_fiber_switch
-
-    .p2align 4
-    .type recomp_fiber_start, %function
+)" FIBER_SIZE(recomp_fiber_switch)
+    ".p2align 4\n"
+    FIBER_TYPE(recomp_fiber_start) FIBER_START_BEFORE_RULES
+    R"(
     .cfi_startproc
     // No caller above this frame: the call chain ends here.
     .cfi_undefined x30
     // Padding that belongs to this FDE (see above); never executed.
     nop
-    .globl recomp_fiber_start
-recomp_fiber_start:
+)" FIBER_START_AFTER_PADDING
+    R"(
     // sp is the 16-byte aligned stack top the frame was built below.
     mov x0, x19
     blr x20
     // FiberEntry must never come back.
     brk #0xf1
     .cfi_endproc
-    .size recomp_fiber_start, .-recomp_fiber_start
-    .popsection
-)");
+)" FIBER_SIZE(recomp_fiber_start) FIBER_SECTION_END);
 #else
 #error "fiber.cpp has a fiber switch only for x86-64 and AArch64; this CPU needs its own"
 #endif
@@ -281,8 +300,13 @@ void* Fiber_Create(size_t stackSize, FiberProc fn, void* arg)
     const size_t page = (size_t)sysconf(_SC_PAGESIZE);
     const size_t bytes = (stackSize + page - 1) / page * page + page;
     // Reserve only: pages get real memory when they are first touched.
+#ifdef MAP_STACK
+    constexpr int kStackFlag = MAP_STACK;
+#else
+    constexpr int kStackFlag = 0;   // (macOS has no such flag, and needs none)
+#endif
     void* mem = mmap(nullptr, bytes, PROT_READ | PROT_WRITE,
-                     MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE | MAP_STACK, -1, 0);
+                     MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE | kStackFlag, -1, 0);
     if (mem == MAP_FAILED) return nullptr;
     // The lowest page traps, so a stack overflow faults instead of writing past the stack.
     mprotect(mem, page, PROT_NONE);

@@ -341,6 +341,7 @@ static void FinishText(const char* what, const char* want, const char* saveVaria
 // ---- compat.h's stand-ins for MSVC functions (the program builds with compat.h forced in on Linux)
 // _wfopen / _wfopen_s hand fopen a narrow copy of the mode; this stand-in for fopen (-Wl,--wrap=fopen) records it
 static bool g_recordFopenModes = false;
+#ifndef __APPLE__   // (macOS's linker has no --wrap: the modes aren't recorded there, and WfopenTests is left out)
 extern "C" FILE* __real_fopen(const char* path, const char* mode);
 extern "C" FILE* __wrap_fopen(const char* path, const char* mode)
 {
@@ -354,6 +355,7 @@ extern "C" FILE* __wrap_fopen(const char* path, const char* mode)
     }
     return __real_fopen(path, mode);
 }
+#endif
 
 static void Bytes(const char* name, const char* buf, size_t n, int rc)
 {
@@ -529,8 +531,12 @@ int main()
     fs::create_directories(w);
     CompatTests(w);
     FinishText("compat.h", kCompatGolden, "PLATFORM_TEST_SAVE_COMPAT");
+#ifdef __APPLE__
+    (void)WfopenTests, (void)kWfopenGolden;
+#else
     WfopenTests(w);
     FinishText("compat.h _wfopen modes", kWfopenGolden, "PLATFORM_TEST_SAVE_WFOPEN");
+#endif
     KeysTests();
     FinishText("keys.h", kKeysGolden, "PLATFORM_TEST_SAVE_KEYS");
 #endif
