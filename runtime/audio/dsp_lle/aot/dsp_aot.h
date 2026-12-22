@@ -57,6 +57,8 @@ void ClearPrograms();
 // main.dol at build time, made from up to a whole instruction RAM: tools/dsp_recomp.py
 // find_microcode), which then covers only the part loaded.
 void IramLoaded(SDSP& s, u16 base, u32 words);
+// Instruction RAM was written: no recompiled program is known to match it until IramLoaded
+void IramChanged();
 // Whether a recompiled program matches the instruction RAM now (after IramLoaded)
 bool IramCovered();
 // How many instructions ran recompiled / in the interpreter since the start (statistics, tests).

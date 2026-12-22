@@ -34,6 +34,13 @@ struct View
     const u8* code_flags;                               // the analyzer's flags (loop ends)
 };
 
+// Whether SDSP::CheckExceptions would take one of the pending exceptions with this status
+// register: the CPU's interrupt (bit 7) always, 1 to 6 only while they are enabled
+constexpr bool ExceptionDue(u8 pending, u16 sr)
+{
+    return pending != 0 && ((pending & 0x80) != 0 || ((pending & 0x7E) != 0 && (sr & SR_INT_ENABLE) != 0));
+}
+
 // Runs the instruction at *v->pc (as Interpreter::Step's fetch and execute); false: not covered
 using FreeExecFn = bool (*)(View* v);
 
@@ -49,7 +56,7 @@ struct FreeProgram
     const u16* words;   // the size words it was made from (a game's upload matches a prefix)
 };
 // Runs up to budget instructions in a row from *v->pc, each as one Interpreter::Step would
-// (stopping before one when an exception is pending, or at an address it doesn't cover or at
+// (stopping before one when an exception has to be taken, at an idle loop, or at an address it doesn't cover or at
 // end): how many ran (tools/dsp_recomp.py run_function)
 using FreeRunFn = int (*)(View* v, int budget, u16 end);
 

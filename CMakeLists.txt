@@ -1210,6 +1210,10 @@ endif()
 # those files only
 file(GLOB_RECURSE DSP_LLE_SOURCES CONFIGURE_DEPENDS runtime/audio/dsp_lle/*.cpp)
 set_source_files_properties(${DSP_LLE_SOURCES} PROPERTIES INCLUDE_DIRECTORIES ${CMAKE_SOURCE_DIR}/runtime/audio/dsp_lle)
+# (the recompiled boot ROM is built as a game library's programs are: against aot/dll_shim's own
+# versions of a few of those headers, which come first)
+set_source_files_properties(${CMAKE_SOURCE_DIR}/runtime/audio/dsp_lle/aot/dsp_rom_aot.cpp PROPERTIES INCLUDE_DIRECTORIES
+    "${CMAKE_SOURCE_DIR}/runtime/audio/dsp_lle/aot/dll_shim;${CMAKE_SOURCE_DIR}/runtime/audio/dsp_lle")
 # The AX HLE (Dolphin's, runtime/audio/ax*.cpp) uses the DSP core's sample accelerator
 # (Core/DSP/DSPAccelerator.h), whose includes are rooted there too
 set_source_files_properties(${CMAKE_SOURCE_DIR}/runtime/audio/ax.cpp ${CMAKE_SOURCE_DIR}/runtime/audio/ax_gc.cpp

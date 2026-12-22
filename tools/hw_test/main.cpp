@@ -237,6 +237,7 @@ void DSPLLE_WriteMailLow(uint16_t) {}
 uint16_t DSPLLE_ReadControl() { return 0; }
 uint16_t DSPLLE_WriteControl(uint16_t v) { return v; }
 void DSPLLE_Update(int) {}
+int DSPLLE_RunAhead(int, int, bool (*)()) { return 0; }
 bool DSPLLE_Waiting() { return true; }
 std::string DSPLLE_DebugLine() { return {}; }
 int DSPLLE_GameProgramCount() { return 0; }

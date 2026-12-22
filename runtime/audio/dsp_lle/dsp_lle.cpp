@@ -110,6 +110,7 @@ void CodeLoaded(DSPCore& dsp, const u8* ptr, size_t size)
     if (logged < 8 && ++logged) LOG_INFO("DSP LLE: microcode loaded, {} bytes, crc {:08x}", size, iram_crc);
     // (Dolphin also lists its symbols, for its debugger: none here)
     dsp.ClearIRAM();
+    DSP::Aot::IramChanged();   // (what was there is gone; CodeLoadedAt finds the new code's version)
     state.GetAnalyzer().Analyze(state);   // where its idle loops are (idle skipping)
 }
 
@@ -273,6 +274,25 @@ bool DSPLLE_Waiting()
     if (addr == 0xFFFE) return !cpuMail;
     if (addr == 0xFFFC) return dspMail;
     return false;
+}
+
+int DSPLLE_RunAhead(int cpuCycles, int piece, bool (*enough)())
+{
+    if (s_core->DSPState().control_reg & DSP::CR_EXTERNAL_INT)
+    {
+        // (the CPU's interrupt is looked at when a piece starts, until the DSP takes it)
+        int used = 0;
+        while (used + piece <= cpuCycles && !enough())
+        {
+            DSPLLE_Update(piece);
+            used += piece;
+        }
+        return used;
+    }
+    const uint64_t t0 = Platform_PerfCounter();
+    const int pieces = s_core->GetInterpreter().RunPieces(cpuCycles / piece, piece / 6, enough);
+    s_runTicks += Platform_PerfCounter() - t0;
+    return pieces * piece;
 }
 
 void DSPLLE_Update(int cpuCycles)

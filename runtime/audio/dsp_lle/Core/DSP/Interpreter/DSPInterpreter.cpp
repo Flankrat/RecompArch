@@ -212,6 +212,54 @@ int Interpreter::RunCycles(int cycles)
   }
 }
 
+// (RecompArch) A recompiled run that has to end after 100 steps ends inside a block nearly every
+// time, and the rest of the block, now and at the start of the next run, is single steps: with
+// pieces that short, they took longer than the recompiled code. enough() looks at the mailboxes,
+// at whether the DSP is halted, and at whether it is in an idle loop. A recompiled run ends by
+// itself after a mailbox access (aot/dll_shim), a halt and at an idle loop, so all of those are seen
+// here at the step they happen: after a mailbox changed, or at a halt or an idle loop, the
+// piece's end is a real one, where enough() is asked. The others are run through.
+int Interpreter::RunPieces(int max, int piece, bool (*enough)())
+{
+  auto& state = m_dsp_core.DSPState();
+  int pieces = 0;
+  while (pieces < max && !enough())
+  {
+    const int budget = (max - pieces) * piece;
+    int steps = 0;
+    bool ask = false;
+    const u32 cpu_mail = state.PeekMailbox(Mailbox::CPU), dsp_mail = state.PeekMailbox(Mailbox::DSP);
+    for (;;)
+    {
+      const int i = steps % piece;   // (steps into the piece: RunCycles' i)
+      const bool halted = (state.control_reg & CR_HALT) != 0;
+      const bool idle = state.GetAnalyzer().IsIdleSkip(state.pc);
+      if (steps != 0 && i == 0 && (ask || halted || idle || steps == budget))
+      {
+        pieces += steps / piece;
+        break;
+      }
+      // (RunCycles: a halted DSP ends the piece, and an idle loop after its first 8 steps)
+      if (halted || (i >= 8 && idle))
+      {
+        pieces += steps / piece + 1;
+        break;
+      }
+      const int wanted = ask ? piece - i : budget - steps;
+      int n = Aot::Run(*this, state, wanted);
+      if (n == 0)
+      {
+        Step();
+        n = 1;
+      }
+      steps += n;
+      if (state.PeekMailbox(Mailbox::CPU) != cpu_mail || state.PeekMailbox(Mailbox::DSP) != dsp_mail)
+        ask = true;
+    }
+  }
+  return pieces;
+}
+
 // NOTE: These have nothing to do with SDSP::r::cr!
 void Interpreter::WriteControlRegister(u16 val)
 {
