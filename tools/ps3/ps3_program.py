@@ -85,6 +85,8 @@ def read_program(data):
         if offset + filesz > len(data) or filesz > memsz or address + memsz > 1 << 32:
             raise NotReadable("This file is damaged: a part of the program lies outside of it.")
         segments.append(Segment(address, data[offset:offset + filesz], memsz, bool(flags & 1), bool(flags & 2)))
+    if not segments:
+        raise NotReadable("This file is damaged: nothing in it is loaded into memory.")
     # Homebrew keeps its section table, which tells code from constants; games have only the segments
     code = []
     if shoff and shentsize >= 64 and shoff + shnum * shentsize <= len(data):

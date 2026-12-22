@@ -22,7 +22,8 @@
 #define REFEREE 1
 #else
 #define REFEREE 0
-#include "../../runtime/ps3/ppu/ppu_ops.h"
+#include "../../runtime/ps3/ppu/ppu_run.h"
+#include <chrono>
 #endif
 
 namespace
@@ -241,7 +242,7 @@ void MakeCase(int entry, int number, Case& c)
         if (In(n, " stwcx stdcx "))
         {
             w |= 1;
-            // first the matching load; now and then of another size or place, or none
+            // first the matching load, now and then none (another size or place: TestReservations)
             const uint32_t kind = q.Below(6);
             const uint32_t target = rt == 31 || ra == 31 || rb == 31 ? (rt == 30 || ra == 30 || rb == 30 ? (rt == 29 || ra == 29 || rb == 29 ? 28 : 29) : 30) : 31;
             if (kind) c.before = 31u << 26 | target << 21 | ra << 16 | rb << 11 | (std::strcmp(n, "stwcx") == 0 ? 20u : 84u) << 1;
@@ -706,6 +707,119 @@ void TestTheRest()
     s.cr[0] = kEqual;
     Check(BranchTaken(s, 12u << 21 | 2u << 16) && !BranchTaken(s, 4u << 21 | 2u << 16) && s.ctr == 0, "beq, bne");
     Check(TrapStrikes(1, -1, 5) && !TrapStrikes(8, -1, 5) && TrapStrikes(4, 7, 7), "traps");
+    Check(TrapStrikes(2, 1, -1) && !TrapStrikes(2, -1, 1) && !TrapStrikes(1, 1, -1), "traps without a sign");
+    // the 32-bit ones look at the lower half only, the 64-bit ones at everything
+    s.r[4] = 0x100000005;
+    s.r[5] = 5;
+    Check(TrapStrikesHere(s, 31u << 26 | 4u << 21 | 4u << 16 | 5u << 11 | 4u << 1) && !TrapStrikesHere(s, 31u << 26 | 4u << 21 | 4u << 16 | 5u << 11 | 68u << 1),
+          "tw, td");
+    Check(TrapStrikesHere(s, 3u << 26 | 4u << 21 | 4u << 16 | 5) && !TrapStrikesHere(s, 2u << 26 | 4u << 21 | 4u << 16 | 5), "twi, tdi");
+    s.ctr = 0x100000001;
+    Check(BranchTaken(s, 16u << 21) && s.ctr == 0x100000000, "bdnz counts in 64 bits");
+
+    // dividing where the result is open: it must not stop the PC, and says "overflow" when asked
+    const auto divide = [](void (*op)(Ppu&, uint32_t), uint64_t a, uint64_t b) {
+        s.r[4] = a;
+        s.r[5] = b;
+        s.xer_ov = 0;
+        op(s, 3u << 21 | 4u << 16 | 5u << 11 | 0x400);
+        return s.xer_ov == 1 && s.r[3] == 0;
+    };
+    Check(divide(op_divw, 0x80000000, ~0ull) && divide(op_divw, 7, 0) && divide(op_divwu, 7, 0), "divw: the smallest number by -1, and by 0");
+    Check(divide(op_divd, 1ull << 63, ~0ull) && divide(op_divd, 7, 0) && divide(op_divdu, 7, 0), "divd: the smallest number by -1, and by 0");
+    Check(!divide(op_divw, 1, ~0ull) && s.r[3] == 0xFFFFFFFF && !divide(op_divwu, 0x80000000, ~0ull), "divw: 1 by -1, divwu");
+
+    s.fpscr = 0xA0000000;
+    op_fadd(s, 63u << 26 | 1u << 21 | 1u << 16 | 1u << 11 | 21u << 1 | 1);
+    Check(s.cr[1] == 0xA, "fadd. shows the exception bits in CR1");
+    s.fpscr = 0;
+    s.r[4] = 0x12345678;
+    op_mtspr(s, 31u << 26 | 4u << 21 | 8u << 11 | 467u << 1);
+    op_mfspr(s, 31u << 26 | 6u << 21 | 8u << 11 | 339u << 1);
+    Check(s.r[6] == 0x12345678, "VRSAVE");
+
+    // the clock: 79,800,000 a second, and its two halves
+    using namespace std::chrono;
+    const auto ticks = [] { return uint64_t((unsigned __int128)(steady_clock::now().time_since_epoch() / nanoseconds(1)) * 798 / 10000); };
+    bool right = true;
+    for (int k = 0; k < 1000; k++)
+    {
+        const uint64_t before = ticks(), now = g_timebase(), after = ticks();
+        right = right && now + 1 >= before && now <= after;
+    }
+    Check(right, "the clock's speed");
+    const auto clock = g_timebase;
+    g_timebase = [] { return uint64_t(0x0123456789ABCDEF); };
+    op_mftb(s, 31u << 26 | 6u << 21 | 12u << 16 | 8u << 11);
+    op_mftb(s, 31u << 26 | 7u << 21 | 13u << 16 | 8u << 11);
+    Check(s.r[6] == 0x0123456789ABCDEF && s.r[7] == 0x01234567, "mftb, mftbu");
+    g_timebase = clock;
+}
+
+// lwarx and ldarx with the store that follows: it may only happen where nothing came between
+void TestReservations()
+{
+    alignas(8) static uint8_t memory[64];
+    static Ppu s;
+    s.memory = memory;
+    constexpr uint32_t kLoadW = 31u << 26 | 3u << 21 | 4u << 11 | 20u << 1, kLoadD = 31u << 26 | 3u << 21 | 4u << 11 | 84u << 1;
+    constexpr uint32_t kStoreW = 31u << 26 | 5u << 21 | 4u << 11 | 150u << 1 | 1, kStoreD = 31u << 26 | 5u << 21 | 4u << 11 | 214u << 1 | 1;
+    const auto stored = [](uint32_t load, uint32_t store, uint32_t load_at, uint32_t store_at, int change = -1, int times = 1) {
+        std::memset(memory, 0, sizeof memory);
+        s.reserved_size = 0;
+        s.r[4] = load_at;
+        load == kLoadW ? op_lwarx(s, load) : op_ldarx(s, load);
+        if (change >= 0) memory[change] = 1;
+        s.r[4] = store_at;
+        s.r[5] = 0x1122334455667788;
+        for (int k = 0; k < times; k++) store == kStoreW ? op_stwcx(s, store) : op_stdcx(s, store);
+        const bool there = store == kStoreW ? Load<uint32_t>(s, store_at) == 0x55667788 : Load<uint64_t>(s, store_at) == s.r[5];
+        const bool said = s.cr[0] & kEqual;
+        if (times == 1) Check(there == said, "a conditional store says what it did");
+        return said;
+    };
+    Check(stored(kLoadW, kStoreW, 8, 8) && stored(kLoadD, kStoreD, 8, 8), "reserved and stored");
+    Check(!stored(kLoadW, kStoreW, 8, 16) && !stored(kLoadD, kStoreD, 8, 16), "reserved somewhere else");
+    Check(!stored(kLoadD, kStoreW, 8, 8) && !stored(kLoadW, kStoreD, 8, 8), "reserved with another size");
+    Check(!stored(kLoadW, kStoreW, 8, 8, 11) && !stored(kLoadD, kStoreD, 8, 8, 15), "somebody else stored there meanwhile");
+    Check(!stored(kLoadW, kStoreW, 8, 8, -1, 2) && !stored(kLoadD, kStoreD, 8, 8, -1, 2), "a reservation counts once");
+}
+
+// The interpreter's jumps, faults and tables of functions, on a few instructions put together by hand
+uint32_t s_fault_at;
+void TestRunning()
+{
+    constexpr uint32_t kCode = 0x1000, kStop = 0xFFFFFFF0;
+    static uint8_t memory[0x2000];
+    static Ppu s;
+    s.memory = memory;
+    const auto run = [&](std::initializer_list<uint32_t> code) {
+        uint32_t at = kCode;
+        for (uint32_t w : code) Store<uint32_t>(s, at, w), at += 4;
+        Run(s, kCode, kStop);
+    };
+    constexpr uint32_t kBlr = 0x4E800020, kLrToR0 = 0x7C0802A6, kR0ToLr = 0x7C0803A6;
+    run({ kLrToR0, 0x60000003, kR0ToLr, kBlr }); // ori r0,r0,3: the last two bits of a return address don't count
+    Check(s.next == kStop, "a return address whose last two bits are set");
+    s.cr[0] = kEqual;
+    run({ kLrToR0, 0x40820009, 0x7C8802A6, kR0ToLr, kBlr }); // bnel, not taken; mflr r4
+    Check(s.r[4] == kCode + 8, "a call that isn't taken sets the link register too");
+    const auto fault = g_ppu_fault;
+    g_ppu_fault = [](Ppu&, uint32_t at, PpuFault) { s_fault_at = at; };
+    run({ 0x60000000, 0, kBlr });
+    Check(s_fault_at == kCode + 4, "the place of what isn't an instruction");
+    g_ppu_fault = fault;
+
+    // three sets of functions, one after the other: side by side, far apart, and into the middle of the first
+    const PpuFunction one = [](Ppu& c) { c.next = 1; }, two = [](Ppu& c) { c.next = 2; };
+    const PpuFunctionEntry first[] = { { 0x20000, one }, { 0x20010, one } }, second[] = { { 0xF0000000, two }, { 0xFFFFFFFC, two } }, third[] = { { 0x20008, two } };
+    AddPpuFunctions(first, 2);
+    AddPpuFunctions(second, 2);
+    AddPpuFunctions(third, 1);
+    AddPpuFunctions(nullptr, 0);
+    Check(FindPpuFunction(0x20000) == one && FindPpuFunction(0x20010) == one && FindPpuFunction(0x20008) == two, "functions added later leave the others");
+    Check(FindPpuFunction(0xF0000000) == two && FindPpuFunction(0xFFFFFFFC) == two, "functions at the other end of memory");
+    Check(!FindPpuFunction(0x20004) && !FindPpuFunction(0x1FFFC) && !FindPpuFunction(0x20014) && !FindPpuFunction(0x80000000) && !FindPpuFunction(0), "and none between");
 }
 } // namespace
 
@@ -735,6 +849,8 @@ int main(int argc, char** argv)
     for (const Entry& e : kEntries) skipped += In(e.name, kSkipped);
     Check(compared + skipped == kCount, "every instruction is either compared or on the list of those that can't be");
     TestTheRest();
+    TestReservations();
+    TestRunning();
     s_failures += TestProgramFiles();
     std::printf("PPU: %d instructions, %d compared with the referee on %d inputs each, %d not; %d failed\n", kCount, compared, kCases, skipped, s_failures);
     return s_failures ? 1 : 0;
