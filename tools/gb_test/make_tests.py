@@ -74,6 +74,7 @@ PLAIN = ([0x07, 0x0F, 0x17, 0x1F, 0x27, 0x2F, 0x37, 0x3F, 0x13, 0x1B, 0x23, 0x2B
 RAM_CODE = 0xC800
 DMA_CODE = 0xFF80
 DMA_PAGE = 0xD000
+SWAP_CODE = 0x7F00
 BANKS = 8
 
 
@@ -204,6 +205,11 @@ def make_rom(seed, size):
             a.abs(0xEA, 0xC7F1)
             a.abs(0xCD, 'farcall')
             a.abs(0xCD, e)
+    for b in range(1, BANKS):                              # code that swaps its own bank away and goes on in the other
+        a.db(0x3E, b)
+        a.abs(0xEA, 0x2000)
+        a.db(0x3E, rng.randrange(1, BANKS))
+        a.abs(0xCD, SWAP_CODE)
     a.db(0x3E, 0x81, 0xE0, 0x02)
     a.abs(0xC3, 'loop')
     a.label('farcall')
@@ -221,8 +227,10 @@ def make_rom(seed, size):
     assert len(low) <= 0x4000
     rom[:len(low)] = low
     for b, data in banks.items():
-        assert len(data) <= 0x4000, len(data)
+        assert len(data) <= 0x3F00, len(data)
         rom[b * 0x4000:b * 0x4000 + len(data)] = data
+        swap = bytes([0xEA, 0x00, 0x21]) + bytes(rng.choice(PLAIN) for _ in range(8)) + b'\xc9'
+        rom[b * 0x4000 + 0x3F00:b * 0x4000 + 0x3F00 + len(swap)] = swap
     return bytes(rom)
 
 

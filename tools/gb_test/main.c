@@ -151,6 +151,7 @@ static void after_instruction(void* user, int compiled)
     else if (a->ime != b->ime || a->ime_toggle != b->ime_toggle || a->halted != b->halted) fail(r, "the interrupt switch");
     else if (a->double_speed_alignment != b->double_speed_alignment || a->div_counter != b->div_counter) fail(r, "the clock");
     else if (memcmp(a->io_registers, b->io_registers, sizeof a->io_registers)) fail(r, "a hardware register");
+    else if (a->joyp_accessed != b->joyp_accessed) fail(r, "the note that the buttons were read");
     else if (r->steps % r->every == 0) compare_state(r);
     if (r->stop_at_ldbb && GB_safe_read_memory(b, b->pc) == 0x40) r->done = true;
 }
