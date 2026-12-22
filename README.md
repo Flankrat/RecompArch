@@ -624,7 +624,7 @@ Details for every core, and how to add a game, are in
 
 The Xbox 360 core uses ReXGlue's code generator and runtime (kernel, XAM, the Xenos GPU on
 Direct3D 12 or Vulkan, XMA audio, input); the original Xbox core uses xboxrecomp's x86-to-C
-pipeline and runtime (kernel, Direct3D 8 on Direct3D 11, DirectSound, input).
+pipeline and runtime (kernel, graphics chip, xemu's sound chip, input).
 
 ## Testing
 
