@@ -75,7 +75,7 @@ function(recomparch_xbox_game dir)
             $<TARGET_OBJECTS:${app_name}_code>)
         target_compile_definitions(${app_name} PRIVATE RX_TITLE="${app_title}" RX_RELEASE="${release}")
         target_include_directories(${app_name} PRIVATE "${XBOXRECOMP_DIR}/include" "${host}")
-        target_link_libraries(${app_name} PRIVATE xboxrecomp d3d11 dxgi dxguid d3dcompiler xinput winmm dbghelp)
+        target_link_libraries(${app_name} PRIVATE xboxrecomp d3d11 dxgi dxguid d3dcompiler ${RECOMP_XINPUT_LIB} winmm dbghelp)
         if(MSVC)
             target_link_options(${app_name} PRIVATE /LARGEADDRESSAWARE)
             target_compile_options(${app_name} PRIVATE $<$<COMPILE_LANGUAGE:C>:/bigobj>)   # not for the icon's .rc
@@ -94,8 +94,11 @@ function(recomparch_xbox_game dir)
     target_compile_definitions(${app_name}_family PRIVATE RX_TITLE="${app_title}" RX_RELEASE="${release}")
     # (family.h: RecompArch's family interface, MIT like this core)
     target_include_directories(${app_name}_family PRIVATE "${XBOXRECOMP_DIR}/include" "${RECOMPARCH_ROOT}/runtime/family" "${host}")
-    target_link_libraries(${app_name}_family PRIVATE xboxrecomp d3d11 dxgi dxguid d3dcompiler xinput winmm dbghelp)
+    target_link_libraries(${app_name}_family PRIVATE xboxrecomp d3d11 dxgi dxguid d3dcompiler ${RECOMP_XINPUT_LIB} winmm dbghelp)
+    # (PREFIX "": recomparch_xbox.dll, not the MinGW name librecomparch_xbox.dll, when it is built
+    # with the MinGW toolchain, cmake/llvm-mingw-toolchain.cmake, as a player's kit does)
     set_target_properties(${app_name}_family PROPERTIES
+        PREFIX ""
         OUTPUT_NAME recomparch_xbox
         RUNTIME_OUTPUT_DIRECTORY "${RECOMP_XBOX_OUT_DIR}/${app_name}$<0:>"
         # (its import library stays in the build folder: nothing links against it)

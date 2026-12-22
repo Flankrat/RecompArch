@@ -1,0 +1,26 @@
+RecompArch patch to xboxrecomp 0.18.0 (github.com/sp00nznet/xboxrecomp, MIT), applied by
+cores/xbox/CMakeLists.txt. MinGW-w64 build (the Xbox cores built for x86_64-w64-mingw32 with libc++,
+cmake/llvm-mingw-toolchain.cmake, so players need no Visual Studio): apu_xaudio2.c's #pragma comment(lib,
+"xaudio2.lib") asked the linker for a default library that MinGW-w64 doesn't have under that name
+(it has libxaudio2_8 / libxaudio2_9), and the MinGW link stopped. The library already links
+xaudio2_8 and ole32 through src/apu/CMakeLists.txt (which also wins over the pragma's xaudio2.lib in
+the MSVC-style build, being earlier on its command line), so the pragmas are kept for MSVC-style
+builds only. The MSVC-style build is unchanged.
+
+diff --git a/src/apu/apu_xaudio2.c b/src/apu/apu_xaudio2.c
+index e725646..08c9d86 100644
+--- a/src/apu/apu_xaudio2.c
++++ b/src/apu/apu_xaudio2.c
+@@ -20,8 +20,12 @@
+ #include <windows.h>
+ #include <xaudio2.h>
+ 
++/* (MSVC-style builds only: the MinGW-w64 build links xaudio2_8 and ole32 through src/apu/CMakeLists.txt,
++ * and an unknown default library, xaudio2.lib, stops its link) */
++#if defined(_MSC_VER)
+ #pragma comment(lib, "xaudio2.lib")
+ #pragma comment(lib, "ole32.lib")
++#endif
+ 
+ #define XA2_SAMPLE_RATE   48000
+ #define XA2_CHANNELS      2

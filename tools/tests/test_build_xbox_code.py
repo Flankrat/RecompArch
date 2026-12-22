@@ -74,12 +74,14 @@ class FreshBuildDirTest(unittest.TestCase):
         self.src = os.path.join(self.dir, 'cores', 'xbox')
         self.cc = os.path.join(self.dir, 'llvm-bin', 'clang-cl.exe')
 
-    def cache(self, compiler, home, cachedir):
+    def cache(self, compiler, home, cachedir, toolchain=None):
         os.makedirs(self.bld, exist_ok=True)
         with open(os.path.join(self.bld, 'CMakeCache.txt'), 'w', encoding='utf-8') as f:
             f.write(f'CMAKE_C_COMPILER:FILEPATH={compiler.replace(os.sep, "/")}\n'
                     f'CMAKE_HOME_DIRECTORY:INTERNAL={home.replace(os.sep, "/")}\n'
                     f'CMAKE_CACHEFILE_DIR:INTERNAL={cachedir.replace(os.sep, "/")}\n')
+            if toolchain:
+                f.write(f'CMAKE_TOOLCHAIN_FILE:FILEPATH={toolchain.replace(os.sep, "/")}\n')
         with open(os.path.join(self.bld, 'objects.txt'), 'w') as f:
             f.write('compiled before')
 
@@ -100,6 +102,33 @@ class FreshBuildDirTest(unittest.TestCase):
         build_xbox_code.fresh_build_dir(self.bld, self.src, self.cc)   # (nothing to do, no error)
         self.assertFalse(os.path.exists(self.bld))
 
+    def test_changed_toolchain_file_afresh(self):
+        # (the MinGW toolchain file's flags are taken only when CMake sets a folder up: an update
+        # that changes the file must start the folder afresh, an unchanged one keeps it)
+        tc = os.path.join(self.dir, 'llvm-mingw-toolchain.cmake')
+        with open(tc, 'w') as f:
+            f.write('set(A 1)\n')
+        build_xbox_code.fresh_build_dir(self.bld, self.src, self.cc, tc)   # first build: marks it
+        self.cache(self.cc, self.src, self.bld, tc)
+        build_xbox_code.fresh_build_dir(self.bld, self.src, self.cc, tc)
+        self.assertTrue(os.path.exists(os.path.join(self.bld, 'objects.txt')))
+        with open(tc, 'w') as f:
+            f.write('set(A 2)\n')
+        build_xbox_code.fresh_build_dir(self.bld, self.src, self.cc, tc)
+        self.assertFalse(os.path.exists(os.path.join(self.bld, 'objects.txt')))
+        self.cache(self.cc, self.src, self.bld, tc)
+        build_xbox_code.fresh_build_dir(self.bld, self.src, self.cc, tc)   # (marked again: kept)
+        self.assertTrue(os.path.exists(os.path.join(self.bld, 'objects.txt')))
+        # a folder set up before the mark existed (an earlier version) keeps going and is marked
+        os.remove(os.path.join(self.bld, 'recomparch-toolchain.sha256'))
+        build_xbox_code.fresh_build_dir(self.bld, self.src, self.cc, tc)
+        self.assertTrue(os.path.exists(os.path.join(self.bld, 'objects.txt')))
+        self.assertTrue(os.path.exists(os.path.join(self.bld, 'recomparch-toolchain.sha256')))
+        # a folder set up without the toolchain file (the Visual Studio build before) starts afresh
+        self.cache(self.cc, self.src, self.bld)
+        build_xbox_code.fresh_build_dir(self.bld, self.src, self.cc, tc)
+        self.assertFalse(os.path.exists(os.path.join(self.bld, 'objects.txt')))
+
 
 class CheckTest(unittest.TestCase):
     """--check / --if-changed: a library stands while its <library>.stamp equals the kit's."""
@@ -110,8 +139,9 @@ class CheckTest(unittest.TestCase):
         self.status = os.path.join(self.dir, 'status')
 
     def run_check(self, *flags, kit='kit-1'):
+        # (no MinGW-w64 sysroot: the Windows build stops at once, as with an incomplete kit)
         with mock.patch.object(build_xbox_code, 'kit_stamp', return_value=kit), \
-                mock.patch.object(build_xbox_code, 'find_vs', return_value=None):
+                mock.patch.object(build_xbox_code, 'find_mingw', return_value=None):
             code = build_xbox_code.main(['--game', 'freeriders', '--out', self.out, '--status', self.status, *flags])
         with open(self.status, encoding='utf-8') as f:
             return code, f.read()
@@ -137,14 +167,15 @@ class CheckTest(unittest.TestCase):
         self.assertTrue(self.run_check('--check')[1].startswith('ok changed '))
 
     def test_if_changed_builds_and_says_why_it_cant(self):
-        # another stamp: --if-changed goes on to build, which without Visual Studio stops with the
-        # message the hub shows (the status line)
+        # another stamp: --if-changed goes on to build, which without the kit's MinGW-w64 sysroot
+        # stops with the message the hub shows (the status line); nothing asks for Visual Studio
         self.write(self.out, 'library')
         self.write(self.out + '.stamp', 'kit-0\n')
         code, status = self.run_check('--if-changed')
         self.assertEqual(code, 1)
         if os.name == 'nt':
-            self.assertIn('Build Tools', status)
+            self.assertIn('MinGW-w64 sysroot', status)
+            self.assertNotIn('Visual Studio', status)
         self.assertTrue(status.startswith('failed '))
 
 

@@ -1,0 +1,592 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: RecompArch contributors <noreply@github.com>
+Date: Mon, 21 Dec 2026 16:17:28 -0500
+Subject: [PATCH] build: MinGW-w64 (clang for x86_64-w64-mingw32 with libc++),
+ so the SDK builds without Visual Studio
+
+The SDK and the projects built against it can now be built for the x86_64-w64-mingw32 target with
+clang, LLVM's libc++ / libunwind / compiler-rt, the MinGW-w64 headers and import libraries and
+Microsoft's DirectX-Headers (MIT). Every one of those may be redistributed, so a program that ships
+the SDK can also ship everything a user needs to build a title's code against it, without the
+user installing Visual Studio or its Build Tools (whose C++ library, CRT headers and Windows SDK
+may not be shipped). The DLLs use the UCRT that Windows 10 and later carry.
+
+The MSVC-ABI build is unchanged: every change is behind MINGW / __MINGW32__ or is neutral.
+
+- CMakeLists.txt: on MinGW the DLLs keep their MSVC-build names (rexbase.dll, not
+  librexbase.dll): base/library_name.cpp loads modules by those names, hosts look them up.
+- cmake/rexglue_install.cmake: no PDB install rules on MinGW (lld's GNU driver writes no PDB;
+  $<TARGET_PDB_FILE> is an error there).
+- cmake/rexglue_recomp_options.cmake: the recompiled code's asynchronous EH (guest SEH scopes trap
+  hardware faults raised in the scope's own code) is "-Xclang -fasync-exceptions" on MinGW:
+  clang's driver passes -fasync-exceptions on only for MSVC targets, while MinGW targets use the
+  same table-based SEH (__C_specific_handler). Without it a fault inside a scope's own code is
+  not caught (checked with a small program: caught only with the flag).
+- thirdparty/CMakeLists.txt: excrypt reads stdlib.h first on MinGW (MinGW-w64's stdlib.h declares
+  _byteswap_ulong / _byteswap_uint64, which excrypt.h maps to clang builtins for non-MSVC
+  compilers); FFmpeg gets a crtversion.h (_VC_CRT_MAJOR_VERSION 14, the UCRT) on MinGW, which
+  libavutil/internal.h reads for its Windows configuration and MinGW-w64 lacks.
+- gpu/xenos/host/d3d12/d3d12_api.h: on MinGW, dxguids/dxguids.h (DirectX-Headers) and
+  __CRT_UUID_DECL for the vendored DXC interfaces: MinGW-w64's __uuidof looks interface IDs up in
+  templates the headers specialise instead of __declspec(uuid). New helpers
+  rex::gpu::d3d12abi::CpuStart / GpuStart / Desc / AllocationInfo / AdapterLuid for the D3D12
+  methods that return a structure: Microsoft's ABI returns those through a hidden pointer, the GNU
+  ABI in registers, so the headers declare them for MinGW with that pointer as a parameter
+  (RetVal); the helpers call either form. The 30 call sites in gpu/xenos/d3d12 and
+  gpu/xenos/host/d3d12 use them.
+- gpu/xenos/host/d3d12/d3d12_provider.cpp: __uuidof instead of MSVC's _uuidof alias, which
+  bypasses MinGW-w64's __uuidof.
+- gpu/xenos/d3d12/texture_cache.h, host/d3d12/d3d12_immediate_drawer.h: return the local
+  unique_ptr without std::move (-Wpessimizing-move, an error with -Werror under libc++).
+- ppc/dispatch.cpp: LongJump tells clang the jmp_buf is 16-byte aligned on MinGW (its elements
+  are; the map's node keeps that), which it can't see through the iterator (-Walign-mismatch).
+- base/crash_win.cpp: the abort handler's type spelled out (MinGW-w64 has no _crt_signal_t); a C++
+  exception from LLVM's libunwind (code 0x20474343, "GCC ") is passed to the previous filter like
+  MSVC's.
+---
+ CMakeLists.txt                                |  8 ++
+ cmake/rexglue_install.cmake                   | 16 ++--
+ cmake/rexglue_recomp_options.cmake            |  6 +-
+ src/base/crash_win.cpp                        |  6 +-
+ src/gpu/xenos/d3d12/command_processor.cpp     | 16 ++--
+ src/gpu/xenos/d3d12/render_target_cache.cpp   |  4 +-
+ src/gpu/xenos/d3d12/shared_memory.cpp         |  2 +-
+ src/gpu/xenos/d3d12/texture_cache.cpp         |  6 +-
+ src/gpu/xenos/d3d12/texture_cache.h           |  4 +-
+ src/gpu/xenos/host/d3d12/d3d12_api.h          | 74 +++++++++++++++++++
+ .../host/d3d12/d3d12_cpu_descriptor_pool.h    |  2 +-
+ .../host/d3d12/d3d12_descriptor_heap_pool.cpp |  4 +-
+ .../host/d3d12/d3d12_immediate_drawer.cpp     |  6 +-
+ .../xenos/host/d3d12/d3d12_immediate_drawer.h |  2 +-
+ src/gpu/xenos/host/d3d12/d3d12_presenter.cpp  | 14 ++--
+ src/gpu/xenos/host/d3d12/d3d12_provider.cpp   |  4 +-
+ src/ppc/dispatch.cpp                          |  6 ++
+ thirdparty/CMakeLists.txt                     | 13 ++++
+ 18 files changed, 151 insertions(+), 42 deletions(-)
+
+diff --git a/CMakeLists.txt b/CMakeLists.txt
+index 71beddd..cc53a7a 100644
+--- a/CMakeLists.txt
++++ b/CMakeLists.txt
+@@ -36,6 +36,14 @@ project(
+ # Floor only. Bump MAJOR.MINOR for API changes. Patch is derived from git tags
+ # in cmake/rex_version.cmake. See docs/RELEASING.md.
+ 
++# MinGW-w64 (clang for x86_64-w64-mingw32 with libc++): DLLs keep the names of the MSVC-ABI
++# build (rexbase.dll, not librexbase.dll); the runtime loads its modules by those names
++# (base/library_name.cpp) and hosts look them up.
++if (MINGW)
++  set(CMAKE_SHARED_LIBRARY_PREFIX "")
++  set(CMAKE_SHARED_MODULE_PREFIX "")
++endif ()
++
+ # Build Options
+ # Group targets into folders in IDEs. A consumer that adds the SDK as a subdirectory keeps its own
+ # setting.
+diff --git a/cmake/rexglue_install.cmake b/cmake/rexglue_install.cmake
+index b01e26d..605761e 100644
+--- a/cmake/rexglue_install.cmake
++++ b/cmake/rexglue_install.cmake
+@@ -69,7 +69,7 @@ install(
+   RUNTIME DESTINATION ${CMAKE_INSTALL_BINDIR}
+ )
+ 
+-if (WIN32)
++if (WIN32 AND NOT MINGW)
+   foreach (_install_target IN LISTS REXGLUE_INSTALL_TARGETS)
+     get_target_property(_install_type ${_install_target} TYPE)
+     if (_install_type STREQUAL "SHARED_LIBRARY" OR _install_type STREQUAL "MODULE_LIBRARY")
+@@ -101,12 +101,14 @@ foreach (_module IN LISTS REXGLUE_RUNTIME_FILE_TARGETS)
+ 
+   if (WIN32)
+     install(FILES $<TARGET_FILE:${_module}> DESTINATION ${CMAKE_INSTALL_BINDIR})
+-    install(
+-      FILES $<TARGET_PDB_FILE:${_module}>
+-      DESTINATION ${CMAKE_INSTALL_BINDIR}
+-      CONFIGURATIONS Debug RelWithDebInfo
+-      OPTIONAL
+-    )
++    if (NOT MINGW)
++      install(
++        FILES $<TARGET_PDB_FILE:${_module}>
++        DESTINATION ${CMAKE_INSTALL_BINDIR}
++        CONFIGURATIONS Debug RelWithDebInfo
++        OPTIONAL
++      )
++    endif ()
+   else ()
+     install(TARGETS ${_module} LIBRARY DESTINATION ${_module_dir} NAMELINK_SKIP)
+   endif ()
+diff --git a/cmake/rexglue_recomp_options.cmake b/cmake/rexglue_recomp_options.cmake
+index 7fc2778..b395977 100644
+--- a/cmake/rexglue_recomp_options.cmake
++++ b/cmake/rexglue_recomp_options.cmake
+@@ -95,7 +95,11 @@ function (rexglue_recomp_options options_var optimized_var)
+   # Guest SEH scopes emit __try/__except, which traps hardware faults only under asynchronous EH.
+   # clang++ takes that flag in the GNU form.
+   set(options "")
+-  if (WIN32)
++  if (MINGW)
++    # clang's driver passes -fasync-exceptions on only for MSVC targets; MinGW-w64 targets use the
++    # same table-based SEH (__C_specific_handler), so it is given to the compiler itself
++    list(APPEND options "SHELL:-Xclang -fasync-exceptions")
++  elseif (WIN32)
+     list(APPEND options -fasync-exceptions)
+   else ()
+     list(APPEND options -fasynchronous-unwind-tables)
+diff --git a/src/base/crash_win.cpp b/src/base/crash_win.cpp
+index 232b87b..ef7430a 100644
+--- a/src/base/crash_win.cpp
++++ b/src/base/crash_win.cpp
+@@ -18,12 +18,13 @@ namespace rex::platform {
+ namespace {
+ 
+ constexpr DWORD kCPPException = 0xE06D7363;
++constexpr DWORD kCPPExceptionMinGW = 0x20474343;
+ constexpr DWORD kStackBufferOverrun = 0xC0000409;
+ constexpr DWORD kHeapCorruption = 0xC0000374;
+ constexpr u32 kBacktraceFrames = 32;
+ 
+ LPTOP_LEVEL_EXCEPTION_FILTER g_previous_filter = nullptr;
+-_crt_signal_t g_previous_abort = SIG_DFL;
++void (*g_previous_abort)(int) = SIG_DFL;
+ 
+ std::string_view ExceptionName(DWORD code) {
+   switch (code) {
+@@ -67,7 +68,8 @@ std::string_view AccessName(ULONG_PTR kind) {
+ 
+ LONG WINAPI CrashFilter(EXCEPTION_POINTERS* info) {
+   const DWORD code = info->ExceptionRecord->ExceptionCode;
+-  if (code == kCPPException && g_previous_filter) {
++  // (a C++ exception: MSVC's code, or the one LLVM's libunwind raises on MinGW builds, "GCC ")
++  if ((code == kCPPException || code == kCPPExceptionMinGW) && g_previous_filter) {
+     return g_previous_filter(info);
+   }
+   if (!detail::BeginReport()) {
+diff --git a/src/gpu/xenos/d3d12/command_processor.cpp b/src/gpu/xenos/d3d12/command_processor.cpp
+index 73cab1f..673b714 100644
+--- a/src/gpu/xenos/d3d12/command_processor.cpp
++++ b/src/gpu/xenos/d3d12/command_processor.cpp
+@@ -906,8 +906,8 @@ bool D3D12CommandProcessor::SetupContext() {
+                                             IID_PPV_ARGS(&view_bindless_heap_)))) {
+       REXGPU_FAIL(false, "Failed to create the bindless CBV/SRV/UAV descriptor heap");
+     }
+-    view_bindless_heap_cpu_start_ = view_bindless_heap_->GetCPUDescriptorHandleForHeapStart();
+-    view_bindless_heap_gpu_start_ = view_bindless_heap_->GetGPUDescriptorHandleForHeapStart();
++    view_bindless_heap_cpu_start_ = rex::gpu::d3d12abi::CpuStart(view_bindless_heap_);
++    view_bindless_heap_gpu_start_ = rex::gpu::d3d12abi::GpuStart(view_bindless_heap_);
+     view_bindless_heap_allocated_ = std::to_underlying(SystemBindlessView::kCount);
+     view_bindless_heap_free_.resize(kViewBindlessHeapSize);
+     view_bindless_heap_free_count_ = 0;
+@@ -922,9 +922,9 @@ bool D3D12CommandProcessor::SetupContext() {
+       REXGPU_FAIL(false, "Failed to create the bindless sampler descriptor heap");
+     }
+     sampler_bindless_heap_cpu_start_ =
+-        sampler_bindless_heap_current_->GetCPUDescriptorHandleForHeapStart();
++        rex::gpu::d3d12abi::CpuStart(sampler_bindless_heap_current_);
+     sampler_bindless_heap_gpu_start_ =
+-        sampler_bindless_heap_current_->GetGPUDescriptorHandleForHeapStart();
++        rex::gpu::d3d12abi::GpuStart(sampler_bindless_heap_current_);
+     sampler_bindless_heap_allocated_ = 0;
+   } else {
+     view_bindful_heap_pool_ = std::make_unique<gpu::d3d12::D3D12DescriptorHeapPool>(
+@@ -1833,7 +1833,7 @@ void D3D12CommandProcessor::IssueSwap([[maybe_unused]] u32 frontbuffer_ptr, u32
+         fetch.dword_0, fetch.dword_1, fetch.dword_2, fetch.dword_3, fetch.dword_4, fetch.dword_5);
+     return;
+   }
+-  D3D12_RESOURCE_DESC swap_texture_desc = swap_texture_resource->GetDesc();
++  D3D12_RESOURCE_DESC swap_texture_desc = rex::gpu::d3d12abi::Desc(swap_texture_resource);
+   // Swap textures may be allocation padded, so use the swap packet region scaled to the source.
+   u32 source_width_scaled = static_cast<u32>(swap_texture_desc.Width);
+   u32 source_height_scaled = static_cast<u32>(swap_texture_desc.Height);
+@@ -1901,7 +1901,7 @@ void D3D12CommandProcessor::IssueSwap([[maybe_unused]] u32 frontbuffer_ptr, u32
+                         swap_post_effect == SwapPostEffect::kFXAAExtreme;
+         if (use_fxaa) {
+           if (fxaa_source_texture_) {
+-            D3D12_RESOURCE_DESC fxaa_source_texture_desc = fxaa_source_texture_->GetDesc();
++            D3D12_RESOURCE_DESC fxaa_source_texture_desc = rex::gpu::d3d12abi::Desc(fxaa_source_texture_);
+             if (fxaa_source_texture_desc.Width != guest_output_width ||
+                 fxaa_source_texture_desc.Height != guest_output_height) {
+               if (submission_completed_ < fxaa_source_texture_submission_) {
+@@ -4113,9 +4113,9 @@ bool D3D12CommandProcessor::UpdateBindings(const D3D12Shader* vertex_shader,
+               std::make_pair(sampler_bindless_heap_current_, submission_current_));
+           sampler_bindless_heap_current_ = sampler_heap_new;
+           sampler_bindless_heap_cpu_start_ =
+-              sampler_bindless_heap_current_->GetCPUDescriptorHandleForHeapStart();
++              rex::gpu::d3d12abi::CpuStart(sampler_bindless_heap_current_);
+           sampler_bindless_heap_gpu_start_ =
+-              sampler_bindless_heap_current_->GetGPUDescriptorHandleForHeapStart();
++              rex::gpu::d3d12abi::GpuStart(sampler_bindless_heap_current_);
+           sampler_bindless_heap_allocated_ = 0;
+           // The heap only holds texture cache samplers, so invalidate all of them.
+           texture_cache_bindless_sampler_map_.clear();
+diff --git a/src/gpu/xenos/d3d12/render_target_cache.cpp b/src/gpu/xenos/d3d12/render_target_cache.cpp
+index 2deb8af..c7a76ba 100644
+--- a/src/gpu/xenos/d3d12/render_target_cache.cpp
++++ b/src/gpu/xenos/d3d12/render_target_cache.cpp
+@@ -200,7 +200,7 @@ bool D3D12RenderTargetCache::Initialize() {
+     return false;
+   }
+   edram_buffer_descriptor_heap_start_ =
+-      edram_buffer_descriptor_heap_->GetCPUDescriptorHandleForHeapStart();
++      rex::gpu::d3d12abi::CpuStart(edram_buffer_descriptor_heap_);
+   gpu::d3d12::objects::CreateBufferRawSRV(
+       device,
+       provider.OffsetViewDescriptor(edram_buffer_descriptor_heap_start_,
+@@ -1581,7 +1581,7 @@ std::unique_ptr<RenderTargetCache::RenderTarget> D3D12RenderTargetCache::CreateR
+       key, resource.Get(), std::move(descriptor_draw), std::move(descriptor_load_separate),
+       std::move(descriptor_srv), std::move(descriptor_srv_stencil), resource_state);
+   render_target->SetHostMemoryUsage(
+-      device->GetResourceAllocationInfo(0, 1, &resource_desc).SizeInBytes);
++      rex::gpu::d3d12abi::AllocationInfo(device, 0, 1, &resource_desc).SizeInBytes);
+   return render_target;
+ }
+ 
+diff --git a/src/gpu/xenos/d3d12/shared_memory.cpp b/src/gpu/xenos/d3d12/shared_memory.cpp
+index 74d49c7..1aef415 100644
+--- a/src/gpu/xenos/d3d12/shared_memory.cpp
++++ b/src/gpu/xenos/d3d12/shared_memory.cpp
+@@ -88,7 +88,7 @@ bool D3D12SharedMemory::Initialize() {
+     Shutdown();
+     return false;
+   }
+-  buffer_descriptor_heap_start_ = buffer_descriptor_heap_->GetCPUDescriptorHandleForHeapStart();
++  buffer_descriptor_heap_start_ = rex::gpu::d3d12abi::CpuStart(buffer_descriptor_heap_);
+   gpu::d3d12::objects::CreateBufferRawSRV(
+       device,
+       provider.OffsetViewDescriptor(buffer_descriptor_heap_start_,
+diff --git a/src/gpu/xenos/d3d12/texture_cache.cpp b/src/gpu/xenos/d3d12/texture_cache.cpp
+index 002ab7b..626f28e 100644
+--- a/src/gpu/xenos/d3d12/texture_cache.cpp
++++ b/src/gpu/xenos/d3d12/texture_cache.cpp
+@@ -567,7 +567,7 @@ bool D3D12TextureCache::Initialize() {
+                 "D3D12TextureCache: Failed to create the descriptor heap for null "
+                 "SRVs");
+   }
+-  null_srv_descriptor_heap_start_ = null_srv_descriptor_heap_->GetCPUDescriptorHandleForHeapStart();
++  null_srv_descriptor_heap_start_ = rex::gpu::d3d12abi::CpuStart(null_srv_descriptor_heap_);
+   D3D12_SHADER_RESOURCE_VIEW_DESC null_srv_desc;
+   null_srv_desc.Format = DXGI_FORMAT_R8G8B8A8_UNORM;
+   null_srv_desc.Shader4ComponentMapping = D3D12_ENCODE_SHADER_4_COMPONENT_MAPPING(
+@@ -1331,8 +1331,8 @@ D3D12TextureCache::D3D12Texture::D3D12Texture(D3D12TextureCache& texture_cache,
+       resource_(resource),
+       resource_state_(resource_state) {
+   ID3D12Device* device = texture_cache.command_processor_.GetD3D12Provider().GetDevice();
+-  D3D12_RESOURCE_DESC resource_desc = resource_->GetDesc();
+-  SetHostMemoryUsage(device->GetResourceAllocationInfo(0, 1, &resource_desc).SizeInBytes);
++  D3D12_RESOURCE_DESC resource_desc = rex::gpu::d3d12abi::Desc(resource_);
++  SetHostMemoryUsage(rex::gpu::d3d12abi::AllocationInfo(device, 0, 1, &resource_desc).SizeInBytes);
+ }
+ 
+ D3D12TextureCache::D3D12Texture::~D3D12Texture() {
+diff --git a/src/gpu/xenos/d3d12/texture_cache.h b/src/gpu/xenos/d3d12/texture_cache.h
+index cb35482..abdaa34 100644
+--- a/src/gpu/xenos/d3d12/texture_cache.h
++++ b/src/gpu/xenos/d3d12/texture_cache.h
+@@ -84,7 +84,7 @@ class D3D12TextureCache final : public TextureCache {
+     if (!texture_cache->Initialize()) {
+       return nullptr;
+     }
+-    return std::move(texture_cache);
++    return texture_cache;
+   }
+ 
+   ~D3D12TextureCache();
+@@ -313,7 +313,7 @@ class D3D12TextureCache final : public TextureCache {
+   struct SRVDescriptorCachePage : public rex::MoveOnly {
+    public:
+     explicit SRVDescriptorCachePage(ID3D12DescriptorHeap* heap)
+-        : heap_(heap), heap_start_(heap->GetCPUDescriptorHandleForHeapStart()) {}
++        : heap_(heap), heap_start_(rex::gpu::d3d12abi::CpuStart(heap)) {}
+     SRVDescriptorCachePage(SRVDescriptorCachePage&& page) = default;
+     SRVDescriptorCachePage& operator=(SRVDescriptorCachePage&& page) = default;
+ 
+diff --git a/src/gpu/xenos/host/d3d12/d3d12_api.h b/src/gpu/xenos/host/d3d12/d3d12_api.h
+index 04a106e..d742697 100644
+--- a/src/gpu/xenos/host/d3d12/d3d12_api.h
++++ b/src/gpu/xenos/host/d3d12/d3d12_api.h
+@@ -31,4 +31,78 @@
+ #include <dxcapi.h>
+ #include "DxbcConverter.h"
+ 
++#if defined(__MINGW32__)
++// MinGW-w64 has no __declspec(uuid) behind __uuidof: it looks each interface's ID up in a
++// template the headers specialise (__CRT_UUID_DECL). DirectX-Headers' dxguids.h does that for
++// the Direct3D 12 / DXGI interfaces it declares; the DXC interfaces (vendored dxcapi.h,
++// DxbcConverter.h) get theirs here, with the IDs those headers give.
++#include <dxguids/dxguids.h>
++__CRT_UUID_DECL(IDxcBlob, 0x8ba5fb08, 0x5195, 0x40e2, 0xac, 0x58, 0x0d, 0x98, 0x9c, 0x3a, 0x01, 0x02)
++__CRT_UUID_DECL(IDxcBlobEncoding, 0x7241d424, 0x2646, 0x4191, 0x97, 0xc0, 0x98, 0xe9, 0x6e, 0x42, 0xfc, 0x68)
++__CRT_UUID_DECL(IDxcBlobUtf16, 0xa3f84eab, 0x0faa, 0x497e, 0xa3, 0x9c, 0xee, 0x6e, 0xd6, 0x0b, 0x2d, 0x84)
++__CRT_UUID_DECL(IDxcBlobUtf8, 0x3da636c9, 0xba71, 0x4024, 0xa3, 0x01, 0x30, 0xcb, 0xf1, 0x25, 0x30, 0x5b)
++__CRT_UUID_DECL(IDxcIncludeHandler, 0x7f61fc7d, 0x950d, 0x467f, 0xb3, 0xe3, 0x3c, 0x02, 0xfb, 0x49, 0x18, 0x7c)
++__CRT_UUID_DECL(IDxcLibrary, 0xe5204dc7, 0xd18c, 0x4c3c, 0xbd, 0xfb, 0x85, 0x16, 0x73, 0x98, 0x0f, 0xe7)
++__CRT_UUID_DECL(IDxcOperationResult, 0xcedb484a, 0xd4e9, 0x445a, 0xb9, 0x91, 0xca, 0x21, 0xca, 0x15, 0x7d, 0xc2)
++__CRT_UUID_DECL(IDxcCompiler, 0x8c210bf3, 0x011f, 0x4422, 0x8d, 0x70, 0x6f, 0x9a, 0xcb, 0x8d, 0xb6, 0x17)
++__CRT_UUID_DECL(IDxcCompiler2, 0xa005a9d9, 0xb8bb, 0x4594, 0xb5, 0xc9, 0x0e, 0x63, 0x3b, 0xec, 0x4d, 0x37)
++__CRT_UUID_DECL(IDxcUtils, 0x4605c4cb, 0x2019, 0x492a, 0xad, 0xa4, 0x65, 0xf2, 0x0b, 0xb7, 0xd6, 0x7f)
++__CRT_UUID_DECL(IDxcResult, 0x58346cda, 0xdde7, 0x4497, 0x94, 0x61, 0x6f, 0x87, 0xaf, 0x5e, 0x06, 0x59)
++__CRT_UUID_DECL(IDxcCompiler3, 0x228b4687, 0x5a6a, 0x4730, 0x90, 0x0c, 0x97, 0x02, 0xb2, 0x20, 0x3f, 0x54)
++__CRT_UUID_DECL(IDxcValidator, 0xa6e82bd2, 0x1fd7, 0x4826, 0x98, 0x11, 0x28, 0x57, 0xe7, 0x97, 0xf4, 0x9a)
++__CRT_UUID_DECL(IDxbcConverter, 0x5f956ed5, 0x78d1, 0x4b15, 0x82, 0x47, 0xf7, 0x18, 0x76, 0x14, 0xa0, 0x41)
++#endif
++
+ // clang-format on
++
++// D3D12 methods that return a structure. Microsoft's ABI returns those through a hidden pointer
++// even when they are small; the GNU ABI of MinGW-w64 builds returns small ones in registers. So
++// the D3D12 headers declare them, for MinGW builds, with that pointer as an explicit parameter
++// (RetVal). These helpers call either form; each takes a pointer or a ComPtr.
++namespace rex::gpu::d3d12abi {
++#if defined(_MSC_VER) || !defined(_WIN32)
++inline D3D12_CPU_DESCRIPTOR_HANDLE CpuStart(const auto& heap) {
++  return heap->GetCPUDescriptorHandleForHeapStart();
++}
++inline D3D12_GPU_DESCRIPTOR_HANDLE GpuStart(const auto& heap) {
++  return heap->GetGPUDescriptorHandleForHeapStart();
++}
++inline D3D12_RESOURCE_DESC Desc(const auto& resource) {
++  return resource->GetDesc();
++}
++inline D3D12_RESOURCE_ALLOCATION_INFO AllocationInfo(const auto& device, UINT visible_mask,
++                                                     UINT count, const D3D12_RESOURCE_DESC* descs) {
++  return device->GetResourceAllocationInfo(visible_mask, count, descs);
++}
++inline LUID AdapterLuid(const auto& device) {
++  return device->GetAdapterLuid();
++}
++#else
++inline D3D12_CPU_DESCRIPTOR_HANDLE CpuStart(const auto& heap) {
++  D3D12_CPU_DESCRIPTOR_HANDLE handle;
++  heap->GetCPUDescriptorHandleForHeapStart(&handle);
++  return handle;
++}
++inline D3D12_GPU_DESCRIPTOR_HANDLE GpuStart(const auto& heap) {
++  D3D12_GPU_DESCRIPTOR_HANDLE handle;
++  heap->GetGPUDescriptorHandleForHeapStart(&handle);
++  return handle;
++}
++inline D3D12_RESOURCE_DESC Desc(const auto& resource) {
++  D3D12_RESOURCE_DESC desc;
++  resource->GetDesc(&desc);
++  return desc;
++}
++inline D3D12_RESOURCE_ALLOCATION_INFO AllocationInfo(const auto& device, UINT visible_mask,
++                                                     UINT count, const D3D12_RESOURCE_DESC* descs) {
++  D3D12_RESOURCE_ALLOCATION_INFO info;
++  device->GetResourceAllocationInfo(&info, visible_mask, count, descs);
++  return info;
++}
++inline LUID AdapterLuid(const auto& device) {
++  LUID luid;
++  device->GetAdapterLuid(&luid);
++  return luid;
++}
++#endif
++}  // namespace rex::gpu::d3d12abi
+diff --git a/src/gpu/xenos/host/d3d12/d3d12_cpu_descriptor_pool.h b/src/gpu/xenos/host/d3d12/d3d12_cpu_descriptor_pool.h
+index 2c0adf7..8486508 100644
+--- a/src/gpu/xenos/host/d3d12/d3d12_cpu_descriptor_pool.h
++++ b/src/gpu/xenos/host/d3d12/d3d12_cpu_descriptor_pool.h
+@@ -86,7 +86,7 @@ class D3D12CPUDescriptorPool : public std::enable_shared_from_this<D3D12CPUDescr
+ 
+   D3D12_CPU_DESCRIPTOR_HANDLE GetHandle(size_t index) const {
+     D3D12_CPU_DESCRIPTOR_HANDLE heap_start =
+-        heaps_[index >> heap_size_log2_]->GetCPUDescriptorHandleForHeapStart();
++        rex::gpu::d3d12abi::CpuStart(heaps_[index >> heap_size_log2_]);
+     u32 heap_local_index = static_cast<u32>(index & ((static_cast<u32>(1) << heap_size_log2_) - 1));
+     return provider_.OffsetDescriptor(type_, heap_start, heap_local_index);
+   }
+diff --git a/src/gpu/xenos/host/d3d12/d3d12_descriptor_heap_pool.cpp b/src/gpu/xenos/host/d3d12/d3d12_descriptor_heap_pool.cpp
+index 3fee428..faba75e 100644
+--- a/src/gpu/xenos/host/d3d12/d3d12_descriptor_heap_pool.cpp
++++ b/src/gpu/xenos/host/d3d12/d3d12_descriptor_heap_pool.cpp
+@@ -91,8 +91,8 @@ u64 D3D12DescriptorHeapPool::Request(u64 submission_index, u64 previous_heap_ind
+     }
+     writable_first_ = new Page;
+     writable_first_->heap = new_heap;
+-    writable_first_->cpu_start = new_heap->GetCPUDescriptorHandleForHeapStart();
+-    writable_first_->gpu_start = new_heap->GetGPUDescriptorHandleForHeapStart();
++    writable_first_->cpu_start = rex::gpu::d3d12abi::CpuStart(new_heap);
++    writable_first_->gpu_start = rex::gpu::d3d12abi::GpuStart(new_heap);
+     writable_first_->last_submission_index = submission_index;
+     writable_first_->next = nullptr;
+     writable_last_ = writable_first_;
+diff --git a/src/gpu/xenos/host/d3d12/d3d12_immediate_drawer.cpp b/src/gpu/xenos/host/d3d12/d3d12_immediate_drawer.cpp
+index 86bdceb..3d7415c 100644
+--- a/src/gpu/xenos/host/d3d12/d3d12_immediate_drawer.cpp
++++ b/src/gpu/xenos/host/d3d12/d3d12_immediate_drawer.cpp
+@@ -165,8 +165,8 @@ bool D3D12ImmediateDrawer::Initialize() {
+   if (FAILED(device->CreateDescriptorHeap(&sampler_heap_desc, IID_PPV_ARGS(&sampler_heap_)))) {
+     REXUI_FAIL(false, "D3D12ImmediateDrawer: Failed to create the sampler descriptor heap");
+   }
+-  sampler_heap_cpu_start_ = sampler_heap_->GetCPUDescriptorHandleForHeapStart();
+-  sampler_heap_gpu_start_ = sampler_heap_->GetGPUDescriptorHandleForHeapStart();
++  sampler_heap_cpu_start_ = rex::gpu::d3d12abi::CpuStart(sampler_heap_);
++  sampler_heap_gpu_start_ = rex::gpu::d3d12abi::GpuStart(sampler_heap_);
+   u32 sampler_size = provider_.GetSamplerDescriptorSize();
+   D3D12_SAMPLER_DESC sampler_desc = {.Filter = D3D12_FILTER_MIN_MAG_MIP_POINT,
+                                      .AddressU = D3D12_TEXTURE_ADDRESS_MODE_CLAMP,
+@@ -574,7 +574,7 @@ void D3D12ImmediateDrawer::UploadTextures() {
+   for (const PendingTextureUpload& pending_upload : texture_uploads_pending_) {
+     ID3D12Resource* texture = pending_upload.texture.Get();
+ 
+-    D3D12_RESOURCE_DESC texture_desc = texture->GetDesc();
++    D3D12_RESOURCE_DESC texture_desc = rex::gpu::d3d12abi::Desc(texture);
+     D3D12_TEXTURE_COPY_LOCATION location_source, location_dest;
+     location_source.pResource = pending_upload.buffer.Get();
+     location_source.Type = D3D12_TEXTURE_COPY_TYPE_PLACED_FOOTPRINT;
+diff --git a/src/gpu/xenos/host/d3d12/d3d12_immediate_drawer.h b/src/gpu/xenos/host/d3d12/d3d12_immediate_drawer.h
+index 5315018..1cfaa3c 100644
+--- a/src/gpu/xenos/host/d3d12/d3d12_immediate_drawer.h
++++ b/src/gpu/xenos/host/d3d12/d3d12_immediate_drawer.h
+@@ -35,7 +35,7 @@ class D3D12ImmediateDrawer final : public OverlayDrawer {
+     if (!immediate_drawer->Initialize()) {
+       return nullptr;
+     }
+-    return std::move(immediate_drawer);
++    return immediate_drawer;
+   }
+ 
+   ~D3D12ImmediateDrawer();
+diff --git a/src/gpu/xenos/host/d3d12/d3d12_presenter.cpp b/src/gpu/xenos/host/d3d12/d3d12_presenter.cpp
+index fc546ac..d2cc00a 100644
+--- a/src/gpu/xenos/host/d3d12/d3d12_presenter.cpp
++++ b/src/gpu/xenos/host/d3d12/d3d12_presenter.cpp
+@@ -185,7 +185,7 @@ D3D12Presenter::ConnectOrReconnectPaintingToSurfaceFromUIThread(gpu::Surface& ne
+   ID3D12Device* device = provider_.GetDevice();
+ 
+   D3D12_CPU_DESCRIPTOR_HANDLE rtv_heap_start =
+-      paint_context_.rtv_heap->GetCPUDescriptorHandleForHeapStart();
++      rex::gpu::d3d12abi::CpuStart(paint_context_.rtv_heap);
+   D3D12_RENDER_TARGET_VIEW_DESC rtv_desc;
+   rtv_desc.ViewDimension = D3D12_RTV_DIMENSION_TEXTURE2D;
+   rtv_desc.Texture2D.MipSlice = 0;
+@@ -217,7 +217,7 @@ bool D3D12Presenter::DriverRefreshGuestOutput(
+       guest_output_resources_[mailbox_index];
+   if (guest_output_resource_ref.second) {
+     D3D12_RESOURCE_DESC guest_output_resource_current_desc =
+-        guest_output_resource_ref.second->GetDesc();
++        rex::gpu::d3d12abi::Desc(guest_output_resource_ref.second);
+     if (guest_output_resource_current_desc.Width != frontbuffer_width ||
+         guest_output_resource_current_desc.Height != frontbuffer_height) {
+       guest_output_resource_refresher_submission_tracker_.AwaitSubmissionCompletion(
+@@ -286,7 +286,7 @@ Presenter::PaintResult D3D12Presenter::DriverPaintAndPresent(bool execute_ui_dra
+   ID3D12Device* device = provider_.GetDevice();
+ 
+   D3D12_CPU_DESCRIPTOR_HANDLE rtv_heap_start =
+-      paint_context_.rtv_heap->GetCPUDescriptorHandleForHeapStart();
++      rex::gpu::d3d12abi::CpuStart(paint_context_.rtv_heap);
+   UINT back_buffer_index = paint_context_.swap_chain->GetCurrentBackBufferIndex();
+   D3D12_CPU_DESCRIPTOR_HANDLE back_buffer_rtv = provider_.OffsetRTVDescriptor(
+       rtv_heap_start, PaintContext::kRTVIndexSwapChainBuffer0 + back_buffer_index);
+@@ -322,7 +322,7 @@ Presenter::PaintResult D3D12Presenter::DriverPaintAndPresent(bool execute_ui_dra
+     if (guest_output_flow.has_effect) {
+       ID3D12DescriptorHeap* view_heap = paint_context_.view_heap.Get();
+       D3D12_CPU_DESCRIPTOR_HANDLE view_heap_cpu_start =
+-          view_heap->GetCPUDescriptorHandleForHeapStart();
++          rex::gpu::d3d12abi::CpuStart(view_heap);
+ 
+       size_t guest_output_resource_paint_ref_index = SIZE_MAX;
+       size_t guest_output_resource_paint_ref_new_index = SIZE_MAX;
+@@ -379,7 +379,7 @@ Presenter::PaintResult D3D12Presenter::DriverPaintAndPresent(bool execute_ui_dra
+       command_list->SetDescriptorHeaps(1, &view_heap);
+ 
+       D3D12_GPU_DESCRIPTOR_HANDLE view_heap_gpu_start =
+-          view_heap->GetGPUDescriptorHandleForHeapStart();
++          rex::gpu::d3d12abi::GpuStart(view_heap);
+ 
+       GuestOutputPaintEffect effect = guest_output_flow.effect;
+ 
+@@ -399,7 +399,7 @@ Presenter::PaintResult D3D12Presenter::DriverPaintAndPresent(bool execute_ui_dra
+         back_buffer_bound = true;
+       }
+ 
+-      D3D12_RESOURCE_DESC back_buffer_desc = back_buffer->GetDesc();
++      D3D12_RESOURCE_DESC back_buffer_desc = rex::gpu::d3d12abi::Desc(back_buffer);
+       D3D12_VIEWPORT viewport;
+       viewport.TopLeftX = 0.0f;
+       viewport.TopLeftY = 0.0f;
+@@ -840,7 +840,7 @@ bool D3D12Presenter::InitializeFrameExport() {
+   }
+   fe.fence_handle = fence_handle;
+   fe.release_fence_handle = release_fence_handle;
+-  LUID luid = device->GetAdapterLuid();
++  LUID luid = rex::gpu::d3d12abi::AdapterLuid(device);
+   std::memcpy(fe.adapter_luid, &luid, sizeof(fe.adapter_luid));
+   REXUI_INFO("D3D12Presenter: frame export on");
+   return true;
+diff --git a/src/gpu/xenos/host/d3d12/d3d12_provider.cpp b/src/gpu/xenos/host/d3d12/d3d12_provider.cpp
+index 275bd47..438cb04 100644
+--- a/src/gpu/xenos/host/d3d12/d3d12_provider.cpp
++++ b/src/gpu/xenos/host/d3d12/d3d12_provider.cpp
+@@ -261,7 +261,7 @@ bool D3D12Provider::Initialize(i32 adapter_index_wanted) {
+       if (SUCCEEDED(adapter->GetDesc1(&adapter_desc)) &&
+           std::memcmp(&adapter_desc.AdapterLuid, export_luid, sizeof(export_luid)) == 0 &&
+           SUCCEEDED(pfn_d3d12_create_device_(adapter, D3D_FEATURE_LEVEL_11_0,
+-                                             _uuidof(ID3D12Device), nullptr))) {
++                                             __uuidof(ID3D12Device), nullptr))) {
+         REXGPU_INFO("DXGI adapter {}: the frame export host's GPU", i);
+         break;
+       }
+@@ -275,7 +275,7 @@ bool D3D12Provider::Initialize(i32 adapter_index_wanted) {
+   while (adapter == nullptr && dxgi_factory->EnumAdapters1(adapter_index, &adapter) == S_OK) {
+     DXGI_ADAPTER_DESC1 adapter_desc;
+     if (SUCCEEDED(adapter->GetDesc1(&adapter_desc))) {
+-      if (SUCCEEDED(pfn_d3d12_create_device_(adapter, D3D_FEATURE_LEVEL_11_0, _uuidof(ID3D12Device),
++      if (SUCCEEDED(pfn_d3d12_create_device_(adapter, D3D_FEATURE_LEVEL_11_0, __uuidof(ID3D12Device),
+                                              nullptr))) {
+         if (adapter_index_wanted >= 0) {
+           if (adapter_index == static_cast<u32>(adapter_index_wanted)) {
+diff --git a/src/ppc/dispatch.cpp b/src/ppc/dispatch.cpp
+index 70fb93d..933bef1 100644
+--- a/src/ppc/dispatch.cpp
++++ b/src/ppc/dispatch.cpp
+@@ -47,7 +47,13 @@ void LongJump(u32 address, int value) {
+   auto& buffers = JumpBuffers();
+   const auto it = buffers.find(address);
+   if (it != buffers.end()) {
++#if defined(__MINGW32__)
++    // MinGW-w64's jmp_buf holds 16-byte aligned elements, and the map's node keeps that
++    // alignment; clang can't see it through the iterator and warns (-Walign-mismatch)
++    std::longjmp(static_cast<_JBTYPE*>(__builtin_assume_aligned(&it->second[0], 16)), value);
++#else
+     std::longjmp(it->second, value);
++#endif
+   }
+   std::abort();
+ }
+diff --git a/thirdparty/CMakeLists.txt b/thirdparty/CMakeLists.txt
+index e90cd21..fd0269f 100644
+--- a/thirdparty/CMakeLists.txt
++++ b/thirdparty/CMakeLists.txt
+@@ -130,6 +130,12 @@ add_library(
+ target_include_directories(
+   excrypt PUBLIC $<BUILD_INTERFACE:${EXCRYPT_DIR}> $<INSTALL_INTERFACE:${CMAKE_INSTALL_INCLUDEDIR}>
+ )
++if (MINGW)
++  # MinGW-w64's stdlib.h declares _byteswap_ulong / _byteswap_uint64, which excrypt.h maps to
++  # clang builtins for every compiler but MSVC: read stdlib.h first, so the declarations come
++  # before the macros
++  target_compile_options(excrypt PRIVATE -include stdlib.h)
++endif ()
+ set_source_files_properties(
+   ${EXCRYPT_DIR}/excrypt_bn_key.cpp ${EXCRYPT_DIR}/excrypt_bn_mod.cpp
+   ${EXCRYPT_DIR}/excrypt_bn_pkcs1.cpp ${EXCRYPT_DIR}/excrypt_mem.cpp
+@@ -439,6 +445,13 @@ set(FFMPEG_COMMON_DEFINES HAVE_AV_CONFIG_H _USE_MATH_DEFINES # For M_PI/etc
+ # Platform-specific include paths for atomics
+ if (WIN32)
+   set(FFMPEG_ATOMICS_INCLUDE "${FFMPEG_DIR}/compat/atomics/win32")
++  if (MINGW)
++    # The Windows config (HAVE_LIBC_MSVCRT) makes libavutil/internal.h read MSVC's crtversion.h,
++    # which MinGW-w64 doesn't have; the C runtime both use is the UCRT (version 14)
++    file(WRITE "${CMAKE_CURRENT_BINARY_DIR}/ffmpeg-mingw/crtversion.h"
++         "#pragma once\n#define _VC_CRT_MAJOR_VERSION 14\n")
++    list(APPEND FFMPEG_ATOMICS_INCLUDE "${CMAKE_CURRENT_BINARY_DIR}/ffmpeg-mingw")
++  endif ()
+ else ()
+   set(FFMPEG_ATOMICS_INCLUDE "${FFMPEG_DIR}/compat/atomics/gcc")
+ endif ()
+-- 
+2.56.0.windows.4
+

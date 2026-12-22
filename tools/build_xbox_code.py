@@ -29,11 +29,14 @@ What it builds with:
     ReXGlue's SDK (bin/ with its DLLs and codegen tool, include/, lib/), cores/xbox/xboxrecomp/ the
     patched xboxrecomp source (a development checkout: RECOMP_REXSDK_PREFIX and the toolkit
     tools/fetch_cores.py fetched);
-  - Microsoft's C++ libraries, headers and Windows SDK, and the CMake and Ninja that come with
-    them, from an installed Visual Studio or its free Build Tools ("Desktop development with C++",
-    found with vswhere). The recompiled C++ uses the C++ standard library ReXGlue was built
-    with (Microsoft's), and none of these may be shipped with the program, so they can't be in
-    the kit. Without them the build stops with a message saying so.
+  - Windows: nothing installed. The cores' code is built for x86_64-w64-mingw32 (cmake/llvm-mingw-
+    toolchain.cmake) against what the kit ships: tools/mingw (the MinGW-w64 headers and import
+    libraries, LLVM's libc++ / libunwind, DirectX-Headers), compiler-rt's builtins in the kit's
+    clang folder, llvm-ar, and tools/cmake and tools/ninja (tools/fetch_toolchain.py
+    stage_mingw_kit). ReXGlue's SDK in the kit was built the same way by the release, so the C++
+    library matches. The library uses the C runtime Windows carries (the UCRT). A development
+    checkout uses the toolchain cache's sysroot (tools/fetch_toolchain.py --mingw) and a CMake and
+    Ninja on the PATH (or RECOMP_CMAKE / RECOMP_NINJA).
   - Linux (Xbox 360 games only; the original Xbox isn't built on Linux yet): the system's own C++
     library and headers (Debian/Ubuntu package g++), CMake and Ninja, found on the PATH. The kit
     has the same clang and lld, ReXGlue's SDK (cores/x360/sdk/: lib/ with its .so files, bin/rexglue,
@@ -67,13 +70,10 @@ import time
 
 TOOLS = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(TOOLS)
-VSWHERE = os.path.join(os.environ.get('ProgramFiles(x86)', r'C:\Program Files (x86)'),
-                       'Microsoft Visual Studio', 'Installer', 'vswhere.exe')
 WINDOWS = os.name == 'nt'
 EXE = '.exe' if WINDOWS else ''
-NO_VS = ('Xbox and Xbox 360 games are built with Microsoft\'s C++ libraries, which this program can\'t '
-         'bring with it: install Visual Studio or its free Build Tools with "Desktop development with '
-         'C++" (it includes the C++ CMake tools), then build again')
+NO_KIT = ('This program\'s build kit is incomplete (it brings everything Xbox and Xbox 360 games are '
+          'built with: tools/mingw, tools/cmake, tools/ninja): update or reinstall the program, then build again')
 NO_LINUX_TOOLS = ('Xbox 360 games are built with your system\'s C++ library, CMake and Ninja, which this program '
                   'can\'t bring with it: install them (Debian / Ubuntu: sudo apt install g++ cmake ninja-build; '
                   'Fedora: sudo dnf install gcc-c++ cmake ninja-build), then build again')
@@ -109,47 +109,44 @@ def is_external(game):
 
 
 # ---------------------------------------------------------------- the tools
-def find_vs():
-    """The newest Visual Studio / Build Tools with the x64 C++ tools: its folder, or None."""
-    if os.environ.get('RECOMP_VS_DIR'):
-        return os.environ['RECOMP_VS_DIR']
-    if not os.path.exists(VSWHERE):
-        return None
-    r = subprocess.run([VSWHERE, '-latest', '-products', '*', '-version', '[17.0,',
-                        '-requires', 'Microsoft.VisualStudio.Component.VC.Tools.x86.x64',
-                        '-property', 'installationPath'], capture_output=True, text=True)
-    found = [l.strip() for l in r.stdout.splitlines() if l.strip()]
-    return found[0] if found else None
-
-
-def vs_environment(vs):
-    """The environment of the x64 developer prompt (vcvars64.bat): INCLUDE, LIB, PATH with
-    Microsoft's tools. None when it can't be read."""
-    bat = os.path.join(vs, 'VC', 'Auxiliary', 'Build', 'vcvars64.bat')
-    if not os.path.exists(bat):
-        return None
-    r = subprocess.run(f'"{bat}" >nul 2>&1 && set', shell=True, capture_output=True, text=True,
-                       encoding='utf-8', errors='replace')
-    env = {}
-    for line in r.stdout.splitlines():
-        k, sep, v = line.partition('=')
-        if sep and k:
-            env[k] = v
-    return env if 'INCLUDE' in env and 'LIB' in env else None
-
-
-def find_in_vs(vs, env, name):
-    """cmake.exe / ninja.exe: RECOMP_CMAKE / RECOMP_NINJA, else the ones Visual Studio's C++
-    CMake tools bring, else the developer prompt's PATH."""
+def find_windows_tool(name):
+    """cmake.exe / ninja.exe: RECOMP_CMAKE / RECOMP_NINJA, else the kit's (tools/cmake/bin,
+    tools/ninja), else one on the PATH (a development checkout)."""
     override = os.environ.get('RECOMP_' + name.upper())
     if override:
         return override
-    base = os.path.join(vs, 'Common7', 'IDE', 'CommonExtensions', 'Microsoft', 'CMake')
-    p = os.path.join(base, 'CMake', 'bin', 'cmake.exe') if name == 'cmake' else os.path.join(base, 'Ninja', 'ninja.exe')
-    if os.path.exists(p):
-        return p
-    return shutil.which(name, path=env.get('PATH') or env.get('Path'))
+    kit = os.path.join(ROOT, 'tools', 'cmake', 'bin', 'cmake.exe') if name == 'cmake' else \
+        os.path.join(ROOT, 'tools', 'ninja', 'ninja.exe')
+    if os.path.exists(kit):
+        return kit
+    return shutil.which(name)
 
+
+def find_mingw():
+    """The MinGW-w64 sysroot the cores build against (cmake/llvm-mingw-toolchain.cmake's
+    RECOMP_MINGW_DIR): the kit's tools/mingw, else RECOMP_MINGW_DIR, else the toolchain cache's
+    (tools/fetch_toolchain.py --mingw). None when there is none."""
+    have = lambda d: d and os.path.isdir(os.path.join(d, 'include', 'c++', 'v1'))
+    kit = os.path.join(ROOT, 'tools', 'mingw')
+    if have(kit):
+        return kit
+    if have(os.environ.get('RECOMP_MINGW_DIR')):
+        return os.environ['RECOMP_MINGW_DIR']
+    sys.path.insert(0, TOOLS)
+    import fetch_toolchain
+    dev = fetch_toolchain.mingw_dir(fetch_toolchain.default_cache())
+    return dev if have(dev) else None
+
+
+def clean_windows_env():
+    """This process's environment without a Visual Studio developer prompt's settings (INCLUDE,
+    LIB, ...), which would add Microsoft's headers and libraries to the MinGW build."""
+    env = dict(os.environ)
+    for k in ('INCLUDE', 'LIB', 'LIBPATH', 'EXTERNAL_INCLUDE', 'CL', '_CL_', 'LINK', '_LINK_', 'CC', 'CXX',
+              'CFLAGS', 'CXXFLAGS', 'LDFLAGS'):
+        for key in [x for x in env if x.upper() == k]:
+            del env[key]
+    return env
 
 def find_llvm():
     """The folder with clang.exe and lld-link.exe: the kit's, else the developer one."""
@@ -173,13 +170,17 @@ def compiler_names(llvm, work):
     A developer's LLVM folder (tools/fetch_toolchain.py --developer) has every name already.
     Linux: clang and clang++ (the kit has bin/clang and bin/ld.lld; clang finds the ld.lld
     next to itself for -fuse-ld=lld).
+    Windows (the MinGW build, cmake/llvm-mingw-toolchain.cmake): clang, clang++, ld.lld (lld's
+    GNU-style linker: the kit's lld-link.exe is the same program), llvm-ar and llvm-ranlib (one
+    program too), in <work>/llvm/bin, the layout the toolchain file expects (RECOMP_LLVM_DIR).
     Returns (folder, flags for clang / clang++, flags for clang-cl)."""
-    names = (('clang', 'clang'), ('clang++', 'clang'), ('clang-cl', 'clang'), ('lld-link', 'lld-link')) if WINDOWS else \
+    names = (('clang', 'clang'), ('clang++', 'clang'), ('ld.lld', 'lld-link'), ('llvm-ar', 'llvm-ar'),
+             ('llvm-ranlib', 'llvm-ar')) if WINDOWS else \
             (('clang', 'clang'), ('clang++', 'clang'), ('ld.lld', 'ld.lld'))
     if all(os.path.exists(os.path.join(llvm, n + EXE)) for n, _ in names) and \
             not os.path.exists(os.path.join(ROOT, 'tools', 'llvm', 'bin', 'clang' + EXE)):
         return llvm, [], []
-    out = os.path.join(work, 'llvm-bin')
+    out = os.path.join(work, 'llvm', 'bin') if WINDOWS else os.path.join(work, 'llvm-bin')
     os.makedirs(out, exist_ok=True)
     for name, src in names:
         src = os.path.join(llvm, src + EXE)
@@ -283,13 +284,39 @@ def fresh_build_dir(bld, src, compiler, toolchain=None):
     """The build folder of an earlier build is reused (only what changed is compiled again)
     unless CMake can't take it any more: made for another compiler path (the kit moved, or the
     compilers' names moved into the work folder) or for another source or build folder (the
-    whole hub folder was moved: it is portable). Then it goes, and the build starts afresh."""
+    whole hub folder was moved: it is portable), or (toolchain: the CMake toolchain file, whose
+    flags CMake takes only when it sets a folder up) with another version of the toolchain file
+    (an update changed it). Then it goes, and the build starts afresh."""
     cache = os.path.join(bld, 'CMakeCache.txt')
+    mark = os.path.join(bld, 'recomparch-toolchain.sha256')
+    want_tc = ''
+    if toolchain and os.path.isfile(toolchain):
+        with open(toolchain, 'rb') as f:
+            want_tc = hashlib.sha256(f.read()).hexdigest()
     if not os.path.exists(cache):
+        if want_tc:
+            os.makedirs(bld, exist_ok=True)
+            with open(mark, 'w', encoding='utf-8') as f:
+                f.write(want_tc + '\n')
         return
+    if want_tc:
+        # (a folder set up before the mark existed, with the same toolchain file path (below),
+        # gets the mark and is kept: a phone's stopped build goes on)
+        if not os.path.exists(mark):
+            with open(mark, 'w', encoding='utf-8') as f:
+                f.write(want_tc + '\n')
+        with open(mark, encoding='utf-8') as f:
+            have_tc = f.read().strip()
+        if have_tc != want_tc:
+            print(f'build_xbox_code: {bld} was set up with another toolchain file: building afresh', flush=True)
+            shutil.rmtree(bld, ignore_errors=True)
+            os.makedirs(bld, exist_ok=True)
+            with open(mark, 'w', encoding='utf-8') as f:
+                f.write(want_tc + '\n')
+            return
     want = {'CMAKE_HOME_DIRECTORY': src, 'CMAKE_CACHEFILE_DIR': bld}
-    # (Android: the NDK's toolchain file names the compiler, which then isn't in the cache: the
-    # toolchain file is compared instead)
+    # (with a toolchain file, which names the compiler (Android's NDK: then it isn't in the cache;
+    # Windows: the MinGW-w64 one), the toolchain file's path is compared instead)
     want.update({'CMAKE_TOOLCHAIN_FILE': toolchain} if toolchain else {'CMAKE_C_COMPILER': compiler})
     have = {}
     with open(cache, encoding='utf-8', errors='replace') as f:
@@ -302,6 +329,10 @@ def fresh_build_dir(bld, src, compiler, toolchain=None):
     if stale:
         print(f'build_xbox_code: {bld} was set up for another {", ".join(stale)}: building afresh', flush=True)
         shutil.rmtree(bld, ignore_errors=True)
+        if want_tc:
+            os.makedirs(bld, exist_ok=True)
+            with open(mark, 'w', encoding='utf-8') as f:
+                f.write(want_tc + '\n')
 
 
 CONFIGURED = 'recomparch-configure.json'   # <build folder>/: the configure command that set it up
@@ -382,7 +413,6 @@ def main(argv=None):
     android = android_cores.is_android()
     if android:
         # the Android app (batch 12 stage 3): everything from the APK (tools/android_cores.py)
-        vs = None
         env = android_cores.environment(ROOT, os.environ)
         missing = android_cores.prepare(ROOT)
         llvm = android_cores.program('llvm')
@@ -390,15 +420,14 @@ def main(argv=None):
                  'llvm': llvm, 'codegen': android_cores.program('rexglue'),
                  'ReXGlue SDK': find_rexglue_sdk(), 'NDK sysroot': android_cores.toolchain_root(ROOT)}
     elif WINDOWS:
-        vs = find_vs()
-        env = vs_environment(vs) if vs else None
+        # everything from the kit (see the top): nothing installed, no Visual Studio
+        env = clean_windows_env()
         llvm = find_llvm()
-        tools = {'Visual Studio': vs, 'cmake': env and find_in_vs(vs, env, 'cmake'),
-                 'ninja': env and find_in_vs(vs, env, 'ninja'), 'llvm': llvm,
+        tools = {'cmake': find_windows_tool('cmake'), 'ninja': find_windows_tool('ninja'),
+                 'MinGW-w64 sysroot': find_mingw(), 'llvm': llvm,
                  'ReXGlue SDK': find_rexglue_sdk(), 'xboxrecomp': find_xboxrecomp()}
     else:
-        # Linux: no Visual Studio; the system's C++ library, CMake and Ninja (NO_LINUX_TOOLS)
-        vs = None
+        # Linux: the system's C++ library, CMake and Ninja (NO_LINUX_TOOLS)
         env = dict(os.environ)
         llvm = find_llvm()
         tools = {'cmake': shutil.which('cmake'), 'ninja': shutil.which('ninja'),
@@ -413,7 +442,7 @@ def main(argv=None):
             return 0 if not missing else 1
         if not WINDOWS:
             return 0 if all(tools.values()) else 1
-        return 0 if vs and env and tools['cmake'] and tools['ninja'] and llvm else 1
+        return 0 if tools['cmake'] and tools['ninja'] and tools['MinGW-w64 sysroot'] and llvm else 1
     if not a.game or not a.out:
         ap.error('--game and --out are needed')
     recipe, recipe_dir = find_recipe(a.game)
@@ -448,10 +477,9 @@ def main(argv=None):
             return b.fail("this app's build kit is incomplete for Xbox 360 games (an APK without the Xbox 360 "
                           'build kit?): missing ' + '; '.join(missing))
     elif WINDOWS:
-        if not vs or not env:
-            return b.fail(NO_VS + (f' (found {vs}, but its developer prompt could not be read)' if vs else ''))
-        if not tools['cmake'] or not tools['ninja']:
-            return b.fail(NO_VS + f' (found {vs} without its C++ CMake tools: add "C++ CMake tools for Windows" in the Visual Studio Installer)')
+        missing = [k for k in ('cmake', 'ninja', 'MinGW-w64 sysroot') if not tools[k]]
+        if missing:
+            return b.fail(NO_KIT + f' (missing: {", ".join(missing)})')
     elif sys.platform.startswith('linux'):
         if not x360:
             return b.fail("the original Xbox isn't built on Linux yet (only Xbox 360 games are)")
@@ -490,13 +518,29 @@ def main(argv=None):
     # Android and Windows: <program's name>/)
     built_dir = os.path.join(work, f'{console}-out', app if WINDOWS or android else app + '_family')
     built = os.path.join(built_dir, f'recomparch_{console}' + ('.dll' if WINDOWS else '.so'))
-    print(f'build_xbox_code: {recipe["title"]} ({release["name"]}, {release["id"]}) with {vs or ("the NDK sysroot of the kit" if android else "the system C++ library")}, clang from {llvm}, '
+    print(f'build_xbox_code: {recipe["title"]} ({release["name"]}, {release["id"]}) with '
+          f'{tools.get("MinGW-w64 sysroot") or ("the NDK sysroot of the kit" if android else "the system C++ library")}, '
+          f'clang from {llvm}, '
           f'{jobs} jobs; work folder {work}', flush=True)
 
     fwd = lambda p: p.replace('\\', '/')
     common = ['-G', 'Ninja', f'-DCMAKE_MAKE_PROGRAM={fwd(ninja)}', '-DCMAKE_BUILD_TYPE=Release',
               '-DRECOMP_CORE_PLAYER_BUILD=ON', f'-DRECOMP_GAMES={a.game}',
               f'-DRECOMP_GAME_INSTALL_DIR={fwd(install)}']
+    mingw = []
+    toolchain = None
+    if WINDOWS:
+        # the MinGW-w64 build (cmake/llvm-mingw-toolchain.cmake): the kit's clang under the names
+        # it needs in <work>/llvm/bin (compiler_names), clang's resource folder in the kit
+        res = sorted(glob.glob(os.path.join(llvm, '..', 'lib', 'clang', '*')))
+        toolchain = os.path.join(src, '..', '..', 'cmake', 'llvm-mingw-toolchain.cmake')
+        if not os.path.exists(toolchain):
+            return b.fail(NO_KIT + ' (missing: cmake/llvm-mingw-toolchain.cmake)')
+        toolchain = os.path.abspath(toolchain)
+        mingw = [f'-DCMAKE_TOOLCHAIN_FILE={fwd(toolchain)}',
+                 f'-DRECOMP_LLVM_DIR={fwd(os.path.dirname(bins))}',
+                 f'-DRECOMP_MINGW_DIR={fwd(tools["MinGW-w64 sysroot"])}'] + (
+                 [f'-DRECOMP_CLANG_RESOURCE_DIR={fwd(os.path.abspath(res[-1]))}'] if res else [])
     if x360:
         sdk = tools['ReXGlue SDK']
         if not sdk:
@@ -504,21 +548,24 @@ def main(argv=None):
         b.steps = 2
         bld = os.path.join(work, 'x360-build')
         fresh_build_dir(bld, src, os.path.join(bins, 'clang' + EXE),
-                        android_cores.toolchain_file(ROOT).replace('\\', '/') if android else None)
+                        android_cores.toolchain_file(ROOT).replace('\\', '/') if android else toolchain)
         if android:
             # the NDK's toolchain file (clang, lld, the sysroot, its flags) as the PC's cross build
             # uses it, ReXGlue's codegen tool built for Android (tools/android_cores.py)
-            configure = [cmake, '-S', src, '-B', bld] + common + android_cores.cmake_args(ROOT) + [
-                f'-DREXSDK_PREFIX={fwd(sdk)}', f'-DRECOMP_X360_OUT_DIR={fwd(os.path.join(work, "x360-out"))}']
+            tool_args = android_cores.cmake_args(ROOT)
+        elif WINDOWS:
+            # (ReXGlue's release flags, -march=x86-64-v2, as its SDK in the kit was built)
+            tool_args = mingw + ['-DRECOMP_MINGW_FLAGS=-march=x86-64-v2']
         else:
-            configure = [cmake, '-S', src, '-B', bld] + common + [
+            tool_args = [
                 f'-DCMAKE_C_COMPILER={fwd(os.path.join(bins, "clang" + EXE))}',
                 f'-DCMAKE_CXX_COMPILER={fwd(os.path.join(bins, "clang++" + EXE))}',
                 '-DCMAKE_C_FLAGS=' + ' '.join(['-march=x86-64-v2'] + gnu_flags),
                 '-DCMAKE_CXX_FLAGS=' + ' '.join(['-march=x86-64-v2'] + gnu_flags),
                 '-DCMAKE_EXE_LINKER_FLAGS=-fuse-ld=lld', '-DCMAKE_SHARED_LINKER_FLAGS=-fuse-ld=lld',
-                '-DCMAKE_MODULE_LINKER_FLAGS=-fuse-ld=lld',
-                f'-DREXSDK_PREFIX={fwd(sdk)}', f'-DRECOMP_X360_OUT_DIR={fwd(os.path.join(work, "x360-out"))}']
+                '-DCMAKE_MODULE_LINKER_FLAGS=-fuse-ld=lld']
+        configure = [cmake, '-S', src, '-B', bld] + common + tool_args + [
+            f'-DREXSDK_PREFIX={fwd(sdk)}', f'-DRECOMP_X360_OUT_DIR={fwd(os.path.join(work, "x360-out"))}']
         if not WINDOWS and not android:
             # (ReXGlue looks for ld.lld for its Linux links: the kit's) and the library's run
             # path to the SDK's .so files, relative to where the hub will have it (games/<Name>/
@@ -567,12 +614,8 @@ def main(argv=None):
         if not b.run(gen, {**os.environ, 'PYTHONUTF8': '1', 'PYTHONIOENCODING': 'utf-8'}, "Reading the game's code"):
             return b.fail('reading the game\'s code failed (see the log)')
         bld = os.path.join(work, 'xbox-build')
-        fresh_build_dir(bld, src, os.path.join(bins, 'clang-cl.exe'))
-        cl = fwd(os.path.join(bins, 'clang-cl.exe'))
-        configure = [cmake, '-S', src, '-B', bld] + common + [
-            f'-DCMAKE_C_COMPILER={cl}', f'-DCMAKE_CXX_COMPILER={cl}'] + (
-            [f'-DCMAKE_C_FLAGS_INIT={" ".join(cl_flags)}', f'-DCMAKE_CXX_FLAGS_INIT={" ".join(cl_flags)}'] if cl_flags else []) + [
-            f'-DCMAKE_LINKER={fwd(os.path.join(bins, "lld-link.exe"))}',
+        fresh_build_dir(bld, src, os.path.join(bins, 'clang.exe'), toolchain)
+        configure = [cmake, '-S', src, '-B', bld] + common + mingw + [
             f'-DXBOXRECOMP_DIR={fwd(toolkit)}', f'-DRECOMP_XBOX_GEN_ROOT={fwd(gen_root)}',
             f'-DRECOMP_XBOX_OUT_DIR={fwd(os.path.join(work, "xbox-out"))}']
         b.step = 2

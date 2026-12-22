@@ -31,6 +31,12 @@ Usage:
       [--platform windows|linux]
   python tools/fetch_toolchain.py --developer [--cache ...] [--platform windows|linux]
   python tools/fetch_toolchain.py --print-developer-dir [--cache ...] [--platform ...]
+  python tools/fetch_toolchain.py --mingw [--cache ...]          (Windows, after --developer)
+  python tools/fetch_toolchain.py --print-mingw-dir [--cache ...]
+
+--mingw: what the Xbox and Xbox 360 cores build with on Windows without Visual Studio (see
+MINGW_FILES below; cmake/llvm-mingw-toolchain.cmake). The Windows build kit gets the same, with
+CMake and Ninja (stage_mingw_kit, from tools/stage_build_kit.py --cores-build).
 
 The cache defaults to $RECOMP_TOOLCHAIN_CACHE when set (several checkouts can share one
 download), else build/toolchain-cache in this checkout.
@@ -141,7 +147,9 @@ DEV_TOOLS = {   # program: (other names, required on windows, required on linux)
     'lld': (('lld-link', 'ld.lld'), True, True),
     'llvm-ar': (('llvm-ranlib', 'llvm-lib', 'llvm-dlltool'), True, True),
     'llvm-mt': ((), True, False),          # the Windows manifest tool (CMAKE_MT)
-    'llvm-rc': ((), False, False),         # resource compilers (the build uses the SDK's rc.exe)
+    # resource compilers (the program's build uses the SDK's rc.exe; llvm-windres, llvm-rc's GNU
+    # form, the cores' MinGW build: cmake/llvm-mingw-toolchain.cmake)
+    'llvm-rc': (('llvm-windres',), False, False),
     'llvm-cvtres': ((), False, False),
     'clang-scan-deps': ((), True, True),   # CMake's C++20 module scan
     'llvm-nm': ((), False, False),
@@ -151,6 +159,39 @@ DEV_TOOLS = {   # program: (other names, required on windows, required on linux)
     'llvm-symbolizer': (('llvm-addr2line',), False, False),   # sanitizer stack traces
 }
 DEV_MARK = 'fetched-from.txt'   # written last: the folder is complete (archive name and SHA-256)
+
+# ---- the Xbox / Xbox 360 build kit on Windows: nothing for the player to install ----
+# The cores' code is C++ against ReXGlue's SDK and xboxrecomp, which needs a C++ standard library,
+# a C runtime, Windows headers and import libraries. Microsoft's (the MSVC STL's runtime side, the
+# UCRT headers, the Windows SDK) may not be shipped, so the cores are built for x86_64-w64-mingw32
+# instead, with the pinned clang (cmake/llvm-mingw-toolchain.cmake) and these, all of which may be:
+#   llvm-mingw   the MinGW-w64 headers, start-up code and import libraries (ZPL-2.1 / public domain
+#                / MIT-style), LLVM's libc++, libc++abi, libunwind and compiler-rt's builtins
+#                (Apache-2.0 WITH LLVM-exception), from the llvm-mingw release built on this LLVM
+#                (its clang is not used: one compiler everywhere)
+#   DirectX-Headers  Microsoft's current Direct3D 12 / DXGI headers (MIT; MinGW-w64's lag behind)
+#   CMake, Ninja     the build tools the cores' CMake projects need (BSD-3-Clause; Apache-2.0)
+# The programs built this way use the C runtime Windows carries itself (the UCRT, Windows 10+).
+LLVM_MINGW = '20261202'      # llvm-mingw's release built on LLVM 23.1.7 (LLVM_VERSION)
+DXH_VERSION = '1.721.2'
+CMAKE_VERSION = '4.5.2'
+NINJA_VERSION = '1.13.2'
+MINGW_FILES = {   # name: (url, sha256, file name in the cache)
+    'llvm-mingw': (f'https://github.com/mstorsjo/llvm-mingw/releases/download/{LLVM_MINGW}/'
+                   f'llvm-mingw-{LLVM_MINGW}-ucrt-x86_64.zip',
+                   '89853ceeae5863c9e69b13576d0da910b586aff5b250a3a4c2951cd71b497158', None),
+    'directx-headers': (f'https://github.com/microsoft/DirectX-Headers/archive/refs/tags/v{DXH_VERSION}.tar.gz',
+                        'b736c311057f2b426eb465d4e7867da4eb4e76d69be27f45bfa359189f97c0b0',
+                        f'DirectX-Headers-{DXH_VERSION}.tar.gz'),
+    'cmake': (f'https://github.com/Kitware/CMake/releases/download/v{CMAKE_VERSION}/'
+              f'cmake-{CMAKE_VERSION}-windows-x86_64.zip',
+              '146cb18047db605762c0ac1297fc52236d6d03ac0b866a40bbd680534d96d01d', None),
+    'ninja': (f'https://github.com/ninja-build/ninja/releases/download/v{NINJA_VERSION}/ninja-win.zip',
+              '07fc8261b42b20e71d1720b39068c2e14ffcee6396b76fb7a795fb460b78dc65', f'ninja-{NINJA_VERSION}-win.zip'),
+}
+MINGW_TRIPLE = 'x86_64-w64-mingw32'
+BUILTINS = 'libclang_rt.builtins-x86_64.a'   # compiler-rt's builtins for the target
+MINGW_MARK = 'fetched-from.txt'
 
 
 @contextlib.contextmanager
@@ -280,10 +321,11 @@ def sha256(path):
     return h.hexdigest()
 
 
-def fetch(url, want, cache):
-    """The file at url, from the cache or downloaded; checked against its SHA-256."""
+def fetch(url, want, cache, name=None):
+    """The file at url, from the cache or downloaded; checked against its SHA-256. name: its
+    file name in the cache (default: the URL's last part)."""
     os.makedirs(cache, exist_ok=True)
-    path = os.path.join(cache, urllib.parse.unquote(url.rsplit('/', 1)[1]))
+    path = os.path.join(cache, name or urllib.parse.unquote(url.rsplit('/', 1)[1]))
     if not os.path.exists(path):
         print(f'downloading {url}', flush=True)
         tmp = path + '.part'
@@ -296,6 +338,233 @@ def fetch(url, want, cache):
     if not want:
         print(f'note: {os.path.basename(path)} is not pinned yet; its SHA-256 is {got}')
     return path
+
+
+MINGW_LICENSES = {   # licences of the Windows build kit's tools that their archives don't carry
+    'ninja-LICENSE.txt': (f'https://raw.githubusercontent.com/ninja-build/ninja/v{NINJA_VERSION}/COPYING',
+                          'eb7e9ab9690124c5c9f42bdc81383d886a3dede26345b6ed15bbad7caf81f7ea'),
+}
+MINGW_README = f"""The Xbox and Xbox 360 games' code is built on this PC with these (tools/build_xbox_code.py),
+so nothing has to be installed. They are separate programs and files the build uses, not part of
+{{app}} itself, and none of Microsoft's C++ libraries or SDKs are among them.
+
+tools/mingw: the MinGW-w64 headers, start-up code and import libraries, and LLVM's libc++, libc++abi,
+  libunwind and compiler-rt builtins (in tools/llvm/lib/clang), for the x86_64-w64-mingw32 target, from
+  llvm-mingw {LLVM_MINGW} (https://github.com/mstorsjo/llvm-mingw/releases/tag/{LLVM_MINGW}), unchanged;
+  only the 64-bit Windows parts are kept. Licences: mingw-w64/ (Zope Public License 2.1, public
+  domain and MIT-style parts), llvm-mingw-LICENSE.txt (Apache-2.0 WITH LLVM-exception: libc++,
+  libunwind, compiler-rt).
+tools/mingw/directx: Microsoft's DirectX-Headers {DXH_VERSION} (https://github.com/microsoft/DirectX-Headers),
+  include/directx and include/dxguids, unchanged. Licence: DirectX-Headers-LICENSE.txt (MIT).
+tools/cmake: CMake {CMAKE_VERSION} (https://cmake.org), its program and modules, unchanged. Licence:
+  cmake/ (BSD-3-Clause, with the licences of the libraries it contains).
+tools/ninja: Ninja {NINJA_VERSION} (https://ninja-build.org), unchanged. Licence: ninja-LICENSE.txt (Apache-2.0).
+tools/llvm/bin/llvm-ar.exe: LLVM's archiver, from the same LLVM release as clang (Apache-2.0 WITH
+  LLVM-exception).
+
+The games' libraries built with them use the C runtime Windows itself carries (the Universal C
+Runtime of Windows 10 and later).
+"""
+
+
+def mingw_dir(cache):
+    """Where the MinGW-w64 sysroot of this pin goes (--mingw): changing a pin moves it."""
+    return os.path.join(os.path.abspath(cache), f'mingw-{LLVM_MINGW}-dxh{DXH_VERSION}')
+
+
+def _mingw_stamp():
+    return ''.join(f'{n} {MINGW_FILES[n][0]} {MINGW_FILES[n][1]}\n' for n in ('llvm-mingw', 'directx-headers'))
+
+
+def extract_mingw(cache):
+    """The MinGW-w64 sysroot (cmake/llvm-mingw-toolchain.cmake's RECOMP_MINGW_DIR) in the cache,
+    from llvm-mingw's release and DirectX-Headers:
+      include/                      MinGW-w64's headers, libc++'s in include/c++/v1
+      x86_64-w64-mingw32/lib/       start-up code, import libraries, libc++ / libunwind
+      directx/                      DirectX-Headers' include/directx, and dxguids/
+      clang-rt/                     compiler-rt's builtins (BUILTINS) for clang's resource folder
+      licenses/                     their licences
+    Unpacked into <folder>.part and renamed when complete; a complete folder of the same pins is
+    kept. Returns the folder."""
+    out = mingw_dir(cache)
+    mark = os.path.join(out, MINGW_MARK)
+    stamp = _mingw_stamp()
+    if os.path.exists(mark) and open(mark, encoding='utf-8').read() == stamp:
+        return out
+    if os.path.exists(out):
+        sys.exit(f'fetch_toolchain: {out} exists but is not complete: move it away and run again')
+    tmp = out + '.part'
+    if os.path.exists(tmp):
+        sys.exit(f'fetch_toolchain: {tmp} is left from an interrupted run: move it away and run again')
+    url, want, name = MINGW_FILES['llvm-mingw']
+    archive = fetch(url, want, cache, name)
+    lib = f'{MINGW_TRIPLE}/lib/'
+    builtins = f'lib/clang/{LLVM_MAJOR}/lib/windows/{BUILTINS}'
+    copying = f'{MINGW_TRIPLE}/share/mingw32/'
+    n = 0
+    with zipfile.ZipFile(archive) as z:
+        for info in z.infolist():
+            if info.is_dir() or '/' not in info.filename:
+                continue
+            rel = info.filename.split('/', 1)[1]   # after the top folder
+            if rel.startswith(('include/', lib)):
+                target = rel
+            elif rel == builtins:
+                target = f'clang-rt/{BUILTINS}'
+            elif rel.startswith(copying) and os.path.basename(rel).startswith('COPYING'):
+                target = f'licenses/mingw-w64/{os.path.basename(rel)}'
+            elif rel == 'LICENSE.TXT':
+                target = 'licenses/llvm-mingw-LICENSE.txt'
+            else:
+                continue
+            dst = os.path.join(tmp, *target.split('/'))
+            os.makedirs(os.path.dirname(dst), exist_ok=True)
+            with z.open(info) as src, open(dst, 'wb') as f:
+                shutil.copyfileobj(src, f, 1 << 20)
+            n += 1
+    if not os.path.exists(os.path.join(tmp, 'clang-rt', BUILTINS)) or \
+            not os.path.isdir(os.path.join(tmp, 'include', 'c++', 'v1')):
+        sys.exit(f'fetch_toolchain: {os.path.basename(archive)} lacks compiler-rt\'s builtins or libc++\'s headers')
+    url, want, name = MINGW_FILES['directx-headers']
+    top = f'DirectX-Headers-{DXH_VERSION}/'
+    with tarfile.open(fetch(url, want, cache, name), 'r:gz') as t:
+        for m in t:
+            if not m.isfile() or not m.name.startswith(top):
+                continue
+            rel = m.name[len(top):]
+            if rel.startswith('include/directx/'):
+                target = 'directx/' + rel[len('include/directx/'):]
+            elif rel.startswith('include/dxguids/'):
+                target = 'directx/dxguids/' + rel[len('include/dxguids/'):]
+            elif rel == 'LICENSE':
+                target = 'licenses/DirectX-Headers-LICENSE.txt'
+            else:
+                continue
+            dst = os.path.join(tmp, *target.split('/'))
+            os.makedirs(os.path.dirname(dst), exist_ok=True)
+            with t.extractfile(m) as src, open(dst, 'wb') as f:
+                shutil.copyfileobj(src, f, 1 << 20)
+            n += 1
+    if not os.path.exists(os.path.join(tmp, 'directx', 'd3d12.h')):
+        sys.exit('fetch_toolchain: DirectX-Headers lacks include/directx/d3d12.h')
+    with open(os.path.join(tmp, MINGW_MARK), 'w', encoding='utf-8', newline='\n') as f:
+        f.write(stamp)
+    os.replace(tmp, out)
+    print(f'MinGW-w64 sysroot (llvm-mingw {LLVM_MINGW}, DirectX-Headers {DXH_VERSION}): {n} files in {out}')
+    return out
+
+
+def add_mingw_to_llvm(llvm, mingw):
+    """What the pinned LLVM folder llvm (bin/, lib/clang/<major>/) needs for MinGW builds that its
+    release doesn't have: compiler-rt's builtins for x86_64-w64-mingw32 in clang's resource
+    folder (clang looks for them only there), and llvm-windres (llvm-rc by its GNU name; resource
+    scripts in the SDK's build) where llvm-rc is. Only adds files."""
+    res = os.path.join(llvm, 'lib', 'clang', LLVM_MAJOR, 'lib', 'windows')
+    dst = os.path.join(res, BUILTINS)
+    src = os.path.join(mingw, 'clang-rt', BUILTINS)
+    if not os.path.exists(dst) or sha256(dst) != sha256(src):
+        os.makedirs(res, exist_ok=True)
+        shutil.copy2(src, dst)
+    rc = os.path.join(llvm, 'bin', 'llvm-rc.exe')
+    windres = os.path.join(llvm, 'bin', 'llvm-windres.exe')
+    if os.path.exists(rc) and not os.path.exists(windres):
+        try:
+            os.link(rc, windres)
+        except OSError:
+            shutil.copy2(rc, windres)
+
+
+def developer_mingw(cache):
+    """--mingw: the sysroot in the cache, and the developer LLVM folder made ready for it."""
+    if sys.platform != 'win32':
+        sys.exit('fetch_toolchain: --mingw is for Windows (the Xbox cores\' MinGW-w64 build)')
+    out = extract_mingw(cache)
+    dev = developer_dir(cache, 'windows')
+    if not os.path.exists(os.path.join(dev, DEV_MARK)):
+        sys.exit(f'fetch_toolchain: the pinned LLVM is not in {dev}: run with --developer first')
+    add_mingw_to_llvm(dev, out)
+    return out
+
+
+def stage_mingw_kit(dest, cache, app='the program'):
+    """The Windows build kit's part for the Xbox cores (tools/stage_build_kit.py --cores-build):
+    tools/mingw (the sysroot), the builtins and llvm-ar in tools/llvm, tools/cmake and tools/ninja,
+    and their licences. Run after (or before) main()'s --dest: it only adds files. Returns the
+    number of files."""
+    mingw = extract_mingw(cache)
+    tools = os.path.join(dest, 'tools')
+    lic = os.path.join(dest, 'licenses')
+    n = 0
+    for root, dirs, files in os.walk(mingw):
+        rel_root = os.path.relpath(root, mingw)
+        if rel_root == 'licenses' or rel_root.startswith('licenses' + os.sep):
+            continue
+        for f in files:
+            if f == MINGW_MARK and rel_root == '.':
+                continue
+            src = os.path.join(root, f)
+            dst = os.path.join(tools, 'mingw', os.path.relpath(src, mingw))
+            os.makedirs(os.path.dirname(dst), exist_ok=True)
+            shutil.copy2(src, dst)
+            n += 1
+    for root, dirs, files in os.walk(os.path.join(mingw, 'licenses')):
+        for f in files:
+            src = os.path.join(root, f)
+            dst = os.path.join(lic, os.path.relpath(src, os.path.join(mingw, 'licenses')))
+            os.makedirs(os.path.dirname(dst), exist_ok=True)
+            shutil.copy2(src, dst)
+    # builtins into the kit's clang resource folder; llvm-ar from the pinned release
+    llvm_kit = os.path.join(tools, 'llvm')
+    res = os.path.join(llvm_kit, 'lib', 'clang', LLVM_MAJOR, 'lib', 'windows')
+    os.makedirs(res, exist_ok=True)
+    shutil.copy2(os.path.join(mingw, 'clang-rt', BUILTINS), os.path.join(res, BUILTINS))
+    url, want = FILES['windows']['llvm']
+    with open_release(fetch(url, want, cache)) as t:
+        for m in t:
+            rel = m.name.split('/', 1)[1] if '/' in m.name else m.name
+            if m.isfile() and rel == 'bin/llvm-ar.exe':
+                os.makedirs(os.path.join(llvm_kit, 'bin'), exist_ok=True)
+                with t.extractfile(m) as src, open(os.path.join(llvm_kit, 'bin', 'llvm-ar.exe'), 'wb') as f:
+                    shutil.copyfileobj(src, f, 1 << 20)
+                n += 1
+                break
+        else:
+            sys.exit('fetch_toolchain: the LLVM release lacks bin/llvm-ar.exe')
+    # CMake: its program, its modules and its licences (no GUI, ctest, cpack, manual or editor files)
+    url, want, name = MINGW_FILES['cmake']
+    top = f'cmake-{CMAKE_VERSION}-windows-x86_64/'
+    share = f'share/cmake-{CMAKE_VERSION.rsplit(".", 1)[0]}/'
+    with zipfile.ZipFile(fetch(url, want, cache, name)) as z:
+        for info in z.infolist():
+            if info.is_dir() or not info.filename.startswith(top):
+                continue
+            rel = info.filename[len(top):]
+            # (share/cmake-<v>/Help: the reference pages behind cmake --help-*, 2470 files the
+            # build never reads)
+            if rel == 'bin/cmake.exe' or (rel.startswith(share) and not rel.startswith(share + 'Help/')):
+                dst = os.path.join(tools, 'cmake', *rel.split('/'))
+            elif rel.startswith('doc/cmake/') and not rel.startswith('doc/cmake/html/') and not rel.endswith(('.qch', '.html')):
+                dst = os.path.join(lic, 'cmake', *rel[len('doc/cmake/'):].split('/'))
+            else:
+                continue
+            os.makedirs(os.path.dirname(dst), exist_ok=True)
+            with z.open(info) as src, open(dst, 'wb') as f:
+                shutil.copyfileobj(src, f, 1 << 20)
+            n += 1
+    if not os.path.exists(os.path.join(tools, 'cmake', 'bin', 'cmake.exe')):
+        sys.exit('fetch_toolchain: the CMake release lacks bin/cmake.exe')
+    url, want, name = MINGW_FILES['ninja']
+    with zipfile.ZipFile(fetch(url, want, cache, name)) as z:
+        os.makedirs(os.path.join(tools, 'ninja'), exist_ok=True)
+        with z.open('ninja.exe') as src, open(os.path.join(tools, 'ninja', 'ninja.exe'), 'wb') as f:
+            shutil.copyfileobj(src, f, 1 << 20)
+        n += 1
+    for lname, (url, want) in MINGW_LICENSES.items():
+        shutil.copyfile(fetch(url, want, os.path.join(cache, 'licenses', lname)), os.path.join(lic, lname))
+    with open(os.path.join(lic, 'README-build-kit.txt'), 'w', encoding='utf-8', newline='\n') as f:
+        f.write(MINGW_README.format(app=app))
+    print(f'Xbox cores\' Windows build kit (MinGW-w64, CMake, Ninja): {n} files in {tools}')
+    return n
 
 
 def extract_llvm(archive, dest, platform):
@@ -410,7 +679,18 @@ def main():
     ap.add_argument('--platform', choices=sorted(FILES),
                     help='default: windows for the build kit, this computer for --developer')
     ap.add_argument('--app', default='the program', help='its name, for licenses/README-tools.txt')
+    ap.add_argument('--mingw', action='store_true',
+                    help="Windows: the MinGW-w64 sysroot the Xbox cores build with (llvm-mingw + DirectX-Headers) "
+                         "into the cache's mingw-<pins> folder, and compiler-rt's builtins and llvm-windres into "
+                         "the --developer LLVM folder (run --developer first); prints the folder")
+    ap.add_argument('--print-mingw-dir', action='store_true', help='print where --mingw puts it and stop')
     a = ap.parse_args()
+    if a.print_mingw_dir:
+        print(mingw_dir(a.cache))
+        return
+    if a.mingw:
+        print(developer_mingw(a.cache))
+        return
     if a.developer or a.print_developer_dir:
         platform = a.platform or host_platform()
         out = developer_dir(a.cache, platform)

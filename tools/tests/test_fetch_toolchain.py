@@ -163,5 +163,94 @@ class StageBuildKitTest(unittest.TestCase):
             self.assertFalse(f.startswith(('generated/', 'game/', 'out/', 'build/', 'tools/tests/')), f)
 
 
+class MingwKitTest(unittest.TestCase):
+    """The Xbox cores' Windows build kit (no Visual Studio): what is kept from llvm-mingw's release,
+    DirectX-Headers, CMake, Ninja and LLVM, and where it goes, from stand-in archives in the cache."""
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.cache = os.path.join(self.tmp.name, 'cache')
+        self.dest = os.path.join(self.tmp.name, 'app')
+        os.makedirs(self.cache)
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def zip(self, name, files):
+        path = os.path.join(self.cache, name)
+        with zipfile.ZipFile(path, 'w') as z:
+            for n in files:
+                z.writestr(n, n)
+        return name
+
+    def tar(self, name, files, mode):
+        path = os.path.join(self.cache, name)
+        with tarfile.open(path, mode) as t:
+            for n in files:
+                data = n.encode()
+                info = tarfile.TarInfo(n)
+                info.size = len(data)
+                t.addfile(info, io.BytesIO(data))
+        return name
+
+    @unittest.skipIf(sys.version_info < (3, 14), 'needs compression.zstd')
+    def test_kit_layout(self):
+        from unittest import mock
+        top = f'llvm-mingw-{ft.LLVM_MINGW}-ucrt-x86_64/'
+        mingw = self.zip('mingw.zip', [
+            top + 'include/windows.h', top + 'include/c++/v1/vector',
+            top + 'x86_64-w64-mingw32/lib/libc++.a', top + 'x86_64-w64-mingw32/lib/libkernel32.a',
+            top + 'x86_64-w64-mingw32/bin/libc++.dll',                     # (not kept: linked statically)
+            top + 'x86_64-w64-mingw32/share/mingw32/COPYING.MinGW-w64.txt',
+            top + 'aarch64-w64-mingw32/lib/libc++.a',                      # (other targets: not kept)
+            top + f'lib/clang/{ft.LLVM_MAJOR}/lib/windows/{ft.BUILTINS}',
+            top + 'bin/clang.exe',                                         # (llvm-mingw's clang: not used)
+            top + 'LICENSE.TXT'])
+        dxh = f'DirectX-Headers-{ft.DXH_VERSION}/'
+        dx = self.tar('dxh.tar.gz', [dxh + 'include/directx/d3d12.h', dxh + 'include/dxguids/dxguids.h',
+                                     dxh + 'LICENSE', dxh + 'src/dxguids.cpp'], 'w:gz')
+        ctop = f'cmake-{ft.CMAKE_VERSION}-windows-x86_64/'
+        share = f'share/cmake-{ft.CMAKE_VERSION.rsplit(".", 1)[0]}/'
+        cm = self.zip('cmake.zip', [ctop + 'bin/cmake.exe', ctop + 'bin/cmake-gui.exe', ctop + share + 'Modules/X.cmake',
+                                    ctop + share + 'Help/manual/cmake.1.rst',
+                                    ctop + 'doc/cmake/LICENSE.rst', ctop + 'doc/cmake/html/index.html',
+                                    ctop + 'doc/cmake/CMake.qch'])
+        nj = self.zip('ninja.zip', ['ninja.exe'])
+        llvm = self.tar('llvm.tar.zst', ['clang+llvm-x/bin/llvm-ar.exe', 'clang+llvm-x/bin/clang.exe'], 'w:zst')
+        files = {'llvm-mingw': ('u1', None, mingw), 'directx-headers': ('u2', None, dx),
+                 'cmake': ('u3', None, cm), 'ninja': ('u4', None, nj)}
+        with mock.patch.dict(ft.MINGW_FILES, files), mock.patch.dict(ft.MINGW_LICENSES, clear=True), \
+                mock.patch.dict(ft.FILES['windows'], {'llvm': ('https://x/llvm.tar.zst', None)}):
+            ft.stage_mingw_kit(self.dest, self.cache)
+            # a second run keeps the complete sysroot in the cache (and stages again)
+            ft.stage_mingw_kit(self.dest, self.cache)
+        has = lambda *p: os.path.exists(os.path.join(self.dest, *p))
+        self.assertTrue(has('tools', 'mingw', 'include', 'c++', 'v1', 'vector'))
+        self.assertTrue(has('tools', 'mingw', 'x86_64-w64-mingw32', 'lib', 'libc++.a'))
+        self.assertTrue(has('tools', 'mingw', 'directx', 'd3d12.h'))
+        self.assertTrue(has('tools', 'mingw', 'directx', 'dxguids', 'dxguids.h'))
+        self.assertTrue(has('tools', 'llvm', 'lib', 'clang', ft.LLVM_MAJOR, 'lib', 'windows', ft.BUILTINS))
+        self.assertTrue(has('tools', 'llvm', 'bin', 'llvm-ar.exe'))
+        self.assertTrue(has('tools', 'cmake', 'bin', 'cmake.exe'))
+        self.assertTrue(has('tools', 'cmake', *share.split('/'), 'Modules', 'X.cmake'))
+        self.assertTrue(has('tools', 'ninja', 'ninja.exe'))
+        for lic in (('mingw-w64', 'COPYING.MinGW-w64.txt'), ('llvm-mingw-LICENSE.txt',),
+                    ('DirectX-Headers-LICENSE.txt',), ('cmake', 'LICENSE.rst'), ('README-build-kit.txt',)):
+            self.assertTrue(has('licenses', *lic), lic)
+        for gone in (('tools', 'mingw', 'x86_64-w64-mingw32', 'bin'), ('tools', 'mingw', 'aarch64-w64-mingw32'),
+                     ('tools', 'mingw', 'bin'), ('tools', 'cmake', 'bin', 'cmake-gui.exe'),
+                     ('tools', 'cmake', *share.split('/'), 'Help'),
+                     ('licenses', 'cmake', 'html'), ('licenses', 'cmake', 'CMake.qch'),
+                     ('tools', 'mingw', 'licenses'), ('tools', 'mingw', ft.MINGW_MARK)):
+            self.assertFalse(has(*gone), gone)
+
+    def test_mingw_folder_names_its_pins(self):
+        d = os.path.basename(ft.mingw_dir(self.cache))
+        self.assertIn(ft.LLVM_MINGW, d)
+        self.assertIn(ft.DXH_VERSION, d)
+        for name, (url, sha, _) in ft.MINGW_FILES.items():
+            self.assertTrue(url.startswith('https://'), name)
+            self.assertRegex(sha, '^[0-9a-f]{64}$', name)
+
+
 if __name__ == '__main__':
     unittest.main()
