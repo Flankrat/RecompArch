@@ -31,6 +31,15 @@ class Piece:
 RELOC_FIELD = {'hi': 0xFFFF, 'lo': 0xFFFF, '16': 0xFFFF, '26': 0x3FFFFFF, '32': 0xFFFFFFFF}
 
 
+def fields_of(insn):
+    """The kinds of relocation the instruction can have."""
+    if insn.flow in ('jump', 'call'):
+        return ('26',)
+    if insn.op == 'lui':
+        return ('hi',)
+    return ('lo', '16') if insn.row.form in ('t,s,imm', 't,s,uimm') or insn.mem else ()
+
+
 def reloc_value(kind, target):
     """What the loader writes into the field."""
     if kind == 'hi':
@@ -45,6 +54,14 @@ def goes_always(insn):
     write for a near jump (beq zero, zero; bgez zero)."""
     return insn.flow in ('jump', 'jump_reg') or (insn.flow == 'branch' and not insn.writes and not insn.reads
                                                  and insn.op in ('beq', 'bgez', 'blez'))
+
+
+def has_stray_bits(insn):
+    """A `jr` or `jalr` no compiler writes: to register 0, or with bits set in fields it doesn't have. The
+    processor runs it all the same; where the finder only guesses, it says "this is data"."""
+    if insn.op == 'jr':
+        return insn.rs == 0 or insn.word & 0x001FFFC0 != 0
+    return insn.op == 'jalr' and (insn.rs == 0 or insn.word & 0x001F07C0 != 0)
 
 
 class Block:
@@ -129,6 +146,8 @@ class Program:
             i = None if w is None or addr in self.imports else isa.decode(w, self.variant, addr)
             if i and self.moves and i.flow in ('jump', 'call') and addr not in self.relocs:
                 i = None   # a jump to a fixed address out of code that moves: the interpreter's
+            if i and addr in self.relocs and self.relocs[addr][0] not in fields_of(i):
+                i = None   # the loader changes something this instruction doesn't have: data
             self._insns[addr] = i
         return self._insns[addr]
 
@@ -316,6 +335,8 @@ class Program:
             if a in seen or self.insn(a) is None:
                 continue
             b = seen[a] = self._block(a)
+            if not b.insns or any(has_stray_bits(i) for i in b.insns):
+                return False
             before += len(b.insns)
             if b.kind != 'next':
                 before = 0
@@ -354,8 +375,9 @@ class Program:
         for w in sorted(set(words)):
             k = bisect.bisect_right(starts, w) - 1
             if k >= 0 and starts[k] in open_ended:
-                if self._sound(w):
-                    self._inside.setdefault(starts[k], set()).add(w)
+                inside = self._inside.setdefault(starts[k], set())
+                if w not in inside and self._sound(w):   # (each word once: that is what makes find() end)
+                    inside.add(w)
                     grown.add(starts[k])
             elif self._looks_like_start(w):
                 found.add(w)

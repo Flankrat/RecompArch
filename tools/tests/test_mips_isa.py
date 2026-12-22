@@ -93,6 +93,19 @@ class Flow(unittest.TestCase):
             self.assertEqual([f.start for f in p.functions], [0x80010000])
             self.assertLess(read, 30 * len(words))
 
+    def test_a_jump_in_a_jump_s_slot_is_no_start(self):
+        # a function with a switch whose table isn't known; data points at a jump that has another one in its slot
+        # (from a real program: finding its code never ended)
+        words = [0x8FA20010, 0, 0x00400008, 0, 0x08004000, 0x08004000, 0, 0x80010010]
+        p = program(words)
+        self.assertEqual([(f.start, sorted(f.blocks)) for f in p.functions], [(0x80010000, [0x80010000])])
+
+    def test_pointers_that_read_as_jr_are_data(self):
+        # 0010F308 reads as `jr zero` with stray bits: a table of such words behind a return, and a pointer to it
+        for word, starts in ((0x0010F308, 1), (0x00400008, 2)):
+            p = program([0x03E00008, 0, word, 0, 0x80010008])
+            self.assertEqual(len(p.functions), starts, hex(word))
+
     def test_a_branch_that_always_goes_is_a_jump(self):
         # b over data to a return; then a function without a stack frame that only a pointer in data leads to
         # (its shape is from real PlayStation 2 programs: b, slot, padding, function)

@@ -11,6 +11,7 @@
 #include "../../cpu/game_dll.h"
 #include "../../log.h"
 #include "../platform.h"
+#include "test_window.h"
 
 #include <algorithm>
 #include <atomic>
@@ -95,14 +96,14 @@ static void SetFullscreen(HWND hwnd, bool on)
         GetMonitorInfoW(MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST), &mi);
         const RECT& m = mi.rcMonitor;
         SetWindowLongW(hwnd, GWL_STYLE, WS_POPUP | WS_VISIBLE);
-        SetWindowPos(hwnd, HWND_TOP, m.left, m.top, m.right - m.left, m.bottom - m.top, SWP_FRAMECHANGED);
+        SetWindowPos(hwnd, HWND_TOP, m.left, m.top, m.right - m.left, m.bottom - m.top, SWP_FRAMECHANGED | TestWindow_PosFlags());
     }
     else
     {
         // frame back on, at the remembered place and size, and brought to the top of the Z order
         const RECT& r = s_windowedRect;
         SetWindowLongW(hwnd, GWL_STYLE, WS_OVERLAPPEDWINDOW | WS_VISIBLE);
-        SetWindowPos(hwnd, HWND_TOP, r.left, r.top, r.right - r.left, r.bottom - r.top, SWP_FRAMECHANGED);
+        SetWindowPos(hwnd, HWND_TOP, r.left, r.top, r.right - r.left, r.bottom - r.top, SWP_FRAMECHANGED | TestWindow_PosFlags());
     }
 }
 
@@ -179,14 +180,19 @@ static LRESULT CALLBACK WindowProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
         // made hidden for the hub (a tool window that is never shown): now a window of its own,
         // framed, at the size asked for, in the middle of the screen, and fullscreen if set
         extern int g_windowCreateW, g_windowCreateH;
-        SetWindowLongW(hwnd, GWL_EXSTYLE, 0);
+        SetWindowLongW(hwnd, GWL_EXSTYLE, (LONG)TestWindow_ExStyle());
         SetWindowLongW(hwnd, GWL_STYLE, WS_OVERLAPPEDWINDOW);
         RECT r{ 0, 0, g_windowCreateW, g_windowCreateH };
         AdjustWindowRect(&r, WS_OVERLAPPEDWINDOW, FALSE);   // (client size -> size with the frame)
         int w = r.right - r.left, h = r.bottom - r.top;
         int x = std::max(0, (GetSystemMetrics(SM_CXSCREEN) - w) / 2), y = std::max(0, (GetSystemMetrics(SM_CYSCREEN) - h) / 2);
-        SetWindowPos(hwnd, HWND_TOP, x, y, w, h, SWP_FRAMECHANGED);
-        if (!g_hiddenRun) ShowWindow(hwnd, SW_SHOW);
+        if (TestWindow_On()) TestWindow_Place(w, h, x, y);   // (a test run: the second monitor, no focus)
+        SetWindowPos(hwnd, HWND_TOP, x, y, w, h, SWP_FRAMECHANGED | TestWindow_PosFlags());
+        if (!g_hiddenRun)
+        {
+            if (TestWindow_On()) TestWindow_Show(hwnd);
+            else ShowWindow(hwnd, SW_SHOW);
+        }
         if (g_config.fullscreen) SetFullscreen(hwnd, true);
         ApplyOnTop(hwnd);
         s_resized = true;
@@ -286,10 +292,15 @@ static void RunWindowMessageLoop(WindowThreadParams* p)
     }
     else
     {
+        // (a test run, RECOMP_TEST_WINDOW: made hidden on the second monitor, then shown without the focus)
+        const int w = rect.right - rect.left, h = rect.bottom - rect.top;
+        int x = CW_USEDEFAULT, y = CW_USEDEFAULT;
+        if (TestWindow_On()) TestWindow_Place(w, h, x, y);
         // (a hidden run, config.h g_hiddenRun: never shown; the game still draws into it)
-        s_hwnd = CreateWindowW(AppInfo::kNameW, title.c_str(), WS_OVERLAPPEDWINDOW | (g_hiddenRun ? 0 : WS_VISIBLE),
-                               CW_USEDEFAULT, CW_USEDEFAULT, rect.right - rect.left, rect.bottom - rect.top, nullptr,
-                               nullptr, wc.hInstance, nullptr);
+        s_hwnd = CreateWindowExW(TestWindow_ExStyle(), AppInfo::kNameW, title.c_str(),
+                                 WS_OVERLAPPEDWINDOW | (g_hiddenRun || TestWindow_On() ? 0 : WS_VISIBLE), x, y, w, h, nullptr,
+                                 nullptr, wc.hInstance, nullptr);
+        if (s_hwnd && TestWindow_On() && !g_hiddenRun) TestWindow_Show(s_hwnd);
         if (s_hwnd && p->fullscreen) SetFullscreen(s_hwnd, true);
     }
     if (s_hwnd)

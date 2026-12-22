@@ -153,8 +153,8 @@ class CheckTest(unittest.TestCase):
     def test_unchanged_with_the_same_stamp(self):
         self.write(self.out, 'library')
         self.write(self.out + '.stamp', 'kit-1\n')
-        self.assertEqual(self.run_check('--check'), (0, "ok unchanged The game's library was built with this "
-                                                        "program's build kit: nothing to build\n"))
+        self.assertEqual(self.run_check('--check'), (0, "ok unchanged This update doesn't change the game's "
+                                                        "code: nothing to build\n"))
         self.assertEqual(self.run_check('--if-changed')[0], 0)
 
     def test_changed_with_another_stamp_or_none(self):

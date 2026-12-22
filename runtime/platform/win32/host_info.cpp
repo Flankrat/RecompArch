@@ -59,18 +59,84 @@ bool Platform_ProcessAlive(uint32_t pid)
     return alive;
 }
 
+// The stack of a thread that ran out of it is all in use: 256 MiB for a game's thread, too much to keep
+// or send. The dump then leaves its middle out, and has the two ends: where it stopped (what it was
+// doing, again and again) and where it began (who started it).
+struct LongStack
+{
+    ULONG64 from = 0, to = 0;   // left out
+    bool told = false;
+};
+constexpr ULONG64 kLongStack = 1u << 20, kStackInner = 512u << 10, kStackOuter = 64u << 10;
+
+static BOOL CALLBACK OnMiniDump(void* param, MINIDUMP_CALLBACK_INPUT* in, MINIDUMP_CALLBACK_OUTPUT* out)
+{
+    LongStack& s = *(LongStack*)param;
+    switch (in->CallbackType)
+    {
+    // (not ThreadCallback's ThreadWriteStack: cleared or not, the faulting thread's stack is written)
+    case RemoveMemoryCallback:
+        if (s.told) return FALSE;         // (nothing more to leave out)
+        s.told = true;
+        out->MemoryBase = s.from;
+        out->MemorySize = (ULONG)(s.to - s.from);
+        return TRUE;
+    case MemoryCallback:                  // (nothing to add)
+    case CancelCallback: return FALSE;    // (don't ask again)
+    default: return TRUE;                 // (threads, modules: all of them, as without a callback)
+    }
+}
+
+// Whether the faulting thread's stack is that long; fills in what to leave out
+static bool IsLongStack(const EXCEPTION_POINTERS* ep, LongStack& s)
+{
+    const ULONG64 sp = ep && ep->ContextRecord ? ep->ContextRecord->Rsp : 0;
+    MEMORY_BASIC_INFORMATION m{};
+    if (!sp || !VirtualQuery((void*)sp, &m, sizeof(m)) || m.State != MEM_COMMIT) return false;
+    const ULONG64 end = (ULONG64)m.BaseAddress + m.RegionSize;   // (the used part is one piece, up to the stack's start)
+    if (end - sp <= kLongStack || end - sp > 0xFFFFFFFFull) return false;
+    s.from = (sp & ~0xFFFull) + kStackInner;
+    s.to = end - kStackOuter;
+    return true;
+}
+
+// Such a thread's entry still names its whole stack, at no place in the file: it gets the end that is
+// there (the part the stack pointer is in), so that whoever reads the dump finds the stack
+static void PointAtInnerStack(HANDLE file, DWORD thread, ULONG64 sp)
+{
+    HANDLE map = CreateFileMappingW(file, nullptr, PAGE_READWRITE, 0, 0, nullptr);
+    void* view = map ? MapViewOfFile(map, FILE_MAP_WRITE, 0, 0, 0) : nullptr;
+    void *threads = nullptr, *memory = nullptr;
+    if (view && MiniDumpReadDumpStream(view, ThreadListStream, nullptr, &threads, nullptr) &&
+        MiniDumpReadDumpStream(view, MemoryListStream, nullptr, &memory, nullptr))
+    {
+        auto* list = (MINIDUMP_THREAD_LIST*)threads;
+        const auto* ranges = (const MINIDUMP_MEMORY_LIST*)memory;
+        for (ULONG i = 0; i < list->NumberOfThreads; i++)
+            for (ULONG k = 0; list->Threads[i].ThreadId == thread && k < ranges->NumberOfMemoryRanges; k++)
+                if (const auto& r = ranges->MemoryRanges[k]; sp >= r.StartOfMemoryRange && sp - r.StartOfMemoryRange < r.Memory.DataSize)
+                    list->Threads[i].Stack = r;
+    }
+    if (view) UnmapViewOfFile(view);
+    if (map) CloseHandle(map);
+}
+
 // A small minidump: the threads' stacks and registers, the loaded modules and the exception,
 // no heap or other memory (which would hold the game's data). Opens in Visual Studio/WinDbg
 // with the program's .pdb.
 bool Platform_WriteMiniDump(const std::filesystem::path& path, void* exceptionInfo)
 {
-    HANDLE f = CreateFileW(path.c_str(), GENERIC_WRITE, 0, nullptr, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
+    HANDLE f = CreateFileW(path.c_str(), GENERIC_READ | GENERIC_WRITE, 0, nullptr, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
     if (f == INVALID_HANDLE_VALUE) return false;
     // the report runs on a thread of its own: the dump names the one that faulted
     MINIDUMP_EXCEPTION_INFORMATION mei{ g_crashThreadId ? g_crashThreadId : GetCurrentThreadId(), (EXCEPTION_POINTERS*)exceptionInfo, FALSE };
+    LongStack parts;
+    const bool longStack = IsLongStack((EXCEPTION_POINTERS*)exceptionInfo, parts);
+    MINIDUMP_CALLBACK_INFORMATION callback{ OnMiniDump, &parts };
     BOOL ok = MiniDumpWriteDump(GetCurrentProcess(), GetCurrentProcessId(), f,
                                 (MINIDUMP_TYPE)(MiniDumpNormal | MiniDumpWithThreadInfo | MiniDumpWithUnloadedModules),
-                                exceptionInfo ? &mei : nullptr, nullptr, nullptr);
+                                exceptionInfo ? &mei : nullptr, nullptr, longStack ? &callback : nullptr);
+    if (ok && longStack) PointAtInnerStack(f, mei.ThreadId, ((EXCEPTION_POINTERS*)exceptionInfo)->ContextRecord->Rsp);
     CloseHandle(f);
     return ok;
 }
