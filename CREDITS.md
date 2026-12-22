@@ -291,6 +291,21 @@ The launcher's reader of Xbox and Xbox 360 discs (runtime/install/xbox_disc.cpp:
 file system, XEX2 and XBE headers for the title ID) is written for RecompArch from public
 descriptions of those formats.
 
+### PlayStation Vita (first stage: reading files and decoding; no game runs yet)
+
+- **[Vita3K](https://github.com/Vita3K/Vita3K)** by the Vita3K team (GPL-2.0-or-later, used here under
+  GPL-3.0-or-later): the reference for the PlayStation Vita. Ported files keep its header.
+
+  | RecompArch | From Vita3K (commit 187b09e) | How |
+  |---|---|---|
+  | `tools/vita/relocations.py` | `vita3k/kernel/src/relocation.cpp` | ported to Python, adapted |
+
+- [UVLoader](https://github.com/yifanlu/UVLoader) by Yifan Lu (Apache-2.0): two of the cases in that file (writing
+  addresses into Thumb instructions) come from it by way of Vita3K.
+
+- [vita-toolchain](https://github.com/vitasdk/vita-toolchain) by the VitaSDK contributors (MIT): the layout of the
+  Vita's program files (`src/self.h`, `src/sce-elf-defs.h`), read as documentation; no code from it is used.
+
 ## Game patches (recipes)
 
 - **[Slippi](https://slippi.gg)**: Melee's game options are Slippi's Gecko codes, from
