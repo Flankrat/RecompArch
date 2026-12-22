@@ -32,7 +32,6 @@ mednafen/state.c
 mednafen/general.c
 mednafen/error.c
 pgxp/pgxp_cpu.c
-pgxp/pgxp_cpu_dispatch.c
 pgxp/pgxp_gpu.c
 pgxp/pgxp_gte.c
 pgxp/pgxp_main.c

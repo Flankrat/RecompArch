@@ -38,7 +38,9 @@ enum { V0 = 2, A0 = 4, A1, A2, A3, S0 = 16, K0 = 26, GP = 28, SP, FP, RA };
 enum { STATUS = 12, CAUSE = 13, EPC = 14 };
 #define REG(n) (s->r[n])
 #define BACK 0x80001000u        /* where a handler we called returns to */
-#define INTERRUPT_STACK 0x800085C8u
+/* The stack handlers run on: just under the end of the 64 KB that belong to the system. Our own choice, as is
+ * the first random number below; neither is a value of the console's ROM. */
+#define INTERRUPT_STACK 0x8000FF00u
 /* What lies at the system's entries: a branch to itself. The core's interpreter may run an instruction or two
  * further than asked (those behind a load cost nothing); so it can't run past an entry before we look. */
 #define STAY 0x1000FFFFu
@@ -208,16 +210,19 @@ static void print(MipsState* s, uint32_t format)
 static uint32_t heap_take(MipsState* s, uint32_t size)
 {
     uint32_t c = sys.heap, want = (size + 3) & ~3u;
-    if (!size || !sys.heap) return 0;
+    if (!size || !sys.heap || size > s->ram_mask) return 0;
     while (c < sys.heap_end)
     {
+        const uint32_t most = sys.heap_end - c - 4; /* a chunk that says it has more is damaged: there is no way on */
         uint32_t head = get32(s, c), room = head & ~3u;
-        if (!head) { room = sys.heap_end - c - 4; head = room | 1; } /* never used yet, or damaged */
-        while ((head & 1) && c + 4 + room < sys.heap_end)            /* free ones next to each other are one */
+        if (!head) { room = most; head = 1; } /* never used yet */
+        if (room > most) return 0;
+        while ((head & 1) && room < most) /* free ones next to each other are one */
         {
             const uint32_t after = get32(s, c + 4 + room);
-            if (!after) { room = sys.heap_end - c - 4; break; }
+            if (!after) { room = most; break; }
             if (!(after & 1)) break;
+            if ((after & ~3u) > most - room - 4) return 0;
             room += 4 + (after & ~3u);
         }
         if ((head & 1) && room >= want)
@@ -233,10 +238,12 @@ static uint32_t heap_take(MipsState* s, uint32_t size)
     return 0;
 }
 
-/* ---- the C library, written new ---- */
+/* ---- the C library, written new ----
+ * Main memory repeats itself, so whoever has looked at all of it once finds nothing new: no search goes on longer. */
+static uint32_t once(MipsState* s, uint32_t n) { return n <= s->ram_mask ? n : s->ram_mask + 1; }
 static int compare(MipsState* s, uint32_t a, uint32_t b, uint32_t most)
 {
-    while (most--)
+    for (most = once(s, most); most; most--)
     {
         const int x = get8(s, a++), y = get8(s, b++);
         if (x != y) return x - y;
@@ -262,13 +269,14 @@ static void set(MipsState* s, uint32_t to, uint8_t v, uint32_t n)
 }
 static uint32_t find(MipsState* s, uint32_t a, uint32_t c, int last)
 {
-    uint32_t hit = 0;
-    for (;; a++)
+    uint32_t hit = 0, left;
+    for (left = s->ram_mask + 1; left; left--, a++)
     {
         const uint8_t b = get8(s, a);
         if (b == (uint8_t)c) { hit = a; if (!last) return hit; }
-        if (!b) return hit;
+        if (!b) break;
     }
+    return hit;
 }
 static uint32_t to_number(MipsState* s, uint32_t a)
 {
@@ -315,10 +323,10 @@ static int call_a(MipsState* s, uint32_t n)
     case 0x26: REG(V0) = a >= 'A' && a <= 'Z' ? a + 32 : a; return 1;
     case 0x27: copy(s, b, a, c); REG(V0) = a; return 1;
     case 0x28: set(s, a, 0, b); REG(V0) = a; return 1;
-    case 0x29: case 0x2D: for (i = 0, v = 0; i < c && !v; i++) v = (uint32_t)(get8(s, a + i) - get8(s, b + i)); REG(V0) = v; return 1;
+    case 0x29: case 0x2D: c = once(s, c); for (i = 0, v = 0; i < c && !v; i++) v = (uint32_t)(get8(s, a + i) - get8(s, b + i)); REG(V0) = v; return 1;
     case 0x2A: case 0x2C: copy(s, a, b, c); REG(V0) = a; return 1;
     case 0x2B: set(s, a, (uint8_t)b, c); REG(V0) = a; return 1;
-    case 0x2E: for (i = 0; i < c && get8(s, a + i) != (uint8_t)b; i++) {} REG(V0) = i < c ? a + i : 0; return 1;
+    case 0x2E: c = once(s, c); for (i = 0; i < c && get8(s, a + i) != (uint8_t)b; i++) {} REG(V0) = i < c ? a + i : 0; return 1;
     case 0x2F: REG(V0) = next_random(); return 1;
     case 0x30: sys.random = a; return 1;
     case 0x33: REG(V0) = heap_take(s, a); return 1;
@@ -332,7 +340,7 @@ static int call_a(MipsState* s, uint32_t n)
         return 1;
     case 0x39:
         v = a & s->ram_mask;
-        if (v + b > s->ram_mask) b = s->ram_mask + 1 - v - 4;
+        if (b > s->ram_mask - v) b = s->ram_mask + 1 - v - 4;
         sys.heap = a & ~3u; sys.heap_end = sys.heap + (b & ~3u);
         put32(s, sys.heap, 0);
         return 1;
@@ -545,7 +553,7 @@ void ps1_system_start(MipsState* s, void (*text)(char))
     memset(unknown_calls, 0, sizeof unknown_calls);
     for (i = 0; i < 5; i++) { put32(s, ENTRIES[i], STAY); put32(s, ENTRIES[i] + 4, 0); }
     sys.threads[0].status = 2;
-    sys.random = 0xAC20CC00u;
+    sys.random = 1;
     text_out = text;
     s->cop0[STATUS] = 0x40000000u;
     io_write(s, 0xFFFE0130u, 0x1E988u, 4); /* instruction cache on */

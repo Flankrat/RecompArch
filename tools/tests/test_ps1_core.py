@@ -117,6 +117,9 @@ class Core(unittest.TestCase):
                 with open(os.path.join(folder, name), encoding='utf-8', errors='replace') as f:
                     text = f.read()
                 self.assertNotRegex(text, r'LoadSBI|SBI\\0|\.sbi"|OpenBIOS|stb_vorbis|rvorbis_open', name)
+                where = os.path.relpath(os.path.join(folder, name), fetch_core.folder_of(CACHE)).replace(os.sep, '/')
+                if where in fetch_core.NOT_TAKEN:
+                    self.assertIn('Written for RecompArch', text, where)
 
     def test_programs(self):
         with tempfile.TemporaryDirectory() as disc_folder:
@@ -143,6 +146,19 @@ class Core(unittest.TestCase):
                         self.assertEqual(other_info['compiled'], '0')
                         if name == 'system':
                             self.assertEqual(text, 'text -5 00042 beef ok z%\n')
+
+
+@unittest.skipUnless(CXX, 'no C compiler')
+class System(unittest.TestCase):
+    def test_damaged_memory(self):
+        # (needs no core)
+        with tempfile.TemporaryDirectory() as tmp:
+            x = os.path.join(tmp, 'x.exe')
+            includes = [f'-I{os.path.join(build_core.RUNTIME, d)}' for d in ('ps1', 'mips')]
+            subprocess.run([*CXX, '-x', 'c', '-O1', '-Wall', '-Werror', '-D_CRT_SECURE_NO_WARNINGS', *includes, os.path.join(HERE, 'ps1', 'damage.c'),
+                            os.path.join(build_core.RUNTIME, 'ps1', 'ps1_system.c'), '-o', x], check=True)
+            r = subprocess.run([x], capture_output=True, text=True, timeout=60)
+            self.assertEqual((r.returncode, r.stdout), (0, 'ok\n'))
 
 
 class Sectors(unittest.TestCase):

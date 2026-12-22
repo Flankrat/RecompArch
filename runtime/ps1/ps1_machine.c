@@ -334,13 +334,13 @@ int ps1_machine_open(bool pal)
     power();
     return 1;
 }
-int ps1_machine_disc(const char* path, const char region[4])
+int ps1_machine_disc(const char* path, const char* region)
 {
     bool ok = true;
     disc = CDIF_Open(&ok, path, false, false);
     if (!disc || !ok) return 0;
-    memcpy(disc_region, region, 4);
-    PS_CDC_SetDisc(PSX_CDC, false, disc, (const char*)disc_region);
+    if (region) memcpy(disc_region, region, 4);
+    PS_CDC_SetDisc(PSX_CDC, false, disc, region ? (const char*)disc_region : NULL);
     return 1;
 }
 void ps1_machine_close(void)

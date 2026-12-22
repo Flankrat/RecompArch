@@ -87,3 +87,263 @@ new file mode 100644
 +   return 0;
 +}
 +int64_t AR_FrameCount(AudioReader *r) { (void)r; return 0; }
+diff --git a/beetle_psx_globals.h b/beetle_psx_globals.h
+new file mode 100644
+index 0000000..cb2d99f
+--- /dev/null
++++ b/beetle_psx_globals.h
+@@ -0,0 +1,18 @@
++/* SPDX-License-Identifier: GPL-3.0-or-later */
++/* Written for RecompArch from what the core's modules use: the settings they read without declaring them
++ * themselves. Values and meanings: runtime/ps1/ps1_settings.c. */
++#ifndef RECOMPARCH_BEETLE_SETTINGS_H
++#define RECOMPARCH_BEETLE_SETTINGS_H
++
++#include <stdbool.h>
++#include <stdint.h>
++
++extern int line_render_mode;
++extern int crop_overscan;
++extern bool psx_gpu_bob_scanout;
++extern bool gpu_fbwrite_fifo_delay;
++extern unsigned psx_gpu_vulkan_scale;
++extern uint8_t widescreen_hack;
++extern uint8_t widescreen_hack_aspect_ratio_setting;
++
++#endif
+diff --git a/mednafen/mapped_readahead.h b/mednafen/mapped_readahead.h
+new file mode 100644
+index 0000000..1625b1e
+--- /dev/null
++++ b/mednafen/mapped_readahead.h
+@@ -0,0 +1,9 @@
++/* SPDX-License-Identifier: GPL-3.0-or-later */
++/* Written for RecompArch: the system reads a disc image ahead as it sees fit; it gets no hints. */
++#ifndef RECOMPARCH_BEETLE_READAHEAD_H
++#define RECOMPARCH_BEETLE_READAHEAD_H
++
++typedef struct { char nothing; } mapped_readahead;
++#define mapped_readahead_note(...) ((void)0)
++
++#endif
+diff --git a/mednafen/page_pool.h b/mednafen/page_pool.h
+new file mode 100644
+index 0000000..96fed0c
+--- /dev/null
++++ b/mednafen/page_pool.h
+@@ -0,0 +1,15 @@
++/* SPDX-License-Identifier: GPL-3.0-or-later */
++/* Written for RecompArch. gpu.c keeps copies of an enlarged video memory for saved states in such a pool. The picture
++ * isn't enlarged and states aren't saved yet, so there is none: gpu.c then goes without those copies. */
++#ifndef RECOMPARCH_BEETLE_POOL_H
++#define RECOMPARCH_BEETLE_POOL_H
++
++#include <stddef.h>
++
++struct page_pool { char nothing; };
++#define page_pool_init(...)   false
++#define page_pool_get(...)    NULL
++#define page_pool_put(...)    ((void)0)
++#define page_pool_deinit(...) ((void)0)
++
++#endif
+diff --git a/osd_message.h b/osd_message.h
+new file mode 100644
+index 0000000..393a307
+--- /dev/null
++++ b/osd_message.h
+@@ -0,0 +1,8 @@
++/* SPDX-License-Identifier: GPL-3.0-or-later */
++/* Written for RecompArch: the core's notes to the player ("Analog Mode", "slow disc image") are not shown. */
++#ifndef RECOMPARCH_BEETLE_MESSAGES_H
++#define RECOMPARCH_BEETLE_MESSAGES_H
++
++#define osd_message(...) ((void)0)
++
++#endif
+diff --git a/pgxp/pgxp_picture.h b/pgxp/pgxp_picture.h
+new file mode 100644
+index 0000000..3b1e97c
+--- /dev/null
++++ b/pgxp/pgxp_picture.h
+@@ -0,0 +1,25 @@
++/* SPDX-License-Identifier: GPL-3.0-or-later */
++/* Written for RecompArch. pgxp_gpu.c looks vertices of the current picture up here for the patch manager's patches
++ * for single games, which RecompArch doesn't take: nothing is kept and nothing is found. */
++#ifndef RECOMPARCH_PGXP_PICTURE_H
++#define RECOMPARCH_PGXP_PICTURE_H
++
++#include <stdbool.h>
++#include <stdint.h>
++
++#define PGXP_PICTURE_CANDS 1
++typedef struct { float x, y, z; uint32_t seq; } pgxp_picture_cand;
++typedef struct { char nothing; } pgxp_picture_state;
++
++#define pgxp_picture_alloc(...)    true
++#define pgxp_picture_free(...)     ((void)0)
++#define pgxp_picture_begin(...)    ((void)0)
++#define pgxp_picture_end(...)      ((void)0)
++#define pgxp_picture_put(...)      ((void)0)
++#define pgxp_picture_latest(...)   false
++#define pgxp_picture_get(...)      0u
++#define pgxp_picture_corners(...)  false
++#define pgxp_picture_nearest(...)  0u
++#define pgxp_picture_upright(...)  false
++
++#endif
+diff --git a/pgxp/pgxp_state.h b/pgxp/pgxp_state.h
+new file mode 100644
+index 0000000..0c41938
+--- /dev/null
++++ b/pgxp/pgxp_state.h
+@@ -0,0 +1,43 @@
++/* SPDX-License-Identifier: GPL-3.0-or-later */
++/* Written for RecompArch from the definitions in pgxp/*.c: how PGXP's parts save what they know. */
++#ifndef RECOMPARCH_PGXP_STATE_H
++#define RECOMPARCH_PGXP_STATE_H
++
++#include <stdbool.h>
++#include <stddef.h>
++#include <stdint.h>
++#include <string.h>
++
++/* one piece to or from a saved state, which goes on behind it */
++static inline void pgxp_state_copy(uint8_t **state, void *piece, size_t bytes, bool load)
++{
++   if (load)
++      memcpy(piece, *state, bytes);
++   else
++      memcpy(*state, piece, bytes);
++   *state += bytes;
++}
++
++/* everything (pgxp_main.c) */
++void PGXP_StateEnable(bool on);
++void PGXP_StateStopTracking(void);
++/* registers, geometry, drawing: a block each */
++size_t PGXP_CPUStateSize(void);
++size_t PGXP_GTEStateSize(void);
++size_t PGXP_GPUStateSize(void);
++void PGXP_CPUState(uint8_t *state, bool load);
++void PGXP_GTEState(uint8_t *state, bool load);
++void PGXP_GPUState(uint8_t *state, bool load);
++/* main memory (pgxp_mem.c) and vertices (pgxp_gpu.c): numbered places of their own */
++bool PGXP_MemoryStateReserve(unsigned places);
++void PGXP_MemoryStateRelease(void);
++bool PGXP_MemoryStateSave(unsigned place);
++void PGXP_MemoryStateLoad(unsigned place);
++void PGXP_MemoryStateFree(unsigned place);
++void PGXP_MemoryStopTracking(void);
++bool PGXP_VertexStateReserve(unsigned places);
++void PGXP_VertexStateRelease(void);
++void PGXP_VertexStateSave(unsigned place);
++void PGXP_VertexStateLoad(unsigned place);
++
++#endif
+diff --git a/rhi/rhi_intf.h b/rhi/rhi_intf.h
+new file mode 100644
+index 0000000..3556abd
+--- /dev/null
++++ b/rhi/rhi_intf.h
+@@ -0,0 +1,58 @@
++/* SPDX-License-Identifier: GPL-3.0-or-later */
++/* Written for RecompArch from the calls in mednafen/psx/gpu*: there is no second renderer beside the software
++ * picture, so whatever the GPU tells one goes nowhere, and every question has a fixed answer. */
++#ifndef RECOMPARCH_BEETLE_RENDERER_H
++#define RECOMPARCH_BEETLE_RENDERER_H
++
++#include <stdbool.h>
++#include <stdint.h>
++
++enum rhi_renderer_type { RHI_SOFTWARE, RHI_OPENGL, RHI_VULKAN };
++#define rhi_intf_is_type()               RHI_SOFTWARE
++#define rhi_intf_has_software_renderer() true
++#define rhi_intf_context_ready()         true
++
++/* the console's four ways to mix a see-through pixel with the one below, by its own numbers; none */
++enum blending_modes
++{
++   BLEND_MODE_OPAQUE = -1,
++   BLEND_MODE_AVERAGE,
++   BLEND_MODE_ADD,
++   BLEND_MODE_SUBTRACT,
++   BLEND_MODE_ADD_FOURTH
++};
++enum width_modes { WIDTH_MODE_256, WIDTH_MODE_320, WIDTH_MODE_368, WIDTH_MODE_512, WIDTH_MODE_640 };
++
++/* the part of a line that is shown, packed as gpu.c packs it at power-on: start below, width above */
++uint32_t rhi_common_crop_window(int crop, int32_t start, int32_t end);
++#define RHI_CROP_WIN_START(window) ((int32_t)((window) & 0xFFFFu))
++/* pictures a second; only handed to the patch manager, which gives it back */
++double rhi_console_timing_fps(void);
++
++/* what a renderer would be told */
++#define rhi_intf_set_tex_window(...)                ((void)0)
++#define rhi_intf_set_draw_area(...)                 ((void)0)
++#define rhi_intf_set_display_mode(...)              ((void)0)
++#define rhi_intf_set_vram_framebuffer_coords(...)   ((void)0)
++#define rhi_intf_set_horizontal_display_range(...)  ((void)0)
++#define rhi_intf_set_vertical_display_range(...)    ((void)0)
++#define rhi_intf_toggle_display(...)                ((void)0)
++#define rhi_intf_invalidate_clut_cache()            ((void)0)
++#define rhi_intf_begin_pgxp_depth_group()           ((void)0)
++#define rhi_intf_push_triangle(...)                 ((void)0)
++#define rhi_intf_push_quad(...)                     ((void)0)
++#define rhi_intf_load_image(...)                    ((void)0)
++#define rhi_intf_fill_rect(...)                     ((void)0)
++#define rhi_intf_copy_rect(...)                     ((void)0)
++#define rhi_intf_slot_stash(...)                    ((void)0)
++#define rhi_intf_slot_end()                         ((void)0)
++#define rhi_intf_slot_show(...)                     ((void)0)
++/* what it would be asked for */
++#define rhi_intf_read_vram(...)                     false
++#define rhi_intf_slot_begin()                       false
++#define rhi_intf_slot_capture(...)                  false
++#define rhi_intf_snapshot_valid(...)                false
++#define rhi_intf_snapshot_restore(...)              false
++#define rhi_intf_vram_dirty_groups(...)             0u
++
++#endif
+diff --git a/rhi/rhi_pgxp_depth.h b/rhi/rhi_pgxp_depth.h
+new file mode 100644
+index 0000000..8f6ee1f
+--- /dev/null
++++ b/rhi/rhi_pgxp_depth.h
+@@ -0,0 +1,8 @@
++/* SPDX-License-Identifier: GPL-3.0-or-later */
++/* Written for RecompArch: no renderer with a depth buffer, so a list of drawing commands is never split for one. */
++#ifndef RECOMPARCH_BEETLE_DEPTH_H
++#define RECOMPARCH_BEETLE_DEPTH_H
++
++#define rhi_pgxp_depth_ordering_boundary(...) false
++
++#endif
+diff --git a/rhi/rhi_resolution.h b/rhi/rhi_resolution.h
+new file mode 100644
+index 0000000..7a7f13c
+--- /dev/null
++++ b/rhi/rhi_resolution.h
+@@ -0,0 +1,8 @@
++/* SPDX-License-Identifier: GPL-3.0-or-later */
++/* Written for RecompArch: the software picture has the console's own size, no larger one. */
++#ifndef RECOMPARCH_BEETLE_RESOLUTION_H
++#define RECOMPARCH_BEETLE_RESOLUTION_H
++
++#define PSX_MAX_RESOLUTION_SCALE 1
++
++#endif
+diff --git a/rhi/tt_trace.h b/rhi/tt_trace.h
+new file mode 100644
+index 0000000..71df0f5
+--- /dev/null
++++ b/rhi/tt_trace.h
+@@ -0,0 +1,8 @@
++/* SPDX-License-Identifier: GPL-3.0-or-later */
++/* Written for RecompArch: the core's trace of drawing commands is not kept. */
++#ifndef RECOMPARCH_BEETLE_TRACE_H
++#define RECOMPARCH_BEETLE_TRACE_H
++
++#define tt_log(...) ((void)0)
++
++#endif

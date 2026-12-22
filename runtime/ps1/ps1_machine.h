@@ -17,7 +17,9 @@ typedef struct Ps1Frame
 } Ps1Frame;
 
 int ps1_machine_open(bool pal); /* 0: out of memory */
-int ps1_machine_disc(const char* path, const char region[4]);
+/* region: the four letters the drive reads off a PlayStation disc ("SCEA"), or NULL for a disc that has none. They come
+ * from the player's disc, never from a setting. 0: the image can't be opened */
+int ps1_machine_disc(const char* path, const char* region);
 void ps1_machine_close(void);
 void ps1_machine_frame(Ps1Frame* out);
 uint8_t* ps1_machine_ram(void);

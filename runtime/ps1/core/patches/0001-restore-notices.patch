@@ -375,7 +375,7 @@ index 9120ac2..6bf5377 100644
 --- a/mednafen/psx/cdc_fifo.h
 +++ b/mednafen/psx/cdc_fifo.h
 @@ -1 +1,23 @@
-+/* Notice restored by RecompArch from Mednafen 1.32.1, src/psx/cdc.cpp. */
++/* Notice added by RecompArch: split off from Mednafen's src/psx/cdc.cpp. */
 +/******************************************************************************/
 +/* Mednafen Sony PS1 Emulation Module                                         */
 +/******************************************************************************/
@@ -403,7 +403,7 @@ index 2d6897f..b9283ff 100644
 --- a/mednafen/psx/cpu_run.h
 +++ b/mednafen/psx/cpu_run.h
 @@ -1 +1,23 @@
-+/* Notice restored by RecompArch from Mednafen 1.32.1, src/psx/cpu.cpp. */
++/* Notice added by RecompArch: split off from Mednafen's src/psx/cpu.cpp. */
 +/******************************************************************************/
 +/* Mednafen Sony PS1 Emulation Module                                         */
 +/******************************************************************************/
@@ -543,7 +543,7 @@ index f1e2f94..f7521d0 100644
 --- a/mednafen/psx/gpu_draw_0.c
 +++ b/mednafen/psx/gpu_draw_0.c
 @@ -1 +1,23 @@
-+/* Notice restored by RecompArch from Mednafen 1.32.1, src/psx/gpu.cpp. */
++/* Notice added by RecompArch: split off from Mednafen's src/psx/gpu.cpp. */
 +/******************************************************************************/
 +/* Mednafen Sony PS1 Emulation Module                                         */
 +/******************************************************************************/
@@ -571,7 +571,7 @@ index 22c2f99..7ebf548 100644
 --- a/mednafen/psx/gpu_draw_1.c
 +++ b/mednafen/psx/gpu_draw_1.c
 @@ -1 +1,23 @@
-+/* Notice restored by RecompArch from Mednafen 1.32.1, src/psx/gpu.cpp. */
++/* Notice added by RecompArch: split off from Mednafen's src/psx/gpu.cpp. */
 +/******************************************************************************/
 +/* Mednafen Sony PS1 Emulation Module                                         */
 +/******************************************************************************/
@@ -599,7 +599,7 @@ index 8b70fb0..ab87aa2 100644
 --- a/mednafen/psx/gpu_draw_2.c
 +++ b/mednafen/psx/gpu_draw_2.c
 @@ -1 +1,23 @@
-+/* Notice restored by RecompArch from Mednafen 1.32.1, src/psx/gpu.cpp. */
++/* Notice added by RecompArch: split off from Mednafen's src/psx/gpu.cpp. */
 +/******************************************************************************/
 +/* Mednafen Sony PS1 Emulation Module                                         */
 +/******************************************************************************/
@@ -627,7 +627,7 @@ index 127a97d..459495d 100644
 --- a/mednafen/psx/gpu_draw_3.c
 +++ b/mednafen/psx/gpu_draw_3.c
 @@ -1 +1,23 @@
-+/* Notice restored by RecompArch from Mednafen 1.32.1, src/psx/gpu.cpp. */
++/* Notice added by RecompArch: split off from Mednafen's src/psx/gpu.cpp. */
 +/******************************************************************************/
 +/* Mednafen Sony PS1 Emulation Module                                         */
 +/******************************************************************************/
@@ -739,7 +739,7 @@ index 47a2e2c..733fdfc 100644
 --- a/mednafen/psx/gpu_raster.h
 +++ b/mednafen/psx/gpu_raster.h
 @@ -1 +1,23 @@
-+/* Notice restored by RecompArch from Mednafen 1.32.1, src/psx/gpu_common.inc. */
++/* Notice added by RecompArch: split off from Mednafen's src/psx/gpu_common.inc. */
 +/******************************************************************************/
 +/* Mednafen Sony PS1 Emulation Module                                         */
 +/******************************************************************************/
@@ -795,7 +795,7 @@ index 6df7f0b..c253e0d 100644
 --- a/mednafen/psx/gpu_update.h
 +++ b/mednafen/psx/gpu_update.h
 @@ -1 +1,23 @@
-+/* Notice restored by RecompArch from Mednafen 1.32.1, src/psx/gpu.cpp. */
++/* Notice added by RecompArch: split off from Mednafen's src/psx/gpu.cpp. */
 +/******************************************************************************/
 +/* Mednafen Sony PS1 Emulation Module                                         */
 +/******************************************************************************/
@@ -823,7 +823,7 @@ index 373eca8..71376d2 100644
 --- a/mednafen/psx/gpu_uv_phase.h
 +++ b/mednafen/psx/gpu_uv_phase.h
 @@ -1 +1,23 @@
-+/* Notice restored by RecompArch from Mednafen 1.32.1, src/psx/gpu.cpp. */
++/* Notice added by RecompArch: split off from Mednafen's src/psx/gpu.cpp. */
 +/******************************************************************************/
 +/* Mednafen Sony PS1 Emulation Module                                         */
 +/******************************************************************************/
@@ -935,7 +935,7 @@ index 5045abe..0e43e78 100644
 --- a/mednafen/psx/mdec_idct.h
 +++ b/mednafen/psx/mdec_idct.h
 @@ -1 +1,23 @@
-+/* Notice restored by RecompArch from Mednafen 1.32.1, src/psx/mdec.cpp. */
++/* Notice added by RecompArch: split off from Mednafen's src/psx/mdec.cpp. */
 +/******************************************************************************/
 +/* Mednafen Sony PS1 Emulation Module                                         */
 +/******************************************************************************/
@@ -991,7 +991,7 @@ index e75d109..de1604d 100644
 --- a/mednafen/psx/psx_events.h
 +++ b/mednafen/psx/psx_events.h
 @@ -1 +1,23 @@
-+/* Notice restored by RecompArch from Mednafen 1.32.1, src/psx/psx.h. */
++/* Notice added by RecompArch: split off from Mednafen's src/psx/psx.h. */
 +/******************************************************************************/
 +/* Mednafen Sony PS1 Emulation Module                                         */
 +/******************************************************************************/
@@ -1019,7 +1019,7 @@ index cdf3a6c..ccd86b7 100644
 --- a/mednafen/psx/psx_mem.h
 +++ b/mednafen/psx/psx_mem.h
 @@ -1 +1,23 @@
-+/* Notice restored by RecompArch from Mednafen 1.32.1, src/psx/psx.h. */
++/* Notice added by RecompArch: split off from Mednafen's src/psx/psx.h. */
 +/******************************************************************************/
 +/* Mednafen Sony PS1 Emulation Module                                         */
 +/******************************************************************************/
@@ -1154,6 +1154,33 @@ index 74dc1af..ea5c13e 100644
 +*/
 +
  #ifndef _STATE_H
+diff --git a/mednafen/state_helpers.h b/mednafen/state_helpers.h
+--- a/mednafen/state_helpers.h
++++ b/mednafen/state_helpers.h
+@@ -1 +1,23 @@
++/* Notice added by RecompArch: split off from Mednafen's src/state.h. */
++/******************************************************************************/
++/* Mednafen - Multi-system Emulator                                           */
++/******************************************************************************/
++/* state.h:
++**  Copyright (C) 2005-2020 Mednafen Team
++**
++** This program is free software; you can redistribute it and/or
++** modify it under the terms of the GNU General Public License
++** as published by the Free Software Foundation; either version 2
++** of the License, or (at your option) any later version.
++**
++** This program is distributed in the hope that it will be useful,
++** but WITHOUT ANY WARRANTY; without even the implied warranty of
++** MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
++** GNU General Public License for more details.
++**
++** You should have received a copy of the GNU General Public License
++** along with this program; if not, write to the Free Software Foundation, Inc.,
++** 51 Franklin Street, Fifth Floor, Boston, MA  02110-1301, USA.
++*/
++
+ #ifndef _STATE_HELPERS_H
 diff --git a/mednafen/video/surface.h b/mednafen/video/surface.h
 index 9f3806e..f3022b4 100644
 --- a/mednafen/video/surface.h
@@ -1208,32 +1235,6 @@ index 428a3bb..0832a27 100644
 +***************************************************************************/
 +
  #include <string.h>
-diff --git a/pgxp/pgxp_cpu_dispatch.c b/pgxp/pgxp_cpu_dispatch.c
-index 123b6af..10ac897 100644
---- a/pgxp/pgxp_cpu_dispatch.c
-+++ b/pgxp/pgxp_cpu_dispatch.c
-@@ -1 +1,21 @@
-+/* Notice restored by RecompArch from this folder's pgxp_gpu.c, by the same author. */
-+/***************************************************************************
-+*   Copyright (C) 2016 by iCatButler                                      *
-+*                                                                         *
-+*   This program is free software; you can redistribute it and/or modify  *
-+*   it under the terms of the GNU General Public License as published by  *
-+*   the Free Software Foundation; either version 2 of the License, or     *
-+*   (at your option) any later version.                                   *
-+*                                                                         *
-+*   This program is distributed in the hope that it will be useful,       *
-+*   but WITHOUT ANY WARRANTY; without even the implied warranty of        *
-+*   MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the         *
-+*   GNU General Public License for more details.                          *
-+*                                                                         *
-+*   You should have received a copy of the GNU General Public License     *
-+*   along with this program; if not, write to the                         *
-+*   Free Software Foundation, Inc.,                                       *
-+*   51 Franklin Street, Fifth Floor, Boston, MA 02110-1301 USA.           *
-+***************************************************************************/
-+
- /* Route recompiler tracking through the shared CPU instruction handlers.
 diff --git a/pgxp/pgxp_main.c b/pgxp/pgxp_main.c
 index c3489c3..a8cc081 100644
 --- a/pgxp/pgxp_main.c
@@ -1286,58 +1287,6 @@ index 6f70fc4..814b14b 100644
 +***************************************************************************/
 +
  #include <string.h>
-diff --git a/pgxp/pgxp_picture.h b/pgxp/pgxp_picture.h
-index 8ce844e..8670f9d 100644
---- a/pgxp/pgxp_picture.h
-+++ b/pgxp/pgxp_picture.h
-@@ -1 +1,21 @@
-+/* Notice restored by RecompArch from this folder's pgxp_gpu.c, by the same author. */
-+/***************************************************************************
-+*   Copyright (C) 2016 by iCatButler                                      *
-+*                                                                         *
-+*   This program is free software; you can redistribute it and/or modify  *
-+*   it under the terms of the GNU General Public License as published by  *
-+*   the Free Software Foundation; either version 2 of the License, or     *
-+*   (at your option) any later version.                                   *
-+*                                                                         *
-+*   This program is distributed in the hope that it will be useful,       *
-+*   but WITHOUT ANY WARRANTY; without even the implied warranty of        *
-+*   MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the         *
-+*   GNU General Public License for more details.                          *
-+*                                                                         *
-+*   You should have received a copy of the GNU General Public License     *
-+*   along with this program; if not, write to the                         *
-+*   Free Software Foundation, Inc.,                                       *
-+*   51 Franklin Street, Fifth Floor, Boston, MA 02110-1301 USA.           *
-+***************************************************************************/
-+
- /* The pictures' vertices: the Patch Manager's Geometry Correction
-diff --git a/pgxp/pgxp_state.h b/pgxp/pgxp_state.h
-index c50d8ac..d51afc0 100644
---- a/pgxp/pgxp_state.h
-+++ b/pgxp/pgxp_state.h
-@@ -1 +1,21 @@
-+/* Notice restored by RecompArch from this folder's pgxp_gpu.c, by the same author. */
-+/***************************************************************************
-+*   Copyright (C) 2016 by iCatButler                                      *
-+*                                                                         *
-+*   This program is free software; you can redistribute it and/or modify  *
-+*   it under the terms of the GNU General Public License as published by  *
-+*   the Free Software Foundation; either version 2 of the License, or     *
-+*   (at your option) any later version.                                   *
-+*                                                                         *
-+*   This program is distributed in the hope that it will be useful,       *
-+*   but WITHOUT ANY WARRANTY; without even the implied warranty of        *
-+*   MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the         *
-+*   GNU General Public License for more details.                          *
-+*                                                                         *
-+*   You should have received a copy of the GNU General Public License     *
-+*   along with this program; if not, write to the                         *
-+*   Free Software Foundation, Inc.,                                       *
-+*   51 Franklin Street, Fifth Floor, Boston, MA 02110-1301 USA.           *
-+***************************************************************************/
-+
- #ifndef PGXP_STATE_H
 diff --git a/pgxp/pgxp_types.h b/pgxp/pgxp_types.h
 index bb95622..865bcae 100644
 --- a/pgxp/pgxp_types.h

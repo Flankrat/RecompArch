@@ -1,6 +1,6 @@
 # The files of Beetle PSX that tools/ps1/fetch_core.py fetches (commit in that tool). Nothing else is downloaded.
+# Twelve files the core includes are missing on purpose: NOT_TAKEN in that tool.
 COPYING
-beetle_psx_globals.h
 libretro-common/compat/compat_posix_string.c
 libretro-common/compat/compat_strcasestr.c
 libretro-common/compat/compat_strl.c
@@ -62,7 +62,6 @@ libretro-common/string/rstrtod_pow5.inc
 libretro-common/string/stdstring.c
 libretro-common/time/rtime.c
 libretro-common/vfs/vfs_implementation.c
-libretro_options.h
 mednafen/cdrom/CDAccess.c
 mednafen/cdrom/CDAccess.h
 mednafen/cdrom/CDAccess_CCD.c
@@ -93,12 +92,10 @@ mednafen/error.h
 mednafen/general.c
 mednafen/general.h
 mednafen/git.h
-mednafen/mapped_readahead.h
 mednafen/masmem.h
 mednafen/math_ops.h
 mednafen/mednafen-types.h
 mednafen/mednafen.h
-mednafen/page_pool.h
 mednafen/psx/FastFIFO.h
 mednafen/psx/cdc.c
 mednafen/psx/cdc.h
@@ -145,10 +142,8 @@ mednafen/state.c
 mednafen/state.h
 mednafen/state_helpers.h
 mednafen/video/surface.h
-osd_message.h
 pgxp/pgxp_cpu.c
 pgxp/pgxp_cpu.h
-pgxp/pgxp_cpu_dispatch.c
 pgxp/pgxp_gpu.c
 pgxp/pgxp_gpu.h
 pgxp/pgxp_gte.c
@@ -157,12 +152,6 @@ pgxp/pgxp_main.c
 pgxp/pgxp_main.h
 pgxp/pgxp_mem.c
 pgxp/pgxp_mem.h
-pgxp/pgxp_picture.h
-pgxp/pgxp_state.h
 pgxp/pgxp_types.h
 pgxp/pgxp_value.c
 pgxp/pgxp_value.h
-rhi/rhi_intf.h
-rhi/rhi_pgxp_depth.h
-rhi/rhi_resolution.h
-rhi/tt_trace.h

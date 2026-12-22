@@ -12,8 +12,17 @@ frontend. The commit id is a checksum of the whole tree, so what arrives is what
 
   runtime/ps1/core/files.txt    the files
   runtime/ps1/core/patches/     applied in order: 0001 puts back copyright notices that files lost on
-                                their way from Mednafen, 0002 is our "there is none" for three parts left
-                                out, 0003 lets compiled code take turns with the interpreter
+                                their way from Mednafen and adds them to files split off from Mednafen's, 0002
+                                is our own small files for parts left out, 0003 lets compiled code take turns
+                                with the interpreter
+
+Twelve files are not fetched because nobody wrote "or any later version" for them (NOT_TAKEN below): libretro's people made
+them new, without a notice, and the repository only holds the text of GPL 2. Where the core includes one, 0002 has a file of
+ours under its name, written from what the core's own code calls. Four files without a notice of their own are taken:
+  mednafen/mednafen-types.h          Mednafen's own types.h; its release says "version 2 or later" throughout
+  mednafen/state_helpers.h           taken out of Mednafen's state.h, which says so (0001 adds that notice)
+  mednafen/psx/gpu_thread.c          no file by itself: gpu.c, whose own notice says so, includes it at its end
+  libretro-common/string/rstrtod_pow5.inc   calculated numbers (powers of five), part of rstrtod.c (MIT)
 
 Each version goes into a folder of its own, <cache>/beetle-psx-<commit>-<patches>/, with a .recomparch-source file that
 says what it is. The cache is $RECOMP_TOOLCHAIN_CACHE when set, else build/toolchain-cache in this checkout.
@@ -37,6 +46,10 @@ HERE = os.path.join(REPO, 'runtime', 'ps1', 'core')
 URL = 'https://github.com/libretro/beetle-psx-libretro.git'
 COMMIT = 'c440c1614f6f9b03366b02f74b6c794f762d022b'   # Dec 22 2026
 STAMP = '.recomparch-source'
+
+NOT_TAKEN = ('beetle_psx_globals.h', 'libretro_options.h', 'osd_message.h', 'mednafen/mapped_readahead.h',
+             'mednafen/page_pool.h', 'pgxp/pgxp_cpu_dispatch.c', 'pgxp/pgxp_picture.h', 'pgxp/pgxp_state.h', 'rhi/rhi_intf.h',
+             'rhi/rhi_pgxp_depth.h', 'rhi/rhi_resolution.h', 'rhi/tt_trace.h')
 
 # (file, from, up to but without, what comes instead): pieces that aren't taken. The first compares a program's code
 # with a stretch of the console maker's library; its instruction words are neither used nor repeated here. The others are
@@ -64,7 +77,10 @@ def default_cache():
 
 def wanted():
     with open(os.path.join(HERE, 'files.txt'), encoding='utf-8') as f:
-        return [line.strip() for line in f if line.strip() and not line.startswith('#')]
+        names = [line.strip() for line in f if line.strip() and not line.startswith('#')]
+    if set(names) & set(NOT_TAKEN):
+        sys.exit(f'files.txt lists files that are not taken: {sorted(set(names) & set(NOT_TAKEN))}')
+    return names
 
 
 def patches():
