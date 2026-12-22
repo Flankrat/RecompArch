@@ -5,7 +5,7 @@ One C function per function of the program, so the compiler sees it whole and a 
 take its place. Each block is a label; the function is entered at any of them through s->pc, and
 leaves by setting s->pc: a call is a jump that set r31, the host's stack never grows with the
 game's, and a thread switch or an interrupt is only another address. runtime/mips/mips_state.h
-has the macros, mips_run.h the dispatcher that finds the functions through the tables written here.
+has the macros, mips_code.h finds the functions through the tables written here, mips_run.h runs them.
 
   files = write(prog, name='main')     {file name: text}
 
@@ -195,7 +195,7 @@ class FunctionWriter:
 
 
 def hash_words(data, h=2166136261):
-    """mips_run.h mips_hash_words."""
+    """mips_code.h mips_hash_words."""
     for n in range(0, len(data) - 3, 4):
         h = (h ^ int.from_bytes(data[n:n + 4], 'little')) * 16777619 & 0xFFFFFFFF
     return h

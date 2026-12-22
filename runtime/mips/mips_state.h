@@ -130,7 +130,7 @@ typedef void (*MipsFn)(MipsState*);
         return;                                 \
     } while (0)
 
-/* ---- compiled code's tables (written by emit.py, read by mips_run.h) ---- */
+/* ---- compiled code's tables (written by emit.py, read by mips_code.h) ---- */
 typedef struct MipsFuncInfo
 {
     MipsFn fn;
