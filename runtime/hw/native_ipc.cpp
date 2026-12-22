@@ -18,6 +18,7 @@
 #include "hw.h"
 #include "../kernel/memory.h"
 #include "../game_addrs.h"
+#include "../cpu/code_shape.h"
 #include "../cpu/cpu.h"
 #include "../log.h"
 
@@ -25,22 +26,17 @@
 
 namespace {
 
-// IPCReadReg: slwi r0,r3,2; lis r3,0xCD00; lwzx r3,r3,r0; blr. IPCWriteReg: the same with stwx r4
-constexpr uint32_t kRead[] = { 0x5460103A, 0x3C60CD00, 0x7C63002E, 0x4E800020 };
-constexpr uint32_t kWrite[] = { 0x5460103A, 0x3C60CD00, 0x7C83012E, 0x4E800020 };
+// IPCReadReg and IPCWriteReg: the register's offset added to 0xCD000000, one load or one store
+// (cpu/code_shape.h)
+constexpr CodeShape kRead(4, "", 0xcbabbcabf0c88305, 0x7e3316b1ad3cf6f5);
+constexpr CodeShape kWrite(4, "", 0x8c0d989c794716e7, 0x177a77f633ed9b53);
 
-// Whether the function at f is the accessor whose words are w (once, logged)
-bool Known(int& state, uint32_t f, const uint32_t* w, const char* name)
+// Whether the function at f is the accessor `code` (once, logged)
+bool Known(int& state, uint32_t f, const CodeShape& code, const char* name)
 {
     if (state < 0)
     {
-        state = 0;
-        if (f && !getenv("RECOMP_NO_NATIVE_IPC"))
-        {
-            state = 1;
-            for (uint32_t i = 0; i < 4; i++)
-                if (Read32(f + 4 * i) != w[i]) state = 0;
-        }
+        state = f && !getenv("RECOMP_NO_NATIVE_IPC") && CodeIs(f, code);
         LOG_INFO("native IPC: {} {}", name, state ? "natively" : "stays the game's");
     }
     return state == 1;
@@ -67,88 +63,33 @@ PPC_OVERRIDE(IPCReadReg)
 // IOS reply (Brawl about 2,000 a second). Natively they run here, against the runtime's IOS link,
 // with the library's own variables (the request queue, the outstanding count, the reboot
 // request) and the game's own DCInvalidateRange, OSWakeupThread, context and profiling calls,
-// iosFree and callbacks. One build, checked word for word (sdk_libs.py EXACT names them): Brawl's,
+// iosFree and callbacks. One build, checked by hash (sdk_libs.py EXACT names them): Brawl's,
 // Mario Kart Wii's, Black Knight's (and IpcReplyHandler also Super Paper Mario's, Zero Gravity's
 // and Excite Truck's). By word index in that build:
 namespace {
 
-constexpr uint32_t kBlM = 0xFC000003;
-#define W(x) { x, ~0u }
-#define M(x) { x, 0xFFFF0000 }
-#define B { 0x48000001, kBlM }
-const uint32_t kIpcIrq[][2] = {
-    W(0x9421FFF0), W(0x7C0802A6), W(0x90010014), W(0x93E1000C), W(0x7C9F2378), W(0x93C10008), W(0x7C7E1B78), W(0x38600001), B,
-    W(0x70600014), W(0x28000014), W(0x40820010), W(0x7FC3F378), W(0x7FE4FB78), B, W(0x38600001), B, W(0x70600022),
-    W(0x28000022), W(0x40820148), W(0x38600001), B, W(0x546006B6), W(0x38600001), W(0x60040002), B, W(0x3C004000),
-    W(0x3C60CD00), W(0x90030030), M(0x83ED0000), W(0x2C1F0001), W(0x40800010), W(0x3BFF0001), M(0x93ED0000), B,
-    W(0x2C1F0000), W(0x40810104), M(0x800D0000), W(0x2C000000), W(0x41820038), M(0x806D0000), W(0x38000000), W(0x90030004),
-    M(0x806D0000), M(0x900D0000), W(0x3863002C), B, W(0x38600001), B, W(0x546006B6), W(0x38600001), W(0x60040008), B,
-    M(0x3C800000), M(0x38640000), M(0x80840000), W(0x80030004), W(0x7C002040), W(0x4080000C), W(0x7C040050), W(0x48000010),
-    W(0x7C040050), W(0x7C000034), W(0x5400D97E), W(0x2C000000), W(0x40820090), M(0x3C600000), M(0x38630000), M(0x80030000),
-    W(0x5400103A), W(0x7C630214), M(0x80830000), W(0x2C040000), W(0x41820070), M(0x80040000), W(0x2C000000), W(0x41820010),
-    M(0x806D0000), M(0x38030000), M(0x900D0000), W(0x3C848000), W(0x38600000), B, M(0x3CE00000), M(0x806D0000),
-    M(0x38C70000), M(0x80870000), W(0x80A60008), M(0x38030000), M(0x900D0000), M(0x38840000), W(0x38050001), W(0x38600001),
-    W(0x5400073E), M(0x90870000), W(0x90060008), B, W(0x546006B6), W(0x38600001), W(0x60040001), B, W(0x80010014),
-    W(0x83E1000C), W(0x83C10008), W(0x7C0803A6), W(0x38210010), W(0x4E800020) };
-const uint32_t kIpcReply[][2] = {
-    W(0x9421FD20), W(0x7C0802A6), W(0x38600002), W(0x900102E4), W(0x93E102DC), W(0x93C102D8), W(0x7C9E2378), W(0x93A102D4),
-    W(0x938102D0), B, W(0x2C030000), W(0x4182020C), W(0x3FE38000), W(0x38600001), B, W(0x546006B6), W(0x38600001),
-    W(0x60040004), B, W(0x3C004000), W(0x3C60CD00), W(0x90030030), W(0x7FE3FB78), W(0x38800020), B, W(0x801F0008),
-    W(0x2C000006), W(0x41820054), W(0x40800010), W(0x2C000003), W(0x41820014), W(0x48000140), W(0x2C000008), W(0x40800138),
-    W(0x48000070), W(0x807F000C), W(0x2C030000), W(0x4182000C), W(0x3C038000), W(0x48000008), W(0x38000000), W(0x901F000C),
-    W(0x809F0004), W(0x2C040000), W(0x4081010C), W(0x807F000C), B, W(0x48000100), W(0x807F0018), W(0x2C030000),
-    W(0x4182000C), W(0x3C038000), W(0x48000008), W(0x38000000), W(0x901F0018), W(0x807F0010), W(0x809F0014), B,
-    W(0x807F0018), W(0x809F001C), B, W(0x480000C8), W(0x807F0018), W(0x2C030000), W(0x4182000C), W(0x3C638000),
-    W(0x48000008), W(0x38600000), W(0x907F0018), W(0x809F0010), W(0x801F0014), W(0x7C040214), W(0x54041838), B,
-    W(0x3B800000), W(0x3BA00000), W(0x48000044), W(0x807F0018), W(0x7C63E82E), W(0x2C030000), W(0x4182000C), W(0x3C038000),
-    W(0x48000008), W(0x38000000), W(0x807F0018), W(0x7C03E92E), W(0x807F0018), W(0x7C83EA14), W(0x7C63E82E), W(0x80840004),
-    B, W(0x3B9C0001), W(0x3BBD0008), W(0x807F0010), W(0x801F0014), W(0x7C030214), W(0x7C1C0040), W(0x4180FFB0),
-    M(0x800D0000), W(0x2C000000), W(0x4182002C), M(0x800D0000), W(0x7C00F840), W(0x40820020), M(0x806D0000), W(0x38000000),
-    M(0x900D0000), W(0x2C030001), W(0x4080000C), W(0x38030001), M(0x900D0000), W(0x801F0020), W(0x2C000000), W(0x41820048),
-    W(0x38610008), B, W(0x38610008), B, W(0x819F0020), W(0x807F0004), W(0x809F0024), W(0x7D8903A6), W(0x4E800421),
-    W(0x38610008), B, W(0x7FC3F378), B, M(0x806D0000), W(0x7FE4FB78), B, W(0x4800000C), W(0x387F002C), B,
-    W(0x38600001), B, W(0x546006B6), W(0x38600001), W(0x60040008), B, W(0x809F0008), W(0x7FE3FB78), B, W(0x800102E4),
-    W(0x83E102DC), W(0x83C102D8), W(0x83A102D4), W(0x838102D0), W(0x7C0803A6), W(0x382102E0), W(0x4E800020) };
+constexpr CodeShape kIpcIrq(107,
+    "8b 14b 16b 21b 25b 29h 33h 34b 37h 40h 43-44h 46b 48b 52b 53-55h 66-68h 71h 74h 77-79h 82b 83-86h 88-90h 94h "
+    "96b 100b", 0x55e0e7c48f399713, 0xb8f6d86cd0a107ad);
+// (the later SDK's, Donkey Kong Country Returns: the same code with the two lis before the
+// acknowledgement, words 19 and 20, in the other order; either is taken)
+constexpr CodeShape kIpcReply(150,
+    "9b 14b 18b 19-20u 24b 46b 57b 60b 73b 90b 98h 101h 104h 106h 110h 115b 117b 124b 126b 127h 129b 132b 134b "
+    "138b 141b", 0x04422283d70571b2, 0x5834c53408aa79e7);
 
 // The SDK's later IPCInterruptHandler (Super Paper Mario, Zero Gravity, Excite Truck): the same, but
 // a request sent that was IOS_IoctlvReboot's (its +40 set) is noted as the reboot to wake (the
 // reboot flag and its request: words 78-81)
-const uint32_t kIpcIrq1[][2] = {
-    W(0x9421FFF0), W(0x7C0802A6), W(0x90010014), W(0x93E1000C), W(0x7C9F2378), W(0x93C10008), W(0x7C7E1B78), W(0x38600001), B,
-    W(0x70600014), W(0x28000014), W(0x40820010), W(0x7FC3F378), W(0x7FE4FB78), B, W(0x38600001), B, W(0x70600022),
-    W(0x28000022), W(0x40820154), W(0x38600001), B, W(0x546006B6), W(0x38600001), W(0x60040002), B, W(0x3C004000),
-    W(0x3C60CD00), W(0x90030030), M(0x83ED0000), W(0x2C1F0001), W(0x40800010), W(0x3BFF0001), M(0x93ED0000), B, W(0x2C1F0000),
-    W(0x40810110), M(0x800D0000), W(0x2C000000), W(0x41820038), M(0x806D0000), W(0x38000000), W(0x90030004), M(0x806D0000), M(0x900D0000),
-    W(0x3863002C), B, W(0x38600001), B, W(0x546006B6), W(0x38600001), W(0x60040008), B, M(0x3C800000),
-    M(0x38640000), M(0x80840000), W(0x80030004), W(0x7C002040), W(0x4080000C), W(0x7C040050), W(0x48000010), W(0x7C040050), W(0x7C000034),
-    W(0x5400D97E), W(0x2C000000), W(0x4082009C), M(0x3C600000), M(0x38630000), M(0x80030000), W(0x5400103A), W(0x7C630214), M(0x80830000),
-    W(0x2C040000), W(0x4182007C), M(0x80040000), W(0x2C000000), W(0x4182001C), M(0x806D0000), W(0x38000001), M(0x900D0000), W(0x3803FFFF),
-    M(0x908D0000), M(0x900D0000), W(0x3C848000), W(0x38600000), B, M(0x3CE00000), M(0x806D0000), M(0x38C70000), M(0x80870000),
-    W(0x80A60008), M(0x38030000), M(0x900D0000), M(0x38840000), W(0x38050001), W(0x38600001), W(0x5400073E), M(0x90870000), W(0x90060008),
-    B, W(0x546006B6), W(0x38600001), W(0x60040001), B, W(0x80010014), W(0x83E1000C), W(0x83C10008), W(0x7C0803A6),
-    W(0x38210010), W(0x4E800020),
-};
-static_assert(std::size(kIpcIrq1) == 110);
+constexpr CodeShape kIpcIrq1(110,
+    "8b 14b 16b 21b 25b 29h 33h 34b 37h 40h 43-44h 46b 48b 52b 53-55h 66-68h 71h 74h 77h 79h 81-82h 85b 86-89h "
+    "91-93h 97h 99b 103b", 0x0eb783d42ded8899, 0xd9854ddcd752e23e);
 
 // Donkey Kong Country Returns' IPCInterruptHandler: Brawl's steps (its variables at the same
 // words), with the acknowledgement's two lis in the other order and a request queue of 48
 // entries instead of 16 (the next index wrapped with a division by 3, words 84-99)
-const uint32_t kIpcIrqQ48[][2] = {
-    W(0x9421FFF0), W(0x7C0802A6), W(0x90010014), W(0x93E1000C), W(0x7C9F2378), W(0x93C10008), W(0x7C7E1B78), W(0x38600001), B,
-    W(0x70600014), W(0x28000014), W(0x40820010), W(0x7FC3F378), W(0x7FE4FB78), B, W(0x38600001), B, W(0x70600022),
-    W(0x28000022), W(0x4082015C), W(0x38600001), B, W(0x546006B6), W(0x38600001), W(0x60040002), B, W(0x3C60CD00),
-    W(0x3C004000), W(0x90030030), M(0x83ED0000), W(0x2C1F0001), W(0x40800010), W(0x3BFF0001), M(0x93ED0000), B, W(0x2C1F0000),
-    W(0x40810118), M(0x800D0000), W(0x2C000000), W(0x41820038), M(0x806D0000), W(0x38000000), W(0x90030004), M(0x806D0000), M(0x900D0000),
-    W(0x3863002C), B, W(0x38600001), B, W(0x546006B6), W(0x38600001), W(0x60040008), B, M(0x3C800000),
-    M(0x38640000), M(0x80840000), W(0x80030004), W(0x7C002040), W(0x4080000C), W(0x7C040050), W(0x48000010), W(0x7C040050), W(0x7C000034),
-    W(0x5400D97E), W(0x2C000000), W(0x408200A4), M(0x3C600000), M(0x38630000), W(0x80030008), W(0x5400103A), W(0x7C630214), W(0x80830010),
-    W(0x2C040000), W(0x41820084), W(0x80040028), W(0x2C000000), W(0x41820010), M(0x806D0000), W(0x3803FFFF), M(0x900D0000), W(0x3C848000),
-    W(0x38600000), B, M(0x3D000000), W(0x3C60AAAB), M(0x38E80000), M(0x80880000), W(0x80C70008), W(0x38A3AAAB), W(0x38040001),
-    M(0x806D0000), W(0x38C60001), M(0x90080000), W(0x7C853016), W(0x3803FFFF), M(0x900D0000), W(0x38600001), W(0x5484D97E), W(0x1C040030),
-    W(0x7C003050), W(0x90070008), B, W(0x546006B6), W(0x38600001), W(0x60040001), B, W(0x80010014), W(0x83E1000C),
-    W(0x83C10008), W(0x7C0803A6), W(0x38210010), W(0x4E800020),
-};
-static_assert(std::size(kIpcIrqQ48) == 112);
+constexpr CodeShape kIpcIrqQ48(112,
+    "8b 14b 16b 21b 25b 29h 33h 34b 37h 40h 43-44h 46b 48b 52b 53-55h 66-67h 77h 79h 82b 83h 85-86h 90h 92h 95h "
+    "101b 105b", 0x4b313faabc1ce1a2, 0xa238a9df9d3499a1);
 
 // Xenoblade Chronicles' IPCInterruptHandler: Brawl's steps and variables at the same words (a
 // 16-entry queue, no reboot request noted when sent), with the acknowledgement's two lis in the
@@ -156,46 +97,8 @@ static_assert(std::size(kIpcIrqQ48) == 112);
 // scheduled otherwise (words 83-95: the queue's absolute halves masked at 83, 85, 86, 90). It
 // wasn't named before (sdk_libs.py EXACT now names it), so the IOS link's acknowledgements
 // were the game's own stores to 0xCD000030 (Xenoblade "hw HLW 0 420" in a 47 s boot)
-const uint32_t kIpcIrqX[][2] = {
-    W(0x9421FFF0), W(0x7C0802A6), W(0x90010014), W(0x93E1000C), W(0x7C9F2378), W(0x93C10008), W(0x7C7E1B78), W(0x38600001), B,
-    W(0x70600014), W(0x28000014), W(0x40820010), W(0x7FC3F378), W(0x7FE4FB78), B, W(0x38600001), B, W(0x70600022),
-    W(0x28000022), W(0x40820148), W(0x38600001), B, W(0x546006B6), W(0x38600001), W(0x60040002), B, W(0x3C60CD00),
-    W(0x3C004000), W(0x90030030), M(0x83ED0000), W(0x2C1F0001), W(0x40800010), W(0x3BFF0001), M(0x93ED0000), B,
-    W(0x2C1F0000), W(0x40810104), M(0x800D0000), W(0x2C000000), W(0x41820038), M(0x806D0000), W(0x38000000), W(0x90030004),
-    M(0x806D0000), M(0x900D0000), W(0x3863002C), B, W(0x38600001), B, W(0x546006B6), W(0x38600001), W(0x60040008), B,
-    M(0x3C800000), M(0x38640000), M(0x80840000), W(0x80030004), W(0x7C002040), W(0x4080000C), W(0x7C040050), W(0x48000010),
-    W(0x7C040050), W(0x7C000034), W(0x5400D97E), W(0x2C000000), W(0x40820090), M(0x3C600000), M(0x38630000), W(0x80030008),
-    W(0x5400103A), W(0x7C630214), W(0x80830010), W(0x2C040000), W(0x41820070), W(0x80040028), W(0x2C000000), W(0x41820010),
-    M(0x806D0000), W(0x3803FFFF), M(0x900D0000), W(0x3C848000), W(0x38600000), B, M(0x3CE00000), M(0x806D0000),
-    M(0x38C70000), M(0x80870000), W(0x80A60008), W(0x3803FFFF), W(0x38640001), M(0x90670000), W(0x38850001), W(0x5484073E),
-    W(0x90860008), W(0x38600001), M(0x900D0000), B, W(0x546006B6), W(0x38600001), W(0x60040001), B, W(0x80010014),
-    W(0x83E1000C), W(0x83C10008), W(0x7C0803A6), W(0x38210010), W(0x4E800020),
-};
-static_assert(std::size(kIpcIrqX) == 107);
-#undef W
-#undef M
-#undef B
-static_assert(std::size(kIpcIrq) == 107 && std::size(kIpcReply) == 150);
-
-bool MatchesN(uint32_t f, const uint32_t (*table)[2], size_t n)
-{
-    for (uint32_t i = 0; i < n; i++)
-        if ((Read32(f + 4 * i) & table[i][1]) != table[i][0]) return false;
-    return true;
-}
-
-// The later SDK's IpcReplyHandler (Donkey Kong Country Returns): the same code, but the two lis
-// before the acknowledgement (the register block's 0xCD00 and the value's 0x4000, words 19 and
-// 20) in the other order
-bool ReplyIsLaterBuild(uint32_t f)
-{
-    for (uint32_t i = 0; i < std::size(kIpcReply); i++)
-    {
-        const uint32_t j = i == 19 ? 20 : i == 20 ? 19 : i;   // (the swapped pair)
-        if ((Read32(f + 4 * i) & kIpcReply[j][1]) != kIpcReply[j][0]) return false;
-    }
-    return true;
-}
+constexpr CodeShape kIpcIrqX(107,
+    "8b 14b 16b 21b 25b 29h 33h 34b 37h 40h 43-44h 46b 48b 52b 53-55h 66-67h 77h 79h 82b 83-86h 90h 95h 96b 100b", 0x8be75d8552f33104, 0xd678765b4a6b3acb);
 
 uint32_t BlAt(uint32_t f, uint32_t word)
 {
@@ -244,10 +147,10 @@ PPC_OVERRIDE(IPCInterruptHandler)
     {
         const uint32_t f = GameAddr(GA::IPCInterruptHandler);
         const bool on = f && !getenv("RECOMP_NO_NATIVE_IPC");
-        v.irq = on && MatchesN(f, kIpcIrq, std::size(kIpcIrq));
-        if (on && !v.irq && MatchesN(f, kIpcIrq1, std::size(kIpcIrq1))) v.irq = 1, v.irqNotesReboot = true;
-        if (on && !v.irq && MatchesN(f, kIpcIrqQ48, std::size(kIpcIrqQ48))) v.irq = 1, v.queueSize = 48;
-        if (on && !v.irq && MatchesN(f, kIpcIrqX, std::size(kIpcIrqX))) v.irq = 1;   // (Xenoblade's: Brawl's steps)
+        v.irq = on && CodeIs(f, kIpcIrq);
+        if (on && !v.irq && CodeIs(f, kIpcIrq1)) v.irq = 1, v.irqNotesReboot = true;
+        if (on && !v.irq && CodeIs(f, kIpcIrqQ48)) v.irq = 1, v.queueSize = 48;
+        if (on && !v.irq && CodeIs(f, kIpcIrqX)) v.irq = 1;   // (Xenoblade's: Brawl's steps)
         if (v.irq)
         {
             v.replyFn = BlAt(f, 14);
@@ -327,7 +230,7 @@ PPC_OVERRIDE(IpcReplyHandler)
     {
         const uint32_t f = GameAddr(GA::IpcReplyHandler);
         v.reply = f && !getenv("RECOMP_NO_NATIVE_IPC") &&
-                  (MatchesN(f, kIpcReply, std::size(kIpcReply)) || ReplyIsLaterBuild(f));
+                  (CodeIs(f, kIpcReply));
         if (v.reply)
         {
             v.dcInv = BlAt(f, 24);

@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // The signed update file (manifest.h).
 #include "manifest.h"
-#include "sha256.h"
+#include "../sha256.h"
 
 #include <monocypher-ed25519.h>
 #include <nlohmann/json.hpp>

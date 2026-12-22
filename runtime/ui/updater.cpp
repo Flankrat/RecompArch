@@ -6,8 +6,8 @@
 #include "../platform/compat.h"
 #include "../platform/platform.h"
 #include "../platform/utf8_path.h"
+#include "../sha256.h"
 #include "../update/check.h"
-#include "../update/sha256.h"
 #include "../version.h"
 
 #include <archive.h>

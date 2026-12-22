@@ -1,12 +1,17 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
+// SHA-256, for the updater's file checks (ui/updater.cpp), the signed update file
+// (update/manifest.cpp, tools/update_sign) and for recognising a game's functions
+// (cpu/code_shape.cpp).
 #pragma once
-// SHA-256, for the updater (ui/updater.cpp, where it came from) and the signed update file (manifest.h)
 #include <algorithm>
+#include <array>
+#include <cstddef>
 #include <cstdint>
 #include <cstring>
 #include <string>
 
-// SHA-256 (FIPS 180-4), fed in pieces of any size: Add() as often as needed, then Hex() once
+// SHA-256 (FIPS 180-4), fed in pieces of any size: Add() as often as needed, then Digest() or
+// Hex() once
 class Sha256
 {
 public:
@@ -29,7 +34,8 @@ public:
         }
     }
 
-    std::string Hex()
+    // The 32 bytes of the hash
+    std::array<uint8_t, 32> Digest()
     {
         // padding (5.1.1): a 1 bit, zeros up to 56 bytes into a block, then the message's
         // length in bits as a big-endian 64-bit number
@@ -40,10 +46,21 @@ public:
         for (int i = 0; i < 8; i++) len[i] = (uint8_t)(bits >> (56 - 8 * i));
         Add(pad, padLen);
         Add(len, 8);
+        std::array<uint8_t, 32> out;
+        for (size_t i = 0; i < out.size(); i++) out[i] = (uint8_t)(m_h[i / 4] >> (24 - 8 * (i % 4)));
+        return out;
+    }
+
+    // The hash as 64 hexadecimal digits
+    std::string Hex()
+    {
         static const char* const kDigits = "0123456789abcdef";
         std::string out;
-        for (uint32_t word : m_h)
-            for (int shift = 28; shift >= 0; shift -= 4) out += kDigits[(word >> shift) & 0xF];
+        for (uint8_t b : Digest())
+        {
+            out += kDigits[b >> 4];
+            out += kDigits[b & 0xF];
+        }
         return out;
     }
 

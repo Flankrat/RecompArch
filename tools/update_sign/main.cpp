@@ -3,7 +3,7 @@
 // The project's owner runs it, on his own PC; the text below is its manual.
 #include "signing.h"
 #include "platform/utf8_path.h"
-#include "update/sha256.h"
+#include "sha256.h"
 
 #include <archive.h>
 #include <archive_entry.h>
