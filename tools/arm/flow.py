@@ -108,6 +108,8 @@ class Function:
     literals: set = field(default_factory=set)      # addresses of the words the code loads by a fixed address
     data: set = field(default_factory=set)          # addresses of switch tables' bytes, even ones
     made: set = field(default_factory=set)          # addresses it makes from PC
+    fixed: dict = field(default_factory=dict)       # address of a computed jump that always goes to the same place
+                                                    # (in tails) -> the addresses of the code that shows it
     lost: set = field(default_factory=set)          # calls that never come back: behind them is no code
     pads: set = field(default_factory=set)          # places only the unwinder of exceptions jumps to
     doors: set = field(default_factory=set)         # instructions in its middle that somebody holds the address
@@ -336,9 +338,15 @@ class Finder:
     def walk(self, entry, thumb, starts=()):
         """Follows a function from its start. starts: the known starts of functions of the same state,
         sorted; a jump to or past one of them leaves this function."""
-        barred = frozenset()
+        barred = varied = frozenset()
         while True:
-            f = self._follow(entry, thumb, starts, barred)
+            f = self._follow(entry, thumb, starts, barred, varied)
+            # A register held a constant on the way that was followed first. If another way joins in after
+            # the constant was made, the jump may go elsewhere
+            joined = {at for at, shown in f.fixed.items() if not f.labels.isdisjoint(shown[1:])}
+            if joined:
+                varied |= joined
+                continue
             # Constants that the code itself loads can't be code: a path that ran into them did so
             # behind a call that never comes back
             wrong = {a for a in f.literals if a in f.code or thumb and a + 2 in f.code} - barred
@@ -346,8 +354,9 @@ class Finder:
                 return f
             barred |= wrong
 
-    def _follow(self, entry, thumb, starts, barred):
+    def _follow(self, entry, thumb, starts, barred, varied):
         f = Function(entry, thumb)
+        self.varied = varied
         todo = [(entry, ())]
         for pad in self.pads.get(entry, ()):
             if not self._leaves(starts, entry, pad):
@@ -467,9 +476,13 @@ class Finder:
 
     def _table(self, f, at, history, todo, starts, call=False):
         """Works out where a computed jump can go, and follows it. False if it can't be told."""
-        to = None if call else self._trace(history)
+        to = None if call or at in self.varied else self._trace(history)
         if to is not None and self.image.is_code(to[0]):
             f.tails[at] = to                    # always the same place: a jump too far for a branch
+            for n in range(1, len(history) + 1):
+                if self._trace(history[-n:]) == to:
+                    f.fixed[at] = [a for a, _, _ in history[-n:]]
+                    break
             return True
         limits = [limit for limit in (self._limit(history, call),) if limit]
         limits += [] if call else self._masked(history)
