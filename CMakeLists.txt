@@ -664,6 +664,23 @@ if(WIN32 OR LINUX)
                                                        RUNTIME_OUTPUT_DIRECTORY_RELWITHDEBINFO ${RECOMP_OUT_DIR}
                                                        RUNTIME_OUTPUT_DIRECTORY_RELEASE ${RECOMP_OUT_DIR})
 
+    # recomparch_old_folder_test: bringing in an older RecompArch folder (runtime/ui/old_folder.cpp) on
+    # made-up folders: no save lost or made of two, whatever is here already and wherever it was stopped
+    # (tools/old_folder_test)
+    find_package(Threads REQUIRED)
+    add_executable(recomparch_old_folder_test tools/old_folder_test/main.cpp runtime/ui/old_folder.cpp
+                                              runtime/hw/gci_folder.cpp)
+    target_include_directories(recomparch_old_folder_test PRIVATE runtime)
+    target_link_libraries(recomparch_old_folder_test PRIVATE Threads::Threads)
+    if(MSVC_FRONTEND)
+        target_compile_options(recomparch_old_folder_test PRIVATE /EHsc /utf-8 /std:c++latest)
+    else()
+        target_link_options(recomparch_old_folder_test PRIVATE -static-libstdc++ -static-libgcc)
+    endif()
+    set_target_properties(recomparch_old_folder_test PROPERTIES RUNTIME_OUTPUT_DIRECTORY ${RECOMP_OUT_DIR}
+                                                       RUNTIME_OUTPUT_DIRECTORY_RELWITHDEBINFO ${RECOMP_OUT_DIR}
+                                                       RUNTIME_OUTPUT_DIRECTORY_RELEASE ${RECOMP_OUT_DIR})
+
     # recomparch_gamedll_test: the stamp reader the load check and "Build all" read a game
     # library's variant with (fma3 or plain), on made-up files, and the program's fused
     # multiply-add (on Windows also with the C library's software fma forced) (tools/gamedll_test)

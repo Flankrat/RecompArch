@@ -2,6 +2,7 @@
 // The window that brings an older RecompArch folder over (old_folder.h): explain, pick the folder,
 // copy on a thread with a progress bar, then close the program so the next start reads what came.
 #include "old_folder_ui.h"
+#include "hub_game.h"
 #include "old_folder.h"
 #include "../log.h"
 #include "../platform/platform.h"
@@ -32,9 +33,10 @@ void Start(const fs::path& from)
     s_progress.cancel = false;
     s_finished = false;
     s_step = Step::Copying;
-    s_thread = std::thread([from] {
+    const bool gameRunning = HubGame_Running();   // (asked here: the hub's thread starts and ends games)
+    s_thread = std::thread([from, gameRunning] {
         // (anything unexpected ends the copy with a message, not the program)
-        try { s_result = OldFolder_Import(from, Platform_UserDir(), s_progress); }
+        try { s_result = OldFolder_Import(from, Platform_UserDir(), s_progress, gameRunning); }
         catch (const std::exception& e) { s_result = {}; s_result.error = e.what(); }
         s_finished = true;
     });
@@ -47,6 +49,8 @@ void OldFolderUI_Open()
     s_step = Step::Explain;
     s_open = true;
 }
+
+bool OldFolderUI_Busy() { return s_step != Step::Closed; }
 
 void OldFolderUI_Stop()
 {
@@ -87,24 +91,29 @@ bool OldFolderUI_Draw()
     case Step::Explain:
         ImGui::TextWrapped("If you used RecompArch before as a folder or an AppImage, pick that folder here to copy its "
                            "installed games, settings, controllers and saves. The old folder isn't changed. Its "
-                           "settings replace the ones here; games and saves already here are kept.");
+                           "settings replace the ones here, the first time. A save that is already here stays, and "
+                           "the old folder's one of the same game is then left out whole.");
+        ImGui::Spacing();
+        ImGui::TextWrapped("Close other RecompArch windows and every game first, also ones started from the old folder.");
         ImGui::Spacing();
         ImGui::TextWrapped("Pick the RecompArch folder itself (the one with config.ini and games in it). For an "
                            "AppImage that is .local/share/RecompArch in your home folder (hidden: Ctrl+H shows it "
                            "in most file dialogs).");
         ImGui::Spacing();
+        ImGui::BeginDisabled(HubGame_Running());
         if (ImGui::Button("Choose the old folder..."))
         {
             fs::path dir;
             if (Dialog_PickFolder(dir, "Pick your old RecompArch folder")) Start(dir);
         }
+        ImGui::EndDisabled();
         ImGui::SameLine();
         if (ImGui::Button("Cancel")) { s_step = Step::Closed; ImGui::CloseCurrentPopup(); }
         break;
     case Step::Copying:
     {
         const uint64_t total = s_progress.total, done = s_progress.done;
-        ImGui::TextUnformatted("Copying...");
+        ImGui::TextUnformatted(total ? "Copying..." : "Looking at what is in it...");
         ImGui::ProgressBar(total ? (float)((double)done / (double)total) : 0.0f, ImVec2(-1, 0));
         ImGui::Text("%llu of %llu MB", (unsigned long long)(done >> 20), (unsigned long long)(total >> 20));
         if (ImGui::Button("Stop")) s_progress.cancel = true;
@@ -118,6 +127,17 @@ bool OldFolderUI_Draw()
     case Step::Done:
         ImGui::Text("%d files copied, %d already there.", s_result.copied, s_result.kept);
         if (!s_result.error.empty()) ImGui::TextWrapped("%s", s_result.error.c_str());
+        if (s_result.savesLeft)
+            ImGui::TextWrapped("%d saves were left out, because this program has its own of the same game. They are still "
+                               "in the old folder.", s_result.savesLeft);
+        if (!s_result.notes.empty() && ImGui::BeginChild("notes", ImVec2(0, 160), ImGuiChildFlags_Borders))
+        {
+            constexpr size_t kShown = 200;
+            for (size_t i = 0; i < s_result.notes.size() && i < kShown; i++) ImGui::TextWrapped("%s", s_result.notes[i].c_str());
+            if (s_result.notes.size() > kShown)
+                ImGui::Text("... and %zu more (all of them are in the log)", s_result.notes.size() - kShown);
+        }
+        if (!s_result.notes.empty()) ImGui::EndChild();
         ImGui::Spacing();
         if (s_result.copied)
         {

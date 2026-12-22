@@ -116,10 +116,25 @@ games whose code changed ask to be built again, as usual.
 **Tools > Bring in an older RecompArch folder...** (also on the welcome window). The player picks the
 portable folder or the AppImage's `~/.local/share/RecompArch` in the file dialog. Installed games,
 their built code, saves, settings, controllers and mods are copied; the old folder is not changed.
-The old folder's settings files (`config.ini`, `library.txt`, `postprocess.ini`,
-`retroachievements.ini`) replace the new ones, which are kept beside them as `<name>.before-import`;
-other files already there are kept. Compiled objects (`games/<game>/build`) are left behind. Folders
-of disc images outside the old folder have to be picked again.
+Not while a game runs, and no game starts while the window is open. It can't see a game started from
+another RecompArch window; it asks to close those first.
+
+- **Saves** are taken one by one, each whole or not at all: a Wii game's save folder, a GameCube memory
+  card (one per region, with an old card image beside it), an Xbox game's saves folder, a Game Boy
+  Advance save, an SD card image, a figure. If the program already has one in that place, the old one
+  is left out and named; two saves are never mixed. The same if the game's other save waits in
+  `saves_waiting`, since that one replaces the game's own when the game starts. A save arrives under
+  another name and is then renamed, so stopping never leaves half of one.
+- **Settings files** of the old folder (`config.ini`, `library.txt`, `postprocess.ini`,
+  `retroachievements.ini`) replace the new ones, which are kept beside them as `<name>.before-import`.
+  That happens once; bringing a folder in again leaves them as they are and says so.
+- **Other files** already there are kept. Compiled objects (`games/<game>/build`) are left behind.
+- **Links** are followed: a game folder that is a link to another disk is copied from there. The sandbox
+  often can't see that disk; such a link is named, as is anything that can't be read.
+- Bringing the same folder in again copies what is missing; only that counts for the free space.
+
+Folders of disc images outside the old folder have to be picked again. `recomparch_old_folder_test`
+checks all this on made-up folders.
 
 ## Steam Deck
 

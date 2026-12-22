@@ -1872,7 +1872,9 @@ void DrawMenuBar(State& st, bool& play, const std::string& isoPath, bool hub)
     {
         if (ImGui::MenuItem("Build all games...", nullptr, false, !st.verifying)) OpenBuildAll(st);
 #ifdef RECOMP_FLATPAK
-        if (ImGui::MenuItem("Bring in an older RecompArch folder...", nullptr, false, !Building(st))) OldFolderUI_Open();
+        if (ImGui::MenuItem("Bring in an older RecompArch folder...", nullptr, false,
+                            !Building(st) && !HubGame_Running()))
+            OldFolderUI_Open();
 #endif
         if (ImGui::MenuItem("RetroAchievements...")) st.achievementsOpen = true;
         // every installed game's saves, a tab per console, and importing them (Dolphin's
@@ -3503,6 +3505,9 @@ bool Launcher_Run(std::string& dataDir, const std::string& isoPath, const fs::pa
             seen.push_back(presented);
             LOG_INFO("launcher: Present answered {:08x}", (uint32_t)presented);
         }
+#ifdef RECOMP_FLATPAK
+        if (OldFolderUI_Busy()) play = false;   // (no game starts while saves are being copied in)
+#endif
         // (an Xbox 360 game an older version installed: its program is stored decrypted first,
         // which needs the player's key once, install/xex_plain.h)
         if (play && !HubGame_Running())
