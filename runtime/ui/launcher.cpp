@@ -362,10 +362,8 @@ void Check(State& st)
                 // none of those (any more): the list's usual line again (game_list.cpp). Before,
                 // a game rebuilt after "Update available" or "Rebuild needed" kept that line
                 // (and stayed marked not ready) until the list was scanned again.
-                const GameRelease* rel = Release_Find(Release_InstalledId(st.data));
-                bool own = rel && rel->gameInfo && rel->gameInfo->id && !strcmp(rel->gameInfo->id, "blackknight");
                 e.ready = true;
-                e.status = own ? "Playable" : e.experimental ? "Experimental" : "Functional";
+                e.status = "Ready";
             }
         }
     LOG_INFO("launcher: game data at {} is {}", st.data.string(),
@@ -1447,6 +1445,14 @@ void DrawGameFacts(State& st)
     row("Region", e->region.empty() ? "?" : e->region);
     row("Console", e->console);
     row("Status", e->status);
+    if (!e->compat.empty())
+    {
+        ImGui::TableNextRow();
+        ImGui::TableNextColumn();
+        ImGui::TextDisabled("Compatibility");
+        ImGui::TableNextColumn();
+        ImGui::TextColored(GameList_CompatColor(e->compat), "%s", e->compat.c_str());
+    }
     row("Installed in", e->data.string());
     fs::path image = Install_SourceImage(e->data);
     row("Installed from", image.empty() ? "(not recorded)" : image.string());

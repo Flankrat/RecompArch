@@ -107,12 +107,25 @@ ImVec4 ConsoleColor(const std::string& console)
     return ImVec4(0.7f, 0.7f, 0.7f, 1);
 }
 
+const ImVec4 kGreen(0.45f, 0.80f, 0.40f, 1), kAmber(0.95f, 0.75f, 0.30f, 1), kGrey(0.65f, 0.65f, 0.65f, 1);
+
+// What can be done with the game now: plays (green), plays but should be built again (amber),
+// anything else (grey)
 ImVec4 StatusColor(const GameListEntry& e)
 {
-    if (e.ready && !e.experimental) return ImVec4(0.45f, 0.80f, 0.40f, 1);   // green: plays
-    if (e.ready) return ImVec4(0.95f, 0.75f, 0.30f, 1);                      // amber: experimental
-    return ImVec4(0.65f, 0.65f, 0.65f, 1);                                   // grey: needs a build
+    if (!e.ready) return kGrey;
+    return e.status == "Ready" ? kGreen : kAmber;
 }
+}   // namespace
+
+// How well it runs
+ImVec4 GameList_CompatColor(const std::string& compat)
+{
+    return compat == "Playable" || compat == "Functional" ? kGreen : kAmber;
+}
+
+namespace
+{
 
 bool ContainsNoCase(const std::string& text, const char* part)
 {
@@ -187,7 +200,8 @@ std::vector<GameListEntry> GameList_Build(const std::vector<fs::path>& installs,
             // another core's game: plays once its game library is built (external.h)
             // (the Xbox and Xbox 360 games are still being brought up: README.md, Games)
             e.ready = External_Built(*g);
-            e.status = !e.ready ? "Not built yet" : External_Outdated(*g) ? "Update available" : "In progress";
+            e.status = !e.ready ? "Not built yet" : External_Outdated(*g) ? "Update available" : "Ready";
+            e.compat = "In progress";
         }
         else
         {
@@ -195,14 +209,15 @@ std::vector<GameListEntry> GameList_Build(const std::vector<fs::path>& installs,
             // (whether it was built for this program version shows once it is chosen:
             // launcher.cpp Check loads it and updates the entry)
             e.ready = fs::exists(GameDll_Path(*g), ec);
-            // built: Functional (every recipe game, and the experimental ones we tested), else
-            // Experimental (a disc nobody has tried yet)
+            e.status = e.ready ? "Ready" : "Not built yet";
+            // Functional (every recipe game, and the experimental ones we tested), else
+            // Experimental (a disc nobody has tried yet); known before it is built
             if (g->experimental) e.tested = TestedGames_Find(e.id);
             if (e.experimental && TestedFunctional(e.id)) e.experimental = false;
-            e.status = !e.ready ? "Not built yet" : e.experimental ? "Experimental" : "Functional";
+            e.compat = e.experimental ? "Experimental" : "Functional";
             // played through from start to end: Sonic and the Black Knight, which this project
             // started from (it was fully playable there already)
-            if (e.ready && g->id && !strcmp(g->id, "blackknight")) e.status = "Playable";
+            if (g->id && !strcmp(g->id, "blackknight")) e.compat = "Playable";
         }
         // its picture: the disc banner / channel icon / title image tools/game_icon.py made
         // when its code or program was built (next to the library, as the window icon uses)
@@ -249,6 +264,12 @@ std::vector<GameListEntry> GameList_Build(const std::vector<fs::path>& installs,
         e.experimental = !g && !e.unplayable && !TestedFunctional(e.id);
         if (!g) e.tested = TestedGames_Find(e.id);
         e.status = e.unplayable ? "Not supported" : "Not installed";
+        // (as the installed ones above)
+        if (!e.unplayable)
+            e.compat = g && Game_IsExternal(g)                      ? "In progress"
+                       : g && g->id && !strcmp(g->id, "blackknight") ? "Playable"
+                       : e.experimental                              ? "Experimental"
+                                                                     : "Functional";
         e.icon = GameArt_Url(e.id);   // (the scan made it from the image: library.cpp)
         e.coverId = e.id;             // (read from the image's header: Install_GameId)
         e.customCover = CustomCoverOf(img.path);
@@ -274,7 +295,7 @@ GameListAction GameList_Draw(const std::vector<GameListEntry>& entries, int curr
     {
         ImGuiTableFlags flags = ImGuiTableFlags_Sortable | ImGuiTableFlags_Resizable | ImGuiTableFlags_RowBg |
                                 ImGuiTableFlags_ScrollY | ImGuiTableFlags_BordersOuter;
-        if (!ImGui::BeginTable("games", 6, flags, ImVec2(width, height))) return act;
+        if (!ImGui::BeginTable("games", 7, flags, ImVec2(width, height))) return act;
         ImGui::TableSetupScrollFreeze(0, 1);
         // the title takes what the fixed-width columns leave
         auto fixed = [](const char* widest) { return ImGui::CalcTextSize(widest).x + ImGui::GetStyle().CellPadding.x * 2; };
@@ -287,7 +308,8 @@ GameListAction GameList_Draw(const std::vector<GameListEntry>& entries, int curr
         ImGui::TableSetupColumn("Console", ImGuiTableColumnFlags_WidthFixed, fixed("Xbox 360 "));
         ImGui::TableSetupColumn("Region", ImGuiTableColumnFlags_WidthFixed, fixed("Project+ "));
         ImGui::TableSetupColumn("ID", ImGuiTableColumnFlags_WidthFixed, fixed("RSBEPP "));
-        ImGui::TableSetupColumn("Status", ImGuiTableColumnFlags_WidthFixed, fixed("Program not built "));
+        ImGui::TableSetupColumn("Status", ImGuiTableColumnFlags_WidthFixed, fixed("Unsupported version "));
+        ImGui::TableSetupColumn("Compatibility", ImGuiTableColumnFlags_WidthFixed, fixed("Compatibility "));
         ImGui::TableHeadersRow();
         // sort by the clicked column (ties: by title)
         if (ImGuiTableSortSpecs* specs = ImGui::TableGetSortSpecs(); specs && specs->SpecsCount)
@@ -300,6 +322,7 @@ GameListAction GameList_Draw(const std::vector<GameListEntry>& entries, int curr
                 case 3: return e.region;
                 case 4: return e.id;
                 case 5: return e.status;
+                case 6: return e.compat;
                 default: return e.title;
                 }
             };
@@ -359,7 +382,9 @@ GameListAction GameList_Draw(const std::vector<GameListEntry>& entries, int curr
             midText([&] { ImGui::TextDisabled("%s", e.id.c_str()); });
             ImGui::TableNextColumn();
             midText([&] { ImGui::TextColored(StatusColor(e), "%s", e.status.c_str()); });
-            // a disc we have tried: what we saw, on hovering its status (docs/tested-games.md)
+            ImGui::TableNextColumn();
+            midText([&] { ImGui::TextColored(GameList_CompatColor(e.compat), "%s", e.compat.c_str()); });
+            // a disc we have tried: what we saw, on hovering its compatibility (docs/tested-games.md)
             if (e.tested && ImGui::IsItemHovered()) ImGui::SetTooltip("%s", TestedGames_Text(*e.tested).c_str());
             ImGui::PopID();
         }
@@ -394,6 +419,9 @@ GameListAction GameList_Draw(const std::vector<GameListEntry>& entries, int curr
             act.selected = i;
             if (ImGui::IsMouseDoubleClicked(ImGuiMouseButton_Left)) act.activated = i;
         }
+        // (the tile has room for the status only)
+        if (!e.compat.empty() && ImGui::IsItemHovered(ImGuiHoveredFlags_ForTooltip))
+            ImGui::SetTooltip("%s%s%s", e.compat.c_str(), e.tested ? ": " : "", e.tested ? TestedGames_Text(*e.tested).c_str() : "");
         if (i == current && focusCurrent) ImGui::SetKeyboardFocusHere(-1);
         if (ImGui::IsItemFocused() && i != current && act.selected < 0 && ImGui::GetIO().NavVisible) act.selected = i;
         ContextMenu(i, act);

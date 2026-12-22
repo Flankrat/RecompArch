@@ -13,6 +13,7 @@
 struct LibraryImage;
 
 struct GameInfo;
+struct ImVec4;
 struct GameRelease;
 
 struct GameListEntry
@@ -25,7 +26,9 @@ struct GameListEntry
     std::string internalName;       // the name in the disc's header ("AnimalCrossing"), for the details
     std::string region;             // the release's name, e.g. "USA"
     std::string console;            // "GameCube", "Wii", "Xbox 360", "Xbox"
-    std::string status;             // "Functional", "Experimental", "Not built yet", "Not installed", ...
+    // two things kept apart: what can be done with it now, and how well it runs
+    std::string status;             // "Ready", "Not built yet", "Not installed", "Update available", ...
+    std::string compat;             // "Playable", "Functional", "In progress", "Experimental"; "": can't be told
     bool experimental = false;      // a disc without a recipe (local_games.h) that we haven't tested
     bool ready = false;             // its code (or program) is built: Play should work
     bool unplayable = false;        // not installed: an Xbox disc no recipe knows, which can't be installed or tried
@@ -59,6 +62,9 @@ struct GameListAction
     int properties = -1;   // "Properties" from its right-click menu
     int openFolder = -1;   // "Open game folder" from its right-click menu
 };
+
+// The colour a compatibility is written in, in the list and in the game's Properties
+ImVec4 GameList_CompatColor(const std::string& compat);
 
 // Draws the list in the space given (0,0 = what is left of the window). filter: only titles
 // or IDs containing it (any case). current: the chosen game's index (-1: none).
