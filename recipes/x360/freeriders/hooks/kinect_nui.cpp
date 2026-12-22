@@ -16,6 +16,8 @@
 //                                     skeletons); no colour camera
 //   827701A0 NuiTransformSmooth       nothing to smooth: a posed skeleton is exact
 //   824D0D70 device status            a sensor is connected
+//   824D0CE0                          the storage device panel: the hard disk, at once
+//   824578F0                          (the menus' update: only noted, for the START rule below)
 //   824D0CE8 / 824D0CB0 / 824D0CA8 / 824D0CC0 / 82764490   the system panels (message box,
 //                                     Kinect sign-in, Kinect Guide, "controller required",
 //                                     troubleshooter): answered at once, as a player would
@@ -305,8 +307,61 @@ namespace {
 // What the game did that the host's posing needs to know (RA_MOTION_EVENT_*), per player,
 // collected between two sensor frames.
 std::atomic<u32> g_events[RA_MOTION_PLAYERS];
-void AddEvent(u32 player, u32 bits) {
+}  // namespace
+void fr::AddEvent(u32 player, u32 bits) {
   if (player < RA_MOTION_PLAYERS) g_events[player].fetch_or(bits);
+}
+namespace {
+
+// ---- who the first player is
+// The game saves only for a player it knows by a gamer profile, and it learns the profile from
+// the Kinect's identity check: an enrolment number (0..7) that belongs to a signed-in user (0..3).
+// The console the game runs on here has one local profile signed in (ReXGlue's, user 0), so the
+// first player is recognised as its owner: enrolment 0, user 0. The game then keeps its save file
+// (records, story progress, gear) for them. Everybody else is a guest, as is the first player with
+// RECOMP_FR_PROFILE=0 or without a signed-in profile.
+constexpr u32 kOwnerEnrollment = 0, kOwnerUser = 0, kNoUser = 254;
+bool OwnerPlays(PPCContext& ctx, u8* base) {
+  static const bool wanted = !EnvOff("RECOMP_FR_PROFILE");
+  // (824D0708: the game's own "is this user signed in", XamUserGetSigninState)
+  return wanted && CallGuest(ctx, base, 0x824D0708u, kOwnerUser) - 1 < 2u;
+}
+std::atomic<bool> g_ownerIdentified{false};
+
+// ---- START in a story scene
+// The story's scenes (World Grand Prix) offer SKIP to a hand held in the middle of the picture.
+// While START is held there the host puts the hand on it, and back when it is let go. A story
+// scene is known by what is missing: no race, and neither the menus nor the title nor a dialog
+// have run for half a second (START means something else in all of those).
+std::atomic<u32> g_menuFrame{0};     // the game frame the menus or the title last ran
+bool g_skipHeld[RA_MOTION_PLAYERS] = {};
+bool StoryScene(u8* base) { return !Racing(base) && GameFrame() - g_menuFrame.load() > 30; }
+void SkipEvents(u8* base, const RaHost* h, u32 players) {
+  const bool story = StoryScene(base);
+  for (u32 i = 0; i < RA_MOTION_PLAYERS; i++) {
+    RaPad p{};
+    p.struct_size = sizeof(p);
+    const bool held = story && i < players && h->pad(h, i, &p) == RA_OK && p.connected && (p.buttons & 0x0010);
+    if (held == g_skipHeld[i]) continue;
+    g_skipHeld[i] = held;
+    AddEvent(i, held ? RA_MOTION_EVENT_SKIP_HOLD : RA_MOTION_EVENT_SKIP_RELEASE);
+    Logf(RA_LOG_INFO, "Free Riders: story scene, START %s (player %u)", held ? "held: hand to SKIP" : "let go", i + 1);
+  }
+}
+
+// ---- a new menu page: a cursor a mouse or finger left on a button moves clear of the next
+// page's buttons
+std::atomic<int> g_menuPage{-1};     // the menus' page now (its kind), noted by the menus' update
+void PageEvents(u8* base) {
+  static u32 lastScene = 0;
+  static int lastPage = -1;
+  const u32 manager = Load32(base, kSceneManager);
+  const u32 scene = manager ? Load32(base, manager + 8740) : 0;
+  const int page = g_menuPage.load();
+  if (scene == lastScene && page == lastPage) return;
+  lastScene = scene, lastPage = page;
+  for (u32 i = 0; i < RA_MOTION_PLAYERS; i++) AddEvent(i, RA_MOTION_EVENT_PAGE_CHANGED);
+  Logf(RA_LOG_INFO, "Free Riders: scene %d, menu page %d%s", int32_t(scene), page, Load8(base, kTwoPlayerMenu) ? " (two players)" : "");
 }
 
 // The menus' last voice word and ring step per player, from the sensor frame, kept until the
@@ -314,9 +369,30 @@ void AddEvent(u32 player, u32 bits) {
 std::atomic<u32> g_wordPending[RA_MOTION_PLAYERS];
 std::atomic<int> g_ringPending[RA_MOTION_PLAYERS];
 
+// The tracking id of the skeleton that plays as the game's player `slot`, 0 for nobody
+u32 SeatedSkeleton(u8* base, u32 slot) {
+  const u32 box = Load32(base, kKinectBox);
+  const u32 record = box ? Load32(base, box + kBoxPlayers + slot * 4) : 0;
+  const u32 skeleton = record ? Load32(base, record + kRecordSkeleton) : 0;
+  return skeleton ? Load32(base, skeleton + 4) : 0;
+}
+
 // 1 or 2 players: a second skeleton steps in while a second controller is connected
-// (RECOMP_FR_PLAYERS=1 or 2 decides instead)
-u32 Players(const RaHost* h) {
+// (RECOMP_FR_PLAYERS=1 or 2 decides instead).
+// The game's first player is whoever it notices first; of two people noticed together, the one
+// further to -x in the sensor's space (the host stands controller 1's there). With both in
+// one spot it was the second controller's: player 2 had the left half of the screen, the profile's
+// owner was "player 2" and nothing was saved. So the second skeleton comes only once the first is
+// the game's first player, and steps back if it ever has that place itself.
+u32 ConnectedPlayers(const RaHost* h);
+u32 Players(u8* base, const RaHost* h) {
+  static bool firstSeated = false;
+  const u32 first = SeatedSkeleton(base, 0);
+  if (first) firstSeated = first != 2;
+  const u32 n = ConnectedPlayers(h);
+  return n == 2 && firstSeated ? 2 : 1;
+}
+u32 ConnectedPlayers(const RaHost* h) {
   static const int forced = [] {
     const char* v = std::getenv("RECOMP_FR_PLAYERS");
     return v && (*v == '1' || *v == '2') ? *v - '0' : 0;
@@ -343,6 +419,56 @@ void CopyFrame(u8* base, u32 to, const RaNuiSkeletonFrame& f) {
   }
 }
 
+// ---- the relay race: one Kinect, the racers taking turns
+// The game waits for the racer in front of the sensor to walk off and for somebody new to step in
+// (on the menus' "swap out" pages: the menu manager's +104 bit 8; in the race at the gate that ends
+// a leg: kRelayRace). With controllers A or BACK on any of them is the swap: no skeleton for a
+// second and a half, then one under a new tracking id, which the game identifies as another guest.
+// After the relay the first player comes back the same way, as themselves.
+constexpr u32 kSwapFrames = 45;
+std::atomic<u32> g_menuFlags{0};     // the menu manager's +104, noted by the menus' update
+struct Relay {
+  u32 id = 1, next = 3;   // the tracking id of the racer in front of the sensor, and the next one's
+  u32 away = 0;           // sensor frames until somebody stands there again
+  bool gateDone = false;  // (one swap for each arrival at the gate)
+  bool held = true;       // A or BACK was down in the last frame
+};
+Relay g_relay;
+std::atomic<u32> g_relayId{1};
+void Swap(u32 id) {
+  g_relay.id = id;
+  g_relay.away = kSwapFrames;
+  g_relayId.store(id);
+  AddEvent(0, RA_MOTION_EVENT_FORGET);
+  Logf(RA_LOG_INFO, "Free Riders: relay: the racer walks off, the next one (skeleton %u) comes", id);
+}
+bool RelayMode(u8* base) { return Load8(base, kTeamMode) == 3; }
+void RelayTick(u8* base, const RaHost* h) {
+  bool down = false;
+  for (u32 i = 0; i < 4; i++) {
+    RaPad p{};
+    p.struct_size = sizeof(p);
+    if (h->pad(h, i, &p) == RA_OK && p.connected && (p.buttons & 0x1020)) down = true;
+  }
+  const bool pressed = down && !g_relay.held;
+  g_relay.held = down;
+  if (g_relay.away) {
+    g_relay.away--;
+    return;
+  }
+  if (!RelayMode(base)) {
+    if (g_relay.id != 1) Swap(1);
+    return;
+  }
+  const u32 race = Racing(base) ? Load32(base, kRelayRace) : 0;
+  const bool gate = race && Load32(base, race + 452) == 3;
+  if (!gate) g_relay.gateDone = false;
+  const bool page = !Racing(base) && GameFrame() - g_menuFrame.load() < 5 && (g_menuFlags.load() & 8);
+  if (!pressed || !(page || (gate && !g_relay.gateDone))) return;
+  g_relay.gateDone = gate;
+  Swap(g_relay.next++);
+}
+
 }  // namespace
 
 // NuiSkeletonGetNextFrame(wait ms, frame): one sensor frame from the host
@@ -362,8 +488,12 @@ REX_HOOK_RAW(sub_827707B0) {
 
   RaMotionTick tick{};
   tick.struct_size = sizeof(tick);
-  tick.scene = Racing(base) ? RA_MOTION_RACE : RA_MOTION_MENU;
-  tick.players = Players(h);
+  RelayTick(base, h);
+  tick.players = RelayMode(base) ? 1 : Players(base, h);
+  const bool twoPlayerMenu = tick.players == 2 && !Racing(base) && Load8(base, kTwoPlayerMenu);
+  tick.scene = Racing(base) ? RA_MOTION_RACE : twoPlayerMenu ? RA_MOTION_TWO_PLAYER_MENU : RA_MOTION_MENU;
+  SkipEvents(base, h, tick.players);
+  PageEvents(base);
   for (u32 i = 0; i < RA_MOTION_PLAYERS; i++) tick.events[i] = g_events[i].exchange(0);
   tick.seconds = seconds > 0.25f ? 0.0f : seconds;   // (a long gap: one plain sensor frame)
   out = RaMotionOut{};
@@ -373,6 +503,32 @@ REX_HOOK_RAW(sub_827707B0) {
     return;
   }
   CopyFrame(base, frame, out.frame);
+  // Who each skeleton is (448 bytes each from +48: +0 state, +4 tracking id, +8 enrolment, +12 the
+  // signed-in user): the first player, once recognised, carries the profile's enrolment and user;
+  // everybody else is no user (254). The title saves for the last skeleton it finds with a user,
+  // so a guest who said "user 1" made it wait for that user's save for good.
+  // The game asks who somebody is only while the frame says "not identified yet", and forgets the
+  // answer when they leave the picture or it starts over: so the frame says who they are only while
+  // the game itself knows it. (A second player it had forgotten was never let into a menu again.)
+  const u32 sensorOwner = Load32(base, kSensorOwner);
+  const u32 identities = sensorOwner ? sensorOwner + kIdentity : 0;
+  const bool ownerThere = g_ownerIdentified.load() && g_relay.id == 1;
+  for (u32 at = frame + 48; at < frame + 48 + 6 * 448; at += 448) {
+    const bool owner = ownerThere && Load32(base, at) == 2 && Load32(base, at + 4) == 1 &&
+                       Load32(base, at + 8) == u32(RA_NUI_GUEST);
+    if (owner) Store32(base, at + 8, kOwnerEnrollment);
+    if (identities && Load32(base, at) == 2 && Load32(base, identities + (at - frame - 48) / 448 * 4) != 2)
+      Store32(base, at + 8, u32(RA_NUI_UNIDENTIFIED));
+    Store32(base, at + 12, owner ? kOwnerUser : kNoUser);
+  }
+  // (a relay: nobody there, or the racer whose turn it is)
+  if (g_relay.away || g_relay.id != 1)
+    for (u32 at = frame + 48; at < frame + 48 + 6 * 448; at += 448) {
+      if (g_relay.away)
+        std::memset(Host(base, at), 0, 448);
+      else if (Load32(base, at) == 2 && Load32(base, at + 4) == 1)
+        Store32(base, at + 4, g_relay.id);
+    }
   const bool sensor = out.source == RA_BODY_SENSOR;
   if (SetSensorBody(sensor) != sensor)
     Logf(RA_LOG_INFO, "Free Riders: skeletons from %s", sensor ? "a real Kinect (the game's own detectors decide)" : "the controls");
@@ -388,9 +544,9 @@ REX_HOOK_RAW(sub_827707B0) {
 }
 
 // NuiIdentityIdentify(tracking id, flags, callback, context): the game asks who a new skeleton
-// is before it lets them play. Answered at once: a guest (no profile). The callback gets the
-// finished operation (+0 1: identity done, +4 the tracking id, +8 the result S_OK, +12 the
-// enrolment: a guest), and the call says "pending" as the library's does.
+// is before it lets them play. Answered at once: the profile's owner (OwnerPlays) or a guest. The
+// callback gets the finished operation (+0 1: identity done, +4 the tracking id, +8 the result
+// S_OK, +12 the enrolment), and the call says "pending" as the library's does.
 REX_HOOK_RAW(sub_82764620) {
   if (!Emulating()) return __imp__sub_82764620(ctx, base);
   const u32 trackingId = ctx.r3.u32, flags = ctx.r4.u32, callback = ctx.r5.u32, context = ctx.r6.u32;
@@ -404,9 +560,12 @@ REX_HOOK_RAW(sub_82764620) {
   for (u32 i = 0; i < 32; i += 4) Store32(base, message + i, 0);
   Store32(base, message + 0, 1);
   Store32(base, message + 4, trackingId);
-  Store32(base, message + 12, RA_NUI_GUEST);
-  if (trackingId >= 1 && trackingId <= RA_MOTION_PLAYERS) AddEvent(trackingId - 1, RA_MOTION_EVENT_IDENTIFIED);
-  Logf(RA_LOG_INFO, "Free Riders: skeleton %u identified as a guest", trackingId);
+  const bool owner = trackingId == 1 && OwnerPlays(ctx, base);
+  if (trackingId == 1) g_ownerIdentified.store(owner);
+  Store32(base, message + 12, owner ? kOwnerEnrollment : u32(RA_NUI_GUEST));
+  if (trackingId == g_relayId.load()) AddEvent(0, RA_MOTION_EVENT_IDENTIFIED);
+  else if (trackingId >= 1 && trackingId <= RA_MOTION_PLAYERS) AddEvent(trackingId - 1, RA_MOTION_EVENT_IDENTIFIED);
+  Logf(RA_LOG_INFO, "Free Riders: skeleton %u identified as %s", trackingId, owner ? "the profile's owner" : "a guest");
   if (callback) {
     ctx.r1.u64 = message - 0x10;
     CallGuest(ctx, base, callback, context, message);
@@ -415,11 +574,19 @@ REX_HOOK_RAW(sub_82764620) {
   ctx.r3.u64 = 0x8000000Au;   // E_PENDING
 }
 
-// The identity's profile (enrolment, out: out+0 the user it signed in as, out+4 nonzero when it
-// has one). The game's profile loader (82491458..82491C78) asks with a guest's enrolment and
+// The identity's profile (enrolment, out: out+0 the user it signed in as, 254 none; out+4 bit 0
+// when the enrolment is somebody's, bit 30 when they aren't signed in). The owner's enrolment
+// is user 0; no other is taken. The game's profile loader (82491458..82491C78) asks with a guest's enrolment and
 // would wait ten seconds for a refusal to time out: a guest has none, answered at once.
 REX_HOOK_RAW(sub_82764728) {
   const u32 enrollment = ctx.r3.u32, out = ctx.r4.u32, caller = u32(ctx.lr);
+  if (Emulating() && out && enrollment < 8 && g_ownerIdentified.load()) {
+    const bool owner = enrollment == kOwnerEnrollment;
+    Store32(base, out, owner ? kOwnerUser : kNoUser);
+    Store32(base, out + 4, owner ? 1 : 0);
+    ctx.r3.u64 = 0;
+    return;
+  }
   if (!Emulating() || enrollment < 8 || !out || caller < 0x82491458u || caller >= 0x82491C78u)
     return __imp__sub_82764728(ctx, base);
   Store32(base, out, 254);
@@ -635,6 +802,21 @@ REX_HOOK_RAW(sub_824D0CE8) {
     ctx.r3.u64 = 0;
 }
 
+// XamShowNuiDeviceSelectorUI(tracking id, user, content type, content flags, bytes needed, device
+// id out, XOVERLAPPED): where the game keeps its save. There is one device, the hard disk (1).
+REX_EXTERN(__imp__sub_824D0CE0);
+REX_HOOK_RAW(sub_824D0CE0) {
+  if (!Emulating()) return __imp__sub_824D0CE0(ctx, base);
+  const u32 deviceOut = ctx.r8.u32, overlapped = ctx.r9.u32;
+  Logf(RA_LOG_INFO, "Free Riders: storage device asked for: the hard disk");
+  if (deviceOut) Store32(base, deviceOut, 1);
+  if (overlapped) {
+    CompleteOverlapped(base, overlapped, 0);
+    ctx.r3.u64 = 997;   // ERROR_IO_PENDING
+  } else
+    ctx.r3.u64 = 0;
+}
+
 // XamShowNuiSigninUI(panes, flags): no profiles to sign in; the panel opens and closes
 REX_HOOK_RAW(sub_824D0CB0) {
   if (!Emulating()) return __imp__sub_824D0CB0(ctx, base);
@@ -692,6 +874,34 @@ REX_EXTERN(__imp__sub_82494658);
 REX_EXTERN(__imp__sub_823EF348);
 REX_EXTERN(__imp__sub_8246A6D0);
 REX_EXTERN(__imp__sub_8244C7A8);
+REX_EXTERN(__imp__sub_824578F0);
+REX_EXTERN(__imp__sub_8244F880);
+
+// The menu page: the menu manager's list (+80 .. +84, 8 bytes each) holds the picture's parts;
+// the page itself is the (first) one of type 6 (+344). 0: none now.
+u32 MenuPage(u8* base, u32 menus) {
+  const u32 end = Load32(base, menus + 84);
+  for (u32 at = Load32(base, menus + 80), n = 0; at && at != end && n < 64; at += 8, n++)
+    if (const u32 part = Load32(base, at); part && Load32(base, part + 344) == 6) return part;
+  return 0;
+}
+
+// The menus' update (the menu manager's +36) and the title's: noted, so that a story scene can be
+// told from them, with the page's kind (its +336).
+REX_HOOK_RAW(sub_824578F0) {
+  g_menuFrame.store(GameFrame());
+  if (Emulating() && ctx.r3.u32) {
+    const u32 menus = ctx.r3.u32 - 36;
+    const u32 page = MenuPage(base, menus);
+    g_menuPage.store(page ? int(Load32(base, page + 336)) : -1);
+    g_menuFlags.store(Load32(base, menus + 104));
+  }
+  __imp__sub_824578F0(ctx, base);
+}
+REX_HOOK_RAW(sub_8244F880) {
+  g_menuFrame.store(GameFrame());
+  __imp__sub_8244F880(ctx, base);
+}
 
 // The input update (input object), once a game frame
 REX_HOOK_RAW(sub_82494658) {
@@ -705,10 +915,11 @@ REX_HOOK_RAW(sub_82494658) {
     word[i] = g_wordPending[i].exchange(RA_VOICE_NONE);
     g_frameWord[i].store(word[i]);
   }
-  // One recogniser for the room: the first player's word, else (in a race: the pause menu) the
-  // second player's.
+  // One recogniser for the room: the first player's word, else (in a race: the pause menu; in a
+  // menu both players use: B) the second player's. "ok" on such a page is each player's own
+  // choice (82464BD0 below), so the second player's isn't said for the whole room.
   u32 said = word[0];
-  if (said == RA_VOICE_NONE && racing) said = word[1];
+  if (said == RA_VOICE_NONE && (racing || (Load8(base, kTwoPlayerMenu) && word[1] != RA_VOICE_OK))) said = word[1];
   if (said == RA_VOICE_NONE || said >= 8) return;
   if (DialogUp() && DialogTakes(said)) return;   // (the dialog's: answered by 823EF348 below)
   if (!g_words[said]) g_words[said] = GuestWideString(base, kWordText[said]);
@@ -728,6 +939,7 @@ REX_HOOK_RAW(sub_823EF348) {
   const u32 dialog = ctx.r3.u32;
   const u32 layout = Load32(base, dialog + 124);
   if (ctx.r4.u32) g_dialogFrame.store(std::max(1u, GameFrame())), g_dialogLayout.store(layout);
+  g_menuFrame.store(GameFrame());
   int slot = -1;
   if (ctx.r4.u32) {
     const u32 w = g_frameWord[0].load();
@@ -740,6 +952,49 @@ REX_HOOK_RAW(sub_823EF348) {
   CallGuest(ctx, base, 0x8222FA18u, Load32(base, kSoundOwner), slot == 1 ? 8 : 16, 1);
   Logf(RA_LOG_INFO, "Free Riders: dialog (layout %u) button %d chosen", layout, slot);
   ctx.r3.u64 = uint64_t(slot);
+}
+
+// A menu item's update (item: +284 its ring, whose +320 bit 4 is the player it belongs to). The
+// item in front takes the word "ok". On a page both players use there is a ring for each, and
+// the game doesn't listen for words there (ring +389: deaf), as one spoken "ok" would choose for
+// both. With controllers it is clear whose "ok" it is: each ring hears its own player's A.
+REX_EXTERN(__imp__sub_82464BD0);
+REX_HOOK_RAW(sub_82464BD0) {
+  const u32 item = ctx.r3.u32, input = Load32(base, kInput);
+  if (!Emulating() || !item || !input || !Load8(base, kTwoPlayerMenu) || PlayersInFrame() < 2)
+    return __imp__sub_82464BD0(ctx, base);
+  const u32 ring = Load32(base, item + 284);
+  const u32 player = ring ? (Load32(base, ring + 320) >> 4) & 1 : 0;
+  const u32 heard = Load32(base, input + 5440);
+  const bool ok = ring && g_frameWord[player].load() == RA_VOICE_OK;
+  if (ok && !g_words[RA_VOICE_OK]) g_words[RA_VOICE_OK] = GuestWideString(base, kWordText[RA_VOICE_OK]);
+  if (!ok) {
+    if (heard && heard == g_words[RA_VOICE_OK]) Store32(base, input + 5440, 0);
+    __imp__sub_82464BD0(ctx, base);
+    Store32(base, input + 5440, heard);
+    return;
+  }
+  const u8 deaf = Load8(base, ring + 389);
+  Store32(base, input + 5440, g_words[RA_VOICE_OK]);
+  Store8(base, ring + 389, 0);
+  __imp__sub_82464BD0(ctx, base);
+  Store8(base, ring + 389, deaf);
+  Store32(base, input + 5440, heard);
+}
+
+// The menus' other words (manager): "back" among them. A page both players use is deaf to them
+// too (its +389); B on either controller goes back there.
+REX_EXTERN(__imp__sub_824633C0);
+REX_HOOK_RAW(sub_824633C0) {
+  const u32 menus = ctx.r3.u32, input = Load32(base, kInput);
+  u32 page = 0;
+  if (Emulating() && menus && input && Load8(base, kTwoPlayerMenu) && g_words[RA_VOICE_BACK] &&
+      Load32(base, input + 5440) == g_words[RA_VOICE_BACK])
+    page = MenuPage(base, menus);
+  const u8 deaf = page ? Load8(base, page + 389) : 0;
+  if (page) Store8(base, page + 389, 0);
+  __imp__sub_824633C0(ctx, base);
+  if (page && MenuPage(base, menus) == page) Store8(base, page + 389, deaf);
 }
 
 // A ring menu's step for one player (the ring's first word: the player, 0 or 1 for the first,

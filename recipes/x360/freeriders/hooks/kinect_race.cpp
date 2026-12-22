@@ -29,7 +29,8 @@
 //                   already do it.
 //   On your Gear!   the pre-race body measurements (822B72E0, state +2408: 2..6) are skipped:
 //                   they want poses a posed body has no reason to make.
-// In-game checks (logged): the bike trick's hand (rider +1613: 1 or 2) and the turn that made it.
+// In-game checks (logged): the bike trick's hand (rider +1613: 1 the right, 2 the left) and the
+// turn that made it; which racer is which player.
 // A real Kinect (batch 13: the host's RA_BODY_SENSOR, SensorBody()): none of the above; the
 // game's own detectors, steering filter and body measurements run as on a console (the race
 // actions from the host are empty then).
@@ -80,14 +81,37 @@ u32 RecordOf(PPCContext& ctx, u8* base, u32 source) {
   return r == 0xFFFFFFFFu ? 0 : r;
 }
 
-// The player a record is: the Kinect manager keeps the first player's (+0x78); with two
-// players any other record is the second's.
+// The player (0 or 1: whose controller) a body record is: the record leads to its skeleton, and
+// the host gives the second controller's skeleton the tracking id 2 (the first's is 1, or a
+// relay racer's).
 u32 PlayerOfRecord(u8* base, u32 record) {
   if (PlayersInFrame() < 2 || !record) return 0;
-  const u32 box = Load32(base, kKinectBox);
-  return box && record == Load32(base, box + kBoxBodyRecord) ? 0 : 1;
+  const u32 skeleton = Load32(base, record + kRecordSkeleton);
+  return skeleton && Load32(base, skeleton + 4) == 2 ? 1 : 0;
 }
 u32 PlayerOfSource(PPCContext& ctx, u8* base, u32 source) { return PlayerOfRecord(base, RecordOf(ctx, base, source)); }
+
+// The player who rides a rider (0 or 1), or -1 for a computer's: the rider's racer ([rider+1680])
+// has its kind at +108 (0 or 3: a player on this console) and its detector group at +3220, whose
+// +324 is the same source the detectors are asked with; that leads to the player's body record.
+int PlayerOfRider(PPCContext& ctx, u8* base, u32 rider) {
+  const u32 racer = rider ? Load32(base, rider + 1680) : 0;
+  if (!racer) return -1;
+  const u32 kind = Load32(base, racer + 108);
+  if (kind != 0 && kind != 3) return -1;
+  const u32 group = Load32(base, racer + 3220);
+  const u32 source = group ? Load32(base, group + 324) : 0;
+  const u32 record = RecordOf(ctx, base, source);
+  const u32 player = PlayerOfRecord(base, record);
+  static u32 seen[4] = {};
+  const u32 index = Load32(base, rider + 2364) & 3;
+  if (seen[index] != (record | player)) {
+    seen[index] = record | player;
+    Logf(RA_LOG_INFO, "Free Riders: racer %u is player %u (kind %u, screen %d, group 0x%08X, body record 0x%08X)", index,
+         player + 1, kind, int32_t(Load32(base, racer + 2460)), group, record);
+  }
+  return int(player);
+}
 
 u32 Entry(u8* base, u32 results) { return Load32(base, results) + Load32(base, results + 8) * 84; }
 
@@ -242,11 +266,14 @@ REX_HOOK_RAW(sub_822B72E0) {
 
 // ---------------------------------------------------------------- the bike's air trick (and its check)
 // The rider's air update (822BFC58, rider): while taking off (+1602 == 1) the game latches the
-// hand a rider raised at +1613 (1 or 2: one hand each side, from the arms-up detector 822C8650's
-// +4 bits 0x80 / 0x40) and a bike (gear kind 1: [[rider+1680]+3212]+364) takes its trick from that
-// hand alone. The host poses a raised hand for a turn of the stick past 50 degrees since the
-// take-off (bike_trick_hand: 1 for a turn one way, 2 the other). In pad mode the hand is set here;
-// either way the result is logged, which is the in-game check of which side 1 and 2 are.
+// hand a rider raised at +1613 and a bike (gear kind 1: [[rider+1680]+3212]+364) takes its trick
+// from that hand alone: 1 is the RIGHT hand, 2 the LEFT. (The arms-up detector 822C8650 compares
+// heights in the body record, whose joints lie 16 bytes apart in the Kinect's order: right
+// shoulder +128, elbow +144, wrist +160 raised in that order give +4 bit 0x80, which is latched as
+// 1; left +64, +80, +96 give 0x40, latched as 2.) Hand 1 counts as a turn of +110 degrees, 2 as
+// -110. The host raises a hand for a turn of the stick past 50 degrees since the take-off
+// (bike_trick_hand: 1 for a turn the positive way). In pad mode the hand is set here.
+// Also here: the take-off is told to the host (it opens the player's air-trick window).
 REX_EXTERN(__imp__sub_822BFC58);
 REX_HOOK_RAW(sub_822BFC58) {
   const u32 rider = ctx.r3.u32;
@@ -254,16 +281,28 @@ REX_HOOK_RAW(sub_822BFC58) {
   const u32 racer = Load32(base, rider + 1680);
   const u32 state = racer ? Load32(base, racer + 3212) : 0;
   const u32 gear = state ? Load32(base, state + 364) : 0;
-  const u8 before = Load8(base, rider + 1613);
+  const u8 before = Load8(base, rider + 1613), wasUp = Load8(base, rider + 1602);
+  const int player = PlayerOfRider(ctx, base, rider);
+  if (player < 0) return __imp__sub_822BFC58(ctx, base);   // (a computer's rider)
   const FrameRace f = RaceFrame();
-  const RaMotionRace& r = f.r[0];   // (the first player; a second rider's own hand: follow-up)
-  if (PadMode() && gear == 1 && Load8(base, rider + 1602) == 1 && before == 0 && r.bike_trick_hand)
+  const RaMotionRace& r = f.r[player];
+  // (the host's turn since the take-off is this take-off's only once it has heard of it, a sensor
+  // frame later: its air-trick window is open then. Before that it is still the last jump's turn,
+  // and any circle of the stick since would have made the trick.)
+  static bool heard[RA_MOTION_PLAYERS] = {};
+  if (wasUp != 1) heard[player] = false;
+  else if (r.air_trick_window) heard[player] = true;
+  if (PadMode() && gear == 1 && wasUp == 1 && heard[player] && before == 0 && r.bike_trick_hand)
     Store8(base, rider + 1613, u8(r.bike_trick_hand));
   __imp__sub_822BFC58(ctx, base);
+  if (wasUp == 0 && Load8(base, rider + 1602) == 1) {
+    AddEvent(u32(player), RA_MOTION_EVENT_TAKEOFF);
+    Logf(RA_LOG_INFO, "Free Riders: P%d takes off (gear kind %u)", player + 1, gear);
+  }
   const u8 after = Load8(base, rider + 1613);
   if (after != before && after)
-    Logf(RA_LOG_INFO, "Free Riders: air trick hand %u latched (gear kind %u, posed hand %u, stick turn since take-off %.0f deg)",
-         after, gear, r.bike_trick_hand, r.turn_since_takeoff_degrees);
+    Logf(RA_LOG_INFO, "Free Riders: P%d air trick hand %u (%s) latched (gear kind %u, posed hand %u, stick turn since take-off %.0f deg)",
+         player + 1, after, after == 1 ? "right" : "left", gear, r.bike_trick_hand, r.turn_since_takeoff_degrees);
 }
 
 // ---------------------------------------------------------------- pad mode: the detectors answered

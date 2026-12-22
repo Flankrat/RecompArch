@@ -425,7 +425,8 @@ void TestPoses()
         s.Tick(Tick(RA_MOTION_RACE, 1, RA_MOTION_EVENT_TAKEOFF), t);
         Check(t.race[0].air_trick_window == 1 && t.race[0].bike_trick_hand == 1, "take-off event: window open, bike hand 1");
         o = Run(s, RA_MOTION_RACE, 3);
-        Check(J(o, 0, joint::hand_left).y > lhand0.y + 0.3f, "bike trick: the left hand rises in the window");
+        // (hand 1 is the right one: Free Riders' own arms-up detector reads the right arm as 1)
+        Check(J(o, 0, joint::hand_right).y > J(o, 0, joint::hand_left).y + 0.3f, "bike trick hand 1: the right hand rises in the window");
         ResetPads();
         Run(s, RA_MOTION_RACE, 30);
     }
@@ -489,9 +490,10 @@ void TestTwoSkeletonCap()
     body.struct_size = sizeof(body);
     Check(s.BodyFrame(body) == RA_OK && body.count == 2 && body.source == RA_BODY_POSED, "body(): two posed bodies");
     Check(o.frame.skeleton[0].tracking_id == 1 && o.frame.skeleton[1].tracking_id == 2, "players' tracking ids 1 and 2");
-    Check(J(o, 0, joint::hip_center).x < -0.3f && J(o, 1, joint::hip_center).x > 0.3f, "two racers stand apart");
+    Check(J(o, 0, joint::hip_center).x < -0.3f && J(o, 1, joint::hip_center).x > 0.3f, "two racers stand apart, player 1 on the -x side");
     o = Run(s, RA_MOTION_TWO_PLAYER_MENU, 2, 4);
     Check(o.players == 2 && CountTracked(o.frame) == 2, "two-player menu: two tracked");
+    Check(J(o, 0, joint::hip_center).x < -0.3f && J(o, 1, joint::hip_center).x > 0.3f, "two-player menu: the same sides");
 }
 
 // ------------------------------------------------------------------------------------------

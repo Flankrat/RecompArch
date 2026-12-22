@@ -7,6 +7,9 @@
 #include <chrono>
 #include <cstdio>
 #include <cstdlib>
+#include <cstring>
+#include <deque>
+#include <mutex>
 #include <vector>
 
 namespace
@@ -80,6 +83,70 @@ bool ScriptPad(int port, XboxPadState& s)
     }
     return true;
 }
+// RECOMP_TEST_PAD_LIVE=<file>: ports 1 and 2 follow lines ADDED to the file while the game runs
+// ("<port 1|2> <hold ms> <buttons hex> [<lx> <ly> <lt> <rx> <ry> <rt>]"): each port plays its own
+// lines one after another, each held that long, and lets go when it has none left. For a test
+// that looks at the game's picture before it decides the next press. Port 2 is connected from its
+// first line on.
+bool LivePad(int port, XboxPadState& s)
+{
+    static const char* path = std::getenv("RECOMP_TEST_PAD_LIVE");
+    if (!path) return false;
+    using clock = std::chrono::steady_clock;
+    struct Port
+    {
+        std::deque<ScriptStep> waiting;   // (ms: how long it is held)
+        ScriptStep now{};
+        clock::time_point until{};
+        bool connected = false;
+    };
+    static std::mutex lock;
+    static Port ports[2];
+    static long readTo = 0;
+    static clock::time_point nextLook{};
+    s = XboxPadState{};
+    if (port < 0 || port > 1) return true;
+    std::lock_guard guard(lock);
+    const auto now = clock::now();
+    if (now >= nextLook)
+    {
+        nextLook = now + std::chrono::milliseconds(100);
+        if (FILE* f = std::fopen(path, "rb"))
+        {
+            std::fseek(f, readTo, SEEK_SET);
+            char line[256];
+            while (std::fgets(line, sizeof(line), f))
+            {
+                if (!std::strchr(line, '\n')) break;   // (still being written)
+                readTo = std::ftell(f);
+                int to = 0;
+                ScriptStep st{};
+                if (line[0] == '#' || std::sscanf(line, "%d %lld %x %d %d %d %d %d %d", &to, &st.ms, &st.buttons, &st.lx, &st.ly,
+                                                  &st.lt, &st.rx, &st.ry, &st.rt) < 3 || to < 1 || to > 2)
+                    continue;
+                ports[to - 1].waiting.push_back(st);
+                ports[to - 1].connected = true;
+            }
+            std::fclose(f);
+        }
+    }
+    Port& p = ports[port];
+    if (now >= p.until)
+    {
+        p.now = ScriptStep{};
+        if (!p.waiting.empty())
+        {
+            p.now = p.waiting.front();
+            p.waiting.pop_front();
+            p.until = now + std::chrono::milliseconds(p.now.ms);
+        }
+    }
+    s.connected = port == 0 || p.connected;
+    s.buttons = (uint16_t)p.now.buttons;
+    s.lx = (int16_t)p.now.lx, s.ly = (int16_t)p.now.ly, s.lt = (uint8_t)p.now.lt;
+    s.rx = (int16_t)p.now.rx, s.ry = (int16_t)p.now.ry, s.rt = (uint8_t)p.now.rt;
+    return true;
+}
 }  // namespace
 
 bool TestPad_Fixed() { return Env("RECOMP_TEST_PAD", "RECOMP_BRIDGE_TEST") != nullptr; }
@@ -88,6 +155,7 @@ void TestPad_Start() { (void)Start(); }
 
 bool TestPad_Read(int port, XboxPadState& s)
 {
+    if (LivePad(port, s)) return true;
     if (ScriptPad(port, s)) return true;
     const char* t = Env("RECOMP_TEST_PAD", "RECOMP_BRIDGE_TEST");
     if (!t) return false;
