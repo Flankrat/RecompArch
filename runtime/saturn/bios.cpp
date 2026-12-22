@@ -1,4 +1,7 @@
-/*  Copyright 2006-2007 Theo Berkau
+/*  bios.c:    Copyright 2006-2007 Theo Berkau
+    yabause.c: Copyright 2003-2005 Guillaume Duhamel
+               Copyright 2004-2006 Theo Berkau
+               Copyright 2006      Anders Montonen
 
     This file is part of Yabause.
 
@@ -21,7 +24,8 @@
 // Modified for RecompArch (Dec 2026): a replacement for the Saturn's BIOS, after the high-level BIOS of Yabause as kept
 // in Kronos (github.com/FCare/Kronos, yabause/src/sys/bios/src/bios.c, commit e21fe2f983165eb80800d1916d59234680ebaa45):
 // which services there are, their addresses, arguments and results, the starting state, and the backup memory's
-// layout come from there. Nothing comes from a console's BIOS; none was opened. What is different:
+// layout come from there. The picture and SCU registers' starting values (kHardware) are those of YabauseSpeedySetup in
+// yabause/src/ctrl/src/yabause.c, same commit. Nothing comes from a console's BIOS; none was opened. What is different:
 //  - Yabause catches the processor's program counter. Here the services are small SH-2 programs of our own, put
 //    together below, in the place of the BIOS ROM. So they take time like any code, both processors can run
 //    them, and recompiled code can call them like any function. Only the backup memory services and two others ask the

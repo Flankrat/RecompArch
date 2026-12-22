@@ -1,5 +1,5 @@
-// SPDX-License-Identifier: GPL-2.0-or-later
-// The replacement for the console's BIOS (bios.cpp).
+// SPDX-License-Identifier: GPL-3.0-or-later
+// The replacement for the console's BIOS (bios.cpp). This interface is RecompArch's own.
 #pragma once
 #include <cstddef>
 #include <cstdint>
