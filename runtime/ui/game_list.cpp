@@ -335,6 +335,7 @@ GameListAction GameList_Draw(const std::vector<GameListEntry>& entries, int curr
     {
         ImGuiTableFlags flags = ImGuiTableFlags_Sortable | ImGuiTableFlags_Resizable | ImGuiTableFlags_RowBg |
                                 ImGuiTableFlags_ScrollY | ImGuiTableFlags_BordersOuter;
+        const float room = width > 0 ? width : ImGui::GetContentRegionAvail().x;
         if (!ImGui::BeginTable("games", 7, flags, ImVec2(width, height))) return act;
         ImGui::TableSetupScrollFreeze(0, 1);
         // the title takes what the fixed-width columns leave
@@ -347,11 +348,22 @@ GameListAction GameList_Draw(const std::vector<GameListEntry>& entries, int curr
         ImGui::TableSetupColumn("Title", ImGuiTableColumnFlags_DefaultSort | ImGuiTableColumnFlags_WidthStretch);
         float consoleW = fixed("Xbox 360 ");   // (as wide as the longest name in the list)
         for (const GameListEntry& e : entries) consoleW = std::max(consoleW, fixed(e.console.c_str()));
-        ImGui::TableSetupColumn("Console", ImGuiTableColumnFlags_WidthFixed, consoleW);
-        ImGui::TableSetupColumn("Region", ImGuiTableColumnFlags_WidthFixed, fixed("Project+ "));
-        ImGui::TableSetupColumn("ID", ImGuiTableColumnFlags_WidthFixed, fixed("RSBEPP "));
-        ImGui::TableSetupColumn("Status", ImGuiTableColumnFlags_WidthFixed, fixed("Unsupported version "));
-        ImGui::TableSetupColumn("Compatibility", ImGuiTableColumnFlags_WidthFixed, fixed("Compatibility "));
+        // In a narrow window the title would be left with next to nothing, so columns are left out until
+        // it has room for a name: what a player misses least goes first (all of it is in Properties too)
+        const char* const kNames[] = { "Console", "Region", "ID", "Status", "Compatibility" };
+        const float widths[] = { consoleW, fixed("Project+ "), fixed("RSBEPP "), fixed("Unsupported version "), fixed("Compatibility ") };
+        const float gap = ImGui::GetStyle().CellPadding.x * 2;
+        float titleRoom = room - ImGui::GetStyle().ScrollbarSize - iconW - 2 * gap;
+        for (float w : widths) titleRoom -= w + gap;
+        bool shownColumn[] = { true, true, true, true, true };
+        for (int c : { 2, 1, 0, 4 })   // ID, Region, Console, Compatibility; the status always stays
+        {
+            if (titleRoom >= ImGui::GetFontSize() * 8) break;
+            shownColumn[c] = false;
+            titleRoom += widths[c] + gap;
+        }
+        for (int c = 0; c < 5; c++)
+            ImGui::TableSetupColumn(kNames[c], ImGuiTableColumnFlags_WidthFixed | (shownColumn[c] ? 0 : ImGuiTableColumnFlags_Disabled), widths[c]);
         ImGui::TableHeadersRow();
         // sort by the clicked column (ties: by title)
         if (ImGuiTableSortSpecs* specs = ImGui::TableGetSortSpecs(); specs && specs->SpecsCount)
