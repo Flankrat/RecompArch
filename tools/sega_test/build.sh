@@ -1,4 +1,5 @@
 #!/bin/sh
+# SPDX-License-Identifier: GPL-3.0-or-later
 # Makes genesis.bin from the sources (z80asm, binutils-m68k-linux-gnu).
 set -e
 cd "$(dirname "$0")"

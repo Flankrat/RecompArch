@@ -171,7 +171,8 @@ table:	.word	w0-table,w1-table,w2-table,w3-table,w4-table,w5-table,w6-table,w7-t
 	.word	w8-table,w9-table,w10-table,w11-table,w12-table,w13-table,w14-table,w15-table
 w0:	mulu	#0xC34F, %d0
 	bra	next
-w1:	move.l	%d0, %d2
+w1:	move.l	%d0, %d2		| a quarter: an overflow would leave d2 = d0, and the sum 0
+	lsr.l	#2, %d2
 	divu	#0x7123, %d2
 	eor.l	%d2, %d0
 	bra	next
