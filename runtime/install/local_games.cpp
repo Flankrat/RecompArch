@@ -2,6 +2,7 @@
 // Experimental games: installed GameCube/Wii discs without a built-in recipe (local_games.h).
 #include "local_games.h"
 #include "releases.h"
+#include "rom_games.h"
 #include "verify.h"
 #include "title_db.h"
 #include "../game.h"
@@ -49,6 +50,7 @@ const RegionSettings& RegionOf(const std::string& gameId)
 struct LocalGame
 {
     std::string id, title, folder, console, gameId;
+    std::string region;   // (a small console's game: from its file's name)
     GameInfo info{};
     GameRelease release{};
     const GameRelease* base = nullptr;   // a variant: the supported release it is another revision of
@@ -147,6 +149,25 @@ std::vector<fs::path> InstallsIn(const fs::path& folder)
     return installs;
 }
 
+// Adds an installed game of a small console (rom_games.h)
+void AddRom(const RomInfo& rom, const fs::path& folder)
+{
+    for (const LocalGame& g : s_games)
+        if (g.gameId == rom.id) return;
+    LocalGame& g = s_games.emplace_back();
+    g.gameId = g.id = rom.id;   // (its code library is game_code/<id>.dll)
+    for (char& c : g.id) c = (char)std::tolower((unsigned char)c);
+    g.title = rom.title;
+    g.region = rom.region;
+    const auto u = folder.filename().u8string();
+    g.folder.assign(u.begin(), u.end());
+    g.console = rom.console->console;
+    g.info = GameInfo{ g.id.c_str(), g.title.c_str(), g.region.c_str(), 0, "", nullptr, 0, nullptr, rom.console->core, "",
+                       g.console.c_str(), g.folder.c_str(), true };
+    g.release = GameRelease{ g.gameId.c_str(), g.region.c_str(), 0, "", "", "", "", "", 0, nullptr, 0, &g.info };
+    fprintf(stderr, "%s game: %s (%s)\n", rom.console->name, g.title.c_str(), g.gameId.c_str());
+}
+
 // Adds the experimental games installed under games/*/game/<ID>/ that aren't known yet
 void Scan()
 {
@@ -166,6 +187,11 @@ void Scan()
     {
         for (const fs::path& data : InstallsIn(folder))
         {
+            if (RomInfo rom; Rom_ReadInstall(data, rom))
+            {
+                AddRom(rom, folder);
+                continue;
+            }
             DiscHeader disc;
             if (!LocalGames_ReadHeader(data, disc)) continue;
             // a marker names the release: a mod release's folder (Project+ on the USA Brawl disc:
@@ -296,18 +322,25 @@ std::string LocalGames_FolderFor(const DiscHeader& disc)
     flush();
     if (name.empty()) name = disc.gameId.substr(0, 4);
     if (name.size() > 40) name.resize(40);
+    // (a small console's game: any other file is another game, so its whole ID tells them apart)
+    const bool rom = Rom_IsId(disc.gameId);
+    const std::string own = rom ? disc.gameId : disc.gameId.substr(0, 4);
     // a built-in game's folder (another region of a game with a recipe), or a folder that
     // holds another game (another region's disc of it, a game of the same name): this one
     // gets its own
     for (size_t i = 0; i < kGameCount; i++)
-        if (kGames[i]->folder && name == kGames[i]->folder) return name + "_" + disc.gameId.substr(0, 4);
+        if (kGames[i]->folder && name == kGames[i]->folder) return name + "_" + own;
     std::error_code ec;
     fs::path games = s_hubDir / "games";
     for (auto& e : fs::directory_iterator(games / name / "game", ec))
     {
         DiscHeader other;
-        if (LocalGames_ReadHeader(e.path(), other) && other.gameId.substr(0, 4) != disc.gameId.substr(0, 4))
-            return name + "_" + disc.gameId.substr(0, 4);
+        if (const std::string id = Release_InstalledId(e.path()); rom || Rom_IsId(id))
+        {
+            if (!id.empty() && id != disc.gameId) return name + "_" + own;
+        }
+        else if (LocalGames_ReadHeader(e.path(), other) && other.gameId.substr(0, 4) != own)
+            return name + "_" + own;
     }
     return name;
 }

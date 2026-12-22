@@ -3,11 +3,13 @@
 #include "build_queue.h"
 #include "game_build.h"
 #include "game_dll.h"
+#include "rom_build.h"
 #include "../external.h"
 #include "../game_folder.h"
 #include "../install/install.h"
 #include "../install/local_games.h"
 #include "../install/releases.h"
+#include "../install/rom_games.h"
 #include "../hw/dsp.h"
 #include "../log.h"
 #include "../mods/code_mods.h"
@@ -209,6 +211,18 @@ std::vector<BuildQueueItem> BuildQueue_Find(const std::vector<fs::path>& install
                 item.reason = External_Imported(game) ? "Not built by this program (imported)" : "Built by an older version";
             else continue;
             out.push_back(item);
+            continue;
+        }
+        if (RomConsole_Of(&game))
+        {
+            // a small console's game (rom_build.h): everything it needs to know is quickly read here
+            BuildQueueItem item;
+            item.game = &game;
+            item.releaseId = id;
+            item.title = game.title;
+            item.data = data;
+            item.reason = RomBuild_Reason(game);
+            if (!item.reason.empty()) out.push_back(item);
             continue;
         }
         // the same game installed twice (two releases share one library): once

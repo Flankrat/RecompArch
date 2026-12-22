@@ -12,6 +12,7 @@
 #
 # Gives the interface target recomp_sameboy (include folders, defines) and the static library
 # recomp_sameboy_core. sm83_cpu.c isn't in the library: gb_exec.c includes it.
+include(${CMAKE_CURRENT_LIST_DIR}/retro.cmake)
 set(SAMEBOY_COMMIT ea667ad79aa28409f034b1fd6da7304e1844750d)
 if(NOT FETCHCONTENT_BASE_DIR)
     set(FETCHCONTENT_BASE_DIR ${CMAKE_BINARY_DIR}/_deps)
@@ -64,6 +65,8 @@ else()
 endif()
 
 # The Game Boy family (runtime/gameboy) with the kit it shares (runtime/retro), for the program and
-# its tests: these need recomp_sameboy_core
-set(RECOMP_GAMEBOY_SOURCES runtime/gameboy/gb_exec.c runtime/gameboy/gb_console.c runtime/gameboy/gb_start.c
-    runtime/gameboy/gb_family.cpp runtime/retro/retro_code.c runtime/retro/retro_family.cpp)
+# its tests. A library of its own, so SameBoy's names and defines stay out of the rest
+add_library(recomp_gameboy STATIC EXCLUDE_FROM_ALL ${GAMEBOY_DIR}/gb_exec.c ${GAMEBOY_DIR}/gb_console.c
+    ${GAMEBOY_DIR}/gb_start.c ${GAMEBOY_DIR}/gb_family.cpp)
+target_link_libraries(recomp_gameboy PRIVATE recomp_sameboy_core PUBLIC recomp_retro)
+recomp_retro_options(recomp_gameboy)

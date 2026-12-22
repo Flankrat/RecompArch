@@ -106,6 +106,12 @@ set(EXTERNAL_GAMES "")
 foreach(c gc wii x360 xbox)
     set(APP_HAS_${c} false)
 endforeach()
+# (the small consoles' games need no recipe: the hub plays them, runtime/install/rom_games.h)
+if(GAME_COUNT GREATER 1 AND NOT ANDROID)
+    set(APP_HAS_gb true)
+else()
+    set(APP_HAS_gb false)
+endif()
 foreach(json ${GAME_JSONS})
     get_filename_component(dir ${json} DIRECTORY)
     get_filename_component(id ${dir} NAME)
@@ -356,6 +362,7 @@ if(WIN32 OR LINUX)
 
     add_library(recomp_installer STATIC runtime/install/install.cpp runtime/install/verify.cpp runtime/install/releases.cpp
                               runtime/install/local_games.cpp runtime/install/title_db.cpp runtime/install/xbox_disc.cpp
+                              runtime/install/rom_games.cpp
                               runtime/install/wii_key.cpp runtime/install/player_key.cpp runtime/install/xex_plain.cpp
                               runtime/install/tested_games.cpp ${GAME_REGISTRY})
     target_include_directories(recomp_installer PUBLIC runtime)
@@ -624,9 +631,9 @@ if(WIN32 OR LINUX)
 
     # recomparch_gb_test: recompiled Game Boy code (tools/gameboy, runtime/gameboy) against SameBoy's
     # interpreter, compared after every instruction, on programs made here (tools/gb_test)
+    include(cmake/sameboy.cmake)
     find_package(Python3 3.10 COMPONENTS Interpreter)
     if(Python3_FOUND)
-        include(cmake/sameboy.cmake)
         set(GB_TEST_DIR ${CMAKE_BINARY_DIR}/gb_test)
         execute_process(COMMAND ${Python3_EXECUTABLE} ${CMAKE_SOURCE_DIR}/tools/gb_test/make_tests.py --out ${GB_TEST_DIR}
                         COMMAND_ERROR_IS_FATAL ANY)
@@ -640,10 +647,10 @@ if(WIN32 OR LINUX)
         target_link_libraries(recomparch_gb_test PRIVATE recomp_sameboy_core)
         target_compile_options(recomparch_gb_test PRIVATE -w)
         # recomparch_gb_family_test: the Game Boy family driven by a made-up hub (tools/gb_test)
-        add_executable(recomparch_gb_family_test tools/gb_test/family_main.cpp ${RECOMP_GAMEBOY_SOURCES})
+        add_executable(recomparch_gb_family_test tools/gb_test/family_main.cpp)
         # recomparch_retro_test: the kit the small consoles share (runtime/retro), by itself
         add_executable(recomparch_retro_test tools/retro_test/main.cpp runtime/retro/retro_code.c)
-        target_link_libraries(recomparch_gb_family_test PRIVATE recomp_sameboy_core)
+        target_link_libraries(recomparch_gb_family_test PRIVATE recomp_gameboy recomp_sameboy_core)
         foreach(t recomparch_gb_family_test recomparch_retro_test)
             target_include_directories(${t} PRIVATE runtime)
             if(MSVC_FRONTEND)
@@ -752,7 +759,7 @@ if(WIN32 OR LINUX)
                                  runtime/mods/mod_install.cpp runtime/mods/gamebanana.cpp runtime/net/http.cpp
                                  runtime/mods/patch_apply.cpp runtime/mods/image_patch.cpp runtime/mods/file_map.cpp
                                  runtime/install/install.cpp runtime/install/xbox_disc.cpp runtime/install/wii_key.cpp
-                                 runtime/install/player_key.cpp runtime/install/xex_plain.cpp
+                                 runtime/install/player_key.cpp runtime/install/xex_plain.cpp runtime/install/rom_games.cpp
                                  ${RECOMP_PLATFORM_DIR}/http.cpp ${RECOMP_PLATFORM_DIR}/image_decode.cpp
                                  ${RECOMP_PLATFORM_DIR}/sha1.cpp)
     # nod: --install --image applies a whole-image patch for real
@@ -782,7 +789,7 @@ elseif(ANDROID)
     set(RECOMP_INSTALL_COMMON runtime/install/verify.cpp runtime/install/releases.cpp runtime/install/local_games.cpp
                            runtime/install/title_db.cpp runtime/install/tested_games.cpp
                            runtime/install/xbox_disc.cpp runtime/install/player_key.cpp runtime/install/xex_plain.cpp
-                           ${GAME_REGISTRY} runtime/platform/linux/sha1.cpp)
+                           runtime/install/rom_games.cpp ${GAME_REGISTRY} runtime/platform/linux/sha1.cpp)
     if(RECOMP_NOD_ANDROID)
         find_package(nod REQUIRED CONFIG PATHS ${RECOMP_NOD_ANDROID} NO_DEFAULT_PATH NO_CMAKE_FIND_ROOT_PATH)
         add_library(recomp_installer STATIC ${RECOMP_INSTALL_COMMON} runtime/install/install.cpp runtime/install/wii_key.cpp)
@@ -1165,6 +1172,8 @@ endif()
 # from runtime/platform/ (picked below)
 file(GLOB_RECURSE RUNTIME_SOURCES CONFIGURE_DEPENDS runtime/*.cpp)
 list(FILTER RUNTIME_SOURCES EXCLUDE REGEX "/runtime/(install|platform)/")
+# (libraries of their own: cmake/retro.cmake, cmake/sameboy.cmake)
+list(FILTER RUNTIME_SOURCES EXCLUDE REGEX "/runtime/(retro|gameboy)/")
 # (the Kinect driver library's own files: cmake/kinect.cmake)
 list(FILTER RUNTIME_SOURCES EXCLUDE REGEX "/runtime/motion/kinect_driver/")
 # compiled into each game's library, not into the program (tools/build_game_dll.py)
@@ -1283,6 +1292,10 @@ target_include_directories(RecompArch PRIVATE ${CMAKE_BINARY_DIR}/gx)
 # Dolphin (its USE_MGBA is on for Android too)
 include(cmake/mgba.cmake)
 target_link_libraries(RecompArch PRIVATE mgba)
+# the Game Boy (runtime/gameboy, cmake/sameboy.cmake); not in the Android app yet
+if(NOT ANDROID)
+    target_link_libraries(RecompArch PRIVATE recomp_gameboy)
+endif()
 target_compile_definitions(RecompArch PRIVATE RECOMP_HAS_MGBA)
 if(NOT ANDROID)
     # libusb, for Wii USB passthrough (ios/usb/libusb_device.cpp, cmake/libusb.cmake); __LIBUSB__
@@ -1359,6 +1372,21 @@ else()
                                       "extern const CodeStamp g_codeStamps[] = { { nullptr, nullptr } };\n")
 endif()
 target_sources(RecompArch PRIVATE ${RECOMP_CODE_STAMPS_CPP})
+# the same for the small consoles' games (tools/build_rom_code.py, runtime/cpu/rom_build.cpp)
+set(RECOMP_ROM_STAMPS_CPP ${CMAKE_BINARY_DIR}/rom_stamps.cpp)
+if(Python3_FOUND)
+    add_custom_target(recomp_rom_stamps
+        COMMAND ${Python3_EXECUTABLE} ${CMAKE_SOURCE_DIR}/tools/build_rom_code.py --stamps-cpp ${RECOMP_ROM_STAMPS_CPP}
+        BYPRODUCTS ${RECOMP_ROM_STAMPS_CPP} VERBATIM)
+    add_dependencies(RecompArch recomp_rom_stamps)
+    if(NOT EXISTS ${RECOMP_ROM_STAMPS_CPP})
+        execute_process(COMMAND ${Python3_EXECUTABLE} ${CMAKE_SOURCE_DIR}/tools/build_rom_code.py --stamps-cpp ${RECOMP_ROM_STAMPS_CPP})
+    endif()
+else()
+    file(WRITE ${RECOMP_ROM_STAMPS_CPP} "struct RomStamp { const char* core; const char* stamp; };\n"
+                                       "extern const RomStamp g_romStamps[] = { { nullptr, nullptr } };\n")
+endif()
+target_sources(RecompArch PRIVATE ${RECOMP_ROM_STAMPS_CPP})
 if(WIN32)
     # hid + setupapi: real Wii Remotes (runtime/platform/win32/hid.cpp); bthprops: connecting them
     # (runtime/platform/win32/bluetooth.cpp); SDL3: non-XInput controllers; ws2_32: the DSU
@@ -1436,6 +1464,12 @@ add_custom_command(TARGET RecompArch POST_BUILD
 if(RECOMP_MGBA_LICENSE)
     add_custom_command(TARGET RecompArch POST_BUILD
         COMMAND ${CMAKE_COMMAND} -E copy ${RECOMP_MGBA_LICENSE} ${RECOMP_OUT_DIR}/licenses/mGBA-LICENSE.txt
+        VERBATIM)
+endif()
+# SameBoy's licence (Expat), likewise (cmake/sameboy.cmake)
+if(RECOMP_SAMEBOY_LICENSE AND NOT ANDROID)
+    add_custom_command(TARGET RecompArch POST_BUILD
+        COMMAND ${CMAKE_COMMAND} -E copy ${RECOMP_SAMEBOY_LICENSE} ${RECOMP_OUT_DIR}/licenses/SameBoy-LICENSE.txt
         VERBATIM)
 endif()
 # libusb's licence (LGPL-2.1), likewise (cmake/libusb.cmake)

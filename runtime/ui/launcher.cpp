@@ -26,6 +26,7 @@
 #include "../cpu/build_queue.h"
 #include "../cpu/game_build.h"
 #include "../cpu/game_dll.h"
+#include "../cpu/rom_build.h"
 #include "../game_folder.h"
 #include "../report_send.h"
 #include "../save_import.h"
@@ -323,6 +324,16 @@ void Check(State& st)
             }
             // built with another build kit than this program's (an update changed the cores)
             st.outdated = st.unplayableReason.empty() && External_Outdated(*r->gameInfo);
+        }
+        else if (r && RomConsole_Of(r->gameInfo))
+        {
+            // a small console's game: its family loads the code itself when it plays (cpu/rom_build.h)
+            Game_SetCurrent(r->gameInfo);
+            const RomBuildState built = RomBuild_State(*r->gameInfo);
+            if (built == RomBuildState::NotBuilt) st.unplayableReason = "Its code is not built yet.";
+            st.canBuild = built == RomBuildState::NotBuilt;
+            st.outdated = built == RomBuildState::Outdated;
+            st.moduleDump = built == RomBuildState::MoreCode;
         }
         else
         {
@@ -716,6 +727,13 @@ void DrawBuild(State& st)
         ImGui::TextWrapped("The game still plays, but building its code again gives you this version's fixes "
                            "(a few minutes, from your installed disc; nothing is downloaded).");
     }
+    else if (const RomConsole* rom = rel ? RomConsole_Of(rel->gameInfo) : nullptr)
+    {
+        ImGui::TextColored(amber, "The game's code needs to be built on this PC first.");
+        ImGui::TextWrapped("It is made from your own game file, usually in under a minute; nothing is downloaded. %s "
+                           "games are new in RecompArch (experimental): if something goes wrong, the report helps us "
+                           "fix it.", rom->name);
+    }
     else if (rel && rel->gameInfo->experimental && GameList_TestedFunctional(rel->gameId))
     {
         // a disc without a recipe here that we have tested (functional): the build makes one first
@@ -800,7 +818,7 @@ void DrawBuild(State& st)
         bool start = can && autoBuild && !b.running;
         if (start) autoBuild = false;
         const char* label = st.outdated || st.moduleDump               ? "Build it again"
-                            : rel && rel->gameInfo->experimental ? "Try building it (experimental)"
+                            : rel && rel->gameInfo->experimental && !RomConsole_Of(rel->gameInfo) ? "Try building it (experimental)"
                                                                  : "Build the game's code";
         if (ImGui::Button(label, ImVec2(width * 0.6f, ImGui::GetFontSize() * 2.0f)) || start)
         {
@@ -1465,7 +1483,8 @@ void DrawHome(State& st, bool& play, const std::string& isoPath)
         st.problem = st.verifyProblem;
     }
     const bool hub = kGameCount > 1;
-    const bool external = UiExternal();
+    const bool external = UiOtherFamily();
+    const RomConsole* rom = UiRom();
     const bool missing = st.status == DataStatus::Missing;
     const bool busy = st.verifying || Building(st);
     const GameRelease* rel = missing ? nullptr : Release_Find(Release_InstalledId(st.data));
@@ -1570,14 +1589,14 @@ void DrawHome(State& st, bool& play, const std::string& isoPath)
     // 10. installing, checking and rebuilding
     ImGui::SeparatorText("Game data");
     ImGui::BeginDisabled(busy);
-    if (ImGui::Button(missing ? "Install from a disc image..." : "Reinstall from a disc image...")) RunInstall(st, isoPath, missing);
+    if (ImGui::Button(missing ? "Install from a disc image..." : rom ? "Reinstall from the game file..." : "Reinstall from a disc image...")) RunInstall(st, isoPath, missing);
     ImGui::SameLine();
     ImGui::BeginDisabled(missing);
     if (ImGui::Button("Verify game files")) StartVerify(st);
     ImGui::EndDisabled();
     // (an Xbox / Xbox 360 game's library too, from the player's own build kit, but not while the
     // developer option plays its own program instead)
-    if (st.status == DataStatus::Ok && rel && rel->gameInfo && !(external && External_DevProgram(*rel->gameInfo)) &&
+    if (st.status == DataStatus::Ok && rel && rel->gameInfo && !External_DevProgram(*rel->gameInfo) &&
         !buildPrompt)
     {
         std::string why;
@@ -1632,7 +1651,10 @@ void DrawHome(State& st, bool& play, const std::string& isoPath)
     DrawReports(st, true);
     // 14. how it is played
     ImGui::SeparatorText("Controls");
-    if (external)
+    if (rom)
+        ImGui::TextDisabled("The D-pad or the left stick moves; A or B is the console's A, X or Y its B, Start is Start and "
+                            "Back is Select. Another mapping: Options > Controllers > Xbox Controllers, port 1.");
+    else if (external)
         ImGui::TextDisabled("Your controllers work as Xbox controllers in this game; a port can have its own mapping "
                             "in Options > Controllers > Xbox Controllers.");
     else if (UiWii())
@@ -1815,7 +1837,7 @@ void DrawMenuBar(State& st, bool& play, const std::string& isoPath, bool hub)
         if (ImGui::MenuItem("Open game folder", nullptr, false, st.status != DataStatus::Missing)) Shell_OpenFolder(st.data);
         // (Dolphin's game menu "Open GameCube Save Folder" / "Open Wii Save Folder"; every
         // game's saves and importing are in Tools > Save Manager)
-        if (hub && !UiExternal() && ImGui::MenuItem("Open save folder", nullptr, false, st.status == DataStatus::Ok && UiGcWii()))
+        if (hub && !UiOtherFamily() && ImGui::MenuItem("Open save folder", nullptr, false, st.status == DataStatus::Ok && UiGcWii()))
         {
             std::vector<SaveImportGame> games = SaveImport_Games(
                 { st.data }, nullptr, [](const fs::path& install) -> fs::path {
@@ -1832,7 +1854,7 @@ void DrawMenuBar(State& st, bool& play, const std::string& isoPath, bool hub)
         }
         // an Xbox or Xbox 360 game's saves: its console family keeps them in games\<Name>\saves
         // (family/family.h RA_PATH_SAVES)
-        if (hub && UiExternal() && ImGui::MenuItem("Open save folder##xbox", nullptr, false, st.status == DataStatus::Ok))
+        if (hub && UiOtherFamily() && ImGui::MenuItem("Open save folder##xbox", nullptr, false, st.status == DataStatus::Ok))
         {
             if (const GameRelease* r = Release_Find(Release_InstalledId(st.data)); r && r->gameInfo)
             {
@@ -2187,7 +2209,8 @@ void DrawNotInstalled(State& st, const std::string& isoPath)
     if (e->experimental)
     {
         ImGui::PushStyleColor(ImGuiCol_Text, ImVec4(0.95f, 0.75f, 0.30f, 1));
-        ImGui::TextWrapped("This game isn't supported yet: installing it lets you try it (experimental).");
+        if (Rom_IsId(e->id)) ImGui::TextWrapped("%s games are new in RecompArch (experimental).", e->console.c_str());
+        else ImGui::TextWrapped("This game isn't supported yet: installing it lets you try it (experimental).");
         ImGui::PopStyleColor();
     }
     ImGui::Spacing();
@@ -2815,7 +2838,7 @@ void OpenBuildAll(State& st)
     // batch 10)
     for (const GameListEntry& e : st.list)
         if (e.data.empty() && !e.image.empty() && !e.id.empty() &&
-            (e.console == "GameCube" || e.console == "Wii" || ((e.console == "Xbox" || e.console == "Xbox 360") && e.release)))
+            (e.console == "GameCube" || e.console == "Wii" || Rom_IsId(e.id) || ((e.console == "Xbox" || e.console == "Xbox 360") && e.release)))
             found.push_back(BuildQueue_NotInstalled(e.image, e.id, e.title, GameFolder_InstallDir(e.id, st.gameDir, e.title)));
     st.buildAllFind = std::thread([&st, found]() mutable {
         BuildQueue_CheckStamps(found);

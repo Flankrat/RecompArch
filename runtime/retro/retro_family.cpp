@@ -27,7 +27,6 @@
 namespace fs = std::filesystem;
 using Clock = std::chrono::steady_clock;
 
-const char* const kRetroGameFile = "rom.bin";
 const char* const kRetroMissedFile = "missed_code.txt";
 
 namespace

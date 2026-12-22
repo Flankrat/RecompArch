@@ -2,6 +2,7 @@
 // The hub's game folders, scanned in the background (library.h).
 #include "library.h"
 #include "../install/install.h"
+#include "../install/rom_games.h"
 #include "game_art.h"
 #include "../crash_report.h"
 #include "../log.h"
@@ -54,6 +55,7 @@ bool IsGameFile(const fs::path& p)
     static const char* const kExts[] = { ".iso", ".rvz", ".wia", ".wbfs", ".ciso", ".gcz", ".nfs", ".xiso", ".gcm" };
     for (const char* e : kExts)
         if (ext == e) return true;
+    if (Rom_IsFile(p)) return true;   // (a small console's game)
     std::string name = ToUtf8(p.filename());
     std::transform(name.begin(), name.end(), name.begin(), [](unsigned char c) { return (char)std::tolower(c); });
     return name == "default.xex" || name == "default.xbe";

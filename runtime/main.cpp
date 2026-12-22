@@ -12,6 +12,7 @@
 #include "gx/video.h"
 #include "gx/fifo_record.h"
 #include "cpu/cpu.h"
+#include "cpu/game_dll.h"
 #include "kernel/memory.h"
 #include "kernel/boot.h"
 #include "kernel/scheduler.h"
@@ -31,6 +32,7 @@
 #include "input/test_pad.h"
 #include "install/local_games.h"
 #include "install/releases.h"
+#include "install/rom_games.h"
 #include "platform/platform.h"
 #include "platform/window.h"
 #include "platform/embed.h"
@@ -143,7 +145,7 @@ void StartHostServices(void* ctx)
     DsuClient_Configure(g_config.dsuEnabled, g_config.dsuServers);
 }
 
-// A library family (Xbox, Xbox 360) on Linux: launched on the game thread (Platform_RunGame takes
+// A library family (Xbox, Xbox 360) or a small console's on Linux: launched on the game thread (Platform_RunGame takes
 // a plain function, so what it needs is kept here; main() below explains why)
 struct LibraryLaunch
 {
@@ -479,6 +481,9 @@ int main(int argc, char** argv)
     // like any family below. (The pad bridge and the game's own program as a player's path were
     // retired in batch 8; the program stays only as a hidden developer option.)
     const RaFamily* libraryFamily = nullptr;
+    // A small console's game (install/rom_games.h): its family is in this program and loads the
+    // game's code library itself; the host's services are the same as a library family's
+    const RomConsole* rom = release ? RomConsole_Of(release->gameInfo) : nullptr;
     if (release && Game_IsExternal(release->gameInfo))
     {
         const GameInfo& info = *release->gameInfo;
@@ -499,6 +504,11 @@ int main(int argc, char** argv)
             FATAL("{} can't be played: its game library {}. Build the game again (Build in the hub's game list, or "
                   "cores/{} in docs/adding-a-game.md).",
                   info.title, why, std::strcmp(info.core, "core_x360") == 0 ? "x360" : "xbox");
+    }
+    const bool otherFamily = libraryFamily || rom;
+    if (otherFamily)
+    {
+        const GameInfo& info = *release->gameInfo;
         // its log goes into its own game's folder (games\<Name>\RecompArch.log), so games played
         // at the same time from one hub folder never write the same log (the hub folder's log
         // ends with a line naming it)
@@ -525,9 +535,10 @@ int main(int argc, char** argv)
     game.core = info && info->core ? info->core : "";
     game.install_dir = dataDir.c_str();
     game.disc_image = isoPath.c_str();
-    const std::string libraryPath = libraryFamily ? External_FamilyPath(*release->gameInfo).string() : std::string();
-    game.game_code_lib = libraryPath.c_str();   // (a library family holds its game's code)
-    game.family_options = libraryFamily ? nullptr : &s_gcWii;   // (read only by the GameCube/Wii family)
+    const std::string libraryPath = libraryFamily ? External_FamilyPath(*release->gameInfo).string()
+                                    : rom ? GameDll_Path(*release->gameInfo).string() : std::string();
+    game.game_code_lib = libraryPath.c_str();   // (a library family holds its game's code; a small console's game has its own)
+    game.family_options = otherFamily ? nullptr : &s_gcWii;   // (read only by the GameCube/Wii family)
 
     size_t familyCount = 0;
     const RaFamily* const* families = libraryFamily ? &libraryFamily : FamilyHost_List(familyCount);
@@ -538,7 +549,7 @@ int main(int argc, char** argv)
     if (!family) FATAL("No console family in this program plays {} ({})", gameId.empty() ? dataDir : gameId,
                        *game.console ? game.console : "unknown console");
     LOG_INFO("console family: {}", family->name);
-    if (libraryFamily)
+    if (otherFamily)
     {
         // the host's services such a family uses (family_host.h), before it opens the game; its
         // folders are the game's own (games\<Name>\)
@@ -558,7 +569,7 @@ int main(int argc, char** argv)
     // and the main thread keeps the compositor's window (close, resize, focus, fullscreen). (On
     // Windows the families pump this thread's window messages themselves.) main()'s locals stay
     // alive: Platform_RunGame never returns.
-    if (libraryFamily)
+    if (otherFamily)
     {
         s_libraryLaunch = { family, &game, &services };
         Platform_RunGame(LaunchLibraryFamily);

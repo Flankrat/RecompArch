@@ -10,6 +10,7 @@
 #pragma once
 
 #include "family/family.h"
+#include "install/rom_games.h"   // kRetroGameFile
 #include "retro/retro_code.h"
 
 #include <cstdint>
@@ -111,7 +112,5 @@ const RaFamily* RetroFamily(uint32_t hostAbi)
     return hostAbi == RA_FAMILY_ABI ? &table : nullptr;
 }
 
-// The game file's name in an installed game's folder, whatever the console ("rom.bin")
-extern const char* const kRetroGameFile;
 // The list of missed code in a game's folder, which the next build reads
 extern const char* const kRetroMissedFile;

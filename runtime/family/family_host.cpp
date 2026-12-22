@@ -10,6 +10,9 @@
 #include "family/family_core.h"
 #include "family/family_settings.h"
 #include "family/gc_wii_family.h"
+#ifndef __ANDROID__
+#include "gameboy/gb_family.h"
+#endif
 #include "audio/audio_out.h"
 #include "config.h"
 #include "game_folder.h"
@@ -553,7 +556,12 @@ void FamilyHost_MotionPointer(uint32_t port, bool valid, bool touch, bool down, 
 
 const RaFamily* const* FamilyHost_List(size_t& count)
 {
-    static const RaFamily* const list[] = { GcWii_Family(RA_FAMILY_ABI) };
+    static const RaFamily* const list[] = {
+        GcWii_Family(RA_FAMILY_ABI),
+#ifndef __ANDROID__   // (the app can't play these yet: install/rom_games.cpp)
+        Gb_Family(RA_FAMILY_ABI),
+#endif
+    };
     count = sizeof(list) / sizeof(list[0]);
     return list;
 }
