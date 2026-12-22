@@ -43,7 +43,7 @@ def read_program(data):
         raise ElfError("not a program for the PlayStation 2's main processor")
     if phsize != 32 or phoff + phnum * 32 > len(data):
         raise ElfError("the program table is cut off")
-    parts = []
+    parts, together = [], 0
     for n in range(phnum):
         ptype, off, va, _, fsz, msz = struct.unpack_from("<6I", data, phoff + n * 32)
         if ptype != 1 or fsz == 0:
@@ -54,6 +54,9 @@ def read_program(data):
         where, room = va & (0x0FFFFFFF if va >> 28 in (3, 7) else 0x1FFFFFFF), SCRATCHPAD if scratchpad else RAM
         if where + msz > room:
             raise ElfError(f"part {n} of the program doesn't fit the console's memory")
+        together += fsz  # many parts may name the same place in the file
+        if together > RAM + SCRATCHPAD:
+            raise ElfError("the parts of the program together are bigger than the console's memory")
         parts.append((va, data[off:off + fsz]))
     if entry & 3 or not any(va <= entry < va + len(blob) for va, blob in parts):
         raise ElfError("the program's start address lies outside it" if parts else "the program is empty")
@@ -75,6 +78,7 @@ class Finder:
         self.leaders = set()  # places that can be entered or jumped to
         self.slots = set()   # addresses only seen as a delay slot
         self.todo = []
+        self.entry = entry
         self.start(entry)
         self.follow()
         # Pointers in the data, until no new code turns up.
@@ -165,6 +169,10 @@ def links(row):
 
 
 class Writer:
+    """Compiles what lies in the same view of the memory as the program's start; the table of places to enter
+    has a line for every address in between, so it can't reach from one view to another. The interpreter
+    runs the rest."""
+
     def __init__(self, finder):
         self.f = finder
         starts = sorted(finder.starts)
@@ -173,7 +181,7 @@ class Writer:
         for a in sorted(finder.leaders):
             while n + 1 < len(starts) and starts[n + 1] <= a:
                 n += 1
-            if a in finder.code and self.can_compile(a):
+            if a in finder.code and self.can_compile(a) and a // RAM == finder.entry // RAM:
                 self.owner[a] = starts[max(n, 0)]
         self.compiled = set()
 
@@ -271,9 +279,12 @@ class Writer:
         out.append("#if defined(_WIN32)\n#define EXPORT extern \"C\" __declspec(dllexport)\n#else")
         out.append("#define EXPORT extern \"C\" __attribute__((visibility(\"default\")))\n#endif")
         out.append(f"EXPORT const uint32_t ee_base = 0x{low:08X}u, ee_count = {(high - low) // 4 + 1};")
-        out.append("EXPORT void (*const ee_entry[])(ee::State&) = {")
-        out += [f"    {'f_%08X' % self.owner[a] if a in self.owner else 'nullptr'}," for a in range(low, high + 4, 4)]
-        out.append("};")
+        out.append(f"EXPORT void (*ee_entry[{(high - low) // 4 + 1}])(ee::State&) = {{}};")
+        out.append("// Filled when the library is loaded, so that the gaps between two parts take no room in this file.")
+        out.append("static const struct { uint32_t address; void (*function)(ee::State&); } places[] = {")
+        out += [f"    {{0x{a:08X}u, f_{fn:08X}}}," for a, fn in sorted(self.owner.items())]
+        out += ["};", "static const bool filled = [] {", "    for (const auto& p : places)",
+                "        ee_entry[(p.address - ee_base) / 4] = p.function;", "    return true;", "}();"]
         return "\n".join(out) + "\n"
 
 
@@ -282,6 +293,8 @@ def translate(data):
     entry, parts = read_program(data)
     finder = Finder(entry, parts)
     writer = Writer(finder)
+    if entry not in writer.owner:
+        raise ElfError("there is no code at the program's start address")
     text = writer.write()
     return text, {"instructions found": len(set(finder.code) | finder.slots), "compiled": len(writer.compiled),
                   "functions": len(finder.starts), "places to enter": len(writer.owner)}

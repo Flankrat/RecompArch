@@ -159,7 +159,8 @@ under GPL-2.0-or-later is tagged `last-gpl2-or-later`); see
   | `tools/mips/r5900.py`, `runtime/ps2/ee_isa.inc` | `pcsx2/R5900OpcodeTables.cpp` (commit af289635) | follows (which instructions exist, and their names) |
 
 - **[ps2autotests](https://github.com/unknownbrackets/ps2autotests)** by its contributors (ISC): results
-  recorded on a real console. `tools/ps2_test/fpu_hardware.inc` holds its floating-point results as
+  recorded on a real console. `tools/ps2_test/fpu_hardware.inc` holds its floating-point results and
+  `ee_hardware.inc` those of the whole-number, multimedia, load, store and branch instructions, as
   numbers, with its notice.
 - **[PS2SDK](https://github.com/ps2dev/ps2sdk)** by the ps2dev contributors: its documentation of file
   layouts, system call numbers and the link between the console's processors. No code is used.
