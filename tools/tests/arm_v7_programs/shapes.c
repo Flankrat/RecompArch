@@ -2,7 +2,9 @@
 /* A program for test_arm_v7_programs.py: it runs as recompiled ARM code and as the PC's own, and both
  * must give the same numbers. Written to make a compiler use every way code can be shaped: switches
  * (as tables and as jumps), loops, recursion, calls through pointers, short conditions, wide and narrow
- * numbers, structures by value, sorting, text. No library: it has to be freestanding. */
+ * numbers, structures by value, sorting, text. No library: it has to be freestanding.
+ * The order in which a call's arguments are worked out is the compiler's choice (clang: from the left, but for
+ * Windows from the right): next() is never called twice in one statement. */
 #include <stdint.h>
 
 typedef uint32_t u32;
@@ -167,11 +169,11 @@ u32 test_main(u32 seed)
     state = seed | 1;
 #define KEEP(v) (sum = (sum << 5 | sum >> 27) + (u32)(v))
     for (int i = 0; i < 8; i++) a[i] = next();
-    for (int i = 0; i < 60; i++) KEEP(dense(i & 15, next(), next()));
+    for (int i = 0; i < 60; i++) { const u32 x = next(), y = next(); KEEP(dense(i & 15, x, y)); }
     for (int i = 0; i < 66; i++) KEEP(large(i % 33, next(), a));
     static const int tries[] = {-7, 3, 100, 1000, 1000000, -1, 5};
     for (int i = 0; i < 7; i++) KEEP(text_value(sparse(tries[i])));
-    for (int i = 0; i < 30; i++) KEEP(ops[(u32)i % 3](next(), next()));
+    for (int i = 0; i < 30; i++) { const u32 x = next(), y = next(); KEEP(ops[(u32)i % 3](x, y)); }
     struct Box b = {1, 2, 3, 4, 5, 6};
     for (int i = 0; i < 20; i++) b = moved(b, next() & 255, -i);
     KEEP(b.x), KEEP(b.y), KEEP(b.kind), KEEP(b.flags), KEEP(b.count), KEEP(b.total), KEEP(b.total >> 32);
@@ -184,10 +186,15 @@ u32 test_main(u32 seed)
     for (int k = 0; k < 257; k++) KEEP(bytes[k]);
     for (int i = 0; i < 40; i++)
     {
-        const u64 w = wide((u64)next() << 32 | next(), (u64)next() << 21 | next(), next());
+        const u32 a_high = next(), a_low = next(), b_high = next(), b_low = next(), by = next();
+        const u64 w = wide((u64)a_high << 32 | a_low, (u64)b_high << 21 | b_low, by);
         KEEP(w), KEEP(w >> 32);
     }
-    for (int i = 0; i < 64; i++) curves[i] = curve((float)(int32_t)next() * 0x1p-30f, (float)(next() & 1023) * 0.5f, i & 15);
+    for (int i = 0; i < 64; i++)
+    {
+        const u32 x = next(), y = next();
+        curves[i] = curve((float)(int32_t)x * 0x1p-30f, (float)(y & 1023) * 0.5f, i & 15);
+    }
     float most = curves[0];
     for (int i = 0; i < 64; i++)
     {
@@ -198,7 +205,9 @@ u32 test_main(u32 seed)
     KEEP(bits_of(most));
     const double e = series((double)(next() & 7) * 0.25);
     KEEP((int32_t)(e * 1000000.0)), KEEP(bits_of((float)e));
+    const u32 whole = next(), part = next() >> 20 | 1;
     u32 rest;
-    KEEP(divide(next(), next() >> 20 | 1, &rest)), KEEP(rest);
+    const u32 quotient = divide(whole, part, &rest);
+    KEEP(quotient), KEEP(rest);
     return sum;
 }
