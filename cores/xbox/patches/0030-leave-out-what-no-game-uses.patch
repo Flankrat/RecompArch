@@ -1,0 +1,320 @@
+Leave out the parts of the runtime no game's library uses
+
+The D3D8 and DirectSound layers stand in for a title's own libraries, which the
+recompiled title brings with it; the NV2A register model (nv2a_core.c and what
+draws and replays through it) starts only with nv2a_hook_init, which no host
+here calls; the movie player draws through the D3D8 layer. A title's graphics
+and sound reach src/kernel (nv2a_pb_*.c) and src/apu. So:
+
+- CMakeLists.txt, include/xbox/xboxrecomp.h: no src/audio, no src/nv2a. (src/d3d:
+  cores/xbox/CMakeLists.txt gives the toolkit an empty xbox_d3d8 target.)
+- src/kernel/kernel_bridge.c: not the two calls into the movie player (off unless
+  RECOMP_FMV_HOST was set, and it drew through the D3D8 layer).
+- src/video: only the finished frame's way out. The PVIDEO overlay goes with the
+  register model it read: without one, fb_overlay returned at its first line.
+
+RecompArch, Dec 2026 (MIT, as the files it changes).
+
+diff --git a/CMakeLists.txt b/CMakeLists.txt
+index 6138405..6ffa7eb 100644
+--- a/CMakeLists.txt
++++ b/CMakeLists.txt
+@@ -47,15 +47,9 @@ if(NOT TARGET xbox_d3d8)
+     endif()
+ endif()
+ 
+-# Audio: DirectSound → software mixer compatibility
+-add_subdirectory(src/audio)
+-
+ # Audio: MCPX APU hardware emulation (voice processor, DSP)
+ add_subdirectory(src/apu)
+ 
+-# GPU: NV2A hardware emulation (register handlers, MMIO, push buffer)
+-add_subdirectory(src/nv2a)
+-
+ # USB: MCPX OHCI host controllers. A title's XAPI is statically linked and
+ # drives these registers directly, so a pad only exists if they do.
+ add_subdirectory(src/usb)
+@@ -63,7 +57,7 @@ add_subdirectory(src/usb)
+ # Input: Xbox gamepad → XInput
+ add_subdirectory(src/input)
+ 
+-# Shared FMV player (Media Foundation -> D3D8 texture)
++# The finished frame, to a window or to the host program
+ add_subdirectory(src/video)
+ 
+ # ── Umbrella target ───────────────────────────────────────────
+@@ -74,11 +68,9 @@ if(TARGET xbox_d3d8)
+     list(APPEND XBOXRECOMP_LIBS xbox_d3d8)
+ endif()
+ list(APPEND XBOXRECOMP_LIBS
+-    xbox_dsound
+     xbox_input
+     xbox_usb
+     xbox_apu
+-    xbox_nv2a
+     xbox_video
+ )
+ add_library(xboxrecomp INTERFACE)
+diff --git a/include/xbox/xboxrecomp.h b/include/xbox/xboxrecomp.h
+index a5fee2f..f126c2b 100644
+--- a/include/xbox/xboxrecomp.h
++++ b/include/xbox/xboxrecomp.h
+@@ -13,10 +13,7 @@
+  *
+  * Libraries provided:
+  *   xbox_kernel  - Xbox kernel → Win32 (memory, file I/O, threading, sync, crypto)
+- *   xbox_d3d8    - D3D8 → D3D11 graphics
+- *   xbox_dsound  - DirectSound → software mixer
+  *   xbox_apu     - MCPX APU audio emulation (from xemu)
+- *   xbox_nv2a    - NV2A GPU emulation (from xemu)
+  *   xbox_input   - Xbox gamepad → XInput
+  *
+  * ═══════════════════════════════════════════════════════════════
+@@ -45,14 +42,7 @@
+ /* Individual module headers */
+ #include "kernel.h"             /* Xbox kernel types and functions */
+ #include "xbox_memory_layout.h" /* Memory layout API */
+-#include "d3d8_xbox.h"          /* D3D8 compatibility interface */
+-#include "dsound_xbox.h"        /* DirectSound compatibility */
+ #include "xinput_xbox.h"        /* XInput compatibility */
+ #include "apu.h"                /* MCPX APU public API */
+ 
+-/* NV2A headers */
+-#include "nv2a_state.h"         /* NV2A GPU state */
+-#include "nv2a_regs.h"          /* NV2A register definitions */
+-#include "qemu_shim.h"          /* QEMU type abstraction */
+-
+ #endif /* XBOXRECOMP_H */
+diff --git a/src/kernel/kernel_bridge.c b/src/kernel/kernel_bridge.c
+index b6e73e0..5cc1f85 100644
+--- a/src/kernel/kernel_bridge.c
++++ b/src/kernel/kernel_bridge.c
+@@ -1844,26 +1844,6 @@ static void bridge_HalReturnToFirmware(void)
+      * exit() and atexit runs after all; the summary prints once either way. */
+     xbox_missing_summary("firmware");
+ 
+-    /* Let a host-played FMV finish before the process goes away.
+-     *
+-     * The title is not the one presenting it, so it has no reason to wait --
+-     * it opens the file, carries on, and quits, which would kill the video
+-     * thread part-way through a five-second clip. Waiting here is what makes
+-     * the clip actually watchable, and it costs nothing when no video is
+-     * playing. Bounded, so a stuck player cannot stop the process exiting. */
+-    {
+-        extern int xbox_VideoIsPlaying(void);
+-        int waited = 0;
+-
+-        while (xbox_VideoIsPlaying() && waited < 60000) {
+-            Sleep(50);
+-            waited += 50;
+-        }
+-        if (waited)
+-            fprintf(stderr, "  [KERNEL] waited %dms for the video to finish\n",
+-                    waited);
+-    }
+-
+     xbox_HalReturnToFirmware(routine);
+ }
+ 
+@@ -4381,40 +4361,6 @@ static void bridge_NtCreateFile(void)
+      * means the caller wants asynchronous completion on this handle. */
+     if (g_eax == 0 && handle_va && (options & 0x30u) == 0u)
+         bridge_note_async_handle(BRIDGE_MEM32(handle_va));
+-
+-    /* An FMV the host can decode itself.
+-     *
+-     * The title's own decoder is emulated like everything else, but it only
+-     * produces pixels once there is something to execute its GPU work -- so on
+-     * a bring-up where that does not exist yet, the video the game just asked
+-     * for can still be shown. The trigger is the title opening the file, so
+-     * this plays when the game decides to play it, not on a timer, and it
+-     * plays the file the game chose.
+-     *
+-     * Off unless RECOMP_FMV_HOST is set: it is a substitute for the title's
+-     * own output, and that should be a decision rather than a default. */
+-    if (g_eax == 0 && getenv("RECOMP_FMV_HOST")) {
+-        /* Declared here rather than included: the player lives in xbox_video,
+-         * which links xbox_d3d8, and having the kernel include its header
+-         * would make the dependency circular for no gain. Both land in the
+-         * same executable. */
+-        extern int xbox_VideoPlayFile(const char *host_path);
+-        extern int xbox_VideoIsPlaying(void);
+-
+-        char host[MAX_PATH * 2];
+-        size_t n = 0;
+-
+-        const wchar_t *w = xbox_LastHostPath();
+-
+-        while (n < sizeof(host) - 1 && w[n]) {
+-            host[n] = (char)w[n];
+-            n++;
+-        }
+-        host[n] = 0;
+-        if (n > 4 && _stricmp(host + n - 4, ".wmv") == 0
+-                && !xbox_VideoIsPlaying())
+-            xbox_VideoPlayFile(host);
+-    }
+ }
+ 
+ /* ── NtOpenFile (ordinal 202, 6 args = 24 bytes) ──────── */
+diff --git a/src/video/CMakeLists.txt b/src/video/CMakeLists.txt
+index 3fafbe7..4219238 100644
+--- a/src/video/CMakeLists.txt
++++ b/src/video/CMakeLists.txt
+@@ -1,7 +1,5 @@
+-# Shared FMV player: Media Foundation decode onto a D3D8 texture.
++# The finished frame, to a window or to the host program.
+ add_library(xbox_video STATIC
+-    video_player.c
+-    video_pump.c
+     fb_present.c
+ )
+ target_include_directories(xbox_video PUBLIC
+@@ -9,16 +7,14 @@ target_include_directories(xbox_video PUBLIC
+     ${CMAKE_CURRENT_SOURCE_DIR}/..
+ )
+ # xbox_input: the windows record keys in its key table (keyboard.c).
+-# xbox_nv2a: the window scans out the PVIDEO overlay (nv2a_mmio_hook.c).
+-target_link_libraries(xbox_video PUBLIC xbox_input xbox_nv2a)
++target_link_libraries(xbox_video PUBLIC xbox_input)
+ if(TARGET xbox_d3d8)
+     target_link_libraries(xbox_video PUBLIC xbox_d3d8)
+ endif()
+ if(WIN32)
+     # gpu_present.c: the framebuffer window's D3D11 presenter.
+     target_sources(xbox_video PRIVATE gpu_present.c)
+-    target_link_libraries(xbox_video PUBLIC mfplat mfreadwrite mfuuid mf ole32
+-                          d3d11 dxgi dxguid d3dcompiler)
++    target_link_libraries(xbox_video PUBLIC ole32 d3d11 dxgi dxguid d3dcompiler)
+ else()
+     # The framebuffer window on POSIX hosts: SDL2, on the process main thread
+     # (fb_present_sdl.c), which then also pumps the events the game
+diff --git a/src/video/fb_present.c b/src/video/fb_present.c
+index 1523278..730ec52 100644
+--- a/src/video/fb_present.c
++++ b/src/video/fb_present.c
+@@ -41,8 +41,6 @@
+ #include "gpu_present.h"
+ #include "recomp_exit_hook.h"   /* src/platform */
+ #include <stdbool.h>
+-#include "pvideo_scanout.h"
+-#include "../nv2a/nv2a_mmio_hook.h"
+ 
+ extern ptrdiff_t xbox_GetMemoryOffset(void);
+ 
+@@ -65,70 +63,6 @@ static uint32_t     *s_present[2];
+ static LONG          s_present_idx = -1;   /* -1 until the first flip */
+ static SRWLOCK       s_present_lock = SRWLOCK_INIT;
+ 
+-/* The last PVIDEO frame shown. A frame stays on screen until the next one or
+- * STOP, but once its bank is consumed the title may reuse the memory, so the
+- * pixels are kept here rather than read again. */
+-static uint8_t      *s_pvideo_source;
+-static size_t        s_pvideo_bytes;
+-static unsigned      s_pvideo_bank;
+-static uint32_t      s_pvideo_regs[0x1000 / 4];
+-
+-/* Draw the video overlay over s_rgb: a newly submitted bank if there is one
+- * (copied, drawn, then handed back to the title), else the last frame. */
+-static void fb_overlay(void)
+-{
+-    uint32_t regs[0x1000 / 4];
+-    unsigned bank;
+-    bool presented = false;
+-
+-    if (!s_rgb || !nv2a_hook_pvideo_snapshot(regs)) return;
+-    if ((regs[NV_PVIDEO_STOP / 4] & 1u) ||
+-        (s_pvideo_source &&
+-         regs[(NV_PVIDEO_SIZE_IN + s_pvideo_bank * 4) / 4] == UINT32_MAX)) {
+-        free(s_pvideo_source);
+-        s_pvideo_source = NULL;
+-        if (regs[NV_PVIDEO_STOP / 4] & 1u) return;
+-    }
+-    for (bank = 0; bank < 2; ++bank) {
+-        uint64_t physical = (uint64_t)regs[(NV_PVIDEO_BASE + bank * 4) / 4] +
+-                            regs[(NV_PVIDEO_OFFSET + bank * 4) / 4];
+-        unsigned pitch = regs[(NV_PVIDEO_FORMAT + bank * 4) / 4] & NV_PVIDEO_FORMAT_PITCH;
+-        unsigned height = (regs[(NV_PVIDEO_SIZE_IN + bank * 4) / 4] >> 16) & 0x7ff;
+-        uint64_t bytes = (uint64_t)pitch * height;
+-        uintptr_t va;
+-        MEMORY_BASIC_INFORMATION mapping;
+-        uint8_t *snapshot;
+-
+-        if (!(regs[NV_PVIDEO_BUFFER / 4] & (1u << (bank * 4u)))) continue;
+-        if (!bytes || physical + bytes > 0x04000000u) continue;
+-        va = (uintptr_t)(0x80000000u + (uint32_t)physical) +
+-             (uintptr_t)xbox_GetMemoryOffset();
+-        if (!VirtualQuery((const void *)va, &mapping, sizeof(mapping)) ||
+-            mapping.State != MEM_COMMIT ||
+-            (mapping.Protect & (PAGE_GUARD | PAGE_NOACCESS)) ||
+-            bytes > mapping.RegionSize - (size_t)(va - (uintptr_t)mapping.BaseAddress))
+-            continue;
+-        snapshot = (uint8_t *)malloc((size_t)bytes);
+-        if (!snapshot) continue;
+-        memcpy(snapshot, (const void *)va, (size_t)bytes);
+-        if (!pvideo_scanout(regs, snapshot, (size_t)bytes, s_rgb,
+-                            s_fb_width, s_fb_height, bank)) {
+-            free(snapshot);
+-            continue;
+-        }
+-        free(s_pvideo_source);
+-        s_pvideo_source = snapshot;
+-        s_pvideo_bytes = (size_t)bytes;
+-        s_pvideo_bank = bank;
+-        memcpy(s_pvideo_regs, regs, sizeof(s_pvideo_regs));
+-        presented = true;
+-        nv2a_hook_pvideo_consume(bank);
+-    }
+-    if (!presented && s_pvideo_source)
+-        pvideo_scanout(s_pvideo_regs, s_pvideo_source, s_pvideo_bytes, s_rgb,
+-                       s_fb_width, s_fb_height, s_pvideo_bank);
+-}
+-
+ void xbox_FramebufferWindowSet(uint32_t fb_va, uint32_t pitch)
+ {
+     /* RECOMP_FB_VA pins the window to one guest address instead of following
+@@ -512,7 +446,6 @@ static DWORD WINAPI fb_thread(LPVOID unused)
+     HDC hdc;
+     BITMAPINFO bi;
+     RECT r;
+-    int fb_pinned;
+ 
+     (void)unused;
+ 
+@@ -574,8 +507,6 @@ static DWORD WINAPI fb_thread(LPVOID unused)
+     bi.bmiHeader.biCompression = BI_RGB;
+ 
+     s_rgb = (uint32_t *)calloc((size_t)s_fb_width * s_fb_height, 4);
+-    /* A window pinned to one address shows that memory and nothing else. */
+-    fb_pinned = getenv("RECOMP_FB_VA") != NULL;
+ 
+     fprintf(stderr, "  [FBWIN] framebuffer window open (%ux%u)\n",
+             s_fb_width, s_fb_height);
+@@ -593,8 +524,6 @@ static DWORD WINAPI fb_thread(LPVOID unused)
+             /* A finished frame, published by the flip. Copied into s_rgb so
+              * the dump path and GDI see one consistent image even if the
+              * next flip lands mid-blit. */
+-            if (!fb_pinned)
+-                fb_overlay();
+             paced = fb_show(hwnd, hdc, &bi);
+         } else if (s_fb_va && s_fb_pitch && s_rgb) {
+             /* No flip yet, or pinned with RECOMP_FB_VA: read guest memory as
+@@ -602,8 +531,6 @@ static DWORD WINAPI fb_thread(LPVOID unused)
+             const uint8_t *src =
+                 (const uint8_t *)((uintptr_t)s_fb_va + xbox_GetMemoryOffset());
+             fb_convert(src, s_fb_pitch / s_fb_width);
+-            if (!fb_pinned)
+-                fb_overlay();
+             paced = fb_show(hwnd, hdc, &bi);
+         }
+         {
+@@ -653,8 +580,6 @@ static DWORD WINAPI fb_thread(LPVOID unused)
+     DestroyWindow(hwnd);
+     free(s_rgb);
+     s_rgb = NULL;
+-    free(s_pvideo_source);
+-    s_pvideo_source = NULL;
+     return 0;
+ }
+ 
