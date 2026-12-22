@@ -7,8 +7,10 @@
 // Backends: gfx_d3d11.cpp (Windows, and Linux through dxvk-native), gfx_vulkan.cpp (Android,
 // and Linux/Steam Deck without DXVK) and gfx_opengl.cpp (Linux without Vulkan).
 //
-// Shaders stay HLSL everywhere (shadergen.cpp): D3D11 compiles them to DXBC, Vulkan and
-// OpenGL to SPIR-V with vkd3d-shader. Their resource slots are the ones every backend binds:
+// Shaders are HLSL (shadergen.cpp): D3D11 compiles them to DXBC, Vulkan and OpenGL to SPIR-V with
+// vkd3d-shader. With native shaders on (RECOMP_NATIVE_SHADERS=1), the generated shaders and the
+// ubershaders are GLSL on Vulkan and OpenGL instead (shader_language.h, native_shader.h). Their
+// resource slots are the ones every backend binds:
 //   vertex shader:  b0 constants, t0 the XF memory packed (kXfPackedWords floats, below)
 //   pixel shader:   b0 constants, t0-t7 textures, s0-s7 samplers (t1 the depth copy for EFB copies)
 // Everything here is called on the GPU (GX) thread, except Gfx_CompileShader and
@@ -19,6 +21,8 @@
 #include <cstdint>
 #include <string>
 #include <vector>
+
+enum class ShaderLanguage : uint8_t;   // (shader_language.h)
 
 // ---------------------------------------------------------------- textures
 enum class GfxFormat : uint8_t
@@ -126,8 +130,9 @@ struct GfxShader;
 // The shader cache's name for a compiled shader of this backend and stage (part of the file
 // name, so each backend keeps its own: "vs_5_0" / "ps_5_0" for D3D11)
 const char* Gfx_ShaderTag(GfxStage stage);
-// HLSL (entry point `entry`) to this backend's shader code. Thread-safe.
-bool Gfx_CompileShader(GfxStage stage, const std::string& hlsl, const char* entry, std::vector<uint8_t>& code,
+// HLSL (entry point `entry`), or GLSL in Gfx_Caps().nativeShaders' language (entry point main), to
+// this backend's shader code. Thread-safe.
+bool Gfx_CompileShader(GfxStage stage, const std::string& source, const char* entry, std::vector<uint8_t>& code,
                        std::string& error);
 // Whether code read from the cache is whole (a program closed while writing a file leaves a
 // cut-off one)
@@ -198,6 +203,14 @@ struct GfxCaps
     // a time instead (shadergen.h g_gxScalarTevMask; Dolphin's BUG_BROKEN_VECTOR_BITWISE_AND,
     // VideoCommon/DriverDetails.h, set for ARM's driver on OpenGL and Vulkan)
     bool brokenVectorBitwiseAnd = false;
+    // the language this backend can take its shaders in without vkd3d-shader (0: HLSL, that is none)
+    ShaderLanguage nativeShaders{};
+    // the pixel shader's second output blends (GfxBlendFactor::Src1Alpha); without it a GLSL shader
+    // must not declare one
+    bool dualSourceBlend = true;
+    // a GLSL shader's code is its text: "compiling" it takes no time (the driver does that later, when
+    // the program is made), so it isn't kept in the shader cache
+    bool nativeCodeIsText = false;
 };
 const GfxCaps& Gfx_Caps();
 // SSAA through the pipeline (GfxCaps::pipelineSampleShading): draws into multisampled targets

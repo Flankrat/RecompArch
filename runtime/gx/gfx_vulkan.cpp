@@ -9,7 +9,7 @@
 //     render pass and copy (simple and always right; Dolphin tracks layouts per image instead);
 //   - dynamic rendering (Vulkan 1.3) and push descriptors (VK_KHR_push_descriptor) instead of
 //     render pass and descriptor set objects;
-//   - shaders: the same HLSL as D3D11, compiled to DXBC by vkd3d-shader (so the shader cache's
+//   - shaders: GLSL into SPIR-V with glslang when native shaders are on (native_shader.h); else the same HLSL as D3D11, compiled to DXBC by vkd3d-shader (so the shader cache's
 //     DXBC files are shared with the D3D11 backend), then DXBC -> SPIR-V when the shader is
 //     created, with D3D's registers mapped to the bindings below;
 //   - D3D's conventions kept: a negative-height viewport (Y down, as D3D), clockwise front faces,
@@ -18,6 +18,8 @@
 //   0 vertex b0 (uniform buffer)   1 pixel b0 (uniform buffer)   2 vertex t0 and pixel t8: the XF memory (texel buffer)
 //   3-10 pixel t0-t7 (sampled images)   11-18 pixel s0-s7 (samplers), each a binding of its own
 #include "gfx.h"
+#include "native_shader.h"
+#include "shader_language.h"
 #include "gx_stats.h"
 #include "shadergen.h"
 #include "vertex_loader.h"
@@ -983,20 +985,46 @@ std::vector<vkd3d_shader_resource_binding> ShaderBindings()
 }   // namespace
 
 // The same DXBC as the D3D11 backend: the shader cache's files are shared between them
-const char* Gfx_ShaderTag(GfxStage stage) { return stage == GfxStage::Vertex ? "vs_5_0" : "ps_5_0"; }
-
-bool Gfx_CompileShader(GfxStage stage, const std::string& hlsl, const char* entry, std::vector<uint8_t>& code, std::string& error)
+// (the native shaders' SPIR-V has names of its own)
+const char* Gfx_ShaderTag(GfxStage stage)
 {
-    return Vkd3d_CompileHLSL(stage, hlsl, entry, code, error);
+    if (ShaderIsGlsl()) return stage == GfxStage::Vertex ? kNativeVertexTag : kNativePixelTag;
+    return stage == GfxStage::Vertex ? "vs_5_0" : "ps_5_0";
 }
 
-bool Gfx_ShaderCodeValid(GfxStage, const std::vector<uint8_t>& code) { return Vkd3d_DXBCValid(code); }
+bool Gfx_CompileShader(GfxStage stage, const std::string& source, const char* entry, std::vector<uint8_t>& code, std::string& error)
+{
+    if (Native_IsGlsl(source)) return Native_CompileGlsl(stage, source, true, code, error);
+    return Vkd3d_CompileHLSL(stage, source, entry, code, error);
+}
+
+bool Gfx_ShaderCodeValid(GfxStage, const std::vector<uint8_t>& code) { return Native_IsCode(code) ? Native_CodeValid(code) : Vkd3d_DXBCValid(code); }
+
+// The module of finished SPIR-V; a shader the driver refuses is logged and deleted (nullptr)
+static GfxShader* MakeModule(VkShader* sh, const void* spirv, size_t bytes)
+{
+    VkShaderModuleCreateInfo mi{ VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO };
+    mi.codeSize = bytes;
+    mi.pCode = (const uint32_t*)spirv;
+    VkResult r = vkCreateShaderModule(s_dev, &mi, nullptr, &sh->module);
+    if (r == VK_SUCCESS) return (GfxShader*)sh;
+    LOG_ERROR("Vulkan: vkCreateShaderModule failed ({})", (int)r);
+    delete sh;
+    return nullptr;
+}
 
 GfxShader* Gfx_CreateShader(GfxStage stage, std::vector<uint8_t>& code)
 {
     static const std::vector<vkd3d_shader_resource_binding> bindings = ShaderBindings();
     auto* sh = new VkShader();
     sh->stage = stage;
+    if (Native_IsCode(code))   // (native_shader.h: SPIR-V as it is; an input's location is its element)
+    {
+        const NativeShaderHeader& header = Native_Header(code);
+        for (uint32_t element = 0; element < GfxVtx_Elements; element++)
+            if (header.shaderInterface.vertexInputs & (1u << element)) sh->inputs.push_back({ element, element });
+        return MakeModule(sh, Native_Payload(code), header.payloadBytes);
+    }
     vkd3d_shader_code dxbc{ code.data(), code.size() };
     // vertex shaders: which HostVertex element each input register (= SPIR-V location) reads
     if (stage == GfxStage::Vertex)
@@ -1063,18 +1091,9 @@ GfxShader* Gfx_CreateShader(GfxStage stage, std::vector<uint8_t>& code)
         return nullptr;
     }
     vkd3d_shader_free_messages(messages);
-    VkShaderModuleCreateInfo mi{ VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO };
-    mi.codeSize = spirv.size;
-    mi.pCode = (const uint32_t*)spirv.code;
-    VkResult r = vkCreateShaderModule(s_dev, &mi, nullptr, &sh->module);
+    GfxShader* made = MakeModule(sh, spirv.code, spirv.size);
     vkd3d_shader_free_shader_code(&spirv);
-    if (r != VK_SUCCESS)
-    {
-        LOG_ERROR("Vulkan: vkCreateShaderModule failed ({})", (int)r);
-        delete sh;
-        return nullptr;
-    }
-    return (GfxShader*)sh;
+    return made;
 }
 
 // ------------------------------------------------------------ pipelines and drawing
@@ -2547,7 +2566,8 @@ bool CreateDevice()
     // GX's depth clipping where the depth is clamped (shadergen.h g_gxClipDistance)
     want.shaderClipDistance = f2.features.shaderClipDistance;
     s_caps.clipDistance = want.shaderClipDistance;
-    s_dualSource = want.dualSrcBlend;
+    s_dualSource = s_caps.dualSourceBlend = want.dualSrcBlend;
+    s_caps.nativeShaders = ShaderLanguage::GlslVulkan;
     // anti-aliasing: the most samples the EFB's colour and depth can be drawn and read with, and
     // per-sample shading (SSAA: the pixel shaders' "sample" inputs need sampleRateShading)
     want.sampleRateShading = f2.features.sampleRateShading;
