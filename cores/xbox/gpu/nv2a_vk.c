@@ -1294,8 +1294,9 @@ static void vk_clear(const Nv2aRawTarget *t, uint32_t flags)
         if (!s_c->swizzled) {
             uint32_t w = t->surface.width, h = t->surface.height;
             cr.rect.offset.x = (int32_t)t->clip_x; cr.rect.offset.y = (int32_t)t->clip_y;
-            if (t->clip_x + w > s_c->im.w) w = s_c->im.w - t->clip_x;
-            if (t->clip_y + h > s_c->im.h) h = s_c->im.h - t->clip_y;
+            if (t->clip_x + w > s_c->im.w) w = s_c->im.w > t->clip_x ? s_c->im.w - t->clip_x : 0;
+            if (t->clip_y + h > s_c->im.h) h = s_c->im.h > t->clip_y ? s_c->im.h - t->clip_y : 0;
+            if (!w || !h) return;
             cr.rect.extent.width = w; cr.rect.extent.height = h;
         }
         vkCmdClearAttachments(s_f->cmd, 1, a, 1, &cr);
