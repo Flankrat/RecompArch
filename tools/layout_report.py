@@ -5,6 +5,7 @@ supported one: what a player's report carries instead of the code itself.
 
   RECOMP_GAME=<game> python tools/layout_report.py GAMEID --out layout.txt
   RECOMP_GAME=<game> python tools/layout_report.py --all --out layout.txt
+  RECOMP_GAME=<game> python tools/layout_report.py GAMEID --for-recipe
   python tools/layout_report.py --help
 
 When a player's disc is another revision of a supported game (same game ID, different code),
@@ -32,10 +33,14 @@ The build writes one automatically when reading a disc's code fails (tools/build
 next to the build log; the hub puts it into the report it offers to send (runtime/
 crash_report.cpp). --all: every release of the game installed here.
 
-Each recipe also keeps one of its releases' own, layout_<game id>.txt (made from the
-supported disc with this script): when a player has another revision of that disc, the
-experimental recipe made on their PC carries over the supported recipe's addresses wherever
-the code is the same (tools/variant_recipe.py).
+A recipe that writes down addresses of its own (game_addrs.txt) also keeps a small part of one
+release's layout, layout_<game id>.txt: when a player has another revision of that disc, the
+experimental recipe made on their PC carries those addresses over wherever the code is the same
+(tools/variant_recipe.py). --for-recipe writes that part, made from the supported disc: the
+sections, and of main.dol's functions only the ones an address is in and what pairing them needs
+(for_recipe). A recipe without such addresses needs none, since every build finds the SDK's
+functions by itself; --for-recipe says so and writes nothing. For a comparison of two whole
+versions, make both layouts whole.
 
 Format: one fact per line, "kind key=value ..." (values without spaces), "#" comments.
 """
@@ -179,6 +184,73 @@ def disc_layout(data_dir, label, module_specs):
     return out
 
 
+def own_addresses(game_folder, game_id):
+    """[(name, kind, address)] of release game_id that the recipe writes down (game_addrs.txt):
+    its column of game_addrs.inc without the routines every build finds by their code."""
+    import json
+    import layout_compare
+    from variant_recipe import base_addresses
+    written = {name for name, _, _ in layout_compare.read_addrs(os.path.join(game_folder, 'game_addrs.txt'))}
+    with open(os.path.join(game_folder, 'recipe.json'), encoding='utf-8') as fp:
+        cfg = json.load(fp)
+    return [e for e in base_addresses(game_folder, cfg, game_id) if e[0] in written]
+
+
+NEIGHBOURS = 3   # one-of-a-kind functions kept on each side of one an address is in
+
+
+def for_recipe(lines, addresses):
+    """The lines of a whole layout (disc_layout) that carrying `addresses` over to another
+    revision needs, [] when there are none. tools/layout_compare.py pairs a function by size and
+    checksum: at once when only one on each disc has them, else by its place between two that
+    were. So kept are: each function an address is in; every other one like it (how many there
+    are decides how it is paired); the nearest NEIGHBOURS one-of-a-kind functions on each side of
+    it; and, when it isn't one of a kind itself, all those up to the nearest two."""
+    if not addresses:
+        return []
+    import bisect
+    import layout_compare
+    layout = layout_compare.parse_lines(header_lines() + lines)
+    functions = sorted(layout['functions']['sys/main.dol'])
+    starts = [f[0] for f in functions]
+    like = {}
+    for i, f in enumerate(functions):
+        like.setdefault(f[1:], []).append(i)
+    alone = [i for i, f in enumerate(functions) if len(like[f[1:]]) == 1]
+    keep = set()
+    for _, kind, address in addresses:
+        i = bisect.bisect_right(starts, address) - 1
+        if kind == 'data' or i < 0 or address >= starts[i] + functions[i][1]:
+            continue
+        at = bisect.bisect_left(alone, i)
+        before, after = alone[max(0, at - NEIGHBOURS):at], alone[at:at + NEIGHBOURS + 1]
+        keep.update(before + after)
+        if len(like[functions[i][1:]]) > 1:
+            keep.update(range(before[-1] if before else 0, after[0] + 1 if after else len(functions)))
+        keep.add(i)
+    for i in list(keep):
+        keep.update(like[functions[i][1:]])
+    kept = [functions[i] for i in sorted(keep)]
+    head = [ln for ln in lines if ln.startswith(('#', 'disc ', 'dol ', 'dol_section ', 'file path=sys/main.dol '))]
+    return head + [f'functions of=sys/main.dol count={len(kept)} whole={len(functions)}'] + \
+        [f'function at={a:08x} size={size:x} sum={total}' for a, size, total in kept]
+
+
+def write_for_recipe(region):
+    """Writes the recipe's layout_<id>.txt (for_recipe) from the installed release."""
+    from game_config import game_file
+    path = game_file(f'layout_{region.game_id.lower()}.txt')
+    addresses = own_addresses(os.path.dirname(path), region.game_id)
+    if not addresses:
+        print(f'layout_report: the recipe has no addresses of its own for {region.game_id}: it needs no layout')
+        return
+    lines = for_recipe(disc_layout(region.data_dir(), f'{region.game_id} ({region.name}), the part its recipe needs',
+                                   []), addresses)
+    with open(path, 'w', encoding='utf-8', newline='\n') as fp:
+        fp.write('\n'.join(header_lines() + lines) + '\n')
+    print(f'layout_report: {len(lines)} lines for {len(addresses)} addresses to {path}')
+
+
 def report(region):
     """Every line for one installed release."""
     specs = ([region.module()] if region.module() else []) + list(region.recipe_modules())
@@ -194,8 +266,12 @@ def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument('game_id', nargs='?', help='the release (its disc game ID), installed here')
     ap.add_argument('--all', action='store_true', help='every release of the game installed here')
-    ap.add_argument('--out', required=True, help='the file to write')
+    ap.add_argument('--out', help='the file to write')
+    ap.add_argument('--for-recipe', action='store_true',
+                    help="write the recipe's own layout_<id>.txt: the part carrying its addresses over needs")
     a = ap.parse_args()
+    if not a.out and not a.for_recipe:
+        ap.error('give --out or --for-recipe')
     from regions import REGIONS, by_id
     if a.all:
         regions = [r for r in REGIONS if r.data_dir()]
@@ -203,6 +279,12 @@ def main():
         regions = [by_id(a.game_id)]
     else:
         ap.error('give a game ID or --all')
+    if a.for_recipe:
+        for r in regions:
+            if not r.data_dir():
+                sys.exit(f'layout_report: {r.game_id} is not installed here')
+            write_for_recipe(r)
+        return 0
     t0 = time.time()
     lines = header_lines()
     for r in regions:

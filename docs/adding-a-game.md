@@ -59,7 +59,7 @@ There is no default single game. Details:
 | `releases.inc` | The releases' console settings and file manifests (`Releases[]`, in the game's namespace) | `game_registry.cpp` |
 | `files_<id>.inc` | Generated: path, size and SHA-1 of every installed file of one release | `releases.inc` (`tools/gen_file_manifest.py` writes them) |
 | `mod_regions.inc` | Region names a mod may give instead of a game ID | `game_registry.cpp` -> `runtime/mods/mods.cpp` |
-| `layout_<id>.txt` | Generated from the supported disc: where its code is (addresses, sizes and Dolphin-signature checksums of its functions, no code). For another revision of that disc, the experimental recipe made on a player's PC carries this recipe's addresses over wherever the code is the same | `tools/variant_recipe.py` (`tools/layout_report.py <ID> --out recipes/<console>/<game>/layout_<id>.txt` writes it) |
+| `layout_<id>.txt` | Only in a recipe that writes down addresses of its own (Black Knight): the addresses, sizes and Dolphin-signature checksums of the functions those are in and a few around them, no code. For another revision of the disc, the experimental recipe made on a player's PC carries the addresses over wherever the code is the same. A recipe without any needs none: every build finds the SDK's functions by itself | `tools/variant_recipe.py` (`tools/layout_report.py <ID> --for-recipe` writes it) |
 
 ## Other programs on the disc
 
@@ -640,7 +640,7 @@ be installed in the hub (`RECOMP_HUB_GAMES`) for `tools/ref_pack.py` to remake t
 tried and dropped: it lost results the hand-checked masters agree on.
 
 A recipe's `game_addrs.txt` then holds only what is its own: game-specific addresses
-(Brawl's `Link`, Black Knight's probes) and an SDK address only where the build's own search
+(Black Knight's probes) and an SDK address only where the build's own search
 can't be trusted with it. Every build finds the rest in the release itself (above).
 `python tools/recipe_guard.py [game ...] [--hub build/dev-hub/out]` checks each built-in
 recipe against the releases installed here: `LEAVE OUT` for a line the search gives the
@@ -683,6 +683,11 @@ symbol name; Metroid Prime Trilogy's game code is ~165 of them) are done the sam
 program gets the `.rso` files whose static module (the `.sel` next to them) is its own, and
 the program finds a linked one by its header in memory (there is no module list for them).
 A `.rso` that `"home_menu_rso"` or a `"module"` entry names keeps its one place (below).
+
+**Modules a game unpacks or decrypts itself: found on the first run.** The SDK's `Link()` gets
+every module exactly as it was loaded, so the program saves one that no build recompiled there
+(`modules_from_memory/` in the install) and the next build recompiles it like any `.rel` file. Each
+build finds `Link()` by its code (`tools/code_patterns.py`), in any game.
 
 The rest of this section is for modules inside archives (`.cvm`), compressed modules and a
 HOME menu `.rso` named in the recipe, which are recompiled at the one place the game puts them. Where the game
