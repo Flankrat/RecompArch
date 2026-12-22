@@ -31,13 +31,20 @@ static void wait_cycles(Out* o, unsigned cycles)
     while (rest--) b1(o, 0x00);
 }
 
-/* Machine cycles from the last timer reset to 0100, and from switching the picture on to that reset */
-enum { TIMER_CYCLES = 0xABCC / 4, PICTURE_CYCLES = 17556 * 2 };
+/* Machine cycles from the last timer reset to 0100 (what the timer's counter then shows, / 4): the
+ * original and Pocket, a Color with a Color game, a Color with an original game.
+ * And from switching the picture on to that reset: the game then starts in the last line of a
+ * picture, with LY reading 0 (two pictures and a part; mooneye's boot_hwio passes from 6509 to
+ * 6559, the documented STAT value holds from 6446 to 6556). */
+enum { TIMER_DMG = 0xABCC / 4, TIMER_COLOR = 0x1EA0 / 4, TIMER_COLOR_ORIGINAL = 0x267C / 4 };
+enum { PICTURE_CYCLES = 17556 * 2 + 6532 };
 
 void gb_start_program(uint8_t* out, GbModel model, uint8_t flag)
 {
     memset(out, 0, 0x900);
     Out o = { out, 0 };
+    const int color = model == GB_CONSOLE_COLOR, color_game = color && flag & 0x80;
+    const unsigned timer = color_game ? TIMER_COLOR : color ? TIMER_COLOR_ORIGINAL : TIMER_DMG;
     b3(&o, 0x31, 0xFFFE);                      /* ld sp,FFFE */
     b3(&o, 0x21, 0x8000);                      /* video memory cleared: ld hl,8000; xor a */
     b1(&o, 0xAF);
@@ -52,11 +59,15 @@ void gb_start_program(uint8_t* out, GbModel model, uint8_t flag)
     io(&o, 0x14, 0x87);
     io(&o, 0x24, 0x77);
     io(&o, 0x47, 0xFC);
-    if (model == GB_CONSOLE_COLOR)
+    if (color)
     {
         /* the cartridge's own flag decides between a Color game and an original one */
-        io(&o, 0x4C, flag & 0x80 ? flag : 0x04);
-        io(&o, 0x6C, flag & 0x80 ? 0xFE : 0xFF);
+        io(&o, 0x46, 0x00);                    /* registers the Color leaves at other values */
+        io(&o, 0x48, 0x00);
+        io(&o, 0x49, 0x00);
+        io(&o, 0x00, 0x30);
+        io(&o, 0x4C, color_game ? flag : 0x04);
+        io(&o, 0x6C, color_game ? 0xFE : 0xFF);
         io(&o, 0x68, 0x80);                    /* the background palettes white */
         b2(&o, 0x3E, 0xFF);
         b2(&o, 0x06, 64);
@@ -68,17 +79,17 @@ void gb_start_program(uint8_t* out, GbModel model, uint8_t flag)
     io(&o, 0x40, 0x91);                        /* the picture on */
     wait_cycles(&o, PICTURE_CYCLES);
     b2(&o, 0xE0, 0x04);                        /* the timer starts over */
-    /* from here to 0100 everything is counted: 20 before the wait's end, 27 after it */
-    wait_cycles(&o, TIMER_CYCLES - (model == GB_CONSOLE_COLOR ? 28 : 29));
-    io(&o, 0x25, 0xF3);                        /* 5 */
-    if (model == GB_CONSOLE_COLOR)
+    /* what follows the wait takes 32 machine cycles */
+    wait_cycles(&o, timer - 32);
+    io(&o, 0x25, 0xF3);
+    if (color)
     {
-        b3(&o, 0x01, 0x1180);                  /* af = 1180: 3 + 4 + 3 */
+        b3(&o, 0x01, 0x1180);                  /* af = 1180 */
         b1(&o, 0xC5);
         b1(&o, 0xF1);
-        b3(&o, 0x01, 0x0000);                  /* bc, de, hl: 9 */
-        b3(&o, 0x11, 0xFF56);
-        b3(&o, 0x21, 0x000D);
+        b3(&o, 0x01, 0x0000);                  /* bc, de, hl */
+        b3(&o, 0x11, color_game ? 0xFF56 : 0x0008);
+        b3(&o, 0x21, color_game ? 0x000D : 0x007C);
     }
     else
     {
@@ -89,7 +100,7 @@ void gb_start_program(uint8_t* out, GbModel model, uint8_t flag)
         b3(&o, 0x11, 0x00D8);
         b3(&o, 0x21, 0x014D);
     }
-    b3(&o, 0xC3, 0x00FE);                      /* 4 */
-    out[0xFE] = 0xE0;                          /* ldh (50),a: 3; the game's memory shows */
+    b3(&o, 0xC3, 0x00FE);
+    out[0xFE] = 0xE0;                          /* ldh (50),a: the game's memory shows */
     out[0xFF] = 0x50;
 }
