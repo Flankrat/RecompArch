@@ -26,6 +26,9 @@ inline bool ShaderIsGlsl() { return g_shaderLanguage != ShaderLanguage::HLSL; }
 // The backend takes a second blend source (GLSL only: a second output declared where the driver has
 // no dual-source blending makes the shader invalid; HLSL's SV_Target1 is then just an unused target)
 extern bool g_glslDualSource;
+// Whether this run asks for native shaders (RECOMP_NATIVE_SHADERS=1). Off by default until they are
+// proven on real drivers. Vulkan and OpenGL then don't need vkd3d-shader.
+bool NativeShadersWanted();
 
 // Text written once for both languages, with the places that differ marked @{HLSL@|GLSL@}:
 // returns it with only this language's side of each mark. Marks don't nest.
