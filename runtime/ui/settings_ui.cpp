@@ -24,6 +24,7 @@
 #include "camera_ui.h"
 #include "hub_game.h"
 #include "ui_console.h"
+#include "../game_folder.h"
 #include "../version.h"
 #include "../platform/input.h"
 #include "../ios/usb/usb_utils.h"
@@ -115,8 +116,8 @@ std::string Tagged(const char* label, SettingsHost host, bool needsRestart)
 // properties); after one a game takes from its console, a note that it does. True: put back.
 std::string ConsoleOfGame()
 {
-    const GameInfo* g = UiGame();
-    return g ? Console_Name(g->console) : std::string();
+    // (not UiGame's: that is none for a game whose code isn't built, and its settings can be changed too)
+    return Console_Name(GameFolder_SettingsConsole());
 }
 bool LayerMark(const void* id, bool own, bool belowIsConsoles)
 {
