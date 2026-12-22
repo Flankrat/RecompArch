@@ -135,6 +135,14 @@ class ReaderTest(unittest.TestCase):
             with self.assertRaisesRegex(ps3_program.NotReadable, word):
                 ps3_program.read_program(data)
 
+    def test_code_section_beyond_the_file(self):
+        elf = bytearray(make_elf([NOP, BLR], START))
+        sections = b"".join(struct.pack(">IIQQQQ24x", 0, 1, 6, CODE, 0x1000, size) for size in (0x8000000, 8, 8))
+        struct.pack_into(">Q", elf, 40, len(elf))
+        struct.pack_into(">HH", elf, 58, 64, 3)
+        p = ps3_program.read_program(bytes(elf) + sections)
+        self.assertEqual(p.code, [(CODE, CODE + 8)])  # the impossible one left out, the same one twice counted once
+
     def test_64_bit_descriptor(self):
         p = ps3_program.read_program(make_elf([NOP, BLR], struct.pack(">3Q", CODE + 4, DATA + 0x100, 0) + bytes(256)))
         self.assertEqual((p.entry, p.toc), (CODE + 4, DATA + 0x100))
@@ -178,6 +186,24 @@ class SurveyTest(unittest.TestCase):
         r = survey.survey(make_elf([BLR, 0, *struct.unpack(f">{len(info) // 4}I", info)], bytes(0x40) + self.imports(at), kind=0xFFA4, physical=0x1008),
                           survey.read_names())
         self.assertEqual((r["kind"], sorted(r["imports"])), ("module", ["cellSpurs", "sys_io"]))
+
+    def test_damaged_imports(self):
+        # 200 libraries that each want 65,535 functions from memory the file doesn't fill
+        at, room = DATA + 0x40, DATA + 0x40 + 200 * 0x2C
+        record = struct.pack(">IHHIIIII4I", 0x2C000001, 9, 65535, 0, 0, DATA + 8, room, 0, 0, 0, 0, 0)
+        data = START.ljust(0x10, b"\0") + struct.pack(">8I", 0x28, 0x1B434CEC, 0x330000, 0, 0, 0, at, room)
+        elf = bytearray(make_elf([BLR], data.ljust(0x40, b"\0") + record * 200, headers=[(0x60000002, 4, 0x3010, DATA + 0x10, 0, 0x28, 0x28)]))
+        struct.pack_into(">Q", elf, 64 + 56 + 40, 0x1000000)  # 16 MiB in memory
+        found = survey.read_imports(ps3_program.read_program(bytes(elf)))
+        self.assertLessEqual(sum(map(len, found.values())), len(elf) // 4)
+
+    def test_far_part_of_an_spu_program(self):
+        def spu(parts):
+            head = struct.pack(">4sBBBB8xHHIIIIIHHHHHH", b"\x7fELF", 1, 2, 1, 0, 2, 23, 1, 0, 52, 0, 0, 52, 32, len(parts), 0, 0, 0)
+            return head + b"".join(struct.pack(">8I", *p) for p in parts) + bytes(8)
+        first = spu([(1, 116, 0, 0, 8, 8, 5, 16), (1, 0x7FFFFFF0, 0x1000, 0x1000, 0, 16, 6, 16)])
+        found = survey.find_spu_programs(first + spu([(1, 84, 0, 0, 8, 8, 5, 16)]))
+        self.assertEqual([(o, s) for o, s, _ in found], [(0, len(first)), (len(first), 92)])
 
     def test_name_list(self):
         names = survey.read_names()

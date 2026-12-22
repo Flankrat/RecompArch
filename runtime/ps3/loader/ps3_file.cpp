@@ -169,7 +169,8 @@ std::vector<EmbeddedSpuProgram> FindSpuPrograms(const uint8_t* data, size_t size
         e.offset = at;
         e.entry = p.entry;
         e.size = size_t(Be32(data + at + 28)) + size_t(Be16(data + at + 44)) * Be16(data + at + 42);
-        for (const Segment& s : p.segments) e.size = std::max(e.size, size_t(s.file_offset + s.file_size));
+        for (const Segment& s : p.segments)
+            if (s.file_size) e.size = std::max(e.size, size_t(s.file_offset + s.file_size)); // (one without bytes in the file may name any place)
         found.push_back(e);
         at += (e.size + 3) & ~size_t(3);
     }

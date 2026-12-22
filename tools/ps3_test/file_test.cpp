@@ -188,6 +188,16 @@ void TestFiles()
     Check(found.size() == 2 && found[0].offset == 1000 && found[0].entry == 0x80 && found[0].size == 0x88 && found[1].offset == second_at
               && found[1].size == 0x8C,
           "SPU programs found inside a file, a look-alike passed over");
+
+    // a second part without bytes in the file that names a place far outside
+    Bytes odd = MakeSpuFile({ 1, 2 }, 0);
+    Put(odd, 44, 2, 2); // (its table entry goes where the padding was)
+    const uint32_t far_part[8] = { 1, 0x7FFFFFF0, 0x1000, 0x1000, 0, 16, 6, 16 };
+    for (int i = 0; i < 8; i++) Put(odd, 84 + 4 * size_t(i), far_part[i], 4);
+    const size_t odd_size = odd.size();
+    odd.insert(odd.end(), second.begin(), second.end());
+    const auto both = FindSpuPrograms(odd.data(), odd.size());
+    Check(both.size() == 2 && both[0].size == odd_size && both[1].offset == odd_size, "SPU programs: a part without bytes doesn't count for the size");
 }
 } // namespace
 

@@ -7,6 +7,10 @@ finds ahead of time.
   survey.py PROGRAM.elf ... [--json] [--all-names]
 
 Only plain ELF files. Protected files are refused; this tool can't open them and has no keys.
+
+Where the layouts come from: the list of wanted functions (44 bytes per library), a module's description and
+the process parameters (header type 0x60000002, number 1B434CEC) as PSL1GHT (MIT, commit 44970be) writes them,
+in ppu/crt/lv2-sprx.S, ppu/sprx/common/exports.S and tools/prxgen.
 """
 import argparse
 import collections
@@ -64,17 +68,16 @@ def read_imports(program):
     if not table or None in table:
         return found
     at, end = table
-    while at + 0x2C <= end and len(found) < 1000:
+    budget = sum(len(s.data) for s in program.segments) // 4  # a file can't name more functions than it has room for
+    while at + 0x2C <= end and len(found) < 1000 and budget > 0 and program.stored_words(at, 11):
         size = (program.u32(at) or 0) >> 24
         if size < 0x1C:
             break
         count = (program.u32(at + 4) or 0) & 0xFFFF
         library, numbers = text_at(program, program.u32(at + 0x10) or 0), program.u32(at + 0x14) or 0
-        for k in range(count):
-            v = program.u32(numbers + 4 * k)
-            if v is None:
-                break
-            found[library].append(v)
+        wanted = program.stored_words(numbers, min(count, budget))
+        budget -= len(wanted) + 1
+        found[library] += wanted
         at += size
     return found
 
@@ -111,7 +114,8 @@ def _spu_program_end(data, at):
             return None
         if kind == 1 and address <= entry and entry + 4 <= address + filesz:
             starts = True
-        end = max(end, at + offset + filesz)
+        if filesz:  # (a part without bytes in the file may name any place)
+            end = max(end, at + offset + filesz)
     return end if starts and entry % 4 == 0 else None
 
 

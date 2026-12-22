@@ -2,7 +2,8 @@
 """Reads a PlayStation 3 program that is already a plain ELF file, for the build tools.
 
 Protected files are refused: RecompArch has no keys and no code that opens them. The rules are those of
-runtime/ps3/loader/ps3_file.h; what's here on top is finding where functions start."""
+runtime/ps3/loader/ps3_file.h; what's here on top is finding where functions start. That a module's first
+program header names the place of its description (module_info) is from PSL1GHT's tools/prxgen (MIT)."""
 import collections
 import dataclasses
 import struct
@@ -48,6 +49,15 @@ class Program:
             return 0
         return int.from_bytes(s.data[o:o + 4], "big")
 
+    def stored_words(self, address, count):
+        """Up to `count` words from an address, but only what the file really holds there."""
+        s = self.segment(address)
+        if s is None:
+            return []
+        o = address - s.address
+        n = max(0, min(count, (len(s.data) - o) // 4))
+        return list(struct.unpack_from(f">{n}I", s.data, o)) if n else []
+
     def is_code(self, address):
         return address & 3 == 0 and any(a <= address < b for a, b in self.code)
 
@@ -80,8 +90,11 @@ def read_program(data):
     if shoff and shentsize >= 64 and shoff + shnum * shentsize <= len(data):
         for k in range(shnum):
             _, t, flags, address, _, size = struct.unpack_from(">IIQQQQ", data, shoff + k * shentsize)
-            if t == 1 and flags & 4 and size:
+            # (only what a loaded part has in the file: the numbers may be damaged)
+            inside = any(s.address <= address and address + size <= s.address + len(s.data) for s in segments)
+            if t == 1 and flags & 4 and size and address & 3 == 0 and inside:
                 code.append((address, address + (size & ~3)))
+    code = _merged(code)
     if not code:
         code = [(s.address, s.address + (len(s.data) & ~3)) for s in segments if s.executable]
     p = Program(0, 0, segments, sorted(code), {}, headers, kind == 0xFFA4, module_info)
@@ -93,6 +106,17 @@ def read_program(data):
     if p.is_code(p.toc):  # homebrew's start-up code sets register 2 itself, and its descriptor holds no use
         p.toc = p.functions.get(p.entry, 0)
     return p
+
+
+def _merged(ranges):
+    """The same places without overlaps, so that nothing is gone through twice."""
+    out = []
+    for a, b in sorted(ranges):
+        if out and a < out[-1][1]:
+            out[-1] = (out[-1][0], max(b, out[-1][1]))
+        else:
+            out.append((a, b))
+    return out
 
 
 def _descriptor(p, at):
