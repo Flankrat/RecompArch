@@ -1,0 +1,117 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// recomparch_rom_test: the small consoles' game files in the hub (runtime/install/rom_games.h), with
+// made-up files in a temporary hub folder: telling games from other files, names and regions,
+// installing, finding the installed games again, folders of their own, and the check of an install.
+#include "game.h"
+#include "install/install.h"
+#include "install/local_games.h"
+#include "install/releases.h"
+#include "install/rom_games.h"
+#include "install/verify.h"
+
+#include <cstdio>
+#include <cstring>
+#include <filesystem>
+#include <fstream>
+#include <string>
+#include <vector>
+
+namespace fs = std::filesystem;
+
+static int s_checks = 0, s_failed = 0;
+#define CHECK(x) (s_checks++, (x) ? 0 : (s_failed++, printf("line %d: %s\n", __LINE__, #x)))
+
+// A file with a valid Game Boy header; seed: what tells it from another
+static std::vector<uint8_t> GameFile(const char* name, bool color, uint8_t seed)
+{
+    std::vector<uint8_t> rom(0x8000);
+    rom[0x200] = seed;
+    std::memcpy(&rom[0x134], name, std::strlen(name));
+    if (color) rom[0x143] = 0x80;
+    uint8_t sum = 0;
+    for (int i = 0x134; i <= 0x14C; i++) sum = (uint8_t)(sum - rom[i] - 1);
+    rom[0x14D] = sum;
+    return rom;
+}
+
+static fs::path Put(const fs::path& file, const std::vector<uint8_t>& data)
+{
+    std::ofstream(file, std::ios::binary).write((const char*)data.data(), (std::streamsize)data.size());
+    return file;
+}
+
+int main()
+{
+    const fs::path hub = fs::temp_directory_path() / "recomparch_rom_test";
+    std::error_code ec;
+    fs::remove_all(hub, ec);
+    fs::create_directories(hub / "files", ec);
+    LocalGames_SetHubDir(hub);
+
+    // ---- telling them apart
+    const fs::path plain = Put(hub / "files" / "Sky Quest, The - Part 2 (USA, Europe) (Rev 1).gb", GameFile("SKYQUEST", false, 1));
+    const fs::path color = Put(hub / "files" / "sky_quest.GBC", GameFile("SKYQUEST", true, 2));
+    const fs::path nameless = Put(hub / "files" / "(Japan).gb", GameFile("INSIDE", false, 3));
+    std::vector<uint8_t> broken = GameFile("BROKEN", false, 4);
+    broken[0x14D] ^= 1;
+    const fs::path bad = Put(hub / "files" / "Broken.gb", broken);
+    const fs::path tiny = Put(hub / "files" / "Tiny.gb", std::vector<uint8_t>(100));
+    const fs::path other = Put(hub / "files" / "Sky Quest.iso", GameFile("SKYQUEST", false, 1));
+
+    RomInfo rom;
+    std::string error;
+    CHECK(Rom_IsFile(plain) && Rom_IsFile(color) && !Rom_IsFile(other));
+    CHECK(Rom_Read(plain, rom, error));
+    CHECK(rom.title == "The Sky Quest - Part 2" && rom.region == "USA, Europe");
+    CHECK(rom.console && !std::strcmp(rom.console->console, "gb"));
+    const std::string id = rom.id;
+    CHECK(id.size() == 10 && id.compare(0, 2, "GB") == 0 && Rom_IsId(id));
+    CHECK(Rom_Read(color, rom, error));
+    CHECK(rom.title == "sky quest" && rom.region.empty() && !std::strcmp(rom.console->console, "gbc"));
+    CHECK(Rom_Read(nameless, rom, error) && rom.title == "INSIDE" && rom.region == "Japan");
+    CHECK(!Rom_Read(bad, rom, error) && !error.empty());
+    CHECK(!Rom_Read(tiny, rom, error));
+    CHECK(!Rom_IsId("GBAE01") && !Rom_IsId("GB1234567") && !Rom_IsId("GB1234567g") && !Rom_IsId(""));
+    CHECK(Install_GameId(plain) == id && Install_GameTitle(plain) == "The Sky Quest - Part 2");
+    CHECK(Install_GameId(bad).empty() && !Install_OpenError(bad).empty() && Install_OpenError(plain).empty());
+
+    // ---- installing
+    CHECK(LocalGames_FolderFor({ id, "", "The Sky Quest - Part 2" }) == "TheSkyQuestPart2");
+    const fs::path to = hub / "games" / "TheSkyQuestPart2" / "game" / id;
+    InstallProgress progress;
+    CHECK(Install_Run(plain, to, progress, error, true) == InstallResult::Ok);
+    CHECK(progress.done == 0x8000 && fs::file_size(to / kRetroGameFile, ec) == 0x8000);
+    CHECK(Release_InstalledId(to) == id && Install_SourceImage(to) == plain);
+    CHECK(!fs::exists(to.string() + ".partial", ec));
+    LocalGames_Rescan();
+    if (kGameCount > 1)   // (only the hub has game folders: a one-game program finds none)
+    {
+        const GameRelease* r = Release_Find(id);
+        CHECK(r && r->gameInfo && r->gameInfo->experimental && RomConsole_Of(r->gameInfo));
+        CHECK(r && !std::strcmp(r->gameInfo->title, "The Sky Quest - Part 2") && !std::strcmp(r->name, "USA, Europe"));
+        CHECK(r && !std::strcmp(r->gameInfo->folder, "TheSkyQuestPart2") && !std::strcmp(r->gameInfo->core, "core_gb"));
+        const size_t before = LocalGames_Count();
+        LocalGames_Rescan();
+        CHECK(LocalGames_Count() == before);
+    }
+    // a folder of its own for another game of that name, a disc's too; the same game: its folder
+    CHECK(LocalGames_FolderFor({ id, "", "The Sky Quest - Part 2" }) == "TheSkyQuestPart2");
+    CHECK(LocalGames_FolderFor({ "GB00000000", "", "The Sky Quest - Part 2" }) == "TheSkyQuestPart2_GB00000000");
+    CHECK(LocalGames_FolderFor({ "GSQE01", "gc", "The Sky Quest - Part 2" }) == "TheSkyQuestPart2_GSQE");
+
+    // ---- the check, and what a reinstall must not do
+    std::string problem;
+    CHECK(Install_QuickCheck(to, problem) == DataStatus::Ok);
+    CHECK(Install_Run(color, to, progress, error, true) == InstallResult::WrongVersion);
+    CHECK(Install_Run(bad, hub / "games" / "Broken" / "game" / "x", progress, error, true) == InstallResult::OpenFailed);
+    CHECK(Install_QuickCheck(to, problem) == DataStatus::Ok);
+    Put(to / kRetroGameFile, GameFile("SKYQUEST", false, 9));
+    CHECK(Install_QuickCheck(to, problem) == DataStatus::Corrupt && !problem.empty());
+    CHECK(Install_Run(plain, to, progress, error, true) == InstallResult::Ok && Install_QuickCheck(to, problem) == DataStatus::Ok);
+    fs::remove(to / kRetroGameFile, ec);
+    CHECK(Install_QuickCheck(to, problem) == DataStatus::Missing);
+
+    fs::remove_all(hub, ec);
+    printf("%d checks, %d failed\n", s_checks, s_failed);
+    return s_failed ? 1 : 0;
+}
