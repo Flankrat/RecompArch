@@ -18,3 +18,6 @@
 #define LSB_FIRST 1
 #define HAVE_GETTIMEOFDAY 1
 #define ENABLE_NLS 0
+#ifdef _MSC_VER
+#include <intrin.h> // __nop
+#endif

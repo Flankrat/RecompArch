@@ -8,10 +8,11 @@ list(FILTER SATURN_SOURCES EXCLUDE REGEX "/runtime/saturn/family[.]cpp$")
 add_library(saturn_machine STATIC ${SATURN_SOURCES})
 target_include_directories(saturn_machine PRIVATE runtime/saturn/host runtime/saturn PUBLIC runtime)
 set_target_properties(saturn_machine PROPERTIES POSITION_INDEPENDENT_CODE ON CXX_VISIBILITY_PRESET hidden)
-# Mednafen's own build rules: signed numbers wrap, memory is read as other types, char has a sign
+# Mednafen's own build rules: signed numbers wrap, memory is read as other types, char has a sign; and C++20, because
+# newer C++ refuses some of its mixed enumerations
 target_compile_definitions(saturn_machine PRIVATE HAVE_CONFIG_H=1)
 if(MSVC_FRONTEND)
-    target_compile_options(saturn_machine PRIVATE /EHsc /utf-8 /std:c++latest /clang:-fwrapv /clang:-fno-strict-aliasing)
+    target_compile_options(saturn_machine PRIVATE /EHsc /utf-8 /std:c++20 /clang:-fwrapv /clang:-fno-strict-aliasing)
 else()
     target_compile_options(saturn_machine PRIVATE -fwrapv -fno-strict-aliasing -fsigned-char)
 endif()
