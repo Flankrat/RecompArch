@@ -94,8 +94,12 @@ def generate():
 static void v810_step(V810* c)
 {
     uint32_t op, w = 0;
-    if (!c->fatal && v810_interrupt(c))
+    if (!c->fatal && v810_irq_ready(c))
+    {
+        v810_fetch_time(c, c->pc, 0); /* the instruction it comes in front of was being fetched (Beetle) */
+        (void)v810_interrupt(c);
         return;
+    }
     if (c->halted || c->fatal)
     {
         if (c->cycles < c->limit) /* nothing happens until something else does */
@@ -110,6 +114,7 @@ static void v810_step(V810* c)
     op = V810_FETCH(c, c->pc);
     if (op >> 10 >= 0x28)
         w = V810_FETCH(c, c->pc + 2);
+    v810_fetch_insn(c, c->pc, op >> 10 >= 0x28 ? 4 : 2);
     if (op >> 10 == 0x1F)
         v810_bit_strings[op & 31](c, op, w);
     else if (op >> 10 == 0x3E)

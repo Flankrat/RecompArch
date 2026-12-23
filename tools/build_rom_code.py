@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""Builds the code of a small console's game on the player's PC (Game Boy...; one game file:
+"""Builds the code of a small console's game on the player's PC (Game Boy, Genesis; one game file:
 runtime/install/rom_games.h), as tools/build_game_code.py does for a disc: the launcher runs it
 (runtime/cpu/game_build.cpp) with the Python and clang shipped next to the program.
 
@@ -41,6 +41,33 @@ def game_boy(rom, out_dir, missed):
     return files
 
 
+def genesis(rom, out_dir, missed):
+    sys.path.insert(0, os.path.join(TOOLS, 'genesis'))
+    import md_recomp
+    files, found = md_recomp.recompile(rom, 'game', out_dir, md_recomp.read_missed(missed) if missed else ((), ()))
+    print(found, flush=True)
+    return files
+
+
+def playstation(rom, out_dir, missed):
+    # (code that is never found is interpreted; a list of what was missed is not kept yet)
+    from mips import emit, flow, isa
+    from ps1 import exe
+    try:
+        game = exe.PsxExe.read(rom)
+    except exe.ExeError as e:
+        raise OSError(str(e)) from e
+    prog = flow.Program(isa.R3000A, [flow.Piece(game.base, game.data)], [game.entry]).find()
+    files = []
+    for name, text in emit.write(prog, 'main', bus='ps1_bus.h').items():
+        path = os.path.join(out_dir, name)
+        write_if_changed(path, text)
+        if name.endswith('.c'):
+            files.append(path)
+    print(f'{len(prog.functions)} functions; {len(files)} files', flush=True)
+    return files
+
+
 # A console: how its game file becomes C (function(rom bytes, folder, missed list or None) -> the
 # files), what its library exports and which function of the generated code that is (its header:
 # where both are declared), and every file the result depends on (the build kit holds them:
@@ -53,6 +80,26 @@ CORES = {
         'declare': 'const GbrGame* gbr_game(void);',
         'files': ('tools/gameboy/gb_recomp.py', 'tools/gameboy/sm83.py', 'runtime/gameboy/gbr_abi.h',
                   'runtime/retro/retro_abi.h'),
+    },
+    'core_md': {
+        'recompile': genesis,
+        'header': 'retro_sega/sega_game.h',
+        'export': 'const SegaGame* recomp_sega_game(uint32_t abi, const SegaHost* host) { return md_game(abi, host); }',
+        'declare': 'const SegaGame* md_game(uint32_t abi, const SegaHost* host);',
+        'files': ('tools/genesis/md_recomp.py', 'tools/cpu8/blocks.py',
+                  *(f'tools/{cpu}/{name}.py' for cpu in ('m68k', 'z80') for name in ('isa', 'flow', 'semantics', 'emit_blocks')),
+                  *(f'runtime/{cpu}/{cpu}_{name}.h' for cpu in ('m68k', 'z80') for name in ('state', 'ops', 'blocks')),
+                  *(f'runtime/retro_sega/sega_{name}.h' for name in ('cpu', 'game', 'library', 'm68k_bus', 'z80_bus'))),
+    },
+    'core_ps1': {
+        'recompile': playstation,
+        'header': 'ps1/ps1_play.h',
+        'export': 'const Ps1Library* recomp_ps1_game(uint32_t abi) { (void)abi; return &library; }',
+        'declare': 'extern const struct MipsPiece mips_piece_main;\nstatic const struct MipsPiece* const pieces[] = { &mips_piece_main };\n'
+                   'static const Ps1Library library = { PS1_LIBRARY_ABI, 1, pieces };',
+        'flags': ('-DPS1_GAME_LIBRARY', '-I' + os.path.join(ROOT, 'runtime', 'mips')),
+        'files': ('tools/ps1/exe.py', 'tools/ps1/__init__.py', 'tools/mips/__init__.py', 'tools/mips/emit.py', 'tools/mips/flow.py', 'tools/mips/isa.py',
+                  'tools/mips/semantics.py', 'runtime/ps1/ps1_play.h', 'runtime/ps1/ps1_bus.h', 'runtime/mips/mips_state.h', 'runtime/mips/mips_ops.h'),
     },
 }
 OWN = 'tools/build_rom_code.py'
@@ -130,7 +177,7 @@ def build(a, progress):
     llvm = '' if os.environ.get('RECOMP_LLVM_DRIVER') else dll.find_llvm(a.llvm)
     clang_cmd, clang = dll.tool(llvm, 'clang')
     flags = [*FLAGS, *dll.TARGET[a.target], '-I' + os.path.join(ROOT, 'runtime'),
-             '-I' + os.path.join(ROOT, 'runtime', os.path.dirname(CORES[a.core]['header']))]
+             '-I' + os.path.join(ROOT, 'runtime', os.path.dirname(CORES[a.core]['header'])), *CORES[a.core].get('flags', ())]
     if os.environ.get('RECOMP_CLANG_RESOURCE_DIR'):
         flags += ['-resource-dir', os.environ['RECOMP_CLANG_RESOURCE_DIR']]
     signature = hashlib.sha1('\n'.join([clang, *flags]).encode()).hexdigest()

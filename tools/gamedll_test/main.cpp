@@ -12,6 +12,9 @@
 //                 the FMA3 instruction), on Windows also with the C library forced onto its
 //                 software fma (_set_FMA3_enable(0), what a PC without FMA3 gets), plus ordinary
 //                 results that must stay exactly the C library's
+//   quiet load    runtime/platform/quiet_load.h (Windows): the load runs with SEM_FAILCRITICALERRORS
+//                 on the thread (recorded by recomparch_gamedll_probe.dll's DllMain), a damaged
+//                 library is refused with ERROR_BAD_EXE_FORMAT, the thread's mode put back
 // Usage: recomparch_gamedll_test   (exit code 0 when every check passes)
 #include "cpu/host_fma.h"
 #include "cpu/game_dll_stamp.h"
@@ -27,6 +30,7 @@
 #include <string>
 
 #ifdef _WIN32
+#include "platform/quiet_load.h"
 extern "C" int __cdecl _set_FMA3_enable(int);
 #endif
 
@@ -161,6 +165,59 @@ int main()
     const int was = _set_FMA3_enable(0);   // (Windows' C library: its software fma from now on)
     printf("_set_FMA3_enable(0) returned %d\n", was);
     FusedStep("the C library's software fma");
+
+    // the load runs with SEM_FAILCRITICALERRORS on the thread: recomparch_gamedll_probe.dll (beside
+    // this program) writes down the loading thread's mode in its DllMain. A valid library never
+    // raises a box, so this works whatever error mode this process inherited. The thread's own mode
+    // is set to 0 around it so a quiet_load.h without its SetThreadErrorMode shows as 0 here, and
+    // the mode must be 0 again afterwards.
+    {
+        wchar_t self[MAX_PATH] = {};
+        GetModuleFileNameW(nullptr, self, MAX_PATH);
+        const fs::path probe = fs::path(self).parent_path() / "recomparch_gamedll_probe.dll";
+        CHECK(fs::exists(probe));
+        DWORD saved = 0;
+        SetThreadErrorMode(0, &saved);
+        HMODULE lib = Platform_LoadLibraryQuiet(probe.wstring().c_str());
+        CHECK(GetThreadErrorMode() == 0);   // (put back)
+        SetThreadErrorMode(saved, nullptr);
+        CHECK(lib != nullptr);
+        if (lib)
+        {
+            const DWORD* mode = reinterpret_cast<const DWORD*>(GetProcAddress(lib, "recomparch_probe_mode"));
+            CHECK(mode != nullptr);
+            if (mode)
+            {
+                printf("thread error mode during the quiet load: 0x%lx\n", (unsigned long)*mode);
+                CHECK(*mode != ~0u);                            // (DllMain ran)
+                CHECK((*mode & SEM_FAILCRITICALERRORS) != 0);   // (no box)
+            }
+            FreeLibrary(lib);
+        }
+    }
+
+    // a damaged library (seven loose bytes, and 4 KB of filler with "MZ" in front) is refused with
+    // ERROR_BAD_EXE_FORMAT, and the thread's earlier mode is back afterwards. (Processes started
+    // from PowerShell, as the queue's and GitHub's tests are, inherit a process error mode that
+    // already keeps the "Bad Image" box away, so this part alone can't tell whether quiet_load.h
+    // set the thread mode: the probe above does.)
+    {
+        const DWORD before = GetThreadErrorMode();
+        fs::path seven = s_base / "seven.dll";
+        std::ofstream(seven, std::ios::binary).write("MZ\x90\x00\x03\x00\x00", 7);
+        fs::path filler = Lib(4096, { { 0, "MZ" } });
+        for (const fs::path& f : { seven, filler })
+        {
+            SetLastError(0);
+            HMODULE lib = Platform_LoadLibraryQuiet(f.wstring().c_str());
+            const DWORD error = GetLastError();
+            CHECK(lib == nullptr);
+            CHECK(error == ERROR_BAD_EXE_FORMAT);
+            CHECK(GetThreadErrorMode() == before);
+            if (lib) FreeLibrary(lib);
+        }
+        printf("damaged libraries refused without a box\n");
+    }
 #endif
 
     std::error_code ec;
