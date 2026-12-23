@@ -16,7 +16,7 @@ typedef struct W65816
     uint8_t n, v, dec, i, z, c;
     uint8_t m8, x8;   /* M and X: A, or X and Y, are 8 bits wide */
     uint8_t e;        /* emulation of the 6502; m8 and x8 are 1 then */
-    uint8_t waiting;  /* WAI: until an interrupt */
+    uint8_t waiting;  /* WAI: until an interrupt; 2: it has come, one cycle more */
     uint8_t stopped;  /* STP: until a reset */
 
     uint8_t irq_line;    /* 1 while the console asks for an interrupt (a level) */
