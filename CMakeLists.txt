@@ -981,6 +981,29 @@ if(WIN32 OR LINUX)
                                                      RUNTIME_OUTPUT_DIRECTORY_RELEASE ${RECOMP_OUT_DIR})
     endif()
 
+    # recomparch_snes_machine_test: a whole SNES (runtime/retro_mesen) with programs of our own
+    if(Python3_FOUND)
+        include(cmake/mesen.cmake)
+        file(GLOB SNES_PARTS CONFIGURE_DEPENDS ${CMAKE_SOURCE_DIR}/tools/snes/*.py ${CMAKE_SOURCE_DIR}/tools/cpu8/*.py
+             ${CMAKE_SOURCE_DIR}/tools/w65816/*.py ${CMAKE_SOURCE_DIR}/tools/spc700/*.py)
+        add_custom_command(OUTPUT ${SNES_GEN}/machine_programs.inc
+            COMMAND ${Python3_EXECUTABLE} ${CMAKE_SOURCE_DIR}/tools/snes_test/make_machine.py ${SNES_GEN}/machine_programs.inc
+            DEPENDS ${CMAKE_SOURCE_DIR}/tools/snes_test/make_machine.py ${SNES_PARTS} VERBATIM)
+        add_executable(recomparch_snes_machine_test tools/snes_test/machine_test.cpp ${SNES_GEN}/machine_programs.inc)
+        target_include_directories(recomparch_snes_machine_test PRIVATE runtime ${SNES_GEN})
+        set_target_properties(recomparch_snes_machine_test PROPERTIES CXX_STANDARD 20)
+        target_link_libraries(recomparch_snes_machine_test PRIVATE retro_mesen)
+        if(MSVC_FRONTEND)
+            target_compile_options(recomparch_snes_machine_test PRIVATE /EHsc /utf-8)
+            target_compile_definitions(recomparch_snes_machine_test PRIVATE _CRT_SECURE_NO_WARNINGS)
+        else()
+            target_link_options(recomparch_snes_machine_test PRIVATE -static-libstdc++ -static-libgcc)
+        endif()
+        set_target_properties(recomparch_snes_machine_test PROPERTIES RUNTIME_OUTPUT_DIRECTORY ${RECOMP_OUT_DIR}
+                                                     RUNTIME_OUTPUT_DIRECTORY_RELWITHDEBINFO ${RECOMP_OUT_DIR}
+                                                     RUNTIME_OUTPUT_DIRECTORY_RELEASE ${RECOMP_OUT_DIR})
+    endif()
+
     # recomparch_smooth4_test: the SNES sound chip's smoothing (runtime/snes/smooth4.c), against its formula
     add_executable(recomparch_smooth4_test tools/snes_test/smooth4_test.c runtime/snes/smooth4.c)
     target_include_directories(recomparch_smooth4_test PRIVATE runtime/snes)
@@ -990,6 +1013,13 @@ if(WIN32 OR LINUX)
     set_target_properties(recomparch_smooth4_test PROPERTIES RUNTIME_OUTPUT_DIRECTORY ${RECOMP_OUT_DIR}
                                                  RUNTIME_OUTPUT_DIRECTORY_RELWITHDEBINFO ${RECOMP_OUT_DIR}
                                                  RUNTIME_OUTPUT_DIRECTORY_RELEASE ${RECOMP_OUT_DIR})
+
+    # recomparch_snes_boot_test: how a SNES game sends its first sound program (runtime/snes/snes_boot.c)
+    add_executable(recomparch_snes_boot_test tools/snes_test/snes_boot_test.c runtime/snes/snes_boot.c)
+    target_include_directories(recomparch_snes_boot_test PRIVATE runtime/snes)
+    set_target_properties(recomparch_snes_boot_test PROPERTIES RUNTIME_OUTPUT_DIRECTORY ${RECOMP_OUT_DIR}
+                                                   RUNTIME_OUTPUT_DIRECTORY_RELWITHDEBINFO ${RECOMP_OUT_DIR}
+                                                   RUNTIME_OUTPUT_DIRECTORY_RELEASE ${RECOMP_OUT_DIR})
 
     # recomparch_sega_test: the Genesis (runtime/retro_sega) with a test program of its own, interpreted,
     # recompiled, saved and loaded (tools/sega_test)
@@ -1910,6 +1940,9 @@ list(FILTER RUNTIME_SOURCES EXCLUDE REGEX "/runtime/(install|platform)/")
 list(FILTER RUNTIME_SOURCES EXCLUDE REGEX "/runtime/(retro|gameboy|ps1)/")
 # (the Kinect driver library's own files: cmake/kinect.cmake)
 list(FILTER RUNTIME_SOURCES EXCLUDE REGEX "/runtime/motion/kinect_driver/")
+# (consoles on MesenCE's chips, in preparation: libraries of their own, cmake/mesen.cmake)
+list(FILTER RUNTIME_SOURCES EXCLUDE REGEX "/runtime/retro_mesen/")
+
 # (the Saturn family is a library of its own: cmake/saturn.cmake)
 list(FILTER RUNTIME_SOURCES EXCLUDE REGEX "/runtime/saturn/")
 # (the disc image reader is a library of its own, recomp_disc: cmake/disc.cmake. Only it knows where libchdr lies)

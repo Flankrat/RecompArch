@@ -1,0 +1,225 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// recomparch_snes_machine_test: a whole SNES (runtime/retro_mesen) with two programs of our own, one for each
+// processor (tools/snes_test/make_machine.py): picture, memory transfer, interrupt, pad, save, time and sound. No game file, no
+// file from a console. Sound programs arrive as games send them; "talk" gets its own directly (snes_machine_load_sound).
+#include <cstdio>
+#include <cstdlib>
+#include <cstring>
+#include <initializer_list>
+#include <vector>
+#include "snes_code.h"
+#include "snes_machine.h"
+#include "machine_programs.inc" // made by tools/snes_test/make_machine.py: our own programs, and their recompiled code
+
+static int g_bad, g_done;
+#define CHECK(x, ...) (g_done++, (x) ? 0 : (g_bad++, printf("FAILED line %d: %s: ", __LINE__, #x), printf(__VA_ARGS__), puts("")))
+
+// Everything a run leaves behind, and what it was like after each picture.
+struct Seen
+{
+    std::vector<uint64_t> pictures; // one number for each: time, picture, sound, memory
+    std::vector<uint32_t> missed;
+    std::vector<uint8_t> sound_program; // as tools/snes/recompile.py reads it
+    SnesCounts counts;
+};
+template <uint32_t N, uint32_t M> static uint32_t Use(SnesMachine* m, const W65816Block (&code)[N], const Spc700Block (&sound)[M])
+{
+    return snes_machine_use_code(m, code, N, sound, M);
+}
+static Seen Watch(SnesMachine* m, int pictures)
+{
+    Seen seen = {};
+    for (int k = 0; k < pictures; k++)
+    {
+        const uint16_t pads[2] = {(uint16_t)(k * 2654435761u >> 20 & 0xFFF0), 0};
+        snes_machine_frame(m, pads);
+        uint64_t sum = 0xCBF29CE484222325ull;
+        auto add = [&sum](const void* what, size_t size) {
+            for (size_t i = 0; i < size; i++)
+                sum = (sum ^ ((const uint8_t*)what)[i]) * 0x100000001B3ull;
+        };
+        uint32_t w, h, n;
+        const uint64_t clock = snes_machine_clock(m);
+        const uint16_t* p = snes_machine_picture(m, &w, &h);
+        add(&clock, sizeof clock), add(p, w * h * 2);
+        const int16_t* s = snes_machine_sound(m, &n);
+        add(s, n * 4);
+        const uint8_t* memory;
+        uint16_t places[64];
+        for (uint32_t a = 0; a < (k % 16 ? 0x100u : 0x20000u); a++)
+        {
+            const uint8_t v = snes_machine_peek(m, a);
+            add(&v, 1);
+        }
+        const uint32_t found = snes_machine_sound_missed(m, &memory, places, 64);
+        if (k % 16 == 0)
+            add(memory, 0x10000);
+        if (found && seen.sound_program.empty())
+            seen.sound_program.assign(memory, memory + 0x10000);
+        for (uint32_t i = 0; i < found; i++)
+            seen.sound_program.push_back((uint8_t)places[i]), seen.sound_program.push_back((uint8_t)(places[i] >> 8));
+        seen.pictures.push_back(sum);
+    }
+    seen.missed.resize(1000);
+    seen.missed.resize(snes_machine_missed(m, seen.missed.data(), 1000));
+    seen.counts = snes_machine_counts(m);
+    return seen;
+}
+
+// The same program interpreted and compiled: the same time, picture, sound and memory after every picture.
+template <uint32_t N, uint32_t M> static void Compare(const char* name, const uint8_t* rom, const uint8_t* sound, uint32_t sound_size,
+                                                      const W65816Block (&code)[N], const Spc700Block (&sound_code)[M], int pictures)
+{
+    Seen seen[2];
+    for (int compiled = 0; compiled < 2; compiled++)
+    {
+        const char* why;
+        SnesMachine* m = snes_machine_new(rom, 0x8000, &why);
+        if (compiled)
+            CHECK(Use(m, code, sound_code) == N, "%s: its own code was refused", name);
+        if (sound)
+            snes_machine_load_sound(m, 0x200, sound, sound_size, 0x200);
+        seen[compiled] = Watch(m, pictures);
+        snes_machine_free(m);
+    }
+    int k = 0;
+    while (k < pictures && seen[0].pictures[k] == seen[1].pictures[k])
+        k++;
+    CHECK(k == pictures, "%s: compiled and interpreted differ in picture %d", name, k);
+    const SnesCounts a = seen[0].counts, b = seen[1].counts;
+    CHECK(!a.cpu_functions && !a.sound_functions, "%s: compiled code nobody gave", name);
+    CHECK(seen[0].missed.size() > 1 && seen[0].sound_program.size() >= 0x10002u, "%s: places missed", name);
+    CHECK(seen[1].missed.empty(), "%s: %zu places missed with compiled code, one is %07X", name, seen[1].missed.size(), seen[1].missed.empty() ? 0 : seen[1].missed[0]);
+    for (size_t i = 0x10000; i < seen[1].sound_program.size(); i += 2) // only the part that writes over itself, at most 8 forms
+        CHECK(seen[1].sound_program[i] >= 0x91 && seen[1].sound_program[i + 1] == 2 && i < 0x10000 + 2 * 2 * 8, "%s: sound program, %02X%02X missed", name,
+              seen[1].sound_program[i + 1], seen[1].sound_program[i]);
+    CHECK(b.cpu_functions && b.cpu_interpreted * 4 < a.cpu_interpreted && b.sound_interpreted * 2 <= a.sound_interpreted, "%s: too much was interpreted", name);
+    printf("%s: %d pictures the same; of %llu and %llu instructions %llu and %llu were left to the interpreter\n", name, k, (unsigned long long)a.cpu_interpreted,
+           (unsigned long long)a.sound_interpreted, (unsigned long long)b.cpu_interpreted, (unsigned long long)b.sound_interpreted);
+}
+
+int main(int argc, char** argv)
+{
+    const char* why = nullptr;
+    const uint16_t none[2] = {0, 0}, held[2] = {SNES_START | SNES_A, 0};
+
+    SnesMachine* m = snes_machine_new(picture_rom, sizeof picture_rom, &why);
+    CHECK(m && !why, "%s", why ? why : "");
+    if (!m)
+        return 1;
+    std::vector<int16_t> heard;
+    uint64_t start = 0;
+    for (int k = 0; k < 120; k++)
+    {
+        if (k == 60)
+            start = snes_machine_clock(m);
+        CHECK(snes_machine_frame(m, k < 30 ? none : held) == SNES_RUN_OK, "picture %d", k);
+        uint32_t n;
+        const int16_t* s = snes_machine_sound(m, &n);
+        heard.insert(heard.end(), s, s + 2 * n);
+        if (k == 29)
+            CHECK(!snes_machine_peek(m, 0x7E0012) && !snes_machine_peek(m, 0x7E0013), "a button without a finger");
+    }
+    const uint64_t each = (snes_machine_clock(m) - start) / 60;
+    CHECK(each > 357340 && each < 357380, "%llu clocks a picture", (unsigned long long)each); // 262 lines of 1364, 4 less every second
+
+    uint32_t w, h, red = 0, blue = 0, placed = 0;
+    const uint16_t* p = snes_machine_picture(m, &w, &h);
+    CHECK(w == 256 && h == 239, "%u x %u", w, h);
+    for (uint32_t i = 0; i < w * h; i++)
+    {
+        red += p[i] == 0x001F, blue += p[i] == 0x7C00;
+        // column 2 is points 16 to 23; row 3 is lines 24 to 31, the first line shown is 1, and 7 empty ones are above
+        placed += p[i] == 0x001F && i % w / 8 == 2 && i / w >= 30 && i / w < 38;
+    }
+    CHECK(red == 64 && placed == 64, "%u red points, %u in place", red, placed);
+    CHECK(blue == 256 * 224 - 64, "%u blue points", blue);
+
+    const uint8_t shown = snes_machine_peek(m, 0x7E0010), rounds = snes_machine_peek(m, 0x7E0016);
+    CHECK(shown >= 115 && shown <= 118, "%u interrupts", shown); // sending the sound program takes the first two or three pictures
+    CHECK(rounds == shown || rounds + 1 == shown, "%u rounds, %u interrupts", rounds, shown);
+    CHECK(snes_machine_peek(m, 0x7E0012) == 0x80 && snes_machine_peek(m, 0x7E0013) == 0x10, "pad %02X%02X", snes_machine_peek(m, 0x7E0013), snes_machine_peek(m, 0x7E0012));
+    const uint8_t echo = snes_machine_peek(m, 0x7E0014); // answers the number of the round before: it had no time yet
+    CHECK(echo == rounds || echo == (uint8_t)(rounds + 1), "the sound side answered %u in round %u", echo, rounds);
+    uint32_t size;
+    const uint8_t* save = snes_machine_save(m, &size);
+    CHECK(size == 0x2000 && save[0x1234] == 0x5A && save[0x1235] == 0xFF, "save %u", size);
+
+    CHECK(heard.size() / 2 > 63500 && heard.size() / 2 < 64300, "%zu sound frames in 2 seconds", heard.size() / 2);
+    int top = 0, again = 0, louder = 0, turns = 0;
+    const size_t from = heard.size() - 2 * 1600;
+    for (size_t i = from; i + 32 < heard.size(); i += 2)
+    {
+        top = heard[i] > top ? heard[i] : top;
+        again += heard[i] == heard[i + 32];
+        louder += abs(heard[i]) >= abs(heard[i + 1]);
+        turns += (heard[i] < 0) != (heard[i + 2] < 0);
+    }
+    CHECK(top > 8000, "loudest %d", top);
+    CHECK(again == 1584 && turns >= 197 && turns <= 199, "2,000 a second: %d of 1584 the same 16 later, %d turns", again, turns);
+    CHECK(louder == 1584, "left is louder: %d", louder);
+    printf("%d pictures, %llu clocks each, loudest %d\n", 120, (unsigned long long)each, top);
+    if (argc > 1)
+        if (FILE* f = fopen(argv[1], "wb"))
+        {
+            fprintf(f, "P6 %u %u 255\n", w, h);
+            for (uint32_t i = 0; i < w * h; i++)
+                fputc((p[i] & 31) << 3, f), fputc((p[i] >> 5 & 31) << 3, f), fputc((p[i] >> 10 & 31) << 3, f);
+            fclose(f);
+        }
+
+    // the same again gives the same, bit for bit
+    SnesMachine* twin = snes_machine_new(picture_rom, sizeof picture_rom, &why);
+    std::vector<int16_t> second;
+    for (int k = 0; k < 120; k++)
+    {
+        snes_machine_frame(twin, k < 30 ? none : held);
+        uint32_t n;
+        const int16_t* s = snes_machine_sound(twin, &n);
+        second.insert(second.end(), s, s + 2 * n);
+    }
+    CHECK(second == heard && snes_machine_clock(twin) == snes_machine_clock(m), "two runs differ");
+    snes_machine_free(twin);
+    snes_machine_free(m);
+
+    // a sound program sent as games do it arrives whole, also a second one after the first has gone back to the start
+    for (const uint8_t* rom : {picture_rom, twice_rom})
+    {
+        m = snes_machine_new(rom, 0x8000, &why);
+        for (int k = 0; k < 60; k++)
+            CHECK(snes_machine_frame(m, none) == SNES_RUN_OK, "picture %d", k);
+        const uint8_t* memory;
+        snes_machine_sound_missed(m, &memory, nullptr, 0);
+        CHECK(!memcmp(memory + 0x200, picture_sound, sizeof picture_sound), "the sound program didn't arrive");
+        CHECK(!memcmp(picture_sound, twice_sound, sizeof picture_sound) && snes_machine_peek(m, 0x7E0016) > 30, "it didn't go on");
+        snes_machine_free(m);
+    }
+    Compare("picture", picture_rom, nullptr, 0, picture_blocks, picture_sound_blocks, 120);
+    Compare("twice", twice_rom, nullptr, 0, twice_blocks, twice_sound_blocks, 120);
+    Compare("talk", talk_rom, talk_sound, sizeof talk_sound, talk_blocks, talk_sound_blocks, 600);
+    m = snes_machine_new(talk_rom, sizeof talk_rom, &why);
+    const uint32_t fits = Use(m, picture_blocks, picture_sound_blocks); // (both have the same interrupt)
+    CHECK(fits && fits < sizeof picture_blocks / sizeof *picture_blocks, "another game's code: %u places taken", fits);
+    snes_machine_free(m);
+
+    // a game without sound; and one whose sound program jumps to where RecompArch has nothing
+    m = snes_machine_new(silent_rom, sizeof silent_rom, &why);
+    SnesRun got = SNES_RUN_OK;
+    for (int k = 0; k < 20 && got == SNES_RUN_OK; k++)
+        got = snes_machine_frame(m, none);
+    CHECK(got == SNES_RUN_OK && snes_machine_peek(m, 0x7E0016) > 15, "a silent game doesn't run");
+    snes_machine_free(m);
+    m = snes_machine_new(lost_rom, sizeof lost_rom, &why);
+    for (int k = 0; k < 20 && got == SNES_RUN_OK; k++)
+        got = snes_machine_frame(m, none);
+    CHECK(got == SNES_RUN_SOUND_LOST && strlen(snes_machine_words(got)) > 20, "%d", got);
+    snes_machine_free(m);
+
+    std::vector<uint8_t> nothing(0x8000, 0);
+    CHECK(!snes_machine_new(nothing.data(), nothing.size(), &why) && why, "zeros were taken for a game");
+    if (g_bad)
+        printf("%d of %d checks FAILED\n", g_bad, g_done);
+    else
+        printf("all SNES machine tests passed (%d checks)\n", g_done);
+    return g_bad != 0;
+}

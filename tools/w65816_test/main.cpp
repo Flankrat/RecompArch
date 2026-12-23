@@ -230,13 +230,13 @@ static void TestInterrupts()
         check(c.waiting && c.cycles == 50 && c.pc == 0x8001, "WAI sleeps");
         for (int k = 0; c.waiting && k < 200; k++) // (a limit: a fault here must not run for ever)
             w65816_step(&c);
-        check(c.cycles == 101, "WAI wakes");
+        check(c.cycles == 102, "WAI wakes, and takes one cycle more");
         w65816_step(&c);
         check(c.pc == (masked ? 0x8002 : 0x4000), "behind WAI");
     }
     c = fresh(0x8000, {0xCB});
     c.i = 1, bus.irq_at = 0;
-    w65816_step(&c), w65816_step(&c);
+    w65816_step(&c), w65816_step(&c), w65816_step(&c);
     check(!c.waiting && c.cycles == 3, "WAI with an interrupt already there takes three cycles");
 
     c = fresh(0x8000, {0xDB}); // STP

@@ -69,8 +69,9 @@ class BlockCtx(Ctx):
         self.out("return;")
 
 
-def emit_code(read_byte, entries, prefix="spc700", max_insns=400):
-    """C++ text for all code reachable from `entries`, and what was found (flow.Code)."""
+def emit_functions(read_byte, entries, prefix="spc700", max_insns=400):
+    """For all code reachable from `entries`: the C++ text of each function, each one's rows for blocks.table(), and what was
+    found (flow.Code)."""
     code = find_code(read_byte, entries)
 
     def lines_of(addr, labels):
@@ -80,5 +81,11 @@ def emit_code(read_byte, entries, prefix="spc700", max_insns=400):
         emit(insn, ctx)
         return insn.text, ctx.lines
 
-    text, rows = blocks.write(prefix, "Spc700", code.insns, code.leaders, read_byte, lines_of, max_insns)
-    return text + blocks.table(prefix, "Spc700", rows), code
+    made = list(blocks.functions(prefix, "Spc700", code.insns, code.leaders, read_byte, lines_of, max_insns))
+    return [text for _, text, _ in made], [rows for _, _, rows in made], code
+
+
+def emit_code(read_byte, entries, prefix="spc700", max_insns=400):
+    """C++ text for all code reachable from `entries`, and what was found (flow.Code)."""
+    text, rows, code = emit_functions(read_byte, entries, prefix, max_insns)
+    return "\n".join(text + [""]) + blocks.table(prefix, "Spc700", [r for part in rows for r in part]), code

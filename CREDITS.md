@@ -554,6 +554,16 @@ SNES game files (`runtime/snes/snes_cartridge.c`, `tools/snes/cartridge.py`): ho
 first instruction, the checksum pair and the map byte count. Which instructions are refused or liked comes from bsnes' lists. The code,
 the points and the look at the title are RecompArch's own.
 
+### The SNES as a whole (in development, `runtime/retro_mesen/`)
+
+The SNES (`runtime/retro_mesen`) runs on the picture chip, memory transfers, timers and sound chip of
+[MesenCE](https://github.com/nesdev-org/MesenCE) (b21adf2, GPL-3.0-or-later, Copyright (C) 2014-2026 Sour, 2026 contributors): the build downloads the 54
+files listed in `cmake/mesen.cmake`, unchanged. With them come miniz (public domain, unlicense.org) and
+magic_enum (MIT, Daniil Goncharov). `snes_machine.cpp` is derived from MesenCE's `Core/SNES/SnesConsole.cpp`, `SnesCpu.cpp`, `Spc.cpp`,
+`SnesControlManager.cpp` and `Input/SnesController.cpp`; `mesen_rest.h` gives MesenCE's names to parts written for RecompArch. MesenCE's
+processors aren't used, and its two files with data out of the console (the sound chip's table and start-up program) are never downloaded. In their place stand
+`runtime/snes/smooth4.c` and `runtime/snes/snes_boot.c`, written for RecompArch. When the 65816 goes on after WAI follows bsnes and MesenCE.
+
 ### Sega Genesis / Mega Drive (in development, `runtime/retro_sega/`, `tools/sega_test/`)
 
 The console is **[BlastEm](https://www.retrodev.com/blastem/)** by Michael Pavone and contributors (GPL-3.0-or-later): its

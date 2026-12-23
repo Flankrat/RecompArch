@@ -450,8 +450,11 @@ def emit(insn, c):
         c.idle()
         c.skip()
     elif name in ("WAI", "STP"):            # w65816_asleep does the rest
-        c.idle()
+        if name == "STP":
+            c.idle()
         c.sleep("waiting" if name == "WAI" else "stopped")
+        if name == "WAI":                   # nothing to look for: it is asleep now, and looks before each cycle
+            return
     else:                                   # ORA AND EOR ADC LDA CMP SBC BIT LDX LDY CPX CPY
         r = name[2].lower() if name[2] in "XY" else "a"
         bits = c.m if r == "a" else c.xw

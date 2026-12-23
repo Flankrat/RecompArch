@@ -248,11 +248,15 @@ int w65816_asleep(W65816* c)
     }
     if (!c->waiting)
         return 0;
-    W65816_SYNC(c);
-    if (c->nmi_pending || c->irq_line) /* the I flag doesn't matter here: with it set WAI only waits */
+    /* Each cycle looks before it begins. The one that sees an interrupt is followed by one more: bsnes and MesenCE do the
+     * same (WAI in wdc65816/instructions-other.cpp, SnesCpu::ProcessHaltedState). The I flag doesn't matter: with it set WAI only waits. */
+    if (c->waiting == 2)
+        c->waiting = 0, w65816_poll(c);
+    else
     {
-        c->waiting = 0;
-        w65816_poll(c);
+        W65816_SYNC(c);
+        if (c->nmi_pending || c->irq_line)
+            c->waiting = 2;
     }
     w65816_idle(c);
     return 1;
