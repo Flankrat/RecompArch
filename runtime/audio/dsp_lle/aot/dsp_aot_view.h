@@ -60,7 +60,8 @@ struct FreeProgram
 // end): how many ran (tools/dsp_recomp.py run_function)
 using FreeRunFn = int (*)(View* v, int budget, u16 end);
 
-// The same with it (RecompGame_DspPrograms2; libraries from before it list FreeProgram only)
+// The same with it (libraries from before it list FreeProgram only). RecompGame_DspPrograms3 lists programs whose
+// runs also stop after a mailbox access; libraries from before that list theirs in RecompGame_DspPrograms2.
 struct FreeProgram2
 {
     FreeProgram p;

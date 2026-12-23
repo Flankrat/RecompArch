@@ -43,7 +43,8 @@ std::string DSPLLE_DebugLine();
 // of DSP::Aot::FreeProgram pointers ending with null; runtime/cpu/game_dll.cpp), replacing the
 // previous library's; null: none. Used while the instruction RAM holds the code each was made
 // from (aot/dsp_aot.h), in the fully native mode (or RECOMP_DSP_AOT=1).
-// with2: the list is of DSP::Aot::FreeProgram2 (RecompGame_DspPrograms2)
-void DSPLLE_SetGamePrograms(const void* const* programs, bool with2);
+// version: 1 for that list; 2 and 3 for one of DSP::Aot::FreeProgram2 (RecompGame_DspPrograms2, and
+// RecompGame_DspPrograms3, whose runs end after a mailbox access)
+void DSPLLE_SetGamePrograms(const void* const* programs, int version);
 // how many recompiled microcodes the game's code library has (DSPLLE_SetGamePrograms)
 int DSPLLE_GameProgramCount();

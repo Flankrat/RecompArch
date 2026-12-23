@@ -78,11 +78,33 @@ static std::vector<u16> Load(const Prog& p)
     fclose(f);
     return v;
 }
+// A run as in a game's library made before runs ended after a mailbox access: it goes on
+static Aot::FreeRunFn g_run;
+static int OldRun(Aot::View* v, int budget, u16 end)
+{
+    int n = 0;
+    while (n < budget && !(*v->control_reg & CR_HALT) && !(n && g_cores[1]->DSPState().GetAnalyzer().IsIdleSkip(*v->pc)))
+    {
+        int more = g_run(v, budget - n, end);
+        if (more == 0)   // (a mailbox access left it inside a block, where only single steps go on)
+        {
+            if (*v->pc >= end || Aot::ExceptionDue(*v->exceptions, v->r->sr)) break;
+            g_cores[1]->GetInterpreter().Step();
+            more = 1;
+        }
+        n += more;
+    }
+    return n;
+}
 // words: how much of it is "uploaded" (a program found in main.dol is longer than what the game uploads)
-static void Boot(const Prog& p, const std::vector<u16>& code, size_t words)
+static void Boot(const Prog& p, const std::vector<u16>& code, size_t words, bool old = false)
 {
     Aot::ClearPrograms();
-    Aot::RegisterFree2(*p.prog);
+    static Aot::FreeProgram2 before;
+    before = *p.prog;
+    g_run = before.run;
+    before.run = OldRun;
+    Aot::RegisterFree2(old ? before : *p.prog, !old);
     for (DSPCore* c : g_cores)
     {
         c->Reset();
@@ -217,11 +239,12 @@ int main(int argc, char** argv)
     for (const Prog& p : kProgs)
     {
         auto code = Load(p);
-        // 1: from its start, in random slices, with mails now and then; whole, and with its end not uploaded
-        for (int part = 0; part < 3; part++)
+        // 1: from its start, in random slices, with mails now and then; whole, and with its end not uploaded;
+        // then as a library made before runs ended after a mailbox access has it
+        for (int part = 0; part < 4; part++)
         {
-            const size_t words = part == 0 ? code.size() : code.size() - 1 - rng() % (code.size() / 4);
-            Boot(p, code, words);
+            const size_t words = part == 0 || part == 3 ? code.size() : code.size() - 1 - rng() % (code.size() / 4);
+            Boot(p, code, words, part == 3);
             int b = 0;
             uint64_t c = Aot::CompiledSteps(), i = Aot::InterpretedSteps();
             for (long s = 0; s < slices && !b; s++)
@@ -237,7 +260,8 @@ int main(int argc, char** argv)
             }
             if (b) Show();
             uint64_t steps = *g_cores[0]->DSPState().StepCounterPtr();
-            printf("%s: %zu of %zu words, %llu steps, %d differences; recompiled %llu, single %llu\n", p.name, words, code.size(),
+            printf("%s%s: %zu of %zu words, %llu steps, %d differences; recompiled %llu, single %llu\n", p.name,
+                   part == 3 ? " (old library)" : "", words, code.size(),
                    (long long)steps, b, (long long)(Aot::CompiledSteps() - c), (long long)(Aot::InterpretedSteps() - i));
             bad += b;
         }

@@ -218,11 +218,18 @@ int Interpreter::RunCycles(int cycles)
 // at whether the DSP is halted, and at whether it is in an idle loop. A recompiled run ends by
 // itself after a mailbox access (aot/dll_shim), a halt and at an idle loop, so all of those are seen
 // here at the step they happen: after a mailbox changed, or at a halt or an idle loop, the
-// piece's end is a real one, where enough() is asked. The others are run through.
+// piece's end is a real one, where enough() is asked. The others are run through. (The runs of a game
+// library made before that go on after a mailbox access: with one, it is asked after every piece.)
 int Interpreter::RunPieces(int max, int piece, bool (*enough)())
 {
   auto& state = m_dsp_core.DSPState();
   int pieces = 0;
+  if (!Aot::RunsStopAtMail())
+  {
+    for (; pieces < max && !enough(); pieces++)
+      RunCycles(piece);
+    return pieces;
+  }
   while (pieces < max && !enough())
   {
     const int budget = (max - pieces) * piece;

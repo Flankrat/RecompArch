@@ -533,7 +533,8 @@ Stages:
    * Running ahead (item 7's kick, and a CPU polling the DSP's mailbox) no longer stops the
      recompiled code every 100 steps to ask whether the DSP has done what is waited for
      (`Interpreter::RunPieces`): it asks after the DSP touched a mailbox or reached an idle loop,
-     at the same step as before.
+     at the same step as before. A game's library built before this doesn't stop at a mailbox: it lists
+     its programs under the older name (`RecompGame_DspPrograms2`), and is asked after every piece as before.
    Same steps, bit for bit: `tools/tests/test_dsp_recomp.py` compares made-up programs with the
    interpreter in CI.
 

@@ -31,6 +31,7 @@ struct Entry
     FreeRunFn freeRun = nullptr;
 };
 std::vector<Entry> s_programs;
+std::atomic<bool> s_runsStopAtMail{true};
 Entry s_iram{};                         // the one matching the instruction RAM now (none: both null)
 View s_view{};                          // the DSP's state for a game library's code (MakeView)
 int s_romState = 0;                     // 0 not checked yet, 1 the ROM matches, -1 it doesn't
@@ -67,17 +68,21 @@ void RegisterFree(const FreeProgram& p)
     s_programs.push_back({ { p.name, p.base, p.size, p.crc, nullptr }, p.exec, p.words });
 }
 
-void RegisterFree2(const FreeProgram2& p2)
+void RegisterFree2(const FreeProgram2& p2, bool stopsAtMail)
 {
     std::lock_guard g(s_lock);
+    if (!stopsAtMail) s_runsStopAtMail = false;
     const FreeProgram& p = p2.p;
     s_programs.push_back({ { p.name, p.base, p.size, p.crc, nullptr }, p.exec, p.words, p2.run });
 }
+
+bool RunsStopAtMail() { return s_runsStopAtMail.load(std::memory_order_relaxed); }
 
 void ClearPrograms()
 {
     std::lock_guard g(s_lock);
     s_programs.clear();
+    s_runsStopAtMail = true;
     s_iram = Entry{};
 }
 

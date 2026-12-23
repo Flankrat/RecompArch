@@ -151,12 +151,12 @@ std::string DSPLLE_ReportLine()
 }
 int DSPLLE_GameProgramCount() { return s_gamePrograms; }
 
-void DSPLLE_SetGamePrograms(const void* const* programs, bool with2)
+void DSPLLE_SetGamePrograms(const void* const* programs, int version)
 {
     DSP::Aot::ClearPrograms();
     int n = 0;
     for (; programs && programs[n]; n++)
-        if (with2) DSP::Aot::RegisterFree2(*static_cast<const DSP::Aot::FreeProgram2*>(programs[n]));
+        if (version >= 2) DSP::Aot::RegisterFree2(*static_cast<const DSP::Aot::FreeProgram2*>(programs[n]), version >= 3);
         else DSP::Aot::RegisterFree(*static_cast<const DSP::Aot::FreeProgram*>(programs[n]));
     s_gamePrograms = n;
     if (n) LOG_INFO("DSP: the game's code library has {} recompiled microcode{}", n, n == 1 ? "" : "s");
