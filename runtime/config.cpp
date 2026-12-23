@@ -752,7 +752,7 @@ static bool WriteSettings(const std::string& path, const std::string& text)
     {
         // (Windows refuses while another program has config.ini open, to read it or to save it as well)
         ok = Platform_ReplaceFile(tmp, path);
-        for (int i = 0; !ok && i < 10; i++)
+        for (int i = 0; !ok && i < 30; i++)
         {
             std::this_thread::sleep_for(std::chrono::milliseconds(10));
             ok = Platform_ReplaceFile(tmp, path);
