@@ -87,6 +87,21 @@ public:
         return false;
     }
 
+    bool read_mode2(uint64_t sector, uint8_t out[2336]) override
+    {
+        const Extent* e = Find(sector);
+        uint8_t whole[kRaw];
+        // (2336-byte sectors: the sheet calls them Mode 2 and they have no mode byte to ask)
+        if (e && !e->audio && e->size == kMode2 && Stored(*e, sector, 0, kMode2, out)) return true;
+        if (e && !e->audio && e->size == kRaw && Stored(*e, sector, 0, kRaw, whole) && whole[15] == 2)
+        {
+            memcpy(out, whole + 16, kMode2);
+            return true;
+        }
+        memset(out, 0, kMode2);
+        return false;
+    }
+
     bool subq(uint64_t sector, uint8_t out[12]) override
     {
         uint8_t sub[96];

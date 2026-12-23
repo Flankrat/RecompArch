@@ -758,6 +758,8 @@ std::string TextOf(const Config& c, const std::string& base, bool allFamilies)
         const bool consoleBuilt = (std::strcmp(table.console, "x360") == 0 && AppInfo::kHasXbox360) ||
                                   (std::strcmp(table.console, "xbox") == 0 && AppInfo::kHasXbox) ||
                                   (std::strcmp(table.console, "gb") == 0 && AppInfo::kHasGameBoy) ||
+                                  (std::strcmp(table.console, "nes") == 0 && AppInfo::kHasNes) ||
+                                  (std::strcmp(table.console, "md") == 0 && AppInfo::kHasGenesis) ||
                                   (std::strcmp(table.console, "ps1") == 0 && AppInfo::kHasPlayStation);
         auto held = c.familySettings.lower_bound(prefix);
         const bool holds = held != c.familySettings.end() && held->first.compare(0, prefix.size(), prefix) == 0;
@@ -933,7 +935,17 @@ static void KeepOwnMods(Config& c, const std::vector<ModSetting>& global)
     if (!global.empty() && !own.empty()) c.mods = std::move(own);
 }
 
-// What a file from before settings version 4 needs. (c.settingsVersion: the file's own line, 0 without one.)
+// settings version 5 (BringUpToDate): an [xbox] renderer row holding software, the old default, moves
+// to the new default, the graphics card; true when it moved
+static bool MoveXboxRendererToDefault(Config& c)
+{
+    const auto it = c.familySettings.find("xbox.renderer");
+    if (it == c.familySettings.end() || it->second != "software") return false;
+    it->second = "gpu";
+    return true;
+}
+
+// What a file from before settings version 5 needs (versions 4 and 5 below). (c.settingsVersion: the file's own line, 0 without one.)
 // True when it was one. Version 4: hybrid is the default on every platform (it was specialized on PCs). A saved
 // settings file always lists shader_mode, so a file cannot tell "never chosen" from "chose specialized" -- the
 // same as the old phone-only version 3 move. A file from before version 4 that holds specialized is taken as
@@ -943,13 +955,20 @@ static void KeepOwnMods(Config& c, const std::vector<ModSetting>& global)
 // either way.) A game's own settings file (gameOnly) is not moved: whatever it lists is its own choice.
 static bool BringUpToDate(Config& c, bool gameOnly)
 {
-    if (c.settingsVersion >= 4) return false;
-    if (!gameOnly && c.shaderMode == 0)
+    if (c.settingsVersion >= 5) return false;
+    if (c.settingsVersion < 4 && !gameOnly && c.shaderMode == 0)
     {
         c.shaderMode = 2;
         LOG_INFO("settings: shader mode moved from specialized to the new default, hybrid");
     }
-    c.settingsVersion = 4;
+    // Version 5: original Xbox games draw on the graphics card by default (it was the software renderer). The
+    // hub writes every [xbox] row into the file, so a file cannot tell "never chosen" from "chose software", the
+    // same as version 4's move: software in a file from before version 5 is taken as the old default and moves
+    // to the graphics card once (the software renderer still takes over by itself where the graphics card can't
+    // be used). Software chosen again later is kept. A game's own settings file is not moved.
+    if (!gameOnly && MoveXboxRendererToDefault(c))
+        LOG_INFO("settings: original Xbox renderer moved from software to the new default, the graphics card");
+    c.settingsVersion = 5;
     return true;
 }
 
@@ -1356,7 +1375,8 @@ ConsoleSettings SettingsOfConsole(const std::string& hubFile, const std::string&
         s.below.settingsVersion = 0;
         ParseInto(text, s.below, hubFile);
         if (s.below.settingsVersion < 4 && s.below.shaderMode == 0) s.below.shaderMode = 2;   // (as Config_Load does)
-        s.below.settingsVersion = std::max(s.below.settingsVersion, 4);
+        if (s.below.settingsVersion < 5) MoveXboxRendererToDefault(s.below);                  // (the same)
+        s.below.settingsVersion = std::max(s.below.settingsVersion, 5);
     }
     if (s_layered && s_editConsole && s_settingsFile == consoleFile)
     {

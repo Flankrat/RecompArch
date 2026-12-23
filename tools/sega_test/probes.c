@@ -327,6 +327,46 @@ static void cartridge_saves(void)
     }
 }
 
+/* Two cartridges in one file, the second plugged into the first (Sonic & Knuckles with Sonic 3 is kept that way):
+ * the save memory belongs to the second half, and BlastEm's list knows both by their numbers. A130F1 shows
+ * either the second half's data or the save memory at 200000. */
+static void joined_cartridges(void)
+{
+    static const uint8_t want[4] = {0xFF, 0x5A, 0xFF, 0xC3};
+    static uint8_t file[0x10000];
+    uint32_t loop, size = 0;
+    int right = 0;
+    new_game("JUE");
+    rom_size = 0x400000;
+    memcpy(rom + 0x180, "GM MK-1563 -00", 14);
+    memcpy(rom + 0x200180, "GM MK-1079 -00", 14);
+    loop = at, at = 0x2001B0, w(0x5241), w(0xF820), l(0x200001), l(0x2003FF), at = loop;
+    rom[0x200001] = 0x77, rom[0x3FFFFF] = 0x66;
+    copy8(0x200001, 0xFF0000), copy8(0x3FFFFF, 0xFF0001);
+    put8(0xA130F1, 1), put8(0x200001, 0x5A), put8(0x200003, 0xC3), copy8(0x200001, 0xFF0002);
+    put8(0xA130F1, 0), copy8(0x200001, 0xFF0003);
+    wait_loops(60000);
+    loop = at;
+    put8(0xA130F1, 1), copy8(0x200003, 0xFF0004), put8(0xA130F1, 0), w(0x4EF9), l(loop);
+    if (!begin(0))
+        return;
+    run(3);
+    size = sega_save_size();
+    if (size && size <= sizeof(file))
+    {
+        sega_save_read(file);
+        right = !memcmp(file, want, 4);
+        file[3] = 0x3C;
+        sega_save_write(file, size);
+        run(3);
+        right += ram8(4) == 0x3C;
+    }
+    snprintf(line, sizeof(line), "two cartridges in one file: %u bytes to save; %02X %02X, saved %02X, back %02X, loaded %02X", size,
+             ram8(0), ram8(1), ram8(2), ram8(3), ram8(4));
+    check(right == 2 && size >= 0x3FE && size <= 0x400 && ram8(0) == 0x77 && ram8(1) == 0x66 && ram8(2) == 0x5A && ram8(3) == 0x77, line);
+    sega_close();
+}
+
 /* A cartridge BlastEm knows by its serial number, with a save memory whose size in the list is no power of two.
  * The program is the reviewer's (rev-gen2, 104-gen2-save.c): it fills the save memory to its end and reads it. */
 static void save_from_the_list(void)
@@ -677,6 +717,124 @@ static void damaged_states(const unsigned char* game, unsigned size)
     free(state);
 }
 
+/* The way most games start: a small program keeps the Z80 busy, then the 68000 puts the real one in its place and
+ * starts it anew. Both are told of, each once, or the next build wouldn't have the second. */
+static uint32_t told, told_at;
+static void tell(void* user, int z80, uint32_t address)
+{
+    (void)user;
+    if (z80)
+        told++, told_at = address;
+}
+static void sound_programs_are_noted(void)
+{
+    uint32_t first;
+    new_game("JUE");
+    take_z80_bus();
+    put8(0xA00000, 0x18), put8(0xA00001, 0xFE); /* jr to itself */
+    put16(0xA11200, 0), wait_loops(50), put16(0xA11100, 0), put16(0xA11200, 0x100);
+    wait_loops(60000);
+    put16(0xA11100, 0x100), put16(0xA11200, 0), wait_loops(50), put16(0xA11200, 0x100); /* as games do */
+    put8(0xA00000, 0x00), put8(0xA00001, 0x3C), put8(0xA00002, 0x18), put8(0xA00003, 0xFD); /* nop; inc a; jr back */
+    put16(0xA11200, 0), wait_loops(50), put16(0xA11100, 0), put16(0xA11200, 0x100);
+    if (!begin(0))
+        return;
+    told = 0, told_at = 1;
+    sega_cpu_on_missed(tell, NULL);
+    run(2);
+    first = told;
+    run(20);
+    sega_cpu_on_missed(NULL, NULL);
+    snprintf(line, sizeof(line), "a sound program is told of (%u), and the one loaded after it (%u in all)", first, told);
+    check(first == 1 && told == 2 && !told_at, line);
+    sega_close();
+}
+
+/* 68000 code in RAM that calls a cartridge routine by its plain address: the builder doesn't follow code in RAM, so
+ * nothing else would ever lead the next build to that routine. It has to be told of. */
+static uint32_t told_rom_routine;
+static void tell68(void* user, int z80, uint32_t address)
+{
+    (void)user;
+    if (!z80 && address == 0x1000)
+        told_rom_routine++;
+}
+static void ram_code_calls_are_noted(void)
+{
+    new_game("JUE");
+    put16(0xFF0000, 0x4EB9), put16(0xFF0002, 0x0000), put16(0xFF0004, 0x1000); /* jsr $1000.l */
+    put16(0xFF0006, 0x60FE);                                                    /* bra itself  */
+    w(0x4EF9), l(0xFF0000);                                                     /* jmp $FF0000 */
+    rom[0x1000] = 0x4E, rom[0x1001] = 0x75;                                     /* $1000: rts  */
+    if (!begin(0))
+        return;
+    told_rom_routine = 0;
+    sega_cpu_on_missed(tell68, NULL);
+    run(2);
+    sega_cpu_on_missed(NULL, NULL);
+    snprintf(line, sizeof(line), "a cartridge routine that only code in RAM calls is told of (%u times)", told_rom_routine);
+    check(told_rom_routine == 1, line);
+    sega_close();
+}
+
+/* busy_z80 (make_code.py) never halts, and its loop goes through an instruction the library leaves out. When an
+ * interrupt is due the step only takes it, whatever pc stands on; on that instruction it is not missed either
+ * (sega_z80.c, `|| z80_irq_ready(c)`). The 68000 copies the interrupts' count now and then. */
+static void interrupts_on_left_out_code(void)
+{
+    uint32_t i, loop, interrupts;
+    char error[256];
+    new_game("JUE");
+    take_z80_bus();
+    for (i = 0; i < 256; i++)
+        put8(0xA00000 + i, busy_z80[i]);
+    put16(0xA11200, 0), wait_loops(50), put16(0xA11100, 0), put16(0xA11200, 0x100);
+    loop = at;
+    wait_loops(9000), put16(0xA11100, 0x100), wait_loops(20);
+    copy8(0xA01E01, 0xFF0000), copy8(0xA01E00, 0xFF0001); /* (the Z80's low byte first in memory) */
+    put16(0xA11100, 0), w(0x4EF9), l(loop);
+    sega_test_use_own_z80(3);
+    told = 0;
+    sega_cpu_on_missed(tell, NULL);
+    memset(&sega_cpu_counts, 0, sizeof(sega_cpu_counts));
+    if (!sega_open(rom, rom_size, NULL, error, sizeof(error)))
+    {
+        check(0, error);
+        return;
+    }
+    run(60);
+    sega_cpu_on_missed(NULL, NULL);
+    interrupts = ram8(0) << 8 | ram8(1);
+    snprintf(line, sizeof(line), "interrupts while the Z80 is on a left-out instruction: %u interrupts, %u instructions missed, told of %u times",
+             interrupts, (uint32_t)sega_cpu_counts.z80_missed, told);
+    check(interrupts > 80 && sega_cpu_counts.z80_blocks > 100 && !sega_cpu_counts.z80_missed && !told, line);
+    sega_close();
+}
+
+/* Two 68000 functions with one start, the second longer: the map of what is compiled (sega_m68k.c) has the longer
+ * one's whole length, so the interpreter running its far part (here: after a jump into it) doesn't count it as missed. */
+static void two_functions_one_start(void)
+{
+    char error[256];
+    new_game("JUE");
+    w(0x4EF9), l(0x1006);                                         /* jmp $1006: past the shorter one's end */
+    at = 0x1000;
+    w(0x4E71), w(0x4E71), w(0x4E71), w(0x4E71), w(0x4E71), w(0x60FE); /* nop x5; $100A: bra itself */
+    sega_test_use_two_starts(0x1000, 4, 0x10);
+    memset(&sega_cpu_counts, 0, sizeof(sega_cpu_counts));
+    if (!sega_open(rom, rom_size, NULL, error, sizeof(error)))
+    {
+        check(0, error);
+        return;
+    }
+    run(2);
+    snprintf(line, sizeof(line), "two functions with one start: the longer one's far part isn't missed (%u of %u instructions missed)",
+             (uint32_t)sega_cpu_counts.m68k_missed_rom, (uint32_t)sega_cpu_counts.m68k_interpreted);
+    /* (missed: only move to sr and the jmp at the start, once each) */
+    check(sega_cpu_counts.m68k_missed_rom == 2 && sega_cpu_counts.m68k_interpreted > 1000, line);
+    sega_close();
+}
+
 /* own_z80 (make_code.py). The 68000 takes the bus now and then, copies its ten bytes of results, and at
  * the 100th time changes two of its instructions: ld a,n becomes ld b,n, and in the interrupt's answer, which
  * runs recompiled until then, inc a becomes dec a. */
@@ -688,10 +846,11 @@ static void z80_program(void)
     };
     static const char* const how[] = {"interpreted", "recompiled", "interpreted, saved and loaded after every picture",
                                       "recompiled, saved and loaded after every picture",
-                                      "recompiled, into a new console every 25 pictures"};
+                                      "recompiled, into a new console every 25 pictures",
+                                      "recompiled, what changes left to the interpreter"};
     static uint8_t want[PICTURES][10];
-    uint32_t mode, i, k, loop;
-    for (mode = 0; mode < 5; mode++)
+    uint32_t mode, i, k, loop, missed = 0;
+    for (mode = 0; mode < 6; mode++)
     {
         const int recompiled = mode == 1 || mode >= 3;
         uint32_t wrong = 0;
@@ -709,7 +868,9 @@ static void z80_program(void)
             copy8(0xA01E00 + i, 0xFF0000 + i);
         w(0x0C42), w(100), w(0x6610), put8(0xA00090, 0x06), put8(0xA00045, 0x3D); /* cmpi.w #100,d2; bne over both */
         put16(0xA11100, 0), w(0x4EF9), l(loop);
-        sega_test_use_own_z80(recompiled);
+        sega_test_use_own_z80(mode == 5 ? 2 : recompiled);
+        told = 0;
+        sega_cpu_on_missed(tell, NULL);
         memset(&sega_cpu_counts, 0, sizeof(sega_cpu_counts));
         if (!sega_open(rom, rom_size, NULL, error, sizeof(error)))
             return;
@@ -757,6 +918,15 @@ static void z80_program(void)
         }
         check(recompiled ? sega_cpu_counts.z80_blocks > 100 : !sega_cpu_counts.z80_blocks,
               recompiled ? "  recompiled code ran" : "  only interpreted");
+        if (mode == 1)
+            missed = (uint32_t)sega_cpu_counts.z80_missed;
+        if (mode == 5)
+        {
+            snprintf(line, sizeof(line), "  and nothing is missed: %u instructions, told of %u times (%u with the whole code)",
+                     (uint32_t)sega_cpu_counts.z80_missed, told, missed);
+            check(!sega_cpu_counts.z80_missed && !told && missed > 100, line);
+        }
+        sega_cpu_on_missed(NULL, NULL);
         sega_close();
     }
 }
@@ -772,6 +942,7 @@ int sega_test_probes(const unsigned char* game, unsigned size)
     interlaced();
     printf("saves in the cartridge\n");
     cartridge_saves();
+    joined_cartridges();
     save_from_the_list();
     printf("addresses without a chip, files that don't fit\n");
     nobody_there();
@@ -785,5 +956,9 @@ int sega_test_probes(const unsigned char* game, unsigned size)
     other_kind_of_console();
     printf("a Z80 program of its own\n");
     z80_program();
+    sound_programs_are_noted();
+    ram_code_calls_are_noted();
+    interrupts_on_left_out_code();
+    two_functions_one_start();
     return failures;
 }

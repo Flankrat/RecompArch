@@ -110,6 +110,8 @@ std::deque<Job*> s_jobs;
 std::condition_variable s_jobAdded;
 std::thread s_worker;
 std::atomic<bool> s_workerStop{false};
+std::atomic<void (*)()> s_idleWork{nullptr};    // SetIdleWork
+constexpr std::chrono::seconds kIdleStep{ 1 };
 
 // Per host thread. A fiber can go on on another host thread than the one it stopped on, so these are
 // only reached through calls: a compiler would otherwise keep their address across a switch.
@@ -506,7 +508,17 @@ void Worker()
     std::unique_lock lock(s_mutex);
     for (;;)
     {
-        s_jobAdded.wait(lock, [] { return s_workerStop || !s_jobs.empty(); });
+        if (!s_jobAdded.wait_for(lock, kIdleStep, [] { return s_workerStop || !s_jobs.empty(); }))
+        {
+            // (a second with nothing to do: the idle work, on this thread, so it never runs beside a work)
+            if (void (*idle)() = s_idleWork.load())
+            {
+                lock.unlock();
+                idle();
+                lock.lock();
+            }
+            continue;
+        }
         if (s_jobs.empty()) return;   // (not before what the game had asked for is done: it may be a save)
         Job* job = s_jobs.front();
         s_jobs.pop_front();
@@ -636,6 +648,7 @@ void HostWorkThen(uint64 cycles, std::function<void()> work, std::function<void(
     __OSUnlockScheduler();
 }
 bool LastWork() { return s_workerStop; }
+void SetIdleWork(void (*idle)()) { s_idleWork = idle; }
 void HostWork(uint64 cycles, const std::function<void()>& work)
 {
     StackAllocator<coreinit::OSThreadQueue> queue;
@@ -804,9 +817,8 @@ void HoldThreads(bool hold)
     s_changed.notify_all();
     __OSUnlockScheduler();
 }
-void EndThreads()
+void FinishHostWork()
 {
-    s_held = s_started = false;
     if (s_worker.joinable())
     {
         { std::lock_guard lock(s_mutex); s_workerStop = true; }
@@ -814,6 +826,11 @@ void EndThreads()
         s_worker.join();
         s_workerStop = false;
     }
+}
+void EndThreads()
+{
+    s_held = s_started = false;
+    FinishHostWork();
     // (work that is no longer waited for: its event is still there, the list of those to do may not be)
     s_jobs.clear();
     for (const auto& [key, event] : s_events) delete event.job;

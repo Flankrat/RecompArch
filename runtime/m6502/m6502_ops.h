@@ -6,6 +6,8 @@
  *   M6502_RD(c, addr)        reads a byte
  *   M6502_WR(c, addr, v)     writes one
  *   M6502_KNOWN(c, addr, v)  reads a byte of the program whose value is known already (recompiled code)
+ *   M6502_RD_OPCODE, M6502_KNOWN_OPCODE   the same two for an instruction's first byte, if the console wants to
+ *                            know which read that is (a European NES does); left out: like the others
  * Each is one cycle: the console moves its picture and sound chips on by one, and at its end sets
  * c->lines to what the interrupt lines are then. c->cycles is the moment the cycle starts; it is
  * counted here afterwards. A console that stops the processor for a while (the NES's memory copies)
@@ -16,6 +18,13 @@
 
 #include "m6502_state.h"
 
+#ifndef M6502_RD_OPCODE
+#define M6502_RD_OPCODE(c, addr) M6502_RD(c, addr)
+#endif
+#ifndef M6502_KNOWN_OPCODE
+#define M6502_KNOWN_OPCODE(c, addr, v) M6502_KNOWN(c, addr, v)
+#endif
+
 static inline void m6502_cycle_begins(M6502* c) { c->sample = c->lines; }
 
 static inline uint32_t m6502_rd(M6502* c, uint32_t a)
@@ -25,6 +34,20 @@ static inline uint32_t m6502_rd(M6502* c, uint32_t a)
     v = M6502_RD(c, a & 0xFFFF);
     c->cycles++;
     return v;
+}
+static inline uint32_t m6502_opcode(M6502* c)
+{
+    uint32_t v;
+    m6502_cycle_begins(c);
+    v = M6502_RD_OPCODE(c, c->pc);
+    c->cycles++;
+    return v;
+}
+static inline void m6502_known_opcode(M6502* c, uint32_t a, uint32_t v)
+{
+    m6502_cycle_begins(c);
+    M6502_KNOWN_OPCODE(c, a, v);
+    c->cycles++;
 }
 static inline void m6502_known(M6502* c, uint32_t a, uint32_t v)
 {
@@ -128,14 +151,25 @@ static inline void m6502_jam(M6502* c, uint32_t behind) /* reads on without an e
 
 /* In an instruction's last cycle: does an interrupt follow? Decided by what the lines were when
  * this cycle began, and by the I flag before the instruction changes it. */
-static inline void m6502_poll(M6502* c) { c->interrupt = c->sample & (M6502_NMI | (c->i ^ 1)); }
+static inline void m6502_poll(M6502* c)
+{
+    c->interrupt = c->sample & (M6502_NMI | (c->i ^ 1));
+#ifdef M6502_NMI_LIKE_MESENCE
+    c->polled_at = c->cycles;
+#endif
+}
 static inline void m6502_poll_again(M6502* c) { c->interrupt |= c->sample & (M6502_NMI | (c->i ^ 1)); }
 
 /* Before a taken branch's third cycle the chip doesn't look, neither for an IRQ nor for an NMI (sources:
  * _branch in tools/m6502/semantics.py). MesenCE does look for an NMI; defining M6502_NMI_LIKE_MESENCE does it
- * its way, so that a comparison with it finds everything else. */
+ * its way, so that a comparison with it finds everything else.
+ * MesenCE also decides anew when a memory copy stopped the processor in the third cycle (more than one cycle went by
+ * since the poll in the second): its copy's cycles keep sampling the lines (NesCpu.cpp EndCpuCycle), so the last of
+ * them decides, IRQ included (NesCpu.h BranchRelative's `_runIrq = _prevRunIrq` is overwritten; b21adf2). */
 #ifdef M6502_NMI_LIKE_MESENCE
-#define M6502_BRANCH_POLL(c) ((c)->interrupt |= (c)->sample & M6502_NMI)
+#define M6502_BRANCH_POLL(c) \
+    ((c)->cycles - (c)->polled_at > 1 ? (void)((c)->interrupt = (c)->sample & (M6502_NMI | ((c)->i ^ 1))) \
+                                       : (void)((c)->interrupt |= (c)->sample & M6502_NMI))
 #else
 #define M6502_BRANCH_POLL(c) ((void)0)
 #endif
