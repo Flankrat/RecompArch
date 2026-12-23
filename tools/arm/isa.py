@@ -104,7 +104,7 @@ class Insn:
         if self.mem:
             if not self.mem.store:
                 m = self.reglist if self.reglist is not None else _mask(self.rd, self.rt2)
-            elif self.op in ('SWP', 'SWPB') or self.mem.exclusive:
+            elif self.op in ('SWP', 'SWPB') or self.mem.exclusive:      # (what was there; whether it worked)
                 m = _mask(self.rd)
             if self.mem.writeback:
                 m |= _mask(self.rn)
