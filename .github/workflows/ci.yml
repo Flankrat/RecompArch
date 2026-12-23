@@ -273,6 +273,12 @@ jobs:
       - name: recomparch_z80_test
         run: out/recomparch_z80_test
 
+      - name: recomparch_m6502_test
+        run: out/recomparch_m6502_test
+
+      - name: recomparch_nes_test
+        run: out/recomparch_nes_test
+
       - name: recomparch_family_test
         run: out/recomparch_family_test
 

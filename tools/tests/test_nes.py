@@ -11,7 +11,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 from m6502 import emit_blocks, flow  # noqa: E402
-from nes import nes_file  # noqa: E402
+from nes import nes_file, recompile  # noqa: E402
 from nes.cartridge import Cartridge  # noqa: E402
 
 
@@ -131,6 +131,29 @@ class Banks(unittest.TestCase):
         prg = program(0x1800, x0=[1])
         cart = Cartridge(nes_file.read(b"NES\x1a" + bytes([11 << 2 | 1, 0, 0, 8, 0, 15]) + bytes(6) + prg))
         self.assertEqual((cart.windows, cart.entries()), ([], []))
+
+
+class Recompile(unittest.TestCase):
+    PIECES = {"x1C000": [0x4C, 0x00, 0xC0], "x1FFFA": [0x00, 0xC0] * 3, "x8020": [0xE8, 0x60]}
+
+    def test_missed_code_is_found_the_next_time(self):
+        data = file(program(0x20000, **self.PIECES), 2)
+        text, code, _ = recompile.recompile(data)
+        self.assertNotIn((0, 0x8020), code.insns)
+        self.assertIn("game_blocks[]", text)
+        _, code, _ = recompile.recompile(data, "32800 32800\n")
+        self.assertIn((0, 0x8021), code.insns)
+
+    def test_a_list_that_is_damaged_or_of_another_game(self):
+        cart = Cartridge(nes_file.read(file(program(0x20000, **self.PIECES), 2)))
+        good = "%d %d" % (0x8020, 0x8020)
+        for bad in ("", "x y", "1", "1 2 3", "-5 32800", "99999999 32800", "32800 100", "32800 70000", "32801 32800", "\u0661 32800"):
+            self.assertEqual(recompile.read_missed(bad + "\n" + good, cart), [(0, 0x8020)])
+
+    def test_nothing_to_recompile(self):
+        text, code, _ = recompile.recompile(file(program(0x4000, x0=[1], x3FFA=[0, 3] * 3)))
+        self.assertEqual(code.insns, {})
+        self.assertIn("nullptr", text)
 
 
 if __name__ == "__main__":

@@ -161,7 +161,10 @@ def _after_change(c, name, r):
 
 def _store_with_high(c, name, mode):
     """SHA, SHX, SHY, TAS: the value stored is ANDed with the address's upper byte plus 1, and
-    where adding the index carried, that value also becomes the upper byte of the address."""
+    where adding the index carried, that value also becomes the upper byte of the address. If the
+    console stopped the processor just before the first, useless read (a sound sample is fetched),
+    the value isn't ANDed: found by the NESdev community (forums.nesdev.org, viewtopic.php?p=297765); the
+    rule as in MesenCE, Core/NES/NesCpu.h, SyaSxaAxa (b21adf2)."""
     if mode == "(zp)y":
         b = c.imm()
         lo = c.rd(b, "lo")
@@ -169,12 +172,15 @@ def _store_with_high(c, name, mode):
         base = c.temp("%s | %s << 8" % (lo, hi), "nn")
     else:
         base = c.imm16()
+    c.out("const uint64_t began = c->cycles;")
     ea = _indexed(c, base, "c->x" if mode == "absx" else "c->y", True)
+    c.out("const int stopped = c->cycles - began > 1;")
     if name == "TAS":
         c.out("c->s = c->a & c->x;")
     reg = {"SHA": "c->a & c->x", "SHX": "c->x", "SHY": "c->y", "TAS": "c->s"}[name]
     v = c.temp("%s & ((%s >> 8) + 1u) & 0xFFu" % (reg, base))
-    c.wr("((%s ^ %s) & 0x100u) ? (%s << 8 | (%s & 0xFFu)) : %s" % (ea, base, v, ea, ea), v, last=True)
+    c.wr("((%s ^ %s) & 0x100u) ? (%s << 8 | (%s & 0xFFu)) : %s" % (ea, base, v, ea, ea),
+         "stopped ? (uint32_t)(%s) : %s" % (reg, v), last=True)
 
 
 _SIMPLE = {
@@ -187,7 +193,9 @@ _SIMPLE = {
 
 
 def _branch(c, condition):
-    """Asks for interrupts before its second cycle and before its fourth, but not before its third."""
+    """Asks for an IRQ before its second cycle and before its fourth, but not before its third. An NMI
+    is seen before the third too, as in MesenCE (NesCpu.h, BranchRelative; b21adf2). The NESdev wiki names
+    no such difference between the two; no test program for it is known to me, so the base decides."""
     d = c.imm(last=True)
     behind = c.next_pc()
     if isinstance(d, int):
@@ -195,12 +203,14 @@ def _branch(c, condition):
         to = (at + d - (0x100 if d & 0x80 else 0)) & 0xFFFF
         c.out("if (%s) {" % condition)
         c.look(behind)
+        c.out("m6502_poll_nmi(c);")
         if (to ^ at) & 0xFF00:
             c.look("0x%Xu" % (at & 0xFF00 | to & 0xFF))
             c.out("m6502_poll_again(c);")
     else:
         c.out("if (%s) {" % condition)
         c.look(behind)
+        c.out("m6502_poll_nmi(c);")
         to = c.temp("(%s + (uint32_t)(int32_t)(int8_t)%s) & 0xFFFFu" % (behind, d), "to")
         c.out("if ((%s ^ %s) & 0xFF00u) {" % (to, behind))
         c.look("(%s & 0xFF00u) | (%s & 0xFFu)" % (behind, to))

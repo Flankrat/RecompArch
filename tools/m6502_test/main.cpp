@@ -114,6 +114,7 @@ static uint32_t ResultsOf(uint32_t op)
         bus.count = 0;
         bus.irq_from = round & 1 ? Rnd() % 8 : kNever, bus.irq_to = bus.irq_from + Rnd() % 8;
         bus.nmi_at = round % 6 == 5 ? Rnd() % 9 : kNever;
+        bus.stop_at = round % 5 == 4 ? Rnd() % 9 : kNever;
         for (int k = 0; k < 2; k++)
         {
             m6502_step(&c);
@@ -164,7 +165,7 @@ static M6502 Start(std::initializer_list<uint8_t> program)
     const uint8_t vectors[6] = {0x00, 0x06, 0x00, 0x07, 0x00, 0x05};
     memcpy(g_bus.mem + 0xFFFA, vectors, 6);
     g_bus.count = 0;
-    g_bus.irq_from = g_bus.irq_to = g_bus.nmi_at = kNever;
+    g_bus.irq_from = g_bus.irq_to = g_bus.nmi_at = g_bus.stop_at = kNever;
     M6502 c = {};
     c.user = &g_bus;
     c.s = 0xFD, c.pc = 0x400;
@@ -262,6 +263,11 @@ static void TestInterrupts()
     Expect("NMI's handler", c.pc, 0x600);
     Expect("NMI a second time", ReturnsTo(c), 0);
 
+    // An NMI at a taken branch's second cycle, unlike an IRQ (above), comes right behind the branch
+    c = Start({0xD0, 0x02});
+    g_bus.nmi_at = 1;
+    Expect("NMI at a taken branch's second cycle", ReturnsTo(c), 0x404);
+
     // BRK (cycles 0 to 6) with an NMI on the way: up to the fourth cycle it takes BRK over
     for (uint64_t at = 0; at < 7; at++)
     {
@@ -300,6 +306,27 @@ static void TestInterrupts()
     Expect("power, pc", c.pc, 0x700);
     Expect("power, a and s", (uint32_t)(c.a << 8 | c.s), 0xFD);
     Expect("power, flags", m6502_p(&c), 0x24);
+
+    // The console stops the processor for three cycles: they count, and an interrupt that is asked for
+    // meanwhile is noticed as if the read had started late
+    c = Start({0xAD, 0x00, 0x20});
+    g_bus.stop_at = 3, g_bus.irq_from = 5;
+    m6502_step(&c);
+    Expect("a load that has to wait, cycles", (uint32_t)c.cycles, 7);
+    Expect("an IRQ in the last cycle of the wait", c.interrupt, M6502_IRQ);
+    c = Start({0xAD, 0x00, 0x20});
+    g_bus.stop_at = 3, g_bus.irq_from = 6;
+    m6502_step(&c);
+    Expect("an IRQ in the read behind the wait", c.interrupt, 0);
+    // SHX $2010,Y: cycles 0 to 4. A wait before its fourth cycle, the useless read, changes what it stores
+    for (uint64_t at = 0; at < 4; at++)
+    {
+        c = Start({0x9E, 0x10, 0x20});
+        c.x = 0xFF, c.y = 1;
+        g_bus.stop_at = at;
+        m6502_step(&c);
+        Expect("SHX with a wait", g_bus.mem[0x2011], at == 3 ? 0xFF : 0x21);
+    }
 
     // No decimal arithmetic, whatever the D flag says
     c = Start({0xF8, 0xA9, 0x09, 0x69, 0x01});
@@ -414,6 +441,7 @@ static void TestRecompiled()
                         side->bus.irq_from = what == 0 ? at : kNever;
                         side->bus.irq_to = at + 12;
                         side->bus.nmi_at = what == 1 ? at : kNever;
+                        side->bus.stop_at = what >= 6 ? at : kNever;
                         side->cpu.limit = side->cpu.cycles + len;
                         RunTurn(*side, side == &b ? &p : nullptr);
                     }
@@ -465,7 +493,7 @@ static void TestFile(const char* path)
     if (!ReadTestFile(path, all))
         return Fail(std::string(path) + ": can't be opened, not a test file, or cut off");
     uint32_t bad = 0;
-    bus.irq_from = bus.irq_to = bus.nmi_at = kNever;
+    bus.irq_from = bus.irq_to = bus.nmi_at = bus.stop_at = kNever;
     for (const Json& t : all.items)
     {
         const Json &from = t["initial"], &to = t["final"], &cycles = t["cycles"];

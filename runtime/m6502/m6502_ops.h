@@ -130,6 +130,7 @@ static inline void m6502_jam(M6502* c, uint32_t behind) /* reads on without an e
  * this cycle began, and by the I flag before the instruction changes it. */
 static inline void m6502_poll(M6502* c) { c->interrupt = c->sample & (M6502_NMI | (c->i ^ 1)); }
 static inline void m6502_poll_again(M6502* c) { c->interrupt |= c->sample & (M6502_NMI | (c->i ^ 1)); }
+static inline void m6502_poll_nmi(M6502* c) { c->interrupt |= c->sample & M6502_NMI; }
 
 /* The part BRK, IRQ and NMI share: five cycles. p: 30 or 20 (bit 4 tells BRK from the others).
  * Which way it goes is decided only now: an NMI that came meanwhile takes over from the others.
