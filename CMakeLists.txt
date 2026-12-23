@@ -543,7 +543,9 @@ if(WIN32 OR LINUX)
                                                   RUNTIME_OUTPUT_DIRECTORY_RELEASE ${RECOMP_OUT_DIR})
 
     # recomparch_gci_test: checks the .gci memory card folder on made-up saves (tools/gci_test)
-    add_executable(recomparch_gci_test tools/gci_test/main.cpp runtime/hw/gci_folder.cpp)
+    # (with save import and export, whose restore of the old file on a failed write it checks too)
+    add_executable(recomparch_gci_test tools/gci_test/main.cpp tools/gci_test/stubs.cpp runtime/hw/gci_folder.cpp
+                                       runtime/save_import.cpp runtime/save_export.cpp)
     target_include_directories(recomparch_gci_test PRIVATE runtime)
     if(MSVC_FRONTEND)
         target_compile_options(recomparch_gci_test PRIVATE /EHsc /utf-8 /std:c++latest)

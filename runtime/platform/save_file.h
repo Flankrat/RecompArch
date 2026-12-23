@@ -32,10 +32,20 @@ inline bool SaveFile_Replace(const std::filesystem::path& path, const void* byte
     tmp += ".tmp";
     const auto fail = [&](const char* step) {
         if (error) *error = step;
+        // (a cut .tmp file is never left to be taken for the save. Only a file or a link is removed:
+        // a folder of that name is somebody else's, and fs::remove would delete it when empty)
         std::error_code ignored;
-        fs::remove(tmp, ignored);   // (a cut .tmp file is never left to be taken for the save)
+        const fs::file_status st = fs::symlink_status(tmp, ignored);
+        if (fs::is_regular_file(st) || fs::is_symlink(st)) fs::remove(tmp, ignored);
         return false;
     };
+    {
+        // a folder (or anything else that isn't a file) under the .tmp name: fail, leave it alone
+        std::error_code ec;
+        const fs::file_status st = fs::symlink_status(tmp, ec);
+        if (fs::exists(st) && !fs::is_regular_file(st) && !fs::is_symlink(st))
+            return fail("the temporary file's name is taken by a folder or something else that isn't a file");
+    }
     {
         std::ofstream f(tmp, std::ios::binary | std::ios::trunc);
         if (!f) return fail("the temporary file could not be created");

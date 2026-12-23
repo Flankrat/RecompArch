@@ -120,6 +120,9 @@ struct Folder
     // folder): their old files are untouched, the card still holds the new state, and the next
     // Sync tries again. The memory card tells the player (exi.cpp).
     std::vector<std::filesystem::path> notWritten;
+    // saves Keep could not write (key -> the save): the card doesn't hold them, so only this list
+    // does. Every Sync tries them again and puts them back in notWritten while they still fail.
+    std::map<std::string, File> notKept;
 
 private:
     // Renames a file so that Load doesn't read it (see Sync). False: it couldn't, and is as it was.

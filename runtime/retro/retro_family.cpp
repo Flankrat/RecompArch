@@ -103,12 +103,18 @@ bool WriteFile(const fs::path& p, const std::vector<uint8_t>& data, const fs::pa
         }
     }
     fs::rename(tmp, p, ec);   // (replaces the old one)
-    if (ec && !keep.empty())
+    if (ec)
     {
-        std::error_code back;
-        fs::rename(keep, p, back);
+        if (!keep.empty())
+        {
+            std::error_code back;
+            fs::rename(keep, p, back);
+        }
+        std::error_code gone;
+        fs::remove(tmp, gone);   // (no unused .new file is left beside the save either)
+        return false;
     }
-    return !ec;
+    return true;
 }
 
 constexpr int kBackups = 5;            // as GameCube / Wii saves (save_backup.h)

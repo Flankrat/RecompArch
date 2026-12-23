@@ -403,8 +403,10 @@ void Folder::Keep(const File& save, std::vector<std::string>& notes)
     {
         notes.push_back("could not write " + PathToUtf8(path) + ": " + why);
         notWritten.push_back(path);
+        notKept[key] = save;   // (the next Sync tries again: the card doesn't hold this save)
         return;
     }
+    notKept.erase(key);
     notes.push_back("saved " + PathToUtf8(path.filename()));
     paths[key] = path;
     contents[key] = std::move(bytes);
@@ -480,6 +482,42 @@ void Folder::Sync(const uint8_t* card, size_t size, std::vector<std::string>& no
         notes.push_back("removed " + PathToUtf8(it->second.filename()) + " (the game deleted that save)");
         contents.erase(it->first);
         it = paths.erase(it);
+    }
+    // saves from an old card file that had no room on the card and that Keep couldn't write: tried
+    // again here. (Sync cleared notWritten above; without this they dropped off the list, and the
+    // player was told "Saves written" while one of them was still only in the card file)
+    std::map<std::string, File> retry;
+    retry.swap(notKept);
+    for (const auto& [key, save] : retry)
+    {
+        if (leftOut.count(key))
+        {
+            Keep(save, notes);   // (on failure it is back in notKept and notWritten)
+            continue;
+        }
+        // The game has made a save of that name since (it never saw this one): the older one is
+        // written as <name>.gci.left-out, as Sync sets aside a left-out save's file in that case.
+        // Load doesn't read it (the game's own save of that name is the one on the card), and the
+        // player is told where it is (setAside).
+        if (beforeChange) beforeChange();
+        fs::path path = dir / save.DolphinName();
+        path += ".left-out";
+        for (int i = 2; fs::exists(path, ec); i++)
+        {
+            path = dir / save.DolphinName();
+            path += ".left-out" + std::to_string(i);
+        }
+        std::string why;
+        if (!WriteAll(path, save.Bytes(), why))
+        {
+            notes.push_back("could not write " + PathToUtf8(path) + ": " + why);
+            notWritten.push_back(path);
+            notKept.emplace(key, save);
+            continue;
+        }
+        notes.push_back("kept the older save from the card file as " + PathToUtf8(path.filename()) +
+                        " (the game has made a save of that name since)");
+        setAside.push_back(path);
     }
 }
 
