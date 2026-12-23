@@ -5,7 +5,8 @@
 // --game: a disc's folder (with PS3_GAME/PARAM.SFO; it becomes /dev_bdvd) or a game's folder from the console's disk
 // (with PARAM.SFO; it becomes /dev_hdd0/game/<its name>); the program is then its USRDIR/EBOOT.BIN unless one is named.
 // It must be readable as it is: a locked one is refused. A game's folder needs a name: the top of a drive has none.
-// [--pads SCRIPT] [--sound FILE] [--pictures FOLDER] [--seed N] [--most-work N] [--real-time] [--interpret] [-- ARGUMENTS]
+// [--pads SCRIPT] [--sound FILE] [--pictures FOLDER] [--seed N] [--most-work N] [--until SECONDS] [--real-time] [--interpret] [-- ARGUMENTS]
+// --until: stops the program at that time of its own clock, so that two runs of one that never ends can be compared.
 // --pads: lines "milliseconds buttons left-x left-y right-x right-y [exit]" (buttons in hex, as lv2::Pad has them): the first
 // controller from that moment on. --sound: what is played, as raw 32-bit floats, left and right. --pictures: every picture shown, as 0.ppm, 1.ppm and so on.
 // What the program prints goes to stdout; a last line on stderr says how it ended, so that two runs can be compared:
@@ -67,6 +68,7 @@ int main(int argc, char** argv)
         else if (a == "--real-time") o.real_time = true;
         else if (a == "--seed" && k + 1 < argc) o.seed = std::strtoull(argv[++k], nullptr, 10);
         else if (a == "--most-work" && k + 1 < argc) rsx::g_most_work = std::strtoull(argv[++k], nullptr, 10); // for the test that a drawing is ended
+        else if (a == "--until" && k + 1 < argc) o.until = std::atof(argv[++k]);
         else if (a == "--sound" && k + 1 < argc)
         {
             sound = std::fopen(argv[++k], "wb");

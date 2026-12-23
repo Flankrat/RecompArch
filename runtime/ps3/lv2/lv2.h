@@ -48,6 +48,7 @@ struct Options
     std::function<void(const uint8_t* pixels, int width, int height, int pitch)> picture; // four bytes a pixel: unused, red, green, blue
     uint64_t seed = 0;       // other than 0: slices of varying length, to hunt for faults in the order of threads
     bool real_time = false;  // guest time doesn't run ahead of the PC's clock. A PC that is too slow makes the program slower; it doesn't hurry afterwards
+    double until = 0;        // other than 0: the program is stopped at this guest time, in seconds: always at the same place
     // The game the program belongs to (cellGame, libs/game.cpp): 0 a bare program; 1 a disc, whose PS3_GAME
     // folder must be in folders as /dev_bdvd/PS3_GAME; 2 a game on the console's disk, /dev_hdd0/game/<game_folder>
     int game_type = 0;
@@ -64,7 +65,7 @@ struct Outcome
 {
     End end = End::Exited;
     int code = 0;
-    bool stopped = false; // by StopProgram, not by itself
+    bool stopped = false; // by StopProgram or Options::until, not by itself
     std::string message;
     uint64_t hash = 0;        // of all decisions about whose turn it is
     double guest_seconds = 0; // how long it took on the console's clock
