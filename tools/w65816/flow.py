@@ -88,8 +88,15 @@ def _mode_behind(insn, value, before, pushed, first):
 def find_code(read_byte, entries) -> Code:
     """A place is walked once for each mode a function around it can have begun in (that is all PLP asks of the function),
     never once for each function: a console's list can name thousands of places, and from most of them half the program
-    can be reached. How a function returns is found by going back from its RTS and RTL to its start."""
+    can be reached. How a function returns is found by going back from its RTS and RTL to its start.
+
+    So functions that began in the same mode share each place's walk: behind a PLP the widths the first walk to get there
+    kept with PHP count for all of them. A wrong guess costs speed only (recompiled code asks behind PLP).
+
+    Nothing recurses with the program: a return found late can reach a long chain of callers, and each step back to a
+    caller goes on a list (`back`) that the loops below work off, so 2,000 nested calls need no deeper Python stack than one."""
     code, todo = Code(), []       # a node: the mode the function began in << 27 | a key
+    back = []                     # (node, the node before it): ways back from a called function, still to be entered
     walked = {}                   # node -> the node before it in the walk that found it, or -1
     came = {}                     # node -> nodes that jump or branch to it, or fall into a walk that was there first
     exits = {}                    # node -> the modes, a bit for each, in which RTS and RTL are reached from it
@@ -118,23 +125,25 @@ def find_code(read_byte, entries) -> Code:
         come_back(first, (node, behind), exits.get(first, 0))
 
     def come_back(first, caller, modes):
+        """The called function returns in these modes: the caller goes on behind the call. Only noted here; arriving there
+        can find the caller's own returns, and so on up the chain, which would recurse once per level."""
         node, behind = caller
         for mode in range(8):
             if modes >> mode & 1:
-                arrive(node & 0x38000000 | mode << 24 | behind, node)
+                back.append((node & 0x38000000 | mode << 24 | behind, node))
 
     def returns(node, modes):
         """RTS or RTL is reached from `node` in these modes: tell everything before it, and the callers."""
-        back = [(node, modes)]
-        while back:
-            node, modes = back.pop()
+        up = [(node, modes)]
+        while up:
+            node, modes = up.pop()
             new = modes & ~exits.get(node, 0)
             if not new:
                 continue
             exits[node] = exits.get(node, 0) | new
             if walked.get(node, -1) >= 0:
-                back.append((walked[node], new))
-            back += [(b, new) for b in came.get(node, ())]
+                up.append((walked[node], new))
+            up += [(b, new) for b in came.get(node, ())]
             for caller in tuple(waiting.get(node, ())):
                 come_back(node, caller, new)
 
@@ -184,9 +193,12 @@ def find_code(read_byte, entries) -> Code:
 
     for e in entries:
         arrive(e >> 24 << 27 | e, -1)
-    while todo:
-        while todo:
-            walk(todo.pop())
+    while todo or back:
+        while todo or back:
+            while back:
+                arrive(*back.pop())
+            if todo:
+                walk(todo.pop())
         # functions never seen to return: they leave the widths alone
         for target, callers in [(t, c) for t, c in waiting.items() if not exits.get(t)]:
             for caller, at in callers:

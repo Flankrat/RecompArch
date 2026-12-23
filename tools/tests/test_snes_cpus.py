@@ -200,6 +200,24 @@ class Dense(unittest.TestCase):
         self.assertGreaterEqual(len(code.insns), len(named))
         self.assertLess(top, 60 * 1000 * 1000)       # 18,000 places
 
+    def test_a_long_chain_of_calls(self):
+        # 2,000 functions, each JSR to the next; RTS, the last only RTS (or SEP #$20; RTS). Every place named, in two orders. With
+        # the places behind the calls already walked, the last RTS goes back up the whole chain at once: it once did so by
+        # recursion, four Python frames per level, and stopped with RecursionError from 250 levels on
+        levels = 2000
+        for last, width in (([0x60], 0), ([0xE2, 0x20, 0x60], 2)):
+            data = bytearray()
+            for k in range(levels):
+                to = 0x8000 + 4 * (k + 1)
+                data += bytes([0x20, to & 0xFF, to >> 8, 0x60])
+            data += bytes(last)
+            # the places behind the calls named last (so walked first), the functions from the last to the first; then the other way
+            for named in ([key(0, 0x8000 + 4 * k) for k in reversed(range(levels + 1))] + [key(0, 0x8000 + 4 * k + 3) for k in range(levels)],
+                          [key(0, 0x8000 + 4 * k + d) for k in range(levels + 1) for d in (0, 3)]):
+                code = flow.find_code(program(0x8000, data), named)
+                self.assertEqual(len(code.calls), levels)
+                self.assertEqual([k for k in range(levels) if key(width, 0x8000 + 4 * k + 3) not in code.insns], [])
+
 
 class Emit(unittest.TestCase):
     def test_a_function_holds_both_widths(self):
