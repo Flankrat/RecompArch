@@ -52,7 +52,7 @@ private:
     uint64_t m_at, m_size;
 };
 
-constexpr size_t kChunk = 1 << 20;   // read and written in pieces of this size
+[[maybe_unused]] constexpr size_t kChunk = 1 << 20;   // read and written in pieces of this size
 
 // The key file's check before it is saved (player_key.h PlayerKey_SetValueCheck): every value it holds is 16 bytes
 bool CheckValues(const NamedKeys& values, std::string& error)
