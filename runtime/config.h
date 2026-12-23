@@ -198,6 +198,9 @@ std::string Config_Family(const Config& c, const std::string& key);
 bool Config_SetFamily(const std::string& key, const std::string& value);
 bool Config_FamilyIsGameOverride(const std::string& key);
 void Config_FamilyResetToGlobal(const std::string& key);
+// The same for any line of the file, by its names in it ("[Video]", "vsync"): the value below it again, and the
+// line taken out. Writing the value below over it isn't enough: a line stays the file's own. False: not saved.
+bool Config_ResetLine(const std::string& section, const std::string& key);
 
 // The whole config.ini text for c
 std::string Config_Text(const Config& c);
