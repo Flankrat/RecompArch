@@ -18,6 +18,7 @@ small stub in it that the console's loader fills in. Here the stub becomes
 --missed: places a run went to that nobody had found, one hex address per line, bit 0 set for Thumb code.
 """
 import argparse
+import importlib.util
 import json
 import os
 import struct
@@ -26,10 +27,14 @@ import sys
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path[:0] = [HERE, os.path.dirname(HERE)]
 import relocations                                                   # noqa: E402
-import survey                                                        # noqa: E402
 from arm import emit_functions, flow, isa                            # noqa: E402
 from container import ET_SCE_RELEXEC, BadFile, Refused, open_package  # noqa: E402
 from module import DEFAULT_BASE, Module                              # noqa: E402
+
+# (under a name of its own: tools/ps3 has a survey.py too, and Python keeps one module per name)
+_spec = importlib.util.spec_from_file_location('vita_survey', os.path.join(HERE, 'survey.py'))
+survey = importlib.util.module_from_spec(_spec)
+_spec.loader.exec_module(survey)
 
 HEADER = 'vita/cpu/vita_code.h'
 FIRST_CALL = 0x100              # numbers of system functions start here: Thumb's own SVC ends at 0xFF
