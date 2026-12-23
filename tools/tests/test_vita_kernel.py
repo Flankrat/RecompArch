@@ -30,7 +30,10 @@ def run(command, what):
         raise AssertionError(f'{what}: {r.stdout[-1000:]}{r.stderr[-3000:]}')
 
 
-class KernelTest(unittest.TestCase):
+class Programs(unittest.TestCase):
+    """Builds our C programs for the console and runs them. more_sources, more_flags, more_libraries: for the PC's side"""
+    more_sources = more_flags = more_libraries = ()
+
     @classmethod
     def setUpClass(cls):
         cls.cxx = find_cxx()
@@ -41,13 +44,13 @@ class KernelTest(unittest.TestCase):
         cls.dir = d.name
         cls.shared = []
         for source in (*(os.path.join(RUNTIME, 'vita', 'kernel', n) for n in ('vita_kernel.cpp', 'vita_functions.cpp', 'vita_files.cpp', 'vita_devices.cpp', 'vita_sync.cpp', 'vita_clock.cpp', 'vita_gxm.cpp', 'vita_gxm_drawing.cpp', 'vita_memory.cpp')), os.path.join(RUNTIME, 'vita', 'cpu', 'vita_code.cpp'),
-                       *(os.path.join(RUNTIME, 'arm', n) for n in ('arm_functions.cpp', 'arm_vfp.cpp')), os.path.join(HERE, '..', 'vita_test', 'vita_run.cpp')):
+                       *(os.path.join(RUNTIME, 'arm', n) for n in ('arm_functions.cpp', 'arm_vfp.cpp')), os.path.join(HERE, '..', 'vita_test', 'vita_run.cpp'), *cls.more_sources):
             made = os.path.join(cls.dir, os.path.basename(source) + '.o')
-            run([*cls.cxx, *FLAGS, '-c', source, '-o', made], source)
+            run([*cls.cxx, *FLAGS, *cls.more_flags, '-c', source, '-o', made], source)
             cls.shared.append(made)
 
-    def program(self, name, options, player=None, more=(), game=''):
-        """-> the program's text. player: what vita_run's --input says. Each run gets an empty folder for its files. game: the text of g.txt in the game's own"""
+    def build(self, name, options):
+        """-> the folder with the finished program, threads.exe, and its memory"""
         source = os.path.join(HERE, name + '.c')
         d = os.path.join(self.dir, name + re.sub(r'\W', '', options))
         os.makedirs(os.path.join(d, 'memory'))
@@ -75,7 +78,13 @@ class KernelTest(unittest.TestCase):
                     f'static const VitaImport imports[] = {{{", ".join(f"{{{n}, 0, {chr(34)}Test{chr(34)}, {chr(34)}{name}{chr(34)}}}" for n, name in names)}}};\n'
                     f'extern const VitaGame vita_game;\nconst VitaGame vita_game = {{segments, {len(segments)}, starts, 1, imports, {len(names)}}};\n')
         exe = os.path.join(d, 'threads.exe')
-        run([*self.cxx, *FLAGS, '-w', os.path.join(d, 'game.cpp'), *(os.path.join(d, n) for n in report.files), *self.shared, '-o', exe], options)
+        run([*self.cxx, *FLAGS, '-w', os.path.join(d, 'game.cpp'), *(os.path.join(d, n) for n in report.files), *self.shared, *self.more_libraries, '-o', exe], options)
+        return d
+
+    def program(self, name, options, player=None, more=(), game=''):
+        """-> the program's text. player: what vita_run's --input says. Each run gets an empty folder for its files. game: the text of g.txt in the game's own"""
+        d = self.build(name, options)
+        exe = os.path.join(d, 'threads.exe')
         with open(os.path.join(d, 'player.txt'), 'w', encoding='utf-8') as f:
             f.write(player or '')
         own = os.path.join(d, 'game')
@@ -91,6 +100,8 @@ class KernelTest(unittest.TestCase):
         self.assertEqual(len(set(texts)), 1, 'not the same in every run')       # (with the sum over who ran when)
         return texts[0]
 
+
+class KernelTest(Programs):
     def test_threads(self):
         for options in ('-mthumb -O2', '-marm -O2', '-mthumb -O0'):
             with self.subTest(options):
