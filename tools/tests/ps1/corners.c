@@ -71,6 +71,20 @@ int main(void)
     R32(0x1F8010F0) |= 0x8000000; R32(0x1F8010E0) = ((u32)p3 + 12) & 0xFFFFFF; R32(0x1F8010E4) = 4; R32(0x1F8010E8) = 0x11000002;
     while (R32(0x1F8010E8) & 1u << 24) {}
     put(p3[0]); put(RUN(p4, 10));
+    /* the processor stands still until that is done: what lies right behind the start, in the same block, already sees the list, and
+     * what it writes stays */
+    {
+        static volatile u32 list[200], long_list[2000];
+        volatile u32* const dma = (volatile u32*)0x1F8010E0;
+        u32 first, middle, last;
+        for (n = 0; n < 200; n++) list[n] = 0x55;
+        dma[0] = (u32)&list[199] & 0xFFFFFF; dma[1] = 200;
+        dma[2] = 0x11000002; first = list[199]; middle = list[100]; last = list[0]; list[50] = 7;
+        put(first - ((u32)&list[198] & 0xFFFFFF)); put(middle - ((u32)&list[99] & 0xFFFFFF)); put(last); put(dma[2] & 1u << 24); put(list[50]);
+        /* longer ones one after another, so that a picture ends in the middle of one */
+        for (n = 0, t = 0; n < 800; n++) { long_list[0] = 0x55; dma[0] = (u32)&long_list[1999] & 0xFFFFFF; dma[1] = 2000; dma[2] = 0x11000002; t += long_list[0] != 0xFFFFFF; }
+        put(t);
+    }
     p3[0] = LI(6); p3[1] = p4[1]; p3[2] = p4[2]; p3[3] = 0; cache_empty(); put(RUN(p3, 10));
     /* code made from nothing */
     back[0] = LI(7); back[1] = p4[1]; back[2] = p4[2]; back[3] = 0; cache_empty(); put(RUN(back, 10));

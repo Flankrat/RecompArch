@@ -45,6 +45,7 @@ bool arm_run(ArmCtx* c, uint32_t stop)
     {
         const uint32_t to = c->r[15];
         if (to == stop) return true;
+        if (c->leave) return false;
         const ArmCode::Slot* s = c->code->Find(to);
         if (!s) return false;
         s->function(c, s->at);

@@ -9,14 +9,29 @@
 //     --picture FILE  the last picture as a BMP file
 //     --pixel X,Y     prints that dot of the last picture (may be given more than once)
 //     --buttons HEX   what the player holds down
-// Built with -DDC_CODE="file" the recompiled code in that file is used too.
+//     --calls         started by our own system calls (dc_calls.h), as programs built with a library need it
+//     --font FILE     writes the font programs get (dc_font.cpp) and ends
+//     --disc FILE     a disc in the drive: FILE is the data track from sector 45000 on, 2048 bytes a sector
+//     --keys TEXT     a keyboard in the second port types this after a second; / is Enter, ~ waits a second
+//     --card FILE     the memory unit's file (made when the program writes)
+//     --report FILE   what of the program ran compiled (DcMachine::NativeReport)
+// Built with -DDC_CODE="file" the recompiled code in that file is used too; with -DDC_PROGRAM and the files
+// of tools/dreamcast/program.py, that program.
+#include <algorithm>
+#include <bit>
+#include <chrono>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <filesystem>
+#include <fstream>
+#include <iterator>
 #include <memory>
 #include <string>
 
-#include "dreamcast/dc_machine.h"
+#include "dreamcast/dc_calls.h"
+#include "dreamcast/dc_program.h"
+#include "dreamcast/dc_saves.h"
 #ifdef DC_CODE
 #include DC_CODE
 #endif
@@ -81,6 +96,11 @@ static void CheckLimits()
     CHECK(m.unknown.size() == DC_UNKNOWN_LIMIT && m.unknown_more == tried - DC_UNKNOWN_LIMIT);
     m.Write(0xA1000000, 0, 4);
     CHECK(m.unknown[0x01000000] == 2 && m.unknown_more == tried - DC_UNKNOWN_LIMIT);
+    // the empty boot memory is one address in this list, however much of it is read
+    auto q = std::make_unique<DcMachine>();
+    uint32_t any = 0;
+    for (uint32_t a = 0; a < 0x200000; a += 4) any |= Word(*q, 0xA0000000 + a);
+    CHECK(any == 0 && q->unknown.size() == 1 && q->unknown[0] == 0x80000 && q->unknown_more == 0);
     for (uint32_t a = 0; a < 0x100000; a += 4) m.Write(0xFC000000 + a, a, 4);
     CHECK(m.plain.size() == DC_PLAIN_LIMIT && Word(m, 0xFC000010) == 0x10);
     for (uint32_t a = 0; a < 0x10000; a += 4) m.Write(0xA0700000 + a, a + 1, 4);
@@ -139,6 +159,12 @@ static void CheckTransfers()
         for (uint32_t i = 0; i < 4; i++) m.Write(FROM + i * 4, set[i], 4);
         m.Write(0xFFA00040, 1, 4);
         for (uint32_t i = 0; i < 4; i++) m.Write(0xFFA00010 + i * 4, set[i], 4);
+        CHECK((m.dma[1].control & 3) == 1);         // moved, but its time isn't over
+        Put(m, 0x8C010000, {0xAFFE, 0x0009});
+        Start(m, 0x8C010000);
+        m.Run(4 * 8 - 10);
+        CHECK((m.dma[1].control & 3) == 1);
+        m.Run(1000);
         CHECK((m.dma[1].control & 3) == 3 && m.dma[1].count == 0);
     }
     {   // channel 1 starts channel 3: that one runs, but after it
@@ -149,11 +175,11 @@ static void CheckTransfers()
         m.Write(FROM + 0x100, 0x600DF00D, 4);
         m.Write(0xFFA00040, 1, 4);
         m.Write(0xFFA00010, FROM, 4), m.Write(0xFFA00014, 0xFFA00030, 4), m.Write(0xFFA00018, 4, 4), m.Write(0xFFA0001C, 0x5431, 4);
-        CHECK(Word(m, 0x8C200000) == 0 && (m.dma[1].control & 2) && !(m.dma[3].control & 2));
+        CHECK(Word(m, 0x8C200000) == 0 && !(m.dma[1].control & 2) && !(m.dma[3].control & 2));
         Put(m, 0x8C010000, {0xAFFE, 0x0009});
         Start(m, 0x8C010000);
         m.Run(1000);
-        CHECK(Word(m, 0x8C200000) == 0x600DF00D && (m.dma[3].control & 2));
+        CHECK(Word(m, 0x8C200000) == 0x600DF00D && (m.dma[3].control & 2) && (m.dma[1].control & 2));
     }
 }
 
@@ -217,6 +243,92 @@ static void CheckTimers()
             CHECK(fine);
         }
     CHECK(m.interrupts == 0);
+}
+
+// The watchdog: how fast it counts, its interrupt, what a write needs, and what happens when nobody resets it
+static void CheckWatchdog()
+{
+    auto p = std::make_unique<DcMachine>();
+    DcMachine& m = *p;
+    int left = -1;
+    m.leave_game = [&](int reason) { left = reason; };
+    auto count = [&] { return m.Read(0xFFC00008, 1); };
+    auto control = [&] { return m.Read(0xFFC0000C, 1); };
+    Put(m, 0x8C010000, {0xAFFE, 0x0009});           // bra to itself
+    Put(m, 0x8C000600, {0xAFFE, 0x0009});
+    Start(m, 0x8C010000);
+    m.cpu.sr |= 0xF0;
+    for (const uint32_t speed : {0u, 3u, 7u})
+    {
+        const uint64_t tick = 32ull << speed;
+        m.Write(0xFFC0000C, 0xA500 | speed, 2), m.Write(0xFFC00008, 0x5A05, 2);
+        m.Run(m.now() + 1000 * tick);
+        CHECK(count() == 5 && control() == speed);  // stands still
+        m.Write(0xFFC0000C, 0xFFFFA580 | speed, 2); // (only the lower half of a register's value counts)
+        const uint64_t from = m.now();
+        m.Run(from + 250 * tick);
+        CHECK(count() == 5 + (m.now() - from) / tick && control() == (0x80 | speed));
+        m.Run(from + 251 * tick);
+        CHECK(count() == (5 + (m.now() - from) / tick) % 256 && control() == (0x88 | speed));
+        m.Write(0xFFC0000C, 0xA580 | speed, 2);     // the flag goes, the counting doesn't stop
+        CHECK(control() == (0x80 | speed));
+        m.Write(0xFFC0000C, 0xA588 | speed, 2);     // and it can't be set
+        CHECK(control() == (0x80 | speed));
+    }
+    m.Write(0xFFC0000C, 0xA500, 2), m.Write(0xFFC00008, 0x5A21, 2);
+    m.Write(0xFFC00008, 0x7777, 2), m.Write(0xFFC00008, 0x5A, 1), m.Write(0xFFC00008, 0x5A11, 4), m.Write(0xFFC0000C, 0x5A80, 2);
+    CHECK(count() == 0x21 && control() == 0);       // without its word, or not as 16 bits: nothing
+    CHECK(m.interrupts == 0 && left == -1);
+    // the interrupt, at the level the program gave it
+    m.Write(0xFFD00008, 0x3000, 2), m.Write(0xFFC00008, 0x5A00, 2), m.Write(0xFFC0000C, 0xA580, 2);
+    m.cpu.sr = SH_SR_MD | 0x30;
+    m.Run(m.now() + 256 * 32 + 100);
+    CHECK(m.interrupts == 0 && control() == 0x88);
+    m.cpu.sr = SH_SR_MD | 0x20;
+    m.Run(m.now() + 100);
+    CHECK(m.interrupts == 1 && m.intevt == 0x560);
+    // its interrupt round after round, though nobody reads its registers: the handler only takes the flag away
+    Put(m, 0x8C000600, {0x2211, 0x002B, 0x0009});   // mov.w r1,@r2 (the other bank's); rte
+    m.cpu.rbank[1] = 0xA580, m.cpu.rbank[2] = 0xFFC0000C;
+    m.Write(0xFFC0000C, 0xA500, 2), m.Write(0xFFC00008, 0x5A00, 2);
+    m.cpu.pc = 0x8C010000, m.cpu.sr = SH_SR_MD | 0x20;
+    m.Run(m.now() + 100);
+    m.interrupts = 0;
+    m.Write(0xFFC0000C, 0xA580, 2);
+    m.Run(m.now() + 10 * 256 * 32 + 2000);
+    CHECK(m.interrupts == 10);
+    m.Write(0xFFC0000C, 0xA500, 2), m.Write(0xFFC00008, 0x5A00, 2), m.Write(0xFFC0000C, 0xA580, 2);
+    m.interrupts = 0;
+    m.Write(0xFFC00008, 0x5AF0, 2);                 // a new count while it runs: 16 steps to the end
+    m.Run(m.now() + 16 * 32 + 100);
+    CHECK(m.interrupts == 1);
+    Put(m, 0x8C000600, {0xAFFE, 0x0009});
+    m.cpu.pc = 0x8C010000;
+    // as a watchdog: a program that resets it in time goes on, one that doesn't has left the console
+    m.Write(0xFFC0000C, 0xA540, 2), m.Write(0xFFC00008, 0x5A00, 2), m.Write(0xFFC0000C, 0xA5C0, 2);
+    for (int i = 0; i < 20; i++) m.Run(m.now() + 200 * 32), m.Write(0xFFC00008, 0x5A00, 2);
+    CHECK(left == -1 && !m.stopped);
+    m.Run(m.now() + 255 * 32);
+    CHECK(left == -1 && !m.stopped);
+    m.Run(m.now() + 2 * 32);
+    CHECK(left == DC_LEAVE_RESTART && m.stopped && control() == 0x50);
+    // a program that has left while its watchdog was on has left once
+    for (const bool crash : {false, true})
+    {
+        m.Reset();
+        int times = 0;
+        m.leave_game = [&](int reason) { left = reason, times++; };
+        Put(m, 0x8C010000, {0xAFFE, 0x0009});
+        Put(m, 0x8C010100, {0x000B, 0x0009, 0x0000});
+        m.PrepareBios();
+        Start(m, crash ? 0x8C010104 : 0x8C010100);
+        m.cpu.pr = m.BiosHost().end_address, m.cpu.vbr = m.BiosHost().vector_base;
+        m.Write(0xFFC00008, 0x5A00, 2), m.Write(0xFFC0000C, 0xA5C0, 2);
+        m.Run(m.now() + 3 * 256 * 32);
+        CHECK(times == 1 && m.stopped && left == (crash ? DC_LEAVE_CRASHED : DC_LEAVE_ENDED));
+    }
+    m.Reset();
+    CHECK(control() == 0 && count() == 0 && !m.stopped);
 }
 
 // An interrupt gets in when it may, the strongest first, and the time it takes is the console's
@@ -333,6 +445,39 @@ struct Scene
     void Draw() { Send(m, {0, 0, 0, 0, 0, 0, 0, 0}), m.Write(0xA05F8014, 1, 4); }
 };
 constexpr uint32_t SOLID = 1u << 29 | 2 << 22;
+
+// FPSCR's flags belong to the program. What the machine computes for itself meanwhile (colours out of the graphics
+// chip's lists, a picture, a hash table that grows) leaves none, and takes none of the program's away
+static void CheckFlags()
+{
+    for (const uint32_t own : {0x00u, 0x20u})       // the program's own: none; a division by zero
+        for (int part = 0; part < 4; part++)
+        {
+            Scene s;
+            DcMachine& m = s.m;
+            Start(m, 0x8C010000);
+            Put(m, 0x8C010000, {uint16_t(own ? 0xF123 : 0x0009), 0x6012, 0x7104, 0x0283, 0x4310, 0x8BFA, 0xAFFE, 0x0009});     // [fdiv fr2,fr1]; 1: mov.l @r1,r0; add #4,r1; pref @r2; dt r3; bf 1b
+            m.cpu.r[1] = 0x8C100000, m.cpu.r[2] = 0x8C100000, m.cpu.r[3] = 200;
+            m.cpu.fpscr = SH_FPSCR_DN | 1, m.cpu.fr[1] = 0x3F800000, m.cpu.fr[2] = 0;
+            if (part == 0) m.cpu.r[1] = 0xA1000000;                 // 200 places nothing answers at, each remembered
+            if (part == 1)                                          // 200 corners of a strip, their colour in one word
+            {
+                Send(m, {0x80000000, 7u << 29, SOLID, 0, 0, 0, 0, 0});
+                uint32_t at = 0xE0000000;
+                for (const uint32_t w : {0xE0000000u, F(3), F(5), F(1), 0u, 0u, 0x12345678u, 0u}) m.Write(at, w, 4), at += 4;
+                m.cpu.r[2] = 0xE0000000;
+            }
+            if (part == 2) s.Triangle(0, 0, SOLID, 0, 0x12345678), Send(m, {0, 0, 0, 0, 0, 0, 0, 0}),       // the program has a picture drawn, and events follow
+                Put(m, 0x8C010000, {uint16_t(own ? 0xF123 : 0x0009), 0x2652, 0xAFFE, 0x0009}), m.cpu.r[5] = 1, m.cpu.r[6] = 0xA05F8014;     // mov.l r5,@r6
+            if (part == 3) m.bios_call = [](int, DcBiosRegs& r) { volatile float x = 1, y = 3; r.r[0] = F(x / y); }, m.cpu.r[3] = 1, m.PrepareBios(),
+                Put(m, 0x8C010000, {uint16_t(own ? 0xF123 : 0x0009), 0x440B, 0x0009, 0xAFFE, 0x0009}), m.cpu.r[4] = m.BiosHost().call_address[0];       // jsr @r4
+            m.Run(m.now() + (part == 2 ? DC_CLOCK / 50 : 20000));
+            CHECK((m.cpu.fpscr & 0x7C) == own);
+            CHECK(part || m.unknown.size() == 200);
+            CHECK(part != 2 || m.drawings == 1);
+            CHECK(part != 3 || m.cpu.r[0] == 0x3EAAAAAA);
+        }
+}
 static void CheckDrawing()
 {
     {   // both ways round, and leaving one of them out
@@ -512,6 +657,17 @@ static void CheckDrawStart()
     CHECK(m.drawings == 1 && !(m.irq_state[0] & 7));
     m.Run(DC_CLOCK / 600 + 1000);
     CHECK(m.drawings == 2 && (m.irq_state[0] & 7) == 7);       // told, and the next start counts again
+    // A reset of the part that draws ends a drawing without telling; one of the part that takes lists doesn't
+    m.Reset();
+    for (const uint32_t part : {1u, 2u})
+    {
+        m.Write(0xA05F8014, 1, 4);
+        const uint32_t before = m.drawings;
+        m.Write(0xA05F8008, part, 4), m.Write(0xA05F8008, 0, 4);
+        CHECK(!(m.irq_state[0] & 7));
+        m.Write(0xA05F8014, 1, 4);
+        CHECK(m.drawings == before + (part == 2));
+    }
 }
 
 // Pictures of one dot are counted, not shown a million times a second; ordinary ones are all shown
@@ -628,7 +784,37 @@ static void CheckMoreTransfers()
     // flags that can only be cleared: writing 1 doesn't set them
     m.Write(0xFFA0003C, 2, 4), m.Write(0xFFD8001C, 0x100, 2);
     CHECK(m.dma[3].control == 0 && m.Read(0xFFD8001C, 2) == 0);
+    CHECK(!(m.dma[1].control & 2));                 // still on its way
+    auto wait = [&] { m.stopped = true, m.Run(m.now() + 1000), m.stopped = false; };
+    m.Write(0xFFA0001C, 0x0410, 4), wait();         // switched off: that end is never told
+    CHECK(!(m.dma[1].control & 2) && m.dma_end[1] == DC_NEVER);
+    // two at once: each is told at its own end
+    channel1(0x8C100000, 0x8C300100, 50, 0x0411);
+    m.Write(0xFFA00030, 0x8C100000, 4), m.Write(0xFFA00034, 0x8C300200, 4), m.Write(0xFFA00038, 100, 4), m.Write(0xFFA0003C, 0x0411, 4);
+    m.stopped = true, m.Run(m.now() + 600), m.stopped = false;
+    CHECK((m.dma[1].control & 2) && !(m.dma[3].control & 2));
+    wait();
+    CHECK(m.dma[3].control & 2);
+    // its control written once more while it moves: it doesn't begin again
+    channel1(0x8C100000, 0x8C300100, 50, 0x5431);
+    const uint64_t its_end = m.dma_end[1];
+    m.stopped = true, m.Run(m.now() + 100), m.stopped = false;
+    m.Write(0xFFA0001C, 0x5431, 4);
+    CHECK(m.dma[1].source == 0x8C100000 + 200 && m.dma_end[1] == its_end);
+    wait();
     CHECK(m.dma[1].control & 2);
+    {   // the console starts again while one moves: the channel is free
+        auto q = std::make_unique<DcMachine>();
+        DcMachine& x = *q;
+        for (int turn = 0; turn < 2; turn++)
+        {
+            x.Write(0x8C100000, 0x55550000 + turn, 4), x.Write(0xFFA00040, 1, 4);
+            x.Write(0xFFA00010, 0x8C100000, 4), x.Write(0xFFA00014, 0x8C200000, 4), x.Write(0xFFA00018, 100, 4), x.Write(0xFFA0001C, 0x0431, 4);
+            CHECK(Word(x, 0x8C200000) == 0x55550000u + uint32_t(turn));
+            x.Reset();
+        }
+    }
+    m.Write(0xFFA0003C, 0, 4);
     m.Write(0xFFA0001C, 0x0413, 4);
     CHECK(m.dma[1].control & 2);
     m.Write(0xFFA0001C, 0x0410, 4);
@@ -662,6 +848,31 @@ static void CheckMoreTransfers()
 }
 
 // Requests to a memory unit that would reach past its 128 KB, or past the block they name
+static void CheckKeyboard()
+{
+    auto p = std::make_unique<DcMachine>();
+    DcMachine& m = *p;
+    // one request to port B's main device: a list of its header, where the answer goes, and the request itself
+    auto ask = [&](uint8_t command, uint8_t address, uint32_t function) {
+        m.Write(0x8C100000, 0x80010001, 4), m.Write(0x8C100004, 0x0C200000, 4);
+        m.Write(0x8C100008, uint32_t(command) | uint32_t(address) << 8 | 0x01000000, 4), m.Write(0x8C10000C, function, 4);
+        for (uint32_t i = 0; i < 32; i++) m.Write(0x8C200000 + i * 4, 0xCCCCCCCC, 4);
+        m.due[DC_EV_MAPLE] = DC_NEVER;
+        m.Write(0xA05F6C04, 0x0C100000, 4), m.Write(0xA05F6C14, 1, 4), m.Write(0xA05F6C18, 1, 4);
+        return Word(m, 0x8C200000);
+    };
+    CHECK(ask(1, 0x60, 0) == 0xFFFFFFFF);           // nobody there
+    m.keyboard[1].connected = m.pad[1].connected = m.vmu[1].connected = true;
+    CHECK(ask(1, 0x60, 0) == 0x1C600005 && Word(m, 0x8C200004) == 0x40000000 && (Word(m, 0x8C200008) & 0xFF) == 2);
+    CHECK((ask(2, 0x60, 0) & 0xFF) == 6 && Word(m, 0x8C200004) == 0x40000000);     // the long form of the same
+    m.keyboard[1].shift = 2, m.keyboard[1].keys[0] = 4, m.keyboard[1].keys[5] = 0x28;
+    CHECK(ask(9, 0x60, 0x40000000) == 0x03600008 && Word(m, 0x8C200004) == 0x40000000 && Word(m, 0x8C200008) == 0x00040002 && Word(m, 0x8C20000C) == 0x28000000 && Word(m, 0x8C200010) == 0xCCCCCCCC);
+    CHECK((ask(9, 0x60, 0x01000000) & 0xFF) == 0xFE && (ask(12, 0x60, 0x40000000) & 0xFF) == 0xFD && ask(3, 0x60, 0) == 0x00600007);
+    CHECK(ask(1, 0x41, 0) == 0xFFFFFFFF);           // a keyboard has no memory unit
+    m.keyboard[1].connected = false;
+    CHECK(ask(9, 0x60, 0x01000000) == 0x03610008);  // the controller again, with its memory unit
+}
+
 static void CheckVmuGuards()
 {
     auto p = std::make_unique<DcMachine>();
@@ -967,19 +1178,194 @@ static void CheckVmu()
     CHECK(free_blocks == 200 && length == word(255, 0x4C));
 }
 
+// The player's saves on the disk: whatever happens, one whole file stays
+static void CheckSaves()
+{
+    namespace fs = std::filesystem;
+    std::error_code e;
+    const fs::path folder = fs::temp_directory_path() / ("dc-saves-" + std::to_string(std::chrono::steady_clock::now().time_since_epoch().count()));
+    const fs::path file = folder / "deep" / "unit.vmu";
+    auto beside = [&](const char* ending) { fs::path p = file; p += ending; return p; };
+    auto read = [](const fs::path& p) {
+        std::ifstream f(p, std::ios::binary);
+        return std::vector<uint8_t>(std::istreambuf_iterator<char>(f), {});
+    };
+    auto write = [](const fs::path& p, const std::vector<uint8_t>& d) { std::ofstream(p, std::ios::binary).write(reinterpret_cast<const char*>(d.data()), std::streamsize(d.size())); };
+    int lines = 0;
+    auto log = [&](const std::string&) { lines++; };
+    auto make = [&] { return DcSaveFile(file, 131072, DcVmu_Whole, log); };
+    // a file of `n` blocks from block `first` upwards, in entry `entry`; `contents` in all its bytes
+    auto add = [](DcVmu& v, int entry, int first, int n, uint8_t contents) {
+        uint8_t *d = &v.data[size_t(253 * 512 + entry * 32)], *table = &v.data[254 * 512];
+        d[0] = 0x33, d[2] = uint8_t(first), d[3] = 0, d[0x18] = uint8_t(n), d[0x19] = 0;
+        for (int b = first; b < first + n; b++)
+        {
+            const int next = b + 1 < first + n ? b + 1 : 0xFFFA;
+            table[b * 2] = uint8_t(next), table[b * 2 + 1] = uint8_t(next >> 8);
+            std::fill_n(v.data.begin() + b * 512, 512, contents);
+        }
+        v.changed = true;
+    };
+    // the tables
+    DcVmu v;
+    DcVmu_Format(v);
+    CHECK(DcVmu_Whole(v.data));
+    add(v, 0, 10, 5, 1), add(v, 15, 20, 1, 2);
+    CHECK(DcVmu_Whole(v.data));
+    const std::vector<uint8_t> good = v.data;
+    const struct { int at, value; } faults[] = {{254 * 512 + 12 * 2, 11},              // a chain in a ring
+        {254 * 512 + 20 * 2, 0x0B}, {254 * 512 + 11 * 2 + 1, 0x7F}, {253 * 512 + 0x18, 6}, {253 * 512 + 0x18, 4}, {253 * 512 + 0x18, 0},
+        {253 * 512 + 15 * 32 + 2, 14},      // the last block of another file
+        {253 * 512, 0x12}, {253 * 512 + 32, 0x33}, {255 * 512 + 3, 0}, {255 * 512 + 0x47, 1}, {255 * 512 + 0x4C, 12}};
+    for (const auto& x : faults)
+    {
+        std::vector<uint8_t> d = good;
+        d[size_t(x.at)] = uint8_t(x.value);
+        CHECK(!DcVmu_Whole(d));
+    }
+    CHECK(!DcVmu_Whole({}) && !DcVmu_Whole(std::vector<uint8_t>(131072)));
+
+    {   // the first save: not before it is quiet; then nothing more is written without a change
+        DcSaveFile s = make();
+        std::vector<uint8_t> d;
+        CHECK(!s.Load(d) && d.empty() && !lines);
+        s.Tick(v.data, v.changed, 1000);
+        CHECK(!v.changed && !fs::exists(file));
+        v.changed = true;
+        s.Tick(v.data, v.changed, DC_CLOCK / 4), s.Tick(v.data, v.changed, DC_CLOCK * 6 / 10);
+        CHECK(!fs::exists(file));                   // still quiet for too short
+        s.Tick(v.data, v.changed, DC_CLOCK);
+        CHECK(read(file) == good && !fs::exists(beside(".bak")) && !fs::exists(beside(".new")));
+        fs::remove(file, e);
+        s.Tick(v.data, v.changed, DC_CLOCK * 9);
+        CHECK(!fs::exists(file) && s.Flush(v.data, v.changed, DC_CLOCK * 9) && !fs::exists(file));
+        write(file, good);
+    }
+    const std::vector<uint8_t> first = good;
+    add(v, 1, 30, 2, 3);
+    const std::vector<uint8_t> second = v.data;
+    {   // the next session: the file from its start is kept, once; what a crash left behind doesn't matter
+        write(beside(".new"), {1, 2, 3});
+        DcSaveFile s = make();
+        std::vector<uint8_t> d;
+        CHECK(s.Load(d) && d == first);
+        s.Tick(v.data, v.changed, 0), s.Tick(v.data, v.changed, DC_CLOCK);
+        CHECK(read(file) == second && read(beside(".bak")) == first && !fs::exists(beside(".new")));
+        add(v, 2, 40, 1, 4);
+        s.Tick(v.data, v.changed, DC_CLOCK * 2), s.Tick(v.data, v.changed, DC_CLOCK * 3);
+        CHECK(read(file) == v.data && read(beside(".bak")) == first);
+        // tables that don't fit: the good file stays, the state goes beside it; a whole one replaces both
+        const std::vector<uint8_t> third = v.data;
+        v.data[253 * 512 + 0x18] = 7, v.changed = true;
+        s.Tick(v.data, v.changed, DC_CLOCK * 4), s.Tick(v.data, v.changed, DC_CLOCK * 5);
+        CHECK(read(file) == third && read(beside(".unfinished")) == v.data && lines == 1);
+        v.data = third, v.changed = true;
+        // the game ends right after a write: the file from before stays too
+        v.data[10 * 512] = 99;
+        CHECK(s.Flush(v.data, v.changed, DC_CLOCK * 6) && read(file) == v.data && read(beside(".before")) == third && !fs::exists(beside(".unfinished")));
+        // ... but not when it had long been quiet
+        fs::remove(beside(".before"), e);
+        v.data[10 * 512] = 98, v.changed = true;
+        s.Tick(v.data, v.changed, DC_CLOCK * 7);
+        CHECK(s.Flush(v.data, v.changed, DC_CLOCK * 8) && read(file) == v.data && !fs::exists(beside(".before")));
+    }
+    {   // the disk refuses: the old file stays, it is tried again, and only every five seconds
+        lines = 0;
+        const std::vector<uint8_t> old = read(file);
+        DcSaveFile s = make();
+        std::vector<uint8_t> d;
+        CHECK(s.Load(d));
+        fs::create_directories(beside(".new") / "in the way", e);
+        v.data[10 * 512] = 100, v.changed = true;
+        for (int i = 0; i < 40; i++) s.Tick(v.data, v.changed, DC_CLOCK * uint64_t(i) / 10);
+        CHECK(read(file) == old && lines == 1 && !s.Flush(v.data, v.changed, DC_CLOCK * 4) && read(file) == old);
+        fs::remove_all(beside(".new"), e);
+        s.Tick(v.data, v.changed, DC_CLOCK * 60);
+        CHECK(read(file) == v.data);
+    }
+    for (const size_t size : {size_t(0), size_t(131071), size_t(131073)})      // a file that isn't one: kept, never overwritten
+    {
+        lines = 0;
+        const std::vector<uint8_t> broken(size, 0x5A);
+        write(file, broken);
+        fs::remove(beside(".damaged"), e);
+        write(beside(".damaged"), {7});             // an earlier one is there already
+        fs::remove(beside(".damaged1"), e);
+        DcSaveFile s = make();
+        std::vector<uint8_t> d{5};
+        CHECK(!s.Load(d) && d.size() == 1 && lines == 1 && !fs::exists(file) && read(beside(".damaged1")) == broken && read(beside(".damaged")).size() == 1);
+        v.changed = true;
+        CHECK(s.Flush(v.data, v.changed, 0) && read(file) == v.data && read(beside(".damaged1")) == broken);
+    }
+    {   // contents without tables (the settings memory): any will do
+        DcSaveFile s(folder / "settings.bin", 4, nullptr, log);
+        std::vector<uint8_t> d{1, 2, 3, 4}, back;
+        bool changed = true;
+        CHECK(s.Flush(d, changed, 0) && s.Load(back) && back == d);
+    }
+    {   // the machine's own settings memory, which has spare bytes behind it, changed by a program: a file of 128 KB
+        lines = 0;
+        const fs::path settings = folder / "machine.bin";
+        const uint8_t loop[] = {0xFE, 0xAF, 0x09, 0x00}, mine[8] = {1, 2, 3, 4, 5, 6, 7, 8};
+        const DcBiosProgram program{loop, sizeof loop};
+        for (int session = 0; session < 2; session++)
+        {
+            auto p = std::make_unique<DcMachine>();
+            DcMachine& m = *p;
+            DcCalls system(m);
+            DcSaveFile s(settings, DC_FLASH_SIZE, nullptr, log);
+            const uint8_t* const place = m.flash.data();
+            CHECK(s.Load(m.flash) == (session == 1) && m.flash.data() == place && m.flash.size() > DC_FLASH_SIZE);
+            CHECK(m.Read(0xA0204000, 1) == (session ? 1u : 0xFFu) && system.Start(&program) == DC_START_OK);
+            bool changed = false;
+            m.settings_changed = [&] { changed = true; };
+            m.LoadRam(0x8C100000, mine, 8);
+            const bool write_it = session == 0;      // write part 2 (at 4000h), or read it
+            m.cpu.r[4] = 0x4000, m.cpu.r[5] = 0x8C100000 + (write_it ? 0 : 0x100), m.cpu.r[6] = 8, m.cpu.r[7] = write_it ? 2 : 1;
+            m.cpu.pr = 0x8C010000, m.cpu.pc = Word(m, 0x8C0000B8);
+            m.Run(m.now() + 200);
+            CHECK(m.cpu.r[0] == 8 && changed == write_it);
+            if (!write_it) CHECK(!std::memcmp(m.Ptr(0x8C100100, 8), mine, 8));
+            CHECK(s.Flush(m.flash, changed, 0));
+            const std::vector<uint8_t> d = read(settings);
+            CHECK(d.size() == DC_FLASH_SIZE && std::equal(d.begin(), d.end(), m.flash.begin()) && d[0x4007] == 8 && !lines);
+        }
+    }
+    {   // the console starts again (its clock is back at 0) with a save waiting: it is written as if it had just come
+        DcSaveFile s(folder / "again.bin", 4, nullptr, log);
+        const std::vector<uint8_t> d{1, 2, 3, 4};
+        bool changed = true;
+        s.Tick(d, changed, DC_CLOCK * 1000), s.Tick(d, changed, 0), s.Tick(d, changed, DC_CLOCK / 4);
+        CHECK(!fs::exists(folder / "again.bin"));
+        s.Tick(d, changed, DC_CLOCK);
+        CHECK(read(folder / "again.bin") == d);
+    }
+    fs::create_symlink(folder / "again.bin", folder / "link.bin", e);
+    if (!e)                                         // (Windows lets only some users make links)
+    {
+        DcSaveFile s(folder / "link.bin", 4, nullptr, log);
+        const std::vector<uint8_t> d{5, 6, 7, 8};
+        bool changed = true;
+        CHECK(s.Flush(d, changed, 0) && fs::is_symlink(folder / "link.bin") && read(folder / "again.bin") == d);
+    }
+    fs::remove_all(folder, e);
+}
+
 // The disc and what our system calls get to see of the machine
 static void CheckDisc()
 {
     struct Disc : DcDisc
     {
+        int asked = 0;
         bool Read(uint32_t sector, uint32_t count, uint8_t* out) override
         {
+            asked++;
             if (sector < 45000 || sector + count > 45100) return false;
             for (uint32_t i = 0; i < count * 2048; i++) out[i] = uint8_t(sector + i / 2048);
             return true;
         }
     } disc;
-    disc.tracks = {{1, 1, 0, 0, 300}, {2, 1, 1, 450, 300}, {3, 2, 0, 45000, 100}};
+    disc.tracks = {{1, 1, 0, 0, 300, 0}, {2, 1, 1, 450, 300, 0}, {3, 2, 0, 45000, 100, 1}};
     auto p = std::make_unique<DcMachine>();
     const DcBiosHost h = p->BiosHost();
     DcTrack t[2];
@@ -992,7 +1378,300 @@ static void CheckDisc()
     const uint32_t next = h.disc_ready_at(h.m, 45012, 2);
     CHECK(next == 2 * (DC_CLOCK / 880) && far > next + DC_CLOCK / 50 && far < DC_CLOCK);
     CHECK(h.disc_ready_at(h.m, 45014, 2) > next + DC_CLOCK / 51);        // the arm has to move
+    // numbers outside the disc never reach the reader, and take no longer than its last sector
+    const int asked = disc.asked;
+    CHECK(!h.disc_read(h.m, 45100, 1, data) && !h.disc_read(h.m, 45099, 2, data) && !h.disc_read(h.m, 0xFFFFFFFF, 1, data) && !h.disc_read(h.m, 45099, 0xFFFFFFFF, data) && disc.asked == asked);
+    CHECK(h.disc_read(h.m, 45099, 1, data) && disc.asked == asked + 1);
+    CHECK(h.disc_ready_at(h.m, 0xFFFFFFFF, 0xFFFFFFFF) == h.disc_ready_at(h.m, 45100, 0) && h.disc_ready_at(h.m, 45099, 0xFFFFFFFF) == h.disc_ready_at(h.m, 45099, 1));
     CHECK(h.ram(h.m, 0x8C000000, 16) == p->ram && !h.ram(h.m, 0x8CFFFFFF, 2) && !h.ram(h.m, 0, 1) && h.now(h.m) == p->now());
+}
+
+// The font, read the way a program reads it: 12 dots a row, two rows in three bytes; wide letters 24 dots, three bytes
+static void CheckLetters(DcMachine& m, uint32_t font)
+{
+    using Rows = std::vector<uint32_t>;
+    auto narrow = [&](uint32_t n) {
+        Rows r;
+        for (uint32_t at = font + n * 36; r.size() < 24; at += 3)
+        {
+            const uint32_t v = m.Read(at, 1) << 16 | m.Read(at + 1, 1) << 8 | m.Read(at + 2, 1);
+            r.push_back(v >> 12), r.push_back(v & 0xFFF);
+        }
+        return r;
+    };
+    auto wide = [&](uint32_t n) {
+        Rows r;
+        for (uint32_t at = font + 288 * 36 + n * 72; r.size() < 24; at += 3) r.push_back(m.Read(at, 1) << 16 | m.Read(at + 1, 1) << 8 | m.Read(at + 2, 1));
+        return r;
+    };
+    auto inked = [](const Rows& r) { Rows out; for (uint32_t v : r) if (v) out.push_back(v); return out; };
+    std::vector<Rows> seen;
+    for (uint32_t c = 33; c < 127; c++)             // every letter shows something, and no two show the same
+    {
+        const Rows r = narrow(c - 32);
+        CHECK(!inked(r).empty() && std::find(seen.begin(), seen.end(), r) == seen.end());
+        seen.push_back(r);
+    }
+    // upright and not mirrored: L is a bar at the left and a longer one at its foot, 7 the other way round
+    const Rows l = inked(narrow('L' - 32)), seven = inked(narrow('7' - 32));
+    CHECK(l.size() > 12 && l.front() == l[5] && (l.back() & l.front()) == l.front() && l.back() > l.front() && std::popcount(l.back()) > 6);
+    CHECK(seven.size() == l.size() && std::popcount(seven.front()) > 6 && std::popcount(seven.back()) < 4);
+    CHECK(narrow(96 + 0xE9 - 160) != narrow('e' - 32) && inked(narrow(96)).empty());                  // e with an accent; a fixed space
+    CHECK(!inked(narrow(192 + 0xB1 - 160)).empty() && inked(narrow(287)).empty());                    // the small Japanese a; behind the last one
+    // wide: row 1, cell 1 is a blank; row 3, cell 33 a wide A; row 16, cell 76 (after seven rows) "one", a line; the last letters
+    const Rows one = inked(wide(658 + 75));
+    CHECK(inked(wide(0)).empty() && inked(wide(2 * 94 + 32)).size() > 12 && !one.empty() && one.size() < 5 && std::popcount(one[0]) > 15);
+    CHECK(!inked(wide(7055)).empty() && !inked(wide(7056)).empty() && !inked(wide(7077)).empty() && wide(7059) != wide(7060));
+    // pictures, 32 x 32, on their heads and mirrored: the letter L (107) has its foot in the first rows and its bar at the right
+    Rows picture;
+    for (uint32_t at = font + 288 * 36 + 7078 * 72 + 107 * 128, y = 0; y < 32; y++, at += 4)
+        picture.push_back(m.Read(at, 1) << 24 | m.Read(at + 1, 1) << 16 | m.Read(at + 2, 1) << 8 | m.Read(at + 3, 1));
+    const Rows p = inked(picture);
+    CHECK(p.size() > 15 && std::popcount(p.front()) > std::popcount(p.back()) && (p.front() & p.back()) == p.back() && (p.back() & (0u - p.back())) == (p.front() & (0u - p.front())));
+}
+
+// The machine's side of dc_bios.h: calls and their registers, functions of the program run in between, the
+// end of a program, crashes, music, whole sectors, the font's place
+static void CheckBios()
+{
+    auto p = std::make_unique<DcMachine>();
+    DcMachine& m = *p;
+    const DcBiosHost h = m.BiosHost();
+    int left = -1, calls = 0;
+    m.leave_game = [&](int reason) { left = reason; };
+    m.PrepareBios();
+    // jsr to the disc call; r0 to r5; then two functions of the program run (each counts and spoils registers), then back
+    Put(m, 0x8C010000, {0x410B, 0x0009, 0x6503, 0xAFFE, 0x0009});       // jsr @r1; nop; mov r0,r5; bra to itself
+    Put(m, 0x8C020000, {0x6242, 0x7201, 0x2422, 0xE011, 0xE822, 0x000B, 0x0009});     // [r4]++; r0 and r8 spoilt; rts
+    m.bios_call = [&](int call, DcBiosRegs& r) {
+        calls++;
+        CHECK(call == DC_CALL_DISC && r.r[6] == 77 && r.pc == 0x8C010004 && r.pr == r.pc);
+        r.r[0] = 1234;
+        h.call_program(h.m, 0x8C020000, 0x8C100000), h.call_program(h.m, 0x8C020000, 0x8C100000);
+        CHECK(Word(m, 0x8C100000) == 0);            // not before the call is over
+    };
+    Start(m, 0x8C010000);
+    m.cpu.r[1] = h.call_address[DC_CALL_DISC], m.cpu.r[6] = 77, m.cpu.r[8] = 88, m.cpu.r[4] = 44;
+    m.Run(1000);
+    CHECK(calls == 1 && Word(m, 0x8C100000) == 2 && m.cpu.r[5] == 1234 && m.cpu.r[0] == 1234 && m.cpu.r[8] == 88 && m.cpu.r[4] == 44 && !m.stopped && left == -1);
+    // FPSCR's flags: a function in between neither loses the program's nor leaves its own behind, and the end of
+    // Run() keeps them. fdiv fr2,fr1 (a division by zero); mov r0,r5... as above; the function's own fdiv is 0 / 0
+    Put(m, 0x8C010000, {0xF123, 0x410B, 0x0009, 0x6503, 0xAFFE, 0x0009});
+    Put(m, 0x8C020000, {0xF123, 0x000B, 0x0009});
+    m.bios_call = [&](int, DcBiosRegs& r) {
+        CHECK((r.fpscr & 0x7C) == 0x20);
+        m.cpu.fr[1] = 0, h.call_program(h.m, 0x8C020000, 0);
+    };
+    m.cpu.pc = 0x8C010000, m.cpu.fpscr = SH_FPSCR_DN | 1, m.cpu.fr[1] = 0x3F800000, m.cpu.fr[2] = 0;
+    m.Run(m.now() + 1000);
+    CHECK((m.cpu.fpscr & 0x7C) == 0x20 && m.cpu.pc - 0x8C010008 < 4);
+    Put(m, 0x8C010000, {0xF123, 0xAFFE, 0x0009});   // the same with nothing in between: only the end of Run() keeps them
+    m.cpu.pc = 0x8C010000, m.cpu.fpscr = SH_FPSCR_DN | 1, m.cpu.fr[1] = 0x3F800000, m.cpu.fr[2] = 0;
+    m.Run(m.now() + 100);
+    CHECK((m.cpu.fpscr & 0x7C) == 0x20);
+    Put(m, 0x8C010000, {0x410B, 0x0009, 0x6503, 0xAFFE, 0x0009});
+    // the function's rounding goes with it: 1 / 3 towards zero ends in ...AA, to nearest in ...AB
+    Put(m, 0x8C010000, {0x410B, 0x0009, 0xF123, 0xAFFE, 0x0009});
+    Put(m, 0x8C020000, {0x446A, 0x000B, 0x0009});   // lds r4,fpscr
+    m.bios_call = [&](int, DcBiosRegs&) { h.call_program(h.m, 0x8C020000, SH_FPSCR_DN); };
+    m.cpu.pc = 0x8C010000, m.cpu.fpscr = SH_FPSCR_DN | 1, m.cpu.fr[1] = 0x3F800000, m.cpu.fr[2] = 0x40400000;
+    m.Run(m.now() + 1000);
+    CHECK(m.cpu.fr[1] == 0x3EAAAAAA);
+    // Two threads: the first one's function changes to the second thread's stack, which makes a call of its own; the
+    // function called for that one changes back and ends. So the first thread goes on, not the one that called last
+    Put(m, 0x8C010000, {0x410B, 0x0009, 0x7701, 0xAFFE, 0x0009});               // jsr @r1; add #1,r7; bra to itself
+    Put(m, 0x8C020000, {0x6FA3, 0x410B, 0x0009, 0xE801, 0xAFFE, 0x0009});       // mov r10,r15; jsr @r1; mov #1,r8; bra to itself
+    Put(m, 0x8C030000, {0x6FB3, 0x000B, 0x0009});                               // mov r11,r15; rts
+    int asked_for = 0;
+    m.bios_call = [&](int, DcBiosRegs&) { h.call_program(h.m, asked_for++ ? 0x8C030000 : 0x8C020000, 0); };
+    m.cpu.pc = 0x8C010000, m.cpu.r[7] = m.cpu.r[8] = 0, m.cpu.r[10] = 0x8C00E000, m.cpu.r[11] = m.cpu.r[15] = 0x8C00F000;
+    m.Run(m.now() + 1000);
+    CHECK(asked_for == 2 && m.cpu.r[7] == 1 && m.cpu.r[8] == 0 && m.cpu.r[15] == 0x8C00F000);
+    Put(m, 0x8C010000, {0x410B, 0x0009, 0x6503, 0xAFFE, 0x0009});
+    m.bios_call = nullptr;                          // nobody behind the call: "not available"
+    m.cpu.pc = 0x8C010000;
+    m.Run(m.now() + 1000);
+    CHECK(m.cpu.r[5] == ~0u && !m.stopped);
+    // a unit may send the program somewhere else, with its registers as they were
+    m.bios_call = [&](int, DcBiosRegs& r) { r.pc = 0x8C010006; };
+    m.cpu.pc = 0x8C010000, m.cpu.r[5] = 5;
+    m.Run(m.now() + 1000);
+    CHECK(m.cpu.r[5] == 5 && m.cpu.pc == 0x8C010006);
+    // a transfer works without the program switching the unit on, as after a console's start
+    m.Write(0x8C100100, 0x12345678, 4);
+    m.Write(0xFFA00010, 0x0C100100, 4), m.Write(0xFFA00014, 0x0C100200, 4), m.Write(0xFFA00018, 1, 4), m.Write(0xFFA0001C, 0x5431, 4);
+    m.Run(m.now() + 100);
+    CHECK(Word(m, 0x8C100200) == 0x12345678 && (Word(m, 0xFFA0001C) & 2) && Word(m, 0xFFA0002C) == 0x1203);
+    // functions that never return don't fill memory
+    for (int i = 0; i < 1000; i++) m.CallProgram(0x8C020000, 0);
+    // coming to the end, and crashing without handlers of one's own
+    Put(m, 0x8C010000, {0x000B, 0x0009});
+    Start(m, 0x8C010000);
+    m.cpu.pr = h.end_address;
+    m.Run(m.now() + 1000);
+    CHECK(m.stopped && left == DC_LEAVE_ENDED);
+    m.Reset();
+    left = -1;
+    Put(m, 0x8C010000, {0x0000});
+    Start(m, 0x8C010000);
+    m.cpu.vbr = h.vector_base;
+    m.Run(1000);
+    CHECK(m.stopped && left == DC_LEAVE_CRASHED && m.cpu.spc == 0x8C010000);
+    // an exception while another one is handled, with handlers of the program's own: that is told too, once
+    m.Reset();
+    int told = 0;
+    m.leave_game = [&](int reason) { left = reason, told++; };
+    left = -1;
+    Put(m, 0x8C010000, {0x0000});
+    Put(m, 0x8C000100, {0x0000});
+    Start(m, 0x8C010000);
+    m.Run(1000);
+    CHECK(m.stopped && left == DC_LEAVE_CRASHED && told == 1 && m.cpu.pc == 0x8C000100);
+    // an interrupt nobody handles is called one
+    m.Reset();
+    std::string line;
+    m.log = [&](const std::string& s) { line = s; };
+    Put(m, 0x8C010000, {0xAFFE, 0x0009});
+    m.PrepareBios();
+    Start(m, 0x8C010000);
+    m.cpu.vbr = h.vector_base;
+    m.Write(0xA05F6930, 1 << 3, 4), m.Raise(DC_IRQ_VBLANK_IN);
+    m.Run(1000);
+    CHECK(m.stopped && line.rfind("interrupt 320 at 8C0100", 0) == 0);
+    m.log = nullptr;
+    m.Reset();
+    // the parts of the settings memory fill it, without gaps or overlap
+    std::vector<int> used(DC_FLASH_SIZE);
+    for (const DcSettingsPart& s : h.settings_part)
+        for (uint32_t i = 0; i < s.size; i++) used[s.offset + i]++;
+    CHECK(std::count(used.begin(), used.end(), 1) == int(DC_FLASH_SIZE) && h.system_number_at % 8 == 0 && h.system_number_at <= 16);
+    // the font can be read to its last byte and is nobody else's place
+    CheckLetters(m, h.font_address);
+    m.font[0] = 0x12, m.font[DC_FONT_SIZE - 1] = 0x34;
+    CHECK(m.Read(h.font_address, 1) == 0x12 && m.Read(h.font_address + DC_FONT_SIZE - 1, 4) == 0x34 && m.unknown.empty());
+    // music: by the console's clock, 75 sectors a second
+    uint32_t at = 0;
+    const uint64_t sector = DC_CLOCK / 75;
+    auto wait = [&](uint64_t sectors) { m.stopped = true; m.Run(m.now() + sectors * sector); };
+    CHECK(h.sound_state(h.m, &at) == DC_SOUND_NONE);
+    h.sound_play(h.m, 100, 110, 1);
+    CHECK(h.sound_state(h.m, &at) == DC_SOUND_NONE);        // no disc
+    struct Music : DcDisc { bool Read(uint32_t, uint32_t, uint8_t*) override { return false; } } music;
+    music.tracks = {{1, 1, 1, 0, 110, 0}};
+    m.disc = &music;
+    h.sound_play(h.m, 100, 111, 1);
+    CHECK(h.sound_state(h.m, &at) == DC_SOUND_NONE);        // goes on behind the disc's end
+    h.sound_play(h.m, 100, 110, 1);
+    wait(5);
+    CHECK(h.sound_state(h.m, &at) == DC_SOUND_PLAYING && at == 105);
+    h.sound_pause(h.m), wait(50);
+    CHECK(h.sound_state(h.m, &at) == DC_SOUND_PAUSED && at == 105);
+    h.sound_resume(h.m), wait(7);
+    CHECK(h.sound_state(h.m, &at) == DC_SOUND_PLAYING && at == 102);        // the second time round
+    wait(9);
+    CHECK(h.sound_state(h.m, &at) == DC_SOUND_ENDED && at == 110);
+    h.sound_play(h.m, 100, 110, DC_REPEAT_FOR_EVER), wait(1003);
+    CHECK(h.sound_state(h.m, &at) == DC_SOUND_PLAYING && at == 103);
+    h.sound_stop(h.m);
+    CHECK(h.sound_state(h.m, nullptr) == DC_SOUND_NONE);
+    h.sound_play(h.m, 5, 5, 0);
+    CHECK(h.sound_state(h.m, nullptr) == DC_SOUND_NONE);
+    m.disc = nullptr;
+    h.disc_dma_done(h.m);
+    CHECK(m.irq_state[0] >> DC_IRQ_DISC_DMA & 1);
+    // the disc's kind, and whole sectors only where the file has them
+    struct Whole : DcDisc
+    {
+        bool Read(uint32_t, uint32_t, uint8_t*) override { return false; }
+        bool HasWhole() const override { return true; }
+        bool ReadWhole(uint32_t s, uint32_t n, uint8_t* out) override { std::memset(out, int(s), n * 2352); return true; }
+    } disc;
+    std::vector<uint8_t> data(2352);
+    CHECK(h.disc_kind(h.m) == DC_DISC_NONE && !h.disc_has_whole(h.m) && !h.disc_read_whole(h.m, 7, 1, data.data()));
+    m.disc = &disc, disc.kind = DC_DISC_CD;
+    CHECK(!h.disc_read_whole(h.m, 7, 1, data.data()));      // it has no tracks yet
+    disc.tracks = {{1, 1, 1, 0, 8, 0}};
+    CHECK(!h.disc_read_whole(h.m, 8, 1, data.data()) && !h.disc_read_whole(h.m, 7, 2, data.data()));
+    CHECK(h.disc_kind(h.m) == DC_DISC_CD && h.disc_has_whole(h.m) && h.disc_read_whole(h.m, 7, 1, data.data()) && data[2351] == 7);
+}
+
+// Our system calls in the machine: a start, each group once, leaving, and a program from a disc
+static void CheckCalls()
+{
+    auto p = std::make_unique<DcMachine>();
+    DcMachine& m = *p;
+    int left = -1, changed = 0;
+    m.leave_game = [&](int reason) { left = reason; };
+    m.settings_changed = [&] { changed++; };
+    DcCalls system(m);
+    const uint8_t loop[] = {0xFE, 0xAF, 0x09, 0x00};        // bra to itself
+    const DcBiosProgram program{loop, sizeof loop};
+    m.Write(0x8C300000, 1, 4), m.cpu.r[3] = 5;
+    CHECK(system.Start(nullptr) == DC_START_NO_DISC && m.stopped);
+    CHECK(system.Start(&program) == DC_START_OK && !m.stopped && m.cpu.pc == 0x8C010000 && m.cpu.r[15] == 0x8C00FFF0 && m.cpu.r[3] == 0 && Word(m, 0x8C300000) == 0);
+    CHECK(m.cpu.pr == m.BiosHost().end_address && m.cpu.vbr == m.BiosHost().vector_base && sh_get_sr(&m.cpu) == 0x400000F0 && m.cpu.fpscr == (SH_FPSCR_DN | 1));
+    auto call = [&](uint32_t entry, uint32_t r1, uint32_t r4, uint32_t r5, uint32_t r6, uint32_t r7) {
+        m.cpu.r[0] = 0x55, m.cpu.r[1] = r1, m.cpu.r[4] = r4, m.cpu.r[5] = r5, m.cpu.r[6] = r6, m.cpu.r[7] = r7;
+        m.cpu.pr = 0x8C010000, m.cpu.pc = Word(m, entry);
+        m.Run(m.now() + 200);
+        CHECK(m.stopped || m.cpu.pc - 0x8C010000 < 4);
+        return m.cpu.r[0];
+    };
+    constexpr uint32_t INFO = 0x8C0000B0, FONT = 0x8C0000B4, SETTINGS = 0x8C0000B8, DISC = 0x8C0000BC, LEAVE = 0x8C0000E0;
+    CHECK(call(INFO, 0, 0, 0, 0, 3) == 0x8C000068 && Word(m, 0x8C000068) == 0x4F434552);       // our number: "RECO"...
+    CHECK(call(FONT, 0, 0, 0, 0, 0) == DC_FONT_AT);
+    CHECK(call(SETTINGS, 0, 2, 0x8C100000, 0, 0) == 0 && Word(m, 0x8C100000) == 0x4000 && Word(m, 0x8C100004) == 0x4000);
+    CHECK(call(SETTINGS, 0, 0x4000, 0x8C100000, 8, 2) == 8 && changed == 1 && Word(m, 0xA0204000) == 0x4000);
+    CHECK(call(DISC, 0, 0, 0, 0, 1000) == ~0u);     // no such call
+    m.Write(FONT, 0, 4), m.restore_entries();
+    CHECK(call(FONT, 0, 0, 0, 0, 0) == DC_FONT_AT && !m.stopped && left == -1);
+    // The console is started again: the font is free, and recompiled code is compared with memory anew
+    CHECK(call(FONT, 1, 0, 0, 0, 0) == 0 && call(FONT, 1, 0, 0, 0, 0) == ~0u);
+    static int ran;
+    static const uint32_t entries[] = {0x8C010000};
+    const ShCode piece{0x8C010000, 0x8C010004, sh_code_hash(loop, sizeof loop), [](ShCpu* cpu) { ran++, cpu->cycles -= 100; }, entries, 1};
+    m.AddCode(&piece, 1);
+    const uint8_t other[] = {0xFE, 0xAF, 0x09, 0x00, 0x01, 0x74}, changed_loop[] = {0x01, 0x74, 0xFD, 0xAF, 0x09, 0x00};
+    for (const DcBiosProgram& started : {program, DcBiosProgram{changed_loop, sizeof changed_loop}, DcBiosProgram{other, sizeof other}})
+    {
+        CHECK(system.Start(&started) == DC_START_OK);
+        ran = 0;
+        m.Run(1000);
+        CHECK((ran > 0) == (Word(m, 0x8C010000) == 0x0009AFFE));
+    }
+    CHECK(call(FONT, 1, 0, 0, 0, 0) == 0 && left == -1);
+    call(LEAVE, 0, 1, 0, 0, 0);
+    CHECK(m.stopped && left == DC_LEAVE_MENU);
+    // a disc whose only file is that program. Its sectors: the start area, the descriptors, the directory, the file
+    struct Disc : DcDisc
+    {
+        std::vector<uint8_t> data = std::vector<uint8_t>(32 * 2048);
+        bool Read(uint32_t sector, uint32_t count, uint8_t* out) override
+        {
+            if (sector < 45000 || sector + count > 45032) return false;
+            std::memcpy(out, &data[(sector - 45000) * 2048], size_t(count) * 2048);
+            return true;
+        }
+        void Record(size_t at, uint32_t block, uint32_t bytes, uint8_t kind, const char* name, uint8_t length)
+        {
+            uint8_t* r = &data[at];
+            r[0] = uint8_t((33 + length + 1) & ~1), r[25] = kind, r[32] = length;
+            std::memcpy(r + 2, &block, 4), std::memcpy(r + 10, &bytes, 4), std::memcpy(r + 33, name, length);
+        }
+    } disc;
+    disc.tracks = {{1, 1, 0, 0, 300, 0}, {3, 2, 0, 45000, 32, 1}};
+    std::memcpy(&disc.data[0x60], "MAIN.BIN        ", 16);
+    uint8_t* const first = &disc.data[16 * 2048];
+    first[0] = 1, std::memcpy(first + 1, "CD001", 5), first[129] = 8;       // blocks of 2048 bytes
+    disc.Record(16 * 2048 + 156, 45020, 2048, 2, "", 1);
+    disc.Record(20 * 2048, 45021, sizeof loop, 0, "MAIN.BIN;1", 10);
+    std::memcpy(&disc.data[21 * 2048], loop, sizeof loop);
+    m.disc = &disc;
+    CHECK(system.Start(nullptr) == DC_START_OK && !m.stopped && Word(m, 0x8C010000) == 0x0009AFFE && Word(m, 0x8C008060) == 0x4E49414D);
+    m.Run(1000);
+    CHECK(m.cpu.pc - 0x8C010000 < 4 && m.illegal == 0);
+    disc.data[0x60] = 'X';
+    CHECK(system.Start(nullptr) == DC_START_NO_SUCH_FILE && m.stopped);
 }
 
 #ifdef DC_CODE
@@ -1028,26 +1707,56 @@ static bool Bmp(const char* path, const std::vector<uint32_t>& picture, int w, i
     return std::fclose(f) == 0;
 }
 
+// --disc: three tracks as on every GD-ROM. The last is the file; the first, 300 sectors, holds made-up bytes; no music
+struct PlainDisc : DcDisc
+{
+    std::vector<uint8_t> data;
+    bool Read(uint32_t sector, uint32_t count, uint8_t* out) override
+    {
+        if (uint64_t(sector) + count <= 300)
+        {
+            for (uint32_t i = 0; i < count * 2048; i++) out[i] = uint8_t((sector * 2048 + i) * 2654435761u >> 24);
+            return true;
+        }
+        const uint64_t there = data.size() / 2048;
+        if (sector < 45000 || uint64_t(sector - 45000) + count > there) return false;
+        std::memcpy(out, &data[size_t(sector - 45000) * 2048], size_t(count) * 2048);
+        return true;
+    }
+};
+
 int main(int argc, char** argv)
 {
-    std::string file, stop = "done\n", picture_path, said;
+    std::string file, stop = "done\n", picture_path, report_path, card_path, disc_path, keys, said;
     std::vector<std::pair<int, int>> pixels;
     double seconds = 10;
     unsigned buttons = 0;
+    bool calls = false;
     for (int i = 1; i < argc; i++)
     {
         const std::string a = argv[i];
         auto next = [&]() -> const char* { return i + 1 < argc ? argv[++i] : ""; };
         if (a == "--check")
         {
-            CheckMemory(), CheckLimits(), CheckTransfers(), CheckScanLines(), CheckTimers(), CheckInterrupts(), CheckTwo(), CheckBeam(), CheckDrawing(), CheckVmu(), CheckDisc();
-            CheckCrashes(), CheckDrawStart(), CheckShown(), CheckMoreInterrupts(), CheckMoreTransfers(), CheckVmuGuards(), CheckLists(), CheckMoreDrawing(), CheckManyLayers(), CheckParts(), CheckSorted(), CheckSmallerCopies(), CheckOverwrittenCode();
+            CheckMemory(), CheckLimits(), CheckTransfers(), CheckScanLines(), CheckTimers(), CheckWatchdog(), CheckInterrupts(), CheckTwo(), CheckBeam(), CheckDrawing(), CheckFlags(), CheckVmu(), CheckDisc();
+            CheckCrashes(), CheckDrawStart(), CheckShown(), CheckMoreInterrupts(), CheckMoreTransfers(), CheckVmuGuards(), CheckKeyboard(), CheckLists(), CheckMoreDrawing(), CheckManyLayers(), CheckParts(), CheckSorted(), CheckSmallerCopies(), CheckOverwrittenCode(), CheckBios(), CheckCalls(), CheckSaves();
             std::printf("%s\n", bad ? "FAILED" : "all right");
             return bad != 0;
         }
         else if (a == "--seconds") seconds = std::atof(next());
         else if (a == "--stop") stop = next();
+        else if (a == "--calls") calls = true;
+        else if (a == "--font")                     // writes our own font as programs see it, and ends
+        {
+            std::FILE* f = std::fopen(next(), "wb");
+            if (!f || std::fwrite(DcFont().data(), 1, DC_FONT_SIZE, f) != DC_FONT_SIZE || std::fclose(f)) return 1;
+            return 0;
+        }
         else if (a == "--picture") picture_path = next();
+        else if (a == "--report") report_path = next();
+        else if (a == "--card") card_path = next();
+        else if (a == "--disc") disc_path = next();
+        else if (a == "--keys") keys = next();
         else if (a == "--buttons") buttons = unsigned(std::strtoul(next(), nullptr, 16));
         else if (a == "--pixel")
         {
@@ -1072,26 +1781,68 @@ int main(int argc, char** argv)
     m.pad[0].connected = true, m.pad[0].buttons = uint16_t(buttons), m.pad[0].left = 0x12, m.pad[0].right = 0x34, m.pad[0].x = 0x56, m.pad[0].y = 0x78;
     m.vmu[0].connected = true;
     DcVmu_Format(m.vmu[0]);
+    m.keyboard[1].connected = !keys.empty();
+    DcSaveFile card(card_path, m.vmu[0].data.size(), DcVmu_Whole, m.log);
+    if (!card_path.empty()) card.Load(m.vmu[0].data), m.vmu[0].changed = false;
     m.LoadRam(0x8C010000, program.data(), program.size());
     Start(m, 0x8C010000);
+    PlainDisc disc;
+    if (!disc_path.empty())
+    {
+        std::ifstream in(disc_path, std::ios::binary);
+        disc.data.assign(std::istreambuf_iterator<char>(in), {});
+        if (disc.data.size() < 2048) return std::fprintf(stderr, "can't read %s\n", disc_path.c_str()), 2;
+        disc.tracks = {{1, 1, 0, 0, 300, 0}, {2, 1, 1, 300, 600, 0}, {3, 2, 0, 45000, uint32_t(disc.data.size() / 2048), 1}};
+        m.disc = &disc;
+    }
+    DcCalls system(m);
+    if (calls)
+    {
+        const DcBiosProgram whole{program.data(), uint32_t(program.size())};
+        if (system.Start(&whole) != DC_START_OK) return 2;
+        m.leave_game = [](int reason) { std::fprintf(stderr, "the program has left the console, reason %d\n", reason); };
+    }
 #ifdef DC_CODE
     m.AddCode(code, sizeof code / sizeof *code);
 #endif
+#ifdef DC_PROGRAM
+    DcAddProgram(m);
+#endif
     const uint64_t end = uint64_t(seconds * double(DC_CLOCK));
     bool done = false;
-    while (m.now() < end && !done)
+    size_t typed = 0;
+    int waited = 0;
+    while (m.now() < end && !done && !m.stopped)
     {
         m.Run(m.now() + DC_CLOCK / 60);
+        // one key is down for five pictures and up for five
+        if (const uint64_t turn = m.now() / (DC_CLOCK / 60); turn >= 60 && turn % 5 == 0 && typed / 2 < keys.size())
+        {
+            const char c = keys[typed / 2];
+            uint8_t key = 0;
+            if (typed % 2 == 0 && c != '~') key = c >= 'a' && c <= 'z' ? uint8_t(c - 'a' + 4) : c >= '1' && c <= '9' ? uint8_t(c - '1' + 0x1E) : c == '0' ? 0x27 : c == '/' ? 0x28 : 0x2C;
+            m.keyboard[1].keys[0] = key;
+            if (c != '~' || ++waited == 12) typed += c == '~' ? 2 : 1, waited = 0;
+        }
+        if (!card_path.empty()) card.Tick(m.vmu[0].data, m.vmu[0].changed, m.now());
         done = !stop.empty() && said.find(stop) != std::string::npos;
     }
     m.Run(m.now() + DC_CLOCK / 20);                 // so that the last picture is shown
+    if (!card_path.empty()) card.Flush(m.vmu[0].data, m.vmu[0].changed, m.now());
     std::fputs(said.c_str(), stdout);
     uint64_t hash = 0xCBF29CE484222325ull;
     for (uint32_t v : picture) hash = (hash ^ v) * 0x100000001B3ull;
     std::printf("== picture %dx%d %016llx, %u shown, stopped %d, unknown %zu\n", width, height, (unsigned long long)hash, m.frames, int(done), m.unknown.size());
+    // the very same run, interpreted or recompiled, says the same here: when and where each interrupt came, and what it left behind
+    hash = 0xCBF29CE484222325ull;
+    for (uint32_t i = 0; i < 0x1000000; i++) hash = (hash ^ m.ram[i]) * 0x100000001B3ull;
+    for (const uint32_t v : m.cpu.r) hash = (hash ^ v) * 0x100000001B3ull;
+    std::printf("== run %llu cycles, %llu interrupts, trail %016llx, memory %016llx, pc %08X\n", (unsigned long long)m.now(), (unsigned long long)m.interrupts, (unsigned long long)m.trail, (unsigned long long)hash, m.cpu.pc);
     for (auto [x, y] : pixels) std::printf("== pixel %d,%d %06X\n", x, y, x < width && y < height ? picture[size_t(y) * width + x] & 0xFFFFFF : 0xBADBAD);
     std::fprintf(stderr, "%.3f s of console time, %llu interrupts, %llu instructions interpreted, %llu entries into recompiled code\n",
                  double(m.now()) / double(DC_CLOCK), (unsigned long long)m.interrupts, (unsigned long long)m.instructions, (unsigned long long)m.native_entries);
+    if (!report_path.empty())
+        if (std::FILE* r = std::fopen(report_path.c_str(), "wb")) std::fputs(m.NativeReport().c_str(), r), std::fclose(r);
     if (!picture_path.empty() && !picture.empty()) Bmp(picture_path.c_str(), picture, width, height);
 #ifdef DC_CODE
     CheckReplaced(program);

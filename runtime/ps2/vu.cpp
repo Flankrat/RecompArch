@@ -6,12 +6,12 @@
 
 #include <algorithm>
 
+#include "vu_built.h"
+
 namespace vu
 {
 namespace
 {
-constexpr int64_t CALC_CYCLES = 4; // until the result of a calculation, move or load, or its flags, can be used
-
 struct Tables
 {
     OpInfo special[0xC0], lower[0x40];
@@ -75,31 +75,6 @@ uint32_t Written(const OpInfo& o, uint32_t word)
     return o.writes == Writes::FD ? FD(word) : o.writes == Writes::FT ? FT(word) : 0;
 }
 
-// Flags become visible: the four lower bits say what the last calculation did, the six upper ones what
-// has happened since they were cleared.
-void ShowFlags(Machine& m, uint32_t mac, uint32_t status_set, uint32_t clip, uint8_t which)
-{
-    if (which & SETS_CLIP)
-        m.clip = clip;
-    if (which & (SETS_MAC | SETS_STATUS))
-    {
-        const uint32_t now = ((mac & 0xF) != 0) | ((mac & 0xF0) != 0) << 1 | ((mac & 0xF00) != 0) << 2 | ((mac & 0xF000) != 0) << 3;
-        // (a calculation beside FSSET doesn't get into the upper bits)
-        m.status = (which & SETS_STATUS) ? (m.status & 0x30) | status_set | now : (m.status & 0xFF0) | now | now << 6;
-        m.mac = mac;
-    }
-}
-void ShowQ(Machine& m)
-{
-    m.q = m.q_new;
-    m.status = (m.status & 0xFCF) | m.div_flags | m.div_flags << 6;
-    m.q_coming = false;
-}
-void ShowP(Machine& m)
-{
-    m.p = m.p_new;
-    m.p_coming = false;
-}
 void ShowWhatIsReady(Machine& m)
 {
     while (m.flags_count && m.flags_coming[m.flags_first].at <= m.cycles)
@@ -137,6 +112,7 @@ void Pair(Machine& m)
     const uint32_t lo = word[0], up = word[1];
     m.pc += 8;
     m.cycles++;
+    m.pairs_stepped++;
     const int64_t began = m.cycles - 1;
     if (up & 0x40000000)
         m.ending = 2;
@@ -221,6 +197,82 @@ void Pair(Machine& m)
         if (m.branch) // a branch in the last pair still decides where the counter ends
             m.pc = m.target, m.branch = 0;
     }
+    m.pc &= m.code_mask;
+}
+
+// --- programs that were built ahead ---
+bool SameCode(const Machine& m, const Piece& p)
+{
+    for (uint32_t n = 0; n < p.code_count; n++)
+        if (__builtin_memcmp(m.code + p.code[n].address, p.code[n].words, p.code[n].bytes))
+            return false;
+    return true;
+}
+const Piece* Find(Machine& m, uint32_t start)
+{
+    for (uint32_t n = 0; n < m.found_count; n++)
+        if (m.found[n].start == start)
+            return m.found[n].piece;
+    const uint8_t unit = m.code_mask != 0xFFF;
+    const Piece* found = nullptr;
+    for (uint32_t n = 0; m.library && n < m.library->count && !found; n++)
+        if (const Piece* p = m.library->pieces[n]; p->unit == unit && p->start == start && SameCode(m, *p))
+            found = p;
+    constexpr uint32_t ROOM = sizeof m.found / sizeof m.found[0];
+    m.found[m.found_next] = {start, found};
+    m.found_next = (m.found_next + 1) % ROOM;
+    m.found_count = std::min(m.found_count + 1, ROOM);
+    if (!found && m.unbuilt)
+        m.unbuilt(m, start);
+    return found;
+}
+// Is exactly this on its way, and nothing else?
+bool Matches(const Machine& m, const Piece& p, const Moment& t)
+{
+    if (m.flags_count != t.flags || m.q_coming != (t.q != 0) || m.p_coming != (t.p != 0) || (m.q_coming && m.q_at - m.cycles != t.q) ||
+        (m.p_coming && m.p_at - m.cycles != t.p))
+        return false;
+    if (m.old_left > 1 ? m.old_left != t.old_left || m.old_reg != t.old_reg : t.old_left != 0) // (1: over before the next pair)
+        return false;
+    for (uint32_t n = 0; n < t.flags; n++)
+        if (const Machine::Flags& f = m.flags_coming[(m.flags_first + n) & 3]; f.at - m.cycles != t.at[n] || f.which != t.which[n])
+            return false;
+    uint32_t late = 0;
+    for (const auto& reg : m.vf_ready)
+        for (const int64_t at : reg)
+            late += at > m.cycles + 1;
+    for (const int64_t at : m.vi_ready)
+        late += at > m.cycles + 1;
+    if (late != t.lanes)
+        return false;
+    for (uint32_t n = t.late; n < t.late + t.late_count; n++)
+    {
+        const Late& l = p.late[n];
+        if (l.reg >= 32 && m.vi_ready[l.reg - 32] != m.cycles + l.cycles)
+            return false;
+        for (int lane = 0; lane < 4 && l.reg < 32; lane++)
+            if ((l.lanes >> (3 - lane) & 1) && m.vf_ready[l.reg][lane] != m.cycles + l.cycles)
+                return false;
+    }
+    return true;
+}
+// Built code from here on, if there is some for this moment. False: it did nothing, the stepper has to.
+bool RunBuilt(Machine& m, int64_t until, bool to_handover)
+{
+    const Piece& p = *m.piece;
+    const uint32_t pc = m.pc & m.code_mask, pair = pc / 8 - p.first_pair;
+    if (pair >= p.pairs || m.branch || m.ending)
+        return false;
+    for (uint32_t n = p.entry_at[pair]; n < p.entries && p.moments[n].pc == pc; n++)
+        if (Matches(m, p, p.moments[n]))
+        {
+            std::rotate(m.flags_coming, m.flags_coming + m.flags_first, m.flags_coming + 4);
+            m.flags_first = 0;
+            const int64_t before = m.cycles;
+            p.run(m, n, until, to_handover);
+            return m.cycles != before;
+        }
+    return false;
 }
 } // namespace
 
@@ -252,17 +304,35 @@ void Start(Machine& m, uint32_t address)
 {
     m.pc = address & m.code_mask & ~7u; // (a pair is eight bytes)
     m.problem = nullptr;
+    m.problem_told = false;
+    m.piece = m.library || m.unbuilt ? Find(m, m.pc) : nullptr;
     m.branch = 0;
     m.again = false;
     m.ending = 0;
     m.running = true;
+}
+void Upload(Machine& m, uint32_t address, const void* data, uint32_t size)
+{
+    const uint8_t* from = (const uint8_t*)data;
+    while (size)
+    {
+        const uint32_t at = address & m.code_mask, now = std::min(size, m.code_mask + 1 - at);
+        if (__builtin_memcmp(m.code + at, from, now))
+        {
+            __builtin_memcpy(m.code + at, from, now);
+            m.piece = nullptr; // (the rest of a program that runs is stepped)
+            m.found_count = m.found_next = 0;
+        }
+        address += now, from += now, size -= now;
+    }
 }
 void Run(Machine& m, int64_t cycles, bool to_handover)
 {
     const int64_t until = m.cycles + cycles;
     m.handover = false;
     while (m.running && m.cycles < until && !(to_handover && m.handover))
-        Pair(m);
+        if (!m.piece || !RunBuilt(m, until, to_handover))
+            Pair(m);
 }
 bool RunToEnd(Machine& m, bool to_handover)
 {

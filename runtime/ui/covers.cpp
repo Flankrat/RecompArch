@@ -40,7 +40,7 @@ std::string Utf8(const fs::path& p)
 // GameTDB's cover folder, as Dolphin's SConfig::GetGameTDBImageRegionCode picks it from the
 // disc's region (here from its country letter, the ID's 4th, as Dolphin's
 // CountryCodeToRegion does): NTSC-J "JA" ("ZH" for a Taiwanese disc, 'W'), NTSC-U "US",
-// NTSC-K "KO", and PAL by the language setting (Options > Configuration: German "DE", French
+// NTSC-K "KO", and PAL by the language setting (Options > Settings: German "DE", French
 // "FR", Spanish "ES", Italian "IT", Dutch "NL", anything else "EN"). Then, unlike Dolphin,
 // English and US too, where most scans are, rather than no cover at all.
 std::vector<std::string> Regions(const std::string& id)
