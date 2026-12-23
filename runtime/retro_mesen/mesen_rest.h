@@ -19,11 +19,14 @@
 #include "Utilities/Serializer.h"
 extern "C"
 {
+#include "snes/snes_boot.h"
 #include "snes/snes_cartridge.h"
 #include "snes/snes_smooth.h"
 }
 #include "spc700/spc700_state.h"
 #include "w65816/w65816_state.h"
+#include "snes_machine.h"
+#include <unordered_set>
 
 #define LogDebug(message)
 #define LogDebugIf(condition, message)
@@ -156,13 +159,59 @@ private:
     RomInfo _rom;
 };
 
+// ---- compiled code: from a place in a program to the rows of a table that begin there ----
+template <class Block> class CodeTable
+{
+public:
+    // Takes the rows `good` agrees to; says how many. The table stays the caller's and has to live as long as this.
+    template <class Good> uint32_t Use(const Block* rows, uint32_t count, Good good)
+    {
+        uint32_t size = 16, taken = 0;
+        while (size < 2 * count)
+            size *= 2;
+        _rows = rows;
+        _first.assign(size, 0);
+        _next.assign(count, 0);
+        for (uint32_t i = count; i--;)
+            if (good(rows[i]))
+            {
+                uint32_t& first = _first[Slot(rows[i].addr)];
+                _next[i] = first;
+                first = i + 1;
+                taken++;
+            }
+        return taken;
+    }
+    const Block* Rows() const { return _rows; }
+    const Block* Find(uint32_t addr) const { return _rows ? Same(_first[Slot(addr)], addr) : nullptr; }
+    const Block* Next(const Block* b) const { return Same(_next[b - _rows], b->addr); }
+
+private:
+    uint32_t Slot(uint32_t addr) const { return (addr * 0x9E3779B1u >> 7) & (uint32_t)(_first.size() - 1); }
+    const Block* Same(uint32_t i, uint32_t addr) const
+    {
+        while (i && _rows[i - 1].addr != addr)
+            i = _next[i - 1];
+        return i ? &_rows[i - 1] : nullptr;
+    }
+    const Block* _rows = nullptr;
+    vector<uint32_t> _first, _next; // indices + 1; 0: none
+};
+
+struct SnesClock // cpu->user, see snes_code.h
+{
+    uint64_t now;
+    class SnesCpu* cpu;
+};
+
 // ---- the main processor's side: RecompArch's 65816 on MesenCE's memory ----
 class SnesCpu
 {
 public:
     explicit SnesCpu(SnesConsole* console) : _console(console) {}
     void PowerOn();
-    void Exec(); // one instruction, or what an interrupt or WAI takes
+    void Run();                       // a picture
+    void Stop() { Cpu.limit = 0; } // after this instruction
     void ProcessCpuCycle();
     void Sync();
     uint64_t GetCycleCount() { return _cycles; }
@@ -171,12 +220,17 @@ public:
     void ClearIrqSource(SnesIrqSource s) { _irq &= ~(uint8_t)s; }
     SnesMemoryManager* Memory = nullptr;
     W65816 Cpu = {};
+    CodeTable<W65816Block> Code;
+    std::unordered_set<uint32_t> Missed;
+    SnesCounts* Counts = nullptr;
 
 private:
     SnesConsole* _console;
     SnesDmaController* _dma = nullptr;
     uint64_t _cycles = 0; // each one, whatever it takes: the multiplier counts them
     uint8_t _irq = 0, _nmi_delay = 0;
+    SnesClock _clock = {};
+    uint32_t _back[8] = {}, _backs = 0; // where the last interrupts came
 };
 
 // ---- the sound side: RecompArch's SPC700, the ports, the timers, and MesenCE's sound chip ----
@@ -190,28 +244,58 @@ public:
     uint8_t CpuReadRegister(uint16_t addr);
     void CpuWriteRegister(uint32_t addr, uint8_t value);
     uint8_t DspReadRam(uint16_t addr) { return Ram[addr]; }
-    void DspWriteRam(uint16_t addr, uint8_t value) { Ram[addr] = value; }
+    void DspWriteRam(uint16_t addr, uint8_t value)
+    {
+        if (Compiled(addr) && Ram[addr] != value)
+            Changed(addr);
+        Ram[addr] = value;
+    }
     void ProcessEndFrame();
 
     uint8_t Read(uint16_t addr);
     void Write(uint16_t addr, uint8_t value);
     void Idle();
+    void Begin(uint16_t at); // an instruction
+    void UseCode(const Spc700Block* rows, uint32_t count);
     void Load(uint16_t to, const uint8_t* bytes, uint32_t size, uint16_t entry);
 
     vector<uint8_t> Ram;
     vector<int16_t> Sound; // left, right, ...; of the last picture's time
-    bool Started = false, Wanted = false; // Wanted: the game speaks to a sound side that can't start
-    uint64_t PortsReadEarly = 0;          // see Run
+    bool Lost = false;        // the sound program jumped into the chip's start-up program, but not to its beginning
+    uint64_t HiddenReads = 0; // of the start-up program as data; the answer is 0
     Spc700 Cpu = {};
+    CodeTable<Spc700Block> Code;
+    vector<uint16_t> Missed;
+    SnesCounts* Counts = nullptr;
 
 private:
     struct Registers;
-    void Pass(int32_t addr);
+    struct CodeKnown
+    {
+        uint64_t changes = 0; // when it was last compared
+        bool fits = false;
+    };
+    bool Pass(int32_t addr);
+    uint8_t Look(uint16_t addr);
+    void Store(uint16_t addr, uint8_t value);
+    SnesBootMachine BootSide();
+    void Converse(SnesBootReason why);
+    void Talk();
+    void Changed(uint16_t addr);
+    bool Compiled(uint16_t addr) const;
+    const Spc700Block* Find(uint16_t at);
+    void Miss(uint16_t at);
     SnesConsole* _console;
     unique_ptr<Registers> _regs;
     unique_ptr<Dsp> _dsp;
     double _ratio = 0;
     uint64_t _time = 0, _until = 0; // in halves of a cycle, as MesenCE counts
+    SnesBoot _boot = {};
+    SnesBootStart _start = {};
+    uint32_t _look = 0;                      // cycles until snes_boot.c looks at the ports again
+    bool _talking = false, _starting = false; // the start-up conversation; it is over after this look
+    vector<CodeKnown> _known;       // for each row of Code
+    std::unordered_set<uint64_t> _told;
 };
 
 // ---- the cartridge: snes_cartridge.c says what lies where ----
@@ -220,6 +304,7 @@ class BaseCartridge
 public:
     ~BaseCartridge();
     void Init(MemoryMappings& map);
+    int ProgramByte(uint32_t address) const; // -1: no program there
     Sa1* GetSa1() { return nullptr; }
     void SyncCoprocessors() {}
     void RunCoprocessors() {}

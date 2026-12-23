@@ -15,6 +15,11 @@ typedef struct Spc700Block
 /* Notes where the code stopped. */
 #define SPC700_HERE(at) (c->pc = (uint16_t)(at))
 
+/* A bus that must be able to stop inside an instruction defines this: it learns where each one begins. */
+#ifndef SPC700_BEGIN
+#define SPC700_BEGIN(c, at) ((void)0)
+#endif
+
 /* Before every instruction: leave when the time is up or the bus has noticed a change to compiled
  * code (code_changed). The dispatcher outside sets that back to 0 and checks the CRCs of the
  * functions concerned. */
@@ -23,6 +28,7 @@ typedef struct Spc700Block
     {                                                                                                        \
         SPC700_HERE(at);                                                                                     \
         return;                                                                                              \
-    }
+    }                                                                                                        \
+    SPC700_BEGIN(c, at)
 
 #endif

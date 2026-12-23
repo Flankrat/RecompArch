@@ -784,7 +784,14 @@ if(WIN32 OR LINUX)
     # recomparch_snes_machine_test: a whole SNES (runtime/retro_mesen) with programs of our own
     if(Python3_FOUND)
         include(cmake/mesen.cmake)
-        add_executable(recomparch_snes_machine_test tools/snes_test/machine_test.cpp)
+        file(GLOB SNES_PARTS CONFIGURE_DEPENDS ${CMAKE_SOURCE_DIR}/tools/snes/*.py ${CMAKE_SOURCE_DIR}/tools/cpu8/*.py
+             ${CMAKE_SOURCE_DIR}/tools/w65816/*.py ${CMAKE_SOURCE_DIR}/tools/spc700/*.py)
+        add_custom_command(OUTPUT ${SNES_GEN}/machine_programs.inc
+            COMMAND ${Python3_EXECUTABLE} ${CMAKE_SOURCE_DIR}/tools/snes_test/make_machine.py ${SNES_GEN}/machine_programs.inc
+            DEPENDS ${CMAKE_SOURCE_DIR}/tools/snes_test/make_machine.py ${SNES_PARTS} VERBATIM)
+        add_executable(recomparch_snes_machine_test tools/snes_test/machine_test.cpp ${SNES_GEN}/machine_programs.inc)
+        target_include_directories(recomparch_snes_machine_test PRIVATE runtime ${SNES_GEN})
+        set_target_properties(recomparch_snes_machine_test PROPERTIES CXX_STANDARD 20)
         target_link_libraries(recomparch_snes_machine_test PRIVATE retro_mesen)
         if(MSVC_FRONTEND)
             target_compile_options(recomparch_snes_machine_test PRIVATE /EHsc /utf-8)
