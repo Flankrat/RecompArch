@@ -32,6 +32,13 @@ static void cache_empty(void) { ((void (*)(void))((u32)cache_out | 0x20000000))(
 extern u32 late_load(const u32* p);
 __asm__(".text\n.set push\n.set noreorder\n.globl late_load\nlate_load:\nmove $9, $31\nla $10, late_there\nli $2, 5\njalr $10\nlw $2, 0($4)\n"
         "sll $3, $3, 16\nor $2, $3, $8\njr $9\nnop\n.p2align 4\n.globl late_there\nlate_there:\nmove $3, $2\nmove $8, $2\njr $31\nnop\n.set pop\n");
+/* $2 is loaded in the slot of a return, then in the slot of a call, and the first instruction there doesn't name it: compiled code
+ * may let the value land at once, but it must land. p[0] comes back in the lower half, p[1] in the upper; 5 or 6: a value was lost */
+extern u32 late_values(const u32* p);
+__asm__(".text\n.set push\n.set noreorder\n.globl late_values\nlate_values:\nmove $9, $31\nla $10, late_out\nla $11, late_in\njalr $10\nnop\n"
+        "li $8, 0\nmove $12, $2\nli $2, 6\njalr $11\nlw $2, 4($4)\n"
+        "sll $3, $3, 16\nor $2, $3, $12\njr $9\nnop\n.p2align 4\n.globl late_out\nlate_out:\nli $2, 5\njr $31\nlw $2, 0($4)\nnop\n"
+        ".globl late_in\nlate_in:\nli $8, 0\nmove $3, $2\njr $31\nnop\n.set pop\n");
 /* a store while the cache is cut off (Status bit 16) must not reach memory; the function runs from cached memory */
 extern void lost_store(u32* p, u32 v);
 __asm__(".text\n.set push\n.set noreorder\n.globl lost_store\nlost_store:\nmfc0 $8, $12\nlui $9, 1\nmtc0 $9, $12\nnop\nnop\nb 1f\nnop\n1: sw $5, 0($4)\nnop\nmtc0 $8, $12\nnop\nnop\njr $31\nnop\n.set pop\n");
@@ -74,6 +81,7 @@ int main(void)
     /* code made from nothing */
     back[0] = LI(7); back[1] = p4[1]; back[2] = p4[2]; back[3] = 0; cache_empty(); put(RUN(back, 10));
     put(late_load(&word));
+    { static const u32 two[2] = { 0x1234, 0x5678 }; put(late_values(two)); }
     lost_store(&word, 1); cache_empty(); put(word);
     /* an interrupt that a store brings nearer, and one that a store lets through, come at once and not when something else happens */
     interrupts_on(0x20);
