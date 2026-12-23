@@ -104,7 +104,8 @@ def still_there(root):
 
 def leftovers(root):
     """What must not be in the fetched source after the cuts, wherever it stands: [(file, line number, why)].
-    The cut list names places; this looks at the result, so a new pin can't bring something back unseen."""
+    The cut list names places; this looks at the result, so a new pin can't bring back the shapes it knows unseen
+    (a person still reads a new pin: a regular expression can't know every shape)."""
     found = []
     for folder_name in ('Common', 'Core', 'GPU'):
         for path, _folders, names in os.walk(os.path.join(root, folder_name)):
@@ -114,15 +115,64 @@ def leftovers(root):
                 full = os.path.join(path, name)
                 short = os.path.relpath(full, root).replace(os.sep, '/')
                 with open(full, encoding='utf-8', errors='replace') as f:
-                    for number, line in enumerate(f, 1):
-                        for pattern, why in cuts.NEVER:
-                            if re.search(pattern, line):
-                                found.append((short, number, why))
-                        for pattern, needed, why in cuts.OURS_ONLY:      # (lines that must call our own code)
-                            if re.search(pattern, line) and not re.search(needed, line):
-                                found.append((short, number, why))
-                        if re.search(r'\w\.prx\b', line) and short not in cuts.NAMES_A_MODULE and 'flash0:' not in line:
-                            found.append((short, number, 'names a module of the console, and is not in NAMES_A_MODULE'))
+                    lines = f.read().split('\n')
+                for number, line in enumerate(lines, 1):
+                    for pattern, why in cuts.NEVER:
+                        if re.search(pattern, line):
+                            found.append((short, number, why))
+                    if re.search(r'\w\.prx\b', line) and short not in cuts.NAMES_A_MODULE and 'flash0:' not in line:
+                        found.append((short, number, 'names a module of the console, and is not in NAMES_A_MODULE'))
+                found += bitrate_findings(short, lines)
+    return found
+
+
+def _code(line):
+    """A line without its // comment."""
+    return line.split('//', 1)[0]
+
+
+def _formula(line):
+    size, arithmetic = cuts.FORMULA
+    code = _code(line)
+    return re.search(size, code) and re.search(arithmetic, code)
+
+
+def bitrate_findings(short, lines):
+    """Places in one fetched file where a bit rate is worked out by anything but our recomp_atrac_bitrate (the shapes in
+    ppsspp_cuts: a bit-rate function's body, a rate from the frame size, a formula going on to the next line, arithmetic
+    with 44,100 in the ATRAC files, the OMA sample-rate table outside its one reader). [(file, line number, why)]"""
+    found = []
+    table, table_file, table_most = cuts.SAMPLE_RATE_TABLE
+    table_lines = [n for n, line in enumerate(lines, 1) if re.search(table, _code(line))]
+    if table_lines and (short != table_file or len(table_lines) > table_most):
+        found += [(short, n, 'the OMA sample-rate table used outside its one reader') for n in table_lines]
+    for number, line in enumerate(lines, 1):
+        code = _code(line)
+        if re.search(cuts.OURS, code):
+            continue
+        oma = short == table_file and re.search(table, code)       # (the OMA reader's own two lines)
+        if re.search(cuts.RATE_FROM_FRAME, code) and not oma:
+            found.append((short, number, 'a rate worked out from the frame size, not by our own function'))
+        elif re.search(cuts.RATE_CONTINUED, code.rstrip()) and not oma:
+            found.append((short, number, 'a bit rate whose formula goes on to the next line'))
+        if re.search(cuts.ATRAC_FILES, short) and all(re.search(p, code) for p in cuts.RATE_CONSTANT) and not oma:
+            found.append((short, number, 'arithmetic with 44100 in an ATRAC file (a rate under another name?)'))
+        if re.search(cuts.BITRATE_FUNCTION, code.rstrip()):
+            # the body: from this line's '{' (or the next line, if it starts with '{') until the braces close
+            start = number - 1
+            if '{' not in code:
+                following = next((i for i in range(number, min(number + 3, len(lines))) if lines[i].strip()), None)
+                if following is None or not lines[following].lstrip().startswith('{'):
+                    continue                                     # (a declaration or a call, not a definition)
+            depth, body = 0, []
+            for i in range(start, min(start + 80, len(lines))):
+                body.append(lines[i])
+                depth += _code(lines[i]).count('{') - _code(lines[i]).count('}')
+                if depth <= 0 and '{' in ''.join(map(_code, body)):
+                    break
+            inner = body[1:] if '{' in code else body
+            if not any(re.search(cuts.OURS, _code(b)) for b in body) and any(_formula(b) for b in [code[code.find('{') + 1:] if '{' in code else ''] + inner):
+                found.append((short, number, 'a bit-rate function that works it out itself'))
     return found
 
 

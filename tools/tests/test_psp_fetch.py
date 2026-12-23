@@ -91,15 +91,36 @@ class Result(unittest.TestCase):
                 self.assertEqual([(where, line) for where, line, _why in found][:1], [(name, 2)], text)
 
     def test_only_our_bit_rate(self):
-        """PPSSPP's ATRAC bit-rate formula can't come back: a bit-rate function or a rate worked out from the frame size
-        must call ours (the made-up lines below are deliberately not PPSSPP's)."""
-        for text in ('\tint Bitrate() const { return 7; }', '\tint BitRate() const {', '\ttrack_.bitrate = bytesPerFrame + 1;',
-                     '\tbitrate_ *= sampleSize;', '\tint bitRate = BytesPerFrame;'):
-            self.assertEqual([line for _, line, _ in self.look('Core/Util/AtracTrack.h', text)], [2], text)
-        for text in ('\tint Bitrate() const { return recomp_atrac_bitrate(codecType, bytesPerFrame); }     // RecompArch',
-                     '\ttrack_.bitrate = recomp_atrac_bitrate(codecType, track_.bytesPerFrame);', '\ttrack->bitrate = avgBytesPerSec * 8;',
-                     '\tif (bitrate == bytesPerFrame) {'):
+        """PPSSPP's ATRAC bit-rate formula in the shapes we know can't come back: a bit-rate function that works it out,
+        a rate from the frame size, a formula going on, arithmetic with 44100 in an ATRAC file, the OMA table elsewhere.
+        The made-up lines below are deliberately not PPSSPP's."""
+        caught = {   # text -> the line (counted from 1; line 1 is 'int fine;') that must be named
+            '\tint Bitrate() const { return 7 * 1000; }': 2,
+            '\tint BitRate() const {\n\t\treturn sampleSize * 3;\n\t}': 2,
+            '\tint Bitrate() const\n\t{\n\t\treturn bytesPerFrame / 2;\n\t}': 2,                 # (brace on the next line)
+            '\tint GetBitrate(int bpf) const {\n\t\treturn bpf * 8 * 1234;\n\t}': 2,            # (with parameters)
+            '\tint Bitrate() const override {\n\t\treturn track_.bytesPerFrame * 5;\n\t}': 2,    # (override)
+            '\ttrack_.bitrate = bytesPerFrame + 1;': 2,
+            '\tbitrate_ *= sampleSize;': 2,
+            '\tint bitRate = BytesPerFrame;': 2,
+            '\tint rate = bytesPerFrame * 3;': 2,                                              # (a local variable)
+            '\ttrack_.bitrate = (codec\n\t\t* 3) / 7;': 2,                                    # (goes on to the next line)
+            '\tstatic int KbpsOf(int n) { return n * 8 * 44100 / 1000; }': 2,                  # (a helper with another name)
+            '\tu32 r = at3SampleRates[i] * n;': 2,                                             # (the OMA table elsewhere)
+        }
+        for text, line in caught.items():
+            self.assertIn(line, [n for _, n, _ in self.look('Core/HLE/AtracCtx.cpp', text)], text)
+        allowed = ('\tint Bitrate() const { return recomp_atrac_bitrate(codecType, bytesPerFrame); }     // RecompArch',
+                   '\tint Bitrate() const override {\n\t\treturn track_.Bitrate();\n\t}',      # (AtracCtx.h's pass-through)
+                   '\ttrack_.bitrate = recomp_atrac_bitrate(codecType, track_.bytesPerFrame);', '\ttrack->bitrate = avgBytesPerSec * 8;',
+                   '\tif (bitrate == bytesPerFrame) {', '\tint Bitrate() const;', '\tx = Bitrate(a, b);',
+                   'static u32 sceAtracGetBitrate(int atracID, u32 outBitrateAddr) {\n\tint bitrate = atrac->Bitrate();\n\treturn 0;\n}')
+        for text in allowed:
             self.assertEqual(self.look('Core/HLE/AtracCtx.cpp', text), [], text)
+        # the OMA reader: the table and two uses in AtracTrack.cpp only
+        oma = '\tconst u32 at3SampleRates[3] = { 1, 2, 3 };\n\ttrack->bitrate = at3SampleRates[k] * track->bytesPerFrame;\n\tb = at3SampleRates[k];'
+        self.assertEqual(self.look('Core/Util/AtracTrack.cpp', oma), [])
+        self.assertTrue(self.look('Core/Util/AtracTrack.cpp', oma + '\n\tc = at3SampleRates[k];'))
 
     def test_what_may_stay(self):
         self.assertEqual(self.look('Core/HLE/sceGe.cpp', '// breaks the gpu/signals/suspend.prx test'), [])

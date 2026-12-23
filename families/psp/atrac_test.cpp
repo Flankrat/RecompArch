@@ -7,6 +7,8 @@
 // Exit codes: 0 = decoded, 2 = the file was refused (a refusal is a pass for damaged files), 1 = usage/read error.
 #include <cstdio>
 #include <cstdlib>
+#include <cstring>
+#include <algorithm>
 #include <string>
 #include <vector>
 #include "Common/Log.h"     // (AtracBase.h uses PPSSPP's assert macros without including them itself)
@@ -25,17 +27,35 @@ int main(int argc, char **argv) {
 	std::vector<u8> file;
 	u8 chunk[65536];
 	size_t n;
-	while ((n = fread(chunk, 1, sizeof(chunk), f)) > 0 && file.size() < (64u << 20))
+	while ((n = fread(chunk, 1, sizeof(chunk), f)) > 0 && file.size() <= (64u << 20))
 		file.insert(file.end(), chunk, chunk + n);
 	fclose(f);
-
-	// what the header says
-	Track track;
-	std::string error;
-	if (AnalyzeAtracTrack(file.data(), (u32)file.size(), &track, &error) < 0) {
-		printf("refused: %s\n", error.c_str());
+	if (file.size() > (64u << 20)) {
+		printf("refused: over 64 MB\n");
 		return 2;
 	}
+
+	// A game hands sceAtrac a buffer that may hold only the start of the file, and AnalyzeAtracTrack may read as far as the
+	// RIFF header says the file goes (in a game those reads stay inside the console's memory). So, like a game's buffer, ours
+	// is as large as the header claims (at most 64 MB), with zeros after the bytes that were read.
+	const u32 readBytes = (u32)file.size();
+	if (file.size() >= 8 && memcmp(file.data(), "RIFF", 4) == 0) {
+		u32 claimed;
+		memcpy(&claimed, file.data() + 4, 4);
+		const size_t room = std::min<size_t>((size_t)claimed + 8, 64u << 20);
+		if (room > file.size())
+			file.resize(room, 0);
+	}
+
+	// what the header says; a refusal prints PPSSPP's error number, so a test can tell why
+	Track track;
+	std::string error;
+	const int result = AnalyzeAtracTrack(file.data(), readBytes, &track, &error);
+	if (result < 0) {
+		printf("refused: %08x %s\n", (unsigned)result, error.c_str());
+		return 2;
+	}
+	file.resize(readBytes);     // (only the bytes that were read are decoded)
 	if (track.bytesPerFrame == 0 || track.channels < 1 || track.channels > 2 || track.dataByteOffset < 0 || (size_t)track.dataByteOffset > file.size()) {
 		printf("refused: header values out of range\n");
 		return 2;
@@ -65,7 +85,7 @@ int main(int argc, char **argv) {
 		return 1;
 	std::vector<int16_t> pcm(2048 * 2);
 	int frames = 0, bad = 0;
-	long long samples = 0;
+	long long samples = 0, bytes = 0;
 	for (size_t at = track.dataByteOffset; at + track.bytesPerFrame <= file.size(); at += track.bytesPerFrame) {
 		int consumed = 0, got = 0;
 		if (!decoder->Decode(file.data() + at, track.bytesPerFrame, &consumed, 2, pcm.data(), &got) || got < 0 || got > 2048) {
@@ -74,10 +94,11 @@ int main(int argc, char **argv) {
 		}
 		fwrite(pcm.data(), 4, got, out);
 		samples += got;
+		bytes += consumed;     // (what the decoder says it used)
 		frames++;
 	}
 	fclose(out);
 	delete decoder;
-	printf("frames %d, bad frames %d, samples %lld\n", frames, bad, samples);
+	printf("frames %d, bad frames %d, samples %lld, bytes used %lld\n", frames, bad, samples, bytes);
 	return 0;
 }

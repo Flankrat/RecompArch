@@ -8,7 +8,7 @@
 #pragma once
 
 // codecType: PSPSDK's numbers (pspaudiocodec.h, BSD): 0x1000 = ATRAC3+, 0x1001 = ATRAC3
-inline int recomp_atrac_bitrate(int codecType, int bytesPerFrame) {
+constexpr int recomp_atrac_bitrate(int codecType, int bytesPerFrame) {
 	if (bytesPerFrame <= 0)
 		return 0;
 	const long long samplesPerFrame = codecType == 0x1000 ? 2048 : 1024;
@@ -16,3 +16,11 @@ inline int recomp_atrac_bitrate(int codecType, int bytesPerFrame) {
 	// (bitsPerSecond / samplesPerFrame / 1000, rounded half up)
 	return (int)((bitsPerSecond + samplesPerFrame * 500) / (samplesPerFrame * 1000));
 }
+
+// The rates the usual frame sizes give (ATRAC3 LP2 / LP4-105 / LP4-66, ATRAC3+ 2048 bytes); checked when compiled, so a
+// change to the formula or its rounding can't go unnoticed (without rounding, 353 would be 352 and 105 would be 104).
+static_assert(recomp_atrac_bitrate(0x1001, 384) == 132, "ATRAC3 LP2");
+static_assert(recomp_atrac_bitrate(0x1001, 304) == 105, "ATRAC3 105 kbit/s");
+static_assert(recomp_atrac_bitrate(0x1001, 192) == 66, "ATRAC3 LP4");
+static_assert(recomp_atrac_bitrate(0x1000, 2048) == 353, "ATRAC3+ 2048 bytes per frame");
+static_assert(recomp_atrac_bitrate(0x1001, 0) == 0 && recomp_atrac_bitrate(0x1000, -1) == 0, "no frame size, no rate");

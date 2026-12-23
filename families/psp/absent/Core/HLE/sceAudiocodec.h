@@ -17,9 +17,14 @@ static_assert(sizeof(SceAudiocodecCodec) == 128, "the ATRAC context gives the co
 // Whether an ATRAC3 stream set up without a file header (sceAtracLowLevelInitDecoder) uses joint stereo. Ours,
 // from public ATRAC3 facts: the two 132 kbit/s-and-up modes code both channels apart (192 bytes and more per
 // channel and frame), the lower-rate stereo modes code them jointly. NOT verified on a PSP.
-inline bool IsAtrac3StreamJointStereo(int codecType, int bytesPerFrame, int channels) {
+constexpr bool IsAtrac3StreamJointStereo(int codecType, int bytesPerFrame, int channels) {
 	return codecType == PSP_CODEC_AT3 && channels == 2 && bytesPerFrame < 384;
 }
+// The stereo frame sizes in use: 384 (132 kbit/s, channels apart), 304 (105 kbit/s) and 192 (66 kbit/s, both joint).
+// Checked when compiled: tools/psp/atrac_compare.sh only has test files of 384 and 192 bytes, none of 304.
+static_assert(!IsAtrac3StreamJointStereo(PSP_CODEC_AT3, 384, 2) && IsAtrac3StreamJointStereo(PSP_CODEC_AT3, 304, 2) &&
+	IsAtrac3StreamJointStereo(PSP_CODEC_AT3, 192, 2), "ATRAC3 joint stereo below 384 bytes per frame");
+static_assert(!IsAtrac3StreamJointStereo(PSP_CODEC_AT3, 192, 1) && !IsAtrac3StreamJointStereo(PSP_CODEC_AT3PLUS, 192, 2), "mono / ATRAC3+: never");
 inline void __AudioCodecInit() {}
 inline void __AudioCodecShutdown() {}
 inline void Register_sceAudiocodec() {}
