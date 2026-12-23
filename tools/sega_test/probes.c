@@ -686,6 +686,39 @@ static void damaged_states(const unsigned char* game, unsigned size)
     free(state);
 }
 
+/* The way most games start: a small program keeps the Z80 busy, then the 68000 puts the real one in its place and
+ * starts it anew. Both are told of, each once, or the next build wouldn't have the second. */
+static uint32_t told, told_at;
+static void tell(void* user, int z80, uint32_t address)
+{
+    (void)user;
+    if (z80)
+        told++, told_at = address;
+}
+static void sound_programs_are_noted(void)
+{
+    uint32_t first;
+    new_game("JUE");
+    take_z80_bus();
+    put8(0xA00000, 0x18), put8(0xA00001, 0xFE); /* jr to itself */
+    put16(0xA11200, 0), wait_loops(50), put16(0xA11100, 0), put16(0xA11200, 0x100);
+    wait_loops(60000);
+    put16(0xA11100, 0x100), put16(0xA11200, 0), wait_loops(50), put16(0xA11200, 0x100); /* as games do */
+    put8(0xA00000, 0x00), put8(0xA00001, 0x3C), put8(0xA00002, 0x18), put8(0xA00003, 0xFD); /* nop; inc a; jr back */
+    put16(0xA11200, 0), wait_loops(50), put16(0xA11100, 0), put16(0xA11200, 0x100);
+    if (!begin(0))
+        return;
+    told = 0, told_at = 1;
+    sega_cpu_on_missed(tell, NULL);
+    run(2);
+    first = told;
+    run(20);
+    sega_cpu_on_missed(NULL, NULL);
+    snprintf(line, sizeof(line), "a sound program is told of (%u), and the one loaded after it (%u in all)", first, told);
+    check(first == 1 && told == 2 && !told_at, line);
+    sega_close();
+}
+
 /* own_z80 (make_code.py). The 68000 takes the bus now and then, copies its ten bytes of results, and at
  * the 100th time changes two of its instructions: ld a,n becomes ld b,n, and in the interrupt's answer, which
  * runs recompiled until then, inc a becomes dec a. */
@@ -794,5 +827,6 @@ int sega_test_probes(const unsigned char* game, unsigned size)
     other_kind_of_console();
     printf("a Z80 program of its own\n");
     z80_program();
+    sound_programs_are_noted();
     return failures;
 }

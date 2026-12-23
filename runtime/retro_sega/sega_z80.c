@@ -326,6 +326,9 @@ void z80_clear_reset(z80_context* x, uint32_t cycle)
         c->pc = x->pc = 0;
         x->ahead = NOTHING_AHEAD;
         x->reset = 0;
+        /* A program starts, often a new one: many games run a few instructions that only clear the chip and then wait
+         * in a loop until the sound program is loaded. Not compiled either, it has to be told of all the same. */
+        x->in_missed = 0;
         if (x->busreq)
             x->busack = 1;
         look_for_changes(x);
