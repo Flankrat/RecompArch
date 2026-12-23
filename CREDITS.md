@@ -498,7 +498,8 @@ isn't part of the repository.
 ### Motorola 68000 (in development, `tools/m68k/`, `runtime/m68k/`)
 
 The 68000 front end (for the Genesis / Mega Drive and the Saturn's sound processor) is written for RecompArch,
-except for the two functions named below. Not in a release yet: only `recomparch_m68k_test` and `recomparch_sega_test` use it. What an instruction does follows Motorola's
+except for the two functions named below. Not in a release yet: the hub's
+Genesis (`core_md`), `recomparch_m68k_test` and `recomparch_sega_test` use it. What an instruction does follows Motorola's
 *M68000 Family Programmer's Reference Manual*; the order and time of its bus accesses, and what an address error
 leaves behind, were worked out and checked with
 [SingleStepTests/m68000](https://github.com/SingleStepTests/m68000) (MIT), whose data was made with
@@ -546,8 +547,8 @@ against [QEMU](https://www.qemu.org/)'s SH-4. None of their code is in the repos
 
 ### Zilog Z80 (in development, `tools/z80/`, `tools/cpu8/`, `runtime/z80/`)
 
-Written for RecompArch like the 68000 (for the Genesis / Mega Drive's sound, Master System and Game Gear); only
-`recomparch_z80_test` and `recomparch_sega_test` use it yet. The behaviour Zilog's manual leaves out (the WZ and Q registers, undocumented
+Written for RecompArch like the 68000 (for the Genesis / Mega Drive's sound, Master System and Game Gear); the hub's
+Genesis, `recomparch_z80_test` and `recomparch_sega_test` use it, not in a release yet. The behaviour Zilog's manual leaves out (the WZ and Q registers, undocumented
 instructions, flags of block instructions) was found out by the emulation community over many years; the code for it is
 written from memory of those published rules. One piece follows a known implementation closely and is marked as derived:
 the flags of INIR and its kin while they repeat (`z80_block_again` in `runtime/z80/z80_ops.h`), from
@@ -582,14 +583,15 @@ processors aren't used, and its two files with data out of the console (the soun
 `runtime/snes/smooth4.c` and `runtime/snes/snes_boot.c`, written for RecompArch. When the 65816 goes on after WAI follows bsnes and MesenCE. So do the pointers
 of its (d,X) in emulation, and the read its two-cycle instructions make before an interrupt.
 
-### Sega Genesis / Mega Drive (in development, `runtime/retro_sega/`, `tools/sega_test/`)
+### Sega Genesis / Mega Drive (in development, `runtime/retro_sega/`, `tools/genesis/`, `tools/sega_test/`)
 
 The console is **[BlastEm](https://www.retrodev.com/blastem/)** by Michael Pavone and contributors (GPL-3.0-or-later): its
 picture and sound chips, bus, controllers and cartridge hardware, and its list of cartridges with unusual hardware. None of
 its files is in this repository: `cmake/blastem.cmake` downloads the ones it lists, unchanged, from commit
 b910633a2564a167939891c1c66b8b8de0c6f22f of [libretro's mirror](https://github.com/libretro/blastem). BlastEm's own
-processors aren't used; RecompArch's 68000 and Z80 take their place. Only `recomparch_sega_test` uses it yet, with a test program
-written for RecompArch; it isn't in a release.
+processors aren't used; RecompArch's 68000 and Z80 take their place. RecompArch itself (the hub's Genesis games, not in
+the Android app), `recomparch_sega_test` and `recomparch_md_family_test` are linked with it; no release has it yet. BlastEm's licence
+text comes with the program in `licenses/`. The test programs were written for RecompArch.
 
 | RecompArch | From BlastEm | How |
 |---|---|---|
@@ -631,6 +633,9 @@ result of zero sets the flags and where a bit search stops
 GPL-2.0-or-later), the same search and the time bit strings take ([MAME](https://www.mamedev.org/)'s V810 by Tomasz Slanina
 and Angelo Salese, BSD-3-Clause, which quotes NEC's tables). That an overflowing float result keeps its exponent less 192
 follows Mednafen too. The finished front end was compared with both, instruction by instruction, outside the repository.
+The clocks (instruction fetch and the instruction cache, a jump into a word's second half, loads and stores by size and by what
+came before, system registers and floats) follow Beetle VB 3d8052c's V810 (David Tucker, Mednafen; GPL-2.0-or-later,
+`mednafen/hw_cpu/v810/v810_oploop.inc` and `v810_cpu.cpp`): the numbers and rules only, written anew, no code taken.
 
 ### Virtual Boy (in development, `runtime/retro_vb/`, `tools/vb_test/`)
 
