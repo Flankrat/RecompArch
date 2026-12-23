@@ -7,6 +7,7 @@
 #include "nds_family.h"
 #include "nds_console.h"
 #include "nds_platform.h"
+#include "nds_settings.h"
 
 #include <atomic>
 #include <chrono>
@@ -67,6 +68,7 @@ bool WriteFile(fs::path p, const std::vector<uint8_t>& data)
     }
     fs::path tmp = p;
     tmp += ".new";
+    fs::remove(tmp, ec);   // (left over, or a link that leads elsewhere)
     bool written;
     {
         std::ofstream f(tmp, std::ios::binary | std::ios::trunc);
@@ -76,6 +78,39 @@ bool WriteFile(fs::path p, const std::vector<uint8_t>& data)
     if (written) fs::rename(tmp, p, ec);   // (replaces the old one)
     if (written && !ec) return true;
     fs::remove(tmp, ec);                   // (half a file would only take the last free space)
+    return false;
+}
+
+// The file as it is, kept beside it under today's date and time: ZRAE.sav.2026-12-22_23-41-05. Once: when
+// such a copy with these contents exists already, that one will do
+bool KeepCopy(const fs::path& of, const std::vector<uint8_t>& data, fs::path& copy)
+{
+    std::error_code ec;
+    const std::string start = ToUtf8(of.filename()) + ".";
+    std::vector<uint8_t> old;
+    for (fs::directory_iterator it(of.parent_path(), ec), end; !ec && it != end; it.increment(ec))
+    {
+        const std::string name = ToUtf8(it->path().filename());
+        if (name.size() <= start.size() || name.compare(0, start.size(), start) != 0 || name[start.size()] < '0' || name[start.size()] > '9') continue;
+        std::error_code sizeError;
+        if (it->file_size(sizeError) == data.size() && !sizeError && ReadFile(it->path(), old) && old == data) return copy = it->path(), true;
+    }
+    const std::time_t now = std::time(nullptr);
+    std::tm t{};
+#ifdef _WIN32
+    localtime_s(&t, &now);
+#else
+    localtime_r(&now, &t);
+#endif
+    char when[32];
+    std::strftime(when, sizeof(when), "%Y-%m-%d_%H-%M-%S", &t);
+    for (int n = 1; n < 100; n++)
+    {
+        copy = of;
+        copy += "." + (n == 1 ? std::string(when) : std::string(when) + "_" + std::to_string(n));
+        const bool there = fs::exists(fs::symlink_status(copy, ec));
+        if (!there) return WriteFile(copy, data);
+    }
     return false;
 }
 
@@ -121,13 +156,16 @@ struct Game
 {
     const RaHost* host = nullptr;
     std::unique_ptr<NdsConsole> console;
-    fs::path saveFile;
-    std::vector<uint8_t> firstSave;   // what was in it at the start, until KeepFirst() has seen to it
+    fs::path saveFile, notesFile;       // ZRAE.sav, and ZRAE.sav.notes: what nds_save.h's Notes() is about
+    std::vector<uint8_t> loadedSave;    // what saveFile held when it was last read or written
+    std::vector<uint8_t> ownSave;       // what RecompArch last wrote to saveFile; empty: what is there isn't known to be its own
+    std::vector<uint8_t> startNotes;    // notesFile at the start, until a change of kind has had it copied
+    int kindChanges = 0, restarts = 0;
 
     std::mutex lock;   // the console: held while a picture is made
     std::condition_variable wake;
     std::atomic<bool> paused{ false }, stopping{ false }, resetWanted{ false }, running{ false };
-    bool finished = false, saveFailed = false, saveUnknown = false, stoppedSaid = false;
+    bool finished = false, saveFailed = false, saveUnknown = false, saveLost = false, toldUnknown = false, toldLost = false, stoppedSaid = false;
     uint64_t savedMark = 0, seenMark = 0, stopAfter = 0;
     uint32_t quiet = 0;
     bool fast = false;
@@ -141,55 +179,95 @@ struct Game
         if (host->notice) host->notice(host, RA_NOTICE_WARNING, "Nintendo DS", text.c_str());
     }
 
-    // The save as it was before RecompArch first wrote to it, once: it may come from elsewhere
-    bool KeepFirst()
+    // False: a copy that is due couldn't be made, or the save couldn't be written; then what is there is untouched
+    bool WriteBoth()
     {
-        if (firstSave.empty()) return true;
-        fs::path copy = saveFile;
-        copy += ".first";
+        std::vector<uint8_t> data = console->Save(), disk, notes;
         std::error_code ec;
-        if (!fs::exists(copy, ec) && (ec || !WriteFile(copy, firstSave))) return false;
-        firstSave.clear();
-        return true;
+        fs::path copy;
+        const bool there = fs::exists(saveFile, ec);
+        if (ec || (there && !ReadFile(saveFile, disk))) return false;
+        const bool newKind = kindChanges != console->SaveKindChanges();
+        if (newKind && !startNotes.empty() && !KeepCopy(notesFile, startNotes, copy)) return false;
+        if (newKind) startNotes.clear();
+        if (!data.empty() && data != disk)
+        {
+            // Not RecompArch's own (brought from elsewhere, or changed by something else while the game runs),
+            // or its own from when it took the save memory for another kind: kept
+            if (!disk.empty() && (newKind || disk != ownSave))
+            {
+                if (!KeepCopy(saveFile, disk, copy)) return false;
+                Log(RA_LOG_INFO, "the save that was there is kept as " + ToUtf8(copy.filename()));
+                if (!newKind && !loadedSave.empty() && disk != loadedSave)
+                    Notice("Something else changed this game's save while it was played. That save is kept as " + ToUtf8(copy.filename()) + ".");
+            }
+            if (!WriteFile(saveFile, data)) return false;
+            disk = ownSave = loadedSave = std::move(data);
+        }
+        kindChanges = console->SaveKindChanges();
+        // (after the save, and it says which save it belongs to: a crash in between costs the notes, not the save)
+        notes = console->SaveNotes(disk);
+        saveLost = notes.empty();
+        return saveLost || WriteFile(notesFile, notes);
     }
     void WriteSave()
     {
-        const std::vector<uint8_t> data = console->Save();
         const uint64_t mark = console->SaveMark();
-        if (data.empty() || saveFile.empty()) return;
-        if (!console->SaveKnown())
+        const bool known = console->SaveKnown();
+        if (saveFile.empty()) return;
+        if (!WriteBoth())
         {
-            if (!saveUnknown) Log(RA_LOG_WARN, "how this game's save memory works isn't clear yet: nothing is written to " + ToUtf8(saveFile));
-            if (!saveUnknown) Notice("RecompArch can't tell yet how this game saves. Until it can, what you save is lost when you close the game. An older save stays as it is.");
-            saveUnknown = true;
+            if (!saveFailed)   // (said once, tried again with the next change and at the end)
+            {
+                Log(RA_LOG_ERROR, "the save couldn't be written to " + ToUtf8(saveFile));
+                Notice("The game's save couldn't be written. Is the disk full or the folder read-only?");
+            }
+            saveFailed = true;
             return;
         }
-        if (KeepFirst() && WriteFile(saveFile, data))
+        savedMark = mark;
+        saveFailed = false;
+        if (known && saveUnknown)
         {
-            if (saveUnknown) Notice("The game's save is recognised now and has been written.");
-            savedMark = mark;
-            saveFailed = saveUnknown = false;
-            return;
+            Log(RA_LOG_INFO, "how this game's save memory works is clear now: the save is written");
+            if (toldUnknown) Notice("The game's save is recognised now and has been written.");
         }
-        if (!saveFailed)   // (said once, tried again with the next change and at the end)
+        else if (!known && !saveUnknown)
         {
-            Log(RA_LOG_ERROR, "the save couldn't be written to " + ToUtf8(saveFile));
-            Notice("The game's save couldn't be written. Is the disk full or the folder read-only?");
+            Log(RA_LOG_WARN, "how this game's save memory works isn't clear yet: what it saves is kept in " + ToUtf8(notesFile.filename()));
+            // (a new game: a matter of a few saves, and nothing is there that could look wrong)
+            if (!console->Save().empty()) SayUnknown();
         }
-        saveFailed = true;
+        saveUnknown = !known;
+        if (known || !saveLost || toldLost) return;
+        toldLost = true;
+        Notice("The game saves more than RecompArch can keep without knowing its save memory. Choose it in the game's settings: System, Save memory.");
+    }
+    void SayUnknown()
+    {
+        if (toldUnknown) return;
+        toldUnknown = true;
+        Notice("RecompArch can't tell yet which save memory this game has. The save file stays as it is, and new progress is kept beside it. If the game doesn't find its save, choose the kind in its settings: System, Save memory.");
     }
     void WatchSave()
     {
+        if (console->SaveRestarts() != restarts)
+        {
+            restarts = console->SaveRestarts();
+            Log(RA_LOG_INFO, "the save belongs to another kind of save memory than it seemed: console switched off and on");
+            Notice("The game's save is of another kind than it seemed. The game starts again, so that it can read it.");
+        }
         const uint64_t mark = console->SaveMark();
         quiet = mark == seenMark ? quiet + 1 : 0;
         seenMark = mark;
-        if (mark != savedMark && (quiet == kSaveQuietPictures || (saveUnknown && quiet > kSaveQuietPictures && console->SaveKnown()))) WriteSave();
+        if (mark != savedMark && quiet == kSaveQuietPictures) WriteSave();
+        else if (saveUnknown && quiet > kSaveQuietPictures && console->SaveKnown()) WriteSave();   // (the game has only read since)
     }
     void Finish()   // (with the lock)
     {
         if (finished) return;
         finished = true;
-        if (console->SaveMark() != savedMark) WriteSave();
+        if (console->SaveMark() != savedMark || (saveUnknown && console->SaveKnown())) WriteSave();
     }
 
     NdsConsole::Input ReadInput() const
@@ -315,6 +393,7 @@ RaGame* Open(const RaHost* host, const RaGameInfo* info, char* err, size_t errSi
     {
         const std::string id = info->game_id && *info->game_id ? info->game_id : "game";
         g->saveFile = FromUtf8(folder) / FromUtf8((id + ".sav").c_str());
+        g->notesFile = FromUtf8(folder) / FromUtf8((id + ".sav.notes").c_str());
     }
     std::error_code ec;
     std::vector<uint8_t> save;
@@ -325,15 +404,31 @@ RaGame* Open(const RaHost* host, const RaGameInfo* info, char* err, size_t errSi
     {
         // (an unreadable save would be replaced by an empty one the first time the game saves)
         if (!ReadFile(g->saveFile, save)) return fail("The game's save can't be read: " + ToUtf8(g->saveFile));
+        g->loadedSave = save;
         if (save.empty()) return fail("The game's save is empty (0 bytes). To start without a save, remove this file: " + ToUtf8(g->saveFile));
-        g->firstSave = save;
     }
+    // (without the notes, or with damaged ones, the save alone says what kind it is)
+    if (!g->notesFile.empty() && fs::exists(g->notesFile, ec) && !ReadFile(g->notesFile, g->startNotes)) g->startNotes.clear();
+    const size_t saveSize = NdsSetting_SaveSize(host);
     s_logHost = host;
     NdsPlatform_SetLog(HardwareLog);
     std::string error;
-    g->console = NdsConsole::Open(rom, save, Now(), error);
+    g->console = NdsConsole::Open(rom, save, Now(), error, g->startNotes, saveSize);
     if (!g->console) return fail(error);
+    const NdsConsole::Notes notes = g->console->NotesTaken();
+    if (notes == NdsConsole::Notes::UsedAndKnown) g->ownSave = save;
+    if (notes == NdsConsole::Notes::None && !g->startNotes.empty())
+    {
+        // (the save was replaced since, or the player has chosen another kind; what a game saved may be in there alone)
+        fs::path copy;
+        if (!KeepCopy(g->notesFile, g->startNotes, copy)) return fail("The notes about the game's save can't be copied: " + ToUtf8(g->notesFile) + ". Is the disk full or the folder read-only?");
+        g->Log(RA_LOG_INFO, "notes about another save are kept as " + ToUtf8(copy.filename()));
+        g->startNotes.clear();
+    }
     g->savedMark = g->seenMark = g->console->SaveMark();
+    if (const std::vector<uint8_t> now = g->console->Save(); g->console->SaveKnown() && !now.empty() && now != save) g->savedMark--;   // (known only now: written soon)
+    g->saveUnknown = !g->console->SaveKnown();
+    if (g->saveUnknown) g->SayUnknown();
     if (!save.empty()) g->Log(RA_LOG_INFO, "save loaded: " + ToUtf8(g->saveFile.filename()) + " (" + std::to_string(save.size()) + " bytes)");
     g->Log(RA_LOG_INFO, "processors: interpreted");
     if (const char* v = std::getenv("RECOMP_NDS_PICTURES")) g->stopAfter = std::strtoull(v, nullptr, 10);   // tests
@@ -388,6 +483,8 @@ constexpr RaFamily MakeFamily()
     f.start = Start;
     f.pause = Pause;
     f.state = State;
+    f.settings = kNdsSettings;
+    f.setting_count = (uint32_t)std::size(kNdsSettings);
     f.reset = Reset;
     f.stop = Stop;
     return f;

@@ -76,7 +76,7 @@ static_assert(alignof(Hardware) <= alignof(std::max_align_t));
 class Console final : public NdsConsole, private NdsPlatformEvents
 {
 public:
-    Console(const std::vector<uint8_t>& rom, const std::vector<uint8_t>& save, const Clock& clock) : m_clock(clock), m_picture(kWidth * kHeight)
+    Console(const std::vector<uint8_t>& rom, const std::vector<uint8_t>& save, const Clock& clock, const std::vector<uint8_t>& saveNotes, size_t saveSize) : m_clock(clock), m_picture(kWidth * kHeight)
     {
         melonDS::NDSArgs args;
         args.JIT = std::nullopt;
@@ -97,6 +97,7 @@ public:
             cart.SRAMLength = (melonDS::u32)save.size();
         }
         m_cart = melonDS::NDSCart::ParseROM(rom.data(), (melonDS::u32)rom.size(), static_cast<NdsPlatformEvents*>(this), std::move(cart));
+        if (auto* retail = dynamic_cast<melonDS::NDSCart::CartRetail*>(m_cart.get())) retail->Chip = NdsSaveChip(save, saveNotes, saveSize);
     }
 
     bool Start()
@@ -115,12 +116,17 @@ public:
         if (in.touching) m_nds->TouchScreen((melonDS::u16)std::clamp(in.touchX, 0, kWidth - 1), (melonDS::u16)std::clamp(in.touchY, 0, kScreenHeight - 1));
         else m_nds->ReleaseScreen();
         m_nds->RunFrame();
-        if (NdsSaveChip* chip = Chip(); chip && chip->WantsRestart())
+        if (NdsSaveChip* chip = Chip())
         {
-            // the save there is belongs to another kind of memory than its size says: the game has read it wrongly
-            chip->Restarted();
-            Reset();
-            return;
+            if (chip->Changes() != m_kindChanges) m_kindChanges = chip->Changes(), m_saveMark++;   // (the save file changes with it)
+            if (chip->WantsRestart())
+            {
+                // the save there is belongs to another kind of memory than it seemed: the game has read it wrongly
+                chip->Restarted();
+                m_restarts++;
+                Reset();
+                return;
+            }
         }
         void *upper = nullptr, *lower = nullptr;
         if (m_nds->GPU.GetFramebuffers(&upper, &lower) && upper && lower)
@@ -154,13 +160,25 @@ public:
     std::vector<uint8_t> Save() const override
     {
         const NdsSaveChip* chip = Chip();
-        return chip ? chip->File() : std::vector<uint8_t>();
+        return chip && (chip->Sure() || !chip->New()) ? chip->File() : std::vector<uint8_t>();
     }
     bool SaveKnown() const override
     {
         const NdsSaveChip* chip = Chip();
         return !chip || !chip->Written() || chip->Sure();
     }
+    std::vector<uint8_t> SaveNotes(const std::vector<uint8_t>& saveFile) const override
+    {
+        const NdsSaveChip* chip = Chip();
+        return chip ? chip->Notes(saveFile) : std::vector<uint8_t>();
+    }
+    Notes NotesTaken() const override
+    {
+        const NdsSaveChip* chip = Chip();
+        return !chip || !chip->NotesUsed() ? Notes::None : chip->NotesKnew() ? Notes::UsedAndKnown : Notes::Used;
+    }
+    int SaveKindChanges() const override { return m_kindChanges; }
+    int SaveRestarts() const override { return m_restarts; }
 
     uint32_t MemoryWord(uint32_t address) const override
     {
@@ -202,18 +220,20 @@ private:
     std::unique_ptr<melonDS::NDS> m_nds;
     std::unique_ptr<melonDS::NDSCart::CartCommon> m_cart;
     uint64_t m_saveMark = 0;
+    int m_kindChanges = 0, m_restarts = 0;
     const char* m_stopped = nullptr;
 };
 }   // namespace
 
-std::unique_ptr<NdsConsole> NdsConsole::Open(const std::vector<uint8_t>& rom, const std::vector<uint8_t>& save, const Clock& clock, std::string& error)
+std::unique_ptr<NdsConsole> NdsConsole::Open(const std::vector<uint8_t>& rom, const std::vector<uint8_t>& save, const Clock& clock, std::string& error,
+                                             const std::vector<uint8_t>& saveNotes, size_t saveSize)
 {
     if (const char* why = WhyNot(rom))
     {
         error = why;
         return nullptr;
     }
-    auto console = std::make_unique<Console>(rom, save, clock);
+    auto console = std::make_unique<Console>(rom, save, clock, saveNotes, saveSize);
     if (!console->Start())
     {
         error = "This game file is damaged, or it isn't a Nintendo DS game.";
@@ -222,7 +242,8 @@ std::unique_ptr<NdsConsole> NdsConsole::Open(const std::vector<uint8_t>& rom, co
     // (a program without save memory leaves the file alone altogether)
     if (!save.empty() && console->HasSaveMemory() && !NdsSaveChip::KnownSize(save.size()))
     {
-        error = "The game's save has a size RecompArch can't use (" + std::to_string(save.size()) + " bytes). It was left as it is, and the game wasn't started.";
+        error = "The game's save has a size RecompArch can't use (" + std::to_string(save.size()) + " bytes). It was left as it is, and the game wasn't started. "
+                "What fits is a plain save as the cartridge holds it, without anything added by another program.";
         return nullptr;
     }
     return console;

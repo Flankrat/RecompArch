@@ -4,6 +4,7 @@
 // at once, saves, damaged files, and the console family driven by a made-up host. No game is used.
 #include "nds/nds_console.h"
 #include "nds/nds_family.h"
+#include "nds/nds_save.h"
 
 #include <algorithm>
 #include <atomic>
@@ -21,6 +22,11 @@
 #include <thread>
 #include <utility>
 #include <vector>
+
+#ifndef _WIN32
+#include <csignal>
+#include <sys/resource.h>
+#endif
 
 #include "programs.inc"
 
@@ -256,14 +262,33 @@ static void Saves()
     CHECK(c->SaveMark() != before, "the change wasn't told");
     // (what the console leaves of a cartridge's first 2 KB of code when they aren't valid)
     CHECK(c->MemoryWord(0x02000000) == 0xE7FFDEFF && c->MemoryWord(0x020007FC) == 0xE7FFDEFF, "the empty secure area became %08x", c->MemoryWord(0x02000000));
-    const auto save = c->Save();
-    CHECK(save.size() == 8192, "%zu bytes", save.size());
-    c = Start("save", save);
-    CHECK(RunUntilDone(*c), "save again");
-    CHECK(Result(*c, 0) == 0x1234 && Result(*c, 1) == 0x1235, "old save %08x %08x", Result(*c, 0), Result(*c, 1));
     c->Reset();
-    CHECK(RunUntilDone(*c) && Result(*c, 0) == 0x1235, "save after a reset %08x", Result(*c, 0));
+    CHECK(RunUntilDone(*c) && Result(*c, 0) == 0x1234, "save after a reset %08x", Result(*c, 0));
+    // four bytes at one place say too little about the save memory: no save file, but the notes hold it all
+    CHECK(!c->SaveKnown() && c->Save().empty(), "sure after four bytes");
+    const auto rom = MakeRom("save");
+    std::string error;
+    auto next = NdsConsole::Open(rom, {}, {}, error, c->SaveNotes({}));
+    CHECK(next && next->NotesTaken() == NdsConsole::Notes::UsedAndKnown && RunUntilDone(*next) && Result(*next, 0) == 0x1235, "the next start: %s", error.c_str());
+    // the player says what it is: a whole save
+    next = NdsConsole::Open(rom, {}, {}, error, c->SaveNotes({}), 8192);
+    CHECK(next && next->SaveKnown() && next->Save().size() == 8192 && next->Save()[0x40] == 0x35, "with the kind chosen");
+    const auto save = next ? next->Save() : std::vector<uint8_t>();
+    next = NdsConsole::Open(rom, save, {}, error, {}, 8192);
+    CHECK(next && RunUntilDone(*next) && Result(*next, 0) == 0x1235 && Result(*next, 1) == 0x1236, "old save");
     CHECK(Start("cpu")->Save().empty(), "a program without save memory has a save");
+
+    // Notes that take the save for the larger kind, just about. The program's first look at it tips the balance:
+    // the console goes off and on, and the program finds what is there
+    NdsSaveChip chip({});
+    for (const std::vector<uint8_t>& bytes : { std::vector<uint8_t>{ 6 }, { 2, 0, 1, 0, 9, 9, 9, 9 }, { 6 }, { 2, 0, 0x40, 0x44, 0x33, 0x22, 0x11 } })
+    {
+        chip.Select();
+        for (const uint8_t v : bytes) chip.Transfer(v);
+        chip.Release();
+    }
+    next = NdsConsole::Open(rom, {}, {}, error, chip.Notes({}));
+    CHECK(next && RunUntilDone(*next) && next->SaveRestarts() == 1 && Result(*next, 0) == 0x11223344, "misread and not started again: %d, %08x", next ? next->SaveRestarts() : -1, next ? Result(*next, 0) : 0);
 }
 
 // A save from elsewhere is kept, whatever its size: a cartridge's sizes play, others are refused
@@ -281,10 +306,9 @@ static void SaveSizes()
         for (int i = 0; i < 60; i++) c->Run({});
         const auto now = c->Save();
         CHECK(now.size() == size, "%zu bytes became %zu", size, now.size());
-        // the program speaks with 2 bytes of address and says very little: enough for a save of that kind, not
-        // enough against one that looks like another kind
+        CHECK(c->SaveKnown() && !c->SaveRestarts(), "%zu bytes: not taken for what it is", size);
+        // (the program speaks with 2 bytes of address)
         const bool own = size >= 8 << 10 && size <= 64 << 10;
-        CHECK(c->SaveKnown() == own, "%zu bytes: known %d", size, c->SaveKnown());
         size_t changed = 0;
         for (size_t i = 0; i < size && i < now.size(); i++) changed += now[i] != old[i] && (i < 0x40 || i >= 0x44);
         CHECK(!own || (!changed && now[0x40] == (uint8_t)(old[0x40] + 1)), "%zu bytes: %zu changed elsewhere", size, changed);
@@ -359,6 +383,8 @@ struct Host
     std::atomic<uint32_t> buttons{ 0 };
     std::atomic<bool> finger{ false };
     float x = 0, y = 0;
+    std::string saveMemory = "0";    // the setting
+    std::function<void()> atPicture5;
 };
 static Host* s_host = nullptr;
 
@@ -373,7 +399,7 @@ static int HostPresent(const RaHost*, const RaFrame* f)
     s_host->shapeOk &= f->struct_size == sizeof(RaFrame) && f->kind == RA_FRAME_CPU_BGRA8 && f->width == 256 && f->height == 384 && f->pitch == 1024 && f->pixels;
     s_host->upper = ((const uint32_t*)f->pixels)[0];
     s_host->lower = ((const uint32_t*)f->pixels)[256 * 192];
-    s_host->pictures++;
+    if (++s_host->pictures == 5 && s_host->atPicture5) s_host->atPicture5();
     return RA_OK;
 }
 static int HostSound(const RaHost*, const RaAudioBlock* b)
@@ -400,6 +426,7 @@ static void HostLog(const RaHost*, RaLogLevel level, const char*, const char* te
     std::lock_guard g(s_host->lock);
     if (level >= RA_LOG_ERROR) std::printf("  log: %s\n", text);
 }
+static const char* HostSetting(const RaHost*, const char* key) { return std::strcmp(key, "nds.save_memory") ? nullptr : s_host->saveMemory.c_str(); }
 static void HostNotice(const RaHost*, RaNoticeKind, const char*, const char*) { s_host->warnings++; }
 
 static void SetEnv(const char* name, const char* value)
@@ -429,6 +456,7 @@ static void Family(const fs::path& folder)
     host.table.pointer = HostPointer;
     host.table.log = HostLog;
     host.table.notice = HostNotice;
+    host.table.setting = HostSetting;
 
     const std::u8string dir = folder.u8string();
     RaGameInfo info = {};
@@ -477,47 +505,92 @@ static void Family(const fs::path& folder)
     CHECK(host.pictures > 0 && host.pictures <= (int)(s * 60) + 2, "%d pictures in %.2f s: too fast", host.pictures, s);
     CHECK(host.soundFrames > 0 && host.shapeOk, "%d sound frames", host.soundFrames);
 
-    // a save goes into its file, and the next start reads it
     SetEnv("RECOMP_NDS_FAST", "1");
-    SetEnv("RECOMP_NDS_PICTURES", "120");
     put("save");
-    for (const uint8_t want : { 0x34, 0x35 })
-    {
-        g = f->open(&host.table, &info, err, sizeof(err));
-        CHECK(g, "%s", err);
-        if (!g) return;
-        f->start(g);
-        std::ifstream in(folder / "ZRAE.sav", std::ios::binary);
-        const std::vector<uint8_t> save{ std::istreambuf_iterator<char>(in), std::istreambuf_iterator<char>() };
-        CHECK(save.size() == 8192 && save[0x40] == want && save[0x41] == 0x12, "save file: %zu bytes, %02x", save.size(), save.size() > 0x40 ? save[0x40] : 0);
-    }
-
     const auto onDisk = [&](const fs::path& p) {
         std::ifstream in(p, std::ios::binary);
         return std::vector<uint8_t>{ std::istreambuf_iterator<char>(in), std::istreambuf_iterator<char>() };
     };
     const auto put2 = [&](const fs::path& p, const std::vector<uint8_t>& d) { std::ofstream(p, std::ios::binary).write((const char*)d.data(), (std::streamsize)d.size()); };
-    const auto play = [&]() -> bool {
+    const auto play = [&](const char* pictures = "120") -> bool {
+        SetEnv("RECOMP_NDS_PICTURES", pictures);
+        host.warnings = host.pictures = 0;
         g = f->open(&host.table, &info, err, sizeof(err));
         if (g) f->start(g);
         return g != nullptr;
     };
-    const fs::path sav = folder / "ZRAE.sav", first = folder / "ZRAE.sav.first";
-    // the save that was there before RecompArch wrote to it is kept, once
-    CHECK(fs::file_size(first) == 8192 && onDisk(first)[0x40] == 0x34, "no copy of the first save");
-    // a larger save stays that large; one of no known size, and one whose kind the program doesn't make clear, stay untouched
-    for (const size_t size : { 64 << 10, 512 << 10, 70000 })
+    const fs::path sav = folder / "ZRAE.sav", notes = folder / "ZRAE.sav.notes";
+    const auto copies = [&] {   // the dated ones of the save
+        std::vector<fs::path> c;
+        for (const auto& e : fs::directory_iterator(folder))
+            if (const std::string n = e.path().filename().string(); n.rfind("ZRAE.sav.2", 0) == 0) c.push_back(e.path());
+        return c;
+    };
+    const auto clear = [&] {
+        for (const auto& c : copies()) fs::remove(c);
+        fs::remove(sav), fs::remove(notes);
+    };
+    clear();
+    // a new game that says too little about its save memory: the notes alone, over two starts; the player quits right
+    // after saving. Then he chooses the kind, and everything is in the save
+    CHECK(play("5") && !fs::exists(sav) && fs::exists(notes) && host.warnings == 0, "a new game: %d notices, %s", host.warnings, err);
+    CHECK(play() && !fs::exists(sav) && host.warnings == 1, "still not clear: %d notices", host.warnings);
+    host.saveMemory = "8192";
+    CHECK(play() && onDisk(sav).size() == 8192 && onDisk(sav)[0x40] == 0x36 && onDisk(sav)[0x41] == 0x12 && host.warnings == 0, "the kind chosen: %d notices", host.warnings);
+    CHECK(play("5") && onDisk(sav)[0x40] == 0x37 && copies().empty(), "RecompArch's own save was copied, or not written at the end");
+    // back to automatic. This save could be one of 512 bytes that somebody filled up, and nothing rules it out: it stays
+    // as it is, and the game goes on from the notes
+    host.saveMemory = "0";
+    auto old = onDisk(sav);
+    CHECK(play() && onDisk(sav) == old && host.warnings == 1 && play() && onDisk(sav) == old, "a save that isn't clear was written");
+    host.saveMemory = "8192";
+    CHECK(play() && onDisk(sav)[0x40] == 0x3A && copies().size() == 1 && onDisk(copies()[0]) == old, "%02x after the choice, %zu copies", onDisk(sav)[0x40], copies().size());
+    host.saveMemory = "0";
+    // a save from elsewhere: believed, copied once before the first write; again when another one is put in its place, or
+    // when it changes while the game is played
+    for (int round = 0; round < 2; round++)
     {
-        const std::vector<uint8_t> old(size, 0x5A);
+        clear();
+        old.resize(64 << 10);
+        for (size_t i = 0; i < old.size(); i++) old[i] = (uint8_t)(i * 7 + i / 251 + round);
         put2(sav, old);
-        fs::remove(first);
-        host.warnings = 0;
-        CHECK(play() == (size != 70000), "a save of %zu bytes: %s", size, err);
-        const auto now = onDisk(sav);
-        CHECK(now.size() == size && now.back() == 0x5A && (now == old) == (size != 64 << 10), "a save of %zu bytes: %zu in the file", size, now.size());
-        CHECK(size != 64 << 10 || onDisk(first) == old, "a save of %zu bytes: the copy", size);
+        const auto is = [&](int plus) { auto want = old; want[0x40] = (uint8_t)(old[0x40] + plus); return onDisk(sav) == want; };
+        CHECK(play() && is(1) && host.warnings == 0 && copies().size() == 1 && onDisk(copies()[0]) == old, "a save from elsewhere: %zu copies", copies().size());
+        CHECK(play() && is(2) && copies().size() == 1, "the second start: %zu copies", copies().size());
+        const std::vector<uint8_t> other(old.rbegin(), old.rend());
+        if (round) put2(sav, other);
+        else host.atPicture5 = [&] { put2(sav, other); };
+        CHECK(play() && copies().size() == 2 && (onDisk(copies()[0]) == other || onDisk(copies()[1]) == other), "changed elsewhere: %zu copies", copies().size());
+        CHECK(host.warnings == !round && (round || is(3)), "changed while the game is played: %d notices", host.warnings);
+        host.atPicture5 = nullptr;
+    }
+    clear();
+    // one that may have been filled up, and one of no known size: untouched
+    for (const size_t size : { 512 << 10, 70000 })
+    {
+        old.assign(size, 0x5A);
+        put2(sav, old);
+        CHECK(play() == (size != 70000) && onDisk(sav) == old && copies().empty(), "a save of %zu bytes: %s", size, err);
         CHECK(host.warnings == (size == 512 << 10), "a save of %zu bytes: %d notices", size, host.warnings);
     }
+    clear();
+    host.saveMemory = "8192";
+#ifndef _WIN32
+    // no room: the old save stays whole, nothing half-written is left, and it is said once
+    old.assign(8192, 0xFF), old[1] = 1;
+    put2(sav, old);
+    rlimit room{};
+    getrlimit(RLIMIT_FSIZE, &room);
+    const rlimit little{ 4096, room.rlim_max };
+    std::signal(SIGXFSZ, SIG_IGN);
+    setrlimit(RLIMIT_FSIZE, &little);
+    const bool played = play();
+    setrlimit(RLIMIT_FSIZE, &room);
+    CHECK(played && onDisk(sav) == old && host.warnings == 1, "no room: %d notices", host.warnings);
+    for (const auto& e : fs::directory_iterator(folder)) CHECK(e.path().extension() != ".new", "left behind: %s", e.path().filename().string().c_str());
+    CHECK(copies().empty(), "a copy without room");
+    clear();
+#endif
     put2(sav, {});
     CHECK(!play() && std::strstr(err, "is empty"), "an empty save: \"%s\"", err);
     // a folder where a file should be is an answer, not the end of the program; what can't be written leaves nothing behind
@@ -533,7 +606,10 @@ static void Family(const fs::path& folder)
     put2(folder / "far" / "x.sav", std::vector<uint8_t>(8192, 0xFF));
     fs::create_symlink(fs::path("far") / "x.sav", sav);
     CHECK(play() && fs::is_symlink(sav) && onDisk(folder / "far" / "x.sav")[0x40] == 0x34, "a save that is a link");
-    fs::remove(sav), fs::remove_all(folder / "far");
+    // (something of that name that leads elsewhere isn't written through)
+    fs::create_symlink(fs::path("x.sav"), folder / "far" / "x.sav.new");
+    CHECK(play() && fs::is_symlink(sav) && !fs::is_symlink(folder / "far" / "x.sav") && onDisk(sav)[0x40] == 0x35, "a link in the way");
+    clear(), fs::remove_all(folder / "far");
 #endif
 #ifndef _WIN32
     const std::string longId(300, 'x');   // (a name no file can have: the question itself fails)
@@ -541,7 +617,9 @@ static void Family(const fs::path& folder)
     odd.game_id = longId.c_str();
     CHECK(!f->open(&host.table, &odd, err, sizeof(err)) && std::strstr(err, "can't be looked for"), "a failed question: \"%s\"", err);
 #endif
-    fs::remove(sav), fs::remove(first);
+    clear();
+    host.saveMemory = "0";
+    host.warnings = 0;
 
     // every button of the pad, and the finger where the pointer is, reach the program
     SetEnv("RECOMP_NDS_PICTURES", "10");
@@ -586,7 +664,7 @@ int main(int argc, char** argv)
     const fs::path folder = (argc > 1 ? fs::path(argv[1]) : fs::temp_directory_path()) / "recomparch_nds_test";
     std::error_code ec;
     fs::create_directories(folder, ec);
-    for (const char* n : { "game.nds", "ZRAE.sav", "ZRAE.sav.new", "ZRAE.sav.first" }) fs::remove(folder / n, ec);
+    for (const char* n : { "game.nds", "ZRAE.sav", "ZRAE.sav.new", "ZRAE.sav.notes" }) fs::remove(folder / n, ec);
     const std::pair<const char*, std::function<void()>> parts[] = {
         { "answers", Answers }, { "pictures", Pictures }, { "buttons and touch", ButtonsAndTouch }, { "sound", SoundTone },
         { "same every time", SameEveryTime }, { "saves", Saves }, { "save chip", SaveChip }, { "save sizes", SaveSizes }, { "bad files", BadFiles },
@@ -601,7 +679,7 @@ int main(int argc, char** argv)
                     std::chrono::duration<double>(std::chrono::steady_clock::now() - t).count());
         std::fflush(stdout);
     }
-    for (const char* n : { "game.nds", "ZRAE.sav", "ZRAE.sav.first" }) fs::remove(folder / n, ec);
+    for (const char* n : { "game.nds", "ZRAE.sav", "ZRAE.sav.notes" }) fs::remove(folder / n, ec);
     std::printf("%d checks, %d failed\n", s_checks, s_failed);
     return s_failed ? 1 : 0;
 }

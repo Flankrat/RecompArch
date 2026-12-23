@@ -38,9 +38,11 @@ public:
     };
 
     // nullptr: `error` says why in words for the player. rom: the whole .nds file, not encrypted;
-    // save: what Save() gave last time, or nothing
+    // save: what Save() gave last time, or nothing; saveNotes: what SaveNotes() gave with it, or nothing;
+    // saveSize: the size of the game's save memory if the player has chosen it, or 0
     static std::unique_ptr<NdsConsole> Open(const std::vector<uint8_t>& rom, const std::vector<uint8_t>& save,
-                                            const Clock& clock, std::string& error);
+                                            const Clock& clock, std::string& error,
+                                            const std::vector<uint8_t>& saveNotes = {}, size_t saveSize = 0);
     virtual ~NdsConsole() = default;
 
     virtual void Run(const Input& in) = 0;             // one picture's time
@@ -49,11 +51,17 @@ public:
     virtual void Reset() = 0;                          // off and on again; the save stays
     virtual const char* Stopped() const = 0;           // why the console switched itself off, or nullptr
 
-    virtual uint64_t SaveMark() const = 0;             // changes whenever the game writes its save
-    // Empty: the game has none. How a cartridge's save memory works shows only while the game uses it
-    // (nds_save.h): as long as SaveKnown() is false, what Save() gives mustn't be written to a file.
-    virtual std::vector<uint8_t> Save() const = 0;
+    // How a cartridge's save memory works shows only while the game uses it (nds_save.h). Until SaveKnown(),
+    // Save() is the save as it was, or empty for a new game, and what the game has saved since is only in
+    // SaveNotes(): both belong on the disk.
+    virtual uint64_t SaveMark() const = 0;             // changes whenever one of them does
+    virtual std::vector<uint8_t> Save() const = 0;     // empty: the game has none
     virtual bool SaveKnown() const = 0;
+    virtual std::vector<uint8_t> SaveNotes(const std::vector<uint8_t>& saveFile) const = 0;   // saveFile: what is on the disk. Empty: too much
+    enum class Notes { None, Used, UsedAndKnown };     // the ones given to Open(): not for this save; taken over; and it was RecompArch that wrote the save
+    virtual Notes NotesTaken() const = 0;
+    virtual int SaveKindChanges() const = 0;           // how often the save memory turned out to be another kind
+    virtual int SaveRestarts() const = 0;              // and the console was switched off and on for that
 
     // For tests: a word of main memory, and one number for all of main memory
     virtual uint32_t MemoryWord(uint32_t address) const = 0;
