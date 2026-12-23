@@ -368,7 +368,7 @@ if(WIN32 OR LINUX)
                               runtime/install/local_games.cpp runtime/install/title_db.cpp runtime/install/xbox_disc.cpp
                               runtime/install/rom_games.cpp
                               runtime/install/wii_key.cpp runtime/install/player_key.cpp runtime/install/xex_plain.cpp
-                              runtime/install/player_key_named.cpp runtime/install/tested_games.cpp ${GAME_REGISTRY})
+                              runtime/install/player_key_named.cpp runtime/install/tested_games.cpp runtime/install/game_file.cpp ${GAME_REGISTRY})
     target_include_directories(recomp_installer PUBLIC runtime)
     target_link_libraries(recomp_installer PUBLIC nod::nod_static recomp_rcheevos)
     # recomparch_key_test: the player's console keys and Xbox 360 executables stored decrypted
@@ -501,7 +501,8 @@ if(WIN32 OR LINUX)
     # recomparch_ps2_test: checks the PlayStation 2 family's groundwork (tools/ps2_test): the main
     # processor's and the vector units' instructions and floating point, the readers of its program files
     add_executable(recomparch_ps2_test tools/ps2_test/main.cpp tools/ps2_test/test_kernel.cpp tools/ps2_test/vu_test.cpp
-                                       tools/ps2_test/gs_test.cpp runtime/ps2/gs.cpp runtime/ps2/ee_interp.cpp runtime/ps2/ee_vu.cpp runtime/ps2/vu.cpp
+                                       tools/ps2_test/gs_test.cpp tools/ps2_test/hw_test.cpp runtime/ps2/gs.cpp runtime/ps2/gif.cpp
+                                       runtime/ps2/vif.cpp runtime/ps2/hardware.cpp runtime/ps2/ee_interp.cpp runtime/ps2/ee_vu.cpp runtime/ps2/vu.cpp
                                        runtime/ps2/ps2_elf.cpp)
     target_include_directories(recomparch_ps2_test PRIVATE runtime tools/ps2_test)
     if(MSVC_FRONTEND)
@@ -522,7 +523,9 @@ if(WIN32 OR LINUX)
     # and the credits the hub shows (runtime/credits.h), and the table of settings (runtime/settings_table.h)
     # (on Windows with the program's manifest: UTF-8 as its code page, which the paths go through)
     add_executable(recomparch_config_test tools/config_test/main.cpp runtime/config.cpp runtime/family/family_settings.cpp
-                                          runtime/consoles.cpp runtime/credits.cpp runtime/settings_table.cpp runtime/ui/found_games.cpp)
+                                          runtime/consoles.cpp runtime/credits.cpp runtime/settings_table.cpp runtime/ui/found_games.cpp
+                                          runtime/ui/game_status.cpp runtime/install/tested_games.cpp
+                                          runtime/install/game_file.cpp)
     target_compile_definitions(recomparch_config_test PRIVATE TEST_CREDITS_FILE="${CMAKE_SOURCE_DIR}/CREDITS.md")
     if(WIN32)
         target_sources(recomparch_config_test PRIVATE data/windows/recomparch.manifest)
@@ -1304,6 +1307,7 @@ if(WIN32 OR LINUX)
                                  runtime/mods/patch_apply.cpp runtime/mods/image_patch.cpp runtime/mods/file_map.cpp
                                  runtime/install/install.cpp runtime/install/xbox_disc.cpp runtime/install/wii_key.cpp
                                  runtime/install/player_key.cpp runtime/install/xex_plain.cpp runtime/install/rom_games.cpp
+                                 runtime/install/game_file.cpp
                                  runtime/install/player_key_named.cpp ${RECOMP_PLATFORM_DIR}/http.cpp ${RECOMP_PLATFORM_DIR}/image_decode.cpp
                                  ${RECOMP_PLATFORM_DIR}/sha1.cpp)
     # nod: --install --image applies a whole-image patch for real
@@ -1328,8 +1332,8 @@ if(WIN32 OR LINUX)
     # recomparch_damaged_test: damaged discs, banners, saves, mods and recordings, made on the spot,
     # through the runtime's readers (tools/damaged_test)
     # recomparch_fuzz: the same kind of files with random damage, for a given time (tools/fuzz)
-    set(RECOMP_READER_SOURCES runtime/install/xbox_disc.cpp runtime/install/xex_plain.cpp runtime/install/player_key.cpp
-                              runtime/install/player_key_named.cpp
+    set(RECOMP_READER_SOURCES runtime/install/xbox_disc.cpp runtime/install/game_file.cpp runtime/install/xex_plain.cpp
+                              runtime/install/player_key.cpp runtime/install/player_key_named.cpp
                               runtime/ui/game_art.cpp runtime/gx/texture_decode.cpp runtime/gx/graphics_mods.cpp
                               runtime/save_import.cpp runtime/hw/gci_folder.cpp runtime/mods/code_mods.cpp
                               runtime/mods/patch_apply.cpp runtime/ios/disc.cpp ${RECOMP_PLATFORM_DIR}/sha1.cpp)
@@ -1386,7 +1390,7 @@ elseif(ANDROID)
     set(RECOMP_INSTALL_COMMON runtime/install/verify.cpp runtime/install/releases.cpp runtime/install/local_games.cpp
                            runtime/install/title_db.cpp runtime/install/tested_games.cpp
                            runtime/install/xbox_disc.cpp runtime/install/player_key.cpp runtime/install/xex_plain.cpp
-                           runtime/install/player_key_named.cpp runtime/install/rom_games.cpp ${GAME_REGISTRY}
+                           runtime/install/player_key_named.cpp runtime/install/rom_games.cpp runtime/install/game_file.cpp ${GAME_REGISTRY}
                            runtime/platform/linux/sha1.cpp)
     if(RECOMP_NOD_ANDROID)
         find_package(nod REQUIRED CONFIG PATHS ${RECOMP_NOD_ANDROID} NO_DEFAULT_PATH NO_CMAKE_FIND_ROOT_PATH)
@@ -1983,9 +1987,12 @@ elseif(ANDROID)
         list(APPEND PLATFORM_SOURCES ${CMAKE_SOURCE_DIR}/runtime/platform/linux/${f}.cpp)
     endforeach()
     # the desktop hub and its dialogs (the app has its own screens); the game list's pictures
-    # (ui/game_art.cpp: disc banners, no UI of its own) are the app's too
+    # (ui/game_art.cpp: disc banners, no UI of its own) are the app's too, as is what both say about
+    # a game and about the files in a folder
     list(FILTER RUNTIME_SOURCES EXCLUDE REGEX "/runtime/ui/|/runtime/install_ui[.]cpp$")
-    list(APPEND RUNTIME_SOURCES ${CMAKE_SOURCE_DIR}/runtime/ui/game_art.cpp)
+    foreach(f game_art game_status found_games)
+        list(APPEND RUNTIME_SOURCES ${CMAKE_SOURCE_DIR}/runtime/ui/${f}.cpp)
+    endforeach()
 else()
     file(GLOB PLATFORM_SOURCES CONFIGURE_DEPENDS runtime/platform/linux/*.cpp)
 endif()

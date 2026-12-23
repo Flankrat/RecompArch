@@ -98,6 +98,35 @@ jstring Android_NewString(JNIEnv* env, std::string_view utf8)
     return env->NewString(reinterpret_cast<const jchar*>(out.data()), (jsize)out.size());
 }
 
+std::string Android_Utf8(JNIEnv* env, jstring s)
+{
+    std::string out;
+    if (!s) return out;
+    const jsize n = env->GetStringLength(s);
+    std::u16string u((size_t)n, u'\0');
+    env->GetStringRegion(s, 0, n, reinterpret_cast<jchar*>(u.data()));
+    for (size_t i = 0; i < u.size(); i++)
+    {
+        char32_t cp = u[i];
+        if (cp >= 0xD800 && cp <= 0xDFFF)
+        {
+            // (a pair is one character; half of one is none)
+            const bool pair = cp < 0xDC00 && i + 1 < u.size() && u[i + 1] >= 0xDC00 && u[i + 1] <= 0xDFFF;
+            cp = pair ? 0x10000 + ((cp - 0xD800) << 10) + (u[++i] - 0xDC00) : 0xFFFD;
+        }
+        if (cp < 0x80) out += (char)cp;
+        else if (cp < 0x800) { out += (char)(0xC0 | cp >> 6); out += (char)(0x80 | (cp & 0x3F)); }
+        else
+        {
+            if (cp < 0x10000) out += (char)(0xE0 | cp >> 12);
+            else { out += (char)(0xF0 | cp >> 18); out += (char)(0x80 | (cp >> 12 & 0x3F)); }
+            out += (char)(0x80 | (cp >> 6 & 0x3F));
+            out += (char)(0x80 | (cp & 0x3F));
+        }
+    }
+    return out;
+}
+
 std::filesystem::path Android_AppDir()
 {
     std::lock_guard lk(s_dirLock);
