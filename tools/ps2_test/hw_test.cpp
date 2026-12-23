@@ -482,6 +482,200 @@ void TestLists()
     }
 }
 
+// --- what planted faults showed to be untested ---
+void TestOrdersInParts()
+{
+    constexpr uint32_t OFFSET = 0x02000000, BASE = 0x03000000, ITOP = 0x04000000, MARK = 0x07000000;
+    const auto stat = [](Bench& b, uint32_t n) { return (uint32_t)b.Get(VifAt(n)); };
+    for (uint32_t unit = 0; unit < 2; unit++)
+    {
+        {   // a mask of threes protects what is there
+            Bench b;
+            b.Send(unit, {Cycle(1, 1), Spread(12, 1, 2), 1, 2, 3, 4, Mask(0), 0xCCCCCCCC, Spread(12 | 0x10, 1, 2), 5, 6, 7, 8});
+            Same(b.Vector(unit, 2), {5, 2, 7, 4}, "protected places");
+        }
+        {   // four numbers for the registers, the first with its order, the others later; a stop in between waits for the order's end
+            Bench b;
+            b.Send(unit, {0, 0, STROW, 10}), b.Send(unit, {11, 12, 13, STCOL}), b.Send(unit, {20, 21, 22, 23});
+            bool right = true;
+            for (uint32_t n = 0; n < 4; n++)
+                right &= b.Get(VifAt(unit) + 0x100 + n * 16) == 10 + n && b.Get(VifAt(unit) + 0x140 + n * 16) == 20 + n;
+            Check(right, "STROW and STCOL in parts");
+            b.Send(unit, {0, 0, STROW, 30}), b.Put(VifAt(unit) + 0x10, 4), b.Send(unit, {31, 32, 33, MARK | 5});
+            Check(b.Get(VifAt(unit) + 0x130) == 33 && b.Get(VifAt(unit) + 0x30) == 0, "a stop waits for the end of the order, and no longer");
+            b.Put(VifAt(unit) + 0x10, 8), b.Wait();
+            Check(b.Get(VifAt(unit) + 0x30) == 5 && (stat(b, unit) & vif::MRK), "then MARK");
+            b.Put(VifAt(unit) + 0x30, 6);
+            Check(b.Get(VifAt(unit) + 0x30) == 6 && !(stat(b, unit) & vif::MRK), "writing MARK takes the sign away");
+        }
+        {   // ERR: which complaints are wanted
+            Bench b;
+            b.Send(unit, {0, 0, 0, 0x40000000});
+            Check(stat(b, unit) & vif::ER1, "no order: the unit says so");
+            b.Put(VifAt(unit) + 0x20, 5);
+            b.Send(unit, {TELL, 0, 0, 0x40000000});
+            Check(!(stat(b, unit) & (vif::ER1 | vif::INT | vif::VIS)) && !(b.h.i_stat >> (I_VIF0 + unit) & 1), "unless nobody wants to know");
+        }
+        {   // unit 0's ITOP has eight bits; and it doesn't know the orders for two halves and for the chip
+            Bench b;
+            b.Send(unit, Together({Program({L_NOP}), {ITOP | 0x123, Mscal(0), FLUSHE}}));
+            Check(b.Get(VifAt(unit) + 0xD0) == (unit ? 0x123u : 0x23u), "ITOP");
+            b.Send(unit, {OFFSET | 1, BASE | 1, 0x06000000, FLUSH});
+            Check(b.h.vif[unit].left_out == (unit ? 0u : 4u), "orders that only unit 1 has");
+        }
+        {   // two words in a cycle
+            Bench b;
+            const int64_t before = b.now;
+            b.Send(unit, Words(4096, 0));
+            Check(b.h.vif[unit].at >= before + 2048 && b.h.vif[unit].at < before + 2100, "the time a unit takes: " + std::to_string(b.h.vif[unit].at - before));
+        }
+    }
+    {
+        Bench b;
+        b.Send(1, Together({Program({L_NOP}), {BASE | 0x40, OFFSET | 0x20, Mscal(0), FLUSHE}}));
+        Check((stat(b, 1) & vif::DBF) && b.Get(VifAt(1) + 0xC0) == 0x60, "the second half is next");
+        b.Send(1, {OFFSET | 0x30});
+        Check(!(stat(b, 1) & vif::DBF) && b.Get(VifAt(1) + 0xC0) == 0x40, "OFFSET begins with the first half again");
+    }
+    {   // a new program waits until the old one has ended
+        Bench b;
+        Words slow(300, L_NOP);
+        slow.push_back(Ori(1, 0, 5)), slow.push_back(Isw(1, 0, 3));
+        const auto pair = [](uint32_t at, uint32_t lower) { return Words{0x4A010000 | at, lower, U_NOP}; };
+        Words w = Program(slow);
+        w[0] = 0x4A000000 | (uint32_t)(256 << 16 & 0xFF0000); // (256 pairs at most in one order)
+        Words first(w.begin(), w.begin() + 1 + 512), rest(w.begin() + 1 + 512, w.end());
+        rest.insert(rest.begin(), 0x4A000000 | (uint32_t)(rest.size() / 2) << 16 | 256);
+        b.Send(1, Together({first, rest, {Mscal(0)}, pair(300, Ori(1, 0, 9)), {FLUSHE, Mscal(0)}, pair(300, Ori(1, 0, 7)), {MARK | 3}}));
+        Check(b.Vector(1, 3)[0] == 9 && b.vu[1].code[300 * 8] == 7 && b.Get(VifAt(1) + 0x30) == 3, "MPG waits for the program's end");
+    }
+}
+void TestWaysMore()
+{
+    constexpr uint32_t MARK = 0x07000000, GIF_CTRL = 0x10003000, GIF_MODE = 0x10003010, MSCALF = 0x15000000;
+    const auto label = [](Bench& b) { return (uint32_t)(b.Get(SIGLBLID, 8) >> 32); };
+    const auto put = [](Bench& b, uint32_t at, const Words& w) { std::memcpy(b.vu[1].mem + at, w.data(), w.size() * 4); };
+    {   // the chip's ways are stopped (PSE): a list that is kicked waits, MSCAL doesn't mind, MSCALF does
+        Bench b;
+        put(b, 0x100, Label(0x77)), b.Put(GIF_CTRL, 8);
+        b.Send(1, Together({Program({Ori(1, 0, 0x10), Kick(1)}), {Mscal(0), FLUSHE, Mscal(2), MARK | 1, MSCALF | 2, MARK | 2}}));
+        Check(label(b) == 0 && b.Get(VifAt(1) + 0x30) == 1 && (b.Get(VifAt(1)) & vif::VGW) && (b.Get(GIF_STAT) & 8), "MSCALF waits for the program's list");
+        b.Put(GIF_CTRL, 0), b.Wait();
+        Check(label(b) == 0x77 && b.Get(VifAt(1) + 0x30) == 2, "until it is through");
+    }
+    {   // the same when the chip waits for an answer to its first SIGNAL
+        Bench b;
+        put(b, 0x100, Rows({{1, 1, 0x60}, {2, 2, 0x60}, {0x78, ~0u, 0x62}}));
+        b.Send(1, Together({Program({Ori(1, 0, 0x10), Kick(1)}), {Mscal(0), FLUSH, MARK | 1}}));
+        Check(label(b) == 0 && b.Get(VifAt(1) + 0x30) == 0, "two SIGNALs in a program's list");
+        b.Put(CSR, 1), b.Wait();
+        Check(label(b) == 0x78 && b.Get(VifAt(1) + 0x30) == 1, "the rest of the list comes after the answer");
+    }
+    {   // FLUSH doesn't wait for way 3, FLUSHA does
+        Bench b;
+        Words whole = Label(1);
+        b.Packet(Words(whole.begin(), whole.begin() + 4)), b.Wait();
+        b.Send(1, {FLUSH, MARK | 1, FLUSHA, MARK | 2});
+        Check(b.Get(VifAt(1) + 0x30) == 1, "FLUSHA waits for way 3");
+        b.Packet(Words(whole.begin() + 4, whole.end())), b.Wait();
+        Check(b.Get(VifAt(1) + 0x30) == 2 && label(b) == 1, "until its packet is through");
+        // Ways take turns only inside a picture, not inside a packet of registers
+        b.Put(GIF_MODE, 4), b.Packet(Words(whole.begin(), whole.begin() + 4)), b.Wait();
+        b.Send(1, Together({{0x50000002}, Label(2)}));
+        Check(label(b) == 1, "DIRECT inside a packet of registers waits");
+        b.Packet(Words(whole.begin() + 4, whole.end())), b.Wait();
+        Check(label(b) == 2, "and comes behind it");
+    }
+    {   // a count of 0 is the largest one
+        Bench b;
+        b.Send(1, Together({{0, 0, 0, 0x50000000}, Label(6), {MARK | 5}}));
+        Check(label(b) == 6 && b.Get(VifAt(1) + 0x30) == 0 && (b.Get(VifAt(1)) & 3) == 1, "DIRECT 0 goes on for 65,536 groups");
+    }
+    {   // how long a kicked list is: two registers to a group (three take two), one to a group, and one that can't fit
+        const auto kick = [&](Bench& b) { b.Send(1, Together({Program({Ori(1, 0, 0x10), Kick(1)}), {Mscal(0), FLUSH}})); };
+        Bench b;
+        put(b, 0x100, Together({{1, 1u << 26 | 3u << 28, 0xFFF, 0, 0, 0, 0, 0, 0, 0, 0, 0}, Label(0x55)})), kick(b);
+        Check(label(b) == 0x55 && b.h.gif.lost == 0, "a list of registers in pairs");
+        put(b, 0x100, {1 | 0x8000, 2u << 28, 0xEE, 0, 1, 0xFFFF, 0x62, 0, 0x20000, 0xFFFF0000, 0x62, 0}), kick(b);
+        Check(label(b) == 0x20001 && !b.h.chip.path[0].inside, "a list with two registers to a row");
+        put(b, 0x100, {1100 | 0x8000, 2u << 26, 0, 0}), kick(b);
+        Check(b.h.gif.lost == 1, "a list longer than the memory");
+    }
+    {   // what comes first in time comes first: the program kicks after 1,000 cycles, way 2 sends long before
+        Bench b;
+        put(b, 0x100, Label(0x11));
+        Words lower = {Ori(1, 0, 0x10)};
+        lower.resize(200, L_NOP), lower.push_back(Kick(1));
+        b.Send(1, Together({Program(lower), {Mscal(0), 0x50000002}, Label(0x22)}));
+        Check(label(b) == 0x11, "the later list is the last one");
+    }
+    {   // an interrupt that is wanted only after its cause
+        Bench b;
+        b.Packet(Rows({{0, 0, 0x61}})), b.Wait();
+        Check((b.Get(CSR) & 2) && !(b.h.i_stat & 1), "FINISH, not wanted");
+        b.Put(0x12001010, 0x7D00);
+        Check(b.h.i_stat & 1, "and wanted now");
+    }
+}
+void TestListsMore()
+{
+    const auto marks = [](Bench& b) { return (uint32_t)b.Get(VifAt(1) + 0x90); }; // (ITOPS: what the last piece said)
+    const auto start = [](Bench& b, uint32_t n, uint32_t at, uint32_t how) { b.Put(ChannelAt(n) + 0x30, at), b.Put(ChannelAt(n) + 0x20, 0), b.Put(ChannelAt(n), how), b.Wait(); };
+    {   // an entry's interrupt ends the list only when TIE asks for it; a RET without a CALL and a third CALL end it, too
+        Bench b;
+        b.Tag(0x1000, 1, 0, 0, true, 0x04000001), b.Tag(0x1010, 7, 0, 0, false, 0x04000002);
+        start(b, VIF1, 0x1000, 0x145), Check(marks(b) == 2, "without TIE the list goes on");
+        b.Tag(0x1000, 6, 0, 0, false, 0x04000003), b.Tag(0x1010, 7, 0, 0, false, 0x04000004);
+        start(b, VIF1, 0x1000, 0x145), Check(marks(b) == 3 && !(b.Get(ChannelAt(VIF1)) & 0x100), "RET without CALL");
+        for (uint32_t n = 0; n < 3; n++)
+            b.Tag(0x1000 + n * 16, 5, 0, 0x1010 + n * 16, false, 0x04000005 + n);
+        b.Tag(0x1030, 7, 0, 0, false, 0x04000009);
+        start(b, VIF1, 0x1000, 0x145), Check(marks(b) == 7 && !(b.Get(ChannelAt(VIF1)) & 0x100), "a third CALL");
+    }
+    {   // an entry's own words are for the data units only; the fast memory gets the whole entry
+        Bench b;
+        b.Tag(0x1000, 0, 2, 0x2000, false, 0x1111, 0x2222), b.Store(0x2000, Label(0x33));
+        start(b, GIF, 0x1000, 0x145), Check((uint32_t)(b.Get(SIGLBLID, 8) >> 32) == 0x33, "TTE does nothing on way 3");
+        b.Put(ChannelAt(TO_SPR) + 0x80, 0x40), start(b, TO_SPR, 0x1000, 0x145);
+        Check(!std::memcmp(&b.scratch[0x40], &b.ram[0x1000], 16) && !std::memcmp(&b.scratch[0x50], &b.ram[0x2000], 32), "but on the way to the fast memory");
+        b.Put(ChannelAt(TO_SPR) + 0x80, 0x80), start(b, TO_SPR, 0x1000, 0x105);
+        Check(!std::memcmp(&b.scratch[0x80], &b.ram[0x2000], 32), "and not without being asked");
+        std::memcpy(&b.scratch[0x10], &b.ram[0x1000], 16);
+        b.Store(0x2000, Label(0x44)), start(b, GIF, 0x80004010, 0x105), Check((uint32_t)(b.Get(SIGLBLID, 8) >> 32) == 0x44, "an address behind the fast memory's end begins it again");
+    }
+    {   // the switch for all transfers, and the pause
+        Bench b;
+        b.Put(D_CTRL, 0), b.Tag(0x1000, 7, 0, 0, false, 0x04000001), start(b, VIF1, 0x1000, 0x145);
+        Check(marks(b) == 0 && (b.Get(ChannelAt(VIF1)) & 0x100), "transfers are switched off"), b.Put(D_CTRL, 1), b.Wait(), Check(marks(b) == 1, "and on");
+        b.Put(0x1000F590, 0x11201), b.Tag(0x1000, 7, 0, 0, false, 0x04000002), start(b, VIF1, 0x1000, 0x145);
+        Check(marks(b) == 1 && b.Get(0x1000F520) == 0x11201, "transfers pause"), b.Put(0x1000F590, 0x1201), b.Wait(), Check(marks(b) == 2, "and go on");
+    }
+    {   // the vector units' memories, from and to the fast memory; a count of 0 is the largest one
+        Bench b;
+        for (uint32_t n = 0; n < 64; n++)
+            b.scratch[n] = (uint8_t)(n + 1);
+        const auto fast = [&](uint32_t n, uint32_t address, uint32_t scratch, uint32_t groups) {
+            b.Put(ChannelAt(n) + 0x10, address), b.Put(ChannelAt(n) + 0x20, groups), b.Put(ChannelAt(n) + 0x80, scratch), b.Put(ChannelAt(n), 0x100), b.Wait();
+        };
+        fast(FROM_SPR, 0x1100C020, 0, 2), fast(FROM_SPR, 0x11004010, 0x10, 1), fast(TO_SPR, 0x1100C030, 0x100, 1);
+        Check(!std::memcmp(b.vu[1].mem + 0x20, &b.scratch[0], 32) && !std::memcmp(b.vu[0].mem + 0x10, &b.scratch[0x10], 16), "to the vector units' memories");
+        Check(!std::memcmp(&b.scratch[0x100], &b.scratch[0x10], 16), "and back");
+        b.vu[1].found_count = 1, fast(FROM_SPR, 0x11008000, 0, 1);
+        Check(b.vu[1].found_count == 0 && b.vu[1].code[1] == 2, "a new program is looked up anew");
+        fast(TO_SPR, 0, 0, 0), b.Wait();
+        Check(b.Get(ChannelAt(TO_SPR) + 0x10) == 0x100000 && !(b.Get(ChannelAt(TO_SPR)) & 0x100), "0 groups are 65,536");
+    }
+    {   // registers again: ones clear their own bit only, or turn it round; a byte leaves the others
+        Bench b;
+        b.now = FIELD_CYCLES;
+        Check(((uint32_t)b.Get(0x1000F000) & 0xC) == 0xC, "the pause has begun and ended");
+        b.Put(0x1000F000, 4), Check(((uint32_t)b.Get(0x1000F000) & 0xC) == 8, "I_STAT: a one clears its bit");
+        b.Put(CSR, 8), Check(!(b.Get(CSR) & 8), "CSR: a one clears its bit");
+        b.Put(0x1000F010, 4), b.Put(0x1000F010, 8), Check(b.Get(0x1000F010) == 0xC, "I_MASK: ones turn round");
+        b.Put(D_SQWC, 0x120034), b.Put(D_SQWC, 0x56, 1), Check(b.Get(D_SQWC) == 0x120056, "a byte of a register");
+    }
+}
+
 // Random lists of orders: however often somebody looks meanwhile, the result is the same; and nothing in them does harm.
 struct Outcome
 {
@@ -563,5 +757,8 @@ void TestHardware()
     TestOrders();
     TestWays();
     TestLists();
+    TestOrdersInParts();
+    TestWaysMore();
+    TestListsMore();
     TestRandomLists();
 }

@@ -471,7 +471,7 @@ void WriteWord(Machine& h, uint32_t address, uint32_t v)
     case 0x10003000: // GIF_CTRL
         if (v & 1)
             gif::Reset(h.gif, &h.chip), h.stored = 0;
-        h.gif.stopped = v >> 3 & 1, h.gif.changed = h.now;
+        h.gif.stopped = v >> 3 & 1, gif::GoOn(h.gif, h.now);
         break;
     case 0x10003010: h.gif.closed_by_mode = v & 1, h.gif.takes_turns = v >> 2 & 1, h.gif.changed = h.now; break;
     case 0x1000E000: h.d_ctrl = v, GoOn(h); break;
@@ -502,7 +502,7 @@ void WriteChip(Machine& h, uint32_t address, uint64_t v)
         }
         h.csr &= ~((uint32_t)v & 0x1C);
         if (v & 3)
-            gs::Answer(h.chip, (uint32_t)v & 3), h.gif.changed = h.now;
+            gs::Answer(h.chip, (uint32_t)v & 3), gif::GoOn(h.gif, h.now);
         AskAboutChip(h, before & ~((uint32_t)v & 0x1F)); // (a mark that had waited is a new one)
         return;
     case 0x1010:

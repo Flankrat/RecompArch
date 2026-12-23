@@ -32,5 +32,6 @@ bool MayGo(const Unit& u, uint32_t way, bool whole = false);
 size_t Send(Unit& u, uint32_t way, const uint8_t* data, size_t size, bool whole = false);
 // XGKICK: the list at `address` of vector unit 1's memory (16 KB, which repeats).
 void Kick(Unit& u, const uint8_t* memory, uint32_t address);
+void GoOn(Unit& u, int64_t now); // what held the chip up is over: way 1 has nobody else who would send its lists again
 bool Busy(const Unit& u, bool way3_too); // is a packet open or waiting
 } // namespace gif

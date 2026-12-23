@@ -98,5 +98,10 @@ void Kick(Unit& u, const uint8_t* memory, uint32_t address)
     std::memcpy(u.kicked.data() + before + first, memory, size - first);
     SendKicked(u);
 }
+void GoOn(Unit& u, int64_t now)
+{
+    u.now = u.changed = now;
+    SendKicked(u);
+}
 bool Busy(const Unit& u, bool way3_too) { return !u.kicked.empty() || u.interrupted || u.way == 1 || u.way == 2 || (way3_too && u.way == 3); }
 } // namespace gif
