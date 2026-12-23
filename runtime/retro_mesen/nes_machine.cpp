@@ -44,11 +44,12 @@ NesCpu::NesCpu(NesConsole* console) : _console(console)
     Cpu.user = &bus;
 }
 
-void NesCpu::AddCode(const M6502Block* b, size_t count)
+size_t NesCpu::AddCode(const M6502Block* b, size_t count)
 {
     for (const M6502Block* end = b + count; b < end; b++)
         if (b->run)
             Blocks[(uint64_t)b->place << 32 | b->addr] = b;
+    return Blocks.size();
 }
 
 void NesCpu::SetMasterClockDivider(ConsoleRegion region)
@@ -482,7 +483,7 @@ NesMachine* nes_machine_new(const uint8_t* file, size_t length, const NesKept* k
     return m.release();
 }
 void nes_machine_free(NesMachine* m) { delete m; }
-void nes_machine_code(NesMachine* m, const M6502Block* blocks, size_t count) { m->console->GetCpu()->AddCode(blocks, count); }
+size_t nes_machine_code(NesMachine* m, const M6502Block* blocks, size_t count) { return m->console->GetCpu()->AddCode(blocks, count); }
 void nes_machine_frame(NesMachine* m, const uint8_t pads[2])
 {
     memcpy(m->console->GetControlManager()->Buttons, pads, 2);

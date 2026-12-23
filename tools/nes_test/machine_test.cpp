@@ -9,6 +9,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <iterator>
+#include <set>
 #include <string>
 #include <vector>
 
@@ -138,7 +139,13 @@ int main()
     if (!a)
         return 1;
     NesMachine* b = Start(Game(), &why);
-    nes_machine_code(b, game_blocks, std::size(game_blocks));
+    // every row of the table that has a function is taken, none more (one row too few or too many is seen without ASan)
+    std::set<uint64_t> places;
+    for (const M6502Block& r : game_blocks)
+        if (r.run)
+            places.insert((uint64_t)r.place << 32 | r.addr);
+    const size_t taken = nes_machine_code(b, game_blocks, std::size(game_blocks));
+    CHECK(taken == places.size() && places.size() > 10, "%zu of %zu places with code taken", taken, places.size());
     std::vector<int16_t> sound;
     const Seen sa = Play(a, 120, &sound), sb = Play(b, 120);
     CHECK(sa.sum == sb.sum && sa.count == sb.count, "interpreted %016llX, recompiled %016llX", (unsigned long long)sa.sum, (unsigned long long)sb.sum);

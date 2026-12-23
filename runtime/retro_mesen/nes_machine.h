@@ -29,7 +29,7 @@ void nes_machine_free(NesMachine* m);
 
 /* Recompiled code: the table of recompile.py and how many rows it has (one without a function is left out).
  * It has to stay where it is. */
-void nes_machine_code(NesMachine* m, const struct M6502Block* blocks, size_t count);
+size_t nes_machine_code(NesMachine* m, const struct M6502Block* blocks, size_t count); /* returns how many places have code now */
 
 /* Runs until the next picture is finished. pads: the buttons of two pads, NES_* below. */
 void nes_machine_frame(NesMachine* m, const uint8_t pads[2]);
