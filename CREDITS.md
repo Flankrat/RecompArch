@@ -547,6 +547,10 @@ documentation.
   (`core/hw/maple/maple_devs.cpp`).
 - [MAME](https://www.mamedev.org/) `src/mame/sega/powervr2.cpp` (Olivier Galibert, BSD-3-Clause): what the
   forms of the Dreamcast's scan line interrupt mean; written new.
+- [Kronos](https://github.com/FCare/Kronos) (GPL-2.0-or-later) and
+  [Ymir](https://github.com/StrikerX3/Ymir) (GPL-3.0): facts about a Saturn disc's header and how
+  its first program is found
+  (`tools/saturn_ip.py`, `runtime/saturn/disc_start.cpp`); no code.
 - Delfinovin: GameCube adapter to XInput
   bridge supported without admin rights (planned).
 

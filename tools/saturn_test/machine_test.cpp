@@ -132,7 +132,7 @@ void TestMachine(bool pal)
     g_saves.clear(); g_messages.clear();
     saturn::Config config;
     config.pal = pal;
-    config.full_cache = pal;                 // (both ways Mednafen has for the cache)
+    if (pal) config.cache = saturn::Config::Cache::Full;                 // (both ways Mednafen has for the cache)
     saturn::Open(config, TestCallbacks());
 
     Code a;

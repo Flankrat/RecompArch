@@ -23,6 +23,11 @@ list(FILTER SATURN_MEDNAFEN INCLUDE REGEX "/runtime/saturn/mednafen")
 set_source_files_properties(${SATURN_MEDNAFEN} PROPERTIES COMPILE_OPTIONS -w)
 find_package(Threads REQUIRED)
 target_link_libraries(saturn_machine PUBLIC Threads::Threads)
+# the reader for disc images that all disc consoles share (cmake/disc.cmake); without it only program files can be played
+if(TARGET recomp_disc)
+    target_link_libraries(saturn_machine PRIVATE recomp_disc)
+    target_compile_definitions(saturn_machine PRIVATE SATURN_HAS_DISC_READER=1)
+endif()
 
 add_library(recomparch_saturn SHARED runtime/saturn/family.cpp)
 target_link_libraries(recomparch_saturn PRIVATE saturn_machine ${CMAKE_DL_LIBS})

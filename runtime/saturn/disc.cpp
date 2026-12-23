@@ -7,6 +7,8 @@
 
 #include "mednafen/ss/ss.h"
 #include "mednafen/ss/cdb.h"
+#include "mednafen/ss/cart.h"
+#include "mednafen/ss/db.h"
 #include "saturn/disc.h"
 
 #include <algorithm>
@@ -140,6 +142,34 @@ void InsertDisc(std::shared_ptr<DiscImage> image)
     MDFN_IEN_SS::CDB_SetDisc(true, nullptr); // (the lid was open in between, so the console notices the change)
     if (drive) MDFN_IEN_SS::CDB_SetDisc(false, drive.get());
     s_drive = std::move(drive);
+}
+
+GameNeeds NeedsOf(const DiscStart& disc)
+{
+    using namespace MDFN_IEN_SS;
+    // the product number as Mednafen's lists have it (ss.cpp, CalcGameID): without the version, which starts with V
+    std::string id(disc.id, strnlen(disc.id, sizeof disc.id));
+    if (const size_t v = id.rfind('V'); v != std::string::npos)
+    {
+        id.resize(v);
+        while (!id.empty() && static_cast<signed char>(id.back()) <= 0x20) id.pop_back();
+    }
+    const uint8 none[16] = {};        // (the lists also know some discs by a number made from their first sectors: not used yet)
+    unsigned region = 0, cache = CPUCACHE_EMUMODE_DATA;
+    int cartridge = CART_BACKUP_MEM;
+    DB_Lookup(nullptr, id.c_str(), disc.title.c_str(), disc.areas.c_str(), none, &region, &cartridge, &cache);
+    GameNeeds out;
+    out.quirks = DB_LookupHH(id.c_str(), none);
+    out.cache = cache == CPUCACHE_EMUMODE_FULL ? Config::Cache::Full : cache == CPUCACHE_EMUMODE_DATA_CB ? Config::Cache::Bypass : Config::Cache::Data;
+    switch (cartridge)
+    {
+    case CART_EXTRAM_1M: out.cartridge_mb = 1; break;
+    case CART_EXTRAM_4M: out.cartridge_mb = 4; break;
+    case CART_KOF95: out.other_cartridge = "the cartridge that came with The King of Fighters '95"; break;
+    case CART_ULTRAMAN: out.other_cartridge = "the cartridge that came with Ultraman"; break;
+    default: break;
+    }
+    return out;
 }
 
 void RemoveDisc() { s_drive.reset(); }

@@ -33,7 +33,10 @@
 //  - which interrupts wait while another is handled is worked out from the SCU's own levels (kLevel), not a table;
 //  - names must match in full, except when listing; dates are worked out with the calendar;
 //  - a processor fault is logged with its address and stops the program there.
-// Not here: the CD player and memory screens (the hub has its own pages), starting discs.
+//  - a program from a disc starts when the drive has looked at the disc, as after the console's own start (BuildDiscStart).
+//    The host has put it into memory (disc_start.cpp). The small programs in the disc's first sectors aren't run, and the
+//    BIOS's comparison of what they hold isn't made.
+// Not here: the CD player and memory screens (the hub has its own pages).
 #include "bios.h"
 #include "saturn.h"
 #include "sh2_asm.h"
@@ -41,6 +44,7 @@
 #include <algorithm>
 #include <cstdio>
 #include <cstring>
+#include <stdexcept>
 #include <vector>
 
 namespace saturn {
@@ -57,7 +61,7 @@ enum : uint32_t
 {
     kHostCall = 0x200FFFF0,     // machine.inc hands writes here to BiosCall
     kEntry = 0x10, kBoot = 0x200, kBareRte = 0x300, kFault = 0x310, kInterrupts = 0x400, kInterruptBody = 0x500,
-    kHostBody = 0x600, kServices = 0x800, kMaskTable = 0x1000, kSrTable = 0x1080, kHardwareTable = 0x1100,
+    kHostBody = 0x600, kServices = 0x800, kMaskTable = 0x1000, kSrTable = 0x1080, kHardwareTable = 0x1100, kDiscStart = 0x1400,
 
     kHandlers = 0x06000900,     // + vector * 4: what programs registered for the SCU's interrupts
     kMask = 0x06000348,         // the SCU's interrupt mask as last set
@@ -70,7 +74,7 @@ enum : uint32_t
 enum Service
 {
     kSvcFault, kSvcPriorities, kSvcBupInit, kSvcBupPartition, kSvcBupFormat, kSvcBupStatus, kSvcBupWrite, kSvcBupRead,
-    kSvcBupDelete, kSvcBupDirectory, kSvcBupVerify, kSvcBupGetDate, kSvcBupSetDate, kSvcCount
+    kSvcBupDelete, kSvcBupDirectory, kSvcBupVerify, kSvcBupGetDate, kSvcBupSetDate, kSvcDiscReady, kSvcCount
 };
 uint32_t g_service[kSvcCount]; // each one's stub
 uint32_t g_bare_return;
@@ -97,7 +101,7 @@ void DefaultPriorities()
 
 // ---- the programs -------------------------------------------------------------------------------
 
-void BuildBoot(const Config& config, uint32_t entry)
+void BuildBoot(const Config& config, uint32_t entry, bool from_disc)
 {
     for (uint32_t at : { 0u, 8u }) // power on and manual reset: where to start, stack
     {
@@ -127,6 +131,7 @@ void BuildBoot(const Config& config, uint32_t entry)
     a.Land(done);
     a.Const(0, 0x06000000); a.LoadVbr(0);
     a.Const(15, config.master_stack);
+    if (from_disc) { a.Const(0, kDiscStart); a.Call(0); }
     a.Const(0, kEntry); a.Load(0, 0);
     a.Set(1, 0); a.LoadSr(1);               // interrupts open; the SCU still holds all of its own back
     a.Jump(0);
@@ -142,6 +147,7 @@ void BuildBoot(const Config& config, uint32_t entry)
     a.Set(1, 0); a.LoadSr(1);
     a.Jump(0);
     a.Pool();
+    if (a.pc > kBareRte) throw std::logic_error("the BIOS replacement's start doesn't fit its place");
 
     // The state programs find after the BIOS (Kronos, YabauseSpeedySetup): SCU quiet, picture on, one plain layer.
     static const struct { uint32_t address; uint16_t value; } kHardware[] = {
@@ -157,6 +163,38 @@ void BuildBoot(const Config& config, uint32_t entry)
     uint32_t at = kHardwareTable;
     for (const auto& h : kHardware) { PutLong(at, h.address); PutLong(at + 4, h.value); at += 8; }
     PutLong(at, 0); PutLong(at + 4, 0);
+}
+
+// Waits until the drive has read the disc's table of contents, then asks it what kind of disc that is. The drive answers
+// that by itself, by reading the first sector (Mednafen, src/ss/cdb.cpp, COMMAND_AUTH_DEVICE); it hands out no data before.
+// Commands: four words to 0x25890018 and on; bit 0 of 0x25890008 says that one was taken, bit 9 that such a question is answered.
+void BuildDiscStart()
+{
+    Asm a = At(kDiscStart);
+    a.Op(0x4F22);                                       // PR kept
+    a.Const(8, 0x25890008);
+    a.Const(5, 0xFDFE);                                 // clears bits 0 and 9
+    const auto command = [&a](uint32_t first) {
+        a.Mov(0, 5); a.Op(0x8180);                      // mov.w r0,@(0,r8)
+        a.Const(0, first); a.Op(0x8188);                // mov.w r0,@(16,r8)
+        a.Set(0, 0); a.Op(0x818A); a.Op(0x818C); a.Op(0x818E);
+        const uint32_t wait = a.pc;
+        a.Op(0x8580); a.Op(0xC801); a.BranchBack(true, wait);
+        a.Op(0x8588); a.Mov(4, 0);                      // the answer's first word: R4; the others are read too, or it stays
+        a.Op(0x858A); a.Op(0x858C); a.Op(0x858E);
+    };
+    const uint32_t again = a.pc;
+    command(0x0000);                                    // how are you?
+    a.Mov(0, 4); a.Op(0x4019); a.Op(0xC90F);            // shlr8 r0; and #15,r0
+    a.Op(0x8801); a.BranchBack(false, again);           // until it says "paused"
+    command(0xE000);
+    a.Const(3, 0x200);
+    const uint32_t looking = a.pc;
+    a.Op(0x8580); a.Test(0, 3); a.BranchBack(true, looking);
+    a.Const(0, g_service[kSvcDiscReady]); a.Call(0);
+    a.Op(0x4F26);
+    a.Return();
+    a.Pool();
 }
 
 void BuildInterrupts()
@@ -497,15 +535,16 @@ uint32_t Days(uint32_t year, uint32_t month, uint32_t day)
 
 } // namespace
 
-void BiosInstall(uint16_t* rom, const BiosHost& host, const Config& config, uint32_t entry)
+void BiosInstall(uint16_t* rom, const BiosHost& host, const Config& config, const Program& program)
 {
     g_rom = rom;
     g_host = host;
     std::memset(rom, 0, 0x80000);
-    BuildBoot(config, entry);
+    BuildBoot(config, program.entry, program.from_disc);
     BuildInterrupts();
     DefaultPriorities();
     const uint32_t at = BuildHostCalls(kServices);
+    BuildDiscStart();
 
     for (int v = 0; v < 128; v++)
     {
@@ -628,6 +667,7 @@ void BiosCall(uint32_t frame)
     case kSvcBupSetDate:
         result = (Days(1980 + g_host.read(r4), g_host.read(r4 + 1), g_host.read(r4 + 2)) * 24 + g_host.read(r4 + 3)) * 60 + g_host.read(r4 + 4);
         break;
+    case kSvcDiscReady: g_host.disc_ready(); break;
     default:
         g_host.log(true, "a program asked the BIOS for something that isn't there");
         break;

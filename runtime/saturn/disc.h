@@ -4,8 +4,12 @@
 // the table of contents and the Q channel, the position information a real drive reads next to every sector.
 #pragma once
 #include <cstdint>
+#include <filesystem>
 #include <memory>
+#include <string>
 #include <vector>
+
+#include "saturn.h"
 
 namespace saturn {
 
@@ -27,6 +31,35 @@ struct DiscImage
     virtual bool read_raw(uint32_t sector, uint8_t out[2352]) = 0;
     virtual bool read_data(uint32_t sector, uint8_t out[2048]) = 0;
 };
+
+// The player's image file (disc_files.cpp). nullptr: `error` is one sentence for the player, without a full stop.
+std::shared_ptr<DiscImage> OpenDiscFile(const std::filesystem::path& path, std::string& error);
+
+// What a disc says about itself, and its first program ready to be started (disc_start.cpp).
+struct DiscStart
+{
+    std::string title, maker, product, version, file; // file: the first program's name
+    std::string areas;                // J Japan, T Asia, U North America, B South America, K Korea (60 Hz); E Europe, A Asia, L South America (50 Hz)
+    int number = 1, count = 1;        // this disc's number in the game, and how many it has
+    char id[16] = {};                 // the header's product number and version as they stand there
+    uint32_t master_stack = 0, slave_stack = 0;
+    Program program;
+};
+// False: this can't be started; `error` says why, for the player.
+bool ReadDiscStart(DiscImage& disc, DiscStart& out, std::string& error);
+// Which of a disc's regions the console takes if the player chose none (0: the disc names none)
+char PreferredArea(const std::string& areas);
+inline bool AreaIs50Hz(char area) { return area == 'E' || area == 'A' || area == 'L'; }
+
+// What a game needs beyond the normal console, from Mednafen's lists (mednafen/ss/db.cpp).
+struct GameNeeds
+{
+    int cartridge_mb = 0;             // a memory cartridge: 1 or 4
+    std::string other_cartridge;      // one that isn't supported yet: what it is
+    Config::Cache cache = Config::Cache::Data;
+    uint32_t quirks = 0;              // Config::quirks
+};
+GameNeeds NeedsOf(const DiscStart& disc);
 
 // Puts a disc in (nullptr: opens the lid). Between Open and Close, also while a program runs. Throws std::exception if the
 // table of contents makes no sense. The image stays in use until the next call or RemoveDisc.
