@@ -20,6 +20,7 @@
 #include "../install/install.h"
 #include "../install/local_games.h"
 #include "../install/verify.h"
+#include "../install/key_setup.h"
 #include "../install/wii_key.h"
 #include "../install/xex_plain.h"
 #include "../log.h"
@@ -2711,21 +2712,23 @@ void DrawConsolePage(State& st, const ConsoleInfo& c, bool& toControllers)
             have = PlayerKey_Have(c.key);
             lookedAt = ImGui::GetTime();
         }
+        // the key file's row (KEYS-UI.md): green "Has key file" / red "Missing key file", and a button to add or replace it
+        // through the one key prompt (DrawKeyPrompt), which checks the file and keeps a copy in keys/
         ImGui::AlignTextToFramePadding();
-        if (have) ImGui::TextColored(ImVec4(0.45f, 0.80f, 0.40f, 1), "%s: in place", key.name);
-        else
+        ImGui::TextUnformatted(key.name);
+        ImGui::SameLine();
+        ImGui::TextColored(have ? ImVec4(0.45f, 0.80f, 0.40f, 1) : ImVec4(0.92f, 0.36f, 0.30f, 1), "%s", KeySetup_StatusText(have));
+        if (!have && ImGui::IsItemHovered())
+            ImGui::SetTooltip("Only encrypted games need it. It is also asked for when you install one.");
+        ImGui::SameLine();
+        if (ImGui::Button(KeySetup_ButtonText(have)))
         {
-            ImGui::TextColored(ImVec4(0.95f, 0.75f, 0.30f, 1), "%s: not given", key.name);
-            if (ImGui::IsItemHovered()) ImGui::SetTooltip("Only games that are encrypted need it. It is asked for once, when you install one.");
-            ImGui::SameLine();
-            if (ImGui::Button("Give it now..."))
-            {
-                st.keyWhich = c.key;
-                st.keyImage.clear();
-                st.keyNoGame = true;
-                st.keyMsg.clear();
-                st.keyOpen = true;
-            }
+            st.keyWhich = c.key;
+            st.keyImage.clear();
+            st.keyNoGame = true;
+            st.keyMsg.clear();
+            st.keyOpen = true;
+            lookedAt = -1;   // (looked at again once the prompt is done)
         }
         // (under it where the window is too narrow for both)
         const float width = ImGui::CalcTextSize("Controllers...").x + ImGui::GetStyle().FramePadding.x * 2 + ImGui::GetStyle().ItemSpacing.x;
