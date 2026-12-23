@@ -28,7 +28,9 @@ what an Xbox or Xbox 360 game's library is built with on the player's PC (tools/
                            lib/, licenses/; BSD-3-Clause and its parts' licences)
   <app>/cores/xbox/        the core's CMake project and generate.py (MIT), and in xboxrecomp/ the
                            patched xboxrecomp source tools/fetch_cores.py fetched (MIT; its APU
-                           from xemu LGPL-2.1-or-later): the files cores/xbox/toolkit-files.txt names
+                           from xemu LGPL-2.1-or-later): the files cores/xbox/toolkit-files.txt names;
+                           in vulkan-headers/ Khronos' Vulkan headers (Apache-2.0) for the graphics-card
+                           renderer, from the program's build (<build>/_deps/vulkan_headers-src)
   <app>/python/capstone/   the disassembler xboxrecomp's pipeline uses (BSD-3-Clause), from a
                            Python on this PC that has it (pip install capstone)
   <app>/cores/kit_stamp.txt  one hash over all of it (tools/build_xbox_code.py write_kit_stamp):
@@ -212,6 +214,18 @@ def stage_android_build_tools(dest, ndk, android_toolchain, stamp_parts):
     return n
 
 
+def stage_vulkan_headers(src, dest, stamp_parts):
+    """The C headers cores/xbox/gpu/nv2a_vk.c includes (vulkan_core.h and what that includes) and
+    their licence. Returns the number of files."""
+    files = [os.path.join('vulkan', f) for f in ('vulkan_core.h', 'vk_platform.h')]
+    files += [os.path.join('vk_video', os.path.basename(f)) for f in sorted(glob.glob(os.path.join(src, 'include', 'vk_video', '*.h')))]
+    for rel in files:
+        copy_file(os.path.join(src, 'include', rel), os.path.join(dest, 'cores', 'xbox', 'vulkan-headers', rel))
+    stamp_parts.append(('vulkan-headers/vulkan_core.h', os.path.join(src, 'include', 'vulkan', 'vulkan_core.h')))
+    copy_file(os.path.join(src, 'LICENSES', 'Apache-2.0.txt'), os.path.join(dest, 'licenses', 'Vulkan-Headers-LICENSE.txt'))
+    return len(files)
+
+
 def stage_cores(dest, cores_build, platform='windows', ndk=None, android_toolchain=None, cache=None,
                 app='the program'):
     """The Xbox / Xbox 360 part of the kit (see the top; Linux and Android: the Xbox 360's; Windows
@@ -333,6 +347,12 @@ def stage_cores(dest, cores_build, platform='windows', ndk=None, android_toolcha
         stamp = build_xbox_code.write_kit_stamp(dest, stamp_parts)
         print(f'{n} Xbox 360 build kit files in {dest}/cores (kit stamp {stamp})')
         return n
+    # Vulkan's C headers for the original Xbox's graphics-card renderer (cores/xbox/gpu; cores/xbox/
+    # CMakeLists.txt finds them there): those the program itself was built with
+    vk = os.path.join(cores_build, '_deps', 'vulkan_headers-src')
+    if not os.path.exists(os.path.join(vk, 'include', 'vulkan', 'vulkan_core.h')):
+        sys.exit(f'stage_build_kit: no Vulkan headers in {vk} (the program\'s build folder has them)')
+    n += stage_vulkan_headers(vk, dest, stamp_parts)
     # capstone for xboxrecomp's pipeline, in the kit's Python's own folder (its ._pth lists it)
     cap = find_capstone()
     if not cap or not os.path.exists(os.path.join(cap, '__init__.py')):
