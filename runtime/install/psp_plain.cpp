@@ -232,3 +232,15 @@ std::vector<std::pair<std::string, size_t>> PspPlain_KeyNames()
 #endif
     return names;
 }
+
+// The PSP key file's check before it is saved (player_key.h PlayerKey_SetValueCheck): every value whose name the
+// decryption knows must have that value's size ("The value psp_x has 30 hex digits; it needs 32."), so a mistyped
+// value is refused when the file is added, not first at a game. Names it doesn't know are kept (values for later parts).
+static bool CheckPspValues(const NamedKeys& values, std::string& error)
+{
+    for (auto& [name, size] : PspPlain_KeyNames())
+        if (values.count(name) && !PlayerKey_CheckNamedSize(values, name, size, error)) return false;
+    return true;
+}
+// Set wherever this file is linked in (the slot it fills is constant-initialised, so the start order doesn't matter)
+[[maybe_unused]] static const bool g_pspValueCheckSet = (PlayerKey_SetValueCheck(PlayerKey::Psp, CheckPspValues), true);

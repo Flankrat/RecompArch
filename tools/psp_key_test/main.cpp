@@ -490,6 +490,9 @@ static void KeyFileRow()
     CHECK(!PlayerKey_ParseFile(PlayerKey::Psp, f, k));
     WriteFile(f, "psp_a = 01\nthis isn't one\n");
     CHECK(!PlayerKey_ParseFile(PlayerKey::Psp, f, k) && PlayerKey_ParseMessage(PlayerKey::Psp, f).find("Line 2") != std::string::npos);
+    // the line number counts every line of the file, comments and blank lines too (as an editor shows it)
+    WriteFile(f, "# c\n\npsp_a = 01\nbad\n");
+    CHECK(PlayerKey_ParseMessage(PlayerKey::Psp, f).find("Line 4") != std::string::npos);
     WriteFile(f, "wii_common = 00112233\n");
     CHECK(PlayerKey_ParseMessage(PlayerKey::Psp, f) == "That file doesn't hold PSP keys. It needs a line for each: name = hex digits.");
     WriteFile(f, "psp_a = 0011\npsp_a = 0012\n");
@@ -502,6 +505,9 @@ static void KeyFileRow()
     CHECK(need == "This PSP game is encrypted: the PSP key file is needed.");
     CHECK(PlayerKey_IsMissingError(need, &which) && which == PlayerKey::Psp);
     CHECK(PlayerKey_ShownError(need) == need);
+    // a reader's own message with the PSP's words is shown as the PSP's (ShownError goes through every row, the PSP's too)
+    CHECK(PlayerKey_ShownError(PlayerKey_NeededError(PlayerKey::Psp, "x")) == need);
+    CHECK(PlayerKey_ShownError("Reading x failed: the PSP key file is needed.") == need);
     CHECK(PlayerKey_IsMissingError(PlayerKey_NeededError(PlayerKey::Wii, "x"), &which) && which == PlayerKey::Wii);
     CHECK(PlayerKey_IsMissingError(PlayerKey_NeededError(PlayerKey::Xbox360, "x"), &which) && which == PlayerKey::Xbox360);
     // saved: written beside, then put in place; nothing left beside it; read back the same; replaced whole
@@ -526,6 +532,28 @@ static void KeyFileRow()
     CHECK(PlayerKey_Parse(PlayerKey::Psp, "psp_a = 01\n", k) && !PlayerKey_Save(PlayerKey::Psp, k, error));
     CHECK(error.find("couldn't be saved") != std::string::npos && !fs::exists(part));
     fs::remove_all(PlayerKey_Path(PlayerKey::Psp));
+    // never written in place: with the part file's name taken (a folder), saving fails and the old key file stays byte
+    // for byte (a save that wrote straight into psp.key would have replaced it)
+    WriteFile(PlayerKey_Path(PlayerKey::Psp), "psp_old = 0102\n");
+    fs::create_directories(part / "x");
+    CHECK(PlayerKey_Parse(PlayerKey::Psp, "psp_new = 03\n", k) && !PlayerKey_Save(PlayerKey::Psp, k, error));
+    CHECK(ReadFile(PlayerKey_Path(PlayerKey::Psp)) == "psp_old = 0102\n");
+    fs::remove_all(part);
+    CHECK(PlayerKey_Parse(PlayerKey::Psp, "psp_new = 03\n", k) && PlayerKey_Save(PlayerKey::Psp, k, error));
+#ifndef _WIN32
+    // a saved key file is the player's own: only the owner reads and writes it (0600)
+    CHECK((fs::status(PlayerKey_Path(PlayerKey::Psp)).permissions() & fs::perms::all) == (fs::perms::owner_read | fs::perms::owner_write));
+#endif
+    // a value the decryption knows, of the wrong size: refused when the file is saved, naming the value (psp_plain's
+    // check, PlayerKey_SetValueCheck); the old file stays. Names it doesn't know are kept.
+    CHECK(PlayerKey_Parse(PlayerKey::Psp, "psp_kirk_kirk1_key = 0011\npsp_later = 01\n", k) && !PlayerKey_Save(PlayerKey::Psp, k, error));
+    CHECK(error == "The value psp_kirk_kirk1_key has 4 hex digits; it needs 32." && ReadFile(PlayerKey_Path(PlayerKey::Psp)) == "psp_new = 03\n");
+    {
+        std::string ok16 = "psp_kirk_kirk1_key = "; for (int i = 0; i < 16; i++) ok16 += "0a"; ok16 += "\npsp_later = 01\n";
+        CHECK(PlayerKey_Parse(PlayerKey::Psp, ok16, k) && PlayerKey_Save(PlayerKey::Psp, k, error));
+        CHECK(ReadFile(PlayerKey_Path(PlayerKey::Psp)).find("psp_later = 01\n") != std::string::npos);
+    }
+    fs::remove(PlayerKey_Path(PlayerKey::Psp));
 #else
     CHECK(need == "This PSP game is encrypted, which this version of the program doesn't read.");
     CHECK(!PlayerKey_IsMissingError(need, &which));
@@ -583,6 +611,9 @@ static void OpenWays()
     CHECK(r.what == PspOpen::Refused && plain.empty() && r.message.find("another game") != std::string::npos);
     r = PspPlain_Open(enc, nullptr, &enc, true, plain);
     CHECK(r.what == PspOpen::Refused && r.message == "This copy is still encrypted.");
+    // BOOT.BIN comes before the copy: with both (a copy of another length, which alone would ask first) BOOT.BIN is taken
+    r = PspPlain_Open(enc, &elf, &longer, false, plain);
+    CHECK(r.what == PspOpen::Plain && plain == elf);
 #if RECOMP_PLAYER_KEYS
     // 3. with the made-up key file stored (as the prompt or the setup screen saves it): opens to the program
     std::string text;
@@ -606,6 +637,12 @@ static void OpenWays()
     CHECK(PlayerKey_Parse(PlayerKey::Psp, text, kb) && PlayerKey_Save(PlayerKey::Psp, kb, error));
     r = PspPlain_Open(enc, nullptr, nullptr, false, plain);
     CHECK(r.what == PspOpen::AskKeyOrCopy && plain.empty() && r.message.find("don't open this game") != std::string::npos);
+    CHECK(!PlayerKey_IsMissingError(r.message));   // (AskKeyOrCopy, but not the "key file is needed" words: see psp_plain.h)
+    // the stored key file comes last: with that wrong file stored, a usable BOOT.BIN and a copy each still give the program
+    r = PspPlain_Open(enc, &elf, nullptr, false, plain);
+    CHECK(r.what == PspOpen::Plain && plain == elf);
+    r = PspPlain_Open(enc, nullptr, &elf, false, plain);
+    CHECK(r.what == PspOpen::Plain && plain == elf);
     PlayerKey_Wipe(kb.data(), kb.size()); PlayerKey_Wipe(text.data(), text.size()); PlayerKey_WipeNamed(keys);
     PlayerKey_WipeNamed(less); PlayerKey_WipeNamed(wrong);
     fs::remove(PlayerKey_Path(PlayerKey::Psp));

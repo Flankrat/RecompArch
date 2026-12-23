@@ -55,6 +55,9 @@ enum class PspOpen
     AskOtherVersion,  // the copy has another length than the disc's header states: message asks "use it anyway?"
     Refused,          // the copy isn't this game's program (message), or the file is no PSP program at all
 };
+// Callers branch on PspOpenResult::what, never on the message's words: PlayerKey_IsMissingError(message) is true only
+// for the "key file is needed" prompt (and never without player keys), not for "a value isn't in your key file" or
+// "these values don't open this game", which are AskKeyOrCopy too.
 struct PspOpenResult
 {
     PspOpen what = PspOpen::Refused;

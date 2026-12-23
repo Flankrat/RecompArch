@@ -30,6 +30,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <filesystem>
+#include <map>
 #include <string>
 #include <vector>
 
@@ -99,6 +100,11 @@ bool PlayerKey_Supported();
 // instead, which also hands it to the disc reader. Written beside the old file first (<file>.new) and then put in its
 // place, so a failed write never leaves a cut-short key file.
 bool PlayerKey_Save(PlayerKey which, const KeyBytes& key, std::string& error);
+// A named key file's further check before it is saved (the form alone says nothing about sizes): set by the console's
+// module where it is linked in (psp_plain.cpp sets the PSP's: each value it knows must have its size; names it doesn't
+// know are kept, e.g. for later parts). Gets the parsed values; false with a sentence that holds no value. nullptr: none.
+using PlayerKeyValueCheck = bool (*)(const std::map<std::string, std::vector<uint8_t>>& values, std::string& error);
+void PlayerKey_SetValueCheck(PlayerKey which, PlayerKeyValueCheck check);
 // What to say when a game needs it: "<what> is encrypted: the <name> is needed." (which
 // PlayerKey_IsMissingError recognises), or without player keys that it can't be read
 std::string PlayerKey_NeededError(PlayerKey which, const std::string& what);

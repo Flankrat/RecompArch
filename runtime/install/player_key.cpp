@@ -353,6 +353,12 @@ bool PlayerKey_Have(PlayerKey which)
 
 bool PlayerKey_Supported() { return RECOMP_PLAYER_KEYS; }
 
+// PlayerKey_SetValueCheck's, a slot per PlayerKey (zero before any module sets one: constant-initialised, so a module's
+// static initialiser may set it whatever order the files start in)
+static PlayerKeyValueCheck s_valueCheck[std::size(kPlayerKeys)];
+
+void PlayerKey_SetValueCheck(PlayerKey which, PlayerKeyValueCheck check) { s_valueCheck[(size_t)which] = check; }
+
 bool PlayerKey_Save(PlayerKey which, const KeyBytes& key, std::string& error)
 {
     if (!PlayerKey_Supported())
@@ -365,6 +371,18 @@ bool PlayerKey_Save(PlayerKey which, const KeyBytes& key, std::string& error)
         error = std::string("That isn't the ") + PlayerKey_Info(which).name + ".";
         return false;
     }
+    if (PlayerKeyValueCheck check = s_valueCheck[(size_t)which]; check && PlayerKey_Named(which))
+    {
+        // the module's own check of the values (a value of the wrong size is refused here, not first at a game)
+        NamedKeys values;
+        std::string text(key.begin(), key.end()), parse;
+        bool ok = PlayerKey_ParseNamed(text, values, parse);   // (always: PlayerKey_Check took the fixed form)
+        if (!ok) error = std::string("That isn't the ") + PlayerKey_Info(which).name + ".";
+        else ok = check(values, error);
+        PlayerKey_Wipe(text.data(), text.size());
+        PlayerKey_WipeNamed(values);
+        if (!ok) return false;
+    }
     const fs::path to = PlayerKey_Path(which);
     fs::path part = to;
     part += ".new";   // written in full beside the old key file first, then put in its place
@@ -374,8 +392,9 @@ bool PlayerKey_Save(PlayerKey which, const KeyBytes& key, std::string& error)
     {
         std::ofstream f(part, std::ios::binary | std::ios::trunc);
 #ifndef _WIN32
-        // only the player's own account reads it (set before the key goes in)
-        fs::permissions(part, fs::perms::owner_read | fs::perms::owner_write, ec);
+        // only the player's own account reads it (set before the key goes in; only on the file just opened, never on
+        // something else of that name, such as a folder)
+        if (f.is_open()) fs::permissions(part, fs::perms::owner_read | fs::perms::owner_write, ec);
 #endif
         written = f.write((const char*)key.data(), (std::streamsize)key.size()) && (f.close(), (bool)f);
     }
