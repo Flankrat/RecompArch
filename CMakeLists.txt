@@ -857,6 +857,37 @@ if(WIN32 OR LINUX)
                                                      RUNTIME_OUTPUT_DIRECTORY_RELEASE ${RECOMP_OUT_DIR})
     endif()
 
+    # recomparch_sega_test: the Genesis (runtime/retro_sega) with a test program of its own, interpreted,
+    # recompiled, saved and loaded (tools/sega_test)
+    if(Python3_FOUND)
+        include(cmake/blastem.cmake)
+    endif()
+    if(RETRO_SEGA_FOUND)
+        set(SEGA_GEN ${CMAKE_BINARY_DIR}/sega_test)
+        file(MAKE_DIRECTORY ${SEGA_GEN})
+        add_custom_command(OUTPUT ${SEGA_GEN}/game.inc ${SEGA_GEN}/genesis_rom.inc
+            COMMAND ${Python3_EXECUTABLE} ${CMAKE_SOURCE_DIR}/tools/sega_test/make_code.py
+                    ${CMAKE_SOURCE_DIR}/tools/sega_test/genesis.bin ${SEGA_GEN}/game.inc ${SEGA_GEN}/genesis_rom.inc
+            DEPENDS ${M68K_TOOLS} ${Z80_TOOLS} ${CMAKE_SOURCE_DIR}/tools/m68k/emit_blocks.py
+                    ${CMAKE_SOURCE_DIR}/tools/m68k/flow.py ${CMAKE_SOURCE_DIR}/tools/z80/emit_blocks.py
+                    ${CMAKE_SOURCE_DIR}/tools/z80/flow.py ${CMAKE_SOURCE_DIR}/tools/cpu8/blocks.py
+                    ${CMAKE_SOURCE_DIR}/tools/sega_test/make_code.py ${CMAKE_SOURCE_DIR}/tools/sega_test/genesis.bin
+            VERBATIM)
+        add_executable(recomparch_sega_test tools/sega_test/main.c tools/sega_test/code.c tools/sega_test/probes.c
+                       ${SEGA_GEN}/game.inc ${SEGA_GEN}/genesis_rom.inc)
+        target_include_directories(recomparch_sega_test PRIVATE tools/sega_test ${SEGA_GEN})
+        target_link_libraries(recomparch_sega_test PRIVATE retro_sega)
+        set_target_properties(recomparch_sega_test PROPERTIES C_STANDARD 11 C_EXTENSIONS ON
+                                                     RUNTIME_OUTPUT_DIRECTORY ${RECOMP_OUT_DIR}
+                                                     RUNTIME_OUTPUT_DIRECTORY_RELWITHDEBINFO ${RECOMP_OUT_DIR}
+                                                     RUNTIME_OUTPUT_DIRECTORY_RELEASE ${RECOMP_OUT_DIR})
+        if(MSVC_FRONTEND)
+            target_compile_definitions(recomparch_sega_test PRIVATE _CRT_SECURE_NO_WARNINGS)
+        else()
+            target_link_libraries(recomparch_sega_test PRIVATE m)
+        endif()
+    endif()
+
     # recomparch_family_test: the console-family plumbing (runtime/family/family_core.cpp) driven
     # by a made-up family: table checks, picking, launch order, the hub's commands (tools/family_test)
     add_executable(recomparch_family_test tools/family_test/main.cpp runtime/family/family_core.cpp)
