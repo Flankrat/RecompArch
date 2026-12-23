@@ -253,11 +253,14 @@ void RunPicture(Console *vb, uint16_t buttons)
 
 size_t Sound(Console *vb, int16_t *samples, size_t pairs)
 {
-   long got = 0;
+   const size_t waiting = (size_t)Blip_Buffer_samples_avail(&vb->vsu.Out[0]);
    int i;
-   for(i = 0; i < 2; i++)
-      got = Blip_Buffer_read_samples(&vb->vsu.Out[i], samples + i, (long)pairs);
-   return (size_t)got;
+   if(pairs > waiting) /* "everything" may be any big number: it wouldn't fit into the long below */
+      pairs = waiting;
+   if(pairs)
+      for(i = 0; i < 2; i++)
+         Blip_Buffer_read_samples(&vb->vsu.Out[i], samples + i, (long)pairs);
+   return pairs;
 }
 
 /* ---- on and off ---- */

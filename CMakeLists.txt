@@ -888,6 +888,44 @@ if(WIN32 OR LINUX)
         endif()
     endif()
 
+    # recomparch_m6502_test, recomparch_nes_test: the NES's 6502 (tools/m6502, runtime/m6502), checked as
+    # recomparch_z80_test checks the Z80, and its cartridges: reading .nes files, recompiled code from
+    # switched banks (tools/nes, runtime/nes)
+    if(Python3_FOUND)
+        set(M6502_GEN ${CMAKE_BINARY_DIR}/m6502)
+        file(MAKE_DIRECTORY ${M6502_GEN})
+        set(M6502_TOOLS ${CMAKE_SOURCE_DIR}/tools/m6502/isa.py ${CMAKE_SOURCE_DIR}/tools/m6502/semantics.py)
+        set(M6502_EMIT ${M6502_TOOLS} ${CMAKE_SOURCE_DIR}/tools/m6502/emit_blocks.py ${CMAKE_SOURCE_DIR}/tools/m6502/flow.py
+                       ${CMAKE_SOURCE_DIR}/tools/cpu8/blocks.py)
+        add_custom_command(OUTPUT ${M6502_GEN}/m6502_interp.inc
+            COMMAND ${Python3_EXECUTABLE} ${CMAKE_SOURCE_DIR}/tools/m6502/gen_interp.py ${M6502_GEN}/m6502_interp.inc
+            DEPENDS ${M6502_TOOLS} ${CMAKE_SOURCE_DIR}/tools/m6502/gen_interp.py VERBATIM)
+        add_custom_command(OUTPUT ${M6502_GEN}/m6502_programs.inc
+            COMMAND ${Python3_EXECUTABLE} ${CMAKE_SOURCE_DIR}/tools/m6502_test/make_tests.py ${M6502_GEN}/m6502_programs.inc
+            DEPENDS ${M6502_EMIT} ${CMAKE_SOURCE_DIR}/tools/m6502_test/make_tests.py VERBATIM)
+        add_custom_command(OUTPUT ${M6502_GEN}/nes_tests.inc
+            COMMAND ${Python3_EXECUTABLE} ${CMAKE_SOURCE_DIR}/tools/nes_test/make_tests.py ${M6502_GEN}/nes_tests.inc
+            DEPENDS ${M6502_EMIT} ${CMAKE_SOURCE_DIR}/tools/nes/nes_file.py ${CMAKE_SOURCE_DIR}/tools/nes/cartridge.py
+                    ${CMAKE_SOURCE_DIR}/tools/nes_test/make_tests.py VERBATIM)
+        add_custom_target(recomparch_m6502_interp DEPENDS ${M6502_GEN}/m6502_interp.inc) # made once, for both
+        add_executable(recomparch_m6502_test tools/m6502_test/main.cpp ${M6502_GEN}/m6502_programs.inc)
+        add_executable(recomparch_nes_test tools/nes_test/main.cpp runtime/nes/nes_file.c ${M6502_GEN}/nes_tests.inc)
+        target_include_directories(recomparch_m6502_test PRIVATE runtime tools/m6502_test ${M6502_GEN})
+        target_include_directories(recomparch_nes_test PRIVATE runtime tools/nes_test ${M6502_GEN})
+        foreach(test recomparch_m6502_test recomparch_nes_test)
+            add_dependencies(${test} recomparch_m6502_interp)
+            if(MSVC_FRONTEND)
+                target_compile_options(${test} PRIVATE /utf-8 $<$<COMPILE_LANGUAGE:CXX>:/EHsc> $<$<COMPILE_LANGUAGE:CXX>:/std:c++latest>)
+                target_compile_definitions(${test} PRIVATE _CRT_SECURE_NO_WARNINGS)
+            else()
+                target_link_options(${test} PRIVATE -static-libstdc++ -static-libgcc)
+            endif()
+            set_target_properties(${test} PROPERTIES RUNTIME_OUTPUT_DIRECTORY ${RECOMP_OUT_DIR}
+                                                     RUNTIME_OUTPUT_DIRECTORY_RELWITHDEBINFO ${RECOMP_OUT_DIR}
+                                                     RUNTIME_OUTPUT_DIRECTORY_RELEASE ${RECOMP_OUT_DIR})
+        endforeach()
+    endif()
+
     # recomparch_family_test: the console-family plumbing (runtime/family/family_core.cpp) driven
     # by a made-up family: table checks, picking, launch order, the hub's commands (tools/family_test)
     add_executable(recomparch_family_test tools/family_test/main.cpp runtime/family/family_core.cpp)
@@ -914,6 +952,22 @@ if(WIN32 OR LINUX)
     set_target_properties(recomparch_ps3_test PROPERTIES RUNTIME_OUTPUT_DIRECTORY ${RECOMP_OUT_DIR}
                                                 RUNTIME_OUTPUT_DIRECTORY_RELWITHDEBINFO ${RECOMP_OUT_DIR}
                                                 RUNTIME_OUTPUT_DIRECTORY_RELEASE ${RECOMP_OUT_DIR})
+
+    # recomparch_ps3_run: runs a PlayStation 3 program without a window on our version of the console's
+    # system (runtime/ps3/lv2, libs, rsx), interpreted. For tests and for trying things out; not part of a package.
+    file(GLOB RECOMP_PS3_LV2_SOURCES CONFIGURE_DEPENDS runtime/ps3/lv2/*.cpp runtime/ps3/libs/*.cpp runtime/ps3/rsx/*.cpp)
+    add_executable(recomparch_ps3_run tools/ps3_run/main.cpp ${RECOMP_PS3_LV2_SOURCES} runtime/ps3/loader/ps3_file.cpp
+                                      runtime/ps3/ppu/ppu_run.cpp $<IF:$<BOOL:${WIN32}>,runtime/platform/win32/fiber.cpp,runtime/platform/linux/fiber.cpp>
+                                      $<$<BOOL:${WIN32}>:runtime/platform/win32/stack_reserve.cpp>)
+    if(MSVC_FRONTEND)
+        target_compile_options(recomparch_ps3_run PRIVATE /EHsc /utf-8 /std:c++latest)
+        target_compile_definitions(recomparch_ps3_run PRIVATE NOMINMAX WIN32_LEAN_AND_MEAN _CRT_SECURE_NO_WARNINGS)
+    else()
+        target_link_options(recomparch_ps3_run PRIVATE -static-libstdc++ -static-libgcc)
+    endif()
+    set_target_properties(recomparch_ps3_run PROPERTIES RUNTIME_OUTPUT_DIRECTORY ${RECOMP_OUT_DIR}
+                                               RUNTIME_OUTPUT_DIRECTORY_RELWITHDEBINFO ${RECOMP_OUT_DIR}
+                                               RUNTIME_OUTPUT_DIRECTORY_RELEASE ${RECOMP_OUT_DIR})
 
     # recomparch_save_backup_test: the save backups (runtime/save_backup.cpp) on made-up saves: when one
     # is made, what is in it, the newest five, failed and cut-short copies (tools/save_backup_test)
@@ -1653,8 +1707,12 @@ endif()
 file(GLOB_RECURSE RUNTIME_SOURCES CONFIGURE_DEPENDS runtime/*.cpp)
 # (runtime/retro_vb: the Virtual Boy, in preparation. Only recomparch_v810_test uses it, with a file that test makes)
 list(FILTER RUNTIME_SOURCES EXCLUDE REGEX "/runtime/retro_vb/")
-# (runtime/n3ds: the Nintendo 3DS family, which will be a library of its own; only its test uses it today)
-list(FILTER RUNTIME_SOURCES EXCLUDE REGEX "/runtime/n3ds/")
+# (consoles in preparation: only the tests use these files today. A folder that isn't there yet does no harm.
+# A console that gets a library of its own stays in this list: its own .cmake file names its files, and
+# without the line here they would be built into the program as well)
+foreach(console arm dreamcast n3ds ps2 ps3 psp vita)
+    list(FILTER RUNTIME_SOURCES EXCLUDE REGEX "/runtime/${console}/")
+endforeach()
 list(FILTER RUNTIME_SOURCES EXCLUDE REGEX "/runtime/(install|platform)/")
 # (libraries of their own: cmake/retro.cmake, cmake/sameboy.cmake)
 list(FILTER RUNTIME_SOURCES EXCLUDE REGEX "/runtime/(retro|gameboy)/")

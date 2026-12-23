@@ -84,6 +84,8 @@ void VSU_Power(Console *vb)
    memset(s->WaveData, 0, sizeof(s->WaveData));
    memset(s->ModData, 0, sizeof(s->ModData));
 
+   /* RecompArch: Reset empties the sound buffers, so the next change of level counts from silence again */
+   memset(s->last_output, 0, sizeof(s->last_output));
    s->last_ts = 0;
 }
 
