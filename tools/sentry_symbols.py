@@ -11,7 +11,8 @@ show the program's own functions and source lines instead of bare addresses.
 
 --dry-run: lists what would be uploaded, with each file's debug ID (no token needed).
 
-FILE: what each platform's build makes (the packaging scripts pass them after building):
+FILE: what each platform's build makes (the packaging scripts pass them after building a release, or
+when asked: package_all.ps1 -UploadSymbols, package_linux_hub.sh / package_android.sh -u):
   Windows  build/pub-hub/out/RecompArch.exe and RecompArch.pdb (the .pdb holds the symbols,
            the .exe the unwind tables Sentry needs to walk a minidump's stack)
   Linux    the RecompArch executable before it is stripped (tools/package_linux_hub.sh)

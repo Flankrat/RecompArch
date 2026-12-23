@@ -468,15 +468,16 @@ bool Building(const State& st) { return st.build.running; }
 bool BuildingShown(const State& st) { return Building(st) && !BuildQueue_Active(); }
 
 // A report the hub just wrote (a failed build, a version's details): first in the Reports
-// section, with Send, and the hub's Reports window opens on it (one click to send)
-void OfferReport(State& st, const fs::path& dir)
+// section, with Send, and the hub's Reports window opens on it (one click to send). openWindow
+// false: the window that shows what went wrong offers it itself (DrawBuildAll)
+void OfferReport(State& st, const fs::path& dir, bool openWindow = true)
 {
     if (dir.empty()) return;
     if (!st.reportsRead) st.reports = ReportSend_Pending();   // (it is among them already)
     else st.reports.insert(st.reports.begin(), ReportSend_Read(dir));
     st.reportsRead = true;
     st.sendResult.clear();
-    st.reportsOpen = true;
+    if (openWindow) st.reportsOpen = true;
 }
 
 // A game the hub played (a process of its own, ui/hub_game.h) has ended. If it crashed, hung
@@ -612,7 +613,9 @@ void PollBuild(State& st)
                 if (it.state == BuildQueueItem::State::Failed && offered < 3)
                     if (const GameRelease* rel = Release_Find(it.releaseId))
                     {
-                        OfferReport(st, ReportSend_MakeBuildReport(*rel, it.data.string(), it.message));
+                        // (the Build all window says why each one failed: the Reports window, which
+                        // opens in the middle too, would cover just that. It has a button for them)
+                        OfferReport(st, ReportSend_MakeBuildReport(*rel, it.data.string(), it.message), !st.buildAllOpen);
                         offered++;
                     }
             if (kGameCount > 1 && (q.built > 0 || q.installed > 0))
@@ -1337,8 +1340,9 @@ void DrawReports(State& st, bool picked)
         // 4. what is (not) in it, and where it goes
         ImGui::PushStyleColor(ImGuiCol_Text, ImGui::GetStyleColorVec4(ImGuiCol_TextDisabled));
         ImGui::TextWrapped("None of the game's files are sent, only facts about them (sizes, checksums, code addresses). "
-                           "Paths inside your user folder appear as ~, except in the module list of a minidump. The "
-                           "report goes to the project's crash reporting service, Sentry.");
+                           "Paths inside your user folder appear as ~, and your user name is blanked in a minidump "
+                           "too (only a cut-off piece of it could remain there). The report goes to the project's "
+                           "crash reporting service, Sentry.");
         ImGui::PopStyleColor();
         // 5. the player's own words, if any
         ImGui::SetNextItemWidth(ImGui::GetFontSize() * 24);
@@ -1899,7 +1903,7 @@ void DrawMenuBar(State& st, bool& play, const std::string& isoPath, bool hub)
 #ifndef __ANDROID__
         if (hub)
         {
-            // updates from the project's GitHub releases (updater.h)
+            // updates from the project's releases (updater.h)
             ImGui::Separator();
             UpdateState us = Updater_State();
             bool working = us == UpdateState::Checking || us == UpdateState::Downloading || us == UpdateState::Preparing;
@@ -2455,7 +2459,7 @@ void DrawUpdate(State& st)
     switch (us)
     {
     case UpdateState::Idle:
-    case UpdateState::Checking: ImGui::TextUnformatted("Looking for a newer release on GitHub..."); break;
+    case UpdateState::Checking: ImGui::TextUnformatted("Looking for a newer release..."); break;
     case UpdateState::UpToDate: ImGui::TextColored(green, "You have the newest version (%s).", g_version); break;
     case UpdateState::Failed:
         ImGui::TextUnformatted(u.version.empty() ? "Couldn't find out whether there is a newer version." : "The update didn't work.");
@@ -2473,7 +2477,7 @@ void DrawUpdate(State& st)
             ImGui::TextWrapped("%s", u.notes.empty() ? "(no notes)" : u.notes.c_str());
         ImGui::EndChild();
         // how it would be installed, and how far that is
-        if (u.filesUrl.empty())
+        if (u.sources.empty())
             ImGui::TextColored(amber, "This release can only be downloaded from its page.");
         else if (us == UpdateState::Available)
             ImGui::TextDisabled("Only the files that changed are downloaded: %.1f MB at most.", u.zipSize / (1024.0 * 1024.0));
@@ -2496,7 +2500,7 @@ void DrawUpdate(State& st)
     if (us == UpdateState::Available)
     {
         const bool busy = HubGame_Running() || Building(st) || st.verifying;
-        ImGui::BeginDisabled(busy || u.filesUrl.empty());
+        ImGui::BeginDisabled(busy || u.sources.empty());
         if (ImGui::Button("Download and install")) Updater_StartInstall();
         ImGui::EndDisabled();
         if (busy && ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled))
@@ -2786,6 +2790,13 @@ void DrawBuildAll(State& st)
                 if (q.built > 0 && kGameCount <= 1)
                     ImGui::TextWrapped("The program starts again to load the new builds when this window closes.");
                 if (ImGui::Button("Close")) open = false;
+                // the failed games' reports (PollBuild made them): opened only when asked, so the
+                // reasons above stay readable
+                if (q.failed > 0 && !st.reports.empty() && !st.reportsOpen)
+                {
+                    ImGui::SameLine();
+                    if (ImGui::Button("Send a report...")) st.reportsOpen = true;
+                }
             }
         }
     }
@@ -2895,7 +2906,7 @@ void DrawStatusBar(State& st)
                 ImGui::SetTooltip("%s", tip.c_str());
             }
         }
-    // a newer release on GitHub (updater.h)
+    // a newer release (updater.h)
     if (kGameCount > 1)
     {
         UpdateState us = Updater_State();
@@ -2914,6 +2925,13 @@ void DrawStatusBar(State& st)
             ImGui::TextColored(ImVec4(0.45f, 0.8f, 1.0f, 1), "%s %s%s", what, u.version.c_str(), u.sameVersion ? " (updated build)" : "");
             ImGui::SameLine();
             if (ImGui::SmallButton(us == UpdateState::Ready ? "Restart" : "Update...")) st.updateOpen = true;
+        }
+        else if (Updater_NeedsAttention())   // (update information that can't be trusted, or old ones only)
+        {
+            ImGui::SameLine();
+            ImGui::TextColored(ImVec4(0.95f, 0.75f, 0.30f, 1), "  |  Problem with updates:");
+            ImGui::SameLine();
+            if (ImGui::SmallButton("Details...")) st.updateOpen = true;
         }
     }
     // a report just sent (PollReportSend: dismissed by itself)
