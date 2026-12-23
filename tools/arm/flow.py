@@ -148,6 +148,8 @@ class Program:
     functions: dict = field(default_factory=dict)   # (address, thumb) -> Function
     found_by: dict = field(default_factory=dict)    # (address, thumb) -> entry, call, table, pointer or gap
     without_code: set = field(default_factory=set)  # (address, thumb) that something calls, but no instruction is there
+    refused: set = field(default_factory=set)       # (address, thumb) that only a value points to: begins like a function, but
+                                                    # not every path in it ends well, so it isn't compiled. Data, or a fault of the finder
     missing: dict = field(default_factory=dict)     # (address, thumb) that code goes to, where instructions are,
                                                     # but that is no function -> who goes there. A fault of
                                                     # the finder's; nothing else tells of it
@@ -162,10 +164,9 @@ class Program:
 
 
 def _writes(insn):
-    """The registers an instruction may write, as a bit mask (v5te.py's have no list of their own)"""
-    if isinstance(insn, isa.Insn):
-        return insn.writes
-    return sum(1 << n for n in {insn.rd, insn.rn, None if insn.rd is None else insn.rd + 1} if n is not None and n < 15)
+    """The registers an instruction writes, as a bit mask. Too many are as bad as too few: a register that
+    holds a table's address would be forgotten, and its switch not understood"""
+    return insn.writes
 
 
 def _is_ordinary(insn):
@@ -599,10 +600,10 @@ class Finder:
         return list(inside), list(cut)
 
     def _limit(self, history, call):
-        """The comparison that limits a register before the jump -> (its place in history, register, count, False)"""
+        """The comparison that limits a register before the jump -> (its place in history, register, the values, False)"""
         jump_at, jump, _ = history[-1]
         if call:
-            return -1, 3, 256, False    # (the helper limits r3 itself: past the end it takes the last entry)
+            return -1, 3, range(256), False    # (the helper limits r3 itself: past the end it takes the last entry)
         cond = None
         if jump.cond != ALWAYS:
             cond = jump.cond
@@ -618,29 +619,34 @@ class Finder:
                 count = {9: insn.imm + 1, 3: insn.imm}.get(cond)        # LS: up to and with it, CC: below it
                 if count is None or not 0 < count <= MAX_TABLE:
                     return None
-                return k, insn.rn, count, False
+                return k, insn.rn, range(count), False
         return None
 
     def _masked(self, history):
-        """Registers with few possible values and no comparison: the result of AND with 1, 3, 7..., or
-        the top bits of a word. -> [(place in history, register, count, True)], the last one first"""
+        """Registers with few possible values and no comparison: the result of AND with a number, or
+        the top bits of a word. -> [(place in history, register, the values, True)], the last one first"""
         out = []
         for k in range(len(history) - 2, -1, -1):
             _, insn, _ = history[k]
-            count = None
+            count = mask = None
             if insn.cond != ALWAYS or getattr(insn, 'rd', None) in (None, PC):
                 continue
             if insn.op == 'AND' and insn.rm is None:
-                count = insn.imm + 1
+                mask = insn.imm
             elif insn.op == 'AND' and not insn.shift:
                 # (Thumb has no AND with a number: it is in one of the two registers)
                 before = self._run(history[:k], history[k][0])
                 known = [v for v in (before.r[insn.rn], before.r[insn.rm]) if v is not None]
-                count = known[0] + 1 if len(known) == 1 else None
+                mask = known[0] if len(known) == 1 else None
             elif insn.op == 'MOV' and insn.shift and insn.shift[0] == 'lsr' and (insn.shift[1] or 0) > 21:
                 count = 1 << (32 - insn.shift[1])
-            if count and 1 < count <= MAX_TABLE and count & count - 1 == 0:
-                out.append((k, insn.rd, count, True))
+            if mask:
+                # (any bits, not only the lowest: newlib's memcpy for ARMv7 jumps into its last steps by n & 56)
+                bits = [1 << b for b in range(32) if mask >> b & 1]
+                if len(bits) <= MAX_TABLE.bit_length() - 1:
+                    out.append((k, insn.rd, [sum(b for n, b in enumerate(bits) if v >> n & 1) for v in range(1 << len(bits))], True))
+            elif count and 1 < count <= MAX_TABLE and count & count - 1 == 0:
+                out.append((k, insn.rd, range(count), True))
         return out
 
     def _run(self, history, at):
@@ -659,9 +665,9 @@ class Finder:
 
     def _targets(self, f, history, limit, starts, known=None):
         """Where a jump goes for every value its register can have -> as _parted(), or (None, [])"""
-        where, register, count, after = limit
+        where, register, values, after = limit
         targets, read = [], set()
-        for value in range(count):
+        for value in values:
             to = self._trace(history, where, register, value, after, known)
             if to is None or to[1] != f.thumb or not self.image.is_code(to[0]):
                 return None, []
@@ -858,7 +864,9 @@ class Finder:
         if first is None or not first.regular or _is_filler(first.word) or first.cond != ALWAYS:
             return None
         f = self.walk(entry, thumb, starts)
-        if f.bad or len(f.code) < 1 or not self._ends(f):
+        # (one that saves its return address may also go round for ever, as a thread's function does: every
+        # path in it still has to come back to code, which a run of data doesn't)
+        if f.bad or len(f.code) < 1 or not self._ends(f) and not _starts_like_one(first):
             return None
         if any(not self.image.is_code(t[0]) for t in f.leaves_to()):
             return None
@@ -866,8 +874,9 @@ class Finder:
 
     @staticmethod
     def _ends(f):
-        """Something in it returns or leaves (a run of data that happens to decode rarely does)"""
-        return bool(f.tails or f.falls) or any(i.flow in ('return', 'computed') for i in f.code.values())
+        """Something in it returns or leaves (a run of data that happens to decode rarely does). A call that never
+        comes back is an end too: a thread's function, or one that switches to another stack for good"""
+        return bool(f.tails or f.falls or f.lost) or any(i.flow in ('return', 'computed') for i in f.code.values())
 
 
 def discover(image, entries, arch, pointers=True, gaps=True, hints=(), progress=None):
@@ -965,8 +974,11 @@ def discover(image, entries, arch, pointers=True, gaps=True, hints=(), progress=
             if covered[key[0]] is thumb:
                 program.pointed.add(value)
             return
-        if (certain or starts[thumb] or _starts_like_one(finder.at(*key))) and finder.plausible(*key, starts[thumb]) is not None:
-            add(key, 'pointer')
+        if certain or starts[thumb] or _starts_like_one(finder.at(*key)):
+            if finder.plausible(*key, starts[thumb]) is not None:
+                add(key, 'pointer')
+            elif certain or _starts_like_one(finder.at(*key)):
+                program.refused.add(key)
 
     covered = _covered(program)
     for value in hints:
@@ -1013,6 +1025,8 @@ def discover(image, entries, arch, pointers=True, gaps=True, hints=(), progress=
     for key in program.without_code:
         del program.functions[key], program.found_by[key]
     program.missing = _missing(program)
+    covered = _covered(program)
+    program.refused = {key for key in program.refused if key[0] not in covered}
     _find_doors(program)
     return program
 
@@ -1173,6 +1187,8 @@ def main():
         f = program.functions[key]
         print(f'{f.entry:08x}{"t" if f.thumb else " "} {len(f.code):5} instructions, {len(f.calls)} calls, {len(f.tables)} switches, '
               f'{len(f.unknown)} unknown jumps{", bad: " + str(len(f.bad)) if f.bad else ""}  ({program.found_by[key]})')
+    for address, thumb in sorted(program.refused):
+        print(f'  {address:08x} looks like the start of a function{" (Thumb)" if thumb else ""}, but not all of it like code: left out')
     for (address, thumb), who in sorted(program.missing.items()):
         print(f'{address:08x}{"t" if thumb else " "} is no function, but {len(who)} go there')
     print(f'{len(program.functions)} functions, {program.bytes_of_code()} bytes of code, '
