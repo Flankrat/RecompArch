@@ -643,6 +643,36 @@ void Limit()
     ResetRegisters(t.m), Check(t.m.stop && t.m.stop_user == &stopped, "graphics, a reset keeps the way to stop");
 }
 
+// Shapes of one colour without texture have a way of their own through the chip, and all values between corners are divided by the area in a
+// fast way: both must keep to the rules.
+void Quick()
+{
+    Screen s;
+    s.Set(FRAME_1, 1 << 16 | 0xFF00FF00ull << 32), s.Box(0x44332211, 0, 0, 8, 8);
+    Is(s.Pixel(1, 1), (CLEAR & 0xFF00FF00) | 0x00330011, "a box where some bits are kept");
+    s.Set(FRAME_1, 1 << 16), s.Set(FBA_1, 1), s.Box(0x01332211, 8, 0, 16, 8), Is(s.Pixel(9, 1), 0x81332211, "a box whose alpha gets its upper bit");
+    s.Set(FBA_1, 0), s.Set(PRIM, POINT), s.Color(RED), s.At(63, 63), s.At(63, 5), s.At(5, 63), s.At(64, 7), s.At(7, 64), s.Send();
+    Check(s.Pixel(63, 63) == RED && s.Pixel(63, 5) == RED && s.Pixel(5, 63) == RED, "graphics, points in the window's last row and column");
+    const auto depth = [&](uint32_t x, uint32_t y) { return ReadPixel(s.m, Screen::Z_BASE, 1, Z32, x, y); };
+    s.Box(RED, 0, 0, 64, 64, 7), s.Set(TEST_1, 0), s.Box(GREEN, 0, 0, 64, 64, 9), Is(depth(3, 3), 7, "no depth is written while its test is off");
+    // What is the same at all corners is the same in between, whatever the area.
+    s.Set(TEST_1, 1 << 16 | 1 << 17);
+    uint32_t wrong = 0;
+    for (int w = 1; w <= 61; w += 3)
+        for (int h = 2; h <= 62; h += 5)
+        {
+            s.Box(CLEAR, 0, 0, 64, 64), s.Set(PRIM, TRIANGLE | SMOOTH), s.Color(0xFFFEFDFB);
+            s.At(0, 0, 0xFEDCBA98), s.At(w + 0.3125, 0, 0xFEDCBA98), s.At(0, h + 0.6875, 0xFEDCBA98), s.Send();
+            for (uint32_t y = 0; y < 64; y++)
+                for (uint32_t x = 0; x < 64; x++)
+                    wrong += s.Pixel(x, y) != CLEAR && (s.Pixel(x, y) != 0xFFFEFDFB || depth(x, y) != 0xFEDCBA98);
+        }
+    Is(wrong, 0, "pixels that differ in shapes with the same colour and depth at all corners");
+    // The depth between the corners, exactly: 1/64 of the way for each pixel.
+    s.Set(PRIM, TRIANGLE), s.At(0, 0, 0x10000001), s.At(64, 0, 0x10000001 + 64 * 0x00012345), s.At(0, 64, 0x10000001 + 64 * 0x00000777), s.Send();
+    Is(depth(10, 0), 0x10000001 + 10 * 0x00012345, "a depth between two corners"), Is(depth(10, 20), 0x10000001 + 10 * 0x00012345 + 20 * 0x00000777, "and between three");
+}
+
 // Anything may be sent. It must stay inside the memory (the sanitizer build looks).
 constexpr uint64_t SUM_OF_ANYTHING = 0x95EB7FCC02B20623;
 void Anything()
@@ -729,6 +759,7 @@ void TestGraphics()
     TextureRules();
     TransferRules();
     Limit();
+    Quick();
     Anything();
     const gs::Picture p = FirstPicture();
     uint32_t sum = 0;
