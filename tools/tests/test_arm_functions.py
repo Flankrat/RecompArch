@@ -780,6 +780,36 @@ class ArmFunctions(unittest.TestCase):
         report, _ = self.run_it(0x1000, [arm_words(0x1000, *words)], [(5, 0, 2), (1, 0, 2)])
         self.assertEqual(report.written, [(0x101C, 0x100C)])
 
+    def test_every_way_to_write_a_variable(self):
+        """... by a fixed address, as far as one function's registers tell it. r2 and r3 hold the variable's address, r12 is 0"""
+        for name, words, where in (
+                ('str r0, var', (0xE58F0000,), (0,)), ('strb r0, var + 5', (0xE5CF0005,), (4,)),
+                ('strd r0, [r2]', (0xE1C200F0,), (0, 4)), ('strd r0, [r3, r12]', (0xE18300FC,), (0, 4)),
+                ('strd r0, [r2], #8; strd r0, [r2]', (0xE0C200F8, 0xE1C200F0), (0, 4, 8, 12)),
+                ('swp r0, r1, [r2]', (0xE1020091,), (0,)), ('strex r0, r1, [r2]', (0xE1820F91,), (0,)),
+                ('mov r12, #1; str r0, [r3, r12, lsl #2]', (0xE3A0C001, 0xE783010C), (4,)),
+                ('str r0, [r2], #4; the same', (0xE4820004, 0xE4820004), (0, 4)), ('str r0, [r2, #4]!; the same', (0xE5A20004, 0xE5A20004), (4, 8)),
+                ('mov r12, #1; str r0, [r2], r12, lsl #2; strb r0, [r2]', (0xE3A0C001, 0xE682010C, 0xE5C20000), (0, 4)),
+                ('stmia r2!, {r0, r1}; str r0, [r2]', (0xE8A20003, 0xE5820000), (0, 4, 8)), ('stmib r2, {r0, r1}', (0xE9820003,), (4, 8)),
+                ('add r2, r2, #8; stmda r2, {r0, r1}', (0xE2822008, 0xE8020003), (4, 8)),
+                ('add r2, r2, #8; stmdb r2!, {r0}; str r0, [r2, #-4]', (0xE2822008, 0xE9220001, 0xE5020004), (0, 4)),
+                ('mov r3, sp; add sp, r2, #8; push {r0}; mov sp, r3', (0xE1A0300D, 0xE282D008, 0xE52D0004, 0xE1A0D003), (4,)),
+                ('vstr d0, [r2, #8]', (0xED820B02,), (8, 12)), ('vstmia r2!, {s0}; vstmia r2, {s0}', (0xECA20A01, 0xEC820A01), (0, 4)),
+                ('ldmia r2!, {r0, r1}; str r0, [r2]', (0xE8B20003, 0xE5820000), (8,)), ('ldr r0, [r2], #8; str r0, [r2]', (0xE4920008, 0xE5820000), (8,)),
+                ('strne r0, [r2]', (0x15820000,), (0,)), ('ldr r0, [r2]', (0xE5920000,), ()), ('str r0, [r2, r1]', (0xE7820001,), ())):
+            with self.subTest(name):
+                var = 0x1010 + 4 * len(words)
+                code = arm_words(0x1000, 0xE28F2000 | var - 0x1008, 0xE1A03002, 0xE3A0C000, *words, 0xE12FFF1E, *[77] * 6)
+                program = flow.discover(flow.Image([code]), [(0x1000, False)], isa.V6K, pointers=False, gaps=False)
+                self.assertEqual({a - var for a in program.written}, set(where))
+        # ... and what is read there afterwards is what was written
+        for name, *words in (('str r0, var; ldr r0, var; bx lr', 0xE58F0004, 0xE59F0000, 0xE12FFF1E, 77),
+                             ('adr r2, var; swp r3, r0, [r2]; ldr r0, var; bx lr', 0xE28F2008, 0xE1023090, 0xE59F0000, 0xE12FFF1E, 77),
+                             ('adr r2, var; mov r3, #1; str r0, [r2, r3, lsl #2]; ldr r0, var + 4; bx lr', 0xE28F200C, 0xE3A03001, 0xE7820103, 0xE59F0004, 0xE12FFF1E, 77, 78),
+                             ('adr r2, var; strd r0, [r2]; ldr r0, var; bx lr', 0xE28F2008, 0xE1C200F0, 0xE59F0000, 0xE12FFF1E, 77, 78)):
+            with self.subTest(name):
+                self.run_it(0x1000, [arm_words(0x1000, *words)], [(5, 0, 5), (123456, 1, 123456)])
+
     def test_a_wrong_guess_about_a_call(self):
         """Taken for one that never comes back, but it does: the run ends behind it, and goes on nowhere else"""
         words = (0xE92D4010, 0xE3500005, 0x0A000003,                    # push {r4, lr}; cmp r0, #5; beq 1f
@@ -887,6 +917,50 @@ class ArmFunctions(unittest.TestCase):
         self.assertEqual({a for a, _ in program.functions}, {0x1000, 0x1008, 0x1010, 0x1018, 0x1020})
         self.assertEqual(program.functions[0x1020, False].doors, {0x1028})
         self.assertIn(0x102C, program.functions[0x1020, False].code)
+
+    def test_rows_of_zeros_are_no_exception_table(self):
+        """Every zero looks like a row that points to itself. Without an end mark they were walked again from each of them: 32 KB took half a
+        minute, 1 MB hours. And the list behind them is found all the same"""
+        class Counting(flow.Image):
+            reads = 0
+
+            def read(self, *args, **options):
+                self.reads += 1
+                return super().read(*args, **options)
+        code = arm_words(0x1000, *(0xE3A00001, 0xE12FFF1E) * 5)
+        prel = lambda to, at: to - at & 0x7FFFFFFF
+        for size in (0x8000, 0x8004):               # (rows may begin at every 4th byte)
+            at = 0x2000 + size
+            rows = [w for k in range(5) for w in (prel(0x1000 + 8 * k, at + 8 * k), 1)]
+            image = Counting([code, flow.Segment(0x2000, bytes(size) + b''.join(w.to_bytes(4, 'little') for w in rows) + bytes(0x8000), code=True)])
+            self.assertEqual(unwind.read(image).starts, [0x1000, 0x1008, 0x1010, 0x1018, 0x1020])
+            self.assertLess(image.reads, 5 * (len(image.segments[0].data) + len(image.segments[1].data)) // 4)
+        # The list goes on into higher addresses: its first rows are zeros then, and those are neither functions nor worth a word in the report
+        at = 0x1000 + 64
+        rows = [w for k in range(5) for w in (prel(0x1080 + 8 * k, at + 8 * k), 1)]
+        image = flow.Image([arm_words(0x1000, *[0xE3A00001, 0xE12FFF1E] * 2, *[0] * 12, *rows, *[0] * 6, *(0xE3A00001, 0xE12FFF1E) * 5)])
+        program = flow.discover(image, [(0x1000, False)], isa.V6K, pointers=False, gaps=False)
+        self.assertEqual({a for a, _ in program.functions}, {0x1000, 0x1080, 0x1088, 0x1090, 0x1098, 0x10A0})
+        self.assertEqual(program.refused, set())
+
+    def test_exception_table_names_a_function_before_one_of_the_other_state(self):
+        """if/else, then a call that never returns, and right behind it Thumb code: ARM's reading ran on into that, and nobody said so"""
+        code = arm_words(0x1000, 0xE3500005, 0xC3A00001, 0xD3A00002, 0xEB000003,        # 1000: cmp r0, #5; movgt r0, #1; movle r0, #2; bl 1020
+                         0x6A494901, 0x47701808, 0x00031210, 0,                         # 1010: (Thumb) ldr r1, =v; ldr r1, [r1, #0x24]; adds r0, r1, r0; bx lr; v
+                         0xEAFFFFFE,                                                    # 1020: b .
+                         0xE92D4010, 0xFAFFFFF8, 0xE8BD8010, 0xE12FFF1E)                # 1024: push {r4, lr}; blx 1010; pop {r4, pc}; 1030: bx lr
+        prel = lambda to, at: to - at & 0x7FFFFFFF
+        rows = [w for k, f in enumerate((0x1000, 0x1010, 0x1020, 0x1024, 0x1030, 0x1034)) for w in (prel(f, 0x2000 + 8 * k), 1)]
+        image = flow.Image([code, flow.Segment(0x2000, b''.join(w.to_bytes(4, 'little') for w in rows), constant=True)])
+        for arch in (isa.V5TE, isa.V6K):
+            program = flow.discover(image, [(0x1024, False)], arch, pointers=False, gaps=False)
+            self.assertEqual(set(program.functions), {(0x1000, False), (0x1010, True), (0x1020, False), (0x1024, False), (0x1030, False)})
+            self.assertEqual(program.functions[0x1000, False].lost, {0x100C})
+            self.assertEqual(program.refused, set())
+        # One that can't be read either way is named
+        code.data = code.data[:0x30] + b'\xff' * 4
+        program = flow.discover(flow.Image([code, image.segments[1]]), [(0x1024, False)], isa.V6K, pointers=False, gaps=False)
+        self.assertEqual(program.refused, {(0x1030, False)})
 
     def test_exception_table_names_an_arm_function(self):
         """The list doesn't say ARM or Thumb. An ARM function that ends in a call that never returns, read as Thumb, is one instruction and
