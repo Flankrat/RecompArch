@@ -302,8 +302,49 @@ def generate(program):
         f'extern "C" const uint32_t g_cafeFunctionCount = {len(everything)};\n'
         f'extern "C" const CafeImport g_cafeImportNames[] = {{\n{names}\t{{ nullptr, nullptr, 0 }}\n}};\n'
         f'extern "C" const uint32_t g_cafeImportCount = {len(imports)};\n'
-        f'extern "C" PPCFunc g_cafeImports[{len(imports) + 1}] = {{}};\n')
+        # until the runtime puts its own function there, each says which one it is
+        f'extern "C" void (*g_cafeMissing)(PPCContext&, uint8_t*, uint32_t) = nullptr;\n'
+        f'template <uint32_t number> static void Missing(PPCContext& __restrict ctx, uint8_t* __restrict base) {{ g_cafeMissing(ctx, base, number); }}\n'
+        f'extern "C" PPCFunc g_cafeImports[{len(imports) + 1}] = {{ {"".join(f"Missing<{i.number}>, " for i in imports)}nullptr }};\n')
     return files
+
+
+def image(linked):
+    """cafe_image.bin: what the runtime puts into memory, and the names it may be asked for
+    (runtime/cafe/cafe_loader.cpp reads it). Big-endian numbers; a text is its length and its bytes."""
+    out = bytearray()
+
+    def put(*values):
+        for v in values:
+            if isinstance(v, str):
+                data = v.encode()
+                out.extend(struct.pack('>I', len(data)) + data)
+            else:
+                out.extend(struct.pack('>I', v))
+    put(0x5243494D, 1, linked.sda_base, linked.sda2_base,
+        max(rpx.align_up(p.tables[1], rpx.PAGE) for p in linked.modules), len(linked.modules))
+    for p in linked.modules:
+        tls = [s for s in p.module.sections if s.flags & rpx.SHF_TLS and s.index in p.addresses]
+        start = min((p.addresses[s.index] for s in tls), default=0)
+        end = max((p.addresses[s.index] + s.size for s in tls), default=0)
+        put(p.name, p.entry, *p.code, *p.data, *p.tables, int(p.floating), start, end - start)
+    segments = [(0xFFFFFFFF, rpx.STUB_BASE, bytes(linked.low_code))] if linked.low_code else []
+    for number, p in enumerate(linked.modules):
+        segments += [(number, address, bytes(p.images[index])) for index, address in sorted(p.addresses.items())]
+    put(len(segments))
+    for number, address, data in segments:
+        stored = data.rstrip(b'\0')      # (the rest of it is zeros: often most of a game's data)
+        put(number, address, len(data), len(stored))
+        out.extend(stored)
+    put(len(linked.imported_data))
+    for item in sorted(linked.imported_data.values()):
+        put(item.library, item.name, item.address)
+    exports = [(number, is_data, name, address) for number, p in enumerate(linked.modules)
+               for is_data, table in ((0, p.functions), (1, p.data_items)) for name, address in sorted(table.items()) if address]
+    put(len(exports))
+    for export in exports:
+        put(*export)
+    return bytes(out)
 
 
 def main(arguments=None):
@@ -328,6 +369,8 @@ def main(arguments=None):
     files['report.json'] = json.dumps({**linked.report(), 'analysis': summary}, indent=1)
     for name, text in files.items():
         recomp.write_if_changed(os.path.join(options.output, name), text)
+    with open(os.path.join(options.output, 'cafe_image.bin'), 'wb') as out:
+        out.write(image(linked))
     print(f"{summary['functions']} functions; {summary['in_functions']} of {summary['code_words']} code words in them; "
           f"{summary['not_instructions']} words are no instruction; {len(summary['jumps_through_a_register'])} jumps "
           f"through a register without a known table; {len(linked.imported_functions)} system functions")
