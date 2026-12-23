@@ -360,6 +360,7 @@ static LONG CALLBACK veh_handler(PEXCEPTION_POINTERS ep)
         if (xbox_VehMmioFault(ep))
             return EXCEPTION_CONTINUE_EXECUTION;
 
+        xk_seam_flush();   /* (our functions' last lines may still wait in the seam's ring: they belong before the crash) */
         fprintf(stderr, "[CRASH] Access violation at RIP=0x%llX, fault addr=0x%llX (%s)\n",
             (unsigned long long)ep->ContextRecord->Rip,
             (unsigned long long)fault_addr,
@@ -397,7 +398,6 @@ static LONG CALLBACK veh_handler(PEXCEPTION_POINTERS ep)
 #ifdef RECOMP_ICALL_FEEDBACK
         icall_dump();   /* a game that dies is the one whose targets are wanted */
 #endif
-        xk_seam_flush();   /* (our functions' last lines may still wait in the seam's ring) */
         fflush(stderr);
     }
 

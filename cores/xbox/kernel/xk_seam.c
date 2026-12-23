@@ -111,8 +111,12 @@ static atomic_int s_any_forbidden; /* 0 in nearly every game: then the pages nee
 
 static void protection_changes(uint32_t address, uint32_t bytes, unsigned long protect, int done)
 {
-    const int forbids = (protect & 0xFF) == 0x01 || (protect & 0x100); /* PAGE_NOACCESS, PAGE_GUARD */
+    /* PAGE_NOACCESS, PAGE_GUARD. A guard page is forbidden only until it is first touched (Windows then lifts the
+     * guard and lets the touch fault once); it stays forbidden here, so a function of ours refuses it where the
+     * console would have let the second touch through. */
+    const int forbids = (protect & 0xFF) == 0x01 || (protect & 0x100);
     uint32_t page, last = (uint32_t)(((uint64_t)address + bytes - 1) >> 12);
+    if (bytes == 0) return; /* (nothing changes; and at address 0, address + bytes - 1 would wrap round to every page) */
     if (forbids) atomic_store(&s_any_forbidden, 1);
     else if (!atomic_load(&s_any_forbidden)) return;
     for (page = address >> 12; page <= last && page < 1u << 20; page++) {
@@ -185,7 +189,7 @@ static atomic_uint s_notes_written;
  * writes the ring out. Ring full: the line is dropped and counted, and xk_seam_flush says how many.
  * Before the writer runs (or if it couldn't be started) lines are written directly, as before. The writer
  * is started only when something is ours (xk_seam_choose), so a game with the defaults gets no new thread. */
-#define RING_SLOTS 1024u
+#define RING_SLOTS XK_SEAM_RING_SLOTS
 enum { SLOT_FREE, SLOT_FILLING, SLOT_FULL, SLOT_WRITING };
 static struct { atomic_uint state; char text[448]; } s_ring[RING_SLOTS];
 static atomic_uint s_ring_next;    /* where the next line goes (counts on; taken modulo RING_SLOTS) */

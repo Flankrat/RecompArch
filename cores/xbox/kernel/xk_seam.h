@@ -81,6 +81,7 @@ int xk_seam_is_ours(uint32_t number);
 unsigned xk_seam_notes(void);
 /* our functions' lines go through a ring that a thread of our own writes out: this writes what is still in it, and how many were dropped */
 void xk_seam_flush(void);
+#define XK_SEAM_RING_SLOTS 1024u /* the lines the ring holds; more while its writer is behind are dropped */
 unsigned xk_seam_notes_waiting(void); /* lines in the ring not yet written (for tests) */
 /* For tests: lines written to the log, lines dropped (ring full), and the writer thread (0 not started, 1 running,
  * -1 couldn't be started, 2 being started). Every line xk_seam_notes counts is either written or dropped. */

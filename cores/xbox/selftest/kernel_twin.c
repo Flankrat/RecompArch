@@ -32,6 +32,26 @@
 #include "xk_seam.h"
 #include "kernel_twin.h"
 
+/* stderr's lock (held by a test so that the seam's writer thread stops at its next line, inside fputs, as when a
+ * game has suspended it there) and stderr's file descriptor (caught in a file to read what the seam wrote) */
+#ifdef _WIN32
+#include <io.h>
+#define LOG_LOCK() _lock_file(stderr)
+#define LOG_UNLOCK() _unlock_file(stderr)
+#define fd_of _fileno
+#define fd_dup _dup
+#define fd_dup2 _dup2
+#define fd_close _close
+#else
+#include <unistd.h>
+#define LOG_LOCK() flockfile(stderr)
+#define LOG_UNLOCK() funlockfile(stderr)
+#define fd_of fileno
+#define fd_dup dup
+#define fd_dup2 dup2
+#define fd_close close
+#endif
+
 extern RECOMP_TLS uint32_t g_eax, g_ecx, g_edx, g_esp, g_ebx, g_esi, g_edi;
 extern ptrdiff_t g_xbox_mem_offset;
 typedef void (*recomp_func_t)(void);
@@ -135,6 +155,12 @@ static void sizes(void)
     for (i = 0; i < XK_NUMBERS; i++) any |= xk_seam_is_ours(i);
     xk_seam_ring_counts(&written, &dropped, &writer);
     check(writer == (any ? 1 : 0), "a writer thread for our lines only once something is ours");
+    if (!writer) { /* without the writer a line goes to the log directly, and counts as written */
+        unsigned was_written = written, was_notes = xk_seam_notes();
+        xk_note("self-test: a line before the writer runs");
+        xk_seam_ring_counts(&written, &dropped, &writer);
+        check(written == was_written + 1 && xk_seam_notes() == was_notes + 1 && writer == 0, "a line before the writer runs is written directly");
+    }
     /* "old": exactly what the toolkit does by itself */
     xk_seam_choose("old");
     imports(all, xk_numbers_count, note_sizes);
@@ -465,6 +491,21 @@ static unsigned ring_accounts(const unsigned was[3], const char *what)
     return dropped - was[2];
 }
 
+/* Every line handed in since the start is written or dropped (waits up to a second for the writer): then every
+ * slot of the ring is free and the writer has nothing in hand */
+static int ring_settled(void)
+{
+    unsigned i, written, dropped;
+    int writer;
+    for (i = 0; i < 500; i++) {
+        xk_seam_flush();
+        xk_seam_ring_counts(&written, &dropped, &writer);
+        if (written + dropped == xk_seam_notes()) return 1;
+        xbox_HostSleepNs(2000000u);
+    }
+    return 0;
+}
+
 static void ring_mark(unsigned was[3])
 {
     int writer;
@@ -495,13 +536,59 @@ static void log_lines(void)
     check(ring_accounts(was, "every line of ours handed in is written") == 0, "and none is dropped");
 }
 
+/* The ring filled while its writer is stuck at stderr's lock: each of its free slots takes one line, every line
+ * beyond them is counted as dropped, and once the writer goes on all are written, each once, and xk_seam_flush
+ * says how many were dropped. 68 new kinds of line, 16 lines each: 1088 lines for the 1024 slots. */
+#define STUCK_KINDS 68u
+static void log_stuck(void)
+{
+    char line[512], expect[120];
+    unsigned i, was[3], written, dropped, out = 0, told = 0;
+    int writer, saved = -1;
+    FILE *capture;
+    check(ring_settled(), "the ring is empty before it is filled");
+    fflush(stderr);
+    capture = tmpfile();
+    if (capture) saved = fd_dup(fd_of(stderr));
+    if (saved < 0 || fd_dup2(fd_of(capture), fd_of(stderr)) < 0) {
+        check(0, "stderr can be caught in a file");
+        if (capture) fclose(capture);
+        return;
+    }
+    LOG_LOCK();
+    ring_mark(was);
+    for (i = 0; i < STUCK_KINDS * 16; i++)
+        xk_note("self-test: stuck %c%c, line %u", 'a' + i % STUCK_KINDS % 26, 'a' + i % STUCK_KINDS / 26, i);
+    xk_seam_ring_counts(&written, &dropped, &writer);
+    check(xk_seam_notes() - was[0] == STUCK_KINDS * 16, "1088 lines are handed in");
+    check(written == was[1], "nothing is written while the writer is stuck");
+    check(dropped - was[2] == STUCK_KINDS * 16 - XK_SEAM_RING_SLOTS, "a full ring drops what its free slots can't take, and counts it");
+    LOG_UNLOCK();
+    xk_seam_flush(); /* (with the writer: both take slots, each line comes once) */
+    ring_accounts(was, "every line of a full ring is written or counted as dropped");
+    check(xk_seam_notes_waiting() == 0, "and nothing of it waits in the ring");
+    fflush(stderr);
+    fd_dup2(saved, fd_of(stderr));
+    fd_close(saved);
+    snprintf(expect, sizeof(expect), "  [KERNEL] %u lines of RecompArch's kernel functions were dropped",
+             STUCK_KINDS * 16 - XK_SEAM_RING_SLOTS);
+    rewind(capture);
+    while (fgets(line, sizeof(line), capture)) {
+        out += strncmp(line, "  [KERNEL] self-test: stuck ", 28) == 0;
+        told += strncmp(line, expect, strlen(expect)) == 0;
+    }
+    fclose(capture);
+    check(out == XK_SEAM_RING_SLOTS, "each slot's line reaches the log once");
+    check(told == 1, "xk_seam_flush says once how many lines were dropped");
+}
+
 /* Afterwards no new kind of line comes any more, so this is the last test */
 static void log_flood(void)
 {
     unsigned i, before = xk_seam_notes(), was[3];
     ring_mark(was);
     for (i = 0; i < 3000; i++) xk_note("%s %c%c%c", "self-test: a name", 'a' + i % 26, 'a' + i / 26 % 26, 'a' + i / 676);
-    check(xk_seam_notes() - before > 900 && xk_seam_notes() - before <= 1024 + 16, "endlessly many kinds come to an end as well");
+    check(xk_seam_notes() - before > 800 && /* (some 100 kinds came before; 68 of them from log_stuck) */ xk_seam_notes() - before <= 1024 + 16, "endlessly many kinds come to an end as well");
     xk_seam_flush(); /* (may say that lines were dropped: a thousand came at once) */
     check(xk_seam_notes_waiting() == 0, "after xk_seam_flush nothing of ours waits in the ring");
     ring_accounts(was, "every line of a flood is written or counted as dropped");
@@ -1059,8 +1146,14 @@ static void a_function(void) /* one argument, taken off the stack by the functio
 }
 void (*kernel_twin_function(uint32_t xbox_va))(void) { return xbox_va == A_FUNCTION ? a_function : NULL; }
 
+static unsigned s_left_waiting = ~0u, s_left_short = ~0u;
 static void would_leave(const XkEnd *end, int code)
 {
+    unsigned written, dropped;
+    int writer;
+    xk_seam_ring_counts(&written, &dropped, &writer); /* (before the program would end: every line of ours out) */
+    s_left_waiting = xk_seam_notes_waiting();
+    s_left_short = xk_seam_notes() - (written + dropped);
     s_end = *end;
     snprintf(s_path, sizeof(s_path), "%s", end->path);
     s_code = code;
@@ -1108,8 +1201,18 @@ static void group_four(void)
     put32(page + 4, 0x12345678u);
     put32(launch, page);
     arg[0] = 2; /* a quick restart */
+    /* our lines must be out when the game leaves, though the writer thread is stuck (at stderr's lock, holding the
+     * first line); the second, written just before, waits in the ring */
+    check(ring_settled(), "the ring is empty before the end");
+    LOG_LOCK();
+    xk_note("self-test: a line the stuck writer holds");
+    for (i = 0; i < 500 && xk_seam_notes_waiting(); i++) xbox_HostSleepNs(2000000u);
+    check(xk_seam_notes_waiting() == 0, "the writer takes the line and stops at stderr's lock");
+    xk_note("self-test: the last line before the end");
     g_ebx = 0x11; g_esi = 0x22; g_edi = 0x33;
     if (!setjmp(s_gone)) call(2, xk_number(49), arg, 0, 0);
+    LOG_UNLOCK();
+    check(s_left_waiting == 0 && s_left_short == 1, "49: every line of ours is out when the game leaves (but the stuck writer's)");
     check(s_calls == 2 && s_called[0] == record + 16 && s_called[1] == record, "49: the shutdown list, the higher priority first");
     check(g_ebx == 0x11 && g_esi == 0x22 && g_edi == 0x33, "and the registers stay as they were");
     check(s_code == 0 && s_end.kind == XK_END_LAUNCH && s_end.page_program == 0x12345678u && !strcmp(s_path, path)
@@ -1171,6 +1274,7 @@ int kernel_twin_check(void)
     twins();
     switch_not_set();
     groups();
+    log_stuck();
     log_flood();
     xk_seam_choose(NULL);
     return s_failed;
