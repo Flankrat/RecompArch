@@ -314,6 +314,7 @@ Their licence ships in the app's `licenses/` folder (`androidx-material-kotlin-L
 | LLVM's [libc++, libc++abi, libunwind and compiler-rt](https://llvm.org) (as built by llvm-mingw) | the C++ standard library and run-time support of the Xbox cores' code: libc++ (with libc++abi) and libunwind in one shared `rexcxx.dll` beside ReXGlue's DLLs that ReXGlue's DLLs, its codegen tool and each game's library use (compiler-rt's builtins linked into each) | Apache-2.0 WITH LLVM-exception (`licenses/llvm-mingw-LICENSE.txt`) |
 | [DirectX-Headers](https://github.com/microsoft/DirectX-Headers) | Microsoft's Direct3D 12 / DXGI headers for that build (ReXGlue's Direct3D 12 driver) | MIT |
 | [CMake](https://cmake.org) and [Ninja](https://ninja-build.org) | the build tools of the Xbox cores' CMake projects on a player's PC (Windows build kit's `tools/cmake`, `tools/ninja`) | BSD-3-Clause (with the licences of the libraries CMake contains, `licenses/cmake/`); Apache-2.0 |
+| [PSL1GHT](https://github.com/ps3dev/PSL1GHT) | PlayStation 3: the names of the system libraries' functions, for reports about a program (`tools/ps3/import_names.txt`); and as the reference for numbers, arguments and structures of the system's functions and the graphics processor's registers (`runtime/ps3`, no code taken) | MIT (notice in `import_names.txt`) |
 
 Two files of the PlayStation support in this repository are taken from other programs, changed, and keep their
 notices (`runtime/ps1/`): `ps1_machine.c` has the memory map, the bus timing, the event list and the power-on
@@ -321,7 +322,9 @@ order of Mednafen's `psx.cpp`; `ps1_system.c`, the console's system as native co
 [PCSX-ReARMed](https://github.com/notaz/pcsx_rearmed)'s `psxbios.c` (October 2022), by the PCSX team, the PCSX-df team,
 Ryan Schultz, gameblabla, dmitrysmagin and senquack (GPL-2.0-or-later). Its comments name nocash's public
 hardware documents as a source; its events, interrupts and handlers' chains are our own, written after the same documents. No system file of the console is used,
-needed or included.
+needed or included. In `ps1_bus.h` and `ps1_join.h` the waits that compiled code counts (loads, the multiplier, the
+instruction cache) follow the core's own processor (Mednafen's `cpu.c`, GPL-2.0-or-later). `ps1_cards.c`, the calls for
+memory cards, is our own, written after nocash's public documents.
 
 An Xbox or Xbox 360 game plays inside RecompArch's own program, as a "console family": its
 game's library (the game's recompiled code with its core's runtime, built on the player's PC
@@ -366,7 +369,8 @@ licences: `0001-raster-depth-plane`, `0002-self-suspend-early-resume`, `0003-ras
 `0006-present-hook`, `0008-kernel-log-path`, `0009-posix-get-thread-id` (the thread ID on
 Linux, batch 11), `0010-mingw-xaudio2-default-library` (the MinGW-w64 build's link),
 `0011-guest-priorities-above-the-host-s-ordinary-threads` (a title's workers get the processor on
-a busy PC) and `0030-leave-out-what-no-game-uses` change xboxrecomp's own files (MIT), and so do the
+a busy PC), `0030-leave-out-what-no-game-uses` and
+`0040-waking-waiting-and-timing-out-in-the-console-s-order` (threads and USB) change xboxrecomp's own files (MIT), and so do the
 single comment lines in `cores/xbox/toolkit-edits.json`;
 `0004-mute-opens-no-audio-device`, `0005-meter-the-final-mix` and `0007-apu-mix-sink` change
 `src/apu/apu_core.c`, which comes from xemu, so those patches are under LGPL-2.1-or-later like
@@ -423,7 +427,7 @@ Checked with [SingleStepTests/sm83](https://github.com/SingleStepTests/sm83) (MI
 ### Motorola 68000 (in development, `tools/m68k/`, `runtime/m68k/`)
 
 The 68000 front end (for the Genesis / Mega Drive and the Saturn's sound processor) is written for RecompArch,
-except for the two functions named below. Not in a release yet: only `recomparch_m68k_test` uses it. What an instruction does follows Motorola's
+except for the two functions named below. Not in a release yet: only `recomparch_m68k_test` and `recomparch_sega_test` use it. What an instruction does follows Motorola's
 *M68000 Family Programmer's Reference Manual*; the order and time of its bus accesses, and what an address error
 leaves behind, were worked out and checked with
 [SingleStepTests/m68000](https://github.com/SingleStepTests/m68000) (MIT), whose data was made with
@@ -448,12 +452,43 @@ against [QEMU](https://www.qemu.org/)'s SH-4. None of their code is in the repos
 ### Zilog Z80 (in development, `tools/z80/`, `tools/cpu8/`, `runtime/z80/`)
 
 Written for RecompArch like the 68000 (for the Genesis / Mega Drive's sound, Master System and Game Gear); only
-`recomparch_z80_test` uses it yet. The behaviour Zilog's manual leaves out (the WZ and Q registers, undocumented
+`recomparch_z80_test` and `recomparch_sega_test` use it yet. The behaviour Zilog's manual leaves out (the WZ and Q registers, undocumented
 instructions, flags of block instructions) was found out by the emulation community over many years; the code for it is
 written from memory of those published rules. One piece follows a known implementation closely and is marked as derived:
 the flags of INIR and its kin while they repeat (`z80_block_again` in `runtime/z80/z80_ops.h`), from
 [MAME](https://github.com/mamedev/mame)'s `z80.cpp` by Juergen Buchmueller (BSD-3-Clause; its text is in the file). Checked
 with [SingleStepTests/z80](https://github.com/SingleStepTests/z80) (MIT), which isn't part of the repository.
+
+### Sega Genesis / Mega Drive (in development, `runtime/retro_sega/`, `tools/sega_test/`)
+
+The console is **[BlastEm](https://www.retrodev.com/blastem/)** by Michael Pavone and contributors (GPL-3.0-or-later): its
+picture and sound chips, bus, controllers and cartridge hardware, and its list of cartridges with unusual hardware. None of
+its files is in this repository: `cmake/blastem.cmake` downloads the ones it lists, unchanged, from commit
+b910633a2564a167939891c1c66b8b8de0c6f22f of [libretro's mirror](https://github.com/libretro/blastem). BlastEm's own
+processors aren't used; RecompArch's 68000 and Z80 take their place. Only `recomparch_sega_test` uses it yet, with a test program
+written for RecompArch; it isn't in a release.
+
+| RecompArch | From BlastEm | How |
+|---|---|---|
+| `runtime/retro_sega/m68k.h`, `sega_m68k.c` | `m68k.cpu`, `m68k_util.c` | derived: the names and fields the console uses, when it is called, when an interrupt is taken, what an access does, the saved state's layout |
+| `runtime/retro_sega/z80.h`, `sega_z80.c` | `z80.cpu`, `z80_util.c` | derived: the same for the Z80, with its reset and bus requests |
+| `runtime/retro_sega/sega_console.c` | `libblastem.c`, `util.c`, `config.c` | derived: pictures, sound, the save file's layout, small helpers, the reader of its lists |
+| `runtime/retro_sega/sega_left_out.c`, `left_out/` | the headers of its Sega CD, 32X, Pico, Copera and other parts | empty stand-ins for functions this build leaves out |
+| `tools/sega_test/expected.inc` | run, not copied | the numbers the test program gets on BlastEm with its own processors |
+
+### MOS 6502 and NES cartridges (in development, `tools/m6502/`, `runtime/m6502/`, `tools/nes/`, `runtime/nes/`)
+
+Written for RecompArch like the 68000 and the Z80, without code from an emulator; only `recomparch_m6502_test` and
+`recomparch_nes_test` use it yet. What the instructions do follows MOS's programming manual; the order of the bus accesses,
+the moment interrupts are noticed, the opcodes the manual leaves out, the `.nes` file formats and the cartridge
+boards follow the descriptions in the [NESdev wiki](https://www.nesdev.org/wiki/), the work of its community, which also keeps the
+[Visual6502](http://visual6502.org/) project's notes on interrupts. That a taken branch makes an NMI wait too was
+seen on an Atari 800XL by HiassofT
+([AtariAge forum](https://forums.atariage.com/topic/168550-a-taken-branch-before-nmi-delays-nmi-execution-by-one-full-instruction/)).
+What SHA, SHX, SHY and TAS store when the console has just stopped the processor (`_store_with_high` in
+`tools/m6502/semantics.py`) was learned from [MesenCE](https://github.com/nesdev-org/MesenCE)'s `Core/NES/NesCpu.h` (b21adf2,
+GPL-3.0-or-later); so was its other way with an NMI at a branch, a build switch for comparisons with it. Checked with
+[SingleStepTests/65x02](https://github.com/SingleStepTests/65x02) (MIT), which isn't part of the repository.
 
 ### NEC V810 (in development, `tools/v810/`, `runtime/v810/`)
 
@@ -465,6 +500,26 @@ result of zero sets the flags and where a bit search stops
 GPL-2.0-or-later), the same search and the time bit strings take ([MAME](https://www.mamedev.org/)'s V810 by Tomasz Slanina
 and Angelo Salese, BSD-3-Clause, which quotes NEC's tables). That an overflowing float result keeps its exponent less 192
 follows Mednafen too. The finished front end was compared with both, instruction by instruction, outside the repository.
+
+### Virtual Boy (in development, `runtime/retro_vb/`, `tools/vb_test/`)
+
+[Beetle VB](https://github.com/libretro/beetle-vb-libretro) (commit 3d8052c), libretro's version of the Virtual Boy in
+[Mednafen](https://mednafen.github.io/) by the Mednafen Team, is the reference for the Virtual Boy, as Dolphin is for
+GameCube/Wii. Not in a release yet: only `recomparch_v810_test` uses it. The files below keep its licence header
+(GPL-2.0-or-later, used here under GPL-3.0-or-later), and each lists its changes.
+
+| RecompArch (`runtime/retro_vb/`) | From Beetle VB | How |
+|---|---|---|
+| `vb_vip.cpp` | `mednafen/vb/vip.c`, `vip_draw.inc` | ported (the picture chip): state in a struct, Beetle's own 3D and colour modes left out |
+| `vb_vsu.cpp`, `vb_timer.cpp`, `vb_pad.cpp` | `mednafen/vb/vsu.c`, `timer.c`, `input.c` | ported (sound chip, timer, pad port): state in a struct |
+| `vb_chips.h` | the variables of those files; macros from `mednafen/math_ops.h`, `masmem.h`, `git.h` | gathered in one header |
+| `vb_console.cpp` | `libretro.cpp` (memory map, serving the chips, rolling the clock over) | follows, around RecompArch's own V810 |
+| `blip/Blip_Buffer.cpp`, `.h` | `mednafen/sound/Blip_Buffer.c`, `mednafen/include/blip/Blip_Buffer.h` | almost unchanged (one fault mended, named in the file): Blip_Buffer 0.4.1, copyright (C) 2003-2006 Shay Green, LGPL-2.1-or-later |
+
+`vb_bus.h`, `vb_picture.cpp` and the test programs are written for RecompArch. The four programs
+(`tools/vb_test/programs.py`) make all their pictures and sounds themselves. The ported chips were compared with Beetle's
+own files on random reads and writes, and the pictures of the four programs with the whole of Beetle VB, both outside the
+repository.
 
 ## Game patches (recipes)
 

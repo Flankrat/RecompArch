@@ -75,6 +75,9 @@ jobs:
           # the original Xbox core's xboxrecomp runtime on Linux (from its tools/linux/install_deps.sh,
           # what the runtime libraries use: SDL2, OpenGL with libepoxy, OpenSSL)
           sudo apt-get install -y libsdl2-dev libgl1-mesa-dev libepoxy-dev libssl-dev
+          # tools/tests/test_ps3_translate.py: a PowerPC compiler for its own small programs, and QEMU to
+          # say what they should print (separate programs, for this test only)
+          sudo apt-get install -y gcc-powerpc64-linux-gnu qemu-user
 
       # The compiler: the LLVM release pinned in tools/fetch_toolchain.py, the same one that
       # builds the program on developers' PCs and in releases, and players' game code. Its
@@ -310,11 +313,22 @@ jobs:
       - name: recomparch_z80_test
         run: out/recomparch_z80_test
 
+      - name: recomparch_sega_test
+        run: out/recomparch_sega_test
+
+      - name: recomparch_m6502_test
+        run: out/recomparch_m6502_test
+
+      - name: recomparch_nes_test
+        run: out/recomparch_nes_test
+
       - name: recomparch_family_test
         run: out/recomparch_family_test
 
       - name: recomparch_nds_test
         run: out/recomparch_nds_test
+      - name: recomparch_ps3_test
+        run: out/recomparch_ps3_test
 
       - name: recomparch_save_backup_test
         run: out/recomparch_save_backup_test
@@ -329,6 +343,9 @@ jobs:
       - name: recomparch_platform_test
         run: out/recomparch_platform_test
 
+      - name: recomparch_image_test
+        run: out/recomparch_image_test
+
       - name: recomparch_minidump_test
         run: out/recomparch_minidump_test
 
@@ -342,6 +359,8 @@ jobs:
 
       - name: recomparch_irq_test
         run: out/recomparch_irq_test
+      - name: recomparch_irq_time_test
+        run: out/recomparch_irq_time_test
 
       - name: recomparch_gx_fifo_test
         run: out/recomparch_gx_fifo_test

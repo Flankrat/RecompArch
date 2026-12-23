@@ -87,3 +87,66 @@ index fa3681b..7a89688 100644
     if (inv_min <= inv_max)
        CPU_LightrecClear(inv_min, ((inv_max - inv_min) >> 2) + 1);
  #endif
+diff --git a/mednafen/psx/cpu_run.h b/mednafen/psx/cpu_run.h
+--- a/mednafen/psx/cpu_run.h
++++ b/mednafen/psx/cpu_run.h
+@@ -123,6 +123,14 @@
+     next_event_ts = timestamp + 1;
+    slice_deadline = next_event_ts;
+   }
++  /* (RecompArch: a single instruction, whatever it costs and whether or
++   * not it moves the next event: what follows may be compiled code's, or
++   * the start of a system call) */
++#ifdef RECOMPARCH_PS1
++  #define CPU_SLICE_OVER() (pipeline_ready || timestamp >= next_event_ts)
++#else
++  #define CPU_SLICE_OVER() (timestamp >= next_event_ts)
++#endif
+   while(MDFN_LIKELY(timestamp < next_event_ts))
+   {
+    uint32_t instr;
+@@ -165,7 +173,7 @@
+    #define DO_LDS_GPR(written) { \
+       if (LDWhich < 32 && (PGXP_GetModes() & (PGXP_MODE_MEMORY | PGXP_MODE_GTE))) \
+          PGXP_CPU_CommitLoad(LDWhich, LDValue, written); \
+-      s_cpu.GPR_full[LDWhich] = LDValue; ReadAbsorb[LDWhich] = LDAbsorb; ReadFudge = LDWhich; ReadAbsorbWhich |= LDWhich & 0x1F; LDWhich = 0x22; }
++      s_cpu.GPR_full[LDWhich] = LDValue; ReadAbsorb[LDWhich] = LDAbsorb; ReadFudge = LDWhich; ReadAbsorbWhich |= LDWhich < 32 ? LDWhich : 0; LDWhich = 0x22; } /* (RecompArch: no load, no register; it was `& 0x1F`, right for Mednafen's 0x20) */
+    #define DO_LDS() DO_LDS_GPR(0)
+    #define BEGIN_OPF(name) op_##name: {
+ 
+@@ -188,7 +196,7 @@
+     * identical instruction-for-instruction. */
+    #define REDISPATCH \
+ 	CPU_FREE_END(); \
+-	if(MDFN_UNLIKELY(timestamp >= next_event_ts)) \
++	if(MDFN_UNLIKELY(CPU_SLICE_OVER())) \
+ 	 goto RunSliceExit; \
+ 	GPR[0] = 0; \
+ 	if(MDFN_UNLIKELY(PC & 0x3)) \
+@@ -2224,10 +2232,13 @@
+ 
+    SkipNPCStuff:	;
+    CPU_FREE_END();
++   if(CPU_SLICE_OVER())
++    break;
+   }
+ #if HAVE_COMPUTED_GOTO && PSX_DISPATCH_REPLICATE
+   RunSliceExit:	;
+ #endif
++  #undef CPU_SLICE_OVER
+ #if CPU_RUN_WATCH
+   if(MDFN_UNLIKELY(cpu_poll_fake))
+    CPU_PollSliceEnd();
+@@ -2241,7 +2252,11 @@
+   if (!CPU_RUN_EVENTS(timestamp))
+    break;
+   if (pipeline_ready && (LDWhich == 0 || LDWhich >= 32) && !BDBT &&
+-      new_PC == PC + 4 && gte_ts_done <= timestamp && muldiv_ts_done <= timestamp)
++      new_PC == PC + 4
++#ifndef RECOMPARCH_PS1 /* (ps1_execute goes on with what these two have left to do) */
++      && gte_ts_done <= timestamp && muldiv_ts_done <= timestamp
++#endif
++      )
+   {
+    *pipeline_ready = true;
+    break;
