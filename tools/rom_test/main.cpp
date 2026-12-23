@@ -64,8 +64,7 @@ static fs::path Put(const fs::path& file, const std::vector<uint8_t>& data)
     return file;
 }
 
-// Whether the hub shows a console (the PlayStation is hidden until it plays a game's disc, the NES until a game has been
-// played through the hub itself)
+// Whether the hub shows a console (the PlayStation is hidden until it plays a game's disc)
 static bool Shown(const char* console)
 {
     for (size_t i = 0; const RomConsole* c = RomConsole_At(i); i++)
@@ -85,8 +84,8 @@ int main()
     unsetenv("RECOMP_UNFINISHED_CONSOLES");
 #endif
     CHECK(!PlayStationShown() && !Rom_IsFile("Star Catcher (World).psexe") && Rom_IsFile("Sky Quest.gb"));
-    CHECK(!Shown("nes") && !Rom_IsFile("Own Game (World).nes"));
-    CHECK(Rom_Endings() == std::vector<std::string>({ "gb", "gbc", "md", "gen", "bin" }));   // (what the file dialogs offer)
+    CHECK(Shown("nes") && Rom_IsFile("Own Game (World).nes"));
+    CHECK(Rom_Endings() == std::vector<std::string>({ "gb", "gbc", "nes", "md", "gen", "bin" }));   // (what the file dialogs offer)
 #ifdef _WIN32
     _putenv_s("RECOMP_UNFINISHED_CONSOLES", "1");
 #else
