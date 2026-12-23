@@ -9,7 +9,7 @@ static void vertex(u32 c, int x, int y) { GP0 = c; GP0 = (u32)y << 16 | (u32)(x 
 int main(void)
 {
     static u16 texture[16 * 16];
-    static u32 shapes[6 * 5];
+    static u32 shapes[6 * 5], packet[2];
     u32 n;
     RESULTS[0] = 0;
     gpu_start();
@@ -38,5 +38,11 @@ int main(void)
     for (n = 0; n < 100000 && R32(0x1F8010A8) & 1u << 24; n++) {}
     put(R32(0x1F8010A8) & 1u << 24);
     if (n < 100000) { GP1 = 0x04000000; put(pixels(304, 172)); }
+    /* a list whose link leads out of memory stops there: the channel says that it has ended, and where */
+    packet[0] = 0x01800000u | ((u32)shapes & 0x1FFFFC); packet[1] = 0;
+    gpu_ready(); GP1 = 0x04000002; R32(0x1F8010F4) = 0x7F840000;
+    R32(0x1F8010A0) = (u32)packet; R32(0x1F8010A4) = 0; R32(0x1F8010A8) = 0x01000401;
+    for (n = 0; n < 100000 && R32(0x1F8010A8) & 1u << 24; n++) {}
+    put(R32(0x1F8010F4) >> 24 & 0x7F); put(R32(0x1F8010A0) == (0x800000u | ((u32)shapes & 0x1FFFFC)));
     end();
 }

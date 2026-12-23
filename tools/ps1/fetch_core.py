@@ -15,7 +15,8 @@ frontend. The commit id is a checksum of the whole tree, so what arrives is what
                                 their way from Mednafen and adds them to files split off from Mednafen's, 0002
                                 is our own small files for parts left out, 0003 lets compiled code take turns
                                 with the interpreter, 0004 has the drawing chip ask the DMA for more while
-                                its FIFO has room, as GP1(04h) = 1 says
+                                its FIFO has room, as GP1(04h) = 1 says, 0005 lets the DMA say that a list has
+                                ended also where its link leads out of memory
 
 Twelve files are not fetched because nobody wrote "or any later version" for them (NOT_TAKEN below): libretro's people made
 them new, without a notice, and the repository only holds the text of GPL 2. Where the core includes one, 0002 has a file of
