@@ -85,11 +85,10 @@ LEFT_OUT = """
 # only there for modified consoles
 /Core/HLE/SystemCtrl.*
 /Core/HLE/KUBridge.*
-# built on those
-/Core/HLE/sceAtrac.*
-/Core/HLE/AtracCtx*
-/Core/HLE/AtracBase.h
-/Core/Util/AtracTrack.*
+# built on those. (ATRAC music, sceAtrac with PPSSPP's older context AtracCtx.*, AtracBase.h and AtracTrack.*,
+# came back on psp/atrac3: its bit-rate formula and its use of the newer context are cut below. The newer
+# context reads sceAudiocodec's tables and stays out until our own replacement exists.)
+/Core/HLE/AtracCtx2.*
 /Core/HLE/sceMpeg.cpp
 /Core/HLE/scePsmf.cpp
 /Core/HLE/sceMp4.cpp
@@ -287,7 +286,51 @@ static int sceKernelSetCompiledSdkVersion(int version) { return SetSdkVersion(ve
     ('Core/HLE/sceReg.cpp', '// Updater checks for', '// Updater', '#endif\n'),
     ('Core/HLE/sceReg.cpp', '\tstatic_assert(numCategories == 4);', '\tstatic_assert', ''),
     ('Core/HLE/sceOpenPSID.cpp', 'SceOpenPSID dummyOpenPSID', 'SceOpenPSID dummy', "SceOpenPSID dummyOpenPSID = { 'R', 'e', 'c', 'o', 'm', 'p', 'A', 'r', 'c', 'h', ' ', 'P', 'S', 'P', 0, 0 };\n"),
+    # --- ATRAC music (sceAtrac). The bit rate a stream reports: PPSSPP's formula came from a reading of the
+    #     system software (its commit d822be8a, 2013), so every copy of it goes and our own stands there
+    #     (families/psp/atrac_bitrate.h). The bit rate a file's own header states is still read from the file.
+    ('Core/Util/AtracTrack.h', '#include "Core/HLE/AtracBase.h"', '#include', '#include "Core/HLE/AtracBase.h"\n#include "atrac_bitrate.h"     // RecompArch\n'),
+    ('Core/Util/AtracTrack.h', '\tint Bitrate() const {', '\t}', '\tint Bitrate() const { return recomp_atrac_bitrate(codecType, bytesPerFrame); }     // RecompArch\n'),
+    ('Core/HLE/AtracBase.h', '#include "Core/HLE/sceAudiocodec.h"', '#include', '#include "Core/HLE/sceAudiocodec.h"\n#include "atrac_bitrate.h"     // RecompArch\n'),
+    ('Core/HLE/AtracBase.h', '\tint BitRate() const {', '\t}', '\tint BitRate() const { return recomp_atrac_bitrate(codec, sampleSize); }     // RecompArch\n'),
+    ('Core/HLE/AtracCtx.cpp', 'void Atrac::InitLowLevel(', '\t} else {', """void Atrac::InitLowLevel(const Atrac3LowLevelParams &params, int codecType) {
+\ttrack_ = Track();
+\ttrack_.codecType = codecType;
+\ttrack_.endSample = 0;
+\ttrack_.channels = params.encodedChannels;
+\toutputChannels_ = params.outputChannels;
+\tbufferMaxSize_ = params.bytesPerFrame;
+\ttrack_.bytesPerFrame = bufferMaxSize_;
+\tfirst_.writableBytes = track_.bytesPerFrame;
+\tResetData();
+
+\tif (codecType == PSP_CODEC_AT3 || codecType == PSP_CODEC_AT3PLUS) {
+\t\ttrack_.bitrate = recomp_atrac_bitrate(codecType, track_.bytesPerFrame);     // RecompArch
+\t\ttrack_.jointStereo = codecType == PSP_CODEC_AT3 && IsAtrac3StreamJointStereo(codecType, params.bytesPerFrame, params.encodedChannels);
+\t} else {
+"""),
+    #     PPSSPP's newer context (AtracCtx2) isn't fetched: the older one is always used, and a save state made
+    #     with the newer one can't be loaded
+    ('Core/HLE/sceAtrac.cpp', '#include "Core/HLE/AtracCtx2.h"', '#include', ''),
+    ('Core/HLE/sceAtrac.cpp', '\t\t\t\tDoSubClass<AtracBase, Atrac2>(p, atracContexts[i]);', '\t\t\t\tDoSubClass', '\t\t\t\tp.SetError(p.ERROR_FAILURE);     // RecompArch: the newer context is not used\n\t\t\t\treturn;\n'),
+    ('Core/HLE/sceAtrac.cpp', '\t\t\tif (!g_Config.bUseOldAtrac', '\t\t\t} else {', '\t\t\t{     // RecompArch: always the older context\n'),
+    #     The ATRAC decoders' bit reader (FFmpeg's, LGPL-2.1-or-later): at3_standalone never defines
+    #     CONFIG_SAFE_BITSTREAM_READER, so it ran FFmpeg's unchecked reader, and a damaged frame made it read past its
+    #     buffer (found with ASan on a damaged copy of our 66 kbit/s test file). FFmpeg's own default, the checked
+    #     reader, only stops at the end of the data: a good frame decodes the same, to the bit.
+    ('ext/at3_standalone/get_bits.h', '#define UNCHECKED_BITSTREAM_READER !CONFIG_SAFE_BITSTREAM_READER', '#define UNCHECKED_BITSTREAM_READER',
+     '#define UNCHECKED_BITSTREAM_READER 0     // RecompArch: the checked reader (FFmpeg\'s default), also for damaged frames\n'),
+    #     (two remarks that name a library of the system software, put in our own words)
+    ('Core/HLE/sceAtrac.cpp', '// Note: This doesn\'t seem to be part of any available', '// So we should', '// RecompArch: not in the usual list of this library\'s functions; a game may still import it.\n'),
+    ('Core/HLE/sceAtrac.cpp', '// Note: This doesn\'t seem to be part of any available', '// See note', '// RecompArch: see the note above.\n'),
 ]
+
+# Cuts whose first line is there several times: (file, first line) -> 'COUNT:INDEX' = there must be exactly COUNT such
+# lines when the cut is made, and the INDEX-th (from 0, from the top) is taken. Kept apart from CUTS so that every CUTS
+# entry stays (file, first, last, instead), as the tests read them.
+PICK = {
+    ('Core/HLE/sceAtrac.cpp', '// Note: This doesn\'t seem to be part of any available'): '2:0',   # (the first of the two remarks; the second cut then finds one)
+}
 
 # (pattern, why): never in the source after the cuts
 NEVER = [
@@ -296,6 +339,25 @@ NEVER = [
     (r'SYSDIR/BOOT\.BIN|SYSDIR/EBOOT\.OLD|altBootNames', 'another program than the one the console starts'),
     (r'\buofw\b|uOFW|decompiled from|disassembly of \w+\.prx', 'read out of the system software'),
 ]
+# The bit rate an ATRAC stream reports. PPSSPP's formula is cut (CUTS above); what really stops a changed target is that
+# cut() needs each cut's first line exactly once. These shapes are looked for in every fetched file as well
+# (fetch_ppsspp.bitrate_findings), so a copy of the formula in a known shape elsewhere stops the fetch too. A regular
+# expression can't see every possible shape: a new pin is still read by a person.
+OURS = r'recomp_atrac_bitrate\('               # our own function (families/psp/atrac_bitrate.h)
+# a function named for a bit rate (also "kbps", rev-171h): its body must call ours or hold no arithmetic on frame sizes,
+# sample rates or numbers (so a pass-through like AtracCtx.h's `int Bitrate() const override { return track_.Bitrate(); }` is fine)
+BITRATE_FUNCTION = r'(?i)^\s*[\w:<>*&\s]*?\b\w*(bit_?rate|kbps)\w*\s*\([^;]*\)\s*(const\s*)?(override\s*|final\s*)?(\{.*)?$'
+FORMULA = (r'(?i)(\bbytesPerFrame\b|\bsampleSize\b|bufferMaxSize_|SamplesPerFrame|SampleRate|\b\d{3,}\b)',
+           r'[\w)\]]\s*[*/]\s*[\w(]')     # (both on one line: a size or number, and a multiplication or division)
+# an assignment to a rate from a frame size, anywhere, must call ours; one to a bit rate must not go on to the next line
+RATE_FROM_FRAME = r'(?i)\b\w*(bit_?rate|kbps|rate)\w*\s*[-+*/]?=(?!=).*\b(bytesPerFrame|sampleSize|bufferMaxSize_|SamplesPerFrame)\b'
+RATE_CONTINUED = r'(?i)\b\w*bit_?rate\w*\s*[-+*/]?=(?!=)[^;]*$'
+# in the ATRAC files: arithmetic with 44,100 (the shape of a rate in a helper with another name)
+ATRAC_FILES = r'Atrac'
+RATE_CONSTANT = (r'\b44100\b', r'[\w)\]]\s*[*/]\s*[\w(]')
+# AtracTrack.cpp's OMA header reader ("based on FFmpeg's code", FFmpeg's LGPL OMA demuxer) works the rate out from the
+# header's sample-rate index and frame size: allowed there only, the table and its two uses
+SAMPLE_RATE_TABLE = (r'\bat3SampleRates\[', 'Core/Util/AtracTrack.cpp', 3)
 # Files that name a module of the console, and why that is all right
 NAMES_A_MODULE = {
     'Core/HLE/sceKernelModule.cpp',     # which modules a game brings along, seen with a game

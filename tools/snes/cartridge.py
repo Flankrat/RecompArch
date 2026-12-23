@@ -1,0 +1,123 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+"""What a SNES game file is, and where its bytes appear in the console's memory: runtime/snes/snes_cartridge.c in
+Python, for the recompiler. How it decides is explained there; recomparch_snes_test compares the two.
+
+    cart = read(contents)            None: not a SNES game that this can tell
+    cart.place(address)              ("rom", offset), ("ram", offset) or None
+    cart.read_byte(address)          the program's byte there, or None: what tools/w65816/flow.py asks for
+"""
+
+from dataclasses import dataclass
+
+LOROM, HIROM, EXHIROM = 0, 1, 2
+HEADER = (0x7FC0, 0xFFC0, 0x40FFC0)
+LARGEST = 0x800000
+STARTS = (0x78, 0x18, 0x4C, 0x5C, 0xC2, 0xE2)       # SEI, CLC, jumps, REP, SEP
+CHIPS = ("none", "dsp", "superfx", "obc1", "sa1", "sdd1", "srtc", "spc7110", "st010", "st018", "cx4", "other")
+
+
+def wrap(at, size):
+    base = 0
+    while size:
+        large = 1 << size.bit_length() - 1
+        if large == size:
+            return base + at % size
+        at %= 2 * large
+        if at < large:
+            return base + at
+        at, base, size = at - large, base + large, size - large
+    return 0
+
+
+def total(rom):
+    """The sum of all bytes the console sees, repeated parts included (as wrap() repeats them)."""
+    if not rom:
+        return 0
+    large = 1 << len(rom).bit_length() - 1
+    rest = rom[large:]
+    return sum(rom[:large]) + (total(rest) * (large >> (len(rest) - 1).bit_length()) if rest else 0)
+
+
+def _word(rom, at):
+    return rom[at] | rom[at + 1] << 8
+
+
+@dataclass
+class Cartridge:
+    rom: bytes
+    map: int
+    chip: str
+    ram_size: int
+    battery: bool
+    fast: bool
+    pal: bool
+    checksum_ok: bool
+    reset: int
+    title: str
+    skip: int
+
+    def place(self, address):
+        bank, low, half = address >> 16 & 0xFF, address & 0xFFFF, address >> 16 & 0x7F
+        if bank in (0x7E, 0x7F):
+            return None
+        if self.map == LOROM:
+            if low >= 0x8000:
+                return "rom", wrap(half << 15 | low & 0x7FFF, len(self.rom))
+            if half >= 0x70 and self.ram_size:
+                return "ram", (half - 0x70 << 15 | low) % self.ram_size
+            return None
+        if half < 0x40 and low < 0x8000:
+            if low >= 0x6000 and self.ram_size and (half >= 0x20 if self.map == HIROM else bank >= 0x80):
+                return "ram", ((half & 0x1F) << 13 | low & 0x1FFF) % self.ram_size
+            return None
+        upper = 0x400000 if self.map == EXHIROM and bank < 0x80 else 0
+        return "rom", wrap(upper | (half & 0x3F) << 16 | low, len(self.rom))
+
+    def read_byte(self, address):
+        at = self.place(address)
+        return self.rom[at[1]] if at and at[0] == "rom" else None
+
+
+def _judge(rom, at, wiring):
+    """The method is that of bsnes (scoreHeader) and MAME (snes_validate_infoblock); see judge() in snes_cartridge.c."""
+    if at + 64 > len(rom):
+        return 0
+    reset, mode = _word(rom, at + 0x3C), rom[at + 0x15] & 0x2F
+    if reset < 0x8000:
+        return 0
+    first = rom[at & ~0x7FFF | reset & 0x7FFF]
+    if first in (0x00, 0xFF, 0xDB, 0x02):
+        return 0
+    points = 1 + 4 * (first in STARTS) + 6 * (_word(rom, at + 0x1C) ^ _word(rom, at + 0x1E) == 0xFFFF)
+    if mode == (0x20, 0x21, 0x25)[wiring]:
+        points += 4
+    elif mode in ((0x23, 0x22), (0x2A,), ())[wiring]:
+        points += 3
+    return points + 2 * all(0x20 <= b < 0x7F for b in rom[at:at + 21])
+
+
+def read(contents):
+    skip = 512 if len(contents) % 1024 == 512 else 0
+    rom = bytes(contents[skip:])
+    if not 0x8000 <= len(rom) <= LARGEST:
+        return None
+    points, wiring = max((_judge(rom, HEADER[w], w), w) for w in (LOROM, HIROM, EXHIROM))
+    if points < 3:
+        return None
+    at = HEADER[wiring]
+    kind, ram, region = rom[at + 0x16], rom[at + 0x18], rom[at + 0x19]
+    if kind & 15 < 3 or kind == 0xFF:
+        chip = "none"
+    elif kind >> 4 < 6:
+        chip = CHIPS[1 + (kind >> 4)]
+    else:
+        chip = {0x00: "spc7110", 0x01: "st010", 0x02: "st018", 0x10: "cx4"}.get(rom[at - 1], "other") if kind >> 4 == 15 else "other"
+    stored = _word(rom, at + 0x1E)
+    title = ""
+    for b in rom[at:at + 21]:
+        if not 0x20 <= b < 0x7F:
+            break
+        title += chr(b)
+    return Cartridge(rom, wiring, chip, 0 if kind & 15 == 0 or not 0 < ram < 10 else 1024 << ram, kind != 0xFF and kind & 15 in (2, 5, 6, 9),
+                     rom[at + 0x15] & 0xF0 == 0x30, 2 <= region <= 12 or region == 17,
+                     total(rom) & 0xFFFF == stored and stored ^ _word(rom, at + 0x1C) == 0xFFFF, _word(rom, at + 0x3C), title.rstrip(" "), skip)
