@@ -1059,3 +1059,105 @@ bool Config_FamilyBelowIsConsoles(const std::string& key)
     return s_layered && !s_editConsole &&
            (Config_Family(s_below, key) != Config_Family(s_global, key) || s_consoleLines.count(LineOfFamily(key)));
 }
+
+// ---- settings by their line (settings_table.h)
+
+std::string Config_Line(const Config& c, const std::string& section, const std::string& key)
+{
+    const LineKey wanted{ Lower(section), Lower(key) };
+    for (const Pair& p : Lines(Config_Text(c)))
+        if (KeyOf(p) == wanted) return Trim(p.second.substr(p.second.find('=') + 1));
+    return {};
+}
+
+bool Config_SetLine(const std::string& section, const std::string& key, const std::string& value)
+{
+    Config next = g_config;
+    ParseInto(section + "\n" + key + " = " + value + "\n", next, s_settingsFile);
+    // (read, clamped or refused as from a file: taken only when it comes out as it went in)
+    if (Config_Line(next, section, key) != value) return false;
+    g_config = std::move(next);
+    return true;
+}
+
+bool Config_LineIsOwn(const std::string& section, const std::string& key)
+{
+    return s_layered && (Config_Line(g_config, section, key) != Config_Line(s_below, section, key) ||
+                         s_ownLines.count({ Lower(section), Lower(key) }));
+}
+
+bool Config_LineBelowIsConsoles(const std::string& section, const std::string& key)
+{
+    return s_layered && !s_editConsole && (Config_Line(s_below, section, key) != Config_Line(s_global, section, key) ||
+                                           s_consoleLines.count({ Lower(section), Lower(key) }));
+}
+
+void Config_ResetLine(const std::string& section, const std::string& key)
+{
+    if (!s_layered || !Config_SetLine(section, key, Config_Line(s_below, section, key))) return;
+    s_ownLines.erase({ Lower(section), Lower(key) });
+    Config_Save();
+}
+
+namespace
+{
+// Everything about the settings in use, put back when this ends
+struct KeepInUse
+{
+    Config config = g_config, global = s_global, below = s_below;
+    std::string file = s_settingsFile, globalPath = s_globalPath, consolePath = s_consolePath;
+    bool layered = s_layered, editConsole = s_editConsole;
+    std::set<LineKey> ownLines = s_ownLines, consoleLines = s_consoleLines;
+    ~KeepInUse()
+    {
+        g_config = std::move(config);
+        s_global = std::move(global);
+        s_below = std::move(below);
+        s_settingsFile = std::move(file);
+        s_globalPath = std::move(globalPath);
+        s_consolePath = std::move(consolePath);
+        s_layered = layered;
+        s_editConsole = editConsole;
+        s_ownLines = std::move(ownLines);
+        s_consoleLines = std::move(consoleLines);
+    }
+};
+}   // namespace
+
+std::string Config_ConsolesLine(const std::string& hubFile, const std::string& consoleFile, const std::string& section,
+                                const std::string& key, bool* own)
+{
+    const KeepInUse keep;
+    Config_UseConsole(hubFile, consoleFile);
+    if (own) *own = Config_LineIsOwn(section, key);
+    return Config_Line(g_config, section, key);
+}
+
+bool Config_SetConsolesLine(const std::string& hubFile, const std::string& consoleFile, const std::string& section,
+                            const std::string& key, const std::string* value)
+{
+    bool ok = true;
+    {
+        const KeepInUse keep;
+        Config_UseConsole(hubFile, consoleFile);
+        if (!value) Config_ResetLine(section, key);
+        else if (Config_SetLine(section, key, *value))
+        {
+            std::error_code ec;
+            fs::create_directories(fs::path(consoleFile).parent_path(), ec);   // (its first setting)
+            s_ownLines.insert({ Lower(section), Lower(key) });   // (chosen for this console, also when it equals the global one)
+            ok = Config_Save();
+        }
+        else ok = false;
+    }
+    // the settings in use that hold this file's values: read again
+    if (ok && s_layered && (s_editConsole ? s_settingsFile : s_consolePath) == consoleFile)
+    {
+        const std::string hub = s_globalPath, game = s_settingsFile;
+        const bool page = s_editConsole;
+        s_layered = false;
+        if (page) Config_UseConsole(hub, consoleFile);
+        else Config_UseLayered(hub, game, consoleFile);
+    }
+    return ok;
+}

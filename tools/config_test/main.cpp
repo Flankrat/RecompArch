@@ -1085,6 +1085,53 @@ static void SettingsTable()
     CHECK(Setting_LineFor(*Settings_Find("vsync"), "xbox") && !Settings_Find("no_such") && !Settings_RowOfLine("[Input]", "wiimote5"));
 }
 
+// ---- settings by their line (Config_Line and the rest): what the Settings window reads and writes with
+static void ByLine(const fs::path& tmp)
+{
+    const fs::path hub = tmp / "ByLine", game = hub / "games" / "G";
+    fs::create_directories(game);
+    const std::string ini = (hub / "config.ini").string(), gi = (game / "config.ini").string(), ci = (hub / "consoles" / "wii.ini").string();
+    const std::string mark = "; game settings: only what differs from the global settings\n";
+    const std::string V = "[Video]", scale = "internal_scale";
+    std::ofstream(ini, std::ios::binary) << "[Video]\ninternal_scale = 2\n[System]\nsettings_version = 4\n";
+    std::ofstream(gi, std::ios::binary) << mark << "[Video]\nanisotropy = 8\n";
+    Config_Switch(ini);
+    CHECK(Config_Line(g_config, V, scale) == "2" && Config_Line(g_config, V, "no_such").empty() && Config_Line(g_config, "[video]", "VSync") == "false");
+    CHECK(!Config_LineIsOwn(V, scale) && !Config_LineBelowIsConsoles(V, scale));
+    // what a setting can't hold isn't taken, nor turned into something else
+    const std::string before = Config_Text(g_config);
+    CHECK(!Config_SetLine(V, scale, "99") && !Config_SetLine(V, "mouse_cursor", "sometimes") && !Config_SetLine(V, "no_such", "1") &&
+          !Config_SetLine("[x360]", "language", "99") && Config_Text(g_config) == before);
+    CHECK(Config_SetLine(V, "aspect_ratio", "16:9") && g_config.aspectRatio == 1 && Config_SetLine(V, "aspect_ratio", "auto"));
+    // a console's value while the global file is in use: only its file changes
+    bool own = true;
+    CHECK(Config_ConsolesLine(ini, ci, V, scale, &own) == "2" && !own && !fs::exists(ci));
+    const std::string three = "3", bad = "99", two = "2", globalText = FileText(ini);
+    CHECK(!Config_SetConsolesLine(ini, ci, V, scale, &bad) && !fs::exists(ci));
+    CHECK(Config_SetConsolesLine(ini, ci, V, scale, &three) && Config_ConsolesLine(ini, ci, V, scale, &own) == "3" && own);
+    CHECK(Config_Path() == ini && !Config_Layered() && g_config.internalScale == 2 && FileText(ini) == globalText);
+    CHECK(FileText(ci).find("internal_scale = 3") != std::string::npos && FileText(ci).find("vsync") == std::string::npos);
+    // the same while a game of that console is in use: it gets the new value at once, and keeps its own
+    Config_UseLayered(ini, gi, ci);
+    CHECK(Config_Line(g_config, V, scale) == "3" && Config_LineBelowIsConsoles(V, scale) && !Config_LineIsOwn(V, scale) && Config_LineIsOwn(V, "anisotropy"));
+    CHECK(Config_SetConsolesLine(ini, ci, V, scale, &two));
+    CHECK(Config_Path() == gi && Config_Layered() && !Config_EditsConsole() && g_config.internalScale == 2 && g_config.anisotropy == 8);
+    CHECK(Config_LineBelowIsConsoles(V, scale) && FileText(ci).find("internal_scale = 2") != std::string::npos);   // (chosen: it stays, though the global one is the same)
+    // the game's own, and back to the console's
+    CHECK(Config_SetLine(V, scale, "4") && Config_Save() && Config_LineIsOwn(V, scale) && FileText(gi).find("internal_scale = 4") != std::string::npos);
+    Config_ResetLine(V, scale);
+    CHECK(g_config.internalScale == 2 && !Config_LineIsOwn(V, scale) && FileText(gi).find("internal_scale") == std::string::npos);
+    // on the console's own page, then its value taken out again: the global one counts
+    Config_UseConsole(ini, ci);
+    CHECK(Config_LineIsOwn(V, scale) && Config_SetConsolesLine(ini, ci, V, scale, &three) && g_config.internalScale == 3 && Config_EditsConsole());
+    CHECK(Config_SetConsolesLine(ini, ci, V, scale, nullptr) && g_config.internalScale == 2 && !Config_LineIsOwn(V, scale));
+    CHECK(FileText(ci).find("internal_scale") == std::string::npos && Config_ConsolesLine(ini, ci, V, scale, &own) == "2" && !own);
+    // the global value chosen for the console is its own too
+    CHECK(Config_SetConsolesLine(ini, ci, V, scale, &two) && Config_LineIsOwn(V, scale) && FileText(ci).find("internal_scale = 2") != std::string::npos);
+    Config_Switch(ini);
+    CHECK(FileText(ini) == globalText);
+}
+
 int main()
 {
     fs::path tmp = fs::temp_directory_path() / "recomparch_config_test";
@@ -1293,6 +1340,7 @@ int main()
     ConsoleLayer(tmp);
     OwnLinesStay(tmp);
     SettingsTable();
+    ByLine(tmp);
     // a new Config starts with the new default
     {
         g_config = Config{};

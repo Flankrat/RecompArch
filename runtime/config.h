@@ -200,6 +200,26 @@ bool Config_SetFamily(const std::string& key, const std::string& value);
 bool Config_FamilyIsGameOverride(const std::string& key);
 void Config_FamilyResetToGlobal(const std::string& key);
 
+// A setting by its line in the file ("[Video]", "internal_scale"), as runtime/settings_table.h names it: its
+// value in c as the file writes it ("": no such line). Not for paths, which are written relative to a file.
+std::string Config_Line(const Config& c, const std::string& section, const std::string& key);
+// Sets it in g_config (not saved yet). False, and nothing changed, when the setting can't hold that value.
+bool Config_SetLine(const std::string& section, const std::string& key, const std::string& value);
+// While layered, as for the members above: whether it is the own one of the file in use, whether the value
+// below is the console's, and putting that one back (saved)
+bool Config_LineIsOwn(const std::string& section, const std::string& key);
+bool Config_LineBelowIsConsoles(const std::string& section, const std::string& key);
+void Config_ResetLine(const std::string& section, const std::string& key);
+// The value a console's games get, whatever file is in use; own: whether the console's file has one, or
+// it is the global one
+std::string Config_ConsolesLine(const std::string& hubFile, const std::string& consoleFile, const std::string& section,
+                                const std::string& key, bool* own = nullptr);
+// Sets it in the console's file, or takes it out there (value nullptr: the global one counts again). The
+// settings in use stay the ones in use, with the new value where they lie on top of that file. False:
+// not a value it can hold, or not written.
+bool Config_SetConsolesLine(const std::string& hubFile, const std::string& consoleFile, const std::string& section,
+                            const std::string& key, const std::string* value);
+
 // The whole config.ini text for c
 std::string Config_Text(const Config& c);
 // Reads config.ini text into c, setting only what the text has (single lines work too)
