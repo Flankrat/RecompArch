@@ -260,9 +260,9 @@ int main(int argc, char** argv)
             for (const RaPointer& place : places)
             {
                 { std::lock_guard lock(s_lock); s_pointer = place; }
-                Wait(0.15);
+                Wait(0.3);
                 { std::lock_guard lock(s_lock); s_pointer = {}; }
-                Wait(0.15);
+                Wait(0.5);
             }
         if (later && until(later))
         {
