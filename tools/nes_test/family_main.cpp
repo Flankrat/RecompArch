@@ -269,7 +269,7 @@ void FullDisk(const fs::path& root)
     WaitPictures(40);
     const Bytes held = Read(save);
     Check(held == old, "a full disk: the old save stays whole");
-    Check(s_hub.log.find("couldn't be written") != std::string::npos, "and that is said");
+    Check(s_hub.log.find("the save couldn't be written to") != std::string::npos, "and that is said");
     setrlimit(RLIMIT_FSIZE, &room); // room again
     s.Stop();
     const Bytes now = Read(save);
