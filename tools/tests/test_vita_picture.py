@@ -93,6 +93,8 @@ class Model:
             return
         if shader == 1:
             color = [color[1], color[1], color[2], color[3]]
+        elif shader == 4:
+            color = [color[0], color[3], color[2], color[3]]
         if shape == TRIANGLES:
             threes = [indices[k:k + 3] for k in range(0, len(indices) // 3 * 3, 3)]
         elif shape == STRIP:
@@ -311,6 +313,14 @@ class PictureTest(kernel.Programs):
         m.draw(corners, (9, 8, 7, 6))
         m.end()
         self.check(m, ['a shader with a color nobody has written', "a shader with an instruction that isn't there yet (0123456789abcdef)", 'lines, points and edges'])
+
+    def test_half_moves(self):
+        """Moves that write only one register of their pair (the mask): the other one keeps what was there (#190's hands-on review)"""
+        m = Model(48)
+        m.scene(0)
+        m.draw([(2, 2, 0), (60, 3, 0), (31, 44, 0)], (11, 22, 33, 44), shader=4)
+        m.end()
+        self.check(m)
 
     def test_surface_written_over(self):
         """A program writes over its surface's description after it was set up: a stride that would wrap round in 32 bits, no height, short lines.

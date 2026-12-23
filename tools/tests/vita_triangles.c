@@ -50,7 +50,7 @@ static u32 block(const char* name, u32 size)
 
 /* ---- the shaders ---- */
 struct shader { u32 words[39]; u16 container[4]; u64 code[4]; };
-static struct shader g_vertex, g_fragment[4];
+static struct shader g_vertex, g_fragment[5];
 enum { TEMPORARY, OUTPUT, PRIMARY, SECONDARY };
 /* A move of `turns` pairs of floats: to register 2 * d of one kind, from 2 * s of another. order: 0 to 3 this component for both, 4 each its own */
 static u64 move(u32 to, u32 d, u32 from, u32 s, u32 order, u32 turns, u32 mask, u32 end)
@@ -95,6 +95,11 @@ FAR void shaders(void)
     head(&g_fragment[3], 0x41, 2, 4, 0);
     g_fragment[3].code[0] = 0x0123456789ABCDEFull;
     g_fragment[3].code[1] = move(OUTPUT, 0, SECONDARY, 0, 4, 2, 3, 1);
+    /* moves that write only one half of their pair: red from the first uniform, then green from the fourth while red stays; blue and alpha from the third and fourth */
+    head(&g_fragment[4], 0x41, 3, 4, 0);
+    g_fragment[4].code[0] = move(OUTPUT, 0, SECONDARY, 0, 4, 1, 1, 0);
+    g_fragment[4].code[1] = move(OUTPUT, 0, SECONDARY, 1, 4, 1, 2, 0);
+    g_fragment[4].code[2] = move(OUTPUT, 1, SECONDARY, 1, 4, 1, 3, 1);
 }
 
 /* ---- the list ---- */
@@ -111,7 +116,7 @@ static float number(void)
     union { u32 u; float f; } v = { word() };
     return v.f;
 }
-static u32 g_context, g_patcher, g_vertexId, g_fragmentId[4], g_frame, g_room, g_host[0x800 / 4], g_rings[2][64], g_color[12], g_depth[5];
+static u32 g_context, g_patcher, g_vertexId, g_fragmentId[5], g_frame, g_room, g_host[0x800 / 4], g_rings[2][64], g_color[12], g_depth[5];
 
 FAR void draw(void)
 {
@@ -154,7 +159,7 @@ int start(void)
     sceGxmShaderPatcherCreate(patcher_is, &g_patcher);
     shaders();
     sceGxmShaderPatcherRegisterProgram(g_patcher, &g_vertex, &g_vertexId);
-    for (int i = 0; i < 4; i++) sceGxmShaderPatcherRegisterProgram(g_patcher, &g_fragment[i], &g_fragmentId[i]);
+    for (int i = 0; i < 5; i++) sceGxmShaderPatcherRegisterProgram(g_patcher, &g_fragment[i], &g_fragmentId[i]);
     for (u32 what; (what = word()) != 0;)
         if (what == 1)          /* a scene: where, form, width, height, stride, whether there is depth, with what it begins, words of the surface changed */
         {
