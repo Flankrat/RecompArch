@@ -246,13 +246,13 @@ static void UnfinishedConsoles(const char* v)
 
 static void ConsoleTableOnce(bool unfinishedShown)
 {
-    // (the PlayStation is unfinished: in the table only with the switch, as in the hub)
+    // (the NES and the PlayStation are unfinished: in the table only with the switch, as in the hub)
     const bool built[] = { AppInfo::kHasGameCube, AppInfo::kHasWii, AppInfo::kHasXbox360, AppInfo::kHasXbox, AppInfo::kHasGameBoy, AppInfo::kHasGameBoy,
-                           AppInfo::kHasPlayStation && unfinishedShown };
-    const char* const ids[] = { "gc", "wii", "x360", "xbox", "gb", "gbc", "ps1" };
-    const char* const names[] = { "GameCube", "Wii", "Xbox 360", "Xbox", "Game Boy", "Game Boy Color", "PlayStation" };
+                           AppInfo::kHasNes && unfinishedShown, AppInfo::kHasPlayStation && unfinishedShown };
+    const char* const ids[] = { "gc", "wii", "x360", "xbox", "gb", "gbc", "nes", "ps1" };
+    const char* const names[] = { "GameCube", "Wii", "Xbox 360", "Xbox", "Game Boy", "Game Boy Color", "NES", "PlayStation" };
     size_t want = 0;
-    for (int i = 0; i < 7; i++)
+    for (int i = 0; i < 8; i++)
     {
         want += built[i];
         const ConsoleInfo* c = Console_Find(ids[i]);
@@ -572,7 +572,8 @@ static void RoundTrips(const fs::path& tmp)
         CHECK(shapeOk);
         CHECK(order == std::string("[Video][System][Input][Keyboard][Mods][Options][Paths][GBA]") +
                            (AppInfo::kHasXbox360 ? "[x360]" : "") + (AppInfo::kHasXbox ? "[xbox]" : "") +
-                           (AppInfo::kHasGameBoy ? "[gb]" : "") + (AppInfo::kHasPlayStation ? "[ps1]" : ""));
+                           (AppInfo::kHasGameBoy ? "[gb]" : "") + (AppInfo::kHasNes ? "[nes]" : "") +
+                           (AppInfo::kHasPlayStation ? "[ps1]" : ""));
         CHECK(t.find('\r') == std::string::npos);
         CHECK(TextValue(t, "[Video]", "frame_rate") == "60");
         CHECK(TextValue(t, "[Video]", "custom_aspect_ratio") == "32:10");
@@ -928,6 +929,7 @@ static void GoldenDefaults()
                 "language = 1\n";
     if (AppInfo::kHasXbox) want += "[xbox]\n" "renderer = software\n" "texture_filter = nearest\n" "widescreen = false\n" "raster_threads = 0\n" "hrtf = true\n";
     if (AppInfo::kHasGameBoy) want += "[gb]\n" "colours = grey\n" "screen_colours = true\n" "model = auto\n" "compiled = true\n";
+    if (AppInfo::kHasNes) want += "[nes]\n" "edges = false\n" "compiled = true\n";
     if (AppInfo::kHasPlayStation) want += "[ps1]\n" "region = auto\n" "compiled = true\n";
     std::string got = SettingsLines(Config_Text(Config{}));
     CHECK(got == want);
@@ -1072,7 +1074,7 @@ static void SettingsTable()
     CHECK(held.size() > 150);
     auto names = Setting_Keys;
     std::map<std::string, std::set<std::string>> rowsOf;   // a file's line -> the rows that name it
-    std::set<std::string> ids, consoles = { "gc", "wii", "x360", "xbox", "gb", "gbc", "ps1" };
+    std::set<std::string> ids, consoles = { "gc", "wii", "x360", "xbox", "gb", "gbc", "nes", "ps1" };
     bool complete = true, real = true, known = true;
     for (const SettingRow& r : Settings_Rows())
     {

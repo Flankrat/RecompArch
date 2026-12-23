@@ -34,6 +34,9 @@ const Row kRows[] = {
       { "gb", "Game Boy", "gb", { 0.62f, 0.70f, 0.30f }, false, PlayerKey::Wii, "", "GB, GBC" } },
     { AppInfo::kHasGameBoy,
       { "gbc", "Game Boy Color", "gb", { 0.80f, 0.45f, 0.75f }, false, PlayerKey::Wii, "", "GB, GBC" } },
+    // (unfinished: hidden as in the hub until a game has been played through the hub itself; install/rom_games.cpp)
+    { AppInfo::kHasNes,
+      { "nes", "NES", "nes", { 0.75f, 0.25f, 0.25f }, false, PlayerKey::Wii, "", "NES" }, true },
     // (unfinished: hidden until it plays a game's disc, as in the hub; coordinator's decision on #144, point 5)
     { AppInfo::kHasPlayStation,
       { "ps1", "PlayStation", "ps1", { 0.45f, 0.55f, 0.75f }, false, PlayerKey::Wii, "", "PSEXE, PS-EXE" }, true },

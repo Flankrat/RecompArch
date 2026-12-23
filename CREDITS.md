@@ -554,6 +554,12 @@ and `nes_left_out.h` give MesenCE's names to parts written for RecompArch. The c
 heights ([NESdev wiki](https://www.nesdev.org/wiki/NTSC_video)). MesenCE's processor and palettes aren't used, and its files with data out of a
 console or a cartridge's chip are never downloaded.
 
+The hub plays NES games through `runtime/retro_mesen/nes_family.cpp` (RecompArch's own, on the family kit of `runtime/retro/`); it
+is hidden until a game has been played through the hub itself (`RECOMP_UNFINISHED_CONSOLES=1` shows it). Next to the program,
+`licenses/` holds MesenCE's licence (`MesenCE-LICENSE.txt`, fetched with its files) and where its source is (`MesenCE-SOURCE.txt`),
+blip_buf's (`blip_buf-LICENSE.txt`, LGPL-2.1: the same library and text as melonDS's `blip-buf/license.txt`) and magic_enum's notice
+(`magic_enum-LICENSE.txt`, kept in `data/licenses/`). miniz is public domain and needs none.
+
 ### Sega Genesis / Mega Drive (in development, `runtime/retro_sega/`, `tools/sega_test/`)
 
 The console is **[BlastEm](https://www.retrodev.com/blastem/)** by Michael Pavone and contributors (GPL-3.0-or-later): its

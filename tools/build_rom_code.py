@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""Builds the code of a small console's game on the player's PC (Game Boy...; one game file:
+"""Builds the code of a small console's game on the player's PC (Game Boy, NES...; one game file:
 runtime/install/rom_games.h), as tools/build_game_code.py does for a disc: the launcher runs it
 (runtime/cpu/game_build.cpp) with the Python and clang shipped next to the program.
 
@@ -41,6 +41,16 @@ def game_boy(rom, out_dir, missed):
     return files
 
 
+def nes(rom, out_dir, missed):
+    from nes import nes_file, recompile
+    try:
+        files, found = recompile.library(rom, 'game', out_dir, missed)
+    except nes_file.BadFile as e:
+        raise OSError(str(e))
+    print(found, flush=True)
+    return files
+
+
 def playstation(rom, out_dir, missed):
     # (code that is never found is interpreted; a list of what was missed is not kept yet)
     from mips import emit, flow, isa
@@ -72,6 +82,16 @@ CORES = {
         'declare': 'const GbrGame* gbr_game(void);',
         'files': ('tools/gameboy/gb_recomp.py', 'tools/gameboy/sm83.py', 'runtime/gameboy/gbr_abi.h',
                   'runtime/retro/retro_abi.h'),
+    },
+    'core_nes': {
+        'recompile': nes,
+        'header': 'retro_mesen/nes_game.h',
+        'export': 'const NesGame* recomp_nes_game(uint32_t abi) { return nes_game(abi); }',
+        'declare': 'const NesGame* nes_game(uint32_t abi);',
+        'files': ('tools/cpu8/blocks.py', *(f'tools/m6502/{n}.py' for n in ('isa', 'flow', 'semantics', 'emit_blocks')),
+                  *(f'tools/nes/{n}.py' for n in ('nes_file', 'cartridge', 'recompile')),
+                  *(f'runtime/m6502/m6502_{n}.h' for n in ('state', 'ops', 'blocks')),
+                  *(f'runtime/retro_mesen/nes_{n}.h' for n in ('code', 'game', 'library'))),
     },
     'core_ps1': {
         'recompile': playstation,
