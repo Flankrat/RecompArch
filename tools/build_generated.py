@@ -383,16 +383,6 @@ def dsp_microcode(present, gen):
         print(f'DSP microcode: {len(names)} recompiled ({", ".join(names)})')
 
 
-def modules_up_to_date(r, m):
-    """One of the release's "modules" is in out/<id>/modules/<name>/ with the recipe's hash."""
-    path = r.out('modules', m['name'], 'info.json')
-    if not os.path.exists(path):
-        return False
-    cur = json.load(open(path))
-    # built from the recipe, and from the code the recipe's hash names
-    return cur.get('source') == 'recipe' and f"{cur.get('hash', 0):016x}" == m['code_hash'].lower()
-
-
 def main():
     """Builds the generated code of the one game RECOMP_GAME names."""
     game = os.environ['RECOMP_GAME']
@@ -476,6 +466,7 @@ def main():
         if any(s.embedded for s in Dol(dol_bytes).sections):
             want += ' embedded-programs'
         import analyze
+        import modules
         if analyze.VERSION > 1:
             want += f' analysis{analyze.VERSION}'
 
@@ -500,14 +491,10 @@ def main():
         info = r.out('rso_info.json')
         spec = r.module()
         mods = r.modules()
-        if mods and not all(modules_up_to_date(r, m) for m in mods):
+        if mods and not all(modules.up_to_date(r, m) for m in mods):
             run(tool('modules.py'), r.game_id)
         if spec:
-            cur = {}
-            if os.path.exists(info):
-                with open(info) as fp:
-                    cur = json.load(fp)
-            if not (cur.get('source') == 'recipe' and f"{cur.get('hash', 0):016x}" == spec['code_hash'].lower()):
+            if not modules.is_current(info, spec['code_hash']):
                 run(tool('modules.py'), r.game_id)
         elif not relocatable and not sub:
             # no entry yet: work one out from a memory dump newer than the last result

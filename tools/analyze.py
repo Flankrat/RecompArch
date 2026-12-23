@@ -45,6 +45,7 @@ BCTR = 0x4E800420
 MFLR_R0 = 0x7C0802A6
 NOP = 0x60000000
 RFI = 0x4C000064
+STWUX_R1 = 0x7C21016E    # stwux r1,r1,rX: a frame over 32 KB
 
 # Instruction identities (primary opcode, and extended opcode for groups 19 and 31).
 PRIMARY_OPCODE_BRANCH_CONDITIONAL = 16
@@ -52,6 +53,8 @@ PRIMARY_OPCODE_BRANCH = 18
 PRIMARY_OPCODE_GROUP_19 = 19
 PRIMARY_OPCODE_GROUP_31 = 31
 PRIMARY_OPCODE_CMPLI = 10
+PRIMARY_OPCODE_CMPI = 11
+PRIMARY_OPCODE_RLWINM = 21
 PRIMARY_OPCODE_ADDI = 14
 PRIMARY_OPCODE_ADDIS = 15
 PRIMARY_OPCODE_ORI = 24
@@ -191,6 +194,23 @@ GROUP_31_WRITES_A_FIELD = frozenset((24, 26, 28, 60, 124, 284, 316, 412, 444, 47
 GROUP_31_WRITES_NOTHING = frozenset((0, 4, 32, 54, 86, 144, 146, 150, 151, 183, 210, 215, 242, 246, 247, 278, 306,
                                      407, 439, 467, 470, 598, 661, 662, 663, 695, 725, 727, 759, 854, 918, 982,
                                      983, 1014, 535, 567, 599, 631))
+
+
+def limits_an_index(word_value):
+    """Whether a word looks like what keeps a switch's index inside its table: a comparison with a
+    number above 0 or with a register, or a mask of at most 32 cases (a wider one, a byte's or a
+    halfword's, only makes the index's type)."""
+    primary_opcode = word_value >> 26
+    if primary_opcode == PRIMARY_OPCODE_CMPLI:
+        return True
+    if primary_opcode == PRIMARY_OPCODE_CMPI:
+        return 0 < word_value & 0xFFFF < 0x8000
+    if primary_opcode == PRIMARY_OPCODE_GROUP_31:
+        return (word_value >> 1) & 0x3FF in (EXTENDED_OPCODE_CMP, EXTENDED_OPCODE_CMPL)
+    if primary_opcode == PRIMARY_OPCODE_RLWINM:
+        first_bit, last_bit = (word_value >> 6) & 0x1F, (word_value >> 1) & 0x1F
+        return 0 <= last_bit - first_bit < 5
+    return False
 
 
 def written_register(word_value):
@@ -693,11 +713,12 @@ class CodeFinder(BoundaryAnalysis):
         functions, which would otherwise all be taken for cases of one."""
         for address in range(bctr_address - 4, max(first_address, bctr_address - SWITCH_WINDOW_BYTES) - 4, -4):
             word_value = self.words[address]
-            if word_value >> 26 == PRIMARY_OPCODE_CMPLI:
+            if limits_an_index(word_value):
                 return False
             if word_value >> 16 == 0x3821:      # addi r1,r1,N
                 return True
-        return not any(self.words[address] >> 16 == 0x9421 for address in range(first_address, bctr_address, 4))
+        return not any(self.words[address] >> 16 == 0x9421 or self.words[address] & 0xFFFF07FF == STWUX_R1
+                       for address in range(first_address, bctr_address, 4))
 
     def find_switch_targets(self, bctr_address, first_address):
         if self.calls_through_a_list(bctr_address, first_address):

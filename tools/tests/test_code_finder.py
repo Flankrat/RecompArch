@@ -69,7 +69,16 @@ def switch(a, table, load, cases=3, count=True):
     return targets
 
 
-class SwitchTables(unittest.TestCase):
+class OneRule(unittest.TestCase):
+    def finder(self, a, *sections):
+        """A CodeFinder that has run nothing yet, for asking one rule at a time (in find, another
+        rule may find what this one missed)."""
+        finder = analyze.CodeFinder(image(a, *sections), ())
+        finder.steps_left = 1000
+        return finder
+
+
+class SwitchTables(OneRule):
     def one_table(self, a, targets, extra=(), table=TBL):
         functions = find(image(a, dsec(table, targets), *extra))
         self.assertEqual(rng(functions), [(BASE, a.here)])
@@ -176,6 +185,99 @@ class SwitchTables(unittest.TestCase):
         functions = find(image(a, dsec(TBL, [1, 2, 3])))
         self.assertFalse(any(f.switch_tables for f in functions))
 
+    def test_what_a_register_may_hold(self):
+        a = Asm()
+        a.emit(FRAME, lis(4, 0x8010), lis(29, 0x8011))
+        before = a.here
+        a.bl(BASE)
+        after = a.here
+        a.emit(BLR)
+        finder = self.finder(a)
+        self.assertEqual(finder.possible_constants(4, before, BASE), {0x80100000})
+        self.assertEqual(finder.possible_constants(4, after, BASE), set())       # (the call changed r4)
+        self.assertEqual(finder.possible_constants(29, after, BASE), {0x80110000})
+
+    def test_what_makes_a_table(self):
+        a = Asm()
+        a.emit(*[NOP] * 20, BLR)
+        inside = [BASE + 4, BASE + 8, BASE + 12]
+        for entries, count, first, answer in (
+                (inside, None, BASE, inside), (inside, 2, BASE, inside[:2]), (inside[:2], None, BASE, None),
+                (inside, 3, BASE + 8, None), (inside + [BASE + 0x1000], 4, BASE, None), (inside, 1, BASE, None)):
+            finder = self.finder(a, dsec(TBL, entries + [0]))
+            self.assertEqual(finder.checked_table(TBL, count, first), answer, (entries, count, first))
+        self.assertIsNone(finder.checked_table(TBL + 2, 3, BASE))
+        # a load with a constant of its own (lwz 0,8(rX)): the table is that much further on
+        a = Asm()
+        a.emit(FRAME, lis(9, 0x8010))
+        targets = switch(a, TBL, lambda a: a.emit(add(4, 0, 9), lwz(0, 4, 8)), cases=2)
+        jump = next(address for address, word in self.finder(a).words.items() if word == BCTR)
+        for table, answer in ((TBL + 8, targets), (TBL, None)):
+            self.assertEqual(self.finder(a, dsec(table, targets)).find_switch_targets(jump, BASE), answer)
+
+    def test_three_words_in_a_row_make_an_orphan_table(self):
+        a = Asm()
+        a.emit(FRAME)
+        targets = switch(a, TBL, lambda a: a.emit(lwzx(0, 5, 0)), cases=4)
+        for sections, found in (((dsec(TBL, targets[:3]),), True),
+                                ((dsec(TBL, targets[:2]),), False),
+                                ((dsec(TBL, targets[:2]), dsec(TBL + 0x100, targets[2:])), False),       # a gap
+                                ((dsec(TBL, targets[:2] + [0] + targets[2:]),), False),
+                                ((dsec(TBL, [targets[0], targets[1] + 2, targets[2]]),), False)):
+            functions = find(image(a, *sections))
+            self.assertEqual(any(f.switch_tables for f in functions), found, sections)
+
+    def test_a_function_in_the_run_ends_it(self):
+        a = Asm()
+        a.emit(FRAME)
+        targets = switch(a, TBL, lambda a: a.emit(lwzx(0, 5, 0)), cases=4)
+        a.patch(targets[1], FRAME)        # (opens a frame: a function's beginning, not a case)
+        finder = self.finder(a, dsec(TBL, targets[:3]))
+        self.assertEqual(finder.adopt_orphan_tables(finder.run_partition()), 0)
+
+    def test_a_table_that_was_read_is_not_adopted_by_another_jump(self):
+        a = Asm()
+        a.emit(FRAME, cmplwi(3, 2), lis(4, 0x8010), addi(4, 4, 0), lwzx(0, 4, 0), MTCTR_R0)
+        read = a.emit(BCTR)
+        targets = [a.emit(lwzx(0, 5, 0), MTCTR_R0), a.emit(NOP), a.emit(NOP)]
+        other = a.emit(BCTR)
+        a.emit(BLR)
+        functions = find(image(a, dsec(TBL, targets)))
+        tables = {k: v for f in functions for k, v in f.switch_tables.items()}
+        self.assertEqual(tables.get(read), targets)
+        self.assertNotIn(other, tables)
+
+    def limited(self, *before_load):
+        """A function without a frame: these words, then a switch without a cmplwi. Its functions."""
+        a = Asm()
+        a.emit(lis(9, 0x8010), addi(9, 9, 0), *before_load)
+        targets = switch(a, TBL, lambda a: a.emit(lwzx(0, 9, 0)), count=False)
+        return a, targets, find(image(a, dsec(TBL, targets)))
+
+    def test_every_kind_of_limit_makes_a_switch(self):
+        cmpwi, cmplw, cmpw = 0x2C030002, 0x7C032040, 0x7C032000
+        mask_3_bits = 0x5460177A                                  # rlwinm r0,r3,2,27,29
+        for limit in (cmplwi(3, 2), cmpwi, cmplw, cmpw, mask_3_bits):
+            a, targets, functions = self.limited(limit)
+            self.assertEqual(rng(functions), [(BASE, a.here)], hex(limit))
+            self.assertEqual([list(v) for v in functions[0].switch_tables.values()], [targets])
+        # no limit: an index times 4, a byte times 4, a comparison with 0 or with -1
+        for word in (0x5460103A, 0x546015BA, 0x2C030000, 0x2C03FFFF, NOP):
+            functions = self.limited(word)[2]
+            self.assertFalse(any(f.switch_tables for f in functions), hex(word))
+
+    def test_a_frame_over_32_kb_is_a_frame(self):
+        stwux_r1 = 0x7C21016E | 12 << 11                          # stwux r1,r1,r12
+        a, targets, functions = self.limited(lis(12, -1), stwux_r1)
+        self.assertEqual([list(v) for v in functions[0].switch_tables.values()], [targets])
+
+    def test_a_call_through_a_list_after_the_frame_is_closed(self):
+        a = Asm()
+        a.emit(FRAME, lis(9, 0x8010), addi(9, 9, 0), lwzx(12, 9, 3), 0x7D8903A6, 0x38210020, BCTR)
+        starts = [a.emit(BLR) for _ in range(4)]
+        functions = find(image(a, dsec(TBL, starts)))
+        self.assertEqual([f.start for f in functions], [BASE] + starts)
+
     def test_table_told_by_its_entries_alone(self):
         # the table's address comes in as an argument: only the data says where the cases are
         a = Asm()
@@ -248,6 +350,25 @@ class Starts(unittest.TestCase):
         a.emit(*[0] * ((0x100 - 4 * len(a.w)) // 4), *b.w)
         self.assertEqual([f.start for f in find(image(a))], [BASE, BASE + 0x100])
 
+    def test_half_an_address_is_gone_when_its_register_is_written(self):
+        a = Asm()
+        a.emit(FRAME, lis(3, 0x8000), NOP, addi(4, 3, 0x411C), BLR)
+        b = Asm(BASE + 0x100)
+        b.emit(FRAME)
+        b.b(BASE + 0x120)                                        # (over the frame at 411C)
+        b.emit(*[NOP] * 5, FRAME, NOP, BLR)
+        a.emit(*[0] * ((0x100 - 4 * len(a.w)) // 4), *b.w)
+        self.assertIn(BASE + 0x11C, [f.start for f in find(image(a))])
+        a.patch(BASE + 8, lwz(3, 5, 0))                          # now r3 holds something else
+        self.assertNotIn(BASE + 0x11C, [f.start for f in find(image(a))])
+
+    def test_a_frame_the_code_names_in_itself_is_no_start(self):
+        a = Asm()
+        a.emit(cmplwi(3, 0), lis(3, 0x8000), addi(3, 3, 0x4014))
+        a.b(BASE + 0x18)
+        a.emit(NOP, FRAME, NOP, BLR)
+        self.assertEqual(rng(find(image(a))), [(BASE, a.here)])
+
     def test_a_label_the_code_names_in_itself_is_no_start(self):
         a = Asm()
         a.emit(lis(3, 0x8000), ori(3, 3, 0x4010))
@@ -273,7 +394,7 @@ class Starts(unittest.TestCase):
         self.assertEqual([f.start for f in found], [BASE, BASE + 8])
 
 
-class Ends(unittest.TestCase):
+class Ends(OneRule):
     def test_a_branch_to_the_next_functions_frame_is_a_tail_call(self):
         a = Asm()
         a.emit(cmplwi(3, 0))
@@ -281,6 +402,26 @@ class Ends(unittest.TestCase):
         a.emit(BLR)
         a.emit(FRAME, BLR)
         self.assertEqual(rng(find(image(a))), [(BASE, BASE + 0xC), (BASE + 0xC, BASE + 0x14)])
+
+    def test_a_frame_that_follows_no_end_is_no_tail_call(self):
+        a = Asm()
+        a.emit(cmplwi(3, 0))
+        a.b(BASE + 0x10)
+        a.emit(BLR, NOP, FRAME, BLR)
+        self.assertEqual(rng(find(image(a))), [(BASE, a.here)])
+
+    def test_a_return_something_branches_to_stays_a_function(self):
+        a = Asm()
+        a.b(BASE + 8)
+        blr = a.emit(BLR)
+        a.emit(FRAME, cmplwi(3, 0), BLR)
+        self.assertEqual(rng(find(image(a)))[0], (BASE, BASE + 8))
+        last = a.emit(FRAME)
+        a.b(blr)
+        self.assertIn(last, [f.start for f in find(image(a))])
+        self.assertEqual(self.finder(a).skip_dead_return(blr, a.here), blr)
+        a.patch(last + 4, NOP)                                   # without the branch it is a dead return
+        self.assertEqual(self.finder(a).skip_dead_return(blr, a.here), blr + 4)
 
     def test_older_prologue_with_lr_first(self):
         a = Asm()

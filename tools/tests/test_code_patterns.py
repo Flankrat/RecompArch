@@ -64,6 +64,11 @@ class CodePatternsTest(unittest.TestCase):
         # OSUnlink undoes the same, without the .bss
         unlink = head + tables + name_table + [NOP, 0x48000101, BLR]
         self.assertEqual(code_patterns.find(dol_of([NOP, BLR] + unlink)), {})
+        # nor does one that reads another word, writes that one, or calls nothing
+        for name, by in ((name_table, [lis_low, lwz(4, 0x30D4, 5)]), (name_table, [lis_low, stw(4, 0x30D0, 5)]),
+                         (clear_bss, [lwz(5, 0x20, 29), NOP, BLR])):
+            other = [by if part is name else part for part in (tables, name_table, clear_bss)]
+            self.assertEqual(code_patterns.find(dol_of([NOP, BLR] + head + sum(other, []))), {})
         # and two that fit are one too many
         self.assertEqual(code_patterns.find(dol_of([NOP, BLR] + link + link)), {})
 

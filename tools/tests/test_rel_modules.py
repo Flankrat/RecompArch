@@ -13,6 +13,7 @@ import unittest
 import unittest.mock
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), '..'))
+os.environ.setdefault('RECOMP_GAME', 'melee')   # game_config needs a game to import
 import rel_link  # noqa: E402
 import rel_modules  # noqa: E402
 from test_rel_link import make_rel  # noqa: E402
