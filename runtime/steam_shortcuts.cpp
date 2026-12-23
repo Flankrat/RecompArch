@@ -8,6 +8,7 @@
 // and the file's own keys end with one more 0x08. shortcuts.vdf holds one object,
 // "shortcuts", whose children "0", "1", ... are the non-Steam games.
 #include "steam_shortcuts.h"
+#include "platform/utf8_path.h"
 
 #include <algorithm>
 #include <cerrno>
@@ -329,7 +330,7 @@ std::vector<fs::path> UserConfigDirs()
         for (const auto& u : fs::directory_iterator(users, ec))
         {
             // (numbered folders, one per account; "0" is Steam's own, not a player's)
-            std::string id = u.path().filename().string();
+            std::string id = PathShown(u.path().filename());
             if (!u.is_directory(ec) || id == "0" || id.empty() ||
                 !std::all_of(id.begin(), id.end(), [](char c) { return c >= '0' && c <= '9'; }))
                 continue;
@@ -383,7 +384,7 @@ AddResult AddToAll(const Shortcut& s, const std::vector<fs::path>& configDirs, c
             std::string why;
             if (!ReadFile(file, data) || !ParseVdf(data, top, why))
             {
-                r.error = file.string() + ": " + (why.empty() ? "can't be read" : why);
+                r.error = PathShown(file) + ": " + (why.empty() ? "can't be read" : why);
                 continue;
             }
             // the player's file as it was: once before the first change ever, and before this one
@@ -398,7 +399,7 @@ AddResult AddToAll(const Shortcut& s, const std::vector<fs::path>& configDirs, c
         uint32_t id = AddShortcut(top, s, updated);
         if (!WriteFile(file, WriteVdf(top)))
         {
-            r.error = file.string() + ": can't be written";
+            r.error = PathShown(file) + ": can't be written";
             continue;
         }
         r.users++;
@@ -410,7 +411,7 @@ AddResult AddToAll(const Shortcut& s, const std::vector<fs::path>& configDirs, c
         {
             fs::path grid = cfg / "grid";
             fs::create_directories(grid, ec);
-            fs::path dst = grid / (std::to_string(id) + "p" + portrait.extension().string());
+            fs::path dst = grid / (std::to_string(id) + "p" + PathShown(portrait.extension()));
             if (!fs::exists(dst, ec)) fs::copy_file(portrait, dst, ec);
         }
     }

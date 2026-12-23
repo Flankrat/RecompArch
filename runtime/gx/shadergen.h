@@ -202,6 +202,46 @@ std::string GeneratePixelShader(const PSKey& key);
     "    return int4(round(sampledValue * 255.0));\n" \
     "}\n"
 
+// The same helpers for GLSL where the text can't be shared: the XF memory is read with a fetch
+// (xfWord, shader_language.h GlslXfBuffer) instead of an index.
+#define SHARED_NROW_GLSL \
+    "float3 nrow(uint firstWord)\n" \
+    "{\n" \
+    "    return float3(xfWord(firstWord), xfWord(firstWord + 1u), xfWord(firstWord + 2u));\n" \
+    "}\n"
+#define SHARED_XROW_GLSL \
+    "float4 xrow(uint rowIndex)\n" \
+    "{\n" \
+    "    uint firstWord = rowIndex * 4u;\n" \
+    "    return float4(nrow(firstWord), xfWord(firstWord + 3u));\n" \
+    "}\n"
+#define SHARED_XFU_GLSL "uint xfu(uint wordIndex) { return asuint(xfWord(wordIndex)); }\n"
+#define SHARED_TEXTURE_COORDINATE_GLSL \
+    "float2 textureCoordinateNormalPath(uint textureMap, int2 fixedPointCoordinate)\n" \
+    "{\n" \
+    "    return (float2(fixedPointCoordinate) + 0.5) / (float2(texDim[textureMap].xy) * 128.0);\n" \
+    "}\n"
+// (the ubershader's read of a map known only at run time)
+#define SHARED_SAMPLE_ANY_MAP_GLSL \
+    "int4 textureSampleNormalPath(uint textureMap, int2 fixedPointCoordinate)\n" \
+    "{\n" \
+    "    float2 samplePoint = textureCoordinateNormalPath(textureMap, fixedPointCoordinate);\n" \
+    "    float4 sampledValue;\n" \
+    "    switch (textureMap)\n" \
+    "    {\n" \
+    "    case 0u: sampledValue = texture(SAMPLED(0), samplePoint); break;\n" \
+    "    case 1u: sampledValue = texture(SAMPLED(1), samplePoint); break;\n" \
+    "    case 2u: sampledValue = texture(SAMPLED(2), samplePoint); break;\n" \
+    "    case 3u: sampledValue = texture(SAMPLED(3), samplePoint); break;\n" \
+    "    case 4u: sampledValue = texture(SAMPLED(4), samplePoint); break;\n" \
+    "    case 5u: sampledValue = texture(SAMPLED(5), samplePoint); break;\n" \
+    "    case 6u: sampledValue = texture(SAMPLED(6), samplePoint); break;\n" \
+    "    default: sampledValue = texture(SAMPLED(7), samplePoint); break;\n" \
+    "    }\n" \
+    "    return int4(round(sampledValue * 255.0));\n" \
+    "}\n"
+#define SHARED_XF_READ_HELPERS_GLSL SHARED_NROW_GLSL SHARED_XF3_HLSL SHARED_XROW_GLSL SHARED_XFU_GLSL
+
 // Pixel-stage helpers as one set (what the pixel ubershader splices in). Declares nothing the
 // per-pixel lighting block declares.
 #define SHARED_PIXEL_HELPERS_HLSL \

@@ -27,6 +27,7 @@
 //     -Itree/runtime -Ideps/include -DRECOMP_MODS_TEST_DATA='"tree/tools/mods_test/data"' \
 //     tree/tools/mods_test/main.cpp
 // The real build is the CMake target recomparch_mods_test.
+#include "config.h"
 #include "install/file_names.h"
 #include "ios/disc.h"
 #include "log.h"
@@ -1551,6 +1552,29 @@ static void TestInstall()
         const InstallResult r = ModInstall_Archive(arc / "garbage.rar", MakeSource(116, "Pi Garbage"), t);
         Check("C-INS-17 not ok, message names the label", !r.ok && Contains(r.message, "Pi Garbage"), Describe(r, { "Pi Garbage" }));
     }
+    // 17b. names the archive says are UTF-8 and that aren't: the rest is installed, and the player is told
+    {
+        auto damaged = [&](const char* file, const std::vector<AEntry>& entries, uint64_t id, const char* label) {
+            std::string err;
+            Check("C-INS-17b archive written", SaveArchiveFile(arc / file, AFmt::Zip, entries, err), err);
+            // (each \xC3\xA9 of the names in the finished file, marked as UTF-8, becomes two bytes that aren't)
+            std::string bytes = ReadBytes(arc / file).value_or("");
+            for (size_t at = 0; (at = bytes.find("\xC3\xA9", at)) != std::string::npos; at += 2) bytes.replace(at, 2, "\xE9\xE9");
+            WriteBytes(arc / file, bytes);
+            return ModInstall_Archive(arc / file, MakeSource(id, label), t);
+        };
+        const InstallResult r = damaged("names.zip", { { "Nu Mod/common.bin", "NU" }, { "Nu Mod/caf\xC3\xA9.bin", "1" },
+                                                       { "Nu Mod/snd/\xC3\xA9.bin", "2" } }, 130, "Nu Names");
+        Check("C-INS-17b installed, one note with the number of files left out",
+              r.ok && r.modFolders.size() == 1 && r.notes.size() == 1 && AnyContains(r.notes, { "2" }), Describe(r, { "2" }));
+        const InstallResult none = damaged("only_names.zip", { { "\xC3\xA9/common.bin", "NU" } }, 131, "Nu Nothing");
+        Check("C-INS-17b nothing left to install: not ok, and the note is there",
+              !none.ok && none.notes.size() == 1 && Contains(none.message, "Nu Nothing"), Describe(none, { "Nu Nothing" }));
+        // (removed again: checks 23 and 24 look at what all the other checks installed, common.bin's owner among it)
+        std::string msg;
+        const bool gone = ModInstall_Remove(t, 130, msg);
+        Check("C-INS-17b removed again", gone && !Exists(mods / "Nu Mod"), "result " + std::to_string(gone) + " message " + TextFacts(msg, { "Nu Mod" }));
+    }
     // 18. long paths
     {
         const std::string a(90, 'a'), b(90, 'b'), alt = "Alternative variant with a rather long descriptive folder name " + std::string(30, 'x');
@@ -2091,6 +2115,12 @@ static void TestGameBanana()
         const std::string got = Gb_HtmlToText(in);
         Check("B1d-22 HtmlToText(" + Q(in) + ")", got == want, "got " + Vs(got, want));
     }
+    // a long text of nothing but '&' is read in one go, not searched to its end again at each of them
+    const std::string many(3000000, '&');
+    const auto began = std::chrono::steady_clock::now();
+    const bool same = Gb_HtmlToText(many) == many;
+    const double took = std::chrono::duration<double>(std::chrono::steady_clock::now() - began).count();
+    Check("B1d-22 HtmlToText of 3 MB of '&'", same && took < 10, std::format("same={} seconds={:.1f}", same, took));
 }
 
 // ======================================================================================
@@ -2296,6 +2326,15 @@ static void TestDiscFilesAndCli()
 static void TestPlatform()
 {
 #ifdef _WIN32
+    // config.ini on a Windows whose code page isn't UTF-8 (this test has no manifest): a path in the
+    // system's encoding is right as it is and stays so. (recomparch_config_test has the manifest and checks
+    // the other case. Windows can be set to UTF-8 as a whole: then this is that case too.)
+    if (GetACP() != CP_UTF8)
+    {
+        Config c;
+        Config_ParseText("[Paths]\ndata = C:\\Spiele\\Pok\xE9mon\n", c);
+        Check("B1c-41 config path in the system's code page unchanged", c.dataDir == "C:\\Spiele\\Pok\xE9mon", Q(c.dataDir));
+    }
     // B1c-40: extended-length path forms
     {
         const fs::path a = Mods_LongPath(L"C:\\Games\\x\\..\\mods\\a");

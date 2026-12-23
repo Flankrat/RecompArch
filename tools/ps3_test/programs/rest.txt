@@ -1,0 +1,116 @@
+memory a program has 223346688
+address space 00000000
+too odd 80010002
+aligned 0
+memory 00000000
+odd size 80010002
+in small pages 00000000
+taken 3342336
+put there 00000000
+again 8001000A
+on top of it 8001000A
+outside 80010002
+over the end 80010002
+wherever there is room 00000000
+found 0
+holds 7
+free while in use 8001000A
+space while in use 8001000A
+taken away 00000000
+the same 1
+nothing there 80010002
+freed 00000000
+no such memory 80010005
+space given back 00000000
+twice 80010002
+all back 1
+free 00000000
+ours already 8001000A
+in use by a condition 80010009
+waiting 7
+waited for 8001000A
+nobody of that name 80010009
+this one 00000000
+woken 4
+woken 5
+woken 7
+condition gone 00000000
+mutex gone 00000000
+really 80010005
+light and free 00000000
+not twice 80010008
+waited for 8001000A
+all 00000000
+woken 3
+light condition gone 00000000
+light one gone 00000000
+spun 4000
+one after the other 3123750
+free 00000000
+taken 8001000A
+semaphore holds 2
+later 00000000
+now 2000
+too large 80010002
+nobody 80010005
+bca
+name 00000000
+the first one can be joined 0
+on its stack 1
+left alone 00000000
+not twice 80010002
+gone 80010005
+process 1
+a second and a half
+same key 80010014
+no such key 80010005
+by key 00000000
+connected already 8001000A
+full 8001000A
+emptied 00000000
+then 77
+in vain 8001000B
+still connected 8001000A
+cut 00000000
+no use 80010005
+port gone 00000000
+queue gone 00000000
+really 80010005
+made 00000000
+size 00000000
+is 7
+ven!!
+safe 00000000
+not there 80010006
+names 3
+gone 00000000
+nobody types 0
+maker 1356
+kind 616
+connected 10
+can do 23
+nothing new 0
+told again 8
+with pressure 20
+with sensors 24
+neither on nor off 80121102
+has both 2
+no such port 80121102
+modules 00000000
+no such place 80010002
+where we want it 00000000
+not twice 80010002
+offset 00700010
+by the table 7
+and back 2
+reports 32
+height 16
+shown 10
+prepared 0
+at once 0
+done, we say 0
+just now
+six beats, or nearly
+only faster 00000000
+pitch 2880
+mode 4

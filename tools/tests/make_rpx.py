@@ -149,6 +149,7 @@ def mr(a, s): return _x(s, a, s, 444)
 def lwzx(d, a, b): return _x(d, a, b, 23)
 def lwarx(d, a, b): return _x(d, a, b, 20)
 def stwcx_(s, a, b): return _x(s, a, b, 150, 1)
+def srwi(a, s, n): return 21 << 26 | s << 21 | a << 16 | (32 - n) % 32 << 11 | n << 6 | 31 << 1
 def slwi(a, s, n): return 21 << 26 | s << 21 | a << 16 | n << 11 | (31 - n) << 1
 def b(offset): return 18 << 26 | offset & 0x03FFFFFC
 def bl(offset=0): return b(offset) | 1

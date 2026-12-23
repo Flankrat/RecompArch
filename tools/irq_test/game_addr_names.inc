@@ -1,0 +1,5 @@
+GAME_ADDR_NAME(__DSPHandler)
+GAME_ADDR_NAME(__OSDispatchInterrupt)
+GAME_ADDR_NAME(__OSSetInterruptMask)
+GAME_ADDR_NAME(OSLoadContext)
+GAME_ADDR_NAME(OSSetCurrentContext)

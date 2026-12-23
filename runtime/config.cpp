@@ -4,6 +4,7 @@
 #include "app_info.h"
 #include "log.h"
 #include "family/family_settings.h"
+#include "platform/utf8_text.h"
 
 #include <algorithm>
 #include <cctype>
@@ -18,6 +19,10 @@
 #include <utility>
 
 namespace fs = std::filesystem;
+
+#ifdef _WIN32
+extern "C" __declspec(dllimport) unsigned int __stdcall GetACP(void);   // (all this file needs of windows.h)
+#endif
 
 bool Platform_ReplaceFile(const std::string& from, const std::string& to);   // platform/platform.h
 
@@ -358,7 +363,14 @@ void ParseInto(const std::string& text, Config& c, const std::string& base)
         }
         size_t eq = line.find('=');
         if (eq == std::string::npos || section.empty()) continue;
-        ReadSetting(section, Trim(line.substr(0, eq)), Trim(line.substr(eq + 1)), c, base);
+        std::string value = Trim(line.substr(eq + 1));
+#ifdef _WIN32
+        // The program's narrow strings are UTF-8 (data/windows/recomparch.manifest), and a path made
+        // of anything else throws. A file from before that, or one saved by an editor in the system's
+        // code page, can have such a path: without this the program would end at every start.
+        if (GetACP() == 65001) value = Utf8_FromForeign(value);
+#endif
+        ReadSetting(section, Trim(line.substr(0, eq)), value, c, base);
     }
 }
 
@@ -448,7 +460,7 @@ bool InsideConfig(const void* p, size_t size, size_t& offset)
 std::string Config_Text(const Config& c)
 {
     Writer w;
-    w.Comment(std::format("{}: its settings file. Most entries can also be changed in the program itself, in the launcher before a game starts or in the overlay menu while one is running.",
+    w.Comment(std::format("{}: its settings file. Most entries can also be changed in the program itself, in the launcher before a game starts or in the hub while one is running.",
                           AppInfo::kName));
 
     w.Section("[Video]");
