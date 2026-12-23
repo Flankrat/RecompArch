@@ -203,11 +203,29 @@ static void ServeChips(Console *vb, int32 now, bool all)
    vb->cpu.limit = vb->start + (uint32)NextEvent(vb);
 }
 
+/* Room for the coming picture's sound (added for RecompArch: Beetle always fetches everything, a muted or
+ * fast-forwarded console doesn't). The buffer is made for 50 ms, a picture takes 20: the newest 20 ms stay, what is
+ * older is dropped. It is read, not just removed: the buffer holds steps, not levels, and a step left out would
+ * shift all later sound. */
+static void DropOldSound(Console *vb)
+{
+   blip_sample_t nowhere[2 * 256];
+   int i;
+   for(i = 0; i < 2; i++)
+   {
+      Blip_Buffer *out = &vb->vsu.Out[i];
+      long old = Blip_Buffer_samples_avail(out) - out->sample_rate / 50;
+      while(old > 0)
+         old -= Blip_Buffer_read_samples(out, nowhere, old < 256 ? old : 256);
+   }
+}
+
 void RunPicture(Console *vb, uint16_t buttons)
 {
    int32 now;
    int i;
 
+   DropOldSound(vb);
    VBINPUT_Frame(vb, buttons);
    vb->picture_done = false;
    while(!vb->picture_done)
@@ -341,7 +359,7 @@ uint32_t SetCode(Console *vb, const V810Block *blocks, uint32_t count)
          return 0;
       if(!i || blocks[i].first != first || blocks[i].size != last) /* entries of one function lie together */
          good = blocks[i].crc == Crc32(vb, blocks[i].first, blocks[i].size);
-      if(!good)
+      if(!good || blocks[i].addr - blocks[i].first >= blocks[i].size) /* or it starts outside its own bytes */
          return 0;
       first = blocks[i].first, last = blocks[i].size;
    }

@@ -142,6 +142,31 @@ void RunProgram(const VbProgram& p, const Expected* want, bool print)
     vb::Close(a.c), vb::Close(b.c);
 }
 
+// Sound nobody fetches, or not all of it (a muted or fast-forwarded game): the console drops the oldest, stays inside
+// its buffer (build with -fsanitize=address to see that) and otherwise plays on as if everything had been fetched.
+void SoundLeftAlone(const VbProgram& p, uint32_t rate)
+{
+    const std::vector<uint8_t> rom = Cartridge(p);
+    One all(rom, rate), none(rom, rate), few(rom, rate);
+    std::vector<int16_t> played, taken(2 * 16384);
+    for (int n = 0; n < kPictures; n++)
+    {
+        vb::RunPicture(all.c, Buttons(n)), vb::RunPicture(none.c, Buttons(n)), vb::RunPicture(few.c, Buttons(n));
+        const size_t got = vb::Sound(all.c, taken.data(), 16384);
+        played.insert(played.end(), taken.begin(), taken.begin() + 2 * got);
+        vb::Sound(few.c, taken.data(), 100);
+        Check(!memcmp(vb::Eye(all.c, 0), vb::Eye(none.c, 0), vb::kColumns * vb::kLines), p.name, "sound left alone: another picture", n);
+    }
+    for (One* one : {&none, &few})
+    {
+        const size_t got = vb::Sound(one->c, taken.data(), 16384);
+        Check(got > rate / 100 && got <= rate / 24, p.name, "sound left alone: not one or two pictures' worth is waiting");
+        Check(2 * got <= played.size() && !memcmp(&played[played.size() - 2 * got], taken.data(), 4 * got), p.name,
+              "sound left alone: what is left isn't the newest");
+    }
+    vb::Close(all.c), vb::Close(none.c), vb::Close(few.c);
+}
+
 void Refusals()
 {
     std::vector<uint8_t> rom(1 << 16);
@@ -163,9 +188,19 @@ void Refusals()
         vb::Close(c.c);
     }
 
-    // code made from another cartridge
+    // code that would start outside the bytes it was made from
     const VbProgram& p = vb_programs[0];
     rom = Cartridge(p);
+    for (uint32_t off : {p.blocks[0].first - 2, p.blocks[0].first + p.blocks[0].size})
+    {
+        V810Block block = p.blocks[0];
+        block.addr = off;
+        One c(rom);
+        Check(vb::SetCode(c.c, &block, 1) == 0, p.name, "code that starts outside its bytes was taken");
+        vb::Close(c.c);
+    }
+
+    // code made from another cartridge
     rom[p.blocks[0].first & (p.size - 1)] ^= 1;
     One c(rom);
     Check(vb::SetCode(c.c, p.blocks, p.block_count) == 0, p.name, "code of another cartridge was taken");
@@ -205,6 +240,10 @@ int RunVbTests(bool print)
         RunProgram(p, i < have ? &expected[i] : nullptr, print);
         i++;
     }
+    for (const VbProgram& p : vb_programs)
+        SoundLeftAlone(p, 48000);
+    for (uint32_t rate : {8000u, 192000u}) // the least and the most Open takes
+        SoundLeftAlone(vb_programs[1], rate);
     Refusals();
     Colors();
     printf("Virtual Boy: %zu programs, %d pictures each, %s\n", i, kPictures, g_bad ? "FAILED" : "OK");

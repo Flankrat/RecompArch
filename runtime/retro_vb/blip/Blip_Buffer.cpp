@@ -1,6 +1,9 @@
 // Blip_Buffer 0.4.1. http://www.slack.net/~ant/
 // Modified for RecompArch (Dec 2026): taken from Beetle VB (libretro/beetle-vb-libretro 3d8052c,
-// mednafen/sound/Blip_Buffer.c); built as C++, one include path changed. Nothing else.
+// mednafen/sound/Blip_Buffer.c); built as C++, one include path changed. One fault mended:
+// sizes in bytes were counted with sizeof(bbuf->buffer), a pointer's, not a sample's. On 64-bit PCs removing a part of
+// the waiting samples then moved memory that was never cleared into the buffer, heard as noise. Beetle always removes
+// all of them, where it does no harm.
 
 #include "Blip_Buffer.h"
 
@@ -76,7 +79,7 @@ blargg_err_t Blip_Buffer_set_sample_rate(Blip_Buffer* bbuf, long new_rate,
 
    if (bbuf->buffer_size != new_size)
    {
-      void* p = realloc(bbuf->buffer, (new_size + blip_buffer_extra_) * sizeof (bbuf->buffer));
+      void* p = realloc(bbuf->buffer, (new_size + blip_buffer_extra_) * sizeof(blip_buf_t_));
       if (!p)
          return "Out of memory";
 
@@ -146,8 +149,8 @@ void Blip_Buffer_remove_samples(Blip_Buffer* bbuf,  long count)
 
       // copy remaining samples to beginning and clear old samples
       remain = Blip_Buffer_samples_avail(bbuf) + blip_buffer_extra_;
-      memmove(bbuf->buffer, bbuf->buffer + count, remain * sizeof(bbuf->buffer));
-      memset(bbuf->buffer + remain, 0, count * sizeof(bbuf->buffer));
+      memmove(bbuf->buffer, bbuf->buffer + count, remain * sizeof(blip_buf_t_));
+      memset(bbuf->buffer + remain, 0, count * sizeof(blip_buf_t_));
    }
 }
 

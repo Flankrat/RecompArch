@@ -54,12 +54,14 @@ void Close(Console* c);
 void Reset(Console* c); // as switching off and on; what the cartridge saved stays
 
 // Code made by tools/v810/emit_blocks.py for this cartridge; `blocks` sorted by address, kept by the caller.
-// Blocks whose bytes aren't in the cartridge are refused: returns how many were taken.
+// Blocks whose bytes aren't in the cartridge, or that start outside them, are refused: returns how many were taken.
 uint32_t SetCode(Console* c, const V810Block* blocks, uint32_t count);
 
 void RunPicture(Console* c, uint16_t buttons);
 const uint8_t* Eye(const Console* c, int eye);         // 0 left, 1 right: kLines rows of kColumns brightnesses
-size_t Sound(Console* c, int16_t* samples, size_t pairs); // left, right in turn; returns pairs written
+// left, right in turn; returns pairs written. Need not be called: RunPicture keeps the newest 20 ms of what nobody
+// has fetched and drops the rest, so after a while without it up to two pictures' sound (40 ms) is waiting.
+size_t Sound(Console* c, int16_t* samples, size_t pairs);
 
 uint8_t* Save(Console* c); // the cartridge's battery memory, 64 KB
 const Counts& Counted(const Console* c);
