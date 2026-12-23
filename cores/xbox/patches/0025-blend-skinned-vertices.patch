@@ -4,12 +4,14 @@ SET_SKIN_MODE, two to four bone matrices, weights in vertex attribute 1) were tr
 rigid. For such a batch Direct3D's composite matrix holds only the projection, so its vertices landed
 nowhere: Sonic Riders' characters had hands, shoes and the inside of a head, but no body. The position and
 the normal are now blended by the weights into eye space first. Odd modes carry one weight less than
-matrices (the last is what is missing to 1), even modes all of them.
+matrices (the last is what is missing to 1), even modes all of them. The blended position's w is the
+sum of the weights (each model-view matrix keeps w), so explicit weights that don't add up to 1 are
+divided by their sum at the perspective divide (xemu blends the whole vector the same way).
 Always on, for both renderers: a batch with skinning off, or without weights (attribute 1), is
 transformed exactly as before. (PR #101 carried this patch behind its nv2a_console_fixes switch;
 main takes it ungated because the software renderer, the default, needs it too.)
 diff --git a/src/kernel/nv2a_pb_exec.c b/src/kernel/nv2a_pb_exec.c
-index 9a6529b..b64e697 100644
+index 9a6529b..149ec5c 100644
 --- a/src/kernel/nv2a_pb_exec.c
 +++ b/src/kernel/nv2a_pb_exec.c
 @@ -1949,7 +1949,7 @@ static int batch_is_ffp(void)
@@ -21,7 +23,7 @@ index 9a6529b..b64e697 100644
   * wrong rather than dark. */
  #define NV_LIGHTS 8
  
-@@ -1980,6 +1980,49 @@ static int ffp_flip_normals(void)
+@@ -1980,6 +1980,53 @@ static int ffp_flip_normals(void)
      return on;
  }
  
@@ -39,9 +41,11 @@ index 9a6529b..b64e697 100644
 + * matrices (0x0480, 0x40 bytes each) of weight * matrix * vertex, and the
 + * same for its normal when `n` is asked for. The weights are attribute 1. In
 + * the odd modes one weight less than matrices is sent, and the last matrix
-+ * gets what is missing to 1. */
++ * gets what is missing to 1. `wsum`, when asked for, gets the sum of the
++ * weights used: the blended position's w (each model-view matrix keeps w,
++ * so blending the whole vector leaves w = that sum). */
 +static int skin_vertex(uint32_t index, const float pos[4], const float *nrm,
-+                       float e[3], float *n)
++                       float e[3], float *n, float *wsum)
 +{
 +    float w[4], rest = 1.0f;
 +    int count = skin_matrices(), i, k;
@@ -52,11 +56,13 @@ index 9a6529b..b64e697 100644
 +        e[k] = 0.0f;
 +        if (n) n[k] = 0.0f;
 +    }
++    if (wsum) *wsum = 0.0f;
 +    for (i = 0; i < count; i++) {
 +        const float *m = (const float *)&s_reg[(0x0480 + 0x40 * i) / 4];
 +        float wi = i == count - 1 && (s_reg[0x0328 / 4] & 1) ? rest : w[i];
 +
 +        rest -= wi;
++        if (wsum) *wsum += wi;
 +        for (k = 0; k < 3; k++) {
 +            e[k] += wi * (m[4 * k] * pos[0] + m[4 * k + 1] * pos[1]
 +                          + m[4 * k + 2] * pos[2] + m[4 * k + 3]);
@@ -71,25 +77,27 @@ index 9a6529b..b64e697 100644
  static int lit_color(uint32_t index, float out[4])
  {
      const float *mv = (const float *)&s_reg[0x0480 / 4];
-@@ -2000,6 +2043,8 @@ static int lit_color(uint32_t index, float out[4])
+@@ -2000,6 +2047,8 @@ static int lit_color(uint32_t index, float out[4])
          n[i] = mv[4 * i] * nrm[0] + mv[4 * i + 1] * nrm[1]
               + mv[4 * i + 2] * nrm[2];
      }
-+    if (skin_matrices() && !skin_vertex(index, pos, nrm, e, n))
++    if (skin_matrices() && !skin_vertex(index, pos, nrm, e, n, NULL))
 +        return 0;
      len = sqrtf(n[0] * n[0] + n[1] * n[1] + n[2] * n[2]);
      if (len > 1e-8f) { n[0] /= len; n[1] /= len; n[2] /= len; }
      /* Optional (RECOMP_FFP_FLIP_NORMALS): light the side the viewer sees.
-@@ -2070,6 +2115,13 @@ static int ffp_vertex(uint32_t index, Nv2aVshOutput *out)
+@@ -2070,6 +2119,15 @@ static int ffp_vertex(uint32_t index, Nv2aVshOutput *out)
  
      if (!fetch_attr(&s_gpu.attr[0], index, in))
          return 0;
 +    if (skin_matrices()) {
-+        /* (the composite matrix then starts from eye space) */
-+        float e[3];
-+        if (!skin_vertex(index, in, NULL, e, NULL))
++        /* (the composite matrix then starts from eye space; w is the sum of
++         * the weights, 1 whenever they add up to 1, so explicit weights that
++         * don't are divided by their sum at the perspective divide) */
++        float e[3], ws;
++        if (!skin_vertex(index, in, NULL, e, NULL, &ws))
 +            return 0;
-+        in[0] = e[0]; in[1] = e[1]; in[2] = e[2]; in[3] = 1.0f;
++        in[0] = e[0]; in[1] = e[1]; in[2] = e[2]; in[3] = ws;
 +    }
      for (i = 0; i < 4; i++)
          clip[i] = m[4 * i] * in[0] + m[4 * i + 1] * in[1]
