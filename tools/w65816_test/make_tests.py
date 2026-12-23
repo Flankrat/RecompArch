@@ -52,6 +52,9 @@ def programs(seed):
                 data += instruction(rng, op, mode, base)
             yield base, data + [0x80, 0xFE], starts, all_starts  # for good: BRA to itself
             n += 1
+    # LDA #$8007; TCS; JSL $7E800A; BRA; NOP; NOP; BRA. The stack lies on JSL's last byte, which is read after the
+    # program's bank was pushed there: it goes to 00800A
+    yield 0x8000, [0xA9, 0x07, 0x80, 0x1B, 0x22, 0x0A, 0x80, 0x7E, 0x80, 0xFE, 0xEA, 0xEA, 0x80, 0xFE], [0x8000, 0x800A], True
 
 
 def main():

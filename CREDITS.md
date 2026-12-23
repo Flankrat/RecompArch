@@ -367,6 +367,13 @@ does beyond its manual was found out by the SNES community. One function follows
 division (`spc700_div` in `runtime/spc700/spc700_ops.h`), as anomie described the chip's nine steps in his SPC700 notes;
 [MAME](https://github.com/mamedev/mame) uses the same steps. No console file is needed by them or part of them.
 
+SNES game files (`runtime/snes/snes_cartridge.c`, `tools/snes/cartridge.py`): how a header is recognised follows
+[bsnes](https://github.com/bsnes-emu/bsnes) by byuu and contributors (`scoreHeader` in `bsnes/heuristics/super-famicom.cpp`,
+11fa5e76, GPL-3.0-or-later) and [MAME](https://github.com/mamedev/mame) (`snes_validate_infoblock` in
+`src/devices/bus/snes/snes_slot.cpp`, a067d683, by Fabio Priuli and Cowering, BSD-3-Clause): a start below 8000 is refused, then the program's
+first instruction, the checksum pair and the map byte count. Which instructions are refused or liked comes from bsnes' lists. The code,
+the points and the look at the title are RecompArch's own.
+
 ## Game patches (recipes)
 
 - **[Slippi](https://slippi.gg)**: Melee's game options are Slippi's Gecko codes, from

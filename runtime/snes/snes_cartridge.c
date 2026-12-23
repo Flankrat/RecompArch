@@ -41,7 +41,11 @@ static uint16_t sum_of(const uint8_t* rom, uint32_t size)
     return (uint16_t)sum;
 }
 
-/* How much the 64 bytes at `at` look like the header of a cartridge wired as `map`. Below 1: not at all. */
+/* How much the 64 bytes at `at` look like the header of a cartridge wired as `map`. Below 1: not at all.
+ * The method is that of bsnes (scoreHeader in bsnes/heuristics/super-famicom.cpp, GPL-3.0-or-later) and MAME
+ * (snes_validate_infoblock in src/devices/bus/snes/snes_slot.cpp by Fabio Priuli and Cowering, BSD-3-Clause): refuse a start
+ * below 8000, judge the program's first instruction, then the checksum pair and the map byte. The instructions that are
+ * refused or liked are from bsnes' lists; the points and the look at the title are our own. */
 static int judge(const uint8_t* rom, uint32_t size, uint32_t at, SnesMap map)
 {
     const uint8_t* h;

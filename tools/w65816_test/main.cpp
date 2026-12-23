@@ -228,7 +228,7 @@ static void TestInterrupts()
         c.limit = 50;
         w65816_run(&c);
         check(c.waiting && c.cycles == 50 && c.pc == 0x8001, "WAI sleeps");
-        while (c.waiting)
+        for (int k = 0; c.waiting && k < 200; k++) // (a limit: a fault here must not run for ever)
             w65816_step(&c);
         check(c.cycles == 101, "WAI wakes");
         w65816_step(&c);
@@ -247,6 +247,25 @@ static void TestInterrupts()
     c.d = 0x1234, c.db = 5, c.m8 = c.x8 = 0, c.x = 0x5678, c.s = 0x4567, c.dec = 1;
     w65816_reset(&c);
     check(!c.stopped && c.pc == 0x8000 && c.e && c.m8 && c.x8 && c.x == 0x78 && c.s == 0x167 && c.i && !c.dec && !c.d && !c.db && !c.take, "reset");
+}
+
+// PEI reads two bytes of bank 0: behind its last one comes its first.
+static void TestPei()
+{
+    static TestBus bus(0x1000000);
+    bus.mem[0xFFFF] = 0x34, bus.mem[0] = 0x12, bus.mem[0x10000] = 0x99;
+    bus.mem[0x128000] = 0xD4;
+    for (int e = 0; e < 2; e++)
+        for (uint32_t off : {0x00u, 0x7Fu, 0xFFu})
+        {
+            W65816 c = {};
+            c.user = &bus;
+            c.e = (uint8_t)e, c.m8 = c.x8 = 1, c.s = 0x1FF, c.d = (uint16_t)(0xFFFF - off), c.pb = 0x12, c.pc = 0x8000;
+            bus.mem[0x128001] = (uint8_t)off, bus.mem[0x1FF] = bus.mem[0x1FE] = 0;
+            w65816_step(&c);
+            if (bus.mem[0x1FF] != 0x12 || bus.mem[0x1FE] != 0x34 || c.s != 0x1FD || c.pc != 0x8002)
+                Fail("PEI at the end of bank 0");
+        }
 }
 
 // ---- 3. the published tests ----
@@ -320,6 +339,7 @@ int main(int argc, char** argv)
         TestExpected(false);
         TestArithmetic();
         TestInterrupts();
+        TestPei();
         CompareRecompiled<Processor>(programs, 0x1000000, 24);
     }
     printf(g_failed ? "%d FAILED\n" : "all 65816 tests passed\n", g_failed);

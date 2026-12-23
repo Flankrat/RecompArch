@@ -46,6 +46,8 @@ def programs(seed):
             starts.append(base + len(data))
             data += instruction(rng, op, base)
         yield base, data + [0x2F, 0xFE], starts, k < 256  # for good: jump to itself
+    # CLRP; DBNZ $23,+4: it counts down its own last byte, reads it after that and so jumps to 27, not to 28; NOPs; BRA
+    yield 0x20, [0x20, 0x6E, 0x23, 0x04] + [0x00] * 6 + [0x2F, 0xFE], [0x20], False
 
 
 def main():

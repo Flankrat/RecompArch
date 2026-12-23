@@ -79,6 +79,7 @@ class Cartridge:
 
 
 def _judge(rom, at, wiring):
+    """The method is that of bsnes (scoreHeader) and MAME (snes_validate_infoblock); see judge() in snes_cartridge.c."""
     if at + 64 > len(rom):
         return 0
     reset, mode = _word(rom, at + 0x3C), rom[at + 0x15] & 0x2F

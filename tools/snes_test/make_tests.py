@@ -55,6 +55,58 @@ def recipes(rng):
         yield 512 * (n % 2), size, at, sorted(f.items())
 
 
+LIKED, PLAIN = 0x78, 0xEA                            # a first instruction that counts for a header, one that says nothing
+
+
+def header(wiring, first=PLAIN, mode=0, pair=False, title=b" " * 21, reset=0x8000):
+    """The fields that are judged, by their place in the file. Without arguments: 1 point, not enough for a game."""
+    at = cartridge.HEADER[wiring]
+    f = dict(enumerate(title.ljust(21, b"\0"), at))
+    f.update({at + 0x15: mode, at + 0x1C: 0xFF if pair else 1, at + 0x1D: 0xFF if pair else 1, at + 0x1E: 0, at + 0x1F: 0,
+              at + 0x3C: reset & 0xFF, at + 0x3D: reset >> 8})
+    f[at & ~0x7FFF | reset & 0x7FFF] = first
+    return f
+
+
+def contests():
+    """Files in which two places could hold the header, or a header is cut off: which wiring is right (None: no game),
+    written down by hand, so that a rule that is missing in C and in Python is noticed too."""
+    lo, hi, ex, none = 0, 1, 2, b""
+    weak = header(hi)                                # 3 points, for its title
+    yield lo, 0x10000, header(lo, LIKED, 0xFF, True), header(hi, LIKED, 0x21)              # the checksum pair decides
+    for first in (0x00, 0x02, 0xDB, 0xFF):           # nothing starts like that, however good the rest looks
+        yield hi, 0x10000, header(lo, first, 0x20, True), weak
+        yield None, 0x8000, header(lo, first, 0x20, True), {}
+    for first in cartridge.STARTS:
+        yield lo, 0x10000, header(lo, first, title=none), weak
+    for wiring, mode in ((lo, 0x20), (lo, 0x22), (lo, 0x23), (lo, 0x30), (hi, 0x21), (hi, 0x2A), (hi, 0x3A)):
+        yield wiring, 0x10000, header(wiring, mode=mode, title=none), header(1 - wiring)
+    for mode in (0x21, 0x24, 0x25, 0x2A):            # not LoROM's
+        yield hi, 0x10000, header(lo, mode=mode, title=none), weak
+    yield hi, 0x10000, header(lo, LIKED, 0x20, True, reset=0x7FFF), weak                   # starts outside of the cartridge
+    yield lo, 0x8000, header(lo), {}                 # a title alone is enough
+    for title in (b" " * 20, b"\x1F" + b" " * 20, b" " * 20 + b"\x7F", b" " * 20 + b"\xFF"):
+        yield None, 0x8000, header(lo, title=title), {}
+    yield hi, 0x10000, header(lo, LIKED, 0x20), header(hi, LIKED, 0x21)                    # equally good: the later one
+    yield ex, 0x600000, header(hi, LIKED, 0x21, True), header(ex, LIKED, 0x25, True)
+    yield ex, 0x410000, header(hi), header(ex)
+    yield lo, 0xFFFF, header(lo), header(hi, LIKED, 0x21, True)                            # the file ends inside the better one
+    yield lo, 0xFFE0, header(lo), header(hi, LIKED, 0x21, True)
+    yield lo, 0x40FFFF, header(lo), header(ex, LIKED, 0x25, True)
+    for size in (0x8400, 0x8800, 0x18C00, 0x100000):                                       # with a copier's 512 bytes in front
+        yield lo, size, header(lo, LIKED, 0x20), {}
+
+
+def contest_recipes():
+    for n, (want, size, one, other) in enumerate(contests()):
+        fields = sorted((k, v) for k, v in {**one, **other}.items() if k < size)
+        for skip in (0, 512) if size % 1024 == 0 else (0,):
+            cart = cartridge.read(make(skip, size, 0, fields))
+            if (cart and cart.map) != want or cart and (cart.skip, len(cart.rom)) != (skip, size):
+                sys.exit("make_tests.py: contest %d isn't read as it should be" % n)
+            yield skip, size, 0, fields
+
+
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("out")
@@ -62,13 +114,13 @@ def main():
     a = ap.parse_args()
     rng = random.Random(a.seed)
     out, table, good = ["/* Made by tools/snes_test/make_tests.py */"], [], 0
-    for n, (skip, size, at, fields) in enumerate(recipes(rng)):
+    for n, (skip, size, at, fields) in enumerate([*recipes(rng), *contest_recipes()]):
         cart = cartridge.read(make(skip, size, at, fields))
         out.append("static const int f%d[] = {%s};" % (n, ", ".join("%d, %d" % f for f in fields)))
         places = []
         if cart:
             good += 1
-            for _ in range(200):
+            for _ in range(200 if n < 72 else 8):
                 address = rng.randrange(1 << 24)
                 kind, offset = cart.place(address) or ("", 0)
                 places.append("{0x%X, %d, 0x%X}" % (address, ("", "rom", "ram").index(kind), offset))
