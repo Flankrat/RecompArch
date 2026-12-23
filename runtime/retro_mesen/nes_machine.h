@@ -46,7 +46,8 @@ uint32_t nes_machine_rate(const NesMachine* m); /* pictures in 1000 seconds */
 int nes_machine_kept(NesMachine* m, uint32_t part, NesKept* kept);
 
 /* How much of the time ran compiled, and the places without compiled code that were reached: "place address" lines
- * for recompile.py --missed. The list is written to `text` (at most `size` bytes, whole lines); returns its full length. */
+ * for recompile.py --missed. The list's leading whole lines that fit are written to `text` (at most `size` bytes with the
+ * ending 0, always written when size > 0; text may be NULL with size 0); returns its full length. */
 void nes_machine_time(const NesMachine* m, NesMachineTime* time);
 size_t nes_machine_missed(const NesMachine* m, char* text, size_t size);
 

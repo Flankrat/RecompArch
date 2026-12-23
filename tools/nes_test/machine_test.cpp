@@ -158,6 +158,14 @@ int main()
     CHECK(missed.find("8192 32768\n") != std::string::npos && missed.find("0 32768\n") != std::string::npos, "%.200s", missed.c_str());
     char few[8];
     CHECK(nes_machine_missed(a, few, sizeof few) == missed.size() - 1 && strlen(few) < sizeof few, "list cut to %zu", strlen(few));
+    // a cut list is its leading whole lines, and always ends with a 0, also when not even the first line fits
+    std::string half(missed.size() / 2, 'x');
+    nes_machine_missed(a, half.data(), half.size());
+    const std::string cut = half.c_str();
+    CHECK(missed.compare(0, cut.size(), cut) == 0 && (cut.empty() || cut.back() == '\n'), "cut list %.80s", cut.c_str());
+    char one[1] = { 'x' };
+    nes_machine_missed(a, one, sizeof one);
+    CHECK(one[0] == 0, "a 1-byte list holds %d", one[0]);
 
     // the battery: the game counts its starts at 6000
     NesKept kept, none;

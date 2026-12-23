@@ -474,8 +474,9 @@ NesMachine* nes_machine_new(const uint8_t* file, size_t length, const NesKept* k
     if (!board)
         return *why = "This game's cartridge has a board that RecompArch doesn't know yet.", nullptr;
     std::map<string, vector<uint8_t>> had;
-    for (uint32_t k = 0; k < parts; k++)
-        had[kept[k].name].assign(kept[k].bytes, kept[k].bytes + kept[k].size);
+    for (uint32_t k = 0; kept && k < parts; k++)   // (a part without a name, or without bytes, is left out)
+        if (kept[k].name && (kept[k].bytes || !kept[k].size))
+            had[kept[k].name].assign(kept[k].bytes, kept[k].bytes + kept[k].size);
     auto m = std::make_unique<NesMachine>();
     m->console.reset(new NesConsole(std::move(board), data, had));
     return m.release();
@@ -511,13 +512,18 @@ int nes_machine_kept(NesMachine* m, uint32_t part, NesKept* kept)
 void nes_machine_time(const NesMachine* m, NesMachineTime* time) { *time = m->console->GetCpu()->Time; }
 size_t nes_machine_missed(const NesMachine* m, char* text, size_t size)
 {
+    // text always ends with a 0 (when size > 0) and holds the leading whole lines that fit: once one doesn't, none after it
     size_t need = 0, put = 0;
+    bool full = false;
+    if (text && size)
+        text[0] = 0;
     for (uint64_t key : m->console->GetCpu()->Missed)
     {
         char line[32];
         const int n = snprintf(line, sizeof line, "%u %u\n", (uint32_t)(key >> 32), (uint32_t)key);
         need += n;
-        if (put + n < size)
+        full = full || !text || put + n >= size;
+        if (!full)
             memcpy(text + put, line, n + 1), put += n;
     }
     return need;
