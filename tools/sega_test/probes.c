@@ -327,6 +327,46 @@ static void cartridge_saves(void)
     }
 }
 
+/* Two cartridges in one file, the second plugged into the first (Sonic & Knuckles with Sonic 3 is kept that way):
+ * the save memory belongs to the second half, and BlastEm's list knows both by their numbers. A130F1 shows
+ * either the second half's data or the save memory at 200000. */
+static void joined_cartridges(void)
+{
+    static const uint8_t want[4] = {0xFF, 0x5A, 0xFF, 0xC3};
+    static uint8_t file[0x10000];
+    uint32_t loop, size = 0;
+    int right = 0;
+    new_game("JUE");
+    rom_size = 0x400000;
+    memcpy(rom + 0x180, "GM MK-1563 -00", 14);
+    memcpy(rom + 0x200180, "GM MK-1079 -00", 14);
+    loop = at, at = 0x2001B0, w(0x5241), w(0xF820), l(0x200001), l(0x2003FF), at = loop;
+    rom[0x200001] = 0x77, rom[0x3FFFFF] = 0x66;
+    copy8(0x200001, 0xFF0000), copy8(0x3FFFFF, 0xFF0001);
+    put8(0xA130F1, 1), put8(0x200001, 0x5A), put8(0x200003, 0xC3), copy8(0x200001, 0xFF0002);
+    put8(0xA130F1, 0), copy8(0x200001, 0xFF0003);
+    wait_loops(60000);
+    loop = at;
+    put8(0xA130F1, 1), copy8(0x200003, 0xFF0004), put8(0xA130F1, 0), w(0x4EF9), l(loop);
+    if (!begin(0))
+        return;
+    run(3);
+    size = sega_save_size();
+    if (size && size <= sizeof(file))
+    {
+        sega_save_read(file);
+        right = !memcmp(file, want, 4);
+        file[3] = 0x3C;
+        sega_save_write(file, size);
+        run(3);
+        right += ram8(4) == 0x3C;
+    }
+    snprintf(line, sizeof(line), "two cartridges in one file: %u bytes to save; %02X %02X, saved %02X, back %02X, loaded %02X", size,
+             ram8(0), ram8(1), ram8(2), ram8(3), ram8(4));
+    check(right == 2 && size >= 0x3FE && size <= 0x400 && ram8(0) == 0x77 && ram8(1) == 0x66 && ram8(2) == 0x5A && ram8(3) == 0x77, line);
+    sega_close();
+}
+
 /* Files and headers that don't fit the board: the game reads and writes all over the cartridge's addresses, with
  * the save memory switched on and off. Whatever it finds there, the program has to live. */
 static void wrong_boards(void)
@@ -741,6 +781,7 @@ int sega_test_probes(const unsigned char* game, unsigned size)
     interlaced();
     printf("saves in the cartridge\n");
     cartridge_saves();
+    joined_cartridges();
     printf("addresses without a chip, files that don't fit\n");
     nobody_there();
     wrong_boards();
