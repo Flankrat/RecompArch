@@ -869,7 +869,7 @@ static void BootTests(const fs::path& root)
         CHECK(conf.GetData<u8>("IPL.LNG", 0xFF) == 3);
         CHECK(conf.GetData<u8>("IPL.AR", 0xFF) == 0);
         CHECK(conf.GetData<u8>("IPL.PGS", 0xFF) == 0);
-        CHECK(conf.GetData<u8>("IPL.E60", 0xFF) == 1);
+        CHECK(conf.GetData<u8>("IPL.E60", 0xFF) == 0);   // (PAL60: never for an NTSC game)
         // stereo where there was no entry, as Dolphin
         CHECK(conf.GetData<u8>("IPL.SND", 0xFF) == 1);
         CHECK(conf.GetData<u8>("IPL.SSV", 0xFF) == 1);
@@ -900,6 +900,14 @@ static void BootTests(const fs::path& root)
         NAND_InitSystemFiles();
         SysConf conf(EmulationKernel::Get().GetFS());
         CHECK(conf.GetData<u8>("IPL.SND", 0xFF) == mode);
+    }
+    // PAL60 on for a PAL game, also right after an NTSC one in the same NAND, and off again after it
+    for (const char* video : {"PAL", "NTSC"})
+    {
+        s_release.video = video;
+        NAND_InitSystemFiles();
+        SysConf conf(EmulationKernel::Get().GetFS());
+        CHECK(conf.GetData<u8>("IPL.E60", 0xFF) == (std::string(video) == "PAL" ? 1 : 0));
     }
 
     // setting.txt is made when absent
