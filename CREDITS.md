@@ -155,8 +155,8 @@ under GPL-2.0-or-later is tagged `last-gpl2-or-later`); see
     (LittleBigRefresh, MIT, Zig, commit a21647b: `src/certified_file.zig`, `Self.zig`, `sce.zig`, `npdrm_keyset.zig`,
     `unself.zig`). libsce keeps every key outside its code, in two JSON files; those files are not used or copied. A script
     read them in memory for the NAMES and sizes of the values only (`ps3_key_names.inc`); the values come by those names from
-    the player's key file `keys/ps3.key`. The .rap step's five rounds are written in our own form from a plain description
-    of the steps (a permutation-ordered XOR, chain and 128-bit subtraction with borrow), not after any program's code. AES
+    the player's key file `keys/ps3.key`. The steps of the .rap licence's five rounds (a permutation-ordered XOR, chain and
+    128-bit subtraction with borrow) are libsce's; the code, here and in the test, is written in our own form. AES
     written from FIPS-197 (the S-box computed from its definition in section 5.1.1: the inverse by exponentiation, then
     equation 5.1), inflate from RFC 1950/1951 (structured like zlib's puff.c by Mark Adler, zlib licence), the disc layer's
     sector layout from public descriptions. RPCS3's code was not read. libsce's vendored `aes/aes.c` (PolarSSL,

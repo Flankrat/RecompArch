@@ -100,6 +100,7 @@ struct SelfSpec
     const uint8_t* klicKey = nullptr;
     size_t padSeg1 = 0;         // extra bytes in segment 1's data: not the length its program header states
     size_t cutSeg1 = 0;         // bytes missing from segment 1's data: shorter than its program header states
+    uint32_t keyCount = 4;      // how many keys and IVs the header says its list has (segment 1 uses number 2 and IV number 3)
     bool versionEntry = true;   // a third entry of another type (a version entry), which isn't a program segment
 };
 static Bytes MakeSelf(const Elf& e, const SelfSpec& sp, uint16_t fakeRevision = 0)
@@ -162,7 +163,7 @@ static Bytes MakeSelf(const Elf& e, const SelfSpec& sp, uint16_t fakeRevision = 
     Bytes metaKey = MadeUp(16), metaIv = MadeUp(16);
     std::memcpy(f.data() + meta, metaKey.data(), 16);
     std::memcpy(f.data() + meta + 0x20, metaIv.data(), 16);
-    Put(f, cert, 0, 8); Put(f, cert + 8, 1, 4); Put(f, cert + 0x0C, entries, 4); Put(f, cert + 0x10, 4, 4);
+    Put(f, cert, 0, 8); Put(f, cert + 8, 1, 4); Put(f, cert + 0x0C, entries, 4); Put(f, cert + 0x10, sp.keyCount, 4);
     if (sp.versionEntry)
     {
         // type 3 (version), id 0, not encrypted: 16 bytes of the header part itself; must not land in the ELF
@@ -202,24 +203,29 @@ static Bytes MakeSelf(const Elf& e, const SelfSpec& sp, uint16_t fakeRevision = 
 
 #if RECOMP_PLAYER_KEYS
 
-// The test's own reading of the .rap step (written separately from ps3_plain.cpp's, to catch a slip in either)
-static Bytes RapKlic(const Bytes& rap, const Bytes& init, const Bytes& pbox, const Bytes& e1, const Bytes& e2)
+// The test's own reading of the .rap step, on whole numbers instead of ps3_plain.cpp's byte loops (to catch a slip in either):
+// the 16 bytes, taken in the order the list gives, are one little-endian 128-bit number, kept as two 64-bit halves.
+struct Wide { uint64_t lo = 0, hi = 0; };
+static Wide Gather(const Bytes& b, const Bytes& order)
 {
-    Bytes k = rap;
-    ps3aes::EcbDecrypt(init.data(), k.data());
+    Wide w;
+    for (int i = 0; i < 16; i++) (i < 8 ? w.lo : w.hi) |= (uint64_t)b[order[i]] << (8 * (i % 8));
+    return w;
+}
+static Bytes RapKlic(const Bytes& rap, const Bytes& init, const Bytes& order, const Bytes& mask, const Bytes& amount)
+{
+    Bytes v = rap;
+    ps3aes::EcbDecrypt(init.data(), v.data());
+    Wide x = Gather(v, order);
+    const Wide m = Gather(mask, order), d = Gather(amount, order);
     for (int round = 0; round < 5; round++)
     {
-        for (int i = 0; i < 16; i++) k[pbox[i]] = (uint8_t)(k[pbox[i]] ^ e1[pbox[i]]);
-        for (int i = 15; i > 0; i--) k[pbox[i]] = (uint8_t)(k[pbox[i]] ^ k[pbox[i - 1]]);
-        int borrow = 0;
-        for (int i = 0; i < 16; i++)
-        {
-            int p = pbox[i], kc = (k[p] - borrow) & 0xFF, ec = e2[p];
-            if (borrow == 1 && kc == 0xFF) k[p] = (uint8_t)(kc - ec);   // borrow stays
-            else { borrow = kc < ec; k[p] = (uint8_t)(kc - ec); }
-        }
+        x = { x.lo ^ m.lo, x.hi ^ m.hi };
+        x = { x.lo ^ x.lo << 8, x.hi ^ (x.hi << 8 | x.lo >> 56) };       // every byte XOR the one before it
+        x = { x.lo - d.lo, x.hi - d.hi - (x.lo < d.lo ? 1u : 0u) };      // one 128-bit subtraction
     }
-    return k;
+    for (int i = 0; i < 16; i++) v[order[i]] = (uint8_t)((i < 8 ? x.lo : x.hi) >> (8 * (i % 8)));
+    return v;
 }
 #endif
 
@@ -261,8 +267,9 @@ int main()
         CHECK(Ps3Plain_Decrypt(bad, {}, none, plain, missing) == Ps3Decrypt::NotAProgram && plain.empty());
         // headers asking for a huge program (a few bytes could ask for gigabytes): refused before anything is allocated.
         // The fake SELF's copy of the ELF header is at 0x90, its program headers at 0xD0 (MakeSelf).
-        const uint64_t cap = 512ull << 20;
-        for (uint64_t big : std::vector<uint64_t>{ 0x7FFFF000ull, cap, cap - 0x10 + 1, 0xFFFFFFFFFFFFFFF0ull })
+        // The limit follows the file: 16 MB + 1032 times its size, and never more than 256 MB.
+        const uint64_t cap = (16ull << 20) + 1032 * (uint64_t)fake.size(), most = 256ull << 20;
+        for (uint64_t big : std::vector<uint64_t>{ 0x7FFFF000ull, most, cap, cap - 0x10 + 1, 0xFFFFFFFFFFFFFFF0ull })
         {
             Bytes t = fake;
             Put(t, 0xD0 + 0x08, big, 8);   // program header 0: p_offset
@@ -282,6 +289,14 @@ int main()
             Bytes t = fake;
             Put(t, 0x90 + 0x28, 0x20000, 8);
             CHECK(Ps3Plain_Decrypt(t, {}, none, plain, missing) == Ps3Decrypt::Ok && plain.size() == 0x20000 + 0x40);
+            Put(t, 0x90 + 0x28, cap - 0x40, 8);   // the section header ends exactly at the limit, then one byte past it
+            CHECK(Ps3Plain_Decrypt(t, {}, none, plain, missing) == Ps3Decrypt::Ok && plain.size() == cap);
+            Put(t, 0x90 + 0x28, cap - 0x40 + 1, 8);
+            CHECK(Ps3Plain_Decrypt(t, {}, none, plain, missing) == Ps3Decrypt::NotAProgram && plain.empty());
+            t.resize(300 << 10);   // a larger file may grow to more ...
+            CHECK(Ps3Plain_Decrypt(t, {}, none, plain, missing) == Ps3Decrypt::Ok && plain.size() == cap + 1);
+            Put(t, 0x90 + 0x28, most - 0x40 + 1, 8);   // ... but not past 256 MB (16 MB + 1032 * 300 KB would be more)
+            CHECK(Ps3Plain_Decrypt(t, {}, none, plain, missing) == Ps3Decrypt::NotAProgram && plain.empty());
         }
         // a segment shorter than its program header states (the segment extended header of segment 1 at 0x140): refused
         {
@@ -506,6 +521,10 @@ int main()
         SelfSpec shortSeg = sp;
         shortSeg.cutSeg1 = 16;
         CHECK(Ps3Plain_Decrypt(MakeSelf(elf, shortSeg), keys, none, plain, missing) == Ps3Decrypt::WrongValues && plain.empty());
+        // a segment whose IV number lies just past the key list (its key number is still inside): refused
+        SelfSpec shortList = sp;
+        shortList.keyCount = 3;
+        CHECK(Ps3Plain_Decrypt(MakeSelf(elf, shortList), keys, none, plain, missing) == Ps3Decrypt::WrongValues && plain.empty());
         // cut short anywhere: never Ok, never a crash
         for (size_t cut = 0; cut < self.size(); cut += 7)
         {

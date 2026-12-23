@@ -50,10 +50,11 @@ struct SelfInfo
 constexpr uint32_t kTypeApplication = 4, kTypeNpdrm = 8;
 constexpr uint16_t kFakeRevision = 0x8000;
 // The most a program may grow to when it is put back together. The headers say where each part goes; a damaged or hostile
-// file could ask for gigabytes with a few bytes. The PS3 has 256 MB of main memory, so 512 MB is far more than any game
-// program needs. Checked before every resize of the output.
-constexpr uint64_t kMaxElf = 512ull << 20;
-inline bool FitsElf(uint64_t at, uint64_t n) { return at <= kMaxElf && n <= kMaxElf - at; }
+// file could ask for gigabytes with a few bytes. So the limit follows the file: 1032 times its size (the most deflate can
+// pack into a byte) plus 16 MB for gaps between the parts, and never more than the PS3's 256 MB of main memory.
+// Checked before every resize of the output.
+inline uint64_t MaxElf(const Ps3Bytes& file) { return std::min<uint64_t>(256ull << 20, (16ull << 20) + 1032 * (uint64_t)file.size()); }
+inline bool FitsElf(const Ps3Bytes& file, uint64_t at, uint64_t n) { return at <= MaxElf(file) && n <= MaxElf(file) - at; }
 
 SelfInfo ReadSelf(const Ps3Bytes& f)
 {
@@ -283,7 +284,7 @@ bool PlaceSegment(Ps3Bytes& elf, const Ps3Bytes& file, const SelfInfo& s, uint32
     if (index >= s.phnum) return false;
     const uint64_t ph = s.phdrOff + (uint64_t)index * 0x38;
     const uint64_t off = in.u64(ph + 0x08), filesz = in.u64(ph + 0x20);
-    if (!FitsElf(off, filesz)) return false;   // also bounds the inflate below (its limit is filesz)
+    if (!FitsElf(file, off, filesz)) return false;   // also bounds the inflate below (its limit is filesz)
     Ps3Bytes inflated;
     if (zlib)
     {
@@ -302,7 +303,7 @@ bool StartElf(Ps3Bytes& elf, const Ps3Bytes& file, const SelfInfo& s)
 {
     elf.assign(0x40, 0);
     std::memcpy(elf.data(), file.data() + s.elfOff, 0x40);
-    if (!FitsElf(s.phoff, (uint64_t)s.phnum * 0x38)) return false;
+    if (!FitsElf(file, s.phoff, (uint64_t)s.phnum * 0x38)) return false;
     const uint64_t phEnd = s.phoff + (uint64_t)s.phnum * 0x38;
     if (elf.size() < phEnd) elf.resize((size_t)phEnd);
     std::memcpy(elf.data() + s.phoff, file.data() + s.phdrOff, (size_t)s.phnum * 0x38);
@@ -311,7 +312,7 @@ bool StartElf(Ps3Bytes& elf, const Ps3Bytes& file, const SelfInfo& s)
 bool EndElf(Ps3Bytes& elf, const Ps3Bytes& file, const SelfInfo& s)
 {
     if (!s.shdrOff || !s.shnum) return true;
-    if (!FitsElf(s.shoff, (uint64_t)s.shnum * 0x40)) return false;
+    if (!FitsElf(file, s.shoff, (uint64_t)s.shnum * 0x40)) return false;
     const uint64_t shEnd = s.shoff + (uint64_t)s.shnum * 0x40;
     if (elf.size() < shEnd) elf.resize((size_t)shEnd);
     std::memcpy(elf.data() + s.shoff, file.data() + s.shdrOff, (size_t)s.shnum * 0x40);
@@ -639,7 +640,7 @@ static Ps3Decrypt DecryptUnguarded(const Ps3Bytes& f, const NamedKeys& keys, con
         const uint32_t type = h.u32(at + 0x10), id = h.u32(at + 0x14), enc = h.u32(at + 0x20);
         const uint32_t keyIdx = h.u32(at + 0x24), ivIdx = h.u32(at + 0x28), comp = h.u32(at + 0x2C);
         if (type != 2) continue;   // only program segments go into the ELF (section and version entries don't)
-        if (!in.has(off, size) || size > kMaxElf || (comp != 1 && comp != 2)) return fail();
+        if (!in.has(off, size) || size > MaxElf(f) || (comp != 1 && comp != 2)) return fail();
         Ps3Bytes seg(f.begin() + (size_t)off, f.begin() + (size_t)(off + size));
         struct SegWipe { Ps3Bytes& b; ~SegWipe() { WipeBytes(b.data(), b.size()); } } segGuard{ seg };
         if (enc == 3)
