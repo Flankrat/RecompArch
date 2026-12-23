@@ -22,8 +22,9 @@ import sys
 out = bytearray()
 u32 = lambda *v: out.extend(struct.pack('<%dI' % len(v), *v))
 f2u = lambda f: struct.unpack('<I', struct.pack('<f', f))[0]
-FB, ZB, TEX, VB, RT, REPORT, MIP, ONE, COPY, FIVE = 0x80100000, 0x80400000, 0x80800000, 0x80900000, 0x80A00000, 0x80B00000, 0x80B10000, 0x80B20000, 0x80C00000, 0x80E00000
+FB, ZB, TEX, VB, RT, REPORT, MIP, ONE, COPY, FIVE = 0x80100000, 0x80400000, 0x80800000, 0x80900000, 0x80A00000, 0x80B00000, 0x04B10000, 0x80B20000, 0x80C00000, 0x80E00000
 P = 0x7FFFFFFF
+# (MIP is named by RAM's first mirror, as a game names a texture in its heap)
 
 
 def page(va, data):
@@ -99,7 +100,7 @@ odd = []
 if '--odd' in sys.argv or '--odd-copies' in sys.argv:
     END = 0x04000000                                  # the console has 64 MB
     index32 = lambda *v: [(0x17FC, 5)] + [(0x1808, i) for i in v] + [(0x17FC, 0)]
-    for bad in ([(0x1B00, 0x45000000)] + quad(0), index32(0, 1, 0x07000000), [(0x210, 0x45323118), (0x1D94, 0xF3)],
+    for bad in ([(0x1B00, 0xC5000000)] + quad(0), index32(0, 1, 0x07000000), [(0x210, 0x45323118), (0x1D94, 0xF3)],
                 [(0x1B00, END - 0x1000)] + quad(0), [(0x1B00, 0xFFFFF000)] + quad(0), [(0x1B10, 0xFFFF << 16), (0x1B1C, 4095 << 16 | 4095)] + quad(0),
                 [(0x1B04, 0x0B << 8 | 1 << 16 | 6 << 20 | 6 << 24), (0x1B20, END - 64)] + quad(0), [(0x1B04, 0x06 << 8 | 4 | 1 << 16 | 6 << 20 | 5 << 24)] + quad(0),
                 [(0x1B04, 0x06 << 8 | 1 << 16 | 12 << 20 | 12 << 24)] + quad(0), [(0x1720, END - 16)] + quad(0), [(0x172C, 0x7FFFFFF0)] + quad(0), quad(0xFFFFF0),

@@ -741,6 +741,14 @@ static int decode(const Nv2aRawTexture *t, uint32_t offset, uint32_t w, uint32_t
     return nv2a_backend_decode_texture(&n, out);
 }
 
+/* Textures may also be named by the other addresses the runtime maps the same memory at: RAM's 28 mirrors
+ * (MmGetPhysicalAddress names heap memory by the first one) and the tiled aperture */
+static int texture_span_ok(uint32_t va, uint64_t bytes)
+{
+    const uint64_t end = va + bytes;
+    return nv2a_guest_span_ok(va, bytes) || end <= 29ull * 0x4000000 || (va >= 0xF0000000u && end <= 0xF4000000ull);
+}
+
 /* Does all of the texture lie in the game's memory? *room: what its pixels take in the ring */
 static int texture_ok(const Nv2aRawTexture *t, uint32_t faces, uint32_t levels, int bc, uint64_t *room)
 {
@@ -759,8 +767,8 @@ static int texture_ok(const Nv2aRawTexture *t, uint32_t faces, uint32_t levels, 
         if (last > in) in = last;
     }
     *room = out * faces;
-    return nv2a_guest_span_ok(t->offset, (uint64_t)(faces - 1) * t->face_stride + in)
-        && (t->color != 0x0B || !t->palette || nv2a_guest_span_ok(t->palette, 1024));
+    return texture_span_ok(t->offset, (uint64_t)(faces - 1) * t->face_stride + in)
+        && (t->color != 0x0B || !t->palette || texture_span_ok(t->palette, 1024));
 }
 
 static uint32_t chain_of(const Nv2aRawTexture *t)
