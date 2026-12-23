@@ -51,6 +51,31 @@ class Flow(unittest.TestCase):
         self.assertIn(0, code.leaders)
         self.assertEqual(sorted(code.insns), [0, 2])
 
+    def found(self, *data):
+        return sorted(flow.find_code(program(0x100, data), [0x100]).insns)
+
+    def test_what_a_program_goes_on_behind(self):
+        # a conditional return that isn't taken, an interrupt that ends a HALT; and nothing behind a jump
+        # or a return
+        for op in range(0xC0, 0x100, 8):
+            self.assertEqual(self.found(op, 0xC9), [0x100, 0x101], hex(op))
+        self.assertEqual(self.found(0x76, 0xC9), [0x100, 0x101])
+        for data in ([0xE9], [0xDD, 0xE9], [0xFD, 0xE9], [0xC9], [0xED, 0x4D], [0xED, 0x45], [0x18, 0xFE], [0xC3, 0x00, 0x01]):
+            self.assertEqual(self.found(*data, 0x00, 0xC9), [0x100], data)
+
+    def test_rst_calls_one_of_eight_places(self):
+        for op in range(0xC7, 0x100, 8):
+            memory = [0xC9] * 0x100 + [op, 0xC9]
+            code = flow.find_code(program(0, memory), [0x100])
+            self.assertEqual((code.calls, sorted(code.insns)), ({op - 0xC7}, [op - 0xC7, 0x100, 0x101]))
+
+    def test_code_ends_with_the_memory(self):
+        # an instruction that would go on at 0000 is left to the interpreter; one that just fits is taken
+        whole = program(0xFFFD, [0x21, 1, 2])
+        self.assertEqual(sorted(flow.find_code(whole, [0xFFFD]).insns), [0xFFFD])
+        memory = {0xFFFE: 0x21, 0xFFFF: 1, 0x10000: 2, 0: 2}
+        self.assertEqual(flow.find_code(memory.get, [0xFFFE]).insns, {})
+
 
 class Emit(unittest.TestCase):
     def test_jump_inside_is_a_goto(self):

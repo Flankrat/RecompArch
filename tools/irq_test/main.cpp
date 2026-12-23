@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // recomparch_irq_test: the native interrupt dispatcher and handlers (runtime/audio/native_irq.cpp,
-// #included whole) take no more of the interrupted thread's stack than the console's do. A made-up
+// #included whole) take as much of the interrupted thread's stack as the console's do, no more (it may
+// not be there) and no less (what is above is the interrupted code's own). A made-up
 // OS in guest memory: the SDK's priority and handler tables, a dispatcher and handlers of the SDK's
 // shape; the functions they call are recorded here with the stack pointer they got.
 //
@@ -44,7 +45,8 @@ uint32_t DSP_TakeJAudioMail(uint32_t, uint32_t*) { return 0; }
 uint32_t DSP_TakeYield(uint32_t*) { return 0; }
 uint16_t PE_Read16(uint32_t) { return 0; }
 void PE_Write16(uint32_t, uint16_t) {}
-uint16_t CP_Read16(uint32_t) { return 0; }
+static uint16_t s_cpStatus = 0;
+uint16_t CP_Read16(uint32_t) { return s_cpStatus; }
 void CP_Write16(uint32_t, uint16_t) {}
 uint16_t MI_Read16(uint32_t) { return 0; }
 void MI_Write16(uint32_t, uint16_t) {}
@@ -65,10 +67,11 @@ constexpr uint32_t kPrioTable = 0x80003200, kDispatcher = 0x80010000, kAudioHand
 constexpr uint32_t kClearContext = 0x80020000, kSetContext = 0x80020100, kDisable = 0x80020200, kEnable = 0x80020300,
                    kReschedule = 0x80020400, kLoadContext = 0x80020500, kOther = 0x80020600;
 constexpr uint32_t kAudioCallback = 0x80021000, kAramCallback = 0x80021100;
+constexpr uint32_t kOtherCallback = 0x80021200;   // the pixel engine's, the command processor's, a small DSP handler's
 constexpr uint32_t kSmallData = 0x80100000;   // r13
 constexpr uint32_t kDispatcherFrame = 40, kHandlerFrameBytes = 736, kEntryFrame = 8;   // the console's
 
-static uint32_t s_audioSp = 0, s_aramSp = 0, s_lowest = ~0u;
+static uint32_t s_audioSp = 0, s_aramSp = 0, s_otherSp = 0, s_lowest = ~0u;
 static std::vector<uint32_t> s_contexts;   // what was made current
 static bool s_nest = false;
 
@@ -90,6 +93,7 @@ extern "C" void ppc_call_indirect(PPCContext& ctx, uint8_t*, uint32_t addr)
     if (addr != kLoadContext) s_lowest = std::min<uint32_t>(s_lowest, ctx.r[1]);
     if (addr == kSetContext) s_contexts.push_back(ctx.r[3]);
     if (addr == kAramCallback) s_aramSp = ctx.r[1];
+    if (addr == kOtherCallback) s_otherSp = ctx.r[1];
     if (addr == kAudioCallback)
     {
         s_audioSp = ctx.r[1];
@@ -101,14 +105,14 @@ extern "C" void ppc_call_indirect(PPCContext& ctx, uint8_t*, uint32_t addr)
 
 static void Bl(uint32_t at, uint32_t to) { Write32(at, 0x48000001u | ((to - at) & 0x03FFFFFCu)); }
 
-static void MakeOS()
+static void MakeOS(uint32_t dispatcherFrame = kDispatcherFrame)
 {
     for (size_t i = 0; i < std::size(kGcPrio); i++) Write32(kPrioTable + 4 * (uint32_t)i, kGcPrio[i]);
     Write32(kHandlerTable + 4 * kIntAI, kAudioHandler);
     Write32(kHandlerTable + 4 * kIntARAM, kAramHandler);
     // the dispatcher: its frame, and its calls in the SDK's order
     uint32_t a = kDispatcher;
-    for (uint32_t w : { 0x7C0802A6u, 0x90010004u, 0x9421FFD8u }) { Write32(a, w); a += 4; }   // (stwu r1,-40(r1))
+    for (uint32_t w : { 0x7C0802A6u, 0x90010004u, 0x94210000u | (0x10000 - dispatcherFrame) }) { Write32(a, w); a += 4; }   // (stwu r1,-40(r1))
     for (uint32_t f : { kLoadContext, kOther, kDisable, kEnable, kReschedule, kLoadContext }) { Bl(a, f); a += 4; }
     Write32(a, 0x4E800020);
     // __AIDHandler and __ARHandler: acknowledge, context calls, the callback's variable
@@ -129,6 +133,35 @@ static void MakeOS()
     s_addrs[(size_t)GA::OSSetCurrentContext] = kSetContext;
 }
 
+// The other handlers answered natively, run as the dispatcher runs them (they are told by their whole
+// code, which isn't made up here): the callback gets the same room below the interrupted code
+static void OtherHandlers(PPCContext& ctx, uint32_t dispatcherFrame)
+{
+    const uint32_t at = ctx.r[1], sp = at - dispatcherFrame, context = 0x80200000, gx = 0x80101000;
+    Write32(kSmallData + 0x40, kOtherCallback);
+    auto same = [&](auto&& run) {
+        s_otherSp = 0;
+        s_contexts.clear();
+        run();
+        return s_otherSp == sp - kHandlerFrameBytes && ctx.r[1] == at && s_contexts.size() == 2 && s_contexts[1] == context &&
+               s_contexts[0] >= s_otherSp + 8 && s_contexts[0] + 0x2C8 <= sp;
+    };
+    PeHandler pe;
+    pe.callback = 0x40, pe.drawDone = 0x44, pe.queue = 0x48;
+    pe.clearCtx = kClearContext, pe.setCtx = kSetContext, pe.wakeup = kOther;
+    CHECK(same([&] { RunPeHandler(ctx, g_base, pe, true, context, sp); }));
+    CHECK(same([&] { RunPeHandler(ctx, g_base, pe, false, context, sp); }));
+    CpHandler cp;
+    cp.gxBase = 13, cp.gxData = 0x4C, cp.bpCallback = 0x40, cp.clearCtx = kClearContext, cp.setCtx = kSetContext;
+    Write32(kSmallData + 0x4C, gx);
+    Write32(gx + 8, 0x20);   // (the breakpoint's interrupt is on, and it was hit)
+    s_cpStatus = 0x10;
+    CHECK(same([&] { RunCpHandler(ctx, g_base, cp, context, sp); }));
+    HandlerVars dsp;
+    dsp.clearCtx = kClearContext, dsp.setCtx = kSetContext;
+    CHECK(same([&] { RunSimpleDsp(ctx, g_base, dsp, kOtherCallback, context); }));
+}
+
 int main()
 {
     g_base = s_ram.data() - 0x80000000ull;
@@ -142,7 +175,7 @@ int main()
     Interrupt(ctx, 0x40, 0x08);
     constexpr uint32_t one = kEntryFrame + kDispatcherFrame + kHandlerFrameBytes;
     CHECK(s_audioSp != 0);
-    CHECK(top - s_audioSp <= one);
+    CHECK(top - s_audioSp == one);
     CHECK(s_audioSp % 8 == 0);
     CHECK(s_contexts.size() == 2 && s_contexts[1] == 0x80200000);
     // its exception context (712 bytes) is inside the handler's frame, clear of the callee's link word
@@ -154,9 +187,20 @@ int main()
     s_lowest = ~0u;
     Interrupt(ctx, 0x40, 0x08);
     CHECK(s_aramSp != 0);
-    CHECK(top - s_aramSp <= 2 * one + 8);
+    CHECK(top - s_aramSp == 2 * one + 8);
     CHECK(s_lowest == s_aramSp);
     CHECK(s_contexts.size() == 4 && s_contexts[1] + 0x2C8 <= s_contexts[0]);
+    OtherHandlers(ctx, kDispatcherFrame);
+
+    // another program, whose dispatcher has a smaller frame (the Wii's)
+    const uint32_t audioSp = s_audioSp, aramSp = s_aramSp;
+    s_nest = false;
+    NativeIrqProgramSwitched();
+    MakeOS(32);
+    Interrupt(ctx, 0x40, 0x08);
+    CHECK(top - s_audioSp == one - 8);
+    OtherHandlers(ctx, 32);
+    s_audioSp = audioSp, s_aramSp = aramSp;
     printf("irq: %d checks, %d failed (one interrupt: %u bytes of stack, two nested: %u; the console's %u and %u)\n", g_checks, g_fails,
            top - s_audioSp, top - s_aramSp, one, 2 * one + 8);
     return g_fails ? 1 : 0;
