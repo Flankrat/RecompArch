@@ -51,6 +51,9 @@ constexpr PlayerKeyInfo kKeys[] = {
     { "Xbox 360 executable key", "xbox360_executable.key", "Xbox 360", "Xbox 360 executable key is needed", kXbox360, std::size(kXbox360) },
     // named values, no hash: the game is the check (psp_plain.h); the names are psp_plain's (PspPlain_KeyNames)
     { "PSP key file", "psp.key", "PSP", "PSP key file is needed", nullptr, 0, "psp_", true },
+    // named values, no hash, like the PSP's (vita_plain.h; names: VitaPlain_KeyNames). Each game also brings its own
+    // licence (game_licence.h); a game whose programs are already plain needs nothing, so no "decrypted copy" button
+    { "Vita key file", "vita.key", "Vita", "Vita key file is needed", nullptr, 0, "vita_", false },
 };
 static_assert(std::size(kKeys) == std::size(kPlayerKeys), "a row for every PlayerKey");
 

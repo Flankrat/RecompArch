@@ -103,7 +103,7 @@ set(GAME_NAMES "")
 set(EXTERNAL_GAMES "")
 # the consoles of the games in this exe (recipes/<console>/<game>): parts of the program that
 # only matter for one console are left out of a build without its games (app_info.h)
-foreach(c gc wii x360 xbox)
+foreach(c gc wii x360 xbox vita)
     set(APP_HAS_${c} false)
 endforeach()
 # (the small consoles' games need no recipe: the hub plays them, runtime/install/rom_games.h)
@@ -406,10 +406,19 @@ if(WIN32 OR LINUX)
     # builds: with OFF it checks that decryption is reported as not supported.
     if(RECOMP_PLAYER_KEYS)
         set(_psp_dec runtime/install/psp_decrypt)
-        add_library(recomp_psp_decrypt STATIC ${_psp_dec}/ext/libkirk/kirk_engine.c ${_psp_dec}/ext/libkirk/AES.c
+        # (libkirk's public-domain Rijndael: one copy for the PSP's and the Vita's decryption)
+        add_library(recomp_aes STATIC ${_psp_dec}/ext/libkirk/AES.c)
+        if(MSVC_FRONTEND)
+            target_compile_options(recomp_aes PRIVATE /W0)
+            target_compile_definitions(recomp_aes PRIVATE _CRT_SECURE_NO_WARNINGS)
+        else()
+            target_compile_options(recomp_aes PRIVATE -w)
+        endif()
+        add_library(recomp_psp_decrypt STATIC ${_psp_dec}/ext/libkirk/kirk_engine.c
                     ${_psp_dec}/ext/libkirk/bn.c ${_psp_dec}/ext/libkirk/ec.c ${_psp_dec}/ext/libkirk/psp_sha1.cpp
                     ${_psp_dec}/Core/ELF/PrxDecrypter.cpp)
         target_include_directories(recomp_psp_decrypt PRIVATE ${_psp_dec})
+        target_link_libraries(recomp_psp_decrypt PUBLIC recomp_aes)
         if(MSVC_FRONTEND)
             target_compile_options(recomp_psp_decrypt PRIVATE $<$<COMPILE_LANGUAGE:CXX>:/EHsc> $<$<COMPILE_LANGUAGE:CXX>:/std:c++latest>
                                    /utf-8 /W0)
@@ -434,6 +443,35 @@ if(WIN32 OR LINUX)
     set_target_properties(recomparch_psp_key_test PROPERTIES RUNTIME_OUTPUT_DIRECTORY ${RECOMP_OUT_DIR}
                                                              RUNTIME_OUTPUT_DIRECTORY_RELWITHDEBINFO ${RECOMP_OUT_DIR}
                                                              RUNTIME_OUTPUT_DIRECTORY_RELEASE ${RECOMP_OUT_DIR})
+    # PS Vita games (runtime/install/vita_plain.h, VITA-DESIGN.md 11a): the player's Vita key file plus each game's own
+    # licence file (runtime/install/game_licence.h), used once at install. The steps are Vita3K's (GPL-2.0-or-later, see
+    # CREDITS.md) with every key removed: runtime/install/vita_decrypt/. recomparch_vita_key_test uses made-up values,
+    # licences and programs only; its _off twin is the program as RECOMP_PLAYER_KEYS=OFF builds it (nothing decrypted,
+    # nothing asked for). The program itself doesn't use the module yet: the Vita family isn't in the hub.
+    foreach(t recomparch_vita_key_test recomparch_vita_key_test_off)
+        set(_vita_src tools/vita_key_test/main.cpp runtime/install/vita_plain.cpp runtime/install/game_licence.cpp
+                      runtime/install/player_key_named.cpp runtime/install/player_key.cpp)
+        if(RECOMP_PLAYER_KEYS AND t STREQUAL "recomparch_vita_key_test")
+            list(APPEND _vita_src runtime/install/vita_decrypt/vita_self_decrypt.cpp)
+        endif()
+        add_executable(${t} ${_vita_src})
+        target_include_directories(${t} PRIVATE runtime/install runtime)
+        target_compile_definitions(${t} PRIVATE RECOMP_VITA_KEY_TEST)   # (the test's own encrypter, never in the program)
+        if(RECOMP_PLAYER_KEYS AND t STREQUAL "recomparch_vita_key_test")
+            target_link_libraries(${t} PRIVATE recomp_aes)
+        else()
+            target_compile_definitions(${t} PRIVATE RECOMP_PLAYER_KEYS=0)
+        endif()
+        if(WIN32)
+            target_compile_definitions(${t} PRIVATE NOMINMAX WIN32_LEAN_AND_MEAN _CRT_SECURE_NO_WARNINGS)
+        endif()
+        if(MSVC_FRONTEND)
+            target_compile_options(${t} PRIVATE /EHsc /std:c++latest /utf-8)
+        endif()
+        set_target_properties(${t} PROPERTIES RUNTIME_OUTPUT_DIRECTORY ${RECOMP_OUT_DIR}
+                                              RUNTIME_OUTPUT_DIRECTORY_RELWITHDEBINFO ${RECOMP_OUT_DIR}
+                                              RUNTIME_OUTPUT_DIRECTORY_RELEASE ${RECOMP_OUT_DIR})
+    endforeach()
     if(WIN32)
         target_compile_definitions(recomp_installer PUBLIC NOMINMAX WIN32_LEAN_AND_MEAN _CRT_SECURE_NO_WARNINGS)
         target_sources(recomp_installer PRIVATE runtime/platform/win32/sha1.cpp)

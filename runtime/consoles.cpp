@@ -40,6 +40,10 @@ const Row kRows[] = {
     // (unfinished: hidden until it plays a game's disc, as in the hub; coordinator's decision on #144, point 5)
     { AppInfo::kHasPlayStation,
       { "ps1", "PlayStation", "ps1", { 0.45f, 0.55f, 0.75f }, false, PlayerKey::Wii, "", "PSEXE, PS-EXE" }, true },
+    // (unfinished: hidden until it plays a game, as in the hub. Its key file is the Vita key file; each game's own
+    // licence is found by the installer, install/vita_plain.h, and is not a key-file row)
+    { AppInfo::kHasVita,
+      { "vita", "PS Vita", "vita", { 0.30f, 0.50f, 0.85f }, true, PlayerKey::Vita, "", "VPK, or a game's folder" }, true },
 };
 
 // Whether unfinished consoles are shown too (read each time, as RomConsole_At does, so a test can try both ways)
