@@ -558,7 +558,7 @@ void AspectRows(SettingsHost host)
     Config& c = g_config;
     // the shape the picture is shown in, apart from what the game draws (Dolphin's Aspect Ratio)
     const int aspects[] = { 0, 1, 2, 3, 4 };
-    const char* aspectNames[] = { "Automatic", "16:9", "4:3", "Stretch to the window", "Own shape" };
+    const char* aspectNames[] = { "Automatic", "16:9", "4:3", "Stretch to fill", "Own shape" };
     if (Combo(host, "Aspect ratio", c.aspectRatio, aspects, aspectNames, 5, false,
               "The picture's shape on screen. Automatic: 16:9 for a console set to widescreen, else 4:3. Stretch fills the window. "
               "Own shape: the width : height below (e.g. 21 : 9 for an ultrawide monitor)."))
