@@ -341,6 +341,32 @@ class ArmFunctions(unittest.TestCase):
         self.assertEqual((sorted(f.tables[0x1008]), f.guesses, f.unknown), (list(range(0x100C, 0x1045, 8)), {}, set()))
         self.run_it(0x1000, [arm_words(0x1000, *words)], [(100, n, 100 + (n >> 3 & 7)) for n in (0, 7, 8, 16, 63, 56, 40, 0xFFFFFFC7)])
 
+    def test_a_jump_by_some_bits_reached_another_way(self):
+        """The same row, but r2 is 20 on one of two ways: what the bits allow isn't all there is, so every step counts"""
+        words = (0xE3510000, 0x0A000014,                                # cmp r1, #0; beq 1060
+                 0xE2012038, 0xE262203C, 0xE08FF002,                    # and r2, r1, #56; 100c: rsb r2, r2, #60; add pc, pc, r2
+                 *(0xE2800001,) * 17, 0xE12FFF1E, 0xE1A00000,           # add r0, r0, #1 ...; bx lr; nop
+                 0xE3A02014, 0xEAFFFFE8)                                # 1060: mov r2, #20; b 100c
+        program, _ = recompile(0x1000, [arm_words(0x1000, *words)])
+        f = program.functions[0x1000, False]
+        self.assertEqual((f.guesses, f.unknown), ({0x1010: 'a jump into a row of steps'}, set()))
+        steps = lambda skipped: 100 + (0x1058 - (0x1018 + 60 - skipped)) // 4
+        self.run_it(0x1000, [arm_words(0x1000, *words)], [(100, n, steps(n & 56 if n else 20)) for n in (0, 8, 56, 60)])
+
+    def test_some_bits_of_a_number_and_a_table(self):
+        """switch (x & 9), where 0 and 1 were sent elsewhere before the jump and nothing is in the table for them: what lies
+        there belongs to another switch. Its places are no functions; the jump stays open, and the report says so"""
+        words = (0xE2011009, 0xE3510001, 0x9A000004,                    # and r1, r1, #9; cmp r1, #1; bls 1020
+                 0xE2411008, 0xE59F2004, 0xE792F101,                    # sub r1, r1, #8; ldr r2, [101c]; ldr pc, [r2, r1, lsl #2]
+                 0xE1A00000, 0x00002020,
+                 0xE3A00001, 0xEAFFFFFF,                                # 1020: mov r0, #1; b 1028
+                 0xE2800001, 0xE2800002, 0xE2800003, 0xE12FFF1E,        # 1028: what the words before the table point into
+                 0xE3A00008, 0xE12FFF1E, 0xE3A00009, 0xE12FFF1E)        # 1038, 1040: the two cases
+        table = b''.join(v.to_bytes(4, 'little') for v in (0x102C, 0x1030, 0, 0, 0, 0, 0, 0, 0x1038, 0x1040))
+        program = flow.discover(flow.Image([arm_words(0x1000, *words), flow.Segment(0x2000, table, constant=True)]), [(0x1000, False)], isa.V6K, pointers=False, gaps=False)
+        f = program.functions[0x1000, False]
+        self.assertEqual((set(program.functions), f.tables, f.unknown), ({(0x1000, False)}, {}, {0x1014}))
+
     def test_a_function_in_pieces(self):
         """A number in the data that looks like a pointer into a function: still one function, switch and all"""
         words = (0xE92D4010, 0xEB00000C, 0xE8BD8010,                    # push {r4, lr}; bl 1f; pop {r4, pc}
