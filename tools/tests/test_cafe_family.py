@@ -331,7 +331,7 @@ class FamilyTest(unittest.TestCase):
         cls.image = os.path.join(cls.here, 'game', 'cafe_image.bin')
         build_cafe_game.main([os.path.join(cls.here, 'game.rpx'), '--out', os.path.dirname(cls.image)])
         shared = [] if game.WINDOWS else ['-fPIC', '-fvisibility=hidden']
-        sources = [*glob.glob(os.path.join(RUNTIME, 'cafe', '**', '*.cpp'), recursive=True),
+        sources = [*game.system_sources(),
                    *glob.glob(os.path.join(RUNTIME, 'cpu', 'interp', '*.cpp')),
                    *(os.path.join(RUNTIME, 'platform', *name.split('/')) for name in
                      (('win32/fiber.cpp', 'win32/stack_reserve.cpp') if game.WINDOWS else ('linux/fiber.cpp',)))]
