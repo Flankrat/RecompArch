@@ -15,7 +15,7 @@ bool Image_Decode(const void* encoded, size_t encodedSize, uint32_t& columns, ui
 // -- PNG files on disk --
 // Readies the codecs; the two file calls below report failure until this has run.
 void Image_Init();
-// Encodes columns x rows 32-bit pixels into a PNG file.
+// Encodes columns x rows 32-bit pixels into a PNG file (each pixel's bytes in memory: R, G, B, A).
 bool Image_SavePNG(const std::filesystem::path& destinationFile, uint32_t columns, uint32_t rows,
                    const uint32_t* colorWords);
 // Reads a PNG file as RGBA, 8 bits per channel, topmost row first.
