@@ -178,6 +178,90 @@ static struct { _Atomic uint64_t kind; atomic_uint times; } s_notes[NOTE_KINDS +
 static struct { _Atomic(const char *) format; atomic_uint looks; } s_formats[NOTE_FORMATS + 1];
 static atomic_uint s_notes_written;
 
+/* A line doesn't go to the log from the thread that made it. Windows stops a thread anywhere when a game
+ * asks for it (NtSuspendThread), also inside fprintf, which holds the C library's lock on stderr; every
+ * other thread that writes a line would then wait until it is resumed (VERIFY-RESULT-2, doubt 2). So the
+ * line is put into a slot of a fixed ring, without a lock and without waiting, and one thread of our own
+ * writes the ring out. Ring full: the line is dropped and counted, and xk_seam_flush says how many.
+ * Before the writer runs (or if it couldn't be started) lines are written directly, as before. */
+#define RING_SLOTS 1024u
+enum { SLOT_FREE, SLOT_FILLING, SLOT_FULL, SLOT_WRITING };
+static struct { atomic_uint state; char text[448]; } s_ring[RING_SLOTS];
+static atomic_uint s_ring_next;    /* where the next line goes (counts on; taken modulo RING_SLOTS) */
+static atomic_uint s_ring_dropped; /* lines lost because the ring was full */
+static atomic_int s_writer;        /* 0: not started, 1: running, -1: couldn't be started */
+
+/* Writes out every full slot, oldest first (beginning where the next line will go). The writer and
+ * xk_seam_flush may both run it: a slot is taken with compare-and-swap, so each line comes once. */
+static unsigned ring_drain(void)
+{
+    unsigned i, written = 0, from = atomic_load(&s_ring_next);
+    for (i = 0; i < RING_SLOTS; i++) {
+        unsigned k = (from + i) % RING_SLOTS, full = SLOT_FULL;
+        if (!atomic_compare_exchange_strong(&s_ring[k].state, &full, SLOT_WRITING)) continue;
+        fputs(s_ring[k].text, stderr);
+        atomic_store(&s_ring[k].state, SLOT_FREE);
+        written++;
+    }
+    return written;
+}
+
+static DWORD WINAPI ring_writer(LPVOID unused)
+{
+    (void)unused;
+    for (;;)
+        if (!ring_drain()) Sleep(2); /* (nothing came: look again in 2 ms) */
+}
+
+/* Started once, by xk_seam_install, so no thread is ever made from interrupt code or a game's call */
+static void ring_start(void)
+{
+    int none = 0;
+    HANDLE writer;
+    if (!atomic_compare_exchange_strong(&s_writer, &none, 2)) return; /* (2: being started) */
+    writer = CreateThread(NULL, 0, ring_writer, NULL, 0, NULL);
+    atomic_store(&s_writer, writer ? 1 : -1);
+    if (writer) CloseHandle(writer);
+}
+
+static void ring_put(const char *text, const char *tail)
+{
+    unsigned k, free_slot = SLOT_FREE;
+    if (atomic_load(&s_writer) != 1) { /* no writer (yet): directly, in one piece */
+        fprintf(stderr, "  [KERNEL] %s%s\n", text, tail);
+        return;
+    }
+    k = atomic_fetch_add(&s_ring_next, 1) % RING_SLOTS;
+    if (!atomic_compare_exchange_strong(&s_ring[k].state, &free_slot, SLOT_FILLING)) {
+        atomic_fetch_add(&s_ring_dropped, 1); /* the writer is a whole ring behind: don't wait for it */
+        return;
+    }
+    snprintf(s_ring[k].text, sizeof(s_ring[k].text), "  [KERNEL] %s%s\n", text, tail);
+    atomic_store(&s_ring[k].state, SLOT_FULL);
+}
+
+/* Writes out what is still in the ring, and how many lines were dropped since the last time. For the end
+ * of the game (xk_host_finish) and for tests; may be called often. */
+void xk_seam_flush(void)
+{
+    static atomic_uint told;
+    unsigned dropped, before;
+    ring_drain();
+    dropped = atomic_load(&s_ring_dropped);
+    before = atomic_exchange(&told, dropped);
+    if (dropped > before)
+        fprintf(stderr, "  [KERNEL] %u lines of RecompArch's kernel functions were dropped: they came faster than the log took them\n",
+                dropped - before);
+    fflush(stderr);
+}
+
+unsigned xk_seam_notes_waiting(void)
+{
+    unsigned i, waiting = 0;
+    for (i = 0; i < RING_SLOTS; i++) waiting += atomic_load(&s_ring[i].state) == SLOT_FULL; /* (not yet taken by a writer) */
+    return waiting;
+}
+
 /* FNV-1a over a line, numbers left out: runs of decimal digits, and hexadecimal ones after "0x". Never 0. */
 static uint64_t kind_of(const char *text)
 {
@@ -221,7 +305,7 @@ void xk_note(const char *format, ...)
     if (atomic_load(&s_notes[k].times) >= NOTE_TIMES) return;
     times = atomic_fetch_add(&s_notes[k].times, 1);
     if (times >= NOTE_TIMES) return;
-    fprintf(stderr, "  [KERNEL] %s%s\n", text, times + 1 == NOTE_TIMES ? " (the last line of this kind)" : "");
+    ring_put(text, times + 1 == NOTE_TIMES ? " (the last line of this kind)" : "");
     atomic_fetch_add(&s_notes_written, 1);
 }
 
@@ -431,6 +515,7 @@ void xk_seam_install(void)
     unsigned i;
     xk_console_install();
     xk_host_install();
+    ring_start(); /* (the thread that writes our functions' lines) */
     xbox_SetProtectWatch(protection_changes);
     for (i = 0; i < sizeof(s_groups) / sizeof(s_groups[0]); i++)
         xk_seam_add(s_groups[i].entries, *s_groups[i].count);

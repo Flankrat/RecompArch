@@ -163,6 +163,7 @@ void xk_host_test(void (*leave)(const XkEnd *end, int code), void (*text)(const 
 static _Noreturn void leave(const XkEnd *end, int code)
 {
     xk_host_finish();
+    xk_seam_flush(); /* (also when xk_host_finish had been called before) */
     xbox_missing_summary("firmware");
     fflush(stderr);
     if (s_on_end) s_on_end();
@@ -180,6 +181,7 @@ _Noreturn void xk_end(const XkEnd *end)
     if (atomic_flag_test_and_set(&s_left)) xk_wait_for_end();
     /* (starting again and starting another program need the hub and aren't there yet: both end the game, as
      * xboxrecomp's function does) */
+    xk_seam_flush(); /* (our lines from before the end come before it in the log) */
     fprintf(stderr, "[EXIT] the game %s (kind %u, code 0x%08X)%s%s\n", end->kind < 6 ? kinds[end->kind] : "ends",
             (unsigned)end->kind, (unsigned)end->code, end->path[0] ? ": " : "", end->path);
     if (end->page)
@@ -344,4 +346,5 @@ void xk_host_finish(void)
     xk_group4_note_counts();
     xk_group5_note_counts();
     xk_seam_calls();
+    xk_seam_flush(); /* (the lines still waiting in the ring) */
 }

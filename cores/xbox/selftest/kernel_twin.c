@@ -456,6 +456,9 @@ static void log_lines(void)
         for (i = 0; i < 6 * 40; i++) xk_note("%s: %s (0x%08X), %u times", where[i % 3], why[i / 3 % 2], rnd(), i);
         check(xk_seam_notes() == before + 6 * 16, "sixteen of each kind, also when all kinds have one format");
     }
+    /* the lines go through a ring that a thread of the seam writes out (xk_seam.c, ring_put): it empties by itself */
+    for (i = 0; i < 500 && xk_seam_notes_waiting(); i++) xbox_HostSleepNs(2000000u);
+    check(xk_seam_notes_waiting() == 0, "the seam's own thread writes our lines out within a second");
 }
 
 /* Afterwards no new kind of line comes any more, so this is the last test */
@@ -464,6 +467,8 @@ static void log_flood(void)
     unsigned i, before = xk_seam_notes();
     for (i = 0; i < 3000; i++) xk_note("%s %c%c%c", "self-test: a name", 'a' + i % 26, 'a' + i / 26 % 26, 'a' + i / 676);
     check(xk_seam_notes() - before > 900 && xk_seam_notes() - before <= 1024 + 16, "endlessly many kinds come to an end as well");
+    xk_seam_flush(); /* (may say that lines were dropped: a thousand came at once) */
+    check(xk_seam_notes_waiting() == 0, "after xk_seam_flush nothing of ours waits in the ring");
 }
 
 /* ---- groups 1 and 3 ---- */

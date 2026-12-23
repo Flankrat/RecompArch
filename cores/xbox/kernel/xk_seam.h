@@ -78,6 +78,9 @@ int xk_seam_choose(const char *text);
 int xk_seam_is_ours(uint32_t number);
 /* How many lines xk_note has written: it stops after 16 of one kind (the same line but for its numbers) */
 unsigned xk_seam_notes(void);
+/* our functions' lines go through a ring that a thread of our own writes out: this writes what is still in it, and how many were dropped */
+void xk_seam_flush(void);
+unsigned xk_seam_notes_waiting(void); /* lines in the ring not yet written (for tests) */
 /* The whole table, one line a function (recomparch_xbox_check --kernel) */
 void xk_seam_table(void (*line)(const char *text));
 
