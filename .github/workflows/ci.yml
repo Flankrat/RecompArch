@@ -305,6 +305,9 @@ jobs:
       - name: recomparch_gb_family_test
         run: out/recomparch_gb_family_test
 
+      - name: recomparch_ps1_family_test
+        run: out/recomparch_ps1_family_test
+
       - name: recomparch_retro_test
         run: out/recomparch_retro_test
 
@@ -334,6 +337,9 @@ jobs:
 
       - name: recomparch_family_test
         run: out/recomparch_family_test
+
+      - name: recomparch_gc_adapter_test
+        run: out/recomparch_gc_adapter_test
 
       - name: recomparch_nds_test
         run: out/recomparch_nds_test
