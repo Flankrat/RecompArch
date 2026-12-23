@@ -360,7 +360,10 @@ class TranslateTest(unittest.TestCase):
         hardware register sees the access at its own time (stores too: a write that starts a transfer)."""
         class Ctx:
             left, slot = 3, 0
-        for op in "lb lh lwl lw lbu lhu lwr lwu ld ldl ldr lq lwc1 sb sh swl sw sdl sdr swr sd sq swc1".split():
+        names = "lb lh lwl lw lbu lhu lwr lwu ld ldl ldr lq lwc1 sb sh swl sw sdl sdr swr sd sq swc1".split()
+        rows = {isa.decode(value, r5900.R5900).row for _, _, value, _ in r5900.TABLE}
+        self.assertEqual(sorted(r.name for r in rows if r.mem and not r.traps), sorted(names))   # (the table names the same ones)
+        for op in names:
             insn = isa.decode(VALUE[op], r5900.R5900, BASE)
             text = " ".join(r5900.emit(insn, Ctx()))
             self.assertTrue(text.startswith("MIPS_CYCLES(s, -3); ") and text.endswith(" MIPS_CYCLES(s, 3);"), f"{op}: {text}")
