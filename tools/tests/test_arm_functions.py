@@ -424,6 +424,11 @@ class ArmFunctions(unittest.TestCase):
         f = flow.discover(flow.Image(code), [(0x1000, True)], isa.V7A).functions[0x1000, True]
         self.assertEqual((f.tables, f.unknown), ({0x100A: [0x100C, 0x1010, 0x1014, 0x1018, 0x101C]}, set()))
         self.assertEqual(f.guesses, {0x100A: 'a jump into a row of steps'})
+        # as long as libgcc's: 32 steps of 16 bytes, and the return only behind another instruction
+        halves = (0xF1C1, 0x0120, 0xA201, 0xEB02, 0x1101, 0x468F, *(0x3001, *(0xBF00,) * 7) * 32, 0x4602, 0x4770)
+        code = [flow.Segment(0x1000, b''.join(h.to_bytes(2, 'little') for h in halves), code=True)]
+        f = flow.discover(flow.Image(code), [(0x1000, True)], isa.V7A).functions[0x1000, True]
+        self.assertEqual((f.tables, f.unknown), ({0x100A: list(range(0x100C, 0x120D, 16))}, set()))
 
     def test_a_function_in_pieces(self):
         """A number in the data that looks like a pointer into a function: still one function, switch and all"""

@@ -21,7 +21,8 @@ SYSTEM(0x10E, sceKernelTryLockMutex)
 SYSTEM(0x10F, sceKernelExitDeleteThread)
 
 static int g_mutex, g_items, g_shared, g_inside, g_clash, g_atomic;
-static volatile int g_seen;
+static volatile int g_seen, g_begun, g_place;
+static char g_order[8];
 
 __attribute__((noinline)) static u32 work(u32 v, int n) { for (int i = 0; i < n; i++) v = v * 1664525u + 1013904223u + (v >> 7); return v; }
 
@@ -52,9 +53,19 @@ static int consumer(u32 size, void* argument)
     sceKernelExitDeleteThread(sum);
     return -1;
 }
-static int spinner(u32 size, void* argument) { (void)size; (void)argument; while (!g_seen) {} return 77; }
+static int spinner(u32 size, void* argument) { (void)size; (void)argument; g_begun = 1; while (!g_seen) {} return 77; }
+/* writes its small letter when it begins and its capital when it is done */
+static int writer(u32 size, void* argument)
+{
+    const char letter = *(char*)argument;
+    (void)size;
+    g_order[g_place++] = letter;
+    work(1, 9000);
+    g_order[g_place++] = (char)(letter - 32);
+    return 0;
+}
 /* (a Vita program has a list of the addresses it holds. This one has none, so its functions are named in a table) */
-__attribute__((used)) int (*const g_functions[])(u32, void*) = { worker, consumer, spinner };
+__attribute__((used)) int (*const g_functions[])(u32, void*) = { worker, consumer, spinner, writer };
 
 int start(void)
 {
@@ -85,11 +96,22 @@ int start(void)
     /* a more urgent thread that never waits, on another core: it must not keep this one from going on */
     const int s = sceKernelCreateThread("spinner", spinner, 0x10000100 - 20, 0x1000, 0, 0, 0);
     sceKernelStartThread(s, 0, 0);
+    while (!g_begun) {}                     /* (only if both get their turns) */
     for (int i = 0; i < 5; i++) total += (int)(work((u32)i, 5000) & 1);
     g_seen = 1;
     sceKernelWaitThreadEnd(s, &status, 0);
     sceClibPrintf("spinner %d, try %x, %s\n", status, sceKernelTryLockMutex(12345, 1), sceKernelNobodyHasThis() < 0 ? "not there" : "there");
     sceClibPrintf("%5.2f %s %c %08x %lld %-4d|\n", 2.5, "text", 'x', 0xABCu, 0x123456789ALL, 7);
+    /* three on one core. b is more urgent: it goes in between a, and then a goes on before c, which is a's equal */
+    for (int i = 0; i < 3; i++)
+    {
+        const char letter = "acb"[i];
+        ids[i] = sceKernelCreateThread("writer", writer, 0x10000100 + (i == 2 ? -5 : 5), 0x1000, 0, 0x10000, 0);
+        sceKernelStartThread(ids[i], 1, &letter);
+        sceKernelDelayThread(20);
+    }
+    for (int i = 0; i < 3; i++) sceKernelWaitThreadEnd(ids[i], 0, 0);
+    sceClibPrintf("order %s\n", g_order);
     sceKernelExitProcess(total >= 0 ? 5 : 6);
     return 0;
 }

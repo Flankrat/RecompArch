@@ -70,7 +70,7 @@ class KernelTest(unittest.TestCase):
                     f'extern const VitaGame vita_game;\nconst VitaGame vita_game = {{segments, {len(segments)}, starts, 1, imports, {len(names)}}};\n')
         exe = os.path.join(d, 'threads.exe')
         run([*self.cxx, *FLAGS, '-w', os.path.join(d, 'game.cpp'), *(os.path.join(d, n) for n in report.files), *self.shared, '-o', exe], options)
-        texts = [subprocess.run([exe, os.path.join(d, 'memory')], capture_output=True, text=True, timeout=120).stdout for _ in range(3)]
+        texts = [subprocess.run([exe, os.path.join(d, 'memory')], capture_output=True, text=True, timeout=30).stdout for _ in range(3)]
         self.assertEqual(len(set(texts)), 1, 'not the same in every run')       # (with the sum over who ran when)
         return texts[0]
 
@@ -83,7 +83,7 @@ class KernelTest(unittest.TestCase):
                     self.assertEqual(int(line.split()[-1]) % 10, n + 4)         # its number, and the size of its argument
                 self.assertEqual(lines[4:8], ['shared 160, clashes 0, atomic 400', 'consumer 45, twice 80028021', 'late 80028005, left 0, took as long as asked',
                                               '[vita] not there yet: sceKernelNobodyHasThis'])
-                self.assertEqual(lines[8:10], ['spinner 77, try 80028141, not there', ' 2.50 text x 00000abc 78187493530 7   |'])
+                self.assertEqual(lines[8:11], ['spinner 77, try 80028141, not there', ' 2.50 text x 00000abc 78187493530 7   |', 'order abBAcC'])
                 self.assertRegex(lines[-1], r'^\[end: code 5, 0x0 picture \w+, \d+ switches, order \w+, \d+ us\]$')
 
 

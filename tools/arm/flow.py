@@ -797,7 +797,8 @@ class Finder:
         made = next((i for _, i, _ in reversed(history[:k]) if _writes(i) >> add.rm & 1), None)
         if first is None or made is None or made.op == 'LDR' or first <= history[-1][0] or self._leaves(starts, f.entry, first):
             return None
-        to, end, size = first, first + (32 << add.shift[1]), 1 << add.shift[1]         # (a step for each bit of a number, at most)
+        # (a step for each bit of a number, at most, and behind the last one what brings the result back)
+        to, end, size = first, first + (32 << add.shift[1]) + 16, 1 << add.shift[1]
         while to <= end and not self._leaves(starts, f.entry, to):
             insn = self.at(to, f.thumb)
             if insn is None or not _is_ordinary(insn):
