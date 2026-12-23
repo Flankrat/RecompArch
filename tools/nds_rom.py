@@ -47,6 +47,10 @@ MAIN_RAM_END = 0x03000000
 MAX_GROWTH = 9
 # No path in a game is anywhere near this long; a damaged file can nest its folders without end
 MAX_PATH = 1024
+# ... nor do all paths together fill megabytes: long names in deep folders would make a small file huge
+MAX_PATHS = 16 << 20
+# Files have 16-bit numbers, and those from F000 on are folders
+MAX_FILES = 0xF000
 
 
 class NdsError(Exception):
@@ -272,6 +276,8 @@ class NdsRom:
 
     def _read_fat(self):
         table = self._slice(self.fat_offset, self.fat_size, 'the file table')
+        if self.fat_size // 8 > MAX_FILES:
+            raise NdsError('the file table is damaged: it has more files than there are numbers')
         out = []
         for i in range(self.fat_size // 8):
             start, end = struct.unpack_from('<2I', table, i * 8)
@@ -306,7 +312,7 @@ class NdsRom:
             raise damaged
         # Folders that share one list of names would make a small file name millions. In a sound table
         # every name has bytes of its own, so all of them together can't take more than the table has.
-        room = len(fnt)
+        room, paths = len(fnt), MAX_PATHS
         out, seen, todo = {}, set(), [(0, '')]
         while todo:
             number, path = todo.pop()
@@ -323,7 +329,8 @@ class NdsRom:
                 length = kind & 0x7F
                 end = pos + length + (2 if kind & 0x80 else 0)
                 room -= end - pos + 1
-                if end > len(fnt) or room < 0 or len(path) + length > MAX_PATH:
+                paths -= len(path) + length
+                if end > len(fnt) or room < 0 or paths < 0 or len(path) + length > MAX_PATH:
                     raise damaged
                 name = fnt[pos:pos + length].decode('shift_jis', 'replace')
                 if name in ('', '.', '..') or any(c in name for c in '/\\:'):
@@ -531,6 +538,8 @@ def main():
     ap.add_argument('--files', action='store_true', help='list its files')
     ap.add_argument('--code', metavar='FOLDER', help='write its unpacked code there')
     args = ap.parse_args()
+    if hasattr(sys.stdout, 'reconfigure'):      # (a Western Windows console can't show a Japanese title)
+        sys.stdout.reconfigure(errors='backslashreplace')
     try:
         rom = NdsRom.open(args.rom)
         print('\n'.join(describe(rom, args.files)))

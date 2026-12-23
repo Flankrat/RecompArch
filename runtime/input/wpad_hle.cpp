@@ -273,7 +273,7 @@ void SetMotor(int chan, bool on)
             lowMotorStrength = 30000;
             highMotorStrength = 20000;
         }
-        Pad_SetRumble(chan, lowMotorStrength, highMotorStrength);
+        Pad_SetRumble(chan, Gamepad_RumbleStrength(lowMotorStrength), Gamepad_RumbleStrength(highMotorStrength));
     }
 }
 

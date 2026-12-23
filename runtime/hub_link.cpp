@@ -82,6 +82,7 @@ void ReloadConfig()
         Window_ApplyDisplay();
     }
     c.rumble = n.rumble;
+    c.rumbleStrength = n.rumbleStrength;
     c.remoteSpeaker = n.remoteSpeaker;
     // the console families' own rows (config.h familySettings): the family takes what it can
     // while playing in its apply_settings (Command below), the rest at the next start
