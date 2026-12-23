@@ -133,6 +133,24 @@ FAR void frames(u32 pool, u32 pictures)
     sceClibPrintf("ended %x, shown %s, again %x\n", r, g_log, sceGxmTerminate());
 }
 
+/* A display queue for one picture: whoever waits for the place gets it when nothing else happens any more, and its picture is shown all the same */
+FAR void one_place(u32 pictures)
+{
+    const u32 one[5] = { 0, 1, (u32)show, sizeof(struct picture), 0x100000 };
+    u32 sync = 0;
+    const int r = sceGxmInitialize(one);
+    g_region = (volatile u32*)sceGxmGetNotificationRegion();
+    g_at = 0;
+    sceGxmSyncObjectCreate(&sync);
+    for (int i = 0; i < 4; i++)
+    {
+        const struct picture p = { pictures, i };
+        sceGxmDisplayQueueAddEntry(sync, sync, &p);
+    }
+    const int finished = sceGxmDisplayQueueFinish();
+    sceClibPrintf("one place %x %x, shown %s, ended %x\n", r, finished, g_log, sceGxmTerminate());
+}
+
 int start(void)
 {
     const u32 how[5] = { 0, 2, (u32)show, sizeof(struct picture), 0x100000 }, odd[5] = { 0, 2, (u32)show, sizeof(struct picture), 0x1000 }, many[5] = { 0, 17, (u32)show, 8, 0x100000 },
@@ -146,6 +164,7 @@ int start(void)
     g_region = (volatile u32*)sceGxmGetNotificationRegion();
     memory(pool);
     frames(pool, pictures);
+    one_place(pictures);
     sceClibPrintf("without a queue %x, %x %x, ", sceGxmInitialize(quiet), sceGxmDisplayQueueFinish(), sceGxmDisplayQueueAddEntry(1, 1, &none));
     sceClibPrintf("ended %x\n", sceGxmTerminate());
     sceKernelExitProcess(0);

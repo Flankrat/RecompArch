@@ -8,7 +8,7 @@
 //   the display queue       takes pictures in their order. Each waits until its buffer is drawn, then a thread of the system's runs the program's
 //                           own function for it, which gives the picture to the screen and waits for the beat
 // A sync object is a line of numbered events (`given`) and how many of them have happened (`done`): "drawn" and "shown" take turns on it.
-// (That model is Vita3K's, renderer/src/sync.cpp and modules/SceGxm, 187b09e, GPL-2.0-or-later; the code is ours.)
+// (That model is Vita3K's, as modules/SceGxm/SceGxm.cpp uses it, 187b09e, GPL-2.0-or-later; the code is ours.)
 // Go() lets both do whatever can be done. It is called whenever something was given or has happened, so the order depends on nothing but the program.
 #include <cstdint>
 #include <deque>

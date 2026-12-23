@@ -215,6 +215,7 @@ class KernelTest(unittest.TestCase):
                     'drawn at once 1 1 1 2 3 4, given at beat 0 0 1 2 3 4',
                     'waited 0 6, outside 805b0003, at the end beat 6, shown 0b1c2d3e4f5g, in another thread 6',
                     "nobody's 805b0004, destroy 0 0 0, again 805b0004, ended 0, shown 0b1c, again 805b0000",
+                    'one place 0 0, shown 0a1a2a3a, ended 0',
                     'without a queue 0, 805b0000 805b0000, ended 0',
                 ])
                 self.assertRegex(lines[-1], r'^\[end: code 0, 960x544 ')
@@ -228,7 +229,7 @@ class KernelTest(unittest.TestCase):
                 self.assertEqual([re.sub('stream 8[0-9a-f]{7}', 'stream HERE', line) for line in lines[:-2]], [
                     'shader 0 805b0004 805b0008, kinds 0 1, 5 and 0, 316 bytes, uniforms 96',
                     'light: 1 1 3 2 16 3, paint, nobody 0 0 0',
-                    'halves c1003c00 eeee7bff 17c00 eeee2e66, whole eeee0003 eeee0000 eeeeffff, inside eeeeeeee 3f800000 c0200000 eeeeeeee, no uniform 805b0003',
+                    'pairs 3c023c01 eeeeeeee 42004000 eeeeeeee, halves c1003c00 eeee7bff 17c00 eeee2e66, whole eeee0003 eeee0000 eeeeffff, inside eeeeeeee 3f800000 c0200000 eeeeeeee, no uniform 805b0003',
                     'color 0, narrow 805b0003, odd 805b0005, at 60000000; depth 0, 1266000 every 64, first 3f000000',
                     'texture 0 100x50 c001000 at 60020000 kind 60000000, words 3e01010 6c063031 60020000 90000000',
                     'swizzled 805b0003 0 128x64 3e40090 c070006, strided 0 200092, large 805b0003, crooked 805b0005',

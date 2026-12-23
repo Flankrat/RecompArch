@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // The console's graphics library as a recompiled Vita program calls it, everything around the drawing: vita_gxm.h says how it works.
 // Names, numbers and structures: VitaSDK's public headers. Which errors come when, the two workers' order and the places of shader code are
-// what Vita3K found out (modules/SceGxm/SceGxm.cpp, renderer/src/sync.cpp, 187b09e, GPL-2.0-or-later); the code is ours.
+// what Vita3K found out (modules/SceGxm/SceGxm.cpp, 187b09e, GPL-2.0-or-later); the code is ours.
 //
 // Assumed: a scene is drawn the moment the graphics processor gets to it, it takes no time; a render target needs 256 KB; only whole blocks
 // of our own are where handles point to, so a program that looks into one sees zeros.

@@ -119,6 +119,12 @@ FAR void shaders(void)
     sceGxmSetUniformDataF(buffer, light, 0, 6, values);
     sceGxmSetUniformDataF(buffer, sceGxmProgramFindParameterByName(&g_vertex, "some"), 0, 3, whole);
     sceGxmSetUniformDataF(buffer, sceGxmProgramFindParameterByName(&g_vertex, "turn"), 5, 2, values);
+    /* an array of two halves each: every element begins at an eighth byte. And halves that are rounded, up and to the even one */
+    u32 pair[4] = { 0xEEEEEEEE, 0xEEEEEEEE, 0xEEEEEEEE, 0xEEEEEEEE };
+    const float two[4] = { 1.000732421875f, 1.00146484375f, 2.0f, 3.0f };
+    add(&g_fragment, "pair", 1, 1, 2, 0, 0, 2, 0);
+    sceGxmSetUniformDataF(pair, sceGxmProgramFindParameterByName(&g_fragment, "pair"), 0, 4, two);
+    sceClibPrintf("pairs %x %x %x %x, ", pair[0], pair[1], pair[2], pair[3]);
     sceClibPrintf("halves %x %x %x %x, whole %x %x %x, ", buffer[16], buffer[17], buffer[18], buffer[19], buffer[20], buffer[21], buffer[22]);
     sceClibPrintf("inside %x %x %x %x, no uniform %x\n", buffer[4], buffer[5], buffer[6], buffer[7], sceGxmSetUniformDataF(buffer, paint, 0, 1, values));
 }
