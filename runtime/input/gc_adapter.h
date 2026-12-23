@@ -17,8 +17,17 @@ struct GcAdapterPad
     uint8_t x = 0x80, y = 0x80, cx = 0x80, cy = 0x80, l = 0, r = 0;
 };
 
-// Starts the thread that finds the adapter, opens it and reads it (the game's process)
-void GcAdapter_Start();
+// Whether the game the family plays may use the adapter: only a GameCube/Wii game (family id
+// "gc_wii"), and only when one of its four GameCube ports is set to Auto or to the adapter
+// (config controllerN, kControllerTypes). Every other family (Saturn, PlayStation, Xbox, the
+// small consoles...) reads its pads through the host's own controller code and never opens
+// it; without a family id (the hub with no game) it isn't opened either.
+bool GcAdapter_WantedFor(const char* familyId, const int controllerType[4]);
+// Starts the thread that finds the adapter, opens it and reads it (the game's process), only
+// when GcAdapter_WantedFor says the game may use it; true: started (or already running). The
+// only way to start it, so nothing can open it (or post its driver / in-use notices) for a
+// game of another family.
+bool GcAdapter_StartFor(const char* familyId, const int controllerType[4]);
 // An adapter is open (false before it's found)
 bool GcAdapter_Open();
 // A controller is plugged into this port of the adapter (0-3); wireless: a WaveBird

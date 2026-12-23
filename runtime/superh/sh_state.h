@@ -14,7 +14,7 @@
 // The addresses are the program's own, all 32 bits: the top bits choose cached or uncached memory.
 //
 // MAY be defined (see the defaults below for what happens otherwise): SH_FAULTS, SH_AT, SH_FETCH_LINE,
-// SH_COST, SH_TAS, SH_SLEEP, SH_TRAPA, SH_ILLEGAL, SH_SR_WRITTEN, SH_FPSCR_WRITTEN, SH_FPSCR_READ, SH_FPU_OFF, SH_PREF,
+// SH_COST, SH_PLAIN, SH_TIME_UP, SH_TAS, SH_SLEEP, SH_TRAPA, SH_ILLEGAL, SH_SR_WRITTEN, SH_FPSCR_WRITTEN, SH_FPSCR_READ, SH_FPU_OFF, SH_PREF,
 // SH_OCB, SH_LDTLB, SH_FSRRA, SH_FSCA, and the register names SH_R ... SH_XF for a console that
 // keeps its base emulator's own register struct.
 #pragma once
@@ -144,6 +144,28 @@ typedef struct ShCpu
 #define SH_STORE8(a, v) SH_CHECKED_WR(SH_WR8(cpu, a, v))
 #define SH_STORE16(a, v) SH_CHECKED_WR(SH_WR16(cpu, a, v))
 #define SH_STORE32(a, v) SH_CHECKED_WR(SH_WR32(cpu, a, v))
+
+// Recompiled code whose time is exact (cgen.py, cost='exact') has charged a whole block at its start. An
+// access outside plain memory may ask what time it is, or change how much is left (an interrupt that is
+// allowed now, a timer that is set): it first gets the time of the instructions behind it (sh_left) back,
+// and pc (sh_at), so that the console sees what it would see from the interpreter. Behind the instruction
+// the code looks whether the rest of the block still fits, and leaves if not.
+#ifndef SH_PLAIN
+#define SH_PLAIN(cpu, a) 0           // 1: an access there can do nothing of that kind
+#endif
+#ifndef SH_TIME_UP
+#define SH_TIME_UP(cpu) ((void)0)    // such code leaves only because the rest doesn't fit: the interpreter's turn
+#endif
+#define SH_LOOK(a) (__extension__({ const uint32_t a_ = (a); \
+    if (!SH_PLAIN(cpu, a_) && !sh_looked) { sh_looked = 1; cpu->cycles += sh_left; cpu->pc = sh_at; } a_; }))
+#define SH_LOOK_LOAD8(a) SH_LOAD8(SH_LOOK(a))
+#define SH_LOOK_LOAD16(a) SH_LOAD16(SH_LOOK(a))
+#define SH_LOOK_LOAD32(a) SH_LOAD32(SH_LOOK(a))
+#define SH_LOOK_LOADTAS(a) SH_LOADTAS(SH_LOOK(a))
+#define SH_LOOK_STORE8(a, v) SH_STORE8(SH_LOOK(a), v)
+#define SH_LOOK_STORE16(a, v) SH_STORE16(SH_LOOK(a), v)
+#define SH_LOOK_STORE32(a, v) SH_STORE32(SH_LOOK(a), v)
+#define SH_LOOK_PREF(cpu, a) SH_PREF(cpu, SH_LOOK(a))
 
 // How recompiled code leaves: a call or a jump out of the function sets pc and returns to the
 // console's dispatcher. A console may define SH_CALL to run the called function directly.
