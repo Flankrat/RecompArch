@@ -1,13 +1,15 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // The ARM11's own instructions, one at a time (arm11_execute.h). The encodings are the ARM
-// Architecture Reference Manual's; what each does is in arm11_media.h and vfp11.h.
+// Architecture Reference Manual's; what each does is in runtime/arm (arm_v6_media.h, arm_vfp.h).
 #include "arm11_execute.h"
 
-#include "arm11_media.h"
-#include "vfp11.h"
+#include "arm/arm_v6_media.h"
+#include "arm/arm_vfp.h"
 
 namespace n3ds
 {
+namespace media = arm::media;
+namespace vfp = arm::vfp;
 namespace
 {
 constexpr uint32_t Field(uint32_t i, int low, int width) { return i >> low & ((1u << width) - 1); }
