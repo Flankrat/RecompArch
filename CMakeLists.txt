@@ -366,7 +366,7 @@ if(WIN32 OR LINUX)
                               runtime/install/local_games.cpp runtime/install/title_db.cpp runtime/install/xbox_disc.cpp
                               runtime/install/rom_games.cpp
                               runtime/install/wii_key.cpp runtime/install/player_key.cpp runtime/install/xex_plain.cpp
-                              runtime/install/tested_games.cpp ${GAME_REGISTRY})
+                              runtime/install/player_key_named.cpp runtime/install/tested_games.cpp ${GAME_REGISTRY})
     target_include_directories(recomp_installer PUBLIC runtime)
     target_link_libraries(recomp_installer PUBLIC nod::nod_static recomp_rcheevos)
     # recomparch_key_test: the player's console keys and Xbox 360 executables stored decrypted
@@ -380,7 +380,7 @@ if(WIN32 OR LINUX)
     endif()
     foreach(t recomparch_key_test recomparch_key_test_off)
         add_executable(${t} tools/key_test/main.cpp runtime/install/player_key.cpp runtime/install/xex_plain.cpp
-                            ${_key_test_sha1})
+                            runtime/install/player_key_named.cpp ${_key_test_sha1})
         target_include_directories(${t} PRIVATE runtime)
         target_compile_definitions(${t} PRIVATE RECOMP_KEY_TEST)   # a made-up key's hash in the table
         if(WIN32)
@@ -417,7 +417,7 @@ if(WIN32 OR LINUX)
         endif()
     endif()
     add_executable(recomparch_psp_key_test tools/psp_key_test/main.cpp runtime/install/psp_plain.cpp
-                   runtime/install/player_key_named.cpp ${_key_test_sha1})
+                   runtime/install/player_key_named.cpp runtime/install/player_key.cpp ${_key_test_sha1})
     target_include_directories(recomparch_psp_key_test PRIVATE runtime/install runtime)
     if(RECOMP_PLAYER_KEYS)
         target_link_libraries(recomparch_psp_key_test PRIVATE recomp_psp_decrypt)
@@ -1287,7 +1287,7 @@ if(WIN32 OR LINUX)
                                  runtime/mods/patch_apply.cpp runtime/mods/image_patch.cpp runtime/mods/file_map.cpp
                                  runtime/install/install.cpp runtime/install/xbox_disc.cpp runtime/install/wii_key.cpp
                                  runtime/install/player_key.cpp runtime/install/xex_plain.cpp runtime/install/rom_games.cpp
-                                 ${RECOMP_PLATFORM_DIR}/http.cpp ${RECOMP_PLATFORM_DIR}/image_decode.cpp
+                                 runtime/install/player_key_named.cpp ${RECOMP_PLATFORM_DIR}/http.cpp ${RECOMP_PLATFORM_DIR}/image_decode.cpp
                                  ${RECOMP_PLATFORM_DIR}/sha1.cpp)
     # nod: --install --image applies a whole-image patch for real
     target_link_libraries(recomparch_mods_test PRIVATE recomp_archive recomp_json recomp_xdelta nod::nod_static recomp_rcheevos)
@@ -1312,6 +1312,7 @@ if(WIN32 OR LINUX)
     # through the runtime's readers (tools/damaged_test)
     # recomparch_fuzz: the same kind of files with random damage, for a given time (tools/fuzz)
     set(RECOMP_READER_SOURCES runtime/install/xbox_disc.cpp runtime/install/xex_plain.cpp runtime/install/player_key.cpp
+                              runtime/install/player_key_named.cpp
                               runtime/ui/game_art.cpp runtime/gx/texture_decode.cpp runtime/gx/graphics_mods.cpp
                               runtime/save_import.cpp runtime/hw/gci_folder.cpp runtime/mods/code_mods.cpp
                               runtime/mods/patch_apply.cpp runtime/ios/disc.cpp ${RECOMP_PLATFORM_DIR}/sha1.cpp)
@@ -1368,7 +1369,8 @@ elseif(ANDROID)
     set(RECOMP_INSTALL_COMMON runtime/install/verify.cpp runtime/install/releases.cpp runtime/install/local_games.cpp
                            runtime/install/title_db.cpp runtime/install/tested_games.cpp
                            runtime/install/xbox_disc.cpp runtime/install/player_key.cpp runtime/install/xex_plain.cpp
-                           runtime/install/rom_games.cpp ${GAME_REGISTRY} runtime/platform/linux/sha1.cpp)
+                           runtime/install/player_key_named.cpp runtime/install/rom_games.cpp ${GAME_REGISTRY}
+                           runtime/platform/linux/sha1.cpp)
     if(RECOMP_NOD_ANDROID)
         find_package(nod REQUIRED CONFIG PATHS ${RECOMP_NOD_ANDROID} NO_DEFAULT_PATH NO_CMAKE_FIND_ROOT_PATH)
         add_library(recomp_installer STATIC ${RECOMP_INSTALL_COMMON} runtime/install/install.cpp runtime/install/wii_key.cpp)
