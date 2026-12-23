@@ -242,26 +242,41 @@ int Audiocodec::Init(uint32_t block, int codec) {
 	if (!HasDecoder(codec))
 		return kAcodecErrCodec;
 	const uint32_t setup = Word(block, kWordSetup);
-	// check the set-up before touching any stream state, so a refused Init leaves an earlier stream alone
+	// Everything that can refuse (set-up words, opening the decoder) happens before the block's stream is touched, so a
+	// refused Init leaves an earlier stream on that block as it was (review rev-204 F1).
+	std::unique_ptr<AudioDecoder> plus;
+	int plusFrame = 0;
+#ifdef RECOMP_PSP_SYSTEM_AAC
+	std::unique_ptr<AacDecoder> aac;
+#endif
 	switch (codec) {
 	case kAcodecAtrac3Plus: {
 		const Atrac3PlusInfo info = DecodeAtrac3PlusInfo(setup);
 		// (our decoder wrapper gives one or two channels; more is refused. INFERRED: mono is decoded and sent to both sides)
 		if (info.channels < 1 || info.channels > 2)
 			return kAcodecErrSetup;
+		if (!testRefusePlus_)
+			plus.reset(CreateAtrac3PlusAudio(info.channels, info.frameSize));
+		if (!plus)
+			return kAcodecErrSetup;
+		plusFrame = info.frameSize;
 		break;
 	}
 	case kAcodecAac:
-		if (setup == 0)
+#ifdef RECOMP_PSP_SYSTEM_AAC
+		aac = std::make_unique<AacDecoder>();
+		if (!aac->Open(setup))   // (refuses a rate outside AAC's 13 sample rates)
 			return kAcodecErrSetup;
 		break;
+#else
+		return kAcodecErrCodec;
+#endif
 	default:
 		break;
 	}
 	Stream &s = Touch(block, codec);
 	s.DropDecoders();
 	s.setup = setup;
-	s.stage = 0;
 	switch (codec) {
 	case kAcodecAtrac3:
 		// ATRAC3: word 10 = 6 means 304-byte frames (note); for 4 the frame size is decided at the first Decode (gap 6).
@@ -269,28 +284,18 @@ int Audiocodec::Init(uint32_t block, int codec) {
 		if (setup == 6)
 			s.atrac3Frame = 304;
 		break;
-	case kAcodecAtrac3Plus: {
-		const Atrac3PlusInfo info = DecodeAtrac3PlusInfo(setup);
-		s.plusFrame = info.frameSize;
-		s.atrac3plus.reset(CreateAtrac3PlusAudio(info.channels, info.frameSize));
-		if (!s.atrac3plus)
-			return kAcodecErrSetup;
+	case kAcodecAtrac3Plus:
+		s.atrac3plus = std::move(plus);
+		s.plusFrame = plusFrame;
 		break;
-	}
 	case kAcodecMp3:
 		s.mp3 = std::make_unique<mp3dec_t>();
 		mp3dec_init(s.mp3.get());
 		break;
-	case kAcodecAac:
 #ifdef RECOMP_PSP_SYSTEM_AAC
-		s.aac = std::make_unique<AacDecoder>();
-		if (!s.aac->Open(setup)) {
-			s.aac.reset();
-			return kAcodecErrSetup;
-		}
+	case kAcodecAac:
+		s.aac = std::move(aac);
 		break;
-#else
-		return kAcodecErrCodec;
 #endif
 	}
 	s.stage = 3;
@@ -355,7 +360,8 @@ int Audiocodec::DecodeAtrac3(uint32_t block, Stream &s) {
 			extra[6] = joint;
 			extra[8] = joint;
 			extra[10] = 1;
-			decoder.reset(CreateAtrac3Audio(2, frame, extra, sizeof(extra)));
+			if (frame != testRefuseAtrac3Frame_)
+				decoder.reset(CreateAtrac3Audio(2, frame, extra, sizeof(extra)));
 			if (!decoder || !decoder->IsOK()) {
 				decoder.reset();
 				setupFailed = true;
@@ -377,6 +383,7 @@ int Audiocodec::DecodeAtrac3(uint32_t block, Stream &s) {
 				s.atrac3Frame = 192;
 			} else {
 				s.atrac3[0].reset();   // (the trial's decoder history is thrown away)
+				setupFailed = false;   // (only the 384 attempt's answer counts now: rev-204 F4)
 				ok = decodeAs(384);
 				if (ok)
 					s.atrac3Frame = 384;
@@ -409,7 +416,9 @@ int Audiocodec::DecodeAtrac3Plus(uint32_t block, Stream &s) {
 	const uint32_t inAddr = Word(block, kWordInput), outAddr = Word(block, kWordOutput);
 	const uint8_t *in = range_(inAddr, kAtrac3PlusPrefix + s.plusFrame);
 	uint8_t *out = range_(outAddr, kAtrac3PlusSamples * 4);
-	if (!in || !out || !s.atrac3plus)
+	if (!s.atrac3plus)
+		return kAcodecErrNotReady;
+	if (!in || !out)
 		return kAcodecErrBuffer;
 	int16_t pcm[kAtrac3PlusSamples * 2] = {};
 	int used = 0, got = 0;
@@ -519,7 +528,9 @@ void Audiocodec::Restore(const std::vector<AcodecSaved> &saved) {
 			ok = info.channels >= 1 && info.channels <= 2;
 			if (ok) {
 				s.plusFrame = info.frameSize;
-				s.atrac3plus.reset(CreateAtrac3PlusAudio(info.channels, info.frameSize));
+				if (!testRefusePlus_)
+					s.atrac3plus.reset(CreateAtrac3PlusAudio(info.channels, info.frameSize));
+				ok = s.atrac3plus != nullptr;   // (no decoder: not ready, so Decode answers -3 as after a refused Init; rev-204 F3)
 			}
 			break;
 		}
@@ -531,6 +542,8 @@ void Audiocodec::Restore(const std::vector<AcodecSaved> &saved) {
 #ifdef RECOMP_PSP_SYSTEM_AAC
 			s.aac = std::make_unique<AacDecoder>();
 			ok = s.aac->Open(e.setup);
+			if (!ok)
+				s.aac.reset();
 #else
 			ok = false;
 #endif

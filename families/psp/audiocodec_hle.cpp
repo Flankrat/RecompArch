@@ -61,9 +61,14 @@ void __AudioCodecShutdown() {
 
 // Save states: the streams' set-up only (decoder history isn't kept; the next frame starts a fresh decoder).
 void __sceAudiocodecDoState(PointerWrap &p) {
-	auto s = p.Section("RecompArchAudiocodec", 1);
-	if (!s)
+	// (minimum version 0: a state saved before this library existed has no such section and must still load; it held
+	// no streams, so they are all forgotten. rev-204 F2)
+	auto s = p.Section("RecompArchAudiocodec", 0, 1);
+	if (!s) {
+		if (p.mode == PointerWrap::MODE_READ)
+			Unit().Clear();
 		return;
+	}
 	std::vector<recomp_psp::AcodecSaved> saved;
 	if (p.mode != PointerWrap::MODE_READ)
 		saved = Unit().Save();

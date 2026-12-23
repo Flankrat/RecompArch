@@ -4,7 +4,7 @@
 // libpmp (GPL-2.0+) via that note, no code taken), PSPSDK's pspaudiocodec.h (BSD: names, prototypes, codec numbers) and
 // the decoders this project already has (FFmpeg's ATRAC decoders in at3_standalone, minimp3, optionally the system's
 // libavcodec for AAC). Never seen by the writer: PPSSPP's sceAudiocodec, any other emulator's version, Sony's files.
-// Every choice the note does not settle is marked "INFERRED" here and in PSP-MEDIA-DESIGN.md 11.2: not verified on a PSP.
+// Every choice the note does not settle is marked "INFERRED" here and in PSP-MEDIA-DESIGN.md 11.5: not verified on a PSP.
 //
 // This part knows nothing of PPSSPP's memory or HLE tables (audiocodec_hle.cpp joins them), so tests can drive it with a
 // pretend console memory (audiocodec_test.cpp).
@@ -82,6 +82,10 @@ public:
 
 	static constexpr size_t kMaxStreams = 64;       // blocks remembered at once; the least recently used goes first
 
+	// For tests only: make opening a decoder fail, to reach the paths a real failure would take (rev-204 F1/F3/F4).
+	void RefuseAtrac3DecoderForTest(int frameSize) { testRefuseAtrac3Frame_ = frameSize; }   // 0 = off
+	void RefuseAtrac3PlusDecoderForTest(bool refuse) { testRefusePlus_ = refuse; }
+
 	struct Stream;
 
 private:
@@ -98,6 +102,8 @@ private:
 	GuestRange range_;
 	std::map<uint32_t, std::unique_ptr<Stream>> streams_;
 	uint64_t clock_ = 0;   // use counter for "least recently used"
+	int testRefuseAtrac3Frame_ = 0;
+	bool testRefusePlus_ = false;
 };
 
 // ATRAC3+ codec information (word 10) -> frame size and channels. Public facts (FFmpeg's OMA reader): read as a

@@ -124,4 +124,5 @@ target_link_libraries(psp_atrac_test PRIVATE recomp_psp_base)
 
 # sceAudiocodec (our clean-room unit A) with a pretend console memory (tools/psp/audiocodec_check.sh)
 add_executable(psp_audiocodec_test audiocodec_test.cpp)
+target_include_directories(psp_audiocodec_test PRIVATE absent absent/Core/HLE ${PPSSPP_DIR} ${PPSSPP_DIR}/Common ${PPSSPP_DIR}/ext)
 target_link_libraries(psp_audiocodec_test PRIVATE recomp_psp_base)

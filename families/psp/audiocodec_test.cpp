@@ -16,6 +16,9 @@
 #include <vector>
 
 #include "audiocodec.h"
+#include "Common/Serialize/Serializer.h"
+#include "Common/Serialize/SerializeFuncs.h"
+#include "Core/HLE/sceAudiocodec.h"
 
 using namespace recomp_psp;
 
@@ -409,6 +412,80 @@ int SelfTest(const char *at3, const char *at3lp, const char *at3plus, const char
 		}
 		Expect(u.StreamCount() == Audiocodec::kMaxStreams, "64 streams at most");
 		Expect(u.Decode(kBase + 0x200000, kAcodecMp3) == kAcodecErrNotReady, "oldest forgotten");
+	}
+	// rev-204 F1: an Init whose decoder fails to open leaves the earlier stream on that block working
+	{
+		Audiocodec u(Range);
+		SetupBefore(kBlock, p); SetupInit(kBlock, p);
+		Expect(u.Init(kBlock, kAcodecAtrac3Plus) == kAcodecOk, "F1: first Init");
+		u.RefuseAtrac3PlusDecoderForTest(true);
+		Expect(u.Init(kBlock, kAcodecAtrac3Plus) == kAcodecErrSetup, "F1: Init with a decoder that fails to open refused");
+		u.RefuseAtrac3PlusDecoderForTest(false);
+		SetupFrame(kBlock, p, p.frames[0]);
+		Expect(u.Decode(kBlock, kAcodecAtrac3Plus) == kAcodecOk, "F1: earlier ATRAC3+ stream still decodes");
+		if (Audiocodec::HasDecoder(kAcodecAac)) {
+			const uint32_t ab = kBlock + 0x600;
+			Stream aac;
+			aac.codec = kAcodecAac;
+			aac.setup = 44100;
+			SetupBefore(ab, aac); SetupInit(ab, aac);
+			Expect(u.Init(ab, kAcodecAac) == kAcodecOk, "F1: AAC Init");
+			Put(ab, 10, 12345);   // not one of AAC's 13 sample rates
+			Expect(u.Init(ab, kAcodecAac) == kAcodecErrSetup, "F1: AAC rate outside the table refused");
+			Expect(u.Decode(ab, kAcodecAac) != kAcodecErrNotReady, "F1: earlier AAC stream still ready");
+			// F3 for AAC: a restored stream whose decoder can't open is not ready
+			std::vector<AcodecSaved> bad(1);
+			bad[0] = {ab, kAcodecAac, 3, 12345, 0};
+			u.Restore(bad);
+			Expect(u.Decode(ab, kAcodecAac) == kAcodecErrNotReady, "F3: restored AAC stream without a decoder answers -3");
+		}
+	}
+	// rev-204 F3: a restored ATRAC3+ stream whose decoder can't be made is not ready (-3, as after a refused Init)
+	{
+		Audiocodec u(Range);
+		u.RefuseAtrac3PlusDecoderForTest(true);
+		std::vector<AcodecSaved> saved(1);
+		saved[0] = {kBlock + 0x200, kAcodecAtrac3Plus, 3, p.setup, 0};
+		u.Restore(saved);
+		SetupFrame(kBlock + 0x200, p, p.frames[0], kIn + 0x4000, kOut + 0x4000);
+		Expect(u.Decode(kBlock + 0x200, kAcodecAtrac3Plus) == kAcodecErrNotReady, "F3: restored ATRAC3+ without a decoder answers -3");
+	}
+	// rev-204 F4: the 192 trial's decoder can't be made, the 384 decode works -> success, not -6
+	{
+		Audiocodec u(Range);
+		u.RefuseAtrac3DecoderForTest(192);
+		SetupBefore(kBlock, b); SetupInit(kBlock, b);
+		u.Init(kBlock, kAcodecAtrac3);
+		std::vector<uint8_t> both(a.frames[0].begin(), a.frames[0].begin() + 192);   // identical halves -> 192 is tried first
+		SetupFrame(kBlock, b, both);
+		Expect(u.Decode(kBlock, kAcodecAtrac3) == kAcodecOk && u.Atrac3FrameSize(kBlock) == 384, "F4: failed 192 trial, 384 works -> 0");
+	}
+	// rev-204 F2: a PSP save state from before this library (no section of ours) still loads; a round trip works
+	{
+		std::vector<u8> buf(256, 0);
+		u8 *w = buf.data();
+		PointerWrap pw(&w, PointerWrap::MODE_WRITE);
+		{
+			auto other = pw.Section("SomethingElse", 1);
+			u32 x = 7;
+			Do(pw, x);
+		}
+		u8 *r = buf.data();
+		PointerWrap pr(&r, PointerWrap::MODE_READ);
+		__sceAudiocodecDoState(pr);
+		Expect(pr.error != PointerWrap::ERROR_FAILURE, "F2: state without our section loads");
+		std::vector<u8> scratch(4096, 0);   // (measuring from a real buffer: a null start trips UBSan's null-offset check)
+		u8 *measured = scratch.data();
+		PointerWrap pm(&measured, PointerWrap::MODE_MEASURE);
+		__sceAudiocodecDoState(pm);
+		std::vector<u8> round(pm.Offset() + 16, 0);
+		u8 *w2 = round.data();
+		PointerWrap pw2(&w2, PointerWrap::MODE_WRITE);
+		__sceAudiocodecDoState(pw2);
+		u8 *r2 = round.data();
+		PointerWrap pr2(&r2, PointerWrap::MODE_READ);
+		__sceAudiocodecDoState(pr2);
+		Expect(pw2.error != PointerWrap::ERROR_FAILURE && pr2.error == PointerWrap::ERROR_NONE, "F2: save and load round trip");
 	}
 	printf("selftest: %d failures\n", g_fails);
 	return g_fails ? 1 : 0;
