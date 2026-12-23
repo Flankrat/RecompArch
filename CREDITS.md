@@ -392,6 +392,24 @@ descriptions of those formats. So is `runtime/install/xex_plain.cpp`, which stor
 `default.xex` decrypted with the key file the player supplies; for the layout of the image data it
 follows ReXGlue's `src/filesystem/xex.cpp` (BSD-3-Clause) without its code.
 
+### Game Boy and Game Boy Color (in development, `runtime/gameboy/`, `tools/gameboy/`)
+
+[SameBoy](https://github.com/LIJI32/SameBoy) by Lior Halphon (1.0.5, commit ea667ad7; Expat licence) is the reference for the
+Game Boy and Game Boy Color, as Dolphin is for GameCube/Wii. Its licence is in
+`licenses/SameBoy-LICENSE.txt` next to the program.
+
+| What | From SameBoy | How |
+|---|---|---|
+| the hardware (picture, sound, timers, cartridges, DMA) | the files listed in `cmake/sameboy-files.txt` | unchanged, downloaded by the build |
+| `runtime/gameboy/gb_exec.c` | `Core/sm83_cpu.c`, `Core/gb.c` (`GB_run`), `Core/memory.c` (`GB_read_memory`) | includes the first unchanged; what happens between two instructions and in an opcode fetch follows them |
+| `tools/gameboy/sm83.py` | `Core/sm83_cpu.c` | the order of memory accesses in each instruction follows it; the code is our own |
+| `runtime/gameboy/gb_console.c`, `gb_family.cpp` | its public functions (`Core/gb.h` and the like) | calls them; the start-up program (`gb_start.c`) and the colour sets are our own |
+
+Not used, downloaded or shipped: SameBoy's start-up programs, `Core/sgb.c` and border pictures (`cmake/sameboy.cmake` says why).
+
+Checked with [SingleStepTests/sm83](https://github.com/SingleStepTests/sm83) (MIT) and
+[mooneye-test-suite](https://github.com/Gekkio/mooneye-test-suite) by Joonas Javanainen (MIT); neither is part of the repository.
+
 ### Motorola 68000 (in development, `tools/m68k/`, `runtime/m68k/`)
 
 The 68000 front end (for the Genesis / Mega Drive and the Saturn's sound processor) is written for RecompArch,
