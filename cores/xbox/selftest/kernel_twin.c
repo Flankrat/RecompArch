@@ -314,7 +314,8 @@ static void choosing(void)
           "a fastcall function gets ECX, EDX and the stack");
     check(a.eax == 0x11 && a.edx == 0x22 && a.esp == s_stack, "its result and its stack");
     a = call(1, xk_number(8), args, 0, 0);
-    check(s_seen.arg[0] == a.esp && a.esp == s_stack, "a variable list: where it starts; the caller removes it");
+    check(s_seen.arg[0] == 0xA5A5A5A5u && s_seen.arg[1] == s_stack + 4 && s_seen.arg[2] == 0 && a.esp == s_stack,
+          "a variable list: its first argument, and where the others start; the caller removes them");
     check(xbox_kernel_calls(8) > 0 && xbox_kernel_calls(5000) == 0, "calls are counted");
     check(xk_seam_choose("old") && !xk_seam_is_ours(21), "old: none of ours");
     /* memory */
@@ -347,7 +348,8 @@ static void data_exports(void)
         { 164, 0, "LaunchDataPage", fill_seven }, { 49, 4, "HalReturnToFirmware", fill_seven },
         { 354, 4097, "XboxAlternateSignatureKeys", fill_seven }, { 354, 3600, "XboxAlternateSignatureKeys", fill_seven },
     };
-    static const XkEntry restart = { 49, 4, "HalReturnToFirmware", record };
+    static const XkEntry ending[] = { { 47, 8, "HalRegisterShutdownNotification", record },
+                                      { 49, 4, "HalReturnToFirmware", record }, { 360, 0, "HalInitiateShutdown", record } };
     static const uint16_t numbers[] = { 164, 326, 40, 164 };
     static uint8_t page[4096];
     uint32_t toolkits[4], own, i;
@@ -364,8 +366,9 @@ static void data_exports(void)
     check(i == 4096 && own >= XBOX_KERNEL_DATA_BASE + XBOX_KERNEL_DATA_SIZE, "nothing else lies there");
     check(!xk_seam_choose("ours:326,164") && xk_seam_is_ours(326) && !xk_seam_is_ours(164),
           "a data export alone out of a set is refused");
-    xk_seam_add(&restart, 1);
-    check(xk_seam_choose("ours:49,164,326") && xk_seam_is_ours(49) && xk_seam_is_ours(164), "a function and its data export");
+    check(xk_seam_add(ending, 3) == 3, "the functions that go with it");
+    check(!xk_seam_choose("ours:49,164,326") && !xk_seam_is_ours(49) && !xk_seam_is_ours(164), "all four of the ending or none");
+    check(xk_seam_choose("ours:47,49,164,326,360") && xk_seam_is_ours(49) && xk_seam_is_ours(164), "functions and their data export");
     imports(numbers, 4, xk_seam_import);
     check(get32(s_table) == own && get32(s_table + 12) == own && get32(s_table + 4) == xk_seam_data_address(326)
           && get32(s_table + 8) == toolkits[2], "the game gets the address of the one chosen");

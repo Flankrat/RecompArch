@@ -44,7 +44,7 @@ static const uint16_t s_default_ours[] = { 0 };
 /* Functions that share something and so change over only together, each set ended by 0 */
 static const struct { const char *name; uint16_t numbers[40]; } s_sets[] = {
     { "SHA-1 (one context)", { 335, 336, 337, 0 } },
-    { "restarting (one page)", { 49, 164, 0 } },
+    { "ending and restarting (one list, one page)", { 47, 49, 164, 360, 0 } },
     { "memory (one book of pages)", { 15, 17, 23, 165, 166, 168, 171, 173, 175, 176, 178, 179, 180, 181, 182,
       184, 199, 217, 0 } },
     { "files (one record per open file)", { 67, 69, 190, 196, 198, 200, 202, 203, 207, 211, 215, 218, 219,
@@ -177,7 +177,10 @@ static void call_ours(unsigned number)
     }
     if (words > i) /* (the toolkit has taken the return address off already) */
         memcpy(&call.arg[i], (const void *)((uintptr_t)g_esp + g_xbox_mem_offset), (words - i) * 4u);
-    if (n->kind == XK_CDECL) call.arg[0] = g_esp; /* a variable list: where it starts */
+    if (n->kind == XK_CDECL) { /* a variable list, which the caller takes off again; nxdk's list has no size for it */
+        memcpy(&call.arg[0], (const void *)((uintptr_t)g_esp + g_xbox_mem_offset), 4); /* the first argument */
+        call.arg[1] = g_esp + 4; /* where the others start */
+    }
     call.ret_hi = g_edx; /* a function that leaves ret_hi alone leaves EDX alone */
     s_entry[number]->function(&call);
     g_eax = call.ret;
