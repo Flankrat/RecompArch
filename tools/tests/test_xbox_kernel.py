@@ -143,6 +143,26 @@ class XboxKernelTest(unittest.TestCase):
     def test_status_is_up_to_date(self):
         self.assertEqual(read(STATUS), status(), 'run: python tools/tests/test_xbox_kernel.py --write')
 
+    def test_both_systems_let_our_functions_finish(self):
+        """family.c (Windows) and family_posix.c (Linux) are twins that no compiler compares: a call only one
+        of them makes would be missing on the other system without a word"""
+        host = os.path.join(ROOT, 'cores', 'xbox', 'host')
+        for name in ('family.c', 'family_posix.c'):
+            with self.subTest(family=name):
+                text = no_comments(read(host, name))
+                body = {f: re.search(r'\n(?:static )?[\w ]+[ *]' + f + r'\([^)]*\)\n\{\n(.*?)\n\}\n', text, re.S).group(1)
+                        for f in ('last_words', 'family_start', 'family_stop')}
+                # a game that ends itself: what is said last, told before the game runs
+                self.assertRegex(body['last_words'], r'ra_xbox_boot_icall_dump\(\);\s*log_drain\(\);')
+                self.assertRegex(body['family_start'], r'(?s)xk_host_on_end\(last_words\);.*ra_xbox_boot_run\(')
+                # a game the player stops: our functions' lines, before the log is emptied
+                self.assertRegex(body['family_stop'], r'xk_host_finish\(\);\s*log_drain\(\);')
+        # a crash: the lines that still wait come before it (one function prints it on both systems)
+        boot = no_comments(read(host, 'boot.c'))
+        self.assertRegex(boot, r'static void print_crash\([^)]*\)\s*\{\s*xk_seam_flush\(\);')
+        self.assertEqual(boot.count('[CRASH] Access violation'), 1)
+        self.assertEqual(len(re.findall(r'\n +print_crash\(', boot)), 2)
+
 
 if __name__ == '__main__':
     if sys.argv[1:] == ['--write']:
