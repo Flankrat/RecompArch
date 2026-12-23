@@ -1448,7 +1448,7 @@ GfxShader* Gfx_CreateShader(GfxStage stage, std::vector<uint8_t>& code)
             sh->attrs.push_back(a);
         }
         for (uint32_t i = 0; i < 8; i++)
-            if (shape.textures & (1u << i)) sh->textures.push_back({ i, i, i });
+            if (shape.textures & (1u << i)) sh->textures.push_back({ i, i == 1 && (shape.textures & kNativeTexture1UsesSampler0) ? 0 : i, i });
         // the XF memory: t0 of a vertex shader, t8 of a pixel shader; no sampler
         if (shape.readsXf) sh->textures.push_back(stage == GfxStage::Vertex ? Combined{ 0, ~0u, kVertexUnitBase } : Combined{ 8, ~0u, 8 });
         return (GfxShader*)sh;
@@ -1764,8 +1764,8 @@ bool Gfx_Init()
 // SPIR-V shaders CreateContext asks for, from a context of its own (Window_GLProbe)
 bool Probe(std::string& why)
 {
-    // (the shaders go through vkd3d-shader: Windows loads it, gx/vkd3d_util.h)
-    if (!Vkd3d_Load(why)) return false;
+    // (without native shaders they go through vkd3d-shader: Windows loads it, gx/vkd3d_util.h)
+    if (!NativeShadersWanted() && !Vkd3d_Load(why)) return false;
     GLProbe p = Window_GLProbe();
     std::string version = std::to_string(p.major) + "." + std::to_string(p.minor);
     if (!p.context) why = "no OpenGL 4.5 core context";
