@@ -850,7 +850,8 @@ if(WIN32 OR LINUX)
     # recomparch_damaged_test: damaged discs, banners, saves, mods and recordings, made on the spot,
     # through the runtime's readers (tools/damaged_test)
     # recomparch_fuzz: the same kind of files with random damage, for a given time (tools/fuzz)
-    set(RECOMP_READER_SOURCES runtime/install/xbox_disc.cpp runtime/install/xex_plain.cpp runtime/install/player_key.cpp
+    set(RECOMP_READER_SOURCES runtime/install/xbox_disc.cpp runtime/install/game_file.cpp runtime/install/xex_plain.cpp
+                              runtime/install/player_key.cpp
                               runtime/ui/game_art.cpp runtime/gx/texture_decode.cpp runtime/gx/graphics_mods.cpp
                               runtime/save_import.cpp runtime/hw/gci_folder.cpp runtime/mods/code_mods.cpp
                               runtime/mods/patch_apply.cpp runtime/ios/disc.cpp ${RECOMP_PLATFORM_DIR}/sha1.cpp)
