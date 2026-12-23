@@ -734,6 +734,9 @@ void TestListsMore()
         b.Put(CSR, 8), Check(!(b.Get(CSR) & 8), "CSR: a one clears its bit");
         b.Put(0x1000F010, 4), b.Put(0x1000F010, 8), Check(b.Get(0x1000F010) == 0xC, "I_MASK: ones turn round");
         b.Put(D_SQWC, 0x120034), b.Put(D_SQWC, 0x56, 1), Check(b.Get(D_SQWC) == 0x120056, "a byte of a register");
+        // planted faults of rev-ps2vif that nothing noticed: "CSR does not say which chip", "mode 3 kept"
+        Check(((uint32_t)b.Get(CSR) >> 16) == 0x551B, "CSR says which chip it is");
+        b.Put(ChannelAt(TO_SPR), 0xC), Check((b.Get(ChannelAt(TO_SPR)) & 0xC) == 4, "a transfer's mode 3 is taken as a list (mode 1)");
     }
 }
 
