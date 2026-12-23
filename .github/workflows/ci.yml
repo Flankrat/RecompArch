@@ -328,6 +328,8 @@ jobs:
       - name: recomparch_family_test
         run: out/recomparch_family_test
 
+      - name: recomparch_nds_test
+        run: out/recomparch_nds_test
       - name: recomparch_ps3_test
         run: out/recomparch_ps3_test
 

@@ -7,12 +7,22 @@
 // denormals the same way. sh4_host_fpu_enter sets that from FPSCR; the console calls it when it
 // starts running guest code and sh4_host_fpu_set in SH_FPSCR_WRITTEN, and sh4_host_fpu_leave before
 // host code runs. Compile what includes this with -ffp-contract=off (a product and a sum must not
-// be merged) and -frounding-math, so nothing is worked out ahead with another rounding.
+// be merged). With clang the pragma below does the rest, for everything that follows in the file that
+// includes this: nothing is worked out ahead with another rounding, and no operation is left out
+// because its result isn't used (it may have set a flag). Other compilers: -frounding-math.
+//
+// FPSCR's flags (inexact, underflow, overflow, division by zero, invalid; they stay until the program
+// clears them) are the host's own: it collects the same five, at no cost. While guest code runs, the
+// true value is cpu->fpscr with sh4_host_fpu_flags() added. sh4_host_fpu_keep adds them; SH_FPSCR_READ
+// has to be that, and whoever ends or interrupts guest code calls it before the host's setting changes.
 //
 // What differs from the host is handled here: which NaN comes out (always the same one), conversion
 // to integers (held at the limits), and the instructions the SH-4 only approximates (FIPR, FTRV,
 // FSRRA, FSCA).
 #pragma once
+#ifdef __clang__
+#pragma STDC FENV_ACCESS ON
+#endif
 #include <math.h>
 #if defined(__x86_64__) || defined(_M_X64) || defined(__i386__)
 #define SH_HOST_X86 1
@@ -23,8 +33,10 @@
 #error "sh_fpu.h: add this host's rounding and denormal modes"
 #endif
 
-// Not like the console: FPSCR's cause and flag bits are never set, so a program that reads them finds what
-// it wrote. With DN set, a result that rounding lifts to the smallest normal number is kept on a PC and
+// Not like the console: FPSCR's cause bits (the last operation's own exceptions) are what the program wrote,
+// and an exception the program has enabled isn't raised. A NaN that goes into an operation sets the invalid
+// flag, also the quiet one that makes no exception on the SH-4 (a PC takes that one for signalling).
+// With DN set, a result that rounding lifts to the smallest normal number is kept on a PC and
 // becomes 0 on ARM, which decides before it rounds.
 // FPSCR.RM 0 = to nearest, 1 = towards zero (2, 3 are reserved); DN = denormals count as zero.
 static inline void sh4_host_fpu_set(uint32_t fpscr)
@@ -34,7 +46,56 @@ static inline void sh4_host_fpu_set(uint32_t fpscr)
     _mm_setcsr(0x1F80u | ((fpscr & 3) == 1 ? 0x6000u : 0u) | ((fpscr & SH_FPSCR_DN) ? 0x8040u : 0u));
 #else
     uint64_t v = ((fpscr & 3) == 1 ? 3ull << 22 : 0) | ((fpscr & SH_FPSCR_DN) ? 1ull << 24 : 0);
-    __asm__ volatile("msr fpcr, %0" : : "r"(v));
+    __asm__ volatile("msr fpcr, %0\n\tmsr fpsr, xzr" : : "r"(v));
+#endif
+}
+// The flags the host has collected since sh4_host_fpu_set, as FPSCR's bits 2 to 6
+static inline uint32_t sh4_host_fpu_flags(void)
+{
+    __asm__ volatile("" : : : "memory");         // (what was computed before this has been stored, so it is done)
+#if SH_HOST_X86
+    const unsigned s = _mm_getcsr();
+    return (s & 0x01) << 6 | (s & 0x04) << 3 | (s & 0x08) << 1 | (s & 0x10) >> 1 | (s & 0x20) >> 3;
+#else
+    uint64_t s;
+    __asm__ volatile("mrs %0, fpsr" : "=r"(s));
+    return (uint32_t)((s & 1) << 6 | (s & 2) << 4 | (s & 4) << 2 | (s & 8) | (s & 16) >> 2);
+#endif
+}
+static inline void sh4_host_fpu_keep(ShCpu* cpu) { SH_FPSCR |= sh4_host_fpu_flags(); }
+// Host code in the middle of guest code (a device's register, a system call, an event) computes too, and
+// that sets the same flags: sh4_host_fpu_mark before it and sh4_host_fpu_back after it leave the program's
+// flags as they were. The rounding isn't touched.
+static inline uint32_t sh4_host_fpu_mark(void)
+{
+    __asm__ volatile("" : : : "memory");
+#if SH_HOST_X86
+    return _mm_getcsr() & 0x3Fu;
+#else
+    uint64_t s;
+    __asm__ volatile("mrs %0, fpsr" : "=r"(s));
+    return (uint32_t)s;
+#endif
+}
+static inline void sh4_host_fpu_back(uint32_t mark)
+{
+    __asm__ volatile("" : : : "memory");
+#if SH_HOST_X86
+    const unsigned s = _mm_getcsr();             // (reading costs less than writing, and mostly nothing has changed)
+    if (SH_UNLIKELY((s & 0x3Fu) != mark)) _mm_setcsr((s & ~0x3Fu) | mark);
+#else
+    uint64_t s;
+    __asm__ volatile("mrs %0, fpsr" : "=r"(s));
+    if (SH_UNLIKELY((uint32_t)s != mark)) __asm__ volatile("msr fpsr, %0" : : "r"((uint64_t)mark));
+#endif
+}
+static inline void sh4_host_fpu_invalid(void)    // sets the invalid flag
+{
+#if SH_HOST_X86
+    _mm_setcsr(_mm_getcsr() | 1);
+#else
+    uint64_t s;
+    __asm__ volatile("mrs %0, fpsr\n\torr %0, %0, #1\n\tmsr fpsr, %0" : "=&r"(s));
 #endif
 }
 // Before guest code: returns the host's own setting, to be given back to sh4_host_fpu_leave.
@@ -44,7 +105,9 @@ static inline uint64_t sh4_host_fpu_enter(uint32_t fpscr)
 #if SH_HOST_X86
     old = _mm_getcsr();
 #else
-    __asm__ volatile("mrs %0, fpcr" : "=r"(old));
+    uint64_t flags;
+    __asm__ volatile("mrs %0, fpcr\n\tmrs %1, fpsr" : "=r"(old), "=r"(flags));
+    old = (old & 0xFFFFFFFFu) | flags << 32;
 #endif
     sh4_host_fpu_set(fpscr);
     return old;
@@ -54,7 +117,7 @@ static inline void sh4_host_fpu_leave(uint64_t old)
 #if SH_HOST_X86
     _mm_setcsr((unsigned)old);
 #else
-    __asm__ volatile("msr fpcr, %0" : : "r"(old));
+    __asm__ volatile("msr fpcr, %0\n\tmsr fpsr, %1" : : "r"(old & 0xFFFFFFFFu), "r"(old >> 32));
 #endif
 }
 
@@ -96,18 +159,32 @@ static inline uint64_t sh_float64(uint32_t v) { return sh_b64((double)(int32_t)v
 static inline uint64_t sh_fcnvsd(uint32_t v) { return sh_b64((double)sh_f32(v)); }
 static inline uint32_t sh_fcnvds(uint64_t v) { return sh_b32((float)sh_f64(v)); }
 // Conversion to an integer drops the fraction whatever RM says; too large values stop at the limits.
-// A NaN gives 80000000.
+// A NaN gives 80000000. Both of these are invalid; a dropped fraction is not inexact, as it is on a PC,
+// so this is done with whole numbers.
 static inline uint32_t sh_ftrc64(uint64_t v)
 {
-    double d = sh_f64(v);
-    if (d >= 2147483648.0) return 0x7FFFFFFFu;
-    return d > -2147483649.0 ? (uint32_t)(int32_t)d : 0x80000000u;   // (false for a NaN too)
+    const uint32_t e = (uint32_t)(v >> 52) & 0x7FF, negative = (uint32_t)(v >> 63);
+    const uint64_t m = (v & 0xFFFFFFFFFFFFFull) | 0x10000000000000ull;
+    if (e < 1023) return 0;                      // less than 1
+    if (SH_UNLIKELY(e > 1054 || (e == 1054 && !(negative && (uint32_t)(m >> 21) == 0x80000000u))))
+    {
+        sh4_host_fpu_invalid();
+        return negative || (v << 1) > 0xFFE0000000000000ull ? 0x80000000u : 0x7FFFFFFFu;
+    }
+    const uint32_t whole = (uint32_t)(m >> (1075 - e));
+    return negative ? 0u - whole : whole;
 }
 static inline uint32_t sh_ftrc32(uint32_t v)
 {
-    float f = sh_f32(v);
-    if (f >= 2147483648.0f) return 0x7FFFFFFFu;
-    return f > -2147483904.0f ? (uint32_t)(int32_t)f : 0x80000000u;
+    const uint32_t e = (v >> 23) & 0xFF, negative = v >> 31, m = (v & 0x7FFFFFu) | 0x800000u;
+    if (e < 127) return 0;
+    if (SH_UNLIKELY(e >= 158 && v != 0xCF000000u))
+    {
+        sh4_host_fpu_invalid();
+        return negative || (v << 1) > 0xFF000000u ? 0x80000000u : 0x7FFFFFFFu;
+    }
+    const uint32_t whole = e >= 150 ? m << (e - 150) : m >> (150 - e);
+    return negative ? 0u - whole : whole;
 }
 
 // The approximations. The SH-4's exact bits aren't documented (the manual gives error limits); these

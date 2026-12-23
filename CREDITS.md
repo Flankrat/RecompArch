@@ -97,11 +97,20 @@ under GPL-2.0-or-later is tagged `last-gpl2-or-later`); see
   | `runtime/install/title_db.cpp`, `data/titles/` | `Core/TitleDatabase.cpp`, `Data/Sys/wiitdb-*.txt` (GameTDB's) | follows: the lists, the player's `Load/wiitdb.txt`, and which language's list is read |
   | `runtime/ui/covers.cpp`, `runtime/ui/game_list.cpp` (box art) | `UICommon/GameFile.cpp`, `Core/ConfigManager.cpp` (`GetGameTDBImageRegionCode`) | follows: the cover's ID, region and custom covers |
 - **[PPSSPP](https://github.com/hrydgard/ppsspp)** by Henrik Rydgård and the PPSSPP Project (GPL-2.0-or-later, used here
-  under GPL-3.0-or-later): the base for playing PSP games, as Dolphin is for GameCube/Wii (first stage only: nothing of it is
-  in the program yet). The files below keep its copyright and licence and say what was changed. PPSSPP's keys and decryption
-  code, and the fonts it ships, are not used.
+  under GPL-3.0-or-later): the base for playing PSP games, as Dolphin is for GameCube/Wii (nothing of it is in the program
+  yet). With `-DRECOMP_BUILD_PSP=ON` its system, sound and picture code is built from its own source, fetched by
+  `tools/psp/fetch_ppsspp.py`, at commit 06d5847 of Aug 12 2026: later versions hold much that was read out of the console's
+  system software. `tools/psp/ppsspp_cuts.py` lists what is left out and why (keys and decryption, what was read out of the
+  system software, the interface of modified consoles, fonts, PPSSPP's user interface and network). The files below are adapted from it, keep its
+  copyright and licence and say what was changed.
+  PPSSPP itself holds work of others: from Dolphin most of `Common/` (memory, what the processor can do, code writers, clock,
+  log), from [PSPSDK](https://github.com/pspdev/pspsdk) numbers and structures (BSD; Copyright (c) 2005 adresd, Marcus R. Brown,
+  James Forshaw, John Kelley, Jesper Svennevid; the notice opens PPSSPP's `LICENSE.TXT` and has to go along with any package).
+  Twelve of the old Dolphin files there still say "version 2.0" or "GPLv2" without "or later" (`CPUDetect`, `CodeBlock.h` and
+  the ones for other processors). They fit all the same: Dolphin put this code under GPL-2.0-or-later in 2015, as its own
+  copies say today, and PPSSPP calls itself GPL-2.0-or-later.
 
-  | RecompArch | From PPSSPP (commit 161d8cf) | How |
+  | RecompArch | From PPSSPP (commit 161d8cf; `families/psp/`: 06d5847) | How |
   |---|---|---|
   | `runtime/psp/vfpu_math.cpp` | `Core/MIPS/MIPSVFPUUtils.cpp` (`vfpu_dot`, `vfpu_sin` and the other functions with their tables, `vrnd_*`, `vfpu_h2f`, `vfpu_f2h`; by fp64 and PPSSPP's authors, from measurements on PSPs) | ported: the arithmetic and tables unchanged, on float bits instead of floats, only the portable dot product |
   | `runtime/psp/vfpu_ops.h` | `Core/MIPS/InterpreterVFPU.cpp`, `MIPSVFPUUtils.cpp` (`vfpu_mul`, `vfpu_div`, `vfpu_minmax_key`); `docs/cpu-equivalence.md` (what a PSP gives for NaNs and denormals) | adapted: one function per operation |
@@ -110,7 +119,16 @@ under GPL-2.0-or-later is tagged `last-gpl2-or-later`); see
   | `runtime/psp/fpu_ops.h`, `allegrex_ops.h` | `docs/cpu-equivalence.md`, `Core/MIPS/Interpreter.cpp` | reference only: the float unit's rules for NaNs, rounding and tiny numbers, and what a division by zero leaves behind |
   | `tools/psp/prx.py` | `Core/ELF/ElfReader.cpp` (`LoadInto`, `LoadRelocations`, `LoadRelocations2`), `Core/HLE/sceKernelModule.cpp` (the import and export tables) | ported to Python; it also writes down every relocated place |
   | `tools/psp/pbp.py` | `Core/ELF/PBPReader.h` | reference only: the order of a package's parts |
+  | `families/psp/gpu_choice.cpp` | `GPU/GPU.cpp` | adapted: only the software renderer |
+  | `families/psp/absent/Core/HLE/plain_module.inc` | `Core/HLE/sceKernelModule.cpp` (`__KernelLoadELFFromPtr`) | adapted: only plain programs, encrypted ones are refused |
+  | `families/psp/psp_base.cpp` | `headless/Headless.cpp` (`RunAutoTest`, `main`) | follows: how a program is started and run frame by frame |
+  | `families/psp/absent/`, `absent.cpp` | names of functions and types from PPSSPP's headers | reference only: empty stand-ins for the parts left out |
   | `tools/tests/data/psp_golden.json` | PPSSPP run on this project's own made-up instructions and programs | checksums of its results |
+  - Parts of PPSSPP's own code come from [JPCSP](https://github.com/jpcsp/jpcsp) (GPL-3.0-or-later), as its comments say: the font
+    code, pieces of the thread manager and of the sound mixer.
+  - Libraries in PPSSPP's source that are built with it: FFmpeg's ATRAC3 decoders (at3_standalone, LGPL-2.1-or-later), Basis
+    Universal, jpge and cpu_features (Apache-2.0), cityhash, gason, udis86, libzip, snappy, zstd, libchdr, SFMT and RapidJSON
+    (BSD / MIT), libpng, zlib, LZMA SDK, minimp3 (their own free licences or public domain), HqMAME/xBRZ by Zenju (GPL).
 - **[powerpc-rs](https://github.com/encounter/powerpc-rs)** (formerly ppc750cl) by Luke Street
   (MIT OR Apache-2.0, used here under MIT): the recompiler's PowerPC instruction tables,
   `tools/ppc_isa.py`, are generated from its `isa.yaml` (commit 4643ee0: the base set, the
@@ -164,13 +182,22 @@ under GPL-2.0-or-later is tagged `last-gpl2-or-later`); see
   `motion_service.*`); no FRR code is in `cores/`, `family.h` or `recipes/`. Nothing comes from
   the "No Kinect Patch".
 - **[melonDS](https://github.com/melonDS-emu/melonDS)** by Arisotura and the melonDS team
-  (GPL-3.0-or-later): the reference for how the Nintendo DS behaves (in preparation, not in the program
-  yet). The melonDS team has no part in RecompArch and doesn't support it.
+  (GPL-3.0-or-later): the base of the Nintendo DS support in preparation (not in the program yet).
+  Its files keep their names, copyright and licence headers; a changed one says so right below its
+  header (commit 068ef39). The melonDS team has no part in RecompArch and doesn't support it.
 
   | RecompArch | melonDS (`src/...`) | How |
   |---|---|---|
+  | `runtime/nds/melonds/` (the console: both processors, memory, 2D and 3D pictures, sound, cartridge, touch, clock) | the same names in `src/`, and `freebios/` | taken as they are; in 21 files the parts for the Nintendo DSi, the encryption of cartridges, a real console's wireless calibration, the driver for an SD card, the "SNES Gaussian" sound option or an unused include are left out, or RecompArch's own save chip (`runtime/nds/nds_save.*`) answers. `README.txt` there lists what else is left out |
+  | `runtime/nds/nds_platform.cpp` | `Platform.h` | written new to its declarations |
   | `tools/arm/v5te.py` (BKPT raises the undefined instruction exception; LDRD into its own base register keeps the loaded value) | `ARM_InstrTable.h`, `ARMInterpreter_LoadStore.cpp` (`A_LDRD`) (commit 068ef39) | follows: these two behaviours, in code of RecompArch's own |
   | `tools/arm/semantics.py` (LDM with writeback and its base register in the list, on ARMv5TE: the moved address stays if the base is the only register or not the last one) | `ARMInterpreter_LoadStore.cpp` (`A_LDM`) (commit 068ef39) | follows: this one behaviour, in code of RecompArch's own |
+
+  In that folder with licences of their own: **FreeBIOS** by Gilead Kutnick (BSD-2-Clause,
+  `freebios/drastic_bios_readme.txt`), the free replacement of the console's system calls;
+  **[FatFs](http://elm-chan.org/fsw/ff/)** by ChaN (`fatfs/LICENSE.txt`);
+  **[blip-buf](https://code.google.com/archive/p/blip-buf/)** by Shay Green (LGPL-2.1-or-later,
+  `blip-buf/license.txt`).
 
 - **[Cemu](https://github.com/cemu-project/Cemu)** by the Cemu contributors (MPL-2.0): the base of the
   Wii U support in preparation (not in the program yet). Files taken from it stay under the MPL-2.0; each
@@ -368,7 +395,8 @@ Linux, batch 11), `0010-mingw-xaudio2-default-library` (the MinGW-w64 build's li
 `0011-guest-priorities-above-the-host-s-ordinary-threads` (a title's workers get the processor on
 a busy PC), `0020-frame-capture-and-times`, `0021-raw-render-back-end` (what RecompArch's own
 graphics-card renderer, `cores/xbox/gpu/`, is given), `0022-show-a-frame-when-it-is-finished`,
-`0023-answer-kickoffs-at-every-command`, `0025-blend-skinned-vertices`,
+`0023-answer-kickoffs-at-every-command`, `0025-blend-skinned-vertices` (fixed-function meshes
+that bend, D3D's vertex blending; for both renderers, not behind the console-fixes switch),
 `0026-read-the-other-channel-orders`, `0027-dot-product-texture-coordinates`,
 `0028-two-dimensional-copies`, `0029-surfaces-of-five-bits-a-colour`,
 `0030-leave-out-what-no-game-uses` and
@@ -600,7 +628,14 @@ documentation.
   input mapping and real Wii Remote support (planned).
 - [KallistiOS](https://github.com/KallistiOS/KallistiOS) (KOS License, BSD-like): the open-source
   Dreamcast library. Its headers are the reference for what the hardware's registers mean
-  (runtime/dreamcast); no code is taken from it.
+  (runtime/dreamcast) and for what the console's system calls do (runtime/dreamcast/bios); no code is taken from it.
+  The order of the letters in the font programs ask the console for (tools/dreamcast/font.py) is taken from its `biosfont.h`.
+- [DejaVu fonts](https://dejavu-fonts.github.io/) (Bitstream Vera and Arev licences; Arev glyphs (c) 2006 Tavmjong Bah) and
+  [Noto Sans CJK JP](https://github.com/notofonts/noto-cjk) (SIL Open Font License 1.1): the letters of the font Dreamcast
+  programs get, drawn as small bitmaps by tools/dreamcast/font.py (`runtime/dreamcast/dc_font_*.inc`, licences in
+  `dc_font_LICENSE.txt`). Nothing of a console's own font is in it.
+- Marcus Comstedt's [Dreamcast programming pages](https://mc.pp.se/dc/): facts about the start of a program, the
+  system calls and the GD-ROM (runtime/dreamcast/bios); no code is taken from them.
 - [Flycast](https://github.com/flyinghead/flycast) (GPL-2.0-or-later where its files name a version): the
   reference emulator for the Dreamcast support in preparation. No Flycast code is in RecompArch so far.
   Seven numbers in `runtime/dreamcast` are credited to it (commit ec8e7148): the processor's name

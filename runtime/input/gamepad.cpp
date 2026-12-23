@@ -378,6 +378,11 @@ void Gamepad_Poll(int index, GamepadState& out)
     if (index == 0 && Window_Focused()) ReadKeyboard(out);
 }
 
+uint16_t Gamepad_RumbleStrength(int motor)
+{
+    return (uint16_t)(motor * std::clamp(g_config.rumbleStrength, 10, 100) / 100);
+}
+
 bool Gamepad_RumbleAllowed()
 {
     return !Gamepad_Scripted() && Window_Handle() != nullptr && Window_Focused();

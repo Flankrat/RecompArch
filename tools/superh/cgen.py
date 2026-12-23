@@ -37,6 +37,7 @@ CPU_FUNCTIONS = {
     'DIV0': 'sh_div0', 'DIV1': 'sh_div1', 'MACW': 'sh_macw', 'MACLL': 'sh_macl',
     'DR': 'sh_get_dr', 'SETDR': 'sh_set_dr', 'FIPR': 'sh_fipr', 'FTRV': 'sh_ftrv', 'FSCA': 'sh_fsca',
     'GETSR': 'sh_get_sr', 'SETSR': '{a}_set_sr', 'SETFPSCR': 'sh4_set_fpscr',
+    'GETFPSCR': 'sh4_get_fpscr', 'FLIPFPSCR': 'sh4_flip_fpscr',
     'SLEEP': 'SH_SLEEP', 'LDTLB': 'SH_LDTLB', 'PREF': 'SH_PREF', 'OCB': 'SH_OCB',
 }
 _WORD = re.compile(r'\b[A-Z][A-Z0-9]*\b')
