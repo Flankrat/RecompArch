@@ -28,7 +28,9 @@
 #endif
 /* V810_HALT_STOPS(c): whether a processor in HALT stops now. Default: at once. The Virtual Boy (vb_bus.h) follows Beetle VB,
  * whose processor goes on with the instructions behind HALT until the time to the next event is up, and only then stops
- * (v810_oploop.inc looks at Halted only between two runs of its inner loop); the console sets c->halt_wait there. */
+ * (v810_oploop.inc looks at Halted only between two runs of its inner loop); the console sets c->halt_wait there.
+ * Not modelled: Beetle's CHECK_HALTED, which after MUL, DIV, the float group, TRAP and exceptions jumps the clock straight to
+ * the next event when the processor is halted but not yet waiting (only reachable when such an instruction follows HALT). */
 #ifndef V810_HALT_STOPS
 #define V810_HALT_STOPS(c) 1
 #endif
