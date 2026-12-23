@@ -181,7 +181,7 @@ static void OwnLinesStay(const fs::path& tmp)
         std::ifstream f(p, std::ios::binary);
         return std::string((std::istreambuf_iterator<char>(f)), {});
     };
-    std::ofstream(ini) << "[Video]\ninternal_scale = 1\n[System]\nsettings_version = 4\n";
+    std::ofstream(ini) << "[Video]\ninternal_scale = 1\n[System]\nsettings_version = 5\n";
     std::ofstream(gi) << "; game settings: only what differs from the global settings\n[Video]\ninternal_scale = 3\nbackend = vulkan\n"
                          "msaa = nonsense\n[System]\ngame_covers = true\n[x360]\nanisotropy = 4\n";
     auto useGame = [&] { Config_UseLayered(ini.string(), gi.string(), ci.string()); };
@@ -302,7 +302,7 @@ static void ResetLine(const fs::path& tmp)
     const fs::path hub = tmp / "ResetLine", game = hub / "g";
     fs::create_directories(game);
     const std::string ini = (hub / "config.ini").string(), gi = (game / "config.ini").string();
-    std::ofstream(ini, std::ios::binary) << "[Video]\nvsync = true\nanisotropy = 4\n[System]\nsettings_version = 4\n";
+    std::ofstream(ini, std::ios::binary) << "[Video]\nvsync = true\nanisotropy = 4\n[System]\nsettings_version = 5\n";
     std::ofstream(gi, std::ios::binary) << "; game settings: only what differs from the global settings\n[Video]\nvsync = true\nanisotropy = 8\nshow_fps = true\n";
     Config_UseLayered(ini, gi);
     CHECK(Config_IsGameOverride(&g_config.vsync, sizeof(bool)) && g_config.anisotropy == 8);
@@ -323,7 +323,7 @@ static void ConsoleLayer(const fs::path& tmp)
     std::error_code ec;
     fs::create_directories(game, ec);
     fs::create_directories(hub / "consoles", ec);
-    const std::string globalText = "[Video]\ninternal_scale = 4\nvsync = true\n[System]\nsettings_version = 4\n";
+    const std::string globalText = "[Video]\ninternal_scale = 4\nvsync = true\n[System]\nsettings_version = 5\n";
     const std::string gameText = "; game settings: only what differs from the global settings\n[Video]\nanisotropy = 8\n"
                                  "[Mods]\non = Hat\n[Options]\nG.x = on\n[x360]\nanisotropy = 4\n";
     std::ofstream(ini, std::ios::binary) << globalText;
@@ -416,7 +416,7 @@ static void ConsoleLayer(const fs::path& tmp)
     // what isn't a console's is ignored in its file
     std::ofstream(ci, std::ios::trunc) << "; game settings: x\n[System]\nsettings_version = 1\n[Mods]\non = No\n[Options]\nG.y = on\n";
     Config_UseLayered(ini.string(), gi.string(), ci.string());
-    CHECK(g_config.settingsVersion == 4 && g_config.mods.size() == 1 && !g_config.gameOptions.count("G.y"));
+    CHECK(g_config.settingsVersion == 5 && g_config.mods.size() == 1 && !g_config.gameOptions.count("G.y"));
     Config_Switch(ini.string());
 }
 
@@ -476,7 +476,7 @@ static Config Unusual()
     c.scaledEfbCopies = 1; c.shaderMode = 3; c.gfxBackend = "vulkan"; c.gpuThread = false; c.efbCopies = 2;
     c.texturePack = false; c.texturePackDir = "D:/packs"; c.language = 6; c.pauseOnFocusLoss = true;
     c.fullyNative = true; c.emulationSpeed = 250; c.fastForwardSpeed = 1000; c.volume = 0; c.dumpTextures = true;
-    c.settingsVersion = 5; c.checkUpdates = false; c.gameCovers = false; c.consoleList = false; c.rumble = false; c.rumbleStrength = 40; c.remoteSpeaker = false;
+    c.settingsVersion = 9; c.checkUpdates = false; c.gameCovers = false; c.consoleList = false; c.rumble = false; c.rumbleStrength = 40; c.remoteSpeaker = false;
     c.wiimoteScan = true; c.dsuEnabled = true; c.dsuServers = "10.0.0.2:26760;10.0.0.3:26761";
     const int pads[4] = { 1, 5, 6, 7 }, remotes[4] = { 2, 3, 4, 0 };
     for (int i = 0; i < 4; i++)
@@ -794,17 +794,17 @@ static void UnpinnedRules(const fs::path& tmp)
     // a '#' line is a comment in every section, also when it holds '=' ([Options] keeps any key)
     CHECK(Parsed("[Options]\n# GALE01.x = on\n").gameOptions.empty());
     // settings_version 4 (hybrid is the default): a file from before it that holds hybrid stays
-    // hybrid and is brought to version 4
+    // hybrid and is brought to the current version (5)
     {
         fs::path dir = tmp / "Version2";
         fs::create_directories(dir);
         std::ofstream(dir / "config.ini") << "[Video]\nshader_mode = hybrid\n[System]\nsettings_version = 2\n";
         g_config = Config{};
         Config_Switch((dir / "config.ini").string());
-        CHECK(g_config.shaderMode == 2 && g_config.settingsVersion == 4);
+        CHECK(g_config.shaderMode == 2 && g_config.settingsVersion == 5);
         std::ifstream f(dir / "config.ini");
         std::string text((std::istreambuf_iterator<char>(f)), {});
-        CHECK(text.find("settings_version = 4") != std::string::npos);
+        CHECK(text.find("settings_version = 5") != std::string::npos);
     }
     // the other modes were always a choice: skip and exclusive ubershaders stay, at any old version
     for (int version : { 0, 2, 3 })
@@ -816,7 +816,7 @@ static void UnpinnedRules(const fs::path& tmp)
                                               << "\n[System]\nsettings_version = " << version << "\n";
             g_config = Config{};
             Config_Switch((dir / "config.ini").string());
-            CHECK(g_config.shaderMode == (std::string(mode) == "skip" ? 1 : 3) && g_config.settingsVersion == 4);
+            CHECK(g_config.shaderMode == (std::string(mode) == "skip" ? 1 : 3) && g_config.settingsVersion == 5);
         }
     // a fresh start (no file) is hybrid at the current version, and the file written says so
     {
@@ -824,11 +824,52 @@ static void UnpinnedRules(const fs::path& tmp)
         fs::create_directories(dir);
         g_config = Config{};
         Config_Switch((dir / "config.ini").string());
-        CHECK(g_config.shaderMode == 2 && g_config.settingsVersion == 4);
+        CHECK(g_config.shaderMode == 2 && g_config.settingsVersion == 5);
         std::ifstream f(dir / "config.ini");
         std::string text((std::istreambuf_iterator<char>(f)), {});
         CHECK(text.find("shader_mode = hybrid") != std::string::npos);
-        CHECK(text.find("settings_version = 4") != std::string::npos);
+        CHECK(text.find("settings_version = 5") != std::string::npos);
+    }
+    // settings_version 5 (the graphics card is the original Xbox's default renderer): a hub file
+    // from before it that holds the old default, software, moves to the graphics card once; software
+    // chosen again after the move stays; a game's own file is never moved
+    int xboxRun = 0;
+    for (const char* oldVersion : { "", "[System]\nsettings_version = 2\n", "[System]\nsettings_version = 4\n" })
+    {
+        fs::path dir = tmp / ("XboxRenderer" + std::to_string(xboxRun++)), game = dir / "games" / "G";
+        fs::create_directories(game);
+        std::ofstream(dir / "config.ini") << "[xbox]\nrenderer = software\n" << oldVersion;
+        g_config = Config{};
+        Config_Switch((dir / "config.ini").string());
+        CHECK(Config_Family(g_config, "xbox.renderer") == "gpu" && g_config.settingsVersion == 5);
+        {
+            std::ifstream f(dir / "config.ini");
+            std::string text((std::istreambuf_iterator<char>(f)), {});
+            CHECK(text.find("renderer = gpu") != std::string::npos && text.find("settings_version = 5") != std::string::npos);
+        }
+        // software chosen again after the move: it stays (the file is version 5 now)
+        CHECK(Config_SetFamily("xbox.renderer", "software"));
+        CHECK(Config_Save());
+        g_config = Config{};
+        Config_Switch((game / "x.ini").string());   // (switch away and back: loads the file again)
+        Config_Switch((dir / "config.ini").string());
+        CHECK(Config_Family(g_config, "xbox.renderer") == "software");
+        // a game's own settings file asking for software keeps it, below it the hub's graphics card
+        std::ofstream(game / "config.ini") << "; game settings: only what differs from the global settings\n[xbox]\nrenderer = software\n";
+        CHECK(Config_SetFamily("xbox.renderer", "gpu"));
+        CHECK(Config_Save());
+        Config_UseLayered((dir / "config.ini").string(), (game / "config.ini").string());
+        CHECK(Config_Family(g_config, "xbox.renderer") == "software" && Config_Family(Config_Global(), "xbox.renderer") == "gpu");
+        Config_Switch((dir / "config.ini").string());
+    }
+    // a version 5 file that holds software keeps it
+    {
+        fs::path dir = tmp / "XboxRendererKept";
+        fs::create_directories(dir);
+        std::ofstream(dir / "config.ini") << "[xbox]\nrenderer = software\n[System]\nsettings_version = 5\n";
+        g_config = Config{};
+        Config_Switch((dir / "config.ini").string());
+        CHECK(Config_Family(g_config, "xbox.renderer") == "software" && g_config.settingsVersion == 5);
     }
     // layered settings
     {
@@ -902,7 +943,7 @@ static void GoldenDefaults()
         "logitech_mic3_volume = 0\n" "emulate_logitech_mic4 = false\n" "logitech_mic4_muted = false\n"
         "logitech_mic4_volume = 0\n" "usb_passthrough_devices =\n"
         "usb_passthrough_disguise_playstation = true\n" "volume = 100\n" "dump_textures = false\n"
-        "check_updates = true\n" "game_covers = true\n" "console_list = true\n" "settings_version = 4\n" "[Input]\n"
+        "check_updates = true\n" "game_covers = true\n" "console_list = true\n" "settings_version = 5\n" "[Input]\n"
         "rumble = true\n" "rumble_strength = 100\n" "remote_speaker = true\n" "wiimote_scan = false\n" "dsu_enabled = false\n"
         "dsu_servers = 127.0.0.1:26760\n" "controller1 = auto\n" "controller2 = auto\n"
         "controller3 = auto\n" "controller4 = auto\n" "wiimote1 = auto\n" "wiimote2 = auto\n"
@@ -926,7 +967,7 @@ static void GoldenDefaults()
     if (AppInfo::kHasXbox360)
         want += "[x360]\n" "graphics_api = auto\n" "anisotropy = 3\n" "antialiasing = none\n" "readback_resolve = none\n"
                 "language = 1\n";
-    if (AppInfo::kHasXbox) want += "[xbox]\n" "renderer = software\n" "texture_filter = nearest\n" "widescreen = false\n" "raster_threads = 0\n" "hrtf = true\n";
+    if (AppInfo::kHasXbox) want += "[xbox]\n" "renderer = gpu\n" "texture_filter = nearest\n" "widescreen = false\n" "raster_threads = 0\n" "hrtf = true\n";
     if (AppInfo::kHasGameBoy) want += "[gb]\n" "colours = grey\n" "screen_colours = true\n" "model = auto\n" "compiled = true\n";
     if (AppInfo::kHasPlayStation) want += "[ps1]\n" "region = auto\n" "compiled = true\n";
     std::string got = SettingsLines(Config_Text(Config{}));
@@ -1033,14 +1074,14 @@ static void FamilyRowsCases(const fs::path& tmp)
         Config_Switch((hub / "config.ini").string());
     }
     // a config.ini from before batch 8 (no [x360] / [xbox]): every row at its default, the version
-    // unchanged (no migration needed: the sections are new)
+    // brought to the current one (nothing to move: the sections are new)
     {
         fs::path hub = tmp / "FamilyOld";
         fs::create_directories(hub);
         std::ofstream(hub / "config.ini") << "[Video]\nxbox_scale = 2\n[System]\nsettings_version = 4\n";
         g_config = Config{};
         Config_Switch((hub / "config.ini").string());
-        CHECK(g_config.xboxScale == 2 && g_config.settingsVersion == 4 && g_config.familySettings.empty());
+        CHECK(g_config.xboxScale == 2 && g_config.settingsVersion == 5 && g_config.familySettings.empty());
         CHECK(Config_Family(g_config, "x360.anisotropy") == "3" && Config_Family(g_config, "xbox.hrtf") == "1");
         g_config = Config{};
     }
@@ -1189,7 +1230,7 @@ static void ByLine(const fs::path& tmp)
     const std::string ini = (hub / "config.ini").string(), gi = (game / "config.ini").string(), ci = (hub / "consoles" / "wii.ini").string();
     const std::string mark = "; game settings: only what differs from the global settings\n";
     const std::string V = "[Video]", scale = "internal_scale";
-    std::ofstream(ini, std::ios::binary) << "[Video]\ninternal_scale = 2\n[System]\nsettings_version = 4\n";
+    std::ofstream(ini, std::ios::binary) << "[Video]\ninternal_scale = 2\n[System]\nsettings_version = 5\n";
     std::ofstream(gi, std::ios::binary) << mark << "[Video]\nanisotropy = 8\n";
     Config_Switch(ini);
     CHECK(Config_Line(g_config, V, scale) == "2" && Config_Line(g_config, V, "no_such").empty() && Config_Line(g_config, "[video]", "VSync") == "false");
@@ -1311,7 +1352,7 @@ static void NothingToRead(const fs::path& tmp)
     Config_Load(ini);
     CHECK(text(ini).empty() && g_config.volume == Config{}.volume);
     // it is full again by the time something is changed: what it holds stays, with the change
-    put(ini, "[System]\nsettings_version = 4\nvolume = 30\n[Video]\nvsync = true\n");
+    put(ini, "[System]\nsettings_version = 5\nvolume = 30\n[Video]\nvsync = true\n");
     g_config.fullscreen = true;
     CHECK(Config_Save() && g_config.volume == 30 && g_config.vsync && g_config.fullscreen);
     CHECK(text(ini).find("volume = 30") != std::string::npos && text(ini).find("fullscreen = true") != std::string::npos);
@@ -1343,7 +1384,7 @@ static void NothingToRead(const fs::path& tmp)
     put(ini, "");
     Config_UseLayered(ini, gi, ci);
     CHECK(text(ini).empty() && g_config.anisotropy == 8);
-    put(ini, "[System]\nsettings_version = 4\ncheck_updates = true\nvolume = 35\n");
+    put(ini, "[System]\nsettings_version = 5\ncheck_updates = true\nvolume = 35\n");
     Config_ChangeGlobal([](Config& c) { c.gameCovers = true; });
     CHECK(text(ini).find("volume = 35") != std::string::npos && text(ini).find("game_covers = true") != std::string::npos &&
           text(ini).find("check_updates = true") != std::string::npos);
@@ -1550,19 +1591,19 @@ int main()
         fs::create_directories(game);
         std::ofstream(hub / "config.ini") << "[Video]\nshader_mode = specialized\nvsync = true\n" << oldVersion;
         Config_Switch((hub / "config.ini").string());
-        CHECK(g_config.shaderMode == 2 && g_config.vsync && g_config.settingsVersion == 4);
+        CHECK(g_config.shaderMode == 2 && g_config.vsync && g_config.settingsVersion == 5);
         std::ifstream f(hub / "config.ini");
         std::string text((std::istreambuf_iterator<char>(f)), {});
         f.close();
         CHECK(text.find("shader_mode = hybrid") != std::string::npos);
-        CHECK(text.find("settings_version = 4") != std::string::npos);
+        CHECK(text.find("settings_version = 5") != std::string::npos);
         // specialized chosen again after the change: it stays
         g_config.shaderMode = 0;
         CHECK(Config_Save());
         g_config = Config{};
         Config_Switch((game / "x.ini").string());   // (switch away and back: loads the file again)
         Config_Switch((hub / "config.ini").string());
-        CHECK(g_config.shaderMode == 0 && g_config.settingsVersion == 4);
+        CHECK(g_config.shaderMode == 0 && g_config.settingsVersion == 5);
         g_config.shaderMode = 2;
         CHECK(Config_Save());
         // a game's own settings file asking for specialized keeps it
@@ -1577,7 +1618,7 @@ int main()
         fs::path hub = tmp / "ChangeGlobal", game = hub / "games" / "G";
         fs::create_directories(game);
         fs::create_directories(hub / "data");
-        std::ofstream(hub / "config.ini") << "[Video]\nframe_rate = 60\n[System]\nsettings_version = 4\n[Paths]\ndata = data\n";
+        std::ofstream(hub / "config.ini") << "[Video]\nframe_rate = 60\n[System]\nsettings_version = 5\n[Paths]\ndata = data\n";
         std::ofstream(game / "config.ini") << "; game settings: only what differs from the global settings\n[Video]\nvsync = true\n"
                                               "[System]\ngame_covers = false\n";
         Config_UseLayered((hub / "config.ini").string(), (game / "config.ini").string());
@@ -1599,7 +1640,7 @@ int main()
         // that holds another value than the global one: the new value counts for everybody
         for (const bool global : { true, false })
         {
-            std::ofstream(hub / "config.ini", std::ios::trunc) << "[System]\nsettings_version = 4\ngame_covers = " << (global ? "true\n" : "false\n");
+            std::ofstream(hub / "config.ini", std::ios::trunc) << "[System]\nsettings_version = 5\ngame_covers = " << (global ? "true\n" : "false\n");
             std::ofstream(game / "config.ini", std::ios::trunc) << "; game settings: only what differs from the global settings\n[System]\n"
                                                                    "game_covers = " << (global ? "false\n" : "true\n");
             Config_Switch((hub / "other.ini").string());

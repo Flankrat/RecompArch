@@ -971,6 +971,16 @@ void Config_ChangeGlobal(const std::function<void(Config&)>& change)
     Config_Save();   // (the game's file: a line of its own about this goes)
 }
 
+// settings version 5 (Config_Load): an [xbox] renderer row holding software, the old default, moves
+// to the new default, the graphics card; true when it moved
+static bool MoveXboxRendererToDefault(Config& c)
+{
+    const auto it = c.familySettings.find("xbox.renderer");
+    if (it == c.familySettings.end() || it->second != "software") return false;
+    it->second = "gpu";
+    return true;
+}
+
 void Config_Load(const std::string& path)
 {
     s_settingsFile = path;
@@ -1013,7 +1023,20 @@ void Config_Load(const std::string& path)
             g_config.shaderMode = 2;
             LOG_INFO("settings: shader mode moved from specialized to the new default, hybrid");
         }
-        g_config.settingsVersion = 4;
+        g_config.settingsVersion = 4;   // (saved by the version 5 step below, which always follows)
+    }
+
+    if (g_config.settingsVersion < 5)
+    {
+        // version 5: original Xbox games draw on the graphics card by default (it was the software
+        // renderer). The hub writes every [xbox] row into the file, so a file cannot tell "never
+        // chosen" from "chose software", the same as version 4's move: software in a file from
+        // before version 5 is taken as the old default and moves to the graphics card once (the
+        // software renderer still takes over by itself where the graphics card can't be used).
+        // Software chosen again later is kept. A game's own settings file is not moved.
+        if (!gameOnly && MoveXboxRendererToDefault(g_config))
+            LOG_INFO("settings: original Xbox renderer moved from software to the new default, the graphics card");
+        g_config.settingsVersion = 5;
         if (!gameOnly) Config_Save();
     }
 
@@ -1289,7 +1312,8 @@ ConsoleSettings SettingsOfConsole(const std::string& hubFile, const std::string&
         s.below.settingsVersion = 0;
         ParseInto(text, s.below, hubFile);
         if (s.below.settingsVersion < 4 && s.below.shaderMode == 0) s.below.shaderMode = 2;   // (as Config_Load does)
-        s.below.settingsVersion = std::max(s.below.settingsVersion, 4);
+        if (s.below.settingsVersion < 5) MoveXboxRendererToDefault(s.below);                  // (the same)
+        s.below.settingsVersion = std::max(s.below.settingsVersion, 5);
     }
     if (s_layered && s_editConsole && s_settingsFile == consoleFile)
     {
