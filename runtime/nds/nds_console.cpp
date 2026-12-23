@@ -6,10 +6,14 @@
 #include "Args.h"
 #include "NDS.h"
 #include "NDSCart.h"
+#include "NDSCart/CartRetail.h"
 #include "RTC.h"
 
 #include <algorithm>
+#include <cstddef>
+#include <cstdlib>
 #include <cstring>
+#include <new>
 
 namespace
 {
@@ -53,6 +57,22 @@ const char* WhyNot(const std::vector<uint8_t>& rom)
     return LooksEncrypted(rom) ? "This game file looks encrypted and can't be used." : nullptr;
 }
 
+// melonDS's console reads some of its own fields before anything has set them (GPU::SyncAllVRAMCaptures
+// while it is being built, NDS::Reset, Mic::Reset). In memory another console has used that is a crash now
+// and then, and a different result otherwise. Here it always starts from zeros.
+struct Hardware final : melonDS::NDS
+{
+    using melonDS::NDS::NDS;
+    static void* operator new(size_t size)
+    {
+        void* p = std::calloc(1, size);
+        if (!p) throw std::bad_alloc();
+        return p;
+    }
+    static void operator delete(void* p) { std::free(p); }
+};
+static_assert(alignof(Hardware) <= alignof(std::max_align_t));
+
 class Console final : public NdsConsole, private NdsPlatformEvents
 {
 public:
@@ -67,7 +87,7 @@ public:
         std::memcpy(user.Nickname, kName, sizeof(kName) - sizeof(kName[0]));
         user.NameLength = std::size(kName) - 1;
         user.UpdateChecksum();
-        m_nds = std::make_unique<melonDS::NDS>(std::move(args), static_cast<NdsPlatformEvents*>(this));
+        m_nds.reset(new Hardware(std::move(args), static_cast<NdsPlatformEvents*>(this)));
 
         melonDS::NDSCart::NDSCartArgs cart;
         if (!save.empty())
@@ -95,6 +115,13 @@ public:
         if (in.touching) m_nds->TouchScreen((melonDS::u16)std::clamp(in.touchX, 0, kWidth - 1), (melonDS::u16)std::clamp(in.touchY, 0, kScreenHeight - 1));
         else m_nds->ReleaseScreen();
         m_nds->RunFrame();
+        if (NdsSaveChip* chip = Chip(); chip && chip->WantsRestart())
+        {
+            // the save there is belongs to another kind of memory than its size says: the game has read it wrongly
+            chip->Restarted();
+            Reset();
+            return;
+        }
         void *upper = nullptr, *lower = nullptr;
         if (m_nds->GPU.GetFramebuffers(&upper, &lower) && upper && lower)
         {
@@ -121,18 +148,18 @@ public:
         PowerOn();
     }
 
-    // Is this save kept whole? (A program without save memory leaves it alone altogether)
-    bool Holds(const std::vector<uint8_t>& save) const
-    {
-        const size_t size = m_nds->GetNDSSaveLength();
-        return save.empty() || !size || size == save.size();
-    }
+    bool HasSaveMemory() const { return Chip() != nullptr; }
     const char* Stopped() const override { return m_stopped; }
     uint64_t SaveMark() const override { return m_saveMark; }
     std::vector<uint8_t> Save() const override
     {
-        const melonDS::u8* data = m_nds->GetNDSSave();
-        return data ? std::vector<uint8_t>(data, data + m_nds->GetNDSSaveLength()) : std::vector<uint8_t>();
+        const NdsSaveChip* chip = Chip();
+        return chip ? chip->File() : std::vector<uint8_t>();
+    }
+    bool SaveKnown() const override
+    {
+        const NdsSaveChip* chip = Chip();
+        return !chip || !chip->Written() || chip->Sure();
     }
 
     uint32_t MemoryWord(uint32_t address) const override
@@ -155,6 +182,11 @@ public:
     }
 
 private:
+    NdsSaveChip* Chip() const
+    {
+        auto* cart = dynamic_cast<melonDS::NDSCart::CartRetail*>(m_nds->NDSCartSlot.GetCart());
+        return cart ? &cart->Chip : nullptr;
+    }
     void PowerOn()
     {
         m_nds->RTC.SetDateTime(m_clock.year, m_clock.month, m_clock.day, m_clock.hour, m_clock.minute, m_clock.second);
@@ -187,9 +219,10 @@ std::unique_ptr<NdsConsole> NdsConsole::Open(const std::vector<uint8_t>& rom, co
         error = "This game file is damaged, or it isn't a Nintendo DS game.";
         return nullptr;
     }
-    if (!console->Holds(save))
+    // (a program without save memory leaves the file alone altogether)
+    if (!save.empty() && console->HasSaveMemory() && !NdsSaveChip::KnownSize(save.size()))
     {
-        error = "The game's save has a size no Nintendo DS cartridge has. It was left as it is, and the game wasn't started.";
+        error = "The game's save has a size RecompArch can't use (" + std::to_string(save.size()) + " bytes). It was left as it is, and the game wasn't started.";
         return nullptr;
     }
     return console;

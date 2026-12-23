@@ -50,7 +50,10 @@ public:
     virtual const char* Stopped() const = 0;           // why the console switched itself off, or nullptr
 
     virtual uint64_t SaveMark() const = 0;             // changes whenever the game writes its save
-    virtual std::vector<uint8_t> Save() const = 0;     // empty: the game has none
+    // Empty: the game has none. How a cartridge's save memory works shows only while the game uses it
+    // (nds_save.h): as long as SaveKnown() is false, what Save() gives mustn't be written to a file.
+    virtual std::vector<uint8_t> Save() const = 0;
+    virtual bool SaveKnown() const = 0;
 
     // For tests: a word of main memory, and one number for all of main memory
     virtual uint32_t MemoryWord(uint32_t address) const = 0;

@@ -43,24 +43,40 @@ std::string ToUtf8(const fs::path& p)
     const std::u8string u = p.u8string();
     return { u.begin(), u.end() };
 }
-std::vector<uint8_t> ReadFile(const fs::path& p)
+// False: it can't be read whole (a folder of that name, a bad disk). Never throws
+bool ReadFile(const fs::path& p, std::vector<uint8_t>& data)
 {
+    std::error_code ec;
+    if (!fs::is_regular_file(p, ec)) return false;
+    const auto size = fs::file_size(p, ec);
+    if (ec || size > (1u << 30)) return false;
+    data.resize((size_t)size);
     std::ifstream f(p, std::ios::binary);
-    return { std::istreambuf_iterator<char>(f), std::istreambuf_iterator<char>() };
+    f.read((char*)data.data(), (std::streamsize)size);   // (read() turns an error of the system into f.bad())
+    return f.good() && (uint64_t)f.gcount() == size;
 }
-// Written beside it first, so a crash or a full disk never leaves half a save
-bool WriteFile(const fs::path& p, const std::vector<uint8_t>& data)
+// Written beside it first, so a crash or a full disk never leaves half a save. A link stays one: the
+// file it leads to is replaced
+bool WriteFile(fs::path p, const std::vector<uint8_t>& data)
 {
+    std::error_code ec;
+    if (fs::is_symlink(p, ec))
+    {
+        p = fs::canonical(p, ec);
+        if (ec) return false;
+    }
     fs::path tmp = p;
     tmp += ".new";
+    bool written;
     {
         std::ofstream f(tmp, std::ios::binary | std::ios::trunc);
         f.write((const char*)data.data(), (std::streamsize)data.size());
-        if (!f.flush()) return false;
+        written = (bool)f.flush();
     }
-    std::error_code ec;
-    fs::rename(tmp, p, ec);   // (replaces the old one)
-    return !ec;
+    if (written) fs::rename(tmp, p, ec);   // (replaces the old one)
+    if (written && !ec) return true;
+    fs::remove(tmp, ec);                   // (half a file would only take the last free space)
+    return false;
 }
 
 NdsConsole::Clock Now()
@@ -106,11 +122,12 @@ struct Game
     const RaHost* host = nullptr;
     std::unique_ptr<NdsConsole> console;
     fs::path saveFile;
+    std::vector<uint8_t> firstSave;   // what was in it at the start, until KeepFirst() has seen to it
 
     std::mutex lock;   // the console: held while a picture is made
     std::condition_variable wake;
     std::atomic<bool> paused{ false }, stopping{ false }, resetWanted{ false }, running{ false };
-    bool finished = false, saveFailed = false, stoppedSaid = false;
+    bool finished = false, saveFailed = false, saveUnknown = false, stoppedSaid = false;
     uint64_t savedMark = 0, seenMark = 0, stopAfter = 0;
     uint32_t quiet = 0;
     bool fast = false;
@@ -124,15 +141,34 @@ struct Game
         if (host->notice) host->notice(host, RA_NOTICE_WARNING, "Nintendo DS", text.c_str());
     }
 
+    // The save as it was before RecompArch first wrote to it, once: it may come from elsewhere
+    bool KeepFirst()
+    {
+        if (firstSave.empty()) return true;
+        fs::path copy = saveFile;
+        copy += ".first";
+        std::error_code ec;
+        if (!fs::exists(copy, ec) && (ec || !WriteFile(copy, firstSave))) return false;
+        firstSave.clear();
+        return true;
+    }
     void WriteSave()
     {
         const std::vector<uint8_t> data = console->Save();
         const uint64_t mark = console->SaveMark();
         if (data.empty() || saveFile.empty()) return;
-        if (WriteFile(saveFile, data))
+        if (!console->SaveKnown())
         {
+            if (!saveUnknown) Log(RA_LOG_WARN, "how this game's save memory works isn't clear yet: nothing is written to " + ToUtf8(saveFile));
+            if (!saveUnknown) Notice("RecompArch can't tell yet how this game saves. Until it can, what you save is lost when you close the game. An older save stays as it is.");
+            saveUnknown = true;
+            return;
+        }
+        if (KeepFirst() && WriteFile(saveFile, data))
+        {
+            if (saveUnknown) Notice("The game's save is recognised now and has been written.");
             savedMark = mark;
-            saveFailed = false;
+            saveFailed = saveUnknown = false;
             return;
         }
         if (!saveFailed)   // (said once, tried again with the next change and at the end)
@@ -147,7 +183,7 @@ struct Game
         const uint64_t mark = console->SaveMark();
         quiet = mark == seenMark ? quiet + 1 : 0;
         seenMark = mark;
-        if (mark != savedMark && quiet == kSaveQuietPictures) WriteSave();
+        if (mark != savedMark && (quiet == kSaveQuietPictures || (saveUnknown && quiet > kSaveQuietPictures && console->SaveKnown()))) WriteSave();
     }
     void Finish()   // (with the lock)
     {
@@ -269,8 +305,8 @@ RaGame* Open(const RaHost* host, const RaGameInfo* info, char* err, size_t errSi
         return nullptr;
     };
     const fs::path file = info->disc_image && *info->disc_image ? FromUtf8(info->disc_image) : FromUtf8(info->install_dir) / kGameFile;
-    const std::vector<uint8_t> rom = ReadFile(file);
-    if (rom.empty()) return fail("The game file can't be read: " + ToUtf8(file));
+    std::vector<uint8_t> rom;
+    if (!ReadFile(file, rom) || rom.empty()) return fail("The game file can't be read: " + ToUtf8(file));
 
     auto g = std::make_unique<Game>();
     g->host = host;
@@ -287,9 +323,10 @@ RaGame* Open(const RaHost* host, const RaGameInfo* info, char* err, size_t errSi
     if (ec) return fail("The game's save can't be looked for: " + ToUtf8(g->saveFile) + " (" + ec.message() + ")");
     if (saved)
     {
-        save = ReadFile(g->saveFile);
         // (an unreadable save would be replaced by an empty one the first time the game saves)
-        if (save.empty()) return fail("The game's save can't be read: " + ToUtf8(g->saveFile));
+        if (!ReadFile(g->saveFile, save)) return fail("The game's save can't be read: " + ToUtf8(g->saveFile));
+        if (save.empty()) return fail("The game's save is empty (0 bytes). To start without a save, remove this file: " + ToUtf8(g->saveFile));
+        g->firstSave = save;
     }
     s_logHost = host;
     NdsPlatform_SetLog(HardwareLog);

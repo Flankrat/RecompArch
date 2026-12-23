@@ -15,11 +15,13 @@
     You should have received a copy of the GNU General Public License along
     with melonDS. If not, see http://www.gnu.org/licenses/.
 */
+// Modified for RecompArch (Dec 2026): RecompArch's own save chip (nds_save.h) in place of the one below.
 
 #ifndef NDSCART_CARTRETAIL_H
 #define NDSCART_CARTRETAIL_H
 
 #include "CartCommon.h"
+#include "../../nds_save.h"
 
 namespace melonDS::NDSCart
 {
@@ -60,6 +62,8 @@ public:
     void SPISelect() override;
     void SPIRelease() override;
     u8 SPITransmitReceive(u8 val) override;
+
+    NdsSaveChip Chip;   // RecompArch: finds out what it is from the game's commands. SRAM below isn't used
 
     u8* GetSaveMemory() override { return SRAM.get(); }
     const u8* GetSaveMemory() const override { return SRAM.get(); }

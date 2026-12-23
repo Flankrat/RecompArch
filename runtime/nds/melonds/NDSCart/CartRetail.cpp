@@ -15,6 +15,7 @@
     You should have received a copy of the GNU General Public License along
     with melonDS. If not, see http://www.gnu.org/licenses/.
 */
+// Modified for RecompArch (Dec 2026): RecompArch's own save chip (nds_save.h) in place of the one below.
 
 #include "CartRetail.h"
 #include "../NDS.h"
@@ -38,7 +39,8 @@ CartRetail::CartRetail(const u8* rom, u32 len, u32 chipid, bool badDSiDump, ROML
 }
 
 CartRetail::CartRetail(std::unique_ptr<u8[]>&& rom, u32 len, u32 chipid, bool badDSiDump, ROMListEntry romparams, std::unique_ptr<u8[]>&& sram, u32 sramlen, void* userdata, melonDS::NDSCart::CartType type) :
-    CartCommon(std::move(rom), len, chipid, badDSiDump, romparams, type, userdata)
+    CartCommon(std::move(rom), len, chipid, badDSiDump, romparams, type, userdata),
+    Chip(std::vector<u8>(sram.get(), sram.get() + (sram ? sramlen : 0)))
 {
     LenientAddressing = false;
 
@@ -154,11 +156,16 @@ void CartRetail::SetSaveMemory(const u8* savedata, u32 savelen)
 
 void CartRetail::SPISelect()
 {
+    return Chip.Select();
+
     SRAMPos = 0;
 }
 
 void CartRetail::SPIRelease()
 {
+    if (Chip.Release()) Platform::WriteNDSSave(nullptr, 0, 0, 0, UserData);
+    return;
+
     if ((SRAMStatus & (1<<1)) && (SRAMSaveLen > 0))
     {
         Platform::WriteNDSSave(SRAM.get(), SRAMLength,
@@ -174,6 +181,8 @@ void CartRetail::SPIRelease()
 
 u8 CartRetail::SPITransmitReceive(u8 val)
 {
+    return Chip.Transfer(val);
+
     if (SRAMType == 0) return 0;
 
     u8 ret = 0xFF;

@@ -15,7 +15,7 @@
     You should have received a copy of the GNU General Public License along
     with melonDS. If not, see http://www.gnu.org/licenses/.
 */
-// Modified for RecompArch (Dec 2026): the DSi and encryption parts are left out.
+// Modified for RecompArch (Dec 2026): the DSi parts and the "SNES Gaussian" sound option are left out.
 
 #include <stdio.h>
 #include <string.h>

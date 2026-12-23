@@ -743,7 +743,7 @@ if(WIN32 OR LINUX)
     # recomparch_nds_test: the Nintendo DS (runtime/nds, cmake/nds.cmake) with small programs written
     # for it: answers, pictures, sound, saves, damaged files, the family on a made-up host (tools/nds_test)
     include(cmake/nds.cmake)
-    add_executable(recomparch_nds_test tools/nds_test/main.cpp)
+    add_executable(recomparch_nds_test tools/nds_test/main.cpp tools/nds_test/save_test.cpp)
     target_link_libraries(recomparch_nds_test PRIVATE recomp_nds)
     if(MSVC_FRONTEND)
         target_compile_options(recomparch_nds_test PRIVATE /EHsc /utf-8 /std:c++latest)
