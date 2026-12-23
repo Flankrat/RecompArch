@@ -329,6 +329,8 @@ jobs:
 
       - name: recomparch_v30mz_test
         run: out/recomparch_v30mz_test
+      - name: recomparch_ws_machine_test
+        run: out/recomparch_ws_machine_test
 
       - name: recomparch_sega_test
         run: out/recomparch_sega_test
