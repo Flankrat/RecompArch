@@ -603,8 +603,8 @@ void BiosCall(uint32_t frame)
     switch (service)
     {
     case kSvcFault: // R4: the stack as the processor left it: PC, SR
-        std::snprintf(text, sizeof text, "the program hit an instruction or address it can't use at 0x%08X (SR 0x%03X) and stopped", Get(r4, 4),
-                      Get(r4 + 4, 4));
+        std::snprintf(text, sizeof text, "the program hit an instruction or address it can't use at 0x%08X (SR 0x%03X, stack 0x%08X) and stopped", Get(r4, 4),
+                      Get(r4 + 4, 4), r4); // the stack too: PC and SR read as 0 where it lies outside work RAM
         g_host.log(true, text);
         break;
     case kSvcPriorities: // 32 longs: SR for the source, mask to add
