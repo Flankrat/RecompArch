@@ -564,7 +564,7 @@ static void GoldenDefaults()
     if (AppInfo::kHasXbox360)
         want += "[x360]\n" "graphics_api = auto\n" "anisotropy = 3\n" "antialiasing = none\n" "readback_resolve = none\n"
                 "language = 1\n";
-    if (AppInfo::kHasXbox) want += "[xbox]\n" "texture_filter = nearest\n" "widescreen = false\n" "raster_threads = 0\n" "hrtf = true\n";
+    if (AppInfo::kHasXbox) want += "[xbox]\n" "renderer = software\n" "texture_filter = nearest\n" "widescreen = false\n" "raster_threads = 0\n" "hrtf = true\n";
     if (AppInfo::kHasGameBoy) want += "[gb]\n" "colours = grey\n" "screen_colours = true\n" "model = auto\n" "compiled = true\n";
     if (AppInfo::kHasPlayStation) want += "[ps1]\n" "region = auto\n" "compiled = true\n";
     std::string got = SettingsLines(Config_Text(Config{}));

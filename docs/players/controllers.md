@@ -23,7 +23,7 @@ You can save a layout as a **profile** there and choose it in a game's settings.
 |---|---|
 | F11 or Alt+Enter | Fullscreen on and off |
 | F10 | Pause and go on |
-| F9 | Screenshot (GameCube and Wii games) |
+| F9 | Screenshot |
 | Tab | Fast forward on and off (GameCube and Wii games) |
 
 Change them in **Options > Hotkey Settings...**. If the keyboard does nothing in the game, click the

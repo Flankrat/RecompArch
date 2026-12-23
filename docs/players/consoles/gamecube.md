@@ -12,7 +12,7 @@
 adapter. See [Controllers](../controllers.md).
 
 **Saves.** RecompArch gives each game its own memory card and
-[backs it up](../saves.md#automatic-backups-gamecube-and-wii). You can
+[backs it up](../saves.md#automatic-backups). You can
 [exchange saves with Dolphin](../saves.md#move-saves-from-or-to-dolphin-gamecube-and-wii).
 
 **Good to know**
