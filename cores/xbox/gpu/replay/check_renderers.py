@@ -85,7 +85,8 @@ def main():
         r, far = play('far', copies, '--fixes')
         check(far is not None and far[2] == soft[2], 'software: 2D copies from and to impossible addresses are left out (exit %d)' % r.returncode)
         # the setting on software: none of what came with the graphics-card renderer (patches 0022 to 0029)
-        r, off = play('off', plain)
+        r, off = play('off', plain, '--word', '80CBBCB0')
+        check('word at 80CBBCB0: 0\n' in r.stdout, 'software, as the setting leaves it: no 2D copy is made')   # (a pixel of the copy)
         check(off is not None and [pixel(off, x, 30) for x in OFF] == list(OFF.values()), 'software, as the setting leaves it: draws as it did before')
         r, gpu = play('gpu', plain, '--gpu', NV2A_VK_NO_MIPS='1')
         if r.returncode == 3:
