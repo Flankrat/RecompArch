@@ -142,7 +142,9 @@ def emit_code(read_byte, entries, prefix="v30", max_insns=400):
     for segment in sorted({s for s, _ in code.insns}):
         insns = {o: (i, i.size) for (s, o), i in code.insns.items() if s == segment}
         leaders = {o for s, o in code.leaders if s == segment}
-        for group in groups(insns, leaders, max_insns):
+        # a long piece may be cut between any two instructions (prefixes belong to theirs): the cut-off part
+        # starts a function of its own, and the part before it leaves with c->ip set to where it went on
+        for group in groups(insns, max_insns):
             first, end = group[0], group[-1] + insns[group[-1]][1]
             crc = zlib.crc32(b"".join(insns[o][0].data for o in group))
             labels = {o for o in group if o in leaders or o == first}

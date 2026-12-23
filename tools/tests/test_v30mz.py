@@ -98,9 +98,15 @@ class Emit(unittest.TestCase):
         self.assertRegex(self.emit([0x90, 0xC3], 5), r"\{0x20005u, 0x5u, t_2000_0005, 0x20005u, 2, 0x[0-9A-F]{8}u\}")
 
     def test_long_code_is_split(self):
-        text = self.emit(([0x90] * 8 + [0x75, 0xF6]) * 4 + [0xC3], max_insns=9)  # four loops
-        self.assertEqual(text.count("static void t_"), 4)
+        text = self.emit(([0x90] * 8 + [0x75, 0xF6]) * 4 + [0xC3], max_insns=9)  # four loops of nine, then RET
+        self.assertEqual(text.count("static void t_"), 5)
         self.assertIn("    c->ip = 0xAu;\n}", text)
+        # cut where nothing arrives (tools/cpu8/blocks.py): the rest is a function that can be entered at its start
+        text = self.emit([0x90] * 10 + [0xC3], max_insns=4)
+        self.assertEqual(text.count("static void t_"), 3)
+        self.assertIn("    c->ip = 0x4u;\n}", text)
+        self.assertIn("case 0x4u: goto L_4;", text)
+        self.assertRegex(text, r"\{0x20004u, 0x4u, t_2000_0004, ")
 
     def test_code_that_overlaps_itself(self):
         # jz 3 lands inside mov ax, 0C3C3h: both readings are written, each with its own bytes
