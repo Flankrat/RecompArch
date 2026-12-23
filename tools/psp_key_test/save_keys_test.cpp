@@ -107,7 +107,7 @@ void PspSaveKeysTests(int& fails)
         std::vector<std::string> missing; PspBytes direct;
         CHECK(PspSave_Decrypt(mode, file, key, hash, made, direct, missing) == PspSaveCrypt::Ok && direct == plain);
         // A damaged file with its hash: refused (PPSSPP's -8, data untouched)
-        std::vector<uint8_t> bad = file; bad[40] ^= 1;
+        std::vector<uint8_t> bad = file; if (bad.size() > 40) bad[40] ^= 1;   // (empty when the save above failed)
         CHECK(LoadLikePpsspp(mode, bad, key, hash, back) == -8);
         // PARAM.SFO's hashes, as Save calls UpdateHash: SAVEDATA_PARAMS zeros, the file padded to 16 by the caller
         std::vector<uint8_t> sfo(0x400, 0); for (size_t i = 0; i < sfo.size(); i++) sfo[i] = (uint8_t)(i * 13);
