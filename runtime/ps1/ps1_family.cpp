@@ -94,10 +94,31 @@ public:
     }
 
     uint64_t SaveMark() const override { return m_mark; }
-    std::vector<uint8_t> SaveRead() override { return m_card; }
+    // The host asks this right after Open to learn whether the game keeps a save, and reads the player's file only when the
+    // answer isn't empty. Before the game has written, the card in the console is a new, formatted one: that is what is
+    // handed over then, so the file is read and put in (an empty answer would leave the old save out and write over it).
+    std::vector<uint8_t> SaveRead() override
+    {
+        if (m_card.empty() && m_open)
+        {
+            std::vector<uint8_t> card(PS1_CARD_SIZE);
+            bool all = true;
+            for (uint32_t n = 0; all && n < PS1_CARD_SIZE / 128; n++) all = ps1_machine_card_sector(0, n, card.data() + n * 128, false) != 0;
+            if (all) m_card = std::move(card);
+        }
+        return m_card;
+    }
     void SaveWrite(const std::vector<uint8_t>& data) override
     {
-        if (data.size() != PS1_CARD_SIZE) return;
+        if (data.size() != PS1_CARD_SIZE)
+        {
+            // (not a memory card of this console: the game gets a new, empty card; say so, the host keeps a copy of the file)
+            char text[96];
+            std::snprintf(text, sizeof(text), "the save is %zu bytes, not a memory card's 131072: not used", data.size());
+            if (m_host && m_host->log) m_host->log(m_host, RA_LOG_WARN, "ps1", text);
+            if (m_host && m_host->notice) m_host->notice(m_host, RA_NOTICE_WARNING, "PlayStation", "The save file isn't a memory card, so the game starts with an empty one.");
+            return;
+        }
         m_card = data;
         m_mark++;
         if (m_open) ps1_machine_card_put(0, m_card.data());

@@ -236,6 +236,23 @@ void Family()
         if (e.is_regular_file() && e.file_size() == 0x20000) save = e.path();
     const std::vector<uint8_t> card = save.empty() ? std::vector<uint8_t>() : Read(save);
     Check(card.size() == 0x20000 && card[0] == 'M' && card[1] == 'C', "the memory card is kept as a file");
+    // the next start puts that file into the console before the game looks (it was once left out and written over)
+    {
+        s_hub.buttons = 0;
+        {
+            std::lock_guard g(s_hub.lock);
+            s_hub.log.clear();
+        }
+        Session s;
+        Check(s.Open(install), "opens again");
+        s.Start();
+        Check(WaitPictures(200), "pictures come the second time");
+        s.Stop();
+        std::lock_guard g(s_hub.lock);
+        Check(s_hub.log.find("save loaded") != std::string::npos, "the second start loads the first one's memory card");
+        const std::vector<uint8_t> again = Read(save);
+        Check(card.size() == 0x20000 && again.size() == 0x20000 && std::equal(card.begin(), card.begin() + 0x800, again.begin()), "and keeps its files");
+    }
     // files that aren't programs, or only the start of one: a sentence for the player, no crash
     for (const size_t cut : { (size_t)0, (size_t)100, (size_t)0x800, program.size() / 2 })
     {
