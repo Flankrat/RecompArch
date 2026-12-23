@@ -114,3 +114,20 @@ six beats, or nearly
 only faster 00000000
 pitch 2880
 mode 4
+network 00000000
+high 0
+no name 0
+why 2
+socket FFFFFFFF
+down 50
+none 11
+bad 9
+finished 00000000
+keyboard 00000000
+keyboards 20
+keys 0
+set 11
+letter 65097
+no such port 80010002
+lights 00000000
+keyboard ends 00000000
