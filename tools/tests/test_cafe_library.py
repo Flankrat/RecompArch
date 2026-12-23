@@ -5,6 +5,7 @@ runtime/cafe/cafe_program_file.h). Everything here is made up. Playing such a pr
   python -m unittest discover -s tools/tests -p test_cafe_library.py -v
 """
 import os
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -12,7 +13,9 @@ import unittest
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path[:0] = [os.path.dirname(HERE), HERE]
+sys.path.insert(1, os.path.join(os.path.dirname(HERE), 'library_cores'))
 import cafe_library                                     # noqa: E402
+import core_wiiu                                        # noqa: E402
 import make_rpx as m                                    # noqa: E402
 import rpx                                              # noqa: E402
 import test_cafe_game as game                           # noqa: E402
@@ -82,6 +85,29 @@ class LibraryTest(unittest.TestCase):
         self.assertEqual(cafe_library.code_folder(folder), folder)
 
     @unittest.skipUnless(game.CXX, 'no C++ compiler on PATH')
+    def test_the_hubs_step_with_the_build_kits_files_alone(self):
+        # (as on a player's PC: only the files the list names)
+        kit = os.path.join(self.here, "the player's kit")
+        for name in core_wiiu.CORE['files']:
+            os.makedirs(os.path.dirname(os.path.join(kit, name)), exist_ok=True)
+            shutil.copy(os.path.join(game.ROOT, name), os.path.join(kit, name))
+        rom, library = self.put('install/rom.bin', program()), os.path.join(self.here, "the game's code")
+        script = self.put('step.py', b'''import sys, types
+sys.path.insert(0, sys.argv[1] + '/tools/library_cores')
+import core_wiiu
+steps = []
+rom, out, work = sys.argv[2:]
+print(core_wiiu.CORE['build'](types.SimpleNamespace(rom=rom, out=out, work=work, missed=None, llvm=None, target=None, jobs=2, stamp='rom:core_wiiu:1',
+                                                    progress=lambda *step: steps.append(step))), steps[0][0], steps[-1])
+''')
+        done = subprocess.run([sys.executable, '-B', script, kit, rom, library, os.path.join(self.here, 'work')], capture_output=True, text=True,
+                              env={k: v for k, v in os.environ.items() if k != 'RECOMP_GAME'})
+        self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+        self.assertRegex(done.stdout.splitlines()[-1], r"^None 1 \(2, (\d+), \1, ", done.stdout + done.stderr)
+        with open(library, 'rb') as f:
+            self.assertIn(b'rom:core_wiiu:1\0', f.read())
+
+    @unittest.skipUnless(game.CXX, 'no C++ compiler on PATH')
     def test_the_same_in_cpp(self):
         source, tool = self.put('look.cpp', LOOK.replace('../../runtime', os.path.join(game.ROOT, 'runtime').replace('\\', '/')).encode()), os.path.join(self.here, 'look.exe')
         subprocess.run([*game.CXX, '-std=c++20', '-o', tool, source], check=True)
@@ -89,7 +115,8 @@ class LibraryTest(unittest.TestCase):
         self.put('game/code/app.xml', b'<?xml version="1.0"?>\n<app type="complex"><os_version type="hexBinary">0</os_version><title_id type="hexBinary" length="8">0005000F12345678</title_id></app>')
         self.put('game/Content/x', b'')
         self.put('game/meta/meta.xml', b'<menu><longname_ja type="string">No</longname_ja><longname_en type="string" length="512">Salt &amp;\nPepper</longname_en></menu>')
-        whole = '|code|Content|5000f12345678|Salt & Pepper'
+        # (Windows finds it by the name asked for)
+        whole = f"|code|{'content' if game.WINDOWS else 'Content'}|5000f12345678|Salt & Pepper"
         looked = [(file, '1|' + whole), (os.path.dirname(file), '0|' + whole), (os.path.join(self.here, 'game'), '0|' + whole),
                   (self.put('alone/library.rpl', program(False)), '0|a library of a program (.rpl), not the program itself (.rpx)|||0|'),
                   (self.put('alone/cut.rpx', program()[:0x40]), '0|a library of a program (.rpl), not the program itself (.rpx)|||0|'),

@@ -135,17 +135,24 @@ uint32 VPADRead(uint32 channel, Status* status, uint32 count, uint32be* error)
     status->volume = status->volume2 = 0xFF;
     return 1;
 }
-void VPADGetTPCalibratedPoint(uint32, Touch* into, const Touch* raw)
+static void Calibrated(float width, float height, Touch* into, const Touch* raw)
 {
     // the raw point as one on the GamePad's picture as games count it
     const Touch from = *raw;
     const auto within = [](float v, float most) { return (uint16)std::clamp(v, 0.0f, most); };
-    into->x = within(((float)(uint16)from.x - kTouchLeft) / kTouchWidth * 1280, 1279);
-    into->y = within((1 - ((float)(uint16)from.y - kTouchTop) / kTouchHeight) * 720, 719);
+    into->x = within(((float)(uint16)from.x - kTouchLeft) / kTouchWidth * width, width - 1);
+    into->y = within((1 - ((float)(uint16)from.y - kTouchTop) / kTouchHeight) * height, height - 1);
     into->touched = from.touched;
     into->invalid = from.invalid;
 }
-void VPADGetTPCalibratedPointEx(uint32 channel, uint32, Touch* into, const Touch* raw) { VPADGetTPCalibratedPoint(channel, into, raw); }
+void VPADGetTPCalibratedPoint(uint32, Touch* into, const Touch* raw) { Calibrated(1280, 720, into, raw); }
+// size: 0, 1, 2: the point as on a picture of 1920 x 1080, 1280 x 720, 854 x 480 (wut's vpad/input.h)
+void VPADGetTPCalibratedPointEx(uint32, uint32 size, Touch* into, const Touch* raw)
+{
+    if (size == 0) Calibrated(1920, 1080, into, raw);
+    else if (size == 2) Calibrated(854, 480, into, raw);
+    else Calibrated(1280, 720, into, raw);
+}
 void VPADSetTVMenuInvalid(uint32, bool) {}
 uint32 VPADGetTVMenuStatus(uint32) { return 0; }
 uint32 VPADControlMotor(uint32 channel, const uint8* pattern, uint8 bits) { if (!channel) cafe::SetMotor(pattern, bits); return 0; }

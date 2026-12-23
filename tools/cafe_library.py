@@ -29,8 +29,12 @@ import cafe_recomp                                      # noqa: E402
 import rpx                                              # noqa: E402
 
 # every file of ours the library depends on (the stamp, and what a build kit has to hold)
-FILES = ('tools/cafe_library.py', 'tools/cafe_recomp.py', 'tools/rpx.py', 'tools/recomp.py', 'tools/build_game_dll.py',
-         'runtime/cpu/ppc_espresso.h', 'runtime/cpu/ppc_context.h')
+FILES = (*(f'tools/{name}.py' for name in ('cafe_library', 'cafe_recomp', 'rpx', 'recomp', 'build_game_dll', 'code_stamp', 'analyze', 'dol',
+                                           'fetch_toolchain', 'game_addrs', 'game_config', 'pool', 'ppc', 'ppc_isa', 'recipes', 'region_map',
+                                           'regions', 'rso', 'tgc')),
+         *(f'runtime/cpu/{name}' for name in ('ppc_espresso.h', 'ppc_context.h', 'interp/FloatRules.h', 'cpu_fma3.h', 'game_dll_support.cpp',
+                                              'game_dll_stack_probe.h')),
+         'recipes/gc/melee/recipe.json')      # (tools/recomp.py wants some game's settings; none of them reach a Wii U program)
 
 IMAGE = '''// Made by tools/cafe_library.py from the player's program; not to be shared
 // cafe_image.bin of {digest}
@@ -106,7 +110,8 @@ def load(path):
         path = main_program(code_folder(path))
         return rpx.link_folder(path)
     with open(path, 'rb') as f:
-        module = rpx.Module(f.read(), os.path.basename(path))
+        # (the hub's rom.bin has lost its name; the program is given one as its first argument)
+        module = rpx.Module(f.read(), os.path.basename(path) if path.lower().endswith(('.rpx', '.rpl')) else 'program.rpx')
     if not module.is_program:
         raise rpx.RpxError("This is a library (.rpl) of a Wii U program, not the program itself (.rpx).")
     # (a .rpx taken out of its code folder brings its libraries along; one that stands alone has none)
