@@ -32,6 +32,7 @@
 #include "../save_import.h"
 #include "../save_export.h"
 #include "../gx/graphics_mods.h"
+#include "../mods/code_mods.h"
 #include "mods_ui.h"
 #include "game_list.h"
 #include "library.h"
@@ -329,10 +330,9 @@ void Check(State& st)
             else if (!External_DevProgram(*r->gameInfo))
             {
                 const fs::path lib = External_FamilyPath(*r->gameInfo);
-                const std::string problem = GameLibrary_FileProblem(lib);
-                if (!problem.empty())
+                if (const LibraryFault fault = GameLibrary_FileProblem(lib))
                 {
-                    st.unplayableReason = GameLibrary_Sentence(lib, LibraryProblem::Damaged, problem);
+                    st.unplayableReason = GameLibrary_Sentence(lib, fault.problem, fault.detail);
                     st.canBuild = st.unusableLibrary = true;
                 }
             }
@@ -346,8 +346,10 @@ void Check(State& st)
             SettingsUI_SetRelease(id, st.data.string());
             // a known release this program can't play yet: building the game's code fixes it
             st.canBuild = r && !st.unplayableReason.empty();
+            // (built before: the plain library, or only the one with the code mods that are on)
             std::error_code libraryError;
-            st.unusableLibrary = st.canBuild && fs::exists(GameDll_Path(*r->gameInfo), libraryError);
+            st.unusableLibrary = st.canBuild && (fs::exists(GameDll_Path(*r->gameInfo), libraryError) ||
+                                                 fs::exists(GameDll_Path(*r->gameInfo, CodeMods_EnabledDirs(id)), libraryError));
             // it plays, but this program was made from newer scripts, recipes or headers
             // (an experimental game: its recipe was made by an older SDK search, which a build
             // remakes, GameBuild_RecipeOutdated)

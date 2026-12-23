@@ -13,11 +13,15 @@
 //                 software fma (_set_FMA3_enable(0), what a PC without FMA3 gets), plus ordinary
 //                 results that must stay exactly the C library's
 //   opening       runtime/cpu/game_library.cpp: a whole library opens; one that is empty, cut short at
-//                 many places, not a library, or changed inside its headers gives an error and the
-//                 player's sentence. On Windows also: every load runs with this thread's
-//                 "no system boxes" mode, which is as before afterwards. NO BOX CAN COME from this test,
-//                 also when the code it checks is broken: the whole process has them turned off
-//                 first, and the mode is seen by a stand-in for LoadLibraryExW.
+//                 many places, ends in zeros, isn't a library, is made for another processor, or is
+//                 changed inside its headers gives an error and the player's sentence, and none of
+//                 them makes the check ask for much memory (operator new below says no to that). A
+//                 library that needs another one: that one there, missing, damaged. Linux: a family's
+//                 names go into the global scope, a game's code's don't. Windows: every load runs with
+//                 this thread's "no system boxes" mode, which is as before afterwards; seen by a
+//                 stand-in for LoadLibraryExW and, in real loads, by the sample library itself. NO BOX
+//                 CAN COME from this test, also when the code it checks is broken: the whole process
+//                 has them turned off first.
 // Usage: recomparch_gamedll_test   (exit code 0 when every check passes)
 #include "cpu/host_fma.h"
 #include "cpu/game_dll_stamp.h"
@@ -27,11 +31,13 @@
 #include <cmath>
 #include <cstdint>
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
 #include <filesystem>
 #include <fstream>
 #include <initializer_list>
 #include <iterator>
+#include <new>
 #include <string>
 
 #ifdef _WIN32
@@ -54,6 +60,20 @@ static int s_failed = 0, s_checks = 0;
         s_checks++;                                                                   \
         if (!(cond)) { s_failed++; printf("FAILED line %d: %s\n", __LINE__, #cond); } \
     } while (0)
+
+// The program's memory, with a limit on one piece: a damaged header must not make the check ask for
+// the gigabytes it names. (A limit here costs the test computer nothing, and works everywhere.)
+static size_t s_largest = 0;
+static constexpr size_t kMostAtOnce = 64u << 20;
+void* operator new(size_t size)
+{
+    if (size > s_largest) s_largest = size;
+    void* p = size <= kMostAtOnce ? std::malloc(size ? size : 1) : nullptr;
+    if (!p) throw std::bad_alloc();
+    return p;
+}
+void operator delete(void* p) noexcept { std::free(p); }
+void operator delete(void* p, size_t) noexcept { std::free(p); }
 
 // a made-up library: filler bytes (0x90, not text), with these strings put at these offsets
 struct Put { size_t at; std::string text; };
@@ -137,6 +157,12 @@ static fs::path Damaged(const std::string& data)
     std::ofstream(file, std::ios::binary).write(data.data(), (std::streamsize)data.size());
     return file;
 }
+// what is wrong with a file holding this; a check that ran out of memory counts as "nothing"
+static LibraryFault FaultOf(const std::string& data)
+{
+    try { return GameLibrary_FileProblem(Damaged(data)); }
+    catch (const std::bad_alloc&) { printf("  the check asked for %zu bytes\n", s_largest); return {}; }
+}
 static bool Has(const std::string& text, const char* part) { return text.find(part) != std::string::npos; }
 
 #ifdef _WIN32
@@ -166,7 +192,7 @@ static void Opening()
     for (LibraryUse use : { LibraryUse::GameCode, LibraryUse::Family })
     {
         const fs::path file = Damaged(whole);
-        CHECK(GameLibrary_FileProblem(file) == "");
+        CHECK(!GameLibrary_FileProblem(file));
         LibraryOpened r = GameLibrary_Open(file, use);
         CHECK(r.handle && r.problem == LibraryProblem::None && r.detail.empty());
         if (!r.handle) { printf("  %s\n", r.detail.c_str()); continue; }
@@ -174,10 +200,18 @@ static void Opening()
 #ifdef _WIN32
         Fn fn = (Fn)GetProcAddress((HMODULE)r.handle, "RecompSample_Answer");
         CHECK(fn && fn() == 42);
+        // the real load ran in the quiet mode, not only the stand-in's below
+        using ModeFn = unsigned long (*)();
+        ModeFn mode = (ModeFn)GetProcAddress((HMODULE)r.handle, "RecompSample_ModeAtLoad");
+        CHECK(mode && (mode() & SEM_FAILCRITICALERRORS));
+        CHECK(GetThreadErrorMode() == 0);
         FreeLibrary((HMODULE)r.handle);
 #else
         Fn fn = (Fn)dlsym(r.handle, "RecompSample_Answer");
         CHECK(fn && fn() == 42);
+        // a family's names are seen by everything loaded later (FamilyHost_LoadLibrary says why an
+        // Xbox 360 game needs that), a game's code's names only through its own handle
+        CHECK((dlsym(RTLD_DEFAULT, "RecompSample_Answer") != nullptr) == (use == LibraryUse::Family));
         dlclose(r.handle);
 #endif
     }
@@ -187,29 +221,43 @@ static void Opening()
     for (size_t i = 1; i < 64; i++)
     {
         const fs::path file = Damaged(whole.substr(0, whole.size() * i / 64));
-        CHECK(GameLibrary_FileProblem(file) != "");
+        CHECK(GameLibrary_FileProblem(file).problem == LibraryProblem::Damaged);
         LibraryOpened r = GameLibrary_Open(file, LibraryUse::GameCode);
         CHECK(!r.handle && r.problem == LibraryProblem::Damaged && !r.detail.empty());
     }
     for (size_t size : { size_t(1), size_t(2), size_t(63), size_t(64), size_t(65), size_t(200), whole.size() - 1 })
-        CHECK(GameLibrary_FileProblem(Damaged(whole.substr(0, size))) != "");
-    CHECK(GameLibrary_FileProblem(Damaged("")) == "the file is empty");
+        CHECK(FaultOf(whole.substr(0, size)).problem == LibraryProblem::Damaged);
+    CHECK(FaultOf("").detail == "the file is empty");
     // something else than a library; zeros (what a computer that lost power can leave)
-    CHECK(GameLibrary_FileProblem(Damaged(std::string(5000, 'x'))) != "");
-    CHECK(GameLibrary_FileProblem(Damaged(std::string(whole.size(), '\0'))) != "");
+    CHECK(FaultOf(std::string(5000, 'x')).problem == LibraryProblem::Damaged);
+    CHECK(FaultOf(std::string(whole.size(), '\0')).problem == LibraryProblem::Damaged);
     // headers of nothing but ones after the first bytes: sizes and places far outside the file
     {
         std::string bad = whole;
-        for (size_t i = 8; i < 1024; i++) bad[i] = '\xff';
-        CHECK(GameLibrary_FileProblem(Damaged(bad)) != "");
+        for (size_t i = 8; i < 1024; i++)
+            if (i != 18 && i != 19) bad[i] = '\xff';   // (an ELF file's processor stays)
+        CHECK(FaultOf(bad).problem == LibraryProblem::Damaged);
     }
 #ifndef _WIN32
+    // two numbers that ask for a table of 4 GB
+    {
+        std::string bad = whole;
+        for (size_t i = 54; i < 58; i++) bad[i] = '\xff';
+        CHECK(FaultOf(bad).problem == LibraryProblem::Damaged);
+    }
+    // the right size, but zeros from some place on: the end was never written (loading some of
+    // these would end this test with a signal)
+    for (size_t i = 0; i < 200; i++)
+    {
+        const size_t from = whole.size() * i / 200;
+        CHECK(FaultOf(whole.substr(0, from) + std::string(whole.size() - from, '\0')).problem == LibraryProblem::Damaged);
+    }
     // a library without a section table (a stripped one): its loaded parts alone tell
     {
         std::string stripped = whole;
         std::memset(&stripped[40], 0, 8), std::memset(&stripped[60], 0, 2);
-        CHECK(GameLibrary_FileProblem(Damaged(stripped)) == "");
-        CHECK(GameLibrary_FileProblem(Damaged(stripped.substr(0, stripped.size() / 4))) != "");
+        CHECK(!FaultOf(stripped));
+        CHECK(FaultOf(stripped.substr(0, stripped.size() / 4)).problem == LibraryProblem::Damaged);
         // a part whose place and size add up to a small number, past the end of 64 bits
         uint64_t parts = 0, place = ~uint64_t(0) - 0xFFF, size = 0x2000;
         std::memcpy(&parts, &whole[32], 8);
@@ -218,10 +266,11 @@ static void Opening()
             char* part = &stripped[parts + i * 56];
             if (part[0] == 1) std::memcpy(part + 8, &place, 8), std::memcpy(part + 32, &size, 8);
         }
-        CHECK(GameLibrary_FileProblem(Damaged(stripped)) != "");
+        CHECK(FaultOf(stripped).problem == LibraryProblem::Damaged);
     }
 #endif
-    // changed bytes the header check lets through: the system refuses the file, and we say so
+    CHECK(s_largest <= kMostAtOnce);
+    // made for another processor: not "damaged", and not "a file it needs is missing"
     {
         std::string bad = whole;
 #ifdef _WIN32
@@ -229,27 +278,67 @@ static void Opening()
         std::memcpy(&pe, &bad[0x3C], 4);
         bad[pe + 4] = 0x4C, bad[pe + 5] = 0x01;   // (made for a 32-bit x86 processor)
 #else
-        bad[18] = 3, bad[19] = 0;                 // (the same)
+        bad[18] = 3, bad[19] = 0;                 // (the same, as ELF numbers it)
 #endif
-        const fs::path file = Damaged(bad);
-        CHECK(GameLibrary_FileProblem(file) == "");
-        LibraryOpened r = GameLibrary_Open(file, LibraryUse::Family);
-        CHECK(!r.handle && r.problem != LibraryProblem::None && !r.detail.empty());
+        CHECK(FaultOf(bad).problem == LibraryProblem::OtherProcessor);
+        LibraryOpened r = GameLibrary_Open(Damaged(bad), LibraryUse::Family);
+        CHECK(!r.handle && r.problem == LibraryProblem::OtherProcessor && !r.detail.empty());
+#ifndef _WIN32
+        bad = whole, bad[4] = 1;                  // (a 32-bit library)
+        CHECK(FaultOf(bad).problem == LibraryProblem::OtherProcessor);
+#endif
+    }
+    // a library that needs another one of its folder, as the Xbox families' do
+    {
+        const fs::path dir = s_base / "undefined symbol";   // (a folder's name must not be read as a reason)
+        fs::create_directories(dir);
+        const fs::path needed = dir / fs::path(RECOMP_NEEDED_LIBRARY).filename(), needs = dir / fs::path(RECOMP_NEEDS_LIBRARY).filename();
+        fs::copy_file(RECOMP_NEEDS_LIBRARY, needs);
+        // missing
+        LibraryOpened r = GameLibrary_Open(needs, LibraryUse::Family);
+        CHECK(!r.handle && r.problem == LibraryProblem::NeedsFile);
+        // there, but not a library: the one that was opened is whole, and isn't called damaged alone
+        std::ofstream(needed, std::ios::binary) << std::string(5000, 'x');
+        r = GameLibrary_Open(needs, LibraryUse::Family);
+        CHECK(!r.handle && r.problem == LibraryProblem::DamagedOrNeeds);
+        fs::remove(needed);
+        // a library, but one without the function (another version of it): found out at the load, not
+        // when the game first calls it
+        fs::copy_file(RECOMP_SAMPLE_LIBRARY, needed);
+        r = GameLibrary_Open(needs, LibraryUse::Family);
+        CHECK(!r.handle && r.problem == LibraryProblem::NeedsFile);
+        fs::remove(needed);
+        fs::copy_file(RECOMP_NEEDED_LIBRARY, needed);
+#ifdef _WIN32
+        // whole, but only a family's load looks in the library's own folder
+        r = GameLibrary_Open(needs, LibraryUse::GameCode);
+        CHECK(!r.handle && r.problem == LibraryProblem::NeedsFile);
+#endif
+        r = GameLibrary_Open(needs, LibraryUse::Family);
+        CHECK(r.handle && r.problem == LibraryProblem::None);
+        if (!r.handle) printf("  %s\n", r.detail.c_str());
+#ifdef _WIN32
+        else FreeLibrary((HMODULE)r.handle);
+#else
+        else dlclose(r.handle);
+#endif
     }
     // a file that isn't there: not "damaged"
-    CHECK(GameLibrary_FileProblem(s_base / "missing.lib") == "");
+    CHECK(!GameLibrary_FileProblem(s_base / "missing.lib"));
     {
         LibraryOpened r = GameLibrary_Open(s_base / "missing.lib", LibraryUse::GameCode);
         CHECK(!r.handle && r.problem == LibraryProblem::NeedsFile);
     }
 
     // the player's sentence
-    for (LibraryProblem p : { LibraryProblem::Damaged, LibraryProblem::NeedsFile, LibraryProblem::Other })
+    for (LibraryProblem p : { LibraryProblem::Damaged, LibraryProblem::OtherProcessor, LibraryProblem::NeedsFile,
+                              LibraryProblem::DamagedOrNeeds, LibraryProblem::Other })
     {
         const std::string text = GameLibrary_Sentence("some.dll", p, "the detail");
         CHECK(Has(text, "\"Build it again\"") && Has(text, "some.dll") && Has(text, "the detail"));
-        CHECK(Has(text, "is damaged") == (p == LibraryProblem::Damaged));
-        CHECK(Has(text, "install this program again") == (p == LibraryProblem::NeedsFile));
+        CHECK(Has(text, "library is damaged") == (p == LibraryProblem::Damaged));
+        CHECK(Has(text, "a file it needs is damaged") == (p == LibraryProblem::DamagedOrNeeds));
+        CHECK(Has(text, "install this program again") == (p == LibraryProblem::NeedsFile || p == LibraryProblem::DamagedOrNeeds));
     }
 
 #ifdef _WIN32
@@ -258,8 +347,8 @@ static void Opening()
     g_testLibraryLoad = LoadStandIn;
     struct { unsigned long error; LibraryProblem problem; } const kinds[] = {
         { 0, LibraryProblem::None },
-        { ERROR_BAD_EXE_FORMAT, LibraryProblem::Damaged },
-        { ERROR_FILE_CORRUPT, LibraryProblem::Damaged },
+        { ERROR_BAD_EXE_FORMAT, LibraryProblem::DamagedOrNeeds },
+        { ERROR_FILE_CORRUPT, LibraryProblem::DamagedOrNeeds },
         { ERROR_MOD_NOT_FOUND, LibraryProblem::NeedsFile },
         { ERROR_PROC_NOT_FOUND, LibraryProblem::NeedsFile },
         { ERROR_DLL_INIT_FAILED, LibraryProblem::Other },

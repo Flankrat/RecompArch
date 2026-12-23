@@ -61,6 +61,15 @@ bool FileHas(const fs::path& file, const std::string& text)
     return false;
 }
 
+// Why a library that is there can't be used, seen from its headers ("" when nothing is wrong)
+std::string LibraryFaultReason(const fs::path& lib)
+{
+    const LibraryFault fault = GameLibrary_FileProblem(lib);
+    if (!fault) return {};
+    LOG_INFO("build all: {}: {}", lib.string(), fault.detail);
+    return fault.problem == LibraryProblem::OtherProcessor ? "Its library is for another kind of processor" : "Its library is damaged";
+}
+
 // Makes this game the current one with its own settings, and back (the hub's chosen game: its
 // settings window keeps showing its own)
 struct UseGame
@@ -206,7 +215,7 @@ std::vector<BuildQueueItem> BuildQueue_Find(const std::vector<fs::path>& install
             item.title = game.title;
             item.data = data;
             if (!External_Built(game)) item.reason = "Not built yet";
-            else if (!GameLibrary_FileProblem(External_FamilyPath(game)).empty()) item.reason = "Its library is damaged";
+            else if (std::string fault = LibraryFaultReason(External_FamilyPath(game)); !fault.empty()) item.reason = fault;
             else if (External_Outdated(game))
             {
                 // built here with another kit: first looked at for whether the update changes this
@@ -237,6 +246,11 @@ std::vector<BuildQueueItem> BuildQueue_Find(const std::vector<fs::path>& install
         item.data = data;
         if (!fs::exists(plain, ec) && !fs::exists(lib, ec)) item.reason = "Not built yet";
         else if (!mods.empty() && !fs::exists(lib, ec)) item.reason = "Not built with its code mods";
+        // a damaged library, or one for another processor: a whole build (the mode it starts with),
+        // before anything below that asks for one only "if changed". Its code may well be the same,
+        // and it can still hold its stamp. (Here, not in BuildQueue_CheckStamps: the Android app
+        // starts the build from a list of its own that this function makes again.)
+        else if (std::string fault = LibraryFaultReason(fs::exists(lib, ec) ? lib : plain); !fault.empty()) item.reason = fault;
         // an experimental game whose recipe an older SDK search made (game_build.h): its
         // build makes the recipe again first (and then sees whether the code changed)
         else if (GameBuild_RecipeOutdated(game))
@@ -281,14 +295,6 @@ void BuildQueue_CheckStamps(std::vector<BuildQueueItem>& items)
             it.reason = "Built for a processor with FMA3, which this PC's processor lacks";
             it.mode = GameBuildMode::Build;
             LOG_INFO("build all: {}: {} (the load check refuses {})", it.title, it.reason, it.stampFile.string());
-            return false;
-        }
-        // a damaged library can still hold its stamp: a whole build, whatever the stamp says
-        if (const std::string problem = GameLibrary_FileProblem(it.stampFile); !problem.empty())
-        {
-            it.reason = "Its library is damaged";
-            it.mode = GameBuildMode::Build;
-            LOG_INFO("build all: {}: {} ({}: {})", it.title, it.reason, it.stampFile.string(), problem);
             return false;
         }
         // (built from this program's scripts: every part of the stamp is in the file)

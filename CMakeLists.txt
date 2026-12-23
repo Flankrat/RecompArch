@@ -665,9 +665,20 @@ if(WIN32 OR LINUX)
                                            runtime/cpu/game_library.cpp)
     target_include_directories(recomparch_gamedll_test PRIVATE runtime)
     add_library(recomparch_gamedll_sample MODULE tools/gamedll_test/sample.cpp)
-    add_dependencies(recomparch_gamedll_test recomparch_gamedll_sample)
+    # (a library that needs another one, looked for in its own folder only: kept in a folder where
+    # the test program itself doesn't find them)
+    add_library(recomparch_gamedll_needed SHARED tools/gamedll_test/needed.cpp)
+    add_library(recomparch_gamedll_needs MODULE tools/gamedll_test/needs.cpp)
+    target_link_libraries(recomparch_gamedll_needs PRIVATE recomparch_gamedll_needed)
+    set_target_properties(recomparch_gamedll_needed recomparch_gamedll_needs PROPERTIES
+                          RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/gamedll_test$<0:>"
+                          LIBRARY_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/gamedll_test$<0:>"
+                          BUILD_WITH_INSTALL_RPATH ON INSTALL_RPATH "$ORIGIN")
+    add_dependencies(recomparch_gamedll_test recomparch_gamedll_sample recomparch_gamedll_needed recomparch_gamedll_needs)
     target_compile_definitions(recomparch_gamedll_test PRIVATE
-                               RECOMP_SAMPLE_LIBRARY="$<TARGET_FILE:recomparch_gamedll_sample>")
+                               RECOMP_SAMPLE_LIBRARY="$<TARGET_FILE:recomparch_gamedll_sample>"
+                               RECOMP_NEEDED_LIBRARY="$<TARGET_FILE:recomparch_gamedll_needed>"
+                               RECOMP_NEEDS_LIBRARY="$<TARGET_FILE:recomparch_gamedll_needs>")
     target_link_libraries(recomparch_gamedll_test PRIVATE ${CMAKE_DL_LIBS})
     if(MSVC_FRONTEND)
         target_compile_options(recomparch_gamedll_test PRIVATE /EHsc /utf-8 /std:c++latest)
