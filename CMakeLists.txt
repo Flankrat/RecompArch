@@ -970,6 +970,20 @@ if(WIN32 OR LINUX)
                                                    RUNTIME_OUTPUT_DIRECTORY_RELWITHDEBINFO ${RECOMP_OUT_DIR}
                                                    RUNTIME_OUTPUT_DIRECTORY_RELEASE ${RECOMP_OUT_DIR})
 
+    # recomparch_nds_test: the Nintendo DS (runtime/nds, cmake/nds.cmake) with small programs written
+    # for it: answers, pictures, sound, saves, damaged files, the family on a made-up host (tools/nds_test)
+    include(cmake/nds.cmake)
+    add_executable(recomparch_nds_test tools/nds_test/main.cpp tools/nds_test/save_test.cpp)
+    target_link_libraries(recomparch_nds_test PRIVATE recomp_nds)
+    if(MSVC_FRONTEND)
+        target_compile_options(recomparch_nds_test PRIVATE /EHsc /utf-8 /std:c++latest)
+    else()
+        target_link_options(recomparch_nds_test PRIVATE -static-libstdc++ -static-libgcc)
+    endif()
+    set_target_properties(recomparch_nds_test PROPERTIES RUNTIME_OUTPUT_DIRECTORY ${RECOMP_OUT_DIR}
+                                                RUNTIME_OUTPUT_DIRECTORY_RELWITHDEBINFO ${RECOMP_OUT_DIR}
+                                                RUNTIME_OUTPUT_DIRECTORY_RELEASE ${RECOMP_OUT_DIR})
+
     # recomparch_ps3_test: the PlayStation 3 family's first parts (runtime/ps3): the reader of program
     # files, on files made up in the test, and the main processor's instructions, compared with recorded
     # results from QEMU (tools/ps3_test). Only this test uses them so far; the hub doesn't.
@@ -1753,6 +1767,8 @@ list(FILTER RUNTIME_SOURCES EXCLUDE REGEX "/runtime/motion/kinect_driver/")
 list(FILTER RUNTIME_SOURCES EXCLUDE REGEX "/runtime/saturn/")
 # compiled into each game's library, not into the program (tools/build_game_dll.py)
 list(FILTER RUNTIME_SOURCES EXCLUDE REGEX "/(game|hot)_dll_support[.]cpp$")
+# the Nintendo DS (in preparation): a library of its own, only in recomparch_nds_test so far (cmake/nds.cmake)
+list(FILTER RUNTIME_SOURCES EXCLUDE REGEX "/runtime/nds/")
 # the Wii U's system (in preparation): only in recomparch_cafe_test so far
 list(FILTER RUNTIME_SOURCES EXCLUDE REGEX "/runtime/cafe/")
 if(WIN32)
