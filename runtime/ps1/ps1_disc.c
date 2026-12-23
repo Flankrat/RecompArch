@@ -39,10 +39,10 @@ static struct
 typedef struct Job Job;
 enum { NOTHING, READ, LOAD, LOAD_AND_START };
 
-static uint8_t* at(MipsState* s, uint32_t a) { return s->ram + (a & s->ram_mask); }
+static uint8_t* at(MipsState* s, uint32_t a) { return ps1_memory(s, a); }
 static uint32_t word(const uint8_t* b) { return (uint32_t)b[0] | (uint32_t)b[1] << 8 | (uint32_t)b[2] << 16 | (uint32_t)b[3] << 24; }
-static uint32_t get32(MipsState* s, uint32_t a) { uint32_t v; memcpy(&v, s->ram + (a & s->ram_mask & ~3u), 4); return v; }
-static void put32(MipsState* s, uint32_t a, uint32_t v) { memcpy(s->ram + (a & s->ram_mask & ~3u), &v, 4); ps1_join_written(a & ~3u, 4); }
+static uint32_t get32(MipsState* s, uint32_t a) { uint32_t v; memcpy(&v, at(s, a & ~3u), 4); return v; }
+static void put32(MipsState* s, uint32_t a, uint32_t v) { memcpy(at(s, a & ~3u), &v, 4); ps1_join_written(a & ~3u, 4); }
 static char upper(char c) { return c >= 'a' && c <= 'z' ? (char)(c - 32) : c; }
 
 /* ---- the disc's folders ---- */

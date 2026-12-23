@@ -92,6 +92,7 @@ int ps1_join_init(Ps1System system)
     s->cop0 = cpu_CP0.Regs;
     s->ram = MainRAM->data8;
     s->ram_mask = MainRAM->size - 1;
+    s->scratchpad = ScratchRAM->data8;
     s->bus = &ps1_bus;
     s->cache = &ICache[0].TV;
     ps1_system = system;
@@ -106,6 +107,7 @@ void ps1_join_written(uint32_t addr, uint32_t bytes)
 {
     uint32_t a;
     if (!ps1_state.code) return;
+    if (!PS1_IS_RAM(addr)) return; /* (the scratchpad holds no code) */
     for (a = addr & ~15u; a < addr + bytes; a += 16) MIPS_CODE_WRITTEN(&ps1_state, 0x80000000u | (a & ps1_state.ram_mask));
 }
 void ps1_join_flush(void)
@@ -154,6 +156,12 @@ static int32_t ps1_execute(PS_CPU* self, int32_t timestamp)
             s->cycles = timestamp;
             if (ps1_system(s))
             {
+                /* (the multiplier and the geometry chip went on meanwhile; no load is under way any more) */
+                const int32_t took = (int32_t)s->cycles - timestamp;
+                muldiv_ts_done = muldiv_ts_done > took ? muldiv_ts_done - took : 0;
+                gte_ts_done = gte_ts_done > took ? gte_ts_done - took : 0;
+                ReadAbsorb[ReadAbsorbWhich] = 0;
+                ReadAbsorbWhich = 0;
                 BACKED_PC = s->pc;
                 BACKED_new_PC = s->pc + 4;
                 timestamp = (int32_t)s->cycles;

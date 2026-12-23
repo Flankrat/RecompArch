@@ -107,10 +107,14 @@ PROGRAMS = {
     'cards': (60, [0x47, 8, 128, 0x47, 0x47, 0, 1, 0x4E, 0, 1, 0x2000, 0x2000, 1, 0x100, 1, 0x2000, 1, 4, 0x4D43, 4, 4, 4, 1, 1, 0x47, 1,
                    -1, 2, 1, -1, 0x11, 256, 0x1E00, 1024, 0x2000, -1, 0x16, 1, 1024, 1, 0, 0, 4, 1, 1, -1, 0x1C, 1, ord('O'), 0x4000, 64,
                    1, ord('T'), 0, 1, 1, 1, ord('N'), 1, 1, 1, 0, -1, 0x13], None),
+    # opened, written, a sector, its time, right; the end; a cut chain; a size that can't be; a worn out sector; blocks apart; code; the scratchpad
+    'badcards': (200, [2, 1024, 1, 1, 1, 128, -1, 0x16, -1, 0x10, 0, -1, 0x10, -1, 128, -1, 0x10, -1, 0x16, 256, 1, 1, 1, 1, 1, 1, 256, 1, 1, 1, 1, 2,
+                       1, 0x434D, 0x1000FFFF, 0x1000FFFF, 1, 0x1000FFFF, 1, 1, 1, 0x1000FFFF, 0], None),
     'interrupts': (60, [4, 0x20, 1, 1, 1, 0, 1, 0, 1, 0x155, 1, 0, 20, 20, 10, 0x447A3, 1, 21, 0, 1, 1, 0, 0x1F24, 0x1F1C, 8], None),
     # the same program with a disc that has no region letters
     'unmarked': (60, [3, 2, 3, 2, 3, 5, 0x80], None),
-    'corners': (60, [5 * 1500 + 50, 11, 12, 13, 14, 6, 110, 210, 15, 0xFFFFFF, 510, 16, 17, 5 << 16 | 77, 0x56781234, 77, 1, 1, 1, 1, 0x345678, 0x345678, 0x5678, 0x78, 0x5678, 0x78], '350x240'),
+    'corners': (60, [5 * 1500 + 50, 11, 12, 13, 14, 6, 110, 210, 15, 0xFFFFFF, 510, 16, 17, 5 << 16 | 77, 0x56781234, 77, 1, 1, 1, 1, 0x345678, 0x345678, 0x5678, 0x78, 0x5678, 0x78,
+                    *[0xAABBCC12, 0x12345678, 0xAABB1234, 0x345678DD, 0xAA123456, 0x5678CCDD, 0x12345678, 0x78BBCCDD] * 2], '350x240'),
     'services': (60, [0x4321, 12, 0, 1, HI_LO, 0, 1, 1, 1, 0x41, 1, 1, 0x10002, 0x400080, 0x400080, 0x1F001F, 0x03E003E0], '350x240'),
     'system': (30, [6, 0, 1, -1234 & 0xFFFFFFFF, 1, 1, 0, 1, 12, 1, 0, 0, 0, 1, 0, 2, 123, 1, 1, 1, None, 0x41, None, 1, 1, 1], None),
 }
@@ -150,7 +154,7 @@ def file_numbers(level):
     data = FILES['GAME/BIG.DAT']
     text = int.from_bytes
     return [2, 0x1800, 1, file_sum(), -1, 0x16, 0x1000, 0x800, 0x800, WORD.unpack_from(data, 0x800)[0], 0, -1, 0x16, 0, 2, -1, 9, -1, 2, -1, -1, 0x13,
-            2, 2, -1, 1, 2, 2, 1, 14, 0x18, 1, text(b'BIG.', 'little'), len(data), FILE_AT, 0, 4, 0, FILE_AT, -1, 1, WORD.unpack(b'\1CD0')[0], -1,
+            2, 2, -1, 1, 2, 2, 1, 14, 0x18, 1, text(b'BIG.', 'little'), len(data), FILE_AT, 0, 4, 0, FILE_AT, -1, 1, WORD.unpack(b'\1CD0')[0], -1, 1, WORD.unpack(b'\1CD0')[0], 1,
             0, 0, 1, CHILD_BASE, 1, 1, *child(3, 4), 1, 0x600D, *child(1, 0)]
 
 
@@ -288,7 +292,7 @@ class Core(unittest.TestCase):
             self.assertEqual([w if w is None else n for n, w in zip(numbers, want)] + numbers[len(want):], want)
         if name == 'timing':
             # compiled code takes the interpreter's time (a few cycles: a load in the slot of a return overlaps what comes next, which compiled code does not count)
-            self.assertEqual(len(numbers), 20)
+            self.assertEqual((len(numbers), info['interpreted']), (26, '0'))
             self.assertEqual([n for n, (a, b) in enumerate(zip(numbers, other)) if abs(a - b) > 6], [], (numbers, other))
         else:
             self.assertEqual(numbers, other)

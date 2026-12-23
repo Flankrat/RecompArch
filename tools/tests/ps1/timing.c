@@ -26,6 +26,15 @@ KERNEL(scratch, LOOP("lw $2, 0($5)\nnop\naddu $3, $2, $2\nsw $3, 4($5)\n"))
 KERNEL(too_long, LOOP(TIMES256(TIMES4("addiu $2, $2, 1\n")) TIMES256(TIMES4("addiu $2, $2, 1\n"))))
 /* two pieces 4 KB apart push each other out, a third doesn't */
 KERNEL(pushed, "move $9, $31\n1: jal push_a\nnop\njal push_b\naddiu $4, $4, -1\nbnez $4, 1b\nnop\njr $9\nnop\n.p2align 12\n.space 2048\npush_a: jr $31\nnop\nnop\nnop\n.p2align 12\n.space 2048\npush_b: jr $31\nnop\nnop\nnop\n")
+/* calls of the console's system (B(0B): has an event happened?), also with a load, a multiplication or a division still under way */
+#define CALLED(before) "addiu $29, $29, -32\nsw $31, 28($29)\nsw $16, 24($29)\nsw $17, 20($29)\nmove $16, $4\nmove $17, $5\n1: move $4, $0\nli $9, 0x0B\n" before \
+    "li $10, 0xB0\njalr $10\nnop\naddiu $16, $16, -1\nbnez $16, 1b\nnop\nlw $31, 28($29)\nlw $16, 24($29)\nlw $17, 20($29)\njr $31\naddiu $29, $29, 32"
+KERNEL(calls, CALLED(""))
+KERNEL(calls_load, CALLED("lw $3, 0($17)\n"))
+KERNEL(calls_mult, CALLED("li $3, 0x12345678\nmult $3, $3\n"))
+KERNEL(calls_div, CALLED("div $0, $17, $9\n"))
+/* a function that loads in the slot of its return: compiled code goes on after it (not timed: the overlap there isn't counted) */
+KERNEL(late, "move $9, $31\n1: jal late_leaf\nnop\naddiu $4, $4, -1\nbnez $4, 1b\nnop\njr $9\nnop\nlate_leaf: jr $31\nlw $2, 0($5)\n")
 /* the C compiler's own mixture */
 static u32 mixture(u32 turns, u32 a, u32 b)
 {
@@ -58,5 +67,7 @@ int main(void)
     put(time(device_word, 1000, 0x1F801814, 0)); put(time(device_word, 1000, 0x1F801070, 0)); put(time(device_half, 1000, 0x1F801DAA, 0)); put(time(device_half, 1000, 0x1F801044, 0)); put(time(device_byte, 1000, 0x1F801800, 0));
     put(time(too_long, 4, 0, 0)); put(time(pushed, 500, 0, 0));
     put(time(mixture, 5, 12345, 6789));
+    late(100, (u32)memory, 0);
+    put(time(calls, 100, 0, 0)); put(time(calls, 200, 0, 0)); put(time(calls_load, 200, (u32)memory, 0)); put(time(calls_load, 200, 0x1F801814, 0)); put(time(calls_mult, 200, 0, 0)); put(time(calls_div, 200, 0, 0));
     end();
 }

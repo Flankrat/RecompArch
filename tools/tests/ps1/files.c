@@ -47,6 +47,8 @@ int main(void)
     put(sys_first("cdrom:\\NONE\\*", entry));
     put(sys_lbn("cdrom:\\GAME\\BIG.DAT;1")); put(sys_lbn("cdrom:\\NONE;1"));
     put(sys_sectors(1, 16, data)); put(data[0]); put(sys_sectors(1, 0x7FFFFFFF, data));
+    /* the scratchpad takes what fits; the start of main memory stays as it was */
+    { const u32 entry_was = R32(0x80000080); put(sys_sectors(1, 16, 0x1F800000)); put(R32(0x1F800000)); put(R32(0x80000080) == entry_was); }
     sys_write(1, "text by its handle", 18); sys_putc('\n', 1);
     /* a program that isn't one; its header; the other program, whose number comes from its two arguments, and back */
     put(sys_header("cdrom:\\GAME\\BIG.DAT;1", header)); put(sys_load("cdrom:\\NONE.EXE;1", header));

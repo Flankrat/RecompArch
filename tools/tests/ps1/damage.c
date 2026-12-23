@@ -105,7 +105,8 @@ static void heap(void) { memset(ram + (HEAP & (SIZE - 1)), 0, 0x1000); call(0x39
 int main(void)
 {
     uint32_t a, b;
-    s.r = r; s.cop0 = cop0; s.ram = ram; s.ram_mask = SIZE - 1; s.bus = &bus;
+    static uint8_t scratchpad[1024];
+    s.r = r; s.cop0 = cop0; s.ram = ram; s.scratchpad = scratchpad; s.ram_mask = SIZE - 1; s.bus = &bus;
     ps1_system_start(&s, 0);
     /* a sound heap: all of it, not a word more */
     heap(); SAME(call(0x33, 0xFFC, 0, 0), HEAP + 4); SAME(call(0x33, 4, 0, 0), 0);
