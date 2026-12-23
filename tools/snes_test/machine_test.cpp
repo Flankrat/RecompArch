@@ -182,6 +182,57 @@ static void SuperFx()
     printf("superfx: the chip's sum 5050 seen, interpreted and compiled alike\n");
 }
 
+// make_machine.py's sa1(): MesenCE's SA-1 with RecompArch's 65816 as its processor, run by the memory manager's clock. The
+// SA-1 adds 1 to 100 into its I-RAM, multiplies with its arithmetic unit, writes BW-RAM and asks the 65816 for an interrupt
+// with a message; the 65816 waits for that in the cartridge and keeps what it read. Interpreted, then with the 65816's
+// compiled code: the same results and the same time. At its end the 65816 switches a program part (2220): from then on no
+// compiled code of it may run (BaseCartridge::Banked), so the compiled count stops growing.
+#define SA1_TURNS 55u // this commit's count, interpreted and compiled alike (the SA-1's waits for the 65816 on the cartridge included)
+static void Sa1Test()
+{
+    uint64_t clock[2] = {};
+    for (int compiled = 0; compiled < 2; compiled++)
+    {
+        const char* how = compiled ? "compiled" : "interpreted";
+        const char* why = nullptr;
+        SnesMachine* m = snes_machine_new(sa1_rom, sizeof sa1_rom, &why);
+        CHECK(m && !why, "sa1: %s", why ? why : "");
+        if (!m)
+            return;
+        if (compiled)
+            CHECK(Use(m, sa1_blocks, sa1_sound_blocks), "sa1: its own code was refused");
+        const uint16_t none[2] = {0, 0};
+        for (int k = 0; k < 10; k++)
+            snes_machine_frame(m, none);
+        const uint64_t compiled_at_10 = snes_machine_counts(m).cpu_functions;
+        for (int k = 0; k < 10; k++)
+            snes_machine_frame(m, none);
+        auto peek = [m](uint32_t a) { return (uint32_t)snes_machine_peek(m, 0x7E0000 | a); };
+        const uint32_t sum = peek(0x40) | peek(0x41) << 8, product = peek(0x4A) | peek(0x4B) << 8 | peek(0x4C) << 16 | peek(0x4D) << 24;
+        CHECK(sum == 5050, "sa1: the SA-1's sum read at 3000 is %u (%s)", sum, how);
+        CHECK(product == 0xFFFFC964u, "sa1: 1234 x -3 from the SA-1's arithmetic unit is %08X (%s)", product, how);
+        CHECK(peek(0x42) == 0x85 && peek(0x48) == 0x05, "sa1: status 2300 %02X, after SIC %02X", peek(0x42), peek(0x48));
+        CHECK(peek(0x43) == 0xA5 && peek(0x44) == 0xA5, "sa1: BW-RAM read %02X at 40:0010, %02X at 6010", peek(0x43), peek(0x44));
+        const uint32_t turns = peek(0x46) | peek(0x47) << 8;
+        printf("sa1: the 65816 waited %u turns for the SA-1 (%s)\n", turns, how);
+        CHECK(turns == SA1_TURNS, "sa1: the 65816 waited %u turns for the SA-1, not %u (%s)", turns, SA1_TURNS, how);
+        CHECK(peek(0x16) > 5, "sa1: the pictures after it didn't come (%u)", peek(0x16));
+        uint32_t size;
+        const uint8_t* save = snes_machine_save(m, &size); // BW-RAM is the save
+        CHECK(size == 0x2000 && save[0x10] == 0xA5, "sa1: save %u", size);
+        if (compiled)
+        {
+            CHECK(compiled_at_10 > 0, "sa1: no compiled code ran");
+            CHECK(snes_machine_counts(m).cpu_functions == compiled_at_10, "sa1: compiled code ran after the program part was switched (%llu, then %llu)",
+                  (unsigned long long)compiled_at_10, (unsigned long long)snes_machine_counts(m).cpu_functions);
+        }
+        clock[compiled] = snes_machine_clock(m);
+        snes_machine_free(m);
+    }
+    CHECK(clock[0] == clock[1], "sa1: compiled and interpreted took different time");
+    printf("sa1: sum 5050, product FFFFC964, BW-RAM and the interrupt seen, interpreted and compiled alike\n");
+}
+
 int main(int argc, char** argv)
 {
     const char* why = nullptr;
@@ -312,6 +363,7 @@ int main(int argc, char** argv)
          "15/0x2 14/0x4 15/0x2 14/0x4");
 
     SuperFx();
+    Sa1Test();
 
     std::vector<uint8_t> nothing(0x8000, 0);
     CHECK(!snes_machine_new(nothing.data(), nothing.size(), &why) && why, "zeros were taken for a game");

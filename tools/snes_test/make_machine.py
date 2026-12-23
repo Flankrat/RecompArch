@@ -14,6 +14,7 @@ nothing from a console:
            hard: changing register widths, jumps through tables, code in RAM, transfers that stop the processor, and a
            sound program that writes over itself
   superfx  a Super FX cartridge: the chip runs a small program of ours while the 65816 waits in RAM (see superfx())
+  sa1      an SA-1 cartridge: the SA-1 (a second 65816) runs a small program of ours from the cartridge (see sa1())
 And three without sound, run interpreted only: edge_dma, edge_hdma, edge_start move an interrupt one dot a picture past
 the cycle a memory transfer starts in (see edge()).
 """
@@ -85,16 +86,17 @@ def begin():
     return r
 
 
-def end(r, title, irq=None, kind=0x02, chip_ram=None):
+def end(r, title, irq=None, kind=0x02, chip_ram=None, wiring=0x20):
     """The interrupt (count, wait until the pads are read, keep them), the letter, the header with its sums; `irq`: where the
-    native IRQ goes (else to an STP); `kind`: the header's ROM/RAM/chip byte; `chip_ram`: the chip's RAM size at FFBD."""
+    native IRQ goes (else to an STP); `kind`: the header's ROM/RAM/chip byte; `chip_ram`: the chip's RAM size at FFBD;
+    `wiring`: the map byte (20 LoROM, 23 SA-1)."""
     if chip_ram is not None:
         r.to(0xFFBD).put(chip_ram)
     r.to(0x8800).put(0x48, 0xE6, 0x10, "=on", 0xAD, 0x12, 0x42, 0x4A, 0x90, "~on", "=off", 0xAD, 0x12, 0x42, 0x4A, 0xB0, "~off")
     r.put(0xAD, 0x18, 0x42, 0x85, 0x12, 0xAD, 0x19, 0x42, 0x85, 0x13, 0x68, 0x40)       # LDA 4218, STA 12, ..., PLA, RTI
     r.to(0x9000).put(*[0xFF, 0x00] * 8)
     r.to(0xFFC0).put(*title.ljust(21).encode())
-    r.put(0x20, kind, 0x05, 0x03, 0x01, 0x00, 0x00, 0xFF, 0xFF, 0x00, 0x00)             # map, RAM and battery, 32 KB, 8 KB, sums
+    r.put(wiring, kind, 0x05, 0x03, 0x01, 0x00, 0x00, 0xFF, 0xFF, 0x00, 0x00)           # map, RAM and battery, 32 KB, 8 KB, sums
     r.to(0xFFE4).put(*[0xE0, 0xFF] * 14)                    # the interrupts nobody uses: to an STP
     r.to(0xFFE0).put(0xDB, 0xDB, 0xDB, 0xDB)
     r.to(0x8880).put(0xE6, 0x2E, 0x40)                      # the interrupt in the old mode: INC 2E, RTI
@@ -251,6 +253,51 @@ def superfx():
     return end(r, "RECOMPARCH SUPER FX", kind=0x15, chip_ram=5)
 
 
+def sa1():
+    """An SA-1 cartridge (map byte 23, kind 35: ROM, SA-1, RAM, battery; 8 KB of BW-RAM). The 65816 tells the SA-1 where to
+    start (CRV, 2203) and lets it out of its reset (CCNT, 2200), then counts turns until the SA-1 says it is done. The SA-1,
+    from 00:A000: lets itself write I-RAM (CIWP, 222A) and BW-RAM (CBWE, 2227), adds 1 to 100 in 16 bits with X and a direct
+    page in its I-RAM and stores the sum (5050 = 13BA) at 3000; multiplies 1234 by -3 (FFFD) with its arithmetic unit (2250-
+    2254, signed) and stores the result (FFFFC964) from 2306-2309 at 3002; writes A5 to BW-RAM at 40:0010; then asks the 65816
+    for an interrupt with message 5 (SCNT, 2209 = 85) and stops (STP).
+    The 65816 keeps: 7E:0040-41 the sum from 3000, 42 its status 2300 (85: interrupt asked, message 5), 48 the status after
+    clearing the interrupt (SIC, 2202: 05), 4A-4D the product from 3002, 43 BW-RAM at 40:0010, 44 the same byte through the
+    window at 6010, 46-47 the turns it waited (the SA-1's speed and its waits against its own). Then it switches the SA-1's
+    program part for C0-CF (CXB, 2220 = 01): the program isn't where it was after the reset any more, so its compiled code
+    must not run from then on (BaseCartridge::Banked in snes_machine.cpp). (10-13 are the interrupt's.)
+    The SA-1's instructions are the 65816's; its registers are from the SA-1's published description; no game's code."""
+    r = begin()
+    here = r.at
+    r.to(0xA000).put(0x18, 0xFB)                            # CLC, XCE: native, A and X/Y still 8 bits
+    r.put(0xA9, 0xFF, 0x8D, 0x2A, 0x22)                     # LDA #FF, STA 222A: all of I-RAM writable for the SA-1
+    r.put(0xA9, 0x80, 0x8D, 0x27, 0x22)                     # LDA #80, STA 2227: BW-RAM writable
+    r.put(0xC2, 0x30, 0xA9, 0x00, 0x00, 0xA2, 100, 0x00)    # REP #30, LDA #0, LDX #100
+    r.put("=sloop", 0x86, 0x10, 0x18, 0x65, 0x10, 0xCA, 0xD0, "~sloop")    # STX 10, CLC, ADC 10, DEX, BNE
+    r.put(0x8D, 0x00, 0x30, 0xE2, 0x20)                     # STA 3000 (16 bits), SEP #20
+    r.put(0xA9, 0x00, 0x8D, 0x50, 0x22)                     # MCNT: multiply
+    r.put(0xA9, 0x34, 0x8D, 0x51, 0x22, 0xA9, 0x12, 0x8D, 0x52, 0x22)      # MA = 1234
+    r.put(0xA9, 0xFD, 0x8D, 0x53, 0x22, 0xA9, 0xFF, 0x8D, 0x54, 0x22)      # MB = FFFD: starts it
+    r.put(*[0xEA] * 6, 0xC2, 0x20)                          # NOP x 6 (it takes 5 cycles), REP #20
+    r.put(0xAD, 0x06, 0x23, 0x8D, 0x02, 0x30, 0xAD, 0x08, 0x23, 0x8D, 0x04, 0x30)  # LDA 2306, STA 3002, LDA 2308, STA 3004
+    r.put(0xE2, 0x20, 0xA9, 0xA5, 0x8F, 0x10, 0x00, 0x40)   # SEP #20, LDA #A5, STA 40:0010
+    r.put(0xA9, 0x85, 0x8D, 0x09, 0x22, 0xDB)               # LDA #85, STA 2209: interrupt for the 65816, message 5; STP
+    r.to(here)
+    r.set(0x2203, 0x00), r.set(0x2204, 0xA0)                # CRV: the SA-1 starts at A000
+    r.set(0x2200, 0x00)                                     # CCNT: out of its reset
+    r.put(0xA2, 0x00, 0x00, "=wait", 0xE8, 0xAD, 0x00, 0x23, 0x29, 0x80, 0xF0, "~wait")   # LDX #0; INX, LDA 2300, AND #80, BEQ
+    r.put(0x86, 0x46, 0xAD, 0x00, 0x23, 0x85, 0x42)         # STX 46, LDA 2300, STA 42
+    r.set(0x2202, 0x80)                                     # SIC: its interrupt cleared
+    r.put(0xAD, 0x00, 0x23, 0x85, 0x48)                     # LDA 2300, STA 48
+    for k, at in enumerate((0x40, 0x41, 0x4A, 0x4B, 0x4C, 0x4D)):           # 3000-3005: sum and product
+        r.put(0xAD, (0, 1, 2, 3, 4, 5)[k], 0x30, 0x85, at)
+    r.put(0xAF, 0x10, 0x00, 0x40, 0x85, 0x43, 0xAD, 0x10, 0x60, 0x85, 0x44)  # LDA 40:0010, STA 43, LDA 6010, STA 44
+    r.set(0x2220, 0x01)                                     # CXB: C0-CF now show the program's second 1 MB part
+    r.put("=blank", 0xAD, 0x12, 0x42, 0x30, "~blank")       # as picture(): then pictures and pads, a WAI loop
+    r.set(0x2100, 0x0F), r.set(0x4200, 0x81)
+    r.put("=loop", 0xCB, 0xE6, 0x16, 0x80, "~loop")
+    return end(r, "RECOMPARCH SA-1", kind=0x35, wiring=0x23)
+
+
 def voice(p, pitch=0x10):
     for reg, v in ((0x6C, 0x20), (0x5C, 0), (0x0C, 0x7F), (0x1C, 0x7F), (0x2C, 0), (0x3C, 0), (0x4D, 0), (0x3D, 0), (0x2D, 0),
                    (0x5D, 3), (0x00, 0x7F), (0x01, 0x40), (0x02, 0), (0x03, pitch), (0x04, 0), (0x05, 0), (0x07, 0x7F), (0x4C, 1)):
@@ -296,7 +343,7 @@ def main():
     text = []
     for name, rom, sounds in (("picture", picture([tone()]), [tone()]), ("silent", picture([]), []), ("talk", talk(), [answer()]),
                               ("twice", picture([tone(0x20), tone()]), [tone(0x20), tone()]),
-                              ("lost", picture([bytes([0x5F, 0xC5, 0xFF])]), []), ("superfx", superfx(), [])):
+                              ("lost", picture([bytes([0x5F, 0xC5, 0xFF])]), []), ("superfx", superfx(), []), ("sa1", sa1(), [])):
         text.append(numbers(name + "_rom", rom))
         if sounds:
             text.append(numbers(name + "_sound", sounds[-1]))

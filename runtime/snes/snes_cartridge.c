@@ -143,9 +143,52 @@ int snes_cartridge_known(const SnesCartridge* cart)
      * power of two of at least 4 KB. MesenCE pads other lengths up to the next power of two (BaseCartridge's LoadRom) and its
      * Gsu maps the padded program; snes_cartridge_place() maps what is there, so such files are refused rather than wired
      * differently. (Every Super FX game is 512 KB, 1 MB or 2 MB.) */
+    /* SA-1: LoROM-wired (its header's map byte is 23), at least one 4 KB page of BW-RAM (MesenCE's Sa1 maps it in 4 KB pages
+     * and its handlers need one), and a program whose length is a power of two of at least 32 KB, for the same reason as
+     * the Super FX's (every SA-1 game is 512 KB to 4 MB). */
     return cart->chip == SNES_CHIP_NONE ||
            (cart->chip == SNES_CHIP_SUPERFX && cart->map == SNES_MAP_LOROM && cart->ram_size >= 0x1000 && cart->size >= 0x1000 &&
+            (cart->size & (cart->size - 1)) == 0) ||
+           (cart->chip == SNES_CHIP_SA1 && cart->map == SNES_MAP_LOROM && cart->ram_size >= 0x1000 && cart->size >= 0x8000 &&
             (cart->size & (cart->size - 1)) == 0);
+}
+
+/* The SA-1's wiring as the main processor sees it after a reset, as MesenCE's Sa1 maps it (Core/SNES/Coprocessors/SA1/Sa1.cpp,
+ * b21adf2: the constructor, UpdatePrgRomMappings, UpdateSaveRamMappings) over BaseCartridge's LoROM wiring:
+ * - 00-3F and 80-BF below 8000: the console's own, the SA-1's registers at 2200-23FF and its I-RAM at 3000-37FF (nothing
+ *   here: I-RAM isn't the cartridge's RAM in this sense), BW-RAM's first 8 KB at 6000-7FFF (register 2224 moves that window);
+ * - 40-4F: the whole BW-RAM, repeated;
+ * - the program in four 1 MB parts (the Super MMC's registers 2220-2223, after a reset 0, 1, 2, 3): 00-1F, 20-3F, 80-9F and
+ *   A0-BF LoROM-wise at 8000-FFFF, and C0-CF, D0-DF, E0-EF, F0-FF whole;
+ * - 50-7D at 8000-FFFF: BaseCartridge's plain LoROM wiring, which the SA-1 leaves there.
+ * A game that switches the parts sees something else: snes_machine.cpp then runs no compiled code of the main processor
+ * (BaseCartridge::Banked). Pages of 4 KB wrap at the program's end, as MesenCE's MemoryMappings::RegisterHandler counts them. */
+static SnesPlace sa1_place(const SnesCartridge* cart, uint32_t bank, uint32_t low, uint32_t* offset)
+{
+    const uint32_t pages = cart->size >> 12; /* known(): a power of two of at least 32 KB */
+    const int lower = bank < 0x40 || (bank >= 0x80 && bank < 0xC0);
+    uint32_t page;
+    if (lower && low < 0x8000)
+    {
+        if (low < 0x6000 || !cart->ram_size)
+            return SNES_PLACE_NONE;
+        *offset = (low - 0x6000) % cart->ram_size;
+        return SNES_PLACE_RAM;
+    }
+    if (bank >= 0x40 && bank < 0x50 && cart->ram_size)
+        return *offset = ((bank - 0x40) << 16 | low) % cart->ram_size, SNES_PLACE_RAM;
+    if (lower)
+        page = (bank & 0x80 ? 0x200 : 0) + ((bank & 0x3F) << 3) + ((low - 0x8000) >> 12);
+    else if (bank >= 0xC0)
+        page = ((bank - 0xC0) << 4) + (low >> 12);
+    else if (low >= 0x8000 && bank < 0x7E)
+        page = (bank << 3) + ((low - 0x8000) >> 12);
+    else
+        return SNES_PLACE_NONE;
+    if (!pages)
+        return SNES_PLACE_NONE;
+    *offset = (page % pages) << 12 | (low & 0xFFF);
+    return SNES_PLACE_ROM;
 }
 
 /* The Super FX's wiring as the main processor sees it, as MesenCE's Gsu constructor maps it (Core/SNES/Coprocessors/GSU/
@@ -187,6 +230,8 @@ SnesPlace snes_cartridge_place(const SnesCartridge* cart, uint32_t address, uint
         return SNES_PLACE_NONE; /* the console's own RAM */
     if (cart->chip == SNES_CHIP_SUPERFX)
         return superfx_place(cart, bank, low, offset);
+    if (cart->chip == SNES_CHIP_SA1)
+        return sa1_place(cart, bank, low, offset);
     if (cart->map == SNES_MAP_LOROM)
     {
         if (low < 0x8000)

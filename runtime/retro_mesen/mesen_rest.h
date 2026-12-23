@@ -79,12 +79,7 @@ class VideoRenderer
 public:
     bool IsRecording() { return false; }
 };
-class Sa1 // the second processor some cartridges have: a later stage, such cartridges are refused
-{
-public:
-    uint8_t CpuRegisterRead(uint32_t) { return 0; }
-    void CpuRegisterWrite(uint32_t, uint8_t) {}
-};
+class Sa1; // MesenCE's own (Core/SNES/Coprocessors/SA1), with RecompArch's 65816 as its processor: Sa1Cpu below
 class BatteryManager // the Super FX's RAM is saved through snes_machine_save() instead
 {
 public:
@@ -217,6 +212,7 @@ struct SnesClock // cpu->user, see snes_code.h
 {
     uint64_t now;
     class SnesCpu* cpu;
+    class Sa1Cpu* sa1; // set: this is the SA-1's processor (now counts its cycles), and its accesses go there
 };
 
 // ---- the main processor's side: RecompArch's 65816 on MesenCE's memory ----
@@ -227,6 +223,7 @@ public:
     void PowerOn();
     void Run();                       // a picture
     void Stop() { Cpu.limit = 0; } // after this instruction
+    class BaseCartridge* Cartridge();
     void ProcessCpuCycle();
     void Sync();
     uint64_t GetCycleCount() { return _cycles; }
@@ -247,6 +244,43 @@ private:
     bool _transfer_next = false; // a transfer was asked for before the last cycle: it starts in the next one
     SnesClock _clock = {};
     uint32_t _back[8] = {}, _backs = 0; // where the last interrupts came
+};
+
+// ---- the SA-1's processor: RecompArch's 65816 once more, in the place of MesenCE's Sa1Cpu ----
+// MesenCE's Sa1 (registers, wiring, DMA, arithmetic, character conversion; unchanged) asks this of its processor, and runs it
+// from SnesMemoryManager's clock (BaseCartridge::SyncCoprocessors) until its cycles reach half the master clock: the SA-1 runs
+// at 10.74 MHz. Its accesses cost what MesenCE's Sa1Cpu::ProcessCpuCycle charges: 1 cycle, BW-RAM 2, more when the main
+// processor is on the same memory. Interpreted only, so far.
+class Sa1Cpu : public ISerializable
+{
+public:
+    static constexpr uint32_t NmiVector = 0x00FFEA, ResetVector = 0x00FFFC, IrqVector = 0x00FFEE;
+    Sa1Cpu(Sa1* sa1, Emulator*) : _sa1(sa1) {}
+    void PowerOn();
+    void Reset();
+    void Exec(); // one instruction, or one cycle of WAI or STP
+    uint64_t GetCycleCount() const { return _clock.now; }
+    template <uint64_t count> void IncreaseCycleCount() { _clock.now += count; }
+    void IncreaseCycleCount(uint64_t count) { _clock.now += count; }
+    void SetNmiFlag(uint8_t delay) { _nmi_delay = delay; }
+    void SetIrqSource(SnesIrqSource s) { _irq |= (uint8_t)s; }
+    void ClearIrqSource(SnesIrqSource s) { _irq &= ~(uint8_t)s; }
+    SnesCpuState& GetState() { return _debug; } // (for MesenCE's debugger; nothing fills it)
+    void Serialize(Serializer&) override {}     // (save states: not yet, as for the rest of the machine)
+    // the 65816's bus (snes_cpu_rd and the others in snes_machine.cpp come here for this processor)
+    uint32_t Read(uint32_t addr);
+    void Write(uint32_t addr, uint8_t value);
+    void Idle();
+    void Sync() { Cpu.irq_line = _irq != 0; }
+    W65816 Cpu = {};
+
+private:
+    void Cycle();
+    Sa1* _sa1;
+    SnesClock _clock = {};
+    uint8_t _irq = 0, _nmi_delay = 0;
+    uint32_t _vector = 0; // the interrupt being taken reads its address here: from the SA-1's registers, see Exec
+    SnesCpuState _debug = {};
 };
 
 // ---- the sound side: RecompArch's SPC700, the ports, the timers, and MesenCE's sound chip ----
@@ -321,24 +355,36 @@ class BaseCartridge
 public:
     ~BaseCartridge();
     void Init(MemoryMappings& map);
-    int ProgramByte(uint32_t address) const; // -1: no program there
-    Sa1* GetSa1() { return nullptr; }
-    // The memory manager calls this every two of the master clock's ticks (SnesMemoryManager::Exec): a Super FX catches up
+    int ProgramByte(uint32_t address) const; // -1: no program there, as snes_cartridge_place() says
+    Sa1* GetSa1() { return _sa1.get(); }
+    // The memory manager calls this every two of the master clock's ticks (SnesMemoryManager::Exec): a Super FX or an SA-1
+    // catches up
     void SyncCoprocessors()
     {
         if (_gsu)
             RunGsu();
+        else if (_sa1)
+            RunSa1();
     }
     void RunCoprocessors() {}
-    vector<unique_ptr<IMemoryHandler>>& GetPrgRomHandlers() { return _rom; } // the program in 4 KB pages, for the Super FX
+    vector<unique_ptr<IMemoryHandler>>& GetPrgRomHandlers() { return _rom; } // the program in 4 KB pages, for the chips
+    vector<unique_ptr<IMemoryHandler>>& GetSaveRamHandlers() { return _ram; } // the RAM in 4 KB pages, for the SA-1
+    uint8_t* DebugGetSaveRam() { return SaveRam.data(); }
+    uint32_t DebugGetSaveRamSize() { return (uint32_t)SaveRam.size(); }
+    // An SA-1 game wrote its Super MMC's registers (2220-2223): true while its program isn't where it was after the reset,
+    // which snes_cartridge_place() describes and the main processor's compiled code was checked against
+    void BanksWritten();
+    bool Banked = false;
     SnesConsole* Console = nullptr; // set by SnesConsole before Init
     SnesCartridge Header = {};
     vector<uint8_t> Program, SaveRam;
 
 private:
     void RunGsu();
-    vector<unique_ptr<IMemoryHandler>> _pages, _rom;
+    void RunSa1();
+    vector<unique_ptr<IMemoryHandler>> _pages, _rom, _ram;
     unique_ptr<Gsu> _gsu;
+    unique_ptr<Sa1> _sa1;
 };
 
 // ---- the pads: two ordinary ones ----
