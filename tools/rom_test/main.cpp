@@ -34,6 +34,16 @@ static std::vector<uint8_t> GameFile(const char* name, bool color, uint8_t seed)
     return rom;
 }
 
+// A PlayStation program ("PS-X EXE"): a header of 2 KB that promises `promised` bytes, and `bytes` of them
+static std::vector<uint8_t> Program(uint32_t promised, uint32_t bytes, uint8_t seed)
+{
+    std::vector<uint8_t> file(0x800 + bytes);
+    std::memcpy(file.data(), "PS-X EXE", 8);
+    for (int i = 0; i < 4; i++) file[0x1C + i] = (uint8_t)(promised >> 8 * i);
+    if (bytes) file[0x800] = seed;
+    return file;
+}
+
 static fs::path Put(const fs::path& file, const std::vector<uint8_t>& data)
 {
     std::ofstream(file, std::ios::binary).write((const char*)data.data(), (std::streamsize)data.size());
@@ -132,6 +142,38 @@ int main()
             CHECK(LocalGames_FolderFor({ ids[i], "", "The Own Program" }) == (i == first ? "TheOwnProgram" : "TheOwnProgram_" + ids[i]));
         }
         fs::remove_all(went[!first].parent_path().parent_path(), ec);
+    }
+
+    // ---- a PlayStation program: by its header, never by ".exe", and only with all the bytes the header promises
+    {
+        const fs::path game = Put(hub / "files" / "Star Catcher (World).psexe", Program(0x1000, 0x1000, 5));
+        RomInfo ps;
+        CHECK(Rom_IsFile(game) && Rom_Read(game, ps, error) && ps.title == "Star Catcher" && ps.region == "World");
+        CHECK(ps.console && !std::strcmp(ps.console->console, "ps1") && !std::strcmp(ps.console->core, "core_ps1"));
+        CHECK(ps.id.size() == 11 && ps.id.compare(0, 3, "PSX") == 0 && RomConsole_OfId(ps.id) == ps.console);
+        CHECK(Rom_Read(Put(hub / "files" / "stars.PS-EXE", Program(0x1000, 0x1800, 6)), ps, error));   // (more than it needs)
+        CHECK(!Rom_IsFile(hub / "files" / "Setup.exe"));
+        const std::vector<uint8_t> wrong[] = {
+            Program(0x1000, 0xFFF, 5), Program(0, 0x1000, 5), Program(0x1000, 0, 5), Program(0xFFFFFFFF, 0x1000, 5), GameFile("SKYQUEST", false, 1),
+            std::vector<uint8_t>(8), {},
+        };
+        for (const auto& file : wrong)
+        {
+            error.clear();
+            const fs::path damaged = Put(hub / "files" / "Damaged.psexe", file);
+            CHECK(!Rom_Read(damaged, ps, error) && error.find("PlayStation") != std::string::npos);
+            CHECK(Install_GameId(damaged).empty());
+        }
+        const std::string own = Install_GameId(game);
+        const fs::path there = hub / "games" / LocalGames_FolderFor({ own, "", "Star Catcher" }) / "game" / own;
+        CHECK(Install_Run(game, there, progress, error, true) == InstallResult::Ok);
+        CHECK(fs::file_size(there / kRetroGameFile, ec) == 0x1800 && Release_InstalledId(there) == own);
+        LocalGames_Rescan();
+        if (kGameCount > 1)
+        {
+            const GameRelease* r = Release_Find(own);
+            CHECK(r && r->gameInfo && !std::strcmp(r->gameInfo->core, "core_ps1") && RomConsole_Of(r->gameInfo) == RomConsole_OfId(own));
+        }
     }
 
     // ---- the check, and what a reinstall must not do

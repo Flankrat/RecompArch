@@ -244,6 +244,25 @@ class Core(unittest.TestCase):
                     'FILE "a.bin" BINARY\n  TRACK 02 AUDIO\n    PREGAP 00:02:00\n    INDEX 01 00:00:00\n')
         return os.path.join(folder, 'd.cue')
 
+    def test_notice_of_the_helpers(self):
+        """libretro-common's files: MIT, and the text that goes beside the program names every copyright line in them"""
+        with open(os.path.join(TOOLS, '..', 'runtime', 'ps1', 'core', 'libretro-common-LICENSE.txt'), encoding='utf-8') as f:
+            kept = ' '.join(f.read().split())
+        with open(os.path.join(TOOLS, '..', 'runtime', 'ps1', 'core', 'files.txt'), encoding='utf-8') as f:
+            names = [n for n in f.read().split('\n') if n.startswith('libretro-common/')]
+        self.assertGreater(len(names), 50)
+        for name in names:
+            with open(os.path.join(fetch_core.folder_of(CACHE), name), encoding='utf-8', errors='replace') as f:
+                text = ' '.join(re.sub(r'^[ /*]+', '', line) for line in f).split()
+            text = ' '.join(text)
+            if name.endswith('.inc'):   # (a table that rstrtod.c takes in: its notice is there)
+                continue
+            self.assertIn('Permission is hereby granted, free of charge', text, name)
+            lines = re.findall(r'Copyright \(C\) [-0-9]+ [A-Z]\w+ \w+ \w+', text)
+            self.assertTrue(lines, name)
+            for line in lines:
+                self.assertIn(line, kept, name)
+
     def test_left_out(self):
         # what fetch_core.py leaves out stays out when the commit is moved
         for folder, _, names in os.walk(fetch_core.folder_of(CACHE)):

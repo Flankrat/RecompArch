@@ -1989,10 +1989,11 @@ if(RECOMP_SAMEBOY_LICENSE AND NOT ANDROID)
         COMMAND ${CMAKE_COMMAND} -E copy ${RECOMP_SAMEBOY_LICENSE} ${RECOMP_OUT_DIR}/licenses/SameBoy-LICENSE.txt
         VERBATIM)
 endif()
-# Beetle PSX's (GPL-2.0), likewise (cmake/beetle-psx.cmake)
+# Beetle PSX's (GPL-2.0) and that of libretro's helpers in it (MIT), likewise (cmake/beetle-psx.cmake)
 if(RECOMP_BEETLE_PSX_LICENSE AND NOT ANDROID)
     add_custom_command(TARGET RecompArch POST_BUILD
         COMMAND ${CMAKE_COMMAND} -E copy ${RECOMP_BEETLE_PSX_LICENSE} ${RECOMP_OUT_DIR}/licenses/Beetle-PSX-COPYING.txt
+        COMMAND ${CMAKE_COMMAND} -E copy ${CMAKE_SOURCE_DIR}/runtime/ps1/core/libretro-common-LICENSE.txt ${RECOMP_OUT_DIR}/licenses/
         VERBATIM)
 endif()
 # libusb's licence (LGPL-2.1), likewise (cmake/libusb.cmake)
