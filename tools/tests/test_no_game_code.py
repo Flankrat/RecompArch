@@ -24,6 +24,7 @@ MAX_GAP = 40   # characters between two words of a run (comments left out)
 ALLOWED = {
     'recipes/gc/melee/options/': "Slippi's and Melee Unlocked's own patches (GPL-3.0, credited there), not the game's code",
     'tools/tests/arm_vectors.txt': 'random numbers in the registers of recorded ARM instructions; some rows read as PowerPC by chance',
+    'tools/tests/data/psp_golden.json': 'checksums of made-up instructions run in PPSSPP (tools/tests/psp_vfpu_cases.py); some read as code by chance',
     'tools/tests/test_analysis_stamp.py': 'a small function with a jump table, written for the test',
 }
 SKIP_TYPES = ('.png', '.jpg', '.ico', '.bin', '.dsy', '.ttf', '.ppm', '.rar', '.svg', '.bmp', '.zip', '.gz')
