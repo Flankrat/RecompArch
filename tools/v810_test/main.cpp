@@ -510,13 +510,18 @@ static void TestRecompiled()
         Fail("recompiled code hardly ran");
 }
 
-int main()
+int RunVbTests(bool print); // tools/vb_test: the Virtual Boy around the processor
+
+int main(int argc, char** argv)
 {
+    if (argc > 1 && !strcmp(argv[1], "--vb-print"))
+        return RunVbTests(true) ? 1 : 0;
     TestWholeNumbers();
     TestFloats();
     TestBitStrings();
     TestExceptions();
     TestRecompiled();
-    printf(g_failed ? "%d FAILED\n" : "all V810 tests passed\n", g_failed);
+    g_failed += RunVbTests(false);
+    printf(g_failed ? "%d FAILED\n" : "all V810 and Virtual Boy tests passed\n", g_failed);
     return g_failed ? 1 : 0;
 }
