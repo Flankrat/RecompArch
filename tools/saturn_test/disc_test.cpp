@@ -435,6 +435,8 @@ void TestStart()
     saturn::Start(s.program);
     const Answer kind = Command(0xE100, 0, 0, 0);
     Same(kind.word[1], 4, "started: a Saturn disc, says the drive");
+    // the messenger keeps the drive's flags (0x25890008) after each command at kBox + 0x30; bit 5 = "disc changed"
+    Same(saturn::Peek32(kBox + 0x30) & 0x20, 0, "started: the drive doesn't say \"disc changed\" (a game's file library would refuse)");
     Check(Until(kPause, 60), "started: the drive waits for work");
     Command(0x4800, 0, 0, 0); Command(0x4400, 0, 0, 0); Command(0x4603, 0x00FF, 0, 0); Command(0x3000, 0, 0, 0); Command(0x6000, 0, 0, 0);
     Command(0x1080, 300 + 150, 0x0080, 1);
@@ -451,6 +453,7 @@ void TestStart()
     // once more (the hub's reset)
     saturn::Start(s.program);
     Same(Command(0xE100, 0, 0, 0).word[1], 4, "started again");
+    Same(saturn::Peek32(kBox + 0x30) & 0x20, 0, "started again: no \"disc changed\"");
     saturn::Close();
     saturn::RemoveDisc();
 

@@ -198,6 +198,10 @@ void BuildDiscStart()
     a.Const(3, 0x200);
     const uint32_t looking = a.pc;
     a.Op(0x8580); a.Test(0, 3); a.BranchBack(true, looking);
+    // The drive raised "disc changed" (bit 5) when the disc went in (Mednafen, src/ss/cdb.cpp, HIRQ_DCHG). The start has
+    // dealt with that disc, so the program mustn't find the flag: NiGHTS' file library takes it for a new disc and won't
+    // start, so the game loads no sound driver and later copies with a table from the empty sound memory over itself.
+    a.Const(0, 0xFFDF); a.Op(0x8180);                   // mov.w r0,@(0,r8): writing 0 clears a bit, only bit 5 here
     a.Const(0, g_service[kSvcDiscReady]); a.Call(0);
     a.Op(0x4F26);
     a.Return();
