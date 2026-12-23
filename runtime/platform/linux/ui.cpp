@@ -9,6 +9,7 @@
 #include "../../log.h"
 #include "app_info.h"
 #include "file_picker.h"
+#include "../../install/rom_games.h"
 
 #include "imgui.h"
 #include "imgui_impl_sdl3.h"
@@ -212,11 +213,17 @@ bool PickFile(std::filesystem::path& out, const SDL_DialogFileFilter* filters, i
 
 bool Dialog_PickDiscImage(std::filesystem::path& out)
 {
-    // (Xbox game folders only in a build with those cores)
+    // (Xbox game folders only in a build with those cores; the small consoles' endings only of those the hub shows, as
+    // install.cpp kInstallImageFilter)
+    static const std::string pattern = [] {
+        std::string p = "iso;rvz;wia;wbfs;ciso;gcz;nfs;xiso;xex;xbe";
+        for (const std::string& e : Rom_Endings()) p += ";" + e;
+        return p;
+    }();
     static const SDL_DialogFileFilter filters[] =
     {
         { AppInfo::kHasXbox360 || AppInfo::kHasXbox ? "Game images or unpacked Xbox games" : "Image files of GameCube/Wii discs",
-          "iso;rvz;wia;wbfs;ciso;gcz;nfs;xiso;xex;xbe;gb;gbc;md;gen;bin" },   // (as install.cpp kInstallImageFilter)
+          pattern.c_str() },
         { "All files", "*" },
     };
     return PickFile(out, filters, 2, "Select your disc image",

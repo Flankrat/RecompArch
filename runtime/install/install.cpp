@@ -46,10 +46,15 @@ static std::string PlainGameId(const char* id)
 
 // Everything the installer accepts: GameCube/Wii discs in any format nod reads, Xbox and
 // Xbox 360 images (.iso, .xiso), and the executable of an unpacked Xbox game (the folder it is
-// in gets installed); a small console's game file (rom_games.cpp). (Linux's file dialog has its
-// own list: platform/linux/ui.cpp)
-const wchar_t* const kInstallImageFilter =
-    L"*.iso;*.rvz;*.wia;*.wbfs;*.ciso;*.gcz;*.nfs;*.xiso;default.xex;default.xbe;*.gb;*.gbc;*.md;*.gen;*.bin";
+// in gets installed); a small console's game file, of the consoles that are shown (rom_games.h
+// Rom_Endings: a hidden one's files aren't offered). (Linux's file dialog has its own list:
+// platform/linux/ui.cpp)
+static const std::wstring kInstallImageFilterText = [] {
+    std::wstring s = L"*.iso;*.rvz;*.wia;*.wbfs;*.ciso;*.gcz;*.nfs;*.xiso;default.xex;default.xbe";
+    for (const std::string& e : Rom_Endings()) s += L";*." + std::wstring(e.begin(), e.end());   // (the endings are plain letters)
+    return s;
+}();
+const wchar_t* const kInstallImageFilter = kInstallImageFilterText.c_str();
 
 namespace
 {

@@ -238,6 +238,7 @@ jobs:
         run: |
           out/recomparch_key_test
           out/recomparch_key_test_off   # as RECOMP_PLAYER_KEYS=OFF builds it
+          out/recomparch_psp_key_test   # PSP: made-up values, a full encrypt/decrypt round trip
 
       - name: recomparch_gecko_test
         run: out/recomparch_gecko_test
@@ -305,6 +306,9 @@ jobs:
       - name: recomparch_gb_family_test
         run: out/recomparch_gb_family_test
 
+      - name: recomparch_ps1_family_test
+        run: out/recomparch_ps1_family_test
+
       - name: recomparch_retro_test
         run: out/recomparch_retro_test
 
@@ -334,6 +338,9 @@ jobs:
 
       - name: recomparch_family_test
         run: out/recomparch_family_test
+
+      - name: recomparch_gc_adapter_test
+        run: out/recomparch_gc_adapter_test
 
       - name: recomparch_nds_test
         run: out/recomparch_nds_test

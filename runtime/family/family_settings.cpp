@@ -7,6 +7,7 @@
 #include "../../cores/xbox/host/xbox_settings.h"
 #include "gameboy/gb_settings.h"
 #include "retro_sega/md_settings.h"
+#include "ps1/ps1_family_settings.h"
 
 #include <algorithm>
 #include <cctype>
@@ -22,6 +23,7 @@ const FamilySettingsTable kTables[] = {
     { "xbox", "xbox", "Xbox", kRaXboxSettings, RA_XBOX_SETTING_COUNT },
     { "gb", "gb", "Game Boy", kRaGbSettings, RA_GB_SETTING_COUNT },
     { "md", "md", "Genesis", kRaMdSettings, RA_MD_SETTING_COUNT },
+    { "ps1", "ps1", "PlayStation", kRaPs1Settings, RA_PS1_SETTING_COUNT },
 };
 
 std::string Lower(std::string s)

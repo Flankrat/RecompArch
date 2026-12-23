@@ -111,6 +111,7 @@ DcMachine::DcMachine()
     : ram_(0x1000000 + 16), vram(0x800000 + 16), sound_ram(0x200000 + 16), flash(DC_FLASH_SIZE + 16, 0xFF), on_chip_ram(0x2000 + 16), font(DcFont())
 {                                                   // (16 bytes more, the flash too: an access may start on the last one)
     ram = ram_.data();
+    time_up = false;
     cpu.user = static_cast<DcBusHead*>(this);
     Reset();
 }
@@ -126,7 +127,9 @@ void DcMachine::Reset()
     std::fill(std::begin(due), std::end(due), DC_NEVER);
     slice_end = 0;
     sleeping = attention = stopped = false;
+    comes_back_.clear();
     illegal = drawings = 0;
+    trail = 0;
     most_fragments = 0;
     next_show = 0;
     plain.clear();
@@ -205,7 +208,9 @@ void DcMachine::Interpreted(uint32_t pc, uint64_t cycles)
     if (begins_ && dc_is_ram(pc))
     {
         HostCode ours;
-        if (begun_.size() < BEGUN_LIMIT || begun_.count(pc)) begun_[pc]++;
+        const auto back = comes_back_.find(pc);
+        if (back != comes_back_.end()) { if (!--back->second) comes_back_.erase(back); }
+        else if (begun_.size() < BEGUN_LIMIT || begun_.count(pc)) begun_[pc]++;
     }
     begins_ = false;
 }
@@ -244,8 +249,8 @@ void DcMachine::Schedule(DcEvent e, uint64_t at)
     due[e] = at;
     if (at < slice_end) Reslice();
 }
-// Something changed that may let an interrupt in: the processor stops at the next instruction, and
-// recompiled code at the next loop end or call (it only looks at the cycles)
+// Something changed that may let an interrupt in: the processor stops at the next instruction, recompiled
+// code too (cgen.py, 'exact': it looks at the cycles behind each access outside main memory)
 void DcMachine::Attend()
 {
     slice_end = now();
@@ -288,6 +293,8 @@ void DcMachine::Run(uint64_t until)
         const uint64_t length = std::min<uint64_t>(next - t, 1u << 20);
         cpu.cycles = int32_t(length);
         slice_end = t + length;
+        // Recompiled code only runs what surely fits into the slice, and the interpreter the few instructions up
+        // to its end. So whatever happens, happens at the same instruction with and without recompiled code.
         while (cpu.cycles > 0 && !attention)
         {
             if (!code_.empty())
@@ -297,10 +304,11 @@ void DcMachine::Run(uint64_t until)
                     const uint32_t pc = cpu.pc;
                     const int32_t before = cpu.cycles;
                     const uint64_t from = now();
+                    time_up = false;
                     code->run(&cpu);
                     native_entries++;
                     native_time_ += now() - from;
-                    begins_ = true;
+                    begins_ = !time_up;
                     if (cpu.pc != pc || cpu.cycles != before) continue;
                 }
                 const uint32_t pc = cpu.pc;
@@ -377,6 +385,8 @@ bool DcMachine::TakeInterrupt()
     sleeping = false;
     interrupts++;
     intevt = code;
+    for (const uint64_t x : {now(), uint64_t(cpu.pc) << 32 | code}) trail = (trail ^ x) * 0x9E3779B97F4A7C15ull, trail ^= trail >> 32;
+    if (!code_.empty() && (comes_back_.size() < BEGUN_LIMIT || comes_back_.count(cpu.pc))) comes_back_[cpu.pc]++;
     sh4_enter_exception(&cpu, cpu.pc, 0x600);
     attention = false;
     return true;
@@ -773,7 +783,8 @@ void DcMachine::NextFunction()
 void DcMachine::Leave(int reason)
 {
     if (stopped) return;                            // it has left already: its watchdog, say, may still run out
-    stopped = attention = true;
+    stopped = true;
+    Attend();
     if (leave_game) leave_game(reason);
 }
 
