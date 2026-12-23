@@ -36,7 +36,10 @@ CACHE = os.path.abspath(fetch_core.default_cache())
 KEPT = os.path.join(HERE, 'ps1', 'programs.zip')
 LEVELS = ('-O0', '-O2')
 
-SECTORS = volume(FILES)
+# the disc: the disc readers' test files, and for each level the program files.c starts (its bytes come later, 4 sectors at most)
+CHILD_BASE, CHILD_STACK, CHILD_SECTORS = 0x80140000, 0x80178000, 4
+SECTORS = volume({**FILES, **{f'CHILD{level[2]}.EXE': f'the program of {level}'.encode().ljust(CHILD_SECTORS * 2048, b'-') for level in LEVELS}})
+CHILD_AT = {level: next(n for n, s in enumerate(SECTORS) if s.startswith(f'the program of {level}'.encode())) for level in LEVELS}
 FILE_AT = next(n for n, s in enumerate(SECTORS) if s == FILES['GAME/BIG.DAT'][:2048])
 # after them on the disc: the parts overlay.c loads (for each level three times three sectors), sound, zeros; then a sound track
 PART_BASE, PART_SECTORS = 0x80180000, 3
@@ -50,14 +53,17 @@ def xa_square(level):
     return group * 18
 
 
-def disc_image(parts):
-    """The data track (parts: {level: [three parts' bytes]}) and the sound track."""
+def disc_image(parts, children):
+    """The data track (parts: {level: [three parts' bytes]}, children: {level: a program}) and the sound track."""
     out = {n: disc_sectors.mode2(s, n) for n, s in enumerate(SECTORS)}
     for level, three in parts.items():
         for k, data in enumerate(three):
             for n in range(PART_SECTORS):
                 at = PARTS_AT[level] + PART_SECTORS * k + n
                 out[at] = disc_sectors.mode2(data[2048 * n:2048 * (n + 1)], at)
+    for level, data in children.items():
+        for n in range(CHILD_SECTORS):
+            out[CHILD_AT[level] + n] = disc_sectors.mode2(data[2048 * n:2048 * (n + 1)], CHILD_AT[level] + n)
     # one sector in four is ours (channel 1); three louder ones of channel 2 lie between
     for n in range(XA_SECTORS):
         out[XA_AT + n] = disc_sectors.xa(xa_square(7 if n % 4 else 4), XA_AT + n, 2 if n % 4 else 1)
@@ -94,6 +100,7 @@ PROGRAMS = {
     'sound': (90, [0x567, 0x1234, 0x12340567, 0, 0, 0, 1, 1, 3, 1, 0, 1], None),
     'discsound': (300, [3, 2, 3, 3, 3, 3, 3, 2, 3, 3, 3, 2, 1, 3, 2], None),
     'overlay': (240, 'overlay_numbers', None),
+    'files': (900, 'file_numbers', None),
     'timing': (30, None, None),
     'game': (700, GAME, '350x240'),
     # wires: good, new, 128 bytes, ..., wrong check byte ('N'), not written; events of a new card, no card, a cleared one; files
@@ -109,7 +116,7 @@ PROGRAMS = {
 }
 
 SOURCE = {'unmarked': 'disc'}
-DISC_LETTERS = {'disc': 'SCEA', 'discsound': 'SCEA', 'overlay': 'SCEA', 'unmarked': '-'}
+DISC_LETTERS = {'disc': 'SCEA', 'files': 'SCEA', 'discsound': 'SCEA', 'overlay': 'SCEA', 'unmarked': '-'}
 # (loudest left, waves in ten frames left, the same right) while the program had LISTEN at 1, 2, 3; None: anything
 # Ten frames are 0.1672 s; the core gives out three quarters of full level.
 #   sound: 7 * 4096, a quarter of it on the left, an eighth on the right; 44100 / 28 and 22050 / 28 waves a second
@@ -133,8 +140,22 @@ def overlay_numbers():
     return out + [0 + 1 + 4 + 9 + 16, 101, 30, 0x63, 7]
 
 
+def file_numbers(level):
+    """What files.c and files_child.c must find."""
+    def child(a, b):
+        x = 1
+        for _ in range(200):
+            x = x * 3 + (x >> 7) + a & 0xFFFFFFFF
+        return [a << 4 | b, x, CHILD_STACK - 1 >> 16, 0]
+    data = FILES['GAME/BIG.DAT']
+    text = int.from_bytes
+    return [2, 0x1800, 1, file_sum(), -1, 0x16, 0x1000, 0x800, 0x800, WORD.unpack_from(data, 0x800)[0], 0, -1, 0x16, 0, 2, -1, 9, -1, 2, -1, -1, 0x13,
+            2, 2, -1, 1, 2, 2, 1, 14, 0x18, 1, text(b'BIG.', 'little'), len(data), FILE_AT, 0, 4, 0, FILE_AT, -1, 1, WORD.unpack(b'\1CD0')[0], -1,
+            0, 0, 1, CHILD_BASE, 1, 1, *child(3, 4), 1, 0x600D, *child(1, 0)]
+
+
 def flags_for(level):
-    return [f'-DFILE_AT={FILE_AT}', f'-DXA_AT={XA_AT}', f'-DPARTS_AT={PARTS_AT[level]}']
+    return [f'-DFILE_AT={FILE_AT}', f'-DXA_AT={XA_AT}', f'-DPARTS_AT={PARTS_AT[level]}', f'-DCHILD="cdrom:\\\\CHILD{level[2]}.EXE;1"']
 
 
 def compile_all(only=None):
@@ -142,6 +163,7 @@ def compile_all(only=None):
     out = {}
     names = [(n, n, 0x80010000, []) for n in sorted(set(PROGRAMS) - set(SOURCE))]
     names += [(f'overlay_part{k}', 'overlay_part', PART_BASE, [f'-DPART={k}']) for k in range(3)]
+    names += [('files_child', 'files_child', CHILD_BASE, [])]
     with tempfile.TemporaryDirectory() as tmp:
         x = os.path.join(tmp, 'x')
         for name, source, base, more in names:
@@ -157,7 +179,8 @@ def compile_all(only=None):
                 start, data = loaded_bytes(x)
                 if source == name:
                     with open(x, 'rb') as f:
-                        data = exe.build(start, struct.unpack_from('<I', f.read(28), 24)[0], data)
+                        data = exe.build(start, struct.unpack_from('<I', f.read(28), 24)[0], data, **({'stack': CHILD_STACK} if name == 'files_child' else {}))
+                    assert name != 'files_child' or len(data) <= CHILD_SECTORS * 2048, (level, len(data))
                 else:
                     assert len(data) <= (6144 if name.endswith('0') else 2048), (name, level, len(data))
                 out[name + level] = data
@@ -182,6 +205,9 @@ class Core(unittest.TestCase):
             data = self.programs[f'overlay_part{k}{level}']
             entries = [w for w in struct.unpack_from('<3I', data, 4) if w]
             pieces.append((f'part{k}', flow.Program(isa.R3000A, [flow.Piece(PART_BASE, data)], entries).find()))
+        if name == 'files':
+            child = exe.PsxExe.read(self.programs['files_child' + level])
+            pieces.append(('child', flow.Program(isa.R3000A, [flow.Piece(child.base, child.data)], [child.entry]).find()))
         for piece, prog in pieces:
             for file, text in emit.write(prog, piece, bus='ps1_bus.h').items():
                 with open(os.path.join(tmp, file), 'w') as f:
@@ -205,7 +231,7 @@ class Core(unittest.TestCase):
         return out
 
     def write_disc(self, folder):
-        data, sound = disc_image({level: [self.programs[f'overlay_part{k}{level}'] for k in range(3)] for level in LEVELS})
+        data, sound = disc_image({level: [self.programs[f'overlay_part{k}{level}'] for k in range(3)] for level in LEVELS}, {level: self.programs['files_child' + level] for level in LEVELS})
         for name, content in (('d.bin', data), ('a.bin', sound)):
             with open(os.path.join(folder, name), 'wb') as f:
                 f.write(content)
@@ -252,9 +278,11 @@ class Core(unittest.TestCase):
         self.assertEqual(second[102 * 128:103 * 128], bytes(128))
         self.assertEqual([second[128 * n] for n in range(1, 16)], [0xA0] * 15)
 
-    def check_numbers(self, name, numbers, other, want, info, other_info):
+    def check_numbers(self, name, level, numbers, other, want, info, other_info):
         if want == 'overlay_numbers':
             want = overlay_numbers()
+        elif want == 'file_numbers':
+            want = file_numbers(level)
         if want is not None:
             want = [w if w is None else w & 0xFFFFFFFF for w in want]
             self.assertEqual([w if w is None else n for n, w in zip(numbers, want)] + numbers[len(want):], want)
@@ -278,7 +306,7 @@ class Core(unittest.TestCase):
                     with self.subTest(program=name, level=level), tempfile.TemporaryDirectory() as tmp:
                         (numbers, info, text), (other, other_info, other_text) = self.run_one(tmp, name, level, disc)
                         self.assertEqual(info['ended'], '1')
-                        self.check_numbers(name, numbers, other, want, info, other_info)
+                        self.check_numbers(name, level, numbers, other, want, info, other_info)
                         self.assertEqual((info['picture'], text), (other_info['picture'], other_text))
                         self.assertNotIn('unknown', info)
                         if size:
@@ -289,6 +317,8 @@ class Core(unittest.TestCase):
                         self.assertEqual(other_info['compiled'], '0')
                         if name == 'system':
                             self.assertEqual(text, 'text -5 00042 beef ok z%\n')
+                        if name == 'files':
+                            self.assertEqual(text, 'text by its handle\n')
                         if name == 'interrupts':
                             self.assertEqual(text, '[   ab|cd   |ef|    i|  kl|7  ]\n')
 
@@ -301,7 +331,7 @@ class System(unittest.TestCase):
             x = os.path.join(tmp, 'x.exe')
             includes = [f'-I{os.path.join(build_core.RUNTIME, d)}' for d in ('ps1', 'mips')]
             subprocess.run([*CXX, '-x', 'c', '-O1', '-Wall', '-Werror', '-D_CRT_SECURE_NO_WARNINGS', *includes, os.path.join(HERE, 'ps1', 'damage.c'),
-                            *[os.path.join(build_core.RUNTIME, 'ps1', n) for n in ('ps1_system.c', 'ps1_cards.c')], '-o', x], check=True)
+                            *[os.path.join(build_core.RUNTIME, 'ps1', n) for n in ('ps1_system.c', 'ps1_cards.c', 'ps1_disc.c')], '-o', x], check=True)
             r = subprocess.run([x], capture_output=True, text=True, timeout=60)
             self.assertEqual((r.returncode, r.stdout), (0, 'ok\n'))
 

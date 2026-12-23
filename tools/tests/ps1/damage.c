@@ -1,6 +1,6 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later */
 /* The system's calls (runtime/ps1/ps1_system.c) alone, without the core, on memory a program has damaged: every call must
- * come back, and malloc must hand out nothing that isn't there. Prints "ok". */
+ * come back, and malloc must hand out nothing that isn't there. The same with folders and programs on a damaged disc. Prints "ok". */
 #include <stdio.h>
 #include <string.h>
 
@@ -31,6 +31,11 @@ int ps1_machine_card_sector(unsigned slot, uint32_t n, uint8_t* data, bool write
 }
 uint16_t ps1_machine_pad_lines(unsigned port) { (void)port; return 0xFFFF; }
 
+static int wrong;
+/* a disc of 40 sectors: 16 says where its root folder is, at 18 */
+static uint8_t image[40][2048];
+int ps1_machine_disc_sector(uint32_t n, uint8_t* data) { if (n >= 40) return 0; memcpy(data, image[n], 2048); return 1; }
+
 static void word(uint32_t a, uint32_t v) { memcpy(ram + (a & (SIZE - 1)), &v, 4); }
 static uint32_t call(uint32_t n, uint32_t a, uint32_t b, uint32_t c)
 {
@@ -39,8 +44,62 @@ static uint32_t call(uint32_t n, uint32_t a, uint32_t b, uint32_t c)
     ps1_system(&s);
     return r[2];
 }
-static int wrong;
 #define SAME(what, want) do { const uint32_t got = (what); if (got != (uint32_t)(want)) { printf("line %d: %x\n", __LINE__, (unsigned)got); wrong = 1; } } while (0)
+/* a call of table B or A that may take time: how often it had to be asked; what it answered is in r[2] */
+static uint32_t file_call(uint32_t table, uint32_t n, const char* name, uint32_t b, uint32_t c)
+{
+    uint32_t turns = 0;
+    if (name) memcpy(ram + 0x1000, name, strlen(name) + 1);
+    r[4] = name ? 0x80001000u : 2; r[5] = b; r[6] = c; r[9] = n; r[31] = 0x80010000u;
+    for (s.pc = table; s.pc == table && turns < 10000000; turns++) ps1_system(&s);
+    if (s.pc == table) { printf("call %x never ends\n", (unsigned)n); wrong = 1; }
+    return r[2];
+}
+static void root(uint32_t size) { memset(image, 0, sizeof image); memcpy(image[16], "\1CD001\1", 8); image[16][158] = 18; memcpy(image[16] + 166, &size, 4); }
+static uint8_t* record(uint32_t sector, uint32_t at, uint32_t len, const char* name, uint32_t first, uint32_t size, uint8_t flags)
+{
+    uint8_t* e = image[sector] + at;
+    e[0] = (uint8_t)len; memcpy(e + 2, &first, 4); memcpy(e + 10, &size, 4); e[25] = flags; e[32] = (uint8_t)strlen(name); memcpy(e + 33, name, strlen(name));
+    return e;
+}
+#define OPEN(name) file_call(0xB0, 0x32, name, 1, 0)
+static void damaged_disc(void)
+{
+    static const uint8_t LENGTHS[] = { 0, 1, 33, 34, 39, 40, 255 };
+    uint32_t i, k;
+    char path[300];
+    memset(image, 0, sizeof image); SAME(OPEN("cdrom:\\A;1"), -1); /* no volume */
+    memset(image, 0xFF, sizeof image); SAME(OPEN("cdrom:\\A;1"), -1);
+    root(2048); record(18, 0, 38, "A;1", 20, 2048, 0); SAME(OPEN("cdrom:\\A;1"), 2); SAME(file_call(0xB0, 0x36, 0, 0, 0), 2);
+    /* records whose lengths can't be right; folders without an end, that hold themselves, or lie beyond the disc */
+    for (i = 0; i < sizeof LENGTHS; i++)
+        for (k = 0; k < 2; k++)
+        {
+            root(k ? 0xFFFFFFFFu : 2048);
+            record(18, 0, 38, "B;1", 20, 2048, 0); record(18, 38, LENGTHS[i], "C;1", 20, 2048, 0); image[18][38 + 32] = (uint8_t)(i & 1 ? 255 : 3);
+            SAME(OPEN("cdrom:\\A;1"), -1); SAME(OPEN("cdrom:\\B;1") , 2); file_call(0xB0, 0x36, 0, 0, 0);
+            file_call(0xB0, 0x42, "cdrom:\\*", 0x80002000u, 0); while (r[2]) { r[4] = 0x80002000u; r[9] = 0x43; s.pc = 0xB0; ps1_system(&s); }
+        }
+    root(2048); for (i = 0; i + 40 < 2048; i += 40) record(18, i, 40, "B;1", 0xFFFFFFFFu, 0xFFFFFFFFu, 2); SAME(OPEN("cdrom:\\A;1"), -1); SAME(OPEN("cdrom:\\B\\A"), -1);
+    root(2048); record(18, 0, 38, "A", 18, 2048, 2);
+    strcpy(path, "cdrom:"); for (i = 0; i < 60; i++) strcat(path, "\\A"); SAME(OPEN(path), -1);
+    memset(path + 6, 'A', 284);
+    path[290] = 0;
+    SAME(OPEN(path), -1);
+    file_call(0xB0, 0x40, "cdrom:\\A\\A\\A\\A\\A\\A\\A\\A", 0, 0); SAME(OPEN("cdrom:A\\A"), -1); file_call(0xB0, 0x40, "cdrom:\\", 0, 0);
+    memset(ram + 0x3000, 'A', 0x100000); memcpy(ram + 0x3000, "cdrom:", 6); r[4] = 0x80003000u; r[9] = 0xA4; s.pc = 0xA0; ps1_system(&s); SAME(r[2], -1); /* a name without an end */
+    /* a file whose size or place can't be right: what is read is an error, never something else */
+    root(2048); record(18, 0, 38, "A;1", 39, 0xFFFFFFFFu, 0); SAME(OPEN("cdrom:\\A;1"), 2);
+    SAME(file_call(0xB0, 0x34, 0, 0x80100000u, 0x800), 0x800); SAME(file_call(0xB0, 0x34, 0, 0x80100000u, 0x800), -1); SAME(file_call(0xB0, 0x54, 0, 0, 0), 0x10);
+    SAME(file_call(0xB0, 0x34, 0, 0x801FF800u, 0xFFFFF800u), -1); file_call(0xB0, 0x36, 0, 0, 0);
+    /* a program that says it is larger than its file, or than memory, and lies anywhere */
+    root(2048); record(18, 0, 38, "P;1", 20, 4096, 0);
+    memcpy(image[20], "PS-X EXE", 8); memset(image[20] + 0x10, 0xFF, 0x3C); memset(image[21], 0x77, 2048); image[22][0] = 1;
+    image[20][0x18] = 0; image[20][0x19] = 0; image[20][0x1A] = 0x10; image[20][0x1B] = 0x80; ram[0x100800] = 0x55;
+    SAME(file_call(0xA0, 0x42, "cdrom:\\P;1", 0x80002000u, 0), 1); SAME(ram[0x1007FF], 0x77); SAME(ram[0x100800], 0x55); /* (its file ends there) */
+    r[4] = 0x80002000u; r[9] = 0x43; s.pc = 0xA0; ps1_system(&s); SAME(s.pc, 0xFFFFFFFFu); /* (what it says; nothing is cleared) */
+    SAME(file_call(0xA0, 0x42, "cdrom:\\A;1", 0x80002000u, 0), 0);
+}
 static void heap(void) { memset(ram + (HEAP & (SIZE - 1)), 0, 0x1000); call(0x39, HEAP, 0x1000, 0); }
 
 int main(void)
@@ -68,6 +127,7 @@ int main(void)
     memset(ram, '7', SIZE); call(0x10, HEAP, 0, 0); memset(ram, ' ', SIZE); call(0x10, HEAP, 0, 0); memset(ram, 'x', SIZE);
     ram[5] = 'y'; /* (still found where memory starts again) */
     SAME(call(0x2E, HEAP, 'y', 0xF1000000u), HEAP + 0x100005u); SAME(call(0x29, HEAP, HEAP + 1, 0xFFFFFFFFu), (uint32_t)('x' - 'y'));
+    damaged_disc();
     if (!wrong) printf("ok\n");
     return wrong;
 }
