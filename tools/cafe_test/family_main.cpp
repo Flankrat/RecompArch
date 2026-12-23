@@ -200,8 +200,15 @@ int main(int argc, char** argv)
             while (family->state(game) == RA_STATE_STARTING) std::this_thread::yield();
             stop();
         }
-        double now = 0;
-        const auto until = [&](double then) { while (now < then && !over) { Wait(0.02); now += 0.02; } return !over; };
+        // By the clock, not by counting the waits: a busy PC (seen on Macs) can make each of them several times as long
+        const auto seconds_since = [](std::chrono::steady_clock::time_point then) { return std::chrono::duration<double>(std::chrono::steady_clock::now() - then).count(); };
+        const auto began = std::chrono::steady_clock::now();
+        double now = 0;                       // (what happens between two of these isn't counted)
+        const auto until = [&](double then) {
+            const double before = now;
+            for (const auto from = std::chrono::steady_clock::now(); now < then && !over; now = before + seconds_since(from)) Wait(0.02);
+            return !over;
+        };
         if (press && until(press)) bad += !Answered(button, s_pressed, over) || !Answered({}, s_released, over);
         if (each && until(each))
             for (const RaPad& pad : pads)
@@ -223,7 +230,11 @@ int main(int argc, char** argv)
             std::printf("resumed: %s\n", s_pictures > before ? "goes on" : "STAYED");
             bad += s_pictures <= before;
         }
-        if (seconds && until(seconds)) stop();
+        if (seconds && until(seconds))
+        {
+            std::printf("asked to stop after %.1f s\n", seconds_since(began));
+            stop();
+        }
     });
     const int started = family->start(game);
     over = true;
