@@ -378,12 +378,10 @@ int main(int argc, char** argv)
         // (--console, --hidden, --precompile-shaders and --send-report were handled above;
         // anything unknown is skipped)
     }
-    const int scale = internalScaleArg ? internalScaleArg : g_config.internalScale;
-
     // ---- a FIFO recording instead of a game
     if (!s_fifo.file.empty())
     {
-        g_videoConfig.internalScale = scale;
+        g_videoConfig.internalScale = internalScaleArg ? internalScaleArg : g_config.internalScale;
         g_videoConfig.windowWidth = g_config.windowWidth;
         g_videoConfig.windowHeight = g_config.windowHeight;
         g_videoConfig.fullscreen = g_config.fullscreen;
@@ -442,6 +440,7 @@ int main(int argc, char** argv)
     const GameRelease* release = Release_Find(gameId);
     // the game's own settings, before any of them is used below
     if (release && release->gameInfo) GameFolder_UseSettings(*release->gameInfo);
+    const int scale = internalScaleArg ? internalScaleArg : g_config.internalScale;
 
     if (sixtyFramesRequested)
         g_cfgFrameRate = 60;
