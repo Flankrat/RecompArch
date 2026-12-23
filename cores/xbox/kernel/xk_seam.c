@@ -96,11 +96,12 @@ unsigned xk_stack_bytes(const XkNumber *n)
 void *xk_mem(uint32_t address, uint32_t bytes)
 {
     /* The console's memory from its second page on (nothing of a game's lies in the first), and the
-     * window its physical memory shows at 0x80000000 */
+     * window its physical memory shows at 0x80000000, if the toolkit could map that window (patch 0053) */
     uint64_t end = (uint64_t)address + bytes;
     uint64_t size = g_xbox_map_size ? g_xbox_map_size : g_xbox_total_ram;
     if (!bytes || address < 0x1000) return NULL;
-    if (end > size && (address < XBOX_CONTIG_BASE || end > (uint64_t)XBOX_CONTIG_BASE + XBOX_CONTIG_SIZE))
+    if (end > size && (address < XBOX_CONTIG_BASE || end > (uint64_t)XBOX_CONTIG_BASE + XBOX_CONTIG_SIZE
+                       || !xbox_ContigWindowMapped()))
         return NULL;
     return (void *)((uintptr_t)address + g_xbox_mem_offset);
 }
