@@ -181,9 +181,11 @@ under GPL-2.0-or-later is tagged `last-gpl2-or-later`); see
   | `tools/rpx.py` | `Cafe/OS/RPL/rpl.cpp`, `rpl_structs.h`, `Cafe/HW/MMU/MMU.h` | the layout of `.rpx` / `.rpl` files, the order of the linking steps, the memory areas, the names of the system libraries; written new |
   | `runtime/cpu/ppc_espresso.h`, `tools/cafe_recomp.py` | `Cafe/HW/Espresso/Interpreter/PPCInterpreterLoadStore.hpp`, `PPCInterpreterInternal.h` | what a reservation (`lwarx` / `stwcx.`) means between cores, the numbers of the user-mode registers; written new |
   | `runtime/cafe/common/` | `Common/betype.h`, `MemPtr.h`, `StackAllocator.h`, `CafeStaticVar.h`, `.cpp`, `Cafe/OS/common/OSUtil.h`, `OSCommon.h` (variable argument lists), `Cafe/HW/Espresso/PPCCallback.h` | ported: big-endian values and addresses in guest memory, calls between the game and the system's functions |
-  | `runtime/cafe/coreinit/` | `Cafe/OS/libs/coreinit/coreinit_Alarm`, `_Atomic`, `_Coroutine`, `_DynLoad`, `_FG`, `_FS`, `_GHS`, `_Init`, `_LockedCache`, `_MEM`, `_MEM_BlockHeap`, `_MEM_ExpHeap`, `_MEM_FrmHeap`, `_MEM_UnitHeap`, `_Memory`, `_MessageQueue`, `_Misc`, `_MPQueue`, `_Scheduler.h`, `_Spinlock`, `_Synchronization`, `_SysHeap`, `_Thread`, `_ThreadQueue`, `_Time` | ported: the console's threads, locks, alarms, clocks, memory heaps, C library helpers, text output and start of a program as games see them |
+  | `runtime/cafe/coreinit/` | `Cafe/OS/libs/coreinit/coreinit_Alarm`, `_Atomic`, `_Coroutine`, `_DynLoad`, `_FG`, `_FS`, `_GHS`, `_Init`, `_IPCBuf`, `_LockedCache`, `_MEM`, `_MEM_BlockHeap`, `_MEM_ExpHeap`, `_MEM_FrmHeap`, `_MEM_UnitHeap`, `_Memory`, `_MessageQueue`, `_Misc`, `_MPQueue`, `_OSScreen` (without Cemu's font), `_Scheduler.h`, `_Spinlock`, `_Synchronization`, `_SysHeap`, `_SystemInfo`, `_Thread`, `_ThreadQueue`, `_Time` | ported: the console's threads, locks, alarms, clocks, memory heaps, C library helpers, text output and start of a program as games see them |
   | `runtime/cafe/cafe_threads.cpp` | the other half of `coreinit_Thread.cpp`, `coreinit_Scheduler.cpp` | written new (which thread runs when, host threads, fibers); a thread's time share and its small variation have Cemu's numbers |
   | `runtime/cafe/coreinit/fsa_types.h`, `iosu_fsa.h` | `Cafe/IOSU/fsa/fsa_types.h`, `iosu_fsa.h` | ported: what a file request and its answer look like |
+  | `runtime/cafe/proc_ui/` | `Cafe/OS/libs/proc_ui/proc_ui` | ported: how a program is told to give up the screen and to end |
+  | `runtime/cafe/cafe_pad.cpp`, `cafe_life.cpp` | `Cafe/OS/libs/vpad`, `Cafe/OS/libs/coreinit/coreinit_Misc.cpp` | follows: the layout of what the GamePad reports, what a program is told about itself; written new |
   | `runtime/cafe/cafe_files.cpp` | `Cafe/IOSU/fsa/iosu_fsa.cpp`, `Cafe/Filesystem` | follows: the answers a game gets, the most files open at once, the free space it is told; written new |
   | `runtime/cafe/cafe_loader.cpp`, `cafe_start.cpp` | `Cafe/OS/RPL/rpl.cpp` (the names of its functions), `Cafe/HW/MMU/MMU.cpp`, `coreinit.cpp` | follows: the console's memory areas, the order in which coreinit gets ready; written new |
 
@@ -218,6 +220,9 @@ under GPL-2.0-or-later is tagged `last-gpl2-or-later`); see
   | `tools/mips/r5900.py`, `runtime/ps2/ee_isa.inc` | `pcsx2/R5900OpcodeTables.cpp` (commit af289635) | follows (which instructions exist, and their names) |
   | `runtime/ps2/vu_ops.h`, `vu_isa.inc` | `pcsx2/VUops.cpp`, `VUflags.cpp`, `x86/microVU_Lower.inl`, `x86/microVU_Misc.h` (commit af289635) | follows (what each vector unit instruction does and which bits name it; the steps and coefficients of the elementary functions, with corrections from recorded results), rewritten |
   | `runtime/ps2/vu.h`, `vu.cpp`, `ee_vu.cpp` | `pcsx2/VUops.cpp`, `VU0microInterp.cpp`, `VU0.cpp` (commit af289635) | follows (how long results take, what waits for what), rewritten |
+  | `tools/ps2/vu_find.py` | `pcsx2/Vif_Codes.cpp` (commit af289635) | follows (what the bits of the order MPG mean) |
+  | `runtime/ps2/ee_wide.h` | the same rules as `ee_float.h` (pull request 12001) | our own way to keep the exact numbers in doubles |
+  | `runtime/ps2/vu_built.h`, `tools/ps2/vu_translate.py` | `pcsx2/VUops.cpp`, `VUflags.cpp`, `VU1microInterp.cpp`, `x86/microVU.h`, `x86/microVU_Compile.inl` (commit af289635) | follows (how long results take, what waits for what; the idea of building a block once per state of the pipeline), rewritten |
 
 - **[ps2autotests](https://github.com/unknownbrackets/ps2autotests)** by its contributors (ISC): results
   recorded on a real console. `tools/ps2_test/fpu_hardware.inc` and `vu_hardware.inc` hold its results
@@ -258,6 +263,7 @@ under GPL-2.0-or-later is tagged `last-gpl2-or-later`); see
 | liblzma from [XZ Utils](https://tukaani.org/xz/) | compression (libarchive) | 0BSD |
 | [nlohmann/json](https://github.com/nlohmann/json) | JSON (mods, settings) | MIT |
 | [Monocypher](https://monocypher.org) 4.0.3 by Loup Vaillant and contributors | checking the signature of updates (Ed25519); encrypting the release key's file | BSD-2-Clause OR CC0-1.0 |
+| [DejaVu Sans](https://dejavu-fonts.github.io/) Bold by the DejaVu fonts team, from Bitstream Vera (Bitstream, Inc.) and the Arev fonts (Tavmjong Bah) | the boot ROM font served to GameCube games, a bitmap drawn from it by `tools/rom_font.py` (`runtime/hw/rom_font_ansi.inc`) | Bitstream Vera licence and Arev licence (DejaVu's own changes public domain); both notices in `licenses/rom-font-DejaVu-LICENSE.txt` |
 | [rcheevos](https://github.com/RetroAchievements/rcheevos) by RetroAchievements.org | RetroAchievements: login, achievement sets, unlocks, disc hashes | MIT |
 | MD5 from [rcheevos](https://github.com/RetroAchievements/rcheevos) (`src/rhash/md5.c`, v12.5.0), by L. Peter Deutsch (Aladdin Enterprises) | MD5 of mod downloads and of the USB figures' keys, on Linux and Android (Windows uses its own CNG) | zlib-style permissive licence (its notice is in the source file) |
 | SHA-1 by Steve Reid, [clibs/sha1](https://github.com/clibs/sha1) `sha1.c` at commit d651812 | SHA-1 of installed game files, mods and the USB figures' keys, on Linux and Android (Windows uses its own CNG) | public domain |
@@ -436,7 +442,7 @@ routine (Copyright (c) 2005, GPL-2.0-or-later, used under GPL-3.0-or-later; comp
 [Moira](https://github.com/dirkwhoffmann/Moira) 990e3d57, `Tests/ThirdParty/UAE/src/newcpu_common.cpp`). The count of legal opcodes was
 compared with [Musashi](https://github.com/kstenerud/Musashi) by Karl Stenerud (MIT). The tests and Musashi aren't part of the repository.
 
-### PlayStation Vita (first stage: reading files and decoding; no game runs yet)
+### PlayStation Vita (first stages: simple homebrew runs in our tests; not in the program yet)
 
 - **[Vita3K](https://github.com/Vita3K/Vita3K)** by the Vita3K team (GPL-2.0-or-later, used here under
   GPL-3.0-or-later): the reference for the PlayStation Vita. Ported files keep its header.
@@ -444,13 +450,20 @@ compared with [Musashi](https://github.com/kstenerud/Musashi) by Karl Stenerud (
   | RecompArch | From Vita3K (commit 187b09e) | How |
   |---|---|---|
   | `tools/vita/relocations.py` | `vita3k/kernel/src/relocation.cpp` | ported to Python, adapted |
+  | how message pipes behave, in `runtime/vita/kernel/vita_kernel.cpp` | `vita3k/kernel/src/sync_primitives.cpp` (`MsgPipe`) | the behaviour only, no code |
   | `tools/vita/system_functions.txt` | `vita3k/nids/include/nids/nids.inc`, `vita3k/modules/` | written by `tools/vita/survey.py`: names and numbers of system functions, and which ones Vita3K has its own version of |
+  | seven error numbers in `runtime/vita/kernel/vita_kernel.h` | `vita3k/kernel/include/kernel/types.h` | the numbers only, no code |
 
 - [UVLoader](https://github.com/yifanlu/UVLoader) by Yifan Lu (Apache-2.0): two of the cases in that file (writing
-  addresses into Thumb instructions) come from it by way of Vita3K.
+  addresses into Thumb instructions) come from it by way of Vita3K. The licence's text, as UVLoader ships it:
+  `data/licenses/UVLoader-Apache-2.0.txt`.
 
 - [vita-toolchain](https://github.com/vitasdk/vita-toolchain) by the VitaSDK contributors (MIT): the layout of the
   Vita's program files (`src/self.h`, `src/sce-elf-defs.h`), read as documentation; no code from it is used.
+- [VitaSDK's headers](https://github.com/vitasdk/vita-headers) by the VitaSDK contributors (MIT): names, numbers and structures of the
+  system functions in `runtime/vita/kernel/`, read as documentation; nothing is copied from them.
+- [PPSSPP](https://github.com/hrydgard/ppsspp) (GPL-2.0-or-later): one behaviour, that clearing an event flag keeps the bits it is given
+  (`Core/HLE/sceKernelEventFlag.cpp`, commit 161d8cf; the PSP's, taken over for the Vita). No code.
 
 ### Hitachi SuperH: SH-4 and SH-2 (in development, `tools/superh/`, `runtime/superh/`)
 
@@ -503,6 +516,14 @@ What SHA, SHX, SHY and TAS store when the console has just stopped the processor
 `tools/m6502/semantics.py`) was learned from [MesenCE](https://github.com/nesdev-org/MesenCE)'s `Core/NES/NesCpu.h` (b21adf2,
 GPL-3.0-or-later); so was its other way with an NMI at a branch, a build switch for comparisons with it. Checked with
 [SingleStepTests/65x02](https://github.com/SingleStepTests/65x02) (MIT), which isn't part of the repository.
+
+### NEC V30MZ (in development, `tools/v30mz/`, `runtime/v30mz/`)
+
+The WonderSwan's processor follows [MesenCE](https://github.com/nesdev-org/MesenCE) (Copyright (C) 2014-2026 Sour, 2026
+contributors, GPL-3.0-or-later), commit b21adf2: `Core/WS/WsCpu.cpp` for what each instruction does, the flags the manual
+leaves open, the order of accesses and the clocks, `Core/WS/WsCpuPrefetch.cpp` for the bytes fetched ahead. It is written
+anew as a description that both an interpreter and a recompiler are made from. Nothing in a release uses it yet. It is
+compared with MesenCE, and with [SingleStepTests/v20](https://github.com/SingleStepTests/v20) (MIT), outside the repository.
 
 ### NEC V810 (in development, `tools/v810/`, `runtime/v810/`)
 

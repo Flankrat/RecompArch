@@ -624,6 +624,7 @@ if(WIN32 OR LINUX)
     # runtime/kernel/core_pace.h) on a quiet and on a busy PC, with threads and guest memory of its
     # own (tools/cafe_test). CAFE_CHECKS: Cemu's debug assertions in the files that come from it
     file(GLOB_RECURSE RECOMP_CAFE_SOURCES CONFIGURE_DEPENDS runtime/cafe/*.cpp)
+    list(FILTER RECOMP_CAFE_SOURCES EXCLUDE REGEX "/runtime/cafe/cafe_(family|library)[.]cpp$")
     if(WIN32)
         set(RECOMP_CAFE_FIBER runtime/platform/win32/fiber.cpp runtime/platform/win32/stack_reserve.cpp)
     else()
@@ -631,7 +632,7 @@ if(WIN32 OR LINUX)
     endif()
     find_package(Threads REQUIRED)
     file(GLOB RECOMP_CAFE_INTERPRETER CONFIGURE_DEPENDS runtime/cpu/interp/*.cpp)
-    add_executable(recomparch_cafe_test tools/cafe_test/main.cpp tools/cafe_run/cafe_host.cpp ${RECOMP_CAFE_SOURCES}
+    add_executable(recomparch_cafe_test tools/cafe_test/main.cpp ${RECOMP_CAFE_SOURCES}
                                         ${RECOMP_CAFE_INTERPRETER} ${RECOMP_CAFE_FIBER})
     target_include_directories(recomparch_cafe_test PRIVATE runtime)
     target_compile_definitions(recomparch_cafe_test PRIVATE CAFE_CHECKS)
@@ -945,6 +946,33 @@ if(WIN32 OR LINUX)
                                                      RUNTIME_OUTPUT_DIRECTORY_RELWITHDEBINFO ${RECOMP_OUT_DIR}
                                                      RUNTIME_OUTPUT_DIRECTORY_RELEASE ${RECOMP_OUT_DIR})
         endforeach()
+    endif()
+
+    # recomparch_v30mz_test: the WonderSwan's processor (tools/v30mz, runtime/v30mz), checked the way
+    # recomparch_m68k_test checks the 68000 (tools/v30mz_test)
+    if(Python3_FOUND)
+        set(V30MZ_GEN ${CMAKE_BINARY_DIR}/v30mz)
+        file(MAKE_DIRECTORY ${V30MZ_GEN})
+        set(V30MZ_TOOLS ${CMAKE_SOURCE_DIR}/tools/v30mz/isa.py ${CMAKE_SOURCE_DIR}/tools/v30mz/semantics.py)
+        add_custom_command(OUTPUT ${V30MZ_GEN}/v30mz_interp.inc
+            COMMAND ${Python3_EXECUTABLE} ${CMAKE_SOURCE_DIR}/tools/v30mz/gen_interp.py ${V30MZ_GEN}/v30mz_interp.inc
+            DEPENDS ${V30MZ_TOOLS} ${CMAKE_SOURCE_DIR}/tools/v30mz/gen_interp.py VERBATIM)
+        add_custom_command(OUTPUT ${V30MZ_GEN}/v30mz_programs.inc
+            COMMAND ${Python3_EXECUTABLE} ${CMAKE_SOURCE_DIR}/tools/v30mz_test/make_tests.py ${V30MZ_GEN}/v30mz_programs.inc
+            DEPENDS ${V30MZ_TOOLS} ${CMAKE_SOURCE_DIR}/tools/v30mz/emit_blocks.py ${CMAKE_SOURCE_DIR}/tools/v30mz/flow.py
+                    ${CMAKE_SOURCE_DIR}/tools/cpu8/blocks.py ${CMAKE_SOURCE_DIR}/tools/v30mz_test/make_tests.py VERBATIM)
+        add_executable(recomparch_v30mz_test tools/v30mz_test/main.cpp ${V30MZ_GEN}/v30mz_interp.inc
+                       ${V30MZ_GEN}/v30mz_programs.inc)
+        target_include_directories(recomparch_v30mz_test PRIVATE runtime tools/v30mz_test ${V30MZ_GEN})
+        if(MSVC_FRONTEND)
+            target_compile_options(recomparch_v30mz_test PRIVATE /EHsc /utf-8 /std:c++latest)
+            target_compile_definitions(recomparch_v30mz_test PRIVATE _CRT_SECURE_NO_WARNINGS)
+        else()
+            target_link_options(recomparch_v30mz_test PRIVATE -static-libstdc++ -static-libgcc)
+        endif()
+        set_target_properties(recomparch_v30mz_test PROPERTIES RUNTIME_OUTPUT_DIRECTORY ${RECOMP_OUT_DIR}
+                                                     RUNTIME_OUTPUT_DIRECTORY_RELWITHDEBINFO ${RECOMP_OUT_DIR}
+                                                     RUNTIME_OUTPUT_DIRECTORY_RELEASE ${RECOMP_OUT_DIR})
     endif()
 
     # recomparch_family_test: the console-family plumbing (runtime/family/family_core.cpp) driven
@@ -2162,5 +2190,9 @@ endif()
 # The Xbox 360 and original Xbox cores (cores/x360, cores/xbox) with the pinned LLVM, when
 # -DRECOMP_BUILD_CORES=ON (cmake/cores.cmake; their toolkits: python tools/fetch_cores.py)
 include(cmake/cores.cmake)
+# The Wii U family's library (runtime/cafe)
+if(WIN32 OR LINUX)
+    include(cmake/cafe.cmake)
+endif()
 # The Saturn family's library and its test (runtime/saturn)
 include(cmake/saturn.cmake)
