@@ -123,7 +123,7 @@ RaHost MakeHost()
     h.notice = Notice;
     return h;
 }
-const RaHost s_host = MakeHost();
+const RaHost s_madeUpHost = MakeHost();
 
 void Write(const fs::path& p, const std::vector<uint8_t>& d)
 {
@@ -172,7 +172,7 @@ std::vector<uint8_t> CounterGame()
         0x13C0, 0x0020, 0x0003,                               // move.b d0,$200003
         0x23FC, 0xC000, 0x0000, 0x00C0, 0x0004,
         0x33C0, 0x00C0, 0x0000,                               // the colour
-        0x60DE,
+        0x60DA,
     });
     return rom;
 }
@@ -196,8 +196,8 @@ struct Session
         info.core = "core_md";
         info.install_dir = dir.c_str();
         info.game_code_lib = lib.c_str();
-        if (!family->probe(&s_host, &info)) return false;
-        game = family->open(&s_host, &info, error, sizeof(error));
+        if (!family->probe(&s_madeUpHost, &info)) return false;
+        game = family->open(&s_madeUpHost, &info, error, sizeof(error));
         return game != nullptr;
     }
     void Start() { thread = std::thread([this] { family->start(game); }); }
@@ -232,7 +232,7 @@ void Family()
     Check(f && !Md_Family(RA_FAMILY_ABI + 1), "only this program's interface version");
     RaGameInfo other{};
     other.core = "core_gb";
-    Check(f && !f->probe(&s_host, &other), "another console's game isn't its own");
+    Check(f && !f->probe(&s_madeUpHost, &other), "another console's game isn't its own");
 
     Session s;
     Check(s.Open(install), "opens a game file");
