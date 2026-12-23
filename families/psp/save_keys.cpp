@@ -21,6 +21,7 @@ std::mutex g_lock;              // the file name and the messages (the cipher's 
 std::string g_file;
 std::string g_last;
 std::set<std::string> g_told;   // each sentence goes to standard error once per run
+constexpr std::streamoff kMaxKeyFile = 64 << 10;   // the same cap as runtime/install/player_key.cpp's key-file reader
 
 std::filesystem::path Utf8Path(const std::string& s) { return std::filesystem::path(std::u8string(s.begin(), s.end())); }
 
@@ -53,11 +54,26 @@ bool LoadSaveValues(NamedKeys& keys, bool reading)
         if (reading) Tell("This save is encrypted. Reading it needs the PSP key file.");
         return false;
     }
+    // what the player is told when the file can't be read: reading a save writes nothing, so say so on that path
+    const char* cantRead = reading ? "The PSP key file can't be read, so this encrypted save can't be read."
+                                   : "The PSP key file can't be read, so this save is written without encryption.";
     std::string text;
     {
         std::ifstream in(Utf8Path(file), std::ios::binary);
-        if (!in) { Tell("The PSP key file can't be read, so this save is written without encryption."); return false; }
-        text.assign(std::istreambuf_iterator<char>(in), std::istreambuf_iterator<char>());
+        if (!in) { Tell(cantRead); return false; }
+        // sized once from the file's length and read in one go: a string grown in steps would leave earlier,
+        // freed copies of the key text behind in memory (only this one buffer is wiped below)
+        in.seekg(0, std::ios::end);
+        const std::streamoff size = in.tellg();
+        in.seekg(0, std::ios::beg);
+        if (size < 0 || size > kMaxKeyFile) { Tell(cantRead); return false; }
+        text.resize((size_t)size);
+        if (size > 0 && !in.read(text.data(), size))
+        {
+            std::fill(text.begin(), text.end(), '\0');
+            Tell(cantRead);
+            return false;
+        }
     }
     NamedKeys all;
     std::string error;

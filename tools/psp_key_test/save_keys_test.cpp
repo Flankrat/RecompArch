@@ -51,7 +51,7 @@ static std::vector<uint8_t> SaveLikePpsspp(int mode, const std::vector<uint8_t>&
 {
     int cryptedSize = (int)plain.size(), aligned = (cryptedSize + 15) & ~15;
     std::vector<uint8_t> buf(aligned + 0x10, 0);
-    std::memcpy(buf.data(), plain.data(), plain.size());
+    if (!plain.empty()) std::memcpy(buf.data(), plain.data(), plain.size());   // (memcpy from an empty vector's null data is UB)
     result = psp_save_keys::encrypt((unsigned)mode, buf.data(), &cryptedSize, &aligned, hash, gameKey);
     if (result != 0) return {};
     buf.resize(cryptedSize);
@@ -63,7 +63,7 @@ static int LoadLikePpsspp(int mode, const std::vector<uint8_t>& file, const uint
 {
     int saveSize = (int)file.size(), align = (saveSize + 15) & ~15;
     std::vector<uint8_t> buf(align, 0);
-    std::memcpy(buf.data(), file.data(), file.size());
+    if (!file.empty()) std::memcpy(buf.data(), file.data(), file.size());   // empty when an earlier step failed: FAIL lines, not a UBSan abort
     int r = psp_save_keys::decrypt((unsigned)mode, buf.data(), &saveSize, &align, gameKey, hash);
     if (r == 0) out.assign(buf.begin(), buf.begin() + saveSize);
     return r;
@@ -144,6 +144,16 @@ void PspSaveKeysTests(int& fails)
     fs::remove(keyFile, ec);
     CHECK(!psp_save_keys::on());
     CHECK(SaveLikePpsspp(1, plain, nullptr, hash, r).empty() && r != 0);
+    // ... and what the player is told fits the path: a read writes nothing, a write stays plain
+    CHECK(LoadLikePpsspp(1, file1, nullptr, hash1, back) != 0);
+    CHECK(psp_save_keys::last_message().find("can't be read") != std::string::npos &&
+          psp_save_keys::last_message().find("written") == std::string::npos);
+    CHECK(SaveLikePpsspp(1, plain, nullptr, hash, r).empty() && r != 0);
+    CHECK(psp_save_keys::last_message().find("written without encryption") != std::string::npos);
+    // A file too big for a key file (over player_key.cpp's 64 KiB cap) isn't read at all
+    Write(keyFile, MadeUpKeyFile(4242, "", nullptr) + std::string(64 << 10, '#'));
+    CHECK(SaveLikePpsspp(1, plain, nullptr, hash, r).empty() && r != 0);
+    CHECK(psp_save_keys::last_message().find("can't be read") != std::string::npos);
     // Console-bound modes are refused
     Write(keyFile, MadeUpKeyFile(4242, "", nullptr));
     CHECK(SaveLikePpsspp(2, plain, gameKey, hash, r).empty() && r != 0);
