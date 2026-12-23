@@ -88,20 +88,23 @@ static void CreditsText()
                              "- **[One](https://one.example)** by Somebody\n  (MIT): used for `this`\n  and [that](https://t.example).\n\n"
                              "  | Our file | Theirs | How |\n  |---|---|---|\n  | `a.cpp` | `b.cpp` | ported |\n"
                              "- Two: only a name\r\n\n## Second\n\n| Library | Used for | Licence |\n|---|---|---|\n"
-                             "| [Three](https://three.example) by X | drawing | MIT |\n\nA paragraph.\n";
+                             "| [Three](https://three.example) by X | drawing | MIT |\n\nA paragraph with [Four\nand](https://four.example) and [Three](https://three.example).\n";
     const std::vector<CreditEntry> c = Credits_Parse(text);
-    CHECK(c.size() == 3);
-    if (c.size() != 3) return;
+    CHECK(c.size() == 5);
+    if (c.size() != 5) return;
     CHECK(c[0].section == "First" && c[0].name == "One" && c[0].url == "https://one.example");
     CHECK(c[0].text == "by Somebody (MIT): used for this and that.");
     CHECK(c[1].name == "Two" && c[1].text == "only a name" && c[1].url.empty());
-    CHECK(c[2].section == "Second" && c[2].name == "Three by X" && c[2].text == "drawing" && c[2].licence == "MIT" &&
-          c[2].url == "https://three.example");
+    // (linked further inside an entry, or in a paragraph: by name at the section's end, once each)
+    CHECK(c[2].section == "First" && c[2].name == "that" && c[2].url == "https://t.example");
+    CHECK(c[3].section == "Second" && c[3].name == "Three by X" && c[3].text == "drawing" && c[3].licence == "MIT" &&
+          c[3].url == "https://three.example");
+    CHECK(c[4].section == "Second" && c[4].name == "Four and" && c[4].url == "https://four.example");
     CHECK(Credits_Parse("").empty());
     // the real file: whoever must not be missing is there, with a link
     std::ifstream f(TEST_CREDITS_FILE, std::ios::binary);
     const std::vector<CreditEntry> real = Credits_Parse(std::string((std::istreambuf_iterator<char>(f)), {}));
-    for (const char* name : { "Dolphin", "GameTDB", "Dear ImGui", "BlackKnightRecomp" })
+    for (const char* name : { "Dolphin", "GameTDB", "Dear ImGui", "BlackKnightRecomp", "MAME", "Moira", "XenosRecomp" })
     {
         bool found = false;
         for (const CreditEntry& e : real) found |= e.name == name && !e.url.empty() && !e.text.empty();
@@ -109,6 +112,68 @@ static void CreditsText()
         s_failed += !found;
     }
     CHECK(real.size() > 40);
+}
+
+// ---- a game keeps what was chosen for it, also while its console or the global settings happen to say the same
+static void OwnLinesStay(const fs::path& tmp)
+{
+    const fs::path hub = tmp / "OwnLines", game = hub / "games" / "G", ini = hub / "config.ini", gi = game / "config.ini", ci = hub / "consoles" / "wii.ini";
+    std::error_code ec;
+    fs::create_directories(game, ec);
+    fs::create_directories(hub / "consoles", ec);
+    auto read = [](const fs::path& p) {
+        std::ifstream f(p, std::ios::binary);
+        return std::string((std::istreambuf_iterator<char>(f)), {});
+    };
+    std::ofstream(ini) << "[Video]\ninternal_scale = 1\n[System]\nsettings_version = 4\n";
+    std::ofstream(gi) << "; game settings: only what differs from the global settings\n[Video]\ninternal_scale = 3\nbackend = vulkan\n"
+                         "msaa = nonsense\n[System]\ngame_covers = true\n[x360]\nanisotropy = 4\n";
+    auto useGame = [&] { Config_UseLayered(ini.string(), gi.string(), ci.string()); };
+    auto useConsole = [&] { Config_UseConsole(ini.string(), ci.string()); };
+    // the console gets the game's values, something else is saved for the game, the console goes back
+    useConsole();
+    g_config.internalScale = 3;
+    g_config.gfxBackend = "vulkan";
+    CHECK(Config_SetFamily("x360.anisotropy", "4") && Config_Save());
+    useGame();
+    CHECK(Config_IsGameOverride(&g_config.internalScale, sizeof(int)) && Config_IsGameOverride(&g_config.gfxBackend) &&
+          Config_FamilyIsGameOverride("x360.anisotropy"));
+    CHECK(!Config_IsGameOverride(&g_config.msaa, sizeof(int)) && !Config_IsGameOverride(&g_config.xboxScale, sizeof(int)));
+    CHECK(Config_BelowIsConsoles(&g_config.internalScale, sizeof(int)));
+    g_config.vsync = true;
+    CHECK(Config_Save());
+    std::string text = read(gi);
+    CHECK(text.find("internal_scale = 3") != std::string::npos && text.find("backend = vulkan") != std::string::npos &&
+          text.find("anisotropy = 4") != std::string::npos && text.find("vsync = true") != std::string::npos);
+    CHECK(text.find("game_covers") == std::string::npos && text.find("xbox_scale") == std::string::npos);
+    useConsole();
+    Config_ResetToGlobal(&g_config.internalScale, sizeof(int));
+    Config_ResetToGlobal(&g_config.gfxBackend);
+    Config_FamilyResetToGlobal("x360.anisotropy");
+    CHECK(read(ci).find("internal_scale") == std::string::npos && read(ci).find("backend") == std::string::npos &&
+          read(ci).find("anisotropy") == std::string::npos);
+    useGame();
+    CHECK(g_config.internalScale == 3 && g_config.gfxBackend == "vulkan" && Config_Family(g_config, "x360.anisotropy") == "4");
+    // the other way round: the global value chosen against the console's
+    useConsole();
+    g_config.internalScale = 2;
+    CHECK(Config_Save());
+    useGame();
+    g_config.internalScale = 1;
+    CHECK(Config_Save());
+    useConsole();
+    Config_ResetToGlobal(&g_config.internalScale, sizeof(int));   // (console and global: 1, as the game)
+    useGame();
+    CHECK(Config_IsGameOverride(&g_config.internalScale, sizeof(int)) && Config_Save());
+    CHECK(read(gi).find("internal_scale = 1") != std::string::npos);
+    // until it is put back; a line of several values: only the value that differs is marked
+    Config_ResetToGlobal(&g_config.internalScale, sizeof(int));
+    CHECK(!Config_IsGameOverride(&g_config.internalScale, sizeof(int)) && read(gi).find("internal_scale") == std::string::npos);
+    g_config.crop[2] = 8;
+    CHECK(Config_Save() && Config_IsGameOverride(&g_config.crop[2], sizeof(int)) && !Config_IsGameOverride(&g_config.crop[0], sizeof(int)));
+    Config_ResetToGlobal(&g_config.crop[2], sizeof(int));
+    CHECK(read(gi).find("crop_pixels") == std::string::npos);
+    Config_Switch(ini.string());
 }
 
 // ---- the table of consoles (runtime/consoles.h)
@@ -1049,6 +1114,7 @@ int main()
         }
     }
     ConsoleLayer(tmp);
+    OwnLinesStay(tmp);
     // a new Config starts with the new default
     {
         g_config = Config{};
