@@ -1,14 +1,17 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""Saturn programs in which compiled code has to hand over to the interpreter before it ran anything (compare_sh2.py --give-way).
+"""Saturn programs in which it counts when compiled code gives way, to the instruction (compare_sh2.py --give-way).
 
-  python tools/saturn_test/give_way_sh2.py odd|dma|trap FILE
+  python tools/saturn_test/give_way_sh2.py odd|dma|trap|clock FILE
 
+In the first three it has to hand over to the interpreter before it ran anything:
   odd   a loop that jumps through a register to an odd address; its own handler for the fault goes on with the next turn.
         Done wrong, the console stands still for ever
   dma   the first processor's own DMA runs while a loop meets TAS.B right behind a load, and the second processor is busy.
         Done wrong, the console's events get a turn too many
   trap  the same with TRAPA, whose handler returns with RTE
-First written by the project's hands-on review of the compiled code (PR #120).
+  clock the processor starts its own DMA after a while without the bus, and looks how far it is: the bus's clock must not lag
+        behind, and the DMA's cost to the processor must come at the right instruction
+The first two were written by the project's hands-on review of the compiled code (PR #120).
 """
 import os
 import sys
@@ -17,7 +20,7 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path[:0] = [os.path.dirname(HERE), HERE]
 import random_sh2  # noqa: E402
 
-WAYS = ('odd', 'dma', 'trap')
+WAYS = ('odd', 'dma', 'trap', 'clock')
 STACK = 0x06003E00
 
 
@@ -50,6 +53,47 @@ def program(way):
         a.const(15, STACK)
         jump('top')
         a.flush()
+    elif way == 'clock':
+        for register, value in ((12, 0xFFFFFF80), (8, 0x25C20000), (9, 0x26048000), (10, 0x5A01), (11, 0x06048010), (13, 0xFFFFFE92)):
+            a.const(register, value)
+        for register, value in ((1, 0x11), (0, 1), (6, 0), (3, 0), (2, 4)):
+            w('mov #imm,Rn', n=register, i=value)
+        w('mov.b Rm,@Rn', n=13, m=1)                            # the cache on
+        w('mov.l Rm,@(disp,Rn)', n=12, m=0, d=12)               # the DMA's master switch
+        jump('top')
+        a.flush()
+        a.label('top')
+        for k in range(4):
+            w('mov.l @(disp,Rm),Rn', n=0, m=12, d=3)            # four longs from video memory
+            for register, m in ((3, 3), (0, 8), (1, 9), (2, 2)):
+                w('mov.l Rm,@(disp,Rn)', n=12, m=m, d=register)
+            w('add #imm,Rn', n=6, i=1)                          # 1 to 32 turns without the bus
+            w('mov #imm,Rn', n=0, i=31)
+            w('and Rm,Rn', n=0, m=6)
+            w('add #imm,Rn', n=0, i=1)
+            a.label(f'idle{k}')
+            w('dt Rn', n=0)
+            a.branch('bf label', f'idle{k}')
+            w('mov.l Rm,@(disp,Rn)', n=12, m=10, d=3)           # go
+            if k & 1:
+                w('mov.l @Rm,Rn', n=1, m=11)
+            w('mov #imm,Rn', n=5, i=12)
+            a.label(f'on{k}')
+            w('dt Rn', n=5)
+            a.branch('bf label', f'on{k}')
+            for register in (1, 2):                             # how far is it?
+                w('mov.l @(disp,Rm),Rn', n=7, m=12, d=register)
+                w('add Rm,Rn', n=4, m=7)
+            w('mov.l Rm,@Rn', n=11, m=4)
+            a.label(f'end{k}')
+            w('mov.l @(disp,Rm),Rn', n=0, m=12, d=3)
+            w('tst #imm,R0', i=2)
+            a.branch('bt label', f'end{k}')
+        jump('top')
+        a.flush()
+        a.label('trap')
+        w('rte')
+        w('nop')
     else:
         a.const(9, 0x26048000)
         a.const(8, 0xFFFFFF80)                                  # the processor's own DMA
