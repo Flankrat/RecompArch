@@ -308,6 +308,27 @@ static void TestReadBeforeInterrupt()
         }
 }
 
+// WDM is two bytes and two cycles in every mode (a wide accumulator doesn't make it three), and its second cycle reads
+// that byte, also when an interrupt is seen: bsnes and MesenCE. The published tests pause there, so it is checked here.
+static void TestWdm()
+{
+    static TestBus bus(0x1000000);
+    bus.mem[0x128000] = 0x42, bus.mem[0x128001] = 0x99;
+    for (int m8 = 0; m8 < 2; m8++)
+        for (int irq = 0; irq < 2; irq++)
+        {
+            W65816 c = {};
+            c.user = &bus;
+            c.m8 = (uint8_t)m8, c.x8 = 1, c.s = 0x1FF, c.pb = 0x12, c.pc = 0x8000;
+            bus.irq_at = irq ? 0 : ~0ull;
+            bus.log.clear();
+            w65816_step(&c);
+            const bool reads = bus.log.size() == 2 && bus.log[0].kind == 'r' && bus.log[0].addr == 0x128000 && bus.log[1].kind == 'r' && bus.log[1].addr == 0x128001;
+            if (!reads || c.pc != 0x8002 || c.cycles != 2 || c.take != irq)
+                Fail("WDM: two bytes, two cycles, its second byte read");
+        }
+}
+
 // ---- 3. the published tests ----
 
 // They take a pointer of (d,X) in emulation from two pages if D isn't at a page's beginning. bsnes, MesenCE and
@@ -398,6 +419,7 @@ int main(int argc, char** argv)
         TestPei();
         TestPointerOverPage();
         TestReadBeforeInterrupt();
+        TestWdm();
         CompareRecompiled<Processor>(programs, 0x1000000, 24);
     }
     printf(g_failed ? "%d FAILED\n" : "all 65816 tests passed\n", g_failed);
