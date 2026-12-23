@@ -2,7 +2,8 @@
 // recomparch_gx_fifo_test: the command processor's FIFO, its breakpoint and the FIFO reset
 // (runtime/gx/gx_fifo.cpp, #included whole so its file-private state is reachable), driven by the
 // register sequences a game's GX library writes, with stand-ins for the processor interface and
-// the renderer. The commands are NOPs (0x00), run at once on this thread (no GX thread).
+// the renderer. The commands are NOPs (0x00), run at once on this thread (no GX
+// thread, but for the last test).
 //
 // The two sequences after a FIFO reset are the ones Call of Duty 2: Big Red One and Spider-Man 2
 // froze in (Dec 15 2026, one run each): same FIFO, same breakpoint addresses.
@@ -42,7 +43,15 @@ std::atomic<uint32_t> g_efbPokeStaged{ 0 };
 void EFB_FlushPokesNow() {}
 bool g_fifoRecording = false;
 void FifoRec_OnCommands(const uint8_t*, size_t) {}
-void Gfx_ThreadDone(bool) {}
+// (TestIdleHandOver: the game's thread is in the middle of recording graphics calls)
+static std::atomic<bool> s_recording{ false };
+static std::atomic<int> s_idleCalls{ 0 }, s_idleWhileRecording{ 0 };
+bool Gfx_CallsRecorded() { return true; }
+void Gfx_ThreadDone(bool)
+{
+    s_idleCalls++;
+    if (s_recording.load()) s_idleWhileRecording++;
+}
 void NativeReport_GxPipe(bool) {}
 void* Platform_AllocPages(size_t n) { return calloc(1, n); }
 PlatformEvent::PlatformEvent() : impl(nullptr) {}
@@ -348,6 +357,28 @@ static void SameAddressReadAgain()
     CHECK(ReadIdle());
 }
 
+// ---- the idle GX thread and a frame the game's thread shows (last: it starts the GX thread)
+// The game's thread holds the GP's lock while it records graphics calls (Render_PresentVIXFB,
+// Render_PresentRamXFB); the GX thread, idle meanwhile, must not hand them over half written
+static void TestIdleHandOver()
+{
+    g_gpuThread = true;
+    GX_StartThread();
+    CHECK(s_renderThreadLaunched);
+    for (int i = 0; i < 50; i++)
+    {
+        auto lk = GX_SyncGPU();
+        s_recording = true;
+        std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        s_recording = false;
+    }
+    // it does idle, and does hand over, when nobody records
+    const int before = s_idleCalls.load();
+    for (int i = 0; i < 2000 && s_idleCalls.load() == before; i++) std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    CHECK(s_idleCalls.load() > before);
+    CHECK(s_idleWhileRecording.load() == 0);
+}
+
 int main()
 {
     g_base = s_ram.data() - 0x80000000ull;
@@ -362,6 +393,8 @@ int main()
     SpiderMan2(false);
     SpiderMan2(true);
     SameAddressReadAgain();
+    TestIdleHandOver();
     printf("gx fifo: %d checks, %d failed\n", g_checks, g_fails);
-    return g_fails ? 1 : 0;
+    fflush(stdout);
+    std::_Exit(g_fails ? 1 : 0);   // (the GX thread still runs: no destructors under it)
 }
