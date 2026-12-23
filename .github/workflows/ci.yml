@@ -238,6 +238,7 @@ jobs:
         run: |
           out/recomparch_key_test
           out/recomparch_key_test_off   # as RECOMP_PLAYER_KEYS=OFF builds it
+          out/recomparch_psp_key_test   # PSP: made-up values, a full encrypt/decrypt round trip
 
       - name: recomparch_gecko_test
         run: out/recomparch_gecko_test

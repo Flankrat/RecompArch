@@ -395,6 +395,41 @@ if(WIN32 OR LINUX)
     if(RECOMP_PLAYER_KEYS)
         target_compile_definitions(recomparch_key_test_off PRIVATE RECOMP_PLAYER_KEYS=0)
     endif()
+    # PSP programs (runtime/install/psp_plain.h, PSP-KEYS-DESIGN.md): a plain BOOT.BIN and the player's own
+    # decrypted copy work in every build. recomp_psp_decrypt is PPSSPP's decryption (libkirk, PrxDecrypter.cpp;
+    # GPL, see CREDITS.md) with every built-in key removed: the values come by name from the player's key file.
+    # It is built only with RECOMP_PLAYER_KEYS=ON. recomparch_psp_key_test (made-up values only) runs in both
+    # builds: with OFF it checks that decryption is reported as not supported.
+    if(RECOMP_PLAYER_KEYS)
+        set(_psp_dec runtime/install/psp_decrypt)
+        add_library(recomp_psp_decrypt STATIC ${_psp_dec}/ext/libkirk/kirk_engine.c ${_psp_dec}/ext/libkirk/AES.c
+                    ${_psp_dec}/ext/libkirk/bn.c ${_psp_dec}/ext/libkirk/ec.c ${_psp_dec}/ext/libkirk/psp_sha1.cpp
+                    ${_psp_dec}/Core/ELF/PrxDecrypter.cpp)
+        target_include_directories(recomp_psp_decrypt PRIVATE ${_psp_dec})
+        if(MSVC_FRONTEND)
+            target_compile_options(recomp_psp_decrypt PRIVATE $<$<COMPILE_LANGUAGE:CXX>:/EHsc> $<$<COMPILE_LANGUAGE:CXX>:/std:c++latest>
+                                   /utf-8 /W0)
+            target_compile_definitions(recomp_psp_decrypt PRIVATE _CRT_SECURE_NO_WARNINGS)
+        else()
+            target_compile_options(recomp_psp_decrypt PRIVATE -w)   # PPSSPP's and libkirk's code as it came
+        endif()
+    endif()
+    add_executable(recomparch_psp_key_test tools/psp_key_test/main.cpp runtime/install/psp_plain.cpp
+                   runtime/install/player_key_named.cpp ${_key_test_sha1})
+    target_include_directories(recomparch_psp_key_test PRIVATE runtime/install runtime)
+    if(RECOMP_PLAYER_KEYS)
+        target_link_libraries(recomparch_psp_key_test PRIVATE recomp_psp_decrypt)
+    endif()
+    if(WIN32)
+        target_link_libraries(recomparch_psp_key_test PRIVATE bcrypt)
+        target_compile_definitions(recomparch_psp_key_test PRIVATE NOMINMAX WIN32_LEAN_AND_MEAN _CRT_SECURE_NO_WARNINGS)
+    endif()
+    if(MSVC_FRONTEND)
+        target_compile_options(recomparch_psp_key_test PRIVATE /EHsc /std:c++latest /utf-8)
+    endif()
+    set_target_properties(recomparch_psp_key_test PROPERTIES RUNTIME_OUTPUT_DIRECTORY ${RECOMP_OUT_DIR}
+                                                             RUNTIME_OUTPUT_DIRECTORY_RELWITHDEBINFO ${RECOMP_OUT_DIR}
+                                                             RUNTIME_OUTPUT_DIRECTORY_RELEASE ${RECOMP_OUT_DIR})
     if(WIN32)
         target_compile_definitions(recomp_installer PUBLIC NOMINMAX WIN32_LEAN_AND_MEAN _CRT_SECURE_NO_WARNINGS)
         target_sources(recomp_installer PRIVATE runtime/platform/win32/sha1.cpp)
