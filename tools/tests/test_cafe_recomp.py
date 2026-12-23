@@ -565,8 +565,8 @@ class CommandLineTest(unittest.TestCase):
             done = subprocess.run([sys.executable, os.path.join(ROOT, 'tools', 'cafe_recomp.py'), folder, output],
                                   capture_output=True, text=True, check=True)
             self.assertIn('1 system functions', done.stdout)
-            self.assertEqual(sorted(os.listdir(output)), ['cafe_code.h', 'cafe_code_000.cpp', 'cafe_tables.cpp',
-                                                          'functions.json', 'report.json'])
+            self.assertEqual(sorted(os.listdir(output)), ['cafe_code.h', 'cafe_code_000.cpp', 'cafe_image.bin',
+                                                          'cafe_tables.cpp', 'functions.json', 'report.json'])
             with open(os.path.join(output, 'report.json'), encoding='utf-8') as report:
                 self.assertEqual(json.load(report)['missing'], [])
 

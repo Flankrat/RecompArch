@@ -1,0 +1,7 @@
+# Where the program looks for updates, in this order (docs/signed-updates.md). The signing step puts
+# this list into every signed update file, so installed programs learn a new address from it.
+#   github <the repository's page>    its releases
+#   static <https folder>             recomparch-update.txt in it, a release's files in <version>/
+# Https only. An address is for outages and for telling players what happened, never for putting
+# back what a lawful order or notice removed.
+github https://github.com/Flankrat/RecompArch
