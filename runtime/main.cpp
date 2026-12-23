@@ -491,7 +491,7 @@ int main(int argc, char** argv)
     const RaFamily* libraryFamily = nullptr;
     // A small console's game (install/rom_games.h): its family is in this program and loads the
     // game's code library itself; the host's services are the same as a library family's
-    const RomConsole* rom = release ? RomConsole_Of(release->gameInfo) : nullptr;
+    const RomConsole* rom = release && devFamily.empty() ? RomConsole_Of(release->gameInfo) : nullptr;
     if (!devFamily.empty())
     {
         std::string why;
@@ -521,7 +521,7 @@ int main(int argc, char** argv)
                   info.title, why, std::strcmp(info.core, "core_x360") == 0 ? "x360" : "xbox");
     }
     const bool otherFamily = libraryFamily || rom;
-    if (otherFamily)
+    if (otherFamily && devFamily.empty())   // (--family has no recipe, so no game folder: its log stays where it is)
     {
         const GameInfo& info = *release->gameInfo;
         // its log goes into its own game's folder (games\<Name>\RecompArch.log), so games played
