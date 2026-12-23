@@ -327,6 +327,37 @@ static void cartridge_saves(void)
     }
 }
 
+/* A cartridge BlastEm knows by its serial number, with a save memory whose size in the list is no power of two.
+ * The program is the reviewer's (rev-gen2, 104-gen2-save.c): it fills the save memory to its end and reads it. */
+static void save_from_the_list(void)
+{
+    static uint8_t file[0x8000];
+    uint32_t i, right = 0;
+    new_game("JUE");
+    rom_size = 0x200000;
+    memcpy(rom + 0x100, "SEGA GENESIS    ", 16);
+    memcpy(rom + 0x180, "GM T-172196-00", 14);
+    w(0x41F9), l(0x200001);                                 /* lea 200001,a0 */
+    w(0x303C), w(0x3FFF);                                   /* move.w #3FFF,d0 */
+    w(0x7401);                                              /* moveq #1,d2 */
+    w(0x10BC), w(0xA5), w(0xD410);                          /* loop: move.b #A5,(a0); add.b (a0),d2 */
+    w(0x5488), w(0x51C8), w(0xFFF6);                        /* addq.l #2,a0; dbra d0,loop */
+    w(0x13C2), l(0xFF0001);                                 /* move.b d2,FF0001: 1 and 16384 times A5, 01 */
+    put8(0xFF0000, 0x77);
+    if (!begin(0))
+        return;
+    run(30);
+    if (sega_save_size() == sizeof(file))
+    {
+        sega_save_read(file);
+        for (i = 0; i < sizeof(file); i++)
+            right += file[i] == (i & 1 ? 0xA5 : 0xFF);
+    }
+    snprintf(line, sizeof(line), "a save of an odd size in BlastEm's list: %u bytes, %u right", sega_save_size(), right);
+    check(right == sizeof(file) && ram8(0) == 0x77 && ram8(1) == 1, line);
+    sega_close();
+}
+
 /* Files and headers that don't fit the board: the game reads and writes all over the cartridge's addresses, with
  * the save memory switched on and off. Whatever it finds there, the program has to live. */
 static void wrong_boards(void)
@@ -741,6 +772,7 @@ int sega_test_probes(const unsigned char* game, unsigned size)
     interlaced();
     printf("saves in the cartridge\n");
     cartridge_saves();
+    save_from_the_list();
     printf("addresses without a chip, files that don't fit\n");
     nobody_there();
     wrong_boards();

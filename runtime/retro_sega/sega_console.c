@@ -178,6 +178,14 @@ char* read_bundled_file(char* name, uint32_t* size)
     *size = (uint32_t)strlen(text);
     copy = malloc(*size + 1);
     memcpy(copy, text, *size + 1);
+    /* rom.db gives one game (T-172196) 16318 bytes of save memory, surely meant as 16384. BlastEm allocates what
+     * the list says but cuts addresses to the next power of two, so the game could write behind the memory. */
+    {
+        static const char wrong[] = "size 16318", right[] = "size 16384";
+        char* found = strstr(copy, wrong);
+        if (found)
+            memcpy(found, right, sizeof(right) - 1);
+    }
     return copy;
 }
 
