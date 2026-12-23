@@ -135,14 +135,16 @@ void RunProgram(const VbProgram& p, const Expected* want, bool print)
     Check(vb::Sound(b.c, b.sound, 2048) == 0, p.name, "old sound is left after a reset");
     Check(vb::Save(b.c)[0] == 0x5A && vb::Save(b.c)[0xFFFF] == 0x5A, p.name, "a reset took what the cartridge had saved");
     memset(vb::Save(b.c), 0, 0x10000);
-    uint32_t again = 2166136261u;
+    uint32_t again = 2166136261u, heard = 2166136261u;
     for (int n = 0; n < kPictures; n++)
     {
         b.Next(n);
         for (int eye = 0; eye < 2; eye++)
             again = Mix(again, vb::Eye(b.c, eye), vb::kColumns * vb::kLines);
+        heard = Mix(heard, b.sound, b.Bytes());
     }
     Check(again == pictures, p.name, "different after a reset");
+    Check(heard == sound, p.name, "another sound after a reset");
     vb::Close(a.c), vb::Close(b.c);
 }
 
