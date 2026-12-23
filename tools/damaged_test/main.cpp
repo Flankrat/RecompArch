@@ -128,6 +128,18 @@ static void TestBanner()
     many.resize(40);
     GameArt_DecodeWiiIcon(Banner(U8(many, tpl)), false, w, h, rgba);
     CHECK(time.Now() < 60);
+    // the pictures of a banner together have a limit, 16 times 1024x1024: the logo, which would be taken
+    // before all others, is still read behind 15 of them, and no longer behind 16
+    Bytes both = tpl;
+    const Bytes logo = Tpl(TF_C8, 32, 32, 512);
+    both.insert(both.end(), logo.begin(), logo.end());
+    for (int big : { 15, 16 })
+    {
+        std::vector<U8File> files;
+        for (int i = 0; i < big; i++) files.push_back({ "a" + std::to_string(10 + i) + ".tpl", 0, (uint32_t)tpl.size() });
+        files.push_back({ "logo.tpl", (uint32_t)tpl.size(), (uint32_t)logo.size() });
+        CHECK(GameArt_DecodeWiiIcon(Banner(U8(files, both)), false, w, h, rgba) && w == (big == 15 ? 32u : 1024u));
+    }
 }
 
 // ---- saves (save_import.cpp, hw/gci_folder.cpp)
