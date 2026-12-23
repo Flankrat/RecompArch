@@ -860,6 +860,46 @@ class ArmFunctions(unittest.TestCase):
                          0xE3500005, 0xE12FFF1E)                        # 1 (1020): cmp r0, #5; bx lr
                 self.run_it(0x1000, [arm_words(0x1000, *words)], [(5, 0, 105), (7, 0, 7)])
 
+    @staticmethod
+    def settled(code, entries, arch=isa.V6K):
+        """discover + emit_functions' flags across functions, as write() does -> {key: _Function}"""
+        program = flow.discover(flow.Image(code), entries, arch)
+        options = emit_functions.Options(header='x.h')
+        functions = {key: emit_functions._Function(program.functions[key], program, options, program.functions)
+                     for key in sorted(program.functions)}
+        emit_functions._settle_flags(functions)
+        return functions
+
+    def test_no_flags_kept_for_a_pointer_call_above_a_lost_call(self):
+        """newlib's exit(): `blx r3` (the cleanup hook), then `bl _exit`, which never comes back. The guess behind the lost call
+        (all flags read, should it come back) is no flag that code reads behind the pointer call: no function keeps flags for it"""
+        words = (0xE92D4010, 0xE1A04000, 0xE59F300C, 0xE12FFF33,      # push {r4, lr}; mov r4, r0; ldr r3, =h; blx r3
+                 0xE1A00004, 0xEB000002, 0xFFFFFFFF, 0x1020,           # mov r0, r4; bl g; no instruction; =h (101c)
+                 0xE12FFF1E, 0xE12FFF1E)                               # h (1020): bx lr; g (1024): bx lr
+        functions = self.settled([arm_words(0x1000, *words)], [(0x1000, False)])
+        self.assertEqual(functions[0x1000, False].f.lost, {0x1014})
+        self.assertIn((0x1020, False), functions)
+        # (the guess itself stays: only g keeps all flags, in case it comes back to the code behind its call)
+        self.assertEqual({key: w.saved_flags for key, w in functions.items() if w.saved_flags},
+                         {(0x1024, False): emit_functions.ALL_FLAGS})
+        self.assertEqual({key: w.real_saved for key, w in functions.items() if w.real_saved}, {})
+
+    def test_no_flags_kept_for_a_direct_call_to_no_function(self):
+        """A BL to an address that is none of the functions (outside the image), flags read behind it: no function is told"""
+        words = (0xE92D4010, 0xEB001BFD, 0x02800064, 0xE8BD8010)      # push {r4, lr}; bl 0x8000; addeq r0, r0, #100; pop {r4, pc}
+        functions = self.settled([arm_words(0x1000, *words)], [(0x1000, False)])
+        self.assertEqual(functions[0x1000, False].f.calls.get(0x1004), (0x8000, False))
+        self.assertEqual(functions[0x1000, False].saved_flags, 0)
+
+    def test_a_thumb_piece_that_calls_before_its_tail_call(self):
+        """bl abort, then ldr r3, =g; bx r3: LR is gone by then, so that tail call doesn't go back to the caller: still a piece"""
+        halves = (0xB510, 0xF000, 0xF803, 0x3001, 0xBD10, 0x46C0,          # push {r4, lr}; bl 1f; adds r0, #1; pop {r4, pc}; nop
+                  0xF000, 0xF804, 0x4B02, 0x4718, 0x46C0, 0x46C0,          # 1 (100c): bl abort; ldr r3, =g; bx r3; nop; nop
+                  0xE7FE, 0x46C0, 0x1021, 0x0000, 0x300A, 0x4770)          # abort (1018): b .; nop; =g; g (1020): adds r0, #10; bx lr
+        code = [flow.Segment(0x1000, b''.join(h.to_bytes(2, 'little') for h in halves), code=True)]
+        program = flow.discover(flow.Image(code), [(0x1000, True)], isa.V6K)
+        self.assertEqual(program.functions[0x1000, True].far, {0x1002})
+
     def test_a_wrong_guess_about_a_call(self):
         """Taken for one that never comes back, but it does: the run ends behind it, and goes on nowhere else"""
         words = (0xE92D4010, 0xE3500005, 0x0A000003,                    # push {r4, lr}; cmp r0, #5; beq 1f
