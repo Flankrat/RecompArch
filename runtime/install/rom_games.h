@@ -25,6 +25,8 @@ struct GameInfo;
 // The game file's name in an install, whatever the console (retro_family.cpp opens it)
 inline constexpr const char* kRetroGameFile = "rom.bin";
 
+inline constexpr size_t kRomStart = 0x200;
+
 struct RomConsole
 {
     const char* console;      // its games' GameInfo::console: "gb"
@@ -39,6 +41,11 @@ struct RomConsole
     bool (*recognise)(const uint8_t* rom, size_t size, std::string& headerTitle);
     // true while the console can't play a game's disc yet: the hub leaves it out (RomConsole_At)
     bool unfinished;
+    // for endings that other files have too (".bin", ".md"): whether its first kRomStart bytes are a
+    // game's. nullptr: the ending is enough
+    bool (*starts)(const uint8_t* first, size_t size) = nullptr;
+    // what a file that isn't one of its games is instead, for the player ("a Mega-CD disc"); nullptr: not known
+    const char* (*instead)(const uint8_t* rom, size_t size) = nullptr;
 };
 // The consoles this program plays (null past the last one). Unfinished ones are left out, so the hub neither offers nor
 // lists them, unless RECOMP_UNFINISHED_CONSOLES=1 is set (for tests and the lanes' own runs)
@@ -57,7 +64,8 @@ struct RomInfo
     std::string region;        // from the file's name ("World"), or ""
     const RomConsole* console = nullptr;
 };
-// Whether the file's name ends like one of these consoles' games (the file isn't opened)
+// Whether the file is named like one of these consoles' games. Only where other files have that ending
+// too are its first bytes looked at.
 bool Rom_IsFile(const std::filesystem::path& file);
 // Reads a game file; false with why it isn't one. contents (may be null): the file.
 bool Rom_Read(const std::filesystem::path& file, RomInfo& out, std::string& error, std::vector<uint8_t>* contents = nullptr);

@@ -4,7 +4,8 @@
 // comparing them can't show a mistake in it; this table can.
 //
 // Every row: r6 (reg1) and r7 (reg2) before, r30 and the status word before; then r7, r30, the status word, the word at
-// 0x1000, the next address and the clocks after. Memory holds 81 82 83 84 05 06 07 08 at 0x1000. All other registers
+// 0x1000, the next address and the clocks after (as Beetle VB counts them, with the cache off: the second
+// halfword of a four-byte instruction costs 2 to fetch). Memory holds 81 82 83 84 05 06 07 08 at 0x1000. All other registers
 // must stay as they were. The program lies at kAt.
 #pragma once
 #include <cstdint>
@@ -31,7 +32,7 @@ constexpr uint16_t Fl(int sub) // the second half of a float instruction and its
 #define ROW2(text, h, r6, r7, psw, want7, want_psw, clocks) {text, h, 0, r6, r7, kHi, psw, want7, kHi, want_psw, kWord, kAt + 2, clocks}
 #define ROW4(text, h, k, r6, r7, psw, want7, want_psw, clocks) {text, h, k, r6, r7, kHi, psw, want7, kHi, want_psw, kWord, kAt + 4, clocks}
 #define ROW30(text, h, r6, r7, psw, want7, want30, want_psw, clocks) {text, h, 0, r6, r7, kHi, psw, want7, want30, want_psw, kWord, kAt + 2, clocks}
-#define STORE(text, h, k, r6, r7, memory) {text, h, k, r6, r7, kHi, 15, r7, kHi, 15, memory, kAt + 4, 1}
+#define STORE(text, h, k, r6, r7, memory) {text, h, k, r6, r7, kHi, 15, r7, kHi, 15, memory, kAt + 4, 3}
 #define FAULT(text, h, k, r6, r7, want7, want_psw, handler, clocks) {text, h, k, r6, r7, kHi, 0, want7, kHi, want_psw, kWord, handler, clocks}
 
 static const Result results[] = {
@@ -39,14 +40,14 @@ static const Result results[] = {
     ROW2("MOV", RR(0x00), 0x12345678, 9, 15, 0x12345678, 15, 1),
     ROW2("MOV -16", RR(0x10, 7, 0x10), 0, 9, 0, 0xFFFFFFF0, 0, 1),
     ROW2("MOV 15", RR(0x10, 7, 0x0F), 0, 9, 0, 15, 0, 1),
-    ROW4("MOVEA -0x8000", RR(0x28), 0x8000, 0x00010000, 9, 15, 0x00008000, 15, 1),
-    ROW4("MOVHI", RR(0x2F), 0x8001, 0x00001234, 9, 15, 0x80011234, 15, 1),
+    ROW4("MOVEA -0x8000", RR(0x28), 0x8000, 0x00010000, 9, 15, 0x00008000, 15, 3),
+    ROW4("MOVHI", RR(0x2F), 0x8001, 0x00001234, 9, 15, 0x80011234, 15, 3),
 
     // sums and differences
     ROW2("ADD, overflow", RR(0x01), 1, 0x7FFFFFFF, 0, 0x80000000, 6, 1),
     ROW2("ADD, carry", RR(0x01), 1, 0xFFFFFFFF, 0, 0, 9, 1),
     ROW2("ADD -1", RR(0x11, 7, 31), 0, 0, 15, 0xFFFFFFFF, 2, 1),
-    ROW4("ADDI -1", RR(0x29), 0xFFFF, 0x80000000, 9, 0, 0x7FFFFFFF, 12, 1),
+    ROW4("ADDI -1", RR(0x29), 0xFFFF, 0x80000000, 9, 0, 0x7FFFFFFF, 12, 3),
     ROW2("SUB, overflow", RR(0x02), 1, 0x80000000, 0, 0x7FFFFFFF, 4, 1),
     ROW2("SUB, borrow", RR(0x02), 2, 1, 0, 0xFFFFFFFF, 10, 1),
     ROW2("CMP, equal", RR(0x03), 5, 5, 14, 5, 1, 1),
@@ -66,9 +67,9 @@ static const Result results[] = {
     ROW2("AND", RR(0x0D), 0x0F0F0F0F, 0xF0F0F0F0, 15, 0, 9, 1),
     ROW2("XOR", RR(0x0E), 0x0000FFFF, 0xFFFFFFFF, 7, 0xFFFF0000, 2, 1),
     ROW2("NOT", RR(0x0F), 0xFFFFFFFF, 9, 15, 0, 9, 1),
-    ROW4("ORI", RR(0x2C), 0x8000, 1, 9, 15, 0x00008001, 8, 1),
-    ROW4("ANDI", RR(0x2D), 0xFFFF, 0xFFFF8000, 9, 15, 0x00008000, 8, 1),
-    ROW4("XORI", RR(0x2E), 0xFFFF, 0xFFFF0000, 9, 0, 0xFFFFFFFF, 2, 1),
+    ROW4("ORI", RR(0x2C), 0x8000, 1, 9, 15, 0x00008001, 8, 3),
+    ROW4("ANDI", RR(0x2D), 0xFFFF, 0xFFFF8000, 9, 15, 0x00008000, 8, 3),
+    ROW4("XORI", RR(0x2E), 0xFFFF, 0xFFFF0000, 9, 0, 0xFFFFFFFF, 2, 3),
 
     // shifts: five bits of distance; the carry is the last bit out, none for a distance of 0
     ROW2("SHL", RR(0x04), 0x21, 0x80000001, 0, 2, 8, 1),
@@ -87,54 +88,54 @@ static const Result results[] = {
     ROW4("LD.B, positive", RR(0x30), 4, 0x1000, 9, 0, 5, 0, 5),
     ROW4("LD.H", RR(0x31), 0, 0x1003, 9, 15, 0xFFFF8483, 15, 5),
     ROW4("LD.H, positive", RR(0x31), 6, 0x1000, 9, 0, 0x0807, 0, 5),
-    ROW4("LD.W", RR(0x33), 0, 0x1003, 9, 15, 0x84838281, 15, 5),
+    ROW4("LD.W", RR(0x33), 0, 0x1003, 9, 15, 0x84838281, 15, 7),
     ROW4("IN.B", RR(0x38), 0xFFFF, 0x1001, 9, 15, 0x81, 15, 5),
     ROW4("IN.H", RR(0x39), 0, 0x1003, 9, 15, 0x8483, 15, 5),
-    ROW4("IN.W", RR(0x3B), 4, 0x1002, 9, 15, 0x08070605, 15, 5),
+    ROW4("IN.W", RR(0x3B), 4, 0x1002, 9, 15, 0x08070605, 15, 7),
     STORE("ST.B", RR(0x34), 0xFFFF, 0x1002, 0xAABBCCDD, 0x8483DD81),
     STORE("ST.H", RR(0x35), 0, 0x1003, 0xAABBCCDD, 0xCCDD8281),
     STORE("ST.W", RR(0x37), 0, 0x1002, 0xAABBCCDD, 0xAABBCCDD),
     STORE("OUT.B", RR(0x3C), 1, 0x1002, 0xAABBCCDD, 0xDD838281),
     STORE("OUT.H", RR(0x3D), 0, 0x1001, 0xAABBCCDD, 0x8483CCDD),
     STORE("OUT.W", RR(0x3F), 0xFFFC, 0x1007, 0xAABBCCDD, 0xAABBCCDD),
-    {"CAXI, equal", RR(0x3A), 0, 0x1000, kWord, 0x11223344, 0, kWord, 0x11223344, 1, 0x11223344, kAt + 4, 26},
-    {"CAXI, not equal", RR(0x3A), 0, 0x1000, kWord - 1, 0x11223344, 0, kWord, 0x11223344, 10, kWord, kAt + 4, 26},
+    {"CAXI, equal", RR(0x3A), 0, 0x1000, kWord, 0x11223344, 0, kWord, 0x11223344, 1, 0x11223344, kAt + 4, 28},
+    {"CAXI, not equal", RR(0x3A), 0, 0x1000, kWord - 1, 0x11223344, 0, kWord, 0x11223344, 10, kWord, kAt + 4, 28},
 
     // jumps
-    {"JR back", RR(0x2A, 31, 31), 0xFFFC, 6, 7, kHi, 15, 7, kHi, 15, kWord, kAt - 4, 3},
-    {"JR far", RR(0x2A, 15, 31), 0xFFFE, 6, 7, kHi, 15, 7, kHi, 15, kWord, kAt + 0x1FFFFFE, 3},
+    {"JR back", RR(0x2A, 31, 31), 0xFFFC, 6, 7, kHi, 15, 7, kHi, 15, kWord, kAt - 4, 5},
+    {"JR far", RR(0x2A, 15, 31), 0xFFFE, 6, 7, kHi, 15, 7, kHi, 15, kWord, kAt + 0x1FFFFFE, 5},
     {"JMP", RR(0x06), 0, 0x07001235, 7, kHi, 15, 7, kHi, 15, kWord, 0x07001234, 3},
 
     // floats: 1.0 is 3F800000; 0x10 rounded, 0x20 too small, 0x40 too big, 0x80 division by zero, 0x100 no result, 0x200 refused
-    ROW4("CMPF.S, less", RR(0x3E), Fl(0), 0x40000000, 0x3F800000, 0, 0x3F800000, 10, 10),
-    ROW4("CMPF.S, 0 and -0", RR(0x3E), Fl(0), 0x80000000, 0, 14, 0, 1, 10),
-    ROW4("CVT.WS", RR(0x3E), Fl(2), 0xFFFFFFFE, 9, 0, 0xC0000000, 10, 16),
-    ROW4("CVT.WS, rounded", RR(0x3E), Fl(2), 0x01000001, 9, 0, 0x4B800000, 0x10, 16),
-    ROW4("CVT.SW, 1.5", RR(0x3E), Fl(3), 0x3FC00000, 9, 0, 2, 0x10, 14),
-    ROW4("CVT.SW, 2.5", RR(0x3E), Fl(3), 0x40200000, 9, 0, 2, 0x10, 14),
-    ROW4("CVT.SW, -1.5", RR(0x3E), Fl(3), 0xBFC00000, 9, 0, 0xFFFFFFFE, 0x12, 14),
-    ROW4("TRNC.SW, 1.75", RR(0x3E), Fl(11), 0x3FE00000, 9, 0, 1, 0x10, 14),
-    ROW4("TRNC.SW, -1.75", RR(0x3E), Fl(11), 0xBFE00000, 9, 0, 0xFFFFFFFF, 0x12, 14),
-    ROW4("ADDF.S", RR(0x3E), Fl(4), 0x40000000, 0x3F800000, 15, 0x40400000, 0, 28),
-    ROW4("SUBF.S", RR(0x3E), Fl(5), 0x40000000, 0x3F800000, 0, 0xBF800000, 10, 28),
-    ROW4("MULF.S", RR(0x3E), Fl(6), 0x40000000, 0xC0400000, 0, 0xC0C00000, 10, 30),
-    ROW4("DIVF.S", RR(0x3E), Fl(7), 0x40000000, 0x3F800000, 15, 0x3F000000, 0, 44),
-    FAULT("ADDF.S, too big: the result stays, its exponent less 192", RR(0x3E), Fl(4), 0x7F7FFFFF, 0x7F7FFFFF, 0x1FFFFFFF, 0x5040, 0xFFFFFF60, 28),
-    FAULT("DIVF.S by zero", RR(0x3E), Fl(7), 0, 0x3F800000, 0x3F800000, 0x5080, 0xFFFFFF60, 44),
-    FAULT("MULF.S, refused", RR(0x3E), Fl(6), 0x7F800000, 0x3F800000, 0x3F800000, 0x5200, 0xFFFFFF60, 30),
+    ROW4("CMPF.S, less", RR(0x3E), Fl(0), 0x40000000, 0x3F800000, 0, 0x3F800000, 10, 9),
+    ROW4("CMPF.S, 0 and -0", RR(0x3E), Fl(0), 0x80000000, 0, 14, 0, 1, 9),
+    ROW4("CVT.WS", RR(0x3E), Fl(2), 0xFFFFFFFE, 9, 0, 0xC0000000, 10, 8),
+    ROW4("CVT.WS, rounded", RR(0x3E), Fl(2), 0x01000001, 9, 0, 0x4B800000, 0x10, 8),
+    ROW4("CVT.SW, 1.5", RR(0x3E), Fl(3), 0x3FC00000, 9, 0, 2, 0x10, 11),
+    ROW4("CVT.SW, 2.5", RR(0x3E), Fl(3), 0x40200000, 9, 0, 2, 0x10, 11),
+    ROW4("CVT.SW, -1.5", RR(0x3E), Fl(3), 0xBFC00000, 9, 0, 0xFFFFFFFE, 0x12, 11),
+    ROW4("TRNC.SW, 1.75", RR(0x3E), Fl(11), 0x3FE00000, 9, 0, 1, 0x10, 10),
+    ROW4("TRNC.SW, -1.75", RR(0x3E), Fl(11), 0xBFE00000, 9, 0, 0xFFFFFFFF, 0x12, 10),
+    ROW4("ADDF.S", RR(0x3E), Fl(4), 0x40000000, 0x3F800000, 15, 0x40400000, 0, 11),
+    ROW4("SUBF.S", RR(0x3E), Fl(5), 0x40000000, 0x3F800000, 0, 0xBF800000, 10, 14),
+    ROW4("MULF.S", RR(0x3E), Fl(6), 0x40000000, 0xC0400000, 0, 0xC0C00000, 10, 10),
+    ROW4("DIVF.S", RR(0x3E), Fl(7), 0x40000000, 0x3F800000, 15, 0x3F000000, 0, 46),
+    FAULT("ADDF.S, too big: the result stays, its exponent less 192", RR(0x3E), Fl(4), 0x7F7FFFFF, 0x7F7FFFFF, 0x1FFFFFFF, 0x5040, 0xFFFFFF60, 11),
+    FAULT("DIVF.S by zero", RR(0x3E), Fl(7), 0, 0x3F800000, 0x3F800000, 0x5080, 0xFFFFFF60, 46),
+    FAULT("MULF.S, refused", RR(0x3E), Fl(6), 0x7F800000, 0x3F800000, 0x3F800000, 0x5200, 0xFFFFFF60, 10),
 
     // Nintendo's additions: no flags
-    ROW4("XB", RR(0x3E), Fl(8), 6, 0x11223344, 15, 0x11224433, 15, 6),
-    ROW4("XH", RR(0x3E), Fl(9), 6, 0x11223344, 15, 0x33441122, 15, 1),
-    ROW4("REV", RR(0x3E), Fl(10), 0x12345678, 9, 15, 0x1E6A2C48, 15, 22),
-    ROW4("MPYHW, 17 bits", RR(0x3E), Fl(12), 0x0000FFFF, 2, 15, 0x0001FFFE, 15, 9),
-    ROW4("MPYHW, negative", RR(0x3E), Fl(12), 0xFFFF8000, 3, 15, 0xFFFE8000, 15, 9),
+    ROW4("XB", RR(0x3E), Fl(8), 6, 0x11223344, 15, 0x11224433, 15, 4),
+    ROW4("XH", RR(0x3E), Fl(9), 6, 0x11223344, 15, 0x33441122, 15, 4),
+    ROW4("REV", RR(0x3E), Fl(10), 0x12345678, 9, 15, 0x1E6A2C48, 15, 4),
+    ROW4("MPYHW, 17 bits", RR(0x3E), Fl(12), 0x0000FFFF, 2, 15, 0x0001FFFE, 15, 11),
+    ROW4("MPYHW, negative", RR(0x3E), Fl(12), 0xFFFF8000, 3, 15, 0xFFFE8000, 15, 11),
 
     // the processor itself
-    ROW2("CLI", RR(0x16, 0, 0), 6, 7, 0x1005, 7, 5, 12),
-    ROW2("SEI", RR(0x1E, 0, 0), 6, 7, 5, 7, 0x1005, 12),
-    ROW2("LDSR PSW", RR(0x1C, 7, 5), 6, 0x000F100A, 5, 0x000F100A, 0x000F100A, 8),
-    ROW2("STSR PSW", RR(0x1D, 7, 5), 6, 7, 0x000F100A, 0x000F100A, 0x000F100A, 8),
+    ROW2("CLI", RR(0x16, 0, 0), 6, 7, 0x1005, 7, 5, 1),
+    ROW2("SEI", RR(0x1E, 0, 0), 6, 7, 5, 7, 0x1005, 1),
+    ROW2("LDSR PSW", RR(0x1C, 7, 5), 6, 0x000F100A, 5, 0x000F100A, 0x000F100A, 1),
+    ROW2("STSR PSW", RR(0x1D, 7, 5), 6, 7, 0x000F100A, 0x000F100A, 0x000F100A, 1),
     ROW2("HALT", RR(0x1A, 0, 0), 6, 7, 5, 7, 5, 1),
     FAULT("TRAP 3", RR(0x18, 0, 3), 0, 6, 7, 7, 0x5000, 0xFFFFFFA0, 15),
     FAULT("TRAP 31", RR(0x18, 0, 31), 0, 6, 7, 7, 0x5000, 0xFFFFFFB0, 15),

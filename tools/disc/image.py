@@ -305,6 +305,10 @@ def _lay_out(tracks, handles, names):
             count = (length - t['byte']) // size
         if count <= index[1] - first or t['byte'] + count * size > length:
             raise DiscError(f"Track {t['number']}'s file {names[t['file']]} is shorter than the CUE sheet says.")
+        if k and t['session'] > tracks[k - 1]['session']:
+            # between two sessions: the earlier one's lead-out (90 s behind the first session, 30 s behind later ones)
+            # and the next one's lead-in (60 s); in no image and not in the sheet's times, but in the disc's sector numbers
+            at += (6750 if tracks[k - 1]['session'] == tracks[0]['session'] else 2250) + 4500
         if t['pregap']:
             extents.append(_Extent(at, t['pregap'], None, 0, size, kind))
             at += t['pregap']
