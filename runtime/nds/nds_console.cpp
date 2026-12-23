@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // nds_console.cpp: see nds_console.h
 #include "nds_console.h"
+#include "nds_code.h"
 #include "nds_platform.h"
 
 #include "Args.h"
@@ -77,7 +78,8 @@ static_assert(alignof(Hardware) <= alignof(std::max_align_t));
 class Console final : public NdsConsole, private NdsPlatformEvents
 {
 public:
-    Console(const std::vector<uint8_t>& rom, const std::vector<uint8_t>& save, const Clock& clock, const std::vector<uint8_t>& saveNotes, size_t saveSize) : m_clock(clock), m_picture(kWidth * kHeight)
+    Console(const std::vector<uint8_t>& rom, const std::vector<uint8_t>& save, const Clock& clock, const std::vector<uint8_t>& saveNotes, size_t saveSize,
+            const NdsCodeModule* code) : m_clock(clock), m_picture(kWidth * kHeight)
     {
         melonDS::NDSArgs args;
         args.JIT = std::nullopt;
@@ -89,6 +91,11 @@ public:
         user.NameLength = std::size(kName) - 1;
         user.UpdateChecksum();
         m_nds.reset(new Hardware(std::move(args), static_cast<NdsPlatformEvents*>(this)));
+        if (code)
+        {
+            m_code = NdsCode::Make(*m_nds, *code);
+            m_nds->JIT.Code = m_code.get();
+        }
 
         melonDS::NDSCart::NDSCartArgs cart;
         if (!save.empty())
@@ -193,6 +200,13 @@ public:
     int SaveKindChanges() const override { return m_kindChanges; }
     int SaveRestarts() const override { return m_restarts; }
 
+    CodeCounts Counts() const override
+    {
+        CodeCounts c;
+        if (m_code) for (int i = 0; i < 2; i++) c.compiled[i] = m_code->counts.compiled[i], c.interpreted[i] = m_code->counts.interpreted[i];
+        return c;
+    }
+
     uint32_t MemoryWord(uint32_t address) const override
     {
         uint32_t v;
@@ -230,6 +244,7 @@ private:
     Clock m_clock;
     std::vector<uint32_t> m_picture;
     std::vector<int16_t> m_sound;
+    std::unique_ptr<NdsCode> m_code;     // (before the console, which points to it)
     std::unique_ptr<melonDS::NDS> m_nds;
     std::unique_ptr<melonDS::NDSCart::CartCommon> m_cart;
     uint64_t m_saveMark = 0;
@@ -240,14 +255,14 @@ private:
 }   // namespace
 
 std::unique_ptr<NdsConsole> NdsConsole::Open(const std::vector<uint8_t>& rom, const std::vector<uint8_t>& save, const Clock& clock, std::string& error,
-                                             const std::vector<uint8_t>& saveNotes, size_t saveSize)
+                                             const std::vector<uint8_t>& saveNotes, size_t saveSize, const NdsCodeModule* code)
 {
     if (const char* why = WhyNot(rom))
     {
         error = why;
         return nullptr;
     }
-    auto console = std::make_unique<Console>(rom, save, clock, saveNotes, saveSize);
+    auto console = std::make_unique<Console>(rom, save, clock, saveNotes, saveSize, code);
     if (!console->Start())
     {
         error = "This game file is damaged, or it isn't a Nintendo DS game.";

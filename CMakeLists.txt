@@ -1221,6 +1221,21 @@ if(WIN32 OR LINUX)
     include(cmake/nds.cmake)
     add_executable(recomparch_nds_test tools/nds_test/main.cpp tools/nds_test/save_test.cpp)
     target_link_libraries(recomparch_nds_test PRIVATE recomp_nds)
+    # its part "compiled code": the test programs' code compiled ahead of time by tools/nds_recomp.py
+    # (tools/nds_test/make_code.py, run when the build is configured); without Python the part is left out
+    find_package(Python3 3.10 COMPONENTS Interpreter)
+    if(Python3_FOUND)
+        set(NDS_TEST_CODE ${CMAKE_BINARY_DIR}/nds_test_code)
+        execute_process(COMMAND ${Python3_EXECUTABLE} ${CMAKE_SOURCE_DIR}/tools/nds_test/make_code.py --out ${NDS_TEST_CODE}
+                        OUTPUT_QUIET COMMAND_ERROR_IS_FATAL ANY)
+        set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS tools/nds_test/make_code.py tools/nds_test/programs.inc
+                     tools/nds_recomp.py tools/nds_rom.py)
+        file(GLOB_RECURSE NDS_TEST_CODE_CPP ${NDS_TEST_CODE}/*.cpp)
+        recomp_nds_code(recomp_nds_test_code ${NDS_TEST_CODE_CPP})
+        target_link_libraries(recomparch_nds_test PRIVATE recomp_nds_test_code)
+        target_include_directories(recomparch_nds_test PRIVATE ${NDS_TEST_CODE})
+        target_compile_definitions(recomparch_nds_test PRIVATE RECOMPARCH_NDS_TEST_CODE)
+    endif()
     if(MSVC_FRONTEND)
         target_compile_options(recomparch_nds_test PRIVATE /EHsc /utf-8 /std:c++latest)
     else()
