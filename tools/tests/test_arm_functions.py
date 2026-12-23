@@ -416,6 +416,15 @@ class ArmFunctions(unittest.TestCase):
         f = program.functions[0x1000, False]
         self.assertEqual((set(program.functions), f.tables, f.unknown), ({(0x1000, False)}, {}, {0x1014}))
 
+    def test_a_row_of_steps_by_way_of_a_register(self):
+        """r0 + r1 in Thumb-2, entered like libgcc's division: adr r2, first; add r1, r2, r1, lsl #2; mov pc, r1"""
+        halves = (0xF1C1, 0x0104, 0xA201, 0xEB02, 0x0181, 0x468F,       # rsb r1, r1, #4; adr r2, 100c; add r1, r2, r1, lsl #2; mov pc, r1
+                  *(0x3001, 0xBF00) * 4, 0x4770, 0xBF00)                # 100c: adds r0, #1; nop ...; bx lr
+        code = [flow.Segment(0x1000, b''.join(h.to_bytes(2, 'little') for h in halves), code=True)]
+        f = flow.discover(flow.Image(code), [(0x1000, True)], isa.V7A).functions[0x1000, True]
+        self.assertEqual((f.tables, f.unknown), ({0x100A: [0x100C, 0x1010, 0x1014, 0x1018, 0x101C]}, set()))
+        self.assertEqual(f.guesses, {0x100A: 'a jump into a row of steps'})
+
     def test_a_function_in_pieces(self):
         """A number in the data that looks like a pointer into a function: still one function, switch and all"""
         words = (0xE92D4010, 0xEB00000C, 0xE8BD8010,                    # push {r4, lr}; bl 1f; pop {r4, pc}

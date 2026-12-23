@@ -451,6 +451,22 @@ class DamageTest(unittest.TestCase):
             bad += self.try_all(bytes(data))
         self.assertGreater(bad, 500)
 
+    def test_a_packed_segment_of_another_size(self):
+        """Its table says 4 bytes more or less than come out"""
+        good = make_self(make_program(), packed=True)
+        size_at = 0x100 + 16                            # the first segment's size in the file, in the ELF's own table
+        size, = struct.unpack_from('<I', good, size_at)
+        read_program(good)
+        for other in (size + 4, size - 4):
+            data = bytearray(good)
+            struct.pack_into('<I', data, size_at, other)
+            if other > size:
+                struct.pack_into('<I', data, size_at + 4, other)        # (and in memory: no smaller than in the file)
+                with self.assertRaisesRegex(BadFile, 'unpacked'):
+                    read_program(bytes(data))
+            else:
+                self.assertEqual(len(read_program(bytes(data)).segments[0].data), other)    # (never more than announced)
+
     def test_unpacks_no_more_than_announced(self):
         elf = make_elf([(PT_LOAD, CODE, 5, 0x400, make_code()[0])], 0x100, ET_SCE_EXEC)
         data = bytearray(make_self(elf))
