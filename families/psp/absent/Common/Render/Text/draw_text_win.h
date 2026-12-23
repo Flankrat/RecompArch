@@ -9,9 +9,9 @@ public:
 	TextDrawerWin32(Draw::DrawContext *draw) : TextDrawer(draw) {}
 	bool IsReady() const override { return false; }
 protected:
-	void EnsureFont(const FontStyle &) override {}
-	void MeasureStringInternal(const FontStyle &, std::string_view, float *w, float *h) override { *w = *h = 0.0f; }
-	bool DrawStringBitmap(const FontStyle &, std::vector<uint8_t> &, TextStringEntry &, Draw::DataFormat, std::string_view, int, bool) override { return false; }
+	void SetOrCreateFont(const FontStyle &) override {}
+	void MeasureStringInternal(std::string_view, float *w, float *h) override { *w = *h = 0.0f; }
+	bool DrawStringBitmap(std::vector<uint8_t> &, TextStringEntry &, Draw::DataFormat, std::string_view, int, bool) override { return false; }
 	bool SupportsColorEmoji() const override { return false; }
 	void ClearFonts() override {}
 };

@@ -1,8 +1,9 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // RecompArch: starts PPSSPP's parts as one PSP and hands out what it shows and plays (psp_base.h).
 // How a program is booted and run frame by frame follows PPSSPP's headless/Headless.cpp (RunAutoTest,
-// main; GPL-2.0-or-later, commit 161d8cfd7f0f7b5327a786b1db1f9cd28ab36866).
+// main; GPL-2.0-or-later, commit 06d5847da382336dc93a73b5e5adcd23de2f305d).
 #include "psp_base.h"
+#include "save_files.h"
 
 #include <cstdio>
 #include <cstring>
@@ -44,7 +45,7 @@ static const size_t SOUND_MOST = 2 * 44100; // a second: a caller that never ask
 
 int64_t System_GetPropertyInt(SystemProperty prop) { return prop == SYSPROP_AUDIO_SAMPLE_RATE ? 44100 : prop == SYSPROP_SYSTEMVERSION ? 31 : -1; }
 float System_GetPropertyFloat(SystemProperty) { return -1.0f; }
-bool System_GetPropertyBool(SystemProperty prop) { return prop == SYSPROP_IS_HEADLESS; }    // (and no code made while playing)
+bool System_GetPropertyBool(SystemProperty) { return false; }    // (and no code made while playing)
 std::string System_GetProperty(SystemProperty) { return ""; }
 std::vector<std::string> System_GetPropertyStringVec(SystemProperty) { return {}; }
 void System_Notify(SystemNotification) {}
@@ -78,8 +79,10 @@ std::string NativeLoadSecret(std::string_view) { return ""; }
 
 static bool g_running;
 static uint32_t g_down;
+static int g_end;
+static std::string g_why;
 
-static void settings(const PspBaseGame *game)
+static void settings(const PspBaseGame *game, const std::string &stick)
 {
     g_Config.Init();
     g_Config.RestoreDefaults(RestoreSettingsBits::SETTINGS | RestoreSettingsBits::CONTROLS | RestoreSettingsBits::RECENT, false);
@@ -97,23 +100,96 @@ static void settings(const PspBaseGame *game)
     g_Config.bMemStickInserted = true;
     g_Config.iMemStickSizeGB = 16;
     g_Config.bEnableWlan = false;
+    g_Config.bIgnoreBadMemAccess = false;   // (a program that uses memory that isn't there stops, as on a PSP, and says so)
     g_Config.iFirmwareVersion = PSP_DEFAULT_FIRMWARE;
     g_Config.iPSPModel = PSP_MODEL_SLIM;
     g_Config.iLanguage = PSP_SYSTEMPARAM_LANGUAGE_ENGLISH;
     g_Config.iButtonPreference = PSP_SYSTEMPARAM_BUTTON_CROSS;
     g_Config.iLockParentalLevel = 9;
     g_Config.sNickName = "PSP";
-    g_Config.memStickDirectory = Path(std::string(game->memory_stick));
+    g_Config.memStickDirectory = Path(stick);
     g_Config.internalDataDirectory.clear();
-    File::CreateFullPath(g_Config.memStickDirectory);
     CreateSysDirectories();
-    g_Config.nandRootDirectory = GetSysDirectory(DIRECTORY_NAND);
+}
+
+// What the marks at the start of a file say about it, before PPSSPP is asked. Only marks are read. "": nothing
+static std::string refused_by_its_marks(const Path &path)
+{
+    static const char ENCRYPTED[] = "This program is encrypted. RecompArch can only use games whose program is not encrypted.";
+    static const char ARCHIVE[] = "This is an archive. Unpack it and choose the game file inside.";
+    FILE *f = File::OpenCFile(path, "rb");
+    if (!f) return "";
+    const auto word = [f](uint32_t at) {
+        uint8_t b[4] = {};
+        return fseek(f, (long)at, SEEK_SET) == 0 && fread(b, 1, 4, f) == 4 ? (uint32_t)(b[0] | b[1] << 8 | b[2] << 16) | (uint32_t)b[3] << 24 : 0u;
+    };
+    const uint32_t first = word(0);
+    uint32_t at = 0;
+    std::string says;
+    if (first == 0x04034B50 || first == 0x21726152 || first == 0xAFBC7A37) says = ARCHIVE;     // zip, rar, 7z
+    if (first == 0x50425000)            // a package: its program, and what it may hold beside it
+    {
+        const uint32_t beside = word(word(0x24));
+        if (beside == 0x4D55504E) says = ENCRYPTED;                                              // "NPUM": an encrypted disc
+        if (beside == 0x53495350) says = "This is a PlayStation 1 game, not one for the PSP.";    // "PSIS"
+        at = word(0x20);
+    }
+    if (word(at) == 0x4543537E) at += word(at + 4);     // "~SCE": a header in front of the header
+    if (says.empty() && word(at) == 0x5053507E && word(at + 0x150) != 0x464C457F) says = ENCRYPTED;     // "~PSP", and no plain program behind it
+    fclose(f);
+    return says;
+}
+
+// What PPSSPP says when it can't start something is meant for its own users and developers. This is for ours
+static std::string for_the_player(const std::string &said)
+{
+    static const struct { const char *part, *instead; } list[] = {
+        { "This program is encrypted", nullptr },       // (our own words, plain_module.inc)
+        { "PlayStation 1 or 2", "This is a game for the PlayStation 1 or 2, not for the PSP." },
+        { "PS1", "This is a PlayStation 1 game, not one for the PSP." },
+        { "PSX", "This is a PlayStation 1 game, not one for the PSP." },
+        { "CD - likely", "This is a PlayStation 1 game, not one for the PSP." },
+        { "PS2", "This is a game for another PlayStation, not for the PSP." },
+        { "PS3", "This is a game for another PlayStation, not for the PSP." },
+        { "UMD Video", "This is a film disc (UMD Video), not a game." },
+        { "UMD Music", "This is a music disc (UMD Music), not a game." },
+        { "RAR", "This is an archive. Unpack it and choose the game file inside." },
+        { "ZIP", "This is an archive. Unpack it and choose the game file inside." },
+        { "7z", "This is an archive. Unpack it and choose the game file inside." },
+        { "saved state", "This is a saved state of an emulator, not a game." },
+        { "save data", "This is a save, not a game." },
+        { "version too high", "This disc image is compressed in a way RecompArch doesn't know." },
+        { "doesn't exist", "The game's file isn't there, or it can't be read." },
+        { "not readable", "The game's file isn't there, or it can't be read." },
+        { "Could not find executable", "The game's program isn't there, or it can't be read." },
+        { "truncated", "The game's file is damaged or not complete." },
+        { "too small", "The game's file is damaged or not complete." },
+        { "corrupt", "The game's file is damaged or not complete." },
+        { "Invalid PBP", "The game's file is damaged or not complete." },
+        { "Bad module info", "The game's file is damaged or not complete." },
+        { "Failed to read", "The game's file is damaged or not complete." },
+        { "Memory init", "There isn't enough memory to start the PSP." },
+        { "Failed initializing", "There isn't enough memory to start the PSP." },
+    };
+    for (const auto &entry : list)
+    {
+        const size_t at = said.find(entry.part);
+        if (at != std::string::npos) return entry.instead ? entry.instead : said.substr(at);
+    }
+    return "This isn't a PSP game that RecompArch can start.";
 }
 
 int psp_base_start(const PspBaseGame *game, char *error, int error_size)
 {
     const auto fail = [&](const std::string &text) { snprintf(error, (size_t)error_size, "%s", text.c_str()); return 0; };
     if (g_running) return fail("A PSP game is already running.");
+    const std::string refused = refused_by_its_marks(Path(std::string(game->program)));
+    if (!refused.empty()) return fail(refused);
+    const std::string stick = psp_saves::make_stick(game->memory_stick ? game->memory_stick : "");
+    if (stick.empty())
+        return fail("The folder for the PSP's memory stick can't be written to, so nothing could be saved: " + std::string(game->memory_stick ? game->memory_stick : ""));
+    if (!psp_saves::open_stick(stick))
+        return fail("A save of the last session is still waiting, because another program holds its files. Close that program and start the game again.");
     static bool once;
     if (!once)
     {
@@ -123,7 +199,7 @@ int psp_base_start(const PspBaseGame *game, char *error, int error_size)
         g_threadManager.Init(cpu_info.num_cores, cpu_info.logical_cpu_count);
         if (game->data && *game->data) g_VFS.Register("", new DirectoryReader(Path(std::string(game->data))));
     }
-    settings(game);
+    settings(game, stick);
     g_logManager.Init(&g_Config.bEnableLogging);
     g_logManager.EnableOutput(LogOutput::Printf, game->log != 0);
 
@@ -143,20 +219,50 @@ int psp_base_start(const PspBaseGame *game, char *error, int error_size)
     while (PSP_InitUpdate(&why) == BootState::Booting) sleep_ms(1, "psp start");
     if (!PSP_IsInited())
     {
-        // (PPSSPP says "Failed to load executable: " and nothing more when a file is one of the system's own libraries)
-        const bool said = !why.empty() && why.find_last_not_of(": ") == why.size() - 1;
-        return fail(said ? why : "The PSP program can't be started.");
+        if (game->log) printf("PPSSPP: %s\n", why.c_str());
+        return fail(for_the_player(why));
     }
     if (gpu) gpu->BeginHostFrame(g_Config.GetDisplayLayoutConfig(DeviceOrientation::Landscape));
     coreState = CORE_RUNNING_CPU;
     g_down = 0;
+    g_end = PSP_BASE_PLAYING;
+    g_why.clear();
+    Core_ResetException();
     g_running = true;
     return 1;
 }
 
+// The console has stopped: because the program is through, or because it did something impossible?
+static void note_end()
+{
+    char text[200];
+    const MIPSExceptionInfo &e = Core_GetExceptionInfo();
+    if (coreState == CORE_POWERDOWN)
+    {
+        g_end = PSP_BASE_ENDED;
+        g_why = "The game has ended.";
+        return;
+    }
+    g_end = PSP_BASE_STOPPED;
+    if (coreState == CORE_RUNTIME_ERROR) snprintf(text, sizeof text, "The game stopped: it tried to go on with another program that can't be started.");
+    else if (e.type == MIPSExceptionType::MEMORY) snprintf(text, sizeof text, "The game stopped because of an error: it used memory that doesn't exist (%08x, at %08x).", e.address, e.pc);
+    else if (e.type == MIPSExceptionType::BREAK) snprintf(text, sizeof text, "The game stopped itself because of an error (break at %08x).", e.pc);
+    else if (e.type == MIPSExceptionType::BAD_EXEC_ADDR && e.exec_type == ExecExceptionType::ILLEGAL)
+        snprintf(text, sizeof text, "The game stopped because of an error: an instruction the PSP doesn't have (at %08x).", e.address);
+    else if (e.type == MIPSExceptionType::BAD_EXEC_ADDR) snprintf(text, sizeof text, "The game stopped because of an error: it went on at a place where no program is (%08x).", e.address);
+    else snprintf(text, sizeof text, "The game stopped because of an error.");
+    g_why = text;
+}
+
+int psp_base_end(char *why, int why_size)
+{
+    if (why && why_size > 0) snprintf(why, (size_t)why_size, "%s", g_why.c_str());
+    return g_end;
+}
+
 int psp_base_frame(void)
 {
-    if (!g_running) return 0;
+    if (!g_running || g_end) return 0;
     // one screen refresh of console time, whether the program shows a new picture in it or not
     const int refreshes = __DisplayGetNumVblanks();
     while (__DisplayGetNumVblanks() == refreshes)
@@ -171,7 +277,11 @@ int psp_base_frame(void)
                 gpu->BeginHostFrame(g_Config.GetDisplayLayoutConfig(DeviceOrientation::Landscape));
             }
         }
-        if (coreState != CORE_RUNNING_CPU) return 0;
+        if (coreState != CORE_RUNNING_CPU)
+        {
+            note_end();
+            return 0;
+        }
     }
     return 1;
 }

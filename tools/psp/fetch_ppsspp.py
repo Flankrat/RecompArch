@@ -15,6 +15,7 @@ the cuts, so another set of cuts makes another folder. PPSSPP is GPL-2.0-or-late
 import argparse
 import hashlib
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -25,7 +26,10 @@ sys.path.insert(0, HERE)
 import ppsspp_cuts as cuts      # noqa: E402
 
 URL = 'https://github.com/hrydgard/ppsspp.git'
-COMMIT = '161d8cfd7f0f7b5327a786b1db1f9cd28ab36866'     # Dec 22 2026
+# Aug 12 2026, on purpose not a newer one: from the next day on PPSSPP took the console's own system modules
+# apart in earnest and wrote what it found into many files. Later fixes are taken one by one, after reading
+# where each came from.
+COMMIT = '06d5847da382336dc93a73b5e5adcd23de2f305d'
 STAMP = '.recomparch-source'
 
 
@@ -91,6 +95,27 @@ def still_there(root):
     return found
 
 
+def leftovers(root):
+    """What must not be in the fetched source after the cuts, wherever it stands: [(file, line number, why)].
+    The cut list names places; this looks at the result, so a new pin can't bring something back unseen."""
+    found = []
+    for folder_name in ('Common', 'Core', 'GPU'):
+        for path, _folders, names in os.walk(os.path.join(root, folder_name)):
+            for name in names:
+                if not name.endswith(('.cpp', '.h', '.inc', '.c')):
+                    continue
+                full = os.path.join(path, name)
+                short = os.path.relpath(full, root).replace(os.sep, '/')
+                with open(full, encoding='utf-8', errors='replace') as f:
+                    for number, line in enumerate(f, 1):
+                        for pattern, why in cuts.NEVER:
+                            if re.search(pattern, line):
+                                found.append((short, number, why))
+                        if re.search(r'\w\.prx\b', line) and short not in cuts.NAMES_A_MODULE and 'flash0:' not in line:
+                            found.append((short, number, 'names a module of the console, and is not in NAMES_A_MODULE'))
+    return found
+
+
 def git(*args, cwd):
     command = ['git', '-c', 'core.autocrlf=false', '-c', 'advice.detachedHead=false', *args]
     print('>', ' '.join(command), file=sys.stderr, flush=True)
@@ -129,6 +154,8 @@ def fetch(cache):
     if still_there(work):
         sys.exit('PPSSPP: files that must not come along are there: ' + ', '.join(still_there(work)))
     apply_cuts(work)
+    if leftovers(work):
+        sys.exit('PPSSPP: after the cuts there is still:\n' + '\n'.join(f'  {name}:{line}: {why}' for name, line, why in leftovers(work)))
     _remove(os.path.join(work, '.git'))
     with open(os.path.join(work, STAMP), 'w', encoding='utf-8', newline='\n') as f:
         f.write(stamp())

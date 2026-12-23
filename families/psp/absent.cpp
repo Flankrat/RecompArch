@@ -5,8 +5,8 @@
 #include "Core/HLE/scePsmf.h"
 #include "Core/HLE/sceMp4.h"
 #include "Core/HLE/sceAac.h"
-#include "Core/HW/MeMMIO.h"
-#include "Core/MIPS/MeCore.h"
+#include "Common/GPU/Vulkan/VulkanLoader.h"
+#include "Core/Core.h"
 #include "Core/Reporting.h"
 
 // films
@@ -15,6 +15,7 @@ void __MpegDoState(PointerWrap &) {}
 void __MpegShutdown() {}
 void __MpegLoadModule(int, u32) {}
 void Register_sceMpeg() {}
+void Register_sceMpegbase() {}
 void __VideoPmpInit() {}
 void __VideoPmpDoState(PointerWrap &) {}
 void __VideoPmpShutdown() {}
@@ -31,27 +32,6 @@ void Register_mp4msv() {}
 void Register_sceAac() {}
 void __AACShutdown() {}
 void __AACDoState(PointerWrap &) {}
-
-// the second processor only runs Sony's own program: never started
-namespace MeCore {
-bool Wanted(bool, bool) { return false; }
-bool Init() { return false; }
-void Shutdown() {}
-void DoState(PointerWrap &) {}
-void KernelInit() {}
-void RegisterEvents() {}
-void RunFor(int) {}
-bool SyscallDoesNothing(MIPSOpcode, u32) { return false; }
-u32 ReadCop0(int) { return 0; }
-void WriteCop0(int, u32) {}
-void Halt() {}
-void SetInterruptEnable(u32) {}
-}
-namespace MeMMIO {
-s64 AudioNextEvent() { return -1; }
-void AudioUpdate(s64) {}
-void AudioMix(s32 *, int) {}
-}
 
 // PPSSPP's reports to its own server: never sent
 namespace Reporting {
@@ -73,9 +53,6 @@ void QueueCRC(const Path &) {}
 bool HasCRC(const Path &) { return false; }
 void CancelCRC() {}
 uint32_t RetrieveCRC(const Path &) { return 0; }
-void ReportCrash(const MIPSExceptionInfo &, bool) {}
-bool CheatsOrPluginsInEffect() { return false; }
-bool CrashReportsOff() { return true; }
 }
 
 // ---- the network: comes with multiplayer (stage P7). A game sees a PSP whose wireless switch is off.
@@ -133,13 +110,13 @@ void __NetAdhocMatchingInit() {}
 void __NetAdhocMatchingShutdown() {}
 int NetApctl_GetState() { return 0; }
 int NetAdhocctl_GetState() { return 0; }
-int sceNetApctlConnect(MIPSState *, int) { return -1; }
+int sceNetApctlConnect(int) { return -1; }
 int sceNetApctlDisconnect() { return -1; }
-int sceNetAdhocctlCreate(MIPSState *, const char *) { return -1; }
-int sceNetAdhocctlConnect(MIPSState *, const char *) { return -1; }
-int sceNetAdhocctlJoin(MIPSState *, u32) { return -1; }
-int sceNetAdhocctlScan(MIPSState *) { return -1; }
-int sceNetAdhocctlGetScanInfo(MIPSState *, u32, u32) { return -1; }
+int sceNetAdhocctlCreate(const char *) { return -1; }
+int sceNetAdhocctlConnect(const char *) { return -1; }
+int sceNetAdhocctlJoin(u32) { return -1; }
+int sceNetAdhocctlScan() { return -1; }
+int sceNetAdhocctlGetScanInfo(u32, u32) { return -1; }
 void getLocalMac(SceNetEtherAddr *) {}
 void StartInfraJsonDownload() {}
 bool PollInfraJsonDownload(std::string *) { return false; }
@@ -153,7 +130,6 @@ bool NetworkAllowSpeedControl() { return true; }
 // ---- PPSSPP's own tools around the game
 void WebSocketDebuggerTick() {}
 bool WebSocketDebuggerHasClients() { return false; }
-void WebSocketNotifyBreakpointHit(const BreakpointHit &) {}
 bool AVIDump::Start(int, int) { return false; }
 void AVIDump::Stop() {}
 WaveFileWriter::WaveFileWriter() {}
@@ -164,7 +140,7 @@ void WaveFileWriter::AddStereoSamples(const short *, uint32_t) {}
 GameDB g_gameDB;
 bool GameDB::GetGameInfos(std::string_view, std::vector<GameDBInfo> *) { return false; }
 extern const char *PPSSPP_GIT_VERSION;
-const char *PPSSPP_GIT_VERSION = "161d8cf (RecompArch)";
+const char *PPSSPP_GIT_VERSION = "06d5847 (RecompArch)";
 
 // ---- virtual reality headsets
 bool IsVREnabled() { return false; }
@@ -188,18 +164,12 @@ void UpdateVRView(float *, float *) {}
 #include "Core/FileLoaders/HTTPFileLoader.h"
 GLExtensions gl_extensions;
 bool VulkanMayBeAvailable() { return false; }
-void VulkanApplyCustomDriverEnvVars(AdrenoEnvVar) {}
 bool TranslateShader(std::string *, ShaderLanguage, const ShaderLanguageDesc &, TranslatedShaderMetadata *, std::string, ShaderLanguage, ShaderStage, std::string *) { return false; }
 namespace http {
 std::shared_ptr<Request> RequestManager::StartDownload(std::string_view, const Path &, RequestFlags, const char *, std::string_view, RequestCompletionCallback) { return nullptr; }
 void RequestManager::CancelAll() {}
 void RequestManager::Update() {}
 }
-namespace MeCore {
-MEState *g_meState;
-u64 GetTicks() { return 0; }
-}
-
 #ifdef _WIN32
 // PPSSPP can list code of every processor on Windows, for its debugger
 #include "Common/Arm64Emitter.h"

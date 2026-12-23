@@ -31,7 +31,7 @@ file(GLOB_RECURSE PSP_SOURCES ${PPSSPP_DIR}/Common/*.cpp ${PPSSPP_DIR}/Core/*.cp
 set(PSP_NOT
     # code made while playing for other processors; tools for people who take games apart
     Core/MIPS/ARM/ Core/MIPS/ARM64/ Core/MIPS/RiscV/ Core/MIPS/LoongArch64/ Core/MIPS/MIPSAsm Core/Debugger/WebSocket
-    "Common/(ArmEmitter|Arm64Emitter|LoongArch|RiscV|MipsEmitter|ArmCPU|FakeCPU|GhidraClient|DbgNew|Battery|LogReporting|Thunk)"
+    Common/File/VFS/SevenZip "Common/(ArmEmitter|Arm64Emitter|LoongArch|RiscV|MipsEmitter|ArmCPU|FakeCPU|GhidraClient|DbgNew|Battery|LogReporting)"
     # other renderers, PPSSPP's own user interface and headsets (families/psp/gpu_choice.cpp takes GPU.cpp's place)
     "GPU/(GLES|Vulkan|D3D11|Metal)/" "GPU/GPU[.]cpp" "Common/GPU/(Vulkan|OpenGL|D3D11|D3D9|Metal)/" "Common/GPU/Shader(Translation)?[.]cpp" Common/Render/AtlasGen Core/FileSystems/CSOCompress
     "Common/(VR|UI|Audio)/" Common/Render/Text/draw_text_
@@ -54,26 +54,29 @@ endforeach()
 file(GLOB PSP_LIBRARIES
     ${PPSSPP_DIR}/ext/xxhash.c ${PPSSPP_DIR}/ext/at3_standalone/*.cpp ${PPSSPP_DIR}/ext/basis_universal/*.cpp ${PPSSPP_DIR}/ext/cityhash/*.cpp
     ${PPSSPP_DIR}/ext/gason/*.cpp ${PPSSPP_DIR}/ext/jpge/*.cpp ${PPSSPP_DIR}/ext/libpng17/*.c ${PPSSPP_DIR}/ext/libzip/*.c
-    ${PPSSPP_DIR}/ext/lzma-sdk/LzmaDec.c ${PPSSPP_DIR}/ext/sfmt19937/*.c ${PPSSPP_DIR}/ext/sha1/*.cpp ${PPSSPP_DIR}/ext/snappy/snappy*.cpp
+    ${PPSSPP_DIR}/ext/minimp3/minimp3.cpp ${PPSSPP_DIR}/ext/sfmt19937/*.c ${PPSSPP_DIR}/ext/sha1/*.cpp ${PPSSPP_DIR}/ext/snappy/snappy*.cpp
     ${PPSSPP_DIR}/ext/udis86/*.c ${PPSSPP_DIR}/ext/xbrz/*.cpp ${PPSSPP_DIR}/ext/zlib/*.c
-    ${PPSSPP_DIR}/ext/libchdr/src/libchdr_*.c ${PPSSPP_DIR}/ext/libchdr/deps/lzma-*/src/LzmaDec.c ${PPSSPP_DIR}/ext/libchdr/deps/miniz-*/miniz.c
+    ${PPSSPP_DIR}/ext/libchdr/src/libchdr_*.c ${PPSSPP_DIR}/ext/libchdr/deps/lzma-*/src/*.c
     ${PPSSPP_DIR}/ext/zstd/lib/common/*.c ${PPSSPP_DIR}/ext/zstd/lib/compress/*.c ${PPSSPP_DIR}/ext/zstd/lib/decompress/*.c)
 list(FILTER PSP_LIBRARIES EXCLUDE REGEX "test|example|_uwp|snappy_unittest")
 file(GLOB PSP_CPU_FEATURES ${PPSSPP_DIR}/ext/cpu_features/src/*.c)
 list(APPEND PSP_LIBRARIES ${PSP_CPU_FEATURES})
-file(GLOB PSP_MINIZ_DIR ${PPSSPP_DIR}/ext/libchdr/deps/miniz-*)
+# (compressed discs: libchdr brings its own LZMA, used without threads)
+file(GLOB PSP_LZMA_DIR ${PPSSPP_DIR}/ext/libchdr/deps/lzma-*/include)
+file(GLOB PSP_LZMA_USERS ${PPSSPP_DIR}/ext/libchdr/src/*.c ${PPSSPP_DIR}/ext/libchdr/deps/lzma-*/src/*.c)
+set_source_files_properties(${PSP_LZMA_USERS} PROPERTIES INCLUDE_DIRECTORIES ${PSP_LZMA_DIR} COMPILE_DEFINITIONS Z7_ST)
 if(WIN32)
     list(FILTER PSP_LIBRARIES EXCLUDE REGEX "zip_(mkstempm|random_unix|source_file_stdio_named|source_file_stdio)[.]c$|filesystem[.]c$|hwcaps[a-z_]*[.]c$")
 else()
     list(FILTER PSP_LIBRARIES EXCLUDE REGEX "win32")
 endif()
 
-add_library(recomp_psp_base STATIC ${PSP_SOURCES} ${PSP_LIBRARIES} absent.cpp gpu_choice.cpp psp_base.cpp)
+add_library(recomp_psp_base STATIC ${PSP_SOURCES} ${PSP_LIBRARIES} absent.cpp gpu_choice.cpp psp_base.cpp save_files.cpp)
 # (first our stand-ins, so that they are found before PPSSPP's folders)
 target_include_directories(recomp_psp_base PRIVATE absent absent/Core/HLE ${PPSSPP_DIR} ${PPSSPP_DIR}/Common ${PPSSPP_DIR}/ext ${PPSSPP_DIR}/ext/native
     ${PPSSPP_DIR}/ext/zstd/lib ${PPSSPP_DIR}/ext/snappy ${PPSSPP_DIR}/ext/xbrz ${PPSSPP_DIR}/ext/udis86 ${PPSSPP_DIR}/ext/libchdr/include
     ${PPSSPP_DIR}/ext/zlib ${PPSSPP_DIR}/ext/libzip ${PPSSPP_DIR}/ext/libpng17 ${PPSSPP_DIR}/ext/rapidjson/include
-    ${PPSSPP_DIR}/ext/cpu_features/include ${PPSSPP_DIR}/ext/cpu_features/include/internal ${PSP_MINIZ_DIR} ${PPSSPP_DIR}/ext/lzma-sdk)
+    ${PPSSPP_DIR}/ext/cpu_features/include ${PPSSPP_DIR}/ext/cpu_features/include/internal)
 target_include_directories(recomp_psp_base PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})
 target_compile_definitions(recomp_psp_base PRIVATE NDEBUG NO_FFMPEG __STDC_CONSTANT_MACROS _LARGEFILE64_SOURCE _FILE_OFFSET_BITS=64
     STACK_LINE_READER_BUFFER_SIZE=1024 ZSTD_DISABLE_ASM ZIP_STATIC)

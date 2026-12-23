@@ -30,8 +30,11 @@ typedef struct PspBaseGame
 
 /* 1: running. 0: `error` says why not, in words for the player */
 int psp_base_start(const PspBaseGame* game, char* error, int error_size);
-/* Runs to the next picture change (1/60 s of console time). 0: the game has ended or stopped */
+/* Runs to the next picture change (1/60 s of console time). 0: the game doesn't run any more, see psp_base_end */
 int psp_base_frame(void);
+/* Whether and how the game has come to its end. `why` (may be NULL): a sentence for the player */
+enum { PSP_BASE_PLAYING = 0, PSP_BASE_ENDED = 1 /* by itself, as programs do */, PSP_BASE_STOPPED = 2 /* by an error */ };
+int psp_base_end(char* why, int why_size);
 /* What the screen shows: 480 x 272, blue green red x, top first. 0: nothing yet */
 int psp_base_picture(uint32_t pixels[480 * 272]);
 /* Sound since the last call: pairs of left and right, 44100 a second; how many pairs */

@@ -13,7 +13,7 @@
 		} else {
 			const std::string name(header->Name(), strnlen(header->Name(), 28));
 			bool wasDisabled = false;
-			if (ShouldHLEModuleForLoad(name, &wasDisabled)) {
+			if (ShouldHLEModule(name, &wasDisabled)) {
 				INFO_LOG(Log::sceModule, "Module %s: PPSSPP's own version is used", name.c_str());
 				module->isFake = true;
 				truncate_cpy(module->nm.name, name.c_str());

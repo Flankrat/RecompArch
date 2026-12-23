@@ -96,11 +96,12 @@ under GPL-2.0-or-later is tagged `last-gpl2-or-later`); see
 - **[PPSSPP](https://github.com/hrydgard/ppsspp)** by Henrik Rydgård and the PPSSPP Project (GPL-2.0-or-later, used here
   under GPL-3.0-or-later): the base for playing PSP games, as Dolphin is for GameCube/Wii (nothing of it is in the program
   yet). With `-DRECOMP_BUILD_PSP=ON` its system, sound and picture code is built from its own source, fetched by
-  `tools/psp/fetch_ppsspp.py`; `tools/psp/ppsspp_cuts.py` lists what is left out and why (keys and decryption, what was read
-  out of the console's system software, fonts, PPSSPP's user interface and network). The files below are adapted from it, keep its
+  `tools/psp/fetch_ppsspp.py`, at commit 06d5847 of Aug 12 2026: later versions hold much that was read out of the console's
+  system software. `tools/psp/ppsspp_cuts.py` lists what is left out and why (keys and decryption, what was read out of the
+  system software, the interface of modified consoles, fonts, PPSSPP's user interface and network). The files below are adapted from it, keep its
   copyright and licence and say what was changed.
 
-  | RecompArch | From PPSSPP (commit 161d8cf) | How |
+  | RecompArch | From PPSSPP (commit 161d8cf; `families/psp/`: 06d5847) | How |
   |---|---|---|
   | `runtime/psp/vfpu_math.cpp` | `Core/MIPS/MIPSVFPUUtils.cpp` (`vfpu_dot`, `vfpu_sin` and the other functions with their tables, `vrnd_*`, `vfpu_h2f`, `vfpu_f2h`; by fp64 and PPSSPP's authors, from measurements on PSPs) | ported: the arithmetic and tables unchanged, on float bits instead of floats, only the portable dot product |
   | `runtime/psp/vfpu_ops.h` | `Core/MIPS/InterpreterVFPU.cpp`, `MIPSVFPUUtils.cpp` (`vfpu_mul`, `vfpu_div`, `vfpu_minmax_key`); `docs/cpu-equivalence.md` (what a PSP gives for NaNs and denormals) | adapted: one function per operation |
@@ -114,9 +115,11 @@ under GPL-2.0-or-later is tagged `last-gpl2-or-later`); see
   | `families/psp/psp_base.cpp` | `headless/Headless.cpp` (`RunAutoTest`, `main`) | follows: how a program is started and run frame by frame |
   | `families/psp/absent/`, `absent.cpp` | names of functions and types from PPSSPP's headers | reference only: empty stand-ins for the parts left out |
   | `tools/tests/data/psp_golden.json` | PPSSPP run on this project's own made-up instructions and programs | checksums of its results |
+  - Parts of PPSSPP's own code come from [JPCSP](https://github.com/jpcsp/jpcsp) (GPL-3.0-or-later), as its comments say: the font
+    code, pieces of the thread manager and of the sound mixer.
   - Libraries in PPSSPP's source that are built with it: FFmpeg's ATRAC3 decoders (at3_standalone, LGPL-2.1-or-later), Basis
     Universal, jpge and cpu_features (Apache-2.0), cityhash, gason, udis86, libzip, snappy, zstd, libchdr, SFMT and RapidJSON
-    (BSD / MIT), libpng, zlib, miniz, LZMA SDK (their own free licences or public domain), HqMAME/xBRZ by Zenju (GPL).
+    (BSD / MIT), libpng, zlib, LZMA SDK, minimp3 (their own free licences or public domain), HqMAME/xBRZ by Zenju (GPL).
 - **[powerpc-rs](https://github.com/encounter/powerpc-rs)** (formerly ppc750cl) by Luke Street
   (MIT OR Apache-2.0, used here under MIT): the recompiler's PowerPC instruction tables,
   `tools/ppc_isa.py`, are generated from its `isa.yaml` (commit 4643ee0: the base set, the

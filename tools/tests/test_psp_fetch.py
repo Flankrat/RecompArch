@@ -4,6 +4,7 @@ along, and how pieces are taken out of a file. Without a network: on made-up tex
 import os
 import re
 import sys
+import tempfile
 import unittest
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -38,17 +39,14 @@ class LeftOut(unittest.TestCase):
             self.assertIn(name, fetch.left_out())
             self.assertIn(f'!{name}\n', fetch.sparse())
 
-    def test_nothing_that_changes_sonys_programs(self):
-        """PPSSPP changes the console's menu while it runs (one change gets around a licence check): cut."""
-        self.assertIn('/Core/HLE/SystemCtrl.*', fetch.left_out())
-        firsts = [first for name, first, _, _ in cuts.CUTS if name == 'Core/HLE/sceKernelModule.cpp']
-        for start in ('// Lets the XMB launch unsigned homebrew', '// Lets the XMB launch PS1 EBOOTs', '\tif (equals(module->nm.name, "vsh_module")) {'):
-            self.assertIn(start, firsts)
+    def test_modified_consoles(self):
+        for name in ('/Core/HLE/SystemCtrl.*', '/Core/HLE/KUBridge.*'):
+            self.assertIn(name, fetch.left_out())
 
     def test_no_fonts_pictures_or_tools(self):
-        """Only what is named comes along at all: no assets but two text files, no folder with keys."""
+        """Only what is named comes along at all: no assets but one text file, no folder with keys."""
         wanted = [line for line in fetch.sparse().split('\n') if line and not line.startswith('!')]
-        self.assertEqual([line for line in wanted if line.startswith('/assets')], ['/assets/compat.ini', '/assets/knownfuncs.ini'])
+        self.assertEqual([line for line in wanted if line.startswith('/assets')], ['/assets/compat.ini'])
         self.assertFalse([line for line in wanted if re.search(r'kirk|flash0|Tools|/UI|\.pgf|^/\*', line)])
         self.assertLess(fetch.sparse().index('/Core/\n'), fetch.sparse().index('!/Core/'))       # (the last pattern that fits decides)
 
@@ -71,7 +69,37 @@ class LeftOut(unittest.TestCase):
                 self.assertIn('RecompArch', text, name)
                 self.assertLess(len(re.findall(r'0x[0-9A-Fa-f]+', text)), 9, name)
                 count += 1
-        self.assertGreater(count, 20)
+        self.assertGreater(count, 15)
+
+
+class Result(unittest.TestCase):
+    """The source is looked through after the cuts, whatever the list of cuts says."""
+    def look(self, name, text):
+        with tempfile.TemporaryDirectory() as root:
+            path = os.path.join(root, *name.split('/'))
+            os.makedirs(os.path.dirname(path))
+            with open(path, 'w', encoding='utf-8') as f:
+                f.write('int fine;\n' + text + '\n')
+            return fetch.leftovers(root)
+
+    def test_found_anywhere(self):
+        for text in ('#include "ext/libkirk/kirk_engine.h"', '\tint n = pspDecryptPRX(in, out, size);', '\tpgd_open(kirk, header, 2, key);', '\tRegister_KUBridge();',
+                     '\t{0, 0, "sctrlHENSetStartModuleHandler"},', '\tbootpath = "disc0:/PSP_GAME/SYSDIR/BOOT.BIN";', '\t"disc0:/PSP_GAME/SYSDIR/EBOOT.OLD",',
+                     '// uofw says so', '// As vaudio.prx checks it', '\tLoadArkVshCtrl(); // ARK-4'):
+            for name in ('Core/HLE/sceNew.cpp', 'Common/Deep/er/x.h', 'GPU/a.cpp'):
+                found = self.look(name, text)
+                self.assertEqual([(where, line) for where, line, _why in found][:1], [(name, 2)], text)
+
+    def test_what_may_stay(self):
+        self.assertEqual(self.look('Core/HLE/sceGe.cpp', '// breaks the gpu/signals/suspend.prx test'), [])
+        self.assertEqual(self.look('Core/HLE/sceNew.cpp', '\tload("EBOOT.BIN"); dark_mode(); BENCHMARK4; "flash0:/kd/x.prx";'), [])
+        self.assertLess(len(cuts.NAMES_A_MODULE), 8)
+
+    def test_the_boot_program(self):
+        """Renamed programs and the plain second copy on a disc aren't looked for (the owner decides about the latter)."""
+        firsts = [first for name, first, _, _ in cuts.CUTS if name == 'Core/PSPLoaders.cpp']
+        for start in ('// Chinese translators like to rename', '\tif (!hasEncrypted) {'):
+            self.assertIn(start, firsts)
 
 
 if __name__ == '__main__':

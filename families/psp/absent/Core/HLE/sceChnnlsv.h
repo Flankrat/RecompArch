@@ -3,3 +3,4 @@
 // the names the rest of PPSSPP mentions, and nothing behind them.
 #pragma once
 inline void Register_sceChnnlsv() {}
+inline void Register_semaphore() {}      // (not semaphores: another name for the decryption calls)

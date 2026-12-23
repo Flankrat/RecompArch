@@ -1,9 +1,10 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later */
 /* Plays a PSP program without a window, for tests: runs a number of frames and writes down what came out.
  *
- *   psp_play PROGRAM MEMORY_STICK DATA FRAMES [log] [press=FROM-TO:BUTTONS(hex)]... [shot=FRAME:FILE.ppm]... [wav=FILE] [twice]
+ *   psp_play PROGRAM MEMORY_STICK DATA FRAMES [log] [press=FROM-TO:BUTTONS(hex)]... [stick=FROM-TO:X,Y]... [shot=FRAME:FILE.ppm]... [wav=FILE] [twice]
  *
- * twice: starts it a second time after the first has ended. Prints: frames run, how often the picture changed, a checksum of the last picture, sound pairs, how loud. */
+ * twice: starts it a second time after the first has ended. X and Y: -1 to 1. The exit code is 0 when all frames
+ * ran or the program ended by itself, 1 when it wasn't started, 3 when an error stopped it. Prints: frames run, how often the picture changed, a checksum of the last picture, sound pairs, how loud. */
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -35,7 +36,7 @@ static int play(int argc, char** argv)
     char error[400] = "";
     PspBaseGame game = { 0 };
     FILE* wav = NULL;
-    int frame, i, n, loud = 0, frames, changes = 0, first = -1;
+    int frame, i, n, result = 0, loud = 0, frames, changes = 0, first = -1;
     unsigned long long pairs = 0, sound_hash = 0xCBF29CE484222325ull;
     uint64_t last = 0;
     if (argc < 5) { printf("usage: psp_play PROGRAM MEMORY_STICK DATA FRAMES ...\n"); return 2; }
@@ -50,13 +51,21 @@ static int play(int argc, char** argv)
     for (frame = 0; frame < frames; frame++)
     {
         uint32_t down = 0;
+        float stick_x = 0, stick_y = 0;
         for (i = 5; i < argc; i++)
         {
-            int a, b; unsigned buttons;
+            int a, b; unsigned buttons; float x, y;
+            if (sscanf(argv[i], "stick=%d-%d:%f,%f", &a, &b, &x, &y) == 4 && frame >= a && frame < b) { stick_x = x; stick_y = y; }
             if (sscanf(argv[i], "press=%d-%d:%x", &a, &b, &buttons) == 3 && frame >= a && frame < b) down |= buttons;
         }
-        psp_base_buttons(down, 0, 0);
-        if (!psp_base_frame()) { printf("stopped after frame %d\n", frame); break; }
+        psp_base_buttons(down, stick_x, stick_y);
+        if (!psp_base_frame())
+        {
+            const int end = psp_base_end(error, sizeof error);
+            printf("%s after frame %d: %s\n", end == PSP_BASE_ENDED ? "ended" : "stopped", frame, error);
+            if (end != PSP_BASE_ENDED) result = 3;
+            break;
+        }
         if (psp_base_picture(picture))
         {
             const uint64_t h = hash(picture, sizeof picture);
@@ -85,7 +94,7 @@ static int play(int argc, char** argv)
         rewind(wav); fwrite(h, 4, 11, wav); fclose(wav);
     }
     psp_base_stop();
-    return 0;
+    return result;
 }
 
 int main(int argc, char** argv)
