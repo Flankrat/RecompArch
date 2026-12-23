@@ -20,7 +20,8 @@ typedef struct ArmCtx
     uint8_t n, z, c, v;     /* negative, zero, carry, overflow */
     uint8_t q;              /* ARMv5TE: something saturated (stays until the program clears it) */
     uint8_t ge;             /* ARMv6: one bit per byte lane */
-    uint8_t reserved[2];
+    uint8_t leave;          /* set by the runtime: every compiled function returns at its next look (arm_functions.h) */
+    uint8_t reserved;
     uint32_t fpscr;         /* VFP: modes and flags */
     uint32_t s[64];         /* VFP registers (s0-s31; d16-d31 on processors that have them) */
     int32_t ticks;          /* what this processor may still do before others get their turn */

@@ -181,9 +181,21 @@ def read_case(line):
     return state, word, insn, before, pack()
 
 
-def replay(lines, cxx, extra=()):
+def case_by_hand(state, word, registers, changes):
+    """The same from given registers ({'r1': value, 's0': value}, the others 0) and what is to change"""
+    r, s = [0] * 15, [0] * 64
+    memory = bytes((i * 37 + 11) & 255 for i in range(256))
+
+    def put(values):
+        for name, value in values.items():
+            {'r': r, 's': s}[name[0]][int(name[1:])] = value
+        return struct.pack('<17I64I256s', *r, 0, 0, *s, memory)
+    return state, word, decode(state, word), put(registers), put(changes)
+
+
+def replay(lines, cxx, extra=(), cases=None):
     """The lines whose C++ does something else, with what it did"""
-    cases = [read_case(line) for line in lines]
+    cases = cases or [read_case(line) for line in lines]
     body = []
     for n, (state, word, insn, _, _) in enumerate(cases):
         code = '\n'.join('    ' + x for x in emit(insn, AT, Context(isa.V7A, state == 'T')))
@@ -220,6 +232,32 @@ class ArmV7(unittest.TestCase):
         with ThreadPoolExecutor(min(4, os.cpu_count() or 1)) as pool:
             bad = [x for part in pool.map(lambda p: replay(p, cxx), parts) for x in part]
         self.assertEqual(bad[:6], [], f'{len(bad)} of {len(rows)} cases differ')
+
+    def test_what_the_recording_leaves_out(self):
+        """Values and forms the random cases don't tell apart (numbers from qemu-arm's Cortex-A9)"""
+        cxx = find_cxx()
+        if not cxx:
+            self.skipTest('no C++ compiler')
+        word = int.from_bytes(bytes((i * 37 + 11) & 255 for i in range(0x48, 0x4C)), 'little')
+        cases = {
+            # to fixed point, 8 bits behind the point: towards zero, just below the next number, both signs
+            **{f'VCVT to fixed {a:08x}': case_by_hand('T', 0xEEBE0ACC, {'s0': a}, {'s0': b})
+               for a, b in ((0x3FFFFFFF, 0x1FF), (0xBFFFFFFF, 0xFFFFFE01), (0x3F7FFFFF, 0xFF), (0xC0490FDB, 0xFFFFFCDC))},
+            # half precision too small for an exponent of its own (VCVTB.F32.F16 S1, S0)
+            **{f'VCVTB half {a:04x}': case_by_hand('T', 0xEEF20A40, {'s0': a}, {'s1': b})
+               for a, b in ((1, 0x33800000), (0x83FF, 0xB87FC000), (0x200, 0x38000000), (0x3FF, 0x387FC000))},
+            'VMOV.I32 #0x12ffff': case_by_hand('T', 0xEF811D12, {}, {'s2': 0x12FFFF, 's3': 0x12FFFF}),
+            'LDREX with an offset': case_by_hand('T', 0xE8520F02, {'r2': MEMORY + 0x40}, {'r0': word}),
+        }
+        self.assertEqual([c[2].op for c in cases.values()][-1], 'LDREX')
+        self.assertEqual(replay(list(cases), cxx, cases=list(cases.values())), [])
+
+    def test_a_pair_from_the_program_at_an_odd_halfword(self):
+        """LDRD r0, r1, [pc, #8] at 2002: counted from the pc rounded down to a word, 2004"""
+        insn = decode('T', 0xE9DF0102)
+        self.assertEqual(insn.op, 'LDRD')
+        self.assertIn('0x0000200cu', ''.join(emit(insn, 0x2002, Context(isa.V7A, True))))
+        self.assertIn('0x0000200cu', ''.join(emit(insn, 0x2000, Context(isa.V7A, True))))
 
 
 if __name__ == '__main__':
