@@ -84,6 +84,16 @@ if ($Release -and -not $UnsignedUpdates -and
     -not (Select-String -Path (Join-Path $root 'runtime\update\update_keys.inc') -Pattern '^\s*\{ "[0-9a-f]{64}"' -Quiet)) {
     throw "runtime\update\update_keys.inc has no public update key: the project's owner makes them (docs\signed-updates.md), or -UnsignedUpdates"
 }
+# A release's program must call itself by the release's version. Without this the build took
+# its version from git describe (tools\version.cmake), and a release is packaged before its tag
+# exists: v0.1.52 was built from the commit its tag later named, but called itself
+# v0.1.51-10-gb56f84e. The updater counts such a development build as v0.1.51, so every
+# v0.1.52 player was offered v0.1.52 again and again (Sentry RECOMPARCH-B: "says to update then
+# tells me it's not updated even though it is"); v0.1.50 was v0.1.49-86-ga26f34c the same way.
+if ($Release) {
+    if ($Release -notmatch '^v\d+\.\d+\.\d+$') { throw "-Release: '$Release' is not a version like v0.1.1" }
+    $env:RECOMP_VERSION = $Release
+}
 # "a,b" arrives as one string through powershell -File: split it
 $Games = @($Games | ForEach-Object { $_ -split ',' } | Where-Object { $_ })
 $publishDir = if ($OutDir) { [IO.Path]::GetFullPath($OutDir) } else { Join-Path $root 'dist\publish' }
