@@ -86,7 +86,7 @@ void HubLink_Start();
 #ifdef __ANDROID__
 void HubLink_Init();
 #endif
-void GcAdapter_Start();
+bool GcAdapter_StartFor(const char* familyId, const int controllerType[4]);
 void DsuClient_Configure(bool enabled, const std::string& servers);
 
 // --play: the hub starts the --data game at once and closes with it (ui/launcher.cpp reads
@@ -127,11 +127,12 @@ void FifoPlayThread()
 
 // The host's own services for the game, started between the family's open and start (they
 // were started at this point before family.h too): hotkeys, the hub's pipe, the GameCube
-// adapter, DSU motion
+// adapter (only for a GameCube/Wii game: input/gc_adapter.h GcAdapter_WantedFor), DSU motion
 struct HostServicesStart
 {
     std::string gameId;
     bool hubChild = false;
+    const char* familyId = nullptr;   // the family that plays (RaFamily.id: "gc_wii", "saturn"...)
 };
 void StartHostServices(void* ctx)
 {
@@ -141,7 +142,9 @@ void StartHostServices(void* ctx)
 #ifdef __ANDROID__
     HubLink_Init();
 #endif
-    if (!g_hiddenRun) GcAdapter_Start();
+    // (a Saturn, PlayStation, Xbox... game never opens the adapter, so it can't show the
+    // adapter's driver / in-use notices either)
+    if (!g_hiddenRun) GcAdapter_StartFor(s.familyId, g_config.controllerType);
     DsuClient_Configure(g_config.dsuEnabled, g_config.dsuServers);
 }
 
@@ -589,6 +592,7 @@ int main(int argc, char** argv)
     HostServicesStart services;
     services.gameId = gameId;
     services.hubChild = hubChild;
+    services.familyId = family->id;
     std::string error;
 #if defined(__linux__) && !defined(__ANDROID__)
     // Linux: SDL keeps a window's events on the main thread (platform/linux/window.cpp), and a
