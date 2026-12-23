@@ -20,6 +20,7 @@
 #include "../install/install.h"
 #include "../install/local_games.h"
 #include "../install/verify.h"
+#include "../install/key_setup.h"
 #include "../install/wii_key.h"
 #include "../install/xex_plain.h"
 #include "../log.h"
@@ -84,6 +85,11 @@ bool InstallUI_RunEx(const fs::path& dest, const std::string& discCandidate, con
 
 namespace
 {
+// Whether this program has a console whose games may need the player's key file: the key prompt, the first start's
+// key-files step and Settings > Program > "Key files..." are drawn only then. One place: a new console with a key (the
+// PSP) adds its AppInfo::kHas* here and its row in consoles.cpp (needsKey, key), and every key screen picks it up.
+constexpr bool kKeyConsoles = AppInfo::kHasWii || AppInfo::kHasXbox360;
+
 // Test aid for UI screenshots (only with RECOMP_UI_SHOT): presses the keys listed in
 // RECOMP_UI_SHOT_KEYS, comma-separated, starting RECOMP_UI_SHOT_KEYS_DELAY seconds (default 1)
 // after the first frame. "Click@x:y" is a left click at that spot, "Type@words" types them; anything else is the name
@@ -210,6 +216,11 @@ struct State
     fs::path chosenImage;                  // a game not installed chosen in the list: its image
     bool foldersOpen = false;              // the "Game folders" window is to be opened
     bool welcomeOpen = false;              // the hub's first start: the welcome window is to be opened
+    // the key files window (KEYS-UI.md): on the first start before the welcome window, or from
+    // Settings > Program > "Key files..."
+    bool keyFilesOpen = false;             // ... is to be opened
+    bool keyFilesFirst = false;            // ... as the first start's step 1 (Skip/Next, then the welcome window)
+    std::string keyFilesMsg;               // what the last folder scan found
     bool updateOpen = false;               // the update window is to be opened (Help > Check for updates)
     bool updateManual = false;             // ... because the player asked (it then also says "up to date")
     std::string updateError;               // RecompArch-Updater couldn't be started
@@ -1705,7 +1716,7 @@ void DrawHome(State& st, bool& play, const std::string& isoPath)
         ImGui::TextDisabled("%s", text.c_str());
     }
     // 12. a console key, asked for when a disc needs it (the hub asks from its own window)
-    if constexpr (AppInfo::kHasWii || AppInfo::kHasXbox360)
+    if constexpr (kKeyConsoles)
         if (!hub) DrawKeyPrompt(st, play, isoPath);
     // 13. reports about this game
     DrawReports(st, true);
@@ -1846,9 +1857,8 @@ void DrawSharedGame(ImVec2 at, ImVec2 size, HWND hwnd)
 
 // The menu bar (File, Game, Options, View, Help), as in Dolphin's main window
 // Where each menu of the menu bar is, on the screen (the hub test's "menu:<name>" step clicks it)
-// The consoles that have games in the list, with how many; the list beside the games needs this many
-// of them to be worth its room (with fewer, sorting by the Console column does)
-constexpr size_t kConsoleListFrom = 5;
+// The consoles that have games in the list, with how many (kConsoleListFrom, consoles.h: from how many
+// of them on the list beside the games is shown)
 std::map<std::string, int> ConsolesWithGames(const State& st)
 {
     std::map<std::string, int> consoles;
@@ -2344,6 +2354,155 @@ void DrawFoundGames(State& st)
     if (!open) st.foundFolders.clear();
 }
 
+// The key file rows for this program's consoles (key_setup.h): only consoles that need one, one row a key
+std::vector<KeySetupRow> KeyFileRows()
+{
+    std::vector<KeySetupConsole> consoles;
+    for (size_t i = 0; i < Consoles_Count(); i++)
+        consoles.push_back({ Consoles_At(i).name, Consoles_At(i).needsKey, Consoles_At(i).key });
+    return KeySetup_Rows(consoles);
+}
+
+// "Set up RecompArch - key files" (the first start's step 1, before the welcome window) and Settings >
+// Program > "Key files..." (KEYS-UI.md): every key file this program's consoles need, red "Missing key
+// file" / green "Has key file", a button per row that opens the one key prompt (DrawKeyPrompt, which
+// checks and keeps the file), and a folder scan that finds key files by what they hold, not by name.
+// Never shows anything of a key; only its name and has / missing.
+void DrawKeyFiles(State& st, bool& play, const std::string& isoPath)
+{
+    const char* title = st.keyFilesFirst ? "Set up RecompArch - key files###keyfiles" : "Key files###keyfiles";
+    if (st.keyFilesOpen)
+    {
+        ImGui::OpenPopup("###keyfiles");
+        st.keyFilesOpen = false;
+        st.keyFilesMsg.clear();
+    }
+    const ImGuiViewport* vp = ImGui::GetMainViewport();
+    // (as wide as the text wants, never wider than the main window)
+    ImGui::SetNextWindowSize(ImVec2(std::min(ImGui::GetFontSize() * 36, vp->Size.x * 0.95f), 0), ImGuiCond_Always);
+    ImGui::SetNextWindowSizeConstraints(ImVec2(0, 0), ImVec2(vp->Size.x * 0.95f, vp->Size.y * 0.95f));
+    ImGui::SetNextWindowPos(ImVec2(vp->Pos.x + vp->Size.x * 0.5f, vp->Pos.y + vp->Size.y * 0.5f), ImGuiCond_Always, ImVec2(0.5f, 0.5f));
+    if (!ImGui::BeginPopupModal(title, nullptr, ImGuiWindowFlags_NoSavedSettings)) return;
+    // (looked up again once a second and after every change, not every frame)
+    static std::vector<KeySetupRow> rows;
+    static std::vector<char> have;
+    static double lookedAt = -1;
+    if (ImGui::GetTime() - lookedAt > 1 || rows.empty())
+    {
+        rows = KeyFileRows();
+        have.clear();
+        for (const KeySetupRow& r : rows) have.push_back(PlayerKey_Have(r.key));
+        lookedAt = ImGui::GetTime();
+    }
+    // the text, rows and buttons scroll in their own part, so Skip / Next / Done under them stays in sight in a low
+    // window (480x320: before, the window itself scrolled and the button was below its bottom edge)
+    const ImGuiStyle& style = ImGui::GetStyle();
+    const float footer = ImGui::GetFrameHeightWithSpacing() + style.ItemSpacing.y * 2 + 1;   // (separator + button)
+    const float bodyMax = vp->Size.y * 0.95f - ImGui::GetFrameHeight() - style.WindowPadding.y * 2 - footer;
+    ImGui::SetNextWindowSizeConstraints(ImVec2(0, 0), ImVec2(FLT_MAX, std::max(bodyMax, ImGui::GetFrameHeight())));
+    ImGui::BeginChild("keybody", ImVec2(0, 0), ImGuiChildFlags_AutoResizeY);
+    ImGui::PushTextWrapPos(0);
+    ImGui::TextWrapped("Some games are encrypted. To install those, RecompArch needs the key file of their console, from "
+                       "your own console. You only add each one once; RecompArch keeps a copy. Consoles that don't need "
+                       "one aren't listed.");
+    if (st.keyFilesFirst)
+        ImGui::TextWrapped("You can skip this and add them later in Settings, or when a game asks for one.");
+    ImGui::Spacing();
+    bool added = false;
+    if (ImGui::BeginTable("keyrows", 3, ImGuiTableFlags_SizingStretchProp))
+    {
+        for (size_t i = 0; i < rows.size(); i++)
+        {
+            const PlayerKeyInfo& key = PlayerKey_Info(rows[i].key);
+            ImGui::PushID((int)i);
+            ImGui::TableNextRow();
+            ImGui::TableNextColumn();
+            ImGui::AlignTextToFramePadding();
+            ImGui::TextUnformatted(rows[i].consoles.c_str());
+            if (ImGui::IsItemHovered()) ImGui::SetTooltip("%s", key.name);
+            ImGui::TableNextColumn();
+            ImGui::AlignTextToFramePadding();
+            ImGui::TextColored(have[i] ? ImVec4(0.45f, 0.80f, 0.40f, 1) : ImVec4(0.92f, 0.36f, 0.30f, 1), "%s",
+                               KeySetup_StatusText(have[i]));
+            ImGui::TableNextColumn();
+            if (ImGui::Button(KeySetup_ButtonText(have[i])))
+            {
+                st.keyWhich = rows[i].key;
+                st.keyImage.clear();
+                st.keyNoGame = true;
+                st.keyMsg.clear();
+                st.keyOpen = true;
+                lookedAt = -1;   // (looked at again once the prompt is done)
+            }
+            ImGui::PopID();
+        }
+        ImGui::EndTable();
+    }
+    ImGui::Spacing();
+    if (ImGui::Button("Add from a folder..."))
+    {
+        fs::path dir;
+        if (Dialog_PickFolder(dir, "Pick a folder with your key files"))
+        {
+            // every key still missing, tried against every file in the folder by its content
+            std::vector<PlayerKey> keys;
+            for (size_t i = 0; i < rows.size(); i++)
+                if (!have[i]) keys.push_back(rows[i].key);
+            std::vector<KeyBytes> found;
+            KeySetup_ScanFolder(dir, keys, found);
+            std::string error;   // (every failed save's message, one after another: two failures show both)
+            for (size_t i = 0; i < keys.size(); i++)
+            {
+                if (found[i].empty()) continue;
+                std::string one;
+                if (!(keys[i] == PlayerKey::Wii ? WiiKey_Save(found[i], one) : PlayerKey_Save(keys[i], found[i], one)))
+                {
+                    PlayerKey_Wipe(found[i].data(), found[i].size());
+                    found[i].clear();   // (not kept: not reported as found)
+                    error += (error.empty() ? "" : " ") + one;
+                }
+                else added = true;
+            }
+            st.keyFilesMsg = keys.empty() ? "Every key file is in place already." : KeySetup_ScanText(keys, found);
+            if (!error.empty()) st.keyFilesMsg += " " + error;
+            for (KeyBytes& k : found) PlayerKey_Wipe(k.data(), k.size());
+            lookedAt = -1;
+        }
+    }
+    ImGui::SameLine();
+    if (ImGui::Button("Open keys folder") && !rows.empty())
+    {
+        const fs::path dir = PlayerKey_Path(rows[0].key).parent_path();
+        std::error_code ec;
+        fs::create_directories(dir, ec);   // (it may not be there before the first key)
+        Shell_OpenFolder(dir);
+    }
+    if (!st.keyFilesMsg.empty()) ImGui::TextWrapped("%s", st.keyFilesMsg.c_str());
+    ImGui::PopTextWrapPos();
+    ImGui::EndChild();
+    ImGui::Separator();
+    bool anyAdded = added;
+    for (char h : have) anyAdded |= h != 0;
+    bool close;
+    if (st.keyFilesFirst)
+    {
+        // Skip until something is in place, then Next; either goes on to the welcome window
+        close = ImGui::Button(anyAdded ? "Next" : "Skip");
+    }
+    else close = ImGui::Button("Done");
+    // the one key prompt, opened from a row: inside this window, so this one stays open under it
+    DrawKeyPrompt(st, play, isoPath);
+    if (close)
+    {
+        ImGui::CloseCurrentPopup();
+        st.keyFilesMsg.clear();
+        if (st.keyFilesFirst) st.welcomeOpen = true;   // (step 2: the games folder)
+        st.keyFilesFirst = false;
+        rows.clear();
+    }
+    ImGui::EndPopup();
+}
+
 // The hub's first start: what it does and the two ways to get games into it (a folder of
 // disc images, recommended, or one image), like Dolphin's empty game list asking for a folder
 void DrawWelcome(State& st, const std::string& isoPath)
@@ -2719,21 +2878,23 @@ void DrawConsolePage(State& st, const ConsoleInfo& c, bool& toControllers)
             have = PlayerKey_Have(c.key);
             lookedAt = ImGui::GetTime();
         }
+        // the key file's row (KEYS-UI.md): green "Has key file" / red "Missing key file", and a button to add or replace it
+        // through the one key prompt (DrawKeyPrompt), which checks the file and keeps a copy in keys/
         ImGui::AlignTextToFramePadding();
-        if (have) ImGui::TextColored(ImVec4(0.45f, 0.80f, 0.40f, 1), "%s: in place", key.name);
-        else
+        ImGui::TextUnformatted(key.name);
+        ImGui::SameLine();
+        ImGui::TextColored(have ? ImVec4(0.45f, 0.80f, 0.40f, 1) : ImVec4(0.92f, 0.36f, 0.30f, 1), "%s", KeySetup_StatusText(have));
+        if (!have && ImGui::IsItemHovered())
+            ImGui::SetTooltip("Only encrypted games need it. It is also asked for when you install one.");
+        ImGui::SameLine();
+        if (ImGui::Button(KeySetup_ButtonText(have)))
         {
-            ImGui::TextColored(ImVec4(0.95f, 0.75f, 0.30f, 1), "%s: not given", key.name);
-            if (ImGui::IsItemHovered()) ImGui::SetTooltip("Only games that are encrypted need it. It is asked for once, when you install one.");
-            ImGui::SameLine();
-            if (ImGui::Button("Give it now..."))
-            {
-                st.keyWhich = c.key;
-                st.keyImage.clear();
-                st.keyNoGame = true;
-                st.keyMsg.clear();
-                st.keyOpen = true;
-            }
+            st.keyWhich = c.key;
+            st.keyImage.clear();
+            st.keyNoGame = true;
+            st.keyMsg.clear();
+            st.keyOpen = true;
+            lookedAt = -1;   // (looked at again once the prompt is done)
         }
         // (under it where the window is too narrow for both)
         const float width = ImGui::CalcTextSize("Controllers...").x + ImGui::GetStyle().FramePadding.x * 2 + ImGui::GetStyle().ItemSpacing.x;
@@ -2766,6 +2927,12 @@ void DrawPageButtons(State& st, bool& toControllers)
         if (ImGui::Button("Game folders...")) st.foldersOpen = true;
         break;
     case SettingsPage::Program:
+        // (only when some console of this program needs a key file and the build takes them)
+        if (static const bool keys = !KeyFileRows().empty(); keys && ImGui::Button("Key files..."))
+        {
+            st.keyFilesFirst = false;
+            st.keyFilesOpen = true;
+        }
         if (ImGui::Button("Reports...")) st.reportsOpen = true;
         if (ImGui::Button("Credits...")) st.creditsOpen = true;
         break;
@@ -3837,6 +4004,23 @@ bool Launcher_Run(std::string& dataDir, const std::string& isoPath, const fs::pa
     bool firstHubStart = kGameCount > 1 && st.installs.empty() && Library_Folders().empty();
     // (test aid: RECOMP_UI_WELCOME=1 shows it in a screenshot run too)
     st.welcomeOpen = firstHubStart && (!shot || getenv("RECOMP_UI_WELCOME"));
+    // ... with the key files first (step 1, skippable) when some console needs one that isn't in place
+    // (KEYS-UI.md); the welcome window follows when it closes. (test aid: RECOMP_UI_KEYS=1 opens it
+    // as on the first start, =2 as from Settings > Program > "Key files...")
+    if constexpr (kKeyConsoles)
+    {
+        const char* keysTest = getenv("RECOMP_UI_KEYS");
+        if (st.welcomeOpen && KeySetup_AnyMissing(KeyFileRows()))
+        {
+            st.keyFilesOpen = st.keyFilesFirst = true;
+            st.welcomeOpen = false;
+        }
+        else if (keysTest)
+        {
+            st.keyFilesOpen = true;
+            st.keyFilesFirst = !strcmp(keysTest, "1");
+        }
+    }
     st.promptInstall = st.status != DataStatus::Ok && st.status != DataStatus::OtherVersion && !shot && !(kGameCount > 1 && st.installs.empty());
 
     // the hub plays games in their own process and stays open (hub_game.h): settings and
@@ -4121,13 +4305,14 @@ bool Launcher_Run(std::string& dataDir, const std::string& isoPath, const fs::pa
         if (hub)
         {
             DrawGameFolders(st);
+            if constexpr (kKeyConsoles) DrawKeyFiles(st, play, isoPath);
             DrawWelcome(st, isoPath);
 #ifndef __ANDROID__
             DrawUpdate(st);
 #endif
             DrawSaveManager(st);
             // (in a one-game program these are on its Play tab: DrawHome)
-            if constexpr (AppInfo::kHasWii || AppInfo::kHasXbox360) DrawKeyPrompt(st, play, isoPath);
+            if constexpr (kKeyConsoles) DrawKeyPrompt(st, play, isoPath);
         }
         ImGui::End();
         if (hub)

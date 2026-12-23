@@ -29,7 +29,8 @@ void Done(const std::filesystem::path& file);         // it is as the game wants
 void Renamed(const std::filesystem::path& from, const std::filesystem::path& to);   // also all that lies within "to" now
 void Undo(const std::filesystem::path& file);         // it could not be written: back to what it was (a new one stays as it is;
                                                       // an old one that can't be put back now comes back later, and isn't copied over)
-void Settle();                                        // forgets removed files after kQuiet of play; before every request
+void Settle();                                        // forgets removed files after kQuiet of play; before every request,
+                                                      // and each second the works' thread has nothing to do
 bool Within(const std::filesystem::path& file, const std::filesystem::path& folder);   // the same, or inside it (names in any case)
 
 enum class Ended { Whole, NewOnesGone, OldOnesBack, OldOnesMissing };       // OldOnesMissing: the next start tries again

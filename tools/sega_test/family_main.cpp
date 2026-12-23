@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // recomparch_md_family_test: the Genesis family as the hub drives it, with a made-up hub: opening a
 // game file, pictures and sound, buttons, settings, saves and their backups, pause, reset and stop,
-// the list of missed code, files that aren't games.
+// the list of missed code, files that aren't games, which game libraries are used (test_library.c).
 //
 // With a program of the player's own, for looking at it (nothing here is needed to play):
 //   --play <game.md> [--library <file>] [--pictures N] [--shot <file.ppm>] [--missed <file>]
@@ -320,6 +320,17 @@ void Family()
     Check(idle.Open(install), "opens a game that won't be started");
     idle.Close();
     Check(!odd.game && !idle.game, "a stopped game and one that never ran are freed");
+    // one session opened twice in a row: the first game goes (the leak checker sees it if not), the second plays
+    Session twice;
+    bool both = twice.Open(install) && twice.Open(install);
+    if (both)
+    {
+        twice.Start();
+        both = WaitPictures(5);
+        twice.Stop();
+    }
+    Check(both, "the same session opens a game twice, and the second plays");
+    twice.Close();
     fs::remove_all(root);
 }
 
@@ -363,6 +374,87 @@ void Notes()
     Check(text.find("\nm68k rom ") != std::string::npos, "68000 code is noted");
     const size_t z80 = text.find("\nz80 ram 0 0 0 ");
     Check(z80 != std::string::npos && text.find('\n', z80 + 1) - z80 == 15 + 0x4000, "and the sound memory, whole");
+    fs::remove_all(root);
+}
+
+// The CRC-32 a game's library names its file by (zlib's, as md_recomp.py writes it)
+uint32_t Crc32(const std::vector<uint8_t>& data)
+{
+    uint32_t crc = ~0u;
+    for (const uint8_t b : data)
+    {
+        crc ^= b;
+        for (int i = 0; i < 8; i++) crc = crc >> 1 ^ (0xEDB88320u & (0u - (crc & 1)));
+    }
+    return ~crc;
+}
+
+// A game's library is used only when it was made by this program version from this very file
+// (md_family.cpp's checks); otherwise the game is played interpreted and the player is told why.
+// The library is recomparch_md_test_library (test_library.c): no code, it says what the test tells it.
+void Library()
+{
+    const fs::path root = fs::temp_directory_path() / "recomparch_md_family_test4";
+    fs::remove_all(root);
+    s_hub.game = root;
+    s_hub.pad = {};
+    const std::vector<uint8_t> rom = CounterGame();
+    Write(root / kRetroGameFile, rom);
+    // the same file the family loads (Windows: with backslashes, the way the family's path has them)
+    const std::string file = fs::path(MD_TEST_LIBRARY).make_preferred().string();
+    using Claim = void (*)(uint32_t abi, uint32_t size, uint32_t crc32);
+#ifdef _WIN32
+    const HMODULE lib = LoadLibraryA(file.c_str());
+    const Claim claim = lib ? (Claim)(void*)GetProcAddress(lib, "md_test_library_claim") : nullptr;
+#else
+    void* lib = dlopen(file.c_str(), RTLD_NOW | RTLD_LOCAL);
+    const Claim claim = lib ? (Claim)dlsym(lib, "md_test_library_claim") : nullptr;
+#endif
+    Check(claim != nullptr, "the test's library loads");
+    if (!claim) return;
+    const uint32_t size = (uint32_t)rom.size(), crc = Crc32(rom);
+    struct Case
+    {
+        uint32_t abi, size, crc;
+        const char* note;   // nullptr: used, no note
+        const char* what;
+    };
+    const Case cases[] = {
+        { SEGA_LIBRARY_ABI, size, crc, nullptr, "a library made from this file is used" },
+        { SEGA_LIBRARY_ABI + 1, size, crc, "made by another version", "one of another program version isn't" },
+        { SEGA_LIBRARY_ABI, size + 2, crc, "made from another file", "nor one made from a file of another size" },
+        { SEGA_LIBRARY_ABI, size, crc ^ 1, "made from another file", "nor one made from another file of the same size" },
+    };
+    for (const Case& c : cases)
+    {
+        claim(c.abi, c.size, c.crc);
+        {
+            std::lock_guard g(s_hub.lock);
+            s_hub.log.clear();
+        }
+        Session s;
+        bool ok = s.Open(root, file);
+        std::string log;
+        {
+            std::lock_guard g(s_hub.lock);
+            log = s_hub.log;
+        }
+        const bool interpreted = log.find("interpreted: ") != std::string::npos;
+        ok = ok && (c.note ? interpreted && log.find(c.note) != std::string::npos : !interpreted);
+        if (ok)   // (and the game plays either way)
+        {
+            s.Start();
+            ok = WaitPictures(5);
+            s.Stop();
+        }
+        if (!ok) std::printf("  log: %s\n", log.c_str());
+        Check(ok, c.what);
+    }
+#ifdef _WIN32
+    FreeLibrary(lib);
+#else
+    dlclose(lib);
+#endif
     fs::remove_all(root);
 }
 
@@ -556,6 +648,7 @@ int main(int argc, char** argv)
     Family();
     Notes();
     GivesUp();
+    Library();
     std::printf("%d checks, %d failed\n", s_checks, s_failed);
     return s_failed ? 1 : 0;
 }

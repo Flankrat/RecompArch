@@ -53,6 +53,36 @@ FUNCTION(sys_io, pad_pressure, 0xf83f8182, u32, u32);
 FUNCTION(sys_io, pad_sensors, 0xbe5be3ba, u32, u32);
 FUNCTION(sys_io, pad_has_pressure, 0x0e2dfaad, u32);
 FUNCTION(sys_io, pad_has_sensors, 0x78200559, u32);
+FUNCTION(sys_io, kb_init, 0x433f6ec0, u32);
+FUNCTION(sys_io, kb_end, 0xbfce3285, void);
+FUNCTION(sys_io, kb_read, 0xff0a21b7, u32, void*);
+FUNCTION(sys_io, kb_mode, 0xdeefdfa7, u32, u32);
+FUNCTION(sys_io, kb_code, 0xa5f85e4d, u32, u32);
+FUNCTION(sys_io, kb_letter, 0x4ab1fa77, u32, u32, u32, u32);
+FUNCTION(sys_io, kb_lights, 0x3f72c56e, u32, u32);
+FUNCTION(sys_io, kb_info, 0x2f1774d5, void*);
+FUNCTION(sys_io, kb_config, 0x1f71ecbe, u32, void*);
+FUNCTION(sys_io, kb_clear, 0x2073b7f6, u32);
+// sys_net only here, so the other programs' lists of libraries stay as they were
+LIBRARY(sys_net);
+FUNCTION(sys_net, net_start, 0x139a9e9b, void*);
+FUNCTION(sys_net, net_finish, 0xb68d5625, void);
+FUNCTION(sys_net, net_errno_at, 0x6005cde1, void);
+FUNCTION(sys_net, net_h_errno_at, 0xc9157d30, void);
+FUNCTION(sys_net, net_host_by_name, 0x71f4c717, const char*);
+FUNCTION(sys_net, net_host_by_address, 0xf7ac8941, const void*, u32, s32);
+FUNCTION(sys_net, net_socket, 0x9c056962, s32, s32, s32);
+FUNCTION(sys_net, net_connect, 0x64f66d35, s32, const void*, u32);
+FUNCTION(sys_net, net_send, 0xdc751b40, s32, const void*, u64, s32);
+FUNCTION(sys_net, net_receive, 0xfba04f37, s32, void*, u64, s32);
+FUNCTION(sys_net, net_send_to, 0x9647570b, s32, const void*, u64, s32, const void*, u32);
+FUNCTION(sys_net, net_receive_from, 0x1f953b9f, s32, void*, u64, s32, void*, u32*);
+FUNCTION(sys_net, net_poll, 0x051ee3ee, void*, u32, s32);
+FUNCTION(sys_net, net_close, 0x6db6e8cd, s32);
+FUNCTION(sys_net, net_shutdown, 0xa50777c6, s32, s32);
+FUNCTION(sys_net, net_set_option, 0x88f03575, s32, s32, s32, const void*, u32);
+FUNCTION(sys_net, net_get_option, 0x5a045bd1, s32, s32, s32, void*, u32*);
+FUNCTION(sys_net, net_bind, 0xb0a59804, s32, const void*, u32);
 
 static const struct { u32 protocol, recursive, shared, adaptive; u64 key; s32 flags; u32 pad; char name[8]; } plain = { 2, 0x20, 0x200, 0x2000, 0, 0, 0, "m" };
 static const struct { u32 shared; s32 flags; u64 key; char name[8]; } cond_attributes = { 0x200, 0, 0, "c" };
@@ -376,6 +406,65 @@ static void pictures(void)
     say_number("mode", have.v[8]);
 }
 
+// A console without a network and without a keyboard: everything starts, nothing is found, nothing is typed
+static void network(void)
+{
+    static u32 parameters[3] = { 0, 0x20000, 0 };
+    static u8 info[12 + 127];
+    static struct { u32 lights, modifiers; s32 count; u16 keys[62]; } data;
+    static u32 config[3];
+    say_hex("network", (u32)net_start(parameters));
+    volatile s32* number = (s32*)(u64)(u32)net_errno_at();
+    volatile s32* host = (s32*)(u64)(u32)net_h_errno_at();
+    say_number("high", (u64)net_errno_at() >> 32); // an address comes back as it is, not widened like an error number
+    say_number("no name", (u64)(net_host_by_name("example.org") | net_host_by_address(parameters, 4, 2)));
+    say_number("why", (u64)*host);
+    say_hex("socket", (u32)net_socket(2, 1, 0));
+    say_number("down", (u64)*number);
+    const s64 all = net_connect(3, parameters, 16) + net_send(3, info, 4, 0) + net_receive(3, info, 4, 0) + net_send_to(3, info, 4, 0, parameters, 16) +
+                    net_receive_from(3, info, 4, 0, 0, 0) + net_poll(info, 1, 0) + net_close(3) + net_shutdown(3, 2) + net_set_option(3, 0xffff, 4, info, 4) +
+                    net_get_option(3, 0xffff, 4, info, config) + net_bind(3, parameters, 16);
+    say_number("none", (u64)-all);
+    say_number("bad", (u64)*number);
+    say_hex("finished", (u32)net_finish());
+    say_hex("keyboard", (u32)kb_init(2));
+    kb_info(info);
+    say_number("keyboards", info[3] * 10u + info[7]);
+    data.count = 5;
+    kb_read(0, &data);
+    say_number("keys", (u64)data.count);
+    kb_mode(0, 1);
+    kb_code(0, 1);
+    kb_config(0, config);
+    say_number("set", config[0] * 100u + config[1] * 10u + config[2]);
+    say_number("letter", (u64)(kb_letter(0, 2, 0, 0x04) * 1000 + kb_letter(0, 0, 0, 0x04)));
+    say_hex("no such port", (u32)kb_clear(9));
+    say_hex("lights", (u32)(kb_lights(0, 0) | kb_clear(0)));
+    say_hex("keyboard ends", (u32)kb_end());
+    // the edges: before a start, a start again, one port past the last, memory that isn't there, the letter table's corners
+    say_hex("read before start", (u32)kb_read(0, &data));
+    say_hex("start for 9", (u32)kb_init(9));
+    say_hex("start twice", (u32)kb_init(2));
+    kb_info(info);
+    say_number("at most", info[3]);
+    say_hex("info nowhere", (u32)(kb_info((void*)0x10) | kb_info((void*)(u64)0xFFFFFFF0u)));
+    say_hex("read nowhere", (u32)kb_read(0, (void*)0x10));
+    say_hex("port 7", (u32)kb_read(7, &data));
+    say_hex("port 6", (u32)kb_read(6, &data));
+    say_hex("config nowhere", (u32)kb_config(0, (void*)0x10));
+    say_hex("mode 2", (u32)kb_mode(0, 2));
+    say_number("caps a", (u64)kb_letter(0, 0, 2, 0x04));
+    say_number("shift caps a", (u64)kb_letter(0, 2, 2, 0x04));
+    say_number("right shift z", (u64)kb_letter(0, 0x20, 0, 0x1D));
+    say_number("1 9 0", (u64)(kb_letter(0, 0, 0, 0x1E) * 10000 + kb_letter(0, 0, 0, 0x26) * 100 + kb_letter(0, 0, 0, 0x27)));
+    say_hex("shift 1", (u32)kb_letter(0, 2, 0, 0x1E));
+    say_number("space enter", (u64)(kb_letter(0, 0, 0, 0x2C) * 100 + kb_letter(0, 0, 0, 0x28)));
+    say_hex("minus", (u32)kb_letter(0, 0, 0, 0x2D));
+    say_number("high bits, control", (u64)(kb_letter(0, 0, 0, 0x10004) * 1000 + kb_letter(0, 1, 0, 0x04)));
+    say_hex("ends", (u32)kb_end());
+    say_hex("ends again", (u32)kb_end());
+}
+
 static int test(int argc, char** argv)
 {
     (void)argc;
@@ -386,5 +475,6 @@ static int test(int argc, char** argv)
     files();
     devices();
     pictures();
+    network();
     return 0;
 }

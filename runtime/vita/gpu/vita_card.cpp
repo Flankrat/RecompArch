@@ -1,0 +1,630 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// The renderer of vita_card.h. One scene is one hand-over to the card: picture there, all draws, picture back.
+//
+// Vertices are read here, by the processor, and go over as floats: the console's formats don't all exist on every card, and a place outside the program's
+// memory is found before it does harm. What the settings' numbers mean: VitaSDK's public gxm.h.
+// Vulkan is loaded while running (no library to link); its functions and numbers: Khronos' Vulkan-Headers.
+//
+// Assumed: a scene begins with what lies in its picture; depth begins with the surface's background depth and is thrown away at the end unless the program
+// forces it to be kept; without a depth surface it begins with 1; clockwise is as the player sees it; the region clip is exact to the pixel (the
+// console's works by tiles, says gxm.h; how it rounds isn't known here).
+#include "vita_card.h"
+
+#if defined(__has_include) && __has_include(<vulkan/vulkan.h>)
+#define VK_NO_PROTOTYPES
+#include <vulkan/vulkan.h>
+
+#include <algorithm>
+#include <array>
+#include <bit>
+#include <cmath>
+#include <cstdio>
+#include <cstdlib>
+#include <cstring>
+#include <functional>
+#include <map>
+#include <set>
+
+#ifdef _WIN32
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#include <windows.h>
+#else
+#include <dlfcn.h>
+#endif
+
+#include "vita_shader.h"
+
+namespace vita
+{
+namespace
+{
+using G = VitaGraphics;
+#define VITA_VULKAN(F) \
+    F(DestroyInstance) F(EnumeratePhysicalDevices) F(GetPhysicalDeviceProperties) F(GetPhysicalDeviceQueueFamilyProperties) F(GetPhysicalDeviceMemoryProperties) \
+    F(GetPhysicalDeviceFormatProperties) F(CreateDevice) F(DestroyDevice) F(GetDeviceQueue) F(CreateCommandPool) F(DestroyCommandPool) F(AllocateCommandBuffers) \
+    F(BeginCommandBuffer) F(EndCommandBuffer) F(ResetCommandPool) F(QueueSubmit) F(CreateFence) F(DestroyFence) F(WaitForFences) F(ResetFences) F(CreateBuffer) \
+    F(DestroyBuffer) F(GetBufferMemoryRequirements) F(AllocateMemory) F(FreeMemory) F(BindBufferMemory) F(MapMemory) F(CreateImage) F(DestroyImage) \
+    F(GetImageMemoryRequirements) F(BindImageMemory) F(CreateImageView) F(DestroyImageView) F(CreateShaderModule) F(DestroyShaderModule) \
+    F(CreateDescriptorSetLayout) F(DestroyDescriptorSetLayout) F(CreatePipelineLayout) F(DestroyPipelineLayout) F(CreateDescriptorPool) F(DestroyDescriptorPool) \
+    F(ResetDescriptorPool) F(AllocateDescriptorSets) F(UpdateDescriptorSets) F(CreateRenderPass) F(DestroyRenderPass) F(CreateFramebuffer) F(DestroyFramebuffer) \
+    F(CreateGraphicsPipelines) F(DestroyPipeline) F(CmdPipelineBarrier) F(CmdCopyBufferToImage) F(CmdCopyImageToBuffer) F(CmdBeginRenderPass) F(CmdEndRenderPass) \
+    F(CmdBindPipeline) F(CmdBindDescriptorSets) F(CmdBindVertexBuffers) F(CmdBindIndexBuffer) F(CmdSetViewport) F(CmdSetScissor) F(CmdPushConstants) \
+    F(CmdDrawIndexed) F(DeviceWaitIdle)
+
+constexpr VkDeviceSize kUniforms = 65536;               // of one program, as far as a card must let it see
+
+template <class T> void Key(std::string& key, const T& value) { key.append(reinterpret_cast<const char*>(&value), sizeof value); }
+
+float FromHalf(uint16_t h)
+{
+    const int e = h >> 10 & 31, m = h & 1023;
+    const float size = e == 31 ? (m ? NAN : INFINITY) : e ? std::ldexp((float)(m + 1024), e - 25) : std::ldexp((float)m, -24);
+    return h & 0x8000 ? -size : size;
+}
+// One component of a vertex: SceGxmAttributeFormat. Sizes in bytes; 0: not known here
+constexpr uint32_t kSizes[11] = {1, 1, 2, 2, 1, 1, 2, 2, 2, 4, 0};
+float Component(const uint8_t* at, uint32_t format)
+{
+    uint8_t b = at[0];
+    uint16_t w = 0;
+    float f = 0;
+    if (kSizes[format] >= 2) std::memcpy(&w, at, 2);
+    if (kSizes[format] == 4) std::memcpy(&f, at, 4);
+    switch (format)
+    {
+    case 0: return b;
+    case 1: return (int8_t)b;
+    case 2: return w;
+    case 3: return (int16_t)w;
+    case 4: return (float)b / 255;
+    case 5: return std::max((float)(int8_t)b / 127, -1.0f);
+    case 6: return (float)w / 65535;
+    case 7: return std::max((float)(int16_t)w / 32767, -1.0f);
+    case 8: return FromHalf(w);
+    default: return f;
+    }
+}
+struct Fixed            // what a pipeline is made for
+{
+    VkShaderModule vertex, fragment;
+    uint32_t attributes, cull, depthOrder, depthWrite, blends, blend, mask, unused;       // (no gap at the end: this is a key, byte by byte)
+};
+struct Ready            // a draw as it goes over
+{
+    VkPipeline pipeline;
+    VkRect2D clip;
+    float place[8];
+    uint32_t vertices, indices, uniforms[2], count, instances;     // where they begin in the shared memory
+};
+}   // namespace
+
+struct VitaCard::Inside
+{
+#define VITA_DECLARE(name) PFN_vk##name vk##name = nullptr;
+    VITA_VULKAN(VITA_DECLARE)
+#undef VITA_DECLARE
+    struct Picture { VkImage image = VK_NULL_HANDLE; VkDeviceMemory memory = VK_NULL_HANDLE; VkImageView view = VK_NULL_HANDLE; };
+    struct Target { Picture color, depth; VkFramebuffer frame = VK_NULL_HANDLE; };
+
+    VkInstance instance = VK_NULL_HANDLE;
+    VkPhysicalDevice card = VK_NULL_HANDLE;
+    VkPhysicalDeviceProperties properties{};
+    VkPhysicalDeviceMemoryProperties memories{};
+    VkDevice device = VK_NULL_HANDLE;
+    VkQueue queue = VK_NULL_HANDLE;
+    VkCommandPool commands = VK_NULL_HANDLE;
+    VkCommandBuffer list = VK_NULL_HANDLE;
+    VkFence done = VK_NULL_HANDLE;
+    VkDescriptorSetLayout setLayout = VK_NULL_HANDLE;
+    VkPipelineLayout layout = VK_NULL_HANDLE;
+    VkDescriptorPool sets = VK_NULL_HANDLE;
+    VkFormat depthFormat = VK_FORMAT_UNDEFINED;
+    // One piece of memory both sides see, for all that goes over and comes back
+    VkBuffer shared = VK_NULL_HANDLE;
+    VkDeviceMemory sharedMemory = VK_NULL_HANDLE;
+    uint8_t* bytes = nullptr;
+    VkDeviceSize size = 0;
+    std::map<VkFormat, VkRenderPass> passes;
+    std::map<std::string, VkShaderModule> shaders;                  // by what is in the program. Null: it can't be had
+    std::map<std::string, VkPipeline> pipelines;
+    std::map<std::array<uint32_t, 3>, Target> targets;              // by size and form
+    std::set<std::string> told;
+    std::function<void(const std::string&)>* missing = nullptr;
+
+    void Missing(const std::string& what)
+    {
+        if (told.insert(what).second && *missing) (*missing)(what);
+    }
+    bool Fine(VkResult r, const char* what)
+    {
+        if (r != VK_SUCCESS) Missing(std::string("Vulkan: ") + what + " failed");
+        return r == VK_SUCCESS;
+    }
+    uint32_t MemoryKind(uint32_t allowed, VkMemoryPropertyFlags wanted) const
+    {
+        for (uint32_t k = 0; k < memories.memoryTypeCount; k++)
+            if (allowed >> k & 1 && (memories.memoryTypes[k].propertyFlags & wanted) == wanted) return k;
+        return ~0u;
+    }
+    bool Room(VkDeviceSize wanted);
+    bool Make(Picture& p, VkFormat format, uint32_t width, uint32_t height, VkImageUsageFlags usage, VkImageAspectFlags aspect);
+    void Drop(Picture& p);
+    VkRenderPass Pass(VkFormat color);
+    Target* TargetFor(VkFormat format, uint32_t width, uint32_t height);
+    VkShaderModule Shader(const VitaMemory& memory, uint32_t at, const std::vector<ShaderAttribute>& attributes);
+    VkPipeline Pipeline(const Fixed& f, VkRenderPass pass);
+    void Move(VkImage image, VkImageAspectFlags aspect, VkImageLayout from, VkImageLayout to);
+    bool Prepare(const VitaMemory& memory, const G& g, const G::Draw& d, VkRenderPass pass, uint32_t width, uint32_t height, std::vector<uint8_t>& data, Ready& ready);
+    void Stop();
+};
+
+VitaCard::VitaCard() : m(std::make_unique<Inside>()) { m->missing = &missing; }
+VitaCard::~VitaCard() { m->Stop(); }
+
+bool VitaCard::Start(std::string& what)
+{
+    Inside& v = *m;
+    if (v.device) return what = v.properties.deviceName, true;
+#ifdef _WIN32
+    const HMODULE library = LoadLibraryA("vulkan-1.dll");
+    const auto get = library ? reinterpret_cast<PFN_vkGetInstanceProcAddr>(reinterpret_cast<void*>(GetProcAddress(library, "vkGetInstanceProcAddr"))) : nullptr;
+#else
+    void* library = dlopen("libvulkan.so.1", RTLD_NOW | RTLD_LOCAL);
+    const auto get = library ? reinterpret_cast<PFN_vkGetInstanceProcAddr>(dlsym(library, "vkGetInstanceProcAddr")) : nullptr;
+#endif
+    if (!get) return what = "Vulkan isn't installed", false;
+    const auto create = reinterpret_cast<PFN_vkCreateInstance>(get(nullptr, "vkCreateInstance"));
+    VkApplicationInfo app{VK_STRUCTURE_TYPE_APPLICATION_INFO};
+    app.pApplicationName = "RecompArch", app.apiVersion = VK_API_VERSION_1_1;
+    VkInstanceCreateInfo i{VK_STRUCTURE_TYPE_INSTANCE_CREATE_INFO};
+    i.pApplicationInfo = &app;
+    if (!create || create(&i, nullptr, &v.instance) != VK_SUCCESS) return v.instance = VK_NULL_HANDLE, what = "Vulkan doesn't start", false;
+    bool all = true;
+#define VITA_GET(name) all = (v.vk##name = reinterpret_cast<PFN_vk##name>(get(v.instance, "vk" #name))) != nullptr && all;
+    VITA_VULKAN(VITA_GET)
+#undef VITA_GET
+    if (!all) return what = "Vulkan lacks functions", false;
+    // The strongest one that can draw
+    VkPhysicalDevice cards[16];
+    uint32_t count = 16, family = 0;
+    if (v.vkEnumeratePhysicalDevices(v.instance, &count, cards) < 0) count = 0;
+    int best = -1;
+    for (uint32_t k = 0; k < count; k++)
+    {
+        VkPhysicalDeviceProperties p;
+        v.vkGetPhysicalDeviceProperties(cards[k], &p);
+        VkQueueFamilyProperties families[16];
+        uint32_t n = 16, f = 0;
+        v.vkGetPhysicalDeviceQueueFamilyProperties(cards[k], &n, families);
+        while (f < n && !(families[f].queueFlags & VK_QUEUE_GRAPHICS_BIT)) f++;
+        const int worth = p.deviceType == VK_PHYSICAL_DEVICE_TYPE_DISCRETE_GPU ? 3 : p.deviceType == VK_PHYSICAL_DEVICE_TYPE_INTEGRATED_GPU ? 2 : p.deviceType == VK_PHYSICAL_DEVICE_TYPE_VIRTUAL_GPU ? 1 : 0;
+        if (f < n && worth > best) best = worth, v.card = cards[k], v.properties = p, family = f;
+    }
+    if (best < 0) return what = "no graphics card with Vulkan", false;
+    v.vkGetPhysicalDeviceMemoryProperties(v.card, &v.memories);
+    const float one = 1;
+    VkDeviceQueueCreateInfo q{VK_STRUCTURE_TYPE_DEVICE_QUEUE_CREATE_INFO};
+    q.queueFamilyIndex = family, q.queueCount = 1, q.pQueuePriorities = &one;
+    VkDeviceCreateInfo d{VK_STRUCTURE_TYPE_DEVICE_CREATE_INFO};
+    d.queueCreateInfoCount = 1, d.pQueueCreateInfos = &q;
+    if (v.vkCreateDevice(v.card, &d, nullptr, &v.device) != VK_SUCCESS) return v.device = VK_NULL_HANDLE, what = "the graphics card doesn't start", false;
+    v.vkGetDeviceQueue(v.device, family, 0, &v.queue);
+    VkCommandPoolCreateInfo p{VK_STRUCTURE_TYPE_COMMAND_POOL_CREATE_INFO};
+    p.queueFamilyIndex = family;
+    v.vkCreateCommandPool(v.device, &p, nullptr, &v.commands);
+    VkCommandBufferAllocateInfo a{VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO};
+    a.commandPool = v.commands, a.level = VK_COMMAND_BUFFER_LEVEL_PRIMARY, a.commandBufferCount = 1;
+    if (v.commands) v.vkAllocateCommandBuffers(v.device, &a, &v.list);
+    const VkFenceCreateInfo f{VK_STRUCTURE_TYPE_FENCE_CREATE_INFO};
+    v.vkCreateFence(v.device, &f, nullptr, &v.done);
+    // The two default uniform buffers; where each draw's lie is said at the draw
+    VkDescriptorSetLayoutBinding b[2]{};
+    for (uint32_t k = 0; k < 2; k++) b[k] = {k, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER_DYNAMIC, 1, (VkShaderStageFlags)(k ? VK_SHADER_STAGE_FRAGMENT_BIT : VK_SHADER_STAGE_VERTEX_BIT), nullptr};
+    VkDescriptorSetLayoutCreateInfo s{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO};
+    s.bindingCount = 2, s.pBindings = b;
+    v.vkCreateDescriptorSetLayout(v.device, &s, nullptr, &v.setLayout);
+    const VkPushConstantRange push{VK_SHADER_STAGE_VERTEX_BIT, 0, 32};
+    VkPipelineLayoutCreateInfo l{VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO};
+    l.setLayoutCount = 1, l.pSetLayouts = &v.setLayout, l.pushConstantRangeCount = 1, l.pPushConstantRanges = &push;
+    if (v.setLayout) v.vkCreatePipelineLayout(v.device, &l, nullptr, &v.layout);
+    const VkDescriptorPoolSize sizes{VK_DESCRIPTOR_TYPE_STORAGE_BUFFER_DYNAMIC, 2};
+    VkDescriptorPoolCreateInfo o{VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO};
+    o.maxSets = 1, o.poolSizeCount = 1, o.pPoolSizes = &sizes;
+    v.vkCreateDescriptorPool(v.device, &o, nullptr, &v.sets);
+    VkFormatProperties deep;
+    v.vkGetPhysicalDeviceFormatProperties(v.card, VK_FORMAT_D32_SFLOAT_S8_UINT, &deep);        // (every card has this one or the other)
+    v.depthFormat = deep.optimalTilingFeatures & VK_FORMAT_FEATURE_DEPTH_STENCIL_ATTACHMENT_BIT ? VK_FORMAT_D32_SFLOAT_S8_UINT : VK_FORMAT_D24_UNORM_S8_UINT;
+    what = v.properties.deviceName;
+    if (v.list && v.done && v.layout && v.sets) return true;
+    return what = "the graphics card doesn't start", v.Stop(), false;
+}
+
+void VitaCard::Inside::Stop()
+{
+    if (device)
+    {
+        vkDeviceWaitIdle(device);
+        for (auto& [k, p] : pipelines) vkDestroyPipeline(device, p, nullptr);
+        for (auto& [k, p] : shaders) vkDestroyShaderModule(device, p, nullptr);
+        for (auto& [k, t] : targets) vkDestroyFramebuffer(device, t.frame, nullptr), Drop(t.color), Drop(t.depth);
+        for (auto& [k, p] : passes) vkDestroyRenderPass(device, p, nullptr);
+        vkDestroyBuffer(device, shared, nullptr), vkFreeMemory(device, sharedMemory, nullptr);
+        vkDestroyDescriptorPool(device, sets, nullptr), vkDestroyPipelineLayout(device, layout, nullptr), vkDestroyDescriptorSetLayout(device, setLayout, nullptr);
+        vkDestroyFence(device, done, nullptr), vkDestroyCommandPool(device, commands, nullptr);
+        vkDestroyDevice(device, nullptr);
+    }
+    if (instance && vkDestroyInstance) vkDestroyInstance(instance, nullptr);
+    pipelines.clear(), shaders.clear(), targets.clear(), passes.clear();
+    device = VK_NULL_HANDLE, instance = VK_NULL_HANDLE, shared = VK_NULL_HANDLE, size = 0;
+}
+bool VitaCard::Inside::Room(VkDeviceSize wanted)
+{
+    if (wanted <= size) return true;
+    vkDestroyBuffer(device, shared, nullptr), vkFreeMemory(device, sharedMemory, nullptr);
+    shared = VK_NULL_HANDLE, sharedMemory = VK_NULL_HANDLE, size = 0;
+    wanted = std::max<VkDeviceSize>(wanted + wanted / 2, 8 << 20);
+    VkBufferCreateInfo b{VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO};
+    b.size = wanted;
+    b.usage = VK_BUFFER_USAGE_TRANSFER_SRC_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT | VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_VERTEX_BUFFER_BIT | VK_BUFFER_USAGE_INDEX_BUFFER_BIT;
+    if (!Fine(vkCreateBuffer(device, &b, nullptr, &shared), "making a buffer")) return false;
+    VkMemoryRequirements needs;
+    vkGetBufferMemoryRequirements(device, shared, &needs);
+    VkMemoryAllocateInfo a{VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO};
+    a.allocationSize = needs.size;
+    // (the processor reads the picture back: much faster from memory it has a cache for)
+    constexpr VkMemoryPropertyFlags kBase = VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT;
+    a.memoryTypeIndex = MemoryKind(needs.memoryTypeBits, kBase | VK_MEMORY_PROPERTY_HOST_CACHED_BIT);
+    if (a.memoryTypeIndex == ~0u) a.memoryTypeIndex = MemoryKind(needs.memoryTypeBits, kBase);
+    void* to = nullptr;
+    if (!Fine(vkAllocateMemory(device, &a, nullptr, &sharedMemory), "getting memory") || !Fine(vkBindBufferMemory(device, shared, sharedMemory, 0), "giving memory")
+        || !Fine(vkMapMemory(device, sharedMemory, 0, VK_WHOLE_SIZE, 0, &to), "opening memory")) return false;
+    bytes = static_cast<uint8_t*>(to), size = wanted;
+    return true;
+}
+void VitaCard::Inside::Drop(Picture& p)
+{
+    vkDestroyImageView(device, p.view, nullptr), vkDestroyImage(device, p.image, nullptr), vkFreeMemory(device, p.memory, nullptr);
+    p = {};
+}
+bool VitaCard::Inside::Make(Picture& p, VkFormat format, uint32_t width, uint32_t height, VkImageUsageFlags usage, VkImageAspectFlags aspect)
+{
+    VkImageCreateInfo i{VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO};
+    i.imageType = VK_IMAGE_TYPE_2D, i.format = format, i.extent = {width, height, 1}, i.mipLevels = i.arrayLayers = 1;
+    i.samples = VK_SAMPLE_COUNT_1_BIT, i.tiling = VK_IMAGE_TILING_OPTIMAL, i.usage = usage, i.initialLayout = VK_IMAGE_LAYOUT_UNDEFINED;
+    if (!Fine(vkCreateImage(device, &i, nullptr, &p.image), "making a picture")) return false;
+    VkMemoryRequirements needs;
+    vkGetImageMemoryRequirements(device, p.image, &needs);
+    VkMemoryAllocateInfo a{VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO};
+    a.allocationSize = needs.size;
+    a.memoryTypeIndex = MemoryKind(needs.memoryTypeBits, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT);
+    if (a.memoryTypeIndex == ~0u) a.memoryTypeIndex = MemoryKind(needs.memoryTypeBits, 0);
+    if (!Fine(vkAllocateMemory(device, &a, nullptr, &p.memory), "getting memory") || !Fine(vkBindImageMemory(device, p.image, p.memory, 0), "giving memory")) return false;
+    VkImageViewCreateInfo w{VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO};
+    w.image = p.image, w.viewType = VK_IMAGE_VIEW_TYPE_2D, w.format = format, w.subresourceRange = {aspect, 0, 1, 0, 1};
+    return Fine(vkCreateImageView(device, &w, nullptr, &p.view), "looking at a picture");
+}
+VkRenderPass VitaCard::Inside::Pass(VkFormat color)
+{
+    VkRenderPass& pass = passes[color];
+    if (pass) return pass;
+    VkAttachmentDescription a[2]{};
+    a[0].format = color, a[0].loadOp = VK_ATTACHMENT_LOAD_OP_LOAD, a[0].storeOp = VK_ATTACHMENT_STORE_OP_STORE;
+    a[0].stencilLoadOp = VK_ATTACHMENT_LOAD_OP_DONT_CARE, a[0].stencilStoreOp = VK_ATTACHMENT_STORE_OP_DONT_CARE;
+    a[0].initialLayout = a[0].finalLayout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
+    a[1].format = depthFormat, a[1].loadOp = a[1].stencilLoadOp = VK_ATTACHMENT_LOAD_OP_CLEAR, a[1].storeOp = a[1].stencilStoreOp = VK_ATTACHMENT_STORE_OP_DONT_CARE;
+    a[1].initialLayout = VK_IMAGE_LAYOUT_UNDEFINED, a[1].finalLayout = VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL;
+    a[0].samples = a[1].samples = VK_SAMPLE_COUNT_1_BIT;
+    const VkAttachmentReference to{0, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL}, deep{1, VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL};
+    VkSubpassDescription s{};
+    s.colorAttachmentCount = 1, s.pColorAttachments = &to, s.pDepthStencilAttachment = &deep;
+    // (the picture's own way there and back is in Move; this one is for the depth, which the scene before may still be using)
+    VkSubpassDependency before{};
+    before.srcSubpass = VK_SUBPASS_EXTERNAL;
+    before.srcStageMask = before.dstStageMask = VK_PIPELINE_STAGE_EARLY_FRAGMENT_TESTS_BIT | VK_PIPELINE_STAGE_LATE_FRAGMENT_TESTS_BIT;
+    before.srcAccessMask = VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT, before.dstAccessMask = VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_READ_BIT | VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT;
+    VkRenderPassCreateInfo i{VK_STRUCTURE_TYPE_RENDER_PASS_CREATE_INFO};
+    i.attachmentCount = 2, i.pAttachments = a, i.subpassCount = 1, i.pSubpasses = &s, i.dependencyCount = 1, i.pDependencies = &before;
+    if (!Fine(vkCreateRenderPass(device, &i, nullptr, &pass), "describing the surfaces")) pass = VK_NULL_HANDLE;
+    return pass;
+}
+VitaCard::Inside::Target* VitaCard::Inside::TargetFor(VkFormat format, uint32_t width, uint32_t height)
+{
+    Target& t = targets[{(uint32_t)format, width, height}];
+    if (t.frame) return &t;
+    const VkRenderPass pass = Pass(format);
+    bool fine = pass && Make(t.color, format, width, height, VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT, VK_IMAGE_ASPECT_COLOR_BIT)
+                && Make(t.depth, depthFormat, width, height, VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT, VK_IMAGE_ASPECT_DEPTH_BIT | VK_IMAGE_ASPECT_STENCIL_BIT);
+    if (fine)
+    {
+        const VkImageView views[2] = {t.color.view, t.depth.view};
+        VkFramebufferCreateInfo i{VK_STRUCTURE_TYPE_FRAMEBUFFER_CREATE_INFO};
+        i.renderPass = pass, i.attachmentCount = 2, i.pAttachments = views, i.width = width, i.height = height, i.layers = 1;
+        fine = Fine(vkCreateFramebuffer(device, &i, nullptr, &t.frame), "bringing the surfaces together");
+    }
+    if (fine) return &t;
+    Drop(t.color), Drop(t.depth);
+    targets.erase(std::array<uint32_t, 3>{(uint32_t)format, width, height});      // (the key's type named: Microsoft's library also has a template erase that a bare {} can't choose)
+    return nullptr;
+}
+VkShaderModule VitaCard::Inside::Shader(const VitaMemory& memory, uint32_t at, const std::vector<ShaderAttribute>& attributes)
+{
+    const uint32_t length = memory.Read<uint32_t>(at + 8);
+    const uint8_t* const program = length < 1u << 24 ? static_cast<const uint8_t*>(memory.At(at, length)) : nullptr;
+    if (!program) return Missing("a shader outside the program's memory"), VK_NULL_HANDLE;
+    std::string key(reinterpret_cast<const char*>(program), length);
+    for (const ShaderAttribute& a : attributes) Key(key, a);
+    const auto [place, fresh] = shaders.try_emplace(std::move(key), VK_NULL_HANDLE);
+    if (!fresh) return place->second;
+    std::vector<uint32_t> spirv;
+    std::string why;
+    if (!TranslateShader({program, length}, attributes, spirv, why)) return Missing("a shader with " + why), VK_NULL_HANDLE;
+    // For checking the translator with spirv-val: RECOMP_VITA_SPIRV names a folder that gets each translated program, named by what it was made from
+    if (const char* const folder = std::getenv("RECOMP_VITA_SPIRV"); folder && *folder)
+    {
+        char name[24];
+        std::snprintf(name, sizeof name, "/%016llx.spv", (unsigned long long)std::hash<std::string>{}(place->first));
+        if (FILE* const f = std::fopen((folder + std::string(name)).c_str(), "wb")) std::fwrite(spirv.data(), 4, spirv.size(), f), std::fclose(f);
+    }
+    VkShaderModuleCreateInfo i{VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO};
+    i.codeSize = 4 * spirv.size(), i.pCode = spirv.data();
+    if (!Fine(vkCreateShaderModule(device, &i, nullptr, &place->second), "taking a shader")) place->second = VK_NULL_HANDLE;
+    return place->second;
+}
+VkPipeline VitaCard::Inside::Pipeline(const Fixed& f, VkRenderPass pass)
+{
+    std::string key;
+    Key(key, f), Key(key, pass);
+    VkPipeline& pipeline = pipelines[key];
+    if (pipeline) return pipeline;
+    static constexpr VkBlendFactor kFactors[16] = {VK_BLEND_FACTOR_ZERO, VK_BLEND_FACTOR_ONE, VK_BLEND_FACTOR_SRC_COLOR, VK_BLEND_FACTOR_ONE_MINUS_SRC_COLOR, VK_BLEND_FACTOR_SRC_ALPHA, VK_BLEND_FACTOR_ONE_MINUS_SRC_ALPHA,
+                                                   VK_BLEND_FACTOR_DST_COLOR, VK_BLEND_FACTOR_ONE_MINUS_DST_COLOR, VK_BLEND_FACTOR_DST_ALPHA, VK_BLEND_FACTOR_ONE_MINUS_DST_ALPHA, VK_BLEND_FACTOR_SRC_ALPHA_SATURATE};
+    static constexpr VkBlendOp kHow[8] = {VK_BLEND_OP_ADD, VK_BLEND_OP_ADD, VK_BLEND_OP_SUBTRACT, VK_BLEND_OP_REVERSE_SUBTRACT, VK_BLEND_OP_MIN, VK_BLEND_OP_MAX};
+    VkPipelineColorBlendAttachmentState b{};
+    b.colorWriteMask = (f.mask >> 1 & 7) | (f.mask & 1) << 3;          // (alpha is the lowest bit there and the highest here)
+    if (f.blends)
+    {
+        // Without a function the program's color goes in as it is: times one, and nothing added
+        const uint32_t color = f.blend >> 8 & 15, alpha = f.blend >> 12 & 15;
+        b.blendEnable = VK_TRUE;
+        b.colorBlendOp = kHow[color & 7], b.alphaBlendOp = kHow[alpha & 7];
+        b.srcColorBlendFactor = color ? kFactors[f.blend >> 16 & 15] : VK_BLEND_FACTOR_ONE, b.dstColorBlendFactor = color ? kFactors[f.blend >> 20 & 15] : VK_BLEND_FACTOR_ZERO;
+        b.srcAlphaBlendFactor = alpha ? kFactors[f.blend >> 24 & 15] : VK_BLEND_FACTOR_ONE, b.dstAlphaBlendFactor = alpha ? kFactors[f.blend >> 28 & 15] : VK_BLEND_FACTOR_ZERO;
+    }
+    VkPipelineColorBlendStateCreateInfo blend{VK_STRUCTURE_TYPE_PIPELINE_COLOR_BLEND_STATE_CREATE_INFO};
+    blend.attachmentCount = 1, blend.pAttachments = &b;
+    VkPipelineShaderStageCreateInfo stages[2]{};
+    for (uint32_t k = 0; k < 2; k++)
+        stages[k].sType = VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO, stages[k].stage = k ? VK_SHADER_STAGE_FRAGMENT_BIT : VK_SHADER_STAGE_VERTEX_BIT, stages[k].module = k ? f.fragment : f.vertex, stages[k].pName = "main";
+    const VkVertexInputBindingDescription binding{0, 16 * f.attributes, VK_VERTEX_INPUT_RATE_VERTEX};
+    VkVertexInputAttributeDescription inputs[16];
+    for (uint32_t k = 0; k < 16; k++) inputs[k] = {k, 0, VK_FORMAT_R32G32B32A32_SFLOAT, 16 * k};
+    VkPipelineVertexInputStateCreateInfo i{VK_STRUCTURE_TYPE_PIPELINE_VERTEX_INPUT_STATE_CREATE_INFO};
+    i.vertexBindingDescriptionCount = f.attributes ? 1 : 0, i.pVertexBindingDescriptions = &binding, i.vertexAttributeDescriptionCount = f.attributes, i.pVertexAttributeDescriptions = inputs;
+    VkPipelineInputAssemblyStateCreateInfo a{VK_STRUCTURE_TYPE_PIPELINE_INPUT_ASSEMBLY_STATE_CREATE_INFO};
+    a.topology = VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST;
+    VkPipelineViewportStateCreateInfo w{VK_STRUCTURE_TYPE_PIPELINE_VIEWPORT_STATE_CREATE_INFO};
+    w.viewportCount = w.scissorCount = 1;
+    VkPipelineRasterizationStateCreateInfo r{VK_STRUCTURE_TYPE_PIPELINE_RASTERIZATION_STATE_CREATE_INFO};
+    r.polygonMode = VK_POLYGON_MODE_FILL, r.lineWidth = 1, r.frontFace = VK_FRONT_FACE_COUNTER_CLOCKWISE;
+    r.cullMode = f.cull == 1 ? VK_CULL_MODE_BACK_BIT : f.cull == 2 ? VK_CULL_MODE_FRONT_BIT : VK_CULL_MODE_NONE;       // (1: clockwise ones, 2: the others)
+    VkPipelineMultisampleStateCreateInfo s{VK_STRUCTURE_TYPE_PIPELINE_MULTISAMPLE_STATE_CREATE_INFO};
+    s.rasterizationSamples = VK_SAMPLE_COUNT_1_BIT;
+    VkPipelineDepthStencilStateCreateInfo d{VK_STRUCTURE_TYPE_PIPELINE_DEPTH_STENCIL_STATE_CREATE_INFO};
+    static_assert(VK_COMPARE_OP_LESS == 1 && VK_COMPARE_OP_EQUAL == 2 && VK_COMPARE_OP_LESS_OR_EQUAL == 3 && VK_COMPARE_OP_GREATER == 4 && VK_COMPARE_OP_NOT_EQUAL == 5 && VK_COMPARE_OP_GREATER_OR_EQUAL == 6 && VK_COMPARE_OP_ALWAYS == 7);
+    d.depthTestEnable = VK_TRUE, d.depthWriteEnable = f.depthWrite, d.depthCompareOp = (VkCompareOp)f.depthOrder;       // (the same numbers)
+    const VkDynamicState dynamic[] = {VK_DYNAMIC_STATE_VIEWPORT, VK_DYNAMIC_STATE_SCISSOR};
+    VkPipelineDynamicStateCreateInfo y{VK_STRUCTURE_TYPE_PIPELINE_DYNAMIC_STATE_CREATE_INFO};
+    y.dynamicStateCount = 2, y.pDynamicStates = dynamic;
+    VkGraphicsPipelineCreateInfo g{VK_STRUCTURE_TYPE_GRAPHICS_PIPELINE_CREATE_INFO};
+    g.stageCount = 2, g.pStages = stages, g.pVertexInputState = &i, g.pInputAssemblyState = &a, g.pViewportState = &w, g.pRasterizationState = &r;
+    g.pMultisampleState = &s, g.pDepthStencilState = &d, g.pColorBlendState = &blend, g.pDynamicState = &y, g.layout = layout, g.renderPass = pass;
+    if (!Fine(vkCreateGraphicsPipelines(device, VK_NULL_HANDLE, 1, &g, nullptr, &pipeline), "putting shaders together")) pipeline = VK_NULL_HANDLE;
+    return pipeline;
+}
+void VitaCard::Inside::Move(VkImage image, VkImageAspectFlags aspect, VkImageLayout from, VkImageLayout to)
+{
+    VkImageMemoryBarrier b{VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER};
+    b.srcAccessMask = VK_ACCESS_MEMORY_WRITE_BIT, b.dstAccessMask = VK_ACCESS_MEMORY_READ_BIT | VK_ACCESS_MEMORY_WRITE_BIT;
+    b.oldLayout = from, b.newLayout = to, b.srcQueueFamilyIndex = b.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+    b.image = image, b.subresourceRange = {aspect, 0, 1, 0, 1};
+    vkCmdPipelineBarrier(list, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, 0, 0, nullptr, 0, nullptr, 1, &b);
+}
+
+// Everything a draw needs, put behind what is in `data` already. False: it is left out, and somebody was told why
+bool VitaCard::Inside::Prepare(const VitaMemory& memory, const G& g, const G::Draw& d, VkRenderPass pass, uint32_t width, uint32_t height, std::vector<uint8_t>& data, Ready& ready)
+{
+    const auto no = [this](const char* what) { return Missing(what), false; };
+    const G::State& s = d.state;
+    const G::Program *vertex = g.FindProgram(s.program[0]), *fragment = g.FindProgram(s.program[1]);
+    if (!vertex || !fragment) return no("a draw whose programs were thrown away before its turn");
+    if (fragment->maskOnly) return no("a draw into the mask");
+    if (fragment->samples) return no("several samples a pixel");
+    if (fragment->output > 1) return no("a color of this form");
+    if (d.shape != 0 && d.shape != 0x0C000000 && d.shape != 0x10000000) return no("lines, points and edges");
+    if (s.polygons[0] || (s.twoSided && s.polygons[1])) return no("triangles that aren't filled");
+    if (s.viewportOff || s.wBuffer) return no("places that are on the screen already, and depth by w");
+    if (s.depthBias[0][0] || s.depthBias[0][1]) return no("pushed depth");
+    if (s.stencil[0].func != 0x0E000000 || s.stencil[0].fail || s.stencil[0].depthFail || s.stencil[0].pass) return no("the stencil");
+    if (s.twoSided) return no("two sides drawn in two ways");
+    if (s.clip[0] != 0 && s.clip[0] != 0x80000000) return no("a clip that keeps the outside or nothing");
+    if (s.clip[0] && (s.clip[1] > s.clip[3] || s.clip[2] > s.clip[4])) return no("a clip turned round");
+    const uint32_t blendOf = fragment->blend;
+    if (fragment->blends && ((blendOf >> 8 & 15) > 5 || (blendOf >> 12 & 15) > 5 || (blendOf >> 16 & 15) > 10 || (blendOf >> 20 & 15) > 10 || (blendOf >> 24 & 15) > 10 || (blendOf >> 28) > 10)) return no("this way of blending");
+
+    // The triangles, each corner by its number, all of them as single triangles
+    std::vector<uint32_t> numbers(d.count), corners;
+    const uint8_t* const from = static_cast<const uint8_t*>(memory.At(d.indices, d.count * (d.indexFormat ? 4 : 2)));
+    if (!from) return no("indices outside the program's memory");
+    for (uint32_t k = 0; k < d.count; k++)
+    {
+        uint16_t w = 0;
+        if (d.indexFormat) std::memcpy(&numbers[k], from + 4 * (size_t)k, 4);
+        else std::memcpy(&w, from + 2 * (size_t)k, 2), numbers[k] = w;
+    }
+    if (d.shape == 0) corners.assign(numbers.begin(), numbers.end() - d.count % 3);
+    else
+        for (uint32_t k = 2; k < d.count; k++)
+        {
+            const bool fan = d.shape == 0x10000000, odd = !fan && k & 1;        // (every second one of a strip runs the other way round)
+            corners.insert(corners.end(), {fan ? numbers[0] : numbers[k - (odd ? 1 : 2)], fan ? numbers[k - 1] : numbers[k - (odd ? 2 : 1)], numbers[k]});
+        }
+    if (corners.empty()) return false;
+    const auto [low, high] = std::minmax_element(corners.begin(), corners.end());
+    const uint32_t first = *low;
+    const uint64_t count = (uint64_t)*high - first + 1, attributes = vertex->attributes.size() / 2;
+    if (count * std::max<uint64_t>(attributes, 1) > 1u << 24 || data.size() > 1u << 30) return no("this many vertices at once");
+
+    // Each vertex's attributes, as floats
+    std::vector<ShaderAttribute> places(attributes);
+    std::vector<float> values(4 * count * attributes, 0.0f);
+    for (uint32_t a = 0; a < attributes; a++)
+    {
+        const uint32_t where = vertex->attributes[2 * a], what = vertex->attributes[2 * a + 1], format = what & 0xFF, many = what >> 8 & 0xFF, bytes = kSizes[format];
+        const uint32_t stream = where & 0xFFFF, stride = vertex->streams[stream] & 0xFFFF;
+        if (!bytes) return no("vertices without a type");
+        if (vertex->streams[stream] >> 16 > 1) return no("vertices counted by instances");
+        places[a] = {what >> 16, many};
+        const uint64_t base = (uint64_t)s.streams[stream] + (where >> 16) + ((uint64_t)first + d.firstVertex) * stride, length = (count - 1) * stride + many * bytes;
+        if (base + length > 0xFFFFFFFF || !memory.Has((uint32_t)base, (uint32_t)length)) return no("vertices outside the program's memory");
+        const uint8_t* const at = memory.Base() + base;
+        for (uint64_t n = 0; n < count; n++)
+            for (uint32_t c = 0; c < many; c++) values[4 * (n * attributes + a) + c] = Component(at + n * stride + c * bytes, format);
+    }
+    for (uint32_t& c : corners) c -= first;
+
+    Fixed f{};
+    f.vertex = Shader(memory, vertex->code, places), f.fragment = Shader(memory, fragment->code, {});
+    if (!f.vertex || !f.fragment) return false;
+    f.attributes = (uint32_t)attributes;
+    f.cull = s.cull, f.depthOrder = s.depthFunc[0] >> 22 & 7, f.depthWrite = !s.depthWrite[0];
+    f.mask = s.fragments[0] ? 0 : fragment->blends ? fragment->blend & 15 : 15;
+    f.blends = fragment->blends && fragment->blend & 0xFF00, f.blend = fragment->blend;
+    if (!(ready.pipeline = Pipeline(f, pass))) return false;
+
+    const auto put = [&data](const void* what, size_t length)
+    {
+        const size_t at = (data.size() + 255) & ~size_t(255);
+        data.resize(at + length);
+        if (length) std::memcpy(data.data() + at, what, length);
+        return (uint32_t)at;
+    };
+    if (4 * std::max(d.uniforms[0].size(), d.uniforms[1].size()) > kUniforms) return no("this many uniforms");
+    // (a program whose head asks for uniforms that were never set: it sees zeros. The space behind the last one is there, see Draw)
+    for (int side = 0; side < 2; side++)
+    {
+        std::vector<uint32_t> u = d.uniforms[side];
+        u.resize(std::max<size_t>(u.size(), std::min<size_t>(memory.Read<uint32_t>((side ? fragment : vertex)->code + 100), kUniforms / 4)));
+        ready.uniforms[side] = put(u.data(), 4 * u.size());
+    }
+    ready.vertices = put(values.data(), 4 * values.size()), ready.indices = put(corners.data(), 4 * corners.size());
+    ready.count = (uint32_t)corners.size(), ready.instances = d.instances;
+    // The console: screen place = viewport's place + scale * x / w, in pixels, y downwards. Vulkan's viewport is the whole picture, -1 to 1
+    const float* const v = s.viewport;
+    const float place[8] = {2 * v[1] / (float)width, 2 * v[3] / (float)height, v[5], 0, 2 * v[0] / (float)width - 1, 2 * v[2] / (float)height - 1, v[4], 0};
+    std::copy(place, place + 8, ready.place);
+    const uint32_t right = s.clip[0] ? std::min(s.clip[3], width - 1) + 1 : width, bottom = s.clip[0] ? std::min(s.clip[4], height - 1) + 1 : height;
+    const uint32_t left = s.clip[0] ? std::min(s.clip[1], right) : 0, top = s.clip[0] ? std::min(s.clip[2], bottom) : 0;
+    ready.clip = {{(int32_t)left, (int32_t)top}, {right - left, bottom - top}};
+    return true;
+}
+
+void VitaCard::Draw(const VitaMemory& memory, const G& g, const G::Scene& scene)
+{
+    Inside& v = *m;
+    if (!v.device) return;
+    const uint32_t* const c = scene.colorSurface;
+    if (!scene.color || !(c[2] >> 31)) return v.Missing("a scene without a picture");
+    const uint32_t width = c[3] & 0xFFFF, height = c[3] >> 16, stride = c[4];
+    if (c[1] != 0 && c[1] != 0x00100000) return v.Missing("a picture of this form");
+    if (c[2] & 0x7FFFFFFF) return v.Missing("a picture that isn't in lines, or is made smaller");
+    if (scene.depth && scene.depthSurface[0] & 6) v.Missing("depth that is kept from scene to scene");
+    // (the surface's words are the program's own, copied at the scene's beginning: whatever sceGxmColorSurfaceInit checked may have been written over since)
+    if (!width || !height || stride < width) return v.Missing("a picture without a size, or with lines shorter than it is wide");
+    if (std::max(width, height) > v.properties.limits.maxImageDimension2D) return v.Missing("a picture of this size");
+    const uint64_t span = 4 * ((uint64_t)stride * (height - 1) + width);           // (in 64 bits: a huge stride must not wrap round to a small span)
+    uint8_t* const picture = span <= 0xFFFFFFFF ? static_cast<uint8_t*>(memory.At(c[0], (uint32_t)span)) : nullptr;
+    if (!picture) return v.Missing("a picture outside the program's memory");
+    const VkFormat format = c[1] ? VK_FORMAT_B8G8R8A8_UNORM : VK_FORMAT_R8G8B8A8_UNORM;
+    Inside::Target* const target = v.TargetFor(format, width, height);
+    if (!target) return;
+
+    // The picture lies at the beginning of the shared memory, everything else behind it
+    const VkRenderPass pass = v.Pass(format);
+    std::vector<Ready> draws;
+    std::vector<uint8_t> data;
+    for (const G::Draw& d : scene.draws)
+        if (Ready r; v.Prepare(memory, g, d, pass, width, height, data, r)) draws.push_back(r);
+    if (draws.empty()) return;
+    const VkDeviceSize pixels = 4 * (VkDeviceSize)width * height, behind = (pixels + 255) & ~VkDeviceSize(255);
+    if (!v.Room(behind + data.size() + kUniforms)) return;          // (each draw sees kUniforms bytes from its uniforms on)
+    for (uint32_t y = 0; y < height; y++) std::memcpy(v.bytes + 4 * (size_t)width * y, picture + 4 * (size_t)stride * y, 4 * (size_t)width);
+    std::memcpy(v.bytes + behind, data.data(), data.size());
+
+    v.vkResetCommandPool(v.device, v.commands, 0);
+    v.vkResetDescriptorPool(v.device, v.sets, 0);
+    VkDescriptorSet set = VK_NULL_HANDLE;
+    VkDescriptorSetAllocateInfo sa{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO};
+    sa.descriptorPool = v.sets, sa.descriptorSetCount = 1, sa.pSetLayouts = &v.setLayout;
+    if (!v.Fine(v.vkAllocateDescriptorSets(v.device, &sa, &set), "listing uniforms")) return;
+    const VkDescriptorBufferInfo seen{v.shared, 0, kUniforms};
+    VkWriteDescriptorSet writes[2]{};
+    for (uint32_t k = 0; k < 2; k++)
+        writes[k].sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, writes[k].dstSet = set, writes[k].dstBinding = k, writes[k].descriptorCount = 1, writes[k].descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER_DYNAMIC, writes[k].pBufferInfo = &seen;
+    v.vkUpdateDescriptorSets(v.device, 2, writes, 0, nullptr);
+
+    VkCommandBufferBeginInfo begin{VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO};
+    begin.flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT;
+    v.vkBeginCommandBuffer(v.list, &begin);
+    VkBufferImageCopy copy{};
+    copy.imageSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1}, copy.imageExtent = {width, height, 1};
+    v.Move(target->color.image, VK_IMAGE_ASPECT_COLOR_BIT, VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL);
+    v.vkCmdCopyBufferToImage(v.list, v.shared, target->color.image, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &copy);
+    v.Move(target->color.image, VK_IMAGE_ASPECT_COLOR_BIT, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL);
+    VkClearValue first[2]{};
+    const float background = scene.depth ? std::bit_cast<float>(scene.depthSurface[3]) : 1.0f;       // (the program's own word: it may be no number at all)
+    first[1].depthStencil = {std::isnan(background) ? 1.0f : std::clamp(background, 0.0f, 1.0f), scene.depth ? scene.depthSurface[4] & 0xFF : 0};
+    VkRenderPassBeginInfo rb{VK_STRUCTURE_TYPE_RENDER_PASS_BEGIN_INFO};
+    rb.renderPass = pass, rb.framebuffer = target->frame, rb.renderArea = {{}, {width, height}}, rb.clearValueCount = 2, rb.pClearValues = first;
+    v.vkCmdBeginRenderPass(v.list, &rb, VK_SUBPASS_CONTENTS_INLINE);
+    const VkViewport viewport{0, 0, (float)width, (float)height, 0, 1};
+    v.vkCmdSetViewport(v.list, 0, 1, &viewport);
+    for (const Ready& d : draws)
+    {
+        const uint32_t uniforms[2] = {(uint32_t)behind + d.uniforms[0], (uint32_t)behind + d.uniforms[1]};
+        const VkDeviceSize vertices = behind + d.vertices;
+        v.vkCmdBindPipeline(v.list, VK_PIPELINE_BIND_POINT_GRAPHICS, d.pipeline);
+        v.vkCmdBindDescriptorSets(v.list, VK_PIPELINE_BIND_POINT_GRAPHICS, v.layout, 0, 1, &set, 2, uniforms);
+        v.vkCmdPushConstants(v.list, v.layout, VK_SHADER_STAGE_VERTEX_BIT, 0, sizeof d.place, d.place);
+        v.vkCmdSetScissor(v.list, 0, 1, &d.clip);
+        v.vkCmdBindVertexBuffers(v.list, 0, 1, &v.shared, &vertices);
+        v.vkCmdBindIndexBuffer(v.list, v.shared, behind + d.indices, VK_INDEX_TYPE_UINT32);
+        v.vkCmdDrawIndexed(v.list, d.count, d.instances, 0, 0, 0);
+    }
+    v.vkCmdEndRenderPass(v.list);
+    v.Move(target->color.image, VK_IMAGE_ASPECT_COLOR_BIT, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL);
+    v.vkCmdCopyImageToBuffer(v.list, target->color.image, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, v.shared, 1, &copy);
+    VkMemoryBarrier back{VK_STRUCTURE_TYPE_MEMORY_BARRIER};
+    back.srcAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT, back.dstAccessMask = VK_ACCESS_HOST_READ_BIT;
+    v.vkCmdPipelineBarrier(v.list, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_HOST_BIT, 0, 1, &back, 0, nullptr, 0, nullptr);
+    if (!v.Fine(v.vkEndCommandBuffer(v.list), "writing down a scene")) return;
+    v.vkResetFences(v.device, 1, &v.done);
+    VkSubmitInfo submit{VK_STRUCTURE_TYPE_SUBMIT_INFO};
+    submit.commandBufferCount = 1, submit.pCommandBuffers = &v.list;
+    if (!v.Fine(v.vkQueueSubmit(v.queue, 1, &submit, v.done), "handing over a scene")) return;
+    if (!v.Fine(v.vkWaitForFences(v.device, 1, &v.done, VK_TRUE, 20'000'000'000), "drawing a scene")) return (void)v.vkDeviceWaitIdle(v.device);
+    for (uint32_t y = 0; y < height; y++) std::memcpy(picture + 4 * (size_t)stride * y, v.bytes + 4 * (size_t)width * y, 4 * (size_t)width);
+}
+}   // namespace vita
+
+#else       // built without Vulkan's headers
+namespace vita
+{
+struct VitaCard::Inside {};
+VitaCard::VitaCard() = default;
+VitaCard::~VitaCard() = default;
+bool VitaCard::Start(std::string& what) { return what = "built without Vulkan", false; }
+void VitaCard::Draw(const VitaMemory&, const VitaGraphics&, const VitaGraphics::Scene&) {}
+}   // namespace vita
+#endif
