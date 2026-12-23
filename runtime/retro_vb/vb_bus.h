@@ -86,5 +86,8 @@ static inline void vb_write32(V810* c, uint32_t a, uint32_t v)
 #define V810_WR16(c, a, v) vb_write16(c, a, v)
 #define V810_WR32(c, a, v) vb_write32(c, a, v)
 #define V810_FETCH(c, a) vb_read16(c, a)
+/* As Beetle VB: behind HALT the processor goes on until the time to the next event is up; RunProcessor (vb_console.cpp)
+ * then sets halt_wait, and only from there on does it stop. */
+#define V810_HALT_STOPS(c) ((c)->halt_wait)
 
 #endif

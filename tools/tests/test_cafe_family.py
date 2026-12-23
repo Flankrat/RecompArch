@@ -8,10 +8,12 @@ is ended or ends itself in the middle of it.
 """
 import glob
 import os
+import re
 import shutil
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -593,6 +595,41 @@ class FamilyTest(unittest.TestCase):
         self.next_start()                                        # the copy is let go now: it is removed, not put back
         self.assertEqual(self.saved(saves), LONGER)
         self.assertFalse(os.path.exists(copy))
+
+    def test_a_save_removed_on_purpose_stays_removed_when_the_program_is_killed_later(self):
+        # The game removes its save and asks for nothing more. After the quiet time the removed file is forgotten
+        # even without another file request (the works' thread settles when it has nothing to do), so a program
+        # killed afterwards doesn't find the copy at the next start and put the deleted save back.
+        saves = self.start_with()
+        copy = os.path.join(os.path.dirname(saves), 'unfinished', 'save', 'save.sav')
+        image = self.steps_game('deleter', [('remove', 'save.sav'), ('say', 'removed'), ('for ever',)])
+        with subprocess.Popen([self.hub, self.library, image, os.path.join(self.here, 'saves'), '--seconds=30'], stdout=subprocess.PIPE,
+                              text=True, env={**os.environ, 'RECOMP_TEST_QUIET': '300'}) as hub:
+            for line in hub.stdout:
+                if 'removed' in line:
+                    self.assertIn('removed 0', line)
+                    break
+            time.sleep(2.5)                                      # (quiet time 0.3 s, the idle step 1 s)
+            hub.kill()
+        self.assertFalse(os.path.exists(copy))
+        self.next_start()
+        self.assertFalse(os.path.exists(os.path.join(saves, 'save.sav')))
+
+    def test_an_open_file_is_neither_removed_nor_renamed(self):
+        # (Windows refuses it anyway; on Linux the game's writes would go on into the copy set aside or a moved file)
+        saves = self.start_with()
+        image = self.steps_game('holder', [('mkdir', 'd'), ('open', 'save.sav'), ('write', 'longer'), ('remove', 'save.sav'), ('say', 'removed'),
+                                           ('rename', 'save.sav', 'other.sav'), ('say', 'renamed'), ('close',), ('open', 'd/a'),
+                                           ('write', 'part'), ('rename', 'd', 'e'), ('say', 'folder renamed'), ('remove', 'd/a'),
+                                           ('say', 'inside removed'), ('close',), ('exit',)])
+        status, lines = self.play(image=image)
+        self.assertEqual(status, 0, lines)
+        for words in ('removed', 'renamed', 'folder renamed', 'inside removed'):
+            self.assertTrue(any(re.search(rf'\] {words} -\d+$', line) for line in lines), (words, lines))
+        self.assertEqual(self.saved(saves), LONGER, lines)
+        self.assertEqual(self.saved(saves, 'd/a'), PART)
+        self.assertFalse(os.path.exists(os.path.join(saves, 'other.sav')))
+        self.assertFalse(os.path.exists(os.path.join(saves, 'e')))
 
     def test_stopped_while_paused(self):
         status, lines = self.play('--stop-paused=1')
