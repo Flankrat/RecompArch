@@ -10,15 +10,18 @@ font/plane00/README, which Unifont distributes under the same dual licence) give
 high, 8 or 16 wide, as text (`CODE:HEX` per line). It must be given with --unifont: GNU Unifont 18.0.02,
 unifont-18.0.02.hex.gz from unifoundry.com, sha256
 d3ce17bd594725ae99c2b15b964852d3c697f041c24cb977ea263dbef8363b7c; the build does not fetch it yet, and nothing of it
-is in this repository. --first: a second .hex file whose code points come
-first after the alphabets and symbols, with its own glyphs (izmg16-plane00.hex of the same release's tarball: the
-JIS X 0213 kanji, in Japanese forms).
+is in this repository. --first: a second .hex file with glyphs of its own for the Japanese font, whose code points come
+first after the alphabets and symbols (izmg16-plane00.hex of the same release's tarball: the JIS X 0213 kanji, in
+Japanese forms). The console's symbols (buttons and the like, U+E000 on) are drawn by console_symbols.py.
 
 OUT gets one file per archive, named by its title ID in hex (0004009b00014002.romfs, ...): a RomFS image (level 3,
 as the console's archives hold it) that runtime/n3ds/system/system_archives.cpp gives to the system when a program
 opens that archive. The shared font archive holds cbf_std.bcfnt.lz: a CFNT font, LZ11-compressed, which APT copies
-into the shared font memory (0x332000 bytes with a 0x80-byte header) and relocates; every region's archive holds the
-same file (APT falls back to cbf_std when its region's own name is missing).
+into the shared font memory (0x332000 bytes with a 0x80-byte header) and relocates. That memory holds about 22,000
+glyphs, not all of Unifont, so each region's archive has its own choice (REGIONS) and its own file name, by which
+programs ask for another region's font (citro2d's C2D_FontLoadSystem): Japanese, American and European consoles the
+kanji of --first; the Chinese one GB 2312, the Taiwanese one Big5, both with Bopomofo; the Korean one all 11,172 Hangul
+syllables and the Hanja of KS X 1001. What room is left goes to further ideographs in code point order.
 
 The formats are the public ones (3dbrew's RomFS and CFNT pages, libctru's font.h): no console file was looked at.
   CFNT: header, FINF (font info), TGLP (glyph sheets: A4 pixels, 8x8 tiles in Z order, rows from the top down, cells
@@ -32,8 +35,9 @@ import os
 import struct
 import sys
 
-FONT_TITLES = (0x0004009B00014002, 0x0004009B00014102, 0x0004009B00014202, 0x0004009B00014302)   # JPN/USA/EUR, CHN, KOR, TWN
-FONT_FILE = 'cbf_std.bcfnt.lz'
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import console_symbols  # noqa: E402
+
 FONT_MEMORY = 0x332000 - 0x80          # what the shared memory holds behind APT's header
 CELL_W = CELL_H = 16                   # Unifont's glyphs fit in 16 x 16
 SHEET_W, SHEET_H = 256, 512
@@ -44,9 +48,18 @@ A4 = 0xB                               # the GPU's texture format number
 ASCENT = 14                            # Unifont: 14 pixels above the baseline, 2 below
 CMAP_SIZE = 0x18                       # a direct CMAP: 0x14 bytes of header, the first glyph's index, 2 bytes of padding
 # code points first in the font (alphabets, symbols, kana, full-width forms): what a game is most likely to need
-FIRST = ((0x20, 0x7E), (0xA0, 0x52F), (0x1E00, 0x1EFF), (0x2000, 0x2BFF), (0x3000, 0x30FF), (0x31F0, 0x33FF),
-         (0xFE30, 0xFE4F), (0xFF00, 0xFFEF), (0xFFFD, 0xFFFD))
+# (left out: Braille and the rarer mathematics and arrows, U+2800-2AFF, 768 glyphs that ideographs need more)
+FIRST = ((0x20, 0x7E), (0xA0, 0x52F), (0x1E00, 0x1EFF), (0x2000, 0x27FF), (0x2B00, 0x2BFF), (0x3000, 0x30FF),
+         (0x31F0, 0x33FF), (0xE000, 0xE07F), (0xFE30, 0xFE4F), (0xFF00, 0xFFEF), (0xFFFD, 0xFFFD))
 IDEOGRAPHS = (0x4E00, 0x9FFF)          # then these, as far as the shared memory goes
+BOPOMOFO = ((0x3100, 0x312F), (0x31A0, 0x31BF))
+HANGUL = ((0x3130, 0x318F), (0xAC00, 0xD7A3))   # letters on their own, syllables
+# the archives: title ID, the font's file name in it, code points it has besides FIRST, and the character set whose
+# ideographs come before others (the name of a Python codec; None: those of --first, with its glyphs)
+REGIONS = ((0x0004009B00014002, 'cbf_std.bcfnt.lz', (), None),                       # Japan, America, Europe, Australia
+           (0x0004009B00014102, 'cbf_zh-Hans-CN.bcfnt.lz', BOPOMOFO, 'gb2312'),      # China
+           (0x0004009B00014202, 'cbf_ko-Hang-KR.bcfnt.lz', HANGUL, 'euc_kr'),        # Korea
+           (0x0004009B00014302, 'cbf_zh-Hant-TW.bcfnt.lz', BOPOMOFO, 'big5'))        # Taiwan
 
 
 def read_hex(path):
@@ -70,10 +83,20 @@ def read_hex(path):
     return glyphs
 
 
-def choose(glyphs, first=None):
-    """-> sorted code points that fit in the shared font memory. Order of priority: FIRST, then --first's code points,
-    then the remaining ideographs in code point order"""
-    wanted = [cp for lo, hi in FIRST for cp in range(lo, hi + 1) if cp in glyphs]
+def ideographs_of(codec):
+    """The ideographs a character set has, sorted"""
+    def has(cp):
+        try:
+            return bool(chr(cp).encode(codec))
+        except UnicodeEncodeError:
+            return False
+    return [cp for cp in range(IDEOGRAPHS[0], IDEOGRAPHS[1] + 1) if has(cp)]
+
+
+def choose(glyphs, first=None, more=()):
+    """-> sorted code points that fit in the shared font memory. Order of priority: FIRST and the ranges in more, then
+    the code points in first, then the remaining ideographs in code point order"""
+    wanted = [cp for lo, hi in FIRST + tuple(more) for cp in range(lo, hi + 1) if cp in glyphs]
     seen = set(wanted)
     for cp in sorted(first or ()):
         if cp not in seen and cp in glyphs:
@@ -225,21 +248,24 @@ def main(argv=None):
                                 epilog=__doc__.split('\n\n', 1)[1])
     p.add_argument('out', help='folder for the archives (made if missing)')
     p.add_argument('--unifont', required=True, help="GNU Unifont's plane-0 .hex or .hex.gz")
-    p.add_argument('--first', help='a .hex file whose glyphs replace and come before the ideographs of --unifont')
+    p.add_argument('--first', help="a .hex file whose glyphs replace --unifont's in the Japanese font and come before the other ideographs")
     a = p.parse_args(argv)
-    glyphs = read_hex(a.unifont)
-    first = read_hex(a.first) if a.first else {}
-    glyphs.update(first)
-    codes = choose(glyphs, first)
-    font = build_font(glyphs, codes)
-    archive = romfs({FONT_FILE: lz11(font)})
+    unifont = read_hex(a.unifont)
+    unifont.update(console_symbols.symbols())
+    japanese = read_hex(a.first) if a.first else {}
     os.makedirs(a.out, exist_ok=True)
-    for title in FONT_TITLES:
+    for title, name, more, codec in REGIONS:
+        glyphs = unifont if codec else {**unifont, **japanese}
+        first = ideographs_of(codec) if codec else japanese
+        codes = choose(glyphs, first, more)
+        font = build_font(glyphs, codes)
+        archive = romfs({name: lz11(font)})
         with open(os.path.join(a.out, f'{title:016x}.romfs'), 'wb') as f:
             f.write(archive)
-    ideographs = [cp for cp in codes if IDEOGRAPHS[0] <= cp <= IDEOGRAPHS[1]]
-    print(f'shared font: {len(codes)} glyphs ({len(ideographs)} ideographs, the last at U+{max(ideographs, default=0):04X}), '
-          f'{len(font)} of {FONT_MEMORY} bytes; {len(FONT_TITLES)} archives of {len(archive)} bytes in {a.out}')
+        ideographs = sum(IDEOGRAPHS[0] <= cp <= IDEOGRAPHS[1] for cp in codes)
+        lost = len({cp for cp in first if cp in glyphs} - set(codes))
+        print(f'{name}: {len(codes)} glyphs ({ideographs} ideographs; {lost} of the preferred ones left out), '
+              f'{len(font)} of {FONT_MEMORY} bytes, archive {len(archive)} bytes')
     return 0
 
 
