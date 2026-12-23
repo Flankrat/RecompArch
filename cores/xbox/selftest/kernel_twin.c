@@ -1011,7 +1011,8 @@ static void group_two(void)
     const uint32_t size = (uint32_t)(g_xbox_map_size ? g_xbox_map_size : g_xbox_total_ram);
     const uint32_t pages = xbox_HeapAlloc(3 * 4096, 4096), ticks = xk_seam_data_address(156);
     uint64_t t0, t1, date, today, host_ns;
-    unsigned i, bad = 0, lines;
+    unsigned i, bad = 0, lines, count = 0, mapped = 0, wrong = 0;
+    uint32_t mirror = 0;
     Floats before, fresh, zero;
     FILETIME t;
     check(!xk_seam_choose("ours:125,128") && !xk_seam_choose("ours:125,156") && !xk_seam_choose("ours:142"),
@@ -1056,16 +1057,31 @@ static void group_two(void)
     }
     check(bad == 0, "139 and 142: the whole floating point state, there and back");
 
-    /* which memory there is */
+    /* which memory there is. The toolkit maps the RAM's mirrors one by one at fixed host addresses and only
+     * warns when one can't be mapped: under ASan another thread's mapping now and then lands in the gap first
+     * ("Mirror 5: FAILED ... (error 8)", "RAM mirror: 27/28 views mapped"). So each mirror is judged by what
+     * the toolkit reports for it (patch 0052): a mapped one must be memory and show the RAM's bytes, one that
+     * isn't must be refused, and no more may be missing than the toolkit's own comment expects (3 of 28) */
     memcpy(host(s_arena), "mirrored", 8);
-    check(xk_mem(s_arena + size, 8) && !memcmp(xk_mem(s_arena + size, 8), "mirrored", 8) && xk_mem(s_arena + 5 * size, 8),
-          "the mirrors of the RAM are memory");
-    check(!xk_mem(2 * size - 4, 5) && xk_mem(2 * size - 4, 4) && !xk_mem(0x7F000000u, 4) && !xk_mem(0xFD000000u, 4),
+    for (i = 1; i <= XBOX_NUM_MIRRORS && (uint64_t)(i + 1) * size <= 0x80000000u; i++) {
+        const uint32_t view = i * size;
+        count++;
+        if (xbox_GuestViewLeft(view) == size) {
+            mapped++;
+            wrong += !xk_mem(s_arena + view, 8) || memcmp(xk_mem(s_arena + view, 8), "mirrored", 8) != 0;
+            if (!mirror) mirror = view; /* (the first mapped one, for the checks below) */
+        } else {
+            wrong += xbox_GuestViewLeft(view) != 0 || xk_mem(s_arena + view, 8) != NULL;
+        }
+    }
+    if (mapped < count) printf("  (%u of %u RAM mirrors mapped by the toolkit; the others are refused)\n", mapped, count);
+    check(wrong == 0 && mirror && mapped + 3 >= count, "the mirrors of the RAM the toolkit mapped are memory, the others aren't");
+    check(!xk_mem(mirror + size - 4, 5) && xk_mem(mirror + size - 4, 4) && !xk_mem(0x7F000000u, 4) && !xk_mem(0xFD000000u, 4),
           "up to their end, and nothing above them");
     for (i = 0; i < 16; i++) put32(0x80001000u + 4 * i, 0x71717171u);
     check(xk_mem(0xF0001000u, 64) && !memcmp(xk_mem(0xF0001000u, 64), xk_mem(0x80001000u, 64), 64),
           "the tiled window is memory, the same as at 0x80000000");
-    check(two(269, 0xF0001000u, 64, 0x71717171u, 0).eax == 64 && two(269, s_arena + size, 8, get32(s_arena), 0).eax == 4,
+    check(two(269, 0xF0001000u, 64, 0x71717171u, 0).eax == 64 && two(269, s_arena + mirror, 8, get32(s_arena), 0).eax == 4,
           "269 looks at both");
     memset(host(0x80001000u), 0, 64);
 
@@ -1075,7 +1091,7 @@ static void group_two(void)
     two(182, pages + 4096, 4096, 1, 0); /* PAGE_NOACCESS */
     check(!xk_mem(pages + 4096, 1) && !xk_mem(pages + 8191, 1) && !xk_mem(pages + 4000, 200) && !xk_mem(pages + 4096, 8192),
           "a forbidden page isn't memory for us");
-    check(xk_mem(pages + 4095, 1) && xk_mem(pages + 8192, 4096) && xk_mem(pages + 4096 + size, 4), "its neighbours and its mirror are");
+    check(xk_mem(pages + 4095, 1) && xk_mem(pages + 8192, 4096) && xk_mem(pages + 4096 + mirror, 4), "its neighbours and its mirror are");
     check(two(142, s_arena + 64, 0, 0, 0).eax == 0, "a search for lost states passes over a forbidden page");
     put32(s_arena, pages + 4096);
     put32(s_arena + 4, 4096);
