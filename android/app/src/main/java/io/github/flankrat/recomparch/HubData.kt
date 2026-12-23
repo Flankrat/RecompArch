@@ -8,6 +8,8 @@ import android.net.Uri
 object HubData {
     /** This version's consoles. They don't change while the app runs. */
     val consoles: List<ConsoleRow> by lazy { NativeLibrary.consoles().mapNotNull { ConsoleRow.parse(it) } }
+    /** The program's table of settings. */
+    val settings: List<SettingRow> by lazy { NativeLibrary.settingsRows().mapNotNull { SettingRow.parse(it) } }
     val consoleListFrom: Int by lazy { NativeLibrary.consoleListFrom() }
 
     fun console(id: String) = consoles.firstOrNull { it.id == id }

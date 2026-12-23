@@ -27,8 +27,9 @@ object Library {
     data class Disc(val uri: Uri, val name: String, val gameId: String, val title: String, val known: Boolean, val art: String)
 
     /** What a search of the folders found: the games, the files that look like one but aren't one we know,
-     *  and those that are skipped because reading them ended the app. */
-    data class Found(val discs: List<Disc> = emptyList(), val unknown: List<Uri> = emptyList(), val crashed: List<Uri> = emptyList())
+     *  those that are skipped because reading them ended the app, and those Android didn't let us open. */
+    data class Found(val discs: List<Disc> = emptyList(), val unknown: List<Uri> = emptyList(), val crashed: List<Uri> = emptyList(),
+                     val locked: List<Uri> = emptyList())
 
     private const val PREFS = "library"
     private const val FOLDERS = "folders"
@@ -81,6 +82,7 @@ object Library {
         val discs = ArrayList<Disc>()
         val unknown = ArrayList<Uri>()
         val crashed = ArrayList<Uri>()
+        val locked = LinkedHashSet<Uri>()
         for (tree in folders(context)) {
             val root = try { DocumentsContract.getTreeDocumentId(tree) } catch (_: Exception) { continue }
             walk(context, tree, root, 0) { doc, name, size, time ->
@@ -94,7 +96,8 @@ object Library {
                     it.put("stamp", stamp)
                     if (it.optString("id").isEmpty()) it.put("version", VERSION)
                 }
-                if (entry != null) {
+                if (entry == null) locked.add(uri)   // (not kept in the cache: tried again next time)
+                else {
                     cache.put(key, entry)
                     if (entry.optBoolean("crashed")) crashed.add(uri)
                     else if (entry.optString("id").isEmpty()) unknown.add(uri)
@@ -103,7 +106,7 @@ object Library {
             }
         }
         try { cacheFile.writeText(cache.toString()) } catch (_: Exception) {}
-        return Found(discs.sortedBy { it.title.lowercase() }, unknown, crashed)
+        return Found(discs.sortedBy { it.title.lowercase() }, unknown, crashed, locked.toList())
     }
 
     /**

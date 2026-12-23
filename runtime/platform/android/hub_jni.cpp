@@ -1,14 +1,16 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // What the hub knows about consoles, handed to the app's screens (NativeLibrary): the table of
-// consoles, a console family's settings rows, what was found in a folder, and the credits. The same
-// lists, words and rules as the desktop hub's (consoles.h, family/family_settings.h, ui/found_games.h,
-// credits.h), so nothing of them is written down again in Kotlin. A row is text with a tab between its
+// consoles, the table of settings, what was found in a folder, and the credits. The same lists, words
+// and rules as the desktop hub's (consoles.h, settings_table.h, ui/found_games.h, credits.h), so nothing of them is written down again in Kotlin. A row is text with a tab between its
 // fields, as everywhere between the app and this library.
 #include "android.h"
+#include "../../config.h"
 #include "../../consoles.h"
 #include "../../credits.h"
-#include "../../family/family_settings.h"
+#include "../../game_folder.h"
 #include "../../install/install.h"
+#include "../../platform/platform.h"
+#include "../../settings_table.h"
 #include "../../ui/found_games.h"
 
 #include <jni.h>
@@ -17,6 +19,7 @@
 #include <cmath>
 #include <filesystem>
 #include <format>
+#include <iterator>
 #include <string>
 #include <vector>
 
@@ -111,38 +114,61 @@ NATIVE(jobjectArray, gameFileEndings)(JNIEnv* env, jclass)
     return Rows(env, out);
 }
 
-// The settings rows of a console's own family (family/family_settings.h), none for GameCube and Wii:
-// "<config.ini's section/key>\t<label>\t<help>\t<page: graphics, controllers, audio, system>\t<kind:
-// bool, choice, int, float, text>\t<smallest>\t<largest>\t<1: at once while playing>\t<choices:
-// value=label, a \x1F between>"
-NATIVE(jobjectArray, familyRows)(JNIEnv* env, jclass, jstring console)
+// The table of settings (settings_table.h), a row each in the order to show:
+// "<id>\t<name>\t<help>\t<other words it is found by>\t<page: window ... console>\t<that page's name, "" for a
+// console's own>\t<heading>\t<1: rarely needed>\t<1: a running game takes it only when it starts again>\t<kind:
+// switch, choice, number, text, special>\t<its lines, a \x1E between>", a line being "<its consoles' ids, a space
+// between, "": all>\x1F<section>\x1F<keys, a space between; "#": 1 to 4>\x1F<choices: value=name|...>\x1F<smallest>\x1F<largest>"
+NATIVE(jobjectArray, settingsRows)(JNIEnv* env, jclass)
 {
+    static const char* const pages[] = { "window", "sound", "shared", "playing", "controllers", "games", "program", "console" };
+    static const char* const kinds[] = { "switch", "choice", "number", "text", "special" };
+    static_assert(std::size(pages) == kSettingsPages && std::size(kinds) == (size_t)SettingKind::Special + 1);
     std::vector<std::string> rows;
-    if (const FamilySettingsTable* t = FamilySettings_ForConsole(Android_Utf8(env, console).c_str()))
-        for (uint32_t i = 0; i < t->count; i++)
-        {
-            const RaSetting& r = t->rows[i];
-            const char* kind = r.type == RA_SETTING_BOOL     ? "bool"
-                               : r.type == RA_SETTING_CHOICE ? "choice"
-                               : r.type == RA_SETTING_INT    ? "int"
-                               : r.type == RA_SETTING_FLOAT  ? "float"
-                                                             : "text";
-            std::string choices;
-            if (r.type == RA_SETTING_CHOICE)
-                for (const auto& [value, label] : FamilySettings_Choices(r)) choices += (choices.empty() ? "" : "\x1F") + value + "=" + label;
-            rows.push_back(std::format("{}/{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}", t->id, r.key, Field(r.label), Field(r.help ? r.help : ""),
-                                       r.page, kind, r.min, r.max, r.live ? 1 : 0, Field(choices)));
-        }
+    for (const SettingRow& r : Settings_Rows())
+    {
+        std::string lines;
+        for (const SettingLine& l : r.lines)
+            lines += std::format("{}{}\x1F{}\x1F{}\x1F{}\x1F{}\x1F{}", lines.empty() ? "" : "\x1E", l.consoles, l.section, l.keys, l.choices, l.low, l.high);
+        rows.push_back(std::format("{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}", r.id, Field(r.name), Field(r.help), Field(r.search),
+                                   pages[(int)r.page], SettingsPage_Name(r.page), Field(r.heading), r.advanced ? 1 : 0, r.restart ? 1 : 0,
+                                   kinds[(int)r.kind], Field(lines)));
+    }
     return Rows(env, rows);
 }
 
-// What is in the folders the player added (ui/found_games.h FoundGames_List). folders, unknown, crashed:
-// addresses; images: "<address>\t<game ID>"; games: "<ID>\t<title>\t<console's name>\t<address of the
+// Where a console's own file has another value than the global settings, in the rows several consoles share:
+// "<console's id>\t<section/key, as settingsOpen names it>\t<value>"
+NATIVE(jobjectArray, sharedDifferences)(JNIEnv* env, jclass)
+{
+    const std::string global = U8(Platform_UserDir() / "config.ini");
+    std::vector<std::string> rows;
+    for (size_t i = 0; i < Consoles_Count(); i++)
+    {
+        const std::string id = Consoles_At(i).id;
+        const fs::path file = GameFolder_ConsoleSettings(id.c_str());
+        std::error_code ec;
+        if (file.empty() || !fs::is_regular_file(file, ec)) continue;
+        for (const SettingRow& r : Settings_Rows())
+        {
+            const SettingLine* l = r.page == SettingsPage::Shared ? Setting_LineFor(r, id) : nullptr;
+            if (!l) continue;
+            const std::string key = l->keys.substr(0, l->keys.find(' '));
+            bool own = false;
+            const std::string value = Config_ConsolesLine(global, U8(file), l->section, key, &own);
+            if (own) rows.push_back(std::format("{}\t{}/{}\t{}", id, l->section.substr(1, l->section.size() - 2), key, Field(value)));
+        }
+    }
+    return Rows(env, rows);
+}
+
+// What is in the folders the player added (ui/found_games.h FoundGames_List). folders, unknown, crashed,
+// locked: addresses; images: "<address>\t<game ID>"; games: "<ID>\t<title>\t<console's name>\t<address of the
 // file its entry stands for>\t<1 installed>\t<1 no recipe>". One row per file, in the order to show:
-// "<state: ready, installed, copy, norecipe, unreadable, unknown>\t<that in words>\t<why, or "">\t
+// "<state: ready, installed, copy, norecipe, unreadable, locked, unknown>\t<that in words>\t<why, or "">\t
 // <address>\t<title, or "">\t<console, or "">"
 NATIVE(jobjectArray, foundGames)(JNIEnv* env, jclass, jobjectArray folders, jobjectArray images, jobjectArray unknown, jobjectArray crashed,
-                                 jobjectArray games)
+                                 jobjectArray locked, jobjectArray games)
 {
     auto paths = [&](jobjectArray a) {
         std::vector<fs::path> out;
@@ -156,7 +182,7 @@ NATIVE(jobjectArray, foundGames)(JNIEnv* env, jclass, jobjectArray folders, jobj
     for (const std::string& row : List(env, games))
         if (const auto f = Split(row, '\t'); f.size() >= 6) known.push_back({ f[0], f[1], f[2], P(f[3]), f[4] == "1", f[5] == "1" });
     std::vector<std::string> rows;
-    for (const FoundGame& g : FoundGames_List(paths(folders), files, paths(unknown), paths(crashed), known))
+    for (const FoundGame& g : FoundGames_List(paths(folders), files, paths(unknown), paths(crashed), paths(locked), known))
     {
         const char* state = "unknown";
         switch (g.state)
@@ -166,6 +192,7 @@ NATIVE(jobjectArray, foundGames)(JNIEnv* env, jclass, jobjectArray folders, jobj
         case FoundGame::State::Copy: state = "copy"; break;
         case FoundGame::State::NoRecipe: state = "norecipe"; break;
         case FoundGame::State::Unreadable: state = "unreadable"; break;
+        case FoundGame::State::Locked: state = "locked"; break;
         case FoundGame::State::Unknown: break;
         }
         rows.push_back(std::format("{}\t{}\t{}\t{}\t{}\t{}", state, FoundGame_StateText(g.state), FoundGame_Why(g.state), U8(g.file),

@@ -10,11 +10,6 @@
     <string name="save_manager">Save Manager</string>
     <string name="graphics_mods">Graphics mods</string>
     <string name="stereo_mode">Stereoscopic 3D</string>
-    <string name="gc_slot_a">GameCube slot A</string>
-    <string name="gc_slot_b">GameCube slot B</string>
-    <string name="slot_nothing">Nothing</string>
-    <string name="slot_memory_card">Memory Card</string>
-    <string name="slot_microphone">Microphone</string>
     <string name="stereo_sbs">Side-by-side</string>
     <string name="stereo_tab">Top-and-bottom</string>
     <string name="stereo_anaglyph">Anaglyph (red/cyan glasses)</string>
@@ -23,7 +18,6 @@
     <string name="stereo_convergence">3D convergence</string>
     <string name="stereo_swap_eyes">Swap eyes</string>
     <string name="stereo_swap_eyes_about">Each eye gets the other\'s picture</string>
-    <string name="graphics_mods_about">Dolphin\'s graphics mods: fixes and changes to what a game draws (bloom, depth of field, the HUD, effects at their original resolution). Which ones are on is picked in each game\'s settings.</string>
     <string name="graphics_mods_pick">This game\'s graphics mods</string>
     <string name="graphics_mods_pick_about">Turn Dolphin\'s graphics mods for this game on or off</string>
     <string name="gm_off_note">These are used only while Graphics mods is on in the settings (Graphics).</string>
@@ -83,55 +77,12 @@ Install one from your own disc image (ISO, RVZ, WBFS, GCZ, CISO, NFS…) with th
     <string name="use_global_short">Use global</string>
     <string name="this_game">This game: %1$s</string>
     <string name="settings_apply_note">Changes are saved at once and apply the next time a game starts.</string>
-    <string name="cat_graphics">Graphics</string>
-    <string name="cat_system">System</string>
     <string name="cat_controls">Controllers</string>
-    <string name="cat_buttons">Buttons</string>
     <string name="cat_game">Game</string>
-    <string name="internal_scale">Internal resolution</string>
-    <string name="frame_rate">Frame rate</string>
-    <string name="frame_rate_original">Original</string>
-    <string name="frame_rate_60">60 fps (doubled, where the game supports it)</string>
-    <string name="aspect_ratio">Aspect ratio</string>
-    <string name="aspect_auto">Auto (the game\'s setting)</string>
-    <string name="aspect_stretch">Stretch to the screen</string>
-    <string name="widescreen">Widescreen</string>
-    <string name="widescreen_about">16:9 in games that support it</string>
-    <string name="anisotropy">Anisotropic filtering</string>
-    <string name="anisotropy_game">Set by the game (off by default)</string>
-    <string name="vsync">V-Sync</string>
-    <string name="vsync_about">No tearing; may add a frame of delay</string>
-    <string name="show_fps">Show the frame rate</string>
-    <string name="show_graphics_stats">Show graphics statistics</string>
-    <string name="show_graphics_stats_about">Under the frame rate, as Dolphin\'s Show Statistics: frame times and speed, how long the game\'s own thread and the graphics thread take each frame and what they wait for, and how much the game draws (for finding out why a game is slow)</string>
-    <string name="gpu_thread">Graphics on a second core</string>
-    <string name="gpu_thread_about">Like Dolphin\'s dual core: faster on most phones</string>
-    <string name="texture_pack">HD texture packs</string>
-    <string name="texture_pack_about">Dolphin-format texture packs in the app\'s textures folder</string>
-    <!-- Texture filtering (config.ini texture_filtering; Dolphin's Texture Filtering) -->
-    <string name="texture_filtering">Texture filtering</string>
-    <string name="texture_filtering_default">Set by the game (default)</string>
-    <string name="texture_filtering_nearest">Force nearest (sharp pixels)</string>
-    <string name="texture_filtering_linear">Force linear (smooth)</string>
-    <!-- Disable fog (config.ini disable_fog; Dolphin's Disable Fog) -->
-    <string name="disable_fog">Disable fog</string>
-    <string name="disable_fog_about">Distant things stay clear. Effects some games build on fog can break.</string>
     <!-- Dump textures, emulation speed, volume (config.ini [System]; Dolphin's) -->
-    <string name="dump_textures">Dump textures</string>
-    <string name="dump_textures_about">Every texture the game uses saved as a PNG (dump/textures), to make a texture pack from</string>
-    <string name="emulation_speed">Emulation speed</string>
     <string name="fast_forward">Fast forward on / off</string>
-    <string name="volume">Volume</string>
-    <!-- Anti-aliasing (config.ini msaa / ssaa; Dolphin's Anti-Aliasing) -->
-    <string name="anti_aliasing">Anti-aliasing</string>
-    <string name="ssaa">Supersampling (SSAA)</string>
-    <string name="ssaa_about">With anti-aliasing on, textures are smoothed too. Much slower; applies when a game starts.</string>
-    <!-- Per-pixel lighting (config.ini per_pixel_lighting; Dolphin's Per-Pixel Lighting) -->
-    <string name="per_pixel_lighting">Per-pixel lighting</string>
-    <string name="per_pixel_lighting_about">Smoother lights and shine on 3D models. Slower on the GPU; applies when a game starts.</string>
     <!-- Post-processing and colour correction (config.ini post_processing_shader, correct_color_space ...;
          Dolphin's Post-Processing Effect and Color Correction) -->
-    <string name="post_processing">Post-processing effect</string>
     <string name="correct_color_space">Correct color space</string>
     <string name="correct_color_space_about">The game\'s colours converted from the TV standard it was made for to your screen\'s</string>
     <string name="game_color_space">Game color space</string>
@@ -144,20 +95,10 @@ Install one from your own disc image (ISO, RVZ, WBFS, GCZ, CISO, NFS…) with th
     <string name="sdr_gamma_srgb">sRGB display gamma</string>
     <string name="sdr_gamma_srgb_about">Your screen uses sRGB\'s gamma (most do). Off: the custom display gamma below</string>
     <string name="sdr_custom_gamma">Custom display gamma</string>
-    <!-- Widescreen hack (config.ini widescreen_hack; Dolphin's Widescreen Hack) -->
-    <string name="widescreen_hack">Widescreen hack</string>
-    <string name="widescreen_hack_about">With a 16:9 or stretched picture, a 4:3 game\'s 3D shows more at the sides instead of stretching</string>
     <!-- Auto / On / Off choices (config.ini arbitrary_mipmap_detection, scaled_efb_copies) -->
-    <string name="auto_dolphin">Auto (as Dolphin runs the game)</string>
     <string name="on">On</string>
     <string name="off">Off</string>
-    <!-- Arbitrary mipmap detection (Dolphin's) -->
-    <string name="arbitrary_mipmaps">Arbitrary mipmap detection</string>
     <!-- Scaled EFB copies (Dolphin's Scaled EFB Copy) -->
-    <string name="scaled_efb_copies">Scaled EFB copies</string>
-    <string name="scaled_efb_copies_off">Off (the console\'s resolution)</string>
-    <string name="language">Language</string>
-    <string name="rumble">Rumble</string>
     <string name="body_input">Kinect input (Kinect games)</string>
     <string name="body_input_controller">Controller (no camera)</string>
     <string name="body_input_webcam">Camera (the phone\'s front camera finds your body)</string>
@@ -175,15 +116,6 @@ Install one from your own disc image (ISO, RVZ, WBFS, GCZ, CISO, NFS…) with th
     <string name="version_custom_about">Your own choice of options. Pick a version to start from it.</string>
     <string name="options">Options</string>
     <string name="options_unavailable">Game options aren\'t available yet</string>
-    <string-array name="languages">
-        <item>English</item>
-        <item>German</item>
-        <item>French</item>
-        <item>Spanish</item>
-        <item>Italian</item>
-        <item>Dutch</item>
-        <item>Japanese</item>
-    </string-array>
     <string name="save">Save</string>
     <string name="enter_key">Enter the key…</string>
     <string name="key_hint">%1$s (32 hex digits)</string>
@@ -228,10 +160,6 @@ Install one from your own disc image (ISO, RVZ, WBFS, GCZ, CISO, NFS…) with th
     <string name="update_failed">The update couldn\'t be downloaded: %1$s</string>
     <string name="update_allow">To install the update, allow RecompArch to install apps (Android asks this once for apps not from the Play Store), then come back.</string>
     <string name="update_open_settings">Open settings</string>
-    <string name="check_updates">Look for updates at start</string>
-    <string name="check_updates_about">Checks GitHub for a newer RecompArch and offers it</string>
-    <string name="fully_native">Fully native (experimental)</string>
-    <string name="fully_native_about">The game\'s code runs only recompiled, never in the interpreter; code a build left out stops the game and goes into the next build. Rebuild the game after changing it</string>
 
     <!-- the game menu -->
     <string name="pause">Pause</string>
@@ -301,13 +229,9 @@ Install one from your own disc image (ISO, RVZ, WBFS, GCZ, CISO, NFS…) with th
     <string name="profile_name">Profile name</string>
     <string name="profile_none">No profiles saved yet.</string>
     <string name="controllers_about">Mappings for GameCube controllers, Wii Remotes and hotkeys, and motion controls</string>
-    <string name="remote_speaker">Wii Remote speaker</string>
-    <string name="remote_speaker_about">Play the sounds a Wii game sends to the remote\'s own speaker</string>
     <string name="profile_port_mapping">The port\'s own mapping</string>
     <string name="gc_profile_n">GameCube controller %1$d profile</string>
     <string name="wii_profile_n">Wii Remote %1$d profile</string>
-    <string name="dsu">DSU motion (cemuhook)</string>
-    <string name="dsu_about">Read motion from DSU servers (phone apps, PC tools): their controllers appear as \"DSU 1\"… in Controllers</string>
     <string name="dsu_servers">DSU servers (host:port, ; between)</string>
 
     <!-- mods and cheats -->
@@ -424,23 +348,10 @@ Install one from your own disc image (ISO, RVZ, WBFS, GCZ, CISO, NFS…) with th
     <string name="build_all_game">%1$s (%2$s of %3$s)</string>
     <string name="build_all_done">Build all games is done</string>
 
-    <!-- shader compilation (ubershaders) -->
-    <string name="shader_mode">Shader compilation</string>
-    <string name="shader_specialized">Specialized (a short hitch for each new effect)</string>
-    <string name="shader_skip">Skip drawing (an object may show up late)</string>
-    <string name="shader_hybrid">Hybrid ubershaders (default: no hitches)</string>
-    <string name="shader_uber">Exclusive ubershaders (no compiling, slower)</string>
-
     <!-- the frame rate counter over the game (Show frame rate) -->
     <string name="fps_counter">FPS: %1$d</string>
 
-    <!-- EFB copies to RAM (config.ini efb_copies) -->
-    <string name="efb_copies">EFB copies to RAM</string>
-    <string name="efb_copies_auto">Auto (as Dolphin runs the game)</string>
-    <string name="efb_copies_ram">Always (for an effect that looks wrong; slower)</string>
-    <string name="efb_copies_gpu">Never (GPU only, fastest; some effects can break)</string>
     <!-- Wii USB devices (Settings > System, the game menu's Skylanders Portal / Infinity Base) -->
-    <string name="cat_usb">Wii USB devices</string>
     <string name="skylanders_portal">Skylanders Portal</string>
     <string name="infinity_base">Infinity Base</string>
     <string name="emulate_skylander_portal">Emulate the Skylanders portal</string>
@@ -509,7 +420,6 @@ Install one from your own disc image (ISO, RVZ, WBFS, GCZ, CISO, NFS…) with th
     <string name="use_console_short">Use %1$s\'s</string>
     <string name="reset_page">Put back everything set here</string>
     <string name="settings_put_back_note">A setting changed here says so; touch and hold it (or hold A) to put it back.</string>
-    <string name="rumble_strength">Rumble strength</string>
     <string name="build_all_of">Build all: %1$s</string>
     <string name="said_status">Status: %1$s</string>
     <string name="said_compat">Compatibility: %1$s</string>
@@ -536,4 +446,24 @@ Install one from your own disc image (ISO, RVZ, WBFS, GCZ, CISO, NFS…) with th
     <string name="open_page">open the project\'s page</string>
     <string name="about_title">RecompArch %1$s</string>
     <string name="about_text">Turns console games into programs for this device. No keys and no game data are included: the games come from your own discs.</string>
+    <!-- the settings screens (the rows' names, help and choices come from the core: runtime/settings_table.cpp) -->
+    <string name="search_settings">Search the settings</string>
+    <string name="search_results">Found</string>
+    <string name="search_nothing">No setting here matches \"%1$s\".</string>
+    <string name="on_consoles_page">On %1$s\'s page</string>
+    <string name="shared_about">Internal resolution, aspect ratio and the like, once for all consoles that can do it</string>
+    <string name="shared_note">What every console does unless its own page or a game\'s settings say something else.</string>
+    <string name="different">Different: %1$s</string>
+    <string name="row_of">%1$s: %2$s</string>
+    <string name="only_on">Only on %1$s</string>
+    <string name="only_on_some">Only on some consoles</string>
+    <string name="advanced">Advanced</string>
+    <string name="general_here">General settings</string>
+    <string name="general_here_about">Changes one of them for this page only</string>
+    <string name="fold_open">Show</string>
+    <string name="fold_close">Hide</string>
+    <plurals name="n_set_here">
+        <item quantity="one">%1$d is set here</item>
+        <item quantity="other">%1$d are set here</item>
+    </plurals>
 </resources>

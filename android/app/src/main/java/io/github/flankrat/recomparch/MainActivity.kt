@@ -499,7 +499,7 @@ class MainActivity : AppCompatActivity() {
             "${it.gameId}\t${it.title.ifEmpty { it.name }}\t${s.standing.console}\t${it.uri}\t0\t${if (s.unplayable) 1 else 0}"
         }
         HubData.found = NativeLibrary.foundGames(arrayOf(Library.documentsIn(folder)), found.discs.map { "${it.uri}\t${it.gameId}" }.toTypedArray(),
-            found.unknown.map { "$it" }.toTypedArray(), found.crashed.map { "$it" }.toTypedArray(), games.toTypedArray())
+            found.unknown.map { "$it" }.toTypedArray(), found.crashed.map { "$it" }.toTypedArray(), found.locked.map { "$it" }.toTypedArray(), games.toTypedArray())
             .mapNotNull { FoundRow.parse(it) }
         if (HubData.found.isEmpty()) message(getString(R.string.games_found), getString(R.string.games_found_none))
         else showFound.launch(Unit)

@@ -88,11 +88,13 @@ object NativeLibrary {
     @JvmStatic external fun consoleListFrom(): Int
     /** The endings of the files the installer takes ("iso"). */
     @JvmStatic external fun gameFileEndings(): Array<String>
-    /** The settings rows of a console's own family (none for GameCube and Wii). */
-    @JvmStatic external fun familyRows(console: String): Array<String>
+    /** The program's table of settings (SettingRow.parse). */
+    @JvmStatic external fun settingsRows(): Array<String>
+    /** Where a console's own settings differ in the rows several consoles share: "<console's id>\t<section/key>\t<value>". */
+    @JvmStatic external fun sharedDifferences(): Array<String>
     /** What is in folders the player added: images "<address>\t<game ID>", games "<ID>\t<title>\t<console>\t<address>\t<1 installed>\t<1 no recipe>". */
     @JvmStatic external fun foundGames(folders: Array<String>, images: Array<String>, unknown: Array<String>, crashed: Array<String>,
-                                       games: Array<String>): Array<String>
+                                       locked: Array<String>, games: Array<String>): Array<String>
     /** CREDITS.md's entries (its text as UTF-8). */
     @JvmStatic external fun credits(markdown: ByteArray): Array<String>
     /** What a list says about a game file that isn't installed (FileStanding.parse). */

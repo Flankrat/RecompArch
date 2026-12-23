@@ -100,19 +100,6 @@ data class CreditRow(val section: String, val name: String, val url: String, val
     }
 }
 
-/** One settings row of a console's own family (NativeLibrary.familyRows). */
-data class FamilyRow(val key: String, val label: String, val help: String, val page: String, val kind: String,
-                     val min: Double, val max: Double, val live: Boolean, val choices: List<Pair<String, String>>) {
-    companion object {
-        fun parse(row: String): FamilyRow? {
-            val f = row.split('\t')
-            if (f.size < 5 || '/' !in f[0]) return null
-            val choices = f.at(8).split('\u001F').filter { it.isNotEmpty() }.map { it.substringBefore('=') to it.substringAfter('=') }
-            return FamilyRow(f[0], f[1], f[2], f[3], f[4], f.at(5).toDoubleOrNull() ?: 0.0, f.at(6).toDoubleOrNull() ?: 0.0, f.at(7) == "1", choices)
-        }
-    }
-}
-
 /** Choosing one console's games, as the desktop's console list does. */
 object ConsoleChoice {
     /** The consoles that have games, by name, with how many. */
@@ -128,72 +115,6 @@ object ConsoleChoice {
     fun next(chosen: String, counts: Map<String, Int>, step: Int): String {
         val all = listOf("") + counts.keys
         return all[(all.indexOf(chosen).coerceAtLeast(0) + step).mod(all.size)]
-    }
-}
-
-/**
- * Which settings row is on which page: the global page has what every console shares, a console's page
- * and a game's settings also what is that console's own (the desktop's Options > Configuration and
- * Options > Consoles, ui/settings_ui.cpp). Keys are config.ini's, "section/key". The consoles' families
- * bring their own rows (FamilyRow), which aren't here.
- */
-object SettingsRows {
-    enum class Page { GLOBAL, CONSOLE, GAME }
-
-    private const val GC = "gc"
-    private const val WII = "wii"
-    private val both = setOf(GC, WII)
-    private val mics = listOf("wii_speak") + (1..4).map { "logitech_mic$it" }
-
-    /** On every page. */
-    val shared = setOf("video/vsync", "video/show_fps", "video/show_graphics_stats", "system/volume",
-        "input/rumble", "input/rumble_strength")
-
-    /** Only among the global settings: they are the program's, not a game's. */
-    val globalOnly = setOf("system/check_updates")
-
-    /** Motion servers: among the global settings (they belong to the controllers), and in a GameCube or
-     *  Wii game's own, where earlier versions had them too. */
-    val motionServers = setOf("input/dsu_enabled", "input/dsu_servers")
-
-    /** Only in a game's settings. */
-    val gameOnly = mapOf("input/body_input" to setOf("x360"), "input/camera_mirror" to setOf("x360"))
-
-    /** On the pages of these consoles, and in their games' settings. */
-    val consoles: Map<String, Set<String>> = buildMap {
-        for (k in listOf("internal_scale", "frame_rate", "aspect_ratio", "widescreen", "widescreen_hack", "anisotropy", "texture_filtering",
-            "disable_fog", "msaa", "ssaa", "per_pixel_lighting", "arbitrary_mipmap_detection", "scaled_efb_copies", "gpu_thread",
-            "shader_mode", "efb_copies", "post_processing_shader", "stereo_mode", "stereo_depth", "stereo_convergence", "stereo_swap_eyes",
-            "correct_color_space", "game_color_space", "correct_gamma", "game_gamma", "sdr_display_gamma_srgb", "sdr_display_custom_gamma",
-            "texture_pack", "graphics_mods")) put("video/$k", both)
-        put("video/xbox_scale", setOf("x360"))
-        for (k in listOf("language", "emulation_speed", "fully_native", "dump_textures")) put("system/$k", both)
-        for (k in listOf("gc_slot_a", "gc_slot_b")) put("system/$k", setOf(GC))
-        put("system/emulate_skylander_portal", setOf(WII))
-        put("system/emulate_infinity_base", setOf(WII))
-        for (m in mics) for (k in listOf("emulate_$m", "${m}_muted", "${m}_volume")) put("system/$k", setOf(WII))
-        put("input/remote_speaker", setOf(WII))
-        for (i in 1..4) {
-            // (some Wii games are played with a GameCube controller; GameCube games have no Wii Remotes)
-            put("input/controller$i", both)
-            put("input/gcpad_profile$i", both)
-            put("input/wiimote$i", setOf(WII))
-            put("input/wiimote_profile$i", setOf(WII))
-            put("gba/rom$i", setOf(GC))
-        }
-        put("gba/bios", setOf(GC))
-        // (the 12 button bindings: runtime/config.cpp kBindActions)
-        for (k in listOf("jump", "slash", "wii_b", "shake_nunchuk", "guard", "nunchuk_c", "plus", "minus", "button_1", "button_2", "thrust",
-            "pull_back")) put("input/$k", both)
-    }
-
-    /** Whether the row is on that page; console: the page's or the game's ("" when it isn't known: everything is shown). */
-    fun on(key: String, page: Page, console: String): Boolean = when (key) {
-        in shared -> true
-        in globalOnly -> page == Page.GLOBAL
-        in motionServers -> page == Page.GLOBAL || page == Page.GAME && (console.isEmpty() || console in both)
-        in gameOnly -> page == Page.GAME && (console.isEmpty() || console in gameOnly.getValue(key))
-        else -> page != Page.GLOBAL && (console.isEmpty() || console in (consoles[key] ?: both))
     }
 }
 

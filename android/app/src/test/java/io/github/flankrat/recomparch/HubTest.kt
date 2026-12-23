@@ -7,10 +7,9 @@ import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
-import java.io.File
 
-/** The plain parts of the app's screens (Hub.kt): the core's rows, the choice of a console, and which
- *  setting is on which page. All games are made up. */
+/** The plain parts of the app's screens (Hub.kt): the core's rows, and the choice of a console. All
+ *  games are made up. */
 class HubTest {
     private fun row(vararg f: Any) = f.joinToString("\t")
 
@@ -45,16 +44,6 @@ class HubTest {
         assertEquals("", FoundRow.parse(row("unknown", "Not recognized", "Why.", "content://x/3"))!!.title)
     }
 
-    @Test fun familyRows() {
-        val r = FamilyRow.parse(row("x360/anisotropy", "Anisotropic filtering", "Help.", "graphics", "choice", 0, 0, 1, "-1=As the game asks\u001F0=Off"))!!
-        assertEquals(listOf("-1" to "As the game asks", "0" to "Off"), r.choices)
-        assertTrue(r.live)
-        val i = FamilyRow.parse(row("xbox/raster_threads", "Renderer threads", "Help.", "graphics", "int", 0, 64, 0, ""))!!
-        assertEquals(64.0, i.max, 0.0)
-        assertTrue(i.choices.isEmpty())
-        assertNull(FamilyRow.parse(row("nokey", "a", "b", "c", "bool")))
-    }
-
     @Test fun choosingAConsole() {
         val c = ConsoleChoice.counts(listOf("Wii", "GameCube", "Wii", "", "Xbox"))
         assertEquals(listOf("GameCube", "Wii", "Xbox"), c.keys.toList())
@@ -70,45 +59,6 @@ class HubTest {
         assertEquals("", ConsoleChoice.next("Xbox", c, 1))
         assertEquals("Xbox", ConsoleChoice.next("", c, -1))
         assertEquals("GameCube", ConsoleChoice.next("gone", c, 1))
-    }
-
-    @Test fun settingsPages() {
-        val global = SettingsRows.Page.GLOBAL
-        val page = SettingsRows.Page.CONSOLE
-        val game = SettingsRows.Page.GAME
-        fun on(key: String, p: SettingsRows.Page, console: String = "") = SettingsRows.on(key, p, console)
-        // what all share is everywhere, a console's own only on its page and in its games
-        for (c in listOf("gc", "wii", "x360", "xbox")) assertTrue(on("video/vsync", global) && on("video/vsync", page, c) && on("video/vsync", game, c))
-        assertFalse(on("video/internal_scale", global))
-        assertTrue(on("video/internal_scale", page, "gc") && on("video/internal_scale", game, "wii"))
-        assertFalse(on("video/internal_scale", page, "x360") || on("video/xbox_scale", page, "gc"))
-        assertTrue(on("video/xbox_scale", page, "x360"))
-        assertTrue(on("system/gc_slot_a", page, "gc") && !on("system/gc_slot_a", page, "wii"))
-        assertTrue(on("system/emulate_wii_speak", page, "wii") && !on("system/emulate_wii_speak", game, "gc"))
-        assertTrue(on("input/wiimote1", page, "wii") && !on("input/wiimote1", page, "gc"))
-        assertTrue(on("system/check_updates", global) && !on("system/check_updates", page, "wii") && !on("system/check_updates", game, "wii"))
-        assertTrue(on("input/dsu_enabled", global) && !on("input/dsu_enabled", page, "wii") && on("input/dsu_enabled", game, "wii"))
-        // the camera is only ever offered in one game's own settings
-        assertTrue(on("input/body_input", game, "x360"))
-        assertFalse(on("input/body_input", global) || on("input/body_input", page, "x360") || on("input/body_input", game, "wii"))
-        // a game whose console isn't known hides nothing
-        assertTrue(on("video/internal_scale", game) && on("system/gc_slot_a", game) && on("input/wiimote1", game))
-    }
-
-    /** Every row the settings screen makes is in the table, and every key in the table is one config.ini has. */
-    @Test fun settingsKeysAreReal() {
-        val repo = generateSequence(File("").absoluteFile) { it.parentFile }.first { File(it, "runtime/config.cpp").isFile }
-        val screen = File(repo, "android/app/src/main/java/io/github/flankrat/recomparch/SettingsActivity.kt").readText()
-        val table = SettingsRows.run { shared + globalOnly + motionServers + gameOnly.keys + consoles.keys }
-        val used = Regex("\"((?:video|system|input|gba)/[a-z0-9_]+)\"").findAll(screen).map { it.groupValues[1] }.toSet()
-        assertTrue("found the screen's rows", used.size > 40)
-        for (k in used) assertTrue("$k isn't in SettingsRows", k in table)
-        val config = File(repo, "runtime/config.cpp").readText()
-        val made = Regex("(controller|wiimote|gcpad_profile|wiimote_profile|rom)[1-4]|(emulate_)?logitech_mic[1-4](_muted|_volume)?")
-        for (k in table) {
-            val name = k.substringAfter('/')
-            if (!made.matches(name)) assertTrue("$k isn't a config.ini key", "\"$name\"" in config)
-        }
     }
 
     @Test fun drawnLabels() {
