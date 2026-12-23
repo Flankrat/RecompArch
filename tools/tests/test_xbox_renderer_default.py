@@ -10,7 +10,8 @@ Three kinds of check:
   (or the build has no graphics-card renderer). A second test plants known faults into a copy of the
   header one at a time and asserts the harness notices each.
 - text: the hub's row (xbox_settings.h) has the same default as the header, offers both choices,
-  and family.c makes its decision through the header (not a copy of the old "unset = software" rule).
+  and family.c makes its decision through the header (not a copy of the old "unset = software" rule)
+  and logs the start fallback as a WARN, never as "software (chosen)" (with planted faults too).
 - the settings file's move from the old default (tools/config_test: settings_version 5) is tested by
   the C++ config test with the hub's build.
 The behaviour tests need a C++ compiler (tools/tests/cxx_compiler.py) and skip without one.
@@ -73,6 +74,46 @@ FAULTS = [
 ]
 
 
+def fallback_log_faults(family):
+    """What is wrong with how family.c's choose_renderer logs its decision: a list of problems, empty when
+    software chosen is an INFO "software (chosen)" only for XBOX_RENDERER_SOFTWARE_CHOSEN, the card an INFO
+    only for XBOX_RENDERER_GPU, and everything else (the start fallback) a WARN saying the graphics card
+    can't be used here, in both builds (with and without the Vulkan renderer)."""
+    m = re.search(r'static void choose_renderer\(void\)\n\{\n(.*?)\n\}\n', family, re.S)
+    if not m:
+        return ['no choose_renderer in family.c']
+    body = m.group(1)
+    problems = []
+    # the two decisions that return early, each logged under its own value only
+    chosen = (r'if \(got == XBOX_RENDERER_SOFTWARE_CHOSEN\) \{\s*'
+              r's_host->log\(s_host, RA_LOG_INFO, "xbox", "renderer: software \(chosen\)"\);\s*return;\s*\}')
+    if not re.search(chosen, body) or body.count('(chosen)') != 1:
+        problems.append('"software (chosen)" is not logged for XBOX_RENDERER_SOFTWARE_CHOSEN alone')
+    card = (r'if \(got == XBOX_RENDERER_GPU\) \{\s*'
+            r's_host->log\(s_host, RA_LOG_INFO, "xbox", "renderer: graphics card \(Vulkan\)"\);\s*return;\s*\}')
+    if not re.search(card, body):
+        problems.append('the graphics card is not logged for XBOX_RENDERER_GPU alone')
+    # what is left after the last early return: the fallback
+    tail = body[body.rfind('return;') + len('return;'):]
+    if tail.count("renderer: software, the graphics card can't be used here: ") != 2:
+        problems.append('the fallback line is not there for both builds')
+    if not re.search(r's_host->log\(s_host, RA_LOG_WARN, "xbox", line\);\s*$', tail):
+        problems.append('the fallback is not logged as a WARN at the end')
+    if 'RA_LOG_INFO' in tail or '(chosen)' in tail:
+        problems.append('the fallback is logged as a choice')
+    return problems
+
+
+# Faults in family.c's logging of the decision, each a (what, old, new) replacement
+FALLBACK_LOG_FAULTS = [
+    ('the fallback WARN line removed', '    s_host->log(s_host, RA_LOG_WARN, "xbox", line);\n', ''),
+    ('the fallback logged as "software (chosen)"', 'if (got == XBOX_RENDERER_SOFTWARE_CHOSEN) {', 'if (got != XBOX_RENDERER_GPU) {'),
+    ('the fallback logged as INFO', 's_host->log(s_host, RA_LOG_WARN, "xbox", line);', 's_host->log(s_host, RA_LOG_INFO, "xbox", line);'),
+    ('the fallback says "chosen"', '"renderer: software, the graphics card can\'t be used here: %s"', '"renderer: software (chosen)%s"'),
+    ('the card logged for every decision but software chosen', 'if (got == XBOX_RENDERER_GPU) {', 'if (got != XBOX_RENDERER_SOFTWARE_CHOSEN) {'),
+]
+
+
 @unittest.skipIf(CXX is None, 'no C++ compiler (tools/tests/cxx_compiler.py)')
 class RendererChoiceBehaviour(unittest.TestCase):
     def test_header_decides_right(self):
@@ -116,6 +157,17 @@ class RendererChoiceText(unittest.TestCase):
                          'choose_renderer decides through xbox_renderer_pick (with and without Vulkan)')
         # the old rule (unset = software) must not come back beside it
         self.assertNotIn('!want || atoi(want) <= 0', family)
+        # the start fallback is logged as a warning, not as a choice
+        self.assertEqual(fallback_log_faults(family), [])
+
+    def test_fallback_log_faults_are_noticed(self):
+        family = read(os.path.join(HOST, 'family.c'))
+        missed = []
+        for what, old, new in FALLBACK_LOG_FAULTS:
+            self.assertEqual(family.count(old), 1, 'fault %r: %r is not in family.c once' % (what, old))
+            if not fallback_log_faults(family.replace(old, new)):
+                missed.append(what)
+        self.assertEqual(missed, [], 'planted faults the fallback log check did not notice')
 
     def test_settings_version_moves_software(self):
         config = read(os.path.join(REPO, 'runtime', 'config.cpp'))

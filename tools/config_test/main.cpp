@@ -856,8 +856,11 @@ static void UnpinnedRules(const fs::path& tmp)
         Config_Switch((game / "x.ini").string());   // (switch away and back: loads the file again)
         Config_Switch((dir / "config.ini").string());
         CHECK(Config_Family(g_config, "xbox.renderer") == "software");
-        // a game's own settings file asking for software keeps it, below it the hub's graphics card
-        std::ofstream(game / "config.ini") << "; game settings: only what differs from the global settings\n[xbox]\nrenderer = software\n";
+        // a game's own settings file asking for software keeps it, below it the hub's graphics card. (It has an
+        // old version line of its own: without one it takes the hub file's version 5 and the move's version
+        // gate alone would keep it, so the "not a game's own file" rule would go untested.)
+        std::ofstream(game / "config.ini") << "; game settings: only what differs from the global settings\n[xbox]\nrenderer = software\n"
+                                           << "[System]\nsettings_version = 4\n";
         CHECK(Config_SetFamily("xbox.renderer", "gpu"));
         CHECK(Config_Save());
         Config_UseLayered((dir / "config.ini").string(), (game / "config.ini").string());
@@ -872,6 +875,64 @@ static void UnpinnedRules(const fs::path& tmp)
         g_config = Config{};
         Config_Switch((dir / "config.ini").string());
         CHECK(Config_Family(g_config, "xbox.renderer") == "software" && g_config.settingsVersion == 5);
+    }
+    // the settings_version 5 move on its other paths: a game's own file loaded by itself, a file re-read before a
+    // save (it gave nothing at the load: ReadUnread), and a hub file read for the console pages (SettingsOfConsole)
+    {
+        fs::path dir = tmp / "XboxRendererPaths", game = dir / "g";
+        fs::create_directories(game);
+        // (write a whole file; read a whole file)
+        auto put = [](const fs::path& f, const std::string& s) { std::ofstream(f, std::ios::binary | std::ios::trunc) << s; };
+        auto text = [](const fs::path& f) { std::ifstream i(f, std::ios::binary); return std::string((std::istreambuf_iterator<char>(i)), {}); };
+        const std::string oldSoftware = "[xbox]\nrenderer = software\n[System]\nsettings_version = 4\n";
+        const std::string gameMarker = "; game settings: only what differs from the global settings\n";
+        // a game's own file with an old version line of its own, in use by itself, keeps software
+        put(game / "config.ini", gameMarker + oldSoftware);
+        Config_Switch((game / "x.ini").string());
+        g_config = Config{};
+        Config_Switch((game / "config.ini").string());
+        CHECK(Config_Family(g_config, "xbox.renderer") == "software");
+        CHECK(text(game / "config.ini").find("renderer = software") != std::string::npos);
+        // a game's own file that gave nothing at the load and holds an old software line by the save keeps it
+        put(dir / "config.ini", "[xbox]\nrenderer = gpu\n[System]\nsettings_version = 5\n");
+        put(game / "config.ini", "");
+        Config_Switch((game / "x.ini").string());
+        Config_UseLayered((dir / "config.ini").string(), (game / "config.ini").string());
+        put(game / "config.ini", gameMarker + oldSoftware);
+        g_config.volume = 41;
+        CHECK(Config_Save() && Config_Family(g_config, "xbox.renderer") == "software");
+        CHECK(text(game / "config.ini").find("renderer = software") != std::string::npos);
+        Config_Switch((game / "x.ini").string());
+        // a hub file empty at the load that holds an old software line by the save, software chosen meanwhile: it
+        // stays, the file is version 5, and it is still software when loaded again
+        put(dir / "config.ini", "");
+        g_config = Config{};
+        Config_Load((dir / "config.ini").string());
+        CHECK(Config_Family(g_config, "xbox.renderer") == "gpu");
+        put(dir / "config.ini", oldSoftware);
+        CHECK(Config_SetFamily("xbox.renderer", "software"));
+        CHECK(Config_Save() && Config_Family(g_config, "xbox.renderer") == "software");
+        CHECK(text(dir / "config.ini").find("renderer = software") != std::string::npos);
+        CHECK(text(dir / "config.ini").find("settings_version = 5") != std::string::npos);
+        Config_Switch((game / "x.ini").string());
+        Config_Switch((dir / "config.ini").string());
+        CHECK(Config_Family(g_config, "xbox.renderer") == "software");
+        // the same with only the volume changed meanwhile: the old line moves, the volume is kept
+        put(dir / "config.ini", "");
+        g_config = Config{};
+        Config_Load((dir / "config.ini").string());
+        put(dir / "config.ini", oldSoftware);
+        g_config.volume = 31;
+        CHECK(Config_Save() && Config_Family(g_config, "xbox.renderer") == "gpu" && g_config.volume == 31);
+        CHECK(text(dir / "config.ini").find("renderer = gpu") != std::string::npos);
+        // the console pages read a hub file that isn't in use: version 5 software stays, version 4 software moves
+        Config_Switch((game / "x.ini").string());
+        put(dir / "config.ini", "[xbox]\nrenderer = software\n[System]\nsettings_version = 5\n");
+        CHECK(Config_ConsolesLine((dir / "config.ini").string(), (dir / "xbox.ini").string(), "[xbox]", "renderer") == "software");
+        put(dir / "config.ini", oldSoftware);
+        CHECK(Config_ConsolesLine((dir / "config.ini").string(), (dir / "xbox.ini").string(), "[xbox]", "renderer") == "gpu");
+        // (the console page only reads: the file on disk is not moved by it)
+        CHECK(text(dir / "config.ini") == oldSoftware);
     }
     // layered settings
     {
