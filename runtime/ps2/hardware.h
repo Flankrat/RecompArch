@@ -15,7 +15,8 @@
 // Modified for RecompArch: follows PCSX2 (pcsx2/Dmac.cpp, Hw.cpp, SPR.cpp, Vif1_Dma.cpp, Gif.cpp and GS.cpp at commit af2896354507,
 // GPL-3.0+); written new. Checked against results recorded on a real PlayStation 2 (ps2autotests dma, gs).
 // The four timers (T0..T3) are the registers as the console has them, with the behaviour PCSX2 shows (pcsx2/Counters.cpp: a written one
-// clears a flag, an interrupt only when its flag rises); written new, no code taken. Gates (counting only in the picture's pause) are not done.
+// clears a flag, a flag is set only while its interrupt is on, an interrupt only when its flag rises); written new, no code taken. Gates
+// (counting only in the picture's pause) are not done.
 #pragma once
 #include "vif.h"
 

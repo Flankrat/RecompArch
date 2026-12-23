@@ -289,7 +289,8 @@ void Start(Machine& h, uint32_t n, uint32_t v)
 // --- the four timers ---
 // Mode bits: 0-1 the clock (the bus clock, half the processor's; it by 16; by 256; lines), 2-5 gates (not here: counted as left out),
 // 6 back to 0 at the compare value, 7 counting on, 8 interrupt at the compare value, 9 interrupt when it runs over, 10 and 11 the two flags
-// (a written one clears a flag). An interrupt comes only when its flag goes from 0 to 1, so a program has to clear the flag to get the next.
+// (a written one clears a flag). A flag is set only while its interrupt is on (as PCSX2 does), and the interrupt comes only when the flag
+// goes from 0 to 1, so a program has to clear the flag to get the next.
 constexpr uint32_t T_ZERO = 0x40, T_ON = 0x80, T_AT_COMP = 0x100, T_AT_OVER = 0x200, T_COMP = 0x400, T_OVER = 0x800;
 int64_t TimerTick(const Machine::Timer& t) // processor cycles per count
 {
@@ -305,7 +306,9 @@ int64_t ToCompare(const Machine::Timer& t) { const uint32_t d = (t.comp - t.coun
 void Flag(Machine& h, int n, uint32_t flag, uint32_t wanted)
 {
     Machine::Timer& t = h.timer[n];
-    if (!(t.mode & flag) && (t.mode & wanted))
+    if (!(t.mode & wanted))
+        return;
+    if (!(t.mode & flag))
         h.i_stat |= 1u << (I_TIMER0 + n);
     t.mode |= flag;
 }
