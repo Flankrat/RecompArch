@@ -537,6 +537,23 @@ the flags of INIR and its kin while they repeat (`z80_block_again` in `runtime/z
 [MAME](https://github.com/mamedev/mame)'s `z80.cpp` by Juergen Buchmueller (BSD-3-Clause; its text is in the file). Checked
 with [SingleStepTests/z80](https://github.com/SingleStepTests/z80) (MIT), which isn't part of the repository.
 
+### WDC 65816 and Sony SPC700 (in development, `tools/w65816/`, `runtime/w65816/`, `tools/spc700/`, `runtime/spc700/`)
+
+The SNES's main processor and the processor of its sound side, written for RecompArch like the two above; only
+their test programs use them yet. What the 65816 does follows WDC's data sheet. The order of the bus accesses of both was worked out
+and checked with [SingleStepTests/65816](https://github.com/SingleStepTests/65816) and
+[SingleStepTests/spc700](https://github.com/SingleStepTests/spc700) (MIT), which aren't part of the repository. What the SPC700
+does beyond its manual was found out by the SNES community. One function follows a known description step by step: the
+division (`spc700_div` in `runtime/spc700/spc700_ops.h`), as anomie described the chip's nine steps in his SPC700 notes;
+[MAME](https://github.com/mamedev/mame) uses the same steps. No console file is needed by them or part of them.
+
+SNES game files (`runtime/snes/snes_cartridge.c`, `tools/snes/cartridge.py`): how a header is recognised follows
+[bsnes](https://github.com/bsnes-emu/bsnes) by byuu and contributors (`scoreHeader` in `bsnes/heuristics/super-famicom.cpp`,
+11fa5e76, GPL-3.0-or-later) and [MAME](https://github.com/mamedev/mame) (`snes_validate_infoblock` in
+`src/devices/bus/snes/snes_slot.cpp`, a067d683, by Fabio Priuli and Cowering, BSD-3-Clause): a start below 8000 is refused, then the program's
+first instruction, the checksum pair and the map byte count. Which instructions are refused or liked comes from bsnes' lists. The code,
+the points and the look at the title are RecompArch's own.
+
 ### Sega Genesis / Mega Drive (in development, `runtime/retro_sega/`, `tools/sega_test/`)
 
 The console is **[BlastEm](https://www.retrodev.com/blastem/)** by Michael Pavone and contributors (GPL-3.0-or-later): its
