@@ -59,7 +59,7 @@ struct Place
 {
     uint32_t byte, shift, mask; // the pixel's bits in the 32-bit word there
 };
-Place PlaceOf(uint32_t base, uint32_t width, uint32_t format, uint32_t x, uint32_t y)
+Place WorkOutPlace(uint32_t base, uint32_t width, uint32_t format, uint32_t x, uint32_t y)
 {
     const Layout l = LayoutOf(format);
     const uint32_t pages = width >> (l.page_x - 6); // of a row (0: all rows of pages fall on the first one)
@@ -76,6 +76,23 @@ Place PlaceOf(uint32_t base, uint32_t width, uint32_t format, uint32_t x, uint32
     case T4HH: return {byte, 28, 0xF};
     default: return {byte, bit & 31, l.bits == 32 ? ~0u : (1u << l.bits) - 1};
     }
+}
+// Pictures are nearly always 32-bit ones, and every pixel sent or shown asks: where a page's 64 x 32 pixels lie is worked out once.
+struct Page32
+{
+    uint32_t byte[32][64];
+    Page32()
+    {
+        for (uint32_t y = 0; y < 32; y++)
+            for (uint32_t x = 0; x < 64; x++)
+                byte[y][x] = WorkOutPlace(0, 1, CT32, x, y).byte;
+    }
+} const PAGE32;
+Place PlaceOf(uint32_t base, uint32_t width, uint32_t format, uint32_t x, uint32_t y)
+{
+    if (format != CT32 && format != CT24)
+        return WorkOutPlace(base, width, format, x, y);
+    return {((base + ((y >> 5) * width + (x >> 6)) * 32) * 256 + PAGE32.byte[y & 31][x & 63]) & (MEMORY - 1), 0, format == CT32 ? ~0u : 0xFFFFFF};
 }
 uint32_t BitsSent(uint32_t format) // of a pixel in a transfer
 {
