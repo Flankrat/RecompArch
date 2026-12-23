@@ -694,6 +694,35 @@ if(WIN32 OR LINUX)
                                                     RUNTIME_OUTPUT_DIRECTORY_RELWITHDEBINFO ${RECOMP_OUT_DIR}
                                                     RUNTIME_OUTPUT_DIRECTORY_RELEASE ${RECOMP_OUT_DIR})
 
+    # recomparch_v810_test: the Virtual Boy's processor (tools/v810, runtime/v810): arithmetic,
+    # exceptions, and recompiled code against the interpreter on programs made here
+    # (tools/v810_test). Both are written out by Python at build time.
+    find_package(Python3 3.10 COMPONENTS Interpreter)
+    if(Python3_FOUND)
+        set(V810_GEN ${CMAKE_BINARY_DIR}/v810)
+        file(MAKE_DIRECTORY ${V810_GEN})
+        set(V810_TOOLS ${CMAKE_SOURCE_DIR}/tools/v810/isa.py ${CMAKE_SOURCE_DIR}/tools/v810/semantics.py)
+        add_custom_command(OUTPUT ${V810_GEN}/v810_interp.inc
+            COMMAND ${Python3_EXECUTABLE} ${CMAKE_SOURCE_DIR}/tools/v810/gen_interp.py ${V810_GEN}/v810_interp.inc
+            DEPENDS ${V810_TOOLS} ${CMAKE_SOURCE_DIR}/tools/v810/gen_interp.py VERBATIM)
+        add_custom_command(OUTPUT ${V810_GEN}/v810_programs.inc
+            COMMAND ${Python3_EXECUTABLE} ${CMAKE_SOURCE_DIR}/tools/v810_test/make_tests.py ${V810_GEN}/v810_programs.inc
+            DEPENDS ${V810_TOOLS} ${CMAKE_SOURCE_DIR}/tools/v810/emit_blocks.py ${CMAKE_SOURCE_DIR}/tools/v810/flow.py
+                    ${CMAKE_SOURCE_DIR}/tools/v810_test/make_tests.py VERBATIM)
+        add_executable(recomparch_v810_test tools/v810_test/main.cpp ${V810_GEN}/v810_interp.inc
+                       ${V810_GEN}/v810_programs.inc)
+        target_include_directories(recomparch_v810_test PRIVATE runtime tools/v810_test ${V810_GEN})
+        if(MSVC_FRONTEND)
+            target_compile_options(recomparch_v810_test PRIVATE /EHsc /utf-8 /std:c++latest)
+            target_compile_definitions(recomparch_v810_test PRIVATE _CRT_SECURE_NO_WARNINGS)
+        else()
+            target_link_options(recomparch_v810_test PRIVATE -static-libstdc++ -static-libgcc)
+        endif()
+        set_target_properties(recomparch_v810_test PROPERTIES RUNTIME_OUTPUT_DIRECTORY ${RECOMP_OUT_DIR}
+                                                     RUNTIME_OUTPUT_DIRECTORY_RELWITHDEBINFO ${RECOMP_OUT_DIR}
+                                                     RUNTIME_OUTPUT_DIRECTORY_RELEASE ${RECOMP_OUT_DIR})
+    endif()
+
     # recomparch_m68k_test: the 68000 of the Genesis and the Saturn's sound side (tools/m68k, runtime/m68k):
     # arithmetic, and recompiled code against the interpreter, access by access, on programs made
     # here (tools/m68k_test). Both are written out by Python at build time.
@@ -1502,6 +1531,10 @@ endif()
 # those files only
 file(GLOB_RECURSE DSP_LLE_SOURCES CONFIGURE_DEPENDS runtime/audio/dsp_lle/*.cpp)
 set_source_files_properties(${DSP_LLE_SOURCES} PROPERTIES INCLUDE_DIRECTORIES ${CMAKE_SOURCE_DIR}/runtime/audio/dsp_lle)
+# (the recompiled boot ROM is built as a game library's programs are: against aot/dll_shim's own
+# versions of a few of those headers, which come first)
+set_source_files_properties(${CMAKE_SOURCE_DIR}/runtime/audio/dsp_lle/aot/dsp_rom_aot.cpp PROPERTIES INCLUDE_DIRECTORIES
+    "${CMAKE_SOURCE_DIR}/runtime/audio/dsp_lle/aot/dll_shim;${CMAKE_SOURCE_DIR}/runtime/audio/dsp_lle")
 # The AX HLE (Dolphin's, runtime/audio/ax*.cpp) uses the DSP core's sample accelerator
 # (Core/DSP/DSPAccelerator.h), whose includes are rooted there too
 set_source_files_properties(${CMAKE_SOURCE_DIR}/runtime/audio/ax.cpp ${CMAKE_SOURCE_DIR}/runtime/audio/ax_gc.cpp
