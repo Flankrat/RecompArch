@@ -443,7 +443,11 @@ if(WIN32 OR LINUX)
 
     # recomparch_config_test: checks that config.ini paths keep the program folder portable
     # (relative inside the folder, tools/config_test)
+    # (on Windows with the program's manifest: UTF-8 as its code page, which the paths go through)
     add_executable(recomparch_config_test tools/config_test/main.cpp runtime/config.cpp runtime/family/family_settings.cpp)
+    if(WIN32)
+        target_sources(recomparch_config_test PRIVATE data/windows/recomparch.manifest)
+    endif()
     target_include_directories(recomparch_config_test PRIVATE runtime)
     if(MSVC_FRONTEND)
         target_compile_options(recomparch_config_test PRIVATE /EHsc /utf-8 /std:c++latest)
@@ -671,6 +675,35 @@ if(WIN32 OR LINUX)
                                                     RUNTIME_OUTPUT_DIRECTORY_RELWITHDEBINFO ${RECOMP_OUT_DIR}
                                                     RUNTIME_OUTPUT_DIRECTORY_RELEASE ${RECOMP_OUT_DIR})
 
+    # recomparch_v810_test: the Virtual Boy's processor (tools/v810, runtime/v810): arithmetic,
+    # exceptions, and recompiled code against the interpreter on programs made here
+    # (tools/v810_test). Both are written out by Python at build time.
+    find_package(Python3 3.10 COMPONENTS Interpreter)
+    if(Python3_FOUND)
+        set(V810_GEN ${CMAKE_BINARY_DIR}/v810)
+        file(MAKE_DIRECTORY ${V810_GEN})
+        set(V810_TOOLS ${CMAKE_SOURCE_DIR}/tools/v810/isa.py ${CMAKE_SOURCE_DIR}/tools/v810/semantics.py)
+        add_custom_command(OUTPUT ${V810_GEN}/v810_interp.inc
+            COMMAND ${Python3_EXECUTABLE} ${CMAKE_SOURCE_DIR}/tools/v810/gen_interp.py ${V810_GEN}/v810_interp.inc
+            DEPENDS ${V810_TOOLS} ${CMAKE_SOURCE_DIR}/tools/v810/gen_interp.py VERBATIM)
+        add_custom_command(OUTPUT ${V810_GEN}/v810_programs.inc
+            COMMAND ${Python3_EXECUTABLE} ${CMAKE_SOURCE_DIR}/tools/v810_test/make_tests.py ${V810_GEN}/v810_programs.inc
+            DEPENDS ${V810_TOOLS} ${CMAKE_SOURCE_DIR}/tools/v810/emit_blocks.py ${CMAKE_SOURCE_DIR}/tools/v810/flow.py
+                    ${CMAKE_SOURCE_DIR}/tools/v810_test/make_tests.py VERBATIM)
+        add_executable(recomparch_v810_test tools/v810_test/main.cpp ${V810_GEN}/v810_interp.inc
+                       ${V810_GEN}/v810_programs.inc)
+        target_include_directories(recomparch_v810_test PRIVATE runtime tools/v810_test ${V810_GEN})
+        if(MSVC_FRONTEND)
+            target_compile_options(recomparch_v810_test PRIVATE /EHsc /utf-8 /std:c++latest)
+            target_compile_definitions(recomparch_v810_test PRIVATE _CRT_SECURE_NO_WARNINGS)
+        else()
+            target_link_options(recomparch_v810_test PRIVATE -static-libstdc++ -static-libgcc)
+        endif()
+        set_target_properties(recomparch_v810_test PROPERTIES RUNTIME_OUTPUT_DIRECTORY ${RECOMP_OUT_DIR}
+                                                     RUNTIME_OUTPUT_DIRECTORY_RELWITHDEBINFO ${RECOMP_OUT_DIR}
+                                                     RUNTIME_OUTPUT_DIRECTORY_RELEASE ${RECOMP_OUT_DIR})
+    endif()
+
     # recomparch_m68k_test: the 68000 of the Genesis and the Saturn's sound side (tools/m68k, runtime/m68k):
     # arithmetic, and recompiled code against the interpreter, access by access, on programs made
     # here (tools/m68k_test). Both are written out by Python at build time.
@@ -775,6 +808,20 @@ if(WIN32 OR LINUX)
         target_link_options(recomparch_family_test PRIVATE -static-libstdc++ -static-libgcc)
     endif()
     set_target_properties(recomparch_family_test PROPERTIES RUNTIME_OUTPUT_DIRECTORY ${RECOMP_OUT_DIR}
+                                                   RUNTIME_OUTPUT_DIRECTORY_RELWITHDEBINFO ${RECOMP_OUT_DIR}
+                                                   RUNTIME_OUTPUT_DIRECTORY_RELEASE ${RECOMP_OUT_DIR})
+
+    # recomparch_save_backup_test: the save backups (runtime/save_backup.cpp) on made-up saves: when one
+    # is made, what is in it, the newest five, failed and cut-short copies (tools/save_backup_test)
+    add_executable(recomparch_save_backup_test tools/save_backup_test/main.cpp runtime/save_backup.cpp)
+    target_include_directories(recomparch_save_backup_test PRIVATE runtime)
+    if(MSVC_FRONTEND)
+        target_compile_options(recomparch_save_backup_test PRIVATE /EHsc /utf-8 /std:c++latest)
+        target_compile_definitions(recomparch_save_backup_test PRIVATE NOMINMAX WIN32_LEAN_AND_MEAN _CRT_SECURE_NO_WARNINGS)
+    else()
+        target_link_options(recomparch_save_backup_test PRIVATE -static-libstdc++ -static-libgcc)
+    endif()
+    set_target_properties(recomparch_save_backup_test PROPERTIES RUNTIME_OUTPUT_DIRECTORY ${RECOMP_OUT_DIR}
                                                    RUNTIME_OUTPUT_DIRECTORY_RELWITHDEBINFO ${RECOMP_OUT_DIR}
                                                    RUNTIME_OUTPUT_DIRECTORY_RELEASE ${RECOMP_OUT_DIR})
 
@@ -887,12 +934,17 @@ if(WIN32 OR LINUX)
                               runtime/ui/game_art.cpp runtime/gx/texture_decode.cpp runtime/gx/graphics_mods.cpp
                               runtime/save_import.cpp runtime/hw/gci_folder.cpp runtime/mods/code_mods.cpp
                               runtime/mods/patch_apply.cpp runtime/ios/disc.cpp ${RECOMP_PLATFORM_DIR}/sha1.cpp)
-    add_executable(recomparch_damaged_test tools/damaged_test/main.cpp ${RECOMP_READER_SOURCES})
+    add_executable(recomparch_damaged_test tools/damaged_test/main.cpp runtime/ui/library.cpp ${RECOMP_READER_SOURCES})
     add_executable(recomparch_fuzz tools/fuzz/fuzz.cpp tools/fuzz/archive.cpp ${RECOMP_READER_SOURCES}
                                    runtime/gx/hires.cpp runtime/mods/mods.cpp runtime/mods/mod_install.cpp
                                    runtime/mods/gamebanana.cpp runtime/mods/file_map.cpp runtime/gecko/gecko_engine.cpp
                                    runtime/gecko/gecko_list.cpp runtime/steam_shortcuts.cpp
                                    runtime/config.cpp runtime/family/family_settings.cpp)
+    if(WIN32)
+        # (the fuzz program with RecompArch's manifest, UTF-8 as the code page, as the readers run in
+        # the program; the damaged_test without, as on Windows before 1903)
+        target_sources(recomparch_fuzz PRIVATE data/windows/recomparch.manifest)
+    endif()
     # (Linux: with the sanitizers when the compiler has them, so a read past a buffer is seen)
     if(NOT WIN32)
         include(CMakePushCheckState)
@@ -1112,6 +1164,33 @@ if(WIN32 OR LINUX)
     target_sources(imgui PRIVATE ${RECOMP_IMGUI_PLATFORM_BACKEND_SOURCE})
 endif()
 
+# recomparch_compositor_test: made-up frames through the compositor the Xbox and Xbox 360 games' pictures
+# take (runtime/family/compositor*.cpp), with the overlay: screenshots and notices (tools/compositor_test)
+if(WIN32 OR LINUX)
+    if(WIN32)
+        set(RECOMP_COMPOSITOR_SOURCE runtime/family/compositor.cpp)
+    else()
+        set(RECOMP_COMPOSITOR_SOURCE runtime/family/compositor_vulkan.cpp)
+    endif()
+    add_executable(recomparch_compositor_test tools/compositor_test/main.cpp ${RECOMP_COMPOSITOR_SOURCE}
+                                              runtime/family/frame_shot.cpp runtime/ui/overlay.cpp)
+    target_include_directories(recomparch_compositor_test PRIVATE runtime)
+    target_compile_definitions(recomparch_compositor_test PRIVATE RECOMP_HAS_OVERLAY)
+    target_link_libraries(recomparch_compositor_test PRIVATE imgui)
+    if(MSVC_FRONTEND)
+        target_compile_options(recomparch_compositor_test PRIVATE /EHsc /utf-8 /std:c++latest)
+        target_compile_definitions(recomparch_compositor_test PRIVATE NOMINMAX WIN32_LEAN_AND_MEAN _CRT_SECURE_NO_WARNINGS)
+        target_link_libraries(recomparch_compositor_test PRIVATE d3d11 dxgi d3dcompiler dxguid)
+    else()
+        target_compile_options(recomparch_compositor_test PRIVATE -include ${CMAKE_SOURCE_DIR}/runtime/platform/compat.h)
+        target_link_options(recomparch_compositor_test PRIVATE -static-libstdc++ -static-libgcc)
+        target_link_libraries(recomparch_compositor_test PRIVATE pthread dl)
+    endif()
+    set_target_properties(recomparch_compositor_test PROPERTIES RUNTIME_OUTPUT_DIRECTORY ${RECOMP_OUT_DIR}
+                                                       RUNTIME_OUTPUT_DIRECTORY_RELWITHDEBINFO ${RECOMP_OUT_DIR}
+                                                       RUNTIME_OUTPUT_DIRECTORY_RELEASE ${RECOMP_OUT_DIR})
+endif()
+
 # recomparch_mods_ui_test: checks the Mods tab (runtime/ui/mods_ui.cpp, compiled into the test)
 # against its behaviour spec, with stand-ins for everything it calls outside itself and the real
 # Dear ImGui core (no backend) built with ImGui's test-engine hooks so the test can find and click
@@ -1179,8 +1258,8 @@ if(WIN32)
                                                   RUNTIME_OUTPUT_DIRECTORY_RELEASE ${RECOMP_OUT_DIR})
 endif()
 
-# recomparch_minidump_test: the player's folder and name taken out of a minidump (runtime/minidump_private.cpp),
-# on made-up ones and, on Windows, a real one of a copy of itself in a made-up user folder
+# recomparch_minidump_test: the player's folder and name taken out of a minidump and of a report's texts
+# (runtime/minidump_private.cpp), on made-up ones and, on Windows, a real one of a copy of itself in a made-up user folder
 if(WIN32 OR LINUX)
     add_executable(recomparch_minidump_test tools/minidump_test/main.cpp runtime/minidump_private.cpp)
     target_include_directories(recomparch_minidump_test PRIVATE runtime)
@@ -1328,6 +1407,25 @@ if(WIN32 OR LINUX OR ANDROID)
     endif()
 endif()
 
+# recomparch_report_test: what is really sent when a player sends a report (runtime/report_send.cpp), caught
+# on this computer and searched for names. The program's own address isn't compiled in: nothing goes to Sentry
+if(WIN32 OR LINUX)
+    add_executable(recomparch_report_test tools/report_test/main.cpp runtime/report_send.cpp runtime/minidump_private.cpp)
+    target_include_directories(recomparch_report_test PRIVATE runtime ${CMAKE_BINARY_DIR}/game)
+    target_compile_definitions(recomparch_report_test PRIVATE RECOMP_SENTRY_DSN="")
+    target_link_libraries(recomparch_report_test PRIVATE sentry::sentry)
+    if(MSVC_FRONTEND)
+        target_compile_options(recomparch_report_test PRIVATE /EHsc /utf-8 /std:c++latest)
+        target_compile_definitions(recomparch_report_test PRIVATE NOMINMAX WIN32_LEAN_AND_MEAN _CRT_SECURE_NO_WARNINGS)
+        target_link_libraries(recomparch_report_test PRIVATE user32 ws2_32)
+    else()
+        target_link_options(recomparch_report_test PRIVATE -static-libstdc++ -static-libgcc)
+    endif()
+    set_target_properties(recomparch_report_test PROPERTIES RUNTIME_OUTPUT_DIRECTORY ${RECOMP_OUT_DIR}
+                                                   RUNTIME_OUTPUT_DIRECTORY_RELWITHDEBINFO ${RECOMP_OUT_DIR}
+                                                   RUNTIME_OUTPUT_DIRECTORY_RELEASE ${RECOMP_OUT_DIR})
+endif()
+
 # The program holds no game code: each game's code is a library (game_code/<game>.dll, .so
 # on Linux) built from the player's own disc (runtime/cpu/game_dll.cpp loads it; the
 # launcher builds it, runtime/cpu/game_build.cpp). Here: game_addr_names.inc, the union of
@@ -1452,6 +1550,10 @@ endif()
 # those files only
 file(GLOB_RECURSE DSP_LLE_SOURCES CONFIGURE_DEPENDS runtime/audio/dsp_lle/*.cpp)
 set_source_files_properties(${DSP_LLE_SOURCES} PROPERTIES INCLUDE_DIRECTORIES ${CMAKE_SOURCE_DIR}/runtime/audio/dsp_lle)
+# (the recompiled boot ROM is built as a game library's programs are: against aot/dll_shim's own
+# versions of a few of those headers, which come first)
+set_source_files_properties(${CMAKE_SOURCE_DIR}/runtime/audio/dsp_lle/aot/dsp_rom_aot.cpp PROPERTIES INCLUDE_DIRECTORIES
+    "${CMAKE_SOURCE_DIR}/runtime/audio/dsp_lle/aot/dll_shim;${CMAKE_SOURCE_DIR}/runtime/audio/dsp_lle")
 # The AX HLE (Dolphin's, runtime/audio/ax*.cpp) uses the DSP core's sample accelerator
 # (Core/DSP/DSPAccelerator.h), whose includes are rooted there too
 set_source_files_properties(${CMAKE_SOURCE_DIR}/runtime/audio/ax.cpp ${CMAKE_SOURCE_DIR}/runtime/audio/ax_gc.cpp

@@ -1,0 +1,149 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+"""Tests of the Dreamcast machine (runtime/dreamcast): memory, timers, interrupts, transfers,
+controllers, memory units and the reference renderer. All need a C++ compiler.
+
+tools/dreamcast_test/demo.bin is a Dreamcast program of our own (demo.c beside it, with how to build
+it). It checks the machine from the inside and draws a picture; here it runs interpreted and
+recompiled, and both must say and show the same.
+
+  python -m unittest discover -s tools/tests      (from the repo root)
+  python tools/tests/test_dreamcast.py
+"""
+import glob
+import os
+import subprocess
+import sys
+import tempfile
+import unittest
+
+TOOLS = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+ROOT = os.path.dirname(TOOLS)
+sys.path.insert(0, TOOLS)
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from cxx_compiler import find_cxx   # noqa: E402
+from superh import cgen, flow, isa   # noqa: E402
+
+CXX = find_cxx()
+FOLDER = os.path.join(TOOLS, 'dreamcast_test')
+DEMO = os.path.join(FOLDER, 'demo.bin')
+BASE = 0x8C010000
+FLAGS = ['-std=c++20', '-O1', '-Wall', '-Wextra', '-Wno-unused-function', '-Wno-unused-parameter',
+         '-ffp-contract=off', '-frounding-math', '-D_CRT_SECURE_NO_WARNINGS', '-I', ROOT, '-I', os.path.join(ROOT, 'runtime')]
+
+# Dots of the demo's picture worked out by hand from what demo.c draws; the screen keeps 5, 6 and 5
+# bits a colour. Each may be one step off in a colour (how the chip rounds isn't known).
+PIXELS = {
+    (5, 5): 0x102040,           # the background
+    (140, 21): 0x00F800,        # the triangle's green corner
+    (300, 100): 0xF80000,       # wall: upper left field
+    (400, 100): 0xF80000,       # its middle is at 408, not at 360: the right edge is four times as far away
+    (416, 100): 0x0000F8,
+    (408, 134): 0x000000,       # the hole's dots are opaque black here
+    (544, 100): 0xF8FCF8,       # the nearer square, though the other came later
+    (590, 150): 0x808080,
+    (42, 300): 0x0000F0,        # the palette's first and eleventh entry: 5 dots a stripe
+    (92, 300): 0x500050,
+    (122, 300): 0x0000F0,       # the 17th stripe starts again
+    (270, 270): 0x881020,       # red half over the background
+    (330, 320): 0x804810,       # red over green over the background, though red was sent first
+    (430, 430): 0x0810A0,
+    (544, 284): 0x102040,       # the dots with alpha 0 are left out
+    (490, 230): 0xF80000,
+    (600, 340): 0xF8FC00,
+    (550, 400): 0x8890A0,       # the sprite, half white
+}
+
+
+class Program:
+    """The demo as flow.find wants it."""
+    arch = isa.SH4
+
+    def __init__(self, data):
+        self.data = data
+
+    def read(self, addr, size):
+        at = addr - BASE
+        return int.from_bytes(self.data[at:at + size], 'little') if 0 <= at and at + size <= len(self.data) else None
+
+
+@unittest.skipUnless(CXX, 'needs a C++ compiler')
+class Dreamcast(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.temp = tempfile.TemporaryDirectory()
+        cls.objects = []
+        for source in sorted(glob.glob(os.path.join(ROOT, 'runtime', 'dreamcast', '*.cpp'))):
+            cls.objects.append(os.path.join(cls.temp.name, os.path.basename(source) + '.o'))
+            # (as CMakeLists.txt builds them: clang without -frounding-math, the files say what they need)
+            cls.compile(['-c', source, '-o', cls.objects[-1]] + (['-fno-rounding-math', '-O2', '-fsigned-char'] if 'clang' in CXX[0] else []))
+        cls.plain = cls.link('plain', [])
+        cls.args = ['--buttons', '4'] + [x for p in PIXELS for x in ('--pixel', '%d,%d' % p)]
+        cls.interpreted = cls.run_demo(cls.plain)
+
+    @classmethod
+    def tearDownClass(cls):
+        cls.temp.cleanup()
+
+    @classmethod
+    def compile(cls, args):
+        r = subprocess.run(CXX + FLAGS + args, capture_output=True, text=True)
+        if r.returncode:
+            raise AssertionError('compiler: ' + (r.stdout + r.stderr)[-6000:])
+        if r.stderr.strip():
+            print(r.stderr[:3000])
+
+    @classmethod
+    def link(cls, name, extra):
+        exe = os.path.join(cls.temp.name, name + ('.exe' if os.name == 'nt' else ''))
+        cls.compile(extra + [os.path.join(FOLDER, 'main.cpp')] + cls.objects + ['-o', exe] + ([] if os.name == 'nt' else ['-lm']))
+        return exe
+
+    @classmethod
+    def run_demo(cls, exe):
+        r = subprocess.run([exe, DEMO] + cls.args, capture_output=True, text=True, timeout=300)
+        if r.returncode:
+            raise AssertionError(r.stdout[-3000:] + r.stderr[-3000:])
+        return r.stdout.replace('\r', '')
+
+    def test_machine(self):
+        r = subprocess.run([self.plain, '--check'], capture_output=True, text=True, timeout=300)
+        self.assertEqual((r.returncode, r.stdout.strip()), (0, 'all right'))
+
+    def test_demo(self):
+        lines = self.interpreted.split('\n')
+        self.assertNotIn('BAD', self.interpreted)
+        self.assertEqual(sum(x.startswith('ok ') for x in lines), 11, self.interpreted)
+        self.assertIn('buttons 1234FFFB 80807856', lines)
+        self.assertIn('done', lines)
+        self.assertRegex(self.interpreted, r'== picture 640x480 [0-9a-f]{16}, \d+ shown, stopped 1, unknown 0')
+
+    def test_picture(self):
+        for (x, y), want in PIXELS.items():
+            line = next(s for s in self.interpreted.split('\n') if s.startswith(f'== pixel {x},{y} '))
+            got = int(line.split()[-1], 16)
+            for shift, step in ((16, 8), (8, 4), (0, 8)):
+                self.assertLessEqual(abs((got >> shift & 255) - (want >> shift & 255)), step, f'{line}, expected {want:06X}')
+
+    def test_recompiled(self):
+        with open(DEMO, 'rb') as f:
+            data = f.read()
+        program = Program(data)
+        found = flow.find(program, [BASE])
+        found = flow.find(program, [BASE] + flow.pointers(program, BASE, BASE + len(data), found))
+        self.assertGreater(len(found), 5)
+        pieces = [(f, f'f_{a:08X}', data[f.first - BASE:f.end - BASE]) for a, f in sorted(found.items())]
+        code = os.path.join(self.temp.name, 'code.inc')
+        with open(code, 'w', encoding='utf-8') as f:
+            f.write('\n'.join(cgen.emit_function(fn, name) for fn, name, _ in pieces))
+            f.write(cgen.emit_table(pieces, 'code'))
+        exe = self.link('native', ['-DDC_CODE="' + code.replace('\\', '/') + '"'])
+        out = self.run_demo(exe).split('\n')
+        left = next(x for x in out if x.startswith('== interpreted '))
+        self.assertNotIn('BAD', '\n'.join(out))
+        self.assertLess(int(left.split()[2]), 2000)         # (what runs once at the start, and the exception table)
+        shown = lambda lines: [x.split(',')[0] if x.startswith('== picture') else x for x in lines if not x.startswith('== interpreted')]
+        self.assertEqual(shown(out), shown(self.interpreted.split('\n')))
+
+
+if __name__ == '__main__':
+    unittest.main()
