@@ -67,6 +67,7 @@ extern const ArmModule test_program;
 static int64_t given;
 static const bool others = OTHERS;
 static ArmCtx kept;
+static bool swapped;
 static int turns;
 // others: another thread gets the processor whenever time is up. Its registers are nonsense, so whoever
 // goes on without looking at c->leave, or left something out of *c, gives a wrong result
@@ -76,6 +77,7 @@ static void GiveTime(ArmCtx* c)
     c->ticks += time; given += time;
     if (!others) return;
     kept = *c;
+    swapped = true;
     turns++;
     for (uint32_t i = 0; i < 16; i++) c->r[i] = 0xDEAD0001 + 0x111 * i;
     c->n ^= 1; c->z ^= 1; c->c ^= 1; c->v ^= 1;
@@ -101,7 +103,13 @@ int main()
         m.leaveAtCalls = LEAVE_AT_CALLS;
         m.cpu.leave = 0;
         bool done = arm_run(&m.cpu, 0xFFFFFFF0);
-        while (others && !done && m.cpu.leave) m.cpu = kept, done = arm_run(&m.cpu, 0xFFFFFFF0);
+        while (others && !done && m.cpu.leave)
+        {
+            if (swapped) m.cpu = kept;
+            swapped = false;
+            m.cpu.leave = 0;
+            done = arm_run(&m.cpu, 0xFFFFFFF0);
+        }
         arm::vfp::LeaveHostFpu();
         if (nowhere)        // no code there: the run ends, and says where
         {
@@ -189,8 +197,9 @@ class ArmFunctions(unittest.TestCase):
         for name, (entry, segments, wants) in load_programs().items():
             with self.subTest(name):
                 _, alone = self.run_it(entry, segments, wants)
-                _, together = self.run_it(entry, segments, wants, others=True, leaves=True)
-                self.assertEqual(alone, together)
+                for at_calls in (False, True):
+                    _, together = self.run_it(entry, segments, wants, others=True, leave_at_calls=at_calls, leaves=True)
+                    self.assertEqual(alone, together)
 
     def test_leaving_at_a_system_call(self):
         """The run ends behind the call, in the right state, with the registers as the system left them; also below another function"""
@@ -198,6 +207,8 @@ class ArmFunctions(unittest.TestCase):
                          0xE1A00001, 0xEF000005, 0xE12FFF1E)                                    # f: mov r0, r1; svc #5; bx lr
         self.run_it(0x1000, [code], [(0, 7, 7 * 3 + 5 + 8)], leaves=True)
         self.run_it(0x1000, [code], [(0, 7, 0x101C)], leaves=True, leave_at_calls=True, nowhere=True)
+        program, _ = recompile(0x1000, [code])
+        self.assertIn(0x1014, [key[0] for key in program.functions])
         thumb = flow.Segment(0x1000, bytes.fromhex('081c 05df 7047'.replace(' ', '')), code=True)   # movs r0, r1; svc #5; bx lr
         self.run_it(0x1001, [thumb], [(0, 7, 0x1005)], leaves=True, leave_at_calls=True, nowhere=True)
 

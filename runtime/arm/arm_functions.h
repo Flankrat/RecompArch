@@ -21,8 +21,8 @@
 //   * Or without a host stack for each thread: code written with Options(leaves=True) has its registers in
 //     *c at those places, and c->r[15] = where it goes on. The runtime puts another thread's state into *c
 //     and sets c->leave; everybody returns down to arm_run(), and that ends as well. The next arm_run() goes
-//     on with whatever is in *c. Loops have an entry at their top for that. Behind a system call there is
-//     none: the runtime's interpreter runs from there to the next entry.
+//     on with whatever is in *c. Loops have an entry at their top for that, and there is
+//     one behind every system call.
 #include <cstddef>
 #include <cstdint>
 #include <vector>

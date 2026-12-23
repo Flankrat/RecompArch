@@ -9,8 +9,7 @@
 // How a thread switch works: a compiled function keeps nothing of the guest's on the host's stack
 // (arm/arm_functions.h). The kernel therefore just puts another thread's registers into m_state, and the
 // compiled functions return one after the other (ArmCtx::leave) until Run() starts again where the new
-// thread is. Behind a system call that is rarely a place compiled code can be entered at; the interpreter
-// then runs the few instructions up to the next one.
+// thread is: behind a system call, or at the top of a loop. Compiled code has entries there.
 #include <cstdint>
 #include <memory>
 #include <set>

@@ -114,7 +114,7 @@ class _Function:
         for a in self.order:
             insn = f.code[a]
             after = f.next(a)
-            if (a in f.calls or a in f.links or insn.flow == 'computed-call') and a + insn.size in f.code and a + insn.size not in f.doors:
+            if (a in f.calls or a in f.links or insn.flow == 'computed-call' or options.leaves and insn.op == 'SVC') and a + insn.size in f.code and a + insn.size not in f.doors:
                 self.returns.append(a + insn.size)
         self.leaders.update(self.returns)
         for k, a in enumerate(self.order):
