@@ -7,6 +7,7 @@
 //   --play <game.md> [--library <file>] [--pictures N] [--shot <file.ppm>] [--missed <file>]
 //       runs it through the family as fast as it goes; --missed: keeps the list of missed code
 //   --compare <game.md> --library <file> [--pictures N] [--seed N] [--shot <file.ppm>] [--shot-at N]
+//             [--pads "<picture> <hex buttons>;..."] [--peek <hex work RAM address>,...]
 //       interpreted and compiled, with the same made-up button presses: every picture, the sound and
 //       the work RAM have to be equal, and the number of instructions
 #include "retro_sega/md_family.h"
@@ -410,6 +411,28 @@ uint16_t Pressed(uint32_t frame, uint32_t seed)
     return (uint16_t)((1u << (r >> 4 & 3)) | (r >> 8 & 1 ? 1u << (4 + (r >> 9) % 3) : 0u));
 }
 
+// --pads "<picture> <hex buttons>;...": a written player instead of the made-up one (buttons held from that picture on)
+std::vector<std::pair<uint32_t, uint16_t>> s_pads;
+// --peek <hex address>,...: words of the work RAM printed every 60 pictures, to see where a game is without its pictures
+std::vector<uint32_t> s_peek;
+
+uint16_t Buttons(uint32_t frame, uint32_t seed)
+{
+    if (s_pads.empty()) return Pressed(frame, seed);
+    uint16_t held = 0;
+    for (const auto& [at, b] : s_pads)
+        if (at <= frame) held = b;
+    return held;
+}
+
+void Peek(int run, int picture)
+{
+    if (s_peek.empty() || picture % 60) return;
+    std::printf("%s %5d:", run ? "compiled" : "interpreted", picture);
+    for (uint32_t a : s_peek) std::printf(" %04X=%04X", a, sega_work_ram()[(a & 0xFFFF) / 2]);
+    std::printf("\n");
+}
+
 int Compare(const char* file, const char* library, int pictures, uint32_t seed, const char* shot, int shotAt)
 {
     const std::vector<uint8_t> rom = Read(file);
@@ -435,8 +458,9 @@ int Compare(const char* file, const char* library, int pictures, uint32_t seed, 
         const auto t0 = std::chrono::steady_clock::now();
         for (int i = 0; i < pictures; i++)
         {
-            const uint16_t pads[SEGA_PADS] = { Pressed((uint32_t)i, seed), 0 };
+            const uint16_t pads[SEGA_PADS] = { Buttons((uint32_t)i, seed), 0 };
             sega_run(pads);
+            Peek(run, i);
             const SegaPicture p = sega_picture();
             size_t pairs = 0;
             const int16_t* sound = sega_sound(&pairs);
@@ -491,6 +515,25 @@ int main(int argc, char** argv)
         else if (a == "--shot-at") shotAt = std::atoi(v);
         else if (a == "--seed") seed = std::atoi(v);
         else if (a == "--missed") missed = v;
+        else if (a == "--pads")   // "<picture> <hex>;<picture> <hex>;..."
+            for (std::string rest = v; !rest.empty();)
+            {
+                const size_t end = rest.find(';');
+                const std::string one = rest.substr(0, end);
+                const size_t space = one.find(' ');
+                if (space != std::string::npos)
+                    s_pads.emplace_back((uint32_t)std::strtoul(one.c_str(), nullptr, 10),
+                                        (uint16_t)std::strtoul(one.c_str() + space + 1, nullptr, 16));
+                rest = end == std::string::npos ? "" : rest.substr(end + 1);
+            }
+        else if (a == "--peek")   // "<hex>,<hex>,..."
+            for (const char* p = v; *p;)
+            {
+                char* next = nullptr;
+                s_peek.push_back((uint32_t)std::strtoul(p, &next, 16));
+                if (next == p) break;
+                p = *next == ',' ? next + 1 : next;
+            }
     }
     std::setvbuf(stdout, nullptr, _IONBF, 0);   // (what failed is seen also when the program stops)
     if (play) return Play(play, library, pictures, shot, missed);
