@@ -161,23 +161,24 @@ class BlockWriter:
         instruction cache begins that isn't there, that ends, but not for the instruction right after the load."""
         if self.over is None:
             return []
-        n, new, slot, lines = 0, self.over_new, False, []
-        for a in range(addr, addr + 4 * 8, 4):
-            insn = self.fw.prog.insn(a)
-            if insn is None:
-                break
+        n, new, lines = 0, self.over_new, []
+        for a, names in self.fw.may_overlap(addr):
             if not new and (a == addr or a % 16 == 0):
                 lines.append((n, self.fw.at(a)))
             n += not new
-            named = not new and (insn.reads | insn.writes | insn.delayed) >> self.over & 1
+            named = not new and names >> self.over & 1
             new = False
-            if named or slot or _shows_time(insn):
+            if named:
                 break
-            slot = insn.has_slot
         count = str(n)
         for before, line in reversed(lines):
             count = f'MIPS_IS_CACHED(s, {line}) ? {count} : {before}'
         return [f'MIPS_OVERLAP_AHEAD(s, {count});'] if n else []
+
+    def _overlap_left(self):
+        """Before going on at an address only the run knows (a return, a call through a pointer): which register is still on
+        its way. The function that is entered there counts what overlaps (FunctionWriter.text)."""
+        return [] if self.over is None else [f'MIPS_OVERLAP_LEFT(s, {self.over}, {int(self.over_new)});']
 
     # ---- one block ----
     def _run(self, insn, following, left, slot=0):
@@ -311,13 +312,14 @@ class BlockWriter:
         return out + ['return;']
 
     def _go_reg(self, table):
+        left = self._overlap_left()
         if self.pending:
-            return self._flag() + [f'MIPS_LEAVE_PENDING(s, to, {self.pending[0]}, {self.pending[1]});']
+            return left + self._flag() + [f'MIPS_LEAVE_PENDING(s, to, {self.pending[0]}, {self.pending[1]});']
         known = [] if self.block.sync or self.interpret_next else sorted({t for t in table if t in self.fw.function.blocks})
         out = []
         if known:
-            out = [f'switch (to{self.fw.back}) {{', *(f'case {hexu(t)}: goto L_{t:08X};' for t in known), 'default: break;', '}']
-        return out + self._flag() + ['s->pc = to;', 'return;']
+            out = [f'switch (to{self.fw.back}) {{', *(f'case {hexu(t)}: {" ".join([*self._overlap_ahead(t), f"goto L_{t:08X};"])}' for t in known), 'default: break;', '}']
+        return out + left + self._flag() + ['s->pc = to;', 'return;']
 
 
 class FunctionWriter:
@@ -335,6 +337,31 @@ class FunctionWriter:
     def fn_name(self, start):
         return f'mips_{self.name}_{start:08X}'
 
+    def may_overlap(self, addr):
+        """[(address, the registers it names)]: the instructions from addr on that a load made before them may overlap, as long as
+        they don't name its register: up to the first where time can be seen, or a jump's slot, eight at most."""
+        out, slot = [], False
+        for a in range(addr, addr + 4 * 8, 4):
+            insn = self.prog.insn(a)
+            if insn is None:
+                break
+            out.append((a, insn.reads | insn.writes | insn.delayed))
+            if slot or _shows_time(insn):
+                break
+            slot = insn.has_slot
+        return out
+
+    def _entry(self, b, returns):
+        """One line of the switch a function is entered through. Where a return or a pointer may lead, a load can still be on its
+        way (BlockWriter._overlap_left): the instructions here that don't name its register overlap it."""
+        go = f'goto L_{b.start:08X};'
+        named = self.may_overlap(b.start) if b.start in returns else None
+        if not named:
+            return f'    case {hexu(b.start)}: {go}'
+        masks = ', '.join(hexu(m & 0xFFFFFFFF) for _, m in named)
+        return (f'    case {hexu(b.start)}: if (over) {{ static const uint32_t named[] = {{ {masks} }}; '
+                f'MIPS_OVERLAP_HERE(s, over, {self.at(b.start)}, named, {len(named)}); }} {go}')
+
     def text(self, function):
         self.function, self.fallen = function, set()
         blocks = [function.blocks[a] for a in sorted(function.blocks)]
@@ -342,8 +369,12 @@ class FunctionWriter:
         out = [f'void {self.fn_name(function.start)}(MipsState* s)', '{']
         if self.prog.moves:
             out += [f'    const uint32_t D = s->code_move[mips_number_{self.name}];']
+        returns = set()
+        if self.prog.variant.has('WAITS'):
+            out += ['    const uint32_t over = MIPS_OVERLAP_TAKE(s);', '    (void)over;']
+            returns = {function.start} | {b.end for b in blocks if b.kind in ('call', 'call_reg')}
         out += [f'    switch (s->pc{self.back})', '    {']
-        out += [f'    case {hexu(b.start)}: goto L_{b.start:08X};' for b in blocks]
+        out += [self._entry(b, returns) for b in blocks]
         out += ['    default: return; /* (never: the tables hold only the addresses above) */', '    }']
         for b, text in zip(blocks, texts):
             out += [f'L_{b.start:08X}:', f'    MIPS_CHECK(s, {self.at(b.start)});']

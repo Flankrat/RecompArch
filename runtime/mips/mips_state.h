@@ -109,6 +109,10 @@ typedef void (*MipsFn)(MipsState*);
  *   MIPS_LOAD_ALONE(s, a)       before a load from a that doesn't follow another load directly
  *   MIPS_OVERLAP(s, n)          n instructions have run while the last load was on its way: that time isn't lost
  *   MIPS_OVERLAP_AHEAD(s, n)    the next n will, where the code goes on
+ *   MIPS_OVERLAP_LEFT(s, reg, fresh)  the code goes on where only the run knows, while register reg's load is on its way (fresh: the
+ *                               load was the last instruction, so the next one doesn't count)
+ *   MIPS_OVERLAP_TAKE(s)        at a function's entry: what MIPS_OVERLAP_LEFT kept, 0 if nothing; it is used up by this
+ *   MIPS_OVERLAP_HERE(s, over, addr, named, n)  that load meets the n instructions at addr; named: the registers each one names
  *   MIPS_OVERLAP_END(s)         something needed the last load's register: nothing more overlaps it
  *   MIPS_MULT_BUSY(s, a, left)  a multiplication by a begins; MULTU, DIV the same. MIPS_HILO_WAIT: its result is wanted
  *   MIPS_CACHE_LINE(s, addr)    instructions from addr on to the end of its 16 bytes are about to run; _AFTER_LOAD: a load just has.
@@ -121,6 +125,9 @@ typedef void (*MipsFn)(MipsState*);
 #define MIPS_OVERLAP(s, n) ((void)0)
 #define MIPS_OVERLAP_AHEAD(s, n) ((void)0)
 #define MIPS_OVERLAP_END(s) ((void)0)
+#define MIPS_OVERLAP_LEFT(s, reg, fresh) ((void)0)
+#define MIPS_OVERLAP_TAKE(s) 0u
+#define MIPS_OVERLAP_HERE(s, over, addr, named, n) ((void)(named))
 #endif
 #ifndef MIPS_HILO_WAIT
 #define MIPS_HILO_WAIT(s, left) ((void)0)

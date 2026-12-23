@@ -52,6 +52,8 @@ struct MipsState
     int32_t ahead; /* how many of the next block's cycles overlap that load */
     uint64_t compiled; /* cycles spent in compiled code */
     uint64_t interpreted; /* instructions the interpreter ran */
+    uint32_t over; /* a load on its way when compiled code left for an address only the run knew: 0x40 | its register, 0x80: just begun */
+    int32_t over_wait; /* and what is left of its time */
 };
 
 #define R32(n) (s->r[n])
@@ -127,6 +129,23 @@ static inline void ps1_ahead(MipsState* s, int32_t cost)
 #define MIPS_OVERLAP_AHEAD(s, n) ps1_overlap_ahead(s, n)
 #define MIPS_CYCLES(s, n) ((void)((s)->cycles += (n)), (n) > 0 && (s)->ahead ? ps1_ahead(s, n) : (void)0)
 #define MIPS_OVERLAP_END(s) ((void)((s)->load_wait = 0))
+/* The same where a function returns or is called through a pointer: the code that is entered next has a list of what its first
+ * instructions name, and takes off those up to the one that names the load's register. */
+static inline void ps1_overlap_left(MipsState* s, uint32_t reg, uint32_t fresh)
+{
+    s->over = s->load_wait > 0 ? 0x40 | reg | fresh << 7 : 0;
+    s->over_wait = s->load_wait;
+    s->load_wait = 0;
+}
+static inline uint32_t ps1_overlap_take(MipsState* s)
+{
+    const uint32_t over = s->over;
+    s->over = 0;
+    return over;
+}
+#define MIPS_OVERLAP_LEFT(s, reg, fresh) ps1_overlap_left(s, reg, fresh)
+#define MIPS_OVERLAP_TAKE(s) ps1_overlap_take(s)
+#define MIPS_OVERLAP_HERE(s, over, addr, named, n) ps1_overlap_here(s, over, addr, named, n)
 /* a word for the geometry coprocessor is there a cycle earlier, and nothing overlaps it */
 static inline uint32_t ps1_ld32_cop2(MipsState* s, uint32_t a, int left)
 {
@@ -157,6 +176,21 @@ static inline void ps1_hilo_wait(MipsState* s, int left)
 
 /* 1024 words of instructions, four to a line; a miss reads from the word that is wanted to the line's end */
 #define MIPS_IS_CACHED(s, a) ((s)->cache[((a) & 0xFFCu) >> 1] == (a))
+/* (as emit.py's _overlap_ahead counts for an address it knows) */
+static inline void ps1_overlap_here(MipsState* s, uint32_t over, uint32_t addr, const uint32_t* named, int count)
+{
+    int32_t n = 0;
+    int i, fresh = over >> 7 & 1;
+    for (i = 0; i < count; i++, fresh = 0)
+    {
+        const uint32_t a = addr + 4 * (uint32_t)i;
+        if (fresh) continue;
+        if ((i == 0 || !(a & 15)) && !MIPS_IS_CACHED(s, a)) break;
+        n++;
+        if (named[i] >> (over & 31) & 1) break;
+    }
+    s->ahead = n < s->over_wait ? n : s->over_wait;
+}
 #define MIPS_CACHE_LINE(s, a) \
     do { if (!MIPS_IS_CACHED(s, a)) (s)->bus->cache_fill(s, a); } while (0)
 #define MIPS_CACHE_LINE_AFTER_LOAD(s, a) \

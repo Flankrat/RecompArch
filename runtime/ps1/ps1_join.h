@@ -196,6 +196,7 @@ static int32_t ps1_execute(PS_CPU* self, int32_t timestamp)
         {
             bool ready = false;
             s->ahead = 0;
+            s->over = 0;
             s->interpreted += !Halted; /* (a DMA may hold the processor: time passes, nothing runs) */
             timestamp = CPU_RunReal(self, timestamp, &ready);
             if (!ready) return timestamp;
@@ -209,7 +210,7 @@ static int32_t ps1_execute(PS_CPU* self, int32_t timestamp)
         gte_ts_done += timestamp;
         s->hilo_ready = (int64_t)timestamp + muldiv_ts_done;
         s->load_wait = 0;
-        if (s->pc != left_at) s->ahead = 0; /* (it belongs to the block that would have come next) */
+        if (s->pc != left_at) s->ahead = 0, s->over = 0; /* (it belongs to the block that would have come next) */
         fn(s);
         left_at = s->pc;
         if (s->pend_reg) ps1_land(s);

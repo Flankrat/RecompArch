@@ -310,8 +310,8 @@ class Core(unittest.TestCase):
             want = [w if w is None else w & 0xFFFFFFFF for w in want]
             self.assertEqual([w if w is None else n for n, w in zip(numbers, want)] + numbers[len(want):], want)
         if name == 'timing':
-            # compiled code takes the interpreter's time (a few cycles: a load in the slot of a return overlaps what comes next, which compiled code does not count)
-            self.assertEqual((len(numbers), numbers[-1], info['interpreted']), (28, 1, '0'))
+            # compiled code takes the interpreter's time, but for a few cycles
+            self.assertEqual((len(numbers), numbers[-1], info['interpreted']), (36, 1, '0'))
             self.assertEqual([n for n, (a, b) in enumerate(zip(numbers, other)) if abs(a - b) > 6], [], (numbers, other))
         else:
             self.assertEqual(numbers, other)
