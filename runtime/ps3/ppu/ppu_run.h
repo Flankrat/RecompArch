@@ -11,6 +11,11 @@
 // returns; the caller compares that with the place behind its call. Nearly always they agree. When they
 // don't (longjmp, code that swaps stacks), every C++ function on the way returns too, down to Run(),
 // which goes on at the wanted address. So such games need no special treatment.
+//
+// TIME
+// Every instruction done is taken off Ppu::budget, translated or not, so guest time depends on the program
+// alone. When the budget is used up, the thread stops at the next place that every loop and every call goes
+// through: a branch backwards, or a call. g_ppu_out_of_time then lets others run and gives it a new budget.
 #pragma once
 
 #include "ppu_ops.h"
@@ -53,6 +58,13 @@ enum class PpuFault
 extern void (*g_ppu_system_call)(Ppu& c);
 extern void (*g_ppu_fault)(Ppu& c, uint32_t address, PpuFault fault);
 
+extern void (*g_ppu_out_of_time)(Ppu& c);
+
+// Functions of the console's system libraries that are done here (a later stage) have addresses in this
+// range, where no program can be. All of them go to g_ppu_native, which finds the address in c.next.
+constexpr uint32_t kPpuNativeFirst = 0xFFF80000, kPpuNativeLast = 0xFFFEFFFF;
+extern void (*g_ppu_native)(Ppu& c);
+
 extern std::atomic<uint64_t> g_ppu_interpreted; // instructions interpreted so far
 
 inline bool TrapStrikesHere(const Ppu& c, uint32_t i) // tw, td, twi, tdi
@@ -77,6 +89,8 @@ inline bool TrapStrikesHere(const Ppu& c, uint32_t i) // tw, td, twi, tdi
 #else
 #define PPU_TAIL return
 #endif
+#define PPU_STOP_POINT \
+    if (c.budget < 0) [[unlikely]] ps3::g_ppu_out_of_time(c);
 #define PPU_JUMP(address) \
     { \
         c.next = address; \
