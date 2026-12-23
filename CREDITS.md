@@ -97,11 +97,20 @@ under GPL-2.0-or-later is tagged `last-gpl2-or-later`); see
   | `runtime/install/title_db.cpp`, `data/titles/` | `Core/TitleDatabase.cpp`, `Data/Sys/wiitdb-*.txt` (GameTDB's) | follows: the lists, the player's `Load/wiitdb.txt`, and which language's list is read |
   | `runtime/ui/covers.cpp`, `runtime/ui/game_list.cpp` (box art) | `UICommon/GameFile.cpp`, `Core/ConfigManager.cpp` (`GetGameTDBImageRegionCode`) | follows: the cover's ID, region and custom covers |
 - **[PPSSPP](https://github.com/hrydgard/ppsspp)** by Henrik Rydgård and the PPSSPP Project (GPL-2.0-or-later, used here
-  under GPL-3.0-or-later): the base for playing PSP games, as Dolphin is for GameCube/Wii (first stage only: nothing of it is
-  in the program yet). The files below keep its copyright and licence and say what was changed. PPSSPP's keys and decryption
-  code, and the fonts it ships, are not used.
+  under GPL-3.0-or-later): the base for playing PSP games, as Dolphin is for GameCube/Wii (nothing of it is in the program
+  yet). With `-DRECOMP_BUILD_PSP=ON` its system, sound and picture code is built from its own source, fetched by
+  `tools/psp/fetch_ppsspp.py`, at commit 06d5847 of Aug 12 2026: later versions hold much that was read out of the console's
+  system software. `tools/psp/ppsspp_cuts.py` lists what is left out and why (keys and decryption, what was read out of the
+  system software, the interface of modified consoles, fonts, PPSSPP's user interface and network). The files below are adapted from it, keep its
+  copyright and licence and say what was changed.
+  PPSSPP itself holds work of others: from Dolphin most of `Common/` (memory, what the processor can do, code writers, clock,
+  log), from [PSPSDK](https://github.com/pspdev/pspsdk) numbers and structures (BSD; Copyright (c) 2005 adresd, Marcus R. Brown,
+  James Forshaw, John Kelley, Jesper Svennevid; the notice opens PPSSPP's `LICENSE.TXT` and has to go along with any package).
+  Twelve of the old Dolphin files there still say "version 2.0" or "GPLv2" without "or later" (`CPUDetect`, `CodeBlock.h` and
+  the ones for other processors). They fit all the same: Dolphin put this code under GPL-2.0-or-later in 2015, as its own
+  copies say today, and PPSSPP calls itself GPL-2.0-or-later.
 
-  | RecompArch | From PPSSPP (commit 161d8cf) | How |
+  | RecompArch | From PPSSPP (commit 161d8cf; `families/psp/`: 06d5847) | How |
   |---|---|---|
   | `runtime/psp/vfpu_math.cpp` | `Core/MIPS/MIPSVFPUUtils.cpp` (`vfpu_dot`, `vfpu_sin` and the other functions with their tables, `vrnd_*`, `vfpu_h2f`, `vfpu_f2h`; by fp64 and PPSSPP's authors, from measurements on PSPs) | ported: the arithmetic and tables unchanged, on float bits instead of floats, only the portable dot product |
   | `runtime/psp/vfpu_ops.h` | `Core/MIPS/InterpreterVFPU.cpp`, `MIPSVFPUUtils.cpp` (`vfpu_mul`, `vfpu_div`, `vfpu_minmax_key`); `docs/cpu-equivalence.md` (what a PSP gives for NaNs and denormals) | adapted: one function per operation |
@@ -110,7 +119,16 @@ under GPL-2.0-or-later is tagged `last-gpl2-or-later`); see
   | `runtime/psp/fpu_ops.h`, `allegrex_ops.h` | `docs/cpu-equivalence.md`, `Core/MIPS/Interpreter.cpp` | reference only: the float unit's rules for NaNs, rounding and tiny numbers, and what a division by zero leaves behind |
   | `tools/psp/prx.py` | `Core/ELF/ElfReader.cpp` (`LoadInto`, `LoadRelocations`, `LoadRelocations2`), `Core/HLE/sceKernelModule.cpp` (the import and export tables) | ported to Python; it also writes down every relocated place |
   | `tools/psp/pbp.py` | `Core/ELF/PBPReader.h` | reference only: the order of a package's parts |
+  | `families/psp/gpu_choice.cpp` | `GPU/GPU.cpp` | adapted: only the software renderer |
+  | `families/psp/absent/Core/HLE/plain_module.inc` | `Core/HLE/sceKernelModule.cpp` (`__KernelLoadELFFromPtr`) | adapted: only plain programs, encrypted ones are refused |
+  | `families/psp/psp_base.cpp` | `headless/Headless.cpp` (`RunAutoTest`, `main`) | follows: how a program is started and run frame by frame |
+  | `families/psp/absent/`, `absent.cpp` | names of functions and types from PPSSPP's headers | reference only: empty stand-ins for the parts left out |
   | `tools/tests/data/psp_golden.json` | PPSSPP run on this project's own made-up instructions and programs | checksums of its results |
+  - Parts of PPSSPP's own code come from [JPCSP](https://github.com/jpcsp/jpcsp) (GPL-3.0-or-later), as its comments say: the font
+    code, pieces of the thread manager and of the sound mixer.
+  - Libraries in PPSSPP's source that are built with it: FFmpeg's ATRAC3 decoders (at3_standalone, LGPL-2.1-or-later), Basis
+    Universal, jpge and cpu_features (Apache-2.0), cityhash, gason, udis86, libzip, snappy, zstd, libchdr, SFMT and RapidJSON
+    (BSD / MIT), libpng, zlib, LZMA SDK, minimp3 (their own free licences or public domain), HqMAME/xBRZ by Zenju (GPL).
 - **[powerpc-rs](https://github.com/encounter/powerpc-rs)** (formerly ppc750cl) by Luke Street
   (MIT OR Apache-2.0, used here under MIT): the recompiler's PowerPC instruction tables,
   `tools/ppc_isa.py`, are generated from its `isa.yaml` (commit 4643ee0: the base set, the
@@ -205,9 +223,10 @@ under GPL-2.0-or-later is tagged `last-gpl2-or-later`); see
   | RecompArch | From Mednafen (`src/ss/...`) | How |
   |---|---|---|
   | `runtime/saturn/scu_dsp.h`, `scu_dsp.cpp` | `scu_dsp_common.inc`, `scu_dsp_gen.cpp`, `scu_dsp_mvi.cpp`, `scu_dsp_jmp.cpp`, `scu_dsp_misc.cpp`, and the DSP parts of `scu.inc` | adapted (the SCU DSP: every instruction, its DMA, timing and the CPUs' ports) into one set of functions that serves the interpreter and the recompiled programs; the files list the changes |
-  | `runtime/saturn/mednafen/ss/`, `mednafen/hw_cpu/m68k/` | the console's hardware (both SH-2, SCU, SMPC, VDP1, VDP2, SCSP, CD block, cartridges, controllers) and the 68000, from `src/ss` and `src/hw_cpu/m68k` | as they are; eight files changed, each with a note at its top (no BIOS file, no disc images, no arcade games, no debugger, saves as bytes, our SCU DSP) |
+  | `runtime/saturn/mednafen/ss/`, `mednafen/hw_cpu/m68k/` | the console's hardware (both SH-2, SCU, SMPC, VDP1, VDP2, SCSP, CD block, cartridges, controllers) and the 68000, from `src/ss` and `src/hw_cpu/m68k` | as they are; ten files changed, each with a note at its top (no BIOS file, no disc images, no arcade games, no debugger, saves as bytes, our SCU DSP, compiled SH-2 code) |
   | `runtime/saturn/mednafen/*.h`, `hash/`, `resampler/`, `string/`, `video/`, `cdrom/` | Mednafen's general headers those files need, from `src` (`resampler.h` is Speex's, BSD 3-clause; `gettext.h` is the Free Software Foundation's, LGPL-2.0-or-later) | as they are |
   | `runtime/saturn/machine.inc` | the start, saving and stopping code of `ss.cpp` | rewritten without files and settings |
+  | `tools/saturn_sh2.py`, `runtime/saturn/sh2_code.h`, `sh2_run.inc` | `sh7095.h`, `sh7095.inc`, `sh7095_ops.inc` and the run loop of `ss.cpp` | adapted: the SH-2's clock rules, `MAC.L`/`MAC.W` and the pipeline's state, for compiled code that runs beside Mednafen's interpreter |
 
 - **[Yabause](https://github.com/Yabause/yabause)** by Theo Berkau, Guillaume Duhamel and others, as kept in
   **[Kronos](https://github.com/FCare/Kronos)** by FCare and others (GPL-2.0-or-later): `runtime/saturn/bios.cpp`, our
@@ -274,6 +293,8 @@ under GPL-2.0-or-later is tagged `last-gpl2-or-later`); see
 | [Monocypher](https://monocypher.org) 4.0.3 by Loup Vaillant and contributors | checking the signature of updates (Ed25519); encrypting the release key's file | BSD-2-Clause OR CC0-1.0 |
 | [DejaVu Sans](https://dejavu-fonts.github.io/) Bold by the DejaVu fonts team, from Bitstream Vera (Bitstream, Inc.) and the Arev fonts (Tavmjong Bah) | the boot ROM font served to GameCube games, a bitmap drawn from it by `tools/rom_font.py` (`runtime/hw/rom_font_ansi.inc`) | Bitstream Vera licence and Arev licence (DejaVu's own changes public domain); both notices in `licenses/rom-font-DejaVu-LICENSE.txt` |
 | [rcheevos](https://github.com/RetroAchievements/rcheevos) by RetroAchievements.org | RetroAchievements: login, achievement sets, unlocks, disc hashes | MIT |
+| [libchdr](https://github.com/rtissera/libchdr) by Romain Tisserand and contributors (libchdr commit 72db1971), from MAME's CHD code by Aaron Giles | reading CHD disc images (`runtime/disc`) | BSD-3-Clause |
+| inside libchdr: the [LZMA SDK](https://www.7-zip.org/sdk.html)'s decoder by Igor Pavlov (public domain), [miniz](https://github.com/richgel999/miniz) by Rich Geldreich, RAD Game Tools and Valve Software (MIT; also unpacks CSO), [zstd](https://github.com/facebook/zstd)'s decoder by Meta Platforms, [dr_flac](https://github.com/mackron/dr_libs) by David Reid | unpacking a CHD's blocks | public domain; MIT; BSD-3-Clause option of its BSD-3-Clause OR GPL-2.0 licence; public domain or MIT-0 |
 | MD5 from [rcheevos](https://github.com/RetroAchievements/rcheevos) (`src/rhash/md5.c`, v12.5.0), by L. Peter Deutsch (Aladdin Enterprises) | MD5 of mod downloads and of the USB figures' keys, on Linux and Android (Windows uses its own CNG) | zlib-style permissive licence (its notice is in the source file) |
 | SHA-1 by Steve Reid, [clibs/sha1](https://github.com/clibs/sha1) `sha1.c` at commit d651812 | SHA-1 of installed game files, mods and the USB figures' keys, on Linux and Android (Windows uses its own CNG) | public domain |
 | [sentry-native](https://github.com/getsentry/sentry-native) | sending crash reports the player chose to send (no crash backend, no automatic sessions) | MIT |
@@ -314,7 +335,7 @@ Their licence ships in the app's `licenses/` folder (`androidx-material-kotlin-L
 | Azahar (the continuation of the Citra emulator) | Nintendo 3DS family (`runtime/n3ds`, in the source only, not in the program yet): the reference for how the console behaves. Followed so far, in our own code: which part of a game file is the game, how its code is laid out and unpacked, how homebrew is relocated, and a thread's first floating-point settings (its `ncch_container.cpp`, `3dsx.cpp`, `thread.cpp`, commit 47578f8) | GPL-3.0-or-later (some files GPL-2.0-or-later) |
 | [xboxrecomp](https://github.com/sp00nznet/xboxrecomp) | original Xbox core (`cores/xbox`): x86-to-C pipeline and runtime (kernel, the graphics chip's command reader and rasteriser, input), only the files `cores/xbox/toolkit-files.txt` lists | MIT; its APU library comes from [xemu](https://github.com/xemu-project/xemu), LGPL-2.1-or-later, and holds, as xemu does, David Bryant's decoder from [ADPCM-XQ](https://github.com/dbry/adpcm-xq) (BSD-3-Clause, `licenses/xboxrecomp-ADPCM-XQ.txt`) and the state variable filter by Steve Harris and andy@vellocet from the [SWH plugins](https://github.com/swh/ladspa) (GPL) |
 | [nxdk](https://github.com/XboxDev/nxdk), its `lib/xboxkrnl/xboxkrnl.exe.def` by Stefan Schmidt | the original Xbox kernel's functions by number and name (`cores/xbox/toolkit/tools/xbe_parser/kernel_exports.py`, written from it at commit `112f0f4a5207`), and with their kinds and argument sizes (`cores/xbox/kernel/xk_numbers.c`, the same commit) | CC0-1.0 |
-| [Beetle PSX](https://github.com/libretro/beetle-psx-libretro) by the libretro team, a continuation of [Mednafen](https://mednafen.github.io)'s PlayStation module by the Mednafen Team | PlayStation core (in development, in no release): processor, picture, sound, disc drive, controllers. Fetched at a fixed commit with our patches (`tools/ps1/fetch_core.py`, which lists what is left out); 30 files that had lost their copyright notice get it back from Mednafen 1.32.1 and five of PGXP's from its author's other files; 13 files that were split off from Mednafen's get the notice of the file they come from; twelve files whose authors give no licence sentence are not used, with small files of our own in their place | GPL-2.0-or-later; its disc code has parts by Carsten Gnoerlich (from dvdisaster) and Andreas Mueller (GPL-2.0-or-later); PGXP by iCatButler (GPL-2.0-or-later); its helpers (`libretro-common`) MIT |
+| [Beetle PSX](https://github.com/libretro/beetle-psx-libretro) by the libretro team, a continuation of [Mednafen](https://mednafen.github.io)'s PlayStation module by the Mednafen Team | PlayStation core (in development, in no release): processor, picture, sound, disc drive, controllers. Fetched at a fixed commit with our patches (`tools/ps1/fetch_core.py`, which lists what is left out); 30 files that had lost their copyright notice get it back from Mednafen 1.32.1 and five of PGXP's from its author's other files; 13 files that were split off from Mednafen's get the notice of the file they come from; twelve files whose authors give no licence sentence are not used, with small files of our own in their place | GPL-2.0-or-later; its disc code has parts by Carsten Gnoerlich (from dvdisaster) and Andreas Mueller (GPL-2.0-or-later); PGXP by iCatButler (GPL-2.0-or-later); its helpers (`libretro-common`) MIT. Both texts lie next to the program: `licenses/Beetle-PSX-COPYING.txt`, `licenses/libretro-common-LICENSE.txt` |
 | [capstone](https://www.capstone-engine.org) | the disassembler xboxrecomp's pipeline reads an Xbox game's code with (in the Windows build kit's Python) | BSD-3-Clause |
 | [MinGW-w64](https://www.mingw-w64.org), from [llvm-mingw](https://github.com/mstorsjo/llvm-mingw) | the Windows headers, start-up code and import libraries the Xbox cores' code is built against (x86_64-w64-mingw32), in the Windows build kit's `tools/mingw` | Zope Public License 2.1, with public-domain and MIT-style parts (`licenses/mingw-w64/`) |
 | LLVM's [libc++, libc++abi, libunwind and compiler-rt](https://llvm.org) (as built by llvm-mingw) | the C++ standard library and run-time support of the Xbox cores' code: libc++ (with libc++abi) and libunwind in one shared `rexcxx.dll` beside ReXGlue's DLLs that ReXGlue's DLLs, its codegen tool and each game's library use (compiler-rt's builtins linked into each) | Apache-2.0 WITH LLVM-exception (`licenses/llvm-mingw-LICENSE.txt`) |
