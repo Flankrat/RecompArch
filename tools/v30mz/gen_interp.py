@@ -10,6 +10,9 @@ A console includes the file once, after its bus header:
     #include "v30mz_interp.inc"
 and calls v30_run(cpu), which runs until cpu->cycles reaches cpu->limit. The interpreter is the fallback for code the
 recompiler hasn't seen; the build makes this file, it isn't kept in the repository.
+
+The order of one step (sleep, interrupt, prefixes, instruction, trap) follows Core/WS/WsCpu.cpp of MesenCE
+(https://github.com/nesdev-org/MesenCE, commit b21adf2), Copyright (C) 2014-2026 Sour, 2026 contributors, GPL-3.0-or-later.
 """
 
 import argparse
@@ -107,7 +110,11 @@ static void v30_step(V30* c)
     }
     for (op = v30_code8(c); !v30_table[op]; op = v30_code8(c))
     {
-        c->prefixes++;
+        if (!++c->prefixes) /* 65536 of them: the whole segment holds nothing else. The console would hang; the program mustn't */
+        {
+            c->rep = c->over = 0;
+            return;
+        }
         switch (op)
         {
         case 0x26: c->over = 1 + V30_ES; break;

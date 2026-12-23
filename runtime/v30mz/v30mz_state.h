@@ -2,7 +2,12 @@
 /* The registers of an NEC V30MZ (WonderSwan). Plain C: the player's game code library includes it too.
  *
  * It runs the 80186's instructions: 16-bit registers, addresses made of a segment and an offset. The
- * processor is always handed over as a pointer, never a global. */
+ * processor is always handed over as a pointer, never a global.
+ *
+ * What is kept between two instructions (the queue of fetched bytes, the state of a repeated instruction, the
+ * overflow of the last multiplication) follows Core/WS/WsCpu.h and WsCpu.cpp of MesenCE
+ * (https://github.com/nesdev-org/MesenCE, commit b21adf2), Copyright (C) 2014-2026 Sour, 2026 contributors,
+ * GPL-3.0-or-later. */
 #ifndef RECOMPARCH_V30MZ_STATE_H
 #define RECOMPARCH_V30MZ_STATE_H
 
@@ -21,7 +26,7 @@ typedef struct V30
     uint8_t repeating;
     uint8_t rep;      /* 0 none, 1 REPNE, 2 REP / REPE */
     uint8_t over;     /* the segment prefix: 0 none, else the segment + 1 */
-    uint8_t prefixes; /* how many prefix bytes there were */
+    uint16_t prefixes; /* how many prefix bytes there were */
 
     uint8_t irq;    /* the console asks for an interrupt */
     uint8_t halted; /* HLT: until it does */

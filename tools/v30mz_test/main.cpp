@@ -229,6 +229,63 @@ static void TestResults(Machine& m)
     Check(c->ip == 0x101 && c->tf, "POPF sets the trap flag");
     v30_step(c);
     Check(c->r[V30_BX] == 1 && c->s[V30_CS] == 0x6000 && c->ip == 0x1234 && !c->tf && m.Word(0x201FC) == 0x102, "trap");
+
+    // POP SS and MOV SS keep the next instruction together with them: SP is about to follow
+    m.Start(), m.Put(0x10100, {0x17, 0x43, 0x43}), m.Put(0x20200, {0x00, 0x20}), m.Put(0x20, {0x34, 0x12, 0x00, 0x60}), m.bus->vector = 8;
+    c->intf = 1, m.Fetch();
+    v30_step(c);
+    c->irq = 1;
+    v30_step(c);
+    Check(c->r[V30_BX] == 1 && c->ip == 0x102, "POP SS: one more instruction before an interrupt");
+    v30_step(c);
+    Check(c->s[V30_CS] == 0x6000 && m.Word(0x201FC) == 0x102, "POP SS: then the interrupt");
+    m.Start(), m.Put(0x10100, {0x8E, 0xD0, 0x43}), m.Put(0x4, {0x34, 0x12, 0x00, 0x60}), c->r[V30_AX] = 0x2000, c->tf = 1, m.Fetch();
+    v30_step(c);
+    Check(c->ip == 0x102 && c->tf, "MOV SS: no trap behind it");
+    v30_step(c);
+    Check(c->r[V30_BX] == 1 && c->s[V30_CS] == 0x6000 && m.Word(0x201FA) == 0x103, "MOV SS: a trap behind the next one");
+
+    // a trap comes after every round of a repeated instruction; it saves the place behind the prefixes, as MesenCE does
+    m.Start(), m.Put(0x10100, {0xF3, 0xA4}), m.Put(0x4, {0x34, 0x12, 0x00, 0x60}), c->r[V30_CX] = 3, c->tf = 1, m.Fetch();
+    v30_step(c);
+    Check(c->r[V30_CX] == 2 && c->s[V30_CS] == 0x6000 && m.Word(0x201FA) == 0x101 && !c->repeating && !c->rep, "trap between two rounds");
+
+    // a division shows the overflow of the last multiplication once more
+    m.Start(), m.Put(0x10100, {0xF6, 0xE3, 0xF6, 0xF3}), c->r[V30_AX] = 0x10, c->r[V30_BX] = 0x20, m.Fetch(); // MUL BL, DIV BL
+    v30_step(c);
+    c->cf = c->of = 0;
+    v30_step(c);
+    Check(c->r[V30_AX] == 0x10 && c->cf && c->of, "DIV after a product that doesn't fit");
+
+    // time: behind a jump the chip waits until two bytes are there (a clock each here), then uses one. Asleep it goes on fetching
+    m.Start(), m.Put(0x10100, {0xEB, 0x00, 0x43, 0x43}), m.Fetch();
+    v30_step(c);
+    const uint64_t jumped = c->cycles;
+    v30_step(c);
+    Check(c->r[V30_BX] == 1 && c->cycles == jumped + 3, "time behind a jump");
+    m.Start(), m.Put(0x10100, {0xF4}), v30_flush(c);
+    v30_step(c);
+    Check(c->q_size < 16, "HLT with bytes still to fetch");
+    c->limit = c->cycles + 100;
+    v30_step(c);
+    Check(c->halted && c->q_size == 16 && c->cycles == c->limit, "bytes are fetched while asleep");
+
+    // more prefixes than a byte can count; and nothing but prefixes, all through the segment: the step comes back when it
+    // has read 65536 (16 were there already, and one more has to be)
+    m.Start(), m.Put(0x20, {0x34, 0x12, 0x00, 0x60}), m.bus->vector = 8;
+    for (uint32_t k = 0; k < 300; k++)
+        m.Put(0x10100 + k, {0x26});
+    m.Put(0x10100 + 300, {0xF3, 0xA4}), c->r[V30_CX] = 5, c->intf = 1, m.Fetch();
+    v30_step(c);
+    c->irq = 1;
+    v30_step(c);
+    Check(c->r[V30_CX] == 4 && m.Word(0x201FA) == 0x100, "interrupt behind 301 prefixes");
+    m.Start();
+    memset(&m.mem[0x10000], 0x26, 0x10000);
+    m.Fetch();
+    v30_step(c);
+    Check(c->ip == 0x100 && c->cycles == 0x10000 - 16 + 1 && !c->prefixes && !c->over && !c->rep, "a segment full of prefixes");
+    memset(&m.mem[0x10000], 0, 0x10000);
 }
 
 // ---- 2. recompiled code against the interpreter ----

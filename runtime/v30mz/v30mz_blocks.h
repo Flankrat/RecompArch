@@ -6,7 +6,8 @@
 #include "v30mz_ops.h"
 
 /* The same bytes can be reached with several pairs of segment and offset, and the offset is in the code (calls
- * save it, branches add to it). So a block fits where both its 20-bit address and its offset do. */
+ * save it, branches add to it). So a block fits where both its 20-bit address and its offset do. Its bytes can run
+ * over the end of memory (first + size above FFFFF) and go on at 0: a CRC and a look at writes have to wrap there. */
 typedef struct V30Block
 {
     uint32_t addr;             /* where execution may enter, 20 bits                       */

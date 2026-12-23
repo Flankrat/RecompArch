@@ -5,7 +5,8 @@
 
 What they do is in semantics.py. The V30MZ (WonderSwan) runs the 80186's instructions; the extra ones of NEC's
 older V20 and V30 aren't there. A byte that means nothing is an instruction that does nothing. From the public
-WonderSwan documentation (WSdev wiki) and MesenCE's Core/WS/WsCpu.cpp.
+WonderSwan documentation (WSdev wiki) and Core/WS/WsCpu.cpp of MesenCE (https://github.com/nesdev-org/MesenCE, commit
+b21adf2), Copyright (C) 2014-2026 Sour, 2026 contributors, GPL-3.0-or-later.
 """
 
 from dataclasses import dataclass
