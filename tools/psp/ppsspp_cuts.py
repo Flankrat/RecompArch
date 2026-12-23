@@ -4,8 +4,10 @@
 LEFT_OUT are files that are never downloaded. CUTS are pieces taken out of files we do use, and what stands
 there instead. The reasons:
 
-  - keys and decryption: encrypted programs, game files, disc images and saves are not opened. The code that
-    handles them is left out, not only the keys. Programs and saves have to be plain.
+  - keys and decryption: encrypted programs, game files and disc images are not opened here. The code that
+    handles them is left out, not only the keys. Programs have to be plain. Encrypted saves are handed to
+    RecompArch's own copy of PPSSPP's save cipher with every key removed (families/psp/save_keys.h ->
+    runtime/install/psp_save_crypt.h), which works only with the player's own key file.
   - what PPSSPP's own comments say was read out of the console's system software (tables, number lists,
     procedures). How the system behaves when it is tried out from outside stays.
   - changes to Sony's own programs while they run, and the interface of modified consoles.
@@ -137,13 +139,16 @@ CUTS = [
 \t}
 """),
     ('Core/HLE/sceIo.cpp', '\t\tif (f->pgdInfo)', '\t\telse', ''),
-    # --- saves: only the plain form
-    ('Core/Dialog/SavedataParam.cpp', 'int SavedataParam::EncryptData', '}', 'int SavedataParam::EncryptData(unsigned int, unsigned char *, int *, int *, unsigned char *, const u8 *) { return -1; }\n'),
-    ('Core/Dialog/SavedataParam.cpp', 'int SavedataParam::DecryptData', '}', 'int SavedataParam::DecryptData(unsigned int, unsigned char *, int *, int *, const u8 *, const u8 *) { return -1; }\n'),
-    ('Core/Dialog/SavedataParam.cpp', 'int SavedataParam::UpdateHash', '}', 'int SavedataParam::UpdateHash(u8 *, int, int, int) { return 0; }\n'),
+    # --- saves: PPSSPP's save cipher isn't in here. Encrypted saves go to families/psp/save_keys.h, which hands them
+    #     to RecompArch's own copy with every key removed (runtime/install/psp_save_crypt.h) and reads the player's
+    #     key file at each call; without a key file (or in a build without RECOMP_PLAYER_KEYS) they fail as PPSSPP's
+    #     do without keys, and saves are plain. BuildHash is only used inside UpdateHash.
+    ('Core/Dialog/SavedataParam.cpp', 'int SavedataParam::EncryptData', '}', 'int SavedataParam::EncryptData(unsigned int mode, unsigned char *data, int *dataLen, int *alignedLen, unsigned char *hash, const u8 *cryptkey) { return psp_save_keys::encrypt(mode, data, dataLen, alignedLen, hash, cryptkey); }\n'),
+    ('Core/Dialog/SavedataParam.cpp', 'int SavedataParam::DecryptData', '}', 'int SavedataParam::DecryptData(unsigned int mode, unsigned char *data, int *dataLen, int *alignedLen, const u8 *cryptkey, const u8 *expectedHash) { return psp_save_keys::decrypt(mode, data, dataLen, alignedLen, cryptkey, expectedHash); }\n'),
+    ('Core/Dialog/SavedataParam.cpp', 'int SavedataParam::UpdateHash', '}', 'int SavedataParam::UpdateHash(u8 *sfoData, int sfoSize, int sfoDataParamsOffset, int encryptmode) { return psp_save_keys::update_hash(sfoData, sfoSize, sfoDataParamsOffset, encryptmode); }\n'),
     ('Core/Dialog/SavedataParam.cpp', 'int SavedataParam::BuildHash', '}', 'int SavedataParam::BuildHash(uint8_t *, const uint8_t *, unsigned int, unsigned int, int, const uint8_t *) { return -1; }\n'),
     # --- saves: the old one stays whole until the new one is on the disk (families/psp/save_files.h)
-    ('Core/Dialog/SavedataParam.cpp', '#include "Core/HLE/sceChnnlsv.h"', '#include', '#include "save_files.h"\n'),
+    ('Core/Dialog/SavedataParam.cpp', '#include "Core/HLE/sceChnnlsv.h"', '#include', '#include "save_files.h"\n#include "save_keys.h"\n'),
     ('Core/Dialog/SavedataParam.cpp', '\t\tif (!pspFileSystem.MkDir(dirPath)) {', '\t\t}', '\t\t// (RecompArch: made when the save is complete)\n'),
     ('Core/Dialog/SavedataParam.cpp', '\t\t\tWritePSPFile(sfoPath,', '\t\t\tWritePSPFile', '\t\t\tpsp_saves::Files files;\n\t\t\tfiles.add(sfoPath, sfoData, sfoSize);\n\t\t\tfiles.commit();\n'),
     ('Core/Dialog/SavedataParam.cpp', '\tWritePSPFile(sfopath,', '\tWritePSPFile', '\tpsp_saves::Files files;\n\tfiles.add(sfopath, sfoData, sfoSize);\n'),

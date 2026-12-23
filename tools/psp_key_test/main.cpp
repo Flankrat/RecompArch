@@ -13,6 +13,7 @@
 #endif
 static int fails = 0;
 void PspSaveTests(int& fails);   // save_test.cpp
+void PspSaveKeysTests(int& fails);   // save_keys_test.cpp
 #define CHECK(c) do { if (!(c)) { std::printf("FAIL %s:%d %s\n", __FILE__, __LINE__, #c); fails++; } } while (0)
 
 static PspBytes Header(uint32_t tag, const char* name, uint32_t plain_size, size_t total)
@@ -461,6 +462,7 @@ int main()
     CHECK(PspPlain_Decrypt(enc, NamedKeys{}, plain, missing) == PspDecrypt::NotSupported);
 #endif
     PspSaveTests(fails);   // save data (save_test.cpp), both builds
+    PspSaveKeysTests(fails);   // the PSP family's glue, key file read at each call (save_keys_test.cpp), both builds
     std::printf("%s (%d failed)\n", fails ? "FAILED" : "OK", fails);
     return fails ? 1 : 0;
 }
