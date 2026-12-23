@@ -115,7 +115,7 @@ int Pad(const RaHost*, uint32_t port, RaPad* out)
     *out = s_hub.pad[port];
     if (s_hub.mash && port == 0)   // each button for 8 pictures, then 8 without; Start seldom
     {
-        static const uint16_t turn[8] = { 0x1000, 0x0008, 0x2000, 0x0002, 0x8000, 0x0004, 0x4000, 0x0001 };
+        static const uint16_t turn[8] = { 0x1000, 0x0008, 0x2000, 0x0002, 0x8000, 0x0004, 0x0200, 0x0001 };
         const uint64_t n = s_hub.pictures;
         out->connected = 1;
         out->buttons = n % 16 < 8 ? n / 16 % 20 == 1 ? 0x0010 : turn[n / 16 % 8] : 0;

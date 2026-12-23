@@ -116,6 +116,19 @@ class LibraryTest(unittest.TestCase):
         self.assertEqual(os.stat(path).st_mtime, 1)
 
 
+class NamesTest(unittest.TestCase):
+    def test_classes_the_nes_has_too_are_renamed(self):
+        """MesenCE's helper classes, written for the SNES (mesen_rest.h) and for the NES (mesen_shared.h, nes_rest.h), have the same
+        names and other contents. The linker would keep one of each for both consoles and say nothing."""
+        root = os.path.join(TOOLS, '..')
+
+        def classes(name):
+            return set(re.findall(r'^(?:class|struct) (\w+)[^;]*$', read(os.path.join(root, 'runtime', 'retro_mesen', name)), re.M))
+        both = classes('mesen_rest.h') & (classes('mesen_shared.h') | classes('nes_rest.h') | classes('nes_left_out.h'))
+        own = re.search(r'set\(SNES_OWN_NAMES ([^)]*)\)', read(os.path.join(root, 'cmake', 'snes_family.cmake'))).group(1).split()
+        self.assertLessEqual(both, set(own))
+
+
 def have_tools():
     try:
         llvm = build_game_dll.find_llvm(None)
