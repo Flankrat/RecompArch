@@ -368,7 +368,8 @@ Linux, batch 11), `0010-mingw-xaudio2-default-library` (the MinGW-w64 build's li
 `0011-guest-priorities-above-the-host-s-ordinary-threads` (a title's workers get the processor on
 a busy PC), `0020-frame-capture-and-times`, `0021-raw-render-back-end` (what RecompArch's own
 graphics-card renderer, `cores/xbox/gpu/`, is given), `0022-show-a-frame-when-it-is-finished`,
-`0023-answer-kickoffs-at-every-command`, `0025-blend-skinned-vertices`,
+`0023-answer-kickoffs-at-every-command`, `0025-blend-skinned-vertices` (fixed-function meshes
+that bend, D3D's vertex blending; for both renderers, not behind the console-fixes switch),
 `0026-read-the-other-channel-orders`, `0027-dot-product-texture-coordinates`,
 `0028-two-dimensional-copies`, `0029-surfaces-of-five-bits-a-colour`,
 `0030-leave-out-what-no-game-uses` and
