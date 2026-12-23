@@ -270,6 +270,9 @@ under GPL-2.0-or-later is tagged `last-gpl2-or-later`); see
   | `runtime/ps2/vu.h`, `vu.cpp`, `ee_vu.cpp` | `pcsx2/VUops.cpp`, `VU0microInterp.cpp`, `VU0.cpp` (commit af289635) | follows (how long results take, what waits for what), rewritten |
   | `tools/ps2/vu_find.py` | `pcsx2/Vif_Codes.cpp` (commit af289635) | follows (what the bits of the order MPG mean) |
   | `runtime/ps2/gs.h`, `gs.cpp` | `pcsx2/GS/GSRegs.h`, `GSTables.cpp`, `GSLocalMemory.h`, `GSLocalMemory.cpp`, `GSClut.cpp`, `GSState.cpp`, `GSDrawingContext.cpp`, `GS/Renderers/SW/GSRendererSW.cpp`, `GSRasterizer.cpp` (commit af289635) | follows (which bits of the graphics chip's registers mean what, how pixels are laid out in its memory, the colour table, transfers, which pixels pass the tests; what was tried on a console), written new |
+  | `runtime/ps2/vif.h`, `vif.cpp` | `pcsx2/Vif_Codes.cpp`, `Vif_Unpack.cpp`, `Vif_Transfer.cpp`, `Vif.cpp`, `Vif1_Dma.cpp` (commit af289635) | follows (what the data units' orders and registers do), written new |
+  | `runtime/ps2/gif.h`, `gif.cpp` | `pcsx2/Gif_Unit.h`, `Gif.h` (commit af289635) | follows (who may send to the graphics chip when), written new |
+  | `runtime/ps2/hardware.h`, `hardware.cpp` | `pcsx2/Dmac.cpp`, `Hw.cpp`, `SPR.cpp`, `Vif1_Dma.cpp`, `Gif.cpp`, `GS.cpp` (commit af289635) | follows (how transfers read their lists, which bits of the registers mean what), written new |
   | `runtime/ps2/ee_wide.h` | the same rules as `ee_float.h` (pull request 12001) | our own way to keep the exact numbers in doubles |
   | `runtime/ps2/vu_built.h`, `tools/ps2/vu_translate.py` | `pcsx2/VUops.cpp`, `VUflags.cpp`, `VU1microInterp.cpp`, `x86/microVU.h`, `x86/microVU_Compile.inl` (commit af289635) | follows (how long results take, what waits for what; the idea of building a block once per state of the pipeline), rewritten |
 
