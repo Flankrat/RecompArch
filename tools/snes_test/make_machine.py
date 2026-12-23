@@ -14,17 +14,22 @@ nothing from a console:
            hard: changing register widths, jumps through tables, code in RAM, transfers that stop the processor, and a
            sound program that writes over itself
   superfx  a Super FX cartridge: the chip runs a small program of ours while the 65816 waits in RAM (see superfx())
+  fxrom    a Super FX cartridge whose 65816 runs on in the program the chip has taken (see fxrom())
 And three without sound, run interpreted only: edge_dma, edge_hdma, edge_start move an interrupt one dot a picture past
 the cycle a memory transfer starts in (see edge()).
 """
 
 import argparse
+import random
 import sys
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
+from gsu import emit_blocks as gsu  # noqa: E402
 from snes import recompile  # noqa: E402
+
+GSU_PROGRAMS = 8    # gsu0 .. gsu7: superfx() with gsu_random(seed) as the chip's program, and its recompiled Super FX code
 
 
 class Program:
@@ -217,7 +222,74 @@ def edge(kind):
     return end(r, "RECOMPARCH EDGE", irq=0x8900)
 
 
-def superfx():
+def gsu_random(seed):
+    """A random Super FX program of the kinds tools/gsu/emit_blocks.py recompiles (stage B's first slice), at A000, ending in
+    STOP: register arithmetic with every prefix (WITH/FROM/TO, ALT1-3, MOVE, MOVES, #n forms), IBT/IWT, shifts, forward
+    branches with an instruction behind them, short LOOPs. R12/R13 belong to the loops, R14/R15 are never written (a write
+    starts a ROM read or a jump, not in the slice). Our own; tests GsuLockstep in machine_test.cpp."""
+    rng = random.Random(seed)
+    alu = [0x50, 0x60, 0x70, 0xC0]                          # ADD SUB AND OR (+ register or #n in the low nibble)
+    simple = [0x03, 0x04, 0x4D, 0x4F, 0x70, 0x95, 0x96, 0x97, 0x9E, 0xC0]
+
+    def reg(top=12):
+        return rng.randrange(top)
+
+    def chunk():
+        """One self-contained instruction with its prefixes: no prefix pending after it."""
+        k = rng.randrange(10)
+        pre = []
+        if k < 4:                                           # ALU with optional FROM/TO or WITH and ALT1/2/3
+            if rng.random() < 0.5:
+                pre.append(0x20 | reg())
+            else:
+                if rng.random() < 0.5:
+                    pre.append(0xB0 | reg(16))
+                if rng.random() < 0.5:
+                    pre.append(0x10 | reg())
+            alt = rng.choice((None, 0x3D, 0x3E, 0x3F))
+            if alt:
+                pre.append(alt)
+            low = rng.randrange(1, 16) if alu[k] in (0x70, 0xC0) else rng.randrange(16)
+            return pre + [alu[k] | low]
+        if k == 4:
+            return [rng.choice((0xD0, 0xE0)) | reg()]       # INC / DEC
+        if k == 5:
+            return [0xA0 | reg(), rng.randrange(256)]       # IBT
+        if k == 6:
+            return [0xF0 | reg(), rng.randrange(256), rng.randrange(256)]   # IWT
+        if k == 7:                                          # MOVE Rb,Ra (WITH a, TO b) / MOVES Ra,Rb (WITH a, FROM b)
+            return [0x20 | reg(16), 0x10 | reg()] if rng.random() < 0.5 else [0x20 | reg(), 0xB0 | reg(16)]
+        op = rng.choice(simple)
+        if rng.random() < 0.5:
+            pre.append(0xB0 | reg(16))
+        if rng.random() < 0.5:
+            pre.append(0x10 | reg())
+        if op == 0x96 and rng.random() < 0.5:
+            pre.append(0x3D)                                # DIV2
+        return pre + [op]
+
+    def slot():                                             # behind a branch: one byte, no prefix
+        return [rng.choice((0x01, 0xD0 | reg(), 0xE0 | reg(), 0x50 | reg(16), 0x4F, 0x03))]
+
+    code = []
+    for n in range(12):
+        code += [0xF0 | n, rng.randrange(256), rng.randrange(256)]          # IWT Rn: something to work on
+    for _ in range(40):
+        k = rng.randrange(8)
+        if k < 6:
+            code += chunk()
+        elif k == 6:                                        # a forward branch over a few chunks
+            over = sum((chunk() for _ in range(rng.randrange(1, 4))), [])
+            behind = slot()
+            code += [rng.randrange(5, 16), 1 + len(over)] + behind + over
+        else:                                               # LOOP: IWT R12,#n; IWT R13,#top; top: body; LOOP; slot
+            body = sum((chunk() for _ in range(rng.randrange(1, 4))), [])
+            top = 0xA000 + len(code) + 6
+            code += [0xFC, rng.randrange(1, 6), 0, 0xFD, top & 255, top >> 8] + body + [0x3C] + slot()
+    return bytes(code + [0x00, 0x01])                        # STOP (and a NOP the chip reads ahead)
+
+
+def superfx(chip=None, title="RECOMPARCH SUPER FX"):
     """A Super FX cartridge (header kind 15: ROM, Super FX, RAM, battery; 32 KB of the chip's RAM). The Super FX adds 1 to 100
     in a loop and stores the sum (5050 = 13BA) as a word at 0100 of its RAM, then stops. While it runs the cartridge's
     program belongs to it (the 65816 reads 0s and 1s there), so the 65816 starts it and waits from the console's RAM
@@ -228,10 +300,13 @@ def superfx():
     The chip's instructions are written here from the Super FX's published description; no game's code."""
     r = begin()
     here = r.at
-    r.to(0xA000).put(0xA0, 0x00, 0xA1, 0x00)                # the chip's program: IBT R0,#0; IBT R1,#0
-    r.put(0xFC, 100, 0x00, 0xFD, "gloop")                   # IWT R12,#100; IWT R13,#gloop
-    r.put("=gloop", 0xD1, 0x51, 0x3C, 0x01)                 # INC R1; ADD R1 (R0 += R1); LOOP (R12-1, on to R13 if not 0); NOP after it
-    r.put(0xF2, 0x00, 0x01, 0x32, 0x00, 0x01)               # IWT R2,#0100; STW (R2); STOP; NOP
+    if chip is not None:                                    # another program for the chip (gsu_random)
+        r.to(0xA000).put(*chip)
+    else:
+        r.to(0xA000).put(0xA0, 0x00, 0xA1, 0x00)            # the chip's program: IBT R0,#0; IBT R1,#0
+        r.put(0xFC, 100, 0x00, 0xFD, "gloop")               # IWT R12,#100; IWT R13,#gloop
+        r.put("=gloop", 0xD1, 0x51, 0x3C, 0x01)             # INC R1; ADD R1 (R0 += R1); LOOP (R12-1, on to R13 if not 0); NOP after it
+        r.put(0xF2, 0x00, 0x01, 0x32, 0x00, 0x01)           # IWT R2,#0100; STW (R2); STOP; NOP
     r.to(here)
     # in RAM: LDA #A0, STA 301F (R15's upper byte: that starts the chip), then INX, LDA 3030, AND #20, BNE back, RTL: X counts
     # the turns the 65816 waited, which pins the chip's speed against the 65816's (a chip run too seldom still finishes)
@@ -248,7 +323,38 @@ def superfx():
     r.put("=blank", 0xAD, 0x12, 0x42, 0x30, "~blank")       # as picture(): then pictures and pads, a WAI loop
     r.set(0x2100, 0x0F), r.set(0x4200, 0x81)
     r.put("=loop", 0xCB, 0xE6, 0x16, 0x80, "~loop")
-    return end(r, "RECOMPARCH SUPER FX", kind=0x15, chip_ram=5)
+    return end(r, title, kind=0x15, chip_ram=5)
+
+
+def fxrom():
+    """Super FX cartridge 2: the 65816 starts the chip from the cartridge's program and runs on there. Once the chip runs with
+    RON set the 65816 fetches 0s and 1s from the program (an odd address gives 01, an even one 00, 04, 08 or 0C), so the bytes
+    after STA 301F are a sled that means the same either way: pairs 01 20, ORA (20,X) at odd addresses; the held program
+    makes it ORA (00/04/08/0C,X). Those pointers (X = 0) lead to 11 at 0300, the real one at 20 to 22 at 0302, so A says
+    which bytes the 65816 ran: after the chip's STOP (it gives the program back) the sled runs out into STA 44, and 7E:0044
+    is A0 | 11 | 22 = B3 when the held part was fetched as the chip shows it, A0 | 22 = A2 when compiled code ran the real
+    bytes. The chip runs superfx()'s summing program (5050 at 70:0100). Written here; no game's code."""
+    r = begin()
+    here = r.at
+    r.to(0xA000).put(0xA0, 0x00, 0xA1, 0x00, 0xFC, 100, 0x00, 0xFD, 0x0A, 0xA0)   # as superfx(): IBT R0/R1 #0; IWT R12 #100, R13 #A00A
+    r.put(0xD1, 0x51, 0x3C, 0x01, 0xF2, 0x00, 0x01, 0x32, 0x00, 0x01)              # A00A: INC R1; ADD R1; LOOP; NOP; IWT R2; STW; STOP; NOP
+    r.to(here)
+    for at in (0x00, 0x04, 0x08, 0x0C):                     # the held program's pointers: 0300
+        r.set(at, 0x00), r.set(at + 1, 0x03)
+    r.set(0x20, 0x02), r.set(0x21, 0x03)                    # the real one: 0302
+    r.set(0x0300, 0x11), r.set(0x0302, 0x22)
+    r.set(0x3037, 0x00), r.set(0x3039, 0x00), r.set(0x3034, 0x00), r.set(0x303A, 0x18), r.set(0x301E, 0x00)
+    r.put(0xA2, 0x00, 0x00, 0x4C, 0x00, 0xB0)               # LDX #0, JMP B000
+    r.to(0xB000).put(0xA9, 0xA0, 0x8D, 0x1F, 0x30)          # LDA #A0, STA 301F: the chip starts; the next fetch is at B005, odd
+    for _ in range(0x600):
+        r.put(0x01, 0x20)                                   # ORA (20,X)
+    r.put(0x85, 0x44)                                       # STA 44
+    r.put(0xAD, 0x31, 0x30, 0x85, 0x42)                     # LDA 3031 (clears the chip's interrupt), STA 42
+    r.put(0xAF, 0x00, 0x01, 0x70, 0x85, 0x40, 0xAF, 0x01, 0x01, 0x70, 0x85, 0x41)       # the sum, as superfx()
+    r.put("=blank", 0xAD, 0x12, 0x42, 0x30, "~blank")
+    r.set(0x2100, 0x0F), r.set(0x4200, 0x81)
+    r.put("=loop", 0xCB, 0xE6, 0x16, 0x80, "~loop")
+    return end(r, "RECOMPARCH FX ROM", kind=0x15, chip_ram=5)
 
 
 def voice(p, pitch=0x10):
@@ -296,7 +402,7 @@ def main():
     text = []
     for name, rom, sounds in (("picture", picture([tone()]), [tone()]), ("silent", picture([]), []), ("talk", talk(), [answer()]),
                               ("twice", picture([tone(0x20), tone()]), [tone(0x20), tone()]),
-                              ("lost", picture([bytes([0x5F, 0xC5, 0xFF])]), []), ("superfx", superfx(), [])):
+                              ("lost", picture([bytes([0x5F, 0xC5, 0xFF])]), []), ("superfx", superfx(), []), ("fxrom", fxrom(), [])):
         text.append(numbers(name + "_rom", rom))
         if sounds:
             text.append(numbers(name + "_sound", sounds[-1]))
@@ -305,6 +411,16 @@ def main():
         text.append(code)
     for kind in ("dma", "hdma", "start"):                   # (interpreted only: the rule is the same for compiled code)
         text.append(numbers("edge_%s_rom" % kind, edge(kind)))
+    rows = []
+    for n in range(GSU_PROGRAMS):                           # the Super FX's own code, recompiled (stage B's first slice)
+        chip = gsu_random(1000 + n)
+        rom = superfx(chip, "RECOMPARCH GSU %d" % n)
+        text.append(numbers("gsu%d_rom" % n, rom))
+        text.append(gsu.emit(lambda a, chip=chip: chip[a - 0xA000] if 0 <= a - 0xA000 < len(chip) else 0x01, [0xA000],
+                             prefix="gsu%d" % n))
+        rows.append("{gsu%d_rom, gsu%d_blocks, sizeof gsu%d_blocks / sizeof *gsu%d_blocks}" % (n, n, n, n))
+    text.append("struct GsuProgram { const uint8_t* rom; const GsuBlock* code; uint32_t count; };\n"
+                "static const GsuProgram gsu_programs[] = {%s};\n" % ", ".join(rows))
     out.write_text("\n".join(text), encoding="utf-8", newline="\n")
 
 

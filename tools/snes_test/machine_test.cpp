@@ -10,6 +10,14 @@
 #include <vector>
 #include "snes_code.h"
 #include "snes_machine.h"
+
+// The Super FX's recompiled code (stage B) traces itself here after each instruction: the test compares that with MesenCE.
+static std::vector<SnesGsuSeen>* g_gsu_trace;
+static const uint8_t* g_gsu_rom; // the cartridge: the chip's program lies LoROM-wise from 8000
+struct GsuRegs;
+static void GsuRecord(const GsuRegs* g, uint16_t r15, uint8_t buf);
+#define GSU_AFTER(g, r15, buf) GsuRecord(g, (uint16_t)(r15), (uint8_t)(buf))
+#include "gsu/gsu_blocks.h"
 #include "machine_programs.inc" // made by tools/snes_test/make_machine.py: our own programs, and their recompiled code
 
 static int g_bad, g_done;
@@ -182,6 +190,143 @@ static void SuperFx()
     printf("superfx: the chip's sum 5050 seen, interpreted and compiled alike\n");
 }
 
+// make_machine.py's fxrom(): the 65816 starts the chip from the cartridge's program and runs on in it. While the chip holds
+// the program the 65816 fetches 0s and 1s there (MesenCE's GsuRomHandler), so compiled code made from the real bytes must
+// give way to the interpreter until the chip lets go: 7E:0044 = B3 (A2 if the real bytes ran), the same time both ways.
+static void FxRom()
+{
+    uint64_t clock[2] = {};
+    uint8_t seen[2] = {};
+    for (int compiled = 0; compiled < 2; compiled++)
+    {
+        const char* why = nullptr;
+        SnesMachine* m = snes_machine_new(fxrom_rom, sizeof fxrom_rom, &why);
+        CHECK(m && !why, "fxrom: %s", why ? why : "");
+        if (!m)
+            return;
+        if (compiled)
+            CHECK(Use(m, fxrom_blocks, fxrom_sound_blocks), "fxrom: its own code was refused");
+        const uint16_t none[2] = {0, 0};
+        for (int k = 0; k < 10; k++)
+            snes_machine_frame(m, none);
+        const uint32_t sum = snes_machine_peek(m, 0x7E0040) | snes_machine_peek(m, 0x7E0041) << 8;
+        seen[compiled] = snes_machine_peek(m, 0x7E0044);
+        CHECK(sum == 5050, "fxrom: the chip's sum is %u (%s)", sum, compiled ? "compiled" : "interpreted");
+        CHECK(seen[compiled] == 0xB3, "fxrom: 7E:0044 is %02X, not B3 (%s): the held program wasn't fetched as the chip shows it", seen[compiled],
+              compiled ? "compiled" : "interpreted");
+        CHECK(snes_machine_peek(m, 0x7E0016) > 5, "fxrom: the pictures after it didn't come (%u)", snes_machine_peek(m, 0x7E0016));
+        if (compiled)
+            CHECK(snes_machine_counts(m).cpu_functions > 0, "fxrom: no compiled code ran");
+        clock[compiled] = snes_machine_clock(m);
+        snes_machine_free(m);
+    }
+    CHECK(clock[0] == clock[1], "fxrom: compiled and interpreted took different time");
+    printf("fxrom: the 65816 ran on in the chip's program as the chip shows it (%02X %02X), interpreted and compiled alike\n", seen[0], seen[1]);
+}
+
+// ---- the Super FX's own program recompiled (stage B, first slice), instruction by instruction against MesenCE's Gsu ----
+// What compiled code costs: the chip reads its program from the cartridge (standard clock, outside the cache): 6 ticks a
+// byte, as MesenCE's Gsu::ReadProgramByte. (The test programs lie at A000 and nothing caches them.)
+extern "C" uint8_t gsu_peek(GsuRegs* g, uint16_t at)
+{
+    (void)g;
+    return at >= 0x8000 ? g_gsu_rom[at - 0x8000] : 0;
+}
+extern "C" uint8_t gsu_fetch(GsuRegs* g, uint16_t at)
+{
+    g->cycles += 6;
+    return gsu_peek(g, at);
+}
+static SnesGsuSeen Look(const GsuRegs* g, uint16_t r15, uint8_t buf)
+{
+    SnesGsuSeen v = {g->cycles, {}, g->z, g->c, g->s, g->ov, g->alt1, g->alt2, g->with, g->src, g->dst, buf, g->running};
+    memcpy(v.r, g->r, sizeof v.r);
+    v.r[15] = r15;
+    return v;
+}
+static void GsuRecord(const GsuRegs* g, uint16_t r15, uint8_t buf) { g_gsu_trace->push_back(Look(g, r15, buf)); }
+static bool Same(const SnesGsuSeen& a, const SnesGsuSeen& b)
+{
+    return a.cycles == b.cycles && !memcmp(a.r, b.r, sizeof a.r) && a.z == b.z && a.c == b.c && a.s == b.s && a.ov == b.ov &&
+           a.alt1 == b.alt1 && a.alt2 == b.alt2 && a.with == b.with && a.src == b.src && a.dst == b.dst && a.buf == b.buf &&
+           a.running == b.running;
+}
+static void MesenSeen(void* user, const SnesGsuSeen* s)
+{
+    auto& v = *(std::vector<SnesGsuSeen>*)user;
+    if (v.empty() || !Same(v.back(), *s))
+        v.push_back(*s);
+}
+static std::string Show(const SnesGsuSeen& s)
+{
+    char t[300];
+    int n = snprintf(t, sizeof t, "t%llu", (unsigned long long)s.cycles);
+    for (int k = 0; k < 16; k++)
+        n += snprintf(t + n, sizeof t - n, " %04X", s.r[k]);
+    snprintf(t + n, sizeof t - n, " zcso %u%u%u%u alt %u%u with %u src %u dst %u buf %02X run %u", s.z, s.c, s.s, s.ov, s.alt1, s.alt2,
+             s.with, s.src, s.dst, s.buf, s.running);
+    return t;
+}
+
+// make_machine.py's gsu0..gsu7: random programs of the slice's instructions (gsu_random). MesenCE's Gsu runs each in the
+// whole machine; its state is noted every time the memory manager lets it catch up (one instruction at most each time: one
+// costs 6 ticks or more, the chip is asked every 2). The recompiled functions then run the same program from the same start,
+// noting their state after each instruction: both lists must be the same, registers, flags, prefixes, the byte read
+// ahead and the clock, to the end (STOP).
+static void GsuLockstep()
+{
+    size_t instructions = 0;
+    for (size_t p = 0; p < sizeof gsu_programs / sizeof *gsu_programs; p++)
+    {
+        const GsuProgram& prog = gsu_programs[p];
+        std::vector<SnesGsuSeen> mesen, ours;
+        const char* why = nullptr;
+        SnesMachine* m = snes_machine_new(prog.rom, 0x8000, &why);
+        CHECK(m && !why, "gsu%zu: %s", p, why ? why : "");
+        if (!m)
+            continue;
+        snes_machine_gsu_watch(m, MesenSeen, &mesen);
+        const uint16_t none[2] = {0, 0};
+        for (int k = 0; k < 4; k++)
+            snes_machine_frame(m, none);
+        snes_machine_free(m);
+        CHECK(mesen.size() > 50 && !mesen.back().running, "gsu%zu: MesenCE's chip didn't run to its STOP (%zu states)", p, mesen.size());
+        if (mesen.empty())
+            continue;
+
+        // the same start; the chip first runs the NOP it holds from its last STOP (the interpreter's: no function enters there)
+        GsuRegs g = {};
+        memcpy(g.r, mesen[0].r, sizeof g.r);
+        g.z = mesen[0].z, g.c = mesen[0].c, g.s = mesen[0].s, g.ov = mesen[0].ov, g.buf = mesen[0].buf, g.running = 1;
+        g.cycles = mesen[0].cycles, g.limit = ~0ull;
+        g_gsu_rom = prog.rom, g_gsu_trace = &ours;
+        ours.push_back(Look(&g, g.r[15], g.buf));
+        CHECK(g.buf == 0x01, "gsu%zu: the chip didn't start with a NOP read ahead (%02X)", p, g.buf);
+        g.buf = gsu_fetch(&g, g.r[15]), g.r[15]++;
+        GsuRecord(&g, g.r[15], g.buf);
+        for (int turns = 0; g.running && turns < 100000; turns++)
+        {
+            const GsuBlock* b = nullptr;
+            for (uint32_t i = 0; i < prog.count && !b; i++)
+                if (prog.code[i].addr == (uint16_t)(g.r[15] - 1) && gsu_peek(&g, (uint16_t)(g.r[15] - 1)) == g.buf)
+                    b = &prog.code[i];
+            CHECK(b, "gsu%zu: no compiled code for %04X", p, g.r[15] - 1);
+            if (!b)
+                break;
+            b->run(&g);
+        }
+        size_t k = 0;
+        while (k < mesen.size() && k < ours.size() && Same(mesen[k], ours[k]))
+            k++;
+        CHECK(k == mesen.size() && k == ours.size(), "gsu%zu: compiled and MesenCE part after state %zu of %zu/%zu:\n  mesen %s\n  ours  %s\n  before %s",
+              p, k, mesen.size(), ours.size(), k < mesen.size() ? Show(mesen[k]).c_str() : "-", k < ours.size() ? Show(ours[k]).c_str() : "-",
+              k ? Show(mesen[k - 1]).c_str() : "-");
+        instructions += ours.size() - 1;
+    }
+    printf("gsu: %zu random Super FX programs, %zu instructions recompiled and run alike, state by state, as MesenCE's Gsu\n",
+           sizeof gsu_programs / sizeof *gsu_programs, instructions);
+}
+
 int main(int argc, char** argv)
 {
     const char* why = nullptr;
@@ -312,6 +457,8 @@ int main(int argc, char** argv)
          "15/0x2 14/0x4 15/0x2 14/0x4");
 
     SuperFx();
+    FxRom();
+    GsuLockstep();
 
     std::vector<uint8_t> nothing(0x8000, 0);
     CHECK(!snes_machine_new(nothing.data(), nothing.size(), &why) && why, "zeros were taken for a game");

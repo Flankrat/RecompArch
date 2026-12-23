@@ -60,6 +60,16 @@ SnesCounts snes_machine_counts(const SnesMachine* m);
 uint32_t snes_machine_missed(const SnesMachine* m, uint32_t* places, uint32_t most);
 uint32_t snes_machine_sound_missed(SnesMachine* m, const uint8_t** memory, uint16_t* places, uint32_t most);
 
+/* For tests (the Super FX's recompiled code against MesenCE's interpreter): called before and after each time the
+ * memory manager lets a running Super FX catch up, with its state then. Nothing for cartridges without one. */
+typedef struct SnesGsuSeen
+{
+    uint64_t cycles; /* MesenCE's CycleCount */
+    uint16_t r[16];
+    uint8_t z, c, s, ov, alt1, alt2, with, src, dst, buf, running;
+} SnesGsuSeen;
+void snes_machine_gsu_watch(SnesMachine* m, void (*seen)(void* user, const SnesGsuSeen* state), void* user);
+
 enum
 {
     SNES_B = 0x8000, SNES_Y = 0x4000, SNES_SELECT = 0x2000, SNES_START = 0x1000, SNES_UP = 0x0800, SNES_DOWN = 0x0400,
