@@ -46,12 +46,19 @@ struct Hub
     std::string log;
 } s_hub;
 
+// Paths go through the table as UTF-8 (family.h)
+std::string Utf8(const fs::path& p)
+{
+    const std::u8string u = p.u8string();
+    return { u.begin(), u.end() };
+}
+
 int Path(const RaHost*, RaPathKind kind, char* out, size_t n)
 {
     fs::path p = s_hub.game;
     if (kind == RA_PATH_SAVES) p /= "saves";
     fs::create_directories(p);
-    std::snprintf(out, n, "%s", p.string().c_str());
+    std::snprintf(out, n, "%s", Utf8(p).c_str());
     return RA_OK;
 }
 const char* Setting(const RaHost*, const char* key)
@@ -124,7 +131,8 @@ std::vector<uint8_t> Read(const fs::path& p)
 
 // A small program of ours: shows the held buttons in the picture's scroll register and counts its
 // starts in the cartridge's kept memory (which is FF everywhere when new: the first start makes 0).
-std::vector<uint8_t> CounterGame()
+// busy: it also changes that memory all the time.
+std::vector<uint8_t> CounterGame(bool busy = false)
 {
     std::vector<uint8_t> rom(0x8000, 0);
     static const uint8_t start[] = { 0x00, 0xC3, 0x50, 0x01 };
@@ -142,6 +150,30 @@ std::vector<uint8_t> CounterGame()
         0x18, 0xEF,
     };
     std::memcpy(&rom[0x150], code, sizeof(code));
+    static const uint8_t again[] = { 0x21, 0x02, 0xA0, 0x34, 0x18, 0xFA };   // count in A002 for ever
+    if (busy) std::memcpy(&rom[0x150 + 10], again, sizeof(again));
+    return rom;
+}
+
+// Turns the picture black if the cartridge's clock says 5 hours, else white and sets it to 5 hours. Nothing else is kept.
+std::vector<uint8_t> ClockGame(uint8_t type)
+{
+    std::vector<uint8_t> rom = CounterGame();
+    rom[0x147] = type;
+    rom[0x149] = type == 0x10 ? 0x02 : 0x00;
+    static const uint8_t code[] = {
+        0xF3, 0x3E, 0x0A, 0xEA, 0x00, 0x00,             // cartridge memory and clock on
+        0x3E, 0x0A, 0xEA, 0x00, 0x40,                   // the hours, as they stand now
+        0xAF, 0xEA, 0x00, 0x60, 0x3C, 0xEA, 0x00, 0x60,
+        0xFA, 0x00, 0xA0, 0xFE, 0x05,
+        0x3E, 0x00, 0x20, 0x02, 0x3E, 0xFF,             // 5: black
+        0xE0, 0x47,
+        0xB7, 0x20, 0x05,                               // set them, if they weren't
+        0x3E, 0x05, 0xEA, 0x00, 0xA0,
+        0x18, 0xFE,
+    };
+    std::fill(rom.begin() + 0x150, rom.begin() + 0x200, 0);
+    std::memcpy(&rom[0x150], code, sizeof(code));
     return rom;
 }
 
@@ -155,7 +187,7 @@ struct Session
     bool Open(const fs::path& install, const std::string& library = "")
     {
         static std::string dir, lib;
-        dir = install.string();
+        dir = Utf8(install);
         lib = library;
         RaGameInfo info{};
         info.struct_size = sizeof(info);
@@ -176,6 +208,16 @@ struct Session
     }
 };
 
+// No waiting for real time (retro_family.cpp looks at this when it opens a game)
+void Fast(bool on)
+{
+#ifdef _WIN32
+    _putenv_s("RECOMP_RETRO_FAST", on ? "1" : "0");
+#else
+    setenv("RECOMP_RETRO_FAST", on ? "1" : "0", 1);
+#endif
+}
+
 uint64_t Pictures()
 {
     std::lock_guard g(s_hub.lock);
@@ -190,7 +232,8 @@ bool WaitPictures(uint64_t more)
 
 void Family()
 {
-    const fs::path root = fs::temp_directory_path() / "recomparch_gb_family_test";
+    // (a folder with letters no single Windows code page has, as in a player's name)
+    const fs::path root = fs::temp_directory_path() / u8"recomparch_gb_family_test_é_ñ_ポ";
     fs::remove_all(root);
     s_hub.game = root / "Counter";
     const fs::path install = s_hub.game / "game" / "GB00000000", save = s_hub.game / "saves" / "Counter.sav";
@@ -267,6 +310,117 @@ void Family()
     quick.family->stop(quick.game);
     Check(Read(save)[0] >= 2, "stop while paused");
 
+    // a save that is there but can't be read (here: a folder of that name) isn't written over
+    s_hub.game = root / "Held";
+    Write(s_hub.game / "game" / kRetroGameFile, CounterGame());
+    Write(s_hub.game / "saves" / "Held.sav" / "inside", { 1, 2, 3 });
+    s_hub.log.clear();
+    Session held2;
+    Check(held2.Open(s_hub.game / "game"), "a game opens although its save can't be read");
+    held2.Start();
+    WaitPictures(40);
+    held2.Stop();
+    Check(s_hub.log.find("can't be read") != std::string::npos, "and that is said");
+    Check(Read(s_hub.game / "saves" / "Held.sav" / "inside").size() == 3 && !fs::exists(s_hub.game / "saves" / "Held.sav.new"),
+          "the save is left as it is");
+
+    // a cartridge's clock is part of its save, also when the game changes nothing else, and when there is nothing else
+    // (type 0F has no memory)
+    s_hub.settings["gb.colours"] = "contrast";
+    for (uint8_t type : { 0x0F, 0x10 })
+    {
+        s_hub.game = root / (type == 0x0F ? "Clock" : "ClockAndMemory");
+        const fs::path clock = s_hub.game / "saves" / (std::string(type == 0x0F ? "Clock" : "ClockAndMemory") + ".sav");
+        Write(s_hub.game / "game" / kRetroGameFile, ClockGame(type));
+        for (int start = 0; start < 2; start++)
+        {
+            Session c;
+            Check(c.Open(s_hub.game / "game"), "a cartridge with a clock opens");
+            c.Start();
+            WaitPictures(start ? 5 : 45);
+            f->pause(c.game, 1);
+            if (!start) Check(fs::exists(clock), "setting only the clock is saved, once the game is quiet");
+            // (the picture is white while the clock isn't set, black once the program finds its own hour in it)
+            uint32_t shown = 0;
+            {
+                std::lock_guard g(s_hub.lock);
+                shown = s_hub.last[0];
+            }
+            Check(shown == (start ? 0xFF000000u : 0xFFFFFFFFu), start ? "the clock is still set at the next start" : "a new clock isn't set");
+            c.Stop();
+        }
+        const auto written = fs::last_write_time(clock);
+        Session idle;
+        idle.Open(s_hub.game / "game");
+        idle.Start();
+        WaitPictures(40);
+        idle.Stop();
+        Check(fs::last_write_time(clock) == written, "a clock that only goes on isn't a change");
+    }
+
+    // HALT is the interpreter's on purpose: it is never noted as missing, what follows it is
+    s_hub.game = root / "Halt";
+    {
+        std::vector<uint8_t> rom = CounterGame();
+        static const uint8_t halts[] = { 0xF3, 0xAF, 0xE0, 0x0F, 0x00, 0x3C, 0xE0, 0xFF, 0x00, 0x76, 0x76, 0x00, 0x18, 0xFB };
+        std::memcpy(&rom[0x150], halts, sizeof(halts));
+        Write(s_hub.game / "game" / kRetroGameFile, rom);
+        Session h;
+        h.Open(s_hub.game / "game");
+        h.Start();
+        WaitPictures(4);
+        h.Stop();
+        const std::vector<uint8_t> list = Read(s_hub.game / kRetroMissedFile);
+        const std::string noted(list.begin(), list.end());
+        Check(noted.find("sm83 rom 15a ") == std::string::npos && noted.find("sm83 rom 15") != std::string::npos,
+              "HALT isn't noted as missing, the code behind it is");
+    }
+
+    // backups: one a session, the five newest stay; when none can be made, the old save itself is kept
+    s_hub.game = root / "Often";
+    Write(s_hub.game / "game" / kRetroGameFile, CounterGame());
+    const fs::path often = s_hub.game / "saves" / "Often.sav", kept = s_hub.game / "save_backups";
+    for (int i = 0; i < 7; i++)     // (older ones, by their names)
+        Write(kept / ("Often_2020010" + std::to_string(i + 1) + "_000000.sav"), { (uint8_t)(100 + i) });
+    Write(often, std::vector<uint8_t>(0x2000, 7));
+    const auto play = [&] {
+        Session o;
+        o.Open(s_hub.game / "game");
+        o.Start();
+        WaitPictures(40);
+        f->reset(o.game);
+        WaitPictures(40);
+        o.Stop();
+    };
+    play();
+    std::vector<int> firsts;
+    for (const auto& e : fs::directory_iterator(kept)) firsts.push_back(Read(e.path())[0]);
+    std::sort(firsts.begin(), firsts.end());
+    Check(firsts == std::vector<int>({ 7, 103, 104, 105, 106 }), "one backup of the session, and the oldest ones went");
+    Check(Read(often)[0] == 9, "the save went on from the old one");
+    fs::remove_all(kept);
+    Write(kept, { 1 });             // (a file where the backups' folder should be)
+    s_hub.log.clear();
+    play();
+    int beside = 0;
+    for (const auto& e : fs::directory_iterator(often.parent_path()))
+        if (e.path() != often) beside += Read(e.path())[0] == 9;
+    Check(beside == 1 && Read(often)[0] == 11, "without a backup the old save is kept beside the new one, once");
+    Check(s_hub.log.find("No backup") != std::string::npos, "and that is said");
+
+    // a game that never leaves its kept memory alone is saved while it runs all the same
+    s_hub.game = root / "Busy";
+    Write(s_hub.game / "game" / kRetroGameFile, CounterGame(true));
+    Fast(true);
+    Session busy;
+    Check(busy.Open(s_hub.game / "game"), "a game that writes its save all the time opens");
+    busy.Start();
+    WaitPictures(320);
+    f->pause(busy.game, 1);
+    Check(Read(s_hub.game / "saves" / "Busy.sav").size() >= 0x2000, "its save is written although it never gets quiet");
+    busy.Stop();
+    Fast(false);
+
     // files that aren't games
     Session bad;
     Write(root / "Bad" / kRetroGameFile, std::vector<uint8_t>(20, 7));
@@ -339,11 +493,7 @@ int Play(const char* file, const char* library, int pictures, const char* shot)
     fs::remove_all(dir);
     s_hub.game = dir;
     Write(dir / kRetroGameFile, Read(file));
-#ifdef _WIN32
-    _putenv_s("RECOMP_RETRO_FAST", "1");
-#else
-    setenv("RECOMP_RETRO_FAST", "1", 1);
-#endif
+    Fast(true);
     Session s;
     if (!s.Open(dir, library)) { std::printf("%s\n", s.error); return 1; }
     s.Start();

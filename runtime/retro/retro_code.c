@@ -6,6 +6,11 @@
 #include <stdlib.h>
 #include <string.h>
 
+#ifdef _WIN32
+#define WIN32_LEAN_AND_MEAN
+#include <windows.h>
+#endif
+
 /* A table from (place, state) to a function's entry: open addressing, at most half full */
 typedef struct Slot
 {
@@ -181,6 +186,25 @@ uint32_t retro_code_missed_count(const RetroCode* c) { return c->missed_count + 
 
 /* ---- the list file ---- */
 
+/* The C library's functions with UTF-8 paths: Windows' own take another encoding */
+#ifdef _WIN32
+#define PATH_ROOM 1200
+static int wide(const char* path, wchar_t* out) { return MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, path, -1, out, PATH_ROOM) > 0; }
+static FILE* open_file(const char* path, int write)
+{
+    wchar_t w[PATH_ROOM];
+    return wide(path, w) ? _wfopen(w, write ? L"wb" : L"rb") : NULL;
+}
+static int replace_file(const char* from, const char* to)
+{
+    wchar_t f[PATH_ROOM], t[PATH_ROOM];
+    return wide(from, f) && wide(to, t) && MoveFileExW(f, t, MOVEFILE_REPLACE_EXISTING);
+}
+#else
+static FILE* open_file(const char* path, int write) { return fopen(path, write ? "wb" : "rb"); }
+static int replace_file(const char* from, const char* to) { return rename(from, to) == 0; }
+#endif
+
 typedef struct Lines
 {
     char** line;
@@ -213,7 +237,7 @@ int retro_code_write_missed(const RetroCode* c, const char* path)
     static const char head[] = "# code this game ran that wasn't compiled yet; the next build compiles it";
     add_line(&all, head, sizeof head - 1);
     char text[64 + RETRO_MAX_SNAPSHOT * 2 + 64];
-    FILE* f = fopen(path, "rb");
+    FILE* f = open_file(path, 0);
     if (f)
     {
         while (fgets(text, sizeof text, f))
@@ -242,15 +266,12 @@ int retro_code_write_missed(const RetroCode* c, const char* path)
     if (added)
     {
         char tmp[1100];
-        ok = snprintf(tmp, sizeof tmp, "%s.tmp", path) < (int)sizeof tmp && (f = fopen(tmp, "wb")) != NULL;
+        ok = snprintf(tmp, sizeof tmp, "%s.tmp", path) < (int)sizeof tmp && (f = open_file(tmp, 1)) != NULL;
         if (ok)
         {
             for (size_t i = 0; i < all.count; i++) ok &= fprintf(f, "%s\n", all.line[i]) > 0;
             ok &= fclose(f) == 0;
-#ifdef _WIN32
-            if (ok) remove(path);   /* (rename doesn't replace a file there) */
-#endif
-            ok = ok && rename(tmp, path) == 0;
+            ok = ok && replace_file(tmp, path);
         }
     }
     for (size_t i = 0; i < all.count; i++) free(all.line[i]);

@@ -49,8 +49,9 @@ RetroEntry retro_code_find_ram(const RetroCode* c, uint32_t address, uint8_t sta
 /* Whether an address is part of that piece's code */
 static inline int retro_piece_holds(const RetroPiece* p, uint32_t address)
 {
+    if (!p) return 0;
     const uint32_t i = address - p->address;
-    return p && i < p->length && (!p->used || p->used[i]);
+    return i < p->length && (!p->used || p->used[i]);
 }
 
 /* Notes code that ran without being compiled; each place once. */
@@ -64,7 +65,7 @@ void retro_code_miss_ram(RetroCode* c, uint32_t address, uint8_t state, uint32_t
                          const uint8_t* bytes, uint32_t length);
 uint32_t retro_code_missed_count(const RetroCode* c);
 
-/* Adds this run's notes to a text file, keeping the lines already there and writing none twice:
+/* Adds this run's notes to a text file (path in UTF-8, on every system), keeping the lines already there and writing none twice:
  *   <processor> rom <place> <state>                                    (hex)
  *   <processor> ram <address> <state> <first byte's address> <bytes>   (hex)
  * Returns how many lines are new, -1 when the file can't be written (the old one is then kept). */

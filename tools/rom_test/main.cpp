@@ -100,6 +100,40 @@ int main()
     CHECK(LocalGames_FolderFor({ "GB00000000", "", "The Sky Quest - Part 2" }) == "TheSkyQuestPart2_GB00000000");
     CHECK(LocalGames_FolderFor({ "GSQE01", "gc", "The Sky Quest - Part 2" }) == "TheSkyQuestPart2_GSQE");
 
+    // ---- two versions of one game, their folders chosen before either was installed ("Build all"), in both orders:
+    // a folder each, so a save each; and installing one again later leaves it where it is
+    for (int first = 0; first < 2; first++)
+    {
+        const fs::path versions[2] = {
+            Put(hub / "files" / "Own Program, The (World).gb", GameFile("OWN", false, 21)),
+            Put(hub / "files" / "Own Program, The (Europe) (Rev 1).gb", GameFile("OWN", false, 22)),
+        };
+        fs::remove_all(hub / "games" / "TheOwnProgram", ec);
+        fs::path chosen[2], went[2];
+        std::string ids[2];
+        for (int i = 0; i < 2; i++)
+        {
+            ids[i] = Install_GameId(versions[i]);
+            chosen[i] = hub / "games" / LocalGames_FolderFor({ ids[i], "", Install_GameTitle(versions[i]) }) / "game" / ids[i];
+        }
+        CHECK(chosen[0].parent_path() == chosen[1].parent_path());   // (the case this is about)
+        for (int k = 0; k < 2; k++)
+        {
+            const int i = k ^ first;
+            CHECK(Install_Run(versions[i], chosen[i], progress, error, true, &went[i]) == InstallResult::Ok);
+        }
+        CHECK(went[first] == chosen[first]);
+        CHECK(went[!first] == hub / "games" / ("TheOwnProgram_" + ids[!first]) / "game" / ids[!first]);
+        CHECK(Release_InstalledId(went[0]) == ids[0] && Release_InstalledId(went[1]) == ids[1]);
+        for (int i = 0; i < 2; i++)
+        {
+            fs::path again;
+            CHECK(Install_Run(versions[i], went[i], progress, error, true, &again) == InstallResult::Ok && again == went[i]);
+            CHECK(LocalGames_FolderFor({ ids[i], "", "The Own Program" }) == (i == first ? "TheOwnProgram" : "TheOwnProgram_" + ids[i]));
+        }
+        fs::remove_all(went[!first].parent_path().parent_path(), ec);
+    }
+
     // ---- the check, and what a reinstall must not do
     std::string problem;
     CHECK(Install_QuickCheck(to, problem) == DataStatus::Ok);

@@ -533,10 +533,18 @@ int main(int argc, char** argv)
     game.game_id = gameId.c_str();
     game.console = info && info->console ? info->console : "";
     game.core = info && info->core ? info->core : "";
-    game.install_dir = dataDir.c_str();
+    // A small console's family reads its paths as UTF-8, as family.h says. This program's narrow paths are
+    // UTF-8 as well where its manifest is understood (Windows 10 1903 and later) and on Linux; said outright here,
+    // so that a system that doesn't know the manifest's line finds a folder with an accent in its name too.
+    const auto utf8Path = [](const fs::path& p) {
+        const std::u8string u = p.u8string();
+        return std::string(u.begin(), u.end());
+    };
+    const std::string installDir = rom ? utf8Path(dataDir) : dataDir;
+    game.install_dir = installDir.c_str();
     game.disc_image = isoPath.c_str();
     const std::string libraryPath = libraryFamily ? External_FamilyPath(*release->gameInfo).string()
-                                    : rom ? GameDll_Path(*release->gameInfo).string() : std::string();
+                                    : rom ? utf8Path(GameDll_Path(*release->gameInfo)) : std::string();
     game.game_code_lib = libraryPath.c_str();   // (a library family holds its game's code; a small console's game has its own)
     game.family_options = otherFamily ? nullptr : &s_gcWii;   // (read only by the GameCube/Wii family)
 

@@ -190,6 +190,18 @@ static int64_t rom_offset(const GB_gameboy_t* gb, uint16_t pc)
 
 static uint8_t peek(void* gb, uint32_t address) { return GB_safe_read_memory(gb, (uint16_t)address); }
 
+/* STOP, HALT and the opcodes that don't exist: the recompiler leaves them to the interpreter on purpose
+ * (tools/gameboy/sm83.py HANDED_OVER), so they are never noted as missing */
+static bool handed_over(uint8_t op)
+{
+    switch (op)
+    {
+    case 0x10: case 0x76: case 0xD3: case 0xDB: case 0xDD: case 0xE3: case 0xE4: case 0xEB: case 0xEC: case 0xED: case 0xF4: case 0xFC: case 0xFD:
+        return true;
+    default: return false;
+    }
+}
+
 /* Notes RAM code the interpreter just entered, with the memory around it: from a little before
  * (loops jump back) to the end of that RAM. A few times per address: other code may follow there. */
 static void note_ram(GbrExec* x, uint16_t pc)
@@ -243,7 +255,8 @@ int GbrExec_Run(GbrExec* x, uint64_t max_instructions)
             }
             continue;
         }
-        const bool missed = !event && off != -2;
+        const bool handed = !event && off != -2 && handed_over(off >= 0 ? gb->rom[off] : peek(gb, gb->pc));
+        const bool missed = !event && off != -2 && !handed;
         if (missed && !x->last_missed)
         {
             if (off >= 0) retro_code_miss(x->code, (uint32_t)off, 0);
@@ -251,7 +264,7 @@ int GbrExec_Run(GbrExec* x, uint64_t max_instructions)
         }
         x->last_missed = missed;
         if (gb->halted || gb->stopped) x->stats.waiting++;
-        else if (event) x->stats.interp_event++;
+        else if (event || handed) x->stats.interp_event++;
         else if (off >= 0) x->stats.interp_rom++;
         else x->stats.interp_ram++;
         x->left--;

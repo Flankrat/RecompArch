@@ -299,7 +299,25 @@ const char* CoreOf(XboxConsole c) { return c == XboxConsole::Xbox360 ? "core_x36
 const char* ConsoleName(XboxConsole c) { return c == XboxConsole::Xbox360 ? "Xbox 360" : "Xbox"; }
 
 // A small console's game file (rom_games.h): copied as it is, plus kReleaseMarker
-InstallResult InstallRom(const fs::path& file, const fs::path& dest, InstallProgress& progress, std::string& error)
+// Everything a small console's game keeps (saves, code, log) lies beside games/<Name>/game/, so two games must never
+// be in one <Name>: another version of a game has the same title, and whoever chose the folder may have looked
+// before the other one was installed. A folder that holds another game: this one gets <Name>_<ID>.
+fs::path OwnRomFolder(const fs::path& dest, const std::string& id)
+{
+    const fs::path all = dest.parent_path(), folder = all.parent_path();
+    std::error_code ec;
+    if (all.filename() != "game" || fs::exists(dest / kReleaseMarker, ec)) return dest;   // (a reinstall stays where it is)
+    for (const auto& e : fs::directory_iterator(all, ec))
+        if (const std::string other = Release_InstalledId(e.path()); !other.empty() && other != id)
+        {
+            fs::path own = folder;
+            own += "_" + id;
+            return own / "game" / id;
+        }
+    return dest;
+}
+
+InstallResult InstallRom(const fs::path& file, fs::path& dest, InstallProgress& progress, std::string& error)
 {
     RomInfo rom;
     std::vector<uint8_t> contents;
@@ -310,6 +328,7 @@ InstallResult InstallRom(const fs::path& file, const fs::path& dest, InstallProg
         error = "this file is another game, or another version of this one: install it as a new game instead";
         return InstallResult::WrongVersion;
     }
+    dest = OwnRomFolder(dest, rom.id);
     progress.total = contents.size();
     progress.done = 0;
     const fs::path tmp = PartialDir(dest);
@@ -485,7 +504,12 @@ InstallResult Install_Run(const fs::path& image, const fs::path& destIn, Install
     fs::path dest = destIn;
     if (installedTo) *installedTo = dest;
     if (XboxDisc_Is(image)) return InstallXbox(image, dest, progress, error);
-    if (Rom_IsFile(image)) return InstallRom(image, dest, progress, error);
+    if (Rom_IsFile(image))
+    {
+        const InstallResult r = InstallRom(image, dest, progress, error);
+        if (installedTo) *installedTo = dest;
+        return r;
+    }
 
     // 2. the disc and its header: which game is it?
     OwnedDiscHandle disc = OpenDisc(image, error);
