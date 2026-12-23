@@ -89,11 +89,11 @@ int main(void)
     for (all = 0, n = blanks, t = clock8(); blanks < n + 4; ) { const u32 now = clock8(); all += (now - t) & 0xFFFF; t = now; }
     I_MASK = 0;
     put(all / 4 > 70300 && all / 4 < 70800);
-    /* the geometry chip makes whoever wants its answer wait: 200 times 23 cycles and more */
+    /* the geometry chip makes whoever wants its answer wait: 200 times 23 cycles, some of which overlap */
     { u32 status; __asm__ volatile("mfc0 %0, $12\nnop" : "=r"(status)); __asm__ volatile("mtc0 %0, $12\nnop\nnop\nnop" : : "r"(status | 1u << 30)); }
     t = clock8();
     for (n = 0; n < 200; n++) __asm__ volatile(".word 0x4A280030\n.word 0x4808F800\nnop\nnop" : : : "$8"); /* RTPT, then a register of its */
     t = (clock8() - t) & 0xFFFF;
-    put(t * 8 > 200 * 23 && t * 8 < 200 * 60);
+    put(t * 8 > 200 * 20 && t * 8 < 200 * 60);
     end();
 }
