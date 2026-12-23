@@ -92,6 +92,15 @@ int main()
     // a file that can't be made
     const uint32_t pixel = 0xFF0000FFu;
     CHECK(!Image_SavePNG(base / "no such folder" / "x.png", 1, 1, &pixel));
+    CHECK(!fs::exists(base / "no such folder"));
+
+    // the file is written under "<name>.part" and renamed at the end: none is left after a good save
+    CHECK(!fs::exists(base / "many.png.part"));
+    // a save that is written out but can't take the name (a folder has it) fails and leaves nothing behind
+    fs::create_directories(base / "taken.png");
+    CHECK(!Image_SavePNG(base / "taken.png", 1, 1, &pixel));
+    CHECK(fs::is_directory(base / "taken.png"));
+    CHECK(!fs::exists(base / "taken.png.part"));
 
     std::error_code ec;
     fs::remove_all(base, ec);

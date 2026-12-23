@@ -35,7 +35,16 @@ bool Image_SavePNG(const std::filesystem::path& destinationFile, uint32_t column
     // A surface that only points at the caller's pixels (no copy).
     SDL_Surface* s = SDL_CreateSurfaceFrom((int)columns, (int)rows, SDL_PIXELFORMAT_ABGR8888, (void*)colorWords, (int)(columns * 4));
     if (!s) return false;
-    bool ok = SDL_SavePNG(s, destinationFile.c_str());
+    // Written to "<name>.part" first and renamed to the real name only when the whole file is out: a write
+    // that fails half way (disk full, the program stopped) would otherwise leave a broken PNG behind, or
+    // spoil the good one that was there before. (rename replaces an older file in one step.)
+    std::filesystem::path part = destinationFile;
+    part += ".part";
+    bool ok = SDL_SavePNG(s, part.c_str());
     SDL_DestroySurface(s);
+    std::error_code ec;
+    if (ok) std::filesystem::rename(part, destinationFile, ec);
+    ok = ok && !ec;
+    if (!ok) std::filesystem::remove(part, ec);
     return ok;
 }
