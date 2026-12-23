@@ -91,6 +91,10 @@ static void damaged_disc(void)
     path[290] = 0;
     SAME(OPEN(path), -1);
     file_call(0xB0, 0x40, "cdrom:\\A\\A\\A\\A\\A\\A\\A\\A", 0, 0); SAME(OPEN("cdrom:A\\A"), -1); file_call(0xB0, 0x40, "cdrom:\\", 0, 0);
+    /* a current folder of 127 letters (64 times A), then a search from it: the path is too long, found is nothing (once read past its end) */
+    strcpy(path, "cdrom:"); for (i = 0; i < 64; i++) strcat(path, "\\A");
+    file_call(0xB0, 0x40, path, 0, 0); SAME(file_call(0xB0, 0x42, "cdrom:X*", 0x80002000u, 0), 0); SAME(OPEN("cdrom:X"), -1);
+    file_call(0xB0, 0x40, "cdrom:\\", 0, 0);
     memset(ram + 0x3000, 'A', 0x100000); memcpy(ram + 0x3000, "cdrom:", 6); r[4] = 0x80003000u; r[9] = 0xA4; s.pc = 0xA0; ps1_system(&s); SAME(r[2], -1); /* a name without an end */
     /* a file whose size or place can't be right: what is read is an error, never something else */
     root(2048); record(18, 0, 38, "A;1", 39, 0xFFFFFFFFu, 0); SAME(OPEN("cdrom:\\A;1"), 2);
