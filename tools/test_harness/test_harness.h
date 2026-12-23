@@ -7,10 +7,11 @@
 //   LogContains("text") / LogClear()   search / forget what the runtime logged
 //   WriteHostFile(path, bytes)         make a file (and its folders) holding exactly `bytes`
 //   ReadHostFile(path)                 a file's bytes, "" when unreadable
-//   FreshTestRoot("name")              an emptied folder under the temp folder
+//   FreshTestRoot("name")              a new folder of this run's own under the temp folder
 //   CheckGoldenLines("what", want, got)  compare recorded text with produced text, line by line
 //   return TestSummary();              print totals; 0 when nothing failed, else 1
 #pragma once
+#include "run_folder.h"
 #include <algorithm>
 #include <cstdio>
 #include <filesystem>
@@ -112,12 +113,8 @@ inline std::string ReadHostFile(const std::filesystem::path& where)
     return f.bad() ? std::string() : bytes;
 }
 
-// A folder `name` under the system temp folder, emptied and (re)created
+// A new, empty folder of this run's own under the system temp folder: `name` and a random tail (run_folder.h)
 inline std::filesystem::path FreshTestRoot(std::string_view name)
 {
-    std::error_code ec;
-    const std::filesystem::path root = std::filesystem::temp_directory_path(ec) / std::filesystem::path(name);
-    std::filesystem::remove_all(root, ec);   // (whatever an earlier run left there)
-    std::filesystem::create_directories(root, ec);
-    return root;
+    return NewRunFolder(std::filesystem::path(name));
 }
