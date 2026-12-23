@@ -40,6 +40,11 @@ const Row kRows[] = {
     // (unfinished: hidden until it plays a game's disc, as in the hub; coordinator's decision on #144, point 5)
     { AppInfo::kHasPlayStation,
       { "ps1", "PlayStation", "ps1", { 0.45f, 0.55f, 0.75f }, false, PlayerKey::Wii, "", "PSEXE, PS-EXE" }, true },
+    // (unfinished like the PlayStation above: its page, with the PS3 key file's row, shows with RECOMP_UNFINISHED_CONSOLES=1
+    // until it plays a game's disc; no family settings yet, no GameTDB covers)
+    { AppInfo::kHasPlayStation3,
+      { "ps3", "PlayStation 3", "", { 0.40f, 0.45f, 0.85f }, true, PlayerKey::Ps3, "",
+        "the folder of a disc or a game (PS3_GAME, USRDIR\\EBOOT.BIN), or a disc image" }, true },
 };
 
 // Whether unfinished consoles are shown too (read each time, as RomConsole_At does, so a test can try both ways)

@@ -248,13 +248,13 @@ static void UnfinishedConsoles(const char* v)
 
 static void ConsoleTableOnce(bool unfinishedShown)
 {
-    // (the PlayStation is unfinished: in the table only with the switch, as in the hub)
+    // (the PlayStation and the PlayStation 3 are unfinished: in the table only with the switch, as in the hub)
     const bool built[] = { AppInfo::kHasGameCube, AppInfo::kHasWii, AppInfo::kHasXbox360, AppInfo::kHasXbox, AppInfo::kHasGameBoy, AppInfo::kHasGameBoy, AppInfo::kHasGenesis,
-                           AppInfo::kHasPlayStation && unfinishedShown };
-    const char* const ids[] = { "gc", "wii", "x360", "xbox", "gb", "gbc", "md", "ps1" };
-    const char* const names[] = { "GameCube", "Wii", "Xbox 360", "Xbox", "Game Boy", "Game Boy Color", "Genesis", "PlayStation" };
+                           AppInfo::kHasPlayStation && unfinishedShown, AppInfo::kHasPlayStation3 && unfinishedShown };
+    const char* const ids[] = { "gc", "wii", "x360", "xbox", "gb", "gbc", "md", "ps1", "ps3" };
+    const char* const names[] = { "GameCube", "Wii", "Xbox 360", "Xbox", "Game Boy", "Game Boy Color", "Genesis", "PlayStation", "PlayStation 3" };
     size_t want = 0;
-    for (int i = 0; i < 8; i++)
+    for (int i = 0; i < 9; i++)
     {
         want += built[i];
         const ConsoleInfo* c = Console_Find(ids[i]);

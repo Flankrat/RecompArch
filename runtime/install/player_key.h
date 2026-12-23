@@ -10,6 +10,9 @@
 //   PSP programs         the PSP key file              (psp_plain.h: the program is stored decrypted
 //                        when the game is installed; a plain BOOT.BIN on the disc or the
 //                        player's own decrypted copy need no key file at all)
+//   PS3 programs         the PS3 key file              (ps3_plain.h: programs and modules are stored decrypted when
+//                        the game is installed; a download also needs its own licence and a locked disc image its
+//                        disc key, both used once and never kept; plain programs and open disc copies need nothing)
 // GameCube and Xbox discs, and an Xbox 360 game whose default.xex isn't encrypted, need none.
 //
 // The player picks a key file (16 bytes, or a text file with 32 hex digits) or types the key. It
@@ -45,9 +48,10 @@ enum class PlayerKey
     Wii,
     Xbox360,
     Psp,
+    Ps3,
 };
 // Every PlayerKey, in its order (for the screens and messages that go through them all)
-inline constexpr PlayerKey kPlayerKeys[] = { PlayerKey::Wii, PlayerKey::Xbox360, PlayerKey::Psp };
+inline constexpr PlayerKey kPlayerKeys[] = { PlayerKey::Wii, PlayerKey::Xbox360, PlayerKey::Psp, PlayerKey::Ps3 };
 
 // One value of a key file: most hold a single one, a console with several keys names each
 struct PlayerKeyValue

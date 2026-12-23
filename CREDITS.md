@@ -148,6 +148,15 @@ under GPL-2.0-or-later is tagged `last-gpl2-or-later`); see
 
     Not used: PPSSPP's `PrxDecrypter.h` (its header says GPL version 2.0 without "or later"), libkirk's `SHA1.c`/`SHA1.h` (no
     licence statement of their own), `amctrl.c` (encrypted game data and downloads), and every key table.
+  - **PS3 programs, downloads and locked disc images with the player's own files** (`runtime/install/ps3_plain.cpp`,
+    `ps3_plain.h`, `ps3_aes.h`; decryption only with `RECOMP_PLAYER_KEYS=ON`; owner's decision of Dec 23 2026): written in C++
+    after the SELF/SPRX, NPDRM, .rif/act.dat and .rap layouts and steps of [libsce](https://github.com/LittleBigRefresh/libsce)
+    (LittleBigRefresh, MIT, Zig, commit a21647b: `src/certified_file.zig`, `Self.zig`, `sce.zig`, `npdrm_keyset.zig`,
+    `unself.zig`). libsce keeps every key outside its code, in two JSON files; those files are not used or copied. A script
+    read them in memory for the NAMES and sizes of the values only (`ps3_key_names.inc`); the values come by those names from
+    the player's key file `keys/ps3.key`. AES written from FIPS-197, inflate from RFC 1950/1951 (structured like zlib's
+    puff.c by Mark Adler, zlib licence), the disc layer's sector layout from public descriptions. RPCS3's code was not read.
+    Notice: `data/licenses/ps3-libsce.txt`.
 - **[powerpc-rs](https://github.com/encounter/powerpc-rs)** (formerly ppc750cl) by Luke Street
   (MIT OR Apache-2.0, used here under MIT): the recompiler's PowerPC instruction tables,
   `tools/ppc_isa.py`, are generated from its `isa.yaml` (commit 4643ee0: the base set, the
