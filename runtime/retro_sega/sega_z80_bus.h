@@ -7,10 +7,12 @@
 #include "z80/z80_state.h"
 
 /* BlastEm has functions of these names. */
+#undef z80_run
 #define z80_run recomp_z80_run
 #define z80_reset recomp_z80_reset
 #define z80_execute recomp_z80_execute
 
+#define Z80_RAN(c) SEGA_COUNT_COMPILED(c)
 #define Z80_PEEK(c, a) sega_z80_peek(c, (a) & 0xFFFF)
 #define Z80_FETCH(c, a) sega_z80_rd(c, a)
 /* Recompiled code only runs from memory that never makes the processor wait (sega_z80.c). */
