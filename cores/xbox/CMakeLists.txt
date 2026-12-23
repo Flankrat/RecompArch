@@ -130,6 +130,14 @@ if(NOT RECOMP_CORE_PLAYER_BUILD)
         target_link_libraries(recomparch_xbox_check PRIVATE d3d11 dxgi dxguid d3dcompiler ${RECOMP_XINPUT_LIB} winmm)
     endif()
     target_include_directories(recomparch_xbox_check PRIVATE "${XBOXRECOMP_DIR}/src/input" "${XBOXRECOMP_DIR}/src")
+    # The graphics chip's "done" (toolkit patch 0032) with a command list of our own, through the
+    # runtime's memory, registers and pushbuffer thread as a game has them
+    add_executable(recomparch_xbox_signal_check selftest/gpu_signal.c)
+    target_link_libraries(recomparch_xbox_signal_check PRIVATE xboxrecomp)
+    if(WIN32)
+        target_link_libraries(recomparch_xbox_signal_check PRIVATE d3d11 dxgi dxguid d3dcompiler ${RECOMP_XINPUT_LIB} winmm)
+    endif()
+    target_include_directories(recomparch_xbox_signal_check PRIVATE "${XBOXRECOMP_DIR}/src")
 endif()
 # The console family library's own code and the boot compiled without any game too (CI has no
 # game): a change that breaks them is caught there, not only on a PC with a game set up. (Not

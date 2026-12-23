@@ -6,7 +6,7 @@
 // Based on xboxrecomp's templates/new-game/src/main.c (github.com/sp00nznet/xboxrecomp,
 // v0.18.0, Copyright (c) 2026 sp00nz, MIT licence). RecompArch's changes, under the same
 // licence (cores/xbox/LICENSE): the game folder comes from the caller instead of constants, the
-// XBE's own sections choose the runtime's switches, the D3D device's GPU semaphore is followed,
+// XBE's own sections choose the runtime's switches, the D3D device's GPU semaphore is named,
 // the crash handler names the guest function, and (Dec 2026, batch 6) the boot is split in two
 // halves so RecompArch's program can run it inside its own process (family.c).
 
@@ -164,34 +164,15 @@ static uint32_t xbe_d3d_device_ptr(const void *xbe, size_t size)
     }
 }
 
-/* Tells xboxrecomp's pushbuffer executor where the title's D3D keeps its GPU semaphore, so
- * D3D's fence wait sees the GPU make progress. The device keeps, at device+0x30, a pointer to
- * the word the GPU writes as it finishes work (BACK_END_WRITE_SEMAPHORE_RELEASE, NV2A method
- * 0x1D70); the fence wait spins until that word catches up. The executor (RECOMP_PB_EXEC)
- * writes those releases, but only into the word named with nv2a_pb_set_semaphore_target()
- * (xboxrecomp docs/technical/d3d8ltcg-device-context.md). Without it Sonic Riders stopped
- * after its first clear. The device is made at run time and a reset moves device+0x30, so a
- * small thread follows it. (Was Sonic Riders' own hook, recipes/xbox/sonicriders/hooks/
- * d3d_semaphore.c, before it was made generic.) */
-void nv2a_pb_set_semaphore_target(uint32_t guest_va);   /* xboxrecomp src/kernel/nv2a_backend.h */
+/* Where the title's D3D keeps its GPU semaphore: the device has, at device+0x30, a pointer to the
+ * word the GPU writes as it finishes work (BACK_END_WRITE_SEMAPHORE_RELEASE, NV2A method 0x1D70), and
+ * D3D's fence wait looks at that word until it catches up. xboxrecomp's pushbuffer executor
+ * (RECOMP_PB_EXEC) writes it once it knows the way there; told before the title runs, it looks at
+ * each release, so neither a late nor a moved device loses one (toolkit patch 0032). A thread here
+ * used to follow the device and could come too late on a busy PC: Sonic Riders then waited for a
+ * "done" that had been dropped, and its picture stayed black. */
+void nv2a_pb_set_semaphore_source(uint32_t device_ptr_va, uint32_t offset);   /* src/kernel/nv2a_backend.h */
 static uint32_t s_d3d_device_ptr;
-static DWORD WINAPI follow_d3d_semaphore(LPVOID unused)
-{
-    uint32_t told = 0;
-    (void)unused;
-    for (;;) {
-        uint32_t dev, sem;
-        Sleep(told ? 100 : 2);   /* often until the device is made; then only a reset moves it */
-        dev = *(volatile uint32_t *)(uintptr_t)((ptrdiff_t)s_d3d_device_ptr + g_xbox_mem_offset);
-        if (!dev || (dev & 3)) continue;
-        sem = *(volatile uint32_t *)(uintptr_t)((ptrdiff_t)dev + 0x30 + g_xbox_mem_offset);
-        if (sem && !(sem & 3) && sem != told) {
-            nv2a_pb_set_semaphore_target(sem);
-            fprintf(stderr, "[D3D] device %08X (global %08X): GPU semaphore at %08X\n", dev, s_d3d_device_ptr, sem);
-            told = sem;
-        }
-    }
-}
 
 /* ── Forward declarations ──────────────────────────────────── */
 
@@ -496,7 +477,7 @@ int ra_xbox_boot_load(const char *game_dir, int load_symbols)
         if (!getenv("RECOMP_PB_EXEC")) _putenv_s("RECOMP_PB_EXEC", "1");
         if (!getenv("RECOMP_VBLANK")) _putenv_s("RECOMP_VBLANK", "paced");
         if (!getenv("RECOMP_TITLE_KEVENTS")) _putenv_s("RECOMP_TITLE_KEVENTS", "1");
-        /* its device pointer, for the GPU semaphore (follow_d3d_semaphore, started below);
+        /* its device pointer, for the GPU semaphore (nv2a_pb_set_semaphore_source, below);
          * RECOMP_D3D_DEVICE=<hex address> names it by hand, =0 turns this off */
         {
             const char *e = getenv("RECOMP_D3D_DEVICE");
@@ -520,9 +501,8 @@ int ra_xbox_boot_load(const char *game_dir, int load_symbols)
 
 int ra_xbox_boot_run(const char *save_dir)
 {
-    /* (guest memory is there now: follow the D3D device's GPU semaphore, found above) */
-    if (s_d3d_device_ptr && getenv("RECOMP_PB_EXEC"))
-        CloseHandle(CreateThread(NULL, 0, follow_d3d_semaphore, NULL, 0, NULL));
+    /* (before the title's first command: the way to the D3D device's GPU semaphore, found above) */
+    if (s_d3d_device_ptr) nv2a_pb_set_semaphore_source(s_d3d_device_ptr, 0x30);
 
     /* Bring up the emulated APU.
      *

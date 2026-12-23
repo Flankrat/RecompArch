@@ -382,6 +382,10 @@ jobs:
       - name: recomparch_xbox_check
         run: build/${{ matrix.preset }}/cores/xbox-build/recomparch_xbox_check
 
+      # The original Xbox's graphics chip must never lose the "done" a game waits for (toolkit patch 0032)
+      - name: recomparch_xbox_signal_check
+        run: build/${{ matrix.preset }}/cores/xbox-build/recomparch_xbox_signal_check
+
       # Each game's standalone program must build on its own too: shared runtime code may name
       # functions only one game lists (Linux only, to keep the Windows job short). Runs after
       # the tests above, which use the all-games build.
