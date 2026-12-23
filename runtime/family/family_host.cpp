@@ -33,7 +33,6 @@
 #ifdef __ANDROID__
 #include "platform/android/android.h"
 #endif
-#include "platform/image.h"
 #include "platform/input.h"
 #include "platform/platform.h"
 #include "platform/window.h"
@@ -189,34 +188,7 @@ const char* Setting(const RaHost*, const char* key)
 
 // (the compositor, family/compositor.h: CPU and Direct3D 11 frames now; the other GPU kinds in
 // batches 7 / 7b)
-// The screenshot hotkey, for a frame that comes as pixels in memory: that frame as a PNG, as the
-// GameCube/Wii renderer does (gx/renderer.cpp ScreenshotIfAsked). (Frames on the graphics card:
-// not yet.)
-void ScreenshotIfAsked(const RaFrame& f)
-{
-    fs::path path;
-    if (f.kind != RA_FRAME_CPU_BGRA8 || !f.pixels || f.pitch < f.width * 4 || !Hotkeys_TakeScreenshotIn(GameDir(), path)) return;
-    std::vector<uint32_t> rgba((size_t)f.width * f.height);
-    for (uint32_t y = 0; y < f.height; y++)
-    {
-        const uint32_t* row = (const uint32_t*)((const uint8_t*)f.pixels + (size_t)f.pitch * y);
-        for (uint32_t x = 0; x < f.width; x++)
-            rgba[(size_t)y * f.width + x] = 0xFF000000u | (row[x] & 0x0000FF00u) | (row[x] >> 16 & 0xFF) | (row[x] & 0xFF) << 16;
-    }
-    Image_Init();   // (the PNG writer, on this thread)
-    const std::u8string where = path.u8string();
-    const std::string text(where.begin(), where.end());
-    const bool saved = Image_SavePNG(path, f.width, f.height, rgba.data());
-    if (saved) LOG_INFO("screenshot: {}", text);
-    else LOG_WARN("screenshot: {} can't be written", text);
-    Notice_Post(saved ? NoticeKind::Info : NoticeKind::Warning, saved ? "Screenshot saved" : "The screenshot couldn't be saved", text);
-}
-
-int Present(const RaHost*, const RaFrame* frame)
-{
-    if (frame) ScreenshotIfAsked(*frame);
-    return Compositor_Present(frame);
-}
+int Present(const RaHost*, const RaFrame* frame) { return Compositor_Present(frame); }
 
 // (revision 4: the compositor makes a family's frame images; Android only, compositor.h)
 int FrameTargets(const RaHost*, const RaFrameTargetRequest* request, RaFrameTargets* out)
