@@ -735,6 +735,27 @@ def sleep_program():
     return a.finish(), [(a.labels[name] - ROM, False) for name in ('back', 'there')]
 
 
+def ldm_program():
+    """LDMDB and LDMDA whose lowest address lies in another region than the base (rev-gba3's test gap, gba_exec.c host_ldm()):
+    from 01FFFFFC (nothing there) up to 02000000, and from 04FFFFFC (the end of the registers' area) up to 05000000. What
+    such a read gives is what was last on the bus, so the read-ahead words must be set for the lowest address, which only a
+    right `first` in host_ldm() does: a `first` 4 bytes off reads in the plain region and gives other numbers than mGBA.
+    -> the ROM"""
+    a = Asm(ROM)
+    a.b('start')
+    a.out += bytes(0xC0 - 4)
+    a.out[0xA0:0xAC] = b'TEST LDM    '
+    a.out[0xB2] = 0x96
+    a.label('start')
+    for word in (0xE3A00402, 0xE2800004, 0xE9100006,     # r0 = 02000004; ldmdb r0, {r1, r2}: 01FFFFFC, 02000000
+                 0xE3A03405, 0xE8130030,                 # r3 = 05000000; ldmda r3, {r4, r5}: 04FFFFFC, 05000000
+                 0xE2836004, 0xE9160180,                 # r6 = 05000004; ldmdb r6, {r7, r8}: 04FFFFFC, 05000000
+                 0xE0219002, 0xE0299004):                # eor r9, r1, r2; eor r9, r9, r4 (so the numbers are used)
+        a.w(word)
+    a.b('start')
+    return a.finish()
+
+
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument('--out', required=True)
@@ -765,6 +786,7 @@ def main():
         add(name, rom, parts)
     add('link', link_program())
     add('sleep', *sleep_program())
+    add('ldmcross', ldm_program())
     for path in sorted(glob.glob(os.path.join(a.also, '*.gba'))) if a.also else ():
         with open(path, 'rb') as f:
             add('p_' + re.sub(r'\W', '_', os.path.splitext(os.path.basename(path))[0].lower()), f.read())
