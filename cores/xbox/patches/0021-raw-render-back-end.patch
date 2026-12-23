@@ -1,0 +1,531 @@
+RecompArch patch to xboxrecomp 0.18.0 (github.com/sp00nznet/xboxrecomp, MIT), applied by
+cores/xbox/CMakeLists.txt. A second kind of render back end
+(Nv2aRawBackend, nv2a_backend.h) that gets each batch as the title sent it: vertex arrays, the vertex
+program with its constants, all four texture stages, combiners, fog, depth and stencil. xboxrecomp's own
+Nv2aBackend gets finished triangles with one texture and no combiners, so it can neither draw a game's 3D
+scene right nor take the vertex work off the processor. Fixed-function batches are still transformed here.
+It also answers visibility tests, and may hand a finished frame to the window itself, later, from another
+thread. It can be taken away again at any batch (register NULL): the software rasteriser then goes on.
+Without a registered raw back end nothing changes.
+nv2a_console_fixes (0; a host's raw back end sets 1 when it starts, or the host itself) turns on what patches 0022
+to 0029 do. It stays 1 when the rasteriser takes over. With it memory also counts under its other names: RAM's
+mirrors (MmGetPhysicalAddress names heap memory by the first one) and the tiled aperture, for vertices, surfaces
+and 2D copies as for textures. What is drawn, cleared or copied must still never land on the title's own code: a mirror
+is the first 64 MB again, so a surface that starts in one and one that runs over the end of memory (into the next mirror)
+are both compared with it, and a surface's size is worked out in 64 bits.
+diff --git a/src/kernel/nv2a_backend.h b/src/kernel/nv2a_backend.h
+index 87788ed..621b209 100644
+--- a/src/kernel/nv2a_backend.h
++++ b/src/kernel/nv2a_backend.h
+@@ -127,4 +127,71 @@ int nv2a_backend_decode_texture(const Nv2aTexture *tex, uint32_t *argb_out);
+  * the semaphore context DMA object through RAMIN. */
+ void nv2a_pb_set_semaphore_target(uint32_t guest_va);
+ 
++/* ---- A back end that takes the title's own data (RecompArch patch) --------
++ *
++ * Nv2aBackend above gets finished triangles: the executor has run the vertex
++ * program for every vertex on the CPU, which is where a 3D frame's time goes.
++ * This one gets a batch as the title sent it -- vertex arrays, the vertex
++ * program and its constants, combiners, textures -- so the graphics card can
++ * do that work. Everything is called on the thread that walks the pushbuffer. */
++#include "nv2a_combiner.h"
++#include "nv2a_vsh_interp.h"
++
++typedef struct { uint32_t offset, type, size, stride; } Nv2aRawAttr;
++typedef struct {
++    uint32_t offset, width, height, pitch, color, addr_u, addr_v;
++    uint32_t palette, levels, filter, border, face_stride, control0;
++    int border_color, cube, valid;
++} Nv2aRawTexture;
++typedef struct {
++    Nv2aSurface surface;                /* clip size; see clip_x, clip_y      */
++    uint32_t clip_x, clip_y, format;    /* format: SET_SURFACE_FORMAT         */
++    Nv2aRenderState state;
++    uint32_t zstencil_clear, clear_color;
++} Nv2aRawTarget;
++typedef struct {
++    Nv2aRawTarget target;
++    uint32_t prim, index_count;
++    const uint32_t *index;
++    Nv2aRawAttr attr[16];               /* size 0: current[] is used instead  */
++    const float (*current)[4];
++    const uint8_t *inline_data;         /* not NULL: offsets are into this    */
++    uint32_t inline_bytes;
++    const Nv2aVshOutput *transformed;   /* not NULL: one per index, done      */
++    const uint32_t (*program)[4];
++    const float (*constants)[4];
++    uint32_t start_slot, program_revision, constant_revision;
++    const Nv2aCombiner *combiner;       /* NULL: texture 0 times the colour   */
++    int textured;
++    Nv2aRawTexture texture[4];
++    uint32_t clip_plane_mode, fog_enable, fog_mode, fog_color;
++    float fog_param[2], aa_sx, aa_sy, near_z;
++    int count_pixels;                   /* a visibility test counts this one  */
++    float point_size;                   /* prim 1, in the surface's own scale */
++    int point_sprites;
++} Nv2aRawBatch;
++typedef struct {
++    void (*clear)(const Nv2aRawTarget *t, uint32_t flags);
++    void (*draw)(const Nv2aRawBatch *b);
++    /* `va`: the surface being shown. A back end that wants the ordinary
++     * window path writes it back to guest memory, now (returns 0: the
++     * executor hands it to the window) or later, from a thread of its own
++     * that then calls xbox_FramebufferWindowPresent itself (returns 1). */
++    int (*flip)(uint32_t va, uint32_t pitch, uint32_t width, uint32_t height,
++                uint32_t bytes_per_pixel);
++    /* Visibility tests: pixels of count_pixels batches that passed the depth
++     * and stencil tests since the last clear (waits for them); clear: 1
++     * starts a new count and returns 0. */
++    uint32_t (*pixels_passed)(int clear);
++} Nv2aRawBackend;
++void nv2a_raw_backend_register(const Nv2aRawBackend *backend);
++/* 1: the walk and the rasteriser do what RecompArch's later patches (0022 on)
++ * put right. Set before the title starts, by a raw back end's host or for the
++ * rasteriser alone; it stays set when the back end is taken away. 0: as
++ * without them. */
++extern int nv2a_console_fixes;
++/* Is [addr, addr + bytes) memory the guest owns? Addresses and sizes come
++ * from the title's commands; after a fault in those they can be anything. */
++int nv2a_guest_span_ok(uint64_t addr, uint64_t bytes);
++
+ #endif /* NV2A_BACKEND_H */
+diff --git a/src/kernel/nv2a_pb_exec.c b/src/kernel/nv2a_pb_exec.c
+index 0419fd5..9a6529b 100644
+--- a/src/kernel/nv2a_pb_exec.c
++++ b/src/kernel/nv2a_pb_exec.c
+@@ -77,12 +77,21 @@ extern uint32_t g_xbox_image_lo, g_xbox_image_hi;
+  * nothing is strictly better than writing over the guest, and a title that
+  * cannot draw is easier to debug than one that has been overwritten.
+  */
+-static int guest_span_ok(uint64_t addr, uint32_t bytes);
++static int guest_span_ok(uint64_t addr, uint64_t bytes);
+ 
+-static int surface_hits_image(uint32_t base, uint32_t bytes)
++static int surface_hits_image(uint32_t base, uint64_t bytes)
+ {
+     if (!bytes)
+         return 0;
++    /* A mirror of RAM: what lies there is what lies at the first 64 MB, the
++     * title's code among it. And past RAM's end lies its start again, the
++     * next mirror: no surface goes over that edge. (RecompArch patch) */
++    if (nv2a_console_fixes
++            && base < (uint64_t)XBOX_CONTIG_SIZE * (1 + XBOX_NUM_MIRRORS)) {
++        base %= XBOX_CONTIG_SIZE;
++        if (base + bytes > XBOX_CONTIG_SIZE)
++            return 1;
++    }
+     /* The thread stacks sit just above the image. No surface lives there, so
+      * a DMA offset that reads as a VA in that range is just as wrong as one
+      * that lands on the image. */
+@@ -122,6 +131,12 @@ static uint32_t dma_resolve(uint32_t offset)
+ {
+     extern uint32_t xbox_ContiguousAllocatedBytes(void);
+ 
++    /* The tiled aperture shows the contiguous window: one name for both, so
++     * a surface drawn by one is found by the other. (RecompArch patch) */
++    if (nv2a_console_fixes && offset >= XBOX_TILED_BASE
++            && offset - XBOX_TILED_BASE < XBOX_CONTIG_SIZE)
++        return XBOX_CONTIG_BASE + (offset - XBOX_TILED_BASE);
++
+     /* Did this runtime hand the offset out as contiguous memory? Then the
+      * bytes live in the window, and that is not a guess: the arena is a bump
+      * allocator from XBOX_CONTIG_BASE, so everything below its high-water
+@@ -145,7 +160,7 @@ static uint32_t dma_resolve(uint32_t offset)
+     return offset;                         /* nothing better to offer */
+ }
+ 
+-static int surface_write_refused(uint32_t base, uint32_t bytes, const char *what)
++static int surface_write_refused(uint32_t base, uint64_t bytes, const char *what)
+ {
+     static int said;
+ 
+@@ -160,7 +175,7 @@ static int surface_write_refused(uint32_t base, uint32_t bytes, const char *what
+                 "  [GPU]   SET_SURFACE_COLOR_OFFSET is a DMA-object offset, not "
+                 "a guest VA, and this executor treats it as one. Writing here "
+                 "would destroy the title's own code and globals.\n",
+-                what, base, base + bytes, g_xbox_image_lo, g_xbox_image_hi);
++                what, base, (uint32_t)(base + bytes), g_xbox_image_lo, g_xbox_image_hi);
+         fflush(stderr);
+     }
+     return 1;
+@@ -382,6 +397,7 @@ static float reg_f(uint32_t method)
+ 
+ /* Where BACK_END_WRITE_SEMAPHORE_RELEASE lands; see nv2a_backend.h. */
+ static uint32_t s_sem_va;
++static const Nv2aRawBackend *s_raw;          /* nv2a_backend.h (RecompArch patch) */
+ void nv2a_pb_set_semaphore_target(uint32_t guest_va) { s_sem_va = guest_va; }
+ 
+ /* Unhandled methods, ranked. The interesting output is not that something was
+@@ -528,12 +544,16 @@ static void note_unhandled(uint32_t method, uint32_t param)
+  * from 0, and the contiguous window at XBOX_CONTIG_BASE. The index of a vertex
+  * comes from the title's pushbuffer, 32 bits of it, so after a desync it can
+  * be anything; this is the one place every vertex read passes through. */
+-static int guest_span_ok(uint64_t addr, uint32_t bytes)
++static int guest_span_ok(uint64_t addr, uint64_t bytes)
+ {
+     uint64_t end = addr + bytes;
+ 
+     if (end <= (uint64_t)XBOX_CONTIG_SIZE)
+         return 1;
++    /* RAM's mirrors (RecompArch patch) */
++    if (nv2a_console_fixes
++            && end <= (uint64_t)XBOX_CONTIG_SIZE * (1 + XBOX_NUM_MIRRORS))
++        return 1;
+     return addr >= XBOX_CONTIG_BASE
+         && end <= (uint64_t)XBOX_CONTIG_BASE + XBOX_CONTIG_SIZE;
+ }
+@@ -897,6 +917,25 @@ static void surface_swizzle_update(void)
+                            &s_swz_mx, &s_swz_my);
+ }
+ 
++/* Bytes from the surface's start to the last one its clip can reach, in 64
++ * bits: rows times pitch wraps in 32, and a huge surface then looks small.
++ * (RecompArch patch) */
++static uint64_t surface_reach(void)
++{
++    uint64_t rows = (uint64_t)s_gpu.clip_y + s_gpu.clip_h;
++    uint64_t n = rows * s_gpu.pitch, last;
++
++    if (!nv2a_console_fixes)
++        return (uint32_t)n;
++    if (((s_gpu.format >> 8) & 0xF) == 2)  /* swizzled: its format's size */
++        last = ((uint64_t)surface_bpp() << ((s_gpu.format >> 16) & 0xF))
++             << ((s_gpu.format >> 24) & 0xF);
++    else                                   /* a clip may be wider than a row */
++        last = rows ? (rows - 1) * s_gpu.pitch
++                      + ((uint64_t)s_gpu.clip_x + s_gpu.clip_w) * surface_bpp() : 0;
++    return last > n ? last : n;
++}
++
+ static void clear_surface(uint32_t param)
+ {
+     uint8_t *mem = (uint8_t *)xbox_GetMemoryOffset();
+@@ -924,9 +963,7 @@ static void clear_surface(uint32_t param)
+         return;
+     {
+         uint32_t base = dma_resolve(s_gpu.color_offset);
+-        if (surface_write_refused(base,
+-                                  (s_gpu.clip_y + s_gpu.clip_h) * s_gpu.pitch,
+-                                  "clear"))
++        if (surface_write_refused(base, surface_reach(), "clear"))
+             return;
+         s_gpu.color_base = base;
+     }
+@@ -1448,7 +1485,7 @@ static int surface_begin_batch(const uint8_t *mem)
+ 
+     surface_swizzle_update();
+ 
+-    if (surface_hits_image(base, (s_gpu.clip_y + s_gpu.clip_h) * s_gpu.pitch))
++    if (surface_hits_image(base, surface_reach()))
+         return 0;
+     s_surface = (uint8_t *)mem + base;
+     return 1;
+@@ -3692,12 +3729,136 @@ static void raster_batch_program(void)
+         backend_flush(!s_xf_no_tex);
+ }
+ 
++/* ---- the raw back end (nv2a_backend.h; RecompArch patch) ------------- */
++void nv2a_raw_backend_register(const Nv2aRawBackend *backend) { s_raw = backend; }
++int nv2a_console_fixes;
++int nv2a_guest_span_ok(uint64_t addr, uint64_t bytes)
++{
++    return bytes <= XBOX_CONTIG_SIZE && guest_span_ok(addr, bytes);
++}
++
++static void raw_target(Nv2aRawTarget *t)
++{
++    current_surface(&t->surface);
++    current_render_state(&t->state);
++    t->clip_x = s_gpu.clip_x;
++    t->clip_y = s_gpu.clip_y;
++    t->format = s_gpu.format;
++    t->zstencil_clear = s_gpu.zstencil_clear;
++    t->clear_color = s_gpu.clear_color;
++}
++
++/* The batch as the title sent it. What does not run a vertex program (fixed
++ * function, screen-space quads) is transformed here, as for the rasteriser. */
++static void raw_batch(void)
++{
++    Nv2aRawBatch b;
++    uint32_t i, k, n = s_gpu.idx_count;
++    int program = batch_uses_program(), ffp = !program && batch_is_ffp();
++    uint64_t t0 = times_now(), t1;
++
++    memset(&b, 0, sizeof b);
++    raw_target(&b.target);
++    if (surface_hits_image(b.target.surface.color_va, surface_reach()))
++        return;
++    b.prim = s_gpu.prim;
++    b.index = s_gpu.idx;
++    b.index_count = n;
++    b.combiner = s_gpu.rc_seen ? &s_gpu.rc : NULL;
++    b.textured = s_gpu.texs[0].valid;
++    xf_set_viewport();
++    b.near_z = s_xf_o[2];
++    if (program) {
++        for (i = 0; i < 16; i++) {
++            b.attr[i].offset = s_gpu.attr[i].offset;
++            b.attr[i].type = s_gpu.attr[i].type;
++            b.attr[i].size = s_gpu.attr[i].stride ? s_gpu.attr[i].size : 0;
++            b.attr[i].stride = s_gpu.attr[i].stride;
++        }
++        b.current = (const float (*)[4])s_gpu.imm_attr;
++        if (s_gpu.inline_active) {
++            b.inline_data = (const uint8_t *)s_gpu.inline_buf;
++            b.inline_bytes = s_gpu.inline_count * 4;
++        }
++        nv2a_vsh_memory(&b.program, &b.constants, &b.start_slot,
++                        &b.program_revision, &b.constant_revision);
++    } else {
++        if (!ffp && !batch_is_screen_space()) {
++            s_gpu.batches_untransformed++;
++            return;
++        }
++        if (!s_xf && !(s_xf = (Nv2aVshOutput *)calloc(NV_MAX_INDICES, sizeof *s_xf)))
++            return;
++        for (i = 0; i < n; i++) {
++            Nv2aVshOutput *o = &s_xf[i];
++            if (ffp) {
++                if (!ffp_vertex(s_gpu.idx[i], o))
++                    return;
++                continue;
++            }
++            memset(o, 0, sizeof *o);
++            if (!fetch_attr(&s_gpu.attr[0], s_gpu.idx[i], o->pos))
++                return;
++            o->pos[0] *= aa_scale_x();
++            o->pos[1] *= aa_scale_y();
++            o->pos[3] = 1.0f;
++            nv2a_rc_unpack(vertex_color(s_gpu.idx[i]), o->d0);
++            if (!fetch_texcoord(s_gpu.idx[i], o->tex[0]))
++                b.textured = 0;
++            else if (tex_size_from_format(s_gpu.texs[0].color)) {
++                o->tex[0][0] /= (float)s_gpu.texs[0].width;
++                o->tex[0][1] /= (float)s_gpu.texs[0].height;
++            }
++            o->tex[0][3] = 1.0f;
++        }
++        if (!ffp)
++            b.combiner = NULL;
++        b.transformed = s_xf;
++    }
++    for (k = 0; k < 4; k++) {
++        const Texture *t = &s_gpu.texs[k];
++        Nv2aRawTexture *o = &b.texture[k];
++        o->offset = t->offset; o->width = t->width; o->height = t->height;
++        o->pitch = t->pitch; o->color = t->color;
++        o->addr_u = t->addr_u; o->addr_v = t->addr_v;
++        o->palette = t->palette; o->levels = t->levels; o->filter = t->filter;
++        o->border = t->border; o->border_color = t->border_color;
++        o->cube = t->cube; o->valid = t->valid;
++        o->control0 = s_reg[(0x1B0C + 64 * k) / 4];  /* SET_TEXTURE_CONTROL0 */
++        o->face_stride = t->valid ? tex_face_stride(t) : 0;
++    }
++    b.clip_plane_mode = s_gpu.clip_plane_mode;
++    b.fog_enable = s_gpu.fog_enable;
++    b.fog_mode = s_gpu.fog_mode;
++    b.fog_color = s_gpu.fog_color;
++    b.fog_param[0] = s_gpu.fog_param[0];
++    b.fog_param[1] = s_gpu.fog_param[1];
++    b.aa_sx = aa_scale_x();
++    b.aa_sy = aa_scale_y();
++    b.count_pixels = s_gpu.zpass_enable != 0;
++    b.point_size = (float)(s_reg[0x043C / 4] & 0x1FF) / 8.0f;   /* SET_POINT_SIZE */
++    b.point_sprites = s_reg[0x0318 / 4] != 0;     /* SET_POINT_PARAMS_ENABLE */
++    t1 = times_now();
++    nv2a_time_ns[0] += t1 - t0;
++    s_raw->draw(&b);
++    nv2a_time_ns[2] += times_now() - t1;
++    s_gpu.tris_drawn += n / 3;
++    note_drawn();
++}
++
+ static void raster_batch(void)
+ {
+     uint32_t i;
+     uint32_t before = s_gpu.tris_drawn;
+     int textured = 0;
+ 
++    if (s_raw) {
++        /* (points and lines too, which the rasteriser below leaves out) */
++        if (s_gpu.idx_count >= (s_gpu.prim >= NV_PRIM_TRIANGLES ? 3u
++                                : s_gpu.prim == NV_PRIM_POINTS ? 1u : 2u))
++            raw_batch();
++        return;
++    }
+     if (s_gpu.idx_count < 3)
+         return;
+     if (batch_uses_program() || batch_is_ffp()) {
+@@ -3889,14 +4050,14 @@ static void cap_word(uint32_t subch, uint32_t method, uint32_t param)
+ 
+ /* Writes the pages of [va, va + bytes) that changed since they were last
+  * written. record 0: only remembers them (the executor's own drawing). */
+-static void cap_range(uint32_t va, uint32_t bytes, int record)
++static void cap_range(uint32_t va, uint64_t bytes, int record)
+ {
+     const uint8_t *mem = (const uint8_t *)xbox_GetMemoryOffset();
+     uint32_t pg, last;
+ 
+     if (!bytes || !guest_span_ok(va, bytes))
+         return;
+-    last = (va + bytes - 1) >> 12;
++    last = (uint32_t)((va + bytes - 1) >> 12);
+     for (pg = va >> 12; pg <= last && pg < CAP_VA_PAGES; pg++) {
+         const uint8_t *src = mem + ((size_t)pg << 12);
+         uint32_t slot = s_cap.shadow_of[pg];
+@@ -3954,11 +4115,12 @@ static void cap_draw_inputs(void)
+ 
+ static void cap_surface(int record)
+ {
+-    uint32_t base, bytes;
++    uint32_t base;
++    uint64_t bytes;
+     if (!s_gpu.color_offset || !s_gpu.pitch)
+         return;
+     base = dma_resolve(s_gpu.color_offset);
+-    bytes = (s_gpu.clip_y + s_gpu.clip_h) * s_gpu.pitch;
++    bytes = surface_reach();
+     if (((s_gpu.format >> 8) & 0xF) == 2)
+         bytes = (1u << ((s_gpu.format >> 16) & 0xF))
+               * (1u << ((s_gpu.format >> 24) & 0xF)) * surface_bpp();
+@@ -4823,6 +4985,8 @@ void nv2a_pb_exec_method(uint32_t subch, uint32_t method, uint32_t param)
+     case 0x09C4: memcpy(&s_gpu.fog_param[1], &param, 4); break;
+     case 0x17C8:                                  /* CLEAR_REPORT_VALUE */
+         s_gpu.zpass_count = 0;
++        if (s_raw)
++            s_raw->pixels_passed(1);
+         break;
+     case 0x17CC:                                  /* SET_ZPASS_PIXEL_COUNT_ENABLE */
+         s_gpu.zpass_enable = param;
+@@ -4839,6 +5003,8 @@ void nv2a_pb_exec_method(uint32_t subch, uint32_t method, uint32_t param)
+         uint32_t at = dma_resolve(param & 0x00FFFFFFu);
+         uint64_t stamp = (uint64_t)s_gpu.reports++ * 1000u;
+         memcpy(mem + at, &stamp, 8);
++        if (s_raw)
++            s_gpu.zpass_count = s_raw->pixels_passed(0);
+         memcpy(mem + at + 8, &s_gpu.zpass_count, 4);
+         memset(mem + at + 12, 0, 4);
+         break;
+@@ -4857,6 +5023,22 @@ void nv2a_pb_exec_method(uint32_t subch, uint32_t method, uint32_t param)
+             fprintf(stderr, "[FTRACE] clear %X surf %08X %ux%u colour %08X%c",
+                     param, s_gpu.color_offset, s_gpu.clip_w, s_gpu.clip_h,
+                     s_gpu.clear_color, 10);
++        if (s_raw) {
++            Nv2aRawTarget t;
++            if (!s_gpu.color_offset || !s_gpu.pitch || !s_gpu.clip_h)
++                break;
++            /* (what a batch is asked, too: raw_batch) */
++            if (surface_write_refused(dma_resolve(s_gpu.color_offset),
++                                      surface_reach(), "clear"))
++                break;
++            surface_swizzle_update();
++            raw_target(&t);
++            s_raw->clear(&t, param);
++            s_gpu.clears++;
++            if ((param & NV097_CLEAR_COLOR_MASK) && !s_swz_on)
++                note_drawn();
++            break;
++        }
+         clear_surface(param);
+         if (s_cap.state == 2)
+             cap_surface(0);
+@@ -4973,6 +5155,7 @@ void nv2a_pb_exec_method(uint32_t subch, uint32_t method, uint32_t param)
+          * host frame, and that time counts against the hold. */
+         uint64_t stall_ns = xbox_HostNowNs();
+         int clock_ok;
++        int shown = 0;                /* a raw back end shows the frame */
+         uint32_t stall_vbl;
+         (void)flip_clock(stall_ns, &clock_ok);
+         stall_vbl = s_walk_vbl;
+@@ -4988,6 +5171,12 @@ void nv2a_pb_exec_method(uint32_t subch, uint32_t method, uint32_t param)
+         xbox_Nv2aFrameCounterFlip();
+         if (s_backend_present_sync)
+             s_backend_present_sync();
++        if (s_raw && s_gpu.drawn_offset) {
++            uint64_t t0 = times_now();
++            shown = s_raw->flip(dma_resolve(s_gpu.drawn_offset), s_gpu.drawn_pitch,
++                                s_gpu.drawn_w, s_gpu.drawn_h, s_gpu.drawn_bpp);
++            nv2a_time_ns[1] += times_now() - t0;
++        }
+         /* Hand the window a copy of the frame just finished.
+          *
+          * The buffer the title has finished is the one the last batch drew
+@@ -5011,7 +5200,8 @@ void nv2a_pb_exec_method(uint32_t subch, uint32_t method, uint32_t param)
+             if (done) {
+                 xbox_FramebufferWindowSet(dma_resolve(done), pitch);
+                 xbox_FramebufferWindowSetAA(s_gpu.aa_sy > 1.5f ? 2 : 1);
+-                xbox_FramebufferWindowPresent(dma_resolve(done), pitch);
++                if (!shown)
++                    xbox_FramebufferWindowPresent(dma_resolve(done), pitch);
+             }
+         }
+         {
+diff --git a/src/kernel/nv2a_vsh_interp.c b/src/kernel/nv2a_vsh_interp.c
+index 9af8ac1..bf82283 100644
+--- a/src/kernel/nv2a_vsh_interp.c
++++ b/src/kernel/nv2a_vsh_interp.c
+@@ -43,6 +43,7 @@ static int      s_const_trace = -1;      /* RECOMP_VSH_DUMP: constant traffic */
+ /* Changes whenever the program memory or the start slot does, so the decoded
+  * copy below knows when to decode again. */
+ static uint32_t s_program_revision;
++static uint32_t s_const_revision;        /* the same for the constants (RecompArch patch) */
+ 
+ static int vsh_dump_enabled(void)
+ {
+@@ -95,6 +96,7 @@ void nv2a_vsh_set_constant_load(uint32_t index)
+ 
+ void nv2a_vsh_constant_word(uint32_t word)
+ {
++    s_const_revision++;
+     if (s_const_load < NV2A_VSH_CONSTANTS)
+         memcpy(&s_const[s_const_load][s_const_word], &word, 4);
+     else if (vsh_dump_enabled()) {
+@@ -119,6 +121,7 @@ void nv2a_vsh_constant_word(uint32_t word)
+ 
+ void nv2a_vsh_set_constant(uint32_t index, const float v[4])
+ {
++    s_const_revision++;
+     if (index < NV2A_VSH_CONSTANTS)
+         memcpy(s_const[index], v, sizeof s_const[index]);
+ }
+@@ -203,10 +206,22 @@ const float *nv2a_vsh_constant(uint32_t index)
+ 
+ void nv2a_vsh_constant_component(uint32_t index, uint32_t comp, uint32_t word)
+ {
++    s_const_revision++;
+     if (index < NV2A_VSH_CONSTANTS && comp < 4)
+         memcpy(&s_const[index][comp], &word, 4);
+ }
+ 
++void nv2a_vsh_memory(const uint32_t (**program)[4], const float (**constants)[4],
++                     uint32_t *start, uint32_t *program_revision,
++                     uint32_t *constant_revision)
++{
++    *program = (const uint32_t (*)[4])s_program;
++    *constants = (const float (*)[4])s_const;
++    *start = s_start_slot;
++    *program_revision = s_program_revision;
++    *constant_revision = s_const_revision;
++}
++
+ /* The whole program memory, raw (the executor's frame capture; RecompArch patch). */
+ void nv2a_vsh_write_program(FILE *f) { fwrite(s_program, 1, sizeof s_program, f); }
+ 
+diff --git a/src/kernel/nv2a_vsh_interp.h b/src/kernel/nv2a_vsh_interp.h
+index 8acb0af..e96acc4 100644
+--- a/src/kernel/nv2a_vsh_interp.h
++++ b/src/kernel/nv2a_vsh_interp.h
+@@ -50,6 +50,12 @@ void nv2a_vsh_set_cxt_write(uint32_t enable);         /* _CXT_WRITE_EN      */
+  * transform this batch" rather than drawing garbage. */
+ int  nv2a_vsh_run(const float in[NV2A_VSH_INPUTS][4], Nv2aVshOutput *out);
+ 
++/* The memories themselves, for a back end that runs programs on the graphics
++ * card. The revisions change whenever the contents do. (RecompArch patch) */
++void nv2a_vsh_memory(const uint32_t (**program)[4], const float (**constants)[4],
++                     uint32_t *start, uint32_t *program_revision,
++                     uint32_t *constant_revision);
++
+ /* Direct access, for the self-test. */
+ void nv2a_vsh_set_constant(uint32_t index, const float v[4]);
+ const float *nv2a_vsh_constant(uint32_t index);   /* for traces */

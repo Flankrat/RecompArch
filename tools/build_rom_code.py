@@ -41,6 +41,25 @@ def game_boy(rom, out_dir, missed):
     return files
 
 
+def playstation(rom, out_dir, missed):
+    # (code that is never found is interpreted; a list of what was missed is not kept yet)
+    from mips import emit, flow, isa
+    from ps1 import exe
+    try:
+        game = exe.PsxExe.read(rom)
+    except exe.ExeError as e:
+        raise OSError(str(e)) from e
+    prog = flow.Program(isa.R3000A, [flow.Piece(game.base, game.data)], [game.entry]).find()
+    files = []
+    for name, text in emit.write(prog, 'main', bus='ps1_bus.h').items():
+        path = os.path.join(out_dir, name)
+        write_if_changed(path, text)
+        if name.endswith('.c'):
+            files.append(path)
+    print(f'{len(prog.functions)} functions; {len(files)} files', flush=True)
+    return files
+
+
 # A console: how its game file becomes C (function(rom bytes, folder, missed list or None) -> the
 # files), what its library exports and which function of the generated code that is (its header:
 # where both are declared), and every file the result depends on (the build kit holds them:
@@ -53,6 +72,16 @@ CORES = {
         'declare': 'const GbrGame* gbr_game(void);',
         'files': ('tools/gameboy/gb_recomp.py', 'tools/gameboy/sm83.py', 'runtime/gameboy/gbr_abi.h',
                   'runtime/retro/retro_abi.h'),
+    },
+    'core_ps1': {
+        'recompile': playstation,
+        'header': 'ps1/ps1_play.h',
+        'export': 'const Ps1Library* recomp_ps1_game(uint32_t abi) { (void)abi; return &library; }',
+        'declare': 'extern const struct MipsPiece mips_piece_main;\nstatic const struct MipsPiece* const pieces[] = { &mips_piece_main };\n'
+                   'static const Ps1Library library = { PS1_LIBRARY_ABI, 1, pieces };',
+        'flags': ('-DPS1_GAME_LIBRARY', '-I' + os.path.join(ROOT, 'runtime', 'mips')),
+        'files': ('tools/ps1/exe.py', 'tools/ps1/__init__.py', 'tools/mips/__init__.py', 'tools/mips/emit.py', 'tools/mips/flow.py', 'tools/mips/isa.py',
+                  'tools/mips/semantics.py', 'runtime/ps1/ps1_play.h', 'runtime/ps1/ps1_bus.h', 'runtime/mips/mips_state.h', 'runtime/mips/mips_ops.h'),
     },
 }
 OWN = 'tools/build_rom_code.py'
@@ -130,7 +159,7 @@ def build(a, progress):
     llvm = '' if os.environ.get('RECOMP_LLVM_DRIVER') else dll.find_llvm(a.llvm)
     clang_cmd, clang = dll.tool(llvm, 'clang')
     flags = [*FLAGS, *dll.TARGET[a.target], '-I' + os.path.join(ROOT, 'runtime'),
-             '-I' + os.path.join(ROOT, 'runtime', os.path.dirname(CORES[a.core]['header']))]
+             '-I' + os.path.join(ROOT, 'runtime', os.path.dirname(CORES[a.core]['header'])), *CORES[a.core].get('flags', ())]
     if os.environ.get('RECOMP_CLANG_RESOURCE_DIR'):
         flags += ['-resource-dir', os.environ['RECOMP_CLANG_RESOURCE_DIR']]
     signature = hashlib.sha1('\n'.join([clang, *flags]).encode()).hexdigest()

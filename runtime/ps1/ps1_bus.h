@@ -10,7 +10,11 @@
 #define RECOMPARCH_PS1_BUS_H
 
 #include <stdint.h>
+#ifdef PS1_GAME_LIBRARY /* (a game's library is built without a C library: tools/build_rom_code.py) */
+#define memcpy __builtin_memcpy
+#else
 #include <string.h>
+#endif
 
 #define MIPS_STATE_FROM_CONSOLE
 typedef struct MipsState MipsState;
