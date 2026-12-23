@@ -29,10 +29,12 @@ void* Window_GLGetProcAddress(const char* name);
 void Window_GLSwap();
 void Window_GLSetSwapInterval(int interval);
 // Contexts for compiling shaders on worker threads (gx/gfx_opengl.cpp; Dolphin's
-// SharedContextAsyncShaderCompiler): one that shares the main context's objects (programs) and
-// has a surface of its own. Made on the thread that has the main context current, which stays
-// current there; then made current on its worker with Window_GLMakeSharedCurrent (false: it
-// can't be, and that worker isn't used). nullptr: none could be made.
+// SharedContextAsyncShaderCompiler): one that shares the main context's objects (programs).
+// Made on the thread that has the main context current, which stays current there; then made
+// current on its worker with Window_GLMakeSharedCurrent (false: it can't be, and that worker
+// isn't used). nullptr: none could be made. Windows: a 1x1 pbuffer as
+// its surface. SDL: none where SDL allows it, else the game window with GLX only (EGL forbids a
+// window current in two threads, so there it is refused).
 void* Window_GLCreateSharedContext();
 bool Window_GLMakeSharedCurrent(void* shared);
 

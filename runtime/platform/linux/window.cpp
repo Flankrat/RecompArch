@@ -174,14 +174,26 @@ void Window_GLSetSwapInterval(int interval) { SDL_GL_SetSwapInterval(interval); 
 
 // A context sharing the main one's objects (SDL makes a new context current where it is made, so
 // the main one is made current again). On its worker it is made current without a surface where
-// the driver allows that (EGL_KHR_surfaceless_context, GLX with ARB_create_context: Dolphin's
-// EGL contexts do the same), else on the game window: GLX lets a window be current in two threads,
-// EGL doesn't (then that worker isn't used).
+// SDL allows that (it refuses on X11, for GLX and EGL alike: rev-198), else on the game window,
+// but only with GLX, which lets a window be current in two threads with two contexts. EGL forbids
+// that (eglMakeCurrent: EGL_BAD_ACCESS, though Mesa takes it), so with EGL and no surfaceless
+// context the worker isn't used and shaders are made on the drawing thread as before. The log
+// says which way each worker went.
+namespace
+{
+struct SharedGL
+{
+    SDL_GLContext context;
+    bool egl;   // the main context is an EGL one (SDL_EGL_GetCurrentDisplay), not GLX
+};
+}   // namespace
+
 void* Window_GLCreateSharedContext()
 {
     SDL_GLContext main = SDL_GL_GetCurrentContext();
     SDL_Window* mainWindow = SDL_GL_GetCurrentWindow();
     if (!main) return nullptr;
+    const bool egl = SDL_EGL_GetCurrentDisplay() != nullptr;
     SDL_GL_SetAttribute(SDL_GL_SHARE_WITH_CURRENT_CONTEXT, 1);
     SDL_GLContext c = SDL_GL_CreateContext(s_playWindow);
     SDL_GL_SetAttribute(SDL_GL_SHARE_WITH_CURRENT_CONTEXT, 0);
@@ -191,14 +203,28 @@ void* Window_GLCreateSharedContext()
         return nullptr;
     }
     SDL_GL_MakeCurrent(mainWindow, main);
-    return c;
+    return new SharedGL{ c, egl };
 }
 
 bool Window_GLMakeSharedCurrent(void* shared)
 {
-    if (!shared) return false;
-    if (SDL_GL_MakeCurrent(nullptr, (SDL_GLContext)shared)) return true;
-    if (SDL_GL_MakeCurrent(s_playWindow, (SDL_GLContext)shared)) return true;
+    auto* s = (SharedGL*)shared;
+    if (!s) return false;
+    if (SDL_GL_MakeCurrent(nullptr, s->context))
+    {
+        LOG_INFO("OpenGL: a shader worker's context is current without a surface");
+        return true;
+    }
+    if (s->egl)
+    {
+        LOG_INFO("OpenGL: EGL without surfaceless contexts: shaders are made on the drawing thread ({})", SDL_GetError());
+        return false;
+    }
+    if (SDL_GL_MakeCurrent(s_playWindow, s->context))
+    {
+        LOG_INFO("OpenGL: a shader worker's context is current on the game window (GLX)");
+        return true;
+    }
     LOG_WARN("OpenGL: a shader worker's context can't be made current ({})", SDL_GetError());
     return false;
 }

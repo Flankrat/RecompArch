@@ -395,6 +395,7 @@ struct GLShader
     bool failed = false;
     // who makes the program (ProgramState, below): program and failed are final once it is Done
     std::atomic<int> state{ 0 };
+    std::atomic<bool> urgent{ false };   // in the urgent queue already (QueueProgram: once only)
     std::vector<Combined> textures;
     std::vector<VertexAttr> attrs;    // vertex shaders: what they read of HostVertex
 };
@@ -495,7 +496,7 @@ bool BuildProgram(GLShader* sh)
     {
         char log[1024] = {};
         glGetShaderInfoLog(s, sizeof(log), nullptr, log);
-        static int n = 0;
+        static std::atomic<int> n{ 0 };   // (workers too: atomic)
         if (n++ < 20) LOG_ERROR("OpenGL: a {} shader was refused: {}", native ? "GLSL" : "SPIR-V", log);
         glDeleteShader(s);
         sh->failed = true;
@@ -512,7 +513,7 @@ bool BuildProgram(GLShader* sh)
     {
         char log[1024] = {};
         glGetProgramInfoLog(p, sizeof(log), nullptr, log);
-        static int n = 0;
+        static std::atomic<int> n{ 0 };   // (workers too: atomic)
         if (n++ < 20) LOG_ERROR("OpenGL: a shader program didn't link: {}", log);
         glDeleteProgram(p);
         sh->failed = true;
@@ -587,8 +588,11 @@ void QueueProgram(GLShader* sh, BuildTier tier)
 {
     if (!s_buildWorkers || !sh) return;
     int s = kIdle;
-    // (a queued one goes into the urgent queue as well when a draw wants it)
-    if (!sh->state.compare_exchange_strong(s, kQueued) && !(s == kQueued && tier == BuildTier::Urgent)) return;
+    // (a queued one goes into the urgent queue as well when a draw wants it, but once only: hybrid
+    // mode asks again at every draw of an effect still waiting, thousands of times)
+    const bool fresh = sh->state.compare_exchange_strong(s, kQueued);
+    if (!fresh && !(s == kQueued && tier == BuildTier::Urgent)) return;
+    if (tier == BuildTier::Urgent && sh->urgent.exchange(true)) return;
     {
         std::lock_guard lk(s_buildLock);
         if (tier == BuildTier::Urgent) s_buildUrgent.push_back(sh);
@@ -641,7 +645,10 @@ void ShaderWorker(void* shared, std::promise<bool>* started)
 }
 
 // On the thread with the main context current (Gfx_Init): the shared contexts made there, and
-// a worker started for each
+// a worker started for each. The workers are detached and never end (as Vulkan's pipeline
+// workers): the program leaves with _exit today. A plain return from main or exit() would run the
+// static destructors, and destroying s_buildCv while workers wait on it hangs on glibc; stop them
+// first if that ever changes.
 void StartShaderWorkers()
 {
     static bool once = false;   // (their contexts live as long as the program)
