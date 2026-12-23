@@ -68,6 +68,7 @@ enum : uint32_t
     kClock = 0x06000324,
     kSemaphores = 0x06000B00,
     kTable = 0x06000200,        // pointers to the services, 128
+    kSlaveEntry = 0x06000250, kSlaveStack = 0x060002AC, // in that table, but data: where the second processor starts, its stack
     kBupTable = 0x06000354,
     kScuMask = 0x25FE00A0, kScuStatus = 0x25FE00A4, kScuAck = 0x25FE00A8,
 };
@@ -144,12 +145,12 @@ void BuildBoot(const Config& config, uint32_t entry, bool from_disc)
     // --- the second: where the program told it to start
     a.Land(second);
     a.Const(0, 0x06000400); a.LoadVbr(0);
-    a.Const(0, 0x260002AC); a.Load(15, 0);  // a stack of the program's choice
+    a.Const(0, 0x20000000 | kSlaveStack); a.Load(15, 0);  // a stack of the program's choice
     a.Test(15, 15);
     const uint32_t has_stack = a.BranchLater(false);
     a.Const(15, config.slave_stack);
     a.Land(has_stack);
-    a.Const(0, 0x26000250); a.Load(0, 0);
+    a.Const(0, 0x20000000 | kSlaveEntry); a.Load(0, 0);
     a.Set(1, 0); a.LoadSr(1);
     a.Jump(0);
     a.Pool();
@@ -277,12 +278,15 @@ void BuildServices(uint32_t at)
     auto begin = [&](uint32_t pointer) { at = (at + 3) & ~3u; Link(pointer, at); return At(at); };
     auto end = [&](Asm& a) { a.Pool(); at = a.pc; };
     // Every place in the table has something, so that a program that calls a service we don't have goes on, and the log names it.
+    // Not the two places that hold data: where the second processor starts and its stack (0: the default). A stub's address in the
+    // stack's place gave the second processor a stack in ROM, and it never reached its program.
     for (uint32_t i = 0; i < 128; i++)
     {
+        g_asked[i] = 0;
+        if (kTable + i * 4 == kSlaveEntry || kTable + i * 4 == kSlaveStack) continue;
         Asm a = At(kMissing + i * 8);
         a.Set(0, int(i)); a.Bra(g_service[kSvcMissing]); a.Nop();
         Link(kTable + i * 4, kMissing + i * 8);
-        g_asked[i] = 0;
     }
     // nothing to do here: memory clear, CD player, Video CD card, two CD start-up calls
     for (uint32_t p : { 0x06000210u, 0x0600026Cu, 0x06000274u, 0x0600029Cu, 0x060002DCu }) Link(p, g_bare_return);
