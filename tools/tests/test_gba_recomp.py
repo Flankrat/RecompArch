@@ -110,6 +110,16 @@ class RecompileTest(unittest.TestCase):
             self.assertEqual(first, {f: os.stat(f).st_mtime_ns for f in files}, 'nothing may be written again')
             self.assertGreater(len(files), 1)
 
+    def test_every_file_refuses_other_compilers(self):
+        # (gcc -O1 gave wrong numbers with these files, reviews 115-hands.md: each file stops another compiler itself)
+        with tempfile.TemporaryDirectory() as d:
+            files, _, _ = gba_recomp.recompile(Maker(2, 40).program(), 'x', d)
+            for f in files:
+                with open(f, encoding='utf-8') as text:
+                    head = text.read(400)
+                self.assertIn('#if !defined(__clang__)\n#error', head, f)
+                self.assertLess(head.index('#error'), head.index('#include'), f)
+
     def test_our_programs_hold_no_picture(self):
         self.assertEqual(Maker(1, 20).program()[4:0xA0], bytes(0x9C))
 

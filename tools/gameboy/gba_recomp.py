@@ -30,7 +30,10 @@ from gameboy.gb_recomp import write_if_changed  # noqa: E402
 ROM = 0x08000000
 MAX_ROM = 0x02000000
 
+# (clang only: the same files built with gcc -O1 gave wrong numbers in rev-gba's test, reviews 115-hands.md; the hub and CMake
+# build them with clang, and any other compiler is refused here, in the file itself, instead of making a game that goes wrong)
 HEAD = ('/* Made by tools/gameboy/gba_recomp.py from the player\'s own game: never publish it. */\n'
+        '#if !defined(__clang__)\n#error "recompiled Game Boy Advance code is built with clang only"\n#endif\n'
         '#include "gba_abi.h"\n\n')
 
 
