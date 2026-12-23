@@ -141,6 +141,41 @@ static void Edge(const char* name, const uint8_t* rom, int base, const char* exp
     printf("edge %s: %s\n", name, seen.c_str());
 }
 
+// make_machine.py's superfx(): MesenCE's Super FX (GSU) on the cartridge, run by the memory manager's clock. The chip adds 1
+// to 100 and stores 5050 in its RAM; the 65816 waits for it in the console's RAM and keeps what it read. Interpreted, then
+// with the 65816's compiled code: the same results and the same time.
+static void SuperFx()
+{
+    uint64_t clock[2] = {};
+    for (int compiled = 0; compiled < 2; compiled++)
+    {
+        const char* why = nullptr;
+        SnesMachine* m = snes_machine_new(superfx_rom, sizeof superfx_rom, &why);
+        CHECK(m && !why, "superfx: %s", why ? why : "");
+        if (!m)
+            return;
+        if (compiled)
+            CHECK(Use(m, superfx_blocks, superfx_sound_blocks), "superfx: its own code was refused");
+        const uint16_t none[2] = {0, 0};
+        for (int k = 0; k < 10; k++)
+            snes_machine_frame(m, none);
+        const uint32_t sum = snes_machine_peek(m, 0x7E0040) | snes_machine_peek(m, 0x7E0041) << 8;
+        CHECK(sum == 5050, "superfx: the chip's sum read at 70:0100 is %u (%s)", sum, compiled ? "compiled" : "interpreted");
+        CHECK(snes_machine_peek(m, 0x7E0042) & 0x80, "superfx: no interrupt flag after STOP (3031 = %02X)", snes_machine_peek(m, 0x7E0042));
+        CHECK(snes_machine_peek(m, 0x7E0043) == 0xA0, "superfx: 40:A000 is %02X, not the program's A0", snes_machine_peek(m, 0x7E0043));
+        CHECK(snes_machine_peek(m, 0x7E0016) > 5, "superfx: the pictures after it didn't come (%u)", snes_machine_peek(m, 0x7E0016));
+        uint32_t size;
+        const uint8_t* save = snes_machine_save(m, &size); // the chip's own RAM is the save
+        CHECK(size == 0x8000 && save[0x100] == 0xBA && save[0x101] == 0x13 && save[0x1234] == 0x5A, "superfx: save %u", size);
+        if (compiled)
+            CHECK(snes_machine_counts(m).cpu_functions > 0, "superfx: no compiled code ran");
+        clock[compiled] = snes_machine_clock(m);
+        snes_machine_free(m);
+    }
+    CHECK(clock[0] == clock[1], "superfx: compiled and interpreted took different time");
+    printf("superfx: the chip's sum 5050 seen, interpreted and compiled alike\n");
+}
+
 int main(int argc, char** argv)
 {
     const char* why = nullptr;
@@ -269,6 +304,8 @@ int main(int argc, char** argv)
     Edge("start", edge_start_rom, 0,
          "14/0x4 15/0x2 14/0x4 15/0x2 14/0x4 15/0x2 14/0x4 15/0x2 14/0x4 15/0x2 14/0x4 15/0x2 14/0x4 15/0x2 14/0x4 15/0x2 14/0x4 "
          "15/0x2 14/0x4 15/0x2 14/0x4");
+
+    SuperFx();
 
     std::vector<uint8_t> nothing(0x8000, 0);
     CHECK(!snes_machine_new(nothing.data(), nothing.size(), &why) && why, "zeros were taken for a game");

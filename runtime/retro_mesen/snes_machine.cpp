@@ -3,9 +3,11 @@
 // MesenCE: Copyright (C) 2014-2026 Sour, 2026 contributors, GPL-3.0-or-later (CREDITS.md).
 // Derived from MesenCE b21adf2: what Core/SNES/SnesConsole.cpp does to start a console and to run a picture,
 // SnesCpu.cpp's accesses and its look at the interrupt lines, Spc.cpp's registers, ports and time, and the pads'
-// shift registers of SnesControlManager.cpp and SnesController.cpp. Modified for RecompArch: MesenCE's processors are
-// not in it, and neither is the 64-byte program that Spc.h holds: snes/snes_boot.c speaks in its place.
+// shift registers of SnesControlManager.cpp and SnesController.cpp, and how BaseCartridge.cpp gives a Super FX its pages
+// and runs it. Modified for RecompArch: MesenCE's 65816 and SPC700 are
+// not in it (its Super FX is, unchanged), and neither is the 64-byte program that Spc.h holds: snes/snes_boot.c speaks in its place.
 #include "mesen_rest.h"
+#include "SNES/Coprocessors/GSU/Gsu.h"
 #include "SNES/DSP/Dsp.h"
 #include "SNES/InternalRegisters.h"
 #include "SNES/MemoryMappings.h"
@@ -491,6 +493,16 @@ void Spc::ProcessEndFrame()
 BaseCartridge::~BaseCartridge() = default;
 void BaseCartridge::Init(MemoryMappings& map)
 {
+    if (Header.chip == SNES_CHIP_SUPERFX)
+    {
+        // As MesenCE's BaseCartridge: the program in 4 KB pages, and the Super FX maps them, its RAM and its registers
+        // itself (Gsu's constructor); snes_cartridge_place() describes the same wiring for the code finder. known() took
+        // only whole pages, so no page is short.
+        for (uint32_t at = 0; at < Program.size(); at += 0x1000)
+            _rom.emplace_back(new RomHandler(Program.data(), at, (uint32_t)Program.size(), MemoryType::SnesPrgRom));
+        _gsu.reset(new Gsu(Console, Header.ram_size, false));
+        return;
+    }
     for (uint32_t page = 0; page < 0x1000; page++)
     {
         uint32_t offset;
@@ -506,6 +518,8 @@ void BaseCartridge::Init(MemoryMappings& map)
         map.RegisterHandler(bank, bank, start, start | 0xFFF, _pages.back().get());
     }
 }
+
+void BaseCartridge::RunGsu() { _gsu->Run(); }
 
 int BaseCartridge::ProgramByte(uint32_t address) const
 {
@@ -554,7 +568,9 @@ void SnesControlManager::SetAutoReadStrobe(bool strobe)
 // ---- console ----
 SnesConsole::SnesConsole(BaseCartridge* cart) : _cart(cart)
 {
-    // the order matters: each part asks the console for the ones before it
+    // the order matters: each part asks the console for the ones before it (a Super FX, made in the cartridge's Init
+    // during _memory->Initialize, asks for the memory manager and the processor)
+    _cart->Console = this;
     _regs.reset(new InternalRegisters());
     _memory.reset(new SnesMemoryManager());
     _ppu.reset(new SnesPpu(&_rest, this));
@@ -602,7 +618,8 @@ SnesMachine* snes_machine_new(const uint8_t* file, size_t length, const char** w
     if (!snes_cartridge_known(&cart->Header))
         return *why = "This game's cartridge has an extra chip that RecompArch doesn't know yet.", nullptr;
     cart->Program.assign(file + cart->Header.skip, file + cart->Header.skip + cart->Header.size);
-    cart->SaveRam.assign(cart->Header.ram_size, 0xFF);
+    // (a Super FX's RAM is the chip's own, made by it: snes_machine_save() gives that one)
+    cart->SaveRam.assign(cart->Header.chip == SNES_CHIP_SUPERFX ? 0 : cart->Header.ram_size, 0xFF);
     *why = nullptr;
     SnesMachine* m = new SnesMachine(cart.release());
     m->console.GetCpu()->Counts = m->console.GetSpc()->Counts = &m->counts;
@@ -675,6 +692,8 @@ const int16_t* snes_machine_sound(const SnesMachine* m, uint32_t* frames)
 }
 uint8_t* snes_machine_save(SnesMachine* m, uint32_t* size)
 {
+    if (Emulator* e = m->console.GetEmulator(); e->ChipRam) // a Super FX's RAM
+        return *size = e->ChipRamSize, e->ChipRam;
     vector<uint8_t>& s = m->console.GetCartridge()->SaveRam;
     *size = (uint32_t)s.size();
     return s.data();
