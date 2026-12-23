@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-// The generated shaders in GLSL (runtime/gx/shader_language.h): every recorded shader key and both
-// ubershaders, in both dialects and in each setting that changes the text, compiled with glslang.
+// The generated shaders in GLSL (runtime/gx/shader_language.h): every recorded shader key, both
+// ubershaders and the utility quad's shaders (quad_shaders.h), post-processing (post_processing.cpp), in both dialects and in each setting that changes the text, compiled with glslang.
 // Vulkan's go the way the program compiles them (native_shader.cpp, from several threads at once);
 // OpenGL's are parsed with OpenGL's rules, since there the player's driver is the compiler.
 // It also checks that turning GLSL on and off leaves the HLSL, Direct3D 11's text, as it was.
@@ -8,6 +8,7 @@
 // Usage: recomparch_native_shader_test [folder with vs_keys.bin and ps_keys.bin] [every Nth key]
 //   defaults: data/shadercache, 7
 #include "native_shader.h"
+#include "quad_shaders.h"
 #include "shader_language.h"
 #include "shadergen.h"
 #include "ubershader.h"
@@ -19,7 +20,12 @@
 #include <atomic>
 #include <cstdio>
 #include <cstdlib>
+#include <functional>
 #include <thread>
+
+// post_processing.cpp
+extern std::function<void(GfxStage, const std::string&)> g_postProcessingShader;
+int PostProcessingTexts();
 
 static std::atomic<int> g_checks{ 0 }, g_fails{ 0 };
 
@@ -60,6 +66,11 @@ static std::vector<Source> Generate(const std::vector<VSKey>& vs, const std::vec
         key.flags = (key.flags & ~(uint32_t)PSF_PIXEL_LIGHTING) | (g_pixelLighting ? PSF_PIXEL_LIGHTING : 0);
         sources.push_back({ GfxStage::Pixel, "ps key " + std::to_string(i), GeneratePixelShader(key) });
     }
+    for (const char* entry : { "vsmain", "psclear", "pspokecolor", "pspokedepth", "psblit", "psreinterp", "pscopy" })
+        sources.push_back({ *entry == 'v' ? GfxStage::Vertex : GfxStage::Pixel, std::string("utility quad ") + entry, QuadShaderText(entry) });
+    for (const char* entry : { "psreinterpms", "psresolvedepth" })
+        for (uint32_t samples : { 2u, 4u, 8u })
+            sources.push_back({ GfxStage::Pixel, std::string("utility quad ") + entry + " x" + std::to_string(samples), QuadShaderText(entry, samples) });
     // what recorded keys seldom have: console-exact sampling, z freeze, dithering, every kind of fog
     for (uint32_t n = 0; n < 128 && !ps.empty(); n++)
     {
@@ -86,7 +97,9 @@ static void CompileForVulkan(const Source& source)
     Check(ok, "Vulkan, " + source.name, error);
     if (!ok) return;
     Check(Native_CodeValid(code) && Native_Header(code).payloadBytes % 4 == 0, "code of " + source.name);
-    Check((Native_Header(code).shaderInterface.vertexInputs != 0) == (source.stage == GfxStage::Vertex), "vertex inputs of " + source.name);
+    // (the utility quad makes its vertices itself)
+    const bool readsVertices = source.stage == GfxStage::Vertex && source.name.find("quad") == std::string::npos;
+    Check((Native_Header(code).shaderInterface.vertexInputs != 0) == readsVertices, "vertex inputs of " + source.name);
     code.pop_back();
     Check(Native_IsCode(code) && !Native_CodeValid(code), "cut-off code of " + source.name);
 }
@@ -98,6 +111,8 @@ static void ParseForOpenGL(const Source& source)
     shader.setStrings(&text, 1);
     const bool ok = shader.parse(GetDefaultResources(), 450, ECoreProfile, false, true, EShMsgDefault);
     Check(ok, "OpenGL, " + source.name, ok ? "" : shader.getInfoLog());
+    // (glslang takes Vulkan's descriptor sets in OpenGL's GLSL; drivers don't have to)
+    Check(source.text.find("(set = ") == std::string::npos && source.text.find(", set = ") == std::string::npos, "OpenGL without descriptor sets, " + source.name);
 }
 
 int main(int argc, char** argv)
@@ -121,7 +136,14 @@ int main(int argc, char** argv)
         for (ShaderLanguage language : { ShaderLanguage::GlslVulkan, ShaderLanguage::GlslOpenGL })
         {
             g_shaderLanguage = language;
-            const std::vector<Source> sources = Generate(vs, ps, every);
+            std::vector<Source> sources = Generate(vs, ps, every);
+            if (setting == 0)
+            {
+                g_postProcessingShader = [&](GfxStage stage, const std::string& text) {
+                    sources.push_back({ stage, "post-processing quad " + std::to_string(sources.size()), text });
+                };
+                Check(PostProcessingTexts() >= 40, "the built-in post-processing effects");
+            }
             std::atomic<size_t> next{ 0 };
             std::vector<std::thread> threads;
             for (unsigned t = 0; t < std::clamp(std::thread::hardware_concurrency(), 2u, 8u); t++)
