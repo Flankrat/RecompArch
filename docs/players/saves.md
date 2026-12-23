@@ -13,10 +13,13 @@ RecompArch's `games` folder, and its saves are in there.
   settings are all inside (on Linux see [here](linux-and-android.md)).
 * **One game's saves:** stop the game, open its save folder and copy what is in it.
 
-### Automatic backups (GameCube and Wii)
+### Automatic backups
 
-Before a game first changes its saves in a session, RecompArch copies them to `save_backups` in the
-game's folder. It keeps the newest five copies.
+RecompArch copies a game's saves to `save_backups` in the game's folder and keeps the newest five
+copies. When it does so depends on the console:
+
+* **GameCube and Wii:** right before the game first changes its saves in a session.
+* **Xbox and Xbox 360:** when you start the game, if its saves have changed since the newest copy.
 
 To go back to one:
 
@@ -24,8 +27,6 @@ To go back to one:
 2. Choose **Game > Open game folder**, then go up two folders. You see `save_backups` there.
 3. Open the folder inside it, then the date you want.
 4. Copy its contents into the game's save folder, over the files there. Keep a copy of those first.
-
-**Xbox and Xbox 360 games have no automatic backups yet.** Copy their saves yourself now and then.
 
 ## Move saves from or to Dolphin (GameCube and Wii)
 
