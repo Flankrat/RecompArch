@@ -43,6 +43,8 @@ ISA = os.path.join(os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspa
 CALC = 4          # vu_built.h, CALC_CYCLES
 MAX_STATES = 8    # how often one block is written at most
 MAC, STATUS, CLIP = 1, 2, 4
+LONGEST = 12      # pairs of a block: it only runs when all of it fits into the time that is left, and the main
+                  # processor may look at a unit after a few cycles; from a block's start on the rest runs built again
 SIZES = {0: 0x1000, 1: 0x4000}
 
 Op = namedtuple("Op", "name pipe fs ft writes flags cycles")
@@ -346,7 +348,7 @@ class Program:
             hand = p.hand
             if hand:
                 lines.append("m.handover = true;")
-            if hand or behind in self.heads or not self.built(behind):
+            if hand or n >= LONGEST or behind in self.heads or not self.built(behind):
                 break
             at = behind
         if p.end:

@@ -212,6 +212,11 @@ class ReadTest(unittest.TestCase):
         self.assertEqual(sorted(at for at, _ in p.blocks), [0, 8, 8, 0x20])
         self.assertEqual({len(s.late) for at, s in p.blocks if at == 8}, {0, 4})
 
+    def test_long_blocks_are_cut(self):
+        """The main processor may look after a few cycles: built code must find a place to go on soon."""
+        p = vt.Program(memory([(NOP, IDLE)] * 40 + [(NOP | END, IDLE), (NOP, IDLE)]), 1, 0)
+        self.assertEqual([at // 8 for at, _ in p.blocks], [0, vt.LONGEST, 2 * vt.LONGEST, 3 * vt.LONGEST])
+
     def test_leaves_to_the_stepper(self):
         twice = [(NOP, low("b", imm=1)), (NOP, low("b", imm=1)), (NOP, IDLE)]
         for pairs in ([(NOP, 0x7FFFFFFF)], twice, [(NOP | END, low("b", imm=1)), (NOP, IDLE)], [(NOP | END, IDLE), (NOP | END, IDLE)]):
