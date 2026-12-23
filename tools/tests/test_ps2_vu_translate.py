@@ -313,10 +313,7 @@ static bool Same(const Side& a, const Side& b)
 // t.exe SEED ROUNDS CYCLES [CHANGE]: every program of the library, built and stepped.
 int main(int argc, char** argv)
 {
-#if defined(__x86_64__)
-    if (argc == 1) return !__builtin_cpu_supports("avx2");
-#endif
-    if (argc == 1) return 1;
+    if (argc == 1) return !HasAvx2();
     std::mt19937 rng((uint32_t)atoi(argv[1]));
     const int rounds = atoi(argv[2]), longest = atoi(argv[3]);
     const bool change = argc > 4;
@@ -395,6 +392,24 @@ int main(int argc, char** argv)
 """
 
 
+# Asked of the processor itself: the compiler's own question (__builtin_cpu_supports) needs a library that a Windows program doesn't have.
+HAS_AVX2 = r"""
+#if defined(__x86_64__)
+#include <cpuid.h>
+static bool HasAvx2()
+{
+    unsigned a, b, c, d, saved = 0, high;
+    if (!__get_cpuid(1, &a, &b, &c, &d) || !(c >> 27 & 1)) // (the system says which registers it keeps)
+        return false;
+    __asm__ volatile("xgetbv" : "=a"(saved), "=d"(high) : "c"(0));
+    return (saved & 6) == 6 && __get_cpuid_count(7, 0, &a, &b, &c, &d) && (b >> 5 & 1);
+}
+#else
+static bool HasAvx2() { return false; }
+#endif
+"""
+
+
 class ReadTest(unittest.TestCase):
     def test_table(self):
         self.assertEqual(len(vt.SPECIAL) + len(vt.LOWER), 164)
@@ -422,6 +437,13 @@ class ReadTest(unittest.TestCase):
         """The main processor may look after a few cycles: built code must find a place to go on soon."""
         p = vt.Program(memory([(NOP, IDLE)] * 40 + [(NOP | END, IDLE), (NOP, IDLE)]), 1, 0)
         self.assertEqual([at // 8 for at, _ in p.blocks], [0, vt.LONGEST, 2 * vt.LONGEST, 3 * vt.LONGEST])
+
+    def test_old_value_passes(self):
+        """A branch right behind a write still sees the value before it, but not when its pair had to wait meanwhile."""
+        add = lambda to, a: special("addx") | 15 << 21 | a << 11 | to << 6
+        for reads, left in ((3, 1), (1, 0)):
+            p = vt.Program(memory([(add(1, 2), low("iaddiu", 1, 0, 5)), (add(4, reads), low("ibne", 1, 0, 1)), (NOP, IDLE), (NOP | END, IDLE), (NOP, IDLE)]), 1, 0)
+            self.assertIn(f"m.old_left = {left};", next(line for line in vt.translate([p]).splitlines() if "op_ibne" in line))
 
     def test_leaves_to_the_stepper(self):
         twice = [(NOP, low("b", imm=1)), (NOP, low("b", imm=1)), (NOP, IDLE)]
@@ -493,7 +515,7 @@ class RunTest(unittest.TestCase):
 
     def has_avx2(self, folder):
         with open(os.path.join(folder, "has.cpp"), "w", encoding="utf-8") as f:
-            f.write("int main() {\n#if defined(__x86_64__)\nreturn !__builtin_cpu_supports(\"avx2\");\n#endif\nreturn 1; }\n")
+            f.write(HAS_AVX2 + "int main() { return !HasAvx2(); }\n")
         self.make(folder, "has.cpp", "-o", "has.exe")
         return self.start([os.path.join(folder, "has.exe")]).returncode == 0
 
@@ -545,7 +567,7 @@ class RunTest(unittest.TestCase):
                 except vt.VuError:
                     pass   # (it begins with something for the stepper)
             with tempfile.TemporaryDirectory() as d:
-                for name, text in (("p.cpp", vt.translate(programs)), ("driver.cpp", DRIVER)):
+                for name, text in (("p.cpp", vt.translate(programs)), ("driver.cpp", HAS_AVX2 + DRIVER)):
                     with open(os.path.join(d, name), "w", encoding="utf-8") as f:
                         f.write(text)
                 exe, inc = os.path.join(d, "t.exe"), os.path.join(ROOT, "runtime")
