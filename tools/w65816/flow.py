@@ -86,70 +86,109 @@ def _mode_behind(insn, value, before, pushed, first):
 
 
 def find_code(read_byte, entries) -> Code:
-    code, todo, seen = Code(), [], set()
-    exits, waiting = {}, {}   # function -> modes it returns in; function -> (caller's function, address behind the call)
+    """A place is walked once for each mode a function around it can have begun in (that is all PLP asks of the function),
+    never once for each function: a console's list can name thousands of places, and from most of them half the program
+    can be reached. How a function returns is found by going back from its RTS and RTL to its start."""
+    code, todo = Code(), []       # a node: the mode the function began in << 27 | a key
+    walked = {}                   # node -> the node before it in the walk that found it, or -1
+    came = {}                     # node -> nodes that jump or branch to it, or fall into a walk that was there first
+    exits = {}                    # node -> the modes, a bit for each, in which RTS and RTL are reached from it
+    waiting = {}                  # a function's first node -> {(the call's node, the address behind the call)}
 
-    def arrive(func, key):
+    def arrive(node, before):
+        key = node & 0x7FFFFFF
         if read_byte(key & 0xFFFFFF) is not None:
             code.leaders.add(key)
-            if (func, key) not in seen:
-                todo.append((func, key))
+            if before >= 0:
+                enter(node, before)
+            if node not in walked:
+                todo.append(node)
 
-    def call(func, target, behind):
+    def enter(node, before):
+        """Execution goes from `before` to `node`, so it returns from there however it returns from here."""
+        if before not in came.setdefault(node, set()):
+            came[node].add(before)
+            returns(before, exits.get(node, 0))
+
+    def call(node, target, behind):
+        first = target & 0x7000000 | target >> 24 << 27 | target & 0xFFFFFF
         code.calls.add(target)
-        arrive(target, target)
-        waiting.setdefault(target, []).append((func, behind))
-        for mode in tuple(exits.get(target, ())):
-            arrive(func, mode << 24 | behind)
+        arrive(first, -1)
+        waiting.setdefault(first, set()).add((node, behind))
+        come_back(first, (node, behind), exits.get(first, 0))
 
-    def walk(func, key):
+    def come_back(first, caller, modes):
+        node, behind = caller
+        for mode in range(8):
+            if modes >> mode & 1:
+                arrive(node & 0x38000000 | mode << 24 | behind, node)
+
+    def returns(node, modes):
+        """RTS or RTL is reached from `node` in these modes: tell everything before it, and the callers."""
+        back = [(node, modes)]
+        while back:
+            node, modes = back.pop()
+            new = modes & ~exits.get(node, 0)
+            if not new:
+                continue
+            exits[node] = exits.get(node, 0) | new
+            if walked.get(node, -1) >= 0:
+                back.append((walked[node], new))
+            back += [(b, new) for b in came.get(node, ())]
+            for caller in tuple(waiting.get(node, ())):
+                come_back(node, caller, new)
+
+    def walk(node):
+        first, last = node & 0x38000000, -1
         pushed, before = [], ""
-        while (func, key) not in seen:
-            seen.add((func, key))
+        while node not in walked:
+            walked[node] = last
+            key = node & 0x7FFFFFF
             mode, addr = key & 0x7000000, key & 0xFFFFFF
             insn = decode(read_byte, addr, key >> 24)
             if insn is None or (addr & 0xFFFF) + insn.length > 0x10000:
                 return
+            new = key not in code.insns
             code.insns[key] = (insn, insn.length)
             behind = addr & 0xFF0000 | addr + insn.length & 0xFFFF
             to = known_target(read_byte, addr, insn)
             if insn.flow == "call" and to is not None:
-                call(func, mode | to, behind)
+                call(node, mode | to, behind)
             elif to is not None:
-                arrive(func, mode | to)
+                arrive(first | mode | to, node)
             elif insn.operand == "(a,X)" and insn.flow in ("call", "computed"):
                 for t in table_targets(read_byte, addr, insn):
                     if insn.flow == "call":
-                        call(func, mode | t, behind)
+                        call(node, mode | t, behind)
                     else:
-                        arrive(func, mode | t)
-            if insn.flow == "computed" or insn.flow == "call" and to is None:
+                        arrive(first | mode | t, node)
+            if new and (insn.flow == "computed" or insn.flow == "call" and to is None):
                 code.computed.append(key)
             if insn.flow == "call" and to is None:
-                arrive(func, mode | behind)     # BRK and COP come back with RTI, a computed call most likely so
-            if insn.name in ("RTS", "RTL") and key >> 24 not in exits.setdefault(func, set()):
-                exits[func].add(key >> 24)
-                for caller, at in waiting.get(func, ()):
-                    arrive(caller, mode | at)
+                arrive(first | mode | behind, node)     # BRK and COP come back with RTI, a computed call most likely so
+            if insn.name in ("RTS", "RTL"):
+                returns(node, 1 << (key >> 24))
             if insn.flow not in ("next", "branch", "block"):
                 return
             if insn.name == "PHP":
                 pushed.append(key >> 24)
             value = _operand(read_byte, addr, insn)
-            succ = _mode_behind(insn, value, before, pushed, func >> 24) << 24 | behind
+            succ = _mode_behind(insn, value, before, pushed, first >> 27) << 24 | behind
             if code.next.setdefault(key, succ) != succ or insn.name == "WAI":
                 code.leaders.add(succ)          # entered from outside
             if insn.flow == "block":
                 code.leaders.add(key)
-            key, before = succ, insn.name
+            node, last, before = first | succ, node, insn.name
+        if last >= 0:
+            enter(node, last)
 
     for e in entries:
-        arrive(e, e)
+        arrive(e >> 24 << 27 | e, -1)
     while todo:
         while todo:
-            walk(*todo.pop())
-        for target, callers in waiting.items():  # functions never seen to return: they leave the widths alone
-            if not exits.get(target):
-                for caller, at in callers:
-                    arrive(caller, target & 0x7000000 | at)
+            walk(todo.pop())
+        # functions never seen to return: they leave the widths alone
+        for target, callers in [(t, c) for t, c in waiting.items() if not exits.get(t)]:
+            for caller, at in callers:
+                arrive(caller & 0x38000000 | target & 0x7000000 | at, caller)
     return code
