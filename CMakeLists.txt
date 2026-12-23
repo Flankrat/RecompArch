@@ -857,6 +857,37 @@ if(WIN32 OR LINUX)
                                                      RUNTIME_OUTPUT_DIRECTORY_RELEASE ${RECOMP_OUT_DIR})
     endif()
 
+    # recomparch_sega_test: the Genesis (runtime/retro_sega) with a test program of its own, interpreted,
+    # recompiled, saved and loaded (tools/sega_test)
+    if(Python3_FOUND)
+        include(cmake/blastem.cmake)
+    endif()
+    if(RETRO_SEGA_FOUND)
+        set(SEGA_GEN ${CMAKE_BINARY_DIR}/sega_test)
+        file(MAKE_DIRECTORY ${SEGA_GEN})
+        add_custom_command(OUTPUT ${SEGA_GEN}/game.inc ${SEGA_GEN}/genesis_rom.inc
+            COMMAND ${Python3_EXECUTABLE} ${CMAKE_SOURCE_DIR}/tools/sega_test/make_code.py
+                    ${CMAKE_SOURCE_DIR}/tools/sega_test/genesis.bin ${SEGA_GEN}/game.inc ${SEGA_GEN}/genesis_rom.inc
+            DEPENDS ${M68K_TOOLS} ${Z80_TOOLS} ${CMAKE_SOURCE_DIR}/tools/m68k/emit_blocks.py
+                    ${CMAKE_SOURCE_DIR}/tools/m68k/flow.py ${CMAKE_SOURCE_DIR}/tools/z80/emit_blocks.py
+                    ${CMAKE_SOURCE_DIR}/tools/z80/flow.py ${CMAKE_SOURCE_DIR}/tools/cpu8/blocks.py
+                    ${CMAKE_SOURCE_DIR}/tools/sega_test/make_code.py ${CMAKE_SOURCE_DIR}/tools/sega_test/genesis.bin
+            VERBATIM)
+        add_executable(recomparch_sega_test tools/sega_test/main.c tools/sega_test/code.c tools/sega_test/probes.c
+                       ${SEGA_GEN}/game.inc ${SEGA_GEN}/genesis_rom.inc)
+        target_include_directories(recomparch_sega_test PRIVATE tools/sega_test ${SEGA_GEN})
+        target_link_libraries(recomparch_sega_test PRIVATE retro_sega)
+        set_target_properties(recomparch_sega_test PROPERTIES C_STANDARD 11 C_EXTENSIONS ON
+                                                     RUNTIME_OUTPUT_DIRECTORY ${RECOMP_OUT_DIR}
+                                                     RUNTIME_OUTPUT_DIRECTORY_RELWITHDEBINFO ${RECOMP_OUT_DIR}
+                                                     RUNTIME_OUTPUT_DIRECTORY_RELEASE ${RECOMP_OUT_DIR})
+        if(MSVC_FRONTEND)
+            target_compile_definitions(recomparch_sega_test PRIVATE _CRT_SECURE_NO_WARNINGS)
+        else()
+            target_link_libraries(recomparch_sega_test PRIVATE m)
+        endif()
+    endif()
+
     # recomparch_family_test: the console-family plumbing (runtime/family/family_core.cpp) driven
     # by a made-up family: table checks, picking, launch order, the hub's commands (tools/family_test)
     add_executable(recomparch_family_test tools/family_test/main.cpp runtime/family/family_core.cpp)
@@ -1320,6 +1351,28 @@ if(WIN32 OR LINUX)
                                                        RUNTIME_OUTPUT_DIRECTORY_RELEASE ${RECOMP_OUT_DIR})
 endif()
 
+# recomparch_image_test: the colours of the PNG files the program writes and reads (tools/image_test),
+# with the system's own reader and writer. A program of its own: Linux's need the real SDL3, for which
+# recomparch_platform_test has stand-ins.
+if(WIN32 OR LINUX)
+    if(WIN32)
+        add_executable(recomparch_image_test tools/image_test/main.cpp runtime/platform/win32/image.cpp)
+        target_link_libraries(recomparch_image_test PRIVATE windowscodecs ole32)
+    else()
+        add_executable(recomparch_image_test tools/image_test/main.cpp runtime/platform/linux/image.cpp)
+        target_link_libraries(recomparch_image_test PRIVATE SDL3::SDL3)
+        target_link_options(recomparch_image_test PRIVATE -static-libstdc++ -static-libgcc)
+    endif()
+    target_include_directories(recomparch_image_test PRIVATE runtime)
+    if(MSVC_FRONTEND)
+        target_compile_options(recomparch_image_test PRIVATE /EHsc /utf-8 /std:c++latest)
+        target_compile_definitions(recomparch_image_test PRIVATE NOMINMAX WIN32_LEAN_AND_MEAN _CRT_SECURE_NO_WARNINGS)
+    endif()
+    set_target_properties(recomparch_image_test PROPERTIES RUNTIME_OUTPUT_DIRECTORY ${RECOMP_OUT_DIR}
+                                                    RUNTIME_OUTPUT_DIRECTORY_RELWITHDEBINFO ${RECOMP_OUT_DIR}
+                                                    RUNTIME_OUTPUT_DIRECTORY_RELEASE ${RECOMP_OUT_DIR})
+endif()
+
 # recomparch_stack_test (Windows only): a thread or game fiber that runs out of stack still gets its
 # crash handler, and a big unprobed frame just works (runtime/platform/win32/stack_reserve.h)
 if(WIN32)
@@ -1399,6 +1452,24 @@ if(WIN32 OR LINUX)
         target_link_options(recomparch_irq_test PRIVATE -static-libstdc++ -static-libgcc)
     endif()
     set_target_properties(recomparch_irq_test PROPERTIES RUNTIME_OUTPUT_DIRECTORY ${RECOMP_OUT_DIR}
+                                                  RUNTIME_OUTPUT_DIRECTORY_RELWITHDEBINFO ${RECOMP_OUT_DIR}
+                                                  RUNTIME_OUTPUT_DIRECTORY_RELEASE ${RECOMP_OUT_DIR})
+endif()
+
+# recomparch_irq_time_test: when interrupts are taken inside a handler that switches them on
+# (runtime/kernel/threads.cpp ppc_check_irq, #included whole), with a clock of its own (tools/irq_time_test)
+if(WIN32 OR LINUX)
+    add_executable(recomparch_irq_time_test tools/irq_time_test/main.cpp)
+    target_include_directories(recomparch_irq_time_test BEFORE PRIVATE tools/irq_time_test)
+    target_include_directories(recomparch_irq_time_test PRIVATE runtime)
+    if(MSVC_FRONTEND)
+        target_compile_options(recomparch_irq_time_test PRIVATE /EHsc /utf-8 /std:c++latest)
+        target_compile_definitions(recomparch_irq_time_test PRIVATE NOMINMAX WIN32_LEAN_AND_MEAN _CRT_SECURE_NO_WARNINGS)
+    else()
+        target_compile_options(recomparch_irq_time_test PRIVATE -include ${CMAKE_SOURCE_DIR}/runtime/platform/compat.h)
+        target_link_options(recomparch_irq_time_test PRIVATE -static-libstdc++ -static-libgcc)
+    endif()
+    set_target_properties(recomparch_irq_time_test PROPERTIES RUNTIME_OUTPUT_DIRECTORY ${RECOMP_OUT_DIR}
                                                   RUNTIME_OUTPUT_DIRECTORY_RELWITHDEBINFO ${RECOMP_OUT_DIR}
                                                   RUNTIME_OUTPUT_DIRECTORY_RELEASE ${RECOMP_OUT_DIR})
 endif()
