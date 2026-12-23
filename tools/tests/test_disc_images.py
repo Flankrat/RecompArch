@@ -157,6 +157,24 @@ class Discs(unittest.TestCase):
             t = d.tracks[1]
             self.assertEqual((t.start, t.pregap, t.sectors), (len(user) + 150, 150, 20))
 
+    def test_sessions_have_lead_out_and_lead_in_between(self):
+        user = volume(FILES)
+        n = len(user)
+        self.file('s1.bin', raw(user))
+        self.file('s2.bin', raw([bytes([2]) * 2048] * 160, first=n + 11250))
+        self.file('s3.bin', raw([bytes([3]) * 2048] * 160, first=n + 11250 + 160 + 6750))
+        cue = self.file('s.cue', 'REM SESSION 01\nFILE "s1.bin" BINARY\n TRACK 01 MODE2/2352\n  INDEX 01 00:00:00\n'
+                        'REM SESSION 02\nFILE "s2.bin" BINARY\n TRACK 02 MODE2/2352\n  INDEX 00 00:00:00\n  INDEX 01 00:02:00\n'
+                        'REM SESSION 03\nFILE "s3.bin" BINARY\n TRACK 03 MODE2/2352\n  INDEX 00 00:00:00\n  INDEX 01 00:02:00\n')
+        self.check(cue, 3)
+        with image.open_image(cue) as d:
+            got = [(x.number, x.start, x.pregap, x.sectors, x.session) for x in d.tracks]
+            # 90 s of lead-out behind the first session, 30 s behind the second, 60 s of lead-in before each later one
+            second = n + 6750 + 4500 + 150
+            self.assertEqual(got, [(1, 0, 0, n, 1), (2, second, 150, 10, 2), (3, second + 10 + 2250 + 4500 + 150, 150, 10, 3)])
+            self.assertEqual(d.read_raw(second), raw([bytes([2]) * 2048], first=second))
+            self.assertEqual(d.read_data(second + 10 + 6750 + 150)[:4], b'\3' * 4)
+
     def test_tracks_with_different_sector_sizes_in_one_file(self):
         user = volume(FILES)
         n, sound = len(user), bytes(range(147)) * 16 * 20

@@ -75,6 +75,9 @@ struct VitaGraphics
     bool on = false;
     uint32_t driver = 0;                                // address of our block
     std::map<uint32_t, uint32_t> freeHandles;           // (address -> unused)
+    // A destroyed sync object's handle is given out again only when nothing on its way names it any more: else the old scene's or picture's events
+    // would count on the new object (review of #148). held: how many pictures that wait for a place in the display queue name it
+    std::map<uint32_t, uint32_t> released, held;        // (address -> unused; address -> count)
     uint32_t nextHandle = 0;
     std::map<uint32_t, Sync> syncs;                     // by the address the program knows them by, like the next two
     std::map<uint32_t, Target> targets;
@@ -92,6 +95,8 @@ struct VitaGraphics
     bool showing = false;                               // the first one's function runs
 
     void Go(VitaKernel& k);
+    bool Named(uint32_t sync) const;                    // does a scene, a picture or a waiting picture still name it?
+    void GiveBack();                                    // released handles that nobody names any more go back to freeHandles
     void Happened(uint32_t sync, uint64_t event);
     bool Has(uint32_t sync, uint64_t event) const;
 };

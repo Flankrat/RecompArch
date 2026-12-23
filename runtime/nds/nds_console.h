@@ -2,7 +2,7 @@
 #pragma once
 // nds_console.h: one Nintendo DS with a game in it, without a window, files or real time: give it the
 // buttons, let it run for one picture, take the picture and the sound. The hardware is melonDS's
-// (melonds/), its processors still interpreted. None of melonDS's own types show here.
+// (melonds/); its processors run the game's code compiled ahead of time (nds_code.h) or interpreted. None of melonDS's own types show here.
 //
 // The system files are free replacements that come with melonDS (FreeBIOS, a made-up firmware): no
 // file of a console is needed, looked for or accepted. The microphone hears silence and the radio
@@ -12,6 +12,8 @@
 #include <memory>
 #include <string>
 #include <vector>
+
+struct NdsCodeModule;     // nds_code.h: a game's code, compiled ahead of time
 
 class NdsConsole
 {
@@ -39,10 +41,12 @@ public:
 
     // nullptr: `error` says why in words for the player. rom: the whole .nds file, not encrypted;
     // save: what Save() gave last time, or nothing; saveNotes: what SaveNotes() gave with it, or nothing;
-    // saveSize: the size of the game's save memory if the player has chosen it, or 0
+    // saveSize: the size of the game's save memory if the player has chosen it, or 0; code: this game's,
+    // compiled ahead of time (tools/nds_recomp.py). What isn't in it is interpreted, and the result is the same either way
     static std::unique_ptr<NdsConsole> Open(const std::vector<uint8_t>& rom, const std::vector<uint8_t>& save,
                                             const Clock& clock, std::string& error,
-                                            const std::vector<uint8_t>& saveNotes = {}, size_t saveSize = 0);
+                                            const std::vector<uint8_t>& saveNotes = {}, size_t saveSize = 0,
+                                            const NdsCodeModule* code = nullptr);
     virtual ~NdsConsole() = default;
 
     virtual void Run(const Input& in) = 0;             // one picture's time
@@ -66,6 +70,10 @@ public:
     virtual Notes NotesTaken() const = 0;
     virtual int SaveKindChanges() const = 0;           // how often the save memory turned out to be another kind
     virtual int SaveRestarts() const = 0;              // and the console was switched off and on for that
+
+    // Instructions run so far, by processor (ARM9, ARM7), if there is compiled code
+    struct CodeCounts { uint64_t compiled[2] = {}, interpreted[2] = {}; };
+    virtual CodeCounts Counts() const = 0;
 
     // For tests: a word of main memory, and one number for all of main memory
     virtual uint32_t MemoryWord(uint32_t address) const = 0;

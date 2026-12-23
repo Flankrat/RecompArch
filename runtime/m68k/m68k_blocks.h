@@ -15,6 +15,11 @@ typedef struct M68kBlock
 /* Notes where the code stopped: the next instruction and the two words read ahead. */
 #define M68K_HERE(at, w0, w1) (c->pc = (at), c->ird = (uint16_t)(w0), c->irc = (uint16_t)(w1))
 
+/* One more instruction is carried out by compiled code: a console that counts them defines this. */
+#ifndef M68K_RAN
+#define M68K_RAN(c) ((void)0)
+#endif
+
 /* Before every instruction: leave when the time is up, an interrupt is to be taken, the program
  * traces itself, or the bus has noticed a change to compiled code (code_changed). The dispatcher
  * outside sees to it; after code_changed it sets that back to 0 and checks the CRCs of the
@@ -24,7 +29,8 @@ typedef struct M68kBlock
     {                                                                                                        \
         m68k_leave(c, at, w0, w1);                                                                           \
         return;                                                                                              \
-    }
+    }                                                                                                        \
+    M68K_RAN(c);
 
 /* A program word whose time has been charged already: read without a bus access. */
 #ifndef M68K_IFETCH_WORD

@@ -53,7 +53,7 @@ static void m6502_step(M6502* c)
 {
     if (c->interrupt)
     {
-        (void)m6502_rd(c, c->pc); /* the opcode it doesn't get to run */
+        (void)m6502_opcode(c); /* the one it doesn't get to run */
         (void)m6502_rd(c, c->pc);
         m6502_enter(c, c->pc, 0x20);
         return;
@@ -64,7 +64,7 @@ static void m6502_step(M6502* c)
         return;
     }
     {
-        const uint32_t op = m6502_rd(c, c->pc);
+        const uint32_t op = m6502_opcode(c);
         c->pc++;
         m6502_ops[op](c);
     }
