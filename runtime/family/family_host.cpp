@@ -11,6 +11,7 @@
 #include "family/family_settings.h"
 #include "family/gc_wii_family.h"
 #include "audio/audio_out.h"
+#include "cpu/game_library.h"
 #include "config.h"
 #include "game_folder.h"
 #include "log.h"
@@ -582,7 +583,7 @@ const RaFamily* FamilyHost_LoadLibrary(const fs::path& file, const fs::path& cor
     std::error_code ec;
     if (!fs::is_regular_file(file, ec))
     {
-        error = file.string() + " is not there";
+        error = "the game's library " + file.string() + " is not there. Choose \"Build the game's code\".";
         return nullptr;
     }
     void* get = nullptr;
@@ -595,18 +596,13 @@ const RaFamily* FamilyHost_LoadLibrary(const fs::path& file, const fs::path& cor
     // their full path later (its driver modules), and those find their own dependencies only
     // through it. (This process plays only this game, so nothing else is affected.)
     SetDllDirectoryW(fs::absolute(coreDir, ec).wstring().c_str());
-    HMODULE m = LoadLibraryExW(fs::absolute(file, ec).wstring().c_str(), nullptr, LOAD_WITH_ALTERED_SEARCH_PATH);
-    if (!m)
-    {
-        error = file.string() + " could not be loaded (Windows error " + std::to_string(GetLastError()) + ")";
-        return nullptr;
-    }
-    get = (void*)GetProcAddress(m, RA_FAMILY_GET_NAME);
+    // (GameLibrary_Open: a damaged library gives an error, never Windows' "Bad Image" box)
+    const LibraryOpened opened = GameLibrary_Open(fs::absolute(file, ec), LibraryUse::Family);
+    if (opened.handle) get = (void*)GetProcAddress((HMODULE)opened.handle, RA_FAMILY_GET_NAME);
 #else
     // (the library's own run path finds its core's libraries: batches 11 / 12)
     (void)coreDir;
-#if defined(__linux__) && !defined(__ANDROID__)
-    // Linux: into the global scope, as if this program had been started with the library. One
+    // Linux (not Android): into the global scope, as if this program had been started with the library. One
     // operator new / delete must serve every C++ library of the process. This program has its C++
     // runtime built in (static, nothing exported); a family's library brings the shared one
     // (libstdc++.so.6), and ReXGlue's libraries bring operator new / delete forwarders to
@@ -620,32 +616,30 @@ const RaFamily* FamilyHost_LoadLibrary(const fs::path& file, const fs::path& cor
     // Free Riders then crashed at start in about half the runs, reading a guest object that
     // wasn't filled in yet: ReXGlue expects its own allocator.) Nothing of the C++ runtime was
     // loaded before this (the program's own is static), so nothing changes allocator midway.
-    void* m = dlopen(fs::absolute(file, ec).c_str(), RTLD_NOW | RTLD_GLOBAL);
-#else
-    void* m = dlopen(fs::absolute(file, ec).c_str(), RTLD_NOW | RTLD_LOCAL);
+    // (LibraryUse::Family is what asks for the global scope: cpu/game_library.cpp)
+    const LibraryOpened opened = GameLibrary_Open(fs::absolute(file, ec), LibraryUse::Family);
+    if (opened.handle) get = dlsym(opened.handle, RA_FAMILY_GET_NAME);
 #endif
-    if (!m)
+    if (!opened.handle)
     {
-        const char* why = dlerror();
-        error = file.string() + " could not be loaded (" + (why ? why : "?") + ")";
+        error = GameLibrary_Sentence(file, opened.problem, opened.detail);
         return nullptr;
     }
-    get = dlsym(m, RA_FAMILY_GET_NAME);
-#endif
     if (!get)
     {
-        error = file.string() + " has no " RA_FAMILY_GET_NAME;
+        error = GameLibrary_Sentence(file, LibraryProblem::Other, "it has no " RA_FAMILY_GET_NAME);
         return nullptr;
     }
     const RaFamily* f = reinterpret_cast<RaFamilyGetFn>(get)(RA_FAMILY_ABI);
     if (!f)
     {
-        error = file.string() + " can't serve this program's family interface (version " + std::to_string(RA_FAMILY_ABI) + ")";
+        error = GameLibrary_Sentence(file, LibraryProblem::Other,
+                                     "it can't serve this program's family interface, version " + std::to_string(RA_FAMILY_ABI));
         return nullptr;
     }
     if (std::string problem = Family_Check(f); !problem.empty())
     {
-        error = file.string() + ": " + problem;
+        error = GameLibrary_Sentence(file, LibraryProblem::Other, problem);
         return nullptr;
     }
     LOG_INFO("console family {} ({}) loaded from {}", f->name, f->id, file.string());

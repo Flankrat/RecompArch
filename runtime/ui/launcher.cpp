@@ -26,6 +26,7 @@
 #include "../cpu/build_queue.h"
 #include "../cpu/game_build.h"
 #include "../cpu/game_dll.h"
+#include "../cpu/game_library.h"
 #include "../game_folder.h"
 #include "../report_send.h"
 #include "../save_import.h"
@@ -263,6 +264,7 @@ struct State
     // (runtime/cpu/game_build.cpp) when it is missing, outdated or lacks this release
     bool canBuild = false;
     bool outdated = false;          // it plays, but was made from older scripts (GameDll_Outdated)
+    bool unusableLibrary = false;   // its library is there but can't be used (damaged, made for another program version, ...)
     bool moduleDump = false;        // it plays, but ran code it loads while running in the interpreter
     GameBuildState build;
     std::string buildResult;        // why the last build failed
@@ -299,6 +301,7 @@ void Check(State& st)
     st.unplayableReason.clear();
     st.canBuild = false;
     st.outdated = false;
+    st.unusableLibrary = false;
     st.moduleDump = false;
     st.cacheGame = nullptr;
     st.cacheBytes = 0;
@@ -321,6 +324,18 @@ void Check(State& st)
                 st.unplayableReason = "Its game library is not built yet: " + External_BuiltPath(*r->gameInfo).string() + " is missing.";
                 st.canBuild = !External_DevProgram(*r->gameInfo);
             }
+            // there, but not a whole library file: said here, with the button that helps. (The hub
+            // never loads these games' libraries, so only the game itself would find out.)
+            else if (!External_DevProgram(*r->gameInfo))
+            {
+                const fs::path lib = External_FamilyPath(*r->gameInfo);
+                const std::string problem = GameLibrary_FileProblem(lib);
+                if (!problem.empty())
+                {
+                    st.unplayableReason = GameLibrary_Sentence(lib, LibraryProblem::Damaged, problem);
+                    st.canBuild = st.unusableLibrary = true;
+                }
+            }
             // built with another build kit than this program's (an update changed the cores)
             st.outdated = st.unplayableReason.empty() && External_Outdated(*r->gameInfo);
         }
@@ -331,6 +346,8 @@ void Check(State& st)
             SettingsUI_SetRelease(id, st.data.string());
             // a known release this program can't play yet: building the game's code fixes it
             st.canBuild = r && !st.unplayableReason.empty();
+            std::error_code libraryError;
+            st.unusableLibrary = st.canBuild && fs::exists(GameDll_Path(*r->gameInfo), libraryError);
             // it plays, but this program was made from newer scripts, recipes or headers
             // (an experimental game: its recipe was made by an older SDK search, which a build
             // remakes, GameBuild_RecipeOutdated)
@@ -719,6 +736,13 @@ void DrawBuild(State& st)
         ImGui::TextWrapped("The game still plays, but building its code again gives you this version's fixes "
                            "(a few minutes, from your installed disc; nothing is downloaded).");
     }
+    else if (st.unusableLibrary)
+    {
+        // built before, but this program can't use it (damaged, or made for another version of it)
+        ImGui::TextColored(amber, "The game's library can't be used. It has to be built again.");
+        ImGui::TextWrapped("Reason: %s", st.unplayableReason.c_str());
+        ImGui::TextWrapped("Building uses your installed game; nothing is downloaded, and your saves stay as they are.");
+    }
     else if (rel && rel->gameInfo->experimental && GameList_TestedFunctional(rel->gameId))
     {
         // a disc without a recipe here that we have tested (functional): the build makes one first
@@ -802,7 +826,7 @@ void DrawBuild(State& st)
         static bool autoBuild = getenv("RECOMP_UI_BUILD") != nullptr;
         bool start = can && autoBuild && !b.running;
         if (start) autoBuild = false;
-        const char* label = st.outdated || st.moduleDump               ? "Build it again"
+        const char* label = st.outdated || st.moduleDump || st.unusableLibrary ? "Build it again"
                             : rel && rel->gameInfo->experimental ? "Try building it (experimental)"
                                                                  : "Build the game's code";
         if (ImGui::Button(label, ImVec2(width * 0.6f, ImGui::GetFontSize() * 2.0f)) || start)

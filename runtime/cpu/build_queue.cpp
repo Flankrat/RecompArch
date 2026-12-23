@@ -3,6 +3,7 @@
 #include "build_queue.h"
 #include "game_build.h"
 #include "game_dll.h"
+#include "game_library.h"
 #include "../external.h"
 #include "../game_folder.h"
 #include "../install/install.h"
@@ -205,6 +206,7 @@ std::vector<BuildQueueItem> BuildQueue_Find(const std::vector<fs::path>& install
             item.title = game.title;
             item.data = data;
             if (!External_Built(game)) item.reason = "Not built yet";
+            else if (!GameLibrary_FileProblem(External_FamilyPath(game)).empty()) item.reason = "Its library is damaged";
             else if (External_Outdated(game))
             {
                 // built here with another kit: first looked at for whether the update changes this
@@ -279,6 +281,14 @@ void BuildQueue_CheckStamps(std::vector<BuildQueueItem>& items)
             it.reason = "Built for a processor with FMA3, which this PC's processor lacks";
             it.mode = GameBuildMode::Build;
             LOG_INFO("build all: {}: {} (the load check refuses {})", it.title, it.reason, it.stampFile.string());
+            return false;
+        }
+        // a damaged library can still hold its stamp: a whole build, whatever the stamp says
+        if (const std::string problem = GameLibrary_FileProblem(it.stampFile); !problem.empty())
+        {
+            it.reason = "Its library is damaged";
+            it.mode = GameBuildMode::Build;
+            LOG_INFO("build all: {}: {} ({}: {})", it.title, it.reason, it.stampFile.string(), problem);
             return false;
         }
         // (built from this program's scripts: every part of the stamp is in the file)

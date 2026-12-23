@@ -659,9 +659,16 @@ if(WIN32 OR LINUX)
 
     # recomparch_gamedll_test: the stamp reader the load check and "Build all" read a game
     # library's variant with (fma3 or plain), on made-up files, and the program's fused
-    # multiply-add (on Windows also with the C library's software fma forced) (tools/gamedll_test)
-    add_executable(recomparch_gamedll_test tools/gamedll_test/main.cpp runtime/cpu/game_dll_stamp.cpp)
+    # multiply-add (on Windows also with the C library's software fma forced), and opening a
+    # damaged library (tools/gamedll_test; the small library it damages copies of is sample.cpp)
+    add_executable(recomparch_gamedll_test tools/gamedll_test/main.cpp runtime/cpu/game_dll_stamp.cpp
+                                           runtime/cpu/game_library.cpp)
     target_include_directories(recomparch_gamedll_test PRIVATE runtime)
+    add_library(recomparch_gamedll_sample MODULE tools/gamedll_test/sample.cpp)
+    add_dependencies(recomparch_gamedll_test recomparch_gamedll_sample)
+    target_compile_definitions(recomparch_gamedll_test PRIVATE
+                               RECOMP_SAMPLE_LIBRARY="$<TARGET_FILE:recomparch_gamedll_sample>")
+    target_link_libraries(recomparch_gamedll_test PRIVATE ${CMAKE_DL_LIBS})
     if(MSVC_FRONTEND)
         target_compile_options(recomparch_gamedll_test PRIVATE /EHsc /utf-8 /std:c++latest)
     else()

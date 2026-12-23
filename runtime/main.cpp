@@ -495,10 +495,9 @@ int main(int argc, char** argv)
         if (!Xex_PrepareInstall(dataDir, why, &note)) FATAL("{} can't be played: {}", info.title, why);
         if (!note.empty()) LOG_WARN("{}: {}", info.title, note);
         libraryFamily = FamilyHost_LoadLibrary(External_FamilyPath(info), External_CoreDir(info), why);
-        if (!libraryFamily)
-            FATAL("{} can't be played: its game library {}. Build the game again (Build in the hub's game list, or "
-                  "cores/{} in docs/adding-a-game.md).",
-                  info.title, why, std::strcmp(info.core, "core_x360") == 0 ? "x360" : "xbox");
+        // (why is a whole sentence that ends with what to choose; a developer's build of the library:
+        // cores/x360 and cores/xbox in docs/adding-a-game.md)
+        if (!libraryFamily) FATAL("{} can't be played: {}", info.title, why);
         // its log goes into its own game's folder (games\<Name>\RecompArch.log), so games played
         // at the same time from one hub folder never write the same log (the hub folder's log
         // ends with a line naming it)

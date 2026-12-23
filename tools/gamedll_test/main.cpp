@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-// recomparch_gamedll_test: checks two things the program does for game code libraries, on
+// recomparch_gamedll_test: checks three things the program does for game code libraries, on
 // made-up files in a temporary folder of its own and on chosen numbers:
 //   stamp reader  runtime/cpu/game_dll_stamp.cpp GameDll_FileVariant, what the load check and
 //                 "Build all" read a library's variant with (fma3 or plain) without loading it:
@@ -12,9 +12,16 @@
 //                 the FMA3 instruction), on Windows also with the C library forced onto its
 //                 software fma (_set_FMA3_enable(0), what a PC without FMA3 gets), plus ordinary
 //                 results that must stay exactly the C library's
+//   opening       runtime/cpu/game_library.cpp: a whole library opens; one that is empty, cut short at
+//                 many places, not a library, or changed inside its headers gives an error and the
+//                 player's sentence. On Windows also: every load runs with this thread's
+//                 "no system boxes" mode, which is as before afterwards. NO BOX CAN COME from this test,
+//                 also when the code it checks is broken: the whole process has them turned off
+//                 first, and the mode is seen by a stand-in for LoadLibraryExW.
 // Usage: recomparch_gamedll_test   (exit code 0 when every check passes)
 #include "cpu/host_fma.h"
 #include "cpu/game_dll_stamp.h"
+#include "cpu/game_library.h"
 
 #include <chrono>
 #include <cmath>
@@ -24,7 +31,16 @@
 #include <filesystem>
 #include <fstream>
 #include <initializer_list>
+#include <iterator>
 #include <string>
+
+#ifdef _WIN32
+#define WIN32_LEAN_AND_MEAN
+#define NOMINMAX
+#include <windows.h>
+#else
+#include <dlfcn.h>
+#endif
 
 #ifdef _WIN32
 extern "C" int __cdecl _set_FMA3_enable(int);
@@ -114,8 +130,147 @@ static void FusedStep(const char* path)
     printf("fused step (%s): %s\n", path, s_failed == before ? "ok" : "FAILED");
 }
 
+// ---- opening a library
+static fs::path Damaged(const std::string& data)
+{
+    fs::path file = s_base / ("damaged" + std::to_string(++s_files) + ".lib");
+    std::ofstream(file, std::ios::binary).write(data.data(), (std::streamsize)data.size());
+    return file;
+}
+static bool Has(const std::string& text, const char* part) { return text.find(part) != std::string::npos; }
+
+#ifdef _WIN32
+static DWORD s_modeSeen = 0;
+static unsigned long s_flagsSeen = 0, s_errorGiven = 0;
+static void* LoadStandIn(const wchar_t*, unsigned long flags)
+{
+    s_modeSeen = GetThreadErrorMode();
+    s_flagsSeen = flags;
+    SetLastError(s_errorGiven);
+    return s_errorGiven ? nullptr : (void*)1;
+}
+#endif
+
+static void Opening()
+{
+    const int before = s_failed;
+    std::string whole;
+    {
+        std::ifstream f(fs::path(RECOMP_SAMPLE_LIBRARY), std::ios::binary);
+        whole.assign(std::istreambuf_iterator<char>(f), std::istreambuf_iterator<char>());
+    }
+    CHECK(whole.size() > 1024);   // (tools/gamedll_test/sample.cpp, built with this test)
+    if (whole.size() <= 1024) return;
+
+    // a whole one opens, both ways, and its function answers
+    for (LibraryUse use : { LibraryUse::GameCode, LibraryUse::Family })
+    {
+        const fs::path file = Damaged(whole);
+        CHECK(GameLibrary_FileProblem(file) == "");
+        LibraryOpened r = GameLibrary_Open(file, use);
+        CHECK(r.handle && r.problem == LibraryProblem::None && r.detail.empty());
+        if (!r.handle) { printf("  %s\n", r.detail.c_str()); continue; }
+        using Fn = int (*)();
+#ifdef _WIN32
+        Fn fn = (Fn)GetProcAddress((HMODULE)r.handle, "RecompSample_Answer");
+        CHECK(fn && fn() == 42);
+        FreeLibrary((HMODULE)r.handle);
+#else
+        Fn fn = (Fn)dlsym(r.handle, "RecompSample_Answer");
+        CHECK(fn && fn() == 42);
+        dlclose(r.handle);
+#endif
+    }
+
+    // cut short anywhere: found before the system sees the file (on Linux loading some of these
+    // would end this test with SIGBUS)
+    for (size_t i = 1; i < 64; i++)
+    {
+        const fs::path file = Damaged(whole.substr(0, whole.size() * i / 64));
+        CHECK(GameLibrary_FileProblem(file) != "");
+        LibraryOpened r = GameLibrary_Open(file, LibraryUse::GameCode);
+        CHECK(!r.handle && r.problem == LibraryProblem::Damaged && !r.detail.empty());
+    }
+    for (size_t size : { size_t(1), size_t(2), size_t(63), size_t(64), size_t(65), size_t(200), whole.size() - 1 })
+        CHECK(GameLibrary_FileProblem(Damaged(whole.substr(0, size))) != "");
+    CHECK(GameLibrary_FileProblem(Damaged("")) == "the file is empty");
+    // something else than a library; zeros (what a computer that lost power can leave)
+    CHECK(GameLibrary_FileProblem(Damaged(std::string(5000, 'x'))) != "");
+    CHECK(GameLibrary_FileProblem(Damaged(std::string(whole.size(), '\0'))) != "");
+    // headers of nothing but ones after the first bytes: sizes and places far outside the file
+    {
+        std::string bad = whole;
+        for (size_t i = 8; i < 1024; i++) bad[i] = '\xff';
+        CHECK(GameLibrary_FileProblem(Damaged(bad)) != "");
+    }
+    // changed bytes the header check lets through: the system refuses the file, and we say so
+    {
+        std::string bad = whole;
+#ifdef _WIN32
+        uint32_t pe = 0;
+        std::memcpy(&pe, &bad[0x3C], 4);
+        bad[pe + 4] = 0x4C, bad[pe + 5] = 0x01;   // (made for a 32-bit x86 processor)
+#else
+        bad[18] = 3, bad[19] = 0;                 // (the same)
+#endif
+        const fs::path file = Damaged(bad);
+        CHECK(GameLibrary_FileProblem(file) == "");
+        LibraryOpened r = GameLibrary_Open(file, LibraryUse::Family);
+        CHECK(!r.handle && r.problem != LibraryProblem::None && !r.detail.empty());
+    }
+    // a file that isn't there: not "damaged"
+    CHECK(GameLibrary_FileProblem(s_base / "missing.lib") == "");
+    {
+        LibraryOpened r = GameLibrary_Open(s_base / "missing.lib", LibraryUse::GameCode);
+        CHECK(!r.handle && r.problem == LibraryProblem::NeedsFile);
+    }
+
+    // the player's sentence
+    for (LibraryProblem p : { LibraryProblem::Damaged, LibraryProblem::NeedsFile, LibraryProblem::Other })
+    {
+        const std::string text = GameLibrary_Sentence("some.dll", p, "the detail");
+        CHECK(Has(text, "\"Build it again\"") && Has(text, "some.dll") && Has(text, "the detail"));
+        CHECK(Has(text, "is damaged") == (p == LibraryProblem::Damaged));
+        CHECK(Has(text, "install this program again") == (p == LibraryProblem::NeedsFile));
+    }
+
+#ifdef _WIN32
+    // the mode every load runs under, and after it the thread's own again, whatever that was
+    const fs::path file = Damaged(whole);
+    g_testLibraryLoad = LoadStandIn;
+    struct { unsigned long error; LibraryProblem problem; } const kinds[] = {
+        { 0, LibraryProblem::None },
+        { ERROR_BAD_EXE_FORMAT, LibraryProblem::Damaged },
+        { ERROR_FILE_CORRUPT, LibraryProblem::Damaged },
+        { ERROR_MOD_NOT_FOUND, LibraryProblem::NeedsFile },
+        { ERROR_PROC_NOT_FOUND, LibraryProblem::NeedsFile },
+        { ERROR_DLL_INIT_FAILED, LibraryProblem::Other },
+    };
+    for (DWORD mode : { DWORD(0), DWORD(SEM_NOOPENFILEERRORBOX), DWORD(SEM_FAILCRITICALERRORS) })
+        for (const auto& kind : kinds)
+            for (LibraryUse use : { LibraryUse::GameCode, LibraryUse::Family })
+            {
+                SetThreadErrorMode(mode, nullptr);
+                s_modeSeen = 0, s_flagsSeen = ~0ul, s_errorGiven = kind.error;
+                LibraryOpened r = GameLibrary_Open(file, use);
+                CHECK(s_modeSeen == (mode | SEM_FAILCRITICALERRORS));
+                CHECK(GetThreadErrorMode() == mode);
+                CHECK(s_flagsSeen == (use == LibraryUse::Family ? (unsigned long)LOAD_WITH_ALTERED_SEARCH_PATH : 0ul));
+                CHECK(r.problem == kind.problem && (r.handle != nullptr) == (kind.error == 0));
+                CHECK(kind.error == 0 || Has(r.detail, std::to_string(kind.error).c_str()));
+            }
+    g_testLibraryLoad = nullptr;
+    SetThreadErrorMode(0, nullptr);
+#endif
+    printf("opening a library: %s\n", s_failed == before ? "ok" : "FAILED");
+}
+
 int main()
 {
+#ifdef _WIN32
+    // no system box from any part of this test, whatever the code it checks does (above)
+    SetErrorMode(SEM_FAILCRITICALERRORS | SEM_NOGPFAULTERRORBOX | SEM_NOOPENFILEERRORBOX);
+#endif
     s_base = fs::temp_directory_path() /
              ("recomparch_gamedll_test_" + std::to_string(std::chrono::steady_clock::now().time_since_epoch().count()));
     fs::create_directories(s_base);
@@ -154,6 +309,8 @@ int main()
     CHECK(GameDll_FileVariant(Lib(4096, { { 1000, Stamp("fma3.1 cpu:plain.0") } })) == "fma3");
     // a file that can't be opened
     CHECK(GameDll_FileVariant(s_base / "missing.dll") == "");
+
+    Opening();
 
     // the program's fused multiply-add
     FusedStep("the C library as it starts");

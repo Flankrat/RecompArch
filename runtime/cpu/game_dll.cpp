@@ -11,6 +11,7 @@
 #include "cpu.h"
 #include "cpu_fma3.h"
 #include "game_dll_stamp.h"
+#include "game_library.h"
 #include "host_fma.h"
 #include "../platform/platform.h"
 
@@ -289,21 +290,22 @@ const PPCRegionCode* const* GameDll_Load(const GameInfo& game, const std::string
         return nullptr;
     }
 #endif
-    // load it and find its entry point
+    // load it (a damaged one gives an error, never a system message box: game_library.h) and find
+    // its entry point
     using InitFn = const PPCGameModule* (*)(const PPCHostApi*);
+    LibraryOpened opened = GameLibrary_Open(path, LibraryUse::GameCode);
 #ifdef _WIN32
-    HMODULE lib = LoadLibraryW(path.wstring().c_str());
+    HMODULE lib = (HMODULE)opened.handle;
     InitFn init = lib ? (InitFn)GetProcAddress(lib, "RecompGame_Init") : nullptr;
-    std::string why = lib ? "" : std::format("error {}", GetLastError());
 #else
-    void* lib = dlopen(path.c_str(), RTLD_NOW | RTLD_LOCAL);
+    void* lib = opened.handle;
     InitFn init = lib ? (InitFn)dlsym(lib, "RecompGame_Init") : nullptr;
-    std::string why = lib ? "" : dlerror();
 #endif
     if (!init)
     {
-        error = std::format("the game's code ({}) can't be loaded{}; build it again", path.string(),
-                            why.empty() ? "" : " (" + why + ")");
+        if (lib) opened.problem = LibraryProblem::Other, opened.detail = "it has no RecompGame_Init";
+        error = GameLibrary_Sentence(path, opened.problem, opened.detail);
+        LOG_WARN("game code: {}", error);
         return nullptr;
     }
     static const PPCHostApi api = MakeApi();
@@ -351,12 +353,13 @@ PPCFunc GameDll_LoadPiece(const std::filesystem::path& path, std::string& error,
 {
     using InitFn = PPCFunc (*)(const PPCHostApi*, const PPCGuestVars*, const char**);
     using CodeFn = const uint32_t* (*)();
+    const LibraryOpened opened = GameLibrary_Open(path, LibraryUse::GameCode);
 #ifdef _WIN32
-    HMODULE lib = LoadLibraryW(path.wstring().c_str());
+    HMODULE lib = (HMODULE)opened.handle;
     InitFn init = lib ? (InitFn)GetProcAddress(lib, "RecompHot_Init") : nullptr;
     CodeFn codeFn = lib ? (CodeFn)GetProcAddress(lib, "RecompHot_Code") : nullptr;
 #else
-    void* lib = dlopen(path.c_str(), RTLD_NOW | RTLD_LOCAL);
+    void* lib = opened.handle;
     InitFn init = lib ? (InitFn)dlsym(lib, "RecompHot_Init") : nullptr;
     CodeFn codeFn = lib ? (CodeFn)dlsym(lib, "RecompHot_Code") : nullptr;
 #endif
@@ -368,7 +371,7 @@ PPCFunc GameDll_LoadPiece(const std::filesystem::path& path, std::string& error,
     }
     if (!init)
     {
-        error = "can't be loaded";
+        error = opened.detail.empty() ? "can't be loaded" : "can't be loaded (" + opened.detail + ")";
         return nullptr;
     }
     static const PPCHostApi api = MakeApi();
