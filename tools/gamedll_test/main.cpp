@@ -203,6 +203,24 @@ static void Opening()
         for (size_t i = 8; i < 1024; i++) bad[i] = '\xff';
         CHECK(GameLibrary_FileProblem(Damaged(bad)) != "");
     }
+#ifndef _WIN32
+    // a library without a section table (a stripped one): its loaded parts alone tell
+    {
+        std::string stripped = whole;
+        std::memset(&stripped[40], 0, 8), std::memset(&stripped[60], 0, 2);
+        CHECK(GameLibrary_FileProblem(Damaged(stripped)) == "");
+        CHECK(GameLibrary_FileProblem(Damaged(stripped.substr(0, stripped.size() / 4))) != "");
+        // a part whose place and size add up to a small number, past the end of 64 bits
+        uint64_t parts = 0, place = ~uint64_t(0) - 0xFFF, size = 0x2000;
+        std::memcpy(&parts, &whole[32], 8);
+        for (int i = 0; i < whole[56]; i++)
+        {
+            char* part = &stripped[parts + i * 56];
+            if (part[0] == 1) std::memcpy(part + 8, &place, 8), std::memcpy(part + 32, &size, 8);
+        }
+        CHECK(GameLibrary_FileProblem(Damaged(stripped)) != "");
+    }
+#endif
     // changed bytes the header check lets through: the system refuses the file, and we say so
     {
         std::string bad = whole;
