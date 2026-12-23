@@ -1,0 +1,630 @@
+// Copyright 2002-2026 PCSX2 Dev Team
+// SPDX-License-Identifier: GPL-3.0-or-later
+//
+// Modified for RecompArch: see gs.h.
+#include "gs.h"
+
+#include <algorithm>
+#include <cmath>
+#include <cstring>
+
+namespace gs
+{
+namespace
+{
+constexpr uint32_t Bits(uint64_t v, uint32_t at, uint32_t count) { return (uint32_t)(v >> at & ((1ull << count) - 1)); }
+
+// --- where a pixel lies ---
+// The memory is cut into pages of 8 KB, a page into 32 blocks, a block into 4 columns; in each the neighbours in the
+// picture are kept together, so that what is drawn at once is read at once. All of it is an order of the bits of x and y.
+struct Layout
+{
+    uint32_t bits;               // that a pixel takes
+    uint32_t page_x, page_y;     // size of a page and a block, as shifts
+    uint32_t block_x, block_y;
+};
+Layout LayoutOf(uint32_t format)
+{
+    switch (format)
+    {
+    case CT16: case CT16S: case Z16: case Z16S: return {16, 6, 6, 4, 3};
+    case T8: return {8, 7, 6, 4, 4};
+    case T4: return {4, 7, 7, 5, 4};
+    default: return {32, 6, 5, 3, 3};
+    }
+}
+uint32_t Block(uint32_t format, uint32_t x, uint32_t y)
+{
+    switch (format)
+    {
+    case CT16: case T4: return (y & 1) | (x & 1) << 1 | (y & 2) << 1 | (x & 2) << 2 | (y & 4) << 2;
+    case CT16S: return (y & 1) | (x & 1) << 1 | (y & 4) | (y & 2) << 2 | (x & 2) << 3;
+    case Z16: return Block(CT16, x, y) ^ 0x18;
+    case Z16S: return Block(CT16S, x, y) ^ 0x18;
+    case Z32: case Z24: return Block(CT32, x, y) ^ 0x18;
+    default: return (x & 1) | (y & 1) << 1 | (x & 2) << 1 | (y & 2) << 2 | (x & 4) << 2;
+    }
+}
+uint32_t InBlock(uint32_t bits, uint32_t x, uint32_t y) // counted in pixels
+{
+    const uint32_t turned = ((y >> 1 ^ y >> 2) & 1) << 2; // (T8 and T4: the halves of a column change places)
+    switch (bits)
+    {
+    case 16: return (x & 8) >> 3 | (x & 1) << 1 | (y & 1) << 2 | (x & 2) << 2 | (x & 4) << 2 | (y & 6) << 4;
+    case 8: return (y & 2) >> 1 | (x & 8) >> 2 | (x & 1) << 2 | (y & 1) << 3 | (x & 2) << 3 | ((x ^ turned) & 4) << 3 | (y & 12) << 4;
+    case 4:
+        return (y & 2) >> 1 | (x & 8) >> 2 | (x & 16) >> 2 | (x & 1) << 3 | (y & 1) << 4 | (x & 2) << 4 | ((x ^ turned) & 4) << 4 | (y & 12) << 5;
+    default: return (x & 1) | (y & 1) << 1 | (x & 6) << 1 | (y & 6) << 3;
+    }
+}
+struct Place
+{
+    uint32_t byte, shift, mask; // the pixel's bits in the 32-bit word there
+};
+Place PlaceOf(uint32_t base, uint32_t width, uint32_t format, uint32_t x, uint32_t y)
+{
+    const Layout l = LayoutOf(format);
+    const uint32_t pages = std::max(1u, width >> (l.page_x - 6)); // of a row
+    const uint32_t page = (y >> l.page_y) * pages + (x >> l.page_x);
+    const uint32_t block = base + page * 32 + Block(format, x >> l.block_x & ((1u << (l.page_x - l.block_x)) - 1), y >> l.block_y & ((1u << (l.page_y - l.block_y)) - 1));
+    const uint32_t pixel = InBlock(l.bits, x & ((1u << l.block_x) - 1), y & ((1u << l.block_y) - 1));
+    const uint32_t bit = pixel * l.bits, byte = (block * 256 + bit / 32 * 4) & (MEMORY - 1);
+    switch (format)
+    {
+    case CT24: case Z24: return {byte, 0, 0xFFFFFF};
+    case T8H: return {byte, 24, 0xFF};
+    case T4HL: return {byte, 24, 0xF};
+    case T4HH: return {byte, 28, 0xF};
+    default: return {byte, bit & 31, l.bits == 32 ? ~0u : (1u << l.bits) - 1};
+    }
+}
+uint32_t BitsSent(uint32_t format) // of a pixel in a transfer
+{
+    switch (format)
+    {
+    case CT24: case Z24: return 24;
+    case CT16: case CT16S: case Z16: case Z16S: return 16;
+    case T8: case T8H: return 8;
+    case T4: case T4HL: case T4HH: return 4;
+    default: return 32;
+    }
+}
+bool Known(uint32_t format)
+{
+    switch (format)
+    {
+    case CT32: case CT24: case CT16: case CT16S: case T8: case T4: case T8H: case T4HL: case T4HH: case Z32: case Z24: case Z16: case Z16S: return true;
+    default: return false;
+    }
+}
+
+// --- colours: always 8 bits each, 0xAABBGGRR ---
+uint32_t From16(uint32_t v) { return (v & 0x1F) << 3 | (v & 0x3E0) << 6 | (v & 0x7C00) << 9; }
+uint32_t To16(uint32_t c) { return (c >> 3 & 0x1F) | (c >> 6 & 0x3E0) | (c >> 9 & 0x7C00) | (c >> 16 & 0x8000); }
+uint32_t FromTexture(const Machine& m, uint32_t v, uint32_t format) // the alpha that isn't stored comes from TEXA
+{
+    const uint64_t texa = m.reg[TEXA];
+    const bool black_is_clear = texa >> 15 & 1;
+    if (format == CT24)
+        return (v & 0xFFFFFF) | (black_is_clear && !(v & 0xFFFFFF) ? 0 : Bits(texa, 0, 8)) << 24;
+    if (format == CT16 || format == CT16S)
+        return From16(v) | (v & 0x8000 ? Bits(texa, 32, 8) : black_is_clear && !(v & 0x7FFF) ? 0 : Bits(texa, 0, 8)) << 24;
+    return v;
+}
+
+void LoadTable(Machine& m, uint64_t tex0)
+{
+    const uint32_t base = Bits(tex0, 37, 14), format = Bits(tex0, 51, 4), first = Bits(tex0, 56, 5) * 16, load = Bits(tex0, 61, 3), texture = Bits(tex0, 20, 6);
+    const bool same = load >= 4 && m.table_base[load & 1] == base;
+    if (!load || load > 5 || same)
+        return;
+    if (load >= 2)
+        m.table_base[load & 1] = base;
+    const uint32_t count = texture == T8 || texture == T8H ? 256 : 16;
+    for (uint32_t n = 0; n < count; n++)
+    {
+        uint32_t x = (n & 7) | (count == 256 ? n >> 1 & 8 : 0), y = count == 256 ? (n >> 5) * 2 + (n >> 3 & 1) : n >> 3, width = 1, where = base;
+        if (tex0 >> 55 & 1) // a table in one row
+            width = Bits(m.reg[TEXCLUT], 0, 6), x = Bits(m.reg[TEXCLUT], 6, 6) * 16 + n, y = Bits(m.reg[TEXCLUT], 12, 10);
+        m.table[(first + n) & 255] = ReadPixel(m, where, width, format, x, y);
+    }
+}
+
+// --- textures ---
+int32_t Wrap(int32_t v, uint32_t mode, uint32_t size, uint32_t low, uint32_t high)
+{
+    switch (mode)
+    {
+    case 0: return v & (int32_t)(size - 1);
+    case 1: return std::clamp(v, 0, (int32_t)size - 1);
+    case 2: return std::max(std::min(v, (int32_t)high), (int32_t)low);
+    default: return (v & (int32_t)low) | (int32_t)high;
+    }
+}
+uint32_t Texel(const Machine& m, uint32_t context, int32_t u, int32_t v)
+{
+    const uint64_t t = m.reg[TEX0_1 + context], c = m.reg[CLAMP_1 + context];
+    const uint32_t format = Bits(t, 20, 6);
+    u = Wrap(u, Bits(c, 0, 2), 1u << std::min(10u, Bits(t, 26, 4)), Bits(c, 4, 10), Bits(c, 14, 10));
+    v = Wrap(v, Bits(c, 2, 2), 1u << std::min(10u, Bits(t, 30, 4)), Bits(c, 24, 10), Bits(c, 34, 10));
+    const uint32_t p = ReadPixel(m, Bits(t, 0, 14), Bits(t, 14, 6), format, (uint32_t)u, (uint32_t)v);
+    if (BitsSent(format) > 8)
+        return FromTexture(m, p, format);
+    return FromTexture(m, m.table[(p + (BitsSent(format) == 4 ? Bits(t, 56, 5) * 16 : 0)) & 255], Bits(t, 51, 4));
+}
+
+// --- one pixel through all the tests into the memory ---
+struct Attributes // of the primitive
+{
+    bool smooth, texture, fog, blend, by_uv;
+    uint32_t context;
+};
+Attributes AttributesOf(const Machine& m)
+{
+    const uint64_t p = (m.reg[PRMODECONT] & 1) ? m.reg[PRIM] : m.reg[PRMODE];
+    return {(p & 8) != 0, (p & 16) != 0, (p & 32) != 0, (p & 64) != 0, (p & 256) != 0, Bits(p, 9, 1)};
+}
+struct Fragment
+{
+    double rgba[4], fog, s, t, q, u, v;
+    uint32_t z;
+};
+void Draw(Machine& m, const Attributes& a, int32_t x, int32_t y, const Fragment& f)
+{
+    const uint32_t k = a.context;
+    const uint64_t scissor = m.reg[SCISSOR_1 + k], test = m.reg[TEST_1 + k], frame = m.reg[FRAME_1 + k], zbuf = m.reg[ZBUF_1 + k];
+    if (x < (int32_t)Bits(scissor, 0, 11) || x > (int32_t)Bits(scissor, 16, 11) || y < (int32_t)Bits(scissor, 32, 11) || y > (int32_t)Bits(scissor, 48, 11))
+        return;
+    int32_t c[4];
+    for (int n = 0; n < 4; n++)
+        c[n] = std::clamp((int32_t)std::floor(f.rgba[n]), 0, 255);
+    if (a.texture)
+    {
+        const uint64_t t = m.reg[TEX0_1 + k];
+        double u = f.u / 16, v = f.v / 16;
+        if (!a.by_uv)
+        {
+            const double q = f.q != 0 ? f.q : 1;
+            u = f.s / q * (double)(1u << Bits(t, 26, 4)), v = f.t / q * (double)(1u << Bits(t, 30, 4));
+        }
+        const auto whole = [](double d) { return d == d ? (int32_t)std::floor(std::clamp(d, -65536.0, 65536.0)) : 0; };
+        const uint32_t texel = Texel(m, k, whole(u), whole(v)), how = Bits(t, 35, 2);
+        const bool with_alpha = t >> 34 & 1;
+        const int32_t own = c[3], ta = (int32_t)(texel >> 24);
+        for (int n = 0; n < 3; n++)
+        {
+            const int32_t tc = (int32_t)(texel >> (8 * n) & 0xFF), mixed = std::min(tc * c[n] >> 7, 255);
+            c[n] = how == 0 ? mixed : how == 1 ? tc : std::min(mixed + own, 255);
+        }
+        if (with_alpha) // modulate, decal, highlight, highlight 2
+            c[3] = how == 0 ? std::min(ta * own >> 7, 255) : how == 2 ? std::min(ta + own, 255) : ta;
+    }
+    if (a.fog)
+        for (int n = 0; n < 3; n++)
+        {
+            const int32_t amount = std::clamp((int32_t)f.fog, 0, 255);
+            c[n] = (c[n] * amount + (int32_t)Bits(m.reg[FOGCOL], (uint32_t)n * 8, 8) * (256 - amount)) >> 8;
+        }
+
+    bool color = true, alpha = true, depth = !(zbuf >> 32 & 1);
+    if (test & 1)
+    {
+        const int32_t ref = (int32_t)Bits(test, 4, 8);
+        const bool pass[8] = {false, true, c[3] < ref, c[3] <= ref, c[3] == ref, c[3] >= ref, c[3] > ref, c[3] != ref};
+        if (!pass[Bits(test, 1, 3)])
+            switch (Bits(test, 12, 2)) // what still gets through
+            {
+            case 0: return;
+            case 1: depth = false; break;
+            case 2: color = alpha = false; break;
+            default: alpha = depth = false;
+            }
+    }
+    const uint32_t format = Bits(frame, 24, 6), base = Bits(frame, 0, 9) * 32, width = Bits(frame, 16, 6);
+    const bool half = format == CT16 || format == CT16S, no_alpha = format == CT24;
+    const uint32_t stored = ReadPixel(m, base, width, format, (uint32_t)x, (uint32_t)y);
+    const uint32_t there = half ? From16(stored) | (stored & 0x8000) << 16 : no_alpha ? stored | 0x80000000 : stored;
+    if ((test >> 14 & 1) && !no_alpha && (there >> 31) != Bits(test, 15, 1))
+        return;
+    const uint32_t zformat = 0x30 | Bits(zbuf, 24, 4), zbase = Bits(zbuf, 0, 9) * 32;
+    const uint32_t z = zformat == Z32 ? f.z : std::min(f.z, zformat == Z24 ? 0xFFFFFFu : 0xFFFFu);
+    if (test >> 16 & 1)
+    {
+        const uint32_t how = Bits(test, 17, 2);
+        if (how == 0)
+            return;
+        const uint32_t old = how >= 2 ? ReadPixel(m, zbase, width, zformat, (uint32_t)x, (uint32_t)y) : 0;
+        if ((how == 2 && z < old) || (how == 3 && z <= old))
+            return;
+    }
+    else
+        depth = false;
+    m.pixels++;
+    if (depth)
+        WritePixel(m, zbase, width, zformat, (uint32_t)x, (uint32_t)y, z);
+    if (!color)
+        return;
+
+    if (a.blend && (!(m.reg[PABE] & 1) || c[3] >= 128))
+    {
+        // (A - B) * C + D, each picked from: the new colour, the one that is there, 0
+        const uint64_t how = m.reg[ALPHA_1 + k];
+        const int32_t by = Bits(how, 4, 2) == 0 ? c[3] : Bits(how, 4, 2) == 1 ? (int32_t)(there >> 24) : (int32_t)Bits(how, 32, 8);
+        for (int n = 0; n < 3; n++)
+        {
+            const int32_t from[4] = {c[n], (int32_t)(there >> (8 * n) & 0xFF), 0, 0};
+            const int32_t v = ((from[Bits(how, 0, 2)] - from[Bits(how, 2, 2)]) * by >> 7) + from[Bits(how, 6, 2)];
+            c[n] = (m.reg[COLCLAMP] & 1) ? std::clamp(v, 0, 255) : v & 0xFF;
+        }
+    }
+    if (m.reg[FBA_1 + k] & 1)
+        c[3] |= 0x80;
+    uint32_t now = (uint32_t)c[0] | (uint32_t)c[1] << 8 | (uint32_t)c[2] << 16 | (uint32_t)c[3] << 24, keep = Bits(frame, 32, 32);
+    if (!alpha)
+        keep |= 0xFF000000;
+    now = (now & ~keep) | (there & keep);
+    WritePixel(m, base, width, format, (uint32_t)x, (uint32_t)y, half ? To16(now) : now);
+}
+
+// --- what is drawn. A pixel belongs to a shape when its upper left corner does: edges on the left and on top count,
+// those on the right and at the bottom don't, so neighbours never draw a pixel twice.
+Fragment Mix(const Vertex* const* v, const double* by, uint32_t count, const Vertex& last, const Attributes& a)
+{
+    Fragment f{};
+    double z = 0;
+    for (uint32_t n = 0; n < count; n++)
+    {
+        for (int k = 0; k < 4; k++)
+            f.rgba[k] += v[n]->rgba[k] * by[n];
+        f.fog += v[n]->fog * by[n], f.s += v[n]->s * by[n], f.t += v[n]->t * by[n], f.q += v[n]->q * by[n];
+        f.u += v[n]->u * by[n], f.v += v[n]->v * by[n], z += v[n]->z * by[n];
+    }
+    if (!a.smooth)
+        for (int k = 0; k < 4; k++)
+            f.rgba[k] = last.rgba[k];
+    else
+        for (double& c : f.rgba)
+            c += 1.0 / 65536; // (what should be a whole number may come out a hair below it)
+    f.z = (uint32_t)std::clamp(z + 1.0 / 65536, 0.0, 4294967295.0);
+    return f;
+}
+int32_t Up(int32_t v) { return (v + 15) >> 4; } // the first whole pixel from here on
+struct Area { int32_t x0, y0, x1, y1; };
+Area Inside(const Machine& m, const Attributes& a, int32_t x0, int32_t y0, int32_t x1, int32_t y1) // (x1, y1: not any more)
+{
+    const uint64_t s = m.reg[SCISSOR_1 + a.context];
+    return {std::max(Up(x0), (int32_t)Bits(s, 0, 11)), std::max(Up(y0), (int32_t)Bits(s, 32, 11)), std::min(Up(x1), (int32_t)Bits(s, 16, 11) + 1),
+            std::min(Up(y1), (int32_t)Bits(s, 48, 11) + 1)};
+}
+void Triangle(Machine& m, const Attributes& a, const Vertex& p0, const Vertex& p1, const Vertex& p2)
+{
+    const Vertex* v[3] = {&p0, &p1, &p2};
+    int64_t area = (int64_t)(p1.x - p0.x) * (p2.y - p0.y) - (int64_t)(p1.y - p0.y) * (p2.x - p0.x);
+    m.triangles++;
+    if (!area)
+        return;
+    if (area < 0)
+        std::swap(v[1], v[2]), area = -area;
+    const auto [x_low, x_high] = std::minmax({p0.x, p1.x, p2.x});
+    const auto [y_low, y_high] = std::minmax({p0.y, p1.y, p2.y});
+    const Area r = Inside(m, a, x_low, y_low, x_high + 1, y_high + 1);
+    for (int32_t y = r.y0; y < r.y1; y++)
+        for (int32_t x = r.x0; x < r.x1; x++)
+        {
+            double by[3];
+            bool inside = true;
+            for (int n = 0; n < 3 && inside; n++) // the side opposite of corner n
+            {
+                const Vertex &from = *v[(n + 1) % 3], &to = *v[(n + 2) % 3];
+                const int64_t dx = to.x - from.x, dy = to.y - from.y, e = dx * (y * 16 - from.y) - dy * (x * 16 - from.x);
+                inside = e > 0 || (e == 0 && (dy < 0 || (dy == 0 && dx > 0)));
+                by[n] = (double)e / (double)area;
+            }
+            if (inside)
+                Draw(m, a, x, y, Mix(v, by, 3, p2, a));
+        }
+}
+void Sprite(Machine& m, const Attributes& a, const Vertex& p0, const Vertex& p1)
+{
+    const Area r = Inside(m, a, std::min(p0.x, p1.x), std::min(p0.y, p1.y), std::max(p0.x, p1.x), std::max(p0.y, p1.y));
+    const double w = p1.x - p0.x, h = p1.y - p0.y;
+    for (int32_t y = r.y0; y < r.y1; y++)
+        for (int32_t x = r.x0; x < r.x1; x++)
+        {
+            const double across = (x * 16 - p0.x) / w, down = (y * 16 - p0.y) / h; // (never 0: there would be no pixel)
+            Fragment f{};
+            for (int k = 0; k < 4; k++)
+                f.rgba[k] = p1.rgba[k];
+            f.z = p1.z, f.fog = p1.fog, f.q = p1.q; // everything but the place in the texture is the second corner's
+            f.s = p0.s + (p1.s - p0.s) * across, f.t = p0.t + (p1.t - p0.t) * down;
+            f.u = p0.u + (p1.u - p0.u) * across, f.v = p0.v + (p1.v - p0.v) * down;
+            Draw(m, a, x, y, f);
+        }
+}
+void Line(Machine& m, const Attributes& a, const Vertex& p0, const Vertex& p1)
+{
+    const Vertex* v[2] = {&p0, &p1};
+    const int32_t dx = p1.x - p0.x, dy = p1.y - p0.y, steps = (std::max(std::abs(dx), std::abs(dy)) + 15) >> 4;
+    for (int32_t n = 0; n < steps; n++) // (the last pixel is the next line's first)
+    {
+        const double t = (double)n / steps, by[2] = {1 - t, t};
+        Draw(m, a, (int32_t)std::floor((p0.x + dx * t) / 16 + 0.5), (int32_t)std::floor((p0.y + dy * t) / 16 + 0.5), Mix(v, by, 2, p1, a));
+    }
+}
+void Kick(Machine& m, bool draw)
+{
+    const uint32_t kind = Bits(m.reg[PRIM], 0, 3), needed[8] = {1, 2, 2, 3, 3, 3, 2, 1};
+    const uint32_t want = needed[kind];
+    m.corner[m.corners++] = m.now;
+    if (m.corners < want)
+        return;
+    const Attributes a = AttributesOf(m);
+    if (draw && kind < 7)
+    {
+        const uint32_t k = a.context, frame = Bits(m.reg[FRAME_1 + k], 24, 6), texture = Bits(m.reg[TEX0_1 + k], 20, 6);
+        const uint64_t t1 = m.reg[TEX1_1 + k];
+        m.left_out += (a.texture && (t1 & 0x1FC)) || (m.reg[DTHE] & 1) || (m.reg[SCANMSK] & 2) ||
+                      (((m.reg[PRMODECONT] & 1) ? m.reg[PRIM] : m.reg[PRMODE]) & 128); // filters, dithering, half pictures, soft edges
+        // Positions count from the corner of a much larger area.
+        Vertex p[3];
+        for (uint32_t n = 0; n < want; n++)
+        {
+            p[n] = m.corner[n];
+            p[n].x -= (int32_t)Bits(m.reg[XYOFFSET_1 + k], 0, 16), p[n].y -= (int32_t)Bits(m.reg[XYOFFSET_1 + k], 32, 16);
+        }
+        if (!Known(frame) || BitsSent(frame) < 16 || (a.texture && !Known(texture)))
+            m.left_out++;
+        else if (want == 3)
+            Triangle(m, a, p[0], p[1], p[2]);
+        else if (kind == 6)
+            Sprite(m, a, p[0], p[1]);
+        else if (want == 2)
+            Line(m, a, p[0], p[1]);
+        else
+        {
+            const Vertex* const v[1] = {&p[0]};
+            const double by[1] = {1};
+            Draw(m, a, (p[0].x + 8) >> 4, (p[0].y + 8) >> 4, Mix(v, by, 1, p[0], a));
+        }
+    }
+    switch (kind) // what stays for the next one
+    {
+    case 2: m.corner[0] = m.corner[1], m.corners = 1; break;
+    case 4: m.corner[0] = m.corner[1], m.corner[1] = m.corner[2], m.corners = 2; break;
+    case 5: m.corner[1] = m.corner[2], m.corners = 2; break;
+    default: m.corners = 0;
+    }
+}
+
+// --- transfers ---
+struct Transfer
+{
+    uint32_t from, from_width, from_format, to, to_width, to_format, from_x, from_y, to_x, to_y, width, height;
+};
+Transfer TransferOf(const Machine& m)
+{
+    const uint64_t b = m.reg[BITBLTBUF], p = m.reg[TRXPOS], s = m.reg[TRXREG];
+    return {Bits(b, 0, 14), Bits(b, 16, 6), Bits(b, 24, 6), Bits(b, 32, 14), Bits(b, 48, 6), Bits(b, 56, 6), Bits(p, 0, 11), Bits(p, 16, 11), Bits(p, 32, 11),
+            Bits(p, 48, 11), Bits(s, 0, 12), Bits(s, 32, 12)};
+}
+void Receive(Machine& m, const uint8_t* data, size_t size)
+{
+    const Transfer t = TransferOf(m);
+    if (m.moving != 1)
+        return;
+    const uint32_t bits = BitsSent(t.to_format), step = std::max(1u, bits / 8);
+    while (size && m.moving == 1)
+    {
+        m.part[m.part_size++] = *data++, size--;
+        if (m.part_size < step)
+            continue;
+        uint32_t v = 0;
+        std::memcpy(&v, m.part, step);
+        m.part_size = 0;
+        for (uint32_t n = 0; n < (bits == 4 ? 2 : 1) && m.moving == 1; n++, v >>= 4)
+        {
+            WritePixel(m, t.to, t.to_width, t.to_format, (t.to_x + m.at_x) & 2047, (t.to_y + m.at_y) & 2047, v);
+            if (++m.at_x == t.width)
+                m.at_x = 0, m.at_y++;
+            if (m.at_y == t.height)
+                m.moving = 3;
+        }
+    }
+}
+void StartTransfer(Machine& m)
+{
+    const Transfer t = TransferOf(m);
+    m.moving = 3, m.at_x = m.at_y = m.part_size = 0;
+    const uint32_t kind = Bits(m.reg[TRXDIR], 0, 2);
+    if (kind == 3 || !t.width || !t.height)
+        return;
+    if ((kind != 1 && !Known(t.to_format)) || (kind != 0 && !Known(t.from_format)))
+    {
+        m.left_out++;
+        return;
+    }
+    if (kind != 2)
+    {
+        m.moving = kind + 1;
+        return;
+    }
+    const uint32_t order = Bits(m.reg[TRXPOS], 59, 2); // from which corner, for areas that overlap
+    for (uint32_t row = 0; row < t.height; row++)
+        for (uint32_t col = 0; col < t.width; col++)
+        {
+            const uint32_t x = (order & 2) ? t.width - 1 - col : col, y = (order & 1) ? t.height - 1 - row : row;
+            WritePixel(m, t.to, t.to_width, t.to_format, (t.to_x + x) & 2047, (t.to_y + y) & 2047,
+                       ReadPixel(m, t.from, t.from_width, t.from_format, (t.from_x + x) & 2047, (t.from_y + y) & 2047));
+        }
+}
+
+// --- packets ---
+uint64_t Low(const uint8_t* p) { uint64_t v; std::memcpy(&v, p, 8); return v; }
+void Packed(Machine& m, uint32_t number, const uint8_t* p) // 16 bytes for one register, handily spread for the sender
+{
+    const uint64_t lo = Low(p), hi = Low(p + 8);
+    switch (number)
+    {
+    case PRIM: return Write(m, PRIM, lo & 0x7FF);
+    case RGBAQ:
+    {
+        uint32_t q;
+        std::memcpy(&q, &m.q, 4);
+        return Write(m, RGBAQ, (lo & 0xFF) | (lo >> 24 & 0xFF00) | (hi & 0xFF) << 16 | (hi >> 32 & 0xFF) << 24 | (uint64_t)q << 32);
+    }
+    case ST:
+        std::memcpy(&m.q, p + 8, 4);
+        return Write(m, ST, lo);
+    case UV: return Write(m, UV, (lo & 0x3FFF) | (lo >> 32 & 0x3FFF) << 16);
+    case XYZF2: case XYZF3:
+        return Write(m, number == XYZF3 || (hi >> 47 & 1) ? XYZF3 : XYZF2, (lo & 0xFFFF) | (lo >> 32 & 0xFFFF) << 16 | (hi >> 4 & 0xFFFFFF) << 32 | (hi >> 36 & 0xFF) << 56);
+    case XYZ2: case XYZ3:
+        return Write(m, number == XYZ3 || (hi >> 47 & 1) ? XYZ3 : XYZ2, (lo & 0xFFFF) | (lo >> 32 & 0xFFFF) << 16 | (hi & 0xFFFFFFFF) << 32);
+    case FOG: return Write(m, FOG, (hi >> 36 & 0xFF) << 56);
+    case AD: return Write(m, (uint32_t)hi & 0x7F, lo);
+    case NOP: return;
+    default: return Write(m, number, lo);
+    }
+}
+} // namespace
+
+uint32_t ReadPixel(const Machine& m, uint32_t base, uint32_t width, uint32_t format, uint32_t x, uint32_t y)
+{
+    const Place p = PlaceOf(base, width, format, x, y);
+    uint32_t v;
+    std::memcpy(&v, &m.memory[p.byte], 4);
+    return v >> p.shift & p.mask;
+}
+void WritePixel(Machine& m, uint32_t base, uint32_t width, uint32_t format, uint32_t x, uint32_t y, uint32_t v)
+{
+    const Place p = PlaceOf(base, width, format, x, y);
+    uint32_t old;
+    std::memcpy(&old, &m.memory[p.byte], 4);
+    old = (old & ~(p.mask << p.shift)) | (v & p.mask) << p.shift;
+    std::memcpy(&m.memory[p.byte], &old, 4);
+}
+
+void Reset(Machine& m)
+{
+    m = {};
+    m.memory.resize(MEMORY);
+    m.reg[PRMODECONT] = 1;
+    m.moving = 3;
+    m.q = 1;
+}
+void Write(Machine& m, uint32_t number, uint64_t value)
+{
+    number &= 0x7F;
+    m.reg[number] = value;
+    const auto position = [&](uint32_t z) { m.now.x = (int32_t)Bits(value, 0, 16), m.now.y = (int32_t)Bits(value, 16, 16), m.now.z = z; };
+    switch (number)
+    {
+    case PRIM: m.corners = 0; break;
+    case RGBAQ:
+        for (uint32_t n = 0; n < 4; n++)
+            m.now.rgba[n] = (uint8_t)(value >> (8 * n));
+        std::memcpy(&m.now.q, (const uint8_t*)&value + 4, 4);
+        break;
+    case ST: std::memcpy(&m.now.s, &value, 4), std::memcpy(&m.now.t, (const uint8_t*)&value + 4, 4); break;
+    case UV: m.now.u = (int32_t)Bits(value, 0, 14), m.now.v = (int32_t)Bits(value, 16, 14); break;
+    case FOG: m.now.fog = (uint8_t)(value >> 56); break;
+    case XYZF2: case XYZF3:
+        m.now.fog = (uint8_t)(value >> 56);
+        position(Bits(value, 32, 24)), Kick(m, number == XYZF2);
+        break;
+    case XYZ2: case XYZ3: position((uint32_t)(value >> 32)), Kick(m, number == XYZ2); break;
+    case TEX0_1: case TEX0_2: LoadTable(m, value); break;
+    case TEX2_1: case TEX2_2: // only the format and the colour table of TEX0
+    {
+        constexpr uint64_t PART = 0x3Full << 20 | ~0ull << 37;
+        uint64_t& tex0 = m.reg[number - TEX2_1 + TEX0_1];
+        tex0 = (tex0 & ~PART) | (value & PART);
+        LoadTable(m, tex0);
+        break;
+    }
+    case TRXDIR: StartTransfer(m); break;
+    case HWREG: Receive(m, (const uint8_t*)&value, 8); break;
+    default: break;
+    }
+}
+size_t Packet(Machine& m, uint32_t number, const uint8_t* data, size_t size)
+{
+    Path& p = m.path[number % 3];
+    size_t used = 0;
+    while (size - used >= 16)
+    {
+        const uint8_t* const q = data + used;
+        used += 16;
+        const uint32_t kind = Bits(p.tag, 58, 2), fields = Bits(p.tag, 60, 4) ? Bits(p.tag, 60, 4) : 16;
+        const auto next = [&] { return (uint32_t)(p.registers >> (p.field * 4) & 15); };
+        const auto step = [&] {
+            if (++p.field == fields)
+                p.field = 0, p.loops--;
+        };
+        if (!p.inside)
+        {
+            p.tag = Low(q), p.registers = Low(q + 8);
+            p.loops = Bits(p.tag, 0, 15), p.field = 0, p.inside = true;
+            m.q = 1;
+            if (p.loops && (p.tag >> 46 & 1) && Bits(p.tag, 58, 2) == 0)
+                Write(m, PRIM, Bits(p.tag, 47, 11));
+        }
+        else if (kind >= 2) // a picture
+            Receive(m, q, 16), p.loops--;
+        else if (kind == 0)
+            Packed(m, next(), q), step();
+        else
+            for (int n = 0; n < 2 && p.loops; n++, step())
+                if (const uint32_t to = next(); to != AD && to != NOP)
+                    Write(m, to, Low(q + n * 8));
+        if (!p.loops)
+        {
+            p.inside = false;
+            if (p.tag >> 15 & 1)
+                break;
+        }
+    }
+    return used;
+}
+std::vector<uint8_t> ReadBack(Machine& m)
+{
+    std::vector<uint8_t> out;
+    if (m.moving != 2)
+        return out;
+    m.moving = 3;
+    const Transfer t = TransferOf(m);
+    const uint32_t bits = BitsSent(t.from_format);
+    for (uint32_t n = 0; n < t.width * t.height; n++)
+    {
+        const uint32_t v = ReadPixel(m, t.from, t.from_width, t.from_format, (t.from_x + n % t.width) & 2047, (t.from_y + n / t.width) & 2047);
+        if (bits == 4 && (n & 1))
+            out.back() |= (uint8_t)(v << 4);
+        else
+            for (uint32_t k = 0; k < std::max(bits, 8u); k += 8)
+                out.push_back((uint8_t)(v >> k));
+    }
+    out.resize((out.size() + 15) & ~size_t(15));
+    return out;
+}
+
+Picture Shown(const Machine& m, uint32_t circuit)
+{
+    Picture p{};
+    circuit &= 1;
+    if (!(m.pmode >> circuit & 1))
+        return p;
+    const uint64_t from = m.dispfb[circuit], d = m.display[circuit];
+    const uint32_t base = Bits(from, 0, 9) * 32, width = Bits(from, 9, 6), format = Bits(from, 15, 5), x0 = Bits(from, 32, 11), y0 = Bits(from, 43, 11);
+    if (!Known(format) || BitsSent(format) < 16)
+        return p;
+    p.width = (Bits(d, 32, 12) + 1) / (Bits(d, 23, 4) + 1), p.height = (Bits(d, 44, 11) + 1) / (Bits(d, 27, 2) + 1);
+    p.pixels.reserve((size_t)p.width * p.height);
+    for (uint32_t y = 0; y < p.height; y++)
+        for (uint32_t x = 0; x < p.width; x++)
+        {
+            const uint32_t v = ReadPixel(m, base, width, format, (x0 + x) & 2047, (y0 + y) & 2047);
+            p.pixels.push_back((BitsSent(format) == 16 ? From16(v) : v) | 0xFF000000);
+        }
+    return p;
+}
+} // namespace gs
