@@ -103,10 +103,15 @@ std::unordered_map<EventId, uint64> s_eventTimes;
 EventId s_lastEvent = 0;
 std::atomic<uint64> s_lastTick{0};
 HostClock::time_point s_hostStart;    // the PC's time at guest time 0
+HostClock::time_point s_heldSince;
+bool s_held = false;                  // paused
+bool s_started = false;               // guest time goes on: s_hostStart is set
 std::deque<Job*> s_jobs;
 std::condition_variable s_jobAdded;
 std::thread s_worker;
-bool s_workerStop = false;
+std::atomic<bool> s_workerStop{false};
+std::atomic<void (*)()> s_idleWork{nullptr};    // SetIdleWork
+constexpr std::chrono::seconds kIdleStep{ 1 };
 
 // Per host thread. A fiber can go on on another host thread than the one it stopped on, so these are
 // only reached through calls: a compiler would otherwise keep their address across a switch.
@@ -392,6 +397,11 @@ void Dispatch(Core* own)
     {
         for (Core& core : s_cores)
             if (!own || own == &core) FreeGone(core);
+        if (s_held)
+        {
+            SleepUntilChange();
+            continue;
+        }
         Core* core = own;
         if (!own)
         {
@@ -498,8 +508,18 @@ void Worker()
     std::unique_lock lock(s_mutex);
     for (;;)
     {
-        s_jobAdded.wait(lock, [] { return s_workerStop || !s_jobs.empty(); });
-        if (s_workerStop) return;
+        if (!s_jobAdded.wait_for(lock, kIdleStep, [] { return s_workerStop || !s_jobs.empty(); }))
+        {
+            // (a second with nothing to do: the idle work, on this thread, so it never runs beside a work)
+            if (void (*idle)() = s_idleWork.load())
+            {
+                lock.unlock();
+                idle();
+                lock.lock();
+            }
+            continue;
+        }
+        if (s_jobs.empty()) return;   // (not before what the game had asked for is done: it may be a save)
         Job* job = s_jobs.front();
         s_jobs.pop_front();
         lock.unlock();
@@ -599,6 +619,16 @@ EventId AddEvent(uint64 cycles, void (*function)(void*), void* argument)
 {
     return AddEventFor(cycles, function, argument, nullptr);
 }
+uint64 CyclesFromOutside()
+{
+    uint64 latest = 0;
+    for (const Core& core : s_cores) latest = std::max(latest, s_pace.Clock(core.index));
+    if (!s_settings.realTime || !s_started) return latest;
+    // (when all cores wait, their clocks stand still. An event far in the past would look like a PC that
+    // is much too slow, and guest time would be held back by as much: EventAllowed)
+    const std::chrono::nanoseconds passed = HostClock::now() - s_hostStart;
+    return std::max<uint64>(latest, (uint64)(std::chrono::duration<double>(passed).count() * Espresso::CORE_CLOCK));
+}
 void RemoveEvent(EventId id)
 {
     const auto it = s_eventTimes.find(id);
@@ -617,6 +647,8 @@ void HostWorkThen(uint64 cycles, std::function<void()> work, std::function<void(
     AddEventFor(Cycles() + cycles, JobDue, job, job);
     __OSUnlockScheduler();
 }
+bool LastWork() { return s_workerStop; }
+void SetIdleWork(void (*idle)()) { s_idleWork = idle; }
 void HostWork(uint64 cycles, const std::function<void()>& work)
 {
     StackAllocator<coreinit::OSThreadQueue> queue;
@@ -742,7 +774,7 @@ void StartThreads(uint8* base, const SchedulerSettings& settings)
         s_cores[i].jitter = 12345;    // (Cemu's start value, for every core)
         for (uint64 n = settings.seed % 1000; n; n--) Quantum(s_cores[i]);
     }
-    s_stop = s_stuck = false;
+    s_stuck = false;                  // (s_stop: EndThreads. Somebody may have stopped the game already)
     s_lastTick = 0;
     ResetSystem();
     coreinit::g_coreinitStaticData.Allocate();
@@ -753,7 +785,11 @@ void StartThreads(uint8* base, const SchedulerSettings& settings)
 }
 bool RunThreads()
 {
+    __OSLockScheduler();
     s_hostStart = HostClock::now();
+    if (s_held) s_heldSince = s_hostStart;   // (paused before it began)
+    s_started = true;
+    __OSUnlockScheduler();
     std::vector<std::thread> threads;
     if (s_settings.sideBySide)
         for (Core& core : s_cores) threads.emplace_back(HostThread, &core);
@@ -770,8 +806,20 @@ void StopThreads()
     if (Core* core = ThisCore()) StopSoon(*core);
     __OSUnlockScheduler();
 }
+void HoldThreads(bool hold)
+{
+    __OSLockScheduler();
+    const HostClock::time_point now = HostClock::now();
+    if (hold && !s_held) s_heldSince = now;
+    if (!hold && s_held) s_hostStart += now - s_heldSince;    // (no time has passed for the game)
+    s_held = hold;
+    for (Core& core : s_cores) core.attention = true;
+    s_changed.notify_all();
+    __OSUnlockScheduler();
+}
 void EndThreads()
 {
+    s_held = s_started = false;
     if (s_worker.joinable())
     {
         { std::lock_guard lock(s_mutex); s_workerStop = true; }
@@ -792,6 +840,7 @@ void EndThreads()
     s_events.clear();
     s_eventTimes.clear();
     s_lastEvent = 0;
+    s_stop = false;
     s_wanted = Never;
     coreinit::g_coreinitStaticData.Deallocate();
 }

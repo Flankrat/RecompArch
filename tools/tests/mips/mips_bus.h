@@ -39,8 +39,8 @@ typedef struct TestConsole
 #define MIPS_LD8(s, a, left) test_ld8(s, a)
 #define MIPS_LD16(s, a, left) test_ld16(s, a)
 #define MIPS_LD32(s, a, left) test_ld32(s, a)
-#define MIPS_ST8(s, a, v, left) test_st(s, a, v, 1, left)
-#define MIPS_ST16(s, a, v, left) test_st(s, a, v, 2, left)
+#define MIPS_ST8(s, a, v, left) test_st(s, a, (v) & 0xFFu, 1, left)
+#define MIPS_ST16(s, a, v, left) test_st(s, a, (v) & 0xFFFFu, 2, left)
 #define MIPS_ST32(s, a, v, left) test_st(s, a, v, 4, left)
 #define MIPS_FETCH(s, a, out) (*(out) = test_ld32(s, a), 1)
 
@@ -53,16 +53,16 @@ typedef struct TestConsole
 static inline TestConsole* con(MipsState* s) { return (TestConsole*)s->user; }
 static inline void test_note(MipsState* s, uint64_t v) { con(s)->trace = (con(s)->trace ^ v) * 0x100000001B3ull; }
 static inline uint32_t test_ld8(MipsState* s, uint32_t a) { return con(s)->ram[RAM_AT(a)]; }
+/* Each byte's address is worked out on its own: after the last byte of memory comes the first again. An
+ * interrupt at FFFFFFFF, say, reads the word there (mips_run.h) before that address can fail as a jump's. */
 static inline uint32_t test_ld16(MipsState* s, uint32_t a)
 {
-    const uint8_t* p = con(s)->ram + RAM_AT(a);
-    return (uint32_t)(p[TEST_BYTE(0, 2)] | p[TEST_BYTE(1, 2)] << 8);
+    return test_ld8(s, a + TEST_BYTE(0, 2)) | test_ld8(s, a + TEST_BYTE(1, 2)) << 8;
 }
 static inline uint32_t test_ld32(MipsState* s, uint32_t a)
 {
-    const uint8_t* p = con(s)->ram + RAM_AT(a);
-    return (uint32_t)p[TEST_BYTE(0, 4)] | (uint32_t)p[TEST_BYTE(1, 4)] << 8 | (uint32_t)p[TEST_BYTE(2, 4)] << 16 |
-           (uint32_t)p[TEST_BYTE(3, 4)] << 24;
+    return test_ld8(s, a + TEST_BYTE(0, 4)) | test_ld8(s, a + TEST_BYTE(1, 4)) << 8 | test_ld8(s, a + TEST_BYTE(2, 4)) << 16 |
+           test_ld8(s, a + TEST_BYTE(3, 4)) << 24;
 }
 void test_code_written(MipsState* s, uint32_t a); /* the test's: MIPS_CODE_WRITTEN */
 static inline void test_st(MipsState* s, uint32_t a, uint32_t v, unsigned size, int left)
@@ -78,7 +78,7 @@ static inline void test_st(MipsState* s, uint32_t a, uint32_t v, unsigned size, 
         return;
     }
 #endif
-    for (i = 0; i < size; i++) con(s)->ram[RAM_AT(a) + i] = (uint8_t)(v >> 8 * TEST_BYTE(i, size));
+    for (i = 0; i < size; i++) con(s)->ram[RAM_AT(a + i)] = (uint8_t)(v >> 8 * TEST_BYTE(i, size));
 #ifndef TEST_HOLD_CODE_STORES
     test_code_written(s, a);
 #endif

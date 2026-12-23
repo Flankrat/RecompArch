@@ -1,8 +1,9 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // The Saturn as the rest of the family sees it: open it, give it a program, run it frame by frame.
 //
-// Behind this stands Mednafen's hardware (runtime/saturn/mednafen, machine.inc joins it to this) with the interpreter
-// for the processors, and our own replacement for the console's BIOS (bios.cpp). No console file is read or needed.
+// Behind this stands Mednafen's hardware (runtime/saturn/mednafen, machine.inc joins it to this). The two SH-2 processors
+// run compiled code where there is some (UseCode; tools/saturn_sh2.py makes it) and Mednafen's interpreter elsewhere, with
+// the same results at the same console time (sh2_run.inc). The BIOS is our own replacement (bios.cpp). No console file is read or needed.
 // One Saturn per process for now: Mednafen keeps its state in globals.
 #pragma once
 #include <cstddef>
@@ -15,10 +16,15 @@ namespace saturn {
 struct Config
 {
     bool pal = false;             // 50 Hz console
+    char area = 0;                // its region, a letter as in a disc's header (disc.h); 0: America or, with pal, Europe
     int cartridge_mb = 0;         // RAM cartridge: 0, 1 or 4
     bool memory_cartridge = true; // a 512 KB backup memory cartridge when there is no RAM cartridge
-    bool full_cache = false;      // the instruction cache too (Mednafen's list says which games need it)
+    // The processors' caches. Data: as on the console, for what programs read (Mednafen's normal way). Bypass: reading always
+    // gives what memory holds. Full: for the program's own instructions as well. Mednafen's list says which games need which.
+    enum class Cache { Data, Bypass, Full } cache = Cache::Data;
+    uint32_t quirks = 0;          // Mednafen's special rules for a few games (GameNeeds)
     uint32_t master_stack = 0x06002000, slave_stack = 0x06001000;
+    int64_t clock = 0;            // the console's date and time as seconds since 1970; 0: now (tests need the same every time)
 };
 
 // A program ready to be put into memory (ReadProgram).
@@ -27,6 +33,7 @@ struct Program
     struct Part { uint32_t address; std::vector<uint8_t> data; };
     std::vector<Part> parts;
     uint32_t entry = 0;
+    bool from_disc = false; // the drive has to be ready before it starts (disc.h, ReadDiscStart)
 };
 
 // Reads a program file: a big-endian SuperH ELF, or plain code for 0x06004000. False: `error` says why, for the player.
@@ -58,8 +65,15 @@ struct Callbacks
     void (*save)(void* user, SaveKind kind, const void* data, size_t size); // (mustn't throw)
 };
 
+struct SatLibrary; // sh2_code.h
+
 void Open(const Config& config, const Callbacks& callbacks); // throws std::exception with the reason
-void Start(const Program& program);                          // power on, program in memory, ready to run it
+// Compiled code for the program about to start (nullptr: none). Between Open and Start; `code` must stay loaded until
+// Close. False: it was made for another version of this. With Cache::Full only the interpreter runs.
+bool UseCode(const SatLibrary* code);
+// Power on, program in memory, ready to run it. From a disc: the console first waits until its drive knows the disc, some
+// seconds of its time, which pass here as fast as the PC can.
+void Start(const Program& program);
 void RunFrame(Frame& out);
 void Close();                                                // saves what changed
 void SaveChanges();                                          // the same, at once; the console goes on afterwards
@@ -75,6 +89,12 @@ enum PadButton : uint16_t // (Mednafen's order)
 };
 void SetPad(unsigned port, bool connected, uint16_t buttons);
 void SetMultitap(unsigned socket, bool on); // between Open and Start
+
+// How much ran compiled and how much in the interpreter since Start, for the first processor [0] and the second [1].
+struct Counts { uint64_t compiled[2], interpreted[2]; };
+Counts CountInstructions();
+// A number made from both processors' registers, clocks and caches and from work RAM: equal states give equal numbers.
+uint64_t StateHash();
 
 // Work RAM by console address, for tests and tools (elsewhere: 0, and nothing is written).
 uint8_t Peek(uint32_t address);

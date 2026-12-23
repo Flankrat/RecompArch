@@ -62,9 +62,8 @@ class BlockCtx(Ctx):
         self.out("return;")
 
 
-def emit_code(read_byte, entries, prefix="z80", max_insns=400):
-    """C++ text for all code reachable from `entries`, and what was found (flow.Code)."""
-    code = find_code(read_byte, entries)
+def _lines_of(read_byte, code):
+    """What cpu8/blocks.py asks for: the C lines of the instruction at an address."""
     # EI, LD A,I, LD A,R and a DD or FD that means nothing leave a mark that lasts one instruction
     behind_special = set()
     for addr, (insn, length) in code.insns.items():
@@ -83,5 +82,16 @@ def emit_code(read_byte, entries, prefix="z80", max_insns=400):
             ctx.out("c->q = 0;")
         emit(insn, ctx)
         return insn.text, ctx.lines
+    return lines_of
 
-    return blocks.write(prefix, "Z80", code.insns, code.leaders, read_byte, lines_of, max_insns), code
+
+def emit_functions(read_byte, code, prefix="z80", max_insns=400):
+    """What find_code found, one function after another (cpu8/blocks.py functions)."""
+    return blocks.functions(prefix, "Z80", code.insns, code.leaders, read_byte, _lines_of(read_byte, code), max_insns)
+
+
+def emit_code(read_byte, entries, prefix="z80", max_insns=400):
+    """C++ text for all code reachable from `entries`, and what was found (flow.Code)."""
+    code = find_code(read_byte, entries)
+    text, rows = blocks.write(prefix, "Z80", code.insns, code.leaders, read_byte, _lines_of(read_byte, code), max_insns)
+    return text + blocks.table(prefix, "Z80", rows), code

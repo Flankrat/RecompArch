@@ -27,7 +27,11 @@
 //     -Itree/runtime -Ideps/include -DRECOMP_MODS_TEST_DATA='"tree/tools/mods_test/data"' \
 //     tree/tools/mods_test/main.cpp
 // The real build is the CMake target recomparch_mods_test.
+#include "config.h"
+#include "game.h"
 #include "install/file_names.h"
+#include "install/local_games.h"
+#include "install/releases.h"
 #include "ios/disc.h"
 #include "log.h"
 #include "mods/gamebanana.h"
@@ -1551,6 +1555,29 @@ static void TestInstall()
         const InstallResult r = ModInstall_Archive(arc / "garbage.rar", MakeSource(116, "Pi Garbage"), t);
         Check("C-INS-17 not ok, message names the label", !r.ok && Contains(r.message, "Pi Garbage"), Describe(r, { "Pi Garbage" }));
     }
+    // 17b. names the archive says are UTF-8 and that aren't: the rest is installed, and the player is told
+    {
+        auto damaged = [&](const char* file, const std::vector<AEntry>& entries, uint64_t id, const char* label) {
+            std::string err;
+            Check("C-INS-17b archive written", SaveArchiveFile(arc / file, AFmt::Zip, entries, err), err);
+            // (each \xC3\xA9 of the names in the finished file, marked as UTF-8, becomes two bytes that aren't)
+            std::string bytes = ReadBytes(arc / file).value_or("");
+            for (size_t at = 0; (at = bytes.find("\xC3\xA9", at)) != std::string::npos; at += 2) bytes.replace(at, 2, "\xE9\xE9");
+            WriteBytes(arc / file, bytes);
+            return ModInstall_Archive(arc / file, MakeSource(id, label), t);
+        };
+        const InstallResult r = damaged("names.zip", { { "Nu Mod/common.bin", "NU" }, { "Nu Mod/caf\xC3\xA9.bin", "1" },
+                                                       { "Nu Mod/snd/\xC3\xA9.bin", "2" } }, 130, "Nu Names");
+        Check("C-INS-17b installed, one note with the number of files left out",
+              r.ok && r.modFolders.size() == 1 && r.notes.size() == 1 && AnyContains(r.notes, { "2" }), Describe(r, { "2" }));
+        const InstallResult none = damaged("only_names.zip", { { "\xC3\xA9/common.bin", "NU" } }, 131, "Nu Nothing");
+        Check("C-INS-17b nothing left to install: not ok, and the note is there",
+              !none.ok && none.notes.size() == 1 && Contains(none.message, "Nu Nothing"), Describe(none, { "Nu Nothing" }));
+        // (removed again: checks 23 and 24 look at what all the other checks installed, common.bin's owner among it)
+        std::string msg;
+        const bool gone = ModInstall_Remove(t, 130, msg);
+        Check("C-INS-17b removed again", gone && !Exists(mods / "Nu Mod"), "result " + std::to_string(gone) + " message " + TextFacts(msg, { "Nu Mod" }));
+    }
     // 18. long paths
     {
         const std::string a(90, 'a'), b(90, 'b'), alt = "Alternative variant with a rather long descriptive folder name " + std::string(30, 'x');
@@ -2302,6 +2329,15 @@ static void TestDiscFilesAndCli()
 static void TestPlatform()
 {
 #ifdef _WIN32
+    // config.ini on a Windows whose code page isn't UTF-8 (this test has no manifest): a path in the
+    // system's encoding is right as it is and stays so. (recomparch_config_test has the manifest and checks
+    // the other case. Windows can be set to UTF-8 as a whole: then this is that case too.)
+    if (GetACP() != CP_UTF8)
+    {
+        Config c;
+        Config_ParseText("[Paths]\ndata = C:\\Spiele\\Pok\xE9mon\n", c);
+        Check("B1c-41 config path in the system's code page unchanged", c.dataDir == "C:\\Spiele\\Pok\xE9mon", Q(c.dataDir));
+    }
     // B1c-40: extended-length path forms
     {
         const fs::path a = Mods_LongPath(L"C:\\Games\\x\\..\\mods\\a");
@@ -2337,6 +2373,61 @@ static void TestPlatform()
 // ======================================================================================
 // main
 // ======================================================================================
+
+// Installed games without a recipe (install/local_games.h), looked up on two threads while a third one installs
+// more, as the Android app does: no half-made entry is seen, and each game is there once
+static void TestLocalGames()
+{
+    if (kGameCount < 2) { std::printf("  (this build has one game: such games aren't looked for)\n"); return; }
+    TempGroup t("games");
+    constexpr int kInstalls = 60;
+    const auto idOf = [](int i) { return "Z" + std::to_string(10 + i) + "E01"; };
+    LocalGames_SetHubDir(t.root);
+    std::atomic<bool> done{ false };
+    std::atomic<int> halfMade{ 0 }, looks{ 0 };
+    const auto look = [&](bool alsoSets) {
+        while (!done)
+        {
+            for (size_t i = 0, n = LocalGames_Count(); i < n; i++)
+            {
+                const GameInfo* g = LocalGames_Game(i);
+                const GameRelease* r = LocalGames_Release(i);
+                if (!g || !g->title || std::strncmp(g->title, "Made Up", 7) != 0 || !r || !r->gameId || std::strlen(r->gameId) != 6 || r->gameInfo != g) halfMade++;
+            }
+            Release_Find("ZZZE01");   // (goes through all of them, comparing IDs)
+            if (alsoSets) LocalGames_SetHubDir(t.root);
+            looks++;
+        }
+    };
+    std::thread a(look, false), b(look, true);
+    bool written = true;
+    for (int i = 0; i < kInstalls; i++)
+    {
+        std::string boot(0x80, '\0');
+        const std::string id = idOf(i), title = "Made Up " + std::to_string(i);
+        std::copy(id.begin(), id.end(), boot.begin());
+        std::copy(title.begin(), title.end(), boot.begin() + 0x20);
+        StoreBigEndian32(boot, 0x1C, 0xC2339F3D);   // a GameCube disc's mark
+        written &= WriteBytes(t.root / "games" / ("MadeUp" + std::to_string(i)) / "game" / id / "sys" / "boot.bin", boot);
+        LocalGames_SetHubDir(t.root);
+        LocalGames_Rescan();
+    }
+    done = true;
+    a.join();
+    b.join();
+    int once = 0;
+    for (int i = 0; i < kInstalls; i++)
+    {
+        int n = 0;
+        for (size_t k = 0; k < LocalGames_Count(); k++) n += LocalGames_Release(k)->gameId == idOf(i);
+        once += n == 1 && Release_Find(idOf(i)) != nullptr;
+    }
+    Check("LG-1 no half-made game is seen from another thread", written && halfMade == 0 && looks > 0,
+          std::to_string(halfMade) + " in " + std::to_string(looks) + " looks");
+    Check("LG-2 every installed game is found, once", once == kInstalls && LocalGames_Count() == (size_t)kInstalls,
+          std::to_string(once) + " of " + std::to_string(kInstalls) + ", " + std::to_string(LocalGames_Count()) + " entries");
+    LocalGames_SetHubDir({});
+}
 
 static void RunGroup(const char* name, void (*fn)())
 {
@@ -2414,6 +2505,7 @@ int main(int argc, char** argv)
     RunGroup("FU-SCAN overlay", TestFollowupOverlay);
     RunGroup("FU-SCAN overlay (Linux file names)", TestFollowupOverlayLinux);
     RunGroup("FU-GB GameBanana fields", TestFollowupGameBanana);
+    RunGroup("LG installed games from several threads", TestLocalGames);
     Check("C-TMP every group's temporary folder is gone after the run", g_tempGroupsLeft.empty(),
           "left behind:" + g_tempGroupsLeft);
 

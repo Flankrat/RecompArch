@@ -3,6 +3,7 @@
 // draws any kind of controller (input/mapping.h): its groups in the kind's columns, a row per
 // control, a stick view for groups that are sticks and the kind's settings in their groups.
 #include "controllers_ui.h"
+#include "app_info.h"
 #include "../input/devices.h"
 #include "../input/gc_mapping.h"
 #include "../input/gba_mapping.h"
@@ -15,6 +16,8 @@
 #include "../input/xbox_mapping.h"
 #include "../game.h"
 #include "hub_game.h"
+#include "../install/rom_games.h"
+#include "settings_ui.h"
 #include "../input/wiimote_real.h"
 #include "../input/gc_adapter.h"
 #include "../input/dsu_client.h"
@@ -32,6 +35,7 @@
 #include <cstring>
 #include <format>
 #include <string>
+#include <vector>
 
 namespace
 {
@@ -60,6 +64,8 @@ std::string BindText(const Mapping& m, int c)
     return s.empty() ? "-" : s;
 }
 
+bool IsStick(const ControllerKind& k, const char* group);
+
 // One control's row: its name, its bindings (click: press a new input; right-click: clear,
 // add another), and a bar with its value now
 void ControlRow(const ControllerKind& k, int port, Mapping& m, int c)
@@ -72,11 +78,15 @@ void ControlRow(const ControllerKind& k, int port, Mapping& m, int c)
     ImGui::SameLine(labelW);
     bool waiting = s_detect == c;
     std::string label = waiting ? std::format("Press an input... ({:.0f})", std::max(0.0, s_detectUntil - ImGui::GetTime())) : BindText(m, c);
+    auto pm = m.press.find(c);
+    const PressMode mode = pm == m.press.end() ? PressMode::Normal : pm->second;
+    if (!waiting && mode != PressMode::Normal) label += mode == PressMode::Repeat ? " (repeats)" : " (stays held)";
     if (ImGui::Button((label + "###bind").c_str(), ImVec2(ImGui::GetFontSize() * 9, 0)) && !waiting)
         StartDetect(m, c, false);
     if (ImGui::IsItemHovered())
         ImGui::SetTooltip("%s\nClick, then press the button or move the stick for it (hold several together for a "
-                          "combination).\nRight-click: add another input or clear.", BindText(m, c).c_str());
+                          "combination).\nRight-click: add another input, clear%s.", BindText(m, c).c_str(),
+                          k.alwaysUsed || IsStick(k, k.controls[c].group) ? "" : ", or an easier way to press it");
     if (ImGui::BeginPopupContextItem("bindmenu"))
     {
         if (ImGui::MenuItem("Add another input")) StartDetect(m, c, true);
@@ -84,6 +94,25 @@ void ControlRow(const ControllerKind& k, int port, Mapping& m, int c)
         {
             m.bind[c].clear();
             Mapping_Save(k, port);
+        }
+        // (press_mode.h; not for a stick's directions, nor the hub's hotkeys)
+        if (!k.alwaysUsed && !IsStick(k, k.controls[c].group))
+        {
+            ImGui::Separator();
+            auto choice = [&](const char* name, PressMode to) {
+                const bool picked = ImGui::MenuItem(name, nullptr, mode == to);
+                if (!m.custom && ImGui::IsItemHovered())
+                    ImGui::SetTooltip("This also switches \"Use this mapping\" on: the game then reads this controller through the mapping shown here.");
+                if (!picked || mode == to) return;
+                if (to == PressMode::Normal) m.press.erase(c);
+                else m.press[c] = to;
+                m.pressed = std::make_shared<std::map<int, PressState>>();   // (a game reading a copy keeps its own)
+                m.custom = true;
+                Mapping_Save(k, port);
+            };
+            choice("Press as usual", PressMode::Normal);
+            choice("Holding it presses it again and again", PressMode::Repeat);
+            choice("One press holds it, the next lets go", PressMode::Keep);
         }
         ImGui::EndPopup();
     }
@@ -273,6 +302,7 @@ void MappingWindow()
         if (ImGui::Button("Clear all"))
         {
             for (auto& b : m.bind) b.clear();
+            m.press.clear();
             Mapping_Save(k, port);
         }
         // profiles: saved copies of a mapping
@@ -410,7 +440,7 @@ void GameCubeSection()
                 if (ImGui::Selectable(c.name, c.value == type) && c.value != type)
                 {
                     type = c.value;
-                    Config_Save();
+                    SettingsUI_Save();
                     HubGame_SettingsChanged();   // (a playing game takes it over)
                 }
             ImGui::EndCombo();
@@ -489,7 +519,7 @@ void GbaSettings()
             if (Dialog_PickGbaFile(picked, bios ? "Choose the GBA BIOS" : std::string(label) + ": choose a GBA ROM", bios))
             {
                 value = PathU8(picked);
-                Config_Save();
+                SettingsUI_Save();
                 HubGame_SettingsChanged();
             }
         }
@@ -498,7 +528,7 @@ void GbaSettings()
         if (ImGui::Button("Clear"))
         {
             value.clear();
-            Config_Save();
+            SettingsUI_Save();
             HubGame_SettingsChanged();
         }
         ImGui::EndDisabled();
@@ -516,15 +546,34 @@ void GbaSettings()
 // its own mapping (Configure). Shown when the build has such games.
 void XboxSection()
 {
+    // (the PlayStation only while the hub shows it: an unfinished console is left out, rom_games.h RomConsole_At)
+    // (the NES likewise: its pads are read through the same Xbox profiles, retro_mesen/nes_family.cpp)
+    static const auto shown = [](const char* id, bool built) {
+        for (size_t i = 0; const RomConsole* c = RomConsole_At(i); i++)
+            if (!std::strcmp(c->console, id)) return built;
+        return false;
+    };
+    static const bool playStation = shown("ps1", AppInfo::kHasPlayStation), nes = shown("nes", AppInfo::kHasNes);
     static const bool any = [] {
         for (size_t i = 0; i < kGameCount; i++)
             if (Game_IsExternal(kGames[i])) return true;
-        return false;
+        return AppInfo::kHasGameBoy || AppInfo::kHasGenesis || playStation || nes;
     }();
     if (!any) return;
+    // the heading names the small consoles that are shown: "Xbox 360, Xbox, Game Boy, NES, Genesis and PlayStation games"
+    static const std::string heading = [] {
+        std::vector<std::string> names = { "Xbox 360", "Xbox" };
+        if (AppInfo::kHasGameBoy) names.push_back("Game Boy");
+        if (nes) names.push_back("NES");
+        if (AppInfo::kHasGenesis) names.push_back("Genesis");
+        if (playStation) names.push_back("PlayStation");
+        std::string s = "Xbox Controllers (";
+        for (size_t i = 0; i < names.size(); i++) s += (i == 0 ? "" : i + 1 == names.size() ? " and " : ", ") + names[i];
+        return s + " games)";
+    }();
     const ControllerKind& k = XboxPad_Kind();
     ImGui::Spacing();
-    ImGui::SeparatorText("Xbox Controllers (Xbox 360 and Xbox games)");
+    ImGui::SeparatorText(heading.c_str());
     ImGui::PushID("xbox");
     for (int i = 0; i < 4; i++)
     {
@@ -581,7 +630,7 @@ void WiiSection()
                 if (ImGui::Selectable(c.name, c.value == type) && c.value != type)
                 {
                     type = c.value;
-                    Config_Save();
+                    SettingsUI_Save();
                     HubGame_SettingsChanged();   // (a playing game takes it over)
                 }
             ImGui::EndCombo();
@@ -655,7 +704,7 @@ void WiiSection()
     ImGui::SameLine();
     if (ImGui::Checkbox("Continuous Scanning", &g_config.wiimoteScan))
     {
-        Config_Save();
+        SettingsUI_Save();
         HubGame_SettingsChanged();
     }
     if (ImGui::IsItemHovered())
@@ -710,7 +759,7 @@ void DsuSection()
     ImGui::EndDisabled();
     if (changed)
     {
-        Config_Save();
+        SettingsUI_Save();
         HubGame_SettingsChanged();   // (a playing game listens to the same servers)
     }
     ImGui::SameLine();

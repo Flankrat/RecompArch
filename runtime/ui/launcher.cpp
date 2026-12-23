@@ -12,11 +12,15 @@
 #include "ui_shot.h"
 #include "ui_console.h"
 #include "../config.h"
+#include "../consoles.h"
+#include "../credits.h"
+#include "found_games.h"
 #include "../external.h"
 #include "../gecko/gecko.h"
 #include "../install/install.h"
 #include "../install/local_games.h"
 #include "../install/verify.h"
+#include "../install/key_setup.h"
 #include "../install/wii_key.h"
 #include "../install/xex_plain.h"
 #include "../log.h"
@@ -26,6 +30,7 @@
 #include "../cpu/build_queue.h"
 #include "../cpu/game_build.h"
 #include "../cpu/game_dll.h"
+#include "../cpu/rom_build.h"
 #include "../game_folder.h"
 #include "../report_send.h"
 #include "../save_import.h"
@@ -49,6 +54,7 @@
 #include "../input/xbox_mapping.h"
 
 #include <imgui.h>
+#include <imgui_internal.h>   // (ImGui::GetFocusID: where the keyboard's cursor is)
 #include <imgui_impl_dx11.h>
 #include <atomic>
 #include <cfloat>
@@ -63,11 +69,14 @@
 void ImGui_ImplDX11_SetSwapChainDescs(const DXGI_SWAP_CHAIN_DESC* desc_templates, int desc_templates_count);
 #include <algorithm>
 #include <map>
+#include <set>
 #include <chrono>
 #include <cstring>
 #include <filesystem>
+#include <fstream>
 #include <format>
 #include <thread>
+#include <utility>
 
 namespace fs = std::filesystem;
 
@@ -76,9 +85,14 @@ bool InstallUI_RunEx(const fs::path& dest, const std::string& discCandidate, con
 
 namespace
 {
+// Whether this program has a console whose games may need the player's key file: the key prompt, the first start's
+// key-files step and Settings > Program > "Key files..." are drawn only then. One place: a new console with a key (the
+// PSP) adds its AppInfo::kHas* here and its row in consoles.cpp (needsKey, key), and every key screen picks it up.
+constexpr bool kKeyConsoles = AppInfo::kHasWii || AppInfo::kHasXbox360;
+
 // Test aid for UI screenshots (only with RECOMP_UI_SHOT): presses the keys listed in
 // RECOMP_UI_SHOT_KEYS, comma-separated, starting RECOMP_UI_SHOT_KEYS_DELAY seconds (default 1)
-// after the first frame. "Click@x:y" is a left click at that spot; anything else is the name
+// after the first frame. "Click@x:y" is a left click at that spot, "Type@words" types them; anything else is the name
 // ImGui gives a key (ImGui::GetKeyName: "Enter", "GamepadR1", ...). Each is held 50 ms, the
 // next one follows 150 ms after the release. Called once per frame, after the backends'
 // NewFrame.
@@ -90,6 +104,7 @@ void PressShotKeys()
         ImGuiKey key = ImGuiKey_None;
         bool click = false;
         float x = 0, y = 0;
+        std::string text = {};
     };
     static std::vector<Press> presses;
     static size_t next = 0;
@@ -114,10 +129,11 @@ void PressShotKeys()
                 p.click = true;
                 sscanf(item.c_str() + 6, "%f:%f", &p.x, &p.y);
             }
+            else if (item.rfind("Type@", 0) == 0) p.text = item.substr(5);
             else
                 for (int k = ImGuiKey_NamedKey_BEGIN; k < ImGuiKey_NamedKey_END; k++)
                     if (item == ImGui::GetKeyName((ImGuiKey)k)) p.key = (ImGuiKey)k;
-            if (p.click || p.key != ImGuiKey_None) presses.push_back(p);
+            if (p.click || !p.text.empty() || p.key != ImGuiKey_None) presses.push_back(p);
             else LOG_WARN("ui shot: no key is called \"{}\"", item);
         }
     }
@@ -130,6 +146,7 @@ void PressShotKeys()
     {
         // press it, and let go 50 ms later
         if (p.click) io.AddMouseButtonEvent(ImGuiMouseButton_Left, true);
+        else if (!p.text.empty()) io.AddInputCharactersUTF8(p.text.c_str());
         else io.AddKeyEvent(p.key, true);
         held = true;
         due = Platform_TickMs() + 50;
@@ -138,7 +155,7 @@ void PressShotKeys()
     {
         // let go, and the next one 150 ms later
         if (p.click) io.AddMouseButtonEvent(ImGuiMouseButton_Left, false);
-        else io.AddKeyEvent(p.key, false);
+        else if (p.text.empty()) io.AddKeyEvent(p.key, false);
         held = false;
         next++;
         due = Platform_TickMs() + 150;
@@ -199,11 +216,17 @@ struct State
     fs::path chosenImage;                  // a game not installed chosen in the list: its image
     bool foldersOpen = false;              // the "Game folders" window is to be opened
     bool welcomeOpen = false;              // the hub's first start: the welcome window is to be opened
+    // the key files window (KEYS-UI.md): on the first start before the welcome window, or from
+    // Settings > Program > "Key files..."
+    bool keyFilesOpen = false;             // ... is to be opened
+    bool keyFilesFirst = false;            // ... as the first start's step 1 (Skip/Next, then the welcome window)
+    std::string keyFilesMsg;               // what the last folder scan found
     bool updateOpen = false;               // the update window is to be opened (Help > Check for updates)
     bool updateManual = false;             // ... because the player asked (it then also says "up to date")
     std::string updateError;               // RecompArch-Updater couldn't be started
     bool propsOpen = false;                // the chosen game's Properties window is open (the hub)
     bool reportsOpen = false;              // the Reports window is open (the hub: Help > Reports)
+    bool creditsOpen = false;              // Help > Credits is open
     // Tools > Build all games (cpu/build_queue.h): the games that need building, found on a
     // worker thread, each with a checkbox until the queue starts
     bool buildAllOpen = false;
@@ -214,16 +237,35 @@ struct State
     std::atomic<bool> buildAllFinding{ false };
     std::vector<BuildQueueItem> buildAllFound;
     std::vector<char> buildAllPick;
+    std::vector<std::string> buildAllConsoles;   // each found game's console (as in the list)
+    std::string buildAllConsole;           // only this console's games are shown and built ("": all)
+    // the games found in a folder just added (DrawFoundGames, found_games.h)
+    std::vector<fs::path> foundFolders;    // the added folders ("Games found" is open while there are any)
+    std::vector<FoundGame> found;
+    bool foundReady = false;               // the scan that reads them has finished
+    bool foundCursor = false;              // the keyboard's cursor goes to its first row
     bool buildAllAuto = false;   // opened by itself after an update: closes again if no game needs building
     // after an update, the games built by the older version are first checked for whether
     // their code changed at all (GameBuildMode::Check): checking now, and done for this window
     bool buildAllChecking = false, buildAllChecked = false;
     std::map<std::string, int> buildAllChangedFiles;   // their checks: release ID -> code files that changed
+    int buildAllPart = 0;                  // what its window showed last: 0 the games to pick, 1 the queue, 2 its result
     std::string buildAllError;
-    bool configOpen = false;               // Options > Configuration (the global settings) is open
+    // Options > Settings, one window: open on a general page (the global settings), or on a console's
+    bool configOpen = false;
+    SettingsPage settingsPage = SettingsPage::Window;   // ... on this one
+    bool consolesOpen = false;             // (its settings) ...
+    bool settingsCursor = false;          // the keyboard's and controller's cursor goes to the page shown, in the list
+    unsigned settingsLeft = 0;             // the setting Left was pressed on in the last frame
+    int settingsRow = -1;                  // the list's row that cursor was on in the last frame (0: the search above it; -1: neither)
+    char settingsSearch[64] = {};          // the words typed there ("": the page is shown)
+    std::string consolePage;               // ... at this console (its id; "": the first)
     bool controllersOpen = false;          // Options > Controllers is open
     GameListView view = GameListView::List;
     char filter[64] = {};                  // the list's search box
+    std::string console;                   // only this console's games are listed (the list beside them); "": all
+    bool toConsoles = false;               // the cursor goes to that list (Left from the games)
+    ImGuiID leftFrom = 0;                  // the game Left was pressed on in the last frame
     int showTab = -1;                      // a tab of the chosen game to open next frame (0 Play, 1 Settings, 2 Mods)
     fs::path data;                  // the chosen one (gameDir itself while nothing is installed)
     DataStatus status = DataStatus::Missing;   // what the quick check found there
@@ -236,6 +278,7 @@ struct State
     fs::path keyImage;              // the disc image waiting for the key (none: an installed game)
     bool keyNewInstall = false;     // ... and how it was being installed (RunInstall)
     bool keyThenPlay = false;       // an installed game: play it once the key is there
+    bool keyNoGame = false;         // given from the console's page, for no game in particular
     bool keyOpen = false;           // the prompt is to be opened
     // the key as typed (its own memory, not this struct's: a crash report's minidump holds the stacks)
     std::vector<char> keyText = std::vector<char>(96);
@@ -325,6 +368,16 @@ void Check(State& st)
             // built with another build kit than this program's (an update changed the cores)
             st.outdated = st.unplayableReason.empty() && External_Outdated(*r->gameInfo);
         }
+        else if (r && RomConsole_Of(r->gameInfo))
+        {
+            // a small console's game: its family loads the code itself when it plays (cpu/rom_build.h)
+            Game_SetCurrent(r->gameInfo);
+            const RomBuildState built = RomBuild_State(*r->gameInfo);
+            if (built == RomBuildState::NotBuilt) st.unplayableReason = "Its code is not built yet.";
+            st.canBuild = built == RomBuildState::NotBuilt;
+            st.outdated = built == RomBuildState::Outdated;
+            st.moduleDump = built == RomBuildState::MoreCode;
+        }
         else
         {
             // load its code (why not, into the release error) and point the settings and mods at it
@@ -362,10 +415,8 @@ void Check(State& st)
                 // none of those (any more): the list's usual line again (game_list.cpp). Before,
                 // a game rebuilt after "Update available" or "Rebuild needed" kept that line
                 // (and stayed marked not ready) until the list was scanned again.
-                const GameRelease* rel = Release_Find(Release_InstalledId(st.data));
-                bool own = rel && rel->gameInfo && rel->gameInfo->id && !strcmp(rel->gameInfo->id, "blackknight");
                 e.ready = true;
-                e.status = own ? "Playable" : e.experimental ? "Experimental" : "Functional";
+                e.status = "Ready";
             }
         }
     LOG_INFO("launcher: game data at {} is {}", st.data.string(),
@@ -382,6 +433,7 @@ void Rescan(State& st)
     st.installIds.clear();
     for (const fs::path& p : st.installs) st.installIds.push_back(Release_InstalledId(p));
     st.list = GameList_Build(st.installs, st.images);
+    GameList_AddMadeUp(st.list);
     if (std::find(st.installs.begin(), st.installs.end(), st.data) == st.installs.end())
         st.data = st.installs.empty() ? st.gameDir : st.installs[0];
     Check(st);
@@ -401,6 +453,7 @@ void RunInstall(State& st, const std::string& isoPath, bool newInstall, const fs
     else if (!needsKey.empty())
     {
         // a disc that needs a console key not given yet: asked for (DrawKeyPrompt), then installed
+        st.keyNoGame = false;
         st.keyWhich = which;
         st.keyImage = needsKey;
         st.keyNewInstall = newInstall;
@@ -672,7 +725,7 @@ void PollBuild(State& st)
     st.build = b;
 }
 
-void OpenBuildAll(State& st);
+void OpenBuildAll(State& st, const std::string& console = {}, const std::vector<fs::path>* only = nullptr);
 bool AskForMissingKey(State& st, const std::string& error, bool thenPlay);
 
 // The game's code isn't built on this PC (or not for this release, or for another version of
@@ -719,6 +772,13 @@ void DrawBuild(State& st)
         ImGui::TextColored(amber, "The game's code was built by an older version of this program.");
         ImGui::TextWrapped("The game still plays, but building its code again gives you this version's fixes "
                            "(a few minutes, from your installed disc; nothing is downloaded).");
+    }
+    else if (const RomConsole* rom = rel ? RomConsole_Of(rel->gameInfo) : nullptr)
+    {
+        ImGui::TextColored(amber, "The game's code needs to be built on this PC first.");
+        ImGui::TextWrapped("It is made from your own game file, usually in under a minute; nothing is downloaded. %s "
+                           "games are new in RecompArch (experimental): if something goes wrong, the report helps us "
+                           "fix it.", rom->name);
     }
     else if (rel && rel->gameInfo->experimental && GameList_TestedFunctional(rel->gameId))
     {
@@ -804,7 +864,7 @@ void DrawBuild(State& st)
         bool start = can && autoBuild && !b.running;
         if (start) autoBuild = false;
         const char* label = st.outdated || st.moduleDump               ? "Build it again"
-                            : rel && rel->gameInfo->experimental ? "Try building it (experimental)"
+                            : rel && rel->gameInfo->experimental && !RomConsole_Of(rel->gameInfo) ? "Try building it (experimental)"
                                                                  : "Build the game's code";
         if (ImGui::Button(label, ImVec2(width * 0.6f, ImGui::GetFontSize() * 2.0f)) || start)
         {
@@ -930,19 +990,30 @@ void DrawKeyPrompt(State& st, bool& play, const std::string& isoPath)
     ImGui::SetNextWindowSize(ImVec2(ImGui::GetFontSize() * 34, 0));
     if (!ImGui::BeginPopupModal(title.c_str(), nullptr, ImGuiWindowFlags_AlwaysAutoResize)) return;
     ImGui::PushTextWrapPos(ImGui::GetFontSize() * 33);
-    ImGui::TextWrapped("This is %s %s %s. %s games need the %s to decrypt them. %s It is only asked for once.",
-                       key.console[0] == 'X' ? "an" : "a", key.console, st.keyImage.empty() ? "game" : "disc", key.console, key.name,
-                       key.count > 1 ? "Choose a key file." : std::format("Choose a key file, or type the key ({} hex digits).", size * 2).c_str());
-    if (st.keyImage.empty())
+    // (a named key file or one with several values can only be chosen as a file: PlayerKey_FileOnly)
+    const std::string how = PlayerKey_FileOnly(st.keyWhich) ? "Choose a key file." : std::format("Choose a key file, or type the key ({} hex digits).", size * 2);
+    if (st.keyNoGame)
+        ImGui::TextWrapped("%s games that are encrypted need the %s to decrypt them. %s It is only asked for once.", key.console, key.name,
+                           how.c_str());
+    else
+        ImGui::TextWrapped("This is %s %s %s. %s games need the %s to decrypt them. %s It is only asked for once.",
+                           key.console[0] == 'X' ? "an" : "a", key.console, st.keyImage.empty() ? "game" : "disc", key.console, key.name,
+                           how.c_str());
+    if (st.keyImage.empty() && !st.keyNoGame)
         // (only an Xbox 360 game from before the installer stored its program decrypted)
         ImGui::TextWrapped("An older version of this program installed the game. Its program file has to be stored "
                            "decrypted once now; without the key the game can't be built or played.");
     bool done = false;
-    auto take = [&](bool parsed, const KeyBytes& bytes) {
+    auto take = [&](bool parsed, const KeyBytes& bytes, const fs::path& file = {}) {
         std::string error;
         if (!parsed)
-            st.keyMsg = key.count > 1 ? "That file doesn't hold these keys."
-                                      : std::format("That isn't a key: a key file holds {} bytes, or type {} hex digits.", size, size * 2);
+        {
+            // a file: why not, from the file (a named key file: which line is wrong); typed: the digits it needs
+            st.keyMsg = file.empty() ? "" : PlayerKey_ParseMessage(st.keyWhich, file);
+            if (st.keyMsg.empty())
+                st.keyMsg = key.count > 1 ? "That file doesn't hold these keys."
+                                          : std::format("That isn't a key: a key file holds {} bytes, or type {} hex digits.", size, size * 2);
+        }
         else if (!(st.keyWhich == PlayerKey::Wii ? WiiKey_Save(bytes, error) : PlayerKey_Save(st.keyWhich, bytes, error)))
             st.keyMsg = error;
         else done = true;
@@ -951,10 +1022,10 @@ void DrawKeyPrompt(State& st, bool& play, const std::string& isoPath)
     {
         fs::path file;
         KeyBytes bytes;
-        if (Dialog_PickKeyFile(file, std::string("Select the ") + key.name + " file")) take(PlayerKey_ParseFile(st.keyWhich, file, bytes), bytes);
+        if (Dialog_PickKeyFile(file, std::string("Select the ") + key.name + " file")) take(PlayerKey_ParseFile(st.keyWhich, file, bytes), bytes, file);
         PlayerKey_Wipe(bytes.data(), bytes.size());
     }
-    if (key.count == 1)   // (several values: only as a file)
+    if (!PlayerKey_FileOnly(st.keyWhich))   // (several values or a named key file: only as a file)
     {
         ImGui::SetNextItemWidth(ImGui::GetFontSize() * 18);
         bool enter = ImGui::InputTextWithHint("##playerkeytext", "or type the key", st.keyText.data(), st.keyText.size(),
@@ -987,7 +1058,7 @@ void DrawKeyPrompt(State& st, bool& play, const std::string& isoPath)
         fs::path image = st.keyImage;
         st.keyImage.clear();
         if (!image.empty()) RunInstall(st, isoPath, st.keyNewInstall, image);
-        else if (st.keyThenPlay) play = true;
+        else if (st.keyThenPlay && !st.keyNoGame) play = true;
     }
     else if (cancel)
         st.keyImage.clear();
@@ -999,6 +1070,7 @@ bool AskForMissingKey(State& st, const std::string& error, bool thenPlay)
 {
     if (!PlayerKey_IsMissingError(error, &st.keyWhich)) return false;
     st.keyImage.clear();
+    st.keyNoGame = false;
     st.keyThenPlay = thenPlay;
     st.keyOpen = true;
     st.keyMsg.clear();
@@ -1451,6 +1523,14 @@ void DrawGameFacts(State& st)
     row("Region", e->region.empty() ? "?" : e->region);
     row("Console", e->console);
     row("Status", e->status);
+    if (!e->compat.empty())
+    {
+        ImGui::TableNextRow();
+        ImGui::TableNextColumn();
+        ImGui::TextDisabled("Compatibility");
+        ImGui::TableNextColumn();
+        ImGui::TextColored(GameList_CompatColor(e->compat), "%s", e->compat.c_str());
+    }
     row("Installed in", e->data.string());
     fs::path image = Install_SourceImage(e->data);
     row("Installed from", image.empty() ? "(not recorded)" : image.string());
@@ -1473,7 +1553,8 @@ void DrawHome(State& st, bool& play, const std::string& isoPath)
         st.problem = st.verifyProblem;
     }
     const bool hub = kGameCount > 1;
-    const bool external = UiExternal();
+    const bool external = UiOtherFamily();
+    const RomConsole* rom = UiRom();
     const bool missing = st.status == DataStatus::Missing;
     const bool busy = st.verifying || Building(st);
     const GameRelease* rel = missing ? nullptr : Release_Find(Release_InstalledId(st.data));
@@ -1578,14 +1659,14 @@ void DrawHome(State& st, bool& play, const std::string& isoPath)
     // 10. installing, checking and rebuilding
     ImGui::SeparatorText("Game data");
     ImGui::BeginDisabled(busy);
-    if (ImGui::Button(missing ? "Install from a disc image..." : "Reinstall from a disc image...")) RunInstall(st, isoPath, missing);
+    if (ImGui::Button(missing ? "Install from a disc image..." : rom ? "Reinstall from the game file..." : "Reinstall from a disc image...")) RunInstall(st, isoPath, missing);
     ImGui::SameLine();
     ImGui::BeginDisabled(missing);
     if (ImGui::Button("Verify game files")) StartVerify(st);
     ImGui::EndDisabled();
     // (an Xbox / Xbox 360 game's library too, from the player's own build kit, but not while the
     // developer option plays its own program instead)
-    if (st.status == DataStatus::Ok && rel && rel->gameInfo && !(external && External_DevProgram(*rel->gameInfo)) &&
+    if (st.status == DataStatus::Ok && rel && rel->gameInfo && !External_DevProgram(*rel->gameInfo) &&
         !buildPrompt)
     {
         std::string why;
@@ -1630,17 +1711,22 @@ void DrawHome(State& st, bool& play, const std::string& isoPath)
                                                                   : "default.xbe") +
                        ")";
         std::string text = "Disc images it installs from: " + formats + ". The image isn't needed once the game is installed.";
+        if (rom) text = "The game file isn't needed once the game is installed: the hub keeps a copy.";
         if (!external) text += " The file checks cover only the installed game files; mods are layered over them while the game runs, so they are not checked.";
         ImGui::TextDisabled("%s", text.c_str());
     }
     // 12. a console key, asked for when a disc needs it (the hub asks from its own window)
-    if constexpr (AppInfo::kHasWii || AppInfo::kHasXbox360)
+    if constexpr (kKeyConsoles)
         if (!hub) DrawKeyPrompt(st, play, isoPath);
     // 13. reports about this game
     DrawReports(st, true);
     // 14. how it is played
     ImGui::SeparatorText("Controls");
-    if (external)
+    if (rom)
+        ImGui::TextDisabled("The D-pad or the left stick moves; A or B is the console's A, X or Y its B, Start is Start and "
+                            "Back is Select. This console's games share the Xbox games' controller mappings: for another one, "
+                            "set port 1 in Options > Controllers > Xbox Controllers.");
+    else if (external)
         ImGui::TextDisabled("Your controllers work as Xbox controllers in this game; a port can have its own mapping "
                             "in Options > Controllers > Xbox Controllers.");
     else if (UiWii())
@@ -1650,7 +1736,8 @@ void DrawHome(State& st, bool& play, const std::string& isoPath)
         ImGui::TextDisabled("The game plays in a window of its own; this one stays open for its settings.");
     ImGui::PopTextWrapPos();
 }
-void OpenConfiguration(State& st);   // (Options > Configuration, further down)
+void OpenConfiguration(State& st);   // (Options > Settings, further down)
+void OpenConsoles(State& st, const std::string& console);   // (Options > Settings, further down)
 
 // Fullscreen for the game: inside this window, this window goes fullscreen (the game is told,
 // so its own F11 toggles from there); in its own window, that one does
@@ -1770,6 +1857,16 @@ void DrawSharedGame(ImVec2 at, ImVec2 size, HWND hwnd)
 
 // The menu bar (File, Game, Options, View, Help), as in Dolphin's main window
 // Where each menu of the menu bar is, on the screen (the hub test's "menu:<name>" step clicks it)
+// The consoles that have games in the list, with how many (kConsoleListFrom, consoles.h: from how many
+// of them on the list beside the games is shown)
+std::map<std::string, int> ConsolesWithGames(const State& st)
+{
+    std::map<std::string, int> consoles;
+    for (const GameListEntry& e : st.list)
+        if (!e.console.empty()) consoles[e.console]++;
+    return consoles;
+}
+
 std::map<std::string, ImVec2> s_menuAt;
 
 // ImGui::BeginMenu, remembering where the menu's title is
@@ -1823,7 +1920,7 @@ void DrawMenuBar(State& st, bool& play, const std::string& isoPath, bool hub)
         if (ImGui::MenuItem("Open game folder", nullptr, false, st.status != DataStatus::Missing)) Shell_OpenFolder(st.data);
         // (Dolphin's game menu "Open GameCube Save Folder" / "Open Wii Save Folder"; every
         // game's saves and importing are in Tools > Save Manager)
-        if (hub && !UiExternal() && ImGui::MenuItem("Open save folder", nullptr, false, st.status == DataStatus::Ok && UiGcWii()))
+        if (hub && !UiOtherFamily() && ImGui::MenuItem("Open save folder", nullptr, false, st.status == DataStatus::Ok && UiGcWii()))
         {
             std::vector<SaveImportGame> games = SaveImport_Games(
                 { st.data }, nullptr, [](const fs::path& install) -> fs::path {
@@ -1840,7 +1937,7 @@ void DrawMenuBar(State& st, bool& play, const std::string& isoPath, bool hub)
         }
         // an Xbox or Xbox 360 game's saves: its console family keeps them in games\<Name>\saves
         // (family/family.h RA_PATH_SAVES)
-        if (hub && UiExternal() && ImGui::MenuItem("Open save folder##xbox", nullptr, false, st.status == DataStatus::Ok))
+        if (hub && UiOtherFamily() && ImGui::MenuItem("Open save folder##xbox", nullptr, false, st.status == DataStatus::Ok))
         {
             if (const GameRelease* r = Release_Find(Release_InstalledId(st.data)); r && r->gameInfo)
             {
@@ -1860,8 +1957,8 @@ void DrawMenuBar(State& st, bool& play, const std::string& isoPath, bool hub)
     (void)play;
     if (hub && Menu("Options"))
     {
-        // the global settings (a game's Properties > Settings changes it alone)
-        if (ImGui::MenuItem("Configuration...")) OpenConfiguration(st);
+        // the global settings and each console's (a game's Properties > Settings changes it alone)
+        if (ImGui::MenuItem("Settings...")) OpenConfiguration(st);
         if (ImGui::MenuItem("Controllers...")) st.controllersOpen = true;
         if (ImGui::MenuItem("Hotkey Settings...")) ControllersUI_OpenHotkeys();
         // (Dolphin's Options > Free Look Settings: the camera's controls; on / off and its
@@ -1888,12 +1985,18 @@ void DrawMenuBar(State& st, bool& play, const std::string& isoPath, bool hub)
     {
         if (ImGui::MenuItem("List", nullptr, st.view == GameListView::List)) st.view = GameListView::List;
         if (ImGui::MenuItem("Grid", nullptr, st.view == GameListView::Grid)) st.view = GameListView::Grid;
+        // the consoles beside the games, once there are enough of them (DrawConsoleList)
+        const bool enough = ConsolesWithGames(st).size() >= kConsoleListFrom;
+        if (ImGui::MenuItem("Console list", nullptr, g_config.consoleList && enough, enough))
+            Config_ChangeGlobal([on = !g_config.consoleList](Config& c) { c.consoleList = on; });
+        if (!enough && ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled))
+            ImGui::SetTooltip("Shown once you have games of %d consoles or more; with fewer, sort by the Console column.",
+                              (int)kConsoleListFrom);
         ImGui::Separator();
         // (Dolphin's "Download Game Covers from GameTDB.com"; ui/covers.h)
         if (ImGui::MenuItem("Box art", nullptr, g_config.gameCovers))
         {
-            g_config.gameCovers = !g_config.gameCovers;
-            Config_Save();
+            Config_ChangeGlobal([on = !g_config.gameCovers](Config& c) { c.gameCovers = on; });
         }
         if (ImGui::IsItemHovered())
             ImGui::SetTooltip("Shows each GameCube and Wii game's case cover in the list and grid, downloaded once "
@@ -1904,6 +2007,7 @@ void DrawMenuBar(State& st, bool& play, const std::string& isoPath, bool hub)
     {
         if (ImGui::MenuItem("Project page")) Shell_OpenUrl("https://github.com/Flankrat/RecompArch");
         if (hub && ImGui::MenuItem("Reports...")) st.reportsOpen = true;
+        if (hub && ImGui::MenuItem("Credits...")) st.creditsOpen = true;
 #ifndef __ANDROID__
         if (hub)
         {
@@ -1918,8 +2022,7 @@ void DrawMenuBar(State& st, bool& play, const std::string& isoPath, bool hub)
             }
             if (ImGui::MenuItem("Check for updates at start", nullptr, g_config.checkUpdates))
             {
-                g_config.checkUpdates = !g_config.checkUpdates;
-                Config_Save();
+                Config_ChangeGlobal([on = !g_config.checkUpdates](Config& c) { c.checkUpdates = on; });
             }
         }
 #endif
@@ -1932,6 +2035,12 @@ void DrawMenuBar(State& st, bool& play, const std::string& isoPath, bool hub)
 // The hub's toolbar: Play, install, refresh, list/grid, search
 void DrawToolbar(State& st, bool& play, const std::string& isoPath)
 {
+    // the next one beside the last, or on a new line where the window is too narrow for it
+    auto beside = [](float w) {
+        if (ImGui::GetItemRectMax().x + ImGui::GetStyle().ItemSpacing.x + w <= ImGui::GetCursorScreenPos().x + ImGui::GetContentRegionAvail().x)
+            ImGui::SameLine();
+    };
+    auto besideButton = [&](const char* label) { beside(ImGui::CalcTextSize(label).x + ImGui::GetStyle().FramePadding.x * 2); };
     bool busy = st.verifying || Building(st);
     bool ready = st.status == DataStatus::Ok && st.unplayableReason.empty() && !busy;
     if (!st.chosenImage.empty())
@@ -1953,11 +2062,11 @@ void DrawToolbar(State& st, bool& play, const std::string& isoPath)
             if (ImGui::Button(HubGame_Paused() ? "Resume" : "Pause")) HubGame_Send(HubGame_Paused() ? "resume" : "pause");
             ImGui::SameLine();
             if (ImGui::Button("Stop")) HubGame_Stop();
-            ImGui::SameLine();
+            besideButton("Reset");
             if (ImGui::Button("Reset")) HubGame_Reset();
-            ImGui::SameLine();
+            besideButton("Fullscreen");
             if (ImGui::Button("Fullscreen")) ToggleGameFullscreen();
-            ImGui::SameLine();
+            besideButton("Screenshot");
             if (ImGui::Button("Screenshot")) HubGame_Send("screenshot");
         }
         else
@@ -1967,24 +2076,98 @@ void DrawToolbar(State& st, bool& play, const std::string& isoPath)
             ImGui::EndDisabled();
         }
     }
-    ImGui::SameLine();
+    besideButton("Install a game...");
     ImGui::BeginDisabled(busy);
     if (ImGui::Button("Install a game...")) RunInstall(st, isoPath, true);
-    ImGui::SameLine();
+    besideButton("Refresh");
     if (ImGui::Button("Refresh") || (ImGui::IsKeyPressed(ImGuiKey_F5, false) && !ImGui::GetIO().WantTextInput))
     {
         Rescan(st);
         Library_StartScan();
     }
-    ImGui::SameLine();
+    besideButton("Game folders...");
     if (ImGui::Button("Game folders...")) st.foldersOpen = true;
     ImGui::EndDisabled();
-    ImGui::SameLine();
+    besideButton("Grid view");
     if (ImGui::Button(st.view == GameListView::List ? "Grid view" : "List view"))
         st.view = st.view == GameListView::List ? GameListView::Grid : GameListView::List;
-    ImGui::SameLine();
-    ImGui::SetNextItemWidth(ImGui::GetFontSize() * 14);
+    beside(ImGui::GetFontSize() * 14);
+    ImGui::SetNextItemWidth(std::min(ImGui::GetFontSize() * 14, ImGui::GetContentRegionAvail().x));
     ImGui::InputTextWithHint("##search", "Search titles or IDs", st.filter, sizeof(st.filter));
+}
+
+// The consoles beside the game list: all games, or one console's. Only consoles with games in the
+// list, with how many. Picking one only narrows the list; the chosen game stays chosen.
+void DrawConsoleList(State& st, const std::map<std::string, int>& consoles)
+{
+    ImGui::BeginGroup();
+    ImGui::BeginChild("consoles", ImVec2(ImGui::GetFontSize() * 11.5f, -ImGui::GetFrameHeightWithSpacing()), ImGuiChildFlags_Borders | ImGuiChildFlags_NavFlattened);
+    auto row = [&](const std::string& console, const char* label, int games) {
+        ImGui::PushID(label);
+        const bool on = st.console == console;
+        if (ImGui::Selectable("##console", on)) st.console = console;
+        if (on && st.toConsoles)
+        {
+            // (at once, not with SetKeyboardFocusHere: that is a request for the next frame, and ImGui drops it
+            // when what has the cursor now, the list of games as a whole, is drawn after this)
+            ImGui::SetFocusID(ImGui::GetItemID(), ImGui::GetCurrentWindow());
+            ImGui::SetNavCursorVisibleAfterMove();
+            ImGui::ScrollToItem();
+            st.toConsoles = false;
+        }
+        const bool lit = ImGui::IsItemHovered() || ImGui::IsItemFocused();   // (grey on the bright highlight can't be read)
+        // (right click: the console's page)
+        if (const ConsoleInfo* c = Console_ByName(console); c && ImGui::BeginPopupContextItem())
+        {
+            if (ImGui::MenuItem("Settings of this console...")) OpenConsoles(st, c->id);
+            if (ImGui::MenuItem("Build all its games...", nullptr, false, !st.verifying)) OpenBuildAll(st, console);
+            ImGui::EndPopup();
+        }
+        // the number at the right, the name cut before it
+        const std::string n = std::to_string(games);
+        const ImVec2 a = ImGui::GetItemRectMin(), b = ImGui::GetItemRectMax();
+        const float nw = ImGui::CalcTextSize(n.c_str()).x, y = (a.y + b.y - ImGui::GetTextLineHeight()) * 0.5f;
+        const float pad = ImGui::GetStyle().ItemSpacing.x * 0.5f;
+        ImDrawList* dl = ImGui::GetWindowDrawList();
+        dl->PushClipRect(a, ImVec2(b.x - nw - 2 * pad, b.y), true);
+        dl->AddText(ImVec2(a.x + pad, y), ImGui::GetColorU32(ImGuiCol_Text), label);
+        dl->PopClipRect();
+        dl->AddText(ImVec2(b.x - pad - nw, y), ImGui::GetColorU32(lit ? ImGuiCol_Text : ImGuiCol_TextDisabled), n.c_str());
+        ImGui::PopID();
+    };
+    row("", "All games", (int)st.list.size());
+    ImGui::Separator();
+    for (const auto& [name, games] : consoles) row(name, name.c_str(), games);   // (a map: by name)
+    ImGui::EndChild();
+    if (ImGui::Button("Console settings...", ImVec2(ImGui::GetFontSize() * 11.5f, 0)))
+    {
+        const ConsoleInfo* c = Console_ByName(st.console);
+        OpenConsoles(st, c ? c->id : "");
+    }
+    ImGui::EndGroup();
+}
+
+// The same choice in a narrow window (a handheld, half a screen): a drop-down above the games, so they
+// keep the width
+void DrawConsoleChoice(State& st, const std::map<std::string, int>& consoles)
+{
+    const float button = ImGui::CalcTextSize("Console settings...").x + ImGui::GetStyle().FramePadding.x * 2 + ImGui::GetStyle().ItemSpacing.x;
+    ImGui::SetNextItemWidth(std::min(ImGui::GetFontSize() * 18, ImGui::GetContentRegionAvail().x - button));
+    auto label = [](const std::string& name, int games) { return std::format("{} ({})", name, games); };
+    const std::string all = label("All games", (int)st.list.size());
+    if (ImGui::BeginCombo("##consoles", (st.console.empty() ? all : label(st.console, consoles.at(st.console))).c_str(), ImGuiComboFlags_HeightLarge))
+    {
+        if (ImGui::Selectable(all.c_str(), st.console.empty())) st.console.clear();
+        for (const auto& [name, games] : consoles)
+            if (ImGui::Selectable(label(name, games).c_str(), st.console == name)) st.console = name;
+        ImGui::EndCombo();
+    }
+    ImGui::SameLine();
+    if (ImGui::Button("Console settings..."))
+    {
+        const ConsoleInfo* c = Console_ByName(st.console);
+        OpenConsoles(st, c ? c->id : "");
+    }
 }
 
 // The hub's game list; picking a game shows it in the details (Check)
@@ -2005,7 +2188,26 @@ void DrawLibrary(State& st, bool& play)
     for (int i = 0; i < (int)st.list.size(); i++)
         if (st.chosenImage.empty() ? (!st.list[i].data.empty() && st.list[i].data == st.data) : st.list[i].image == st.chosenImage)
             current = i;
-    GameListAction act = GameList_Draw(st.list, current, st.view, st.filter, 0, ImGui::GetContentRegionAvail().y);
+    // the consoles beside it; a search looks through every console's games
+    const std::map<std::string, int> consoles = ConsolesWithGames(st);
+    const bool side = g_config.consoleList && consoles.size() >= kConsoleListFrom;
+    if (!side || !consoles.count(st.console)) st.console.clear();   // (its last game is gone, or the list is hidden)
+    const bool beside = side && ImGui::GetContentRegionAvail().x >= ImGui::GetFontSize() * 40;
+    if (side && !beside)
+        DrawConsoleChoice(st, consoles);
+    else if (beside)
+    {
+        DrawConsoleList(st, consoles);
+        ImGui::SameLine();
+    }
+    GameListAction act = GameList_Draw(st.list, current, st.view, st.filter, *st.filter ? "" : st.console.c_str(), 0,
+                                       ImGui::GetContentRegionAvail().y);
+    // Left from the games goes to the consoles beside them, onto the one chosen. (By itself the cursor
+    // finds only what lies beside the middle part of the games, and a list of 5 to 10 consoles ends
+    // above it.) From a game only when Left has no other game to go to.
+    const bool left = beside && (ImGui::IsKeyPressed(ImGuiKey_LeftArrow) || ImGui::IsKeyPressed(ImGuiKey_GamepadDpadLeft));
+    st.toConsoles = beside && ((left && act.framed) || (st.leftFrom && act.inside && ImGui::GetFocusID() == st.leftFrom));
+    st.leftFrom = left && act.inside ? ImGui::GetFocusID() : 0;
     bool busy = st.verifying || BuildingShown(st);
     // (no switching while a check or build of the chosen game runs)
     int pick = act.selected >= 0 ? act.selected : act.activated >= 0 ? act.activated : act.properties >= 0 ? act.properties : -1;
@@ -2056,6 +2258,251 @@ void DrawLibrary(State& st, bool& play)
     }
 }
 
+// Reads the game folders again; what is in the folders just added is then listed ("Games found")
+void ShowFoundGames(State& st, const std::vector<fs::path>& added)
+{
+    st.foundFolders = added;
+    st.found.clear();
+    st.foundReady = false;
+    Library_StartScan();
+}
+
+// "Games found": every game file in the folders just added, with what can be done with it
+void DrawFoundGames(State& st)
+{
+    if (st.foundFolders.empty()) return;
+    const float em = ImGui::GetFontSize();
+    const ImGuiViewport* vp = ImGui::GetMainViewport();
+    ImGui::SetNextWindowSize(ImVec2(std::min(em * 46, vp->Size.x * 0.9f), std::min(em * 30, vp->Size.y * 0.8f)), ImGuiCond_Appearing);
+    ImGui::SetNextWindowPos(ImVec2(vp->Pos.x + vp->Size.x * 0.5f, vp->Pos.y + vp->Size.y * 0.5f), ImGuiCond_Appearing, ImVec2(0.5f, 0.5f));
+    ImGui::SetNextWindowBgAlpha(1.0f);
+    bool open = true;
+    if (ImGui::Begin("Games found###found", &open, ImGuiWindowFlags_NoSavedSettings | ImGuiWindowFlags_NoCollapse))
+    {
+        std::string where;
+        for (const fs::path& f : st.foundFolders) where += (where.empty() ? "" : ", ") + PathUtf8(f);
+        std::vector<fs::path> ready;
+        for (const FoundGame& f : st.found)
+            if (f.state == FoundGame::State::Ready) ready.push_back(f.file);
+        if (!st.foundReady) ImGui::TextWrapped("Looking through %s...", where.c_str());
+        else if (st.found.empty())
+            ImGui::TextWrapped("No games were found in %s. RecompArch looks for disc images (ISO, GCM, RVZ, WBFS, WIA, CISO, GCZ) and for "
+                               "an Xbox game's folder.", where.c_str());
+        else
+            ImGui::TextWrapped("%zu ready to install, in %s. Your files are only read, never changed.", ready.size(), where.c_str());
+        if (!st.found.empty() &&
+            ImGui::BeginTable("found", 3, ImGuiTableFlags_RowBg | ImGuiTableFlags_ScrollY | ImGuiTableFlags_SizingStretchProp | ImGuiTableFlags_BordersOuter,
+                              ImVec2(0, -ImGui::GetFrameHeightWithSpacing())))
+        {
+            ImGui::TableSetupScrollFreeze(0, 1);
+            ImGui::TableSetupColumn("Game", ImGuiTableColumnFlags_WidthStretch, 3);
+            ImGui::TableSetupColumn("Console", ImGuiTableColumnFlags_WidthStretch, 1);
+            ImGui::TableSetupColumn("What can be done", ImGuiTableColumnFlags_WidthStretch, 1.5f);
+            ImGui::TableHeadersRow();
+            ImGuiListClipper rows;
+            rows.Begin((int)st.found.size());
+            while (rows.Step())
+                for (int i = rows.DisplayStart; i < rows.DisplayEnd; i++)
+                {
+                    const FoundGame& f = st.found[i];
+                    const std::string file = PathUtf8(f.file);
+                    const char* why = FoundGame_Why(f.state);
+                    ImGui::TableNextRow();
+                    ImGui::TableNextColumn();
+                    // (the row can be picked only so that the keyboard and a controller get to it: that
+                    // scrolls the list, and shows the file and the reason as pointing at it does)
+                    ImGui::PushID(i);
+                    ImGui::Selectable("##row", false, ImGuiSelectableFlags_SpanAllColumns);
+                    if (i == 0 && st.foundCursor)
+                    {
+                        ImGui::SetKeyboardFocusHere(-1);
+                        st.foundCursor = false;
+                    }
+                    const bool lit = ImGui::IsItemHovered();   // (the row the cursor is on, too)
+                    if (lit) ImGui::SetTooltip("%s%s%s", file.c_str(), *why ? "\n" : "", why);
+                    ImGui::SameLine(0, 0);
+                    ImGui::TextUnformatted(f.title.empty() ? PathUtf8(f.file.filename()).c_str() : f.title.c_str());
+                    ImGui::PopID();
+                    ImGui::TableNextColumn();
+                    ImGui::TextUnformatted(f.console.c_str());
+                    ImGui::TableNextColumn();
+                    if (f.state == FoundGame::State::Ready)
+                        ImGui::TextColored(ImVec4(0.45f, 0.80f, 0.40f, 1), "%s", FoundGame_StateText(f.state));
+                    else if (lit)
+                        ImGui::TextUnformatted(FoundGame_StateText(f.state));   // (grey on the highlight can't be read)
+                    else
+                        ImGui::TextDisabled("%s", FoundGame_StateText(f.state));
+                }
+            ImGui::EndTable();
+        }
+        if (!ready.empty())
+        {
+            // (Build all games, with these ticked: the player still chooses and starts it there)
+            // (nor while Build all works, also when it is only installing: it would show its running list)
+            ImGui::BeginDisabled(st.verifying || Building(st) || BuildQueue_Active() || st.buildAllFinding);
+            if (ImGui::Button("Install and build..."))
+            {
+                OpenBuildAll(st, {}, &ready);
+                open = false;
+            }
+            ImGui::EndDisabled();
+            ImGui::SameLine();
+        }
+        if (ImGui::Button("Close")) open = false;
+    }
+    ImGui::End();
+    if (!open) st.foundFolders.clear();
+}
+
+// The key file rows for this program's consoles (key_setup.h): only consoles that need one, one row a key
+std::vector<KeySetupRow> KeyFileRows()
+{
+    std::vector<KeySetupConsole> consoles;
+    for (size_t i = 0; i < Consoles_Count(); i++)
+        consoles.push_back({ Consoles_At(i).name, Consoles_At(i).needsKey, Consoles_At(i).key });
+    return KeySetup_Rows(consoles);
+}
+
+// "Set up RecompArch - key files" (the first start's step 1, before the welcome window) and Settings >
+// Program > "Key files..." (KEYS-UI.md): every key file this program's consoles need, red "Missing key
+// file" / green "Has key file", a button per row that opens the one key prompt (DrawKeyPrompt, which
+// checks and keeps the file), and a folder scan that finds key files by what they hold, not by name.
+// Never shows anything of a key; only its name and has / missing.
+void DrawKeyFiles(State& st, bool& play, const std::string& isoPath)
+{
+    const char* title = st.keyFilesFirst ? "Set up RecompArch - key files###keyfiles" : "Key files###keyfiles";
+    if (st.keyFilesOpen)
+    {
+        ImGui::OpenPopup("###keyfiles");
+        st.keyFilesOpen = false;
+        st.keyFilesMsg.clear();
+    }
+    const ImGuiViewport* vp = ImGui::GetMainViewport();
+    // (as wide as the text wants, never wider than the main window)
+    ImGui::SetNextWindowSize(ImVec2(std::min(ImGui::GetFontSize() * 36, vp->Size.x * 0.95f), 0), ImGuiCond_Always);
+    ImGui::SetNextWindowSizeConstraints(ImVec2(0, 0), ImVec2(vp->Size.x * 0.95f, vp->Size.y * 0.95f));
+    ImGui::SetNextWindowPos(ImVec2(vp->Pos.x + vp->Size.x * 0.5f, vp->Pos.y + vp->Size.y * 0.5f), ImGuiCond_Always, ImVec2(0.5f, 0.5f));
+    if (!ImGui::BeginPopupModal(title, nullptr, ImGuiWindowFlags_NoSavedSettings)) return;
+    // (looked up again once a second and after every change, not every frame)
+    static std::vector<KeySetupRow> rows;
+    static std::vector<char> have;
+    static double lookedAt = -1;
+    if (ImGui::GetTime() - lookedAt > 1 || rows.empty())
+    {
+        rows = KeyFileRows();
+        have.clear();
+        for (const KeySetupRow& r : rows) have.push_back(PlayerKey_Have(r.key));
+        lookedAt = ImGui::GetTime();
+    }
+    // the text, rows and buttons scroll in their own part, so Skip / Next / Done under them stays in sight in a low
+    // window (480x320: before, the window itself scrolled and the button was below its bottom edge)
+    const ImGuiStyle& style = ImGui::GetStyle();
+    const float footer = ImGui::GetFrameHeightWithSpacing() + style.ItemSpacing.y * 2 + 1;   // (separator + button)
+    const float bodyMax = vp->Size.y * 0.95f - ImGui::GetFrameHeight() - style.WindowPadding.y * 2 - footer;
+    ImGui::SetNextWindowSizeConstraints(ImVec2(0, 0), ImVec2(FLT_MAX, std::max(bodyMax, ImGui::GetFrameHeight())));
+    ImGui::BeginChild("keybody", ImVec2(0, 0), ImGuiChildFlags_AutoResizeY);
+    ImGui::PushTextWrapPos(0);
+    ImGui::TextWrapped("Some games are encrypted. To install those, RecompArch needs the key file of their console, from "
+                       "your own console. You only add each one once; RecompArch keeps a copy. Consoles that don't need "
+                       "one aren't listed.");
+    if (st.keyFilesFirst)
+        ImGui::TextWrapped("You can skip this and add them later in Settings, or when a game asks for one.");
+    ImGui::Spacing();
+    bool added = false;
+    if (ImGui::BeginTable("keyrows", 3, ImGuiTableFlags_SizingStretchProp))
+    {
+        for (size_t i = 0; i < rows.size(); i++)
+        {
+            const PlayerKeyInfo& key = PlayerKey_Info(rows[i].key);
+            ImGui::PushID((int)i);
+            ImGui::TableNextRow();
+            ImGui::TableNextColumn();
+            ImGui::AlignTextToFramePadding();
+            ImGui::TextUnformatted(rows[i].consoles.c_str());
+            if (ImGui::IsItemHovered()) ImGui::SetTooltip("%s", key.name);
+            ImGui::TableNextColumn();
+            ImGui::AlignTextToFramePadding();
+            ImGui::TextColored(have[i] ? ImVec4(0.45f, 0.80f, 0.40f, 1) : ImVec4(0.92f, 0.36f, 0.30f, 1), "%s",
+                               KeySetup_StatusText(have[i]));
+            ImGui::TableNextColumn();
+            if (ImGui::Button(KeySetup_ButtonText(have[i])))
+            {
+                st.keyWhich = rows[i].key;
+                st.keyImage.clear();
+                st.keyNoGame = true;
+                st.keyMsg.clear();
+                st.keyOpen = true;
+                lookedAt = -1;   // (looked at again once the prompt is done)
+            }
+            ImGui::PopID();
+        }
+        ImGui::EndTable();
+    }
+    ImGui::Spacing();
+    if (ImGui::Button("Add from a folder..."))
+    {
+        fs::path dir;
+        if (Dialog_PickFolder(dir, "Pick a folder with your key files"))
+        {
+            // every key still missing, tried against every file in the folder by its content
+            std::vector<PlayerKey> keys;
+            for (size_t i = 0; i < rows.size(); i++)
+                if (!have[i]) keys.push_back(rows[i].key);
+            std::vector<KeyBytes> found;
+            KeySetup_ScanFolder(dir, keys, found);
+            std::string error;   // (every failed save's message, one after another: two failures show both)
+            for (size_t i = 0; i < keys.size(); i++)
+            {
+                if (found[i].empty()) continue;
+                std::string one;
+                if (!(keys[i] == PlayerKey::Wii ? WiiKey_Save(found[i], one) : PlayerKey_Save(keys[i], found[i], one)))
+                {
+                    PlayerKey_Wipe(found[i].data(), found[i].size());
+                    found[i].clear();   // (not kept: not reported as found)
+                    error += (error.empty() ? "" : " ") + one;
+                }
+                else added = true;
+            }
+            st.keyFilesMsg = keys.empty() ? "Every key file is in place already." : KeySetup_ScanText(keys, found);
+            if (!error.empty()) st.keyFilesMsg += " " + error;
+            for (KeyBytes& k : found) PlayerKey_Wipe(k.data(), k.size());
+            lookedAt = -1;
+        }
+    }
+    ImGui::SameLine();
+    if (ImGui::Button("Open keys folder") && !rows.empty())
+    {
+        const fs::path dir = PlayerKey_Path(rows[0].key).parent_path();
+        std::error_code ec;
+        fs::create_directories(dir, ec);   // (it may not be there before the first key)
+        Shell_OpenFolder(dir);
+    }
+    if (!st.keyFilesMsg.empty()) ImGui::TextWrapped("%s", st.keyFilesMsg.c_str());
+    ImGui::PopTextWrapPos();
+    ImGui::EndChild();
+    ImGui::Separator();
+    bool anyAdded = added;
+    for (char h : have) anyAdded |= h != 0;
+    bool close;
+    if (st.keyFilesFirst)
+    {
+        // Skip until something is in place, then Next; either goes on to the welcome window
+        close = ImGui::Button(anyAdded ? "Next" : "Skip");
+    }
+    else close = ImGui::Button("Done");
+    // the one key prompt, opened from a row: inside this window, so this one stays open under it
+    DrawKeyPrompt(st, play, isoPath);
+    if (close)
+    {
+        ImGui::CloseCurrentPopup();
+        st.keyFilesMsg.clear();
+        if (st.keyFilesFirst) st.welcomeOpen = true;   // (step 2: the games folder)
+        st.keyFilesFirst = false;
+        rows.clear();
+    }
+    ImGui::EndPopup();
+}
+
 // The hub's first start: what it does and the two ways to get games into it (a folder of
 // disc images, recommended, or one image), like Dolphin's empty game list asking for a folder
 void DrawWelcome(State& st, const std::string& isoPath)
@@ -2087,7 +2534,7 @@ void DrawWelcome(State& st, const std::string& isoPath)
         if (Dialog_PickFolder(dir, "Pick the folder with your disc images"))
         {
             Library_SetFolders({ dir }, true);
-            Library_StartScan();
+            ShowFoundGames(st, { dir });
             ImGui::CloseCurrentPopup();
         }
     }
@@ -2149,8 +2596,12 @@ void DrawGameFolders(State& st)
     ImGui::Separator();
     if (ImGui::Button("OK", ImVec2(ImGui::GetFontSize() * 6, 0)))
     {
+        const std::vector<fs::path> before = Library_Folders();
+        std::vector<fs::path> added;
+        for (const fs::path& f : folders)
+            if (std::find(before.begin(), before.end(), f) == before.end()) added.push_back(f);
         Library_SetFolders(folders, subfolders);
-        Library_StartScan();
+        ShowFoundGames(st, added);
         loaded = false;
         ImGui::CloseCurrentPopup();
     }
@@ -2196,7 +2647,8 @@ void DrawNotInstalled(State& st, const std::string& isoPath)
     if (e->experimental)
     {
         ImGui::PushStyleColor(ImGuiCol_Text, ImVec4(0.95f, 0.75f, 0.30f, 1));
-        ImGui::TextWrapped("This game isn't supported yet: installing it lets you try it (experimental).");
+        if (Rom_IsId(e->id)) ImGui::TextWrapped("%s games are new in RecompArch (experimental).", e->console.c_str());
+        else ImGui::TextWrapped("This game isn't supported yet: installing it lets you try it (experimental).");
         ImGui::PopStyleColor();
     }
     ImGui::Spacing();
@@ -2341,11 +2793,11 @@ void DrawDetails(State& st, bool& play, const std::string& isoPath, const char* 
             if (kGameCount > 1)
             {
                 ImGui::PushStyleColor(ImGuiCol_Text, ImGui::GetStyleColorVec4(ImGuiCol_TextDisabled));
-                ImGui::TextWrapped("This game's settings: a change here is for this game only (marked \"this game\"); "
-                                   "the global settings are in Options > Configuration.");
+                ImGui::TextWrapped("This game's settings: a change here is for this game only (marked \"this game\"). Settings "
+                                   "for every game of its console, or for all games, are in Options > Settings.");
                 ImGui::PopStyleColor();
             }
-            SettingsUI_Draw(HostFor(st, false));
+            SettingsUI_DrawGame(HostFor(st, false));
             ImGui::EndTabItem();
         }
         // (test aid: RECOMP_UI_SHOT_TAB=mods)
@@ -2366,47 +2818,326 @@ void DrawDetails(State& st, bool& play, const std::string& isoPath, const char* 
     }
 }
 
-// Options > Configuration: the global settings, every game's unless its Properties > Settings
+// Options > Settings, a general page: the global settings, every game's unless its console's page or its Properties > Settings
 // set something else for it (config.h Config_UseLayered). While it is open the settings in use
 // are the global file itself; closing it goes back to the chosen game's (Check).
 void OpenConfiguration(State& st)
 {
-    st.propsOpen = false;   // (one set of settings is edited at a time)
+    st.propsOpen = st.consolesOpen = false;   // (one set of settings is edited at a time)
     Config_Switch((Platform_UserDir() / "config.ini").string());
     st.configOpen = true;
 }
 
-void DrawConfiguration(State& st)
+void OpenConsoles(State& st, const std::string& console)
 {
-    if (!st.configOpen) return;
-    // (sized from the main viewport the first time it opens)
+    st.propsOpen = st.configOpen = st.controllersOpen = false;   // (as above)
+    st.consolePage = console;
+    st.consolesOpen = true;
+}
+
+// A settings window's first size: that share of the hub's window, but nearly all of a small one
+ImVec2 SettingsWindowSize(float shareX, float shareY)
+{
+    const ImVec2 all = ImGui::GetMainViewport()->Size;
+    const float em = ImGui::GetFontSize();
+    return ImVec2(std::max(all.x * shareX, std::min(all.x * 0.97f, em * 38)), std::max(all.y * shareY, std::min(all.y * 0.97f, em * 28)));
+}
+
+// The name of the page shown, large, above it
+void PageTitle(const char* name)
+{
+    ImGui::PushFont(nullptr, ImGui::GetStyle().FontSizeBase * 1.6f);
+    ImGui::TextColored(ImGui::GetStyleColorVec4(ImGuiCol_CheckMark), "%s", name);
+    ImGui::PopFont();
+}
+
+// A console's page: what it has here, the key file it may need, and its settings, which lie between the
+// global ones and a game's own (config.h Config_UseConsole)
+void DrawConsolePage(State& st, const ConsoleInfo& c, bool& toControllers)
+{
+    int games = 0, ready = 0;
+    for (const GameListEntry& e : st.list)
+        if (e.console == c.name)
+        {
+            games++;
+            ready += e.ready;
+        }
+    ImGui::PushStyleColor(ImGuiCol_Text, ImGui::GetStyleColorVec4(ImGuiCol_TextDisabled));
+    ImGui::TextWrapped("%d game%s, %d ready to play. Installs from %s.", games, games == 1 ? "" : "s", ready, c.files);
+    ImGui::PopStyleColor();
+    if (c.needsKey && PlayerKey_Supported())
+    {
+        const PlayerKeyInfo& key = PlayerKey_Info(c.key);
+        // (looked up when the page or the key changes, not every frame)
+        static std::string keyOf;
+        static bool have = false;
+        static double lookedAt = -1;
+        if (keyOf != c.id || ImGui::GetTime() - lookedAt > 1)
+        {
+            keyOf = c.id;
+            have = PlayerKey_Have(c.key);
+            lookedAt = ImGui::GetTime();
+        }
+        // the key file's row (KEYS-UI.md): green "Has key file" / red "Missing key file", and a button to add or replace it
+        // through the one key prompt (DrawKeyPrompt), which checks the file and keeps a copy in keys/
+        ImGui::AlignTextToFramePadding();
+        ImGui::TextUnformatted(key.name);
+        ImGui::SameLine();
+        ImGui::TextColored(have ? ImVec4(0.45f, 0.80f, 0.40f, 1) : ImVec4(0.92f, 0.36f, 0.30f, 1), "%s", KeySetup_StatusText(have));
+        if (!have && ImGui::IsItemHovered())
+            ImGui::SetTooltip("Only encrypted games need it. It is also asked for when you install one.");
+        ImGui::SameLine();
+        if (ImGui::Button(KeySetup_ButtonText(have)))
+        {
+            st.keyWhich = c.key;
+            st.keyImage.clear();
+            st.keyNoGame = true;
+            st.keyMsg.clear();
+            st.keyOpen = true;
+            lookedAt = -1;   // (looked at again once the prompt is done)
+        }
+        // (under it where the window is too narrow for both)
+        const float width = ImGui::CalcTextSize("Controllers...").x + ImGui::GetStyle().FramePadding.x * 2 + ImGui::GetStyle().ItemSpacing.x;
+        if (ImGui::GetItemRectMax().x + width <= ImGui::GetCursorScreenPos().x + ImGui::GetContentRegionAvail().x) ImGui::SameLine();
+    }
+    if (ImGui::Button("Controllers...")) toControllers = true;
+    ImGui::PushStyleColor(ImGuiCol_Text, ImGui::GetStyleColorVec4(ImGuiCol_TextDisabled));
+    ImGui::TextWrapped("For every %s game, unless its own Properties > Settings say something else.", c.name);
+    ImGui::PopStyleColor();
+    g_uiConsole = c.id;
+    SettingsUI_DrawConsole(HostFor(st, true));
+    g_uiConsole = nullptr;
+}
+
+// The windows that belong to a general page, as buttons under its rows
+void DrawPageButtons(State& st, bool& toControllers)
+{
+    switch (st.settingsPage)
+    {
+    case SettingsPage::Playing:
+        if (ImGui::Button("RetroAchievements...")) st.achievementsOpen = true;
+        if (ImGui::Button("Save Manager...")) OpenSaveManager(st);
+        break;
+    case SettingsPage::Controllers:
+        if (ImGui::Button("Controllers...")) toControllers = true;
+        if (ImGui::Button("Hotkeys...")) ControllersUI_OpenHotkeys();
+        if (ImGui::Button("Free Look controls...")) ControllersUI_OpenFreeLook();
+        break;
+    case SettingsPage::Games:
+        if (ImGui::Button("Game folders...")) st.foldersOpen = true;
+        break;
+    case SettingsPage::Program:
+        // (only when some console of this program needs a key file and the build takes them)
+        if (static const bool keys = !KeyFileRows().empty(); keys && ImGui::Button("Key files..."))
+        {
+            st.keyFilesFirst = false;
+            st.keyFilesOpen = true;
+        }
+        if (ImGui::Button("Reports...")) st.reportsOpen = true;
+        if (ImGui::Button("Credits...")) st.creditsOpen = true;
+        break;
+    default: break;
+    }
+}
+
+// Options > Settings: on the left the general pages, then the consoles by name; on the right the page.
+// The general pages edit the global file, a console's page its own. In a narrow window the list is a
+// drop-down.
+void DrawSettings(State& st)
+{
+    // (a row or a game's Properties asked for a console's page)
+    if (const std::string console = SettingsUI_TakeConsole(); !console.empty())
+    {
+        st.settingsSearch[0] = 0;
+        st.settingsCursor = true;   // (the link that was pressed goes with its page)
+        OpenConsoles(st, console);
+    }
+    if (!st.configOpen && !st.consolesOpen) return;
+    const bool searching = std::string(st.settingsSearch).find_first_not_of(' ') != std::string::npos;
+    const ConsoleInfo* c = nullptr;   // the console whose page is shown (nullptr: a general page, or what is searched for)
+    if (st.consolesOpen && Consoles_Count() && !searching)
+    {
+        c = Console_Find(st.consolePage);
+        if (!c) c = &Consoles_At(0);
+        st.consolePage = c->id;
+    }
+    // (every frame: picking a game in the list puts its settings in use)
+    const std::string global = (Platform_UserDir() / "config.ini").string();
+    if (c)
+    {
+        const fs::path file = GameFolder_ConsoleSettings(c->id);
+        std::error_code ec;
+        if (Config_Path() != file.string()) fs::create_directories(file.parent_path(), ec);
+        Config_UseConsole(global, file.string());
+    }
+    else Config_Switch(global);
+
     const ImGuiViewport* vp = ImGui::GetMainViewport();
-    ImGui::SetNextWindowSize(ImVec2(vp->Size.x * 0.72f, vp->Size.y * 0.85f), ImGuiCond_Appearing);
-    ImGui::SetNextWindowPos(ImVec2(vp->Pos.x + vp->Size.x * 0.5f, vp->Pos.y + vp->Size.y * 0.5f), ImGuiCond_Appearing,
+    // Size and place are set when the window appears, and again whenever the main window changes size: without
+    // that, a window opened in a large main window kept its size when the main window was made smaller and was
+    // cut off at its edges (its close button and half of each page out of reach). It never grows past the main window.
+    static ImVec2 s_mainSize{};
+    const bool mainResized = s_mainSize.x != vp->Size.x || s_mainSize.y != vp->Size.y;
+    s_mainSize = vp->Size;
+    const ImGuiCond when = mainResized ? ImGuiCond_Always : ImGuiCond_Appearing;
+    ImGui::SetNextWindowSizeConstraints(ImVec2(0, 0), vp->Size);
+    ImGui::SetNextWindowSize(SettingsWindowSize(0.76f, 0.88f), when);
+    ImGui::SetNextWindowPos(ImVec2(vp->Pos.x + vp->Size.x * 0.5f, vp->Pos.y + vp->Size.y * 0.5f), when,
                             ImVec2(0.5f, 0.5f));
     ImGui::SetNextWindowBgAlpha(1.0f);
-    bool open = true;
-    if (ImGui::Begin("Configuration###config", &open, ImGuiWindowFlags_NoSavedSettings | ImGuiWindowFlags_NoCollapse))
+    bool open = true, toControllers = false;
+    int toPage = -1;                        // picked in the list: shown from the next frame on
+    const ConsoleInfo* toConsole = nullptr;
+    if (ImGui::Begin("Settings###settings", &open, ImGuiWindowFlags_NoSavedSettings | ImGuiWindowFlags_NoCollapse))
     {
-        ImGui::PushStyleColor(ImGuiCol_Text, ImGui::GetStyleColorVec4(ImGuiCol_TextDisabled));
-        ImGui::TextWrapped("Global settings: every game uses these unless its own Properties > Settings change them.");
-        ImGui::PopStyleColor();
-        // where the games are (Dolphin keeps its game paths in its configuration too)
-        if (ImGui::Button("Game folders...")) st.foldersOpen = true;
-
-        ImGui::Spacing();
-        // every console's settings, not only the chosen game's (ui_console.h)
-        g_uiAllConsoles = true;
-        SettingsUI_Draw(HostFor(st, true));
-        g_uiAllConsoles = false;
+        const bool appearing = ImGui::IsWindowAppearing();
+        if (appearing) st.settingsCursor = true;
+        // Without this the first press would land on the page's first setting, and Enter would change it.
+        // (set directly, as in DrawConsoleList, but not in the window's first frame: ImGui looks for a place of its
+        // own then, the search field, and takes that in the next one. SetFocusID hides the highlight: it comes back
+        // when it was there, after a key or the controller, and stays away for somebody who uses the mouse)
+        auto cursorHere = [&](bool here) {
+            if (!here || !st.settingsCursor || appearing) return;
+            const bool seen = ImGui::GetCurrentContext()->NavCursorVisible;
+            ImGui::SetFocusID(ImGui::GetItemID(), ImGui::GetCurrentWindow());
+            if (seen) ImGui::SetNavCursorVisibleAfterMove();
+            ImGui::ScrollToItem();
+            st.settingsCursor = false;
+        };
+        const bool narrow = ImGui::GetContentRegionAvail().x < ImGui::GetFontSize() * 36;
+        // Up and Down go from row to row of the list. ImGui takes whatever is nearest below, also across into the
+        // page: from "Program" that was a setting there, never the first console.
+        const int rowCount = (int)SettingsPage::Console + (int)Consoles_Count();
+        int row = 0, goTo = 0;                  // the row being drawn, from 1 on; the one to go to
+        const int from = std::exchange(st.settingsRow, -1);
+        auto pressed = [](ImGuiKey key, ImGuiKey pad, ImGuiKey stick) {
+            return ImGui::IsKeyPressed(key) || ImGui::IsKeyPressed(pad) || ImGui::IsKeyPressed(stick);
+        };
+        if (const ImGuiContext& g = *ImGui::GetCurrentContext(); from >= 0 && g.NavMoveSubmitted)
+        {
+            if (g.NavMoveDir == ImGuiDir_Down && pressed(ImGuiKey_DownArrow, ImGuiKey_GamepadDpadDown, ImGuiKey_GamepadLStickDown)) goTo = std::min(from + 1, rowCount);
+            else if (g.NavMoveDir == ImGuiDir_Up && pressed(ImGuiKey_UpArrow, ImGuiKey_GamepadDpadUp, ImGuiKey_GamepadLStickUp)) goTo = std::max(from - 1, 0);
+            // Right goes to the page's first setting. (ImGui wants one whose middle is level with the row's, and
+            // did nothing from most of them)
+            const bool enter = from > 0 && !narrow && g.NavMoveDir == ImGuiDir_Right && pressed(ImGuiKey_RightArrow, ImGuiKey_GamepadDpadRight, ImGuiKey_GamepadLStickRight);
+            if (enter) SettingsUI_EnterPage();
+            if (goTo || enter) ImGui::NavMoveRequestCancel();   // (goTo 0: from the first row up to the search, as ImGui does it)
+        }
+        // Left from the page goes to the shown page's row in the list, where no other setting was to the left
+        bool intoList = false;   // ImGui took it to whatever is level with the setting there: any row, or the search
+        {
+            const ImGuiContext& g = *ImGui::GetCurrentContext();
+            const bool here = g.NavWindow && g.NavWindow->RootWindowForNav == ImGui::GetCurrentWindow() && !g.ActiveId;
+            const ImGuiID was = std::exchange(st.settingsLeft, 0);
+            // (in the narrow window too while searching: there Left from a result goes back to the search field, which
+            // cursorHere(searching) below takes; otherwise the narrow window has no list to go back to)
+            if (here && was && was == g.NavId && (!narrow || searching)) st.settingsCursor = true;
+            else if (here && !narrow && was) intoList = true;
+            else if (here && from < 0 && g.NavMoveSubmitted && g.NavMoveDir == ImGuiDir_Left) st.settingsLeft = g.NavId;
+        }
+        auto rowDrawn = [&] {
+            if (++row == goTo)
+            {
+                ImGui::ClearActiveID();   // (typing in the search ends)
+                ImGui::SetFocusID(ImGui::GetItemID(), ImGui::GetCurrentWindow());
+                ImGui::SetNavCursorVisibleAfterMove();
+                ImGui::ScrollToItem();
+            }
+            if (ImGui::GetFocusID() != ImGui::GetItemID()) return;
+            st.settingsRow = row;
+            if (std::exchange(intoList, false)) st.settingsCursor = true;
+        };
+        auto rows = [&] {
+            ImGui::TextDisabled("General");
+            for (int i = 0; i < (int)SettingsPage::Console; i++)
+            {
+                const bool shown = !c && !searching && st.settingsPage == (SettingsPage)i;
+                if (ImGui::Selectable(SettingsPage_Name((SettingsPage)i), shown)) toPage = i;
+                cursorHere(shown);
+                rowDrawn();
+            }
+            if (!Consoles_Count()) return;
+            ImGui::Separator();
+            ImGui::TextDisabled("Consoles");
+            for (size_t i = 0; i < Consoles_Count(); i++)
+            {
+                if (ImGui::Selectable(Consoles_At(i).name, &Consoles_At(i) == c)) toConsole = &Consoles_At(i);
+                cursorHere(&Consoles_At(i) == c);
+                rowDrawn();
+                // (a dot: it has settings of its own)
+                if (!SettingsUI_ConsoleDiffers(Consoles_At(i))) continue;
+                const ImVec2 lo = ImGui::GetItemRectMin(), hi = ImGui::GetItemRectMax();
+                ImGui::GetWindowDrawList()->AddCircleFilled(ImVec2(hi.x - ImGui::GetFontSize() * 0.6f, (lo.y + hi.y) * 0.5f),
+                                                            ImGui::GetFontSize() * 0.13f, ImGui::GetColorU32(ImGuiCol_Text));
+            }
+        };
+        const char* title = searching ? "Search" : c ? c->name : SettingsPage_Name(st.settingsPage);
+        const float listW = ImGui::GetFontSize() * 13;
+        ImGui::BeginGroup();
+        ImGui::SetNextItemWidth(narrow ? -1 : listW);
+        ImGui::InputTextWithHint("##search", "Search all settings", st.settingsSearch, sizeof(st.settingsSearch));
+        // (Left from what was found: no page is shown, so back to the search, in both layouts; the Left handler above
+        // asks for it in the narrow window too while searching)
+        cursorHere(searching);
+        if (!narrow && ImGui::GetFocusID() == ImGui::GetItemID())
+        {
+            st.settingsRow = 0;
+            if (std::exchange(intoList, false)) st.settingsCursor = true;
+        }
+        if (narrow)
+        {
+            ImGui::SetNextItemWidth(-1);
+            const bool listOpen = ImGui::BeginCombo("##page", title, ImGuiComboFlags_HeightLargest);
+            if (!listOpen) cursorHere(true);
+            if (listOpen)
+            {
+                rows();
+                ImGui::EndCombo();
+            }
+        }
+        else
+        {
+            ImGui::BeginChild("list", ImVec2(listW, 0), ImGuiChildFlags_Borders | ImGuiChildFlags_NavFlattened);
+            rows();
+            ImGui::EndChild();
+        }
+        ImGui::EndGroup();
+        if (!narrow) ImGui::SameLine();
+        // (a page of its own for each, so that none starts scrolled down where another was left)
+        ImGui::BeginChild(c ? c->id : title, ImVec2(0, 0), ImGuiChildFlags_NavFlattened);
+        PageTitle(title);
+        if (c) DrawConsolePage(st, *c, toControllers);
+        else
+        {
+            if (st.settingsPage == SettingsPage::Shared && !searching)
+            {
+                ImGui::PushStyleColor(ImGuiCol_Text, ImGui::GetStyleColorVec4(ImGuiCol_TextDisabled));
+                ImGui::TextWrapped("The value for every console that can do it. A console's page or a game can differ.");
+                ImGui::PopStyleColor();
+            }
+            g_uiAllConsoles = true;
+            if (searching) SettingsUI_DrawSearch(HostFor(st, true), st.settingsSearch);
+            else SettingsUI_DrawGeneral(HostFor(st, true), st.settingsPage, [&] { DrawPageButtons(st, toControllers); });
+            g_uiAllConsoles = false;
+        }
+        ImGui::EndChild();
     }
     ImGui::End();
-    if (!open)
+    if (toControllers || !open || toConsole || toPage >= 0) st.settingsSearch[0] = 0;
+    if (toControllers || !open)
     {
-        st.configOpen = false;
-        // back to the chosen game's settings (its own on top of the global ones); not while
-        // Options > Controllers, which edits the global ones too, is still open
-        if (!st.controllersOpen) Check(st);
+        st.configOpen = st.consolesOpen = false;
+        if (toControllers) st.controllersOpen = true;
+        // back to the chosen game's settings (its own on top of the others); not while Options >
+        // Controllers, which edits the global ones too, is still open
+        else if (!st.controllersOpen) Check(st);
+    }
+    else if (toConsole) OpenConsoles(st, toConsole->id);
+    else if (toPage >= 0)
+    {
+        st.settingsPage = (SettingsPage)toPage;
+        st.consolesOpen = false;
+        st.configOpen = true;
     }
 }
 
@@ -2415,10 +3146,10 @@ void DrawConfiguration(State& st)
 void DrawProperties(State& st, bool& play, const std::string& isoPath, const char* screenshotTabName, int frames)
 {
     if (!st.propsOpen) return;
-    if (st.configOpen)
+    if (st.configOpen || st.consolesOpen)
     {
         // (one set of settings at a time: the game's again)
-        st.configOpen = false;
+        st.configOpen = st.consolesOpen = false;
         Check(st);
     }
     if (st.controllersOpen)
@@ -2427,7 +3158,7 @@ void DrawProperties(State& st, bool& play, const std::string& isoPath, const cha
         Check(st);
     }
     const ImGuiViewport* vp = ImGui::GetMainViewport();
-    ImGui::SetNextWindowSize(ImVec2(vp->Size.x * 0.72f, vp->Size.y * 0.85f), ImGuiCond_Appearing);
+    ImGui::SetNextWindowSize(SettingsWindowSize(0.72f, 0.85f), ImGuiCond_Appearing);
     ImGui::SetNextWindowPos(ImVec2(vp->Pos.x + vp->Size.x * 0.5f, vp->Pos.y + vp->Size.y * 0.5f), ImGuiCond_Appearing,
                             ImVec2(0.5f, 0.5f));
     // (the "###" part keeps it one window whichever game it shows)
@@ -2563,6 +3294,60 @@ void DrawReportsWindow(State& st)
     ImGui::End();
 }
 
+// Help > Credits: who made what the program is built on, from CREDITS.md next to it (credits.h), each with
+// a link to the project; the licence texts are in licenses/
+void DrawCredits(State& st)
+{
+    if (!st.creditsOpen) return;
+    static std::vector<CreditEntry> entries;
+    static fs::path folder;   // where CREDITS.md is: the program's folder, or the source checkout of a development build
+    static bool looked = false;
+    if (!std::exchange(looked, true))
+        for (const fs::path& dir : { Platform_ExeDir(), fs::path(AppInfo::kSourceDir) })
+        {
+            std::ifstream f(dir / "CREDITS.md", std::ios::binary);
+            if (!f) continue;
+            entries = Credits_Parse(std::string((std::istreambuf_iterator<char>(f)), {}));
+            folder = dir;
+            break;
+        }
+    const float em = ImGui::GetFontSize();
+    const ImGuiViewport* vp = ImGui::GetMainViewport();
+    ImGui::SetNextWindowSize(ImVec2(std::min(em * 48, vp->Size.x * 0.9f), vp->Size.y * 0.85f), ImGuiCond_Appearing);
+    ImGui::SetNextWindowPos(ImVec2(vp->Pos.x + vp->Size.x * 0.5f, vp->Pos.y + vp->Size.y * 0.5f), ImGuiCond_Appearing, ImVec2(0.5f, 0.5f));
+    ImGui::SetNextWindowBgAlpha(1.0f);
+    if (ImGui::Begin("Credits###credits", &st.creditsOpen, ImGuiWindowFlags_NoSavedSettings | ImGuiWindowFlags_NoCollapse))
+    {
+        ImGui::TextWrapped("RecompArch is free software under the GNU General Public License, version 3 or later. It is built on the "
+                           "work of the people below. None of them is responsible for RecompArch.");
+        if (entries.empty()) ImGui::TextWrapped("The list is in CREDITS.md, which is missing next to this program. It is also on the project page.");
+        else if (ImGui::Button("Open the folder with the licence texts"))
+        {
+            std::error_code ec;
+            Shell_OpenFolder(fs::exists(folder / "licenses", ec) ? folder / "licenses" : folder);
+        }
+        ImGui::BeginChild("entries", ImVec2(0, 0), ImGuiChildFlags_NavFlattened);
+        const std::string* section = nullptr;
+        for (size_t i = 0; i < entries.size(); i++)
+        {
+            const CreditEntry& e = entries[i];
+            if (!section || *section != e.section) ImGui::SeparatorText(e.section.c_str());
+            section = &e.section;
+            ImGui::PushID((int)i);
+            if (e.url.empty()) ImGui::TextUnformatted(e.name.c_str());
+            else if (ImGui::TextLink(e.name.c_str())) Shell_OpenUrl(e.url);
+            if (!e.url.empty() && ImGui::IsItemHovered()) ImGui::SetTooltip("%s", e.url.c_str());
+            ImGui::PushStyleColor(ImGuiCol_Text, ImGui::GetStyleColorVec4(ImGuiCol_TextDisabled));
+            if (e.licence.empty()) ImGui::TextWrapped("%s", e.text.c_str());
+            else ImGui::TextWrapped("%s (%s)", e.text.c_str(), e.licence.c_str());
+            ImGui::PopStyleColor();
+            ImGui::PopID();
+        }
+        ImGui::EndChild();
+    }
+    ImGui::End();
+}
+
 // Tools > Build all games: every installed game whose code isn't built, is built by an older
 // version of the program, or isn't built with its code mods, built one after another
 void DrawBuildAll(State& st)
@@ -2640,6 +3425,7 @@ void DrawBuildAll(State& st)
     {
         const ImVec4 green(0.45f, 0.80f, 0.40f, 1), amber(0.95f, 0.75f, 0.30f, 1), red(0.90f, 0.40f, 0.30f, 1);
         bool started = q.active || !q.items.empty();
+        if (!started) st.buildAllPart = 0;
         if (!started)
         {
             // which games need it (found on a worker thread: reading big libraries takes a moment)
@@ -2656,28 +3442,44 @@ void DrawBuildAll(State& st)
                 ImGui::TextWrapped("These games' code needs building on this PC. They are built one after another from "
                                    "your installed discs (a few minutes each, longer for big games; nothing is "
                                    "downloaded). One that fails doesn't stop the others.");
+                // one console's games or all: only what is shown here is built
+                const std::set<std::string> consoles(st.buildAllConsoles.begin(), st.buildAllConsoles.end());
+                if (consoles.size() > 1 || !st.buildAllConsole.empty())
+                {
+                    ImGui::SetNextItemWidth(ImGui::GetFontSize() * 14);
+                    if (ImGui::BeginCombo("Console", st.buildAllConsole.empty() ? "All consoles" : st.buildAllConsole.c_str()))
+                    {
+                        if (ImGui::Selectable("All consoles", st.buildAllConsole.empty())) st.buildAllConsole.clear();
+                        for (const std::string& c : consoles)
+                            if (!c.empty() && ImGui::Selectable(c.c_str(), st.buildAllConsole == c)) st.buildAllConsole = c;
+                        ImGui::EndCombo();
+                    }
+                    if (!st.buildAllConsole.empty() && !consoles.count(st.buildAllConsole))
+                        ImGui::Text("No %s game needs building.", st.buildAllConsole.c_str());
+                }
+                auto shown = [&](size_t i) { return st.buildAllConsole.empty() || st.buildAllConsoles[i] == st.buildAllConsole; };
                 // the installed games first, then the ones in the game folders not installed yet
                 size_t notInstalled = 0;
-                for (const BuildQueueItem& it : st.buildAllFound) notInstalled += !it.image.empty();
+                for (size_t i = 0; i < st.buildAllFound.size(); i++) notInstalled += shown(i) && !st.buildAllFound[i].image.empty();
                 for (int pass = 0; pass < 2; pass++)
                 {
                     if (pass == 1 && notInstalled)
                     {
                         ImGui::SeparatorText("Not installed yet");
-                        ImGui::TextWrapped("In your game folders: ticked ones are installed from their disc images first "
+                        ImGui::TextWrapped("In your game folders: ticked ones are installed from their files first "
                                            "(as Install does), then built.");
                         if (ImGui::SmallButton("Tick all"))
                             for (size_t i = 0; i < st.buildAllFound.size(); i++)
-                                if (!st.buildAllFound[i].image.empty()) st.buildAllPick[i] = 1;
+                                if (shown(i) && !st.buildAllFound[i].image.empty()) st.buildAllPick[i] = 1;
                         ImGui::SameLine();
                         if (ImGui::SmallButton("Tick none"))
                             for (size_t i = 0; i < st.buildAllFound.size(); i++)
-                                if (!st.buildAllFound[i].image.empty()) st.buildAllPick[i] = 0;
+                                if (shown(i) && !st.buildAllFound[i].image.empty()) st.buildAllPick[i] = 0;
                     }
                     for (size_t i = 0; i < st.buildAllFound.size(); i++)
                     {
                         const BuildQueueItem& it = st.buildAllFound[i];
-                        if (it.image.empty() != (pass == 0)) continue;
+                        if (it.image.empty() != (pass == 0) || !shown(i)) continue;
                         bool pick = st.buildAllPick[i];
                         std::string label = std::format("{}##ba{}", it.title, i);
                         if (ImGui::Checkbox(label.c_str(), &pick)) st.buildAllPick[i] = pick;
@@ -2688,7 +3490,9 @@ void DrawBuildAll(State& st)
                         std::string reason = pass == 0 && ch != st.buildAllChangedFiles.end()
                                                  ? std::format("its code changed: {} files to compile", ch->second)
                                                  : it.reason;
-                        ImGui::TextDisabled("(%s)", pass == 0 ? reason.c_str() : std::string(file.begin(), file.end()).c_str());
+                        if (pass == 1) reason.assign(file.begin(), file.end());
+                        if (consoles.size() > 1 && !st.buildAllConsoles[i].empty()) reason = st.buildAllConsoles[i] + ", " + reason;
+                        ImGui::TextDisabled("(%s)", reason.c_str());
                     }
                 }
                 std::string why;
@@ -2698,7 +3502,7 @@ void DrawBuildAll(State& st)
                 {
                     std::vector<BuildQueueItem> items;
                     for (size_t i = 0; i < st.buildAllFound.size(); i++)
-                        if (st.buildAllPick[i]) items.push_back(st.buildAllFound[i]);
+                        if (st.buildAllPick[i] && shown(i)) items.push_back(st.buildAllFound[i]);
                     st.buildAllError.clear();
                     if (!items.empty() && !BuildQueue_Start(items, st.buildAllError)) LOG_WARN("build all: {}", st.buildAllError);
                 }
@@ -2784,9 +3588,18 @@ void DrawBuildAll(State& st)
                 }
                 ImGui::EndTable();
             }
+            // "Build them" is gone when the queue starts, and Pause and Cancel when it ends. ImGui looks for the next
+            // control from where the old one was, below it for Down, and there is none: so the keyboard's and
+            // controller's cursor is put on the first button that takes their place
+            auto cursorOn = [&](int part) {
+                if (std::exchange(st.buildAllPart, part) == part || !ImGui::IsWindowFocused(ImGuiFocusedFlags_ChildWindows)) return;
+                ImGui::SetFocusID(ImGui::GetItemID(), ImGui::GetCurrentWindow());
+                ImGui::ScrollToItem();
+            };
             if (q.active)
             {
-                if (ImGui::Button(q.paused ? "Go on" : "Pause after this one")) BuildQueue_Pause(!q.paused);
+                if (ImGui::Button(q.paused ? "Go on###pause" : "Pause after this one###pause")) BuildQueue_Pause(!q.paused);
+                cursorOn(1);
                 ImGui::SameLine();
                 if (ImGui::Button("Cancel")) BuildQueue_Cancel();
             }
@@ -2795,6 +3608,7 @@ void DrawBuildAll(State& st)
                 if (q.built > 0 && kGameCount <= 1)
                     ImGui::TextWrapped("The program starts again to load the new builds when this window closes.");
                 if (ImGui::Button("Close")) open = false;
+                cursorOn(2);
                 // the failed games' reports (PollBuild made them): opened only when asked, so the
                 // reasons above stay readable
                 if (q.failed > 0 && !st.reports.empty() && !st.reportsOpen)
@@ -2816,10 +3630,14 @@ void DrawBuildAll(State& st)
         st.buildAllOpen = false;   // (it goes on: Tools > Build all games shows it again)
 }
 
-void OpenBuildAll(State& st)
+// console: shows only its games ("": all). only: just these images of games not installed are ticked
+void OpenBuildAll(State& st, const std::string& console, const std::vector<fs::path>* only)
 {
     st.buildAllOpen = true;
     if (BuildQueue_Active() || st.buildAllFinding) return;
+    // (asked for these games: the results of a queue that has ended make room)
+    if (only || !console.empty()) BuildQueue_Clear();
+    st.buildAllConsole = console;
     if (st.buildAllFind.joinable()) st.buildAllFind.join();
     st.buildAllFound.clear();
     st.buildAllFinding = true;
@@ -2830,13 +3648,21 @@ void OpenBuildAll(State& st)
     // Xbox and Xbox 360 ones a recipe here knows too (their libraries are built the same way;
     // batch 10)
     for (const GameListEntry& e : st.list)
-        if (e.data.empty() && !e.image.empty() && !e.id.empty() &&
-            (e.console == "GameCube" || e.console == "Wii" || ((e.console == "Xbox" || e.console == "Xbox 360") && e.release)))
+        if (const ConsoleInfo* c = Console_ByName(e.console);
+            c && e.data.empty() && !e.image.empty() && !e.id.empty() && (!*c->family || Rom_IsId(e.id) || e.release))
             found.push_back(BuildQueue_NotInstalled(e.image, e.id, e.title, GameFolder_InstallDir(e.id, st.gameDir, e.title)));
-    st.buildAllFind = std::thread([&st, found]() mutable {
+    std::map<fs::path, std::string> consoles;   // by install folder or disc image
+    for (const GameListEntry& e : st.list) consoles[e.data.empty() ? e.image : e.data] = e.console;
+    st.buildAllFind = std::thread([&st, found, consoles, some = only != nullptr, only = only ? *only : std::vector<fs::path>()]() mutable {
         BuildQueue_CheckStamps(found);
         st.buildAllPick.clear();
-        for (const BuildQueueItem& it : found) st.buildAllPick.push_back(it.image.empty() ? 1 : 0);
+        st.buildAllConsoles.clear();
+        for (const BuildQueueItem& it : found)
+        {
+            const bool wanted = std::find(only.begin(), only.end(), it.image) != only.end();
+            st.buildAllPick.push_back(it.image.empty() ? !some : wanted);
+            st.buildAllConsoles.push_back(consoles[it.image.empty() ? it.data : it.image]);
+        }
         st.buildAllFound = found;
         st.buildAllFinding = false;
     });
@@ -2887,6 +3713,12 @@ void DrawStatusBar(State& st)
     }
     else
         ImGui::TextDisabled("%s", st.release.c_str());
+    if (!SettingsUI_NotSaved().empty())
+    {
+        ImGui::SameLine();
+        ImGui::TextColored(ImVec4(0.95f, 0.5f, 0.4f, 1), "  |  The last change of a setting wasn't saved");
+        if (ImGui::IsItemHovered()) ImGui::SetTooltip("%s can't be written. Is it read-only, or the disk full?", SettingsUI_NotSaved().c_str());
+    }
     if (Library_Scanning())
     {
         ImGui::SameLine();
@@ -3144,8 +3976,20 @@ bool Launcher_Run(std::string& dataDir, const std::string& isoPath, const fs::pa
     if (const char* v = getenv("RECOMP_UI_VIEW"); v && !strcmp(v, "grid")) st.view = GameListView::Grid;
     // test aid: RECOMP_UI_PROPS=1 opens the chosen game's Properties window
     if (getenv("RECOMP_UI_PROPS")) st.propsOpen = true;
-    // test aid: RECOMP_UI_CONFIG=1 opens Options > Configuration
+    // test aid: RECOMP_UI_CREDITS=1 opens Help > Credits
+    if (getenv("RECOMP_UI_CREDITS")) st.creditsOpen = true;
+    // test aid: RECOMP_UI_CONFIG=1 opens Options > Settings
     if (getenv("RECOMP_UI_CONFIG")) OpenConfiguration(st);
+    // (RECOMP_UI_SETTINGS=<0 to 6>: at that general page, settings_table.h SettingsPage)
+    if (const char* c = getenv("RECOMP_UI_SETTINGS"))
+    {
+        OpenConfiguration(st);
+        st.settingsPage = (SettingsPage)std::clamp(atoi(c), 0, (int)SettingsPage::Console - 1);
+        // (RECOMP_UI_SHOT_SEARCH=<words>: with these typed in its search)
+        if (const char* words = getenv("RECOMP_UI_SHOT_SEARCH")) std::snprintf(st.settingsSearch, sizeof(st.settingsSearch), "%s", words);
+    }
+    // test aid: RECOMP_UI_CONSOLES=<id> opens Options > Settings at that console
+    if (const char* c = getenv("RECOMP_UI_CONSOLES")) OpenConsoles(st, c);
     // test aid: RECOMP_UI_SAVEMGR=gc|wii opens Tools > Save Manager at that console's tab
     if (getenv("RECOMP_UI_SAVEMGR")) OpenSaveManager(st);
     // test aid: RECOMP_UI_CONTROLLERS=1 opens Options > Controllers
@@ -3160,6 +4004,23 @@ bool Launcher_Run(std::string& dataDir, const std::string& isoPath, const fs::pa
     bool firstHubStart = kGameCount > 1 && st.installs.empty() && Library_Folders().empty();
     // (test aid: RECOMP_UI_WELCOME=1 shows it in a screenshot run too)
     st.welcomeOpen = firstHubStart && (!shot || getenv("RECOMP_UI_WELCOME"));
+    // ... with the key files first (step 1, skippable) when some console needs one that isn't in place
+    // (KEYS-UI.md); the welcome window follows when it closes. (test aid: RECOMP_UI_KEYS=1 opens it
+    // as on the first start, =2 as from Settings > Program > "Key files...")
+    if constexpr (kKeyConsoles)
+    {
+        const char* keysTest = getenv("RECOMP_UI_KEYS");
+        if (st.welcomeOpen && KeySetup_AnyMissing(KeyFileRows()))
+        {
+            st.keyFilesOpen = st.keyFilesFirst = true;
+            st.welcomeOpen = false;
+        }
+        else if (keysTest)
+        {
+            st.keyFilesOpen = true;
+            st.keyFilesFirst = !strcmp(keysTest, "1");
+        }
+    }
     st.promptInstall = st.status != DataStatus::Ok && st.status != DataStatus::OtherVersion && !shot && !(kGameCount > 1 && st.installs.empty());
 
     // the hub plays games in their own process and stays open (hub_game.h): settings and
@@ -3214,6 +4075,7 @@ bool Launcher_Run(std::string& dataDir, const std::string& isoPath, const fs::pa
         {
             EmbedView_End();   // (its shared textures and block)
             OfferGameReport(st, gameStarted);
+            if (UiRom()) Check(st);   // (it may have noted code to build in: cpu/rom_build.h)
             // started by --play: closed with the game, unless it wrote a crash report (the
             // hub stays open with it, for the player to send or not)
             if (s_quitWhenGameEnds && !st.reportsOpen) s_quit = true;
@@ -3344,11 +4206,13 @@ bool Launcher_Run(std::string& dataDir, const std::string& isoPath, const fs::pa
         }
 #endif
         // a game folder scan finished: the list shows what it found
+        const bool scanned = !Library_Scanning();   // (before the poll: then its result is the newest)
         if (Library_Poll(st.images))
         {
             // (a disc image that crashed the last run made a crash report: Help > Reports)
             if (!Library_Crashed().empty()) st.reports = ReportSend_Pending();
             st.list = GameList_Build(st.installs, st.images);
+            GameList_AddMadeUp(st.list);
             Check(st);   // (the chosen game's line: what loading it found)
             // test aid: RECOMP_UI_BUILDALL=1 opens Tools > Build all games once the game folders
             // are read (it lists their games that aren't installed too)
@@ -3359,6 +4223,22 @@ bool Launcher_Run(std::string& dataDir, const std::string& isoPath, const fs::pa
                 buildAllTest = false;
                 OpenBuildAll(st);
             }
+        }
+        // test aid: RECOMP_UI_FOUND=1 shows what is in all the game folders as if just added
+        static bool foundTest = getenv("RECOMP_UI_FOUND") != nullptr;
+        if (foundTest && scanned)
+        {
+            foundTest = false;
+            st.foundFolders = Library_Folders();
+        }
+        if (scanned && !st.foundFolders.empty() && !st.foundReady)
+        {
+            std::vector<FoundImage> images;
+            for (const LibraryImage& i : st.images) images.push_back({ i.path, i.id });
+            std::vector<KnownGame> games;
+            for (const GameListEntry& e : st.list) games.push_back({ e.id, e.title, e.console, e.image, !e.data.empty(), e.unplayable });
+            st.found = FoundGames_List(st.foundFolders, images, Library_Unknown(), Library_Crashed(), Library_Locked(), games);
+            st.foundReady = st.foundCursor = true;
         }
         // the game inside this window: its fullscreen requests (the game is part of this window's
         // own picture, under its menus, so nothing the hub opens needs a window of its own)
@@ -3425,35 +4305,38 @@ bool Launcher_Run(std::string& dataDir, const std::string& isoPath, const fs::pa
         if (hub)
         {
             DrawGameFolders(st);
+            if constexpr (kKeyConsoles) DrawKeyFiles(st, play, isoPath);
             DrawWelcome(st, isoPath);
 #ifndef __ANDROID__
             DrawUpdate(st);
 #endif
             DrawSaveManager(st);
             // (in a one-game program these are on its Play tab: DrawHome)
-            if constexpr (AppInfo::kHasWii || AppInfo::kHasXbox360) DrawKeyPrompt(st, play, isoPath);
+            if constexpr (kKeyConsoles) DrawKeyPrompt(st, play, isoPath);
         }
         ImGui::End();
         if (hub)
         {
             DrawProperties(st, play, isoPath, screenshotTabName, frames);
             DrawReportsWindow(st);
+            DrawCredits(st);
+            DrawFoundGames(st);
             DrawBuildAll(st);
             AchievementsUI_Draw(st.achievementsOpen);
-            DrawConfiguration(st);
+            DrawSettings(st);
             // Options > Controllers sets every game's controllers, so it edits the global
-            // settings, as Options > Configuration does (and as Dolphin's controller settings
+            // settings, as Options > Settings does (and as Dolphin's controller settings
             // are global). Before, it edited the settings in use, which in the hub are the
             // chosen game's own: a port set there was saved in that game's config.ini only, and
             // every other game (and that one, once the setting was cleared) was back on Auto.
             static bool controllersWereOpen = false;
             if (st.controllersOpen && !controllersWereOpen)
             {
-                st.propsOpen = false;   // (one set of settings is edited at a time)
+                st.propsOpen = st.consolesOpen = false;   // (one set of settings is edited at a time)
                 Config_Switch((Platform_UserDir() / "config.ini").string());
             }
             ControllersUI_Draw(&st.controllersOpen);
-            if (!st.controllersOpen && controllersWereOpen && !st.configOpen)
+            if (!st.controllersOpen && controllersWereOpen && !st.configOpen && !st.consolesOpen)
                 Check(st);   // back to the chosen game's settings (its own on top of the global ones)
             controllersWereOpen = st.controllersOpen;
             FiguresUI_Draw(&st.skylandersOpen, &st.infinityOpen);
@@ -3524,7 +4407,10 @@ bool Launcher_Run(std::string& dataDir, const std::string& isoPath, const fs::pa
                 // when the shared block can't be made, it plays in a window of its own.
                 std::string embed;
 #ifdef _WIN32
-                if (hub && g_config.renderToMain)
+                // (its own, also while Configuration or Consoles has other settings in use)
+                const GameRelease* rel = Release_Find(Release_InstalledId(st.data));
+                const bool inMain = rel && rel->gameInfo ? GameFolder_SettingsOf(*rel->gameInfo).renderToMain : g_config.renderToMain;
+                if (hub && inMain)
                 {
                     embed = EmbedView_Begin(s_graphicsDevice, s_deviceContext);
                     if (embed.empty()) LOG_WARN("hub: cannot share the game's picture; it plays in its own window");
@@ -3553,7 +4439,7 @@ bool Launcher_Run(std::string& dataDir, const std::string& isoPath, const fs::pa
             else if (w == "fullscreen") ToggleGameFullscreen();
             else if (w == "config") OpenConfiguration(st);
             else if (w == "controllers") st.controllersOpen = true;
-            else if (w == "close-dialogs") { st.configOpen = false; st.controllersOpen = false; }
+            else if (w == "close-dialogs") { st.configOpen = st.consolesOpen = st.controllersOpen = false; }
             else if (w == "add-to-steam") AddToSteam(st, false);   // (Game > Add to Steam, no boxes)
             else if (w.rfind("set:", 0) == 0)
             {

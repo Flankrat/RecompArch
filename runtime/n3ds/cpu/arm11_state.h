@@ -5,24 +5,21 @@
 // user mode, and what the system does for it is done by the runtime's own code.
 #include <cstdint>
 
+#include "arm/arm_state.h"
+
 namespace n3ds
 {
 // The FPSCR a thread starts with on the 3DS: default NaNs, denormals flushed to zero and, unlike a
 // PC's usual setting, ROUND TOWARDS ZERO. Azahar: src/core/hle/kernel/thread.cpp, 47578f8.
 constexpr uint32_t kThreadStartFpscr = 0x03C00010;
 
-struct Arm11State
+class Arm11Host;
+
+// One guest thread's processor state: what every ARM processor has (ArmCtx) and the 3DS's own. A thread
+// has its own for as long as it lives, so switching threads copies nothing.
+struct Arm11State : ArmCtx
 {
-    uint32_t r[16] = {};   // r15: the address of the instruction being run + 8 (ARM) or + 4 (Thumb)
-
-    // The CPSR's parts, each on its own (compiled code sets them one by one): 0 or 1
-    uint8_t n = 0, z = 0, c = 0, v = 0;
-    uint8_t q = 0;    // sticky: something saturated
-    uint8_t ge = 0;   // four bits, one per byte lane: set by the parallel adds, read by SEL
-
-    // VFP registers. s0-s31; the double dN is the pair s(2N) (low word), s(2N+1) (high word)
-    uint32_t s[32] = {};
-    uint32_t fpscr = kThreadStartFpscr;
+    Arm11State() : ArmCtx{} { fpscr = kThreadStartFpscr; }
 
     uint32_t threadLocal = 0;       // CP15 c13,c0,3: the thread's local storage (read only)
     uint32_t threadLocalUser = 0;   // CP15 c13,c0,2: a word the program may use as it likes
@@ -35,12 +32,13 @@ struct Arm11State
     uint32_t exclusiveBytes = 0;
     void CancelExclusive() { exclusive = false; }
 
+    // For compiled code (n3ds_code.h)
+    uint8_t* const* readPages = nullptr;    // 2^20 host addresses, one per 4 KB of the guest's; null: ask the host
+    uint8_t* const* writePages = nullptr;
+    Arm11Host* host = nullptr;
+
     uint64_t D(int d) const { return (uint64_t)s[2 * d + 1] << 32 | s[2 * d]; }
-    void SetD(int d, uint64_t value)
-    {
-        s[2 * d] = (uint32_t)value;
-        s[2 * d + 1] = (uint32_t)(value >> 32);
-    }
+    void SetD(int d, uint64_t value) { arm_set_double(this, (uint32_t)d, value); }
 };
 
 // Guest memory as the instructions below use it (little-endian values).

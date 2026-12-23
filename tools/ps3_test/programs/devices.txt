@@ -1,0 +1,38 @@
+before the start 80121104
+pads 00000000
+twice 80121103
+connected 1
+first 1
+second 0
+sound 00000000
+three channels 80010002
+port 00000000
+status 1
+size 16384
+queue 00000000
+playing 00000000
+status 2
+length 8
+buttons 00000000
+sticks 80808080
+length 8
+buttons 00004000
+sticks 80808080
+length 8
+buttons 00004080
+sticks 800700FF
+length 8
+buttons 00000000
+sticks 80808080
+news 4
+told 00000101
+argument 77
+with everything 24
+rumble 00000000
+ended 00000000
+quiet 00000000
+language 1
+module 80012003
+loaded 00000000
+unloaded 00000000
+again 80012003

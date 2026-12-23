@@ -417,6 +417,14 @@ void TestOffer()
     CHECK(OfferFor(m, "v1.1.0", mine, 999) == Offer::Rebuilt && OfferFor(m, "v1.1.0", mine, 1000) == Offer::None);
     CHECK(OfferFor(m, "v1.1.0", mine, 2000) == Offer::None);
     CHECK(OfferFor(m, "v1.1.0", mine, 0) == Offer::Rebuilt && OfferFor(m, "v1.1.0", m.commit, 0) == Offer::None);
+    // the release itself, packaged before its tag and so named by git describe (Sentry
+    // RECOMPARCH-B: v0.1.52 called itself v0.1.51-10-gb56f84e and was offered itself forever)
+    CHECK(OfferFor(m, "v1.0.9-10-g2222222", m.commit, 0) == Offer::None);
+    CHECK(OfferFor(m, "v1.0.9-10-g2222222", m.commit, 500) == Offer::None);
+    // ... but another commit's development build of the older version still gets the update,
+    // and a commit that isn't a full one decides nothing
+    CHECK(OfferFor(m, "v1.0.9-10-g1111111", mine, 0) == Offer::Newer);
+    CHECK(OfferFor(m, "v1.0.9-10-g2222222", "2222222", 0) == Offer::Newer);
     m.changes = { { "v1.1.0", "eleven" }, { "v1.0.9", "nine" }, { "v1.0.8", "eight" } };
     CHECK(ChangesSince(m, "v1.0.8") == "eleven\n\nnine" && ChangesSince(m, "v1.1.0") == "eleven");
 }
@@ -645,7 +653,8 @@ UpdateState CheckNow()
 UpdateState Install()
 {
     Updater_StartInstall();
-    std::this_thread::sleep_for(std::chrono::milliseconds(10));
+    // (its worker says that it began, which on a busy machine can take longer than a moment)
+    for (int i = 0; i < 2000 && Updater_State() == UpdateState::Available; i++) std::this_thread::sleep_for(std::chrono::milliseconds(5));
     return Settle();
 }
 bool Untouched()
@@ -656,6 +665,13 @@ bool Untouched()
 }
 bool Said(const char* what) { return Updater_Error().find(what) != std::string::npos; }
 const std::string kAt1 = kGitHub + "/releases/download/v1.1.0/", kAt2 = kSecond + "/v1.1.0/";
+
+// ... with this zip at both, its size as the signed file says
+void SetupZip(const std::string& zip)
+{
+    Setup([&](Manifest& m) { m.files[1].size = zip.size(); });
+    for (const std::string& a : { kAt1, kAt2 }) s_web[a + kZip].body = zip;
+}
 
 void TestUpdater(const char* finisher)
 {
@@ -732,6 +748,43 @@ void TestUpdater(const char* finisher)
         if (both) s_web[kAt2 + kZip].body = bad.Done();
         CHECK(CheckNow() == UpdateState::Available && Install() == (both ? UpdateState::Failed : UpdateState::Ready) && Untouched());
         CHECK(!both || Said("damaged directory"));
+    }
+    // ... the only file it lists starts in the directory, or two files start at the same place
+    for (const bool alone : { true, false })
+    {
+        Zip bad;
+        if (!alone) bad.Add("RecompArch/README.md", "read me");
+        bad.Add("RecompArch/RecompArch", "program two");
+        if (!alone) bad.Add("RecompArch/zz/new.txt", "new");
+        std::string offset;
+        Zip::Le(offset, alone ? bad.data.size() + 50 : 0, 4);
+        bad.directory.replace(bad.directory.find("RecompArch/RecompArch") - 4, 4, offset);
+        SetupZip(bad.Done());
+        CHECK(CheckNow() == UpdateState::Available && Install() == UpdateState::Failed && Said("damaged directory") && Untouched());
+    }
+    // ... or the directory is bigger than any of ours, which would all be read into memory (64 MB: read, and empty)
+    for (const size_t more : { 0, 1 })
+    {
+        Zip big;
+        big.directory.assign((64u << 20) + more, '\0');
+        SetupZip(big.Done());
+        CHECK(CheckNow() == UpdateState::Available && Install() == UpdateState::Failed && Untouched());
+        CHECK(Said(more ? "damaged directory" : "lists no files"));
+    }
+    // a file that unpacks to more than the list says is given up there, not read to its end first: the
+    // end is missing here, and that isn't what is reported
+    {
+        Zip bad;
+        for (const char* name : { "big1.dat", "big2.dat", "README.md" }) bad.Add(std::string("RecompArch/") + name, kNew.at(name));
+        const size_t at = bad.data.size();
+        bad.Add("RecompArch/RecompArch", std::string(150000, 'x'));
+        std::string size;
+        Zip::Le(size, 50000000, 4);
+        bad.data.replace(at + 18, 8, size + size);   // (in its own header, which is what the updater reads)
+        bad.Add("RecompArch/zz/new.txt", "new");
+        SetupZip(bad.Done());
+        CHECK(CheckNow() == UpdateState::Available && Install() == UpdateState::Failed && Untouched());
+        CHECK(Said("RecompArch doesn't match the release's list of files"));
     }
     // ... or the directory's own place in the zip is given with numbers whose sum goes round
     for (const auto& [size, offset] : { std::pair<uint64_t, uint64_t>{ ~0ull - 99, 200 }, { 200, ~0ull - 99 }, { ~0ull, ~0ull } })

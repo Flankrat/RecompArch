@@ -64,6 +64,11 @@ GAME = [
     m.lwzx(4, 4, 3), m.mtctr(4), m.BCTR,
     'case0', m.li(3, 10), m.BLR, 'case1', m.li(3, 20), m.BLR, 'case2', m.li(3, 30), m.BLR,
     'other', m.li(3, -1), m.BLR,
+    # pick_far(n): the same as other compilers write it: distances from the table, named far before
+    'pick_far', 'far_table', m.lis(9, 0), m.addi(9, 9, 0), m.li(4, 0), 'far_loop', m.cmplwi(3, 2), (m.bgt, 'far_other'), m.slwi(8, 3, 2),
+    m.lwzx(8, 9, 8), m.add(8, 8, 9), m.mtctr(8), m.BCTR,
+    'far0', m.addi(4, 4, 1), m.addi(3, 3, 1), (m.b, 'far_loop'), 'far1', m.addi(4, 4, 10), m.addi(3, 3, 1), (m.b, 'far_loop'),
+    'far2', m.addi(4, 4, 100), m.addi(3, 3, 1), (m.b, 'far_loop'), 'far_other', m.mr(3, 4), m.BLR,
     # a waiting loop spread over two functions that jump to each other
     'ping', m.lwz(5, 0, 3), m.cmpwi(5, 0), (m.beq, 'pong'), m.BLR, 'pong', m.addi(6, 6, 1), (m.b, 'ping'),
     # spin(n), spin3(n): loops of one and of three instructions
@@ -77,6 +82,8 @@ GAME = [
     'last_register', m.mtspr(903, 3), m.li(3, 0), m.mfspr(3, 903), m.BLR,
     # post(flag, box, value): like send, with the lighter barrier
     'post', m.stw(5, 0, 4), m.LWSYNC, m.stw(5, 0, 3), m.BLR,
+    # reserve_other(word, other): a store to another address ends the hold on the word too; r8: CR after the store to the word
+    'reserve_other', m.lwarx(5, 0, 3), m.addi(5, 5, 1), m.stwcx_(5, 0, 4), m.stwcx_(5, 0, 3), m.mfcr(8), m.BLR,
     # take(): the address of a function nothing else names
     'take', m.lis(3, 0), m.addi(3, 3, 0), m.BLR, 'only', m.li(3, 88), m.BLR,
     # core(): which core this is
@@ -105,13 +112,16 @@ def at(label):
 def game_file():
     f = m.Rpx()
     text = f.text(WORDS)
-    cases = f.data(b'\0' * 16 + b'hello from a made-up game\0\0\0')
+    distances = [m.TEXT + at(label) - (m.DATA + 44) for label in ('far0', 'far1', 'far2')]
+    cases = f.data(b'\0' * 16 + b'hello from a made-up game\0\0\0' + struct.pack('>4i', *distances, -1))
     table = f.symbol('', m.DATA, cases)
     code = f.symbol('', m.TEXT, text)
     for k, label in enumerate(('case0', 'case1', 'case2', 'hidden')):
         f.relocate(cases, 4 * k, code, m.ADDR32, at(label))
     f.relocate(text, at('pick_table') + 2, table, m.HA)
     f.relocate(text, at('pick_table') + 6, table, m.LO)
+    f.relocate(text, at('far_table') + 2, table, m.HA, 44)
+    f.relocate(text, at('far_table') + 6, table, m.LO, 44)
     f.relocate(text, at('say_text') + 2, table, m.HA, 16)
     f.relocate(text, at('say_text') + 6, table, m.LO, 16)
     f.relocate(text, at('take') + 2, code, m.HA, at('only'))
@@ -119,8 +129,8 @@ def game_file():
     f.relocate(text, at('say_call'), f.imports('coreinit', ['OSReport'])[0], m.REL24)
     f.relocate(text, at('help'), f.imports('helper', ['Help'])[0], m.REL24)
     f.exports({name: (text, m.TEXT + at(name)) for name in
-               ('start', 'count_up', 'send', 'receive', 'send_number', 'announce', 'look', 'wait_fixed', 'pick', 'ping', 'pong', 'spin',
-                'spin3', 'zero', 'reserve', 'last_register', 'post', 'take', 'core', 'say', 'help', 'pairs', 'lost')})
+               ('start', 'count_up', 'send', 'receive', 'send_number', 'announce', 'look', 'wait_fixed', 'pick', 'pick_far', 'ping', 'pong', 'spin',
+                'spin3', 'zero', 'reserve', 'reserve_other', 'last_register', 'post', 'take', 'core', 'say', 'help', 'pairs', 'lost')})
     return f.build()
 
 
@@ -191,6 +201,7 @@ extern "C" void mmio_write8(uint32_t, uint32_t) { exit(5); }
 extern "C" void mmio_write16(uint32_t, uint32_t) { exit(5); }
 extern "C" void mmio_write32(uint32_t, uint32_t) { exit(5); }
 extern "C" void gx_pipe_flush() { exit(5); }
+extern "C" void ppc_lr_jump(PPCContext&, uint8_t*, uint32_t) { exit(6); }   // (no call here comes back elsewhere)
 
 // The runtime's OSReport: prints, and returns the text's length
 static void Report(PPCContext& ctx, uint8_t* b)
@@ -356,9 +367,14 @@ int main(int, char** argv)
         e.ppc.r[3] = word; e.ppc.r[4] = box;
         Find(RESERVE)(e.ppc, base);
         printf("CR %x %x %x, words %u %u\n", e.ppc.r[8] >> 28, e.ppc.r[9] >> 28, e.ppc.r[10] >> 28, ld32n(base, word), ld32n(base, box));
+        e = Fresh(0);
+        e.ppc.r[3] = word; e.ppc.r[4] = box;
+        Find(RESERVE_OTHER)(e.ppc, base);
+        printf("CR %x, words %u %u\n", e.ppc.r[8] >> 28, ld32n(base, word), ld32n(base, box));
     }
     printf("UGQR7 %x\n", Call(0, LAST_REGISTER, 0x70007));
     printf("only %u\n", Call(0, Call(0, TAKE)));
+    printf("pick_far %u %u %u\n", Call(0, PICK_FAR, 0), Call(0, PICK_FAR, 1), Call(0, PICK_FAR, 2));
     printf("pick %u %u %u %d\n", Call(0, PICK, 0), Call(0, PICK, 1), Call(0, PICK, 2), (int)Call(0, PICK, 3));
     printf("core %u %u %u\n", Call(0, CORE), Call(1, CORE), Call(2, CORE));
     printf("say %u\n", Call(0, SAY));
@@ -406,8 +422,10 @@ spun, scheduler asked 9 and 29 times
 turned often
 cleared 255 0 0 255
 CR 0 2 1, words 6 5
+CR 0, words 6 5
 UGQR7 70007
 only 88
+pick_far 111 110 100
 pick 10 20 30 -1
 core 0 1 2
 OSReport: hello from a made-up game
@@ -485,12 +503,23 @@ class AnalysisTest(unittest.TestCase):
     def test_functions_are_found_without_a_recipe(self):
         game, helper = self.program.functions
         starts = {f['start'] - m.TEXT for f in game}
-        for name in ('start', 'count_up', 'send', 'receive', 'send_number', 'announce', 'look', 'wait_fixed', 'pick', 'ping', 'pong',
+        for name in ('start', 'count_up', 'send', 'receive', 'send_number', 'announce', 'look', 'wait_fixed', 'pick', 'pick_far', 'ping', 'pong',
                      'spin', 'spin3', 'take', 'only', 'core', 'say', 'help', 'hidden', 'pairs', 'lost'):
             self.assertIn(at(name), starts, name)
         self.assertNotIn(at('case1'), starts)          # a switch's case is no function
         self.assertEqual([f['start'] for f in helper], [0x0A000000])
         self.assertEqual({f['start'] - m.TEXT: f.get('name') for f in game}[at('say')], 'say')
+
+    def test_a_function_only_an_instruction_pair_names(self):
+        """Nothing else says that a function starts there: the code before it runs on into it."""
+        f = m.Rpx()
+        text = f.text([m.lis(3, 0), m.addi(3, 3, 0), m.BLR, m.li(4, 1), m.li(5, 2), m.BLR])
+        code = f.symbol('', m.TEXT, text)
+        f.relocate(text, 2, code, m.HA, 16)
+        f.relocate(text, 6, code, m.LO, 16)
+        f.exports({'take': (text, m.TEXT), 'before': (text, m.TEXT + 12)})
+        program = cafe_recomp.CafeProgram(rpx.link([rpx.Module(f.build(), 'g.rpx')]))
+        self.assertEqual([x['start'] - m.TEXT for x in program.functions[0]], [0, 12, 16])
 
     def test_summary(self):
         summary = self.program.summary()
@@ -526,9 +555,18 @@ class CoverageTest(unittest.TestCase):
         missing = {name for name, *_ in OPCODES if name not in recomp.INSTRUCTION_TRANSLATORS}
         self.assertEqual(missing, {'fsqrt', 'fsqrts'})
 
-    def test_barriers(self):
+    def test_cache_lines(self):
+        """Of the instructions about the data cache only dcbz does something a program can see."""
+        def dcb(xo):
+            return 31 << 26 | 3 << 16 | 4 << 11 | xo << 1
+        body = self.body(dcb(86), dcb(54), dcb(278), dcb(246), m.dcbz(3, 4), m.BLR)
+        self.assertEqual(sum('ea' in line for line in body), 1, body)
+        self.assertEqual(sum('espresso_dcbz(base, ea);' in line for line in body), 1, body)
+
+    def body(self, *code):
+        """The lines written for some instructions."""
         class Unit:
-            far_jumps, words = {}, [m.SYNC, m.LWSYNC, m.EIEIO, m.ISYNC, m.BLR]
+            far_jumps, words = {}, code
 
             def __init__(self):
                 self.dol = self
@@ -538,8 +576,10 @@ class CoverageTest(unittest.TestCase):
 
             def is_func(self, address):
                 return False
-        body = cafe_recomp.EspressoGen(Unit(), {'start': 0, 'end': 20}).gen()
-        self.assertEqual([e.strip() for e in body.entries[1:5]],
+        return [e.strip() for e in cafe_recomp.EspressoGen(Unit(), {'start': 0, 'end': 4 * len(code)}).gen().entries]
+
+    def test_barriers(self):
+        self.assertEqual(self.body(m.SYNC, m.LWSYNC, m.EIEIO, m.ISYNC, m.BLR)[1:5],
                          ['ESPRESSO_SYNC();', 'ESPRESSO_LWSYNC();', 'ESPRESSO_LWSYNC();', 'ESPRESSO_ISYNC();'])
 
 

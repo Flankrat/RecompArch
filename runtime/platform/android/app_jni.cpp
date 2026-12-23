@@ -7,6 +7,7 @@
 #include "android.h"
 #include "../../achievements/achievements.h"
 #include "../../config.h"
+#include "../../consoles.h"
 #include "../../crash_report.h"
 #include "../../external.h"
 #include "../../cpu/build_queue.h"
@@ -18,6 +19,7 @@
 #include "../../gecko/gecko.h"
 #include "../../gx/graphics_mods.h"
 #include "../../gx/postprocess.h"
+#include "../../install/game_file.h"
 #include "../../install/install.h"
 #include "../../install/local_games.h"
 #include "../../install/releases.h"
@@ -30,6 +32,7 @@
 #include "../../save_export.h"
 #include "../../save_import.h"
 #include "../../ui/game_art.h"
+#include "../../ui/game_status.h"
 
 #include <jni.h>
 
@@ -37,6 +40,8 @@
 #include <cstring>
 #include <filesystem>
 #include <format>
+#include <fstream>
+#include <iterator>
 #include <map>
 #include <mutex>
 #include <sstream>
@@ -63,6 +68,15 @@ std::string U8(const fs::path& p)
 }
 
 fs::path P(const std::string& s) { return fs::path(std::u8string(s.begin(), s.end())); }
+
+// What every list of games says about one, the hub's too (ui/game_status.h): "its console's id
+// (consoles.h) \t that console's name \t status \t compatibility \t 1 if it runs well"
+std::string StatusColumns(const GameInfo* game, const std::string& id, const GameStatus& s)
+{
+    const std::string console = GameStatus_Console(game, id);
+    return std::format("{}\t{}\t{}\t{}\t{}", console, console.empty() ? "" : Console_Name(console.c_str()), s.status, s.compat,
+                       GameStatus_RunsWell(s.compat) ? 1 : 0);
+}
 }   // namespace
 
 #define NATIVE(ret, name) extern "C" JNIEXPORT ret JNICALL Java_io_github_flankrat_recomparch_NativeLibrary_##name
@@ -76,7 +90,7 @@ fs::path P(const std::string& s) { return fs::path(std::u8string(s.begin(), s.en
 // is that library, built on the phone with the Xbox 360 build kit or built on a PC and imported)
 // \t (another console's game) "1" if this app's kit builds it here (External_KitBuilds) \t "1"
 // if the library there wasn't built by this app's kit (an older kit, or imported:
-// External_Outdated)"
+// External_Outdated) \t" and what the hub's list says about it (StatusColumns)
 NATIVE(jobjectArray, listGames)(JNIEnv* env, jclass)
 {
     LocalGames_SetHubDir(Android_AppDir());   // (experimental games: games/ in the app's folder)
@@ -95,10 +109,12 @@ NATIVE(jobjectArray, listGames)(JNIEnv* env, jclass)
             const fs::path family = External_FamilyPath(*r->gameInfo);
             std::error_code fec;
             const std::string console = r->gameInfo->core && std::strcmp(r->gameInfo->core, "core_x360") == 0 ? "x360" : "xbox";
-            rows.push_back(std::format("{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}", U8(data),
+            const bool built = fs::is_regular_file(family, fec), outdated = External_Outdated(*r->gameInfo);
+            rows.push_back(std::format("{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}", U8(data),
                                        r->gameInfo->folder ? r->gameInfo->folder : "", id, r->gameInfo->title, r->name,
-                                       U8(family), fs::is_regular_file(family, fec) ? 1 : 0, 0, 0, "", "", console,
-                                       External_KitBuilds(*r->gameInfo) ? 1 : 0, External_Outdated(*r->gameInfo) ? 1 : 0));
+                                       U8(family), built ? 1 : 0, 0, 0, "", "", console,
+                                       External_KitBuilds(*r->gameInfo) ? 1 : 0, outdated ? 1 : 0,
+                                       StatusColumns(r->gameInfo, id, GameStatus_Installed(r->gameInfo, id, built, built && outdated))));
             continue;
         }
         fs::path code = GameDll_PathFor(*r->gameInfo, "");
@@ -117,10 +133,11 @@ NATIVE(jobjectArray, listGames)(JNIEnv* env, jclass)
                                    : tested->status == TestedStatus::Plays ? "plays"
                                    : tested->status == TestedStatus::Runs  ? "runs"
                                                                            : "problem";
-        rows.push_back(std::format("{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}", U8(data),
+        rows.push_back(std::format("{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t\t0\t0\t{}", U8(data),
                                    r->gameInfo->folder ? r->gameInfo->folder : "", id, r->gameInfo->title, r->name,
                                    U8(code), built ? 1 : 0, r->gameInfo->experimental ? 1 : 0, modsUnbuilt ? 1 : 0,
-                                   testedStatus, tested ? TestedGames_Text(*tested) : std::string()));
+                                   testedStatus, tested ? TestedGames_Text(*tested) : std::string(),
+                                   StatusColumns(r->gameInfo, id, GameStatus_Installed(r->gameInfo, id, built, false))));
     }
     jobjectArray out = env->NewObjectArray((jsize)rows.size(), env->FindClass("java/lang/String"), nullptr);
     for (jsize i = 0; i < (jsize)rows.size(); i++)
@@ -133,19 +150,26 @@ NATIVE(jobjectArray, listGames)(JNIEnv* env, jclass)
 }
 
 // Installs the game on the disc image (a path the app can open: /proc/self/fd/<n> for a file
-// the player picked) into its folder; blocks (the app's worker thread). "" when it worked,
+// the player picked, which Android calls `name`: install/game_file.h) into its folder; blocks (the app's worker thread). "" when it worked,
 // else why not ("key-<n>: ..." when it needs a key of the player's first: player_key.h PlayerKey n)
-NATIVE(jstring, installDisc)(JNIEnv* env, jclass, jstring imagePath)
+NATIVE(jstring, installDisc)(JNIEnv* env, jclass, jstring imagePath, jstring name)
 {
     fs::path image = P(Str(env, imagePath));
+    GameFile_Named named(image, Android_Utf8(env, name));
     LocalGames_SetHubDir(Android_AppDir());
     s_progress.done = 0;
-    s_progress.total = 0;
-    s_progress.cancel = false;
+    s_progress.total = 0;   // (not its cancel: installBegin)
     std::string id = Install_GameId(image), error;
     const GameRelease* r = id.empty() ? nullptr : Release_Find(id);
     if (id.empty())
-        error = "That file isn't a GameCube or Wii disc image this app can read (" + Install_OpenError(image) + ").";
+    {
+        // (its contents say what it is, whatever it is called)
+        const GameFileKind kind = GameFile_Kind(image);
+        const std::string why = " (" + Install_OpenError(image) + ").";
+        if (!kind.console) error = "That file isn't a game of a console this app plays, or it is damaged" + why;
+        else if (!Console_Find(kind.console)) error = std::format("That is a {} game. This version of the app doesn't play those.", kind.name);
+        else error = std::format("That is a {} disc image, but it can't be read", kind.name) + why;
+    }
     else
     {
         // a disc without a recipe here installs as an experimental game, as in the desktop hub
@@ -176,7 +200,19 @@ NATIVE(jlongArray, installProgress)(JNIEnv* env, jclass)
     return a;
 }
 
+// Before the first of the games installed in a row. A Cancel counts from here on, also one pressed while
+// the next file is only being opened: installDisc itself doesn't clear it
+NATIVE(void, installBegin)(JNIEnv*, jclass)
+{
+    s_progress.done = 0;
+    s_progress.total = 0;
+    s_progress.cancel = false;
+}
+
 NATIVE(void, installCancel)(JNIEnv*, jclass) { s_progress.cancel = true; }
+
+// Whether the Kotlin side's key number is one of player_key.h's (it indexes the key table: never past its end)
+static bool KnownKey(jint which) { return which >= 0 && (size_t)which < std::size(kPlayerKeys); }
 
 // A checked key of the player's, kept: "" when saved, else why not
 static std::string SaveKey(jint which, const KeyBytes& key)
@@ -193,7 +229,12 @@ NATIVE(jstring, setKeyFile)(JNIEnv* env, jclass, jint which, jstring path)
 {
     KeyBytes key;
     std::string error;
-    if (!PlayerKey_ParseFile((PlayerKey)which, P(Str(env, path)), key)) error = "That file doesn't hold a key.";
+    if (!KnownKey(which)) error = "This app doesn't know that key.";
+    else if (!PlayerKey_ParseFile((PlayerKey)which, P(Str(env, path)), key))
+    {
+        error = PlayerKey_ParseMessage((PlayerKey)which, P(Str(env, path)));   // which line, or what it should hold
+        if (error.empty()) error = "That file doesn't hold a key.";
+    }
     else error = SaveKey(which, key);
     PlayerKey_Wipe(key.data(), key.size());
     return Android_NewString(env, error.c_str());
@@ -376,41 +417,80 @@ const GameInfo* GameOf(const std::string& releaseId)
 }
 }   // namespace
 
-// Makes the global settings (releaseId "") or that release's game's settings the ones in use,
-// and answers [config.ini text of the settings in use, the "section/key"s the game sets for
-// itself ('\n' between; empty for the global ones)]
-NATIVE(jobjectArray, settingsOpen)(JNIEnv* env, jclass, jstring releaseId)
+// The settings in use for a settings screen: [config.ini text, the "section/key"s this page sets for
+// itself, those that are set for its console, which it has unless it sets its own ('\n' between; both
+// empty for the global ones)]
+static jobjectArray SettingsInUse(JNIEnv* env)
 {
-    std::string global = U8(Platform_UserDir() / "config.ini");
-    const GameInfo* game = GameOf(Str(env, releaseId));
-    if (game) GameFolder_UseSettings(*game);
-    else Config_Switch(global);   // (loads it; a first one is written with the defaults)
-    std::string own;
+    std::string own, consoles;
     if (Config_Layered())
     {
-        auto mine = Lines(Config_Text(g_config)), theirs = Lines(Config_Text(Config_Global()));
+        auto mine = Lines(Config_Text(g_config)), below = Lines(Config_Text(Config_Below())), global = Lines(Config_Text(Config_Global()));
+        std::ifstream file(P(Config_Path()), std::ios::binary);
+        std::string held(std::istreambuf_iterator<char>(file), {});
+        for (char& ch : held) ch = (char)tolower((unsigned char)ch);
         for (auto& [k, v] : mine)
-            if (!k.starts_with("mods/") && !k.starts_with("options/") && theirs[k] != v) own += k + "\n";
+        {
+            if (k.starts_with("mods/") || k.starts_with("options/")) continue;
+            // (a line the file holds is its own also when it says the same as the ones below. Which ones those are
+            // is config.h's to say; it goes through the whole text for one line, so only those the file names are asked for)
+            const size_t slash = k.find('/');
+            const std::string section = "[" + k.substr(0, slash) + "]", key = k.substr(slash + 1);
+            if (below[k] != v || (held.find(key) != std::string::npos && Config_LineIsOwn(section, key))) own += k + "\n";
+            if (!Config_EditsConsole() && global[k] != below[k]) consoles += k + "\n";
+        }
     }
-    return Strings(env, { Config_Text(g_config), own });
+    return Strings(env, { Config_Text(g_config), own, consoles });
 }
 
-// One setting of those in use (settingsOpen), as its config.ini line, saved at once
-NATIVE(void, settingsSet)(JNIEnv* env, jclass, jstring section, jstring key, jstring value)
+// Makes the global settings (releaseId "") or that release's game's settings the ones in use
+NATIVE(jobjectArray, settingsOpen)(JNIEnv* env, jclass, jstring releaseId)
 {
-    Config_ParseText(std::format("[{}]\n{} = {}\n", Str(env, section), Str(env, key), Str(env, value)), g_config);
-    Config_Save();
+    // (the global file first, also for a game: read again, as the game's process may have changed it)
+    Config_Switch(U8(Platform_UserDir() / "config.ini"));   // (loads it; a first one is written with the defaults)
+    if (const GameInfo* game = GameOf(Str(env, releaseId))) GameFolder_UseSettings(*game);
+    return SettingsInUse(env);
 }
 
-// A game's setting back to the global one (it leaves the game's config.ini)
-NATIVE(void, settingsReset)(JNIEnv* env, jclass, jstring section, jstring key)
+// The same for a console's page (its id, consoles.h): what is set for every game of it
+// (consoles/<id>.ini, there once something is), on top of the global settings
+NATIVE(jobjectArray, settingsOpenConsole)(JNIEnv* env, jclass, jstring consoleId)
 {
-    std::string s = Str(env, section), k = Str(env, key);
-    auto global = Lines(Config_Text(Config_Global()));
-    auto it = global.find(s + "/" + k);
-    if (it == global.end()) return;
-    Config_ParseText(std::format("[{}]\n{} = {}\n", s, k, it->second), g_config);
-    Config_Save();
+    const std::string global = U8(Platform_UserDir() / "config.ini");
+    Config_Switch(global);
+    const std::string id = Str(env, consoleId);
+    if (const fs::path file = GameFolder_ConsoleSettings(id.c_str()); Console_Find(id) && !file.empty())
+    {
+        std::error_code ec;
+        fs::create_directories(file.parent_path(), ec);
+        Config_UseConsole(global, U8(file));
+    }
+    return SettingsInUse(env);
+}
+
+// One setting of those in use (settingsOpen), as its config.ini line, saved at once. False: it couldn't be
+// written, and the settings in use are what they were (else a screen would show a value that is gone at
+// the next start)
+NATIVE(jboolean, settingsSet)(JNIEnv* env, jclass, jstring section, jstring key, jstring value)
+{
+    const Config before = g_config;
+    Config_ParseText(std::format("[{}]\n{} = {}\n", Android_Utf8(env, section), Android_Utf8(env, key), Android_Utf8(env, value)), g_config);
+    if (Config_Save()) return true;
+    g_config = before;
+    return false;
+}
+
+// A game's setting back to its console's or the global one (it leaves the game's config.ini). False: it
+// couldn't be written, or there is no such setting
+NATIVE(jboolean, settingsReset)(JNIEnv* env, jclass, jstring section, jstring key)
+{
+    // (through config.h, which also takes the line out of the file; writing the value below over it would leave it there)
+    const std::string s = Android_Utf8(env, section), k = Android_Utf8(env, key);
+    if (s != "gba") return Config_ResetLine("[" + s + "]", k);
+    if (k == "bios") Config_ResetToGlobal(&g_config.gbaBios);   // (paths: not by their line)
+    else if (k.size() == 4 && k.starts_with("rom") && k[3] >= '1' && k[3] <= '4') Config_ResetToGlobal(&g_config.gbaRom[k[3] - '1']);
+    else return false;
+    return Config_Save();   // (those two don't say whether they saved)
 }
 
 // The post-processing shaders to pick from (gx/postprocess.h: Dolphin's, built in, and the
@@ -478,7 +558,9 @@ NATIVE(jstring, setKeyText)(JNIEnv* env, jclass, jint which, jstring text)
 {
     KeyBytes key;
     std::string error;
-    if (!PlayerKey_Parse((PlayerKey)which, Str(env, text), key)) error = std::format("That isn't a key: it needs {} hexadecimal digits (0-9, A-F).",
+    if (!KnownKey(which)) error = "This app doesn't know that key.";
+    else if (PlayerKey_FileOnly((PlayerKey)which)) error = "This key file can't be typed: choose the file.";   // (several or named values)
+    else if (!PlayerKey_Parse((PlayerKey)which, Str(env, text), key)) error = std::format("That isn't a key: it needs {} hexadecimal digits (0-9, A-F).",
                                                                                            PlayerKey_Size((PlayerKey)which) * 2);
     else error = SaveKey(which, key);
     PlayerKey_Wipe(key.data(), key.size());
@@ -489,7 +571,7 @@ NATIVE(jstring, setKeyText)(JNIEnv* env, jclass, jint which, jstring text)
 NATIVE(jboolean, takesKeys)(JNIEnv*, jclass) { return PlayerKey_Supported(); }
 
 // Whether that key is saved
-NATIVE(jboolean, haveKey)(JNIEnv*, jclass, jint which) { return PlayerKey_Have((PlayerKey)which); }
+NATIVE(jboolean, haveKey)(JNIEnv*, jclass, jint which) { return KnownKey(which) && PlayerKey_Have((PlayerKey)which); }
 
 // ---- building a game's code on the phone, as the desktop hub does (cpu/game_build.h): the
 // build kit's scripts in the app's folder, its Python and clang/lld in the native library folder
@@ -692,12 +774,13 @@ NATIVE(jstring, gameArt)(JNIEnv* env, jclass, jstring releaseId, jstring dataDir
     return Android_NewString(env, out.c_str());
 }
 
-// A disc image in one of the player's game folders (a path the app can open: /proc/self/fd/<n>):
-// "<game ID>\t<title>\t<1 if the hub knows the game (a recipe), 0: experimental>\t<its picture,
-// as gameArt>", or "" when it isn't a GameCube or Wii disc image
-NATIVE(jstring, discInfo)(JNIEnv* env, jclass, jstring imagePath)
+// A game file in one of the player's game folders (a path the app can open: /proc/self/fd/<n>; name:
+// what Android calls it): "<game ID>\t<title>\t<1 if the hub knows the game (a recipe), 0:
+// experimental>\t<its picture, as gameArt>", or "" when it isn't a game we know
+NATIVE(jstring, discInfo)(JNIEnv* env, jclass, jstring imagePath, jstring name)
 {
     fs::path image = P(Str(env, imagePath));
+    GameFile_Named named(image, Android_Utf8(env, name));
     std::string id = Install_GameId(image);
     if (id.empty()) return Android_NewString(env, "");
     const GameRelease* r = Release_Find(id);
@@ -711,6 +794,19 @@ NATIVE(jstring, discInfo)(JNIEnv* env, jclass, jstring imagePath)
         if (url.rfind("file:", 0) == 0) art = "rgba:" + url.substr(5);
     }
     return Android_NewString(env, std::format("{}\t{}\t{}\t{}", id, title, r ? 1 : 0, art).c_str());
+}
+
+// What the list says about a game file that isn't installed, by its ID (discInfo; not kept with it: a
+// new version of the app can know the game): StatusColumns, then "\t<what we saw in our tests, or \"\">"
+// and "\t<1 if it can't be installed: an Xbox disc no recipe knows>"
+NATIVE(jstring, fileStatus)(JNIEnv* env, jclass, jstring gameId)
+{
+    const std::string id = Str(env, gameId);
+    const GameRelease* r = Release_Find(id);
+    const GameInfo* game = r ? r->gameInfo : nullptr;
+    const GameStatus s = GameStatus_NotInstalled(game, id);
+    return Android_NewString(env, std::format("{}\t{}\t{}", StatusColumns(game, id, s), s.tested ? TestedGames_Text(*s.tested) : std::string(),
+                                              s.unplayable ? 1 : 0).c_str());
 }
 
 // Which on-screen controls fit the game, for player 1 as its settings make them: "gc" (a

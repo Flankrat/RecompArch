@@ -10,11 +10,18 @@
 #include "family/family_core.h"
 #include "family/family_settings.h"
 #include "family/gc_wii_family.h"
+#ifndef __ANDROID__
+#include "gameboy/gb_family.h"
+#include "retro_mesen/nes_family.h"
+#include "retro_sega/md_family.h"
+#include "ps1/ps1_family.h"
+#endif
 #include "audio/audio_out.h"
 #include "config.h"
 #include "game_folder.h"
 #include "log.h"
 #include "notices.h"
+#include "input/hotkeys.h"
 #include "save_backup.h"
 #include "input/mapping.h"
 #include "input/test_pad.h"
@@ -54,6 +61,7 @@
 #define NOMINMAX
 #endif
 #include <windows.h>
+#include "platform/quiet_load.h"
 #else
 #include <dlfcn.h>
 #endif
@@ -554,7 +562,15 @@ void FamilyHost_MotionPointer(uint32_t port, bool valid, bool touch, bool down, 
 
 const RaFamily* const* FamilyHost_List(size_t& count)
 {
-    static const RaFamily* const list[] = { GcWii_Family(RA_FAMILY_ABI) };
+    static const RaFamily* const list[] = {
+        GcWii_Family(RA_FAMILY_ABI),
+#ifndef __ANDROID__   // (the app can't play these yet: install/rom_games.cpp)
+        Gb_Family(RA_FAMILY_ABI),
+        Nes_Family(RA_FAMILY_ABI),
+        Md_Family(RA_FAMILY_ABI),
+        Ps1_Family(RA_FAMILY_ABI),
+#endif
+    };
     count = sizeof(list) / sizeof(list[0]);
     return list;
 }
@@ -609,7 +625,8 @@ const RaFamily* FamilyHost_LoadLibrary(const fs::path& file, const fs::path& cor
     // their full path later (its driver modules), and those find their own dependencies only
     // through it. (This process plays only this game, so nothing else is affected.)
     SetDllDirectoryW(fs::absolute(coreDir, ec).wstring().c_str());
-    HMODULE m = LoadLibraryExW(fs::absolute(file, ec).wstring().c_str(), nullptr, LOAD_WITH_ALTERED_SEARCH_PATH);
+    // (no "Bad Image" box for a damaged file: quiet_load.h)
+    HMODULE m = Platform_LoadLibraryQuiet(fs::absolute(file, ec).wstring().c_str(), LOAD_WITH_ALTERED_SEARCH_PATH);
     if (!m)
     {
         error = file.string() + " could not be loaded (Windows error " + std::to_string(GetLastError()) + ")";

@@ -3,8 +3,9 @@
 //
 //   1. arithmetic, floats and bit strings against plain, slow versions of them
 //   2. exceptions, interrupts and the address trap, step by step
-//   3. recompiled code against the interpreter on made-up programs: same registers, same memory, the
-//      same bus accesses at the same moments
+//   3. what each instruction leaves behind, against a table worked out by hand (results.h)
+//   4. recompiled code against the interpreter on made-up programs: same registers, same memory, the
+//      same bus accesses at the same moments, also when a program writes over itself
 #include <cmath>
 #include <cstdint>
 #include <cstdio>
@@ -14,7 +15,10 @@
 #include <string>
 #include <vector>
 
+#include "results.h"
 #include "test_bus.h"
+static uint32_t g_cache = 0; // what was last written to CHCW
+#define V810_CACHE(c, v) (g_cache = (v))
 #include "v810/v810_blocks.h"
 #include "v810_interp.inc" // made by tools/v810/gen_interp.py
 
@@ -362,9 +366,184 @@ static void TestExceptions()
     Check(v810_stsr(&c, 5) == 0xFF3FF && v810_stsr(&c, 0) == 0xFFFFFFFE && v810_stsr(&c, 4) == (0xFF90 | (c.ecr & 0xFFFF0000)) &&
               v810_stsr(&c, 6) == 0x5346 && v810_stsr(&c, 7) == 0xE0 && v810_stsr(&c, 24) == 2 && v810_stsr(&c, 10) == 0,
           "system registers");
+    Check(g_cache == 0xFFFFFFFF, "the console is told of CHCW");
+
+    // ID and a running exception keep interrupts out, whatever their level
+    for (uint32_t off : {V810_ID, V810_EP, V810_NP})
+    {
+        v810_reset(&c), v810_set_psw(&c, off), c.pc = 0x07000040, c.irq = 16;
+        Check(!v810_interrupt(&c) && c.pc == 0x07000040, "interrupts are off");
+    }
+    c.irq = 0;
+
+    // the second level: RETI goes back by FEPC, and the first level is as it was
+    v810_reset(&c), v810_set_psw(&c, V810_NP | V810_EP | 3), c.pc = 0xFFFFFFB0;
+    c.eipc = 0x07000100, c.eipsw = 1, c.fepc = 0x07000200, c.fepsw = V810_EP | 2, c.cycles = 0;
+    v810_step(&c);
+    Check(c.pc == 0x07000200 && v810_get_psw(&c) == (V810_EP | 2) && c.eipc == 0x07000100 && c.eipsw == 1 && c.cycles == 10, "reti, second level");
+    v810_set_psw(&c, V810_EP | 5), c.pc = 0xFFFFFFB0;
+    v810_step(&c);
+    Check(c.pc == 0x07000100 && v810_get_psw(&c) == 1, "reti, first level");
+
+    // a third exception writes down its cause, the status and the place
+    put(0x07000050, 0x09 << 10 | 1 << 5); // DIV r0, r1
+    v810_reset(&c), v810_set_psw(&c, V810_NP | V810_EP | 9), c.pc = 0x07000050, c.r[1] = 77;
+    v810_step(&c);
+    uint32_t third[3];
+    memcpy(third, &mem[0], 12);
+    Check(c.fatal && third[0] == 0xFFFFFF80 && third[1] == (V810_NP | V810_EP | 9) && third[2] == 0x07000050, "third exception: what it notes");
 }
 
-// ---- 3. recompiled code against the interpreter ----
+// ---- 3. what each instruction leaves behind ----
+
+static void TestResults()
+{
+    auto bus = std::make_unique<TestBus>();
+    std::vector<uint8_t> mem(kMemory);
+    bus->mem = mem.data();
+    V810 c = {}, was;
+    static const uint8_t bytes[8] = {0x81, 0x82, 0x83, 0x84, 5, 6, 7, 8};
+    auto word = [&](uint32_t at) {
+        uint32_t v;
+        memcpy(&v, &mem[at], 4);
+        return v;
+    };
+    auto start = [&](uint16_t first, uint16_t second) {
+        c = {};
+        c.user = bus.get(), c.limit = 1000000, c.pc = kAt;
+        for (uint32_t k = 1; k < 32; k++)
+            c.r[k] = k * 0x01010101;
+        memcpy(&mem[kAt & 0xFFFFFF], &first, 2), memcpy(&mem[(kAt & 0xFFFFFF) + 2], &second, 2);
+        memcpy(&mem[0x1000], bytes, 8);
+    };
+
+    for (const Result& t : results)
+    {
+        start(t.first, t.second);
+        c.r[6] = t.r6, c.r[7] = t.r7, c.r[30] = t.r30, v810_set_psw(&c, t.psw);
+        was = c;
+        v810_step(&c);
+        was.r[7] = t.want7, was.r[30] = t.want30;
+        if (memcmp(c.r, was.r, sizeof c.r) || v810_get_psw(&c) != t.want_psw || word(0x1000) != t.want_memory || word(0x1004) != 0x08070605 ||
+            c.pc != t.want_pc || c.cycles != t.want_clocks)
+        {
+            char s[300];
+            snprintf(s, sizeof s, "%s: r7 %08X r30 %08X psw %05X memory %08X pc %08X clocks %u, want %08X %08X %05X %08X %08X %u", t.text, c.r[7],
+                     c.r[30], v810_get_psw(&c), word(0x1000), c.pc, (unsigned)c.cycles, t.want7, t.want30, t.want_psw, t.want_memory, t.want_pc,
+                     t.want_clocks);
+            Fail(s);
+        }
+        Check(c.halted == (t.first == RR(0x1A, 0, 0)), "only HALT halts");
+    }
+
+    // JAL is the one that sets r31
+    start(RR(0x2B, 0, 0), 0x0010), was = c;
+    v810_step(&c);
+    was.r[31] = kAt + 4;
+    Check(c.pc == kAt + 0x10 && !memcmp(c.r, was.r, sizeof c.r) && c.cycles == 5 && !v810_get_psw(&c), "JAL");
+
+    // every branch with every state of the flags, forwards and as far back as it goes
+    for (uint32_t cond = 0; cond < 16; cond++)
+        for (uint32_t flags = 0; flags < 16; flags++)
+            for (int far : {0x7E, -256})
+            {
+                start((uint16_t)(0x8000 | cond << 9 | (far & 0x1FE)), 0), v810_set_psw(&c, flags), was = c;
+                v810_step(&c);
+                const bool go = kConditions[cond] >> flags & 1;
+                if (c.pc != (go ? kAt + (uint32_t)far : kAt + 2) || c.cycles != (go ? 3u : 1u) || v810_get_psw(&c) != flags || memcmp(c.r, was.r, sizeof c.r))
+                    Fail("branch " + std::to_string(cond) + " with flags " + std::to_string(flags));
+            }
+
+    // system registers by number, both ways
+    for (uint32_t n : {0u, 1u, 2u, 3u, 25u})
+    {
+        start(RR(0x1C, 7, (int)n), RR(0x1D, 8, (int)n));
+        c.r[7] = 0x00012340 + n * 0x1000; // bits every one of them keeps
+        v810_step(&c), v810_step(&c);
+        const uint32_t held = n == 0 ? c.eipc : n == 1 ? c.eipsw : n == 2 ? c.fepc : n == 3 ? c.fepsw : c.adtre;
+        Check(c.r[8] == c.r[7] && held == c.r[7] && c.cycles == 2, "LDSR and STSR");
+    }
+
+    // Time as Beetle VB counts it: the instruction cache, a jump into a word's second half, a load behind a load, a store
+    // behind a store. `run` puts the halfwords at kAt and steps `steps` instructions; the answer is the clocks used.
+    auto run = [&](std::initializer_list<uint16_t> halves, int steps, uint32_t chcw) {
+        start(0, 0);
+        uint32_t at = kAt & 0xFFFFFF;
+        for (uint16_t h : halves)
+            memcpy(&mem[at], &h, 2), at += 2;
+        c.r[6] = 0x1000, c.chcw = chcw;
+        for (int i = 0; i < steps; i++)
+            v810_step(&c);
+        return (unsigned)c.cycles;
+    };
+    const uint16_t kMov = RR(0x00), kLdb = RR(0x30), kLdw = RR(0x33), kStb = RR(0x34, 7, 6), kStw = RR(0x37, 7, 6);
+    Check(run({kMov}, 1, 0) == 1, "time: cache off, two bytes cost nothing to fetch");
+    Check(run({RR(0x2F), 0}, 1, 0) == 3, "time: cache off, the second half of a four-byte instruction costs 2");
+    Check(run({kMov}, 1, 2) == 4, "time: cache on, a word that has to come in costs 3");
+    {
+        // MOV, MOV at kAt (one word, cache line 0x20), then at kAt + 6 an LDSR to CHCW
+        Check(run({kMov, kMov, kMov, RR(0x1C, 7, 24)}, 2, 2) == 5, "time: cache on, the rest of a word that came in is free");
+        c.pc = kAt, c.cycles = 0, v810_step(&c);
+        Check(c.cycles == 1, "time: cache on, the same word again is free");
+        c.pc = kAt + 6, c.r[7] = 0x20u << 20 | 1u << 8 | 3u; // clear 1 line from line 0x20, cache stays on
+        v810_step(&c);
+        c.pc = kAt, c.cycles = 0, v810_step(&c);
+        Check(c.cycles == 4, "time: a cleared line has to come in again");
+    }
+    run({0, RR(0x2F), 0}, 0, 2), c.pc = kAt + 2, v810_step(&c); // MOVHI at kAt + 2: its halves lie in two words
+    Check(c.cycles == 7, "time: cache on, an instruction over two words: both come in");
+    Check(run({(uint16_t)(0x8000 | 5 << 9 | 0x7E)}, 1, 2) == 7, "time: cache on, a jump to a word's second half costs one more");
+    Check(run({(uint16_t)(0x8000 | 5 << 9 | 0x7C)}, 1, 2) == 6, "time: cache on, a jump to a word's first half doesn't");
+    Check(run({(uint16_t)(0x8000 | 5 << 9 | 0x7E)}, 1, 0) == 3, "time: cache off, a jump costs the same anywhere");
+    Check(run({kLdb, 0, kLdb, 0}, 2, 0) == 9, "time: LD.B behind LD.B: 5, then 4");
+    Check(run({kLdw, 0, kLdw, 0}, 2, 0) == 13, "time: LD.W behind LD.W: 7, then 6");
+    Check(run({kStb, 0, kStb, 0}, 2, 0) == 7, "time: ST.B behind ST.B: 3, then 4");
+    Check(run({kStw, 0, kStw, 0}, 2, 0) == 9, "time: ST.W behind ST.W: 3, then 6");
+    Check(run({RR(0x08), kLdb, 0}, 2, 0) == 16, "time: LD.B behind MUL: 13, then 3");
+    Check(run({RR(0x1C, 7, 5), kLdb, 0}, 2, 0) == 6, "time: LD.B behind LDSR: 1, then 5");
+    // a load starts early only behind multiplication, division and the float group (Beetle's lastop -1)
+    Check(run({RR(0x09), kLdb, 0}, 2, 0) == 41, "time: early load: LD.B behind DIV: 38, then 3");
+    Check(run({RR(0x3E), Fl(8), kLdb, 0}, 2, 0) == 7, "time: early load: LD.B behind XB (float group): 4, then 3");
+    Check(run({RR(0x3E), Fl(12), kLdb, 0}, 2, 0) == 14, "time: early load: LD.B behind MPYHW (float group): 11, then 3");
+    Check(run({RR(0x3A), 0, kLdb, 0}, 2, 0) == 33, "time: early load: not behind CAXI (26 clocks, but not long): 28, then 5");
+    Check(run({RR(0x38), 0, kLdb, 0}, 2, 0) == 10, "time: early load: not behind IN.B, nor as behind a load: 5, then 5");
+    // OUT behind OUT, IN.W
+    Check(run({RR(0x3C, 7, 6), 0, RR(0x3C, 7, 6), 0}, 2, 0) == 7, "time: OUT.B behind OUT.B: 3, then 4");
+    Check(run({RR(0x3F, 7, 6), 0, RR(0x3F, 7, 6), 0}, 2, 0) == 9, "time: OUT.W behind OUT.W: 3, then 6");
+    Check(run({RR(0x3B), 0}, 1, 0) == 7, "time: IN.W: 5 and the fetch");
+    {
+        // the cache's address tag: kAt and kAt + 1 KB use the same line; one must not count as the other
+        run({kMov}, 1, 2);
+        memcpy(&mem[(kAt & 0xFFFFFF) + 0x400], &kMov, 2);
+        c.pc = kAt + 0x400, c.cycles = 0, v810_step(&c);
+        Check(c.cycles == 4, "time: cache tag: 1 KB further on, the same line holds another address: it comes in");
+        c.pc = kAt, c.cycles = 0, v810_step(&c);
+        Check(c.cycles == 4, "time: cache tag: and the first address has to come in again");
+        memcpy(&mem[(kAt & 0xFFFFFF) + 8], &kMov, 2);
+        c.pc = kAt + 8, c.cycles = 0, v810_step(&c); // the next line: kAt's stays
+        c.pc = kAt, c.cycles = 0, v810_step(&c);
+        Check(c.cycles == 1, "time: cache tag: the next line doesn't push kAt's out");
+    }
+
+    for (const BitResult& t : bit_results)
+    {
+        start(RR(0x1F, 0, t.sub), 0);
+        memcpy(&mem[0x1000], &kSource, 4), memcpy(&mem[0x1100], &kDestination, 4);
+        c.r[30] = 0x1000, c.r[29] = 0x1100, c.r[28] = 32, c.r[27] = c.r[26] = 0;
+        v810_step(&c);
+        Check(word(0x1100) == t.want && word(0x1000) == kSource && c.r[28] == 0 && c.r[30] == 0x1004 && c.r[29] == 0x1104 && c.pc == kAt + 2, t.text);
+    }
+    for (const SearchResult& t : search_results)
+    {
+        start(RR(0x1F, 0, t.sub), 0);
+        memcpy(&mem[0x1000], &t.word, 4);
+        c.r[30] = 0x1000, c.r[29] = 0, c.r[28] = 32, c.r[27] = t.from, c.r[26] = 0;
+        v810_step(&c);
+        Check(c.r[29] == 4 && c.r[28] == 28 && !c.z && c.r[30] == 0x1000 && c.r[27] == (t.from ? 28u : 3u) && c.pc == kAt + 2, t.text);
+    }
+}
+
+// ---- 4. recompiled code against the interpreter ----
 
 static uint32_t Crc32(const uint8_t* p, size_t n)
 {
@@ -382,6 +561,7 @@ struct Side
 {
     V810 cpu;
     TestBus bus;
+    bool changed; // the program in memory isn't what it was any more
 };
 static uint64_t g_native = 0, g_steps = 0;
 
@@ -393,10 +573,17 @@ static void RunTurn(Side& s, const TestProgram* p)
     while (c->cycles < c->limit)
     {
         const V810Block* b = nullptr;
+        if (c->code_changed)
+        {
+            c->code_changed = 0;
+            s.changed = true;
+        }
         if (!v810_irq_ready(c) && !(c->psw & V810_AE) && !c->halted && !c->fatal)
             for (uint32_t k = 0; k < p->block_count && !b; k++)
                 if (p->blocks[k].addr == c->pc)
                     b = &p->blocks[k];
+        if (b && s.changed && Crc32(s.bus.mem + (b->first & 0xFFFFFF), b->size) != b->crc)
+            b = nullptr;
         if (b)
             b->run(c), g_native++;
         else
@@ -412,6 +599,54 @@ static void PutPrograms(uint8_t* mem)
     for (uint32_t at = 0xFFFE00; at < 0xFFFFC0; at += 16)
         if (at < 0xFFFF00 || at >= 0xFFFFA0)
             mem[at] = 0x00, mem[at + 1] = 0x64; // RETI
+}
+
+// Compiled code asks before every instruction: one clock of time means one instruction, and with the address trap on it
+// leaves the work to the interpreter, which knows where to stop.
+static void TestCompiledStops()
+{
+    auto a = std::make_unique<Side>(), b = std::make_unique<Side>();
+    std::vector<uint8_t> ma(kMemory), mb;
+    PutPrograms(ma.data());
+    mb = ma;
+    a->bus.mem = ma.data(), b->bus.mem = mb.data();
+    for (const TestProgram& p : programs)
+        for (uint32_t k = 0; k < p.block_count; k++)
+        {
+            V810 c = {};
+            for (uint32_t r = 1; r < 32; r++)
+                c.r[r] = 0x05001000 + 0x100 * r; // plain addresses, away from the programs
+            c.pc = p.blocks[k].addr, c.limit = 1;
+            a->cpu = b->cpu = c;
+            a->cpu.user = &a->bus, b->cpu.user = &b->bus;
+            v810_step(&a->cpu);
+            p.blocks[k].run(&b->cpu);
+            Check(b->cpu.pc == a->cpu.pc && b->cpu.cycles == a->cpu.cycles && !memcmp(b->cpu.r, a->cpu.r, sizeof c.r), "compiled code: one instruction");
+            b->cpu = c, b->cpu.user = &b->bus, b->cpu.limit = 1000000, b->cpu.psw |= V810_AE;
+            p.blocks[k].run(&b->cpu);
+            Check(b->cpu.pc == c.pc && !b->cpu.cycles, "compiled code: the address trap is on");
+            a->bus.count = b->bus.count = 0;
+            PutPrograms(ma.data()), PutPrograms(mb.data());
+        }
+}
+
+// A program that changes an instruction a little further on, in the same function (make_tests.py's last one).
+static void TestOwnChange()
+{
+    const TestProgram& p = programs[sizeof(programs) / sizeof(programs[0]) - 1];
+    for (const TestProgram* code : {(const TestProgram*)nullptr, &p})
+    {
+        auto s = std::make_unique<Side>();
+        std::vector<uint8_t> mem(kMemory);
+        PutPrograms(mem.data());
+        s->cpu = {};
+        s->cpu.user = &s->bus, s->bus.mem = mem.data(), s->bus.count = 0, s->changed = false;
+        s->bus.code_first = p.base & 0xFFFFFF, s->bus.code_end = s->bus.code_first + 2 * p.half_count;
+        s->cpu.pc = s->cpu.r[1] = p.base, s->cpu.r[2] = 0x40A9; // mov 9, r5
+        s->cpu.limit = 20;
+        RunTurn(*s, code);
+        Check(s->cpu.r[5] == 9, code ? "a changed instruction, compiled" : "a changed instruction, interpreted");
+    }
 }
 
 static void TestRecompiled()
@@ -445,9 +680,18 @@ static void TestRecompiled()
                 c.adtre = p.starts[Rnd() % p.start_count];
                 a->cpu = b->cpu = c;
                 a->cpu.user = &a->bus, b->cpu.user = &b->bus;
+                for (Side* side : {a.get(), b.get()})
+                {
+                    side->changed = false;
+                    side->bus.code_first = p.base & 0xFFFFFF;
+                    side->bus.code_end = side->bus.code_first + 2 * p.half_count;
+                }
+                if (round % 8 == 7) // now and then it writes over itself
+                    for (int i = 1; i < 26; i++)
+                        a->cpu.r[i] = b->cpu.r[i] = p.base + Rnd() % (2 * p.half_count);
                 bool wrote_code = false, differs = false;
                 // short turns of random length, sometimes with an interrupt at the start of one
-                for (int turn = 0; turn < 24 && !wrote_code && !differs; turn++)
+                for (int turn = 0; turn < 24 && !differs; turn++)
                 {
                     // a jump or an exception may have led out of the program; nothing to compare there
                     if (a->cpu.pc - p.base >= 2 * p.half_count && a->cpu.pc < 0xFFFFFE00)
@@ -467,17 +711,11 @@ static void TestRecompiled()
                     {
                         const BusAccess &x = a->bus.log[i], &y = b->bus.log[i];
                         same = same && x.at == y.at && x.addr == y.addr && x.data == y.data && x.write == y.write && x.bytes == y.bytes;
-                        // it wrote into its own program: compiled code is no longer valid then
-                        const uint32_t at = (x.addr & 0xFFFFFF) - (p.base & 0xFFFFFF) + 4;
-                        wrote_code |= x.write && at < 2 * p.half_count + 8;
                     }
-                    if (wrote_code)
-                    {
-                        own_code++;
-                        break;
-                    }
+                    wrote_code |= a->cpu.code_changed || b->changed;
                     V810 x = a->cpu, y = b->cpu;
                     x.user = y.user = nullptr;
+                    x.code_changed = y.code_changed = 0;
                     if (!same || memcmp(&x, &y, sizeof x))
                     {
                         char t[200];
@@ -488,6 +726,7 @@ static void TestRecompiled()
                         differs = true;
                     }
                 }
+                own_code += wrote_code;
                 if (wrote_code || differs) // both sides from the same picture again
                 {
                     PutPrograms(ma.data());
@@ -503,20 +742,28 @@ static void TestRecompiled()
         PutPrograms(mb.data());
     }
     printf("recompiled against interpreted: %llu turns, %llu bus accesses, %llu entries into recompiled code, %llu single steps "
-           "beside it, %llu programs stopped because they wrote over themselves\n",
+           "beside it, %llu runs changed their own program\n",
            (unsigned long long)turns, (unsigned long long)accesses, (unsigned long long)g_native, (unsigned long long)g_steps,
            (unsigned long long)own_code);
-    if (g_native < 1000)
-        Fail("recompiled code hardly ran");
+    if (g_native < 1000 || own_code < 100)
+        Fail("recompiled code, or code that changes itself, hardly ran");
 }
 
-int main()
+int RunVbTests(bool print); // tools/vb_test: the Virtual Boy around the processor
+
+int main(int argc, char** argv)
 {
+    if (argc > 1 && !strcmp(argv[1], "--vb-print"))
+        return RunVbTests(true) ? 1 : 0;
     TestWholeNumbers();
     TestFloats();
     TestBitStrings();
     TestExceptions();
+    TestResults();
+    TestCompiledStops();
+    TestOwnChange();
     TestRecompiled();
-    printf(g_failed ? "%d FAILED\n" : "all V810 tests passed\n", g_failed);
+    g_failed += RunVbTests(false);
+    printf(g_failed ? "%d FAILED\n" : "all V810 and Virtual Boy tests passed\n", g_failed);
     return g_failed ? 1 : 0;
 }

@@ -1,0 +1,20 @@
+somebody joins it 80010002
+still its 80010002
+nor left alone 8001000A
+the first to join gets 77
+now it is gone 80010005
+condition gone 00000000
+mutex still wanted 8001000A
+woken 00000000
+its mutex 00000000
+mutex gone 00000000
+light one gone 00000000
+in vain 8001000B
+nobody wrote there 5
+set up for both 2
+equals that yield abababab
+equals that work aaabbb
+a better one comes wwBw
+too late 8001000B
+in time 00000000
+slept 4295
