@@ -47,7 +47,7 @@ struct TestDisc final : saturn::DiscImage
     }
     bool read_raw(uint32_t s, uint8_t out[2352]) override
     {
-        if (!raw || (broken && s >= 20 && s < 30)) return false;
+        if (!raw || (broken && s >= 20 && s < 30)) { std::memset(out, 0xEE, 500); return false; } // (what a cut-off file may leave)
         std::memset(out, 0, 2352);
         if (Data(s)) { std::memset(out + 1, 0xFF, 10); out[15] = 1; return read_data(s, out + 16); }
         for (int i = 0; i < 588; i++) // a loud square wave on the left, 441 Hz
@@ -59,7 +59,7 @@ struct TestDisc final : saturn::DiscImage
     }
     bool read_data(uint32_t s, uint8_t out[2048]) override
     {
-        if (!Data(s) || (broken && s >= 20 && s < 30)) return false;
+        if (!Data(s) || (broken && s >= 20 && s < 30)) { std::memset(out, 0xEE, 500); return false; }
         for (uint32_t i = 0; i < 2048; i++) out[i] = DataByte(number, s, i);
         return true;
     }
