@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-// recomparch_snes_test: the SNES's cartridges (runtime/snes/snes_cartridge.c).
+// recomparch_snes_test: the SNES's cartridges (runtime/snes/snes_cartridge.c), and how runtime/snes/snes_smooth.c
+// passes the sound chip's position on (the smoothing itself: smooth4_test.c).
 //   1. known places of each wiring, written down by hand
 //   2. made-up cartridges: C and Python (tools/snes/cartridge.py, which the recompiler uses) say the same
 //   3. damaged and random files: nothing is read outside of them (run it with an address sanitizer)
@@ -65,8 +66,21 @@ static void TestKnownPlaces()
         const SnesPlace kind = snes_cartridge_place(&c, k.address, &offset);
         Check(kind == k.kind && offset == k.offset, "a known place", n++);
     }
-    const int16_t s[4] = {9, -1000, 3096, 9};
-    Check(snes_smooth(0, s) == -1000 && snes_smooth(2048, s) == 1048 && snes_smooth(4095, s) == 3095, "the stand-in for the sound chip's smoothing", 0);
+}
+
+static void TestSmooth()
+{
+    static SnesSmooth w;
+    snes_smooth_prepare(&w);
+    const int16_t s[4] = {-3000, 12000, -8000, 20000}, back[4] = {20000, -8000, 12000, -3000};
+    int32_t seen = 0;
+    for (uint32_t p = 0; p < 4096; p++)
+    {
+        const int32_t v = snes_smooth(&w, p, s);
+        Check(v == smooth4_apply(&w, s, (uint8_t)(p / 16)) && v == snes_smooth(&w, 4095 - p, back), "smoothing: the position", (int)p);
+        seen += p && v != snes_smooth(&w, p - 1, s);
+    }
+    Check(seen > 200, "smoothing: it moves with the position", seen);
 }
 
 static void TestRecipes()
@@ -124,6 +138,7 @@ static void TestDamaged()
 int main()
 {
     TestKnownPlaces();
+    TestSmooth();
     TestRecipes();
     TestDamaged();
     printf(g_failed ? "%d of %d checks FAILED\n" : "all SNES cartridge tests passed%.0d (%d checks)\n", g_failed, g_checks);

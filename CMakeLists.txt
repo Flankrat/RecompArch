@@ -764,7 +764,8 @@ if(WIN32 OR LINUX)
         add_custom_command(OUTPUT ${SNES_GEN}/snes_recipes.inc
             COMMAND ${Python3_EXECUTABLE} ${CMAKE_SOURCE_DIR}/tools/snes_test/make_tests.py ${SNES_GEN}/snes_recipes.inc
             DEPENDS ${CMAKE_SOURCE_DIR}/tools/snes_test/make_tests.py ${CMAKE_SOURCE_DIR}/tools/snes/cartridge.py VERBATIM)
-        add_executable(recomparch_snes_test tools/snes_test/main.cpp runtime/snes/snes_cartridge.c ${SNES_GEN}/snes_recipes.inc)
+        add_executable(recomparch_snes_test tools/snes_test/main.cpp runtime/snes/snes_cartridge.c runtime/snes/snes_smooth.c
+                       runtime/snes/smooth4.c ${SNES_GEN}/snes_recipes.inc)
         target_include_directories(recomparch_snes_test PRIVATE runtime ${SNES_GEN})
         if(MSVC_FRONTEND)
             target_compile_options(recomparch_snes_test PRIVATE /EHsc /utf-8)
@@ -775,6 +776,16 @@ if(WIN32 OR LINUX)
                                                      RUNTIME_OUTPUT_DIRECTORY_RELWITHDEBINFO ${RECOMP_OUT_DIR}
                                                      RUNTIME_OUTPUT_DIRECTORY_RELEASE ${RECOMP_OUT_DIR})
     endif()
+
+    # recomparch_smooth4_test: the SNES sound chip's smoothing (runtime/snes/smooth4.c), against its formula
+    add_executable(recomparch_smooth4_test tools/snes_test/smooth4_test.c runtime/snes/smooth4.c)
+    target_include_directories(recomparch_smooth4_test PRIVATE runtime/snes)
+    if(NOT MSVC_FRONTEND)
+        target_link_libraries(recomparch_smooth4_test PRIVATE m)
+    endif()
+    set_target_properties(recomparch_smooth4_test PROPERTIES RUNTIME_OUTPUT_DIRECTORY ${RECOMP_OUT_DIR}
+                                                 RUNTIME_OUTPUT_DIRECTORY_RELWITHDEBINFO ${RECOMP_OUT_DIR}
+                                                 RUNTIME_OUTPUT_DIRECTORY_RELEASE ${RECOMP_OUT_DIR})
 
     # recomparch_family_test: the console-family plumbing (runtime/family/family_core.cpp) driven
     # by a made-up family: table checks, picking, launch order, the hub's commands (tools/family_test)

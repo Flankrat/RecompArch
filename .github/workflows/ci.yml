@@ -282,6 +282,9 @@ jobs:
       - name: recomparch_snes_test
         run: out/recomparch_snes_test
 
+      - name: recomparch_smooth4_test
+        run: out/recomparch_smooth4_test
+
       - name: recomparch_family_test
         run: out/recomparch_family_test
 
