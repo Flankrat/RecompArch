@@ -11,10 +11,36 @@
 #include "ps1_machine.h"
 #include "ps1_system.h"
 
-extern const MipsPiece mips_piece_main;
+/* the pieces of compiled code: the program, and what PIECES names besides */
+#ifndef PIECES
+#define PIECES
+#endif
+#define PIECE(name) extern const MipsPiece mips_piece_##name;
+PIECE(main) PIECES
+#undef PIECE
+#define PIECE(name) &mips_piece_##name,
+static const MipsPiece* const pieces[] = { PIECE(main) PIECES };
 
 static int ended;
 static long long now, ended_at;
+
+/* what came out while the program had LISTEN at 1, 2, 3: how loud each side was at most, how often it went from below to
+ * above 0 in ten frames */
+static struct { int peak[2], waves[2], frames; } heard[4];
+static void listen(const Ps1Frame* f, uint32_t which)
+{
+    static int below[2];
+    uint32_t i;
+    if (which < 1 || which > 3) return;
+    heard[which].frames++;
+    for (i = 0; i < f->sound_frames * 2; i++)
+    {
+        const int v = f->sound[i], side = i & 1;
+        if (abs(v) > heard[which].peak[side]) heard[which].peak[side] = abs(v);
+        if (v < 0) below[side] = 1;
+        else if (v > 0 && below[side]) { below[side] = 0; heard[which].waves[side]++; }
+    }
+}
 
 static void text(char c) { fputc(c, stderr); }
 static int on_system(MipsState* s)
@@ -43,7 +69,13 @@ int main(int argc, char** argv)
     fclose(file);
     if (n < 2048 || !ps1_machine_open(false) || !ps1_join_init(on_system)) return 2;
     if (argc > 4 && !ps1_machine_disc(argv[4], argc < 6 ? "SCEA" : argv[5][0] == '-' ? NULL : argv[5])) { printf("the disc can't be opened\n"); return 2; }
-    if (argv[3][0] == 'c' && !ps1_join_add(&mips_piece_main)) return 2;
+    for (i = 0; argv[3][0] == 'c' && i < sizeof pieces / sizeof *pieces; i++) if (!ps1_join_add(pieces[i])) return 2;
+    {
+        /* the second card: sector 100 full of 5Ah */
+        static uint8_t card[PS1_CARD_SIZE];
+        memset(card + 100 * 128, 0x5A, 128);
+        ps1_machine_card_put(1, card);
+    }
     ram = ps1_machine_ram();
     s = ps1_join_state();
     ps1_system_start(s, text);
@@ -52,7 +84,8 @@ int main(int argc, char** argv)
         /* a console shows its logo while the disc comes up to speed */
         s->cop0[13] = 9 << 2;
         ps1_join_start(0x80000080u);
-        for (k = 0; k < 70; k++) ps1_machine_frame(&f);
+        for (k = 0; k < 600 && !ps1_machine_disc_ready(); k++) ps1_machine_frame(&f);
+        if (k == 0 || k == 600) { printf("the drive was ready after %u frames\n", k); return 2; }
         ended = 0;
         s->cop0[13] = 0;
     }
@@ -65,7 +98,9 @@ int main(int argc, char** argv)
     {
         ps1_machine_pad(0, (uint16_t)(k * 0x111));
         ps1_machine_pad(1, (uint16_t)(k * 0x1003));
+        const uint32_t listening = word(ram + 0x1EFF00); /* (from a frame's start) */
         ps1_machine_frame(&f);
+        listen(&f, listening);
         now += f.cycles;
     }
     n = word(ram + 0x1F0000);
@@ -74,8 +109,20 @@ int main(int argc, char** argv)
         for (x = 0; x < f.width; x++) picture = (picture ^ (f.pixels[(f.y + y) * f.pitch + f.x + x] & 0xFFFFFF)) * 16777619u;
     printf("\nended=%d at=%lld compiled=%llu interpreted=%llu size=%dx%d picture=%x\n", ended, ended_at, (unsigned long long)s->compiled,
            (unsigned long long)s->interpreted, (int)f.width, (int)f.height, picture);
+    for (i = 1; i < 4; i++)
+        if (heard[i].frames)
+            printf("sound%u=%d/%d/%d/%d\n", (unsigned)i, heard[i].peak[0], heard[i].waves[0] * 10 / heard[i].frames, heard[i].peak[1], heard[i].waves[1] * 10 / heard[i].frames);
     for (k = 0; k < 3; k++)
         for (i = 0; i < 256; i++) if (ps1_system_unknown(k, i)) printf("unknown=%c%02x\n", 'A' + (int)k, i);
+    for (i = 0; i < 2; i++)
+    {
+        /* what the program wrote to its cards goes beside the program, where the test looks at it */
+        const uint8_t* card = ps1_machine_card_changed(i);
+        char name[1024];
+        if (!card || snprintf(name, sizeof name, "%s.card%u", argv[1], (unsigned)i) >= (int)sizeof name || !(file = fopen(name, "wb"))) continue;
+        printf("card%u=%u\n", (unsigned)i, (unsigned)fwrite(card, 1, PS1_CARD_SIZE, file));
+        fclose(file);
+    }
     ps1_join_free();
     ps1_machine_close();
     return 0;

@@ -553,10 +553,46 @@ class RunTest(unittest.TestCase):
                     self.make(d, *order, "twice.o", "vu.o", "-o", "twice.exe")
                     r = self.start([os.path.join(d, "twice.exe")])
                     self.assertEqual(r.returncode, 0, f"{level}, {order}: {r.stdout}{r.stderr}")
-                nm = shutil.which("nm") or shutil.which("llvm-nm")
+                nm = self.find_nm()
                 if nm:  # nothing that another file could pick up by its name, but the library itself
                     names = self.start([nm, "--defined-only", "--extern-only", os.path.join(d, "avx2.o")]).stdout.split("\n")
-                    self.assertEqual([n.split()[-1] for n in names if n.strip() and "@feat" not in n and "avx2.o" not in n], ["built_avx2"])
+                    self.assertEqual(self.offered_names(names), ["built_avx2"], f"{level}: {names}")
+
+    def find_nm(self):
+        """llvm-nm beside the compiler first (it reads Windows' and Linux's object files alike), then llvm-nm or nm on PATH."""
+        compiler = shutil.which(self.cxx[0]) or self.cxx[0]
+        beside = [os.path.join(os.path.dirname(compiler), "llvm-nm" + end) for end in (".exe", "")]
+        return next((p for p in beside if os.path.isfile(p)), None) or shutil.which("llvm-nm") or shutil.which("nm")
+
+    def test_offered_names(self):
+        """The names of both kinds of object file come out alike, and only constants named after their bytes are left out."""
+        self.assertEqual(self.offered_names(["avx2.o:", "0000000000000000 R built_avx2", "0000000000000000 W _ZN2vu4StepEv", ""]),
+                         ["built_avx2", "_ZN2vu4StepEv"])
+        self.assertEqual(self.offered_names(["00000001 a @feat.00", "00000000 R ?built_avx2@@3ULibrary@vu@@B", "00000000 R __real@3f800000",
+                                             "00000000 R __xmm@000000ff000000ff000000ff000000ff", "00000000 R ??_C@_05ABCDEFGH@hello?$AA@",
+                                             "00000000 T ?Step@vu@@YAXXZ", "00000000 T ??0Machine@vu@@QEAA@XZ"]),
+                         ["built_avx2", "Step", "??0Machine@vu@@QEAA@XZ"])
+
+    @staticmethod
+    def offered_names(lines):
+        """The names an object file offers to other files (nm --defined-only --extern-only), as plain names.
+        Windows' compilers mangle a variable's name too (?built_avx2@@3ULibrary@vu@@B: the part before the first @ is the name).
+        They also give each constant they keep in memory a name made of its bytes (__real@3f800000 is the float 1.0, __xmm@, __ymm@,
+        ??_C@ for texts), offered to every file so that the linker keeps one copy. Two files with the same such name hold the same
+        bytes, so it doesn't matter which copy the linker keeps: these are left out. Everything else (also a function of an
+        AVX2 build that the plain build could pick up) stays in the list."""
+        out = []
+        for line in lines:
+            parts = line.split()
+            if not parts or line.rstrip().endswith(":") or "@feat" in line:  # file name heading; Windows' marker of safe exceptions
+                continue
+            name = parts[-1]
+            if name.startswith(("__real@", "__xmm@", "__ymm@", "__zmm@", "??_C@")):
+                continue
+            if name.startswith("?") and not name.startswith("??") and "@" in name[1:]:
+                name = name[1:name.index("@", 1)]   # ?name@scope@@... -> name
+            out.append(name)
+        return out
 
     def test_built_equals_stepped(self):
         cxx = self.cxx

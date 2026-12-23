@@ -12,6 +12,7 @@
 #include "family/gc_wii_family.h"
 #ifndef __ANDROID__
 #include "gameboy/gb_family.h"
+#include "ps1/ps1_family.h"
 #endif
 #include "audio/audio_out.h"
 #include "config.h"
@@ -57,6 +58,7 @@
 #define NOMINMAX
 #endif
 #include <windows.h>
+#include "platform/quiet_load.h"
 #else
 #include <dlfcn.h>
 #endif
@@ -561,6 +563,7 @@ const RaFamily* const* FamilyHost_List(size_t& count)
         GcWii_Family(RA_FAMILY_ABI),
 #ifndef __ANDROID__   // (the app can't play these yet: install/rom_games.cpp)
         Gb_Family(RA_FAMILY_ABI),
+        Ps1_Family(RA_FAMILY_ABI),
 #endif
     };
     count = sizeof(list) / sizeof(list[0]);
@@ -617,7 +620,8 @@ const RaFamily* FamilyHost_LoadLibrary(const fs::path& file, const fs::path& cor
     // their full path later (its driver modules), and those find their own dependencies only
     // through it. (This process plays only this game, so nothing else is affected.)
     SetDllDirectoryW(fs::absolute(coreDir, ec).wstring().c_str());
-    HMODULE m = LoadLibraryExW(fs::absolute(file, ec).wstring().c_str(), nullptr, LOAD_WITH_ALTERED_SEARCH_PATH);
+    // (no "Bad Image" box for a damaged file: quiet_load.h)
+    HMODULE m = Platform_LoadLibraryQuiet(fs::absolute(file, ec).wstring().c_str(), LOAD_WITH_ALTERED_SEARCH_PATH);
     if (!m)
     {
         error = file.string() + " could not be loaded (Windows error " + std::to_string(GetLastError()) + ")";

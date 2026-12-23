@@ -1549,7 +1549,7 @@ static int sh4_op(ShCpu* cpu, uint32_t op, uint32_t pc, uint32_t pcb, int in_slo
         if (SH_UNLIKELY(SH_SR & SH_SR_FD)) { SH_FPU_OFF(cpu, pc, in_slot); return 0; }
         const uint32_t N = (op >> 8) & 0xf;
         SH_COST(cpu, 1);
-        SH_R(N) = SH_FPSCR;
+        SH_R(N) = sh4_get_fpscr(cpu);
         break;
     }
     case 172:   // sts.l FPSCR,@-Rn
@@ -1557,7 +1557,7 @@ static int sh4_op(ShCpu* cpu, uint32_t op, uint32_t pc, uint32_t pcb, int in_slo
         if (SH_UNLIKELY(SH_SR & SH_SR_FD)) { SH_FPU_OFF(cpu, pc, in_slot); return 0; }
         const uint32_t N = (op >> 8) & 0xf;
         SH_COST(cpu, 1);
-        uint32_t a = SH_R(N) - 4; SH_STORE32(a, SH_FPSCR); SH_R(N) = a;
+        uint32_t a = SH_R(N) - 4; SH_STORE32(a, sh4_get_fpscr(cpu)); SH_R(N) = a;
         break;
     }
     case 173:   // lds Rn,FPSCR
@@ -1855,14 +1855,14 @@ static int sh4_op(ShCpu* cpu, uint32_t op, uint32_t pc, uint32_t pcb, int in_slo
     {
         if (SH_UNLIKELY(SH_SR & SH_SR_FD)) { SH_FPU_OFF(cpu, pc, in_slot); return 0; }
         SH_COST(cpu, 1);
-        sh4_set_fpscr(cpu, SH_FPSCR ^ SH_FPSCR_FR);
+        sh4_flip_fpscr(cpu, SH_FPSCR_FR);
         break;
     }
     case 209:   // fschg
     {
         if (SH_UNLIKELY(SH_SR & SH_SR_FD)) { SH_FPU_OFF(cpu, pc, in_slot); return 0; }
         SH_COST(cpu, 1);
-        sh4_set_fpscr(cpu, SH_FPSCR ^ SH_FPSCR_SZ);
+        sh4_flip_fpscr(cpu, SH_FPSCR_SZ);
         break;
     }
     default:
