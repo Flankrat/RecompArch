@@ -29,7 +29,8 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 from gsu import emit_blocks as gsu  # noqa: E402
 from snes import recompile  # noqa: E402
 
-GSU_PROGRAMS = 8    # gsu0 .. gsu7: superfx() with gsu_random(seed) as the chip's program, and its recompiled Super FX code
+GSU_PROGRAMS = 40    # gsu0 .. gsu39: superfx() with gsu_random(seed) as the chip's program, and its recompiled Super FX code
+GSU_PIECES = 40      # pieces (instructions with their prefixes, branches, loops) in each: longer programs grow the C fast
 
 
 class Program:
@@ -225,8 +226,9 @@ def edge(kind):
 def gsu_random(seed):
     """A random Super FX program of the kinds tools/gsu/emit_blocks.py recompiles (stage B's first slice), at A000, ending in
     STOP: register arithmetic with every prefix (WITH/FROM/TO, ALT1-3, MOVE, MOVES, #n forms), IBT/IWT, shifts, forward
-    branches with an instruction behind them, short LOOPs. R12/R13 belong to the loops, R14/R15 are never written (a write
-    starts a ROM read or a jump, not in the slice). Our own; tests GsuLockstep in machine_test.cpp."""
+    branches with an instruction behind them (half of them with a prefix pending, which that instruction runs with), short
+    LOOPs, IWT values often at the edges (FFFF 8000 7FFF 0000 00FF). R12/R13 belong to the loops, R14/R15 are never written
+    (a write starts a ROM read or a jump, not in the slice). Our own; tests GsuLockstep in machine_test.cpp."""
     rng = random.Random(seed)
     alu = [0x50, 0x60, 0x70, 0xC0]                          # ADD SUB AND OR (+ register or #n in the low nibble)
     simple = [0x03, 0x04, 0x4D, 0x4F, 0x70, 0x95, 0x96, 0x97, 0x9E, 0xC0]
@@ -255,8 +257,9 @@ def gsu_random(seed):
             return [rng.choice((0xD0, 0xE0)) | reg()]       # INC / DEC
         if k == 5:
             return [0xA0 | reg(), rng.randrange(256)]       # IBT
-        if k == 6:
-            return [0xF0 | reg(), rng.randrange(256), rng.randrange(256)]   # IWT
+        if k == 6:                                          # IWT, often with edge values (DIV2 of -1, overflow)
+            w = rng.choice((0xFFFF, 0x8000, 0x7FFF, 0x0000, 0x00FF, rng.randrange(65536), rng.randrange(65536), rng.randrange(65536)))
+            return [0xF0 | reg(), w & 255, w >> 8]
         if k == 7:                                          # MOVE Rb,Ra (WITH a, TO b) / MOVES Ra,Rb (WITH a, FROM b)
             return [0x20 | reg(16), 0x10 | reg()] if rng.random() < 0.5 else [0x20 | reg(), 0xB0 | reg(16)]
         op = rng.choice(simple)
@@ -274,14 +277,16 @@ def gsu_random(seed):
     code = []
     for n in range(12):
         code += [0xF0 | n, rng.randrange(256), rng.randrange(256)]          # IWT Rn: something to work on
-    for _ in range(40):
+    for _ in range(GSU_PIECES):
         k = rng.randrange(8)
         if k < 6:
             code += chunk()
         elif k == 6:                                        # a forward branch over a few chunks
             over = sum((chunk() for _ in range(rng.randrange(1, 4))), [])
             behind = slot()
-            code += [rng.randrange(5, 16), 1 + len(over)] + behind + over
+            # half the time a prefix is pending before the branch: the instruction behind it runs with it
+            pending = [rng.choice((0x20 | reg(), 0x3D, 0x3E, 0x3F, 0x10 | reg(), 0xB0 | reg(16)))] if rng.random() < 0.5 else []
+            code += pending + [rng.randrange(5, 16), 1 + len(over)] + behind + over
         else:                                               # LOOP: IWT R12,#n; IWT R13,#top; top: body; LOOP; slot
             body = sum((chunk() for _ in range(rng.randrange(1, 4))), [])
             top = 0xA000 + len(code) + 6

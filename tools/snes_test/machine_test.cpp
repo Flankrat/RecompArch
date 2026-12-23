@@ -232,10 +232,17 @@ extern "C" uint8_t gsu_peek(GsuRegs* g, uint16_t at)
     (void)g;
     return at >= 0x8000 ? g_gsu_rom[at - 0x8000] : 0;
 }
+// Where compiled code reads its program matters too (the real fetch fills the cache and waits for the ROM there), so the
+// test notes the last address read and checks it at each state (GsuRecord).
+static int32_t g_gsu_last = -1; // address of the last fetch (-1: none yet in this run)
+static uint8_t g_gsu_last_byte; // what it found
+static size_t g_gsu_misread;    // states whose byte read ahead came from the wrong place
+static std::string g_gsu_misread_text;
 extern "C" uint8_t gsu_fetch(GsuRegs* g, uint16_t at)
 {
     g->cycles += 6;
-    return gsu_peek(g, at);
+    g_gsu_last = at, g_gsu_last_byte = gsu_peek(g, at);
+    return g_gsu_last_byte;
 }
 static SnesGsuSeen Look(const GsuRegs* g, uint16_t r15, uint8_t buf)
 {
@@ -244,7 +251,30 @@ static SnesGsuSeen Look(const GsuRegs* g, uint16_t r15, uint8_t buf)
     v.r[15] = r15;
     return v;
 }
-static void GsuRecord(const GsuRegs* g, uint16_t r15, uint8_t buf) { g_gsu_trace->push_back(Look(g, r15, buf)); }
+// MesenCE's chip reads ahead at R15 and then moves R15 on, so after an instruction the byte it holds was read at R15 - 1.
+// The one other state: right after a branch (2 bytes, opcode 05-0F) or LOOP (3C) whose instruction behind it is still to
+// run, R15 is already the target and the byte was read behind the branch. Anything else read the wrong place.
+static void GsuRecord(const GsuRegs* g, uint16_t r15, uint8_t buf)
+{
+    if (g->running && g_gsu_last >= 0)
+    {
+        GsuRegs* m = const_cast<GsuRegs*>(g);
+        const uint16_t last = (uint16_t)g_gsu_last;
+        const uint8_t two = gsu_peek(m, (uint16_t)(last - 2)), one = gsu_peek(m, (uint16_t)(last - 1));
+        const bool ahead = last == (uint16_t)(r15 - 1), behind_branch = (two >= 0x05 && two <= 0x0F) || one == 0x3C;
+        if (buf != g_gsu_last_byte || !(ahead || behind_branch))
+        {
+            if (!g_gsu_misread++)
+            {
+                char t[160];
+                snprintf(t, sizeof t, "state %zu: R15 %04X holding %02X, but the last read was at %04X (%02X)", g_gsu_trace->size(), r15,
+                         buf, last, g_gsu_last_byte);
+                g_gsu_misread_text = t;
+            }
+        }
+    }
+    g_gsu_trace->push_back(Look(g, r15, buf));
+}
 static bool Same(const SnesGsuSeen& a, const SnesGsuSeen& b)
 {
     return a.cycles == b.cycles && !memcmp(a.r, b.r, sizeof a.r) && a.z == b.z && a.c == b.c && a.s == b.s && a.ov == b.ov &&
@@ -268,11 +298,12 @@ static std::string Show(const SnesGsuSeen& s)
     return t;
 }
 
-// make_machine.py's gsu0..gsu7: random programs of the slice's instructions (gsu_random). MesenCE's Gsu runs each in the
+// make_machine.py's gsu0..gsu39: random programs of the slice's instructions (gsu_random). MesenCE's Gsu runs each in the
 // whole machine; its state is noted every time the memory manager lets it catch up (one instruction at most each time: one
 // costs 6 ticks or more, the chip is asked every 2). The recompiled functions then run the same program from the same start,
 // noting their state after each instruction: both lists must be the same, registers, flags, prefixes, the byte read
-// ahead and the clock, to the end (STOP). Then they run again, stopped by the clock after every third state.
+// ahead and the clock, to the end (STOP), and each byte read ahead must have been read where the chip reads it (GsuRecord).
+// Then they run again, stopped by the clock after every third state.
 static void GsuLockstep()
 {
     size_t instructions = 0, stops = 0;
@@ -302,7 +333,7 @@ static void GsuLockstep()
             memcpy(g.r, mesen[0].r, sizeof g.r);
             g.z = mesen[0].z, g.c = mesen[0].c, g.s = mesen[0].s, g.ov = mesen[0].ov, g.buf = mesen[0].buf, g.running = 1;
             g.cycles = mesen[0].cycles, g.limit = limit;
-            g_gsu_trace = &trace;
+            g_gsu_trace = &trace, g_gsu_last = -1;
             trace.push_back(Look(&g, g.r[15], g.buf));
             CHECK(g.buf == 0x01, "gsu%zu: the chip didn't start with a NOP read ahead (%02X)", p, g.buf);
             g.buf = gsu_fetch(&g, g.r[15]), g.r[15]++;
@@ -320,6 +351,7 @@ static void GsuLockstep()
             }
             return Look(&g, g.r[15], g.buf);
         };
+        g_gsu_misread = 0;
         run(~0ull, ours);
         // Stopped by the clock between any two states: where a function leaves (GSU_CHECK, also between a taken branch and
         // the instruction behind it, or with a prefix pending), what it leaves must be MesenCE's state at that point
@@ -331,6 +363,8 @@ static void GsuLockstep()
                   Show(left).c_str(), Show(mesen[k]).c_str());
             stops++;
         }
+        CHECK(!g_gsu_misread, "gsu%zu: compiled code read ahead at the wrong address %zu times; first %s", p, g_gsu_misread,
+              g_gsu_misread_text.c_str());
         size_t k = 0;
         while (k < mesen.size() && k < ours.size() && Same(mesen[k], ours[k]))
             k++;

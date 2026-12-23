@@ -186,7 +186,10 @@ def function(read, entry, name):
             slot_at = at + 1 if loop else at + 2
             target = "g->r[13]" if loop else "0x%X" % (at + 2 + ((read(at + 1) ^ 0x80) - 0x80) & 0xFFFF)
             q = DEFAULT if loop else p
-            slot = body(read, slot_at, q, [target])
+            # IBT/IWT (LMS/SMS/LM/SM with ALT1/2) behind it take more than one byte: when taken, their operand bytes come
+            # from the target, so the interpreter runs them; any byte may stand here (data too)
+            multi = read(slot_at) >> 4 in (0xA, 0xF)
+            slot = None if multi else body(read, slot_at, q, [target])
             if slot is None or slot[2] != 1 or slot[1] != DEFAULT:   # the chip's own way here is the interpreter's
                 lines += leave("0x%X" % (at + 1), "0x%02X" % op)
                 break
