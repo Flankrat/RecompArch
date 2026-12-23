@@ -204,6 +204,20 @@ static void Texts()
     CHECK(narrow("z:\\media\\bob\\x \"/media/bob/x\" //media/bob/x /run//media/bob/x \\\\wsl$\\Debian\\home\\bob\\x") ==
           "z:\\media\\~~~\\x \"/media/~~~/x\" //media/~~~/x /run//media/~~~/x \\\\wsl$\\Debian\\home\\~~~\\x");
     CHECK(wide(u"\\\\?\\Z:\\MEDIA\\Bob\\x (/media/bob/x)") == u"\\\\?\\Z:\\MEDIA\\~~~\\x (/media/~~~/x)");
+    // and as an address: the colon of file:/// or smb:// is a scheme's, not a drive's (but d:\\media\\ stays, above)
+    for (const char* link : { "file:///home/", "FILE:///home/", "file:///media/", "file:///run/media/",
+                              "file://localhost/home/", "smb://srv/home/" })
+    {
+        const std::string in = std::string(link) + "bob/x", out = std::string(link) + "~~~/x";
+        CHECK(narrow(in) == out);
+        CHECK(wide(std::u16string(in.begin(), in.end())) == std::u16string(out.begin(), out.end()));
+    }
+    for (const char* same : { "d:\\\\media\\\\x.wmv", "game:\\\\home\\\\x" })
+    {
+        const std::string n8 = same;
+        CHECK(narrow(n8) == n8);
+        CHECK(wide(std::u16string(n8.begin(), n8.end())) == std::u16string(n8.begin(), n8.end()));
+    }
     // older Windows' folder name, still a link to Users
     CHECK(wide(u"C:\\Documents and Settings\\Bob Q\\x") == u"C:\\Documents and Settings\\~~~~~\\x");
     CHECK(narrow("\x01:\\documents and settings\\Bob\\x"s) == "\x01:\\documents and settings\\~~~\\x"s);
@@ -295,8 +309,14 @@ static void TextFiles()
                               // (a console game's own media and home folders, relative paths, doubled and JSON separators)
                               "d:\\media\\x.wmv D:\\Media\\x.wmv game:\\media\\bgm.xma GAME:\\MEDIA\\BGM.XMA",
                               "./media/x ..\\media\\x data//media/x data\\\\media\\\\x rerun/media/x data%5Cmedia%5Cx",
-                              "game:\\home\\x game:\\Home\\x hdd1:/home/x xz:\\media\\x" })
+                              "game:\\home\\x game:\\Home\\x hdd1:/home/x xz:\\media\\x",
+                              "d:\\\\media\\\\x.wmv game:\\\\home\\\\x game:%5Cmedia%5Cx" })
         is(max, same, same);
+    // file links: the colon of file:/// (also written file:%2F%2F%2F) or smb:// is a scheme's, not a drive's
+    is(max, "file:///home/zo/x FILE:///home/zo/x file:///media/zo/x file:///run/media/zo/x",
+       "file:///home/<user>/x FILE:///home/<user>/x file:///media/<user>/x file:///run/media/<user>/x");
+    is(max, "file://localhost/home/zo/x smb://srv/home/zo/x file:%2F%2F%2Fhome%2Fzo%2Fx",
+       "file://localhost/home/<user>/x smb://srv/home/<user>/x file:%2F%2F%2Fhome%2F<user>%2Fx");
     is(max, "z:\\media\\zo\\x \"/media/zo/x\" /run//media/zo/x \\\\wsl$\\Debian\\home\\zo\\x %5Crun%5Cmedia%5Czo",
        "z:\\media\\<user>\\x \"/media/<user>/x\" /run//media/<user>/x \\\\wsl$\\Debian\\home\\<user>\\x %5Crun%5Cmedia%5C<user>");
     PrivateNames nobody;   // (a Steam Deck, an Android phone)

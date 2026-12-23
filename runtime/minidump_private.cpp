@@ -187,8 +187,12 @@ template <class C> bool UnixParent(const std::vector<uint8_t>& d, size_t at, cha
     while (start >= sizeof(C) && IsSep(At<C>(d, start - sizeof(C)))) start -= sizeof(C);
     while (IsSep(At<C>(d, h))) h += sizeof(C);
     auto back = [&](size_t chars) { return start >= chars * sizeof(C) ? At<C>(d, start - chars * sizeof(C)) : C(0); };
-    const C before = back(1);
+    C before = back(1);
     if (before == C(':') && Upper(back(2)) == C('Z') && !IsWord(back(3))) return true;   // Wine's Z:\home\, Z:\media\ ...
+    // A colon followed by two forward slashes is an address's scheme (file:///home/bob, smb://), not a drive:
+    // the path starts there. A backslash run after a colon (JSON's d:\\media\\x) stays a drive.
+    if (before == C(':') && At<C>(d, start) == C('/') && start + sizeof(C) < h && At<C>(d, start + sizeof(C)) == C('/'))
+        before = C(0);
     if (At<C>(d, h) != C(kind)) return false;                                         // (small letters only from here)
     if (kind == 'h') return before != C(':');   // (\\wsl$\Debian\home\bob too, but not game:\home\x)
     const bool afterRun = start >= 4 * sizeof(C) && MatchAt(d, start - 3 * sizeof(C), Text<C>("run")) == 3 && IsSep(back(4));
@@ -358,6 +362,12 @@ struct TextCleaner
         while (const size_t one = Sep(at + n)) n += one;
         return n;
     }
+    // The characters of a forward slash here: 1 ('/'), 3 (%2F), or 0
+    size_t Slash(size_t at) const
+    {
+        if (at < s.size() && s[at] == '/') return 1;
+        return Sep(at) == 3 && s[at + 1] == '2' ? 3 : 0;
+    }
     bool WordAt(size_t at) const { return at < s.size() && IsWord(s[at]); }
     bool WordBefore(size_t at) const   // (the "5C" of a %5C isn't one)
     {
@@ -372,8 +382,12 @@ struct TextCleaner
             else if (start >= 3 && Sep(start - 3) == 3) start -= 3;
             else break;
         auto back = [&](size_t chars) { return start >= chars ? s[start - chars] : '\0'; };
-        const char before = back(1);
+        char before = back(1);
         if (before == ':' && Upper(back(2)) == 'Z' && !IsWord(back(3))) return true;   // Wine's Z:\home\, Z:\media\ ...
+        // A colon followed by two forward slashes (also written %2F) is an address's scheme (file:///home/bob),
+        // not a drive: the path starts there. A backslash run after a colon (JSON's d:\\media\\x) stays a drive
+        const size_t first = Slash(start);
+        if (before == ':' && first && Slash(start + first)) before = '\0';
         if (s[at + Seps(at)] != kind) return false;                                     // (small letters only from here)
         if (kind == 'h') return before != ':';
         const bool afterRun = start >= 4 && Match(start - 3, "run") == 3 && (Sep(start - 4) || (start >= 6 && Sep(start - 6) == 3));
