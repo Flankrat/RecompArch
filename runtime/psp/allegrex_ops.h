@@ -30,3 +30,9 @@ static inline uint64_t al_mul(uint32_t a, uint32_t b, int is_signed)
 {
     return is_signed ? (uint64_t)((int64_t)(int32_t)a * (int64_t)(int32_t)b) : (uint64_t)a * b;
 }
+// Dividing by zero raises nothing; a PSP leaves these values (PPSSPP, Core/MIPS/Interpreter.cpp)
+static inline void al_divu(uint32_t a, uint32_t b, uint32_t* hi, uint32_t* lo)
+{
+    if (b == 0) { *hi = a; *lo = a <= 0xFFFFu ? 0xFFFFu : 0xFFFFFFFFu; }
+    else { *hi = a % b; *lo = a / b; }
+}
