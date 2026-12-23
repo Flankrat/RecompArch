@@ -84,8 +84,10 @@ tests make their own keys at every run.
 
 ## Making a release
 
-1. Package it (`tools/package_all.ps1 -Publish -Hub -Release <version>`, `tools/package_linux_hub.sh`, `tools/package_android.sh`)
-   and put its files into one folder. Signing compares each zip with its list of files and stops when they don't belong together. `package_all.ps1` refuses a release without public keys unless told `-UnsignedUpdates`.
+1. Package it (`tools/package_all.ps1 -Publish -Hub -Release <version>`, `tools/package_linux_hub.sh -v <version>`,
+   `tools/package_android.sh -v <version without the v>`) and put its files into one folder. Always give the version: a release is packaged
+   before its tag exists, so without it the programs call themselves by `git describe` (v0.1.52 was "v0.1.51-10-gb56f84e")
+   and the updater keeps offering players the release they already have. Signing compares each zip with its list of files and stops when they don't belong together. `package_all.ps1` refuses a release without public keys unless told `-UnsignedUpdates`.
 2. The owner signs it, in his own window:
    `powershell -ExecutionPolicy Bypass -File tools\sign_release.ps1 -Version <version> -Dir <folder> -Notes <notes.md> -Key <key file> -Previous <last recomparch-update.txt>`
 3. `tools\sign_release.ps1 -Version <version> -Dir <folder> -Check` checks the folder again, without a key.

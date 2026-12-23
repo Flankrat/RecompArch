@@ -2668,7 +2668,7 @@ bool CreateDevice()
     vkGetPhysicalDeviceProperties2(s_gpu, &p2);
     g_gpuDescription = std::format("{} (Vulkan {}.{}.{}, {} {})", std::string_view(s_props.deviceName), VK_API_VERSION_MAJOR(s_props.apiVersion),
                                    VK_API_VERSION_MINOR(s_props.apiVersion), VK_API_VERSION_PATCH(s_props.apiVersion),
-                                   driver.driverName, driver.driverInfo);
+                                   std::string_view(driver.driverName), std::string_view(driver.driverInfo));
     LOG_INFO("Vulkan device: {}; depth clamp {}, clip distances {}, dual-source blending {}, logic ops {}, BC textures {}",
              g_gpuDescription, (bool)want.depthClamp, (bool)want.shaderClipDistance, (bool)want.dualSrcBlend, (bool)want.logicOp,
              (bool)want.textureCompressionBC);
