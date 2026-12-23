@@ -4,7 +4,8 @@
 //   psp_audiocodec_test decode KIND IN OUT.raw   KIND = at3 | at3plus | mp3 | aac | aacraw (aac with ADTS headers cut off)
 //       feeds every frame through CheckNeedMem, GetEDRAM, Init, Decode..., ReleaseEDRAM; writes the 16-bit stereo PCM
 //   psp_audiocodec_test pack KIND IN OUT.bin     the same frames for the PSP test program (tools/tests/psp/acodecplay)
-//   psp_audiocodec_test selftest AT3_384 AT3_192 AT3PLUS MP3   call order, set-up words, errors, save/restore; non-zero = failed
+//   psp_audiocodec_test selftest AT3_384 AT3_192 AT3PLUS MP3 [MP3_MPEG2 [AAC]]   call order, set-up words, errors,
+//       save/restore, caller's words, LRU; MP3_MPEG2 (a rate under 32 kHz) and AAC (ADTS) add their cases; non-zero = failed
 //   psp_audiocodec_test fuzz KIND IN COUNT SEED  damaged frames and block words; must end without a crash (ASan/UBSan)
 //   psp_audiocodec_test info IN.at3              ATRAC3+ codec-information bytes of a RIFF file (word 10's value)
 #include <cstdint>
@@ -279,11 +280,38 @@ int Pack(const std::string &kind, const char *in, const char *outName) {
 	return 0;
 }
 
-int SelfTest(const char *at3, const char *at3lp, const char *at3plus, const char *mp3) {
-	Stream a, b, p, m;
+// all 65 words of a block, and a pattern in every word the caller owns (all but the per-Decode words 6..10)
+std::vector<uint32_t> Words(uint32_t block) {
+	std::vector<uint32_t> w(kAcodecBlockWords);
+	for (int i = 0; i < kAcodecBlockWords; i++)
+		w[i] = Get(block, i);
+	return w;
+}
+void Paint(uint32_t block) {
+	for (int i = 0; i < kAcodecBlockWords; i++)
+		if (i < 6 || i > 10)
+			Put(block, i, 0xA5000000u | (uint32_t)i);
+}
+// one Decode that must succeed and leave every word but 'allowed' (-1 = none) as it was
+bool WordsKept(Audiocodec &u, uint32_t block, int codec, int allowed) {
+	const std::vector<uint32_t> before = Words(block);
+	const int r = u.Decode(block, codec);
+	const std::vector<uint32_t> after = Words(block);
+	for (int i = 0; i < kAcodecBlockWords; i++)
+		if (i != allowed && before[i] != after[i]) {
+			printf("  word %d changed %08x -> %08x (decode %d)\n", i, before[i], after[i], r);
+			return false;
+		}
+	return r == kAcodecOk;
+}
+
+int SelfTest(const char *at3, const char *at3lp, const char *at3plus, const char *mp3, const std::string &mp3Mpeg2,
+	const std::string &aacFile) {
+	Stream a, b, p, m, m2;
 	if (!Load("at3", at3, a) || !Load("at3", at3lp, b) || !Load("at3plus", at3plus, p) || !Load("mp3", mp3, m) ||
-		a.frameSize != 384 || b.frameSize != 192 || a.frames.size() < 4 || b.frames.size() < 4 || p.frames.size() < 2) {
-		printf("refused: test files (ATRAC3 384, ATRAC3 192, ATRAC3+, MP3)\n");
+		a.frameSize != 384 || b.frameSize != 192 || a.frames.size() < 4 || b.frames.size() < 4 || p.frames.size() < 2 ||
+		(!mp3Mpeg2.empty() && (!Load("mp3", mp3Mpeg2.c_str(), m2) || m2.rate >= 32000))) {
+		printf("refused: test files (ATRAC3 384, ATRAC3 192, ATRAC3+, MP3 [, MPEG-2 MP3 [, AAC]])\n");
 		return 2;
 	}
 	Audiocodec unit(Range);
@@ -432,7 +460,15 @@ int SelfTest(const char *at3, const char *at3lp, const char *at3plus, const char
 			Expect(u.Init(ab, kAcodecAac) == kAcodecOk, "F1: AAC Init");
 			Put(ab, 10, 12345);   // not one of AAC's 13 sample rates
 			Expect(u.Init(ab, kAcodecAac) == kAcodecErrSetup, "F1: AAC rate outside the table refused");
-			Expect(u.Decode(ab, kAcodecAac) != kAcodecErrNotReady, "F1: earlier AAC stream still ready");
+			if (!aacFile.empty()) {   // (a real frame: the earlier stream must still decode it, not just "be there")
+				Stream real;
+				if (Load("aac", aacFile.c_str(), real)) {
+					SetupFrame(ab, real, real.frames[0], kIn + 0xC000, kOut + 0xC000);
+					Expect(u.Decode(ab, kAcodecAac) == kAcodecOk, "F1: earlier AAC stream still decodes (0)");
+				} else {
+					Expect(false, "F1: AAC test file readable");
+				}
+			}
 			// F3 for AAC: a restored stream whose decoder can't open is not ready
 			std::vector<AcodecSaved> bad(1);
 			bad[0] = {ab, kAcodecAac, 3, 12345, 0};
@@ -487,6 +523,105 @@ int SelfTest(const char *at3, const char *at3lp, const char *at3plus, const char
 		__sceAudiocodecDoState(pr2);
 		Expect(pw2.error != PointerWrap::ERROR_FAILURE && pr2.error == PointerWrap::ERROR_NONE, "F2: save and load round trip");
 	}
+	// The cases below come from the hands-on review (rev-204h C1-C4, ported to this file) plus the 304-byte restore.
+	// C1: every codec's Decode leaves the caller's words alone over many frames (only ATRAC3 writes word 7)
+	{
+		Audiocodec u(Range);
+		Stream aac;
+		const bool haveAac = !aacFile.empty() && Audiocodec::HasDecoder(kAcodecAac) && Load("aac", aacFile.c_str(), aac);
+		struct Case { Stream *s; int allowed; const char *name; } list[] = {
+			{&a, 7, "ATRAC3 384"}, {&b, 7, "ATRAC3 192"}, {&p, -1, "ATRAC3+"}, {&m, -1, "MP3"}, {&m2, -1, "MPEG-2 MP3"}, {&aac, -1, "AAC"}};
+		for (const Case &e : list) {
+			if (e.s->frames.empty() || (e.s == &aac && !haveAac))
+				continue;
+			SetupBefore(kBlock, *e.s); SetupInit(kBlock, *e.s); Paint(kBlock);
+			bool ok = u.Init(kBlock, e.s->codec) == kAcodecOk;
+			for (size_t f = 0; ok && f < std::min<size_t>(e.s->frames.size(), 20); f++) {
+				SetupFrame(kBlock, *e.s, e.s->frames[f]);
+				ok = WordsKept(u, kBlock, e.s->codec, e.allowed);
+			}
+			const std::string what = std::string("C1: caller's words untouched over 20 Decodes: ") + e.name;
+			Expect(ok, what.c_str());
+			u.ReleaseEDRAM(kBlock);
+		}
+	}
+	// C2: "least recently used" counts Decodes, not only Inits: 64 streams, the first one decodes, a 65th block arrives
+	{
+		Audiocodec u(Range);
+		auto blk = [](uint32_t i) { return kBase + 0x200000 + i * 0x200; };
+		for (uint32_t i = 0; i < 64; i++) {
+			SetupBefore(blk(i), m);
+			u.Init(blk(i), kAcodecMp3);
+		}
+		SetupFrame(blk(0), m, m.frames[0]);
+		const int first = u.Decode(blk(0), kAcodecMp3);
+		SetupBefore(blk(64), m);
+		u.Init(blk(64), kAcodecMp3);
+		SetupFrame(blk(0), m, m.frames[1]);
+		const int kept = u.Decode(blk(0), kAcodecMp3);
+		SetupFrame(blk(1), m, m.frames[1]);
+		const int gone = u.Decode(blk(1), kAcodecMp3);
+		Expect(first == kAcodecOk && kept == kAcodecOk && gone == kAcodecErrNotReady && u.StreamCount() == 64,
+			"C2: the recently decoded block is kept, the least recently used one forgotten");
+	}
+	// C3: Save keeps each stream's own stage and the decided ATRAC3 192 size; a stream that only had GetEDRAM stays not ready
+	{
+		Audiocodec u(Range);
+		SetupBefore(kBlock, b); SetupInit(kBlock, b);
+		u.Init(kBlock, kAcodecAtrac3);
+		SetupFrame(kBlock, b, b.frames[0]);
+		u.Decode(kBlock, kAcodecAtrac3);
+		SetupBefore(kBlock + 0x400, m);
+		u.CheckNeedMem(kBlock + 0x400, kAcodecMp3);
+		u.GetEDRAM(kBlock + 0x400, kAcodecMp3);
+		Audiocodec v(Range);
+		v.Restore(u.Save());
+		SetupFrame(kBlock, b, b.frames[1]);
+		const int r = v.Decode(kBlock, kAcodecAtrac3);
+		SetupFrame(kBlock + 0x400, m, m.frames[0], kIn + 0x8000, kOut + 0x8000);
+		Expect(v.Atrac3FrameSize(kBlock) == 192 && r == kAcodecOk && Get(kBlock, 7) == 192 &&
+			v.Decode(kBlock + 0x400, kAcodecMp3) == kAcodecErrNotReady, "C3: restore keeps the 192 decision; a GetEDRAM-only stream stays not ready");
+	}
+	// 304: word 10 = 6 survives Save/Restore (no 304-byte material exists, so this is the only guard of that path)
+	{
+		Audiocodec u(Range);
+		SetupBefore(kBlock, a); SetupInit(kBlock, a);
+		Put(kBlock, 10, 6);
+		Expect(u.Init(kBlock, kAcodecAtrac3) == kAcodecOk && u.Atrac3FrameSize(kBlock) == 304, "304: Init with word 10 = 6");
+		std::vector<AcodecSaved> saved = u.Save();
+		Audiocodec v(Range);
+		v.Restore(saved);
+		Expect(v.Atrac3FrameSize(kBlock) == 304, "304: Save/Restore keeps 304");
+		for (auto &e : saved)
+			e.atrac3Frame = 0;   // (a state that lost the size: Restore works it out again from word 10)
+		v.Restore(saved);
+		Expect(v.Atrac3FrameSize(kBlock) == 304, "304: Restore works 304 out from word 10");
+	}
+	// C4: an MPEG-2 frame the decoder can't sound yet (its bit reservoir starts in an earlier frame) gives exactly 576
+	// samples of silence and nothing after them
+	if (!m2.frames.empty()) {
+		Audiocodec u(Range);
+		int tried = 0, good = 0;
+		for (size_t f = 3; f < m2.frames.size() && tried < 8; f++) {
+			SetupBefore(kBlock, m2); SetupInit(kBlock, m2);
+			if (u.Init(kBlock, kAcodecMp3) != kAcodecOk)
+				break;
+			SetupFrame(kBlock, m2, m2.frames[f]);
+			uint8_t *o = Range(kOut, 0x1200);
+			std::memset(o, 0x55, 0x1200);
+			if (u.Decode(kBlock, kAcodecMp3) != kAcodecOk)
+				continue;
+			bool silent = true;
+			for (int i = 0; i < 576 * 4; i++)
+				silent = silent && o[i] == 0;
+			if (!silent)
+				continue;   // (that frame needed no reservoir)
+			tried++;
+			good += o[576 * 4] == 0x55;
+		}
+		printf("  C4: %d reservoir frames tried\n", tried);
+		Expect(tried > 0 && good == tried, "C4: MPEG-2 reservoir frame -> 576 silent samples, not 1152");
+	}
 	printf("selftest: %d failures\n", g_fails);
 	return g_fails ? 1 : 0;
 }
@@ -512,7 +647,12 @@ int Fuzz(const std::string &kind, const char *in, int count, unsigned seed) {
 			if (rng() % 10 == 0 && f.size() > 2) f.resize(rng() % f.size());
 			SetupFrame(kBlock, s, f);
 			switch (rng() % 12) {
-			case 0: Put(kBlock, 6 + rng() % 5, rng()); break;             // a random pointer or size word
+			case 0: {   // a random pointer or size word (drawn into locals first: the order arguments are worked out in differs between compilers)
+				const int word = 6 + (int)(rng() % 5);
+				const uint32_t value = rng();
+				Put(kBlock, word, value);
+				break;
+			}
 			case 1: Put(kBlock, 7, rng() % 20000); break;
 			case 2: Put(kBlock, 8, kBase + kSize - rng() % 9000); break;  // output near the end of memory
 			case 3: unit.ReleaseEDRAM(kBlock); break;
@@ -533,7 +673,8 @@ int main(int argc, char **argv) {
 	const std::string mode = argc > 1 ? argv[1] : "";
 	if (mode == "decode" && argc == 5) return Decode(argv[2], argv[3], argv[4]);
 	if (mode == "pack" && argc == 5) return Pack(argv[2], argv[3], argv[4]);
-	if (mode == "selftest" && argc == 6) return SelfTest(argv[2], argv[3], argv[4], argv[5]);
+	if (mode == "selftest" && argc >= 6 && argc <= 8)
+		return SelfTest(argv[2], argv[3], argv[4], argv[5], argc > 6 ? argv[6] : "", argc > 7 ? argv[7] : "");
 	if (mode == "fuzz" && argc == 6) return Fuzz(argv[2], argv[3], atoi(argv[4]), (unsigned)strtoul(argv[5], nullptr, 10));
 	if (mode == "info" && argc == 3) {
 		Stream s;

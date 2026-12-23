@@ -467,6 +467,8 @@ int Audiocodec::DecodeMp3(uint32_t block, Stream &s) {
 // back gives 1024 samples of silence; an HE-AAC frame's 2048 samples are cut at word 9; nothing is written back.
 int Audiocodec::DecodeAac(uint32_t block, Stream &s) {
 #ifdef RECOMP_PSP_SYSTEM_AAC
+	if (!s.aac)   // (no decoder: not ready, as for ATRAC3+)
+		return kAcodecErrNotReady;
 	const uint32_t inAddr = Word(block, kWordInput), size = Word(block, kWordInputSize);
 	const uint32_t outAddr = Word(block, kWordOutput), outSize = Word(block, kWordOutputSize);
 	if (size < 1 || size > kMaxCodedFrame || outSize < 4 || outSize > kMaxOutput)
@@ -521,7 +523,12 @@ void Audiocodec::Restore(const std::vector<AcodecSaved> &saved) {
 		bool ok = true;
 		switch (e.codec) {
 		case kAcodecAtrac3:
-			s.atrac3Frame = (e.atrac3Frame == 192 || e.atrac3Frame == 304 || e.atrac3Frame == 384) ? e.atrac3Frame : 0;
+			// word 10 = 6 always means 304 (as Init has it), even if the saved size was lost; 192/384 are taken as saved,
+			// otherwise worked out again at the next frame (rev-204h)
+			if (e.setup == 6)
+				s.atrac3Frame = 304;
+			else
+				s.atrac3Frame = (e.atrac3Frame == 192 || e.atrac3Frame == 384) ? e.atrac3Frame : 0;
 			break;
 		case kAcodecAtrac3Plus: {
 			const Atrac3PlusInfo info = DecodeAtrac3PlusInfo(e.setup);

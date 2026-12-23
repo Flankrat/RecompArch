@@ -51,7 +51,7 @@ EOF
 }
 
 echo "== selftest"
-"$T" selftest "$A384" "$A192" "$APLUS" "$W/tone.mp3" > "$W/selftest.txt" 2>&1 || { fail "selftest"; cat "$W/selftest.txt"; }
+"$T" selftest "$A384" "$A192" "$APLUS" "$W/tone.mp3" "$W/tone22_mono.mp3" "$W/tone.aac" > "$W/selftest.txt" 2>&1 || { fail "selftest"; cat "$W/selftest.txt"; }
 tail -1 "$W/selftest.txt"
 "$T" info "$APLUS" || fail "ATRAC3+ word 10 does not give the file's frame size"
 
@@ -96,11 +96,13 @@ else
 fi
 
 echo "== damaged input"
-for k in "at3 $A384" "at3 $A192" "at3plus $APLUS" "mp3 $W/tone.mp3" "mp3 $W/tone22_mono.mp3"; do
+FUZZ_SET=("at3 $A384" "at3 $A192" "at3plus $APLUS" "mp3 $W/tone.mp3" "mp3 $W/tone22_mono.mp3")
+[ "$AAC" = 1 ] && FUZZ_SET+=("aac $W/tone.aac")
+for k in "${FUZZ_SET[@]}"; do
+  # (the fuzz's own exit status is tested, so a sanitizer abort fails the check; rev-204h)
   "$T" fuzz $k ${N_FUZZ:-300} 7 > "$W/fuzz.txt" 2>&1 || { fail "fuzz $k"; tail -20 "$W/fuzz.txt"; }
   tail -1 "$W/fuzz.txt"
 done
-[ "$AAC" = 1 ] && { "$T" fuzz aac "$W/tone.aac" ${N_FUZZ:-300} 7 2>&1 | tail -1 || fail "fuzz aac"; }
 
 echo "== the PSP test program through psp_play (the game-facing table)"
 if [ -z "$EBOOT" ]; then
