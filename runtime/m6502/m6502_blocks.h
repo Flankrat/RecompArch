@@ -5,6 +5,9 @@
  * A function is named by where execution enters it (addr) and by the place in the cartridge's
  * program its byte comes from (place). Before entering one, the console looks what is mapped now:
  * m6502_block_fits. For code in RAM the place says nothing; there it compares the CRC-32 of the bytes.
+ * It enters none while c->interrupt or c->jammed is set (m6502_step does what follows then), and looks
+ * none up where the cartridge shows nothing (0xFFFFFFFF): the table of a game without any recompiled
+ * code has one row with that place and no function.
  *
  * WHILE a function runs, the program may switch its own bank away or write over itself. The bus
  * notices both, since every access goes through it, and sets c->code_changed: the function then stops
@@ -24,8 +27,8 @@ typedef struct M6502Block
 } M6502Block;
 
 /* Whether the console shows the whole function's place now. where(user, address): the place in the
- * cartridge whose byte the processor would read there, or 0xFFFFFFFF if it's none. Banks are at
- * least 4 KB, at such borders. */
+ * cartridge whose byte the processor would read there, or 0xFFFFFFFF if it's none. It looks at the first
+ * byte and at every 2 KB border: the smallest banks a board is known to have (NES 2.0 mapper 305). */
 static inline int m6502_block_fits(const M6502Block* b, uint32_t (*where)(void* user, uint32_t addr), void* user)
 {
     const uint32_t shift = b->place - b->addr, last = b->first + b->size - 1;
@@ -34,7 +37,7 @@ static inline int m6502_block_fits(const M6502Block* b, uint32_t (*where)(void* 
     {
         if (where(user, a) != a + shift)
             return 0;
-        a = (a | 0xFFF) + 1;
+        a = (a | 0x7FF) + 1;
         if (a > last)
             return 1;
     }

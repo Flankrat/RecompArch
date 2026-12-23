@@ -4,7 +4,7 @@
 //
 //   1. The program's reader of .nes files says the same as the recompiler's (tools/nes/nes_file.py)
 //      about good, odd and damaged files.
-//   2. Recompiled code from cartridges that switch banks of 4 to 32 KB, against the interpreter: same
+//   2. Recompiled code from cartridges with banks of 2 to 32 KB, against the interpreter: same
 //      registers, same memory, same bus accesses at the same moments, also where the program
 //      switches away the bank it is running in, and where a bank is mapped at two addresses.
 // Files and cartridges are made by tools/nes_test/make_tests.py.
@@ -256,6 +256,8 @@ static void TestBanks()
            (unsigned long long)g_not_whole, (unsigned long long)not_shown);
     if (g_native_cycles * 4 < g_cycles || g_switched < 500)
         Fail("recompiled code hardly ran, or hardly switched its own bank away");
+    if (g_not_whole < 500)
+        Fail("hardly a function that isn't mapped whole: m6502_block_fits wasn't tried");
 }
 
 int main()

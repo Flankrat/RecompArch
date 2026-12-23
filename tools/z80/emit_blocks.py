@@ -84,5 +84,4 @@ def emit_code(read_byte, entries, prefix="z80", max_insns=400):
         emit(insn, ctx)
         return insn.text, ctx.lines
 
-    text, rows = blocks.write(prefix, "Z80", code.insns, code.leaders, read_byte, lines_of, max_insns)
-    return text + blocks.table(prefix, "Z80", rows), code
+    return blocks.write(prefix, "Z80", code.insns, code.leaders, read_byte, lines_of, max_insns), code
