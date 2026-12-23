@@ -227,7 +227,7 @@ void DcMachine::Line()
 constexpr uint8_t CMD_INFO = 1, CMD_ALL_INFO = 2, CMD_RESET = 3, CMD_KILL = 4, CMD_STATE = 9, CMD_MEMORY = 10, CMD_READ = 11, CMD_WRITE = 12,
                   CMD_WRITTEN = 13, CMD_SET = 14, ANS_INFO = 5, ANS_ALL_INFO = 6, ANS_OK = 7, ANS_DATA = 8, ANS_BAD_FUNCTION = 0xFE, ANS_BAD_COMMAND = 0xFD,
                   ANS_FILE_ERROR = 0xFB;
-constexpr uint32_t FN_PAD = 0x01000000, FN_MEMORY = 0x02000000, FN_SCREEN = 0x04000000, FN_CLOCK = 0x08000000;
+constexpr uint32_t FN_PAD = 0x01000000, FN_MEMORY = 0x02000000, FN_SCREEN = 0x04000000, FN_CLOCK = 0x08000000, FN_KEYS = 0x40000000;
 
 static void Put32(uint8_t* p, uint32_t v) { std::memcpy(p, &v, 4); }
 static uint32_t Get32(const uint8_t* p) { uint32_t v; std::memcpy(&v, p, 4); return v; }
@@ -266,7 +266,33 @@ uint32_t DcMachine::MapleAnswer(const uint8_t* q, uint32_t words, uint8_t* a)
     const bool main = address & 0x20 || !(address & 0x1F), unit = address & 1 && !main;
     DcPad& p = pad[port];
     DcVmu& mem = vmu[port];
-    if (!p.connected || (!main && !(unit && mem.connected)))
+    if (const DcKeys& k = keyboard[port]; k.connected && main)      // how it answers: KallistiOS, dc/maple/keyboard.h and keyboard.c
+    {
+        const uint32_t function = words > 1 ? Get32(q + 4) : 0;
+        uint32_t length = 0;
+        a[0] = ANS_BAD_COMMAND;
+        if (command == CMD_INFO || command == CMD_ALL_INFO)
+        {
+            a[0] = command == CMD_INFO ? ANS_INFO : ANS_ALL_INFO, length = 28;
+            std::memset(a + 4, 0, 28 * 4);
+            Put32(a + 4, FN_KEYS), Put32(a + 8, 2);     // the low byte: its letters are laid out as in the US
+            a[20] = 0xFF;
+            std::memset(a + 22, ' ', 90);
+            std::memcpy(a + 22, "Keyboard", 8), std::memcpy(a + 52, "RecompArch", 10);
+        }
+        else if (command == CMD_RESET || command == CMD_KILL) a[0] = ANS_OK;
+        else if (command == CMD_STATE && function != FN_KEYS) a[0] = ANS_BAD_FUNCTION;
+        else if (command == CMD_STATE)
+        {
+            a[0] = ANS_DATA, length = 3;
+            Put32(a + 4, FN_KEYS);
+            a[8] = k.shift, a[9] = 0;               // (its lamps: none is lit)
+            std::memcpy(a + 10, k.keys, 6);
+        }
+        a[1] = q[2], a[2] = uint8_t(port << 6 | 0x20), a[3] = uint8_t(length);
+        return 4 + length * 4;
+    }
+    if (!p.connected || keyboard[port].connected || (!main && !(unit && mem.connected)))
     {
         Put32(a, 0xFFFFFFFF);                       // nobody there
         return 4;

@@ -62,6 +62,13 @@ struct DcPad
     uint8_t left = 0, right = 0;                    // triggers, 0 to 255
     uint8_t x = 0x80, y = 0x80, x2 = 0x80, y2 = 0x80;   // 80h = centre, 0 = left / up
 };
+// A keyboard; it takes a port of its own. Keys by the USB numbers (A = 4, 1 = 1Eh, Enter = 28h), up to six at a time, 0 = none
+struct DcKeys
+{
+    bool connected = false;
+    uint8_t shift = 0;                              // left Ctrl 1, Shift 2, Alt 4, S1 8; the right ones 10h to 80h
+    uint8_t keys[6] = {};
+};
 // A memory unit in a controller's first slot: 256 blocks of 512 bytes, and its screen
 struct DcVmu
 {
@@ -138,6 +145,7 @@ struct DcMachine : DcBusHead
     DcTa ta;
     // controllers
     DcPad pad[4];
+    DcKeys keyboard[4];                             // where one is connected, the port has no controller
     DcVmu vmu[4];
 
     uint64_t interrupts = 0, instructions = 0, native_entries = 0;     // counters for reports

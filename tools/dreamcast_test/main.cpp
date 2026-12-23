@@ -11,6 +11,7 @@
 //     --buttons HEX   what the player holds down
 //     --calls         the console's call entries are filled in, though nobody stands behind them yet: every call
 //                     answers "not available". Programs built with a library need the entries at least.
+//     --keys TEXT     a keyboard in the second port types this after a second; / is Enter, ~ waits a second
 //     --card FILE     the memory unit's file (made when the program writes)
 //     --report FILE   what of the program ran compiled (DcMachine::NativeReport)
 // Built with -DDC_CODE="file" the recompiled code in that file is used too; with -DDC_PROGRAM and the files
@@ -760,6 +761,30 @@ static void CheckMoreTransfers()
 }
 
 // Requests to a memory unit that would reach past its 128 KB, or past the block they name
+static void CheckKeyboard()
+{
+    auto p = std::make_unique<DcMachine>();
+    DcMachine& m = *p;
+    // one request to port B's main device: a list of its header, where the answer goes, and the request itself
+    auto ask = [&](uint8_t command, uint8_t address, uint32_t function) {
+        m.Write(0x8C100000, 0x80010001, 4), m.Write(0x8C100004, 0x0C200000, 4);
+        m.Write(0x8C100008, uint32_t(command) | uint32_t(address) << 8 | 0x01000000, 4), m.Write(0x8C10000C, function, 4);
+        for (uint32_t i = 0; i < 32; i++) m.Write(0x8C200000 + i * 4, 0xCCCCCCCC, 4);
+        m.due[DC_EV_MAPLE] = DC_NEVER;
+        m.Write(0xA05F6C04, 0x0C100000, 4), m.Write(0xA05F6C14, 1, 4), m.Write(0xA05F6C18, 1, 4);
+        return Word(m, 0x8C200000);
+    };
+    CHECK(ask(1, 0x60, 0) == 0xFFFFFFFF);           // nobody there
+    m.keyboard[1].connected = m.pad[1].connected = m.vmu[1].connected = true;
+    CHECK(ask(1, 0x60, 0) == 0x1C600005 && Word(m, 0x8C200004) == 0x40000000 && (Word(m, 0x8C200008) & 0xFF) == 2);
+    m.keyboard[1].shift = 2, m.keyboard[1].keys[0] = 4, m.keyboard[1].keys[5] = 0x28;
+    CHECK(ask(9, 0x60, 0x40000000) == 0x03600008 && Word(m, 0x8C200004) == 0x40000000 && Word(m, 0x8C200008) == 0x00040002 && Word(m, 0x8C20000C) == 0x28000000 && Word(m, 0x8C200010) == 0xCCCCCCCC);
+    CHECK((ask(9, 0x60, 0x01000000) & 0xFF) == 0xFE && (ask(12, 0x60, 0x40000000) & 0xFF) == 0xFD && ask(3, 0x60, 0) == 0x00600007);
+    CHECK(ask(1, 0x41, 0) == 0xFFFFFFFF);           // a keyboard has no memory unit
+    m.keyboard[1].connected = false;
+    CHECK(ask(9, 0x60, 0x01000000) == 0x03610008);  // the controller again, with its memory unit
+}
+
 static void CheckVmuGuards()
 {
     auto p = std::make_unique<DcMachine>();
@@ -1371,7 +1396,7 @@ static bool Bmp(const char* path, const std::vector<uint32_t>& picture, int w, i
 
 int main(int argc, char** argv)
 {
-    std::string file, stop = "done\n", picture_path, report_path, card_path, said;
+    std::string file, stop = "done\n", picture_path, report_path, card_path, keys, said;
     std::vector<std::pair<int, int>> pixels;
     double seconds = 10;
     unsigned buttons = 0;
@@ -1383,7 +1408,7 @@ int main(int argc, char** argv)
         if (a == "--check")
         {
             CheckMemory(), CheckLimits(), CheckTransfers(), CheckScanLines(), CheckTimers(), CheckWatchdog(), CheckInterrupts(), CheckTwo(), CheckBeam(), CheckDrawing(), CheckVmu(), CheckDisc();
-            CheckCrashes(), CheckDrawStart(), CheckShown(), CheckMoreInterrupts(), CheckMoreTransfers(), CheckVmuGuards(), CheckLists(), CheckMoreDrawing(), CheckManyLayers(), CheckParts(), CheckSorted(), CheckSmallerCopies(), CheckOverwrittenCode(), CheckBios(), CheckSaves();
+            CheckCrashes(), CheckDrawStart(), CheckShown(), CheckMoreInterrupts(), CheckMoreTransfers(), CheckVmuGuards(), CheckKeyboard(), CheckLists(), CheckMoreDrawing(), CheckManyLayers(), CheckParts(), CheckSorted(), CheckSmallerCopies(), CheckOverwrittenCode(), CheckBios(), CheckSaves();
             std::printf("%s\n", bad ? "FAILED" : "all right");
             return bad != 0;
         }
@@ -1393,6 +1418,7 @@ int main(int argc, char** argv)
         else if (a == "--picture") picture_path = next();
         else if (a == "--report") report_path = next();
         else if (a == "--card") card_path = next();
+        else if (a == "--keys") keys = next();
         else if (a == "--buttons") buttons = unsigned(std::strtoul(next(), nullptr, 16));
         else if (a == "--pixel")
         {
@@ -1417,6 +1443,7 @@ int main(int argc, char** argv)
     m.pad[0].connected = true, m.pad[0].buttons = uint16_t(buttons), m.pad[0].left = 0x12, m.pad[0].right = 0x34, m.pad[0].x = 0x56, m.pad[0].y = 0x78;
     m.vmu[0].connected = true;
     DcVmu_Format(m.vmu[0]);
+    m.keyboard[1].connected = !keys.empty();
     DcSaveFile card(card_path, m.vmu[0].data.size(), DcVmu_Whole, m.log);
     if (!card_path.empty()) card.Load(m.vmu[0].data), m.vmu[0].changed = false;
     m.LoadRam(0x8C010000, program.data(), program.size());
@@ -1438,9 +1465,20 @@ int main(int argc, char** argv)
 #endif
     const uint64_t end = uint64_t(seconds * double(DC_CLOCK));
     bool done = false;
+    size_t typed = 0;
+    int waited = 0;
     while (m.now() < end && !done && !m.stopped)
     {
         m.Run(m.now() + DC_CLOCK / 60);
+        // one key is down for five pictures and up for five
+        if (const uint64_t turn = m.now() / (DC_CLOCK / 60); turn >= 60 && turn % 5 == 0 && typed / 2 < keys.size())
+        {
+            const char c = keys[typed / 2];
+            uint8_t key = 0;
+            if (typed % 2 == 0 && c != '~') key = c >= 'a' && c <= 'z' ? uint8_t(c - 'a' + 4) : c >= '1' && c <= '9' ? uint8_t(c - '1' + 0x1E) : c == '0' ? 0x27 : c == '/' ? 0x28 : 0x2C;
+            m.keyboard[1].keys[0] = key;
+            if (c != '~' || ++waited == 12) typed += c == '~' ? 2 : 1, waited = 0;
+        }
         if (!card_path.empty()) card.Tick(m.vmu[0].data, m.vmu[0].changed, m.now());
         done = !stop.empty() && said.find(stop) != std::string::npos;
     }
