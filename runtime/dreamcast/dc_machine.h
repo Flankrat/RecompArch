@@ -1,0 +1,197 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// dc_machine.h: one Dreamcast. Everything it consists of hangs on a DcMachine; there are no globals,
+// so two can run in one program.
+//
+// TIME AND ORDER. The machine has one clock: `now`, in cycles of the 200 MHz main processor. The
+// processor runs until the next thing that is due (a scan line, a timer, the end of a transfer),
+// that thing happens, an interrupt is taken if one is allowed, and the processor goes on. All of it is
+// on one host thread and nothing asks the PC for the time, so the same program with the same input
+// gives the same result on every PC, busy or not. Work done elsewhere (a disc read, later the picture)
+// must come back at a console time worked out beforehand.
+//
+// Written from the public descriptions of the hardware: Hitachi's SH7750 manual and KallistiOS
+// (github.com/KallistiOS/KallistiOS 06c34108, BSD-like KOS License; register addresses, bit meanings and
+// data layouts, no code). Needs no BIOS or settings file from a console.
+// Seven numbers are in neither: the processor's and the graphics chip's names and the two picture
+// timing start values (Reset), and three words by which controllers and memory units describe
+// themselves (MapleAnswer). It wasn't noted where they came from when they were written. All seven are
+// in Flycast (github.com/flyinghead/flycast ec8e7148: core/hw/sh4/modules/ccn.cpp,
+// core/hw/pvr/pvr_regs.cpp, core/hw/maple/maple_devs.cpp), parts of which had been read before, so
+// they are credited to it; marked [F] in the code. No code of Flycast's is here.
+// The forms of the scan line interrupt follow MAME's src/mame/sega/powervr2.cpp (BSD-3-Clause,
+// Olivier Galibert), as behaviour, no code.
+#pragma once
+#include <cstdint>
+#include <functional>
+#include <string>
+#include <unordered_map>
+#include <vector>
+
+#include "dreamcast/dc_bios.h"
+#include "dreamcast/dc_bus.h"
+#include "dreamcast/dc_ta.h"
+
+constexpr uint64_t DC_CLOCK = 200'000'000;          // main processor cycles per second
+constexpr uint64_t DC_NEVER = ~0ull;
+constexpr size_t DC_FLASH_SIZE = 0x20000;           // the settings memory, 128 KB
+constexpr size_t DC_UNKNOWN_LIMIT = 4096;           // addresses nothing answers that are counted one by one
+constexpr size_t DC_PLAIN_LIMIT = 32768;            // from here on no new registers that only hold a value
+constexpr uint32_t DC_ILLEGAL_LOGGED = 16;          // so many illegal instructions get a line in the log
+constexpr uint64_t DC_SHOW_GAP = DC_CLOCK / 125;    // pictures closer together than any television takes them aren't shown
+constexpr size_t DC_FRAGMENT_LIMIT = 2u << 20;      // see-through dots kept at a time while drawing (64 MB)
+
+// What can be due. Two things at the same cycle happen in this order.
+enum DcEvent { DC_EV_LINE, DC_EV_TMU0, DC_EV_TMU1, DC_EV_TMU2, DC_EV_TA, DC_EV_RENDER, DC_EV_CH2, DC_EV_PVR_DMA,
+               DC_EV_MAPLE, DC_EV_G2_0, DC_EV_G2_1, DC_EV_G2_2, DC_EV_G2_3, DC_EV_DMAC, DC_EV_COUNT };
+
+// The system chip's interrupt sources: number = 32 * register (0 normal, 1 external, 2 error) + bit
+enum DcIrq { DC_IRQ_RENDER_VIDEO = 0, DC_IRQ_RENDER_ISP = 1, DC_IRQ_RENDER_TSP = 2, DC_IRQ_VBLANK_IN = 3, DC_IRQ_VBLANK_OUT = 4,
+             DC_IRQ_HBLANK = 5, DC_IRQ_LIST_OPAQUE = 7, DC_IRQ_PVR_DMA = 11, DC_IRQ_MAPLE = 12, DC_IRQ_G2_0 = 15,
+             DC_IRQ_CH2 = 19, DC_IRQ_LIST_PUNCH = 21, DC_IRQ_AICA = 32 + 1 };
+
+// A controller as the player holds it: buttons as the console numbers them, 1 = pressed here
+struct DcPad
+{
+    bool connected = false;
+    uint16_t buttons = 0;       // C 1, B 2, A 4, Start 8, up 10h, down 20h, left 40h, right 80h, Z 100h, Y 200h, X 400h, D 800h
+    uint8_t left = 0, right = 0;                    // triggers, 0 to 255
+    uint8_t x = 0x80, y = 0x80, x2 = 0x80, y2 = 0x80;   // 80h = centre, 0 = left / up
+};
+// A memory unit in a controller's first slot: 256 blocks of 512 bytes, and its screen
+struct DcVmu
+{
+    bool connected = false, changed = false;
+    std::vector<uint8_t> data;                      // 128 KB
+    uint8_t screen[48 * 32 / 8] = {};               // one bit a dot, as the program sent it
+    uint32_t screen_updates = 0;
+};
+void DcVmu_Format(DcVmu& vmu);                      // an empty file system
+
+// The disc in the drive. A reader of image files (GDI, CHD) stands behind it; it hands out what is in
+// the player's file and nothing else.
+struct DcDisc
+{
+    std::vector<DcTrack> tracks;
+    virtual ~DcDisc() = default;
+    virtual bool Read(uint32_t sector, uint32_t count, uint8_t* out) = 0;   // 2048 bytes each; false: not there
+};
+
+struct DcTimer { uint32_t reload = ~0u, count = ~0u; uint16_t control = 0; uint64_t since = 0; };
+struct DcDmaChannel { uint32_t source = 0, target = 0, count = 0, control = 0; };
+
+struct DcMachine : DcBusHead
+{
+    ShCpu cpu{};
+    std::vector<uint8_t> ram_, vram, sound_ram, flash, on_chip_ram;
+    std::function<void(const std::string&)> log;    // one line of text
+    std::function<void(int index)> host_call;       // the program ran our call opcode (dc_bios.h)
+    std::function<void(uint8_t)> serial;            // a byte left by the serial port
+    std::function<void(const uint32_t* bgra, int width, int height)> frame;    // a finished picture
+
+    // time
+    uint64_t due[DC_EV_COUNT];
+    uint64_t slice_end = 0;                         // console time at which cpu.cycles is 0
+    uint64_t now() const { return slice_end - uint64_t(int64_t(cpu.cycles)); }
+    bool attention = false;                         // leave the processor loop: something to decide (Attend)
+    bool sleeping = false;
+    bool stopped = false;                           // the program crashed (Exception): time goes on, it doesn't. Reset() ends that
+    void Schedule(DcEvent e, uint64_t at);
+
+    // the processor's own registers, by their offset; the ones with behaviour have fields below
+    std::unordered_map<uint32_t, uint32_t> plain;   // registers that only hold what was written
+    uint32_t tra = 0, expevt = 0, intevt = 0, ccr = 0, qacr[2] = {}, mmucr = 0;
+    uint16_t ipr[4] = {}, icr = 0;
+    uint8_t tstr = 0;
+    DcTimer timer[3];
+    DcDmaChannel dma[4];
+    uint32_t dmaor = 0;
+    uint16_t scif_control = 0;
+    alignas(32) uint8_t store_queue[64] = {};
+
+    // system chip
+    uint32_t irq_state[3] = {}, irq_mask[3][3] = {};    // state: normal, external, error; mask[level][same]
+    uint32_t sb[0x2000 / 4] = {};                   // 005F6000-005F7FFF as last written
+    // graphics chip
+    uint32_t pvr[0x2000 / 4] = {};                  // 005F8000-005F9FFF
+    uint64_t frame_start = 0;                       // when scan line 0 began
+    uint32_t field = 0, frames = 0;
+    uint64_t next_show = 0;                         // no picture goes to `frame` before this
+    int next_line = 0;
+    DcTa ta;
+    // controllers
+    DcPad pad[4];
+    DcVmu vmu[4];
+
+    uint64_t interrupts = 0, instructions = 0, native_entries = 0;     // counters for reports
+    uint32_t illegal = 0, drawings = 0;             // illegal instructions met, scenes drawn
+    size_t most_fragments = 0;                      // see-through dots kept at once, at most
+    std::unordered_map<uint32_t, uint32_t> unknown;      // accesses nothing answers, by address
+    uint64_t unknown_more = 0;                      // ... and those to further addresses, together
+    uint32_t clock_base = 1'600'000'000;            // the console's date at time 0: seconds since 1950 (fixed: same run, same result)
+
+    DcMachine();
+    void Reset();
+    bool LoadRam(uint32_t addr, const void* data, size_t size);
+    // Recompiled pieces. One is used while memory holds exactly the bytes it was made from; that is looked
+    // at again whenever the program empties the instruction cache, as it must after it loads code.
+    void AddCode(const ShCode* code, unsigned count);
+    void Run(uint64_t until);                       // until the console clock reaches `until`
+
+    uint32_t Read(uint32_t a, int size);
+    void Write(uint32_t a, uint32_t v, int size);
+    uint8_t* Ptr(uint32_t a, uint32_t size);        // main memory for a transfer, or null
+    void Raise(int irq);
+    void ShowFrame();                               // video memory to `frame`
+    void Exception(uint32_t code, uint32_t return_pc);      // an instruction that needs the program's handler
+
+    DcDisc* disc = nullptr;
+    uint32_t disc_head = 0;                         // the sector the drive would read next
+    uint32_t DiscTime(uint32_t sector, uint32_t count) const;       // cycles such a read takes from now
+    std::function<void(int reason)> leave_game;     // the program gives up the console
+    DcBiosHost BiosHost();                          // this machine for our system calls (dc_bios.h)
+
+private:
+    struct Piece { const ShCode* code; uint32_t checked; bool fits; };
+    std::vector<Piece> pieces_;
+    std::unordered_map<uint32_t, std::vector<uint32_t>> code_;      // entry address to pieces (overlays share addresses)
+    uint32_t code_check_ = 1;                       // a piece looked at before this number must be looked at again
+    const ShCode* Native(uint32_t pc);
+    void Attend();
+    uint8_t gather_[32] = {};                       // single writes to the graphics chip, until 32 bytes are together
+    void Happen(int event);
+    void Reslice();
+    bool TakeInterrupt();
+    uint32_t OnChipRead(uint32_t a, int size);
+    void OnChipWrite(uint32_t a, uint32_t v, int size);
+    void TimerSync(int i);
+    void TimerSchedule(int i);
+    void DmaTry(int channel);
+    bool dma_moving_ = false;                       // one of the processor's transfers is moving bytes right now
+    bool Running(DcEvent end) const { return due[end] != DC_NEVER; }        // a transfer whose end is still to come
+    uint32_t Plain(uint32_t a) const;
+    uint32_t SystemRead(uint32_t a);
+    void SystemWrite(uint32_t a, uint32_t v);
+    uint32_t PvrRead(uint32_t a);
+    void PvrWrite(uint32_t a, uint32_t v);
+    uint64_t LineAt(int line) const;
+    int LineNow() const;
+    int Lines() const;
+    int NextHblank(int after) const;
+    void ScheduleLine();
+    void Line();
+    void Channel2();
+    void Maple();
+    uint32_t MapleAnswer(const uint8_t* request, uint32_t words, uint8_t* answer);
+    void Area4(uint32_t a, const uint8_t* data, uint32_t size);
+    void Unknown(uint32_t a, bool write, uint32_t v);
+    friend void DcPref(ShCpu*, uint32_t);
+    friend void DcSrWritten(ShCpu*);
+};
+
+// Video memory has two address layouts: across both chips (64 bits wide, how textures lie; the array
+// is kept that way) and one chip after the other (32 bits wide, how pictures and lists lie).
+static inline uint32_t DcVram32(uint32_t a)
+{
+    a &= 0x7FFFFF;
+    return ((a & 0x3FFFFC) << 1) | ((a >> 20) & 4) | (a & 3);
+}
