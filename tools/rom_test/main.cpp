@@ -93,6 +93,9 @@ int main()
     CHECK(Rom_IsFile(Put(hub / "files" / "Own Game (World).bin", GenesisFile("OWN GAME", "GM 00000000-00"))));
     CHECK(Rom_Read(hub / "files" / "Own Game (World).bin", rom, error) && rom.title == "Own Game" && !std::strcmp(rom.console->console, "md"));
     CHECK(!Rom_IsFile(Put(hub / "files" / "readme.md", std::vector<uint8_t>(0x8000, '#'))));
+    // a game whose name only holds the words of a start-up program is still a game
+    CHECK(Rom_IsFile(Put(hub / "files" / "Boot Rom Racer.md", GenesisFile("BOOT ROM RACER", "GM 00000000-00"))));
+    CHECK(Rom_IsFile(Put(hub / "files" / "Genesis Ostrich.md", GenesisFile("GENESIS OSTRICH", "GM 00000000-00"))));
     std::vector<uint8_t> disc = GenesisFile("OWN DISC", "GM 00000000-00"), sectors(16);
     std::memcpy(&disc[0], "SEGADISCSYSTEM", 14);
     sectors.insert(sectors.end(), disc.begin(), disc.end());   // (with what a drive reads before a sector)

@@ -52,6 +52,7 @@ public:
         // (the console looks at these while it is made)
         sega_m68k_use_blocks(code ? code->m68k : nullptr, code ? code->m68k_count : 0);
         sega_z80_use_blocks(code ? code->z80 : nullptr, code ? code->z80_count : 0);
+        retro_code_free(m_m68k), retro_code_free(m_z80);   // (an object opened a second time: the old notes go)
         m_m68k = retro_code_new("m68k", nullptr, 0, nullptr, 0);
         m_z80 = retro_code_new("z80", nullptr, 0, nullptr, 0);
         sega_cpu_on_missed(Missed, this);

@@ -55,8 +55,19 @@ const char* GenesisInstead(const uint8_t* rom, size_t size)
     if (size < kRomStart) return nullptr;
     const std::string start((const char*)rom, kRomStart);
     if (start.compare(0, 4, "SEGA") == 0 || start.compare(16, 4, "SEGA") == 0) return "a Mega-CD (Sega CD) disc, which can't be played yet";
-    const std::string names = start.substr(0x120, 96), type = start.substr(0x180, 3);
-    if (names.find("BOOT ROM") != std::string::npos || names.find("GENESIS OS") != std::string::npos || type == "BR " || type == "OS ")
+    // (the whole name, not a part of it: "XX-CD BOOT ROM" ends with it, "GENESIS OS" is all of it; a game called
+    // "BOOT ROM RACER" is still a game)
+    const std::string type = start.substr(0x180, 3);
+    bool named = false;
+    for (const size_t at : { (size_t)0x120, (size_t)0x150 })
+    {
+        std::string title = start.substr(at, 48);
+        title.erase(title.find_last_not_of(' ') + 1);   // (npos + 1 = 0: all spaces leaves nothing)
+        title.erase(0, title.find_first_not_of(' ') == std::string::npos ? title.size() : title.find_first_not_of(' '));
+        const bool boot = title.size() >= 8 && title.compare(title.size() - 8, 8, "BOOT ROM") == 0;
+        named = named || boot || title == "GENESIS OS";
+    }
+    if (named || type == "BR " || type == "OS ")
         return "a console's own start-up program, not a game; no game here needs it";
     return nullptr;
 }

@@ -401,10 +401,8 @@ m68k_context* init_68k_context(m68k_options* opts, m68k_reset_handler* reset_han
         x->block_state = x->covered + COVER_BYTES;
         for (i = 0; i < block_count; i++)
         {
-            /* (its last word is only read ahead) */
+            /* (its last word is only read ahead; two functions with one start both mark theirs, so the longer counts) */
             uint32_t a = blocks[i].first;
-            if (i && a == blocks[i - 1].first)
-                continue;
             for (; a + 2 < blocks[i].first + blocks[i].size && a < ROM_END; a += 2)
                 x->covered[a >> 4] |= (uint8_t)(1 << (a >> 1 & 7));
         }
