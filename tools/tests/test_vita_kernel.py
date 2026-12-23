@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""Tests of runtime/vita/kernel: vita_threads.c, vita_system.c and vita_sync.c (ours) are compiled for the Vita's processor, recompiled, and
+"""Tests of runtime/vita/kernel: vita_threads.c, vita_system.c, vita_sync.c, vita_gxm.c and vita_drawing.c (ours) are compiled for the Vita's processor, recompiled, and
 run by the kernel: threads, locks and times; hard cases of locks, files and folders, and buttons, touch and sound;
-event flags, condition variables, callbacks, message pipes and dates. Skipped where clang can't build for ARM."""
+event flags, condition variables, callbacks, message pipes and dates; the graphics library's bookkeeping and what it writes down of draws. Skipped where clang can't build for ARM."""
 import os
 import re
 import subprocess
@@ -40,13 +40,13 @@ class KernelTest(unittest.TestCase):
         cls.addClassCleanup(d.cleanup)
         cls.dir = d.name
         cls.shared = []
-        for source in (*(os.path.join(RUNTIME, 'vita', 'kernel', n) for n in ('vita_kernel.cpp', 'vita_functions.cpp', 'vita_files.cpp', 'vita_devices.cpp', 'vita_sync.cpp', 'vita_clock.cpp', 'vita_memory.cpp')), os.path.join(RUNTIME, 'vita', 'cpu', 'vita_code.cpp'),
+        for source in (*(os.path.join(RUNTIME, 'vita', 'kernel', n) for n in ('vita_kernel.cpp', 'vita_functions.cpp', 'vita_files.cpp', 'vita_devices.cpp', 'vita_sync.cpp', 'vita_clock.cpp', 'vita_gxm.cpp', 'vita_gxm_drawing.cpp', 'vita_memory.cpp')), os.path.join(RUNTIME, 'vita', 'cpu', 'vita_code.cpp'),
                        *(os.path.join(RUNTIME, 'arm', n) for n in ('arm_functions.cpp', 'arm_vfp.cpp')), os.path.join(HERE, '..', 'vita_test', 'vita_run.cpp')):
             made = os.path.join(cls.dir, os.path.basename(source) + '.o')
             run([*cls.cxx, *FLAGS, '-c', source, '-o', made], source)
             cls.shared.append(made)
 
-    def program(self, name, options, player=None, game=''):
+    def program(self, name, options, player=None, more=(), game=''):
         """-> the program's text. player: what vita_run's --input says. Each run gets an empty folder for its files. game: the text of g.txt in the game's own"""
         source = os.path.join(HERE, name + '.c')
         d = os.path.join(self.dir, name + re.sub(r'\W', '', options))
@@ -86,7 +86,7 @@ class KernelTest(unittest.TestCase):
         for n in range(3):
             folder = os.path.join(d, f'data{n}')
             os.mkdir(folder)
-            texts.append(subprocess.run([exe, '--input', os.path.join(d, 'player.txt'), os.path.join(d, 'memory'), own, folder], capture_output=True, text=True, timeout=30).stdout)
+            texts.append(subprocess.run([exe, *more, '--input', os.path.join(d, 'player.txt'), os.path.join(d, 'memory'), own, folder], capture_output=True, text=True, timeout=30).stdout)
         self.last = [exe, os.path.join(d, 'memory')]
         self.assertEqual(len(set(texts)), 1, 'not the same in every run')       # (with the sum over who ran when)
         return texts[0]
@@ -198,6 +198,52 @@ class KernelTest(unittest.TestCase):
                     'dos 583fbf7d is 2024-1-31 23:59:58.000000',
                     'windows 133512191981234560 is 2024-1-31 23:59:58.123456',
                     'unix 1706745598, not valid 80251083, nowhere 80251001',
+                ])
+                self.assertRegex(lines[-1], r'^\[end: code 0, ')
+
+    def test_gxm(self):
+        """The graphics library without drawing: memory, sync objects, scenes and the display queue's thread"""
+        for options in ('-mthumb -O2', '-marm -O0'):
+            with self.subTest(options):
+                lines = self.program('vita_gxm', options).splitlines()
+                self.assertEqual(lines[:-2], [
+                    'before 805b0000 805b0000 805b0000, nothing 805b0004, buffer 805b0003, many 805b0003, large 805b0003, yes 0, twice 805b0001',
+                    'map 0, again 805b0017, inside 805b0017, half a page 805b0017, not to be used 805b0017, nowhere 805b0017',
+                    'code at 0 3000 4000000, a gap 0, unmap 0, again 805b0017',
+                    'context 0, small 805b0003, bank 805b0004, target 0, wide 805b0003, sync 0 0, two 1',
+                    'end 805b0006, flush 805b0006, flags 805b0003, begin 0, twice 805b0007, busy 805b0007, flushed 0 9, end 0',
+                    'drawn at once 1 1 1 2 3 4, given at beat 0 0 1 2 3 4',
+                    'waited 0 6, outside 805b0003, at the end beat 6, shown 0b1c2d3e4f5g, in another thread 6',
+                    "nobody's 805b0004, destroy 0 0 0, again 805b0004, ended 0, shown 0b1c, again 805b0000",
+                    'one place 0 0, shown 0a1a2a3a, ended 0',
+                    'freed while waiting 0 0 0 0, shown 0a1a, ended 0',
+                    'same word 0: held 0, waiter 0 0, word 2, ended 0',
+                    'without a queue 0, 805b0000 805b0000, ended 0',
+                ])
+                self.assertRegex(lines[-1], r'^\[end: code 0, 960x544 ')
+
+    def test_drawing(self):
+        """What the graphics library says about shaders, surfaces and textures, and the draws a renderer gets. Floats' halves and the words of
+        textures were checked by hand against IEEE 754 and VitaSDK's SceGxmTexture"""
+        for options in ('-mthumb -O2', '-marm -O0'):
+            with self.subTest(options):
+                lines = self.program('vita_drawing', options, more=('--draws', 'yes')).splitlines()
+                self.assertEqual([re.sub('stream 8[0-9a-f]{7}', 'stream HERE', line) for line in lines[:-2]], [
+                    'shader 0 805b0004 805b0008, kinds 0 1, 5 and 0, 316 bytes, uniforms 96',
+                    'light: 1 1 3 2 16 3, paint, nobody 0 0 0',
+                    'pairs 3c023c01 eeeeeeee 42004000 eeeeeeee, halves c1003c00 eeee7bff 17c00 eeee2e66, whole eeee0003 eeee0000 eeeeffff, inside eeeeeeee 3f800000 c0200000 eeeeeeee, no uniform 805b0003',
+                    'color 0, narrow 805b0003, odd 805b0005, at 60000000; depth 0, 1266000 every 64, first 3f000000',
+                    'texture 0 100x50 c001000 at 60020000 kind 60000000, words 3e01010 6c063031 60020000 90000000',
+                    'swizzled 805b0003 0 128x64 3e40090 c070006, strided 0 200092, large 805b0003, crooked 805b0005',
+                    'patcher 1234, programs 0 0 805b0003, same 1, vertex 0 0, once 1, 2 uses, stray 805b0003, fragment 0, wrong 805b0003, in use 805b000c',
+                    'early 805b0006, without 805b0008, draw 0, again there 1, instances 0, shape 805b0003, nowhere 805b0004, [scene to 64x32, color 60000000 0 every 64, depth 1277001, 2 draws]',
+                    '[draw 0: 3 times 1 from 0, short, 2 attributes, 1 streams, stream HERE, blend 5454110f, depth c00000 0, cull 0, texture 60020000, view 32 32 16 -16 0.5 0.5, clip 0 0 63 31, uniforms 3f800000 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0]',
+                    '[draw c000000: 3 times 2 from 7, short, 2 attributes, 1 streams, stream HERE, blend 5454110f, depth 1c00000 100000, cull 1, texture 60020000, view 1 2 3 4 5 6, clip 8 4 31 15, uniforms 40000000 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0]',
+                    'end 0',
+                    '[scene to 64x32, color 60000000 0 every 64, depth 0, 1 draws]',
+                    '[draw 0: 3 times 1 from 0, wide, 2 attributes, 1 streams, stream HERE, blend 5454110f, depth 1c00000 100000, cull 1, texture 60020000, view 32 32 16 -16 0.5 0.5, clip 0 0 63 31, uniforms 40000000 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0]',
+                    'released 0 0, again 805b0004, unregister 0, destroyed 0',
+                    'ended 0',
                 ])
                 self.assertRegex(lines[-1], r'^\[end: code 0, ')
 

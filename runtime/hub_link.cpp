@@ -82,6 +82,7 @@ void ReloadConfig()
         Window_ApplyDisplay();
     }
     c.rumble = n.rumble;
+    c.rumbleStrength = n.rumbleStrength;
     c.remoteSpeaker = n.remoteSpeaker;
     // the console families' own rows (config.h familySettings): the family takes what it can
     // while playing in its apply_settings (Command below), the rest at the next start
@@ -123,6 +124,11 @@ void ReloadConfig()
         Mapping_SetGameProfile(GcPad_Kind(), i, n.padProfile[i]);
         Mapping_SetGameProfile(Wiimote_Kind(), i, n.wiimoteProfile[i]);
     }
+    // a GameCube/Wii game whose ports were all set away from the adapter at its start and now
+    // has one on Auto or the adapter: the adapter is opened now (any other family: still never)
+    if (!g_hiddenRun)
+        if (const RaFamily* f = Family_Active(); f && GcAdapter_WantedFor(f->id, c.controllerType))
+            GcAdapter_StartFor(f->id, c.controllerType);
     bool binds = false;
     for (int i = 0; i < 12; i++) binds |= c.bind[i] != n.bind[i];
     for (int i = 0; i < 21; i++) binds |= c.keys[i] != n.keys[i];

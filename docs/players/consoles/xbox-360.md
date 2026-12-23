@@ -20,10 +20,10 @@ a webcam or a real Kinect if you choose so: see [Kinect games](../controllers.md
 
 **Good to know**
 
-* **Internal resolution** on the **Display** tab makes the picture sharper. Lower it if the game is slow.
+* **Internal resolution** under **Picture** makes the picture sharper. Lower it if the game is slow.
 * If effects or parts of the picture are black or missing, try **Render-to-texture readback** on the same
   tab. **Full** is slow.
-* **Console language** is on the **System** tab, for games that come in several languages.
+* **Console language** is under **Console**, for games that come in several languages.
 * On Linux, building needs [a few packages from your system](../linux-and-android.md#linux-and-the-steam-deck).
 * Mods and RetroAchievements aren't available for Xbox 360 games.
 
