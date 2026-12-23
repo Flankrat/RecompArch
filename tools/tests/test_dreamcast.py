@@ -199,6 +199,17 @@ class Dreamcast(unittest.TestCase):
         self.assertEqual(interpreted[1:], [0, 0], interpreted)      # and the third build hasn't forgotten what the first run found
         self.assertEqual(program.write(folder, program.emit(image, found)), 0)      # the same again: nothing is written
 
+    def test_behind_the_end(self):
+        """A place near a program's end, named by a call or a run's report, whose constant lies behind the end: left out, and the rest is built."""
+        with open(DEMO, 'rb') as f:
+            data = f.read()
+        at = BASE + len(data)
+        image = program.Image(data + bytes.fromhex('0fd1' '0b41' '0900' '0b00' '0900'))     # mov.l @(60,PC),r1; jsr @r1; nop; rts; nop
+        self.assertGreater(program._all(image, {BASE, at})[at].end, image.end)
+        found = program.functions(image, {BASE, at})
+        self.assertEqual(set(found), set(program.functions(program.Image(data), {BASE})))
+        self.assertIn('program.cpp', program.emit(image, found))
+
     def test_parts(self):
         """Many parts and few: leftovers of a larger result go away, other files stay."""
         with open(DEMO, 'rb') as f:

@@ -51,7 +51,12 @@ def found_in(text):
 
 
 def functions(image, entries):
-    """Everything the entries, the calls and the words that look like addresses of code lead to."""
+    """Everything the entries, the calls and the words that look like addresses of code lead to. A piece that
+    needs bytes behind the image (data that looks like code, near the end) is left to the interpreter."""
+    return {a: f for a, f in _all(image, entries).items() if image.base <= f.first and f.end <= image.end}
+
+
+def _all(image, entries):
     entries = {a for a in entries if image.base <= a < image.end and not a & 1}
     found = flow.find(image, entries)
     while True:
@@ -136,7 +141,7 @@ def main(argv=None):
     a = p.parse_args(argv)
     entries = set()
     for path in a.found:
-        with open(path, encoding='utf-8') as f:
+        with open(path, encoding='utf-8', errors='replace') as f:
             entries |= found_in(f.read())
     with open(a.program, 'rb') as f:
         data = f.read()

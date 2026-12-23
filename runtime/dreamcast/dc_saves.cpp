@@ -3,6 +3,7 @@
 // (facts only), as DcVmu_Format uses it.
 #include "dreamcast/dc_saves.h"
 
+#include <algorithm>
 #include <cstdio>
 #ifdef _WIN32
 #include <io.h>
@@ -71,6 +72,13 @@ static bool ReadAll(const fs::path& p, std::vector<uint8_t>& out, size_t most)
     return ok && out.size() <= most;
 }
 
+fs::path DcSaveFile::Real(fs::path path)
+{
+    std::error_code e;
+    if (!fs::is_symlink(fs::symlink_status(path, e))) return path;
+    const fs::path to = fs::canonical(path, e);
+    return e ? path : to;
+}
 fs::path DcSaveFile::Beside(const char* ending) const
 {
     fs::path p = path_;
@@ -93,7 +101,8 @@ bool DcSaveFile::Load(std::vector<uint8_t>& data)
     if (fs::is_regular_file(status) && ReadAll(path_, found, size_) && found.size() == size_)
     {
         old_whole_ = !whole_ || whole_(found);
-        data = std::move(found);
+        if (data.size() < size_) data = std::move(found);
+        else std::copy(found.begin(), found.end(), data.begin());
         return true;
     }
     for (int i = 0; i < 1000; i++)                  // aside, under a name nobody has
@@ -147,9 +156,11 @@ bool DcSaveFile::Copy(const fs::path& to)
     return ReadAll(path_, old, size_) && Put(to, old);
 }
 
-bool DcSaveFile::Store(const std::vector<uint8_t>& data, bool keep_before)
+bool DcSaveFile::Store(const std::vector<uint8_t>& memory, bool keep_before)
 {
     if (locked_) return false;
+    if (memory.size() < size_) return Say("less than a whole file was handed over; nothing is saved", path_), false;
+    const std::vector<uint8_t> data(memory.begin(), memory.begin() + ptrdiff_t(size_));
     const bool whole = !whole_ || whole_(data);
     if (!whole && old_whole_)
     {
@@ -174,6 +185,7 @@ bool DcSaveFile::Store(const std::vector<uint8_t>& data, bool keep_before)
 void DcSaveFile::Tick(const std::vector<uint8_t>& data, bool& changed, uint64_t now)
 {
     if (changed) changed = false, pending_ = true, last_write_ = now;
+    if (now < last_write_) last_write_ = now, not_before_ = 0;      // the console has started again
     if (!pending_ || now < last_write_ + QUIET || now < not_before_) return;
     if (Store(data, false)) pending_ = false;
     else not_before_ = now + AGAIN;

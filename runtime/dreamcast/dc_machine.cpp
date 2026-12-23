@@ -30,12 +30,11 @@ void DcMachine::Exception(uint32_t code, uint32_t return_pc)
     expevt = code;
     cpu.cycles -= EXCEPTION_COST;
     if (!(cpu.sr & SH_SR_BL)) return sh4_enter_exception(&cpu, return_pc, 0x100);
-    stopped = attention = true;
     cpu.pc = return_pc;
-    if (!log) return;
     char text[100];
     std::snprintf(text, sizeof text, "exception %03X at %08X while handling another one: the program has stopped", code, return_pc);
-    log(text);
+    if (log && !stopped) log(text);
+    Leave(DC_LEAVE_CRASHED);
 }
 
 void DcTrapa(ShCpu* cpu, uint32_t imm, uint32_t next_pc)
@@ -190,10 +189,7 @@ void DcMachine::Interpreted(uint32_t pc, uint64_t cycles)
     interpreted_time_ += cycles;
     interpreted_[dc_is_ram(pc) ? (pc & DC_RAM_MASK) >> 6 : interpreted_.size() - 1]++;
     if (begins_ && dc_is_ram(pc))
-    {
-        const uint32_t at = pc & 0x1FFFFFFF;        // (the same code through any of its mirrors)
-        if (begun_.size() < BEGUN_LIMIT || begun_.count(at)) begun_[at]++;
-    }
+        if (begun_.size() < BEGUN_LIMIT || begun_.count(pc)) begun_[pc]++;
     begins_ = false;
 }
 std::string DcMachine::NativeReport() const
@@ -210,8 +206,13 @@ std::string DcMachine::NativeReport() const
         for (size_t i = 0; i < rows.size() && i < most; i++) std::snprintf(line, sizeof line, format, rows[i].first, rows[i].second), out += line;
     };
     std::vector<std::pair<uint32_t, uint32_t>> rows;
-    for (const auto& [at, times] : begun_) rows.push_back({at | 0x80000000, times});
+    // Compiled code stands for one address only, the usual one (8C...). A program that empties the caches runs through
+    // another view of the same memory meanwhile: that stays with the interpreter, and the build step need not know.
+    for (const auto& [at, times] : begun_) if (at >> 29 == 4) rows.push_back({at, times});
     list("start %08X %u\n", std::move(rows), BEGUN_LIMIT);
+    rows.clear();
+    for (const auto& [at, times] : begun_) if (at >> 29 != 4) rows.push_back({at, times});
+    list("other view %08X %u\n", std::move(rows), 200);
     rows.clear();
     for (size_t i = 0; i + 1 < interpreted_.size(); i++)
         if (interpreted_[i]) rows.push_back({0x8C000000 + uint32_t(i << 6), interpreted_[i]});
@@ -517,7 +518,7 @@ void DcMachine::WatchdogSync()
     if (count < 256) return;
     if (!(watch_control & 0x40)) { watch_control |= 8; return Attend(); }
     watch_control = uint8_t((watch_control | 0x10) & ~0x80);
-    if (log) log("the program's watchdog ran out: a console starts again");
+    if (log && !stopped) log("the program's watchdog ran out: a console starts again");
     Leave(DC_LEAVE_RESTART);
 }
 void DcMachine::WatchdogSchedule()
@@ -632,6 +633,7 @@ void DcMachine::OnChipWrite(uint32_t a, uint32_t v, int size)
 // bytes move at once; "done" is told when the console would have finished.
 // The target may be these very registers. So nothing starts while bytes move: a channel can't start
 // itself again, and another channel it asks for starts when this transfer's time is over (Happen).
+// (Its end is told even if the program switches the whole unit off meanwhile: the bytes have moved.)
 void DcMachine::DmaTry(int i)
 {
     if (dma_moving_) return;
@@ -700,7 +702,8 @@ void DcMachine::OwnCall(uint32_t pc)
     if (pc >= DC_OWN_VECTORS)
     {
         char text[80];
-        std::snprintf(text, sizeof text, "exception %03X at %08X and no handler: the program has stopped", expevt, cpu.spc);
+        const bool interrupt = pc - DC_OWN_VECTORS >= 0x600;
+        std::snprintf(text, sizeof text, "%s %03X at %08X and no handler: the program has stopped", interrupt ? "interrupt" : "exception", interrupt ? intevt : expevt, cpu.spc);
         if (log) log(text);
         return Leave(DC_LEAVE_CRASHED);
     }
@@ -751,6 +754,7 @@ void DcMachine::NextFunction()
 
 void DcMachine::Leave(int reason)
 {
+    if (stopped) return;                            // it has left already: its watchdog, say, may still run out
     stopped = attention = true;
     if (leave_game) leave_game(reason);
 }

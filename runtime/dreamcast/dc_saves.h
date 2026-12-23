@@ -10,7 +10,9 @@
 //   - The file as it was at the start of the session is kept (.bak) before the first change.
 //   - A file that can't be read as what it should be is never overwritten: it is moved aside (.damaged), and
 //     if that doesn't work either, nothing is saved, and the log says so.
-// The files are plain images, as other emulators keep them (.vmu / .bin, 128 KB).
+// The files are plain images, as other emulators keep them (.vmu / .bin, 128 KB). The memory itself may be longer
+// (the machine keeps a few spare bytes behind some): only its first `size` bytes are saved and loaded, and it stays
+// where it is, because others hold its address. A file that is a link stays one: what it points to is written.
 #pragma once
 #include <cstdint>
 #include <filesystem>
@@ -28,17 +30,18 @@ public:
     using Check = bool (*)(const std::vector<uint8_t>&);
     // `whole`: null when any contents are good
     DcSaveFile(std::filesystem::path path, size_t size, Check whole, std::function<void(const std::string&)> log)
-        : path_(std::move(path)), size_(size), whole_(whole), log_(std::move(log)) {}
+        : path_(Real(std::move(path))), size_(size), whole_(whole), log_(std::move(log)) {}
 
-    // The file's contents into `data`; false (data unchanged) when there is none, or none that is usable.
+    // The file's contents into `data` (made as long as `size` if it is shorter); false (data unchanged) when there is none, or none that is usable.
     bool Load(std::vector<uint8_t>& data);
-    // Once a picture or so. `changed`: something was written since the last call; it is taken back.
+    // Once a picture or so; `now` begins at 0 again when the console starts again. `changed`: something was written since the last call; it is taken back.
     void Tick(const std::vector<uint8_t>& data, bool& changed, uint64_t now);
     // The game ends. If it wrote only a moment ago the file from before stays beside the new one (.before).
     // False: something the player may want isn't on the disk; it was logged.
     bool Flush(const std::vector<uint8_t>& data, bool& changed, uint64_t now);
 
 private:
+    static std::filesystem::path Real(std::filesystem::path path);
     std::filesystem::path Beside(const char* ending) const;
     bool Put(const std::filesystem::path& to, const std::vector<uint8_t>& data);       // whole or not at all
     bool Copy(const std::filesystem::path& to);                                        // of the present file
