@@ -14,6 +14,7 @@
 #include <cstring>
 #include <filesystem>
 #include <fstream>
+#include <map>
 #include <random>
 #include <set>
 #include <string>
@@ -291,6 +292,22 @@ static void OtherFiles(const fs::path& tmp)
         s.Start();
         CHECK(s.onCard.empty());
     }
+    {   // two files of a save that didn't fit, and the game makes one of that name: both are put aside.
+        // The names sort before the new file's, so one left behind would be what the next start loads
+        const fs::path dir = Fresh(tmp, "other4");
+        const gci::File big = MakeSave("G8ME01", "big", 250, 0x65);
+        WriteFile(dir / "00a.gci", big.Bytes());
+        WriteFile(dir / "00b.gci", one.Bytes());
+        WriteFile(dir / "00c.gci", two.Bytes());
+        const gci::File made = MakeSave("G8ME01", "save", 1, 0x66);
+        Session s(dir);
+        CHECK(s.OnCard(big) && s.onCard.size() == 1);
+        s.Put(made);
+        CHECK(s.Files(one, false) == 1 && s.Files(one, true) == 0);
+        CHECK(s.Files(two, false) == 1 && s.Files(two, true) == 0);
+        s.Start();
+        CHECK(s.OnCard(big) && s.OnCard(made) && s.onCard.size() == 2);
+    }
     {   // file names outside the system's code page (Windows: turning them into text the plain way throws)
         const fs::path dir = Fresh(tmp, "other3");
         const fs::path name = dir / fs::path(u8"\u30bb\u30fc\u30d6.gci");
@@ -315,6 +332,47 @@ static void OtherFiles(const fs::path& tmp)
         s.Start();
         CHECK(s.OnCard(upper) && s.onCard.size() == 1);
     }
+}
+
+// The folder is backed up right before it changes: beforeChange is called while every file is still as
+// it was, whatever the change is, and not at all when there is none.
+static void BeforeAChange(const fs::path& tmp)
+{
+    const fs::path dir = Fresh(tmp, "backup");
+    using Files = std::map<fs::path, std::vector<uint8_t>>;
+    auto all = [&] {
+        Files files;
+        for (const auto& it : fs::directory_iterator(dir)) files[it.path().filename()] = ReadFile(it.path());
+        return files;
+    };
+    const gci::File big = MakeSave("G8ME01", "big", 200, 0x71), out = MakeSave("G8ME01", "out", 100, 0x72),
+                    made = MakeSave("G8ME01", "new", 2, 0x73), changed = MakeSave("G8ME01", "new", 2, 0x74),
+                    again = MakeSave("G8ME01", "out", 1, 0x75), kept = MakeSave("G8ME01", "kept", 100, 0x76);
+    WriteFile(dir / "a.gci", big.Bytes());
+    WriteFile(dir / "b.gci", out.Bytes());
+    Session s(dir);
+    CHECK(s.OnCard(big) && s.folder.leftOut.size() == 1);
+    int calls = 0;
+    Files backup;   // what the first call finds, as in a session of the program
+    s.folder.beforeChange = [&] { if (!calls++) backup = all(); };
+    auto backedUp = [&](auto&& change) {
+        const Files before = all();
+        calls = 0;
+        backup.clear();
+        change();
+        return calls > 0 && backup == before && all() != before;
+    };
+    CHECK(backedUp([&] { s.Put(made); }));
+    CHECK(backedUp([&] { s.Put(changed); }));
+    CHECK(backedUp([&] { s.Put(again); }));   // (the file of the one that didn't fit gets another name)
+    CHECK(backedUp([&] { s.Delete(changed); }));
+    CHECK(backedUp([&] { s.folder.Keep(kept, s.notes); }));
+    s.folder.leftOut.insert(kept.Key());   // (as the program does; else it would count as deleted)
+    const Files before = all();
+    calls = 0;
+    s.Sync();
+    s.folder.Keep(kept, s.notes);   // (it has its file)
+    CHECK(calls == 0 && all() == before);
 }
 
 // Random runs: a game that makes, changes and deletes saves and is started again, over a folder
@@ -442,6 +500,21 @@ int main()
         CHECK(notes.size() == before + 1);
     }
 
+    // a broken chain that runs into another save's blocks: they stay that save's, which is whole
+    {
+        std::vector<uint8_t> c = Card({ a, MakeSave("G8ME01", "whole", 2, 0x23) });   // blocks 5 to 7, and 8 and 9
+        for (int copy = 0; copy < 2; copy++)
+        {
+            uint8_t* bat = c.data() + gci::kBlockSize * (3 + copy);
+            bat[0x0A] = 0; bat[0x0B] = 9;   // block 5 -> block 9, the other save's last
+            gci::Checksum(bat + 4, gci::kBlockSize - 4, bat);
+        }
+        std::set<std::string> broken;
+        CHECK(gci::ReadCard(c.data(), kCard, back, notes, &broken) && back.size() == 1);
+        CHECK(back.size() == 1 && back[0].Key() == "G8ME01/whole" && back[0].data == MakeSave("G8ME01", "whole", 2, 0x23).data);
+        CHECK(broken == std::set<std::string>{ a.Key() });
+    }
+
     // 5. too many blocks: the save that does not fit is left out
     {
         std::vector<uint8_t> c(kCard, 0xFF);
@@ -565,6 +638,7 @@ int main()
     // saves that didn't fit, in every order of events; files that aren't the save's own
     LeftOutSaves(dir);
     OtherFiles(dir);
+    BeforeAChange(dir);
     RandomRuns(dir);
 
     // no temporary files left behind

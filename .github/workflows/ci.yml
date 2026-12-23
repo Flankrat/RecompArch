@@ -313,6 +313,9 @@ jobs:
       - name: recomparch_z80_test
         run: out/recomparch_z80_test
 
+      - name: recomparch_sega_test
+        run: out/recomparch_sega_test
+
       - name: recomparch_family_test
         run: out/recomparch_family_test
 
@@ -332,6 +335,9 @@ jobs:
       - name: recomparch_platform_test
         run: out/recomparch_platform_test
 
+      - name: recomparch_image_test
+        run: out/recomparch_image_test
+
       - name: recomparch_minidump_test
         run: out/recomparch_minidump_test
 
@@ -345,6 +351,8 @@ jobs:
 
       - name: recomparch_irq_test
         run: out/recomparch_irq_test
+      - name: recomparch_irq_time_test
+        run: out/recomparch_irq_time_test
 
       - name: recomparch_gx_fifo_test
         run: out/recomparch_gx_fifo_test
