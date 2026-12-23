@@ -10,12 +10,17 @@
 #include "lv2.h"
 
 #include <cstdio>
+#include <iterator>
 
 #ifdef _WIN32
 #include <windows.h>
 #else
 #include <csignal>
+#ifdef __APPLE__
+#include <sys/ucontext.h> // (<ucontext.h> there wants _XOPEN_SOURCE for routines this file doesn't use)
+#else
 #include <ucontext.h>
+#endif
 #endif
 
 namespace ps3::lv2
@@ -58,19 +63,35 @@ LONG CALLBACK Notice(EXCEPTION_POINTERS* e)
     return EXCEPTION_CONTINUE_EXECUTION;
 }
 #else
-struct sigaction s_before;
-void Notice(int, siginfo_t* info, void* context)
+// macOS reports memory that is set aside but not usable as SIGBUS, Linux as SIGSEGV
+#ifdef __APPLE__
+constexpr int kSignals[] = {SIGSEGV, SIGBUS};
+#else
+constexpr int kSignals[] = {SIGSEGV};
+#endif
+struct sigaction s_before[2];
+void Notice(int signal, siginfo_t* info, void* context)
 {
     if (!Ours(uint64_t(uintptr_t(info->si_addr))))
     {
-        sigaction(SIGSEGV, &s_before, nullptr); // the instruction is tried again and gets there
+        for (size_t i = 0; i < std::size(kSignals); i++) // the instruction is tried again and gets there
+            if (kSignals[i] == signal) sigaction(signal, &s_before[i], nullptr);
         return;
     }
+#if defined(__APPLE__) && defined(__aarch64__)
+    auto& s = static_cast<ucontext_t*>(context)->uc_mcontext->__ss; // (there uc_mcontext is a pointer)
+    s.__sp = StackFor(s.__sp);
+    s.__pc = uint64_t(uintptr_t(&EndHere));
+#elif defined(__APPLE__) && defined(__x86_64__)
+    auto& s = static_cast<ucontext_t*>(context)->uc_mcontext->__ss;
+    s.__rsp = StackFor(s.__rsp) - 8;
+    s.__rip = uint64_t(uintptr_t(&EndHere));
+#elif defined(__aarch64__)
     mcontext_t& m = static_cast<ucontext_t*>(context)->uc_mcontext;
-#if defined(__aarch64__)
     m.sp = StackFor(m.sp);
     m.pc = uint64_t(uintptr_t(&EndHere));
 #elif defined(__x86_64__)
+    mcontext_t& m = static_cast<ucontext_t*>(context)->uc_mcontext;
     m.gregs[REG_RSP] = greg_t(StackFor(uint64_t(m.gregs[REG_RSP])) - 8);
     m.gregs[REG_RIP] = greg_t(uintptr_t(&EndHere));
 #else
@@ -90,7 +111,9 @@ bool Fault_Start()
     a.sa_sigaction = Notice;
     a.sa_flags = SA_SIGINFO | SA_ONSTACK;
     sigemptyset(&a.sa_mask);
-    return sigaction(SIGSEGV, &a, &s_before) == 0;
+    bool all = true;
+    for (size_t i = 0; i < std::size(kSignals); i++) all = sigaction(kSignals[i], &a, &s_before[i]) == 0 && all;
+    return all;
 #endif
 }
 } // namespace ps3::lv2
