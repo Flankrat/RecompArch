@@ -189,5 +189,34 @@ class LiveTest(unittest.TestCase):
         self.assertEqual(missing[:20], [], f'{len(missing)}')
 
 
+class WrittenRegisters(unittest.TestCase):
+    def test_the_list_is_what_the_code_writes(self):
+        """Insn.writes against the C++ of the same instruction: flow.py works with the one, the program runs the other"""
+        from arm import flow, semantics
+        numbers = random.Random(20261222)
+        words = [0xE1910F9F, 0xE1B12F9F, 0xE1D10F9F, 0xE0010392]    # ldrex, ldrexd, ldrexb, mul: too rare among random numbers
+        for n in range(60000):
+            w = numbers.getrandbits(32)
+            if n % 2:
+                w = w & 0x0FFFFFFF | 0xE0000000
+            if n % 3 == 0:                      # (where ARMv5TE's multiplies, LDRD, STREX and their like are)
+                w = w & 0xF9FFFFFF | 0x01000000
+            if n % 30 == 0:
+                w = w & 0xFE8000FF | 0x01800F90
+            words.append(w)
+        image = flow.Image([flow.Segment(0, b''.join(w.to_bytes(4, 'little') for w in words), code=True)])
+        finder = flow.Finder(image, isa.V6K)
+        kinds = set()
+        for n, w in enumerate(words):
+            insn = finder.at(4 * n, False)
+            if insn is None or not insn.regular or insn.flow:
+                continue
+            text = '\n'.join(semantics.emit(insn, 4 * n, semantics.Context(isa.V6K, False)))
+            written = sum(1 << r for r in {int(r) for r in re.findall(r'ARM_R\((\d+)\) = (?!=)', text)})
+            self.assertEqual(insn.writes & 0x7FFF, written, f'{w:08x} {insn.op}: {text}')
+            kinds.add(insn.op)
+        self.assertGreaterEqual(kinds, {'SMLA', 'SMLAL16', 'SMULW', 'QADD', 'LDRD', 'STRD', 'STREX', 'LDREX', 'SWP', 'STM', 'LDM', 'MUL'})
+
+
 if __name__ == '__main__':
     unittest.main()
