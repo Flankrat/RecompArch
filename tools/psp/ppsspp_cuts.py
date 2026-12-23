@@ -326,6 +326,17 @@ NEVER = [
     (r'SYSDIR/BOOT\.BIN|SYSDIR/EBOOT\.OLD|altBootNames', 'another program than the one the console starts'),
     (r'\buofw\b|uOFW|decompiled from|disassembly of \w+\.prx', 'read out of the system software'),
 ]
+# (pattern, must also be on the line, why): a line that fits the pattern must call our own code. For the bit rate an
+# ATRAC stream reports: PPSSPP's formula is cut (CUTS above), and this keeps a new pin or a changed cut from bringing
+# it back. Every Bitrate()/BitRate() body, and every line that works out a bit rate from the frame size, must be our
+# recomp_atrac_bitrate (families/psp/atrac_bitrate.h). A file header's own stated rate is read on other lines.
+OURS_ONLY = [
+    (r'\bBit[Rr]ate\s*\(\s*\)\s*(const\s*)?\{', r'recomp_atrac_bitrate\(', 'a bit-rate function that is not our own'),
+    # (allowed besides ours: AtracTrack.cpp's OMA header reader, "based on FFmpeg's code" (FFmpeg's OMA demuxer, LGPL),
+    # which turns the header's sample-rate index and frame size into the rate that file states: file data, not the formula)
+    (r'(?i)bit_?rate\w*\s*[-+*/]?=(?!=).*\b(bytesPerFrame|sampleSize|bufferMaxSize_|BytesPerFrame)\b', r'recomp_atrac_bitrate\(|\bat3SampleRates\[',
+     'a bit rate worked out from the frame size, not by our own function'),
+]
 # Files that name a module of the console, and why that is all right
 NAMES_A_MODULE = {
     'Core/HLE/sceKernelModule.cpp',     # which modules a game brings along, seen with a game

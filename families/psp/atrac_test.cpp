@@ -9,6 +9,7 @@
 #include <cstdlib>
 #include <string>
 #include <vector>
+#include "Common/Log.h"     // (AtracBase.h uses PPSSPP's assert macros without including them itself)
 #include "Core/Util/AtracTrack.h"
 #include "Core/HW/Atrac3Standalone.h"
 
@@ -54,7 +55,7 @@ int main(int argc, char **argv) {
 	} else {
 		decoder = CreateAtrac3PlusAudio(track.channels, track.bytesPerFrame);
 	}
-	printf("codec %s, channels %d, bytes per frame %d, bit rate (ours) %d kbit/s, header %u kbit/s, first sample offset %d\n",
+	printf("codec %s, channels %d, bytes per frame %d, bit rate (ours) %d kbit/s, header %u bit/s, first sample offset %d\n",
 		track.codecType == PSP_CODEC_AT3 ? "ATRAC3" : "ATRAC3+", track.channels, track.bytesPerFrame, track.Bitrate(),
 		track.bitrate, track.firstSampleOffset);
 

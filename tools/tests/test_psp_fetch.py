@@ -90,6 +90,17 @@ class Result(unittest.TestCase):
                 found = self.look(name, text)
                 self.assertEqual([(where, line) for where, line, _why in found][:1], [(name, 2)], text)
 
+    def test_only_our_bit_rate(self):
+        """PPSSPP's ATRAC bit-rate formula can't come back: a bit-rate function or a rate worked out from the frame size
+        must call ours (the made-up lines below are deliberately not PPSSPP's)."""
+        for text in ('\tint Bitrate() const { return 7; }', '\tint BitRate() const {', '\ttrack_.bitrate = bytesPerFrame + 1;',
+                     '\tbitrate_ *= sampleSize;', '\tint bitRate = BytesPerFrame;'):
+            self.assertEqual([line for _, line, _ in self.look('Core/Util/AtracTrack.h', text)], [2], text)
+        for text in ('\tint Bitrate() const { return recomp_atrac_bitrate(codecType, bytesPerFrame); }     // RecompArch',
+                     '\ttrack_.bitrate = recomp_atrac_bitrate(codecType, track_.bytesPerFrame);', '\ttrack->bitrate = avgBytesPerSec * 8;',
+                     '\tif (bitrate == bytesPerFrame) {'):
+            self.assertEqual(self.look('Core/HLE/AtracCtx.cpp', text), [], text)
+
     def test_what_may_stay(self):
         self.assertEqual(self.look('Core/HLE/sceGe.cpp', '// breaks the gpu/signals/suspend.prx test'), [])
         self.assertEqual(self.look('Core/HLE/sceNew.cpp', '\tload("EBOOT.BIN"); dark_mode(); BENCHMARK4; "flash0:/kd/x.prx";'), [])
@@ -97,7 +108,7 @@ class Result(unittest.TestCase):
 
     def test_the_boot_program(self):
         """Renamed programs and the plain second copy on a disc aren't looked for (the owner decides about the latter)."""
-        firsts = [first for name, first, _, _ in cuts.CUTS if name == 'Core/PSPLoaders.cpp']
+        firsts = [first for name, first, *_ in cuts.CUTS if name == 'Core/PSPLoaders.cpp']
         for start in ('// Chinese translators like to rename', '\tif (!hasEncrypted) {'):
             self.assertIn(start, firsts)
 

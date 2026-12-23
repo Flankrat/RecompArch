@@ -4,8 +4,9 @@
 # with FFmpeg's own decode of the same file, and throws damaged copies at it.
 #   tools/psp/atrac_compare.sh PSP_ATRAC_TEST FILE.at3 [FILE2.at3 ...]
 # Use only files you made yourself (e.g. atracdenc on a generated tone); never game files.
-# Prints per file: whether the PCM is equal to FFmpeg's to the byte, and if not, the first difference and the
-# largest sample difference; then N_DAMAGED damaged copies (default 200) must each decode or be refused, never crash.
+# Prints per file: whether the PCM is equal to FFmpeg's to the byte (after FFmpeg's floats are turned into 16 bits the
+# way PPSSPP's wrapper does it), and if not, how many samples differ and by how much (CLOSE = last-bit float differences
+# between two FFmpeg versions only, a pass; anything else fails); then N_DAMAGED damaged copies (default 200) must each decode or be refused, never crash.
 set -u
 T=$1; shift
 W=$(mktemp -d)
@@ -14,17 +15,40 @@ ulimit -f 2000000
 status=0
 for f in "$@"; do
   "$T" "$f" "$W/ours.raw" || { echo "FAIL $f: our decode exited $?"; status=1; continue; }
-  ffmpeg -v error -i "$f" -f s16le -ac 2 "$W/ffmpeg.raw" -y || { echo "FAIL $f: ffmpeg"; status=1; continue; }
+  # FFmpeg's decoders give floats. FFmpeg's own 16-bit output rounds them (x 32768, to nearest); PPSSPP's wrapper
+  # (Core/HW/Atrac3Standalone.cpp clamp16) cuts them (x 32767, toward zero, +-1.0 and beyond = +-32767). So FFmpeg's
+  # floats are turned into 16 bits the wrapper's way: then any difference is the decoder's, not the rounding's.
+  ffmpeg -v fatal -i "$f" -f f32le -ac 2 "$W/ffmpeg.f32" -y || { echo "FAIL $f: ffmpeg"; status=1; continue; }
+  python3 -I - "$W/ffmpeg.f32" "$W/ffmpeg.raw" <<'EOF'
+import array, struct, sys
+x = array.array('f', open(sys.argv[1], 'rb').read())
+def clamp16(v):   # the float product x*32767 rounded to float (as C does it in float), then cut toward zero
+    if v >= 1.0: return 32767
+    if v <= -1.0: return -32767
+    return int(struct.unpack('f', struct.pack('f', v * 32767.0))[0])
+open(sys.argv[2], 'wb').write(array.array('h', map(clamp16, x)).tobytes())
+EOF
   if cmp -s "$W/ours.raw" "$W/ffmpeg.raw"; then
     echo "EQUAL $f: $(stat -c %s "$W/ours.raw") bytes, bit for bit"
   else
-    python3 -I - "$W/ours.raw" "$W/ffmpeg.raw" <<'EOF'
+    python3 -I - "$W/ours.raw" "$W/ffmpeg.raw" "$W/ffmpeg.f32" <<'EOF'
 import sys, array
 a, b = (array.array('h', open(p, 'rb').read()) for p in sys.argv[1:3])
+x = array.array('f', open(sys.argv[3], 'rb').read())
 n = min(len(a), len(b))
 first = next((i for i in range(n) if a[i] != b[i]), None)
-print(f"DIFFERENT: ours {len(a)*2} bytes, ffmpeg {len(b)*2} bytes; first differing sample {first}; "
-      f"largest difference over the common length {max((abs(a[i]-b[i]) for i in range(n)), default=0)}")
+count = sum(a[i] != b[i] for i in range(n))
+largest = max((abs(a[i] - b[i]) for i in range(n)), default=0)
+# how far ours is from FFmpeg's float x 32767 (cutting toward zero alone gives less than 1.0)
+off = max((abs(a[i] - x[i] * 32767) for i in range(min(n, len(x))) if abs(x[i]) < 1), default=0)
+print(f"DIFFERENT: ours {len(a)*2} bytes, ffmpeg {len(b)*2} bytes; {count} of {n} samples differ, first at {first}; "
+      f"largest difference {largest}; ours vs ffmpeg's float x 32767: at most {off:.4f}")
+# Close enough: same length, at most 1 apart, in under 1 % of the samples: the floats of two FFmpeg versions differ in
+# their last bits (likely cause: newer FFmpeg computes the inverse MDCT with libavutil/tx, at3_standalone keeps an older
+# copy of the decoder), and cutting toward zero turns a last-bit difference into 1 now and then. More is a real difference.
+if len(a) == len(b) and largest <= 1 and count * 100 < n:
+    print("  CLOSE: equal but for last-bit float differences (1 at most, under 1 % of samples)")
+    sys.exit(0)
 # does ours equal ffmpeg's shifted by a whole number of samples (a skipped start)?
 for shift in range(0, 8192, 2):
     m = min(len(a), len(b) - shift)
@@ -35,7 +59,9 @@ for shift in range(0, 8192, 2):
     if m > 1000 and a[shift:shift + m] == b[:m]:
         print(f"  = ffmpeg's output with {shift//2} more stereo samples at our start, {m//2} samples equal")
         break
+sys.exit(1)
 EOF
+    [ $? -eq 0 ] || { echo "FAIL $f: not the same sound as FFmpeg's"; status=1; }
   fi
   # damaged copies: random bytes changed, cut short, size fields made huge
   for i in $(seq 1 "${N_DAMAGED:-200}"); do

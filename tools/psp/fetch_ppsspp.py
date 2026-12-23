@@ -118,6 +118,9 @@ def leftovers(root):
                         for pattern, why in cuts.NEVER:
                             if re.search(pattern, line):
                                 found.append((short, number, why))
+                        for pattern, needed, why in cuts.OURS_ONLY:      # (lines that must call our own code)
+                            if re.search(pattern, line) and not re.search(needed, line):
+                                found.append((short, number, why))
                         if re.search(r'\w\.prx\b', line) and short not in cuts.NAMES_A_MODULE and 'flash0:' not in line:
                             found.append((short, number, 'names a module of the console, and is not in NAMES_A_MODULE'))
     return found
