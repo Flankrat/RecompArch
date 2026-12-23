@@ -817,9 +817,8 @@ void HoldThreads(bool hold)
     s_changed.notify_all();
     __OSUnlockScheduler();
 }
-void EndThreads()
+void FinishHostWork()
 {
-    s_held = s_started = false;
     if (s_worker.joinable())
     {
         { std::lock_guard lock(s_mutex); s_workerStop = true; }
@@ -827,6 +826,11 @@ void EndThreads()
         s_worker.join();
         s_workerStop = false;
     }
+}
+void EndThreads()
+{
+    s_held = s_started = false;
+    FinishHostWork();
     // (work that is no longer waited for: its event is still there, the list of those to do may not be)
     s_jobs.clear();
     for (const auto& [key, event] : s_events) delete event.job;

@@ -4,13 +4,18 @@
 // MPL was not distributed with this file, You can obtain one at https://mozilla.org/MPL/2.0/.
 //
 // From Cemu, src/Common/betype.h, commit cf79c58637cd.
-// Modified for RecompArch: the graphics registers (Latte::LATTEREG) left out.
+// Modified for RecompArch: a few operators left out; |= for enumerations without looking for their own.
 #pragma once
 
 #include <climits>
 #include <concepts>
 #include <type_traits>
 #include <utility>
+
+namespace Latte
+{
+	class LATTEREG;
+};
 
 template<class T, std::size_t... N>
 constexpr T bswap_impl(T i, std::index_sequence<N...>)
@@ -55,6 +60,11 @@ constexpr T SwapEndian(T value)
 	{
 		return (T)SwapEndian((std::underlying_type_t<T>)value);
 	}
+    else if constexpr (std::is_base_of_v<Latte::LATTEREG, T>)
+    {
+        const auto tmp = bswap<uint32_t>(*(uint32_t*)&value);
+        return *(T*)&tmp;
+    }
     else
     {
         static_assert(std::is_integral_v<T>, "unsupported betype specialization!");
@@ -147,9 +157,12 @@ public:
 		return *this;
 	}
 
-	betype<T>& operator|=(const betype<T>& v) requires (requires (T& x, const T& y) { x |= y; })
+	betype<T>& operator|=(const betype<T>& v) requires (std::is_enum_v<T> || requires (T& x, const T& y) { x |= y; })
 	{
-		m_value |= v.m_value;
+		if constexpr (std::is_enum_v<T>)
+			m_value = (T)((std::underlying_type_t<T>)m_value | (std::underlying_type_t<T>)v.m_value);
+		else
+			m_value |= v.m_value;
 		return *this;
 	}
 

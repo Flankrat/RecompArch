@@ -638,7 +638,7 @@ def compile_all(sources, folder, *include, extra=()):
     runtime = os.path.join(ROOT, 'runtime')
     system = ['-DNOMINMAX', '-DWIN32_LEAN_AND_MEAN', '-D_CRT_SECURE_NO_WARNINGS'] if WINDOWS else \
         ['-pthread', '-include', os.path.join(runtime, 'platform', 'compat.h')]
-    flags = ['-std=c++20', '-O1', '-w', '-DCAFE_CHECKS', *SANITIZE, *extra, *system, '-include', os.path.join(runtime, 'cpu', 'host_fma.h'),
+    flags = ['-std=c++20', '-O1', '-w', '-DCAFE_CHECKS', '-DCAFE_NO_GRAPHICS', *SANITIZE, *extra, *system, '-include', os.path.join(runtime, 'cpu', 'host_fma.h'),
              '-I', runtime, '-I', os.path.join(runtime, 'cpu')]
     for path in include:
         flags += ['-I', path]
@@ -651,6 +651,14 @@ def compile_all(sources, folder, *include, extra=()):
     return objects
 
 
+def system_sources():
+    """The console's system without its graphics, which need Vulkan and glslang: runtime/cafe's files."""
+    here = os.path.join(ROOT, 'runtime', 'cafe')
+    return [f for f in glob.glob(os.path.join(here, '**', '*.cpp'), recursive=True)
+            if os.path.relpath(f, here).split(os.sep)[0] not in ('cemu', 'cafe_graphics.cpp', 'cafe_vk_picture.cpp', 'cafe_shader_cache.cpp',
+                                                                'cafe_surfaces.cpp', 'cafe_tiles.cpp')]
+
+
 @functools.lru_cache(None)
 def runtime_objects():
     """The console's side, the same for every game: compiled once."""
@@ -660,8 +668,7 @@ def runtime_objects():
     return compile_all([*glob.glob(os.path.join(ROOT, 'tools', 'cafe_run', '*.cpp')),
                         *glob.glob(os.path.join(runtime, 'cpu', 'interp', '*.cpp')),
                         # (without the part that makes a library of it for the program)
-                        *(f for f in glob.glob(os.path.join(runtime, 'cafe', '**', '*.cpp'), recursive=True)
-                          if os.path.basename(f) not in ('cafe_family.cpp', 'cafe_library.cpp')),
+                        *(f for f in system_sources() if os.path.basename(f) not in ('cafe_family.cpp', 'cafe_library.cpp')),
                         *(os.path.join(runtime, 'platform', *name.split('/')) for name in
                           (('win32/fiber.cpp', 'win32/stack_reserve.cpp') if WINDOWS else ('linux/fiber.cpp',)))], folder.name)
 
