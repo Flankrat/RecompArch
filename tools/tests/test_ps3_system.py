@@ -617,7 +617,7 @@ class CardTest(unittest.TestCase):
         self.assertEqual(r.returncode, 0, said)
         # (depth on a slope: corners are rounded to 1/256 of a pixel, each side in its own way. A step of 16 bits is allowed.
         # And half of 63 is 31 or 32 of the green in 5, 6 and 5 bits, two pixels of it)
-        may = {"in the middle": 0x10000, "16 bits": 0x200020} if how == "--card" else {}
+        may = {"in the middle": 0x10000, "16 bits": 0x200020} if how != "--card-check" else {}
         got, want = r.stdout.decode().splitlines(), (PROGRAMS / "triangles.txt").read_text().splitlines()
         self.assertEqual([line.rsplit(" ", 1)[0] for line in got], [line.rsplit(" ", 1)[0] for line in want])
         for a, b in zip(got, want):
@@ -629,13 +629,21 @@ class CardTest(unittest.TestCase):
     def test_pictures(self):
         with tempfile.TemporaryDirectory() as t:
             (drawings, by_processor, *_), said = self.run_card("--card", t)
-            self.assertEqual((drawings, by_processor), (76, 1), said)  # (the one: loops in each other, 16 million turns a pixel)
+            self.assertEqual((drawings, by_processor), (77, 1), said)  # (the one: loops in each other, 16 million turns a pixel)
             check_triangles(self, [(pathlib.Path(t) / f"{n}.ppm").read_bytes() for n in range(5)], 1)  # (a half of 255 is 127 on one card, 128 on another)
+
+    def test_pictures_stay_on_the_card(self):
+        """--card leaves targets on the card until somebody looks at them, --card-each brings them back after every drawing: the same pictures."""
+        with tempfile.TemporaryDirectory() as a, tempfile.TemporaryDirectory() as b:
+            kept, each = self.run_card("--card", a), self.run_card("--card-each", b)
+            self.assertEqual(kept[0], each[0])
+            for n in range(5):
+                self.assertTrue((pathlib.Path(a) / f"{n}.ppm").read_bytes() == (pathlib.Path(b) / f"{n}.ppm").read_bytes(), f"picture {n}")
 
     def test_each_drawing(self):
         with tempfile.TemporaryDirectory() as t:
             (drawings, _, pixels, one, more, depth), said = self.run_card("--card-check", t)
-            self.assertEqual(drawings, 76)
+            self.assertEqual(drawings, 77)
             self.assertGreater(pixels, 5_000_000)
             # where a program decides ("if", "discard") a pixel on the line may go either way: that is all of the 35 seen
             self.assertLess(one, 60000, said)  # (NVIDIA's 33,763: halves again)

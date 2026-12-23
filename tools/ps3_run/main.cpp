@@ -5,14 +5,15 @@
 // --game: a disc's folder (with PS3_GAME/PARAM.SFO; it becomes /dev_bdvd) or a game's folder from the console's disk
 // (with PARAM.SFO; it becomes /dev_hdd0/game/<its name>); the program is then its USRDIR/EBOOT.BIN unless one is named.
 // It must be readable as it is: a locked one is refused. A game's folder needs a name: the top of a drive has none.
-// [--pads SCRIPT] [--sound FILE] [--pictures FOLDER] [--seed N] [--most-work N] [--until SECONDS] [--real-time] [--interpret] [--card] [--card-check] [-- ARGUMENTS]
+// [--pads SCRIPT] [--sound FILE] [--pictures FOLDER] [--seed N] [--most-work N] [--until SECONDS] [--real-time] [--interpret] [--card] [--card-each] [--card-check] [-- ARGUMENTS]
 // --until: stops the program at that time of its own clock, so that two runs of one that never ends can be compared.
 // --pads: lines "milliseconds buttons left-x left-y right-x right-y [exit]" (buttons in hex, as lv2::Pad has them): the first
 // controller from that moment on. --sound: what is played, as raw 32-bit floats, left and right. --pictures: every picture shown, as 0.ppm, 1.ppm and so on.
 // What the program prints goes to stdout; a last line on stderr says how it ended, so that two runs can be compared:
 //   ended exited code 0 hash 0123456789ABCDEF guest 0.123456 interpreted 0
 // --code LIBRARY: the program's compiled code (tools/ps3/build_game.py); without it, it is interpreted.
-// Built with PS3_CARD (recomparch_ps3_card_run): --card draws triangles with the graphics card, --card-check with both, and says on stderr
+// Built with PS3_CARD (recomparch_ps3_card_run): --card draws triangles with the graphics card, --card-each too, but
+// brings the pictures there and back for every single drawing, --card-check does that and draws with the processor as well, and says on stderr
 // how far apart they are ("card-check 3 colour: ..." for each drawing, "card-check all: ..." at the end). What programs see is the processor's then.
 // Built with PS3_TRANSLATED and a program's translated code (tools/ps3/ppu_translate.py), it uses that.
 #include "../../runtime/platform/utf8_path.h"
@@ -59,6 +60,8 @@ bool Card(ps3::rsx::CardDrawing& c)
     if (!drawn) s_by_processor++, std::fprintf(stderr, "card-check %llu: drawn by the processor only\n", (unsigned long long)s_drawings);
     return drawn;
 }
+// (those that can't stay on the card come to Card next)
+bool CardKept(ps3::rsx::CardDrawing& c) { return ps3::rsx::card::Keep()->draw(c) && ++s_drawings; }
 void Check(const ps3::rsx::CardDrawing& card, const ps3::rsx::CardDrawing& processor)
 {
     const auto at = [&](size_t k) { return std::to_string(k % card.width) + " " + std::to_string(k / card.width); };
@@ -128,13 +131,16 @@ int main(int argc, char** argv)
         else if (a == "--most-work" && k + 1 < argc) rsx::g_most_work = std::strtoull(argv[++k], nullptr, 10); // for the test that a drawing is ended
         else if (a == "--until" && k + 1 < argc) o.until = std::atof(argv[++k]);
 #ifdef PS3_CARD
-        else if (a == "--card" || a == "--card-check")
+        else if (a == "--card" || a == "--card-each" || a == "--card-check")
         {
             std::string what;
             const bool there = rsx::card::Start(what);
             std::fprintf(stderr, "card: %s\n", what.c_str());
             if (!there) return 3;
             rsx::g_card = Card;
+            static rsx::CardKeep keep;
+            keep = *rsx::card::Keep(), keep.draw = CardKept;
+            if (a == "--card") rsx::g_keep = &keep;
             if (a == "--card-check") rsx::g_card_check = Check;
         }
 #endif

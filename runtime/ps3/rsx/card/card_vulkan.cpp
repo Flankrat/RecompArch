@@ -1,8 +1,9 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Draws what rsx_draw.cpp has gathered with Vulkan, and hands the pictures back.
 //
-// First step, made for comparing: every drawing brings its targets to the card and takes them back again. That is slow, and
-// right after every single drawing. Leaving pictures on the card until the program looks at them comes next.
+// Pictures stay on the card (Keep) until somebody looks at them: the display, the processor's part of the RSX, or the program, which
+// has to wait for a mark first. For comparing, and for targets that can't stay there, Draw brings a drawing's targets to the card and
+// takes them back again: slow, and right after every single drawing.
 //
 // Texts become SPIR-V with glslang the way runtime/gx/native_shader.cpp does it, which has it from Dolphin (VideoCommon/Spirv.cpp,
 // commit 413bd3d, Copyright 2022 Dolphin Emulator Project, GPL-2.0-or-later). The rest is ours.
@@ -21,6 +22,7 @@
 #include <cmath>
 #include <cstring>
 #include <map>
+#include <memory>
 
 #ifdef _WIN32
 #include <windows.h>
@@ -43,12 +45,12 @@ namespace
     F(AllocateDescriptorSets) F(UpdateDescriptorSets) F(CreateRenderPass) F(DestroyRenderPass) F(CreateFramebuffer) F(DestroyFramebuffer) \
     F(CreateGraphicsPipelines) F(DestroyPipeline) F(CmdPipelineBarrier) F(CmdCopyBufferToImage) F(CmdCopyImageToBuffer) F(CmdBeginRenderPass) F(CmdEndRenderPass) \
     F(CmdBindPipeline) F(CmdBindDescriptorSets) F(CmdBindVertexBuffers) F(CmdBindIndexBuffer) F(CmdSetViewport) F(CmdSetScissor) F(CmdSetDepthBias) \
-    F(CmdSetBlendConstants) F(CmdSetStencilReference) F(CmdSetStencilCompareMask) F(CmdSetStencilWriteMask) F(CmdDrawIndexed) F(DeviceWaitIdle)
+    F(CmdSetBlendConstants) F(CmdSetStencilReference) F(CmdSetStencilCompareMask) F(CmdSetStencilWriteMask) F(CmdDrawIndexed) F(CmdClearAttachments) F(DeviceWaitIdle)
 #define DECLARE(name) PFN_vk##name vk##name;
 FUNCTIONS(DECLARE)
 #undef DECLARE
 
-constexpr uint32_t kTextures = 16;
+constexpr uint32_t kTextures = 16, kDrawings = 1024; // drawings in one list, at most
 struct Picture
 {
     VkImage image = VK_NULL_HANDLE;
@@ -82,7 +84,12 @@ struct
     std::map<std::vector<uint32_t>, VkRenderPass> passes;
     std::map<std::string, VkSampler> samplers;
     std::map<std::string, Picture> textures; // by what is in them
-    std::map<std::vector<uint32_t>, Picture> targets; // by size and kind, one each
+    std::map<std::vector<uint32_t>, Picture> targets; // by size and kind, one each (Draw)
+    std::map<std::vector<uint64_t>, VkFramebuffer> frames; // by the pictures in them
+    bool open = false;                                // the list takes commands
+    VkFramebuffer frame = VK_NULL_HANDLE;             // whose pass it is in the middle of
+    VkDeviceSize used = 0;                            // of the shared memory, by this list
+    uint32_t drawings = 0;                            // in this list
 } v;
 
 bool Fine(VkResult r, const char* what)
@@ -457,9 +464,9 @@ bool Start(std::string& what)
     VkPipelineLayoutCreateInfo l{ VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO };
     l.setLayoutCount = 1, l.pSetLayouts = &v.set_layout;
     vkCreatePipelineLayout(v.device, &l, nullptr, &v.layout);
-    const VkDescriptorPoolSize sizes[2] = { { VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, 2 }, { VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, kTextures } };
+    const VkDescriptorPoolSize sizes[2] = { { VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, 2 * kDrawings }, { VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, kTextures * kDrawings } };
     VkDescriptorPoolCreateInfo o{ VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO };
-    o.maxSets = 1, o.poolSizeCount = 2, o.pPoolSizes = sizes;
+    o.maxSets = kDrawings, o.poolSizeCount = 2, o.pPoolSizes = sizes;
     vkCreateDescriptorPool(v.device, &o, nullptr, &v.sets);
     VkFormatProperties deep;
     vkGetPhysicalDeviceFormatProperties(v.card, VK_FORMAT_D24_UNORM_S8_UINT, &deep);
@@ -468,10 +475,542 @@ bool Start(std::string& what)
     return v.commands && v.list && v.done && v.set_layout && v.layout && v.sets;
 }
 
+// ---------------------------------------------------------------- one drawing, whoever's targets it goes to
+namespace
+{
+struct Ready // what a drawing needs, and where its numbers lie in the shared memory
+{
+    PixelText pixel;
+    VkFormat depth = VK_FORMAT_UNDEFINED;
+    VkRenderPass pass = VK_NULL_HANDLE;
+    VkPipeline pipeline = VK_NULL_HANDLE;
+    VkDeviceSize corners = 0, triangles = 0, vertex_block = 0, pixel_block = 0, pixel_size = 0, texture_at[kTextures] = {};
+    std::string names[kTextures];
+};
+const CardTexture& Nothing()
+{
+    static CardTexture nothing;
+    if (nothing.levels.empty()) nothing.levels.push_back({ 1, 1, { 0xFF000000 } }), nothing.remap = 0xAAE4;
+    return nothing;
+}
+const CardTexture& TextureOf(const CardDrawing& c, uint32_t n) { return c.texture[n].there ? c.texture[n] : Nothing(); }
+VkDeviceSize Round(VkDeviceSize v_) { return (v_ + 255) & ~VkDeviceSize(255); }
+
+// False: this card, or this way of drawing, can't do it
+bool Prepare(CardDrawing& c, Ready& r)
+{
+    if (!v.device || !c.width || !c.height || std::max(c.width, c.height) > v.properties.limits.maxImageDimension2D) return false;
+    if ((c.planes & 0x333333 && !v.features.shaderClipDistance) || (c.clamp_depth && !v.features.depthClamp)) return false;
+    bool same = true;
+    for (int t = 1; t < c.colours; t++) same = same && c.colour[t].mask == c.colour[0].mask && c.colour[t].blend == c.colour[0].blend;
+    if (!same && !v.features.independentBlend) return false;
+    const bool cut_depth = !c.clamp_depth && (c.near_ > 0 || c.far_ < 1);
+    if (cut_depth && !v.features.shaderClipDistance) return false;
+    for (const CardTexture& t : c.texture)
+        if (t.there && t.levels.size() > 1 && std::max(t.wrap[0], t.wrap[1]) >= 7) return Missing("mirrored once, with a border and smaller versions (the processor draws it)"), false;
+
+    std::string vertex_text;
+    if (!VertexText(*c.vertex, c.planes, cut_depth, vertex_text)) return Missing("a vertex program the graphics card can't have (the processor draws it)"), false;
+    if (!Translate(c, r.pixel)) return Missing("a pixel program the graphics card can't have (the processor draws it)"), false;
+    // A card that doesn't answer for seconds is taken away from the program. The processor stops at a set amount of work (Work)
+    const uint64_t squares = uint64_t(c.area.right - c.area.left) * (c.area.bottom - c.area.top) / 4 + 1;
+    if (r.pixel.work > (1ull << 34) / squares) return Missing("a small program with this many turns on the graphics card (the processor draws it)"), false;
+    r.depth = c.has_depth ? c.deep ? v.deep : VK_FORMAT_D16_UNORM : VK_FORMAT_UNDEFINED;
+    const VkShaderModule vertex_program = Program(vertex_text, false), pixel_program = Program(r.pixel.text, true);
+    r.pass = Pass(c, r.depth);
+    if (!vertex_program || !pixel_program || !r.pass) return false;
+    r.pipeline = Pipeline(c, vertex_program, pixel_program, r.pass);
+    if (!r.pipeline) return false;
+    r.pixel_size = sizeof(PixelBlock) + r.pixel.constants.size() * sizeof(Four);
+    for (uint32_t n = 0; n < kTextures; n++)
+    {
+        const CardTexture& t = TextureOf(c, n);
+        if (!t.name.empty()) r.names[n] = t.name;
+        else
+            for (const CardTexture::Level& l : t.levels)
+            {
+                Key(r.names[n], l.width), Key(r.names[n], l.height);
+                r.names[n].append(reinterpret_cast<const char*>(l.pixels.data()), l.pixels.size() * 4);
+            }
+    }
+    return true;
+}
+// How much shared memory it takes, from "at" on: its places are set
+VkDeviceSize Place(const CardDrawing& c, Ready& r, VkDeviceSize at)
+{
+    const auto room = [&](VkDeviceSize size) {
+        const VkDeviceSize here = at;
+        at = Round(at + size);
+        return here;
+    };
+    r.corners = room(c.corners.size() * sizeof c.corners[0]), r.triangles = room(c.triangles.size() * 4);
+    r.vertex_block = room(sizeof(VertexBlock)), r.pixel_block = room(r.pixel_size);
+    for (uint32_t n = 0; n < kTextures; n++)
+        if (!v.textures.count(r.names[n]))
+        {
+            size_t size = 0;
+            for (const CardTexture::Level& l : TextureOf(c, n).levels) size += l.pixels.size() * 4;
+            r.texture_at[n] = room(size);
+        }
+    return at;
+}
+void Fill(const CardDrawing& c, const Ready& r) // the shared memory
+{
+    std::memcpy(v.bytes + r.corners, c.corners.data(), c.corners.size() * sizeof c.corners[0]);
+    for (size_t k = 0; k + 2 < c.triangles.size(); k += 3) // (for flat colours Vulkan takes the first corner, the RSX the last: turned by one)
+    {
+        const uint32_t turned[3] = { c.triangles[k + 2], c.triangles[k], c.triangles[k + 1] };
+        std::memcpy(v.bytes + r.triangles + 4 * k, turned, sizeof turned);
+    }
+    VertexBlock& vb = *reinterpret_cast<VertexBlock*>(v.bytes + r.vertex_block);
+    std::copy(std::begin(c.vertex->constants), std::end(c.vertex->constants), vb.constants);
+    const float wide = 2 / float(c.width), high = 2 / float(c.height), deep = c.clamp_depth && c.far_ > c.near_ ? 1 / (c.far_ - c.near_) : 1, from = c.clamp_depth ? c.near_ : 0;
+    vb.stretch = { c.stretch[0] * wide, c.stretch[1] * high, c.stretch[2] * deep, c.stretch[2] };
+    vb.move = { c.move[0] * wide - 1, c.move[1] * high - 1, (c.move[2] - from) * deep, c.move[2] };
+    vb.near_ = c.near_, vb.far_ = c.far_, vb.booleans = c.vertex->booleans;
+    PixelBlock& pb = *reinterpret_cast<PixelBlock*>(v.bytes + r.pixel_block);
+    for (uint32_t n = 0; n < kTextures; n++)
+    {
+        const CardTexture& t = TextureOf(c, n);
+        pb.scale[n] = { 1, 1, 0, 0 }, pb.remap[n] = t.remap;
+        // (a card knows places to 1/256 of a pixel: so far from the end it is still the last one, and as good as half border when smooth)
+        const float across = float(t.levels[0].width), down = float(t.levels[0].height);
+        pb.most[n] = { 1 - 1 / (256 * across), 1 - 1 / (256 * down), 0.5f / across, 0.5f / down };
+        if (t.in_pixels) pb.scale[n] = { 1 / float(t.levels[0].width), 1 / float(t.levels[0].height), 0, 0 };
+    }
+    pb.alpha_order = c.alpha_test ? c.alpha_order : 7, pb.alpha_limit = c.alpha_limit;
+    std::memcpy(v.bytes + r.pixel_block + sizeof(PixelBlock), r.pixel.constants.data(), r.pixel.constants.size() * sizeof(Four));
+}
+// Lists what the programs look at; textures the card doesn't have yet go over. Not between the beginning and the end of a pass
+bool Describe(const CardDrawing& c, const Ready& r, VkDescriptorSet& set)
+{
+    VkDescriptorSetAllocateInfo sa{ VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO };
+    sa.descriptorPool = v.sets, sa.descriptorSetCount = 1, sa.pSetLayouts = &v.set_layout;
+    if (!Fine(vkAllocateDescriptorSets(v.device, &sa, &set), "listing textures")) return false;
+    const VkDescriptorBufferInfo blocks[2] = { { v.shared, r.vertex_block, sizeof(VertexBlock) }, { v.shared, r.pixel_block, r.pixel_size } };
+    VkDescriptorImageInfo looks[kTextures];
+    VkWriteDescriptorSet writes[2 + kTextures]{};
+    for (uint32_t k = 0; k < std::size(writes); k++)
+    {
+        writes[k].sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, writes[k].dstSet = set, writes[k].dstBinding = k, writes[k].descriptorCount = 1;
+        writes[k].descriptorType = k < 2 ? VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER : VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
+        if (k < 2)
+        {
+            writes[k].pBufferInfo = &blocks[k];
+            continue;
+        }
+        const uint32_t n = k - 2;
+        const CardTexture& t = TextureOf(c, n);
+        const uint32_t levels = uint32_t(t.levels.size());
+        const auto [place, fresh] = v.textures.try_emplace(r.names[n]);
+        Picture& p = place->second;
+        if (fresh)
+        {
+            if (!Make(p, VK_FORMAT_R8G8B8A8_UNORM, t.levels[0].width, t.levels[0].height, levels, VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT, VK_IMAGE_ASPECT_COLOR_BIT))
+            {
+                Drop(p), v.textures.erase(place);
+                return false;
+            }
+            Move(p.image, VK_IMAGE_ASPECT_COLOR_BIT, levels, VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL);
+            VkDeviceSize at = r.texture_at[n];
+            for (uint32_t l = 0; l < levels; l++)
+            {
+                std::memcpy(v.bytes + at, t.levels[l].pixels.data(), t.levels[l].pixels.size() * 4);
+                const VkBufferImageCopy copy{ at, 0, 0, { VK_IMAGE_ASPECT_COLOR_BIT, l, 0, 1 }, {}, { t.levels[l].width, t.levels[l].height, 1 } };
+                vkCmdCopyBufferToImage(v.list, v.shared, p.image, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &copy);
+                at += t.levels[l].pixels.size() * 4;
+            }
+            Move(p.image, VK_IMAGE_ASPECT_COLOR_BIT, levels, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
+        }
+        looks[n] = { Looks(t), p.view, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL };
+        writes[k].pImageInfo = &looks[n];
+    }
+    vkUpdateDescriptorSets(v.device, uint32_t(std::size(writes)), writes, 0, nullptr);
+    return true;
+}
+void Strokes(const CardDrawing& c, const Ready& r, VkDescriptorSet set) // inside a pass
+{
+    vkCmdBindPipeline(v.list, VK_PIPELINE_BIND_POINT_GRAPHICS, r.pipeline);
+    vkCmdBindDescriptorSets(v.list, VK_PIPELINE_BIND_POINT_GRAPHICS, v.layout, 0, 1, &set, 0, nullptr);
+    const VkViewport viewport{ 0, 0, float(c.width), float(c.height), c.clamp_depth ? std::clamp(c.near_, 0.f, 1.f) : 0.f, c.clamp_depth ? std::clamp(c.far_, 0.f, 1.f) : 1.f };
+    const VkRect2D scissor{ { int32_t(c.area.left), int32_t(c.area.top) }, { c.area.right - c.area.left, c.area.bottom - c.area.top } };
+    vkCmdSetViewport(v.list, 0, 1, &viewport), vkCmdSetScissor(v.list, 0, 1, &scissor);
+    vkCmdSetDepthBias(v.list, c.push_steps, 0, c.push_slope), vkCmdSetBlendConstants(v.list, c.blend_colour.data());
+    for (int k = 0; k < 2; k++)
+    {
+        const VkStencilFaceFlags face = k ? VK_STENCIL_FACE_BACK_BIT : VK_STENCIL_FACE_FRONT_BIT;
+        vkCmdSetStencilReference(v.list, face, c.side[k].reference), vkCmdSetStencilCompareMask(v.list, face, c.side[k].read), vkCmdSetStencilWriteMask(v.list, face, c.side[k].write);
+    }
+    vkCmdBindVertexBuffers(v.list, 0, 1, &v.shared, &r.corners);
+    vkCmdBindIndexBuffer(v.list, v.shared, r.triangles, VK_INDEX_TYPE_UINT32);
+    vkCmdDrawIndexed(v.list, uint32_t(c.triangles.size()), 1, 0, 0, 0);
+}
+
+// ---------------------------------------------------------------- many commands in one list, handed over when somebody has to see what comes of them
+bool Open()
+{
+    if (v.open) return true;
+    vkResetCommandPool(v.device, v.commands, 0);
+    vkResetDescriptorPool(v.device, v.sets, 0);
+    VkCommandBufferBeginInfo begin{ VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO };
+    begin.flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT;
+    v.used = 0, v.drawings = 0;
+    return v.open = Fine(vkBeginCommandBuffer(v.list, &begin), "beginning a list");
+}
+void EndPass()
+{
+    if (v.frame) vkCmdEndRenderPass(v.list);
+    v.frame = VK_NULL_HANDLE;
+}
+bool HandOver() // and waits until it is done
+{
+    if (!v.open) return true;
+    EndPass();
+    VkMemoryBarrier seen{ VK_STRUCTURE_TYPE_MEMORY_BARRIER };
+    seen.srcAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT, seen.dstAccessMask = VK_ACCESS_HOST_READ_BIT;
+    vkCmdPipelineBarrier(v.list, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_HOST_BIT, 0, 1, &seen, 0, nullptr, 0, nullptr);
+    vkEndCommandBuffer(v.list);
+    v.open = false;
+    vkResetFences(v.device, 1, &v.done);
+    VkSubmitInfo submit{ VK_STRUCTURE_TYPE_SUBMIT_INFO };
+    submit.commandBufferCount = 1, submit.pCommandBuffers = &v.list;
+    return Fine(vkQueueSubmit(v.queue, 1, &submit, v.done), "handing over a drawing") && Fine(vkWaitForFences(v.device, 1, &v.done, VK_TRUE, 20'000'000'000), "drawing");
+}
+void DropFrames()
+{
+    for (auto& [k, f] : v.frames) vkDestroyFramebuffer(v.device, f, nullptr);
+    v.frames.clear();
+}
+bool BeginPass(VkRenderPass pass, const std::vector<VkImageView>& views, uint32_t width, uint32_t height)
+{
+    std::vector<uint64_t> key{ uint64_t(uintptr_t(pass)), uint64_t(width) << 32 | height };
+    for (VkImageView w : views) key.push_back(uint64_t(uintptr_t(w)));
+    VkFramebuffer& frame = v.frames[key];
+    if (!frame)
+    {
+        VkFramebufferCreateInfo f{ VK_STRUCTURE_TYPE_FRAMEBUFFER_CREATE_INFO };
+        f.renderPass = pass, f.attachmentCount = uint32_t(views.size()), f.pAttachments = views.data(), f.width = width, f.height = height, f.layers = 1;
+        if (!Fine(vkCreateFramebuffer(v.device, &f, nullptr, &frame), "bringing the targets together")) return frame = VK_NULL_HANDLE, false;
+    }
+    if (frame == v.frame) return true;
+    EndPass();
+    VkMemoryBarrier b{ VK_STRUCTURE_TYPE_MEMORY_BARRIER };
+    b.srcAccessMask = b.dstAccessMask = VK_ACCESS_MEMORY_READ_BIT | VK_ACCESS_MEMORY_WRITE_BIT;
+    vkCmdPipelineBarrier(v.list, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, 0, 1, &b, 0, nullptr, 0, nullptr);
+    VkRenderPassBeginInfo rb{ VK_STRUCTURE_TYPE_RENDER_PASS_BEGIN_INFO };
+    rb.renderPass = pass, rb.framebuffer = frame, rb.renderArea = { {}, { width, height } };
+    vkCmdBeginRenderPass(v.list, &rb, VK_SUBPASS_CONTENTS_INLINE);
+    v.frame = frame;
+    return true;
+}
+
+// ---------------------------------------------------------------- pictures that stay on the card
+// The console's memory and the card may both have a picture. "here": the card's is good. "newer": the card has drawn into it since memory
+// was last written. "seen" holds what memory had when both were the same. The program may have written there with the processor, which nobody tells
+// us; it can only do that sensibly after a mark it waited for, so from every mark on ("doubt") memory is compared before the card's is used again.
+struct Held
+{
+    CardPlace place;
+    uint32_t width = 0, height = 0, bytes = 4;
+    bool is_depth = false, deep = false, here = false, newer = false, doubt = false;
+    Picture picture;
+    std::vector<uint8_t> seen;
+    uint64_t last = 0; // when it was used
+    VkDeviceSize back_at = 0;
+
+    uint64_t Size() const { return uint64_t(place.pitch) * (height - 1) + uint64_t(width) * bytes; }
+    bool Touches(uint32_t at, uint64_t size) const { return at < place.at + Size() && place.at < at + size; }
+    size_t Line() const { return size_t(width) * bytes; }
+    size_t Room() const { return size_t(Round(size_t(width) * height * bytes)) + (deep ? size_t(width) * height : 0); }
+    VkFormat Format() const { return is_depth ? deep ? v.deep : VK_FORMAT_D16_UNORM : bytes == 2 ? VK_FORMAT_R5G6B5_UNORM_PACK16 : VK_FORMAT_B8G8R8A8_UNORM; }
+    VkImageAspectFlags Aspect() const { return is_depth ? VK_IMAGE_ASPECT_DEPTH_BIT | VkImageAspectFlags(deep ? VK_IMAGE_ASPECT_STENCIL_BIT : VK_IMAGE_ASPECT_NONE) : VkImageAspectFlags(VK_IMAGE_ASPECT_COLOR_BIT); }
+    VkImageLayout Drawing() const { return is_depth ? VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL : VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL; }
+    const uint8_t* Memory(uint32_t y) const { return lv2::g_memory + place.at + size_t(y) * place.pitch; }
+};
+std::vector<std::unique_ptr<Held>> s_held;
+uint64_t s_now = 0;
+
+void Copies(const Held& h, VkDeviceSize at, VkBufferImageCopy (&copy)[2], uint32_t& count)
+{
+    copy[0] = copy[1] = { at, 0, 0, { VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1 }, {}, { h.width, h.height, 1 } };
+    count = h.deep ? 2 : 1;
+    if (h.is_depth) copy[0].imageSubresource.aspectMask = VK_IMAGE_ASPECT_DEPTH_BIT;
+    copy[1].bufferOffset = at + Round(size_t(h.width) * h.height * h.bytes), copy[1].imageSubresource.aspectMask = VK_IMAGE_ASPECT_STENCIL_BIT;
+}
+bool Need(VkDeviceSize size) // shared memory behind what this list uses already; if there is none left, the list goes first
+{
+    if (v.open && v.used + size > v.size && !HandOver()) return false;
+    if (!v.open && !Room(std::max<VkDeviceSize>(size, 64 << 20))) return false;
+    return Open();
+}
+// These go back to the console's memory
+bool Back(const std::vector<Held*>& pictures)
+{
+    VkDeviceSize size = 0;
+    for (const Held* h : pictures) size += h->Room();
+    if (pictures.empty()) return true;
+    if (!Need(size)) return false;
+    EndPass();
+    for (Held* h : pictures)
+    {
+        h->back_at = v.used, v.used = Round(v.used + h->Room());
+        VkBufferImageCopy copy[2];
+        uint32_t count;
+        Copies(*h, h->back_at, copy, count);
+        Move(h->picture.image, h->Aspect(), 1, h->Drawing(), VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL);
+        vkCmdCopyImageToBuffer(v.list, h->picture.image, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, v.shared, count, copy);
+        Move(h->picture.image, h->Aspect(), 1, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, h->Drawing());
+    }
+    const bool fine = HandOver();
+    g_memory_changes++;
+    for (Held* h : pictures)
+    {
+        h->newer = false;
+        if (!fine)
+        {
+            h->here = false;
+            continue;
+        }
+        const bool known = h->seen.size() == h->Line() * h->height;
+        h->seen.resize(h->Line() * h->height);
+        std::vector<uint32_t> line(h->width);
+        const uint8_t* const from = v.bytes + h->back_at;
+        const uint8_t* const stencil = from + Round(size_t(h->width) * h->height * h->bytes);
+        for (uint32_t y = 0; y < h->height; y++)
+        {
+            uint8_t* const to = reinterpret_cast<uint8_t*>(line.data());
+            const size_t start = size_t(y) * h->width;
+            if (h->bytes == 2)
+                for (uint32_t x = 0; x < h->width; x++) reinterpret_cast<uint16_t*>(to)[x] = Swap(reinterpret_cast<const uint16_t*>(from)[start + x]);
+            else if (!h->deep)
+                for (uint32_t x = 0; x < h->width; x++) reinterpret_cast<uint32_t*>(to)[x] = Swap(reinterpret_cast<const uint32_t*>(from)[start + x]);
+            else if (v.deep == VK_FORMAT_D24_UNORM_S8_UINT)
+                for (uint32_t x = 0; x < h->width; x++) reinterpret_cast<uint32_t*>(to)[x] = Swap(reinterpret_cast<const uint32_t*>(from)[start + x] << 8 | stencil[start + x]);
+            else
+                for (uint32_t x = 0; x < h->width; x++)
+                    reinterpret_cast<uint32_t*>(to)[x] = Swap(uint32_t(double(reinterpret_cast<const float*>(from)[start + x]) * 0xFFFFFF + 0.5) << 8 | stencil[start + x]);
+            // (a line that nobody drew in stays as it is in memory: the program may have written there since)
+            uint8_t* const seen = h->seen.data() + h->Line() * y;
+            if (known && std::memcmp(seen, to, h->Line()) == 0) continue;
+            std::memcpy(seen, to, h->Line());
+            std::memcpy(const_cast<uint8_t*>(h->Memory(y)), to, h->Line());
+        }
+    }
+    return fine;
+}
+void Forget(size_t k)
+{
+    HandOver();
+    DropFrames();
+    Drop(s_held[k]->picture);
+    s_held.erase(s_held.begin() + ptrdiff_t(k));
+}
+bool Fresh(Held& h) // from memory to the card
+{
+    h.seen.resize(h.Line() * h.height);
+    for (uint32_t y = 0; y < h.height; y++) std::memcpy(h.seen.data() + h.Line() * y, h.Memory(y), h.Line());
+    if (!Need(h.Room())) return false;
+    EndPass();
+    const VkDeviceSize at = v.used;
+    v.used = Round(v.used + h.Room());
+    const size_t pixels = size_t(h.width) * h.height;
+    uint8_t* const to = v.bytes + at;
+    if (h.bytes == 2)
+        for (size_t k = 0; k < pixels; k++) reinterpret_cast<uint16_t*>(to)[k] = Swap(reinterpret_cast<const uint16_t*>(h.seen.data())[k]);
+    else if (!h.deep)
+        for (size_t k = 0; k < pixels; k++) reinterpret_cast<uint32_t*>(to)[k] = Swap(reinterpret_cast<const uint32_t*>(h.seen.data())[k]);
+    else
+    {
+        uint8_t* const stencil = to + Round(pixels * 4);
+        for (size_t k = 0; k < pixels; k++)
+        {
+            const uint32_t both = Swap(reinterpret_cast<const uint32_t*>(h.seen.data())[k]);
+            if (v.deep == VK_FORMAT_D24_UNORM_S8_UINT) reinterpret_cast<uint32_t*>(to)[k] = both >> 8;
+            else reinterpret_cast<float*>(to)[k] = float(double(both >> 8) / 0xFFFFFF);
+            stencil[k] = uint8_t(both);
+        }
+    }
+    VkBufferImageCopy copy[2];
+    uint32_t count;
+    Copies(h, at, copy, count);
+    Move(h.picture.image, h.Aspect(), 1, VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL);
+    vkCmdCopyBufferToImage(v.list, v.shared, h.picture.image, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, count, copy);
+    Move(h.picture.image, h.Aspect(), 1, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, h.Drawing());
+    h.here = true, h.newer = h.doubt = false;
+    return true;
+}
+// The card's picture of this place, good to be drawn into. "whole": all of it is about to be overwritten
+Held* Hold(CardPlace place, uint32_t width, uint32_t height, uint32_t bytes, bool is_depth, bool whole)
+{
+    Held wanted;
+    wanted.place = place, wanted.width = width, wanted.height = height, wanted.bytes = bytes, wanted.is_depth = is_depth;
+    Held* h = nullptr;
+    std::vector<Held*> others;
+    for (const auto& o : s_held)
+        if (o->place.at == place.at && o->place.pitch == place.pitch && o->width == width && o->height == height && o->bytes == bytes && o->is_depth == is_depth) h = o.get();
+        else if (o->Touches(place.at, wanted.Size()) && o->newer) others.push_back(o.get());
+    if (!Back(others)) return nullptr;
+    for (const auto& o : s_held)
+        if (o.get() != h && o->Touches(place.at, wanted.Size())) o->here = false;
+    if (!h)
+    {
+        if (s_held.size() >= 24)
+        {
+            size_t oldest = 0;
+            for (size_t k = 1; k < s_held.size(); k++)
+                if (s_held[k]->last < s_held[oldest]->last) oldest = k;
+            if (s_held[oldest]->newer && !Back({ s_held[oldest].get() })) return nullptr;
+            Forget(oldest);
+        }
+        auto made = std::make_unique<Held>(std::move(wanted));
+        made->deep = is_depth && bytes == 4;
+        if (!Make(made->picture, made->Format(), width, height, 1, VK_IMAGE_USAGE_TRANSFER_SRC_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT | (is_depth ? VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT : VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT), made->Aspect()))
+            return Drop(made->picture), nullptr;
+        h = made.get();
+        s_held.push_back(std::move(made));
+    }
+    h->last = ++s_now;
+    if (whole)
+    {
+        if (!h->here)
+        {
+            if (!Need(0)) return nullptr;
+            EndPass();
+            Move(h->picture.image, h->Aspect(), 1, VK_IMAGE_LAYOUT_UNDEFINED, h->Drawing());
+        }
+        h->here = true, h->doubt = false;
+        h->seen.clear();
+        return h;
+    }
+    if (h->here && h->doubt && !h->newer)
+        for (uint32_t y = 0; y < height && h->here; y++) h->here = std::memcmp(h->seen.data() + h->Line() * y, h->Memory(y), h->Line()) == 0;
+    h->doubt = false;
+    return h->here || Fresh(*h) ? h : nullptr;
+}
+void Look(uint32_t at, uint64_t size)
+{
+    std::vector<Held*> pictures;
+    for (const auto& h : s_held)
+        if (h->newer && h->Touches(at, size)) pictures.push_back(h.get());
+    Back(pictures);
+}
+void Take(uint32_t at, uint64_t size)
+{
+    Look(at, size);
+    for (const auto& h : s_held)
+        if (h->Touches(at, size)) h->here = false;
+}
+void Doubt()
+{
+    for (const auto& h : s_held) h->doubt = true;
+}
+void Mark()
+{
+    std::vector<Held*> pictures;
+    for (const auto& h : s_held)
+    {
+        if (h->newer) pictures.push_back(h.get());
+        h->doubt = true;
+    }
+    Back(pictures);
+}
+bool Known(const std::string& name) { return v.textures.count(name) != 0; }
+
+// The targets of a drawing or a clearing, all good. False: they can't be kept (they lie in each other)
+bool HoldAll(const CardDrawing& c, bool whole, std::vector<Held*>& held)
+{
+    struct
+    {
+        uint64_t from, to;
+    } parts[5];
+    size_t n = 0;
+    const auto add = [&](const CardPlace& p, uint32_t bytes) { parts[n++] = { p.at, p.at + uint64_t(p.pitch) * (c.height - 1) + uint64_t(c.width) * bytes }; };
+    for (int t = 0; t < c.colours; t++) add(c.colour[t].place, c.small ? 2 : 4);
+    if (c.has_depth) add(c.depth_place, c.deep ? 4 : 2);
+    for (size_t a = 0; a < n; a++)
+        for (size_t b = 0; b < a; b++)
+            if (parts[a].from < parts[b].to && parts[b].from < parts[a].to) return false;
+    held.clear();
+    for (int t = 0; t < c.colours; t++) held.push_back(Hold(c.colour[t].place, c.width, c.height, c.small ? 2 : 4, false, whole));
+    if (c.has_depth) held.push_back(Hold(c.depth_place, c.width, c.height, c.deep ? 4 : 2, true, whole));
+    return std::none_of(held.begin(), held.end(), [](const Held* h) { return !h || !h->here; });
+}
+bool Pass(VkRenderPass pass, const std::vector<Held*>& held, uint32_t width, uint32_t height)
+{
+    std::vector<VkImageView> views;
+    for (const Held* h : held) views.push_back(h->picture.view);
+    return BeginPass(pass, views, width, height);
+}
+bool ClearKept(const CardDrawing& c, uint32_t colour, uint32_t depth, bool clear_depth, bool clear_stencil)
+{
+    if (!v.device || !c.width || !c.height || std::max(c.width, c.height) > v.properties.limits.maxImageDimension2D) return false;
+    const bool whole = !c.area.left && !c.area.top && c.area.right >= c.width && c.area.bottom >= c.height && (!c.has_depth || !c.deep || (clear_depth && clear_stencil));
+    std::vector<Held*> held;
+    if (!HoldAll(c, whole, held) || !Need(0)) return false;
+    const VkRenderPass pass = Pass(c, c.has_depth ? c.deep ? v.deep : VK_FORMAT_D16_UNORM : VK_FORMAT_UNDEFINED);
+    if (!pass || !Pass(pass, held, c.width, c.height)) return false;
+    VkClearAttachment a[5]{};
+    uint32_t n = 0;
+    for (; n < uint32_t(c.colours); n++)
+    {
+        a[n].aspectMask = VK_IMAGE_ASPECT_COLOR_BIT, a[n].colorAttachment = n;
+        const Four f = c.small ? Four{ float(colour >> 19 & 31) / 31, float(colour >> 10 & 63) / 63, float(colour >> 3 & 31) / 31, 1 }
+                               : Four{ float(colour >> 16 & 255) / 255, float(colour >> 8 & 255) / 255, float(colour & 255) / 255, float(colour >> 24) / 255 };
+        std::copy(f.begin(), f.end(), a[n].clearValue.color.float32);
+    }
+    if (c.has_depth)
+    {
+        a[n].aspectMask = VkImageAspectFlags(clear_depth ? VK_IMAGE_ASPECT_DEPTH_BIT : VK_IMAGE_ASPECT_NONE) | VkImageAspectFlags(clear_stencil && c.deep ? VK_IMAGE_ASPECT_STENCIL_BIT : VK_IMAGE_ASPECT_NONE);
+        a[n].clearValue.depthStencil = { c.deep ? float(double(depth >> 8) / 0xFFFFFF) : float(depth & 0xFFFF) / 0xFFFF, depth & 255 };
+        if (a[n].aspectMask) n++;
+    }
+    const VkClearRect where{ { { int32_t(c.area.left), int32_t(c.area.top) }, { std::min(c.area.right, c.width) - c.area.left, std::min(c.area.bottom, c.height) - c.area.top } }, 0, 1 };
+    if (n) vkCmdClearAttachments(v.list, n, a, 1, &where);
+    for (Held* h : held) h->newer = true;
+    return true;
+}
+bool DrawKept(CardDrawing& c)
+{
+    Ready r;
+    if (!Prepare(c, r)) return false;
+    if (v.textures.size() > 512)
+    {
+        // (this drawing's may be among them, without their pixels: the caller tries again)
+        HandOver();
+        for (auto& [k, p] : v.textures) Drop(p);
+        v.textures.clear();
+    }
+    for (uint32_t n = 0; n < kTextures; n++)
+        if (!v.textures.count(r.names[n]) && TextureOf(c, n).levels[0].pixels.empty()) return c.again = true, false;
+    std::vector<Held*> held;
+    if (!HoldAll(c, false, held)) return false;
+    if (v.open && v.drawings >= kDrawings && !HandOver()) return false;
+    if (!Need(Place(c, r, 0))) return false;
+    v.used = Place(c, r, v.used);
+    Fill(c, r);
+    bool fresh = false;
+    for (const std::string& name : r.names) fresh = fresh || !v.textures.count(name);
+    if (fresh) EndPass();
+    VkDescriptorSet set;
+    if (!Describe(c, r, set)) return HandOver(), false;
+    v.drawings++;
+    if (!Pass(r.pass, held, c.width, c.height)) return false;
+    Strokes(c, r, set);
+    for (Held* h : held) h->newer = true;
+    return true;
+}
+const CardKeep kKeep = { DrawKept, ClearKept, Look, Take, Mark, Doubt, Known };
+} // namespace
+
+const CardKeep* Keep() { return &kKeep; }
+
 void Stop()
 {
     if (!v.device) return;
     vkDeviceWaitIdle(v.device);
+    DropFrames();
+    for (auto& h : s_held) Drop(h->picture);
+    s_held.clear();
     for (auto& [k, p] : v.pipelines) vkDestroyPipeline(v.device, p, nullptr);
     for (auto& [k, p] : v.programs) vkDestroyShaderModule(v.device, p, nullptr);
     for (auto& [k, p] : v.passes) vkDestroyRenderPass(v.device, p, nullptr);
@@ -485,94 +1024,31 @@ void Stop()
     v = {};
 }
 
+// Every target there and back, for a single drawing: to compare with the processor's, and for targets that can't be kept
 bool Draw(CardDrawing& c)
 {
-    // what this card, or this way of drawing, can't do
-    if (!v.device || !c.width || !c.height || std::max(c.width, c.height) > v.properties.limits.maxImageDimension2D) return false;
-    if ((c.planes & 0x333333 && !v.features.shaderClipDistance) || (c.clamp_depth && !v.features.depthClamp)) return false;
-    bool same = true;
-    for (int t = 1; t < c.colours; t++) same = same && c.colour[t].mask == c.colour[0].mask && c.colour[t].blend == c.colour[0].blend;
-    if (!same && !v.features.independentBlend) return false;
-    const bool cut_depth = !c.clamp_depth && (c.near_ > 0 || c.far_ < 1);
-    if (cut_depth && !v.features.shaderClipDistance) return false;
-    for (const CardTexture& t : c.texture)
-        if (t.there && t.levels.size() > 1 && std::max(t.wrap[0], t.wrap[1]) >= 7) return Missing("mirrored once, with a border and smaller versions (the processor draws it)"), false;
-
-    std::string vertex_text;
-    PixelText pixel;
-    if (!VertexText(*c.vertex, c.planes, cut_depth, vertex_text)) return Missing("a vertex program the graphics card can't have (the processor draws it)"), false;
-    if (!Translate(c, pixel)) return Missing("a pixel program the graphics card can't have (the processor draws it)"), false;
-    // A card that doesn't answer for seconds is taken away from the program. The processor stops at a set amount of work (Work)
-    const uint64_t squares = uint64_t(c.area.right - c.area.left) * (c.area.bottom - c.area.top) / 4 + 1;
-    if (pixel.work > (1ull << 34) / squares) return Missing("a small program with this many turns on the graphics card (the processor draws it)"), false;
-    const VkFormat depth = c.depth.empty() ? VK_FORMAT_UNDEFINED : c.deep ? v.deep : VK_FORMAT_D16_UNORM;
-    const VkShaderModule vertex_program = Program(vertex_text, false), pixel_program = Program(pixel.text, true);
-    const VkRenderPass pass = Pass(c, depth);
-    if (!vertex_program || !pixel_program || !pass) return false;
-    const VkPipeline pipeline = Pipeline(c, vertex_program, pixel_program, pass);
-    if (!pipeline) return false;
-
-    // where everything goes in the shared memory
-    VkDeviceSize end = 0;
-    const auto room = [&](VkDeviceSize size) {
-        const VkDeviceSize at = end;
-        end = (end + size + 255) & ~VkDeviceSize(255);
-        return at;
-    };
-    const size_t pixels = size_t(c.width) * c.height, colour_size = pixels * (c.small ? 2 : 4), depth_size = pixels * (c.deep ? 4 : 2);
-    const VkDeviceSize corners = room(c.corners.size() * sizeof c.corners[0]), triangles = room(c.triangles.size() * 4);
-    const VkDeviceSize vertex_block = room(sizeof(VertexBlock)), pixel_size = sizeof(PixelBlock) + pixel.constants.size() * sizeof(Four), pixel_block = room(pixel_size);
-    VkDeviceSize colour_at[4], depth_at = 0, stencil_at = 0, texture_at[kTextures]{};
-    for (int t = 0; t < c.colours; t++) colour_at[t] = room(colour_size);
-    if (depth) depth_at = room(depth_size), stencil_at = room(c.deep ? pixels : 0);
-    static CardTexture nothing;
-    if (nothing.levels.empty()) nothing.levels.push_back({ 1, 1, { 0xFF000000 } }), nothing.remap = 0xAAE4;
-    std::string names[kTextures];
-    for (uint32_t n = 0; n < kTextures; n++)
+    c.has_depth = !c.depth.empty();
+    Ready r;
+    if (!Prepare(c, r)) return false;
+    HandOver();
+    if (v.textures.size() > 512)
     {
-        const CardTexture& t = c.texture[n].there ? c.texture[n] : nothing;
-        size_t size = 0;
-        for (const CardTexture::Level& l : t.levels)
-        {
-            Key(names[n], l.width), Key(names[n], l.height);
-            names[n].append(reinterpret_cast<const char*>(l.pixels.data()), l.pixels.size() * 4);
-            size += l.pixels.size() * 4;
-        }
-        if (!v.textures.count(names[n])) texture_at[n] = room(size);
-    }
-    if (!Room(end)) return false;
-    if (v.textures.size() > 256)
-    {
-        // (all of them, also this drawing's, which have no room above then: from the start again)
         for (auto& [k, p] : v.textures) Drop(p);
         v.textures.clear();
-        return Draw(c);
     }
-
-    std::memcpy(v.bytes + corners, c.corners.data(), c.corners.size() * sizeof c.corners[0]);
-    for (size_t k = 0; k + 2 < c.triangles.size(); k += 3) // (for flat colours Vulkan takes the first corner, the RSX the last: turned by one)
-    {
-        const uint32_t turned[3] = { c.triangles[k + 2], c.triangles[k], c.triangles[k + 1] };
-        std::memcpy(v.bytes + triangles + 4 * k, turned, sizeof turned);
-    }
-    VertexBlock& vb = *reinterpret_cast<VertexBlock*>(v.bytes + vertex_block);
-    std::copy(std::begin(c.vertex->constants), std::end(c.vertex->constants), vb.constants);
-    const float wide = 2 / float(c.width), high = 2 / float(c.height), deep = c.clamp_depth && c.far_ > c.near_ ? 1 / (c.far_ - c.near_) : 1, from = c.clamp_depth ? c.near_ : 0;
-    vb.stretch = { c.stretch[0] * wide, c.stretch[1] * high, c.stretch[2] * deep, c.stretch[2] };
-    vb.move = { c.move[0] * wide - 1, c.move[1] * high - 1, (c.move[2] - from) * deep, c.move[2] };
-    vb.near_ = c.near_, vb.far_ = c.far_, vb.booleans = c.vertex->booleans;
-    PixelBlock& pb = *reinterpret_cast<PixelBlock*>(v.bytes + pixel_block);
-    for (uint32_t n = 0; n < kTextures; n++)
-    {
-        const CardTexture& t = c.texture[n].there ? c.texture[n] : nothing;
-        pb.scale[n] = { 1, 1, 0, 0 }, pb.remap[n] = t.remap;
-        // (a card knows places to 1/256 of a pixel: so far from the end it is still the last one, and as good as half border when smooth)
-        const float across = float(t.levels[0].width), down = float(t.levels[0].height);
-        pb.most[n] = { 1 - 1 / (256 * across), 1 - 1 / (256 * down), 0.5f / across, 0.5f / down };
-        if (t.in_pixels) pb.scale[n] = { 1 / float(t.levels[0].width), 1 / float(t.levels[0].height), 0, 0 };
-    }
-    pb.alpha_order = c.alpha_test ? c.alpha_order : 7, pb.alpha_limit = c.alpha_limit;
-    std::memcpy(v.bytes + pixel_block + sizeof(PixelBlock), pixel.constants.data(), pixel.constants.size() * sizeof(Four));
+    const size_t pixels = size_t(c.width) * c.height, colour_size = pixels * (c.small ? 2 : 4), depth_size = pixels * (c.deep ? 4 : 2);
+    VkDeviceSize end = Place(c, r, 0);
+    const auto room = [&](VkDeviceSize size) {
+        const VkDeviceSize at = end;
+        end = Round(end + size);
+        return at;
+    };
+    const VkFormat depth = r.depth;
+    VkDeviceSize colour_at[4], depth_at = 0, stencil_at = 0;
+    for (int t = 0; t < c.colours; t++) colour_at[t] = room(colour_size);
+    if (depth) depth_at = room(depth_size), stencil_at = room(c.deep ? pixels : 0);
+    if (!Room(end)) return false;
+    Fill(c, r);
 
     const auto lines = [&](std::vector<uint32_t>& list, VkDeviceSize at, bool two, bool back) {
         if (!two) back ? std::memcpy(list.data(), v.bytes + at, pixels * 4) : std::memcpy(v.bytes + at, list.data(), pixels * 4);
@@ -603,55 +1079,10 @@ bool Draw(CardDrawing& c)
             v.bytes[stencil_at + k] = uint8_t(c.depth[k]);
         }
 
-    vkResetCommandPool(v.device, v.commands, 0);
-    vkResetDescriptorPool(v.device, v.sets, 0);
-    VkCommandBufferBeginInfo begin{ VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO };
-    begin.flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT;
-    vkBeginCommandBuffer(v.list, &begin);
-
+    if (!Open()) return false;
+    const auto give_up = [] { return HandOver(), GiveUp(); };
     VkDescriptorSet set;
-    VkDescriptorSetAllocateInfo sa{ VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO };
-    sa.descriptorPool = v.sets, sa.descriptorSetCount = 1, sa.pSetLayouts = &v.set_layout;
-    if (!Fine(vkAllocateDescriptorSets(v.device, &sa, &set), "listing textures")) return GiveUp();
-    const VkDescriptorBufferInfo blocks[2] = { { v.shared, vertex_block, sizeof(VertexBlock) }, { v.shared, pixel_block, pixel_size } };
-    VkDescriptorImageInfo looks[kTextures];
-    VkWriteDescriptorSet writes[2 + kTextures]{};
-    for (uint32_t k = 0; k < std::size(writes); k++)
-    {
-        writes[k].sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, writes[k].dstSet = set, writes[k].dstBinding = k, writes[k].descriptorCount = 1;
-        writes[k].descriptorType = k < 2 ? VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER : VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
-        if (k < 2)
-        {
-            writes[k].pBufferInfo = &blocks[k];
-            continue;
-        }
-        const uint32_t n = k - 2;
-        const CardTexture& t = c.texture[n].there ? c.texture[n] : nothing;
-        const uint32_t levels = uint32_t(t.levels.size());
-        const auto [place, fresh] = v.textures.try_emplace(names[n]);
-        Picture& p = place->second;
-        if (fresh)
-        {
-            if (!Make(p, VK_FORMAT_R8G8B8A8_UNORM, t.levels[0].width, t.levels[0].height, levels, VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT, VK_IMAGE_ASPECT_COLOR_BIT))
-            {
-                Drop(p), v.textures.erase(place);
-                return GiveUp();
-            }
-            Move(p.image, VK_IMAGE_ASPECT_COLOR_BIT, levels, VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL);
-            VkDeviceSize at = texture_at[n];
-            for (uint32_t l = 0; l < levels; l++)
-            {
-                std::memcpy(v.bytes + at, t.levels[l].pixels.data(), t.levels[l].pixels.size() * 4);
-                const VkBufferImageCopy copy{ at, 0, 0, { VK_IMAGE_ASPECT_COLOR_BIT, l, 0, 1 }, {}, { t.levels[l].width, t.levels[l].height, 1 } };
-                vkCmdCopyBufferToImage(v.list, v.shared, p.image, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &copy);
-                at += t.levels[l].pixels.size() * 4;
-            }
-            Move(p.image, VK_IMAGE_ASPECT_COLOR_BIT, levels, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
-        }
-        looks[n] = { Looks(t), p.view, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL };
-        writes[k].pImageInfo = &looks[n];
-    }
-    vkUpdateDescriptorSets(v.device, uint32_t(std::size(writes)), writes, 0, nullptr);
+    if (!Describe(c, r, set)) return give_up();
 
     // the targets: there and back
     struct Side
@@ -678,65 +1109,36 @@ bool Draw(CardDrawing& c)
     for (int t = 0; t < c.colours; t++)
     {
         Side* const s = target(uint32_t(t), ColourFormat(c), VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT, VK_IMAGE_ASPECT_COLOR_BIT);
-        if (!s) return GiveUp();
+        if (!s) return give_up();
         s->copy[0].bufferOffset = colour_at[t];
     }
     if (depth)
     {
         Side* const s = target(4, depth, VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT, VK_IMAGE_ASPECT_DEPTH_BIT | VkImageAspectFlags(c.deep ? VK_IMAGE_ASPECT_STENCIL_BIT : VK_IMAGE_ASPECT_NONE));
-        if (!s) return GiveUp();
+        if (!s) return give_up();
         s->drawing = VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL, s->copies = c.deep ? 2 : 1;
         s->copy[0].bufferOffset = depth_at, s->copy[0].imageSubresource.aspectMask = VK_IMAGE_ASPECT_DEPTH_BIT;
         s->copy[1].bufferOffset = stencil_at, s->copy[1].imageSubresource.aspectMask = VK_IMAGE_ASPECT_STENCIL_BIT;
     }
-    VkImageView views[5];
+    std::vector<VkImageView> views;
     for (uint32_t k = 0; k < count; k++)
     {
         const Side& s = sides[k];
-        views[k] = s.picture->view;
+        views.push_back(s.picture->view);
         Move(s.picture->image, s.aspect, 1, VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL);
         vkCmdCopyBufferToImage(v.list, v.shared, s.picture->image, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, s.copies, s.copy);
         Move(s.picture->image, s.aspect, 1, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, s.drawing);
     }
-    VkFramebufferCreateInfo fi{ VK_STRUCTURE_TYPE_FRAMEBUFFER_CREATE_INFO };
-    fi.renderPass = pass, fi.attachmentCount = count, fi.pAttachments = views, fi.width = c.width, fi.height = c.height, fi.layers = 1;
-    VkFramebuffer frame;
-    if (!Fine(vkCreateFramebuffer(v.device, &fi, nullptr, &frame), "bringing the targets together")) return GiveUp();
-
-    VkRenderPassBeginInfo rb{ VK_STRUCTURE_TYPE_RENDER_PASS_BEGIN_INFO };
-    rb.renderPass = pass, rb.framebuffer = frame, rb.renderArea = { {}, { c.width, c.height } };
-    vkCmdBeginRenderPass(v.list, &rb, VK_SUBPASS_CONTENTS_INLINE);
-    vkCmdBindPipeline(v.list, VK_PIPELINE_BIND_POINT_GRAPHICS, pipeline);
-    vkCmdBindDescriptorSets(v.list, VK_PIPELINE_BIND_POINT_GRAPHICS, v.layout, 0, 1, &set, 0, nullptr);
-    const VkViewport viewport{ 0, 0, float(c.width), float(c.height), c.clamp_depth ? std::clamp(c.near_, 0.f, 1.f) : 0.f, c.clamp_depth ? std::clamp(c.far_, 0.f, 1.f) : 1.f };
-    const VkRect2D scissor{ { int32_t(c.area.left), int32_t(c.area.top) }, { c.area.right - c.area.left, c.area.bottom - c.area.top } };
-    vkCmdSetViewport(v.list, 0, 1, &viewport), vkCmdSetScissor(v.list, 0, 1, &scissor);
-    vkCmdSetDepthBias(v.list, c.push_steps, 0, c.push_slope), vkCmdSetBlendConstants(v.list, c.blend_colour.data());
-    for (int k = 0; k < 2; k++)
-    {
-        const VkStencilFaceFlags face = k ? VK_STENCIL_FACE_BACK_BIT : VK_STENCIL_FACE_FRONT_BIT;
-        vkCmdSetStencilReference(v.list, face, c.side[k].reference), vkCmdSetStencilCompareMask(v.list, face, c.side[k].read), vkCmdSetStencilWriteMask(v.list, face, c.side[k].write);
-    }
-    vkCmdBindVertexBuffers(v.list, 0, 1, &v.shared, &corners);
-    vkCmdBindIndexBuffer(v.list, v.shared, triangles, VK_INDEX_TYPE_UINT32);
-    vkCmdDrawIndexed(v.list, uint32_t(c.triangles.size()), 1, 0, 0, 0);
-    vkCmdEndRenderPass(v.list);
+    if (!BeginPass(r.pass, views, c.width, c.height)) return give_up();
+    Strokes(c, r, set);
+    EndPass();
     for (uint32_t k = 0; k < count; k++)
     {
         const Side& s = sides[k];
         Move(s.picture->image, s.aspect, 1, s.drawing, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL);
         vkCmdCopyImageToBuffer(v.list, s.picture->image, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, v.shared, s.copies, s.copy);
     }
-    VkMemoryBarrier seen{ VK_STRUCTURE_TYPE_MEMORY_BARRIER };
-    seen.srcAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT, seen.dstAccessMask = VK_ACCESS_HOST_READ_BIT;
-    vkCmdPipelineBarrier(v.list, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_HOST_BIT, 0, 1, &seen, 0, nullptr, 0, nullptr);
-    vkEndCommandBuffer(v.list);
-    vkResetFences(v.device, 1, &v.done);
-    VkSubmitInfo submit{ VK_STRUCTURE_TYPE_SUBMIT_INFO };
-    submit.commandBufferCount = 1, submit.pCommandBuffers = &v.list;
-    const bool drawn = Fine(vkQueueSubmit(v.queue, 1, &submit, v.done), "handing over a drawing") && Fine(vkWaitForFences(v.device, 1, &v.done, VK_TRUE, 20'000'000'000), "drawing");
-    vkDestroyFramebuffer(v.device, frame, nullptr);
-    if (!drawn) return GiveUp();
+    if (!HandOver()) return GiveUp();
 
     for (int t = 0; t < c.colours; t++)
     {

@@ -12,6 +12,9 @@
 #include "../platform/utf8_path.h"
 #include "lv2/lv2.h"
 #include "ps3_settings.h"
+#ifdef PS3_CARD
+#include "rsx/card/card.h"
+#endif
 
 #include <algorithm>
 #include <atomic>
@@ -52,9 +55,10 @@ namespace
 {
 RaGame* s_game = nullptr; // one per process
 
+void Say(const RaHost* host, RaLogLevel level, const std::string& text) { host->log(host, level, "ps3", text.c_str()); }
 void Say(RaLogLevel level, const std::string& text)
 {
-    if (s_game) s_game->host->log(s_game->host, level, "ps3", text.c_str());
+    if (s_game) Say(s_game->host, level, text);
     else std::fprintf(stderr, "%s\n", text.c_str());
 }
 
@@ -171,8 +175,25 @@ void Play(RaGame* game)
     }
     if (runs)
     {
+#ifdef PS3_CARD
+        const char* const how = game->host->setting(game->host, "ps3.graphics");
+        if (!how || std::strcmp(how, "processor") != 0)
+        {
+            std::string what;
+            if (ps3::rsx::card::Start(what))
+            {
+                Say(RA_LOG_INFO, "drawing with the graphics card: " + what);
+                ps3::rsx::g_keep = ps3::rsx::card::Keep(), ps3::rsx::g_card = ps3::rsx::card::Draw;
+            }
+            else Say(RA_LOG_WARN, "drawing with the processor, which is slow: " + what);
+        }
+#endif
         const ps3::lv2::Outcome r = ps3::lv2::RunProgram(game->program, game->options);
         if (!game->text.empty()) Print(0, "\n", 1);
+#ifdef PS3_CARD
+        ps3::rsx::g_keep = nullptr, ps3::rsx::g_card = nullptr;
+        ps3::rsx::card::Stop();
+#endif
         for (int port = 0; port < 4; port++) Rumble(port, false, 0);
         if (r.end == End::Exited) Say(RA_LOG_INFO, r.stopped ? "the program was ended: it did not leave by itself" : "the program ended itself (" + std::to_string(r.code) + ")");
         else
@@ -217,9 +238,14 @@ RaGame* Open(const RaHost* host, const RaGameInfo* info, char* error, size_t err
     {
         const std::string code = info->game_code_lib ? info->game_code_lib : "";
         std::string why;
-        if (code.empty()) why = "the game's code hasn't been built";
+        if (code.empty()) why = "The game's code hasn't been built. Build the game.";
         else ps3::lv2::LoadCode(PathFromUtf8(code), game->program, why);
-        if (!why.empty()) return fail(why);
+        if (!why.empty())
+        {
+            // (it plays all the same, only slowly)
+            Say(host, RA_LOG_WARN, why + " It is interpreted.");
+            host->notice(host, RA_NOTICE_WARNING, "The game runs slowly", why.c_str());
+        }
     }
 
     char saves[4096];

@@ -3,6 +3,8 @@
 // those libraries, by tools/ps3/build_game.py, with the headers of the folder kit in place of the C++ library's.
 #include "ppu_library.h"
 
+#include "ppu_export.h"
+
 #include "../../cpu/game_dll_stack_probe.h"
 
 extern const ps3::PpuFunctionEntry g_translated[]; // ppu_table.cpp, from tools/ps3/ppu_translate.py
@@ -50,11 +52,6 @@ void (*g_ppu_out_of_time)(Ppu&) = [](Ppu& c) { (*s_host->out_of_time)(c); };
 void GoNext(Ppu& c) { PPU_TAIL s_host->go_next(c); }
 } // namespace ps3
 
-#ifdef _WIN32
-#define PPU_EXPORT extern "C" __declspec(dllexport)
-#else
-#define PPU_EXPORT extern "C" __attribute__((visibility("default")))
-#endif
 PPU_EXPORT const ps3::PpuLibrary* recomp_ps3_code(const ps3::PpuHost* host)
 {
     static ps3::PpuLibrary library;

@@ -3,6 +3,8 @@
 with its code compiled by tools/ps3/build_game.py, both played by a made-up hub (tools/ps3_test/family_main.cpp).
 
 On Linux and Windows; the program needs the PowerPC compiler test_ps3_system.py names."""
+import collections
+import ctypes
 import os
 import pathlib
 import re
@@ -39,8 +41,9 @@ class FamilyTest(unittest.TestCase):
         subprocess.run([*system.CXX, "-shared", "-o", cls.library, *objects, *(["-luser32"] if WINDOWS else ["-pthread", "-ldl"])], check=True)
         cls.hub = str(cls.here / "hub.exe")
         subprocess.run([*system.CXX, *system.CXX_OPTIONS, "-o", cls.hub, str(ROOT / "tools/ps3_test/family_main.cpp"), *([] if WINDOWS else ["-pthread", "-ldl"])], check=True)
-        cls.program = cls.here / "family.elf"
-        system.build_program("family", cls.program)
+        system.build_program("family", cls.here / "family.elf")
+        cls.program = cls.here / "rom.bin"  # (as an installed game's file is called: the name says nothing)
+        shutil.copy(cls.here / "family.elf", cls.program)
         cls.code = cls.here / build_game.LIBRARY
         build_game.build(cls.program, cls.code)
 
@@ -139,17 +142,61 @@ class FamilyTest(unittest.TestCase):
             self.assertEqual(status, 1, lines)
             self.assertEqual(list((self.saves).iterdir()), [])
             return lines[-1]
-        self.assertEqual(refused(code="-"), "not opened: the game's code hasn't been built")
-        self.assertRegex(refused(code=self.here / "none.so"), r"^not opened: The game's code \(.*none\.so\) can't be loaded\. Build the game again\.$")
-        other = self.here / "other.elf"
-        other.write_bytes(self.program.read_bytes() + b"\0")
-        self.assertEqual(refused(program=other), "not opened: The game's code was built from another program file. Build the game again.")
         locked = self.here / "locked.self"
         locked.write_bytes(b"SCE\0" + bytes(1020))
         self.assertRegex(refused(program=locked), "^not opened: ")
         self.assertRegex(refused(program=self.here / "nothing.elf"), "^not opened: the program file can't be read: ")
 
-    def test_code_of_another_version_is_refused(self):
+    def interpreted_instead(self, **how):
+        self.flag("ends")
+        status, lines = self.play(**how)
+        self.assertEqual(status, 0, lines)
+        self.assertEqual(self.said(lines)[2:], ["save 00000000", "leaves by itself"])
+        self.assertNotIn("[info] instructions interpreted: 0", lines)
+        said = [line for line in lines if line.startswith("[notice] ")]
+        self.assertEqual(len(said), 1, lines)
+        self.assertTrue(said[0].startswith("[notice] The game runs slowly: "), said)
+        return said[0].split(": ", 1)[1]
+
+    def test_without_fitting_code_it_is_interpreted(self):
+        self.assertEqual(self.interpreted_instead(code="-"), "The game's code hasn't been built. Build the game.")
+        self.assertRegex(self.interpreted_instead(code=self.here / "none.so"), r"^The game's code \(.*none\.so\) can't be loaded\. Build the game again\.$")
+        other = self.here / "other.elf"
+        other.write_bytes(self.program.read_bytes() + b"\0")
+        self.assertEqual(self.interpreted_instead(program=other), "The game's code was built from another program file. Build the game again.")
+
+    def test_the_hubs_build_step(self):
+        """tools/library_cores/core_ps3.py, as tools/build_rom_code.py calls it: the library plays, and carries the stamp."""
+        sys.path.insert(0, str(ROOT / "tools" / "library_cores"))
+        import core_ps3
+        for name in core_ps3.CORE["files"]:
+            self.assertTrue((ROOT / name).is_file(), name)
+        steps = []
+        Job = collections.namedtuple("Job", "rom out work missed llvm target jobs progress stamp")
+        here = self.saves / "built"
+        code = here / build_game.LIBRARY
+
+        def job(rom):
+            return Job(str(rom), str(code), str(here / "work"), None, None, "windows" if WINDOWS else "linux", 4, lambda *a: steps.append(a), "ps3 0123456789abcdef")
+        self.assertIsNone(core_ps3.CORE["build"](job(self.program)))
+        self.assertEqual(steps[0][:3], (1, 0, 0))
+        self.assertEqual(steps[-1][0], 2)
+        self.assertEqual(steps[-1][1], steps[-1][2])
+        library = ctypes.CDLL(str(code))
+        self.assertEqual(ctypes.string_at(ctypes.addressof(ctypes.c_char.in_dll(library, "recomp_rom_stamp"))), b"ps3 0123456789abcdef")
+        if WINDOWS:  # (else the folder can't be removed)
+            free = ctypes.windll.kernel32.FreeLibrary
+            free.argtypes = [ctypes.c_void_p]
+            free(library._handle)
+        self.flag("ends")
+        status, lines = self.play(code=code)
+        self.assertEqual(status, 0, lines)
+        self.assertIn("[info] instructions interpreted: 0", lines)
+        locked = here / "locked.self"
+        locked.write_bytes(b"SCE\0" + bytes(1020))
+        self.assertRegex(core_ps3.CORE["build"](job(locked)), "^[A-Z].*\\.$")
+
+    def test_code_of_another_version_is_not_used(self):
         kit = self.here / "another"
         shutil.copytree(ROOT / "runtime/ps3/ppu", kit / "runtime/ps3/ppu")
         (kit / "runtime/cpu").mkdir(parents=True)
@@ -162,8 +209,7 @@ class FamilyTest(unittest.TestCase):
             build_game.build(self.program, kit / build_game.LIBRARY)
         finally:
             build_game.PPU = ours
-        status, lines = self.play(code=kit / build_game.LIBRARY)
-        self.assertEqual((status, lines[-1]), (1, "not opened: The game's code was built for another version of RecompArch. Build the game again."))
+        self.assertEqual(self.interpreted_instead(code=kit / build_game.LIBRARY), "The game's code was built for another version of RecompArch. Build the game again.")
 
 
 if __name__ == "__main__":

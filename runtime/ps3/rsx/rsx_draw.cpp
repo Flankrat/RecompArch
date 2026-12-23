@@ -66,6 +66,7 @@ uint64_t s_work = 0; // what is left for this drawing
 struct Level
 {
     uint32_t at, width, height, pitch;
+    uint64_t length; // in memory
 };
 struct TextureUnit
 {
@@ -130,14 +131,15 @@ void OpenTexture(uint32_t n)
         Level& l = t.level[t.levels];
         const uint32_t columns = blocks ? (width + 3) / 4 : width, lines = blocks ? (height + 3) / 4 : height;
         const uint32_t size = blocks ? t.format == kDxt1 ? 8 : 16 : bytes;
-        l = { 0, width, height, t.swizzled ? columns * size : pitch };
-        const uint64_t length = uint64_t(l.pitch) * (lines - 1) + columns * size;
-        l.at = Address(place, offset, length);
+        l = { 0, width, height, t.swizzled ? columns * size : pitch, 0 };
+        l.length = uint64_t(l.pitch) * (lines - 1) + columns * size;
+        l.at = Address(place, offset, l.length);
         if (!l.at)
         {
             if (t.levels == 0) return Missing("a texture in memory that isn't open");
             break;
         }
+        if (g_keep) g_keep->look(l.at, l.length);
         offset += l.pitch * lines;
         if (width == 1 && height == 1)
         {
@@ -768,13 +770,53 @@ void Pictures(CardDrawing& c, const CardDrawing* before)
     for (int t = 0; t < d.colours; t++) line(c.colour[t].pixels, before ? &before->colour[t].pixels : nullptr, d.colour[t].at, d.colour[t].pitch, c.small ? 2 : 4);
     if (d.depth_at) line(c.depth, before ? &before->depth : nullptr, d.depth_at, d.depth_pitch, d.deep ? 4 : 2);
 }
-void Gather(CardDrawing& c) // all but the corners
+// A name for a texture's pixels: how they lie there, and a number worked out from the bytes, which is kept until something may have changed
+uint64_t NumberOf(uint32_t at, uint64_t length)
+{
+    static std::unordered_map<uint64_t, uint64_t> known;
+    static uint64_t changes = 0;
+    if (changes != g_memory_changes || known.size() > 4096) known.clear(), changes = g_memory_changes;
+    const auto [place, fresh] = known.try_emplace(uint64_t(at) << 32 | uint32_t(length), 0);
+    if (!fresh) return place->second;
+    // (four lanes of FNV-1a's kind, eight bytes at a time)
+    uint64_t lane[4] = { 0xCBF29CE484222325, 0x9E3779B97F4A7C15, 0xC2B2AE3D27D4EB4F, 0x165667B19E3779F9 };
+    const uint8_t* p = lv2::g_memory + at;
+    const auto mix = [](uint64_t a, uint64_t b) { return std::rotl((a ^ b) * 0x9FB21C651E98DF25, 29); };
+    uint64_t left = length;
+    for (; left >= 32; left -= 32, p += 32)
+    {
+        uint64_t v[4];
+        std::memcpy(v, p, 32);
+        for (int k = 0; k < 4; k++) lane[k] = mix(lane[k], v[k]);
+    }
+    for (; left; left--, p++) lane[left & 3] = mix(lane[left & 3], *p);
+    uint64_t all = length;
+    for (uint64_t l : lane) all = mix(all, l), all ^= all >> 32;
+    return place->second = all;
+}
+bool Usable(uint32_t at, uint64_t size) { return at >= kLocal && at - kLocal < kLocalSize ? size <= kLocalSize - (at - kLocal) : at && lv2::Memory_Usable(at, size); }
+// Targets as they stay on the card: whole, not only where may be drawn. False: these can't
+bool Places(CardDrawing& c)
+{
+    if (d.swizzled) return false;
+    const uint32_t wide = Reg(0, 0x200), high = Reg(0, 0x204); // from, how many
+    c.width = std::min((wide & 0xFFFF) + (wide >> 16), 4096u), c.height = std::min((high & 0xFFFF) + (high >> 16), 4096u);
+    if (d.area.right > c.width || d.area.bottom > c.height) return false;
+    const auto fits = [&](const CardPlace& p, uint32_t bytes) { return p.pitch >= c.width * bytes && Usable(p.at, uint64_t(p.pitch) * (c.height - 1) + uint64_t(c.width) * bytes); };
+    for (int t = 0; t < d.colours; t++)
+        if (c.colour[t].place = { d.colour[t].at, d.colour[t].pitch }; !fits(c.colour[t].place, d.colour_format == 3 ? 2 : 4)) return false;
+    c.has_depth = d.depth_at != 0, c.depth_place = { d.depth_at, d.depth_pitch };
+    return !c.has_depth || fits(c.depth_place, d.deep ? 4 : 2);
+}
+enum Kind { kWithPictures, kNamed, kNamedWithPixels }; // everything; only the targets' places and the textures' names, pixels where the card doesn't know a name; or always
+void Gather(CardDrawing& c, Kind kind) // all but the corners
 {
     c.vertex = &s_vertex, c.pixel = &d.program;
-    c.width = d.area.right, c.height = d.area.bottom, c.area = d.area;
+    if (kind == kWithPictures) c.width = d.area.right, c.height = d.area.bottom;
+    c.area = d.area;
     c.small = d.colour_format == 3, c.solid = d.colour_format == 5, c.colours = d.colours;
     for (int t = 0; t < d.colours; t++) c.colour[t].index = d.colour[t].index, c.colour[t].mask = d.colour[t].mask, c.colour[t].blend = d.colour[t].blend;
-    Pictures(c, nullptr);
+    if (kind == kWithPictures) Pictures(c, nullptr);
     c.deep = d.deep, c.depth_test = d.depth_test, c.depth_write = d.depth_write, c.stencil = d.stencil, c.depth_order = R(kDepthOrder) & 7;
     for (int k = 0; k < 2; k++)
     {
@@ -798,10 +840,19 @@ void Gather(CardDrawing& c) // all but the corners
         to.there = true, to.in_pixels = t.in_pixels, to.remap = t.remap, to.smaller = t.smaller, to.larger = t.larger;
         to.wrap[0] = t.wrap[0], to.wrap[1] = t.wrap[1], to.least = t.least, to.most = t.most, to.bias = t.bias, to.border = t.border;
         const uint32_t levels = t.smaller < 3 || t.smaller > 6 ? 1 : t.levels;
+        to.levels.clear(), to.name.clear();
+        if (kind != kWithPictures)
+        {
+            const auto key = [&](uint64_t v) { to.name.append(reinterpret_cast<const char*>(&v), sizeof v); };
+            key(t.format | uint64_t(t.swizzled) << 8 | uint64_t(levels) << 16);
+            for (uint32_t k = 0; k < levels; k++) key(uint64_t(t.level[k].width) << 32 | t.level[k].height), key(t.level[k].pitch), key(NumberOf(t.level[k].at, t.level[k].length));
+        }
+        const bool known = kind == kNamed && g_keep->known(to.name);
         for (uint32_t k = 0; k < levels; k++)
         {
             const Level& l = t.level[k];
             CardTexture::Level& picture = to.levels.emplace_back(CardTexture::Level{ l.width, l.height, {} });
+            if (known) continue;
             picture.pixels.reserve(size_t(l.width) * l.height);
             for (uint32_t y = 0; y < l.height; y++)
                 for (uint32_t x = 0; x < l.width; x++)
@@ -897,7 +948,7 @@ void Draw()
 
     static CardDrawing card, before; // (their lists keep their memory)
     bool by_card = false;
-    if (g_card)
+    if (g_card || g_keep)
     {
         card = {};
         walk(
@@ -910,9 +961,29 @@ void Draw()
                 return k->second;
             },
             [&](uint32_t a, uint32_t b, uint32_t c) { card.triangles.insert(card.triangles.end(), { a, b, c }); });
-        if (fine && !card.triangles.empty())
+        if (fine && card.triangles.empty()) return;
+        if (fine && g_keep && Places(card))
         {
-            Gather(card);
+            Gather(card, kNamed);
+            if (g_keep->draw(card)) return;
+            if (card.again) // (the card has thrown textures away, some of this drawing's among them)
+            {
+                Gather(card, kNamedWithPixels);
+                if (g_keep->draw(card)) return;
+            }
+        }
+        if (g_keep)
+        {
+            const auto take = [&](uint32_t at, uint32_t pitch, uint32_t bytes) {
+                g_keep->take(at, d.swizzled ? uint64_t(bytes) << (d.log_width + d.log_height) : uint64_t(pitch) * (d.area.bottom - 1) + uint64_t(d.area.right) * bytes);
+            };
+            for (int t = 0; t < d.colours; t++) take(d.colour[t].at, d.colour[t].pitch, d.colour_format == 3 ? 2 : 4);
+            if (d.depth_at) take(d.depth_at, d.depth_pitch, d.deep ? 4 : 2);
+            g_memory_changes++;
+        }
+        if (fine && g_card)
+        {
+            Gather(card, kWithPictures);
             for (int t = 0; t < card.colours; t++) before.colour[t].pixels = card.colour[t].pixels;
             before.depth = card.depth, before.width = card.width, before.height = card.height, before.small = card.small;
             by_card = g_card(card);
@@ -943,7 +1014,7 @@ void Draw()
     {
         static CardDrawing processor;
         processor = {};
-        Gather(processor);
+        Gather(processor, kWithPictures);
         g_card_check(card, processor);
     }
 }
@@ -971,6 +1042,8 @@ void Input(uint32_t n, const Four& v)
 } // namespace
 
 bool (*g_card)(CardDrawing&) = nullptr;
+const CardKeep* g_keep = nullptr;
+uint64_t g_memory_changes = 0;
 void (*g_card_check)(const CardDrawing&, const CardDrawing&) = nullptr;
 
 bool Work(uint64_t amount)

@@ -14,6 +14,7 @@ player who built it, not to be passed on.
 """
 import argparse
 import hashlib
+import json
 import os
 import pathlib
 import subprocess
@@ -39,8 +40,10 @@ class Failed(Exception):
     pass
 
 
-def build(program_file, out, work=None, llvm=None, jobs=None, target=None):
-    """Raises Failed or ps3_program.NotReadable. Returns ppu_translate.summary's numbers."""
+def build(program_file, out, work=None, llvm=None, jobs=None, target=None, stamp=None, progress=lambda done, total, text: None):
+    """Raises Failed or ps3_program.NotReadable. Returns ppu_translate.summary's numbers.
+    stamp: a text the library exports as recomp_rom_stamp, by which the hub knows whether it is out of date."""
+    progress(0, 0, "Reading the game's code")
     out = pathlib.Path(out).resolve()
     work = pathlib.Path(work or str(out) + ".build").resolve()
     target = target or ("windows" if os.name == "nt" else "linux")
@@ -49,7 +52,8 @@ def build(program_file, out, work=None, llvm=None, jobs=None, target=None):
     data = pathlib.Path(program_file).read_bytes()
     fresh = work / "fresh"
     found, files = ppu_translate.translate(ps3_program.read_program(data), fresh)
-    (fresh / "ppu_program.cpp").write_text(f"#include <stdint.h>\nextern const uint32_t g_program_size = {len(data)}u, g_program_crc = {zlib.crc32(data)}u;\n")
+    (fresh / "ppu_program.cpp").write_text(f"#include <stdint.h>\n#include \"ppu_export.h\"\nextern const uint32_t g_program_size = {len(data)}u, g_program_crc = {zlib.crc32(data)}u;\n"
+                                          + (f"PPU_EXPORT extern const char recomp_rom_stamp[];\nconst char recomp_rom_stamp[] = {json.dumps(stamp)};\n" if stamp else ""))
     # only what changed gets a new date, so only that is compiled again
     generated.mkdir(exist_ok=True)
     names = {p.name for p in fresh.iterdir()}
@@ -85,9 +89,11 @@ def build(program_file, out, work=None, llvm=None, jobs=None, target=None):
     todo = [s for s in sources if not same_flags or dll.stale(str(s), object_of(s), object_of(s) + ".d")]
     todo.sort(key=lambda s: -s.stat().st_size)  # the largest first
     with ThreadPoolExecutor(max(1, jobs or os.cpu_count() or 4)) as pool:
-        for source, r in pool.map(compile_one, todo):
+        progress(0, len(todo), "Compiling the game's code")
+        for done, (source, r) in enumerate(pool.map(compile_one, todo), 1):
             if r.returncode:
                 raise Failed(f"{source}:\n{r.stderr[:3000]}")
+            progress(done, len(todo), "Compiling the game's code")
     signature_file.write_text(signature)
 
     out.parent.mkdir(parents=True, exist_ok=True)

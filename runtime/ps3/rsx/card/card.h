@@ -41,5 +41,6 @@ bool Translate(const CardDrawing& drawing, PixelText& to);
 
 bool Start(std::string& what); // false: no Vulkan here. "what": the card's name, or why not
 void Stop();
-bool Draw(CardDrawing& drawing);
+bool Draw(CardDrawing& drawing); // for g_card
+const CardKeep* Keep();          // for g_keep
 } // namespace ps3::rsx::card

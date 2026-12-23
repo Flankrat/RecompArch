@@ -8,6 +8,7 @@
 
 #include <array>
 #include <cstdint>
+#include <string>
 #include <vector>
 
 namespace ps3::rsx
@@ -103,6 +104,11 @@ struct CardTexture
         std::vector<uint32_t> pixels; // red in the lowest byte, then green, blue, alpha
     };
     std::vector<Level> levels;
+    std::string name; // the same for the same pixels (CardKeep). The levels may lie here without theirs then
+};
+struct CardPlace // in the console's memory
+{
+    uint32_t at = 0, pitch = 0;
 };
 struct CardDrawing
 {
@@ -118,10 +124,13 @@ struct CardDrawing
         uint32_t index, mask; // which of the four; what may be written: 1 red, 2 green, 4 blue, 8 alpha
         bool blend;
         std::vector<uint32_t> pixels; // alpha, red, green, blue from the highest byte on, or 5, 6 and 5 bits; empty: no target
+        CardPlace place;
     } colour[4] = {};
     int colours = 0;
     bool small = false, solid = false; // 5, 6 and 5 bits; no alpha of their own
     std::vector<uint32_t> depth;       // empty: none. 24 bits and 8 of stencil below them, or (deep: false) 16 bits
+    CardPlace depth_place;
+    bool has_depth = false;
     bool deep = false, depth_test = false, depth_write = false, stencil = false;
     uint32_t depth_order = 7; // 0 never, 1 less, 2 equal, 4 greater, any mixture
     struct Side
@@ -140,9 +149,24 @@ struct CardDrawing
     uint32_t alpha_order = 7, alpha_limit = 0;
     bool half_result = false, own_depth = false;
     CardTexture texture[16];
+    bool again = false; // (CardKeep) not drawn: it has to come with all textures' pixels
 };
 // Draws and leaves the new pictures in "colour" and "depth". False: it can't, the processor has to
 extern bool (*g_card)(CardDrawing& drawing);
+// The same with targets that stay on the card ("place" says where they belong, their pixels aren't looked at)
+struct CardKeep
+{
+    bool (*draw)(CardDrawing& drawing); // false: it can't
+    bool (*clear)(const CardDrawing& targets, uint32_t colour, uint32_t depth, bool clear_depth, bool clear_stencil);
+    void (*look)(uint32_t at, uint64_t size); // this memory is about to be read: it gets what the card has drawn
+    void (*take)(uint32_t at, uint64_t size); // ... to be written by others: the card's pictures of it are no good then
+    void (*mark)();  // all goes to memory, and the program may write into any of it from now on
+    void (*doubt)(); // only the latter
+    bool (*known)(const std::string& name); // a texture the card has
+};
+extern const CardKeep* g_keep;
+extern uint64_t g_memory_changes; // counts how often pictures in memory may have changed
+void TakeAt(uint32_t location, uint32_t offset, uint64_t size, bool only_look = false); // CardKeep's, for memory as commands name it
 // For tests: each drawing is done by both, and this gets both results. The processor's stays in memory
 extern void (*g_card_check)(const CardDrawing& card, const CardDrawing& processor);
 } // namespace ps3::rsx
