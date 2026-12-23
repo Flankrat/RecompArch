@@ -61,6 +61,8 @@ struct GameListAction
     int activated = -1;    // ... double-clicked or Enter / A pressed on it: play it
     int properties = -1;   // "Properties" from its right-click menu
     int openFolder = -1;   // "Open game folder" from its right-click menu
+    bool inside = false;   // the keyboard's or controller's cursor is on a game
+    bool framed = false;   // ... on the list as a whole (after Escape / B)
 };
 
 // The colour a compatibility is written in, in the list and in the game's Properties

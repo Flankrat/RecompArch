@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // FIFO recordings (fifo_record.h).
+#include "fifo_file.h"
 #include "fifo_record.h"
 #include "gx_state.h"
 #include "gx_stats.h"
@@ -8,8 +9,6 @@
 #include "../region.h"
 #include "../install/releases.h"
 #include "../platform/platform.h"
-
-#include <zlib.h>
 
 #include <algorithm>
 #include <atomic>
@@ -229,21 +228,6 @@ void FifoRec_OnFrame()
 // ------------------------------------------------------------------ playback
 namespace
 {
-struct Record
-{
-    char type;
-    uint32_t size;
-    std::vector<uint8_t> comp;   // (kept compressed: a long recording is big unpacked)
-};
-
-bool Unpack(const Record& r, std::vector<uint8_t>& out)
-{
-    out.resize(r.size);
-    if (!r.size) return true;
-    uLongf n = r.size;
-    return uncompress(out.data(), &n, r.comp.data(), (uLong)r.comp.size()) == Z_OK && n == r.size;
-}
-
 // The recorded state as commands, run through the GP as the game's would be: every CP
 // register, XF memory and registers, the BP registers but those that start something (draw
 // done, tokens, EFB copies, bounding box resets, palette loads), the konst colours, the mask
@@ -308,19 +292,8 @@ void FifoPlay_Run(const std::filesystem::path& file, int loops, bool fast)
     if (fread(magic, 1, 8, f) != 8 || memcmp(magic, kMagic, 8) || fread(&version, 4, 1, f) != 1 || version != kVersion ||
         fread(id, 1, 16, f) != 16)
         FATAL("{} is not a FIFO recording of this version", file.string());
-    std::vector<Record> records;
-    int frames = 0;
-    for (;;)
-    {
-        Record r;
-        uint32_t hdr[2];
-        if (fread(&r.type, 1, 1, f) != 1 || fread(hdr, 4, 2, f) != 2) break;
-        r.size = hdr[0];
-        r.comp.resize(hdr[1]);
-        if (hdr[1] && fread(r.comp.data(), 1, hdr[1], f) != hdr[1]) break;   // (cut off: the recording ended there)
-        frames += r.type == 'F';
-        records.push_back(std::move(r));
-    }
+    std::vector<FifoFileRecord> records;
+    const int frames = FifoFile_ReadRecords(f, records);
     fclose(f);
     LOG_INFO("FIFO playback: {} ({}), {} frames", file.string(), id, frames);
     { void Video_ApplyGameSettings(const std::string&); Video_ApplyGameSettings(id); }   // (main.cpp: the game's graphics settings)
@@ -332,9 +305,9 @@ void FifoPlay_Run(const std::filesystem::path& file, int loops, bool fast)
     auto next = std::chrono::steady_clock::now();
     for (int loop = 0; !loops || loop < loops; loop++)
     {
-        for (const Record& r : records)
+        for (const FifoFileRecord& r : records)
         {
-            if (!Unpack(r, data))
+            if (!FifoFile_Unpack(r, data))
             {
                 LOG_WARN("FIFO playback: a damaged record ('{}')", r.type);
                 continue;

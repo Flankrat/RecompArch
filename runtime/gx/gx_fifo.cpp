@@ -256,7 +256,8 @@ static uint32_t s_burstBytesCollected = 0;                // bytes in the curren
 // memory, so a game's frame sync can be seen where it stopped without RECOMP_GX_BREAK_LOG,
 // whose thousands of log lines change the timing enough that a hang seldom happens with it
 // (Call of Duty 2's front end). kind: 'C' control write (a: old, b: new), 'A' armed (a:
-// address, b: what was decided: 'S' stop there, 'L' left already / outside, 'R' read again),
+// address, b: what was decided: 'S' stop there, 'L' left already / outside, 'O' from before the
+// last FIFO reset, 'R' read again),
 // 'H' hit, 'F' the GP's FIFO set empty, 'X' FIFO reset (a: bytes dropped); pos: the stream
 // position it is about (the stop, or the write pointer), sent / read: the stream then.
 struct BreakEvent { char kind; uint32_t a, b; int64_t pos, sent, read; };
@@ -277,6 +278,42 @@ static void BreakEventAdd(char kind, uint32_t a, uint32_t b, int64_t pos)
 // leaves them out when it turns a distance in the FIFO into one in the stream.
 struct OrphanBytes { int64_t end; int64_t n; };
 static std::deque<OrphanBytes> s_orphans;
+// The stream position `distance` FIFO bytes after the position `from`: further on by the bytes
+// orphaned in between
+static int64_t StreamPosAfter(int64_t from, int64_t distance)
+{
+    int64_t at = from + distance;
+    for (const OrphanBytes& o : s_orphans)
+        if (o.end > from && o.end - o.n < at) at += o.n;
+    return at;
+}
+
+// The write pointers the game has read (PI 0x14: GXGetFifoPtrs, GXSaveCPUFifo), newest last, and
+// how many it had read at the last FIFO reset. A game's breakpoint addresses are such values, so
+// they tell an address from before the reset from one after it (CP_ArmBreakpoint).
+static uint32_t s_wptrReads[256];
+static uint64_t s_wptrReadCount = 0, s_wptrReadsAtReset = 0;
+void GX_NoteWptrRead(uint32_t wptr)   // (hw/mmio.cpp PI_Read32, the game's thread)
+{
+    wptr &= 0x1FFFFFE0;
+    if (s_wptrReadCount && s_wptrReads[(s_wptrReadCount - 1) % std::size(s_wptrReads)] == wptr &&
+        s_wptrReadCount != s_wptrReadsAtReset) return;   // (the same again: a game polling it)
+    s_wptrReads[s_wptrReadCount++ % std::size(s_wptrReads)] = wptr;
+}
+// Whether the game read this address before the last FIFO reset and not since
+static bool FromBeforeReset(uint32_t address)
+{
+    if (!s_wptrReadsAtReset) return false;   // (no reset, or nothing read before it)
+    const uint64_t kept = std::min<uint64_t>(s_wptrReadCount, std::size(s_wptrReads));
+    bool before = false;
+    for (uint64_t i = s_wptrReadCount - kept; i < s_wptrReadCount; i++)
+    {
+        if (s_wptrReads[i % std::size(s_wptrReads)] != address) continue;
+        if (i >= s_wptrReadsAtReset) return false;
+        before = true;
+    }
+    return before;
+}
 static inline bool RecordingToRAM();              // the CPU's FIFO isn't the GP's (below)
 static bool GPFifoPending(uint32_t base);         // a FIFO the CPU filled, not handed to the GP yet
 // Where each FIFO's write pointer is in the GP's command stream, by its base address: set as
@@ -454,12 +491,20 @@ static void CP_ArmBreakpoint()
         bool beforeFresh = !gp && s_gpFreshFloor >= 0 && at < s_gpFreshFloor;
         // (there, from where it was set empty: the address is that far on from its write pointer then)
         const bool fromFresh = gp && size && s_gpFreshFloor >= 0 && at < s_gpFreshFloor && base == s_gpFreshBase;
+        // (Either way the position is counted on from the write pointer, not a lap back and then a
+        // lap on: the bytes orphaned during the last lap are not between here and there. Taken off
+        // all the same, they put the stop that many bytes too early, 1,595 in Call of Duty 2 and
+        // 4,206 in Spider-Man 2, so a breakpoint the game had left on ahead of the write pointer
+        // stopped the GP inside, or before, the commands of the GXInit that follows a FIFO reset,
+        // and both games then waited for read idle forever. Bytes orphaned later, before the
+        // write pointer gets there, move the stop on: OrphanPartialBurst.)
         if (fromFresh)
         {
             const uint32_t fw = s_gpFreshWptr & 0x1FFFFFE0;
-            at = s_gpFreshFloor + (int64_t)(brk >= fw ? brk - fw : brk + size - fw);
+            at = StreamPosAfter(s_gpFreshFloor, (int64_t)(brk >= fw ? brk - fw : brk + size - fw));
         }
-        else if (size && (at < 0 || beforeFresh || (behind > size / 2 && !sinceLetGo))) at += size;
+        else if (size && (at < 0 || beforeFresh || (behind > size / 2 && !sinceLetGo)))
+            at = StreamPosAfter(wptrPos, (int64_t)size - (int64_t)behind);
         // Armed again at the address the GP was just let go from: the hardware GP has read
         // on past it by then (it runs on the moment the breakpoint goes off), so it doesn't
         // stop there again. Ours stood still until its thread got to run, and a breakpoint
@@ -468,6 +513,17 @@ static void CP_ArmBreakpoint()
         // An address outside the FIFO never matches the read pointer: no stop (Call of Duty
         // 2 arms one at 0; its stream position was clamped to the start and stopped the GP)
         bool outside = size && (brk < (base & 0x1FFFFFE0) || brk > (end & 0x1FFFFFE0));
+        // Nor one the game saved before the last FIFO reset (GXAbortFrame): the commands it marks
+        // the end of are gone, and in the FIFO started over the address is just some place in the
+        // new commands. The reset turns the breakpoint off (GX_ResetFifo), but this SDK's library
+        // keeps its own copy of the control register and writes the breakpoint back on with the
+        // next GXSetGPFifo, at the old address; and Treyarch's engine arms the next frame's saved
+        // end from its retrace callback, whenever that comes. In Spider-Man 2 both were inside the
+        // first 0x8C0 bytes, GXInit's: the GP stopped there and the game waited for it to read
+        // idle forever. (That is the game's own bug, and by Dolphin's code the console stops there
+        // too, but only if the movie before it ended with the write pointer that near the FIFO's
+        // start.)
+        const bool beforeReset = !outside && FromBeforeReset(brk);
         // ...unless the game has put the GP's read pointer back before it since (GXSetGPFifo
         // with saved pointers, the write pointer at or past it): the hardware GP reads up to
         // it again and stops there, a hit at once. Pokemon XD hands frames over that way: its
@@ -482,7 +538,7 @@ static void CP_ArmBreakpoint()
             rereads = toBrk > 0 && toBrk <= toW;
         }
         s_cpRptrSet = false;
-        if (!outside && rereads && at >= 0 && at == s_releasedAt)
+        if (!outside && !beforeReset && rereads && at >= 0 && at == s_releasedAt)
         {
             s_releasedAt = -1;
             s_breakAt.store(-1);
@@ -505,17 +561,18 @@ static void CP_ArmBreakpoint()
         // after it, so a frame-end breakpoint at the write pointer can be a few bytes before
         // where the GP was let go; Batman: Dark Tomorrow's then no longer stopped the GP.)
         bool passed = !gp && at >= 0 && s_releasedMax >= 0 && at + 32 < s_releasedMax;
-        if (outside || (at >= 0 && at == s_releasedAt) || passed)
+        if (outside || beforeReset || (at >= 0 && at == s_releasedAt) || passed)
         {
             s_releasedAt = -1;
             s_breakHit.store(false);
             s_breakAt.store(-1);
             if (s_gpStopAt.exchange(-1) >= 0) GX_KickGPU();   // it was stopped: it reads on
-            BreakEventAdd('A', brk, 'L', at);
+            BreakEventAdd('A', brk, beforeReset ? 'O' : 'L', at);
             if (s_breakLogs < s_breakLogMax)
             {
                 s_breakLogs++;
                 if (outside) LOG_INFO("GX: FIFO breakpoint at {:08x}, outside the FIFO {:08x}-{:08x}: not stopping", brk, base, end);
+                else if (beforeReset) LOG_INFO("GX: FIFO breakpoint at {:08x}, an address from before the FIFO reset: not stopping", brk);
                 else LOG_INFO("GX: FIFO breakpoint armed again at stream byte {}, which the GP already left: not stopping", at);
             }
             CP_UpdateInterrupts();
@@ -1813,8 +1870,15 @@ static bool s_gatherToRAM = false;   // the bytes counted by s_burstBytesCollect
 static void OrphanPartialBurst()
 {
     if (s_gatherToRAM || !s_burstBytesCollected) return;
-    s_orphans.push_back({ s_streamW.load(), (int64_t)s_burstBytesCollected });
+    const int64_t end = s_streamW.load(), n = (int64_t)s_burstBytesCollected;
+    s_orphans.push_back({ end, n });
     if (s_orphans.size() > 4096) s_orphans.pop_front();
+    // a breakpoint armed ahead of the write pointer: these bytes come before it in the stream but
+    // not in the FIFO, so it is that much further on
+    std::lock_guard lk(s_breakMutex);
+    const int64_t wptrPos = end - n;
+    if (s_breakAt.load() > wptrPos) s_breakAt += n;
+    if (s_gpStopAt.load() > wptrPos) s_gpStopAt += n;
 }
 
 // WPAR written (mtspr 921): the gather pipe is reset and the bytes of an unfinished burst are
@@ -1929,8 +1993,9 @@ void GPFifo_WriteBytes(const uint8_t* b, uint32_t n)
 
 // PI FIFO reset (PI 0x18 bit 0; GXAbortFrame and the SDK's abort on a reset): the gather
 // pipe and the GP's unread commands are dropped, as Dolphin does (HW/ProcessorInterface.cpp
-// PI_FIFO_RESET: GPFifo::ResetGatherPipe and Fifo::ResetVideoBuffer). A command cut off
-// by it would otherwise take the first bytes the game sends afterwards as its rest.
+// PI_FIFO_RESET: GPFifo::ResetGatherPipe, CommandProcessorManager::ResetFifo and
+// Fifo::ResetVideoBuffer). A command cut off by it would otherwise take the first bytes the
+// game sends afterwards as its rest.
 void GX_ResetFifo()
 {
     auto lk = GX_SyncGPU();   // everything handed to the GPU thread is in s_unparsedBytes now
@@ -1940,6 +2005,27 @@ void GX_ResetFifo()
     s_burstBytesCollected = 0;
     lk.unlock();   // (the breakpoint's lock is taken before the GPU's elsewhere: never the other way)
     BreakEventAdd('X', (uint32_t)dropped, 0, -1);
+    {
+        // The command processor's registers too: the FIFOs linked, everything else in the control
+        // register off (GP reads, the breakpoint, the interrupts), the watermarks and the counter
+        // select back to their defaults (Dolphin, VideoCommon/CommandProcessor.cpp
+        // CommandProcessorManager::ResetFifo, called for PI_FIFO_RESET).
+        std::lock_guard bl(s_breakMutex);
+        s_commandProcessorRegisters[1] = 0x0010;
+        s_commandProcessorRegisters[3] = 0;
+        s_cmdFifoLowMark = 0;
+        s_cmdFifoHighMark = (g_isGameCube ? 0x03FFFFFFu : 0x1FFFFFFFu) & ~31u;
+        // a GP held at a breakpoint isn't any more; what was before the reset is gone, and with it
+        // every stream position worked out from there
+        s_breakAt.store(-1);
+        s_gpStopAt.store(-1);
+        s_breakHit.store(false);
+        s_releaseDeferred = false;
+        s_releasedAt = s_releasedMax = -1;
+        s_orphans.clear();
+        s_wptrReadsAtReset = s_wptrReadCount;
+        CP_UpdateInterrupts();
+    }
     static int logs = 0;
     if (dropped && logs < 4) { logs++; LOG_INFO("GX: FIFO reset: {} unread command bytes dropped", dropped); }
 }

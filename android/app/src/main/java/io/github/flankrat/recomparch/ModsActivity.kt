@@ -206,7 +206,7 @@ class ModsActivity : AppCompatActivity() {
         }
         runWithProgress(getString(R.string.mods_installing, name)) {
             val dir = File(cacheDir, "mod_import").apply { mkdirs() }
-            val file = File(dir, name.replace(Regex("[^A-Za-z0-9._ -]"), "_"))
+            val file = File(dir, plainFileName(name.replace(Regex("[^A-Za-z0-9._ -]"), "_")))
             contentResolver.openInputStream(uri)?.use { input -> file.outputStream().use { input.copyTo(it) } }
             // (the core removes its copy when it's done, or keeps it until the disc image is given)
             NativeLibrary.modsInstallFile(file.absolutePath, name.substringBeforeLast('.'))
