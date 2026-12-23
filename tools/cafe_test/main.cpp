@@ -390,6 +390,61 @@ static void StartersRace()
     End();
 }
 
+// ---- no overtaking: a boss wakes a first helper, does something else, and wakes a second one on another
+// core, which uses what the first one writes at its very beginning. 5000 cycles lie between them; a PC that
+// wakes the second one's host thread sooner must not turn them round.
+static OSSemaphore* s_two[2];
+static OSThread_t* s_after[2];          // whom each of the two starts, when it is about to wait itself
+static uint32 s_overtaken;
+GUEST(FirstHelper)
+{
+    OSResumeThread(s_after[0]);
+    for (;;)
+    {
+        OSWaitSemaphore(s_two[0]);
+        st32n(base, kShared + 4, ld32n(base, kShared));
+        OSSignalEvent(s_ask);
+    }
+}
+GUEST(SecondHelper)
+{
+    OSResumeThread(s_after[1]);
+    for (;;)
+    {
+        OSWaitSemaphore(s_two[1]);
+        if (ld32n(base, kShared + 4) != ld32n(base, kShared)) s_overtaken++;
+        s_starts++;
+        OSSignalEvent(s_answer);
+    }
+}
+GUEST(HelpersBoss)
+{
+    for (uint32 round = 1; round <= 1000; round++)
+    {
+        st32n(base, kShared, round);
+        OSSignalSemaphore(s_two[0]);
+        WORK(5000);
+        OSSignalSemaphore(s_two[1]);
+        OSWaitEvent(s_ask);
+        OSWaitEvent(s_answer);
+    }
+}
+static void NoOvertaking()
+{
+    Begin();
+    s_overtaken = 0;
+    s_starts = 0;
+    for (OSSemaphore*& semaphore : s_two) OSInitSemaphore(semaphore = Make<OSSemaphore>(), 0);
+    for (OSEvent** event : { &s_ask, &s_answer }) OSInitEvent(*event = Make<OSEvent>(), OSEvent::EVENT_STATE::STATE_NOT_SIGNALED, OSEvent::EVENT_MODE::MODE_AUTO);
+    s_after[1] = MakeThread(1, 16, HelpersBoss, 0, false);
+    s_after[0] = MakeThread(4, 16, SecondHelper, 0, false);
+    MakeThread(2, 16, FirstHelper);
+    Run();
+    CHECK_EQ(s_starts, (uint64)1000);
+    CHECK_EQ(s_overtaken, 0u);
+    End();
+}
+
 // ---- who runs: priorities, order of arrival, a better thread takes over, no thread gets in while
 // interrupts are off, suspending and moving a thread that runs on another core
 static std::string s_order;
@@ -694,6 +749,12 @@ static void Pace()
     CHECK(pace.MayGoOn(0));              // to 100 after core 1's start, which has not happened yet
     pace.Spend(0, 1);
     CHECK(!pace.MayGoOn(0) && pace.MayStart(1));
+    pace.StartAt(2, 39);
+    CHECK(!pace.MayStart(1) && pace.MayStart(2));        // core 2, idle as well, comes first
+    pace.Begin(2, 39);
+    CHECK(!pace.MayStart(1));
+    pace.Spend(2, 1);
+    CHECK(pace.MayStart(1));
     pace.Reset(pace.Get());
     pace.StartAt(1, 40);
     pace.StartAt(2, 40);
@@ -761,7 +822,7 @@ int main(int argc, char** argv)
     }
     static constexpr struct { const char* name; void (*run)(); } kScenarios[] = {
         { "lost-updates", LostUpdates }, { "lost-wake-ups", LostWakeUps }, { "starvation", Starvation },
-        { "close-together", CloseTogether }, { "starters-race", StartersRace }, { "who-runs", WhoRuns }, { "time", Time }, { "wander", Wander },
+        { "close-together", CloseTogether }, { "starters-race", StartersRace }, { "no-overtaking", NoOvertaking }, { "who-runs", WhoRuns }, { "time", Time }, { "wander", Wander },
         { "same-every-time", SameEveryTime }, { "real-time", RealTime }, { "exports", Exports },
     };
     Pace();
