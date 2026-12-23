@@ -20,11 +20,10 @@ now its own project; see [CREDITS.md](CREDITS.md) and the
 ## You bring the games
 
 RecompArch comes with no games, no BIOS or firmware and no console keys, and it never downloads
-any of them. This repository doesn't hold any either. You use your own copy: your disc image or
-game file, and for the consoles that encrypt their games, your own key file (see
-[Key files](#key-files)).
-The game's code is built on your PC from that copy. That also means the RecompArch folder ends up
-holding files from your games, so keep it to yourself.
+any of them. You use your own copy: your disc image or game file, and for the consoles that encrypt
+their games, your own key file (see [Key files](#key-files)). The game's code is built on your PC
+from that copy. That also means the RecompArch folder ends up holding files from your games, so
+keep it to yourself.
 
 ## Where each console is
 
@@ -44,19 +43,19 @@ These are in the hub and can be played:
 The PlayStation already installs, builds and plays programs in the hub, but stays hidden there
 until it plays a game from a disc (developers can show it with `RECOMP_UNFINISHED_CONSOLES=1`).
 
-The rest are still in progress and not in the program yet. Homebrew runs in our tests on the
-Wii U, the PS3 and the NES, whose hub support is in review. Further back, with the processor and
-a good part of the hardware working in tests: the SNES (Super FX cartridges too), PS2, PSP,
-PS Vita, Nintendo DS, Nintendo 3DS, Dreamcast, Saturn, Virtual Boy, Game Boy Advance and
-WonderSwan. A console moves into the hub once it plays something real, not before.
+The rest are still in progress, and the hub doesn't offer them yet. Homebrew runs in our tests on
+the NES, SNES, Game Boy Advance, Nintendo DS, Saturn, Dreamcast, PSP, PS3 and Wii U. The PS2,
+PS Vita and Virtual Boy are further back: they run small test programs and draw their first
+pictures. The 3DS can read a game file and translate its code but doesn't run it yet, and the
+WonderSwan is only a processor so far.
 
 ## Platforms
 
-Windows 10 and 11 (x64) is the main platform, and everything is tried there first.
+Windows 10 and 11 (x64) run every console in the table above.
 
-Linux (x86-64) and the Steam Deck get the same hub as a native program. GameCube, Wii and
-Xbox 360 games build and play there; the original Xbox's games don't build on Linux yet. The
-Windows build also runs under Proton or Wine. Details in [docs/linux.md](docs/linux.md).
+Linux (x86-64) and the Steam Deck get the same hub as a native program, with every console in the
+table but the original Xbox, whose games don't build on Linux yet. The Windows build also runs
+under Proton or Wine. Details in [docs/linux.md](docs/linux.md).
 
 Android 13 or newer, on a 64-bit ARM phone with Vulkan, has the hub as an app. It's experimental:
 GameCube and Wii games work, and Xbox 360 support there is early and may be slow on today's
@@ -96,9 +95,8 @@ checks it and keeps it in its `keys` folder. Which file each console needs, wher
 the first-start page and Settings > Program > **Key files...** work is in the
 [setup guide](docs/players/setup.md).
 
-No key ships with RecompArch, in the program, the repository or its history. A key is used once,
-while a game installs; building and playing don't touch it, and it never leaves your PC or ends up
-in a log or crash report. We can't help you find one.
+RecompArch ships without any keys. Yours is only used to decrypt a game, normally once while it
+installs. It never leaves your PC or ends up in a log or crash report. We can't help you find one.
 
 ## Trying a GameCube or Wii game nobody has added
 
@@ -231,11 +229,10 @@ console in Options > Settings, for one game in its Properties), kept under `[x36
 Xbox controller, and Options > Controllers > Xbox Controllers maps a port to any controller or
 the keyboard, with profiles per game. Its log is `games/<Name>/RecompArch.log`.
 
-Original Xbox games have two renderers. **Software** draws on the processor: exact, but slow in
-busy scenes, and it's still the default. **Graphics card** (Renderer, in the console's settings)
-draws with Vulkan 1.3 and is much faster, but it's new and tested with few games so far. If the
-graphics card can't be used, the software renderer takes over by itself. Making the graphics card
-the default is in review.
+Original Xbox games are drawn by the graphics card, which needs Vulkan 1.3. If yours can't do it,
+the software renderer takes over by itself, and the game's log says why. It also steps in if the
+graphics driver fails in the middle of a game. It draws on the processor and is slow in busy
+scenes. You can pick it yourself too: **Renderer** in the console's settings.
 
 (Developers: a build from source puts the same hub in `out/` and builds games' code next to
 it, see [Building](#building).)
@@ -336,8 +333,8 @@ Sonic and the Black Knight's defaults, as an example:
 | View + Start buttons | H | Opens the HOME menu |
 | Directional pad | Arrow keys | Wii D-pad |
 
-Sonic Free Riders was Kinect-only on the Xbox 360. Here it plays with controllers, two players
-included (`recipes/x360/freeriders/hooks/`). A real Kinect or a webcam works too; see
+Sonic Free Riders was Kinect-only on the Xbox 360. Here it takes one or two
+controllers (`recipes/x360/freeriders/hooks/`). A real Kinect or a webcam works too; see
 [docs/kinect.md](docs/kinect.md).
 
 ## Launcher and settings
