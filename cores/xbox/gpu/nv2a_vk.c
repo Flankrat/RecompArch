@@ -573,6 +573,7 @@ static Surface *surface_for(const Nv2aRawTarget *t)
 {
     Surface *s = surface_at(t->surface.color_va);
     Image old;     /* a re-created surface's old image: what the graphics card drew there (retired, alive FRAMES frames) */
+    Image nim;     /* its new image, made outside the lock and put in under it (show_thread reads s->im) */
     uint32_t coming = 0, keep = 0;
     int swz = ((t->format >> 8) & 0xF) == 2;
     uint32_t bpp = t->surface.bytes_per_pixel, w, h, i;
@@ -588,7 +589,7 @@ static Surface *surface_for(const Nv2aRawTarget *t)
     lock();
     memset(&old, 0, sizeof old);
     if (s) coming = s->coming; /* (same address: its pictures on their way to guest memory still land there) */
-    if (s && !s->swizzled && !swz && s->im.fmt == f && s->im.w == w) { /* the same render target, only taller: keep its picture */
+    if (s && !s->swizzled && !swz && s->im.fmt == f && s->pitch == t->surface.pitch) { /* the same render target, only taller: keep its picture */
         old = s->im;
         keep = 1;
     }
@@ -607,8 +608,16 @@ static Surface *surface_for(const Nv2aRawTarget *t)
     s->coming = coming; /* (a picture of it still on its way to guest memory: show_thread hashes it when it lands) */
     s->frame = s_frame;
     unlock();
-    make_image(&s->im, w, h, 1, f, VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_SAMPLED_BIT, 0);
+    memset(&nim, 0, sizeof nim);
+    make_image(&nim, w, h, 1, f, VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_SAMPLED_BIT, 0);
     if (s_failed) return NULL;
+    lock();        /* (a write-back landing now hashes guest memory by s->im's size: never a half-written one) */
+    {
+        Image was = s->im;
+        s->im = nim;
+        unlock();
+        retire(&was);
+    }
     if (!swz) copy_guest_in(s); /* what the game (or a movie) put there before (runs first: in the upload buffer) */
     if (keep && old.img) { /* then, after everything already drawn into the old image, its picture on top */
         VkImageCopy c;
@@ -1506,7 +1515,8 @@ static void *show_thread(void *unused)
         if (wait_value(s_back[j].value)) {
             const uint32_t row = s_back[j].w * s_back[j].bpp, va = s_back[j].va, pitch = s_back[j].pitch;
             for (y = 0; y < s_back[j].h; y++) memcpy(s_guest + va + (size_t)y * pitch, s_back[j].b.map + (size_t)y * row, row);
-            /* (the surface can't be given up or change its shape while the lock is held) */
+            /* (the surface can't be given up or change its shape while the lock is held: surface_for puts a
+             * re-created surface's new image, and its size, in under the lock too) */
             lock();
             s = surface_at(va);
             if (s && s->coming > 0 && --s->coming == 0) {
@@ -1794,9 +1804,9 @@ void nv2a_vk_report(void)
     printf("  in all: %llu textures made, %llu pipelines, %llu surfaces used as textures, %llu self-copies, %llu batches skipped, %u surfaces, %u depth buffers",
            (unsigned long long)s_st.tex_made, (unsigned long long)s_st.pipes, (unsigned long long)s_st.surf_as_tex, (unsigned long long)s_st.snaps,
            (unsigned long long)s_st.skipped, s_nsurf, s_ndepth);
-    printf("\n  %llu textures updated, %llu given up, %u kept; %llu surfaces changed by the processor, %llu given up; %u memory blocks; waited %llu times",
+    printf("\n  %llu textures updated, %llu given up, %u kept; %llu surfaces changed by the processor, %llu given up, %llu kept their picture as they grew; %u memory blocks; waited %llu times",
            (unsigned long long)s_st.tex_updated, (unsigned long long)s_st.tex_freed, s_ntex, (unsigned long long)s_st.surf_updated,
-           (unsigned long long)s_st.surf_dropped, s_nblock, (unsigned long long)s_st.waited);
+           (unsigned long long)s_st.surf_dropped, (unsigned long long)s_st.surf_kept, s_nblock, (unsigned long long)s_st.waited);
     for (i = 0; i < s_st.nbad; i++) printf("%s0x%02X", i ? ", " : "\n  texture formats not read: ", s_st.bad_fmt[i]);
     printf("\n");
 }
