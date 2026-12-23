@@ -17,17 +17,22 @@ be trusted.
 
 ## Ways to help
 
-* **Report a crash or a broken game.** The launcher offers to send the crash report
-  (README, "Crash reports"); that is the most useful report there is. For anything else,
-  open an issue with the program version, the game and its ID (e.g. `RSBE01`), your
-  system, and what you did.
-* **Try a game.** Any GameCube or Wii disc can be tried as *experimental*. Say whether it
-  built, started and played, and send the report if it didn't.
+* **Report a crash or a broken game: from the program, not here.** In RecompArch, **Help >
+  Reports...** shows the report of a crash or a failed build, and **Report a problem with this
+  game...** makes one for a GameCube or Wii game that plays wrong. Press **Send**: it adds the
+  details we need (README, "Crash reports").
+* **Open an issue** for what that report can't cover: the program doesn't start or can't send, an
+  Xbox or Xbox 360 game that plays wrong without crashing, questions about building the source,
+  mistakes in the guides. There is a form for problems and one for
+  suggestions; ideas are just as welcome.
+* **Try a game.** Any GameCube or Wii disc can be tried as *experimental*. If it doesn't build,
+  start or play right, send the report.
 * **Fix or add something.** See the rest of this page.
 
-Never attach game files, disc images, memory dumps (`hang_dump/`) or console keys to an
-issue or pull request. Crash report folders are safe to attach: they hold nothing from the
-game.
+Never attach or link to game files, disc images, memory dumps (`hang_dump/`), console keys or
+console system files in an issue or pull request. A crash report folder (`crash_reports/`) holds
+nothing from the game, but an issue is public: read its text files first and take out anything
+personal, and leave `minidump.dmp` out (Help > Reports... sends that one privately).
 
 ## Rules
 
