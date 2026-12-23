@@ -14,7 +14,7 @@ typedef std::vector<uint8_t> Bytes;
 
 // Our program, at F000:0000 (the last 64 KB of a 256 KB cartridge):
 //   no interrupts; DS = ES = SS = 0; SP = 2000; the picture interrupt (number 46h with base 40h) goes to `handler`;
-//   word 0400 = 1234h; interrupts on; then for ever: word 0402 + 1.
+//   word 0400 = 1234h; word 0406 = the flags after MUL; interrupts on; then for ever: word 0402 + 1.
 //   handler: word 0404 + 1, acknowledges the interrupt, returns.
 static Bytes Program(bool color)
 {
@@ -23,18 +23,20 @@ static Bytes Program(bool color)
         0xB8, 0x00, 0x00,                   // 01 mov ax, 0
         0x8E, 0xD8, 0x8E, 0xC0, 0x8E, 0xD0, // 04 mov ds, ax / mov es, ax / mov ss, ax
         0xBC, 0x00, 0x20,                   // 0A mov sp, 2000h
-        0xC7, 0x06, 0x18, 0x01, 0x32, 0x00, // 0D mov word [46h*4], handler (offset 32h)
+        0xC7, 0x06, 0x18, 0x01, 0x3C, 0x00, // 0D mov word [46h*4], handler (offset 3Ch)
         0xC7, 0x06, 0x1A, 0x01, 0x00, 0xF0, // 13 mov word [46h*4+2], F000h
         0xC7, 0x06, 0x00, 0x04, 0x34, 0x12, // 19 mov word [0400], 1234h
-        0xB0, 0x40, 0xE6, 0xB0,             // 1F interrupt base 40h
-        0xB0, 0xFF, 0xE6, 0xB6,             // 23 acknowledge all
-        0xB0, 0x40, 0xE6, 0xB2,             // 27 only the picture interrupt
-        0xFB,                               // 2B sti
-        0xFF, 0x06, 0x02, 0x04,             // 2C loop: inc word [0402]
-        0xEB, 0xFA,                         // 30 jmp loop
-        0xFF, 0x06, 0x04, 0x04,             // 32 handler: inc word [0404]
-        0x50, 0xB0, 0x40, 0xE6, 0xB6, 0x58, // 36 push ax / acknowledge it / pop ax
-        0xCF,                               // 3C iret
+        0xB8, 0x03, 0x00, 0xF7, 0xE0,       // 1F mov ax, 3 / mul ax
+        0x9C, 0x8F, 0x06, 0x06, 0x04,       // 24 pushf / pop word [0406]: the flags the multiplication left
+        0xB0, 0x40, 0xE6, 0xB0,             // 29 interrupt base 40h
+        0xB0, 0xFF, 0xE6, 0xB6,             // 2D acknowledge all
+        0xB0, 0x40, 0xE6, 0xB2,             // 31 only the picture interrupt
+        0xFB,                               // 35 sti
+        0xFF, 0x06, 0x02, 0x04,             // 36 loop: inc word [0402]
+        0xEB, 0xFA,                         // 3A jmp loop
+        0xFF, 0x06, 0x04, 0x04,             // 3C handler: inc word [0404]
+        0x50, 0xB0, 0x40, 0xE6, 0xB6, 0x58, // 40 push ax / acknowledge it / pop ax
+        0xCF,                               // 46 iret
     };
     Bytes rom(0x40000, 0xFF);
     memcpy(&rom[0x30000], code, sizeof code);
@@ -79,6 +81,8 @@ static void Runs(bool color)
     if (!m) return;
     ws_machine_frame(m, 0);
     CHECK(Word(m, 0x400) == 0x1234, "color %d: word 0400 = %04X: the program didn't start at F000:0000", (int)color, Word(m, 0x400));
+    // the console is always a Color (it plays both kinds), and the Color's V30MZ sets the zero flag after MUL (MesenCE's MulUnsigned)
+    CHECK((Word(m, 0x406) & 0x40) != 0, "color %d: flags after MUL %04X: no zero flag", (int)color, Word(m, 0x406));
     const uint16_t a = Word(m, 0x402);
     ws_machine_frame(m, 0);
     const uint16_t b = Word(m, 0x402);

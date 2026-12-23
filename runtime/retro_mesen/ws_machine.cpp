@@ -36,8 +36,10 @@ static inline WsCpu* side(V30* c) { return (WsCpu*)c->user; }
 #include "v30mz/v30mz_blocks.h"
 #include "v30mz_interp.inc"
 
-WsCpu::WsCpu(Emulator*, WsConsole*, WsMemoryManager* memory) : _memory(memory)
+WsCpu::WsCpu(Emulator*, WsConsole* console, WsMemoryManager* memory) : _memory(memory)
 {
+    // the Color's processor leaves another zero flag after a multiplication (MesenCE: WsCpu::MulUnsigned, IsColorModel)
+    Cpu.color = console->IsColorModel();
     // as the console's start-up program leaves them (the same values as in MesenCE)
     Cpu.s[V30_CS] = 0xFFFF;
     Cpu.r[V30_BX] = 0x1C00, Cpu.r[V30_CX] = 4, Cpu.r[V30_SP] = 0x2000, Cpu.r[V30_DI] = 0x6FFF;
