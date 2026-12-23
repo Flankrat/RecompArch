@@ -80,9 +80,11 @@ NdsSaveChip::NdsSaveChip(std::vector<uint8_t> file, const std::vector<uint8_t>& 
     }
     // Only the player's choice says how large the chip is. A save file doesn't: one that RecompArch laid out for a new
     // game is as large as what the game had used, not as the chip, and once it is settled no notes say who wrote it.
-    // Wrapping at its size would write a 64 KB game's later records over its first ones
-    m_wrap = (uint32_t)m_chosen;
+    // Wrapping at its size would write a 64 KB game's later records over its first ones.
+    // And a choice too small for what is already there (a larger save file, or a new game's writes behind the chosen
+    // size) doesn't wrap either: that would write over saved bytes. The save is kept whole and simply grows
     Rebuild();
+    if (m_chosen && m_file.size() <= m_chosen && m_used[m_kind] <= m_chosen) m_wrap = (uint32_t)m_chosen;
     m_written = m_continued = !m_writes.empty();
     if (m_new) m_begun = m_writes;
     if (m_chosen || m_settled) Settle();

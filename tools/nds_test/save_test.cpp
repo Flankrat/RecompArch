@@ -413,6 +413,44 @@ static void Wrapping(std::mt19937& r)
         h.Write();
         Check(Same(NdsSaveChip(h.disk, h.notes, kKinds[3].size).File(), more.real), "a new game's own file wrapped at its size");
     }
+    const Kind &fram = kKinds[2], &k64 = kKinds[3];
+    {   // a 64 KB save, the player chooses 8 KB: a write at 0x2010 is behind the choice, it mustn't wrap over 0x10
+        const Bytes old = Noise(r, k64.size);
+        Host h(old, k8.size);
+        Game g{ k64, h.chip, old };
+        g.Write(0x2010, Bytes(16, 0x42));
+        h.Write();
+        Check(h.disk == g.real, "64 KB save, 8 KB chosen: a write at 0x2010 wrapped over saved bytes");
+    }
+    {   // a new 64 KB game still only in the notes, the next start has 8 KB chosen: its first record stays
+        Host h{ Bytes() };
+        Bytes real(k64.size, 0xFF);
+        Game g{ k64, h.chip, real };
+        g.Write(0x0, Bytes(16, 0x11));
+        g.Write(0x2000, Bytes(16, 0x22));
+        h.Write();
+        Check(h.disk.empty() && !h.notes.empty(), "new 64 KB game: (for the next check) its records should still be only in the notes");
+        h.chosen = k8.size;
+        h.Again();
+        Game g2{ k64, h.chip, g.real };
+        g2.Write(0x40, Bytes(4, 0x33));
+        g2.Write(0x2040, Bytes(4, 0x44));   // (behind the choice: mustn't land on 0x40)
+        h.Write();
+        Check(Same(h.disk, g2.real), "new 64 KB game in the notes, 8 KB chosen next start: records lost");
+    }
+    {   // a write across the end of a chosen chip wraps to 0, and the file stays the chip's size (FRAM: no pages to wrap in)
+        const Bytes old = Noise(r, fram.size);
+        Host h(old, fram.size);
+        Game g{ fram, h.chip, old };
+        Bytes data(16);
+        for (int i = 0; i < 16; i++) data[i] = (uint8_t)(0xA0 + i);
+        g.One(6), g.Send(2, fram.size - 8, data, nullptr);
+        h.Write();
+        Bytes want = old;
+        std::copy(data.begin(), data.begin() + 8, want.end() - 8);
+        std::copy(data.begin() + 8, data.end(), want.begin());
+        Check(h.disk == want, "32 KB FRAM chosen: a write across the end isn't wrapped, or the file grew");
+    }
 }
 
 // Commands that contradict the save, one by one
