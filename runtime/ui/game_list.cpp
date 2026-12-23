@@ -1,8 +1,9 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // The hub's game list: a sortable table or a grid of tiles (game_list.h).
 #include "game_list.h"
+#include "game_status.h"
 #include "game.h"
-#include "app_info.h"
+#include "../consoles.h"
 #include "../cpu/game_dll.h"
 #include "../external.h"
 #include "../install/releases.h"
@@ -17,9 +18,12 @@
 #include "../config.h"
 
 #include <imgui.h>
+#include <imgui_internal.h>   // (GetCurrentWindow, GetFocusID: where the keyboard's cursor is)
 
 #include <algorithm>
 #include <cctype>
+#include <cstdio>
+#include <cstdlib>
 #include <cstring>
 #include <fstream>
 
@@ -36,7 +40,8 @@ static std::string Utf8Name(const std::filesystem::path& p)
 // its banner / icon (game_art.h, or the one made next to its code)
 static std::string PictureOf(const GameListEntry& e)
 {
-    if (g_config.gameCovers && (e.console == "GameCube" || e.console == "Wii"))
+    const ConsoleInfo* console = Console_ByName(e.console);
+    if (g_config.gameCovers && console && *console->covers)
     {
         // as Dolphin's game list: a custom cover first, then GameTDB's under the disc's own ID
         if (!e.customCover.empty()) return "file:" + Utf8Name(e.customCover);
@@ -77,31 +82,24 @@ namespace fs = std::filesystem;
 
 namespace
 {
-// The name players know a console by, from the recipe's console folder (game.h)
-const char* ConsoleName(const GameInfo* g)
+// The name players know a game's console by (consoles.h)
+std::string ConsoleName(const GameInfo* g)
 {
-    if (!g || !g->console) return "";
-    if (!strcmp(g->console, "gc")) return "GameCube";
-    if (!strcmp(g->console, "wii")) return "Wii";
-    if (!strcmp(g->console, "x360")) return "Xbox 360";
-    if (!strcmp(g->console, "xbox")) return "Xbox";
-    if (const RomConsole* c = RomConsole_Of(g)) return c->name;
-    return g->console;
+    return g ? Console_Name(g->console) : std::string();
 }
 
-// Discs without a recipe (experimental games, local_games.h) that we have built and run in
-// our test runs: the list calls them Functional rather than Experimental (README.md, Games)
-bool TestedFunctional(const std::string& id)
+void TakeStatus(GameListEntry& e, const GameStatus& s)
 {
-    return GameList_TestedFunctional(id);
+    e.status = s.status;
+    e.compat = s.compat;
+    e.ready = s.ready;
+    e.experimental = s.experimental;
+    e.unplayable = s.unplayable;
+    e.tested = s.tested;
 }
 }   // namespace
 
-bool GameList_TestedFunctional(const std::string& id)
-{
-    const TestedGame* t = TestedGames_Find(id);
-    return t && t->status == TestedStatus::Plays;
-}
+bool GameList_TestedFunctional(const std::string& id) { return GameStatus_TestedFunctional(id); }
 
 namespace
 {
@@ -109,21 +107,29 @@ namespace
 // A colour per console for its badge, so a long list is easy to scan
 ImVec4 ConsoleColor(const std::string& console)
 {
-    if (console == "GameCube") return ImVec4(0.55f, 0.45f, 0.85f, 1);
-    if (console == "Wii") return ImVec4(0.45f, 0.75f, 0.95f, 1);
-    if (console == "Xbox 360") return ImVec4(0.50f, 0.85f, 0.35f, 1);
-    if (console == "Xbox") return ImVec4(0.30f, 0.65f, 0.30f, 1);
-    for (size_t i = 0; const RomConsole* c = RomConsole_At(i); i++)
-        if (console == c->name) return ImVec4(c->color[0], c->color[1], c->color[2], 1);
+    if (const ConsoleInfo* c = Console_ByName(console)) return ImVec4(c->color[0], c->color[1], c->color[2], 1);
     return ImVec4(0.7f, 0.7f, 0.7f, 1);
 }
 
+const ImVec4 kGreen(0.45f, 0.80f, 0.40f, 1), kAmber(0.95f, 0.75f, 0.30f, 1), kGrey(0.65f, 0.65f, 0.65f, 1);
+
+// What can be done with the game now: plays (green), plays but should be built again (amber),
+// anything else (grey)
 ImVec4 StatusColor(const GameListEntry& e)
 {
-    if (e.ready && !e.experimental) return ImVec4(0.45f, 0.80f, 0.40f, 1);   // green: plays
-    if (e.ready) return ImVec4(0.95f, 0.75f, 0.30f, 1);                      // amber: experimental
-    return ImVec4(0.65f, 0.65f, 0.65f, 1);                                   // grey: needs a build
+    if (!e.ready) return kGrey;
+    return e.status == "Ready" ? kGreen : kAmber;
 }
+}   // namespace
+
+// How well it runs
+ImVec4 GameList_CompatColor(const std::string& compat)
+{
+    return GameStatus_RunsWell(compat) ? kGreen : kAmber;
+}
+
+namespace
+{
 
 bool ContainsNoCase(const std::string& text, const char* part)
 {
@@ -163,6 +169,18 @@ int CompareNoCase(const std::string& a, const std::string& b)
     return a.size() == b.size() ? 0 : a.size() < b.size() ? -1 : 1;
 }
 
+// A game without a picture: a plain label with a stripe in a colour made from its title (always the
+// same one), so tiles differ at a glance. The title itself stands under or beside it already.
+void DrawLabel(ImDrawList* dl, const std::string& title, ImVec2 a, ImVec2 b, float stripe)
+{
+    static const ImU32 kInks[] = { IM_COL32(178, 58, 38, 255), IM_COL32(176, 122, 18, 255), IM_COL32(42, 117, 73, 255),
+                                   IM_COL32(29, 106, 124, 255), IM_COL32(74, 78, 168, 255), IM_COL32(138, 45, 99, 255) };
+    uint32_t h = 2166136261u;   // (FNV-1a)
+    for (unsigned char c : title) h = (h ^ c) * 16777619u;
+    dl->AddRectFilled(a, b, ImGui::GetColorU32(ImGuiCol_FrameBg), 4.0f);
+    dl->AddRectFilled(a, ImVec2(a.x + stripe, b.y), kInks[h % IM_ARRAYSIZE(kInks)], 4.0f, ImDrawFlags_RoundCornersLeft);
+}
+
 // The right-click menu of a game (both views)
 void ContextMenu(int index, GameListAction& act)
 {
@@ -190,31 +208,12 @@ std::vector<GameListEntry> GameList_Build(const std::vector<fs::path>& installs,
         e.title = g ? g->title : Utf8Name(p.filename());
         e.region = e.release && (!g->experimental || RomConsole_Of(g)) ? e.release->name : RegionOf(e.id);
         e.console = ConsoleName(g);
-        e.experimental = g && g->experimental;
-        if (!g)
-            e.status = "Unknown release";
-        else if (Game_IsExternal(g))
-        {
-            // another core's game: plays once its game library is built (external.h)
-            // (the Xbox and Xbox 360 games are still being brought up: README.md, Games)
-            e.ready = External_Built(*g);
-            e.status = !e.ready ? "Not built yet" : External_Outdated(*g) ? "Update available" : "In progress";
-        }
-        else
-        {
-            // a GameCube/Wii game: plays once its code is built for this program version
-            // (whether it was built for this program version shows once it is chosen:
-            // launcher.cpp Check loads it and updates the entry)
-            e.ready = fs::exists(GameDll_Path(*g), ec);
-            // built: Functional (every recipe game, and the experimental ones we tested), else
-            // Experimental (a disc nobody has tried yet)
-            if (g->experimental) e.tested = TestedGames_Find(e.id);
-            if (e.experimental && TestedFunctional(e.id)) e.experimental = false;
-            e.status = !e.ready ? "Not built yet" : e.experimental ? "Experimental" : "Functional";
-            // played through from start to end: Sonic and the Black Knight, which this project
-            // started from (it was fully playable there already)
-            if (e.ready && g->id && !strcmp(g->id, "blackknight")) e.status = "Playable";
-        }
+        // another core's game plays once its game library is built (external.h), a GameCube/Wii game once
+        // its code is (whether for this program version shows once it is chosen: launcher.cpp Check
+        // loads it and updates the entry)
+        const bool external = g && Game_IsExternal(g);
+        const bool built = external ? External_Built(*g) : g && fs::exists(GameDll_Path(*g), ec);
+        TakeStatus(e, GameStatus_Installed(g, e.id, built, external && built && External_Outdated(*g)));
         // its picture: the disc banner / channel icon / title image tools/game_icon.py made
         // when its code or program was built (next to the library, as the window icon uses)
         // (test aid: RECOMP_UI_DISC_ART=1 shows every game's disc picture, game_art.h, instead)
@@ -249,19 +248,13 @@ std::vector<GameListEntry> GameList_Build(const std::vector<fs::path>& installs,
         e.internalName = img.title;
         e.title = g ? g->title : TitleDb_Name(e.id);
         if (e.title.empty()) e.title = !img.title.empty() ? img.title : Utf8Name(img.path.stem());
+        // a small console's game file (rom_games.h) names its console and region itself; a disc's
+        // console comes from what its ID says (game_status.h GameStatus_Console)
         const RomConsole* rom = RomConsole_OfId(e.id);
         e.region = e.release ? e.release->name : rom ? Rom_RegionOf(e.image) : RegionOf(e.id);
-        e.console = g ? ConsoleName(g)
-                      : rom ? rom->name
-                      : e.id.size() == 6 ? (e.id[0] == 'R' || e.id[0] == 'S' ? "Wii" : "GameCube")
-                      : e.id.size() == 8 ? "Xbox" : "";
-        // a GameCube or Wii disc no recipe knows installs as an experimental game
-        // (local_games.h), unless we have tested it; an Xbox one (its ID is the 8-digit title
-        // ID, Install_GameId) can't: only the Xbox games with a recipe have a program
-        e.unplayable = !g && e.id.size() == 8;
-        e.experimental = !g && !e.unplayable && !TestedFunctional(e.id);
-        if (!g) e.tested = TestedGames_Find(e.id);
-        e.status = e.unplayable ? "Not supported" : "Not installed";
+        if (!g && rom) e.console = rom->name;
+        else if (const std::string console = GameStatus_Console(g, e.id); !console.empty()) e.console = Console_Name(console.c_str());
+        TakeStatus(e, GameStatus_NotInstalled(g, e.id));
         e.icon = GameArt_Url(e.id);   // (the scan made it from the image: library.cpp)
         e.coverId = e.id;             // (read from the image's header: Install_GameId)
         e.customCover = CustomCoverOf(img.path);
@@ -270,8 +263,33 @@ std::vector<GameListEntry> GameList_Build(const std::vector<fs::path>& installs,
     return out;
 }
 
+void GameList_AddMadeUp(std::vector<GameListEntry>& list)
+{
+    static const char* const spec = getenv("RECOMP_UI_MADE_UP");
+    int consoles = 0, games = 0;
+    if (!spec || sscanf(spec, "%d,%d", &consoles, &games) != 2 || consoles < 1) return;
+    static const char* const kFirst[] = { "Kite", "Lantern", "Turnip", "Marble", "Clock", "Harbour", "Copper", "Ferry" };
+    static const char* const kSecond[] = { "Office", "Postman", "Regatta", "Orchard", "Railway", "Choir", "Festival" };
+    static const char* const kStatus[] = { "Ready", "Not built yet", "Not installed", "Update available" };
+    static const char* const kCompat[] = { "Experimental", "In progress", "Functional" };
+    for (int i = 0; i < games; i++)
+    {
+        GameListEntry e;
+        e.title = std::string(kFirst[i * 5 % 8]) + " " + kSecond[i * 3 % 7] + " " + std::to_string(i + 1);
+        e.console = "Made-up console " + std::to_string(i % consoles + 1);
+        e.region = i % 3 ? "Europe" : "USA";
+        e.id = "TEST" + std::to_string(i);
+        e.status = kStatus[i % 4];
+        e.compat = kCompat[i % 3];
+        e.ready = i % 4 == 0 || i % 4 == 3;
+        e.unplayable = true;   // (nothing to install or build)
+        e.image = "made-up/" + e.id;
+        list.push_back(std::move(e));
+    }
+}
+
 GameListAction GameList_Draw(const std::vector<GameListEntry>& entries, int current, GameListView view,
-                             const char* filter, float width, float height)
+                             const char* filter, const char* console, float width, float height)
 {
     GameListAction act;
     // the first frame (and after switching views): the cursor goes to the chosen game
@@ -281,13 +299,15 @@ GameListAction GameList_Draw(const std::vector<GameListEntry>& entries, int curr
     // which entries the filter lets through
     std::vector<int> shown;
     for (int i = 0; i < (int)entries.size(); i++)
-        if (ContainsNoCase(entries[i].title, filter) || ContainsNoCase(entries[i].id, filter)) shown.push_back(i);
+        if ((!*console || entries[i].console == console) &&
+            (ContainsNoCase(entries[i].title, filter) || ContainsNoCase(entries[i].id, filter))) shown.push_back(i);
 
     if (view == GameListView::List)
     {
         ImGuiTableFlags flags = ImGuiTableFlags_Sortable | ImGuiTableFlags_Resizable | ImGuiTableFlags_RowBg |
                                 ImGuiTableFlags_ScrollY | ImGuiTableFlags_BordersOuter;
-        if (!ImGui::BeginTable("games", 6, flags, ImVec2(width, height))) return act;
+        const float room = width > 0 ? width : ImGui::GetContentRegionAvail().x;
+        if (!ImGui::BeginTable("games", 7, flags, ImVec2(width, height))) return act;
         ImGui::TableSetupScrollFreeze(0, 1);
         // the title takes what the fixed-width columns leave
         auto fixed = [](const char* widest) { return ImGui::CalcTextSize(widest).x + ImGui::GetStyle().CellPadding.x * 2; };
@@ -297,10 +317,29 @@ GameListAction GameList_Draw(const std::vector<GameListEntry>& entries, int curr
         const float iconW = g_config.gameCovers ? iconSize * 0.72f : iconSize * 3.0f;
         ImGui::TableSetupColumn("##icon", ImGuiTableColumnFlags_WidthFixed | ImGuiTableColumnFlags_NoSort, iconW);
         ImGui::TableSetupColumn("Title", ImGuiTableColumnFlags_DefaultSort | ImGuiTableColumnFlags_WidthStretch);
-        ImGui::TableSetupColumn("Console", ImGuiTableColumnFlags_WidthFixed, fixed(AppInfo::kHasGameBoy ? "Game Boy Color " : "Xbox 360 "));
-        ImGui::TableSetupColumn("Region", ImGuiTableColumnFlags_WidthFixed, fixed("Project+ "));
-        ImGui::TableSetupColumn("ID", ImGuiTableColumnFlags_WidthFixed, fixed(AppInfo::kHasGameBoy ? "GBC00000000 " : "RSBEPP "));
-        ImGui::TableSetupColumn("Status", ImGuiTableColumnFlags_WidthFixed, fixed("Program not built "));
+        float consoleW = fixed("Xbox 360 ");   // (as wide as the longest name in the list)
+        float idW = fixed("RSBEPP ");          // (a Game Boy game's ID is longer)
+        for (const GameListEntry& e : entries)
+        {
+            consoleW = std::max(consoleW, fixed(e.console.c_str()));
+            idW = std::max(idW, fixed((e.id + " ").c_str()));
+        }
+        // In a narrow window the title would be left with next to nothing, so columns are left out until
+        // it has room for a name: what a player misses least goes first (all of it is in Properties too)
+        const char* const kNames[] = { "Console", "Region", "ID", "Status", "Compatibility" };
+        const float widths[] = { consoleW, fixed("Project+ "), idW, fixed("Unsupported version "), fixed("Compatibility ") };
+        const float gap = ImGui::GetStyle().CellPadding.x * 2;
+        float titleRoom = room - ImGui::GetStyle().ScrollbarSize - iconW - 2 * gap;
+        for (float w : widths) titleRoom -= w + gap;
+        bool shownColumn[] = { true, true, true, true, true };
+        for (int c : { 2, 1, 0, 4 })   // ID, Region, Console, Compatibility; the status always stays
+        {
+            if (titleRoom >= ImGui::GetFontSize() * 8) break;
+            shownColumn[c] = false;
+            titleRoom += widths[c] + gap;
+        }
+        for (int c = 0; c < 5; c++)
+            ImGui::TableSetupColumn(kNames[c], ImGuiTableColumnFlags_WidthFixed | (shownColumn[c] ? 0 : ImGuiTableColumnFlags_Disabled), widths[c]);
         ImGui::TableHeadersRow();
         // sort by the clicked column (ties: by title)
         if (ImGuiTableSortSpecs* specs = ImGui::TableGetSortSpecs(); specs && specs->SpecsCount)
@@ -313,6 +352,7 @@ GameListAction GameList_Draw(const std::vector<GameListEntry>& entries, int curr
                 case 3: return e.region;
                 case 4: return e.id;
                 case 5: return e.status;
+                case 6: return e.compat;
                 default: return e.title;
                 }
             };
@@ -322,8 +362,7 @@ GameListAction GameList_Draw(const std::vector<GameListEntry>& entries, int curr
                 return s.SortDirection == ImGuiSortDirection_Descending ? c > 0 : c < 0;
             });
         }
-        for (int i : shown)
-        {
+        auto drawRow = [&](int i) {
             const GameListEntry& e = entries[i];
             ImGui::PushID(i);
             ImGui::TableNextRow(0, iconSize);
@@ -356,6 +395,13 @@ GameListAction GameList_Draw(const std::vector<GameListEntry>& entries, int curr
                 ImVec2 a(c.x + inset + (bw - picSize.x * k) * 0.5f, c.y + inset + (bh - picSize.y * k) * 0.5f);
                 ImGui::GetWindowDrawList()->AddImage(tex, a, ImVec2(a.x + picSize.x * k, a.y + picSize.y * k));
             }
+            else if (g_config.gameCovers)
+            {
+                ImVec2 c = ImGui::GetCursorScreenPos();
+                float inset = iconSize * 0.06f;
+                DrawLabel(ImGui::GetWindowDrawList(), e.title, ImVec2(c.x + inset, c.y + inset),
+                          ImVec2(c.x + iconW - inset, c.y + iconSize - inset), ImGui::GetFontSize() * 0.3f);
+            }
             ImGui::Dummy(ImVec2(iconW, iconSize));
             auto midText = [&](auto&& draw) {
                 // text centred on the taller row
@@ -372,11 +418,26 @@ GameListAction GameList_Draw(const std::vector<GameListEntry>& entries, int curr
             midText([&] { ImGui::TextDisabled("%s", e.id.c_str()); });
             ImGui::TableNextColumn();
             midText([&] { ImGui::TextColored(StatusColor(e), "%s", e.status.c_str()); });
-            // a disc we have tried: what we saw, on hovering its status (docs/tested-games.md)
+            ImGui::TableNextColumn();
+            midText([&] { ImGui::TextColored(GameList_CompatColor(e.compat), "%s", e.compat.c_str()); });
+            // a disc we have tried: what we saw, on hovering its compatibility (docs/tested-games.md)
             if (e.tested && ImGui::IsItemHovered()) ImGui::SetTooltip("%s", TestedGames_Text(*e.tested).c_str());
             ImGui::PopID();
-        }
+        };
+        // only the rows in view are drawn (and their covers asked for), and the chosen game's, which
+        // the cursor may be sent to
+        ImGuiListClipper clipper;
+        clipper.Begin((int)shown.size());
+        if (auto at = std::find(shown.begin(), shown.end(), current); at != shown.end())
+            clipper.IncludeItemByIndex((int)(at - shown.begin()));
+        while (clipper.Step())
+            for (int n = clipper.DisplayStart; n < clipper.DisplayEnd; n++) drawRow(shown[n]);
+        act.inside = ImGui::IsWindowFocused();
+        // (what the cursor stands on after Escape is the table's own scrolling window; IsItemFocused doesn't
+        // know it once the table has ended)
+        const ImGuiID frame = ImGui::GetCurrentWindow()->ChildId;
         ImGui::EndTable();
+        act.framed = frame && ImGui::GetFocusID() == frame;
         return act;
     }
 
@@ -395,8 +456,7 @@ GameListAction GameList_Draw(const std::vector<GameListEntry>& entries, int curr
     // portrait box (about 5:7; a banner shows centred in it)
     const float picH = (tileW - 2 * pad) * (g_config.gameCovers ? 1.4f : 0.5f);
     const float tileH = pad + picH + pad + fs * 2.3f + fs * 1.1f + pad;   // picture, 2 title lines, status line
-    for (int n = 0; n < (int)shown.size(); n++)
-    {
+    auto drawTile = [&](int n) {
         int i = shown[n];
         const GameListEntry& e = entries[i];
         ImGui::PushID(i);
@@ -407,11 +467,14 @@ GameListAction GameList_Draw(const std::vector<GameListEntry>& entries, int curr
             act.selected = i;
             if (ImGui::IsMouseDoubleClicked(ImGuiMouseButton_Left)) act.activated = i;
         }
+        // (the tile has room for the status only)
+        if (!e.compat.empty() && ImGui::IsItemHovered(ImGuiHoveredFlags_ForTooltip))
+            ImGui::SetTooltip("%s%s%s", e.compat.c_str(), e.tested ? ": " : "", e.tested ? TestedGames_Text(*e.tested).c_str() : "");
         if (i == current && focusCurrent) ImGui::SetKeyboardFocusHere(-1);
         if (ImGui::IsItemFocused() && i != current && act.selected < 0 && ImGui::GetIO().NavVisible) act.selected = i;
         ContextMenu(i, act);
         ImDrawList* dl = ImGui::GetWindowDrawList();
-        // the picture, centred in its box (a dim box when there is none yet)
+        // the picture, centred in its box (a label when there is none)
         ImVec2 box0(pos.x + pad, pos.y + pad), box1(pos.x + tileW - pad, pos.y + pad + picH);
         ImVec2 picSize;
         std::string pic = PictureOf(e);
@@ -424,7 +487,7 @@ GameListAction GameList_Draw(const std::vector<GameListEntry>& entries, int curr
         }
         else
         {
-            dl->AddRectFilled(box0, box1, ImGui::GetColorU32(ImGuiCol_FrameBg), 4.0f);
+            DrawLabel(dl, e.title, box0, box1, fs * 0.35f);
             // the console's name in its colour, so a picture-less tile still says what it is
             ImVec2 ts = ImGui::CalcTextSize(e.console.c_str());
             dl->AddText(ImVec2((box0.x + box1.x - ts.x) * 0.5f, (box0.y + box1.y - ts.y) * 0.5f),
@@ -452,8 +515,16 @@ GameListAction GameList_Draw(const std::vector<GameListEntry>& entries, int curr
         dl->AddCircleFilled(ImVec2(pos.x + pad + fs * 0.3f, sy + fs * 0.5f), fs * 0.25f, ImGui::GetColorU32(ConsoleColor(e.console)));
         dl->AddText(ImVec2(pos.x + pad + fs * 0.8f, sy), ImGui::GetColorU32(StatusColor(e)), e.status.c_str());
         ImGui::PopID();
-    }
+    };
+    // (a row of tiles at a time, as the list above)
+    ImGuiListClipper clipper;
+    clipper.Begin(((int)shown.size() + perRow - 1) / perRow, tileH + ImGui::GetStyle().ItemSpacing.y);
+    if (auto at = std::find(shown.begin(), shown.end(), current); at != shown.end())
+        clipper.IncludeItemByIndex((int)(at - shown.begin()) / perRow);
+    while (clipper.Step())
+        for (int n = clipper.DisplayStart * perRow; n < std::min(clipper.DisplayEnd * perRow, (int)shown.size()); n++) drawTile(n);
     if (shown.empty()) ImGui::TextDisabled("No games match.");
+    act.inside = ImGui::IsWindowFocused();
     ImGui::EndChild();
     return act;
 }

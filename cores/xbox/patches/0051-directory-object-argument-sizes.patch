@@ -1,0 +1,54 @@
+RecompArch patch to xboxrecomp 0.18.0 (github.com/sp00nznet/xboxrecomp, MIT), applied by
+cores/xbox/CMakeLists.txt. Right argument sizes for NtOpenDirectoryObject and NtQueryDirectoryObject.
+The console's versions of these two take one argument less than Windows' (2, not 3, and 6, not 7:
+nxdk's lib/xboxkrnl, CC0-1.0). A kernel function removes its own arguments from the stack, so each
+call took 4 bytes too many and the caller went on with a stack that was off by one entry: homebrew
+built with nxdk calls both. recomparch_xbox_check calls them through the dispatcher and looks at the
+stack.
+
+diff --git a/src/kernel/kernel_bridge.c b/src/kernel/kernel_bridge.c
+index 4c737b9..89349dd 100644
+--- a/src/kernel/kernel_bridge.c
++++ b/src/kernel/kernel_bridge.c
+@@ -8951,12 +8951,11 @@ static void bridge_NtCreateTimer(void)
+     g_eax = 0;  /* STATUS_SUCCESS */
+ }
+ 
+-/* --- NtOpenDirectoryObject (ordinal 201, 3 args = 12 bytes) --- */
++/* --- NtOpenDirectoryObject (ordinal 201, 2 args = 8 bytes; Windows' has a third) --- */
+ static void bridge_NtOpenDirectoryObject(void)
+ {
+     (void)STACK_ARG(0);
+     (void)STACK_ARG(1);
+-    (void)STACK_ARG(2);
+     g_eax = 0;
+ }
+ 
+@@ -8995,7 +8994,7 @@ static void bridge_NtQueueApcThread(void)
+     g_eax = 0;
+ }
+ 
+-/* --- NtQueryDirectoryObject (ordinal 208, 7 args = 28 bytes) --- */
++/* --- NtQueryDirectoryObject (ordinal 208, 6 args = 24 bytes; Windows' has a seventh) --- */
+ static void bridge_NtQueryDirectoryObject(void)
+ {
+     (void)STACK_ARG(0);
+@@ -9004,7 +9003,6 @@ static void bridge_NtQueryDirectoryObject(void)
+     (void)STACK_ARG(3);
+     (void)STACK_ARG(4);
+     (void)STACK_ARG(5);
+-    (void)STACK_ARG(6);
+     g_eax = 0;
+ }
+ 
+@@ -10188,8 +10186,8 @@ static int stdcall_args_for_ordinal(ULONG ordinal)
+     case 378: return  8;  /* MmDbgWriteCheck (2) */
+ 
+     /* Nt */
+-    case 201: return 12;  /* NtOpenDirectoryObject (3) */
+-    case 208: return 28;  /* NtQueryDirectoryObject (7) */
++    case 201: return  8;  /* NtOpenDirectoryObject (2) */
++    case 208: return 24;  /* NtQueryDirectoryObject (6) */
+     case 209: return 16;  /* NtQueryEvent (4) */
+     case 212: return 20;  /* NtQueryIoCompletion (5) */
+     case 213: return 20;  /* NtQueryMutant (5) */

@@ -1,0 +1,118 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+# The PSP family's base: PPSSPP's parts as one library (recomp_psp_base), and a player without a window
+# for tests (psp_play). Built with -DRECOMP_BUILD_PSP=ON from the main CMakeLists.txt, or on its own:
+#   python tools/psp/fetch_ppsspp.py
+#   cmake -S families/psp -B build/psp -G Ninja -DCMAKE_C_COMPILER=clang -DCMAKE_CXX_COMPILER=clang++
+# Which parts of PPSSPP are used, and why the others aren't: tools/psp/ppsspp_cuts.py.
+cmake_minimum_required(VERSION 3.20)
+project(recomp_psp C CXX)
+if(NOT CMAKE_BUILD_TYPE AND NOT CMAKE_CONFIGURATION_TYPES)
+    set(CMAKE_BUILD_TYPE Release)
+endif()
+set(CMAKE_CXX_STANDARD 20)
+set(CMAKE_CXX_STANDARD_REQUIRED ON)
+set(CMAKE_POSITION_INDEPENDENT_CODE ON)
+
+find_package(Python3 REQUIRED COMPONENTS Interpreter)
+set(PSP_TOOL ${CMAKE_CURRENT_SOURCE_DIR}/../../tools/psp)
+if(NOT PPSSPP_DIR)
+    execute_process(COMMAND ${Python3_EXECUTABLE} ${PSP_TOOL}/fetch_ppsspp.py --print-dir OUTPUT_VARIABLE PPSSPP_DIR
+        OUTPUT_STRIP_TRAILING_WHITESPACE COMMAND_ERROR_IS_FATAL ANY)
+endif()
+file(TO_CMAKE_PATH "${PPSSPP_DIR}" PPSSPP_DIR)
+if(NOT EXISTS ${PPSSPP_DIR}/.recomparch-source)
+    message(FATAL_ERROR "The PSP family needs PPSSPP's source, which isn't fetched (${PPSSPP_DIR}). Fetch it once:\n"
+        "  python tools/psp/fetch_ppsspp.py")
+endif()
+set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS ${PSP_TOOL}/ppsspp_cuts.py ${PSP_TOOL}/fetch_ppsspp.py)
+
+# ---- PPSSPP's own files
+file(GLOB_RECURSE PSP_SOURCES ${PPSSPP_DIR}/Common/*.cpp ${PPSSPP_DIR}/Core/*.cpp ${PPSSPP_DIR}/GPU/*.cpp)
+set(PSP_NOT
+    # code made while playing for other processors; tools for people who take games apart
+    Core/MIPS/ARM/ Core/MIPS/ARM64/ Core/MIPS/RiscV/ Core/MIPS/LoongArch64/ Core/MIPS/MIPSAsm
+    # (sine, roots and so on from the PC's C library: vector_math.cpp instead)
+    Core/MIPS/MIPSVFPUFallbacks
+    Core/Debugger/WebSocket
+    Common/File/VFS/SevenZip "Common/(ArmEmitter|Arm64Emitter|LoongArch|RiscV|MipsEmitter|ArmCPU|FakeCPU|GhidraClient|DbgNew|Battery|LogReporting)"
+    # other renderers, PPSSPP's own user interface and headsets (families/psp/gpu_choice.cpp takes GPU.cpp's place)
+    "GPU/(GLES|Vulkan|D3D11|Metal)/" "GPU/GPU[.]cpp" "Common/GPU/(Vulkan|OpenGL|D3D11|D3D9|Metal)/" "Common/GPU/Shader(Translation)?[.]cpp" Common/Render/AtlasGen Core/FileSystems/CSOCompress
+    "Common/(VR|UI|Audio)/" Common/Render/Text/draw_text_
+    # network, films, camera, reports to PPSSPP's server, recording
+    "Common/Net/[^U]" "Core/HLE/(AdhocTransport|proAdhoc|sceNet|SocketManager|NetInet|sceNp)" "Core/Util/(PortManager|GameDB|GameManager)"
+    "Core/HW/Camera" "Core/(WaveFile|AVIDump|Reporting|WebServer)"
+    # other systems
+    "Common/MemArena(Android|Darwin|Horizon)" Common/MemoryUtilHorizon Common/File/AndroidStorage)
+if(NOT WIN32)
+    list(APPEND PSP_NOT Common/MemArenaWin32 Common/OSVersion)
+else()
+    list(APPEND PSP_NOT Common/MemArenaPosix)
+endif()
+foreach(pattern ${PSP_NOT})
+    list(FILTER PSP_SOURCES EXCLUDE REGEX "^${PPSSPP_DIR}/${pattern}")
+endforeach()
+
+# ---- the libraries it brings along (licences: LGPL-2.1+ at3_standalone; Apache-2.0 basis_universal, jpge,
+# cpu_features; zlib licence libpng, zlib; the rest BSD, MIT or public domain; GPL xbrz)
+file(GLOB PSP_LIBRARIES
+    ${PPSSPP_DIR}/ext/xxhash.c ${PPSSPP_DIR}/ext/at3_standalone/*.cpp ${PPSSPP_DIR}/ext/basis_universal/*.cpp ${PPSSPP_DIR}/ext/cityhash/*.cpp
+    ${PPSSPP_DIR}/ext/gason/*.cpp ${PPSSPP_DIR}/ext/jpge/*.cpp ${PPSSPP_DIR}/ext/libpng17/*.c ${PPSSPP_DIR}/ext/libzip/*.c
+    ${PPSSPP_DIR}/ext/minimp3/minimp3.cpp ${PPSSPP_DIR}/ext/sfmt19937/*.c ${PPSSPP_DIR}/ext/sha1/*.cpp ${PPSSPP_DIR}/ext/snappy/snappy*.cpp
+    ${PPSSPP_DIR}/ext/udis86/*.c ${PPSSPP_DIR}/ext/xbrz/*.cpp ${PPSSPP_DIR}/ext/zlib/*.c
+    ${PPSSPP_DIR}/ext/libchdr/src/libchdr_*.c ${PPSSPP_DIR}/ext/libchdr/deps/lzma-*/src/*.c
+    ${PPSSPP_DIR}/ext/zstd/lib/common/*.c ${PPSSPP_DIR}/ext/zstd/lib/compress/*.c ${PPSSPP_DIR}/ext/zstd/lib/decompress/*.c)
+list(FILTER PSP_LIBRARIES EXCLUDE REGEX "test|example|_uwp|snappy_unittest")
+file(GLOB PSP_CPU_FEATURES ${PPSSPP_DIR}/ext/cpu_features/src/*.c)
+list(APPEND PSP_LIBRARIES ${PSP_CPU_FEATURES})
+# (compressed discs: libchdr brings its own LZMA, used without threads)
+file(GLOB PSP_LZMA_DIR ${PPSSPP_DIR}/ext/libchdr/deps/lzma-*/include)
+file(GLOB PSP_LZMA_USERS ${PPSSPP_DIR}/ext/libchdr/src/*.c ${PPSSPP_DIR}/ext/libchdr/deps/lzma-*/src/*.c)
+set_source_files_properties(${PSP_LZMA_USERS} PROPERTIES INCLUDE_DIRECTORIES ${PSP_LZMA_DIR} COMPILE_DEFINITIONS Z7_ST)
+if(WIN32)
+    list(FILTER PSP_LIBRARIES EXCLUDE REGEX "zip_(mkstempm|random_unix|source_file_stdio_named|source_file_stdio)[.]c$|filesystem[.]c$|hwcaps[a-z_]*[.]c$")
+else()
+    list(FILTER PSP_LIBRARIES EXCLUDE REGEX "win32")
+endif()
+
+add_library(recomp_psp_base STATIC ${PSP_SOURCES} ${PSP_LIBRARIES} absent.cpp gpu_choice.cpp psp_base.cpp save_files.cpp
+    vector_math.cpp ../../runtime/psp/vfpu_math.cpp)
+set_source_files_properties(vector_math.cpp ../../runtime/psp/vfpu_math.cpp PROPERTIES INCLUDE_DIRECTORIES ${CMAKE_CURRENT_SOURCE_DIR}/../../runtime)
+# (first our stand-ins, so that they are found before PPSSPP's folders)
+target_include_directories(recomp_psp_base PRIVATE absent absent/Core/HLE ${PPSSPP_DIR} ${PPSSPP_DIR}/Common ${PPSSPP_DIR}/ext ${PPSSPP_DIR}/ext/native
+    ${PPSSPP_DIR}/ext/zstd/lib ${PPSSPP_DIR}/ext/snappy ${PPSSPP_DIR}/ext/xbrz ${PPSSPP_DIR}/ext/udis86 ${PPSSPP_DIR}/ext/libchdr/include
+    ${PPSSPP_DIR}/ext/zlib ${PPSSPP_DIR}/ext/libzip ${PPSSPP_DIR}/ext/libpng17 ${PPSSPP_DIR}/ext/rapidjson/include
+    ${PPSSPP_DIR}/ext/cpu_features/include ${PPSSPP_DIR}/ext/cpu_features/include/internal)
+target_include_directories(recomp_psp_base PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})
+target_compile_definitions(recomp_psp_base PRIVATE NDEBUG NO_FFMPEG __STDC_CONSTANT_MACROS _LARGEFILE64_SOURCE _FILE_OFFSET_BITS=64
+    STACK_LINE_READER_BUFFER_SIZE=1024 ZSTD_DISABLE_ASM ZIP_STATIC)
+if(WIN32)
+    target_compile_definitions(recomp_psp_base PRIVATE _WIN32_WINNT=0x0A00 NOMINMAX WIN32_LEAN_AND_MEAN UNICODE _UNICODE _CRT_SECURE_NO_WARNINGS
+        _CRT_NONSTDC_NO_DEPRECATE _CRT_SECURE_NO_DEPRECATE)
+    target_link_libraries(recomp_psp_base PUBLIC ws2_32 winmm shell32 user32 advapi32 ole32 shlwapi bcrypt)
+else()
+    target_compile_definitions(recomp_psp_base PRIVATE HAVE_STRONG_GETAUXVAL HAVE_DLFCN_H)
+    find_package(Threads REQUIRED)
+    target_link_libraries(recomp_psp_base PUBLIC Threads::Threads ${CMAKE_DL_LIBS})
+endif()
+# (warnings in somebody else's code aren't ours to fix)
+target_compile_options(recomp_psp_base PRIVATE -w -fno-strict-aliasing)
+if(WIN32)
+    # (libzip's C files count on Visual C++ being lenient with pointers to functions, and on its stdlib.h)
+    target_compile_options(recomp_psp_base PRIVATE "$<$<COMPILE_LANGUAGE:C>:-Wno-incompatible-function-pointer-types;-FIstdlib.h>")
+endif()
+if(CMAKE_SYSTEM_PROCESSOR MATCHES "x86_64|AMD64")
+    target_compile_options(recomp_psp_base PRIVATE -msse4.1)
+endif()
+
+add_executable(psp_play psp_play.c)
+target_link_libraries(psp_play PRIVATE recomp_psp_base)
+set_target_properties(psp_play PROPERTIES LINKER_LANGUAGE CXX)
+
+# ATRAC music: PPSSPP's file parser and decoders on our own test files (tools/psp/atrac_compare.sh)
+add_executable(psp_atrac_test atrac_test.cpp)
+target_include_directories(psp_atrac_test PRIVATE absent absent/Core/HLE ${PPSSPP_DIR} ${PPSSPP_DIR}/Common ${PPSSPP_DIR}/ext)
+target_link_libraries(psp_atrac_test PRIVATE recomp_psp_base)
+
+# The ATRAC bit rate (our own, atrac_bitrate.h): every frame size against a second calculation; FFmpeg comparison in
+# tools/psp/atrac_bitrate_check.sh. Needs nothing of PPSSPP.
+add_executable(psp_atrac_bitrate_test atrac_bitrate_test.cpp)

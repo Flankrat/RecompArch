@@ -23,6 +23,7 @@ int ps1_machine_disc(const char* path, const char* region);
 /* 0 while a disc is still coming up to speed (the drive answers a program only after that; a console shows its logo
  * meanwhile, so programs expect a drive that is ready). Run frames until it is, then start the program */
 int ps1_machine_disc_ready(void);
+int ps1_machine_disc_sector(uint32_t sector, uint8_t* data); /* for the console's system: 2048 bytes, read directly. 0: no disc, no such sector, no data */
 void ps1_machine_close(void);
 void ps1_machine_frame(Ps1Frame* out);
 uint8_t* ps1_machine_ram(void);

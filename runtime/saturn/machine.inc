@@ -52,6 +52,25 @@ uint8* RamByte(uint32 a)
  return nullptr;
 }
 
+bool s_disc_ready;
+
+// the region as the console's program finds it (SMPC)
+uint8 AreaCode(const saturn::Config& config)
+{
+ switch(config.area)
+ {
+  case 'J': return SMPC_AREA_JP;
+  case 'T': return SMPC_AREA_ASIA_NTSC;
+  case 'U': return SMPC_AREA_NA;
+  case 'B': return SMPC_AREA_CSA_NTSC;
+  case 'K': return SMPC_AREA_KR;
+  case 'A': return SMPC_AREA_ASIA_PAL;
+  case 'E': return SMPC_AREA_EU_PAL;
+  case 'L': return SMPC_AREA_CSA_PAL;
+ }
+ return config.pal ? SMPC_AREA_EU_PAL : SMPC_AREA_NA;
+}
+
 void Log(bool warning, const char* text) { s_callbacks.log(s_callbacks.user, warning, text); }
 }
 
@@ -128,15 +147,15 @@ void Open(const Config& config, const Callbacks& callbacks)
  s_callbacks = callbacks;
  s_pal = config.pal;
 
- NeedEmuICache = config.full_cache;
+ NeedEmuICache = config.cache == Config::Cache::Full;
  for(unsigned c = 0; c < 2; c++)
  {
-  CPU[c].Init(config.full_cache, !config.full_cache);
+  CPU[c].Init(NeedEmuICache, config.cache == Config::Cache::Bypass);
   CPU[c].SetMD5((bool)c);
  }
  SH7095_mem_timestamp = 0;
  SH7095_DB = 0;
- ss_horrible_hacks = 0;
+ ss_horrible_hacks = config.quirks;
 
  memset(BackupRAM, 0x00, sizeof(BackupRAM));
 
@@ -154,7 +173,7 @@ void Open(const Config& config, const Callbacks& callbacks)
  MDFNGameInfo->MasterClock = MDFN_MASTERCLOCK_FIXED(s_master_clock);
 
  SCU_Init();
- SMPC_Init(s_pal ? SMPC_AREA_EU_PAL : SMPC_AREA_NA, s_master_clock, false);
+ SMPC_Init(AreaCode(config), s_master_clock, false);
  VDP1::Init();
  VDP2::Init(s_pal, 0);
  CDB_Init();
@@ -183,7 +202,7 @@ void Open(const Config& config, const Callbacks& callbacks)
  CartNV_SaveDelay = 0;
 
  {              // the console's clock shows the computer's time
-  const time_t now = time(nullptr);
+  const time_t now = config.clock ? (time_t)config.clock : time(nullptr);
   const struct tm* local = localtime(&now);
 
   if(local)
@@ -198,6 +217,8 @@ void Open(const Config& config, const Callbacks& callbacks)
  s_open = true;
 }
 
+bool UseCode(const SatLibrary* code) { return RA_CodeUse(code); }
+
 void Start(const Program& program)
 {
  SS_Reset(true);
@@ -206,6 +227,8 @@ void Start(const Program& program)
  host.read = Peek;
  host.write = Poke;
  host.log = Log;
+ host.disc_ready = [] { s_disc_ready = true; };
+ s_disc_ready = false;
  host.device[0] = { BackupRAM, sizeof(BackupRAM), kInternalBlock, 0, [] { BackupRAM_Dirty = true; } };
  {
   const char* ext = nullptr;
@@ -217,11 +240,23 @@ void Start(const Program& program)
   if(ext)
    host.device[1] = { (uint8*)data, (size_t)size, kCartridgeBlock, 0, [] { CartNV_SaveDelay = (int64)3 * s_master_clock; } };
  }
- BiosInstall(BIOSROM, host, s_config, program.entry);
+ BiosInstall(BIOSROM, host, s_config, program);
 
  for(const Program::Part& part : program.parts)
   for(size_t i = 0; i < part.data.size(); i++)
    Poke(part.address + (uint32)i, part.data[i]);
+ RA_CodeReset();
+
+ if(program.from_disc)
+ {
+  Frame unseen;
+  int frames = 0;
+
+  while(!s_disc_ready && frames++ < 1200)
+   RunFrame(unseen);
+  if(!s_disc_ready)
+   Log(true, "the console's drive doesn't get ready with this disc");
+ }
 }
 
 void RunFrame(Frame& out)
@@ -343,5 +378,63 @@ void SetPad(unsigned port, bool connected, uint16_t buttons)
 void SetMultitap(unsigned socket, bool on) { if(socket < 2) SMPC_SetMultitap(socket, on); }
 
 uint8_t Peek(uint32_t address) { const uint8* p = RamByte(address); return p ? *p : 0; }
-void Poke(uint32_t address, uint8_t value) { if(uint8* p = RamByte(address)) *p = value; }
+void Poke(uint32_t address, uint8_t value)
+{
+ if(uint8* p = RamByte(address))
+ {
+  *p = value;
+  RA_CodeWrite((address & 0x1FFFFFFF) >= 0x06000000, address & 0xFFFFF, 1);
+ }
+}
+
+Counts CountInstructions()
+{
+ return { { CPU[0].compiled, CPU[1].compiled }, { CPU[0].interpreted, CPU[1].interpreted } };
+}
+
+uint64_t StateHash()
+{
+ uint64 h = 0xCBF29CE484222325ULL;
+ const auto add = [&h](const void* data, size_t size)
+ {
+  const uint8* p = (const uint8*)data;
+
+  for(; size >= 8; size -= 8, p += 8)
+  {
+   uint64 v;
+
+   memcpy(&v, p, 8);
+   h = (h ^ v) * 0x9E3779B97F4A7C15ULL;
+   h ^= h >> 29;
+  }
+  while(size--)
+   h = (h ^ *p++) * 0x100000001B3ULL;
+ };
+
+ add(WorkRAML, sizeof(WorkRAML));
+ add(WorkRAMH, sizeof(WorkRAMH));
+ add(&SH7095_mem_timestamp, sizeof(SH7095_mem_timestamp));
+ for(unsigned n = 0; n < 2; n++)
+ {
+  SH7095& c = CPU[n];
+  const uint32 left = c.left_at, id = c.Pipe_ID, next = c.Pipe_IF;
+
+  if(left)	// (as the interpreter would have it)
+   RaHandOver(c, *ra_pieces[ra_running[n]].code);
+  c.Pipe_IF = (uint16)c.Pipe_IF;
+  add(c.R, sizeof(c.R));
+  add(&c.PC, sizeof(c.PC));
+  add(c.CtrlRegs, sizeof(c.CtrlRegs));
+  add(c.SysRegs, sizeof(c.SysRegs));
+  const int32 clocks[] = { c.timestamp, c.MA_until, c.MM_until, c.write_finish_timestamp, (int32)c.EPending, (int32)c.Pipe_ID, (int32)c.Pipe_IF };
+  add(clocks, sizeof(clocks));
+  add(c.WB_until, sizeof(c.WB_until));
+  add(c.Cache, sizeof(c.Cache));
+  add(c.Cache_LRU, sizeof(c.Cache_LRU));
+  c.left_at = left;
+  c.Pipe_ID = id;
+  c.Pipe_IF = next;
+ }
+ return h;
+}
 }

@@ -7,9 +7,12 @@
 
 #define M68K_SR_WRITTEN(c) sega_m68k_sr_written(c)
 /* BlastEm has functions of these names. */
+#undef m68k_reset
 #define m68k_reset recomp_m68k_reset
 
 #include "m68k/m68k_state.h"
+
+#define M68K_RAN(c) SEGA_COUNT_COMPILED(c)
 
 #define M68K_RD16(c, a, fc) sega_m68k_rd16(c, a)
 #define M68K_RD8(c, a, fc) sega_m68k_rd8(c, a)

@@ -20,6 +20,7 @@
 
 #ifdef _WIN32
 #include <windows.h>
+#include "platform/quiet_load.h"
 #else
 #include <dlfcn.h>
 #endif
@@ -41,7 +42,7 @@ std::string ToUtf8(const fs::path& p)
 void* LoadCode(const fs::path& file)
 {
 #ifdef _WIN32
-    return (void*)LoadLibraryW(file.c_str());
+    return (void*)Platform_LoadLibraryQuiet(file.c_str());   // (no "Bad Image" box: quiet_load.h)
 #else
     return dlopen(file.c_str(), RTLD_NOW | RTLD_LOCAL);
 #endif
@@ -80,24 +81,41 @@ bool WriteFile(const fs::path& p, const std::vector<uint8_t>& data, const fs::pa
 {
     fs::path tmp = p;
     tmp += ".new";
+    std::error_code ec;
     {
         std::ofstream f(tmp, std::ios::binary | std::ios::trunc);
         f.write((const char*)data.data(), (std::streamsize)data.size());
-        if (!f.flush()) return false;
+        f.flush();
+        f.close();   // (the close can still fail, on a network drive or a quota: checked, not left to the destructor)
+        if (f.fail() || fs::file_size(tmp, ec) != data.size() || ec)
+        {
+            fs::remove(tmp, ec);   // (no cut .new file is left beside the save)
+            return false;
+        }
     }
-    std::error_code ec;
     if (!keep.empty())
     {
         fs::rename(p, keep, ec);
-        if (ec) return false;
+        if (ec)
+        {
+            std::error_code gone;
+            fs::remove(tmp, gone);
+            return false;
+        }
     }
     fs::rename(tmp, p, ec);   // (replaces the old one)
-    if (ec && !keep.empty())
+    if (ec)
     {
-        std::error_code back;
-        fs::rename(keep, p, back);
+        if (!keep.empty())
+        {
+            std::error_code back;
+            fs::rename(keep, p, back);
+        }
+        std::error_code gone;
+        fs::remove(tmp, gone);   // (no unused .new file is left beside the save either)
+        return false;
     }
-    return !ec;
+    return true;
 }
 
 constexpr int kBackups = 5;            // as GameCube / Wii saves (save_backup.h)
@@ -362,7 +380,7 @@ RaGame* RetroFamily_Open(const RetroFamilyDef& def, const RaHost* host, const Ra
     const std::string library = info->game_code_lib ? info->game_code_lib : "";
     std::error_code ec;
     if (library.empty() || !fs::exists(FromUtf8(library), ec)) note = "the game's code isn't built";
-    else if (!(g->game.library = LoadCode(FromUtf8(library)))) note = "the game's code library can't be loaded";
+    else if (!(g->game.library = LoadCode(FromUtf8(library)))) note = "the game's code library can't be loaded; build it again";
     g->folder = g->HostPath(RA_PATH_GAME);
     if (g->folder.empty()) g->folder = file.parent_path();
     const fs::path saves = g->HostPath(RA_PATH_SAVES);
@@ -421,6 +439,15 @@ int RetroFamily_Stop(RaGame* g)
     }
     g->wake.notify_all();
     return RA_OK;
+}
+void RetroFamily_Close(RaGame* g)
+{
+    if (!g) return;
+    {
+        std::lock_guard l(g->lock);
+        g->Finish();   // (does nothing when stop or the end of start already did it)
+    }
+    delete g;          // the console goes with it (its destructor closes the emulator it holds)
 }
 int RetroFamily_Status(RaGame* g, char* out, size_t outSize)
 {

@@ -45,7 +45,9 @@ static void BusIllegal(ShCpu* cpu, int in_slot);
 #define SH_FETCH(cpu, a) BusFetch(cpu, a)
 #define SH_ILLEGAL(cpu, op, pc, in_slot) BusIllegal(cpu, in_slot)
 #define SH_FPSCR_WRITTEN(cpu) sh4_host_fpu_set((cpu)->fpscr)
+#define SH_FPSCR_READ(cpu) sh4_host_fpu_keep(cpu)
 static inline void sh4_host_fpu_set(uint32_t fpscr);
+static inline void sh4_host_fpu_keep(ShCpu* cpu);
 #include "runtime/superh/sh_state.h"
 #include "runtime/superh/sh_fpu.h"
 #include "runtime/superh/sh2_interp.inc"

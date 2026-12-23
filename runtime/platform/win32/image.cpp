@@ -62,12 +62,17 @@ bool Image_SavePNG(const std::filesystem::path& path, uint32_t width, uint32_t h
         const uint32_t v = rgba[i];   // 0xAABBGGRR
         bgra[i] = (v & 0xFF00FF00u) | ((v & 0xFFu) << 16) | ((v >> 16) & 0xFFu);
     }
+    // Written to "<name>.part" first and renamed to the real name only when the whole file is out: a write
+    // that fails half way (disk full, the program stopped) would otherwise leave a broken PNG behind, or
+    // spoil the good one that was there before.
+    std::filesystem::path part = path;
+    part += L".part";
     IWICStream* stream = nullptr;
     IWICBitmapEncoder* encoder = nullptr;
     IWICBitmapFrameEncode* frame = nullptr;
     bool ok = false;
     // a file stream -> a PNG encoder on it -> one frame of the image's size
-    if (SUCCEEDED(s_factory->CreateStream(&stream)) && SUCCEEDED(stream->InitializeFromFilename(path.c_str(), GENERIC_WRITE)) &&
+    if (SUCCEEDED(s_factory->CreateStream(&stream)) && SUCCEEDED(stream->InitializeFromFilename(part.c_str(), GENERIC_WRITE)) &&
         SUCCEEDED(s_factory->CreateEncoder(GUID_ContainerFormatPng, nullptr, &encoder)) &&
         SUCCEEDED(encoder->Initialize(stream, WICBitmapEncoderNoCache)) && SUCCEEDED(encoder->CreateNewFrame(&frame, nullptr)) &&
         SUCCEEDED(frame->Initialize(nullptr)) && SUCCEEDED(frame->SetSize(width, height)))
@@ -81,6 +86,10 @@ bool Image_SavePNG(const std::filesystem::path& path, uint32_t width, uint32_t h
     }
     if (frame) frame->Release();
     if (encoder) encoder->Release();
-    if (stream) stream->Release();
+    if (stream) stream->Release();   // (closes the file: only now can it be renamed or removed)
+    std::error_code ec;
+    if (ok) std::filesystem::rename(part, path, ec);   // (replaces an older file of that name)
+    ok = ok && !ec;
+    if (!ok) std::filesystem::remove(part, ec);
     return ok;
 }
