@@ -87,3 +87,15 @@ index fa3681b..7a89688 100644
     if (inv_min <= inv_max)
        CPU_LightrecClear(inv_min, ((inv_max - inv_min) >> 2) + 1);
  #endif
+diff --git a/mednafen/psx/cpu_run.h b/mednafen/psx/cpu_run.h
+--- a/mednafen/psx/cpu_run.h
++++ b/mednafen/psx/cpu_run.h
+@@ -165,7 +165,7 @@
+    #define DO_LDS_GPR(written) { \
+       if (LDWhich < 32 && (PGXP_GetModes() & (PGXP_MODE_MEMORY | PGXP_MODE_GTE))) \
+          PGXP_CPU_CommitLoad(LDWhich, LDValue, written); \
+-      s_cpu.GPR_full[LDWhich] = LDValue; ReadAbsorb[LDWhich] = LDAbsorb; ReadFudge = LDWhich; ReadAbsorbWhich |= LDWhich & 0x1F; LDWhich = 0x22; }
++      s_cpu.GPR_full[LDWhich] = LDValue; ReadAbsorb[LDWhich] = LDAbsorb; ReadFudge = LDWhich; ReadAbsorbWhich |= LDWhich < 32 ? LDWhich : 0; LDWhich = 0x22; } /* (RecompArch: no load, no register; it was `& 0x1F`, right for Mednafen's 0x20) */
+    #define DO_LDS() DO_LDS_GPR(0)
+    #define BEGIN_OPF(name) op_##name: {
+ 

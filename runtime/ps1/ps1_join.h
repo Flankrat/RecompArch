@@ -21,9 +21,13 @@ static void ps1_look_again(MipsState* s)
 static uint32_t ps1_load(MipsState* s, uint32_t a, unsigned size, int left)
 {
     int32_t now = (int32_t)(s->cycles - left), before = now;
-    uint32_t v = size == 1 ? ReadMemory_u8(&now, a) : size == 2 ? ReadMemory_u16(&now, a) : ReadMemory_u32(&now, a, false, false);
+    uint32_t v;
+    ReadFudge = 0; /* (the code counts that itself: MIPS_LOAD_ALONE) */
+    v = size == 1 ? ReadMemory_u8(&now, a) : size == 2 ? ReadMemory_u16(&now, a) : ReadMemory_u32(&now, a, false, false);
     ReadAbsorb[ReadAbsorbWhich] = 0;
     ReadAbsorbWhich = 0;
+    s->load_wait = LDAbsorb;
+    s->load_from_ram = 0;
     s->cycles += now - before;
     ps1_look_again(s);
     return v;
@@ -47,7 +51,10 @@ static void ps1_gte_wait(MipsState* s, int left)
 }
 static uint32_t ps1_gte_read(MipsState* s, unsigned reg, int left)
 {
+    const int64_t before = s->cycles;
     ps1_gte_wait(s, left);
+    s->load_wait = (int32_t)(s->cycles - before);
+    s->load_from_ram = 0;
     return reg < 32 ? GTE_ReadDR(reg) : GTE_ReadCR(reg - 32);
 }
 static void ps1_gte_write(MipsState* s, unsigned reg, uint32_t v, int left)
@@ -60,7 +67,21 @@ static void ps1_gte_run(MipsState* s, uint32_t command, int left)
     ps1_gte_wait(s, left);
     gte_ts_done = (int32_t)(s->cycles - left) + GTE_Instruction(command);
 }
-static const Ps1Bus ps1_bus = { ps1_load, ps1_store, ps1_code_written, ps1_gte_read, ps1_gte_write, ps1_gte_run };
+static void ps1_cache_fill(MipsState* s, uint32_t a)
+{
+    uint32_t i;
+    s->load_wait = 0;
+    if (a >= 0xA0000000u || !(BIU & 0x800)) { s->cycles += 4 * (4 - (a >> 2 & 3)); return; } /* (no cache: every instruction) */
+    for (i = 0; i < 4; i++) ICache[((a & 0xFF0) >> 2) + i].TV = (a & ~15u) | i << 2 | 0x2;
+    s->cycles += 3;
+    for (i = a >> 2 & 3; i < 4; i++)
+    {
+        ICache[((a & 0xFF0) >> 2) + i].TV &= ~0x2u;
+        memcpy(&ICache[((a & 0xFF0) >> 2) + i].Data, s->ram + (((a & ~15u) + 4 * i) & s->ram_mask), 4);
+        s->cycles++;
+    }
+}
+static const Ps1Bus ps1_bus = { ps1_load, ps1_store, ps1_code_written, ps1_gte_read, ps1_gte_write, ps1_gte_run, ps1_cache_fill };
 
 int ps1_join_init(Ps1System system)
 {
@@ -71,6 +92,7 @@ int ps1_join_init(Ps1System system)
     s->ram = MainRAM->data8;
     s->ram_mask = MainRAM->size - 1;
     s->bus = &ps1_bus;
+    s->cache = &ICache[0].TV;
     ps1_system = system;
     if (!mips_code_init(s)) return 0;
     s->line_used = s->code->line_used;
@@ -140,9 +162,11 @@ static int32_t ps1_execute(PS_CPU* self, int32_t timestamp)
         s->limit = next_event_ts;
         s->pend_reg = 0;
         gte_ts_done += timestamp;
+        s->hilo_ready = (int64_t)timestamp + muldiv_ts_done;
+        s->load_wait = 0;
         fn(s);
         gte_ts_done = gte_ts_done > s->cycles ? gte_ts_done - (int32_t)s->cycles : 0;
-        muldiv_ts_done = 0;
+        muldiv_ts_done = s->hilo_ready > s->cycles ? (int32_t)(s->hilo_ready - s->cycles) : 0;
         s->compiled += (uint64_t)(s->cycles - timestamp);
         timestamp = (int32_t)s->cycles;
         BACKED_PC = s->pc;

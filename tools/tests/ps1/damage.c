@@ -14,7 +14,7 @@ static uint8_t ram[SIZE];
 static uint32_t r[34], cop0[32];
 static uint32_t load(MipsState* s, uint32_t a, unsigned size, int left) { (void)s; (void)a; (void)size; (void)left; return 0; }
 static void store(MipsState* s, uint32_t a, uint32_t v, unsigned size, int left) { (void)s; (void)a; (void)v; (void)size; (void)left; }
-static const Ps1Bus bus = { load, store, 0, 0, 0, 0 };
+static const Ps1Bus bus = { load, store, 0, 0, 0, 0, 0 };
 static MipsState s;
 
 void ps1_join_written(uint32_t a, uint32_t n) { (void)a; (void)n; }

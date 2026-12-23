@@ -1,0 +1,55 @@
+/* SPDX-License-Identifier: GPL-3.0-or-later */
+/* How long things take, in clock cycles, by timer 1 (which counts the clock): multiplying and dividing, code in and out of the
+ * instruction cache, loads. The test compares compiled code with the core's interpreter. */
+#include "console.h"
+__asm__(".section .start,\"ax\",@progbits\n.globl _start\n_start:\nj main\nnop\n.text\n");
+void on_interrupt(void) {}
+#define KERNEL(name, body) extern u32 name(u32 turns, u32 a, u32 b); __asm__(".text\n.p2align 4\n.set push\n.set noreorder\n.globl " #name "\n" #name ":\n" body "\n.set pop\n");
+#define LOOP(body) "1:\n" body "addiu $4, $4, -1\nbnez $4, 1b\nnop\njr $31\nnop"
+#define TIMES4(x) x x x x
+#define TIMES16(x) TIMES4(x) TIMES4(x) TIMES4(x) TIMES4(x)
+#define TIMES256(x) TIMES16(x) TIMES16(x) TIMES16(x) TIMES16(x) TIMES16(x) TIMES16(x) TIMES16(x) TIMES16(x) TIMES16(x) TIMES16(x) TIMES16(x) TIMES16(x) TIMES16(x) TIMES16(x) TIMES16(x) TIMES16(x)
+KERNEL(empty, LOOP(""))
+KERNEL(mult_wait, LOOP("mult $5, $6\nmflo $2\n"))
+KERNEL(mult_busy, LOOP("multu $5, $6\nnop\nnop\nnop\nnop\nmfhi $2\n"))
+KERNEL(div_wait, LOOP("div $0, $5, $6\nmflo $2\n"))
+KERNEL(load_use, LOOP("lw $2, 0($5)\nnop\naddu $3, $2, $2\n"))
+KERNEL(load_later, LOOP("lw $2, 0($5)\nnop\nnop\nnop\nnop\nnop\nnop\naddu $3, $2, $2\n"))
+KERNEL(load_run, LOOP("lw $2, 0($5)\nlw $3, 4($5)\nlw $8, 8($5)\nlw $9, 12($5)\nnop\n"))
+KERNEL(store_run, LOOP("sw $2, 0($5)\nsw $3, 4($5)\nsw $8, 8($5)\nsw $9, 12($5)\n"))
+KERNEL(scratch, LOOP("lw $2, 0($5)\nnop\naddu $3, $2, $2\nsw $3, 4($5)\n"))
+/* 8 KB in a row: each turn all of it comes from memory again */
+KERNEL(too_long, LOOP(TIMES256(TIMES4("addiu $2, $2, 1\n")) TIMES256(TIMES4("addiu $2, $2, 1\n"))))
+/* two pieces 4 KB apart push each other out, a third doesn't */
+KERNEL(pushed, "move $9, $31\n1: jal push_a\nnop\njal push_b\naddiu $4, $4, -1\nbnez $4, 1b\nnop\njr $9\nnop\n.p2align 12\n.space 2048\npush_a: jr $31\nnop\nnop\nnop\n.p2align 12\n.space 2048\npush_b: jr $31\nnop\nnop\nnop\n")
+/* the C compiler's own mixture */
+static u32 mixture(u32 turns, u32 a, u32 b)
+{
+    static u32 v[64];
+    u32 n, k, h = a;
+    for (n = 0; n < turns; n++)
+        for (k = 0; k < 64; k++) { v[k] += h * b + k; h = (h ^ v[(k * 7) & 63]) % 65521u; if (h & 1) h += v[k] >> 3; }
+    return h;
+}
+static u32 memory[8];
+static u32 time(u32 (*f)(u32, u32, u32), u32 turns, u32 a, u32 b)
+{
+    u32 t;
+    f(turns > 2 ? 2 : turns, a, b); /* (into the cache) */
+    R16(0x1F801114) = 0; R16(0x1F801110) = 0;
+    f(turns, a, b);
+    t = R16(0x1F801110);
+    return t;
+}
+int main(void)
+{
+    RESULTS[0] = 0;
+    put(time(empty, 1000, 0, 0));
+    put(time(mult_wait, 1000, 100, 7)); put(time(mult_wait, 1000, 100000, 7)); put(time(mult_wait, 1000, 0x12345678, 7)); put(time(mult_wait, 1000, (u32)-100, 7));
+    put(time(mult_busy, 1000, 0x80000000u, 7)); put(time(div_wait, 1000, 100, 7));
+    put(time(load_use, 1000, (u32)memory, 0)); put(time(load_later, 1000, (u32)memory, 0)); put(time(load_run, 1000, (u32)memory, 0)); put(time(store_run, 1000, (u32)memory, 0));
+    put(time(scratch, 1000, 0x1F800000, 0));
+    put(time(too_long, 4, 0, 0)); put(time(pushed, 500, 0, 0));
+    put(time(mixture, 5, 12345, 6789));
+    end();
+}

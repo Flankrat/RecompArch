@@ -15,6 +15,7 @@ mips_ops.h.
   ctx.trap(code, ...)  the statement that raises an exception at this instruction and leaves
   ctx.leave_as_is()    the statement that leaves after an access that faulted
   ctx.left             cycles already charged for instructions after this one
+  ctx.waits, ctx.after_load  whether the waits are written (Variant feature WAITS); whether the instruction before was a load
 """
 
 SHIFT = {'sll': '{t} << {n}', 'srl': '{t} >> {n}', 'sra': '(uint32_t)((int32_t){t} >> {n})'}
@@ -53,6 +54,11 @@ def _around_access(insn, ctx, line):
     return [f'MIPS_AT(s, {ctx.pc(insn)}, {ctx.slot});', line, f'if (MIPS_FAULTED(s)) {ctx.leave_as_is()}']
 
 
+def _alone(ctx):
+    """A load that doesn't follow another one directly takes a little longer."""
+    return ['MIPS_LOAD_ALONE(s, a);'] if ctx.waits and not ctx.after_load else []
+
+
 def _part(ctx):
     """The address for LWL and its like, which count bytes from the other end on a big-endian processor."""
     return 'a' if ctx.fw.prog.variant.little else '(a ^ 3u)'
@@ -85,27 +91,29 @@ def emit(insn, ctx):
         return [f'if ({check}({s}, {other})) {ctx.trap("MIPS_EXC_OV")}',
                 *ctx.put(insn.rt if op == 'addi' else insn.rd, f'{s} {sign} {other}')]
 
+    ready = [f'MIPS_HILO_WAIT(s, {ctx.left});'] if ctx.waits else []
     if op == 'mfhi':
-        return ctx.put_full(insn.rd, 'MIPS_HI')
+        return ready + ctx.put_full(insn.rd, 'MIPS_HI')
     if op == 'mflo':
-        return ctx.put_full(insn.rd, 'MIPS_LO')
+        return ready + ctx.put_full(insn.rd, 'MIPS_LO')
     if op == 'mthi':
         return [f'MIPS_HI = {ctx.full(insn.rs)};']
     if op == 'mtlo':
         return [f'MIPS_LO = {ctx.full(insn.rs)};']
     if op in ('mult', 'multu'):
         wide = f'(int64_t)(int32_t){s} * (int32_t){t}' if op == 'mult' else f'(uint64_t){s} * {t}'
-        return [f'{{ const uint64_t p = (uint64_t)({wide}); MIPS_LO = MIPS_SX32(p); MIPS_HI = MIPS_SX32(p >> 32); }}']
+        busy = [f'MIPS_{op.upper()}_BUSY(s, {s}, {ctx.left});'] if ctx.waits else []
+        return [*busy, f'{{ const uint64_t p = (uint64_t)({wide}); MIPS_LO = MIPS_SX32(p); MIPS_HI = MIPS_SX32(p >> 32); }}']
     if op in ('div', 'divu'):
-        return [f'{{ uint32_t hi, lo; mips_{op}({s}, {t}, &hi, &lo); MIPS_HI = MIPS_SX32(hi); MIPS_LO = MIPS_SX32(lo); }}']
+        return [*([f'MIPS_DIV_BUSY(s, {ctx.left});'] if ctx.waits else []), f'{{ uint32_t hi, lo; mips_{op}({s}, {t}, &hi, &lo); MIPS_HI = MIPS_SX32(hi); MIPS_LO = MIPS_SX32(lo); }}']
 
     if op in LOADS:
         value = f'{LOADS[op]}(s, a, {ctx.left})'
-        return ['{', _address(insn, ctx), *_aligned(insn, ctx, False),
+        return ['{', _address(insn, ctx), *_aligned(insn, ctx, False), *_alone(ctx),
                 *_around_access(insn, ctx, f'const uint32_t v = {value};'), *ctx.load(insn, 'v'), '}']
     if op in ('lwl', 'lwr'):
         value = f'mips_{op}({ctx.old_target(insn)}, m, {_part(ctx)})'
-        return ['{', _address(insn, ctx),
+        return ['{', _address(insn, ctx), *_alone(ctx),
                 *_around_access(insn, ctx, f'const uint32_t m = MIPS_LD32(s, a & ~3u, {ctx.left});'),
                 *ctx.load(insn, value), '}']
     if op in STORES:
@@ -138,8 +146,9 @@ def emit(insn, ctx):
         if op == 'cop2':
             return usable + [f'MIPS_COP2_OP(s, {hexu(insn.word)}, {ctx.left});']
         if op == 'lwc2':
-            return usable + ['{', _address(insn, ctx), *_aligned(insn, ctx, False),
-                             f'MIPS_COP2_WRITE(s, {insn.rt}, MIPS_LD32(s, a, {ctx.left}), {ctx.left});', '}']
+            load = 'MIPS_LD32_COP2' if ctx.waits else 'MIPS_LD32'
+            return usable + ['{', _address(insn, ctx), *_aligned(insn, ctx, False), *_alone(ctx),
+                             f'MIPS_COP2_WRITE(s, {insn.rt}, {load}(s, a, {ctx.left}), {ctx.left});', '}']
         if op == 'swc2':
             return usable + ['{', _address(insn, ctx), *_aligned(insn, ctx, True),
                              f'MIPS_ST32(s, a, MIPS_COP2_READ(s, {insn.rt}, {ctx.left}), {ctx.left});', '}']

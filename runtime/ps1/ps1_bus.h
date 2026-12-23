@@ -22,6 +22,7 @@ typedef struct Ps1Bus
     uint32_t (*gte_read)(MipsState*, unsigned reg, int left); /* reg: 0-31 data, 32-63 control */
     void (*gte_write)(MipsState*, unsigned reg, uint32_t value, int left);
     void (*gte_run)(MipsState*, uint32_t command, int left);
+    void (*cache_fill)(MipsState*, uint32_t addr); /* an instruction that isn't in the cache: from there to the line's end */
 } Ps1Bus;
 
 struct MipsState
@@ -37,6 +38,10 @@ struct MipsState
     const uint8_t* line_used; /* the code map (mips_code.h) */
     struct MipsCode* code;
     const Ps1Bus* bus;
+    const uint32_t* cache; /* the core's instruction cache: for each of 1024 words where it comes from, then the word */
+    int64_t hilo_ready; /* when the multiplier will be done */
+    int32_t load_wait; /* what is left of the last load's time, for the instructions that overlap it */
+    int32_t load_from_ram;
     uint64_t compiled; /* cycles spent in compiled code */
     uint64_t interpreted; /* instructions the interpreter ran */
 };
@@ -46,8 +51,8 @@ struct MipsState
 #define MIPS_LO (s->r[32])
 #define MIPS_HI (s->r[33])
 
-/* Main memory answers after a few cycles; the processor goes on with what doesn't need the value.
- * This is what the core counts for a load nothing overlaps; its interpreter also counts the overlap. */
+/* Main memory answers after a few cycles; the processor goes on with what doesn't need the value (MIPS_OVERLAP). The
+ * numbers here and below are the core's (cpu.c, cpu_run.h), so compiled code takes the time its interpreter takes. */
 #ifndef PS1_LOAD_WAIT
 #define PS1_LOAD_WAIT 5
 #endif
@@ -61,7 +66,8 @@ struct MipsState
         {                                                                              \
             uint##bits##_t v;                                                          \
             memcpy(&v, s->ram + (a & s->ram_mask), bytes);                             \
-            s->cycles += PS1_LOAD_WAIT;                                                \
+            s->cycles += s->load_wait = PS1_LOAD_WAIT;                                 \
+            s->load_from_ram = 1;                                                      \
             return v;                                                                  \
         }                                                                              \
         return s->bus->load(s, a, bytes, left);                                        \
@@ -87,6 +93,71 @@ PS1_LOAD(32, 4)
 #define MIPS_ST8(s, a, v, left) ps1_st8(s, a, v, left)
 #define MIPS_ST16(s, a, v, left) ps1_st16(s, a, v, left)
 #define MIPS_ST32(s, a, v, left) ps1_st32(s, a, v, left)
+
+/* the scratchpad is part of the processor and answers at once */
+#define PS1_IS_SCRATCHPAD(a) (((a) & 0x7FFFFC00u) == 0x1F800000u)
+#define MIPS_LOAD_ALONE(s, a) ((void)((s)->cycles += PS1_IS_SCRATCHPAD(a) ? 0 : 2))
+static inline void ps1_overlap(MipsState* s, int32_t n)
+{
+    if (n > s->load_wait) n = s->load_wait;
+    s->load_wait -= n;
+    s->cycles -= n;
+}
+#define MIPS_OVERLAP(s, n) ps1_overlap(s, n)
+/* (time that is given back before it has passed: not after a load from a device, whose clock mustn't run backwards) */
+#define MIPS_OVERLAP_AHEAD(s, n) ((void)((s)->load_from_ram ? ps1_overlap(s, n) : (void)0))
+#define MIPS_OVERLAP_END(s) ((void)((s)->load_wait = 0))
+/* a word for the geometry coprocessor is there a cycle earlier, and nothing overlaps it */
+static inline uint32_t ps1_ld32_cop2(MipsState* s, uint32_t a, int left)
+{
+    const uint32_t v = ps1_ld32(s, a, left);
+    if (s->load_wait) s->cycles--;
+    s->load_wait = 0;
+    return v;
+}
+#define MIPS_LD32_COP2(s, a, left) ps1_ld32_cop2(s, a, left)
+
+/* The multiplier works by itself; its time depends on how many bits the first number has. */
+static inline void ps1_mult_busy(MipsState* s, uint32_t bits, int left)
+{
+    s->hilo_ready = s->cycles - left + (bits < 0x800u ? 7 : bits < 0x100000u ? 10 : 14);
+}
+#define MIPS_MULT_BUSY(s, a, left) ps1_mult_busy(s, (a) ^ (uint32_t)((int32_t)(a) >> 31), left)
+#define MIPS_MULTU_BUSY(s, a, left) ps1_mult_busy(s, a, left)
+#define MIPS_DIV_BUSY(s, left) ((void)((s)->hilo_ready = (s)->cycles - (left) + 37))
+static inline void ps1_hilo_wait(MipsState* s, int left)
+{
+    const int64_t wait = s->hilo_ready - (s->cycles - left);
+    if (wait == 1) s->hilo_ready--; /* (the last cycle overlaps) */
+    if (wait <= 1) return;
+    s->load_wait = s->load_wait > wait ? s->load_wait - (int32_t)wait : 0;
+    s->cycles += wait;
+}
+#define MIPS_HILO_WAIT(s, left) ps1_hilo_wait(s, left)
+
+/* 1024 words of instructions, four to a line; a miss reads from the word that is wanted to the line's end */
+#define MIPS_CACHE_LINE(s, a) \
+    do { if ((s)->cache[((a) & 0xFFCu) >> 1] != (a)) (s)->bus->cache_fill(s, a); } while (0)
+
+/* SWL, SWR: only the bytes that change are written, nothing is read. In main memory the word can be read without anybody
+ * noticing; a hardware register gets what the processor would send. */
+static inline void ps1_swl(MipsState* s, uint32_t a, uint32_t v, int left)
+{
+    const uint32_t word = a & ~3u;
+    if ((a & 3) == 3) ps1_st32(s, word, v, left);
+    else if ((a & 3) == 1) ps1_st16(s, word, v >> 16, left);
+    else if ((a & 3) == 0) ps1_st8(s, word, v >> 24, left);
+    else { ps1_st16(s, word, v >> 8 & 0xFFFFu, left); ps1_st8(s, word + 2, v >> 24, left); }
+}
+static inline void ps1_swr(MipsState* s, uint32_t a, uint32_t v, int left)
+{
+    if ((a & 3) == 0) ps1_st32(s, a, v, left);
+    else if ((a & 3) == 2) ps1_st16(s, a, v & 0xFFFFu, left);
+    else if ((a & 3) == 3) ps1_st8(s, a, v & 0xFFu, left);
+    else { ps1_st8(s, a, v & 0xFFu, left); ps1_st16(s, a + 1, v >> 8 & 0xFFFFu, left); }
+}
+#define MIPS_SWL(s, a, v, left) ps1_swl(s, a, v, left)
+#define MIPS_SWR(s, a, v, left) ps1_swr(s, a, v, left)
 
 #define MIPS_COP2_READ(s, reg, left) (s)->bus->gte_read(s, reg, left)
 #define MIPS_COP2_WRITE(s, reg, value, left) (s)->bus->gte_write(s, reg, value, left)
