@@ -34,12 +34,32 @@ static uint32_t ps1_load(MipsState* s, uint32_t a, unsigned size, int left)
     ps1_look_again(s);
     return v;
 }
+/* A store can start a DMA that holds the processor until it is done (clearing a drawing list is one). The program's next
+ * instruction already sees what it wrote, so the time passes here, in the middle of the block, from event to event. A picture
+ * may end meanwhile: the core then says "stop", which a block can't do before its end. So the DMA goes on into the pause between
+ * two pictures, but not up to the next one's first line (some 20 lines of 2150 cycles). */
+static void ps1_held(MipsState* s, int left)
+{
+    enum { STEP = 16, PAUSE = 40000 };
+    const int32_t before = (int32_t)(s->cycles - left);
+    int32_t now = before, over = 0;
+    for (;;)
+    {
+        const bool on = PSX_EventHandler(now);
+        if (!Halted || over >= PAUSE) break;
+        if (on) now = next_event_ts;
+        else { now += STEP; over += STEP; }
+    }
+    s->cycles += now - before;
+    s->load_wait = 0; /* (whatever was under way is there by now) */
+}
 static void ps1_store(MipsState* s, uint32_t a, uint32_t v, unsigned size, int left)
 {
     int32_t now = (int32_t)(s->cycles - left);
     if (size == 1) WriteMemory_u8(&now, a, v);
     else if (size == 2) WriteMemory_u16(&now, a, v);
     else WriteMemory_u32(&now, a, v, false);
+    if (Halted) ps1_held(s, left);
     ps1_look_again(s);
 }
 /* (memory is seen at several addresses; programs run at 80000000 and up) */

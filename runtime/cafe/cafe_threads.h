@@ -31,6 +31,7 @@ void StartThreads(uint8* base, const SchedulerSettings& settings);
 // latter: every thread waits and nothing is due (or all have ended).
 bool RunThreads();
 void StopThreads();               // from any thread, a guest's too
+void HoldThreads(bool hold);       // pause: all guest cores stop where they can, and guest time with them; any thread
 void EndThreads();                // after RunThreads: gives everything back
 
 #ifdef CAFE_CHECKS
@@ -59,12 +60,15 @@ uint32 RunGuest(uint32 address);
 using EventId = uint64;
 EventId AddEvent(uint64 cycles, void (*function)(void*), void* argument);
 void RemoveEvent(EventId id);
+uint64 CyclesFromOutside();       // now (before the start: 0), for something the player did: for AddEvent from a thread of the PC
 // Work the PC may take a while for (a file): `work` runs on a host thread of its own while the guest
 // thread that called waits. The guest sees it done after `cycles`, however long it really took.
 void HostWork(uint64 cycles, const std::function<void()>& work);
 // The same without waiting: `then` runs as an event does, after `cycles`. Works are done one after the
 // other, in the order they were asked for.
 void HostWorkThen(uint64 cycles, std::function<void()> work, std::function<void()> then);
+// The game has ended; works it had asked for before are still done (what it saves), then no more.
+bool LastWork();
 
 // -- coroutines: several stacks of calls that take turns within one guest thread --
 // Goes from the coroutine at guest address `from` to the one at `to`, whose registers are loaded already.

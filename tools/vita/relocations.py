@@ -26,6 +26,7 @@
 # Vita3K's file says that its writers for Thumb calls and Thumb MOVW/MOVT were adapted from UVLoader
 # (https://github.com/yifanlu/UVLoader, Copyright 2012 Yifan Lu, Apache License 2.0:
 # http://www.apache.org/licenses/LICENSE-2.0). The same two cases in apply() follow them, modified.
+# The licence's text, as UVLoader ships it: data/licenses/UVLoader-Apache-2.0.txt.
 """The relocation list of a Vita program: which words hold addresses, and what they point at.
 
 A program that can load anywhere lists every place holding an address. The list is packed ten
