@@ -723,7 +723,7 @@ if(WIN32 OR LINUX)
     # instructions and the game file loader, on made-up files (tools/n3ds_test). Nothing in
     # RecompArch uses runtime/n3ds yet
     add_executable(recomparch_n3ds_test tools/n3ds_test/main.cpp tools/n3ds_test/cpu_test.cpp tools/n3ds_test/loader_test.cpp
-                                        runtime/n3ds/cpu/vfp11.cpp runtime/n3ds/cpu/arm11_execute.cpp
+                                        runtime/arm/arm_vfp.cpp runtime/n3ds/cpu/arm11_execute.cpp
                                         runtime/n3ds/loader/n3ds_program.cpp)
     target_include_directories(recomparch_n3ds_test PRIVATE runtime)
     if(MSVC_FRONTEND)
@@ -735,6 +735,19 @@ if(WIN32 OR LINUX)
     set_target_properties(recomparch_n3ds_test PROPERTIES RUNTIME_OUTPUT_DIRECTORY ${RECOMP_OUT_DIR}
                                                  RUNTIME_OUTPUT_DIRECTORY_RELWITHDEBINFO ${RECOMP_OUT_DIR}
                                                  RUNTIME_OUTPUT_DIRECTORY_RELEASE ${RECOMP_OUT_DIR})
+
+    # recomparch_n3ds_unpack: takes a 3DS game file apart for the recompiler (tools/n3ds/recompile.py)
+    add_executable(recomparch_n3ds_unpack tools/n3ds_unpack/main.cpp runtime/n3ds/loader/n3ds_program.cpp)
+    target_include_directories(recomparch_n3ds_unpack PRIVATE runtime)
+    if(MSVC_FRONTEND)
+        target_compile_options(recomparch_n3ds_unpack PRIVATE /EHsc /utf-8 /std:c++latest)
+        target_compile_definitions(recomparch_n3ds_unpack PRIVATE NOMINMAX WIN32_LEAN_AND_MEAN _CRT_SECURE_NO_WARNINGS)
+    else()
+        target_link_options(recomparch_n3ds_unpack PRIVATE -static-libstdc++ -static-libgcc)
+    endif()
+    set_target_properties(recomparch_n3ds_unpack PROPERTIES RUNTIME_OUTPUT_DIRECTORY ${RECOMP_OUT_DIR}
+                                                   RUNTIME_OUTPUT_DIRECTORY_RELWITHDEBINFO ${RECOMP_OUT_DIR}
+                                                   RUNTIME_OUTPUT_DIRECTORY_RELEASE ${RECOMP_OUT_DIR})
 
     # recomparch_steam_test: checks "Add to Steam" (Steam's shortcuts.vdf) on made-up Steam
     # folders (tools/steam_test)
