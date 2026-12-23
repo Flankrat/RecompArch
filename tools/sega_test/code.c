@@ -1,14 +1,15 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later */
-/* The test program, recompiled by make_code.py. A game's library is built the same way. */
-#include "sega_m68k_bus.h"
-#include "sega_z80_bus.h"
-
-#include "m68k/m68k_blocks.h"
-#include "z80/z80_blocks.h"
+/* The test program, recompiled by make_code.py, the way a game's library is made: it calls the
+ * console through the table only (sega_game.h). */
+#define M68K_IMPLEMENT
+#define Z80_IMPLEMENT
+#include "sega_game.h"
 
 #include "sega_test_code.h"
 
 #include "game.inc"
+
+const SegaHost* sega_host = &sega_host_table;
 
 void sega_test_use_code(int on)
 {

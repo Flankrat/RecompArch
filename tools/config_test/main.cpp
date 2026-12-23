@@ -207,7 +207,7 @@ static void RoundTrips(const fs::path& tmp)
         CHECK(shapeOk);
         CHECK(order == std::string("[Video][System][Input][Keyboard][Mods][Options][Paths][GBA]") +
                            (AppInfo::kHasXbox360 ? "[x360]" : "") + (AppInfo::kHasXbox ? "[xbox]" : "") +
-                           (AppInfo::kHasGameBoy ? "[gb]" : ""));
+                           (AppInfo::kHasGameBoy ? "[gb]" : "") + (AppInfo::kHasGenesis ? "[md]" : ""));
         CHECK(t.find('\r') == std::string::npos);
         CHECK(TextValue(t, "[Video]", "frame_rate") == "60");
         CHECK(TextValue(t, "[Video]", "custom_aspect_ratio") == "32:10");
@@ -563,6 +563,7 @@ static void GoldenDefaults()
                 "language = 1\n";
     if (AppInfo::kHasXbox) want += "[xbox]\n" "texture_filter = nearest\n" "widescreen = false\n" "raster_threads = 0\n" "hrtf = true\n";
     if (AppInfo::kHasGameBoy) want += "[gb]\n" "colours = grey\n" "screen_colours = true\n" "model = auto\n" "compiled = true\n";
+    if (AppInfo::kHasGenesis) want += "[md]\n" "region = auto\n" "pads = six\n" "compiled = true\n";
     std::string got = SettingsLines(Config_Text(Config{}));
     CHECK(got == want);
     if (got != want) {

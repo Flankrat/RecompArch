@@ -109,8 +109,10 @@ endforeach()
 # (the small consoles' games need no recipe: the hub plays them, runtime/install/rom_games.h)
 if(GAME_COUNT GREATER 1 AND NOT ANDROID)
     set(APP_HAS_gb true)
+    set(APP_HAS_md true)
 else()
     set(APP_HAS_gb false)
+    set(APP_HAS_md false)
 endif()
 foreach(json ${GAME_JSONS})
     get_filename_component(dir ${json} DIRECTORY)
@@ -753,34 +755,44 @@ if(WIN32 OR LINUX)
 
     # recomparch_sega_test: the Genesis (runtime/retro_sega) with a test program of its own, interpreted,
     # recompiled, saved and loaded (tools/sega_test)
-    if(Python3_FOUND)
-        include(cmake/blastem.cmake)
+    find_package(Python3 3.10 REQUIRED COMPONENTS Interpreter)   # (its processors are written out by Python)
+    include(cmake/blastem.cmake)
+    set(SEGA_GEN ${CMAKE_BINARY_DIR}/sega_test)
+    file(MAKE_DIRECTORY ${SEGA_GEN})
+    add_custom_command(OUTPUT ${SEGA_GEN}/game.inc ${SEGA_GEN}/genesis_rom.inc
+        COMMAND ${Python3_EXECUTABLE} ${CMAKE_SOURCE_DIR}/tools/sega_test/make_code.py
+                ${CMAKE_SOURCE_DIR}/tools/sega_test/genesis.bin ${SEGA_GEN}/game.inc ${SEGA_GEN}/genesis_rom.inc
+        DEPENDS ${M68K_TOOLS} ${Z80_TOOLS} ${CMAKE_SOURCE_DIR}/tools/m68k/emit_blocks.py
+                ${CMAKE_SOURCE_DIR}/tools/m68k/flow.py ${CMAKE_SOURCE_DIR}/tools/z80/emit_blocks.py
+                ${CMAKE_SOURCE_DIR}/tools/z80/flow.py ${CMAKE_SOURCE_DIR}/tools/cpu8/blocks.py
+                ${CMAKE_SOURCE_DIR}/tools/sega_test/make_code.py ${CMAKE_SOURCE_DIR}/tools/sega_test/genesis.bin
+        VERBATIM)
+    add_executable(recomparch_sega_test tools/sega_test/main.c tools/sega_test/code.c
+                   ${SEGA_GEN}/game.inc ${SEGA_GEN}/genesis_rom.inc)
+    target_include_directories(recomparch_sega_test PRIVATE tools/sega_test ${SEGA_GEN})
+    target_link_libraries(recomparch_sega_test PRIVATE retro_sega)
+    set_target_properties(recomparch_sega_test PROPERTIES C_STANDARD 11 C_EXTENSIONS ON
+                                                 RUNTIME_OUTPUT_DIRECTORY ${RECOMP_OUT_DIR}
+                                                 RUNTIME_OUTPUT_DIRECTORY_RELWITHDEBINFO ${RECOMP_OUT_DIR}
+                                                 RUNTIME_OUTPUT_DIRECTORY_RELEASE ${RECOMP_OUT_DIR})
+    if(MSVC_FRONTEND)
+        target_compile_definitions(recomparch_sega_test PRIVATE _CRT_SECURE_NO_WARNINGS)
+    else()
+        target_link_libraries(recomparch_sega_test PRIVATE m)
     endif()
-    if(RETRO_SEGA_FOUND)
-        set(SEGA_GEN ${CMAKE_BINARY_DIR}/sega_test)
-        file(MAKE_DIRECTORY ${SEGA_GEN})
-        add_custom_command(OUTPUT ${SEGA_GEN}/game.inc ${SEGA_GEN}/genesis_rom.inc
-            COMMAND ${Python3_EXECUTABLE} ${CMAKE_SOURCE_DIR}/tools/sega_test/make_code.py
-                    ${CMAKE_SOURCE_DIR}/tools/sega_test/genesis.bin ${SEGA_GEN}/game.inc ${SEGA_GEN}/genesis_rom.inc
-            DEPENDS ${M68K_TOOLS} ${Z80_TOOLS} ${CMAKE_SOURCE_DIR}/tools/m68k/emit_blocks.py
-                    ${CMAKE_SOURCE_DIR}/tools/m68k/flow.py ${CMAKE_SOURCE_DIR}/tools/z80/emit_blocks.py
-                    ${CMAKE_SOURCE_DIR}/tools/z80/flow.py ${CMAKE_SOURCE_DIR}/tools/cpu8/blocks.py
-                    ${CMAKE_SOURCE_DIR}/tools/sega_test/make_code.py ${CMAKE_SOURCE_DIR}/tools/sega_test/genesis.bin
-            VERBATIM)
-        add_executable(recomparch_sega_test tools/sega_test/main.c tools/sega_test/code.c
-                       ${SEGA_GEN}/game.inc ${SEGA_GEN}/genesis_rom.inc)
-        target_include_directories(recomparch_sega_test PRIVATE tools/sega_test ${SEGA_GEN})
-        target_link_libraries(recomparch_sega_test PRIVATE retro_sega)
-        set_target_properties(recomparch_sega_test PROPERTIES C_STANDARD 11 C_EXTENSIONS ON
-                                                     RUNTIME_OUTPUT_DIRECTORY ${RECOMP_OUT_DIR}
-                                                     RUNTIME_OUTPUT_DIRECTORY_RELWITHDEBINFO ${RECOMP_OUT_DIR}
-                                                     RUNTIME_OUTPUT_DIRECTORY_RELEASE ${RECOMP_OUT_DIR})
-        if(MSVC_FRONTEND)
-            target_compile_definitions(recomparch_sega_test PRIVATE _CRT_SECURE_NO_WARNINGS)
-        else()
-            target_link_libraries(recomparch_sega_test PRIVATE m)
-        endif()
+    # recomparch_md_family_test: the Genesis family driven by a made-up hub, with the same program
+    add_executable(recomparch_md_family_test tools/sega_test/family_main.cpp ${SEGA_GEN}/genesis_rom.inc)
+    target_include_directories(recomparch_md_family_test PRIVATE runtime ${SEGA_GEN})
+    target_link_libraries(recomparch_md_family_test PRIVATE recomp_genesis)
+    if(MSVC_FRONTEND)
+        target_compile_options(recomparch_md_family_test PRIVATE /EHsc /utf-8 /std:c++latest)
+    else()
+        target_link_options(recomparch_md_family_test PRIVATE -static-libstdc++ -static-libgcc)
+        target_link_libraries(recomparch_md_family_test PRIVATE m pthread dl)
     endif()
+    set_target_properties(recomparch_md_family_test PROPERTIES RUNTIME_OUTPUT_DIRECTORY ${RECOMP_OUT_DIR}
+                                                      RUNTIME_OUTPUT_DIRECTORY_RELWITHDEBINFO ${RECOMP_OUT_DIR}
+                                                      RUNTIME_OUTPUT_DIRECTORY_RELEASE ${RECOMP_OUT_DIR})
 
     # recomparch_family_test: the console-family plumbing (runtime/family/family_core.cpp) driven
     # by a made-up family: table checks, picking, launch order, the hub's commands (tools/family_test)
@@ -1320,8 +1332,8 @@ file(GLOB_RECURSE RUNTIME_SOURCES CONFIGURE_DEPENDS runtime/*.cpp)
 # (runtime/n3ds: the Nintendo 3DS family, which will be a library of its own; only its test uses it today)
 list(FILTER RUNTIME_SOURCES EXCLUDE REGEX "/runtime/n3ds/")
 list(FILTER RUNTIME_SOURCES EXCLUDE REGEX "/runtime/(install|platform)/")
-# (libraries of their own: cmake/retro.cmake, cmake/sameboy.cmake)
-list(FILTER RUNTIME_SOURCES EXCLUDE REGEX "/runtime/(retro|gameboy)/")
+# (libraries of their own: cmake/retro.cmake, cmake/sameboy.cmake, cmake/blastem.cmake)
+list(FILTER RUNTIME_SOURCES EXCLUDE REGEX "/runtime/(retro|gameboy|retro_sega)/")
 # (the Kinect driver library's own files: cmake/kinect.cmake)
 list(FILTER RUNTIME_SOURCES EXCLUDE REGEX "/runtime/motion/kinect_driver/")
 # compiled into each game's library, not into the program (tools/build_game_dll.py)
@@ -1440,9 +1452,10 @@ target_include_directories(RecompArch PRIVATE ${CMAKE_BINARY_DIR}/gx)
 # Dolphin (its USE_MGBA is on for Android too)
 include(cmake/mgba.cmake)
 target_link_libraries(RecompArch PRIVATE mgba)
-# the Game Boy (runtime/gameboy, cmake/sameboy.cmake); not in the Android app yet
+# the Game Boy (runtime/gameboy, cmake/sameboy.cmake) and the Genesis (runtime/retro_sega,
+# cmake/blastem.cmake); not in the Android app yet
 if(NOT ANDROID)
-    target_link_libraries(RecompArch PRIVATE recomp_gameboy)
+    target_link_libraries(RecompArch PRIVATE recomp_gameboy recomp_genesis)
 endif()
 target_compile_definitions(RecompArch PRIVATE RECOMP_HAS_MGBA)
 if(NOT ANDROID)
@@ -1618,6 +1631,12 @@ endif()
 if(RECOMP_SAMEBOY_LICENSE AND NOT ANDROID)
     add_custom_command(TARGET RecompArch POST_BUILD
         COMMAND ${CMAKE_COMMAND} -E copy ${RECOMP_SAMEBOY_LICENSE} ${RECOMP_OUT_DIR}/licenses/SameBoy-LICENSE.txt
+        VERBATIM)
+endif()
+# BlastEm's (GPL-3.0-or-later), likewise (cmake/blastem.cmake)
+if(RECOMP_BLASTEM_LICENSE AND NOT ANDROID)
+    add_custom_command(TARGET RecompArch POST_BUILD
+        COMMAND ${CMAKE_COMMAND} -E copy ${RECOMP_BLASTEM_LICENSE} ${RECOMP_OUT_DIR}/licenses/BlastEm-COPYING.txt
         VERBATIM)
 endif()
 # libusb's licence (LGPL-2.1), likewise (cmake/libusb.cmake)

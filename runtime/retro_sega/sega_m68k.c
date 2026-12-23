@@ -17,12 +17,20 @@
 #include "m68k/m68k_ops.h"
 #include "m68k/m68k_blocks.h"
 #include "m68k_interp.inc"
-#undef m68k_reset
+#undef m68k_reset /* from here on BlastEm's (sega_names.h) */
+#define m68k_reset blastem_m68k_reset
 
 #include "m68k.h"
 #include "sega_crc.h"
 
 SegaCpuCounts sega_cpu_counts;
+SegaMissedFn sega_missed_fn;
+void* sega_missed_user;
+void sega_cpu_on_missed(SegaMissedFn fn, void* user)
+{
+    sega_missed_fn = fn;
+    sega_missed_user = user;
+}
 
 #define CTX(c) ((m68k_context*)((char*)(c)->user - offsetof(m68k_context, bus)))
 
@@ -166,6 +174,33 @@ void sega_m68k_use_blocks(const M68kBlock* list, uint32_t count)
 
 /* Only from cartridge ROM: nothing can write there unnoticed, and it is read without waiting. */
 #define ROM_END 0x400000u
+#define COVER_BYTES (ROM_END / 16)
+
+/* An instruction the interpreter is about to carry out: counted, and told of if it is the first of a
+ * stretch that isn't compiled. Inside such a stretch only what a jump through a register leads to is
+ * new to the next build; it follows everything else by itself. */
+static inline void count_interpreted(m68k_context* x)
+{
+    const M68k* c = &x->cpu;
+    const uint32_t pc = c->pc & 0xFFFFFF, op = c->ird;
+    sega_cpu_counts.m68k_interpreted++;
+    if (c->stopped || c->halted || (pc < ROM_END && x->covered && x->covered[pc >> 4] >> (pc >> 1 & 7) & 1))
+    {
+        x->in_missed = 0;
+        return;
+    }
+    if (pc < ROM_END)
+    {
+        sega_cpu_counts.m68k_missed_rom++;
+        if (sega_missed_fn && (!x->in_missed || x->jumped))
+            sega_missed_fn(sega_missed_user, 0, pc);
+    }
+    else
+        sega_cpu_counts.m68k_missed_ram++;
+    x->in_missed = 1;
+    /* JSR and JMP: (An), d16(An), d8(An,Xn), d8(PC,Xn) */
+    x->jumped = (op & 0xFF80) == 0x4E80 && ((op & 0x38) == 0x10 || (op & 0x38) == 0x28 || (op & 0x38) == 0x30 || (op & 0x3F) == 0x3B);
+}
 
 static int block_fits(m68k_context* x, const M68kBlock* b)
 {
@@ -243,12 +278,13 @@ static void run_until(m68k_context* x, uint32_t until)
             const uint64_t started = c->cycles;
             b->run(c);
             x->bus.fetched = ~0u;
+            x->in_missed = 0;
             sega_cpu_counts.m68k_blocks++;
             if (c->cycles != started)
                 continue;
         }
+        count_interpreted(x);
         m68k_step(c);
-        sega_cpu_counts.m68k_interpreted++;
     }
 }
 
@@ -333,7 +369,8 @@ void init_m68k_opts(m68k_options* opts, memmap_chunk* memmap, uint32_t num_chunk
 
 m68k_context* init_68k_context(m68k_options* opts, m68k_reset_handler* reset_handler)
 {
-    m68k_context* x = calloc(1, sizeof(m68k_context) + block_count); /* the console frees it in one go */
+    /* the console frees it in one go */
+    m68k_context* x = calloc(1, sizeof(m68k_context) + (block_count ? COVER_BYTES + block_count : 0));
     uint32_t i;
     x->cpu.user = &x->bus;
     x->cpu.s = 1;
@@ -353,7 +390,19 @@ m68k_context* init_68k_context(m68k_options* opts, m68k_reset_handler* reset_han
         x->write8[i] = get_interp_write_8(x, &opts->gen, i << 16, (i + 1) << 16, x->write8_data + i);
     }
     if (block_count)
-        x->block_state = (uint8_t*)(x + 1);
+    {
+        x->covered = (uint8_t*)(x + 1);
+        x->block_state = x->covered + COVER_BYTES;
+        for (i = 0; i < block_count; i++)
+        {
+            /* (its last word is only read ahead) */
+            uint32_t a = blocks[i].first;
+            if (i && a == blocks[i - 1].first)
+                continue;
+            for (; a + 2 < blocks[i].first + blocks[i].size && a < ROM_END; a += 2)
+                x->covered[a >> 4] |= (uint8_t)(1 << (a >> 1 & 7));
+        }
+    }
     return x;
 }
 

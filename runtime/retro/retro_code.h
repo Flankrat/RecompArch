@@ -59,7 +59,7 @@ void retro_code_miss(RetroCode* c, uint32_t place, uint8_t state);
  * next build compiles. At most RETRO_MAX_RAM_NOTES per run; the same bytes at the same address
  * are noted once. */
 #define RETRO_MAX_RAM_NOTES 64
-#define RETRO_MAX_SNAPSHOT 1024
+#define RETRO_MAX_SNAPSHOT 8192   /* (the whole sound memory of a Genesis) */
 void retro_code_miss_ram(RetroCode* c, uint32_t address, uint8_t state, uint32_t first_byte,
                          const uint8_t* bytes, uint32_t length);
 uint32_t retro_code_missed_count(const RetroCode* c);

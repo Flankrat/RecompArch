@@ -6,7 +6,7 @@
 # through. BlastEm's own processors, its Sega CD, 32X, Pico and Copera parts and its program around
 # them aren't used (some of their headers are: the console's own header names them).
 #
-# Sets RETRO_SEGA_FOUND; without a network the target is left out (on GitHub that is an error).
+# Gives the libraries retro_sega (the console) and recomp_genesis (the hub's family on top of it).
 # -DRECOMP_BLASTEM_DIR=<folder> takes the files from a copy instead.
 set(BLASTEM_COMMIT b910633a2564a167939891c1c66b8b8de0c6f22f)
 set(BLASTEM_FILES
@@ -93,12 +93,12 @@ set(BLASTEM_FILES
     16af1d88f4391a2e0778aa69dcb67610b7abbda30c79a13203de134a64822346  ym_common.h
     06e6fa342917bedd89831027b45955cda9474ace9b15610c1486ba6872caefb2  ymf262.h
     143674dd539894304d979c92d436c8f70064113b1f066a0f7df6f7dc770fd6af  ymz263b.h
+    8ceb4b9ee5adedde47b31e975c1d90c73ad27b6b165a1dcd80c7c545eb65b903  COPYING
     1677b4bbf0d692acb0c5343c0ccf0cbecb5865abf7e1a070b2d86875bf90e20c  zip.h
 )
 
 set(RECOMP_BLASTEM_DIR "" CACHE PATH "BlastEm's sources (commit ${BLASTEM_COMMIT}) instead of downloading them")
 set(BLASTEM_DIR ${CMAKE_BINARY_DIR}/blastem-${BLASTEM_COMMIT})
-set(RETRO_SEGA_FOUND TRUE)
 set(blastem_c "")
 list(LENGTH BLASTEM_FILES blastem_last)
 math(EXPR blastem_last "${blastem_last} - 1")
@@ -126,12 +126,7 @@ foreach(i RANGE 0 ${blastem_last} 2)
         file(SHA256 ${BLASTEM_DIR}/${name} have)
         if(NOT have STREQUAL sum)
             file(REMOVE ${BLASTEM_DIR}/${name})
-            if(DEFINED ENV{CI} OR RECOMP_BLASTEM_DIR)
-                message(FATAL_ERROR "BlastEm's ${name} couldn't be fetched, or isn't the expected one (${status})")
-            endif()
-            message(WARNING "BlastEm's ${name} couldn't be fetched (${status}): building without the Genesis")
-            set(RETRO_SEGA_FOUND FALSE)
-            break()
+            message(FATAL_ERROR "BlastEm's ${name} couldn't be fetched, or isn't the expected one (${status})")
         endif()
     endif()
     if(name MATCHES "\\.c$")
@@ -139,41 +134,49 @@ foreach(i RANGE 0 ${blastem_last} 2)
     endif()
 endforeach()
 
-if(RETRO_SEGA_FOUND)
-    enable_language(C)
-    # BlastEm reads its list of cartridges with unusual hardware and its list of consoles as text files;
-    # here they are part of the program.
-    set(blastem_text "")
-    foreach(pair "rom.db=sega_rom_db" "systems.cfg=sega_systems_cfg")
-        string(REPLACE "=" ";" pair ${pair})
-        list(GET pair 0 name)
-        list(GET pair 1 symbol)
-        file(READ ${BLASTEM_DIR}/${name} hex HEX)
-        string(REGEX REPLACE "(..)" "0x\\1," hex "${hex}")
-        string(REGEX REPLACE "(................................................................................)" "\\1\n" hex "${hex}")
-        file(CONFIGURE OUTPUT ${BLASTEM_DIR}/${symbol}.c CONTENT "const char ${symbol}[] = {\n${hex}0};\n" @ONLY)
-        list(APPEND blastem_text ${BLASTEM_DIR}/${symbol}.c)
-    endforeach()
+enable_language(C)
+# BlastEm reads its list of cartridges with unusual hardware and its list of consoles as text files;
+# here they are part of the program.
+set(blastem_text "")
+foreach(pair "rom.db=sega_rom_db" "systems.cfg=sega_systems_cfg")
+    string(REPLACE "=" ";" pair ${pair})
+    list(GET pair 0 name)
+    list(GET pair 1 symbol)
+    file(READ ${BLASTEM_DIR}/${name} hex HEX)
+    string(REGEX REPLACE "(..)" "0x\\1," hex "${hex}")
+    string(REGEX REPLACE "(................................................................................)" "\\1\n" hex "${hex}")
+    file(CONFIGURE OUTPUT ${BLASTEM_DIR}/${symbol}.c CONTENT "const char ${symbol}[] = {\n${hex}0};\n" @ONLY)
+    list(APPEND blastem_text ${BLASTEM_DIR}/${symbol}.c)
+endforeach()
 
-    set(sega ${CMAKE_SOURCE_DIR}/runtime/retro_sega)
-    add_library(retro_sega STATIC ${sega}/sega_console.c ${sega}/sega_left_out.c ${sega}/sega_m68k.c
-                                  ${sega}/sega_z80.c ${blastem_c} ${blastem_text}
-                                  ${M68K_GEN}/m68k_interp.inc ${Z80_GEN}/z80_interp.inc)
-    target_include_directories(retro_sega PUBLIC ${sega} ${CMAKE_SOURCE_DIR}/runtime
-                               PRIVATE ${M68K_GEN} ${Z80_GEN} ${sega}/left_out)
-    # First and for "quoted" names only: runtime has a config.h too, and Windows an <io.h>
-    if(MSVC_FRONTEND)
-        target_compile_options(retro_sega PRIVATE "SHELL:/clang:-iquote /clang:${sega}"
-                                                  "SHELL:/clang:-iquote /clang:${BLASTEM_DIR}")
-    else()
-        target_compile_options(retro_sega PRIVATE "SHELL:-iquote ${sega}" "SHELL:-iquote ${BLASTEM_DIR}")
-    endif()
-    target_compile_definitions(retro_sega PRIVATE IS_LIB DISABLE_NUKLEAR NEW_CORE NEW_Z80)
-    set_target_properties(retro_sega PROPERTIES C_STANDARD 11 C_EXTENSIONS ON)
-    if(MSVC_FRONTEND)
-        # (Windows' math.h gives M_PI only when asked to)
-        target_compile_definitions(retro_sega PRIVATE _CRT_SECURE_NO_WARNINGS _CRT_NONSTDC_NO_WARNINGS _USE_MATH_DEFINES)
-    endif()
-    # BlastEm's text is taken as it is, warnings included; ours isn't
-    set_source_files_properties(${blastem_c} ${sega}/sega_left_out.c PROPERTIES COMPILE_OPTIONS "-w")
+set(sega ${CMAKE_SOURCE_DIR}/runtime/retro_sega)
+add_library(retro_sega STATIC EXCLUDE_FROM_ALL ${sega}/sega_console.c ${sega}/sega_left_out.c ${sega}/sega_m68k.c
+                              ${sega}/sega_z80.c ${blastem_c} ${blastem_text}
+                              ${M68K_GEN}/m68k_interp.inc ${Z80_GEN}/z80_interp.inc)
+target_include_directories(retro_sega PUBLIC ${sega} ${CMAKE_SOURCE_DIR}/runtime
+                           PRIVATE ${M68K_GEN} ${Z80_GEN} ${sega}/left_out)
+# BlastEm's folder first and for "quoted" names only: runtime has a config.h too, and Windows an <io.h>.
+# sega_names.h: BlastEm's names get a prefix
+if(MSVC_FRONTEND)
+    target_compile_options(retro_sega PRIVATE "SHELL:/clang:-include /clang:${sega}/sega_names.h"
+                                              "SHELL:/clang:-iquote /clang:${sega}"
+                                              "SHELL:/clang:-iquote /clang:${BLASTEM_DIR}")
+else()
+    target_compile_options(retro_sega PRIVATE "SHELL:-include ${sega}/sega_names.h" "SHELL:-iquote ${sega}" "SHELL:-iquote ${BLASTEM_DIR}")
 endif()
+target_compile_definitions(retro_sega PRIVATE IS_LIB DISABLE_NUKLEAR NEW_CORE NEW_Z80)
+set_target_properties(retro_sega PROPERTIES C_STANDARD 11 C_EXTENSIONS ON)
+if(MSVC_FRONTEND)
+    # (Windows' math.h gives M_PI only when asked to)
+    target_compile_definitions(retro_sega PRIVATE _CRT_SECURE_NO_WARNINGS _CRT_NONSTDC_NO_WARNINGS _USE_MATH_DEFINES)
+endif()
+# BlastEm's text is taken as it is, warnings included; ours isn't
+set_source_files_properties(${blastem_c} ${sega}/sega_left_out.c PROPERTIES COMPILE_OPTIONS "-w")
+
+# The Genesis family of the hub with the kit it shares (cmake/retro.cmake), a library of its own like
+# the Game Boy's
+include(${CMAKE_CURRENT_LIST_DIR}/retro.cmake)
+add_library(recomp_genesis STATIC EXCLUDE_FROM_ALL ${sega}/md_family.cpp)
+target_link_libraries(recomp_genesis PRIVATE retro_sega PUBLIC recomp_retro)
+recomp_retro_options(recomp_genesis)
+set(RECOMP_BLASTEM_LICENSE ${BLASTEM_DIR}/COPYING)

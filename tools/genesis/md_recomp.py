@@ -1,0 +1,266 @@
+#!/usr/bin/env python3
+# SPDX-License-Identifier: GPL-3.0-or-later
+"""Recompiles a Genesis / Mega Drive game's file into C: its 68000 code, and the Z80 sound programs
+earlier sessions of the game were heard running.
+
+  python tools/genesis/md_recomp.py game.md --out <folder> [--missed <missed_code.txt>]
+
+WHERE CODE IS. The 68000 starts at the addresses in the first 256 bytes of the file, and flow.py follows
+it from there. What only a jump through a register leads to isn't seen that way. Three things find
+more of it:
+  - the game's list of missed code (runtime/retro/retro_code.h): places the interpreter had to run;
+  - addresses the found code loads into a register or stores as they are (a routine handed to another);
+  - what lies right behind a found routine: compilers and people put one routine behind the other.
+The last two are guesses, so such a place has to look like code to its end (plausible()). A wrong guess
+costs a function nobody enters, never a wrong result: compiled code only runs where the processor is.
+
+SOUND PROGRAMS. The Z80's code isn't in a known place of the file, often packed. The game copies it into
+the Z80's memory, and a session notes that memory when it runs there uncompiled. Notes of the same
+program are put together here; several programs may use the same addresses.
+
+Code beyond the first 4 MB (a few games switch banks) and 68000 code in RAM stay interpreted.
+"""
+
+import argparse
+import os
+import sys
+import zlib
+
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+
+from m68k import emit_blocks as m68k_blocks  # noqa: E402
+from m68k.flow import ENDS, find_code, known_target  # noqa: E402
+from m68k.isa import IMM, decode, extension_words  # noqa: E402
+from z80 import emit_blocks as z80_blocks  # noqa: E402
+from z80.flow import find_code as find_z80_code  # noqa: E402
+
+ROM_END = 0x400000
+SOUND_RAM = 0x2000
+HEAD = ('/* Made by tools/genesis/md_recomp.py from the player\'s own game: never publish it. */\n'
+        '#include "sega_game.h"\n\n')
+
+
+def rom_reader(rom):
+    size = min(len(rom), ROM_END)
+
+    def read_word(a):
+        return rom[a] << 8 | rom[a + 1] if 0 <= a < size - 1 and not a & 1 else None
+    return read_word
+
+
+def plausible(read_word, start, known, limit=3000):
+    """Whether what starts there reads like a routine: every way through it leads to a return, a jump or
+    into known code, without a word that is no instruction."""
+    if start & 1 or start < 0x200:
+        return False
+    todo, seen = [start], set()
+    while todo:
+        addr = todo.pop()
+        while addr not in seen and addr not in known:
+            op = read_word(addr)
+            insn = decode(op) if op is not None else None
+            # (0000 0000 is ORI.B #0,D0, which no program needs: it is empty space)
+            if insn is None or insn.name in ("ILLEGAL", "LINE_A", "LINE_F") or (op == 0 and read_word(addr + 2) == 0):
+                return False
+            seen.add(addr)
+            if len(seen) > limit:
+                return False
+            n = extension_words(insn)
+            words = [read_word(addr + 2 + 2 * k) for k in range(n + 1)]
+            if None in words:
+                return False
+            to = known_target(addr, insn, words)
+            if to is not None:
+                if to & 1 or (read_word(to) is None and to < 0xE00000):
+                    return False
+                if insn.name in ("BRA", "Bcc", "DBcc", "BSR"):
+                    todo.append(to)
+            if insn.name in ENDS:
+                break
+            addr += 2 + 2 * n
+    return True
+
+
+def find(rom, places=()):
+    """All 68000 code of the file: (flow.Code, how many starts were guesses)."""
+    read_word = rom_reader(rom)
+    entries = [int.from_bytes(rom[4 * v:4 * v + 4], "big") for v in range(1, 64)]
+    entries = {a for a in entries if a & 1 == 0 and 0x100 <= a < ROM_END} | set(places)
+    code, guesses, looked_at, tried = find_code(read_word, sorted(entries)), 0, 0, set()
+    while True:
+        more = set()
+        for addr, (insn, words) in list(code.insns.items())[looked_at:]:   # (in the order they were found)
+            n = extension_words(insn)
+            behind = addr + 2 + 2 * n
+            if insn.name in ENDS and behind not in code.insns:
+                while read_word(behind) in (0x4E71, 0) and behind < addr + 18:   # (filled up to a round address)
+                    behind += 2
+                more.add(behind)
+            named = None
+            if insn.name == "LEA" or insn.name == "PEA":
+                named = known_address(insn.src, words, addr + 2)
+            elif insn.size == 4 and insn.src is not None and insn.src.mode == IMM:
+                named = words[0] << 16 | words[1]
+            if named is not None and 0x200 <= named < ROM_END:
+                more.add(named)
+        looked_at = len(code.insns)
+        new = [a for a in sorted(more - tried) if a not in code.insns and plausible(read_word, a, code.insns)]
+        tried |= more
+        if not new:
+            return code, guesses
+        guesses += len(new)
+        find_code(read_word, new, code)
+
+
+def known_address(ea, words, at):
+    from m68k.flow import _constant
+    return _constant(ea, words, at, {})
+
+
+def read_missed(path):
+    """The game's list of code that ran uncompiled: (addresses in the file, [(address, sound memory)]).
+    A line that can't be read is skipped: the list only ever makes more code compiled."""
+    places, sound = [], []
+    try:
+        with open(path, encoding="utf-8", errors="replace") as f:
+            lines = f.read().splitlines()
+    except OSError:
+        return places, sound
+    for line in lines:
+        w = line.split()
+        try:
+            if len(w) == 4 and w[:2] == ["m68k", "rom"]:
+                places.append(int(w[2], 16))
+            elif len(w) == 6 and w[:2] == ["z80", "ram"]:
+                addr, first, data = int(w[2], 16), int(w[4], 16), bytes.fromhex(w[5])
+                if first == 0 and addr < len(data) <= SOUND_RAM:
+                    sound.append((addr, data))
+        except ValueError:
+            continue
+    return [p for p in places if not p & 1 and p < ROM_END], sound
+
+
+class SoundProgram:
+    """One program in the sound memory, put together from notes: the memory of the first, and every
+    place the notes entered it at."""
+
+    def __init__(self, addr, data):
+        self.data, self.entries = data, {addr}
+        self.follow()
+
+    def reader(self, data):
+        return lambda a: data[a] if a < len(data) else None
+
+    def follow(self):
+        self.code = find_z80_code(self.reader(self.data), sorted(self.entries))
+
+    def bytes_of(self, code):
+        return [a + k for a, (_, n) in code.insns.items() for k in range(n)]
+
+    def take(self, addr, data):
+        """Whether the note is of this program: the code known so far is the same in it, and what it
+        entered is the same here."""
+        if len(data) != len(self.data) or any(self.data[a] != data[a] for a in self.bytes_of(self.code)):
+            return False
+        theirs = find_z80_code(self.reader(data), [addr])
+        if any(self.data[a] != data[a] for a in self.bytes_of(theirs)):
+            return False
+        if addr not in self.entries:
+            self.entries.add(addr)
+            self.follow()
+        return True
+
+
+def sound_programs(notes):
+    out = []
+    for addr, data in notes:
+        if not any(p.take(addr, data) for p in out):
+            out.append(SoundProgram(addr, data))
+    return out
+
+
+def write_if_changed(path, text):
+    try:
+        with open(path, encoding="utf-8") as f:
+            if f.read() == text:
+                return
+    except OSError:
+        pass
+    with open(path, "w", encoding="utf-8", newline="\n") as f:
+        f.write(text)
+
+
+def recompile(rom, name, out_dir, missed=((), ()), per_file=6000):
+    """Writes the C files. Returns (files, what was found, in words)."""
+    code, guesses = find(rom, missed[0])
+    os.makedirs(out_dir, exist_ok=True)
+    files, m68k_rows, z80_rows, declared = [], [], [], []
+    text, size = [], 0
+
+    def flush():
+        nonlocal size
+        if text:
+            path = os.path.join(out_dir, f"{name}_{len(files)}.c")
+            write_if_changed(path, HEAD + "\n".join(text))
+            files.append(path)
+        text.clear()
+        size = 0
+
+    def add(functions, rows, cpu):
+        nonlocal size
+        for fn, body, table in functions:
+            assert body.startswith("static void ")
+            text.append("HIDDEN " + body[len("static "):])
+            declared.append(f"HIDDEN void {fn}({cpu}* c);")
+            rows += table
+            size += body.count("\n    { /* ")
+            if size >= per_file:
+                flush()
+    add(m68k_blocks.emit_functions(rom_reader(rom), code, "m"), m68k_rows, "M68k")
+    sounds, seen = sound_programs(missed[1]), set()
+    for i, p in enumerate(sounds):
+        # (a routine two programs share is kept once)
+        fresh = []
+        for fn, body, table in z80_blocks.emit_functions(p.reader(p.data), p.code, f"s{i}"):
+            key = (table[0][2:], tuple(r[0] for r in table))
+            if key not in seen:
+                seen.add(key)
+                fresh.append((fn, body, table))
+        add(fresh, z80_rows, "Z80")
+    flush()
+
+    def rows(kind, table):
+        lines = "".join("    {0x%X, %s, 0x%X, %d, 0x%08Xu},\n" % r for r in sorted(table))
+        return f"static const {kind}Block s_{kind.lower()}[] = {{\n{lines or '    {0, 0, 0, 0, 0},' + chr(10)}}};\n"
+    index = ("#define M68K_IMPLEMENT\n#define Z80_IMPLEMENT\n" + HEAD + "\n".join(declared) + "\n\n" +
+             rows("M68k", m68k_rows) + rows("Z80", z80_rows) +
+             "HIDDEN const SegaHost* sega_host;\n"
+             f"const SegaGame* md_{name}(uint32_t abi, const SegaHost* host)\n{{\n"
+             f"    static const SegaGame g = {{ SEGA_LIBRARY_ABI, {len(rom)}, {zlib.crc32(rom):#010x}, {len(m68k_rows)}, "
+             f"{len(z80_rows)}, s_m68k, s_z80 }};\n"
+             "    if (abi != SEGA_LIBRARY_ABI) return 0;\n    sega_host = host;\n    return &g;\n}\n")
+    path = os.path.join(out_dir, f"{name}_index.c")
+    write_if_changed(path, index)
+    files.append(path)
+    sound = sum(len(p.code.insns) for p in sounds)
+    return files, (f"{len(code.insns)} 68000 instructions ({guesses} routines were guesses), "
+                   f"{len(code.computed)} jumps to places not known ahead, "
+                   f"{len(sounds)} sound programs with {sound} instructions; {len(files)} files")
+
+
+def main():
+    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap.add_argument("rom")
+    ap.add_argument("--out", required=True)
+    ap.add_argument("--name", default="game")
+    ap.add_argument("--missed")
+    a = ap.parse_args()
+    with open(a.rom, "rb") as f:
+        rom = f.read()
+    if len(rom) < 0x200:
+        sys.exit(f"{a.rom}: too small to be a Genesis game")
+    print(recompile(rom, a.name, a.out, read_missed(a.missed) if a.missed else ((), ()))[1])
+
+
+if __name__ == "__main__":
+    main()

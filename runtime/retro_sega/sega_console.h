@@ -70,6 +70,8 @@ void sega_save_write(const uint8_t* in, uint32_t size);
 
 /* The 64 KB of work RAM as 16-bit words, in the computer's byte order. */
 uint16_t* sega_work_ram(void);
+/* The Z80's 8 KB, where games put their sound programs */
+const uint8_t* sega_sound_ram(void);
 /* How often the game did something a real console hangs at; the last one in words. */
 uint32_t sega_hang_count(const char** last);
 

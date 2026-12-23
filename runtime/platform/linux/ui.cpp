@@ -216,7 +216,7 @@ bool Dialog_PickDiscImage(std::filesystem::path& out)
     static const SDL_DialogFileFilter filters[] =
     {
         { AppInfo::kHasXbox360 || AppInfo::kHasXbox ? "Game images or unpacked Xbox games" : "Image files of GameCube/Wii discs",
-          "iso;rvz;wia;wbfs;ciso;gcz;nfs;xiso;xex;xbe;gb;gbc" },   // (as install.cpp kInstallImageFilter)
+          "iso;rvz;wia;wbfs;ciso;gcz;nfs;xiso;xex;xbe;gb;gbc;md;gen;bin" },   // (as install.cpp kInstallImageFilter)
         { "All files", "*" },
     };
     return PickFile(out, filters, 2, "Select your disc image",

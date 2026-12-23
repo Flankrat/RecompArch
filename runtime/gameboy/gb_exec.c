@@ -200,7 +200,7 @@ static void note_ram(GbrExec* x, uint16_t pc)
     for (unsigned a = 0; a < 3; a++)
         if (pc >= areas[a][0] && pc <= areas[a][1])
         {
-            uint8_t bytes[RETRO_MAX_SNAPSHOT];
+            uint8_t bytes[1024];   /* (at most RETRO_MAX_SNAPSHOT) */
             const uint32_t first = pc - areas[a][0] > 64 ? pc - 64u : areas[a][0];
             uint32_t n = areas[a][1] + 1u - first;
             if (n > sizeof bytes) n = sizeof bytes;

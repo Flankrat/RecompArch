@@ -17,7 +17,8 @@
 #include "z80/z80_ops.h"
 #include "z80/z80_blocks.h"
 #include "z80_interp.inc"
-#undef z80_run
+#undef z80_run /* from here on BlastEm's (sega_names.h) */
+#define z80_run blastem_z80_run
 #undef z80_reset
 #undef z80_execute
 
@@ -204,11 +205,31 @@ static const Z80Block* find_block(z80_context* x, uint32_t pc)
         else
             hi = mid;
     }
-    if (lo == block_count || blocks[lo].addr != pc)
-        return NULL;
-    if (!x->block_state[lo])
-        x->block_state[lo] = block_fits(x, &blocks[lo]) ? 1 : 2;
-    return x->block_state[lo] == 1 ? &blocks[lo] : NULL;
+    /* Several sound programs may have been made for one place; at most one fits what is there now. */
+    for (; lo < block_count && blocks[lo].addr == pc; lo++)
+    {
+        if (!x->block_state[lo])
+            x->block_state[lo] = block_fits(x, &blocks[lo]) ? 1 : 2;
+        if (x->block_state[lo] == 1)
+            return &blocks[lo];
+    }
+    return NULL;
+}
+
+/* As the 68000's count_interpreted. The Z80's programs are so small that every new place is told of. */
+static inline void count_interpreted(z80_context* x)
+{
+    const uint32_t pc = x->cpu.pc;
+    sega_cpu_counts.z80_interpreted++;
+    if (x->cpu.halted || (x->code_bytes && x->code_bytes[pc]))
+    {
+        x->in_missed = 0;
+        return;
+    }
+    sega_cpu_counts.z80_missed++;
+    if (sega_missed_fn && !x->in_missed)
+        sega_missed_fn(sega_missed_user, 1, pc);
+    x->in_missed = 1;
 }
 
 /* ---- the run loop ---- */
@@ -261,12 +282,13 @@ static void execute(z80_context* x, uint32_t target)
                 const uint64_t started = c->cycles;
                 /* What the interpreter does before each instruction. Recompiled code sets these where it matters. */
                 b->run(c);
+                x->in_missed = 0;
                 sega_cpu_counts.z80_blocks++;
                 if (c->cycles != started)
                     continue;
             }
+            count_interpreted(x);
             z80_step(c);
-            sega_cpu_counts.z80_interpreted++;
         }
         x->cycles = now(x);
     }

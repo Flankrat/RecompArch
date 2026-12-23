@@ -26,12 +26,13 @@ def groups(insns, leaders, max_insns=400):
         yield group
 
 
-def write(prefix, cpu, insns, leaders, read_byte, lines_of, max_insns=400):
-    """The C++ text. cpu: "Z80" (the state's type; the macros <CPU>_CHECK(addr) and
+def functions(prefix, cpu, insns, leaders, read_byte, lines_of, max_insns=400):
+    """One function after another: yields (name, C text, its lines for the table: [(address, name, first
+    byte, size, CRC-32)]). cpu: "Z80" (the state's type; the macros <CPU>_CHECK(addr) and
     <CPU>_HERE(addr) are its names in capitals). lines_of(addr, labels) -> (comment, C lines)."""
-    out, table = [], []
     big = cpu.upper()
     for group in groups(insns, leaders, max_insns):
+        out, table = [], []
         first, end = group[0], group[-1] + insns[group[-1]][1]
         crc = zlib.crc32(bytes(read_byte(a) for a in range(first, end)))
         labels = {a for a in group if a in leaders or a == first}
@@ -49,6 +50,15 @@ def write(prefix, cpu, insns, leaders, read_byte, lines_of, max_insns=400):
             out.extend("        " + line for line in lines)
             out.append("    }")
         out.append("    %s_HERE(0x%Xu);\n}\n" % (big, end & 0xFFFF))
+        yield name, "\n".join(out), table
+
+
+def write(prefix, cpu, insns, leaders, read_byte, lines_of, max_insns=400):
+    """The C++ text of all functions and their table (parameters: see functions)."""
+    out, table = [], []
+    for _, text, rows in functions(prefix, cpu, insns, leaders, read_byte, lines_of, max_insns):
+        out.append(text)
+        table += rows
     out.append("static const %sBlock %s_blocks[] = {" % (cpu, prefix))
     for a, name, first, size, crc in sorted(table):
         out.append("    {0x%Xu, %s, 0x%Xu, %d, 0x%08Xu}," % (a, name, first, size, crc))

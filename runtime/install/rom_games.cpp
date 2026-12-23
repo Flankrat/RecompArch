@@ -42,10 +42,39 @@ bool IsGameBoyColor(const uint8_t* rom, size_t size, std::string& title)
     return GameBoyHeader(rom, size, title) && (rom[0x143] & 0x80);
 }
 
+// ---- Genesis / Mega Drive: the console's name at 0x100 (a few files have a space before it), which
+// later consoles look for before they start a game. The 32X and the Pico write their own there; the
+// interleaved .smd copies don't have it in this place.
+bool GenesisStart(const uint8_t* rom, size_t size)
+{
+    if (size < kRomStart) return false;
+    const std::string name((const char*)rom + 0x100, 16);
+    if (name.compare(0, 4, "SEGA") != 0 && name.compare(0, 5, " SEGA") != 0) return false;
+    return name.find("32X") == std::string::npos && name.find("PICO") == std::string::npos;
+}
+bool IsGenesis(const uint8_t* rom, size_t size, std::string& title)
+{
+    if (!GenesisStart(rom, size)) return false;
+    title.clear();
+    // the name outside Japan, else the one there; padded with spaces, also between words
+    for (const size_t at : { (size_t)0x150, (size_t)0x120 })
+    {
+        for (size_t i = at; i < at + 48; i++)
+        {
+            const char c = rom[i] >= 0x20 && rom[i] < 0x7F ? (char)rom[i] : ' ';
+            if (c != ' ' || (!title.empty() && title.back() != ' ')) title += c;
+        }
+        while (!title.empty() && title.back() == ' ') title.pop_back();
+        if (!title.empty()) break;
+    }
+    return true;
+}
+
 constexpr RomConsole kConsoles[] = {
 #ifndef __ANDROID__   // (the app can't play them yet)
     { "gb", "Game Boy", "core_gb", "gb", "GB", ".gb .gbc", 1, { 0.62f, 0.70f, 0.30f }, IsGameBoy },
     { "gbc", "Game Boy Color", "core_gb", "gb", "GBC", ".gb .gbc", 1, { 0.80f, 0.45f, 0.75f }, IsGameBoyColor },
+    { "md", "Genesis", "core_md", "md", "MD", ".md .gen .bin", 2, { 0.35f, 0.45f, 0.80f }, IsGenesis, GenesisStart },
 #endif
     {},
 };
@@ -64,6 +93,17 @@ bool HasExtension(const RomConsole& c, const fs::path& file)
     for (std::string e; list >> e;)
         if (e == ext) return true;
     return false;
+}
+
+// Whether a file is named like this console's games, and starts like one where that isn't enough
+bool IsNamed(const RomConsole& c, const fs::path& file)
+{
+    if (!HasExtension(c, file)) return false;
+    if (!c.starts) return true;
+    uint8_t first[kRomStart];
+    std::ifstream f(file, std::ios::binary);
+    f.read((char*)first, sizeof(first));
+    return c.starts(first, (size_t)f.gcount());
 }
 
 uint32_t Crc32(const std::vector<uint8_t>& data)
@@ -144,7 +184,7 @@ const RomConsole* RomConsole_Of(const GameInfo* game)
 bool Rom_IsFile(const fs::path& file)
 {
     for (size_t i = 0; const RomConsole* c = RomConsole_At(i); i++)
-        if (HasExtension(*c, file)) return true;
+        if (IsNamed(*c, file)) return true;
     return false;
 }
 

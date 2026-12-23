@@ -40,7 +40,7 @@ inline bool UiExternal() { return (AppInfo::kHasXbox360 || AppInfo::kHasXbox) &&
 inline bool UiXbox360() { return UiExternal() && Game_Is(UiGame(), "x360"); }
 inline bool UiXbox() { return UiExternal() && Game_Is(UiGame(), "xbox"); }
 // a small console's game (install/rom_games.h): its console, else null
-inline const RomConsole* UiRom() { return AppInfo::kHasGameBoy ? RomConsole_Of(UiGame()) : nullptr; }
+inline const RomConsole* UiRom() { return AppInfo::kHasGameBoy || AppInfo::kHasGenesis ? RomConsole_Of(UiGame()) : nullptr; }
 // a game of any other console family than GameCube/Wii's: the settings every console shares and
 // its family's own, no mods
 inline bool UiOtherFamily() { return UiExternal() || UiRom(); }
