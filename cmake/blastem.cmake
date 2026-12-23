@@ -171,7 +171,12 @@ if(MSVC_FRONTEND)
     target_compile_definitions(retro_sega PRIVATE _CRT_SECURE_NO_WARNINGS _CRT_NONSTDC_NO_WARNINGS _USE_MATH_DEFINES)
 endif()
 # BlastEm's text is taken as it is, warnings included; ours isn't
-set_source_files_properties(${blastem_c} ${sega}/sega_left_out.c PROPERTIES COMPILE_OPTIONS "-w")
+set_source_files_properties(${sega}/sega_left_out.c PROPERTIES COMPILE_OPTIONS "-w")
+if(MSVC_FRONTEND)
+    set_source_files_properties(${blastem_c} PROPERTIES COMPILE_OPTIONS "-w;/FI${sega}/sega_quiet.h")
+else()
+    set_source_files_properties(${blastem_c} PROPERTIES COMPILE_OPTIONS "-w;-include;${sega}/sega_quiet.h")
+endif()
 
 # The Genesis family of the hub with the kit it shares (cmake/retro.cmake), a library of its own like
 # the Game Boy's
