@@ -207,11 +207,12 @@ static void more_fields(u32 colour, u32 picture, u32 shown)
     field(24); // a call, and a return that asks the same
     corner_code(32);
     v4(MOVE, IN, 0, 0, 8, 0, NONE, ALL, ALWAYS, SETS, 0);
-    v1(CALL, 37 << 8, 0, 0, NONE, IF_GREATER, 0);
+    v1(CALL, 38 << 8, 0, 0, NONE, IF_GREATER, 0);
+    v4(MOVE, T(2), 0, 0, 0, 0, 1, ALL, ALWAYS, 0, 0); // (it goes on here)
     v1(0, 0, 0, 0, NONE, ALWAYS, LAST);
-    v4(MOVE, K, 0, 0, 0, 9, 1, ALL, ALWAYS, 0, 0);
+    v4(MOVE, K, 0, 0, 0, 9, TEMP | 2, ALL, ALWAYS, 0, 0);
     v1(RETURN, 0, 0, 0, NONE, IF_GREATER, 0);
-    v4(MOVE, K, 0, 0, 0, 8, 1, ALL, ALWAYS, 0, 0);
+    v4(MOVE, K, 0, 0, 0, 8, TEMP | 2, ALL, ALWAYS, 0, 0);
     v1(RETURN, 0, 0, 0, NONE, ALWAYS, 0);
     shaded(0, 1);
     field(25); // four times round: red from -1 to 0, green 0.4, blue 0.2
@@ -298,6 +299,27 @@ static void more_fields(u32 colour, u32 picture, u32 shown)
     field(48); // the difference to the neighbour on the right: x grows by 1, y doesn't
     at = pixels();
     pixel(FP(0x15, 0) | FP_HERE | 1, 1 | 0x44 << 9 | FP_EVER, 0, 0);
+    use(at, 2);
+    fill(0, 0, 0, 0);
+    field(49); // and to the one below: y grows by 1, x doesn't
+    at = pixels();
+    pixel(FP(0x16, 0) | FP_HERE | 1, 1 | 0x11 << 9 | FP_EVER, 0, 0);
+    use(at, 2);
+    fill(0, 0, 0, 0);
+    field(50); // three times round
+    at = pixels();
+    pixel(4 << 24 | 1 << 30, FP_EVER, 1u << 31 | 3 << 2, 3 * 4);
+    pixel(FP(3, 0), FP_R(0) | FP_EVER, FP_K, 0), pixel(bits(0.2f), bits(1.f / 15), 0, 0);
+    pixel(1, FP_EVER, 0, 0);
+    use(at, 2);
+    fill(0, 0, 0, 0);
+    field(51); // up to 255 times, but red over a half ends it
+    at = pixels();
+    pixel(4 << 24 | 1 << 30, FP_EVER, 1u << 31 | 255 << 2, 6 * 4);
+    pixel(FP(3, 0), FP_R(0) | FP_EVER, FP_K, 0), pixel(bits(0.2f), bits(1.f / 15), 0, 0);
+    pixel(FP(3, 1) | 1 << 8, FP_R(0) | FP_EVER, FP_K, 0), pixel(bits(-0.5f), bits(-0.5f), 0, 0);
+    pixel(1 << 30, IF_GREATER << 18, 1u << 31, 0);
+    pixel(1, FP_EVER, 0, 0);
     use(at, 2);
     fill(0, 0, 0, 0);
     field(39); // 48 "if" in each other, and one instruction inside
