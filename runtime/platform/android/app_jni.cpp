@@ -178,6 +178,9 @@ NATIVE(jlongArray, installProgress)(JNIEnv* env, jclass)
 
 NATIVE(void, installCancel)(JNIEnv*, jclass) { s_progress.cancel = true; }
 
+// Whether the Kotlin side's key number is one of player_key.h's (it indexes the key table: never past its end)
+static bool KnownKey(jint which) { return which >= 0 && (size_t)which < std::size(kPlayerKeys); }
+
 // A checked key of the player's, kept: "" when saved, else why not
 static std::string SaveKey(jint which, const KeyBytes& key)
 {
@@ -193,7 +196,12 @@ NATIVE(jstring, setKeyFile)(JNIEnv* env, jclass, jint which, jstring path)
 {
     KeyBytes key;
     std::string error;
-    if (!PlayerKey_ParseFile((PlayerKey)which, P(Str(env, path)), key)) error = "That file doesn't hold a key.";
+    if (!KnownKey(which)) error = "This app doesn't know that key.";
+    else if (!PlayerKey_ParseFile((PlayerKey)which, P(Str(env, path)), key))
+    {
+        error = PlayerKey_ParseMessage((PlayerKey)which, P(Str(env, path)));   // which line, or what it should hold
+        if (error.empty()) error = "That file doesn't hold a key.";
+    }
     else error = SaveKey(which, key);
     PlayerKey_Wipe(key.data(), key.size());
     return Android_NewString(env, error.c_str());
@@ -388,7 +396,7 @@ NATIVE(jobjectArray, settingsOpen)(JNIEnv* env, jclass, jstring releaseId)
     std::string own;
     if (Config_Layered())
     {
-        auto mine = Lines(Config_Text(g_config)), theirs = Lines(Config_Text(Config_Global()));
+        auto mine = Lines(Config_Text(g_config)), theirs = Lines(Config_Text(Config_Below()));
         for (auto& [k, v] : mine)
             if (!k.starts_with("mods/") && !k.starts_with("options/") && theirs[k] != v) own += k + "\n";
     }
@@ -402,15 +410,14 @@ NATIVE(void, settingsSet)(JNIEnv* env, jclass, jstring section, jstring key, jst
     Config_Save();
 }
 
-// A game's setting back to the global one (it leaves the game's config.ini)
+// A game's setting back to its console's or the global one (it leaves the game's config.ini)
 NATIVE(void, settingsReset)(JNIEnv* env, jclass, jstring section, jstring key)
 {
-    std::string s = Str(env, section), k = Str(env, key);
-    auto global = Lines(Config_Text(Config_Global()));
-    auto it = global.find(s + "/" + k);
-    if (it == global.end()) return;
-    Config_ParseText(std::format("[{}]\n{} = {}\n", s, k, it->second), g_config);
-    Config_Save();
+    // (through config.h, which also takes the line out of the file; writing the value below over it would leave it there)
+    const std::string s = Str(env, section), k = Str(env, key);
+    if (s != "gba") Config_ResetLine("[" + s + "]", k);
+    else if (k == "bios") Config_ResetToGlobal(&g_config.gbaBios);   // (paths: not by their line)
+    else if (k.size() == 4 && k.starts_with("rom") && k[3] >= '1' && k[3] <= '4') Config_ResetToGlobal(&g_config.gbaRom[k[3] - '1']);
 }
 
 // The post-processing shaders to pick from (gx/postprocess.h: Dolphin's, built in, and the
@@ -478,7 +485,9 @@ NATIVE(jstring, setKeyText)(JNIEnv* env, jclass, jint which, jstring text)
 {
     KeyBytes key;
     std::string error;
-    if (!PlayerKey_Parse((PlayerKey)which, Str(env, text), key)) error = std::format("That isn't a key: it needs {} hexadecimal digits (0-9, A-F).",
+    if (!KnownKey(which)) error = "This app doesn't know that key.";
+    else if (PlayerKey_FileOnly((PlayerKey)which)) error = "This key file can't be typed: choose the file.";   // (several or named values)
+    else if (!PlayerKey_Parse((PlayerKey)which, Str(env, text), key)) error = std::format("That isn't a key: it needs {} hexadecimal digits (0-9, A-F).",
                                                                                            PlayerKey_Size((PlayerKey)which) * 2);
     else error = SaveKey(which, key);
     PlayerKey_Wipe(key.data(), key.size());
@@ -489,7 +498,7 @@ NATIVE(jstring, setKeyText)(JNIEnv* env, jclass, jint which, jstring text)
 NATIVE(jboolean, takesKeys)(JNIEnv*, jclass) { return PlayerKey_Supported(); }
 
 // Whether that key is saved
-NATIVE(jboolean, haveKey)(JNIEnv*, jclass, jint which) { return PlayerKey_Have((PlayerKey)which); }
+NATIVE(jboolean, haveKey)(JNIEnv*, jclass, jint which) { return KnownKey(which) && PlayerKey_Have((PlayerKey)which); }
 
 // ---- building a game's code on the phone, as the desktop hub does (cpu/game_build.h): the
 // build kit's scripts in the app's folder, its Python and clang/lld in the native library folder

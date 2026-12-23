@@ -10,6 +10,7 @@
 #include "install/verify.h"
 
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
 #include <filesystem>
 #include <fstream>
@@ -34,16 +35,62 @@ static std::vector<uint8_t> GameFile(const char* name, bool color, uint8_t seed)
     return rom;
 }
 
+// A Genesis cartridge's header, with nothing behind it; type: "GM" for a game
+static std::vector<uint8_t> GenesisFile(const char* name, const char* type)
+{
+    std::vector<uint8_t> rom(0x8000);
+    rom[1] = 0xFF, rom[6] = 0x02;   // (the stack, the start)
+    std::memset(&rom[0x100], ' ', 0xF0);
+    std::memcpy(&rom[0x100], "SEGA MEGA DRIVE", 15);
+    std::memcpy(&rom[0x120], name, std::strlen(name));
+    std::memcpy(&rom[0x150], name, std::strlen(name));
+    std::memcpy(&rom[0x180], type, std::strlen(type));
+    return rom;
+}
+
+// A PlayStation program ("PS-X EXE"): a header of 2 KB that promises `promised` bytes, and `bytes` of them
+static std::vector<uint8_t> Program(uint32_t promised, uint32_t bytes, uint8_t seed)
+{
+    std::vector<uint8_t> file(0x800 + bytes);
+    std::memcpy(file.data(), "PS-X EXE", 8);
+    for (int i = 0; i < 4; i++) file[0x1C + i] = (uint8_t)(promised >> 8 * i);
+    if (bytes) file[0x800] = seed;
+    return file;
+}
+
 static fs::path Put(const fs::path& file, const std::vector<uint8_t>& data)
 {
     std::ofstream(file, std::ios::binary).write((const char*)data.data(), (std::streamsize)data.size());
     return file;
 }
 
+// Whether the hub shows the PlayStation (it is hidden until it plays a game's disc)
+static bool PlayStationShown()
+{
+    for (size_t i = 0; const RomConsole* c = RomConsole_At(i); i++)
+        if (!std::strcmp(c->console, "ps1")) return true;
+    return false;
+}
+
 int main()
 {
     const fs::path hub = fs::temp_directory_path() / "recomparch_rom_test";
     std::error_code ec;
+    // ---- an unfinished console stays out of the hub: not listed, its files not taken; the switch shows it (for the rest)
+#ifdef _WIN32
+    _putenv_s("RECOMP_UNFINISHED_CONSOLES", "");
+#else
+    unsetenv("RECOMP_UNFINISHED_CONSOLES");
+#endif
+    CHECK(!PlayStationShown() && !Rom_IsFile("Star Catcher (World).psexe") && Rom_IsFile("Sky Quest.gb"));
+    CHECK(Rom_Endings() == std::vector<std::string>({ "gb", "gbc", "md", "gen", "bin" }));   // (what the file dialogs offer)
+#ifdef _WIN32
+    _putenv_s("RECOMP_UNFINISHED_CONSOLES", "1");
+#else
+    setenv("RECOMP_UNFINISHED_CONSOLES", "1", 1);
+#endif
+    CHECK(PlayStationShown() && Rom_IsFile("Star Catcher (World).psexe"));
+    CHECK(Rom_Endings() == std::vector<std::string>({ "gb", "gbc", "md", "gen", "bin", "psexe", "ps-exe" }));
     fs::remove_all(hub, ec);
     fs::create_directories(hub / "files", ec);
     LocalGames_SetHubDir(hub);
@@ -75,6 +122,31 @@ int main()
     CHECK(!Rom_IsId("GBAE01") && !Rom_IsId("GB1234567") && !Rom_IsId("GB1234567g") && !Rom_IsId(""));
     CHECK(Install_GameId(plain) == id && Install_GameTitle(plain) == "The Sky Quest - Part 2");
     CHECK(Install_GameId(bad).empty() && !Install_OpenError(bad).empty() && Install_OpenError(plain).empty());
+
+    // ---- the Genesis: files with other files' endings, and what has the console's name but is no game
+    CHECK(Rom_IsFile(Put(hub / "files" / "Own Game (World).bin", GenesisFile("OWN GAME", "GM 00000000-00"))));
+    CHECK(Rom_Read(hub / "files" / "Own Game (World).bin", rom, error) && rom.title == "Own Game" && !std::strcmp(rom.console->console, "md"));
+    CHECK(!Rom_IsFile(Put(hub / "files" / "readme.md", std::vector<uint8_t>(0x8000, '#'))));
+    // a game whose name only holds the words of a start-up program is still a game
+    CHECK(Rom_IsFile(Put(hub / "files" / "Boot Rom Racer.md", GenesisFile("BOOT ROM RACER", "GM 00000000-00"))));
+    CHECK(Rom_IsFile(Put(hub / "files" / "Genesis Ostrich.md", GenesisFile("GENESIS OSTRICH", "GM 00000000-00"))));
+    std::vector<uint8_t> disc = GenesisFile("OWN DISC", "GM 00000000-00"), sectors(16);
+    std::memcpy(&disc[0], "SEGADISCSYSTEM", 14);
+    sectors.insert(sectors.end(), disc.begin(), disc.end());   // (with what a drive reads before a sector)
+    std::memcpy(&sectors[0x100], "SEGA MEGA DRIVE ", 16);
+    const struct { const char* file; std::vector<uint8_t> data; const char* says; } others[] = {
+        { "Own Disc.bin", disc, "Mega-CD" },
+        { "Own Disc, whole sectors.bin", sectors, "Mega-CD" },
+        { "Start-up 1.bin", GenesisFile("OWN-CD BOOT ROM", "GM 00000000-00"), "start-up program" },
+        { "Start-up 2.bin", GenesisFile("OWN", "BR 000000-0.00"), "start-up program" },
+        { "Start-up 3.md", GenesisFile("GENESIS OS", "OS 00000000-00"), "start-up program" },
+    };
+    for (const auto& o : others)
+    {
+        const fs::path file = Put(hub / "files" / o.file, o.data);
+        CHECK(!Rom_IsFile(file) && !Rom_Read(file, rom, error) && error.find(o.says) != std::string::npos);
+        CHECK(Install_GameId(file).empty());
+    }
 
     // ---- installing
     CHECK(LocalGames_FolderFor({ id, "", "The Sky Quest - Part 2" }) == "TheSkyQuestPart2");
@@ -132,6 +204,38 @@ int main()
             CHECK(LocalGames_FolderFor({ ids[i], "", "The Own Program" }) == (i == first ? "TheOwnProgram" : "TheOwnProgram_" + ids[i]));
         }
         fs::remove_all(went[!first].parent_path().parent_path(), ec);
+    }
+
+    // ---- a PlayStation program: by its header, never by ".exe", and only with all the bytes the header promises
+    {
+        const fs::path game = Put(hub / "files" / "Star Catcher (World).psexe", Program(0x1000, 0x1000, 5));
+        RomInfo ps;
+        CHECK(Rom_IsFile(game) && Rom_Read(game, ps, error) && ps.title == "Star Catcher" && ps.region == "World");
+        CHECK(ps.console && !std::strcmp(ps.console->console, "ps1") && !std::strcmp(ps.console->core, "core_ps1"));
+        CHECK(ps.id.size() == 11 && ps.id.compare(0, 3, "PSX") == 0 && RomConsole_OfId(ps.id) == ps.console);
+        CHECK(Rom_Read(Put(hub / "files" / "stars.PS-EXE", Program(0x1000, 0x1800, 6)), ps, error));   // (more than it needs)
+        CHECK(!Rom_IsFile(hub / "files" / "Setup.exe"));
+        const std::vector<uint8_t> wrong[] = {
+            Program(0x1000, 0xFFF, 5), Program(0, 0x1000, 5), Program(0x1000, 0, 5), Program(0xFFFFFFFF, 0x1000, 5), GameFile("SKYQUEST", false, 1),
+            std::vector<uint8_t>(8), {},
+        };
+        for (const auto& file : wrong)
+        {
+            error.clear();
+            const fs::path damaged = Put(hub / "files" / "Damaged.psexe", file);
+            CHECK(!Rom_Read(damaged, ps, error) && error.find("PlayStation") != std::string::npos);
+            CHECK(Install_GameId(damaged).empty());
+        }
+        const std::string own = Install_GameId(game);
+        const fs::path there = hub / "games" / LocalGames_FolderFor({ own, "", "Star Catcher" }) / "game" / own;
+        CHECK(Install_Run(game, there, progress, error, true) == InstallResult::Ok);
+        CHECK(fs::file_size(there / kRetroGameFile, ec) == 0x1800 && Release_InstalledId(there) == own);
+        LocalGames_Rescan();
+        if (kGameCount > 1)
+        {
+            const GameRelease* r = Release_Find(own);
+            CHECK(r && r->gameInfo && !std::strcmp(r->gameInfo->core, "core_ps1") && RomConsole_Of(r->gameInfo) == RomConsole_OfId(own));
+        }
     }
 
     // ---- the check, and what a reinstall must not do

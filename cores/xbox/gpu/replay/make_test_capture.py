@@ -33,6 +33,7 @@ VERTS2, RT2, COPY2, PALETTE = 0x04920000, 0x04E40000, 0x04E80000, 0x04EC0000
 VERTS3, INDICES = 0x80930000, 0x80940000
 RT3, TILED = 0x80E60000, 0x70000000                          # (0xF0E60000 is RT3 in the tiled aperture)
 IMAGE, IMAGE_END, FB2 = 0x10000, 0x110000, 0x80240000
+WIDE = 0x80F00000                                           # (--reshape: a surface whose width changes)
 CODE = '--code' in sys.argv
 
 
@@ -147,7 +148,16 @@ if CODE:
 for frame in range(2):
     m = odd + common + surface(RT, 128, 128, 512) + texture(TEX, 64, 64, 256)
     m += [(0x1D90, 0xFF202020), (0x1D8C, 0xFFFFFF00), (0x1D94, 0xF3)] + [(0x1B04, 0x12 << 8 | 1 << 16)] + quad(11)
-    m += surface(FB, 640, 480, 2560) + [(0x1D90, 0xFF204060), (0x1D94, 0xF3)] + quad(0)
+    # (--reshape: frame 0's clear is another colour, so a copy of the old image made before frame 1's draws shows)
+    m += surface(FB, 640, 480, 2560) + [(0x1D90, 0xFF600000 if '--reshape' in sys.argv and frame == 0 else 0xFF204060), (0x1D94, 0xF3)] + quad(0)
+    if '--reshape' in sys.argv and frame == 1:
+        # the picture's surface grows (a taller clip) in the middle of the last frame: the graphics card makes it a new image,
+        # which must keep the clear and the square drawn so far (Sonic Riders' menus lost them: black and white flicker)
+        m += [(0x204, 500 << 16)]
+        # and a surface that changes its width: a different shape, whose picture must NOT be kept (only one surface keeps
+        # its picture in this frame: check_renderers.py reads the count from the renderer's statistics)
+        m += surface(WIDE, 64, 64, 256) + [(0x1D90, 0xFF00FF00), (0x1D94, 0xF3)] + surface(WIDE, 128, 64, 512) + [(0x1D94, 0xF3)]
+        m += surface(FB, 640, 480, 2560) + [(0x204, 500 << 16)]
     m += [(0x304, 1), (0x344, 0x302), (0x348, 0x303), (0x1E70, 0), (0x17FC, 5), (0x1810, 2 << 24 | 4), (0x17FC, 0), (0x1E70, 1), (0x304, 0)]
     # mark a square in the stencil, then draw the render target where the mark is not
     m += [(0x32C, 1), (0x364, 0x207), (0x368, 1), (0x36C, 0xFF), (0x360, 0xFF), (0x370, 0x1E00), (0x374, 0x1E00), (0x378, 0x1E01), (0x358, 0), (0x30C, 0), (0x35C, 0),

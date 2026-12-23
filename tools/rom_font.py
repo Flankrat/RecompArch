@@ -11,7 +11,7 @@ OSLoadFont for text such as memory card messages: Western at ROM offset 0x1FCF00
 0x3000 bytes) and Japanese (Shift JIS) at 0x1AFF00. Some games stop with OSPanic when they
 can't read it ("ROM font is available in boot ROM ver 0.8 or later": 4x4 Evolution 2). The
 runtime has no boot ROM, so it serves this font in its place; it is drawn from a free font
-(the program's is made from DejaVu Sans Bold, Bitstream Vera licence: runtime/hw/
+(the program's is made from DejaVu Sans Bold, Bitstream Vera and Arev licences: runtime/hw/
 rom_font_LICENSE.txt), not taken from a console.
 
 The format, as the SDK reads it (OSInitFont: "Yay" + the size, Yay0-decoded, then the
@@ -138,7 +138,7 @@ def main():
         sys.exit(f'the compressed font is {len(rom)} bytes; the boot ROM has room for {ROM_SIZE}: use a smaller --size')
     with open(a.out, 'w', newline='\n') as f:
         f.write('// The boot ROM\'s Western font, Yay0-compressed (tools/rom_font.py; drawn from DejaVu Sans Bold,\n'
-                '// Bitstream Vera licence: rom_font_LICENSE.txt). Generated: do not edit.\n')
+                '// Bitstream Vera and Arev licences: rom_font_LICENSE.txt). Generated: do not edit.\n')
         for i in range(0, len(rom), 16):
             f.write(' '.join(f'0x{b:02X},' for b in rom[i:i + 16]) + '\n')
     print(f'wrote {a.out}: {len(data)} bytes, {len(rom)} compressed')
