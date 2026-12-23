@@ -30,6 +30,7 @@
 #include <iterator>
 #include <map>
 #include <mutex>
+#include <random>
 #include <string>
 #include <thread>
 #include <vector>
@@ -161,6 +162,19 @@ Bytes Read(const fs::path& p)
     std::ifstream f(p, std::ios::binary);
     return { std::istreambuf_iterator<char>(f), std::istreambuf_iterator<char>() };
 }
+// A new folder for this run alone: other copies of this test may be running
+fs::path OwnFolder(const std::u8string& name)
+{
+    std::random_device random;
+    std::error_code ec;
+    for (int i = 0; i < 100; i++)
+    {
+        const fs::path p = fs::temp_directory_path() / (name + fs::path(std::to_string(random())).u8string());
+        if (fs::create_directory(p, ec)) return p;
+    }
+    std::printf("no folder of its own in %s: %s\n", Utf8(fs::temp_directory_path()).c_str(), ec.message().c_str());
+    std::exit(1);
+}
 Bytes Game() { return Bytes(family_game, family_game + sizeof family_game); }
 
 struct Session
@@ -216,8 +230,14 @@ uint64_t Pictures()
 bool WaitPictures(uint64_t more)
 {
     const uint64_t want = Pictures() + more;
-    for (int i = 0; i < 8000 && Pictures() < want; i++) std::this_thread::sleep_for(std::chrono::milliseconds(5));
+    // (5 minutes: only against a hang)
+    for (int i = 0; i < 60000 && Pictures() < want; i++) std::this_thread::sleep_for(std::chrono::milliseconds(5));
     return Pictures() >= want;
+}
+int First(const fs::path& p) // -1: no such file, or an empty one
+{
+    const Bytes b = Read(p);
+    return b.empty() ? -1 : b[0];
 }
 bool Has(const std::string& text, const char* part) { return text.find(part) != std::string::npos; }
 
@@ -267,10 +287,9 @@ void Family(const fs::path& root)
     Check(kept.size() > 0x1234 && kept[0x1234] == 0x5A, "as the game wrote it");
 
     f->pause(s.game, 1);
-    std::this_thread::sleep_for(std::chrono::milliseconds(200));
     const uint64_t still = Pictures();
-    std::this_thread::sleep_for(std::chrono::milliseconds(200));
-    Check(Pictures() == still && f->state(s.game) == RA_STATE_PAUSED, "paused: no picture comes");
+    std::this_thread::sleep_for(std::chrono::milliseconds(400));
+    Check(Pictures() <= still + 1 && f->state(s.game) == RA_STATE_PAUSED, "paused: no picture comes, but for one that had begun");
     f->pause(s.game, 0);
     Check(WaitPictures(3), "and goes on");
 
@@ -281,13 +300,13 @@ void Family(const fs::path& root)
     Check(after.size() == 0x2000 && after[0] == 1 && after[0x1234] == 0x5A, "reset starts the program again and keeps the cartridge's memory");
     const Bytes list = Read(s_hub.game / kRetroMissedFile);
     Check(Has(std::string(list.begin(), list.end()), "w65816 rom 8800 2\n"), "code that wasn't compiled is noted with its register widths: the interrupt's");
-    Check(Has(s_hub.notices, "code isn't built"), "the player hears that there is no compiled code");
+    Check(Has(s_hub.notices, "Playing without its compiled code: the game's code isn't built."), "the player hears that there is no compiled code");
     Session again;
     Check(again.Open(install), "opens again");
     again.Start();
     WaitPictures(20);
     again.Stop();
-    Check(Read(save)[0] == 2, "the save is loaded");
+    Check(First(save) == 2, "the save is loaded");
 
     // no battery: nothing is kept
     Bytes plain = Game();
@@ -402,7 +421,8 @@ void Library(const fs::path& root)
         std::this_thread::sleep_for(std::chrono::seconds(2));
         const double seen = (double)(Pictures() - from) / std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count();
         s.Stop();
-        Check(seen < rate + 2, "and never faster than that"); // (a busy PC may be slower)
+        // (a busy PC may be slower, and after a stall the kit makes up for 100 ms at most: 6 pictures in these 2 seconds)
+        Check(seen < rate + 5, "and never faster than that");
     }
 }
 
@@ -459,7 +479,7 @@ void FullDisk(const fs::path& root)
     Check(Read(save) == old, "a full disk: the old save stays whole");
     {
         std::lock_guard g(s_hub.lock);
-        Check(Has(s_hub.notices, "couldn't be written"), "and that is said");
+        Check(Has(s_hub.notices, "The game's save couldn't be written."), "and that is said");
     }
     fs::remove(next); // room again
     s.Stop();
@@ -489,10 +509,10 @@ void Ended(const fs::path& root)
             s.family->start(s.game);
             _exit(0);
         }
-        // Wait until this start has reached the save once (written every 300 pictures; at most 20 s, or until the child ends by
+        // Wait until this start has reached the save once (written every 300 pictures; 5 minutes against a hang, or until the child ends by
         // itself), then end it a different moment later each time: now and then in the middle of writing the next save.
         bool ended_alone = false;
-        for (int t = 0; t < 20000; t++)
+        for (int t = 0; t < 300000; t++)
         {
             const Bytes b = Read(save);
             if (b.size() == 0x2000 && b[0] > last) break;
@@ -529,7 +549,7 @@ int Play(int argc, char** argv)
         else if (a == "--library" && i + 1 < argc) library = argv[++i];
         else if (a == "--pictures" && i + 1 < argc) pictures = argv[++i];
     }
-    const fs::path root = fs::temp_directory_path() / ("recomparch_snes_play_" + std::to_string(std::chrono::steady_clock::now().time_since_epoch().count()));
+    const fs::path root = OwnFolder(u8"recomparch_snes_play_");
     s_hub.game = root / "Play";
     Write(s_hub.game / "game" / kRetroGameFile, Read(file));
     Environment("RECOMP_RETRO_FAST", "1");
@@ -560,8 +580,7 @@ int main(int argc, char** argv)
 {
     if (argc > 1) return Play(argc, argv);
     // (a folder with letters no single Windows code page has, as in a player's name)
-    const fs::path root = fs::temp_directory_path() / u8"recomparch_snes_family_test_é_ñ_ポ";
-    fs::remove_all(root);
+    const fs::path root = OwnFolder(u8"recomparch_snes_family_test_é_ñ_ポ_");
 #ifdef __linux__
     Ended(root); // (before there are threads: it forks)
 #endif
