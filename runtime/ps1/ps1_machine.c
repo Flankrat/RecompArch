@@ -349,6 +349,7 @@ int ps1_machine_disc(const char* path, const char* region)
     return 1;
 }
 int ps1_machine_disc_ready(void) { return !disc || PSX_CDC->DiscStartupDelay <= 0; }
+int ps1_machine_disc_sector(uint32_t sector, uint8_t* data) { return disc && CDIF_ReadSector(disc, data, sector, 1) != 0; }
 void ps1_machine_close(void)
 {
     if (PSX_CDC) { PS_CDC_Destroy(PSX_CDC); free(PSX_CDC); }

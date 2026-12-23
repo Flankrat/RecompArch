@@ -389,12 +389,10 @@ int main(int argc, char** argv)
         // (--console, --hidden, --precompile-shaders and --send-report were handled above;
         // anything unknown is skipped)
     }
-    const int scale = internalScaleArg ? internalScaleArg : g_config.internalScale;
-
     // ---- a FIFO recording instead of a game
     if (!s_fifo.file.empty())
     {
-        g_videoConfig.internalScale = scale;
+        g_videoConfig.internalScale = internalScaleArg ? internalScaleArg : g_config.internalScale;
         g_videoConfig.windowWidth = g_config.windowWidth;
         g_videoConfig.windowHeight = g_config.windowHeight;
         g_videoConfig.fullscreen = g_config.fullscreen;
@@ -453,6 +451,7 @@ int main(int argc, char** argv)
     const GameRelease* release = Release_Find(gameId);
     // the game's own settings, before any of them is used below
     if (release && release->gameInfo) GameFolder_UseSettings(*release->gameInfo);
+    const int scale = internalScaleArg ? internalScaleArg : g_config.internalScale;
 
     if (sixtyFramesRequested)
         g_cfgFrameRate = 60;
@@ -561,8 +560,8 @@ int main(int argc, char** argv)
     game.disc_image = isoPath.c_str();
     if (!devFamily.empty()) game.console = libraryFamily->id;
     const std::string libraryPath = !devFamily.empty() ? devFamily
-                                    : libraryFamily ? External_FamilyPath(*release->gameInfo).string()
-                                    : rom ? utf8Path(GameDll_Path(*release->gameInfo)) : std::string();
+                                    : libraryFamily    ? External_FamilyPath(*release->gameInfo).string()
+                                    : rom              ? utf8Path(GameDll_Path(*release->gameInfo)) : std::string();
     game.game_code_lib = libraryPath.c_str();   // (a library family holds its game's code; a small console's game has its own)
     game.family_options = otherFamily ? nullptr : &s_gcWii;   // (read only by the GameCube/Wii family)
 
