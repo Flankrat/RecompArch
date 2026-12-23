@@ -118,7 +118,8 @@ else()
     set(PSP_SHA1 ${PSP_RA}/runtime/platform/linux/sha1.cpp)
 endif()
 add_library(recomp_psp_savekeys STATIC save_keys.cpp ${PSP_RA}/runtime/install/psp_save_crypt.cpp
-    ${PSP_RA}/runtime/install/psp_plain.cpp ${PSP_RA}/runtime/install/player_key_named.cpp)
+    ${PSP_RA}/runtime/install/psp_plain.cpp ${PSP_RA}/runtime/install/player_key_named.cpp
+    ${PSP_RA}/runtime/install/player_key.cpp)
 target_include_directories(recomp_psp_savekeys PRIVATE ${PSP_RA}/runtime/install ${PSP_RA}/runtime)
 if(RECOMP_PLAYER_KEYS)
     include(${PSP_RA}/cmake/psp_decrypt.cmake)
@@ -142,3 +143,12 @@ target_link_libraries(recomp_psp_base PUBLIC recomp_psp_savekeys)
 add_executable(psp_play psp_play.c)
 target_link_libraries(psp_play PRIVATE recomp_psp_base)
 set_target_properties(psp_play PROPERTIES LINKER_LANGUAGE CXX)
+
+# ATRAC music: PPSSPP's file parser and decoders on our own test files (tools/psp/atrac_compare.sh)
+add_executable(psp_atrac_test atrac_test.cpp)
+target_include_directories(psp_atrac_test PRIVATE absent absent/Core/HLE ${PPSSPP_DIR} ${PPSSPP_DIR}/Common ${PPSSPP_DIR}/ext)
+target_link_libraries(psp_atrac_test PRIVATE recomp_psp_base)
+
+# The ATRAC bit rate (our own, atrac_bitrate.h): every frame size against a second calculation; FFmpeg comparison in
+# tools/psp/atrac_bitrate_check.sh. Needs nothing of PPSSPP.
+add_executable(psp_atrac_bitrate_test atrac_bitrate_test.cpp)

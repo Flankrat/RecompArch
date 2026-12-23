@@ -16,9 +16,13 @@ namespace saturn {
 struct Config
 {
     bool pal = false;             // 50 Hz console
+    char area = 0;                // its region, a letter as in a disc's header (disc.h); 0: America or, with pal, Europe
     int cartridge_mb = 0;         // RAM cartridge: 0, 1 or 4
     bool memory_cartridge = true; // a 512 KB backup memory cartridge when there is no RAM cartridge
-    bool full_cache = false;      // the instruction cache too (Mednafen's list says which games need it)
+    // The processors' caches. Data: as on the console, for what programs read (Mednafen's normal way). Bypass: reading always
+    // gives what memory holds. Full: for the program's own instructions as well. Mednafen's list says which games need which.
+    enum class Cache { Data, Bypass, Full } cache = Cache::Data;
+    uint32_t quirks = 0;          // Mednafen's special rules for a few games (GameNeeds)
     uint32_t master_stack = 0x06002000, slave_stack = 0x06001000;
     int64_t clock = 0;            // the console's date and time as seconds since 1970; 0: now (tests need the same every time)
 };
@@ -29,6 +33,7 @@ struct Program
     struct Part { uint32_t address; std::vector<uint8_t> data; };
     std::vector<Part> parts;
     uint32_t entry = 0;
+    bool from_disc = false; // the drive has to be ready before it starts (disc.h, ReadDiscStart)
 };
 
 // Reads a program file: a big-endian SuperH ELF, or plain code for 0x06004000. False: `error` says why, for the player.
@@ -64,9 +69,11 @@ struct SatLibrary; // sh2_code.h
 
 void Open(const Config& config, const Callbacks& callbacks); // throws std::exception with the reason
 // Compiled code for the program about to start (nullptr: none). Between Open and Start; `code` must stay loaded until
-// Close. False: it was made for another version of this. With full_cache only the interpreter runs.
+// Close. False: it was made for another version of this. With Cache::Full only the interpreter runs.
 bool UseCode(const SatLibrary* code);
-void Start(const Program& program);                          // power on, program in memory, ready to run it
+// Power on, program in memory, ready to run it. From a disc: the console first waits until its drive knows the disc, some
+// seconds of its time, which pass here as fast as the PC can.
+void Start(const Program& program);
 void RunFrame(Frame& out);
 void Close();                                                // saves what changed
 void SaveChanges();                                          // the same, at once; the console goes on afterwards

@@ -17,7 +17,8 @@
 #include "z80/z80_ops.h"
 #include "z80/z80_blocks.h"
 #include "z80_interp.inc"
-#undef z80_run
+#undef z80_run /* from here on BlastEm's (sega_names.h) */
+#define z80_run blastem_z80_run
 #undef z80_reset
 #undef z80_execute
 
@@ -190,9 +191,10 @@ static int block_fits(z80_context* x, const Z80Block* b)
     memset(x->code_bytes + b->first, 1, b->size);
     return 1;
 }
-/* The list is sorted by address. */
+/* The list is sorted by address. A block without a function: the interpreter is meant to run what is there. */
 static const Z80Block* find_block(z80_context* x, uint32_t pc)
 {
+    const Z80Block* left_out = NULL;
     uint32_t lo = 0, hi = block_count;
     if (!x->block_state)
         return NULL;
@@ -204,11 +206,57 @@ static const Z80Block* find_block(z80_context* x, uint32_t pc)
         else
             hi = mid;
     }
-    if (lo == block_count || blocks[lo].addr != pc)
-        return NULL;
-    if (!x->block_state[lo])
-        x->block_state[lo] = block_fits(x, &blocks[lo]) ? 1 : 2;
-    return x->block_state[lo] == 1 ? &blocks[lo] : NULL;
+    /* Several sound programs may have been made for one place; at most one fits what is there now. */
+    for (; lo < block_count && blocks[lo].addr == pc; lo++)
+    {
+        if (!blocks[lo].run)
+        {
+            left_out = &blocks[lo];
+            continue;
+        }
+        if (!x->block_state[lo])
+            x->block_state[lo] = block_fits(x, &blocks[lo]) ? 1 : 2;
+        if (x->block_state[lo] == 1)
+            return &blocks[lo];
+    }
+    return left_out;
+}
+
+/* Whether a function is made for what is at pc, though it can't be entered there: when its time is up it stops at any
+ * instruction, and the interpreter goes on to the next place with a way in. code_bytes says so too, but not after a
+ * change to the memory, until the function has been checked again. Slow, so asked only before telling of a place. */
+static int inside_a_block(z80_context* x, uint32_t pc)
+{
+    uint32_t i;
+    for (i = 0; x->block_state && i < block_count; i++)
+    {
+        if (pc - blocks[i].first >= blocks[i].size)
+            continue;
+        if (!x->block_state[i])
+            x->block_state[i] = block_fits(x, &blocks[i]) ? 1 : 2;
+        if (x->block_state[i] == 1)
+            return 1;
+    }
+    return 0;
+}
+
+/* As the 68000's count_interpreted: only the first place of a stretch that isn't compiled is told of, and the builder
+ * follows the rest from there. What a JP (HL), (IX) or (IY) inside such a stretch leads to is told of one build later,
+ * once the stretch is compiled; so a sound program can take three builds until all of it is.
+ * left_out: the library knows that this instruction is the interpreter's (or an interrupt is taken instead). */
+static inline void count_interpreted(z80_context* x, int left_out)
+{
+    const uint32_t pc = x->cpu.pc;
+    sega_cpu_counts.z80_interpreted++;
+    if (left_out || x->cpu.halted || (x->code_bytes && x->code_bytes[pc]) || (!x->in_missed && inside_a_block(x, pc)))
+    {
+        x->in_missed = 0;
+        return;
+    }
+    sega_cpu_counts.z80_missed++;
+    if (sega_missed_fn && !x->in_missed)
+        sega_missed_fn(sega_missed_user, 1, pc);
+    x->in_missed = 1;
 }
 
 /* ---- the run loop ---- */
@@ -256,17 +304,20 @@ static void execute(z80_context* x, uint32_t target)
                 c->code_changed = 0;
             }
             b = !c->halted && !z80_irq_ready(c) && x->ahead == NOTHING_AHEAD ? find_block(x, c->pc) : NULL;
-            if (b)
+            if (b && b->run)
             {
                 const uint64_t started = c->cycles;
                 /* What the interpreter does before each instruction. Recompiled code sets these where it matters. */
                 b->run(c);
+                x->in_missed = 0;
                 sega_cpu_counts.z80_blocks++;
                 if (c->cycles != started)
                     continue;
             }
+            /* With an interrupt due the step only takes it: the instruction at pc isn't run now, and find_block wasn't
+             * asked whether the library leaves it out. Not missed then; the answer's first instruction is told of. */
+            count_interpreted(x, (b && !b->run) || z80_irq_ready(c));
             z80_step(c);
-            sega_cpu_counts.z80_interpreted++;
         }
         x->cycles = now(x);
     }
@@ -304,6 +355,9 @@ void z80_clear_reset(z80_context* x, uint32_t cycle)
         c->pc = x->pc = 0;
         x->ahead = NOTHING_AHEAD;
         x->reset = 0;
+        /* A program starts, often a new one: many games run a few instructions that only clear the chip and then wait
+         * in a loop until the sound program is loaded. Not compiled either, it has to be told of all the same. */
+        x->in_missed = 0;
         if (x->busreq)
             x->busack = 1;
         look_for_changes(x);
