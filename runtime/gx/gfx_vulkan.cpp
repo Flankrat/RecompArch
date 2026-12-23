@@ -2429,7 +2429,7 @@ bool CreateDevice()
         if (p.apiVersion < VK_API_VERSION_1_3 || !HasExtension(exts, VK_KHR_SWAPCHAIN_EXTENSION_NAME) ||
             !HasExtension(exts, VK_KHR_PUSH_DESCRIPTOR_EXTENSION_NAME))
         {
-            // (which of the three it lacks, and the version it has: a Mali-G720 phone's report
+            // (which of the three it lacks, and the version it has: an Android phone's report
             // said only that it can't be used, Sentry RECOMPARCH-11)
             LOG_INFO("Vulkan: {} can't be used (needs Vulkan 1.3, swap chains and push descriptors): Vulkan {}.{}.{}, "
                      "swap chains {}, push descriptors {}", std::string_view(p.deviceName), VK_API_VERSION_MAJOR(p.apiVersion),

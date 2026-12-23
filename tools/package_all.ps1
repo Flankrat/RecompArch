@@ -88,8 +88,8 @@ if ($Release -and -not $UnsignedUpdates -and
 # its version from git describe (tools\version.cmake), and a release is packaged before its tag
 # exists: v0.1.52 was built from the commit its tag later named, but called itself
 # v0.1.51-10-gb56f84e. The updater counts such a development build as v0.1.51, so every
-# v0.1.52 player was offered v0.1.52 again and again (Sentry RECOMPARCH-B: "says to update then
-# tells me it's not updated even though it is"); v0.1.50 was v0.1.49-86-ga26f34c the same way.
+# v0.1.52 player was offered v0.1.52 again after updating to it (Sentry RECOMPARCH-B: an update
+# offer that came back after every update); v0.1.50 was v0.1.49-86-ga26f34c the same way.
 # Set only in the cmd that builds the hub (below), not in this session's environment: run as
 # .\tools\package_all.ps1 in a developer's own window, it would otherwise stay set there and
 # every later build in that window would call itself the release (tools\tests\test_release_version.py).
