@@ -21,7 +21,10 @@
 
 /* What a game's recompiled code provides (xboxrecomp.h): none here, so nothing is found */
 typedef void (*recomp_func_t)(void);
-recomp_func_t recomp_lookup(uint32_t xbox_va) { (void)xbox_va; return 0; }
+/* ... but one routine of this test (time_outs) */
+#define DPC_ROUTINE 0x1000u
+static void late_dpc(void);
+recomp_func_t recomp_lookup(uint32_t xbox_va) { return xbox_va == DPC_ROUTINE ? late_dpc : 0; }
 recomp_func_t recomp_lookup_manual(uint32_t xbox_va) { (void)xbox_va; return 0; }
 
 static int s_failed;
@@ -427,12 +430,139 @@ static void more_order_of_threads(void)
             check(0, "the kernel calls that give up the CPU: file calls, the yield and the thread's end");
 }
 
+/* A thread that says it is over (its place is free) and takes a while to go, as on a busy PC */
+static HANDLE s_go_now;
+static DWORD WINAPI ends_slowly(LPVOID param)
+{
+    xbox_GuestThreadDone();
+    SetEvent((HANDLE)param);
+    WaitForSingleObject(s_go_now, INFINITE);
+    return 0;
+}
+
+/* A waker that never waits: it resumes the worker and computes */
+static volatile LONG s_stop_computing;
+static DWORD WINAPI resumes_and_computes(LPVOID param)
+{
+    Worker *w = (Worker *)param;
+    xbox_NtResumeThread(w->thread, NULL);
+    SetEvent(s_awake);
+    while (!s_stop_computing) Sleep(1);   /* (Sleep: the host's, no wait of the title's) */
+    xbox_GuestThreadDone();
+    return 0;
+}
+
+static HANDLE title_thread(LPTHREAD_START_ROUTINE routine, void *param, LONG priority)
+{
+    HANDLE t = CreateThread(NULL, 0, routine, param, CREATE_SUSPENDED, NULL);
+    xbox_GuestThreadInit(t);
+    xbox_KeSetBasePriorityThread(t, priority);
+    return t;
+}
+
+static void places_and_wakers(void)
+{
+    enum { PLACES = 128, SLOW = 150 };
+    static HANDLE full[PLACES], slow[SLOW];
+    static volatile LONG ran_it[PLACES];
+    volatile LONG started = 0;
+    HANDLE set = CreateEventA(NULL, TRUE, TRUE, NULL), over = CreateEventA(NULL, FALSE, FALSE, NULL), t;
+    Worker w;
+    ULONG count = 9;
+    int i;
+
+    /* an asynchronous read is over at once here, but not on the console: the wait for it is a real one */
+    worker_start(&w, -2);
+    xbox_NtResumeThread(w.thread, NULL);
+    xbox_GuestIoStarted();
+    check(ran(&w, 0), "starting an asynchronous read switches nobody");
+    check(title_waits(set, 0) == STATUS_SUCCESS && ran(&w, 0), "a poll after it neither");
+    check(title_waits(set, 1000) == STATUS_SUCCESS && ran(&w, 1), "the wait for it gives the lower thread its turn");
+    xbox_NtResumeThread(w.thread, NULL);
+    check(title_waits(set, 1000) == STATUS_SUCCESS && ran(&w, 1), "... and only that one wait");
+    xbox_GuestThreadResumesDue();
+    check(ran(&w, 2), "... the next real one does again");
+
+    /* a higher thread suspends the waker, which holds a resume back */
+    s_stop_computing = 0;
+    xbox_KeSetBasePriorityThread(GetCurrentThread(), 2);
+    t = title_thread(resumes_and_computes, &w, 0);
+    ResumeThread(t);
+    WaitForSingleObject(s_awake, INFINITE);
+    check(ran(&w, 2), "a computing waker holds its worker back");
+    xbox_NtSuspendThread(t, NULL);
+    check(ran(&w, 2), "suspended by a higher thread, that one holds it back");
+    xbox_GuestThreadResumesDue();
+    check(ran(&w, 3), "... until it waits, not until the waker goes on");
+    xbox_NtResumeThread(t, NULL);
+    xbox_GuestThreadResumesDue();
+    s_stop_computing = 1;
+    WaitForSingleObject(t, INFINITE);
+    CloseHandle(t);
+    xbox_KeSetBasePriorityThread(GetCurrentThread(), 0);
+    worker_end(&w);
+
+    /* threads that are over but not gone yet, and the title still sets their priority */
+    s_go_now = CreateEventA(NULL, TRUE, FALSE, NULL);
+    for (i = 0; i < SLOW; i++) {
+        slow[i] = title_thread(ends_slowly, over, 1);
+        ResumeThread(slow[i]);
+        WaitForSingleObject(over, INFINITE);
+        xbox_KeSetBasePriorityThread(slow[i], 2);
+        xbox_NtResumeThread(slow[i], NULL);
+    }
+    worker_start(&w, -2);
+    check(xbox_KeQueryBasePriorityThread(w.thread) == -2, "threads that are ending take no place");
+    worker_end(&w);
+    SetEvent(s_go_now);
+    for (i = 0; i < SLOW; i++) {
+        WaitForSingleObject(slow[i], INFINITE);
+        CloseHandle(slow[i]);
+    }
+    CloseHandle(s_go_now);
+
+    /* a thread created suspended while every place is taken, resumed when one is free again */
+    for (i = 0; i < PLACES; i++) {
+        full[i] = title_thread(says_it_ran, (void *)&ran_it[i], 0);
+        xbox_GuestThreadHeld(full[i]);
+    }
+    t = title_thread(says_it_ran, (void *)&started, 0);
+    xbox_GuestThreadHeld(t);
+    xbox_NtResumeThread(full[0], NULL);
+    WaitForSingleObject(full[0], INFINITE);
+    xbox_NtResumeThread(t, &count);
+    check(count == 1, "resuming a thread created without a place reports 1");
+    check(WaitForSingleObject(t, 3000) == WAIT_OBJECT_0 && started == 1, "a thread created without a place starts");
+    if (!started) ResumeThread(t);
+    WaitForSingleObject(t, INFINITE);
+    CloseHandle(t);
+    for (i = 0; i < PLACES; i++) {
+        if (i) {
+            /* (the last ones had no place either: this test's own thread has one) */
+            xbox_NtResumeThread(full[i], NULL);
+            if (WaitForSingleObject(full[i], 3000) != WAIT_OBJECT_0) {
+                check(0, "every thread created suspended starts");
+                ResumeThread(full[i]);
+                WaitForSingleObject(full[i], INFINITE);
+            }
+        }
+        CloseHandle(full[i]);
+    }
+    CloseHandle(set);
+    CloseHandle(over);
+}
+
 /* A device whose own thread is late: it has made no pass since the title began to wait, so the pass, and
  * the interrupt that says the request is done, come from the title's wait itself, before it may time out. */
 static HANDLE s_done;
 static unsigned s_passes;
 static int s_pass_made, s_line;
-static unsigned late_mark(void) { return s_passes; }
+static int s_pass_seen;   /* the late thread has made one pass since the wait began */
+static unsigned late_mark(void)
+{
+    if (s_pass_seen) { s_pass_seen = 0; return s_passes - 1; }
+    return s_passes;
+}
 static int late_catch_up(unsigned mark)
 {
     if (mark == s_passes) { s_passes++; s_pass_made++; s_line = 1; }
@@ -442,6 +572,66 @@ static void late_isr(void) { s_line = 0; SetEvent(s_done); }
 /* (where the kernel mirrors the interrupt level into the title's memory; 0: nowhere, there is none here) */
 extern __thread uint32_t g_fs_base;
 extern ptrdiff_t g_xbox_mem_offset;
+extern __thread uint32_t g_esp;
+
+/* The same with a driver behind it: the interrupt only queues a DPC, as every driver's does, and the DPC
+ * says that the request is done, or queues its next stage, for which the device must make another pass. */
+#define DPC_OBJECT (XBOX_WORKER_STACK_BASE + 64)
+#define TITLE_MEM32(va) (*(uint32_t *)((uintptr_t)g_xbox_mem_offset + (va)))
+static int s_stage, s_stages, s_queued;
+static int stage_catch_up(unsigned mark)
+{
+    if (mark == s_passes) {
+        s_passes++; s_pass_made++;
+        if (s_queued) { s_queued = 0; s_line = 1; }
+    }
+    return s_line;
+}
+static void stage_isr(void) { s_line = 0; xbox_DpcQueue(DPC_OBJECT, 0, 0); }
+static void late_dpc(void)
+{
+    g_esp += 20;   /* (its return address and four arguments) */
+    if (++s_stage < s_stages) s_queued = 1;
+    else SetEvent(s_done);
+}
+
+static int request(int stages, int queued)
+{
+    s_stage = 0; s_stages = stages; s_queued = queued; s_pass_made = 0;
+    return title_waits(s_done, 50) == STATUS_SUCCESS;
+}
+
+/* A thread is suspended while it lets the device catch up */
+static HANDLE s_in_isr, s_never, s_frozen;
+static volatile LONG s_slow, s_got_through, s_may_end;
+static void slow_isr(void)
+{
+    s_line = 0;
+    if (InterlockedExchange(&s_slow, 0)) { SetEvent(s_in_isr); Sleep(400); }
+}
+static DWORD WINAPI times_out(LPVOID unused)
+{
+    (void)unused;
+    g_fs_base = 0;   /* (each thread has its own) */
+    xbox_DpcMarkGuestThread();
+    title_waits(s_never, 20);
+    /* (it stays: a host thread that is stopped while it ends keeps the host's lock for ending) */
+    while (!s_may_end) Sleep(1);
+    xbox_GuestThreadDone();
+    return 0;
+}
+static DWORD WINAPI suspends_it(LPVOID unused)
+{
+    (void)unused;
+    g_fs_base = 0;   /* (each thread has its own) */
+    xbox_DpcMarkGuestThread();
+    WaitForSingleObject(s_in_isr, INFINITE);
+    xbox_NtSuspendThread(s_frozen, NULL);
+    title_waits(s_never, 20);
+    s_got_through = 1;
+    xbox_GuestThreadDone();
+    return 0;
+}
 
 static void time_outs(void)
 {
@@ -465,6 +655,44 @@ static void time_outs(void)
     s_pass_made = 0;
     s_line = 1;   /* the device is done, only its interrupt is late */
     check(title_waits(s_done, 50) == STATUS_SUCCESS, "nor before an interrupt that was due");
+
+    /* the answer comes from a DPC */
+    TITLE_MEM32(DPC_OBJECT + 12) = DPC_ROUTINE;
+    g_esp = XBOX_WORKER_STACK_TOP(XBOX_WORKER_STACK_COUNT - 1);
+    xbox_IrqSetHandler(XBOX_IRQ_OHCI, stage_isr);
+    xbox_SetDeviceCatchUp(XBOX_IRQ_OHCI, late_mark, stage_catch_up);
+    check(request(1, 1), "a wait doesn't time out before a DPC that was due");
+    check(request(2, 1), "nor before the second stage of a request, which the first one's DPC queues");
+    stage_isr();
+    s_pass_seen = 1;
+    check(request(2, 0), "... also when the device made the first pass in time");
+    check(!request(1000, 1) && s_pass_made <= 4, "a driver that always queues more doesn't keep a wait from ending");
+    while (s_queued || s_line) request(1, s_queued);   /* (nothing left over) */
+    ResetEvent(s_done);
+
+    /* (Linux can't stop another thread: there this one can't fail) */
+    s_in_isr = CreateEventA(NULL, FALSE, FALSE, NULL);
+    s_never = CreateEventA(NULL, TRUE, FALSE, NULL);
+    xbox_IrqSetHandler(XBOX_IRQ_OHCI, slow_isr);
+    xbox_SetDeviceCatchUp(XBOX_IRQ_OHCI, late_mark, late_catch_up);
+    {
+        HANDLE high = title_thread(suspends_it, NULL, 2);
+        s_slow = 1;
+        s_frozen = title_thread(times_out, NULL, 0);
+        ResumeThread(high);
+        ResumeThread(s_frozen);
+        WaitForSingleObject(high, 5000);
+        check(s_got_through, "a thread suspended while the device catches up doesn't block the others");
+        if (!s_got_through) ResumeThread(s_frozen);
+        WaitForSingleObject(high, INFINITE);
+        xbox_KeSetBasePriorityThread(GetCurrentThread(), -2);   /* (so that this resume takes effect at once) */
+        xbox_NtResumeThread(s_frozen, NULL);
+        xbox_KeSetBasePriorityThread(GetCurrentThread(), 0);
+        s_may_end = 1;
+        check(WaitForSingleObject(s_frozen, 5000) == WAIT_OBJECT_0, "... and goes on when it is resumed");
+        CloseHandle(high);
+        CloseHandle(s_frozen);
+    }
     xbox_SetDeviceCatchUp(XBOX_IRQ_OHCI, late_mark, NULL);
     check(title_waits(s_done, 20) == STATUS_TIMEOUT, "a wait for nothing still times out");
     CloseHandle(s_done);
@@ -484,6 +712,7 @@ int main(void)
     guest_priorities();
     order_of_threads();
     more_order_of_threads();
+    places_and_wakers();
     time_outs();
     printf("RecompArch Xbox core: guest thread priorities %s\n", s_failed ? "FAILED" : "OK");
     return s_failed;
