@@ -247,8 +247,10 @@ jobs:
         run: out/recomparch_saturn_machine_test
       - name: recomparch_saturn_disc_test
         run: out/recomparch_saturn_disc_test
+      # with the pinned LLVM's clang++, as for the game code library above: the clang++ first on the
+      # Windows runner's PATH is older than the Visual Studio C++ library accepts (STL1000)
       - name: Saturn, compiled SH-2 code against the interpreter
-        run: python3 tools/saturn_test/compare_sh2.py out/recomparch_saturn_machine_test --seeds 1-6 --writes --give-way
+        run: python3 tools/saturn_test/compare_sh2.py out/recomparch_saturn_machine_test --seeds 1-6 --writes --give-way --cxx "$LLVM_BIN/clang++"
 
       - name: recomparch_wiimote_test
         run: out/recomparch_wiimote_test
@@ -283,6 +285,9 @@ jobs:
       # files damaged on purpose, and random damage for 40 seconds, through the program's readers
       - name: recomparch_damaged_test
         run: out/recomparch_damaged_test
+
+      - name: recomparch_disc_test
+        run: out/recomparch_disc_test
 
       - name: recomparch_fuzz
         run: out/recomparch_fuzz --seconds 40
@@ -320,9 +325,20 @@ jobs:
       - name: recomparch_sega_test
         run: out/recomparch_sega_test
 
+      - name: recomparch_m6502_test
+        run: out/recomparch_m6502_test
+
+      - name: recomparch_nes_test
+        run: out/recomparch_nes_test
+
+      - name: recomparch_v30mz_test
+        run: out/recomparch_v30mz_test
+
       - name: recomparch_family_test
         run: out/recomparch_family_test
 
+      - name: recomparch_nds_test
+        run: out/recomparch_nds_test
       - name: recomparch_ps3_test
         run: out/recomparch_ps3_test
 
@@ -414,6 +430,14 @@ jobs:
 
       - name: recomparch_xbox_check
         run: build/${{ matrix.preset }}/cores/xbox-build/recomparch_xbox_check
+
+      # The original Xbox's two renderers on a scene of our own (cores/xbox/gpu/replay): the graphics-card
+      # one with Mesa's software Vulkan on Linux; the Windows runner has no Vulkan, so only the software one
+      - name: Xbox renderers
+        shell: bash
+        run: |
+          if [ "$RUNNER_OS" = Linux ]; then sudo apt-get install -y mesa-vulkan-drivers; more="--need-gpu --device llvmpipe"; fi
+          python cores/xbox/gpu/replay/check_renderers.py "$(ls build/${{ matrix.preset }}/cores/xbox-build/recomparch_xbox_replay* | grep -E 'replay(\.exe)?$')" $more
 
       # Each game's standalone program must build on its own too: shared runtime code may name
       # functions only one game lists (Linux only, to keep the Windows job short). Runs after

@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "cafe_loader.h"
 
+#include <array>
 #include <cstdio>
 #include <set>
 #ifdef _WIN32
@@ -15,7 +16,7 @@ namespace cafe
 {
 namespace
 {
-constexpr uint32 kMagic = 0x5243494D, kVersion = 1;    // "RCIM" (cafe_recomp.py's image())
+constexpr uint32 kMagic = 0x5243494D, kVersion = 2;    // "RCIM" (cafe_recomp.py's image())
 constexpr uint32 kStubs = 0xFFFFFFFF;                   // a segment that belongs to no module
 constexpr uint32 kSystemHandle = 0x10000;               // handles of the console's own libraries
 
@@ -36,6 +37,23 @@ std::vector<std::string> s_systemLibraries;   // those the game asked for while 
 uint32 s_dataEnd = MEMORY_MEM2_AREA_ADDR;
 std::vector<std::string> s_arguments;
 const CafeImport* s_importNames = nullptr;
+
+uint32 Crc32(const uint8* data, size_t size)          // (as zlib has it)
+{
+    static const std::array<uint32, 256> table = [] {
+        std::array<uint32, 256> t{};
+        for (uint32 i = 0; i < 256; i++)
+        {
+            uint32 v = i;
+            for (int bit = 0; bit < 8; bit++) v = v & 1 ? v >> 1 ^ 0xEDB88320 : v >> 1;
+            t[i] = v;
+        }
+        return t;
+    }();
+    uint32 crc = 0xFFFFFFFF;
+    for (size_t i = 0; i < size; i++) crc = crc >> 8 ^ table[(crc ^ data[i]) & 0xFF];
+    return ~crc;
+}
 
 class Reader
 {
@@ -94,23 +112,30 @@ void Load(Module& module)
 }
 }
 
+// Everything else is out of bounds: an access there is a crash with an address, not a wrong value.
+static constexpr struct { uint32 start, size; } kAreas[] = {
+    { 0x00E00000, 0x00200000 },          // stubs of the console's functions (tools/rpx.py)
+    { 0x01000000, 0x00800000 },          // the console's data items
+    { MEMORY_CODE_AREA_ADDR, 0x0E000000 },   // the game's code, and at its end the system area (cafe_base.h)
+    { MEMORY_MEM2_AREA_ADDR, MEMORY_MEM2_AREA_END - MEMORY_MEM2_AREA_ADDR },
+    { MEMORY_FGBUCKET_AREA_ADDR, MEMORY_FGBUCKET_AREA_SIZE },
+    { 0xE8000000, 0x02000000 },          // pictures seen in rows (the tiling aperture)
+    { MEMORY_MEM1_AREA_ADDR, MEMORY_MEM1_AREA_SIZE },
+    { 0xF8000000, 0x02000000 },          // fonts and other shared data
+    { 0xFFC00000, 0x00005000 }, { 0xFFC40000, 0x00005000 }, { 0xFFC80000, 0x00005000 },   // the cores' locked caches
+    { 0xFFFFF000, 0x00001000 },
+};
+static bool IsMemory(uint32 address, uint32 size)
+{
+    for (const auto& area : kAreas)
+        if (address >= area.start && (uint64)address + size <= (uint64)area.start + area.size) return true;
+    return false;
+}
+
 uint8* MapConsoleMemory()
 {
     static uint8* s_memory = nullptr;
     if (s_memory) return s_memory;
-    // Everything else is out of bounds: an access there is a crash with an address, not a wrong value.
-    static constexpr struct { uint32 start, size; } kAreas[] = {
-        { 0x00E00000, 0x00200000 },          // stubs of the console's functions (tools/rpx.py)
-        { 0x01000000, 0x00800000 },          // the console's data items
-        { MEMORY_CODE_AREA_ADDR, 0x0E000000 },   // the game's code, and at its end the system area (cafe_base.h)
-        { MEMORY_MEM2_AREA_ADDR, MEMORY_MEM2_AREA_END - MEMORY_MEM2_AREA_ADDR },
-        { MEMORY_FGBUCKET_AREA_ADDR, MEMORY_FGBUCKET_AREA_SIZE },
-        { 0xE8000000, 0x02000000 },          // pictures seen in rows (the tiling aperture)
-        { MEMORY_MEM1_AREA_ADDR, MEMORY_MEM1_AREA_SIZE },
-        { 0xF8000000, 0x02000000 },          // fonts and other shared data
-        { 0xFFC00000, 0x00005000 }, { 0xFFC40000, 0x00005000 }, { 0xFFC80000, 0x00005000 },   // the cores' locked caches
-        { 0xFFFFF000, 0x00001000 },
-    };
 #ifdef _WIN32
     uint8* memory = (uint8*)VirtualAlloc(nullptr, 1ull << 32, MEM_RESERVE, PAGE_NOACCESS);
     if (!memory) return nullptr;
@@ -139,13 +164,15 @@ bool LoadImageFile(const std::string& path, std::string& error)
         error = "the game's prepared files are missing: " + path;
         return false;
     }
+    const auto last = [&](size_t back) { return (uint32)bytes[bytes.size() - back]; };
+    const bool whole = bytes.size() > 4 && Crc32(bytes.data(), bytes.size() - 4) == (last(4) << 24 | last(3) << 16 | last(2) << 8 | last(1));
     Reader in(std::move(bytes));
     s_modules.clear();
     s_stubs.clear();
     s_dataItems.clear();
     s_systemLibraries.clear();
     error = "the game's prepared files are damaged or from another version; build the game again";
-    if (in.Number() != kMagic || in.Number() != kVersion) return false;
+    if (!whole || in.Number() != kMagic || in.Number() != kVersion) return false;
     g_sda1Base = in.Number();
     g_sda2Base = in.Number();
     s_dataEnd = in.Number();
@@ -162,7 +189,7 @@ bool LoadImageFile(const std::string& path, std::string& error)
         const uint32 module = in.Number(), address = in.Number(), size = in.Number(), stored = in.Number();
         Segment segment{ address, size, in.Bytes(stored) };        // (the rest is zeros)
         if (module != kStubs && module >= s_modules.size()) return false;
-        if (stored > size || address < 0x00E00000 || (uint64)address + size > MEMORY_MEM2_AREA_END) return false;
+        if (stored > size || !IsMemory(address, size)) return false;
         (module == kStubs ? s_stubs : s_modules[module].segments).push_back(std::move(segment));
     }
     for (uint32 n = in.Number(); n && in.Good(); n--)

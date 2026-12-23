@@ -7,7 +7,7 @@
  * this file; what it leaves out gets the default here. It must supply the memory accesses:
  *
  *   MIPS_LD8 / LD16 / LD32(s, addr, left)          a value in the low bits, never sign-extended
- *   MIPS_ST8 / ST16 / ST32(s, addr, value, left)
+ *   MIPS_ST8 / ST16 / ST32(s, addr, value, left)   (value: cut to its size, but for variants with the feature WHOLE_STORES)
  *
  * `left`: how many cycles of the current block are already charged but not run yet, so the exact
  * console time of the access is s->cycles - left (only hardware registers care).
@@ -102,6 +102,39 @@ typedef void (*MipsFn)(MipsState*);
 /* the next instruction is for the interpreter (a variant's plug asked for it) */
 #ifndef MIPS_TO_INTERPRETER
 #define MIPS_TO_INTERPRETER(s) ((void)((s)->interp_next = 1))
+#endif
+
+/* Waits: where time passes besides an instruction's own cost. Written into the code of variants with the feature WAITS
+ * (tools/mips/isa.py); a console that doesn't count one leaves it out. `left` as above.
+ *   MIPS_LOAD_ALONE(s, a)       before a load from a that doesn't follow another load directly
+ *   MIPS_OVERLAP(s, n)          n instructions have run while the last load was on its way: that time isn't lost
+ *   MIPS_OVERLAP_AHEAD(s, n)    the next n will, where the code goes on
+ *   MIPS_OVERLAP_END(s)         something needed the last load's register: nothing more overlaps it
+ *   MIPS_MULT_BUSY(s, a, left)  a multiplication by a begins; MULTU, DIV the same. MIPS_HILO_WAIT: its result is wanted
+ *   MIPS_CACHE_LINE(s, addr)    instructions from addr on to the end of its 16 bytes are about to run; _AFTER_LOAD: a load just has.
+ *                               MIPS_IS_CACHED: whether the one at addr is in the cache
+ *   MIPS_LD32_COP2(s, a, left)  a word that goes to the geometry coprocessor */
+#ifndef MIPS_LOAD_ALONE
+#define MIPS_LOAD_ALONE(s, a) ((void)0)
+#endif
+#ifndef MIPS_OVERLAP
+#define MIPS_OVERLAP(s, n) ((void)0)
+#define MIPS_OVERLAP_AHEAD(s, n) ((void)0)
+#define MIPS_OVERLAP_END(s) ((void)0)
+#endif
+#ifndef MIPS_HILO_WAIT
+#define MIPS_HILO_WAIT(s, left) ((void)0)
+#define MIPS_MULT_BUSY(s, a, left) ((void)0)
+#define MIPS_MULTU_BUSY(s, a, left) ((void)0)
+#define MIPS_DIV_BUSY(s, left) ((void)0)
+#endif
+#ifndef MIPS_CACHE_LINE
+#define MIPS_CACHE_LINE(s, addr) ((void)0)
+#define MIPS_CACHE_LINE_AFTER_LOAD(s, addr) ((void)0)
+#define MIPS_IS_CACHED(s, addr) 1
+#endif
+#ifndef MIPS_LD32_COP2
+#define MIPS_LD32_COP2(s, a, left) MIPS_LD32(s, a, left)
 #endif
 
 /* 1: halfword and word accesses check their alignment (every console with the R3000A) */

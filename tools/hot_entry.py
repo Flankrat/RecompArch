@@ -287,11 +287,11 @@ def build(src, out, gen, target, llvm_dir):
     tmp = out + '.tmp'
     if target == 'windows':
         cmd, linker = b.tool(llvm, 'lld-link')
-        cmd += ['/dll', '/noentry', '/nodefaultlib', '/noimplib', '/out:' + tmp, *objs]
+        cmd += ['/dll', '/noentry', '/nodefaultlib', '/noimplib', *map(os.path.abspath, objs)]
     else:
         cmd, linker = b.tool(llvm, 'ld.lld')
-        cmd += ['-shared', '-z', 'defs', '-z', 'now', *b.LINK[target], '-o', tmp, *objs]
-    r = subprocess.run(cmd, executable=linker, capture_output=True, text=True)
+        cmd += ['-shared', '-z', 'defs', '-z', 'now', *b.LINK[target], *map(os.path.abspath, objs)]
+    r = b.run_linker(cmd, linker, tmp)
     if r.returncode:
         raise RuntimeError(f'link failed:\n{(r.stdout + r.stderr)[:3000]}')
     for o in objs:
