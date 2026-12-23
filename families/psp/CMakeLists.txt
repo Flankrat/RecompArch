@@ -126,3 +126,7 @@ target_link_libraries(psp_atrac_test PRIVATE recomp_psp_base)
 add_executable(psp_audiocodec_test audiocodec_test.cpp)
 target_include_directories(psp_audiocodec_test PRIVATE absent absent/Core/HLE ${PPSSPP_DIR} ${PPSSPP_DIR}/Common ${PPSSPP_DIR}/ext)
 target_link_libraries(psp_audiocodec_test PRIVATE recomp_psp_base)
+
+# The ATRAC bit rate (our own, atrac_bitrate.h): every frame size against a second calculation; FFmpeg comparison in
+# tools/psp/atrac_bitrate_check.sh. Needs nothing of PPSSPP.
+add_executable(psp_atrac_bitrate_test atrac_bitrate_test.cpp)

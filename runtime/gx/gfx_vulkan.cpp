@@ -2429,13 +2429,18 @@ bool CreateDevice()
         if (p.apiVersion < VK_API_VERSION_1_3 || !HasExtension(exts, VK_KHR_SWAPCHAIN_EXTENSION_NAME) ||
             !HasExtension(exts, VK_KHR_PUSH_DESCRIPTOR_EXTENSION_NAME))
         {
-            LOG_INFO("Vulkan: {} can't be used (needs Vulkan 1.3, swap chains and push descriptors)", p.deviceName);
+            // (which of the three it lacks, and the version it has: an Android phone's report
+            // said only that it can't be used, Sentry RECOMPARCH-11)
+            LOG_INFO("Vulkan: {} can't be used (needs Vulkan 1.3, swap chains and push descriptors): Vulkan {}.{}.{}, "
+                     "swap chains {}, push descriptors {}", std::string_view(p.deviceName), VK_API_VERSION_MAJOR(p.apiVersion),
+                     VK_API_VERSION_MINOR(p.apiVersion), VK_API_VERSION_PATCH(p.apiVersion),
+                     HasExtension(exts, VK_KHR_SWAPCHAIN_EXTENSION_NAME), HasExtension(exts, VK_KHR_PUSH_DESCRIPTOR_EXTENSION_NAME));
             g_videoFailReason = std::format("the GPU {} lacks what the Vulkan renderer needs (Vulkan 1.3, swap chains, "
-                                            "push descriptors)", p.deviceName);
+                                            "push descriptors)", std::string_view(p.deviceName));
             continue;
         }
         g_videoFailReason = std::format("the GPU {} can't show pictures in this window (no queue that can present)",
-                                        p.deviceName);
+                                        std::string_view(p.deviceName));
         uint32_t qn = 0;
         vkGetPhysicalDeviceQueueFamilyProperties(g, &qn, nullptr);
         std::vector<VkQueueFamilyProperties> qs(qn);
@@ -2455,17 +2460,17 @@ bool CreateDevice()
             // On Android every queue family of every GPU can present to any window (the
             // Vulkan spec, VK_KHR_android_surface: "all physical devices and queue families
             // must be capable of presentation with any native window"). A driver whose query
-            // fails or says no (a Mali-G720 phone reported no queue that presents, Sentry
+            // fails or says no (one has been seen reporting no queue that presents, Sentry
             // RECOMPARCH-X) is taken at the spec's word; a real problem with the window then
             // shows when the swap chain is made, with its own error.
             if (pr != VK_SUCCESS || !present)
             {
                 LOG_WARN("Vulkan: {} queue family {}: the present query said {} (result {}); Android presents from every "
-                         "family, so it is used", p.deviceName, q, (bool)present, (int)pr);
+                         "family, so it is used", std::string_view(p.deviceName), q, (bool)present, (int)pr);
                 present = VK_TRUE;
             }
 #endif
-            LOG_INFO("Vulkan: {} queue family {}: flags {:x}, {} queue(s), draws {}, presents {} (result {})", p.deviceName, q,
+            LOG_INFO("Vulkan: {} queue family {}: flags {:x}, {} queue(s), draws {}, presents {} (result {})", std::string_view(p.deviceName), q,
                      (uint32_t)qs[q].queueFlags, qs[q].queueCount, draws, (bool)present, (int)pr);
             if (draws && present)
             {
@@ -2477,7 +2482,7 @@ bool CreateDevice()
         }
         if (drawFamily == qn)
         {
-            g_videoFailReason = std::format("the GPU {} has no queue that can draw", p.deviceName);
+            g_videoFailReason = std::format("the GPU {} has no queue that can draw", std::string_view(p.deviceName));
             continue;
         }
         if (presentFamily == qn) continue;   // (g_videoFailReason: no queue that can present)
@@ -2524,8 +2529,8 @@ bool CreateDevice()
     if (!s_gpu)
     {
         LOG_ERROR("Vulkan: no GPU that can draw and present here");
-        // (the reason the last GPU gave, set above; a player whose Mali phone failed every game
-        // with only "video init failed" couldn't tell why, Sentry RECOMPARCH-X)
+        // (the reason the last GPU gave, set above; with only "video init failed" a report
+        // can't tell why every game failed on a device, Sentry RECOMPARCH-X)
         return false;
     }
     g_videoFailReason.clear();
@@ -2569,7 +2574,7 @@ bool CreateDevice()
     vkGetPhysicalDeviceFeatures2(s_gpu, &f2);
     if (!f13.dynamicRendering || !f11.shaderDrawParameters)
     {
-        LOG_ERROR("Vulkan: {} lacks dynamic rendering or shader draw parameters", s_props.deviceName);
+        LOG_ERROR("Vulkan: {} lacks dynamic rendering or shader draw parameters", std::string_view(s_props.deviceName));
         return false;
     }
     // what we use of what it has
@@ -2631,7 +2636,7 @@ bool CreateDevice()
     const char* own = getenv("RECOMP_EMBED_OWN_WINDOW");
     s_hub = bestHub && !(own && *own == '1');
     if (s_hub) devExts.insert(devExts.end(), { VK_KHR_EXTERNAL_MEMORY_WIN32_EXTENSION_NAME, VK_KHR_WIN32_KEYED_MUTEX_EXTENSION_NAME });
-    else if (Embed_Active()) LOG_INFO("Vulkan: {} can't take the hub's shared textures (VK_KHR_external_memory_win32 and VK_KHR_win32_keyed_mutex on the hub's GPU)", s_props.deviceName);
+    else if (Embed_Active()) LOG_INFO("Vulkan: {} can't take the hub's shared textures (VK_KHR_external_memory_win32 and VK_KHR_win32_keyed_mutex on the hub's GPU)", std::string_view(s_props.deviceName));
 #endif
     VkDeviceCreateInfo dci{ VK_STRUCTURE_TYPE_DEVICE_CREATE_INFO, &use };
     dci.queueCreateInfoCount = s_presentFamily != s_queueFamily ? 2 : 1;
@@ -2661,9 +2666,9 @@ bool CreateDevice()
     VkPhysicalDeviceDriverProperties driver{ VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_DRIVER_PROPERTIES };
     VkPhysicalDeviceProperties2 p2{ VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PROPERTIES_2, &driver };
     vkGetPhysicalDeviceProperties2(s_gpu, &p2);
-    g_gpuDescription = std::format("{} (Vulkan {}.{}.{}, {} {})", s_props.deviceName, VK_API_VERSION_MAJOR(s_props.apiVersion),
+    g_gpuDescription = std::format("{} (Vulkan {}.{}.{}, {} {})", std::string_view(s_props.deviceName), VK_API_VERSION_MAJOR(s_props.apiVersion),
                                    VK_API_VERSION_MINOR(s_props.apiVersion), VK_API_VERSION_PATCH(s_props.apiVersion),
-                                   driver.driverName, driver.driverInfo);
+                                   std::string_view(driver.driverName), std::string_view(driver.driverInfo));
     LOG_INFO("Vulkan device: {}; depth clamp {}, clip distances {}, dual-source blending {}, logic ops {}, BC textures {}",
              g_gpuDescription, (bool)want.depthClamp, (bool)want.shaderClipDistance, (bool)want.dualSrcBlend, (bool)want.logicOp,
              (bool)want.textureCompressionBC);
