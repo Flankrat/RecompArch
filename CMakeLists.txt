@@ -1490,6 +1490,8 @@ endif()
 # shared sources plus one platform's code
 # from runtime/platform/ (picked below)
 file(GLOB_RECURSE RUNTIME_SOURCES CONFIGURE_DEPENDS runtime/*.cpp)
+# (runtime/retro_vb: the Virtual Boy, in preparation. Only recomparch_v810_test uses it, with a file that test makes)
+list(FILTER RUNTIME_SOURCES EXCLUDE REGEX "/runtime/retro_vb/")
 # (runtime/n3ds: the Nintendo 3DS family, which will be a library of its own; only its test uses it today)
 list(FILTER RUNTIME_SOURCES EXCLUDE REGEX "/runtime/n3ds/")
 list(FILTER RUNTIME_SOURCES EXCLUDE REGEX "/runtime/(install|platform)/")
