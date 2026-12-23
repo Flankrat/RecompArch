@@ -781,8 +781,10 @@ static void RunFolders(const fs::path& base)
     std::vector<fs::path> sorted = made;
     std::sort(sorted.begin(), sorted.end());
     CHECK(std::adjacent_find(sorted.begin(), sorted.end()) == sorted.end(), "two runs got the same folder");
-    for (const auto& p : made) CHECK(!p.empty() && fs::is_directory(p) && fs::is_empty(p) && p.parent_path() == base, "run folder \"%s\"", p.string().c_str());
+    // (the same folder, not the same spelling: the temp folder comes with a separator at its end, or in 8.3 form)
     std::error_code ec;
+    for (const auto& p : made)
+        CHECK(!p.empty() && fs::is_directory(p) && fs::is_empty(p) && fs::equivalent(p.parent_path(), base, ec), "run folder \"%s\" in \"%s\"", p.string().c_str(), base.string().c_str());
     for (const auto& p : made) fs::remove(p, ec);
 
     // names already taken by a folder (another run's) and by a file are passed over, the next free one is used
