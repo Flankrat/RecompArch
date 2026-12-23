@@ -260,6 +260,13 @@ CUTS = [
     #     Its dot product (also in matrix products, averages and so on) is there and exact, as measured on PSPs, but
     #     switched off for speed. Recompiled code has the exact one, and both must give the same bits
     ('Core/MIPS/InterpreterVFPU.cpp', 'static const bool USE_VFPU_DOT', 'static const bool', 'static const bool USE_VFPU_DOT = true;     // RecompArch\n'),
+    #     Half floats too, and where the random numbers start: the seed is in the instruction's source field (PPSSPP's later
+    #     repair), and the generator's registers keep only their low 20 bits (runtime/psp/vfpu_math.h, as measured on PSPs)
+    ('Core/MIPS/InterpreterVFPU.cpp', 'union FloatBits {', 'union FloatBits {', '// RecompArch: families/psp/vector_math.cpp\nfloat recomp_psp_from_half(uint16_t half);\nuint16_t recomp_psp_to_half(float full);\n'
+     '#define ExpandHalf recomp_psp_from_half\n#define Float16ToFloat32 recomp_psp_from_half\n#define ShrinkToHalf recomp_psp_to_half\n\nunion FloatBits {\n'),
+    ('Core/MIPS/InterpreterVFPU.cpp', '\t\tint seed = VI(vd);', '\t\tint seed', '\t\tint seed = VI(_VS);     // RecompArch\n'),
+    ('Core/MIPS/InterpreterVFPU.cpp', '\t\t\t\t\tmips->vfpuCtrl[imm - 128] = R(rt) & mask;', '\t\t\t\t\tmips->vfpuCtrl[imm', '\t\t\t\t\tmips->vfpuCtrl[imm - 128] = imm - 128 >= VFPU_CTRL_RCX0 ? (R(rt) & 0xFFFFF) | 0x3F800000 : R(rt) & mask;     // RecompArch\n'),
+    ('Core/MIPS/InterpreterVFPU.cpp', '\t\t\t\tmips->vfpuCtrl[imm] = VI(vs) & mask;', '\t\t\t\tmips->vfpuCtrl[imm', '\t\t\t\tmips->vfpuCtrl[imm] = imm >= VFPU_CTRL_RCX0 ? (VI(vs) & 0xFFFFF) | 0x3F800000 : VI(vs) & mask;     // RecompArch\n'),
     # --- the game's recompiled code (families/psp/compiled.cpp): our loop in place of the interpreter's, and it hears of every
     #     module that is loaded and of all new code
     ('Core/MIPS/MIPS.cpp', '#include "Core/MIPS/Interpreter.h"', '#include', '#include "Core/MIPS/Interpreter.h"\n#include "compiled.h"\n'),

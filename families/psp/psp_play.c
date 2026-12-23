@@ -67,6 +67,20 @@ static void write_ppm(const char* name)
     fclose(f);
 }
 
+/* what this thread itself has used of the processor: says the same on a busy PC (pictures are drawn on it too) */
+static double used(void)
+{
+#ifdef _WIN32
+    FILETIME a, b, kernel, user;
+    GetThreadTimes(GetCurrentThread(), &a, &b, &kernel, &user);
+    return 1e-7 * ((double)kernel.dwLowDateTime + (double)user.dwLowDateTime + 4294967296.0 * ((double)kernel.dwHighDateTime + (double)user.dwHighDateTime));
+#else
+    struct timespec t;
+    clock_gettime(CLOCK_THREAD_CPUTIME_ID, &t);
+    return (double)t.tv_sec + 1e-9 * (double)t.tv_nsec;
+#endif
+}
+
 static int play(int argc, char** argv)
 {
     static int16_t sound[2 * 8192];
@@ -76,7 +90,7 @@ static int play(int argc, char** argv)
     int frame, i, n, result = 0, loud = 0, frames, changes = 0, first = -1;
     unsigned long long pairs = 0, sound_hash = 0xCBF29CE484222325ull;
     uint64_t last = 0;
-    double began, slowest = 0, spent = 0, second = 0, worst = 0;
+    double began, slowest = 0, spent = 0, second = 0, worst = 0, work, worked = 0, hard = 0, hardest = 0;
     int speed = 0, late = 0;
     const char* missed = NULL;
     PspBaseCounts counts;
@@ -108,13 +122,17 @@ static int play(int argc, char** argv)
         }
         psp_base_buttons(down, stick_x, stick_y);
         began = seconds();
+        work = used();
         n = psp_base_frame();
+        work = used() - work;
+        worked += work;
+        hard += work;
         began = seconds() - began;
         spent += began;
         if (began > slowest) slowest = began;
         if (began > 1.001 / 60) late++;
         second += began;
-        if (frame % 60 == 59) { if (second > worst) worst = second; second = 0; }
+        if (frame % 60 == 59) { if (second > worst) worst = second; if (hard > hardest) hardest = hard; second = hard = 0; }
         if (!n)
         {
             const int end = psp_base_end(error, sizeof error);
@@ -149,6 +167,7 @@ static int play(int argc, char** argv)
            (unsigned long long)counts.system_calls);
     if (speed) printf("speed: %d frames in %.3f s, %.1f a second, the slowest %.1f ms, %d took longer than on a PSP; the slowest second %.1f a second\n", frame, spent, spent > 0 ? frame / spent : 0.0,
                       slowest * 1000, late, worst > 0 ? 60 / worst : 0.0);
+    if (speed) printf("the game's own thread worked %.3f s: %.1f frames a second on a free processor core, %.1f in the hardest second\n", worked, worked > 0 ? frame / worked : 0.0, hardest > 0 ? 60 / hardest : 0.0);
     if (missed) printf("missed: %d places in %s\n", psp_base_missed(missed), missed);
     if (each) fclose(each);
     if (wav)
