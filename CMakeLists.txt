@@ -501,7 +501,7 @@ if(WIN32 OR LINUX)
     # recomparch_ps2_test: checks the PlayStation 2 family's groundwork (tools/ps2_test): the main
     # processor's and the vector units' instructions and floating point, the readers of its program files
     add_executable(recomparch_ps2_test tools/ps2_test/main.cpp tools/ps2_test/test_kernel.cpp tools/ps2_test/vu_test.cpp
-                                       runtime/ps2/ee_interp.cpp runtime/ps2/ee_vu.cpp runtime/ps2/vu.cpp
+                                       tools/ps2_test/gs_test.cpp runtime/ps2/gs.cpp runtime/ps2/ee_interp.cpp runtime/ps2/ee_vu.cpp runtime/ps2/vu.cpp
                                        runtime/ps2/ps2_elf.cpp)
     target_include_directories(recomparch_ps2_test PRIVATE runtime tools/ps2_test)
     if(MSVC_FRONTEND)
