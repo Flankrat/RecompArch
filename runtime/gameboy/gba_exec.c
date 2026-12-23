@@ -179,7 +179,7 @@ static void host_step(GbaCtx* c, uint32_t at)
     interpret(cpu_of(c));
 }
 
-static const GbaHost s_host = { host_ld32, host_ld16, host_ld8,   host_st32, host_st16,   host_st8,   host_ldm,
+static const GbaHost s_hostTable = { host_ld32, host_ld16, host_ld8,   host_st32, host_st16,   host_st8,   host_ldm,
                                 host_stm,  host_stall, host_jump, host_jump_x, host_leave, host_step };
 
 GbaExec* GbaExec_Create(struct GBA* gba, const GbaGame* game, const char** why)
@@ -201,7 +201,7 @@ GbaExec* GbaExec_Create(struct GBA* gba, const GbaGame* game, const char** why)
     x->game = game;
     x->c.cpu = (GbaCpu*)gba->cpu;
     x->c.waits = (const GbaWaits*)&gba->cpu->memory.activeSeqCycles32;
-    x->c.h = &s_host;
+    x->c.h = &s_hostTable;
     x->code = game ? retro_code_new("arm7", game->funcs, game->func_count, NULL, 0) : retro_code_new("arm7", NULL, 0, NULL, 0);
     if (!x->code)
     {
