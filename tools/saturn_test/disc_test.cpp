@@ -1,10 +1,15 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // recomparch_saturn_disc_test: the console's drive with discs made here (runtime/saturn/disc.h): what the drive gets for each
 // sector, and a program that gives the drive its commands: table of contents, data sectors, music, position, another disc.
-// No game, no console file; the discs don't call themselves Saturn discs, and none of them is started.
+// Then discs with a header, a list of files and a first program, all made here: starting them, and what is refused.
+// No game, no console file, nothing of the small programs a real disc has behind its header.
+//   recomparch_saturn_disc_test                                      the tests
+//   recomparch_saturn_disc_test --play IMAGE [FRAMES [CODE [PICTURES]]]   for developers: runs a disc without a window and says how far it comes.
+//       CODE: its compiled code (tools/saturn_sh2.py), or - for none; PICTURES: the first part of the names of the pictures it writes
 #include "saturn/disc.h"
 #include "saturn/saturn.h"
 #include "saturn/sh2_asm.h"
+#include "saturn/sh2_code.h"
 
 #include <algorithm>
 #include <cstdio>
@@ -12,6 +17,14 @@
 #include <cstring>
 #include <exception>
 #include <string>
+
+#ifdef _WIN32
+#define NOMINMAX
+#define WIN32_LEAN_AND_MEAN
+#include <windows.h>
+#else
+#include <dlfcn.h>
+#endif
 
 namespace {
 
@@ -308,15 +321,305 @@ void TestConsole(bool pal)
     saturn::RemoveDisc();
 }
 
+// ---- discs that can be started -------------------------------------------------------------------
+struct FileDisc final : saturn::DiscImage // one data track, from its bytes
+{
+    std::vector<uint8_t> bytes = std::vector<uint8_t>(400 * 2048);
+    std::vector<saturn::DiscTrack> list{ { true, 0, 0 } };
+    uint32_t cut = 0xFFFFFFFF; // sectors from here on can't be read
+    const std::vector<saturn::DiscTrack>& tracks() const override { return list; }
+    uint32_t sectors() const override { return uint32_t(bytes.size() / 2048); }
+    bool read_raw(uint32_t, uint8_t[2352]) override { return false; }
+    bool read_data(uint32_t s, uint8_t out[2048]) override
+    {
+        if (s >= sectors() || s >= cut) return false;
+        std::memcpy(out, &bytes[size_t(s) * 2048], 2048);
+        return true;
+    }
+    uint8_t* At(uint32_t sector) { return &bytes[size_t(sector) * 2048]; }
+};
+
+void Text(uint8_t* at, size_t size, const char* text) { for (size_t i = 0; i < size; i++) at[i] = uint8_t(*text ? *text++ : ' '); }
+void Be(uint8_t* at, uint32_t v) { for (int i = 0; i < 4; i++) at[i] = uint8_t(v >> (24 - 8 * i)); }
+size_t Record(uint8_t* at, const std::string& name, uint32_t sector, uint32_t size, bool folder)
+{
+    const size_t length = (33 + name.size() + 1) & ~size_t(1);
+    std::memset(at, 0, length);
+    at[0] = uint8_t(length);
+    for (int i = 0; i < 4; i++) { at[2 + i] = uint8_t(sector >> 8 * i); at[10 + i] = uint8_t(size >> 8 * i); }
+    at[25] = folder ? 2 : 0;
+    at[28] = 1;
+    at[32] = uint8_t(name.size());
+    std::memcpy(at + 33, name.data(), name.size());
+    return length;
+}
+
+struct Made { const char* product = "TEST-0001 V1.000"; const char* areas = "JUE"; const char* numbers = "CD-2/3"; uint32_t address = kCode; uint32_t size = 0; bool folder = true, file = true; };
+std::shared_ptr<FileDisc> Startable(const Made& m, const saturn::Program& program)
+{
+    auto d = std::make_shared<FileDisc>();
+    uint8_t* h = d->At(0);
+    Text(h, 16, "SEGA SEGASATURN "); Text(h + 0x10, 16, "RECOMPARCH TEST"); Text(h + 0x20, 16, m.product); Text(h + 0x30, 8, "20261223"); Text(h + 0x38, 8, m.numbers);
+    Text(h + 0x40, 16, m.areas); Text(h + 0x50, 16, "J"); Text(h + 0x60, 0x70, "A  TEST   DISC");
+    Be(h + 0xE8, 0x06003000); Be(h + 0xEC, 0); Be(h + 0xF0, m.address);
+    uint8_t* v = d->At(16);
+    v[0] = 1; std::memcpy(v + 1, "CD001", 5); v[6] = 1;
+    Record(v + 156, std::string(1, '\0'), 20, 4096, true);
+    uint8_t* r = d->At(20);
+    r += Record(r, std::string(1, '\0'), 20, 4096, true);
+    r += Record(r, std::string(1, '\1'), 20, 4096, true);
+    if (m.folder) r += Record(r, "FOLDER", 30, 2048, true);
+    if (!m.file) return d;
+    const std::vector<uint8_t>& code = program.parts[0].data;
+    Record(d->At(21), "ZZZ.BIN;1", 100, m.size ? m.size : uint32_t(code.size()), false); // in the list's second sector, and not the first by name
+    Record(d->At(21) + 44, "A.BIN;1", 200, 10, false);
+    std::copy(code.begin(), code.end(), d->At(100));
+    for (uint32_t i = 0; i < 2048; i++) d->At(300)[i] = DataByte(7, 300, i);
+    return d;
+}
+
+saturn::Program Region() // asks the SMPC what region the console is from, and leaves the answer at kBox
+{
+    std::vector<uint16_t> memory(0x100);
+    saturn::Asm a(memory.data(), kCode, kCode);
+    const auto put = [&](uint32_t address, uint32_t value) { a.Const(1, address); a.Const(0, value); a.StoreB(1, 0); };
+    put(0x20100001, 1); put(0x20100003, 0); put(0x20100005, 0xF0);  // the console's state, no pads
+    put(0x20100063, 1); put(0x2010001F, 0x10);
+    a.Const(1, 0x20100063);
+    const uint32_t wait = a.pc;
+    a.LoadB(0, 1); a.Op(0xC801); a.BranchBack(false, wait);
+    a.Const(1, 0x20100033); a.LoadB(0, 1); a.Op(0xC90F);
+    a.Op(0xCB40);                                                    // or #0x40: it was here
+    a.Const(1, kUncached | kBox); a.Store(1, 0);
+    const uint32_t stay = a.pc;
+    a.Bra(stay); a.Nop();
+    a.Pool();
+    saturn::Program p;
+    p.entry = kCode;
+    std::vector<uint8_t> bytes;
+    for (uint32_t at = kCode; at < a.pc; at += 2) { bytes.push_back(uint8_t(a.Word(at) >> 8)); bytes.push_back(uint8_t(a.Word(at))); }
+    p.parts.push_back({ kCode, bytes });
+    return p;
+}
+
+saturn::Callbacks Quiet()
+{
+    saturn::Callbacks c{};
+    c.log = [](void*, bool, const char* text) { g_messages += std::string(text) + "\n"; };
+    c.load = [](void*, saturn::SaveKind, void*, size_t) { return false; };
+    c.save = [](void*, saturn::SaveKind, const void*, size_t) {};
+    return c;
+}
+
+void TestStart()
+{
+    const saturn::Program messenger = Messenger();
+    saturn::DiscStart s;
+    std::string error;
+    auto disc = Startable({}, messenger);
+    Check(saturn::ReadDiscStart(*disc, s, error) && error.empty(), "start: a disc: " + error);
+    Check(s.title == "A TEST DISC" && s.maker == "RECOMPARCH TEST" && s.product == "TEST-0001" && s.version == "V1.000", "start: title, maker, product: " + s.title + ", " + s.product);
+    Check(s.areas == "JUE" && s.number == 2 && s.count == 3, "start: regions and disc number");
+    Check(s.file == "ZZZ.BIN;1", "start: the first file of the list, whatever its name: " + s.file);
+    Same(s.master_stack, 0x06003000, "start: the header's stack"); Same(s.slave_stack, 0x06001000, "start: the usual stack where the header has none");
+    Same(s.program.entry, kCode, "start: where the program goes");
+    Check(s.program.from_disc && s.program.parts.size() == 2 && s.program.parts[1].data == messenger.parts[0].data, "start: the program's bytes");
+    Check(s.program.parts[0].address == 0x06002000 && s.program.parts[0].data.size() == 0x100, "start: only the header's text goes into memory, nothing from behind it");
+
+    // started: the drive knows the disc, and gives sectors to a program that hasn't asked what kind of disc it is
+    g_messages.clear();
+    saturn::Config config;
+    config.master_stack = s.master_stack;
+    saturn::Open(config, Quiet());
+    saturn::InsertDisc(disc);
+    saturn::Start(s.program);
+    const Answer kind = Command(0xE100, 0, 0, 0);
+    Same(kind.word[1], 4, "started: a Saturn disc, says the drive");
+    Check(Until(kPause, 60), "started: the drive waits for work");
+    Command(0x4800, 0, 0, 0); Command(0x4400, 0, 0, 0); Command(0x4603, 0x00FF, 0, 0); Command(0x3000, 0, 0, 0); Command(0x6000, 0, 0, 0);
+    Command(0x1080, 300 + 150, 0x0080, 1);
+    Answer a{};
+    for (int i = 0; i < 100; i++) { a = Command(0x5100, 0, 0, 0); if (a.word[3]) break; Frames(3); }
+    Same(a.word[3], 1, "started: a sector arrives");
+    Command(0x6300, 0, 0, 1, 512);
+    Command(0x0600, 0, 0, 0);
+    uint32_t wrong = 0;
+    for (uint32_t i = 0; i < 2048; i++) wrong += saturn::Peek(kBuffer + i) != DataByte(7, 300, i);
+    Same(wrong, 0, "started: its bytes");
+    Check(saturn::Peek32(0x06002000) == 0x53454741, "started: the header's text is in memory");
+    Check(g_messages.empty(), "started: messages: " + g_messages);
+    // once more (the hub's reset)
+    saturn::Start(s.program);
+    Same(Command(0xE100, 0, 0, 0).word[1], 4, "started again");
+    saturn::Close();
+    saturn::RemoveDisc();
+
+    // the console's region, as the disc or the player wants it
+    Check(saturn::PreferredArea("JUE") == 'U' && saturn::PreferredArea("JE") == 'J' && saturn::PreferredArea("E") == 'E' && !saturn::PreferredArea(""), "region: which one of several");
+    const struct { char area; uint32_t code; } areas[] = { { 'J', 1 }, { 'T', 2 }, { 'U', 4 }, { 'B', 5 }, { 'K', 6 }, { 'A', 0xA }, { 'E', 0xC }, { 'L', 0xD }, { 0, 4 } };
+    for (const auto& want : areas)
+    {
+        config = {};
+        config.area = want.area;
+        config.pal = saturn::AreaIs50Hz(want.area);
+        saturn::Open(config, Quiet());
+        saturn::Start(Region());
+        saturn::Poke(kBox + 3, 0);
+        for (int i = 0; i < 20 && !saturn::Peek32(kBox); i++) Frames(1);
+        Same(saturn::Peek32(kBox), 0x40 | want.code, std::string("region ") + (want.area ? want.area : '-') + ": what a program is told");
+        saturn::Close();
+    }
+
+    // what is refused, and that the reason names the point
+    const auto refused = [&](std::shared_ptr<FileDisc> d, const char* what, const std::string& name) {
+        const bool ok = saturn::ReadDiscStart(*d, s, error);
+        Check(!ok && error.find(what) != std::string::npos, "refused: " + name + ": " + error);
+    };
+    Made m;
+    disc = Startable({}, messenger); disc->At(0)[5] = 'X'; refused(disc, "not a Saturn disc", "another header");
+    disc = Startable({}, messenger); disc->cut = 0; refused(disc, "first sector", "nothing can be read");
+    disc = Startable({}, messenger); disc->cut = 16; refused(disc, "no file system", "cut off before the file system");
+    disc = Startable({}, messenger); disc->At(16)[2] = 'X'; refused(disc, "no file system", "no ISO 9660");
+    disc = Startable({}, messenger); disc->cut = 21; refused(disc, "list of files", "cut off in the list of files");
+    disc = Startable({}, messenger); disc->cut = 100; refused(disc, "damaged or cut off", "cut off before the program");
+    m = {}; m.file = false; refused(Startable(m, messenger), "holds no file", "only folders");
+    m = {}; m.address = 0; refused(Startable(m, messenger), "doesn't fit", "no address");
+    m = {}; m.address = 0x060FFFF0; refused(Startable(m, messenger), "doesn't fit", "past the memory's end");
+    m = {}; m.address = 0x46004000; refused(Startable(m, messenger), "doesn't fit", "an address that is no memory");
+    m = {}; m.address = 0x06004001; refused(Startable(m, messenger), "doesn't fit", "an odd address");
+    m = {}; m.size = 0xFFFFFFFF; refused(Startable(m, messenger), "doesn't fit", "an impossible size");
+    disc = Startable({}, messenger); disc->At(21)[10] = disc->At(21)[11] = 0; refused(disc, "empty", "an empty program");
+    disc = Startable({}, messenger); disc->At(21)[26] = 1; refused(disc, "stored in a way", "a woven file");
+    disc = Startable({}, messenger); disc->At(21)[25] = 0x80; refused(disc, "stored in a way", "a file in several pieces");
+    disc = Startable({}, messenger); disc->At(21)[32] = 200; refused(disc, "list of files is damaged", "a name longer than its record");
+    disc = Startable({}, messenger); disc->At(20)[0] = 20; refused(disc, "list of files is damaged", "a record too short");
+    m = {}; m.address = 0x26004000; disc = Startable(m, messenger);
+    Check(saturn::ReadDiscStart(*disc, s, error) && s.program.entry == kCode, "the address without the cache is the same place");
+    for (uint32_t seed = 1; seed <= 3000; seed++) // damaged in the header, the volume and the list: a reason or a program, never a crash
+    {
+        disc = Startable({}, messenger);
+        uint32_t x = seed * 2654435761u;
+        for (int i = 0; i < 6; i++)
+        {
+            x ^= x << 13; x ^= x >> 17; x ^= x << 5;
+            const uint32_t sector = x % 4 == 0 ? 0 : x % 4 == 1 ? 16 : 20 + (x >> 8) % 2;
+            disc->At(sector)[(x >> 12) % (sector == 0 ? 256 : 200)] = uint8_t(x >> 24);
+        }
+        const bool ok = saturn::ReadDiscStart(*disc, s, error);
+        if (ok == error.empty() && (!ok || (s.program.parts.size() == 2 && s.program.parts[1].data.size() <= 0x100000))) continue;
+        Check(false, "damaged disc " + std::to_string(seed) + ": " + error);
+        break;
+    }
+
+    // Mednafen's lists: one of each kind
+    const auto needs = [&](const char* product) { m = {}; m.product = product; saturn::ReadDiscStart(*Startable(m, messenger), s, error); return saturn::NeedsOf(s); };
+    using Cache = saturn::Config::Cache;
+    saturn::GameNeeds n = needs("TEST-0001 V1.000");
+    Check(!n.cartridge_mb && n.other_cartridge.empty() && n.cache == Cache::Data && !n.quirks, "needs: a game that isn't in the lists");
+    n = needs("MK-81005  V1.000"); Check(n.cache == Cache::Full && n.quirks, "needs: the exact cache and a special rule");
+    n = needs("T-9705H   V1.001"); Check(n.cache == Cache::Bypass && !n.quirks, "needs: the bypassed cache");
+    n = needs("T-1248G   V1.000"); Check(n.cartridge_mb == 4, "needs: the 4 MB cartridge");
+    n = needs("MK-81088  V1.000"); Check(!n.cartridge_mb && !n.other_cartridge.empty(), "needs: a cartridge that can't be had here");
+}
+
+// ---- for developers: a disc without a window -----------------------------------------------------
+const saturn::SatLibrary* LoadCode(const char* file)
+{
+    using Get = const saturn::SatLibrary* (*)();
+#ifdef _WIN32
+    const HMODULE m = LoadLibraryA(file);
+    const Get get = m ? reinterpret_cast<Get>(reinterpret_cast<void*>(GetProcAddress(m, "saturn_code"))) : nullptr;
+#else
+    void* m = dlopen(file, RTLD_NOW | RTLD_LOCAL);
+    const Get get = m ? reinterpret_cast<Get>(dlsym(m, "saturn_code")) : nullptr;
+#endif
+    return get ? get() : nullptr;
+}
+
+int PlayDisc(int argc, char** argv)
+{
+    std::string error;
+    const std::shared_ptr<saturn::DiscImage> disc = saturn::OpenDiscFile(argv[2], error);
+    saturn::DiscStart s;
+    if (!disc || !saturn::ReadDiscStart(*disc, s, error)) { std::printf("can't be started: %s\n", error.c_str()); return 1; }
+    const int frames = argc > 3 ? std::max(1, std::atoi(argv[3])) : 600;
+    const saturn::SatLibrary* code = argc > 4 && std::strcmp(argv[4], "-") ? LoadCode(argv[4]) : nullptr;
+    const std::string pictures = argc > 5 ? argv[5] : "";
+    const saturn::GameNeeds needs = saturn::NeedsOf(s);
+    saturn::Config config;
+    config.area = saturn::PreferredArea(s.areas);
+    config.pal = saturn::AreaIs50Hz(config.area);
+    config.cartridge_mb = needs.cartridge_mb; config.cache = needs.cache; config.quirks = needs.quirks;
+    config.master_stack = s.master_stack; config.slave_stack = s.slave_stack; config.clock = 1000000000;
+    std::printf("%s (%s %s), regions %s, disc %d of %d; first program %s, %zu bytes at 0x%08X; region %c; cartridge %d MB, cache %d, special rules 0x%X; compiled code: %s\n",
+                s.title.c_str(), s.product.c_str(), s.version.c_str(), s.areas.c_str(), s.number, s.count, s.file.c_str(), s.program.parts[1].data.size(), s.program.entry,
+                config.area ? config.area : '-', config.cartridge_mb, int(config.cache), config.quirks, code ? "yes" : "no");
+    saturn::Callbacks c = Quiet();
+    static int frame;
+    c.log = [](void*, bool, const char* text) { std::printf("  frame %d: %s\n", frame, text); };
+    saturn::Open(config, c);
+    saturn::InsertDisc(disc);
+    if (code && !saturn::UseCode(code)) std::printf("that compiled code is for another version\n");
+    saturn::Start(s.program);
+    uint64_t before = 0, same = 0, hash = 0;
+    int peak = 0;
+    double seconds = 0;
+    const char* presses = argc > 6 ? argv[6] : "";                 // a frame, a colon, buttons in hexadecimal; the next...
+    for (frame = 0; frame < frames; frame++)
+    {
+        uint16_t pad = 0;
+        for (const char* p = presses; *p;)
+        {
+            char* end;
+            const long at = std::strtol(p, &end, 10);
+            const long buttons = *end == ':' ? std::strtol(end + 1, &end, 16) : 0;
+            if (frame >= at && frame < at + 6) pad = uint16_t(buttons);
+            p = *end ? end + 1 : end;
+        }
+        saturn::SetPad(0, true, pad);
+        saturn::Frame f;
+        saturn::RunFrame(f);
+        seconds += f.seconds;
+        for (uint32_t i = 0; i < f.sound_frames * 2; i++) peak = std::max(peak, std::abs(int(f.sound[i])));
+        hash = 1469598103934665603ull;
+        uint32_t lit = 0;
+        for (uint32_t y = 0; y < f.height; y++) for (uint32_t x = 0; x < f.width; x++) { const uint32_t v = f.pixels[y * f.pitch + x] & 0xFFFFFF; hash = (hash ^ v) * 1099511628211ull; lit += v != 0; }
+        same = hash == before ? same + 1 : 0;
+        before = hash;
+        if ((frame + 1) % 300 && frame + 1 != frames) continue;
+        const saturn::Counts n = saturn::CountInstructions();
+        std::printf("frame %d (%.1f s): %ux%u, %u %% of the picture lit, still for %llu frames, loudest %d; compiled %.2f %% of %llu and %.2f %% of %llu; unreadable sectors %u; state %016llx\n",
+                    frame + 1, seconds, f.width, f.height, lit * 100 / (f.width * f.height), (unsigned long long)same, peak,
+                    100.0 * double(n.compiled[0]) / double(std::max<uint64_t>(1, n.compiled[0] + n.interpreted[0])), (unsigned long long)(n.compiled[0] + n.interpreted[0]),
+                    100.0 * double(n.compiled[1]) / double(std::max<uint64_t>(1, n.compiled[1] + n.interpreted[1])), (unsigned long long)(n.compiled[1] + n.interpreted[1]),
+                    saturn::UnreadableSectors(), (unsigned long long)saturn::StateHash());
+        std::fflush(stdout);
+        peak = 0;
+        if (pictures.empty()) continue;
+        if (FILE* out = std::fopen((pictures + std::to_string(frame + 1) + ".ppm").c_str(), "wb"))
+        {
+            std::fprintf(out, "P6\n%u %u\n255\n", f.width, f.height);
+            for (uint32_t y = 0; y < f.height; y++)
+                for (uint32_t x = 0; x < f.width; x++) { const uint32_t v = f.pixels[y * f.pitch + x]; const uint8_t rgb[3] = { uint8_t(v >> 16), uint8_t(v >> 8), uint8_t(v) }; std::fwrite(rgb, 1, 3, out); }
+            std::fclose(out);
+        }
+    }
+    saturn::Close();
+    saturn::RemoveDisc();
+    return 0;
+}
+
 } // namespace
 
-int main()
+int main(int argc, char** argv)
 {
     try
     {
+        if (argc > 2 && !std::strcmp(argv[1], "--play")) return PlayDisc(argc, argv);
         TestSectors();
         TestConsole(false);
         TestConsole(true);
+        TestStart();
     }
     catch (const std::exception& e)
     {

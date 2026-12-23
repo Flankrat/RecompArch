@@ -61,12 +61,13 @@ enum : uint32_t
 {
     kHostCall = 0x200FFFF0,     // machine.inc hands writes here to BiosCall
     kEntry = 0x10, kBoot = 0x200, kBareRte = 0x300, kFault = 0x310, kInterrupts = 0x400, kInterruptBody = 0x500,
-    kHostBody = 0x600, kServices = 0x800, kMaskTable = 0x1000, kSrTable = 0x1080, kHardwareTable = 0x1100, kDiscStart = 0x1400,
+    kHostBody = 0x600, kServices = 0x800, kMaskTable = 0x1000, kSrTable = 0x1080, kHardwareTable = 0x1100, kMissing = 0x1300, kDiscStart = 0x1700,
 
     kHandlers = 0x06000900,     // + vector * 4: what programs registered for the SCU's interrupts
     kMask = 0x06000348,         // the SCU's interrupt mask as last set
     kClock = 0x06000324,
     kSemaphores = 0x06000B00,
+    kTable = 0x06000200,        // pointers to the services, 128
     kBupTable = 0x06000354,
     kScuMask = 0x25FE00A0, kScuStatus = 0x25FE00A4, kScuAck = 0x25FE00A8,
 };
@@ -74,10 +75,11 @@ enum : uint32_t
 enum Service
 {
     kSvcFault, kSvcPriorities, kSvcBupInit, kSvcBupPartition, kSvcBupFormat, kSvcBupStatus, kSvcBupWrite, kSvcBupRead,
-    kSvcBupDelete, kSvcBupDirectory, kSvcBupVerify, kSvcBupGetDate, kSvcBupSetDate, kSvcDiscReady, kSvcCount
+    kSvcBupDelete, kSvcBupDirectory, kSvcBupVerify, kSvcBupGetDate, kSvcBupSetDate, kSvcDiscReady, kSvcMissing, kSvcCount
 };
 uint32_t g_service[kSvcCount]; // each one's stub
 uint32_t g_bare_return;
+uint32_t g_asked[128];           // how often a program called a service that isn't there, by its place in the table
 
 // The SCU's interrupts: the level each one asks the processor for (Mednafen, src/ss/scu.inc, internal_tab and
 // external_tab). Bit n of the mask register holds back source n; bit 15 all sixteen of the cartridge port.
@@ -270,6 +272,14 @@ void BuildServices(uint32_t at)
 {
     auto begin = [&](uint32_t pointer) { at = (at + 3) & ~3u; Link(pointer, at); return At(at); };
     auto end = [&](Asm& a) { a.Pool(); at = a.pc; };
+    // Every place in the table has something, so that a program that calls a service we don't have goes on, and the log names it.
+    for (uint32_t i = 0; i < 128; i++)
+    {
+        Asm a = At(kMissing + i * 8);
+        a.Set(0, int(i)); a.Bra(g_service[kSvcMissing]); a.Nop();
+        Link(kTable + i * 4, kMissing + i * 8);
+        g_asked[i] = 0;
+    }
     // nothing to do here: memory clear, CD player, Video CD card, two CD start-up calls
     for (uint32_t p : { 0x06000210u, 0x0600026Cu, 0x06000274u, 0x0600029Cu, 0x060002DCu }) Link(p, g_bare_return);
     auto set_vector = [&](Asm& a, uint32_t otherwise) { // [R1 + R4 * 4] = R5, or `otherwise` for 0
@@ -585,7 +595,7 @@ void BiosCall(uint32_t frame)
     uint32_t result = kOk;
     BackupDevice* d = Device(r4);
     const auto saved = [&] { return Bup{ *d }.Find(r5, 2, false); };
-    char text[128];
+    char text[200];
     switch (service)
     {
     case kSvcFault: // R4: the stack as the processor left it: PC, SR
@@ -668,6 +678,17 @@ void BiosCall(uint32_t frame)
         result = (Days(1980 + g_host.read(r4), g_host.read(r4 + 1), g_host.read(r4 + 2)) * 24 + g_host.read(r4 + 3)) * 60 + g_host.read(r4 + 4);
         break;
     case kSvcDiscReady: g_host.disc_ready(); break;
+    case kSvcMissing: // R0: which
+    {
+        const uint32_t which = Get(frame + 20, 4) & 127;
+        if (g_asked[which]++ < 3)
+        {
+            std::snprintf(text, sizeof text, "the program called the BIOS service at 0x%08X, which RecompArch doesn't have (R4 0x%X, R5 0x%X, R6 0x%X, R7 0x%X)",
+                          kTable + which * 4, r4, r5, r6, r7);
+            g_host.log(true, text);
+        }
+        break;
+    }
     default:
         g_host.log(true, "a program asked the BIOS for something that isn't there");
         break;
