@@ -126,7 +126,8 @@ jobs:
           mkdir -p "$data"
           HOME="$RUNNER_TEMP/home" python tools/console_test/run_test.py --exe "$app/Contents/MacOS/RecompArch" \
             --hub "$data" --llvm "$LLVM_BIN" --kit "$app/Contents/Resources" --seconds 90
-          (cd /; HOME="$RUNNER_TEMP/home" RECOMP_UI_SHOT="$RUNNER_TEMP/app.bmp" RECOMP_MUTE=1 \
+          # (exec: the hub itself gets the number that is ended below, not a shell around it)
+          (cd /; exec env HOME="$RUNNER_TEMP/home" RECOMP_UI_SHOT="$RUNNER_TEMP/app.bmp" RECOMP_MUTE=1 \
             "$app/Contents/MacOS/RecompArch" --nobox > "$RUNNER_TEMP/app.txt" 2>&1) &
           for i in $(seq 60); do sleep 1; kill -0 $! 2>/dev/null || break; done
           kill -9 $! 2>/dev/null || true

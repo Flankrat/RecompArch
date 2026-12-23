@@ -22,7 +22,7 @@ class PackageMacosTest(unittest.TestCase):
         self.addCleanup(shutil.rmtree, self.dir, ignore_errors=True)
         self.build = os.path.join(self.dir, 'out')
         self.app = os.path.join(self.dir, 'dist', 'RecompArch.app')
-        for rel in ('RecompArch', *pm.LIBRARIES, 'licenses/MoltenVK-LICENSE.txt', 'licenses/other.txt',
+        for rel in ('RecompArch', *pm.LIBRARIES, *(f'licenses/{n}' for n in pm.NEEDED_LICENCES), 'licenses/other.txt',
                     'recomparch_key_test', 'games/Some Game/save.bin'):
             self.write(rel, rel)
         self.write('licenses/MoltenVK-parts.txt', f'MoltenVK {pm.moltenvk_version()} (made up)')
@@ -49,7 +49,7 @@ class PackageMacosTest(unittest.TestCase):
             self.assertIn(name, res)
         self.assertNotIn('games', res)
         self.assertEqual(sorted(os.listdir(os.path.join(c, 'Resources', 'licenses'))),
-                         ['MoltenVK-LICENSE.txt', 'MoltenVK-parts.txt', 'other.txt'])
+                         sorted([*pm.NEEDED_LICENCES, 'other.txt']))
         with open(os.path.join(c, 'Info.plist'), 'rb') as f:
             info = plistlib.load(f)
         self.assertEqual(info['CFBundleShortVersionString'], '1.2.3')
@@ -97,6 +97,83 @@ class PackageMacosTest(unittest.TestCase):
         os.makedirs(os.path.join(self.app, 'Contents', 'Resources', 'python', 'lib', '__pycache__'))   # (the kit's own)
         pm.check(self.app)
 
+    def test_only_licence_texts_are_taken(self):
+        for rel in ('wii_common.key', 'game.iso', '.DS_Store', 'folder/a.txt'):
+            self.write(f'licenses/{rel}', 'private')
+        self.write('elsewhere/secret.txt', 'private')
+        linked = self.link(os.path.join(self.build, 'elsewhere', 'secret.txt'), os.path.join(self.build, 'licenses', 'link.txt'))
+        r = self.package()
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertEqual(sorted(os.listdir(os.path.join(self.app, 'Contents', 'Resources', 'licenses'))),
+                         sorted([*pm.NEEDED_LICENCES, 'other.txt']))
+        self.assertEqual(r.stdout.count('left out'), 5 if linked else 4)
+
+    def link(self, target, path):
+        try:
+            os.symlink(target, path)
+        except OSError:           # (Windows, without extra rights)
+            return False
+        return True
+
+    def test_a_library_that_is_a_link_to_something_else(self):
+        library = os.path.join(self.build, pm.LIBRARIES[0])
+        os.rename(library, library + '.real')
+        if not self.link(pm.LIBRARIES[0] + '.real', library):
+            self.skipTest('no links here without extra rights')
+        self.assertEqual(self.package().returncode, 0)               # (in the same folder: usual for libraries)
+        os.remove(library)
+        self.write('elsewhere/secret.txt', 'private')
+        self.link(os.path.join('elsewhere', 'secret.txt'), library)
+        r = self.package()
+        self.assertNotEqual(r.returncode, 0)
+        self.assertIn('leads out', r.stderr)
+
+    def test_an_app_that_is_a_link(self):
+        os.makedirs(os.path.dirname(self.app))
+        if not self.link(self.build, self.app):
+            self.skipTest('no links here without extra rights')
+        r = self.package()
+        self.assertIn('is a link', r.stderr)
+        self.assertNotIn('Traceback', r.stderr)
+        self.assertTrue(os.path.isfile(os.path.join(self.build, 'RecompArch')))
+
+    def test_what_is_the_players(self):
+        self.assertEqual(self.package().returncode, 0)
+        for rel in ('games/a.txt', 'Contents/games/a.txt', 'Contents/Resources/Games/a.txt', 'Contents/Resources/Keys/a.txt',
+                    'Contents/Frameworks/games/a.txt', 'Contents/Resources/data/games/a.txt', 'Contents/Resources/wii_common.key',
+                    'Contents/Resources/licenses/prod.keys', 'Contents/Resources/a/game.ISO', 'Contents/Resources/a.rvz',
+                    'Contents/Resources/a.wbfs', 'Contents/Resources/save.gci', 'Contents/Resources/brawl.dylib',
+                    'Contents/Frameworks/other.dylib', 'Contents/Resources/config.ini', 'Contents/Resources/controllers/Wiimote1.ini', 'Contents/Resources/update_state.json',
+                    'Contents/Resources/.DS_Store', 'Contents/MacOS/libSDL3.0.dylib'):
+            with self.subTest(rel):
+                path = os.path.join(self.app, *rel.split('/'))
+                made = os.path.dirname(path)
+                while not os.path.isdir(os.path.dirname(made)):
+                    made = os.path.dirname(made)
+                new = not os.path.isdir(made)
+                os.makedirs(os.path.dirname(path), exist_ok=True)
+                with open(path, 'w'):
+                    pass
+                with self.assertRaises(SystemExit):
+                    pm.check(self.app)
+                shutil.rmtree(made) if new else os.remove(path)
+                pm.check(self.app)
+        # the kit's own
+        for folder in ('python/lib', 'tools/llvm/lib'):
+            path = os.path.join(self.app, 'Contents', 'Resources', *folder.split('/'))
+            os.makedirs(path)
+            for name in ('libkit.dylib', 'mypy.ini'):
+                with open(os.path.join(path, name), 'w'):
+                    pass
+        pm.check(self.app)
+
+    def test_what_the_kit_brings_is_allowed(self):
+        """No file of the project that goes into the kit has a name check() refuses."""
+        import stage_build_kit
+        for rel in stage_build_kit.kit_files():
+            *folders, name = rel.lower().split('/')
+            self.assertFalse(pm.PLAYERS_FOLDERS & set(folders) or name in pm.PLAYERS_FILES or name.endswith(pm.PLAYERS_ENDINGS), rel)
+
     def test_a_link_out_of_the_app(self):
         self.assertEqual(self.package().returncode, 0)
         link = os.path.join(self.app, 'Contents', 'Resources', 'link')
@@ -107,6 +184,11 @@ class PackageMacosTest(unittest.TestCase):
         with self.assertRaises(SystemExit):
             pm.check(self.app)
         os.remove(link)
+        for target in (os.path.join(self.app, 'Contents', 'Resources', 'licenses'), 'not there'):   # (a whole path; nothing there)
+            os.symlink(target, link)
+            with self.assertRaises(SystemExit):
+                pm.check(self.app)
+            os.remove(link)
         os.symlink('licenses', link)   # (inside: the kit's Python has such ones)
         pm.check(self.app)
 

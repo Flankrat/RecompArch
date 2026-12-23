@@ -32,8 +32,21 @@ REPO = os.path.dirname(TOOLS)
 APP = 'RecompArch'
 IDENTIFIER = 'io.github.flankrat.RecompArch'
 LIBRARIES = ('libSDL3.0.dylib', 'libMoltenVK.dylib')
-# licences the build must have collected (out/licenses): Apache-2.0 asks for MoltenVK's in every copy
-NEEDED_LICENCES = ('MoltenVK-LICENSE.txt', 'MoltenVK-parts.txt')
+# licences the build must have collected (out/licenses): of the libraries beside the program, and of
+# vkd3d-shader, which is linked into it (LGPL)
+NEEDED_LICENCES = ('MoltenVK-LICENSE.txt', 'MoltenVK-parts.txt', 'SDL3-LICENSE.txt', 'vkd3d-shader-LICENSE.txt',
+                   'vkd3d-shader-COPYING.txt')
+KIT_LICENCES = ('LLVM-LICENSE.txt', 'Python-LICENSE.txt')
+
+# What check() refuses wherever it lies, in small letters (a Mac's disk takes Games and games for the same):
+# folders and files the program makes beside itself or in the player's folder, and what looks like a game,
+# a save or a key
+PLAYERS_FOLDERS = {'games', 'game', 'game_code', 'generated', 'keys', 'saves', 'console_test'}
+PLAYERS_FILES = {'config.ini', 'update_state.json', '.ds_store'}
+PLAYERS_ENDINGS = ('.key', '.keys', '.iso', '.gcm', '.rvz', '.wbfs', '.wia', '.gcz', '.ciso', '.nkit', '.wad', '.gci', '.sav', '.srm',
+                   '.dol', '.rel', '.rpx', '.rpl', '.xex', '.xbe', '.nds', '.3ds', '.cia', '.gb', '.gbc', '.gba')
+# where libraries may lie: ours, and the kit's own
+KIT_PROGRAMS = ('Contents/Resources/python/', 'Contents/Resources/tools/llvm/')
 
 
 def fail(why):
@@ -97,13 +110,18 @@ def make_icns(pictures):
 def copy(src, folder):
     if not os.path.isfile(src):
         fail(f'{src} is missing: build first (docs/macos.md)')
+    # (a link is followed, libraries have such ones, but not to somewhere else: that file is nobody's build)
+    if os.path.dirname(os.path.realpath(src)) != os.path.realpath(os.path.dirname(src)):
+        fail(f'{src} is a link that leads out of its folder')
     os.makedirs(folder, exist_ok=True)
-    shutil.copy2(src, folder)   # (follows a link: the library itself)
+    shutil.copy2(src, folder)
 
 
 def stage(build_out, app, version, kit):
     contents = os.path.join(app, 'Contents')
     resources = os.path.join(contents, 'Resources')
+    if os.path.islink(app):
+        fail(f'{app} is a link: remove it first')
     if os.path.isdir(app):
         shutil.rmtree(app)
     copy(os.path.join(build_out, APP), os.path.join(contents, 'MacOS'))
@@ -118,6 +136,10 @@ def stage(build_out, app, version, kit):
         if not os.path.isfile(os.path.join(licences, name)):
             fail(f'{licences} has no {name}: no package without the licences of what is in it')
     for name in sorted(os.listdir(licences)):
+        path = os.path.join(licences, name)
+        if not name.endswith('.txt') or os.path.islink(path) or not os.path.isfile(path):
+            print(f'left out, not a licence text: {path}')
+            continue
         copy(os.path.join(licences, name), os.path.join(resources, 'licenses'))
     with open(os.path.join(licences, 'MoltenVK-parts.txt'), encoding='utf-8') as f:
         if f'MoltenVK {moltenvk_version()} ' not in f.read():
@@ -139,20 +161,32 @@ def stage(build_out, app, version, kit):
     if kit:
         subprocess.run([sys.executable, os.path.join(TOOLS, 'stage_build_kit.py'), '--dest', resources, '--app', APP,
                         '--platform', 'macos'], check=True)
+        for name in KIT_LICENCES:
+            if not os.path.isfile(os.path.join(resources, 'licenses', name)):
+                fail(f'the build kit has brought no {name}')
 
 
 def check(app):
     """Nothing in the app that must never be in a package or that macOS would refuse."""
-    wrong = []
+    wrong = [f'{name}: only Contents belongs in an app' for name in os.listdir(app) if name != 'Contents']
+    inside = os.path.realpath(app) + os.sep
     for root, dirs, files in os.walk(app):
         for name in dirs + files:
             path = os.path.join(root, name)
             rel = os.path.relpath(path, app).replace(os.sep, '/')
-            if os.path.islink(path) and not os.path.realpath(path).startswith(os.path.realpath(app) + os.sep):
-                wrong.append(f'{rel}: a link that leads out of the app')
-            if name in ('games', 'game', 'game_code', 'generated', 'keys', 'console_test') and \
-                    os.path.dirname(rel) in ('Contents/MacOS', 'Contents/Resources'):
-                wrong.append(f'{rel}: games, their code and keys are the player\'s')
+            low = name.lower()
+            if os.path.islink(path):
+                # (one with a whole path in it leads out on every other computer)
+                if os.path.isabs(os.readlink(path)) or not os.path.realpath(path).startswith(inside):
+                    wrong.append(f'{rel}: a link that leads out of the app')
+                elif not os.path.exists(path):
+                    wrong.append(f'{rel}: a link to nothing')
+            if (name in dirs and low in PLAYERS_FOLDERS) or low in PLAYERS_FILES or low.endswith(PLAYERS_ENDINGS):
+                wrong.append(f'{rel}: games, their code, saves, settings and keys are the player\'s')
+            if low.endswith('.ini') and not rel.startswith(KIT_PROGRAMS):     # (Python has a few of its own)
+                wrong.append(f'{rel}: settings are the player\'s')
+            if low.endswith('.dylib') and not rel.startswith(KIT_PROGRAMS) and rel not in [f'Contents/Frameworks/{lib}' for lib in LIBRARIES]:
+                wrong.append(f'{rel}: a library that is not the program\'s')
             # (the kit's Python brings a few of its own; any other was made by running a script here)
             if name == '__pycache__' and not rel.startswith('Contents/Resources/python/'):
                 wrong.append(f'{rel}: left by a run of Python')
