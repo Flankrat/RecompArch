@@ -1,6 +1,11 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // ps3_run: runs a PlayStation 3 program without a window. For tests and for trying things out.
-//   ps3_run PROGRAM.elf [--folder /dev_hdd0=FOLDER]... [--pads SCRIPT] [--sound FILE] [--pictures FOLDER] [--seed N] [--most-work N] [--real-time] [--interpret] [-- ARGUMENTS]
+//   ps3_run PROGRAM.elf [--folder /dev_hdd0=FOLDER]...
+//   ps3_run --game GAME-FOLDER [PROGRAM] [the same options]
+// --game: a disc's folder (with PS3_GAME/PARAM.SFO; it becomes /dev_bdvd) or a game's folder from the console's disk
+// (with PARAM.SFO; it becomes /dev_hdd0/game/<its name>); the program is then its USRDIR/EBOOT.BIN unless one is named.
+// It must be readable as it is: a locked one is refused.
+// [--pads SCRIPT] [--sound FILE] [--pictures FOLDER] [--seed N] [--most-work N] [--real-time] [--interpret] [-- ARGUMENTS]
 // --pads: lines "milliseconds buttons left-x left-y right-x right-y [exit]" (buttons in hex, as lv2::Pad has them): the first
 // controller from that moment on. --sound: what is played, as raw 32-bit floats, left and right. --pictures: every picture shown, as 0.ppm, 1.ppm and so on.
 // What the program prints goes to stdout; a last line on stderr says how it ended, so that two runs can be compared:
@@ -12,6 +17,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <filesystem>
 #include <fstream>
 #include <iterator>
 
@@ -39,7 +45,7 @@ int main(int argc, char** argv)
 #endif
     using namespace ps3;
     lv2::Options o;
-    std::string program;
+    std::string program, game;
     bool interpret = false, rest = false;
     struct Moment
     {
@@ -110,13 +116,40 @@ int main(int argc, char** argv)
             if (at == std::string::npos) return std::fprintf(stderr, "--folder needs /console/folder=FOLDER\n"), 2;
             o.folders.emplace_back(f.substr(0, at), f.substr(at + 1));
         }
+        else if (a == "--game" && k + 1 < argc) game = argv[++k];
         else if (program.empty() && a[0] != '-') program = a;
         else return std::fprintf(stderr, "usage: ps3_run PROGRAM.elf [--folder /dev_hdd0=FOLDER]... [--pads SCRIPT] [--sound FILE] [--seed N] [--most-work N] [--real-time] [--interpret] [-- ARGUMENTS]\n"), 2;
+    }
+    std::string self = "/app_home/program.self"; // argv[0], as the program sees it
+    if (!game.empty())
+    {
+        namespace fs = std::filesystem;
+        fs::path g = fs::absolute(fs::path(game)).lexically_normal();
+        if (g.filename().empty()) g = g.parent_path(); // "folder/"
+        std::error_code e;
+        if (fs::is_regular_file(g / "PS3_GAME" / "PARAM.SFO", e))
+        {
+            o.game_type = 1;
+            o.folders.emplace_back("/dev_bdvd", g);
+            o.folders.emplace_back("/app_home", g / "PS3_GAME" / "USRDIR");
+            self = "/dev_bdvd/PS3_GAME/USRDIR/EBOOT.BIN";
+            if (program.empty()) program = (g / "PS3_GAME" / "USRDIR" / "EBOOT.BIN").string();
+        }
+        else if (fs::is_regular_file(g / "PARAM.SFO", e))
+        {
+            o.game_type = 2;
+            o.game_folder = g.filename().string();
+            o.folders.emplace_back("/dev_hdd0/game/" + o.game_folder, g);
+            o.folders.emplace_back("/app_home", g / "USRDIR");
+            self = "/dev_hdd0/game/" + o.game_folder + "/USRDIR/EBOOT.BIN";
+            if (program.empty()) program = (g / "USRDIR" / "EBOOT.BIN").string();
+        }
+        else return std::fprintf(stderr, "%s is no game's folder: neither PS3_GAME/PARAM.SFO nor PARAM.SFO is in it\n", game.c_str()), 2;
     }
     std::ifstream f(program, std::ios::binary);
     if (!f) return std::fprintf(stderr, "can't open %s\n", program.c_str()), 2;
     const std::vector<uint8_t> file((std::istreambuf_iterator<char>(f)), {});
-    o.arguments.insert(o.arguments.begin(), "/app_home/program.self");
+    o.arguments.insert(o.arguments.begin(), self);
     o.print = [](int, const char* text, size_t size) { std::fwrite(text, 1, size, stdout); };
     o.log = [](const std::string& text) { std::fprintf(stderr, "%s\n", text.c_str()); };
 #ifdef PS3_TRANSLATED

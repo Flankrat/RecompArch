@@ -28,7 +28,7 @@ GCC = shutil.which("powerpc64-linux-gnu-gcc")
 CXX = cxx_compiler.find_cxx()
 PROGRAMS = ROOT / "tools" / "ps3_test" / "programs"
 SOURCES = [ROOT / "tools/ps3_run/main.cpp", *sorted((ROOT / "runtime/ps3/lv2").glob("*.cpp")), *sorted((ROOT / "runtime/ps3/libs").glob("*.cpp")),
-           *sorted((ROOT / "runtime/ps3/rsx").glob("*.cpp")), ROOT / "runtime/ps3/loader/ps3_file.cpp",
+           *sorted((ROOT / "runtime/ps3/rsx").glob("*.cpp")), ROOT / "runtime/ps3/loader/ps3_file.cpp", ROOT / "runtime/ps3/loader/sfo.cpp",
            ROOT / "runtime/ps3/ppu/ppu_run.cpp", ROOT / "runtime/platform/linux/fiber.cpp"]
 
 
@@ -36,6 +36,29 @@ def build_program(name, to):
     subprocess.run([GCC, "-O2", "-Wall", "-Wextra", "-Werror", "-mcpu=cell", "-ffreestanding", "-fno-tree-loop-distribute-patterns", "-nostdlib", "-static",
                     "-fno-stack-protector", "-fno-pic", "-no-pie", "-T", str(PROGRAMS / "ps3.ld"), "-Wl,--build-id=none", "-o", str(to),
                     str(PROGRAMS / f"{name}.c")], check=True)
+
+
+# A PARAM.SFO made here, independently of runtime/ps3/loader/sfo.cpp: header, entries, keys, values (little-endian)
+DISC_SFO = {"APP_VER": "01.02", "ATTRIBUTE": 0, "CATEGORY": "DG", "PARENTAL_LEVEL": 3, "PS3_SYSTEM_VER": "03.4000", "RESOLUTION": 13,
+            "SOUND_FORMAT": 1, "TITLE": "Made-up Disc", "TITLE_00": "Title in Japanese", "TITLE_01": "Made-up Disc (English)",
+            "TITLE_ID": "TEST00001", "VERSION": "01.00"}
+
+
+def make_sfo(values):
+    keys, data, entries = b"", b"", b""
+    for name in sorted(values):
+        v = values[name]
+        if isinstance(v, int):
+            raw, form, length, room = struct.pack("<I", v), 0x0404, 4, 4
+        else:
+            raw = v.encode() + b"\0"
+            form, length, room = 0x0204, len(raw), (len(raw) + 3) // 4 * 4 + 4
+        entries += struct.pack("<HHIII", len(keys), form, length, room, len(data))
+        keys += name.encode() + b"\0"
+        data += raw.ljust(room, b"\0")
+    key_at = 20 + len(entries)
+    data_at = (key_at + len(keys) + 3) // 4 * 4
+    return (b"\0PSF" + struct.pack("<IIII", 0x101, key_at, data_at, len(values)) + entries + keys).ljust(data_at, b"\0") + data
 
 
 class CoverageTest(unittest.TestCase):
@@ -67,7 +90,7 @@ class SystemTest(unittest.TestCase):
         for s in SOURCES:  # once for all programs
             objects.append(cls.folder / (s.stem + ".o"))
             subprocess.run([*CXX, "-std=c++20", "-O1", "-ffp-contract=off", "-DPS3_TRANSLATED", "-c", "-o", str(objects[-1]), str(s)], check=True)
-        for name in ("threads", "files", "stuck", "devices", "picture", "rest", "order", "wrong", "triangles", "list"):
+        for name in ("threads", "files", "stuck", "devices", "picture", "rest", "order", "wrong", "triangles", "list", "game"):
             elf = cls.folder / f"{name}.elf"
             build_program(name, elf)
             _, files = ppu_translate.translate(ps3_program.read_program(elf.read_bytes()), cls.folder / name)
@@ -285,6 +308,49 @@ class SystemTest(unittest.TestCase):
         done = box.index(bytes(3))
         self.assertTrue(20 < done < 50 and box == [bytes((255, 128, 64))] * done + [bytes(3)] * (80 - done), done)
         self.assertEqual({picture[(y * 320 + 221) * 3:][:3] for y in range(23, 60)}, {bytes((0, 0, 255))})
+
+    def test_a_game_and_its_data(self):
+        # a disc's folder as a game has it: PS3_GAME/PARAM.SFO and a file of its own; game.txt says what must come
+        for how in ((), ("--interpret",)):
+            with tempfile.TemporaryDirectory() as t:
+                disc, disk = pathlib.Path(t) / "disc", pathlib.Path(t) / "disk"
+                (disc / "PS3_GAME" / "USRDIR").mkdir(parents=True)
+                disk.mkdir()
+                (disc / "PS3_GAME" / "PARAM.SFO").write_bytes(make_sfo(DISC_SFO))
+                (disc / "PS3_GAME" / "USRDIR" / "data.txt").write_text("Made-up data on the disc.")
+                r = subprocess.run([str(self.folder / "game.run"), str(self.folder / "game.elf"), "--game", str(disc), "--folder", f"/dev_hdd0={disk}", *how],
+                                   capture_output=True, timeout=120)
+                self.assertEqual(r.stdout.decode(), (PROGRAMS / "game.txt").read_text(), how)
+                self.assertRegex(r.stderr.decode(), r"ended exited code 0 ")
+                self.assertIn("the game reports a problem with its data (type 2, 100 KB more needed, folder TESTDATA1)", r.stderr.decode())
+                self.assertFalse((disk / "game" / "TESTDATA1").exists())
+        # a game on the console's disk: its folder is /dev_hdd0/game/<name>, its size is counted
+        with tempfile.TemporaryDirectory() as t:
+            game, disk = pathlib.Path(t) / "TESTHDD01", pathlib.Path(t) / "disk"
+            (game / "USRDIR").mkdir(parents=True)
+            disk.mkdir()
+            (game / "PARAM.SFO").write_bytes(make_sfo({**DISC_SFO, "CATEGORY": "HG"}))
+            (game / "USRDIR" / "big").write_bytes(bytes(5000))
+            r = subprocess.run([str(self.folder / "game.run"), str(self.folder / "game.elf"), "--game", str(game) + "/", "--folder", f"/dev_hdd0={disk}",
+                                "--", "hdd"], capture_output=True, timeout=120)
+            text = r.stdout.decode()
+            for line in ("boot info 00000000\ntype 2\nfolder [TESTHDD01]", "boot check 00000000\ntype 2", "size KB 6\n", "folder [TESTHDD01]\n",
+                         "title id 00000000\nis [TEST00001]", "size 00000000\nKB 6\n", "content [/dev_hdd0/game/TESTHDD01]\nusrdir [/dev_hdd0/game/TESTHDD01/USRDIR]"):
+                self.assertIn(line, text)
+        # a damaged PARAM.SFO: the boot check refuses, and the log says why; a locked program isn't run
+        with tempfile.TemporaryDirectory() as t:
+            disc = pathlib.Path(t)
+            (disc / "PS3_GAME" / "USRDIR").mkdir(parents=True)
+            good = make_sfo(DISC_SFO)
+            (disc / "PS3_GAME" / "PARAM.SFO").write_bytes(good[:len(good) - 40])
+            r = subprocess.run([str(self.folder / "game.run"), str(self.folder / "game.elf"), "--game", str(disc), "--", "hdd"], capture_output=True, timeout=120)
+            self.assertIn("boot check 8001002A", r.stdout.decode())
+            self.assertIn("PARAM.SFO is damaged", r.stderr.decode())
+            (disc / "PS3_GAME" / "USRDIR" / "EBOOT.BIN").write_bytes(b"SCE\0" + bytes(1020))
+            r = subprocess.run([str(self.folder / "game.run"), "--game", str(disc)], capture_output=True, timeout=60)
+            self.assertRegex(r.stderr.decode(), r"ended not-readable ")
+            r = subprocess.run([str(self.folder / "game.run"), "--game", str(disc / "PS3_GAME" / "USRDIR")], capture_output=True, timeout=60)
+            self.assertEqual(r.returncode, 2)
 
     def test_the_rest(self):
         script = self.folder / "still.txt"
