@@ -282,7 +282,7 @@ def steps_game_file(steps):
     a.address(3, 'block a')
     a.call('FSInitCmdBlock')
     for kind, *what in steps:
-        at = ['/vol/save/' + name for name in what]
+        at = ['/vol/save/' + name for name in what if isinstance(name, str)]
         if kind == 'mkdir':
             file_call(a, 'FSMakeDir', 'a', text(at[0]))
         elif kind == 'open':
