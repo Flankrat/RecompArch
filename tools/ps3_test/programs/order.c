@@ -151,12 +151,12 @@ static int test(int argc, char** argv)
     while (system_time() < later) {}
     lw_unlock(light);
     say_hex("light one gone", (u32)lw_destroy(light));
-    light[0] = 5;
+    light[0] = 5ul << 32; // where the owner's number stood
     stop = 1;
     join(busy);
     join(first);
     say_hex("in vain", told[0]);
-    say_number("nobody wrote there", light[0]);
+    say_number("nobody wrote there", light[0] >> 32);
 
     // a function that is to run once: the second waits for its end
     first = start_thread(starts, 0, 1100);
