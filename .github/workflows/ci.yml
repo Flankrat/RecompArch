@@ -343,6 +343,10 @@ jobs:
             -o -name '*rexkernel*' -o -name '*rexcodegen*' -o -name '*excrypt*' \) -type f \( -name '*.dll' -o -name '*.exe' \
             -o -name '*.so*' -o -name '*.a' -o -name '*.lib' -o -name rexglue \))
 
+      # The original Xbox's software renderer with textures outside the console's memory: none may end the program
+      - name: recomparch_xbox_texture_check
+        run: build/${{ matrix.preset }}/cores/xbox-build/recomparch_xbox_texture_check
+
       - name: recomparch_xbox_check
         run: build/${{ matrix.preset }}/cores/xbox-build/recomparch_xbox_check
 

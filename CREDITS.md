@@ -294,7 +294,7 @@ xboxrecomp's MIT-licensed `templates/new-game` (its licence is in `cores/xbox/LI
 `cores/xbox/toolkit/` holds RecompArch's own reader of an Xbox program's header (MIT), which takes
 the place of xboxrecomp's and keeps its interface, and the kernel's names from nxdk (CC0-1.0).
 The patches in `cores/xbox/patches/` are changes to xboxrecomp's files and carry those files'
-licences: `0001-raster-depth-plane`, `0002-self-suspend-early-resume`, `0003-raster-stencil`,
+licences: `0001-raster-depth-plane`, `0002-self-suspend-early-resume`, `0003-raster-stencil`, `0031-textures-outside-memory`,
 `0006-present-hook`, `0008-kernel-log-path`, `0009-posix-get-thread-id` (the thread ID on
 Linux, batch 11), `0010-mingw-xaudio2-default-library` (the MinGW-w64 build's link),
 `0011-guest-priorities-above-the-host-s-ordinary-threads` (a title's workers get the processor on
