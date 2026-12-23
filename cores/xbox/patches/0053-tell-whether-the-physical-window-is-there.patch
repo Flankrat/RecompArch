@@ -1,0 +1,42 @@
+RecompArch patch to xboxrecomp 0.18.0 (github.com/sp00nznet/xboxrecomp, MIT), applied by
+cores/xbox/CMakeLists.txt. Says whether the contiguous window at 0x80000000 is mapped where it
+belongs. xbox_MemoryLayoutInit maps it at a fixed host address and only prints a warning when that
+fails (another mapping in the way); afterwards nothing outside xbox_memory_layout.c could tell.
+xbox_ContigWindowMapped makes the same test the file's own tiled-aperture check makes, so that
+RecompArch's kernel functions (patch 0050) refuse addresses in a window that isn't there instead of
+writing into whatever host memory lies at that place.
+
+diff --git a/src/kernel/xbox_memory_layout.c b/src/kernel/xbox_memory_layout.c
+index 8fb84ff..efaa0a8 100644
+--- a/src/kernel/xbox_memory_layout.c
++++ b/src/kernel/xbox_memory_layout.c
+@@ -1067,6 +1067,14 @@ static int fence_readable(uint32_t va, uint32_t bytes)
+     return (size_t)va + bytes <= g_memory_size;
+ }
+ 
++/* The same test the tiled-aperture check below makes before it reads the
++ * window: anything but the expected place means the window can't be used. */
++int xbox_ContigWindowMapped(void)
++{
++    return g_contig_memory != NULL
++        && g_contig_memory == (void *)(uintptr_t)(XBOX_CONTIG_BASE + g_memory_offset);
++}
++
+ /*
+  * Two counters inside the device, one of which the GPU owns.
+  *
+diff --git a/src/kernel/xbox_memory_layout.h b/src/kernel/xbox_memory_layout.h
+index ff15de8..ba035d6 100644
+--- a/src/kernel/xbox_memory_layout.h
++++ b/src/kernel/xbox_memory_layout.h
+@@ -201,6 +201,10 @@ uint32_t xbox_ContiguousAllocEx(uint32_t size, uint32_t alignment,
+                                 uint32_t phys_lo, uint32_t phys_hi);
+ /* Record a block the caller placed itself, so it is not handed out again. */
+ void xbox_ContiguousClaim(uint32_t va, uint32_t size);
++/* 1 when the contiguous window is mapped where it belongs (XBOX_CONTIG_BASE +
++ * the memory offset), so that a guest address in it can be read; 0 when its
++ * mapping failed or fell back elsewhere at xbox_MemoryLayoutInit. */
++int xbox_ContigWindowMapped(void);
+ /* Release a block (RECOMP_HEAP_RECLAIM only); 0 if va is not in the window. */
+ int xbox_ContiguousFree(uint32_t va);
+ /* Bytes from va to the end of its block, 0 if va is not allocated. */

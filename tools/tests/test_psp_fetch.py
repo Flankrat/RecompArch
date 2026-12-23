@@ -110,6 +110,9 @@ class Result(unittest.TestCase):
         }
         for text, line in caught.items():
             self.assertIn(line, [n for _, n, _ in self.look('Core/HLE/AtracCtx.cpp', text)], text)
+        # a function named kbps working the rate out from the frame size, also outside the ATRAC files (rev-171h)
+        for text in ('\tint Kbps() const {\n\t\treturn bytesPerFrame * 8 / 3;\n\t}', '\tstatic int streamKbps(int sampleSize) { return sampleSize * 11; }'):
+            self.assertIn(2, [n for _, n, _ in self.look('Core/HLE/sceMpeg.cpp', text)], text)
         allowed = ('\tint Bitrate() const { return recomp_atrac_bitrate(codecType, bytesPerFrame); }     // RecompArch',
                    '\tint Bitrate() const override {\n\t\treturn track_.Bitrate();\n\t}',      # (AtracCtx.h's pass-through)
                    '\ttrack_.bitrate = recomp_atrac_bitrate(codecType, track_.bytesPerFrame);', '\ttrack->bitrate = avgBytesPerSec * 8;',

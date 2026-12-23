@@ -28,6 +28,9 @@ _jclass* Android_NativeClass();
 // program passes on text from discs (a Japanese title is Shift-JIS), file names and servers.
 // Bytes that aren't UTF-8 become U+FFFD; the string is made from UTF-16 (NewString).
 _jstring* Android_NewString(_JNIEnv* env, std::string_view utf8);
+// The other way: a Java String as real UTF-8. JNI's GetStringUTFChars gives "modified UTF-8", where a
+// character outside the first 65536 (an emoji in a file's name) is six bytes no one else understands.
+std::string Android_Utf8(_JNIEnv* env, _jstring* s);
 
 // The app's folder (Context.getFilesDir(), or the folder the player chose): settings, games,
 // saves, the shader cache and the log; set before the game starts (NativeLibrary.setAppDir)

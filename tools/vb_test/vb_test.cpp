@@ -90,6 +90,10 @@ uint64_t Clocks(const vb::Console* c)
     return k.compiled_clocks + k.interpreted_clocks + k.waiting_clocks;
 }
 
+// Pinned counts (Linux clang and Windows, Dec 23 2026; --vb-print shows them): the "sound" program's interpreted instructions
+// over kPictures pictures, and HaltAfterInterrupt's instructions in its second picture.
+constexpr uint64_t kSoundInterpreted = 9257, kHaltPicture = 504;
+
 void RunProgram(const VbProgram& p, const Expected* want, bool print)
 {
     const std::vector<uint8_t> rom = Cartridge(p);
@@ -112,6 +116,14 @@ void RunProgram(const VbProgram& p, const Expected* want, bool print)
         sound = Mix(sound, a.sound, a.Bytes());
     }
     Check(!memcmp(vb::Save(a.c), vb::Save(b.c), 0x10000), p.name, "recompiled: other numbers saved");
+    // "sound" waits in HALT between its interrupts: how many instructions the interpreter ran says how HALT behaved
+    if (!strcmp(p.name, "sound"))
+    {
+        if (print)
+            printf("sound: %llu instructions interpreted\n", (unsigned long long)vb::Counted(a.c).interpreted);
+        else
+            Check(vb::Counted(a.c).interpreted == kSoundInterpreted, p.name, "another number of instructions interpreted (HALT?)");
+    }
     const uint32_t saved = Mix(2166136261u, vb::Save(a.c), 0x10000);
     if (print)
         printf("{\"%s\", 0x%08Xu, 0x%08Xu, 0x%08Xu},\n", p.name, pictures, sound, saved);
@@ -218,6 +230,60 @@ void Refusals()
     vb::Close(c.c);
 }
 
+// HALT as Beetle VB has it: the processor goes on behind HALT until the time to the next event is up, and waits from then on.
+// The cartridge: at the start address HALT, then a branch back to it; interrupts stay off (NP after switching on).
+void HaltRunsOn()
+{
+    std::vector<uint8_t> rom(256, 0xFF);
+    const uint16_t code[2] = {0x1A << 10, (uint16_t)(0x8000 | 5 << 9 | 0x1FE)}; // HALT / BR -2
+    memcpy(&rom[256 - 16], code, sizeof code);
+    vb::Console* c = vb::Open(rom.data(), rom.size(), 48000);
+    Check(c != nullptr, "HALT", "the cartridge wasn't taken");
+    if (!c)
+        return;
+    vb::RunPicture(c, 0);
+    const vb::Counts& k = vb::Counted(c);
+    // until the first event: HALT, BR, HALT, BR ... (stopping at once would leave one HALT); then only waiting
+    Check(k.interpreted >= 50, "HALT", "the instructions behind HALT didn't go on until the next event");
+    Check(k.interpreted < 10000 && k.waiting_clocks > 300000, "HALT", "after the next event it didn't wait");
+    const uint64_t before = k.interpreted;
+    vb::RunPicture(c, 0);
+    Check(vb::Counted(c).interpreted == before, "HALT", "it ran on again in the next picture");
+    vb::Close(c);
+}
+
+// The same after an interrupt: the timer wakes the processor, the handler acknowledges and returns with RETI to the branch
+// back to HALT, and that HALT must again go on until the next event (it has to begin a halt of its own; the last one had
+// ended in waiting). A fixed number of instructions per picture says so.
+//   FFFF0000 LDSR r0, PSW (interrupts on) / MOVHI r2, 0200h / MOVEA r3, 50 / ST.B r3, 18h[r2] / ST.B r0, 1Ch[r2] (timer 50)
+//            MOV r4, 9 / ST.B r4, 20h[r2] (timer on, with its interrupt) / HALT / BR -2
+//   FFFFFE10 (timer interrupt) MOV r5, 13 / ST.B r5, 20h[r2] (acknowledge) / ADD r6, 1 / RETI
+//   FFFFFFF0 (start) JR FFFF0000
+void HaltAfterInterrupt(bool print)
+{
+    std::vector<uint8_t> rom(0x10000, 0xFF);
+    auto put = [&](uint32_t at, std::initializer_list<uint16_t> halves) {
+        for (uint16_t h : halves)
+            memcpy(&rom[at], &h, 2), at += 2;
+    };
+    put(0x0000, {0x7005, 0xBC40, 0x0200, 0xA060, 0x0032, 0xD062, 0x0018, 0xD002, 0x001C, 0x4089, 0xD082, 0x0020, 0x6800, 0x8BFE});
+    put(0xFE10, {0x40AD, 0xD0A2, 0x0020, 0x44C1, 0x6400});
+    put(0xFFF0, {0xABFF, 0x0010});
+    vb::Console* c = vb::Open(rom.data(), rom.size(), 48000);
+    Check(c != nullptr, "HALT after RETI", "the cartridge wasn't taken");
+    if (!c)
+        return;
+    vb::RunPicture(c, 0);
+    const uint64_t first = vb::Counted(c).interpreted;
+    vb::RunPicture(c, 0);
+    const uint64_t second = vb::Counted(c).interpreted - first;
+    if (print)
+        printf("HALT after RETI: %llu instructions in the second picture\n", (unsigned long long)second);
+    else
+        Check(second == kHaltPicture, "HALT after RETI", "another number of instructions in a picture: the HALT behind RETI didn't go on");
+    vb::Close(c);
+}
+
 void Colors()
 {
     std::vector<uint8_t> l(vb::kColumns * vb::kLines), r(l.size());
@@ -254,6 +320,8 @@ int RunVbTests(bool print)
     for (uint32_t rate : {8000u, 192000u}) // the least and the most Open takes
         SoundLeftAlone(vb_programs[1], rate);
     Refusals();
+    HaltRunsOn();
+    HaltAfterInterrupt(print);
     Colors();
     printf("Virtual Boy: %zu programs, %d pictures each, %s\n", i, kPictures, g_bad ? "FAILED" : "OK");
     return g_bad;
