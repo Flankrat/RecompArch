@@ -235,6 +235,57 @@ u16 Accelerator::ReadSample(const s16* coefs)
   return val;
 }
 
+// RecompArch: ADPCM in memory order. Samples come in blocks of 16 nibbles, a header (the
+// predictor and scale) and 14 samples; between two headers, and short of the end address, ReadSample
+// does nothing but decode a nibble and step on, so those are decoded here in one loop with
+// everything in registers. Every other sample (a header follows, the end, other formats, a
+// stopped stream) goes through ReadSample.
+void Accelerator::ReadSamples(const s16* coefs, s16* out, u32 count)
+{
+  while (count != 0)
+  {
+    const u32 address = m_current_address;
+    // (ADPCM of 4-bit samples; the gain bits, 0x30, don't matter to it)
+    if (!m_reads_stopped && (m_sample_format.hex & ~0x30) == 0)
+    {
+      // The addresses after each of these samples stay below the next multiple of 16 (both
+      // special ends in ReadSample are such multiples) and below the end's address + 1
+      u32 run = 15 - (address & 15);
+      const u32 before_end = m_end_address - address;
+      if (before_end < run)
+        run = before_end;
+      if (run > count)
+        run = count;
+      const u8* block = run != 0 ? SampleBlock((address & ~15u) >> 1) : nullptr;
+      if (block)
+      {
+        const int coef_idx = (m_pred_scale >> 4) & 0x7;
+        const s32 coef1 = coefs[coef_idx * 2 + 0];
+        const s32 coef2 = coefs[coef_idx * 2 + 1];
+        const int shift = m_pred_scale & 0xF;
+        s32 yn1 = m_yn1;
+        s32 yn2 = m_yn2;
+        for (u32 at = address & 15, end = at + run; at != end; ++at)
+        {
+          // (the nibble, sign-extended)
+          const s32 nibble = static_cast<s8>((at & 1 ? block[at >> 1] << 4 : block[at >> 1]) & 0xF0) >> 4;
+          const s32 val32 = nibble * (1 << shift) + ((0x400 + coef1 * yn1 + coef2 * yn2) >> 11);
+          yn2 = yn1;
+          yn1 = MathUtil::SaturatingCast<s16>(val32);
+          *out++ = static_cast<s16>(yn1);
+        }
+        m_yn1 = static_cast<s16>(yn1);
+        m_yn2 = static_cast<s16>(yn2);
+        m_current_address = address + run;
+        count -= run;
+        continue;
+      }
+    }
+    *out++ = static_cast<s16>(ReadSample(coefs));
+    --count;
+  }
+}
+
 void Accelerator::DoState(PointerWrap& p)
 {
   p.Do(m_start_address);

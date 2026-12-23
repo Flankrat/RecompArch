@@ -76,8 +76,10 @@ def embedded_dol(data):
         csize, usize = struct.unpack_from('>2I', data, 0)
         if 8 + csize <= len(data) and data[8] == 0x78 and (data[8] << 8 | data[9]) % 31 == 0 and usize < 64 << 20:
             try:
-                u = zlib.decompress(data[8:8 + csize])
-                if len(u) == usize:
+                # (never more than the size it states: a small stream can unpack to gigabytes)
+                z = zlib.decompressobj()
+                u = z.decompress(data[8:8 + csize], usize + 1)
+                if len(u) == usize and z.eof:
                     candidates.append((u, True))
             except zlib.error:
                 pass
@@ -145,6 +147,14 @@ class Dol:
         if s is None:
             return None
         return struct.unpack_from('>I', s.data, addr - s.addr)[0]
+
+    def words_at(self, addr, count):
+        """The `count` big-endian words from addr on, as a tuple, or None when their section doesn't
+        hold them all."""
+        s = self.section_at(addr)
+        if s is None or addr - s.addr + 4 * count > len(s.data):
+            return None
+        return struct.unpack_from(f'>{count}I', s.data, addr - s.addr)
 
     def words(self, sec):
         """Every whole big-endian word of sec's data, from its start, as a tuple."""
