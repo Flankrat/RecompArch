@@ -1,0 +1,287 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// What MesenCE's SNES chips ask of the rest of MesenCE, as little of it as they need, written for RecompArch: the
+// classes have MesenCE's names because its files call them. Everything here is either the console's own wiring
+// (SnesConsole, the two processors' sides, the cartridge, the pads) or a part RecompArch leaves out (debugger, cheats,
+// rewinding, its windows), which answers "nothing to do". cmake/mesen.cmake makes a header of each of MesenCE's
+// names that leads here.
+#pragma once
+#include "pch.h"
+#include "Debugger/AddressInfo.h"
+#include "SNES/SnesCpuTypes.h"
+#include "Shared/ControlDeviceState.h"
+#include "Shared/CpuType.h"
+#include "Shared/EventType.h"
+#include "Shared/MemoryOperationType.h"
+#include "Shared/MemoryType.h"
+#include "Shared/RenderedFrame.h"
+#include "Shared/SettingTypes.h"
+#include "Utilities/ISerializable.h"
+#include "Utilities/Serializer.h"
+extern "C"
+{
+#include "snes/snes_cartridge.h"
+#include "snes/snes_smooth.h"
+}
+#include "spc700/spc700_state.h"
+#include "w65816/w65816_state.h"
+
+#define LogDebug(message)
+#define LogDebugIf(condition, message)
+
+class Dsp;
+class IMemoryHandler;
+class InternalRegisters;
+class MemoryMappings;
+class SnesConsole;
+class SnesDmaController;
+class SnesMemoryManager;
+class SnesPpu;
+
+// ---- left out ----
+enum class BreakSource { SnesInvalidPpuAccess, SnesReadDuringAutoJoy };
+enum class ConsoleNotificationType { PpuFrameDone };
+
+class SnesPpuTools
+{
+public:
+    void SetPpuScanlineState(int, int, int, int, int, int) {}
+    void SetPpuRowBuffers(int, int, int, uint16_t*, uint16_t*) {}
+};
+class Debugger
+{
+public:
+    void* GetPpuTools(CpuType) { return &_tools; }
+
+private:
+    SnesPpuTools _tools;
+};
+class CheatManager
+{
+public:
+    template <CpuType> bool HasCheats() { return false; }
+    template <CpuType> void ApplyCheat(uint32_t, uint8_t&) {}
+};
+class NotificationManager
+{
+public:
+    void SendNotification(ConsoleNotificationType, void* = nullptr) {}
+};
+class RewindManager
+{
+public:
+    bool IsRewinding() { return false; }
+};
+class VideoRenderer
+{
+public:
+    bool IsRecording() { return false; }
+};
+class Sa1 // the second processor some cartridges have: a later stage, such cartridges are refused
+{
+public:
+    uint8_t CpuRegisterRead(uint32_t) { return 0; }
+    void CpuRegisterWrite(uint32_t, uint8_t) {}
+};
+class Msu1
+{
+public:
+    uint8_t Read(uint16_t) { return 0; }
+    void Write(uint16_t, uint8_t) {}
+};
+
+// ---- settings: a console as it left the factory, with empty memory ----
+class EmuSettings
+{
+public:
+    EmuSettings() { _snes.DisableFrameSkipping = true; }
+    SnesConfig& GetSnesConfig() { return _snes; }
+    uint32_t GetEmulationSpeed() { return 100; }
+    uint32_t GetRandomValue(uint32_t) { return 0; }
+    bool GetRandomBool() { return false; }
+
+private:
+    SnesConfig _snes;
+};
+
+enum class RomFormat { Sfc, Gb };
+struct RomInfo
+{
+    RomFormat Format = RomFormat::Sfc;
+};
+
+// The finished picture arrives here.
+class VideoDecoder
+{
+public:
+    void UpdateFrame(RenderedFrame frame, bool, bool)
+    {
+        Width = frame.Width;
+        Height = frame.Height;
+        const uint16_t* p = (const uint16_t*)frame.FrameBuffer;
+        Picture.assign(p, p + Width * Height);
+    }
+    uint32_t Width = 0, Height = 0;
+    vector<uint16_t> Picture; // 5 bits each, red lowest
+};
+
+class Emulator
+{
+public:
+    EmuSettings* GetSettings() { return &_settings; }
+    CheatManager* GetCheatManager() { return &_cheats; }
+    NotificationManager* GetNotificationManager() { return &_notes; }
+    RewindManager* GetRewindManager() { return &_rewind; }
+    VideoDecoder* GetVideoDecoder() { return &_picture; }
+    VideoRenderer* GetVideoRenderer() { return &_renderer; }
+    Debugger* InternalGetDebugger() { return &_debugger; }
+    RomInfo& GetRomInfo() { return _rom; }
+    bool IsDebugging() { return false; }
+    void BreakIfDebugging(CpuType, BreakSource) {}
+    void ProcessEvent(EventType, std::optional<CpuType> = std::nullopt) {}
+    void RegisterMemory(MemoryType, void*, uint32_t) {}
+    template <CpuType> void ProcessPpuCycle() {}
+    template <CpuType> void ProcessMemoryRead(uint32_t, uint8_t&, MemoryOperationType) {}
+    template <CpuType> bool ProcessMemoryWrite(uint32_t, uint8_t&, MemoryOperationType) { return true; }
+    template <CpuType, typename T> void ProcessPpuWrite(uint32_t, T&, MemoryType) {}
+    template <CpuType, typename T> void ProcessPpuRead(uint32_t, T&, MemoryType) {}
+
+private:
+    EmuSettings _settings;
+    CheatManager _cheats;
+    NotificationManager _notes;
+    RewindManager _rewind;
+    VideoDecoder _picture;
+    VideoRenderer _renderer;
+    Debugger _debugger;
+    RomInfo _rom;
+};
+
+// ---- the main processor's side: RecompArch's 65816 on MesenCE's memory ----
+class SnesCpu
+{
+public:
+    explicit SnesCpu(SnesConsole* console) : _console(console) {}
+    void PowerOn();
+    void Exec(); // one instruction, or what an interrupt or WAI takes
+    void ProcessCpuCycle();
+    void Sync();
+    uint64_t GetCycleCount() { return _cycles; }
+    void SetNmiFlag(uint8_t delay) { _nmi_delay = delay; }
+    void SetIrqSource(SnesIrqSource s) { _irq |= (uint8_t)s; }
+    void ClearIrqSource(SnesIrqSource s) { _irq &= ~(uint8_t)s; }
+    SnesMemoryManager* Memory = nullptr;
+    W65816 Cpu = {};
+
+private:
+    SnesConsole* _console;
+    SnesDmaController* _dma = nullptr;
+    uint64_t _cycles = 0; // each one, whatever it takes: the multiplier counts them
+    uint8_t _irq = 0, _nmi_delay = 0;
+};
+
+// ---- the sound side: RecompArch's SPC700, the ports, the timers, and MesenCE's sound chip ----
+class Spc
+{
+public:
+    explicit Spc(SnesConsole* console);
+    ~Spc();
+    void Run(); // up to the main processor's time
+    void SetSpcState(bool) {} // (for overclocking)
+    uint8_t CpuReadRegister(uint16_t addr);
+    void CpuWriteRegister(uint32_t addr, uint8_t value);
+    uint8_t DspReadRam(uint16_t addr) { return Ram[addr]; }
+    void DspWriteRam(uint16_t addr, uint8_t value) { Ram[addr] = value; }
+    void ProcessEndFrame();
+
+    uint8_t Read(uint16_t addr);
+    void Write(uint16_t addr, uint8_t value);
+    void Idle();
+    void Load(uint16_t to, const uint8_t* bytes, uint32_t size, uint16_t entry);
+
+    vector<uint8_t> Ram;
+    vector<int16_t> Sound; // left, right, ...; of the last picture's time
+    bool Started = false, Wanted = false; // Wanted: the game speaks to a sound side that can't start
+    uint64_t PortsReadEarly = 0;          // see Run
+    Spc700 Cpu = {};
+
+private:
+    struct Registers;
+    void Pass(int32_t addr);
+    SnesConsole* _console;
+    unique_ptr<Registers> _regs;
+    unique_ptr<Dsp> _dsp;
+    double _ratio = 0;
+    uint64_t _time = 0, _until = 0; // in halves of a cycle, as MesenCE counts
+};
+
+// ---- the cartridge: snes_cartridge.c says what lies where ----
+class BaseCartridge
+{
+public:
+    ~BaseCartridge();
+    void Init(MemoryMappings& map);
+    Sa1* GetSa1() { return nullptr; }
+    void SyncCoprocessors() {}
+    void RunCoprocessors() {}
+    SnesCartridge Header = {};
+    vector<uint8_t> Program, SaveRam;
+
+private:
+    vector<unique_ptr<IMemoryHandler>> _pages;
+};
+
+// ---- the pads: two ordinary ones ----
+class SnesControlManager
+{
+public:
+    explicit SnesControlManager(SnesConsole* console) : _console(console) {}
+    uint8_t Read(uint16_t addr, bool forAutoRead = false);
+    void Write(uint16_t addr, uint8_t value);
+    void SetAutoReadStrobe(bool strobe);
+    void SetInputReadFlag() {}
+    vector<ControllerData> GetPortStates() { return {}; }
+    uint16_t Buttons[2] = {}; // as the console shifts them out, B first = highest bit
+
+private:
+    void Latch();
+    SnesConsole* _console;
+    uint8_t _written = 0;
+    bool _auto = false;
+    uint16_t _shift[2] = {};
+    uint8_t _past[2] = {}; // bits read since the last latch
+};
+
+class SnesConsole
+{
+public:
+    explicit SnesConsole(BaseCartridge* cart); // takes it over
+    ~SnesConsole();
+    void RunFrame();
+    void ProcessEndOfFrame(); // the picture chip calls it
+    SnesCpu* GetCpu() { return _cpu.get(); }
+    SnesPpu* GetPpu() { return _ppu.get(); }
+    Spc* GetSpc() { return _spc.get(); }
+    BaseCartridge* GetCartridge() { return _cart.get(); }
+    SnesMemoryManager* GetMemoryManager() { return _memory.get(); }
+    InternalRegisters* GetInternalRegisters() { return _regs.get(); }
+    SnesControlManager* GetControlManager() { return _pads.get(); }
+    SnesDmaController* GetDmaController() { return _dma.get(); }
+    Msu1* GetMsu1() { return nullptr; }
+    Emulator* GetEmulator() { return &_rest; }
+    uint64_t GetMasterClock();
+    uint32_t GetMasterClockRate() { return GetRegion() == ConsoleRegion::Pal ? 21281370 : 21477270; }
+    ConsoleRegion GetRegion() { return _cart->Header.pal ? ConsoleRegion::Pal : ConsoleRegion::Ntsc; }
+    void InitializeRam(void* data, uint32_t length) { memset(data, 0, length); }
+
+private:
+    Emulator _rest;
+    unique_ptr<BaseCartridge> _cart;
+    unique_ptr<SnesMemoryManager> _memory;
+    unique_ptr<InternalRegisters> _regs;
+    unique_ptr<SnesPpu> _ppu;
+    unique_ptr<SnesControlManager> _pads;
+    unique_ptr<SnesDmaController> _dma;
+    unique_ptr<Spc> _spc;
+    unique_ptr<SnesCpu> _cpu;
+    bool _running = false;
+};

@@ -781,6 +781,22 @@ if(WIN32 OR LINUX)
                                                      RUNTIME_OUTPUT_DIRECTORY_RELEASE ${RECOMP_OUT_DIR})
     endif()
 
+    # recomparch_snes_machine_test: a whole SNES (runtime/retro_mesen) with programs of our own
+    if(Python3_FOUND)
+        include(cmake/mesen.cmake)
+        add_executable(recomparch_snes_machine_test tools/snes_test/machine_test.cpp)
+        target_link_libraries(recomparch_snes_machine_test PRIVATE retro_mesen)
+        if(MSVC_FRONTEND)
+            target_compile_options(recomparch_snes_machine_test PRIVATE /EHsc /utf-8)
+            target_compile_definitions(recomparch_snes_machine_test PRIVATE _CRT_SECURE_NO_WARNINGS)
+        else()
+            target_link_options(recomparch_snes_machine_test PRIVATE -static-libstdc++ -static-libgcc)
+        endif()
+        set_target_properties(recomparch_snes_machine_test PROPERTIES RUNTIME_OUTPUT_DIRECTORY ${RECOMP_OUT_DIR}
+                                                     RUNTIME_OUTPUT_DIRECTORY_RELWITHDEBINFO ${RECOMP_OUT_DIR}
+                                                     RUNTIME_OUTPUT_DIRECTORY_RELEASE ${RECOMP_OUT_DIR})
+    endif()
+
     # recomparch_smooth4_test: the SNES sound chip's smoothing (runtime/snes/smooth4.c), against its formula
     add_executable(recomparch_smooth4_test tools/snes_test/smooth4_test.c runtime/snes/smooth4.c)
     target_include_directories(recomparch_smooth4_test PRIVATE runtime/snes)
