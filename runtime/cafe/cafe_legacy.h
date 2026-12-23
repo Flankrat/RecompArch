@@ -14,6 +14,7 @@
 #define ppcDefineParamMPTR(name, index) MPTR name = PPC_PARAMETER(index)
 #define ppcDefineParamMEMPTR(name, type, index) MEMPTR<type> name{PPC_PARAMETER(index)}
 #define ppcDefineParamStructPtr(name, type, index) type* name = (type*)memory_getPointerFromVirtualOffsetAllowNull(PPC_PARAMETER(index))
+#define ppcDefineParamU32BEPtr(name, index) ppcDefineParamStructPtr(name, uint32be, index)
 #define osLib_returnFromFunction(cpu, value) ((void)((cpu)->r[3] = (uint32)(value)))
 #define osLib_addFunction(library, name, function) cafe::AddExport(library, name, &cafeOldExport<function>)
 
