@@ -6,6 +6,8 @@
 
 #include <filesystem>
 
+#include <algorithm>
+#include <cstdint>
 #include <cstdio>
 #include <string>
 #include <vector>
@@ -166,14 +168,14 @@ int main()
     torn.push_back('x'); torn.push_back('y');
     CHECK(!Apply(PatchFormat::Ips, torn, src, out, err) && err.find("inside a record") != std::string::npos);
 
-    // BPS with a target size no file can have (2^62 bytes): "no room", not an exception
+    // BPS with a target size no file can have (2^62 bytes): refused as damaged, not an exception
     // (std::length_error ended the game at every start while such a mod was on)
     Bytes huge = B("BPS1");
     Enc(huge, src.size());
     Enc(huge, 1ull << 62);
     Enc(huge, 0);
     Footer(huge, src, B(""));
-    CHECK(!Apply(PatchFormat::Bps, huge, src, out, err) && err == kPatchNoRoom);
+    CHECK(!Apply(PatchFormat::Bps, huge, src, out, err) && err.find("damaged") != std::string::npos);
 
     // An output that cannot shrink (a mapped file whose disk is full, say): Resize to a smaller
     // size returns null. The IPS truncation record and the end of an xdelta decode both shrink
@@ -240,6 +242,62 @@ int main()
         CHECK(!Apply(PatchFormat::Vcdiff, vcd, other, out, err));
     }
     CHECK(!Apply(PatchFormat::Vcdiff, B("not a patch"), src, out, err));
+
+    // damaged patches that ask for more than any file: refused before that much memory or disk is
+    // taken (CountingOutput gives none and says what was asked)
+    struct CountingOutput : PatchOutput
+    {
+        uint64_t most = 0;
+        uint8_t* Resize(uint64_t n) override { most = std::max(most, n); return nullptr; }
+        uint8_t* Data() override { return nullptr; }
+        uint64_t Size() const override { return 0; }
+    };
+    for (const char* magic : { "BPS1", "UPS1" })
+        for (uint64_t size : { (uint64_t)1 << 34, (uint64_t)1 << 62 })
+        {
+            Bytes p = B(magic);
+            Enc(p, src.size());
+            Enc(p, size);
+            Enc(p, 0);
+            Footer(p, src, {});
+            CountingOutput none;
+            const PatchFormat f = magic[0] == 'B' ? PatchFormat::Bps : PatchFormat::Ups;
+            CHECK(!Patch_Apply(f, p, src.data(), src.size(), none, err) && none.most == 0);
+        }
+    // an xdelta patch whose result is bigger than it may be
+    {
+        Bytes vcd, zeros(3 << 20);
+        CHECK(Patch_MakeVcdiff({}, zeros, "none", vcd, err));
+        PatchVectorOutput small(out);
+        CHECK(!Patch_Apply(PatchFormat::Vcdiff, vcd, nullptr, 0, small, err, 2 << 20) && out.empty());
+        CHECK(Patch_Apply(PatchFormat::Vcdiff, vcd, nullptr, 0, small, err, 3 << 20) && out == zeros);
+    }
+    // one that says a compressed part unpacks to 300 GB: refused without asking for that much
+    // (runtime/mods/xdelta3_lib.c; a sanitizer build stops at such a request)
+    {
+        auto number = [](Bytes& b, uint64_t v) {   // 7 bits a byte, the high ones first
+            Bytes digits{ (uint8_t)(v & 0x7F) };
+            while (v >>= 7) digits.push_back((uint8_t)(0x80 | (v & 0x7F)));
+            b.insert(b.end(), digits.rbegin(), digits.rend());
+        };
+        Bytes part, window, vcd = { 0xD6, 0xC3, 0xC4, 0, 1, 2 };   // LZMA for parts
+        number(part, 300ull << 30);
+        part.push_back(0);
+        number(window, 16);             // the window's result
+        window.push_back(1);            // its data part is compressed
+        number(window, part.size());
+        number(window, 0);
+        number(window, 0);
+        window.insert(window.end(), part.begin(), part.end());
+        vcd.push_back(0);
+        number(vcd, window.size());
+        vcd.insert(vcd.end(), window.begin(), window.end());
+        CHECK(!Apply(PatchFormat::Vcdiff, vcd, src, out, err) && err.find("memory") != std::string::npos);
+    }
+    // copy steps past either end, as big as a number can be
+    for (int action : { 2, 3 })
+        for (int64_t rel : { INT64_MAX, -INT64_MAX, (int64_t)1 << 40, (int64_t)-9 })
+            CHECK(!Apply(PatchFormat::Bps, Bps(src, src, { { action, 1, {}, 1 }, { action, 1, {}, rel }, { action, 1, {}, rel } }), src, out, err));
 
     // names
     CHECK(Patch_FormatOf("rel/AAA.REL.BPS") == PatchFormat::Bps && Patch_FormatOf("x.xdelta") == PatchFormat::Vcdiff);

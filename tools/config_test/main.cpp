@@ -1063,8 +1063,12 @@ int main()
         CHECK(!g_config.gameCovers && Config_Global().gameCovers);
         Config_ChangeGlobal([](Config& c) { c.consoleList = false; c.gameCovers = false; });
         CHECK(Config_Layered() && Config_Path() == (game / "config.ini").string() && g_config.vsync && !g_config.consoleList);
-        std::ifstream f(game / "config.ini");
-        std::string text((std::istreambuf_iterator<char>(f)), {});
+        std::string text;
+        {
+            // (closed again at once: Windows doesn't replace a file somebody has open, and it is saved again below)
+            std::ifstream f(game / "config.ini");
+            text.assign(std::istreambuf_iterator<char>(f), {});
+        }
         CHECK(text.find("vsync = true") != std::string::npos && text.find("console_list") == std::string::npos &&
               text.find("game_covers") == std::string::npos);
         CHECK(PathsValue(hub / "config.ini", "data") == "data");

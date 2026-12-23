@@ -51,6 +51,7 @@
 #include "../input/xbox_mapping.h"
 
 #include <imgui.h>
+#include <imgui_internal.h>   // (ImGui::GetFocusID: where the keyboard's cursor is)
 #include <imgui_impl_dx11.h>
 #include <atomic>
 #include <cfloat>
@@ -232,6 +233,8 @@ struct State
     GameListView view = GameListView::List;
     char filter[64] = {};                  // the list's search box
     std::string console;                   // only this console's games are listed (the list beside them); "": all
+    bool toConsoles = false;               // the cursor goes to that list (Left from the games)
+    ImGuiID leftFrom = 0;                  // the game Left was pressed on in the last frame
     int showTab = -1;                      // a tab of the chosen game to open next frame (0 Play, 1 Settings, 2 Mods)
     fs::path data;                  // the chosen one (gameDir itself while nothing is installed)
     DataStatus status = DataStatus::Missing;   // what the quick check found there
@@ -1945,7 +1948,7 @@ void DrawMenuBar(State& st, bool& play, const std::string& isoPath, bool hub)
 #ifndef __ANDROID__
         if (hub)
         {
-            // updates from the project's GitHub releases (updater.h)
+            // updates from the project's releases (updater.h)
             ImGui::Separator();
             UpdateState us = Updater_State();
             bool working = us == UpdateState::Checking || us == UpdateState::Downloading || us == UpdateState::Preparing;
@@ -2040,6 +2043,11 @@ void DrawConsoleList(State& st, const std::map<std::string, int>& consoles)
         ImGui::PushID(label);
         const bool on = st.console == console;
         if (ImGui::Selectable("##console", on)) st.console = console;
+        if (on && st.toConsoles)
+        {
+            ImGui::SetKeyboardFocusHere(-1);
+            st.toConsoles = false;
+        }
         const bool lit = ImGui::IsItemHovered() || ImGui::IsItemFocused();   // (grey on the bright highlight can't be read)
         // (right click: the console's page)
         if (const ConsoleInfo* c = Console_ByName(console); c && ImGui::BeginPopupContextItem())
@@ -2116,15 +2124,22 @@ void DrawLibrary(State& st, bool& play)
     const std::map<std::string, int> consoles = ConsolesWithGames(st);
     const bool side = g_config.consoleList && consoles.size() >= kConsoleListFrom;
     if (!side || !consoles.count(st.console)) st.console.clear();   // (its last game is gone, or the list is hidden)
-    if (side && ImGui::GetContentRegionAvail().x < ImGui::GetFontSize() * 40)
+    const bool beside = side && ImGui::GetContentRegionAvail().x >= ImGui::GetFontSize() * 40;
+    if (side && !beside)
         DrawConsoleChoice(st, consoles);
-    else if (side)
+    else if (beside)
     {
         DrawConsoleList(st, consoles);
         ImGui::SameLine();
     }
     GameListAction act = GameList_Draw(st.list, current, st.view, st.filter, *st.filter ? "" : st.console.c_str(), 0,
                                        ImGui::GetContentRegionAvail().y);
+    // Left from the games goes to the consoles beside them, onto the one chosen. (By itself the cursor
+    // finds only what lies beside the middle part of the games, and a list of 5 to 10 consoles ends
+    // above it.) From a game only when Left has no other game to go to.
+    const bool left = beside && (ImGui::IsKeyPressed(ImGuiKey_LeftArrow) || ImGui::IsKeyPressed(ImGuiKey_GamepadDpadLeft));
+    st.toConsoles = beside && ((left && act.framed) || (st.leftFrom && act.inside && ImGui::GetFocusID() == st.leftFrom));
+    st.leftFrom = left && act.inside ? ImGui::GetFocusID() : 0;
     bool busy = st.verifying || BuildingShown(st);
     // (no switching while a check or build of the chosen game runs)
     int pick = act.selected >= 0 ? act.selected : act.activated >= 0 ? act.activated : act.properties >= 0 ? act.properties : -1;
@@ -2718,7 +2733,7 @@ void DrawUpdate(State& st)
     switch (us)
     {
     case UpdateState::Idle:
-    case UpdateState::Checking: ImGui::TextUnformatted("Looking for a newer release on GitHub..."); break;
+    case UpdateState::Checking: ImGui::TextUnformatted("Looking for a newer release..."); break;
     case UpdateState::UpToDate: ImGui::TextColored(green, "You have the newest version (%s).", g_version); break;
     case UpdateState::Failed:
         ImGui::TextUnformatted(u.version.empty() ? "Couldn't find out whether there is a newer version." : "The update didn't work.");
@@ -2736,7 +2751,7 @@ void DrawUpdate(State& st)
             ImGui::TextWrapped("%s", u.notes.empty() ? "(no notes)" : u.notes.c_str());
         ImGui::EndChild();
         // how it would be installed, and how far that is
-        if (u.filesUrl.empty())
+        if (u.sources.empty())
             ImGui::TextColored(amber, "This release can only be downloaded from its page.");
         else if (us == UpdateState::Available)
             ImGui::TextDisabled("Only the files that changed are downloaded: %.1f MB at most.", u.zipSize / (1024.0 * 1024.0));
@@ -2759,7 +2774,7 @@ void DrawUpdate(State& st)
     if (us == UpdateState::Available)
     {
         const bool busy = HubGame_Running() || Building(st) || st.verifying;
-        ImGui::BeginDisabled(busy || u.filesUrl.empty());
+        ImGui::BeginDisabled(busy || u.sources.empty());
         if (ImGui::Button("Download and install")) Updater_StartInstall();
         ImGui::EndDisabled();
         if (busy && ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled))
@@ -3219,7 +3234,7 @@ void DrawStatusBar(State& st)
                 ImGui::SetTooltip("%s", tip.c_str());
             }
         }
-    // a newer release on GitHub (updater.h)
+    // a newer release (updater.h)
     if (kGameCount > 1)
     {
         UpdateState us = Updater_State();
@@ -3238,6 +3253,13 @@ void DrawStatusBar(State& st)
             ImGui::TextColored(ImVec4(0.45f, 0.8f, 1.0f, 1), "%s %s%s", what, u.version.c_str(), u.sameVersion ? " (updated build)" : "");
             ImGui::SameLine();
             if (ImGui::SmallButton(us == UpdateState::Ready ? "Restart" : "Update...")) st.updateOpen = true;
+        }
+        else if (Updater_NeedsAttention())   // (update information that can't be trusted, or old ones only)
+        {
+            ImGui::SameLine();
+            ImGui::TextColored(ImVec4(0.95f, 0.75f, 0.30f, 1), "  |  Problem with updates:");
+            ImGui::SameLine();
+            if (ImGui::SmallButton("Details...")) st.updateOpen = true;
         }
     }
     // a report just sent (PollReportSend: dismissed by itself)
