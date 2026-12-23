@@ -255,6 +255,9 @@ jobs:
       - name: recomparch_gci_test
         run: out/recomparch_gci_test
 
+      - name: recomparch_gba_save_test
+        run: out/recomparch_gba_save_test
+
       - name: recomparch_nand_test
         run: out/recomparch_nand_test
 
