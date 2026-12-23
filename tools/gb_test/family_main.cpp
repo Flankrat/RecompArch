@@ -21,6 +21,9 @@
 #include <string>
 #include <thread>
 #include <vector>
+#ifdef __linux__
+#include <dlfcn.h>
+#endif
 
 namespace fs = std::filesystem;
 
@@ -407,6 +410,19 @@ void Family()
         if (e.path() != often) beside += Read(e.path())[0] == 9;
     Check(beside == 1 && Read(often)[0] == 11, "without a backup the old save is kept beside the new one, once");
     Check(s_hub.log.find("No backup") != std::string::npos, "and that is said");
+    // ...and the program ended just between moving the old save away and putting the new one in its place
+    fs::remove_all(kept);
+    const auto beside_it = [&](const char* more) { fs::path p = often; return p += more; };
+    fs::rename(often, beside_it(".before_20990101_000000"));
+    Write(beside_it(".new"), { 77 });
+    s_hub.log.clear();
+    play();
+    Check(Read(often)[0] == 13 && s_hub.log.find("was cut off") != std::string::npos, "a write cut off between its two steps: the old save goes on");
+    Check(!fs::exists(beside_it(".before_20990101_000000")) && !fs::exists(beside_it(".new")), "and nothing of it is left");
+    // no save, and no half-done write: a new game, whatever older files lie there
+    fs::rename(often, beside_it(".before_20990101_000001"));
+    play();
+    Check(Read(often)[0] < 13, "a save the player took away stays away");
 
     // a game that never leaves its kept memory alone is saved while it runs all the same
     s_hub.game = root / "Busy";
@@ -420,6 +436,26 @@ void Family()
     Check(Read(s_hub.game / "saves" / "Busy.sav").size() >= 0x2000, "its save is written although it never gets quiet");
     busy.Stop();
     Fast(false);
+
+#ifdef __linux__
+    // a code library cut short: said, and played without it (dlopen would end the program at its first touch of what is missing)
+    Dl_info c_library{};
+    Check(dladdr((void*)&std::strtol, &c_library) && c_library.dli_fname, "a library to cut");
+    std::vector<uint8_t> cut = Read(c_library.dli_fname);
+    const size_t whole = cut.size();
+    for (const size_t left : { whole - 1, whole / 2, (size_t)9000, (size_t)100, (size_t)10 })
+    {
+        cut.resize(left);
+        Write(root / "cut.so", cut);
+        s_hub.log.clear();
+        Session half;
+        Check(half.Open(s_hub.game / "game", Utf8(root / "cut.so")), "a game whose code library is cut short opens");
+        half.Start();
+        WaitPictures(3);
+        half.Stop();
+        Check(s_hub.log.find("can't be loaded") != std::string::npos, "and it is said that the library can't be loaded");
+    }
+#endif
 
     // files that aren't games
     Session bad;

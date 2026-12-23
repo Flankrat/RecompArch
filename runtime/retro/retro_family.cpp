@@ -38,11 +38,31 @@ std::string ToUtf8(const fs::path& p)
     return { u.begin(), u.end() };
 }
 
+#ifndef _WIN32
+// Is all of a library there? dlopen maps a file cut short (a full disk, a copy that was stopped) without a word, and the first
+// touch of the missing part ends the program. Linkers put the list of sections last: if that lies inside, nothing is missing.
+// (Windows' loader compares the sizes itself. What isn't a 64-bit ELF file is left to dlopen.)
+bool IsWhole(const fs::path& file)
+{
+    std::error_code ec;
+    const uintmax_t size = fs::file_size(file, ec);
+    uint8_t h[64] = {};
+    std::ifstream(file, std::ios::binary).read((char*)h, sizeof(h));
+    if (ec || size < sizeof(h)) return false;
+    if (std::memcmp(h, "\177ELF\2\1", 6)) return true;
+    uint64_t sections = 0;
+    for (int i = 7; i >= 0; i--) sections = sections << 8 | h[0x28 + i];
+    const uint64_t bytes = (uint64_t)(h[0x3A] | h[0x3B] << 8) * (uint64_t)(h[0x3C] | h[0x3D] << 8);
+    return sections <= size && bytes <= size - sections;
+}
+#endif
+
 void* LoadCode(const fs::path& file)
 {
 #ifdef _WIN32
     return (void*)LoadLibraryW(file.c_str());
 #else
+    if (!IsWhole(file)) return nullptr;
     return dlopen(file.c_str(), RTLD_NOW | RTLD_LOCAL);
 #endif
 }
@@ -137,8 +157,26 @@ struct RaGame
     }
 
     // ---- saves
+    // WriteFile() with keep moves the old save away and then the new one into its place. A crash between the two leaves no save,
+    // but both files under their other names: the old one comes back (the new one may not be whole on the disk)
+    void FinishCutOffWrite()
+    {
+        std::error_code ec;
+        fs::path fresh = saveFile, old;
+        fresh += ".new";
+        if (saveFile.empty() || fs::exists(saveFile, ec) || !fs::exists(fresh, ec)) return;
+        const std::string stem = ToUtf8(saveFile.filename()) + ".before_";
+        for (const auto& e : fs::directory_iterator(saveFile.parent_path(), ec))
+            if (const std::string name = ToUtf8(e.path().filename()); name.starts_with(stem) && name > ToUtf8(old.filename())) old = e.path();
+        if (old.empty()) return;
+        fs::rename(old, saveFile, ec);
+        if (ec) return Log(RA_LOG_ERROR, "the old save couldn't be put back: " + ToUtf8(old));
+        Log(RA_LOG_WARN, "writing the save was cut off last time: " + ToUtf8(old.filename()) + " is the save again");
+        Notice(RA_NOTICE_WARNING, "The last write of the game's save was cut off. The save from before it is used.");
+    }
     void LoadSave()
     {
+        FinishCutOffWrite();
         const std::vector<uint8_t> have = console->SaveRead();
         savedMark = seenMark = console->SaveMark();
         if (have.empty()) return;
