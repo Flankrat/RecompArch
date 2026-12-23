@@ -19,6 +19,8 @@ struct GuestThread
     void* fiber{};
     uint32_t irqVecRet[8] = {};   // a game's own vector: the address its rfi returns to (0: none)
     uint8_t irqExc[8] = {};       // the exception number of each level
+    uint64_t irqTb[8] = {};       // the time each level was taken at, and this host thread's CPU
+    uint64_t irqCpuNs[8] = {};    // time then (threads.cpp GuestTimeHere)
     bool dead = false;            // its context was reinitialised: never resumed again
     char name[32] = {};
     // CPU time bookkeeping (Threads_RunNs)

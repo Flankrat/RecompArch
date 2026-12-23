@@ -236,6 +236,9 @@ jobs:
       - name: recomparch_kernel_test
         run: out/recomparch_kernel_test
 
+      - name: recomparch_cafe_test
+        run: out/recomparch_cafe_test
+
       - name: recomparch_hw_test
         run: out/recomparch_hw_test
 
@@ -260,6 +263,9 @@ jobs:
       - name: recomparch_m68k_test
         run: out/recomparch_m68k_test
 
+      - name: recomparch_z80_test
+        run: out/recomparch_z80_test
+
       - name: recomparch_family_test
         run: out/recomparch_family_test
 
@@ -273,12 +279,22 @@ jobs:
         if: runner.os == 'Windows'
         run: out/recomparch_cng_test
 
+      - name: recomparch_irq_test
+        run: out/recomparch_irq_test
+
+      - name: recomparch_gx_fifo_test
+        run: out/recomparch_gx_fifo_test
+
       - name: recomparch_stack_test (Windows)
         if: runner.os == 'Windows'
         run: out/recomparch_stack_test
 
       - name: recomparch_renderer_test
         run: out/recomparch_renderer_test
+
+      # the generated shaders in GLSL, compiled with glslang (RECOMP_NATIVE_SHADERS)
+      - name: recomparch_native_shader_test
+        run: out/recomparch_native_shader_test data/shadercache
 
       - name: recomparch_motion_test
         run: out/recomparch_motion_test
