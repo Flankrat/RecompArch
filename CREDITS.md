@@ -137,6 +137,7 @@ under GPL-2.0-or-later is tagged `last-gpl2-or-later`); see
     `RECOMP_PLAYER_KEYS=ON`; owner's order of Dec 23 2026): adapted from PPSSPP at commit 06d5847. Every built-in key table
     (306 of them) was removed by a script and replaced by an empty buffer that the player's key file fills by name; none of
     PPSSPP's key values is in RecompArch. KIRK commands 12, 13, 16 and 17 (not used to decrypt programs) were cut out.
+    Save data (`runtime/install/psp_save_crypt.h`) uses PPSSPP's save cipher the same way: its 6 tables removed too.
     Notices: `data/licenses/psp-decrypt.txt`.
 
     | RecompArch | From PPSSPP 06d5847 | Licence | How |
@@ -146,10 +147,13 @@ under GPL-2.0-or-later is tagged `last-gpl2-or-later`); see
     | `psp_decrypt/ext/libkirk/bn.c`, `ec.c` | `ext/libkirk/` (Segher Boessenkool) | GPL-2.0 or GPL-3.0, used under GPL-3.0 | unchanged |
     | `psp_decrypt/ext/libkirk/kirk_common.h` | `ext/libkirk/kirk_common.h` | as libkirk | unchanged |
     | `psp_decrypt/Core/ELF/PrxDecrypter.cpp` | `Core/ELF/PrxDecrypter.cpp` (no header of its own; PPSSPP: GPL-2.0-or-later) | GPL-2.0-or-later, used under GPL-3.0-or-later | adapted: keys removed, missing-value checks, our own header in place of PPSSPP's `Common/`; `pspDecryptPRX` takes the output buffer's size and gives it to KIRK as the output bound (KIRK's input stays the file's own bytes, as in PPSSPP) and wipes KIRK's state before returning |
+    | `psp_decrypt/Core/HLE/sceChnnlsv.cpp` | `Core/HLE/sceChnnlsv.cpp` (save-data cipher and MAC) | GPL-2.0-or-later (its header), used under GPL-3.0-or-later | adapted: its 6 key tables removed (`psp_save_*` in the key file), missing-value checks, game-facing HLE wrappers and module tables left out, KIRK set up per call with 20 bytes of system randomness in its generator (one setup per call seeded only by the clock in seconds gave two saves in the same second the same IV) and wiped afterwards |
+    | `psp_decrypt/Core/Dialog/SavedataCrypt.cpp` | `Core/Dialog/SavedataParam.cpp`: `EncryptData`, `DecryptData`, `UpdateHash`, `BuildHash` | GPL-2.0-or-later (its header), used under GPL-3.0-or-later | taken out of the class; `UpdateHash` writes PPSSPP's result for the fuse-key hash (16 bytes of 0x01) without running the steps that always fail; for checking a save (`PspSave_CheckSfoHash`) it keeps the file's own 11D0 hash instead |
+    | `psp_decrypt/psp_save_chnnlsv.h` | `Core/HLE/sceChnnlsv.h`: the two context structs and the six `sceSd*` prototypes | GPL-2.0-or-later (its header), used under GPL-3.0-or-later | PPSSPP's includes and HLE registration left out; our own declarations (`psp_save_begin`/`end`, `psp_savedata`) added |
     | `psp_decrypt/*.slots.inc`, `psp_key_slots.h`, `psp_key_switch.h`, `psp_prx_decrypt.h`, `ext/libkirk/SHA1.h`, `psp_sha1.cpp` | ours | GPL-3.0-or-later | names and sizes only; SHA-1 goes to the program's own |
 
     Not used: PPSSPP's `PrxDecrypter.h` (its header says GPL version 2.0 without "or later"), libkirk's `SHA1.c`/`SHA1.h` (no
-    licence statement of their own), `amctrl.c` (encrypted game data and downloads), and every key table.
+    licence statement of their own), `amctrl.c` (encrypted game data and downloads; it states no licence either), and every key table.
 - **[JPCSP](https://github.com/jpcsp/jpcsp)** (GPL-3.0-or-later): PSP downloaded games with the player's own files
   (`runtime/install/psp_npdrm/npdrm.cpp`, `runtime/install/psp_npdrm.h`): the BB MAC and BB cipher of
   `src/jpcsp/crypto/AMCTRL.java`, `PGD.java`'s `DecryptPGD` and `DRM.java`'s licence-file / act.dat steps
@@ -771,6 +775,16 @@ documentation.
   [Noto Sans CJK JP](https://github.com/notofonts/noto-cjk) (SIL Open Font License 1.1): the letters of the font Dreamcast
   programs get, drawn as small bitmaps by tools/dreamcast/font.py (`runtime/dreamcast/dc_font_*.inc`, licences in
   `dc_font_LICENSE.txt`). Nothing of a console's own font is in it.
+- [GNU Unifont](https://unifoundry.com/unifont/) by Roman Czyborra, Paul Hardy and its contributors (glyphs under the SIL Open Font
+  License 1.1, or the GNU GPL 2 or later with the font embedding exception, its `COPYING`; the Japanese glyphs of `izmg16-plane00.hex`
+  come from the public-domain Izumi font, its `font/plane00/README`, and Unifont distributes them under the same dual licence): the letters
+  of the Nintendo 3DS shared font that tools/n3ds/system_font.py makes (cbf_std.bcfnt in the font archives
+  runtime/n3ds/system/system_archives.cpp hands to the system). Unifont 18.0.02 (`unifont-18.0.02.hex.gz` from unifoundry.com, sha256
+  d3ce17bd594725ae99c2b15b964852d3c697f041c24cb977ea263dbef8363b7c) is given to that tool by hand; the build does not fetch it yet, and none
+  of it is in this repository.
+  A package that carries the made archives carries Unifont's `OFL-1.1.txt` and `COPYING` beside them. The font's file format comes from
+  public documentation (3dbrew's RomFS page, libctru's font.h) and from what Azahar's code expects of it (`apt.cpp` LoadSharedFont,
+  `apt/bcfnt/bcfnt.cpp`, `hle/romfs.cpp`, commit 47578f8; no code taken, no font file of Azahar's opened); nothing of a console's own font is in it.
 - Marcus Comstedt's [Dreamcast programming pages](https://mc.pp.se/dc/): facts about the start of a program, the
   system calls and the GD-ROM (runtime/dreamcast/bios); no code is taken from them.
 - [Flycast](https://github.com/flyinghead/flycast) (GPL-2.0-or-later where its files name a version): the
@@ -781,6 +795,12 @@ documentation.
   (`core/hw/maple/maple_devs.cpp`).
 - [MAME](https://www.mamedev.org/) `src/mame/sega/powervr2.cpp` (Olivier Galibert, BSD-3-Clause): what the
   forms of the Dreamcast's scan line interrupt mean; written new.
+- [MAME](https://github.com/mamedev/mame) commit a9ce991f, `src/devices/sound/aica.cpp` (ElSemi, Deunan Knute, R. Belmont,
+  BSD-3-Clause), `src/mame/sega/dc.cpp` (Samuele Zannoli, R. Belmont, ElSemi, David Haywood, Angelo Salese, Olivier Galibert,
+  MetalliC) and `dccons.cpp` (Angelo Salese, R. Belmont), both LGPL-2.1-or-later: facts about the
+  Dreamcast's sound chip used in `runtime/dreamcast/dc_aica.*` and `dc_machine.*` (where its timer, interrupt and reset
+  registers are and what their bits do, the sound processor's memory map, its clock of 2.8224 MHz and that it is an
+  ARM7DI without Thumb or long multiply); written new, no code taken.
 - [Kronos](https://github.com/FCare/Kronos) (GPL-2.0-or-later) and
   [Ymir](https://github.com/StrikerX3/Ymir) (GPL-3.0): facts about a Saturn disc's header and how
   its first program is found (`tools/saturn_ip.py`, `runtime/saturn/disc_start.cpp`); no code.

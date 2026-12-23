@@ -410,7 +410,9 @@ if(WIN32 OR LINUX)
         set(_psp_dec runtime/install/psp_decrypt)
         add_library(recomp_psp_decrypt STATIC ${_psp_dec}/ext/libkirk/kirk_engine.c ${_psp_dec}/ext/libkirk/AES.c
                     ${_psp_dec}/ext/libkirk/bn.c ${_psp_dec}/ext/libkirk/ec.c ${_psp_dec}/ext/libkirk/psp_sha1.cpp
-                    ${_psp_dec}/Core/ELF/PrxDecrypter.cpp)
+                    ${_psp_dec}/Core/ELF/PrxDecrypter.cpp
+                    # save data (runtime/install/psp_save_crypt.h): PPSSPP's sceChnnlsv.cpp and SavedataParam's crypto
+                    ${_psp_dec}/Core/HLE/sceChnnlsv.cpp ${_psp_dec}/Core/Dialog/SavedataCrypt.cpp)
         target_include_directories(recomp_psp_decrypt PRIVATE ${_psp_dec})
         if(MSVC_FRONTEND)
             target_compile_options(recomp_psp_decrypt PRIVATE $<$<COMPILE_LANGUAGE:CXX>:/EHsc> $<$<COMPILE_LANGUAGE:CXX>:/std:c++latest>
@@ -421,7 +423,8 @@ if(WIN32 OR LINUX)
         endif()
     endif()
     # (psp_npdrm: PSP downloaded games, JPCSP's steps with the keys removed; see runtime/install/psp_npdrm.h)
-    add_executable(recomparch_psp_key_test tools/psp_key_test/main.cpp runtime/install/psp_plain.cpp
+    add_executable(recomparch_psp_key_test tools/psp_key_test/main.cpp tools/psp_key_test/save_test.cpp
+                   runtime/install/psp_plain.cpp runtime/install/psp_save_crypt.cpp
                    tools/psp_key_test/npdrm_test.cpp runtime/install/psp_npdrm/npdrm.cpp
                    runtime/install/player_key_named.cpp runtime/install/player_key.cpp ${_key_test_sha1})
     target_include_directories(recomparch_psp_key_test PRIVATE runtime/install runtime)
@@ -438,6 +441,25 @@ if(WIN32 OR LINUX)
     set_target_properties(recomparch_psp_key_test PROPERTIES RUNTIME_OUTPUT_DIRECTORY ${RECOMP_OUT_DIR}
                                                              RUNTIME_OUTPUT_DIRECTORY_RELWITHDEBINFO ${RECOMP_OUT_DIR}
                                                              RUNTIME_OUTPUT_DIRECTORY_RELEASE ${RECOMP_OUT_DIR})
+    # recomparch_psp_save_check KEYFILE SAVEFOLDER [GAMEKEY]: checks a real PSP save against the save code with the
+    # player's own key file (tools/psp_save_check/main.cpp; prints results only). Built, not run, by CI: it needs real files.
+    if(RECOMP_PLAYER_KEYS)
+        add_executable(recomparch_psp_save_check tools/psp_save_check/main.cpp runtime/install/psp_save_crypt.cpp
+                       runtime/install/psp_plain.cpp runtime/install/player_key_named.cpp runtime/install/player_key.cpp
+                       ${_key_test_sha1})
+        target_include_directories(recomparch_psp_save_check PRIVATE runtime/install runtime)
+        target_link_libraries(recomparch_psp_save_check PRIVATE recomp_psp_decrypt)
+        if(WIN32)
+            target_link_libraries(recomparch_psp_save_check PRIVATE bcrypt)
+            target_compile_definitions(recomparch_psp_save_check PRIVATE NOMINMAX WIN32_LEAN_AND_MEAN _CRT_SECURE_NO_WARNINGS)
+        endif()
+        if(MSVC_FRONTEND)
+            target_compile_options(recomparch_psp_save_check PRIVATE /EHsc /std:c++latest /utf-8)
+        endif()
+        set_target_properties(recomparch_psp_save_check PROPERTIES RUNTIME_OUTPUT_DIRECTORY ${RECOMP_OUT_DIR}
+                                                                  RUNTIME_OUTPUT_DIRECTORY_RELWITHDEBINFO ${RECOMP_OUT_DIR}
+                                                                  RUNTIME_OUTPUT_DIRECTORY_RELEASE ${RECOMP_OUT_DIR})
+    endif()
     if(WIN32)
         target_compile_definitions(recomp_installer PUBLIC NOMINMAX WIN32_LEAN_AND_MEAN _CRT_SECURE_NO_WARNINGS)
         target_sources(recomp_installer PRIVATE runtime/platform/win32/sha1.cpp)
@@ -2185,6 +2207,21 @@ target_include_directories(RecompArch PRIVATE ${CMAKE_BINARY_DIR}/gx)
 # Dolphin (its USE_MGBA is on for Android too)
 include(cmake/mgba.cmake)
 target_link_libraries(RecompArch PRIVATE mgba)
+if(NOT ANDROID)
+    # recomparch_gba_save_test: a GBA cartridge's save file, also on a disk that takes nothing more (tools/gba_save_test)
+    add_executable(recomparch_gba_save_test tools/gba_save_test/main.cpp runtime/hw/gba_save.cpp)
+    target_include_directories(recomparch_gba_save_test PRIVATE runtime)
+    target_compile_definitions(recomparch_gba_save_test PRIVATE RECOMP_HAS_MGBA)
+    target_link_libraries(recomparch_gba_save_test PRIVATE mgba)
+    if(MSVC_FRONTEND)
+        target_compile_options(recomparch_gba_save_test PRIVATE /EHsc /utf-8 /std:c++latest)
+    else()
+        target_link_options(recomparch_gba_save_test PRIVATE -static-libstdc++ -static-libgcc)
+    endif()
+    set_target_properties(recomparch_gba_save_test PROPERTIES RUNTIME_OUTPUT_DIRECTORY ${RECOMP_OUT_DIR}
+                                                     RUNTIME_OUTPUT_DIRECTORY_RELWITHDEBINFO ${RECOMP_OUT_DIR}
+                                                     RUNTIME_OUTPUT_DIRECTORY_RELEASE ${RECOMP_OUT_DIR})
+endif()
 # the Game Boy (runtime/gameboy, cmake/sameboy.cmake), the Genesis (runtime/retro_sega,
 # cmake/blastem.cmake) and the PlayStation (runtime/ps1, cmake/beetle-psx.cmake); not in the Android app yet
 if(NOT ANDROID)
