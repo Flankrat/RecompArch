@@ -583,6 +583,12 @@ void TestNcch()
     bad = enc;
     bad[0x200 + 0x10] ^= 1;        // the extended header
     CHECK(Run(bad, k, {}, nullptr, &names) == N3dsDecrypt::WrongValues && names.size() == 2);
+    bad = enc;
+    {
+        const size_t romfs = (size_t)(bad[0x1B0] | bad[0x1B1] << 8) * 0x200;
+        bad[romfs + 0x40] ^= 1;    // inside the RomFS's hashed start
+    }
+    CHECK(Run(bad, k, {}, nullptr, &names) == N3dsDecrypt::WrongValues && names.size() == 3);
     // a part that reaches past the NCCH's own size (but not past the file): refused, though its hashed start fits
     bad = enc;
     bad[0x1B4]++;                  // the RomFS one unit longer
@@ -606,6 +612,25 @@ void TestNcch()
     CHECK(Run(cia, less, {}, nullptr, &names) == N3dsDecrypt::WrongValues);
     CHECK(names == (std::vector<std::string>{ "generator", "slot0x3DKeyX", "common2" }));
     CHECK(Run(MakeCia(enc, k, 2, true, false), k, {}) == N3dsDecrypt::Ok);   // content 1 not in it: fine
+    // a package's own fields at their edges (where its ticket and TMD lie: from its head, as the module finds them)
+    const auto al = [](size_t x) { return (x + 63) & ~(size_t)63; };
+    const auto get32 = [](const Bytes& b, size_t at) { return (uint32_t)(b[at] | b[at + 1] << 8 | b[at + 2] << 16 | (uint32_t)b[at + 3] << 24); };
+    const size_t sig = 4 + 0x100 + 0x3C, tik = al(0x2020) + al(get32(cia, 8)), tmd = tik + al(get32(cia, 0xC));
+    bad = cia;
+    bad[tik + sig + 0xB1] = 6;     // a common key index there is no key Y for
+    CHECK(Run(bad, k, {}) == N3dsDecrypt::Damaged);
+    bad = cia;
+    PutBE16(bad, tmd + sig + 0x9E, 3);   // three contents, records for two
+    CHECK(Run(bad, k, {}) == N3dsDecrypt::Damaged);
+    PutBE16(bad, tmd + sig + 0x9E, 0xFFFF);
+    CHECK(Run(bad, k, {}) == N3dsDecrypt::Damaged);
+    bad = MakeCia(enc, k, 0, false, false);   // content 0 says it is longer than the contents (the file goes on)
+    {
+        const size_t rec = tmd + sig + 0xC4 + 0x900;
+        PutBE64(bad, rec + 8, enc.size() + 0x200);
+        bad.resize(bad.size() + 0x400, 0);
+        CHECK(Run(bad, k, {}) == N3dsDecrypt::Damaged);
+    }
 }
 
 // Every header field, cut, flipped and set to edges: never outside the file (the address and UB checkers watch), never
