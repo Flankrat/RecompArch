@@ -3,8 +3,11 @@
 // says how it ended, a sum over the pictures, and a sum over every decision which thread ran when. If it made sound, a line with
 // a sum over that comes before it.
 //
-//   vita_run [--input FILE] [--picture OUT.ppm] MEMORY-FOLDER [GAME-FOLDER [DATA-FOLDER]]
-// exit code: 0 if the program ended by itself, 3 at an address where it has no memory. --picture: the last picture, to look at
+//   vita_run [--draws yes] [--card yes] [--input FILE] [--picture OUT.ppm] MEMORY-FOLDER [GAME-FOLDER [DATA-FOLDER]]
+// exit code: 0 if the program ended by itself, 3 at an address where it has no memory. --picture: the last picture, to look at (a name
+// ending in .bin: its words as they are). --draws: a line for every scene and
+// draw of the graphics library, when the graphics processor gets to it. --card: scenes are drawn with the PC's graphics card (only when built with VITA_CARD);
+// what it leaves out is said once, and exit code 4 means that there is no card to draw with
 //
 // Each picture is added when it is taken away or replaced, and the last one at the end. FILE plays the player, a line each:
 //   pad N BUTTONS [LX LY RX RY]          from beat N of the screen on (59.94 a second). BUTTONS in hex, SCE_CTRL_ bits
@@ -30,7 +33,11 @@
 #endif
 
 #include "vita/kernel/vita_kernel.h"
+#include "vita/kernel/vita_gxm.h"
 #include "vita/kernel/vita_system.h"
+#ifdef VITA_CARD
+#include "vita/gpu/vita_card.h"
+#endif
 
 extern const VitaGame vita_game;
 extern const ArmModule vita_program;
@@ -125,6 +132,22 @@ void WatchFaults()
     for (const int n : {SIGSEGV, SIGBUS}) sigaction(n, &a, nullptr);
 }
 #endif
+void Tell(const vita::VitaGraphics& g, const vita::VitaGraphics::Scene& s)
+{
+    std::printf("[scene to %ux%u, color %x %x every %u, depth %x, %zu draws]\n", s.xMost + 1, s.yMost + 1, s.colorSurface[0], s.colorSurface[1], s.colorSurface[4], s.depthSurface[0], s.draws.size());
+    for (const auto& d : s.draws)
+    {
+        const auto *v = g.FindProgram(d.state.program[0]), *f = g.FindProgram(d.state.program[1]);
+        std::printf("[draw %x: %u times %u from %u, %s, %zu attributes, %zu streams, stream %x, blend %x", d.shape, d.count, d.instances, d.firstVertex, d.indexFormat ? "wide" : "short", v ? v->attributes.size() / 2 : 0, v ? v->streams.size() : 0,
+                    d.state.streams[0], f && f->blends ? f->blend : 0);
+        std::printf(", depth %x %x, cull %x, texture %x, view", d.state.depthFunc[0], d.state.depthWrite[0], d.state.cull, d.state.textures[1][0][2]);
+        for (const float x : d.state.viewport) std::printf(" %g", x);
+        std::printf(", clip %u %u %u %u, uniforms", d.state.clip[1], d.state.clip[2], d.state.clip[3], d.state.clip[4]);
+        for (const auto& u : d.uniforms)
+            for (const uint32_t w : u) std::printf(" %x", w);
+        std::printf("]\n");
+    }
+}
 void Add(uint32_t& sum, uint32_t word) { sum = (sum ^ word) * 0x01000193u; }
 }   // namespace
 
@@ -132,9 +155,12 @@ int main(int argc, char** argv)
 {
     Player player;
     const char* pictureFile = nullptr;
+    bool draws = false, card = false;
     while (argc > 2 && argv[1][0] == '-')
     {
         if (!std::strcmp(argv[1], "--picture")) pictureFile = argv[2];
+        else if (!std::strcmp(argv[1], "--draws")) draws = true;
+        else if (!std::strcmp(argv[1], "--card")) card = true;
         else if (std::strcmp(argv[1], "--input") || !player.Read(argv[2])) return std::fprintf(stderr, "can't read %s %s\n", argv[1], argv[2]), 2;
         argc -= 2;
         argv += 2;
@@ -147,6 +173,7 @@ int main(int argc, char** argv)
     uint32_t pictures = 0x811C9DC5u, sounds = pictures, blocks = 0;
     System::Picture last;
     std::string shown;          // the same as red, green and blue, for --picture
+    const bool words = pictureFile && std::string(pictureFile).ends_with(".bin");
     const auto look = [&](const System::Picture& p)
     {
         if (!p.base) return;
@@ -157,7 +184,7 @@ int main(int argc, char** argv)
             {
                 const uint32_t point = kernel.memory.Read<uint32_t>(p.base + 4 * (y * p.pitch + x));
                 Add(pictures, point);
-                if (pictureFile) shown += {(char)point, (char)(point >> 8), (char)(point >> 16)};
+                if (pictureFile) shown.append({(char)point, (char)(point >> 8), (char)(point >> 16), (char)(point >> 24)}, 0, words ? 4 : 3);
             }
     };
     sys.say = [](const std::string& text) { std::fwrite(text.data(), 1, text.size(), stdout); };
@@ -185,6 +212,26 @@ int main(int argc, char** argv)
             Add(sounds, two);
         }
     };
+#ifdef VITA_CARD
+    vita::VitaCard drawer;
+    if (std::string what; card)
+    {
+        drawer.missing = [](const std::string& text) { std::printf("[card: %s]\n", text.c_str()); };
+        const bool there = drawer.Start(what);
+        std::fprintf(stderr, "card: %s\n", what.c_str());
+        if (!there) return 4;
+    }
+#else
+    if (card) return std::fprintf(stderr, "built without the graphics card\n"), 4;
+#endif
+    if (draws || card)
+        sys.graphics->draw = [&](const vita::VitaGraphics::Scene& s)
+        {
+            if (draws) Tell(*sys.graphics, s);
+#ifdef VITA_CARD
+            if (card) drawer.Draw(kernel.memory, *sys.graphics, s);
+#endif
+        };
     if (player.date) sys.clock = [&] { return player.date * 1000000; };
     sys.zone = player.zone;
     if (argc > 2) sys.gameFolder = argv[2];
@@ -193,7 +240,7 @@ int main(int argc, char** argv)
     look(sys.picture);
     if (FILE* f = pictureFile ? std::fopen(pictureFile, "wb") : nullptr)
     {
-        std::fprintf(f, "P6 %u %u 255\n", last.width, last.height);
+        if (!words) std::fprintf(f, "P6 %u %u 255\n", last.width, last.height);
         std::fwrite(shown.data(), 1, shown.size(), f);
         std::fclose(f);
     }

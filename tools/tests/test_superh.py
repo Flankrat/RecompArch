@@ -5,7 +5,8 @@
 - finding code: calls through literal pools, loops, the switch shapes compilers write
 - tools/superh_test/main.cpp: what the instructions compute (needs a C++ compiler)
 - recompiled against interpreted: random programs run both ways from the same start must end with
-  the same registers, memory and cycles (needs a C++ compiler)
+  the same registers, memory and cycles (needs a C++ compiler). With cost='exact' they are compared at the
+  end of every short slice of time, wherever that falls
 
 All programs here are made up; no game code.
 
@@ -226,6 +227,7 @@ LOCKSTEP = r'''
 struct ShCpu;
 static uint8_t* mem_of(ShCpu* cpu);
 static void note(ShCpu* cpu, uint32_t a);
+#define SH_PLAIN(cpu, a) (((a) & 0xC000) != 0xC000)      // (the last quarter looks at the clock and turns it, see note)
 static uint32_t rd(ShCpu* cpu, uint32_t a, int n, bool data = true)
 {
     uint32_t v = 0;
@@ -267,12 +269,20 @@ static uint32_t seen[2];
 static void note(ShCpu* cpu, uint32_t a)
 {
     uint32_t& h = seen[cpu->user == m2];
-    if (ACCESS) h = (h ^ a ^ uint32_t(cpu->cycles) * 0x9E3779B1u) * 0x01000193;
+    if (EXACT)
+    {
+        if (SH_PLAIN(cpu, a)) return;
+        h = (h ^ cpu->pc) * 0x01000193;
+        if (a % 8 == 3) cpu->cycles = 0;                    // an interrupt is allowed now
+        else if (a % 8 == 5 && cpu->cycles > 9) cpu->cycles = 9;        // something is due soon
+        else if (a % 8 == 6) cpu->cycles += 7;              // or later than before
+    }
+    if (ACCESS || EXACT) h = (h ^ a ^ uint32_t(cpu->cycles) * 0x9E3779B1u) * 0x01000193;
 }
 int main()
 {
     int bad = 0, finished = 0;
-    long steps = 0, left = 0;
+    long steps = 0, left = 0, slices = 0, single = 0;
     for (unsigned p = 0; p < COUNT; p++)
         for (int round = 0; round < 8; round++)
         {
@@ -293,6 +303,36 @@ int main()
             ShCpu b = a;
             a.user = m1, b.user = m2;
             // interpreted, until it returns (pc 9000) or its time is up
+            if (EXACT)
+            {
+                // both for the same short time, again and again: they must stop at the same instruction every time
+                int differs = 0;
+                a.cycles = b.cycles = 0;
+                for (int slice = 0; slice < 3000 && a.pc != 0x9000 && !differs; slice++)
+                {
+                    const int more = 1 + int(rnd() % (slice % 2 ? 8 : 60));
+                    a.cycles += more, b.cycles += more;
+                    sh4_host_fpu_set(a.fpscr);
+                    while (a.cycles > 0 && a.pc != 0x9000) steps += STEP(&a);
+                    sh4_host_fpu_keep(&a);
+                    sh4_host_fpu_set(b.fpscr);
+                    while (b.cycles > 0 && b.pc != 0x9000)
+                    {
+                        const uint32_t pc = b.pc;
+                        const int32_t cycles = b.cycles;
+                        code[p].run(&b), left++;
+                        if (b.pc == pc && b.cycles == cycles) STEP(&b), single++;
+                    }
+                    sh4_host_fpu_keep(&b);
+                    slices++;
+                    b.user = a.user;
+                    differs = memcmp(&a, &b, sizeof a) || memcmp(m1, m2, sizeof m1) || seen[0] != seen[1];
+                    if (differs && bad++ < 5) printf("program %u round %d, slice %d: pc %x/%x, cycles %d/%d, seen %x/%x\n", p, round, slice, a.pc, b.pc, a.cycles, b.cycles, seen[0], seen[1]);
+                    b.user = m2;
+                }
+                finished += a.pc == 0x9000;
+                continue;
+            }
             sh4_host_fpu_set(a.fpscr);
             while (a.pc != 0x9000 && a.cycles >= -2000 && !a.fault) steps += STEP(&a);
             sh4_host_fpu_keep(&a);
@@ -314,8 +354,10 @@ int main()
                 }
             }
         }
-    printf("%d of %d runs finished, %ld instructions, %ld entries, %d different\n", finished, COUNT * 8, steps, left, bad);
-    return bad || finished < COUNT * 4;
+    printf("%d of %d runs finished, %ld instructions, %ld entries, %d different", finished, COUNT * 8, steps, left, bad);
+    if (EXACT) printf("; %ld slices, %ld instructions left to the interpreter", slices, single);
+    printf("\n");
+    return bad || finished < COUNT * 4 || (EXACT && single > steps * 3 / 4);
 }
 '''
 
@@ -340,6 +382,7 @@ CASES = [
     ('sh2', 'a slot after a jump counts from the target', [0x412B, 0x9201, 9, 9, 0x5678, 9, 9, 9, 0x000B, 9, 0x1234], 'c.r[1] = 0x1010;', 'c.pc == 0x1010 && c.r[2] == 0x1234', 1),
     ('sh2 sh4', 'the time before a word that is no instruction', [0x7101, 0x7101, 0x7101, 0xFFFF], 'c.r[1] = 0;', 'c.fault && c.pc == 0x1006 && c.r[1] == 3', 4),
     ('sh4', 'FPU off in a slot: again from the branch', [0x000B, 0xF120], 'c.sr = SR | SH_SR_FD;', 'c.fault && c.pc == 0x1000 && fpu_off == 0x1002', 1),
+    ('sh4', 'FPU off: what stands behind it has not taken any time', [0x7101, 0xF120, 0x7101, 0x7101, 0x000B, 0x0009], 'c.sr = SR | SH_SR_FD; c.r[1] = 5;', 'c.fault && c.pc == 0x1002 && c.r[1] == 6', 2),
     ('sh4', 'denormal operands count as zero with DN', [0xF122, 0x000B, 0x0009], 'c.fpscr = SH_FPSCR_DN; c.fr[1] = 0x00400000; c.fr[2] = 0x7E000000;', 'c.fr[1] == 0', 2),
     ('sh4', 'a division by zero stays in FPSCR, though nobody uses the result', [0xF28D, 0xF19D, 0xF123, 0xF18D, 0x016A, 0x000B, 0x0009], '', 'c.r[1] == 0x20 && c.fr[1] == 0', 6),
     ('sh4', 'the flags survive fschg and go with lds', [0xF28D, 0xF19D, 0xF123, 0xF3FD, 0x026A, 0x406A, 0x016A, 0x000B, 0x0009], '', 'c.r[2] == (0x20 | SH_FPSCR_SZ) && c.r[1] == 0', 8),
@@ -370,7 +413,7 @@ int main()
             const bool ok = cases[k].holds(c);
             sh4_host_fpu_set(0);
             if (!way) spent[k] = c.cycles;
-            const bool same = !cases[k].steps || fpu_off || spent[k] == c.cycles;    // (an exception: the block's time is charged whole)
+            const bool same = !cases[k].steps || (fpu_off && !EXACT) || spent[k] == c.cycles;    // (an exception: the block's time is charged whole)
             if (!ok || !same) bad++, printf("%s, %s: pc %x fault %d cycles %d%s\n", cases[k].name, way ? "recompiled" : "interpreted", c.pc, c.fault, c.cycles, same ? "" : " (not the interpreter's)");
         }
     return bad != 0;
@@ -425,10 +468,10 @@ class Running(unittest.TestCase):
 
     def test_known_ends(self):
         for arch in isa.ARCHS:
-            for cost in ('block', 'access'):
+            for cost in ('block', 'access') + (('exact',) if arch == isa.SH4 else ()):
                 rows, code, table, image = [], [], [], []
                 for versions, name, words, start, holds, steps in CASES:
-                    if arch not in versions.split():
+                    if arch not in versions.split() or cost == 'exact' and not steps:      # (that one stops elsewhere: test_recompiled_...)
                         continue
                     k, img = len(rows), Image(arch, 0x1000, words)
                     f = flow.find(img, [0x1000])[0x1000]
@@ -439,7 +482,7 @@ class Running(unittest.TestCase):
                 head = LOCKSTEP.split('#include "code.inc"')[0].replace('#include "runtime/superh/sh_state.h"', '''static uint32_t fpu_off;
 #define SH_FPU_OFF(cpu, at, in_slot) ((void)(fpu_off = (at), (cpu)->fault = 1))
 #include "runtime/superh/sh_state.h"''', 1)
-                source = (f'#define BIG {int(arch == isa.SH2)}\n#define STEP {arch}_step\n#define SR {"0u" if arch == isa.SH2 else "0x40000000u"}\n'
+                source = (f'#define BIG {int(arch == isa.SH2)}\n#define STEP {arch}_step\n#define EXACT {int(cost == "exact")}\n#define SR {"0u" if arch == isa.SH2 else "0x40000000u"}\n'
                           f'#define INTERP "runtime/superh/{arch}_interp.inc"\n{head}static uint8_t m1[0x10000];\nstatic int spent[99];\n'
                           'static void note(ShCpu*, uint32_t) {}\n' + '\n'.join(code + image) + cgen.emit_table(table, 'code')
                           + 'static const struct { const char* name; const uint8_t* image; size_t size; void (*start)(ShCpu&); bool (*holds)(const ShCpu&); int steps; } cases[] = {\n'
@@ -453,7 +496,7 @@ class Running(unittest.TestCase):
     def test_recompiled_matches_interpreter(self):
         count = int(os.environ.get('SUPERH_PROGRAMS', '60'))
         for arch in isa.ARCHS:
-            for cost in ('block', 'access'):
+            for cost in ('block', 'access') + (('exact',) if arch == isa.SH4 else ()):
                 rng = random.Random(f'{arch} {cost} {os.environ.get("SUPERH_SEED", "1")}')
                 code, table, image = [], [], []
                 for p in range(count):
@@ -470,7 +513,7 @@ class Running(unittest.TestCase):
                         f.write(','.join(str(b) for b in b''.join(image)))
                     main = os.path.join(d, 'main.cpp')
                     with open(main, 'w') as f:
-                        f.write(f'#define COUNT {count}\n#define BIG {int(arch == isa.SH2)}\n#define ACCESS {int(cost == "access")}\n#define STEP {arch}_step\n'
+                        f.write(f'#define COUNT {count}\n#define BIG {int(arch == isa.SH2)}\n#define ACCESS {int(cost == "access")}\n#define EXACT {int(cost == "exact")}\n#define STEP {arch}_step\n'
                                 f'#define INTERP "runtime/superh/{arch}_interp.inc"\n' + LOCKSTEP)
                     r = subprocess.run([build(d, 'lockstep', main)], capture_output=True, text=True)
                     print(f'\n{arch}, cost by {cost}: {r.stdout.strip()}')

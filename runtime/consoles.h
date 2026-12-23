@@ -6,7 +6,8 @@
 // a screen goes through this table.
 //
 // A row is only used when this program has that console (AppInfo::kHas*, from CMake): players
-// never see a console their version can't play.
+// never see a console their version can't play. An unfinished console's row is left out too, as
+// the hub leaves it out (install/rom_games.h RomConsole_At), unless RECOMP_UNFINISHED_CONSOLES=1.
 #include "install/player_key.h"
 
 #include <cstddef>
@@ -23,6 +24,10 @@ struct ConsoleInfo
     const char* covers;      // its folder on art.gametdb.com ("wii"; "": no covers there)
     const char* files;       // the game files it installs from, for the player
 };
+
+// The choice of a console beside the games is only shown from this many consoles with games on (with
+// fewer, sorting by console does); the hub's and the Android app's rule
+inline constexpr size_t kConsoleListFrom = 5;
 
 // This program's consoles, sorted by name
 size_t Consoles_Count();

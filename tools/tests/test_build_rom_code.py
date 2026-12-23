@@ -1,21 +1,24 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""tools/build_rom_code.py with a made-up Game Boy program: the library it builds, the stamp in it,
+"""tools/build_rom_code.py with made-up Game Boy and PlayStation programs: the library it builds, the stamp in it,
 what a second build compiles, and the note of missing code. Needs clang and lld (skipped without).
 
   python -m unittest discover -s tools/tests -v
 """
 import ctypes
 import os
+import struct
 import subprocess
 import sys
 import tempfile
 import unittest
+import zlib
 
 TOOLS = os.path.join(os.path.dirname(os.path.abspath(__file__)), '..')
 sys.path.insert(0, TOOLS)
 import build_game_dll  # noqa: E402
 import build_rom_code  # noqa: E402
 import stage_build_kit  # noqa: E402
+from ps1 import exe  # noqa: E402
 
 
 def program():
@@ -25,6 +28,22 @@ def program():
     rom[0x150:0x154] = bytes([0x21, 0x00, 0x02, 0xE9])
     rom[0x200:0x203] = bytes([0x3C, 0x18, 0xFD])   # inc a; jr 0200
     return bytes(rom)
+
+
+def playstation_program():
+    """addiu $2, $0, 5; jal 80010014; nop; loop: j loop; nop; at 80010014: jr $31; addiu $2, $2, 1"""
+    words = [0x24020005, 0x0C004005, 0, 0x08004003, 0, 0x03E00008, 0x24420001]
+    return exe.build(0x80010000, 0x80010000, struct.pack(f'<{len(words)}I', *words))
+
+
+class Piece(ctypes.Structure):   # (runtime/mips/mips_state.h MipsPiece, as far as it is read here)
+    _fields_ = [('name', ctypes.c_char_p), *[(n, ctypes.c_void_p) for n in ('base', 'funcs', 'ranges', 'sorted')],
+                ('entries', ctypes.POINTER(ctypes.c_uint32 * 2)), ('func_count', ctypes.c_uint32), ('range_count', ctypes.c_uint32),
+                ('entry_count', ctypes.c_uint32)]
+
+
+class Library(ctypes.Structure):   # (runtime/ps1/ps1_play.h Ps1Library)
+    _fields_ = [('abi', ctypes.c_uint32), ('count', ctypes.c_uint32), ('pieces', ctypes.POINTER(ctypes.POINTER(Piece)))]
 
 
 def have_tools():
@@ -61,11 +80,11 @@ class BuildTest(unittest.TestCase):
         with open(self.rom, 'wb') as f:
             f.write(program())
 
-    def build(self, n):
+    def build(self, n, core='core_gb'):
         # (a library of its own each time: a loaded one stays loaded)
         out = os.path.join(self.dir, f'game{n}' + ('.dll' if os.name == 'nt' else '.so'))
         status = os.path.join(self.dir, 'status')
-        r = subprocess.run([sys.executable, os.path.join(TOOLS, 'build_rom_code.py'), '--core', 'core_gb', '--rom', self.rom,
+        r = subprocess.run([sys.executable, os.path.join(TOOLS, 'build_rom_code.py'), '--core', core, '--rom', self.rom,
                             '--out', out, '--work', os.path.join(self.dir, 'build'), '--status', status,
                             '--missed', os.path.join(self.dir, 'missed_code.txt')], capture_output=True, text=True)
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
@@ -94,6 +113,77 @@ class BuildTest(unittest.TestCase):
         out, log = self.build(3)
         self.assertNotIn('compiling 0', log)
         self.assertGreater(self.functions(out)[3], count)
+
+    def build_nes(self, rom, n):
+        with open(self.rom, 'wb') as f:
+            f.write(rom)
+        out = os.path.join(self.dir, f'nes{n}' + ('.dll' if os.name == 'nt' else '.so'))
+        r = subprocess.run([sys.executable, os.path.join(TOOLS, 'build_rom_code.py'), '--core', 'core_nes', '--rom', self.rom,
+                            '--out', out, '--work', os.path.join(self.dir, 'nes'),
+                            '--missed', os.path.join(self.dir, 'missed_code.txt')], capture_output=True, text=True)
+        return out, r
+
+    def test_an_nes_library(self):
+        sys.path.insert(0, os.path.join(TOOLS, 'nes_test'))
+        import make_machine
+
+        class Game(ctypes.Structure):
+            _fields_ = [(n, ctypes.c_uint32) for n in ('abi', 'size', 'crc', 'count')] + [('blocks', ctypes.c_void_p)]
+
+        def ask(out, abi):
+            get = ctypes.CDLL(out).recomp_nes_game
+            get.restype = ctypes.POINTER(Game)
+            found = get(ctypes.c_uint32(abi))
+            return found.contents if found else None
+        rom = make_machine.game()
+        out, r = self.build_nes(rom, 1)
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        game = ask(out, 1)
+        self.assertEqual((game.abi, game.size, game.crc), (1, len(rom), zlib.crc32(rom)))
+        self.assertGreater(game.count, 10)
+        self.assertIsNone(ask(out, 2))   # another version's program gets nothing
+        # the two banks at 8000 are only known from a session's list; lines nobody can read are left out
+        with open(os.path.join(self.dir, 'missed_code.txt'), 'w') as f:
+            f.write('nes rom 0 20\nnes rom 2000 20\nnes rom x 20\nnes rom 0\nsm83 rom 0 20\nnes rom 0 40\nnes rom fffffff 3f\n')
+        out, r = self.build_nes(rom, 2)
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertEqual(ask(out, 1).count, game.count + 2)
+        # a board nobody knows still gives a library; a file that isn't one says so
+        out, r = self.build_nes(b'NES\x1a' + bytes([2, 0, 0xF0, 0xF0]) + bytes(8) + rom[16:], 3)
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        out, r = self.build_nes(rom[:5000], 4)
+        self.assertEqual(r.returncode, 1)
+        self.assertIn('cut off', r.stdout)
+    def test_a_playstation_program(self):
+        with open(self.rom, 'wb') as f:
+            f.write(playstation_program())
+        out, log = self.build(1, 'core_ps1')
+        self.assertIn('2 functions', log)
+        lib = ctypes.CDLL(out)
+        lib.recomp_ps1_game.restype = ctypes.POINTER(Library)
+        lib.recomp_ps1_game.argtypes = [ctypes.c_uint32]
+        library = lib.recomp_ps1_game(1).contents
+        self.assertEqual((library.abi, library.count), (1, 1))
+        piece = library.pieces[0].contents
+        self.assertEqual((piece.name, piece.func_count), (b'main', 2))
+        entries = {piece.entries[i][0] & 0x1FFFFFFF for i in range(piece.entry_count)}
+        self.assertLessEqual({0x10000, 0x1000C, 0x10014}, entries)   # the start, where the call comes back to, the function
+        with open(out, 'rb') as f:
+            self.assertIn(build_rom_code.stamp('core_ps1').encode(), f.read())
+        self.assertIn('compiling 0 of', self.build(2, 'core_ps1')[1])
+
+    def test_a_damaged_playstation_program_is_said(self):
+        whole = playstation_program()
+        for damaged in (whole[:-1], whole[:0x7FF], b'PS-X EXF' + whole[8:]):
+            with open(self.rom, 'wb') as f:
+                f.write(damaged)
+            status = os.path.join(self.dir, 'status')
+            r = subprocess.run([sys.executable, os.path.join(TOOLS, 'build_rom_code.py'), '--core', 'core_ps1', '--rom', self.rom,
+                                '--out', os.path.join(self.dir, 'g.dll'), '--status', status], capture_output=True, text=True)
+            self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
+            self.assertNotIn('Traceback', r.stderr)
+            with open(status, encoding='utf-8') as f:
+                self.assertRegex(f.read(), 'failed This .*PlayStation program')
 
     def test_a_file_that_is_not_there_is_said(self):
         status = os.path.join(self.dir, 'status')

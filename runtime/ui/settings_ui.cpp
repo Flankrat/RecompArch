@@ -719,7 +719,7 @@ void PlayersRows(SettingsHost host)
         // family/family_host.cpp RaHost.pad, input/xbox_mapping.h)
         ImGui::Spacing();
         const RomConsole* rom = UiRom();
-        Note(rom ? "Player 1's PC controller: the D-pad or left stick moves, A or B is A, X or Y is B. Another mapping (or the keyboard): Options > Controllers > Xbox Controllers, port 1."
+        Note(rom ? "Player 1's PC controller: the D-pad or left stick moves, A or B is A, X or Y is B. This console's games share the Xbox games' controller mappings: for another mapping (or the keyboard), set port 1 in Options > Controllers > Xbox Controllers."
                  : "Each player's PC controller is that player's Xbox controller, as it is. A port can have its own mapping (any controller, the keyboard) in Options > Controllers > Xbox Controllers.");
         if (Config_Layered() || host == SettingsHost::InGame)
         {
@@ -729,7 +729,9 @@ void PlayersRows(SettingsHost host)
             for (int i = 0, pads = rom ? rom->pads : 4; i < pads; i++)
             {
                 ImGui::PushID(300 + i);
-                ProfileCombo(host, std::format("Player {} Xbox controller", i + 1).c_str(), XboxPad_Kind(), i, c.xboxProfile[i]);
+                // (a small console's player has no Xbox controller of their own: only the mapping is shared)
+                const std::string label = rom ? std::format("Player {} controller", i + 1) : std::format("Player {} Xbox controller", i + 1);
+                ProfileCombo(host, label.c_str(), XboxPad_Kind(), i, c.xboxProfile[i]);
                 ImGui::PopID();
             }
         }

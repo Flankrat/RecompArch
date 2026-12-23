@@ -16,6 +16,7 @@
 #include "../input/xbox_mapping.h"
 #include "../game.h"
 #include "hub_game.h"
+#include "../install/rom_games.h"
 #include "settings_ui.h"
 #include "../input/wiimote_real.h"
 #include "../input/gc_adapter.h"
@@ -34,6 +35,7 @@
 #include <cstring>
 #include <format>
 #include <string>
+#include <vector>
 
 namespace
 {
@@ -544,15 +546,34 @@ void GbaSettings()
 // its own mapping (Configure). Shown when the build has such games.
 void XboxSection()
 {
+    // (the PlayStation only while the hub shows it: an unfinished console is left out, rom_games.h RomConsole_At)
+    // (the NES likewise: its pads are read through the same Xbox profiles, retro_mesen/nes_family.cpp)
+    static const auto shown = [](const char* id, bool built) {
+        for (size_t i = 0; const RomConsole* c = RomConsole_At(i); i++)
+            if (!std::strcmp(c->console, id)) return built;
+        return false;
+    };
+    static const bool playStation = shown("ps1", AppInfo::kHasPlayStation), nes = shown("nes", AppInfo::kHasNes);
     static const bool any = [] {
         for (size_t i = 0; i < kGameCount; i++)
             if (Game_IsExternal(kGames[i])) return true;
-        return AppInfo::kHasGameBoy;
+        return AppInfo::kHasGameBoy || AppInfo::kHasGenesis || playStation || nes;
     }();
     if (!any) return;
+    // the heading names the small consoles that are shown: "Xbox 360, Xbox, Game Boy, NES, Genesis and PlayStation games"
+    static const std::string heading = [] {
+        std::vector<std::string> names = { "Xbox 360", "Xbox" };
+        if (AppInfo::kHasGameBoy) names.push_back("Game Boy");
+        if (nes) names.push_back("NES");
+        if (AppInfo::kHasGenesis) names.push_back("Genesis");
+        if (playStation) names.push_back("PlayStation");
+        std::string s = "Xbox Controllers (";
+        for (size_t i = 0; i < names.size(); i++) s += (i == 0 ? "" : i + 1 == names.size() ? " and " : ", ") + names[i];
+        return s + " games)";
+    }();
     const ControllerKind& k = XboxPad_Kind();
     ImGui::Spacing();
-    ImGui::SeparatorText(AppInfo::kHasGameBoy ? "Xbox Controllers (Xbox 360, Xbox and Game Boy games)" : "Xbox Controllers (Xbox 360 and Xbox games)");
+    ImGui::SeparatorText(heading.c_str());
     ImGui::PushID("xbox");
     for (int i = 0; i < 4; i++)
     {

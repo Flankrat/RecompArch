@@ -7,6 +7,7 @@
 namespace saturn {
 
 struct Config;
+struct Program;
 
 constexpr uint32_t kInternalBlock = 64, kCartridgeBlock = 512; // bytes per block of the two backup memories
 
@@ -26,12 +27,13 @@ struct BiosHost
     void (*write)(uint32_t address, uint8_t value);
     BackupDevice device[3];                          // internal memory, cartridge, (floppy drive: never there)
     void (*log)(bool warning, const char* text);
+    void (*disc_ready)();                            // the drive knows its disc; the program starts next
 };
 
 enum class SaveKind;
 bool HasFormat(SaveKind kind, const void* data, size_t size); // is this a backup memory the BIOS knows?
 // Writes the replacement into `rom` (256 K halfwords, host byte order) and what programs expect in low work RAM.
-void BiosInstall(uint16_t* rom, const BiosHost& host, const Config& config, uint32_t entry);
+void BiosInstall(uint16_t* rom, const BiosHost& host, const Config& config, const Program& program);
 // A service's stub asked for the host: `frame` is where it put the registers.
 void BiosCall(uint32_t frame);
 

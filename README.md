@@ -17,6 +17,7 @@ It has one **core** per console family:
 | `core_x360` | Xbox 360 (PowerPC) | [ReXGlue SDK](https://github.com/rexglue/rexglue-sdk) (derived from Xenia) | `cores/x360/` |
 | `core_xbox` | original Xbox (x86) | [xboxrecomp](https://github.com/sp00nznet/xboxrecomp) | `cores/xbox/` |
 | `core_gb` (new, experimental) | Game Boy, Game Boy Color (SM83) | RecompArch's own recompiler, on the hardware of [SameBoy](https://github.com/LIJI32/SameBoy) | `tools/gameboy/`, `runtime/gameboy/` |
+| `core_nes` (new, hidden until finished) | NES (6502) | RecompArch's own recompiler, on the picture chip, sound chip and cartridge boards of [MesenCE](https://github.com/nesdev-org/MesenCE) | `tools/nes/`, `tools/m6502/`, `runtime/retro_mesen/` |
 
 Each game is a **recipe**, `recipes/<console>/<game>/` (see
 [docs/adding-a-game.md](docs/adding-a-game.md)). For a GameCube or Wii game,
@@ -733,6 +734,8 @@ The programs contain third-party code: [Dear ImGui](https://github.com/ocornut/i
 [libarchive](https://libarchive.org) (BSD-2-Clause), [zlib](https://zlib.net), liblzma from
 [XZ Utils](https://tukaani.org/xz/) (0BSD), [nlohmann/json](https://github.com/nlohmann/json)
 (MIT), [rcheevos](https://github.com/RetroAchievements/rcheevos) (MIT),
+[libchdr](https://github.com/rtissera/libchdr) (BSD-3-Clause, with parts of the LZMA SDK, miniz (MIT),
+zstd (BSD-3-Clause) and dr_flac (public domain)),
 [sentry-native](https://github.com/getsentry/sentry-native) (MIT, with mpack (MIT) and, on
 Android, libunwindstack (Apache-2.0)), [mGBA](https://mgba.io) (MPL-2.0),
 [xdelta3](https://github.com/jmacd/xdelta-gpl) (GPL-2.0-or-later),

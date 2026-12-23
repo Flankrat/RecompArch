@@ -82,7 +82,7 @@ def emit(image, found):
     files = {}
     for i, pieces in enumerate(parts):
         text = [HEAD, '#include "dreamcast/dc_program.h"\n\n']
-        text += [cgen.emit_function(f, name) + '\n' for f, name, _ in pieces]
+        text += [cgen.emit_function(f, name, cost='exact') + '\n' for f, name, _ in pieces]
         text += [cgen.emit_table(pieces, 'pieces'), f'extern const DcProgramPart dc_part_{i:03};\n',
                  f'const DcProgramPart dc_part_{i:03} = {{pieces, pieces_count}};\n']
         files[f'part_{i:03}.cpp'] = ''.join(text)

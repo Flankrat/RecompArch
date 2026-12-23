@@ -4,6 +4,7 @@
 #include "app_info.h"
 
 #include <algorithm>
+#include <cstdlib>
 #include <cstring>
 #include <vector>
 
@@ -13,6 +14,9 @@ struct Row
 {
     bool built;   // this program has the console
     ConsoleInfo info;
+    // true while the console can't play a game's disc yet: left out like the hub leaves it out
+    // (install/rom_games.h RomConsole_At, the same switch RECOMP_UNFINISHED_CONSOLES=1 shows it)
+    bool unfinished = false;
 };
 const Row kRows[] = {
     { AppInfo::kHasGameCube,
@@ -30,18 +34,38 @@ const Row kRows[] = {
       { "gb", "Game Boy", "gb", { 0.62f, 0.70f, 0.30f }, false, PlayerKey::Wii, "", "GB, GBC" } },
     { AppInfo::kHasGameBoy,
       { "gbc", "Game Boy Color", "gb", { 0.80f, 0.45f, 0.75f }, false, PlayerKey::Wii, "", "GB, GBC" } },
+    // (unfinished: hidden as in the hub until a game has been played through the hub itself; install/rom_games.cpp)
+    { AppInfo::kHasNes,
+      { "nes", "NES", "nes", { 0.75f, 0.25f, 0.25f }, false, PlayerKey::Wii, "", "NES" }, true },
+    // (install/rom_games.cpp has the same name and colour; no key, and art.gametdb.com has no Genesis covers)
+    { AppInfo::kHasGenesis,
+      { "md", "Genesis", "md", { 0.35f, 0.45f, 0.80f }, false, PlayerKey::Wii, "", "MD, GEN, BIN" } },
+    // (unfinished: hidden until it plays a game's disc, as in the hub; coordinator's decision on #144, point 5)
+    { AppInfo::kHasPlayStation,
+      { "ps1", "PlayStation", "ps1", { 0.45f, 0.55f, 0.75f }, false, PlayerKey::Wii, "", "PSEXE, PS-EXE" }, true },
 };
+
+// Whether unfinished consoles are shown too (read each time, as RomConsole_At does, so a test can try both ways)
+bool ShowUnfinished()
+{
+    const char* v = std::getenv("RECOMP_UNFINISHED_CONSOLES");
+    return v && v[0] == '1';
+}
+
+// The rows this program has, sorted by name; with unfinished ones or without
+std::vector<const ConsoleInfo*> Made(bool unfinished)
+{
+    std::vector<const ConsoleInfo*> v;
+    for (const Row& r : kRows)
+        if (r.built && (unfinished || !r.unfinished)) v.push_back(&r.info);
+    std::sort(v.begin(), v.end(), [](const ConsoleInfo* a, const ConsoleInfo* b) { return std::strcmp(a->name, b->name) < 0; });
+    return v;
+}
 
 const std::vector<const ConsoleInfo*>& Built()
 {
-    static const std::vector<const ConsoleInfo*> list = [] {
-        std::vector<const ConsoleInfo*> v;
-        for (const Row& r : kRows)
-            if (r.built) v.push_back(&r.info);
-        std::sort(v.begin(), v.end(), [](const ConsoleInfo* a, const ConsoleInfo* b) { return std::strcmp(a->name, b->name) < 0; });
-        return v;
-    }();
-    return list;
+    static const std::vector<const ConsoleInfo*> shown = Made(false), all = Made(true);
+    return ShowUnfinished() ? all : shown;
 }
 }   // namespace
 

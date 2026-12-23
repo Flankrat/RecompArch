@@ -88,7 +88,7 @@ struct Config
     bool checkUpdates = true;            // look for program updates
     bool gameCovers = true;              // download cover pictures for the launcher
     bool consoleList = true;             // the hub: the list of consoles beside the games (from 5 consoles on)
-    int settingsVersion = 4;             // the program's own record of setting migrations
+    int settingsVersion = 5;             // the program's own record of setting migrations
 
     // ---- [Input]
     bool rumble = true;                  // controller vibration
@@ -149,7 +149,8 @@ void Config_Load(const std::string& path);
 // there is none, in a hidden run, or when writing failed.
 bool Config_Save();
 // Reads the file in use (over the global file when layered) into out, starting from the
-// defaults; g_config is not touched. False when no file is in use.
+// defaults; g_config is not touched. False, and out as it was, when no file is in use or one of them is there
+// but can't be opened.
 bool Config_ReadInUse(Config& out);
 // the file in use (empty before the first Config_Load)
 const std::string& Config_Path();

@@ -131,13 +131,20 @@ endforeach()
 add_library(xbox_d3d8 INTERFACE)
 add_subdirectory("${XBOXRECOMP_DIR}" xboxrecomp)
 
+# RecompArch's own kernel functions and the seam that chooses, for each import of a game, between
+# them and the toolkit's (kernel/xk_seam.h; toolkit patch 0050 asks it)
+add_library(recomparch_xbox_kernel STATIC kernel/xk_seam.c kernel/xk_numbers.c kernel/xk_console.c
+            kernel/xk_group1.c kernel/xk_group3.c)
+target_include_directories(recomparch_xbox_kernel PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/kernel")
+target_link_libraries(recomparch_xbox_kernel PUBLIC xboxrecomp)
+
 if(NOT RECOMP_CORE_PLAYER_BUILD)
     # No game needed: the toolkit's libraries build and link with this project (a player's build
     # makes only its game's library: none of these checks)
-    add_executable(recomparch_xbox_check selftest/main.c)
+    add_executable(recomparch_xbox_check selftest/main.c selftest/kernel_twin.c)
     # (every runtime library, as a game links them, through xboxrecomp's umbrella target, so CI shows
     # they build and link here with the pinned compiler; on Linux with SDL2, OpenGL and OpenSSL: batch 11)
-    target_link_libraries(recomparch_xbox_check PRIVATE xboxrecomp)
+    target_link_libraries(recomparch_xbox_check PRIVATE recomparch_xbox_kernel xboxrecomp)
     if(WIN32)
         target_link_libraries(recomparch_xbox_check PRIVATE d3d11 dxgi dxguid d3dcompiler ${RECOMP_XINPUT_LIB} winmm)
     endif()
@@ -152,7 +159,7 @@ if(WIN32 AND NOT RECOMP_CORE_PLAYER_BUILD)
     target_compile_definitions(recomparch_xbox_family_compile PRIVATE RX_TITLE="compile check" RX_RELEASE="none")
     target_include_directories(recomparch_xbox_family_compile PRIVATE "${RECOMPARCH_ROOT}/runtime/family"
                                "${CMAKE_CURRENT_SOURCE_DIR}/host" "${XBOXRECOMP_DIR}/include")
-    target_link_libraries(recomparch_xbox_family_compile PRIVATE xboxrecomp)
+    target_link_libraries(recomparch_xbox_family_compile PRIVATE recomparch_xbox_kernel xboxrecomp)
 endif()
 
 # The graphics-card renderer compiled without a game, on every system, and the program that plays a
