@@ -773,6 +773,20 @@ if(WIN32 OR LINUX)
                                                    RUNTIME_OUTPUT_DIRECTORY_RELWITHDEBINFO ${RECOMP_OUT_DIR}
                                                    RUNTIME_OUTPUT_DIRECTORY_RELEASE ${RECOMP_OUT_DIR})
 
+    # recomparch_save_backup_test: the save backups (runtime/save_backup.cpp) on made-up saves: when one
+    # is made, what is in it, the newest five, failed and cut-short copies (tools/save_backup_test)
+    add_executable(recomparch_save_backup_test tools/save_backup_test/main.cpp runtime/save_backup.cpp)
+    target_include_directories(recomparch_save_backup_test PRIVATE runtime)
+    if(MSVC_FRONTEND)
+        target_compile_options(recomparch_save_backup_test PRIVATE /EHsc /utf-8 /std:c++latest)
+        target_compile_definitions(recomparch_save_backup_test PRIVATE NOMINMAX WIN32_LEAN_AND_MEAN _CRT_SECURE_NO_WARNINGS)
+    else()
+        target_link_options(recomparch_save_backup_test PRIVATE -static-libstdc++ -static-libgcc)
+    endif()
+    set_target_properties(recomparch_save_backup_test PROPERTIES RUNTIME_OUTPUT_DIRECTORY ${RECOMP_OUT_DIR}
+                                                   RUNTIME_OUTPUT_DIRECTORY_RELWITHDEBINFO ${RECOMP_OUT_DIR}
+                                                   RUNTIME_OUTPUT_DIRECTORY_RELEASE ${RECOMP_OUT_DIR})
+
     # recomparch_motion_test: Kinect input made from the controls (runtime/motion, batch 9 prep):
     # the NUI skeleton frame's layout, every race action and its pose, the two-skeleton cap, the
     # menu hand cursor, voice buttons, smoothing and the depth picture (tools/motion_test)
@@ -1110,6 +1124,33 @@ if(WIN32 OR LINUX)
         target_link_libraries(imgui PUBLIC SDL3::SDL3 dxvk)
     endif()
     target_sources(imgui PRIVATE ${RECOMP_IMGUI_PLATFORM_BACKEND_SOURCE})
+endif()
+
+# recomparch_compositor_test: made-up frames through the compositor the Xbox and Xbox 360 games' pictures
+# take (runtime/family/compositor*.cpp), with the overlay: screenshots and notices (tools/compositor_test)
+if(WIN32 OR LINUX)
+    if(WIN32)
+        set(RECOMP_COMPOSITOR_SOURCE runtime/family/compositor.cpp)
+    else()
+        set(RECOMP_COMPOSITOR_SOURCE runtime/family/compositor_vulkan.cpp)
+    endif()
+    add_executable(recomparch_compositor_test tools/compositor_test/main.cpp ${RECOMP_COMPOSITOR_SOURCE}
+                                              runtime/family/frame_shot.cpp runtime/ui/overlay.cpp)
+    target_include_directories(recomparch_compositor_test PRIVATE runtime)
+    target_compile_definitions(recomparch_compositor_test PRIVATE RECOMP_HAS_OVERLAY)
+    target_link_libraries(recomparch_compositor_test PRIVATE imgui)
+    if(MSVC_FRONTEND)
+        target_compile_options(recomparch_compositor_test PRIVATE /EHsc /utf-8 /std:c++latest)
+        target_compile_definitions(recomparch_compositor_test PRIVATE NOMINMAX WIN32_LEAN_AND_MEAN _CRT_SECURE_NO_WARNINGS)
+        target_link_libraries(recomparch_compositor_test PRIVATE d3d11 dxgi d3dcompiler dxguid)
+    else()
+        target_compile_options(recomparch_compositor_test PRIVATE -include ${CMAKE_SOURCE_DIR}/runtime/platform/compat.h)
+        target_link_options(recomparch_compositor_test PRIVATE -static-libstdc++ -static-libgcc)
+        target_link_libraries(recomparch_compositor_test PRIVATE pthread dl)
+    endif()
+    set_target_properties(recomparch_compositor_test PROPERTIES RUNTIME_OUTPUT_DIRECTORY ${RECOMP_OUT_DIR}
+                                                       RUNTIME_OUTPUT_DIRECTORY_RELWITHDEBINFO ${RECOMP_OUT_DIR}
+                                                       RUNTIME_OUTPUT_DIRECTORY_RELEASE ${RECOMP_OUT_DIR})
 endif()
 
 # recomparch_mods_ui_test: checks the Mods tab (runtime/ui/mods_ui.cpp, compiled into the test)

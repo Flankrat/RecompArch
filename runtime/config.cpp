@@ -460,7 +460,7 @@ bool InsideConfig(const void* p, size_t size, size_t& offset)
 std::string Config_Text(const Config& c)
 {
     Writer w;
-    w.Comment(std::format("{}: its settings file. Most entries can also be changed in the program itself, in the launcher before a game starts or in the overlay menu while one is running.",
+    w.Comment(std::format("{}: its settings file. Most entries can also be changed in the program itself, in the launcher before a game starts or in the hub while one is running.",
                           AppInfo::kName));
 
     w.Section("[Video]");
