@@ -26,6 +26,8 @@ void UiGfx_Draw(UiDevice* device, const float clear[4]);
 // The picture drawn so far as a .bmp file (before UiGfx_Present; test aid)
 bool UiGfx_Save(UiDevice* device, const char* path);
 void UiGfx_Present(UiDevice* device);
+// Whether any of the window can be seen: not minimized, hidden or wholly behind other windows
+bool UiGfx_Seen(UiDevice* device);
 // A picture of 8 bits per channel, rows packed: red first, or blue first when bgra
 UiTexture* UiGfx_MakeTexture(UiDevice* device, uint32_t width, uint32_t height, const uint8_t* pixels, bool bgra);
 void UiGfx_UpdateTexture(UiTexture* texture, const uint8_t* pixels, uint32_t width);

@@ -268,6 +268,13 @@ struct PlatformChild
     std::vector<std::string> lines;
 };
 
+#ifdef __APPLE__
+// Held while a program is started. macOS makes a pipe and marks it "not for other programs" in two
+// steps (no pipe2): a program another thread started in between would keep the pipe open, and the
+// end of the first one, seen by its pipe closing, would be noticed only when the other ends too.
+static std::mutex s_startingChild;
+#endif
+
 // Reads a pipe into lines until it closes (the other end exited)
 static void ReadLines(int fd, std::mutex& m, std::vector<std::string>& lines)
 {
@@ -298,7 +305,13 @@ PlatformChild* Platform_StartChild(const fs::path& exe, const std::vector<std::s
     std::vector<char*> argv;
     for (auto& a : all) argv.push_back(a.data());
     argv.push_back(nullptr);
+#ifdef __APPLE__
+    std::unique_lock starting(s_startingChild);
+#endif
     pid_t pid = fork();
+#ifdef __APPLE__
+    if (pid != 0) starting.unlock();
+#endif
     if (pid < 0)
     {
         error = std::string("cannot start ") + path + ": " + strerror(errno);
@@ -335,7 +348,7 @@ PlatformChild* Platform_StartChildPiped(const fs::path& exe, const std::vector<s
     argv.push_back(nullptr);
     int toChild[2], fromChild[2];
 #ifdef __APPLE__
-    // (macOS has no pipe2: the flag is set right after)
+    std::unique_lock starting(s_startingChild);
     auto makePipe = [](int (&ends)[2]) {
         if (pipe(ends) != 0) return false;
         for (int fd : ends) fcntl(fd, F_SETFD, FD_CLOEXEC);
@@ -350,6 +363,9 @@ PlatformChild* Platform_StartChildPiped(const fs::path& exe, const std::vector<s
         return nullptr;
     }
     pid_t pid = fork();
+#ifdef __APPLE__
+    if (pid != 0) starting.unlock();
+#endif
     if (pid < 0)
     {
         error = std::string("cannot start ") + path + ": " + strerror(errno);

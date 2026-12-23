@@ -3286,6 +3286,7 @@ bool Launcher_Run(std::string& dataDir, const std::string& isoPath, const fs::pa
         //   this frame is skipped and the window's messages are answered again first.
         //   (Not while a game plays inside this window: its window covers this one's picture,
         //   but the hub's dialogs, windows of their own then, still have to be drawn.)
+        // (macOS: where the frame is drawn, below)
 #ifndef RECOMP_UI_SDL
         static bool occluded = false;
         if (occluded && !HubGame_Embedded())
@@ -3495,7 +3496,12 @@ bool Launcher_Run(std::string& dataDir, const std::string& isoPath, const fs::pa
         ImGui::Render();
         const float clear[4] = { 0.035f, 0.04f, 0.05f, 1.0f };
 #ifdef RECOMP_UI_SDL
-        UiGfx_Draw(s_graphicsDevice, clear);
+        // A window nobody can see isn't drawn, so nothing waits for the screen and the hub goes on
+        // answering ("Never wait long to show a frame", above); all else in this loop still runs, a
+        // few times a second. The first frames are always drawn (the window is shown after one), and
+        // those a test takes a picture of.
+        const bool drawn = frames < 5 || shot || hubShotNow || UiGfx_Seen(s_graphicsDevice);
+        if (drawn) UiGfx_Draw(s_graphicsDevice, clear);
         auto saveShot = [](const char* path) { return UiGfx_Save(s_graphicsDevice, path); };
 #else
         auto saveShot = [](const char* path) { return UI_SaveBoundTarget(s_graphicsDevice, s_deviceContext, path); };
@@ -3525,7 +3531,8 @@ bool Launcher_Run(std::string& dataDir, const std::string& isoPath, const fs::pa
             s_quit = true;
         }
 #ifdef RECOMP_UI_SDL
-        UiGfx_Present(s_graphicsDevice);
+        if (drawn) UiGfx_Present(s_graphicsDevice);
+        else UiWait(nullptr, 50);
 #else
         // (a game drawn here: its VSync setting, ui/embed_view.h; off shows the frame at once)
         int vsync = HubGame_Embedded() ? EmbedView_VSync() : 1;

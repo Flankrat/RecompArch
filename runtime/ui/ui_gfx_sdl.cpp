@@ -52,6 +52,15 @@ bool UiGfx_Save(UiDevice* device, const char* path)
 
 void UiGfx_Present(UiDevice* device) { SDL_RenderPresent(device); }
 
+// SDL itself draws nothing in a minimized or hidden window, but it does in one that is covered
+// (SDL_WINDOW_OCCLUDED). macOS shows no frames of such a window, so it may give no picture back to
+// draw the next one in, and asking for one then waits up to a second (CAMetalLayer nextDrawable).
+bool UiGfx_Seen(UiDevice* device)
+{
+    SDL_Window* window = SDL_GetRenderWindow(device);
+    return !window || !(SDL_GetWindowFlags(window) & (SDL_WINDOW_HIDDEN | SDL_WINDOW_MINIMIZED | SDL_WINDOW_OCCLUDED));
+}
+
 UiTexture* UiGfx_MakeTexture(UiDevice* device, uint32_t width, uint32_t height, const uint8_t* pixels, bool bgra)
 {
     // (SDL's names with "32" at the end name the bytes in memory order)
