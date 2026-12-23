@@ -2,6 +2,7 @@
 #include "verify.h"
 #include "game.h"
 #include "releases.h"
+#include "rom_games.h"
 #include "../platform/sha1.h"
 
 #include <algorithm>
@@ -99,6 +100,13 @@ const GameRelease* InstalledRelease(const fs::path& data, std::string& problem)
 DataStatus Install_QuickCheck(const fs::path& data, std::string& problem)
 {
     std::error_code ec;
+    // a small console's game: its file, which its ID names by its contents
+    if (const std::string id = Release_InstalledId(data); Rom_IsId(id))
+    {
+        bool missing = false;
+        if (Rom_CheckInstall(data, id, missing, problem)) return DataStatus::Ok;
+        return missing ? DataStatus::Missing : DataStatus::Corrupt;
+    }
     // another core's game (Xbox, Xbox 360): its executable instead of main.dol
     const GameRelease* ext = Release_Find(Release_InstalledId(data));
     bool external = ext && Game_IsExternal(ext->gameInfo);
