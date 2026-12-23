@@ -1,6 +1,7 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 """Tests for tools/build_game_code.py's marking of the memory dumps a build used (the hub's
-module_dump/<ID>/pending.txt -> included.txt), with a made-up hub.
+module_dump/<ID>/pending.txt -> included.txt, or unused.txt when the build can't use one), with
+a made-up hub.
 
   python -m unittest discover -s tools/tests      (from the repo root)
 """
@@ -49,9 +50,53 @@ class MarkDumpsTest(unittest.TestCase):
         build_game_code.mark_dumps_used({}, self.work)
         self.assertTrue(os.path.exists(os.path.join(self.dump, 'pending.txt')))
 
-    def test_no_module_made_stays_pending(self):
-        build_game_code.mark_dumps_used({}, self.work)
+    def test_release_not_read_stays_pending(self):
+        # no module, and this build didn't read that release's code (out/<ID>/overrides.txt, which
+        # tools/build_generated.py writes for each one it reads): the dump wasn't looked at
+        self.assertEqual(build_game_code.mark_dumps_used({}, self.work), [])
         self.assertTrue(os.path.exists(os.path.join(self.dump, 'pending.txt')))
+
+    def read(self, when):
+        self.touch(os.path.join(self.work, 'out', 'GAFE01', 'overrides.txt'), when)
+
+    def test_dump_the_build_cant_use(self):
+        # read, but no module made from it (rel_dump.py and rso.py found none): said once, and the
+        # hub doesn't ask for the same build again (before, it did after every build)
+        with open(os.path.join(self.dump, 'pending.txt'), 'w') as f:
+            f.write('why it was saved\nmade: 90001234 v1\n')
+        self.read(time.time() + 10)
+        said = build_game_code.mark_dumps_used({}, self.work)
+        self.assertEqual(len(said), 1)
+        self.assertIn('GAFE01', said[0])
+        self.assertFalse(os.path.exists(os.path.join(self.dump, 'pending.txt')))
+        self.assertFalse(os.path.exists(os.path.join(self.dump, 'included.txt')))
+        with open(os.path.join(self.dump, 'unused.txt'), encoding='utf-8') as f:
+            self.assertIn('made: 90001234 v1\n', f.read())
+        self.assertEqual(build_game_code.mark_dumps_used({}, self.work), [])
+
+    def test_second_unusable_dump_keeps_the_first_note(self):
+        # (the program looks for each address it saved a dump for: runtime/cpu/build_notes.h)
+        for made in ('made: 90001234 v1\n', 'made: 90005678 v1\n'):
+            with open(os.path.join(self.dump, 'pending.txt'), 'w') as f:
+                f.write(made)
+            self.read(time.time() + 10)
+            self.assertEqual(len(build_game_code.mark_dumps_used({}, self.work)), 1)
+        with open(os.path.join(self.dump, 'unused.txt'), encoding='utf-8') as f:
+            text = f.read()
+        self.assertIn('made: 90001234 v1\n', text)
+        self.assertIn('made: 90005678 v1\n', text)
+
+    def test_dump_saved_after_the_reading_stays_pending(self):
+        self.read(time.time() - 100)
+        self.assertEqual(build_game_code.mark_dumps_used({}, self.work), [])
+        self.assertTrue(os.path.exists(os.path.join(self.dump, 'pending.txt')))
+
+    def test_note_without_a_dump(self):
+        # (writing the dump failed: a full drive)
+        os.remove(os.path.join(self.dump, 'mem1_dump.bin'))
+        self.read(time.time() + 10)
+        self.assertEqual(len(build_game_code.mark_dumps_used({}, self.work)), 1)
+        self.assertFalse(os.path.exists(os.path.join(self.dump, 'pending.txt')))
 
     def test_hub_from_the_environment(self):
         # an experimental game's build names the hub's games/ (RECOMP_HUB_GAMES)

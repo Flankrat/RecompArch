@@ -20,8 +20,12 @@
 //                 gives the new build each time, and the same one while the file stays the same,
 //                 with no extra files left, not from an earlier session either;
 //                 two versions of one library, recomparch_gamedll_swap1.lib1 and swap2.lib2
+//   build notes   runtime/cpu/build_notes.h: a memory dump a build couldn't use isn't saved again
+//                 for the same code and program version; a library whose code was checked since it
+//                 was built counts from that check
 // Usage: recomparch_gamedll_test   (exit code 0 when every check passes)
 #include "cpu/host_fma.h"
+#include "cpu/build_notes.h"
 #include "cpu/game_dll_open.h"
 #include "cpu/game_dll_stamp.h"
 
@@ -187,6 +191,39 @@ static void Rebuilt(const fs::path& programDir)
     printf("a library built again while it is loaded: %s\n", s_failed == before ? "ok" : "FAILED");
 }
 
+static void Notes()
+{
+    const int before = s_failed;
+    const fs::path dir = s_base / "module_dump";
+    fs::create_directories(dir);
+    const std::string made = BuildNotes_DumpMade(0x90001234u, "v0.1.55");
+    CHECK(made == "made: 90001234 v0.1.55");
+    CHECK(!BuildNotes_DumpUnused(dir, made));   // (no build looked at one yet)
+    // as tools/build_game_code.py leaves it, with Windows' line ends too
+    std::ofstream(dir / "unused.txt", std::ios::binary) << "a reason\nmade: 90000000 v0.1.55\n\nanother\r\nmade: 90001234 v0.1.55\r\n";
+    CHECK(BuildNotes_DumpUnused(dir, made));
+    CHECK(BuildNotes_DumpUnused(dir, BuildNotes_DumpMade(0x90000000u, "v0.1.55")));
+    CHECK(!BuildNotes_DumpUnused(dir, BuildNotes_DumpMade(0x90001238u, "v0.1.55")));   // (other code)
+    CHECK(!BuildNotes_DumpUnused(dir, BuildNotes_DumpMade(0x90001234u, "v0.1.5")));    // (another program version)
+
+    // a library, a sound program saved after it, then a check that found nothing to compile
+    const fs::path lib = s_base / "noted.dll", note = s_base / "noted.dll.verified";
+    std::error_code ec;
+    CHECK(BuildNotes_LibraryTime(lib, ec) == fs::file_time_type::min());
+    CHECK(ec);
+    std::ofstream(lib) << "x";
+    const fs::file_time_type t = fs::last_write_time(lib);
+    CHECK(BuildNotes_LibraryTime(lib, ec) == t);
+    CHECK(!ec);
+    std::ofstream(note) << "x";
+    fs::last_write_time(note, t + std::chrono::seconds(20));
+    CHECK(BuildNotes_LibraryTime(lib, ec) == t + std::chrono::seconds(20));
+    CHECK(!ec);
+    fs::last_write_time(note, t - std::chrono::seconds(20));   // (older than the library: about nothing)
+    CHECK(BuildNotes_LibraryTime(lib, ec) == t);
+    printf("build notes: %s\n", s_failed == before ? "ok" : "FAILED");
+}
+
 int main(int, char** argv)
 {
     s_base = fs::temp_directory_path() /
@@ -229,6 +266,7 @@ int main(int, char** argv)
     CHECK(GameDll_FileVariant(s_base / "missing.dll") == "");
 
     Rebuilt(fs::absolute(argv[0]).parent_path());
+    Notes();
 
     // the program's fused multiply-add
     FusedStep("the C library as it starts");

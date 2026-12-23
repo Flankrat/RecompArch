@@ -48,7 +48,8 @@ fully native mode (runtime/config.h, the game's "Fully native (experimental)" se
 folder with that setting on (fully_native in its config.ini) does this without --native.
 
 After any build, a memory dump the program saved while the game was played (module_dump/<ID>/
-pending.txt) that the build turned into a module is marked included (included.txt). With --work,
+pending.txt) that the build turned into a module is marked included (included.txt), and one it
+couldn't use is marked unused (unused.txt), which the outcome says once. With --work,
 the pieces of code the game loads itself are compiled for the new library (carry_loaded_code),
 and so is the disc's apploader of a game with several programs on its disc (disc_loader_code,
 tools/disc_loader.py).
@@ -214,7 +215,10 @@ def main():
                 # (the disc's apploader pieces of a library built before there were any: the
                 # ones already there aren't compiled again)
                 b.disc_loader_code()
-            replace_text(a.status, "ok unchanged The game's code is the same as in its current build: nothing to compile\n")
+            # (what the game left was read for this comparison too)
+            said = ''.join('. ' + s for s in ([] if a.check else mark_dumps_used(env, work_root)))
+            replace_text(a.status, "ok unchanged The game's code is the same as in its current build: nothing to "
+                                   f"compile{said}\n")
             print(f'build_game_code: the code is the same ({plan["files"]} files): {a.out} stands for these sources '
                   f'({time.time() - t0:.0f} s)', flush=True)
             return 0
@@ -234,12 +238,12 @@ def main():
             b.steps += 2
             if not b.generate() or not b.compile():
                 return 1
-    mark_dumps_used(env, work_root)
+    said = ''.join('. ' + s for s in mark_dumps_used(env, work_root))
     mark_native(a.out, native)
     b.carry_loaded_code()
     b.disc_loader_code()
 
-    replace_text(a.status, f"ok Built the game's code in {time.time() - t0:.0f} s\n")
+    replace_text(a.status, f"ok Built the game's code in {time.time() - t0:.0f} s{said}\n")
     print(f'build_game_code: done in {time.time() - t0:.0f} s', flush=True)
     return 0
 
@@ -597,24 +601,43 @@ class Build:
 
 def mark_dumps_used(env, work_root):
     """The memory dumps the program saved of code a game loads while running (the hub's
-    module_dump/<ID>/, runtime/cpu/cpu.cpp) that this build turned into a module
-    (out/<ID>/rso_info.json newer than the dump): their pending.txt becomes included.txt, so
-    the launcher stops asking for a build and the probe doesn't count them again."""
+    module_dump/<ID>/, runtime/cpu/cpu.cpp), after a build read them. One that this build turned
+    into a module (out/<ID>/rso_info.json newer than the dump): its pending.txt becomes
+    included.txt, so the launcher stops asking for a build and the probe doesn't count it again.
+    One that it read without getting a module from it (tools/rel_dump.py, tools/rso.py: no module
+    linked, or none the recipe names): its text goes to unused.txt, since another build would find
+    the same; the program doesn't save it again for the same code (runtime/cpu/build_notes.h).
+    Before, the launcher asked for a build after every build of such a game. Dumps of releases
+    this build didn't read, or saved since, stay pending. Returns a sentence for each unused one."""
     hub_games = env.get('RECOMP_HUB_GAMES') or (os.path.dirname(os.path.dirname(work_root))
                                                   if work_root != ROOT else os.path.join(ROOT, 'games'))
     dumps = os.path.join(os.path.dirname(hub_games), 'module_dump')
     if not os.path.isdir(dumps):
-        return
-    for gid in os.listdir(dumps):
+        return []
+    said = []
+    for gid in sorted(os.listdir(dumps)):
         pending = os.path.join(dumps, gid, 'pending.txt')
         info = os.path.join(work_root, 'out', gid, 'rso_info.json')
-        if not (os.path.exists(pending) and os.path.exists(info)):
+        # (tools/build_generated.py writes it for every release it reads, after the dumps)
+        read = os.path.join(work_root, 'out', gid, 'overrides.txt')
+        if not os.path.exists(pending):
             continue
         made = [os.path.getmtime(os.path.join(dumps, gid, n)) for n in ('mem1_dump.bin', 'mem2_dump.bin')
                 if os.path.exists(os.path.join(dumps, gid, n))]
-        if made and os.path.getmtime(info) >= max(made):
+        if made and os.path.exists(info) and os.path.getmtime(info) >= max(made):
             os.replace(pending, os.path.join(dumps, gid, 'included.txt'))
             print(f'build_game_code: the code {gid} loads while running is in this build now', flush=True)
+        elif os.path.exists(read) and os.path.getmtime(read) >= max([*made, os.path.getmtime(pending)]):
+            why = (f"Some code {gid} loads while it runs can't be built in: the memory saved for it holds no module "
+                   'the build knows, so that code stays in the slower interpreter')
+            with open(pending, encoding='utf-8', errors='replace') as f:
+                text = f.read()
+            with open(os.path.join(dumps, gid, 'unused.txt'), 'a', encoding='utf-8', newline='\n') as f:
+                f.write(f'{why}.\nThe note saved with it:\n{text.rstrip()}\n\n')
+            os.remove(pending)
+            print(f'build_game_code: {why}', flush=True)
+            said.append(why)
+    return said
 
 
 if __name__ == '__main__':
