@@ -40,6 +40,10 @@ const Row kRows[] = {
     // (unfinished: hidden until it plays a game's disc, as in the hub; coordinator's decision on #144, point 5)
     { AppInfo::kHasPlayStation,
       { "ps1", "PlayStation", "ps1", { 0.45f, 0.55f, 0.75f }, false, PlayerKey::Wii, "", "PSEXE, PS-EXE" }, true },
+    // (unfinished: hidden until it plays a game, as in the hub. Its key file is the 3DS key file, which the key screens list;
+    // install/n3ds_plain.h stores an encrypted game as a plain .cxi; a decrypted game file needs none)
+    { AppInfo::kHasN3ds,
+      { "n3ds", "Nintendo 3DS", "", { 0.85f, 0.25f, 0.30f }, true, PlayerKey::N3ds, "3ds", "3DS, CCI, CXI, CIA, 3DSX" }, true },
 };
 
 // Whether unfinished consoles are shown too (read each time, as RomConsole_At does, so a test can try both ways)

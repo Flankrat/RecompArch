@@ -13,6 +13,7 @@
 #include <cstring>
 #include <fstream>
 #include <iterator>
+#include <map>
 #include <string_view>
 #include <vector>
 
@@ -45,12 +46,25 @@ constexpr PlayerKeyValue kXbox360[] = {
         0x48, 0xfb, 0x34, 0xb3, 0xdc, 0x19, 0x34, 0x59, 0x43, 0xdc, 0x01, 0x10, 0x10, 0x72, 0x3f, 0xe4 } },
 #endif
 };
+// The 3DS key file's names (no values): the key scrambler's constant, the key X of the slots games are encrypted with
+// (original, 7.x, New 3DS 9.3 and 9.6 methods), the slot that opens a package's title key and its six key Ys
+constexpr const char* kN3dsNames[] = { "generator",    "slot0x2CKeyX", "slot0x25KeyX", "slot0x18KeyX", "slot0x1BKeyX",
+                                       "slot0x3DKeyX", "common0",      "common1",      "common2",      "common3",
+                                       "common4",      "common5",      nullptr };
 // in PlayerKey's order
 constexpr PlayerKeyInfo kKeys[] = {
     { "Wii common key", "wii_common.key", "Wii", "common key is needed", kWii, std::size(kWii) },
     { "Xbox 360 executable key", "xbox360_executable.key", "Xbox 360", "Xbox 360 executable key is needed", kXbox360, std::size(kXbox360) },
     // named values, no hash: the game is the check (psp_plain.h); the names are psp_plain's (PspPlain_KeyNames)
     { "PSP key file", "psp.key", "PSP", "PSP key file is needed", nullptr, 0, "psp_", true },
+    // named values, no hash: the game is the check (ps3_plain.h); the names are ps3_plain's (Ps3Plain_KeyNames)
+    { "PS3 key file", "ps3.key", "PS3", "PS3 key file is needed", nullptr, 0, "ps3_", true },
+    // named values, no hash, like the PSP's (vita_plain.h; names: VitaPlain_KeyNames). Each game also brings its own
+    // licence (game_licence.h); a game whose programs are already plain needs nothing, so no "decrypted copy" button
+    { "Vita key file", "vita.key", "Vita", "Vita key file is needed", nullptr, 0, "vita_", false },
+    // named values, no hash: the game is the check (n3ds_plain.h). The names 3DS key files already use (players have such a
+    // file, "name=hex" lines); every other line of it is left out. Each is 16 bytes (N3dsPlain_KeyNames).
+    { "3DS key file", "3ds.key", "3DS", "3DS key file is needed", nullptr, 0, nullptr, false, kN3dsNames },
 };
 static_assert(std::size(kKeys) == std::size(kPlayerKeys), "a row for every PlayerKey");
 
@@ -150,21 +164,49 @@ size_t PlayerKey_Size(PlayerKey which)
     return n;
 }
 
-bool PlayerKey_Named(PlayerKey which) { return PlayerKey_Info(which).prefix != nullptr; }
+bool PlayerKey_Named(PlayerKey which) { return PlayerKey_Info(which).prefix != nullptr || PlayerKey_Info(which).names != nullptr; }
 bool PlayerKey_FileOnly(PlayerKey which) { return PlayerKey_Named(which) || PlayerKey_Info(which).count > 1; }
 
-// A named key file's text -> its fixed form in out: only the lines whose name starts with the prefix, sorted by name,
-// "<name> = <HEX>\n" each (the hex in capitals, nothing else). False with a sentence for the player when the text isn't
-// "name = hex" lines or none of them has one of the prefix's names. Every copy of a value made here is wiped.
+// The name a line is kept under: a prefix row keeps the names that start with its prefix, as they are; a names row those
+// on its list in any letter case, spelled as the list has them. Empty: the line isn't kept.
+static std::string KeptName(const PlayerKeyInfo& info, const std::string& name)
+{
+    if (info.names)
+    {
+        const auto same = [](char a, char b) { return std::tolower((unsigned char)a) == std::tolower((unsigned char)b); };
+        for (const char* const* n = info.names; *n; n++)
+            if (name.size() == std::strlen(*n) && std::equal(name.begin(), name.end(), *n, same)) return *n;
+        return {};
+    }
+    const size_t length = info.prefix ? std::strlen(info.prefix) : 0;
+    return info.prefix && name.compare(0, length, info.prefix) == 0 ? name : std::string();
+}
+
+// A named key file's text -> its fixed form in out: only the lines KeptName keeps, sorted by that name, "<name> = <HEX>\n"
+// each (the hex in capitals, nothing else). False with a sentence for the player when the text isn't "name = hex" lines,
+// none of them is kept, or one name is there twice (in two letter cases) with different digits. Every copy of a value
+// made here is wiped.
 static bool ParseNamedRow(const PlayerKeyInfo& info, const std::string& text, KeyBytes& out, std::string& error)
 {
     out.clear();
     NamedKeys keys;
     if (!PlayerKey_ParseNamed(text, keys, error)) return false;
-    const std::string prefix = info.prefix;
+    std::map<std::string, const std::vector<uint8_t>*> kept;   // (pointers into keys: no copy of a value)
     size_t length = 0;
     for (auto& [name, value] : keys)
-        if (name.compare(0, prefix.size(), prefix) == 0) length += name.size() + 3 + value.size() * 2 + 1;
+    {
+        const std::string as = KeptName(info, name);
+        if (as.empty()) continue;   // another console's or an unknown line: not kept
+        auto [it, added] = kept.emplace(as, &value);
+        if (!added)
+        {
+            if (*it->second == value) continue;
+            PlayerKey_WipeNamed(keys);
+            error = "The value " + as + " is in the file twice, with different digits.";
+            return false;
+        }
+        length += as.size() + 3 + value.size() * 2 + 1;
+    }
     if (length == 0)
     {
         PlayerKey_WipeNamed(keys);
@@ -173,12 +215,11 @@ static bool ParseNamedRow(const PlayerKeyInfo& info, const std::string& text, Ke
     }
     out.reserve(length);   // (exactly: no copies left behind by growing)
     auto digit = [](unsigned v) { return (uint8_t)(v < 10 ? '0' + v : 'A' + v - 10); };
-    for (auto& [name, value] : keys)
+    for (auto& [name, value] : kept)
     {
-        if (name.compare(0, prefix.size(), prefix) != 0) continue;   // another console's or an unknown line: not kept
         out.insert(out.end(), name.begin(), name.end());
         for (char c : std::string_view(" = ")) out.push_back((uint8_t)c);
-        for (uint8_t b : value) { out.push_back(digit(b >> 4)); out.push_back(digit(b & 15)); }
+        for (uint8_t b : *value) { out.push_back(digit(b >> 4)); out.push_back(digit(b & 15)); }
         out.push_back('\n');
     }
     PlayerKey_WipeNamed(keys);
@@ -211,7 +252,7 @@ static bool ParseHex(const char* text, size_t length, size_t size, KeyBytes& out
 bool PlayerKey_Parse(PlayerKey which, const std::string& text, KeyBytes& out)
 {
     const PlayerKeyInfo& info = PlayerKey_Info(which);
-    if (info.prefix)
+    if (PlayerKey_Named(which))
     {
         std::string error;
         return ParseNamedRow(info, text, out, error);
@@ -277,7 +318,7 @@ std::string PlayerKey_ParseMessage(PlayerKey which, const fs::path& file)
     KeyBytes b, out;
     std::string text, error;
     if (!ReadKeyText(file, b, text)) error = "That file couldn't be read, or is too big for a key file.";
-    else if (info.prefix) { if (ParseNamedRow(info, text, out, error)) error.clear(); }
+    else if (PlayerKey_Named(which)) { if (ParseNamedRow(info, text, out, error)) error.clear(); }
     else if (info.count > 1) error = "That file doesn't hold these keys.";
     else error = "That isn't a key: a key file holds " + std::to_string(size) + " bytes, or type " + std::to_string(size * 2) + " hex digits.";
     PlayerKey_Wipe(text.data(), text.size());
