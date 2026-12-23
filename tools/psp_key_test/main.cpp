@@ -18,6 +18,7 @@
 #endif
 static int fails = 0;
 void PspSaveTests(int& fails);   // save_test.cpp
+void PspNpdrmTests(int& fails);   // npdrm_test.cpp
 #define CHECK(c) do { if (!(c)) { std::printf("FAIL %s:%d %s\n", __FILE__, __LINE__, #c); fails++; } } while (0)
 
 static PspBytes Header(uint32_t tag, const char* name, uint32_t plain_size, size_t total)
@@ -734,6 +735,7 @@ int main()
     OpenWays();
     std::error_code ec;
     std::filesystem::remove_all(TestFolder(), ec);
+    PspNpdrmTests(fails);   // downloaded games: BB MAC/cipher, PGD, licence + act.dat (npdrm_test.cpp), both builds
     std::printf("%s (%d failed)\n", fails ? "FAILED" : "OK", fails);
     return fails ? 1 : 0;
 }

@@ -153,6 +153,13 @@ under GPL-2.0-or-later is tagged `last-gpl2-or-later`); see
 
     Not used: PPSSPP's `PrxDecrypter.h` (its header says GPL version 2.0 without "or later"), libkirk's `SHA1.c`/`SHA1.h` (no
     licence statement of their own), `amctrl.c` (encrypted game data and downloads; it states no licence either), and every key table.
+- **[JPCSP](https://github.com/jpcsp/jpcsp)** (GPL-3.0-or-later): PSP downloaded games with the player's own files
+  (`runtime/install/psp_npdrm/npdrm.cpp`, `runtime/install/psp_npdrm.h`): the BB MAC and BB cipher of
+  `src/jpcsp/crypto/AMCTRL.java`, `PGD.java`'s `DecryptPGD` and `DRM.java`'s licence-file / act.dat steps
+  (`GetKeyFromRif`, `DecryptActdat`, `GetConsoleKey`), commit 00ac4d6d, ported to C++. Every value JPCSP keeps in
+  `KeyVault.java` (and `DRM.java`'s own table) was removed: the steps read them by name from the player's key file.
+  `KeyVault.java` itself is not used; KIRK commands 4 and 7 run on libkirk's AES with the player's KIRK rows instead of
+  JPCSP's `KIRK.java`. Notices: `data/licenses/psp-decrypt.txt`. Not used: PPSSPP's `amctrl.c` (no licence statement).
 - **[powerpc-rs](https://github.com/encounter/powerpc-rs)** (formerly ppc750cl) by Luke Street
   (MIT OR Apache-2.0, used here under MIT): the recompiler's PowerPC instruction tables,
   `tools/ppc_isa.py`, are generated from its `isa.yaml` (commit 4643ee0: the base set, the
@@ -288,6 +295,13 @@ under GPL-2.0-or-later is tagged `last-gpl2-or-later`); see
   numbers, with its notice.
 - **[PS2SDK](https://github.com/ps2dev/ps2sdk)** by the ps2dev contributors: its documentation of file
   layouts, system call numbers and the link between the console's processors. No code is used.
+- **[Play!](https://github.com/jpd002/Play-)** by Jean-Philip Desjardins (BSD 2-clause, commit fcca0c4a):
+  `runtime/ps2/iop.h` and `iop.cpp` answer the I/O processor's calls about files, pads and memory cards with
+  code written new; the odd cases games rely on follow Play!'s modules. Its copyright line is in both files
+  and its notice in `data/licenses/play.txt`.
+- **mymc** by Ross Ridge (public domain): the memory card's
+  layout in `runtime/ps2/memory_card.h` and `memory_card.cpp` follows his description and his program;
+  the code is written new. The card file is the 8 MB `.ps2` form PCSX2 uses, so players can bring their cards.
 
 ## Online services
 
@@ -422,7 +436,14 @@ RecompArch.
 xboxrecomp's MIT-licensed `templates/new-game` (its licence is in `cores/xbox/LICENSE-xboxrecomp`).
 `cores/xbox/toolkit/` holds RecompArch's own reader of an Xbox program's header (MIT), which takes
 the place of xboxrecomp's and keeps its interface, and the kernel's names from nxdk (CC0-1.0).
-`cores/xbox/kernel/` holds the seam to RecompArch's own kernel functions (MIT) and nxdk's list of exports (CC0-1.0).
+`cores/xbox/kernel/` holds RecompArch's own kernel functions and the seam to them (MIT) and nxdk's list of exports (CC0-1.0).
+The functions (`xk_group1.c`, `xk_group3.c`) were written in a closed folder, from a note on what the console does, by a
+writer who hadn't seen xboxrecomp's. The notes took facts, no code and no text, from: nxdk's headers (CC0-1.0) and
+libraries (MIT); Microsoft's public driver documentation (CC BY 4.0); Microsoft's Open Specification
+[MS-ERREF] (codes and names of status values; the error number that belongs to each was asked of a running Windows)
+and, for one of these numbers, [MS-CIFS];
+FIPS 180-4 and RFC 2104; the results in Cxbx-Reloaded's `xbox_kernel_test_suite` (GPL-3.0) and one behaviour from
+Cxbx-Reloaded (GPL-2.0-or-later); and xboxdevwiki.net with the Xbox-Linux project's description of the management chip.
 The patches in `cores/xbox/patches/` are changes to xboxrecomp's files and carry those files'
 licences: `0001-raster-depth-plane`, `0002-self-suspend-early-resume`, `0003-raster-stencil`,
 `0006-present-hook`, `0008-kernel-log-path`, `0009-posix-get-thread-id` (the thread ID on
@@ -536,6 +557,7 @@ compared with [Musashi](https://github.com/kstenerud/Musashi) by Karl Stenerud (
   | how the graphics library keeps its books, in `runtime/vita/kernel/vita_gxm*` | `vita3k/modules/SceGxm/SceGxm.cpp`, `gxm/include/gxm/types.h` | the behaviour, error numbers' occasions and the layout of shader files; no code |
   | `tools/vita/system_functions.txt` | `vita3k/nids/include/nids/nids.inc`, `vita3k/modules/` | written by `tools/vita/survey.py`: names and numbers of system functions, and which ones Vita3K has its own version of |
   | seven error numbers in `runtime/vita/kernel/vita_kernel.h` | `vita3k/kernel/include/kernel/types.h` | the numbers only, no code |
+  | where an instruction's fields and a shader file's head lie, and what a move does, in `runtime/vita/gpu/vita_shader.cpp` | `vita3k/shader/src/usse_translator_entry.cpp`, `vita3k/shader/src/usse_decode_helpers.cpp`, `vita3k/shader/src/translator/data.cpp`, `vita3k/shader/src/translator/special.cpp`, `vita3k/shader/include/shader/usse_types.h`, `vita3k/gxm/include/gxm/types.h` | the layout and meaning only; the translator is our own (moves only, straight to SPIR-V) |
 
 - [UVLoader](https://github.com/yifanlu/UVLoader) by Yifan Lu (Apache-2.0): two of the cases in that file (writing
   addresses into Thumb instructions) come from it by way of Vita3K. The licence's text, as UVLoader ships it:
@@ -589,11 +611,14 @@ the points and the look at the title are RecompArch's own.
 ### The SNES as a whole (in development, `runtime/retro_mesen/`)
 
 The SNES (`runtime/retro_mesen`) runs on the picture chip, memory transfers, timers and sound chip of
-[MesenCE](https://github.com/nesdev-org/MesenCE) (b21adf2, GPL-3.0-or-later, Copyright (C) 2014-2026 Sour, 2026 contributors): the build downloads the 54
+[MesenCE](https://github.com/nesdev-org/MesenCE) (b21adf2, GPL-3.0-or-later, Copyright (C) 2014-2026 Sour, 2026 contributors), and on its Super FX
+(`Core/SNES/Coprocessors/GSU/`, with `BaseCoprocessor.h`) for cartridges that have one: the build downloads the 61
 files listed in `cmake/mesen.cmake`, unchanged. With them come miniz (public domain, unlicense.org) and
 magic_enum (MIT, Daniil Goncharov). `snes_machine.cpp` is derived from MesenCE's `Core/SNES/SnesConsole.cpp`, `SnesCpu.cpp`, `Spc.cpp`,
-`SnesControlManager.cpp` and `Input/SnesController.cpp`; `mesen_rest.h` gives MesenCE's names to parts written for RecompArch. MesenCE's
-processors aren't used, and its two files with data out of the console (the sound chip's table and start-up program) are never downloaded. In their place stand
+`SnesControlManager.cpp`, `Input/SnesController.cpp` and, for the Super FX's pages and clock, `BaseCartridge.cpp`; `mesen_rest.h` gives MesenCE's
+names to parts written for RecompArch. The Super FX's wiring in `runtime/snes/snes_cartridge.c` and `tools/snes/cartridge.py` follows the mappings
+of MesenCE's `Gsu.cpp`, and its RAM size and battery rule those of `BaseCartridge.cpp`. MesenCE's
+65816 and SPC700 aren't used, and its two files with data out of the console (the sound chip's table and start-up program) are never downloaded. In their place stand
 `runtime/snes/smooth4.c` and `runtime/snes/snes_boot.c`, written for RecompArch. When the 65816 goes on after WAI follows bsnes and MesenCE. So do the pointers
 of its (d,X) in emulation, and the read its two-cycle instructions make before an interrupt.
 

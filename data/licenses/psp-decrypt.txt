@@ -50,3 +50,12 @@ psp_save_chnnlsv.h
 Written for RecompArch (GPL-3.0-or-later): psp_key_slots.h, psp_key_switch.h, psp_prx_decrypt.h,
 *.slots.inc (names and sizes only), ext/libkirk/SHA1.h and ext/libkirk/psp_sha1.cpp (in place of libkirk's
 SHA1.c, which states no licence).
+
+psp_npdrm/npdrm.cpp (PSP downloaded games)
+  Ported to C++ from JPCSP's src/jpcsp/crypto/AMCTRL.java, PGD.java and DRM.java (commit
+  00ac4d6daedd89c0492093ae83fb0d3d819af414): "This file is part of jpcsp. Jpcsp is free software: you can
+  redistribute it and/or modify it under the terms of the GNU General Public License as published by the Free
+  Software Foundation, either version 3 of the License, or (at your option) any later version." (kept at the top of
+  the file). Modified for RecompArch (Dec 2026): every value of JPCSP's KeyVault.java and DRM.java's own table
+  removed and read by name from the player's key file; KIRK commands 4/7 done with libkirk's AES; the fuse-key
+  commands refused; logging, the memory-mapped structs and the HLE module left out.

@@ -21,18 +21,24 @@ extern ptrdiff_t g_xbox_mem_offset;
 
 /* ---- what there is ---- */
 
-/* Our functions, a table per group: XK_GROUP(xk_group1) and so on. None yet. */
+/* Our functions, a table per group (xk_group<n>.c) */
+extern const XkEntry xk_group1[], xk_group3[];
+extern const unsigned xk_group1_count, xk_group3_count;
 #define XK_GROUP(name) { name, &name##_count }
 static const struct { const XkEntry *entries; const unsigned *count; } s_groups[] = {
-    { NULL, NULL }
+    XK_GROUP(xk_group1),
+    XK_GROUP(xk_group3),
 };
-/* and our data exports: XK_GROUP_DATA(xk_group3). None yet. */
+/* and our data exports */
+extern const XkData xk_group3_data[];
+extern const unsigned xk_group3_data_count;
 #define XK_GROUP_DATA(name) { name##_data, &name##_data_count }
 static const struct { const XkData *exports; const unsigned *count; } s_data_groups[] = {
-    { NULL, NULL }
+    XK_GROUP_DATA(xk_group3),
 };
 
-/* The functions and data exports that are ours unless RECOMP_XBOX_KERNEL says otherwise, ended by 0. None yet. */
+/* The functions and data exports that are ours unless RECOMP_XBOX_KERNEL says otherwise, ended by 0. None
+ * yet: groups 1 and 3 are here to be tried (RECOMP_XBOX_KERNEL=ours) until games have run with them. */
 static const uint16_t s_default_ours[] = { 0 };
 
 /* Functions that share something and so change over only together, each set ended by 0 */
@@ -357,10 +363,11 @@ void xk_seam_import(uint32_t number, uint32_t *data_va, void (**bridge)(void), i
 void xk_seam_install(void)
 {
     unsigned i;
+    xk_console_install();
     for (i = 0; i < sizeof(s_groups) / sizeof(s_groups[0]); i++)
-        if (s_groups[i].entries) xk_seam_add(s_groups[i].entries, *s_groups[i].count);
+        xk_seam_add(s_groups[i].entries, *s_groups[i].count);
     for (i = 0; i < sizeof(s_data_groups) / sizeof(s_data_groups[0]); i++)
-        if (s_data_groups[i].exports) xk_seam_add_data(s_data_groups[i].exports, *s_data_groups[i].count);
+        xk_seam_add_data(s_data_groups[i].exports, *s_data_groups[i].count);
     memset(s_imported, 0, sizeof(s_imported));
     xk_seam_choose(getenv("RECOMP_XBOX_KERNEL"));
     xbox_kernel_set_own_imports(xk_seam_import);

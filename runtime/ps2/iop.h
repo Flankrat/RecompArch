@@ -1,0 +1,113 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Written for RecompArch; parts follow Play! (BSD-2-Clause), whose notice is kept:
+// Copyright (c) 2006-2026, Jean-Philip Desjardins (Play!)
+//
+// The PlayStation 2's second processor, as far as a program can tell: it answers calls about files, pads and memory cards.
+//
+// WHAT THIS IS, IN PLAIN WORDS
+// Files, pads and cards hang on a small second processor. A program sends it a packet over a wire (SIF): "call number so-and-so,
+// here is a buffer, put the answer there". On the console modules from its ROM answer. We have no ROM and need none: this answers the
+// same calls with code of our own. A service is there only after the program has loaded the module that has it, as on the console.
+//
+// Nothing is made up: what a program asks for and isn't here is written down in `missing` and gets the console's answer for
+// "there is no such thing". Modules a program brings along would have to run; they are named there too (the next stage runs them).
+//
+// The numbers and buffers of the calls are the ones PS2SDK's libraries for the main processor use (libpad, libmc, fileio, loadfile; AFL-2.0,
+// facts only, no code). Modified for RecompArch: what games rely on in odd cases follows Play! (Source/iop/Iop_McServ.cpp and Iop_PadMan.cpp at
+// commit fcca0c4a, BSD-2-Clause, notice in data/licenses/play.txt); written new.
+#pragma once
+#include <deque>
+#include <memory>
+#include <string_view>
+
+#include "memory_card.h"
+
+namespace iop
+{
+struct Pad // what a player does with a DualShock 2
+{
+    bool there = false;
+    uint16_t buttons = 0;                             // pressed ones, the console's bits (below)
+    uint8_t sticks[4] = {0x80, 0x80, 0x80, 0x80};     // right across, right down, left across, left down
+    uint8_t pressure[12]{};                           // right, left, up, down, triangle, circle, cross, square, L1, R1, L2, R2; 0 of a pressed button: full
+};
+enum Button : uint16_t
+{
+    B_SELECT = 1, B_L3 = 2, B_R3 = 4, B_START = 8, B_UP = 0x10, B_RIGHT = 0x20, B_DOWN = 0x40, B_LEFT = 0x80,
+    B_L2 = 0x100, B_R2 = 0x200, B_L1 = 0x400, B_R1 = 0x800, B_TRIANGLE = 0x1000, B_CIRCLE = 0x2000, B_CROSS = 0x4000, B_SQUARE = 0x8000
+};
+
+class Side
+{
+public:
+    Side();
+    // The main processor's memory: false when a part of it isn't there.
+    std::function<bool(uint32_t address, void* out, uint32_t size)> read_main;
+    std::function<bool(uint32_t address, const void* in, uint32_t size)> write_main;
+    std::function<Pad(int port)> pad;                         // empty: no pads
+    std::function<void(int port, bool small, uint8_t big)> rumble;
+    std::function<void(std::string_view)> print;              // what the program prints
+    std::filesystem::path folder;                             // the program's own: host:, cdrom0: and names without a device. Only read, never left
+    ps2::MemoryCard card[2];
+    char region = 'A';                                        // what the version text says: A America, E Europe, J Japan
+
+    // The wire: data for an address on this side; `call`: it is a packet, answer it.
+    bool Receive(uint32_t address, const void* data, uint32_t size, bool call);
+    std::deque<std::vector<uint32_t>> to_main;                // packets for the main processor, in order
+    uint32_t main_packets = 0;                                // where it wants them (0: it doesn't listen yet)
+    static constexpr uint32_t PACKETS = 0x1000;               // where it sends its own
+
+    void HalfPicture(); // 60 times a second of the console's time: the pads' state goes to the program
+    void Restart();     // of this processor: loaded modules, open files and pads are gone
+    std::vector<std::string> missing; // what was asked for and isn't here, each once
+
+private:
+    struct Open
+    {
+        enum Kind { NONE, DISK, MEMORY, CARD, FOLDER } kind = NONE;
+        std::vector<uint8_t> data; // MEMORY
+        std::shared_ptr<void> file; // DISK
+        uint64_t size = 0, at = 0;
+        int port = 0;
+        int32_t number = 0;        // CARD
+        std::vector<ps2::MemoryCard::Entry> entries; // FOLDER
+    };
+    struct PadPort
+    {
+        uint32_t area = 0, step = 0, frame = 0; // the program's buffer: two halves, `step` bytes apart
+        bool old = false, analog = false, pressure = false, locked = false;
+        uint8_t align[6] = {0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF}, direct[6]{};
+    };
+    using Args = std::vector<uint8_t>;
+
+    void Packet(uint32_t at);
+    void Send(uint32_t what, const std::vector<uint32_t>& words);
+    void Miss(const std::string& what);
+    bool Call(uint32_t service, uint32_t function, Args& a, uint32_t size); // `a`: what was sent, then the answer; at least 2 KB
+    void Files(uint32_t function, Args& a, uint32_t size);
+    void Loader(uint32_t function, Args& a);
+    void Memory(uint32_t function, Args& a);
+    void Pads(Args& a);
+    void Cards(uint32_t function, Args& a);
+    int32_t LoadModule(const std::string& name);
+    int32_t OpenFile(const std::string& name, uint32_t flags, bool folder);
+    int32_t ReadFile(int32_t file, uint32_t to, uint32_t size);
+    int32_t WriteFile(int32_t file, const std::vector<uint8_t>& data);
+    int32_t Stat(const std::string& name, uint8_t* out);
+    bool Whole(const std::string& name, std::vector<uint8_t>& out);
+    bool OnDisk(const std::string& name, std::filesystem::path& out) const;
+    void WritePad(int port, const Pad& p);
+    void Rumble(int port);
+    std::vector<uint8_t> FromMain(uint32_t address, uint32_t size);
+
+    std::vector<uint8_t> ram_;
+    std::map<uint32_t, uint32_t> heap_;          // what is taken: where, how much
+    std::map<uint32_t, uint32_t> servers_;       // number of the service -> the address a program calls it by
+    std::vector<std::string> loaded_;
+    std::vector<Open> files_;
+    PadPort pads_[2];
+    uint32_t pad_lines_ = 0, pad_frame_ = 0;     // the buffer that says which ports are open
+    int32_t card_answer_ = 0;                    // the card service's last one: a call it doesn't know repeats it
+    bool card_seen_[2]{};
+};
+} // namespace iop
