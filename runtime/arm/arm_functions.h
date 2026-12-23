@@ -18,6 +18,11 @@
 //     No host frame holds anything of the guest's, so any way a program may jump works.
 //   * Other guest threads get their turn inside ARM_TICK (loops, tail calls) and ARM_SWI, on another
 //     host stack; the function then goes on as if nothing had happened.
+//   * Or without a host stack for each thread: code written with Options(leaves=True) has its registers in
+//     *c at those places, and c->r[15] = where it goes on. The runtime puts another thread's state into *c
+//     and sets c->leave; everybody returns down to arm_run(), and that ends as well. The next arm_run() goes
+//     on with whatever is in *c. Loops have an entry at their top for that, and there is
+//     one behind every system call.
 #include <cstddef>
 #include <cstdint>
 #include <vector>
@@ -79,7 +84,7 @@ private:
 };
 
 // Runs from c->r[15] until the program goes to `stop` (an address no code has), or to a place
-// nobody recompiled: false then, and c->r[15] says where.
+// nobody recompiled, or somebody set c->leave: false then, and c->r[15] says where.
 bool arm_run(ArmCtx* c, uint32_t stop);
 
 // A call or jump to an address only known now. If no function begins there, c->r[15] keeps the
@@ -108,7 +113,12 @@ inline void arm_call(ArmCtx* c, uint32_t to)
 #define ARM_TAIL(f, address)                                      \
     do                                                            \
     {                                                             \
-        if (__builtin_expect(c->ticks < 0, 0)) c->code->tick(c);  \
+        if (__builtin_expect(c->ticks < 0, 0))                    \
+        {                                                         \
+            c->r[15] = (address);                                 \
+            c->code->tick(c);                                     \
+            if (c->leave) return;                                 \
+        }                                                         \
         ARM_MUSTTAIL f(c, 0);                                     \
     } while (0)
 #define ARM_TAIL_TO(address)                                      \
@@ -117,7 +127,11 @@ inline void arm_call(ArmCtx* c, uint32_t to)
         uint32_t begin;                                           \
         const ArmFunction next = arm_find(c, (address), &begin);  \
         if (!next) return;                                        \
-        if (__builtin_expect(c->ticks < 0, 0)) c->code->tick(c);  \
+        if (__builtin_expect(c->ticks < 0, 0))                    \
+        {                                                         \
+            c->code->tick(c);                                     \
+            if (c->leave) return;                                 \
+        }                                                         \
         ARM_MUSTTAIL next(c, begin);                              \
     } while (0)
 #else
