@@ -1,7 +1,7 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later */
 /* Written for RecompArch.
  * ps2_game.h: what a PlayStation 2 program's own code library hands to the console family (ps2_family.cpp). The library is built on the
- * player's PC from the player's program (tools/ps2/build_library.py): the pieces of translated code, one per program file. */
+ * player's PC from the player's program (tools/library_cores/core_ps2.py): the pieces of translated code, one per program file. */
 #ifndef RECOMPARCH_PS2_GAME_H
 #define RECOMPARCH_PS2_GAME_H
 

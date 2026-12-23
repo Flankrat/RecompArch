@@ -93,7 +93,7 @@ iop::Pad PadOf(const RaHost* host, int port)
     return out;
 }
 
-// The program's translated code (tools/ps2/build_library.py), or nullptr with the reason. It stays loaded to the end. Whether it fits the
+// The program's translated code (tools/library_cores/core_ps2.py), or nullptr with the reason. It stays loaded to the end. Whether it fits the
 // program needs no check: each function's bytes are compared with memory before it runs (runtime/mips/mips_code.h).
 const Ps2Library* LoadCode(const char* file, std::string& why)
 {
@@ -299,7 +299,7 @@ RaGame* Open(const RaHost* host, const RaGameInfo* game, char* err, size_t err_s
         std::string why;
         g->code = LoadCode(game->game_code_lib, why);
         if (!g->code)
-            Say(g.get(), RA_LOG_WARN, "the program's compiled code can't be used, it runs interpreted: " + why);
+            Say(g.get(), RA_LOG_WARN, "the program's compiled code can't be used (" + why + "). Build it again; until then it runs interpreted, which is much slower");
     }
     return g.release();
 }
