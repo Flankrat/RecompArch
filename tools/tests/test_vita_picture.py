@@ -24,6 +24,9 @@ NEVER, LESS, EQUAL, LESS_EQUAL, GREATER, NOT_EQUAL, GREATER_EQUAL, ALWAYS = (n <
 F32, F16, S16N, S16, U8N, S8N, U16N, U8, S8, U16 = 9, 8, 7, 3, 4, 5, 6, 0, 1, 2
 GRID, HAIR = 512, F(1, 10000)       # corners lie on this part of a pixel; closer depths than that aren't told apart
 OVER = 0x5454110F       # color and alpha: times the new one's alpha, and what is there times the rest
+SWIZZLED, LINEAR, STRIDED = 0, 3, 6             # kinds of texture (which sceGxmTextureInit*)
+REPEAT, MIRROR, CLAMP, MIRROR_CLAMP = 0, 1, 2, 3
+ABGR, ARGB, RGBA, BGRA, XBGR, XRGB, RGBX, BGRX = (0x0C000000 | n << 12 for n in range(8))     # SCE_GXM_TEXTURE_FORMAT_U8U8U8U8_* and their X8 ones (gxm.h)
 
 
 def find_headers():
@@ -46,6 +49,7 @@ class Model:
             v = (v * 1664525 + 1013904223) & 0xFFFFFFFF
         self.near = [0] * len(self.memory)              # how many steps off it may be: one for each time it was blended
         self.order, self.write, self.cull = LESS_EQUAL, True, 0
+        self.textures, self.slack = {}, 0               # slack: how many steps a painted pixel may be off (filtered texels)
 
     def scene(self, y, width=64, height=48, form=0, first=None, poke=()):
         """poke: (word, value) pairs the program writes into its surface's description after sceGxmColorSurfaceInit"""
@@ -74,9 +78,51 @@ class Model:
         self.clip = c
         self.list += [8, 0x80000000, *c]
 
-    def draw(self, corners, color, indices=None, shape=TRIANGLES, wide=False, instances=1, shader=0, form=F32, blend=None, offset=0, stride=None, first=0, there=True):
-        """corners: x, y in pixels, depth, and w if it isn't 1"""
+    def texture(self, n, texels, width, height, kind=LINEAR, form=ABGR, line=None, u=REPEAT, v=REPEAT, linear=False, mipmaps=1, at=0, minify=None):
+        """Texture n: texels as 32-bit words, `line` texels from one line to the next. kind LINEAR, STRIDED or SWIZZLED; form: SCE_GXM_TEXTURE_FORMAT_U8U8U8U8_*.
+        linear: the magnifying filter (the one level 0 is sampled with); minify: the minifying one if it differs (unused by the card for now, but part of the sampler)"""
+        line = line or width
+        last = 4 * line if kind == STRIDED else mipmaps
+        self.list += [9, n, kind, form, width, height, last, u, v, int(linear), int(linear if minify is None else minify), at, len(texels), *texels]
+        self.textures[n] = (texels, width, height, line, form, u, v, linear)
+
+    def texel(self, n, s, t):
+        """What texture n gives at s, t (0 to 1 across it), as the card samples level 0: red, green, blue, alpha in 0..255, perhaps a fraction"""
+        texels, width, height, line, form, u, v, linear = self.textures[n]
+        order = ('ABGR', 'ARGB', 'RGBA', 'BGRA', '1BGR', '1RGB', 'RGB1', 'BGR1')[form >> 12 & 7]
+
+        def place(i, size, mode):
+            if mode == REPEAT:
+                return i % size
+            if mode == MIRROR:
+                m = i % (2 * size)
+                return m if m < size else 2 * size - 1 - m
+            return min(max(i, 0), size - 1)
+
+        def one(x, y):
+            word = texels[line * place(y, height, v) + place(x, width, u)]
+            return [word >> 8 * (3 - order.index(c)) & 255 if c in order else 255 for c in 'RGBA']
+        x, y = F(s) * width, F(t) * height
+        if not linear:
+            return one(int(x // 1), int(y // 1))
+        x, y = x - F(1, 2), y - F(1, 2)
+        i, j = int(x // 1), int(y // 1)
+        a, b = x - i, y - j
+        corners = [(one(i, j), (1 - a) * (1 - b)), (one(i + 1, j), a * (1 - b)), (one(i, j + 1), (1 - a) * b), (one(i + 1, j + 1), a * b)]
+        return [sum(c[k] * w for c, w in corners) for k in range(4)]
+
+    def draw(self, corners, color, indices=None, shape=TRIANGLES, wide=False, instances=1, shader=0, form=F32, blend=None, offset=0, stride=None, first=0, there=True, at=None):
+        """corners: x, y in pixels, depth, and w if it isn't 1. at: where texture 3 is sampled (shaders 5 and 6), which then gives the color"""
         indices = list(range(len(corners))) if indices is None else indices
+        self.slack = 0
+        if at is not None:
+            color = self.texel(3, *at) if there else (0, 0, 0, 0)
+            if any(F(c).denominator != 1 for c in color):          # (between texels: the card rounds its way, and weighs in steps of 1/256)
+                self.slack = 2
+            color = [int(F(c) + F(1, 2)) for c in color]
+            uniforms = [bits(float(at[0])), bits(float(at[1])), 0, 0]
+        else:
+            uniforms = [bits(c / 255) for c in color]
         v, places = self.view, []
         for x, y, z, *w in corners:
             w = F(w[0]) if w else F(1)
@@ -87,7 +133,7 @@ class Model:
         for n, p in enumerate(places):
             struct.pack_into('<4' + pack, data, offset + stride * (n + first), *(float(c) if pack in 'fe' else self.whole(c * times) for c in p))
         data += bytes(-len(data) % 4)
-        self.list += [2, shape, wide, instances, shader, form | 4 << 8, offset, stride, first, blend is not None, blend or 0, *(bits(c / 255) for c in color)]
+        self.list += [2, shape, wide, instances, shader, form | 4 << 8, offset, stride, first, blend is not None, blend or 0, *uniforms]
         self.list += [len(data) // 4, *struct.unpack(f'<{len(data) // 4}I', data), len(indices), *indices]
         if not there:
             return
@@ -157,6 +203,7 @@ class Model:
                 value = (None, x + y, x - y, y - x, min(s[k], d[k]), max(s[k], d[k]))[how]
                 new[k] = int(min(max(value, 0), 1) * 255 + F(1, 2))
             self.near[at] += 1
+        self.near[at] += self.slack
         for k, p in enumerate(places):
             if mask >> ((k + 1) % 4) & 1:           # (alpha, red, green, blue)
                 old = old & ~(255 << p) | new[k] << p
@@ -321,6 +368,120 @@ class PictureTest(kernel.Programs):
         m.draw([(2, 2, 0), (60, 3, 0), (31, 44, 0)], (11, 22, 33, 44), shader=4)
         m.end()
         self.check(m)
+
+    @staticmethod
+    def cells(m, places, shader=5):
+        """One small triangle for each place a texel is fetched at, 16 to a scene"""
+        for k, at in enumerate(places):
+            x, y = 16 * (k % 4), 12 * (k // 4)
+            m.draw([(x + 1, y + 1, 0), (x + 15, y + 2, 0), (x + 4, y + 11, 0)], None, shader=shader, at=at)
+
+    def test_textures(self):
+        """Texels fetched by our own sampling instruction (the stand-in sampler layout, vita_shader.h): a linear texture and a strided one, every way of
+        addressing, the eight orders of an eight-bit texel, and filtering between texels"""
+        dice = random.Random(7)
+        m = Model(48 * 4)
+        m.scene(0)
+        m.texture(3, [dice.getrandbits(32) for _ in range(8 * 4)], 8, 4)                                  # repeated both ways
+        self.cells(m, [(F(2 * i + 1, 16) + dice.randrange(-2, 3), F(2 * j + 1, 8) + dice.randrange(-2, 3)) for i, j in ((0, 0), (7, 3), (3, 1), (5, 2), (1, 3), (6, 0), (2, 2), (4, 1))])
+        m.texture(3, [dice.getrandbits(32) for _ in range(5 * 5)], 3, 5, STRIDED, line=5, u=MIRROR, v=CLAMP)  # lines longer than the texture
+        self.cells(m, [(F(2 * i + 1, 6), F(2 * j + 1, 10)) for i, j in ((-1, 0), (-2, 4), (3, 2), (4, 1), (5, -3), (0, 7), (1, 9), (2, 2))])
+        m.end()
+        m.scene(48)
+        for form in (ABGR, ARGB, RGBA, BGRA, XBGR, XRGB, RGBX, BGRX):
+            m.texture(3, [dice.getrandbits(32) for _ in range(8)], 8, 1, form=form, u=CLAMP)
+            self.cells(m, [(F(5, 16), F(1, 2)), (F(-1, 3), F(1, 2))])
+        m.end()
+        m.scene(96)
+        m.texture(3, [dice.getrandbits(32) for _ in range(8 * 4)], 8, 4, linear=True)                     # between texels, also across the edge
+        self.cells(m, [(F(4 * i + 3, 32), F(4 * j + 3, 16)) for i in range(8) for j in (0, 3)])
+        m.end()
+        m.scene(144)
+        m.texture(3, [dice.getrandbits(32) for _ in range(8 * 2)], 8, 2, line=8, u=CLAMP, v=MIRROR, linear=True)
+        self.cells(m, [(F(4 * i + 1, 32), F(2 * j + 1, 8)) for i in range(-1, 9, 2) for j in (-2, 1, 5)])
+        m.end()
+        self.check(m)
+
+    def test_textures_far_lines(self):
+        """A strided texture with the longest lines there are (32768 texels: every part of the stride's field counts, its top bits too) and a width that
+        isn't a multiple of 8"""
+        dice = random.Random(11)
+        m = Model(96)
+        m.scene(0)
+        m.texture(3, [dice.getrandbits(32) for _ in range(32768 + 3)], 3, 2, STRIDED, line=32768, u=CLAMP, v=CLAMP)
+        self.cells(m, [(F(1, 6), F(1, 4)), (F(5, 6), F(3, 4)), (F(1, 2), F(3, 4)), (F(1, 6), F(3, 4))])
+        m.end()
+        m.scene(48)
+        m.texture(3, [dice.getrandbits(32) for _ in range(4100 * 2)], 3, 2, STRIDED, line=4100, u=CLAMP, v=CLAMP)   # (4100 - 1 = 512 << 3 | 3: only the middle field's top bit)
+        self.cells(m, [(F(1, 6), F(1, 4)), (F(5, 6), F(3, 4)), (F(1, 2), F(3, 4)), (F(1, 6), F(3, 4))])
+        m.end()
+        self.check(m)
+
+    def test_textures_many(self):
+        """More textures in one scene than vita_card.cpp makes (1024; each is its own piece of the card's memory, and a card allows only so many):
+        said once, those draws left out, the rest drawn, and the next scene can have its own textures again"""
+        dice = random.Random(13)
+        m = Model(96)
+        m.scene(0)
+        for k in range(1024 + 3):
+            m.texture(3, [dice.getrandbits(32) for _ in range(8)], 8, 1)
+            x, y = 16 * (k % 4), 12 * (k // 4 % 4)
+            m.draw([(x + 1, y + 1, 0), (x + 15, y + 2, 0), (x + 4, y + 11, 0)], None, shader=5, at=(F(1, 16), F(1, 2)), there=k < 1024)
+        m.draw([(1, 40, 0), (60, 41, 0), (30, 47, 0)], (200, 100, 50, 255))
+        m.end()
+        m.scene(48)
+        m.texture(3, [dice.getrandbits(32) for _ in range(8)], 8, 1)
+        m.draw([(1, 1, 0), (15, 2, 0), (4, 11, 0)], None, shader=5, at=(F(1, 16), F(1, 2)))
+        m.end()
+        self.check(m, ['this many textures in one scene'])
+
+    def test_textures_shared_samplers(self):
+        """Samplers are shared by their settings: two textures in one scene alike but for v's way of addressing (repeat, then mirror) must each get
+        their own (the recheck reviewer's case; outside 0..1 on v the two differ). The same for two alike but for the magnifying filter
+        (linear with a nearest minifying filter, then nearest), sampled between texels"""
+        dice = random.Random(17)
+        m = Model(96)
+        m.scene(0)
+        m.texture(3, [dice.getrandbits(32) for _ in range(8 * 4)], 8, 4, u=CLAMP, v=REPEAT)
+        self.cells(m, [(F(5, 16), F(-3, 8)), (F(3, 16), F(11, 8))])
+        m.texture(3, [dice.getrandbits(32) for _ in range(8 * 4)], 8, 4, u=CLAMP, v=MIRROR)
+        self.cells(m, [(F(5, 16), F(-3, 8)), (F(3, 16), F(11, 8)), (F(7, 16), F(-5, 8))])
+        m.end()
+        m.scene(48)
+        m.texture(3, [dice.getrandbits(32) for _ in range(8 * 4)], 8, 4, linear=True, minify=False)
+        self.cells(m, [(F(7, 32), F(3, 16)), (F(13, 32), F(9, 16))])
+        m.texture(3, [dice.getrandbits(32) for _ in range(8 * 4)], 8, 4)
+        self.cells(m, [(F(7, 32), F(3, 16)), (F(13, 32), F(9, 16)), (F(21, 32), F(7, 16))])
+        m.end()
+        self.check(m)
+
+    def test_textures_refused(self):
+        """What isn't known yet about textures is said, the draw is left out, and the rest is drawn"""
+        m = Model(48)
+        m.scene(0)
+        corners = [(2, 2, 0), (60, 3, 0), (31, 44, 0)]
+        say = []
+        for how, what in (({'kind': SWIZZLED, 'width': 4, 'height': 4}, "a texture that isn't in lines (swizzled, tiled or a cube)"),
+                          ({'width': 6}, "a linear texture whose width isn't a multiple of 8"),
+                          ({'u': MIRROR_CLAMP}, 'a texture with this way of addressing'),
+                          ({'mipmaps': 2}, 'a texture with mipmaps'),
+                          ({'at': 0xFFFFF000}, "a texture outside the program's memory"),
+                          ({'kind': STRIDED, 'line': 2}, 'a texture whose lines are shorter than it is wide')):   # (the kernel lets 8-byte lines through)
+            k = {'width': 8, 'height': 2, **how}
+            m.texture(3, [1] * (k['width'] * k['height']), k.pop('width'), k.pop('height'), **k)
+            m.draw(corners, None, shader=5, at=(F(1, 2), F(1, 2)), there=False)
+            say.append(what)
+        m.texture(3, [0x11223344] * 8, 8, 1)
+        m.draw(corners, None, shader=6, at=(F(1, 2), F(1, 2)), there=False)
+        word = 0x1C << 59 | 1 << 50 | 1 << 42 | 1 << 34 | 3 << 30 | 4 << 21 | 0 << 14 | 64 << 7
+        say.append(f"a shader with a sampling of a texture the file doesn't name ({word:016x})")
+        # Shader 7: its uniforms reach into the textures' registers, though register 16 + their count (0xFFFFFFF2) wraps round to 2 in 32 bits
+        m.draw(corners, None, shader=7, at=(F(1, 2), F(1, 2)), there=False)
+        word = 0x1C << 59 | 1 << 50 | 1 << 42 | 1 << 34 | 3 << 30 | 4 << 21 | 16 << 14 | 76 << 7
+        say.append(f"a shader with uniforms that reach into the textures' registers ({word:016x})")
+        m.draw(corners, None, shader=5, at=(F(1, 2), F(1, 2)))
+        m.end()
+        self.check(m, say)
 
     def test_surface_written_over(self):
         """A program writes over its surface's description after it was set up: a stride that would wrap round in 32 bits, no height, short lines.

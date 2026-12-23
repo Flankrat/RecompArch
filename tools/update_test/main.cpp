@@ -417,6 +417,14 @@ void TestOffer()
     CHECK(OfferFor(m, "v1.1.0", mine, 999) == Offer::Rebuilt && OfferFor(m, "v1.1.0", mine, 1000) == Offer::None);
     CHECK(OfferFor(m, "v1.1.0", mine, 2000) == Offer::None);
     CHECK(OfferFor(m, "v1.1.0", mine, 0) == Offer::Rebuilt && OfferFor(m, "v1.1.0", m.commit, 0) == Offer::None);
+    // the release itself, packaged before its tag and so named by git describe (Sentry
+    // RECOMPARCH-B: v0.1.52 called itself v0.1.51-10-gb56f84e and was offered itself forever)
+    CHECK(OfferFor(m, "v1.0.9-10-g2222222", m.commit, 0) == Offer::None);
+    CHECK(OfferFor(m, "v1.0.9-10-g2222222", m.commit, 500) == Offer::None);
+    // ... but another commit's development build of the older version still gets the update,
+    // and a commit that isn't a full one decides nothing
+    CHECK(OfferFor(m, "v1.0.9-10-g1111111", mine, 0) == Offer::Newer);
+    CHECK(OfferFor(m, "v1.0.9-10-g2222222", "2222222", 0) == Offer::Newer);
     m.changes = { { "v1.1.0", "eleven" }, { "v1.0.9", "nine" }, { "v1.0.8", "eight" } };
     CHECK(ChangesSince(m, "v1.0.8") == "eleven\n\nnine" && ChangesSince(m, "v1.1.0") == "eleven");
 }

@@ -57,14 +57,14 @@ class BlockCtx(Ctx):
         self.jump(self.imm(last=True) << 8 | lo)
 
 
-def emit_code(space, entries, prefix="m6502", max_insns=400, bank=None):
-    """C++ text for all code reachable from `entries`, and what was found (flow.Code). space: see
+def emit_functions(space, entries, prefix="m6502", max_insns=400, bank=None):
+    """All code reachable from `entries`: ([(name, C text, its rows of the table)], flow.Code). space: see
     flow.py; or a function address -> byte or None for memory without banks, and `entries` are then
     just addresses. bank(shift, addr): see blocks.groups."""
     if callable(space):
         space, entries = Plain(space), [(0, e) for e in entries]
     code = find_code(space, entries)
-    out, rows = [], []
+    found = []
     for shift in sorted({s for s, _ in code.insns}):
         insns = {a: v for (s, a), v in code.insns.items() if s == shift}
         leaders = {a for s, a in code.leaders if s == shift}
@@ -79,8 +79,12 @@ def emit_code(space, entries, prefix="m6502", max_insns=400, bank=None):
         def read_byte(addr, shift=shift):
             return space.reader(shift, addr)(addr)
 
-        text, more = blocks.write("%s_%X" % (prefix, shift & 0xFFFFFFFF), "M6502", insns, leaders, read_byte, lines_of,
+        found += blocks.functions("%s_%X" % (prefix, shift & 0xFFFFFFFF), "M6502", insns, leaders, read_byte, lines_of,
                                   max_insns, bank and (lambda a, shift=shift: bank(shift, a)), shift)
-        out.append(text)
-        rows += more
-    return "\n".join(out) + blocks.table(prefix, "M6502", rows), code
+    return found, code
+
+
+def emit_code(space, entries, prefix="m6502", max_insns=400, bank=None):
+    """The same as one text with its table, and flow.Code."""
+    found, code = emit_functions(space, entries, prefix, max_insns, bank)
+    return "\n".join([text for _, text, _ in found] + [""]) + blocks.table(prefix, "M6502", [r for _, _, rows in found for r in rows]), code

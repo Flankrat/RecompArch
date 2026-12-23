@@ -55,6 +55,19 @@ def recipes(rng):
         yield 512 * (n % 2), size, at, sorted(f.items())
 
 
+def superfx_recipes():
+    """Super FX cartridges (and FX3 ones, which are refused as "other"): kinds, sizes and the chip's RAM size at 00FFBD
+    vary. Their own random numbers, so that the recipes above stay as they were."""
+    rng = random.Random(77)
+    for n in range(24):
+        size = rng.choice((0x40000, 0x100000, 0x80000, 0x200000, 0x400000))   # powers of two: others are refused (known())
+        f = {k: 0x41 for k in range(21)}
+        f.update({-3: rng.choice((0, 1, 2, 3, 5, 6, 7, 8, 0xFF)), 0x15: 0x20, 0x16: rng.choice((0x13, 0x14, 0x15, 0x1A, 0x17, 0x18)),
+                  0x17: 9, 0x18: rng.randrange(8), 0x19: 1, 0x1A: 0x33, 0x1B: 0, 0x3C: 0, 0x3D: 0x80, -0x7FC0: 0x78})
+        f.update({0x1C: 0xFF, 0x1D: 0xFF, 0x1E: 0, 0x1F: 0})
+        yield 512 * (n % 2), size, 0x7FC0, sorted(f.items())
+
+
 LIKED, PLAIN = 0x78, 0xEA                            # a first instruction that counts for a header, one that says nothing
 
 
@@ -114,13 +127,15 @@ def main():
     a = ap.parse_args()
     rng = random.Random(a.seed)
     out, table, good = ["/* Made by tools/snes_test/make_tests.py */"], [], 0
-    for n, (skip, size, at, fields) in enumerate([*recipes(rng), *contest_recipes()]):
+    made = [*recipes(rng), *contest_recipes()]
+    many = set(range(72)) | set(range(len(made), len(made) + 24))           # the random ones and the Super FX ones: 200 places
+    for n, (skip, size, at, fields) in enumerate([*made, *superfx_recipes()]):
         cart = cartridge.read(make(skip, size, at, fields))
         out.append("static const int f%d[] = {%s};" % (n, ", ".join("%d, %d" % f for f in fields)))
         places = []
         if cart:
             good += 1
-            for _ in range(200 if n < 72 else 8):
+            for _ in range(200 if n in many else 8):
                 address = rng.randrange(1 << 24)
                 kind, offset = cart.place(address) or ("", 0)
                 places.append("{0x%X, %d, 0x%X}" % (address, ("", "rom", "ram").index(kind), offset))

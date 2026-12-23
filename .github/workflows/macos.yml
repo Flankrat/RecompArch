@@ -90,7 +90,7 @@ jobs:
                    app_rename gamedll family irq gx_fifo platform renderer motion camera \
                    rom ps2 ps3 saturn saturn_machine gb_family retro v810 sega save_backup m6502 nes \
                    disc ps1_family v30mz gc_adapter nds psp_key \
-                   saturn_disc spc700 w65816 snes snes_machine smooth4 snes_boot nes_machine irq_time; do
+                   saturn_disc spc700 w65816 snes snes_machine smooth4 snes_boot nes_machine nes_family irq_time; do
             exe=out/recomparch_${t}_test
             if [ ! -x $exe ]; then echo "== $t: not built"; failed="$failed $t"; continue; fi
             if $exe > "$RUNNER_TEMP/$t.txt" 2>&1; then echo "== $t: passed"

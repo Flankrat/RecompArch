@@ -360,6 +360,12 @@ Offer OfferFor(const Manifest& m, const std::string& ourVersion, const std::stri
     const bool release = ParseVersion(ourVersion, ours);
     // (a development build: "v0.1.0-5-gabc1234" counts as v0.1.0, anything else as older than all)
     if (!release && !ParseVersion(ourVersion, ours, true)) ours = { 0, 0, 0 };
+    // built from the very commit the offered release names, under another version string: the
+    // same program (a release packaged before its tag existed called itself by git describe,
+    // v0.1.52 as "v0.1.51-10-gb56f84e", and was offered itself after every update, Sentry
+    // RECOMPARCH-B). Such a build is never offered a redone release of its own commit either; a
+    // redone release is only found by its packaging time below when the version strings match.
+    if (theirs != ours && !m.commit.empty() && ourCommit.size() == 40 && m.commit == ourCommit) return Offer::None;
     if (theirs != ours) return theirs > ours ? Offer::Newer : Offer::None;
     if (!release) return Offer::None;
     if (ourBuilt)
