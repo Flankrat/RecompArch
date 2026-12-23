@@ -222,6 +222,7 @@ Their licence ships in the app's `licenses/` folder (`androidx-material-kotlin-L
 | [CMake](https://cmake.org) and [Ninja](https://ninja-build.org) | the build tools of the Xbox cores' CMake projects on a player's PC (Windows build kit's `tools/cmake`, `tools/ninja`) | BSD-3-Clause (with the licences of the libraries CMake contains, `licenses/cmake/`); Apache-2.0 |
 | [PSL1GHT](https://github.com/ps3dev/PSL1GHT) | PlayStation 3: the names of the system libraries' functions, for reports about a program (`tools/ps3/import_names.txt`); and as the reference for numbers, arguments and structures of the system's functions and the graphics processor's registers (`runtime/ps3`, no code taken); the layout of the graphics processor's small programs, from the descriptions in its shader compiler rsx-cgc (Apache-2.0, `runtime/ps3/rsx/rsx_shaders.cpp`, facts only) | MIT (notice in `import_names.txt`) |
 | [envytools](https://github.com/envytools/envytools) | PlayStation 3: the numbers of the kinds of values corners are made of and of one register (`runtime/ps3/rsx/rsx_draw.cpp`, facts only) | MIT |
+| [Mesa](https://gitlab.freedesktop.org/mesa/mesa)'s nouveau driver | PlayStation 3: that the mark which starts a strip anew and the number added to every corner's number go to the chip as they are (`nv30_vbo.c`; `runtime/ps3/rsx/rsx_draw.cpp`, a fact only) | MIT |
 
 An Xbox or Xbox 360 game plays inside RecompArch's own program, as a "console family": its
 game's library (the game's recompiled code with its core's runtime, built on the player's PC

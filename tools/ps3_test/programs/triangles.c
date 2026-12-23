@@ -71,7 +71,300 @@ static void texture(u32 offset, u32 format, u32 size, u32 pitch, u32 filter)
 static float left, top;
 static void field(u32 n) { left = (float)(10 + 30 * (n % 10)), top = (float)(10 + 30 * (n / 10)); }
 static void fill(float red, float green, float blue, float alpha) { input(3, red, green, blue, alpha), box(left, top, left + 20, top + 20, 0); }
-static void fields(u32 colour, u32 picture)
+// ---- small programs written by hand, one instruction at a time, for the fields below
+enum { ID = 0x1B00, IN = 2 | ID, K = 3 | ID, NONE = 31, TEMP = 0x100, ALL = 15, X = 8, Y = 4 }; // a corner program's operands: an input, a constant
+#define T(n) (1 | (n) << 2 | ID)                                                   // ... a register, all of it
+#define EACH(from, part) (((from) & ~0xFF00) | (part) * 0x5500)                    // ... one part of it four times
+enum { IF_LESS = 1, IF_GREATER = 4, IF_NOT_EQUAL = 5, ALWAYS = 7 };
+enum { MOVE = 1, MULTIPLY = 2, PLUS = 3, TIMES_PLUS = 4, TO_ADDRESS = 13, SIGN = 22 };  // for four numbers at once
+enum { LOG = 6, LIGHT = 7, GO_TO = 9, CALL = 11, RETURN = 12, LOG2 = 13 };              // for one
+enum { SECOND = 1 << 24, HELD = 1 << 26, SETS = 1 << 29, INDEXED = 2, LAST = 1 };
+static void v4(u32 what, u32 a, u32 b, u32 c, u32 in, u32 constant, u32 to, u32 mask, u32 test, u32 flags, u32 end)
+{
+    MANY(0, 0xB80, (to < 31) << 30 | flags | (to & TEMP ? to & 63 : 63) << 15 | (test != ALWAYS) << 13 | test << 10 | 0x6C,
+         what << 22 | constant << 12 | in << 8 | a >> 9, a << 23 | b << 6 | c >> 11, c << 21 | mask << 13 | 63 << 7 | (to & 31) << 2 | end);
+}
+static void v1(u32 what, u32 c, u32 in, u32 constant, u32 to, u32 test, u32 end) // (for a jump, c is the place to go to, times 256)
+{
+    MANY(0, 0xB80, 63 << 15 | test << 10 | 0x6C, what << 27 | constant << 12 | in << 8, c >> 11, c << 21 | 15 << 17 | (to & TEMP ? to & 63 : 63) << 7 | (to & TEMP ? 31 : to) << 2 | end);
+}
+static void corner_code(u32 at) // begins such a program with the corner's place, as corner_program has it: 2 instructions
+{
+    one(0, 0x1E9C, at);
+    one(0, 0x1EA0, at);
+    v4(MULTIPLY, EACH(IN, 3), K, 0, 0, 0, TEMP | 1, ALL, ALWAYS, 0, 0);
+    v4(TIMES_PLUS, IN, K, T(1), 0, 1, 0, ALL, ALWAYS, 0, 0);
+}
+static u32 pixel_at;
+static void pixel(u32 a, u32 b, u32 c_, u32 d) // (the halves of these words lie swapped)
+{
+    const u32 w[4] = { a, b, c_, d };
+    for (u32 k = 0; k < 4; k++, pixel_at += 4) *(volatile u32*)(u64)(local + pixel_at) = w[k] << 16 | w[k] >> 16;
+}
+enum { FP_IN = 1 | 0xE4 << 9, FP_K = 2 | 0xE4 << 9, FP_EVER = 7 << 18 | 0xE4 << 21, FP_COLOUR = 1 << 13, FP_PLACE = 4 << 13, FP_HERE = 0 };
+#define FP(what, to) ((what) << 24 | 15 << 9 | (to) << 1)
+#define FP_R(n) ((n) << 2 | 0xE4 << 9)
+static u32 pixels(void) { return pixel_at = (pixel_at + 63) & ~63u; }
+static void strips(u32 at) // corners of two upright bars, 8 wide with 4 between them
+{
+    volatile float* f = (volatile float*)(u64)(local + CORNERS + at);
+    for (u32 k = 0; k < 8; k++) *f++ = left + (float)(k / 4 * 12 + (k >> 1 & 1) * 8), *f++ = top + (float)((k & 1) * 20), *f++ = 0;
+    __asm__ volatile("sync");
+    input(3, 1, 1, 1, 1);
+    one(0, 0x1FF0, 1);
+    one(0, 0x1740, 12 << 8 | 3 << 4 | 2);
+}
+static void shaded(float u, float v_) { input(8, u, v_, 0, 0), begin_with(8), input(0, left, top, 0, 1), input(0, left + 20, top, 0, 1), input(0, left + 20, top + 20, 0, 1), input(0, left, top + 20, 0, 1), end(); }
+static void more_fields(u32 colour, u32 picture, u32 shown)
+{
+    use(picture, 2);
+    input(3, 1, 1, 1, 1);
+    field(12); // the picture goes on as if in a mirror, on both sides: from -2 to 18 of its 16 pixels
+    texture(TEXTURE, 0x25, 16, 128, 1);
+    one(0, 0x1A08, 3 << 16 | 2 << 8 | 2);
+    begin_with(8);
+    corner(left, top, 0, 1, -0.125f, -0.125f), corner(left + 20, top, 0, 1, 1.125f, -0.125f), corner(left + 20, top + 20, 0, 1, 1.125f, 1.125f), corner(left, top + 20, 0, 1, -0.125f, 1.125f);
+    end();
+    field(47); // 16 of 31 in every part
+    for (u32 k = 0; k < 256; k++) ((volatile u32*)(u64)(local + TEXTURE + 0x8000))[k] = 0xC210C210;
+    texture(TEXTURE + 0x8000, 0x22, 16, 64, 1);
+    fill(1, 1, 1, 1);
+    use(colour, 2);
+    field(13); // alpha has its own rule: the larger one, not the sum; shown by mixing with it
+    fill(0, 0, 0, 0.6f);
+    one(0, 0x310, 1);
+    MANY(0, 0x314, 1 << 16 | 1, 1 << 16 | 1);
+    one(0, 0x320, 0x80088006);
+    fill(0, 0, 0, 0.2f);
+    MANY(0, 0x314, 0x304, 0);
+    one(0, 0x320, 0x80068006);
+    fill(1, 1, 1, 1);
+    static const u32 rules[4] = { 0x80078007, 0x80088008, 0x800A800A, 0x800B800B }; // the smaller, the larger, new less old, old less new
+    MANY(0, 0x314, 1 << 16 | 1, 1 << 16 | 1);
+    for (u32 k = 0; k < 4; k++)
+    {
+        field(14 + k);
+        one(0, 0x310, 0);
+        fill(0.2f, 0.8f, 0.4f, 1);
+        one(0, 0x310, 1);
+        one(0, 0x320, rules[k]);
+        fill(0.6f, 0.4f, 1, 1);
+    }
+    one(0, 0x320, 0x80068006);
+    field(42); // a target without alpha counts as solid
+    one(0, 0x310, 0);
+    fill(0, 0, 0, 0);
+    one(0, 0x310, 1);
+    MANY(0, 0x314, 0x304, 0);
+    one(0, 0x208, 1 << 8 | 2 << 5 | 5);
+    fill(0.2f, 0.4f, 0.6f, 1);
+    one(0, 0x208, 1 << 8 | 2 << 5 | 8);
+    one(0, 0x310, 0);
+
+    MANY(0, 0xA6C, 0x201, 1, 1);
+    field(18); // a slope of 1/100 for each pixel, pushed back by four times that: 6 columns stay before the red, not 10
+    input(3, 1, 0, 0, 1), box(left, top, left + 20, top + 20, 0.2f);
+    one(0, 0xA68, 1);
+    MANY(0, 0xA78, bits(4), 0);
+    input(3, 0, 1, 0, 1);
+    begin_with(8);
+    corner(left, top, 0, 1, 0, 0), corner(left + 20, top, 0.4f, 1, 0, 0), corner(left + 20, top + 20, 0.4f, 1, 0, 0), corner(left, top + 20, 0, 1, 0, 0);
+    end();
+    field(19); // just as far away, pulled nearer by 16 steps
+    MANY(0, 0xA78, 0, bits(-16));
+    one(0, 0xA68, 0), fill(1, 0, 0, 1), one(0, 0xA68, 1), fill(0, 1, 0, 1);
+    one(0, 0xA68, 0);
+    field(20); // the mark says no: no depth is left either
+    MANY(0, 0x348, 1, 255, 0x200, 1, 255, 0x1E00, 0x1E00, 0x1E00);
+    box(left, top, left + 20, top + 20, -0.5f);
+    one(0, 0x348, 0);
+    fill(0, 1, 0, 1);
+    field(21); // something nearer is there: the mark for that
+    fill(0, 0, 1, 1);
+    MANY(0, 0x348, 1, 255, 0x207, 3, 255, 0x1E00, 0x1E01, 0x1E00);
+    box(left, top, left + 20, top + 20, 0.5f);
+    one(0, 0xA74, 0);
+    one(0, 0x350, 0x202);
+    fill(1, 1, 0, 1);
+    one(0, 0x348, 0);
+
+    // corner programs
+    MANY(0, 0x1EFC, 8, bits(1), 0, 0, bits(1), 0, bits(1), 0, bits(1), bits(-1), 0, 0, bits(1), bits(0.25f), bits(0.1f), bits(0.05f), 0);
+    MANY(0, 0x1EFC, 12, 0x447FFFFF, bits(3), bits(-1), 0, bits(1.f / 15), bits(0.5f), bits(0.02f), 0);
+    field(22); // a constant picked by the second address register's second part
+    corner_code(16);
+    v4(TO_ADDRESS, IN, 0, 0, 8, 0, TEMP | 1, Y, ALWAYS, 0, 0);
+    v4(MOVE, K, 0, 0, 0, 8, 1, ALL, ALWAYS, SECOND | 1, INDEXED | LAST);
+    shaded(0, 1);
+    field(23); // a jump asks whether any of the four parts passes
+    corner_code(24);
+    v4(MOVE, IN, 0, 0, 8, 0, NONE, ALL, ALWAYS, SETS, 0);
+    v4(MOVE, K, 0, 0, 0, 9, 1, ALL, ALWAYS, 0, 0);
+    v1(GO_TO, 30 << 8, 0, 0, NONE, IF_GREATER, 0);
+    v4(MOVE, K, 0, 0, 0, 8, 1, ALL, ALWAYS, 0, 0);
+    v1(0, 0, 0, 0, NONE, ALWAYS, LAST);
+    shaded(0, 1);
+    field(24); // a call, and a return that asks the same
+    corner_code(32);
+    v4(MOVE, IN, 0, 0, 8, 0, NONE, ALL, ALWAYS, SETS, 0);
+    v1(CALL, 37 << 8, 0, 0, NONE, IF_GREATER, 0);
+    v1(0, 0, 0, 0, NONE, ALWAYS, LAST);
+    v4(MOVE, K, 0, 0, 0, 9, 1, ALL, ALWAYS, 0, 0);
+    v1(RETURN, 0, 0, 0, NONE, IF_GREATER, 0);
+    v4(MOVE, K, 0, 0, 0, 8, 1, ALL, ALWAYS, 0, 0);
+    v1(RETURN, 0, 0, 0, NONE, ALWAYS, 0);
+    shaded(0, 1);
+    field(25); // four times round: red from -1 to 0, green 0.4, blue 0.2
+    corner_code(48);
+    v4(MOVE, K, 0, 0, 0, 10, TEMP | 2, ALL, ALWAYS, 0, 0);
+    v4(PLUS, T(2), 0, K, 0, 11, TEMP | 2, ALL, ALWAYS, SETS, 0);
+    v1(GO_TO, 51 << 8, 0, 0, NONE, IF_LESS, 0);
+    v4(MOVE, T(2), 0, 0, 0, 0, 1, ALL, ALWAYS, 0, LAST);
+    shaded(0, 0);
+    field(26); // light from the front on something without shine: 0 to the 0
+    corner_code(56);
+    v1(LIGHT, IN, 8, 0, 1, ALWAYS, LAST);
+    shaded(1, 0);
+    field(27); // just below 1024: exponent 9 (of 15), the rest nearly 2 (half of it), the logarithm 10 (a fiftieth of it)
+    corner_code(64);
+    v1(LOG, EACH(K, 0), 0, 12, TEMP | 2, ALWAYS, 0);
+    v4(MULTIPLY, T(2), K, 0, 0, 13, 1, ALL, ALWAYS, 0, LAST);
+    shaded(0, 0);
+    field(44); // the sign of "not a number" (the logarithm of -1) is "not a number", which isn't equal to 0
+    corner_code(72);
+    v1(LOG2, EACH(K, 2), 0, 12, TEMP | 2, ALWAYS, 0);
+    v4(SIGN, T(2), 0, 0, 0, 0, NONE, ALL, ALWAYS, SETS, 0);
+    v4(MOVE, K, 0, 0, 0, 8, 1, ALL, ALWAYS, 0, 0);
+    v4(MOVE, K, 0, 0, 0, 9, 1, ALL, IF_NOT_EQUAL, 0, LAST);
+    shaded(0, 0);
+    corner_code(80); // red in front, green behind
+    v4(MOVE, K, 0, 0, 0, 8, 1, ALL, ALWAYS, 0, 0);
+    v4(MOVE, K, 0, 0, 0, 9, 3, ALL, ALWAYS, 0, LAST);
+    one(0, 0x142C, 1);
+    field(28);
+    shaded(0, 0); // (with the clock: we see its back)
+    field(29);
+    begin_with(8);
+    input(0, left, top + 20, 0, 1), input(0, left + 20, top + 20, 0, 1), input(0, left + 20, top, 0, 1), input(0, left, top, 0, 1);
+    end();
+    one(0, 0x142C, 0);
+    field(30); // cut by a plane of the program's own: on the left what is below 0 goes, on the right what is above
+    corner_code(88);
+    v4(MOVE, K, 0, 0, 0, 9, 1, ALL, ALWAYS, 0, 0);
+    v4(MOVE, IN, 0, 0, 8, 0, 5, ALL, ALWAYS, 0, LAST);
+    for (u32 k = 0; k < 2; k++)
+    {
+        const float a = left + 10 * (float)k;
+        one(0, 0x1478, 2 - k);
+        begin_with(8);
+        corner(a, top, 0, 1, 0, -1), corner(a + 10, top, 0, 1, 0, -1), corner(a + 10, top + 20, 0, 1, 0, 1), corner(a, top + 20, 0, 1, 0, 1);
+        end();
+    }
+    one(0, 0x1478, 0);
+    field(45); // a corner program's 3 held at 1; the pixel program shows a quarter of it
+    corner_code(96);
+    v4(MOVE, EACH(K, 1), 0, 0, 0, 12, 7, ALL, ALWAYS, HELD, LAST);
+    u32 at = pixels();
+    pixel(FP(1, 0) | FP_PLACE | 1, FP_IN | FP_EVER, 6u << 28, 0);
+    use(at, 2);
+    shaded(0, 0);
+    one(0, 0x1EA0, 0);
+
+    // pixel programs
+    field(31); // the same there
+    at = pixels();
+    pixel(FP(1, 1) | 1u << 31, FP_K | FP_EVER, 0, 0), pixel(bits(3), bits(3), bits(3), bits(3));
+    pixel(FP(1, 0) | 1, FP_R(1) | FP_EVER, 6u << 28, 0);
+    use(at, 2);
+    fill(0, 0, 0, 0);
+    field(43); // the texture's place divided by its last part
+    texture(TEXTURE, 0x25, 16, 128, 1);
+    at = pixels();
+    pixel(FP(0x18, 0) | FP_PLACE | 1, FP_IN | FP_EVER, 0, 0);
+    use(at, 2);
+    begin_with(8);
+    for (u32 k = 0; k < 4; k++)
+    {
+        const float a = k == 1 || k == 2 ? 20 : 0, b = k > 1 ? 20 : 0;
+        input(8, a / 16 * 4, b / 16 * 4, 0, 4), input(0, left + a, top + b, 0, 1);
+    }
+    end();
+    field(46); // half precision: 1 and 3/4 of a step becomes the next number, not 1
+    at = pixels();
+    pixel(FP(1, 2) | 1 << 7, FP_K | FP_EVER, 0, 0), pixel(bits(1 + 0.75f / 1024), bits(1), bits(1 + 0.5f / 1024), bits(1)); // (and just half a step to the even one)
+    pixel(FP(4, 0) | 1, 2 << 2 | 1 << 8 | 0xE4 << 9 | FP_EVER, 2, 2 | 0x55 << 9), pixel(bits(1024), bits(-1024), 0, 0);
+    use(at, 2);
+    fill(0, 0, 0, 0);
+    field(48); // the difference to the neighbour on the right: x grows by 1, y doesn't
+    at = pixels();
+    pixel(FP(0x15, 0) | FP_HERE | 1, 1 | 0x44 << 9 | FP_EVER, 0, 0);
+    use(at, 2);
+    fill(0, 0, 0, 0);
+    field(39); // 48 "if" in each other, and one instruction inside
+    at = pixels();
+    for (u32 k = 0; k < 48; k++) pixel(2 << 24 | 1 << 30, FP_EVER, 1u << 31 | 49 * 4, 49 * 4);
+    pixel(FP(1, 0) | FP_COLOUR, FP_IN | FP_EVER, 0, 0);
+    pixel(1, FP_EVER, 0, 0);
+    use(at, 2);
+    fill(1, 1, 1, 1);
+    field(40); // three loops of 255 in each other, on two boxes: nothing is drawn
+    at = pixels();
+    pixel(FP(1, 0) | FP_COLOUR, FP_IN | FP_EVER, 0, 0);
+    for (u32 k = 0; k < 3; k++) pixel(4 << 24 | 1 << 30, FP_EVER, 1u << 31 | 255 << 2, 5 * 4);
+    pixel(FP(1, 1) | FP_COLOUR, FP_IN | FP_EVER, 0, 0);
+    pixel(1, FP_EVER, 0, 0);
+    use(at, 2);
+    begin_with(8);
+    for (u32 k = 0; k < 2; k++) corner(left, top, 0, 1, 0, 0), corner(left + 20, top, 0, 1, 0, 0), corner(left + 20, top + 20, 0, 1, 0, 0), corner(left, top + 20, 0, 1, 0, 0);
+    end();
+    field(32); // one drawing into four pictures, the others 30 pixels to the right each; in the last only red may be written
+    MANY(0, 0x218, shown + 120, PITCH, 15);
+    MANY(0, 0x280, PITCH, PITCH, shown + 240, shown + 360);
+    one(0, 0x18C, 0xFEED0000);
+    MANY(0, 0x1B4, 0xFEED0000, 0xFEED0000);
+    one(0, 0x370, 0x2FF0);
+    at = pixels();
+    static const u8 registers[4] = { 0, 2, 3, 4 };
+    for (u32 k = 0; k < 4; k++) pixel(FP(1, registers[k]) | (k == 3), FP_K | FP_EVER, 0, 0), pixel(bits(k == 0 || k == 3), bits(k == 1 || k == 3), bits(k == 2), bits(1));
+    use(at, 5);
+    fill(0, 0, 0, 0);
+    one(0, 0x220, 1);
+
+    // lists with a mark in them and a base: the mark is what stands in the list
+    use(colour, 2);
+    one(0, 0x173C, 10);
+    MANY(0, 0x1DAC, 1, 0xFFFF);
+    static const u16 list[10] = { 0, 1, 2, 3, 0xFFFF, 4, 5, 6, 7, 0xFFFF };
+    for (u32 k = 0; k < 10; k++) ((volatile u16*)(u64)(local + CORNERS + 0x5000))[k] = list[k];
+    field(36);
+    strips(0x4000 + 10 * 12);
+    one(0, 0x1680, CORNERS + 0x4000);
+    MANY(0, 0x181C, CORNERS + 0x5000, 1 << 4);
+    begin_with(6);
+    one(0, 0x1824, 9 << 24);
+    end();
+    field(37);
+    strips(0x4200 + 10 * 12);
+    one(0, 0x1680, CORNERS + 0x4200);
+    begin_with(6);
+    for (u32 k = 0; k < 10; k += 2) one(0, 0x180C, (u32)list[k + 1] << 16 | list[k]);
+    end();
+    one(0, 0x173C, 0);
+    field(38); // corners drawn in order, without a list: the mark means nothing
+    one(0, 0x1DB0, 2);
+    strips(0x4400);
+    one(0, 0x1680, CORNERS + 0x4400);
+    begin_with(6);
+    one(0, 0x1814, 3 << 24);
+    end();
+    one(0, 0x1DAC, 0);
+    field(41); // corners among the commands, as many numbers as the list of inputs says
+    begin_with(8);
+    MANY(0, 0x40000000 | 0x1818, bits(left), bits(top), 0, bits(left + 20), bits(top), 0, bits(left + 20), bits(top + 20), 0, bits(left), bits(top + 20), 0);
+    end();
+    one(0, 0x1FF0, 0);
+}
+static void fields(u32 colour, u32 picture, u32 shown)
 {
     use(colour, 2);
     field(0); // mixed by how solid it is
@@ -124,12 +417,7 @@ static void fields(u32 colour, u32 picture)
     end();
     one(0, 0x368, 0x1D01);
     field(6); // two strips in one list, with a mark between them
-    volatile float* f = (volatile float*)(u64)(local + CORNERS + 0x3000);
-    for (u32 k = 0; k < 8; k++) *f++ = left + (float)(k / 4 * 12 + (k >> 1 & 1) * 8), *f++ = top + (float)((k & 1) * 20), *f++ = 0;
-    __asm__ volatile("sync");
-    input(3, 1, 1, 1, 1);
-    one(0, 0x1FF0, 1);
-    one(0, 0x1740, 12 << 8 | 3 << 4 | 2);
+    strips(0x3000);
     one(0, 0x1680, CORNERS + 0x3000);
     MANY(0, 0x1DAC, 1, 77);
     begin_with(6);
@@ -161,6 +449,8 @@ static void fields(u32 colour, u32 picture)
     begin_with(8);
     corner(left, top - 10, 0, 1, 0, 0), corner(-left, top + 30, 0, -1, 0, 0), corner(-left, top - 10, 0, -1, 0, 0), corner(left, top + 30, 0, 1, 0, 0);
     end();
+    MANY(0, 0x8C0, W << 16, H << 16);
+    more_fields(colour, picture, shown);
     // a target of 5, 6 and 5 bits
     MANY(0, 0x208, 1 << 8 | 2 << 5 | 3, 256, SMALL);
     MANY(0, 0x8C0, 16 << 16, 16 << 16);
@@ -179,6 +469,7 @@ static int test(int argc, char** argv)
     struct { u32 local, main, local_size, main_size, a, b; } config;
     gcm_configuration(&config);
     local = config.local;
+    pixel_at = PROGRAMS + 0x1000;
     const u32 colour = KEEP(colour_program, PROGRAMS), picture = KEEP(picture_program, PROGRAMS + 0x100), busy = KEEP(busy_program, PROGRAMS + 0x200);
     // a picture of 16 x 16, line by line and with the bits of x and y taking turns
     for (u32 y = 0; y < 16; y++)
@@ -282,7 +573,7 @@ static int test(int argc, char** argv)
             one(0, 0xA74, 0);
             one(0, 0x1FF0, 0);
         }
-        else if (n == 4) fields(colour, picture);
+        else if (n == 4) fields(colour, picture, n * PICTURES);
         else // a program with everything in it, on a floor that goes away from us
         {
             use(busy, 3);

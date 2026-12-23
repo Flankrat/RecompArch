@@ -40,4 +40,5 @@ constexpr uint32_t kShow = 7 << 13 | 0x1F00, kWaitShown = 7 << 13 | 0x1F04;
 extern bool (*g_show)(uint32_t buffer); // false: has to wait
 extern bool (*g_all_shown)();
 extern uint64_t (*g_clock)(); // nanoseconds of guest time
+extern uint64_t g_most_work;  // of one drawing, in instructions of the small programs and the like (Work in rsx_inside.h)
 } // namespace ps3::rsx

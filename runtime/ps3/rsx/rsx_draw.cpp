@@ -10,8 +10,10 @@
 // corners are made of: envytools' rnndb/graph/nv_3ddefs.xml (MIT, commit f102b823). What an operation means where these
 // only name it: OpenGL 2.1, whose names and numbers they use. Not said anywhere, chosen here, "unsettled": corners are
 // rounded to 1/256 of a pixel, depth to the nearest step, colours between corners stay between 0 and 1, the parts of a
-// one-byte texture nobody writes, that x comes first where the bits of x and y take turns, and which way round is
-// "front" (this way PSL1GHT's sample rsxtest_bump, which leaves out all backs, shows its things from the outside).
+// one-byte texture nobody writes, that x comes first where the bits of x and y take turns, which way round is
+// "front" (this way PSL1GHT's sample rsxtest_bump, which leaves out all backs, shows its things from the outside), that
+// the mark which starts a strip anew counts only in lists of numbers (OpenGL's rule since 3.1), and that a target without
+// alpha counts as solid when colours are mixed.
 #include "rsx_inside.h"
 
 #include <algorithm>
@@ -51,9 +53,12 @@ struct Corner
 {
     Four in[16];
 };
-std::vector<uint32_t> s_indices;
+constexpr uint64_t kCut = 1ull << 32; // stands in the list where a strip starts anew
+std::vector<uint64_t> s_indices;
 std::vector<Corner> s_given; // corners that stand among the commands
 std::vector<uint32_t> s_inline;
+
+uint64_t s_work = 0; // what is left for this drawing
 
 // ---------------------------------------------------------------- textures
 struct Level
@@ -284,6 +289,7 @@ struct Drawing // everything that stays the same for all triangles between "begi
     bool swizzled = false, deep = false; // deep: 24 bits of depth and 8 of stencil, else 16 of depth
     bool depth_test = false, depth_write = false, stencil = false, own_depth = false, half_result = false;
     float near_ = 0, far_ = 1;
+    bool stopped = false; // too much work
 } d;
 
 uint32_t PlaceOf(uint32_t at, uint32_t pitch, uint32_t x, uint32_t y, uint32_t bytes)
@@ -425,7 +431,7 @@ void Put(const Target& t, uint32_t x, uint32_t y, Four c)
     for (float& f : c) f = Limited(f);
     if (t.blend)
     {
-        const Four to = Colour(old), fixed = Colour(R(kBlendColour));
+        const Four to = Colour(d.colour_format == 5 ? old | 0xFF000000 : old), fixed = Colour(R(kBlendColour));
         Four mixed;
         for (size_t k = 0; k < 4; k++)
         {
@@ -502,6 +508,8 @@ void Fill(const Seen (&c)[3], const Place (&p)[3], bool front, const Seen& flat)
     const Samplers samplers = { Sample, SizeOfUnit };
     static Quad q;
     for (uint32_t y = top; y < bottom; y += 2)
+    {
+        if (!Work((right - left + 1) / 2)) return void(d.stopped = true);
         for (uint32_t x = left; x < right; x += 2)
         {
             uint32_t covered = 0;
@@ -551,7 +559,7 @@ void Fill(const Seen (&c)[3], const Place (&p)[3], bool front, const Seen& flat)
                     }
                 }
             }
-            RunPixelProgram(d.program, q, samplers);
+            if (!RunPixelProgram(d.program, q, samplers)) return void(d.stopped = true);
             for (uint32_t n = 0; n < 4; n++)
             {
                 if (!((covered & ~q.killed) >> n & 1)) continue;
@@ -567,12 +575,14 @@ void Fill(const Seen (&c)[3], const Place (&p)[3], bool front, const Seen& flat)
                 }
             }
         }
+    }
 }
 void Triangle(const Seen& a, const Seen& b, const Seen& c)
 {
     // Cut off what lies behind the eye, too far beside the picture for our numbers, or beyond the program's own planes:
     // for each plane, a corner's distance from it says whether it stays
     constexpr double kFar = 16384, kNear = 1. / (1 << 20);
+    if (d.stopped || !Work(16)) return void(d.stopped = true);
     const double move_x = F(kMove), move_y = F(kMove + 4), stretch_x = F(kStretch), stretch_y = F(kStretch + 4);
     const uint32_t planes = R(kCutPlanes);
     const auto distance = [&](const Seen& s, int plane) -> double {
@@ -646,7 +656,7 @@ void Triangle(const Seen& a, const Seen& b, const Seen& c)
         if (which == 0x408 || (which == 0x404 && front) || (which == 0x405 && !front)) return;
     }
     if (R(front ? kFillFront : kFillBack) != 0x1B02) Missing("triangles as lines or points (filling them)");
-    for (int k = 1; k + 1 < count; k++) Fill({ corners[now][0], corners[now][k], corners[now][k + 1] }, { places[0], places[k], places[k + 1] }, front, c);
+    for (int k = 1; k + 1 < count && !d.stopped; k++) Fill({ corners[now][0], corners[now][k], corners[now][k + 1] }, { places[0], places[k], places[k + 1] }, front, c);
 }
 
 // ---------------------------------------------------------------- corners
@@ -724,6 +734,8 @@ void SplitInline(const Array (&arrays)[16])
 
 void Draw()
 {
+    s_work = g_most_work;
+    d.stopped = false;
     const bool given = !s_given.empty() || !s_inline.empty();
     if (s_indices.empty() && !given) return;
     if (!OpenTargets()) return;
@@ -771,24 +783,22 @@ void Draw()
         seen.emplace_back();
         if (given) c = s_given[index];
         else if (!ReadCorner(arrays, index, c)) return Missing("corners in memory that isn't open"), fine = false, k->second;
-        if (!RunVertexProgram(s_vertex, c.in, seen.back().out)) fine = false;
+        if (!Work(16) || !RunVertexProgram(s_vertex, c.in, seen.back().out)) fine = false;
         return k->second;
     };
     const auto triangle = [&](uint32_t a, uint32_t b, uint32_t c) { Triangle(seen[a], seen[b], seen[c]); };
-    const bool restart = R(kRestart) & 1 && !given;
-    const uint32_t mark = R(kRestartIndex);
     std::vector<uint32_t> piece;
-    for (size_t k = 0; k < s_indices.size() && fine;)
+    for (size_t k = 0; k < s_indices.size() && fine && !d.stopped;)
     {
         piece.clear();
         for (; k < s_indices.size() && fine; k++)
         {
-            if (restart && s_indices[k] == mark)
+            if (s_indices[k] == kCut)
             {
                 k++;
                 break;
             }
-            piece.push_back(corner(s_indices[k]));
+            piece.push_back(corner(uint32_t(s_indices[k])));
         }
         if (!fine) break;
         const size_t n = piece.size();
@@ -804,10 +814,16 @@ void Draw()
         }
     }
 }
-void Add(uint32_t index)
+void Add(uint64_t index)
 {
     if (s_indices.size() < kMostCorners) s_indices.push_back(index);
     else Missing("a drawing with more than four million corners");
+}
+// A number from a list: the mark is what stands in the list, before the first corner's number is added (OpenGL's rule for
+// drawing from a base; Mesa's nouveau, nv30_vbo.c, MIT, hands both to the chip as they are, for lists in memory and among the commands)
+void AddFromList(uint32_t index)
+{
+    Add(R(kRestart) & 1 && index == R(kRestartIndex) ? kCut : uint64_t(index + R(kFirstIndex)));
 }
 void Input(uint32_t n, const Four& v)
 {
@@ -820,6 +836,14 @@ void Input(uint32_t n, const Four& v)
     s_given.push_back(c);
 }
 } // namespace
+
+bool Work(uint64_t amount)
+{
+    if (s_work >= amount) return s_work -= amount, true;
+    s_work = 0;
+    Missing("a drawing that takes this much work (the rest of it is left out)");
+    return false;
+}
 
 void Draw_Reset()
 {
@@ -851,13 +875,14 @@ void Draw_Method(uint32_t method, uint32_t value)
         const uint32_t how = R(kIndexPlace), size = how >> 4 & 1 ? 2 : 4, count = (value >> 24) + 1;
         const uint32_t at = Address(how & 1 ? 0xFEED0001 : 0xFEED0000, R(kIndexOffset) + (value & 0xFFFFFF) * size, uint64_t(count) * size);
         if (!at) return Missing("a list of corners in memory that isn't open");
-        for (uint32_t k = 0; k < count; k++) Add((size == 2 ? lv2::Read<uint16_t>(at + 2 * k) : lv2::Read<uint32_t>(at + 4 * k)) + R(kFirstIndex));
+        for (uint32_t k = 0; k < count; k++) AddFromList(size == 2 ? lv2::Read<uint16_t>(at + 2 * k) : lv2::Read<uint32_t>(at + 4 * k));
         return;
     }
-    case kIndex16: Add(value & 0xFFFF), Add(value >> 16); return;
-    case kIndex32: Add(value); return;
+    case kIndex16: AddFromList(value & 0xFFFF), AddFromList(value >> 16); return;
+    case kIndex32: AddFromList(value); return;
     case kInline:
-        if (s_inline.size() < kMostCorners) s_inline.push_back(value);
+        if (s_inline.size() < kMostCorners / 16) s_inline.push_back(value); // (a corner takes 500 bytes of the PC's memory, and may be one word here)
+        else Missing("a drawing with too many corners among the commands");
         return;
     case kCodeAt: s_code_word = 0; return;
     }

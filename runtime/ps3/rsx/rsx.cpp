@@ -13,6 +13,7 @@ using lv2::Write;
 bool (*g_show)(uint32_t) = [](uint32_t) { return true; };
 bool (*g_all_shown)() = [] { return true; };
 uint64_t (*g_clock)() = [] { return uint64_t(0); };
+uint64_t g_most_work = 1 << 28; // a program of 1,100 instructions on every pixel of 1280 x 720; up to about half a minute of the PC's time
 
 namespace
 {

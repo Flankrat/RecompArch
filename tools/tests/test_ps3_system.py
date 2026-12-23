@@ -40,7 +40,7 @@ def build_program(name, to):
 class CoverageTest(unittest.TestCase):
     def test_every_system_function_is_called_by_a_test_program(self):
         ours = "".join(p.read_text(encoding="utf-8") for d in ("lv2", "libs") for p in sorted((ROOT / "runtime/ps3" / d).glob("*.cpp")))
-        programs = "".join(p.read_text(encoding="utf-8") for p in sorted(PROGRAMS.glob("*.c")))
+        programs = "".join(p.read_text(encoding="utf-8") for p in [*sorted(PROGRAMS.glob("*.c")), PROGRAMS / "commands.h"])
         shared = (PROGRAMS / "ps3.h").read_text(encoding="utf-8")
         numbers = {int(n) for n in re.findall(r"\bcall(?:_all)?\((\d+)", programs + shared)}
         have = {int(n) for n, _ in re.findall(r"\{ (\d+), (LV2_CALL\(|[A-Z])", ours)}
@@ -65,12 +65,12 @@ class SystemTest(unittest.TestCase):
         objects = []
         for s in SOURCES:  # once for all programs
             objects.append(cls.folder / (s.stem + ".o"))
-            subprocess.run([*CXX, "-std=c++20", "-O1", "-DPS3_TRANSLATED", "-c", "-o", str(objects[-1]), str(s)], check=True)
+            subprocess.run([*CXX, "-std=c++20", "-O1", "-ffp-contract=off", "-DPS3_TRANSLATED", "-c", "-o", str(objects[-1]), str(s)], check=True)
         for name in ("threads", "files", "stuck", "devices", "picture", "rest", "order", "wrong", "triangles"):
             elf = cls.folder / f"{name}.elf"
             build_program(name, elf)
             _, files = ppu_translate.translate(ps3_program.read_program(elf.read_bytes()), cls.folder / name)
-            subprocess.run([*CXX, "-std=c++20", "-O1", f"-I{ROOT / 'runtime/ps3/ppu'}", "-o", str(cls.folder / f"{name}.run"),
+            subprocess.run([*CXX, "-std=c++20", "-O1", "-ffp-contract=off", f"-I{ROOT / 'runtime/ps3/ppu'}", "-o", str(cls.folder / f"{name}.run"),
                             *map(str, files), *map(str, objects)], check=True)
 
     @classmethod
@@ -167,6 +167,14 @@ class SystemTest(unittest.TestCase):
         x, y = min(max(x, 0), 15), min(max(y, 0), 15)
         return x * 17, y * 17, (x ^ y) * 17
 
+    FIELDS = dict(enumerate((  # small fields, one for each thing that can be set (see fields() in triangles.c); None: worked out below
+        (133, 61, 92), (51, 255, 153), (0, 255, 0), (255, 255, 0), (255, 0, 255), (0, 255, 255), (255, 255, 255), (102, 102, 102),
+        (0, 66, 255), (170, 0, 85), (0, 255, 0), (255, 102, 0), None, (153, 153, 153), (51, 102, 102), (153, 204, 255), (102, 0, 153), (0, 102, 0),
+        None, (0, 255, 0), (0, 255, 0), (255, 255, 0), (0, 255, 0), (0, 255, 0), (0, 255, 0), (0, 102, 51), (255, 255, 255), (153, 255, 51),
+        (0, 255, 0), (255, 0, 0), None, (64, 64, 64), (255, 0, 0), (0, 255, 0), (0, 0, 255), (255, 0, 0), (255, 255, 255), (255, 255, 255),
+        (255, 255, 255), (255, 255, 255), (0, 0, 0), (255, 255, 255), (51, 102, 153), None, (0, 255, 0), (64, 64, 64), (255, 0, 0), (132, 132, 132),
+        (255, 0, 255))))
+
     def expected_triangles(self, n, x, y):
         """The colour of a pixel, and how far off each part may be."""
         px, py = x + 0.5, y + 0.5
@@ -206,13 +214,21 @@ class SystemTest(unittest.TestCase):
         elif n == 4:
             # small fields, one for each thing that can be set (see fields() in triangles.c)
             number, inside = (x - 10) // 30 + (y - 10) // 30 * 10, (x - 10) % 30 < 20 and (y - 10) % 30 < 20
-            if not 10 <= x < 310 or y < 10 or not inside or number > 11:
+            if not 10 <= x < 310 or y < 10 or not inside or number not in self.FIELDS:
                 return (0, 0, 0), 0
             u, v = (x - 10) % 30, (y - 10) % 30
-            if number == 3 and u >= 10 or number == 6 and 8 <= u < 12 or number == 10 and max(u, v) >= 8:
+            if number == 3 and u >= 10 or number in (6, 36, 37) and 8 <= u < 12 or number == 38 and u >= 8 or number == 10 and max(u, v) >= 8:
                 return (0, 0, 0), 0
-            return ((133, 61, 92), (51, 255, 153), (0, 255, 0), (255, 255, 0), (255, 0, 255), (0, 255, 255), (255, 255, 255), (102, 102, 102),
-                    (0, 66, 255), (170, 0, 85), (0, 255, 0), (255, 102, 0))[number], 0
+            if number == 12:  # as in a mirror, from two pixels before the picture to two behind it
+                u, v = (-1 - k if k < 0 else 31 - k if k > 15 else k for k in (u - 2, v - 2))
+                return self.texel(u, v), 0
+            if number == 43:
+                return self.texel(u, v), 0
+            if number == 18:
+                return ((0, 255, 0) if u < 6 else (255, 0, 0)), 0
+            if number == 30:
+                return ((0, 255, 0) if (v < 10) == (u >= 10) else (0, 0, 0)), 0
+            return self.FIELDS[number], 0
         else:
             # the floor: at height t the distance is 1 + t, and the place on the screen (220 + (40 - 220) t) / (1 + t)
             t = (220 - py) / (py + 180)
@@ -248,6 +264,18 @@ class SystemTest(unittest.TestCase):
                         elif max(abs(a - b) for a, b in zip(got, want)) > off + (0.51 if off else 0):
                             self.fail(f"picture {n}, {x} {y}: {got}, not {want}")
                 self.assertLess(left_out, (141, 1, 1, 4000, 1)[n])
+
+    def test_a_drawing_that_takes_too_much_work(self):
+        # with room for 2,500 instructions and the like, the first box (3,200 squares of 2 x 2 pixels, each looked at and run through one instruction) stops in the middle,
+        # the smaller triangle beside it is drawn in full: each drawing has room of its own
+        with tempfile.TemporaryDirectory() as t:
+            r = subprocess.run([str(self.folder / "triangles.run"), str(self.folder / "triangles.elf"), "--pictures", t, "--most-work", "2500"], capture_output=True, timeout=120)
+            self.assertIn(b"a drawing that takes this much work", r.stderr)
+            picture = (pathlib.Path(t) / "0.ppm").read_bytes()[-320 * 240 * 3:]
+        box = [picture[(y * 320 + 100) * 3:][:3] for y in range(30, 110)]
+        done = box.index(bytes(3))
+        self.assertTrue(20 < done < 50 and box == [bytes((255, 128, 64))] * done + [bytes(3)] * (80 - done), done)
+        self.assertEqual({picture[(y * 320 + 221) * 3:][:3] for y in range(23, 60)}, {bytes((0, 0, 255))})
 
     def test_the_rest(self):
         script = self.folder / "still.txt"

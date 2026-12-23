@@ -66,8 +66,8 @@ float Power(float x, float y) // as the operation is defined: 2 to the (y times 
 }
 Four Light(float x, float y, float w)
 {
-    const float most = 128 - 1.f / 256;
-    return { 1, std::max(x, 0.f), x > 0 ? Power(std::max(y, 0.f), std::clamp(w, -most, most)) : 0.f, 1 };
+    const float most = 128 - 1.f / 256, shine = w == 0 && y == y ? 1 : Power(std::max(y, 0.f), std::clamp(w, -most, most)); // (0 to the 0 is 1)
+    return { 1, std::max(x, 0.f), x > 0 ? shine : 0.f, 1 };
 }
 float Between0And1(float v) { return v > 0 ? std::min(v, 1.f) : 0; } // (not a number becomes 0)
 
@@ -127,6 +127,7 @@ bool RunVertexProgram(const VertexUnit& unit, const Four (&in)[16], Four (&out)[
     for (Four& o : out) o = { 0, 0, 0, 1 };
     for (int steps = 0; steps < 65536; steps++) // (a program that never ends would hold everything up)
     {
+        if (!Work(1)) return false;
         if (at >= std::size(unit.code)) return Missing("a vertex program that runs out of its memory"), false;
         const auto& w = unit.code[at];
         uint32_t next = at + 1;
@@ -158,6 +159,8 @@ bool RunVertexProgram(const VertexUnit& unit, const Four (&in)[16], Four (&out)[
         };
         const uint32_t test = Part(w[0], 10, 3), which = w[0] >> 25 & 1;
         const auto passes = [&](int k) { return Holds(test, condition[which][Part(w[0], 8 - 2 * k, 2)]); };
+        const auto any = [&] { return passes(0) || passes(1) || passes(2) || passes(3); }; // what jumps, calls and returns ask
+        if (w[0] >> 27 & 1) Missing("inputs picked by an address register in vertex programs");
 
         Four a{}, b{}, c{}, v{}, s{};
         if (vector || scalar) a = source(0), b = source(1), c = source(2);
@@ -182,7 +185,7 @@ bool RunVertexProgram(const VertexUnit& unit, const Four (&in)[16], Four (&out)[
         case 0x10: case 0x11: case 0x12: case 0x13: case 0x14: case 0x15:
             for (int k = 0; k < 4; k++) v[k] = Compare(vector - 0x10 + 2, a[k], b[k]);
             break;
-        case 0x16: for (int k = 0; k < 4; k++) v[k] = float((a[k] > 0) - (a[k] < 0)); break;
+        case 0x16: for (int k = 0; k < 4; k++) v[k] = a[k] == a[k] ? float((a[k] > 0) - (a[k] < 0)) : a[k]; break;
         case 0x17: for (int k = 0; k < 4; k++) v[k] = std::floor(a[k] + 0.5f); break; // rounded, to an address register
         case 0x18: Missing("adding to an address register in vertex programs"); break;
         case 0x19: Missing("textures in vertex programs"); break;
@@ -201,10 +204,11 @@ bool RunVertexProgram(const VertexUnit& unit, const Four (&in)[16], Four (&out)[
         }
         case 0x04: s.fill(ReciprocalRoot(x)); break;
         case 0x05: s = { Exp2(std::floor(x)), x - std::floor(x), Exp2(x), 1 }; break;
-        case 0x06:
+        case 0x06: // the exponent, what is left (1 to 2), and both together
         {
-            const float l = std::floor(Log2(std::fabs(x)));
-            s = { l, std::fabs(x) / Exp2(l), Log2(std::fabs(x)), 1 };
+            int e = 0;
+            const float whole = std::fabs(x), rest = whole > 0 && whole < kInfinity ? 2 * std::frexp(whole, &e) : whole == whole ? 1 : x;
+            s = { whole > 0 && whole < kInfinity ? float(e - 1) : Log2(whole), rest, Log2(whole), 1 };
             break;
         }
         case 0x07: s = Light(c[0], c[1], c[3]); break;
@@ -213,7 +217,7 @@ bool RunVertexProgram(const VertexUnit& unit, const Four (&in)[16], Four (&out)[
         case 0x0F: s.fill(Sine(x, 0)); break;
         case 0x10: s.fill(Sine(x, 1)); break;
         case 0x09: case 0x0B: // go to, call
-            if (!passes(0)) break;
+            if (!any()) break;
             if (scalar == 0x0B)
             {
                 if (depth == std::size(back)) return Missing("calls nested too deep in a vertex program"), false;
@@ -225,7 +229,7 @@ bool RunVertexProgram(const VertexUnit& unit, const Four (&in)[16], Four (&out)[
             if ((unit.booleans >> Part(bits[2], 2, 5) & 1) == Part(bits[2], 7, 1)) next = Part(bits[2], 8, 9);
             break;
         case 0x0C:
-            if (!passes(0)) break;
+            if (!any()) break;
             if (!depth) return true;
             next = back[--depth];
             break;
@@ -372,7 +376,8 @@ struct PixelRun
     const Samplers& samplers;
     uint32_t left_loop = 0; // pixels that have left the innermost loop
     int steps = 0;
-    bool over = false;
+    bool over = false;    // nothing more of this program is run
+    bool endless = false; // and the whole drawing has to stop
 
     size_t Find(uint32_t place, size_t from) const // the instruction that stands there; the end if there is none
     {
@@ -538,13 +543,14 @@ struct PixelRun
     // Runs the instructions from "at" up to "stop" for the pixels in "who"
     void Block(size_t at, size_t stop, uint32_t who, int depth)
     {
-        if (depth > 32) return Missing("a pixel program nested too deep"), void(over = true);
+        if (depth > 64) return Missing("a pixel program nested too deep"), void(over = true); // (NV_fragment_program2 asks for 48)
         while (at < stop && !over)
         {
             const uint32_t active = who & ~left_loop;
             if (!active) return;
-            if (++steps > 65536) return Missing("a pixel program that doesn't end"), void(over = true);
+            if (++steps > 65536) return Missing("a pixel program that doesn't end"), void(over = endless = true);
             const PixelInstruction& i = program.code[at];
+            if (!Work(i.flow ? 1 + i.count : ReadsTexture(i.op) ? 16 : 1)) return void(over = endless = true); // (a loop's turns cost something even when nothing is in it)
             if (i.flow)
             {
                 uint32_t yes = 0;
@@ -604,12 +610,13 @@ struct PixelRun
 };
 } // namespace
 
-void RunPixelProgram(const PixelProgram& program, Quad& q, const Samplers& samplers)
+bool RunPixelProgram(const PixelProgram& program, Quad& q, const Samplers& samplers)
 {
     std::memset(q.registers, 0, sizeof q.registers);
     for (Four& c : q.condition) c = {};
     q.killed = 0;
     PixelRun run{ program, q, samplers };
     run.Block(0, program.code.size(), 15, 0);
+    return !run.endless;
 }
 } // namespace ps3::rsx

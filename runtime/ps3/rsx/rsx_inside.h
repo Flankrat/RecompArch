@@ -26,6 +26,10 @@ uint32_t To565(uint32_t v);
 // ---------------------------------------------------------------- drawing (rsx_draw.cpp)
 void Draw_Reset();
 void Draw_Method(uint32_t method, uint32_t value); // a register of the 3D unit got a value
+// Commands and small programs may be anything: two loops in each other on every pixel of a picture would take the PC an hour.
+// So each drawing has a set amount of work (g_most_work). It counts instructions, corners, and squares of 2 x 2 pixels
+// looked at, not time, so that a drawing ends at the same place on every PC. False: used up, the drawing has to stop.
+bool Work(uint64_t amount);
 
 // ---------------------------------------------------------------- the two kinds of small programs (rsx_shaders.cpp)
 using Four = std::array<float, 4>; // x, y, z, w or red, green, blue, alpha
@@ -39,7 +43,7 @@ struct VertexUnit
 };
 // Output numbers: 0 position, 1 and 2 colours, 3 and 4 the same seen from behind, 5 fog (x) and three clip distances (y, z, w),
 // 6 point size (x) and three more distances, or texture coordinate 9, 7 to 15 texture coordinates 0 to 8
-bool RunVertexProgram(const VertexUnit& unit, const Four (&in)[16], Four (&out)[16]);
+bool RunVertexProgram(const VertexUnit& unit, const Four (&in)[16], Four (&out)[16]); // false: it doesn't end, the drawing has to stop
 
 // Pixel programs run on 2 x 2 pixels at a time: differences between neighbours tell how much a texture is shrunk.
 struct PixelSource
@@ -78,7 +82,7 @@ struct Samplers
     Sampler sample;
     void (*size)(uint32_t unit, float& width, float& height); // what a step of 1 in the coordinates means in pixels
 };
-void RunPixelProgram(const PixelProgram& program, Quad& q, const Samplers& samplers);
+bool RunPixelProgram(const PixelProgram& program, Quad& q, const Samplers& samplers); // false: as above
 Four RegisterValue(const Quad& q, uint32_t index, bool half, int pixel);
 
 uint32_t HalfFromFloat(float v); // to the nearest, ties to even
