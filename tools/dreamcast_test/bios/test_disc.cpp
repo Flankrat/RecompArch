@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // RecompArch. test_disc.cpp: tests of unit DCB2, written from NOTE.md, ANSWERS.md and TESTS-IDEAS.md (T1 to T29).
 // R and a number is a row of the second or third round of answers, F and a word one of the fourth, S and a number a rule of the sixth,
-// E and a number one of the eighth; (a) to (i) are the eighth round's tests as the task lists them.
+// E and a number one of the eighth or ninth; (a) to (i) are the eighth round's tests in interruptSeen() and the ninth round's in interruptSeenByCallTwo().
 // Build, in the unit's folder: clang++ -std=c++20 -g -fsanitize=address,undefined -I. out/disc.cpp out/tests/test_disc.cpp -o test_disc
 #include "pretend_machine.h"
 
@@ -77,6 +77,11 @@ struct Console : PretendMachine
     }
     bool untouched(uint32_t address, uint32_t bytes) { const uint8_t* p = at(address, bytes); return std::all_of(p, p + bytes, [](uint8_t b) { return b == 0; }); }
 };
+
+int lines43(const Console& c)                               // lines of E43 (ninth round) in the log
+{
+    return int(std::count_if(c.lines.begin(), c.lines.end(), [](const std::string& l) { return l.find("not yet seen by a call 2") != std::string::npos; }));
+}
 
 void reads()
 {
@@ -325,7 +330,8 @@ void crookedPieces()                                        // F-piece
             if (c.disc(7, id, kAnswer) == 1) c.work();      // a piece out of the kept sector has ended already
             at += bytes;
             CHECK(c.holds(kBuffer + t.shift, 45000, at) && c.untouched(kBuffer + t.shift + at, 64));
-            CHECK_EQ(c.lines.size(), t.lines);              // the first piece of a crooked row is crooked already
+            CHECK_EQ(c.lines.size() - size_t(lines43(c)), t.lines);        // the first piece of a crooked row is crooked already
+                                                            // (ninth round: E43's line, from the 7, 6, 7 between ends, is not counted here)
         }
         CHECK_EQ(c.ask(id), 3u);
         c.work();                                           // done one call 2 later (S18)
@@ -1079,7 +1085,8 @@ void interruptSeen()
         CHECK_EQ(c.ask(id), 2u);
         CHECK_EQ(c.dmaSeen, 1);
     }
-    {   // (c) also for a piece of a DMA stream: the call 2 that ends it doesn't clear, the next one does
+    {   // (c) also for a piece of a DMA stream: the call 2 that ends it doesn't clear, the next one does.
+        // Changed in the ninth round (E41): the call 1 between them no longer clears; the next call 2 does
         Console c;
         c.gdrom();
         const uint32_t id = openStream(c, 28, 4);
@@ -1088,6 +1095,9 @@ void interruptSeen()
         CHECK(c.bit14);
         CHECK_EQ(c.dmaSeen, 0);
         CHECK_EQ(c.ask(id), 3u);
+        CHECK(c.bit14);
+        CHECK_EQ(c.dmaSeen, 0);
+        c.work();
         CHECK(!c.bit14);
         CHECK_EQ(c.dmaSeen, 1);
     }
@@ -1141,17 +1151,19 @@ void interruptSeen()
         c.work();                                           // a call 3 or 9 between didn't drop it either
         CHECK_EQ(c.dmaSeen, 1);
     }
-    for (const uint32_t call : { 7u, 1u })                  // (f) call 7 and call 1 clear as call 2 does, also with an id that means nothing
-        for (const uint32_t id : { 0u, 77u })
+    for (const uint32_t call : { 7u, 1u })                  // (f) rewritten in the ninth round (E41): calls 7 and 1 no longer clear, also with
+        for (const uint32_t id : { 0u, 77u })               // an id that means nothing; the next call 2 does, once
         {
             Console c;
             c.gdrom();
             const uint32_t read = readEnded(c);
             c.setWords(kAnswer, { 9, 9, 9, 9 });
             CHECK_EQ(c.disc(call, id, kAnswer), 0u);
+            CHECK(c.bit14);
+            CHECK_EQ(c.dmaSeen, 0);
+            c.work();
             CHECK(!c.bit14);
             CHECK_EQ(c.dmaSeen, 1);
-            c.work();
             CHECK_EQ(c.ask(read), 2u);
             CHECK_EQ(c.dmaSeen, 1);
         }
@@ -1166,6 +1178,208 @@ void interruptSeen()
         CHECK(c.bit14);
         CHECK_EQ(c.dmaSeen, 0);
         CHECK(c.holds(0x8C400000, 45100, 4096));
+    }
+}
+
+// ==== the ninth round: only call 2 sees the DMA end (E40 to E43); (a) to (i) as the ninth round's task lists them
+
+void interruptSeenByCallTwo()
+{
+    for (uint32_t pieces = 1; pieces <= 3; ++pieces)        // (a) K's order by DMA: picture handler 2 then 1, irq 2, 1, 5, then the waiting program 2, 1
+    {
+        Console c;
+        c.gdrom();
+        const uint32_t id = openStream(c, 28, pieces * 2);
+        for (uint32_t i = 0; i < pieces; ++i)
+        {
+            const bool last = i + 1 == pieces;
+            almost(c, id, i, 6);
+            c.work();                                       // the picture handler's call 2 ends the piece
+            CHECK(c.bit14);
+            CHECK_EQ(c.dmaSeen, int(i));
+            CHECK_EQ(c.ask(id), 3u);                        // straight after it, its call 1: nothing cleared, no line
+            CHECK(c.bit14);
+            CHECK_EQ(c.dmaSeen, int(i));
+            c.work();                                       // irq's call 2: clears, once
+            CHECK(!c.bit14);
+            CHECK_EQ(c.dmaSeen, int(i + 1));
+            CHECK_EQ(c.ask(id), last ? 2u : 3u);
+            CHECK_EQ(c.disc(5, kF, kV), 0u);
+            CHECK_EQ(runs(c, kRunF), i + 1);                // the sixth round's table: one run for each piece
+            c.work();                                       // the waiting program
+            CHECK_EQ(c.ask(id), last ? 0u : 3u);
+            CHECK_EQ(c.dmaSeen, int(i + 1));
+        }
+        Events expected;
+        for (uint32_t i = 0; i < pieces; ++i) { expected.push_back("dma"); expected.push_back(kRunF); }
+        CHECK(c.events == expected);
+        CHECK_EQ(lines43(c), 0);                            // a K program writes no line
+        CHECK(c.holds(kBuffer, 45000, pieces * kPieceBytes));
+    }
+    {   // (b) a call 7 after the end, as the call 1 in (a): no clearing, the mark stays; the next call 2 clears
+        Console c;
+        c.gdrom();
+        const uint32_t id = openStream(c, 28, 4);
+        almost(c, id, 0, 6);
+        c.work();
+        CHECK_EQ(left(c, id, 7), kPieceBytes);
+        CHECK(c.bit14);
+        CHECK_EQ(c.dmaSeen, 0);
+        CHECK_EQ(lines43(c), 0);
+        c.work();
+        CHECK(!c.bit14);
+        CHECK_EQ(c.dmaSeen, 1);
+        CHECK_EQ(left(c, id, 7), kPieceBytes);
+        c.work();
+        CHECK_EQ(c.dmaSeen, 1);
+    }
+    {   // (c) the game's order: a read by 17 ends in a call 2, the next call 2 clears
+        Console c;
+        c.gdrom();
+        const uint32_t id = readEnded(c);
+        c.work();
+        CHECK(!c.bit14);
+        CHECK_EQ(c.dmaSeen, 1);
+        CHECK_EQ(c.ask(id), 2u);
+        c.work();
+        CHECK_EQ(c.dmaSeen, 1);
+        CHECK_EQ(lines43(c), 0);
+    }
+    {   // (d) a call 2 that clears an old end and raises a new one: the new mark stands until the following call 2
+        Console c;
+        c.gdrom();
+        const uint32_t id = openStream(c, 28, 4);
+        CHECK_EQ(c.piece(id, 0x0C100000, 1024), 0u);
+        c.work();
+        c.clock += 1u << 20;
+        c.work();                                           // ends piece 1, inside a sector that is kept
+        CHECK_EQ(c.piece(id, 0x0C100400, 1024), 0u);
+        c.work();                                           // clears piece 1's end first, then piece 2 is due at once and ends
+        CHECK_EQ(c.dmaSeen, 1);
+        CHECK_EQ(runs(c, "dma"), 2u);
+        CHECK(c.bit14);
+        CHECK_EQ(c.ask(id), 3u);
+        CHECK_EQ(left(c, id, 7), 8192u - 2048u);
+        CHECK(c.bit14);
+        CHECK_EQ(c.dmaSeen, 1);
+        CHECK_EQ(lines43(c), 1);                            // that was a second call 1/7 on the new mark
+        c.work();
+        CHECK(!c.bit14);
+        CHECK_EQ(c.dmaSeen, 2);
+        c.work();
+        CHECK_EQ(c.dmaSeen, 2);
+    }
+    {   // (e) E43: one call 1 on a standing mark writes nothing, also again at a later end (the clearing call 2 resets the count); call 13 doesn't count
+        Console c;
+        c.gdrom();
+        uint32_t id = readEnded(c);
+        CHECK_EQ(c.ask(id), 2u);
+        c.work();
+        id = readEnded(c);
+        CHECK_EQ(c.ask(id), 2u);
+        c.disc(13, id, kAnswer);
+        c.disc(13, id, kAnswer);
+        c.work();
+        CHECK_EQ(lines43(c), 0);
+        CHECK_EQ(c.dmaSeen, 2);
+    }
+    {   // (e) two calls 1 and a call 7: one line, at the second; none after the clearing, also not at a later end; a new unit may write it again
+        Console c;
+        c.gdrom();
+        uint32_t id = readEnded(c);
+        const DcBiosRegs regs = c.raw(id, kAnswer, 0, 1);
+        CHECK_EQ(regs.r[0], 2u);                            // answers unchanged: done, once
+        CHECK_EQ(lines43(c), 0);
+        CHECK_EQ(c.ask(id), 0u);
+        CHECK_EQ(lines43(c), 1);
+        c.disc(7, id, kAnswer);
+        CHECK_EQ(lines43(c), 1);
+        CHECK(c.bit14);
+        CHECK_EQ(c.dmaSeen, 0);
+        c.work();
+        CHECK_EQ(c.dmaSeen, 1);
+        c.ask(id);
+        c.disc(7, id, kAnswer);                             // no mark: nothing counts
+        id = readEnded(c);
+        for (int i = 0; i < 5; ++i) { c.ask(id); c.disc(7, id, kAnswer); }
+        CHECK_EQ(lines43(c), 1);
+        CHECK_EQ(c.dmaSeen, 1);
+        DcBiosDisc_Free(c.unit);                            // (i) a new unit while the old mark stood: it starts without the mark
+        c.unit = DcBiosDisc_New();
+        for (int i = 0; i < 3; ++i) { c.work(); c.disc(1, 5, kAnswer); c.disc(7, 5, kAnswer); }
+        CHECK_EQ(c.dmaSeen, 1);
+        CHECK_EQ(lines43(c), 1);
+        id = readEnded(c);
+        c.ask(id);
+        c.ask(id);
+        CHECK_EQ(lines43(c), 2);                            // the new unit writes its own line
+        c.work();
+        CHECK_EQ(c.dmaSeen, 2);
+    }
+    for (uint32_t what = 0; what <= 16; ++what)             // (f) no call but 2 clears or drops the mark, many times over
+    {
+        if (what == 2) continue;
+        Console c;
+        c.gdrom();
+        readEnded(c);
+        for (int i = 0; i < 4; ++i)
+        {
+            c.setWords(kWords, { 1, 0, 0, 0 });
+            c.disc(what, 5, kWords);
+            c.disc(what, 0, kAnswer);
+        }
+        c.raw(0, 0, kMinus1, 0);
+        c.raw(0, 0, 9, 2);
+        CHECK(c.bit14);
+        CHECK_EQ(c.dmaSeen, 0);
+        CHECK_EQ(lines43(c), what == 1 || what == 7 ? 1 : 0);
+        c.work();                                           // the mark was still there
+        CHECK(!c.bit14);
+        CHECK_EQ(c.dmaSeen, 1);
+    }
+    {   // (g) a host without disc_dma_seen: the call 2 drops the mark all the same, so a later call 2 calls nothing and calls 1/7 count nothing
+        Console c;
+        c.gdrom();
+        const auto seen = c.host.disc_dma_seen;
+        c.host.disc_dma_seen = nullptr;
+        const uint32_t id = readEnded(c);
+        CHECK_EQ(c.ask(id), 2u);
+        c.work();                                           // drops the mark; bit 14 stays for the program
+        CHECK(c.bit14);
+        CHECK_EQ(c.ask(id), 0u);
+        c.ask(id);
+        c.disc(7, id, kAnswer);
+        CHECK_EQ(lines43(c), 0);
+        c.host.disc_dma_seen = seen;
+        c.bit14 = false;                                    // the program's own handler
+        c.work();
+        CHECK_EQ(c.dmaSeen, 0);
+        CHECK(c.holds(0x8C400000, 45100, 4096));
+    }
+    for (uint32_t pieces = 1; pieces <= 3; ++pieces)        // (h) K's processor order: never an end, never a clearing, runs 0; 1, 0; 1, 1, 0
+    {
+        Console c;
+        c.gdrom();
+        const uint32_t id = openStream(c, 37, pieces * 2);
+        c.disc(11, kF, kV);
+        for (uint32_t i = 0; i < pieces; ++i)
+        {
+            almost(c, id, i, 12);
+            c.work();
+            CHECK_EQ(c.ask(id), 3u);
+            CHECK_EQ(left(c, id, 13), (pieces - 1 - i) * kPieceBytes);
+            CHECK_EQ(runs(c, kRunF), i + 1 == pieces ? i : i + 1);
+        }
+        CHECK(!c.bit14);
+        CHECK_EQ(c.dmaSeen, 0);
+        CHECK_EQ(lines43(c), 0);
+    }
+    {   // (i) a new unit has no mark
+        Console c;
+        c.gdrom();
+        for (int i = 0; i < 3; ++i) { c.disc(1, 5, kAnswer); c.disc(7, 5, kAnswer); c.work(); }
+        CHECK_EQ(c.dmaSeen, 0);
+        CHECK_EQ(lines43(c), 0);
     }
 }
 
@@ -1213,7 +1427,8 @@ void randomCalls()
     std::vector<uint32_t> heard[2];
     for (Console* c : { &a, &b })
     {
-        bool unseen = false;                                // E38 as a model: what `a` should do with each call
+        bool unseen = false;                                // E41 as a model: what `a` should do with each call
+        int askedUnseen = 0, linesWanted = 0;               // E43 as a model: calls 1/7 on a standing mark, lines of E43 so far
         Dice dice{ std::mt19937(29) };
         const auto any = [&] { return dice() % 8 ? corners[dice() % std::size(corners)] : dice(); };
         c->gdrom();
@@ -1238,12 +1453,15 @@ void randomCalls()
             const size_t eventsBefore = c->events.size();
             const int seenBefore = c->dmaSeen;
             const DcBiosRegs r = c->raw(r4, r5, group, what);
-            if (c == &a)                                    // only 1, 2 and 7 of the disc group clear, and only an end of an earlier call
+            const bool clears = group == 0 && what == 2 && unseen;        // only call 2 of the disc group clears, and only an end of an earlier call
+            if (group == 0 && (what == 1 || what == 7) && unseen && ++askedUnseen == 2 && linesWanted == 0) linesWanted = 1;
+            if (clears) askedUnseen = 0;
+            const bool ended = std::count(c->events.begin() + std::ptrdiff_t(eventsBefore), c->events.end(), std::string("dma")) > 0;
+            unseen = (unseen && !clears) || ended;          // the same for `b`, which only has no disc_dma_seen
+            CHECK_EQ(lines43(*c), linesWanted);
+            if (c == &a)
             {
-                const bool clears = group == 0 && (what == 1 || what == 2 || what == 7) && unseen;
                 CHECK_EQ(c->dmaSeen - seenBefore, clears ? 1 : 0);
-                const bool ended = std::count(c->events.begin() + std::ptrdiff_t(eventsBefore), c->events.end(), std::string("dma")) > 0;
-                unseen = (unseen && !clears) || ended;
                 CHECK_EQ(c->bit14, unseen);                 // nobody else clears bit 14 here
             }
             if (group == 0 && what == 0 && int32_t(r.r[0]) > 0) id = r.r[0];
@@ -1253,6 +1471,7 @@ void randomCalls()
     CHECK(heard[0] == heard[1] && a.memory == b.memory && a.events == b.events && a.lines == b.lines);
     CHECK(a.events.size() > 1000 && a.reads.size() > 1000 && a.lines.size() < 300);
     CHECK(a.dmaSeen > 100 && b.dmaSeen == 0);               // the model above was really put to work
+    CHECK_EQ(lines43(a), 1);                                // and so was E43's
 }
 } // namespace
 
@@ -1276,6 +1495,7 @@ int main()
     sound();
     handlersAndTheRest();
     interruptSeen();
+    interruptSeenByCallTwo();
     functionsUnchanged();
     randomCalls();
     return report("dcb2");
