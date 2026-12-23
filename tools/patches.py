@@ -39,6 +39,13 @@ class PatchError(Exception):
     pass
 
 
+# The biggest result a patch may have here: main.dol or a code module, which must fit the console's
+# memory (24 MB; 88 MB on the Wii). A patch says its result's size itself, and a few bytes can stand
+# for any size. (runtime/mods/patch_apply.h has the limits for a disc's files and whole images.)
+MAX_RESULT = 256 << 20
+TOO_BIG = 'the patch says its result is bigger than any program: it is damaged'
+
+
 def crc32(data):
     return zlib.crc32(data) & 0xFFFFFFFF
 
@@ -54,6 +61,8 @@ def _varint(p, pos):
         x = p[pos]
         pos += 1
         data += (x & 0x7F) * shift
+        if data >> 64:
+            raise PatchError('BPS patch has a damaged number')
         if x & 0x80:
             return data, pos
         shift <<= 7
@@ -84,12 +93,16 @@ def apply_bps(patch, source):
     _, pos = _varint(patch, pos)               # target size
     meta, pos = _varint(patch, pos)            # metadata length (skipped)
     pos += meta
+    if dst_size > MAX_RESULT:
+        raise PatchError(TOO_BIG)
     out = bytearray()
     src_rel = dst_rel = 0                      # SourceCopy / TargetCopy positions
     end = len(patch) - 12
     while pos < end:
         data, pos = _varint(patch, pos)
         action, length = data & 3, (data >> 2) + 1
+        if len(out) + length > dst_size:
+            raise PatchError('BPS patch is damaged (it writes past its result)')
         if action == 0:                        # SourceRead: the source at the output position
             o = len(out)
             out += source[o:o + length]
@@ -101,10 +114,14 @@ def apply_bps(patch, source):
             delta = -(d >> 1) if d & 1 else d >> 1
             if action == 2:                    # SourceCopy: from anywhere in the source
                 src_rel += delta
+                if src_rel < 0:
+                    raise PatchError('BPS patch is damaged (it reads before the file)')
                 out += source[src_rel:src_rel + length]
                 src_rel += length
             else:                              # TargetCopy: from earlier output (may overlap)
                 dst_rel += delta
+                if not 0 <= dst_rel < len(out):
+                    raise PatchError('BPS patch is damaged (it copies what is not there yet)')
                 for _ in range(length):
                     out.append(out[dst_rel])
                     dst_rel += 1
@@ -159,6 +176,8 @@ def apply_ups(patch, source):
     if len(source) != src_size or crc32(source) != src_crc:
         raise PatchError(f'made for another file (expects {src_size} bytes, CRC32 {src_crc:08X}; '
                          f'this one has {len(source)} bytes, CRC32 {crc32(source):08X})')
+    if dst_size > MAX_RESULT:
+        raise PatchError(TOO_BIG)
     # the target starts as the source cut or zero-padded to its size; each block skips
     # unchanged bytes, then XORs patch bytes in up to a 0 byte (one unchanged byte)
     out = bytearray(source[:dst_size]) + bytes(max(0, dst_size - len(source)))
@@ -251,6 +270,8 @@ def apply_vcdiff(patch, source):
             seg = bytes(base[seg_pos:seg_pos + seg_len])
         _, pos = _vc_int(patch, pos)            # length of the delta encoding
         tgt_len, pos = _vc_int(patch, pos)
+        if len(out) + tgt_len > MAX_RESULT:
+            raise PatchError(TOO_BIG)
         delta_ind = patch[pos]
         pos += 1
         lens = []
@@ -273,7 +294,9 @@ def apply_vcdiff(patch, source):
                 try:
                     if unxz[k] is None:
                         unxz[k] = lzma.LZMADecompressor(format=lzma.FORMAT_XZ)
-                    sec = unxz[k].decompress(sec[sp:])
+                    if size > MAX_RESULT:
+                        raise PatchError(TOO_BIG)
+                    sec = unxz[k].decompress(sec[sp:], size + 1)   # (one more than announced: damaged)
                 except lzma.LZMAError as e:
                     raise PatchError(f'xdelta patch is damaged ({e})')
                 if len(sec) != size:
@@ -299,6 +322,8 @@ def _vc_window(seg, tgt_len, data, inst, addr):
                 continue
             if size == 0:
                 size, ip = _vc_int(inst, ip)
+            if len(t) + size > tgt_len:
+                raise PatchError('xdelta patch is damaged (window size)')
             if typ == 1:                        # ADD: bytes from the data section
                 t += data[dp:dp + size]
                 dp += size
@@ -318,6 +343,8 @@ def _vc_window(seg, tgt_len, data, inst, addr):
                 else:
                     a = same[(mode - 6) * 256 + addr[ap]]
                     ap += 1
+                if not 0 <= a < here:
+                    raise PatchError('xdelta patch is damaged (it copies what is not there)')
                 near[slot] = a
                 slot = (slot + 1) % 4
                 same[a % (3 * 256)] = a
@@ -371,7 +398,15 @@ def target_name(name):
 
 
 def apply(path_or_name, patch, source):
-    """Applies a patch, the format chosen by the file name's extension."""
+    """Applies a patch, the format chosen by the file name's extension. PatchError for one that
+    can't be applied, however it is damaged (callers go on without it)."""
+    try:
+        return _apply(path_or_name, patch, source)
+    except (IndexError, ValueError, OverflowError, struct.error) as e:   # it ends in the middle of something
+        raise PatchError(f'the patch is damaged ({e})') from None
+
+
+def _apply(path_or_name, patch, source):
     name = path_or_name.lower()
     if name.endswith('.bps'):
         return apply_bps(patch, source)

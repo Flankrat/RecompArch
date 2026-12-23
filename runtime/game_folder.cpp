@@ -4,6 +4,7 @@
 #include "config.h"
 #include "install/local_games.h"
 #include "install/releases.h"
+#include "install/rom_games.h"
 #include "log.h"
 #include "platform/platform.h"
 
@@ -43,7 +44,8 @@ fs::path GameFolder_InstallDir(const std::string& gameId, const fs::path& flatGa
     const GameRelease* rel = Release_Find(gameId);
     if (GameFolder_PerGame() && rel && rel->gameInfo) return GameFolder_Of(*rel->gameInfo) / "game" / gameId;
     // the hub: a disc without a recipe (an experimental game) gets a folder named by its title
-    if (GameFolder_PerGame() && !rel && gameId.size() == 6)
+    // (so does a small console's game)
+    if (GameFolder_PerGame() && !rel && (gameId.size() == 6 || Rom_IsId(gameId)))
         return Platform_UserDir() / "games" / LocalGames_FolderFor({ gameId, "", title }) / "game" / gameId;
     return flatGameDir / gameId;
 }

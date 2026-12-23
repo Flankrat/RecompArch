@@ -379,9 +379,23 @@ bool ReportSend_Send(const fs::path& dir, const std::string& note, std::string& 
         result = "It can't be sent from here: " + why + ".";
         return false;
     }
-    PendingReport r = ReportSend_Read(dir);
     if (!note.empty()) WriteText(dir / kNote, note + "\n");
-    r = ReportSend_Read(dir);   // (with the note)
+    PendingReport r = ReportSend_Read(dir);   // (with the note)
+    // Whoever wrote the report (an older version knew fewer ways a name can be written): its texts are cleaned
+    // now, or stay here. Not the note: the player wrote it for the developers.
+    const PrivateNames names = PrivateNames_Here();
+    std::erase_if(r.files, [&](const std::string& f) {
+        if (f == kNote || f == kMinidump) return false;
+        std::string why;
+        if (Text_MakePrivateFile(dir / fs::path(std::u8string((const char8_t*)f.c_str())), names, why)) return false;
+        LOG_WARN("report {}: {} isn't sent, names couldn't be taken out of it ({})", Utf8(dir.filename()), f, why);
+        return true;
+    });
+    // what the event itself quotes from them, cleaned also when the file couldn't be replaced
+    auto cleaned = [&](const char* file) { return Text_MakePrivate(ReadText(dir / file), names); };
+    const std::string text = cleaned("report.txt");
+    r.what = Field(text, "What happened");
+    r.game = Field(text, "Game");
 
     // Sentry, for this one report only: no crash handler, no sessions, closed right after
     sentry_options_t* o = sentry_options_new();
@@ -392,18 +406,17 @@ bool ReportSend_Send(const fs::path& dir, const std::string& note, std::string& 
     sentry_options_set_auto_session_tracking(o, 0);
     sentry_options_set_shutdown_timeout(o, 15000);
     // the stack trace and the rest of what before_send adds
-    std::string text = ReadText(dir / "report.txt");
     SendExtras extras;
     extras.minidump = std::find(r.files.begin(), r.files.end(), kMinidump) != r.files.end();
     // whoever wrote it (an older version left the paths in): cleaned now, or it isn't sent
-    if (std::string why; extras.minidump && !Minidump_MakePrivateFile(dir / kMinidump, PrivateNames_Here(), why))
+    if (std::string why; extras.minidump && !Minidump_MakePrivateFile(dir / kMinidump, names, why))
     {
         LOG_WARN("report {}: minidump.dmp isn't sent, paths couldn't be taken out of it ({})", Utf8(dir.filename()), why);
         extras.minidump = false;   // (stack.txt becomes the stack trace instead)
     }
     extras.kind = r.kind;
     extras.what = r.what;
-    extras.stack = ReadStack(ReadText(dir / "stack.txt"));
+    extras.stack = ReadStack(cleaned("stack.txt"));
     sentry_options_set_before_send(o, BeforeSend, &extras);
     // sentry-native's own folder. When a send doesn't finish it leaves the report in there and sends it
     // along with the next one: the folder older versions used can hold reports not cleaned as above, so it
@@ -468,7 +481,7 @@ bool ReportSend_Send(const fs::path& dir, const std::string& note, std::string& 
                                                         ? "yes"
                                                         : "no"));
     // which version of the game's disc (disc.txt, install/verify.h Install_Fingerprint)
-    std::string disc = ReadText(dir / "disc.txt");
+    std::string disc = cleaned("disc.txt");
     if (!disc.empty())
     {
         std::string supported = Field(disc, "Supported");

@@ -250,11 +250,18 @@ private:
         return HexLiteral(value);
     }
 
+    int m_depth = 0;   // brackets open now
+
     bool Deref(uint32_t& value)
     {
+        // (each bracket is a call deeper: a line of nothing but brackets would run out of stack)
+        if (m_depth >= 64) return false;
         ++m_pos;
         uint32_t inner = 0;
-        if (!SumUntilStop(inner)) return false;
+        ++m_depth;
+        const bool summed = SumUntilStop(inner);
+        --m_depth;
+        if (!summed) return false;
         if (m_pos >= m_text.size() || m_text[m_pos] != ']') return false;
         ++m_pos;
         if (!TasGuestSpanReadable(inner, 4)) return false;
@@ -944,7 +951,16 @@ std::optional<std::filesystem::path> TasFileIn(const std::filesystem::path& fold
 {
     try
     {
-        return folder / (name + ext);
+        // (a name may hold a folder, "menu/title", but the file stays inside the output folder:
+        // scripts are shared, and one must not be able to write over files elsewhere)
+        const std::filesystem::path file = std::filesystem::path(name + ext);
+        const std::filesystem::path plain = file.lexically_normal();
+        if (file.has_root_path() || plain.empty() || *plain.begin() == ".." || name.find('\0') != std::string::npos)
+        {
+            LOG_WARN("TAS: the name {}{} is outside the output folder; this file is not written", name, ext);
+            return std::nullopt;
+        }
+        return folder / file;
     }
     catch (const std::exception&)
     {

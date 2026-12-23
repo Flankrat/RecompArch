@@ -47,8 +47,11 @@ void Register(const Program& p);
 // A recompiled microcode from a game's code library (tools/dsp_recomp.py --freestanding): the same,
 // run on the DSP's state through a View (aot/dsp_aot_view.h).
 void RegisterFree(const FreeProgram& p);
-// The same with its Run (stage 3: a library made with it lists FreeProgram2)
-void RegisterFree2(const FreeProgram2& p);
+// The same with its Run (stage 3: a library made with it lists FreeProgram2). stopsAtMail: its runs end after
+// a mailbox access (RecompGame_DspPrograms3); those of a library made before Dec 22 2026 go on.
+void RegisterFree2(const FreeProgram2& p, bool stopsAtMail);
+// Whether every registered program's runs end after a mailbox access (Interpreter::RunPieces needs it)
+bool RunsStopAtMail();
 // Forgets every registered program (another game's library is loaded; tests)
 void ClearPrograms();
 // Code was loaded into instruction RAM (DSP DMA of code, DSPHost CodeLoadedAt): words words at
@@ -57,6 +60,8 @@ void ClearPrograms();
 // main.dol at build time, made from up to a whole instruction RAM: tools/dsp_recomp.py
 // find_microcode), which then covers only the part loaded.
 void IramLoaded(SDSP& s, u16 base, u32 words);
+// Instruction RAM was written: no recompiled program is known to match it until IramLoaded
+void IramChanged();
 // Whether a recompiled program matches the instruction RAM now (after IramLoaded)
 bool IramCovered();
 // How many instructions ran recompiled / in the interpreter since the start (statistics, tests).

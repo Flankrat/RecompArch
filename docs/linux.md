@@ -179,19 +179,19 @@ Checking other hardware this way needs roughly 20 minutes:
    to show up (when none does, write down which desktop environment you use).
 2. Play: with sound, the intro runs in its window. The log must name your GPU in
    `D3D11 adapter: <your GPU>`, rather than `llvmpipe`.
-3. Controller: the stick and A drive the menus; the settings overlay comes up with View, and
-   the HOME menu with View + Start; the controller rumbles when you take damage (the Rumble
+3. Controller: the stick and A drive the menus; the HOME menu comes up with View + Start; the
+   controller rumbles when you take damage (the Rumble
    option under Settings > Input).
-4. Mouse and keyboard: WASD, Space and J respond; F1 brings up the settings and F11 toggles
-   fullscreen; in menus the mouse steers the Wii Remote's pointer.
+4. Mouse and keyboard: WASD, Space and J respond; F11 toggles fullscreen and F9 saves a
+   screenshot; in menus the mouse steers the Wii Remote's pointer.
 5. Finish a whole mission. Write down the frame rate (every 3 seconds the log gets a
    `status:` line) and anything odd: stutter, missing objects, colours that are wrong.
 6. Mods: browse GameBanana from Settings > Mods and see that previews show up; install a mod,
    confirm the game uses it once restarted, and remove it again. The "Open mods folder"
    button should bring up a file manager window.
-7. Settings: resize the window, and pick another internal resolution (which makes the game
-   restart on its own); quit once with the overlay's "Quit game" entry and once by closing the
-   window.
+7. Settings, in the hub while the game plays: pick another internal resolution (the picture changes
+   without a restart). Resize the game's window. End the game once with the hub's Stop button and
+   once by closing the game's window.
 8. On a Steam Deck: put the AppImage in Steam the way the section above explains, then
    launch it in Game Mode. Look at the sound, the controls, suspend and resume, and whether
    30 fps holds steady (or 60 once the 60 fps option is on).

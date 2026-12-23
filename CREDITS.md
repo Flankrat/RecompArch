@@ -80,6 +80,7 @@ under GPL-2.0-or-later is tagged `last-gpl2-or-later`); see
   | `runtime/gx/renderer.cpp` (fast depth off), `shadergen.cpp` (indirect texcoord past the texgens) | `VideoCommon/PixelShaderGen.cpp` (`fast_depth_calc`, the Luigi's Mansion texcoord quirk) | follows: depth worked out per pixel; texcoord 0 for one that doesn't exist |
   | `runtime/gx/video.cpp` (`GameWide`) | `VideoCommon/Widescreen.cpp` (`GetWidescreenOverride`) | follows: a game's suggested 4:3 overrides the widescreen setting |
   | `runtime/gx/gx_fifo.cpp` (opcodes that do nothing) | `VideoCommon/CommandProcessor.cpp` (`HandleUnknownOpcode`) | follows: 0x01-0x07 and 0x3F skipped one byte at a time |
+  | `GX_ResetFifo` in `runtime/gx/gx_fifo.cpp` | `VideoCommon/CommandProcessor.cpp` (`CommandProcessorManager::ResetFifo`), `Core/HW/ProcessorInterface.cpp` (`PI_FIFO_RESET`) (commit 44f6a70) | follows: a FIFO reset also puts the command processor's control register, watermarks and counter select back to their defaults, in RecompArch's own code |
   | `runtime/cpu/interpreter.cpp` (dcbf, low dcbz), `tools/recomp.py` (`low_dcbz_hack`) | `Core/PowerPC/Interpreter/Interpreter_LoadStore.cpp` (`dcbf`, `dcbz`) | follows: dcbf drops the line from the interpreter's instruction cache; dcbz skips 0x80000000-0x80007FFF for LowDCBZHack games |
   | `runtime/cpu/interp/` (CPU interpreter: `Interpreter_Integer.cpp`, `Interpreter_FloatingPoint.cpp`, `Interpreter_Paired.cpp`, `Interpreter_LoadStore.cpp`, `Interpreter_LoadStorePaired.cpp`, `Interpreter_Branch.cpp`, `Interpreter_SystemRegisters.cpp`, `Interpreter_FPUtils.h`, `Interpreter.h`, `ExceptionUtils.h`, `FloatUtils.cpp`/`.h`, `FloatRules.h`, `interp_state.h`) | `Core/PowerPC/Interpreter/` (the same files; `Interpreter_Tables.cpp` for which handler serves which opcode), `Common/FloatUtils.cpp`/`.h`, `Core/PowerPC/Gekko.h`, `ConditionRegister.h`, `PowerPC.h`, `PowerPC.cpp` (the register definitions, FPRF update and paired-single accessors in `interp_state.h`), `Common/BitField.h` (its deleted copy assignment) (commit 44f6a70) | ported (GPL-2.0-or-later, Dolphin Emulator Project): the instruction handlers, kept close to Dolphin's text, run on RecompArch's thread context through `interp_state.h`; `FloatUtils` also gives `runtime/cpu/cpu.cpp` its reciprocal estimates (`ppc_fres`, `ppc_frsqrte`); `FloatRules.h` holds the FPRF classification, NaN quieting, default NaN and FPSCR exception update moved out of `FloatUtils.h`/`Interpreter_FPUtils.h`, shared with `runtime/cpu/ppc_context.h`. Each file lists its changes |
   | `runtime/hw/exi.cpp` (memory card size) | `Core/HW/EXI/EXI.cpp` (`MemoryCardSize` override) | follows: 4 Mbit << the game's value |
@@ -105,7 +106,8 @@ under GPL-2.0-or-later is tagged `last-gpl2-or-later`); see
   | `runtime/psp/vfpu_math.cpp` | `Core/MIPS/MIPSVFPUUtils.cpp` (`vfpu_dot`, `vfpu_sin` and the other functions with their tables, `vrnd_*`, `vfpu_h2f`, `vfpu_f2h`; by fp64 and PPSSPP's authors, from measurements on PSPs) | ported: the arithmetic and tables unchanged, on float bits instead of floats, only the portable dot product |
   | `runtime/psp/vfpu_ops.h` | `Core/MIPS/InterpreterVFPU.cpp`, `MIPSVFPUUtils.cpp` (`vfpu_mul`, `vfpu_div`, `vfpu_minmax_key`); `docs/cpu-equivalence.md` (what a PSP gives for NaNs and denormals) | adapted: one function per operation |
   | `tools/mips/vfpu.py` | `Core/MIPS/InterpreterVFPU.cpp`, `MIPSVFPUUtils.cpp` (register numbering), `MIPSTables.cpp` (encodings) | adapted: writes C at build time; which registers and prefixes each vector instruction uses |
-  | `tools/mips/allegrex.py` | `Core/MIPS/MIPSTables.cpp`, `MIPSCodeUtils.h` (`AllegrexBitOp`) | reference only: which words mean which instruction |
+  | `tools/mips/allegrex.py` | `Core/MIPS/MIPSTables.cpp`, `MIPSCodeUtils.h` (`AllegrexBitOp`), `Interpreter.cpp` | follows: which words mean which instruction, what each does in odd cases (division by zero, control registers), how many cycles it costs, after which branches the clock is looked at |
+  | `runtime/psp/fpu_ops.h`, `allegrex_ops.h` | `docs/cpu-equivalence.md`, `Core/MIPS/Interpreter.cpp` | reference only: the float unit's rules for NaNs, rounding and tiny numbers, and what a division by zero leaves behind |
   | `tools/psp/prx.py` | `Core/ELF/ElfReader.cpp` (`LoadInto`, `LoadRelocations`, `LoadRelocations2`), `Core/HLE/sceKernelModule.cpp` (the import and export tables) | ported to Python; it also writes down every relocated place |
   | `tools/psp/pbp.py` | `Core/ELF/PBPReader.h` | reference only: the order of a package's parts |
   | `tools/tests/data/psp_golden.json` | PPSSPP run on this project's own made-up instructions and programs | checksums of its results |
@@ -161,6 +163,14 @@ under GPL-2.0-or-later is tagged `last-gpl2-or-later`); see
   (`runtime/family/family.h`, `runtime/motion/motion_voice.*`, `motion_depth.*`,
   `motion_service.*`); no FRR code is in `cores/`, `family.h` or `recipes/`. Nothing comes from
   the "No Kinect Patch".
+- **[melonDS](https://github.com/melonDS-emu/melonDS)** by Arisotura and the melonDS team
+  (GPL-3.0-or-later): the reference for how the Nintendo DS behaves (in preparation, not in the program
+  yet). The melonDS team has no part in RecompArch and doesn't support it.
+
+  | RecompArch | melonDS (`src/...`) | How |
+  |---|---|---|
+  | `tools/arm/v5te.py` (BKPT raises the undefined instruction exception; LDRD into its own base register keeps the loaded value) | `ARM_InstrTable.h`, `ARMInterpreter_LoadStore.cpp` (`A_LDRD`) (commit 068ef39) | follows: these two behaviours, in code of RecompArch's own |
+
 - **[Cemu](https://github.com/cemu-project/Cemu)** by the Cemu contributors (MPL-2.0): the base of the
   Wii U support in preparation (not in the program yet). Files taken from it stay under the MPL-2.0; each
   says so at its top, with the file it comes from and what was changed (commit cf79c58):
@@ -175,6 +185,46 @@ under GPL-2.0-or-later is tagged `last-gpl2-or-later`); see
   | `runtime/cafe/coreinit/fsa_types.h`, `iosu_fsa.h` | `Cafe/IOSU/fsa/fsa_types.h`, `iosu_fsa.h` | ported: what a file request and its answer look like |
   | `runtime/cafe/cafe_files.cpp` | `Cafe/IOSU/fsa/iosu_fsa.cpp`, `Cafe/Filesystem` | follows: the answers a game gets, the most files open at once, the free space it is told; written new |
   | `runtime/cafe/cafe_loader.cpp`, `cafe_start.cpp` | `Cafe/OS/RPL/rpl.cpp` (the names of its functions), `Cafe/HW/MMU/MMU.cpp`, `coreinit.cpp` | follows: the console's memory areas, the order in which coreinit gets ready; written new |
+
+- **[Mednafen](https://mednafen.github.io)** by the Mednafen Team (GPL-2.0-or-later): the reference
+  for the Sega Saturn. Files taken from it keep its copyright and licence header, with a note of
+  what was changed. So far (version 1.32.1, `src/ss`):
+
+  | RecompArch | From Mednafen (`src/ss/...`) | How |
+  |---|---|---|
+  | `runtime/saturn/scu_dsp.h`, `scu_dsp.cpp` | `scu_dsp_common.inc`, `scu_dsp_gen.cpp`, `scu_dsp_mvi.cpp`, `scu_dsp_jmp.cpp`, `scu_dsp_misc.cpp`, and the DSP parts of `scu.inc` | adapted (the SCU DSP: every instruction, its DMA, timing and the CPUs' ports) into one set of functions that serves the interpreter and the recompiled programs; the files list the changes |
+  | `runtime/saturn/mednafen/ss/`, `mednafen/hw_cpu/m68k/` | the console's hardware (both SH-2, SCU, SMPC, VDP1, VDP2, SCSP, CD block, cartridges, controllers) and the 68000, from `src/ss` and `src/hw_cpu/m68k` | as they are; eight files changed, each with a note at its top (no BIOS file, no disc images, no arcade games, no debugger, saves as bytes, our SCU DSP) |
+  | `runtime/saturn/mednafen/*.h`, `hash/`, `resampler/`, `string/`, `video/`, `cdrom/` | Mednafen's general headers those files need, from `src` (`resampler.h` is Speex's, BSD 3-clause; `gettext.h` is the Free Software Foundation's, LGPL-2.0-or-later) | as they are |
+  | `runtime/saturn/machine.inc` | the start, saving and stopping code of `ss.cpp` | rewritten without files and settings |
+
+- **[Yabause](https://github.com/Yabause/yabause)** by Theo Berkau, Guillaume Duhamel and others, as kept in
+  **[Kronos](https://github.com/FCare/Kronos)** by FCare and others (GPL-2.0-or-later): `runtime/saturn/bios.cpp`, our
+  replacement for the Saturn's BIOS, follows its high-level BIOS (`yabause/src/sys/bios/src/bios.c`, commit
+  e21fe2f9): which services there are, their arguments and results, and the layout of the backup memory. The picture
+  and SCU registers' starting values are those of `yabause/src/ctrl/src/yabause.c` (Guillaume Duhamel, Theo Berkau,
+  Anders Montonen). The services themselves are SH-2 programs of our own. No file of the console was used.
+
+## PlayStation 2 groundwork
+
+- **[PCSX2](https://github.com/PCSX2/pcsx2)** by the PCSX2 Dev Team (GPL-3.0-or-later): the
+  reference for the PlayStation 2. Files that take from it keep its copyright and licence line with
+  a note of what was changed.
+
+  | RecompArch | From PCSX2 | How |
+  |---|---|---|
+  | `runtime/ps2/ee_float.h` | `pcsx2/PS2Float.cpp` by [GitHubProUser67](https://github.com/GitHubProUser67), from pull request [12001](https://github.com/PCSX2/pcsx2/pull/12001) (commit 81fe6c9a; offered to PCSX2, not merged as of December 22, 2026) | adapted (the console's exact floating point: multiplier, divider, square root, overflow rules), rewritten as plain functions; `tools/ps2_test/fpu_pcsx2.inc` holds results worked out with the original |
+  | `runtime/ps2/ee_ops.h` | `pcsx2/MMI.cpp`, `R5900OpcodeImpl.cpp`, `FPU.cpp` (commit af289635) | follows (what each instruction does; its undocumented results are marked in the file), rewritten |
+  | `tools/mips/r5900.py`, `runtime/ps2/ee_isa.inc` | `pcsx2/R5900OpcodeTables.cpp` (commit af289635) | follows (which instructions exist, and their names) |
+  | `runtime/ps2/vu_ops.h`, `vu_isa.inc` | `pcsx2/VUops.cpp`, `VUflags.cpp`, `x86/microVU_Lower.inl`, `x86/microVU_Misc.h` (commit af289635) | follows (what each vector unit instruction does and which bits name it; the steps and coefficients of the elementary functions, with corrections from recorded results), rewritten |
+  | `runtime/ps2/vu.h`, `vu.cpp`, `ee_vu.cpp` | `pcsx2/VUops.cpp`, `VU0microInterp.cpp`, `VU0.cpp` (commit af289635) | follows (how long results take, what waits for what), rewritten |
+
+- **[ps2autotests](https://github.com/unknownbrackets/ps2autotests)** by its contributors (ISC): results
+  recorded on a real console. `tools/ps2_test/fpu_hardware.inc` and `vu_hardware.inc` hold its results
+  of floating-point and vector unit instructions, `ee_hardware.inc` those of the whole-number, multimedia,
+  load, store and branch instructions, as
+  numbers, with its notice.
+- **[PS2SDK](https://github.com/ps2dev/ps2sdk)** by the ps2dev contributors: its documentation of file
+  layouts, system call numbers and the link between the console's processors. No code is used.
 
 ## Online services
 
@@ -206,6 +256,7 @@ under GPL-2.0-or-later is tagged `last-gpl2-or-later`); see
 | [zlib](https://zlib.net) | compression (libarchive) | zlib |
 | liblzma from [XZ Utils](https://tukaani.org/xz/) | compression (libarchive) | 0BSD |
 | [nlohmann/json](https://github.com/nlohmann/json) | JSON (mods, settings) | MIT |
+| [Monocypher](https://monocypher.org) 4.0.3 by Loup Vaillant and contributors | checking the signature of updates (Ed25519); encrypting the release key's file | BSD-2-Clause OR CC0-1.0 |
 | [rcheevos](https://github.com/RetroAchievements/rcheevos) by RetroAchievements.org | RetroAchievements: login, achievement sets, unlocks, disc hashes | MIT |
 | MD5 from [rcheevos](https://github.com/RetroAchievements/rcheevos) (`src/rhash/md5.c`, v12.5.0), by L. Peter Deutsch (Aladdin Enterprises) | MD5 of mod downloads and of the USB figures' keys, on Linux and Android (Windows uses its own CNG) | zlib-style permissive licence (its notice is in the source file) |
 | SHA-1 by Steve Reid, [clibs/sha1](https://github.com/clibs/sha1) `sha1.c` at commit d651812 | SHA-1 of installed game files, mods and the USB figures' keys, on Linux and Android (Windows uses its own CNG) | public domain |
@@ -247,11 +298,20 @@ Their licence ships in the app's `licenses/` folder (`androidx-material-kotlin-L
 | Azahar (the continuation of the Citra emulator) | Nintendo 3DS family (`runtime/n3ds`, in the source only, not in the program yet): the reference for how the console behaves. Followed so far, in our own code: which part of a game file is the game, how its code is laid out and unpacked, how homebrew is relocated, and a thread's first floating-point settings (its `ncch_container.cpp`, `3dsx.cpp`, `thread.cpp`, commit 47578f8) | GPL-3.0-or-later (some files GPL-2.0-or-later) |
 | [xboxrecomp](https://github.com/sp00nznet/xboxrecomp) | original Xbox core (`cores/xbox`): x86-to-C pipeline and runtime (kernel, the graphics chip's command reader and rasteriser, input), only the files `cores/xbox/toolkit-files.txt` lists | MIT; its APU library comes from [xemu](https://github.com/xemu-project/xemu), LGPL-2.1-or-later, and holds, as xemu does, David Bryant's decoder from [ADPCM-XQ](https://github.com/dbry/adpcm-xq) (BSD-3-Clause, `licenses/xboxrecomp-ADPCM-XQ.txt`) and the state variable filter by Steve Harris and andy@vellocet from the [SWH plugins](https://github.com/swh/ladspa) (GPL) |
 | [nxdk](https://github.com/XboxDev/nxdk), its `lib/xboxkrnl/xboxkrnl.exe.def` by Stefan Schmidt | the original Xbox kernel's functions by number and name (`cores/xbox/toolkit/tools/xbe_parser/kernel_exports.py`, written from it at commit `112f0f4a5207`) | CC0-1.0 |
+| [Beetle PSX](https://github.com/libretro/beetle-psx-libretro) by the libretro team, a continuation of [Mednafen](https://mednafen.github.io)'s PlayStation module by the Mednafen Team | PlayStation core (in development, in no release): processor, picture, sound, disc drive, controllers. Fetched at a fixed commit with our patches (`tools/ps1/fetch_core.py`, which lists what is left out); 30 files that had lost their copyright notice get it back from Mednafen 1.32.1 and five of PGXP's from its author's other files; 13 files that were split off from Mednafen's get the notice of the file they come from; twelve files whose authors give no licence sentence are not used, with small files of our own in their place | GPL-2.0-or-later; its disc code has parts by Carsten Gnoerlich (from dvdisaster) and Andreas Mueller (GPL-2.0-or-later); PGXP by iCatButler (GPL-2.0-or-later); its helpers (`libretro-common`) MIT |
 | [capstone](https://www.capstone-engine.org) | the disassembler xboxrecomp's pipeline reads an Xbox game's code with (in the Windows build kit's Python) | BSD-3-Clause |
 | [MinGW-w64](https://www.mingw-w64.org), from [llvm-mingw](https://github.com/mstorsjo/llvm-mingw) | the Windows headers, start-up code and import libraries the Xbox cores' code is built against (x86_64-w64-mingw32), in the Windows build kit's `tools/mingw` | Zope Public License 2.1, with public-domain and MIT-style parts (`licenses/mingw-w64/`) |
 | LLVM's [libc++, libc++abi, libunwind and compiler-rt](https://llvm.org) (as built by llvm-mingw) | the C++ standard library and run-time support of the Xbox cores' code: libc++ (with libc++abi) and libunwind in one shared `rexcxx.dll` beside ReXGlue's DLLs that ReXGlue's DLLs, its codegen tool and each game's library use (compiler-rt's builtins linked into each) | Apache-2.0 WITH LLVM-exception (`licenses/llvm-mingw-LICENSE.txt`) |
 | [DirectX-Headers](https://github.com/microsoft/DirectX-Headers) | Microsoft's Direct3D 12 / DXGI headers for that build (ReXGlue's Direct3D 12 driver) | MIT |
 | [CMake](https://cmake.org) and [Ninja](https://ninja-build.org) | the build tools of the Xbox cores' CMake projects on a player's PC (Windows build kit's `tools/cmake`, `tools/ninja`) | BSD-3-Clause (with the licences of the libraries CMake contains, `licenses/cmake/`); Apache-2.0 |
+
+Two files of the PlayStation support in this repository are taken from other programs, changed, and keep their
+notices (`runtime/ps1/`): `ps1_machine.c` has the memory map, the bus timing, the event list and the power-on
+order of Mednafen's `psx.cpp`; `ps1_system.c`, the console's system as native code, comes from
+[PCSX-ReARMed](https://github.com/notaz/pcsx_rearmed)'s `psxbios.c` (October 2022), by the PCSX team, the PCSX-df team,
+Ryan Schultz, gameblabla, dmitrysmagin and senquack (GPL-2.0-or-later). Its comments name nocash's public
+hardware documents as a source; its events, interrupts and handlers' chains are our own, written after the same documents. No system file of the console is used,
+needed or included.
 
 An Xbox or Xbox 360 game plays inside RecompArch's own program, as a "console family": its
 game's library (the game's recompiled code with its core's runtime, built on the player's PC
@@ -333,6 +393,24 @@ descriptions of those formats. So is `runtime/install/xex_plain.cpp`, which stor
 `default.xex` decrypted with the key file the player supplies; for the layout of the image data it
 follows ReXGlue's `src/filesystem/xex.cpp` (BSD-3-Clause) without its code.
 
+### Game Boy and Game Boy Color (in development, `runtime/gameboy/`, `tools/gameboy/`)
+
+[SameBoy](https://github.com/LIJI32/SameBoy) by Lior Halphon (1.0.5, commit ea667ad7; Expat licence) is the reference for the
+Game Boy and Game Boy Color, as Dolphin is for GameCube/Wii. Its licence is in
+`licenses/SameBoy-LICENSE.txt` next to the program.
+
+| What | From SameBoy | How |
+|---|---|---|
+| the hardware (picture, sound, timers, cartridges, DMA) | the files listed in `cmake/sameboy-files.txt` | unchanged, downloaded by the build |
+| `runtime/gameboy/gb_exec.c` | `Core/sm83_cpu.c`, `Core/gb.c` (`GB_run`), `Core/memory.c` (`GB_read_memory`) | includes the first unchanged; what happens between two instructions and in an opcode fetch follows them |
+| `tools/gameboy/sm83.py` | `Core/sm83_cpu.c` | the order of memory accesses in each instruction follows it; the code is our own |
+| `runtime/gameboy/gb_console.c`, `gb_family.cpp` | its public functions (`Core/gb.h` and the like) | calls them; the start-up program (`gb_start.c`) and the colour sets are our own |
+
+Not used, downloaded or shipped: SameBoy's start-up programs, `Core/sgb.c` and border pictures (`cmake/sameboy.cmake` says why).
+
+Checked with [SingleStepTests/sm83](https://github.com/SingleStepTests/sm83) (MIT) and
+[mooneye-test-suite](https://github.com/Gekkio/mooneye-test-suite) by Joonas Javanainen (MIT); neither is part of the repository.
+
 ### Motorola 68000 (in development, `tools/m68k/`, `runtime/m68k/`)
 
 The 68000 front end (for the Genesis / Mega Drive and the Saturn's sound processor) is written for RecompArch,
@@ -340,11 +418,44 @@ except for the two functions named below. Not in a release yet: only `recomparch
 *M68000 Family Programmer's Reference Manual*; the order and time of its bus accesses, and what an address error
 leaves behind, were worked out and checked with
 [SingleStepTests/m68000](https://github.com/SingleStepTests/m68000) (MIT), whose data was made with
-[MAME](https://www.mamedev.org/)'s 68000. 
+[MAME](https://www.mamedev.org/)'s 68000. Known cycle tables of the 68000 were used beside them; the names of the steps in
+`tools/m68k/semantics.py` (np, nr, nw, n) are the notation of such tables. Which table it was isn't recorded.
 The times of divisions (`m68k_divu_idle` and `m68k_divs_idle` in `runtime/m68k/m68k_ops.h`) are derived from Jorge Cwik's
 routine (Copyright (c) 2005, GPL-2.0-or-later, used under GPL-3.0-or-later; compared with the copy in
 [Moira](https://github.com/dirkwhoffmann/Moira) 990e3d57, `Tests/ThirdParty/UAE/src/newcpu_common.cpp`). The count of legal opcodes was
 compared with [Musashi](https://github.com/kstenerud/Musashi) by Karl Stenerud (MIT). The tests and Musashi aren't part of the repository.
+
+### Hitachi SuperH: SH-4 and SH-2 (in development, `tools/superh/`, `runtime/superh/`)
+
+The SuperH front end (for the Dreamcast's SH-4 and the Saturn's SH-2) is written for RecompArch; no emulator code is in it.
+Not in a release yet: only the Dreamcast machine in preparation (`runtime/dreamcast`) and the tests use it.
+What an instruction does and how many cycles it takes follow Hitachi's
+published SH-1/SH-2 and SH-4 programming manuals, from knowledge of them: they weren't open while it was written.
+[Flycast](https://github.com/flyinghead/flycast)'s SH-4 code (its floating-point file, opcode list and interpreter loop) had
+been read before, and the cycle counts were compared with its table: they agree in every row. Checked with
+[SingleStepTests/sh4](https://github.com/SingleStepTests/sh4) (MIT; recorded with the Reicast emulator, not on a console) and
+against [QEMU](https://www.qemu.org/)'s SH-4. None of their code is in the repository.
+
+### Zilog Z80 (in development, `tools/z80/`, `tools/cpu8/`, `runtime/z80/`)
+
+Written for RecompArch like the 68000 (for the Genesis / Mega Drive's sound, Master System and Game Gear); only
+`recomparch_z80_test` uses it yet. The behaviour Zilog's manual leaves out (the WZ and Q registers, undocumented
+instructions, flags of block instructions) was found out by the emulation community over many years; the code for it is
+written from memory of those published rules. One piece follows a known implementation closely and is marked as derived:
+the flags of INIR and its kin while they repeat (`z80_block_again` in `runtime/z80/z80_ops.h`), from
+[MAME](https://github.com/mamedev/mame)'s `z80.cpp` by Juergen Buchmueller (BSD-3-Clause; its text is in the file). Checked
+with [SingleStepTests/z80](https://github.com/SingleStepTests/z80) (MIT), which isn't part of the repository.
+
+### NEC V810 (in development, `tools/v810/`, `runtime/v810/`)
+
+The V810 front end (the Virtual Boy's processor) is written for RecompArch; no emulator code is in it. Not in a release
+yet: only `recomparch_v810_test` uses it. What an instruction does follows the *Virtual Boy Sacred Tech Scroll* by Guy
+Perfect. Three things it leaves open were settled by reading two emulators, and the comments name the places: how a float
+result of zero sets the flags and where a bit search stops
+([Beetle VB](https://github.com/libretro/beetle-vb-libretro), that is Mednafen's Virtual Boy with David Tucker's V810,
+GPL-2.0-or-later), the same search and the time bit strings take ([MAME](https://www.mamedev.org/)'s V810 by Tomasz Slanina
+and Angelo Salese, BSD-3-Clause, which quotes NEC's tables). That an overflowing float result keeps its exponent less 192
+follows Mednafen too. The finished front end was compared with both, instruction by instruction, outside the repository.
 
 ## Game patches (recipes)
 
@@ -387,8 +498,17 @@ documentation.
   multi-`.rel` lifting and CodeWarrior `.map` ingestion concepts (planned).
 - [WiiCompiled](https://github.com/patchzyy/WiiCompiled) (GPL-3.0): ideas for Dolphin-style
   input mapping and real Wii Remote support (planned).
-- [N64Recomp](https://github.com/N64Recomp/N64Recomp) and [RT64](https://github.com/rt64/rt64)
-  (MIT): planned base of the N64 support.
+- [KallistiOS](https://github.com/KallistiOS/KallistiOS) (KOS License, BSD-like): the open-source
+  Dreamcast library. Its headers are the reference for what the hardware's registers mean
+  (runtime/dreamcast); no code is taken from it.
+- [Flycast](https://github.com/flyinghead/flycast) (GPL-2.0-or-later where its files name a version): the
+  reference emulator for the Dreamcast support in preparation. No Flycast code is in RecompArch so far.
+  Seven numbers in `runtime/dreamcast` are credited to it (commit ec8e7148): the processor's name
+  (`core/hw/sh4/modules/ccn.cpp`), the graphics chip's name and two start values of its picture timing
+  (`core/hw/pvr/pvr_regs.cpp`), and three words by which controllers and memory units describe themselves
+  (`core/hw/maple/maple_devs.cpp`).
+- [MAME](https://www.mamedev.org/) `src/mame/sega/powervr2.cpp` (Olivier Galibert, BSD-3-Clause): what the
+  forms of the Dreamcast's scan line interrupt mean; written new.
 - Delfinovin: GameCube adapter to XInput
   bridge supported without admin rights (planned).
 

@@ -8,7 +8,8 @@
 //
 // Backend-neutral: this builds the frame's ImGui draw data; each game backend renders it with
 // ImGui's renderer for its API over the picture it presents (Direct3D 11: imgui_impl_dx11,
-// Vulkan: imgui_impl_vulkan, OpenGL: imgui_impl_opengl3), as Dolphin draws its on-screen
+// Vulkan: imgui_impl_vulkan, OpenGL: imgui_impl_opengl3; an Xbox or Xbox 360 game's pictures:
+// family/compositor.cpp and compositor_vulkan.cpp, the same way), as Dolphin draws its on-screen
 // display with ImGui on every backend (VideoCommon/OnScreenUI.cpp). Pictures (an achievement's
 // badge) are ImGui-managed textures, so every renderer makes them itself. A build without ImGui
 // (Android) has none: the notices are only logged.
