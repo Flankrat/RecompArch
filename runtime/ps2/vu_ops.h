@@ -13,7 +13,7 @@
 // calculates and a "lower" one that loads, stores, divides and branches.
 //
 // Here is the meaning of every instruction, one small function each, and nothing about time: when a
-// result can be seen is the business of whoever calls them (vu.h; code built ahead in a later stage).
+// result can be seen is the business of whoever calls them (vu.h; vu_built.h for programs built ahead).
 #pragma once
 #include <cstdint>
 
@@ -67,20 +67,20 @@ struct Unit
 };
 
 // --- fields of an instruction word (the same in upper, lower and coprocessor form) ---
-constexpr uint32_t FT(uint32_t i) { return i >> 16 & 31; }
-constexpr uint32_t FS(uint32_t i) { return i >> 11 & 31; }
-constexpr uint32_t FD(uint32_t i) { return i >> 6 & 31; }
-constexpr uint32_t IT(uint32_t i) { return i >> 16 & 15; }
-constexpr uint32_t IS(uint32_t i) { return i >> 11 & 15; }
-constexpr uint32_t ID(uint32_t i) { return i >> 6 & 15; }
-constexpr bool Lane(uint32_t i, int n) { return i >> (24 - n) & 1; } // is lane n (x first) in the "dest" field
-constexpr uint32_t FSF(uint32_t i) { return i >> 21 & 3; }
-constexpr uint32_t FTF(uint32_t i) { return i >> 23 & 3; }
-constexpr uint32_t Imm11(uint32_t i) { return (uint32_t)((int32_t)(i << 21) >> 21); }
-constexpr uint32_t Imm15(uint32_t i) { return (i >> 10 & 0x7800) | (i & 0x7FF); }
-constexpr uint32_t Imm12(uint32_t i) { return (i >> 10 & 0x800) | (i & 0x7FF); }
+static constexpr uint32_t FT(uint32_t i) { return i >> 16 & 31; }
+static constexpr uint32_t FS(uint32_t i) { return i >> 11 & 31; }
+static constexpr uint32_t FD(uint32_t i) { return i >> 6 & 31; }
+static constexpr uint32_t IT(uint32_t i) { return i >> 16 & 15; }
+static constexpr uint32_t IS(uint32_t i) { return i >> 11 & 15; }
+static constexpr uint32_t ID(uint32_t i) { return i >> 6 & 15; }
+static constexpr bool Lane(uint32_t i, int n) { return i >> (24 - n) & 1; } // is lane n (x first) in the "dest" field
+static constexpr uint32_t FSF(uint32_t i) { return i >> 21 & 3; }
+static constexpr uint32_t FTF(uint32_t i) { return i >> 23 & 3; }
+static constexpr uint32_t Imm11(uint32_t i) { return (uint32_t)((int32_t)(i << 21) >> 21); }
+static constexpr uint32_t Imm15(uint32_t i) { return (i >> 10 & 0x7800) | (i & 0x7FF); }
+static constexpr uint32_t Imm12(uint32_t i) { return (i >> 10 & 0x800) | (i & 0x7FF); }
 
-inline void SetVI(Unit& u, uint32_t n, uint32_t v)
+static inline void SetVI(Unit& u, uint32_t n, uint32_t v)
 {
     if (u.old_left <= 0 || u.old_reg != n) // (of several writes in a row the value before the first counts)
         u.old_reg = n, u.old_value = u.vi[n];
@@ -89,16 +89,16 @@ inline void SetVI(Unit& u, uint32_t n, uint32_t v)
         u.vi[n] = v & 0xFFFF;
 }
 
-#define VU_FN(name) inline void op_##name(Unit& u, [[maybe_unused]] uint32_t i)
+#define VU_FN(name) static inline void op_##name(Unit& u, [[maybe_unused]] uint32_t i)
 
 // --- calculations: always four lanes at once (ee_float4.h), then only what was asked for is kept ---
-inline U4 Lanes4(uint32_t i, uint32_t lanes = 0xF) // all ones in the lanes of the "dest" field
+static inline U4 Lanes4(uint32_t i, uint32_t lanes = 0xF) // all ones in the lanes of the "dest" field
 {
     const uint32_t d = i >> 21 & lanes;
     return (U4){0u - (d >> 3 & 1), 0u - (d >> 2 & 1), 0u - (d >> 1 & 1), 0u - (d & 1)};
 }
 enum class Calc { ADD, SUB, MUL, MADD, MSUB };
-template <Calc C, bool TO_ACC> inline void Fmac4(Unit& u, uint32_t i, U4 a, U4 b, uint32_t lanes)
+template <Calc C, bool TO_ACC> static inline void Fmac4(Unit& u, uint32_t i, U4 a, U4 b, uint32_t lanes)
 {
     ee::Float4 r;
     if constexpr (C == Calc::ADD)
@@ -120,8 +120,8 @@ template <Calc C, bool TO_ACC> inline void Fmac4(Unit& u, uint32_t i, U4 a, U4 b
     else if (FD(i))
         u.vf[FD(i)].v = ee::Pick4(where, r.v, u.vf[FD(i)].v);
 }
-template <Calc C, bool TO_ACC> inline void Fmac(Unit& u, uint32_t i, const Vec& b) { Fmac4<C, TO_ACC>(u, i, u.vf[FS(i)].v, b.v, 0xF); }
-inline Vec All(uint32_t v) { return {.w = {v, v, v, v}}; }
+template <Calc C, bool TO_ACC> static inline void Fmac(Unit& u, uint32_t i, const Vec& b) { Fmac4<C, TO_ACC>(u, i, u.vf[FS(i)].v, b.v, 0xF); }
+static inline Vec All(uint32_t v) { return {.w = {v, v, v, v}}; }
 #define VU_CALC(name, C, ACC)                                                    \
     VU_FN(name) { const Vec b = u.vf[FT(i)]; Fmac<Calc::C, ACC>(u, i, b); }      \
     VU_FN(name##x) { Fmac<Calc::C, ACC>(u, i, All(u.vf[FT(i)].w[0])); }          \
@@ -142,7 +142,7 @@ VU_CALC(madda, MADD, true)
 VU_CALC(msuba, MSUB, true)
 
 // The two halves of a cross product: fs.yzx * ft.zxy
-template <Calc C, bool TO_ACC> inline void Cross(Unit& u, uint32_t i)
+template <Calc C, bool TO_ACC> static inline void Cross(Unit& u, uint32_t i)
 {
     const U4 a = u.vf[FS(i)].v, b = u.vf[FT(i)].v;
     Fmac4<C, TO_ACC>(u, i | 0xEu << 21, __builtin_shufflevector(a, a, 1, 2, 0, 3), __builtin_shufflevector(b, b, 2, 0, 1, 3), 0xE);
@@ -151,13 +151,13 @@ VU_FN(opmula) { Cross<Calc::MUL, true>(u, i); }
 VU_FN(opmsub) { Cross<Calc::MSUB, false>(u, i); }
 
 // Bigger and smaller compare the bits as signed whole numbers and set no flags.
-inline uint32_t Bigger(uint32_t a, uint32_t b)
+static inline uint32_t Bigger(uint32_t a, uint32_t b)
 {
     const int32_t x = (int32_t)a, y = (int32_t)b;
     return (x < 0 && y < 0) == (x > y) ? b : a;
 }
-inline uint32_t Smaller(uint32_t a, uint32_t b) { return Bigger(a, b) == a ? b : a; }
-template <uint32_t (*F)(uint32_t, uint32_t)> inline void Pick(Unit& u, uint32_t i, const Vec& b)
+static inline uint32_t Smaller(uint32_t a, uint32_t b) { return Bigger(a, b) == a ? b : a; }
+template <uint32_t (*F)(uint32_t, uint32_t)> static inline void Pick(Unit& u, uint32_t i, const Vec& b)
 {
     const Vec a = u.vf[FS(i)];
     for (int n = 0; n < 4 && FD(i); n++)
@@ -175,7 +175,7 @@ VU_PICK(max, Bigger)
 VU_PICK(mini, Smaller)
 
 // Writes the lanes of vf[ft] the word asks for.
-template <typename F> inline void EachLane(Unit& u, uint32_t i, F value)
+template <typename F> static inline void EachLane(Unit& u, uint32_t i, F value)
 {
     const Vec a = u.vf[FS(i)];
     for (int n = 0; n < 4 && FT(i); n++)
@@ -184,7 +184,7 @@ template <typename F> inline void EachLane(Unit& u, uint32_t i, F value)
 }
 VU_FN(abs) { EachLane(u, i, [](const Vec& a, int n) { return a.w[n] & 0x7FFFFFFF; }); }
 // To and from whole numbers with 0, 4, 12 or 15 bits after the point: the exponent moves by that much.
-template <int BITS> inline uint32_t ToFixed(uint32_t x)
+template <int BITS> static inline uint32_t ToFixed(uint32_t x)
 {
     const int32_t e = (int32_t)ee::FExponent(x) + BITS - 127;
     if (ee::FIsZero(x) || e < 0)
@@ -194,7 +194,7 @@ template <int BITS> inline uint32_t ToFixed(uint32_t x)
     const uint32_t m = ee::FMantissa(x), v = e >= 23 ? m << (e - 23) : m >> (23 - e);
     return (x & ee::FSIGN) ? 0u - v : v;
 }
-template <int BITS> inline uint32_t FromFixed(uint32_t x) { return x ? ee::FFromInt(x) - ((uint32_t)BITS << 23) : 0; }
+template <int BITS> static inline uint32_t FromFixed(uint32_t x) { return x ? ee::FFromInt(x) - ((uint32_t)BITS << 23) : 0; }
 #define VU_FIXED(n)                                                                              \
     VU_FN(ftoi##n) { EachLane(u, i, [](const Vec& a, int l) { return ToFixed<n>(a.w[l]); }); }   \
     VU_FN(itof##n) { EachLane(u, i, [](const Vec& a, int l) { return FromFixed<n>(a.w[l]); }); }
@@ -220,7 +220,7 @@ VU_FN(clip)
 VU_FN(nop) { (void)u; }
 
 // --- the divider: its result goes to Q some cycles later ---
-inline void Divided(Unit& u, FloatResult r)
+static inline void Divided(Unit& u, FloatResult r)
 {
     u.q_new = r.v;
     u.div_flags = ((r.flags & ee::F_INVALID) ? 0x10 : 0) | ((r.flags & ee::F_DIVZERO) ? 0x20 : 0);
@@ -248,7 +248,7 @@ VU_FN(mfp) { const uint32_t v = u.p; EachLane(u, i, [v](const Vec&, int) { retur
 
 // --- memory: addresses count 16 bytes each and wrap around ---
 // VU0 finds VU1's registers at 0x4000: 32 vector ones, then the whole-number and control ones.
-inline uint32_t* OtherRegister(Unit& u, uint32_t at)
+static inline uint32_t* OtherRegister(Unit& u, uint32_t at)
 {
     const uint32_t n = at >> 4 & 31;
     if (!(at & 0x200))
@@ -257,7 +257,7 @@ inline uint32_t* OtherRegister(Unit& u, uint32_t at)
     uint32_t* const control[16] = {&o.status, &o.mac, &o.clip, nullptr, &o.r, &o.i, &o.q, &o.p};
     return n < 16 ? &o.vi[n] : control[n - 16];
 }
-inline void ReadMem(Unit& u, uint32_t quad, uint32_t out[4])
+static inline void ReadMem(Unit& u, uint32_t quad, uint32_t out[4])
 {
     const uint32_t at = quad << 4 & 0xFFFF;
     if (u.other && (at & 0x4000))
@@ -269,9 +269,9 @@ inline void ReadMem(Unit& u, uint32_t quad, uint32_t out[4])
     }
     __builtin_memcpy(out, u.mem + (at & u.mem_mask), 16);
 }
-inline uint32_t AsOneToTwo(uint32_t v) { return (v & 0x7FFFFF) | 0x3F800000; } // (register R: 23 bits)
+static inline uint32_t AsOneToTwo(uint32_t v) { return (v & 0x7FFFFF) | 0x3F800000; } // (register R: 23 bits)
 // One of the whole-number or control registers. Each keeps only the bits it has, and register 0 none.
-inline void WriteOtherSingle(Unit& o, uint32_t n, uint32_t v)
+static inline void WriteOtherSingle(Unit& o, uint32_t n, uint32_t v)
 {
     if (n < 16)
     {
@@ -291,7 +291,7 @@ inline void WriteOtherSingle(Unit& o, uint32_t n, uint32_t v)
     default: break; // no register, or none that can be written here
     }
 }
-inline void WriteMem(Unit& u, uint32_t quad, uint32_t i, const uint32_t v[4])
+static inline void WriteMem(Unit& u, uint32_t quad, uint32_t i, const uint32_t v[4])
 {
     const uint32_t at = quad << 4 & 0xFFFF, reg = at >> 4 & 31;
     const bool outside = u.other && (at & 0x4000);
@@ -312,7 +312,7 @@ inline void WriteMem(Unit& u, uint32_t quad, uint32_t i, const uint32_t v[4])
                 __builtin_memcpy(u.mem + (at & u.mem_mask) + n * 4, &v[n], 4);
         }
 }
-inline void LoadVf(Unit& u, uint32_t i, uint32_t quad)
+static inline void LoadVf(Unit& u, uint32_t i, uint32_t quad)
 {
     uint32_t v[4];
     ReadMem(u, quad, v);
@@ -327,7 +327,7 @@ VU_FN(lqi) { LoadVf(u, i, u.vi[IS(i)]); SetVI(u, IS(i), u.vi[IS(i)] + 1); }
 VU_FN(sqd) { SetVI(u, IT(i), u.vi[IT(i)] - 1); WriteMem(u, u.vi[IT(i)], i, u.vf[FS(i)].w); }
 VU_FN(sqi) { WriteMem(u, u.vi[IT(i)], i, u.vf[FS(i)].w); SetVI(u, IT(i), u.vi[IT(i)] + 1); }
 // (a load into a whole-number register makes the branch after it wait instead of seeing the old value)
-inline void LoadVi(Unit& u, uint32_t i, uint32_t quad)
+static inline void LoadVi(Unit& u, uint32_t i, uint32_t quad)
 {
     uint32_t v[4];
     ReadMem(u, quad, v);
@@ -335,7 +335,7 @@ inline void LoadVi(Unit& u, uint32_t i, uint32_t quad)
         if (Lane(i, n))
             u.vi[IT(i)] = v[n] & 0xFFFF;
 }
-inline void StoreVi(Unit& u, uint32_t i, uint32_t quad)
+static inline void StoreVi(Unit& u, uint32_t i, uint32_t quad)
 {
     const Vec v = All(u.vi[IT(i)]);
     WriteMem(u, quad, i, v.w);
@@ -366,16 +366,16 @@ VU_FN(fcset) { u.clip_new = i & 0xFFFFFF; }
 VU_FN(fcget) { if (IT(i)) u.vi[IT(i)] = u.clip & 0xFFF; }
 
 // --- branches: the pair after them always runs ---
-inline void Go(Unit& u, uint32_t to)
+static inline void Go(Unit& u, uint32_t to)
 {
     if (u.branch == 1) // in the delay slot of another: one pair at the first target, then this one
         u.next_target = to & u.code_mask, u.again = true;
     else
         u.branch = 2, u.target = to & u.code_mask;
 }
-inline int32_t Seen(const Unit& u, uint32_t n) { return (int16_t)(u.old_left > 0 && u.old_reg == n ? u.old_value : u.vi[n]); }
-inline uint32_t Near(const Unit& u, uint32_t i) { return u.pc + Imm11(i) * 8; }
-inline void LinkVi(Unit& u, uint32_t i)
+static inline int32_t Seen(const Unit& u, uint32_t n) { return (int16_t)(u.old_left > 0 && u.old_reg == n ? u.old_value : u.vi[n]); }
+static inline uint32_t Near(const Unit& u, uint32_t i) { return u.pc + Imm11(i) * 8; }
+static inline void LinkVi(Unit& u, uint32_t i)
 {
     if (IT(i))
         u.vi[IT(i)] = ((u.branch == 1 ? u.target : u.pc) + 8) / 8 & 0xFFFF;
@@ -399,11 +399,11 @@ VU_FN(xitop) { SetVI(u, IT(i), u.itop & 0x3FF); }
 // --- the elementary function unit (VU1): its result goes to P many cycles later ---
 // Power series on the unit's own adder and multiplier, in this order; the order decides the last bits,
 // and what comes out when a power is too big.
-inline uint32_t EAdd(uint32_t a, uint32_t b) { return ee::FAdd(a, b).v; }
-inline uint32_t EMul(uint32_t a, uint32_t b) { return ee::FMul(a, b).v; }
-inline uint32_t EDiv(uint32_t a, uint32_t b) { return ee::FDiv(a, b).v; }
+static inline uint32_t EAdd(uint32_t a, uint32_t b) { return ee::FAdd(a, b).v; }
+static inline uint32_t EMul(uint32_t a, uint32_t b) { return ee::FMul(a, b).v; }
+static inline uint32_t EDiv(uint32_t a, uint32_t b) { return ee::FDiv(a, b).v; }
 inline constexpr uint32_t ONE = 0x3F800000;
-inline uint32_t SumOfSquares(const Vec& a) { return EAdd(EAdd(EMul(a.w[0], a.w[0]), EMul(a.w[1], a.w[1])), EMul(a.w[2], a.w[2])); }
+static inline uint32_t SumOfSquares(const Vec& a) { return EAdd(EAdd(EMul(a.w[0], a.w[0]), EMul(a.w[1], a.w[1])), EMul(a.w[2], a.w[2])); }
 VU_FN(esadd) { u.p_new = SumOfSquares(u.vf[FS(i)]); }
 VU_FN(ersadd) { u.p_new = EDiv(ONE, SumOfSquares(u.vf[FS(i)])); }
 VU_FN(eleng) { u.p_new = ee::FSqrt(SumOfSquares(u.vf[FS(i)])).v; }
@@ -417,7 +417,7 @@ VU_FN(waitp) { (void)u; }
 // coefficients of the arc tangent below, are the ones that give all recorded results of the console
 // (vu/lower/efu); the published coefficients differ from them by one unit in the fourth and in pi / 4.
 // Other coefficients one unit away fit the 16 recorded values as well.
-template <int N> inline uint32_t OddPowers(uint32_t x, const uint32_t (&c)[N], uint32_t extra)
+template <int N> static inline uint32_t OddPowers(uint32_t x, const uint32_t (&c)[N], uint32_t extra)
 {
     const uint32_t square = EMul(x, x);
     uint32_t power = x, sum = EMul(x, c[0]);
@@ -430,7 +430,7 @@ template <int N> inline uint32_t OddPowers(uint32_t x, const uint32_t (&c)[N], u
     }
     return sum;
 }
-inline uint32_t ArcTangent(uint32_t a, uint32_t b) // of a / b, by way of (a - b) / (a + b)
+static inline uint32_t ArcTangent(uint32_t a, uint32_t b) // of a / b, by way of (a - b) / (a + b)
 {
     constexpr uint32_t c[8] = {0x3F7FFFF5, 0xBEAAA61C, 0x3E4C40A6, 0xBE0E6C62, 0x3DC577DF, 0xBD6501C4, 0x3CB31652, 0xBB84D7E7};
     return OddPowers(EDiv(ee::FSub(a, b).v, EAdd(a, b)), c, 0x3F490FDA);

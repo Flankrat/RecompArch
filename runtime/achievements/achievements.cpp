@@ -445,7 +445,7 @@ std::vector<std::string> Achievements_Blockers()
         const PPCGameOption& o = GameOptions_Get(i);
         if (GameOptions_IsOn(i) && !(o.setting && *o.setting)) options++;
     }
-    if (options) out.push_back(std::format("{} game option{} (Game options tab)", options, options == 1 ? "" : "s"));
+    if (options) out.push_back(std::format("{} game option{} (Properties > Settings)", options, options == 1 ? "" : "s"));
     return out;
 }
 

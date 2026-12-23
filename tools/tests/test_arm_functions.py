@@ -237,6 +237,26 @@ class ArmFunctions(unittest.TestCase):
                 self.run_it(entry, segments, wants, arch=arch)
         self.assertGreater(far, 40)
 
+    def test_threads_without_stacks_of_their_own(self):
+        """leaves=True: another thread's registers come and go at any loop, and nothing changes: not the results, not the time"""
+        for name, (entry, segments, wants) in load_programs().items():
+            with self.subTest(name):
+                _, alone = self.run_it(entry, segments, wants)
+                for at_calls in (False, True):
+                    _, together = self.run_it(entry, segments, wants, others=True, leave_at_calls=at_calls, leaves=True)
+                    self.assertEqual(alone, together)
+
+    def test_leaving_at_a_system_call(self):
+        """The run ends behind the call, in the right state, with the registers as the system left them; also below another function"""
+        code = arm_words(0x1000, 0xE92D4010, 0xE2814001, 0xEB000001, 0xE0800004, 0xE8BD8010,    # push {r4, lr}; add r4, r1, #1; bl f; add r0, r0, r4; pop {r4, pc}
+                         0xE1A00001, 0xEF000005, 0xE12FFF1E)                                    # f: mov r0, r1; svc #5; bx lr
+        self.run_it(0x1000, [code], [(0, 7, 7 * 3 + 5 + 8)], leaves=True)
+        self.run_it(0x1000, [code], [(0, 7, 0x101C)], leaves=True, leave_at_calls=True, nowhere=True)
+        program, _ = recompile(0x1000, [code])
+        self.assertIn(0x1014, [key[0] for key in program.functions])
+        thumb = flow.Segment(0x1000, bytes.fromhex('081c 05df 7047'.replace(' ', '')), code=True)   # movs r0, r1; svc #5; bx lr
+        self.run_it(0x1001, [thumb], [(0, 7, 0x1005)], leaves=True, leave_at_calls=True, nowhere=True)
+
     def test_every_function_is_found(self):
         """The C programs' functions in number, and no path that ends in something else than code"""
         for name, (entry, segments, _) in load_programs().items():
@@ -440,6 +460,20 @@ class ArmFunctions(unittest.TestCase):
         program = flow.discover(flow.Image([arm_words(0x1000, *words), flow.Segment(0x2000, table, constant=True)]), [(0x1000, False)], isa.V6K, pointers=False, gaps=False)
         f = program.functions[0x1000, False]
         self.assertEqual((set(program.functions), f.tables, f.unknown), ({(0x1000, False)}, {}, {0x1014}))
+
+    def test_a_row_of_steps_by_way_of_a_register(self):
+        """r0 + r1 in Thumb-2, entered like libgcc's division: adr r2, first; add r1, r2, r1, lsl #2; mov pc, r1"""
+        halves = (0xF1C1, 0x0104, 0xA201, 0xEB02, 0x0181, 0x468F,       # rsb r1, r1, #4; adr r2, 100c; add r1, r2, r1, lsl #2; mov pc, r1
+                  *(0x3001, 0xBF00) * 4, 0x4770, 0xBF00)                # 100c: adds r0, #1; nop ...; bx lr
+        code = [flow.Segment(0x1000, b''.join(h.to_bytes(2, 'little') for h in halves), code=True)]
+        f = flow.discover(flow.Image(code), [(0x1000, True)], isa.V7A).functions[0x1000, True]
+        self.assertEqual((f.tables, f.unknown), ({0x100A: [0x100C, 0x1010, 0x1014, 0x1018, 0x101C]}, set()))
+        self.assertEqual(f.guesses, {0x100A: 'a jump into a row of steps'})
+        # as long as libgcc's: 32 steps of 16 bytes, and the return only behind another instruction
+        halves = (0xF1C1, 0x0120, 0xA201, 0xEB02, 0x1101, 0x468F, *(0x3001, *(0xBF00,) * 7) * 32, 0x4602, 0x4770)
+        code = [flow.Segment(0x1000, b''.join(h.to_bytes(2, 'little') for h in halves), code=True)]
+        f = flow.discover(flow.Image(code), [(0x1000, True)], isa.V7A).functions[0x1000, True]
+        self.assertEqual((f.tables, f.unknown), ({0x100A: list(range(0x100C, 0x120D, 16))}, set()))
 
     def test_a_function_in_pieces(self):
         """A number in the data that looks like a pointer into a function: still one function, switch and all"""
@@ -976,6 +1010,39 @@ class ArmFunctions(unittest.TestCase):
         self.assertEqual(program.found_by.get((0x1010, False)), 'table')
         self.assertEqual(program.functions[0x1010, False].lost, {0x1014})
         self.assertNotIn((0x1010, True), program.functions)
+
+    def test_exception_table_names_a_thumb_function(self):
+        """The list doesn't say ARM or Thumb. The second of these Thumb functions, read as ARM, is a call into data, and behind it is no instruction:
+        that passed for a call that never comes back (four functions of a C++ program for the Vita)"""
+        code = bytearray(0x40)
+        code[0:4] = bytes.fromhex('00b500bd')                                       # 1000: push {lr}; pop {pc}
+        code[0x10:0x18] = bytes.fromhex('020000eb00007047')                         # 1010: movs r2, r0; add.w r0, r0, r0; bx lr. As ARM: bl 1020
+        code[0x18:0x40] = bytes.fromhex('ffffffff') * 10
+        prel = lambda to, at: to - at & 0x7FFFFFFF
+        rows = [w for k, f in enumerate((0x1000, 0x1010, 0x1018, 0x101C, 0x1040)) for w in (prel(f, 0x2000 + 8 * k), 1)]
+        image = flow.Image([flow.Segment(0x1000, bytes(code), code=True), flow.Segment(0x2000, b''.join(w.to_bytes(4, 'little') for w in rows), constant=True)])
+        program = flow.discover(image, [(0x1000, True)], isa.V7A, pointers=False, gaps=False)
+        self.assertIn((0x1010, True), program.functions)
+        self.assertNotIn((0x1010, False), program.functions)
+        self.assertEqual([f.bad for f in program.functions.values() if f.bad], [])
+
+    def test_exception_table_names_an_arm_function_that_never_returns(self):
+        """The other way round: an ARM function that never returns. Its first word read as Thumb is an instruction and a jump a few bytes back,
+        which looks like an end, but isn't a return (11 of 85 such functions built for the 3DS's processor were taken for Thumb)"""
+        code = bytearray(b'\xFF' * 0xC0)
+        code[0:4] = bytes.fromhex('00b500bd')                                       # 1000: push {lr}; pop {pc}, Thumb
+        words = (0xE7D01001, 0xE3510000, 0x0A000000, 0xE2811001, 0xEB000002)        # 1080: ldrb r1, [r0, r1]; cmp r1, #0; beq 1f; add r1, r1, #1; 1: bl 10A0
+        code[0x80:0x94] = b''.join(w.to_bytes(4, 'little') for w in words)
+        code[0xA0:0xA4] = 0xEAFFFFFE .to_bytes(4, 'little')                         # 10A0: b 10A0
+        prel = lambda to, at: to - at & 0x7FFFFFFF
+        rows = [w for k, f in enumerate((0x1000, 0x1080, 0x10A0, 0x10C0)) for w in (prel(f, 0x2000 + 8 * k), 1)]
+        image = flow.Image([flow.Segment(0x1000, bytes(code), code=True), flow.Segment(0x2000, b''.join(w.to_bytes(4, 'little') for w in rows), constant=True)])
+        for arch in (isa.V6K, isa.V7A):
+            finder = flow.Finder(image, arch)
+            self.assertIsNotNone(finder.plausible(0x1080, True, []))             # (both ways could be code)
+            program = flow.discover(image, [(0x1000, True)], arch, pointers=False, gaps=False)
+            self.assertIn((0x1080, False), program.functions)
+            self.assertNotIn((0x1080, True), program.functions)
 
     def test_hints(self):
         """What a relocation table points to: functions nobody calls, and places inside known ones"""
