@@ -443,9 +443,9 @@ if(WIN32 OR LINUX)
 
     # recomparch_config_test: checks that config.ini paths keep the program folder portable
     # (relative inside the folder, tools/config_test); also the table of consoles (runtime/consoles.h)
-    # and the credits the hub shows (runtime/credits.h)
+    # and the credits the hub shows (runtime/credits.h), and the table of settings (runtime/settings_table.h)
     add_executable(recomparch_config_test tools/config_test/main.cpp runtime/config.cpp runtime/family/family_settings.cpp
-                                          runtime/consoles.cpp runtime/credits.cpp runtime/ui/found_games.cpp)
+                                          runtime/consoles.cpp runtime/credits.cpp runtime/settings_table.cpp runtime/ui/found_games.cpp)
     target_compile_definitions(recomparch_config_test PRIVATE TEST_CREDITS_FILE="${CMAKE_SOURCE_DIR}/CREDITS.md")
     target_include_directories(recomparch_config_test PRIVATE runtime)
     if(MSVC_FRONTEND)

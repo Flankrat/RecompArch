@@ -9,6 +9,7 @@
 #include "app_info.h"
 #include "consoles.h"
 #include "credits.h"
+#include "settings_table.h"
 #include "ui/found_games.h"
 #include "input/press_mode.h"
 #include "family/family_settings.h"
@@ -17,6 +18,7 @@
 #include <filesystem>
 #include <fstream>
 #include <iterator>
+#include <set>
 #include <sstream>
 #include <string>
 
@@ -980,6 +982,109 @@ static void FamilyRowsCases(const fs::path& tmp)
     }
 }
 
+// ---- the table of settings (runtime/settings_table.h): nothing a settings file holds is missing from
+// it, nothing in it is made up, and what it offers to pick is what the file takes
+static void SettingsTable()
+{
+    // every line of a file, of the families too
+    Config all;
+    size_t families = 0;
+    const FamilySettingsTable* tables = FamilySettings_Tables(families);
+    for (size_t t = 0; t < families; t++)
+        for (uint32_t i = 0; i < tables[t].count; i++)
+            all.familySettings[std::string(tables[t].id) + "." + tables[t].rows[i].key] = tables[t].rows[i].def;
+    const std::string text = Config_Text(all);
+    std::set<std::string> held;   // "[Video] vsync"
+    {
+        std::istringstream in(text);
+        std::string section;
+        for (std::string line; std::getline(in, line);)
+        {
+            if (line.empty() || line[0] == ';') continue;
+            if (line[0] == '[') section = line;
+            else held.insert(section + " " + line.substr(0, line.find(" =")));
+        }
+    }
+    CHECK(held.size() > 150);
+    // the names a table's line stands for ("wiimote#": four)
+    auto names = [](const SettingLine& l) {
+        std::vector<std::string> out;
+        std::istringstream in(l.keys);
+        for (std::string k; in >> k;)
+            if (const size_t at = k.find('#'); at == std::string::npos) out.push_back(k);
+            else
+                for (char n = '1'; n <= '4'; n++) out.push_back(k.substr(0, at) + n + k.substr(at + 1));
+        return out;
+    };
+    std::map<std::string, std::set<std::string>> rowsOf;   // a file's line -> the rows that name it
+    std::set<std::string> ids, consoles = { "gc", "wii", "x360", "xbox" };
+    bool complete = true, real = true, known = true;
+    for (const SettingRow& r : Settings_Rows())
+    {
+        complete &= ids.insert(r.id).second && !r.name.empty() && !r.help.empty() && !r.heading.empty() && !r.lines.empty();
+        for (const SettingLine& l : r.lines)
+        {
+            for (const std::string& k : names(l))
+            {
+                rowsOf[l.section + " " + k].insert(r.id);
+                if (!held.count(l.section + " " + k)) { printf("  not in a settings file: %s %s (%s)\n", l.section.c_str(), k.c_str(), r.id.c_str()); real = false; }
+                real &= Settings_RowOfLine(l.section, k) == &r;
+            }
+            std::istringstream in(l.consoles);
+            for (std::string c; in >> c;) known &= consoles.count(c) == 1;
+            // (a general page's row is every console's; a console's page needs to know whose it is)
+            known &= (r.page == SettingsPage::Shared || r.page == SettingsPage::Console) == !l.consoles.empty();
+        }
+    }
+    CHECK(complete);
+    CHECK(real);
+    CHECK(known);
+    bool once = true;
+    for (const std::string& line : held)
+    {
+        const size_t sp = line.find(' ');
+        const std::string why = Settings_WithoutRow(line.substr(0, sp), line.substr(sp + 1));
+        const size_t n = rowsOf[line].size();
+        if (n == (why.empty() ? 1u : 0u)) continue;
+        printf("  %s: %zu rows%s%s\n", line.c_str(), n, why.empty() ? "" : ", but named as one without: ", why.c_str());
+        once = false;
+    }
+    CHECK(once);
+    // what can be picked is written back as it stands, and is all different; the value a new file starts with is one of them
+    bool picks = true, start = true, limits = true;
+    for (const SettingRow& r : Settings_Rows())
+        for (const SettingLine& l : r.lines)
+        {
+            const std::string key = names(l).front(), head = l.section + "\n" + key + " = ";
+            const auto choices = Setting_Choices(l);
+            picks &= (r.kind != SettingKind::Choice || choices.size() > 1);
+            std::set<std::string> values, labels;
+            for (const auto& [value, label] : choices)
+            {
+                Config c;
+                Config_ParseText(head + value + "\n", c);
+                const std::string back = TextValue(Config_Text(c), l.section, key);
+                if (back != value) { printf("  %s %s = %s comes back as %s\n", l.section.c_str(), key.c_str(), value.c_str(), back.c_str()); picks = false; }
+                picks &= !label.empty() && values.insert(value).second && labels.insert(label).second;
+            }
+            if (r.kind == SettingKind::Choice) start &= values.count(TextValue(text, l.section, key)) == 1;
+            if (l.high > l.low && l.section[1] != 'x')
+                for (const double v : { l.low - 1, l.high + 1 })
+                {
+                    Config c;
+                    Config_ParseText(head + std::to_string((int)v) + "\n", c);
+                    limits &= TextValue(Config_Text(c), l.section, key) == std::to_string((int)(v < l.low ? l.low : l.high));
+                }
+        }
+    CHECK(picks);
+    CHECK(start);
+    CHECK(limits);
+    // one row, another line for each console
+    const SettingRow* res = Settings_Find("internal_resolution");
+    CHECK(res && Setting_LineFor(*res, "wii")->keys == "internal_scale" && Setting_LineFor(*res, "x360")->keys == "xbox_scale" && !Setting_LineFor(*res, "xbox"));
+    CHECK(Setting_LineFor(*Settings_Find("vsync"), "xbox") && !Settings_Find("no_such") && !Settings_RowOfLine("[Input]", "wiimote5"));
+}
+
 int main()
 {
     fs::path tmp = fs::temp_directory_path() / "recomparch_config_test";
@@ -1187,6 +1292,7 @@ int main()
     }
     ConsoleLayer(tmp);
     OwnLinesStay(tmp);
+    SettingsTable();
     // a new Config starts with the new default
     {
         g_config = Config{};
