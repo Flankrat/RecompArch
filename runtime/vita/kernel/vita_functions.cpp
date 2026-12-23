@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-// The system functions a recompiled Vita program can call so far, by name (files: vita_files.cpp; the picture's beat, input and sound: vita_devices.cpp; event flags, condition variables and callbacks: vita_sync.cpp; date and power: vita_clock.cpp). Written from VitaSDK's public headers and
+// The system functions a recompiled Vita program can call so far, by name (files: vita_files.cpp; the picture's beat, input and sound: vita_devices.cpp; event flags, condition variables and callbacks: vita_sync.cpp; date and power: vita_clock.cpp; graphics: vita_gxm.cpp, vita_gxm_drawing.cpp). Written from VitaSDK's public headers and
 // from what its samples and its C library expect. A function that isn't here says so once in the console's text and returns an error.
 #include <algorithm>
 #include <cstring>
@@ -329,7 +329,7 @@ constexpr VitaNamed kFunctions[] = {
 
 VitaKernel::Function VitaKernel::FindFunction(const char* name)
 {
-    for (const std::span<const VitaNamed> list : {std::span<const VitaNamed>(kFunctions), VitaFiles(), VitaDevices(), VitaSync(), VitaClock()})
+    for (const std::span<const VitaNamed> list : {std::span<const VitaNamed>(kFunctions), VitaFiles(), VitaDevices(), VitaSync(), VitaClock(), VitaGxm(), VitaGxmDrawing()})
         for (const VitaNamed& f : list)
             if (f.name == name) return f.function;
     // ...CB: the same function, and the thread's callbacks may run while it waits (VitaKernel::SystemFunction sees to that)

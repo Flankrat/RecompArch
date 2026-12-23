@@ -482,6 +482,7 @@ compared with [Musashi](https://github.com/kstenerud/Musashi) by Karl Stenerud (
   |---|---|---|
   | `tools/vita/relocations.py` | `vita3k/kernel/src/relocation.cpp` | ported to Python, adapted |
   | how message pipes behave, in `runtime/vita/kernel/vita_kernel.cpp` | `vita3k/kernel/src/sync_primitives.cpp` (`MsgPipe`) | the behaviour only, no code |
+  | how the graphics library keeps its books, in `runtime/vita/kernel/vita_gxm*` | `vita3k/modules/SceGxm/SceGxm.cpp`, `gxm/include/gxm/types.h` | the behaviour, error numbers' occasions and the layout of shader files; no code |
   | `tools/vita/system_functions.txt` | `vita3k/nids/include/nids/nids.inc`, `vita3k/modules/` | written by `tools/vita/survey.py`: names and numbers of system functions, and which ones Vita3K has its own version of |
   | seven error numbers in `runtime/vita/kernel/vita_kernel.h` | `vita3k/kernel/include/kernel/types.h` | the numbers only, no code |
 
