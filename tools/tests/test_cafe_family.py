@@ -249,6 +249,76 @@ def saving_game_file(ends, removes=(), before=True, half=True):
     return a.build()
 
 
+WHOLE, LONGER, PART = b'the whole save', b'a whole new save, longer', b'part'
+CONTENTS = {'whole': WHOLE, 'longer': LONGER, 'part': PART}
+
+
+def steps_game_file(steps):
+    """A game that does the given file steps in order, on /vol/save, with one client:
+    ('mkdir', d) ('open', f) for 'w' ('write', 'whole'|'longer'|'part') ('close',) ('remove', f) ('rename', f, g)
+    ('say', words): says them and the last answer; ('sleep', seconds); ('exit',): ends itself;
+    ('stuck',): its only thread waits for good; ('for ever',): never listens to being told to leave."""
+    a = game.Assembler()
+    a.data('client a', b'\0' * 0x1700, 64)
+    a.data('block a', b'\0' * 0xA80, 64)
+    a.data('file a', b'\0' * 4)
+    for name, content in CONTENTS.items():
+        a.data(name, content, 64)
+    a.data('mode', 'w')
+    a.data('says', '%s %d\n')
+    texts = {}
+
+    def text(words):                             # each text once in the game's data
+        if words not in texts:
+            texts[words] = f'text {len(texts)}'
+            a.data(texts[words], words)
+        return texts[words]
+
+    a.enter('main', 31)
+    a.call('FSInit')
+    a.address(3, 'client a')
+    a.code(m.li(4, 0))
+    a.call('FSAddClient')
+    a.address(3, 'block a')
+    a.call('FSInitCmdBlock')
+    for kind, *what in steps:
+        at = ['/vol/save/' + name for name in what]
+        if kind == 'mkdir':
+            file_call(a, 'FSMakeDir', 'a', text(at[0]))
+        elif kind == 'open':
+            file_call(a, 'FSOpenFile', 'a', text(at[0]), 'mode', 'file a')
+        elif kind == 'write':
+            file_call(a, 'FSWriteFile', 'a', what[0], 1, len(CONTENTS[what[0]]), '*', 0)
+        elif kind == 'close':
+            file_call(a, 'FSCloseFile', 'a', '*')
+        elif kind == 'remove':
+            file_call(a, 'FSRemove', 'a', text(at[0]))
+        elif kind == 'rename':
+            file_call(a, 'FSRename', 'a', text(at[0]), text(at[1]))
+        elif kind == 'say':
+            a.code(m.mr(5, 3))
+            a.address(3, 'says')
+            a.address(4, text(what[0]))
+            a.call('OSReport')
+        elif kind == 'sleep':                    # (the timer runs at 62,156,250 a second)
+            a.code(m.li(3, 0), m.lis(4, int(what[0] * 62156250) >> 16))
+            a.call('OSSleepTicks')
+        elif kind == 'exit':
+            a.code(m.li(3, 5))
+            a.call('exit')
+        elif kind == 'stuck':
+            a.call('OSGetCurrentThread')
+            a.call('OSSuspendThread')
+        elif kind == 'for ever':
+            a.label('for ever')
+            a.code(m.li(3, 0), m.lis(4, 15))
+            a.call('OSSleepTicks')
+            a.jump(m.b, 'for ever')
+    a.leave()
+    a.file.entry = m.TEXT + a.labels['main']
+    return a.build()
+
+
 @unittest.skipUnless(game.CXX, 'no C++ compiler on PATH')
 class FamilyTest(unittest.TestCase):
     @classmethod
@@ -421,6 +491,108 @@ class FamilyTest(unittest.TestCase):
             self.assertEqual([line.split(':')[0] for line in lines if line.startswith('[notice]')], ['[notice] The game could not save'])
             self.assertTrue(any('opened -12' in line for line in lines), lines)      # (no room)
             self.check_saves(saves, save=OLD, large=bytes(LARGE), last=OLD, short=NEW)
+
+    # The orders of file calls rev-wiiu5 found in #106's recheck (reviews/106-hands.md): after each, the save must be
+    # the whole old one or the whole new one, never half and never gone.
+    def steps_game(self, name, steps):
+        """Builds a steps_game_file game; its image."""
+        with open(os.path.join(self.here, name + '.rpx'), 'wb') as out:
+            out.write(steps_game_file(steps))
+        build_cafe_game.main([os.path.join(self.here, name + '.rpx'), '--out', os.path.join(self.here, name)])
+        return os.path.join(self.here, name, 'cafe_image.bin')
+
+    def start_with(self, steps=(('open', 'save.sav'), ('write', 'whole'), ('close',), ('exit',))):
+        """An empty folder of saves, then a game that leaves the old saves (by default save.sav, whole) and ends."""
+        shutil.rmtree(os.path.join(self.here, 'saves'), ignore_errors=True)
+        status, lines = self.play(image=self.steps_game('first', steps))
+        self.assertEqual(status, 0, lines)
+        return os.path.join(self.here, 'saves', 'wiiu', 'save')
+
+    def next_start(self):
+        """A game that ends at once: what the next start leaves."""
+        status, lines = self.play(image=self.steps_game('nothing', [('exit',)]))
+        self.assertEqual(status, 0, lines)
+
+    def saved(self, saves, name='save.sav'):
+        with open(os.path.join(saves, *name.split('/')), 'rb') as f:
+            return f.read()
+
+    def test_a_failed_write_and_the_game_leaving_by_itself_keep_the_old_save(self):
+        saves = self.start_with()
+        # room for the copy, not for the longer new one; the game doesn't close the file before it leaves
+        image = self.steps_game('full and gone', [('open', 'save.sav'), ('write', 'longer'), ('say', 'written'), ('exit',)])
+        status, lines = self.play(image=image, RECOMP_TEST_DISK_FULL=str(len(WHOLE)))
+        self.assertIn('[info] the game ended itself (5)', lines)
+        self.assertEqual(self.saved(saves), WHOLE, lines)
+        self.next_start()
+        self.assertEqual(self.saved(saves), WHOLE)
+
+    def test_a_game_whose_threads_all_wait_for_good_counts_as_cut_off(self):
+        saves = self.start_with()
+        image = self.steps_game('stuck', [('open', 'save.sav'), ('write', 'part'), ('say', 'half saved'), ('stuck',)])
+        status, lines = self.play(image=image)
+        self.assertTrue(any('half saved' in line for line in lines), lines)
+        self.assertEqual(self.saved(saves), WHOLE, lines)
+
+    def test_a_pause_does_not_count_as_quiet_time(self):
+        # 0.9 s played between removing and writing anew, half a second paused in it; quiet time 1.5 s: without the
+        # pause's stop the clock would pass 1.5 s, the removed save would be forgotten and nothing left after the cut.
+        saves = self.start_with()
+        image = self.steps_game('pauser', [('remove', 'save.sav'), ('say', 'removed'), ('sleep', 0.9), ('open', 'save.sav'),
+                                           ('write', 'part'), ('say', 'half saved'), ('for ever',)])
+        status, lines = self.play('--pause=0.4', '--seconds=4', image=image, RECOMP_TEST_QUIET='1500')
+        self.assertIn('paused: stood still', lines)
+        self.assertTrue(any('half saved' in line for line in lines), lines)
+        notices = [line for line in lines if line.startswith('[notice]')]
+        self.assertEqual(len(notices), 1, lines)
+        self.assertRegex(notices[0], 'The save from before that was kept')
+        self.assertEqual(self.saved(saves), WHOLE, lines)
+
+    def test_a_save_removed_under_another_spelling_and_written_whole(self):
+        saves = self.start_with()
+        # long after the quiet time the game is cut off: the whole new save stays, now and at the next start
+        image = self.steps_game('speller', [('remove', 'SAVE.sav'), ('open', 'save.sav'), ('write', 'longer'), ('close',),
+                                            ('say', 'closed'), ('for ever',)])
+        status, lines = self.play('--seconds=2', image=image, RECOMP_TEST_QUIET='300')
+        self.assertIn('stop: 0', lines)
+        self.assertEqual(self.saved(saves), LONGER, lines)
+        self.next_start()
+        self.assertEqual(self.saved(saves), LONGER)
+        self.assertFalse(os.path.exists(os.path.join(os.path.dirname(saves), 'unfinished', 'save', 'SAVE.sav')))
+
+    def test_a_folder_renamed_into_the_place_of_a_removed_one(self):
+        image = self.steps_game('swapper', [('mkdir', 'e'), ('open', 'e/a'), ('write', 'longer'), ('close',), ('remove', 'd/a'),
+                                            ('remove', 'd'), ('rename', 'e', 'd'), ('say', 'renamed'), ('for ever',)])
+        for quiet in ('300', '10000'):                           # cut off long after it, and within the quiet time
+            with self.subTest(quiet=quiet):
+                saves = self.start_with([('mkdir', 'd'), ('open', 'd/a'), ('write', 'whole'), ('close',), ('exit',)])
+                status, lines = self.play('--seconds=2', image=image, RECOMP_TEST_QUIET=quiet)
+                self.assertTrue(any('renamed 0' in line for line in lines), lines)
+                self.assertEqual(self.saved(saves, 'd/a'), LONGER, lines)
+                self.assertFalse(os.path.exists(os.path.join(saves, 'e')))
+                self.next_start()
+                self.assertEqual(self.saved(saves, 'd/a'), LONGER)
+
+    @unittest.skipUnless(game.WINDOWS, 'only Windows refuses to remove a file another program has open')
+    def test_a_copy_that_cannot_be_removed_does_not_come_back(self):
+        saves = self.start_with()
+        copy = os.path.join(os.path.dirname(saves), 'unfinished', 'save', 'save.sav')
+        image = self.steps_game('held', [('open', 'save.sav'), ('write', 'longer'), ('say', 'half saved'), ('sleep', 1.5),
+                                         ('close',), ('say', 'closed'), ('sleep', 0.3), ('exit',)])
+        held = []
+        with subprocess.Popen([self.hub, self.library, image, os.path.join(self.here, 'saves')], stdout=subprocess.PIPE, text=True) as hub:
+            for line in hub.stdout:
+                if 'half saved' in line and not held:
+                    held.append(open(copy, 'rb'))                # (as a backup program or a virus scanner may)
+        try:
+            self.assertEqual(hub.returncode, 0)
+            self.assertEqual(self.saved(saves), LONGER)
+        finally:
+            for f in held:
+                f.close()
+        self.next_start()                                        # the copy is let go now: it is removed, not put back
+        self.assertEqual(self.saved(saves), LONGER)
+        self.assertFalse(os.path.exists(copy))
 
     def test_stopped_while_paused(self):
         status, lines = self.play('--stop-paused=1')
