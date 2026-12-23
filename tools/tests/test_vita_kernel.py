@@ -1,6 +1,7 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""Tests of runtime/vita/kernel: vita_threads.c and vita_system.c (ours) are compiled for the Vita's processor, recompiled, and
-run by the kernel: threads, locks and times; hard cases of locks, files and folders, and buttons, touch and sound. Skipped where clang can't build for ARM."""
+"""Tests of runtime/vita/kernel: vita_threads.c, vita_system.c and vita_sync.c (ours) are compiled for the Vita's processor, recompiled, and
+run by the kernel: threads, locks and times; hard cases of locks, files and folders, and buttons, touch and sound;
+event flags, condition variables, callbacks and dates. Skipped where clang can't build for ARM."""
 import os
 import re
 import subprocess
@@ -34,7 +35,7 @@ class KernelTest(unittest.TestCase):
         cls.addClassCleanup(d.cleanup)
         cls.dir = d.name
         cls.shared = []
-        for source in (*(os.path.join(RUNTIME, 'vita', 'kernel', n) for n in ('vita_kernel.cpp', 'vita_functions.cpp', 'vita_files.cpp', 'vita_devices.cpp', 'vita_memory.cpp')), os.path.join(RUNTIME, 'vita', 'cpu', 'vita_code.cpp'),
+        for source in (*(os.path.join(RUNTIME, 'vita', 'kernel', n) for n in ('vita_kernel.cpp', 'vita_functions.cpp', 'vita_files.cpp', 'vita_devices.cpp', 'vita_sync.cpp', 'vita_clock.cpp', 'vita_memory.cpp')), os.path.join(RUNTIME, 'vita', 'cpu', 'vita_code.cpp'),
                        *(os.path.join(RUNTIME, 'arm', n) for n in ('arm_functions.cpp', 'arm_vfp.cpp')), os.path.join(HERE, '..', 'vita_test', 'vita_run.cpp')):
             made = os.path.join(cls.dir, os.path.basename(source) + '.o')
             run([*cls.cxx, *FLAGS, '-c', source, '-o', made], source)
@@ -110,6 +111,61 @@ class KernelTest(unittest.TestCase):
                     os.makedirs(os.path.join(folder, 'ux0', 'data', 'fault'))
                     r = subprocess.run([*self.last[:1], '--input', os.path.join(os.path.dirname(self.last[0]), 'player.txt'), self.last[1], '', folder], capture_output=True, text=True, timeout=30)
                 self.assertEqual((r.returncode, r.stdout.splitlines()[-1]), (3, '[stopped: no memory at 12345678 (thread main)]'))
+
+    def test_sync(self):
+        """Event flags, condition variables, callbacks, dates and power. The dates are what Python's datetime says"""
+        for options in ('-mthumb -O2', '-marm -O0'):
+            with self.subTest(options):
+                lines = self.program('vita_sync', options, 'clock 1766000000\nzone 90\n').splitlines()
+                self.assertEqual(lines[:-2], [
+                    'poll 800280e3 0 saw 10, nothing asked 80020005',
+                    'info 56 flag 1000 10 10 4',
+                    'two: b 12',
+                    'then: bacd 16 16 80028005',
+                    'cleared 12, all gone 800280e3',
+                    'deleted 0 80028006, again 800280e1',
+                    'only one 800280e2',
+                    'without the lock 80028146, no lock 80028141',
+                    'order abcdCCAA-BBDD, 0',
+                    'late 80028005, left 0, still mine 0 80028146',
+                    'deleted 800281a4 aAA, again 800281a1',
+                    'light 1L, unknown 800281c1',
+                    'nobody yet, 3 waiting',
+                    'called: 3 times, 3, with this',
+                    'check 1 0',
+                    'called: 1 times, 4, with this',
+                    'slept as long as asked',
+                    'called: 1 times, 5, with this',
+                    'semaphore 0, in time',
+                    'called: 1 times, 5, with this',
+                    'late 80028005, left 0',
+                    'called: 1 times, 5, with this',
+                    'condition 0, mine 0',
+                    'order cscct, 21',
+                    'called: 1 times, 9, mine',
+                    'once 1, then 800280a1',
+                    'with its thread 800280a1',
+                    'power 0 802b0001 802b0000 0 802b0002, 333 444',
+                    'tick 63901596800000000',
+                    'local 2025-12-17 21:3:20.000000',
+                    '1:1/31 1900:3/28 2000:2/29 2024:2/31 9999:5/31 80251083 80251082',
+                    '0 63169167600000000',
+                    '0 63169167600050000',
+                    '0 63169167600000000',
+                    '0 63169167600000000',
+                    '80251080 0',
+                    '80251080 0',
+                    '80251080 0',
+                    'strictly 80251080',
+                    'a month later 2024-2-29 23:59:58.123456',
+                    'eleven earlier 2023-2-28 23:59:58.123456',
+                    'before ffffffff, same 0, too far 80251000',
+                    'Wed, 31 Jan 2024 22:29:58 -0130 | 2024-02-01T05:29:58.12+05:30 | 2024-01-31T23:59:58.12Z | 2024-02-01T01:29:58.12+01:30',
+                    'dos 583fbf7d is 2024-1-31 23:59:58.000000',
+                    'windows 133512191981234560 is 2024-1-31 23:59:58.123456',
+                    'unix 1706745598, not valid 80251083, nowhere 80251001',
+                ])
+                self.assertRegex(lines[-1], r'^\[end: code 0, ')
 
 
 if __name__ == '__main__':

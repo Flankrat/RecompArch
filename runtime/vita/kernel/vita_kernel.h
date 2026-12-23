@@ -14,7 +14,11 @@
 // How a thread is changed. No guest thread has a host stack: compiled code keeps nothing of the program's there
 // (runtime/arm/arm_functions.h, ArmCtx::leave). Here a thread's registers are put away and another's taken.
 //
-// Not there yet: callbacks, event flags, condition variables, message pipes, changing a thread's cores.
+// Callbacks: functions of the program that belong to a thread and run in it when somebody notified them, but only while the
+// thread asks for it (a function whose name ends in CB) or waits in such a function. What the thread did or waited for is put aside meanwhile
+// (Pause); it keeps its place in the queue, and what it gets there in the meantime is given to it afterwards.
+//
+// Not there yet: message pipes, changing a thread's cores.
 #include <cstdint>
 #include <deque>
 #include <functional>
@@ -29,7 +33,7 @@
 
 namespace vita
 {
-// Numbers from VitaSDK's headers (MIT) and Vita3K's kernel/types.h
+// Numbers from VitaSDK's psp2/kernel/error.h (MIT). (Seven of them were read in Vita3K's kernel/types.h first; they are the same)
 enum VitaError : uint32_t
 {
     kErrorGeneral = 0x80020001,             // (ours for: this function isn't there yet)
@@ -53,6 +57,13 @@ enum VitaError : uint32_t
     kErrorMutex = 0x80028140,               // a mutex; + 0x40: the same for a light one. + 3: locked too often
     kErrorUnknownMutex = 0x80028141,
     kErrorUnknownLightMutex = 0x80028181,
+    kErrorUnknownCallback = 0x800280A1,
+    kErrorUnknownEventFlag = 0x800280E1,
+    kErrorEventFlagTaken = 0x800280E2,      // somebody waits already, and only one may
+    kErrorEventFlagNo = 0x800280E3,         // asked without waiting, and it isn't so
+    kErrorCondition = 0x800281A0,           // a condition variable; + 0x20: a light one
+    kErrorUnknownCondition = 0x800281A1,
+    kErrorUnknownLightCondition = 0x800281C1,
 };
 
 class VitaKernel final : public VitaHost
@@ -81,6 +92,28 @@ public:
 
     // ---- for the system's functions (vita_functions.cpp) ----
     struct Object;
+    struct Thread;
+    struct Wish                          // what a thread waits for, and how it can end
+    {
+        Thread* thread = nullptr;
+        Object* object = nullptr;           // null: only for a time
+        int asks = 0;                       // how much of a lock or semaphore, which bits of an event flag
+        uint32_t mode = 0;                  // of an event flag
+        uint32_t answer = 0;                // address of a word that is told how it ended (exit status, bits), or 0
+        uint32_t result = 0;                // what the function gives back if it gets what it wants
+        uint32_t late = 0;                  // and what if the time is up
+        uint32_t timeLeft = 0;              // address of the time it was ready to wait, or 0
+        uint64_t until = kNever;
+        std::function<void()> then;         // nobody woke it: done right before it goes on
+        bool callbacks = false;             // its callbacks may run meanwhile
+        bool over = false;                  // it has ended while a callback ran, with `result`
+    };
+    struct Pause                            // what a thread did when a callback of its came
+    {
+        ArmCtx registers;
+        std::unique_ptr<Wish> wait;
+        int callback = 0;
+    };
     struct Thread
     {
         enum State { Dormant, Ready, Running, Waiting };
@@ -92,11 +125,8 @@ public:
         uint32_t entry = 0, stack = 0, stackSize = 0, tls = 0;
         uint64_t readyAt = kNever;          // Ready: from when on. Waiting: when it has waited long enough
         uint64_t order = 0;                 // among equals: the smaller one first
-        uint32_t late = 0;                  // what it is told then
-        Object* waitsFor = nullptr;
-        int asks = 0;                       // how much of a lock or semaphore it wants
-        std::function<void()> then;         // Waiting, and nobody woke it: done right before it goes on
-        uint32_t timeLeft = 0;              // address of the time it was ready to wait, or 0
+        std::unique_ptr<Wish> wait;      // exactly when Waiting
+        std::unique_ptr<Pause> pause;       // exactly while a callback runs
         int exitStatus = 0;
         int core = -1;
         std::vector<uint32_t> starts;       // the main thread: starts still to be run
@@ -104,14 +134,17 @@ public:
     };
     struct Object
     {
-        enum Kind { Mutex, LightMutex, Semaphore, ThreadEnd } kind = Mutex;
+        enum Kind { Mutex, LightMutex, Semaphore, ThreadEnd, EventFlag, Condition, LightCondition } kind = Mutex;
         int id = 0;
         std::string name;
         bool byPriority = false, recursive = false;
         int owner = 0;                      // a thread's id, which nobody gets a second time (its place in the PC's memory would be)
         int count = 0, most = 0;
-        std::deque<Thread*> waiting;        // as they came
+        int lock = 0;                       // a condition variable's mutex
+        uint32_t attributes = 0, bits = 0, firstBits = 0;
+        std::deque<Wish*> waiting;       // as they came
     };
+    struct Callback { int id = 0; std::string name; int thread = 0; uint32_t function = 0, common = 0; int count = 0, argument = 0; };
 
     VitaMemory memory;
     Thread& Current() { return *m_current; }
@@ -137,7 +170,17 @@ public:
     uint32_t WaitSemaphore(Object& o, int count, uint32_t timeout, bool tryOnly);
     uint32_t Signal(Object& o, int count);
     uint32_t WaitThreadEnd(Thread& t, uint32_t status, uint32_t timeout);
-    std::map<uint32_t, int> lightMutexes;   // address of the program's work area -> object
+    uint32_t SetBits(Object& o, uint32_t bits);
+    uint32_t WaitBits(Object& o, uint32_t bits, uint32_t mode, uint32_t answer, uint32_t timeout, bool tryOnly);
+    uint32_t WaitCondition(Object& o, uint32_t timeout);
+    uint32_t SignalCondition(Object& o, bool all, int onlyThread = 0);
+    std::map<uint32_t, int> lightObjects;   // address of the program's work area -> object
+
+    int NewCallback(const std::string& name, uint32_t function, uint32_t common);   // the current thread's
+    Callback* FindCallback(int id);
+    void Notify(Callback& c, int argument);
+    void DeleteCallback(int id) { m_callbacks.erase(id); }
+    bool AnyCallback(const Thread& t) const;                // does one wait to be run?
 
     // VitaHost
     void SystemFunction(VitaCpu& cpu, uint32_t number) override;
@@ -160,7 +203,13 @@ private:
     void PutAside(Core& core, bool toFront);
     void MakeReady(Thread& t, uint64_t at);
     uint32_t Wait(Object* o, int asks, uint32_t timeout, uint32_t late);
-    void Wake(Thread& t, uint32_t result);
+    void Stop(Wish& w);                  // takes it out of the queue it is in, and says how much time was left
+    void Wake(Wish& w, uint32_t result);
+    void TakeLockBack(Wish& w, uint32_t result);
+    static Wish* First(const Object& o);
+    void Interrupt(Thread& t);
+    bool NextCallback(Thread& t);
+    void CallbackDone(Thread& t);
     void PayTime();
     void Serve(Object& o);
     void Finish(Thread& t, int status);
@@ -169,11 +218,13 @@ private:
     const VitaGame& m_game;
     ArmCode m_code;
     std::vector<Function> m_functions;      // by number, from the first import's on
-    std::vector<bool> m_told;
+    std::vector<bool> m_told, m_callbacksToo;       // (its name ends in CB)
     std::unique_ptr<System> m_system;
     std::map<int, std::unique_ptr<Thread>> m_threads;
     std::map<int, std::unique_ptr<Object>> m_objects;
     std::map<Thread*, Object*> m_ends;      // who waits for a thread's end
+    std::map<int, Callback> m_callbacks;
+    bool m_interrupt = false;               // the running thread's callbacks are due when its registers have been put away
     Core m_cores[kCores];
     int m_core = 0;
     Thread* m_current = nullptr;

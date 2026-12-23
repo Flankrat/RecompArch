@@ -133,10 +133,12 @@ uint32_t TouchPanel(K& k, C& c)
 {
     uint8_t* to = c.r[0] < 2 ? (uint8_t*)k.memory.At(c.r[1], 48) : nullptr;
     if (!to) return kTouchArgument;
-    // The area that feels, and the part of it the picture covers. The back's upper and lower edge feel nothing
-    const int16_t front[8] = {0, 0, 1919, 1087, 0, 0, 1919, 1087}, back[8] = {0, 108, 1919, 889, 0, 0, 1919, 1087};
+    // The area that feels, and the part of it the picture covers: 0 to 1919 and 0 to 1087 (documentation of the Rust crate vita-input, MIT, for the
+    // front; vita-moonlight's src/input/vita.c counts on them for both). On the console the back is said to feel nothing at its upper and lower edge.
+    // No public source for those numbers was found, and our touches come from a host that uses all of it, so both say the same
+    const int16_t area[8] = {0, 0, 1919, 1087, 0, 0, 1919, 1087};
     std::memset(to, 0, 48);
-    std::memcpy(to, c.r[0] ? back : front, 16);
+    std::memcpy(to, area, 16);
     to[16] = 1;
     to[17] = 128;
     return 0;
@@ -316,10 +318,10 @@ uint32_t SoundLeft(K& k, C& c)
 }
 
 constexpr VitaNamed kDevices[] = {
-    {"sceDisplayGetVcount", BeatCount}, {"sceDisplayWaitVblankStart", NextBeat}, {"sceDisplayWaitVblankStartCB", NextBeat},
-    {"sceDisplayWaitVblankStartMulti", BeatsOn}, {"sceDisplayWaitVblankStartMultiCB", BeatsOn},
-    {"sceDisplayWaitSetFrameBuf", PictureShown}, {"sceDisplayWaitSetFrameBufCB", PictureShown},
-    {"sceDisplayWaitSetFrameBufMulti", PictureShownFor}, {"sceDisplayWaitSetFrameBufMultiCB", PictureShownFor}, {"sceDisplayGetRefreshRate", RefreshRate},
+    {"sceDisplayGetVcount", BeatCount}, {"sceDisplayWaitVblankStart", NextBeat},
+    {"sceDisplayWaitVblankStartMulti", BeatsOn},
+    {"sceDisplayWaitSetFrameBuf", PictureShown},
+    {"sceDisplayWaitSetFrameBufMulti", PictureShownFor}, {"sceDisplayGetRefreshRate", RefreshRate},
     {"sceCtrlPeekBufferPositive", PeekPad<false>}, {"sceCtrlPeekBufferPositive2", PeekPad<false>}, {"sceCtrlPeekBufferNegative", PeekPad<true>},
     {"sceCtrlReadBufferPositive", ReadPad<false>}, {"sceCtrlReadBufferPositive2", ReadPad<false>}, {"sceCtrlReadBufferNegative", ReadPad<true>},
     {"sceCtrlSetSamplingMode", SetPadMode}, {"sceCtrlGetSamplingMode", GetPadMode}, {"sceCtrlGetControllerPortInfo", PadPorts}, {"sceCtrlIsMultiControllerSupported", OnePadOnly},

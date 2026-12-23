@@ -36,6 +36,7 @@ VitaKernel::VitaKernel(const VitaGame& game, const ArmModule& code) : m_game(gam
     m_cpu.memory = memory.Base();
     for (size_t i = 0; i < game.importCount; i++) m_functions.push_back(FindFunction(game.imports[i].name));
     m_told.resize(game.importCount);
+    for (size_t i = 0; i < game.importCount; i++) m_callbacksToo.push_back(std::string_view(game.imports[i].name).ends_with("CB") || std::string_view(game.imports[i].name) == "sceKernelCheckCallback");
 }
 VitaKernel::~VitaKernel() = default;
 
@@ -142,16 +143,14 @@ void VitaKernel::Dispatch(int number, uint64_t start)
         Thread* t = Pick(number, &start);
         if (t->state == Thread::Waiting)            // nobody woke it in time
         {
-            t->registers.r[0] = t->late;
-            if (t->timeLeft) memory.Write<uint32_t>(t->timeLeft, 0);
-            Object* const o = std::exchange(t->waitsFor, nullptr);
-            t->timeLeft = 0;
-            if (o)                                  // it was in the way of those behind it, perhaps
-            {
-                std::erase(o->waiting, t);
-                Serve(*o);
-            }
-            if (t->then) std::exchange(t->then, nullptr)();
+            Object* const o = t->wait->object;
+            if (o && (o->kind == Object::Condition || o->kind == Object::LightCondition)) return TakeLockBack(*t->wait, t->wait->late);    // (it can't go on without it)
+            const std::unique_ptr<Wish> w = std::move(t->wait);
+            t->registers.r[0] = w->late;
+            Stop(*w);
+            if (o && o->kind == Object::EventFlag && w->answer) memory.Write(w->answer, o->bits);
+            if (o) Serve(*o);                       // it was in the way of those behind it, perhaps
+            if (w->then) w->then();
         }
         t->state = Thread::Running;
         t->core = number;
@@ -181,6 +180,7 @@ void VitaKernel::Dispatch(int number, uint64_t start)
     if (m_ended || !m_current) return;      // (null: the thread has ended and is forgotten)
     Thread& t = *m_current;
     if (!arrived && !m_cpu.leave) return Fail(End::NoCode, "no code at " + Hex(m_cpu.r[15]) + " (thread " + t.name + ")");
+    if (arrived && core.thread == &t && t.pause) return CallbackDone(t);
     if (arrived && core.thread == &t)
     {
         if (t.starts.empty()) return ExitThread((int)m_cpu.r[0], false);
@@ -194,6 +194,7 @@ void VitaKernel::Dispatch(int number, uint64_t start)
         t.registers = m_cpu;        // (r0 of a thread that waits: whoever wakes it sets it)
         t.registers.leave = 0;
     }
+    if (std::exchange(m_interrupt, false) && t.state != Thread::Dormant) Interrupt(t);
 }
 
 void VitaKernel::PayTime()
@@ -234,6 +235,11 @@ void VitaKernel::SystemFunction(VitaCpu& cpu, uint32_t number)
     // Still running: that is the answer. If it waits, whoever wakes it answers (Wake sets r0 in its registers, which
     // Dispatch has put away by then: nobody else runs before that)
     if (m_cores[m_core].thread == before) cpu.r[0] = result;
+    if (m_callbacksToo[n] && m_current == before && before && !before->pause)
+    {
+        if (before->wait) before->wait->callbacks = true;
+        if (AnyCallback(*before)) m_interrupt = true, cpu.leave = 1;
+    }
     if (m_ended || m_cores[m_core].thread != before || MoreUrgent(m_core)) cpu.leave = 1;
     else if (NextInterest(m_core) < m_cores[m_core].clock + (uint64_t)std::max(cpu.ticks, 0))
         m_given = cpu.ticks = (int32_t)std::max<uint64_t>(NextInterest(m_core) - m_cores[m_core].clock, 1);
@@ -312,6 +318,7 @@ uint32_t VitaKernel::DeleteThread(Thread& t)
         m_ends.erase(it);
         m_objects.erase(id);
     }
+    std::erase_if(m_callbacks, [&](const auto& p) { return p.second.thread == t.id; });
     m_threads.erase(t.id);
     return 0;
 }
@@ -321,11 +328,17 @@ void VitaKernel::Finish(Thread& t, int status)
     t.state = Thread::Dormant;
     t.readyAt = kNever;
     t.core = -1;
+    if (const std::unique_ptr<Pause> p = std::move(t.pause); p && p->wait)      // it ended in a callback, and what it waited for goes on without it
+        if (Object* const o = p->wait->object)
+        {
+            Stop(*p->wait);
+            Serve(*o);
+        }
     if (const auto it = m_ends.find(&t); it != m_ends.end())
         while (!it->second->waiting.empty())
         {
-            Thread& w = *it->second->waiting.front();
-            if (w.asks) memory.Write<int>((uint32_t)w.asks, status);        // (the address of its status word)
+            Wish& w = *it->second->waiting.front();
+            if (w.answer) memory.Write<int>(w.answer, status);
             Wake(w, 0);
         }
 }
@@ -352,7 +365,8 @@ uint32_t VitaKernel::SetPriority(Thread& t, int priority)
     if (priority >> 28 == 1) priority = 160 + (priority - 0x10000100);
     if (priority < 64 || priority > 191) return kErrorIllegalPriority;
     t.priority = priority;
-    if (t.waitsFor && t.waitsFor->byPriority) Serve(*t.waitsFor);       // somebody else may be first now
+    for (const Wish* w : {t.wait.get(), t.pause ? t.pause->wait.get() : nullptr})
+        if (w && w->object && w->object->byPriority) Serve(*w->object);         // somebody else may be first now
     if (t.state == Thread::Running && t.core == m_core && MoreUrgent(m_core)) m_cpu.leave = 1;
     return 0;
 }
@@ -362,39 +376,51 @@ uint32_t VitaKernel::Wait(Object* o, int asks, uint32_t timeout, uint32_t late)
 {
     if (timeout && !memory.Has(timeout, 4)) return kErrorIllegalAddress;
     Thread& t = *m_current;
-    const uint64_t clock = m_cores[m_core].clock;
+    t.wait = std::make_unique<Wish>();
+    Wish& w = *t.wait;
+    w.thread = &t;
+    w.object = o;
+    w.asks = asks;
+    w.late = late;
+    w.timeLeft = timeout;
+    w.until = timeout ? m_cores[m_core].clock + (uint64_t)memory.Read<uint32_t>(timeout) * kCyclesPerUs : kNever;
     t.state = Thread::Waiting;
-    t.waitsFor = o;
-    t.asks = asks;
-    t.late = late;
-    t.timeLeft = timeout;
-    t.readyAt = timeout ? clock + (uint64_t)memory.Read<uint32_t>(timeout) * kCyclesPerUs : kNever;
+    t.readyAt = w.until;
     t.order = ++m_order;
     t.core = -1;
-    if (o) o->waiting.push_back(&t);
+    if (o) o->waiting.push_back(&w);
     m_cores[m_core].thread = nullptr;
     return 0;
 }
-void VitaKernel::Wake(Thread& t, uint32_t result)
+void VitaKernel::Stop(Wish& w)
 {
     const uint64_t clock = m_cores[m_core].clock;
-    if (t.waitsFor) std::erase(t.waitsFor->waiting, &t);
-    if (t.timeLeft && t.readyAt != kNever) memory.Write<uint32_t>(t.timeLeft, t.readyAt > clock ? (uint32_t)((t.readyAt - clock) / kCyclesPerUs) : 0);
-    t.waitsFor = nullptr;
-    t.timeLeft = 0;
-    t.registers.r[0] = result;
-    MakeReady(t, clock + kWakeDelay);
+    if (w.object) std::erase(w.object->waiting, &w);
+    w.object = nullptr;
+    if (w.timeLeft && w.until != kNever) memory.Write<uint32_t>(w.timeLeft, w.until > clock ? (uint32_t)((w.until - clock) / kCyclesPerUs) : 0);
+    w.timeLeft = 0;
 }
-void VitaKernel::Delay(uint64_t us)
+void VitaKernel::Wake(Wish& w, uint32_t result)
 {
-    Wait(nullptr, 0, 0, 0);
-    m_current->readyAt = m_cores[m_core].clock + std::max<uint64_t>(us * kCyclesPerUs, 1);
+    Thread& t = *w.thread;
+    Stop(w);
+    if (t.wait.get() != &w)                 // a callback of its runs: afterwards
+    {
+        w.result = result;
+        w.over = true;
+        return;
+    }
+    t.wait.reset();
+    t.registers.r[0] = result;
+    MakeReady(t, m_cores[m_core].clock + kWakeDelay);
 }
+void VitaKernel::Delay(uint64_t us) { SleepUntil(m_cores[m_core].clock + us * kCyclesPerUs); }
 void VitaKernel::SleepUntil(uint64_t cycles, uint32_t result, std::function<void()> then)
 {
     Wait(nullptr, 0, 0, result);
-    m_current->readyAt = std::max(cycles, m_cores[m_core].clock + 1);
-    m_current->then = std::move(then);
+    Wish& w = *m_current->wait;
+    w.until = m_current->readyAt = std::max(cycles, m_cores[m_core].clock + 1);
+    w.then = std::move(then);
 }
 
 VitaKernel::Object& VitaKernel::NewObject(Object::Kind kind, const std::string& name, uint32_t attributes)
@@ -406,6 +432,7 @@ VitaKernel::Object& VitaKernel::NewObject(Object::Kind kind, const std::string& 
     o->name = name;
     o->byPriority = attributes & kAttrPriority;
     o->recursive = attributes & kAttrRecursive;
+    o->attributes = attributes;
     Object& out = *o;
     m_objects[out.id] = std::move(o);
     return out;
@@ -417,7 +444,10 @@ VitaKernel::Object* VitaKernel::FindObject(int id, Object::Kind kind)
 }
 uint32_t VitaKernel::DeleteObject(Object& o)
 {
-    while (!o.waiting.empty()) Wake(*o.waiting.front(), kErrorWaitDelete);
+    const bool light = o.kind == Object::LightCondition;
+    while (!o.waiting.empty())
+        if (light || o.kind == Object::Condition) TakeLockBack(*o.waiting.front(), light ? kErrorCondition + 0x23 : kErrorCondition + 4);      // WAIT_DELETE_LW_COND, WAIT_DELETE_COND
+        else Wake(*o.waiting.front(), kErrorWaitDelete);
     m_objects.erase(o.id);
     return 0;
 }
@@ -425,25 +455,28 @@ void VitaKernel::Serve(Object& o)
 {
     // Give what is free to those who wait, in their order. Whoever wants more than there is holds up the ones behind.
     // To be called whenever something became free or the queue changed
-    if (o.kind == Object::ThreadEnd) return;
-    while (!o.waiting.empty())
+    if (o.kind != Object::Mutex && o.kind != Object::LightMutex && o.kind != Object::Semaphore) return;
+    while (Wish* const w = First(o))
     {
-        auto it = o.waiting.begin();
-        if (o.byPriority) it = std::min_element(o.waiting.begin(), o.waiting.end(), [](const Thread* a, const Thread* b) { return a->priority < b->priority; });
-        Thread& t = **it;
         if (o.kind == Object::Semaphore)
         {
-            if (o.count < t.asks) return;
-            o.count -= t.asks;
+            if (o.count < w->asks) return;
+            o.count -= w->asks;
         }
         else
         {
             if (o.owner) return;
-            o.owner = t.id;
-            o.count = t.asks;
+            o.owner = w->thread->id;
+            o.count = w->asks;
         }
-        Wake(t, 0);
+        Wake(*w, w->result);
     }
+}
+VitaKernel::Wish* VitaKernel::First(const Object& o)
+{
+    if (o.waiting.empty()) return nullptr;
+    if (!o.byPriority) return o.waiting.front();
+    return *std::min_element(o.waiting.begin(), o.waiting.end(), [](const Wish* a, const Wish* b) { return a->thread->priority < b->thread->priority; });
 }
 uint32_t VitaKernel::Lock(Object& o, int count, uint32_t timeout, bool tryOnly)
 {
@@ -480,7 +513,7 @@ uint32_t VitaKernel::WaitSemaphore(Object& o, int count, uint32_t timeout, bool 
 {
     if (count <= 0 || count > o.most) return kErrorIllegalCount;
     // Those who wait come first: all of them, or by priority the ones who are as urgent
-    const bool mine = std::none_of(o.waiting.begin(), o.waiting.end(), [&](const Thread* t) { return !o.byPriority || t->priority <= m_current->priority; });
+    const bool mine = std::none_of(o.waiting.begin(), o.waiting.end(), [&](const Wish* w) { return !o.byPriority || w->thread->priority <= m_current->priority; });
     if (o.count >= count && mine)
     {
         o.count -= count;
@@ -507,6 +540,168 @@ uint32_t VitaKernel::WaitThreadEnd(Thread& t, uint32_t status, uint32_t timeout)
     }
     Object*& end = m_ends[&t];
     if (!end) end = &NewObject(Object::ThreadEnd, t.name, 0);
-    return Wait(end, (int)status, timeout, kErrorWaitTimeout);
+    const uint32_t refused = Wait(end, 0, timeout, kErrorWaitTimeout);
+    if (!refused) m_current->wait->answer = status;
+    return refused;
+}
+
+// ---- event flags: 32 bits that threads wait for ----
+namespace
+{
+constexpr uint32_t kAnyBit = 1, kClearAll = 2, kClearAsked = 4, kSeveralWait = 0x1000;      // SCE_EVENT_WAITOR, WAITCLEAR, WAITCLEAR_PAT, WAITMULTIPLE
+// Are they there? Then the program is told what was there, and those it wants cleared are
+bool TakeBits(const VitaMemory& memory, uint32_t& bits, uint32_t asked, uint32_t mode, uint32_t answer)
+{
+    if (mode & kAnyBit ? !(bits & asked) : (bits & asked) != asked) return false;
+    if (answer) memory.Write(answer, bits);
+    if (mode & kClearAll) bits = 0;
+    else if (mode & kClearAsked) bits &= ~asked;
+    return true;
+}
+}   // namespace
+uint32_t VitaKernel::SetBits(Object& o, uint32_t bits)
+{
+    o.bits |= bits;
+    // Everybody who waits is asked, in their order: one who wants other bits holds up nobody. Who clears bits takes them from those behind
+    std::vector<Wish*> all(o.waiting.begin(), o.waiting.end());
+    if (o.byPriority) std::stable_sort(all.begin(), all.end(), [](const Wish* a, const Wish* b) { return a->thread->priority < b->thread->priority; });
+    for (Wish* w : all)
+        if (TakeBits(memory, o.bits, (uint32_t)w->asks, w->mode, w->answer)) Wake(*w, 0);
+    return 0;
+}
+uint32_t VitaKernel::WaitBits(Object& o, uint32_t bits, uint32_t mode, uint32_t answer, uint32_t timeout, bool tryOnly)
+{
+    if (!bits || mode & ~7u) return kErrorInvalidArgument;
+    if (answer && !memory.Has(answer, 4)) return kErrorIllegalAddress;
+    if (TakeBits(memory, o.bits, bits, mode, answer)) return 0;
+    if (tryOnly)
+    {
+        if (answer) memory.Write(answer, o.bits);
+        return kErrorEventFlagNo;
+    }
+    if (!o.waiting.empty() && !(o.attributes & kSeveralWait)) return kErrorEventFlagTaken;
+    if (const uint32_t refused = Wait(&o, (int)bits, timeout, kErrorWaitTimeout)) return refused;
+    m_current->wait->mode = mode;
+    m_current->wait->answer = answer;
+    return 0;
+}
+
+// ---- condition variables: a thread gives its mutex away and sleeps in one step, and has it again when it goes on, however that ended ----
+uint32_t VitaKernel::WaitCondition(Object& o, uint32_t timeout)
+{
+    const bool light = o.kind == Object::LightCondition;
+    Object* const lock = FindObject(o.lock, light ? Object::LightMutex : Object::Mutex);
+    if (!lock) return light ? kErrorUnknownLightMutex : kErrorUnknownMutex;
+    if (lock->owner != m_current->id) return kErrorMutex + (light ? 0x46 : 6);      // NOT_OWNED
+    const int count = lock->count;
+    if (const uint32_t refused = Wait(&o, count, timeout, kErrorWaitTimeout)) return refused;
+    lock->owner = lock->count = 0;
+    Serve(*lock);
+    return 0;
+}
+uint32_t VitaKernel::SignalCondition(Object& o, bool all, int onlyThread)
+{
+    if (onlyThread)
+    {
+        const auto it = std::find_if(o.waiting.begin(), o.waiting.end(), [&](const Wish* w) { return w->thread->id == onlyThread; });
+        if (it != o.waiting.end()) TakeLockBack(**it, 0);
+        else if (!FindThread(onlyThread)) return kErrorUnknownThread;
+        return 0;
+    }
+    while (Wish* const w = First(o))
+    {
+        TakeLockBack(*w, 0);
+        if (!all) break;
+    }
+    return 0;
+}
+// From the condition variable's queue into its mutex's. The time it was ready to wait counts for the first only
+void VitaKernel::TakeLockBack(Wish& w, uint32_t result)
+{
+    const bool light = w.object->kind == Object::LightCondition;
+    Object* const lock = FindObject(w.object->lock, light ? Object::LightMutex : Object::Mutex);
+    Stop(w);
+    if (!lock) return Wake(w, kErrorCondition + (light ? 0x22 : 2));        // WAIT_DELETE_MUTEX, WAIT_DELETE_LW_MUTEX
+    w.object = lock;
+    w.until = kNever;
+    w.late = kErrorWaitTimeout;
+    w.result = result;
+    if (w.thread->wait.get() == &w) w.thread->readyAt = kNever;
+    lock->waiting.push_back(&w);
+    Serve(*lock);
+}
+
+// ---- callbacks ----
+int VitaKernel::NewCallback(const std::string& name, uint32_t function, uint32_t common)
+{
+    const int id = m_nextId;
+    m_nextId += 2;
+    m_callbacks[id] = {id, name, m_current->id, function, common};
+    return id;
+}
+VitaKernel::Callback* VitaKernel::FindCallback(int id)
+{
+    const auto it = m_callbacks.find(id);
+    return it == m_callbacks.end() ? nullptr : &it->second;
+}
+bool VitaKernel::AnyCallback(const Thread& t) const
+{
+    return std::any_of(m_callbacks.begin(), m_callbacks.end(), [&](const auto& p) { return p.second.count && p.second.thread == t.id; });
+}
+void VitaKernel::Notify(Callback& c, int argument)
+{
+    if (c.count < INT_MAX) c.count++;
+    c.argument = argument;
+    Thread* const t = FindThread(c.thread);
+    if (t && t->wait && t->wait->callbacks && !t->pause) Interrupt(*t);
+}
+// The thread has a callback to run, and its registers are put away (it waits, or its turn has just ended)
+void VitaKernel::Interrupt(Thread& t)
+{
+    t.pause = std::make_unique<Pause>();
+    t.pause->registers = t.registers;
+    if (t.wait)
+    {
+        t.pause->wait = std::move(t.wait);
+        MakeReady(t, m_cores[m_core].clock + kWakeDelay);
+    }
+    NextCallback(t);
+}
+bool VitaKernel::NextCallback(Thread& t)
+{
+    const auto it = std::find_if(m_callbacks.begin(), m_callbacks.end(), [&](const auto& p) { return p.second.count && p.second.thread == t.id; });
+    if (it == m_callbacks.end()) return false;
+    Callback& c = it->second;
+    t.pause->callback = c.id;
+    t.registers = t.pause->registers;       // (its stack goes on below what the thread has there)
+    t.registers.r[13] &= ~7u;
+    t.registers.r[0] = 0;                   // who notified: nobody a program would know
+    t.registers.r[1] = (uint32_t)std::exchange(c.count, 0);
+    t.registers.r[2] = (uint32_t)c.argument;
+    t.registers.r[3] = c.common;
+    t.registers.r[14] = kThreadEnd;
+    t.registers.r[15] = c.function;
+    return true;
+}
+void VitaKernel::CallbackDone(Thread& t)
+{
+    if (m_cpu.r[0]) DeleteCallback(t.pause->callback);      // it says that it isn't needed any more
+    if (NextCallback(t)) return;
+    const std::unique_ptr<Pause> p = std::move(t.pause);
+    t.registers = p->registers;
+    t.registers.leave = 0;
+    if (!p->wait) return;
+    if (p->wait->over)
+    {
+        t.registers.r[0] = p->wait->result;
+        return;
+    }
+    // Still not what it waits for: on it waits. (If its time has run out meanwhile it is told right away)
+    t.wait = std::move(p->wait);
+    t.state = Thread::Waiting;
+    t.readyAt = t.wait->until;
+    t.order = ++m_order;
+    t.core = -1;
+    m_cores[m_core].thread = nullptr;
 }
 }   // namespace vita

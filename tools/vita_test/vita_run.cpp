@@ -3,12 +3,14 @@
 // says how it ended, a sum over the pictures, and a sum over every decision which thread ran when. If it made sound, a line with
 // a sum over that comes before it.
 //
-//   vita_run [--input FILE] MEMORY-FOLDER [GAME-FOLDER [DATA-FOLDER]]        exit code: 0 if the program ended by itself, 3 at an
-// address where it has no memory
+//   vita_run [--input FILE] [--picture OUT.ppm] MEMORY-FOLDER [GAME-FOLDER [DATA-FOLDER]]
+// exit code: 0 if the program ended by itself, 3 at an address where it has no memory. --picture: the last picture, to look at
 //
 // Each picture is added when it is taken away or replaced, and the last one at the end. FILE plays the player, a line each:
 //   pad N BUTTONS [LX LY RX RY]          from beat N of the screen on (59.94 a second). BUTTONS in hex, SCE_CTRL_ bits
 //   touch N SURFACE [ID FORCE X Y]...    0 the screen, 1 the back
+//   clock N                              the date stands still, N seconds after 1970 (UTC)
+//   zone N                               the player's time zone, minutes ahead of UTC
 //   end N                                the program is ended the first time it looks at a touch surface at N or later
 //   looks                                N counts the program's looks instead (at the buttons; at both surfaces together), and the picture
 //                                        is added at every look at the buttons or the screen: for comparing with a run that has no clock
@@ -41,8 +43,9 @@ struct Player
 {
     std::map<uint64_t, System::Pad> pads;
     std::map<uint64_t, std::vector<System::Touch>> touches[2];
-    uint64_t end = ~0ull, padLooks = 0, touchLooks = 0;
+    uint64_t end = ~0ull, date = 0, padLooks = 0, touchLooks = 0;
     bool looks = false;
+    int zone = 0;
 
     bool Read(const char* path)
     {
@@ -55,8 +58,14 @@ struct Player
             uint64_t n = 0;
             if (!(words >> what) || what[0] == '#') continue;
             if (what == "looks") { looks = true; continue; }
+            if (what == "zone")
+            {
+                if (!(words >> zone)) return false;
+                continue;
+            }
             if (!(words >> n)) return false;
             if (what == "end") end = n;
+            else if (what == "clock") date = n;
             else if (what == "pad")
             {
                 System::Pad p;
@@ -122,25 +131,34 @@ void Add(uint32_t& sum, uint32_t word) { sum = (sum ^ word) * 0x01000193u; }
 int main(int argc, char** argv)
 {
     Player player;
-    if (argc > 2 && !std::strcmp(argv[1], "--input"))
+    const char* pictureFile = nullptr;
+    while (argc > 2 && argv[1][0] == '-')
     {
-        if (!player.Read(argv[2])) return std::fprintf(stderr, "can't read %s\n", argv[2]), 2;
+        if (!std::strcmp(argv[1], "--picture")) pictureFile = argv[2];
+        else if (std::strcmp(argv[1], "--input") || !player.Read(argv[2])) return std::fprintf(stderr, "can't read %s %s\n", argv[1], argv[2]), 2;
         argc -= 2;
         argv += 2;
     }
-    if (argc < 2) return std::fprintf(stderr, "usage: vita_run [--input FILE] MEMORY-FOLDER [GAME-FOLDER [DATA-FOLDER]]\n"), 2;
+    if (argc < 2) return std::fprintf(stderr, "usage: vita_run [--input FILE] [--picture OUT.ppm] MEMORY-FOLDER [GAME-FOLDER [DATA-FOLDER]]\n"), 2;
     vita::VitaKernel kernel(vita_game, vita_program);
     g_kernel = &kernel;
     WatchFaults();
     System& sys = kernel.Sys();
     uint32_t pictures = 0x811C9DC5u, sounds = pictures, blocks = 0;
     System::Picture last;
+    std::string shown;          // the same as red, green and blue, for --picture
     const auto look = [&](const System::Picture& p)
     {
         if (!p.base) return;
         last = p;
+        shown.clear();
         for (uint32_t y = 0; y < p.height; y++)
-            for (uint32_t x = 0; x < p.width; x++) Add(pictures, kernel.memory.Read<uint32_t>(p.base + 4 * (y * p.pitch + x)));
+            for (uint32_t x = 0; x < p.width; x++)
+            {
+                const uint32_t point = kernel.memory.Read<uint32_t>(p.base + 4 * (y * p.pitch + x));
+                Add(pictures, point);
+                if (pictureFile) shown += {(char)point, (char)(point >> 8), (char)(point >> 16)};
+            }
     };
     sys.say = [](const std::string& text) { std::fwrite(text.data(), 1, text.size(), stdout); };
     sys.gone = look;
@@ -167,10 +185,18 @@ int main(int argc, char** argv)
             Add(sounds, two);
         }
     };
+    if (player.date) sys.clock = [&] { return player.date * 1000000; };
+    sys.zone = player.zone;
     if (argc > 2) sys.gameFolder = argv[2];
     if (argc > 3) sys.dataFolder = argv[3];
     const auto end = kernel.Load(argv[1]) ? kernel.Run() : vita::VitaKernel::End::NoMemory;
     look(sys.picture);
+    if (FILE* f = pictureFile ? std::fopen(pictureFile, "wb") : nullptr)
+    {
+        std::fprintf(f, "P6 %u %u 255\n", last.width, last.height);
+        std::fwrite(shown.data(), 1, shown.size(), f);
+        std::fclose(f);
+    }
     if (blocks) std::printf("\n[sound: %u blocks, %08x]", blocks, sounds);
     std::printf("\n[end: code %d, %ux%u picture %08x, %llu switches, order %016llx, %llu us]\n", kernel.ExitCode(), last.width, last.height, pictures,
                 (unsigned long long)kernel.Switches(), (unsigned long long)kernel.Hash(), (unsigned long long)kernel.Now());

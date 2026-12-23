@@ -374,6 +374,8 @@ compared with [Musashi](https://github.com/kstenerud/Musashi) by Karl Stenerud (
   Vita's program files (`src/self.h`, `src/sce-elf-defs.h`), read as documentation; no code from it is used.
 - [VitaSDK's headers](https://github.com/vitasdk/vita-headers) by the VitaSDK contributors (MIT): names, numbers and structures of the
   system functions in `runtime/vita/kernel/`, read as documentation; nothing is copied from them.
+- [PPSSPP](https://github.com/hrydgard/ppsspp) (GPL-2.0-or-later): one behaviour, that clearing an event flag keeps the bits it is given
+  (`Core/HLE/sceKernelEventFlag.cpp`, commit 161d8cf; the PSP's, taken over for the Vita). No code.
 
 ### Zilog Z80 (in development, `tools/z80/`, `tools/cpu8/`, `runtime/z80/`)
 

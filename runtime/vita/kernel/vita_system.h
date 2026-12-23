@@ -1,10 +1,11 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #pragma once
-// What the system's functions keep between calls (vita_functions.cpp): blocks of memory, open files, the picture, text output.
+// What the system's functions keep between calls: blocks of memory, open files, the picture, text output, the clock, power.
 #include <cstdint>
 #include <cstdio>
 #include <functional>
 #include <map>
+#include <set>
 #include <span>
 #include <string>
 #include <string_view>
@@ -53,6 +54,12 @@ struct VitaKernel::System
     std::function<std::vector<Touch>(int surface, uint64_t beat)> touch;                    // 0 the screen, 1 the back
     std::function<Motion(uint64_t beat)> motion;
     std::function<void(int port, const Sound&, const int16_t* samples)> play;               // one block, channels side by side
+    std::function<uint64_t()> clock;                    // the date: microseconds since 1970, UTC. Without it the clock begins at kStart in every run
+    static constexpr uint64_t kStart = 1766000000000000;
+    uint64_t UnixTime(const VitaKernel& k) const { return clock ? clock() : kStart + k.Now(); }
+    int zone = 0;                                       // the player's time zone, minutes ahead of UTC
+    int speeds[4] = {333, 222, 111, 111};               // MHz: processor, bus, graphics, crossbar. Kept and given back; they change nothing yet
+    std::set<int> powerCallbacks;
     std::string gameFolder, dataFolder;                 // app0: and everything else. Empty: no such files
     std::map<int, Block> blocks;
     std::map<int, File> files;
@@ -70,4 +77,6 @@ struct VitaKernel::System
 struct VitaNamed { std::string_view name; uint32_t (*function)(VitaKernel&, VitaCpu&); };
 std::span<const VitaNamed> VitaFiles();                 // vita_files.cpp
 std::span<const VitaNamed> VitaDevices();               // vita_devices.cpp
+std::span<const VitaNamed> VitaSync();                  // vita_sync.cpp
+std::span<const VitaNamed> VitaClock();                 // vita_clock.cpp
 }   // namespace vita

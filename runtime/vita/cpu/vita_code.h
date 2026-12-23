@@ -92,8 +92,8 @@ inline bool Take(ArmCtx* c, uint32_t address, uint32_t bytes)
     return mine;
 }
 // The thread lets others go first at the next place that looks. What it had left isn't time that passes: a program that asks
-// a thousand times and then gives up would else be out of time far too early
-inline void Yield(ArmCtx* c)
+// a thousand times and then gives up would else be out of time far too early. (Not called Yield: windows.h has a macro of that name)
+inline void LetOthers(ArmCtx* c)
 {
     if (c->ticks < 0) return;
     Cpu(c).givenAway += c->ticks + 1;
@@ -120,7 +120,7 @@ inline void Yield(ArmCtx* c)
 #define ARM_EXCL_TAKE(a, bytes) vita::code::Take(c, (a), (bytes))
 #define ARM_EXCL_CLEAR() vita::code::Cpu(c).CancelExclusive()
 // YIELD, WFE, WFI
-#define ARM_HINT(n) ((void)((n) <= 3 ? vita::code::Yield(c) : (void)0))
+#define ARM_HINT(n) ((void)((n) <= 3 ? vita::code::LetOthers(c) : (void)0))
 // The only special register a program reads; what it may write there are memory barriers, and guest threads take turns
 #define ARM_CP15_READ(key) ((key) == 0xD03 ? vita::code::Cpu(c).threadLocal : 0u)
 #define ARM_CP15_WRITE(key, value) ((void)(value))
