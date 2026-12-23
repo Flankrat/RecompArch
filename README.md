@@ -356,7 +356,8 @@ Attach that folder to a bug report: it holds nothing from the game itself.
   program noticing (closed from the task manager, killed, power cut).
 * In it: `report.txt` (what happened, program version, the game and release, Windows/Linux
   version, processor, memory, graphics card and driver, where the game code was with the
-  game's call chain, the start and end of the log), the whole log, `config.ini`, and for a
+  game's call chain, the start and end of the log), the whole log, `config.ini` and what the game
+  and its console set for themselves, and for a
   crash on Windows a small `minidump.dmp` (the program's threads with their stacks and
   registers, and the names of the loaded files; no other memory). In the text files your
   user folder is written as `~`. In the minidump, files are named without their folders

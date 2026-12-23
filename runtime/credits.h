@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #pragma once
 // The credits as the hub shows them (Help > Credits), read from CREDITS.md next to the program: one text
-// to keep up to date, and nobody credited there can be missing in the program.
+// to keep up to date. Projects linked only in its paragraphs, or further inside an entry, are listed by name
+// at the end of their section, so nobody with a link is missing.
 #include <string>
 #include <vector>
 
