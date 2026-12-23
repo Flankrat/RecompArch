@@ -26,6 +26,11 @@ import java.util.concurrent.atomic.AtomicBoolean
  * from the installed one (a redone release: GitHub's SHA-256 of the asset against this APK's)
  * counts as newer, as a redone release does on the desktop. Android installs it only if it
  * is signed with the same key as the installed app.
+ *
+ * In a build with update keys (runtime/update/update_keys.inc) only a file signed with one of them
+ * is believed (NativeLibrary.updateCheck, docs/signed-updates.md): it names the newest release, its
+ * APK's SHA-256 and the addresses to get it from. That signature is a second one, by another key,
+ * beside the APK's own, which Android checks.
  */
 object Updater {
     private const val RELEASES = "https://api.github.com/repos/Flankrat/RecompArch/releases?per_page=15"
@@ -33,7 +38,7 @@ object Updater {
 
     /** A release with an APK for this app. */
     class Release(val version: String, val title: String, val notes: String, val commit: String,
-                  val apkUrl: String, val apkSize: Long, val sha256: String)
+                  val apkUrls: List<String>, val apkSize: Long, val sha256: String)
 
     /** Whether the player wants updates looked for at start (config.ini [System] check_updates, as the hub). */
     private fun wanted(): Boolean =
@@ -45,7 +50,7 @@ object Updater {
         checkedThisLaunch = true
         Thread {
             if (!wanted()) return@Thread
-            val r = try { newest() } catch (_: Exception) { null } ?: return@Thread
+            val r = try { newest(false) } catch (_: Exception) { null } ?: return@Thread
             if (isNewer(activity, r)) Handler(Looper.getMainLooper()).post { if (alive(activity)) offer(activity, r) }
         }.start()
     }
@@ -53,7 +58,7 @@ object Updater {
     /** Menu > Check for updates: says so either way. */
     fun checkNow(activity: Activity) {
         Thread {
-            val (r, error) = try { newest() to null } catch (e: Exception) { null to (e.message ?: e.toString()) }
+            val (r, error) = try { newest(true) to null } catch (e: Exception) { null to (e.message ?: e.toString()) }
             val newer = r != null && isNewer(activity, r)
             Handler(Looper.getMainLooper()).post {
                 if (!alive(activity)) return@post
@@ -67,7 +72,18 @@ object Updater {
     }
 
     /** The newest release (pre-releases included, as the hub's) that has an Android APK. */
-    private fun newest(): Release? {
+    private fun newest(manual: Boolean): Release? {
+        val signed = NativeLibrary.updateCheck(manual)
+        return when (signed.firstOrNull()) {
+            null -> newestOnGitHub()   // (a build without update keys)
+            "offer" -> Release(signed[1].removePrefix("v"), signed[2], signed[3], signed[4],
+                signed.drop(7), signed[5].toLong(), signed[6])
+            "error" -> throw java.io.IOException(signed[1])
+            else -> null
+        }
+    }
+
+    private fun newestOnGitHub(): Release? {
         val c = URL(RELEASES).openConnection() as HttpURLConnection
         c.connectTimeout = 10_000; c.readTimeout = 20_000
         c.setRequestProperty("Accept", "application/vnd.github+json")
@@ -84,7 +100,7 @@ object Updater {
                 if (!name.endsWith("-android-arm64.apk")) continue
                 val version = r.text("tag_name").removePrefix("v")
                 return Release(version, r.text("name"), changesSince(list, version),
-                    r.text("target_commitish"), a.text("browser_download_url"), a.optLong("size"),
+                    r.text("target_commitish"), listOf(a.text("browser_download_url")), a.optLong("size"),
                     a.text("digest").removePrefix("sha256:"))
             }
         }
@@ -163,7 +179,8 @@ object Updater {
             .show()
     }
 
-    /** Downloads the APK into the cache (checked against GitHub's size and SHA-256), then installs it. */
+    /** Downloads the APK into the cache from the first address that gives the right file (checked
+     *  against its size and SHA-256, signed or GitHub's), then installs it. */
     private fun download(activity: Activity, r: Release) {
         val bar = LinearProgressIndicator(activity).apply { max = 1000; setPadding(60, 40, 60, 0) }
         // (set on the UI thread, read by the download's: an AtomicBoolean so the download sees it)
@@ -174,34 +191,13 @@ object Updater {
         Thread {
             val dir = File(activity.cacheDir, "updates").apply { mkdirs() }
             val apk = File(dir, "RecompArch-${r.version}.apk")
-            val error = try {
-                val c = URL(r.apkUrl).openConnection() as HttpURLConnection
-                c.connectTimeout = 10_000; c.readTimeout = 60_000
-                c.setRequestProperty("User-Agent", "RecompArch-Android/${BuildConfig.VERSION_NAME}")
-                val sha = MessageDigest.getInstance("SHA-256")
-                var done = 0L
-                c.inputStream.use { input ->
-                    apk.outputStream().use { out ->
-                        val buf = ByteArray(1 shl 16)
-                        while (!cancel.get()) {
-                            val n = input.read(buf)
-                            if (n < 0) break
-                            out.write(buf, 0, n); sha.update(buf, 0, n); done += n
-                            if (r.apkSize > 0) ui.post { bar.progress = (done * 1000 / r.apkSize).toInt() }
-                        }
-                    }
-                }
-                c.disconnect()
-                val hex = sha.digest().joinToString("") { "%02x".format(it) }
-                when {
-                    cancel.get() -> ""
-                    r.apkSize > 0 && done != r.apkSize -> activity.getString(R.string.update_incomplete)
-                    // no checksum from GitHub: nothing to check the APK against, so it isn't installed
-                    r.sha256.length != 64 -> activity.getString(R.string.update_unchecked)
-                    !hex.equals(r.sha256, ignoreCase = true) -> activity.getString(R.string.update_damaged)
-                    else -> null
-                }
-            } catch (e: Exception) { e.message ?: e.toString() }
+            var error: String? = activity.getString(R.string.update_incomplete)
+            for (url in r.apkUrls) {
+                error = try { fetchApk(activity, r, url, apk, cancel) { ui.post { bar.progress = it } } }
+                    catch (e: Exception) { e.message ?: e.toString() }
+                if (error == null || cancel.get()) break
+            }
+            if (cancel.get()) error = ""
             ui.post {
                 if (!alive(activity)) return@post
                 dialog.dismiss()
@@ -211,6 +207,34 @@ object Updater {
                 }
             }
         }.start()
+    }
+
+    /** One address's APK into the file apk: null when it is the right one, "" when canceled, else
+     *  what was wrong. progress: 0 to 1000. */
+    private fun fetchApk(activity: Activity, r: Release, url: String, apk: File, cancel: AtomicBoolean, progress: (Int) -> Unit): String? {
+        val c = URL(url).openConnection() as HttpURLConnection
+        c.connectTimeout = 10_000; c.readTimeout = 60_000
+        c.setRequestProperty("User-Agent", "RecompArch-Android/${BuildConfig.VERSION_NAME}")
+        val sha = MessageDigest.getInstance("SHA-256")
+        val done = c.inputStream.use { input ->
+            apk.outputStream().use { out ->
+                copyAtMost(input, r.apkSize, { cancel.get() }) { buf, n, sum ->
+                    out.write(buf, 0, n); sha.update(buf, 0, n)
+                    if (r.apkSize > 0) progress((sum * 1000 / r.apkSize).toInt())
+                }
+            }
+        }
+        c.disconnect()
+        val hex = sha.digest().joinToString("") { "%02x".format(it) }
+        return when {
+            cancel.get() -> ""
+            done < 0 -> activity.getString(R.string.update_damaged)
+            r.apkSize > 0 && done != r.apkSize -> activity.getString(R.string.update_incomplete)
+            // no checksum from GitHub: nothing to check the APK against, so it isn't installed
+            r.sha256.length != 64 -> activity.getString(R.string.update_unchecked)
+            !hex.equals(r.sha256, ignoreCase = true) -> activity.getString(R.string.update_damaged)
+            else -> null
+        }
     }
 
     /** Android's installer, with the downloaded APK (it asks the player to confirm). The first
