@@ -31,7 +31,7 @@ class BlockCtx(Ctx):
         at = self.addr + self.used & 0xFFFF
         self.used += 1
         v = self.read_byte(at)
-        self.out("m6502_known(c, 0x%Xu, 0x%Xu);" % (at, v))
+        self.out("m6502_known%s(c, 0x%Xu, 0x%Xu);" % ("_opcode" if self.used == 1 else "", at, v))
         if last:
             self.poll()
         return v

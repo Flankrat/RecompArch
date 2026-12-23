@@ -132,6 +132,20 @@ void Missed()
           "another processor's lines are added, the old ones stay");
     Check(retro_code_write_missed(c, (file + "/no such folder/x").c_str()) == -1, "a file that can't be written");
     retro_code_free(c);
+    // twenty sessions of a program that looks different every time, each with as many copies as a run keeps
+    int lines = 0, last = 0;
+    static uint8_t big[RETRO_MAX_SNAPSHOT];
+    for (int session = 0; session < 20; session++)
+    {
+        c = retro_code_new("sound", nullptr, 0, nullptr, 0);
+        for (int i = 0; i < RETRO_MAX_RAM_NOTES; i++) { big[0] = (uint8_t)i; big[1] = (uint8_t)session; retro_code_miss_ram(c, 0, 0, 0, big, sizeof big); }
+        retro_code_miss(c, (uint32_t)session, 0);
+        lines += last = retro_code_write_missed(c, file.c_str());
+        retro_code_free(c);
+    }
+    const uintmax_t size = fs::file_size(dir / "missed.txt");
+    Check(size >= RETRO_MAX_LIST && size < RETRO_MAX_LIST + 3 * RETRO_MAX_SNAPSHOT && lines > 200, "a list has a limit for copies of RAM");
+    Check(last == 1 && ReadAll(dir / "missed.txt").find("sound rom 13 0\n") != std::string::npos, "and none for places in the cartridge");
     fs::remove_all(dir);
 }
 }   // namespace

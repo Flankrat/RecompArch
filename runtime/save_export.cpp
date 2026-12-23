@@ -6,6 +6,7 @@
 #include "save_export.h"
 #include "hw/gci_folder.h"
 #include "platform/platform.h"
+#include "platform/save_file.h"
 
 #include <algorithm>
 #include <cstring>
@@ -30,19 +31,13 @@ std::vector<uint8_t> ReadFile(const fs::path& p)
     return std::vector<uint8_t>(std::istreambuf_iterator<char>(f), {});
 }
 
-// written to a temporary file, then renamed over the target (a crash never leaves half a save)
-bool WriteFile(const fs::path& p, const std::vector<uint8_t>& bytes)
+// written to a temporary file, closed and checked, then renamed over the target (a crash or a
+// full disk never leaves half a save; platform/save_file.h). why: the failed step.
+bool WriteFile(const fs::path& p, const std::vector<uint8_t>& bytes, std::string& why)
 {
     std::error_code ec;
     fs::create_directories(p.parent_path(), ec);
-    fs::path tmp = p;
-    tmp += ".tmp";
-    {
-        std::ofstream f(tmp, std::ios::binary | std::ios::trunc);
-        if (!f.write((const char*)bytes.data(), (std::streamsize)bytes.size())) return false;
-    }
-    fs::rename(tmp, p, ec);
-    return !ec;
+    return SaveFile_Replace(p, bytes, &why);
 }
 
 // A name next to p that isn't taken: "<p>.before-export", then "<p>.before-export-2", ...
@@ -62,6 +57,7 @@ fs::path KeepName(const fs::path& p)
 bool PutFile(const fs::path& path, const std::vector<uint8_t>& bytes, SaveExportResult& r)
 {
     std::error_code ec;
+    fs::path keep;   // where the file that was there went (empty: there was none)
     if (fs::exists(path, ec))
     {
         if (ReadFile(path) == bytes)
@@ -69,7 +65,7 @@ bool PutFile(const fs::path& path, const std::vector<uint8_t>& bytes, SaveExport
             r.lines.push_back(std::format("{}: already there, the same", U8(path.filename())));
             return true;
         }
-        fs::path keep = KeepName(path);
+        keep = KeepName(path);
         fs::rename(path, keep, ec);
         if (ec)
         {
@@ -79,9 +75,16 @@ bool PutFile(const fs::path& path, const std::vector<uint8_t>& bytes, SaveExport
         }
         r.lines.push_back(std::format("{}: the file there was kept as {}", U8(path.filename()), U8(keep.filename())));
     }
-    if (!WriteFile(path, bytes))
+    std::string why;
+    if (!WriteFile(path, bytes, why))
     {
-        r.lines.push_back(std::format("{}: couldn't be written", U8(path)));
+        r.lines.push_back(std::format("{}: couldn't be written ({})", U8(path), why));
+        if (!keep.empty())   // the file that was there goes back to its name: nothing changed
+        {
+            std::error_code back;
+            fs::rename(keep, path, back);
+            if (!back) r.lines.push_back(std::format("{}: the file there is back as it was", U8(path.filename())));
+        }
         return false;
     }
     return true;
