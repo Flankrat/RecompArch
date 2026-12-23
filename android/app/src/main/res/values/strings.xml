@@ -462,8 +462,8 @@ Install one from your own disc image (ISO, RVZ, WBFS, GCZ, CISO, NFS…) with th
     <string name="advanced">Advanced</string>
     <string name="general_here">General settings</string>
     <string name="general_here_about">Changes one of them for this page only</string>
-    <string name="fold_open">Show</string>
-    <string name="fold_close">Hide</string>
+    <string name="fold_open">Show: %1$s</string>
+    <string name="fold_close">Hide: %1$s</string>
     <plurals name="n_set_here">
         <item quantity="one">%1$d is set here</item>
         <item quantity="other">%1$d are set here</item>

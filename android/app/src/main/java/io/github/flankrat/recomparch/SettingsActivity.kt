@@ -314,7 +314,7 @@ class SettingsActivity : AppCompatActivity() {
             val cat = category(screen, title)
             val set = rows.count { changed(it) }
             val text = listOfNotNull(about, if (set > 0) resources.getQuantityString(R.plurals.n_set_here, set, set) else null).joinToString("\n")
-            cat.addPreference(link(getString(if (open) R.string.fold_close else R.string.fold_open), text.ifEmpty { null }) {
+            cat.addPreference(link(getString(if (open) R.string.fold_close else R.string.fold_open, title), text.ifEmpty { null }) {
                 if (!unfolded.remove(id)) unfolded.add(id)
                 build()
             })
