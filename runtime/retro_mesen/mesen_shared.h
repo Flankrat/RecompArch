@@ -160,6 +160,7 @@ public:
     template <CpuType> void ProcessPpuCycle() {}
     template <CpuType> void ProcessHaltedCpu() {}
     template <CpuType> void ProcessInstruction() {}
+    template <CpuType> void ProcessInterrupt(uint32_t, uint32_t, bool) {}  // the debugger's note of an interrupt (WsCpu.cpp)
 #ifdef MESEN_WATCH // comparisons see every access; a program that plays has no use for that
     template <CpuType, MemoryType where, MemoryOperationType what, typename T> void ProcessMemoryAccess(uint32_t a, T& v) { Watch(WatchUser, a | 0x100000, v, what); }
     template <CpuType, uint8_t = 1, typename T> void ProcessMemoryRead(uint32_t a, T& v, MemoryOperationType what) { Watch(WatchUser, a, v, what); }
