@@ -35,7 +35,7 @@ foreach(t ${SATURN_TARGETS})
     if(MSVC_FRONTEND)
         target_compile_options(${t} PRIVATE /EHsc /utf-8 /std:c++latest)
     else()
-        target_link_options(${t} PRIVATE -static-libstdc++ -static-libgcc)
+        target_link_options(${t} PRIVATE ${RECOMP_STATIC_CXX})
     endif()
     set_target_properties(${t} PROPERTIES RUNTIME_OUTPUT_DIRECTORY ${RECOMP_OUT_DIR} RUNTIME_OUTPUT_DIRECTORY_RELWITHDEBINFO ${RECOMP_OUT_DIR}
         RUNTIME_OUTPUT_DIRECTORY_RELEASE ${RECOMP_OUT_DIR} LIBRARY_OUTPUT_DIRECTORY ${RECOMP_OUT_DIR})
