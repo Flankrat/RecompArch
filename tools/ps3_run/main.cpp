@@ -1,14 +1,21 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // ps3_run: runs a PlayStation 3 program without a window. For tests and for trying things out.
-//   ps3_run PROGRAM.elf [--folder /dev_hdd0=FOLDER]... [--pads SCRIPT] [--sound FILE] [--pictures FOLDER] [--seed N] [--most-work N] [--real-time] [--interpret] [-- ARGUMENTS]
+//   ps3_run PROGRAM.elf [--folder /dev_hdd0=FOLDER]... [--pads SCRIPT] [--sound FILE] [--pictures FOLDER] [--seed N] [--most-work N] [--real-time] [--interpret] [--card] [--card-check] [-- ARGUMENTS]
 // --pads: lines "milliseconds buttons left-x left-y right-x right-y [exit]" (buttons in hex, as lv2::Pad has them): the first
 // controller from that moment on. --sound: what is played, as raw 32-bit floats, left and right. --pictures: every picture shown, as 0.ppm, 1.ppm and so on.
 // What the program prints goes to stdout; a last line on stderr says how it ended, so that two runs can be compared:
 //   ended exited code 0 hash 0123456789ABCDEF guest 0.123456 interpreted 0
+// Built with PS3_CARD (recomparch_ps3_card_run): --card draws triangles with the graphics card, --card-check with both, and says on stderr
+// how far apart they are ("card-check 3 colour: ..." for each drawing, "card-check all: ..." at the end). What programs see is the processor's then.
 // Built with PS3_TRANSLATED and a program's translated code (tools/ps3/ppu_translate.py), it uses that.
 #include "../../runtime/ps3/lv2/lv2.h"
 #include "../../runtime/ps3/rsx/rsx.h"
 
+#ifdef PS3_CARD
+#include "../../runtime/ps3/rsx/card/card.h"
+#endif
+
+#include <algorithm>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -31,6 +38,57 @@ extern const size_t g_translated_count;
     std::fprintf(stderr, "%s\n", text.c_str());
     std::abort();
 }
+
+#ifdef PS3_CARD
+namespace
+{
+uint64_t s_drawings = 0, s_by_processor = 0, s_looked_at = 0, s_off_by_one = 0, s_further = 0, s_depth_further = 0;
+bool Card(ps3::rsx::CardDrawing& c)
+{
+    s_drawings++;
+    const bool drawn = ps3::rsx::card::Draw(c);
+    if (!drawn) s_by_processor++, std::fprintf(stderr, "card-check %llu: drawn by the processor only\n", (unsigned long long)s_drawings);
+    return drawn;
+}
+void Check(const ps3::rsx::CardDrawing& card, const ps3::rsx::CardDrawing& processor)
+{
+    const auto at = [&](size_t k) { return std::to_string(k % card.width) + " " + std::to_string(k / card.width); };
+    for (int t = 0; t < card.colours; t++) // (the fourth byte of a target without alpha means nothing)
+    {
+        uint64_t one = 0, more = 0;
+        int worst = 0;
+        size_t where = 0;
+        for (uint32_t y = card.area.top; y < card.area.bottom; y++)
+            for (uint32_t x = card.area.left; x < card.area.right; x++)
+            {
+                const size_t k = size_t(y) * card.width + x;
+                const uint32_t a = card.colour[t].pixels[k], b = processor.colour[t].pixels[k];
+                int most = 0;
+                static constexpr struct { int low; uint32_t part; } kSmall[4] = { { 11, 31 }, { 5, 63 }, { 0, 31 }, { 0, 0 } }, kParts[4] = { { 0, 255 }, { 8, 255 }, { 16, 255 }, { 24, 255 } };
+                for (const auto& p : card.small ? kSmall : kParts)
+                    if (p.low < 24 || !card.solid) most = std::max(most, std::abs(int(a >> p.low & p.part) - int(b >> p.low & p.part)));
+                one += most == 1, more += most > 1;
+                if (most > worst) worst = most, where = k;
+            }
+        s_looked_at += uint64_t(card.area.right - card.area.left) * (card.area.bottom - card.area.top), s_off_by_one += one, s_further += more;
+        if (more)
+            std::fprintf(stderr, "card-check %llu colour %d: %llu pixels off by one, %llu by more, the worst by %d at %s: %08X, the processor's %08X\n", (unsigned long long)s_drawings, t, (unsigned long long)one,
+                         (unsigned long long)more, worst, at(where).c_str(), card.colour[t].pixels[where], processor.colour[t].pixels[where]);
+    }
+    // depth: corners are rounded to 1/256 of a pixel, each side in its own way, and on a steep triangle that moves the depth. A step of 16 bits is allowed; stencil has to be the same
+    uint64_t off = 0;
+    size_t where = 0;
+    for (size_t k = 0; k < card.depth.size(); k++)
+    {
+        const uint32_t a = card.depth[k], b = processor.depth[k];
+        const int64_t apart = card.deep ? int64_t(a >> 8) - int64_t(b >> 8) : int64_t(a) - int64_t(b);
+        if (std::abs(apart) > (card.deep ? 256 : 1) || (card.deep && (a ^ b) & 255)) off++, where = k;
+    }
+    s_depth_further += off;
+    if (off) std::fprintf(stderr, "card-check %llu depth: %llu pixels too far off, the last at %s: %08X, the processor's %08X\n", (unsigned long long)s_drawings, (unsigned long long)off, at(where).c_str(), card.depth[where], processor.depth[where]);
+}
+} // namespace
+#endif
 
 int main(int argc, char** argv)
 {
@@ -58,6 +116,17 @@ int main(int argc, char** argv)
         else if (a == "--real-time") o.real_time = true;
         else if (a == "--seed" && k + 1 < argc) o.seed = std::strtoull(argv[++k], nullptr, 10);
         else if (a == "--most-work" && k + 1 < argc) rsx::g_most_work = std::strtoull(argv[++k], nullptr, 10); // for the test that a drawing is ended
+#ifdef PS3_CARD
+        else if (a == "--card" || a == "--card-check")
+        {
+            std::string what;
+            const bool there = rsx::card::Start(what);
+            std::fprintf(stderr, "card: %s\n", what.c_str());
+            if (!there) return 3;
+            rsx::g_card = Card;
+            if (a == "--card-check") rsx::g_card_check = Check;
+        }
+#endif
         else if (a == "--sound" && k + 1 < argc)
         {
             sound = std::fopen(argv[++k], "wb");
@@ -127,6 +196,11 @@ int main(int argc, char** argv)
     const lv2::Outcome r = lv2::RunProgram(file, o);
     std::fflush(stdout);
     if (sound) std::fclose(sound);
+#ifdef PS3_CARD
+    if (rsx::g_card)
+        std::fprintf(stderr, "card-check all: %llu drawings, %llu of them by the processor only; %llu pixels, %llu off by one, %llu by more, %llu depths too far off\n", (unsigned long long)s_drawings, (unsigned long long)s_by_processor,
+                     (unsigned long long)s_looked_at, (unsigned long long)s_off_by_one, (unsigned long long)s_further, (unsigned long long)s_depth_further);
+#endif
     static const char* const kEnds[] = { "exited", "not-readable", "stuck", "fault" };
     if (!r.message.empty()) std::fprintf(stderr, "%s\n", r.message.c_str());
     std::fprintf(stderr, "ended %s code %d hash %016llX guest %.6f interpreted %llu\n", kEnds[int(r.end)], r.code, (unsigned long long)r.hash, r.guest_seconds,

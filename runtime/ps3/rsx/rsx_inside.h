@@ -87,4 +87,62 @@ Four RegisterValue(const Quad& q, uint32_t index, bool half, int pixel);
 
 uint32_t HalfFromFloat(float v); // to the nearest, ties to even
 float FloatFromHalf(uint32_t h);
+
+// ---------------------------------------------------------------- the PC's graphics card (rsx/card)
+// Everything one drawing needs, gathered from the registers and the console's memory (rsx_draw.cpp), so that whoever draws
+// it needs neither. Pictures are plain lists here, line by line from the top left, whatever their order in memory.
+struct CardTexture
+{
+    bool there = false, in_pixels = false;
+    uint32_t remap = 0, wrap[2] = {}, smaller = 0, larger = 0; // as the registers have them
+    float least = 0, most = 0, bias = 0;
+    Four border{};
+    struct Level
+    {
+        uint32_t width, height;
+        std::vector<uint32_t> pixels; // red in the lowest byte, then green, blue, alpha
+    };
+    std::vector<Level> levels;
+};
+struct CardDrawing
+{
+    const VertexUnit* vertex = nullptr;
+    const PixelProgram* pixel = nullptr;
+    std::vector<std::array<Four, 16>> corners; // the 16 inputs of each
+    std::vector<uint32_t> triangles;           // three of them each; the last one's colour counts where colours are flat
+
+    uint32_t width = 0, height = 0; // of the targets
+    Area area{};                    // where may be drawn
+    struct Target
+    {
+        uint32_t index, mask; // which of the four; what may be written: 1 red, 2 green, 4 blue, 8 alpha
+        bool blend;
+        std::vector<uint32_t> pixels; // alpha, red, green, blue from the highest byte on, or 5, 6 and 5 bits; empty: no target
+    } colour[4] = {};
+    int colours = 0;
+    bool small = false, solid = false; // 5, 6 and 5 bits; no alpha of their own
+    std::vector<uint32_t> depth;       // empty: none. 24 bits and 8 of stencil below them, or (deep: false) 16 bits
+    bool deep = false, depth_test = false, depth_write = false, stencil = false;
+    uint32_t depth_order = 7; // 0 never, 1 less, 2 equal, 4 greater, any mixture
+    struct Side
+    {
+        uint32_t write, order, reference, read, fails, behind, passes; // what is done as OpenGL's numbers
+    } side[2] = {}; // front, back
+
+    float stretch[3] = {}, move[3] = {}, near_ = 0, far_ = 1;
+    bool clamp_depth = false, two_sides = false, flat = false, front_clockwise = false, cull_front = false, cull_back = false;
+    uint32_t planes = 0; // the program's own, 4 bits each: 1 what is above 0 goes, 2 what is below
+    bool push = false;
+    float push_slope = 0, push_steps = 0;
+    uint32_t blend_from = 0, blend_to = 0, blend_how = 0;
+    Four blend_colour{};
+    bool alpha_test = false;
+    uint32_t alpha_order = 7, alpha_limit = 0;
+    bool half_result = false, own_depth = false;
+    CardTexture texture[16];
+};
+// Draws and leaves the new pictures in "colour" and "depth". False: it can't, the processor has to
+extern bool (*g_card)(CardDrawing& drawing);
+// For tests: each drawing is done by both, and this gets both results. The processor's stays in memory
+extern void (*g_card_check)(const CardDrawing& card, const CardDrawing& processor);
 } // namespace ps3::rsx

@@ -56,6 +56,22 @@ class CoverageTest(unittest.TestCase):
             self.assertRegex(inside, rf"\b{names[f]}\(", f"nobody calls {f}")
 
 
+def check_triangles(test, pictures):
+    """Every pixel of triangles.c's five pictures, but for those an edge runs through."""
+    for n, picture in enumerate(pictures):
+        test.assertTrue(picture.startswith(b"P6\n320 240\n255\n"))
+        pixels, left_out = picture[-320 * 240 * 3:], 0
+        for y in range(240):
+            for x in range(320):
+                want, off = SystemTest.expected_triangles(SystemTest, n, x, y)
+                got = tuple(pixels[(y * 320 + x) * 3:][:3])
+                if want is None:
+                    left_out += 1
+                elif max(abs(a - b) for a, b in zip(got, want)) > off + (0.51 if off else 0):
+                    test.fail(f"picture {n}, {x} {y}: {got}, not {want}")
+        test.assertLess(left_out, (141, 1, 1, 4000, 1)[n])
+
+
 @unittest.skipUnless(GCC and CXX and os.name == "posix", "needs powerpc64-linux-gnu-gcc, a C++ compiler and Linux")
 class SystemTest(unittest.TestCase):
     @classmethod
@@ -252,18 +268,7 @@ class SystemTest(unittest.TestCase):
                 self.assertTrue(pictures == first, how)
                 continue
             first = pictures
-            for n, picture in enumerate(pictures):
-                self.assertTrue(picture.startswith(b"P6\n320 240\n255\n"))
-                pixels, left_out = picture[-320 * 240 * 3:], 0
-                for y in range(240):
-                    for x in range(320):
-                        want, off = self.expected_triangles(n, x, y)
-                        got = tuple(pixels[(y * 320 + x) * 3:][:3])
-                        if want is None:
-                            left_out += 1
-                        elif max(abs(a - b) for a, b in zip(got, want)) > off + (0.51 if off else 0):
-                            self.fail(f"picture {n}, {x} {y}: {got}, not {want}")
-                self.assertLess(left_out, (141, 1, 1, 4000, 1)[n])
+            check_triangles(self, pictures)
 
     def test_a_drawing_that_takes_too_much_work(self):
         # with room for 2,500 instructions and the like, the first box (3,200 squares of 2 x 2 pixels, each looked at and run through one instruction) stops in the middle,
@@ -322,6 +327,51 @@ class SystemTest(unittest.TestCase):
     def test_bad_ends(self):
         self.assertEqual(self.run_program("stuck")[:2], ("now\n", "stuck"))
         self.assertEqual(self.run_program("stuck", arguments=("trap",))[1], "fault")
+
+
+CARD_RUN = pathlib.Path(os.environ.get("RECOMP_PS3_CARD_RUN") or ROOT / "out" / ("recomparch_ps3_card_run" + (".exe" if os.name == "nt" else "")))
+
+
+@unittest.skipUnless(CARD_RUN.is_file() and (GCC or os.environ.get("RECOMP_PS3_TRIANGLES")), "needs recomparch_ps3_card_run and powerpc64-linux-gnu-gcc (or triangles.elf in $RECOMP_PS3_TRIANGLES)")
+class CardTest(unittest.TestCase):
+    """The same triangles with the PC's graphics card: against what they are meant to be, and each drawing against the processor's."""
+
+    def run_card(self, how, folder):
+        elf = os.environ.get("RECOMP_PS3_TRIANGLES")
+        if not elf:
+            elf = pathlib.Path(folder) / "triangles.elf"
+            build_program("triangles", elf)
+        # (Mesa's Vulkan for the processor takes short cuts with textures, up to 12 of 255 off; told not to, it is as exact as a card)
+        env = {**os.environ, "GALLIVM_PERF": "no_quad_lod,no_aos_sampling"}
+        r = subprocess.run([str(CARD_RUN), str(elf), "--pictures", str(folder), how], capture_output=True, timeout=300, env=env)
+        said = r.stderr.decode()
+        if r.returncode == 3 and "card: " in said:
+            self.skipTest(said.strip())
+        self.assertEqual(r.returncode, 0, said)
+        # (depth on a slope: corners are rounded to 1/256 of a pixel, each side in its own way. A step of 16 bits is allowed)
+        got, want = r.stdout.decode().splitlines(), (PROGRAMS / "triangles.txt").read_text().splitlines()
+        self.assertEqual([line.rsplit(" ", 1)[0] for line in got], [line.rsplit(" ", 1)[0] for line in want])
+        for a, b in zip(got, want):
+            self.assertLessEqual(abs(int(a.rsplit(" ", 1)[1], 16) - int(b.rsplit(" ", 1)[1], 16)), 0x10000 if how == "--card" and a.startswith("in the middle") else 0, said)
+        m = re.search(r"card-check all: (\d+) drawings, (\d+) of them by the processor only; (\d+) pixels, (\d+) off by one, (\d+) by more, (\d+) depths too far off", said)
+        self.assertTrue(m, said)
+        return [int(n) for n in m.groups()], said
+
+    def test_pictures(self):
+        with tempfile.TemporaryDirectory() as t:
+            (drawings, by_processor, *_), said = self.run_card("--card", t)
+            self.assertEqual((drawings, by_processor), (76, 1), said)  # (the one: loops in each other, 16 million turns a pixel)
+            check_triangles(self, [(pathlib.Path(t) / f"{n}.ppm").read_bytes() for n in range(5)])
+
+    def test_each_drawing(self):
+        with tempfile.TemporaryDirectory() as t:
+            (drawings, _, pixels, one, more, depth), said = self.run_card("--card-check", t)
+            self.assertEqual(drawings, 76)
+            self.assertGreater(pixels, 5_000_000)
+            # where a program decides ("if", "discard") a pixel on the line may go either way: that is all of the 35 seen
+            self.assertLess(one, 6000, said)
+            self.assertLess(more, 100, said)
+            self.assertEqual(depth, 0, said)
 
 
 if __name__ == "__main__":
