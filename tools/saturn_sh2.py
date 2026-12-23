@@ -81,6 +81,8 @@ def read_program(data):
         raise ValueError("this ELF file isn't for the Saturn (32-bit, big-endian SuperH)")
     entry, table = struct.unpack('>II', data[24:32])
     size, count = struct.unpack('>HH', data[42:46])
+    if size < 32 or table + size * count > len(data):
+        raise ValueError('this ELF file is cut off or damaged: its table of parts lies outside')
     parts = []
     for i in range(count):
         kind, offset, address, _, in_file, in_memory = struct.unpack('>6I', data[table + i * size:table + i * size + 24])

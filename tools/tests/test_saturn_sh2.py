@@ -17,6 +17,7 @@ sys.path[:0] = [os.path.join(HERE, '..'), os.path.join(HERE, '..', 'saturn_test'
 import cxx_compiler  # noqa: E402
 import random_sh2  # noqa: E402
 import saturn_sh2 as S  # noqa: E402
+import writes_sh2  # noqa: E402
 
 BASE = 0x06004000
 
@@ -40,6 +41,14 @@ class ReadTest(unittest.TestCase):
         elf[:6] = b'\x7fELF\x01\x01'
         with self.assertRaises(ValueError):
             S.read_program(bytes(elf))
+
+    def test_cut_off_elf(self):
+        elf = bytearray(52)
+        elf[:6], elf[18:20] = b'\x7fELF\x01\x02', b'\x00\x2A'
+        for table, size, count in ((52, 32, 1), (0xFFFFFFF0, 32, 1), (0, 8, 1)):
+            elf[28:32], elf[42:46] = struct.pack('>I', table), struct.pack('>HH', size, count)
+            with self.assertRaises(ValueError):
+                S.read_program(bytes(elf))
 
 
 class PieceTest(unittest.TestCase):
@@ -70,6 +79,20 @@ class DivideTest(unittest.TestCase):
         text = p.emit()
         self.assertIn('sat_div1_same(cpu, 3)', text)
         self.assertIn('sh_div1(cpu, 3, 4)', text)
+
+
+class ChangedCodeTest(unittest.TestCase):
+    """writes_sh2.py's programs: the function that is written over, and the loop that does it, are found."""
+
+    def test_found(self):
+        for way in writes_sh2.WAYS:
+            image = S.read_program(writes_sh2.program(way))
+            start = image.entries[0]
+            found = {p.start: p for p in S.pieces(image, S.find(image))}
+            self.assertEqual(sorted(found), [start, start + 4], way)
+            self.assertEqual(found[start + 4].words, 8, way)
+            self.assertIn(start + 4 + 6, found[start + 4].needed, way)          # the instruction the versions differ in
+            self.assertGreater(len(found[start].order), 25, way)
 
 
 class CompileTest(unittest.TestCase):

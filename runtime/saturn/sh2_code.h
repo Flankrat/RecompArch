@@ -141,6 +141,7 @@ static inline void sat_macl(ShCpu* cpu, uint32_t a, uint32_t b)
     cpu->mach = (uint32_t)(sum >> 32);
 }
 // DIV1 Rn,Rn: the SH-2 takes the divisor after the shift, as Mednafen has it (sh_div1, made for the SH-4 too, before it).
+// The makers' public manuals say the same: SH-1/SH-2/SH-DSP software manual 6.1.19, SH-4 software manual 9.19.
 static inline void sat_div1_same(ShCpu* cpu, uint32_t n)
 {
     const uint32_t old_q = cpu->sr >> 8 & 1, m = cpu->sr >> 9 & 1, top = cpu->r[n] >> 31, v = cpu->r[n] << 1 | cpu->t;
