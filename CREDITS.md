@@ -346,6 +346,16 @@ routine (Copyright (c) 2005, GPL-2.0-or-later, used under GPL-3.0-or-later; comp
 [Moira](https://github.com/dirkwhoffmann/Moira) 990e3d57, `Tests/ThirdParty/UAE/src/newcpu_common.cpp`). The count of legal opcodes was
 compared with [Musashi](https://github.com/kstenerud/Musashi) by Karl Stenerud (MIT). The tests and Musashi aren't part of the repository.
 
+### Zilog Z80 (in development, `tools/z80/`, `tools/cpu8/`, `runtime/z80/`)
+
+Written for RecompArch like the 68000 (for the Genesis / Mega Drive's sound, Master System and Game Gear); only
+`recomparch_z80_test` uses it yet. The behaviour Zilog's manual leaves out (the WZ and Q registers, undocumented
+instructions, flags of block instructions) was found out by the emulation community over many years; the code for it is
+written from memory of those published rules. One piece follows a known implementation closely and is marked as derived:
+the flags of INIR and its kin while they repeat (`z80_block_again` in `runtime/z80/z80_ops.h`), from
+[MAME](https://github.com/mamedev/mame)'s `z80.cpp` by Juergen Buchmueller (BSD-3-Clause; its text is in the file). Checked
+with [SingleStepTests/z80](https://github.com/SingleStepTests/z80) (MIT), which isn't part of the repository.
+
 ## Game patches (recipes)
 
 - **[Slippi](https://slippi.gg)**: Melee's game options are Slippi's Gecko codes, from

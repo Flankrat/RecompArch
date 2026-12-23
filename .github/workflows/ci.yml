@@ -260,6 +260,9 @@ jobs:
       - name: recomparch_m68k_test
         run: out/recomparch_m68k_test
 
+      - name: recomparch_z80_test
+        run: out/recomparch_z80_test
+
       - name: recomparch_family_test
         run: out/recomparch_family_test
 

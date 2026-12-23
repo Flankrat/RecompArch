@@ -700,6 +700,33 @@ if(WIN32 OR LINUX)
                                                      RUNTIME_OUTPUT_DIRECTORY_RELEASE ${RECOMP_OUT_DIR})
     endif()
 
+    # recomparch_z80_test: the Z80 of the Genesis, Master System and Game Gear (tools/z80, tools/cpu8,
+    # runtime/z80), checked the way recomparch_m68k_test checks the 68000 (tools/z80_test)
+    if(Python3_FOUND)
+        set(Z80_GEN ${CMAKE_BINARY_DIR}/z80)
+        file(MAKE_DIRECTORY ${Z80_GEN})
+        set(Z80_TOOLS ${CMAKE_SOURCE_DIR}/tools/z80/isa.py ${CMAKE_SOURCE_DIR}/tools/z80/semantics.py)
+        add_custom_command(OUTPUT ${Z80_GEN}/z80_interp.inc
+            COMMAND ${Python3_EXECUTABLE} ${CMAKE_SOURCE_DIR}/tools/z80/gen_interp.py ${Z80_GEN}/z80_interp.inc
+            DEPENDS ${Z80_TOOLS} ${CMAKE_SOURCE_DIR}/tools/z80/gen_interp.py VERBATIM)
+        add_custom_command(OUTPUT ${Z80_GEN}/z80_programs.inc
+            COMMAND ${Python3_EXECUTABLE} ${CMAKE_SOURCE_DIR}/tools/z80_test/make_tests.py ${Z80_GEN}/z80_programs.inc
+            DEPENDS ${Z80_TOOLS} ${CMAKE_SOURCE_DIR}/tools/z80/emit_blocks.py ${CMAKE_SOURCE_DIR}/tools/z80/flow.py
+                    ${CMAKE_SOURCE_DIR}/tools/cpu8/blocks.py ${CMAKE_SOURCE_DIR}/tools/z80_test/make_tests.py VERBATIM)
+        add_executable(recomparch_z80_test tools/z80_test/main.cpp ${Z80_GEN}/z80_interp.inc
+                       ${Z80_GEN}/z80_programs.inc)
+        target_include_directories(recomparch_z80_test PRIVATE runtime tools/z80_test ${Z80_GEN})
+        if(MSVC_FRONTEND)
+            target_compile_options(recomparch_z80_test PRIVATE /EHsc /utf-8 /std:c++latest)
+            target_compile_definitions(recomparch_z80_test PRIVATE _CRT_SECURE_NO_WARNINGS)
+        else()
+            target_link_options(recomparch_z80_test PRIVATE -static-libstdc++ -static-libgcc)
+        endif()
+        set_target_properties(recomparch_z80_test PROPERTIES RUNTIME_OUTPUT_DIRECTORY ${RECOMP_OUT_DIR}
+                                                     RUNTIME_OUTPUT_DIRECTORY_RELWITHDEBINFO ${RECOMP_OUT_DIR}
+                                                     RUNTIME_OUTPUT_DIRECTORY_RELEASE ${RECOMP_OUT_DIR})
+    endif()
+
     # recomparch_family_test: the console-family plumbing (runtime/family/family_core.cpp) driven
     # by a made-up family: table checks, picking, launch order, the hub's commands (tools/family_test)
     add_executable(recomparch_family_test tools/family_test/main.cpp runtime/family/family_core.cpp)
