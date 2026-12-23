@@ -2799,8 +2799,16 @@ void DrawSettings(State& st)
     else Config_Switch(global);
 
     const ImGuiViewport* vp = ImGui::GetMainViewport();
-    ImGui::SetNextWindowSize(SettingsWindowSize(0.76f, 0.88f), ImGuiCond_Appearing);
-    ImGui::SetNextWindowPos(ImVec2(vp->Pos.x + vp->Size.x * 0.5f, vp->Pos.y + vp->Size.y * 0.5f), ImGuiCond_Appearing,
+    // Size and place are set when the window appears, and again whenever the main window changes size: without
+    // that, a window opened in a large main window kept its size when the main window was made smaller and was
+    // cut off at its edges (its close button and half of each page out of reach). It never grows past the main window.
+    static ImVec2 s_mainSize{};
+    const bool mainResized = s_mainSize.x != vp->Size.x || s_mainSize.y != vp->Size.y;
+    s_mainSize = vp->Size;
+    const ImGuiCond when = mainResized ? ImGuiCond_Always : ImGuiCond_Appearing;
+    ImGui::SetNextWindowSizeConstraints(ImVec2(0, 0), vp->Size);
+    ImGui::SetNextWindowSize(SettingsWindowSize(0.76f, 0.88f), when);
+    ImGui::SetNextWindowPos(ImVec2(vp->Pos.x + vp->Size.x * 0.5f, vp->Pos.y + vp->Size.y * 0.5f), when,
                             ImVec2(0.5f, 0.5f));
     ImGui::SetNextWindowBgAlpha(1.0f);
     bool open = true, toControllers = false;
