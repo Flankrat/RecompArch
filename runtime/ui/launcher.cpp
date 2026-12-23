@@ -237,6 +237,7 @@ struct State
     // their code changed at all (GameBuildMode::Check): checking now, and done for this window
     bool buildAllChecking = false, buildAllChecked = false;
     std::map<std::string, int> buildAllChangedFiles;   // their checks: release ID -> code files that changed
+    int buildAllPart = 0;                  // what its window showed last: 0 the games to pick, 1 the queue, 2 its result
     std::string buildAllError;
     // Options > Settings, one window: open on a general page (the global settings), or on a console's
     bool configOpen = false;
@@ -3204,6 +3205,7 @@ void DrawBuildAll(State& st)
     {
         const ImVec4 green(0.45f, 0.80f, 0.40f, 1), amber(0.95f, 0.75f, 0.30f, 1), red(0.90f, 0.40f, 0.30f, 1);
         bool started = q.active || !q.items.empty();
+        if (!started) st.buildAllPart = 0;
         if (!started)
         {
             // which games need it (found on a worker thread: reading big libraries takes a moment)
@@ -3366,9 +3368,18 @@ void DrawBuildAll(State& st)
                 }
                 ImGui::EndTable();
             }
+            // "Build them" is gone when the queue starts, and Pause and Cancel when it ends. ImGui looks for the next
+            // control from where the old one was, below it for Down, and there is none: so the keyboard's and
+            // controller's cursor is put on the first button that takes their place
+            auto cursorOn = [&](int part) {
+                if (std::exchange(st.buildAllPart, part) == part || !ImGui::IsWindowFocused(ImGuiFocusedFlags_ChildWindows)) return;
+                ImGui::SetFocusID(ImGui::GetItemID(), ImGui::GetCurrentWindow());
+                ImGui::ScrollToItem();
+            };
             if (q.active)
             {
-                if (ImGui::Button(q.paused ? "Go on" : "Pause after this one")) BuildQueue_Pause(!q.paused);
+                if (ImGui::Button(q.paused ? "Go on###pause" : "Pause after this one###pause")) BuildQueue_Pause(!q.paused);
+                cursorOn(1);
                 ImGui::SameLine();
                 if (ImGui::Button("Cancel")) BuildQueue_Cancel();
             }
@@ -3377,6 +3388,7 @@ void DrawBuildAll(State& st)
                 if (q.built > 0 && kGameCount <= 1)
                     ImGui::TextWrapped("The program starts again to load the new builds when this window closes.");
                 if (ImGui::Button("Close")) open = false;
+                cursorOn(2);
                 // the failed games' reports (PollBuild made them): opened only when asked, so the
                 // reasons above stay readable
                 if (q.failed > 0 && !st.reports.empty() && !st.reportsOpen)
