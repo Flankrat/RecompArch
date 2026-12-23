@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "player_key.h"
+#include "player_key_named.h"
 #include "../platform/utf8_path.h"
 
 #ifdef __ANDROID__
@@ -12,6 +13,7 @@
 #include <cstring>
 #include <fstream>
 #include <iterator>
+#include <string_view>
 #include <vector>
 
 #ifdef _WIN32
@@ -47,7 +49,10 @@ constexpr PlayerKeyValue kXbox360[] = {
 constexpr PlayerKeyInfo kKeys[] = {
     { "Wii common key", "wii_common.key", "Wii", "common key is needed", kWii, std::size(kWii) },
     { "Xbox 360 executable key", "xbox360_executable.key", "Xbox 360", "Xbox 360 executable key is needed", kXbox360, std::size(kXbox360) },
+    // named values, no hash: the game is the check (psp_plain.h); the names are psp_plain's (PspPlain_KeyNames)
+    { "PSP key file", "psp.key", "PSP", "PSP key file is needed", nullptr, 0, "psp_", true },
 };
+static_assert(std::size(kKeys) == std::size(kPlayerKeys), "a row for every PlayerKey");
 
 // SHA-256 (FIPS 180-4), for the one 16-byte check above
 void Sha256(const uint8_t* data, size_t len, uint8_t out[32])
@@ -145,6 +150,41 @@ size_t PlayerKey_Size(PlayerKey which)
     return n;
 }
 
+bool PlayerKey_Named(PlayerKey which) { return PlayerKey_Info(which).prefix != nullptr; }
+bool PlayerKey_FileOnly(PlayerKey which) { return PlayerKey_Named(which) || PlayerKey_Info(which).count > 1; }
+
+// A named key file's text -> its fixed form in out: only the lines whose name starts with the prefix, sorted by name,
+// "<name> = <HEX>\n" each (the hex in capitals, nothing else). False with a sentence for the player when the text isn't
+// "name = hex" lines or none of them has one of the prefix's names. Every copy of a value made here is wiped.
+static bool ParseNamedRow(const PlayerKeyInfo& info, const std::string& text, KeyBytes& out, std::string& error)
+{
+    out.clear();
+    NamedKeys keys;
+    if (!PlayerKey_ParseNamed(text, keys, error)) return false;
+    const std::string prefix = info.prefix;
+    size_t length = 0;
+    for (auto& [name, value] : keys)
+        if (name.compare(0, prefix.size(), prefix) == 0) length += name.size() + 3 + value.size() * 2 + 1;
+    if (length == 0)
+    {
+        PlayerKey_WipeNamed(keys);
+        error = std::string("That file doesn't hold ") + info.console + " keys. It needs a line for each: name = hex digits.";
+        return false;
+    }
+    out.reserve(length);   // (exactly: no copies left behind by growing)
+    auto digit = [](unsigned v) { return (uint8_t)(v < 10 ? '0' + v : 'A' + v - 10); };
+    for (auto& [name, value] : keys)
+    {
+        if (name.compare(0, prefix.size(), prefix) != 0) continue;   // another console's or an unknown line: not kept
+        out.insert(out.end(), name.begin(), name.end());
+        for (char c : std::string_view(" = ")) out.push_back((uint8_t)c);
+        for (uint8_t b : value) { out.push_back(digit(b >> 4)); out.push_back(digit(b & 15)); }
+        out.push_back('\n');
+    }
+    PlayerKey_WipeNamed(keys);
+    return true;
+}
+
 // Exactly size bytes of hex digits; spaces, dashes, colons, line ends and a 0x prefix between them
 static bool ParseHex(const char* text, size_t length, size_t size, KeyBytes& out)
 {
@@ -171,6 +211,11 @@ static bool ParseHex(const char* text, size_t length, size_t size, KeyBytes& out
 bool PlayerKey_Parse(PlayerKey which, const std::string& text, KeyBytes& out)
 {
     const PlayerKeyInfo& info = PlayerKey_Info(which);
+    if (info.prefix)
+    {
+        std::string error;
+        return ParseNamedRow(info, text, out, error);
+    }
     out.clear();
     out.reserve(PlayerKey_Size(which) + 1);   // (no copies left behind by growing)
     if (info.count == 1) return ParseHex(text.data(), text.size(), info.values[0].size, out);
@@ -194,31 +239,66 @@ bool PlayerKey_Parse(PlayerKey which, const std::string& text, KeyBytes& out)
     return true;
 }
 
+// A key file read as text (false: it couldn't be read, or is too big). Windows' Notepad can put a mark in front (UTF-8)
+// or write two bytes a character (UTF-16, little-endian). raw: the file's bytes, for a key file that holds them.
+static bool ReadKeyText(const fs::path& file, KeyBytes& raw, std::string& text)
+{
+    if (!ReadKeyFile(file, raw)) return false;
+    text.reserve(raw.size());
+    if (raw.size() >= 2 && raw[0] == 0xFF && raw[1] == 0xFE)
+        for (size_t i = 2; i + 1 < raw.size(); i += 2) text += raw[i + 1] ? '?' : (char)raw[i];
+    else
+        text.assign(raw.begin() + (raw.size() >= 3 && raw[0] == 0xEF && raw[1] == 0xBB && raw[2] == 0xBF ? 3 : 0), raw.end());
+    return true;
+}
+
 bool PlayerKey_ParseFile(PlayerKey which, const fs::path& file, KeyBytes& out)
 {
     KeyBytes b;
-    if (!ReadKeyFile(file, b)) return false;
-    if (b.size() == PlayerKey_Size(which))   // the usual key file: the bytes themselves
-    {
-        out = std::move(b);
-        return true;
-    }
-    // a text file with the hex; Windows' Notepad can put a mark in front (UTF-8) or write two bytes
-    // a character (UTF-16, little-endian)
     std::string text;
-    text.reserve(b.size());
-    if (b.size() >= 2 && b[0] == 0xFF && b[1] == 0xFE)
-        for (size_t i = 2; i + 1 < b.size(); i += 2) text += b[i + 1] ? '?' : (char)b[i];
-    else
-        text.assign(b.begin() + (b.size() >= 3 && b[0] == 0xEF && b[1] == 0xBB && b[2] == 0xBF ? 3 : 0), b.end());
-    const bool ok = PlayerKey_Parse(which, text, out);
+    if (!ReadKeyText(file, b, text)) return false;
+    bool ok;
+    // the usual key file: the bytes themselves (never a named key file: that is always text, whatever its size)
+    if (!PlayerKey_Named(which) && b.size() == PlayerKey_Size(which))
+    {
+        out = b;
+        ok = true;
+    }
+    else ok = PlayerKey_Parse(which, text, out);   // a text file with the hex, or the named lines
     PlayerKey_Wipe(text.data(), text.size());
     PlayerKey_Wipe(b.data(), b.size());
     return ok;
 }
 
+std::string PlayerKey_ParseMessage(PlayerKey which, const fs::path& file)
+{
+    const PlayerKeyInfo& info = PlayerKey_Info(which);
+    const size_t size = PlayerKey_Size(which);
+    KeyBytes b, out;
+    std::string text, error;
+    if (!ReadKeyText(file, b, text)) error = "That file couldn't be read, or is too big for a key file.";
+    else if (info.prefix) { if (ParseNamedRow(info, text, out, error)) error.clear(); }
+    else if (info.count > 1) error = "That file doesn't hold these keys.";
+    else error = "That isn't a key: a key file holds " + std::to_string(size) + " bytes, or type " + std::to_string(size * 2) + " hex digits.";
+    PlayerKey_Wipe(text.data(), text.size());
+    PlayerKey_Wipe(b.data(), b.size());
+    PlayerKey_Wipe(out.data(), out.size());
+    return error;
+}
+
 bool PlayerKey_Check(PlayerKey which, const KeyBytes& key)
 {
+    if (PlayerKey_Named(which))
+    {
+        // no hash: only the form. It must be exactly the fixed form ParseNamedRow writes (so nothing but the
+        // prefix's lines is ever stored), with at least one value.
+        KeyBytes again;
+        std::string text(key.begin(), key.end()), error;
+        const bool ok = ParseNamedRow(PlayerKey_Info(which), text, again, error) && again == key;
+        PlayerKey_Wipe(text.data(), text.size());
+        PlayerKey_Wipe(again.data(), again.size());
+        return ok;
+    }
     uint8_t h[32];
     if (key.size() != PlayerKey_Size(which)) return false;
     size_t at = 0;
@@ -286,15 +366,23 @@ bool PlayerKey_Save(PlayerKey which, const KeyBytes& key, std::string& error)
         return false;
     }
     const fs::path to = PlayerKey_Path(which);
+    fs::path part = to;
+    part += ".new";   // written in full beside the old key file first, then put in its place
     std::error_code ec;
     fs::create_directories(to.parent_path(), ec);
-    std::ofstream f(to, std::ios::binary | std::ios::trunc);
-#ifndef _WIN32
-    // only the player's own account reads it (set before the key goes in)
-    fs::permissions(to, fs::perms::owner_read | fs::perms::owner_write, ec);
-#endif
-    if (!f.write((const char*)key.data(), (std::streamsize)key.size()) || (f.close(), !f))
+    bool written;
     {
+        std::ofstream f(part, std::ios::binary | std::ios::trunc);
+#ifndef _WIN32
+        // only the player's own account reads it (set before the key goes in)
+        fs::permissions(part, fs::perms::owner_read | fs::perms::owner_write, ec);
+#endif
+        written = f.write((const char*)key.data(), (std::streamsize)key.size()) && (f.close(), (bool)f);
+    }
+    if (written) fs::rename(part, to, ec);   // (replaces the old file in one step, on Windows too)
+    if (!written || ec)
+    {
+        fs::remove(part, ec);
         error = "It couldn't be saved to " + PathShown(to) + ".";
         return false;
     }
@@ -309,7 +397,7 @@ std::string PlayerKey_NeededError(PlayerKey which, const std::string& what)
 
 std::string PlayerKey_ShownError(const std::string& error)
 {
-    for (PlayerKey k : { PlayerKey::Xbox360, PlayerKey::Wii })
+    for (PlayerKey k : kPlayerKeys)   // (each key's "missing" words are its own: no row's are part of another's)
         if (error.find(PlayerKey_Info(k).missing) != std::string::npos)
             return PlayerKey_NeededError(k, std::string("This ") + PlayerKey_Info(k).console + " game");
     return error;
@@ -318,7 +406,7 @@ std::string PlayerKey_ShownError(const std::string& error)
 bool PlayerKey_IsMissingError(const std::string& error, PlayerKey* which)
 {
     if (!RECOMP_PLAYER_KEYS) return false;
-    for (PlayerKey k : { PlayerKey::Xbox360, PlayerKey::Wii })
+    for (PlayerKey k : kPlayerKeys)
         if (error.find(PlayerKey_Info(k).missing) != std::string::npos)
         {
             if (which) *which = k;

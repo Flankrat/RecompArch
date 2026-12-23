@@ -9,6 +9,7 @@
 #ifndef RECOMP_PLAYER_KEYS
 #define RECOMP_PLAYER_KEYS 1   // CMake sets it; on by default as in player_key.h
 #endif
+#include "player_key.h"
 #include "player_key_named.h"
 #include <cstdint>
 #include <string>
@@ -40,3 +41,25 @@ PspDecrypt PspPlain_Decrypt(const PspBytes& encrypted, const NamedKeys& keys, Ps
 std::string PspPlain_DecryptMessage(PspDecrypt result, const std::vector<std::string>& missing);
 // Every name the decryption knows, for the setup screen and the tests (no values)
 std::vector<std::pair<std::string, size_t>> PspPlain_KeyNames();
+
+// The three ways together, as the installer asks (PSP-KEYS-DESIGN.md sections 2-4): the plain program in plain, or what
+// to ask the player. The key file is the stored one, keys/psp.key (player_key.h PlayerKey::Psp); its values are read,
+// used and wiped here.
+//   bootbin: the disc's BOOT.BIN, or nullptr;  copy: the player's decrypted copy, or nullptr
+//   takeOtherVersion: the player said "use it anyway" to a copy of another length
+enum class PspOpen
+{
+    Plain,            // plain holds the program
+    AskKeyOrCopy,     // encrypted and not opened: the key prompt for the PSP key file, with "Decrypted copy: choose
+                      // file..." (in every build: without player keys only the copy is offered). message says why.
+    AskOtherVersion,  // the copy has another length than the disc's header states: message asks "use it anyway?"
+    Refused,          // the copy isn't this game's program (message), or the file is no PSP program at all
+};
+struct PspOpenResult
+{
+    PspOpen what = PspOpen::Refused;
+    std::string message;               // for the window; never holds a value
+    std::vector<std::string> missing;  // AskKeyOrCopy: the names the key file lacks, if that is why
+};
+PspOpenResult PspPlain_Open(const PspBytes& program, const PspBytes* bootbin, const PspBytes* copy, bool takeOtherVersion,
+                            PspBytes& plain);

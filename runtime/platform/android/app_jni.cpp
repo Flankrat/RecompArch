@@ -193,7 +193,11 @@ NATIVE(jstring, setKeyFile)(JNIEnv* env, jclass, jint which, jstring path)
 {
     KeyBytes key;
     std::string error;
-    if (!PlayerKey_ParseFile((PlayerKey)which, P(Str(env, path)), key)) error = "That file doesn't hold a key.";
+    if (!PlayerKey_ParseFile((PlayerKey)which, P(Str(env, path)), key))
+    {
+        error = PlayerKey_ParseMessage((PlayerKey)which, P(Str(env, path)));   // which line, or what it should hold
+        if (error.empty()) error = "That file doesn't hold a key.";
+    }
     else error = SaveKey(which, key);
     PlayerKey_Wipe(key.data(), key.size());
     return Android_NewString(env, error.c_str());
@@ -478,7 +482,8 @@ NATIVE(jstring, setKeyText)(JNIEnv* env, jclass, jint which, jstring text)
 {
     KeyBytes key;
     std::string error;
-    if (!PlayerKey_Parse((PlayerKey)which, Str(env, text), key)) error = std::format("That isn't a key: it needs {} hexadecimal digits (0-9, A-F).",
+    if (PlayerKey_FileOnly((PlayerKey)which)) error = "This key file can't be typed: choose the file.";   // (several or named values)
+    else if (!PlayerKey_Parse((PlayerKey)which, Str(env, text), key)) error = std::format("That isn't a key: it needs {} hexadecimal digits (0-9, A-F).",
                                                                                            PlayerKey_Size((PlayerKey)which) * 2);
     else error = SaveKey(which, key);
     PlayerKey_Wipe(key.data(), key.size());

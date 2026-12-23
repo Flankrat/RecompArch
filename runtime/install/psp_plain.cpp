@@ -109,7 +109,10 @@ PspDecrypt PspPlain_Decrypt(const PspBytes& encrypted, const NamedKeys& keys, Ps
     }, (void*)&keys);
     PspBytes in = encrypted;                                   // the decryption works in place on its input
     in.resize(in.size() + 0x10);
-    PspBytes out(in.size());                                   // zeroed room: KIRK reads the data rounded up to 16 bytes
+    // Zeroed room: KIRK reads the data rounded up to 16 bytes. (A real file holds that padding: KIRK's check value
+    // covers it, so a file cut to the program's own length is refused either way; the room only keeps KIRK's reads
+    // inside our buffer. tools/psp_key_test OddLengths.)
+    PspBytes out(in.size());
     g_missing = &missing;
     int len = pspDecryptPRX(in.data(), out.data(), (u32)encrypted.size(), (u32)out.size(), nullptr);
     g_missing = nullptr;
@@ -119,10 +122,14 @@ PspDecrypt PspPlain_Decrypt(const PspBytes& encrypted, const NamedKeys& keys, Ps
     ScrubStack();
     std::fill(in.begin(), in.end(), 0);
     // The game is the check: an ELF of exactly the length the open header states
-    bool opened = len > 0 && (size_t)len <= out.size();
-    if (opened) { out.resize(len); opened = PspPlain_IsPlainElf(out) && (uint32_t)len == PspPlain_HeaderPlainSize(encrypted); }
+    // (checked on the whole buffer before it is cut to len, so a refused result is wiped in full below, not only its
+    // first len bytes; IsPlainElf reads only the first 52 bytes, hence len >= 52)
+    const bool opened = len >= 52 && (size_t)len <= out.size() && PspPlain_IsPlainElf(out) &&
+                        (uint32_t)len == PspPlain_HeaderPlainSize(encrypted);
     if (opened)
     {
+        std::fill(out.begin() + len, out.end(), 0);            // the room past the program, before it is cut off
+        out.resize(len);
         // Each decryption type looks the tag up before it knows the file is its type, and a few tags stand in both
         // tables: a value an earlier type asked for may not be the one the game uses. It opened, so nothing is missing.
         missing.clear();
@@ -150,6 +157,71 @@ std::string PspPlain_DecryptMessage(PspDecrypt r, const std::vector<std::string>
     case PspDecrypt::NotSupported: return "This PSP game is encrypted, which this version of the program doesn't read.";
     }
     return {};
+}
+
+PspOpenResult PspPlain_Open(const PspBytes& program, const PspBytes* bootbin, const PspBytes* copy, bool takeOtherVersion,
+                            PspBytes& plain)
+{
+    PspOpenResult r;
+    plain.clear();
+    // 1. a plain BOOT.BIN on the disc
+    if (bootbin && PspPlain_UsableBootBin(*bootbin))
+    {
+        plain = *bootbin;
+        r.what = PspOpen::Plain;
+        return r;
+    }
+    // a program that isn't encrypted at all needs nothing
+    if (!PspPlain_IsEncrypted(program))
+    {
+        if (PspPlain_IsPlainElf(program)) { plain = program; r.what = PspOpen::Plain; }
+        else r.message = "This file is damaged.";   // neither: no PSP program (Refused)
+        return r;
+    }
+    // 2. the player's decrypted copy, checked against the disc's header
+    if (copy)
+    {
+        const PspCopyCheck c = PspPlain_CheckCopy(program, *copy);
+        if (c == PspCopyCheck::Ok || (c == PspCopyCheck::OtherSize && takeOtherVersion))
+        {
+            plain = *copy;
+            r.what = PspOpen::Plain;
+        }
+        else
+        {
+            r.what = c == PspCopyCheck::OtherSize ? PspOpen::AskOtherVersion : PspOpen::Refused;
+            r.message = PspPlain_CopyMessage(c, program);
+        }
+        return r;
+    }
+    // 3. the stored key file. Without player keys or without a stored file: the prompt (the copy is offered in both).
+    r.what = PspOpen::AskKeyOrCopy;
+    const std::string what = "This PSP game";
+    KeyBytes text;
+    if (!PlayerKey_Supported() || !PlayerKey_Load(PlayerKey::Psp, text))
+    {
+        PlayerKey_Wipe(text.data(), text.size());
+        // "... is encrypted: the PSP key file is needed." (PlayerKey_IsMissingError knows it), or without player keys
+        // "... is encrypted, which this version of the program doesn't read."; the copy works in both
+        r.message = PlayerKey_NeededError(PlayerKey::Psp, what) + " A decrypted copy of its program works too.";
+        return r;
+    }
+    NamedKeys keys;
+    std::string error;
+    std::string s(text.begin(), text.end());
+    const bool parsed = PlayerKey_ParseNamed(s, keys, error);   // (PlayerKey_Load checked its form already)
+    PlayerKey_Wipe(s.data(), s.size());
+    PlayerKey_Wipe(text.data(), text.size());
+    if (!parsed)
+    {
+        r.message = error;
+        return r;
+    }
+    const PspDecrypt d = PspPlain_Decrypt(program, keys, plain, r.missing);
+    PlayerKey_WipeNamed(keys);
+    if (d == PspDecrypt::Ok) r.what = PspOpen::Plain;
+    else r.message = PspPlain_DecryptMessage(d, r.missing);
+    return r;
 }
 
 std::vector<std::pair<std::string, size_t>> PspPlain_KeyNames()
