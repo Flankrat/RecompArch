@@ -12,7 +12,9 @@ Two kinds of check:
   segment-scan branch, and is not behind nv2a_console_fixes;
 - behaviour: the code the patch adds is cut out of it, compiled with tools/tests/xbox_ring_wrap_harness.cpp
   (a writer filling a ring over several laps on top of an older lap's commands, kicking at irregular places)
-  and run: every batch written comes out once, in order, none of the older lap's. A second test plants known
+  and run: every batch written comes out once, in order, none of the older lap's; where a JUMP-looking word
+  is not the wrap (previous PUT inside a split inline array, a second wrap elsewhere, a JUMP out of the ring)
+  the pieces are exactly the old guesses. A second test plants known
   faults into the cut-out code one at a time and asserts the harness notices each.
 The behaviour tests need a C++ compiler (tools/tests/cxx_compiler.py) and skip without one.
 
@@ -79,6 +81,9 @@ FAULTS = [
     ('method parameters read as commands', 'at += ((w >> 18) & 0x7FFu) * 4u;', '(void)0;'),
     ('old-style JUMP not seen', 'if ((w & 0xE0000003u) == 0x20000000u) {', 'if (0) {'),
     ('restart through GET ignored', 'if (get_moved) {', 'if (0) {'),
+    ('any JUMP target taken (not at or below the lowest PUT)', '&& t <= put_lo && ', '&& '),
+    ('a second wrap may go anywhere', '&& (!*wrap_to || t == *wrap_to)', ''),
+    ('last wrap target kept over a restart', '*wrap_to = 0;', '(void)0;'),
 ]
 
 

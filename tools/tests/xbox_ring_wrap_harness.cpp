@@ -10,7 +10,9 @@
 // with an older lap's batches (tags >= 0x40000000), as real memory would be. For every kick the harness asks
 // nv2a_pb_kick_segments for the pieces, walks them the way the toolkit's segment scan does (stopping at a
 // top-level JUMP, stepping over parameters) and collects the tags. Every tag written must come out once and
-// in order, and no stale tag ever.
+// in order, and no stale tag ever. Then the cases where a JUMP-looking word is NOT the wrap (the previous PUT
+// inside a split inline array, a second wrap going elsewhere, a JUMP out of the ring): the pieces must be
+// exactly main's old guesses, and nothing outside the ring is read.
 #include <cstdint>
 #include <cstddef>
 #include <cstdio>
@@ -63,7 +65,7 @@ static void walk(uint32_t a, uint32_t b, std::vector<uint32_t> &tags)
 }
 
 struct Ack {                               // what xbox_memory_layout.c's ack thread keeps
-    uint32_t last_put = 0, put_lo = 0, put_hi = 0, get_written = 0xFFFFFFFFu, get = 0;
+    uint32_t last_put = 0, put_lo = 0, put_hi = 0, get_written = 0xFFFFFFFFu, get = 0, wrap_to = 0;
     std::vector<uint32_t> tags;
     void kick(uint32_t put)
     {
@@ -71,7 +73,7 @@ struct Ack {                               // what xbox_memory_layout.c's ack th
         if (!put_lo || put < put_lo) put_lo = put;
         if (put > put_hi) put_hi = put;
         int moved = get_written != 0xFFFFFFFFu && get != get_written;
-        int n = nv2a_pb_kick_segments(rd, last_put, put, put_lo, put_hi, moved, get, seg);
+        int n = nv2a_pb_kick_segments(rd, last_put, put, put_lo, put_hi, moved, get, &wrap_to, seg);
         for (int i = 0; i < n; i++) walk(seg[i][0], seg[i][1], tags);
         get = get_written = put;           // "consumed"
         last_put = put;
@@ -123,6 +125,45 @@ static void laps(const char *what, int nlaps, uint32_t every, uint32_t jitter, b
     expect(what, a.tags, 1, written);
 }
 
+// A wrap kick (PUT from last to put) where the first JUMP-looking word after `last` is `word`; the real lap-end
+// JUMP (to R0) sits further on. `wrap_to` is what the last wrap took. Must give exactly the old guesses.
+static void fake(const char *what, uint32_t word, uint32_t wrap_to, bool want_old)
+{
+    const uint32_t last = 0x00120000u, put = 0x00100200u, lo = 0x00100040u, hi = 0x00128000u, jump = 0x00130000u;
+    uint32_t seg[2][2], w = wrap_to;
+    for (uint32_t p = last; p < jump; p += 4) wr(p, 0);   // (NOPs of no method: header 0, count 0)
+    wr(last, word);
+    wr(jump, R0 | 1u);
+    int n = nv2a_pb_kick_segments(rd, last, put, lo, hi, 0, 0, &w, seg);
+    bool old = n == 2 && seg[0][0] == last && seg[0][1] == hi && seg[1][0] == lo && seg[1][1] == put;
+    bool lap = n == 1 && seg[0][0] == R0 && seg[0][1] == put && w == R0;   // (the JUMP is at `last` itself)
+    bool ok = want_old ? old && w == wrap_to : lap;
+    std::printf("%s %s\n", ok ? "ok  " : "FAIL", what);
+    if (!ok) { fails++; std::printf("     %d pieces:", n); for (int i = 0; i < n; i++) std::printf(" [%08x,%08x)", seg[i][0], seg[i][1]); std::printf("\n"); }
+}
+
+static void not_the_wrap()
+{
+    // the previous PUT inside a split inline array: a parameter that decodes as a JUMP
+    fake("split array, parameter = JUMP into the ring above the lowest PUT", (R0 + 0x100u) | 1u, R0, true);
+    fake("split array, parameter = JUMP into the ring above the lowest PUT, first wrap", (R0 + 0x100u) | 1u, 0, true);
+    fake("split array, parameter = JUMP below the ring", (R0 - 0x1000u) | 1u, R0, true);
+    fake("split array, parameter = old-style JUMP to 4 (like 0x20000004)", 0x20000004u, R0, true);
+    // a second wrap whose JUMP goes somewhere else than the first
+    fake("second wrap to another target", (R0 + 0x20u) | 1u, R0, true);
+    // a JUMP out of the ring in the middle of a lap
+    fake("mid-lap JUMP out of the ring (below it)", 0x00080000u | 1u, R0, true);
+    // and the real thing: the same target as the last wrap, or the first wrap to the ring's start
+    fake("wrap to the same target as before", R0 | 1u, R0, false);
+    fake("first wrap to the ring's start", R0 | 1u, 0, false);
+    {   // a ring restart through GET forgets the last wrap's target
+        uint32_t seg[2][2], w = R0;
+        nv2a_pb_kick_segments(rd, 0x00120000u, 0x00100200u, 0x00100040u, 0x00128000u, 1, 0x00100000u, &w, seg);
+        std::printf("%s restart through GET forgets the last wrap's target\n", w == 0 ? "ok  " : "FAIL");
+        fails += w != 0;
+    }
+}
+
 int main()
 {
     laps("three laps, new-style JUMP, kicks every 7-12 batches", 3, 7, 5, false);
@@ -154,31 +195,32 @@ int main()
         expect("ring restarted through GET", a.tags, 1, n);
     }
     {   // no JUMP to be found (words that decode as nothing): the old guesses, exactly
-        uint32_t seg[2][2];
+        uint32_t seg[2][2], w0 = 0;
         for (uint32_t p = 0x00120000u; p < 0x00120000u + 4 * 200; p += 4) wr(p, 0x00000003u);
-        int n = nv2a_pb_kick_segments(rd, 0x00120000u, 0x00100100u, 0x00100040u, 0x00130000u, 0, 0, seg);
+        int n = nv2a_pb_kick_segments(rd, 0x00120000u, 0x00100100u, 0x00100040u, 0x00130000u, 0, 0, &w0, seg);
         bool ok = n == 2 && seg[0][0] == 0x00120000u && seg[0][1] == 0x00130000u
                   && seg[1][0] == 0x00100040u && seg[1][1] == 0x00100100u;
         std::printf("%s no JUMP: the old guesses\n", ok ? "ok  " : "FAIL");
         fails += !ok;
     }
     {   // a JUMP whose target lies past PUT is no wrap to this PUT: the old guesses
-        uint32_t seg[2][2];
+        uint32_t seg[2][2], w0 = 0;
         wr(0x00121000u, 0x00110000u | 1u);
-        int n = nv2a_pb_kick_segments(rd, 0x00121000u, 0x00100100u, 0x00100040u, 0x00130000u, 0, 0, seg);
+        int n = nv2a_pb_kick_segments(rd, 0x00121000u, 0x00100100u, 0x00100040u, 0x00130000u, 0, 0, &w0, seg);
         bool ok = n == 2 && seg[0][1] == 0x00130000u && seg[1][0] == 0x00100040u;
         std::printf("%s JUMP target past PUT: the old guesses\n", ok ? "ok  " : "FAIL");
         fails += !ok;
     }
     {   // plain cases: no movement, a forward kick
-        uint32_t seg[2][2];
-        bool ok = nv2a_pb_kick_segments(rd, 0x00101000u, 0x00101000u, 0x00100000u, 0x00110000u, 0, 0, seg) == 0
-                  && nv2a_pb_kick_segments(rd, 0, 0x00101000u, 0, 0, 0, 0, seg) == 0
-                  && nv2a_pb_kick_segments(rd, 0x00101000u, 0x00102000u, 0x00100000u, 0x00110000u, 0, 0, seg) == 1
+        uint32_t seg[2][2], w0 = 0;
+        bool ok = nv2a_pb_kick_segments(rd, 0x00101000u, 0x00101000u, 0x00100000u, 0x00110000u, 0, 0, &w0, seg) == 0
+                  && nv2a_pb_kick_segments(rd, 0, 0x00101000u, 0, 0, 0, 0, &w0, seg) == 0
+                  && nv2a_pb_kick_segments(rd, 0x00101000u, 0x00102000u, 0x00100000u, 0x00110000u, 0, 0, &w0, seg) == 1
                   && seg[0][0] == 0x00101000u && seg[0][1] == 0x00102000u;
         std::printf("%s no movement / forward kick\n", ok ? "ok  " : "FAIL");
         fails += !ok;
     }
+    not_the_wrap();
     if (outside) { std::printf("FAIL %d reads outside the ring\n", outside); fails++; }
     std::printf("%s: %d failed\n", fails ? "FAILED" : "PASSED", fails);
     return fails ? 1 : 0;

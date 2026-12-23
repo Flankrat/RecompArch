@@ -9,14 +9,18 @@ Sonic Riders' save-select menu (a 16 MB ring, a wrap every ~11 frames) that was 
 card's background, most of the picture: a black frame every 283 frames, on both renderers.
 Now the pieces come from the stream itself: from the previous PUT to the JUMP that ends the lap
 (stepping over method parameters), then from the JUMP's target up to PUT (nv2a_pb_kick_segments,
-nv2a_pb_ring_jump). Without a JUMP the old guesses stay; a title that writes GET itself (a ring
-restart) gets the piece from its GET to PUT. Not behind nv2a_console_fixes: it is a lost-command
+nv2a_pb_ring_jump). A JUMP counts as the wrap only if its target is at or below the lowest PUT seen
+and, after the first wrap, the same as the last wrap's (forgotten when the title writes GET): a
+previous PUT inside a split inline array can make parameter data decode as a JUMP. Otherwise, and
+without a JUMP, the old guesses stay; a title that writes GET itself (a ring restart) gets the piece
+from its GET to PUT. Methods split across kicks are still not finished, at a wrap or elsewhere (the
+segment scan never did; the DMA walk does). Not behind nv2a_console_fixes: it is a lost-command
 fix for every renderer. The DMA walk (RECOMP_PB_WALK=dma) already followed the JUMP; unchanged.
 diff --git a/src/kernel/nv2a_pb_scan.c b/src/kernel/nv2a_pb_scan.c
-index 9800ea9..78a6e60 100644
+index 9800ea9..0d857ad 100644
 --- a/src/kernel/nv2a_pb_scan.c
 +++ b/src/kernel/nv2a_pb_scan.c
-@@ -564,3 +564,122 @@ void nv2a_pb_scan_segment(uint32_t start_va, uint32_t end_va)
+@@ -564,3 +564,138 @@ void nv2a_pb_scan_segment(uint32_t start_va, uint32_t end_va)
      s_tot_jumps += jumps;
      s_tot_segments++;
  }
@@ -45,6 +49,15 @@ index 9800ea9..78a6e60 100644
 + * no JUMP is found does the scan fall back to the old guesses. A title that
 + * resets the ring by writing GET itself (the restart path the walk above
 + * follows) gets the piece from its GET up to PUT.
++ *
++ * The previous PUT can lie inside a method's parameters (D3D streams large
++ * inline arrays across kicks; the segment scan does not finish such a split
++ * method, here or anywhere else), and then parameter data can decode as a
++ * JUMP (1.0f reads as an old-style one). So a JUMP counts as the wrap only
++ * if its target is at or below the lowest PUT ever seen -- the ring's start
++ * is at or below every PUT -- and, once a wrap has been taken, only if it
++ * goes where the last wrap went (forgotten when the title writes GET).
++ * Anything else gets the old guesses, as before.
 + *
 + * Addresses are physical (PUT's); read32 reads a word of guest memory. */
 +#define PB_KICK_MAX 0x400000u                 /* nv2a_pb_scan_segment's bound */
@@ -87,14 +100,18 @@ index 9800ea9..78a6e60 100644
 +/* The pieces [seg[i][0], seg[i][1]) to scan for a kick that moved PUT from
 + * last_put to put; returns how many (0 to 2). put_lo/put_hi: the lowest and
 + * highest PUT seen (the fallback). get_moved: the title wrote GET itself
-+ * since the last scan, to `get`. */
++ * since the last scan, to `get`. *wrap_to: where the last wrap's JUMP went,
++ * 0 before the first (kept by the caller between kicks). */
 +int nv2a_pb_kick_segments(uint32_t (*read32)(uint32_t phys), uint32_t last_put,
 +                          uint32_t put, uint32_t put_lo, uint32_t put_hi,
-+                          int get_moved, uint32_t get, uint32_t seg[2][2])
++                          int get_moved, uint32_t get, uint32_t *wrap_to,
++                          uint32_t seg[2][2])
 +{
 +    uint32_t j, t = 0;
 +    int n = 0;
 +
++    if (get_moved)
++        *wrap_to = 0;                          /* a new ring may start elsewhere */
 +    if (!last_put || put == last_put)
 +        return 0;
 +    if (get_moved) {                           /* the title restarted the ring */
@@ -108,7 +125,9 @@ index 9800ea9..78a6e60 100644
 +        return 1;
 +    }
 +    j = nv2a_pb_ring_jump(read32, last_put, PB_KICK_MAX, &t);
-+    if (j != PB_NO_JUMP && t <= put && put - t <= PB_KICK_MAX) {
++    if (j != PB_NO_JUMP && t <= put && put - t <= PB_KICK_MAX
++        && t <= put_lo && (!*wrap_to || t == *wrap_to)) {
++        *wrap_to = t;
 +        if (j > last_put)
 +            seg[n][0] = last_put, seg[n][1] = j, n++;
 +        if (put > t)
@@ -132,9 +151,10 @@ index 9800ea9..78a6e60 100644
 +void nv2a_pb_scan_kick(uint32_t last_put, uint32_t put, uint32_t put_lo,
 +                       uint32_t put_hi, int get_moved, uint32_t get)
 +{
++    static uint32_t wrap_to;                  /* (only the ack thread calls this) */
 +    uint32_t seg[2][2];
 +    int i, n = nv2a_pb_kick_segments(pb_read_guest, last_put, put, put_lo, put_hi,
-+                                     get_moved, get, seg);
++                                     get_moved, get, &wrap_to, seg);
 +
 +    for (i = 0; i < n; i++)
 +        nv2a_pb_scan_segment(0x80000000u | seg[i][0], 0x80000000u | seg[i][1]);
