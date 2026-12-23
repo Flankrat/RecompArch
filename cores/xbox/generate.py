@@ -63,20 +63,44 @@ def run(toolkit, args):
     print(f'  ({time.time() - t:.0f} s)', flush=True)
 
 
+def _target_address(entry):
+    """The address of one database entry, read the way the toolkit's readers do
+    (icall_feedback.load_db, disasm's _load_seed_functions): {"start": "0x..."} or a plain
+    number. Anything else has none (None) and is left where it is, as those readers skip it."""
+    if isinstance(entry, dict) and isinstance(entry.get('start'), str):
+        return int(entry['start'], 16)
+    if isinstance(entry, int) and not isinstance(entry, bool):
+        return entry
+    return None
+
+
 def add_recipe_targets(db, seed):
     """Adds the recipe's call targets that the game's own database (an earlier build's) doesn't have
     yet, so that a target found later reaches a game that was already built. What the game's own
-    runs recorded stays as it is."""
+    runs recorded stays as it is. The database grows over every run and build and can't be made
+    again, so the whole new list is built first and then written to a .tmp file that replaces the
+    old one in one step: a build stopped (or failing) here leaves the old database whole."""
     with open(db, encoding='utf-8') as f:
         own = json.load(f)
     with open(seed, encoding='utf-8') as f:
         recipe = json.load(f)
-    have = {int(e['start'], 16) for e in own}
-    new = [e for e in recipe if int(e['start'], 16) not in have]
+    if not isinstance(own, list) or not isinstance(recipe, list):
+        sys.exit(f'{db} or {seed} is not a list of call targets: left as it is')
+    have = {a for a in map(_target_address, own) if a is not None}
+    new = []
+    for e in recipe:
+        a = _target_address(e)
+        if a is not None and a not in have:
+            new.append(e)
+            have.add(a)  # the same address twice in the recipe goes in once
     if new:
-        with open(db, 'w', encoding='utf-8') as f:
-            json.dump(sorted(own + new, key=lambda e: int(e['start'], 16)), f, indent=1)
-            f.write('\n')
+        # entries with an address in address order; any without one (kept as they were) at the end
+        merged = sorted(own + new, key=lambda e: (_target_address(e) is None, _target_address(e) or 0))
+        text = json.dumps(merged, indent=1) + '\n'
+        tmp = db + '.tmp'
+        with open(tmp, 'w', encoding='utf-8') as f:
+            f.write(text)
+        os.replace(tmp, db)
     return len(new)
 
 
@@ -114,6 +138,9 @@ def main():
     # icall_targets.json and icall_sites.json): a player's first build starts from them, so the
     # game runs from its first start rather than only after a run of its own fed them (Sonic
     # Riders built without them stopped after 14 s on calls into code the sweep missed).
+    # A game built before gets the recipe's call targets it doesn't have yet added to its own
+    # database on every build (add_recipe_targets), so targets added to the recipe later (Sonic
+    # Riders' title steps and Green Cave) reach it too; its own entries stay as they are.
     targets_db = os.path.join(out, 'icall_targets.json')
     sites_db = os.path.join(out, 'icall_sites.json')
     for db in (targets_db, sites_db):
