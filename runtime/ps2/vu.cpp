@@ -214,13 +214,15 @@ const Piece* Find(Machine& m, uint32_t start)
             return m.found[n].piece;
     const uint8_t unit = m.code_mask != 0xFFF;
     const Piece* found = nullptr;
-    for (uint32_t n = 0; n < m.library->count && !found; n++)
+    for (uint32_t n = 0; m.library && n < m.library->count && !found; n++)
         if (const Piece* p = m.library->pieces[n]; p->unit == unit && p->start == start && SameCode(m, *p))
             found = p;
     constexpr uint32_t ROOM = sizeof m.found / sizeof m.found[0];
     m.found[m.found_next] = {start, found};
     m.found_next = (m.found_next + 1) % ROOM;
     m.found_count = std::min(m.found_count + 1, ROOM);
+    if (!found && m.unbuilt)
+        m.unbuilt(m, start);
     return found;
 }
 // Is exactly this on its way, and nothing else?
@@ -302,7 +304,7 @@ void Start(Machine& m, uint32_t address)
     m.pc = address & m.code_mask & ~7u; // (a pair is eight bytes)
     m.problem = nullptr;
     m.problem_told = false;
-    m.piece = m.library ? Find(m, m.pc) : nullptr;
+    m.piece = m.library || m.unbuilt ? Find(m, m.pc) : nullptr;
     m.branch = 0;
     m.again = false;
     m.ending = 0;

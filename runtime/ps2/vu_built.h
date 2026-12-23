@@ -3,7 +3,7 @@
 //
 // Modified for RecompArch: how flags and the divider's result become visible follows PCSX2's vector unit
 // interpreter (pcsx2/VUops.cpp and VUflags.cpp at commit af2896354507, GPL-3.0+); building a block once for
-// every state of the pipeline it is entered in is the idea of its recompiler (pcsx2/x86/microVU.cpp,
+// every state of the pipeline it is entered in is the idea of its recompiler (pcsx2/x86/microVU.h,
 // microVU_Compile.inl, "microRegInfo"). Rewritten.
 //
 // WHAT THIS IS, IN PLAIN WORDS

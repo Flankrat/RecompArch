@@ -580,6 +580,33 @@ void MainProcessor()
         vu::Start(b.m, 0x80), b.m.main_cycles = b.s.cycles;
         Check(b.Get(3, true) == 7 && b.traps == 1 && !b.m.problem, "the next program runs as usual");
     }
+    for (int64_t meanwhile : {0, 100}) // a word that is no instruction, met while waiting or before: told once either way
+    {
+        MainBench b;
+        b.Wait(3).Low(0x7FFFFFFF);
+        b.Call(0);
+        b.s.cycles += meanwhile;
+        (void)b.Get(3, true);
+        Check(b.traps == 1 && b.m.problem, "a broken program after " + std::to_string(meanwhile) + " cycles: " + std::to_string(b.traps));
+        (void)b.Get(3, true);
+        Check(b.traps == 1, "a broken program is told once");
+    }
+    {   // writing program memory: past the end it goes on at the beginning; a start that isn't built is told once for each change
+        Bench b(0);
+        static std::vector<uint32_t> told;
+        told.clear();
+        b.m.unbuilt = [](vu::Machine&, uint32_t start) { told.push_back(start); };
+        const uint8_t six[6] = {1, 2, 3, 4, 5, 6};
+        vu::Upload(b.m, 0xFFC, six, 6);
+        Check(b.code[0xFFF] == 4 && b.code[0] == 5 && b.code[1] == 6 && b.code[0x1000] == 0, "program memory written past its end");
+        vu::Start(b.m, 8), vu::Start(b.m, 8), vu::Start(b.m, 16), vu::Start(b.m, 8);
+        vu::Upload(b.m, 0xFFC, six, 6); // (nothing changes)
+        vu::Start(b.m, 8);
+        Check(told == std::vector<uint32_t>{8, 16}, "programs that aren't built are told once");
+        vu::Upload(b.m, 0, six, 1);
+        vu::Start(b.m, 8);
+        Check(told.size() == 3, "and again after a change");
+    }
 }
 
 // The elementary functions, against a real console (vu/lower/efu of ps2autotests).

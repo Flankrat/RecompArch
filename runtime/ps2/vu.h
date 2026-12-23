@@ -74,6 +74,9 @@ struct Machine : Unit
         const Piece* piece;
     } found[8];                // looked up since the last change of the program memory
     uint32_t found_count, found_next;
+    // Told when a program starts that isn't built, once for each change of the program memory: so a build can
+    // learn what a game starts. Or nullptr.
+    void (*unbuilt)(Machine& m, uint32_t start);
     int64_t pairs_built, pairs_stepped;
 };
 void Reset(Machine& m, int unit, uint8_t* mem, uint8_t* code); // unit 0 or 1

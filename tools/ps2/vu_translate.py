@@ -11,6 +11,11 @@ A vector unit runs small programs that the game puts into its program memory, tw
 
   python tools/ps2/vu_translate.py MEMORY.BIN out.cpp --unit 1 --start 0 [--start 0x200 ...] [--name NAME] [--report]
 
+or a folder of such memories, each named uUNIT_START_ANYTHING.bin (START in hexadecimal), as
+`recomparch_ps2_test --vu-programs` writes them for every program that was started:
+
+  python tools/ps2/vu_translate.py --started FOLDER out.cpp [--name NAME] [--report]
+
 What comes out is one function per start address, for runtime/ps2/vu_built.h (read its beginning first), and a
 vu::Library of them all with the name NAME (default: vu_programs).
 
@@ -356,6 +361,11 @@ class Program:
             to, kind = [behind], "go"
         return Block(lines, n, flow.now, last, [f[2] for f in flow.flags], flow.state(), to, kind, behind, hand, bool(p.branch))
 
+    def read(self):
+        """The address of every pair it was built from, the slots too."""
+        slots = {self.after(at) for at in self.reached if self.pairs[at >> 3].branch or self.pairs[at >> 3].end}
+        return sorted(self.reached | slots)
+
     # --- writing ---
     def write(self, name):
         entries = sorted(self.blocks, key=lambda k: (k[0], k[1] != NOTHING))  # (stable: found first, first)
@@ -408,12 +418,8 @@ class Program:
         entry_at = ["Piece::NONE"] * ((entries[-1][0] >> 3) - first + 1)
         for number, (at, _) in reversed(list(enumerate(entries))):
             entry_at[(at >> 3) - first] = str(number)
-        read = set(self.reached)   # every pair it was built from, the slots too
-        for at in self.reached:
-            if self.pairs[at >> 3].branch or self.pairs[at >> 3].end:
-                read.add(self.after(at))
         stretches, run = [], []
-        for at in sorted(read):
+        for at in self.read():
             if run and at != run[-1] + 8:
                 stretches.append(run)
                 run = []
@@ -455,19 +461,44 @@ def translate(programs, name="vu_programs"):
     return "\n".join(out) + "\n"
 
 
+def read_memory(path, unit):
+    with open(path, "rb") as f:
+        return f.read(SIZES[unit] + 1)
+
+
+def read_folder(folder):
+    """The programs of a folder, each once: what else lies in the memory doesn't matter."""
+    programs = {}
+    for name in sorted(os.listdir(folder)):
+        m = re.fullmatch(r"u([01])_([0-9a-f]+)_.*\.bin", name)
+        if not m:
+            continue
+        unit = int(m[1])
+        try:
+            p = Program(read_memory(os.path.join(folder, name), unit), unit, int(m[2], 16))
+        except VuError as e:
+            print(f"{name}: left to the stepper: {e}", file=sys.stderr)
+            continue
+        programs.setdefault((unit, p.start, tuple((at, p.pairs[at >> 3].lo, p.pairs[at >> 3].up) for at in p.read())), p)
+    return list(programs.values())
+
+
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    ap.add_argument("memory", help="the unit's program memory, from address 0 on")
+    ap.add_argument("memory", help="the unit's program memory, from address 0 on; with --started the folder")
     ap.add_argument("out")
+    ap.add_argument("--started", action="store_true", help="translate a folder of programs that were started")
     ap.add_argument("--unit", type=int, choices=(0, 1), default=1)
-    ap.add_argument("--start", type=lambda s: int(s, 0), action="append", required=True, help="in bytes; may be given several times")
+    ap.add_argument("--start", type=lambda s: int(s, 0), action="append", default=[], help="in bytes; may be given several times")
     ap.add_argument("--name", default="vu_programs")
     ap.add_argument("--report", action="store_true", help="say how much was found")
     a = ap.parse_args()
     try:
-        with open(a.memory, "rb") as f:
-            memory = f.read(SIZES[a.unit] + 1)
-        programs = [Program(memory, a.unit, s) for s in dict.fromkeys(a.start)]
+        if a.started:
+            programs = read_folder(a.memory)
+        else:
+            memory = read_memory(a.memory, a.unit)
+            programs = [Program(memory, a.unit, s) for s in dict.fromkeys(a.start or [0])]
         text = translate(programs, a.name)
     except (OSError, VuError) as e:
         print(f"{a.memory}: {e}", file=sys.stderr)
