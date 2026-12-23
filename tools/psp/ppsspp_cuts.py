@@ -257,6 +257,26 @@ CUTS = [
     #     not the same on Windows and Linux
     ('Core/MIPS/MIPSVFPUUtils.cpp', '// Lookup tables.', 'void InitVFPU() {', '// (RecompArch: families/psp/vector_math.cpp)\nvoid InitVFPU() {\n'),
     ('Core/MIPS/InterpreterVFPU.cpp', 'static const bool USE_VFPU_SQRT', 'static const bool', 'static const bool USE_VFPU_SQRT = true;     // RecompArch\n'),
+    #     Its dot product (also in matrix products, averages and so on) is there and exact, as measured on PSPs, but
+    #     switched off for speed. Recompiled code has the exact one, and both must give the same bits
+    ('Core/MIPS/InterpreterVFPU.cpp', 'static const bool USE_VFPU_DOT', 'static const bool', 'static const bool USE_VFPU_DOT = true;     // RecompArch\n'),
+    # --- the game's recompiled code (families/psp/compiled.cpp): our loop in place of the interpreter's, and it hears of every
+    #     module that is loaded and of all new code
+    ('Core/MIPS/MIPS.cpp', '#include "Core/MIPS/Interpreter.h"', '#include', '#include "Core/MIPS/Interpreter.h"\n#include "compiled.h"\n'),
+    ('Core/MIPS/MIPS.cpp', '\t\treturn MIPSInterpret_RunUntil(this, globalTicks);', '\t\treturn MIPSInterpret', '\t\treturn recomp_psp_run(this, globalTicks);     // RecompArch\n'),
+    ('Core/MIPS/MIPS.cpp', 'void MIPSState::InvalidateICache(', 'void MIPSState::Inv', 'void MIPSState::InvalidateICache(u32 address, int length) {\n\trecomp_psp_code_changed(address, (u32)length);     // RecompArch\n'),
+    ('Core/MIPS/Interpreter.cpp', '\t\t\tif (MIPSComp::jit) {', '\t\t\tif (MIPSComp', '\t\t\trecomp_psp_code_changed(addr & ~0x3F, 0x40 + (addr & 0x3F));     // RecompArch\n\t\t\tif (MIPSComp::jit) {\n'),
+    ('Core/HLE/sceKernelModule.cpp', '\tINFO_LOG(Log::Loader, "Module %s: %08x %08x %08x", modinfo->name', '\tINFO_LOG', '\trecomp_psp_module_loaded(modinfo->name, modinfoaddr, module->memoryBlockAddr, module->memoryBlockSize);     // RecompArch\n'),
+    ('Core/HLE/sceKernelModule.cpp', '#include "Core/HLE/sceKernelModule.h"', '#include', '#include "Core/HLE/sceKernelModule.h"\n#include "compiled.h"\n'),
+    #     The float unit is the one recompiled code has (runtime/psp/fpu_ops.h): it follows the rounding a game sets, and a
+    #     number too large for an integer becomes the largest one. A branch that skips its slot pays what the slot costs
+    ('Core/MIPS/Interpreter.cpp', '#include "Core/MIPS/Interpreter.h"', '#include', '#include "Core/MIPS/Interpreter.h"\n#include "compiled.h"\n#include "float_unit.h"\n'),
+    ('Core/MIPS/Interpreter.cpp', '\tvoid Int_FPU2op(', '\t}', '\tvoid Int_FPU2op(MIPSState *mips, MIPSOpcode op) { recomp_psp_float_one(mips, op.encoding); PC += 4; }     // RecompArch\n'),
+    ('Core/MIPS/Interpreter.cpp', '\tvoid Int_FPUComp(', '\t}', '\tvoid Int_FPUComp(MIPSState *mips, MIPSOpcode op) { recomp_psp_float_compare(mips, op.encoding); PC += 4; }     // RecompArch\n'),
+    ('Core/MIPS/Interpreter.cpp', '\tvoid Int_FPU3op(', '\t}', '\tvoid Int_FPU3op(MIPSState *mips, MIPSOpcode op) { recomp_psp_float_two(mips, op.encoding); PC += 4; }     // RecompArch\n'),
+    ('Core/MIPS/Interpreter.cpp', '\t\t--mips->downcount;', '\t\t--mips', '\t\tmips->downcount -= MIPSGetInstructionCycleEstimate(Memory::Read_Instruction(PC - 4, true));     // RecompArch\n'),
+    #     (the remainder of the one signed division that doesn't fit is 0 on a PSP: PPSSPP's later repair names its test program, cpu_div)
+    ('Core/MIPS/Interpreter.cpp', '\t\t\t\t\tHI = -1;', '\t\t\t\t\tHI', '\t\t\t\t\tHI = 0;     // RecompArch\n'),
     # --- PPSSPP's own tools, and the microphone through its Windows program
     ('Core/HLE/sceUsbMic.cpp', '#define HAVE_WIN32_MICROPHONE', '#define', ''),
     ('Core/System.cpp', '#include "ext/lua', '#include', ''),

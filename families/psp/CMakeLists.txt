@@ -74,7 +74,7 @@ else()
     list(FILTER PSP_LIBRARIES EXCLUDE REGEX "win32")
 endif()
 
-add_library(recomp_psp_base STATIC ${PSP_SOURCES} ${PSP_LIBRARIES} absent.cpp gpu_choice.cpp psp_base.cpp save_files.cpp
+add_library(recomp_psp_base STATIC ${PSP_SOURCES} ${PSP_LIBRARIES} absent.cpp gpu_choice.cpp psp_base.cpp save_files.cpp compiled.cpp
     vector_math.cpp ../../runtime/psp/vfpu_math.cpp audiocodec.cpp audiocodec_hle.cpp)
 # sceAudiocodec's AAC frames (our audiocodec.cpp) need a decoder this family doesn't carry: with this option the system's
 # libavcodec (FFmpeg, LGPL) is used if found. Off by default, so packages don't change; AAC is then refused politely.
@@ -85,7 +85,9 @@ if(RECOMP_PSP_SYSTEM_AAC)
     set_source_files_properties(audiocodec.cpp PROPERTIES COMPILE_DEFINITIONS RECOMP_PSP_SYSTEM_AAC)
     target_link_libraries(recomp_psp_base PUBLIC PkgConfig::PSP_LIBAVCODEC)
 endif()
-set_source_files_properties(vector_math.cpp ../../runtime/psp/vfpu_math.cpp PROPERTIES INCLUDE_DIRECTORIES ${CMAKE_CURRENT_SOURCE_DIR}/../../runtime)
+# (float_unit.h is included by PPSSPP's interpreter, and through it runtime/psp/fpu_ops.h)
+set_source_files_properties(vector_math.cpp compiled.cpp psp_base.cpp ../../runtime/psp/vfpu_math.cpp ${PPSSPP_DIR}/Core/MIPS/Interpreter.cpp
+    PROPERTIES INCLUDE_DIRECTORIES ${CMAKE_CURRENT_SOURCE_DIR}/../../runtime)
 # (first our stand-ins, so that they are found before PPSSPP's folders)
 target_include_directories(recomp_psp_base PRIVATE absent absent/Core/HLE ${PPSSPP_DIR} ${PPSSPP_DIR}/Common ${PPSSPP_DIR}/ext ${PPSSPP_DIR}/ext/native
     ${PPSSPP_DIR}/ext/zstd/lib ${PPSSPP_DIR}/ext/snappy ${PPSSPP_DIR}/ext/xbrz ${PPSSPP_DIR}/ext/udis86 ${PPSSPP_DIR}/ext/libchdr/include
@@ -116,6 +118,23 @@ endif()
 add_executable(psp_play psp_play.c)
 target_link_libraries(psp_play PRIVATE recomp_psp_base)
 set_target_properties(psp_play PROPERTIES LINKER_LANGUAGE CXX)
+
+# The console family's library (runtime/family/family.h): psp_family.cpp behind the kit the small consoles share
+set(PSP_RUNTIME ${CMAKE_CURRENT_SOURCE_DIR}/../../runtime)
+add_library(recomparch_psp SHARED psp_family.cpp ${PSP_RUNTIME}/retro/retro_family.cpp ${PSP_RUNTIME}/retro/retro_code.c)
+target_include_directories(recomparch_psp PRIVATE ${PSP_RUNTIME})
+target_link_libraries(recomparch_psp PRIVATE recomp_psp_base)
+set_target_properties(recomparch_psp PROPERTIES CXX_VISIBILITY_PRESET hidden C_VISIBILITY_PRESET hidden VISIBILITY_INLINES_HIDDEN ON)
+if(WIN32)
+    target_compile_definitions(recomparch_psp PRIVATE NOMINMAX WIN32_LEAN_AND_MEAN _CRT_SECURE_NO_WARNINGS)
+else()
+    # (its own C++ library built in, and no symbol but ra_family_get: two libraries never meet)
+    target_link_options(recomparch_psp PRIVATE -static-libstdc++ -static-libgcc -Wl,--exclude-libs,ALL)
+endif()
+get_directory_property(PSP_HAS_PARENT PARENT_DIRECTORY)
+if(PSP_HAS_PARENT)
+    set(RECOMP_PSP_SOURCE ${PPSSPP_DIR} PARENT_SCOPE)
+endif()
 
 # ATRAC music: PPSSPP's file parser and decoders on our own test files (tools/psp/atrac_compare.sh)
 add_executable(psp_atrac_test atrac_test.cpp)

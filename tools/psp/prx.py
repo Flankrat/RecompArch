@@ -99,6 +99,7 @@ class Module:
 
     def __init__(self):
         self.name = ''
+        self.info = 0               # where its module info block is
         self.kernel = False
         self.relocatable = False
         self.start = 0
@@ -466,6 +467,7 @@ def _read_module_info(m, elf):
     else:
         m.problem('the module info isn\'t in a loaded part')
         return
+    m.info = address
     at = address - m.start
     attributes, _version = struct.unpack_from('<HH', m.image, at)
     m.kernel = bool(attributes & 0x1000)

@@ -3,12 +3,14 @@
 // How a program is booted and run frame by frame follows PPSSPP's headless/Headless.cpp (RunAutoTest,
 // main; GPL-2.0-or-later, commit 06d5847da382336dc93a73b5e5adcd23de2f305d).
 #include "psp_base.h"
+#include "compiled.h"
 #include "save_files.h"
 
 #include <cstdio>
 #include <cstring>
 #include <functional>
 #include <mutex>
+#include <set>
 #include <string>
 #include <vector>
 
@@ -222,7 +224,8 @@ int psp_base_start(const PspBaseGame *game, char *error, int error_size)
     core.renderHeight = core.pixelHeight = 272;
     core.fastForward = true;                // (the caller sets the pace)
     std::string why;
-    const auto not_started = [&](const std::string &text) { psp_saves::close_stick(); return fail(text); };
+    const auto not_started = [&](const std::string &text) { psp_compiled::end(); psp_saves::close_stick(); return fail(text); };
+    psp_compiled::begin((const PspLibrary *)game->code, game->interpret ? psp_compiled::Use::Interpret : psp_compiled::Use::Compiled);
     if (!PSP_InitStart(core)) return not_started("The PSP program can't be started.");
     while (PSP_InitUpdate(&why) == BootState::Booting) sleep_ms(1, "psp start");
     if (!PSP_IsInited())
@@ -254,7 +257,8 @@ static void note_end()
     }
     g_end = PSP_BASE_STOPPED;
     if (coreState == CORE_RUNTIME_ERROR) snprintf(text, sizeof text, "The game stopped: it tried to go on with another program that can't be started.");
-    else if (e.type == MIPSExceptionType::MEMORY) snprintf(text, sizeof text, "The game stopped because of an error: it used memory that doesn't exist (%08x, at %08x).", e.address, e.pc);
+    else if (e.type == MIPSExceptionType::MEMORY) snprintf(text, sizeof text, e.pc ? "The game stopped because of an error: it used memory that doesn't exist (%08x, at %08x)."
+                                                                            : "The game stopped because of an error: it used memory that doesn't exist (%08x).", e.address, e.pc);
     else if (e.type == MIPSExceptionType::BREAK) snprintf(text, sizeof text, "The game stopped itself because of an error (break at %08x).", e.pc);
     else if (e.type == MIPSExceptionType::BAD_EXEC_ADDR && e.exec_type == ExecExceptionType::ILLEGAL)
         snprintf(text, sizeof text, "The game stopped because of an error: an instruction the PSP doesn't have (at %08x).", e.address);
@@ -340,6 +344,36 @@ void psp_base_buttons(uint32_t down, float x, float y)
     g_down = down;
 }
 
+void psp_base_counts(PspBaseCounts *counts)
+{
+    const psp_compiled::Counts c = psp_compiled::counts();
+    *counts = { c.compiled_cycles, c.interpreted_cycles, c.interpreted, c.replaced, c.system_calls, c.modules, c.modules_compiled };
+}
+
+int psp_base_missed(const char *file)
+{
+    std::set<std::string> lines;
+    char line[64];
+    const Path path{ std::string(file) };
+    if (FILE *f = File::OpenCFile(path, "r"))
+    {
+        while (fgets(line, sizeof line, f))
+        {
+            line[strcspn(line, "\r\n")] = 0;
+            if (line[0]) lines.insert(line);
+        }
+        fclose(f);
+    }
+    const size_t before = lines.size();
+    for (const std::string &text : psp_compiled::missed()) lines.insert(text);
+    if (lines.size() == before) return (int)before;
+    FILE *f = File::OpenCFile(path, "w");
+    if (!f) return (int)before;
+    for (const std::string &text : lines) fprintf(f, "%s\n", text.c_str());
+    fclose(f);
+    return (int)lines.size();
+}
+
 uint64_t psp_base_time(void) { return g_running ? CoreTiming::GetGlobalTimeUs() : 0; }
 
 void psp_base_stop(void)
@@ -347,6 +381,7 @@ void psp_base_stop(void)
     if (!g_running) return;
     if (gpu) gpu->EndHostFrame();
     PSP_Shutdown(true);
+    psp_compiled::end();
     psp_saves::close_stick();
     g_running = false;
 }
