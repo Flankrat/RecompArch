@@ -48,11 +48,13 @@ static const char* const kRoundTripNeeds[] = {"psp_kirk_kirk1_key", "psp_kirk_va
 
 // Our own encrypter, TEST ONLY and with MADE-UP values: makes a type-2 encrypted program from a plain one by running
 // pspDecryptType2 (PrxDecrypter.cpp) backwards. n = elf.size() must be a multiple of 16.
-static PspBytes EncryptType2(const PspBytes& elf, const NamedKeys& keys, const char* module, uint32_t stated_size = 0)
+// tag/code/seed_name: the table-2 row it encrypts for (default: tag 0xE92410F0, KIRK row 0x40, drmkeys_6XX_1).
+// Every value in keys is put in its slot for the encryption and wiped afterwards.
+static PspBytes EncryptType2(const PspBytes& elf, const NamedKeys& keys, const char* module, uint32_t stated_size = 0,
+                             uint32_t tag = 0xE92410F0, int code = 0x40, const char* seed_name = "psp_prx_drmkeys_6XX_1")
 {
-    const uint32_t tag = 0xE92410F0; const int code = 0x40;
-    for (const char* u : kRoundTripNeeds) { PspKeySlot* s = Slot(u); std::memcpy(s->buf, keys.at(u).data(), s->size); s->loaded = 1; }
-    const u8* seed = (const u8*)Slot("psp_prx_drmkeys_6XX_1")->buf;
+    for (auto& [name, v] : keys) { PspKeySlot* s = Slot(name.c_str()); if (s && v.size() == s->size) { std::memcpy(s->buf, v.data(), s->size); s->loaded = 1; } }
+    const u8* seed = (const u8*)Slot(seed_name)->buf;
     const size_t n = elf.size();
     // The open header the file starts with: marker, module name, plain length
     PspBytes f(0x150 + n, 0);
@@ -99,7 +101,7 @@ static PspBytes EncryptType2(const PspBytes& elf, const NamedKeys& keys, const c
     std::memcpy(f.data() + 0xB0, enc.data() + 0x70, 0x10);
     std::memcpy(f.data() + 0xD0, &tag, 4);
     std::memcpy(f.data() + 0x150, enc.data() + 0x110, n);
-    for (const char* u : kRoundTripNeeds) { PspKeySlot* s = Slot(u); std::memset(s->buf, 0, s->size); s->loaded = 0; }
+    for (auto& [name, v] : keys) { PspKeySlot* s = Slot(name.c_str()); if (s) { std::memset(s->buf, 0, s->size); s->loaded = 0; } }
     return f;
 }
 
@@ -200,6 +202,40 @@ static void EachTagNeedsItsOwnValue()
     }
     CHECK(checked[1] >= 10 && checked[2] >= 10);
 }
+
+// A tag that stands in both tables, file encrypted for its table-2 row, key file without the table-1 row's value:
+// type 0 asks for that value first, type 2 then opens the file. Opened, so nothing may be reported missing.
+static void SharedTagOpensWithoutUnusedValue()
+{
+    NamedKeys all = MadeUp(); std::vector<std::string> missing; PspBytes plain;
+    PspBytes elf(0x200, 0);
+    for (size_t i = 0; i < elf.size(); i++) elf[i] = (u8)(i * 7 + 3);
+    std::memcpy(elf.data(), "\x7f" "ELF", 4); std::memcpy(elf.data() + 0x80, "SharedTagModule", 15);
+    int shared = 0;
+    for (int i2 = 0; psp_prx_test_tag_key(2, i2); i2++)
+    {
+        u32 tag = psp_prx_test_tag(2, i2);
+        int i1 = -1;
+        for (int j = 0; psp_prx_test_tag_key(1, j); j++) if (psp_prx_test_tag(1, j) == tag) { i1 = j; break; }
+        if (i1 < 0) continue;
+        bool first2 = true;                                    // only the first table-2 row of a tag is ever used
+        for (int j = 0; j < i2; j++) if (psp_prx_test_tag(2, j) == tag) first2 = false;
+        if (!first2) continue;
+        const char* own1 = SlotNameOf(psp_prx_test_tag_key(1, i1));
+        const char* own2 = SlotNameOf(psp_prx_test_tag_key(2, i2));
+        CHECK(own1 && own2);
+        if (!own1 || !own2) continue;
+        NamedKeys k = all; k.erase(own1);
+        PspBytes f = EncryptType2(elf, k, "SharedTagModule", 0, tag, psp_prx_test_tag_code(2, i2), own2);
+        CHECK(PspPlain_Decrypt(f, k, plain, missing) == PspDecrypt::Ok && plain == elf && missing.empty());
+        // Without the table-2 value it can't open, and that value is named
+        k.erase(own2);
+        CHECK(PspPlain_Decrypt(f, k, plain, missing) == PspDecrypt::MissingValues && plain.empty());
+        CHECK(std::find(missing.begin(), missing.end(), own2) != missing.end());
+        shared++;
+    }
+    CHECK(shared >= 1);
+}
 #endif
 
 int main()
@@ -244,6 +280,7 @@ int main()
     }
     RoundTrip();
     EachTagNeedsItsOwnValue();
+    SharedTagOpensWithoutUnusedValue();
     // A file with a known tag and an empty key file: the names it needs are listed
     // (table 1's first tag is 0, so the end is found by the entry's value buffer, not by the tag)
     for (int table : {1, 2}) for (int i = 0; psp_prx_test_tag(table, i) || psp_prx_test_tag_key(table, i); i += 7)

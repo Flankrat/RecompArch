@@ -23,3 +23,4 @@ int pspDecryptPRX(const u8 *inbuf, u8 *outbuf, u32 size, u32 outsize, const u8 *
 // For the tests: the tag of entry i of table 1 or 2 (0 past the end), and the buffer of that entry's own value
 u32 psp_prx_test_tag(int table, int i);
 const void* psp_prx_test_tag_key(int table, int i);
+int psp_prx_test_tag_code(int table, int i);

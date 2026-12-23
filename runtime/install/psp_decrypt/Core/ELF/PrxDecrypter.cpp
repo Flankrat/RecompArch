@@ -1069,4 +1069,7 @@ u32 psp_prx_test_tag(int table, int i) { if (table == 1) return i < (int)(sizeof
 // For the tests: the buffer of that entry's own key-file value (the slot table maps it to its name), nullptr past the end
 const void* psp_prx_test_tag_key(int table, int i) { if (table == 1) return i < (int)(sizeof(g_tagInfo)/sizeof(g_tagInfo[0])) ? (const void*)g_tagInfo[i].key : nullptr;
   return i < (int)(sizeof(g_tagInfo2)/sizeof(g_tagInfo2[0])) ? (const void*)g_tagInfo2[i].key : nullptr; }
+// For the tests: that entry's KIRK key-row number (code), -1 past the end
+int psp_prx_test_tag_code(int table, int i) { if (table == 1) return i < (int)(sizeof(g_tagInfo)/sizeof(g_tagInfo[0])) ? g_tagInfo[i].code : -1;
+  return i < (int)(sizeof(g_tagInfo2)/sizeof(g_tagInfo2[0])) ? g_tagInfo2[i].code : -1; }
 #endif // RECOMP_PLAYER_KEYS

@@ -118,13 +118,20 @@ PspDecrypt PspPlain_Decrypt(const PspBytes& encrypted, const NamedKeys& keys, Ps
     ForSlots(Wipe, nullptr);                                   // the values, after use
     ScrubStack();
     std::fill(in.begin(), in.end(), 0);
-    if (!missing.empty()) { std::fill(out.begin(), out.end(), 0); return PspDecrypt::MissingValues; }
     // The game is the check: an ELF of exactly the length the open header states
-    if (len <= 0 || (size_t)len > out.size()) return PspDecrypt::WrongValues;
-    out.resize(len);
-    if (!PspPlain_IsPlainElf(out) || (uint32_t)len != PspPlain_HeaderPlainSize(encrypted)) { std::fill(out.begin(), out.end(), 0); return PspDecrypt::WrongValues; }
-    plain = std::move(out);
-    return PspDecrypt::Ok;
+    bool opened = len > 0 && (size_t)len <= out.size();
+    if (opened) { out.resize(len); opened = PspPlain_IsPlainElf(out) && (uint32_t)len == PspPlain_HeaderPlainSize(encrypted); }
+    if (opened)
+    {
+        // Each decryption type looks the tag up before it knows the file is its type, and a few tags stand in both
+        // tables: a value an earlier type asked for may not be the one the game uses. It opened, so nothing is missing.
+        missing.clear();
+        plain = std::move(out);
+        return PspDecrypt::Ok;
+    }
+    std::fill(out.begin(), out.end(), 0);
+    if (!missing.empty()) return PspDecrypt::MissingValues;
+    return PspDecrypt::WrongValues;
 #else
     (void)encrypted; (void)keys;
     return PspDecrypt::NotSupported;

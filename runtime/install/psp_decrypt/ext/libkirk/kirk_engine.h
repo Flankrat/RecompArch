@@ -23,6 +23,8 @@
 	You should have received a copy of the GNU General Public License
 	along with this program.  If not, see <http://www.gnu.org/licenses/>.
 */
+/* Modified for RecompArch (Dec 2026): the prototypes of KIRK commands 12, 13, 16 and 17 and the kirk16 helpers were
+   removed (those commands were cut out of kirk_engine.c); see CREDITS.md. */
 
 #pragma once
 
