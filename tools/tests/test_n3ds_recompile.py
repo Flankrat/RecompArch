@@ -278,6 +278,17 @@ class N3dsRecompile(unittest.TestCase):
         self.assertEqual(report['main']['foundBy']['entry'], 2)
         self.assertEqual(list(report['modules']), ['test.cro'])
 
+    def test_what_was_left_out_is_in_the_report(self):
+        """With bit 0 set for Thumb code, as --missed takes it"""
+        code = words((0xE59F0008, 0xE59F1008, 0xE12FFF1E, 0xE320F000, 0x1018, 0x1025,       # ldr r0, =0x1018; ldr r1, =0x1025; bx lr; nop
+                      0xE92D4010, 0xE3A00007, 0xFFFFFFFF,                                   # 1018 push {r4, lr}; mov r0, #7; no instruction
+                      0xDEFFB510))                                                          # 1024 (Thumb) push {r4, lr}; no instruction
+        image = recompile.flow.Image([recompile.flow.Segment(0x1000, code, code=True)])
+        program = recompile.flow.discover(image, [(0x1000, False)], recompile.isa.V6K)
+        with tempfile.TemporaryDirectory() as d:
+            report = recompile.emit_functions.write(program, d, recompile.emit_functions.Options(header='x.h', name='x'))
+        self.assertEqual(recompile._numbers(program, report, 'x')['leftOut'], ['1018', '1025'])
+
 
 if __name__ == '__main__':
     unittest.main()

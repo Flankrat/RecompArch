@@ -71,6 +71,14 @@ def patch_kind(rel):
     return None
 
 
+def inside_mod(p):
+    """Whether a path mod.json names stays inside the mod's folder: text, no drive, no leading
+    separator, no ".." (runtime/mods/code_mods.cpp InsideMod has the same rule)."""
+    if not isinstance(p, str) or not p or ':' in p or '\0' in p or p[0] in '/\\':
+        return False
+    return '..' not in p.replace('\\', '/').split('/')
+
+
 class CodeMod:
     def __init__(self, folder):
         self.dir = os.path.abspath(folder)
@@ -146,6 +154,8 @@ class CodeMod:
                     self.asset_files += 1
 
     def _path(self, p):
+        if not inside_mod(p):
+            sys.exit(f'{self.name}: mod.json names {p!r}, which is not a file inside the mod')
         return os.path.join(self.dir, *p.split('/'))
 
     def _named(self):
