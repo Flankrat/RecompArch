@@ -6,6 +6,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <initializer_list>
+#include <string>
 #include <vector>
 #include "snes_code.h"
 #include "snes_machine.h"
@@ -96,6 +97,46 @@ template <uint32_t N, uint32_t M> static void Compare(const char* name, const ui
     CHECK(b.cpu_functions && b.cpu_interpreted * 4 < a.cpu_interpreted && b.sound_interpreted * 2 <= a.sound_interpreted, "%s: too much was interpreted", name);
     printf("%s: %d pictures the same; of %llu and %llu instructions %llu and %llu were left to the interpreter\n", name, k, (unsigned long long)a.cpu_interpreted,
            (unsigned long long)a.sound_interpreted, (unsigned long long)b.cpu_interpreted, (unsigned long long)b.sound_interpreted);
+}
+
+// make_machine.py's edge(): 64 pictures, the interrupt one dot later in each (from dot `base`). Each step left the dot the
+// interrupt was seen at and where the processor was (dma: the return address; hdma, start: the line). Written as
+// "dots after the interrupt's own dot / where" with "xN" for N steps alike, so a change shows where the edge moved.
+// The expected strings are this commit's results; its rule is MesenCE's (SnesCpu::Sync) and its accesses matched
+// undisbeliever's inidisp_forgot_to_force_blank with MesenCE's processor. Each of these turns them: the lines hidden also in
+// the cycle that waits for the transfer (the rule before), never hidden, or hidden for the picture start's empty request.
+static void Edge(const char* name, const uint8_t* rom, int base, const char* expected)
+{
+    const char* why;
+    SnesMachine* m = snes_machine_new(rom, 0x8000, &why);
+    const uint16_t none[2] = {0, 0};
+    for (int k = 0; k < 66; k++)
+        snes_machine_frame(m, none);
+    std::string seen;
+    char one[32], last[32] = "";
+    int count = 0;
+    for (int k = 0; k <= 64; k++)
+    {
+        one[0] = 0;
+        if (k < 64)
+        {
+            const uint32_t a = 0x7E1000 + 4 * k, dot = snes_machine_peek(m, a) | (snes_machine_peek(m, a + 1) & 1) << 8;
+            const uint32_t where = snes_machine_peek(m, a + 2) | snes_machine_peek(m, a + 3) << 8;
+            snprintf(one, sizeof one, "%d/%X", (int)dot - base - k, where);
+        }
+        if (count && strcmp(one, last))
+        {
+            seen += seen.empty() ? "" : " ";
+            seen += last;
+            if (count > 1)
+                seen += "x" + std::to_string(count);
+            count = 0;
+        }
+        strcpy(last, one), count++;
+    }
+    snes_machine_free(m);
+    CHECK(seen == expected, "%s: seen \"%s\"", name, seen.c_str());
+    printf("edge %s: %s\n", name, seen.c_str());
 }
 
 int main(int argc, char** argv)
@@ -214,6 +255,19 @@ int main(int argc, char** argv)
         got = snes_machine_frame(m, none);
     CHECK(got == SNES_RUN_SOUND_LOST && strlen(snes_machine_words(got)) > 20, "%d", got);
     snes_machine_free(m);
+
+    // an interrupt that comes one dot later each picture, past the cycle a transfer starts in (snes_machine.cpp, SnesCpu::Sync)
+    Edge("dma", edge_dma_rom, 120,
+         "41/80ED 40/80ED 39/80EDx2 41/80EE 39/80EE 38/80EE 41/80EF 40/80EFx2 39/80EF 37/80EF 39/80F0 35/80EF 34/80EFx2 33/80EF 34/80F0 "
+         "30/80EF 29/80EF 28/80EF 31/80F0 30/80F0 28/80F0 31/80F1 30/80F1 29/80F1x2 31/80F2 29/80F2 28/80F2 31/80F3 30/80F3x2 29/80F3 "
+         "30/80F4 29/80F4x2 31/80F5x2 30/80F5 31/80F6 30/80F6x2 29/80F6 28/80F6 162/80FD 167/80FD 166/80FD 50/80FB 48/80FB 47/80FBx2 "
+         "46/80FB 43/80FB 42/80FB 48/80FD 49/80FD 47/80FD 46/80FD 47/80FD 43/80FD 44/80FD 42/80FD");
+    Edge("hdma", edge_hdma_rom, 250,
+         "14/64x3 15/64 14/64 15/64 14/64 15/64x3 14/64x4 22/64 21/64x2 22/64 23/64 24/64 22/64 24/64 25/64 24/64x2 23/64 20/64 19/64 "
+         "18/64 17/64x2 16/64x2 15/64x2 14/64x4 15/64x2 14/64x4 15/64x2 14/64x4 15/64x2 14/64x4 15/64x2 14/64 13/64 14/64x3");
+    Edge("start", edge_start_rom, 0,
+         "14/0x4 15/0x2 14/0x4 15/0x2 14/0x4 15/0x2 14/0x4 15/0x2 14/0x4 15/0x2 14/0x4 15/0x2 14/0x4 15/0x2 14/0x4 15/0x2 14/0x4 "
+         "15/0x2 14/0x4 15/0x2 14/0x4");
 
     std::vector<uint8_t> nothing(0x8000, 0);
     CHECK(!snes_machine_new(nothing.data(), nothing.size(), &why) && why, "zeros were taken for a game");
