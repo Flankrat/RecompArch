@@ -54,6 +54,8 @@
 
 Install one from your own disc image (ISO, RVZ, WBFS, GCZ, CISO, NFS…) with the button below, or add the folder your games are in with Game folders in the menu. A game\'s card then appears here, with Play, Settings and, until its code is built, the button for its game code.</string>
     <string name="installing">Installing…</string>
+    <string name="install_stopping">Stopping…</string>
+    <string name="install_busy">Another game is still being installed. Install this one when that has ended.</string>
     <string name="cancel">Cancel</string>
     <string name="yes">Yes</string>
     <string name="no">No</string>

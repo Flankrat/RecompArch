@@ -158,8 +158,7 @@ NATIVE(jstring, installDisc)(JNIEnv* env, jclass, jstring imagePath, jstring nam
     GameFile_Named named(image, Android_Utf8(env, name));
     LocalGames_SetHubDir(Android_AppDir());
     s_progress.done = 0;
-    s_progress.total = 0;
-    s_progress.cancel = false;
+    s_progress.total = 0;   // (not its cancel: installBegin)
     std::string id = Install_GameId(image), error;
     const GameRelease* r = id.empty() ? nullptr : Release_Find(id);
     if (id.empty())
@@ -199,6 +198,15 @@ NATIVE(jlongArray, installProgress)(JNIEnv* env, jclass)
     jlongArray a = env->NewLongArray(2);
     env->SetLongArrayRegion(a, 0, 2, v);
     return a;
+}
+
+// Before the first of the games installed in a row. A Cancel counts from here on, also one pressed while
+// the next file is only being opened: installDisc itself doesn't clear it
+NATIVE(void, installBegin)(JNIEnv*, jclass)
+{
+    s_progress.done = 0;
+    s_progress.total = 0;
+    s_progress.cancel = false;
 }
 
 NATIVE(void, installCancel)(JNIEnv*, jclass) { s_progress.cancel = true; }

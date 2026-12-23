@@ -9,6 +9,7 @@ import org.junit.Test
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicBoolean
 
 class InstallQueueTest {
     private fun items(vararg names: String) = names.map { InstallQueue.Item(it, "Title $it") }
@@ -70,5 +71,42 @@ class InstallQueueTest {
         assertEquals("the next one isn't begun", listOf("a", "bad", "b"), order)
         // what was done before stands; the one Cancel stopped is no failure
         assertEquals(listOf("a", "bad"), q.takeResults()!!.map { it.item.file })
+    }
+
+    /** Cancel pressed while a file is only being opened: the core's mark stays, and an old one doesn't stop the next queue. */
+    @Test fun cancelJustBeforeAnInstall() {
+        val q = InstallQueue<String>()
+        val mark = AtomicBoolean(true)   // (left from an older Cancel; the core's: InstallProgress::cancel)
+        val opening = CountDownLatch(1)
+        val go = CountDownLatch(1)
+        val written = CopyOnWriteArrayList<String>()
+        fun install(file: String): String {
+            if (file == "b") { opening.countDown(); go.await(30, TimeUnit.SECONDS) }
+            if (mark.get()) return "stopped"
+            written.add(file)
+            return ""
+        }
+        q.start(items("a", "b", "c"), { mark.set(false) }, ::install)
+        assertTrue(opening.await(30, TimeUnit.SECONDS))
+        q.cancel { mark.set(true) }
+        assertTrue("until the one being stopped has ended", q.running && q.cancelled)
+        assertFalse(q.start(items("d"), { mark.set(false) }, ::install))
+        assertTrue("a start that was refused doesn't undo the Cancel", mark.get())
+        go.countDown()
+        q.finish()
+        assertEquals(listOf("a"), written)
+        assertEquals(listOf("a"), q.takeResults()!!.map { it.item.file })
+        q.cancel { mark.set(true) }
+        assertTrue(q.start(items("d"), { mark.set(false) }, ::install))
+        q.finish()
+        assertEquals("nothing is left of the old Cancel", listOf("a", "d"), written)
+    }
+
+    /** One that failed by itself before Cancel is still told. */
+    @Test fun aFailureBeforeCancelIsTold() {
+        val q = InstallQueue<String>()
+        q.start(items("bad", "b")) { if (it == "b") { q.cancel(); "" } else "damaged" }
+        q.finish()
+        assertEquals(listOf("damaged", ""), q.takeResults()!!.map { it.error })
     }
 }

@@ -101,6 +101,8 @@ object NativeLibrary {
     @JvmStatic external fun fileStatus(gameId: String): String
     /** [bytes written, bytes in all (0 while unknown)] of the install running. */
     @JvmStatic external fun installProgress(): LongArray
+    /** Before the first of the games installed in a row: an older Cancel no longer counts. */
+    @JvmStatic external fun installBegin()
     @JvmStatic external fun installCancel()
     // the console keys a player supplies (runtime/install/player_key.h, enum PlayerKey)
     const val KEY_WII = 0

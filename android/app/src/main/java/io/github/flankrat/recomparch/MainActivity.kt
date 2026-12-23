@@ -656,8 +656,10 @@ class MainActivity : AppCompatActivity() {
         val titles = found.discs.associate { it.uri to it.title.ifEmpty { it.name } }
         val items = files.map { InstallQueue.Item(it, titles[it] ?: Library.nameOf(this, it).ifEmpty { getString(R.string.this_file) }) }
         val app = applicationContext
-        if (!HubData.installs.start(items) { uri -> installOne(app, uri) }) return
+        val started = HubData.installs.start(items, { NativeLibrary.installBegin() }) { uri -> installOne(app, uri) }
+        val busy = !started && HubData.installs.running
         showInstall()
+        if (busy) message(getString(R.string.install_disc), getString(R.string.install_busy))
     }
 
     private fun installOne(app: android.content.Context, uri: Uri): String {
@@ -684,9 +686,17 @@ class MainActivity : AppCompatActivity() {
             .setTitle(R.string.installing)
             .setView(box)
             .setCancelable(false)
-            .setNegativeButton(R.string.cancel) { _, _ -> queue.cancel(); NativeLibrary.installCancel() }
+            .setNegativeButton(R.string.cancel, null)
             .show()
         installShown = dialog
+        // (the window stays until the one being installed has really stopped: nothing new can begin before)
+        val cancel = dialog.getButton(AlertDialog.BUTTON_NEGATIVE)
+        fun stopping() {
+            cancel.isEnabled = false
+            dialog.setTitle(R.string.install_stopping)
+        }
+        cancel.setOnClickListener { queue.cancel { NativeLibrary.installCancel() }; stopping() }
+        if (queue.cancelled) stopping()
         // progress: polled from the installer while it runs
         ui.post(object : Runnable {
             override fun run() {
