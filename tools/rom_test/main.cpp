@@ -108,8 +108,8 @@ int main()
     unsetenv("RECOMP_UNFINISHED_CONSOLES");
 #endif
     CHECK(!PlayStationShown() && !Rom_IsFile("Star Catcher (World).psexe") && Rom_IsFile("Sky Quest.gb"));
-    CHECK(Rom_Endings() == std::vector<std::string>({ "gb", "gbc", "md", "gen", "bin" }));   // (what the file dialogs offer)
-    CHECK(!Rom_IsFile("Star Catcher (World).nds"));   // (the DS is unfinished too, until a homebrew program has run in the hub)
+    CHECK(Rom_Endings() == std::vector<std::string>({ "gb", "gbc", "md", "gen", "bin", "nds" }));   // (what the file dialogs offer)
+    CHECK(Rom_IsFile("Star Catcher (World).nds"));   // (the DS is shown)
 #ifdef _WIN32
     _putenv_s("RECOMP_UNFINISHED_CONSOLES", "1");
 #else
@@ -264,14 +264,13 @@ int main()
         }
     }
 
-    // ---- a Nintendo DS game (shown by the switch above): by its header's CRC-16, with both programs inside the file;
-    // installed like the others
+    // ---- a Nintendo DS game: by its header's CRC-16, with both programs inside the file; installed like the others
     {
         const fs::path game = Put(hub / "files" / "Star Catcher (Europe).nds", NdsFile("STARCATCHER", 0x6000, 7));
         RomInfo ds;
         CHECK(Rom_IsFile(game) && Rom_Read(game, ds, error) && ds.title == "Star Catcher" && ds.region == "Europe");
         CHECK(ds.console && !std::strcmp(ds.console->console, "nds") && !std::strcmp(ds.console->core, "core_nds") &&
-              !std::strcmp(ds.console->family, "nds") && ds.console->unfinished && ds.console->pads == 1);
+              !std::strcmp(ds.console->family, "nds") && !ds.console->unfinished && ds.console->pads == 1);
         CHECK(ds.id.size() == 11 && ds.id.compare(0, 3, "NDS") == 0 && RomConsole_OfId(ds.id) == ds.console);
         CHECK(Rom_Read(Put(hub / "files" / "(Japan).nds", NdsFile("INSIDE  ", 0x6000, 8)), ds, error) && ds.title == "INSIDE");
         CHECK(!Rom_IsFile(hub / "files" / "Star Catcher.ds"));
