@@ -36,9 +36,9 @@ typedef struct MipsState
 #define MIPS_FCOND (s->fcond)
 #define MIPS_LLBIT (s->ll)
 
-/* (memcpy: the PSP is little-endian, and so is everything RecompArch runs on) */
-static inline uint32_t test_load(MipsState* s, uint32_t a, uint32_t size) { uint32_t v = 0; memcpy(&v, s->ram + RAM_AT(a), size); return v; }
-static inline void test_store(MipsState* s, uint32_t a, uint32_t v, uint32_t size) { memcpy(s->ram + RAM_AT(a), &v, size); }
+/* (every byte finds its own place, so that an access at the very end goes on at the start and not past the memory) */
+static inline uint32_t test_load(MipsState* s, uint32_t a, uint32_t size) { uint32_t v = 0, i; for (i = 0; i < size; i++) v |= (uint32_t)s->ram[RAM_AT(a + i)] << 8 * i; return v; }
+static inline void test_store(MipsState* s, uint32_t a, uint32_t v, uint32_t size) { uint32_t i; for (i = 0; i < size; i++) s->ram[RAM_AT(a + i)] = (uint8_t)(v >> 8 * i); }
 #define MIPS_LD8(s, a, left) test_load(s, a, 1)
 #define MIPS_LD16(s, a, left) test_load(s, a, 2)
 #define MIPS_LD32(s, a, left) test_load(s, a, 4)

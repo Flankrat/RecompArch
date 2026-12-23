@@ -14,7 +14,7 @@
 // The addresses are the program's own, all 32 bits: the top bits choose cached or uncached memory.
 //
 // MAY be defined (see the defaults below for what happens otherwise): SH_FAULTS, SH_AT, SH_FETCH_LINE,
-// SH_COST, SH_TAS, SH_SLEEP, SH_TRAPA, SH_ILLEGAL, SH_SR_WRITTEN, SH_FPSCR_WRITTEN, SH_FPU_OFF, SH_PREF,
+// SH_COST, SH_TAS, SH_SLEEP, SH_TRAPA, SH_ILLEGAL, SH_SR_WRITTEN, SH_FPSCR_WRITTEN, SH_FPSCR_READ, SH_FPU_OFF, SH_PREF,
 // SH_OCB, SH_LDTLB, SH_FSRRA, SH_FSCA, and the register names SH_R ... SH_XF for a console that
 // keeps its base emulator's own register struct.
 #pragma once
@@ -107,6 +107,9 @@ typedef struct ShCpu
 #endif
 #ifndef SH_FPSCR_WRITTEN             // the host's rounding and denormal modes must follow (sh_fpu.h)
 #define SH_FPSCR_WRITTEN(cpu) ((void)0)
+#endif
+#ifndef SH_FPSCR_READ                // the program reads FPSCR: its flags may still be with the host (sh_fpu.h)
+#define SH_FPSCR_READ(cpu) ((void)0)
 #endif
 #ifndef SH_FPU_OFF                   // an FPU instruction while SR.FD is set
 #define SH_FPU_OFF(cpu, pc, in_slot) ((void)((cpu)->fault = 1))
@@ -205,16 +208,27 @@ static inline void sh4_set_sr(ShCpu* cpu, uint32_t v)
     SH_SR_WRITTEN(cpu);
 }
 
-static inline void sh4_set_fpscr(ShCpu* cpu, uint32_t v)
+static inline uint32_t sh4_get_fpscr(ShCpu* cpu)
 {
-    v &= SH_FPSCR_MASK;
-    if ((SH_FPSCR ^ v) & SH_FPSCR_FR)
+    SH_FPSCR_READ(cpu);
+    return SH_FPSCR;
+}
+// FRCHG and FSCHG: one bit turns, and nothing the host has to know about
+static inline void sh4_flip_fpscr(ShCpu* cpu, uint32_t bit)
+{
+    if (bit & SH_FPSCR_FR)
         for (int i = 0; i < 16; i++)
         {
             uint32_t x = SH_FR(i);
             SH_FR(i) = SH_XF(i);
             SH_XF(i) = x;
         }
+    SH_FPSCR ^= bit;
+}
+static inline void sh4_set_fpscr(ShCpu* cpu, uint32_t v)
+{
+    v &= SH_FPSCR_MASK;
+    sh4_flip_fpscr(cpu, (SH_FPSCR ^ v) & SH_FPSCR_FR);
     SH_FPSCR = v;
     SH_FPSCR_WRITTEN(cpu);
 }
