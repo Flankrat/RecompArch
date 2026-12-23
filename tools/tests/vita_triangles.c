@@ -58,7 +58,7 @@ static u32 block(const char* name, u32 size)
 
 /* ---- the shaders ---- */
 struct shader { u32 words[39]; u16 container[4]; u32 sampler[4]; u64 code[4]; };
-static struct shader g_vertex, g_fragment[7];
+static struct shader g_vertex, g_fragment[8];
 enum { TEMPORARY, OUTPUT, PRIMARY, SECONDARY };
 /* A sampling (SMP) as OUR OWN shaders write it (runtime/vita/gpu/vita_shader.h: the stand-in layout; field places: Vita3K's instruction table): two float
    coordinates from secondary register s and s + 1, texture n's words in secondary registers 64 + 4n on, four floats into temporaries d to d + 3 */
@@ -132,6 +132,12 @@ FAR void shaders(void)
     names_texture(&g_fragment[6], 3);
     g_fragment[6].code[0] = sample(4, 0, 0);
     g_fragment[6].code[1] = move(OUTPUT, 0, TEMPORARY, 2, 4, 2, 3, 1);
+    /* not to be had (the hands-on review's shader): uniforms from register 16 on, 0xFFFFFFF2 of them, so they reach into the textures' registers,
+       though 16 + their count wraps round to 2 in 32 bits; it samples texture 3 at registers 16 and 17 */
+    head(&g_fragment[7], 0x41, 2, 0xFFFFFFF2u, 16);
+    names_texture(&g_fragment[7], 3);
+    g_fragment[7].code[0] = sample(4, 16, 3);
+    g_fragment[7].code[1] = move(OUTPUT, 0, TEMPORARY, 2, 4, 2, 3, 1);
 }
 
 /* ---- the list ---- */
@@ -148,7 +154,7 @@ static float number(void)
     union { u32 u; float f; } v = { word() };
     return v.f;
 }
-static u32 g_context, g_patcher, g_vertexId, g_fragmentId[7], g_texture[16][4], g_frame, g_room, g_host[0x800 / 4], g_rings[2][64], g_color[12], g_depth[5];
+static u32 g_context, g_patcher, g_vertexId, g_fragmentId[8], g_texture[16][4], g_frame, g_room, g_host[0x800 / 4], g_rings[2][64], g_color[12], g_depth[5];
 
 FAR void draw(void)
 {
@@ -161,7 +167,11 @@ FAR void draw(void)
     sceGxmSetVertexProgram(g_context, vertex);
     sceGxmSetFragmentProgram(g_context, fragment);
     sceGxmReserveFragmentDefaultUniformBuffer(g_context, &uniforms);
-    for (int i = 0; i < 4; i++) uniforms[i] = word();
+    for (int i = 0; i < 4; i++)                     /* (no room for a shader's uniforms: they are read and dropped) */
+    {
+        const u32 w = word();
+        if (uniforms) uniforms[i] = w;
+    }
     u32* to = (u32*)g_room;
     const u32 words = word();
     for (u32 i = 0; i < words; i++) *to++ = word();
@@ -191,7 +201,7 @@ int start(void)
     sceGxmShaderPatcherCreate(patcher_is, &g_patcher);
     shaders();
     sceGxmShaderPatcherRegisterProgram(g_patcher, &g_vertex, &g_vertexId);
-    for (int i = 0; i < 7; i++) sceGxmShaderPatcherRegisterProgram(g_patcher, &g_fragment[i], &g_fragmentId[i]);
+    for (int i = 0; i < 8; i++) sceGxmShaderPatcherRegisterProgram(g_patcher, &g_fragment[i], &g_fragmentId[i]);
     for (u32 what; (what = word()) != 0;)
         if (what == 1)          /* a scene: where, form, width, height, stride, whether there is depth, with what it begins, words of the surface changed */
         {

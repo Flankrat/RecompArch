@@ -401,6 +401,39 @@ class PictureTest(kernel.Programs):
         m.end()
         self.check(m)
 
+    def test_textures_far_lines(self):
+        """A strided texture with the longest lines there are (32768 texels: every part of the stride's field counts, its top bits too) and a width that
+        isn't a multiple of 8"""
+        dice = random.Random(11)
+        m = Model(96)
+        m.scene(0)
+        m.texture(3, [dice.getrandbits(32) for _ in range(32768 + 3)], 3, 2, STRIDED, line=32768, u=CLAMP, v=CLAMP)
+        self.cells(m, [(F(1, 6), F(1, 4)), (F(5, 6), F(3, 4)), (F(1, 2), F(3, 4)), (F(1, 6), F(3, 4))])
+        m.end()
+        m.scene(48)
+        m.texture(3, [dice.getrandbits(32) for _ in range(4100 * 2)], 3, 2, STRIDED, line=4100, u=CLAMP, v=CLAMP)   # (4100 - 1 = 512 << 3 | 3: only the middle field's top bit)
+        self.cells(m, [(F(1, 6), F(1, 4)), (F(5, 6), F(3, 4)), (F(1, 2), F(3, 4)), (F(1, 6), F(3, 4))])
+        m.end()
+        self.check(m)
+
+    def test_textures_many(self):
+        """More textures in one scene than vita_card.cpp makes (1024; each is its own piece of the card's memory, and a card allows only so many):
+        said once, those draws left out, the rest drawn, and the next scene can have its own textures again"""
+        dice = random.Random(13)
+        m = Model(96)
+        m.scene(0)
+        for k in range(1024 + 3):
+            m.texture(3, [dice.getrandbits(32) for _ in range(8)], 8, 1)
+            x, y = 16 * (k % 4), 12 * (k // 4 % 4)
+            m.draw([(x + 1, y + 1, 0), (x + 15, y + 2, 0), (x + 4, y + 11, 0)], None, shader=5, at=(F(1, 16), F(1, 2)), there=k < 1024)
+        m.draw([(1, 40, 0), (60, 41, 0), (30, 47, 0)], (200, 100, 50, 255))
+        m.end()
+        m.scene(48)
+        m.texture(3, [dice.getrandbits(32) for _ in range(8)], 8, 1)
+        m.draw([(1, 1, 0), (15, 2, 0), (4, 11, 0)], None, shader=5, at=(F(1, 16), F(1, 2)))
+        m.end()
+        self.check(m, ['this many textures in one scene'])
+
     def test_textures_refused(self):
         """What isn't known yet about textures is said, the draw is left out, and the rest is drawn"""
         m = Model(48)
@@ -411,7 +444,8 @@ class PictureTest(kernel.Programs):
                           ({'width': 6}, "a linear texture whose width isn't a multiple of 8"),
                           ({'u': MIRROR_CLAMP}, 'a texture with this way of addressing'),
                           ({'mipmaps': 2}, 'a texture with mipmaps'),
-                          ({'at': 0xFFFFF000}, "a texture outside the program's memory")):
+                          ({'at': 0xFFFFF000}, "a texture outside the program's memory"),
+                          ({'kind': STRIDED, 'line': 2}, 'a texture whose lines are shorter than it is wide')):   # (the kernel lets 8-byte lines through)
             k = {'width': 8, 'height': 2, **how}
             m.texture(3, [1] * (k['width'] * k['height']), k.pop('width'), k.pop('height'), **k)
             m.draw(corners, None, shader=5, at=(F(1, 2), F(1, 2)), there=False)
@@ -420,6 +454,10 @@ class PictureTest(kernel.Programs):
         m.draw(corners, None, shader=6, at=(F(1, 2), F(1, 2)), there=False)
         word = 0x1C << 59 | 1 << 50 | 1 << 42 | 1 << 34 | 3 << 30 | 4 << 21 | 0 << 14 | 64 << 7
         say.append(f"a shader with a sampling of a texture the file doesn't name ({word:016x})")
+        # Shader 7: its uniforms reach into the textures' registers, though register 16 + their count (0xFFFFFFF2) wraps round to 2 in 32 bits
+        m.draw(corners, None, shader=7, at=(F(1, 2), F(1, 2)), there=False)
+        word = 0x1C << 59 | 1 << 50 | 1 << 42 | 1 << 34 | 3 << 30 | 4 << 21 | 16 << 14 | 76 << 7
+        say.append(f"a shader with uniforms that reach into the textures' registers ({word:016x})")
         m.draw(corners, None, shader=5, at=(F(1, 2), F(1, 2)))
         m.end()
         self.check(m, say)

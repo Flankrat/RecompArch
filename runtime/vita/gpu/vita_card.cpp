@@ -192,6 +192,13 @@ struct VitaCard::Inside
     std::vector<Sampled> sampled;
     std::map<std::string, int32_t> sampledBy;                       // by its four words
     VkDescriptorPool texturePool = VK_NULL_HANDLE;
+    // Samplers are shared by their settings (two filters, two address modes: at most 2 x 2 x 3 x 3 = 36), kept until Stop:
+    // so a scene never asks for more than maxSamplerAllocationCount (4000 or so), however many textures it has
+    std::map<std::array<uint32_t, 4>, VkSampler> samplers;
+    // Each texture is its own image with its own piece of memory, and vkAllocateMemory past maxMemoryAllocationCount is undefined (no error has to come back).
+    // So a scene has at most this many; the other half of the allowance stays for pictures, targets and the shared buffer
+    static constexpr uint32_t kTexturesInScene = 1024;
+    uint32_t TexturesInScene() const { return std::min<uint32_t>(kTexturesInScene, properties.limits.maxMemoryAllocationCount / 2); }
     std::map<std::string, VkPipeline> pipelines;
     std::map<std::array<uint32_t, 3>, Target> targets;              // by size and form
     std::set<std::string> told;
@@ -319,6 +326,7 @@ void VitaCard::Inside::Stop()
     {
         vkDeviceWaitIdle(device);
         DropTextures();
+        for (auto& [k, s] : samplers) vkDestroySampler(device, s, nullptr);
         for (auto& [k, p] : pipelines) vkDestroyPipeline(device, p, nullptr);
         for (auto& [k, p] : shaders) vkDestroyShaderModule(device, p.module, nullptr);
         vkDestroyDescriptorSetLayout(device, textureLayout, nullptr);
@@ -330,7 +338,7 @@ void VitaCard::Inside::Stop()
         vkDestroyDevice(device, nullptr);
     }
     if (instance && vkDestroyInstance) vkDestroyInstance(instance, nullptr);
-    pipelines.clear(), shaders.clear(), targets.clear(), passes.clear();
+    pipelines.clear(), shaders.clear(), targets.clear(), passes.clear(), samplers.clear();
     device = VK_NULL_HANDLE, instance = VK_NULL_HANDLE, shared = VK_NULL_HANDLE, textureLayout = VK_NULL_HANDLE, size = 0;
 }
 bool VitaCard::Inside::Room(VkDeviceSize wanted)
@@ -368,6 +376,7 @@ int32_t VitaCard::Inside::Texture(const VitaMemory& memory, const uint32_t* word
     std::string key;
     for (int k = 0; k < 4; k++) Key(key, words[k]);
     if (const auto it = sampledBy.find(key); it != sampledBy.end()) return it->second;
+    if (sampled.size() >= TexturesInScene()) return Missing("this many textures in one scene"), -1;
     Texel t;
     if (const std::string why = ReadTexture(words, t); !why.empty()) return Missing(why), -1;
     if (std::max(t.width, t.height) > properties.limits.maxImageDimension2D) return Missing("a texture of this size"), -1;
@@ -378,18 +387,25 @@ int32_t VitaCard::Inside::Texture(const VitaMemory& memory, const uint32_t* word
     Sampled s;
     s.width = t.width, s.height = t.height, s.line = t.line;
     if (!Make(s.picture, t.format, t.width, t.height, VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT, VK_IMAGE_ASPECT_COLOR_BIT, t.order)) return Drop(s.picture), -1;
-    VkSamplerCreateInfo i{VK_STRUCTURE_TYPE_SAMPLER_CREATE_INFO};
-    i.magFilter = t.magnify, i.minFilter = t.minify, i.mipmapMode = VK_SAMPLER_MIPMAP_MODE_NEAREST;
-    i.addressModeU = t.u, i.addressModeV = t.v, i.addressModeW = VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE;
-    i.maxLod = 0;                                   // (one level only)
-    if (!Fine(vkCreateSampler(device, &i, nullptr, &s.sampler), "making a sampler")) return Drop(s.picture), -1;
+    // Its sampler: the one with the same settings, made the first time they are asked for.
+    // (With a level of detail of 0 the card always magnifies, so minFilter isn't used yet; it will be once coordinates vary across a triangle)
+    VkSampler& sampler = samplers[{(uint32_t)t.magnify, (uint32_t)t.minify, (uint32_t)t.u, (uint32_t)t.v}];
+    if (!sampler)
+    {
+        VkSamplerCreateInfo i{VK_STRUCTURE_TYPE_SAMPLER_CREATE_INFO};
+        i.magFilter = t.magnify, i.minFilter = t.minify, i.mipmapMode = VK_SAMPLER_MIPMAP_MODE_NEAREST;
+        i.addressModeU = t.u, i.addressModeV = t.v, i.addressModeW = VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE;
+        i.maxLod = 0;                               // (one level only)
+        if (!Fine(vkCreateSampler(device, &i, nullptr, &sampler), "making a sampler")) return sampler = VK_NULL_HANDLE, Drop(s.picture), -1;
+    }
+    s.sampler = sampler;
     s.at = Put(data, texels, (size_t)span);
     sampled.push_back(s);
     return sampledBy[key] = (int32_t)sampled.size() - 1;
 }
 void VitaCard::Inside::DropTextures()
 {
-    for (Sampled& s : sampled) Drop(s.picture), vkDestroySampler(device, s.sampler, nullptr);
+    for (Sampled& s : sampled) Drop(s.picture);     // (the samplers stay: shared, dropped in Stop)
     vkDestroyDescriptorPool(device, texturePool, nullptr);
     sampled.clear(), sampledBy.clear(), texturePool = VK_NULL_HANDLE;
 }

@@ -3,8 +3,9 @@
 // shader/src/usse_decode_helpers.cpp, shader/src/translator/data.cpp, shader/src/translator/special.cpp, shader/include/shader/usse_types.h,
 // gxm/include/gxm/types.h; as CREDITS.md lists them). The code is ours. SPIR-V: Khronos' specification.
 //
-// The sampling instruction's field places: the same table (its SMP line) and usse_decode_helpers.cpp (how src0's bank is numbered); what the
-// fields mean for our own shaders is our reading (see Sample). Which register holds which texture: our own stand-in layout, vita_shader.h.
+// The sampling instruction's field places: the same table (its SMP line) and usse_decode_helpers.cpp (how src0's bank is numbered). One fact,
+// no code, from Vita3K's shader/src/translator/texture.cpp: the sampling's second source names the register that holds the texture's words.
+// The rest of what the fields mean for our own shaders is our reading (see Sample). Which registers hold which texture: our own stand-in layout, vita_shader.h.
 //
 // Only moves and samplings: so nothing has to be computed. Going through the program, a list says for every register which value lies in it, and at the end the
 // output registers' values are the result.
@@ -165,7 +166,7 @@ std::string Sample(Translation& t, uint64_t v)
     if (state < kSamplerFirst || (state - kSamplerFirst) % 4) return "a sampling from a register that holds no texture";
     const uint32_t n = (state - kSamplerFirst) / 4;
     if (!(t.named >> n & 1)) return "a sampling of a texture the file doesn't name";
-    if (t.uniformsAt + t.uniforms > kSamplerFirst) return "uniforms that reach into the textures' registers";
+    if ((uint64_t)t.uniformsAt + t.uniforms > kSamplerFirst) return "uniforms that reach into the textures' registers";
     static constexpr Bank kSource[4] = {Temporary, Primary, Output, Secondary};        // (without, with the bank's extension bit)
     const Bank from = kSource[bits(50, 50) * 2 + bits(34, 34)], to = bits(39, 39) ? Primary : Temporary;
     const uint32_t source = bits(20, 14), dest = bits(27, 21);
@@ -234,7 +235,7 @@ bool TranslateShader(std::span<const uint8_t> program, std::span<const ShaderAtt
 
     Translation t;
     t.fragment = fragment;
-    // Its textures: sampler parameters (a list of 16-byte entries; category in the low half of byte 4, resource index in the word at 12; VitaSDK's gxm.h names the category)
+    // Its textures: sampler parameters (a list of 16-byte entries; category in the low half of byte 4, resource index in the word at 12, cube bit in byte 7: Vita3K's gxm/include/gxm/types.h, SceGxmProgramParameter and is_sampler_cube)
     const uint32_t parameters = file.At<uint32_t>(36);
     const uint64_t entries = 40 + (uint64_t)file.At<uint32_t>(40);
     if (parameters > 4096) return no("this many parameters");
