@@ -46,6 +46,7 @@
 #include "mednafen/cdrom/cdromif.h"
 #include "pgxp/pgxp_mem.h"
 
+#include "ps1_join_api.h"
 #include "ps1_machine.h"
 
 MultiAccessSizeMem *MainRAM, *BIOSROM, *ScratchRAM, *PatchMem;
@@ -285,6 +286,8 @@ static int32_t line_widths[576];
 static CDIF* disc;
 static uint8_t disc_region[4];
 static uint8_t pads[2][64];
+static bool card_in[2] = { true, true }, card_new[2];
+static int64_t earlier; /* cycles of the frames that are over */
 
 static void power(void)
 {
@@ -293,6 +296,8 @@ static void power(void)
     memset(MainRAM->data8, 0, MainRAM->size);
     memset(&sys_control, 0, sizeof sys_control);
     running = -1;
+    earlier = 0;
+    card_new[0] = card_new[1] = true;
     CPU_Power(PSX_CPU);
     events_reset();
     TIMER_Power();
@@ -310,7 +315,7 @@ static void power(void)
 int ps1_machine_open(bool pal)
 {
     static const uint32_t SEEN_AT[] = { 0x00000000, 0x80000000, 0xA0000000 };
-    bool cards[8] = { true, true }, multitaps[2] = { false, false };
+    bool cards[8] = { card_in[0], card_in[1] }, multitaps[2] = { false, false };
     unsigned i;
     uint32_t a;
     MainRAM = MultiAccessSizeMem_New(0x200000);
@@ -355,6 +360,48 @@ void ps1_machine_close(void)
     MainRAM = ScratchRAM = BIOSROM = NULL; PSX_CDC = NULL; PSX_FIO = NULL; disc = NULL;
 }
 uint8_t* ps1_machine_ram(void) { return MainRAM->data8; }
+int64_t ps1_machine_time(void) { return earlier + ps1_join_state()->cycles; }
+
+void ps1_machine_card_slot(unsigned slot, bool card) { card_in[slot & 1] = card; }
+int ps1_machine_card_here(unsigned slot) { return card_in[slot & 1]; }
+int ps1_machine_card_new(unsigned slot)
+{
+    if (card_in[slot & 1] && FrontIO_GetMemcardDirtyCount(PSX_FIO, slot & 1)) card_new[slot & 1] = false; /* (written by its wires) */
+    return card_new[slot & 1];
+}
+int ps1_machine_card_put(unsigned slot, const uint8_t* data)
+{
+    InputDevice* card;
+    if (!card_in[slot & 1]) return 0;
+    card = FrontIO_GetMemcardDevice(PSX_FIO, slot & 1);
+    card->vt->WriteNV(card, data, 0, PS1_CARD_SIZE);
+    card->vt->Power(card); /* (it says that it is new, as one that has just been put in) */
+    card->vt->ResetNVDirtyCount(card);
+    card_new[slot & 1] = true;
+    return 1;
+}
+const uint8_t* ps1_machine_card_changed(unsigned slot)
+{
+    InputDevice* card;
+    if (!card_in[slot & 1]) return NULL;
+    card = FrontIO_GetMemcardDevice(PSX_FIO, slot & 1);
+    if (!card->vt->GetNVDirtyCount(card)) return NULL;
+    card_new[slot & 1] = false;
+    card->vt->ResetNVDirtyCount(card);
+    return card->vt->GetNVData(card);
+}
+int ps1_machine_card_sector(unsigned slot, uint32_t sector, uint8_t* data, bool write)
+{
+    InputDevice* card;
+    uint8_t now[128];
+    if (!card_in[slot & 1] || sector >= PS1_CARD_SIZE / 128) return 0;
+    card = FrontIO_GetMemcardDevice(PSX_FIO, slot & 1);
+    if (!write) { card->vt->ReadNV(card, data, sector * 128, 128); return 1; }
+    card_new[slot & 1] = false;
+    card->vt->ReadNV(card, now, sector * 128, 128);
+    if (memcmp(now, data, 128)) card->vt->WriteNV(card, data, sector * 128, 128); /* (the same again changes nothing) */
+    return 1;
+}
 void ps1_machine_pad(unsigned port, uint16_t buttons) { pads[port][0] = (uint8_t)buttons; pads[port][1] = (uint8_t)(buttons >> 8); }
 
 uint16_t ps1_machine_pad_lines(unsigned port) { return (uint16_t)~(pads[port][0] | pads[port][1] << 8); }
@@ -377,6 +424,8 @@ void ps1_machine_frame(Ps1Frame* out)
     update_all(timestamp);
     psx_events_rephase = false;
     GPU_ThreadFrameEnd();
+    earlier += timestamp;
+    ps1_join_state()->cycles -= timestamp;
     out->cycles = timestamp;
     out->sound = &IntermediateBuffer[0][0];
     out->sound_frames = IntermediateBufferPos;

@@ -11,14 +11,24 @@
 #define SIZE 0x200000u
 #define HEAP 0x80100000u
 static uint8_t ram[SIZE];
+static MipsState s;
 static uint32_t r[34], cop0[32];
 static uint32_t load(MipsState* s, uint32_t a, unsigned size, int left) { (void)s; (void)a; (void)size; (void)left; return 0; }
 static void store(MipsState* s, uint32_t a, uint32_t v, unsigned size, int left) { (void)s; (void)a; (void)v; (void)size; (void)left; }
 static const Ps1Bus bus = { load, store, 0, 0, 0, 0, 0 };
-static MipsState s;
 
 void ps1_join_written(uint32_t a, uint32_t n) { (void)a; (void)n; }
 void ps1_join_flush(void) {}
+int64_t ps1_machine_time(void) { return s.cycles; }
+static uint8_t card[PS1_CARD_SIZE];
+int ps1_machine_card_here(unsigned slot) { return slot == 0; }
+int ps1_machine_card_new(unsigned slot) { (void)slot; return 0; }
+int ps1_machine_card_sector(unsigned slot, uint32_t n, uint8_t* data, bool write)
+{
+    if (slot || n >= PS1_CARD_SIZE / 128) return 0;
+    if (write) memcpy(card + 128 * n, data, 128); else memcpy(data, card + 128 * n, 128);
+    return 1;
+}
 uint16_t ps1_machine_pad_lines(unsigned port) { (void)port; return 0xFFFF; }
 
 static void word(uint32_t a, uint32_t v) { memcpy(ram + (a & (SIZE - 1)), &v, 4); }

@@ -23,8 +23,19 @@ int ps1_machine_disc(const char* path, const char* region);
 void ps1_machine_close(void);
 void ps1_machine_frame(Ps1Frame* out);
 uint8_t* ps1_machine_ram(void);
+int64_t ps1_machine_time(void); /* cycles since power-on */
 void ps1_machine_pad(unsigned port, uint16_t buttons); /* 1 = pressed, in the pad's own order */
 
 uint16_t ps1_machine_pad_lines(unsigned port); /* as the console reads them: 0 = pressed */
+
+/* Memory cards: 128 KB each, slots 0 and 1. Before the machine is opened: whether a slot has one (both do otherwise). */
+enum { PS1_CARD_SIZE = 0x20000 };
+void ps1_machine_card_slot(unsigned slot, bool card);
+int ps1_machine_card_put(unsigned slot, const uint8_t* data); /* what the player's file holds; without it: formatted, empty */
+const uint8_t* ps1_machine_card_changed(unsigned slot); /* all of it when the console has written since the last time, else NULL */
+/* for the console's system: a sector of 128 bytes read or written directly; whether a card is there; whether it is one that nobody has written to since it was put in */
+int ps1_machine_card_sector(unsigned slot, uint32_t sector, uint8_t* data, bool write);
+int ps1_machine_card_here(unsigned slot);
+int ps1_machine_card_new(unsigned slot);
 
 #endif

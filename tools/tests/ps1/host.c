@@ -70,6 +70,12 @@ int main(int argc, char** argv)
     if (n < 2048 || !ps1_machine_open(false) || !ps1_join_init(on_system)) return 2;
     if (argc > 4 && !ps1_machine_disc(argv[4], argc < 6 ? "SCEA" : argv[5][0] == '-' ? NULL : argv[5])) { printf("the disc can't be opened\n"); return 2; }
     for (i = 0; argv[3][0] == 'c' && i < sizeof pieces / sizeof *pieces; i++) if (!ps1_join_add(pieces[i])) return 2;
+    {
+        /* the second card: sector 100 full of 5Ah */
+        static uint8_t card[PS1_CARD_SIZE];
+        memset(card + 100 * 128, 0x5A, 128);
+        ps1_machine_card_put(1, card);
+    }
     ram = ps1_machine_ram();
     s = ps1_join_state();
     ps1_system_start(s, text);
@@ -107,6 +113,15 @@ int main(int argc, char** argv)
             printf("sound%u=%d/%d/%d/%d\n", (unsigned)i, heard[i].peak[0], heard[i].waves[0] * 10 / heard[i].frames, heard[i].peak[1], heard[i].waves[1] * 10 / heard[i].frames);
     for (k = 0; k < 3; k++)
         for (i = 0; i < 256; i++) if (ps1_system_unknown(k, i)) printf("unknown=%c%02x\n", 'A' + (int)k, i);
+    for (i = 0; i < 2; i++)
+    {
+        /* what the program wrote to its cards goes beside the program, where the test looks at it */
+        const uint8_t* card = ps1_machine_card_changed(i);
+        char name[1024];
+        if (!card || snprintf(name, sizeof name, "%s.card%u", argv[1], (unsigned)i) >= (int)sizeof name || !(file = fopen(name, "wb"))) continue;
+        printf("card%u=%u\n", (unsigned)i, (unsigned)fwrite(card, 1, PS1_CARD_SIZE, file));
+        fclose(file);
+    }
     ps1_join_free();
     ps1_machine_close();
     return 0;

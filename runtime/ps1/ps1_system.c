@@ -31,6 +31,7 @@
 #include <stdio.h>
 #include <string.h>
 
+#include "ps1_cards.h"
 #include "ps1_join_api.h"
 #include "ps1_machine.h"
 #include "ps1_system.h"
@@ -60,10 +61,10 @@ static struct
     uint32_t thread;
     /* the interrupted program, and how far its interrupt has got: one at a time, as in the console */
     uint32_t saved[34], saved_pc, saved_status;
-    struct { uint32_t stage, element, second, source, next, left, handled; } irq;
+    struct { uint32_t stage, element, second, source, next, left, handled, blank, cls, spec; } irq;
     uint32_t chain[4], exit_jump;
     uint32_t heap, heap_end;
-    uint32_t pad_word, pad_buffer[2], pad_length[2], pads_on;
+    uint32_t pad_word, pad_buffer[2], pad_length[2], pads_on, cards_on;
     uint32_t random;
     /* 1: the system takes that interrupt back (3: the vertical blank), 0: the program does. NOT_SAID, until the program says
      * something: the system does if it had an event for it, or if the program has no way out of its own that could */
@@ -464,6 +465,14 @@ static int call_b(MipsState* s, uint32_t n)
         for (i = 0; i < EVENTS; i++)
             if (sys.events[i].status == HAPPENED && sys.events[i].class == a && sys.events[i].spec == b) sys.events[i].status = ACTIVE;
         return 1;
+    case 0x4A: sys.pads_on = a != 0 && sys.pad_buffer[0]; return 1; /* InitCard: whether the controllers are read along with the cards */
+    case 0x4B:
+        sys.cards_on = 1;
+        io_write(s, 0x1F801074, io_read(s, 0x1F801074, 4) | 1, 4);
+        s->cop0[STATUS] |= 0x401;
+        REG(V0) = 1;
+        return 1;
+    case 0x4C: sys.cards_on = 0; return 1;
     case 0x3D: return call_a(s, 0x3C);
     case 0x3F: return call_a(s, 0x3E);
     case 0x5B: REG(V0) = sys.clear_pad; sys.clear_pad = a != 0; return 1;
@@ -529,15 +538,23 @@ static void interrupt_goes_on(MipsState* s)
             static const uint32_t TIMER[4] = { 3, 2, 1, 0 }; /* 3: the blank */
             const uint32_t n = sys.irq.source < 4 ? TIMER[sys.irq.source] : 0, bit = n == 3 ? 1u : 16u << n;
             uint32_t handler;
-            if (sys.irq.source == 4) { enter_stage(3); continue; }
+            if (sys.irq.source == 5) { enter_stage(3); continue; }
+            if (sys.irq.source == 4)
+            {
+                /* at a blank: what the memory cards have finished meanwhile, one event after the other */
+                if (!sys.irq.next && (!sys.irq.blank || !ps1_cards_event(&sys.irq.cls, &sys.irq.spec))) { sys.irq.source++; continue; }
+                if ((handler = next_handler(sys.irq.cls, sys.irq.spec, &sys.irq.next)) != 0) { call_for_interrupt(s, handler, 0); return; }
+                sys.irq.next = 0;
+                continue;
+            }
             if (!sys.irq.next)
             {
                 if (!(io_read(s, 0x1F801070, 4) & io_read(s, 0x1F801074, 4) & bit)) { sys.irq.source++; continue; }
                 sys.irq.handled = 0;
-                if (n == 3) read_pads(s);
+                if (n == 3) { read_pads(s); sys.irq.blank = 1; }
             }
             if ((handler = next_handler(0xF2000000u | n, 2, &sys.irq.next)) != 0) { call_for_interrupt(s, handler, 0); return; }
-            if (n == 3 && sys.clear_pad && (sys.pads_on || sys.pad_word)) sys.irq.handled = 2;
+            if (n == 3 && sys.clear_pad && (sys.pads_on || sys.pad_word || sys.cards_on)) sys.irq.handled = 2;
             if (sys.irq.handled == 2 || sys.clear_timer[n] == 1 || (sys.clear_timer[n] == NOT_SAID && (sys.irq.handled || !sys.exit_jump))) take_back(s, bit);
             sys.irq.source++;
             sys.irq.next = 0;
@@ -574,7 +591,7 @@ static void interrupt(MipsState* s)
     sys.saved_pc = s->cop0[EPC];
     sys.saved_status = s->cop0[STATUS];
     REG(FP) = INTERRUPT_STACK;
-    sys.irq.second = 0;
+    sys.irq.second = sys.irq.blank = 0;
     enter_stage(0);
     interrupt_goes_on(s);
 }
@@ -624,6 +641,7 @@ int ps1_system(MipsState* s)
     }
     n = REG(9) & 0xFF;
     done = table == 0 ? call_a(s, n) : table == 1 ? call_b(s, n) : call_c(s, n);
+    if (!done) done = ps1_cards_call(s, table, n);
     if (!done) unknown_calls[table][n >> 5] |= 1u << (n & 31);
     if (done != 2) s->pc = REG(RA);
     s->cycles += 40;
@@ -635,6 +653,7 @@ void ps1_system_start(MipsState* s, void (*text)(char))
     unsigned i;
     memset(&sys, 0, sizeof sys);
     memset(unknown_calls, 0, sizeof unknown_calls);
+    ps1_cards_start();
     for (i = 0; i < 6; i++) { put32(s, ENTRIES[i], STAY); put32(s, ENTRIES[i] + 4, 0); }
     sys.threads[0].status = 2;
     sys.random = 1;

@@ -93,6 +93,10 @@ PROGRAMS = {
     'discsound': (300, [3, 2, 3, 3, 3, 3, 3, 2, 3, 3, 3, 2, 1, 3, 2], None),
     'overlay': (240, 'overlay_numbers', None),
     'timing': (30, None, None),
+    # wires: good, new, 128 bytes, ..., wrong check byte ('N'), not written; events of a new card, no card, a cleared one; files
+    'cards': (60, [0x47, 8, 128, 0x47, 0x47, 0, 1, 0x4E, 0, 1, 0x2000, 0x2000, 1, 0x100, 1, 0x2000, 1, 4, 0x4D43, 4, 4, 4, 1, 1, 0x47, 1,
+                   -1, 2, 1, -1, 0x11, 256, 0x1E00, 1024, 0x2000, -1, 0x16, 1, 1024, 1, 0, 0, 4, 1, 1, -1, 0x1C, 1, ord('O'), 0x4000, 64,
+                   1, ord('T'), 0, 1, 1, 1, ord('N'), 1, 1, 1, 0, -1, 0x13], None),
     'interrupts': (60, [4, 0x20, 1, 1, 1, 0, 1, 0, 1, 0x55, 1, 0, 20, 20, 10, 0x447A3, 1, 21, 0x1F24, 0x1F1C, 8], None),
     # the same program with a disc that has no region letters
     'unmarked': (60, [3, 2, 3, 2, 3, 5, 0x80], None),
@@ -192,6 +196,8 @@ class Core(unittest.TestCase):
                                capture_output=True, text=True, timeout=300)
             self.assertEqual(r.returncode, 0, r.stdout[-500:] + r.stderr[-500:])
             numbers, _, rest = r.stdout.partition('\n')
+            if name == 'cards':
+                self.check_cards(os.path.join(tmp, 'program'))
             out.append(([int(x, 16) for x in numbers.split()], dict(re.findall(r'(\w+)=(\S+)', rest)), r.stderr))
         return out
 
@@ -216,10 +222,38 @@ class Core(unittest.TestCase):
                 if where in fetch_core.NOT_TAKEN:
                     self.assertIn('Written for RecompArch', text, where)
 
+    def check_cards(self, program):
+        """What cards.c left on its two cards, read as the format's description says."""
+        cards = []
+        for n in range(2):
+            with open(f'{program}.card{n}', 'rb') as f:
+                cards.append(f.read())
+            os.remove(f'{program}.card{n}')
+        first, second = cards
+        written = bytes((n * 7 + (n >> 8) + 3) & 0xFF for n in range(1024))
+        frames = [first[128 * n:128 * (n + 1)] for n in range(16)]
+        for f in frames + [second[128 * n:128 * (n + 1)] for n in range(36)]:
+            check = 0
+            for b in f:
+                check ^= b
+            self.assertEqual(check, 0, f)
+        self.assertEqual(frames[0][:2] + frames[0][-1:], b'MC\x0e')
+        entries = [(f[0], int.from_bytes(f[4:8], 'little'), int.from_bytes(f[8:10], 'little'), f[10:31].rstrip(b'\0')) for f in frames[1:4]]
+        self.assertEqual(entries, [(0x51, 0x4000, 1, b'BATEST-00000ONE'), (0x53, 0, 0xFFFF, b''), (0x51, 0x2000, 0xFFFF, b'BATEST-00000NEW')])
+        self.assertEqual({f[0] for f in frames[4:]}, {0xA0})
+        self.assertEqual(first[0x2000:0x2100], written[:256])
+        self.assertEqual(first[0x2000 + 0x1E00:0x2000 + 0x2200], written)       # (over the border of its two blocks)
+        # the second was written by its wires, then formatted by the console: what lay beyond the directory stays
+        self.assertEqual(second[100 * 128:101 * 128], b'\x5a' * 128)
+        self.assertEqual(second[101 * 128:102 * 128] + second[103 * 128:104 * 128], written[:128] * 2)
+        self.assertEqual(second[102 * 128:103 * 128], bytes(128))
+        self.assertEqual([second[128 * n] for n in range(1, 16)], [0xA0] * 15)
+
     def check_numbers(self, name, numbers, other, want, info, other_info):
         if want == 'overlay_numbers':
             want = overlay_numbers()
         if want is not None:
+            want = [w if w is None else w & 0xFFFFFFFF for w in want]
             self.assertEqual([w if w is None else n for n, w in zip(numbers, want)] + numbers[len(want):], want)
         if name == 'timing':
             # compiled code takes the interpreter's time (15 cycles and less: how the measuring itself begins and ends)
@@ -264,7 +298,7 @@ class System(unittest.TestCase):
             x = os.path.join(tmp, 'x.exe')
             includes = [f'-I{os.path.join(build_core.RUNTIME, d)}' for d in ('ps1', 'mips')]
             subprocess.run([*CXX, '-x', 'c', '-O1', '-Wall', '-Werror', '-D_CRT_SECURE_NO_WARNINGS', *includes, os.path.join(HERE, 'ps1', 'damage.c'),
-                            os.path.join(build_core.RUNTIME, 'ps1', 'ps1_system.c'), '-o', x], check=True)
+                            *[os.path.join(build_core.RUNTIME, 'ps1', n) for n in ('ps1_system.c', 'ps1_cards.c')], '-o', x], check=True)
             r = subprocess.run([x], capture_output=True, text=True, timeout=60)
             self.assertEqual((r.returncode, r.stdout), (0, 'ok\n'))
 
