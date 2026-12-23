@@ -132,10 +132,10 @@ void op_ctc2(State& s, uint32_t i)
     case vu::Q: m.q = v; break;
     case 24: m.fbrst = v & 0x0C0C; break;
     case vu::CMSAR0: m.cmsar0 = v & 0xFFFF; break;
-    case vu::FBRST: // force break and reset, bits 0 and 1 for unit 0, 8 and 9 for unit 1
+    case vu::FBRST: // force break and reset, bits 0 and 1 for unit 0, 8 and 9 for unit 1. What went wrong is over too
         for (int unit = 0; unit < 2; unit++)
             if (vu::Machine* u = s.vu[unit]; u && (v >> (unit * 8) & 3))
-                u->running = false, u->ending = 0, u->branch = 0;
+                u->running = false, u->ending = 0, u->branch = 0, u->problem = nullptr;
         break;
     case vu::CMSAR1:
         m.cmsar1 = v & 0xFFFF;

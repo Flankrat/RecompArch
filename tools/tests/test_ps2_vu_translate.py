@@ -2,13 +2,16 @@
 """Tests for tools/ps2/vu_translate.py on programs put together here (no game data):
   * its reading of the instruction table, blocks, and what it refuses or leaves to the stepper;
   * random programs, compiled, against the stepper of runtime/ps2/vu.cpp: the same registers, memory, flags
-    and things on their way after every slice of cycles (skipped without clang++).
+    and things on their way after every slice of cycles;
+  * the widened numbers of ee_wide.h against the plain functions of ee_float.h, and one program built plain and
+    with AVX2 into one binary (these need clang++, and are skipped without it).
 
   python -m unittest discover -s tools/tests      (from the repo root)
   RECOMP_PS2_SEEDS=50 for more programs, RECOMP_PS2_FLAGS="-O2 -mavx2" for other ways to compile them
 """
 import os
 import random
+import shutil
 import struct
 import subprocess
 import sys
@@ -48,6 +51,9 @@ def random_program(rng, unit, pairs=120):
     uppers = [op.name for n, op in vt.SPECIAL.items() if vt.upper(special(op.name))]
     lowers = [("special", op.name) for op in vt.SPECIAL.values() if not vt.upper(special(op.name))] + \
              [("main", op.name) for op in vt.LOWER.values() if op.name not in vt.BRANCHES]
+    exact = {op.name for op in vt.SPECIAL.values() if op.flags & vt.MAC}
+    others = [name for name in uppers if name not in exact and name not in ("nop", "clip")]
+    reads_fs = [name for name in "move mr32 mtir div rsqrt sq sqi sqd".split()]
     if rng.random() < 0.7:   # the slow functions rarely: they'd hide everything else
         slow = {op.name for op in vt.SPECIAL.values() if op.pipe == "EFU" and op.cycles > 20}
         lowers = [x for x in lowers if x[1] not in slow]
@@ -81,6 +87,12 @@ def random_program(rng, unit, pairs=120):
             slot = False
             if rng.random() < 0.02:   # both judge
                 up, lo = fields(special("clip")), low("fcset", imm=rng.getrandbits(11))
+            elif rng.random() < 0.08:   # the lower one reads what the upper one writes, and must see the old value
+                reg, up = rng.randint(1, registers), special(rng.choice(others)) | rng.randint(1, 15) << 21
+                up |= rng.randint(0, registers) << 11 | (reg << 16 if vt.upper(up).writes == "FT" else rng.randint(0, registers) << 16 | reg << 6)
+                name = rng.choice(reads_fs)
+                word = next((n << 25 for n, op in vt.LOWER.items() if op.name == name), None) or LOWER | special(name)
+                lo = word | rng.randint(1, 15) << 21 | rng.randint(0, registers) << 16 | reg << 11
         r = rng.random()
         if r < 0.03:
             up |= NUMBER
@@ -94,6 +106,129 @@ def random_program(rng, unit, pairs=120):
         out.append((up, lo))
     return memory(out + [(NOP | END, IDLE), (NOP, IDLE)], 0, vt.SIZES[unit])
 
+
+def moved(data, by):
+    """The same program `by` bytes further on: what goes over the end of the memory is at its beginning."""
+    return data[-by:] + data[:-by] if by else data
+
+
+# ee_wide.h, as it is compiled here (its AVX2 half or the other one), against the plain functions of ee_float.h.
+NUMBERS = r"""
+#include <cstdio>
+#include <cstdlib>
+#include <random>
+#include "ps2/vu_built.h"
+using namespace ee;
+static std::mt19937_64 rng;
+static uint32_t seen[8]; // numbers used again, or with the other sign: sums that are nearly or exactly 0
+static uint32_t Number()
+{
+    const uint64_t r = rng();
+    const uint32_t few = r >> 40 & 31;
+    uint32_t m = (uint32_t)r & 0x7FFFFF, e;
+    switch (r >> 32 & 7) // mantissas with few bits set or clear are where carries go wrong
+    {
+    case 0: m &= ~0u << few % 24; break;
+    case 1: m |= 0x7FFFFFu >> few % 24; break;
+    case 2: m = 1u << few % 23; break;
+    case 3: m &= 0xFF; break;
+    default: break;
+    }
+    switch (r >> 36 & 7)
+    {
+    case 0: e = r >> 45 & 3; break;           // 0, a denormal, next to nothing
+    case 1: e = 255 - (r >> 45 & 3); break;   // the biggest
+    case 2: e = 62 + (r >> 45 & 3); break;    // products at the lower edge
+    case 3: e = 190 + (r >> 45 & 3); break;   // and at the upper one
+    default: e = 112 + (r >> 45 & 31);
+    }
+    uint32_t& s = seen[r >> 50 & 7];
+    if ((r >> 53 & 7) == 0)
+        return s ^ (uint32_t)(r >> 63) << 31;
+    return s = (uint32_t)(r >> 63) << 31 | e << 23 | m;
+}
+static U4 Numbers() { return U4{Number(), Number(), Number(), Number()}; }
+int main(int argc, char** argv)
+{
+    rng.seed((uint64_t)atoi(argv[1]));
+    const int rounds = atoi(argv[argc - 1]);
+    const char* const names[] = {"add", "sub", "mul", "madd", "msub", "mul by 1", "madd by 1", "msub by 1", "+ 0", "- 0"};
+    const uint32_t one = 0x3F800000;
+    U4 acc{}, over{};
+    wide::Acc now = wide::WidenAcc(acc, over);
+    int bad = 0, special[2] = {};
+    for (int n = 0; n < rounds; n++)
+    {
+        const uint32_t op = rng() % 10;
+        U4 a = Numbers(), b = Numbers();
+        if (op == 1 && n % 3 == 0) b = a;
+        if (op >= 5) { const uint32_t v = op < 8 ? one : 0; b = U4{v, v, v, v}; }
+        const wide::Num x = wide::Widen(a), y = wide::Widen(b);
+        const wide::Out o = op == 0 ? wide::Add(x, y) : op == 1 ? wide::Sub(x, y) : op == 2 ? wide::Mul(x, y) : op == 3 ? wide::MulAdd<false>(now, x, y) :
+                            op == 4 ? wide::MulAdd<true>(now, x, y) : op == 5 ? wide::MulByOne(x) : op == 6 ? wide::MulAddOne<false>(now, x) :
+                            op == 7 ? wide::MulAddOne<true>(now, x) : op == 8 ? wide::AddZero(x) : wide::SubZero(x);
+        U4 want, want_over{};
+        uint32_t flags = 0;
+        for (int k = 0; k < 4; k++)
+        {
+            const FloatResult r = op == 0 || op == 8 ? FAdd(a[k], b[k]) : op == 1 || op == 9 ? FSub(a[k], b[k]) : op == 2 || op == 5 ? FMul(a[k], b[k]) :
+                                  FMulAdd(acc[k], over[k] != 0, a[k], b[k], op == 4 || op == 7);
+            want[k] = r.v;
+            want_over[k] = r.flags & F_OVER ? ~0u : 0;
+            flags |= (FIsZero(r.v) * 1u | (r.v >> 31) << 4 | (r.flags & F_UNDER ? 1u : 0u) << 8 | (r.flags & F_OVER ? 1u : 0u) << 12) << (3 - k);
+        }
+        special[0] += (flags & 0xF000) != 0, special[1] += (flags & 0xF00) != 0;
+        const vu::CalcFlags f = vu::FlagsOf<15>(o);
+        const U4 v = wide::Narrow(o.v);
+        if (Any4(v ^ want) || vu::MacBits(f) != flags)
+            if (++bad < 4)
+                for (int k = 0; k < 4; k++)
+                    std::printf("%s: %08x %08x, accumulator %08x: %08x, wanted %08x; flags %04x, wanted %04x\n", names[op], a[k], b[k], acc[k], v[k], want[k], vu::MacBits(f), flags);
+        if (n % 3) // the accumulator goes on, or a new one
+            acc = want, over = want_over, now = wide::BlendAcc<15>(now, o);
+        else
+        {
+            acc = Numbers(), over = U4{};
+            for (int k = 0; k < 4; k++)
+                acc[k] = FIsZero(acc[k]) ? acc[k] & FSIGN : acc[k];
+            now = wide::WidenAcc(acc, over);
+        }
+        const Float4 back = wide::NarrowAcc(now);
+        if ((Any4(back.v ^ acc) || Any4(back.over ^ over)) && ++bad < 4)
+            std::printf("%s: the accumulator\n", names[op]);
+    }
+    std::printf("%d rounds, %d too big, %d too small, %d bad\n", rounds, special[0], special[1], bad);
+    return bad || !special[0] || !special[1];
+}
+"""
+
+# One program in two builds in one binary: each must give the stepper's answer.
+TWICE = r"""
+#include <cstdio>
+#include <vector>
+#include "ps2/vu_built.h"
+extern const vu::Library built_plain, built_avx2;
+int main()
+{
+    std::vector<uint8_t> mem(0x4000), code(0x4000);
+    vu::Machine m[3];
+    const vu::Library* const with[3] = {nullptr, &built_plain, &built_avx2};
+    for (int k = 0; k < 3; k++)
+    {
+        vu::Reset(m[k], 1, mem.data(), code.data());
+        vu::Upload(m[k], 0, built_plain.pieces[0]->code[0].words, built_plain.pieces[0]->code[0].bytes);
+        m[k].library = with[k];
+        for (uint32_t n = 0; n < 4; n++)
+            m[k].vf[1].w[n] = 0x3F800000 + n * 0x100000, m[k].vf[2].w[n] = 0x40000000 + n * 0x200000;
+        vu::Start(m[k], 0);
+        vu::Run(m[k], 1000);
+        if (m[k].running || (k && !m[k].pairs_built) || __builtin_memcmp(&m[k].vf, &m[0].vf, sizeof m[0].vf) || __builtin_memcmp(&m[k].acc, &m[0].acc, 16) ||
+            m[k].mac != m[0].mac || m[k].status != m[0].status || m[k].mac_new != m[0].mac_new || m[k].p != m[0].p)
+            return std::printf("build %d: accumulator %08x, stepped %08x\n", k, m[k].acc.w[0], m[0].acc.w[0]), 1;
+    }
+    return 0;
+}
+"""
 
 DRIVER = r"""
 #include <cstdio>
@@ -182,8 +317,10 @@ int main(int argc, char** argv)
                 }
                 if (change && round > rounds / 2) // another program in its place: the built one must not run
                 {
-                    const uint32_t word = p.code[0].words[1] ^ 1u << 21; // (a lane of the first pair)
-                    for (Side& a : s) Upload(a.m, p.code[0].address + 4, &word, 4);
+                    const Stretch& t = p.code[rng() % p.code_count]; // (a lane of one of its pairs)
+                    const uint32_t at = (rng() % (t.bytes / 8)) * 8 + 4, word = t.words[at / 4] ^ 1u << 21;
+                    for (Side& a : s) for (uint32_t k = 0; k < p.code_count; k++) Upload(a.m, p.code[k].address, p.code[k].words, p.code[k].bytes);
+                    for (Side& a : s) Upload(a.m, t.address + at, &word, 4);
                 }
                 else if (change)
                     for (Side& a : s) for (uint32_t k = 0; k < p.code_count; k++) Upload(a.m, p.code[k].address, p.code[k].words, p.code[k].bytes);
@@ -314,17 +451,67 @@ class FindTest(unittest.TestCase):
 
 
 class RunTest(unittest.TestCase):
-    def test_built_equals_stepped(self):
-        cxx = find_cxx()
-        if not cxx or "g++" in os.path.basename(cxx[0]).replace("clang++", ""):
+    def setUp(self):
+        self.cxx = find_cxx()
+        if not self.cxx or "g++" in os.path.basename(self.cxx[0]).replace("clang++", ""):
             self.skipTest("no clang++")
+
+    def make(self, folder, *arguments):
+        """Runs the compiler in a folder."""
+        r = subprocess.run([*self.cxx, "-std=c++20", "-w", "-I", os.path.join(ROOT, "runtime"), *arguments], capture_output=True, text=True, cwd=folder)
+        self.assertEqual(r.returncode, 0, r.stderr[-3000:])
+
+    def has_avx2(self, folder):
+        with open(os.path.join(folder, "has.cpp"), "w", encoding="utf-8") as f:
+            f.write("int main() {\n#if defined(__x86_64__)\nreturn !__builtin_cpu_supports(\"avx2\");\n#endif\nreturn 1; }\n")
+        self.make(folder, "has.cpp", "-o", "has.exe")
+        return self.start([os.path.join(folder, "has.exe")]).returncode == 0
+
+    def test_widened_numbers(self):
+        with tempfile.TemporaryDirectory() as d:
+            with open(os.path.join(d, "numbers.cpp"), "w", encoding="utf-8") as f:
+                f.write(NUMBERS)
+            for flags in [[]] + [["-mavx2"]] * self.has_avx2(d):
+                self.make(d, "-O2", *flags, "numbers.cpp", "-o", "numbers.exe")
+                r = self.start([os.path.join(d, "numbers.exe"), os.environ.get("RECOMP_PS2_SEEDS", "1").split("-")[0], "600000"])
+                self.assertEqual(r.returncode, 0, f"{flags}: {r.stdout}{r.stderr}")
+
+    def test_two_builds_in_one(self):
+        """Each build has its own copy of every function: what another processor needs must not end up in the plain code."""
+        calc = lambda name: special(name) | 15 << 21 | 1 << 16 | 2 << 11 | (3 << 6 if name == "maddx" else 0)
+        p = vt.Program(memory([(calc("addax"), IDLE), (calc("maddx"), LOWER | special("eatan") | 1 << 11), (NOP | END, IDLE), (NOP, IDLE)]), 1, 0)
+        with tempfile.TemporaryDirectory() as d:
+            if not self.has_avx2(d):
+                self.skipTest("no AVX2 here")
+            for name, text in (("plain", vt.translate([p], "built_plain")), ("avx2", vt.translate([p], "built_avx2")), ("twice", TWICE)):
+                with open(os.path.join(d, name + ".cpp"), "w", encoding="utf-8") as f:
+                    f.write(text)
+            for level in ("-O0", "-O2"):
+                self.make(d, level, "-c", "plain.cpp", "-o", "plain.o")
+                self.make(d, level, "-c", "-mavx2", "avx2.cpp", "-o", "avx2.o")
+                self.make(d, level, "-c", "twice.cpp", "-o", "twice.o")
+                self.make(d, level, "-c", os.path.join(ROOT, "runtime", "ps2", "vu.cpp"), "-o", "vu.o")
+                for order in (["plain.o", "avx2.o"], ["avx2.o", "plain.o"]):
+                    self.make(d, *order, "twice.o", "vu.o", "-o", "twice.exe")
+                    r = self.start([os.path.join(d, "twice.exe")])
+                    self.assertEqual(r.returncode, 0, f"{level}, {order}: {r.stdout}{r.stderr}")
+                nm = shutil.which("nm") or shutil.which("llvm-nm")
+                if nm:  # nothing that another file could pick up by its name, but the library itself
+                    names = self.start([nm, "--defined-only", "--extern-only", os.path.join(d, "avx2.o")]).stdout.split("\n")
+                    self.assertEqual([n.split()[-1] for n in names if n.strip() and "@feat" not in n and "avx2.o" not in n], ["built_avx2"])
+
+    def test_built_equals_stepped(self):
+        cxx = self.cxx
         many = os.environ.get("RECOMP_PS2_SEEDS", "2")   # "8", or "9-16"
         seeds = range(int(many.split("-")[0]) if "-" in many else 1, int(many.split("-")[-1]) + 1)
         for seed in seeds:
             rng, programs = random.Random(seed), []
             while len(programs) < 12:
+                unit = len(programs) & 1
+                # Some lie over the end of the program memory, which goes on at its beginning.
+                by = rng.choice([0, 0, vt.SIZES[unit] - rng.randint(1, 100) * 8])
                 try:
-                    programs.append(vt.Program(random_program(rng, len(programs) & 1), len(programs) & 1, 0))
+                    programs.append(vt.Program(moved(random_program(rng, unit), by), unit, by))
                 except vt.VuError:
                     pass   # (it begins with something for the stepper)
             with tempfile.TemporaryDirectory() as d:

@@ -71,7 +71,7 @@ struct Library
 
 // Flags become visible: the four lower bits say what the last calculation did, the six upper ones what
 // has happened since they were cleared.
-inline void ShowFlags(Machine& m, uint32_t mac, uint32_t status_set, uint32_t clip, uint8_t which)
+static inline void ShowFlags(Machine& m, uint32_t mac, uint32_t status_set, uint32_t clip, uint8_t which)
 {
     if (which & SETS_CLIP)
         m.clip = clip;
@@ -83,13 +83,13 @@ inline void ShowFlags(Machine& m, uint32_t mac, uint32_t status_set, uint32_t cl
         m.mac = mac;
     }
 }
-inline void ShowQ(Machine& m)
+static inline void ShowQ(Machine& m)
 {
     m.q = m.q_new;
     m.status = (m.status & 0xFCF) | m.div_flags | m.div_flags << 6;
     m.q_coming = false;
 }
-inline void ShowP(Machine& m)
+static inline void ShowP(Machine& m)
 {
     m.p = m.p_new;
     m.p_coming = false;
@@ -99,6 +99,10 @@ inline void ShowP(Machine& m)
 // The numbers of a block stay widened from one instruction to the next (ee_wide.h). What only the next pairs see,
 // the accumulator and flags on their way, stays out of the machine until built code is left; the flags are kept
 // as whole vectors, and turned into bits only where somebody can read them.
+// All of this belongs to one build alone: a program may be built with AVX2 and without it into one binary, and
+// what is called Beside here doesn't look the same in both.
+namespace
+{
 using namespace ee::wide;
 struct CalcFlags // of one calculation, only the lanes it wrote
 {
@@ -170,4 +174,5 @@ inline void Leave(Machine& m, const Moment& t, const Late* late, const Beside& b
     if (t.old_left)
         m.old_reg = t.old_reg;
 }
+} // namespace
 } // namespace vu

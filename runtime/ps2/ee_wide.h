@@ -29,6 +29,8 @@
 
 namespace ee::wide
 {
+namespace // (of each build its own: the same names are different types with and without AVX2)
+{
 #define WIDE_FN static inline __attribute__((always_inline))
 #if defined(__AVX2__)
 typedef __m256d Num;  // four numbers
@@ -230,4 +232,5 @@ WIDE_FN Out Sub(Num a, Num b) { return Add(a, Minus(b)); }
 WIDE_FN Mask FromBits(uint32_t bits) { return Spread(U4{0u - (bits >> 3 & 1), 0u - (bits >> 2 & 1), 0u - (bits >> 1 & 1), 0u - (bits & 1)}); }
 WIDE_FN Num Every(uint32_t v) { return Widen(U4{v, v, v, v}); }
 #undef WIDE_FN
+} // namespace
 } // namespace ee::wide
