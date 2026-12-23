@@ -155,6 +155,109 @@ static void Texts()
     CHECK(wide(u"C:\\USERS\\ZO\u00CB \u0141U\u00C7 \u03A9MEGA\\x") == folderGone + u"\\x");
     CHECK(narrow((const char*)u8"c:\\users\\zo\u00EB \u0142u\u00E7 \u03C9mega\\x") == std::string(9 + kName8.size(), '~') + "\\x");
 #endif
+    // anyone's folder whatever stands before \Users\: in a real Windows dump (1 in 6) four letters of a name stayed
+    // after ":\Users\" whose drive letter had been written over, with 0003 0000 0001 after them; this is that case
+    CHECK(wide(u"\x0001:\\Users\\Kpqr\x0003\0\x0001"s) == u"\x0001:\\Users\\~~~~\x0003\0\x0001"s);
+    CHECK(narrow("\x01:\\Users\\Kpqr\x03\0\x01"s) == "\x01:\\Users\\~~~~\x03\0\x01"s);
+    for (size_t shift = 0; shift < 8; shift++)   // (at every address)
+    {
+        CHECK(wide(u"\0:\\Users\\Kpqr\x0003"s, shift) == u"\0:\\Users\\~~~~\x0003"s);
+        CHECK(wide(u"?:\\USERS\\Bob Q\\x", shift) == u"?:\\USERS\\~~~~~\\x");
+        CHECK(wide(u"\\users\\bob", shift) == u"\\users\\~~~");                         // (no colon at all)
+    }
+    CHECK(narrow("\\\\PC\\Users\\Bob\\x /mnt/c/Users/Bob/x") == "\\\\PC\\Users\\~~~\\x /mnt/c/Users/~~~/x");
+    CHECK(wide(u"\\Users\\B\\x") == u"\\Users\\~\\x");                                    // a one-letter name
+    const std::u16string longName(255, u'q');                                            // the longest a folder can have
+    CHECK(wide(u"\\Users\\" + longName + u"\\x") == u"\\Users\\" + std::u16string(255, u'~') + u"\\x");
+    CHECK(narrow("\\Users\\" + std::string(255, 'q') + "\\x") == "\\Users\\" + std::string(255, '~') + "\\x");
+    // at the edges of the dump: the name its last bytes, and one cut off in the middle of its last UTF-16 character
+    CHECK(wide(u"\\Users\\Kpqr") == u"\\Users\\~~~~");
+    CHECK(narrow("\\Users\\Kpqr") == "\\Users\\~~~~");
+    {
+        Bytes t;
+        PutW(t, u"\\Users\\Kpqr");
+        t.push_back('e');
+        const Bytes r = after(t);
+        CHECK(r.back() == '~' && !Has(r, std::u16string(u"Kpqr")));
+    }
+    // Wine's and Linux's home folders, but not a game's own files\Home\...
+    CHECK(wide(u"Z:\\Home\\Bob\\x /home/bob/x") == u"Z:\\Home\\~~~\\x /home/~~~/x");
+    CHECK(narrow("/home/bob/x") == "/home/~~~/x");
+    CHECK(wide(u"files\\Home\\menu.arc") == u"files\\Home\\menu.arc");
+    CHECK(narrow("files\\Home\\menu.arc") == "files\\Home\\menu.arc");
+    // Linux's removable disks (also under Wine), but not a game's own data/media/ or files\Media\...
+    CHECK(narrow("/media/bob/usb /run/media/bob/usb Z:\\media\\bob\\x") == "/media/~~~/usb /run/media/~~~/usb Z:\\media\\~~~\\x");
+    CHECK(wide(u"/run/media/bob/usb") == u"/run/media/~~~/usb");
+    CHECK(wide(u"data/media/intro.bik files\\Media\\x") == u"data/media/intro.bik files\\Media\\x");
+    CHECK(narrow("data/media/intro.bik files\\Media\\x") == "data/media/intro.bik files\\Media\\x");
+    // a console game's own media and home folders after its drive's colon (original Xbox d:, 360 game:), and
+    // relative paths, doubled or JSON-doubled separators, and a word that only ends in "run"
+    for (const char* same : { "d:\\media\\x.wmv", "D:\\Media\\x.wmv", "game:\\media\\bgm.xma", "GAME:\\MEDIA\\BGM.XMA",
+                              "./media/x", "..\\media\\x", "data//media/x", "data\\\\media\\\\x", "rerun/media/x",
+                              "game:\\home\\x", "game:\\Home\\x", "hdd1:/home/x", "Z_:\\media\\x", "xz:\\media\\x" })
+    {
+        const std::string n8 = same;
+        CHECK(narrow(n8) == n8);
+        CHECK(wide(std::u16string(n8.begin(), n8.end())) == std::u16string(n8.begin(), n8.end()));
+    }
+    // but still: Wine's Z: in either case, quoted, doubled separators at a path's start, /run//media/, WSL's home
+    CHECK(narrow("z:\\media\\bob\\x \"/media/bob/x\" //media/bob/x /run//media/bob/x \\\\wsl$\\Debian\\home\\bob\\x") ==
+          "z:\\media\\~~~\\x \"/media/~~~/x\" //media/~~~/x /run//media/~~~/x \\\\wsl$\\Debian\\home\\~~~\\x");
+    CHECK(wide(u"\\\\?\\Z:\\MEDIA\\Bob\\x (/media/bob/x)") == u"\\\\?\\Z:\\MEDIA\\~~~\\x (/media/~~~/x)");
+    // and as an address: the colon of file:/// or smb:// is a scheme's, not a drive's (but d:\\media\\ stays, above)
+    for (const char* link : { "file:///home/", "FILE:///home/", "file:///media/", "file:///run/media/",
+                              "file://localhost/home/", "smb://srv/home/" })
+    {
+        const std::string in = std::string(link) + "bob/x", out = std::string(link) + "~~~/x";
+        CHECK(narrow(in) == out);
+        CHECK(wide(std::u16string(in.begin(), in.end())) == std::u16string(out.begin(), out.end()));
+    }
+    for (const char* same : { "d:\\\\media\\\\x.wmv", "game:\\\\home\\\\x" })
+    {
+        const std::string n8 = same;
+        CHECK(narrow(n8) == n8);
+        CHECK(wide(std::u16string(n8.begin(), n8.end())) == std::u16string(n8.begin(), n8.end()));
+    }
+    // older Windows' folder name, still a link to Users
+    CHECK(wide(u"C:\\Documents and Settings\\Bob Q\\x") == u"C:\\Documents and Settings\\~~~~~\\x");
+    CHECK(narrow("\x01:\\documents and settings\\Bob\\x"s) == "\x01:\\documents and settings\\~~~\\x"s);
+    // a work OneDrive's organisation, up to the next separator; a private OneDrive has none
+    CHECK(wide(u"\\OneDrive - Contoso, Ltd.\\x") == u"\\OneDrive - ~~~~~~~~~~~~~\\x");
+    CHECK(narrow("/onedrive - Contoso/x \\OneDrive\\y") == "/onedrive - ~~~~~~~/x \\OneDrive\\y");
+    // paths written as an address (a file:// link, a URL in memory)
+    CHECK(narrow("file:///C%3A%5CUsers%5CBob%20Q%5Cx C%3a%2fusers%2fBob%2fx") == "file:///C%3A%5CUsers%5C~~~~~~~%5Cx C%3a%2fusers%2f~~~%2fx");
+    CHECK(wide(u"C%3A%5CUsers%5CBob%5Cx") == u"C%3A%5CUsers%5C~~~%5Cx");
+    CHECK(narrow("%5CUsers%2FBob%5Cx %2fusers%5cBob") == "%5CUsers%2F~~~%5Cx %2fusers%5c~~~");   // (the two kinds mixed)
+    // the player's names before anybody's folder: in Japanese and Chinese code pages (932, 936, 950) a letter's
+    // second byte can be 0x5C, a backslash (e.g. 83 5C). A name with a backslash in it stands for that here: hiding
+    // anybody's folder first blanked only its first part, and then the name was no longer found to hide its rest
+    {
+        PrivateNames dbcs;
+        dbcs.names = { u"Ab\\Cdef" };
+        auto cleanedBy = [](const PrivateNames& who, const Bytes& text) {
+            Bytes d = Dump(u"a.exe", "a.pdb", u"b.dll", text);
+            std::string why;
+            CHECK(Minidump_MakePrivate(d, who, why));
+            return Bytes(d.end() - (ptrdiff_t)text.size(), d.end());
+        };
+        Bytes w, n;
+        PutW(w, u"\\Users\\Ab\\Cdef\\x");
+        PutA(n, "\\Users\\Ab\\Cdef\\x");
+        Bytes wantW, wantN;
+        PutW(wantW, u"\\Users\\~~~~~~~\\x");
+        PutA(wantN, "\\Users\\~~~~~~~\\x");
+        CHECK(cleanedBy(dbcs, w) == wantW);
+        CHECK(cleanedBy(dbcs, n) == wantN);
+#ifdef _WIN32
+        if (GetACP() == 932)   // (the real thing, where the system's code page is Japanese)
+        {
+            PrivateNames sora;
+            sora.names = { u"\u30BD\u30E9" };   // (83 5C 83 89 in code page 932)
+            CHECK(cleanedBy(sora, Bytes{ '\\', 'U', 's', 'e', 'r', 's', '\\', 0x83, 0x5C, 0x83, 0x89, '\\', 'x' }) ==
+                  Bytes({ '\\', 'U', 's', 'e', 'r', 's', '\\', '~', '~', '~', '~', '\\', 'x' }));
+        }
+#endif
+    }
     // a two-letter name: in a path yes, alone or inside a word no
     CHECK(wide(u"\\Al\\") == u"\\~~\\");
     CHECK(wide(u"(Al)") == u"(Al)");
@@ -193,13 +296,29 @@ static void TextFiles()
     is(max, "\\\\PC\\Users\\Zo\\x /c/Users/Zo/x /mnt/c/Users/Zo/x", "\\\\PC\\Users\\<user>\\x /c/Users/<user>/x /mnt/c/Users/<user>/x");
     is(max, "file:///C%3A%5CUsers%5CZo%20Q%5Cx C%3a%2fusers%2fZo%2fx", "file:///C%3A%5CUsers%5C<user>%5Cx C%3a%2fusers%2f<user>%2fx");
     is(max, "/home/zo/x\n/home/zo", "/home/<user>/x\n/home/<user>");
+    is(max, "C:\\Documents and Settings\\Zo Q\\x", "C:\\Documents and Settings\\<user>\\x");
+    is(max, "/media/zo/usb /run/media/zo/usb Z:\\media\\zo\\x", "/media/<user>/usb /run/media/<user>/usb Z:\\media\\<user>\\x");
+    is(max, "C:\\Users\\Max\\OneDrive - Contoso, Ltd.\\x D:\\OneDrive - Fabrikam", "~\\OneDrive - <org>\\x D:\\OneDrive - <org>");
     // the names alone
     is(max, "USERNAME=Max\r\nCOMPUTERNAME=MAXPC-7\r\nhost maxpc-7.lan", "USERNAME=<user>\r\nCOMPUTERNAME=<user>\r\nhost <user>.lan");
     is(max, "D:\\max\\x E%3A%5Cmax%5Cx", "D:\\<user>\\x E%3A%5C<user>%5Cx");
     // what must stay
     for (const char* same : { "max 8 threads, MAX_PATH, Maximum, Climax, ReMax", "files\\Home\\menu.arc", "the users / homes of it", "", "C:\\Users\\",
-                              "C:\\Windows\\x", "100%5", "%", "volume=80\n[pad1]\na=Button 0\n" })
+                              "C:\\Windows\\x", "100%5", "%", "volume=80\n[pad1]\na=Button 0\n",
+                              "data/media/intro.bik files\\Media\\x C:\\OneDrive\\x",
+                              // (a console game's own media and home folders, relative paths, doubled and JSON separators)
+                              "d:\\media\\x.wmv D:\\Media\\x.wmv game:\\media\\bgm.xma GAME:\\MEDIA\\BGM.XMA",
+                              "./media/x ..\\media\\x data//media/x data\\\\media\\\\x rerun/media/x data%5Cmedia%5Cx",
+                              "game:\\home\\x game:\\Home\\x hdd1:/home/x xz:\\media\\x",
+                              "d:\\\\media\\\\x.wmv game:\\\\home\\\\x game:%5Cmedia%5Cx" })
         is(max, same, same);
+    // file links: the colon of file:/// (also written file:%2F%2F%2F) or smb:// is a scheme's, not a drive's
+    is(max, "file:///home/zo/x FILE:///home/zo/x file:///media/zo/x file:///run/media/zo/x",
+       "file:///home/<user>/x FILE:///home/<user>/x file:///media/<user>/x file:///run/media/<user>/x");
+    is(max, "file://localhost/home/zo/x smb://srv/home/zo/x file:%2F%2F%2Fhome%2Fzo%2Fx",
+       "file://localhost/home/<user>/x smb://srv/home/<user>/x file:%2F%2F%2Fhome%2F<user>%2Fx");
+    is(max, "z:\\media\\zo\\x \"/media/zo/x\" /run//media/zo/x \\\\wsl$\\Debian\\home\\zo\\x %5Crun%5Cmedia%5Czo",
+       "z:\\media\\<user>\\x \"/media/<user>/x\" /run//media/<user>/x \\\\wsl$\\Debian\\home\\<user>\\x %5Crun%5Cmedia%5C<user>");
     PrivateNames nobody;   // (a Steam Deck, an Android phone)
     nobody.folders = { u"/home/deck", u"/data" };
     nobody.names = { u"steamdeck", u"deck", u"data" };
@@ -217,7 +336,8 @@ static void TextFiles()
     _wputenv_s(L"USERPROFILE", L"C:\\Users\\Quimbert");
     _wputenv_s(L"USERNAME", L"Zolnay");
     _wputenv_s(L"COMPUTERNAME", L"QUIMPC01");
-    is(PrivateNames_Here(), "C:\\Users\\Quimbert\\x Quimbert Zolnay QUIMPC01", "~\\x <user> <user> <user>");
+    _wputenv_s(L"USERDOMAIN", L"QUIMCORP");   // (a work PC's domain)
+    is(PrivateNames_Here(), "C:\\Users\\Quimbert\\x Quimbert Zolnay QUIMPC01 QUIMCORP", "~\\x <user> <user> <user> <user>");
 #else
     setenv("HOME", "/srv/quimbert", 1);
     setenv("USER", "zolnay", 1);
@@ -257,12 +377,36 @@ static void Refused()
 
 // ---------------------------------------------------------------- a real one
 #ifdef _WIN32
+static const wchar_t kLeftover[] = L"\x0001:\\Users\\Qzwx\x0003";
+
+// Where "\Users\" is followed by a name that wasn't hidden, in UTF-16 or 8-bit, at any byte (npos: nowhere)
+static size_t NameLeft(const Bytes& d)
+{
+    auto letter = [](unsigned c) { return c >= 0x20 && c != '~' && !(c < 0x80 && std::strchr("\\/\"<>|:*?", (int)c)); };
+    for (size_t i = 0; i + 16 <= d.size(); i++)
+    {
+        char16_t w[8];
+        std::memcpy(w, d.data() + i, sizeof(w));
+        if (w[0] == u'\\' && _wcsnicmp((const wchar_t*)w + 1, L"Users\\", 6) == 0 && letter(w[7])) return i;
+        if (d[i] == '\\' && _strnicmp((const char*)d.data() + i + 1, "Users\\", 6) == 0 && letter(d[i + 7])) return i;
+    }
+    return std::string::npos;
+}
+
 static DWORD WINAPI WriteDump(void* path)
 {
     HANDLE f = CreateFileW((const wchar_t*)path, GENERIC_WRITE, 0, nullptr, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
+    // what a real dump held once in six runs: a path whose drive letter was written over (kLeftover), wide and
+    // 8-bit. Twice in the file: this array is on the dump thread's own stack, which the dump holds (as a real
+    // leftover would be), and it is handed over as a stream of its own too, so it is there whatever the stack holds
+    char extra[64] = {};
+    std::memcpy(extra, kLeftover, sizeof(kLeftover));
+    for (size_t i = 0; kLeftover[i]; i++) extra[sizeof(kLeftover) + 2 + i] = (char)kLeftover[i];
+    MINIDUMP_USER_STREAM stream{ LastReservedStream + 1, (ULONG)sizeof(extra), extra };
+    MINIDUMP_USER_STREAM_INFORMATION streams{ 1, &stream };
     const BOOL ok = MiniDumpWriteDump(GetCurrentProcess(), GetCurrentProcessId(), f,   // (as win32/host_info.cpp writes it)
                                       (MINIDUMP_TYPE)(MiniDumpNormal | MiniDumpWithThreadInfo | MiniDumpWithUnloadedModules),
-                                      nullptr, nullptr, nullptr);
+                                      nullptr, &streams, nullptr);
     CloseHandle(f);
     return ok;
 }
@@ -318,6 +462,7 @@ static void RealDump()
     const std::string raw = ReadHostFile(dmp);
     Bytes before(raw.begin(), raw.end());
     CHECK(before.size() > 1000);
+    if (before.size() <= 1000) return;   // (no dump: nothing for Windows' reader below to read)
     CHECK(Has(before, kName) && Has(before, kName8));   // (else this shows nothing)
 
     std::string why;
@@ -332,15 +477,30 @@ static void RealDump()
     std::u16string capitals = kName;
     CharUpperBuffW((LPWSTR)capitals.data(), (DWORD)capitals.size());
     CHECK(!Has(after, kName) && !Has(after, capitals) && !Has(after, kName8));
-    for (size_t i = 0; i + 20 < after.size(); i++)
+    // the planted leftover was there in both encodings and is gone; nor is any other account's name left
+    CHECK(Has(before, std::u16string(u"\\Users\\Qzwx")) && Has(before, std::string("\\Users\\Qzwx")));
     {
-        char16_t w[9];
-        std::memcpy(w, after.data() + i, sizeof(w));
-        if (w[0] == u':' && w[1] == u'\\' && _wcsnicmp((const wchar_t*)w + 2, L"Users\\", 6) == 0 && w[8] >= 0x20 && w[8] != u'~')
-        {
-            CHECK(!"an account's folder is left");
-            break;
-        }
+        // (how many copies were found: one each is the extra stream's, the other WriteDump's array on the dump
+        // thread's stack. Both must be there, so that the cleaning is tried on a leftover in stack memory too)
+        auto count = [&](const auto& s) {
+            size_t n = 0;
+            for (size_t at = Find(before, s); at != std::string::npos; n++)
+            {
+                const Bytes rest(before.begin() + (ptrdiff_t)at + 1, before.end());
+                const size_t next = Find(rest, s);
+                at = next == std::string::npos ? next : at + 1 + next;
+            }
+            return n;
+        };
+        const size_t wideCopies = count(std::u16string(u"\\Users\\Qzwx")), narrowCopies = count(std::string("\\Users\\Qzwx"));
+        std::printf("the planted leftover before cleaning: %zu wide, %zu 8-bit copies\n", wideCopies, narrowCopies);
+        CHECK(wideCopies >= 2 && narrowCopies >= 2);
+    }
+    CHECK(!Has(after, std::u16string(u"Qzwx")) && !Has(after, std::string("Qzwx")));
+    if (const size_t at = NameLeft(after); at != std::string::npos)
+    {
+        std::printf("an account's folder is left at byte %zu\n", at);
+        CHECK(!"an account's folder is left");
     }
 
     // Windows' reader: the same files at the same addresses with the same debug IDs, names without folders

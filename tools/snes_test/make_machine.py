@@ -13,6 +13,7 @@ nothing from a console:
   talk     lets the two processors talk without a pause and depends on every cycle of both. It uses what makes recompiling
            hard: changing register widths, jumps through tables, code in RAM, transfers that stop the processor, and a
            sound program that writes over itself
+  superfx  a Super FX cartridge: the chip runs a small program of ours while the 65816 waits in RAM (see superfx())
 And three without sound, run interpreted only: edge_dma, edge_hdma, edge_start move an interrupt one dot a picture past
 the cycle a memory transfer starts in (see edge()).
 """
@@ -84,14 +85,16 @@ def begin():
     return r
 
 
-def end(r, title, irq=None):
+def end(r, title, irq=None, kind=0x02, chip_ram=None):
     """The interrupt (count, wait until the pads are read, keep them), the letter, the header with its sums; `irq`: where the
-    native IRQ goes (else to an STP)."""
+    native IRQ goes (else to an STP); `kind`: the header's ROM/RAM/chip byte; `chip_ram`: the chip's RAM size at FFBD."""
+    if chip_ram is not None:
+        r.to(0xFFBD).put(chip_ram)
     r.to(0x8800).put(0x48, 0xE6, 0x10, "=on", 0xAD, 0x12, 0x42, 0x4A, 0x90, "~on", "=off", 0xAD, 0x12, 0x42, 0x4A, 0xB0, "~off")
     r.put(0xAD, 0x18, 0x42, 0x85, 0x12, 0xAD, 0x19, 0x42, 0x85, 0x13, 0x68, 0x40)       # LDA 4218, STA 12, ..., PLA, RTI
     r.to(0x9000).put(*[0xFF, 0x00] * 8)
     r.to(0xFFC0).put(*title.ljust(21).encode())
-    r.put(0x20, 0x02, 0x05, 0x03, 0x01, 0x00, 0x00, 0xFF, 0xFF, 0x00, 0x00)             # map, RAM and battery, 32 KB, 8 KB, sums
+    r.put(0x20, kind, 0x05, 0x03, 0x01, 0x00, 0x00, 0xFF, 0xFF, 0x00, 0x00)             # map, RAM and battery, 32 KB, 8 KB, sums
     r.to(0xFFE4).put(*[0xE0, 0xFF] * 14)                    # the interrupts nobody uses: to an STP
     r.to(0xFFE0).put(0xDB, 0xDB, 0xDB, 0xDB)
     r.to(0x8880).put(0xE6, 0x2E, 0x40)                      # the interrupt in the old mode: INC 2E, RTI
@@ -214,6 +217,40 @@ def edge(kind):
     return end(r, "RECOMPARCH EDGE", irq=0x8900)
 
 
+def superfx():
+    """A Super FX cartridge (header kind 15: ROM, Super FX, RAM, battery; 32 KB of the chip's RAM). The Super FX adds 1 to 100
+    in a loop and stores the sum (5050 = 13BA) as a word at 0100 of its RAM, then stops. While it runs the cartridge's
+    program belongs to it (the 65816 reads 0s and 1s there), so the 65816 starts it and waits from the console's RAM
+    (7E:0200) until the chip's GO bit is clear, then keeps what it finds: 7E:0040-41 the sum read at 70:0100, 7E:0042 the
+    chip's flags (3031; bit 7: it asked for an interrupt), 7E:0043 the first byte of the chip's program read at 40:A000 (the
+    program's whole view in banks 40-5F; A0), 7E:0046-47 how many turns the 65816 waited (the chip's speed against its own).
+    (10-13 are the interrupt's.)
+    The chip's instructions are written here from the Super FX's published description; no game's code."""
+    r = begin()
+    here = r.at
+    r.to(0xA000).put(0xA0, 0x00, 0xA1, 0x00)                # the chip's program: IBT R0,#0; IBT R1,#0
+    r.put(0xFC, 100, 0x00, 0xFD, "gloop")                   # IWT R12,#100; IWT R13,#gloop
+    r.put("=gloop", 0xD1, 0x51, 0x3C, 0x01)                 # INC R1; ADD R1 (R0 += R1); LOOP (R12-1, on to R13 if not 0); NOP after it
+    r.put(0xF2, 0x00, 0x01, 0x32, 0x00, 0x01)               # IWT R2,#0100; STW (R2); STOP; NOP
+    r.to(here)
+    # in RAM: LDA #A0, STA 301F (R15's upper byte: that starts the chip), then INX, LDA 3030, AND #20, BNE back, RTL: X counts
+    # the turns the 65816 waited, which pins the chip's speed against the 65816's (a chip run too seldom still finishes)
+    for k, b in enumerate((0xA9, 0xA0, 0x8D, 0x1F, 0x30, 0xE8, 0xAD, 0x30, 0x30, 0x29, 0x20, 0xD0, 0xF8, 0x6B)):
+        r.set(0x0200 + k, b)
+    r.set(0x3037, 0x00), r.set(0x3039, 0x00), r.set(0x3034, 0x00)                      # interrupt on, standard clock, bank 00
+    r.set(0x303A, 0x18)                                     # the chip may use the program and its RAM
+    r.set(0x301E, 0x00)                                     # R15's lower byte
+    r.put(0xA2, 0x00, 0x00, 0x22, 0x00, 0x02, 0x7E)         # LDX #0, JSL 7E:0200
+    r.put(0x86, 0x46)                                       # STX 46: the turns waited
+    r.put(0xAD, 0x31, 0x30, 0x85, 0x42)                     # LDA 3031 (its flags; clears the interrupt), STA 42
+    r.put(0xAF, 0x00, 0x01, 0x70, 0x85, 0x40, 0xAF, 0x01, 0x01, 0x70, 0x85, 0x41)       # LDA 70:0100, STA 40, LDA 70:0101, STA 41
+    r.put(0xAF, 0x00, 0xA0, 0x40, 0x85, 0x43)               # LDA 40:A000, STA 43
+    r.put("=blank", 0xAD, 0x12, 0x42, 0x30, "~blank")       # as picture(): then pictures and pads, a WAI loop
+    r.set(0x2100, 0x0F), r.set(0x4200, 0x81)
+    r.put("=loop", 0xCB, 0xE6, 0x16, 0x80, "~loop")
+    return end(r, "RECOMPARCH SUPER FX", kind=0x15, chip_ram=5)
+
+
 def voice(p, pitch=0x10):
     for reg, v in ((0x6C, 0x20), (0x5C, 0), (0x0C, 0x7F), (0x1C, 0x7F), (0x2C, 0), (0x3C, 0), (0x4D, 0), (0x3D, 0), (0x2D, 0),
                    (0x5D, 3), (0x00, 0x7F), (0x01, 0x40), (0x02, 0), (0x03, pitch), (0x04, 0), (0x05, 0), (0x07, 0x7F), (0x4C, 1)):
@@ -259,7 +296,7 @@ def main():
     text = []
     for name, rom, sounds in (("picture", picture([tone()]), [tone()]), ("silent", picture([]), []), ("talk", talk(), [answer()]),
                               ("twice", picture([tone(0x20), tone()]), [tone(0x20), tone()]),
-                              ("lost", picture([bytes([0x5F, 0xC5, 0xFF])]), [])):
+                              ("lost", picture([bytes([0x5F, 0xC5, 0xFF])]), []), ("superfx", superfx(), [])):
         text.append(numbers(name + "_rom", rom))
         if sounds:
             text.append(numbers(name + "_sound", sounds[-1]))

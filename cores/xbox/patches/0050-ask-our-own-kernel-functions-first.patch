@@ -1,0 +1,76 @@
+RecompArch patch to xboxrecomp 0.18.0 (github.com/sp00nznet/xboxrecomp, MIT), applied by
+cores/xbox/CMakeLists.txt. Lets the host answer a title's kernel imports with functions of its own.
+RecompArch replaces the toolkit's kernel functions one group at a time (cores/xbox/kernel/). When the
+title's import table is walked, in its two places, the host is asked for each import and may change
+where it goes and how many bytes of arguments it takes off the guest stack. The dispatcher isn't
+touched: a call costs what it did. Without a host that asks for it (xbox_kernel_set_own_imports),
+nothing changes. xbox_kernel_calls reads the counter the dispatcher keeps already.
+
+diff --git a/src/kernel/kernel.h b/src/kernel/kernel.h
+index 35da469..97753fd 100644
+--- a/src/kernel/kernel.h
++++ b/src/kernel/kernel.h
+@@ -522,6 +522,15 @@ ULONG_PTR xbox_resolve_ordinal(ULONG ordinal);
+ /* Kernel bridge (kernel_bridge.c) - resolve kernel thunks in Xbox memory */
+ void xbox_kernel_bridge_init(void);
+ 
++/* The host's own kernel functions. Set before xbox_kernel_bridge_init, `ask` is called for every import
++ * of the title: with where the toolkit would send it and the bytes of arguments it would take off the
++ * guest stack (-1: not known), both of which it may change; for a data export with data_va instead, and
++ * bridge and arg_bytes NULL. The number is the canonical one (after a remap). */
++typedef void (*xbox_own_import_t)(uint32_t ordinal, uint32_t *data_va, void (**bridge)(void), int *arg_bytes);
++void xbox_kernel_set_own_imports(xbox_own_import_t ask);
++/* Calls of an export since the start */
++unsigned long long xbox_kernel_calls(uint32_t ordinal);
++
+ /**
+  * Per-title kernel ordinal remap.
+  *
+diff --git a/src/kernel/kernel_bridge.c b/src/kernel/kernel_bridge.c
+index f70a5be..4c737b9 100644
+--- a/src/kernel/kernel_bridge.c
++++ b/src/kernel/kernel_bridge.c
+@@ -11102,6 +11102,19 @@ void xbox_kernel_set_ordinal_remap(const unsigned short *map, int count)
+     g_ordinal_remap_count = count;
+ }
+ 
++/* The host's own kernel functions, asked for each import; NULL = none. See kernel.h. */
++static xbox_own_import_t g_own_imports = NULL;
++
++void xbox_kernel_set_own_imports(xbox_own_import_t ask)
++{
++    g_own_imports = ask;
++}
++
++unsigned long long xbox_kernel_calls(uint32_t ordinal)
++{
++    return ordinal < XBOX_KERNEL_THUNK_TABLE_SIZE ? g_ordinal_calls[ordinal] : 0;
++}
++
+ void xbox_kernel_bridge_init(void)
+ {
+     int i;
+@@ -11152,6 +11165,7 @@ void xbox_kernel_bridge_init(void)
+             if (data_va) {
+                 /* DATA export: point thunk to actual data in mapped memory.
+                  * This allows the game to dereference the thunk entry. */
++                if (g_own_imports) g_own_imports(ordinal, &data_va, NULL, NULL);
+                 BRIDGE_MEM32(va) = data_va;
+                 resolved++;
+                 bridged++;
+@@ -11161,6 +11175,7 @@ void xbox_kernel_bridge_init(void)
+             /* FUNCTION export: use synthetic VA for dispatch */
+             g_slot_bridges[i] = bridge_for_ordinal(ordinal);
+             { int _n = stdcall_args_for_ordinal(ordinal);
++              if (g_own_imports) g_own_imports(ordinal, NULL, &g_slot_bridges[i], &_n);
+               g_slot_arg_unknown[i] = (uint8_t)(_n < 0);
+               g_slot_arg_bytes[i] = (_n < 0) ? 0 : _n; }
+             if (g_slot_bridges[i]) {
+@@ -11220,6 +11235,7 @@ void xbox_kernel_bridge_init(void)
+             g_slot_ordinals[slot] = current & 0x7FFFFFFF;
+             g_slot_bridges[slot] = bridge_for_ordinal(g_slot_ordinals[slot]);
+             { int _n = stdcall_args_for_ordinal(g_slot_ordinals[slot]);
++              if (g_own_imports) g_own_imports(g_slot_ordinals[slot], NULL, &g_slot_bridges[slot], &_n);
+               g_slot_arg_unknown[slot] = (uint8_t)(_n < 0);
+               g_slot_arg_bytes[slot] = (_n < 0) ? 0 : _n; }
+             BRIDGE_MEM32(va) = KERNEL_VA_BASE + slot * 4;
