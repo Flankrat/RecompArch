@@ -3,7 +3,7 @@
 Made by `python tools/tests/test_xbox_kernel.py --write` from `xk_seam.c`, `xk_numbers.c` and the
 groups' tables; a tools test fails when it is out of date. How the choice works: `xk_seam.h`.
 
-The console's kernel has 371 exports, 337 of them functions. RecompArch has 26 functions and 11 data exports of its own;
+The console's kernel has 371 exports, 337 of them functions. RecompArch has 44 functions and 11 data exports of its own;
 0 are used by default. All others are xboxrecomp's.
 
 | Number | Name | Bytes | Table | Default |
@@ -13,6 +13,9 @@ The console's kernel has 371 exports, 337 of them functions. RecompArch has 26 f
 | 3 | AvSetDisplayMode | 24 | xk_group5 | xboxrecomp |
 | 4 | AvSetSavedDataAddress | 4 | xk_group5 | xboxrecomp |
 | 8 | DbgPrint | 0 | xk_group4 | xboxrecomp |
+| 15 | ExAllocatePoolWithTag | 8 | xk_group6 | xboxrecomp |
+| 17 | ExFreePool | 4 | xk_group6 | xboxrecomp |
+| 23 | ExQueryPoolBlockSize | 4 | xk_group6 | xboxrecomp |
 | 24 | ExQueryNonVolatileSetting | 20 | xk_group3 | xboxrecomp |
 | 40 | HalDiskCachePartitionCount | data | xk_group3 | xboxrecomp |
 | 46 | HalReadWritePCISpace | 24 | xk_group5 | xboxrecomp |
@@ -26,6 +29,21 @@ The console's kernel has 371 exports, 337 of them functions. RecompArch has 26 f
 | 151 | KeStallExecutionProcessor | 4 | xk_group2 | xboxrecomp |
 | 156 | KeTickCount | data | xk_group2 | xboxrecomp |
 | 164 | LaunchDataPage | data | xk_group4 | xboxrecomp |
+| 165 | MmAllocateContiguousMemory | 4 | xk_group6 | xboxrecomp |
+| 166 | MmAllocateContiguousMemoryEx | 20 | xk_group6 | xboxrecomp |
+| 168 | MmClaimGpuInstanceMemory | 8 | xk_group6 | xboxrecomp |
+| 171 | MmFreeContiguousMemory | 4 | xk_group6 | xboxrecomp |
+| 173 | MmGetPhysicalAddress | 4 | xk_group6 | xboxrecomp |
+| 175 | MmLockUnlockBufferPages | 12 | xk_group6 | xboxrecomp |
+| 176 | MmLockUnlockPhysicalPage | 8 | xk_group6 | xboxrecomp |
+| 178 | MmPersistContiguousMemory | 12 | xk_group6 | xboxrecomp |
+| 179 | MmQueryAddressProtect | 4 | xk_group6 | xboxrecomp |
+| 180 | MmQueryAllocationSize | 4 | xk_group6 | xboxrecomp |
+| 181 | MmQueryStatistics | 4 | xk_group6 | xboxrecomp |
+| 182 | MmSetAddressProtect | 12 | xk_group6 | xboxrecomp |
+| 184 | NtAllocateVirtualMemory | 20 | xk_group6 | xboxrecomp |
+| 199 | NtFreeVirtualMemory | 12 | xk_group6 | xboxrecomp |
+| 217 | NtQueryVirtualMemory | 8 | xk_group6 | xboxrecomp |
 | 269 | RtlCompareMemoryUlong | 12 | xk_group1 | xboxrecomp |
 | 279 | RtlEqualString | 12 | xk_group1 | xboxrecomp |
 | 289 | RtlInitAnsiString | 8 | xk_group1 | xboxrecomp |

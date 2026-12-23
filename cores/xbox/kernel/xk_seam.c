@@ -23,15 +23,19 @@ extern ptrdiff_t g_xbox_mem_offset;
 /* ---- what there is ---- */
 
 /* Our functions, a table per group (xk_group<n>.c) */
-extern const XkEntry xk_group1[], xk_group2[], xk_group3[], xk_group4[], xk_group5[];
-extern const unsigned xk_group1_count, xk_group2_count, xk_group3_count, xk_group4_count, xk_group5_count;
-#define XK_GROUP(name) { name, &name##_count }
-static const struct { const XkEntry *entries; const unsigned *count; } s_groups[] = {
-    XK_GROUP(xk_group1),
-    XK_GROUP(xk_group2),
-    XK_GROUP(xk_group3),
-    XK_GROUP(xk_group4),
-    XK_GROUP(xk_group5),
+extern const XkEntry xk_group1[], xk_group2[], xk_group3[], xk_group4[], xk_group5[], xk_group6[];
+extern const unsigned xk_group1_count, xk_group2_count, xk_group3_count, xk_group4_count, xk_group5_count,
+    xk_group6_count;
+#define XK_GROUP(name) name, &name##_count
+/* waits: NULL, or what the program still lacks for that group; its functions are listed, but can't be chosen */
+static const struct { const XkEntry *entries; const unsigned *count; const char *waits; } s_groups[] = {
+    { XK_GROUP(xk_group1), NULL },
+    { XK_GROUP(xk_group2), NULL },
+    { XK_GROUP(xk_group3), NULL },
+    { XK_GROUP(xk_group4), NULL },
+    { XK_GROUP(xk_group5), NULL },
+    /* (xk_pages_show and the rest, xk_host.c: the toolkit keeps RAM in two stores and 28 mirrors) */
+    { XK_GROUP(xk_group6), "RAM as one store, shown page by page" },
 };
 /* and our data exports */
 extern const XkData xk_group2_data[], xk_group3_data[], xk_group4_data[];
@@ -68,6 +72,7 @@ static const struct { const char *name; uint16_t numbers[40]; } s_sets[] = {
 
 static const XkNumber *s_number[XK_NUMBERS];
 static const XkEntry *s_entry[XK_NUMBERS];
+static const char *s_waits[XK_NUMBERS]; /* what the program lacks before this function of ours can be chosen */
 static const XkData *s_data[XK_NUMBERS];
 static uint16_t s_data_place[XK_NUMBERS]; /* where in our page of data exports */
 static uint16_t s_data_room[XK_NUMBERS];  /* and how many bytes are kept for it there; 0: none yet */
@@ -436,6 +441,11 @@ int xk_seam_is_ours(uint32_t number)
 
 static int want(uint32_t number)
 {
+    if (number < XK_NUMBERS && s_entry[number] && s_waits[number]) {
+        say("RECOMP_XBOX_KERNEL: %u %s of ours waits for %s, xboxrecomp's stays", (unsigned)number,
+            s_entry[number]->name, s_waits[number]);
+        return 0;
+    }
     if (number < XK_NUMBERS && (s_entry[number] || s_data[number])) {
         s_ours[number] = 1;
         return 1;
@@ -478,7 +488,7 @@ int xk_seam_choose(const char *text)
         return 1;
     }
     if (text && strcmp(text, "ours") == 0) {
-        for (i = 0; i < XK_NUMBERS; i++) s_ours[i] = s_entry[i] || s_data[i];
+        for (i = 0; i < XK_NUMBERS; i++) s_ours[i] = (s_entry[i] && !s_waits[i]) || s_data[i]; /* (all that can be) */
     } else if (text && strncmp(text, "ours:", 5) == 0) {
         ok = want_list(text + 5);
     } else {
@@ -537,8 +547,12 @@ void xk_seam_install(void)
     xk_console_install();
     xk_host_install();
     xbox_SetProtectWatch(protection_changes);
-    for (i = 0; i < sizeof(s_groups) / sizeof(s_groups[0]); i++)
+    for (i = 0; i < sizeof(s_groups) / sizeof(s_groups[0]); i++) {
+        unsigned k;
         xk_seam_add(s_groups[i].entries, *s_groups[i].count);
+        for (k = 0; k < *s_groups[i].count; k++)
+            if (s_groups[i].entries[k].number < XK_NUMBERS) s_waits[s_groups[i].entries[k].number] = s_groups[i].waits;
+    }
     for (i = 0; i < sizeof(s_data_groups) / sizeof(s_data_groups[0]); i++)
         xk_seam_add_data(s_data_groups[i].exports, *s_data_groups[i].count);
     memset(s_imported, 0, sizeof(s_imported));

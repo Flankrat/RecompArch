@@ -137,7 +137,7 @@ add_subdirectory("${XBOXRECOMP_DIR}" xboxrecomp)
 # them and the toolkit's (kernel/xk_seam.h; toolkit patch 0050 asks it)
 add_library(recomparch_xbox_kernel STATIC kernel/xk_seam.c kernel/xk_numbers.c kernel/xk_console.c kernel/xk_host.c
             kernel/xk_group1.c kernel/xk_group2.c kernel/xk_group3.c kernel/xk_group4.c
-            kernel/xk_group5.c)
+            kernel/xk_group5.c kernel/xk_group6.c)
 target_include_directories(recomparch_xbox_kernel PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/kernel")
 target_link_libraries(recomparch_xbox_kernel PUBLIC xboxrecomp)
 
@@ -152,6 +152,22 @@ if(NOT RECOMP_CORE_PLAYER_BUILD)
         target_link_libraries(recomparch_xbox_check PRIVATE d3d11 dxgi dxguid d3dcompiler ${RECOMP_XINPUT_LIB} winmm)
     endif()
     target_include_directories(recomparch_xbox_check PRIVATE "${XBOXRECOMP_DIR}/src/input" "${XBOXRECOMP_DIR}/src")
+    # Group 6 (the console's memory, kernel/xk_group6.c) and its own test program, which brings stand-ins
+    # for what the program provides (xk_ram, xk_pages_show/hide/rights, the two locks, xk_mem, xk_note).
+    # Run: recomparch_xbox_group6_test [all|rules|round2|round3|round4|random|threads] [calls] [seed].
+    # (In recomparch_xbox_kernel too, but it can't be chosen yet: the program's side needs one store of RAM
+    # shown page by page, which the toolkit's layout doesn't have; kernel/xk_host.c, kernel/xk_seam.c.)
+    add_executable(recomparch_xbox_group6_test kernel/xk_group6.c kernel/xk_group6_test.c)
+    target_compile_definitions(recomparch_xbox_group6_test PRIVATE XK_GROUP6_CHECK)
+    if(MSVC)
+        # (Microsoft's C library calls some standard functions the test program uses unsafe; the library file
+        # itself needs nothing, and with llvm-mingw's C library the test needs nothing either)
+        target_compile_definitions(recomparch_xbox_group6_test PRIVATE _CRT_SECURE_NO_WARNINGS)
+    endif()
+    if(NOT WIN32)
+        find_package(Threads REQUIRED)
+        target_link_libraries(recomparch_xbox_group6_test PRIVATE Threads::Threads)
+    endif()
 endif()
 # The console family library's own code and the boot compiled without any game too (CI has no
 # game): a change that breaks them is caught there, not only on a PC with a game set up. (Not

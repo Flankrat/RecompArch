@@ -17,6 +17,7 @@
 #include "xk_group2.h"
 #include "xk_group3.h"
 #include "xk_group5.h"
+#include "xk_group6.h"
 #include "xk_seam.h"
 
 /* ---- the clock ---- */
@@ -316,6 +317,39 @@ void xk_video_settings(uint32_t *region, uint32_t *flags, uint32_t *cable)
     *region = NORTH_AMERICA;
     *cable = 1;
 }
+
+/* ---- the console's memory (xk_group6.h): not there yet ----
+ * Group 6 shows pages of RAM below 0x80000000 one by one. The toolkit keeps the low 64 MB and the window at
+ * 0x80000000 as two separate stores, with 28 mirrors of the first above it, so nothing can be shown page by
+ * page yet. Until that layout is there (one store; lanes' FITTER-MEMORY.md), xk_seam.c lists group 6 as
+ * waiting, nobody calls xk_group6_start, and showing answers "can't be done". xk_ram already gives the RAM as
+ * the window at 0x80000000 shows it, and the two locks are real. */
+extern ptrdiff_t g_xbox_mem_offset;
+#define RAM_BYTES (64u << 20)
+
+void *xk_ram(uint32_t physical, uint32_t bytes)
+{
+    if (!bytes || physical >= RAM_BYTES || bytes > RAM_BYTES - physical || !xbox_ContigWindowMapped()) return NULL;
+    return (void *)((uintptr_t)(0x80000000u + physical) + g_xbox_mem_offset);
+}
+
+int xk_pages_show(uint32_t address, uint32_t physical, uint32_t bytes)
+{
+    (void)address, (void)physical, (void)bytes;
+    return 0; /* (the group undoes and answers "not enough memory") */
+}
+
+void xk_pages_hide(uint32_t address, uint32_t bytes) { (void)address, (void)bytes; }
+void xk_pages_rights(uint32_t address, uint32_t bytes, uint32_t rights) { (void)address, (void)bytes, (void)rights; }
+
+/* Held briefly and never twice by one thread (xk_group6.h). Plain spin locks for now, unused until group 6
+ * can be started. Open for then: xk_group6.h asks the program to see that interrupt code can't get stuck in
+ * the first lock; if the toolkit runs interrupt code on top of a thread that holds it, this must change. */
+static atomic_flag s_memory_lock = ATOMIC_FLAG_INIT, s_memory_work = ATOMIC_FLAG_INIT;
+void xk_memory_lock(void) { while (atomic_flag_test_and_set_explicit(&s_memory_lock, memory_order_acquire)) xk_relax(); }
+void xk_memory_unlock(void) { atomic_flag_clear_explicit(&s_memory_lock, memory_order_release); }
+void xk_memory_work_begin(void) { while (atomic_flag_test_and_set_explicit(&s_memory_work, memory_order_acquire)) xk_relax(); }
+void xk_memory_work_end(void) { atomic_flag_clear_explicit(&s_memory_work, memory_order_release); }
 
 /* ---- start and end ---- */
 
