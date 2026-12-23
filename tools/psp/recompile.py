@@ -55,6 +55,8 @@ def _c_text(text):
 def code_table(rows):
     """library(), as C: rows of (module name, address of its info block, its start, its size, piece's name)."""
     return ('/* written by tools/psp/recompile.py */\n#include "psp/psp_cpu.h"\n'
+            # (on Windows compilers ask for this name wherever floats are used; the C library that has it isn't there)
+            '#ifdef _WIN32\nint _fltused;\n#endif\n'
             + ''.join(f'extern const MipsPiece mips_piece_{piece};\n' for *_, piece in rows)
             + 'static const PspModuleCode modules[] = {\n'
             + ''.join(f'    {{ {_c_text(name)}, 0x{info:08X}u, 0x{start:08X}u, 0x{size:X}u, &mips_piece_{piece} }},\n' for name, info, start, size, piece in rows)
