@@ -60,7 +60,7 @@ void retro_code_miss(RetroCode* c, uint32_t place, uint8_t state);
  * next build compiles. At most RETRO_MAX_RAM_NOTES per run; the same bytes at the same address
  * are noted once. */
 #define RETRO_MAX_RAM_NOTES 64
-#define RETRO_MAX_SNAPSHOT 1024
+#define RETRO_MAX_SNAPSHOT 8192   /* (the whole sound memory of a Genesis) */
 void retro_code_miss_ram(RetroCode* c, uint32_t address, uint8_t state, uint32_t first_byte,
                          const uint8_t* bytes, uint32_t length);
 uint32_t retro_code_missed_count(const RetroCode* c);
@@ -68,7 +68,12 @@ uint32_t retro_code_missed_count(const RetroCode* c);
 /* Adds this run's notes to a text file (path in UTF-8, on every system), keeping the lines already there and writing none twice:
  *   <processor> rom <place> <state>                                    (hex)
  *   <processor> ram <address> <state> <first byte's address> <bytes>   (hex)
+ * RAM lines are long: a list of RETRO_MAX_LIST bytes gets no more of them, or a program that never
+ * looks the same twice would make it grow with every session. Nothing takes old lines out (the next build compiles
+ * from them), so once the list is full a new sound program is run by the interpreter for good; deleting the file
+ * starts it again. "rom" lines are short and always added.
  * Returns how many lines are new, -1 when the file can't be written (the old one is then kept). */
+#define RETRO_MAX_LIST (4u << 20)
 int retro_code_write_missed(const RetroCode* c, const char* path);
 
 /* Instructions by who ran them, counted by the console; `events` are those the interpreter must
