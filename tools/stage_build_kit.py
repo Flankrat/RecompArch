@@ -333,6 +333,10 @@ def stage_cores(dest, cores_build, platform='windows', ndk=None, android_toolcha
     for console in consoles:
         copy_file(os.path.join(REPO, 'cores', console, 'LICENSE'),
                   os.path.join(dest, 'licenses', f'RecompArch-cores-{console}-LICENSE.txt'))
+    # nxdk's MIT text: the original Xbox core's kernel functions hold nxdk's table of display modes (xk_group5.c)
+    if 'xbox' in consoles:
+        copy_file(os.path.join(REPO, 'cores', 'xbox', 'kernel', 'NXDK-MIT.txt'),
+                  os.path.join(dest, 'licenses', 'nxdk-MIT-LICENSE.txt'))
     # ReXGlue's licences (its own and its parts') where the package's licences are
     for root, dirs, files in os.walk(os.path.join(sdk, 'licenses')):
         for f in files:

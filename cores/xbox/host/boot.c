@@ -37,6 +37,7 @@
 #include "xbox_memory_layout.h"
 #endif
 #include "boot.h"
+#include "xk_host.h"
 #include "xk_seam.h"
 
 
@@ -370,6 +371,7 @@ void xbox_OhciInit(void);   /* xboxrecomp src/usb/ohci.h: the USB host controlle
 
 static void print_crash(void *rip, uintptr_t fault_addr, int is_write)
 {
+    xk_seam_flush();   /* (our functions' last lines may still wait in the seam's ring: they belong before the crash) */
     fprintf(stderr, "[CRASH] Access violation at RIP=0x%llX, fault addr=0x%llX (%s)\n",
         (unsigned long long)(uintptr_t)rip, (unsigned long long)fault_addr, is_write ? "write" : "read");
     fprintf(stderr, "  Xbox regs: eax=0x%08X ecx=0x%08X edx=0x%08X esp=0x%08X\n",
@@ -677,6 +679,7 @@ int ra_xbox_boot_run(const char *save_dir)
     xk_seam_install();   /* which kernel functions are RecompArch's own (kernel/xk_seam.h) */
     xbox_kernel_bridge_init();
     xk_seam_report();
+    xk_host_start();     /* (the clock, if it is ours) */
 
     /* Step 6: Initialize stack */
     g_esp = XBOX_STACK_TOP;
@@ -732,6 +735,7 @@ int ra_xbox_boot_run(const char *save_dir)
     printf("\nGame returned. Cleaning up...\n");
 
     /* Cleanup */
+    xk_host_finish();
     xbox_kernel_shutdown();
     xbox_MemoryLayoutShutdown();
     free(s_xbe_data);

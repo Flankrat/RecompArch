@@ -15,7 +15,7 @@
     You should have received a copy of the GNU General Public License along
     with melonDS. If not, see http://www.gnu.org/licenses/.
 */
-// Modified for RecompArch (Dec 2026): the DSi and encryption parts are left out.
+// Modified for RecompArch (Dec 2026): the DSi and encryption parts are left out; a hook lets code compiled ahead of time run (nds_code_hook.h).
 
 #include <stdio.h>
 #include <assert.h>
@@ -657,7 +657,8 @@ void ARMv5::Execute()
         else
 #endif
         {
-            if (CPSR & 0x20) // THUMB
+            if (NDS.JIT.Code && NDS.JIT.Code->Run(*this)) {}   // (RecompArch: code compiled ahead of time; the rest is interpreted below)
+            else if (CPSR & 0x20) // THUMB
             {
                 if constexpr (mode == CPUExecuteMode::InterpreterGDB)
                     GdbCheckC();
@@ -796,7 +797,8 @@ void ARMv4::Execute()
         else
 #endif
         {
-            if (CPSR & 0x20) // THUMB
+            if (NDS.JIT.Code && NDS.JIT.Code->Run(*this)) {}   // (RecompArch: code compiled ahead of time; the rest is interpreted below)
+            else if (CPSR & 0x20) // THUMB
             {
                 if constexpr (mode == CPUExecuteMode::InterpreterGDB)
                     GdbCheckC();

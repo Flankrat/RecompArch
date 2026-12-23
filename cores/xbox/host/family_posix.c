@@ -35,6 +35,7 @@
 #include "platform/win32_compat.h"   /* XINPUT_STATE, DWORD, ERROR_* */
 #include "family.h"
 #include "boot.h"
+#include "xk_host.h"
 #include "xbox_settings.h"
 #include "xbox_renderer.h"   /* which renderer draws (the graphics card by default) */
 #ifdef RECOMP_XBOX_VULKAN
@@ -423,6 +424,13 @@ static void apply_switches(void)
     set_switch("RECOMP_APU_HRTF", strcmp(row_value("hrtf", "1"), "0") == 0 ? "0" : NULL, "hrtf");
 }
 
+/* The game ends itself through a kernel function of our own: the process goes right after this */
+static void last_words(void)
+{
+    ra_xbox_boot_icall_dump();
+    log_drain();
+}
+
 /* Who draws (xbox_renderer.h), as in family.c: RecompArch's renderer on the graphics card, the
  * default, unless the player chose software (RECOMP_XBOX_GPU=0); xboxrecomp's software rasteriser
  * also when the graphics card can't be used here (no Vulkan 1.3 driver: the log line says why).
@@ -496,6 +504,7 @@ static int family_start(RaGame *game)
     const char *crash = getenv("RECOMP_XBOX_TEST_CRASH_AFTER");
     char folder[4096];
     (void)game;
+    xk_host_on_end(last_words);
     xbox_FramebufferSetPresentHook(present_hook, 1);
     choose_renderer();
     xbox_ApuSetMixSink(mix_sink);
@@ -519,6 +528,7 @@ static int family_start(RaGame *game)
 static int family_stop(RaGame *game)
 {
     (void)game;
+    xk_host_finish();   /* (a line or two, and only with kernel functions of our own) */
     log_drain();
     return RA_OK;
 }
