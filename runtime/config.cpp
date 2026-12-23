@@ -762,6 +762,20 @@ void Config_FamilyResetToGlobal(const std::string& key)
     Config_Save();
 }
 
+bool Config_ResetLine(const std::string& section, const std::string& key)
+{
+    const LineKey wanted{ Lower(section), Lower(key) };
+    if (!s_layered) return false;
+    for (const Pair& p : Lines(Config_Text(s_below)))
+    {
+        if (KeyOf(p) != wanted) continue;
+        ParseInto(p.first + "\n" + p.second + "\n", g_config, s_settingsFile);
+        s_ownLines.erase(wanted);
+        return Config_Save();
+    }
+    return false;
+}
+
 void Config_ParseText(const std::string& text, Config& c)
 {
     ParseInto(text, c, s_settingsFile);

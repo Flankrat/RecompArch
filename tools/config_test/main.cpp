@@ -251,6 +251,25 @@ static std::string FileText(const fs::path& p)
     return std::string((std::istreambuf_iterator<char>(f)), {});
 }
 
+// ---- a line put back by its name, as the Android app does it: it leaves the file, also when it says the same as
+// the value below it
+static void ResetLine(const fs::path& tmp)
+{
+    const fs::path hub = tmp / "ResetLine", game = hub / "g";
+    fs::create_directories(game);
+    const std::string ini = (hub / "config.ini").string(), gi = (game / "config.ini").string();
+    std::ofstream(ini, std::ios::binary) << "[Video]\nvsync = true\nanisotropy = 4\n[System]\nsettings_version = 4\n";
+    std::ofstream(gi, std::ios::binary) << "; game settings: only what differs from the global settings\n[Video]\nvsync = true\nanisotropy = 8\nshow_fps = true\n";
+    Config_UseLayered(ini, gi);
+    CHECK(Config_IsGameOverride(&g_config.vsync, sizeof(bool)) && g_config.anisotropy == 8);
+    CHECK(Config_ResetLine("[video]", "vsync") && Config_ResetLine("[Video]", "anisotropy") && !Config_ResetLine("[Video]", "no_such"));
+    CHECK(!Config_IsGameOverride(&g_config.vsync, sizeof(bool)) && g_config.vsync && g_config.anisotropy == 4 && g_config.showFps);
+    const std::string kept = FileText(gi);
+    CHECK(kept.find("vsync") == std::string::npos && kept.find("anisotropy") == std::string::npos && kept.find("show_fps = true") != std::string::npos);
+    Config_Switch(ini);
+    CHECK(!Config_ResetLine("[Video]", "vsync"));   // (nothing below the global file)
+}
+
 // ---- three layers: global, console (Options > Consoles), game. The nearest wins; files from before
 // there was a console layer mean what they meant.
 static void ConsoleLayer(const fs::path& tmp)
@@ -1185,6 +1204,7 @@ int main()
             Config_Switch((hub / "config.ini").string());
         }
     }
+    ResetLine(tmp);
     ConsoleLayer(tmp);
     OwnLinesStay(tmp);
     // a new Config starts with the new default
