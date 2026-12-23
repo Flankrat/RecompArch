@@ -193,31 +193,6 @@ class ArmFunctions(unittest.TestCase):
                 report, _ = self.run_it(entry, segments, wants)
                 self.assertEqual(report.bad, [])
 
-    def test_threads_without_stacks_of_their_own(self):
-        """leaves=True: another thread's registers come and go at any loop, and nothing changes: not the results, not the time"""
-        for name, (entry, segments, wants) in load_programs().items():
-            with self.subTest(name):
-                _, alone = self.run_it(entry, segments, wants)
-                for at_calls in (False, True):
-                    _, together = self.run_it(entry, segments, wants, others=True, leave_at_calls=at_calls, leaves=True)
-                    self.assertEqual(alone, together)
-        # (jumps written as BL, back and forth)
-        entry, segments, wants = load_programs('arm_far.txt')['gcc-v5te-O2']
-        _, alone = self.run_it(entry, segments, wants, arch=isa.V5TE)
-        _, together = self.run_it(entry, segments, wants, arch=isa.V5TE, others=True, leaves=True)
-        self.assertEqual(alone, together)
-
-    def test_leaving_at_a_system_call(self):
-        """The run ends behind the call, in the right state, with the registers as the system left them; also below another function"""
-        code = arm_words(0x1000, 0xE92D4010, 0xE2814001, 0xEB000001, 0xE0800004, 0xE8BD8010,    # push {r4, lr}; add r4, r1, #1; bl f; add r0, r0, r4; pop {r4, pc}
-                         0xE1A00001, 0xEF000005, 0xE12FFF1E)                                    # f: mov r0, r1; svc #5; bx lr
-        self.run_it(0x1000, [code], [(0, 7, 7 * 3 + 5 + 8)], leaves=True)
-        self.run_it(0x1000, [code], [(0, 7, 0x101C)], leaves=True, leave_at_calls=True, nowhere=True)
-        program, _ = recompile(0x1000, [code])
-        self.assertIn(0x1014, [key[0] for key in program.functions])
-        thumb = flow.Segment(0x1000, bytes.fromhex('081c 05df 7047'.replace(' ', '')), code=True)   # movs r0, r1; svc #5; bx lr
-        self.run_it(0x1001, [thumb], [(0, 7, 0x1005)], leaves=True, leave_at_calls=True, nowhere=True)
-
     def test_long_thumb_functions(self):
         """Switches in functions a branch can't cross, and a loop of 240,000 rounds that is closed by a BL: that is a jump, and must not
         take host stack. No jump may stay open, and nothing is taken for a function that is a place inside one"""
@@ -245,6 +220,11 @@ class ArmFunctions(unittest.TestCase):
                 for at_calls in (False, True):
                     _, together = self.run_it(entry, segments, wants, others=True, leave_at_calls=at_calls, leaves=True)
                     self.assertEqual(alone, together)
+        # (jumps written as BL, back and forth)
+        entry, segments, wants = load_programs('arm_far.txt')['gcc-v5te-O2']
+        _, alone = self.run_it(entry, segments, wants, arch=isa.V5TE)
+        _, together = self.run_it(entry, segments, wants, arch=isa.V5TE, others=True, leaves=True)
+        self.assertEqual(alone, together)
 
     def test_leaving_at_a_system_call(self):
         """The run ends behind the call, in the right state, with the registers as the system left them; also below another function"""
