@@ -390,7 +390,9 @@ documentation.
   (MIT): planned base of the N64 support.
 - [KallistiOS](https://github.com/KallistiOS/KallistiOS) (KOS License, BSD-like): the open-source
   Dreamcast library. Its headers are the reference for what the hardware's registers mean
-  (runtime/dreamcast); no code is taken from it.
+  (runtime/dreamcast) and for what the console's system calls do (runtime/dreamcast/bios); no code is taken from it.
+- Marcus Comstedt's [Dreamcast programming pages](https://mc.pp.se/dc/): facts about the start of a program, the
+  system calls and the GD-ROM (runtime/dreamcast/bios); no code is taken from them.
 - [Flycast](https://github.com/flyinghead/flycast) (GPL-2.0-or-later where its files name a version): the
   reference emulator for the Dreamcast support in preparation. No Flycast code is in RecompArch so far.
   Seven numbers in `runtime/dreamcast` are credited to it (commit ec8e7148): the processor's name

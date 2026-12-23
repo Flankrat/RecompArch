@@ -73,7 +73,7 @@ class Dreamcast(unittest.TestCase):
     def setUpClass(cls):
         cls.temp = tempfile.TemporaryDirectory()
         cls.objects = []
-        for source in sorted(glob.glob(os.path.join(ROOT, 'runtime', 'dreamcast', '*.cpp'))):
+        for source in sorted(glob.glob(os.path.join(ROOT, 'runtime', 'dreamcast', '**', '*.cpp'), recursive=True)):
             cls.objects.append(os.path.join(cls.temp.name, os.path.basename(source) + '.o'))
             # (as CMakeLists.txt builds them: clang without -frounding-math, the files say what they need)
             cls.compile(['-c', source, '-o', cls.objects[-1]] + (['-fno-rounding-math', '-O2', '-fsigned-char'] if 'clang' in CXX[0] else []))
@@ -109,6 +109,18 @@ class Dreamcast(unittest.TestCase):
     def test_machine(self):
         r = subprocess.run([self.plain, '--check'], capture_output=True, text=True, timeout=300)
         self.assertEqual((r.returncode, r.stdout.strip()), (0, 'all right'))
+
+    def test_system_calls(self):
+        """The units behind the system calls, each alone with a pretended machine; and the demo started by them."""
+        for unit in ('start', 'system'):
+            exe = os.path.join(self.temp.name, 'unit_' + unit + ('.exe' if os.name == 'nt' else ''))
+            self.compile([os.path.join(ROOT, 'runtime', 'dreamcast', 'bios', unit + '.cpp'), os.path.join(FOLDER, 'bios', f'test_{unit}.cpp'), '-o', exe])
+            r = subprocess.run([exe], capture_output=True, text=True, timeout=300)
+            self.assertEqual(r.returncode, 0, (r.stdout + r.stderr)[-2000:])
+        r = subprocess.run([self.plain, DEMO, '--calls'] + self.args, capture_output=True, text=True, timeout=300)
+        self.assertEqual(r.returncode, 0, r.stderr[-2000:])
+        shown = lambda text: [x.split(',')[0] if x.startswith('== picture') else x for x in text.replace('\r', '').split('\n')]
+        self.assertEqual(shown(r.stdout), shown(self.interpreted))
 
     def test_demo(self):
         lines = self.interpreted.split('\n')

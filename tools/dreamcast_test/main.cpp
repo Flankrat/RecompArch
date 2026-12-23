@@ -9,8 +9,7 @@
 //     --picture FILE  the last picture as a BMP file
 //     --pixel X,Y     prints that dot of the last picture (may be given more than once)
 //     --buttons HEX   what the player holds down
-//     --calls         the console's call entries are filled in, though nobody stands behind them yet: every call
-//                     answers "not available". Programs built with a library need the entries at least.
+//     --calls         started by our own system calls (dc_calls.h), as programs built with a library need it
 //     --keys TEXT     a keyboard in the second port types this after a second; / is Enter, ~ waits a second
 //     --card FILE     the memory unit's file (made when the program writes)
 //     --report FILE   what of the program ran compiled (DcMachine::NativeReport)
@@ -27,6 +26,7 @@
 #include <memory>
 #include <string>
 
+#include "dreamcast/dc_calls.h"
 #include "dreamcast/dc_program.h"
 #include "dreamcast/dc_saves.h"
 #ifdef DC_CODE
@@ -1361,6 +1361,69 @@ static void CheckBios()
     CHECK(h.disc_kind(h.m) == DC_DISC_CD && h.disc_has_whole(h.m) && h.disc_read_whole(h.m, 7, 1, data.data()) && data[2351] == 7);
 }
 
+// Our system calls in the machine: a start, each group once, leaving, and a program from a disc
+static void CheckCalls()
+{
+    auto p = std::make_unique<DcMachine>();
+    DcMachine& m = *p;
+    int left = -1, changed = 0;
+    m.leave_game = [&](int reason) { left = reason; };
+    m.settings_changed = [&] { changed++; };
+    DcCalls system(m);
+    const uint8_t loop[] = {0xFE, 0xAF, 0x09, 0x00};        // bra to itself
+    const DcBiosProgram program{loop, sizeof loop};
+    m.Write(0x8C300000, 1, 4), m.cpu.r[3] = 5;
+    CHECK(system.Start(nullptr) == DC_START_NO_DISC && m.stopped);
+    CHECK(system.Start(&program) == DC_START_OK && !m.stopped && m.cpu.pc == 0x8C010000 && m.cpu.r[15] == 0x8C00FFF0 && m.cpu.r[3] == 0 && Word(m, 0x8C300000) == 0);
+    auto call = [&](uint32_t entry, uint32_t r1, uint32_t r4, uint32_t r5, uint32_t r6, uint32_t r7) {
+        m.cpu.r[0] = 0x55, m.cpu.r[1] = r1, m.cpu.r[4] = r4, m.cpu.r[5] = r5, m.cpu.r[6] = r6, m.cpu.r[7] = r7;
+        m.cpu.pr = 0x8C010000, m.cpu.pc = Word(m, entry);
+        m.Run(m.now() + 200);
+        CHECK(m.stopped || m.cpu.pc - 0x8C010000 < 4);
+        return m.cpu.r[0];
+    };
+    constexpr uint32_t INFO = 0x8C0000B0, FONT = 0x8C0000B4, SETTINGS = 0x8C0000B8, DISC = 0x8C0000BC, LEAVE = 0x8C0000E0;
+    CHECK(call(INFO, 0, 0, 0, 0, 3) == 0x8C000068 && Word(m, 0x8C000068) == 0x4F434552);       // our number: "RECO"...
+    CHECK(call(FONT, 0, 0, 0, 0, 0) == DC_FONT_AT);
+    CHECK(call(SETTINGS, 0, 2, 0x8C100000, 0, 0) == 0 && Word(m, 0x8C100000) == 0x4000 && Word(m, 0x8C100004) == 0x4000);
+    CHECK(call(SETTINGS, 0, 0x4000, 0x8C100000, 8, 2) == 8 && changed == 1 && Word(m, 0xA0204000) == 0x4000);
+    CHECK(call(DISC, 0, 0, 0, 0, 0) == ~0u);
+    m.Write(FONT, 0, 4), m.restore_entries();
+    CHECK(call(FONT, 0, 0, 0, 0, 0) == DC_FONT_AT && !m.stopped && left == -1);
+    call(LEAVE, 0, 1, 0, 0, 0);
+    CHECK(m.stopped && left == DC_LEAVE_MENU);
+    // a disc whose only file is that program. Its sectors: the start area, the descriptors, the directory, the file
+    struct Disc : DcDisc
+    {
+        std::vector<uint8_t> data = std::vector<uint8_t>(32 * 2048);
+        bool Read(uint32_t sector, uint32_t count, uint8_t* out) override
+        {
+            if (sector < 45000 || sector + count > 45032) return false;
+            std::memcpy(out, &data[(sector - 45000) * 2048], size_t(count) * 2048);
+            return true;
+        }
+        void Record(size_t at, uint32_t block, uint32_t bytes, uint8_t kind, const char* name, uint8_t length)
+        {
+            uint8_t* r = &data[at];
+            r[0] = uint8_t((33 + length + 1) & ~1), r[25] = kind, r[32] = length;
+            std::memcpy(r + 2, &block, 4), std::memcpy(r + 10, &bytes, 4), std::memcpy(r + 33, name, length);
+        }
+    } disc;
+    disc.tracks = {{1, 1, 0, 0, 300, 0}, {3, 2, 0, 45000, 32, 1}};
+    std::memcpy(&disc.data[0x60], "MAIN.BIN        ", 16);
+    uint8_t* const first = &disc.data[16 * 2048];
+    first[0] = 1, std::memcpy(first + 1, "CD001", 5), first[129] = 8;       // blocks of 2048 bytes
+    disc.Record(16 * 2048 + 156, 45020, 2048, 2, "", 1);
+    disc.Record(20 * 2048, 45021, sizeof loop, 0, "MAIN.BIN;1", 10);
+    std::memcpy(&disc.data[21 * 2048], loop, sizeof loop);
+    m.disc = &disc;
+    CHECK(system.Start(nullptr) == DC_START_OK && !m.stopped && Word(m, 0x8C010000) == 0x0009AFFE && Word(m, 0x8C008060) == 0x4E49414D);
+    m.Run(1000);
+    CHECK(m.cpu.pc - 0x8C010000 < 4 && m.illegal == 0);
+    disc.data[0x60] = 'X';
+    CHECK(system.Start(nullptr) == DC_START_NO_SUCH_FILE && m.stopped);
+}
+
 #ifdef DC_CODE
 // Recompiled code is only used while memory holds what it was made from
 static void CheckReplaced(const std::vector<uint8_t>& program)
@@ -1408,7 +1471,7 @@ int main(int argc, char** argv)
         if (a == "--check")
         {
             CheckMemory(), CheckLimits(), CheckTransfers(), CheckScanLines(), CheckTimers(), CheckWatchdog(), CheckInterrupts(), CheckTwo(), CheckBeam(), CheckDrawing(), CheckVmu(), CheckDisc();
-            CheckCrashes(), CheckDrawStart(), CheckShown(), CheckMoreInterrupts(), CheckMoreTransfers(), CheckVmuGuards(), CheckKeyboard(), CheckLists(), CheckMoreDrawing(), CheckManyLayers(), CheckParts(), CheckSorted(), CheckSmallerCopies(), CheckOverwrittenCode(), CheckBios(), CheckSaves();
+            CheckCrashes(), CheckDrawStart(), CheckShown(), CheckMoreInterrupts(), CheckMoreTransfers(), CheckVmuGuards(), CheckKeyboard(), CheckLists(), CheckMoreDrawing(), CheckManyLayers(), CheckParts(), CheckSorted(), CheckSmallerCopies(), CheckOverwrittenCode(), CheckBios(), CheckCalls(), CheckSaves();
             std::printf("%s\n", bad ? "FAILED" : "all right");
             return bad != 0;
         }
@@ -1448,13 +1511,11 @@ int main(int argc, char** argv)
     if (!card_path.empty()) card.Load(m.vmu[0].data), m.vmu[0].changed = false;
     m.LoadRam(0x8C010000, program.data(), program.size());
     Start(m, 0x8C010000);
+    DcCalls system(m);
     if (calls)
     {
-        m.PrepareBios();
-        const DcBiosHost h = m.BiosHost();
-        const uint32_t entry[DC_CALL_COUNT] = {0x8C0000B0, 0x8C0000B4, 0x8C0000B8, 0x8C0000BC, 0x8C0000E0};   // in the order of DC_CALL_...
-        for (int i = 0; i < DC_CALL_COUNT; i++) m.Write(entry[i], h.call_address[i], 4);
-        m.cpu.pr = h.end_address, m.cpu.vbr = h.vector_base, m.cpu.sr |= SH_SR_IMASK;
+        const DcBiosProgram whole{program.data(), uint32_t(program.size())};
+        if (system.Start(&whole) != DC_START_OK) return 2;
         m.leave_game = [](int reason) { std::fprintf(stderr, "the program has left the console, reason %d\n", reason); };
     }
 #ifdef DC_CODE
