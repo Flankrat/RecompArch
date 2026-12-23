@@ -185,11 +185,14 @@ RaGame* Open(const RaHost* host, const RaGameInfo* info, char* error, size_t siz
     if (host->path && host->path(host, RA_PATH_GAME, path, sizeof path) == RA_OK && path[0]) s_missed = Utf8(FromUtf8(path) / kRetroMissedFile);
     return RetroFamily_Open(kPsp, host, info, error, size);
 }
-// (the list of code that ran without being compiled is written before the process ends)
+// The list of code that ran without being compiled is written, and the console is switched off: its threads must have ended before the
+// process does, or Windows ends it with an error (std::thread's destructor). No picture is being made any more once RetroFamily_Stop
+// is back, and none is begun.
 int Stop(RaGame* game)
 {
     const int result = RetroFamily_Stop(game);
     if (!s_missed.empty()) psp_base_missed(s_missed.c_str());
+    psp_base_stop();
     return result;
 }
 }   // namespace
