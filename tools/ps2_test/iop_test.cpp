@@ -1,0 +1,347 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+//
+// The I/O processor's side (runtime/ps2/iop.h): packets put together here, as the libraries for the main processor send them.
+#include "ps2/iop.h"
+
+#include <algorithm>
+#include <cstdio>
+#include <cstring>
+#include <fstream>
+#if defined(_WIN32)
+#include <process.h>
+#else
+#include <unistd.h>
+#endif
+
+void Check(bool ok, const std::string& what);
+
+namespace
+{
+namespace fs = std::filesystem;
+using Bytes = std::vector<uint8_t>;
+using Words = std::vector<uint32_t>;
+constexpr uint32_t FILES = 0x80000001, MEMORY = 0x80000003, LOADER = 0x80000006, OLD_PAD = 0x8000010F, PAD = 0x80000100, CARD = 0x80000400;
+
+struct Bench
+{
+    Bytes main = Bytes(1u << 20);
+    iop::Side io;
+    std::string printed;
+    iop::Pad player;
+    std::vector<std::string> motors;
+    Bench()
+    {
+        io.read_main = [this](uint32_t a, void* out, uint32_t n) { return a < main.size() && n <= main.size() - a ? std::memcpy(out, &main[a], n), true : false; };
+        io.write_main = [this](uint32_t a, const void* in, uint32_t n) { return a < main.size() && n <= main.size() - a ? std::memcpy(&main[a], in, n), true : false; };
+        io.print = [this](std::string_view t) { printed += t; };
+        io.pad = [this](int port) { return port ? iop::Pad{} : player; };
+        io.rumble = [this](int port, bool small, uint8_t big) { motors.push_back(std::to_string(port) + (small ? "+" : "-") + std::to_string(big)); };
+    }
+    uint32_t At(uint32_t a) const { uint32_t v; std::memcpy(&v, &main[a], 4); return v; }
+    void Put(uint32_t a, uint32_t v) { std::memcpy(&main[a], &v, 4); }
+    void Send(Words w)
+    {
+        w.resize(16);
+        Check(io.Receive(iop::Side::PACKETS, w.data(), 64, true), "a packet arrives");
+    }
+    Words Answer()
+    {
+        Words w(16);
+        if (io.to_main.empty())
+            return w;
+        w = io.to_main.front(), w.resize(16);
+        io.to_main.pop_front();
+        return w;
+    }
+    uint32_t buffer = 0;
+    uint32_t Bind(uint32_t service)
+    {
+        Send({64, 0, 0x80000009, 0, 0x1234, 0x5678, 9, 0xC1, service});
+        const Words w = Answer();
+        Check(w[2] == 0x80000008 && w[4] == 0x1234 && w[5] == 0x5678 && w[6] == 9 && w[7] == 0xC1 && w[8] == 0x80000009 && !w[9] == !w[10], "the answer to a search");
+        return buffer = w[10], w[9];
+    }
+    // The answer is put at 0x80000 of the main memory; gives its first word.
+    uint32_t Call(uint32_t server, uint32_t function, const Bytes& sent, uint32_t back = 128, bool wait = true)
+    {
+        io.Receive(buffer ? buffer : 0x2000, sent.data(), (uint32_t)sent.size(), false);
+        Send({64, 0, 0x8000000A, 0, 0x1234, 0x7F000, 9, 0xC1, function, (uint32_t)sent.size(), 0x80000, back, wait, server});
+        const Words w = Answer();
+        Check(wait ? w[2] == 0x80000008 && w[7] == 0xC1 && w[8] == 0x8000000A : !w[2], "the answer to a call");
+        return At(0x80000);
+    }
+    uint32_t Word(uint32_t n) const { return At(0x80000 + n * 4); }
+};
+Bytes Sent(const Words& w, const std::string& text = "", size_t size = 0)
+{
+    Bytes b(w.size() * 4);
+    if (!w.empty())
+        std::memcpy(b.data(), w.data(), b.size());
+    b.insert(b.end(), text.begin(), text.end()), b.push_back(0);
+    if (b.size() < size)
+        b.resize(size);
+    return b;
+}
+constexpr uint32_t Minus(int32_t v) { return (uint32_t)-v; }
+
+void TestWire()
+{
+    Bench b;
+    Check(!b.io.main_packets, "nobody listens yet");
+    b.Send({20, 0, 0x80000002, 0, 0x9000});
+    Check(b.io.main_packets == 0x9000 && b.io.to_main.empty(), "where the main processor listens");
+    b.Send({20, 0, 0x80000000, 0, 0xA000});
+    b.Send({16, 0, 0x80000002, 1});
+    const Words w = b.Answer();
+    Check(b.io.main_packets == 0xA000 && w[0] == 24 && w[2] == 0x80000001 && w[4] == 0 && w[5] == 1, "calls are ready");
+    Check(b.Bind(0x80000592) == 0 && b.io.missing == std::vector<std::string>{"service 0x80000592"}, "a service nobody has");
+    Check(b.Bind(PAD) == 0 && b.Bind(OLD_PAD) == 0 && b.Bind(CARD) == 0, "pads and cards need their module");
+    // Memory of this side, and getting it back.
+    const uint32_t m = b.Bind(MEMORY);
+    const uint32_t one = b.Call(m, 1, Sent({100})), two = b.Call(m, 1, Sent({1000}));
+    Check(one && two == one + 256 && b.Call(m, 2, Sent({one})) == 0 && b.Call(m, 2, Sent({one})) == ~0u && b.Call(m, 1, Sent({200})) == one && b.Call(m, 1, Sent({3u << 20})) == 0 && b.Call(m, 1, Sent({300})) == two + 1024, "memory is given out, taken back and given out again");
+    const uint32_t v = 0x11223344;
+    Check(b.io.Receive(two, &v, 4, false) && !b.io.Receive((2u << 20) - 2, &v, 4, false) && !b.io.Receive(0x1FFFFFF0, &v, 4, false), "transfers stay in memory");
+    b.Send({64, 0, 0x8000000C, 0, 0x1234, 0x5678, 9, 0xC2, two, 0x100, 4});
+    Check(b.At(0x100) == v && b.Answer()[8] == 0x8000000C, "its memory for the main processor");
+    b.Send({64, 0, 0x8000000C, 0, 0x1234, 0x5678, 9, 0xC2, (2u << 20) - 4, 0x100, 400});
+    Check(b.At(0x100) == v && b.Answer()[8] == 0x8000000C, "not what lies behind it");
+    const uint32_t l = b.Bind(LOADER);
+    Check(b.Call(l, 2, Sent({two, 1, 0xBEEF})) == 0 && b.Call(l, 3, Sent({two, 2})) == 0x1122BEEF && b.Call(l, 3, Sent({two + 1, 0})) == 0xBE && b.Call(l, 3, Sent({0x1FFFFFF, 2})) == 0, "single values");
+    // A call nobody waits for: only the packet is given back.
+    b.Put(0x7F010, 77), b.Put(0x7F018, 77);
+    b.Call(l, 3, Sent({two, 2}), 4, false);
+    Check(b.At(0x7F010) == 0 && b.At(0x7F018) == 0 && b.io.to_main.empty(), "a call without an answer");
+    b.Send({64, 0, 0x80000055});
+    Check(b.io.missing.back() == "order 0x80000055", "an unknown order is written down");
+    b.Send({64, 0, 0x8000000A, 0, 0, 0, 9, 0, 1, 0xFFFFFFFF, 0xFFFFFF00, 0xFFFFFFFF, 1, l}); // sizes from nowhere
+    b.io.to_main.clear();
+}
+
+void TestModules(const fs::path& at)
+{
+    Bench b;
+    b.io.folder = at;
+    const uint32_t l = b.Bind(LOADER);
+    const auto load = [&](const char* name) { return (int32_t)b.Call(l, 0, Sent({0, 0}, name, 512)); };
+    Check(load("rom0:SIO2MAN") > 0 && load("rom0:PADMAN") > 0 && b.Bind(OLD_PAD) && b.Bind(0x8000011F) && !b.Bind(PAD), "the older pad module");
+    Check(load("rom0:XPADMAN") > 0 && b.Bind(PAD) && b.Bind(0x80000101), "the newer one");
+    Check(load("rom0:NOSUCH") == -203 && load("host:none.irx") == -203 && load("host:text.txt") == -200, "modules that aren't there, or aren't modules");
+    Check(std::count(b.io.missing.begin(), b.io.missing.end(), "module rom0:NOSUCH") == 1, "a module we don't know is written down");
+    b.Send({64, 0, 0x80000003, 0, 0, 0});
+    Check(b.Bind(PAD) == 0 && b.Bind(LOADER) != 0 && b.io.to_main.empty(), "a restart forgets the modules");
+}
+
+void TestFiles(const fs::path& at)
+{
+    Bench b;
+    b.io.folder = at / "game";
+    fs::create_directories(at / "game" / "Data");
+    Bytes big(5000);
+    for (size_t n = 0; n < big.size(); n++)
+        big[n] = (uint8_t)(n * 7);
+    std::ofstream(at / "game" / "Data" / "Big.Bin", std::ios::binary).write((const char*)big.data(), (std::streamsize)big.size());
+    std::ofstream(at / "game" / "a.txt") << "small";
+    std::ofstream(at / "secret.txt") << "secret";
+    std::string why;
+    b.io.card[0].Insert(at / "files.ps2", why);
+    const uint32_t f = b.Bind(FILES);
+    const auto open = [&](const std::string& name, uint32_t flags = 1) { return (int32_t)b.Call(f, 0, Sent({flags}, name, 260)); };
+    const int32_t x = open("cdrom0:\\DATA\\BIG.BIN;1");
+    Check(x >= 3 && open("host:Data/Big.Bin") > x && open("a.txt") >= 0 && open("host:/a.txt") >= 0, "files of the program's folder");
+    b.Put(0x3000, 9), b.Put(0x3004, 9);
+    Check(b.Call(f, 2, Sent({(uint32_t)x, 0x1001, 3000, 0x3000})) == 3000 && !std::memcmp(&b.main[0x1001], big.data(), 3000) && b.At(0x3000) == 0 && b.At(0x3004) == 0, "reads to any address");
+    Check(b.Call(f, 4, Sent({(uint32_t)x, 0, 2})) == 5000 && b.Call(f, 4, Sent({(uint32_t)x, Minus(10), 1})) == 4990 && b.Call(f, 2, Sent({(uint32_t)x, 0x1000, 3000, 0})) == 10 && b.main[0x1000] == big[4990] &&
+              b.Call(f, 2, Sent({(uint32_t)x, 0x1000, 3000, 0})) == 0, "places in a file");
+    Check(b.Call(f, 4, Sent({(uint32_t)x, Minus(1), 0})) == Minus(22) && b.Call(f, 4, Sent({(uint32_t)x, 0, 0})) == 0 && b.Call(f, 2, Sent({(uint32_t)x, 0xFFFFF, 100, 0})) == Minus(22), "wrong places");
+    Check(b.Call(f, 1, Sent({(uint32_t)x})) == 0 && b.Call(f, 1, Sent({(uint32_t)x})) == Minus(9) && b.Call(f, 2, Sent({(uint32_t)x, 0x1000, 1, 0})) == Minus(9) && b.Call(f, 2, Sent({99, 0x1000, 1, 0})) == Minus(9), "a closed file");
+    for (const char* name : {"host:../secret.txt", "host:Data/../../secret.txt", "cdrom0:\\..\\SECRET.TXT;1", "../secret.txt", "host:Data/C:/secret.txt", "none.txt", "host:a.txt/b"})
+        Check(open(name) == -2, std::string("not to be had: ") + name);
+#if !defined(_WIN32)
+    fs::create_symlink(at / "secret.txt", at / "game" / "link.txt");
+    fs::create_symlink(at, at / "game" / "way");
+    fs::create_symlink(at / "game" / "a.txt", at / "game" / "inside.txt");
+    Check(open("host:link.txt") == -2 && open("host:way/secret.txt") == -2 && open("host:inside.txt") >= 0, "links don't lead out");
+#endif
+    Check(open("host:new.txt", 0x202) == -30 && open("host:a.txt", 3) == -30 && !fs::exists(at / "game" / "new.txt") && b.Call(f, 6, Sent({}, "host:a.txt", 256)) == Minus(30) && fs::exists(at / "game" / "a.txt"), "the folder is only read");
+    Check(open("host:Data") == -21 && open("usb0:x") == -19 && open("mc5:x") == -19 && b.io.missing == std::vector<std::string>{"device usb", "device mc"}, "folders and devices");
+    // The version text: ours, with the region asked for.
+    b.io.region = 'E';
+    const int32_t r = open("rom0:ROMVER");
+    Check(b.Call(f, 2, Sent({(uint32_t)r, 0x1000, 64, 0})) == 16 && b.main[0x1004] == 'E' && b.main[0x1005] == 'C' && open("rom0:KANJI") == -2, "the version text");
+    const uint32_t m = b.Bind(MEMORY), place = b.Call(m, 1, Sent({256}));
+    Check(b.Call(m, 3, Sent({place}, "rom:ROMVER", 256)) == 0 && b.Call(m, 3, Sent({place}, "host:none", 256)) == ~0u, "a file into this side's memory");
+    b.Bind(FILES);
+    // Text.
+    std::memcpy(&b.main[0x2000], "Hello, console\n", 15);
+    Bytes text = Sent({1, 0x2000, 15, 5}, "Hello", 32);
+    Check(b.Call(f, 3, text) == 15 && b.printed == "Hello, console\n", "text comes out once");
+    // The card through the same calls.
+    Check(b.Call(f, 7, Sent({}, "mc0:SAVE", 256)) == 0 && b.Call(f, 7, Sent({}, "mc0:SAVE", 256)) == Minus(2), "a folder on the card");
+    const int32_t c = open("mc0:SAVE/one", 0x203);
+    Check(c >= 3 && b.Call(f, 3, Sent({(uint32_t)c, 0x2003, 12, 12}, "lo, console\n", 32)) == 12 && b.Call(f, 4, Sent({(uint32_t)c, 1, 0})) == 1 && b.Call(f, 2, Sent({(uint32_t)c, 0x4000, 99, 0})) == 11 && !std::memcmp(&b.main[0x4000], "o, console\n", 11) &&
+              b.Call(f, 1, Sent({(uint32_t)c})) == 0 && fs::exists(at / "files.ps2"), "a file on the card");
+    const int32_t more = open("mc0:SAVE/one", 0x102);
+    Check(b.Call(f, 3, Sent({(uint32_t)more, 0x2000, 5, 0})) == 5 && b.Call(f, 1, Sent({(uint32_t)more})) == 0 && b.Call(f, 12, Sent({0x5000}, "mc0:SAVE/one", 260)) == 0 && b.At(0x5000) == 0x8497 && b.At(0x5008) == 17, "written on at its end");
+    Check(open("mc0:SAVE/one", 0xA03) == -17 && b.Call(f, 8, Sent({}, "mc0:SAVE", 256)) == Minus(90) && b.Call(f, 12, Sent({0x5000}, "a.txt", 260)) == 0 && b.At(0x5000) == 0x15 && b.At(0x5008) == 5 && b.Call(f, 12, Sent({0x5000}, "b.txt", 260)) == Minus(2), "what is there about a name");
+    // Folders, one entry after the other.
+    const auto names = [&](const std::string& folder) {
+        const uint32_t d = b.Call(f, 9, Sent({}, folder, 256));
+        std::string all;
+        while ((int32_t)d >= 0 && b.Call(f, 11, Sent({d, 0x6000})) == 1)
+            all += std::string((const char*)&b.main[0x6000 + 40]) + (b.At(0x6000) & 0x20 ? "/ " : " ");
+        return b.Call(f, 10, Sent({d})), all;
+    };
+    Check(names("mc0:SAVE") == "./ ../ one " && names("mc0:").ends_with("SAVE/ ") && names("host:Data") == "Big.Bin " && names("host:").starts_with("Data/ a.txt ") && names("host:none").empty(), "lists of folders");
+    Check(b.Call(f, 6, Sent({}, "mc0:SAVE/one", 256)) == 0 && b.Call(f, 8, Sent({}, "mc0:SAVE", 256)) == 0 && b.Call(f, 14, Sent({}, "mc0:", 256)) == 0 && b.Call(f, 14, Sent({}, "mc1:", 256)) == Minus(19), "away with them");
+    int last = 0;
+    for (int n = 0; n < 40; n++)
+        last = open("a.txt");
+    Check(last == -24, "not without end");
+}
+
+void TestPads()
+{
+    Bench b;
+    const uint32_t l = b.Bind(LOADER);
+    b.Call(l, 0, Sent({0, 0}, "rom0:PADMAN", 512)), b.Call(l, 0, Sent({0, 0}, "rom0:XPADMAN", 512));
+    b.player.there = true, b.player.buttons = iop::B_CROSS | iop::B_LEFT, b.player.sticks[0] = 10, b.player.sticks[3] = 250, b.player.pressure[6] = 40;
+    constexpr uint32_t AREA = 0x10000, LINES = 0x11000;
+    // The newer service: two halves of 128 bytes, the larger number is the newer one.
+    uint32_t s = b.Bind(PAD);
+    const auto order = [&](Words w) { b.Call(s, 1, Sent(w, "", 128)); };
+    const auto half = [&](uint32_t frame_at, uint32_t step) { return b.At(AREA + frame_at) > b.At(AREA + step + frame_at) ? AREA : AREA + step; };
+    order({0x10, 0, 0, 0, LINES});
+    Check(b.Word(3) == 1, "begun");
+    order({0x12});
+    Check(b.Word(3) == 0x400, "its version");
+    order({0x0C});
+    Check(b.Word(3) == 2, "two ports");
+    order({1, 0, 0, 0, AREA});
+    Check(b.Word(3) == 1 && b.At(AREA + 88) == 0, "opened, nothing written yet");
+    order({1, 0, 1, 0, 0x20000});
+    Check(b.Word(3) == 0, "no second slot");
+    order({1, 2, 0, 0, 0x20000});
+    Check(b.Word(3) == 0, "no third port");
+    b.io.HalfPicture();
+    uint32_t at = half(88, 128);
+    Check(b.At(at + 88) == 1 && b.main[at + 112] == 6 && b.main[at + 113] == 0 && b.At(at + 96) == 32 && b.main[at + 1] == 0x41 && b.main[at + 2] == 0x7F && b.main[at + 3] == 0xBF && b.main[at + 4] == 0x80, "without sticks at first");
+    Check(b.At(LINES + 128) == 1 && b.At(LINES + 132) == 1 && b.At(LINES + 136) == 0, "which ports are open");
+    order({6, 0, 0, 1, 3});
+    Check(b.Word(5) == 1, "with sticks, please");
+    b.io.HalfPicture();
+    Check(half(88, 128) != at, "the other half");
+    at = half(88, 128);
+    Check(b.At(at + 88) == 2 && b.main[at + 1] == 0x73 && b.main[at + 4] == 10 && b.main[at + 7] == 250 && b.main[at + 8 + 6] == 0 && b.main[at + 100] == 2 && b.main[at + 101] == 0x73 && b.main[at + 104] == 2 && b.main[at + 105] == 1 &&
+              b.main[at + 80] == 4 && b.main[at + 82] == 7 && b.main[at + 106] == 2 && b.main[at + 51] == 0x0A && b.main[at + 110] == 1 && b.main[at + 114] == 1, "sticks, kinds and motors");
+    order({9, 0, 0});
+    Check(b.Word(3) == 0x3FFFF, "what it can report");
+    order({0x0A, 0, 0, 0xFFF});
+    Check(b.Word(4) == 1, "how hard, please");
+    b.io.HalfPicture(), at = half(88, 128);
+    Check(b.main[at + 1] == 0x79 && b.main[at + 8 + 6] == 40 && b.main[at + 8 + 1] == 0xFF && b.main[at + 8] == 0, "how hard they are pressed");
+    order({0x0A, 0, 0, 0});
+    b.io.HalfPicture(), at = half(88, 128);
+    Check(b.main[at + 1] == 0x73, "and no longer");
+    order({8, 0, 0, 0xFFFF0100, 0xFFFF});
+    order({7, 0, 0, 0x00008001, 0});
+    Check(b.Word(5) == 1 && b.motors == std::vector<std::string>{"0+128"}, "the motors");
+    order({8, 0, 0, 0xFFFF0001, 0xFFFF});
+    order({7, 0, 0, 0x00000040, 0});
+    Check(b.motors.back() == "0-64", "the motors the other way round");
+    b.player.there = false;
+    b.io.HalfPicture(), at = half(88, 128);
+    Check(b.main[at + 112] == 0 && b.At(at + 96) == 0 && b.main[at + 114] == 0, "pulled out");
+    b.player.there = true;
+    order({0x0E, 0, 0, 0, 1});
+    const uint32_t frame = b.At(at + 88);
+    b.io.HalfPicture();
+    Check(b.Word(3) == 1 && b.At(half(88, 128) + 88) == frame, "closed: nothing is written any more");
+    // The older one: 64 or 128 bytes a half, told by the ones the program puts there first.
+    s = b.Bind(OLD_PAD);
+    for (const uint32_t step : {64u, 128u})
+    {
+        std::fill_n(b.main.begin() + AREA, 256, (uint8_t)0);
+        std::fill_n(b.main.begin() + AREA + 8, 32, (uint8_t)0xFF), std::fill_n(b.main.begin() + AREA + step + 8, 32, (uint8_t)0xFF);
+        order({0x80000100, 0, 0, 0, AREA});
+        Check(b.Word(3) == 1, "opened the old way");
+        b.io.HalfPicture(), b.io.HalfPicture(), at = half(0, step);
+        Check(b.At(at) == 2 && b.main[at + 4] == 6 && b.main[at + 5] == 0 && b.At(at + 40) == 32 && b.main[at + 8 + 1] == 0x41 && b.main[at + 8 + 3] == 0xBF && b.main[AREA + 2 * step + 8] == 0, "a half of " + std::to_string(step) + " bytes");
+    }
+    const auto told = [&](Words w) { return order(w), b.Word(5); };
+    Check(told({0x80000104, 0, 0, 4, ~0u}) == 2 && told({0x80000104, 0, 0, 4, 1}) == 7 && told({0x80000104, 0, 0, 1, 0}) == 4 && told({0x80000105, 0, 0, 1, 3}) == 1 && told({0x80000104, 0, 0, 1, 0}) == 7 && told({0x80000104, 0, 0, 3, 0}) == 1, "kinds of reports, the old way");
+    Check(told({0x80000102, 0, 0, ~0u, 0}) == 2 && told({0x80000102, 0, 0, 1, 4}) == 0x14 && told({0x80000102, 0, 0, 5, 1}) == 0 && told({0x80000102, 0, 0, 0, 0}) == 0, "motors, the old way");
+    order({0x80000199});
+    Check(b.io.missing.back() == "pads, order 0x80000199", "an unknown order");
+    // A buffer that isn't in memory: nothing is written, nothing breaks.
+    order({0x80000100, 0, 0, 0, 0xFFFFF0});
+    b.io.HalfPicture(), b.io.HalfPicture();
+}
+
+void TestCardCalls(const fs::path& at)
+{
+    for (const bool newer : {false, true})
+    {
+        const std::string kind = newer ? " (newer)" : " (older)";
+        Bench b;
+        std::string why;
+        const fs::path file = at / (newer ? "newer.ps2" : "older.ps2");
+        b.io.card[0].Insert(file, why);
+        const uint32_t l = b.Bind(LOADER);
+        b.Call(l, 0, Sent({0, 0}, newer ? "rom0:XMCSERV" : "rom0:MCSERV", 512));
+        const uint32_t s = b.Bind(CARD);
+        // As PS2SDK does it: a call that is refused, then the newer beginning. If the answer doesn't change, the module is the older one.
+        const auto f = [&](uint32_t n, uint32_t o) { return newer ? n : o; };
+        b.Call(s, 0x0A, Sent({~0u}, "", 48), 4), b.Call(s, 0x7A, Sent({~0u}, "", 48), 4);
+        Check(b.Word(0) == Minus(5) && b.Call(s, f(0x70, 0xFE), Sent({}, "", 48), 12) == Minus(5) && b.Call(s, f(0xFE, 0x70), Sent({}, "", 48), 12) == 0 && (!newer || (b.Word(1) >= 0x205 && b.Word(2) >= 0x206)), "which module it is" + kind);
+        const auto with = [&](uint32_t function, Words w) { return (int32_t)b.Call(s, function, Sent(w, "", 48), 4); };
+        const auto name = [&](uint32_t function, uint32_t port, uint32_t flags, uint32_t most, uint32_t table, const std::string& text) { return (int32_t)b.Call(s, function, Sent({port, 0, flags, most, table}, text, 1044), 4); };
+        const auto info = [&](uint32_t port) { return b.Put(0x5000, 99), b.Put(0x5004, 99), b.Put(0x5090, 99), with(f(1, 0x78), {0, port, 0, 1, 1, 1, 0, 0x5000}); };
+        Check(info(0) == -1 && b.At(0x5000) == 2 && b.At(0x5004) == 7999 && b.At(0x5090) == (newer ? 1u : 99u) && info(0) == 0, "a card, and still the same one" + kind);
+        Check(info(1) == -12 && b.At(0x5000) == 0 && info(7) == -1 && name(f(2, 0x71), 1, 0x203, 0, 0, "/x") == -12, "no card" + kind);
+        Check(name(f(2, 0x71), 0, 0x40, 0, 0, "/GAME") == 0 && name(f(2, 0x71), 0, 0x40, 0, 0, "/GAME") == -4 && name(f(2, 0x71), 0, 1, 0, 0, "/GAME/a") == -4, "folders" + kind);
+        const int32_t a = name(f(2, 0x71), 0, 0x203, 0, 0, "/GAME/a");
+        // write: the first bytes come along, the rest lies in the program's memory
+        for (uint32_t n = 0; n < 1000; n++)
+            b.main[0x7000 + n] = (uint8_t)(n * 3);
+        Bytes w = Sent({(uint32_t)a, 0, 0, 995, 0, 5, 0x7005, 0}, "", 48);
+        std::copy_n(b.main.begin() + 0x7000, 5, w.begin() + 32);
+        Check(a == 0 && b.Call(s, f(6, 0x74), w, 4) == 1000 && with(f(4, 0x75), {(uint32_t)a, 0, 0, 0, 100, 0}) == 100, "written" + kind);
+        b.Put(0x5000, 9), b.Put(0x5004, 9);
+        Check(with(f(5, 0x73), {(uint32_t)a, 0, 0, 2000, 0, 0, 0x8001, 0x5000}) == 900 && !std::memcmp(&b.main[0x8001], &b.main[0x7000 + 100], 900) && !b.At(0x5000) && !b.At(0x5004), "read" + kind);
+        Check(with(f(5, 0x73), {(uint32_t)a, 0, 0, 0xFFFFFFFF, 0, 0, 0x8001, 0}) == 0 && with(f(6, 0x74), {(uint32_t)a, 0, 0, 0xFFFFFFFF, 0, 0, 0x7000, 0}) == -5 && with(f(6, 0x74), {(uint32_t)a, 0, 0, 100, 0, 0, 0xFFFF0000, 0}) == -5, "sizes and places from nowhere" + kind);
+        Check(with(f(0x0A, 0x7A), {(uint32_t)a}) == 0 && fs::exists(file) && with(f(3, 0x72), {(uint32_t)a}) == 0 && with(f(3, 0x72), {(uint32_t)a}) == -5 && with(f(3, 0x72), {77}) == -5, "closed" + kind);
+        Check(name(f(0x0D, 0x76), 0, 0, 2, 0x9000, "/GAME/*") == 2 && name(f(0x0D, 0x76), 0, 1, 9, 0x9000, "/GAME/*") == 1 && !std::strcmp((const char*)&b.main[0x9020], "a") && b.At(0x9010) == 1000 && (b.At(0x9014) & 0xFFFF) == 0x8497, "a list" + kind);
+        Check(name(f(0x0C, 0x7B), 0, 0, 0, 0xA000, "GAME") == 0 && !std::strcmp((const char*)&b.main[0xA000], "/") && name(f(0x0C, 0x7B), 0, 0, 0, 0xA000, "..") == 0 && !std::strcmp((const char*)&b.main[0xA000], "/GAME"), "the current folder" + kind);
+        std::fill_n(b.main.begin() + 0x9000, 64, (uint8_t)0);
+        b.Put(0x9014, 0x2007), std::memcpy(&b.main[0x9020], "b", 2);
+        Check(name(f(0x0E, 0x7C), 0, 4, 0, 0x9000, "/GAME/a") == 0 && name(f(0x0E, 0x7C), 0, 0x10, 0, 0x9000, "/GAME/a") == 0 && name(f(0x0F, 0x79), 0, 0, 0, 0, "/GAME/a") == -4, "changed and renamed" + kind);
+        name(f(0x0D, 0x76), 0, 0, 9, 0x9000, "/GAME/b");
+        Check((b.At(0x9014) & 0xFFFF) == 0xA017, "its new bits" + kind);
+        if (newer)
+            Check(name(0x12, 0, 0, 0, 0, "/GAME") == 1 && with(0x14, {1}) == 0, "room in a folder");
+        Check(name(f(0x0F, 0x79), 0, 0, 0, 0, "/GAME") == -6 && name(f(0x0F, 0x79), 0, 0, 0, 0, "/GAME/b") == 0 && name(f(0x0F, 0x79), 0, 0, 0, 0, "/GAME") == 0, "deleted" + kind);
+        Check(with(f(0x11, 0x80), {0, 0}) == 0 && info(0) == -2 && with(f(0x10, 0x77), {0, 0}) == 0 && info(0) == -1 && info(0) == 0, "unformatted, formatted: another card" + kind);
+        Check(with(0x33, {0}) == 0 && b.io.missing.back() == "memory cards, function 0x00000033", "pages: not yet" + kind);
+    }
+}
+} // namespace
+
+void TestIoSide()
+{
+#if defined(_WIN32)
+    const int id = _getpid();
+#else
+    const int id = (int)getpid();
+#endif
+    const fs::path at = fs::temp_directory_path() / ("recomparch_ps2_io_" + std::to_string(id));
+    std::error_code ec;
+    fs::remove_all(at, ec), fs::create_directories(at);
+    std::ofstream(at / "text.txt") << "no module";
+    TestWire();
+    TestModules(at);
+    TestFiles(at);
+    TestPads();
+    TestCardCalls(at);
+    fs::remove_all(at, ec);
+}

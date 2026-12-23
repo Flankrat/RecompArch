@@ -1,0 +1,547 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+//
+// Memory cards (runtime/ps2/memory_card.h): what is written is read back by a second reader made after mymc's rules (public domain),
+// and no save is ever lost, whatever happens to the disk or to the program in the middle of it.
+#include "ps2/memory_card.h"
+
+#include <algorithm>
+#include <cstdio>
+#include <cstring>
+#include <fstream>
+#include <iterator>
+#include <map>
+#include <random>
+#if !defined(_WIN32)
+#include <csignal>
+#include <sys/resource.h>
+#include <unistd.h>
+#else
+#include <process.h>
+#endif
+
+void Check(bool ok, const std::string& what);
+
+namespace
+{
+namespace fs = std::filesystem;
+using Card = ps2::MemoryCard;
+using Data = std::vector<uint8_t>;
+constexpr uint32_t RW_NEW = Card::READ | Card::WRITE | Card::CREATE;
+constexpr size_t RAW = 528;
+
+struct Place // a folder of our own, gone at the end
+{
+    fs::path at;
+    Place()
+    {
+#if defined(_WIN32)
+        const int id = _getpid();
+#else
+        const int id = (int)getpid();
+#endif
+        at = fs::temp_directory_path() / ("recomparch_ps2_cards_" + std::to_string(id));
+        fs::remove_all(at);
+        fs::create_directories(at);
+    }
+    ~Place()
+    {
+        std::error_code ec;
+        fs::remove_all(at, ec);
+    }
+};
+Data FileOf(const fs::path& p)
+{
+    std::ifstream f(p, std::ios::binary);
+    Data d(fs::exists(p) ? (size_t)fs::file_size(p) : 0);
+    f.read((char*)d.data(), (std::streamsize)d.size());
+    return d;
+}
+void PutFile(const fs::path& p, const Data& d) { std::ofstream(p, std::ios::binary).write((const char*)d.data(), (std::streamsize)d.size()); }
+Data Some(uint32_t size, uint32_t seed)
+{
+    Data d(size);
+    std::mt19937 r(seed);
+    for (uint8_t& b : d)
+        b = (uint8_t)r();
+    return d;
+}
+int32_t Save(Card& c, const std::string& path, const Data& d, uint32_t part = 700)
+{
+    const int32_t f = c.Open(path, RW_NEW | Card::TRUNCATE);
+    if (f < 0)
+        return f;
+    for (size_t at = 0; at < d.size(); at += part)
+        if (const int32_t n = c.Write(f, &d[at], (uint32_t)std::min<size_t>(part, d.size() - at)); n < 0)
+            return c.Close(f), n;
+    return c.Close(f);
+}
+Data Load(Card& c, const std::string& path)
+{
+    Data d;
+    const int32_t f = c.Open(path, Card::READ);
+    if (f < 0)
+        return {0xBA, 0xD0};
+    uint8_t part[1500];
+    for (int32_t n; (n = c.Read(f, part, sizeof part)) > 0;)
+        d.insert(d.end(), part, part + n);
+    c.Close(f);
+    return d;
+}
+
+// The second reader: only the file, only the rules. Every path on the card with its content; a folder has the content "folder".
+using Tree = std::map<std::string, Data>;
+struct Reader
+{
+    Data image;
+    uint32_t first = 0;
+    std::string trouble;
+    uint32_t taken = 0;
+    uint32_t W(size_t cluster, uint32_t at) const
+    {
+        uint32_t v = 0;
+        const size_t p = (cluster * 2 + at / 512) * RAW + at % 512;
+        if (p + 4 <= image.size())
+            std::memcpy(&v, &image[p], 4);
+        return v;
+    }
+    uint32_t Next(uint32_t n) const { return W(W(W(0, 0x50 + n / 65536 * 4), n / 256 % 256 * 4), n % 256 * 4); }
+    Data Content(uint32_t at, uint32_t length)
+    {
+        Data d;
+        if (at == 0xFFFFFFFF && length)
+            trouble = "a file with a length and no place";
+        while (at != 0xFFFFFFFF && taken < 20000)
+        {
+            taken++;
+            if (!(at >> 31) && !(Next(at) >> 31))
+                trouble = "a piece in use that the table calls free";
+            for (uint32_t k = 0; k < 1024; k += 4)
+            {
+                const uint32_t v = W(first + at, k);
+                d.insert(d.end(), (const uint8_t*)&v, (const uint8_t*)&v + 4);
+            }
+            const uint32_t next = Next(at);
+            at = next == 0xFFFFFFFF ? next : next & 0x7FFFFFFF;
+        }
+        if (d.size() < length || (length && d.size() >= length + 1024 && d.size() > 1024))
+            trouble = "a chain that doesn't fit its length";
+        d.resize(length);
+        return d;
+    }
+    void Folder(const std::string& path, uint32_t at, uint32_t entries, uint32_t parent, uint32_t index, Tree& out)
+    {
+        const Data d = Content(at, entries * 512);
+        const auto U = [&](size_t p) { uint32_t v; std::memcpy(&v, &d[p], 4); return v; };
+        if (entries < 2 || std::strcmp((const char*)&d[64], ".") || std::strcmp((const char*)&d[512 + 64], "..") || (!path.empty() && (U(16) != parent || U(20) != index)))
+            trouble = "a folder that doesn't begin with itself: " + path;
+        for (uint32_t n = 2; n < entries && trouble.empty(); n++)
+        {
+            const size_t e = n * 512;
+            if (!(U(e) & 0x8000))
+                continue;
+            const std::string name = path + "/" + (const char*)&d[e + 64];
+            if (U(e) & 0x20)
+                out[name] = {'f'}, Folder(name, U(e + 16), U(e + 4), at, n, out);
+            else
+                out[name] = Content(U(e + 16), U(e + 4));
+        }
+    }
+    Tree Read()
+    {
+        Tree out;
+        first = W(0, 0x34);
+        if (image.size() != 8650752 || std::memcmp(image.data(), "Sony PS2 Memory Card Format ", 28) || W(0, 0x30) != 8192 || first != 41 || W(0, 0x38) != 8135)
+            trouble = "not a card";
+        else
+            Folder("", 0, W(first, 4), 0, 0, out);
+        uint32_t marked = 0;
+        for (uint32_t n = 0; n < 8135 && trouble.empty(); n++)
+            marked += Next(n) >> 31;
+        if (trouble.empty() && marked != taken)
+            trouble = std::to_string(marked) + " pieces marked, " + std::to_string(taken) + " in use";
+        return out;
+    }
+};
+Tree TreeOf(const fs::path& p, const std::string& what)
+{
+    Reader r;
+    r.image = FileOf(p);
+    Tree t = r.Read();
+    Check(r.trouble.empty(), "card file, " + what + ": " + r.trouble);
+    return t;
+}
+// The check bytes as the rules say, worked out bit by bit: with them one wrong bit can be found.
+bool ChecksRight(const Data& image)
+{
+    for (size_t p = 0; p < image.size(); p += RAW * 37)
+        for (int k = 0; k < 4; k++)
+        {
+            int line[7][2]{}, column[3][2]{};
+            for (int n = 0; n < 128; n++)
+                for (int b = 0; b < 8; b++)
+                    if (image[p + k * 128 + n] >> b & 1)
+                    {
+                        for (int l = 0; l < 7; l++)
+                            line[l][n >> l & 1] ^= 1;
+                        for (int c = 0; c < 3; c++)
+                            column[c][b >> c & 1] ^= 1;
+                    }
+            uint8_t want[3] = {0x77, 0x7F, 0x7F};
+            for (int l = 0; l < 7; l++)
+                want[1] ^= (uint8_t)(line[l][0] << l), want[2] ^= (uint8_t)(line[l][1] << l);
+            for (int c = 0; c < 3; c++)
+                want[0] ^= (uint8_t)(column[c][0] << c | column[c][1] << (4 + c));
+            if (std::memcmp(want, &image[p + 512 + k * 3], 3))
+                return false;
+        }
+    return true;
+}
+
+void TestCalls(const fs::path& at)
+{
+    const fs::path file = at / "calls" / "card1.ps2";
+    Card c;
+    std::string why;
+    c.clock = [] { return 1798000000ll; }; // Dec 23 2026, 04:26:40 at Greenwich: 13:26:40 in Japan
+    Check(c.Open("/A", 1) == Card::NO_CARD && c.Delete("/A") == Card::NO_CARD && c.Format() == Card::NO_CARD, "no card");
+    Check(c.Insert(file, why) && why.empty() && c.Formatted() && c.Free() == 7999 && !fs::exists(file), "a new card is empty and costs no file");
+    Check(c.Open("/GAME/save", RW_NEW) == Card::NO_ENTRY && c.Open("GAME", Card::NEW_FOLDER) == 0 && c.Open("/GAME", Card::NEW_FOLDER) == Card::NO_ENTRY, "folders");
+    Check(!fs::exists(file), "a folder alone waits");
+    const Data a = Some(5000, 1), b = Some(1024, 2);
+    Check(Save(c, "/GAME/save", a) == 0 && fs::file_size(file) == 8650752 && !fs::exists(at / "calls" / "card1.ps2.new"), "a closed file is on the disk");
+    Check(TreeOf(file, "one save") == Tree{{"/GAME", {'f'}}, {"/GAME/save", a}} && ChecksRight(FileOf(file)), "one save, read by the second reader");
+    Check(c.Free() == 7999 - 1 - 1 - 1 - 5, "what a folder, its entry and 5,000 bytes take"); // (both folders grew by a piece)
+    Card::Entry e;
+    Check(c.Info("/GAME/save", e) == 0 && e.length == 5000 && e.mode == 0x8497 && e.created == Card::Time{0, 40, 26, 13, 23, 12, 0xEA, 7}, "the entry: length, bits, Japan's time");
+    // The current folder, and ways to write a path.
+    Check(c.Folder() == "/" && c.ChangeFolder("GAME") == 0 && c.Folder() == "/GAME" && Load(c, "save") == a && Load(c, "./../GAME//save") == a && c.ChangeFolder("save") == Card::NO_ENTRY, "current folder");
+    Check(c.ChangeFolder("../..") == 0 && c.Folder() == "/", "above the root is the root");
+    // Reading and writing in the middle, over the end, past the end.
+    const int32_t f = c.Open("/GAME/save", 3);
+    uint8_t got[64];
+    Check(c.Seek(f, 1020, 0) == 1020 && c.Read(f, got, 8) == 8 && !std::memcmp(got, &a[1020], 8) && c.Seek(f, -10, 2) == 4990 && c.Read(f, got, 64) == 10 && c.Read(f, got, 64) == 0, "reads over a border and at the end");
+    Check(c.Seek(f, -99999, 1) == 0 && c.Seek(f, 1, 7) == Card::DENIED && c.Seek(f, 6500, 0) == 6500 && c.Write(f, "xyz", 3) == 3 && c.Close(f) == 0, "a write past the end");
+    Data longer = a;
+    longer.resize(6500), longer.insert(longer.end(), {'x', 'y', 'z'});
+    Check(Load(c, "/GAME/save") == longer && TreeOf(file, "a gap")["/GAME/save"] == longer, "the gap reads as zeros");
+    // Rights, numbers, names.
+    Check(c.Read(f, got, 1) == Card::DENIED && c.Close(f) == Card::DENIED && c.Close(-1) == Card::DENIED && c.Close(99) == Card::DENIED, "a closed number");
+    const int32_t r = c.Open("/GAME/save", 1);
+    Check(c.Write(r, "x", 1) == Card::DENIED && c.Delete("/GAME/save") == Card::DENIED, "a file opened to read is not written, an open one not deleted");
+    c.Close(r);
+    Check(c.Open("/GAME", 1) == Card::NO_ENTRY && c.Open("/", 1) == Card::NO_ENTRY && c.Open("/GAME/a*", RW_NEW) == Card::NO_ENTRY && c.Open("/GAME/\x01", RW_NEW) == Card::NO_ENTRY, "names that are none");
+    int32_t many[6];
+    for (int n = 0; n < 6; n++)
+        many[n] = c.Open("/GAME/save", 1);
+    Check(many[4] == 4 && many[5] == Card::TOO_MANY, "five files at once");
+    for (int n = 0; n < 5; n++)
+        c.Close(n);
+    e.mode = Card::M_READ | Card::M_HIDDEN;
+    Check(c.SetInfo("/GAME/save", Card::C_MODE, e) == 0 && c.Info("/GAME/save", e) == 0 && e.mode == 0xA011 && c.Open("/GAME/save", 3) == Card::DENIED && c.Delete("/GAME/save") == Card::DENIED, "a protected file");
+    e.mode = 7;
+    c.SetInfo("/GAME/save", Card::C_MODE, e);
+    e.name = "a name of far more than thirty-one letters";
+    Check(c.SetInfo("/GAME/save", Card::C_NAME, e) == 0 && Load(c, "/GAME/" + e.name) == longer && c.Info("/GAME/save", e) == Card::NO_ENTRY, "a long name, cut the same way each time");
+    e.name = "b";
+    Save(c, "/GAME/b", b);
+    Check(c.SetInfo("/GAME/a name of far more than thirty-on", Card::C_NAME, e) == Card::DENIED, "a name that is taken");
+    // Lists.
+    std::vector<Card::Entry> l;
+    Check(c.List("/GAME/*", false, 3, l) == 3 && l[0].name == "." && l[1].name == ".." && c.List("", true, 3, l) == 1 && l[0].name == "b" && l[0].length == 1024 && c.List("", true, 3, l) == 0, "a list in two parts");
+    Check(c.List("/GAME/?", false, 9, l) == 2 && c.List("/*", false, 9, l) == 3 && l[2].name == "GAME" && c.List("/GAME", false, 9, l) == 1 && (l[0].mode & 0x20) && c.List("/NO/*", false, 9, l) == Card::NO_ENTRY && c.List("/N*", false, 9, l) == 0, "patterns");
+    Check(c.FreeEntries("/GAME") == 0 && c.FreeEntries("/") == 1 && c.FreeEntries("/x") == Card::NO_ENTRY, "room in a folder");
+    // Away again.
+    Check(c.Delete("/GAME") == Card::NOT_EMPTY && c.Delete("/GAME/b") == 0 && c.Delete("/GAME/b") == Card::NO_ENTRY && c.Delete("/") == Card::DENIED, "a folder with something in it stays");
+    Check(c.Delete("/GAME/a name of far more than thirty-on") == 0 && c.ChangeFolder("/GAME") == 0 && c.Delete("/GAME") == 0 && c.Folder() == "/", "an empty one goes");
+    Check(TreeOf(file, "deletions wait").size() == 3, "deletions alone wait");
+    for (int n = 0; n < 59; n++)
+        c.HalfPicture();
+    Check(TreeOf(file, "59 half pictures").size() == 3, "for a second");
+    c.HalfPicture();
+    Check(TreeOf(file, "60 half pictures").empty() && c.Free() == 7998, "and no longer");
+    Check(Save(c, "/x", b) == 0 && c.Format() == 0 && TreeOf(file, "formatted").empty() && c.Free() == 7999, "formatted");
+    Check(c.Unformat() == 0 && !c.Formatted() && c.Present() && c.Open("/x", RW_NEW) == Card::NO_FORMAT && c.List("/*", false, 9, l) == Card::NO_FORMAT, "unformatted");
+    Card again;
+    Check(again.Insert(file, why) && again.Present() && !again.Formatted() && again.Format() == 0 && Save(again, "/y", b) == 0 && TreeOf(file, "formatted again").size() == 1, "an unformatted card can be formatted");
+    Check(c.Eject() && !c.Present(), "taken out");
+}
+
+void TestFullCard(const fs::path& at)
+{
+    Card c;
+    std::string why;
+    c.Insert(at / "full.ps2", why);
+    const int32_t f = c.Open("/big", RW_NEW);
+    const Data part = Some(100000, 3);
+    uint32_t written = 0;
+    int32_t v;
+    while ((v = c.Write(f, part.data(), (uint32_t)part.size())) > 0)
+        written += (uint32_t)v;
+    const uint32_t left = c.Free();
+    Check(v == Card::FULL && written == 8100000 && left == 7998 - 7911 && c.Write(f, part.data(), left * 1024 + 1024 - written % 1024 + 1) == Card::FULL && c.Free() == left, "a full card takes nothing of what doesn't fit");
+    Check(c.Write(f, part.data(), left * 1024 + 1024 - written % 1024) > 0 && c.Free() == 0 && c.Write(f, "x", 1) == Card::FULL && c.Open("/more", RW_NEW) >= 0 && c.Open("/D", Card::NEW_FOLDER) == Card::FULL, "to the last byte");
+    Check(c.Close(f) == 0 && TreeOf(at / "full.ps2", "full").size() == 2, "a full card is whole");
+    c.Close(1);
+    Check(c.Delete("/big") == 0 && c.Free() == 7998, "all of it comes back");
+}
+
+// Random files and folders, the same in a model; the file on the disk must be the model at every close.
+void TestRandom(const fs::path& at)
+{
+    for (uint32_t seed = 1; seed <= 3; seed++)
+    {
+        const fs::path file = at / ("random" + std::to_string(seed) + ".ps2");
+        std::mt19937 r(seed);
+        Card c;
+        std::string why;
+        c.Insert(file, why);
+        Tree model;
+        bool same = true;
+        int closes = 0;
+        for (int n = 0; n < 400 && same; n++)
+        {
+            std::string path;
+            for (uint32_t deep = 1 + r() % 3; deep; deep--)
+                path += "/" + std::string(1, (char)('a' + r() % 4));
+            const auto it = model.find(path);
+            const std::string above = path.substr(0, path.rfind('/'));
+            const bool inside = above.empty() || (model.contains(above) && model[above] == Data{'f'});
+            const auto below = model.upper_bound(path + "/");
+            const bool filled = below != model.end() && below->first.starts_with(path + "/");
+            switch (r() % 8)
+            {
+            case 0: case 1: case 2:
+                same = (c.Open(path, Card::NEW_FOLDER) == 0) == (inside && it == model.end());
+                if (inside && it == model.end())
+                    model[path] = {'f'};
+                break;
+            case 3: case 4:
+                same = (c.Delete(path) == 0) == (it != model.end() && !filled);
+                if (it != model.end() && !filled)
+                    model.erase(path);
+                break;
+            default:
+                if (closes >= 14 || (it != model.end() && it->second == Data{'f'}))
+                    break;
+                const Data d = Some(2 + r() % 20000, r());
+                same = (Save(c, path, d, 1 + r() % 5000) == 0) == inside;
+                if (inside)
+                    model[path] = d, closes++, same = same && TreeOf(file, "random") == model;
+            }
+        }
+        for (const auto& [path, d] : model)
+            if (d != Data{'f'})
+                same = same && Load(c, path) == d;
+        same = c.Eject() && same && TreeOf(file, "random, at the end") == model;
+        Check(same && closes > 5, "random files and folders " + std::to_string(seed));
+    }
+}
+
+// The heart of it: a save is replaced as games do it, and at every single step the disk is full, or the program is ended.
+void TestNothingIsLost(const fs::path& at)
+{
+    const fs::path file = at / "kept.ps2", spare = at / "kept.ps2.new";
+    const Data old = Some(9000, 7), other = Some(300, 8), fresh = Some(12000, 9);
+    std::string why;
+    {
+        Card c;
+        c.Insert(file, why);
+        c.Open("/G", Card::NEW_FOLDER);
+        Save(c, "/G/save", old), Save(c, "/G/other", other);
+    }
+    const Data before = FileOf(file);
+    const Tree was = TreeOf(file, "before"), will = {{"/G", {'f'}}, {"/G/save", fresh}, {"/G/other", other}};
+    int steps = 0;
+    for (const Card::Step kind : {Card::FAIL, Card::GONE})
+        for (int at_step = 0; at_step < 14; at_step++)
+        {
+            const std::string what = std::string(kind == Card::FAIL ? "disk full" : "program ended") + " at step " + std::to_string(at_step);
+            PutFile(file, before);
+            fs::remove(spare);
+            Card c;
+            c.Insert(file, why);
+            int seen = 0;
+            c.before_step = [&](int step) { return seen++, step == at_step ? kind : Card::GO; };
+            const int32_t reader = c.Open("/G/other", 1), half = c.Open("/G/half", RW_NEW);
+            c.Write(half, "half", 4);
+            const bool deleted = c.Delete("/G/save") == 0;
+            const int32_t v = Save(c, "/G/save", fresh);
+            steps = std::max(steps, seen);
+            const bool hit = at_step < seen;
+            if (kind == Card::FAIL && hit)
+            {
+                Check(deleted && v == Card::FULL && !c.problem.empty() && FileOf(file) == before && !fs::exists(spare), what + ": an error, and the old file stays");
+                Check(Load(c, "/G/save") == old && c.Write(half, "x", 1) == Card::DENIED && c.Close(half) == Card::DENIED && c.Info("/G/half", *std::make_unique<Card::Entry>()) == Card::NO_ENTRY, what + ": the card says what the disk says");
+                uint8_t b[300];
+                Check(c.Read(reader, b, 300) == 300 && !std::memcmp(b, other.data(), 300), what + ": a file open to read goes on");
+                c.before_step = nullptr;
+                Check(Save(c, "/G/save", fresh) == 0 && Load(c, "/G/save") == fresh && c.Eject() && TreeOf(file, what) == will, what + ": the next try works");
+                continue;
+            }
+            if (hit)
+            {
+                // Somebody else opens the card afterwards.
+                Card next;
+                Check(FileOf(file) == before && next.Insert(file, why) && Load(next, "/G/save") == old, what + ": the old save is there");
+                Check(Save(next, "/G/save", fresh) == 0 && !fs::exists(spare) && TreeOf(file, what) == will, what + ": and can be replaced");
+                next.Eject();
+                c.before_step = [](int) { return Card::GONE; };
+                continue;
+            }
+            Tree now = TreeOf(file, what);
+            now.erase("/G/half");
+            Check(v == 0 && now == will, what + ": beyond the last step it is there");
+        }
+    Check(steps == 12, "steps of one save: " + std::to_string(steps)); // the new file, nine parts, the disk's word, the exchange
+    // Ended after the old save was deleted and before the new one was closed.
+    PutFile(file, before);
+    {
+        Card c;
+        c.Insert(file, why);
+        c.before_step = [](int) { return Card::GONE; };
+        c.Delete("/G/save");
+        c.Write(c.Open("/G/save", RW_NEW), fresh.data(), 5000);
+        for (int n = 0; n < 200; n++)
+            c.HalfPicture(); // (a file is being written: no quiet)
+        Check(FileOf(file) == before, "deleted, half written, ended: nothing has happened to the old one");
+    }
+    Check(TreeOf(file, "as before") == was, "as before");
+    // A deletion that the disk refuses stays wanted.
+    {
+        Card c;
+        c.Insert(file, why);
+        bool full = true;
+        int tries = 0;
+        c.before_step = [&](int step) { return tries += step == 0, full ? Card::FAIL : Card::GO; };
+        c.Delete("/G/other");
+        for (int n = 0; n < 300; n++)
+            c.HalfPicture();
+        Check(tries == 1 && FileOf(file) == before && Load(c, "/G/other") == Data{0xBA, 0xD0}, "tried once, then a pause");
+        full = false;
+        for (int n = 0; n < 400; n++)
+            c.HalfPicture();
+        Check(tries == 2 && TreeOf(file, "a late deletion").size() == 2, "and done later");
+    }
+    // A disk that can't exchange files at once: the old one is gone, the new one whole, or not whole.
+    fs::rename(file, spare);
+    {
+        Card c;
+        Check(c.Insert(file, why) && fs::exists(file) && !fs::exists(spare) && Load(c, "/G/save") == old, "the left-over is the card");
+    }
+    fs::rename(file, spare);
+    Data torn = FileOf(spare);
+    std::memset(&torn[torn.size() / 2 + 5], 0x5A, 4000);
+    PutFile(spare, torn);
+    {
+        Card c;
+        std::vector<Card::Entry> l;
+        Check(c.Insert(file, why) && !fs::exists(file) && c.List("/*", false, 9, l) == 2, "half a left-over isn't");
+    }
+#if !defined(_WIN32)
+    // A real refusal, not a pretended one: files may not grow above 3 MB.
+    PutFile(file, before);
+    rlimit was_limit{};
+    getrlimit(RLIMIT_FSIZE, &was_limit);
+    auto* const was_signal = std::signal(SIGXFSZ, SIG_IGN);
+    const rlimit small{3u << 20, was_limit.rlim_max};
+    Card c;
+    c.Insert(file, why);
+    setrlimit(RLIMIT_FSIZE, &small);
+    const int32_t v = Save(c, "/G/save", fresh);
+    setrlimit(RLIMIT_FSIZE, &was_limit);
+    std::signal(SIGXFSZ, was_signal);
+    Check(v == Card::FULL && FileOf(file) == before && !fs::exists(spare) && Load(c, "/G/save") == old, "the system refuses a big file");
+#endif
+}
+
+void TestForeignFiles(const fs::path& at)
+{
+    const fs::path file = at / "foreign.ps2";
+    Card c;
+    std::string why;
+    std::vector<Card::Entry> l;
+    const auto refused = [&](const Data& d, const std::string& what) {
+        PutFile(file, d);
+        why.clear();
+        const bool in = c.Insert(file, why);
+        Check(!in && !why.empty() && !c.Present() && c.Open("/x", RW_NEW) == Card::NO_CARD && c.Format() == Card::NO_CARD && c.Eject() && FileOf(file) == d, what + " is refused and left alone");
+    };
+    refused(Some(1000, 1), "a small file");
+    refused({}, "an empty file");
+    refused(Data(8388608), "a card without check bytes");
+    refused(Some(8650752, 2), "noise of the right size");
+    fs::remove(file);
+    fs::create_directory(file);
+    Check(!c.Insert(file, why) && !c.Present(), "a folder is refused");
+    fs::remove(file);
+    c.Insert(file, why);
+    c.Open("/G", Card::NEW_FOLDER);
+    for (int n = 0; n < 12; n++)
+        Save(c, "/G/f" + std::to_string(n), Some(3000, n));
+    c.Eject();
+    const Data good = FileOf(file);
+    for (const uint32_t field : {0x28u, 0x2Au, 0x2Cu, 0x30u, 0x34u, 0x38u, 0x3Cu, 0x40u, 0x44u, 0x50u, 0x150u})
+        for (const uint32_t v : {0u, 0xFFFFFFFFu, 0x7FFFFFFFu, 8191u})
+        {
+            Data d = good;
+            std::memcpy(&d[field], &v, field == 0x150 ? 1 : field < 0x30 ? 2 : 4);
+            PutFile(file, d);
+            if (c.Insert(file, why)) // (some of these still make sense)
+                c.List("/G/*", false, 99, l), Load(c, "/G/f3"), Save(c, "/G/new", Some(5000, 1));
+            else
+                Check(FileOf(file) == d, "a broken description is left alone");
+            c.before_step = [](int) { return Card::FAIL; };
+            c.Eject();
+            c.before_step = nullptr;
+        }
+    // Wrong tables, entries, lengths: nothing may crash, hang or leave the card (the checkers watch).
+    std::mt19937 r(5);
+    int opened = 0;
+    for (int n = 0; n < 150; n++)
+    {
+        Data d = good;
+        for (int k = 0; k < 30; k++)
+        {
+            const uint32_t cluster = std::array<uint32_t, 4>{8, 9, (uint32_t)(41 + r() % 12), 9}[r() % 4], at_byte = (uint32_t)(r() % 256 * 4);
+            const uint32_t v = std::array<uint32_t, 5>{(uint32_t)r(), (uint32_t)(0x80000000u | r() % 9000), 0xFFFFFFFFu, (uint32_t)(r() % 64), 0x7FFFFFFFu}[r() % 5];
+            std::memcpy(&d[(cluster * 2 + at_byte / 512) * RAW + at_byte % 512], &v, 4);
+        }
+        PutFile(file, d);
+        if (!c.Insert(file, why))
+            continue;
+        opened++;
+        c.before_step = [](int) { return Card::FAIL; };
+        c.List("/*", false, 50, l), c.List("/G/*", false, 5000, l);
+        for (int k = 0; k < 12; k++)
+        {
+            const std::string name = "/G/f" + std::to_string(k);
+            uint8_t b[4000];
+            const int32_t f = c.Open(name, 3);
+            c.Read(f, b, sizeof b), c.Seek(f, (int32_t)(r() % 20000), 0), c.Write(f, b, 3000), c.Close(f);
+            if (k & 1)
+                c.Delete(name);
+        }
+        c.Open("/G/H", Card::NEW_FOLDER), Save(c, "/G/H/x", Some(100, 1)), c.Delete("/G"), c.FreeEntries("/G"), c.Eject();
+        c.before_step = nullptr;
+    }
+    Check(opened > 10, "broken cards that were opened: " + std::to_string(opened));
+    // A write that another program's driver left half done: the block is taken from the backup.
+    Data d = good;
+    const size_t journal = (size_t)1022 * 16 * RAW, backup = (size_t)1023 * 16 * RAW, block = (size_t)5 * 16 * RAW;
+    std::memcpy(&d[backup], &d[block], 16 * RAW), std::memset(&d[block], 0, 16 * RAW);
+    const uint32_t five = 5;
+    std::memcpy(&d[journal], &five, 4);
+    PutFile(file, d);
+    Check(c.Insert(file, why) && c.List("/G/*", false, 99, l) == 14 && Load(c, "/G/f11") == Some(3000, 11) && c.Eject() && FileOf(file)[journal] == 0, "a half done write is finished");
+}
+} // namespace
+
+void TestCards()
+{
+    const Place place;
+    TestCalls(place.at);
+    TestFullCard(place.at);
+    TestRandom(place.at);
+    TestNothingIsLost(place.at);
+    TestForeignFiles(place.at);
+}

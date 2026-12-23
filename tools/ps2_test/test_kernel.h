@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //
 // Just enough PlayStation 2 around the main processor to run small test programs: threads,
-// semaphores, and an I/O processor that only knows how to print. Written for the tests; the family's
-// own system replacement comes in a later stage. No system files are involved.
+// semaphores, interrupts. Files, pads and memory cards are answered by runtime/ps2/iop.h. Written for the tests; the
+// family's own system replacement comes in a later stage. No system files are involved.
 #pragma once
 #include <cstdint>
 #include <deque>
@@ -14,6 +14,7 @@
 
 #include "ps2/ee_mips.h"
 #include "ps2/hardware.h"
+#include "ps2/iop.h"
 #include "ps2/ps2_elf.h"
 #include "ps2/vu.h"
 
@@ -38,6 +39,7 @@ public:
     std::function<bool(const hw::Machine&, uint32_t which)> shown;
     const hw::Machine& Hardware() const { return hw_; }
 
+    iop::Side io; // set its folder, cards and pads before Run
     std::string output, problem;
     uint64_t interpreted = 0, instructions = 0;
     std::map<uint32_t, uint64_t> missed; // where the interpreter had to start, and how often
@@ -89,10 +91,10 @@ private:
     int32_t StartThread(uint32_t id, uint32_t arg);
     int32_t EndThread(uint32_t id);
     int32_t Wakeup(uint32_t id);
-    // The pretend I/O processor
+    // The I/O processor's side
+    uint8_t* Place(uint32_t address, uint32_t size); // so many bytes of memory from there on, or nullptr
+    void HalfPictures();
     void SifTransfer(uint32_t list, uint32_t count);
-    void SifCommand(uint32_t at);
-    void ToMain(uint32_t cid, const std::vector<uint32_t>& words);
     void Interrupts(); // hands waiting commands to the program's handler
 
     uint32_t U32(uint32_t address) { return ee::Load<uint32_t>(s_, address); }
@@ -100,7 +102,7 @@ private:
     uint32_t Arg(int n) const { return s_.r[4 + n].w[0]; }
 
     ee::State s_{};
-    std::vector<uint8_t> ram_, scratch_, hardware_, iop_, vu_memory_;
+    std::vector<uint8_t> ram_, scratch_, hardware_, vu_memory_;
     vu::Machine vu_[2];
     hw::Machine hw_;
     int64_t max_ = 0;
@@ -112,6 +114,5 @@ private:
     std::vector<Handler> handlers_; // in the order they are called
     uint32_t handler_id_ = 0;
     std::map<uint32_t, uint32_t> own_syscalls_, sif_regs_;
-    uint32_t main_buffer_ = 0;
-    std::deque<std::vector<uint32_t>> to_main_;
+    uint64_t pictures_ = 0; // half pictures the I/O processor's side has been told of
 };

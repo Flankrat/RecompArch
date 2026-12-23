@@ -44,6 +44,8 @@ void TestVectorUnits(); // vu_test.cpp
 void TestGraphics();    // gs_test.cpp
 gs::Picture FirstPicture();
 void TestHardware();    // hw_test.cpp
+void TestCards();       // card_test.cpp
+void TestIoSide();      // iop_test.cpp
 
 namespace
 {
@@ -730,8 +732,27 @@ bool WritePicture(const std::string& path, const gs::Picture& p) // as PPM
         out.put((char)v).put((char)(v >> 8)).put((char)(v >> 16));
     return (bool)out;
 }
+struct Outside // what hangs on the I/O processor
+{
+    std::string folder, cards[2], press;
+};
+// "30:4000,35:0,40:8000": from half picture 30 on the buttons 4000 are pressed, and so on (iop::Button, hexadecimal).
+uint16_t Pressed(const std::string& press, uint64_t now)
+{
+    uint16_t v = 0;
+    for (const char* p = press.c_str(); *p;)
+    {
+        char* end;
+        const uint64_t at = std::strtoull(p, &end, 10);
+        const uint16_t buttons = *end == ':' ? (uint16_t)std::strtoul(end + 1, &end, 16) : (uint16_t)0;
+        if (at <= now)
+            v = buttons;
+        p = *end == ',' ? end + 1 : end + std::strlen(end);
+    }
+    return v;
+}
 int RunProgram(const std::string& path, const std::string& expected, const std::string& library, const std::string& starts, const std::string& vu_library,
-               const std::string& vu_folder, bool show, int pictures, const std::string& picture_file)
+               const std::string& vu_folder, bool show, int pictures, const std::string& picture_file, const Outside& outside)
 {
     std::vector<uint8_t> file, want;
     if (!ReadFile(path, file))
@@ -766,6 +787,20 @@ int RunProgram(const std::string& path, const std::string& expected, const std::
     }
     TestMachine machine;
     machine.UseVuPrograms(vu_code);
+    machine.io.folder = outside.folder;
+    for (int n = 0; n < 2; n++)
+        if (!outside.cards[n].empty() && !machine.io.card[n].Insert(outside.cards[n], error))
+            std::printf("%s: %s\n", outside.cards[n].c_str(), error.c_str());
+    for (ps2::MemoryCard& c : machine.io.card)
+        c.clock = [] { return (int64_t)1798000000; }; // (always the same, so that runs can be compared)
+    uint64_t half_pictures = 0; // the pad is asked once in each
+    machine.io.pad = [&](int port) {
+        iop::Pad p;
+        p.there = port == 0;
+        p.buttons = p.there ? Pressed(outside.press, half_pictures++) : (uint16_t)0;
+        return p;
+    };
+    machine.io.rumble = [&](int, bool small, uint8_t big) { machine.output += "(motors: " + std::to_string(small) + " " + std::to_string(big) + ")\n"; };
     // Pictures: every one that is ready is folded into one number, so that two runs can be compared.
     uint64_t fold = 0xCBF29CE484222325ull;
     int seen = 0;
@@ -795,6 +830,8 @@ int RunProgram(const std::string& path, const std::string& expected, const std::
     }
     if (show)
         std::printf("%s\n", machine.output.c_str());
+    for (const std::string& m : machine.io.missing)
+        std::printf("       not there: %s\n", m.c_str());
     int wrong = 0, total = 0;
     if (!expected.empty())
     {
@@ -858,6 +895,7 @@ int main(int argc, char** argv)
 {
     std::string program, expected, library, module, starts, vu_library, vu_folder;
     std::string last_picture;
+    Outside outside;
     int pictures = 0;
     bool show = false;
     for (int n = 1; n < argc; n++)
@@ -886,12 +924,19 @@ int main(int argc, char** argv)
             pictures = std::max(1, std::atoi(argv[++n]));
         else if (a == "--last-picture" && more)
             last_picture = argv[++n];
+        else if (a == "--folder" && more) // the program's own files: host: and cdrom0:
+            outside.folder = argv[++n];
+        else if ((a == "--card" || a == "--card2") && more) // a memory card's file
+            outside.cards[a == "--card2"] = argv[++n];
+        else if (a == "--press" && more) // buttons over time, see Pressed
+            outside.press = argv[++n];
         else if (a == "--module" && more)
             module = argv[++n];
         else
         {
             std::printf("usage: recomparch_ps2_test [--program P.elf [--expected F] [--compiled LIB] [--interpreted LIST]\n"
                         "       [--vu-compiled LIB] [--vu-programs FOLDER] [--show]\n"
+                        "       [--folder FILES] [--card C.ps2] [--card2 C.ps2] [--press 30:4000,35:0]\n"
                         "       [--pictures N [--last-picture OUT.ppm]] | --module M.irx | --picture OUT.ppm]\n");
             return 2;
         }
@@ -899,7 +944,7 @@ int main(int argc, char** argv)
     if (!module.empty())
         return ShowModule(module);
     if (!program.empty())
-        return RunProgram(program, expected, library, starts, vu_library, vu_folder, show, pictures, last_picture);
+        return RunProgram(program, expected, library, starts, vu_library, vu_folder, show, pictures, last_picture, outside);
     TestTable();
     TestFloats();
     TestFloats4();
@@ -910,6 +955,8 @@ int main(int argc, char** argv)
     TestVectorUnits();
     TestGraphics();
     TestHardware();
+    TestCards();
+    TestIoSide();
     std::printf("%d checks, %d failed\n", g_checks, g_failed);
     return g_failed ? 1 : 0;
 }
