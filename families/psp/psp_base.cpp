@@ -306,6 +306,16 @@ int psp_base_picture(uint32_t *pixels)
     if (!gpu->GetCurrentFramebuffer(shown, GPU_DBG_FRAMEBUF_DISPLAY) || !shown.GetData()) return 0;
     const u32 stride = shown.GetStride(), height = shown.GetHeight();
     memset(pixels, 0, 480 * 272 * 4);
+    if (shown.GetFormat() == GPU_DBG_FORMAT_8888)       // (what nearly every program shows, every frame)
+    {
+        for (u32 y = 0; y < 272 && y < height; y++)
+        {
+            const u8 *from = shown.GetData() + 4 * (size_t)stride * (shown.GetFlipped() ? height - 1 - y : y);
+            uint32_t *to = pixels + 480 * y;
+            for (u32 x = 0; x < 480 && x < stride; x++) to[x] = from[4 * x + 2] | from[4 * x + 1] << 8 | from[4 * x] << 16;
+        }
+        return 1;
+    }
     for (u32 y = 0; y < 272 && y < height; y++)
         for (u32 x = 0; x < 480 && x < stride; x++)
         {

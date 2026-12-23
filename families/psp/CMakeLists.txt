@@ -137,9 +137,13 @@ target_include_directories(psp_family_play PRIVATE ${PSP_RUNTIME})
 if(NOT WIN32)
     target_link_libraries(psp_family_play PRIVATE Threads::Threads ${CMAKE_DL_LIBS})
 endif()
-get_directory_property(PSP_HAS_PARENT PARENT_DIRECTORY)
-if(PSP_HAS_PARENT)
-    set(RECOMP_PSP_SOURCE ${PPSSPP_DIR} PARENT_SCOPE)
+if(RECOMP_OUT_DIR)      # (as a part of the program: the library lies beside it, with what it reads and PPSSPP's licence)
+    set_target_properties(recomparch_psp PROPERTIES RUNTIME_OUTPUT_DIRECTORY ${RECOMP_OUT_DIR} RUNTIME_OUTPUT_DIRECTORY_RELWITHDEBINFO ${RECOMP_OUT_DIR}
+        RUNTIME_OUTPUT_DIRECTORY_RELEASE ${RECOMP_OUT_DIR} LIBRARY_OUTPUT_DIRECTORY ${RECOMP_OUT_DIR})
+    add_custom_command(TARGET recomparch_psp POST_BUILD
+        COMMAND ${CMAKE_COMMAND} -E make_directory ${RECOMP_OUT_DIR}/console_files/psp ${RECOMP_OUT_DIR}/licenses
+        COMMAND ${CMAKE_COMMAND} -E copy_if_different ${PPSSPP_DIR}/assets/compat.ini ${RECOMP_OUT_DIR}/console_files/psp/compat.ini
+        COMMAND ${CMAKE_COMMAND} -E copy_if_different ${PPSSPP_DIR}/LICENSE.TXT ${RECOMP_OUT_DIR}/licenses/PPSSPP.txt VERBATIM)
 endif()
 
 # ATRAC music: PPSSPP's file parser and decoders on our own test files (tools/psp/atrac_compare.sh)
