@@ -1099,6 +1099,44 @@ if(WIN32)
                                                   RUNTIME_OUTPUT_DIRECTORY_RELEASE ${RECOMP_OUT_DIR})
 endif()
 
+# recomparch_gx_fifo_test: the command processor's FIFO, its breakpoint and the FIFO reset
+# (runtime/gx/gx_fifo.cpp, #included whole) driven by the register sequences games write
+# (tools/gx_fifo_test)
+if(WIN32 OR LINUX)
+    add_executable(recomparch_gx_fifo_test tools/gx_fifo_test/main.cpp)
+    target_include_directories(recomparch_gx_fifo_test PRIVATE runtime runtime/gx)
+    if(MSVC_FRONTEND)
+        target_compile_options(recomparch_gx_fifo_test PRIVATE /EHsc /utf-8 /std:c++latest)
+        target_compile_definitions(recomparch_gx_fifo_test PRIVATE NOMINMAX WIN32_LEAN_AND_MEAN _CRT_SECURE_NO_WARNINGS)
+    else()
+        target_compile_options(recomparch_gx_fifo_test PRIVATE -include ${CMAKE_SOURCE_DIR}/runtime/platform/compat.h)
+        target_link_options(recomparch_gx_fifo_test PRIVATE -static-libstdc++ -static-libgcc)
+        target_link_libraries(recomparch_gx_fifo_test PRIVATE pthread)
+    endif()
+    set_target_properties(recomparch_gx_fifo_test PROPERTIES RUNTIME_OUTPUT_DIRECTORY ${RECOMP_OUT_DIR}
+                                                      RUNTIME_OUTPUT_DIRECTORY_RELWITHDEBINFO ${RECOMP_OUT_DIR}
+                                                      RUNTIME_OUTPUT_DIRECTORY_RELEASE ${RECOMP_OUT_DIR})
+endif()
+
+# recomparch_irq_test: the native interrupt dispatcher and handlers (runtime/audio/native_irq.cpp,
+# #included whole) on a made-up OS: they take no more of the interrupted thread's stack than the
+# console's, also nested (tools/irq_test, with address names of its own ahead of the build's)
+if(WIN32 OR LINUX)
+    add_executable(recomparch_irq_test tools/irq_test/main.cpp runtime/cpu/code_shape.cpp)
+    target_include_directories(recomparch_irq_test BEFORE PRIVATE tools/irq_test)
+    target_include_directories(recomparch_irq_test PRIVATE runtime)
+    if(MSVC_FRONTEND)
+        target_compile_options(recomparch_irq_test PRIVATE /EHsc /utf-8 /std:c++latest)
+        target_compile_definitions(recomparch_irq_test PRIVATE NOMINMAX WIN32_LEAN_AND_MEAN _CRT_SECURE_NO_WARNINGS)
+    else()
+        target_compile_options(recomparch_irq_test PRIVATE -include ${CMAKE_SOURCE_DIR}/runtime/platform/compat.h)
+        target_link_options(recomparch_irq_test PRIVATE -static-libstdc++ -static-libgcc)
+    endif()
+    set_target_properties(recomparch_irq_test PROPERTIES RUNTIME_OUTPUT_DIRECTORY ${RECOMP_OUT_DIR}
+                                                  RUNTIME_OUTPUT_DIRECTORY_RELWITHDEBINFO ${RECOMP_OUT_DIR}
+                                                  RUNTIME_OUTPUT_DIRECTORY_RELEASE ${RECOMP_OUT_DIR})
+endif()
+
 # recomparch_renderer_test: the renderer (runtime/gx/renderer.cpp, #included whole so its file-private
 # state is reachable) against recording stand-ins for the graphics backend, memory, config and the
 # other subsystems it calls (tools/renderer_test): texture lookup incl. EFB copies, EFB peeks, bypass

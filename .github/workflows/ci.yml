@@ -273,6 +273,12 @@ jobs:
         if: runner.os == 'Windows'
         run: out/recomparch_cng_test
 
+      - name: recomparch_irq_test
+        run: out/recomparch_irq_test
+
+      - name: recomparch_gx_fifo_test
+        run: out/recomparch_gx_fifo_test
+
       - name: recomparch_stack_test (Windows)
         if: runner.os == 'Windows'
         run: out/recomparch_stack_test
