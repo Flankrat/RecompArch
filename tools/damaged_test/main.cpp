@@ -225,12 +225,16 @@ static void TestLibrary()
     CHECK(Library_Folders().size() == 1 && fs::is_directory(Library_Folders()[0]));
     std::vector<LibraryImage> found = scan();
     CHECK(found.size() == 1 && found[0].id == "GZZE01" && fs::equivalent(found[0].path, image) && s_opened == 1);
-    // the list as the hub itself writes it
+    // the list as the hub itself writes it (on Windows with "\\" where the one above has "/": the same file)
     Library_SetFolders({ dir }, true);
     CHECK(Library_Folders() == std::vector<fs::path>{ dir });
     CHECK(scan().size() == 1 && s_opened == 0);   // (known from the first scan)
     // an image that ended the program while it was read stays closed
-    WriteHostFile(Platform_UserDir() / "library_reading.txt", PathShown(image) + "\n");
+    std::string reading = PathShown(image);
+#ifdef _WIN32
+    std::replace(reading.begin(), reading.end(), '\\', '/');   // (noted while the list had "/")
+#endif
+    WriteHostFile(Platform_UserDir() / "library_reading.txt", reading + "\n");
     CHECK(scan().empty() && s_opened == 0 && Library_Crashed() == std::vector<fs::path>{ image });
     CHECK(scan().empty() && s_opened == 0);
     Library_Stop();
