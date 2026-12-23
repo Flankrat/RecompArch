@@ -505,8 +505,14 @@ def _holds_module(head, size):
 def _without_copies(root, found, have):
     if not found:
         return []
-    same = {hashlib.sha1(read_file(root, p)).digest() for p in have}
-    return [p for p in found if hashlib.sha1(read_file(root, p)).digest() not in same]
+
+    def digest(path):
+        try:
+            return hashlib.sha1(read_file(root, path)).digest()
+        except (OSError, ValueError, struct.error, IndexError):
+            return None   # (damaged: main says so for a .rel, and an unnamed file isn't a module)
+    same = {digest(p) for p in have} | {None}
+    return [p for p in found if digest(p) not in same]
 
 
 def read_file(root, path):
@@ -804,7 +810,10 @@ def build(job):
     game_id, root, path, outdir, baked, seeds, fn_names, static = job
     from regions import by_id
     from modules import write_module
-    rel = read_file(root, path)
+    try:
+        rel = read_file(root, path)
+    except (OSError, ValueError, struct.error, IndexError, KeyError) as e:
+        return path, f'not read ({e}); it will be interpreted', -1
     sha = hashlib.sha1(rel).hexdigest()
     # what changes the output besides the file: the Gecko writes, the addresses other
     # modules call and the decompilation's symbols (function starts, names); for a .rso the

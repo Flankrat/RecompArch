@@ -137,6 +137,37 @@ class RelModulesTest(unittest.TestCase):
             os.remove(os.path.join(root, 'module_copy.dat'))      # the install changed: looked at again
             self.assertEqual(rel_modules.unnamed_modules(root, [], cache), ['rel/main.bin'])
 
+    def test_modules_in_a_cri_archive(self):
+        import tempfile
+        raw = make_rel()
+        with tempfile.TemporaryDirectory() as d:
+            with open(os.path.join(d, 'image.cvm'), 'wb') as f:
+                f.write(make_cvm({'_MAIN.REL': raw, 'TEXTURE.BIN': bytes(3000)}))
+            self.assertEqual(rel_modules.unnamed_modules(d, []), ['image.cvm:_MAIN.REL'])
+            self.assertEqual(rel_modules.read_file(d, 'image.cvm:_MAIN.REL'), raw)
+            self.assertEqual(rel_modules.module_names(['image.cvm:_MAIN.REL']), ['_MAIN'])
+
+    def test_damaged_files_are_passed_over(self):
+        import tempfile
+        raw = make_rel()
+        packed = b'\x10' + len(raw).to_bytes(3, 'little') + b''.join(b'\0' + raw[i:i + 8] for i in range(0, len(raw), 8))
+        files = {'rel/good.bin': raw,
+                 'rel/cut.bin': packed[:len(packed) - 40],              # starts like a module, ends too early
+                 'a.cvm': make_cvm({'A.BIN': b'x'}, folder_at=17),      # its folder is the root again
+                 'b.cvm': make_cvm({'B.REL': raw}, root_size=0xFFFFFFF0),
+                 'c.cvm': make_cvm({'C.REL': raw})[:17 * 2048 + 40],    # cut off inside the root's list
+                 'd.cvm': b'CVMH' + bytes(5000)}
+        with tempfile.TemporaryDirectory() as d:
+            for name, data in files.items():
+                os.makedirs(os.path.dirname(os.path.join(d, name)), exist_ok=True)
+                with open(os.path.join(d, name), 'wb') as f:
+                    f.write(data)
+            self.assertEqual(rel_modules.unnamed_modules(d, []), ['rel/good.bin'])
+            self.assertEqual(rel_modules.unnamed_modules(d, ['rel/cut.bin']), ['rel/good.bin'])
+            path, what, functions = rel_modules.build(('GZZE01', d, 'rel/cut.bin', os.path.join(d, 'out'), None, None, None, None))
+            self.assertEqual((path, functions), ('rel/cut.bin', -1))
+            self.assertIn('not read', what)
+
     def test_modules_in_a_disc_u8_archive(self):
         # Skyward Sword keeps its actors' modules in files/rels.arc, a U8 archive: they are
         # found there and read back, named after the file; one that is also loose is left out
@@ -235,6 +266,31 @@ class RsoModulesTest(unittest.TestCase):
             struct.pack_into('>I', other, 0x100 + o, 0x38600000)
             struct.pack_into('>I', other, 0x100 + o - 4 if o else 0x13C, 0x38600000)
         self.assertIsNone(rel_modules.sel_text_exports(bytes(sel), bytes(other)))
+
+
+def make_cvm(files, folder_at=None, root_size=None):
+    """A CRI .cvm archive's ISO9660 volume (made up): the files in its root, and with folder_at a
+    folder FOLDER whose list is that sector."""
+    sector = 2048
+
+    def record(name, lba, size, flags):
+        name = name.encode()
+        rec = bytearray(33) + name + (b'' if len(name) % 2 else b'\0')
+        rec[0], rec[25], rec[32] = len(rec), flags, len(name)
+        struct.pack_into('<I', rec, 2, lba)
+        struct.pack_into('<I', rec, 10, size)
+        return bytes(rec)
+    listing, body, lba = record('\0', 17, sector, 2) + record('\1', 17, sector, 2), b'', 18
+    for name, data in files.items():
+        listing += record(name + ';1', lba, len(data), 0)
+        body += data + bytes(-len(data) % sector)
+        lba += -(-len(data) // sector)
+    if folder_at is not None:
+        listing += record('FOLDER', folder_at, sector, 2)
+    pvd = bytearray(sector)
+    pvd[:6] = b'\x01CD001'
+    pvd[156:156 + 34] = record('\0', 17, sector if root_size is None else root_size, 2)
+    return bytes(16 * sector) + bytes(pvd) + listing + bytes(-len(listing) % sector) + body
 
 
 def make_u8(files):

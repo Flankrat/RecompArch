@@ -12,6 +12,7 @@ import struct
 import sys
 
 SECTOR = 2048
+FOLDER_SIZE_LIMIT = 16 << 20   # (a folder's list; the biggest seen is a few sectors)
 
 
 def _volume(fp):
@@ -26,7 +27,13 @@ def _volume(fp):
     raise ValueError('no ISO9660 volume descriptor (scrambled, or not a CRI ROFS .cvm)')
 
 
-def _walk(fp, base, lba, size, path, out):
+def _walk(fp, base, lba, size, path, out, seen):
+    # A damaged archive's folder can name itself or one above it: each is read once.
+    if lba in seen:
+        return
+    seen.add(lba)
+    if size > FOLDER_SIZE_LIMIT or path.count('/') >= 32:
+        raise ValueError(f'damaged .cvm: the folder "{path[-80:]}" is too big or too deep')
     fp.seek(base + lba * SECTOR)
     data = fp.read(size)
     o = 0
@@ -43,7 +50,7 @@ def _walk(fp, base, lba, size, path, out):
             continue   # "." and ".."
         full = f'{path}/{name.decode("ascii", "replace").split(";")[0]}'.lstrip('/')
         if flags & 2:
-            _walk(fp, base, ext_lba, ext_size, full, out)
+            _walk(fp, base, ext_lba, ext_size, full, out, seen)
         else:
             out[full] = (base + ext_lba * SECTOR, ext_size)
 
@@ -53,7 +60,7 @@ def _files(fp):
     fp.seek(pvd)
     root = fp.read(SECTOR)[156:156 + 34]   # root directory record inside the PVD
     out = {}
-    _walk(fp, base, struct.unpack_from('<I', root, 2)[0], struct.unpack_from('<I', root, 10)[0], '', out)
+    _walk(fp, base, struct.unpack_from('<I', root, 2)[0], struct.unpack_from('<I', root, 10)[0], '', out, set())
     return out
 
 
