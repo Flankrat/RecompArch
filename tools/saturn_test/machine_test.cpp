@@ -528,6 +528,31 @@ void TestBackupMemory()
     saturn::Close();
 }
 
+// Both rotation layers on (BGON bit 4 RBG0, bit 5 RBG1) with the rotation parameter mode RPMD = 2 or 3, as NiGHTS' runaway copy once
+// left the registers. RBG1 takes parameter set B, so RBG0 must use set A only; the picture chip's tables for the sets have two
+// entries. Before dc027a8a every dot got set 3: a read past KTCTL and a write past a two-entry local on the render thread's
+// stack (Windows: exit 0xC0000409). Without the address checker the bad reads usually pass unseen; with it (asan_wsl.sh) this fails.
+void TestRotationModes()
+{
+    g_messages.clear();
+    for (const uint16_t rpmd : { 2, 3 })
+    {
+        saturn::Open(saturn::Config{}, TestCallbacks());
+        Code a;
+        a.Write16(0x25F800B0, rpmd);         // RPMD: rotation parameter mode 2 or 3
+        a.Write16(0x25F80020, 0x0030);       // BGON: RBG0 and RBG1 on
+        a.Write16(0x25F80000, 0x8000);       // TVMD: display on, 320 dots
+        a.PoolHere();
+        const uint32_t self = a.pc;
+        a.Bra(self); a.Nop();                // then wait for ever
+        saturn::Start(a.Done());
+        const Run run = Frames(5);           // DrawLine -> SetupRotVars on every visible line
+        Check(run.last.width >= 320 && run.last.height >= 224, "rotation layers, RPMD " + std::to_string(rpmd) + ": a picture comes"); // (320 dots + Mednafen's overscan)
+        saturn::Close();
+    }
+    Check(g_messages.empty(), "rotation layers: messages: " + g_messages);
+}
+
 // The console family's library as the hub uses it, with a stand-in for the hub.
 std::filesystem::path g_folder;
 std::atomic<int> g_pictures{ 0 }, g_sound_frames{ 0 };
@@ -1046,6 +1071,7 @@ int main(int argc, char** argv)
         TestMachine(false);
         TestMachine(true);
         TestBackupMemory();
+        TestRotationModes();
         TestFamily();
         TestFamilySaves();
     }
