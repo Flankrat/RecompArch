@@ -957,6 +957,22 @@ void TestPlantedFaults()
             b.now = std::min(b.now + 100000, Next(b.h)), Run(b.h, b.now);
         Check(marked(b, 0) == 1 && b.now - from < 2000, "VIF0 goes on after the program: after " + std::to_string(b.now - from) + " cycles");
     }
+    {   // the processor's stores into way 3's full store wait until there is room: way 2's packet holds the chip until a program of
+        // 200 cycles has ended, meanwhile 18 groups are stored straight (256 bytes fit)
+        Bench b;
+        const Words two = Label(0x51);
+        start(b, 1, Together({{0x50000001}, Words(two.begin(), two.begin() + 4), Program(Words(200, L_NOP)), {Mscal(0), FLUSHE, 0x50000001},
+                              Words(two.begin() + 4, two.end())}));
+        for (int k = 0; k < 100 && b.Get(VifAt(1) + 0x80) != FLUSHE; k++)
+            b.Wait(10);
+        std::vector<std::array<uint32_t, 3>> rows(16, {0, 0, 0x7F});
+        rows.push_back({0x52, ~0u, 0x62});
+        const Words three = Rows(rows);
+        for (size_t at = 0; at < three.size(); at += 4)
+            Run(b.h, b.now), Write(b.h, 0x10006000, &three[at], 16);
+        b.Wait();
+        Check(b.h.left_out == 0 && label(b) == 0x52, "18 groups stored straight, none lost: " + std::to_string(b.h.left_out));
+    }
     {   // a reset of the chip (CSR bit 9) leaves its memory alone
         Bench b;
         b.h.chip.memory[0x1234] = 0x5A;
