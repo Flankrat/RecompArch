@@ -652,6 +652,35 @@ def link_program():
     return a.finish()
 
 
+def sleep_program():
+    """A program that sleeps: some rounds in which the picture's end wakes it although no interrupt may come through (IME = 0),
+    then for good, with nothing switched on that could wake it (main.c must still come to an end)"""
+    a = Asm(ROM)
+    a.b('start')
+    a.out += bytes(0xC0 - 4)
+    a.out[0xA0:0xAC] = b'TEST SLEEP  '
+    a.out[0xB2] = 0x96
+    a.label('start')
+    for word in (0xE3A00301, 0xE3A01000, 0xE1C010B0,                    # r0 = 04000000; the picture on (one colour)
+                 0xE3A01008, 0xE1C010B4,                                # DISPSTAT: tell of each picture's end
+                 0xE2802C02, 0xE3A01001, 0xE1C210B0, 0xE3A01000, 0xE1C210B8,    # r2 = 04000200; IE = the picture's end; IME = 0
+                 0xE3A04A03, 0xE3A05005):                               # r4 = 12288; r5 = 5 rounds
+        a.w(word)
+    a.label('work')
+    a.w(0xE02771E4)                                                     # eor r7, r7, r4, ror #3
+    a.w(0xE2544001)                                                     # subs r4, r4, #1
+    a.b('work', NE)
+    a.label('round')
+    for word in (0xE3A01001, 0xE1C210B2, 0xEF020000, 0xE0877005, 0xE2555001):   # IF: taken; sleep; add r7, r7, r5; subs r5, r5, #1
+        a.w(word)
+    a.b('round', NE)
+    a.w(0xE1C250B0)                                                     # IE = 0
+    a.label('good')
+    a.w(0xEF020000)
+    a.b('good')
+    return a.finish()
+
+
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument('--out', required=True)
@@ -681,6 +710,7 @@ def main():
         parts = [(at - ROM, label[0] == 't') for label, at in maker.a.labels.items() if label in ('start', 'round') or label in maker.parts]
         add(name, rom, parts)
     add('link', link_program())
+    add('sleep', sleep_program())
     for path in sorted(glob.glob(os.path.join(a.also, '*.gba'))) if a.also else ():
         with open(path, 'rb') as f:
             add('p_' + re.sub(r'\W', '_', os.path.splitext(os.path.basename(path))[0].lower()), f.read())

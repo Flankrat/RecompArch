@@ -28,6 +28,7 @@
 #include <mgba/core/log.h>
 #include <mgba/internal/arm/arm.h>
 #include <mgba/internal/gba/gba.h>
+#include <mgba/internal/gba/io.h>
 #include <mgba/internal/gba/serialize.h>
 #include <mgba/internal/gba/sio.h>
 #include <mgba-util/audio-buffer.h>
@@ -43,7 +44,7 @@
 #endif
 #define WIDTH 240
 #define HEIGHT 160
-#define MAX_PICTURES 2000   /* a program that is done may sleep for good, and then no instruction ever comes */
+#define ASLEEP_PICTURES 120 /* a program that is done may sleep for good, and then no instruction ever comes */
 
 typedef struct Side
 {
@@ -54,7 +55,10 @@ typedef struct Side
     uint64_t sound, samples;    /* a running hash of every sample, and how many */
     struct GBASerializedState* state;
     struct GBASIODriver cable;  /* a GameCube's end of the link cable, as in hw/gba_core.cpp */
+    void (*events)(struct ARMCore* cpu);    /* mGBA's own */
 } Side;
+
+static bool s_left_asleep;      /* reference_events below */
 
 typedef struct Run
 {
@@ -127,9 +131,38 @@ static void side_listen(Side* s)
     }
 }
 
+/* Is it asleep with nothing switched on that could wake it? mGBA's processEvents then comes back after each event, with the
+ * clock already at the next one; else it stays inside until an interrupt or a picture's end. */
+static bool sleeps(const struct ARMCore* cpu)
+{
+    const struct GBA* gba = (const struct GBA*)cpu->master;
+    return cpu->halted && !(gba->memory.io[GBA_REG(IME)] && gba->memory.io[GBA_REG(IE)]);
+}
+
+/* What is due on the compiled side, up to one event if it sleeps like that */
+static void due_events(Side* s)
+{
+    while (s->cpu->cycles >= s->cpu->nextEvent)
+    {
+        s->events(s->cpu);
+        if (sleeps(s->cpu)) break;
+    }
+}
+
+/* The same for the reference: ARMRun has its own loop, "while the clock is at the next event", which would never end in that
+ * sleep. So it is shown a clock one short of the event, and reference_step puts the right one back. */
+static void (*s_mgba_events)(struct ARMCore* cpu);
+static void reference_events(struct ARMCore* cpu)
+{
+    s_mgba_events(cpu);
+    if (!sleeps(cpu) || cpu->cycles != cpu->nextEvent) return;
+    cpu->cycles--;
+    s_left_asleep = true;
+}
+
 /* One instruction by mGBA's own loop. The one place where compiled code differs on purpose (gba_exec.c): C after
  * MULS and MLAS stays as it was. */
-static void reference_step(struct ARMCore* cpu)
+static void reference_one(struct ARMCore* cpu)
 {
     const uint32_t opcode = cpu->prefetch[0];
     if (cpu->executionMode == MODE_ARM && (opcode & 0x0FD000F0) == 0x00100090 && opcode >> 28 != 0xF)
@@ -142,6 +175,13 @@ static void reference_step(struct ARMCore* cpu)
         return;
     }
     ARMRun(cpu);
+}
+
+static void reference_step(struct ARMCore* cpu)
+{
+    s_left_asleep = false;
+    reference_one(cpu);
+    if (s_left_asleep) cpu->cycles++;
 }
 
 static void show(const char* who, const struct ARMCore* c)
@@ -324,21 +364,24 @@ int main(int argc, char** argv)
             const char* why = "mGBA can't load it";
             if (side_init(&r.a, rom, size) && side_init(&r.b, rom, size)) r.x = GbaExec_Create(r.a.gba, every ? g->every() : g->code(), &why);
             if (!r.x) { printf("  %s: %s\n", g->title, why); return 1; }
-            uint64_t compare_at = 5000, talk_at = 5000;
+            r.a.events = r.b.events = s_mgba_events = r.b.cpu->irqh.processEvents;
+            r.b.cpu->irqh.processEvents = reference_events;
+            uint64_t compare_at = 5000, talk_at = 5000, awake = 0;
             uint32_t seed = 0x2545F491;
             int picture = r.a.gba->video.frameCounter;
             bool spoil = fault;
-            while (r.steps < instructions && r.pictures < MAX_PICTURES && !r.failed)
+            while (r.steps < instructions && r.pictures - awake < ASLEEP_PICTURES && !r.failed)
             {
                 const uint32_t n = GbaExec_RunSome(r.x);
-                while (r.a.cpu->cycles >= r.a.cpu->nextEvent) GbaExec_Events(r.x);
+                due_events(&r.a);
                 if (spoil && r.steps > 5000 && GbaExec_Stats(r.x)->compiled > 5000)
                 {
                     r.a.cpu->gprs[4] ^= 1;
                     spoil = false;
                 }
                 /* (the clock first, as in the loop: right after the start it has something to do) */
-                if (!n) while (r.b.cpu->cycles >= r.b.cpu->nextEvent) r.b.cpu->irqh.processEvents(r.b.cpu);
+                if (!n) due_events(&r.b);
+                else awake = r.pictures;
                 for (uint32_t k = 0; k < n; k++) reference_step(r.b.cpu);
                 r.steps += n;
                 compare_cpu(&r);
