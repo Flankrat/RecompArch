@@ -23,7 +23,7 @@
 
 /* What a game's recompiled code provides (xboxrecomp.h): none here, so nothing is found */
 typedef void (*recomp_func_t)(void);
-recomp_func_t recomp_lookup(uint32_t xbox_va) { (void)xbox_va; return 0; }
+recomp_func_t recomp_lookup(uint32_t xbox_va) { return kernel_twin_function(xbox_va); }   /* (but for its own test) */
 recomp_func_t recomp_lookup_manual(uint32_t xbox_va) { (void)xbox_va; return 0; }
 
 static int s_failed;

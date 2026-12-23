@@ -6,6 +6,7 @@
  * The lists below (groups, defaults, sets) are the only things a new group changes
  * here; cores/xbox/kernel/STATUS.md is made from them (tools/tests/test_xbox_kernel.py --write). */
 #include "xk_seam.h"
+#include "xk_host.h"
 
 #include <stdarg.h>
 #include <stdatomic.h>
@@ -22,28 +23,37 @@ extern ptrdiff_t g_xbox_mem_offset;
 /* ---- what there is ---- */
 
 /* Our functions, a table per group (xk_group<n>.c) */
-extern const XkEntry xk_group1[], xk_group3[];
-extern const unsigned xk_group1_count, xk_group3_count;
+extern const XkEntry xk_group1[], xk_group2[], xk_group3[], xk_group4[], xk_group5[];
+extern const unsigned xk_group1_count, xk_group2_count, xk_group3_count, xk_group4_count, xk_group5_count;
 #define XK_GROUP(name) { name, &name##_count }
 static const struct { const XkEntry *entries; const unsigned *count; } s_groups[] = {
     XK_GROUP(xk_group1),
+    XK_GROUP(xk_group2),
     XK_GROUP(xk_group3),
+    XK_GROUP(xk_group4),
+    XK_GROUP(xk_group5),
 };
 /* and our data exports */
-extern const XkData xk_group3_data[];
-extern const unsigned xk_group3_data_count;
+extern const XkData xk_group2_data[], xk_group3_data[], xk_group4_data[];
+extern const unsigned xk_group2_data_count, xk_group3_data_count, xk_group4_data_count;
 #define XK_GROUP_DATA(name) { name##_data, &name##_data_count }
 static const struct { const XkData *exports; const unsigned *count; } s_data_groups[] = {
+    XK_GROUP_DATA(xk_group2),
     XK_GROUP_DATA(xk_group3),
+    XK_GROUP_DATA(xk_group4),
 };
 
 /* The functions and data exports that are ours unless RECOMP_XBOX_KERNEL says otherwise, ended by 0. None
- * yet: groups 1 and 3 are here to be tried (RECOMP_XBOX_KERNEL=ours) until games have run with them. */
+ * yet: groups 1 to 5 are here to be tried (RECOMP_XBOX_KERNEL=ours) until games have run with them. */
 static const uint16_t s_default_ours[] = { 0 };
 
 /* Functions that share something and so change over only together, each set ended by 0 */
 static const struct { const char *name; uint16_t numbers[40]; } s_sets[] = {
     { "SHA-1 (one context)", { 335, 336, 337, 0 } },
+    { "the clock (one starting point)", { 125, 128, 156, 0 } },
+    { "floating point state (one store)", { 139, 142, 0 } },
+    { "the picture's kept address", { 1, 4, 0 } },
+    { "the display mode (the answer decides the mode)", { 2, 3, 0 } },
     { "ending and restarting (one list, one page)", { 47, 49, 164, 360, 0 } },
     { "memory (one book of pages)", { 15, 17, 23, 165, 166, 168, 171, 173, 175, 176, 178, 179, 180, 181, 182,
       184, 199, 217, 0 } },
@@ -91,17 +101,44 @@ unsigned xk_stack_bytes(const XkNumber *n)
 
 /* ---- what our functions are given (xk_call.h) ---- */
 
-/* NULL is an ordinary answer here (a function may ask piece by piece where memory ends), so nothing is
- * logged or counted: the function that needs the memory says so itself. */
+/* The pages a game has forbidden to be read (MmSetAddressProtect, NtProtectVirtualMemory), one byte for
+ * each 4 KB of the 32-bit addresses: a mirror and the memory it shows are protected separately. The host
+ * would stop the program there. A page that may only be read stays allowed: a function that writes to it
+ * stops as it would on the console. */
+enum { FORBIDDEN = 1, BEING_FORBIDDEN = 2 };
+static _Atomic uint8_t s_page[1u << 20];
+static atomic_int s_any_forbidden; /* 0 in nearly every game: then the pages needn't be looked at */
+
+static void protection_changes(uint32_t address, uint32_t bytes, unsigned long protect, int done)
+{
+    const int forbids = (protect & 0xFF) == 0x01 || (protect & 0x100); /* PAGE_NOACCESS, PAGE_GUARD */
+    uint32_t page, last = (uint32_t)(((uint64_t)address + bytes - 1) >> 12);
+    if (forbids) atomic_store(&s_any_forbidden, 1);
+    else if (!atomic_load(&s_any_forbidden)) return;
+    for (page = address >> 12; page <= last && page < 1u << 20; page++) {
+        if (done > 0) atomic_store(&s_page[page], forbids ? FORBIDDEN : 0);
+        else if (forbids && done == 0) atomic_fetch_or(&s_page[page], BEING_FORBIDDEN); /* (said before it is) */
+        else if (forbids) atomic_fetch_and(&s_page[page], (uint8_t)~BEING_FORBIDDEN);
+    }
+}
+
+/* NULL is an ordinary answer here (a function may ask piece by piece where memory ends, or whether an old
+ * address still holds what it wrote there), so nothing is logged or counted: the function that needs the
+ * memory says so itself. It is called from interrupt code too: no lock, no waiting, no question to the
+ * host. Whoever changes how the console's memory is laid out must keep it so.
+ *
+ * Memory is what the toolkit shows: the RAM from its second page on (nothing of a game's lies in the
+ * first), the mirrors of it above, the window of the physical memory at 0x80000000 and the tiled one at
+ * 0xF0000000. A piece has to lie in one of them. (Not known here: the pages of RECOMP_EXT_VMA, a
+ * developer's switch.) */
 void *xk_mem(uint32_t address, uint32_t bytes)
 {
-    /* The console's memory from its second page on (nothing of a game's lies in the first), and the
-     * window its physical memory shows at 0x80000000 */
-    uint64_t end = (uint64_t)address + bytes;
-    uint64_t size = g_xbox_map_size ? g_xbox_map_size : g_xbox_total_ram;
-    if (!bytes || address < 0x1000) return NULL;
-    if (end > size && (address < XBOX_CONTIG_BASE || end > (uint64_t)XBOX_CONTIG_BASE + XBOX_CONTIG_SIZE))
-        return NULL;
+    if (!bytes || address < 0x1000 || xbox_GuestViewLeft(address) < bytes) return NULL;
+    if (atomic_load(&s_any_forbidden)) {
+        uint32_t page = address >> 12, last = (address + (bytes - 1)) >> 12;
+        for (; page <= last; page++)
+            if (atomic_load(&s_page[page])) return NULL;
+    }
     return (void *)((uintptr_t)address + g_xbox_mem_offset);
 }
 
@@ -117,44 +154,74 @@ uint32_t xk_cstr_len(uint32_t address, uint32_t most)
 }
 
 /* The seam's own lines: each comes once an import or once a choice, so they need no limit */
-static void say_list(const char *format, va_list args, const char *end)
-{
-    char text[400];
-    vsnprintf(text, sizeof(text), format, args);
-    fprintf(stderr, "  [KERNEL] %s%s\n", text, end); /* (in one piece: several threads write) */
-}
-
 static void say(const char *format, ...)
 {
+    char text[400];
     va_list args;
     va_start(args, format);
-    say_list(format, args, "");
+    vsnprintf(text, sizeof(text), format, args);
     va_end(args);
+    fprintf(stderr, "  [KERNEL] %s\n", text); /* (in one piece: several threads write) */
 }
 
-/* The lines of our functions. A game may make the same bad call a million times a second, so each text
- * (known by the address of its format, which is a constant in every function) is written NOTE_TIMES times
- * at most. Texts beyond the first NOTE_TEXTS share the last place. No lock: any thread may write. */
-#define NOTE_TEXTS 128
+/* The lines of our functions. A game may make the same bad call a million times a second, so each kind of
+ * line is written NOTE_TIMES times at most. A kind is the finished line without its numbers: some groups
+ * write all their kinds through one format, so the format doesn't tell them apart. Kinds beyond the first
+ * NOTE_KINDS share the last place. A format that has been used NOTE_LOOKS times isn't even looked at any
+ * more, because making the line costs time (the groups with one format for everything count for themselves
+ * and don't get there). No lock: any thread may write. */
+#define NOTE_KINDS 1024u
 #define NOTE_TIMES 16
-static struct { _Atomic(const char *) format; atomic_uint times; } s_notes[NOTE_TEXTS + 1];
+#define NOTE_FORMATS 256u
+#define NOTE_LOOKS 100000u
+static struct { _Atomic uint64_t kind; atomic_uint times; } s_notes[NOTE_KINDS + 1];
+static struct { _Atomic(const char *) format; atomic_uint looks; } s_formats[NOTE_FORMATS + 1];
 static atomic_uint s_notes_written;
+
+/* FNV-1a over a line, numbers left out: runs of decimal digits, and hexadecimal ones after "0x". Never 0. */
+static uint64_t kind_of(const char *text)
+{
+    uint64_t h = 0xCBF29CE484222325u;
+    const char *hex = "0123456789ABCDEFabcdef";
+    while (*text) {
+        if (*text >= '0' && *text <= '9') {
+            text += text[0] == '0' && text[1] == 'x' ? 2 + strspn(text + 2, hex) : strspn(text, "0123456789");
+            h ^= '#';
+        } else {
+            h ^= (unsigned char)*text++;
+        }
+        h *= 0x100000001B3u;
+    }
+    return h ? h : 1;
+}
 
 void xk_note(const char *format, ...)
 {
-    unsigned i, times;
+    char text[400];
+    uint64_t kind;
+    unsigned i, k, times;
     va_list args;
-    for (i = 0; i < NOTE_TEXTS; i++) {
-        const char *there = atomic_load(&s_notes[i].format);
-        if (there == NULL && atomic_compare_exchange_strong(&s_notes[i].format, &there, format)) break;
+    for (i = 0; i < NOTE_FORMATS; i++) {
+        const char *there = atomic_load(&s_formats[i].format);
+        if (there == NULL && atomic_compare_exchange_strong(&s_formats[i].format, &there, format)) break;
         if (there == format) break; /* (also when another thread took the place just now) */
     }
-    if (atomic_load(&s_notes[i].times) >= NOTE_TIMES) return; /* (looked at first: the count can't run over) */
-    times = atomic_fetch_add(&s_notes[i].times, 1);
-    if (times >= NOTE_TIMES) return;
+    if (atomic_load(&s_formats[i].looks) >= NOTE_LOOKS) return; /* (looked at first: the count can't run over) */
+    atomic_fetch_add(&s_formats[i].looks, 1);
     va_start(args, format);
-    say_list(format, args, times + 1 == NOTE_TIMES ? " (the last line of this kind)" : "");
+    vsnprintf(text, sizeof(text), format, args);
     va_end(args);
+    kind = kind_of(text);
+    for (i = 0, k = (unsigned)(kind % NOTE_KINDS); i < NOTE_KINDS; i++, k = (k + 1) % NOTE_KINDS) {
+        uint64_t there = atomic_load(&s_notes[k].kind);
+        if (there == 0 && atomic_compare_exchange_strong(&s_notes[k].kind, &there, kind)) break;
+        if (there == kind) break;
+    }
+    if (i == NOTE_KINDS) k = NOTE_KINDS;
+    if (atomic_load(&s_notes[k].times) >= NOTE_TIMES) return;
+    times = atomic_fetch_add(&s_notes[k].times, 1);
+    if (times >= NOTE_TIMES) return;
+    fprintf(stderr, "  [KERNEL] %s%s\n", text, times + 1 == NOTE_TIMES ? " (the last line of this kind)" : "");
     atomic_fetch_add(&s_notes_written, 1);
 }
 
@@ -363,6 +430,8 @@ void xk_seam_install(void)
 {
     unsigned i;
     xk_console_install();
+    xk_host_install();
+    xbox_SetProtectWatch(protection_changes);
     for (i = 0; i < sizeof(s_groups) / sizeof(s_groups[0]); i++)
         xk_seam_add(s_groups[i].entries, *s_groups[i].count);
     for (i = 0; i < sizeof(s_data_groups) / sizeof(s_data_groups[0]); i++)

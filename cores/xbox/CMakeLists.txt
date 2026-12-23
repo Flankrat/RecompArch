@@ -121,8 +121,9 @@ add_subdirectory("${XBOXRECOMP_DIR}" xboxrecomp)
 
 # RecompArch's own kernel functions and the seam that chooses, for each import of a game, between
 # them and the toolkit's (kernel/xk_seam.h; toolkit patch 0050 asks it)
-add_library(recomparch_xbox_kernel STATIC kernel/xk_seam.c kernel/xk_numbers.c kernel/xk_console.c
-            kernel/xk_group1.c kernel/xk_group3.c)
+add_library(recomparch_xbox_kernel STATIC kernel/xk_seam.c kernel/xk_numbers.c kernel/xk_console.c kernel/xk_host.c
+            kernel/xk_group1.c kernel/xk_group2.c kernel/xk_group3.c kernel/xk_group4.c
+            kernel/xk_group5.c)
 target_include_directories(recomparch_xbox_kernel PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/kernel")
 target_link_libraries(recomparch_xbox_kernel PUBLIC xboxrecomp)
 

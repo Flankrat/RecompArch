@@ -76,7 +76,7 @@ uint32_t xk_seam_data_address(uint32_t number); /* 0: none of ours */
  * line says why); what was refused stays xboxrecomp's. */
 int xk_seam_choose(const char *text);
 int xk_seam_is_ours(uint32_t number);
-/* How many lines xk_note has written: it stops after 16 with the same format */
+/* How many lines xk_note has written: it stops after 16 of one kind (the same line but for its numbers) */
 unsigned xk_seam_notes(void);
 /* The whole table, one line a function (recomparch_xbox_check --kernel) */
 void xk_seam_table(void (*line)(const char *text));

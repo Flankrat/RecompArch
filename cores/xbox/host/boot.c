@@ -21,6 +21,7 @@
 /* xboxrecomp runtime headers */
 #include <xbox/xboxrecomp.h>
 #include "boot.h"
+#include "xk_host.h"
 #include "xk_seam.h"
 
 
@@ -563,6 +564,7 @@ int ra_xbox_boot_run(const char *save_dir)
     xk_seam_install();   /* which kernel functions are RecompArch's own (kernel/xk_seam.h) */
     xbox_kernel_bridge_init();
     xk_seam_report();
+    xk_host_start();     /* (the clock, if it is ours) */
 
     /* Step 6: Initialize stack */
     g_esp = XBOX_STACK_TOP;
@@ -618,6 +620,7 @@ int ra_xbox_boot_run(const char *save_dir)
     printf("\nGame returned. Cleaning up...\n");
 
     /* Cleanup */
+    xk_host_finish();
     xbox_kernel_shutdown();
     xbox_MemoryLayoutShutdown();
     free(s_xbe_data);
