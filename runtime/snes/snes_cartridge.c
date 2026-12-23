@@ -31,11 +31,19 @@ static uint32_t wrap(uint32_t at, uint32_t size)
     return 0;
 }
 
-static uint16_t sum_of(const uint8_t* rom, uint32_t size)
+/* The next power of two: how far the console sees a program of that size before it begins again */
+static uint32_t whole_of(uint32_t size)
 {
-    uint32_t sum = 0, at, whole = 1;
+    uint32_t whole = 1;
     while (whole < size)
         whole *= 2;
+    return whole;
+}
+
+static uint16_t sum_of(const uint8_t* rom, uint32_t size)
+{
+    uint32_t sum = 0, at;
+    const uint32_t whole = whole_of(size);
     for (at = 0; at < whole; at++)
         sum += rom[whole == size ? at : wrap(at, size)];
     return (uint16_t)sum;
@@ -144,13 +152,15 @@ int snes_cartridge_known(const SnesCartridge* cart)
      * Gsu maps the padded program; snes_cartridge_place() maps what is there, so such files are refused rather than wired
      * differently. (Every Super FX game is 512 KB, 1 MB or 2 MB.) */
     /* SA-1: LoROM-wired (its header's map byte is 23), at least one 4 KB page of BW-RAM (MesenCE's Sa1 maps it in 4 KB pages
-     * and its handlers need one), and a program whose length is a power of two of at least 32 KB, for the same reason as
-     * the Super FX's (every SA-1 game is 512 KB to 4 MB). */
+     * and its handlers need one), and a program of at least 32 KB in one chip or two: a power of two, or the sum of two
+     * (1.5 MB and 3 MB games exist). In the second case the smaller chip repeats, see wrap(). A length of three or more
+     * chips is refused, as nobody has said how such a cartridge would be wired. */
+    const uint32_t rest = cart->size & (cart->size - 1); /* without the smaller chip */
     return cart->chip == SNES_CHIP_NONE ||
            (cart->chip == SNES_CHIP_SUPERFX && cart->map == SNES_MAP_LOROM && cart->ram_size >= 0x1000 && cart->size >= 0x1000 &&
             (cart->size & (cart->size - 1)) == 0) ||
            (cart->chip == SNES_CHIP_SA1 && cart->map == SNES_MAP_LOROM && cart->ram_size >= 0x1000 && cart->size >= 0x8000 &&
-            (cart->size & (cart->size - 1)) == 0);
+            (cart->size & 0x7FFF) == 0 && (rest & (rest - 1)) == 0);
 }
 
 /* The SA-1's wiring as the main processor sees it after a reset, as MesenCE's Sa1 maps it (Core/SNES/Coprocessors/SA1/Sa1.cpp,
@@ -162,10 +172,11 @@ int snes_cartridge_known(const SnesCartridge* cart)
  *   A0-BF LoROM-wise at 8000-FFFF, and C0-CF, D0-DF, E0-EF, F0-FF whole;
  * - 50-7D at 8000-FFFF: BaseCartridge's plain LoROM wiring, which the SA-1 leaves there.
  * A game that switches the parts sees something else: snes_machine.cpp then runs no compiled code of the main processor
- * (BaseCartridge::Banked). Pages of 4 KB wrap at the program's end, as MesenCE's MemoryMappings::RegisterHandler counts them. */
+ * (BaseCartridge::Banked). Pages of 4 KB wrap at the program's end, as MesenCE's MemoryMappings::RegisterHandler counts them;
+ * a program of two chips ends where the smaller one, repeated, is as long as the large one (wrap()). */
 static SnesPlace sa1_place(const SnesCartridge* cart, uint32_t bank, uint32_t low, uint32_t* offset)
 {
-    const uint32_t pages = cart->size >> 12; /* known(): a power of two of at least 32 KB */
+    const uint32_t pages = whole_of(cart->size) >> 12; /* known(): at least 32 KB */
     const int lower = bank < 0x40 || (bank >= 0x80 && bank < 0xC0);
     uint32_t page;
     if (lower && low < 0x8000)
@@ -187,7 +198,7 @@ static SnesPlace sa1_place(const SnesCartridge* cart, uint32_t bank, uint32_t lo
         return SNES_PLACE_NONE;
     if (!pages)
         return SNES_PLACE_NONE;
-    *offset = (page % pages) << 12 | (low & 0xFFF);
+    *offset = wrap((page % pages) << 12 | (low & 0xFFF), cart->size);
     return SNES_PLACE_ROM;
 }
 

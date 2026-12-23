@@ -119,6 +119,13 @@ static void TestKnownPlaces()
         {0x400000, 0x8000, 0x700000, SNES_PLACE_NONE, 0},       {0x400000, 0x8000, 0x7E8000, SNES_PLACE_NONE, 0},
         {0x100000, 0x2000, 0x208000, SNES_PLACE_ROM, 0},        {0x100000, 0x2000, 0x80FFFF, SNES_PLACE_ROM, 0x7FFF},
         {0x100000, 0x2000, 0xF00000, SNES_PLACE_ROM, 0},        {0x100000, 0x2000, 0x427FFF, SNES_PLACE_RAM, 0x1FFF},
+        // 1.5 MB is 1 MB and 512 KB, 3 MB is 2 MB and 1 MB: the smaller chip repeats (bsnes: SA1::ROM::read, Bus::mirror)
+        {0x180000, 0x2000, 0xD7FFFF, SNES_PLACE_ROM, 0x17FFFF}, {0x180000, 0x2000, 0xD81234, SNES_PLACE_ROM, 0x101234},
+        {0x180000, 0x2000, 0xE00000, SNES_PLACE_ROM, 0},        {0x180000, 0x2000, 0xF81234, SNES_PLACE_ROM, 0x101234},
+        {0x180000, 0x2000, 0x31FFFF, SNES_PLACE_ROM, 0x10FFFF}, {0x180000, 0x2000, 0x808000, SNES_PLACE_ROM, 0},
+        {0x300000, 0x2000, 0xE01234, SNES_PLACE_ROM, 0x201234}, {0x300000, 0x2000, 0xF01234, SNES_PLACE_ROM, 0x201234},
+        {0x300000, 0x2000, 0xFFFFFF, SNES_PLACE_ROM, 0x2FFFFF}, {0x300000, 0x2000, 0xA08000, SNES_PLACE_ROM, 0x200000},
+        {0x300000, 0x2000, 0x618000, SNES_PLACE_ROM, 0x208000}, {0x300000, 0x2000, 0x3FFFFF, SNES_PLACE_ROM, 0x1FFFFF},
     };
     for (const auto& k : sa1)
     {
@@ -128,9 +135,10 @@ static void TestKnownPlaces()
         const SnesPlace kind = snes_cartridge_place(&c, k.address, &offset);
         Check(kind == k.kind && offset == k.offset, "a known SA-1 place", n++);
     }
-    // Which SA-1 cartridges the machine takes: a power-of-two program of 32 KB or more, 4 KB or more of BW-RAM, LoROM wiring
+    // Which SA-1 cartridges the machine takes: a program of 32 KB or more in one chip or two, 4 KB or more of BW-RAM, LoROM wiring
     struct { uint32_t size, ram; SnesMap map; int taken; } take_sa1[] = {
-        {0x400000, 0x8000, SNES_MAP_LOROM, 1}, {0x8000, 0x1000, SNES_MAP_LOROM, 1},  {0x300000, 0x8000, SNES_MAP_LOROM, 0},
+        {0x400000, 0x8000, SNES_MAP_LOROM, 1}, {0x8000, 0x1000, SNES_MAP_LOROM, 1},  {0x300000, 0x8000, SNES_MAP_LOROM, 1},
+        {0x180000, 0x8000, SNES_MAP_LOROM, 1}, {0x380000, 0x8000, SNES_MAP_LOROM, 0}, {0x101000, 0x8000, SNES_MAP_LOROM, 0},
         {0x400000, 0x800, SNES_MAP_LOROM, 0},  {0x400000, 0, SNES_MAP_LOROM, 0},     {0x400000, 0x8000, SNES_MAP_HIROM, 0},
         {0x4000, 0x2000, SNES_MAP_LOROM, 0},
     };

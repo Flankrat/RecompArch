@@ -226,7 +226,9 @@ public:
     class BaseCartridge* Cartridge();
     void ProcessCpuCycle();
     void Sync();
-    bool RomHeld() const; // a Super FX runs and owns the cartridge's program: the 65816 reads 0s and 1s there
+    // The cartridge's program isn't what the 65816's compiled code was made from, or may stop being it within an instruction:
+    // a Super FX runs and owns it, an SA-1's parts are switched, or a transfer is on that can do either (snes_machine.cpp)
+    bool MustInterpret() const;
     uint64_t GetCycleCount() { return _cycles; }
     void SetNmiFlag(uint8_t delay) { _nmi_delay = delay; }
     void SetIrqSource(SnesIrqSource s) { _irq |= (uint8_t)s; }

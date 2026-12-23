@@ -105,7 +105,8 @@ class Cartridge:
     def _sa1_place(self, bank, low):
         """The SA-1's wiring after a reset, as MesenCE's Sa1 maps it for the main processor: see sa1_place() in
         snes_cartridge.c. BW-RAM is "ram"; I-RAM (3000-37FF) and the SA-1's registers are nothing here."""
-        pages = len(self.rom) >> 12
+        size = len(self.rom)
+        pages = (1 << (size - 1).bit_length()) >> 12       # two chips (1.5, 3 MB): the smaller one repeats, see wrap()
         lower = bank < 0x40 or 0x80 <= bank < 0xC0
         if lower and low < 0x8000:
             return ("ram", (low - 0x6000) % self.ram_size) if low >= 0x6000 and self.ram_size else None
@@ -119,7 +120,7 @@ class Cartridge:
             page = (bank << 3) + (low - 0x8000 >> 12)
         else:
             return None
-        return ("rom", (page % pages) << 12 | low & 0xFFF) if pages else None
+        return ("rom", wrap((page % pages) << 12 | low & 0xFFF, size)) if pages else None
 
     def read_byte(self, address):
         at = self.place(address)

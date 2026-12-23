@@ -428,6 +428,164 @@ static void GsuLockstep()
            "stopped by the clock at %zu places, left as MesenCE\n", sizeof gsu_programs / sizeof *gsu_programs, instructions, stops);
 }
 
+// One of make_machine.py's cartridges interpreted and compiled, 20 pictures each: `look` checks what it left behind, and time and
+// memory must be the same both ways. All of its compiled code must fit the cartridge.
+template <uint32_t N, uint32_t M> static void BothWays(const char* name, const std::vector<uint8_t>& rom, const W65816Block (&code)[N],
+                                                       const Spc700Block (&sound)[M], void (*look)(SnesMachine*, const char* name, const char* how))
+{
+    uint64_t clock[2] = {};
+    std::vector<uint8_t> memory[2];
+    for (int compiled = 0; compiled < 2; compiled++)
+    {
+        const char *how = compiled ? "compiled" : "interpreted", *why = nullptr;
+        SnesMachine* m = snes_machine_new(rom.data(), rom.size(), &why);
+        CHECK(m && !why, "%s: %s", name, why ? why : "");
+        if (!m)
+            return;
+        if (compiled)
+        {
+            const uint32_t taken = Use(m, code, sound);
+            CHECK(taken == N, "%s: %u of its own %u places were taken", name, taken, N);
+        }
+        const uint16_t none[2] = {0, 0};
+        for (int k = 0; k < 10; k++)
+            snes_machine_frame(m, none);
+        const uint64_t before = snes_machine_counts(m).cpu_functions;
+        for (int k = 0; k < 10; k++)
+            snes_machine_frame(m, none);
+        look(m, name, how);
+        CHECK(snes_machine_peek(m, 0x16) > 5, "%s: the pictures after it didn't come (%u, %s)", name, snes_machine_peek(m, 0x16), how);
+        if (compiled) // also at the end: nothing keeps the program from it any more
+            CHECK(before && snes_machine_counts(m).cpu_functions > before, "%s: compiled functions entered %llu, then %llu", name,
+                  (unsigned long long)before, (unsigned long long)snes_machine_counts(m).cpu_functions);
+        for (uint32_t a = 0; a < 0x2000; a++)
+            memory[compiled].push_back(snes_machine_peek(m, a));
+        clock[compiled] = snes_machine_clock(m);
+        snes_machine_free(m);
+    }
+    CHECK(clock[0] == clock[1], "%s: compiled and interpreted took different time", name);
+    CHECK(memory[0] == memory[1], "%s: compiled and interpreted left different memory", name);
+    printf("%s: as it should be, interpreted and compiled alike\n", name);
+}
+#define WANT(a, v) CHECK(snes_machine_peek(m, (a)) == (v), "%s: 7E:%04X is %02X, not %02X (%s)", name, (uint32_t)(a), snes_machine_peek(m, (a)), (uint32_t)(v), how)
+static uint32_t Word(SnesMachine* m, uint32_t a) { return snes_machine_peek(m, a) | snes_machine_peek(m, a + 1) << 8; }
+
+// fxrom() started by a transfer: 01 | 11 | 22, or 23 without the held part; 46 stays 0 because the byte behind the transfer is
+// the one the chip shows, not the program's
+static void LookFxRom(SnesMachine* m, const char* name, const char* how)
+{
+    CHECK(Word(m, 0x40) == 5050, "%s: the chip's sum is %u (%s)", name, Word(m, 0x40), how);
+    WANT(0x44, 0x33);
+    WANT(0x46, 0x00);
+}
+static void LookIrq(SnesMachine* m, const char* name, const char* how)
+{
+    WANT(0x50, 2);    // the SA-1 was woken twice
+    WANT(0x52, 0x83); // its status in the IRQ: asked for, message 3
+    WANT(0x53, 0x15); // in the NMI: asked for, message 5
+    WANT(0x54, 1);
+    WANT(0x56, 1);
+    WANT(0x5A, 0xD7); // the 65816's: IRQ asked for, both addresses from the SA-1, message 7
+    WANT(0x5C, 1);
+    CHECK(snes_machine_peek(m, 0x5E) > 5, "%s: %u NMIs at the SA-1's address (%s)", name, snes_machine_peek(m, 0x5E), how);
+}
+// A row of 8 dots (4 bits each) as the picture chip wants it: bits 0 and 1 together, 2 and 3 sixteen bytes behind
+static void Planar(uint8_t* out, const uint8_t* dots)
+{
+    for (int bit = 0; bit < 4; bit++)
+        for (int x = 0; x < 8; x++)
+            out[(bit >> 1) * 16 + (bit & 1)] |= (dots[x] >> bit & 1) << (7 - x);
+}
+static void LookDma(SnesMachine* m, const char* name, const char* how)
+{
+    WANT(0x60, 0xFF), WANT(0x61, 0xFF), WANT(0x62, 0x33), WANT(0x63, 0x44); // BW-RAM: protected twice, then not
+    WANT(0x64, 0x00), WANT(0x65, 0x55);                                     // I-RAM
+    WANT(0x68, 0x20), WANT(0x69, 0x00), WANT(0x6A, 0x21), WANT(0x6B, 0x01);
+    for (uint32_t k = 0; k < 16; k++)
+        for (uint32_t at : {0x400u, 0x410u, 0x440u})
+            WANT(at + k, (uint8_t)(k * 7 + 3));
+    const uint8_t rows[2][8] = {{1, 2, 3, 4, 5, 6, 7, 8}, {15, 0, 9, 6, 3, 12, 10, 5}};
+    uint8_t two[32] = {}, one[32] = {};
+    for (int y = 0; y < 2; y++)
+        Planar(two + 2 * y, rows[y]);
+    for (int y = 0; y < 8; y++)
+    {
+        uint8_t dots[8];
+        for (int x = 0; x < 8; x++)
+            dots[x] = (uint8_t)((y * 4 + x / 2) * 37 + 11) >> (x & 1) * 4 & 15;
+        Planar(one + 2 * y, dots);
+    }
+    for (uint32_t k = 0; k < 32; k++)
+    {
+        WANT(0x420 + k, two[k]);
+        WANT(0x500 + k, one[k]);
+    }
+}
+// BW-RAM takes the SA-1 2 of its cycles an access, everything else 1 (the published description: 5.37 against 10.74 MHz). So 4000
+// reads there take 4000 cycles, 8000 ticks of the master clock, longer than from I-RAM. A turn of the 65816's loop takes 82
+// ticks (INX 8+6, LDA 2300 3*8+6, AND # 2*8, BEQ 2*8+6), and of 1364 ticks the console's RAM keeps 40 for itself: 94.7 turns.
+static void LookSpeed(SnesMachine* m, const char* name, const char* how)
+{
+    const int i_ram = (int)Word(m, 0x40), bw_ram = (int)Word(m, 0x42);
+    printf("%s: %d turns with I-RAM, %d with BW-RAM (%s)\n", name, i_ram, bw_ram, how);
+    CHECK(bw_ram - i_ram >= 94 && bw_ram - i_ram <= 95, "%s: 4000 reads of BW-RAM took %d turns longer than of I-RAM, not 94 or 95 (%s)", name,
+          bw_ram - i_ram, how);
+}
+static void LookMove(SnesMachine* m, const char* name, const char* how)
+{
+    WANT(0x71, 0xAA), WANT(0x72, 0xBB), WANT(0x73, 0xAA); // called before, during and after a switch
+    WANT(0x74, 0xBB);                                     // the routine that switched goes on in the other part
+    WANT(0x75, 0xBB), WANT(0x76, 0xBB);                   // switched by DMA
+    WANT(0x77, 0xBB), WANT(0x78, 0xBB);                   // switched by HDMA
+    WANT(0x79, 0xAA);
+}
+// The 512 KB piece that shows in each of SIZE_BANKS; the first 16 banks go twice through the four 1 MB parts
+template <int Large, int Small> static void LookSize(SnesMachine* m, const char* name, const char* how)
+{
+    static const uint8_t place[19] = {0, 1, 2, 3, 4, 5, 6, 7, 0, 1, 2, 3, 4, 5, 6, 7, 5, 6, 7};
+    for (uint32_t k = 0; k < 19; k++)
+    {
+        const int piece = place[k] % (2 * Large), shown = piece < Large ? piece : Large + (piece - Large) % Small;
+        WANT(0x400 + k, 0x10 + shown);
+        if (k < 16)
+            WANT(0x420 + k, 0x10 + shown); // the SA-1's view
+    }
+    WANT(0x6F, 0x5C);
+}
+template <size_t N> static std::vector<uint8_t> Larger(const uint8_t (&low)[0x8000], size_t size, const Piece (&pieces)[N])
+{
+    std::vector<uint8_t> rom(size, 0xDB);
+    memcpy(rom.data(), low, sizeof low);
+    for (const Piece& p : pieces)
+        memcpy(&rom[p.at], p.code, p.size);
+    return rom;
+}
+#define ALL(name) {name##_rom, name##_rom + sizeof name##_rom}, name##_blocks, name##_sound_blocks
+static void MoreChips()
+{
+    BothWays("fxromdma", ALL(fxromdma), LookFxRom);
+    BothWays("fxromhdma", ALL(fxromhdma), LookFxRom);
+    BothWays("sa1irq", ALL(sa1irq), LookIrq);
+    BothWays("sa1dma", ALL(sa1dma), LookDma);
+    BothWays("sa1speed", ALL(sa1speed), LookSpeed);
+    BothWays("sa1move", Larger(sa1move_rom, 0x200000, sa1move_pieces), sa1move_blocks, sa1move_sound_blocks, LookMove);
+    BothWays("sa1size15", Larger(sa1size15_rom, 0x180000, sa1size15_pieces), sa1size15_blocks, sa1size15_sound_blocks, LookSize<2, 1>);
+    BothWays("sa1size30", Larger(sa1size30_rom, 0x300000, sa1size30_pieces), sa1size30_blocks, sa1size30_sound_blocks, LookSize<4, 2>);
+
+    // Refused, with the reason: an SA-1 cartridge of three chips (1.75 MB), one without BW-RAM, and a chip nobody has written yet
+    const char* why = nullptr;
+    const char* unusual = "RecompArch knows the extra chip in this game's cartridge, but not a cartridge like this one: the game's size or "
+                          "the chip's memory is unusual.";
+    std::vector<uint8_t> odd(0x1C0000, 0xDB), bare(sa1_rom, sa1_rom + sizeof sa1_rom), other = bare;
+    memcpy(odd.data(), sa1_rom, sizeof sa1_rom);
+    CHECK(!snes_machine_new(odd.data(), odd.size(), &why) && why && !strcmp(why, unusual), "1.75 MB: %s", why ? why : "taken");
+    bare[0x7FD8] = 0;
+    CHECK(!snes_machine_new(bare.data(), bare.size(), &why) && why && !strcmp(why, unusual), "no BW-RAM: %s", why ? why : "taken");
+    other[0x7FD6] = 0x03;
+    CHECK(!snes_machine_new(other.data(), other.size(), &why) && why &&
+              !strcmp(why, "This game's cartridge has an extra chip that RecompArch doesn't know yet."), "a DSP: %s", why ? why : "taken");
+}
+
 int main(int argc, char** argv)
 {
     const char* why = nullptr;
@@ -558,8 +716,9 @@ int main(int argc, char** argv)
          "15/0x2 14/0x4 15/0x2 14/0x4");
 
     SuperFx();
-    Sa1Test();
     FxRom();
+    Sa1Test();
+    MoreChips();
     GsuLockstep();
 
     std::vector<uint8_t> nothing(0x8000, 0);
