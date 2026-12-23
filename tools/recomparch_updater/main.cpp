@@ -202,7 +202,7 @@ int Run(long pid)
             steps.push_back({ key, value });
         else if (key == "version")
             version = value;
-        else if (key == "start" && value.find_first_of("/\\") == std::string::npos)
+        else if (key == "start" && RelativeInside(value) && value.find('/') == std::string::npos)
             start = value;
     }
     std::ofstream result(work / "result.txt", std::ios::binary | std::ios::trunc);

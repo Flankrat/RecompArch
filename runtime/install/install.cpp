@@ -8,12 +8,14 @@
 #include "wii_key.h"
 #include "xex_plain.h"
 #include "file_names.h"
+#include "room.h"
 
 #include <nod.h>
 #include <rc_consoles.h>
 #include <rc_hash.h>
 
 #include <algorithm>
+#include <cctype>
 #include <cstdio>
 #include <cstring>
 #include <format>
@@ -30,6 +32,16 @@
 #endif
 
 namespace fs = std::filesystem;
+
+// The game ID in a disc header names folders and files here (the install folder, the game list's
+// pictures and covers): letters and digits only, as every real one is, "" for anything else (a
+// damaged or made-up header could name another folder or a drive)
+static std::string PlainGameId(const char* id)
+{
+    for (int i = 0; i < 6; i++)
+        if (!std::isalnum((unsigned char)id[i])) return {};
+    return std::string(id, 6);
+}
 
 // Everything the installer accepts: GameCube/Wii discs in any format nod reads, Xbox and
 // Xbox 360 images (.iso, .xiso), and the executable of an unpacked Xbox game (the folder it is
@@ -359,7 +371,7 @@ std::string Install_GameId(const fs::path& image)
     OwnedDiscHandle disc{ OpenDisc(image, error) };
     NodDiscHeader h;
     if (!disc || nod_disc_header(disc.get(), &h) != NOD_RESULT_OK) return {};
-    return std::string(h.game_id, 6);
+    return PlainGameId(h.game_id);
 }
 
 std::string Install_OpenError(const fs::path& image)
@@ -432,7 +444,12 @@ InstallResult Install_Run(const fs::path& image, const fs::path& destIn, Install
         error = LastDiscLibraryMessage();
         return InstallResult::OpenFailed;
     }
-    std::string gameId(header.game_id, 6);
+    const std::string gameId = PlainGameId(header.game_id);
+    if (gameId.empty())
+    {
+        error = "the disc's header has no usable game ID (a damaged image?)";
+        return InstallResult::OpenFailed;
+    }
     const GameRelease* rel = Release_Find(gameId);
     if (!rel && !anyGame)
     {
@@ -515,6 +532,8 @@ InstallResult Install_Run(const fs::path& image, const fs::path& destIn, Install
     uint64_t total = 0;
     for (const PartitionNode& e : fst)
         if (!e.dir) total += e.size;
+    if (!Install_RoomFor(dest, total, error))
+        return total > kInstallMaxBytes ? InstallResult::OpenFailed : InstallResult::WriteFailed;
     progress.total = total;
     progress.done = 0;
 
