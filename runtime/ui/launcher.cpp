@@ -2900,7 +2900,9 @@ void DrawSettings(State& st)
         ImGui::BeginGroup();
         ImGui::SetNextItemWidth(narrow ? -1 : listW);
         ImGui::InputTextWithHint("##search", "Search all settings", st.settingsSearch, sizeof(st.settingsSearch));
-        cursorHere(searching && !narrow);   // (Left from what was found: no page is shown, so back to the search)
+        // (Left from what was found: no page is shown, so back to the search. Also in the narrow window: there the
+        // list's rows have no shown page while searching either, and the cursor waited for the search to be emptied)
+        cursorHere(searching);
         if (!narrow && ImGui::GetFocusID() == ImGui::GetItemID())
         {
             st.settingsRow = 0;
