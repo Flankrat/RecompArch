@@ -284,6 +284,8 @@ static void ConsoleTable()
     ConsoleTableOnce(false);
     UnfinishedConsoles("1");
     ConsoleTableOnce(true);
+    UnfinishedConsoles("0");   // (only "1" shows them, as in the hub's RomConsole_At)
+    ConsoleTableOnce(false);
     UnfinishedConsoles(before.c_str());
 }
 
@@ -1615,7 +1617,16 @@ int main()
     ResetLine(tmp);
     ConsoleLayer(tmp);
     OwnLinesStay(tmp);
-    SettingsTable();
+    // the settings table with and without unfinished consoles (an unfinished one's rows are checked once it is shown)
+    {
+        const char* was = getenv("RECOMP_UNFINISHED_CONSOLES");
+        const std::string before = was ? was : "";
+        UnfinishedConsoles("");
+        SettingsTable();
+        UnfinishedConsoles("1");
+        SettingsTable();
+        UnfinishedConsoles(before.c_str());
+    }
     ByLine(tmp);
     // a new Config starts with the new default
     {
