@@ -272,6 +272,7 @@ under GPL-2.0-or-later is tagged `last-gpl2-or-later`); see
   | `runtime/ps2/vif.h`, `vif.cpp` | `pcsx2/Vif_Codes.cpp`, `Vif_Unpack.cpp`, `Vif_Transfer.cpp`, `Vif.cpp`, `Vif1_Dma.cpp` (commit af289635) | follows (what the data units' orders and registers do), written new |
   | `runtime/ps2/gif.h`, `gif.cpp` | `pcsx2/Gif_Unit.h`, `Gif.h` (commit af289635) | follows (who may send to the graphics chip when), written new |
   | `runtime/ps2/hardware.h`, `hardware.cpp` | `pcsx2/Dmac.cpp`, `Hw.cpp`, `SPR.cpp`, `Vif1_Dma.cpp`, `Gif.cpp`, `GS.cpp` (commit af289635) | follows (how transfers read their lists, which bits of the registers mean what), written new |
+  | `runtime/ps2/sound.h`, `sound.cpp` | `pcsx2/SPU2/spu2sys.cpp`, `Mixer.cpp` (commit af289635) | follows (the levels of the sound-data input's and the core's volumes), written new |
   | `runtime/ps2/ee_wide.h` | the same rules as `ee_float.h` (pull request 12001) | our own way to keep the exact numbers in doubles |
   | `runtime/ps2/vu_built.h`, `tools/ps2/vu_translate.py` | `pcsx2/VUops.cpp`, `VUflags.cpp`, `VU1microInterp.cpp`, `x86/microVU.h`, `x86/microVU_Compile.inl` (commit af289635) | follows (how long results take, what waits for what; the idea of building a block once per state of the pipeline), rewritten |
 
@@ -281,7 +282,9 @@ under GPL-2.0-or-later is tagged `last-gpl2-or-later`); see
   load, store and branch instructions, as
   numbers, with its notice.
 - **[PS2SDK](https://github.com/ps2dev/ps2sdk)** by the ps2dev contributors: its documentation of file
-  layouts, system call numbers and the link between the console's processors. No code is used.
+  layouts, system call numbers and the link between the console's processors; from its sound module audsrv
+  (commit f59ffda), the calls, their numbers and answers, the ring sizes and the bytes each format uses per
+  block that `runtime/ps2/sound.h` and `sound.cpp` answer with. No code is used.
 - **[Play!](https://github.com/jpd002/Play-)** by Jean-Philip Desjardins (BSD 2-clause, commit fcca0c4a):
   `runtime/ps2/iop.h` and `iop.cpp` answer the I/O processor's calls about files, pads and memory cards with
   code written new; the odd cases games rely on follow Play!'s modules. Its copyright line is in both files

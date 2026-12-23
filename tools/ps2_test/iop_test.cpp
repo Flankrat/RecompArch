@@ -473,6 +473,7 @@ void TestSound(const fs::path& at)
     // A stream of constant samples: left 1000, right -2000. It takes only what fits.
     Words pairs(1500, 0xF830'03E8u);
     Check(b.Call(s, 4, Sent({6000}, std::string((const char*)pairs.data(), 6000), 0)) == 4700 && b.Call(s, 0x1a, Sent({0})) == 0, "PLAY_AUDIO takes what fits");
+    Check(b.Call(s, 0x1b, Sent({0})) == 0, "QUEUED at a full ring is 0, as the module answers (write and read at the same place)");
     // WAIT_AUDIO now waits: no answer until a block has made room; a second call to audsrv waits behind it, the file service doesn't.
     const auto ask = [&](uint32_t server, uint32_t function, uint32_t word, uint32_t back) {
         b.io.Receive(b.buffer, &word, 4, false);
@@ -487,11 +488,12 @@ void TestSound(const fs::path& at)
     const Words first = b.Answer(), second = b.Answer();
     Check(out.size() == 1024 * (due(2) - due(1)) && first[2] == 0x80000008 && second[2] == 0x80000008 && b.At(0x81000) == 0 && b.At(0x81004) == 940 && !b.io.Waits(),
           "right after the first block: room for 940 bytes, both calls answered in order");
-    // The first five blocks play what lay in the ring's second half (zeros), then the stream; volumes 0x3fff twice: 1000 -> 998, -2000 stays.
+    // The first five blocks play what lay in the ring's second half (zeros), then the stream; input volume 0x3fff (about half: 0x7FFF is full, as in PCSX2),
+    // core volume 0x3fff (full): 1000 -> 499 -> 498, -2000 -> -1000.
     for (int n = 0; n < 6; n++)
         b.io.HalfPicture();
     const size_t first_loud = (size_t)(std::find_if(out.begin(), out.end(), [](int16_t v) { return v != 0; }) - out.begin());
-    Check(first_loud == 5 * 1024 && out[first_loud] == 998 && out[first_loud + 1] == -2000 && out[first_loud + 1022] == 998 && out[first_loud + 1023] == -2000,
+    Check(first_loud == 5 * 1024 && out[first_loud] == 498 && out[first_loud + 1] == -1000 && out[first_loud + 1022] == 498 && out[first_loud + 1023] == -1000,
           "the stream begins half a ring later: " + std::to_string(first_loud));
     Check(out.size() == 1024 * (due(8) - due(1)), "blocks come at the console's time: " + std::to_string(out.size() / 1024));
     // STOP: silent, and the ring isn't read meanwhile.
@@ -521,7 +523,7 @@ void TestSound(const fs::path& at)
         Check(f.c.Call(f.s, 7, Sent({0x2000})) == 0 && f.c.Call(f.s, 4, Sent({4700}, std::string((const char*)pairs.data(), 4700), 0)) == 4700, "half the volume");
         for (int n = 0; n < 4; n++)
             f.c.io.HalfPicture();
-        Check(f.o.size() >= 6 * 1024 && f.o[5 * 1024] == 499 && f.o[5 * 1024 + 1] == -1000, "half as loud");
+        Check(f.o.size() >= 6 * 1024 && f.o[5 * 1024] == 249 && f.o[5 * 1024 + 1] == -500, "half as loud");
     }
     {   // A call behind one that still waits waits too, even when it alone could be answered.
         Fresh f(at);
@@ -541,7 +543,7 @@ void TestSound(const fs::path& at)
                   f.c.Call(f.s, 4, Sent({1172}, std::string(1172, (char)168), 0)) == 1172, "22,050 Hz mono 8 bits");
         for (int n = 0; n < 5; n++)
             f.c.io.HalfPicture();
-        const int32_t v = ((40 * 256 * 32766 >> 15) * 32766) >> 15;
+        const int32_t v = ((40 * 256 * 16383 >> 15) * 32766) >> 15; // (input volume 0x3fff of 0x7FFF, then the core's full one)
         Check(f.o.size() >= 7 * 1024 && f.o[5 * 1024 + 1022] != v && f.o[6 * 1024] == v && f.o[6 * 1024 + 1] == v && f.o[6 * 1024 + 1023] == v,
               "8 bits: 168 is 40 above silence, on both sides, from the seventh block");
     }
@@ -553,7 +555,7 @@ void TestSound(const fs::path& at)
         f.c.Call(f.s, 4, Sent({4700}, std::string((const char*)ramp.data(), 4700), 0));
         for (int n = 0; n < 4; n++)
             f.c.io.HalfPicture();
-        const auto heard = [](int32_t v) { return ((v * 32766 >> 15) * 32766) >> 15; };
+        const auto heard = [](int32_t v) { return ((v * 16383 >> 15) * 32766) >> 15; };
         bool ok = f.o.size() >= 6 * 1024;
         for (int p = 0; ok && p < 512; p++)
         {
