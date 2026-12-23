@@ -447,8 +447,8 @@ def emit(insn, c):
     elif name == "XCE":
         c.second()
         c.out("w65816_xce(c);")
-    elif name == "XBA":
-        c.idle(2)
+    elif name == "XBA":                     # two pauses, as in bsnes; MesenCE runs it through AddrMode_Imp, whose second
+        c.idle(2)                           # cycle can turn into a read before an interrupt (TestReadBeforeInterrupt keeps bsnes')
         c.out("c->a = (uint16_t)(c->a << 8 | c->a >> 8);")
         c.out("w65816_nz(c, c->a, 8);")
     elif name == "NOP":
@@ -458,7 +458,7 @@ def emit(insn, c):
         if isinstance(v, str):
             c.out("(void)%s;" % v)
     elif name in ("WAI", "STP"):            # w65816_asleep does the rest
-        if name == "STP":
+        if name == "STP":                   # a pause, as in bsnes (MesenCE: AddrMode_Imp, as for XBA above)
             c.idle()
         c.sleep("waiting" if name == "WAI" else "stopped")
         if name == "WAI":                   # nothing to look for: it is asleep now, and looks before each cycle

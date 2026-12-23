@@ -368,7 +368,7 @@ if(WIN32 OR LINUX)
                               runtime/install/local_games.cpp runtime/install/title_db.cpp runtime/install/xbox_disc.cpp
                               runtime/install/rom_games.cpp
                               runtime/install/wii_key.cpp runtime/install/player_key.cpp runtime/install/xex_plain.cpp
-                              runtime/install/tested_games.cpp ${GAME_REGISTRY})
+                              runtime/install/player_key_named.cpp runtime/install/tested_games.cpp runtime/install/game_file.cpp ${GAME_REGISTRY})
     target_include_directories(recomp_installer PUBLIC runtime)
     target_link_libraries(recomp_installer PUBLIC nod::nod_static recomp_rcheevos)
     # recomparch_key_test: the player's console keys and Xbox 360 executables stored decrypted
@@ -382,7 +382,7 @@ if(WIN32 OR LINUX)
     endif()
     foreach(t recomparch_key_test recomparch_key_test_off)
         add_executable(${t} tools/key_test/main.cpp runtime/install/player_key.cpp runtime/install/xex_plain.cpp
-                            ${_key_test_sha1})
+                            runtime/install/player_key_named.cpp ${_key_test_sha1})
         target_include_directories(${t} PRIVATE runtime)
         target_compile_definitions(${t} PRIVATE RECOMP_KEY_TEST)   # a made-up key's hash in the table
         if(WIN32)
@@ -419,7 +419,7 @@ if(WIN32 OR LINUX)
         endif()
     endif()
     add_executable(recomparch_psp_key_test tools/psp_key_test/main.cpp runtime/install/psp_plain.cpp
-                   runtime/install/player_key_named.cpp ${_key_test_sha1})
+                   runtime/install/player_key_named.cpp runtime/install/player_key.cpp ${_key_test_sha1})
     target_include_directories(recomparch_psp_key_test PRIVATE runtime/install runtime)
     if(RECOMP_PLAYER_KEYS)
         target_link_libraries(recomparch_psp_key_test PRIVATE recomp_psp_decrypt)
@@ -501,7 +501,8 @@ if(WIN32 OR LINUX)
     # recomparch_ps2_test: checks the PlayStation 2 family's groundwork (tools/ps2_test): the main
     # processor's and the vector units' instructions and floating point, the readers of its program files
     add_executable(recomparch_ps2_test tools/ps2_test/main.cpp tools/ps2_test/test_kernel.cpp tools/ps2_test/vu_test.cpp
-                                       runtime/ps2/ee_interp.cpp runtime/ps2/ee_vu.cpp runtime/ps2/vu.cpp
+                                       tools/ps2_test/gs_test.cpp tools/ps2_test/hw_test.cpp runtime/ps2/gs.cpp runtime/ps2/gif.cpp
+                                       runtime/ps2/vif.cpp runtime/ps2/hardware.cpp runtime/ps2/ee_interp.cpp runtime/ps2/ee_vu.cpp runtime/ps2/vu.cpp
                                        runtime/ps2/ps2_elf.cpp)
     target_include_directories(recomparch_ps2_test PRIVATE runtime tools/ps2_test)
     if(MSVC_FRONTEND)
@@ -522,7 +523,9 @@ if(WIN32 OR LINUX)
     # and the credits the hub shows (runtime/credits.h), and the table of settings (runtime/settings_table.h)
     # (on Windows with the program's manifest: UTF-8 as its code page, which the paths go through)
     add_executable(recomparch_config_test tools/config_test/main.cpp runtime/config.cpp runtime/family/family_settings.cpp
-                                          runtime/consoles.cpp runtime/credits.cpp runtime/settings_table.cpp runtime/ui/found_games.cpp)
+                                          runtime/consoles.cpp runtime/credits.cpp runtime/settings_table.cpp runtime/ui/found_games.cpp
+                                          runtime/ui/game_status.cpp runtime/install/tested_games.cpp
+                                          runtime/install/game_file.cpp)
     target_compile_definitions(recomparch_config_test PRIVATE TEST_CREDITS_FILE="${CMAKE_SOURCE_DIR}/CREDITS.md")
     if(WIN32)
         target_sources(recomparch_config_test PRIVATE data/windows/recomparch.manifest)
@@ -585,7 +588,9 @@ if(WIN32 OR LINUX)
                                                   RUNTIME_OUTPUT_DIRECTORY_RELEASE ${RECOMP_OUT_DIR})
 
     # recomparch_gci_test: checks the .gci memory card folder on made-up saves (tools/gci_test)
-    add_executable(recomparch_gci_test tools/gci_test/main.cpp runtime/hw/gci_folder.cpp)
+    # (with save import and export, whose restore of the old file on a failed write it checks too)
+    add_executable(recomparch_gci_test tools/gci_test/main.cpp tools/gci_test/stubs.cpp runtime/hw/gci_folder.cpp
+                                       runtime/save_import.cpp runtime/save_export.cpp)
     target_include_directories(recomparch_gci_test PRIVATE runtime)
     if(MSVC_FRONTEND)
         target_compile_options(recomparch_gci_test PRIVATE /EHsc /utf-8 /std:c++latest)
@@ -789,8 +794,9 @@ if(WIN32 OR LINUX)
     find_package(Python3 3.10 COMPONENTS Interpreter)
     if(Python3_FOUND)
         set(GB_TEST_DIR ${CMAKE_BINARY_DIR}/gb_test)
+        set(RECOMP_GB_TEST_ROMS "" CACHE PATH "recomparch_gb_test: a folder with other free test programs, instead of the ones made here")
         execute_process(COMMAND ${Python3_EXECUTABLE} ${CMAKE_SOURCE_DIR}/tools/gb_test/make_tests.py --out ${GB_TEST_DIR}
-                        COMMAND_ERROR_IS_FATAL ANY)
+                        --roms=${RECOMP_GB_TEST_ROMS} COMMAND_ERROR_IS_FATAL ANY)
         file(GLOB GB_TEST_CODE ${GB_TEST_DIR}/code/*.c)
         set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS tools/gb_test/make_tests.py
                      tools/gameboy/gb_recomp.py tools/gameboy/sm83.py)
@@ -986,6 +992,9 @@ if(WIN32 OR LINUX)
     # recomparch_snes_machine_test: a whole SNES (runtime/retro_mesen) with programs of our own
     if(Python3_FOUND)
         include(cmake/mesen.cmake)
+    endif()
+    # retro_mesen is missing when MesenCE's files couldn't be fetched (cmake/mesen.cmake warned): the test is left out
+    if(Python3_FOUND AND TARGET retro_mesen)
         file(GLOB SNES_PARTS CONFIGURE_DEPENDS ${CMAKE_SOURCE_DIR}/tools/snes/*.py ${CMAKE_SOURCE_DIR}/tools/cpu8/*.py
              ${CMAKE_SOURCE_DIR}/tools/w65816/*.py ${CMAKE_SOURCE_DIR}/tools/spc700/*.py)
         add_custom_command(OUTPUT ${SNES_GEN}/machine_programs.inc
@@ -1308,7 +1317,8 @@ if(WIN32 OR LINUX)
                                  runtime/mods/patch_apply.cpp runtime/mods/image_patch.cpp runtime/mods/file_map.cpp
                                  runtime/install/install.cpp runtime/install/xbox_disc.cpp runtime/install/wii_key.cpp
                                  runtime/install/player_key.cpp runtime/install/xex_plain.cpp runtime/install/rom_games.cpp
-                                 ${RECOMP_PLATFORM_DIR}/http.cpp ${RECOMP_PLATFORM_DIR}/image_decode.cpp
+                                 runtime/install/game_file.cpp
+                                 runtime/install/player_key_named.cpp ${RECOMP_PLATFORM_DIR}/http.cpp ${RECOMP_PLATFORM_DIR}/image_decode.cpp
                                  ${RECOMP_PLATFORM_DIR}/sha1.cpp)
     # nod: --install --image applies a whole-image patch for real
     target_link_libraries(recomparch_mods_test PRIVATE recomp_archive recomp_json recomp_xdelta nod::nod_static recomp_rcheevos)
@@ -1332,7 +1342,8 @@ if(WIN32 OR LINUX)
     # recomparch_damaged_test: damaged discs, banners, saves, mods and recordings, made on the spot,
     # through the runtime's readers (tools/damaged_test)
     # recomparch_fuzz: the same kind of files with random damage, for a given time (tools/fuzz)
-    set(RECOMP_READER_SOURCES runtime/install/xbox_disc.cpp runtime/install/xex_plain.cpp runtime/install/player_key.cpp
+    set(RECOMP_READER_SOURCES runtime/install/xbox_disc.cpp runtime/install/game_file.cpp runtime/install/xex_plain.cpp
+                              runtime/install/player_key.cpp runtime/install/player_key_named.cpp
                               runtime/ui/game_art.cpp runtime/gx/texture_decode.cpp runtime/gx/graphics_mods.cpp
                               runtime/save_import.cpp runtime/hw/gci_folder.cpp runtime/mods/code_mods.cpp
                               runtime/mods/patch_apply.cpp runtime/ios/disc.cpp ${RECOMP_PLATFORM_DIR}/sha1.cpp)
@@ -1389,7 +1400,8 @@ elseif(ANDROID)
     set(RECOMP_INSTALL_COMMON runtime/install/verify.cpp runtime/install/releases.cpp runtime/install/local_games.cpp
                            runtime/install/title_db.cpp runtime/install/tested_games.cpp
                            runtime/install/xbox_disc.cpp runtime/install/player_key.cpp runtime/install/xex_plain.cpp
-                           runtime/install/rom_games.cpp ${GAME_REGISTRY} runtime/platform/linux/sha1.cpp)
+                           runtime/install/player_key_named.cpp runtime/install/rom_games.cpp runtime/install/game_file.cpp ${GAME_REGISTRY}
+                           runtime/platform/linux/sha1.cpp)
     if(RECOMP_NOD_ANDROID)
         find_package(nod REQUIRED CONFIG PATHS ${RECOMP_NOD_ANDROID} NO_DEFAULT_PATH NO_CMAKE_FIND_ROOT_PATH)
         add_library(recomp_installer STATIC ${RECOMP_INSTALL_COMMON} runtime/install/install.cpp runtime/install/wii_key.cpp)
@@ -1985,9 +1997,12 @@ elseif(ANDROID)
         list(APPEND PLATFORM_SOURCES ${CMAKE_SOURCE_DIR}/runtime/platform/linux/${f}.cpp)
     endforeach()
     # the desktop hub and its dialogs (the app has its own screens); the game list's pictures
-    # (ui/game_art.cpp: disc banners, no UI of its own) are the app's too
+    # (ui/game_art.cpp: disc banners, no UI of its own) are the app's too, as is what both say about
+    # a game and about the files in a folder
     list(FILTER RUNTIME_SOURCES EXCLUDE REGEX "/runtime/ui/|/runtime/install_ui[.]cpp$")
-    list(APPEND RUNTIME_SOURCES ${CMAKE_SOURCE_DIR}/runtime/ui/game_art.cpp)
+    foreach(f game_art game_status found_games)
+        list(APPEND RUNTIME_SOURCES ${CMAKE_SOURCE_DIR}/runtime/ui/${f}.cpp)
+    endforeach()
 else()
     file(GLOB PLATFORM_SOURCES CONFIGURE_DEPENDS runtime/platform/linux/*.cpp)
 endif()
@@ -2100,6 +2115,26 @@ if(NOT ANDROID)
     target_link_libraries(RecompArch PRIVATE recomp_gameboy recomp_genesis recomp_ps1)
 endif()
 target_compile_definitions(RecompArch PRIVATE RECOMP_HAS_MGBA)
+# recomparch_gba_test: recompiled Game Boy Advance code (tools/gameboy/gba_recomp.py, runtime/gameboy/gba_exec.c)
+# against mGBA's own processor loop, compared after every instruction, on programs made here (tools/gba_test)
+if(NOT ANDROID AND Python3_FOUND)
+    set(GBA_TEST_DIR ${CMAKE_BINARY_DIR}/gba_test)
+    set(RECOMP_GBA_TEST_ROMS "" CACHE PATH "recomparch_gba_test: a folder with other free test programs, compared too")
+    execute_process(COMMAND ${Python3_EXECUTABLE} ${CMAKE_SOURCE_DIR}/tools/gba_test/make_tests.py --out ${GBA_TEST_DIR} --seeds 3
+                    --also=${RECOMP_GBA_TEST_ROMS} COMMAND_ERROR_IS_FATAL ANY)
+    file(GLOB GBA_TEST_CODE ${GBA_TEST_DIR}/code/*.c)
+    file(GLOB GBA_TEST_TOOLS CONFIGURE_DEPENDS ${CMAKE_SOURCE_DIR}/tools/arm/*.py)
+    set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS tools/gba_test/make_tests.py
+                 tools/gameboy/gba_recomp.py ${GBA_TEST_TOOLS})
+    add_executable(recomparch_gba_test tools/gba_test/main.c runtime/gameboy/gba_exec.c runtime/retro/retro_code.c ${GBA_TEST_CODE})
+    target_include_directories(recomparch_gba_test PRIVATE tools/gba_test runtime/gameboy)
+    target_compile_definitions(recomparch_gba_test PRIVATE GBA_TEST_ROMS="${GBA_TEST_DIR}/roms")
+    target_link_libraries(recomparch_gba_test PRIVATE mgba)
+    target_compile_options(recomparch_gba_test PRIVATE -w)
+    set_target_properties(recomparch_gba_test PROPERTIES RUNTIME_OUTPUT_DIRECTORY ${RECOMP_OUT_DIR}
+                                              RUNTIME_OUTPUT_DIRECTORY_RELWITHDEBINFO ${RECOMP_OUT_DIR}
+                                              RUNTIME_OUTPUT_DIRECTORY_RELEASE ${RECOMP_OUT_DIR})
+endif()
 if(NOT ANDROID)
     # libusb, for Wii USB passthrough (ios/usb/libusb_device.cpp, cmake/libusb.cmake); __LIBUSB__
     # turns the passthrough code on, as Dolphin's CMake does

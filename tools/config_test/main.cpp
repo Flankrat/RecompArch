@@ -9,11 +9,16 @@
 #include "app_info.h"
 #include "consoles.h"
 #include "credits.h"
+#include "game.h"
+#include "install/game_file.h"
+#include "install/tested_games.h"
 #include "settings_table.h"
 #include "ui/found_games.h"
+#include "ui/game_status.h"
 #include "input/press_mode.h"
 #include "family/family_settings.h"
 
+#include <algorithm>
 #include <chrono>
 #include <cstdio>
 #include <cstdlib>
@@ -25,9 +30,12 @@
 #include <set>
 #include <sstream>
 #include <string>
+#include <vector>
+
 #ifdef _WIN32
 #include <process.h>   // (_getpid)
 #else
+#include <fcntl.h>
 #include <unistd.h>    // (getpid)
 #endif
 
@@ -41,9 +49,11 @@ static int s_failed = 0;
 
 // what config.cpp needs from the rest of the runtime
 void Log_Write(int, const std::string& s) { printf("  log: %s\n", s.c_str()); }
+static std::string s_lastTemporary;   // the name of the last temporary file a save made
 bool Platform_ReplaceFile(const std::string& from, const std::string& to)
 {
     std::error_code ec;
+    s_lastTemporary = fs::path(from).filename().string();
     fs::rename(from, to, ec);   // replaces the target on Windows and POSIX
     return !ec;
 }
@@ -135,6 +145,187 @@ static void FoundGames()
     twice.insert(twice.end(), images.begin(), images.end());
     CHECK(FoundGames_List({ a, a / "sub" }, twice, { a / "linux.iso", a / "linux.iso" }, { a / "bad.iso", a / "bad.iso" }, { a / "shut.iso", a / "shut.iso" }, games).size() == f.size());
     CHECK(!*FoundGame_Why(S::Ready) && *FoundGame_Why(S::Copy) && *FoundGame_Why(S::Locked) && *FoundGame_Why(S::Unknown));
+    // the Android app's folders and files are addresses, not paths: the same rules hold
+    const std::string games1 = "content://documents/tree/primary%3AGames", games2 = games1 + "2";
+    const std::vector<FoundGame> u = FoundGames_List({ games1 }, { { games1 + "/document/primary%3AGames%2Fmoth.rvz", "RBBE01" },
+                                                                   { games2 + "/document/primary%3AGames2%2Flamp.iso", "GCCE01" } },
+                                                     { games1 + "/document/primary%3AGames%2Fx.iso" }, {}, {},
+                                                     { { "RBBE01", "Moth", "Wii", games1 + "/document/primary%3AGames%2Fmoth.rvz", false, false } });
+    CHECK(u.size() == 2 && u[0].state == S::Ready && u[1].state == S::Unknown);
+}
+
+// ---- what a list says about a game (runtime/ui/game_status.h)
+static void GameStatuses()
+{
+    GameInfo gc{}, own{}, x360{}, bk{};
+    gc.console = "gc"; gc.id = "kite";
+    own.console = "wii"; own.experimental = true;
+    x360.console = "x360"; x360.program = "cores/x360/Tram";
+    bk.console = "wii"; bk.id = "blackknight";
+    GameStatus s = GameStatus_Installed(&gc, "GAAE01", true, false);
+    CHECK(s.status == "Ready" && s.compat == "Functional" && s.ready && !s.experimental && !s.unplayable);
+    s = GameStatus_Installed(&gc, "GAAE01", false, false);
+    CHECK(s.status == "Not built yet" && s.compat == "Functional" && !s.ready);
+    s = GameStatus_Installed(&own, "ZZZZ99", true, false);
+    CHECK(s.status == "Ready" && s.compat == "Experimental" && s.experimental && !s.tested);
+    s = GameStatus_Installed(&x360, "12345678", true, true);
+    CHECK(s.status == "Update available" && s.compat == "In progress" && s.ready);
+    CHECK(GameStatus_Installed(&x360, "12345678", false, true).status == "Not built yet");
+    CHECK(GameStatus_Installed(&bk, "RENE8P", false, false).compat == "Playable" && GameStatus_NotInstalled(&bk, "RENE8P").compat == "Playable");
+    s = GameStatus_Installed(nullptr, "GAAE01", true, false);
+    CHECK(s.status == "Unknown release" && s.compat.empty() && !s.ready);
+    s = GameStatus_NotInstalled(&gc, "GAAE01");
+    CHECK(s.status == "Not installed" && s.compat == "Functional" && !s.ready && !s.experimental);
+    s = GameStatus_NotInstalled(nullptr, "ZZZZ99");
+    CHECK(s.status == "Not installed" && s.compat == "Experimental" && s.experimental && !s.unplayable);
+    s = GameStatus_NotInstalled(nullptr, "12345678");
+    CHECK(s.status == "Not supported" && s.compat.empty() && s.unplayable && !s.experimental);
+    CHECK(GameStatus_NotInstalled(&x360, "FRRUSA").compat == "In progress");
+    // a disc without a recipe that we have played is Functional, one that only started stays Experimental
+    int plays = 0, others = 0;
+    for (char a = 'A'; a <= 'Z'; a++)
+        for (char b = 'A'; b <= 'Z'; b++)
+            for (const char* tail : { "E01", "P01", "E41", "E69", "E08" })
+                for (char c : { 'G', 'R', 'S' })
+                {
+                    const std::string id = std::string{ c, a, b } + tail;
+                    const TestedGame* t = TestedGames_Find(id);
+                    if (!t) continue;
+                    const bool good = t->status == TestedStatus::Plays;
+                    (good ? plays : others)++;
+                    s = GameStatus_NotInstalled(nullptr, id);
+                    if ((s.compat == "Functional") != good || s.experimental == good || s.tested != t || GameStatus_TestedFunctional(id) != good)
+                    {
+                        printf("  %s\n", id.c_str());
+                        CHECK(!"a tested game's compatibility");
+                    }
+                }
+    printf("  tested games looked at: %d play, %d other\n", plays, others);
+    CHECK(others > 0);
+    CHECK(GameStatus_Console(&own, "GAAE01") == "wii" && GameStatus_Console(nullptr, "GAAE01") == "gc" &&
+          GameStatus_Console(nullptr, "RAAE01") == "wii" && GameStatus_Console(nullptr, "SAAE01") == "wii" &&
+          GameStatus_Console(nullptr, "12345678") == "xbox" && GameStatus_Console(nullptr, "").empty());
+    CHECK(GameStatus_RunsWell("Playable") && GameStatus_RunsWell("Functional") && !GameStatus_RunsWell("In progress") &&
+          !GameStatus_RunsWell("Experimental") && !GameStatus_RunsWell(""));
+}
+
+// ---- game files by contents and by descriptor (runtime/install/game_file.h). The files are made here:
+// a few marks in zeros
+static std::string KindOf(const std::vector<uint8_t>& f)
+{
+    const GameFileKind k = GameFile_KindOf(f.data(), std::min(f.size(), kGameFileStart), f.size());
+    return k.console ? k.console : "";
+}
+static void Put32(std::vector<uint8_t>& f, size_t at, uint32_t v)
+{
+    for (int i = 0; i < 4; i++) f[at + i] = (uint8_t)(v >> (24 - 8 * i));
+}
+static std::vector<uint8_t> GameBoyFile(uint8_t color, int sizeByte)
+{
+    std::vector<uint8_t> f((size_t)0x8000 << sizeByte);
+    for (int i = 0; i < 4; i++) f[0x134 + i] = "KITE"[i];
+    f[0x143] = color;
+    f[0x148] = (uint8_t)sizeByte;
+    for (int i = 0x134; i <= 0x14C; i++) f[0x14D] = (uint8_t)(f[0x14D] - f[i] - 1);
+    return f;
+}
+static void GameFiles(const fs::path& tmp)
+{
+    std::vector<uint8_t> gc(0x9000), wii(0x9000);
+    Put32(gc, 0x1C, 0xC2339F3D);
+    Put32(wii, 0x18, 0x5D1C9EA3);
+    CHECK(KindOf(gc) == "gc" && KindOf(wii) == "wii");
+    // the same discs in their containers
+    for (const char* magic : { "RVZ\x01", "WIA\x01" })
+        for (const auto* disc : { &gc, &wii })
+        {
+            std::vector<uint8_t> f(0x9000);
+            std::copy(magic, magic + 4, f.begin());
+            std::copy(disc->begin(), disc->begin() + 0x80, f.begin() + 0x58);
+            CHECK(KindOf(f) == (disc == &gc ? "gc" : "wii"));
+        }
+    std::vector<uint8_t> ciso(0x10000);
+    std::copy_n("CISO", 4, ciso.begin());
+    std::copy(gc.begin(), gc.begin() + 0x80, ciso.begin() + 0x8000);
+    CHECK(KindOf(ciso).empty());   // (its table says the first block isn't there)
+    ciso[8] = 1;
+    CHECK(KindOf(ciso) == "gc");
+    std::vector<uint8_t> tgc(0x9000), wbfs(0x9000);
+    Put32(tgc, 0, 0xAE0F38A2);
+    std::copy_n("WBFS", 4, wbfs.begin());
+    CHECK(KindOf(tgc) == "gc" && KindOf(wbfs) == "wii");
+    // Game Boy: the checksum and the size have to fit; the Color's bit
+    CHECK(KindOf(GameBoyFile(0, 0)) == "gb" && KindOf(GameBoyFile(0x80, 1)) == "gbc" && KindOf(GameBoyFile(0xC0, 5)) == "gbc");
+    std::vector<uint8_t> bad = GameBoyFile(0, 0);
+    bad[0x134]++;
+    CHECK(KindOf(bad).empty());
+    bad = GameBoyFile(0, 1);
+    bad.resize(0x8000);   // (cut short)
+    CHECK(KindOf(bad).empty());
+    bad = GameBoyFile(0, 0);
+    bad[0x148] = 0xFF;    // (no such size)
+    CHECK(KindOf(bad).empty());
+    // not games: nothing, a few bytes, zeros and other fillings of a cartridge's size, text
+    CHECK(KindOf({}).empty() && KindOf({ 'R', 'V', 'Z', 1 }).empty() && KindOf(std::vector<uint8_t>(0x1F)).empty());
+    for (int fill = 0; fill < 256; fill++)
+        if (!KindOf(std::vector<uint8_t>(0x8000, (uint8_t)fill)).empty()) CHECK(!"a file of one byte is no game");
+    // any start of a file, however short, is read within its bounds
+    for (const auto* f : { &gc, &ciso, &tgc })
+        for (size_t n = 0; n < 0x200; n++) KindOf(std::vector<uint8_t>(f->begin(), f->begin() + n));
+
+    // an ordinary path has its own name
+    const fs::path file = tmp / "Kite (World).gb";
+    const std::vector<uint8_t> kite = GameBoyFile(0, 0);
+    std::ofstream(file, std::ios::binary).write((const char*)kite.data(), (std::streamsize)kite.size());
+    CHECK(GameFile_Name(file) == "Kite (World).gb" && GameFile_Descriptor(file) == -1 && GameFile_Size(file) == 0x8000);
+    CHECK(GameFile_Kind(file).console && std::string(GameFile_Kind(file).console) == "gb");
+    CHECK(!GameFile_Kind(tmp / "not there.gb").console && GameFile_Size(tmp / "not there.gb") == 0 && !GameFile_Open(tmp / "not there.gb"));
+#ifndef _WIN32
+    // an open file, as the Android app hands it over
+    const int fd = open(file.c_str(), O_RDONLY);
+    const fs::path opened = "/proc/self/fd/" + std::to_string(fd);
+    CHECK(GameFile_Descriptor(opened) == fd && GameFile_Descriptor("/proc/self/fd/") == -1 && GameFile_Descriptor("/proc/self/fd/1x") == -1 &&
+          GameFile_Descriptor("/proc/self/fd/99999999999999999999") == -1 && GameFile_Descriptor("/data/proc/self/fd/1") == -1);
+    CHECK(GameFile_Name(opened).empty() && GameFile_Size(opened) == 0x8000);
+    {
+        GameFile_Named named(opened, "Kite (World).gb");
+        CHECK(GameFile_Name(opened) == "Kite (World).gb" && GameFile_Name(opened).extension() == ".gb" &&
+              GameFile_Name(opened).stem() == "Kite (World)");
+    }
+    CHECK(GameFile_Name(opened).empty());   // (the number is used again for another file)
+    auto name = [&](const std::string& given) {
+        GameFile_Named named(opened, given);
+        const std::u8string u = GameFile_Name(opened).u8string();
+        return std::string(u.begin(), u.end());
+    };
+    // names come from other apps: one plain file name is left of them
+    CHECK(name("../../config.ini") == "config.ini" && name("a\\b.gb") == "b.gb" && name("a\tb\n.gb") == "a b .gb");
+    CHECK(name("..").empty() && name("folder/").empty() && name("").empty());
+    CHECK(name("\xE5\x87\xA7.gb") == "\xE5\x87\xA7.gb");
+    std::string longName;
+    for (int i = 0; i < 200; i++) longName += "\xE5\x87\xA7";
+    const std::string cut = name(longName + ".gb");
+    CHECK(cut.size() <= 255 && cut.size() > 240 && cut.substr(cut.size() - 3) == ".gb" && (cut.size() - 3) % 3 == 0);
+    // its contents, wherever it was read to before, and also when it may not be opened again
+    lseek(fd, 0x100, SEEK_SET);
+    CHECK(GameFile_Kind(opened).console && std::string(GameFile_Kind(opened).console) == "gb");
+    CHECK(lseek(fd, 0, SEEK_CUR) == 0x100);
+    fs::permissions(file, fs::perms::none);
+    if (FILE* again = fopen(opened.c_str(), "rb"))
+    {
+        printf("  (this user may open anything again: the refusal isn't tested)\n");
+        fclose(again);
+    }
+    FILE* f = GameFile_Open(opened);
+    CHECK(f != nullptr);
+    char title[5] = {};
+    CHECK(f && fseek(f, 0x134, SEEK_SET) == 0 && fread(title, 1, 4, f) == 4 && std::string(title) == "KITE");
+    if (f) fclose(f);
+    CHECK(GameFile_Kind(opened).console != nullptr && fcntl(fd, F_GETFD) != -1);   // (the app's own descriptor stays open)
+    fs::permissions(file, fs::perms::owner_all);
+    close(fd);
+    CHECK(!GameFile_Kind(opened).console && !GameFile_Open(opened));
+#endif
 }
 
 // ---- the credits as the hub shows them (runtime/credits.h)
@@ -1362,6 +1553,25 @@ static void NothingToRead(const fs::path& tmp)
     CHECK(Config_SetConsolesLine(ini, ci, "[Video]", "internal_scale", &six) && g_config.anisotropy == 4 && g_config.internalScale == 6);
     CHECK(text(ci).find("anisotropy = 4") != std::string::npos && text(ci).find("internal_scale = 6") != std::string::npos);
     Config_Switch(ini);
+    // (rev-hub3's R1) a game's own file that gave nothing at load and later lists a line of the program's own: the
+    // save keeps the game's own lines, and check_updates stays the global file's (TakeUnread -> ProgramsOwn)
+    put(ini, "[System]\nsettings_version = 4\ncheck_updates = true\n");
+    put(gi, "");
+    Config_UseLayered(ini, gi);
+    put(gi, "; game settings: only what differs from the global settings\n[System]\ncheck_updates = false\n[Video]\nanisotropy = 2\n");
+    g_config.vsync = true;
+    CHECK(Config_Save() && g_config.checkUpdates && g_config.anisotropy == 2 && g_config.vsync);
+    CHECK(text(gi).find("anisotropy = 2") != std::string::npos && text(gi).find("vsync = true") != std::string::npos);
+    Config_Switch(ini);
+    CHECK(g_config.checkUpdates);
+    // (rev-hub3's R3) a console's file that isn't in use, with a line of the program's own in it: setting one value
+    // keeps its own volume and drops check_updates, which is never a console's (KeepGlobals)
+    const std::string other = (dir / "other-console.ini").string();
+    put(other, "; game settings: only what differs from the global settings\n[System]\ncheck_updates = false\nvolume = 33\n");
+    CHECK(Config_SetConsolesLine(ini, other, "[Video]", "internal_scale", &six));
+    CHECK(text(other).find("volume = 33") != std::string::npos && text(other).find("internal_scale = 6") != std::string::npos &&
+          text(other).find("check_updates") == std::string::npos);
+    CHECK(g_config.checkUpdates);
     // one that can't be opened (here a folder): never written, and saving says so
     const std::string shut = (dir / "shut.ini").string();
     fs::create_directories(shut);
@@ -1407,6 +1617,126 @@ static void NothingToRead(const fs::path& tmp)
     fs::permissions(ini, fs::perms::owner_write, fs::perm_options::add);
     CHECK(Config_Save() && text(ini).find("volume = 70") != std::string::npos);
 #endif
+}
+
+// ---- the same, second part: what is put together from a file that could be read only later
+static void ReadLater(const fs::path& tmp)
+{
+    const fs::path dir = tmp / "ReadLater", game = dir / "game";
+    fs::create_directories(game);
+    const std::string ini = (dir / "config.ini").string(), gi = (game / "config.ini").string(), ci = (dir / "console.ini").string();
+    auto text = [](const std::string& p) {
+        std::ifstream f(p, std::ios::binary);
+        return std::string((std::istreambuf_iterator<char>(f)), {});
+    };
+    auto put = [](const std::string& p, const std::string& t) { std::ofstream(p, std::ios::binary | std::ios::trunc) << t; };
+    auto has = [&](const std::string& p, const char* what) { return text(p).find(what) != std::string::npos; };
+    const std::string marker = "; game settings: only what differs from the global settings\n";
+    // mods: one was switched on meanwhile. The page listed the others as off, since it knew nothing of them
+    put(ini, "");
+    g_config = Config{};
+    Config_Load(ini);
+    put(ini, "[System]\nsettings_version = 4\n[Mods]\non = first\noff = second\non = third\n");
+    g_config.mods = { { "first", false }, { "second", true }, { "third", false }, { "new", true }, { "newer", false } };
+    CHECK(Config_Save() && has(ini, "on = first\non = second\non = third\non = new\n") && !has(ini, "newer"));
+    // a game's file: its own mods stay, one of the global list is switched off, and the global ones aren't copied into it
+    put(gi, "");
+    Config_UseLayered(ini, gi);
+    CHECK(g_config.mods.size() == 4);
+    put(gi, marker + "[Mods]\non = own\n");
+    g_config.mods.push_back({ "own2", true });
+    CHECK(Config_Save() && has(gi, "[Mods]\non = own\non = own2\n") && !has(gi, "first"));
+    put(gi, "");
+    Config_Switch(ini);
+    Config_UseLayered(ini, gi);
+    put(gi, marker + "[Mods]\non = own\n");
+    g_config.mods[0].enabled = false;
+    CHECK(Config_Save() && has(gi, "[Mods]\non = own\noff = first\n"));
+    Config_Switch(ini);
+    // a file from before version 4 still moves to hybrid once; what was chosen meanwhile stays, and so does a game's
+    put(ini, "");
+    g_config = Config{};
+    Config_Load(ini);
+    put(ini, "[Video]\nshader_mode = specialized\n[System]\nvolume = 30\n");
+    CHECK(Config_Save() && g_config.shaderMode == 2 && g_config.volume == 30 && g_config.settingsVersion == 4);
+    put(ini, "");
+    g_config = Config{};
+    Config_Load(ini);
+    put(ini, "[Video]\nshader_mode = hybrid\n[System]\nsettings_version = 3\n");
+    g_config.shaderMode = 0;
+    CHECK(Config_Save() && g_config.shaderMode == 0 && has(ini, "settings_version = 4"));
+    put(ini, "[System]\nsettings_version = 4\n");
+    put(gi, "");
+    Config_UseLayered(ini, gi);
+    put(gi, marker + "[Video]\nshader_mode = specialized\n");
+    CHECK(Config_Save() && g_config.shaderMode == 0 && has(gi, "shader_mode = specialized"));
+    Config_Switch(ini);
+    // a console's file can't change what belongs to the program, also when it is read later
+    put(ci, "");
+    Config_UseConsole(ini, ci);
+    put(ci, "[Video]\nanisotropy = 4\n[Mods]\non = consoles\n[Paths]\ndata = elsewhere\n");
+    CHECK(Config_Save() && g_config.anisotropy == 4 && g_config.mods.empty() && g_config.dataDir.empty() && !has(ci, "elsewhere") && !has(ci, "consoles\n"));
+    Config_Switch(ini);
+    // the game's folder set in a file that couldn't be read: the next save still doesn't write the defaults over it
+    put(ini, "");
+    g_config = Config{};
+    Config_Load(ini);
+    put(ini, "[System]\nsettings_version = 4\nvolume = 30\n");
+    CHECK(Config_SetDataIn(ini, (dir / "data").string()) && g_config.volume == Config{}.volume && has(ini, "volume = 30") && has(ini, "data = data"));
+    g_config.vsync = !Config{}.vsync;
+    CHECK(Config_Save() && has(ini, "volume = 30") && has(ini, "data = data") && g_config.volume == 30 && g_config.vsync != Config{}.vsync);
+    // a game's full copy from an older version, while the global file gives nothing: none of its lines is dropped,
+    // though they say the same as the defaults
+    put(ini, "");
+    Config c;
+    put(gi, Config_Text(c));
+    Config_Switch(gi);   // (any other file in use)
+    Config_UseLayered(ini, gi);
+    CHECK(text(gi).starts_with(marker) && has(gi, "\nvolume = ") && has(gi, "\nanisotropy = ") && text(ini).empty());
+    put(ini, "[System]\nsettings_version = 4\nvolume = 30\n");
+    Config_Switch(ini);
+    Config_UseLayered(ini, gi);
+    CHECK(g_config.volume == Config{}.volume);
+    // a running game that looks at the files while one can't be opened keeps what it has
+    Config seen;
+    seen.volume = 77;
+    CHECK(Config_ReadInUse(seen) && seen.volume == Config{}.volume);
+    seen.volume = 77;
+    fs::remove(gi);
+    fs::create_directories(gi);
+    CHECK(!Config_ReadInUse(seen) && seen.volume == 77);
+    fs::remove(gi);
+    CHECK(Config_ReadInUse(seen) && seen.volume == 30);   // (gone: no settings of its own)
+    Config_Switch(ini);
+}
+
+// ---- the temporary files of a save: their name, and old ones somebody left
+static void TemporaryFiles(const fs::path& tmp)
+{
+    const fs::path dir = tmp / "TemporaryFiles";
+    fs::create_directories(dir);
+    const std::string ini = (dir / "config.ini").string();
+    const auto old = fs::file_time_type::clock::now() - std::chrono::hours(2);
+    auto make = [&](const char* name, bool isOld) {
+        std::ofstream(dir / name) << "x";
+        if (isOld) fs::last_write_time(dir / name, old);
+    };
+    const char* go[] = { "config.ini.4711.tmp", "config.ini.4711-0f3a99c1.tmp" };
+    const char* stay[] = { "config.ini.tmp", "config.ini.mine.tmp", "config.ini.12-34.tmp", "config.ini.12-0f3a99cX.tmp", "config.ini.-0f3a99c1.tmp",
+                           "config.ini.4711-0f3a99c1", "other.ini.4711-0f3a99c1.tmp", "config.ini.backup" };
+    for (const char* n : go) make(n, true);
+    for (const char* n : stay) make(n, true);
+    make("config.ini.4712-0f3a99c1.tmp", false);   // (another program that is saving just now)
+    g_config = Config{};
+    Config_Load(ini);
+    CHECK(fs::exists(ini));
+    for (const char* n : go) CHECK(!fs::exists(dir / n));
+    for (const char* n : stay) CHECK(fs::exists(dir / n));
+    CHECK(fs::exists(dir / "config.ini.4712-0f3a99c1.tmp"));
+    // its own: "config.ini.<process>-<8 digits, made up>.tmp"
+    const size_t dash = s_lastTemporary.find('-');
+    CHECK(s_lastTemporary.starts_with("config.ini.") && dash != std::string::npos && s_lastTemporary.size() == dash + 13);
+    CHECK(s_lastTemporary.substr(dash + 1, 8) != "00000000");
 }
 
 int main()
@@ -1638,6 +1968,8 @@ int main()
     ConsoleTable();
     CreditsText();
     FoundGames();
+    GameStatuses();
+    GameFiles(tmp);
     PressModes();
 
 #ifdef _WIN32
@@ -1666,6 +1998,8 @@ int main()
     FamilyRowsCases(tmp);
 
     NothingToRead(tmp);
+    ReadLater(tmp);
+    TemporaryFiles(tmp);
 
     fs::remove_all(tmp, ec);
     printf(s_failed ? "%d FAILED\n" : "ALL PASSED (0 failed)\n", s_failed);

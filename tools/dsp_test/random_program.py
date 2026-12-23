@@ -2,7 +2,7 @@
 """random_program.py: writes random DSP programs (GameCube/Wii audio DSP machine words, big-endian) made
 only from the instruction set's encodings, for testing the DSP recompiler without any game's code.
 
-  python random_program.py --repo <RecompArch checkout> --seed N --words N --out prog.bin [--mix]
+  python random_program.py --repo <RecompArch checkout> --seed N --words N --out prog.bin [--mix | --edge]
   python random_program.py -h
 
 A program has the DSP's exception vectors, handlers that return, and functions of random arithmetic,
@@ -10,6 +10,9 @@ loads and stores (data memory, and the accelerator's sample registers), counted 
 conditional jumps, skips and returns, calls through registers and a mailbox-polling idle loop.
 --mix: instead, a hand-written program of the loops a sound mixer is made of (volume, mix, resample,
 sample decoding through the accelerator, buffer clear and copy), for speed measurements.
+--edge: instead, the status bits' border cases that random operands rarely reach: arithmetic, compares
+and tests with equal or zero operands (subtracting zero, a result equal to the first operand, a zero
+product), each followed by a store of the status register and conditions that depend on it.
 """
 import argparse, os, random, struct, sys
 
@@ -18,6 +21,7 @@ ap.add_argument('--repo', required=True)
 ap.add_argument('--seed', type=int, default=1)
 ap.add_argument('--words', type=int, default=1200)
 ap.add_argument('--mix', action='store_true')
+ap.add_argument('--edge', action='store_true')
 ap.add_argument('--out', required=True)
 A = ap.parse_args()
 sys.path.insert(0, os.path.join(A.repo, 'tools'))
@@ -293,7 +297,86 @@ def mix_program():
     w(0x16FC, 0xDCD1, 0x16FD, 1, 0x029F, p)
 
 
-mix_program() if A.mix else random_program()
+# (instructions whose carry and overflow bits have border cases: a result equal to the first
+# operand, or zero; random programs rarely give two equal operands)
+EDGE_OPS = {'sub', 'subr', 'subax', 'subp', 'cmp', 'cmpaxh', 'cmpi', 'cmpis', 'dec', 'decm', 'neg', 'abs',
+            'add', 'addr', 'addax', 'addaxl', 'addi', 'addis', 'addp', 'addpaxz', 'inc', 'incm',
+            'msub', 'msubc', 'msubx', 'madd', 'maddc', 'maddx', 'tst', 'tstaxh', 'tstprod'}
+EDGE_VALUES = (0, 0, 0, 1, 0xFFFF, 0x8000, 0x7FFF, 0x0080)
+
+
+def edge_op():
+    """one instruction from EDGE_OPS; its extension part is a NOP half the time"""
+    while True:
+        x = R.getrandbits(16)
+        op, e, size = D.decode(x, ops, ext, tmpl)
+        if op not in EDGE_OPS:
+            continue
+        if x >= 0x3000 and R.random() < 0.5:
+            x &= 0xFF00
+            op, e, size = D.decode(x, ops, ext, tmpl)
+        return x, size
+
+
+def edge_case():
+    """operands that are equal or zero, one instruction from EDGE_OPS, then its status bits made visible"""
+    v = [R.choice(EDGE_VALUES) if R.random() < 0.7 else R.getrandbits(16) for _ in range(3)]
+    # the two accumulators: middle word first (in 40-bit mode it sign-extends and clears the low word),
+    # then high and low; ac1 equal to ac0, or zero, or the high and low swapped
+    k = R.random()
+    v1 = v if k < 0.6 else [0, 0, 0] if k < 0.8 else [v[0], v[2], v[1]]
+    for r, (m, h, low) in ((0, v), (1, v1)):
+        w(0x0080 | 0x1E | r, m, 0x0080 | 0x10 | r, h & 0xFF if h not in (0xFFFF, 0x8000) else 0xFF, 0x0080 | 0x1C | r, low)
+    # ax0 and ax1: the accumulator's middle and low word, or zero
+    for r in range(2):
+        z = R.random() < 0.4
+        w(0x0080 | 0x1A | r, 0 if z else v[0], 0x0080 | 0x18 | r, 0 if z else v[2])
+    if R.random() < 0.5:
+        w(0x8400)                                                  # CLRP: the product is zero
+    elif R.random() < 0.5:
+        w(0x0080 | 0x18, 0, 0xA000)                                # MULX $ax0.l, $ax1.l of zero
+    x, size = edge_op()
+    w(x)
+    if size == 2:
+        w(R.choice([v[0], 0, 0, 0xFFFF]))                          # (CMPI, ADDI: an equal or zero immediate)
+    # the status register into data memory, and a condition that hangs on it
+    w(0x00E0 | 0x13, R.randrange(0x40, 0xF00))
+    w(0x0270 | R.randrange(16), 0x7400 | R.randrange(2) << 8)      # IFcc; INCM
+    w(0x0270 | R.randrange(16), 0x7800 | R.randrange(2) << 8)      # IFcc; DECM
+
+
+def edge_program():
+    """functions of edge_case(), called from a main loop like random_program's"""
+    w(*[0] * 16)
+    h = len(code)
+    w(0x02FF)
+    for v in range(1, 8):
+        code[2 * v:2 * v + 2] = [0x029F, h]
+    main = len(code)
+    code[0:2] = [0x029F, main]
+    w(0x0092, 0x00FF)
+    for r in range(4):
+        w(0x0080 | r, 0x100 * (r + 1), 0x0088 | r, 0xFFFF)
+    again, calls = len(code), []
+    for k in range(12):
+        w(R.choice([0x8E00, 0x8F00]))                              # 16- or 40-bit mode
+        w(0x02BF, 0)
+        calls.append(len(code) - 1)
+    w(0x0092, 0x00FF)
+    p = len(code)
+    w(0x26FE, 0x02C0, 0x8000, 0x029C, p)
+    w(0x26FF, 0x029F, again)
+    funcs = []
+    while len(code) < A.words - 60:
+        funcs.append(len(code))
+        for _ in range(R.randrange(2, 6)):
+            edge_case()
+        w(0x02DF)
+    for c in calls:
+        code[c] = R.choice(funcs)
+
+
+mix_program() if A.mix else edge_program() if A.edge else random_program()
 assert len(code) < 0x1000
 open(A.out, 'wb').write(b''.join(struct.pack('>H', x) for x in code))
 print(f'{A.out}: {len(code)} words')
