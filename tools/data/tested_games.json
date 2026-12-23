@@ -1,5 +1,7 @@
 {
     "_comment": "What an all-games pass can't tell (tools/tested_games.py): games played further than its 20-second test (plays), games fixed since the last pass (runs, with a note), problems found by hand. Wins over the pass results. status: plays / runs / problem; note: one sentence players read in the hub.",
+    "_leave_out": "Game IDs never listed even when a pass has them: RSBEPM is Project M, a changed Brawl disc, not a game of its own.",
+    "leave_out": ["RSBEPM"],
     "games": {
         "GSWE64": { "status": "plays", "title": "Star Wars Rogue Squadron II: Rogue Leader", "console": "gc", "note": "" },
         "GLRE64": { "status": "plays", "title": "Star Wars Rogue Squadron III: Rebel Strike", "console": "gc", "note": "" },
