@@ -24,7 +24,8 @@ struct NdsCodeHook
 
     // One byte for every 16 bytes of memory: not 0 where compiled code comes from
     uint8_t* marks[kRegions] = {};
-    uint32_t mainMask = 0;
+    // The console's NDS::MainRAMMask, read at each write: NDS::Reset() sets it only after the hook exists
+    const uint32_t* mainMask = nullptr;
     void Check(Region region, uint32_t offset)
     {
         if (marks[region][offset / 16]) Written(region, offset);

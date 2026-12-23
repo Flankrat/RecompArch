@@ -200,7 +200,7 @@ public:
     void CheckAndInvalidate(u32 addr) noexcept
     {
         if (!Code) return;
-        if constexpr (region == ARMJIT_Memory::memregion_MainRAM) Code->Check(NdsCodeHook::kMain, addr & Code->mainMask);
+        if constexpr (region == ARMJIT_Memory::memregion_MainRAM) Code->Check(NdsCodeHook::kMain, addr & *Code->mainMask);
         else if constexpr (region == ARMJIT_Memory::memregion_ITCM) Code->Check(NdsCodeHook::kItcm, addr & (ITCMPhysicalSize - 1));
         else if constexpr (region == ARMJIT_Memory::memregion_WRAM7) Code->Check(NdsCodeHook::kWram7, addr & (ARM7WRAMSize - 1));
         else if constexpr (region == ARMJIT_Memory::memregion_SharedWRAM) Code->WrittenShared(num, addr);

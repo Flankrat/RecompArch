@@ -7,6 +7,7 @@
 // piece makes the function unchecked again. Memory that never changes is looked at once.
 #include "nds_code.h"
 
+#include <algorithm>
 #include <cstring>
 #include <unordered_map>
 #include <vector>
@@ -16,13 +17,15 @@ namespace
 using namespace melonDS;
 constexpr uint32_t kSizes[NdsCodeHook::kRegions] = { ITCMPhysicalSize, MainRAMMaxSize, SharedWRAMSize, ARM7WRAMSize };
 constexpr uint32_t kPage = 512;
+// Code can only run below the I/O ports; kPiece: the steps in which Find() knows where there is none
+constexpr uint32_t kCodeEnd = 0x04000000, kPiece = 4096;
 
 class Code final : public NdsCode
 {
 public:
     Code(NDS& nds, const NdsCodeModule& module) : m_nds(nds), m_module(module), m_state(module.count, kUnchecked)
     {
-        mainMask = nds.MainRAMMask;
+        mainMask = &nds.MainRAMMask;
         for (int r = 0; r < kRegions; r++)
         {
             m_marks[r].resize(kSizes[r] / 16);
@@ -37,6 +40,7 @@ public:
                 {
                     auto& list = m_at[f.cpu == 7][a | f.thumb];
                     if (list.empty() || list.back() != i) list.push_back((uint32_t)i);
+                    if (a < kCodeEnd) m_some[f.cpu == 7][a / kPiece] = true;
                 }
         }
     }
@@ -116,6 +120,8 @@ private:
     const NdsCodeFunction* Find(const ARM& cpu, uint32_t at, bool thumb)
     {
         const int n = (int)cpu.Num;
+        // Most instructions without a function run where none was made (the system's own code): say so at once
+        if (at >= kCodeEnd || !m_some[n][at / kPiece]) return nullptr;
         // (fast memory lies over whatever else has the address, and its size can change)
         const bool fast = !n && at < static_cast<const ARMv5&>(cpu).ITCMSize;
         if (!n && fast == (at >> 24 == 2)) return nullptr;
@@ -172,7 +178,9 @@ private:
                 hash = (hash ^ (uint64_t)(p[0] | p[1] << 8)) * kNdsCodeHashFactor;
                 m_marks[region][offset / 16] = 1;
                 auto& page = m_pages[region][offset / kPage];
-                if (page.empty() || page.back() != i) page.push_back(i);
+                // (each function once: a page's list is emptied only when the page is written, while its
+                // functions can be checked again many times in between, e.g. after another page of theirs changed)
+                if (std::find(page.begin(), page.end(), i) == page.end()) page.push_back(i);
             }
         return hash == f.hash ? kRight : kWrong;
     }
@@ -183,6 +191,7 @@ private:
     const NdsCodeModule m_module;
     std::vector<State> m_state;
     std::unordered_map<uint32_t, std::vector<uint32_t>> m_at[2];     // 16 bytes of address (bit 0: Thumb) -> functions
+    std::vector<bool> m_some[2] = { std::vector<bool>(kCodeEnd / kPiece), std::vector<bool>(kCodeEnd / kPiece) };   // 4 KB with any of them
     std::vector<uint8_t> m_marks[kRegions];
     std::vector<std::vector<uint32_t>> m_pages[kRegions];            // the functions with marks in 512 bytes
     Near m_near[2][4096];

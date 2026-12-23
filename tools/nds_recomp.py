@@ -370,10 +370,11 @@ def find(piece):
         entries += more
 
 
-def recompile(rom, folder, name='nds_game_code', comments=False, log=None):
-    """Writes the C++ for everything in a game file -> Report"""
+def recompile(rom, folder, name='nds_game_code', comments=False, log=None, extra=()):
+    """Writes the C++ for everything in a game file, and for `extra` pieces (code known some other way) -> Report"""
     os.makedirs(folder, exist_ok=True)
     report, table, names = Report(), [], {}
+    prefix = '' if name == 'nds_game_code' else name + '_'     # (several modules in one program: the test's)
     body, size, cpu_now = [], 0, None
     declared = []
 
@@ -384,7 +385,7 @@ def recompile(rom, folder, name='nds_game_code', comments=False, log=None):
             _put(os.path.join(folder, file), HEAD + _access_macros(cpu_now) + '\n' + '\n\n'.join(body) + '\n')
             report.files.append(file)
             body, size = [], 0
-    for piece in pieces_of(rom):
+    for piece in [*pieces_of(rom), *extra]:
         image, program = find(piece)
         if log:
             log(f'{piece.name}: {len(program.functions)} functions, {sum(len(f.code) for f in program.functions.values())} instructions')
@@ -397,9 +398,9 @@ def recompile(rom, folder, name='nds_game_code', comments=False, log=None):
             same = names.setdefault((piece.cpu, key, digest, str(ranges)), len(table))
             if same != len(table):
                 continue            # (the same function in two overlays)
-            text = f.write().replace(f'bool {f.name()}(', f'bool {f.name()}_{len(table)}(', 1)
+            unique = f'{prefix}{f.name()}_{len(table)}'
+            text = f.write().replace(f'bool {f.name()}(', f'bool {unique}(', 1)
             body.append(text)
-            unique = f'{f.name()}_{len(table)}'
             declared.append(f'bool {unique}(melonDS::ARM* cpu, uint32_t at);')
             table.append((unique, piece.cpu, f.thumb, ranges, digest))
             size += f.instructions
