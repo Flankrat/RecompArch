@@ -18,8 +18,16 @@
 struct NativeShaderInterface
 {
     uint32_t vertexInputs = 0;   // vertex elements (gfx.h GfxVtx_*); each one's location is its number
-    uint32_t textures = 0;       // bit i: texture i with sampler i
+    uint32_t textures = 0;       // bit i: texture i with sampler i; and the kNative* bits below
     uint32_t readsXf = 0;        // the XF memory
+};
+
+enum : uint32_t
+{
+    kNativeTexture1UsesSampler0 = 1u << 16,   // texture 1 is read with sampler 0 (quad_shaders.cpp)
+    // Vulkan: each texture and its sampler are one descriptor, at the texture's binding (the
+    // post-processing shaders, whose sampler2D arguments can't be a texture and a sampler apart)
+    kNativeCombinedSamplers = 1u << 17,
 };
 
 // Start of a native shader's code; the SPIR-V or the text follows
