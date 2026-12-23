@@ -25,7 +25,7 @@ if(MSVC_FRONTEND)
     target_compile_options(recomparch_dreamcast PRIVATE /EHsc /utf-8 /std:c++20)
 else()
     target_compile_options(recomparch_dreamcast PRIVATE -std=c++20 -fvisibility=hidden)
-    target_link_options(recomparch_dreamcast PRIVATE -static-libstdc++ -static-libgcc)
+    target_link_options(recomparch_dreamcast PRIVATE -static-libstdc++ -static-libgcc -Wl,--exclude-libs,ALL)
 endif()
 set_target_properties(recomparch_dreamcast PROPERTIES RUNTIME_OUTPUT_DIRECTORY ${RECOMP_OUT_DIR} RUNTIME_OUTPUT_DIRECTORY_RELWITHDEBINFO ${RECOMP_OUT_DIR}
     RUNTIME_OUTPUT_DIRECTORY_RELEASE ${RECOMP_OUT_DIR} LIBRARY_OUTPUT_DIRECTORY ${RECOMP_OUT_DIR})

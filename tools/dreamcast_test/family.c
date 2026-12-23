@@ -2,7 +2,7 @@
 // family.c: a small Dreamcast program of our own for the test of the console family (tools/tests/test_dreamcast_family.py):
 // it says what the first controller holds, shows it as a colour, saves, and ends. Needs nothing from a console or an SDK.
 //   any change of the controller    a line "pad BUTTONS STICKS", and the screen in another colour
-//   A    adds 1 to a number kept in the memory unit's block 100, and says it ("saved N")
+//   A    adds 1 to a number kept in the memory unit's block 100, and says it ("saved N"); from then on a tone of 441 Hz plays
 //   X    calls a function whose address only a run can tell ("hidden N")
 //   Y    says something for ever                   B    runs an instruction that doesn't exist (a crash)
 //   Start    says "bye" and ends
@@ -63,6 +63,16 @@ static void save(void)
     say("saved "), hex(n), put('\n');
 }
 
+// Voice 0 of the sound chip, by itself: 8 bits, 50 samples up at half the loudest and 50 down, round and round
+static void tone(void)
+{
+    volatile u32 *wave = (volatile u32*)0xA0810000, *chip = (volatile u32*)0xA0700000;
+    for (int i = 0; i < 25; i++) wave[i] = i < 12 ? 0x40404040 : i == 12 ? 0xC0C04040 : 0xC0C0C0C0;
+    chip[0x2800 / 4] = 15;
+    chip[1] = 0, chip[2] = 0, chip[3] = 100, chip[4] = 0x1F, chip[5] = 0x1F, chip[6] = 0, chip[7] = 0, chip[9] = 0xF00, chip[10] = 0;
+    chip[0] = 0xC000 | 0x200 | 0x80 | 1;
+}
+
 static __attribute__((noinline)) u32 hidden(u32 n) { u32 v = 1; while (n--) v = v * 3 + 1; return v; }
 static volatile u32 where = 0;
 
@@ -98,7 +108,7 @@ int main(void)
         const u32 colour = (now * 0x1234567u >> 8 & 0xFFFF) | 0x0841;
         volatile u32* screen = (volatile u32*)0xA5000000;
         for (int i = 0; i < 320 * 240 / 2; i++) screen[i] = colour | colour << 16;
-        if (pressed & 0x04) save();
+        if (pressed & 0x04) save(), tone();
         if (pressed & 0x400) say("hidden "), hex(((u32(*)(u32))(where - 0x10000001))(++presses * 100)), put('\n');
         while (pressed & 0x200) say("on and on\n");
         if (pressed & 0x02) __asm__ volatile(".word 0xFFFD");
