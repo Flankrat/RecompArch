@@ -69,6 +69,7 @@ struct Bus
     void* user = nullptr;
     void (*read)(void* user, uint32_t address, void* out, uint32_t size) = nullptr;
     void (*write)(void* user, uint32_t address, const void* in, uint32_t size) = nullptr;
+    void (*catch_up)(void* user) = nullptr; // the rest of the machine does what it has to until the processor's time
 };
 inline constexpr uint32_t RAM_SIZE = 32u << 20, SCRATCH_SIZE = 16u << 10;
 
@@ -800,12 +801,19 @@ void op_lqc2(State& s, uint32_t i);
 void op_sqc2(State& s, uint32_t i);
 void op_vu0_macro(State& s, uint32_t i);
 bool Vu1Runs(State& s);
-// Coprocessor 0's condition is "all DMA channels asked about are done" (without that unit: yes);
-// coprocessor 2's is "VU1 runs".
-EE_COND(bc0f, ((void)a, false))
-EE_COND(bc0t, ((void)a, true))
-EE_COND(bc0fl, ((void)a, false))
-EE_COND(bc0tl, ((void)a, true))
+// Coprocessor 0's condition is "all DMA channels asked about are done": of the ones that D_PCR names, D_STAT has
+// every bit (none named, or no such unit: yes). Coprocessor 2's is "VU1 runs".
+static inline bool TransfersDone(State& s)
+{
+    if (!s.bus.read)
+        return true;
+    const uint32_t done = Load<uint32_t>(s, 0x1000E010), asked = Load<uint32_t>(s, 0x1000E020);
+    return !(asked & ~done & 0x3FF);
+}
+EE_COND(bc0f, ((void)a, !TransfersDone(s)))
+EE_COND(bc0t, ((void)a, TransfersDone(s)))
+EE_COND(bc0fl, ((void)a, !TransfersDone(s)))
+EE_COND(bc0tl, ((void)a, TransfersDone(s)))
 EE_COND(bc2f, ((void)a, !Vu1Runs(s)))
 EE_COND(bc2t, ((void)a, Vu1Runs(s)))
 EE_COND(bc2fl, ((void)a, !Vu1Runs(s)))

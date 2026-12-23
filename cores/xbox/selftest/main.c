@@ -1,8 +1,10 @@
 // SPDX-License-Identifier: MIT (cores/xbox/LICENSE)
 /* recomparch_xbox_check: shows that the original Xbox core builds (the pinned compiler and the
    xboxrecomp runtime libraries) without any game, and checks the thread priorities of toolkit
-   patches 0011 and 0040 (guest_priorities, order_of_threads, time_outs below). Prints a line a part and
-   exits: 0 when all is well.
+   patches 0011 and 0040 (guest_priorities, order_of_threads, time_outs below) and the seam to our
+   own kernel functions (kernel_twin.c). Prints a line a part and exits: 0 when all is well. With
+   --kernel it prints instead which kernel functions are RecompArch's own and which xboxrecomp's
+   (RECOMP_XBOX_KERNEL counts).
 
    (Until batch 8 it also read port 1 through the pad bridge when the bridge started it in a
    game's place; the bridge is retired: games get their controllers from the hub child's host,
@@ -17,6 +19,8 @@
 
 #include "xinput_xbox.h"
 #include "kernel/kernel.h"
+#include "kernel_twin.h"
+#include "xk_seam.h"
 #include "kernel/xbox_memory_layout.h"
 
 /* What a game's recompiled code provides (xboxrecomp.h): none here, so nothing is found */
@@ -713,22 +717,42 @@ static void time_outs(void)
     CloseHandle(s_done);
 }
 
-int main(void)
+static void print_line(const char *text) { puts(text); }
+
+int main(int argc, char **argv)
 {
     /* (the input layer stays linked in: a game's program reads its controllers through it; on
      * Linux the kernel too, with everything it reaches, as a game's boot links it: batch 11) */
     DWORD (*volatile get)(DWORD, XBOX_INPUT_STATE *) = xbox_InputGetState;
+    int seam_failed;
     setvbuf(stdout, NULL, _IONBF, 0);
 #ifndef _WIN32
     void (*volatile kernel)(void) = xbox_kernel_init;
     if (!kernel) return 1;
 #endif
+    if (argc > 1 && strcmp(argv[1], "--kernel") == 0) {
+        xk_seam_install();
+        xk_seam_table(print_line);
+        return 0;
+    }
+#ifdef _WIN32
+    _putenv("RECOMP_KERNEL_LOG_BUDGET=0");   /* (200,000 calls: no line for each) */
+#else
+    setenv("RECOMP_KERNEL_LOG_BUDGET", "0", 1);
+#endif
     printf("RecompArch Xbox core: xboxrecomp libraries linked%s\n", get ? "" : " (no input layer)");
     guest_priorities();
+    /* The seam's test before patch 0040's: it sets the console's memory up (kernel_twin.c, console_memory), as a game's
+     * boot does before its threads, and checks the windows at 0x80000000 and 0xF0000000. After order_of_threads (300
+     * host threads) those windows aren't where they belong, on Windows and Linux alike; time_outs also points
+     * g_xbox_mem_offset at memory of its own. */
+    seam_failed = kernel_twin_check();
     order_of_threads();
     more_order_of_threads();
     places_and_wakers();
     time_outs();
     printf("RecompArch Xbox core: guest thread priorities %s\n", s_failed ? "FAILED" : "OK");
+    if (seam_failed) s_failed = 1;
+    printf("RecompArch Xbox core: kernel seam %s\n", s_failed ? "FAILED" : "OK");
     return s_failed;
 }

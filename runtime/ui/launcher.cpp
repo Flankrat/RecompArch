@@ -997,23 +997,30 @@ void DrawKeyPrompt(State& st, bool& play, const std::string& isoPath)
     ImGui::SetNextWindowSize(ImVec2(ImGui::GetFontSize() * 34, 0));
     if (!ImGui::BeginPopupModal(title.c_str(), nullptr, ImGuiWindowFlags_AlwaysAutoResize)) return;
     ImGui::PushTextWrapPos(ImGui::GetFontSize() * 33);
+    // (a named key file or one with several values can only be chosen as a file: PlayerKey_FileOnly)
+    const std::string how = PlayerKey_FileOnly(st.keyWhich) ? "Choose a key file." : std::format("Choose a key file, or type the key ({} hex digits).", size * 2);
     if (st.keyNoGame)
         ImGui::TextWrapped("%s games that are encrypted need the %s to decrypt them. %s It is only asked for once.", key.console, key.name,
-                           key.count > 1 ? "Choose a key file." : std::format("Choose a key file, or type the key ({} hex digits).", size * 2).c_str());
+                           how.c_str());
     else
         ImGui::TextWrapped("This is %s %s %s. %s games need the %s to decrypt them. %s It is only asked for once.",
                            key.console[0] == 'X' ? "an" : "a", key.console, st.keyImage.empty() ? "game" : "disc", key.console, key.name,
-                           key.count > 1 ? "Choose a key file." : std::format("Choose a key file, or type the key ({} hex digits).", size * 2).c_str());
+                           how.c_str());
     if (st.keyImage.empty() && !st.keyNoGame)
         // (only an Xbox 360 game from before the installer stored its program decrypted)
         ImGui::TextWrapped("An older version of this program installed the game. Its program file has to be stored "
                            "decrypted once now; without the key the game can't be built or played.");
     bool done = false;
-    auto take = [&](bool parsed, const KeyBytes& bytes) {
+    auto take = [&](bool parsed, const KeyBytes& bytes, const fs::path& file = {}) {
         std::string error;
         if (!parsed)
-            st.keyMsg = key.count > 1 ? "That file doesn't hold these keys."
-                                      : std::format("That isn't a key: a key file holds {} bytes, or type {} hex digits.", size, size * 2);
+        {
+            // a file: why not, from the file (a named key file: which line is wrong); typed: the digits it needs
+            st.keyMsg = file.empty() ? "" : PlayerKey_ParseMessage(st.keyWhich, file);
+            if (st.keyMsg.empty())
+                st.keyMsg = key.count > 1 ? "That file doesn't hold these keys."
+                                          : std::format("That isn't a key: a key file holds {} bytes, or type {} hex digits.", size, size * 2);
+        }
         else if (!(st.keyWhich == PlayerKey::Wii ? WiiKey_Save(bytes, error) : PlayerKey_Save(st.keyWhich, bytes, error)))
             st.keyMsg = error;
         else done = true;
@@ -1022,10 +1029,10 @@ void DrawKeyPrompt(State& st, bool& play, const std::string& isoPath)
     {
         fs::path file;
         KeyBytes bytes;
-        if (Dialog_PickKeyFile(file, std::string("Select the ") + key.name + " file")) take(PlayerKey_ParseFile(st.keyWhich, file, bytes), bytes);
+        if (Dialog_PickKeyFile(file, std::string("Select the ") + key.name + " file")) take(PlayerKey_ParseFile(st.keyWhich, file, bytes), bytes, file);
         PlayerKey_Wipe(bytes.data(), bytes.size());
     }
-    if (key.count == 1)   // (several values: only as a file)
+    if (!PlayerKey_FileOnly(st.keyWhich))   // (several values or a named key file: only as a file)
     {
         ImGui::SetNextItemWidth(ImGui::GetFontSize() * 18);
         bool enter = ImGui::InputTextWithHint("##playerkeytext", "or type the key", st.keyText.data(), st.keyText.size(),
@@ -1724,7 +1731,8 @@ void DrawHome(State& st, bool& play, const std::string& isoPath)
     ImGui::SeparatorText("Controls");
     if (rom)
         ImGui::TextDisabled("The D-pad or the left stick moves; A or B is the console's A, X or Y its B, Start is Start and "
-                            "Back is Select. Another mapping: Options > Controllers > Xbox Controllers, port 1.");
+                            "Back is Select. This console's games share the Xbox games' controller mappings: for another one, "
+                            "set port 1 in Options > Controllers > Xbox Controllers.");
     else if (external)
         ImGui::TextDisabled("Your controllers work as Xbox controllers in this game; a port can have its own mapping "
                             "in Options > Controllers > Xbox Controllers.");
@@ -1856,9 +1864,8 @@ void DrawSharedGame(ImVec2 at, ImVec2 size, HWND hwnd)
 
 // The menu bar (File, Game, Options, View, Help), as in Dolphin's main window
 // Where each menu of the menu bar is, on the screen (the hub test's "menu:<name>" step clicks it)
-// The consoles that have games in the list, with how many; the list beside the games needs this many
-// of them to be worth its room (with fewer, sorting by the Console column does)
-constexpr size_t kConsoleListFrom = 5;
+// The consoles that have games in the list, with how many (kConsoleListFrom, consoles.h: from how many
+// of them on the list beside the games is shown)
 std::map<std::string, int> ConsolesWithGames(const State& st)
 {
     std::map<std::string, int> consoles;
@@ -2816,8 +2823,16 @@ void DrawSettings(State& st)
     else Config_Switch(global);
 
     const ImGuiViewport* vp = ImGui::GetMainViewport();
-    ImGui::SetNextWindowSize(SettingsWindowSize(0.76f, 0.88f), ImGuiCond_Appearing);
-    ImGui::SetNextWindowPos(ImVec2(vp->Pos.x + vp->Size.x * 0.5f, vp->Pos.y + vp->Size.y * 0.5f), ImGuiCond_Appearing,
+    // Size and place are set when the window appears, and again whenever the main window changes size: without
+    // that, a window opened in a large main window kept its size when the main window was made smaller and was
+    // cut off at its edges (its close button and half of each page out of reach). It never grows past the main window.
+    static ImVec2 s_mainSize{};
+    const bool mainResized = s_mainSize.x != vp->Size.x || s_mainSize.y != vp->Size.y;
+    s_mainSize = vp->Size;
+    const ImGuiCond when = mainResized ? ImGuiCond_Always : ImGuiCond_Appearing;
+    ImGui::SetNextWindowSizeConstraints(ImVec2(0, 0), vp->Size);
+    ImGui::SetNextWindowSize(SettingsWindowSize(0.76f, 0.88f), when);
+    ImGui::SetNextWindowPos(ImVec2(vp->Pos.x + vp->Size.x * 0.5f, vp->Pos.y + vp->Size.y * 0.5f), when,
                             ImVec2(0.5f, 0.5f));
     ImGui::SetNextWindowBgAlpha(1.0f);
     bool open = true, toControllers = false;
@@ -2864,7 +2879,9 @@ void DrawSettings(State& st)
             const ImGuiContext& g = *ImGui::GetCurrentContext();
             const bool here = g.NavWindow && g.NavWindow->RootWindowForNav == ImGui::GetCurrentWindow() && !g.ActiveId;
             const ImGuiID was = std::exchange(st.settingsLeft, 0);
-            if (here && !narrow && was && was == g.NavId) st.settingsCursor = true;
+            // (in the narrow window too while searching: there Left from a result goes back to the search field, which
+            // cursorHere(searching) below takes; otherwise the narrow window has no list to go back to)
+            if (here && was && was == g.NavId && (!narrow || searching)) st.settingsCursor = true;
             else if (here && !narrow && was) intoList = true;
             else if (here && from < 0 && g.NavMoveSubmitted && g.NavMoveDir == ImGuiDir_Left) st.settingsLeft = g.NavId;
         }
@@ -2909,7 +2926,9 @@ void DrawSettings(State& st)
         ImGui::BeginGroup();
         ImGui::SetNextItemWidth(narrow ? -1 : listW);
         ImGui::InputTextWithHint("##search", "Search all settings", st.settingsSearch, sizeof(st.settingsSearch));
-        cursorHere(searching && !narrow);   // (Left from what was found: no page is shown, so back to the search)
+        // (Left from what was found: no page is shown, so back to the search, in both layouts; the Left handler above
+        // asks for it in the narrow window too while searching)
+        cursorHere(searching);
         if (!narrow && ImGui::GetFocusID() == ImGui::GetItemID())
         {
             st.settingsRow = 0;

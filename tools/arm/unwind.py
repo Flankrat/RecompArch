@@ -100,7 +100,14 @@ def read(image):
         if not s.constant:
             continue
         at = s.address + (-s.address & 3)
+        # Zeros look like rows too (each points to itself), and a cartridge may hold a megabyte of them. A run of rows without
+        # an end mark holds no list, wherever in it one begins: so it's walked once, not again from each of its rows.
+        # Rows are 8 bytes and may begin at every 4th, so there are two such runs side by side
+        walked = [at, at]
         while at + 8 <= s.end:
+            if at < walked[at >> 2 & 1]:
+                at += 4
+                continue
             rows, last, end = [], -1, at
             while end + 8 <= s.end:
                 row = _row(image, end)
@@ -109,6 +116,7 @@ def read(image):
                 rows.append(row)
                 last = row[0]
                 end += 8
+            walked[at >> 2 & 1] = end
             while rows and not rows[-1][2]:
                 rows.pop()
                 end -= 8

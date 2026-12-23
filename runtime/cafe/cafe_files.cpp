@@ -527,6 +527,9 @@ void InitializeFiles(const std::string& contentFolder, const std::string& saveFo
     for (const std::string& folder : { s_save, s_card })
         if (!folder.empty()) fs::create_directories(PathFromUtf8(folder), e);     // (the first start)
     unfinished::Begin({ PathFromUtf8(s_save), PathFromUtf8(s_card) });
+    // (a save the game removed is forgotten after the quiet time also when no file request follows: else a program
+    // that is killed later, or crashes, would find its copy at the next start and put back what the game deleted)
+    SetIdleWork(unfinished::Settle);
     coreinit::OSInitSemaphore(s_answered.GetPtr(), 0);
     coreinit::OSCreateThreadType(s_thread.GetPtr(), MakeCallable(AnswerThread), 0, nullptr, s_stack.GetPtr() + s_stack.GetByteSize(),
                                  (sint32)s_stack.GetByteSize(), 1, 7, OSThread_t::THREAD_TYPE::TYPE_IO);
@@ -549,6 +552,7 @@ void ResetFiles(bool cutOff)
 {
     // (one that could not be written all the way, the disk full say, gets its old content back also when the game
     // leaves by itself without closing it: else the half file would stay and the old save be thrown away)
+    SetIdleWork(nullptr);        // (the works' thread has ended already: End below does the last tidying)
     for (OpenFile& open : s_open)
         if (open.used)
         {

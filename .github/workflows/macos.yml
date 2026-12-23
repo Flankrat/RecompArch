@@ -89,7 +89,8 @@ jobs:
           for t in key mods mods_ui pad config tas gecko wiimote gci nand ios kernel cafe hw n3ds m68k z80 minidump steam patch damaged \
                    app_rename gamedll family irq gx_fifo platform renderer motion camera \
                    rom ps2 ps3 saturn saturn_machine gb_family retro v810 sega save_backup m6502 nes \
-                   disc ps1_family v30mz gc_adapter nds psp_key; do
+                   disc ps1_family v30mz gc_adapter nds psp_key \
+                   saturn_disc spc700 w65816 snes snes_machine smooth4 snes_boot nes_machine irq_time; do
             exe=out/recomparch_${t}_test
             if [ ! -x $exe ]; then echo "== $t: not built"; failed="$failed $t"; continue; fi
             if $exe > "$RUNNER_TEMP/$t.txt" 2>&1; then echo "== $t: passed"
@@ -102,6 +103,7 @@ jobs:
           with update out/recomparch_update_test out/RecompArch-Updater
           with native_shader out/recomparch_native_shader_test data/shadercache
           with gb out/recomparch_gb_test --instructions 200000
+          with gba out/recomparch_gba_test --instructions 200000 --keys
           with fuzz out/recomparch_fuzz --seconds 40
           test -z "$failed" || { echo "failed:$failed"; exit 1; }
 
