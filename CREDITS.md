@@ -439,7 +439,8 @@ compared with [Musashi](https://github.com/kstenerud/Musashi) by Karl Stenerud (
   | seven error numbers in `runtime/vita/kernel/vita_kernel.h` | `vita3k/kernel/include/kernel/types.h` | the numbers only, no code |
 
 - [UVLoader](https://github.com/yifanlu/UVLoader) by Yifan Lu (Apache-2.0): two of the cases in that file (writing
-  addresses into Thumb instructions) come from it by way of Vita3K.
+  addresses into Thumb instructions) come from it by way of Vita3K. The licence's text, as UVLoader ships it:
+  `data/licenses/UVLoader-Apache-2.0.txt`.
 
 - [vita-toolchain](https://github.com/vitasdk/vita-toolchain) by the VitaSDK contributors (MIT): the layout of the
   Vita's program files (`src/self.h`, `src/sce-elf-defs.h`), read as documentation; no code from it is used.
