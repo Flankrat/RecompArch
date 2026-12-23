@@ -170,6 +170,7 @@ under GPL-2.0-or-later is tagged `last-gpl2-or-later`); see
   | RecompArch | melonDS (`src/...`) | How |
   |---|---|---|
   | `tools/arm/v5te.py` (BKPT raises the undefined instruction exception; LDRD into its own base register keeps the loaded value) | `ARM_InstrTable.h`, `ARMInterpreter_LoadStore.cpp` (`A_LDRD`) (commit 068ef39) | follows: these two behaviours, in code of RecompArch's own |
+  | `tools/arm/semantics.py` (LDM with writeback and its base register in the list, on ARMv5TE: the moved address stays if the base is the only register or not the last one) | `ARMInterpreter_LoadStore.cpp` (`A_LDM`) (commit 068ef39) | follows: this one behaviour, in code of RecompArch's own |
 
 - **[Cemu](https://github.com/cemu-project/Cemu)** by the Cemu contributors (MPL-2.0): the base of the
   Wii U support in preparation (not in the program yet). Files taken from it stay under the MPL-2.0; each
@@ -427,6 +428,22 @@ The times of divisions (`m68k_divu_idle` and `m68k_divs_idle` in `runtime/m68k/m
 routine (Copyright (c) 2005, GPL-2.0-or-later, used under GPL-3.0-or-later; compared with the copy in
 [Moira](https://github.com/dirkwhoffmann/Moira) 990e3d57, `Tests/ThirdParty/UAE/src/newcpu_common.cpp`). The count of legal opcodes was
 compared with [Musashi](https://github.com/kstenerud/Musashi) by Karl Stenerud (MIT). The tests and Musashi aren't part of the repository.
+
+### PlayStation Vita (first stage: reading files and decoding; no game runs yet)
+
+- **[Vita3K](https://github.com/Vita3K/Vita3K)** by the Vita3K team (GPL-2.0-or-later, used here under
+  GPL-3.0-or-later): the reference for the PlayStation Vita. Ported files keep its header.
+
+  | RecompArch | From Vita3K (commit 187b09e) | How |
+  |---|---|---|
+  | `tools/vita/relocations.py` | `vita3k/kernel/src/relocation.cpp` | ported to Python, adapted |
+  | `tools/vita/system_functions.txt` | `vita3k/nids/include/nids/nids.inc`, `vita3k/modules/` | written by `tools/vita/survey.py`: names and numbers of system functions, and which ones Vita3K has its own version of |
+
+- [UVLoader](https://github.com/yifanlu/UVLoader) by Yifan Lu (Apache-2.0): two of the cases in that file (writing
+  addresses into Thumb instructions) come from it by way of Vita3K.
+
+- [vita-toolchain](https://github.com/vitasdk/vita-toolchain) by the VitaSDK contributors (MIT): the layout of the
+  Vita's program files (`src/self.h`, `src/sce-elf-defs.h`), read as documentation; no code from it is used.
 
 ### Hitachi SuperH: SH-4 and SH-2 (in development, `tools/superh/`, `runtime/superh/`)
 
