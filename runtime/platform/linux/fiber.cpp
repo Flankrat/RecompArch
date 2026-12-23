@@ -337,8 +337,10 @@ void Fiber_Switch(void* target)
     if (to == self) return;   // already running
     t_runningFiber = to;
     // Saves our registers into self->sp and continues `to`; returns once someone switches back.
+    // Whoever does has set t_runningFiber to self. It is not set again here: that may be another host
+    // thread than the one we left (Wii U threads move between cores), and the compiler keeps the address
+    // of this thread's t_runningFiber across the call, so it would change the old thread's.
     recomp_fiber_switch(&self->sp, to->sp);
-    t_runningFiber = self;
 }
 
 void Fiber_Delete(void* fiber)
