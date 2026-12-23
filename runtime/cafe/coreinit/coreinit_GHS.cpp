@@ -1,0 +1,312 @@
+// SPDX-License-Identifier: MPL-2.0
+// Copyright Cemu contributors (https://github.com/cemu-project/Cemu)
+// This Source Code Form is subject to the terms of the Mozilla Public License, v. 2.0. If a copy of the
+// MPL was not distributed with this file, You can obtain one at https://mozilla.org/MPL/2.0/.
+//
+// From Cemu, src/Cafe/OS/libs/coreinit/coreinit_GHS.cpp, commit cf79c58637cd.
+// Modified for RecompArch: the C library's data lies where the game's imports were linked to; its two locks go through the
+// scheduler, so that a thread that waits lets others run and every run goes the same way; memory for
+// thread variables comes from the system heap.
+#include "../cafe_base.h"
+#include "coreinit_GHS.h"
+#include "coreinit_MEM.h"
+#include "coreinit_Thread.h"
+#include "../cafe_loader.h"
+#include "coreinit_SysHeap.h"
+
+namespace coreinit
+{
+	struct iobbuf
+	{
+		uint32be ukn00; // lock index?
+		uint32be ukn04; // ?
+		uint32be ukn08; // ?
+		uint32be flags; // permissions and channel
+	};
+
+	#define GHS_FOPEN_MAX	100
+
+	struct GHSAccessibleData
+	{
+		iobbuf* _iob;
+		MPTR* _iob_lock;
+		uint16be& __gh_FOPEN_MAX;
+		MEMPTR<void>& ghs_environ;
+		uint32& ghs_Errno; // exposed as 'errno' data export
+	};
+
+	CafeStaticVar<MPTR, GHS_FOPEN_MAX> _iobLocks{coreinit::g_coreinitStaticData};
+	std::optional<GHSAccessibleData> g_ghs_data;
+
+	struct ghs_flock
+	{
+		uint32be mutexIndex;
+	};
+
+	void __ghs_flock_create(ghs_flock* flock);
+	ghs_flock* __ghs_flock_ptr(iobbuf* iob);
+
+	CafeStaticVar<OSMutex> g_ghsLock{coreinit::g_coreinitStaticData};
+
+	CafeStaticVar<coreinit::OSMutex, GHS_FOPEN_MAX> _flockMutexArray{coreinit::g_coreinitStaticData};
+	bool _flockMutexMask[GHS_FOPEN_MAX]; // if set, mutex in _flockMutexArray is reserved
+
+	#define IOB_FLAG_IN				(0x1)
+	#define IOB_FLAG_OUT			(0x2)
+
+	#define IOB_FLAG_CHANNEL(__x)	((__x)<<18)
+
+	void PrepareGHSRuntime()
+	{
+		OSInitMutex(g_ghsLock.GetPtr());
+		g_ghs_data.emplace(cafe::DataItem<iobbuf>("coreinit", "_iob", GHS_FOPEN_MAX), _iobLocks.GetPtr(),
+			*cafe::DataItem<uint16be>("coreinit", "__gh_FOPEN_MAX"), *cafe::DataItem<MEMPTR<void>>("coreinit", "environ"),
+			*cafe::DataItem<uint32>("coreinit", "errno"));
+		g_ghs_data->ghs_environ = nullptr;
+		g_ghs_data->__gh_FOPEN_MAX = GHS_FOPEN_MAX;
+		g_ghs_data->ghs_Errno = 0;
+
+		for (sint32 i = 0; i < GHS_FOPEN_MAX; i++)
+			_flockMutexMask[i] = false;
+		// init stdin/stdout/stderr
+		g_ghs_data->_iob[0].flags = IOB_FLAG_IN;
+		g_ghs_data->_iob[1].flags = IOB_FLAG_OUT;
+		g_ghs_data->_iob[1].flags = IOB_FLAG_OUT;
+		g_ghs_data->_iob[0].flags |= IOB_FLAG_CHANNEL(0);
+		g_ghs_data->_iob[1].flags |= IOB_FLAG_CHANNEL(1);
+		g_ghs_data->_iob[2].flags |= IOB_FLAG_CHANNEL(2);
+		__ghs_flock_create(__ghs_flock_ptr(g_ghs_data->_iob + 0));
+		__ghs_flock_create(__ghs_flock_ptr(g_ghs_data->_iob + 1));
+		__ghs_flock_create(__ghs_flock_ptr(g_ghs_data->_iob + 2));
+	}
+
+	void __ghs_flock_create(ghs_flock* flock)
+	{
+		__OSLockScheduler();
+		// find available mutex
+		sint32 mutexIndex = -1;
+		for (sint32 i = 0; i < GHS_FOPEN_MAX; i++)
+		{
+			if (!_flockMutexMask[i])
+			{
+				mutexIndex = i;
+				break;
+			}
+		}
+		if (mutexIndex == -1)
+		{
+			cemuLog_log(LogType::Force, "__ghs_flock_create(): No flock available");
+			cemu_assert(false); // no available mutex
+		}
+		// mark mutex as reserved
+		_flockMutexMask[mutexIndex] = true;
+		// init mutex
+		coreinit::OSInitMutexEx(_flockMutexArray.GetPtr() + mutexIndex, NULL);
+		// update flock to point to the reserved mutex
+		flock->mutexIndex = mutexIndex;
+		__OSUnlockScheduler();
+	}
+
+	void __ghs_flock_destroy(uint32 index)
+	{
+		__OSLockScheduler();
+		cemu_assert_debug(index > 2); // stdin/stdout/stderr should never be released?
+		cemu_assert(index < GHS_FOPEN_MAX);
+		cemu_assert_debug(_flockMutexMask[index]);
+		_flockMutexMask[index] = false;
+		__OSUnlockScheduler();
+	}
+
+	ghs_flock* __ghs_flock_ptr(iobbuf* iob)
+	{
+		size_t streamIndex = iob - g_ghs_data->_iob;
+		return (ghs_flock*)&(g_ghs_data->_iob_lock[streamIndex]);
+	}
+
+	void __ghs_flock_file(uint32 index)
+	{
+		cemu_assert(index < GHS_FOPEN_MAX);
+		OSLockMutex(_flockMutexArray.GetPtr() + index);
+	}
+
+	void __ghs_funlock_file(uint32 index)
+	{
+		cemu_assert(index < GHS_FOPEN_MAX);
+		OSUnlockMutex(_flockMutexArray.GetPtr() + index);
+	}
+
+	void __ghsLock()
+	{
+		OSLockMutex(g_ghsLock.GetPtr());
+	}
+
+	void __ghsUnlock()
+	{
+		OSUnlockMutex(g_ghsLock.GetPtr());
+	}
+
+	void* __get_eh_init_block()
+	{
+		return nullptr;
+	}
+
+	void* __get_eh_globals()
+	{
+		OSThread_t* currentThread = coreinit::OSGetCurrentThread();
+		return currentThread->crt.eh_globals.GetPtr();
+	}
+
+	void* __get_eh_mem_manage()
+	{
+		OSThread_t* currentThread = coreinit::OSGetCurrentThread();
+		return &currentThread->crt.eh_mem_manage;
+	}
+
+	sint32be* __gh_errno_ptr()
+	{
+		OSThread_t* currentThread = coreinit::OSGetCurrentThread();
+		return &currentThread->context.ghs_errno;
+	}
+
+	void __gh_set_errno(sint32 errNo)
+	{
+		*__gh_errno_ptr() = errNo;
+	}
+
+	sint32 __gh_get_errno()
+	{
+		return *__gh_errno_ptr();
+	}
+
+	void* __get_eh_store_globals()
+	{
+		OSThread_t* currentThread = coreinit::OSGetCurrentThread();
+		return &currentThread->crt.eh_store_globals;
+	}
+
+	void* __get_eh_store_globals_tdeh()
+	{
+		OSThread_t* currentThread = coreinit::OSGetCurrentThread();
+		return &currentThread->crt.eh_store_globals_tdeh;
+	}
+
+	struct ghs_mtx_t
+	{
+		MEMPTR<coreinit::OSMutex> mutexPtr;
+	};
+
+	void __ghs_mtx_init(ghs_mtx_t* mtx)
+	{
+		mtx->mutexPtr = (coreinit::OSMutex*)coreinit::_weak_MEMAllocFromDefaultHeapEx(ppcsizeof<coreinit::OSMutex>(), 8);
+		coreinit::OSInitMutex(mtx->mutexPtr.GetPtr());
+	}
+
+	void __ghs_mtx_dst(ghs_mtx_t* mtx)
+	{
+		coreinit::_weak_MEMFreeToDefaultHeap(mtx->mutexPtr.GetPtr());
+		mtx->mutexPtr = nullptr;
+	}
+
+	void __ghs_mtx_lock(ghs_mtx_t* mtx)
+	{
+		coreinit::OSLockMutex(mtx->mutexPtr.GetPtr());
+	}
+
+	void __ghs_mtx_unlock(ghs_mtx_t* mtx)
+	{
+		coreinit::OSUnlockMutex(mtx->mutexPtr.GetPtr());
+	}
+
+	void __OSTLSFreeForThread(OSThread_t* thread)
+	{
+		if (thread->tlsBlocks != nullptr)
+		{
+			OSTLSBlock* tlsBlocks = thread->tlsBlocks.GetPtr();
+			for (uint32 i = 0; i < _swapEndianU16(thread->numAllocatedTLSBlocks); i++)
+			{
+				if (tlsBlocks[i].addr != MPTR_NULL)
+					OSFreeToSystem(MEMPTR<void>(_swapEndianU32(tlsBlocks[i].addr)).GetPtr());
+			}
+			OSFreeToSystem(thread->tlsBlocks.GetPtr());
+			thread->tlsBlocks = nullptr;
+			thread->numAllocatedTLSBlocks = 0;
+		}
+	}
+
+	struct TLS_Index
+	{
+		uint16 ukn00;
+		uint16 tlsModuleIndex;
+		MPTR   ukn04;
+	};
+
+	void* __tls_get_addr(TLS_Index* tlsIndex)
+	{
+		OSThread_t* currentThread = coreinit::OSGetCurrentThread();
+
+		if (_swapEndianU16(tlsIndex->tlsModuleIndex) == 0)
+			cemu_assert_suspicious();
+
+		// check if we need to allocate larger TLS storage
+		if (_swapEndianU16(tlsIndex->tlsModuleIndex) >= _swapEndianU16(currentThread->numAllocatedTLSBlocks))
+		{
+			uint32 allocSize = (RPLLoader_GetMaxTLSModuleIndex() + 1) * sizeof(OSTLSBlock);
+			MPTR allocMem = memory_getVirtualOffsetFromPointer(OSAllocFromSystem(allocSize, 4));
+			cemu_assert(allocMem);
+			memset(memory_getPointerFromVirtualOffset(allocMem), 0, allocSize);
+			if (_swapEndianU16(currentThread->numAllocatedTLSBlocks) != 0)
+			{
+				// keep previously allocated blocks
+				memcpy(memory_getPointerFromVirtualOffset(allocMem), currentThread->tlsBlocks.GetPtr(), _swapEndianU16(currentThread->numAllocatedTLSBlocks) * 8);
+				OSFreeToSystem(currentThread->tlsBlocks.GetPtr());
+			}
+			currentThread->tlsBlocks = MEMPTR<OSTLSBlock>(allocMem);
+			currentThread->numAllocatedTLSBlocks = _swapEndianU16(RPLLoader_GetMaxTLSModuleIndex() + 1);
+		}
+		// look up TLS address based on moduleIndex
+		OSTLSBlock* tlsBlock = currentThread->tlsBlocks.GetPtr() + (uint32)_swapEndianU16(tlsIndex->tlsModuleIndex);
+		if (tlsBlock->addr != _swapEndianU32(MPTR_NULL))
+		{
+			return memory_getPointerFromVirtualOffset(_swapEndianU32(tlsBlock->addr) + _swapEndianU32(tlsIndex->ukn04));
+		}
+		// alloc data for TLS block
+		uint8* tlsSectionData = nullptr;
+		sint32 tlsSize = 0;
+
+		bool r = RPLLoader_GetTLSDataByTLSIndex((sint16)_swapEndianU16(tlsIndex->tlsModuleIndex), &tlsSectionData, &tlsSize);
+		cemu_assert(r);
+		cemu_assert(tlsSize != 0);
+
+		MPTR tlsData = memory_getVirtualOffsetFromPointer(OSAllocFromSystem(tlsSize, 32));
+		memcpy(memory_getPointerFromVirtualOffset(tlsData), tlsSectionData, tlsSize);
+		tlsBlock->addr = _swapEndianU32(tlsData);
+		return memory_getPointerFromVirtualOffset(_swapEndianU32(tlsBlock->addr) + _swapEndianU32(tlsIndex->ukn04));
+	}
+
+	void InitializeGHS()
+	{
+		cafeExportRegister("coreinit", __ghs_flock_create, LogType::Placeholder);
+		cafeExportRegister("coreinit", __ghs_flock_destroy, LogType::Placeholder);
+		cafeExportRegister("coreinit", __ghs_flock_ptr, LogType::Placeholder);
+		cafeExportRegister("coreinit", __ghs_flock_file, LogType::Placeholder);
+		cafeExportRegister("coreinit", __ghs_funlock_file, LogType::Placeholder);
+		cafeExportRegister("coreinit", __ghsLock, LogType::Placeholder);
+		cafeExportRegister("coreinit", __ghsUnlock, LogType::Placeholder);
+
+		cafeExportRegister("coreinit", __get_eh_init_block, LogType::Placeholder);
+		cafeExportRegister("coreinit", __get_eh_globals, LogType::Placeholder);
+		cafeExportRegister("coreinit", __get_eh_mem_manage, LogType::Placeholder);
+		cafeExportRegister("coreinit", __gh_errno_ptr, LogType::Placeholder);
+		cafeExportRegister("coreinit", __gh_set_errno, LogType::Placeholder);
+		cafeExportRegister("coreinit", __gh_get_errno, LogType::Placeholder);
+		cafeExportRegister("coreinit", __get_eh_store_globals, LogType::Placeholder);
+		cafeExportRegister("coreinit", __get_eh_store_globals_tdeh, LogType::Placeholder);
+
+		cafeExportRegister("coreinit", __ghs_mtx_init, LogType::Placeholder);
+		cafeExportRegister("coreinit", __ghs_mtx_dst, LogType::Placeholder);
+		cafeExportRegister("coreinit", __ghs_mtx_lock, LogType::Placeholder);
+		cafeExportRegister("coreinit", __ghs_mtx_unlock, LogType::Placeholder);
+
+		cafeExportRegister("coreinit", __tls_get_addr, LogType::Placeholder);
+	}
+};

@@ -437,7 +437,9 @@ GameListAction GameList_Draw(const std::vector<GameListEntry>& entries, int curr
             clipper.IncludeItemByIndex((int)(at - shown.begin()));
         while (clipper.Step())
             for (int n = clipper.DisplayStart; n < clipper.DisplayEnd; n++) drawRow(shown[n]);
+        act.inside = ImGui::IsWindowFocused();
         ImGui::EndTable();
+        act.framed = ImGui::IsItemFocused();
         return act;
     }
 
@@ -524,6 +526,7 @@ GameListAction GameList_Draw(const std::vector<GameListEntry>& entries, int curr
     while (clipper.Step())
         for (int n = clipper.DisplayStart * perRow; n < std::min(clipper.DisplayEnd * perRow, (int)shown.size()); n++) drawTile(n);
     if (shown.empty()) ImGui::TextDisabled("No games match.");
+    act.inside = ImGui::IsWindowFocused();
     ImGui::EndChild();
     return act;
 }

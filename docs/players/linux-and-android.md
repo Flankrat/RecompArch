@@ -1,0 +1,53 @@
+# Linux and Android
+
+The other guides apply here too. This page has only what is different.
+
+## What works where
+
+| Console | Windows | Linux, Steam Deck | Android |
+|---|---|---|---|
+| GameCube, Wii | yes | yes | yes, experimental |
+| Xbox 360 | yes | yes | early; may be slow on today's phones |
+| Xbox | yes | not yet | not yet |
+
+"Yes" means that the console works, not that every game does.
+
+## Linux and the Steam Deck
+
+* Extract the download into a folder you can write to, such as `~/Games/`, and start `RecompArch` in it.
+* You need a 64-bit PC with a Vulkan graphics driver. [The Linux page](../linux.md#playing) lists the
+  exact requirements.
+* Games play in a window of their own, and the hub stays open beside it.
+* Building **Xbox 360** games needs three packages from your system. The hub shows the command for Debian
+  and Ubuntu.
+* Games, saves and settings are in the program's folder. If that folder can't be written to, they are in
+  `~/.local/share/RecompArch`.
+
+**Steam Deck:** set everything up once in Desktop Mode, then use **Game > Add to Steam** and start your
+games from Game Mode. [Step by step](../linux.md#steam-deck).
+
+## Android
+
+You need Android 13 or newer on a 64-bit ARM phone or tablet with Vulkan. The app is experimental.
+
+**Install the app.** Open the `.apk` from the
+[Releases page](https://github.com/Flankrat/RecompArch/releases). Android asks you to allow it, because
+it doesn't come from the Play Store.
+
+**Add games.** Tap **Install a game from a disc image**, or open the menu and choose **Game folders** for
+GameCube and Wii games. Installing copies the game into the app, so you need space for the copy.
+
+**Build.** Tap **Build game code** on the game. You can leave the app: a notification shows how far it
+is. For an Xbox 360 game, keep the phone charging and cool. If the build stops, start it again and it goes
+on from where it was.
+
+**Play.** A controller works, and so do the buttons on the screen. The game menu has **Pause**,
+**Settings**, **Reset** and **Quit**, and lets you move and resize the screen buttons.
+
+**Saves.** They are inside the app. **Uninstalling the app deletes your games and saves.** Before that, or
+before you change phones, open the menu and choose **Save Manager**. It exports GameCube and Wii saves to
+a folder you pick. Xbox 360 saves can't be exported there yet.
+
+**Problems.** After a crash the app asks whether to send a report. For anything else, open the game's
+**Settings** and choose **Report a problem with this game** from the menu there. See
+[what is in a report](problems.md#what-is-in-a-report).
