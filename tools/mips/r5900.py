@@ -195,6 +195,10 @@ def _call(insn):
     return f"ee::op_{insn.op}(*s, 0x{insn.word:08X}u)"
 
 
+# The loads and stores that don't trap (lqc2 and sqc2 do, and get the time with the traps).
+_MEMORY = frozenset("lb lh lwl lw lbu lhu lwr lwu ld ldl ldr lq lwc1 sb sh swl sw sdl sdr swr sd sq swc1".split())
+
+
 def _goes_on(insn, ctx):
     """C text of the address the program goes on at after `insn`."""
     if not ctx.slot:
@@ -214,7 +218,9 @@ def emit(insn, ctx):
     # What looks at the clock, or at vector unit 0 (which is brought up to it), needs the exact time: the
     # block has charged instructions that haven't run yet. They are given back meanwhile.
     before, after = (f"MIPS_CYCLES(s, -{ctx.left}); ", f" MIPS_CYCLES(s, {ctx.left});") if ctx.left else ("", "")
-    if insn.op == "mfc0":
+    # Loads and stores may reach a hardware register (a program that waits for the picture's pause reads CSR in a loop): they too
+    # happen at their own time, as in the interpreter, not at the end of the block (gsKit's vsync example drew other pictures).
+    if insn.op == "mfc0" or insn.op in _MEMORY:
         return [before + call + after]
     if insn.flow not in ("trap", "eret") and not insn.row.traps:
         return [call]
