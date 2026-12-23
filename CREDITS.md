@@ -311,7 +311,13 @@ RecompArch.
 xboxrecomp's MIT-licensed `templates/new-game` (its licence is in `cores/xbox/LICENSE-xboxrecomp`).
 `cores/xbox/toolkit/` holds RecompArch's own reader of an Xbox program's header (MIT), which takes
 the place of xboxrecomp's and keeps its interface, and the kernel's names from nxdk (CC0-1.0).
-`cores/xbox/kernel/` holds the seam to RecompArch's own kernel functions (MIT) and nxdk's list of exports (CC0-1.0).
+`cores/xbox/kernel/` holds RecompArch's own kernel functions and the seam to them (MIT) and nxdk's list of exports (CC0-1.0).
+The functions (`xk_group1.c`, `xk_group3.c`) were written in a closed folder, from a note on what the console does, by a
+writer who hadn't seen xboxrecomp's. The notes took facts, no code and no text, from: nxdk's headers (CC0-1.0) and
+libraries (MIT); Microsoft's public driver documentation (CC BY 4.0); Microsoft's Open Specification
+[MS-ERREF] (codes and names of status values; the error number that belongs to each was asked of a running Windows);
+FIPS 180-4 and RFC 2104; the results in Cxbx-Reloaded's `xbox_kernel_test_suite` (GPL-3.0) and one behaviour from
+Cxbx-Reloaded (GPL-2.0-or-later); and xboxdevwiki.net with the Xbox-Linux project's description of the management chip.
 The patches in `cores/xbox/patches/` are changes to xboxrecomp's files and carry those files'
 licences: `0001-raster-depth-plane`, `0002-self-suspend-early-resume`, `0003-raster-stencil`,
 `0006-present-hook`, `0008-kernel-log-path`, `0009-posix-get-thread-id` (the thread ID on

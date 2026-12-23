@@ -3,8 +3,31 @@
 Made by `python tools/tests/test_xbox_kernel.py --write` from `xk_seam.c`, `xk_numbers.c` and the
 groups' tables; a tools test fails when it is out of date. How the choice works: `xk_seam.h`.
 
-The console's kernel has 371 exports, 337 of them functions. RecompArch has 0 of its own;
+The console's kernel has 371 exports, 337 of them functions. RecompArch has 11 functions and 9 data exports of its own;
 0 are used by default. All others are xboxrecomp's.
+
+| Number | Name | Bytes | Table | Default |
+|---|---|---|---|---|
+| 24 | ExQueryNonVolatileSetting | 20 | xk_group3 | xboxrecomp |
+| 40 | HalDiskCachePartitionCount | data | xk_group3 | xboxrecomp |
+| 269 | RtlCompareMemoryUlong | 12 | xk_group1 | xboxrecomp |
+| 279 | RtlEqualString | 12 | xk_group1 | xboxrecomp |
+| 289 | RtlInitAnsiString | 8 | xk_group1 | xboxrecomp |
+| 301 | RtlNtStatusToDosError | 4 | xk_group1 | xboxrecomp |
+| 304 | RtlTimeFieldsToTime | 8 | xk_group1 | xboxrecomp |
+| 305 | RtlTimeToTimeFields | 8 | xk_group1 | xboxrecomp |
+| 322 | XboxHardwareInfo | data | xk_group3 | xboxrecomp |
+| 323 | XboxHDKey | data | xk_group3 | xboxrecomp |
+| 324 | XboxKrnlVersion | data | xk_group3 | xboxrecomp |
+| 325 | XboxSignatureKey | data | xk_group3 | xboxrecomp |
+| 326 | XeImageFileName | data | xk_group3 | xboxrecomp |
+| 335 | XcSHAInit | 4 | xk_group1 | xboxrecomp |
+| 336 | XcSHAUpdate | 12 | xk_group1 | xboxrecomp |
+| 337 | XcSHAFinal | 8 | xk_group1 | xboxrecomp |
+| 340 | XcHMAC | 28 | xk_group1 | xboxrecomp |
+| 354 | XboxAlternateSignatureKeys | data | xk_group3 | xboxrecomp |
+| 356 | HalBootSMCVideoMode | data | xk_group3 | xboxrecomp |
+| 357 | IdexChannelObject | data | xk_group3 | xboxrecomp |
 
 These change over only together:
 

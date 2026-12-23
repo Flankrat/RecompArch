@@ -51,7 +51,9 @@ unsigned xk_stack_bytes(const XkNumber *n); /* what the function takes off the s
 
 /* Before xbox_kernel_bridge_init: reads RECOMP_XBOX_KERNEL and has the toolkit ask xk_seam_import */
 void xk_seam_install(void);
-/* After it: the start line, which every log carries */
+/* xk_console.c: what our functions say about the console, set before any of them is called (xk_seam_install does) */
+void xk_console_install(void);
+/* After xbox_kernel_bridge_init: the start line, which every log carries */
 void xk_seam_report(void);
 /* How often each function was called so far; prints nothing unless RECOMP_XBOX_KERNEL_COUNT=1 */
 void xk_seam_calls(void);
