@@ -254,6 +254,16 @@ float Devices_Read(const std::string& device, const std::string& input)
     return 0.0f;
 }
 
+bool Devices_Reachable(const std::string& device)
+{
+    if (device == "Keyboard") return KeyboardActive();
+    const int slot = PadSlot(device), dsu = DsuSlot(device);
+    std::lock_guard lk(s_mutex);
+    if (slot >= 0) return s_padOn[slot];
+    if (dsu >= 0) return dsu < (int)s_dsuOn.size() && s_dsuOn[dsu];
+    return device == "Phone" && s_phoneOn;
+}
+
 std::string Devices_Describe(const std::string& device)
 {
     int slot = PadSlot(device);
