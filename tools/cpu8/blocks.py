@@ -1,6 +1,6 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""The frame around recompiled code of the processors whose programs are bytes (Z80; next 6502 and
-its relatives, 65816, SPC700): one C++ function per group of instructions that lie together,
+"""The frame around recompiled code of the processors whose programs are bytes (Z80, 6502; next the
+6502's relatives, 65816, SPC700): one C++ function per group of instructions that lie together,
 a label per place something arrives at, and a table by which the program finds the functions.
 
 A processor's own emitter gives the instructions and the text of each; what the text means is
@@ -12,12 +12,13 @@ switched banks and sets cpu->code_changed; <CPU>_CHECK then makes it leave.
 import zlib
 
 
-def groups(insns, leaders, max_insns=400):
+def groups(insns, max_insns=400, bank=None):
     """insns: address -> (anything, length). Yields lists of addresses that follow each other, in
-    pieces no compiler minds."""
+    pieces no compiler minds. bank(addr): a number that changes where another bank of the cartridge
+    begins; a piece never reaches over such a border, since the two may not be mapped together."""
     group, end = [], None
     for addr in sorted(insns):
-        if group and (addr != end or (len(group) >= max_insns and addr in leaders)):
+        if group and (addr != end or len(group) >= max_insns or (bank and bank(addr) != bank(group[0]))):
             yield group
             group = []
         group.append(addr)
@@ -26,12 +27,16 @@ def groups(insns, leaders, max_insns=400):
         yield group
 
 
-def write(prefix, cpu, insns, leaders, read_byte, lines_of, max_insns=400):
-    """The C++ text. cpu: "Z80" (the state's type; the macros <CPU>_CHECK(addr) and
-    <CPU>_HERE(addr) are its names in capitals). lines_of(addr, labels) -> (comment, C lines)."""
-    out, table = [], []
+def write(prefix, cpu, insns, leaders, read_byte, lines_of, max_insns=400, bank=None, shift=None):
+    """The C++ text, and the lines of the table (see table()).
+    cpu: "Z80" (the state's type; the macros <CPU>_CHECK(addr) and <CPU>_HERE(addr) are its names in
+    capitals). An address is in `leaders` if execution arrives there; a function can also be entered
+    at its first one. lines_of(addr, labels) -> (comment, C lines). bank: see groups(). shift: for
+    code from a cartridge with banks, its place there minus its address; the table's second column
+    is then the place."""
+    out, entries = [], []
     big = cpu.upper()
-    for group in groups(insns, leaders, max_insns):
+    for group in groups(insns, max_insns, bank):
         first, end = group[0], group[-1] + insns[group[-1]][1]
         crc = zlib.crc32(bytes(read_byte(a) for a in range(first, end)))
         labels = {a for a in group if a in leaders or a == first}
@@ -39,7 +44,7 @@ def write(prefix, cpu, insns, leaders, read_byte, lines_of, max_insns=400):
         out.append("static void %s(%s* c)\n{\n    switch (c->pc)\n    {" % (name, cpu))
         for a in sorted(labels):
             out.append("    case 0x%Xu: goto L_%X;" % (a, a))
-            table.append((a, name, first, end - first, crc))
+            entries.append((a, name, first, end - first, crc))
         out.append("    default: return;\n    }")
         for addr in group:
             comment, lines = lines_of(addr, labels)
@@ -49,8 +54,13 @@ def write(prefix, cpu, insns, leaders, read_byte, lines_of, max_insns=400):
             out.extend("        " + line for line in lines)
             out.append("    }")
         out.append("    %s_HERE(0x%Xu);\n}\n" % (big, end & 0xFFFF))
-    out.append("static const %sBlock %s_blocks[] = {" % (cpu, prefix))
-    for a, name, first, size, crc in sorted(table):
-        out.append("    {0x%Xu, %s, 0x%Xu, %d, 0x%08Xu}," % (a, name, first, size, crc))
-    out.append("};")
-    return "\n".join(out) + "\n"
+    rows = []
+    for a, name, first, size, crc in sorted(entries):
+        place = "" if shift is None else "0x%Xu, " % (a + shift)
+        rows.append("    {0x%Xu, %s%s, 0x%Xu, %d, 0x%08Xu}," % (a, place, name, first, size, crc))
+    return "\n".join(out) + "\n", rows
+
+
+def table(prefix, cpu, rows):
+    """The table of a program's functions, from the lines write() gave for each of its parts."""
+    return "\n".join(["static const %sBlock %s_blocks[] = {" % (cpu, prefix)] + rows + ["};"]) + "\n"
