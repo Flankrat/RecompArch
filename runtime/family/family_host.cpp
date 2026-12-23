@@ -36,6 +36,7 @@
 #include "platform/android/android.h"
 #endif
 #include "platform/input.h"
+#include "platform/library_check.h"
 #include "platform/platform.h"
 #include "platform/window.h"
 
@@ -613,6 +614,12 @@ const RaFamily* FamilyHost_LoadLibrary(const fs::path& file, const fs::path& cor
     if (!fs::is_regular_file(file, ec))
     {
         error = file.string() + " is not there";
+        return nullptr;
+    }
+    // (Linux' loader takes a library cut short without a word: library_check.h)
+    if (const std::string problem = LibraryFile_Problem(file); !problem.empty())
+    {
+        error = file.string() + " is damaged (" + problem + ")";
         return nullptr;
     }
     void* get = nullptr;

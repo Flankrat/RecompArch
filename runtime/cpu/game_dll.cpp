@@ -12,6 +12,7 @@
 #include "cpu_fma3.h"
 #include "game_dll_stamp.h"
 #include "host_fma.h"
+#include "../platform/library_check.h"
 #include "../platform/platform.h"
 
 #include <cctype>
@@ -290,6 +291,13 @@ const PPCRegionCode* const* GameDll_Load(const GameInfo& game, const std::string
         return nullptr;
     }
 #endif
+    // (Linux' loader takes a library cut short without a word: library_check.h)
+    if (const std::string problem = LibraryFile_Problem(path); !problem.empty())
+    {
+        error = std::format("the game's code ({}) is damaged: {}; build it again", path.string(), problem);
+        LOG_WARN("game code: {}", error);
+        return nullptr;
+    }
     // load it and find its entry point
     using InitFn = const PPCGameModule* (*)(const PPCHostApi*);
 #ifdef _WIN32
@@ -355,6 +363,8 @@ PPCFunc GameDll_LoadPiece(const std::filesystem::path& path, std::string& error,
 {
     using InitFn = PPCFunc (*)(const PPCHostApi*, const PPCGuestVars*, const char**);
     using CodeFn = const uint32_t* (*)();
+    if (code) *code = nullptr;
+    if (error = LibraryFile_Problem(path); !error.empty()) return nullptr;   // (cut short: library_check.h)
 #ifdef _WIN32
     HMODULE lib = Platform_LoadLibraryQuiet(path.wstring().c_str());   // (no "Bad Image" box: quiet_load.h)
     InitFn init = lib ? (InitFn)GetProcAddress(lib, "RecompHot_Init") : nullptr;

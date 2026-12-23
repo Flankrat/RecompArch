@@ -24,6 +24,7 @@
 #include "../install/wii_key.h"
 #include "../install/xex_plain.h"
 #include "../log.h"
+#include "../platform/library_check.h"
 #include "../platform/platform.h"
 #include "../platform/ui.h"
 #include "../region.h"
@@ -306,6 +307,7 @@ struct State
     // (runtime/cpu/game_build.cpp) when it is missing, outdated or lacks this release
     bool canBuild = false;
     bool outdated = false;          // it plays, but was made from older scripts (GameDll_Outdated)
+    bool damaged = false;           // an Xbox / Xbox 360 game: its library is there, but not whole
     bool moduleDump = false;        // it plays, but ran code it loads while running in the interpreter
     GameBuildState build;
     std::string buildResult;        // why the last build failed
@@ -343,6 +345,7 @@ void Check(State& st)
     st.unplayableReason.clear();
     st.canBuild = false;
     st.outdated = false;
+    st.damaged = false;
     st.moduleDump = false;
     st.cacheGame = nullptr;
     st.cacheBytes = 0;
@@ -365,6 +368,14 @@ void Check(State& st)
                 st.unplayableReason = "Its game library is not built yet: " + External_BuiltPath(*r->gameInfo).string() + " is missing.";
                 st.canBuild = !External_DevProgram(*r->gameInfo);
             }
+            // there, but not whole: said here, with the button that helps. (The hub never loads
+            // these games' libraries, so only the game itself would find out.)
+            else if (!External_DevProgram(*r->gameInfo))
+                if (const std::string problem = LibraryFile_Problem(External_BuiltPath(*r->gameInfo)); !problem.empty())
+                {
+                    st.unplayableReason = "Its game library is damaged: " + problem + " (" + External_BuiltPath(*r->gameInfo).string() + ").";
+                    st.canBuild = st.damaged = true;
+                }
             // built with another build kit than this program's (an update changed the cores)
             st.outdated = st.unplayableReason.empty() && External_Outdated(*r->gameInfo);
         }
@@ -830,7 +841,8 @@ void DrawBuild(State& st)
     {
         // an Xbox / Xbox 360 game: its console family's library, built from the installed disc by
         // the build kit (tools/build_game_code.py -> tools/build_xbox_code.py; batch 10)
-        ImGui::TextColored(amber, st.outdated ? "This program's update changed how the game's library is built."
+        ImGui::TextColored(amber, st.damaged  ? "The game's library is damaged and has to be built again."
+                                  : st.outdated ? "This program's update changed how the game's library is built."
                                               : "The game's library needs to be built on this PC first.");
 #ifdef _WIN32
         // (everything the build needs comes with this program: tools/build_xbox_code.py builds for
@@ -863,7 +875,7 @@ void DrawBuild(State& st)
         static bool autoBuild = getenv("RECOMP_UI_BUILD") != nullptr;
         bool start = can && autoBuild && !b.running;
         if (start) autoBuild = false;
-        const char* label = st.outdated || st.moduleDump               ? "Build it again"
+        const char* label = st.outdated || st.moduleDump || st.damaged ? "Build it again"
                             : rel && rel->gameInfo->experimental && !RomConsole_Of(rel->gameInfo) ? "Try building it (experimental)"
                                                                  : "Build the game's code";
         if (ImGui::Button(label, ImVec2(width * 0.6f, ImGui::GetFontSize() * 2.0f)) || start)
