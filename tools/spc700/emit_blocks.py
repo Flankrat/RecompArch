@@ -80,4 +80,5 @@ def emit_code(read_byte, entries, prefix="spc700", max_insns=400):
         emit(insn, ctx)
         return insn.text, ctx.lines
 
-    return blocks.write(prefix, "Spc700", code.insns, code.leaders, read_byte, lines_of, max_insns), code
+    text, rows = blocks.write(prefix, "Spc700", code.insns, code.leaders, read_byte, lines_of, max_insns)
+    return text + blocks.table(prefix, "Spc700", rows), code

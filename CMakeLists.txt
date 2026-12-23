@@ -787,6 +787,44 @@ if(WIN32 OR LINUX)
                                                  RUNTIME_OUTPUT_DIRECTORY_RELWITHDEBINFO ${RECOMP_OUT_DIR}
                                                  RUNTIME_OUTPUT_DIRECTORY_RELEASE ${RECOMP_OUT_DIR})
 
+    # recomparch_m6502_test, recomparch_nes_test: the NES's 6502 (tools/m6502, runtime/m6502), checked as
+    # recomparch_z80_test checks the Z80, and its cartridges: reading .nes files, recompiled code from
+    # switched banks (tools/nes, runtime/nes)
+    if(Python3_FOUND)
+        set(M6502_GEN ${CMAKE_BINARY_DIR}/m6502)
+        file(MAKE_DIRECTORY ${M6502_GEN})
+        set(M6502_TOOLS ${CMAKE_SOURCE_DIR}/tools/m6502/isa.py ${CMAKE_SOURCE_DIR}/tools/m6502/semantics.py)
+        set(M6502_EMIT ${M6502_TOOLS} ${CMAKE_SOURCE_DIR}/tools/m6502/emit_blocks.py ${CMAKE_SOURCE_DIR}/tools/m6502/flow.py
+                       ${CMAKE_SOURCE_DIR}/tools/cpu8/blocks.py)
+        add_custom_command(OUTPUT ${M6502_GEN}/m6502_interp.inc
+            COMMAND ${Python3_EXECUTABLE} ${CMAKE_SOURCE_DIR}/tools/m6502/gen_interp.py ${M6502_GEN}/m6502_interp.inc
+            DEPENDS ${M6502_TOOLS} ${CMAKE_SOURCE_DIR}/tools/m6502/gen_interp.py VERBATIM)
+        add_custom_command(OUTPUT ${M6502_GEN}/m6502_programs.inc
+            COMMAND ${Python3_EXECUTABLE} ${CMAKE_SOURCE_DIR}/tools/m6502_test/make_tests.py ${M6502_GEN}/m6502_programs.inc
+            DEPENDS ${M6502_EMIT} ${CMAKE_SOURCE_DIR}/tools/m6502_test/make_tests.py VERBATIM)
+        add_custom_command(OUTPUT ${M6502_GEN}/nes_tests.inc
+            COMMAND ${Python3_EXECUTABLE} ${CMAKE_SOURCE_DIR}/tools/nes_test/make_tests.py ${M6502_GEN}/nes_tests.inc
+            DEPENDS ${M6502_EMIT} ${CMAKE_SOURCE_DIR}/tools/nes/nes_file.py ${CMAKE_SOURCE_DIR}/tools/nes/cartridge.py
+                    ${CMAKE_SOURCE_DIR}/tools/nes_test/make_tests.py VERBATIM)
+        add_custom_target(recomparch_m6502_interp DEPENDS ${M6502_GEN}/m6502_interp.inc) # made once, for both
+        add_executable(recomparch_m6502_test tools/m6502_test/main.cpp ${M6502_GEN}/m6502_programs.inc)
+        add_executable(recomparch_nes_test tools/nes_test/main.cpp runtime/nes/nes_file.c ${M6502_GEN}/nes_tests.inc)
+        target_include_directories(recomparch_m6502_test PRIVATE runtime tools/m6502_test ${M6502_GEN})
+        target_include_directories(recomparch_nes_test PRIVATE runtime tools/nes_test ${M6502_GEN})
+        foreach(test recomparch_m6502_test recomparch_nes_test)
+            add_dependencies(${test} recomparch_m6502_interp)
+            if(MSVC_FRONTEND)
+                target_compile_options(${test} PRIVATE /utf-8 $<$<COMPILE_LANGUAGE:CXX>:/EHsc> $<$<COMPILE_LANGUAGE:CXX>:/std:c++latest>)
+                target_compile_definitions(${test} PRIVATE _CRT_SECURE_NO_WARNINGS)
+            else()
+                target_link_options(${test} PRIVATE -static-libstdc++ -static-libgcc)
+            endif()
+            set_target_properties(${test} PROPERTIES RUNTIME_OUTPUT_DIRECTORY ${RECOMP_OUT_DIR}
+                                                     RUNTIME_OUTPUT_DIRECTORY_RELWITHDEBINFO ${RECOMP_OUT_DIR}
+                                                     RUNTIME_OUTPUT_DIRECTORY_RELEASE ${RECOMP_OUT_DIR})
+        endforeach()
+    endif()
+
     # recomparch_family_test: the console-family plumbing (runtime/family/family_core.cpp) driven
     # by a made-up family: table checks, picking, launch order, the hub's commands (tools/family_test)
     add_executable(recomparch_family_test tools/family_test/main.cpp runtime/family/family_core.cpp)
