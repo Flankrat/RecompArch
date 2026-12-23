@@ -250,6 +250,8 @@ int main(int argc, char **argv)
 #else
     s_mem = (uint8_t *)mmap(NULL, GUEST_SPAN, PROT_NONE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE, -1, 0);
     if (s_mem == MAP_FAILED) s_mem = NULL;
+    /* (a game's runtime maps RAM's mirrors as well; here they can be read, and hold what a capture put there) */
+    else mprotect(s_mem + 0x4000000, 28ull * 0x4000000, PROT_READ);
 #endif
     if (!s_mem) { printf("no address space\n"); return 2; }
     s_contig_bytes = s_d[2]; g_xbox_image_lo = s_d[3]; g_xbox_image_hi = s_d[4];
