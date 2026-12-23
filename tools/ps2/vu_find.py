@@ -90,10 +90,11 @@ def _join(found):
 
 def programs(data, with_bare=False):
     """[vu_translate.Program] in a file's bytes, each once. They start where an order writes to, and behind every end."""
-    out, tried = {}, set()
-    found = _join(orders(data))
-    if with_bare:
-        found += _join(bare(data))
+    out, tried, found = {}, set(), []
+    for shift in (0, 4):  # pairs lie at multiples of 8 in memory, but not always in a file (an object file's header has 52 bytes)
+        found += _join(orders(data[shift:]))
+        if with_bare:
+            found += _join(bare(data[shift:]))
     for address, part in found:
         if len(part) < LEAST * 8 or address + len(part) > vt.SIZES[1]:
             continue
@@ -144,7 +145,7 @@ def main():
             return 1
         found = programs(data, a.bare)
         every.update((p.key(), p) for p in found)
-        print(f"{path}: {len(orders(data))} orders, {len(found)} programs, {sum(len(p.reached) for p in found)} pairs")
+        print(f"{path}: {len(orders(data)) + len(orders(data[4:]))} orders, {len(found)} programs, {sum(len(p.reached) for p in found)} pairs")
     if a.out and every:
         with open(a.out, "w", encoding="utf-8", newline="\n") as f:
             f.write(vt.translate(list(every.values())))

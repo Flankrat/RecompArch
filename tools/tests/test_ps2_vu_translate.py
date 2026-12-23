@@ -303,7 +303,8 @@ class FindTest(unittest.TestCase):
     def test_bare(self):
         data = b"\xFF" * 64 + memory([(self.ADD, IDLE)] * 20 + self.PROGRAM) + b"\xFF" * 64
         self.assertEqual(vu_find.programs(data), [])
-        self.assertEqual([len(p.reached) for p in vu_find.programs(data, True)], [27])
+        for shift in (0, 4):
+            self.assertEqual([len(p.reached) for p in vu_find.programs(bytes(shift) + data, True)], [27])
 
     def test_other_files(self):
         rng = random.Random(4)
