@@ -466,6 +466,20 @@ written for RecompArch; it isn't in a release.
 | `runtime/retro_sega/sega_left_out.c`, `left_out/` | the headers of its Sega CD, 32X, Pico, Copera and other parts | empty stand-ins for functions this build leaves out |
 | `tools/sega_test/expected.inc` | run, not copied | the numbers the test program gets on BlastEm with its own processors |
 
+### MOS 6502 and NES cartridges (in development, `tools/m6502/`, `runtime/m6502/`, `tools/nes/`, `runtime/nes/`)
+
+Written for RecompArch like the 68000 and the Z80, without code from an emulator; only `recomparch_m6502_test` and
+`recomparch_nes_test` use it yet. What the instructions do follows MOS's programming manual; the order of the bus accesses,
+the moment interrupts are noticed, the opcodes the manual leaves out, the `.nes` file formats and the cartridge
+boards follow the descriptions in the [NESdev wiki](https://www.nesdev.org/wiki/), the work of its community, which also keeps the
+[Visual6502](http://visual6502.org/) project's notes on interrupts. That a taken branch makes an NMI wait too was
+seen on an Atari 800XL by HiassofT
+([AtariAge forum](https://forums.atariage.com/topic/168550-a-taken-branch-before-nmi-delays-nmi-execution-by-one-full-instruction/)).
+What SHA, SHX, SHY and TAS store when the console has just stopped the processor (`_store_with_high` in
+`tools/m6502/semantics.py`) was learned from [MesenCE](https://github.com/nesdev-org/MesenCE)'s `Core/NES/NesCpu.h` (b21adf2,
+GPL-3.0-or-later); so was its other way with an NMI at a branch, a build switch for comparisons with it. Checked with
+[SingleStepTests/65x02](https://github.com/SingleStepTests/65x02) (MIT), which isn't part of the repository.
+
 ### NEC V810 (in development, `tools/v810/`, `runtime/v810/`)
 
 The V810 front end (the Virtual Boy's processor) is written for RecompArch; no emulator code is in it. Not in a release
