@@ -1010,6 +1010,58 @@ void TestPlantedFaults()
         Check(b.h.chip.memory.size() == gs::MEMORY && b.h.chip.memory[0x1234] == 0x5A, "the picture stays after a reset");
     }
 }
+
+// The four timers: count, mode, compare value, hold (T0 and T1) at 0x10000000 + n * 0x800.
+void TestTimers()
+{
+    constexpr uint32_t ON = 0x80, ZERO = 0x40, AT_COMP = 0x100, AT_OVER = 0x200, COMP = 0x400, OVER = 0x800, I_STAT = 0x1000F000;
+    const auto T = [](int n, uint32_t reg) { return 0x10000000u + n * 0x800u + reg * 0x10u; };
+    Bench b;
+    b.Wait(1000);
+    Check(b.Get(T(0, 0)) == 0 && b.Get(T(3, 1)) == 0, "the timers stand still until a program starts them");
+    b.Put(T(1, 1), ON), b.Put(T(2, 1), ON | 1), b.Put(T(3, 1), ON | 2);
+    b.Wait(5120);
+    Check(b.Get(T(1, 0)) == 2560 && b.Get(T(2, 0)) == 160 && b.Get(T(3, 0)) == 10, "the bus clock (half the processor's), by 16, by 256");
+    b.Wait(1);          // half a count
+    b.Put(T(1, 1), ON); // the same mode again: the count goes on, the half count isn't lost
+    b.Wait(1);
+    Check(b.Get(T(1, 0)) == 2561, "writing the same mode keeps the count and its half step");
+    // Running over, with its interrupt: once, until the program clears the flag.
+    b.Put(T(2, 1), 0), b.Put(T(2, 0), 0xFFF0), b.Put(T(2, 1), ON | AT_OVER);
+    Check(hw::Next(b.h) == b.now + 32, "the interrupt's time is known ahead: " + std::to_string(hw::Next(b.h) - b.now));
+    b.Wait(31);
+    Check(!(b.Get(I_STAT) >> 11 & 1) && b.Get(T(2, 0)) == 0xFFFF, "not yet");
+    b.Wait(1);
+    Check((b.Get(I_STAT) >> 11 & 1) && b.Get(T(2, 0)) == 0 && (b.Get(T(2, 1)) & OVER), "it runs over: interrupt 11, flag, count 0");
+    b.Put(I_STAT, 1u << 11);
+    b.Wait(0x20000);
+    Check(!(b.Get(I_STAT) >> 11 & 1), "no second interrupt while the flag is set");
+    b.Put(T(2, 1), ON | AT_OVER | OVER);
+    Check(!(b.Get(T(2, 1)) & OVER), "a written one clears the flag");
+    b.Wait(0x20000);
+    Check((b.Get(I_STAT) >> 11 & 1), "after that, the next one comes");
+    // The compare value: back to 0 with ZERO, on counting without it; a written 0 leaves a flag alone.
+    b.Put(T(0, 2), 100), b.Put(T(0, 1), ON | ZERO | AT_COMP);
+    b.Wait(200);
+    Check((b.Get(I_STAT) >> 9 & 1) && b.Get(T(0, 0)) == 0 && (b.Get(T(0, 1)) & COMP), "timer 0 at its compare value: interrupt 9, back to 0");
+    b.Wait(20);
+    Check(b.Get(T(0, 0)) == 10, "and counts on from there");
+    b.Put(T(1, 1), 0), b.Put(T(1, 0), 0), b.Put(T(1, 2), 5), b.Put(T(1, 1), ON);
+    b.Wait(20);
+    Check(b.Get(T(1, 0)) == 10 && (b.Get(T(1, 1)) & COMP) && !(b.Get(I_STAT) >> 10 & 1), "without ZERO it counts past; without AT_COMP no interrupt, the flag all the same");
+    b.Put(T(1, 1), ON);
+    Check(b.Get(T(1, 1)) & COMP, "a written 0 leaves the flag");
+    // Hold registers: only T0 and T1. A gate isn't done: counted as left out.
+    b.Put(T(0, 3), 0x1234), b.Put(T(2, 3), 0x1234);
+    Check(b.Get(T(0, 3)) == 0x1234 && b.Get(T(2, 3)) == 0, "hold: T0 has one, T2 not");
+    const uint64_t left = b.h.left_out;
+    b.Put(T(3, 1), ON | 4);
+    Check(b.h.left_out == left + 1, "a gate is written down as left out");
+    // A timer by lines.
+    b.Put(T(3, 1), 0), b.Put(T(3, 0), 0), b.Put(T(3, 1), ON | 3);
+    b.Wait(hw::LINE_CYCLES * 7 + 1);
+    Check(b.Get(T(3, 0)) == 7, "counting lines");
+}
 } // namespace
 
 void TestHardware()
@@ -1023,4 +1075,5 @@ void TestHardware()
     TestListsMore();
     TestRandomLists();
     TestPlantedFaults();
+    TestTimers();
 }

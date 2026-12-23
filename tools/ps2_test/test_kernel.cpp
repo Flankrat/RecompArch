@@ -81,8 +81,6 @@ void TestMachine::ReadHardware(void* user, uint32_t address, void* out, uint32_t
         std::memcpy(out, &m.hardware_[p - 0x10000000], size);
     if (p >= 0x11000000 && p < 0x11010000)
         std::memcpy(out, &m.vu_memory_[VuAt(p)], size);
-    if (p == 0x10000000) // timer 0 counts
-        std::memcpy(out, &m.s_.cycles, std::min(size, 4u));
 }
 void TestMachine::WriteHardware(void* user, uint32_t address, const void* in, uint32_t size)
 {
