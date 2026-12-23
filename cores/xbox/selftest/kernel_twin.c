@@ -6,12 +6,17 @@
  *  - choosing: RECOMP_XBOX_KERNEL's forms, and that half a set is refused;
  *  - data exports of ours: a place of their own, filled before the game starts, the toolkit's untouched;
  *  - the log: a line that comes again and again stops after sixteen;
+ *  - memory: the mirrors and the tiled window are memory, a page the game has forbidden isn't;
+ *  - group 2 (clock and floating point state), whose answers can't be those of xboxrecomp's;
+ *  - group 5 (picture) beside xboxrecomp's where a game must not see a difference;
+ *  - group 4 (ending): the shutdown list, the launch page and a DbgPrint, up to the point where the process would go;
  *  - the twin test: the same call, through the toolkit's own dispatcher, once to xboxrecomp's function
  *    and once to ours. Result, registers, stack and every byte of the console's memory must be the
  *    same. Until a group of ours is there it runs on two stand-ins, functions no group has yet, and on
  *    faulty copies of them, which it must notice.
  * A new group adds its functions to s_group_twins with a maker of inputs each. Where ours follows its
  * note and xboxrecomp's doesn't, the maker says so with the reason (s_known); nothing else may differ. */
+#include <setjmp.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -24,11 +29,35 @@
 
 #include "kernel/kernel.h"
 #include "kernel/xbox_memory_layout.h"
+#include "platform/host_time.h"
+#include "xk_group2.h"
 #include "xk_group3.h"
+#include "xk_group4.h"
+#include "xk_host.h"
 #include "xk_seam.h"
 #include "kernel_twin.h"
 
-extern RECOMP_TLS uint32_t g_eax, g_ecx, g_edx, g_esp;
+/* stderr's lock (held by a test so that the seam's writer thread stops at its next line, inside fputs, as when a
+ * game has suspended it there) and stderr's file descriptor (caught in a file to read what the seam wrote) */
+#ifdef _WIN32
+#include <io.h>
+#define LOG_LOCK() _lock_file(stderr)
+#define LOG_UNLOCK() _unlock_file(stderr)
+#define fd_of _fileno
+#define fd_dup _dup
+#define fd_dup2 _dup2
+#define fd_close _close
+#else
+#include <unistd.h>
+#define LOG_LOCK() flockfile(stderr)
+#define LOG_UNLOCK() funlockfile(stderr)
+#define fd_of fileno
+#define fd_dup dup
+#define fd_dup2 dup2
+#define fd_close close
+#endif
+
+extern RECOMP_TLS uint32_t g_eax, g_ecx, g_edx, g_esp, g_ebx, g_esi, g_edi;
 extern ptrdiff_t g_xbox_mem_offset;
 typedef void (*recomp_func_t)(void);
 recomp_func_t recomp_lookup_kernel(uint32_t xbox_va);
@@ -116,13 +145,26 @@ static void sizes(void)
     static uint16_t all[XK_NUMBERS];
     static const uint16_t two[] = { 201, 208 };
     static const uint32_t args[XK_MAX_ARGS] = { 0 };
-    unsigned i, wrong = 0;
+    unsigned i, wrong = 0, written, dropped;
+    int writer, any = 0;
     char what[120];
     check(xk_numbers_count == 371 && xk_numbers_count <= XBOX_KERNEL_THUNK_TABLE_SIZE, "the list has 371 exports");
     for (i = 0; i < xk_numbers_count; i++) {
         all[i] = xk_numbers[i].number;
         check(i == 0 || all[i] > all[i - 1], "the list is sorted");
         check(xk_numbers[i].arg_bytes <= 4 * XK_MAX_ARGS && xk_numbers[i].arg_bytes % 4 == 0, "whole arguments, ten at most");
+    }
+    /* the defaults (a game's start with the switch not set): no thread writes our lines unless a default is ours
+     * (none are today). (xk_seam_install itself isn't called here: it would add the data exports too early) */
+    xk_seam_choose(NULL);
+    for (i = 0; i < XK_NUMBERS; i++) any |= xk_seam_is_ours(i);
+    xk_seam_ring_counts(&written, &dropped, &writer);
+    check(writer == (any ? 1 : 0), "a writer thread for our lines only once something is ours");
+    if (!writer) { /* without the writer a line goes to the log directly, and counts as written */
+        unsigned was_written = written, was_notes = xk_seam_notes();
+        xk_note("self-test: a line before the writer runs");
+        xk_seam_ring_counts(&written, &dropped, &writer);
+        check(written == was_written + 1 && xk_seam_notes() == was_notes + 1 && writer == 0, "a line before the writer runs is written directly");
     }
     /* "old": exactly what the toolkit does by itself */
     xk_seam_choose("old");
@@ -441,13 +483,130 @@ static void data_exports(void)
     memset(host(own), 0, 4096);
 }
 
+/* Every line handed in is written or dropped, none lost on the way: waits up to a second for the writer
+ * thread to finish the line it may be writing. Returns the lines dropped since the counts in *was. */
+static unsigned ring_accounts(const unsigned was[3], const char *what)
+{
+    unsigned i, written = 0, dropped = 0;
+    int writer;
+    xk_seam_flush();
+    for (i = 0; i < 500; i++) {
+        xk_seam_ring_counts(&written, &dropped, &writer);
+        if ((written - was[1]) + (dropped - was[2]) == xk_seam_notes() - was[0]) break;
+        xbox_HostSleepNs(2000000u);
+    }
+    check(writer == 1, "a writer thread runs once something is ours");
+    check((written - was[1]) + (dropped - was[2]) == xk_seam_notes() - was[0] && written > was[1], what);
+    return dropped - was[2];
+}
+
+/* Every line handed in since the start is written or dropped (waits up to a second for the writer): then every
+ * slot of the ring is free and the writer has nothing in hand */
+static int ring_settled(void)
+{
+    unsigned i, written, dropped;
+    int writer;
+    for (i = 0; i < 500; i++) {
+        xk_seam_flush();
+        xk_seam_ring_counts(&written, &dropped, &writer);
+        if (written + dropped == xk_seam_notes()) return 1;
+        xbox_HostSleepNs(2000000u);
+    }
+    return 0;
+}
+
+static void ring_mark(unsigned was[3])
+{
+    int writer;
+    was[0] = xk_seam_notes();
+    xk_seam_ring_counts(&was[1], &was[2], &writer);
+}
+
 static void log_lines(void)
 {
-    unsigned i, before = xk_seam_notes();
+    unsigned i, before = xk_seam_notes(), was[3];
+    ring_mark(was);
     for (i = 0; i < 1000; i++) xk_note("self-test: line %u of one that comes 1000 times", i + 1);
     check(xk_seam_notes() == before + 16, "a line that comes again and again stops after sixteen");
     xk_note("self-test: another line");
     check(xk_seam_notes() == before + 17, "another line still comes");
+    /* groups 6 and 7 write every kind of line through one format */
+    {
+        static const char *const where[3] = { "NtClose", "ObReferenceObjectByHandle", "MmFreeContiguousMemory" };
+        static const char *const why[2] = { "no such handle", "given back while it was locked" };
+        before = xk_seam_notes();
+        for (i = 0; i < 6 * 40; i++) xk_note("%s: %s (0x%08X), %u times", where[i % 3], why[i / 3 % 2], rnd(), i);
+        check(xk_seam_notes() == before + 6 * 16, "sixteen of each kind, also when all kinds have one format");
+    }
+    /* the lines go through a ring that a thread of the seam writes out (xk_seam.c, ring_put): it empties by itself */
+    for (i = 0; i < 500 && xk_seam_notes_waiting(); i++) xbox_HostSleepNs(2000000u);
+    check(xk_seam_notes_waiting() == 0, "the seam's own thread writes our lines out within a second");
+    /* (113 lines in a ring of 1024 with its writer running: none may be dropped) */
+    check(ring_accounts(was, "every line of ours handed in is written") == 0, "and none is dropped");
+}
+
+/* The ring filled while its writer is stuck at stderr's lock: each of its free slots takes one line, every line
+ * beyond them is counted as dropped, and once the writer goes on all are written, each once, and xk_seam_flush
+ * says how many were dropped. 68 new kinds of line, 16 lines each: 1088 lines for the 1024 slots. */
+#define STUCK_KINDS 68u
+static void log_stuck(void)
+{
+    char line[512], expect[120];
+    unsigned i, was[3], written, dropped, out = 0, told = 0;
+    int writer, saved = -1;
+    FILE *capture;
+    check(ring_settled(), "the ring is empty before it is filled");
+    fflush(stderr);
+    capture = tmpfile();
+    if (capture) saved = fd_dup(fd_of(stderr));
+    if (saved < 0 || fd_dup2(fd_of(capture), fd_of(stderr)) < 0) {
+        check(0, "stderr can be caught in a file");
+        if (saved >= 0) fd_close(saved); /* (the copy was made, only the redirect failed) */
+        if (capture) fclose(capture);
+        return;
+    }
+    LOG_LOCK();
+    ring_mark(was);
+    for (i = 0; i < STUCK_KINDS * 16; i++)
+        xk_note("self-test: stuck %c%c, line %u", 'a' + i % STUCK_KINDS % 26, 'a' + i % STUCK_KINDS / 26, i);
+    xk_seam_ring_counts(&written, &dropped, &writer);
+    check(xk_seam_notes() - was[0] == STUCK_KINDS * 16, "1088 lines are handed in");
+    check(written == was[1], "nothing is written while the writer is stuck");
+    check(dropped - was[2] == STUCK_KINDS * 16 - XK_SEAM_RING_SLOTS, "a full ring drops what its free slots can't take, and counts it");
+    /* still under stderr's lock, which is recursive for this thread: the writer stays stuck, so this one pass of
+     * xk_seam_flush alone must take every waiting line, the oldest slot included (after the unlock the writer's
+     * pass would hide a slot this pass skipped) */
+    xk_seam_flush();
+    check(xk_seam_notes_waiting() == 0, "one pass of xk_seam_flush takes every waiting line while the writer is stuck");
+    LOG_UNLOCK();
+    ring_accounts(was, "every line of a full ring is written or counted as dropped");
+    check(xk_seam_notes_waiting() == 0, "and nothing of it waits in the ring");
+    fflush(stderr);
+    check(fd_dup2(saved, fd_of(stderr)) >= 0, "stderr comes back from the file");
+    fd_close(saved);
+    snprintf(expect, sizeof(expect), "  [KERNEL] %u lines of RecompArch's kernel functions were dropped",
+             STUCK_KINDS * 16 - XK_SEAM_RING_SLOTS);
+    rewind(capture);
+    while (fgets(line, sizeof(line), capture)) {
+        out += strncmp(line, "  [KERNEL] self-test: stuck ", 28) == 0;
+        told += strncmp(line, expect, strlen(expect)) == 0;
+    }
+    fclose(capture);
+    check(out == XK_SEAM_RING_SLOTS, "each slot's line reaches the log once");
+    check(told == 1, "xk_seam_flush says once how many lines were dropped");
+}
+
+/* Afterwards no new kind of line can be noted any more (the table of kinds is full), so only tests that need no
+ * new kind of line may come after it (start_line_and_counts is one) */
+static void log_flood(void)
+{
+    unsigned i, before = xk_seam_notes(), was[3];
+    ring_mark(was);
+    for (i = 0; i < 3000; i++) xk_note("%s %c%c%c", "self-test: a name", 'a' + i % 26, 'a' + i / 26 % 26, 'a' + i / 676);
+    check(xk_seam_notes() - before > 800 && /* (some 100 kinds came before; 68 of them from log_stuck) */ xk_seam_notes() - before <= 1024 + 16, "endlessly many kinds come to an end as well");
+    xk_seam_flush(); /* (may say that lines were dropped: a thousand came at once) */
+    check(xk_seam_notes_waiting() == 0, "after xk_seam_flush nothing of ours waits in the ring");
+    ring_accounts(was, "every line of a flood is written or counted as dropped");
 }
 
 /* ---- groups 1 and 3 ---- */
@@ -793,6 +952,330 @@ static void group_data(void)
     }
 }
 
+/* ---- group 2, and which memory our functions may touch ---- */
+
+extern RECOMP_TLS int g_fp_top, g_fp_cmp;
+extern RECOMP_TLS double g_fp_stack[8];
+extern RECOMP_TLS uint16_t g_fp_control_word, g_fp_cc;
+extern RECOMP_TLS uint32_t g_mxcsr;
+extern RECOMP_TLS RecompXmm g_xmm0, g_xmm1, g_xmm2, g_xmm3, g_xmm4, g_xmm5, g_xmm6, g_xmm7;
+extern RECOMP_TLS RecompMmx g_mm0, g_mm1, g_mm2, g_mm3, g_mm4, g_mm5, g_mm6, g_mm7;
+
+/* All a thread's floating point state, read from the recompiled code's variables and not through xk_fp_read */
+typedef struct { uint64_t x87[8]; RecompXmm xmm[8]; RecompMmx mmx[8]; int32_t top, compared; uint32_t cw, cc, mxcsr; } Floats;
+static Floats floats(void)
+{
+    Floats f;
+    memset(&f, 0, sizeof(f));
+    memcpy(f.x87, g_fp_stack, 64);
+    f.xmm[0] = g_xmm0; f.xmm[1] = g_xmm1; f.xmm[2] = g_xmm2; f.xmm[3] = g_xmm3;
+    f.xmm[4] = g_xmm4; f.xmm[5] = g_xmm5; f.xmm[6] = g_xmm6; f.xmm[7] = g_xmm7;
+    f.mmx[0] = g_mm0; f.mmx[1] = g_mm1; f.mmx[2] = g_mm2; f.mmx[3] = g_mm3;
+    f.mmx[4] = g_mm4; f.mmx[5] = g_mm5; f.mmx[6] = g_mm6; f.mmx[7] = g_mm7;
+    f.top = g_fp_top; f.compared = g_fp_cmp; f.cw = g_fp_control_word; f.cc = g_fp_cc; f.mxcsr = g_mxcsr;
+    return f;
+}
+static void random_floats(void)
+{
+    uint32_t w[8 * 2 + 8 * 4 + 8 * 2];
+    unsigned i;
+    for (i = 0; i < sizeof(w) / 4; i++) w[i] = rnd();
+    memcpy(g_fp_stack, w, 64);
+    memcpy(&g_xmm0, w + 16, 16); memcpy(&g_xmm1, w + 20, 16); memcpy(&g_xmm2, w + 24, 16); memcpy(&g_xmm3, w + 28, 16);
+    memcpy(&g_xmm4, w + 32, 16); memcpy(&g_xmm5, w + 36, 16); memcpy(&g_xmm6, w + 40, 16); memcpy(&g_xmm7, w + 44, 16);
+    memcpy(&g_mm0, w + 48, 8); memcpy(&g_mm1, w + 50, 8); memcpy(&g_mm2, w + 52, 8); memcpy(&g_mm3, w + 54, 8);
+    memcpy(&g_mm4, w + 56, 8); memcpy(&g_mm5, w + 58, 8); memcpy(&g_mm6, w + 60, 8); memcpy(&g_mm7, w + 62, 8);
+    g_fp_top = (int)(rnd() % 8);
+    g_fp_cmp = (int)(rnd() % 4) - 1;
+    g_fp_control_word = (uint16_t)rnd();
+    g_fp_cc = (uint16_t)(rnd() & 0x4700);
+    g_mxcsr = rnd();
+}
+
+/* One of the imports `group_two` has set up */
+static const uint16_t s_two[] = { 125, 128, 139, 142, 151, 156, 182, 204, 269 };
+static After two(uint32_t number, uint32_t a, uint32_t b, uint32_t c, uint32_t d)
+{
+    const uint32_t arg[XK_MAX_ARGS] = { a, b, c, d };
+    unsigned k = 0;
+    while (s_two[k] != number) k++;
+    return call(k, xk_number(number), arg, 0x5AFE5AFEu, 0);
+}
+static uint64_t since_start(void)
+{
+    After a = two(125, 0, 0, 0, 0);
+    return (uint64_t)a.edx << 32 | a.eax;
+}
+
+static void group_two(void)
+{
+    const uint32_t size = (uint32_t)(g_xbox_map_size ? g_xbox_map_size : g_xbox_total_ram);
+    const uint32_t pages = xbox_HeapAlloc(3 * 4096, 4096), ticks = xk_seam_data_address(156);
+    uint64_t t0, t1, date, today, host_ns;
+    unsigned i, bad = 0, lines, count = 0, mapped = 0, wrong = 0;
+    uint32_t mirror = 0;
+    Floats before, fresh, zero;
+    FILETIME t;
+    check(!xk_seam_choose("ours:125,128") && !xk_seam_choose("ours:125,156") && !xk_seam_choose("ours:142"),
+          "the clock changes over whole, and so does the floating point store");
+    check(xk_seam_choose("ours:125,128,139,142,151,156,269"), "group 2 can be chosen");
+    imports(s_two, sizeof(s_two) / sizeof(s_two[0]), xk_seam_import);
+    check(get32(s_table + 4 * 5) == ticks, "KeTickCount is ours");
+
+    /* the clock */
+    t0 = since_start();
+    host_ns = xbox_HostNowNs();
+    for (i = 0; i < 20; i++) two(151, 1000, 0, 0, 0);
+    t1 = since_start();
+    host_ns = xbox_HostNowNs() - host_ns;
+    check(host_ns >= 20000000 && t1 - t0 >= 190000 && t1 - t0 < host_ns / 25 && t1 - t0 > host_ns / 400, "20 stalls of a millisecond last 20 milliseconds");
+    check(t0 < 36000000000u, "and the clock started with the console, not with the PC");
+    check(get32(ticks) == (uint32_t)(t1 / 10000), "KeTickCount goes with the clock");
+    two(151, 3000, 0, 0, 0);
+    xk_group2_clock_step();
+    check(get32(ticks) - (uint32_t)(t1 / 10000) >= 3, "and with the step");
+    two(128, s_arena, 0, 0, 0);
+    date = (uint64_t)get32(s_arena + 4) << 32 | get32(s_arena);
+    GetSystemTimeAsFileTime(&t);
+    today = (uint64_t)t.dwHighDateTime << 32 | t.dwLowDateTime;
+    check(date < today + 1000000 && today < date + 100000000, "the date is the PC's");
+
+    /* floating point: everything comes back, and in between it is a fresh state */
+    memset(&zero, 0, sizeof(zero));
+    zero.cw = 0x037F;
+    zero.mxcsr = 0x1F80;
+    for (i = 0; i < 1000; i++) {
+        Floats after;
+        random_floats();
+        before = floats();
+        bad += two(142, s_arena + 64, 0, 0, 0).eax != 0;
+        fresh = floats();
+        bad += memcmp(&fresh, &zero, sizeof(zero)) != 0;
+        random_floats();
+        bad += two(139, s_arena + 64, 0, 0, 0).eax != 0;
+        after = floats();
+        bad += memcmp(&after, &before, sizeof(after)) != 0;
+    }
+    check(bad == 0, "139 and 142: the whole floating point state, there and back");
+
+    /* which memory there is. The toolkit maps the RAM's mirrors one by one at fixed host addresses and only
+     * warns when one can't be mapped: under ASan another thread's mapping now and then lands in the gap first
+     * ("Mirror 5: FAILED ... (error 8)", "RAM mirror: 27/28 views mapped"). So each mirror is judged by what
+     * the toolkit reports for it (patch 0052): a mapped one must be memory and show the RAM's bytes, one that
+     * isn't must be refused, and no more may be missing than the toolkit's own comment expects (3 of 28) */
+    memcpy(host(s_arena), "mirrored", 8);
+    for (i = 1; i <= XBOX_NUM_MIRRORS && (uint64_t)(i + 1) * size <= 0x80000000u; i++) {
+        const uint32_t view = i * size;
+        count++;
+        if (xbox_GuestViewLeft(view) == size) {
+            mapped++;
+            wrong += !xk_mem(s_arena + view, 8) || memcmp(xk_mem(s_arena + view, 8), "mirrored", 8) != 0;
+            if (!mirror) mirror = view; /* (the first mapped one, for the checks below) */
+        } else {
+            wrong += xbox_GuestViewLeft(view) != 0 || xk_mem(s_arena + view, 8) != NULL;
+        }
+    }
+    if (mapped < count) printf("  (%u of %u RAM mirrors mapped by the toolkit; the others are refused)\n", mapped, count);
+    check(wrong == 0 && mirror && mapped + 3 >= count, "the mirrors of the RAM the toolkit mapped are memory, the others aren't");
+    check(!xk_mem(mirror + size - 4, 5) && xk_mem(mirror + size - 4, 4) && !xk_mem(0x7F000000u, 4) && !xk_mem(0xFD000000u, 4),
+          "up to their end, and nothing above them");
+    /* The physical window is mapped at a fixed host address. When that failed at start (patch 0053 tells, and the
+     * "physical window ... is mapped" check earlier has FAILED already), writing through it would crash the test
+     * instead of failing it. Patch 0054 reserves the window together with the RAM, so it should no longer happen */
+    if (xbox_ContigWindowMapped()) {
+        for (i = 0; i < 16; i++) put32(0x80001000u + 4 * i, 0x71717171u);
+        check(xk_mem(0xF0001000u, 64) && !memcmp(xk_mem(0xF0001000u, 64), xk_mem(0x80001000u, 64), 64),
+              "the tiled window is memory, the same as at 0x80000000");
+        check(two(269, 0xF0001000u, 64, 0x71717171u, 0).eax == 64 && two(269, s_arena + mirror, 8, get32(s_arena), 0).eax == 4,
+              "269 looks at both");
+        memset(host(0x80001000u), 0, 64);
+    } else {
+        check(0, "the physical window at 0x80000000 is there for the tiled-window checks (left out)");
+    }
+
+    /* forbidden pages, and the store looking for lost states in them */
+    for (i = 0; i < 256; i++) bad += two(142, pages + 32 * i, 0, 0, 0).eax != 0;
+    check(bad == 0 && two(142, s_arena + 64, 0, 0, 0).eax == 0xC000009Au, "256 states are kept, the next is refused");
+    two(182, pages + 4096, 4096, 1, 0); /* PAGE_NOACCESS */
+    check(!xk_mem(pages + 4096, 1) && !xk_mem(pages + 8191, 1) && !xk_mem(pages + 4000, 200) && !xk_mem(pages + 4096, 8192),
+          "a forbidden page isn't memory for us");
+    check(xk_mem(pages + 4095, 1) && xk_mem(pages + 8192, 4096) && xk_mem(pages + 4096 + mirror, 4), "its neighbours and its mirror are");
+    check(two(142, s_arena + 64, 0, 0, 0).eax == 0, "a search for lost states passes over a forbidden page");
+    put32(s_arena, pages + 4096);
+    put32(s_arena + 4, 4096);
+    check(two(204, s_arena, s_arena + 4, 4, s_arena + 8).eax == 0 && xk_mem(pages + 4096, 4096), "allowed again");
+    check(two(204, s_arena, s_arena + 4, 0x104, s_arena + 8).eax == 0 && !xk_mem(pages + 4096, 4), "a guard page isn't touched");
+    two(182, pages + 4096, 4096, 2, 0); /* PAGE_READONLY */
+    check(xk_mem(pages + 4096, 4096) != NULL, "a page that may only be read is memory");
+    two(182, pages + 4096, 4096, 4, 0);
+
+    /* the end */
+    for (i = 0; i < 3; i++) two(128, 0, 0, 0, 0);
+    lines = xk_seam_notes();
+    xk_host_finish();
+    check(xk_seam_notes() > lines, "the totals come at the end");
+    lines = xk_seam_notes();
+    xk_host_finish();
+    check(xk_seam_notes() == lines, "and once");
+}
+
+/* ---- group 5: the picture ---- */
+
+static const uint16_t s_five[] = { 1, 1, 2, 2, 3, 3, 4, 4, 46, 46 };
+static After five(int ours, uint32_t number, uint32_t a, uint32_t b, uint32_t c, uint32_t d, uint32_t e, uint32_t f)
+{
+    const uint32_t arg[XK_MAX_ARGS] = { a, b, c, d, e, f };
+    unsigned k = 0;
+    After after;
+    while (s_five[k] != number) k++;
+    after = call(k + (unsigned)ours, xk_number(number), arg, 0, 0x0DD0DD0Du);
+    check(after.esp == s_stack && after.edx == 0x0DD0DD0Du, "stack and EDX after a call of group 5");
+    return after;
+}
+
+static void group_five(void)
+{
+    static const uint32_t pictures[] = { 0x00BF4000u, 0x83C00000u, 0x03C00000u, 0x00001000u };
+    static const uint32_t modes[] = { 0x080F0D12u, 0x12345678u }; /* one the table knows, one it doesn't */
+    const uint32_t result = s_arena + 16;
+    unsigned i, k, bad = 0;
+    check(!xk_seam_choose("ours:1") && !xk_seam_choose("ours:3,46") && xk_seam_is_ours(46) && !xk_seam_is_ours(3),
+          "1 and 4 change over together, 2 and 3 too, 46 by itself");
+    check(xk_seam_choose("ours:1-4,46"), "group 5 can be chosen");
+    memset(s_second, 0, sizeof(s_second));
+    imports(s_five, sizeof(s_five) / sizeof(s_five[0]), both);
+    for (i = 0; i < 2; i++) {
+        five((int)i, 4, 0x81234000u + i, 0, 0, 0, 0, 0);
+        check(five((int)i, 1, 0, 0, 0, 0, 0, 0).eax == 0x81234000u + i, "1 gives back what 4 was given");
+        five((int)i, 4, 0, 0, 0, 0, 0, 0);
+    }
+    /* the questions games ask: the same answer. 1, 8, 9, 11 and 14 with a Result differ on purpose (no game
+     * seen does that); without one nothing is written */
+    for (i = 0; i < 40 * 8; i++) {
+        const uint32_t option = i % 40, param = i / 40 * 3, base = i & 1 ? 0xFD000000u : 0;
+        uint32_t answer[2];
+        const int with = option != 1 && option != 8 && option != 9 && option != 11 && option != 14;
+        for (k = 0; k < 2; k++) {
+            memset(host(s_arena), 0xEE, 64);
+            five((int)k, 2, base, option, param, with ? result : 0, 0, 0);
+            answer[k] = get32(result);
+            for (unsigned at = 0; at < 64; at++) bad += (at < 16 || at > 19) && *host(s_arena + at) != 0xEE;
+        }
+        bad += answer[0] != answer[1] || (option == 6 && answer[1] != 0x00400104u);
+    }
+    check(bad == 0, "2: what a game is told about the picture is what it was told before");
+    for (i = 0; i < 8; i++) {
+        uint32_t shown[2], pitch[2];
+        for (k = 0; k < 2; k++) {
+            xbox_SetDisplayFramebuffer(0, 0);
+            bad += five((int)k, 3, 0xFD000000u, 0, modes[i / 4], 0x1E, 2560, pictures[i % 4]).eax != 0;
+            shown[k] = xbox_GetDisplayFramebuffer(&pitch[k]);
+        }
+        bad += shown[0] != shown[1] || !shown[1] || pitch[0] != pitch[1] || pitch[1] != 2560;
+    }
+    check(bad == 0, "3: the picture is looked for in the same place, for unknown modes too");
+    five(1, 46, 1, 0, 76, s_arena, 4, 0);
+    check(get32(s_arena) == 0x1F000114u, "46: the graphics chip's bytes 76 to 79");
+    put32(s_arena, 0x1F00011Fu);
+    five(1, 46, 1, 0, 76, s_arena, 4, 1);
+    put32(s_arena, 0);
+    five(1, 46, 1, 0, 76, s_arena, 4, 0);
+    check(get32(s_arena) == 0x1F00011Fu, "46: and what is written there stays");
+}
+
+/* ---- group 4: the end ---- */
+
+#define A_FUNCTION 0x00012340u /* the address of our stand-in for a function of a game */
+static uint32_t s_called[4], s_calls;
+static char s_text[64];
+static XkEnd s_end;
+static char s_path[64];
+static int s_code = -1;
+static jmp_buf s_gone;
+
+static void a_function(void) /* one argument, taken off the stack by the function itself */
+{
+    if (s_calls < 4) s_called[s_calls] = get32(g_esp + 4);
+    s_calls++;
+    g_ebx = g_esi = g_edi = 0xBADBAD00u;
+    g_esp += 8;
+}
+void (*kernel_twin_function(uint32_t xbox_va))(void) { return xbox_va == A_FUNCTION ? a_function : NULL; }
+
+static unsigned s_left_waiting = ~0u, s_left_short = ~0u;
+static void would_leave(const XkEnd *end, int code)
+{
+    unsigned written, dropped;
+    int writer;
+    xk_seam_ring_counts(&written, &dropped, &writer); /* (before the program would end: every line of ours out) */
+    s_left_waiting = xk_seam_notes_waiting();
+    s_left_short = xk_seam_notes() - (written + dropped);
+    s_end = *end;
+    snprintf(s_path, sizeof(s_path), "%s", end->path);
+    s_code = code;
+    longjmp(s_gone, 1);
+}
+static void take_text(const char *text, uint32_t bytes)
+{
+    snprintf(s_text, sizeof(s_text), "%.*s", (int)bytes, text);
+}
+
+/* Once: afterwards the program counts as ended */
+static void group_four(void)
+{
+    static const uint16_t numbers[] = { 8, 47, 49, 164 };
+    static const XkNumber print = { 8, XK_STDCALL, 16, "DbgPrint" }; /* (its arguments on the stack for once) */
+    static const char path[] = "\\Device\\CdRom0;another.xbe";
+    const uint32_t page = xbox_HeapAlloc(4096, 4096), record = s_arena + 256;
+    uint32_t arg[XK_MAX_ARGS] = { 0 }, launch;
+    unsigned i;
+    After a;
+    check(!xk_seam_choose("ours:49"), "the ending changes over whole");
+    check(xk_seam_choose("ours:8,47,49,95,164,360"), "group 4 can be chosen");
+    imports(numbers, 4, xk_seam_import);
+    launch = get32(s_table + 12);
+    check(launch == xk_seam_data_address(164) && get32(launch) == 0, "no launch page at the start");
+    xk_host_test(would_leave, take_text);
+
+    memcpy(host(s_arena), "%s: %d of %04X", 15);
+    memcpy(host(s_arena + 32), "lap", 4);
+    arg[0] = s_arena; arg[1] = s_arena + 32; arg[2] = (uint32_t)-3; arg[3] = 0xBEE;
+    a = call(0, &print, arg, 1, 2);
+    check(!strcmp(s_text, "lap: -3 of 0BEE") && a.eax == 0 && a.esp == s_stack - 16, "8: text and arguments from the game's stack");
+
+    for (i = 0; i < 3; i++) { /* priorities 1, 9 and 5; the last is taken out again */
+        put32(record + 16 * i, A_FUNCTION);
+        put32(record + 16 * i + 4, i == 0 ? 1 : i == 1 ? 9 : 5);
+        arg[0] = record + 16 * i; arg[1] = 1;
+        call(1, xk_number(47), arg, 0, 0);
+    }
+    arg[1] = 0;
+    call(1, xk_number(47), arg, 0, 0);
+
+    memset(host(page), 0, 4096);
+    memcpy(host(page + 8), path, sizeof(path));
+    put32(page + 4, 0x12345678u);
+    put32(launch, page);
+    arg[0] = 2; /* a quick restart */
+    /* our lines must be out when the game leaves, though the writer thread is stuck (at stderr's lock, holding the
+     * first line); the second, written just before, waits in the ring */
+    check(ring_settled(), "the ring is empty before the end");
+    LOG_LOCK();
+    xk_note("self-test: a line the stuck writer holds");
+    for (i = 0; i < 500 && xk_seam_notes_waiting(); i++) xbox_HostSleepNs(2000000u);
+    check(xk_seam_notes_waiting() == 0, "the writer takes the line and stops at stderr's lock");
+    xk_note("self-test: the last line before the end");
+    g_ebx = 0x11; g_esi = 0x22; g_edi = 0x33;
+    if (!setjmp(s_gone)) call(2, xk_number(49), arg, 0, 0);
+    LOG_UNLOCK();
+    check(s_left_waiting == 0 && s_left_short == 1, "49: every line of ours is out when the game leaves (but the stuck writer's)");
+    check(s_calls == 2 && s_called[0] == record + 16 && s_called[1] == record, "49: the shutdown list, the higher priority first");
+    check(g_ebx == 0x11 && g_esi == 0x22 && g_edi == 0x33, "and the registers stay as they were");
+    check(s_code == 0 && s_end.kind == XK_END_LAUNCH && s_end.page_program == 0x12345678u && !strcmp(s_path, path)
+          && s_end.folder_length == 14, "and the launch page says which program is to come");
+    xk_host_test(NULL, NULL);
+}
+
 static void groups(void)
 {
     unsigned i, calls;
@@ -813,6 +1296,9 @@ static void groups(void)
     sums();
     answers();
     group_data();
+    group_two();
+    group_five();
+    group_four(); /* (last: it ends the "program") */
     free(s_all);
 }
 
@@ -863,7 +1349,7 @@ static void start_line_and_counts(void)
     /* the call counts: nothing without RECOMP_XBOX_KERNEL_COUNT=1, ours and the toolkit's apart with it */
     set_count("");
     caught(xk_seam_calls, text, sizeof(text));
-    check(text[0] == 0, "no call counts without RECOMP_XBOX_KERNEL_COUNT");
+    check(strstr(text, "calls so far") == NULL, "no call counts without RECOMP_XBOX_KERNEL_COUNT"); /* (the ring's writer may add lines) */
     set_count("1");
     caught(xk_seam_calls, text, sizeof(text));
     check(strstr(text, "calls so far, RecompArch's own: 316:") != NULL && strstr(text, "calls so far, xboxrecomp's:") != NULL,
@@ -902,6 +1388,8 @@ int kernel_twin_check(void)
     twins();
     switch_not_set();
     groups();
+    log_stuck();
+    log_flood();
     start_line_and_counts();
     xk_seam_choose(NULL);
     return s_failed;
