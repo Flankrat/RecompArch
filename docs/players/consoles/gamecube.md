@@ -12,14 +12,14 @@
 adapter. See [Controllers](../controllers.md).
 
 **Saves.** RecompArch gives each game its own memory card and
-[backs it up](../saves.md#automatic-backups-gamecube-and-wii). You can
+[backs it up](../saves.md#automatic-backups). You can
 [exchange saves with Dolphin](../saves.md#move-saves-from-or-to-dolphin-gamecube-and-wii).
 
 **Good to know**
 
 * **Internal resolution** makes the picture sharper than on the console. Some games also have
   widescreen or a higher frame rate among their settings or game options.
-* The two memory card slots are in the settings, on the **System** tab. One of them must be set to
+* The two memory card slots are on the GameCube's page in **Options > Settings...**. One of them must be set to
   **Memory Card**, or you can't save.
 * For games that connect to a Game Boy Advance, choose **GBA** for a port in **Options >
   Controllers...**. **GBA (Integrated)** needs your own Game Boy Advance BIOS file.
