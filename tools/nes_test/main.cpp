@@ -170,6 +170,24 @@ static bool Show(Board& b, const TestStart& start)
     return false;
 }
 
+// A board with a border at 1 KB, like NES 2.0 mapper 347: the program up to CBFF, RAM from CC00 on
+static uint32_t WhereRamFollows(void*, uint32_t a) { return a >= 0xC000 && a < 0xCC00 ? a - 0xC000 : 0xFFFFFFFFu; }
+
+static void TestFits()
+{
+    const struct
+    {
+        uint32_t first, size;
+        int fits;
+    } cases[] = {{0xCBF0, 0x10, 1}, {0xCBF0, 0x11, 0}, {0xCBF0, 0x40, 0}, {0xC000, 0xC00, 1}, {0xC000, 0xC01, 0}, {0xCC00, 1, 0}};
+    for (const auto& t : cases)
+    {
+        const M6502Block b = {t.first, t.first - 0xC000, nullptr, t.first, t.size, 0};
+        if (m6502_block_fits(&b, WhereRamFollows, nullptr) != t.fits)
+            Fail("m6502_block_fits: " + std::to_string(t.size) + " bytes from " + std::to_string(t.first) + " on");
+    }
+}
+
 static void TestBanks()
 {
     static Side a, b; // a: interpreter only; b: recompiled code where there is some
@@ -263,6 +281,7 @@ static void TestBanks()
 int main()
 {
     TestFiles();
+    TestFits();
     TestBanks();
     printf(g_failed ? "%d FAILED\n" : "all NES tests passed\n", g_failed);
     return g_failed ? 1 : 0;

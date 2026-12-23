@@ -105,6 +105,8 @@ template <uint32_t N, uint32_t M> static void Compare(const char* name, const ui
 // The expected strings are this commit's results; its rule is MesenCE's (SnesCpu::Sync) and its accesses matched
 // undisbeliever's inidisp_forgot_to_force_blank with MesenCE's processor. Each of these turns them: the lines hidden also in
 // the cycle that waits for the transfer (the rule before), never hidden, or hidden for the picture start's empty request.
+// dma's three "/80F8" steps: the IRQ comes between LDA #1 and STA 420B. Its handler keeps A since this change; before, it
+// left C2 in A, the STA started transfers 1, 6 and 7 with 64 KB each and the processor stood still for frames.
 static void Edge(const char* name, const uint8_t* rom, int base, const char* expected)
 {
     const char* why;
@@ -258,10 +260,9 @@ int main(int argc, char** argv)
 
     // an interrupt that comes one dot later each picture, past the cycle a transfer starts in (snes_machine.cpp, SnesCpu::Sync)
     Edge("dma", edge_dma_rom, 120,
-         "41/80ED 40/80ED 39/80EDx2 41/80EE 39/80EE 38/80EE 41/80EF 40/80EFx2 39/80EF 37/80EF 39/80F0 35/80EF 34/80EFx2 33/80EF 34/80F0 "
-         "30/80EF 29/80EF 28/80EF 31/80F0 30/80F0 28/80F0 31/80F1 30/80F1 29/80F1x2 31/80F2 29/80F2 28/80F2 31/80F3 30/80F3x2 29/80F3 "
-         "30/80F4 29/80F4x2 31/80F5x2 30/80F5 31/80F6 30/80F6x2 29/80F6 28/80F6 162/80FD 167/80FD 166/80FD 50/80FB 48/80FB 47/80FBx2 "
-         "46/80FB 43/80FB 42/80FB 48/80FD 49/80FD 47/80FD 46/80FD 47/80FD 43/80FD 44/80FD 42/80FD");
+         "41/80EDx2 39/80EDx2 40/80EEx2 38/80EEx2 40/80EFx2 38/80EFx2 39/80F0 36/80EF 34/80EFx2 35/80F0 32/80EF 30/80EFx2 31/80F0x2 "
+         "29/80F0x2 31/80F1x2 29/80F1x2 30/80F2x2 28/80F2x2 30/80F3x2 31/80F4x2 29/80F4x2 31/80F5x2 29/80F5x2 30/80F6x2 28/80F6x2 "
+         "30/80F8 29/80F8 28/80F8 50/80FB 48/80FB 47/80FB 45/80FB 46/80FB 43/80FBx3 47/80FDx3 46/80FD 43/80FDx3");
     Edge("hdma", edge_hdma_rom, 250,
          "14/64x3 15/64 14/64 15/64 14/64 15/64x3 14/64x4 22/64 21/64x2 22/64 23/64 24/64 22/64 24/64 25/64 24/64x2 23/64 20/64 19/64 "
          "18/64 17/64x2 16/64x2 15/64x2 14/64x4 15/64x2 14/64x4 15/64x2 14/64x4 15/64x2 14/64x4 15/64x2 14/64 13/64 14/64x3");

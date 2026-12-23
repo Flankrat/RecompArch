@@ -13,12 +13,9 @@
 
 namespace DSP::Aot
 {
-// the free ROM's recompiled version (dsp_rom_aot.cpp, made by tools/dsp_recomp.py --rom)
-extern const u32 Rom_Crc;
-extern const u16 Rom_Base;
-extern const u16 Rom_Size;
-bool Rom_Exec(Interpreter::Interpreter& I, SDSP& s);
-int Rom_Run(Interpreter::Interpreter& I, SDSP& s, int budget, u16 end);
+// the free ROM's recompiled version (dsp_rom_aot.cpp, made by tools/dsp_recomp.py --rom), built
+// against aot/dll_shim as a game library's programs are
+extern const FreeProgram2 Rom_Program2;
 
 bool g_enabled = false;
 
@@ -34,6 +31,7 @@ struct Entry
     FreeRunFn freeRun = nullptr;
 };
 std::vector<Entry> s_programs;
+std::atomic<bool> s_runsStopAtMail{true};
 Entry s_iram{};                         // the one matching the instruction RAM now (none: both null)
 View s_view{};                          // the DSP's state for a game library's code (MakeView)
 int s_romState = 0;                     // 0 not checked yet, 1 the ROM matches, -1 it doesn't
@@ -70,17 +68,21 @@ void RegisterFree(const FreeProgram& p)
     s_programs.push_back({ { p.name, p.base, p.size, p.crc, nullptr }, p.exec, p.words });
 }
 
-void RegisterFree2(const FreeProgram2& p2)
+void RegisterFree2(const FreeProgram2& p2, bool stopsAtMail)
 {
     std::lock_guard g(s_lock);
+    if (!stopsAtMail) s_runsStopAtMail = false;
     const FreeProgram& p = p2.p;
     s_programs.push_back({ { p.name, p.base, p.size, p.crc, nullptr }, p.exec, p.words, p2.run });
 }
+
+bool RunsStopAtMail() { return s_runsStopAtMail.load(std::memory_order_relaxed); }
 
 void ClearPrograms()
 {
     std::lock_guard g(s_lock);
     s_programs.clear();
+    s_runsStopAtMail = true;
     s_iram = Entry{};
 }
 
@@ -108,6 +110,12 @@ void MakeView(SDSP& s)
 }
 }  // namespace
 
+void IramChanged()
+{
+    std::lock_guard g(s_lock);
+    s_iram = Entry{};
+}
+
 void IramLoaded(SDSP& s, u16 base, u32 words)
 {
     std::lock_guard g(s_lock);
@@ -131,6 +139,20 @@ void IramLoaded(SDSP& s, u16 base, u32 words)
     }
 }
 
+namespace
+{
+// Whether the pc is in the boot ROM and its recompiled version can run it
+bool InRom(SDSP& s)
+{
+    const FreeProgram& rom = Rom_Program2.p;
+    if (s.pc < rom.base || s.pc - rom.base >= rom.size) return false;
+    // (the ROM in use is the one it was made from: checked once)
+    if (s_romState == 0) s_romState = Crc(s.irom, rom.size) == rom.crc ? 1 : -1;
+    if (s_view.sdsp != &s) MakeView(s);
+    return s_romState > 0;
+}
+}  // namespace
+
 bool IramCovered()
 {
     std::lock_guard g(s_lock);
@@ -139,7 +161,7 @@ bool IramCovered()
 
 int RunSlow(Interpreter::Interpreter& I, SDSP& s, int budget)
 {
-    if (s.exceptions || budget <= 0) return 0;
+    if (budget <= 0 || ExceptionDue(s.exceptions, s.r.sr)) return 0;
     int n = 0;
     // (the microcode in instruction RAM first: where nearly every run is)
     if (s.pc >= s_iram.p.base && s.pc - s_iram.p.base < s_iram.p.size)
@@ -148,11 +170,8 @@ int RunSlow(Interpreter::Interpreter& I, SDSP& s, int budget)
         if (s_iram.freeRun) n = s_iram.freeRun(&s_view, budget, end);
         else if (s_iram.p.run) n = s_iram.p.run(I, s, budget, end);
     }
-    else if (s.pc >= Rom_Base && s.pc - Rom_Base < Rom_Size)
-    {
-        if (s_romState == 0) s_romState = Crc(s.irom, Rom_Size) == Rom_Crc ? 1 : -1;
-        if (s_romState > 0) n = Rom_Run(I, s, budget, (u16)(Rom_Base + Rom_Size));
-    }
+    else if (InRom(s))
+        n = Rom_Program2.run(&s_view, budget, (u16)(Rom_Program2.p.base + Rom_Program2.p.size));
     // (only the DSP's thread runs it and counts: a plain add instead of a locked read-modify-write
     // per run; another thread reading it for the report sees a whole value either way)
     s_compiled.store(s_compiled.load(std::memory_order_relaxed) + (uint64_t)n, std::memory_order_relaxed);
@@ -165,12 +184,8 @@ uint64_t InterpretedSteps() { return s_interpreted.load(); }
 bool ExecSlow(Interpreter::Interpreter& I, SDSP& s)
 {
     bool ran = false;
-    if (s.pc >= Rom_Base && s.pc - Rom_Base < Rom_Size)
-    {
-        // (the ROM in use is the one it was made from: checked once)
-        if (s_romState == 0) s_romState = Crc(s.irom, Rom_Size) == Rom_Crc ? 1 : -1;
-        ran = s_romState > 0 && Rom_Exec(I, s);
-    }
+    if (InRom(s))
+        ran = Rom_Program2.p.exec(&s_view);
     else if ((s_iram.p.exec || s_iram.free) && s.pc >= s_iram.p.base && s.pc - s_iram.p.base < s_iram.p.size)
         ran = s_iram.free ? s_iram.free(&s_view) : s_iram.p.exec(I, s);
     (ran ? s_compiled : s_interpreted).fetch_add(1, std::memory_order_relaxed);
