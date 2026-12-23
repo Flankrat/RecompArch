@@ -309,7 +309,6 @@ int main(int argc, char** argv)
                 for (uint32_t k = 0; k < n; k++) reference_step(r.b.cpu);
                 r.steps += n;
                 compare_cpu(&r);
-                if (getenv("GBA_LOST") && (uint32_t)r.b.cpu->gprs[15] >= 0x08000000u + size) { fail(&r, "LOST"); break; }
                 if (r.failed) break;
                 if (r.a.gba->video.frameCounter != picture)
                 {

@@ -3,7 +3,9 @@
  *
  * Written against mGBA's internal headers; what follows its interpreter step by step (order of
  * the pipeline's reads, when costs are booked) follows src/arm/arm.c, isa-arm.c and isa-thumb.c of
- * mGBA 0b40863f, Copyright (c) 2013-2026 Jeffrey Pfau, MPL-2.0. */
+ * mGBA 0b40863f, Copyright (c) 2013-2026 Jeffrey Pfau, MPL-2.0. interpret() is adapted from its ARMStep and
+ * ThumbStep (arm.c), modified for RecompArch: that function stays available under the MPL-2.0 as well
+ * (https://mozilla.org/MPL/2.0/). */
 #include "gba_exec.h"
 
 #include <mgba/internal/arm/arm.h>

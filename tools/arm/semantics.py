@@ -33,8 +33,8 @@ OPEN = {
     'stm-base': 'STM with writeback and its base in the list, not first: the moved address on v4T, assumed for v5TE too',
     'empty-list': 'LDM and STM with an empty list: a console hands them to its interpreter (no compiler writes them)',
 }
-# How ARMv4T does it, checked by lane gameboy against mGBA 0b40863f (tools/gba_test runs both, instruction by
-# instruction) and, where the two differ, NanoBoyAdvance 55b5cf0 and jsmolka's test programs (a7113b6):
+# How ARMv4T does it, checked against mGBA 0b40863f (tools/gba_test runs both, instruction by
+# instruction) and, where the two differ, by reading NanoBoyAdvance 55b5cf0 and running jsmolka's test programs (a7113b6):
 #   PC beside a register shift, and the PC value stored: + 12, both emulators.
 #   Halfwords at odd addresses: LDRH turns the aligned halfword by 8 bits, LDRSH gives the signed byte there. Both.
 #   C after MULS and MLAS: ARM calls it meaningless. Here it stays. The real chip leaves a bit of its multiplier's
