@@ -9,7 +9,7 @@
 //     render pass and copy (simple and always right; Dolphin tracks layouts per image instead);
 //   - dynamic rendering (Vulkan 1.3) and push descriptors (VK_KHR_push_descriptor) instead of
 //     render pass and descriptor set objects;
-//   - shaders: the same HLSL as D3D11, compiled to DXBC by vkd3d-shader (so the shader cache's
+//   - shaders: GLSL into SPIR-V with glslang when native shaders are on (native_shader.h); else the same HLSL as D3D11, compiled to DXBC by vkd3d-shader (so the shader cache's
 //     DXBC files are shared with the D3D11 backend), then DXBC -> SPIR-V when the shader is
 //     created, with D3D's registers mapped to the bindings below;
 //   - D3D's conventions kept: a negative-height viewport (Y down, as D3D), clockwise front faces,
@@ -18,6 +18,8 @@
 //   0 vertex b0 (uniform buffer)   1 pixel b0 (uniform buffer)   2 vertex t0 and pixel t8: the XF memory (texel buffer)
 //   3-10 pixel t0-t7 (sampled images)   11-18 pixel s0-s7 (samplers), each a binding of its own
 #include "gfx.h"
+#include "native_shader.h"
+#include "shader_language.h"
 #include "gx_stats.h"
 #include "shadergen.h"
 #include "vertex_loader.h"
@@ -947,6 +949,7 @@ struct VkShader
     // where it is in the vertex depends on the draw's vertex mask: CreatePipeline)
     struct Input { uint32_t location, element; };
     std::vector<Input> inputs;
+    bool combinedSamplers = false;   // native_shader.h kNativeCombinedSamplers: s_combinedPipeLayout
 };
 
 VkFormat VertexElementFormat(uint32_t e)
@@ -983,20 +986,47 @@ std::vector<vkd3d_shader_resource_binding> ShaderBindings()
 }   // namespace
 
 // The same DXBC as the D3D11 backend: the shader cache's files are shared between them
-const char* Gfx_ShaderTag(GfxStage stage) { return stage == GfxStage::Vertex ? "vs_5_0" : "ps_5_0"; }
-
-bool Gfx_CompileShader(GfxStage stage, const std::string& hlsl, const char* entry, std::vector<uint8_t>& code, std::string& error)
+// (the native shaders' SPIR-V has names of its own)
+const char* Gfx_ShaderTag(GfxStage stage)
 {
-    return Vkd3d_CompileHLSL(stage, hlsl, entry, code, error);
+    if (ShaderIsGlsl()) return stage == GfxStage::Vertex ? kNativeVertexTag : kNativePixelTag;
+    return stage == GfxStage::Vertex ? "vs_5_0" : "ps_5_0";
 }
 
-bool Gfx_ShaderCodeValid(GfxStage, const std::vector<uint8_t>& code) { return Vkd3d_DXBCValid(code); }
+bool Gfx_CompileShader(GfxStage stage, const std::string& source, const char* entry, std::vector<uint8_t>& code, std::string& error)
+{
+    if (Native_IsGlsl(source)) return Native_CompileGlsl(stage, source, true, code, error);
+    return Vkd3d_CompileHLSL(stage, source, entry, code, error);
+}
+
+bool Gfx_ShaderCodeValid(GfxStage, const std::vector<uint8_t>& code) { return Native_IsCode(code) ? Native_CodeValid(code) : Vkd3d_DXBCValid(code); }
+
+// The module of finished SPIR-V; a shader the driver refuses is logged and deleted (nullptr)
+static GfxShader* MakeModule(VkShader* sh, const void* spirv, size_t bytes)
+{
+    VkShaderModuleCreateInfo mi{ VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO };
+    mi.codeSize = bytes;
+    mi.pCode = (const uint32_t*)spirv;
+    VkResult r = vkCreateShaderModule(s_dev, &mi, nullptr, &sh->module);
+    if (r == VK_SUCCESS) return (GfxShader*)sh;
+    LOG_ERROR("Vulkan: vkCreateShaderModule failed ({})", (int)r);
+    delete sh;
+    return nullptr;
+}
 
 GfxShader* Gfx_CreateShader(GfxStage stage, std::vector<uint8_t>& code)
 {
     static const std::vector<vkd3d_shader_resource_binding> bindings = ShaderBindings();
     auto* sh = new VkShader();
     sh->stage = stage;
+    if (Native_IsCode(code))   // (native_shader.h: SPIR-V as it is; an input's location is its element)
+    {
+        const NativeShaderHeader& header = Native_Header(code);
+        sh->combinedSamplers = header.shaderInterface.textures & kNativeCombinedSamplers;
+        for (uint32_t element = 0; element < GfxVtx_Elements; element++)
+            if (header.shaderInterface.vertexInputs & (1u << element)) sh->inputs.push_back({ element, element });
+        return MakeModule(sh, Native_Payload(code), header.payloadBytes);
+    }
     vkd3d_shader_code dxbc{ code.data(), code.size() };
     // vertex shaders: which HostVertex element each input register (= SPIR-V location) reads
     if (stage == GfxStage::Vertex)
@@ -1063,18 +1093,9 @@ GfxShader* Gfx_CreateShader(GfxStage stage, std::vector<uint8_t>& code)
         return nullptr;
     }
     vkd3d_shader_free_messages(messages);
-    VkShaderModuleCreateInfo mi{ VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO };
-    mi.codeSize = spirv.size;
-    mi.pCode = (const uint32_t*)spirv.code;
-    VkResult r = vkCreateShaderModule(s_dev, &mi, nullptr, &sh->module);
+    GfxShader* made = MakeModule(sh, spirv.code, spirv.size);
     vkd3d_shader_free_shader_code(&spirv);
-    if (r != VK_SUCCESS)
-    {
-        LOG_ERROR("Vulkan: vkCreateShaderModule failed ({})", (int)r);
-        delete sh;
-        return nullptr;
-    }
-    return (GfxShader*)sh;
+    return made;
 }
 
 // ------------------------------------------------------------ pipelines and drawing
@@ -1082,6 +1103,10 @@ namespace
 {
 VkDescriptorSetLayout s_setLayout = VK_NULL_HANDLE;
 VkPipelineLayout s_pipeLayout = VK_NULL_HANDLE;
+// The same without the XF memory and with each texture and sampler as one descriptor, for the pixel
+// shaders that ask for it (VkShader::combinedSamplers); game draws never use it
+VkDescriptorSetLayout s_combinedSetLayout = VK_NULL_HANDLE;
+VkPipelineLayout s_combinedPipeLayout = VK_NULL_HANDLE;
 VkPipelineCache s_pipeCache = VK_NULL_HANDLE;
 
 // The pipeline cache on disk (Dolphin's Vulkan ObjectCache: LoadPipelineCache / SavePipelineCache).
@@ -1361,7 +1386,7 @@ VkPipeline CreatePipeline(const PipelineKey& k)
     pi.pDepthStencilState = &ds;
     pi.pColorBlendState = &cb;
     pi.pDynamicState = &dy;
-    pi.layout = s_pipeLayout;
+    pi.layout = ps->combinedSamplers ? s_combinedPipeLayout : s_pipeLayout;
     VkPipeline p = VK_NULL_HANDLE;
     VkResult r;
     {
@@ -1561,6 +1586,7 @@ void BindDrawState(const GfxDraw& d, uint32_t stride, bool quad)
         images[i] = { VK_NULL_HANDLE, t->view, VK_IMAGE_LAYOUT_GENERAL };
         samplers[i] = { GetSampler(d.samplers[i]), VK_NULL_HANDLE, VK_IMAGE_LAYOUT_UNDEFINED };
     }
+    const bool combined = reinterpret_cast<const VkShader*>(d.ps)->combinedSamplers;
     VkWriteDescriptorSet w[19]{};
     for (auto& x : w) x.sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
     w[0].dstBinding = 0;
@@ -1571,6 +1597,19 @@ void BindDrawState(const GfxDraw& d, uint32_t stride, bool quad)
     w[1].descriptorCount = 1;
     w[1].descriptorType = VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER;
     w[1].pBufferInfo = &psc;
+    if (combined)
+    {
+        for (int i = 0; i < 8; i++)
+        {
+            images[i].sampler = samplers[i].sampler;
+            w[2 + i].dstBinding = 3 + i;
+            w[2 + i].descriptorCount = 1;
+            w[2 + i].descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
+            w[2 + i].pImageInfo = &images[i];
+        }
+        vkCmdPushDescriptorSetKHR(cb, VK_PIPELINE_BIND_POINT_GRAPHICS, s_combinedPipeLayout, 0, 10, w);
+        return;
+    }
     w[2].dstBinding = 2;
     w[2].descriptorCount = 1;
     w[2].descriptorType = VK_DESCRIPTOR_TYPE_UNIFORM_TEXEL_BUFFER;
@@ -2569,7 +2608,8 @@ bool CreateDevice()
     // GX's depth clipping where the depth is clamped (shadergen.h g_gxClipDistance)
     want.shaderClipDistance = f2.features.shaderClipDistance;
     s_caps.clipDistance = want.shaderClipDistance;
-    s_dualSource = want.dualSrcBlend;
+    s_dualSource = s_caps.dualSourceBlend = want.dualSrcBlend;
+    s_caps.nativeShaders = ShaderLanguage::GlslVulkan;
     // anti-aliasing: the most samples the EFB's colour and depth can be drawn and read with, and
     // per-sample shading (SSAA: the pixel shaders' "sample" inputs need sampleRateShading)
     want.sampleRateShading = f2.features.sampleRateShading;
@@ -2755,6 +2795,15 @@ bool Gfx_Init()
     pl.setLayoutCount = 1;
     pl.pSetLayouts = &s_setLayout;
     if (vkCreatePipelineLayout(s_dev, &pl, nullptr, &s_pipeLayout) != VK_SUCCESS) return false;
+    // the layout with combined samplers (bindings 0, 1 and 3 to 10)
+    VkDescriptorSetLayoutBinding combined[10] = { b[0], b[1] };
+    for (uint32_t i = 0; i < 8; i++)
+        combined[2 + i] = { 3 + i, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1, VK_SHADER_STAGE_FRAGMENT_BIT, nullptr };
+    li.bindingCount = 10;
+    li.pBindings = combined;
+    if (vkCreateDescriptorSetLayout(s_dev, &li, nullptr, &s_combinedSetLayout) != VK_SUCCESS) return false;
+    pl.pSetLayouts = &s_combinedSetLayout;
+    if (vkCreatePipelineLayout(s_dev, &pl, nullptr, &s_combinedPipeLayout) != VK_SUCCESS) return false;
     CreatePipelineCache();
     // a white 1x1 texture for unused slots
     uint32_t white = 0xFFFFFFFF;
@@ -2774,8 +2823,8 @@ bool Gfx_Init()
 // Its own function pointers: a running device's stay as they are.
 bool Probe(std::string& why)
 {
-    // (the shaders go through vkd3d-shader: Windows loads it, gx/vkd3d_util.h)
-    if (!Vkd3d_Load(why)) return false;
+    // (without native shaders they go through vkd3d-shader: Windows loads it, gx/vkd3d_util.h)
+    if (!NativeShadersWanted() && !Vkd3d_Load(why)) return false;
 #if defined(_WIN32)
     // (the window's loader, vulkan-1.dll: on Windows it needs no window to be loaded)
     auto gipa = (PFN_vkGetInstanceProcAddr)Window_VulkanGetInstanceProcAddr();

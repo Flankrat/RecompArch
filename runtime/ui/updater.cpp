@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-// Updates from GitHub releases (updater.h).
+// Updates from the project's releases (updater.h).
 #include "updater.h"
 #include "../log.h"
 #include "../net/http.h"
@@ -7,6 +7,7 @@
 #include "../platform/platform.h"
 #include "../platform/utf8_path.h"
 #include "../sha256.h"
+#include "../update/check.h"
 #include "../version.h"
 
 #include <archive.h>
@@ -20,6 +21,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <ctime>
 #include <filesystem>
 #include <format>
 #include <fstream>
@@ -42,7 +44,7 @@ namespace fs = std::filesystem;
 
 namespace
 {
-// where the releases are (the project's own repository)
+// where the releases are (the project's own repository), for a build without update keys
 constexpr const char* kReleasesApi = "https://api.github.com/repos/Flankrat/RecompArch/releases?per_page=20";
 
 // A release's files for this platform (tools/make_update_files.py, called by
@@ -68,6 +70,7 @@ std::mutex s_mutex;
 UpdateState s_state = UpdateState::Idle;
 UpdateInfo s_info;
 std::string s_error;
+bool s_attention = false;  // Updater_NeedsAttention
 std::string s_installed;   // the version RecompArch-Updater installed at this start
 HttpProgress s_progress;
 std::atomic<bool> s_busy{ false };
@@ -77,6 +80,7 @@ void Set(UpdateState st, const std::string& error = {})
     std::lock_guard lk(s_mutex);
     s_state = st;
     s_error = error;
+    s_attention = false;
 }
 
 // "v1.2.3" -> {1, 2, 3}; false for anything else
@@ -166,9 +170,10 @@ bool FetchRange(const std::string& url, uint64_t first, uint64_t last, std::stri
     return true;
 }
 
-bool FetchFile(const std::string& url, const fs::path& file, std::string& error, HttpProgress* progress)
+// maxBytes: the size the release says it has; a longer answer is given up there
+bool FetchFile(const std::string& url, const fs::path& file, std::string& error, HttpProgress* progress, uint64_t maxBytes)
 {
-    if (!IsLocal(url)) return Http_Download(url, file, error, progress);
+    if (!IsLocal(url)) return Http_Download(url, file, error, progress, maxBytes);
     std::error_code ec;
     fs::copy_file(LocalPath(url), file, fs::copy_options::overwrite_existing, ec);
     if (ec) error = ec.message();
@@ -208,8 +213,87 @@ std::string OwnChanges(const std::string& notes, const std::string& tag)
 }
 
 // ------------------------------------------------------------ check
+fs::path StateFile() { return Platform_ExeDir() / "update_state.json"; }
+
+// When this program was packaged, from its own list of files (tools/make_update_files.py); 0:
+// not known (a development build, or a release from before the lists said it)
+uint64_t OwnBuildTime()
+{
+    std::ifstream f(Platform_ExeDir() / kOwnList, std::ios::binary);
+    const std::string text((std::istreambuf_iterator<char>(f)), std::istreambuf_iterator<char>());
+    const nlohmann::json j = nlohmann::json::parse(text, nullptr, false);
+    return j.is_object() && JStr(j, "version") == OurVersion() ? JU64(j, "built") : 0;
+}
+
+// Test aid: RECOMP_UPDATE_ADDRESSES=<address>;<address>... asks these instead ("file:<folder>" for a
+// local one). What they give must be signed all the same.
+std::vector<update::Address> TestAddresses()
+{
+    std::vector<update::Address> out;
+    const char* env = getenv("RECOMP_UPDATE_ADDRESSES");
+    std::string list = env ? env : "";
+    for (size_t at = 0; at < list.size();)
+    {
+        size_t end = std::min(list.find(';', at), list.size());
+        if (end > at) out.push_back({ update::Address::Kind::Static, list.substr(at, end - at) });
+        at = end + 1;
+    }
+    return out;
+}
+
+// The check in a build with update keys (runtime/update/check.h): nothing unsigned is believed,
+// and nothing unsigned is shown to the player either
+void CheckSigned(bool manual)
+{
+    const std::vector<update::Address> test = TestAddresses();
+    const update::State state = update::LoadState(StateFile());
+    update::Decision d = update::AskAddresses(test.empty() ? update::AddressesFor(state) : test, update::BuiltInKeys(), state,
+                                              (uint64_t)std::time(nullptr), manual || !test.empty(), Fetch);
+    for (const std::string& note : d.notes) LOG_WARN("update check: {}", note);
+    if (!update::SaveState(StateFile(), d.state)) LOG_WARN("update check: cannot write {}", U8(StateFile()));
+    if (d.outcome != update::Outcome::Good)
+    {
+        LOG_WARN("update check: {}", d.message);
+        Set(UpdateState::Failed, d.message);
+        std::lock_guard lk(s_mutex);
+        s_attention = d.outcome != update::Outcome::Unreachable;
+        return;
+    }
+    const update::Manifest& m = d.manifest;
+    const update::Offer offer = update::OfferFor(m, OurVersion(), g_versionCommit, OwnBuildTime());
+    if (offer == update::Offer::None)
+    {
+        Set(UpdateState::UpToDate);
+        LOG_INFO("update check: {} is the newest ({} signed as number {})", OurVersion(), m.version, m.sequence);
+        return;
+    }
+    UpdateInfo best;
+    best.version = m.version;
+    best.title = m.title.empty() ? m.version : m.title;
+    best.notes = update::ChangesSince(m, OurVersion());
+    best.pageUrl = m.page;
+    best.sameVersion = offer == update::Offer::Rebuilt;
+    const update::FileRecord *files = m.Find(update::kPlatform, "list"), *zip = m.Find(update::kPlatform, "zip");
+    if (files && zip)
+    {
+        best.zipSize = zip->size;
+        best.zipSha256 = zip->sha256;
+        best.filesSha256 = files->sha256;
+        if (!test.empty()) d.addresses.insert(d.addresses.end(), test.begin(), test.end());
+        for (const update::Address& a : d.addresses)
+            if (test.empty() || IsLocal(a.url))   // (a test never goes to the real addresses)
+                best.sources.push_back({ update::FileUrl(a, m.version, files->name), update::FileUrl(a, m.version, zip->name) });
+    }
+    std::lock_guard lk(s_mutex);
+    s_info = best;
+    s_state = UpdateState::Available;
+    LOG_INFO("update check: {} is available{}{}", best.version, best.sameVersion ? " (a rebuilt release)" : "",
+             best.sources.empty() ? " (no update files: only from its page)" : "");
+}
+
 void CheckWorker(bool manual)
 {
+    if (!update::BuiltInKeys().empty()) return CheckSigned(manual);
     std::string body, error;
     const char* localList = getenv("RECOMP_UPDATE_RELEASES");   // (test aid, above)
     if (!Fetch(localList && *localList ? "file:" + std::string(localList) : std::string(kReleasesApi), body, error))
@@ -272,16 +356,14 @@ void CheckWorker(bool manual)
         };
         if (zip && files)
         {
-            best.zipName = JStr(*zip, "name");
-            best.zipUrl = JStr(*zip, "browser_download_url");
             best.zipSize = JU64(*zip, "size");
             best.zipSha256 = digest(*zip);
-            best.filesUrl = JStr(*files, "browser_download_url");
             best.filesSha256 = digest(*files);
+            if (std::string url = JStr(*files, "browser_download_url"); !url.empty())
+                best.sources.push_back({ url, JStr(*zip, "browser_download_url") });
         }
         best.sameVersion = cmp == 0;
     }
-    (void)manual;
     std::sort(changes.begin(), changes.end(), [](const auto& a, const auto& b) { return a.first > b.first; });
     for (const auto& [v, text] : changes)
         if (!text.empty()) best.notes += (best.notes.empty() ? "" : "\n\n") + text;
@@ -291,7 +373,7 @@ void CheckWorker(bool manual)
         s_info = best;
         s_state = UpdateState::Available;
         LOG_INFO("update check: {} is available{}{}", best.version, best.sameVersion ? " (a rebuilt release)" : "",
-                 best.filesUrl.empty() ? " (no update files: only from its page)" : "");
+                 best.sources.empty() ? " (no update files: only from its page)" : "");
     }
     else
     {
@@ -307,6 +389,7 @@ void CheckWorker(bool manual)
 // out the plan once the hub has quit, and undoes it if a step fails.
 
 // A path from a list or a zip as a relative path with /, or "" for one that would leave the folder
+// or that has a control character (the plan for RecompArch-Updater has a line for each file)
 std::string SafeRelative(const std::string& name)
 {
     if (name.empty()) return {};
@@ -314,6 +397,8 @@ std::string SafeRelative(const std::string& name)
     for (char& c : s)
         if (c == '\\') c = '/';
     if (s[0] == '/' || s.find(':') != std::string::npos) return {};
+    for (unsigned char c : s)
+        if (c < 32 || c == 127) return {};
     std::string out;
     size_t pos = 0;
     while (pos <= s.size())
@@ -416,7 +501,8 @@ bool ReadZipDirectory(const std::string& url, uint64_t zipSize, std::map<std::st
         dirSize = U64(z + 40);
         dirOffset = U64(z + 48);
     }
-    if (dirSize == 0 || dirOffset > zipSize || dirSize > zipSize - dirOffset)   // (no wrapping sum)
+    // (no wrapping sum; the directory is read into memory: ours is under 1 MB)
+    if (dirSize == 0 || dirSize > (64u << 20) || dirOffset > zipSize || dirSize > zipSize - dirOffset)
     {
         error = "the release's zip has a damaged directory";
         return false;
@@ -461,7 +547,15 @@ bool ReadZipDirectory(const std::string& url, uint64_t zipSize, std::map<std::st
         size_t slash = rel.find('/');
         if (slash == std::string::npos) continue;   // (everything is under RecompArch/)
         rel = rel.substr(slash + 1);
-        out[rel] = { starts[i].first, i + 1 < starts.size() ? starts[i + 1].first : dirOffset };
+        const ZipPart part = { starts[i].first, i + 1 < starts.size() ? starts[i + 1].first : dirOffset };
+        // every file has bytes of its own, all before the directory (the sizes made from these
+        // places are what is downloaded and read)
+        if (part.begin >= part.end || part.end > dirOffset)
+        {
+            error = "the release's zip has a damaged directory";
+            return false;
+        }
+        out[rel] = part;
     }
     if (out.empty())
     {
@@ -535,10 +629,105 @@ bool StageFromArchive(archive* a, const std::map<std::string, FileEntry>& want, 
             }
             if (got == 0) break;
             data.append(buf.data(), (size_t)got);
+            if (data.size() > it->second.size) break;   // (not the listed file: StageFile says so)
         }
         if (!StageFile(name, data, it->second, error)) return false;
         staged.insert(name);
     }
+    return true;
+}
+
+// Downloads the changed files that aren't staged yet from one source's zip into update/files,
+// each checked against the release's list. False (error) when one of them couldn't be had from
+// there; the ones that were right stay staged, for the next source to go on from.
+bool DownloadChanged(const std::string& zipUrl, const UpdateInfo& info, const std::map<std::string, FileEntry>& needed,
+                     std::set<std::string>& staged, std::string& error)
+{
+    auto no = [&](const std::string& why) {
+        error = why;
+        return false;
+    };
+    std::error_code ec;
+    // where each changed file is in the release's zip
+    std::map<std::string, ZipPart> parts;
+    if (!ReadZipDirectory(zipUrl, info.zipSize, parts, error)) return false;
+    std::vector<std::pair<std::string, ZipPart>> wanted;
+    for (const auto& [path, entry] : needed)
+    {
+        if (staged.count(path)) continue;   // (right already, from a source before this one)
+        auto it = parts.find(path);
+        if (it == parts.end()) return no(std::format("the release's zip doesn't have {}", path));
+        wanted.push_back(*it);
+    }
+    // parts close together are downloaded as one range
+    std::sort(wanted.begin(), wanted.end(), [](const auto& x, const auto& y) { return x.second.begin < y.second.begin; });
+    std::vector<ZipPart> ranges;
+    for (const auto& [path, part] : wanted)
+    {
+        if (!ranges.empty() && part.begin <= ranges.back().end + 256 * 1024)
+            ranges.back().end = std::max(ranges.back().end, part.end);
+        else
+            ranges.push_back(part);
+    }
+    uint64_t bytes = 0;
+    for (const ZipPart& r : ranges) bytes += r.end - r.begin;
+    // the whole zip when the parts would be many requests or most of it anyway (test aid:
+    // RECOMP_UPDATE_WHOLE=1 always)
+    bool whole = ranges.size() > 200 || bytes > info.zipSize / 10 * 6 || getenv("RECOMP_UPDATE_WHOLE") != nullptr;
+    uint64_t download = whole ? info.zipSize : bytes;
+    {
+        std::lock_guard lk(s_mutex);
+        s_info.changedFiles = (int)needed.size();
+        s_info.downloadBytes = download;
+        s_progress.done = 0;
+        s_progress.total = download;
+        s_state = UpdateState::Downloading;
+        s_error.clear();
+    }
+
+    if (whole)
+    {
+        fs::path zip = WorkDir() / "package.zip";
+        if (!FetchFile(zipUrl, zip, error, &s_progress, info.zipSize)) return false;
+        if (info.zipSha256.empty()) return no("the release gives no checksum for its zip; try again later");
+        std::string hex;
+        if (!FileSha256(zip, hex) || hex != info.zipSha256) return no("the downloaded zip doesn't match its checksum");
+        archive* a = archive_read_new();
+        archive_read_support_format_zip(a);
+#ifdef _WIN32
+        int opened = archive_read_open_filename_w(a, zip.c_str(), 64 * 1024);
+#else
+        int opened = archive_read_open_filename(a, zip.c_str(), 64 * 1024);
+#endif
+        bool ok = opened == ARCHIVE_OK && StageFromArchive(a, needed, staged, error);
+        archive_read_free(a);
+        fs::remove(zip, ec);
+        if (opened != ARCHIVE_OK) return no("cannot open the downloaded zip");
+        if (!ok) return false;
+    }
+    else
+    {
+        for (const ZipPart& range : ranges)
+        {
+            std::string data;
+            if (!FetchRange(zipUrl, range.begin, range.end - 1, data, error, &s_progress)) return false;
+            // each changed file in this range, read from its own bytes of the zip
+            for (const auto& [path, part] : wanted)
+            {
+                if (part.begin < range.begin || part.end > range.end) continue;
+                error.clear();
+                archive* a = archive_read_new();
+                archive_read_support_format_zip_streamable(a);
+                bool ok = archive_read_open_memory(a, data.data() + (part.begin - range.begin), (size_t)(part.end - part.begin)) ==
+                              ARCHIVE_OK &&
+                          StageFromArchive(a, needed, staged, error);
+                archive_read_free(a);
+                if (!ok) return no(error.empty() ? std::string("cannot read the release's zip") : error);
+            }
+        }
+    }
+    for (const auto& [path, entry] : needed)
+        if (!staged.count(path)) return no(std::format("{} wasn't in the downloaded files", path));
     return true;
 }
 
@@ -560,11 +749,25 @@ void InstallWorker(UpdateInfo info)
         Set(UpdateState::Failed, s_progress.cancel ? std::string("canceled") : why);
     };
 
-    // the release's list of files, checked against the checksum GitHub gives for it
+    // the release's list of files, checked against its checksum (signed, or GitHub's), from the
+    // first place that gives the right one
     std::string listText, error;
-    if (!Fetch(info.filesUrl, listText, error)) return fail(error);
     if (info.filesSha256.empty()) return fail("the release gives no checksum for its list of files; try again later");
-    if (Sha256Of(listText) != info.filesSha256) return fail("the release's list of files doesn't match its checksum");
+    bool haveList = false;
+    for (const UpdateSource& source : info.sources)
+    {
+        listText.clear();
+        error.clear();
+        haveList = Fetch(source.filesUrl, listText, error);
+        if (haveList && Sha256Of(listText) != info.filesSha256)
+        {
+            haveList = false;
+            error = "the release's list of files doesn't match its checksum";
+        }
+        if (haveList || s_progress.cancel) break;
+        LOG_WARN("update: {}: {}", source.filesUrl, error);
+    }
+    if (!haveList) return fail(error);
     std::map<std::string, FileEntry> files, own;
     if (!ParseList(listText, files)) return fail("the release's list of files can't be read");
 
@@ -616,84 +819,15 @@ void InstallWorker(UpdateInfo info)
     std::set<std::string> staged;
     if (!needed.empty())
     {
-        // where each changed file is in the release's zip
-        std::map<std::string, ZipPart> parts;
-        if (!ReadZipDirectory(info.zipUrl, info.zipSize, parts, error)) return fail(error);
-        std::vector<std::pair<std::string, ZipPart>> wanted;
-        for (const auto& [path, entry] : needed)
+        bool complete = false;
+        for (const UpdateSource& source : info.sources)
         {
-            auto it = parts.find(path);
-            if (it == parts.end()) return fail(std::format("the release's zip doesn't have {}", path));
-            wanted.push_back(*it);
+            error.clear();
+            complete = DownloadChanged(source.zipUrl, info, needed, staged, error);
+            if (complete || s_progress.cancel) break;
+            LOG_WARN("update: {}: {} ({} of {} files are right)", source.zipUrl, error, staged.size(), needed.size());
         }
-        // parts close together are downloaded as one range
-        std::sort(wanted.begin(), wanted.end(), [](const auto& x, const auto& y) { return x.second.begin < y.second.begin; });
-        std::vector<ZipPart> ranges;
-        for (const auto& [path, part] : wanted)
-        {
-            if (!ranges.empty() && part.begin <= ranges.back().end + 256 * 1024)
-                ranges.back().end = std::max(ranges.back().end, part.end);
-            else
-                ranges.push_back(part);
-        }
-        uint64_t bytes = 0;
-        for (const ZipPart& r : ranges) bytes += r.end - r.begin;
-        // the whole zip when the parts would be many requests or most of it anyway (test aid:
-        // RECOMP_UPDATE_WHOLE=1 always)
-        bool whole = ranges.size() > 200 || bytes > info.zipSize / 10 * 6 || getenv("RECOMP_UPDATE_WHOLE") != nullptr;
-        uint64_t download = whole ? info.zipSize : bytes;
-        {
-            std::lock_guard lk(s_mutex);
-            s_info.changedFiles = (int)needed.size();
-            s_info.downloadBytes = download;
-            s_progress.total = download;
-            s_state = UpdateState::Downloading;
-            s_error.clear();
-        }
-
-        if (whole)
-        {
-            fs::path zip = WorkDir() / "package.zip";
-            if (!FetchFile(info.zipUrl, zip, error, &s_progress)) return fail(error);
-            if (info.zipSha256.empty()) return fail("the release gives no checksum for its zip; try again later");
-            std::string hex;
-            if (!FileSha256(zip, hex) || hex != info.zipSha256) return fail("the downloaded zip doesn't match its checksum");
-            archive* a = archive_read_new();
-            archive_read_support_format_zip(a);
-#ifdef _WIN32
-            int opened = archive_read_open_filename_w(a, zip.c_str(), 64 * 1024);
-#else
-            int opened = archive_read_open_filename(a, zip.c_str(), 64 * 1024);
-#endif
-            bool ok = opened == ARCHIVE_OK && StageFromArchive(a, needed, staged, error);
-            archive_read_free(a);
-            fs::remove(zip, ec);
-            if (opened != ARCHIVE_OK) return fail("cannot open the downloaded zip");
-            if (!ok) return fail(error);
-        }
-        else
-        {
-            for (const ZipPart& range : ranges)
-            {
-                std::string data;
-                if (!FetchRange(info.zipUrl, range.begin, range.end - 1, data, error, &s_progress)) return fail(error);
-                // each changed file in this range, read from its own bytes of the zip
-                for (const auto& [path, part] : wanted)
-                {
-                    if (part.begin < range.begin || part.end > range.end) continue;
-                    error.clear();
-                    archive* a = archive_read_new();
-                    archive_read_support_format_zip_streamable(a);
-                    bool ok = archive_read_open_memory(a, data.data() + (part.begin - range.begin), (size_t)(part.end - part.begin)) ==
-                                  ARCHIVE_OK &&
-                              StageFromArchive(a, needed, staged, error);
-                    archive_read_free(a);
-                    if (!ok) return fail(error.empty() ? std::string("cannot read the release's zip") : error);
-                }
-            }
-        }
-        for (const auto& [path, entry] : needed)
-            if (!staged.count(path)) return fail(std::format("{} wasn't in the downloaded files", path));
+        if (!complete) return fail(error);
     }
 
     // the new list goes in last, so the program knows its files after the update (a failed write
@@ -760,6 +894,12 @@ std::string Updater_Error()
     return s_error;
 }
 
+bool Updater_NeedsAttention()
+{
+    std::lock_guard lk(s_mutex);
+    return s_attention && s_state == UpdateState::Failed;
+}
+
 float Updater_Progress()
 {
     uint64_t total = s_progress.total;
@@ -768,7 +908,7 @@ float Updater_Progress()
 
 void Updater_StartInstall()
 {
-    if (Updater_State() != UpdateState::Available || Updater_Info().filesUrl.empty() || s_busy.exchange(true)) return;
+    if (Updater_State() != UpdateState::Available || Updater_Info().sources.empty() || s_busy.exchange(true)) return;
     UpdateInfo info = Updater_Info();
     std::thread([info] {
         try { InstallWorker(info); }

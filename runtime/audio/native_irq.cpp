@@ -187,6 +187,28 @@ HandlerVars ReadHandler(uint32_t handler, uint16_t ackBit, bool needCallback = t
     return v;
 }
 
+// Where a handler's own stack frame is, and its exception context in it. The interrupt runs on
+// the stack of the thread it interrupted, and takes no more of it than on the console: the
+// dispatcher's frame (s_dispatcherFrame, read from its code) and below it the handler's, 736
+// bytes in every SDK handler answered here (stwu r1,-736(r1)), with the 712-byte OSContext 16
+// bytes up: 776 in all. More than that isn't there to take: these used 1,280 bytes, and Star Fox
+// Adventures' movie threads have stacks of 4 KB. Its sound callbacks switch interrupts on inside
+// the audio interrupt, so further interrupts nest on the first; with frames that much bigger than
+// the console's the stack ran over its end into the thread's message queue after fewer of them,
+// a back chain there was taken for a waiting thread, and the game crashed (1 boot in 20-40 on a
+// quiet PC, most boots on a busy one).
+uint32_t s_dispatcherFrame = 40;   // (Sched: from the dispatcher's code; per program)
+constexpr uint32_t kHandlerFrame = 736;
+struct ExceptionFrame
+{
+    uint32_t sp, exc;   // the frame, and the exception context in it
+};
+ExceptionFrame HandlerFrame(const PPCContext& ctx)
+{
+    const uint32_t sp = ((uint32_t)ctx.r[1] - s_dispatcherFrame - kHandlerFrame) & ~7u;
+    return { sp, sp + 16 };
+}
+
 // The audio tick or the end of an ARAM copy, as the SDK's handler does it (ai.c __AIDHandler,
 // ar.c __ARHandler): acknowledge, make an exception context current, call the callback (the AI
 // one on its callback stack, once at a time), make the interrupted context current again
@@ -197,9 +219,7 @@ void RunHandler(PPCContext& ctx, uint8_t* base, const HandlerVars& v, bool ai, u
     const uint16_t c = DSP_Read16(0x0A);
     DSP_Write16(0x0A, ai ? (uint16_t)((c & ~0xA0) | 0x08) : (uint16_t)((c & ~0x88) | 0x20));
     const uint32_t r13 = ctx.r[13];
-    // its exception context on the stack, below the dispatcher's frame (an OSContext is 0x2C8 bytes)
-    const uint32_t exc = (ctx.r[1] - 0x400) & ~7u;
-    const uint32_t sp = exc - 0x100;
+    const auto [sp, exc] = HandlerFrame(ctx);   // (its exception context on the stack)
     const uint32_t clearCtx = v.clearCtx, setCtx = v.setCtx;
     Call(ctx, base, clearCtx, exc, 0, sp);
     Call(ctx, base, setCtx, exc, 0, sp);
@@ -229,8 +249,7 @@ void RunYield(PPCContext& ctx, uint8_t* base, const HandlerVars& v, uint32_t tas
         s_yieldLogged = true;
         LOG_INFO("interrupts: the AX microcode's frame ends for task {:08x} answered natively", task);
     }
-    const uint32_t exc = (ctx.r[1] - 0x400) & ~7u;
-    const uint32_t sp = exc - 0x100;
+    const auto [sp, exc] = HandlerFrame(ctx);
     Call(ctx, base, v.clearCtx, exc, 0, sp);
     Call(ctx, base, v.setCtx, exc, 0, sp);
     if (const uint32_t cb = Read32(task + cbOffset))   // (DSPTaskInfo res_cb or req_cb)
@@ -281,8 +300,7 @@ void RunSimpleDsp(PPCContext& ctx, uint8_t* base, const HandlerVars& v, uint32_t
 {
     const uint16_t c = DSP_Read16(0x0A);
     DSP_Write16(0x0A, (uint16_t)((c & ~0x28) | 0x80));   // (acknowledged: writing 1 clears the DSP bit)
-    const uint32_t exc = (ctx.r[1] - 0x400) & ~7u;
-    const uint32_t sp = exc - 0x100;
+    const auto [sp, exc] = HandlerFrame(ctx);
     Call(ctx, base, v.clearCtx, exc, 0, sp);
     Call(ctx, base, v.setCtx, exc, 0, sp);
     Call(ctx, base, target, 0, 0, sp);
@@ -404,8 +422,7 @@ const PeHandler* KnownPeHandler(int interrupt, uint32_t handler)
 void RunPeHandler(PPCContext& ctx, uint8_t* base, const PeHandler& v, bool token, uint32_t context, uint32_t sp)
 {
     const uint32_t r13 = ctx.r[13];
-    const uint32_t exc = (ctx.r[1] - 0x400) & ~7u;   // (its exception context, below the dispatcher's frame)
-    const uint32_t csp = exc - 0x100;
+    const auto [csp, exc] = HandlerFrame(ctx);   // (its exception context, below the dispatcher's frame)
     const uint16_t tokenValue = token ? PE_Read16(0x0E) : 0;
     if (!token)
     {
@@ -572,8 +589,7 @@ void RunCpHandler(PPCContext& ctx, uint8_t* base, const CpHandler& v, uint32_t c
         CP_Write16(0x02, (uint16_t)en);
         if (const uint32_t cb = Read32(r13 + v.bpCallback))
         {
-            const uint32_t exc = (ctx.r[1] - 0x400) & ~7u;
-            const uint32_t csp = exc - 0x100;
+            const auto [csp, exc] = HandlerFrame(ctx);
             Call(ctx, base, v.clearCtx, exc, 0, csp);
             Call(ctx, base, v.setCtx, exc, 0, csp);
             Call(ctx, base, cb, 0, 0, csp);
@@ -603,6 +619,14 @@ const SchedCalls& Sched(uint32_t dispatcher, uint32_t loadCtx)
     if (doneFor == dispatcher) return c;
     doneFor = dispatcher;
     c = {};
+    // its stack frame: the stwu r1,-N(r1) it begins with
+    s_dispatcherFrame = 40;
+    for (uint32_t a = dispatcher; a < dispatcher + 4 * 8; a += 4)
+        if (const uint32_t w = Read32(a); (w >> 16) == 0x9421 && (w & 0x8000))
+        {
+            s_dispatcherFrame = 0x10000 - (w & 0xFFFF);
+            break;
+        }
     uint32_t bls[32];
     int n = 0;
     for (uint32_t a = dispatcher; a < dispatcher + 4 * 400 && n < 32; a += 4)
@@ -617,7 +641,8 @@ const SchedCalls& Sched(uint32_t dispatcher, uint32_t loadCtx)
             c = { bls[i - 3], bls[i - 2], bls[i - 1] };
             break;
         }
-    LOG_INFO("interrupts: scheduler calls {:08x} {:08x} {:08x}", c.disable, c.enable, c.reschedule);
+    LOG_INFO("interrupts: scheduler calls {:08x} {:08x} {:08x}, the dispatcher's stack frame {} bytes", c.disable, c.enable,
+             c.reschedule, s_dispatcherFrame);
     return c;
 }
 }   // namespace
@@ -636,7 +661,7 @@ PPC_OVERRIDE(__OSDispatchInterrupt)
         return;
     }
     const uint32_t context = ctx.r[4];
-    const uint32_t sp = ctx.r[1] - 0x100;
+    const uint32_t sp = (uint32_t)ctx.r[1] - s_dispatcherFrame;
     const uint32_t intsr = PI_Read32(0x00) & ~0x00010000u;
     uint32_t cause = 0;
     if (intsr && (intsr & PI_Read32(0x04)))
@@ -849,5 +874,6 @@ ON_PROGRAM_SWITCH(NativeIrqProgramSwitched)
     s_cpVars = CpHandler{};
     s_schedFor = 0;
     s_sched = SchedCalls{};
+    s_dispatcherFrame = 40;
     s_yieldLogged = false;
 }

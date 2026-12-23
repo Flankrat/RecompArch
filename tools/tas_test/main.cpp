@@ -1661,6 +1661,35 @@ static void CaseShotsQuit()
     Poll();
 }
 
+// Names that would leave the output folder: nothing is written, one warning each, the run goes on
+static void CaseShotsOutside()
+{
+    // (last, an address with far more brackets than any real one: not readable, so the wait times out)
+    const std::string deep(200000, '[');
+    Script("s.tas", "shot ../out\nwait 1\nshot sub/../../out\nwait 1\nshot /tmp/out\nwait 1\nshot fine\nwait 1\nuntil u8 " +
+                        deep + " == 1 timeout 0.5\n");
+    Load("s.tas");
+    Tas_SetOutDir("o");
+    for (int t = 0; t < 3; t++)
+    {
+        At(t);
+        Poll();
+        Tas_OnPresent(ShotCb);
+    }
+    Check("nothing_outside", s_shots.empty(), "a screenshot name outside the output folder was used");
+    int warnings = 0;
+    for (const auto& l : s_log) warnings += l.level == 2 && Contains(l.text, "outside the output folder");
+    Check("one_warning_each", warnings == 3, std::to_string(warnings) + " warnings for three names");
+    At(3);
+    Poll();
+    Tas_OnPresent(ShotCb);
+    CheckShotPath("goes_on", 0, s_caseDir / "o" / "shots", "fine.bmp", "the run goes on after the refused names");
+    At(4);
+    Poll();
+    At(5);
+    Poll();
+}
+
 // ---- B28: memory dumps
 static void CaseDumps()
 {
@@ -2315,6 +2344,7 @@ static void RegisterCases()
     Add("shots", End::Terminate, 0, CaseShots);
     Add("shots_default", End::Terminate, 0, CaseShotsDefault);
     Add("shots_later", End::Terminate, 0, CaseShotsLater);
+    Add("shots_outside", End::Terminate, 3, CaseShotsOutside);
     Add("shots_quit", End::Terminate, 5, CaseShotsQuit);
     Add("dumps", End::Terminate, 0, CaseDumps);
     Add("calls", End::Terminate, 0, CaseCalls);
