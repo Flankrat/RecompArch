@@ -112,6 +112,14 @@ void SameLineIfRoom(float width)
         ImGui::SameLine();
 }
 
+// A greyed note, on as many lines as it needs
+void Note(const char* text)
+{
+    ImGui::PushStyleColor(ImGuiCol_Text, ImGui::GetStyleColorVec4(ImGuiCol_TextDisabled));
+    ImGui::TextWrapped("%s", text);
+    ImGui::PopStyleColor();
+}
+
 // A note after the label of a setting the running game only takes when it starts again
 std::string RestartSuffix(SettingsHost host, bool needsRestart)
 {
@@ -493,18 +501,18 @@ void BackendCombo(SettingsHost host)
         }).detach();
     const std::vector<const GfxBackend*>& list = Gfx_Backends();
     // Auto's pick: the first one that can be used (as Video_Init picks it)
-    std::string autoName = "Auto";
+    std::string autoName = "Automatic";
     for (const GfxBackend* b : list)
     {
         bool ok = false;
         if (!Gfx_BackendKnown(b, ok))
         {
-            autoName = "Auto (checking...)";
+            autoName = "Automatic (checking...)";
             break;
         }
         if (ok)
         {
-            autoName = std::string("Auto (") + b->name + ")";
+            autoName = std::string("Automatic (") + b->name + ")";
             break;
         }
     }
@@ -513,7 +521,7 @@ void BackendCombo(SettingsHost host)
     if (bool ok; cur && Gfx_BackendKnown(cur, ok) && !ok) curName += " (can't be used here)";
     bool changed = false;
     ImGui::SetNextItemWidth(RowWidth());
-    if (ImGui::BeginCombo(Tagged("Graphics backend", host, true).c_str(), curName.c_str()))
+    if (ImGui::BeginCombo(Tagged("Graphics API", host, true).c_str(), curName.c_str()))
     {
         if (ImGui::Selectable(autoName.c_str(), !cur) && cur)
         {
@@ -538,7 +546,7 @@ void BackendCombo(SettingsHost host)
         }
         ImGui::EndCombo();
     }
-    Help("The graphics API that draws the game, as Dolphin's Backend. Auto takes the first one this computer can "
+    Help("The graphics API that draws the game, as Dolphin's Backend. Automatic takes the first one this computer can "
          "use (Direct3D 11 where there is one). Another one can help when a game draws wrongly or slowly with "
          "the first. Ones this computer can't use are greyed out (hover one for why).");
     if (changed) Changed(host, true);
@@ -550,10 +558,10 @@ void AspectRows(SettingsHost host)
     Config& c = g_config;
     // the shape the picture is shown in, apart from what the game draws (Dolphin's Aspect Ratio)
     const int aspects[] = { 0, 1, 2, 3, 4 };
-    const char* aspectNames[] = { "Auto", "Force 16:9", "Force 4:3", "Stretch to window", "Custom" };
+    const char* aspectNames[] = { "Automatic", "16:9", "4:3", "Stretch to the window", "Own shape" };
     if (Combo(host, "Aspect ratio", c.aspectRatio, aspects, aspectNames, 5, false,
-              "The picture's shape on screen. Auto: 16:9 with Widescreen on, else 4:3. Stretch fills the window. "
-              "Custom: the width : height below (e.g. 21 : 9 for an ultrawide monitor)."))
+              "The picture's shape on screen. Automatic: 16:9 for a console set to widescreen, else 4:3. Stretch fills the window. "
+              "Own shape: the width : height below (e.g. 21 : 9 for an ultrawide monitor)."))
         Changed(host, false);
     if (c.aspectRatio == 4)
     {
@@ -570,8 +578,8 @@ void CropRows(SettingsHost host)
     Config& c = g_config;
     // Dolphin's Custom Crop: the game's own pixels off each edge (overscan borders, black bars
     // some games draw), the picture keeping its pixel shape
-    Check(host, "Crop", c.cropCustom, false,
-          "Cut the edges off the picture: black borders some games draw, or the overscan a TV would hide. In the game's own pixels.");
+    Check(host, "Cut the edges", c.cropCustom, false,
+          "Cuts the edges off the picture (crop): black borders some games draw, or the overscan a TV would hide. In the game's own pixels.");
     if (c.cropCustom)
     {
         ImGui::Indent();
@@ -689,12 +697,11 @@ void PlayersRows(SettingsHost host)
         // (its console family reads four Xbox controllers from this program's mappings:
         // family/family_host.cpp RaHost.pad, input/xbox_mapping.h)
         ImGui::Spacing();
-        ImGui::TextDisabled("Each player's PC controller is that player's Xbox controller, as it is. A port can have its");
-        ImGui::TextDisabled("own mapping (any controller, the keyboard) in Options > Controllers > Xbox Controllers.");
+        Note("Each player's PC controller is that player's Xbox controller, as it is. A port can have its own mapping (any controller, the keyboard) in Options > Controllers > Xbox Controllers.");
         if (Config_Layered() || host == SettingsHost::InGame)
         {
             ImGui::SeparatorText(g_uiConsole ? "Controller profiles for this console" : "Controller profiles for this game");
-            ImGui::TextDisabled(g_uiConsole ? "A profile saved in Options > Controllers that its games use instead of the port's own mapping."
+            Note(g_uiConsole ? "A profile saved in Options > Controllers that its games use instead of the port's own mapping."
                                             : "A profile saved in Options > Controllers that this game uses instead of the port's own mapping.");
             for (int i = 0; i < 4; i++)
             {
@@ -777,7 +784,7 @@ void PlayersRows(SettingsHost host)
     if (Config_Layered() || host == SettingsHost::InGame)
     {
         ImGui::SeparatorText(g_uiConsole ? "Controller profiles for this console" : "Controller profiles for this game");
-        ImGui::TextDisabled(g_uiConsole ? "A profile saved in Options > Controllers that its games use instead of the port's own mapping."
+        Note(g_uiConsole ? "A profile saved in Options > Controllers that its games use instead of the port's own mapping."
                                         : "A profile saved in Options > Controllers that this game uses instead of the port's own mapping.");
         for (int i = 0; i < 4; i++)
         {
@@ -788,7 +795,7 @@ void PlayersRows(SettingsHost host)
         }
     }
     if (!BindingsAsGameCube())
-        ImGui::TextDisabled(ps ? "On PlayStation pads, the PS button (or Create and Options together) gives the Wii HOME button."
+        Note(ps ? "On PlayStation pads, the PS button (or Create and Options together) gives the Wii HOME button."
                                : "On other pads, View and Start together give the Wii HOME button.");
 }
 
@@ -796,7 +803,7 @@ void ButtonRows(SettingsHost host)
 {
     Config& c = g_config;
     const bool ps = Pad_PlayStation(0);
-    ImGui::TextDisabled(BindingsAsGameCube() ? "Names for player 1's GameCube controller; rows the GameCube controller doesn't have are hidden."
+    Note(BindingsAsGameCube() ? "Names for player 1's GameCube controller; rows the GameCube controller doesn't have are hidden."
                                              : "Names for player 1's Wii Remote and Nunchuk; rows that do nothing in this game are hidden.");
     // what config.ini stores for a button (the names input/gamepad.cpp reads; NONE: unbound),
     // and how each is shown for an Xbox-style and a PlayStation controller, in the same order
@@ -907,7 +914,7 @@ void KeyRows(SettingsHost host)
         s_keyWait = -1;
         Changed(host, false);
     }
-    ImGui::TextDisabled(!BindingsAsGameCube() ? "Fullscreen, pause and screenshot keys are in Options > Hotkey Settings. The mouse moves the Wii Remote's pointer."
+    Note(!BindingsAsGameCube() ? "Fullscreen, pause and screenshot keys are in Options > Hotkey Settings. The mouse moves the Wii Remote's pointer."
                                 : "Fullscreen, pause and screenshot keys are in Options > Hotkey Settings.");
 }
 
@@ -939,7 +946,7 @@ void KinectRows(SettingsHost host)
         constexpr int kBodyInputCount = int(sizeof(kBodyInputs) / sizeof(kBodyInputs[0]));
         const bool perGame = !g_uiConsole && (Config_Layered() || host == SettingsHost::InGame);
         if (!perGame)
-            ImGui::TextDisabled("A webcam or a Kinect is chosen in each game's own settings (Properties > Settings); off unless picked there.");
+            Note("A webcam or a Kinect is chosen in each game's own settings (Properties > Settings); off unless picked there.");
         else
         {
             const bool wasWebcam = c.bodyInput == "webcam";
@@ -975,12 +982,12 @@ void KinectRows(SettingsHost host)
                       "Some cameras (phone webcam apps) hand over a mirrored picture; nothing in a picture tells, so say so here "
                       "if your left and right come out swapped.");
                 CameraUI_Preview(c.cameraDevice, c.cameraMirror, HubGame_Running() && HubGame_CameraOn());
-                ImGui::TextDisabled("Pictures stay on this PC: none is saved or sent.");
+                Note("Pictures stay on this PC: none is saved or sent.");
             }
         }
         ImGui::SeparatorText("Kinect actions (no sensor needed)");
-        ImGui::TextDisabled("This game is played with Kinect. Without a sensor these Xbox controls make the motions; map");
-        ImGui::TextDisabled(c.bodyInput == "webcam" ? "them to any keys or controller like any Xbox control (they take over from the webcam while used)."
+        Note("This game is played with Kinect. Without a sensor these Xbox controls make the motions; map");
+        Note(c.bodyInput == "webcam" ? "them to any keys or controller like any Xbox control (they take over from the webcam while used)."
                                                     : "them to any keys or controller like any Xbox control. No camera or microphone is used.");
         if (ImGui::BeginTable("##bodyactions", 2, ImGuiTableFlags_RowBg | ImGuiTableFlags_SizingFixedFit))
         {
@@ -998,7 +1005,7 @@ void KinectRows(SettingsHost host)
     }
     else if (g_uiConsole)
     {
-        ImGui::TextDisabled("Kinect games: a webcam or a Kinect is chosen in each game's own settings, and is off until then.");
+        Note("Kinect games: a webcam or a Kinect is chosen in each game's own settings, and is off until then.");
     }
 }
 
@@ -1531,18 +1538,19 @@ void ConsolesOfRow(const SettingRow& row)
     const bool open = opened.count(row.id) != 0;
     const float em = ImGui::GetFontSize();
     ImGui::PushID(row.id.c_str());
-    const std::string count = std::format("     {} console{}", has.size(), has.size() == 1 ? "" : "s");
-    SameLineIfRoom(ImGui::CalcTextSize(count.c_str()).x);
+    const std::string count = std::format("{} console{}", has.size(), has.size() == 1 ? "" : "s");
+    SameLineIfRoom(ImGui::CalcTextSize(count.c_str()).x + em);
     ImGui::AlignTextToFramePadding();
+    const ImVec2 at = ImGui::GetCursorScreenPos();
+    ImGui::SetCursorPosX(ImGui::GetCursorPosX() + em);
     if (ImGui::TextLink((count + "###consoles").c_str()))
     {
         if (open) opened.erase(row.id);
         else opened.insert(row.id);
     }
     Help("Shows the value of each console, to change it there.");
-    const ImVec2 at = ImGui::GetItemRectMin();
-    ImGui::RenderArrow(ImGui::GetWindowDrawList(), ImVec2(at.x + em * 0.1f, at.y + (ImGui::GetItemRectSize().y - em) * 0.5f),
-                       ImGui::GetColorU32(ImGuiCol_TextLink), open ? ImGuiDir_Down : ImGuiDir_Right, 0.8f);
+    ImGui::RenderArrow(ImGui::GetWindowDrawList(), ImVec2(at.x, ImGui::GetItemRectMin().y + (ImGui::GetItemRectSize().y - em) * 0.5f),
+                       ImGui::GetColorU32(ImGuiCol_TextLink), open ? ImGuiDir_Down : ImGuiDir_Right, 0.75f);
     // (one with a value line of its own differs when it reads differently, own or not)
     const SettingLine& general = row.lines.front();
     const std::string usual = ValueName(row, general, ValueIn(InUse(), general.section, Setting_Keys(general).front()).value);
@@ -1633,7 +1641,17 @@ void PageRows(SettingsHost host, const std::string& console, bool game, const st
         any |= !rows.empty();
     };
     if (!only.empty() || !advanced.empty()) ImGui::SeparatorText(game ? (Console_Name(console.c_str()) + " only").c_str() : "Only on this console");
-    draw(only);
+    // (long lists of their own: folded until asked for, and saying so when something in them is changed)
+    auto folded = [&](const std::pair<const SettingRow*, const SettingLine*>& entry) {
+        static const std::set<std::string> kLong = { "usb_microphones", "usb_devices", "buttons", "keys" };
+        const auto& [row, line] = entry;
+        if (!all || !kLong.count(row->id)) return draw({ entry });
+        any = true;
+        if (!Fold((row->name + (OwnIn(InUse(), *line) ? " (changed)" : "")).c_str(), row->id)) return;
+        draw({ entry });
+        ImGui::TreePop();
+    };
+    for (const auto& entry : only) folded(entry);
     if (!all) draw(advanced);
     else if (!advanced.empty() && Fold(std::format("Advanced ({})", advanced.size()).c_str(), "advanced"))
     {
@@ -1648,16 +1666,7 @@ void PageRows(SettingsHost host, const std::string& console, bool game, const st
         draw({ entry });
     }
     if (!controls.empty()) ImGui::SeparatorText("Controllers");
-    for (const auto& entry : controls)
-    {
-        // (long lists: folded until asked for)
-        if (entry.first->id == "players" || !all) draw({ entry });
-        else if (Fold(entry.first->name.c_str(), entry.first->id))
-        {
-            draw({ entry });
-            ImGui::TreePop();
-        }
-    }
+    for (const auto& entry : controls) folded(entry);
     if (layered && (!general.empty() || !hidden.empty()))
         ImGui::SeparatorText(game ? "General settings changed for this game" : "General settings changed for this console");
     heading.clear();
@@ -1669,7 +1678,7 @@ void PageRows(SettingsHost host, const std::string& console, bool game, const st
     }
     if (!hidden.empty())
     {
-        ImGui::SetNextItemWidth(RowWidth());
+        ImGui::SetNextItemWidth(std::max(RowWidth(), ImGui::CalcTextSize("Change another one...").x + ImGui::GetFrameHeight() * 1.6f));
         if (ImGui::BeginCombo("##another", "Change another one...", ImGuiComboFlags_HeightLarge))
         {
             for (const auto& [row, line] : hidden)
@@ -1681,7 +1690,7 @@ void PageRows(SettingsHost host, const std::string& console, bool game, const st
     }
     ImGui::Spacing();
     if (!any) ImGui::TextDisabled(differs ? "Nothing here differs from the general settings." : "No setting found.");
-    if (all) ImGui::TextDisabled("Settings are kept in %s", Config_Path().c_str());
+    if (all) Note(("Settings are kept in " + Config_Path()).c_str());
 }
 
 // Every setting the words are found in, to change it right there: the general ones, then each console's
