@@ -109,8 +109,10 @@ endforeach()
 # (the small consoles' games need no recipe: the hub plays them, runtime/install/rom_games.h)
 if(GAME_COUNT GREATER 1 AND NOT ANDROID)
     set(APP_HAS_gb true)
+    set(APP_HAS_ps1 true)
 else()
     set(APP_HAS_gb false)
+    set(APP_HAS_ps1 false)
 endif()
 foreach(json ${GAME_JSONS})
     get_filename_component(dir ${json} DIRECTORY)
@@ -395,6 +397,41 @@ if(WIN32 OR LINUX)
     if(RECOMP_PLAYER_KEYS)
         target_compile_definitions(recomparch_key_test_off PRIVATE RECOMP_PLAYER_KEYS=0)
     endif()
+    # PSP programs (runtime/install/psp_plain.h, PSP-KEYS-DESIGN.md): a plain BOOT.BIN and the player's own
+    # decrypted copy work in every build. recomp_psp_decrypt is PPSSPP's decryption (libkirk, PrxDecrypter.cpp;
+    # GPL, see CREDITS.md) with every built-in key removed: the values come by name from the player's key file.
+    # It is built only with RECOMP_PLAYER_KEYS=ON. recomparch_psp_key_test (made-up values only) runs in both
+    # builds: with OFF it checks that decryption is reported as not supported.
+    if(RECOMP_PLAYER_KEYS)
+        set(_psp_dec runtime/install/psp_decrypt)
+        add_library(recomp_psp_decrypt STATIC ${_psp_dec}/ext/libkirk/kirk_engine.c ${_psp_dec}/ext/libkirk/AES.c
+                    ${_psp_dec}/ext/libkirk/bn.c ${_psp_dec}/ext/libkirk/ec.c ${_psp_dec}/ext/libkirk/psp_sha1.cpp
+                    ${_psp_dec}/Core/ELF/PrxDecrypter.cpp)
+        target_include_directories(recomp_psp_decrypt PRIVATE ${_psp_dec})
+        if(MSVC_FRONTEND)
+            target_compile_options(recomp_psp_decrypt PRIVATE $<$<COMPILE_LANGUAGE:CXX>:/EHsc> $<$<COMPILE_LANGUAGE:CXX>:/std:c++latest>
+                                   /utf-8 /W0)
+            target_compile_definitions(recomp_psp_decrypt PRIVATE _CRT_SECURE_NO_WARNINGS)
+        else()
+            target_compile_options(recomp_psp_decrypt PRIVATE -w)   # PPSSPP's and libkirk's code as it came
+        endif()
+    endif()
+    add_executable(recomparch_psp_key_test tools/psp_key_test/main.cpp runtime/install/psp_plain.cpp
+                   runtime/install/player_key_named.cpp ${_key_test_sha1})
+    target_include_directories(recomparch_psp_key_test PRIVATE runtime/install runtime)
+    if(RECOMP_PLAYER_KEYS)
+        target_link_libraries(recomparch_psp_key_test PRIVATE recomp_psp_decrypt)
+    endif()
+    if(WIN32)
+        target_link_libraries(recomparch_psp_key_test PRIVATE bcrypt)
+        target_compile_definitions(recomparch_psp_key_test PRIVATE NOMINMAX WIN32_LEAN_AND_MEAN _CRT_SECURE_NO_WARNINGS)
+    endif()
+    if(MSVC_FRONTEND)
+        target_compile_options(recomparch_psp_key_test PRIVATE /EHsc /std:c++latest /utf-8)
+    endif()
+    set_target_properties(recomparch_psp_key_test PROPERTIES RUNTIME_OUTPUT_DIRECTORY ${RECOMP_OUT_DIR}
+                                                             RUNTIME_OUTPUT_DIRECTORY_RELWITHDEBINFO ${RECOMP_OUT_DIR}
+                                                             RUNTIME_OUTPUT_DIRECTORY_RELEASE ${RECOMP_OUT_DIR})
     if(WIN32)
         target_compile_definitions(recomp_installer PUBLIC NOMINMAX WIN32_LEAN_AND_MEAN _CRT_SECURE_NO_WARNINGS)
         target_sources(recomp_installer PRIVATE runtime/platform/win32/sha1.cpp)
@@ -729,6 +766,20 @@ if(WIN32 OR LINUX)
     set_target_properties(recomparch_gamedll_test PROPERTIES RUNTIME_OUTPUT_DIRECTORY ${RECOMP_OUT_DIR}
                                                     RUNTIME_OUTPUT_DIRECTORY_RELWITHDEBINFO ${RECOMP_OUT_DIR}
                                                     RUNTIME_OUTPUT_DIRECTORY_RELEASE ${RECOMP_OUT_DIR})
+    if(WIN32)
+        # recomparch_gamedll_probe.dll: a valid library whose DllMain writes down the loading thread's
+        # error mode; the test loads it quietly and checks the mode (tools/gamedll_test/mode_probe.cpp).
+        # Only for the test: tools/package.ps1 copies named libraries, never this one.
+        add_library(recomparch_gamedll_probe SHARED tools/gamedll_test/mode_probe.cpp)
+        if(NOT MSVC_FRONTEND)
+            target_link_options(recomparch_gamedll_probe PRIVATE -static-libstdc++ -static-libgcc)
+        endif()
+        set_target_properties(recomparch_gamedll_probe PROPERTIES PREFIX ""
+                                                       RUNTIME_OUTPUT_DIRECTORY ${RECOMP_OUT_DIR}
+                                                       RUNTIME_OUTPUT_DIRECTORY_RELWITHDEBINFO ${RECOMP_OUT_DIR}
+                                                       RUNTIME_OUTPUT_DIRECTORY_RELEASE ${RECOMP_OUT_DIR})
+        add_dependencies(recomparch_gamedll_test recomparch_gamedll_probe)
+    endif()
 
     # recomparch_gb_test: recompiled Game Boy code (tools/gameboy, runtime/gameboy) against SameBoy's
     # interpreter, compared after every instruction, on programs made here (tools/gb_test)
@@ -766,6 +817,25 @@ if(WIN32 OR LINUX)
                               RUNTIME_OUTPUT_DIRECTORY_RELWITHDEBINFO ${RECOMP_OUT_DIR}
                               RUNTIME_OUTPUT_DIRECTORY_RELEASE ${RECOMP_OUT_DIR})
     endif()
+
+    # recomparch_ps1_family_test: the PlayStation family (runtime/ps1) driven by a made-up hub, with our own game
+    # (tools/tests/ps1/game.c, compiled in programs.zip beside it)
+    include(cmake/beetle-psx.cmake)
+    set(PS1_TEST_DIR ${CMAKE_BINARY_DIR}/ps1_test)
+    set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS tools/tests/ps1/programs.zip)
+    file(ARCHIVE_EXTRACT INPUT ${CMAKE_SOURCE_DIR}/tools/tests/ps1/programs.zip DESTINATION ${PS1_TEST_DIR} PATTERNS "game-O2")
+    add_executable(recomparch_ps1_family_test tools/ps1_test/family_main.cpp)
+    target_include_directories(recomparch_ps1_family_test PRIVATE runtime)
+    target_compile_definitions(recomparch_ps1_family_test PRIVATE PS1_TEST_PROGRAM="${PS1_TEST_DIR}/game-O2")
+    target_link_libraries(recomparch_ps1_family_test PRIVATE recomp_ps1)
+    if(MSVC_FRONTEND)
+        target_compile_options(recomparch_ps1_family_test PRIVATE /EHsc /utf-8 /std:c++latest)
+    else()
+        target_link_options(recomparch_ps1_family_test PRIVATE -static-libstdc++ -static-libgcc)
+    endif()
+    set_target_properties(recomparch_ps1_family_test PROPERTIES RUNTIME_OUTPUT_DIRECTORY ${RECOMP_OUT_DIR}
+                                                     RUNTIME_OUTPUT_DIRECTORY_RELWITHDEBINFO ${RECOMP_OUT_DIR}
+                                                     RUNTIME_OUTPUT_DIRECTORY_RELEASE ${RECOMP_OUT_DIR})
 
     # recomparch_v810_test: the Virtual Boy's processor (tools/v810, runtime/v810): arithmetic,
     # exceptions, and recompiled code against the interpreter on programs made here
@@ -860,6 +930,96 @@ if(WIN32 OR LINUX)
                                                      RUNTIME_OUTPUT_DIRECTORY_RELWITHDEBINFO ${RECOMP_OUT_DIR}
                                                      RUNTIME_OUTPUT_DIRECTORY_RELEASE ${RECOMP_OUT_DIR})
     endif()
+
+    # recomparch_spc700_test, recomparch_w65816_test: the SNES's sound and main processors (tools/spc700,
+    # tools/w65816, tools/cpu8 and their runtime/ folders), checked the same way
+    if(Python3_FOUND)
+        foreach(cpu spc700 w65816)
+            set(CPU_GEN ${CMAKE_BINARY_DIR}/${cpu})
+            file(MAKE_DIRECTORY ${CPU_GEN})
+            set(CPU_TOOLS ${CMAKE_SOURCE_DIR}/tools/${cpu}/isa.py ${CMAKE_SOURCE_DIR}/tools/${cpu}/semantics.py
+                          ${CMAKE_SOURCE_DIR}/tools/cpu8/text.py)
+            add_custom_command(OUTPUT ${CPU_GEN}/${cpu}_interp.inc
+                COMMAND ${Python3_EXECUTABLE} ${CMAKE_SOURCE_DIR}/tools/${cpu}/gen_interp.py ${CPU_GEN}/${cpu}_interp.inc
+                DEPENDS ${CPU_TOOLS} ${CMAKE_SOURCE_DIR}/tools/${cpu}/gen_interp.py VERBATIM)
+            add_custom_command(OUTPUT ${CPU_GEN}/${cpu}_programs.inc
+                COMMAND ${Python3_EXECUTABLE} ${CMAKE_SOURCE_DIR}/tools/${cpu}_test/make_tests.py ${CPU_GEN}/${cpu}_programs.inc
+                DEPENDS ${CPU_TOOLS} ${CMAKE_SOURCE_DIR}/tools/${cpu}/emit_blocks.py ${CMAKE_SOURCE_DIR}/tools/${cpu}/flow.py
+                        ${CMAKE_SOURCE_DIR}/tools/cpu8/blocks.py ${CMAKE_SOURCE_DIR}/tools/${cpu}_test/make_tests.py VERBATIM)
+            add_executable(recomparch_${cpu}_test tools/${cpu}_test/main.cpp ${CPU_GEN}/${cpu}_interp.inc
+                           ${CPU_GEN}/${cpu}_programs.inc)
+            target_include_directories(recomparch_${cpu}_test PRIVATE runtime tools tools/${cpu}_test ${CPU_GEN})
+            if(MSVC_FRONTEND)
+                target_compile_options(recomparch_${cpu}_test PRIVATE /EHsc /utf-8 /std:c++latest)
+                target_compile_definitions(recomparch_${cpu}_test PRIVATE _CRT_SECURE_NO_WARNINGS)
+            else()
+                target_link_options(recomparch_${cpu}_test PRIVATE -static-libstdc++ -static-libgcc)
+            endif()
+            set_target_properties(recomparch_${cpu}_test PROPERTIES RUNTIME_OUTPUT_DIRECTORY ${RECOMP_OUT_DIR}
+                                                         RUNTIME_OUTPUT_DIRECTORY_RELWITHDEBINFO ${RECOMP_OUT_DIR}
+                                                         RUNTIME_OUTPUT_DIRECTORY_RELEASE ${RECOMP_OUT_DIR})
+        endforeach()
+    endif()
+
+    # recomparch_snes_test: the SNES's cartridges (runtime/snes), against what the recompiler's reader says (tools/snes)
+    if(Python3_FOUND)
+        set(SNES_GEN ${CMAKE_BINARY_DIR}/snes)
+        file(MAKE_DIRECTORY ${SNES_GEN})
+        add_custom_command(OUTPUT ${SNES_GEN}/snes_recipes.inc
+            COMMAND ${Python3_EXECUTABLE} ${CMAKE_SOURCE_DIR}/tools/snes_test/make_tests.py ${SNES_GEN}/snes_recipes.inc
+            DEPENDS ${CMAKE_SOURCE_DIR}/tools/snes_test/make_tests.py ${CMAKE_SOURCE_DIR}/tools/snes/cartridge.py VERBATIM)
+        add_executable(recomparch_snes_test tools/snes_test/main.cpp runtime/snes/snes_cartridge.c runtime/snes/snes_smooth.c
+                       runtime/snes/smooth4.c ${SNES_GEN}/snes_recipes.inc)
+        target_include_directories(recomparch_snes_test PRIVATE runtime ${SNES_GEN})
+        if(MSVC_FRONTEND)
+            target_compile_options(recomparch_snes_test PRIVATE /EHsc /utf-8)
+        else()
+            target_link_options(recomparch_snes_test PRIVATE -static-libstdc++ -static-libgcc)
+        endif()
+        set_target_properties(recomparch_snes_test PROPERTIES RUNTIME_OUTPUT_DIRECTORY ${RECOMP_OUT_DIR}
+                                                     RUNTIME_OUTPUT_DIRECTORY_RELWITHDEBINFO ${RECOMP_OUT_DIR}
+                                                     RUNTIME_OUTPUT_DIRECTORY_RELEASE ${RECOMP_OUT_DIR})
+    endif()
+
+    # recomparch_snes_machine_test: a whole SNES (runtime/retro_mesen) with programs of our own
+    if(Python3_FOUND)
+        include(cmake/mesen.cmake)
+        file(GLOB SNES_PARTS CONFIGURE_DEPENDS ${CMAKE_SOURCE_DIR}/tools/snes/*.py ${CMAKE_SOURCE_DIR}/tools/cpu8/*.py
+             ${CMAKE_SOURCE_DIR}/tools/w65816/*.py ${CMAKE_SOURCE_DIR}/tools/spc700/*.py)
+        add_custom_command(OUTPUT ${SNES_GEN}/machine_programs.inc
+            COMMAND ${Python3_EXECUTABLE} ${CMAKE_SOURCE_DIR}/tools/snes_test/make_machine.py ${SNES_GEN}/machine_programs.inc
+            DEPENDS ${CMAKE_SOURCE_DIR}/tools/snes_test/make_machine.py ${SNES_PARTS} VERBATIM)
+        add_executable(recomparch_snes_machine_test tools/snes_test/machine_test.cpp ${SNES_GEN}/machine_programs.inc)
+        target_include_directories(recomparch_snes_machine_test PRIVATE runtime ${SNES_GEN})
+        set_target_properties(recomparch_snes_machine_test PROPERTIES CXX_STANDARD 20)
+        target_link_libraries(recomparch_snes_machine_test PRIVATE retro_mesen)
+        if(MSVC_FRONTEND)
+            target_compile_options(recomparch_snes_machine_test PRIVATE /EHsc /utf-8)
+            target_compile_definitions(recomparch_snes_machine_test PRIVATE _CRT_SECURE_NO_WARNINGS)
+        else()
+            target_link_options(recomparch_snes_machine_test PRIVATE -static-libstdc++ -static-libgcc)
+        endif()
+        set_target_properties(recomparch_snes_machine_test PROPERTIES RUNTIME_OUTPUT_DIRECTORY ${RECOMP_OUT_DIR}
+                                                     RUNTIME_OUTPUT_DIRECTORY_RELWITHDEBINFO ${RECOMP_OUT_DIR}
+                                                     RUNTIME_OUTPUT_DIRECTORY_RELEASE ${RECOMP_OUT_DIR})
+    endif()
+
+    # recomparch_smooth4_test: the SNES sound chip's smoothing (runtime/snes/smooth4.c), against its formula
+    add_executable(recomparch_smooth4_test tools/snes_test/smooth4_test.c runtime/snes/smooth4.c)
+    target_include_directories(recomparch_smooth4_test PRIVATE runtime/snes)
+    if(NOT MSVC_FRONTEND)
+        target_link_libraries(recomparch_smooth4_test PRIVATE m)
+    endif()
+    set_target_properties(recomparch_smooth4_test PROPERTIES RUNTIME_OUTPUT_DIRECTORY ${RECOMP_OUT_DIR}
+                                                 RUNTIME_OUTPUT_DIRECTORY_RELWITHDEBINFO ${RECOMP_OUT_DIR}
+                                                 RUNTIME_OUTPUT_DIRECTORY_RELEASE ${RECOMP_OUT_DIR})
+
+    # recomparch_snes_boot_test: how a SNES game sends its first sound program (runtime/snes/snes_boot.c)
+    add_executable(recomparch_snes_boot_test tools/snes_test/snes_boot_test.c runtime/snes/snes_boot.c)
+    target_include_directories(recomparch_snes_boot_test PRIVATE runtime/snes)
+    set_target_properties(recomparch_snes_boot_test PROPERTIES RUNTIME_OUTPUT_DIRECTORY ${RECOMP_OUT_DIR}
+                                                   RUNTIME_OUTPUT_DIRECTORY_RELWITHDEBINFO ${RECOMP_OUT_DIR}
+                                                   RUNTIME_OUTPUT_DIRECTORY_RELEASE ${RECOMP_OUT_DIR})
 
     # recomparch_sega_test: the Genesis (runtime/retro_sega) with a test program of its own, interpreted,
     # recompiled, saved and loaded (tools/sega_test)
@@ -969,6 +1129,23 @@ if(WIN32 OR LINUX)
     set_target_properties(recomparch_family_test PROPERTIES RUNTIME_OUTPUT_DIRECTORY ${RECOMP_OUT_DIR}
                                                    RUNTIME_OUTPUT_DIRECTORY_RELWITHDEBINFO ${RECOMP_OUT_DIR}
                                                    RUNTIME_OUTPUT_DIRECTORY_RELEASE ${RECOMP_OUT_DIR})
+
+    # recomparch_gc_adapter_test: only a GameCube/Wii game with a port on Auto or the adapter opens
+    # the GameCube Controller Adapter or shows its notices; the real gc_adapter.cpp on a made-up
+    # USB/HID layer (tools/gc_adapter_test)
+    add_executable(recomparch_gc_adapter_test tools/gc_adapter_test/main.cpp runtime/input/gc_adapter.cpp)
+    target_include_directories(recomparch_gc_adapter_test PRIVATE runtime)
+    if(MSVC_FRONTEND)
+        target_compile_options(recomparch_gc_adapter_test PRIVATE /EHsc /utf-8 /std:c++latest)
+        target_compile_definitions(recomparch_gc_adapter_test PRIVATE NOMINMAX _CRT_SECURE_NO_WARNINGS)
+    else()
+        target_compile_options(recomparch_gc_adapter_test PRIVATE -include ${CMAKE_SOURCE_DIR}/runtime/platform/compat.h)
+        target_link_options(recomparch_gc_adapter_test PRIVATE -static-libstdc++ -static-libgcc)
+        target_link_libraries(recomparch_gc_adapter_test PRIVATE pthread)
+    endif()
+    set_target_properties(recomparch_gc_adapter_test PROPERTIES RUNTIME_OUTPUT_DIRECTORY ${RECOMP_OUT_DIR}
+                                                       RUNTIME_OUTPUT_DIRECTORY_RELWITHDEBINFO ${RECOMP_OUT_DIR}
+                                                       RUNTIME_OUTPUT_DIRECTORY_RELEASE ${RECOMP_OUT_DIR})
 
     # recomparch_nds_test: the Nintendo DS (runtime/nds, cmake/nds.cmake) with small programs written
     # for it: answers, pictures, sound, saves, damaged files, the family on a made-up host (tools/nds_test)
@@ -1140,7 +1317,7 @@ if(WIN32 OR LINUX)
     # (library.cpp asks rom_games.cpp whether a file is a small console's game)
     add_executable(recomparch_damaged_test tools/damaged_test/main.cpp runtime/ui/library.cpp
                                            runtime/install/rom_games.cpp ${RECOMP_READER_SOURCES})
-    add_executable(recomparch_fuzz tools/fuzz/fuzz.cpp tools/fuzz/archive.cpp ${RECOMP_READER_SOURCES}
+    add_executable(recomparch_fuzz tools/fuzz/fuzz.cpp tools/fuzz/archive.cpp tools/fuzz/disc_image.cpp ${RECOMP_READER_SOURCES}
                                    runtime/gx/hires.cpp runtime/mods/mods.cpp runtime/mods/mod_install.cpp
                                    runtime/mods/gamebanana.cpp runtime/mods/file_map.cpp runtime/gecko/gecko_engine.cpp
                                    runtime/gecko/gecko_list.cpp runtime/steam_shortcuts.cpp
@@ -1759,12 +1936,17 @@ foreach(console arm dreamcast n3ds ps2 ps3 psp vita)
     list(FILTER RUNTIME_SOURCES EXCLUDE REGEX "/runtime/${console}/")
 endforeach()
 list(FILTER RUNTIME_SOURCES EXCLUDE REGEX "/runtime/(install|platform)/")
-# (libraries of their own: cmake/retro.cmake, cmake/sameboy.cmake)
-list(FILTER RUNTIME_SOURCES EXCLUDE REGEX "/runtime/(retro|gameboy)/")
+# (libraries of their own: cmake/retro.cmake, cmake/sameboy.cmake, cmake/beetle-psx.cmake)
+list(FILTER RUNTIME_SOURCES EXCLUDE REGEX "/runtime/(retro|gameboy|ps1)/")
 # (the Kinect driver library's own files: cmake/kinect.cmake)
 list(FILTER RUNTIME_SOURCES EXCLUDE REGEX "/runtime/motion/kinect_driver/")
+# (consoles on MesenCE's chips, in preparation: libraries of their own, cmake/mesen.cmake)
+list(FILTER RUNTIME_SOURCES EXCLUDE REGEX "/runtime/retro_mesen/")
+
 # (the Saturn family is a library of its own: cmake/saturn.cmake)
 list(FILTER RUNTIME_SOURCES EXCLUDE REGEX "/runtime/saturn/")
+# (the disc image reader is a library of its own, recomp_disc: cmake/disc.cmake. Only it knows where libchdr lies)
+list(FILTER RUNTIME_SOURCES EXCLUDE REGEX "/runtime/disc/")
 # compiled into each game's library, not into the program (tools/build_game_dll.py)
 list(FILTER RUNTIME_SOURCES EXCLUDE REGEX "/(game|hot)_dll_support[.]cpp$")
 # the Nintendo DS (in preparation): a library of its own, only in recomparch_nds_test so far (cmake/nds.cmake)
@@ -1889,9 +2071,11 @@ target_include_directories(RecompArch PRIVATE ${CMAKE_BINARY_DIR}/gx)
 # Dolphin (its USE_MGBA is on for Android too)
 include(cmake/mgba.cmake)
 target_link_libraries(RecompArch PRIVATE mgba)
-# the Game Boy (runtime/gameboy, cmake/sameboy.cmake); not in the Android app yet
+# the Game Boy (runtime/gameboy, cmake/sameboy.cmake) and the PlayStation (runtime/ps1,
+# cmake/beetle-psx.cmake); not in the Android app yet
 if(NOT ANDROID)
-    target_link_libraries(RecompArch PRIVATE recomp_gameboy)
+    include(cmake/beetle-psx.cmake)
+    target_link_libraries(RecompArch PRIVATE recomp_gameboy recomp_ps1)
 endif()
 target_compile_definitions(RecompArch PRIVATE RECOMP_HAS_MGBA)
 if(NOT ANDROID)
@@ -2054,6 +2238,7 @@ add_custom_command(TARGET RecompArch POST_BUILD
     COMMAND ${CMAKE_COMMAND} -E copy ${RECOMP_DEPS_PREFIX}/zlib/src/recomp_zlib/LICENSE ${RECOMP_OUT_DIR}/licenses/zlib-LICENSE.txt
     COMMAND ${CMAKE_COMMAND} -E copy ${RECOMP_RCHEEVOS_LICENSE} ${RECOMP_OUT_DIR}/licenses/rcheevos-LICENSE.txt
     COMMAND ${CMAKE_COMMAND} -E copy ${RECOMP_MONOCYPHER_LICENSE} ${RECOMP_OUT_DIR}/licenses/Monocypher-LICENCE.txt
+    COMMAND ${CMAKE_COMMAND} -E copy ${CMAKE_SOURCE_DIR}/runtime/disc/libchdr_LICENSES.txt ${RECOMP_OUT_DIR}/licenses/libchdr-LICENSES.txt
     COMMAND ${CMAKE_COMMAND} -E copy ${RECOMP_GLSLANG_LICENSE} ${RECOMP_OUT_DIR}/licenses/glslang-LICENSE.txt
     COMMAND ${CMAKE_COMMAND} -E copy ${RECOMP_SPIRV_CROSS_LICENSE} ${RECOMP_OUT_DIR}/licenses/SPIRV-Cross-LICENSE-MIT.txt
     COMMAND ${CMAKE_COMMAND} -E copy ${RECOMP_DEPS_PREFIX}/xz/src/recomp_lzma/COPYING.0BSD ${RECOMP_OUT_DIR}/licenses/liblzma-COPYING.0BSD.txt
@@ -2071,6 +2256,13 @@ endif()
 if(RECOMP_SAMEBOY_LICENSE AND NOT ANDROID)
     add_custom_command(TARGET RecompArch POST_BUILD
         COMMAND ${CMAKE_COMMAND} -E copy ${RECOMP_SAMEBOY_LICENSE} ${RECOMP_OUT_DIR}/licenses/SameBoy-LICENSE.txt
+        VERBATIM)
+endif()
+# Beetle PSX's (GPL-2.0) and that of libretro's helpers in it (MIT), likewise (cmake/beetle-psx.cmake)
+if(RECOMP_BEETLE_PSX_LICENSE AND NOT ANDROID)
+    add_custom_command(TARGET RecompArch POST_BUILD
+        COMMAND ${CMAKE_COMMAND} -E copy ${RECOMP_BEETLE_PSX_LICENSE} ${RECOMP_OUT_DIR}/licenses/Beetle-PSX-COPYING.txt
+        COMMAND ${CMAKE_COMMAND} -E copy ${CMAKE_SOURCE_DIR}/runtime/ps1/core/libretro-common-LICENSE.txt ${RECOMP_OUT_DIR}/licenses/
         VERBATIM)
 endif()
 # libusb's licence (LGPL-2.1), likewise (cmake/libusb.cmake)
@@ -2181,6 +2373,8 @@ endif()
 # The Xbox 360 and original Xbox cores (cores/x360, cores/xbox) with the pinned LLVM, when
 # -DRECOMP_BUILD_CORES=ON (cmake/cores.cmake; their toolkits: python tools/fetch_cores.py)
 include(cmake/cores.cmake)
+# The disc image reader the CD, GD-ROM and DVD consoles share (runtime/disc), its test, and its part of recomparch_fuzz
+include(cmake/disc.cmake)
 # The Wii U family's library (runtime/cafe)
 if(WIN32 OR LINUX)
     include(cmake/cafe.cmake)
