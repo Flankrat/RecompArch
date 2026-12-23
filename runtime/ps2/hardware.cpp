@@ -414,6 +414,7 @@ void Run(Machine& h, int64_t now)
         h.now = now;
         return;
     }
+    h.seen_at = 0;
     const uint32_t before = Csr(h);
     for (;;)
     {
@@ -719,7 +720,7 @@ bool Write(Machine& h, uint32_t address, const void* in, uint32_t size)
 {
     if (!Mine(address))
         return false;
-    h.quiet_until = 0;
+    h.quiet_until = 0, h.seen_at = 0;
     const uint32_t place = address & 15, line = address & ~15u, all = std::min(size, 16 - place);
     if (address >= 0x10004000 && address < 0x10007000)
     {

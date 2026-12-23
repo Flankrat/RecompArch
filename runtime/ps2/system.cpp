@@ -77,9 +77,20 @@ void System::ReadHardware(void* user, uint32_t address, void* out, uint32_t size
 {
     auto& m = *(System*)user;
     const uint32_t p = address & 0x1FFFFFFF;
-    CatchUp(user);
-    if (hw::Read(m.hw_, p, out, size))
+    hw::Machine& h = m.hw_;
+    if (p == h.seen_at && size == h.seen_size && m.s_.cycles < h.quiet_until && !m.vu_[0].running && !m.vu_[1].running)
+    {
+        std::memcpy(out, &h.seen, size);
         return;
+    }
+    CatchUp(user);
+    if (hw::Read(h, p, out, size))
+    {
+        // (the transfers' registers, I_STAT and CSR: a timer's count goes on, and reading a queue takes from it)
+        if ((size == 4 || size == 8) && ((p >= 0x10008000 && p <= 0x1000F000) || p == 0x12001000))
+            h.seen_at = p, h.seen_size = size, std::memcpy(&h.seen, out, size);
+        return;
+    }
     std::memset(out, 0, size);
     if (p >= 0x10000000 && p - 0x10000000 + size <= m.hardware_.size())
         std::memcpy(out, &m.hardware_[p - 0x10000000], size);
@@ -378,11 +389,11 @@ void System::Syscall(int32_t number)
         break;
     case 20: case 21: case 26: case 27: // (En|Dis)ableIntc
         v = (hw_.i_mask >> (a0 & 15) & 1) == (n & 1);
-        hw_.i_mask = (hw_.i_mask & ~(1u << (a0 & 15))) | (uint32_t)!(n & 1) << (a0 & 15);
+        hw_.seen_at = 0, hw_.i_mask = (hw_.i_mask & ~(1u << (a0 & 15))) | (uint32_t)!(n & 1) << (a0 & 15);
         break;
     case 22: case 23: case 28: case 29: // (En|Dis)ableDmac
         v = (hw_.d_stat >> (16 + (a0 & 15)) & 1) == (n & 1);
-        hw_.d_stat = (hw_.d_stat & ~(0x10000u << (a0 & 15))) | (uint32_t)!(n & 1) << (16 + (a0 & 15));
+        hw_.seen_at = 0, hw_.d_stat = (hw_.d_stat & ~(0x10000u << (a0 & 15))) | (uint32_t)!(n & 1) << (16 + (a0 & 15));
         break;
     case 32: // CreateThread
     {
@@ -645,9 +656,9 @@ bool System::Answer()
     // The console's kernel clears the bit, then calls everybody who asked for it.
     in_interrupt_ = true;
     if (cause >= 0)
-        hw_.i_stat &= ~(1u << cause), CallHandlers(false, (uint32_t)cause);
+        hw_.seen_at = 0, hw_.i_stat &= ~(1u << cause), CallHandlers(false, (uint32_t)cause);
     else
-        hw_.d_stat &= ~(1u << channel), CallHandlers(true, (uint32_t)channel);
+        hw_.seen_at = 0, hw_.d_stat &= ~(1u << channel), CallHandlers(true, (uint32_t)channel);
     in_interrupt_ = false;
     if (current_)
         threads_[current_].status = RUN;
