@@ -238,6 +238,10 @@ jobs:
 
       - name: recomparch_gecko_test
         run: out/recomparch_gecko_test
+      - name: recomparch_saturn_test
+        run: out/recomparch_saturn_test
+      - name: recomparch_saturn_machine_test
+        run: out/recomparch_saturn_machine_test
 
       - name: recomparch_wiimote_test
         run: out/recomparch_wiimote_test
@@ -502,7 +506,7 @@ jobs:
       - name: Build
         run: |
           for try in 1 2 3 4; do
-            cmake --build build/android --target RecompArch cores && exit 0
+            cmake --build build/android --target RecompArch cores recomparch_saturn && exit 0
             echo "::warning::build failed (try $try), retrying in 30 s"
             sleep 30
           done
