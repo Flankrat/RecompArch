@@ -874,7 +874,16 @@ if(WIN32 OR LINUX)
         add_executable(recomparch_nes_test tools/nes_test/main.cpp runtime/nes/nes_file.c ${M6502_GEN}/nes_tests.inc)
         target_include_directories(recomparch_m6502_test PRIVATE runtime tools/m6502_test ${M6502_GEN})
         target_include_directories(recomparch_nes_test PRIVATE runtime tools/nes_test ${M6502_GEN})
-        foreach(test recomparch_m6502_test recomparch_nes_test)
+        # recomparch_nes_machine_test: a whole NES (runtime/retro_mesen) with a game of our own
+        include(cmake/mesen_nes.cmake)
+        add_custom_command(OUTPUT ${M6502_GEN}/nes_machine_test.inc
+            COMMAND ${Python3_EXECUTABLE} ${CMAKE_SOURCE_DIR}/tools/nes_test/make_machine.py ${M6502_GEN}/nes_machine_test.inc
+            DEPENDS ${M6502_EMIT} ${CMAKE_SOURCE_DIR}/tools/nes/nes_file.py ${CMAKE_SOURCE_DIR}/tools/nes/cartridge.py
+                    ${CMAKE_SOURCE_DIR}/tools/nes/recompile.py ${CMAKE_SOURCE_DIR}/tools/nes_test/make_machine.py VERBATIM)
+        add_executable(recomparch_nes_machine_test tools/nes_test/machine_test.cpp ${M6502_GEN}/nes_machine_test.inc)
+        target_include_directories(recomparch_nes_machine_test PRIVATE ${M6502_GEN})
+        target_link_libraries(recomparch_nes_machine_test PRIVATE retro_mesen_nes)
+        foreach(test recomparch_m6502_test recomparch_nes_test recomparch_nes_machine_test)
             add_dependencies(${test} recomparch_m6502_interp)
             if(MSVC_FRONTEND)
                 target_compile_options(${test} PRIVATE /utf-8 $<$<COMPILE_LANGUAGE:CXX>:/EHsc> $<$<COMPILE_LANGUAGE:CXX>:/std:c++latest>)

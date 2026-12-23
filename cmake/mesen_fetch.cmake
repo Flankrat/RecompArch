@@ -1,0 +1,52 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+# mesen_fetch(<out> <checksum> <file> <checksum> <file> ...): fetches files of MesenCE (GPL-3.0-or-later, Copyright (C)
+# 2014-2026 Sour, 2026 contributors), unchanged, from one commit, each with the checksum it had when it was looked through,
+# into MESEN_DIR. <out>: the .cpp files among them. -DRECOMP_MESEN_DIR=<folder> takes them from a copy instead.
+#
+# Some of MesenCE's files hold data out of a console or a chip in a cartridge: start-up programs, a disk system's program, tables of
+# sounds. RecompArch doesn't use, fetch or ship them. A list that names one of them stops the build.
+set(MESEN_COMMIT b21adf2fa0f4ad3169b134634dfb8ee5719c3c4c)
+set(MESEN_DIR ${CMAKE_BINARY_DIR}/mesen-${MESEN_COMMIT})
+set(RECOMP_MESEN_DIR "" CACHE PATH "MesenCE's sources (commit ${MESEN_COMMIT}) instead of downloading them")
+set(MESEN_NEVER "SNES/Spc\\.h$|DspInterpolation|BootRom|/FDS/|emu2413|FirmwareHelper|WsConsole\\.cpp$|^UI/|Satellaview")
+
+function(mesen_fetch out)
+    set(cpp "")
+    while(ARGN)
+        list(POP_FRONT ARGN sum name)
+        if(name MATCHES "${MESEN_NEVER}")
+            message(FATAL_ERROR "${name} holds data out of the console: it mustn't be downloaded")
+        endif()
+        set(have "")
+        if(EXISTS ${MESEN_DIR}/${name})
+            file(SHA256 ${MESEN_DIR}/${name} have)
+        endif()
+        if(NOT have STREQUAL sum)
+            set(status "from RECOMP_MESEN_DIR")
+            if(RECOMP_MESEN_DIR)
+                get_filename_component(folder ${MESEN_DIR}/${name} DIRECTORY)
+                file(COPY ${RECOMP_MESEN_DIR}/${name} DESTINATION ${folder})
+            else()
+                foreach(try RANGE 1 3)
+                    file(DOWNLOAD https://raw.githubusercontent.com/nesdev-org/MesenCE/${MESEN_COMMIT}/${name}
+                         ${MESEN_DIR}/${name} INACTIVITY_TIMEOUT 20 STATUS status)
+                    list(GET status 0 failed)
+                    if(NOT failed)
+                        break()
+                    endif()
+                endforeach()
+            endif()
+            file(SHA256 ${MESEN_DIR}/${name} have)
+            if(NOT have STREQUAL sum)
+                file(REMOVE ${MESEN_DIR}/${name})
+                message(FATAL_ERROR "MesenCE's ${name} couldn't be fetched, or isn't the expected one (${status})")
+            endif()
+        endif()
+        if(name MATCHES "\\.cpp$")
+            list(APPEND cpp ${MESEN_DIR}/${name})
+        endif()
+    endwhile()
+    # MesenCE's text is taken as it is, warnings included
+    set_source_files_properties(${cpp} PROPERTIES COMPILE_OPTIONS "-w")
+    set(${out} ${cpp} PARENT_SCOPE)
+endfunction()

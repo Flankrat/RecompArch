@@ -431,6 +431,17 @@ magic_enum (MIT, Daniil Goncharov). `snes_machine.cpp` is derived from MesenCE's
 `SnesControlManager.cpp` and `Input/SnesController.cpp`; `mesen_rest.h` gives MesenCE's names to parts written for RecompArch. MesenCE's
 processors aren't used, and its two files with data out of the console (the sound chip's table and start-up program) are never downloaded.
 
+### The NES as a whole (in development, `runtime/retro_mesen/`)
+
+The NES (`nes_machine.h`) runs on the picture chip, sound chip and cartridge boards of [MesenCE](https://github.com/nesdev-org/MesenCE)
+(b21adf2, GPL-3.0-or-later, Copyright (C) 2014-2026 Sour, 2026 contributors): the build downloads the files listed in
+`cmake/mesen_nes.cmake`, unchanged. With them come blip_buf (Shay Green, LGPL-2.1-or-later), miniz (public domain, unlicense.org)
+and magic_enum (MIT, Daniil Goncharov). `nes_machine.cpp` and `nes_boards.cpp` are derived from MesenCE's `Core/NES/NesConsole.cpp`,
+`NesCpu.cpp`, `NesSoundMixer.cpp`, `NesControlManager.cpp`, `Input/NesController.h` and `MapperFactory.cpp`; `mesen_shared.h`, `nes_rest.h`
+and `nes_left_out.h` give MesenCE's names to parts written for RecompArch. The colours are calculated from the signal's measured
+heights ([NESdev wiki](https://www.nesdev.org/wiki/NTSC_video)). MesenCE's processor and palettes aren't used, and its files with data out of a
+console or a cartridge's chip are never downloaded.
+
 ### MOS 6502 and NES cartridges (in development, `tools/m6502/`, `runtime/m6502/`, `tools/nes/`, `runtime/nes/`)
 
 Written for RecompArch like the 68000 and the Z80, without code from an emulator; only `recomparch_m6502_test` and
