@@ -1,0 +1,163 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// recomparch_gba_save_test: a GBA cartridge's save (runtime/hw/gba_save.cpp), alone and under mGBA with a
+// cartridge of our own that does nothing: written when mGBA says so, whole or not at all, and a disk that takes
+// nothing more doesn't end the program. Usage: recomparch_gba_save_test   (works in the system's temporary folder)
+#include "hw/gba_save.h"
+
+#include <cstdint>
+#include <cstdio>
+#include <cstdlib>
+#include <cstring>
+#include <fstream>
+#include <iterator>
+#include <string>
+#include <vector>
+
+#include <fcntl.h>
+#include <mgba-util/vfs.h>
+#include <mgba/core/core.h>
+#include <mgba/core/log.h>
+#ifndef _WIN32
+#include <csignal>
+#include <sys/resource.h>
+#endif
+
+namespace fs = std::filesystem;
+
+static int s_checks, s_failed;
+static void Check(bool good, const char* what)
+{
+    s_checks++;
+    if (!good) s_failed++, std::printf("FAILED: %s\n", what);
+}
+
+using Bytes = std::vector<uint8_t>;
+static Bytes File(const fs::path& p)
+{
+    std::ifstream f(p, std::ios::binary);
+    return Bytes((std::istreambuf_iterator<char>(f)), std::istreambuf_iterator<char>());
+}
+static void Put(const fs::path& p, const Bytes& b) { std::ofstream(p, std::ios::binary).write((const char*)b.data(), (std::streamsize)b.size()); }
+
+static void Alone(const fs::path& dir)
+{
+    const fs::path p = dir / fs::path(u8"s\u00e4ve.sav");
+    std::string told;
+    const auto tell = [&](bool good) { told += good ? '+' : '-'; };
+    VFile* vf = GbaSave_Open(p, tell);
+    Check(vf && vf->size(vf) == 0, "no file yet: an empty save");
+    if (!vf) return;
+    Check(!fs::exists(p), "nothing is written before there is something");
+    vf->truncate(vf, 0x8000);
+    uint8_t* m = (uint8_t*)vf->map(vf, 0x8000, MAP_WRITE);
+    memset(m, 0xFF, 0x8000);
+    m[5] = 1;
+    Check(vf->sync(vf, m, 0x8000), "sync");
+    Bytes want(0x8000, 0xFF);
+    want[5] = 1;
+    Check(File(p) == want, "what the game wrote is in the file");
+
+    // Nothing can be written: a folder has the name of the file beside it
+    fs::path beside = p;
+    beside += ".tmp";
+    fs::create_directory(beside);
+    m[5] = 2;
+    Check(!vf->sync(vf, m, 0x8000) && !vf->sync(vf, m, 0x8000), "a write that failed says so");
+    Check(File(p) == want, "the old save is still whole");
+    Check(told == "-", "told once");
+    fs::remove(beside);
+    want[5] = 2;
+    Check(vf->sync(vf, m, 0x8000) && File(p) == want && told == "-+", "tried again: written, and told");
+
+    // mGBA puts its clock behind the save: takes the memory back, writes there, asks for the memory again
+    vf->unmap(vf, m, 0x8000);
+    vf->seek(vf, 0x8000, SEEK_SET);
+    Check(vf->write(vf, "0123456789\nabcde", 16) == 16 && vf->size(vf) == 0x8010, "something behind it");
+    Check(vf->map(vf, 0x8000, MAP_WRITE) == m && m[5] == 2, "the same memory");
+    uint8_t* copy = (uint8_t*)vf->map(vf, 0x8000, MAP_READ);
+    copy[5] = 9;
+    vf->unmap(vf, copy, 0x8000);
+    m[6] = 3;
+    Check(vf->close(vf), "close");
+    want[6] = 3;
+    want.insert(want.end(), (const uint8_t*)"0123456789\nabcde", (const uint8_t*)"0123456789\nabcde" + 16);
+    Check(File(p) == want, "closing writes what was left, and nothing from a copy");
+    Check(!fs::exists(beside), "nothing is left beside it");
+
+    vf = GbaSave_Open(p);
+    char line[32];
+    Check(vf && vf->size(vf) == 0x8010 && vf->seek(vf, -16, SEEK_END) == 0x8000 && vf->readline(vf, line, sizeof line) == 11 && !strcmp(line, "0123456789\n") &&
+              vf->read(vf, line, 32) == 5 && vf->read(vf, line, 32) == 0 && vf->seek(vf, -1, SEEK_SET) == -1, "read again");
+    const auto time = fs::last_write_time(p);
+    if (vf) vf->close(vf);
+    Check(fs::last_write_time(p) == time, "a save nobody changed isn't written");
+
+    Put(dir / "big.sav", Bytes((1 << 20) + 1, 7));
+    Check(!GbaSave_Open(dir / "big.sav") && fs::file_size(dir / "big.sav") == (1 << 20) + 1, "a file too big for a save is left alone");
+    Check(!GbaSave_Open(dir), "a folder is no save");
+#ifndef _WIN32
+    // The system takes 1000 bytes and no more, as a disk that is nearly full does
+    vf = GbaSave_Open(p);
+    m = (uint8_t*)vf->map(vf, 0x8000, MAP_WRITE);
+    m[7] = 4;
+    rlimit old{}, small{};
+    getrlimit(RLIMIT_FSIZE, &old);
+    small = { 1000, old.rlim_max };
+    signal(SIGXFSZ, SIG_IGN);
+    setrlimit(RLIMIT_FSIZE, &small);
+    const bool said = vf->sync(vf, m, 0x8000);
+    vf->truncate(vf, 1010);     // (so few that they only go out when the file is closed)
+    const bool said_small = vf->sync(vf, nullptr, 0);
+    vf->close(vf);
+    setrlimit(RLIMIT_FSIZE, &old);
+    Check(!said && !said_small, "a file cut short is no success");
+    Check(File(p) == want && !fs::exists(beside), "and the old save is still whole");
+#endif
+}
+
+static void UnderMgba(const fs::path& dir)
+{
+    static mLogger quiet{ [](mLogger*, int, mLogLevel, const char*, va_list) {}, nullptr };
+    mLogSetDefaultLogger(&quiet);
+    const fs::path p = dir / "game.sav", beside = dir / "game.sav.tmp";
+    static uint8_t rom[0x200] = { 0xFE, 0xFF, 0xFF, 0xEA };     // b .
+    rom[0xB2] = 0x96;
+    for (int turn = 0; turn < 3; turn++)    // 0: a new save; 1: nothing can be written; 2: it's still the first
+    {
+        mCore* core = mCoreCreate(mPLATFORM_GBA);
+        core->init(core);
+        mCoreInitConfig(core, "recomparch");
+        mCoreConfigSetIntValue(&core->config, "useBios", 0);
+        mCoreConfigSetIntValue(&core->config, "skipBios", 1);
+        std::vector<mColor> pixels(240 * 160);
+        core->setVideoBuffer(core, pixels.data(), 240);
+        core->loadROM(core, VFileFromConstMemory(rom, sizeof rom));
+        int failures = 0;
+        VFile* vf = GbaSave_Open(p, [&](bool good) { failures += !good; });
+        Check(vf && core->loadSave(core, vf), "mGBA takes the save");
+        core->reset(core);
+        if (turn == 1) fs::create_directory(beside);
+        if (turn == 2) Check(core->busRead8(core, 0x0E000010) == 0x5A, "the first save is read");
+        else core->busWrite8(core, 0x0E000010, turn ? 0xA5 : 0x5A);
+        for (int k = 0; k < 90; k++) core->runFrame(core);
+        if (turn == 0) Check(File(p).size() >= 0x8000 && File(p)[0x10] == 0x5A, "written while the game runs");
+        if (turn == 1) Check(failures == 1 && core->busRead8(core, 0x0E000010) == 0xA5, "a full disk: the game goes on with its save in memory");
+        mCoreConfigDeinit(&core->config);
+        core->deinit(core);
+        fs::remove(beside);
+        Check(File(p)[0x10] == 0x5A, "the save on disk");
+    }
+}
+
+int main()
+{
+    const fs::path dir = fs::temp_directory_path() / ("recomparch-gba-save-test-" + std::to_string((uintptr_t)&s_checks ^ (uintptr_t)std::rand()) + "-" +
+                                                      std::to_string(fs::file_time_type::clock::now().time_since_epoch().count()));
+    fs::create_directories(dir);
+    Alone(dir);
+    UnderMgba(dir);
+    std::error_code ec;
+    fs::remove_all(dir, ec);
+    std::printf("%d checks, %d failed\n", s_checks, s_failed);
+    return s_failed != 0;
+}
