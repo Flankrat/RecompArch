@@ -743,7 +743,7 @@ if(WIN32 OR LINUX)
                     ${CMAKE_SOURCE_DIR}/tools/z80/flow.py ${CMAKE_SOURCE_DIR}/tools/cpu8/blocks.py
                     ${CMAKE_SOURCE_DIR}/tools/sega_test/make_code.py ${CMAKE_SOURCE_DIR}/tools/sega_test/genesis.bin
             VERBATIM)
-        add_executable(recomparch_sega_test tools/sega_test/main.c tools/sega_test/code.c
+        add_executable(recomparch_sega_test tools/sega_test/main.c tools/sega_test/code.c tools/sega_test/probes.c
                        ${SEGA_GEN}/game.inc ${SEGA_GEN}/genesis_rom.inc)
         target_include_directories(recomparch_sega_test PRIVATE tools/sega_test ${SEGA_GEN})
         target_link_libraries(recomparch_sega_test PRIVATE retro_sega)

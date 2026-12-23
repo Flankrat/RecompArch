@@ -7,7 +7,8 @@
  *  2. Recompiled code, for both processors: picture, sound and memory of every frame as before.
  *  3. The same with the whole console saved and loaded after every picture.
  *  4. A saved state loaded into a new console goes on as the old one did.
- *  5. Memory that changes under recompiled code; reset; opening what isn't a game. */
+ *  5. Memory that changes under recompiled code; reset; opening what isn't a game.
+ *  6. probes.c: small programs with one question each. */
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -252,6 +253,7 @@ int main(int argc, char** argv)
         else
             check(0, error);
     }
+    failures += sega_test_probes(genesis_rom, sizeof(genesis_rom));
     printf(failures ? "%d FAILED\n" : "all passed\n", failures);
     return failures != 0;
 }
