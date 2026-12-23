@@ -146,7 +146,7 @@ class _Function:
 
     def _step(self, a):
         f, ctx, insn = self.f, self.ctx, self.f.code[a]
-        s = _Step([], semantics.condition(insn.cond))
+        s = _Step([], semantics.test(insn))
         after = a + insn.size
         back = _with_bit(ctx.address(after), str(int(f.thumb)))
         state = str(int(f.thumb))
@@ -203,7 +203,7 @@ class _Function:
             s.leaves += [('known', to) for to in f.cuts.get(a, ()) if to in self.known]
         else:
             s.lines = semantics.emit(insn, a, ctx)
-            if insn.ext and self.o.movable:         # (extensions write PC-relative addresses as numbers)
+            if insn.ext in ('v5te', 'v6k') and self.o.movable:         # (extensions write PC-relative addresses as numbers)
                 s.lines = [line.replace(f'0x{a + 8:08x}u', ctx.address(a + 8)) for line in s.lines]
             if insn.flow == 'return':
                 s.leaves.append(('return',))
@@ -220,6 +220,8 @@ class _Function:
                 s.flags_read |= _FLAG[n]
         for n in _FLAGS.findall(s.test or ''):
             s.flags_read |= _FLAG[n[0]]
+        for n in _REG.findall(s.test or ''):
+            s.reads |= 1 << int(n[0])
         if 'ARM_CPSR()' in text:
             s.flags_read = ALL_FLAGS
         if 'ARM_SET_CPSR(' in text:

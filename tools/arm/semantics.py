@@ -3,6 +3,7 @@
 
   emit(insn, pc, ctx) -> list of C lines      what happens when the instruction's condition holds
   condition(cond) -> C expression             whether it does; None for "always"
+  test(insn) -> C expression                  the same for a whole instruction (Thumb-2's CBZ asks a register)
 
 The C uses only macros that each console defines for itself, so nothing here knows a memory map, a
 timing or a system call (runtime/arm/arm_state.h has the register ones):
@@ -17,7 +18,7 @@ timing or a system call (runtime/arm/arm_state.h has the register ones):
 
 and the inline functions of runtime/arm/arm_ops.h. The statements keep their own names (a b n t v to co co2 cf
 vf) in blocks of their own; a macro must not use one of those for a variable outside it. An instruction with `ext` set goes to its own
-file's emit(insn, pc).
+file's emit(insn, pc); ARMv7-A's also gets ctx.
 
 Where versions of the processor differ, one method of Vary below decides. OPEN names the cases
 nobody has checked against a reference yet: don't rely on them (nds's table in ARM.md).
@@ -94,6 +95,12 @@ def condition(cond):
             'ARM_N == ARM_V', 'ARM_N != ARM_V', '!ARM_Z && ARM_N == ARM_V', 'ARM_Z || ARM_N != ARM_V', None)[cond]
 
 
+def test(insn):
+    if insn.op in ('CBZ', 'CBNZ'):
+        return f'ARM_R({insn.rn}) {"==" if insn.op == "CBZ" else "!="} 0u'
+    return condition(insn.cond)
+
+
 class _Emitter:
     def __init__(self, insn, pc, ctx):
         self.i, self.pc, self.ctx = insn, pc, ctx
@@ -139,14 +146,14 @@ class _Emitter:
         if not i.sets_flags:
             value = {'AND': f'{a} & ({b})', 'EOR': f'{a} ^ ({b})', 'SUB': f'{a} - ({b})', 'RSB': f'({b}) - {a}', 'ADD': f'{a} + ({b})',
                      'ADC': f'{a} + ({b}) + ARM_C', 'SBC': f'{a} - ({b}) - !ARM_C', 'RSC': f'({b}) - {a} - !ARM_C', 'ORR': f'{a} | ({b})',
-                     'MOV': b, 'BIC': f'{a} & ~({b})', 'MVN': f'~({b})'}[op]
+                     'MOV': b, 'BIC': f'{a} & ~({b})', 'MVN': f'~({b})', 'ORN': f'{a} | ~({b})'}[op]
             if i.rd == PC:
                 return [f'{{ {before}{self.goto(value, False)} }}']
             return [f'{{ {before}ARM_R({i.rd}) = {value}; }}' if before else f'ARM_R({i.rd}) = {value};']
         keep = '' if op in COMPARES else f' ARM_R({i.rd}) = v;'
         if op in LOGICAL:
             value = {'AND': f'{a} & ({b})', 'TST': f'{a} & ({b})', 'EOR': f'{a} ^ ({b})', 'TEQ': f'{a} ^ ({b})', 'ORR': f'{a} | ({b})',
-                     'MOV': b, 'BIC': f'{a} & ~({b})', 'MVN': f'~({b})'}[op]
+                     'MOV': b, 'BIC': f'{a} & ~({b})', 'MVN': f'~({b})', 'ORN': f'{a} | ~({b})'}[op]
             # the value first: the carry's register may be the one that is written
             carried = f' const uint32_t co2 = {carry}; ARM_C = (uint8_t)co2;' if carry is not None else ''
             return [f'{{ {before}const uint32_t v = {value};{carried} ARM_N = (uint8_t)(v >> 31); ARM_Z = v == 0;{keep} }}']
@@ -303,6 +310,8 @@ class _Emitter:
 
 def emit(insn, pc, ctx):
     """The C statements (a list of lines) for an instruction at address pc."""
+    if insn.ext == 'v7a':
+        return isa.extension('v7a').emit(insn, pc, ctx)
     if insn.ext:
         return isa.extension(insn.ext).emit(insn, pc)
     e = _Emitter(insn, pc, ctx)
