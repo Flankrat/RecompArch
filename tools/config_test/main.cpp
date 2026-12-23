@@ -17,6 +17,9 @@
 #include <string>
 
 namespace fs = std::filesystem;
+#ifdef _WIN32
+extern "C" __declspec(dllimport) unsigned int __stdcall GetACP(void);
+#endif
 
 static int s_failed = 0;
 #define CHECK(c) do { bool ok_ = (c); printf("%s %s\n", ok_ ? "PASS" : "FAIL", #c); if (!ok_) s_failed++; } while (0)
@@ -206,7 +209,8 @@ static void RoundTrips(const fs::path& tmp)
         }
         CHECK(shapeOk);
         CHECK(order == std::string("[Video][System][Input][Keyboard][Mods][Options][Paths][GBA]") +
-                           (AppInfo::kHasXbox360 ? "[x360]" : "") + (AppInfo::kHasXbox ? "[xbox]" : ""));
+                           (AppInfo::kHasXbox360 ? "[x360]" : "") + (AppInfo::kHasXbox ? "[xbox]" : "") +
+                           (AppInfo::kHasGameBoy ? "[gb]" : ""));
         CHECK(t.find('\r') == std::string::npos);
         CHECK(TextValue(t, "[Video]", "frame_rate") == "60");
         CHECK(TextValue(t, "[Video]", "custom_aspect_ratio") == "32:10");
@@ -561,6 +565,7 @@ static void GoldenDefaults()
         want += "[x360]\n" "graphics_api = auto\n" "anisotropy = 3\n" "antialiasing = none\n" "readback_resolve = none\n"
                 "language = 1\n";
     if (AppInfo::kHasXbox) want += "[xbox]\n" "texture_filter = nearest\n" "widescreen = false\n" "raster_threads = 0\n" "hrtf = true\n";
+    if (AppInfo::kHasGameBoy) want += "[gb]\n" "colours = grey\n" "screen_colours = true\n" "model = auto\n" "compiled = true\n";
     std::string got = SettingsLines(Config_Text(Config{}));
     CHECK(got == want);
     if (got != want) {
@@ -845,6 +850,26 @@ int main()
         g_config = Config{};
         CHECK(g_config.shaderMode == 2);
     }
+
+#ifdef _WIN32
+    // paths in the encoding of a Western European Windows (written before the program's code page was
+    // UTF-8, or by an editor): read as the letters they stand for. Making a path of them as they are throws.
+    {
+        CHECK(GetACP() == 65001);   // (the program's manifest is in this test too)
+        const fs::path dir = tmp / "Encoding";
+        fs::create_directories(dir);
+        std::ofstream(dir / "config.ini", std::ios::binary) << "[Paths]\ndata = C:\\Spiele\\Pok\xE9mon\nmods = M\xF6" "ds\n";
+        g_config = Config{};
+        Config_Load((dir / "config.ini").string());
+        CHECK(g_config.dataDir == "C:\\Spiele\\Pok\xC3\xA9mon");
+        CHECK(SamePath(g_config.modsDir, dir / fs::path(L"M\x00F6" L"ds")));
+        CHECK(Config_Save());
+        g_config = Config{};
+        Config_Load((dir / "config.ini").string());
+        CHECK(g_config.dataDir == "C:\\Spiele\\Pok\xC3\xA9mon");
+        CHECK(PathsValue(dir / "config.ini", "mods") == "M\xC3\xB6" "ds");
+    }
+#endif
 
     RoundTrips(tmp);
     UnpinnedRules(tmp);

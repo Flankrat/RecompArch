@@ -18,6 +18,7 @@
 //  * the native layers' check of a game's function by its hash (cpu/code_shape.h).
 // Usage: run recomparch_hw_test with no arguments. Every check that fails is printed, and the
 // exit status is zero only when there were no failures.
+#include "notices.h"
 #include "hw/hw.h"
 #include "hw/dsp.h"
 #include "hw/gba_core.h"
@@ -197,6 +198,7 @@ void EFB_Write32(uint32_t ea, uint32_t v) { s_trace.push_back(std::format("EFB w
 void EFB_FlushPokesNow() {}
 static int s_fifoResets = 0;
 void GX_ResetFifo() { s_fifoResets++; }
+void GX_NoteWptrRead(uint32_t) {}
 void GX_CatchUpToBreakpoint() {}
 void DI_Init() {}
 void GX_Init() {}
@@ -240,6 +242,7 @@ void DSPLLE_WriteMailLow(uint16_t) {}
 uint16_t DSPLLE_ReadControl() { return 0; }
 uint16_t DSPLLE_WriteControl(uint16_t v) { return v; }
 void DSPLLE_Update(int) {}
+int DSPLLE_RunAhead(int, int, bool (*)()) { return 0; }
 bool DSPLLE_Waiting() { return true; }
 std::string DSPLLE_DebugLine() { return {}; }
 int DSPLLE_GameProgramCount() { return 0; }
@@ -261,6 +264,7 @@ const std::string& IOS_NandRoot()
     return root;
 }
 void SaveBackup_Before(const std::filesystem::path&) {}
+void Notice_Post(NoticeKind, const std::string&, const std::string&) {}
 bool DolphinValue_For(const std::string&, uint32_t, uint32_t&) { return false; }
 
 // ---- input: no controller, no microphone, no GBA, no network (si.cpp, exi.cpp)

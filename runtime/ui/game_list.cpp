@@ -2,11 +2,13 @@
 // The hub's game list: a sortable table or a grid of tiles (game_list.h).
 #include "game_list.h"
 #include "game.h"
+#include "app_info.h"
 #include "../cpu/game_dll.h"
 #include "../external.h"
 #include "../install/releases.h"
 #include "../install/install.h"
 #include "../install/local_games.h"
+#include "../install/rom_games.h"
 #include "../install/title_db.h"
 #include "ui_image.h"
 #include "library.h"
@@ -83,6 +85,7 @@ const char* ConsoleName(const GameInfo* g)
     if (!strcmp(g->console, "wii")) return "Wii";
     if (!strcmp(g->console, "x360")) return "Xbox 360";
     if (!strcmp(g->console, "xbox")) return "Xbox";
+    if (const RomConsole* c = RomConsole_Of(g)) return c->name;
     return g->console;
 }
 
@@ -110,6 +113,8 @@ ImVec4 ConsoleColor(const std::string& console)
     if (console == "Wii") return ImVec4(0.45f, 0.75f, 0.95f, 1);
     if (console == "Xbox 360") return ImVec4(0.50f, 0.85f, 0.35f, 1);
     if (console == "Xbox") return ImVec4(0.30f, 0.65f, 0.30f, 1);
+    for (size_t i = 0; const RomConsole* c = RomConsole_At(i); i++)
+        if (console == c->name) return ImVec4(c->color[0], c->color[1], c->color[2], 1);
     return ImVec4(0.7f, 0.7f, 0.7f, 1);
 }
 
@@ -183,7 +188,7 @@ std::vector<GameListEntry> GameList_Build(const std::vector<fs::path>& installs,
         e.release = Release_Find(e.id);
         const GameInfo* g = e.release ? e.release->gameInfo : nullptr;
         e.title = g ? g->title : Utf8Name(p.filename());
-        e.region = e.release && !g->experimental ? e.release->name : RegionOf(e.id);
+        e.region = e.release && (!g->experimental || RomConsole_Of(g)) ? e.release->name : RegionOf(e.id);
         e.console = ConsoleName(g);
         e.experimental = g && g->experimental;
         if (!g)
@@ -244,8 +249,10 @@ std::vector<GameListEntry> GameList_Build(const std::vector<fs::path>& installs,
         e.internalName = img.title;
         e.title = g ? g->title : TitleDb_Name(e.id);
         if (e.title.empty()) e.title = !img.title.empty() ? img.title : Utf8Name(img.path.stem());
-        e.region = e.release ? e.release->name : RegionOf(e.id);
+        const RomConsole* rom = RomConsole_OfId(e.id);
+        e.region = e.release ? e.release->name : rom ? Rom_RegionOf(e.image) : RegionOf(e.id);
         e.console = g ? ConsoleName(g)
+                      : rom ? rom->name
                       : e.id.size() == 6 ? (e.id[0] == 'R' || e.id[0] == 'S' ? "Wii" : "GameCube")
                       : e.id.size() == 8 ? "Xbox" : "";
         // a GameCube or Wii disc no recipe knows installs as an experimental game
@@ -290,9 +297,9 @@ GameListAction GameList_Draw(const std::vector<GameListEntry>& entries, int curr
         const float iconW = g_config.gameCovers ? iconSize * 0.72f : iconSize * 3.0f;
         ImGui::TableSetupColumn("##icon", ImGuiTableColumnFlags_WidthFixed | ImGuiTableColumnFlags_NoSort, iconW);
         ImGui::TableSetupColumn("Title", ImGuiTableColumnFlags_DefaultSort | ImGuiTableColumnFlags_WidthStretch);
-        ImGui::TableSetupColumn("Console", ImGuiTableColumnFlags_WidthFixed, fixed("Xbox 360 "));
+        ImGui::TableSetupColumn("Console", ImGuiTableColumnFlags_WidthFixed, fixed(AppInfo::kHasGameBoy ? "Game Boy Color " : "Xbox 360 "));
         ImGui::TableSetupColumn("Region", ImGuiTableColumnFlags_WidthFixed, fixed("Project+ "));
-        ImGui::TableSetupColumn("ID", ImGuiTableColumnFlags_WidthFixed, fixed("RSBEPP "));
+        ImGui::TableSetupColumn("ID", ImGuiTableColumnFlags_WidthFixed, fixed(AppInfo::kHasGameBoy ? "GBC00000000 " : "RSBEPP "));
         ImGui::TableSetupColumn("Status", ImGuiTableColumnFlags_WidthFixed, fixed("Program not built "));
         ImGui::TableHeadersRow();
         // sort by the clicked column (ties: by title)

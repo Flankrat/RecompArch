@@ -66,6 +66,8 @@ bool Footer(const std::vector<uint8_t>& patch, uint32_t& src, uint32_t& dst, std
     return true;
 }
 
+const char* const kPatchTooBig = "the patch says its result is bigger than any such file: it is damaged";
+
 std::string WrongSource(uint64_t size, uint32_t crc, const uint8_t* source, uint64_t sourceSize)
 {
     char b[160];
@@ -75,7 +77,7 @@ std::string WrongSource(uint64_t size, uint32_t crc, const uint8_t* source, uint
 }
 
 bool ApplyBps(const std::vector<uint8_t>& patch, const uint8_t* source, uint64_t sourceSize, PatchOutput& out,
-              std::string& error)
+              std::string& error, uint64_t maxSize)
 {
     if (patch.size() < 4 + 3 + 12 || memcmp(patch.data(), "BPS1", 4) != 0)
     {
@@ -97,6 +99,11 @@ bool ApplyBps(const std::vector<uint8_t>& patch, const uint8_t* source, uint64_t
         return false;
     }
     pos += meta;   // metadata (text about the patch): not needed
+    if (dstSize > maxSize)
+    {
+        error = kPatchTooBig;
+        return false;
+    }
     // the target's size is in the header: the output is made that size once, then filled
     uint8_t* dst = out.Resize(dstSize);
     if (!dst && dstSize)
@@ -105,7 +112,9 @@ bool ApplyBps(const std::vector<uint8_t>& patch, const uint8_t* source, uint64_t
         return false;
     }
     uint64_t o = 0;                   // output position
-    int64_t srcRel = 0, dstRel = 0;   // SourceCopy / TargetCopy positions
+    // SourceCopy / TargetCopy positions, moved by signed steps: counted modulo 2^64, so a step past
+    // either end gives a huge position, which the checks below refuse
+    uint64_t srcRel = 0, dstRel = 0;
     while (pos < end)
     {
         uint64_t data;
@@ -129,11 +138,11 @@ bool ApplyBps(const std::vector<uint8_t>& patch, const uint8_t* source, uint64_t
         {
             uint64_t d;
             if (!Varint(patch, pos, end, d)) break;
-            int64_t delta = (d & 1) ? -(int64_t)(d >> 1) : (int64_t)(d >> 1);
+            const uint64_t delta = (d & 1) ? 0 - (d >> 1) : d >> 1;
             if (action == 2)   // SourceCopy: from anywhere in the source
             {
                 srcRel += delta;
-                if (srcRel < 0 || (uint64_t)srcRel + length > sourceSize) break;
+                if (srcRel > sourceSize || length > sourceSize - srcRel) break;
                 memcpy(dst + o, source + srcRel, length);
                 o += length;
                 srcRel += length;
@@ -141,8 +150,8 @@ bool ApplyBps(const std::vector<uint8_t>& patch, const uint8_t* source, uint64_t
             else   // TargetCopy: from earlier output, byte by byte (it may overlap itself)
             {
                 dstRel += delta;
-                if (dstRel < 0 || (uint64_t)dstRel >= o) break;
-                for (uint64_t k = 0; k < length && (uint64_t)dstRel < o; k++) dst[o++] = dst[dstRel++];
+                if (dstRel >= o) break;
+                for (uint64_t k = 0; k < length && dstRel < o; k++) dst[o++] = dst[dstRel++];
             }
         }
     }
@@ -155,7 +164,7 @@ bool ApplyBps(const std::vector<uint8_t>& patch, const uint8_t* source, uint64_t
 }
 
 bool ApplyUps(const std::vector<uint8_t>& patch, const uint8_t* source, uint64_t sourceSize, PatchOutput& out,
-              std::string& error)
+              std::string& error, uint64_t maxSize)
 {
     if (patch.size() < 4 + 2 + 12 || memcmp(patch.data(), "UPS1", 4) != 0)
     {
@@ -174,6 +183,11 @@ bool ApplyUps(const std::vector<uint8_t>& patch, const uint8_t* source, uint64_t
     if (sourceSize != srcSize || Patch_Crc32(source, sourceSize) != srcCrc)
     {
         error = WrongSource(srcSize, srcCrc, source, sourceSize);
+        return false;
+    }
+    if (dstSize > maxSize)
+    {
+        error = kPatchTooBig;
         return false;
     }
     // the target starts as the source (cut or padded with zeros to its size); each block
@@ -298,7 +312,7 @@ bool ApplyIps(const std::vector<uint8_t>& patch, const uint8_t* source, uint64_t
 }
 
 bool ApplyVcdiff(const std::vector<uint8_t>& patch, const uint8_t* source, uint64_t sourceSize, PatchOutput& out,
-                 std::string& error)
+                 std::string& error, uint64_t maxSize)
 {
     if (patch.size() < 4 || patch[0] != 0xD6 || patch[1] != 0xC3 || patch[2] != 0xC4)
     {
@@ -307,7 +321,9 @@ bool ApplyVcdiff(const std::vector<uint8_t>& patch, const uint8_t* source, uint6
     }
     // the target's size isn't in the header: start with room for the bigger of the two
     // and grow when xdelta3 says the output doesn't fit
-    uint64_t cap = std::max<uint64_t>({ sourceSize + sourceSize / 4, patch.size() * 4, 1 << 20 });
+    // (xdelta3 needs a little room past the end: a window's worth above the biggest result)
+    const uint64_t most = maxSize + (16u << 20);
+    uint64_t cap = std::min(most, std::max<uint64_t>({ sourceSize + sourceSize / 4, patch.size() * 4, 1 << 20 }));
     for (;;)
     {
         uint8_t* dst = out.Resize(cap);
@@ -320,7 +336,7 @@ bool ApplyVcdiff(const std::vector<uint8_t>& patch, const uint8_t* source, uint6
         // no source at all (a patch that only adds data) is passed as none
         int r = xd3_decode_memory(patch.data(), patch.size(), sourceSize ? source : nullptr, sourceSize, dst, &got,
                                   cap, 0);
-        if (r == 0)
+        if (r == 0 && got <= maxSize)
         {
             // cut the output to what xdelta3 wrote; if that fails the file would keep its
             // zero tail, so the patch has not been applied
@@ -331,14 +347,21 @@ bool ApplyVcdiff(const std::vector<uint8_t>& patch, const uint8_t* source, uint6
             }
             return true;
         }
-        if (r == ENOSPC && cap < (1ull << 35))
+        if (r == ENOSPC && cap < most)
         {
-            cap *= 2;
+            cap = std::min(most, cap * 2);
             continue;
+        }
+        if (r == ENOSPC || r == 0)   // (more than the biggest result, one way or the other)
+        {
+            out.Resize(0);
+            error = kPatchTooBig;
+            return false;
         }
         out.Resize(0);
         error = r == XD3_INVALID_INPUT ? "the xdelta patch doesn't fit this file or is damaged"
               : r == XD3_INTERNAL      ? "the xdelta patch uses a feature this program can't read"
+              : r == ENOMEM            ? "the xdelta patch is damaged or needs too much memory"
                                        : "the xdelta patch could not be applied (error " + std::to_string(r) + ")";
         return false;
     }
@@ -404,14 +427,14 @@ uint8_t* PatchVectorOutput::Resize(uint64_t n)
 }
 
 bool Patch_Apply(PatchFormat format, const std::vector<uint8_t>& patch, const uint8_t* source, uint64_t sourceSize,
-                 PatchOutput& out, std::string& error)
+                 PatchOutput& out, std::string& error, uint64_t maxSize)
 {
     switch (format)
     {
-    case PatchFormat::Bps: return ApplyBps(patch, source, sourceSize, out, error);
-    case PatchFormat::Ups: return ApplyUps(patch, source, sourceSize, out, error);
+    case PatchFormat::Bps: return ApplyBps(patch, source, sourceSize, out, error, maxSize);
+    case PatchFormat::Ups: return ApplyUps(patch, source, sourceSize, out, error, maxSize);
     case PatchFormat::Ips: return ApplyIps(patch, source, sourceSize, out, error);
-    case PatchFormat::Vcdiff: return ApplyVcdiff(patch, source, sourceSize, out, error);
+    case PatchFormat::Vcdiff: return ApplyVcdiff(patch, source, sourceSize, out, error, maxSize);
     default: error = "not a patch format this program reads"; return false;
     }
 }
@@ -420,7 +443,7 @@ bool Patch_Apply(PatchFormat format, const std::vector<uint8_t>& patch, const st
                  std::vector<uint8_t>& out, std::string& error)
 {
     PatchVectorOutput o(out);
-    return Patch_Apply(format, patch, source.data(), source.size(), o, error);
+    return Patch_Apply(format, patch, source.data(), source.size(), o, error, kPatchMaxFile);
 }
 
 bool Patch_MakeVcdiff(const std::vector<uint8_t>& source, const std::vector<uint8_t>& target,
