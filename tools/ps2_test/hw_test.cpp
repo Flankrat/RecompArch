@@ -1048,9 +1048,19 @@ void TestTimers()
     Check(b.Get(T(0, 0)) == 10, "and counts on from there");
     b.Put(T(1, 1), 0), b.Put(T(1, 0), 0), b.Put(T(1, 2), 5), b.Put(T(1, 1), ON);
     b.Wait(20);
-    Check(b.Get(T(1, 0)) == 10 && (b.Get(T(1, 1)) & COMP) && !(b.Get(I_STAT) >> 10 & 1), "without ZERO it counts past; without AT_COMP no interrupt, the flag all the same");
-    b.Put(T(1, 1), ON);
-    Check(b.Get(T(1, 1)) & COMP, "a written 0 leaves the flag");
+    Check(b.Get(T(1, 0)) == 10 && !(b.Get(T(1, 1)) & COMP) && !(b.Get(I_STAT) >> 10 & 1), "without ZERO it counts past; without AT_COMP neither interrupt nor flag");
+    b.Put(T(1, 1), 0), b.Put(T(1, 0), 0), b.Put(T(1, 1), ON | AT_COMP);
+    b.Wait(20);
+    b.Put(T(1, 1), ON | AT_COMP);
+    Check((b.Get(T(1, 1)) & COMP) && (b.Get(I_STAT) >> 10 & 1), "a written 0 leaves the flag");
+    // Running over with the interrupt off leaves no flag behind: switched on afterwards, the next time brings the interrupt.
+    b.Put(T(2, 1), OVER), b.Put(I_STAT, 1u << 11), b.Put(T(2, 0), 0xFFF0), b.Put(T(2, 1), ON);
+    b.Wait(2 * 0x20);
+    Check(b.Get(T(2, 1)) == ON && !(b.Get(I_STAT) >> 11 & 1), "run over with the interrupt off: no flag");
+    b.Put(T(2, 1), ON | AT_OVER);
+    b.Wait(2 * 0x10000);
+    Check((b.Get(T(2, 1)) & OVER) && (b.Get(I_STAT) >> 11 & 1), "switched on afterwards, the interrupt comes the next time");
+    b.Put(T(2, 1), OVER);
     // Hold registers: only T0 and T1. A gate isn't done: counted as left out.
     b.Put(T(0, 3), 0x1234), b.Put(T(2, 3), 0x1234);
     Check(b.Get(T(0, 3)) == 0x1234 && b.Get(T(2, 3)) == 0, "hold: T0 has one, T2 not");
@@ -1064,7 +1074,7 @@ void TestTimers()
     // Count and compare are 16 bits: a wider value keeps its low half (else the count would run past 0xFFFF and never wrap).
     b.Put(T(1, 1), 0), b.Put(T(1, 0), 0x12345), b.Put(T(1, 2), 0x1FFFF);
     Check(b.Get(T(1, 0)) == 0x2345 && b.Get(T(1, 2)) == 0xFFFF, "count and compare keep 16 bits");
-    b.Put(T(1, 1), ON);
+    b.Put(T(1, 1), ON | AT_OVER);
     b.Wait(2 * (0x10000 - 0x2345));
     Check(b.Get(T(1, 0)) == 0 && (b.Get(T(1, 1)) & OVER), "and run over at 0xFFFF");
     // A byte or halfword store to a mode merges with what the register holds (as PCSX2: read, merge, write the word); flags read as ones
