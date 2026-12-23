@@ -198,6 +198,7 @@ struct Session
         info.install_dir = dir.c_str();
         info.game_code_lib = lib.c_str();
         if (!family->probe(&s_madeUpHost, &info)) return false;
+        Close();   // (a session opened again: the game before goes first)
         game = family->open(&s_madeUpHost, &info, error, sizeof(error));
         return game != nullptr;
     }
@@ -207,6 +208,14 @@ struct Session
         family->stop(game);
         if (thread.joinable()) thread.join();
     }
+    // The game is freed as a host that runs several games in one process would (LeakSanitizer checks it)
+    void Close()
+    {
+        if (game && thread.joinable()) Stop();
+        RetroFamily_Close(game);
+        game = nullptr;
+    }
+    ~Session() { Close(); }
 };
 
 uint64_t Pictures()
@@ -305,6 +314,12 @@ void Family()
     odd.Start();
     WaitPictures(3);
     odd.Stop();
+    // freeing: a stopped game, and one that never ran (the address checker sees a bad free, the leak checker one left over)
+    odd.Close();
+    Session idle;
+    Check(idle.Open(install), "opens a game that won't be started");
+    idle.Close();
+    Check(!odd.game && !idle.game, "a stopped game and one that never ran are freed");
     fs::remove_all(root);
 }
 

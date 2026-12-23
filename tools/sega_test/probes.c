@@ -777,6 +777,64 @@ static void ram_code_calls_are_noted(void)
     sega_close();
 }
 
+/* busy_z80 (make_code.py) never halts, and its loop goes through an instruction the library leaves out. When an
+ * interrupt is due the step only takes it, whatever pc stands on; on that instruction it is not missed either
+ * (sega_z80.c, `|| z80_irq_ready(c)`). The 68000 copies the interrupts' count now and then. */
+static void interrupts_on_left_out_code(void)
+{
+    uint32_t i, loop, interrupts;
+    char error[256];
+    new_game("JUE");
+    take_z80_bus();
+    for (i = 0; i < 256; i++)
+        put8(0xA00000 + i, busy_z80[i]);
+    put16(0xA11200, 0), wait_loops(50), put16(0xA11100, 0), put16(0xA11200, 0x100);
+    loop = at;
+    wait_loops(9000), put16(0xA11100, 0x100), wait_loops(20);
+    copy8(0xA01E01, 0xFF0000), copy8(0xA01E00, 0xFF0001); /* (the Z80's low byte first in memory) */
+    put16(0xA11100, 0), w(0x4EF9), l(loop);
+    sega_test_use_own_z80(3);
+    told = 0;
+    sega_cpu_on_missed(tell, NULL);
+    memset(&sega_cpu_counts, 0, sizeof(sega_cpu_counts));
+    if (!sega_open(rom, rom_size, NULL, error, sizeof(error)))
+    {
+        check(0, error);
+        return;
+    }
+    run(60);
+    sega_cpu_on_missed(NULL, NULL);
+    interrupts = ram8(0) << 8 | ram8(1);
+    snprintf(line, sizeof(line), "interrupts while the Z80 is on a left-out instruction: %u interrupts, %u instructions missed, told of %u times",
+             interrupts, (uint32_t)sega_cpu_counts.z80_missed, told);
+    check(interrupts > 80 && sega_cpu_counts.z80_blocks > 100 && !sega_cpu_counts.z80_missed && !told, line);
+    sega_close();
+}
+
+/* Two 68000 functions with one start, the second longer: the map of what is compiled (sega_m68k.c) has the longer
+ * one's whole length, so the interpreter running its far part (here: after a jump into it) doesn't count it as missed. */
+static void two_functions_one_start(void)
+{
+    char error[256];
+    new_game("JUE");
+    w(0x4EF9), l(0x1006);                                         /* jmp $1006: past the shorter one's end */
+    at = 0x1000;
+    w(0x4E71), w(0x4E71), w(0x4E71), w(0x4E71), w(0x4E71), w(0x60FE); /* nop x5; $100A: bra itself */
+    sega_test_use_two_starts(0x1000, 4, 0x10);
+    memset(&sega_cpu_counts, 0, sizeof(sega_cpu_counts));
+    if (!sega_open(rom, rom_size, NULL, error, sizeof(error)))
+    {
+        check(0, error);
+        return;
+    }
+    run(2);
+    snprintf(line, sizeof(line), "two functions with one start: the longer one's far part isn't missed (%u of %u instructions missed)",
+             (uint32_t)sega_cpu_counts.m68k_missed_rom, (uint32_t)sega_cpu_counts.m68k_interpreted);
+    /* (missed: only move to sr and the jmp at the start, once each) */
+    check(sega_cpu_counts.m68k_missed_rom == 2 && sega_cpu_counts.m68k_interpreted > 1000, line);
+    sega_close();
+}
+
 /* own_z80 (make_code.py). The 68000 takes the bus now and then, copies its ten bytes of results, and at
  * the 100th time changes two of its instructions: ld a,n becomes ld b,n, and in the interrupt's answer, which
  * runs recompiled until then, inc a becomes dec a. */
@@ -900,5 +958,7 @@ int sega_test_probes(const unsigned char* game, unsigned size)
     z80_program();
     sound_programs_are_noted();
     ram_code_calls_are_noted();
+    interrupts_on_left_out_code();
+    two_functions_one_start();
     return failures;
 }
