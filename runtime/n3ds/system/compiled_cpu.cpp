@@ -47,6 +47,7 @@ void CompiledCpu::Run()
     m_halted = false;
     while (!m_halted && timer->GetDowncount() > 0)
     {
+        if (m_handOverEvery && ++m_rounds % m_handOverEvery == 0) m_first = true;
         if (!m_first && HasCode(m_state.r[15])) RunCompiled();
         else RunInterpreter();
     }
@@ -96,7 +97,7 @@ void CompiledCpu::Interpret(bool begin)
         m_interpreter->LoadContext(registers);
         m_interpreter->SetCP15Register(CP15_THREAD_UPRW, m_state.threadLocalUser);
         m_interpreter->SetCP15Register(CP15_THREAD_URO, m_state.threadLocal);
-        m_interpreter->ClearExclusiveState();
+        GiveReservation();
         m_interpreting = true;
     }
     else
@@ -106,8 +107,36 @@ void CompiledCpu::Interpret(bool begin)
         m_interpreter->SaveContext(registers);
         m_interpreting = false;
         LoadContext(registers);
-        m_state.CancelExclusive();
+        TakeReservation();
     }
+}
+
+// The LDREX reservation goes along with the thread's registers, so an LDREX ... STREX with a hand-over inside it still
+// succeeds (clearing it here made such a loop retry for ever). Only one side holds it at a time. The interpreter's
+// STREX also wants the word unchanged since the LDREX: it gets the value the word has now, which compiled code (it
+// checks the address alone) can't have seen change. Thread switches still clear both (ClearExclusiveState).
+void CompiledCpu::GiveReservation()
+{
+    Core::FastInterp::ARM_FastInterp::Reservation r{};
+    if (m_state.exclusive)
+    {
+        const uint32_t a = m_state.exclusiveAddress;
+        const uint32_t n = m_state.exclusiveBytes;
+        r.addr = a;
+        r.size = (u8)n;
+        r.value = n == 1 ? m_memory.Read8(a) : n == 2 ? m_memory.Read16(a) : n == 4 ? m_memory.Read32(a) : m_memory.Read64(a);
+        r.valid = true;
+    }
+    m_interpreter->SetExclusive(r);
+    m_state.CancelExclusive();
+}
+void CompiledCpu::TakeReservation()
+{
+    const auto r = m_interpreter->GetExclusive();
+    m_state.exclusive = r.valid;
+    m_state.exclusiveAddress = r.addr;
+    m_state.exclusiveBytes = r.size;
+    m_interpreter->ClearExclusiveState();
 }
 
 void CompiledCpu::PayTime()
@@ -135,7 +164,9 @@ void CompiledCpu::TimeUp(Arm11State&)
 void CompiledCpu::SystemCall(Arm11State&, uint32_t number)
 {
     PayTime();
-    m_calls->CallSVC(number);       // may load another thread's registers (LoadContext sets leave)
+    // ARM's SVC carries 24 bits, Thumb's 8; the console's kernel (and Azahar's interpreter, handle_Swi) reads only the
+    // low byte, and Azahar refuses numbers from 180 up: `svc 0x010028` is GetSystemTick
+    m_calls->CallSVC(number & 0xFF);    // may load another thread's registers (LoadContext sets leave)
     Refill();
 }
 

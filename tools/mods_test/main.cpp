@@ -28,7 +28,10 @@
 //     tree/tools/mods_test/main.cpp
 // The real build is the CMake target recomparch_mods_test.
 #include "config.h"
+#include "game.h"
 #include "install/file_names.h"
+#include "install/local_games.h"
+#include "install/releases.h"
 #include "ios/disc.h"
 #include "log.h"
 #include "mods/gamebanana.h"
@@ -2371,6 +2374,61 @@ static void TestPlatform()
 // main
 // ======================================================================================
 
+// Installed games without a recipe (install/local_games.h), looked up on two threads while a third one installs
+// more, as the Android app does: no half-made entry is seen, and each game is there once
+static void TestLocalGames()
+{
+    if (kGameCount < 2) { std::printf("  (this build has one game: such games aren't looked for)\n"); return; }
+    TempGroup t("games");
+    constexpr int kInstalls = 60;
+    const auto idOf = [](int i) { return "Z" + std::to_string(10 + i) + "E01"; };
+    LocalGames_SetHubDir(t.root);
+    std::atomic<bool> done{ false };
+    std::atomic<int> halfMade{ 0 }, looks{ 0 };
+    const auto look = [&](bool alsoSets) {
+        while (!done)
+        {
+            for (size_t i = 0, n = LocalGames_Count(); i < n; i++)
+            {
+                const GameInfo* g = LocalGames_Game(i);
+                const GameRelease* r = LocalGames_Release(i);
+                if (!g || !g->title || std::strncmp(g->title, "Made Up", 7) != 0 || !r || !r->gameId || std::strlen(r->gameId) != 6 || r->gameInfo != g) halfMade++;
+            }
+            Release_Find("ZZZE01");   // (goes through all of them, comparing IDs)
+            if (alsoSets) LocalGames_SetHubDir(t.root);
+            looks++;
+        }
+    };
+    std::thread a(look, false), b(look, true);
+    bool written = true;
+    for (int i = 0; i < kInstalls; i++)
+    {
+        std::string boot(0x80, '\0');
+        const std::string id = idOf(i), title = "Made Up " + std::to_string(i);
+        std::copy(id.begin(), id.end(), boot.begin());
+        std::copy(title.begin(), title.end(), boot.begin() + 0x20);
+        StoreBigEndian32(boot, 0x1C, 0xC2339F3D);   // a GameCube disc's mark
+        written &= WriteBytes(t.root / "games" / ("MadeUp" + std::to_string(i)) / "game" / id / "sys" / "boot.bin", boot);
+        LocalGames_SetHubDir(t.root);
+        LocalGames_Rescan();
+    }
+    done = true;
+    a.join();
+    b.join();
+    int once = 0;
+    for (int i = 0; i < kInstalls; i++)
+    {
+        int n = 0;
+        for (size_t k = 0; k < LocalGames_Count(); k++) n += LocalGames_Release(k)->gameId == idOf(i);
+        once += n == 1 && Release_Find(idOf(i)) != nullptr;
+    }
+    Check("LG-1 no half-made game is seen from another thread", written && halfMade == 0 && looks > 0,
+          std::to_string(halfMade) + " in " + std::to_string(looks) + " looks");
+    Check("LG-2 every installed game is found, once", once == kInstalls && LocalGames_Count() == (size_t)kInstalls,
+          std::to_string(once) + " of " + std::to_string(kInstalls) + ", " + std::to_string(LocalGames_Count()) + " entries");
+    LocalGames_SetHubDir({});
+}
+
 static void RunGroup(const char* name, void (*fn)())
 {
     std::printf("== %s\n", name);
@@ -2447,6 +2505,7 @@ int main(int argc, char** argv)
     RunGroup("FU-SCAN overlay", TestFollowupOverlay);
     RunGroup("FU-SCAN overlay (Linux file names)", TestFollowupOverlayLinux);
     RunGroup("FU-GB GameBanana fields", TestFollowupGameBanana);
+    RunGroup("LG installed games from several threads", TestLocalGames);
     Check("C-TMP every group's temporary folder is gone after the run", g_tempGroupsLeft.empty(),
           "left behind:" + g_tempGroupsLeft);
 

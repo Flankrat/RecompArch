@@ -55,6 +55,9 @@ public:
     // Addresses the program jumped or called to that aren't compiled (bit 0: Thumb), for the next build
     // (recompile.py --missed)
     const std::set<uint32_t>& Missed() const { return m_missed; }
+    // Test aid: every n-th round of Run() begins with one interpreted block even where code is compiled (0: never),
+    // so the hand-over to the interpreter and back runs often, also inside LDREX ... STREX loops
+    void SetHandOverEvery(uint32_t n) { m_handOverEvery = n; }
 
     void Run() override;
     void Step() override;
@@ -95,6 +98,8 @@ private:
     void PayTime();     // tells the timer what was run since the last time
     void Refill();      // new time from the timer, or everybody leaves
     void Interpret(bool begin);     // hands the registers to the interpreter, or takes them back
+    void GiveReservation();         // the LDREX reservation goes to the interpreter with the registers
+    void TakeReservation();         // and comes back from it
 
     Memory::MemorySystem& m_memory;
     const ArmCode& m_code;
@@ -105,6 +110,8 @@ private:
     bool m_interpreting = false;    // the interpreter holds the registers
     bool m_first = false;           // it must run one block even if there is code for it
     bool m_compiledHere = false;    // the address space that is in place is the program's
+    uint32_t m_handOverEvery = 0;   // SetHandOverEvery
+    uint32_t m_rounds = 0;          // rounds of Run(), for it
     std::shared_ptr<Memory::PageTable> m_table, m_programTable;
     std::unique_ptr<Core::FastInterp::ARM_FastInterp> m_interpreter;
     std::unique_ptr<Kernel::SVCContext> m_calls;

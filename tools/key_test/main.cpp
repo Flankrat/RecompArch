@@ -3,6 +3,7 @@
 // executables stored decrypted (install/xex_plain.h). Every key and executable here is made up
 // by the test; it holds no console's key and no game data.
 //   recomparch_key_test     prints PASS/FAIL per check; exit code 1 if any failed
+#include "install/key_setup.h"
 #include "install/player_key.h"
 #include "install/xex_plain.h"
 #include "platform/sha1.h"
@@ -11,6 +12,7 @@
 #include <chrono>
 #include <cstdio>
 #include <cstring>
+#include <format>
 #include <fstream>
 #include <iterator>
 #include <string>
@@ -180,6 +182,10 @@ int main()
     CHECK(!fs::exists(PlayerKey_Path(PlayerKey::Xbox360)));
     Write(PlayerKey_Path(PlayerKey::Xbox360), K(right));
     CHECK(!PlayerKey_Have(PlayerKey::Xbox360));
+    // the key screens show nothing, and a folder with the right key in it finds none
+    CHECK(KeySetup_Rows({ { "Xbox 360", true, PlayerKey::Xbox360 } }).empty());
+    std::vector<KeyBytes> found;
+    CHECK(KeySetup_ScanFolder(dir, { PlayerKey::Xbox360 }, found) == 0 && found.size() == 1 && found[0].empty());
     Write(dir / "game" / "default.xex", Encrypted(PlainXex(0, 0x1000), right, image));
     CHECK(!Xex_PrepareInstall(dir / "game", error) && !PlayerKey_IsMissingError(error, &which));
     Write(dir / "game" / "default.xex", PlainXex(0, 0x1000));
@@ -383,6 +389,71 @@ int main()
         // a file there that isn't the key counts as none
         Write(PlayerKey_Path(x360), K(other));
         CHECK(!PlayerKey_Have(x360) && !PlayerKey_Load(x360, k));
+        PlayerKey_SetFolder({});
+    }
+
+    // 4b. the hub's key-file screens (install/key_setup.h): rows, status words, finding keys in a folder by content
+    {
+        const PlayerKey x360 = PlayerKey::Xbox360;
+        // only consoles that need a key, one row per key, consoles sharing a key in one row
+        const std::vector<KeySetupConsole> consoles = { { "GameCube", false, PlayerKey::Wii }, { "Wii", true, PlayerKey::Wii },
+                                                        { "Xbox 360", true, x360 }, { "Made-up", true, x360 } };
+        const std::vector<KeySetupRow> rows = KeySetup_Rows(consoles);
+        CHECK(rows.size() == 2 && rows[0].key == PlayerKey::Wii && rows[0].consoles == "Wii");
+        CHECK(rows.size() == 2 && rows[1].key == x360 && rows[1].consoles == "Xbox 360, Made-up");
+        CHECK(KeySetup_Rows({ { "GameCube", false, PlayerKey::Wii } }).empty());
+        CHECK(std::string(KeySetup_StatusText(false)) == "Missing key file" && std::string(KeySetup_StatusText(true)) == "Has key file");
+        CHECK(std::string(KeySetup_ButtonText(false)) == "Add key file..." && std::string(KeySetup_ButtonText(true)) == "Replace...");
+        // "missing" until the key is stored, then not
+        PlayerKey_SetFolder(dir / "setup");
+        const std::vector<KeySetupRow> x360Row = { { x360, "Xbox 360" } };
+        CHECK(KeySetup_AnyMissing(x360Row));
+        std::string saveError;
+        CHECK(PlayerKey_Save(x360, K(console), saveError) && !KeySetup_AnyMissing(x360Row));
+        // a folder of files: found by what they hold, whatever their names; wrong keys, empty and big files passed over
+        const fs::path scan = dir / "scan";
+        Write(scan / "wii_common.key", K(other));            // named like a key, but no key of the table
+        Write(scan / "empty.key", Bytes{});
+        Write(scan / "big.bin", Bytes(70 * 1024, 7));
+        std::string hex;
+        for (uint8_t b : console) hex += std::format("{:02x}", b);
+        Write(scan / "sub" / "notes.txt", Bytes(hex.begin(), hex.end()));   // the hex as text, one folder down
+        const std::vector<PlayerKey> both = { PlayerKey::Wii, x360 };
+        std::vector<KeyBytes> found;
+        CHECK(KeySetup_ScanFolder(scan, both, found) == 1 && found.size() == 2 && found[0].empty() && found[1] == K(console));
+        CHECK(KeySetup_ScanText(both, found) == "Found: Xbox 360 executable key.");
+        // limits: subfolders not looked into, too small a size
+        KeySetupScanLimits shallow;
+        shallow.depth = 0;
+        CHECK(KeySetup_ScanFolder(scan, both, found, shallow) == 0 && KeySetup_ScanText(both, found) == "No key files found in that folder.");
+        KeySetupScanLimits tiny;
+        tiny.size = 8;
+        CHECK(KeySetup_ScanFolder(scan, both, found, tiny) == 0);
+        // a folder that isn't there, or no keys asked for: nothing, no error
+        CHECK(KeySetup_ScanFolder(dir / "not-there", both, found) == 0 && found.size() == 2);
+        CHECK(KeySetup_ScanFolder(scan, {}, found) == 0 && found.empty());
+        // the files limit counts files, not keys: a folder holding only the key is found with a limit of 1, not of 0
+        Write(dir / "one" / "key.txt", Bytes(hex.begin(), hex.end()));
+        KeySetupScanLimits oneFile, noFile;
+        oneFile.files = 1;
+        noFile.files = 0;
+        CHECK(KeySetup_ScanFolder(dir / "one", both, found, oneFile) == 1 && found[1] == K(console));
+        CHECK(KeySetup_ScanFolder(dir / "one", both, found, noFile) == 0 && found[1].empty());
+        CHECK(KeySetup_ScanFolder(scan, both, found, noFile) == 0);
+        // links are not followed (from rev-hubh's review of #176): a link to the key file, and a link to a folder holding
+        // it, are passed over. (Making links needs developer mode or admin rights on Windows: then the case is skipped.)
+        {
+            std::error_code ec, ec2;
+            fs::create_directories(dir / "links");
+            fs::create_symlink(scan / "sub" / "notes.txt", dir / "links" / "key.txt", ec);
+            fs::create_directory_symlink(scan / "sub", dir / "links" / "dir", ec2);
+            if (!ec && !ec2) CHECK(KeySetup_ScanFolder(dir / "links", both, found) == 0 && found[1].empty());
+            else printf("  (links not made here: %s; that case skipped)\n", (ec ? ec : ec2).message().c_str());
+        }
+        // a key file removed after it was stored reads "missing" again (the screens look again, nothing is remembered)
+        std::error_code rm;
+        fs::remove(PlayerKey_Path(x360), rm);
+        CHECK(!rm && KeySetup_AnyMissing(x360Row));
         PlayerKey_SetFolder({});
     }
 
