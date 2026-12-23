@@ -204,6 +204,43 @@ class ArmV5teTest(unittest.TestCase):
         self.assertEqual(decode_v5te(0x016F0F11).cond, 0)
         self.assertEqual(decode_v5te(0xFA000000).cond, 14)
 
+    def test_loads_relative_to_the_program(self):
+        for word in (0xE1CF00D8, 0xE1CF00F8):   # ldrd / strd r0, r1, [pc, #8]: r15 reads two instructions on
+            self.assertEqual(emit(decode_v5te(word), 0x02000000)[0], '{ const uint32_t n = 0x02000008u + 8u;')
+
+    def test_what_they_name(self):
+        self.assertEqual(decode_v5te(0xE1212374).imm, 0x1234)        # bkpt 0x1234
+        self.assertEqual(decode_v5te(0xBE5A, thumb=True).imm, 0x5A)
+        for word in (0xEC410F02, 0xEC510F02):                        # mcrr, mrrc: a coprocessor the DS hasn't got
+            insn = decode_v5te(word)
+            self.assertEqual((insn.op, insn.flow, insn.regular), ('COP2', 'exception', False))
+        for word, thumb, reads in ((0xFA000000, False, 0), (0xE12FFF33, False, 8), (0x4798, True, 8), (0xE802, True, 1 << 14)):
+            insn = decode_v5te(word, thumb)
+            self.assertEqual((insn.reads, insn.writes), (reads, 0xC000), f'{word:08x}')
+
+    def test_edges_of_saturation_and_a_crooked_jump(self):
+        cxx = find_cxx()
+        if not cxx:
+            self.skipTest('no C++ compiler')
+        # A result that just fits doesn't set Q; one more does. (Values from the definition, not from the code.)
+        most, least = 0x7FFFFFFF, 0x80000000
+        cases = [('qadd', most - 1, 1, most, 0), ('qadd', most, 1, most, 1), ('qsub', least + 1, 1, least, 0),
+                 ('qsub', least, 1, least, 1), ('qdadd', 1, 0x3FFFFFFF, most, 0), ('qdadd', 2, 0x3FFFFFFF, most, 1),
+                 ('qdadd', 0, 0x40000000, most, 1), ('qdsub', 0, 0xC0000000, most, 1), ('qdsub', least + 2, 1, least, 0),
+                 ('qdsub', least + 1, 1, least, 1)]
+        source = PROGRAM_HEAD + 'static void jump() {' + ' '.join(emit(decode_v5te(0xE12FFF33), 0x02000000)) + '}\nint main() {\n'
+        for i, (op, a, b, result, q) in enumerate(cases):
+            source += f'{{ int q = 0; if (arm_{op}({a}u, {b}u, &q) != {result}u || !!q != {q}) {{ fails++; printf("case {i}\\n"); }} }}\n'
+        # bits 1 and 0 of the address are 10: no such ARM address; the processor drops both (melonDS's JumpTo too)
+        source += 'branch(99, 0x02000102u, 0, 0x02000100u, 0, 0x02000004u, jump); printf("done %d\\n", fails); (void)check; return 0; }\n'
+        with tempfile.TemporaryDirectory() as d:
+            cpp, exe = os.path.join(d, 't.cpp'), os.path.join(d, 't.exe')
+            with open(cpp, 'w', encoding='utf-8') as f:
+                f.write(source)
+            r = subprocess.run(cxx + ['-O1', '-I', RUNTIME, cpp, '-o', exe], capture_output=True, text=True)
+            self.assertEqual(r.returncode, 0, r.stderr[-3000:])
+            self.assertEqual(subprocess.run([exe], capture_output=True, text=True, timeout=60).stdout.split('\n')[0], 'done 0')
+
 
 if __name__ == '__main__':
     unittest.main()

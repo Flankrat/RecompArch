@@ -17,6 +17,7 @@
 #include "install.h"
 #include "room.h"
 #include "xex_plain.h"
+#include "../platform/utf8_path.h"
 
 #include <algorithm>
 #include <cstdio>
@@ -49,8 +50,7 @@ uint32_t Be32(const uint8_t* p) { return (uint32_t)p[0] << 24 | p[1] << 16 | p[2
 
 bool IsExecutableName(const fs::path& p)
 {
-    std::u8string u = p.filename().u8string();   // (not string(): see IsGameFile, ui/library.cpp)
-    std::string n(u.begin(), u.end());
+    std::string n = PathShown(p.filename());   // (not string(): see IsGameFile, ui/library.cpp)
     std::transform(n.begin(), n.end(), n.begin(), [](unsigned char c) { return (char)tolower(c); });
     return n == "default.xex" || n == "default.xbe";
 }
@@ -131,6 +131,12 @@ bool ListDir(Volume& v, uint32_t sector, uint32_t size, const std::string& prefi
             return false;
         }
         std::string name((const char*)e + 14, nameLen);
+#ifdef _WIN32
+        // The disc has bytes, Windows wants text: a name that isn't UTF-8 (Western European letters
+        // in one byte each, or damage) can't become a path as it is, and trying to throws. Done before
+        // the check below, which must see the name the file will have. (Elsewhere a file name is bytes.)
+        name = Utf8_FromForeign(name);
+#endif
         if (!FileName_IsPlain(name))   // (one plain name: file_names.h)
         {
             error = "the disc has an invalid file name";
@@ -210,7 +216,7 @@ bool WriteChunked(FILE* in, uint64_t off, uint64_t size, const fs::path& to, std
     File out = Open(to, L"wb");
     if (!out)
     {
-        error = "cannot write " + to.string();
+        error = "cannot write " + PathShown(to);
         return false;
     }
     if (_fseeki64(in, (int64_t)off, SEEK_SET) != 0)
@@ -223,12 +229,12 @@ bool WriteChunked(FILE* in, uint64_t off, uint64_t size, const fs::path& to, std
         size_t n = (size_t)std::min<uint64_t>(size, buf.size());
         if (fread(buf.data(), 1, n, in) != n)
         {
-            error = "cannot read " + to.filename().string() + " from the image (image cut short?)";
+            error = "cannot read " + PathShown(to.filename()) + " from the image (image cut short?)";
             return false;
         }
         if (fwrite(buf.data(), 1, n, out.get()) != n)
         {
-            error = "cannot write " + to.string() + " (disk full?)";
+            error = "cannot write " + PathShown(to) + " (disk full?)";
             return false;
         }
         size -= n;
@@ -241,7 +247,7 @@ bool WriteChunked(FILE* in, uint64_t off, uint64_t size, const fs::path& to, std
     }
     if (fclose(out.release()) != 0)
     {
-        error = "cannot write " + to.string() + " (disk full?)";
+        error = "cannot write " + PathShown(to) + " (disk full?)";
         return false;
     }
     return true;
@@ -271,7 +277,7 @@ bool XboxDisc_ReadTitle(const fs::path& image, XboxTitle& out, std::string& erro
         File f = Open(image, L"rb");
         if (!f)
         {
-            error = "cannot open " + image.string();
+            error = "cannot open " + PathShown(image);
             return false;
         }
         h.resize(kHeaderRead);
@@ -323,7 +329,7 @@ bool XboxDisc_Extract(const fs::path& image, const fs::path& dest, InstallProgre
             }
         if (ec)
         {
-            error = "cannot read the folder " + src.string() + ": " + ec.message();
+            error = "cannot read the folder " + PathShown(src) + ": " + ec.message();
             return false;
         }
         progress.total = total;
@@ -335,7 +341,7 @@ bool XboxDisc_Extract(const fs::path& image, const fs::path& dest, InstallProgre
             File in = Open(e.path(), L"rb");
             if (!in)
             {
-                error = "cannot read " + e.path().string();
+                error = "cannot read " + PathShown(e.path());
                 return false;
             }
             if (!WriteChunked(in.get(), 0, e.file_size(ec), to, buf, progress, error, canceled)) return false;
@@ -359,13 +365,13 @@ bool XboxDisc_Extract(const fs::path& image, const fs::path& dest, InstallProgre
     progress.done = 0;
     for (auto& e : entries)
     {
-        fs::path to = dest / fs::path(std::u8string(e.path.begin(), e.path.end()));
+        fs::path to = dest / PathFromUtf8(e.path);
         if (e.dir)
         {
             fs::create_directories(to, ec);
             if (ec)
             {
-                error = "cannot create " + to.string() + ": " + ec.message();
+                error = "cannot create " + PathShown(to) + ": " + ec.message();
                 return false;
             }
             continue;

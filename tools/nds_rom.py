@@ -171,6 +171,11 @@ class Overlay:
     stored: bytes
 
     @property
+    def end(self):
+        """The address behind it and its zeroed memory."""
+        return self.address + self.size + self.bss
+
+    @property
     def data(self):
         data = unpack_backward(self.stored) if self.packed else self.stored
         if len(data) < self.size:
@@ -247,17 +252,21 @@ class NdsRom:
 
         Homebrew may put its program at the same place in the file and begin with code at once, so the
         missing mark alone says nothing. Encrypted bytes are spread evenly over all 256 values; code
-        never is (zeros, the condition in every ARM instruction's top bits)."""
+        never is (zeros, the condition in every ARM instruction's top bits). A small unpacker with
+        packed data behind it comes close, so homebrew is asked for its game code first: '####' or
+        zeros, which no cartridge game has."""
         size = SECURE_SIZE
         if not 0x4000 <= self.arm9_offset < 0x8000 or self.arm9_size < size:
             return 'none'
         data = self._slice(self.arm9_offset, size, 'the ARM9 program')
         if struct.unpack_from('<2I', data) in ((PLAIN_MARK, PLAIN_MARK), (0, 0)):
             return 'plain'
-        # How often two bytes of it are equal. Even spread: one pair in 256, within a few per cent for
-        # this many bytes; code: several times that.
+        if self.raw[0x0C:0x10] in (b'####', bytes(4)):
+            return 'none'
+        # How often two bytes of it are equal. Even spread: one pair in 256, at most 6 per cent more in
+        # 80,000 tries with this many bytes; code: several times that.
         pairs = sum(n * (n - 1) for n in Counter(data).values())
-        return 'encrypted' if pairs * 256 < 1.5 * size * (size - 1) else 'none'
+        return 'encrypted' if pairs * 256 < 1.2 * size * (size - 1) else 'none'
 
     # ---- files
 
@@ -332,20 +341,25 @@ class NdsRom:
 
     def _overlays(self, cpu, offset, size):
         table = self._slice(offset, size, f'the ARM{cpu} overlay table') if size else b''
-        out = []
+        # Entries that share one file would make a small game file fill the memory. In a sound file every
+        # overlay has bytes of its own, so all of them together can't take more than the file has.
+        out, room = [], len(self.raw)
         for i in range(size // 32):
             number, address, length, bss, init, init_end, file_id, flags = struct.unpack_from('<8I', table, i * 32)
             stored = self.file(file_id)
             packed = bool(flags >> 24 & 1)
             if packed and 0 < flags & 0xFFFFFF <= len(stored):
                 stored = stored[:flags & 0xFFFFFF]
+            room -= len(stored)
+            if room < 0:
+                raise NdsError(f'the ARM{cpu} overlay table is damaged: its overlays take more room than the file has')
             out.append(Overlay(cpu, number, address, length, bss, init, init_end, file_id, packed, stored))
         return out
 
     def programs(self):
         """[ARM9, ARM7] and, for a DSi game, its extra programs."""
         if self.secure_area == 'encrypted':
-            raise NdsError('this game file is encrypted and can\'t be used')
+            raise NdsError('this game file looks encrypted and can\'t be used')
         return [self._program(9, self.arm9_entry, self.arm9_address, self.arm9_offset, self.arm9_size),
                 self._program(7, self.arm7_entry, self.arm7_address, self.arm7_offset, self.arm7_size)] + \
             self._dsi_programs()
@@ -446,10 +460,22 @@ class NdsRom:
 def shared_places(overlays):
     """Which overlays can't be in memory together: {(cpu, number): [numbers that overlap it]}.
     Code at such an address can only be named together with its overlay."""
-    def end(o):
-        return o.address + o.size + o.bss
     return {(a.cpu, a.number): [b.number for b in overlays if b is not a and a.cpu == b.cpu and
-                                a.address < end(b) and b.address < end(a)] for a in overlays}
+                                a.address < b.end and b.address < a.end] for a in overlays}
+
+
+def count_sharing(overlays):
+    """How many of one processor's overlays share their place with another. (By address, each against
+    the one that reaches furthest so far: a damaged table can have thousands.)"""
+    sharing, furthest = set(), None
+    for i, o in sorted(enumerate(overlays), key=lambda e: e[1].address):
+        if o.end == o.address:
+            continue   # (empty: in nobody's way)
+        if furthest is not None and o.address < overlays[furthest].end:
+            sharing |= {i, furthest}
+        if furthest is None or o.end > overlays[furthest].end:
+            furthest = i
+    return len(sharing)
 
 
 def describe(rom, with_files=False):
@@ -466,9 +492,8 @@ def describe(rom, with_files=False):
     for cpu in (9, 7):
         ovl = [o for o in rom.overlays if o.cpu == cpu]
         if ovl:
-            sharing = sum(1 for v in shared_places(ovl).values() if v)
             lines.append(f'  ARM{cpu} overlays: {len(ovl)}, {sum(o.packed for o in ovl)} packed, '
-                         f'{sum(o.size for o in ovl)} bytes unpacked, {sharing} share their place with others')
+                         f'{sum(o.size for o in ovl)} bytes unpacked, {count_sharing(ovl)} share their place with others')
     lines.append(f'  files: {len(rom.fat)}, {len(rom.files)} with names')
     if with_files:
         lines += [f'    {i:5} {rom.fat[i][1] - rom.fat[i][0] if i < len(rom.fat) else -1:10} {n}'

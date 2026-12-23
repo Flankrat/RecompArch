@@ -19,6 +19,7 @@
 // Xbox and Xbox 360 discs (cores/xbox, cores/x360) go through xbox_disc.cpp: their files are
 // copied unchanged (default.xex or default.xbe in the top folder) and a kReleaseMarker file
 // (releases.h) records the release ID and the disc's title ID.
+// A small console's game is one file (rom_games.h): copied unchanged, with a kReleaseMarker file.
 // Either way the output goes to "<dest>.partial" beside dest first. Only a finished copy takes
 // dest's place (a previous install is first renamed out of the way, then deleted), so an
 // install that fails or is cancelled can never leave a partly written game in dest.
@@ -42,7 +43,8 @@ enum class InstallResult
 
 // The game ID of a disc image. For GameCube and Wii it is the six-character code at the start of
 // the disc header. For Xbox it is the ID of the release that matches the image; a game that no
-// release covers gets its title ID in hexadecimal instead. "" if the image can't be opened.
+// release covers gets its title ID in hexadecimal instead. A small console's game file: its
+// console's letters and its CRC-32 (rom_games.h). "" if the image can't be opened.
 std::string Install_GameId(const std::filesystem::path& image);
 // Why a GameCube/Wii image can't be opened (nod's error), or "" when it can
 std::string Install_OpenError(const std::filesystem::path& image);

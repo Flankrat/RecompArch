@@ -10,11 +10,15 @@
 #include "family/family_core.h"
 #include "family/family_settings.h"
 #include "family/gc_wii_family.h"
+#ifndef __ANDROID__
+#include "gameboy/gb_family.h"
+#endif
 #include "audio/audio_out.h"
 #include "config.h"
 #include "game_folder.h"
 #include "log.h"
 #include "notices.h"
+#include "save_backup.h"
 #include "input/mapping.h"
 #include "input/test_pad.h"
 #include "input/xbox_mapping.h"
@@ -553,7 +557,12 @@ void FamilyHost_MotionPointer(uint32_t port, bool valid, bool touch, bool down, 
 
 const RaFamily* const* FamilyHost_List(size_t& count)
 {
-    static const RaFamily* const list[] = { GcWii_Family(RA_FAMILY_ABI) };
+    static const RaFamily* const list[] = {
+        GcWii_Family(RA_FAMILY_ABI),
+#ifndef __ANDROID__   // (the app can't play these yet: install/rom_games.cpp)
+        Gb_Family(RA_FAMILY_ABI),
+#endif
+    };
     count = sizeof(list) / sizeof(list[0]);
     return list;
 }
@@ -576,6 +585,19 @@ void FamilyHost_TakeFamilySettings(const std::map<std::string, std::string>& row
 }
 
 void FamilyHost_SetGameFolder(const fs::path& folder) { s_gameFolder = folder; }
+fs::path FamilyHost_GameFolder() { return GameDir(); }
+
+void FamilyHost_BackUpSaves(const RaFamily* family, const fs::path& install, const fs::path& library)
+{
+    const fs::path saves = GameDir() / "saves";   // (RA_PATH_SAVES)
+    const std::string id = family->id;
+    std::vector<SavePart> parts;
+    if (id == "xbox") parts = SaveBackup_XboxParts(saves, install);
+    // (<app root>/user, the app root being the folder above the library's: x360_family.cpp MoveOldSaves)
+    else if (id == "x360") parts = SaveBackup_X360Parts(saves, library.parent_path().parent_path() / "user");
+    else parts = { { saves, {} } };
+    SaveBackup_BeforeSession(parts, GameDir() / "save_backups" / "saves");
+}
 
 const RaFamily* FamilyHost_LoadLibrary(const fs::path& file, const fs::path& coreDir, std::string& error)
 {
