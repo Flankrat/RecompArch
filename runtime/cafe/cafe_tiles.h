@@ -46,7 +46,7 @@ struct Picture
     uint32_t depth;                  // of level 0: slices of a D3 picture, layers of an array, 6 per cube; otherwise 1
     uint32_t levels;                 // 1 to 14; 1 if there are several samples
     uint32_t samples;                // 1, 2, 4 or 8 (not the API's code for it)
-    bool isDepthBuffer;              // used as a depth buffer; in modes 3 and 7 it is stored in mode 2 or 4
+    bool isDepthBuffer;              // used as a depth buffer; in modes 3, 7 and 13 it is stored in mode 2, 4 or 12
     bool isShown;                    // copied to a screen (GX2_SURFACE_USE_SCAN_BUFFER): every level's width step is
                                      // at least 32 elements, in every mode
 };

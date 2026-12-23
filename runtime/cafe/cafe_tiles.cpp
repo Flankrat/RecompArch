@@ -421,9 +421,11 @@ uint32_t HeightOf(const Picture& picture)
 // The mode of the picture as a whole: thick tiles with fields only if one fits in a bank's row (rule 34).
 Mode ModeOf(const Chip& chip, const Picture& picture, uint32_t elementBytes)
 {
-    // Rule 38: depth buffers in modes 3 and 7 are stored thin. Mode 13 stays, and MakeGrid refuses it; so do several
-    // samples in a thick mode (rule 23), as before.
+    // Rule 38: depth buffers in modes 3 and 7 are stored thin. Several samples there stay refused by MakeGrid (rule 23).
     if (picture.isDepthBuffer && picture.samples == 1 && (picture.mode == Mode::Tiled1DThick || picture.mode == Mode::Tiled2DThick))
+        return ThinOf(picture.mode);
+    // Rule 39: a depth buffer in mode 13 is the same depth buffer in mode 12, with any number of samples.
+    if (picture.isDepthBuffer && picture.mode == Mode::Tiled3DThick)
         return ThinOf(picture.mode);
     const bool thickFields = picture.mode == Mode::Tiled2DThick || picture.mode == Mode::Tiled3DThick;
     // The other two conditions leave what MakeGrid refuses as it is.
@@ -450,7 +452,9 @@ Answer CheckPicture(const Picture& picture)
     if (picture.samples > 1)
     {
         const bool flat = shape == Shape::D2 || shape == Shape::D2Array || shape == Shape::D2Samples || shape == Shape::D2SamplesArray;
-        if (!flat || picture.levels > 1)
+        // Rule 39a: a depth buffer asked for in mode 12 or 13 may also be a D3 picture with several samples.
+        const bool turningDepth = picture.isDepthBuffer && (picture.mode == Mode::Tiled3D || picture.mode == Mode::Tiled3DThick);
+        if (!(flat || (turningDepth && shape == Shape::D3)) || picture.levels > 1)
             return Answer::BadPicture;
     }
     if (picture.isDepthBuffer && !IsKnownDepth(picture.format))
