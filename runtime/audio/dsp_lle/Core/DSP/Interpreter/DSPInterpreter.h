@@ -30,6 +30,10 @@ public:
   int RunCyclesThread(int cycles);
   int RunCycles(int cycles);
   int RunCyclesDebug(int cycles);
+  // RecompArch: up to max calls of RunCycles(piece) one after the other, until enough() says so
+  // before one: how many. The steps are the same, but recompiled code runs through the
+  // pieces' ends in one go where enough() can't have changed
+  int RunPieces(int max, int piece, bool (*enough)());
 
   void WriteControlRegister(u16 val);
   u16 ReadControlRegister();
