@@ -548,11 +548,56 @@ void MainProcessor()
             b.LongProgram();
             b.code1 = b.code;
             vu::Start(b.m, 0x80), vu::Start(b.m1, 0x80);
-            b.m.main_cycles = b.m1.main_cycles = b.s.cycles;
+            b.m.main_ahead = b.s.cycles - b.m.cycles, b.m1.main_ahead = b.s.cycles - b.m1.cycles;
             b.Set(vu::FBRST, bit << (unit * 8));
             Check(b.m.running == (unit == 1) && b.m1.running == (unit == 0), "FBRST stops unit " + std::to_string(unit) + " alone");
             Is(b.Get(vu::VPU_STAT), unit ? 1 : 0x100, "which unit runs");
         }
+    {   // review #147, 3: a program that the rest of the machine starts meanwhile (as VIF0's MSCAL does) is seen by the next
+        // COP2 order, because Ready brings the whole machine up first; before, only the unit was brought up and vi3 read 0
+        MainBench b;
+        b.LongProgram();
+        static bool started;
+        started = false;
+        b.s.bus.user = &b;
+        b.s.bus.catch_up = [](void* user) {
+            auto& t = *(MainBench*)user;
+            if (!started)
+                started = true, vu::StartAt(t.m, 0x80, t.s.cycles);
+        };
+        Is(b.Get(3, true), 7, "a program started by the machine is waited for");
+        Check(started && b.s.cycles == 1016 && !b.m.running, "until its end: " + std::to_string(b.s.cycles));
+    }
+    {   // rev-ps2c: cfc2 with the wait bit on VPU_STAT; while it waits, the machine (VIF0 behind FLUSHE) starts unit 0 again
+        MainBench b;
+        b.LongProgram();
+        b.Call(0x80);
+        static bool again;
+        again = false;
+        b.s.bus.user = &b;
+        b.s.bus.catch_up = [](void* user) {
+            auto& t = *(MainBench*)user;
+            if (!again && !t.m.running && t.s.cycles >= 1016)
+                again = true, vu::StartAt(t.m, 0x80, t.s.cycles);
+        };
+        const uint32_t first = b.Get(vu::VPU_STAT, true), second = b.Get(vu::VPU_STAT);
+        Check(again && b.s.cycles == 1016 && first == second, "rev-ps2c: VPU_STAT after the wait, then again at the same time: " + std::to_string(first) + " " + std::to_string(second));
+    }
+    {   // rev-ps2c: the same without the wait bit: a program the machine starts is seen by cfc2 20 cycles later
+        MainBench b;
+        b.LongProgram();
+        static bool started2;
+        started2 = false;
+        b.s.bus.user = &b;
+        b.s.bus.catch_up = [](void* user) {
+            auto& t = *(MainBench*)user;
+            if (!started2)
+                started2 = true, vu::StartAt(t.m, 0x80, t.s.cycles);
+        };
+        b.Get(3);
+        b.s.cycles += 20;
+        Is(b.Get(3), 7, "rev-ps2c: without the wait bit, 20 cycles later");
+    }
     {   // a second program for unit 1 waits for the first
         MainBench b;
         b.LongProgram();
@@ -570,14 +615,14 @@ void MainProcessor()
         b.code1 = b.code;
         vu::Machine& m = unit ? b.m1 : b.m;
         m.longest = 5000;
-        vu::Start(m, 0), m.main_cycles = b.s.cycles;
+        vu::StartAt(m, 0, b.s.cycles);
         const auto wait = [&] { unit ? b.Set(vu::CMSAR1, 0) : (void)b.Get(3, true); };
         wait();
         Check(b.traps == 1 && !m.running && m.problem && b.s.cycles == 6000, "a program that never ends is stopped");
         wait();
         Check(b.traps == 1 && b.s.cycles == 6000, "and costs its time only once");
         b.LongProgram();
-        vu::Start(b.m, 0x80), b.m.main_cycles = b.s.cycles;
+        vu::StartAt(b.m, 0x80, b.s.cycles);
         Check(b.Get(3, true) == 7 && b.traps == 1 && !b.m.problem, "the next program runs as usual");
     }
     for (int64_t meanwhile : {0, 100}) // a word that is no instruction, met while waiting or before: told once either way
