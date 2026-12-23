@@ -163,7 +163,7 @@ void DcMachine::Reset()
 bool DcMachine::LoadRam(uint32_t addr, const void* data, size_t size)
 {
     uint8_t* p = size <= 0x1000000 ? Ptr(addr, uint32_t(size)) : nullptr;
-    if (p) std::memcpy(p, data, size);
+    if (p && size) std::memcpy(p, data, size);      // (memcpy wants real pointers even for 0 bytes)
     code_check_++;
     return p;
 }
