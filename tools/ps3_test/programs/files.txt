@@ -1,0 +1,36 @@
+folder 00000000
+again 80010014
+not there 80010006
+no such device 80010006
+made 00000000
+written 00000000
+bytes 100000
+back to 00000000
+read 00000000
+wrong bytes 0
+ten before the end 99990
+read past it 00000000
+got 10
+closed 00000000
+closed twice 8001002A
+described 00000000
+size 100000
+a file 1
+a folder 1
+by library 00000000
+got 16
+may not write 8001002A
+to nowhere 8001000D
+out of it 80010006
+out of it too 80010006
+not empty 80010036
+renamed 00000000
+open folder 00000000
+folder .
+folder ..
+file a
+file other
+closed 00000000
+gone 00000000
+folder gone 00000000
+the disk itself 80010009
