@@ -87,6 +87,29 @@ class XbeParserTest(unittest.TestCase):
         with self.assertRaises(ValueError):
             self.parse(b'MZ' + bytes(4000))
 
+    def test_a_cut_off_file_is_a_sentence(self):
+        whole = made_up_xbe()
+        for size in list(range(4, 0x500, 3)) + [0x1000, 0x11FF, 0x1200, len(whole) - 1]:
+            with self.assertRaisesRegex(ValueError, 'cut off or damaged: .* Install the game again', msg=size):
+                self.parse(whole[:size])
+        # what a player's build log ends with: that sentence, not Python's own report of an error
+        with open(self.path, 'wb') as f:
+            f.write(whole[:0x300])
+        r = subprocess.run([sys.executable, '-B', '-m', 'tools.xbe_parser', self.path], cwd=TOOLKIT, capture_output=True, text=True)
+        self.assertEqual(r.returncode, 1)
+        self.assertRegex(r.stderr, r"^\S.*default\.xbe can't be read: the file is cut off or damaged: [^\n]*\n$")
+
+    def test_a_damaged_header_is_a_sentence(self):
+        whole = made_up_xbe()
+        for at in range(0x104, 0x3F0, 4):
+            for value in (0, 1, 0x7FFFFFFF, 0xFFFFFFFF):
+                d = bytearray(whole)
+                struct.pack_into('<I', d, at, value)
+                try:
+                    self.parse(bytes(d))
+                except ValueError as e:
+                    self.assertIn('cut off or damaged', str(e))
+
     def test_the_kernels_names(self):
         names = load('kernel_exports').KERNEL_EXPORTS
         self.assertEqual(len(names), 371)

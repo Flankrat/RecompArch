@@ -920,7 +920,7 @@ bool Install_DiffIso(const uint8_t* iso, uint64_t isoSize, const fs::path& insta
         fs::create_directories(p.parent_path(), ec);
         if (!WriteFile(p, data, size))
         {
-            error = "writing " + p.string() + " failed";
+            error = "writing " + Utf8(p) + " failed";
             return false;
         }
         changed.push_back(rel);

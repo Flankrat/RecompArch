@@ -130,6 +130,13 @@ corrupted or a crash cuts one off, close the game and copy a backup back over th
 came from (`save_backups/memcard_USA_Card A/<date>/` holds what `nand/memcard/USA/Card A/`
 held).
 
+Xbox and Xbox 360 games' saves are backed up the same way, to `save_backups/saves/<date>/`: when
+the game starts, if the last session changed them. To go back to one, close the game and copy what
+is in it over the game's `saves/` folder. The Xbox's hard disk images (`Partition*.img`) and
+caches, and an Xbox 360 game's downloaded packages, are no saves and are left out. A backup is
+only kept once it has been read back and compared, so a full disk or a crash leaves none that is
+cut short.
+
 1. Start `RecompArch.exe`. On the first start its launcher asks for your disc image; pick it
    wherever it is, nothing needs copying (to add another game later: **Install from a disc
    image...**):
@@ -187,7 +194,7 @@ it, see [Building](#building).)
 
 [Project+](https://projectplusgame.com) runs as a release of its own, `RSBEPP`, made from
 the installed USA Brawl disc and Project+'s Wii download (its SD card files). With the USA
-disc installed and picked, the launcher's Play tab has a **Project+** section:
+disc installed, its **Properties > Info** has a **Project+** section:
 
 1. **Get Project+ (its site)...** opens projectplusgame.com; download the Wii version (a .zip).
 2. **Choose the Project+ .zip...** and pick that file. The launcher sets it up in
@@ -247,8 +254,10 @@ Dolphin hold the adapter for themselves, so turn that off or close Dolphin first
 
 In GameCube and Wii games:
 
-* **View (Back) or F1** opens the settings over the running game; **View + Start** (or H)
-  is the Wii HOME button. F11 or Alt+Enter toggles fullscreen.
+* The hub stays open while you play: what you change in its settings reaches the game at once, or
+  says that the game has to be restarted. **View + Start** (or H) is the Wii HOME button. F11 or
+  Alt+Enter toggles fullscreen, F9 saves a screenshot (`games/<Name>/screenshots/`), as the hub's
+  **Screenshot** button does.
 * Each player can be set to **auto**, a **GameCube controller**, a **Wii Remote + Nunchuk
   emulated from a controller**, a **real Wii Remote** (Bluetooth or a DolphinBar;
   untested on hardware so far) or **none**. Emulated Wii Remotes turn the controller
@@ -278,13 +287,15 @@ Sonic Free Riders is Kinect-only on the Xbox 360; gamepad controls for it are in
 
 ## Launcher and settings
 
-The launcher opens on every start with the tabs **Play** (game data status, install and
-file checks), **Settings** and, for GameCube and Wii games, **Mods**. Each start checks that every installed file is
+In the hub, a game's **Properties** (right-click it) hold everything about it: **Info** (game data
+status, install and file checks), **Settings** and, for GameCube and Wii games, **Mods** and
+**Graphics Mods**. Options > Configuration has the settings every game shares. A game built as a
+program of its own opens with the same tabs; its first one is called **Play**. Each start checks that every installed file is
 there with the right size; "Verify game files" compares the hash of every file
 (`recomparch_install --verify <folder>` does the same from the command line). It asks for a
 disc image only when nothing is installed or the files are damaged.
 
-The launcher, settings and in-game overlay show only what applies to the chosen game's
+The launcher and settings show only what applies to the chosen game's
 console: Wii Remotes, the HOME Menu and the speaker setting for Wii games, GameCube
 controllers for GameCube games (and Wii games that read one), mods and Gecko codes for both,
 the Xbox consoles' own settings for Xbox games. A game's own program is built without the
@@ -325,7 +336,7 @@ restart.
   folder can be copied or moved.
 
 **Game options.** A game's recipe can bring patches the player switches on and off while
-playing, in the settings' **Game options** tab (in game: View button or F1). They are Gecko
+playing, in its **Properties > Settings > Game options**. They are Gecko
 codes compiled into the program both ways: each changed instruction is recompiled in its
 original and its patched form, each inserted code (C2) inside an `if` on its switch, and
 the codes' writes to data run every frame while the option is on (and main.dol's values are
@@ -333,7 +344,7 @@ put back when it is turned off). Most take effect at once; some at the next matc
 that sets them up. Melee has 31 (Slippi's General Codes split into their parts, Slippi's
 optional codes and Melee Unlocked's PAL stock icons; `recipes/gc/melee/options/README.md`);
 its widescreen code follows the Video tab's Widescreen setting. A recipe can also offer
-**versions**: the launcher's Play tab has a Version picker above Play (Melee: **Original**,
+**versions**: **Properties > Info** has a Version picker (Melee: **Original**,
 the game as released, or **Slippi**, what Slippi turns on), and changing single options
 makes it "Custom". The same program runs every version.
 
@@ -357,7 +368,8 @@ Attach that folder to a bug report: it holds nothing from the game itself.
   game's call chain, the start and end of the log), the whole log, `config.ini`, and for a
   crash on Windows a small `minidump.dmp` (the program's threads with their stacks and
   registers, and the names of the loaded files; no other memory). In the text files your
-  user folder is written as `~`. In the minidump, files are named without their folders
+  user folder is written as `~`, and your user name, your computer's name and the name of
+  anybody else's user folder as `<user>`. In the minidump, files are named without their folders
   (Windows' own excepted), and your user folder, user name and computer name are blanked
   wherever they are found. The stacks are copied as they were, so a cut-off piece of a name,
   a name inside a longer word, or a very short name on its own, can remain.
@@ -374,14 +386,17 @@ Attach that folder to a bug report: it holds nothing from the game itself.
   `--test-crash-after <seconds>` crashes it that far into the game, so the report has the
   game's call chain.
 
-**Sending a report.** Nothing is sent unless you say so. The next time the launcher opens,
-its **Reports** section shows the newest report you haven't sent or declined, the files in
+**Sending a report.** Nothing is sent unless you say so. The next time the hub opens,
+**Help > Reports...** shows the newest report you haven't sent or declined, the files in
 it, and a box to say what you were doing. **Send** sends it to the project's crash
 reporting (Sentry), **Don't send** keeps it on your PC and stops offering it. **Report a
 problem with this game...** makes a report of the game picked (its log and settings, and an
-experimental game's recipe) and sends it the same way. Every file shown is sent, the
-minidump included; it is cleaned as described above once more before it goes, also in a report
-an older version made, and stays on your PC if that fails. Nothing is added that says who you
+experimental game's recipe) and sends it the same way. Once a report is sent, the hub shows its ID
+(random letters and digits, the whole of it in the report folder's `sent.txt`), to name it by
+in a GitHub issue. Every file shown is sent, the
+minidump included; each is cleaned as described above once more before it goes, also in a report
+an older version made, and stays on your PC if that fails. What you write in the box goes as you
+wrote it. Nothing is added that says who you
 are, but like any website the service sees the internet address a report comes from.
 (`--send-report <folder> ["note"]` sends one from the command line, for testing.)
 

@@ -20,6 +20,7 @@
 #include "log.h"
 #include "notices.h"
 #include "input/hotkeys.h"
+#include "save_backup.h"
 #include "input/mapping.h"
 #include "input/test_pad.h"
 #include "input/xbox_mapping.h"
@@ -615,6 +616,19 @@ void FamilyHost_TakeFamilySettings(const std::map<std::string, std::string>& row
 }
 
 void FamilyHost_SetGameFolder(const fs::path& folder) { s_gameFolder = folder; }
+fs::path FamilyHost_GameFolder() { return GameDir(); }
+
+void FamilyHost_BackUpSaves(const RaFamily* family, const fs::path& install, const fs::path& library)
+{
+    const fs::path saves = GameDir() / "saves";   // (RA_PATH_SAVES)
+    const std::string id = family->id;
+    std::vector<SavePart> parts;
+    if (id == "xbox") parts = SaveBackup_XboxParts(saves, install);
+    // (<app root>/user, the app root being the folder above the library's: x360_family.cpp MoveOldSaves)
+    else if (id == "x360") parts = SaveBackup_X360Parts(saves, library.parent_path().parent_path() / "user");
+    else parts = { { saves, {} } };
+    SaveBackup_BeforeSession(parts, GameDir() / "save_backups" / "saves");
+}
 
 const RaFamily* FamilyHost_LoadLibrary(const fs::path& file, const fs::path& coreDir, std::string& error)
 {
