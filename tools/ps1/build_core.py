@@ -31,7 +31,7 @@ FLAGS = ['-x', 'c', '-O2',
 # clang with Microsoft's headers wants to be told of instructions that these files only use after asking the processor
 # (elsewhere they carry their own marks); no compiler uses them by itself
 ON_WINDOWS = {'encoding_crc32.c': ['-mpclmul'], 'rthreads.c': ['-mwaitpkg', '-mmwaitx']}
-OWN = ['ps1_machine.c', 'ps1_settings.c', 'ps1_system.c']
+OWN = ['ps1_machine.c', 'ps1_settings.c', 'ps1_system.c', 'ps1_cards.c']
 
 
 def include_flags(core):
