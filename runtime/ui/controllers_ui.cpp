@@ -16,6 +16,7 @@
 #include "../input/xbox_mapping.h"
 #include "../game.h"
 #include "hub_game.h"
+#include "../install/rom_games.h"
 #include "../input/wiimote_real.h"
 #include "../input/gc_adapter.h"
 #include "../input/dsu_client.h"
@@ -517,15 +518,24 @@ void GbaSettings()
 // its own mapping (Configure). Shown when the build has such games.
 void XboxSection()
 {
+    // (the PlayStation only while the hub shows it: an unfinished console is left out, rom_games.h RomConsole_At)
+    static const bool playStation = [] {
+        for (size_t i = 0; const RomConsole* c = RomConsole_At(i); i++)
+            if (!std::strcmp(c->console, "ps1")) return AppInfo::kHasPlayStation;
+        return false;
+    }();
     static const bool any = [] {
         for (size_t i = 0; i < kGameCount; i++)
             if (Game_IsExternal(kGames[i])) return true;
-        return AppInfo::kHasGameBoy || AppInfo::kHasPlayStation;
+        return AppInfo::kHasGameBoy || playStation;
     }();
     if (!any) return;
     const ControllerKind& k = XboxPad_Kind();
     ImGui::Spacing();
-    ImGui::SeparatorText(AppInfo::kHasGameBoy ? "Xbox Controllers (Xbox 360, Xbox, Game Boy and PlayStation games)" : "Xbox Controllers (Xbox 360 and Xbox games)");
+    ImGui::SeparatorText(AppInfo::kHasGameBoy && playStation ? "Xbox Controllers (Xbox 360, Xbox, Game Boy and PlayStation games)"
+                         : AppInfo::kHasGameBoy              ? "Xbox Controllers (Xbox 360, Xbox and Game Boy games)"
+                         : playStation                       ? "Xbox Controllers (Xbox 360, Xbox and PlayStation games)"
+                                                             : "Xbox Controllers (Xbox 360 and Xbox games)");
     ImGui::PushID("xbox");
     for (int i = 0; i < 4; i++)
     {

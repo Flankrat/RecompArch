@@ -151,6 +151,18 @@ const RomConsole* RomConsole_At(size_t i)
     return nullptr;
 }
 
+std::vector<std::string> Rom_Endings()
+{
+    std::vector<std::string> out;
+    for (size_t i = 0; const RomConsole* c = RomConsole_At(i); i++)
+    {
+        std::istringstream list(c->extensions);
+        for (std::string e; list >> e;)
+            if (e.size() > 1 && std::find(out.begin(), out.end(), e.substr(1)) == out.end()) out.push_back(e.substr(1));   // (".gb": "gb")
+    }
+    return out;
+}
+
 const RomConsole* RomConsole_Of(const GameInfo* game)
 {
     if (!game || !game->console || !game->core) return nullptr;

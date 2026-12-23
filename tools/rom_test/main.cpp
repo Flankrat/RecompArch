@@ -70,12 +70,14 @@ int main()
     unsetenv("RECOMP_UNFINISHED_CONSOLES");
 #endif
     CHECK(!PlayStationShown() && !Rom_IsFile("Star Catcher (World).psexe") && Rom_IsFile("Sky Quest.gb"));
+    CHECK(Rom_Endings() == std::vector<std::string>({ "gb", "gbc" }));   // (what the file dialogs offer)
 #ifdef _WIN32
     _putenv_s("RECOMP_UNFINISHED_CONSOLES", "1");
 #else
     setenv("RECOMP_UNFINISHED_CONSOLES", "1", 1);
 #endif
     CHECK(PlayStationShown() && Rom_IsFile("Star Catcher (World).psexe"));
+    CHECK(Rom_Endings() == std::vector<std::string>({ "gb", "gbc", "psexe", "ps-exe" }));
     fs::remove_all(hub, ec);
     fs::create_directories(hub / "files", ec);
     LocalGames_SetHubDir(hub);

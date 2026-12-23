@@ -43,6 +43,9 @@ struct RomConsole
 // The consoles this program plays (null past the last one). Unfinished ones are left out, so the hub neither offers nor
 // lists them, unless RECOMP_UNFINISHED_CONSOLES=1 is set (for tests and the lanes' own runs)
 const RomConsole* RomConsole_At(size_t i);
+// The file endings of the consoles that are shown (RomConsole_At), each once and without its dot: "gb", "gbc". The file
+// dialogs offer these, so a hidden console's files aren't offered either
+std::vector<std::string> Rom_Endings();
 // The console of an installed game; null for every other kind of game
 const RomConsole* RomConsole_Of(const GameInfo* game);
 
