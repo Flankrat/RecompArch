@@ -3,6 +3,7 @@
 #ifndef _WIN32
 #include "../platform/self_path.h"
 #endif
+#include "../platform/utf8_path.h"
 
 #ifdef __ANDROID__
 #include "../platform/android/android.h"
@@ -296,7 +297,7 @@ bool PlayerKey_Save(PlayerKey which, const KeyBytes& key, std::string& error)
 #endif
     if (!f.write((const char*)key.data(), (std::streamsize)key.size()) || (f.close(), !f))
     {
-        error = "It couldn't be saved to " + to.string() + ".";
+        error = "It couldn't be saved to " + PathShown(to) + ".";
         return false;
     }
     return true;

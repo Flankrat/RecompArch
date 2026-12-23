@@ -75,7 +75,10 @@ std::vector<FuzzBytes> Seeds()
         { "Mod/files/a.bin", "hello" }, { "Mod/files/dir/b.bin", std::string(300, 'b') }, { "Mod/mod.ini", "name = x\nauthor = y\n" },
         { "Mod/tex1_8x8_0123456789abcdef_1.png", "png" }, { "Mod/patches/c.rel.ips", "PATCHEOF" },
         { "Mod/hooks/x.cpp", "//" }, { "../up/a.bin", "x" }, { "C:/a.bin", "x" } };
-    return { Make(false, files), Make(true, files), Make(false, { { "a.bin", "1" } }) };
+    return { Make(false, files), Make(true, files), Make(false, { { "a.bin", "1" } }),
+             // names that aren't UTF-8 (many Japanese and older archives), and one that is
+             Make(false, { { "Mod/files/a.bin", "1" }, { "Mod/files/\x82\x93\x82\x94.bin", "2" }, { "Mod/files/caf\xE9.bin", "3" },
+                           { "Mod/files/\xE3\x82\xB2.bin", "4" } }) };
 }
 }   // namespace
 

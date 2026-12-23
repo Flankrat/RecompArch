@@ -8,8 +8,12 @@
 
 // (the namespace keeps these apart from PPSSPP's own functions of the same names when a game's code
 // and the emulator's parts are linked into one program)
+#ifdef __cplusplus
 inline namespace recomp_psp
 {
+extern "C"
+{
+#endif
 
 // a[0]*b[0] + ... + a[3]*b[3], added up exactly the way the VFPU does (it isn't the IEEE sum)
 uint32_t vfpu_dot(const uint32_t a[4], const uint32_t b[4]);
@@ -33,4 +37,7 @@ uint32_t vfpu_f2h(uint32_t x);     // float to half float, cut off, not rounded
 void vrnd_init(uint32_t seed, uint32_t* rcx);
 uint32_t vrnd_generate(uint32_t* rcx);
 
+#ifdef __cplusplus
+}
 } // namespace recomp_psp
+#endif
