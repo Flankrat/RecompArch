@@ -1907,7 +1907,7 @@ void DrawMenuBar(State& st, bool& play, const std::string& isoPath, bool hub)
         // the consoles beside the games, once there are enough of them (DrawConsoleList)
         const bool enough = ConsolesWithGames(st).size() >= kConsoleListFrom;
         if (ImGui::MenuItem("Console list", nullptr, g_config.consoleList && enough, enough))
-            Config_ChangeGlobal([](Config& c) { c.consoleList = !c.consoleList; });
+            Config_ChangeGlobal([on = !g_config.consoleList](Config& c) { c.consoleList = on; });
         if (!enough && ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled))
             ImGui::SetTooltip("Shown once you have games of %d consoles or more; with fewer, sort by the Console column.",
                               (int)kConsoleListFrom);
@@ -1915,7 +1915,7 @@ void DrawMenuBar(State& st, bool& play, const std::string& isoPath, bool hub)
         // (Dolphin's "Download Game Covers from GameTDB.com"; ui/covers.h)
         if (ImGui::MenuItem("Box art", nullptr, g_config.gameCovers))
         {
-            Config_ChangeGlobal([](Config& c) { c.gameCovers = !c.gameCovers; });
+            Config_ChangeGlobal([on = !g_config.gameCovers](Config& c) { c.gameCovers = on; });
         }
         if (ImGui::IsItemHovered())
             ImGui::SetTooltip("Shows each GameCube and Wii game's case cover in the list and grid, downloaded once "
@@ -1940,7 +1940,7 @@ void DrawMenuBar(State& st, bool& play, const std::string& isoPath, bool hub)
             }
             if (ImGui::MenuItem("Check for updates at start", nullptr, g_config.checkUpdates))
             {
-                Config_ChangeGlobal([](Config& c) { c.checkUpdates = !c.checkUpdates; });
+                Config_ChangeGlobal([on = !g_config.checkUpdates](Config& c) { c.checkUpdates = on; });
             }
         }
 #endif

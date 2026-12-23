@@ -711,7 +711,7 @@ bool Config_Save()
     return WriteSettings(s_settingsFile, s_layered ? LayeredText() : Config_Text(g_config));
 }
 
-void Config_ChangeGlobal(void (*change)(Config&))
+void Config_ChangeGlobal(const std::function<void(Config&)>& change)
 {
     change(g_config);
     if (s_layered)
