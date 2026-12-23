@@ -5,7 +5,9 @@ The small programs in here are put together from instruction words by hand. The 
 interprets whole C programs (tools/ps3_test/programs) and compares what they print with QEMU's PowerPC;
 it needs a compiler for 64-bit PowerPC and QEMU (Debian, Ubuntu: gcc-powerpc64-linux-gnu, qemu-user) and
 is skipped without them."""
+import math
 import pathlib
+import random
 import re
 import shutil
 import struct
@@ -120,6 +122,86 @@ class FinderTest(unittest.TestCase):
         f = find(code, START + struct.pack(">2I", long_one, DATA + 0x100), data_at=CODE + 0x100000)
         self.assertEqual(len(f.functions), 2 * n + 2)
         self.assertLess(time.process_time() - started, 5)  # (0.2 s; 11 s before)
+
+    def test_numbers_among_the_code(self):
+        # Constants look like instructions: 1.0 is an addis, 3.14 a bc. Followed anew from each of them, a table of 16 KB
+        # took 5.6 seconds and one of 256 KB would have taken 24 minutes.
+        n = 32768
+        sines = [struct.unpack(">I", struct.pack(">f", math.sin(2 * math.pi * (k + 0.5) / n)))[0] for k in range(n)]
+        same = [0x38630001] * n
+        # each half of these runs into a jump, and that leads to something that is no instruction
+        jumps = [w for k in range(n // 64) for w in [0x38630001] * 63 + [b(256 * k + 252, 256 * n // 64)]]
+        for table in (sines, same, jumps):
+            started = time.process_time()
+            f = find([BLR, 0] + table + [0, 0, 0x38600002, BLR], START, data_at=CODE + 0x100000)
+            self.assertLess(time.process_time() - started, 4)  # (0.2 s)
+            self.assertEqual(sorted(f.functions), [CODE, CODE + 4 * (n + 4)])  # nothing of the table, but what stands behind it
+        # 2,000 lone jumps into one stretch of code: it is gone through once, not for each
+        code = [BLR, 0] + [b(4 * k, 4 * (2000 + 8 * k)) for k in range(2000)] + [0x38630001] * 20000 + [BLR]
+        started = time.process_time()
+        f = ppu_translate.Finder(ps3_program.read_program(make_elf(code, START, data_at=CODE + 0x100000)))
+        self.assertTrue(f._gaps({CODE}))
+        self.assertLess(time.process_time() - started, 2)  # (0.1 s; 6 s if every jump is followed to the end)
+
+    def test_guesses_against_a_plain_search(self):
+        # What is remembered between guesses may save time, but never change what is found: the plain way follows the
+        # code anew from every word
+        class Plain(ppu_translate.Finder):
+            def _gaps(self, starts):
+                known, fresh = {at for code in self.functions.values() for at in code}, False
+                for at in (a for first, end in self.p.code for a in range(first, end, 4)):
+                    if at in known or at in self.guessed or self.word(at) in (0, NOP):
+                        continue
+                    self.guessed.add(at)
+                    code, _ = self.explore(at, starts)
+                    if None not in code.values() and len(code) > 1:
+                        starts.add(at)
+                        self.tocs.setdefault(at, self.usual_toc)
+                        known.update(code)
+                        fresh = True
+                return fresh
+
+        r = random.Random(1)
+        from_gaps = 0
+        for number in range(600):
+            n = r.choice((6, 20, 60))
+            code = []
+            for k in range(n):
+                to = 4 * (r.randrange(n) - k)
+                code.append(r.choices((0x38630001, 0x48000000 | to & 0x3FFFFFC, 0x41820000 | to & 0xFFFC, BLR, 0x4D820020, 0, NOP, 1, 0x3F800000, 0x40490FDB, BCTR),
+                                      (35, 18, 18, 8, 3, 3, 2, 5, 4, 3, 1))[0])
+            starts = b"".join(struct.pack(">2I", CODE + 4 * r.randrange(n), DATA + 0x100) for _ in range(r.choice((1, 3))))
+            program = ps3_program.read_program(make_elf(code, starts))
+            with unittest.mock.patch.object(ppu_translate, "MOST_COPIES", r.choice((4, 1, 0))):
+                plain, ours = Plain(program).find(), ppu_translate.Finder(program).find()
+            self.assertEqual((ours.functions, ours.unresolved, ours.guessed & set(ours.functions)), (plain.functions, plain.unresolved, plain.guessed & set(plain.functions)), number)
+            self.assertEqual(ours.kept, sum(map(len, ours.functions.values())))
+            from_gaps += len(ours.guessed & set(ours.functions))
+        self.assertGreater(from_gaps, 1000)
+
+    def test_unshared_code_stays_whole(self):
+        # also when there are too many copies already: a branch inside a function is no reason to cut it
+        code = [0x41820008, NOP, BLR] * 3
+        with unittest.mock.patch.object(ppu_translate, "MOST_COPIES", 0):
+            f = find(code, b"".join(struct.pack(">2I", CODE + 12 * k, DATA + 0x100) for k in range(3)))
+        self.assertEqual({s: len(c) for s, c in f.functions.items()}, {CODE + 12 * k: 3 for k in range(3)})
+        # and what is cut off becomes a function of its own
+        code = [b(CODE + 4 * k, CODE + 12) for k in range(3)] + [NOP, BLR]
+        with unittest.mock.patch.object(ppu_translate, "MOST_COPIES", 0):
+            f = find(code, b"".join(struct.pack(">2I", CODE + 4 * k, DATA + 0x100) for k in range(3)))
+        self.assertIn(CODE + 12, f.functions)
+
+    def test_what_may_follow(self):
+        self.assertEqual(sorted(find([0x4D820020, BLR], START).functions[CODE]), [CODE, CODE + 4])  # beqlr
+        self.assertEqual(sorted(find([0x429F0005, BLR], START).functions), [CODE])  # "call" of the next one: asks for its own address
+
+    def test_guesses_that_meet(self):
+        # What an earlier guess has seen counts for a later one: +8 and +16 both go to the good end at +32, +24 to the bad one at +40
+        code = [BLR, 0, 0x38600001, b(CODE + 12, CODE + 32), 0x38600002, b(CODE + 20, CODE + 32), 0x38600003, b(CODE + 28, CODE + 40),
+                0x38600004, BLR, 0x38600005, 1]
+        f = find(code, START)
+        self.assertEqual({s: sorted(c) for s, c in f.functions.items()},
+                         {CODE: [CODE], CODE + 8: [CODE + 8, CODE + 12, CODE + 32, CODE + 36], CODE + 16: [CODE + 16, CODE + 20, CODE + 32, CODE + 36]})
 
     def test_goes_on_over_a_gap(self):
         # +8 belongs to a function of its own, in the middle of the first, which goes on there and behind it
@@ -280,6 +362,10 @@ class SurveyTest(unittest.TestCase):
         for what, part in (("past its memory", (1, 116, 0x3FFFC, 0, 8, 8, 5, 16)), ("more in the file", (1, 116, 0x100, 0, 8, 4, 5, 16)),
                            ("on top of the first", (1, 116, 4, 0, 8, 8, 5, 16))):
             self.assertEqual(survey.find_spu_programs(self.spu([good, part])), [], what)
+        half = bytearray(self.spu([(1, 84, 0, 0, 8, 8, 5, 16)]))
+        self.assertEqual(len(survey.find_spu_programs(bytes(half))), 1)
+        half[17] = 1  # the compiler's half-finished files have the same head but are no programs
+        self.assertEqual(survey.find_spu_programs(bytes(half)), [])
 
     def test_many_headers_with_one_table(self):
         n, parts = 1000, 65535

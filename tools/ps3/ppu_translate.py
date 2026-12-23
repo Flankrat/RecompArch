@@ -24,6 +24,7 @@ LONGEST = 60000  # instructions in one function; what is beyond becomes a jump t
 # (1.0 in the test programs); beyond this, shared code becomes a function of its own instead of one more copy.
 MOST_COPIES = 4
 CTR, LR = 9, 8
+LEADS_NOWHERE, FINE, TAKEN = 1, 2, 3  # see Finder._guess
 
 
 def spr(w):
@@ -54,6 +55,33 @@ class Finder:
             w = self.words[at] = self.p.u32(at) or 0
         return w
 
+    def step(self, at, toc):
+        """One instruction: its name (None: it isn't one), where it may jump to, whom it calls, and whether the next one may follow."""
+        w = self.word(at)
+        name = isa.decode(w)
+        jumps, call, goes_on = (), None, name is not None
+        if name in ("b", "bc"):
+            target = isa.branch_target(w, at)
+            if not w & 1:
+                jumps, goes_on = (target,), not (name == "b" or isa.always(w))
+            elif target != at + 4:
+                call = target
+        elif name == "bclr":
+            goes_on = bool(w & 1) or not isa.always(w)
+        elif name == "bcctr" and not w & 1:
+            jumps = self.tables.get(at)
+            if jumps is None:
+                jumps = self.jump_table(at, toc) or ()
+                if jumps:
+                    self.tables[at] = jumps
+                    self.unresolved.discard(at)
+                else:
+                    self.unresolved.add(at)
+            goes_on = not isa.always(w)
+        elif name in ("tw", "twi", "td", "tdi") and isa.rt(w) == 31:
+            goes_on = False  # a trap that always strikes
+        return name, jumps, call, goes_on
+
     # ---- following the code from one start
     def explore(self, start, starts):
         code, calls, todo = {}, set(), [start]
@@ -64,36 +92,12 @@ class Finder:
                 calls.add(at)  # too much is there twice already
                 continue
             while at not in code and self.p.is_code(at) and not (at in starts and at != start) and len(code) < LONGEST:
-                w = self.word(at)
-                name = code[at] = isa.decode(w)
-                if name is None:
+                code[at], jumps, call, goes_on = self.step(at, toc)
+                if call is not None:
+                    calls.add(call)
+                todo.extend(jumps)
+                if not goes_on:
                     break
-                if name in ("b", "bc"):
-                    target = isa.branch_target(w, at)
-                    if w & 1:
-                        if target != at + 4:
-                            calls.add(target)
-                    else:
-                        todo.append(target)
-                        if name == "b" or isa.always(w):
-                            break
-                elif name == "bclr":
-                    if not w & 1 and isa.always(w):
-                        break
-                elif name == "bcctr" and not w & 1:
-                    targets = self.tables.get(at)
-                    if targets is None:
-                        targets = self.jump_table(at, toc)
-                        if targets:
-                            self.tables[at] = targets
-                            self.unresolved.discard(at)
-                        else:
-                            self.unresolved.add(at)
-                    todo.extend(targets or ())
-                    if isa.always(w):
-                        break
-                elif name in ("tw", "twi", "td", "tdi") and isa.rt(w) == 31:
-                    break  # a trap that always strikes
                 at += 4
         return code, calls
 
@@ -232,26 +236,81 @@ class Finder:
         known = set()
         for code in self.functions.values():
             known.update(code)
+        seen = {}
         fresh = False
         for first, end in self.p.code:
-            at = first
-            while at < end:
-                w = self.word(at)
-                if at in known or w in (0, 0x60000000):
-                    at += 4
-                    continue
-                if at in self.guessed:
-                    at += 4
+            for at in range(first, end, 4):
+                if at in known or at in self.guessed or self.word(at) in (0, 0x60000000):
                     continue
                 self.guessed.add(at)
-                code, _ = self.explore(at, starts)
-                if None not in code.values() and len(code) > 1:
+                if seen.get(at) == LEADS_NOWHERE:
+                    continue
+                code = self._guess(at, starts, seen)
+                if code:
                     starts.add(at)
                     self.tocs.setdefault(at, self.usual_toc)
                     known.update(code)
                     fresh = True
-                at += 4
         return fresh
+
+    def _guess(self, start, starts, seen):
+        """If `start` could be a function: its instructions, but for those already known from an earlier guess. Else None.
+
+        A game's constants often lie among its code, and most numbers look like instructions. A table of them is followed to
+        its end, where something isn't an instruction. Doing that again from each of its words would take time that
+        grows with the square of its length. So `seen` keeps what became of every place on the way:
+        LEADS_NOWHERE (from here one gets to something that is no instruction), FINE (one doesn't), TAKEN (the same, and it
+        belongs to a function found here). That stays true while more starts are found: each of those is fine itself, so
+        none of them can stand between a place and the bad end it leads to."""
+        code, before, bad, more = set(), {}, [], []
+        todo = [(start, None)]
+        while todo:
+            at, last = todo.pop()
+            if self.kept > self.most and at != start and self.owner.get(at, start) != start:
+                continue  # as in explore
+            while self.p.is_code(at) and not (at in starts and at != start):
+                if last is not None:
+                    before.setdefault(at, []).append(last)
+                if at in code:
+                    break
+                if at in seen and at != start:
+                    (bad if seen[at] == LEADS_NOWHERE else more).append(at)
+                    break
+                code.add(at)
+                name, jumps, _, goes_on = self.step(at, self.usual_toc)
+                if name is None:
+                    bad.append(at)
+                todo.extend((t, at) for t in jumps)
+                if not goes_on:
+                    break
+                last = at
+                at += 4
+        if bad:  # back from the bad ends: whatever leads there
+            seen.update((at, FINE) for at in code if at not in seen)
+            lost = set(bad)
+            while bad:
+                at = bad.pop()
+                seen[at] = LEADS_NOWHERE
+                fresh = [b for b in before.get(at, ()) if b not in lost]
+                lost.update(fresh)
+                bad.extend(fresh)
+        if start in seen and seen[start] == LEADS_NOWHERE:
+            return None
+        if len(code) + len(more) < 2:  # a single instruction says nothing
+            seen.setdefault(start, FINE)
+            return None
+        todo = [at for at in more if seen[at] == FINE]  # looked at before, but not part of any function yet
+        while todo:
+            at = todo.pop()
+            if at in code or seen.get(at) == TAKEN or not self.p.is_code(at) or at in starts:
+                continue
+            code.add(at)
+            _, jumps, _, goes_on = self.step(at, self.usual_toc)
+            todo.extend(t for t in jumps if not (self.kept > self.most and self.owner.get(t, start) != start))
+            if goes_on:
+                todo.append(at + 4)
+        seen.update(dict.fromkeys(code, TAKEN))
+        return code
 
 
 def write_function(f, start, starts, out):
