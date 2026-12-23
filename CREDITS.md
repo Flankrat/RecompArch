@@ -106,7 +106,8 @@ under GPL-2.0-or-later is tagged `last-gpl2-or-later`); see
   | `runtime/psp/vfpu_math.cpp` | `Core/MIPS/MIPSVFPUUtils.cpp` (`vfpu_dot`, `vfpu_sin` and the other functions with their tables, `vrnd_*`, `vfpu_h2f`, `vfpu_f2h`; by fp64 and PPSSPP's authors, from measurements on PSPs) | ported: the arithmetic and tables unchanged, on float bits instead of floats, only the portable dot product |
   | `runtime/psp/vfpu_ops.h` | `Core/MIPS/InterpreterVFPU.cpp`, `MIPSVFPUUtils.cpp` (`vfpu_mul`, `vfpu_div`, `vfpu_minmax_key`); `docs/cpu-equivalence.md` (what a PSP gives for NaNs and denormals) | adapted: one function per operation |
   | `tools/mips/vfpu.py` | `Core/MIPS/InterpreterVFPU.cpp`, `MIPSVFPUUtils.cpp` (register numbering), `MIPSTables.cpp` (encodings) | adapted: writes C at build time; which registers and prefixes each vector instruction uses |
-  | `tools/mips/allegrex.py` | `Core/MIPS/MIPSTables.cpp`, `MIPSCodeUtils.h` (`AllegrexBitOp`) | reference only: which words mean which instruction |
+  | `tools/mips/allegrex.py` | `Core/MIPS/MIPSTables.cpp`, `MIPSCodeUtils.h` (`AllegrexBitOp`), `Interpreter.cpp` | follows: which words mean which instruction, what each does in odd cases (division by zero, control registers), how many cycles it costs, after which branches the clock is looked at |
+  | `runtime/psp/fpu_ops.h`, `allegrex_ops.h` | `docs/cpu-equivalence.md`, `Core/MIPS/Interpreter.cpp` | reference only: the float unit's rules for NaNs, rounding and tiny numbers, and what a division by zero leaves behind |
   | `tools/psp/prx.py` | `Core/ELF/ElfReader.cpp` (`LoadInto`, `LoadRelocations`, `LoadRelocations2`), `Core/HLE/sceKernelModule.cpp` (the import and export tables) | ported to Python; it also writes down every relocated place |
   | `tools/psp/pbp.py` | `Core/ELF/PBPReader.h` | reference only: the order of a package's parts |
   | `tools/tests/data/psp_golden.json` | PPSSPP run on this project's own made-up instructions and programs | checksums of its results |
@@ -400,6 +401,17 @@ documentation.
   input mapping and real Wii Remote support (planned).
 - [N64Recomp](https://github.com/N64Recomp/N64Recomp) and [RT64](https://github.com/rt64/rt64)
   (MIT): planned base of the N64 support.
+- [KallistiOS](https://github.com/KallistiOS/KallistiOS) (KOS License, BSD-like): the open-source
+  Dreamcast library. Its headers are the reference for what the hardware's registers mean
+  (runtime/dreamcast); no code is taken from it.
+- [Flycast](https://github.com/flyinghead/flycast) (GPL-2.0-or-later where its files name a version): the
+  reference emulator for the Dreamcast support in preparation. No Flycast code is in RecompArch so far.
+  Seven numbers in `runtime/dreamcast` are credited to it (commit ec8e7148): the processor's name
+  (`core/hw/sh4/modules/ccn.cpp`), the graphics chip's name and two start values of its picture timing
+  (`core/hw/pvr/pvr_regs.cpp`), and three words by which controllers and memory units describe themselves
+  (`core/hw/maple/maple_devs.cpp`).
+- [MAME](https://www.mamedev.org/) `src/mame/sega/powervr2.cpp` (Olivier Galibert, BSD-3-Clause): what the
+  forms of the Dreamcast's scan line interrupt mean; written new.
 - Delfinovin: GameCube adapter to XInput
   bridge supported without admin rights (planned).
 
