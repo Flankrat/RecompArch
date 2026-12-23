@@ -124,8 +124,10 @@ void RunProgram(const VbProgram& p, const Expected* want, bool print)
     printf("  %-8s %3u entries, %5.1f %% of the working time recompiled, asleep %4.1f %%\n", p.name, p.block_count,
            work ? 100.0 * k.compiled_clocks / work : 0, 100.0 * k.waiting_clocks / (work + k.waiting_clocks));
     // "clocks" is interrupted every few loop rounds, and an interrupt goes back to the middle of recompiled code,
-    // where it can't be entered: the interpreter finishes the round
-    const uint64_t least = strcmp(p.name, "clocks") ? 90 : 55;
+    // where it can't be entered: the interpreter finishes the round. "sound" works only about 60 clocks a picture, and
+    // the interpreter takes each interrupt, with the fetch of the instruction it comes in front of (3 clocks when that
+    // word isn't in the cache): a few clocks there are more than a tenth of the work.
+    const uint64_t least = !strcmp(p.name, "clocks") ? 55 : !strcmp(p.name, "sound") ? 80 : 90;
     Check(k.compiled_clocks * 100 > work * least, p.name, "too little ran recompiled");
 
     // off and on again: the same once more; what the cartridge saved stays (so clear it), sound of before doesn't

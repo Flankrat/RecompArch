@@ -28,53 +28,100 @@
 #endif
 
 /* ---- time ----
- * Clocks per instruction as the Sacred Tech Scroll lists them. For float instructions it gives a range
- * (the real time depends on the numbers); the value here is the upper end. Bit strings: so many per
- * word and so many once, from NEC's tables as MAME quotes them (src/devices/cpu/v810/v810.cpp, "Table
- * 5-12" and "5-13"); right for strings inside one word, a little short for longer ones. The
- * instruction cache isn't modelled. */
+ * As Beetle VB's accurate V810 counts it (libretro/beetle-vb-libretro 3d8052c, mednafen/hw_cpu/v810: v810_oploop.inc,
+ * v810_cpu.cpp RDOP/RDCACHE/BRANCH_ALIGN_CHECK and the float and bit string functions), the console's base emulator.
+ * The Virtual Boy's buses are 16 bits wide everywhere, so a word takes two accesses. Bit strings: so many per word and
+ * so many once, from NEC's tables as MAME quotes them (src/devices/cpu/v810/v810.cpp, "Table 5-12" and "5-13"). */
 #define V810_T_ONE 1
 #define V810_T_JUMP 3
 #define V810_T_MUL 13
 #define V810_T_DIV 38
 #define V810_T_DIVU 36
-#define V810_T_CMPF 10
-#define V810_T_CVT_WS 16
-#define V810_T_CVT_SW 14
-#define V810_T_TRNC_SW 14
-#define V810_T_ADDF 28
-#define V810_T_SUBF 28
-#define V810_T_MULF 30
+#define V810_T_CMPF 7 /* the float group: 1, and its own time on top (FPU subops) */
+#define V810_T_CVT_WS 6
+#define V810_T_CVT_SW 9
+#define V810_T_TRNC_SW 8
+#define V810_T_ADDF 9
+#define V810_T_SUBF 12
+#define V810_T_MULF 8
 #define V810_T_DIVF 44
-#define V810_T_XB 6
-#define V810_T_REV 22
+#define V810_T_XB 2
+#define V810_T_XH 2
+#define V810_T_REV 2
 #define V810_T_MPYHW 9
 #define V810_T_CAXI 26
-#define V810_T_MASK 12
-#define V810_T_SYSREG 8
+#define V810_T_MASK 1
+#define V810_T_SYSREG 1
 #define V810_T_TRAP 15
 #define V810_T_RETI 10
 #define V810_T_BITS_WORD 6
 #define V810_T_SEARCH_WORD 3
 #define V810_T_BITS_ONCE 26
 
-/* c->pipe: what the last instruction was. A load behind a long instruction overlaps it. */
-enum { V810_AFTER_OTHER, V810_AFTER_LONG, V810_AFTER_LOAD, V810_AFTER_STORE, V810_AFTER_STORES };
+/* c->pipe: what the last instruction was (Beetle's "lastop"). A load behind a load is quicker, a store behind a store
+ * slower; LONG (multiplication, division, the float group) hides a load's wait altogether. IN and OUT count apart. */
+enum { V810_AFTER_OTHER, V810_AFTER_LONG, V810_AFTER_LOAD, V810_AFTER_STORE, V810_AFTER_IN, V810_AFTER_OUT };
 
 static inline void v810_time(V810* c, uint32_t clocks)
 {
     c->cycles += clocks;
-    c->pipe = clocks >= 6 ? V810_AFTER_LONG : V810_AFTER_OTHER;
+    c->pipe = V810_AFTER_OTHER;
 }
-static inline void v810_time_load(V810* c)
+static inline void v810_time_long(V810* c, uint32_t clocks)
 {
-    c->cycles += c->pipe == V810_AFTER_LONG ? 1 : c->pipe == V810_AFTER_LOAD ? 4 : 5;
+    c->cycles += clocks;
+    c->pipe = V810_AFTER_LONG;
+}
+/* A taken jump; with the cache on, a target in the second half of a word costs one more. */
+static inline void v810_time_jump(V810* c, uint32_t to)
+{
+    c->cycles += V810_T_JUMP + ((c->chcw & 2u) && (to & 2u));
+    c->pipe = V810_AFTER_OTHER;
+}
+/* bytes: 1, 2 or 4. A word is two accesses on the 16-bit bus. */
+static inline void v810_time_load(V810* c, uint32_t bytes)
+{
+    c->cycles += 1 + (c->pipe == V810_AFTER_LONG ? 0 : c->pipe == V810_AFTER_LOAD ? (bytes == 4 ? 3 : 1) : (bytes == 4 ? 4 : 2));
     c->pipe = V810_AFTER_LOAD;
 }
-static inline void v810_time_store(V810* c)
+static inline void v810_time_store(V810* c, uint32_t bytes)
 {
-    c->cycles += c->pipe == V810_AFTER_STORES ? 4 : 1;
-    c->pipe = c->pipe >= V810_AFTER_STORE ? V810_AFTER_STORES : V810_AFTER_STORE;
+    c->cycles += 1 + (c->pipe == V810_AFTER_STORE ? (bytes == 4 ? 3 : 1) : 0);
+    c->pipe = V810_AFTER_STORE;
+}
+static inline void v810_time_in(V810* c, uint32_t bytes)
+{
+    c->cycles += bytes == 4 ? 5 : 3;
+    c->pipe = V810_AFTER_IN;
+}
+static inline void v810_time_out(V810* c, uint32_t bytes)
+{
+    c->cycles += 1 + (c->pipe == V810_AFTER_OUT ? (bytes == 4 ? 3 : 1) : 0);
+    c->pipe = V810_AFTER_OUT;
+}
+
+/* Fetching a halfword of the program. With the cache off the first halfword of an instruction comes for free and
+ * the second costs 2 (`off`); with it on, a halfword whose word is in the cache costs nothing, and a word that has to
+ * come in costs 3 (Beetle's RDOP and RDCACHE: 2, and 1 more for the second access of the 16-bit bus). */
+static inline void v810_fetch_time(V810* c, uint32_t addr, uint32_t off)
+{
+    if (c->chcw & 2u)
+    {
+        const uint32_t line = addr >> 3 & 127, half = 1u << (addr >> 2 & 1), tag = addr >> 10;
+        if (c->cache_tag[line] != tag)
+            c->cache_tag[line] = tag, c->cache_valid[line] = 0;
+        if (!(c->cache_valid[line] & half))
+            c->cycles += 3, c->cache_valid[line] |= (uint8_t)half;
+    }
+    else
+        c->cycles += off;
+}
+/* Both halfwords of the instruction at addr (4 or 2 bytes). */
+static inline void v810_fetch_insn(V810* c, uint32_t addr, uint32_t size)
+{
+    v810_fetch_time(c, addr, 0);
+    if (size == 4)
+        v810_fetch_time(c, addr + 2, 2);
 }
 
 /* ---- exceptions and interrupts ---- */
@@ -151,6 +198,12 @@ static inline void v810_ldsr(V810* c, uint32_t n, uint32_t v)
     case 5: v810_set_psw(c, v); break;
     case 24:
         c->chcw = v & 2u;
+        if ((v & 0x31u) == 1u) /* clear lines (v >> 20) on, (v >> 8) of them (Beetle: CacheClear) */
+        {
+            uint32_t i, start = v >> 20 & 0xFFFu, count = v >> 8 & 0xFFFu;
+            for (i = 0; i < count && i + start < 128u; i++)
+                c->cache_tag[i + start] = 0, c->cache_valid[i + start] = 0;
+        }
         V810_CACHE(c, v);
         break;
     case 25: c->adtre = v & ~1u; break;
