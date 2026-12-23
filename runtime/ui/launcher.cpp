@@ -1713,7 +1713,8 @@ void DrawHome(State& st, bool& play, const std::string& isoPath)
     ImGui::SeparatorText("Controls");
     if (rom)
         ImGui::TextDisabled("The D-pad or the left stick moves; A or B is the console's A, X or Y its B, Start is Start and "
-                            "Back is Select. Another mapping: Options > Controllers > Xbox Controllers, port 1.");
+                            "Back is Select. This console's games share the Xbox games' controller mappings: for another one, "
+                            "set port 1 in Options > Controllers > Xbox Controllers.");
     else if (external)
         ImGui::TextDisabled("Your controllers work as Xbox controllers in this game; a port can have its own mapping "
                             "in Options > Controllers > Xbox Controllers.");
@@ -2804,8 +2805,16 @@ void DrawSettings(State& st)
     else Config_Switch(global);
 
     const ImGuiViewport* vp = ImGui::GetMainViewport();
-    ImGui::SetNextWindowSize(SettingsWindowSize(0.76f, 0.88f), ImGuiCond_Appearing);
-    ImGui::SetNextWindowPos(ImVec2(vp->Pos.x + vp->Size.x * 0.5f, vp->Pos.y + vp->Size.y * 0.5f), ImGuiCond_Appearing,
+    // Size and place are set when the window appears, and again whenever the main window changes size: without
+    // that, a window opened in a large main window kept its size when the main window was made smaller and was
+    // cut off at its edges (its close button and half of each page out of reach). It never grows past the main window.
+    static ImVec2 s_mainSize{};
+    const bool mainResized = s_mainSize.x != vp->Size.x || s_mainSize.y != vp->Size.y;
+    s_mainSize = vp->Size;
+    const ImGuiCond when = mainResized ? ImGuiCond_Always : ImGuiCond_Appearing;
+    ImGui::SetNextWindowSizeConstraints(ImVec2(0, 0), vp->Size);
+    ImGui::SetNextWindowSize(SettingsWindowSize(0.76f, 0.88f), when);
+    ImGui::SetNextWindowPos(ImVec2(vp->Pos.x + vp->Size.x * 0.5f, vp->Pos.y + vp->Size.y * 0.5f), when,
                             ImVec2(0.5f, 0.5f));
     ImGui::SetNextWindowBgAlpha(1.0f);
     bool open = true, toControllers = false;
@@ -2852,7 +2861,9 @@ void DrawSettings(State& st)
             const ImGuiContext& g = *ImGui::GetCurrentContext();
             const bool here = g.NavWindow && g.NavWindow->RootWindowForNav == ImGui::GetCurrentWindow() && !g.ActiveId;
             const ImGuiID was = std::exchange(st.settingsLeft, 0);
-            if (here && !narrow && was && was == g.NavId) st.settingsCursor = true;
+            // (in the narrow window too while searching: there Left from a result goes back to the search field, which
+            // cursorHere(searching) below takes; otherwise the narrow window has no list to go back to)
+            if (here && was && was == g.NavId && (!narrow || searching)) st.settingsCursor = true;
             else if (here && !narrow && was) intoList = true;
             else if (here && from < 0 && g.NavMoveSubmitted && g.NavMoveDir == ImGuiDir_Left) st.settingsLeft = g.NavId;
         }
@@ -2897,7 +2908,9 @@ void DrawSettings(State& st)
         ImGui::BeginGroup();
         ImGui::SetNextItemWidth(narrow ? -1 : listW);
         ImGui::InputTextWithHint("##search", "Search all settings", st.settingsSearch, sizeof(st.settingsSearch));
-        cursorHere(searching && !narrow);   // (Left from what was found: no page is shown, so back to the search)
+        // (Left from what was found: no page is shown, so back to the search, in both layouts; the Left handler above
+        // asks for it in the narrow window too while searching)
+        cursorHere(searching);
         if (!narrow && ImGui::GetFocusID() == ImGui::GetItemID())
         {
             st.settingsRow = 0;

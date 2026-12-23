@@ -1552,6 +1552,25 @@ static void NothingToRead(const fs::path& tmp)
     CHECK(Config_SetConsolesLine(ini, ci, "[Video]", "internal_scale", &six) && g_config.anisotropy == 4 && g_config.internalScale == 6);
     CHECK(text(ci).find("anisotropy = 4") != std::string::npos && text(ci).find("internal_scale = 6") != std::string::npos);
     Config_Switch(ini);
+    // (rev-hub3's R1) a game's own file that gave nothing at load and later lists a line of the program's own: the
+    // save keeps the game's own lines, and check_updates stays the global file's (TakeUnread -> ProgramsOwn)
+    put(ini, "[System]\nsettings_version = 4\ncheck_updates = true\n");
+    put(gi, "");
+    Config_UseLayered(ini, gi);
+    put(gi, "; game settings: only what differs from the global settings\n[System]\ncheck_updates = false\n[Video]\nanisotropy = 2\n");
+    g_config.vsync = true;
+    CHECK(Config_Save() && g_config.checkUpdates && g_config.anisotropy == 2 && g_config.vsync);
+    CHECK(text(gi).find("anisotropy = 2") != std::string::npos && text(gi).find("vsync = true") != std::string::npos);
+    Config_Switch(ini);
+    CHECK(g_config.checkUpdates);
+    // (rev-hub3's R3) a console's file that isn't in use, with a line of the program's own in it: setting one value
+    // keeps its own volume and drops check_updates, which is never a console's (KeepGlobals)
+    const std::string other = (dir / "other-console.ini").string();
+    put(other, "; game settings: only what differs from the global settings\n[System]\ncheck_updates = false\nvolume = 33\n");
+    CHECK(Config_SetConsolesLine(ini, other, "[Video]", "internal_scale", &six));
+    CHECK(text(other).find("volume = 33") != std::string::npos && text(other).find("internal_scale = 6") != std::string::npos &&
+          text(other).find("check_updates") == std::string::npos);
+    CHECK(g_config.checkUpdates);
     // one that can't be opened (here a folder): never written, and saving says so
     const std::string shut = (dir / "shut.ini").string();
     fs::create_directories(shut);
