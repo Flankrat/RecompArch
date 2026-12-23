@@ -713,7 +713,7 @@ struct PRXType6
 };
 static_assert(sizeof(PRXType6) == 0x150, "inconsistent size of PRX Type 6");
 
-static int pspDecryptType0(KirkState *kirk, const u8 *inbuf, u8 *outbuf, u32 size)
+static int pspDecryptType0(KirkState *kirk, const u8 *inbuf, u8 *outbuf, u32 size, u32 outsize)
 {
 	INFO_LOG(Log::Loader, "Decrypting tag %02X", (u32)*(u32_le *)&inbuf[0xD0]);
 	const auto decryptSize = *(s32_le*)&inbuf[0xB0];
@@ -759,7 +759,7 @@ static int pspDecryptType0(KirkState *kirk, const u8 *inbuf, u8 *outbuf, u32 siz
 	memcpy(reinterpret_cast<u8*>(header)+sizeof(KIRK_CMD1_HEADER), type0.prxHeader, sizeof(type0.prxHeader));
 	decryptKirkHeaderType0(reinterpret_cast<u8*>(header), type0.kirkBlock, xorbuf, pti->code);
 
-	if (kirk_sceUtilsBufferCopyWithRange(kirk, outbuf, size, reinterpret_cast<u8*>(header), size - offset, KIRK_CMD_DECRYPT_PRIVATE) != 0)
+	if (kirk_sceUtilsBufferCopyWithRange(kirk, outbuf, (int)outsize, reinterpret_cast<u8*>(header), (int)(outsize - offset), KIRK_CMD_DECRYPT_PRIVATE) != 0)
 	{
 		return -4;
 	}
@@ -767,7 +767,7 @@ static int pspDecryptType0(KirkState *kirk, const u8 *inbuf, u8 *outbuf, u32 siz
 	return decryptSize;
 }
 
-static int pspDecryptType1(KirkState *kirk, const u8 *inbuf, u8 *outbuf, u32 size)
+static int pspDecryptType1(KirkState *kirk, const u8 *inbuf, u8 *outbuf, u32 size, u32 outsize)
 {
 	INFO_LOG(Log::Loader, "Decrypting tag %02X", (u32)*(u32_le *)&inbuf[0xD0]);
 	const auto decryptSize = *(s32_le*)&inbuf[0xB0];
@@ -814,7 +814,7 @@ static int pspDecryptType1(KirkState *kirk, const u8 *inbuf, u8 *outbuf, u32 siz
 	memcpy(reinterpret_cast<u8*>(header)+sizeof(KIRK_CMD1_HEADER), type1.prxHeader, sizeof(type1.prxHeader));
 	decryptKirkHeaderType0(reinterpret_cast<u8*>(header), type1.kirkBlock, xorbuf, pti->code);
 
-	if (kirk_sceUtilsBufferCopyWithRange(kirk, outbuf, size, reinterpret_cast<u8*>(header), size - offset, KIRK_CMD_DECRYPT_PRIVATE) != 0)
+	if (kirk_sceUtilsBufferCopyWithRange(kirk, outbuf, (int)outsize, reinterpret_cast<u8*>(header), (int)(outsize - offset), KIRK_CMD_DECRYPT_PRIVATE) != 0)
 	{
 		return -4;
 	}
@@ -822,7 +822,7 @@ static int pspDecryptType1(KirkState *kirk, const u8 *inbuf, u8 *outbuf, u32 siz
 	return decryptSize;
 }
 
-static int pspDecryptType2(KirkState *kirk, const u8 *inbuf, u8 *outbuf, u32 size)
+static int pspDecryptType2(KirkState *kirk, const u8 *inbuf, u8 *outbuf, u32 size, u32 outsize)
 {
 	INFO_LOG(Log::Loader, "Decrypting tag %02X", (u32)*(u32_le *)&inbuf[0xD0]);
 	const auto decryptSize = *(s32_le*)&inbuf[0xB0];
@@ -878,7 +878,7 @@ static int pspDecryptType2(KirkState *kirk, const u8 *inbuf, u8 *outbuf, u32 siz
 	decryptKirkHeader(reinterpret_cast<u8*>(header), type2.kirkHeader, xorbuf.cbegin()+0x10, pti->code);
 	header->mode = 1;
 
-	if (kirk_sceUtilsBufferCopyWithRange(kirk, outbuf, size, reinterpret_cast<u8*>(header), size - offset, KIRK_CMD_DECRYPT_PRIVATE) != 0)
+	if (kirk_sceUtilsBufferCopyWithRange(kirk, outbuf, (int)outsize, reinterpret_cast<u8*>(header), (int)(outsize - offset), KIRK_CMD_DECRYPT_PRIVATE) != 0)
 	{
 		return -4;
 	}
@@ -886,7 +886,7 @@ static int pspDecryptType2(KirkState *kirk, const u8 *inbuf, u8 *outbuf, u32 siz
 	return decryptSize;
 }
 
-static int pspDecryptType5(KirkState *kirk, const u8 *inbuf, u8 *outbuf, u32 size, const u8 *seed)
+static int pspDecryptType5(KirkState *kirk, const u8 *inbuf, u8 *outbuf, u32 size, u32 outsize, const u8 *seed)
 	{
 	INFO_LOG(Log::Loader, "Decrypting tag %02X", (u32)*(u32_le *)&inbuf[0xD0]);
 	const auto decryptSize = *(s32_le*)&inbuf[0xB0];
@@ -942,7 +942,7 @@ static int pspDecryptType5(KirkState *kirk, const u8 *inbuf, u8 *outbuf, u32 siz
 	decryptKirkHeader(reinterpret_cast<u8*>(header), type5.kirkHeader, xorbuf.cbegin()+0x10, pti->code);
 	header->mode = 1;
 
-	if (kirk_sceUtilsBufferCopyWithRange(kirk, outbuf, size, reinterpret_cast<u8*>(header), size - offset, KIRK_CMD_DECRYPT_PRIVATE) != 0)
+	if (kirk_sceUtilsBufferCopyWithRange(kirk, outbuf, (int)outsize, reinterpret_cast<u8*>(header), (int)(outsize - offset), KIRK_CMD_DECRYPT_PRIVATE) != 0)
 	{
 		return -4;
 	}
@@ -950,7 +950,7 @@ static int pspDecryptType5(KirkState *kirk, const u8 *inbuf, u8 *outbuf, u32 siz
 	return decryptSize;
 	}
 
-static int pspDecryptType6(KirkState *kirk, const u8 *inbuf, u8 *outbuf, u32 size)
+static int pspDecryptType6(KirkState *kirk, const u8 *inbuf, u8 *outbuf, u32 size, u32 outsize)
 {
 	INFO_LOG(Log::Loader, "Decrypting tag %02X", (u32)*(u32_le *)&inbuf[0xD0]);
 	const auto decryptSize = *(s32_le*)&inbuf[0xB0];
@@ -1009,7 +1009,7 @@ static int pspDecryptType6(KirkState *kirk, const u8 *inbuf, u8 *outbuf, u32 siz
 	header->mode = 1;
 	header->ecdsa_hash = 1;
 
-	if (kirk_sceUtilsBufferCopyWithRange(kirk, outbuf, size, reinterpret_cast<u8*>(header), size - offset, KIRK_CMD_DECRYPT_PRIVATE) != 0)
+	if (kirk_sceUtilsBufferCopyWithRange(kirk, outbuf, (int)outsize, reinterpret_cast<u8*>(header), (int)(outsize - offset), KIRK_CMD_DECRYPT_PRIVATE) != 0)
 	{
 		return -4;
 	}
@@ -1017,35 +1017,43 @@ static int pspDecryptType6(KirkState *kirk, const u8 *inbuf, u8 *outbuf, u32 siz
 	return decryptSize;
 }
 
-int pspDecryptPRX(const u8 *inbuf, u8 *outbuf, u32 size, const u8 *seed)
+// RecompArch: clears key material (KIRK's state with the KIRK 1 key's AES schedule); volatile so it isn't dropped
+static void prx_wipe(void *p, size_t n)
 {
+	volatile u8 *b = static_cast<volatile u8 *>(p);
+	while (n--) *b++ = 0;
+}
+
+int pspDecryptPRX(const u8 *inbuf, u8 *outbuf, u32 size, u32 outsize, const u8 *seed)
+{
+	// RecompArch: the header must be there, the output must hold the whole file (it is copied there and worked on
+	// in place), and the sizes must fit KIRK's int sizes
+	if (size < RECOMP_PSP_HEADER_SIZE || outsize < size || outsize > 0x7fffffffu)
+		return -5;
+
 	KirkState kirk{};
 	kirk_init(&kirk);
 
 	// this would be significantly better if we had a log of the tags
 	// and their appropriate prx types
 	// since we don't know the PRX type we attempt a decrypt using all
-	auto res = pspDecryptType0(&kirk, inbuf, outbuf, size);
+	auto res = pspDecryptType0(&kirk, inbuf, outbuf, size, outsize);
 
-	if (res >= 0)
-		return res;
-	
-	res = pspDecryptType1(&kirk, inbuf, outbuf, size);
+	if (res < 0)
+		res = pspDecryptType1(&kirk, inbuf, outbuf, size, outsize);
 
-	if (res >= 0)
-		return res;
-	
-	res = pspDecryptType2(&kirk, inbuf, outbuf, size);
+	if (res < 0)
+		res = pspDecryptType2(&kirk, inbuf, outbuf, size, outsize);
 
-	if (res >= 0)
-		return res;
-	
-	res = pspDecryptType5(&kirk, inbuf, outbuf, size, seed);
+	if (res < 0)
+		res = pspDecryptType5(&kirk, inbuf, outbuf, size, outsize, seed);
 
-	if (res >= 0)
-		return res;
-	
-	return pspDecryptType6(&kirk, inbuf, outbuf, size);
+	if (res < 0)
+		res = pspDecryptType6(&kirk, inbuf, outbuf, size, outsize);
+
+	// RecompArch: KIRK's state holds the KIRK 1 key's expanded AES schedule: wipe it before returning
+	prx_wipe(&kirk, sizeof(kirk));
+	return res;
 }
 
 // RecompArch: the names of the player's key-file values this file uses, and their buffers (no values)
@@ -1058,4 +1066,7 @@ extern "C" PspKeySlot* psp_prx_slots(size_t* count) { *count = sizeof(psp_prx_sl
 // For the tests: the tag of an entry of the tables (tags are the open ids at 0xD0 of every encrypted file), 0 past the end
 u32 psp_prx_test_tag(int table, int i) { if (table == 1) return i < (int)(sizeof(g_tagInfo)/sizeof(g_tagInfo[0])) ? g_tagInfo[i].tag : 0;
   return i < (int)(sizeof(g_tagInfo2)/sizeof(g_tagInfo2[0])) ? g_tagInfo2[i].tag : 0; }
+// For the tests: the buffer of that entry's own key-file value (the slot table maps it to its name), nullptr past the end
+const void* psp_prx_test_tag_key(int table, int i) { if (table == 1) return i < (int)(sizeof(g_tagInfo)/sizeof(g_tagInfo[0])) ? (const void*)g_tagInfo[i].key : nullptr;
+  return i < (int)(sizeof(g_tagInfo2)/sizeof(g_tagInfo2[0])) ? (const void*)g_tagInfo2[i].key : nullptr; }
 #endif // RECOMP_PLAYER_KEYS

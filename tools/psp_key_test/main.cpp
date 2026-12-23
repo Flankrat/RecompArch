@@ -139,6 +139,66 @@ static void RoundTrip()
     CHECK(PspPlain_Decrypt(damaged, keys, plain, missing) == PspDecrypt::WrongValues && plain.empty());
     PspBytes header = f; header[0x30] ^= 1;                    // a changed open header: its check value no longer fits
     CHECK(PspPlain_Decrypt(header, keys, plain, missing) == PspDecrypt::WrongValues && plain.empty());
+    for (const char* need : kRoundTripNeeds)                   // a needed value one byte short: counts as missing, never used
+    {
+        NamedKeys k = keys; k[need].pop_back();
+        CHECK(PspPlain_Decrypt(f, k, plain, missing) == PspDecrypt::MissingValues && plain.empty());
+        CHECK(missing.size() == 1 && missing[0] == need);
+    }
+    // A cut-short file (header intact, body short): refused, and (under ASan) nothing read past its end. Every length
+    // from below the header up to one byte short, so the 256-bytes-short case and the smallest sizes are all in.
+    CHECK(f.size() > 0x150 + 256);
+    for (size_t len = 0x140; len < f.size(); len++)
+    {
+        PspBytes cut(f.begin(), f.begin() + len);
+        PspDecrypt r = PspPlain_Decrypt(cut, keys, plain, missing);
+        if (r != PspDecrypt::WrongValues || !plain.empty() || !missing.empty()) { CHECK(r == PspDecrypt::WrongValues && plain.empty() && missing.empty()); std::printf("  cut to %zu bytes\n", len); break; }
+    }
+    // pspDecryptPRX itself refuses an output buffer smaller than the file and a file smaller than its header
+    {
+        PspBytes out(f.size() - 1);
+        CHECK(pspDecryptPRX(f.data(), out.data(), (u32)f.size(), (u32)out.size()) < 0);
+        PspBytes small(0x100), out2(0x200);
+        CHECK(pspDecryptPRX(small.data(), out2.data(), (u32)small.size(), (u32)out2.size()) < 0);
+    }
+}
+
+// The slot name of a table entry's value buffer, nullptr if none
+static const char* SlotNameOf(const void* buf)
+{
+    size_t n; PspKeySlot* s = psp_kirk_slots(&n);
+    for (size_t i = 0; i < n; i++) if (s[i].buf == buf) return s[i].name;
+    s = psp_prx_slots(&n);
+    for (size_t i = 0; i < n; i++) if (s[i].buf == buf) return s[i].name;
+    return nullptr;
+}
+
+// Every tag of both tables, with all values except that tag's own: missing names exactly that value. This notices a
+// removed need-check in GetTagInfo or GetTagInfo2 (the decryption would go on with an empty buffer instead).
+static void EachTagNeedsItsOwnValue()
+{
+    NamedKeys all = MadeUp(); std::vector<std::string> missing; PspBytes plain;
+    int checked[3] = {0, 0, 0};
+    for (int table : {1, 2})
+    {
+        std::set<u32> seen;
+        for (int i = 0; psp_prx_test_tag(table, i) || psp_prx_test_tag_key(table, i); i++)
+        {
+            u32 tag = psp_prx_test_tag(table, i);
+            if (!seen.insert(tag).second) continue;            // a tag listed twice: only its first entry is ever used
+            if (table == 2) { bool in1 = false; for (int j = 0; psp_prx_test_tag_key(1, j); j++) in1 = in1 || psp_prx_test_tag(1, j) == tag; if (in1) continue; }
+            const char* own = SlotNameOf(psp_prx_test_tag_key(table, i));
+            CHECK(own != nullptr);
+            if (!own) continue;
+            NamedKeys k = all; k.erase(own);
+            PspBytes f = Header(tag, "MadeUpModule", 0x200, 0x400);
+            CHECK(PspPlain_Decrypt(f, k, plain, missing) == PspDecrypt::MissingValues && plain.empty());
+            CHECK(missing.size() == 1 && missing[0] == own);
+            if (missing.size() != 1 || missing[0] != own) std::printf("  table %d entry %d\n", table, i);
+            checked[table]++;
+        }
+    }
+    CHECK(checked[1] >= 10 && checked[2] >= 10);
 }
 #endif
 
@@ -154,6 +214,8 @@ int main()
     CHECK(!PlayerKey_ParseNamed("\n# nothing\n", k, err));
     CHECK(PlayerKey_ParseNamed("psp_a = 0011\n", k, err) && !PlayerKey_CheckNamedSize(k, "psp_a", 16, err) && err.find("4 hex digits; it needs 32") != std::string::npos);
     PlayerKey_WipeNamed(k); CHECK(k.empty());
+    // A UTF-8 byte-order mark at the start is skipped, not taken into the first name
+    CHECK(PlayerKey_ParseNamed("\xEF\xBB\xBFpsp_a = 00\r\npsp_b = 01\r\n", k, err) && k.size() == 2 && k.count("psp_a") == 1);
 
     // BOOT.BIN and the player's decrypted copy (P9a): work in every build
     PspBytes elf(4096, 0); std::memcpy(elf.data(), "\x7f" "ELF", 4); std::memcpy(elf.data() + 200, "MadeUpModule", 12);
@@ -165,6 +227,8 @@ int main()
     CHECK(PspPlain_CheckCopy(enc, PspBytes(4096, 1)) == PspCopyCheck::NotAProgram);
     CHECK(PspPlain_CheckCopy(Header(1, "OtherModule", 4096, 0x400), elf) == PspCopyCheck::OtherGame);
     PspBytes longer = elf; longer.resize(5000); CHECK(PspPlain_CheckCopy(enc, longer) == PspCopyCheck::OtherSize);
+    CHECK(PspPlain_CopyMessage(PspCopyCheck::OtherGame, enc).find("(not MadeUpModule)") != std::string::npos);
+    CHECK(PspPlain_CopyMessage(PspCopyCheck::OtherGame, Header(1, "", 4096, 0x400)) == "This is the program of another game.");
 
     std::vector<std::string> missing; PspBytes plain;
 #if RECOMP_PLAYER_KEYS
@@ -179,8 +243,10 @@ int main()
         u8 zero[20] = {}; CHECK(std::memcmp(a, zero, 20) != 0);
     }
     RoundTrip();
+    EachTagNeedsItsOwnValue();
     // A file with a known tag and an empty key file: the names it needs are listed
-    for (int table : {1, 2}) for (int i = 0; psp_prx_test_tag(table, i); i += 7)
+    // (table 1's first tag is 0, so the end is found by the entry's value buffer, not by the tag)
+    for (int table : {1, 2}) for (int i = 0; psp_prx_test_tag(table, i) || psp_prx_test_tag_key(table, i); i += 7)
     {
         PspBytes f = Header(psp_prx_test_tag(table, i), "MadeUpModule", 0x200, 0x400);
         CHECK(PspPlain_Decrypt(f, NamedKeys{}, plain, missing) == PspDecrypt::MissingValues && !missing.empty() && plain.empty());

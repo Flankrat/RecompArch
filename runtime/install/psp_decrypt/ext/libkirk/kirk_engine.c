@@ -253,16 +253,38 @@ int kirk_CMD0(KirkState *kirk, u8* outbuff, const u8* inbuff, int size, int gene
   return KIRK_OPERATION_SUCCESS;
 }
 
+/* RecompArch: a KIRK 1 block's data size and data offset come from the file. Refuse a block whose header (0x90),
+   data offset and data (rounded up to 16 bytes, as the CMAC and the decryption read it) don't fit in the buffer, so a
+   cut-short or damaged file can't make them read past its end. 64-bit sums: both fields are 32-bit and could overflow. */
+static int kirk_cmd1_fits(const KIRK_CMD1_HEADER* header, int size)
+{
+  unsigned long long need;
+  if(size < 0x90 || header->data_size == 0) return 0;
+  need = 0x90ull + header->data_offset + (((unsigned long long)header->data_size + 15) & ~15ull);
+  return need <= (unsigned long long)size;
+}
+
+/* RecompArch: clear key material (decrypted keys, AES key schedules) before a function returns; volatile so the
+   compiler can't drop the stores as dead. */
+static void kirk_wipe(void* p, size_t n)
+{
+  volatile u8* b = (volatile u8*)p;
+  while(n--) *b++ = 0;
+}
+
 // This one writes to inbuff.
 int kirk_CMD1(KirkState *kirk, u8* outbuff, u8* inbuff, int size)
 {
   const KIRK_CMD1_HEADER* header = (const KIRK_CMD1_HEADER*)inbuff;
   header_keys keys; //0-15 AES key, 16-31 CMAC key
   AES_ctx k1;
+  int ret = KIRK_OPERATION_SUCCESS;
 	
 	if(size < 0x90) return KIRK_INVALID_SIZE;
   if(kirk->is_kirk_initialized == 0) return KIRK_NOT_INITIALIZED;
   if(header->mode != KIRK_MODE_CMD1) return KIRK_INVALID_MODE;
+  if(header->data_size == 0) return KIRK_DATA_SIZE_ZERO;   /* RecompArch: nothing to decrypt */
+  if(!kirk_cmd1_fits(header, size)) return KIRK_INVALID_SIZE;   /* RecompArch: see kirk_cmd1_fits */
   
   if(!psp_key_need(kirk1_key)) return KIRK_NOT_INITIALIZED;
   AES_cbc_decrypt(&kirk->aes_kirk1, inbuff, (u8*)&keys, 16*2); //decrypt AES & CMAC key to temp buffer
@@ -274,7 +296,7 @@ int kirk_CMD1(KirkState *kirk, u8* outbuff, u8* inbuff, int size)
   	u8 kirk1_pub[40];
   	u8 header_hash[20];
 	u8 data_hash[20];
-  	if(!(psp_key_need(ec_p) & psp_key_need(ec_a) & psp_key_need(ec_b1) & psp_key_need(ec_N1) & psp_key_need(Gx1) & psp_key_need(Gy1) & psp_key_need(Px1) & psp_key_need(Py1))) return KIRK_HEADER_HASH_INVALID;
+  	if(!(psp_key_need(ec_p) & psp_key_need(ec_a) & psp_key_need(ec_b1) & psp_key_need(ec_N1) & psp_key_need(Gx1) & psp_key_need(Gy1) & psp_key_need(Px1) & psp_key_need(Py1))) { ret = KIRK_HEADER_HASH_INVALID; goto done; }
   	ecdsa_set_curve(ec_p,ec_a,ec_b1,ec_N1,Gx1,Gy1);
   	memcpy(kirk1_pub,Px1,20);
   	memcpy(kirk1_pub+20,Py1,20);
@@ -285,25 +307,29 @@ int kirk_CMD1(KirkState *kirk, u8* outbuff, u8* inbuff, int size)
 		SHAFinal(header_hash, &sha);		
 		
 	  if(!ecdsa_verify(header_hash,eheader->header_sig_r,eheader->header_sig_s)) {
-	    return KIRK_HEADER_HASH_INVALID;
+	    ret = KIRK_HEADER_HASH_INVALID; goto done;
 	  }
 	  SHAInit(&sha);
 		SHAUpdate(&sha, (u8*)eheader+0x60, size-0x60);
 		SHAFinal(data_hash, &sha);  
 		
 	  if(!ecdsa_verify(data_hash,eheader->data_sig_r,eheader->data_sig_s)) {
-	    return KIRK_DATA_HASH_INVALID;
+	    ret = KIRK_DATA_HASH_INVALID; goto done;
 	  }
 
   } else  {
-    int ret = kirk_CMD10(kirk, inbuff, size);
-    if(ret != KIRK_OPERATION_SUCCESS) return ret;
+    ret = kirk_CMD10(kirk, inbuff, size);
+    if(ret != KIRK_OPERATION_SUCCESS) goto done;
   }
   
   AES_set_key(&k1, keys.AES, 128);
   AES_cbc_decrypt(&k1, inbuff+sizeof(KIRK_CMD1_HEADER)+header->data_offset, outbuff, header->data_size);  
   
-  return KIRK_OPERATION_SUCCESS;
+done:
+  /* RecompArch: this block's own decrypted keys and AES key schedule don't stay on the stack */
+  kirk_wipe(&keys, sizeof(keys));
+  kirk_wipe(&k1, sizeof(k1));
+  return ret;
 }
 
 int kirk_CMD4(KirkState *kirk, u8* outbuff, const u8* inbuff, int size)
@@ -322,6 +348,7 @@ int kirk_CMD4(KirkState *kirk, u8* outbuff, const u8* inbuff, int size)
   //Set the key
   AES_set_key(&aesKey, key, 128);
   AES_cbc_encrypt(&aesKey, inbuff+sizeof(KIRK_AES128CBC_HEADER), outbuff+sizeof(KIRK_AES128CBC_HEADER), header->data_size);
+  kirk_wipe(&aesKey, sizeof(aesKey));   /* RecompArch: no key schedule left on the stack */
   
   return KIRK_OPERATION_SUCCESS;
 }
@@ -333,6 +360,7 @@ void kirk4(u8* outbuff, const u8* inbuff, size_t size, int keyId)
   if(key == (const u8*)KIRK_INVALID_SIZE) { memset(outbuff, 0, size); return; }
   AES_set_key(&aesKey, key, 128);
   AES_cbc_encrypt(&aesKey, inbuff, outbuff, (int)size);
+  kirk_wipe(&aesKey, sizeof(aesKey));   /* RecompArch: no key schedule left on the stack */
 }
 
 int kirk_CMD7(KirkState *kirk, u8* outbuff, const u8* inbuff, int size)
@@ -351,6 +379,7 @@ int kirk_CMD7(KirkState *kirk, u8* outbuff, const u8* inbuff, int size)
   //Set the key
   AES_set_key(&aesKey, key, 128);
   AES_cbc_decrypt(&aesKey, inbuff+sizeof(KIRK_AES128CBC_HEADER), outbuff, header->data_size);
+  kirk_wipe(&aesKey, sizeof(aesKey));   /* RecompArch: no key schedule left on the stack */
   
   return KIRK_OPERATION_SUCCESS;
 }
@@ -362,6 +391,7 @@ void kirk7(u8* outbuff, const u8* inbuff, size_t size, int keyId)
   if(key == (const u8*)KIRK_INVALID_SIZE) { memset(outbuff, 0, size); return; }
   AES_set_key(&aesKey, key, 128);
   AES_cbc_decrypt(&aesKey, inbuff, outbuff, (int)size);
+  kirk_wipe(&aesKey, sizeof(aesKey));   /* RecompArch: no key schedule left on the stack */
 }
 
 // This one works in-place.
@@ -375,11 +405,14 @@ int kirk_CMD10(KirkState *kirk, u8* inbuff, int insize)
   int chk_size;
   
   if(kirk->is_kirk_initialized == 0) return KIRK_NOT_INITIALIZED;
+  if(insize < 0x90) return KIRK_INVALID_SIZE;   /* RecompArch: the header itself must be in the buffer */
   if(!(header->mode == KIRK_MODE_CMD1 || header->mode == KIRK_MODE_CMD2 || header->mode == KIRK_MODE_CMD3)) return KIRK_INVALID_MODE;
   if(header->data_size == 0) return KIRK_DATA_SIZE_ZERO;
   
   if(header->mode == KIRK_MODE_CMD1)
   {
+    int ret = KIRK_OPERATION_SUCCESS;
+    if(!kirk_cmd1_fits(header, insize)) return KIRK_INVALID_SIZE;   /* RecompArch: callable alone, so checked here too */
     AES_cbc_decrypt(&kirk->aes_kirk1, inbuff, (u8*)&keys, 32); //decrypt AES & CMAC key to temp buffer
     AES_set_key(&cmac_key, keys.CMAC, 128);
     AES_CMAC(&cmac_key, inbuff+0x60, 0x30, cmac_header_hash);
@@ -389,10 +422,12 @@ int kirk_CMD10(KirkState *kirk, u8* inbuff, int insize)
     if(chk_size % 16) chk_size += 16 - (chk_size % 16);
     AES_CMAC(&cmac_key, inbuff+0x60, 0x30 + chk_size + header->data_offset, cmac_data_hash);
   
-    if(memcmp(cmac_header_hash, header->CMAC_header_hash, 16) != 0) return KIRK_HEADER_HASH_INVALID;
-    if(memcmp(cmac_data_hash, header->CMAC_data_hash, 16) != 0) return KIRK_DATA_HASH_INVALID;
-  
-    return KIRK_OPERATION_SUCCESS;
+    if(memcmp(cmac_header_hash, header->CMAC_header_hash, 16) != 0) ret = KIRK_HEADER_HASH_INVALID;
+    else if(memcmp(cmac_data_hash, header->CMAC_data_hash, 16) != 0) ret = KIRK_DATA_HASH_INVALID;
+    /* RecompArch: the decrypted keys and the CMAC key schedule don't stay on the stack */
+    kirk_wipe(&keys, sizeof(keys));
+    kirk_wipe(&cmac_key, sizeof(cmac_key));
+    return ret;
   }
   return KIRK_SIG_CHECK_INVALID; //Checks for cmd 2 & 3 not included right now
 }
@@ -517,9 +552,12 @@ const u8* kirk_4_7_get_key(int key_type){
 
 int kirk_CMD1_ex(KirkState *kirk, u8* outbuff, u8* inbuff, int size, KIRK_CMD1_HEADER* header)
 {
-  u8* buffer = (u8*)malloc(size);
+  u8* buffer;
   int ret;
   
+  if(!kirk_cmd1_fits(header, size)) return KIRK_INVALID_SIZE;   /* RecompArch: data_size comes from the header */
+  buffer = (u8*)malloc(size);
+  if(!buffer) return KIRK_INVALID_SIZE;
   memcpy(buffer, header, sizeof(KIRK_CMD1_HEADER));
   memcpy(buffer+sizeof(KIRK_CMD1_HEADER), inbuff, header->data_size);
   
@@ -533,7 +571,10 @@ int kirk_sceUtilsBufferCopyWithRange(KirkState *kirk, u8* outbuff, int outsize, 
   // TODO: propagate const-correctness into all these functions.
   switch(cmd)
   {
-    case KIRK_CMD_DECRYPT_PRIVATE: return kirk_CMD1(kirk, outbuff, inbuff, insize); break;  // NOTE: I think this actually trashes inbuff
+    case KIRK_CMD_DECRYPT_PRIVATE:
+      /* RecompArch: the plain data (data_size, rounded up to 16) must also fit in the output buffer */
+      if(insize >= 0x90 && ((((const KIRK_CMD1_HEADER*)inbuff)->data_size + 15ull) & ~15ull) > (unsigned long long)(outsize < 0 ? 0 : outsize)) return KIRK_INVALID_SIZE;
+      return kirk_CMD1(kirk, outbuff, inbuff, insize); break;  // NOTE: I think this actually trashes inbuff
     case KIRK_CMD_ENCRYPT_IV_0: return kirk_CMD4(kirk, outbuff, inbuff, insize); break;
     case KIRK_CMD_DECRYPT_IV_0: return kirk_CMD7(kirk, outbuff, inbuff, insize); break;
     case KIRK_CMD_PRIV_SIGN_CHECK: return kirk_CMD10(kirk, inbuff, insize); break;

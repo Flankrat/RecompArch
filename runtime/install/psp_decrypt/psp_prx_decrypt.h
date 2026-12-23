@@ -16,6 +16,10 @@ typedef uint32_t u32_le; typedef int32_t s32_le; typedef uint16_t u16_le;   // e
 #define ERROR_LOG(...) ((void)0)
 #define DEBUG_LOG(...) ((void)0)
 #define RECOMP_PSP_HEADER_SIZE 0x150   // the "~PSP" header in front of an encrypted program
-// Decrypts an encrypted PSP program (inbuf, size bytes) into outbuf; the plain length, or a negative number
-int pspDecryptPRX(const u8 *inbuf, u8 *outbuf, u32 size, const u8 *seed = nullptr);
+// Decrypts an encrypted PSP program (inbuf, size bytes) into outbuf, which holds outsize bytes (at least size; the
+// decryption works in outbuf and may read up to 15 bytes past size, so give it zeroed room); the plain length, or a
+// negative number. Every key-file value it used is wiped from its own state before it returns.
+int pspDecryptPRX(const u8 *inbuf, u8 *outbuf, u32 size, u32 outsize, const u8 *seed = nullptr);
+// For the tests: the tag of entry i of table 1 or 2 (0 past the end), and the buffer of that entry's own value
 u32 psp_prx_test_tag(int table, int i);
+const void* psp_prx_test_tag_key(int table, int i);

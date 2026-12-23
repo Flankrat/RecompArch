@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <cstring>
 #if RECOMP_PLAYER_KEYS
+#include <mutex>
 #include "psp_decrypt/psp_key_slots.h"
 #include "psp_decrypt/psp_prx_decrypt.h"
 #endif
@@ -41,13 +42,21 @@ std::string PspPlain_CopyMessage(PspCopyCheck r, const PspBytes& encrypted)
     case PspCopyCheck::OtherSize: return "This copy may be from another version of the game. Use it anyway?";
     case PspCopyCheck::StillEncrypted: return "This copy is still encrypted.";
     case PspCopyCheck::NotAProgram: return "This file is damaged.";
-    case PspCopyCheck::OtherGame: return "This is the program of another game (not " + PspPlain_HeaderModuleName(encrypted) + ").";
+    case PspCopyCheck::OtherGame:
+    {
+        std::string name = PspPlain_HeaderModuleName(encrypted);   // empty when the encrypted file names no module
+        return name.empty() ? "This is the program of another game." : "This is the program of another game (not " + name + ").";
+    }
     }
     return {};
 }
 
 #if RECOMP_PLAYER_KEYS
-static std::vector<std::string>* g_missing = nullptr;     // set during one PspPlain_Decrypt (installs run one at a time)
+// The slot buffers are global (the adapted PPSSPP code reads its tables directly), so one decryption at a time:
+// PspPlain_Decrypt holds g_lock for its whole run, and g_missing (where psp_key_need lists the missing names) only
+// points at that run's list while it holds the lock.
+static std::mutex g_lock;
+static std::vector<std::string>* g_missing = nullptr;
 
 static void ForSlots(void (*fn)(PspKeySlot&, void*), void* ctx)
 {
@@ -69,6 +78,19 @@ extern "C" int psp_key_need(const void* p)
 }
 
 static void Wipe(PspKeySlot& s, void*) { volatile uint8_t* b = (volatile uint8_t*)s.buf; for (size_t i = 0; i < s.size; i++) b[i] = 0; s.loaded = 0; }
+
+// Overwrites the stack below the caller, where the decryption's own frames were (copies of values in local arrays
+// that the adapted code doesn't wipe itself). noinline so it gets its own frame there; volatile so it isn't dropped.
+#if defined(_MSC_VER)
+__declspec(noinline)
+#else
+__attribute__((noinline))
+#endif
+static void ScrubStack()
+{
+    volatile uint8_t junk[32 * 1024];
+    for (size_t i = 0; i < sizeof(junk); i++) junk[i] = 0;
+}
 #endif
 
 PspDecrypt PspPlain_Decrypt(const PspBytes& encrypted, const NamedKeys& keys, PspBytes& plain, std::vector<std::string>& missing)
@@ -76,7 +98,8 @@ PspDecrypt PspPlain_Decrypt(const PspBytes& encrypted, const NamedKeys& keys, Ps
     plain.clear();
     missing.clear();
 #if RECOMP_PLAYER_KEYS
-    if (!PspPlain_IsEncrypted(encrypted) || encrypted.size() > 0x7fffffff) return PspDecrypt::WrongValues;
+    if (!PspPlain_IsEncrypted(encrypted) || encrypted.size() > 0x7fff0000) return PspDecrypt::WrongValues;
+    std::lock_guard<std::mutex> one_at_a_time(g_lock);
     // Fill the buffers from the player's values (a value of the wrong size is left out and so counts as missing)
     ForSlots(Wipe, nullptr);
     ForSlots([](PspKeySlot& s, void* c) {
@@ -86,11 +109,14 @@ PspDecrypt PspPlain_Decrypt(const PspBytes& encrypted, const NamedKeys& keys, Ps
     }, (void*)&keys);
     PspBytes in = encrypted;                                   // the decryption works in place on its input
     in.resize(in.size() + 0x10);
-    PspBytes out(in.size());
+    PspBytes out(in.size());                                   // zeroed room: KIRK reads the data rounded up to 16 bytes
     g_missing = &missing;
-    int len = pspDecryptPRX(in.data(), out.data(), (u32)encrypted.size(), nullptr);
+    int len = pspDecryptPRX(in.data(), out.data(), (u32)encrypted.size(), (u32)out.size(), nullptr);
     g_missing = nullptr;
-    ForSlots(Wipe, nullptr);                                   // no value stays in memory after this
+    // No value stays in memory after this: the slot buffers are wiped here, KIRK's state and its commands' keys and
+    // AES schedules inside the decryption itself, and ScrubStack overwrites what its stack frames left behind
+    ForSlots(Wipe, nullptr);                                   // the values, after use
+    ScrubStack();
     std::fill(in.begin(), in.end(), 0);
     if (!missing.empty()) { std::fill(out.begin(), out.end(), 0); return PspDecrypt::MissingValues; }
     // The game is the check: an ELF of exactly the length the open header states

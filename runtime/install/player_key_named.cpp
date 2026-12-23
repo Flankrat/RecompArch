@@ -15,6 +15,7 @@ bool PlayerKey_ParseNamed(const std::string& text, NamedKeys& out, std::string& 
     NamedKeys keys;
     size_t pos = 0;
     int line_no = 0;
+    if (text.compare(0, 3, "\xEF\xBB\xBF") == 0) pos = 3;   // skip a UTF-8 byte-order mark (Notepad on older Windows writes one)
     while (pos <= text.size())
     {
         size_t end = text.find('\n', pos);
