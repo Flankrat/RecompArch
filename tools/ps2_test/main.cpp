@@ -717,7 +717,8 @@ std::vector<std::string> Lines(const std::string& text)
         v.pop_back();
     return v;
 }
-int RunProgram(const std::string& path, const std::string& expected, const std::string& library, const std::string& starts, bool show)
+int RunProgram(const std::string& path, const std::string& expected, const std::string& library, const std::string& starts, const std::string& vu_library,
+               const std::string& vu_folder, bool show)
 {
     std::vector<uint8_t> file, want;
     if (!ReadFile(path, file))
@@ -738,7 +739,20 @@ int RunProgram(const std::string& path, const std::string& expected, const std::
         return std::printf("--compiled: only on Linux\n"), 2;
 #endif
     }
+    const vu::Library* vu_code = nullptr;
+    if (!vu_library.empty())
+    {
+#if !defined(_WIN32)
+        void* lib = dlopen(vu_library.c_str(), RTLD_NOW);
+        vu_code = lib ? (const vu::Library*)dlsym(lib, "vu_programs") : nullptr;
+        if (!vu_code)
+            return std::printf("%s\n", dlerror()), 2;
+#else
+        return std::printf("--vu-compiled: only on Linux\n"), 2;
+#endif
+    }
     TestMachine machine;
+    machine.UseVuPrograms(vu_code);
     const bool ran = machine.Run(program, code, 200000000);
     if (show)
         std::printf("%s\n", machine.output.c_str());
@@ -760,6 +774,19 @@ int RunProgram(const std::string& path, const std::string& expected, const std::
                 (unsigned long long)machine.instructions,
                 machine.instructions ? 100.0 * (double)machine.interpreted / (double)machine.instructions : 0.0, ran ? "" : ": ",
                 machine.problem.c_str());
+    if (const int64_t built = machine.VuPairs(true), stepped = machine.VuPairs(false); built + stepped)
+        std::printf("       vector units: %lld pairs, %.1f %% of them built ahead, %zu programs not built\n", (long long)(built + stepped),
+                    100.0 * (double)built / (double)(built + stepped), machine.vu_started.size());
+    if (!vu_folder.empty())
+    {
+        int n = 0;
+        for (const auto& [which, memory] : machine.vu_started)
+        {
+            char file_name[40];
+            std::snprintf(file_name, sizeof file_name, "/u%d_%04x_%d.bin", which.first, which.second, n++);
+            std::ofstream(vu_folder + file_name, std::ios::binary).write((const char*)memory.data(), (std::streamsize)memory.size());
+        }
+    }
     if (!starts.empty())
     {
         std::ofstream out(starts);
@@ -790,7 +817,7 @@ int ShowModule(const std::string& path)
 
 int main(int argc, char** argv)
 {
-    std::string program, expected, library, module, starts;
+    std::string program, expected, library, module, starts, vu_library, vu_folder;
     bool show = false;
     for (int n = 1; n < argc; n++)
     {
@@ -806,18 +833,23 @@ int main(int argc, char** argv)
             library = argv[++n];
         else if (a == "--interpreted" && more) // a list of where the interpreter had to start, and how often
             starts = argv[++n];
+        else if (a == "--vu-compiled" && more) // the vector units' programs, built by tools/ps2/vu_translate.py
+            vu_library = argv[++n];
+        else if (a == "--vu-programs" && more) // a folder for the ones that were started and aren't built
+            vu_folder = argv[++n];
         else if (a == "--module" && more)
             module = argv[++n];
         else
         {
-            std::printf("usage: recomparch_ps2_test [--program P.elf [--expected F] [--compiled LIB] [--interpreted LIST] [--show] | --module M.irx]\n");
+            std::printf("usage: recomparch_ps2_test [--program P.elf [--expected F] [--compiled LIB] [--interpreted LIST]\n"
+                        "       [--vu-compiled LIB] [--vu-programs FOLDER] [--show] | --module M.irx]\n");
             return 2;
         }
     }
     if (!module.empty())
         return ShowModule(module);
     if (!program.empty())
-        return RunProgram(program, expected, library, starts, show);
+        return RunProgram(program, expected, library, starts, vu_library, vu_folder, show);
     TestTable();
     TestFloats();
     TestFloats4();
