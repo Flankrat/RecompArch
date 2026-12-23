@@ -116,9 +116,10 @@ NATIVE(jobjectArray, gameFileEndings)(JNIEnv* env, jclass)
 
 // The table of settings (settings_table.h), a row each in the order to show:
 // "<id>\t<name>\t<help>\t<other words it is found by>\t<page: window ... console>\t<that page's name, "" for a
-// console's own>\t<heading>\t<1: rarely needed>\t<1: a running game takes it only when it starts again>\t<kind:
+// console's own>\t<heading>\t<1: rarely needed>\t<kind:
 // switch, choice, number, text, special>\t<its lines, a \x1E between>", a line being "<its consoles' ids, a space
-// between, "": all>\x1F<section>\x1F<keys, a space between; "#": 1 to 4>\x1F<choices: value=name|...>\x1F<smallest>\x1F<largest>"
+// between, "": all>\x1F<section>\x1F<keys, a space between; "#": 1 to 4>\x1F<choices: value=name|...>\x1F<smallest>\x1F<largest>
+// \x1F<1: a running game of these consoles takes it only when it starts again>"
 NATIVE(jobjectArray, settingsRows)(JNIEnv* env, jclass)
 {
     static const char* const pages[] = { "window", "sound", "shared", "playing", "controllers", "games", "program", "console" };
@@ -129,9 +130,10 @@ NATIVE(jobjectArray, settingsRows)(JNIEnv* env, jclass)
     {
         std::string lines;
         for (const SettingLine& l : r.lines)
-            lines += std::format("{}{}\x1F{}\x1F{}\x1F{}\x1F{}\x1F{}", lines.empty() ? "" : "\x1E", l.consoles, l.section, l.keys, l.choices, l.low, l.high);
-        rows.push_back(std::format("{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}", r.id, Field(r.name), Field(r.help), Field(r.search),
-                                   pages[(int)r.page], SettingsPage_Name(r.page), Field(r.heading), r.advanced ? 1 : 0, r.restart ? 1 : 0,
+            lines += std::format("{}{}\x1F{}\x1F{}\x1F{}\x1F{}\x1F{}\x1F{}", lines.empty() ? "" : "\x1E", l.consoles, l.section, l.keys, l.choices,
+                                 l.low, l.high, l.restart ? 1 : 0);
+        rows.push_back(std::format("{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}", r.id, Field(r.name), Field(r.help), Field(r.search),
+                                   pages[(int)r.page], SettingsPage_Name(r.page), Field(r.heading), r.advanced ? 1 : 0,
                                    kinds[(int)r.kind], Field(lines)));
     }
     return Rows(env, rows);

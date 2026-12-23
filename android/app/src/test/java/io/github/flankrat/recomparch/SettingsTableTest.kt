@@ -12,13 +12,13 @@ import java.io.File
 
 /** Where the app shows the rows of the program's table of settings (SettingsTable.kt). */
 class SettingsTableTest {
-    private fun line(consoles: String, section: String, keys: String, choices: String = "", low: Any = 0, high: Any = 0) =
-        listOf(consoles, section, keys, choices, low, high).joinToString("\u001F")
+    private fun line(consoles: String, section: String, keys: String, choices: String = "", low: Any = 0, high: Any = 0, restart: Int = 0) =
+        listOf(consoles, section, keys, choices, low, high, restart).joinToString("\u001F")
     private fun row(id: String, page: String, kind: String, vararg lines: String, name: String = id, heading: String = "", advanced: Boolean = false) =
-        SettingRow.parse(listOf(id, name, "What $id does.", "word", page, "Page", heading, if (advanced) 1 else 0, 0, kind, lines.joinToString("\u001E")).joinToString("\t"))!!
+        SettingRow.parse(listOf(id, name, "What $id does.", "word", page, "Page", heading, if (advanced) 1 else 0, kind, lines.joinToString("\u001E")).joinToString("\t"))!!
 
     private val resolution = row("internal_resolution", "shared", "choice", line("gc wii", "[Video]", "internal_scale", "1=1x (640 x 528)|2=2x"),
-        line("x360", "[Video]", "xbox_scale", "1=1x (1280 x 720)"), name = "Internal resolution", heading = "Picture")
+        line("x360", "[Video]", "xbox_scale", "1=1x (1280 x 720)", restart = 1), name = "Internal resolution", heading = "Picture")
     private val table = listOf(
         row("fullscreen", "window", "switch", line("", "[Video]", "fullscreen")),
         row("vsync", "window", "switch", line("", "[Video]", "vsync")),
@@ -40,10 +40,12 @@ class SettingsTableTest {
         assertEquals(listOf("1" to "1x (640 x 528)", "2" to "2x"), resolution.lines[0].choices)
         assertEquals("video/xbox_scale", resolution.lineFor("x360")!!.key)
         assertNull(resolution.lineFor("xbox"))
+        // (whether a running game takes it differs from console to console)
+        assertTrue(!resolution.lines[0].restart && resolution.lines[1].restart)
         assertEquals(100.0, table[2].lines[0].high, 0.0)
         assertNull(SettingRow.parse(""))
         assertNull(SettingRow.parse("a\tb"))
-        assertNull(SettingRow.parse(listOf("a", "b", "", "", "window", "", "", 0, 0, "switch", "").joinToString("\t")))
+        assertNull(SettingRow.parse(listOf("a", "b", "", "", "window", "", "", 0, "switch", "").joinToString("\t")))
     }
 
     @Test fun eachScreenHasItsRows() {

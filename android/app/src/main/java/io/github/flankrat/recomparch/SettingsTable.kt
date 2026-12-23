@@ -16,6 +16,7 @@ data class SettingLine(
     val keys: List<String>,                    // "internal_scale"
     val choices: List<Pair<String, String>>,   // value as in the file, name
     val low: Double, val high: Double,
+    val restart: Boolean = false,              // a running game of these consoles takes it only when it starts again
 ) {
     /** As the core and this app name a line: "video/internal_scale". */
     val key get() = "$section/${keys.first()}"
@@ -29,7 +30,6 @@ data class SettingRow(
     val pageName: String,    // "Window and screen"; "" for a console's own
     val heading: String,
     val advanced: Boolean,   // rarely needed: folded away
-    val restart: Boolean,
     val kind: String,        // "switch", "choice", "number", "text", "special"
     val lines: List<SettingLine>,
 ) {
@@ -44,16 +44,16 @@ data class SettingRow(
     companion object {
         fun parse(row: String): SettingRow? {
             val f = row.split('\t')
-            if (f.size < 11 || f[0].isEmpty()) return null
-            val lines = f[10].split('\u001E').mapNotNull { l ->
+            if (f.size < 10 || f[0].isEmpty()) return null
+            val lines = f[9].split('\u001E').mapNotNull { l ->
                 val p = l.split('\u001F')
                 if (p.size < 6 || p[2].isEmpty()) null
                 else SettingLine(words(p[0]).toSet(), p[1].trim('[', ']').lowercase(), words(p[2]),
                     p[3].split('|').filter { it.isNotEmpty() }.map { it.substringBefore('=') to it.substringAfter('=') },
-                    p[4].toDoubleOrNull() ?: 0.0, p[5].toDoubleOrNull() ?: 0.0)
+                    p[4].toDoubleOrNull() ?: 0.0, p[5].toDoubleOrNull() ?: 0.0, p.getOrNull(6) == "1")
             }
             return if (lines.isEmpty()) null
-                else SettingRow(f[0], f[1], f[2], f[3], f[4], f[5], f[6], f[7] == "1", f[8] == "1", f[9], lines)
+                else SettingRow(f[0], f[1], f[2], f[3], f[4], f[5], f[6], f[7] == "1", f[8], lines)
         }
 
         private fun words(s: String) = s.split(' ').filter { it.isNotEmpty() }
