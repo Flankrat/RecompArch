@@ -642,10 +642,10 @@ class Finder:
         return list(inside), list(cut)
 
     def _limit(self, history, call):
-        """The comparison that limits a register before the jump -> (its place in history, register, count, False)"""
+        """The comparison that limits a register before the jump -> (its place in history, register, the values, False)"""
         jump_at, jump, _ = history[-1]
         if call:
-            return -1, 3, 256, False    # (the helper limits r3 itself: past the end it takes the last entry)
+            return -1, 3, range(256), False    # (the helper limits r3 itself: past the end it takes the last entry)
         cond = None
         if jump.cond != ALWAYS:
             cond = jump.cond
@@ -661,31 +661,36 @@ class Finder:
                 count = {9: insn.imm + 1, 3: insn.imm}.get(cond)        # LS: up to and with it, CC: below it
                 if count is None or not 0 < count <= MAX_TABLE:
                     return None
-                return k, insn.rn, count, False
+                return k, insn.rn, range(count), False
         return None
 
     def _masked(self, history):
-        """Registers with few possible values and no comparison: the result of AND with 1, 3, 7..., or
-        the top bits of a word. -> [(place in history, register, count, True)], the last one first"""
+        """Registers with few possible values and no comparison: the result of AND with a number, or
+        the top bits of a word. -> [(place in history, register, the values, True)], the last one first"""
         out = []
         for k in range(len(history) - 2, -1, -1):
             _, insn, _ = history[k]
-            count = None
+            count = mask = None
             if insn.cond != ALWAYS or getattr(insn, 'rd', None) in (None, PC):
                 continue
             if insn.op == 'AND' and insn.rm is None:
-                count = insn.imm + 1
+                mask = insn.imm
             elif insn.op == 'UBFX':
                 count = 1 << insn.width
             elif insn.op == 'AND' and not insn.shift:
                 # (Thumb has no AND with a number: it is in one of the two registers)
                 before = self._run(history[:k], history[k][0])
                 known = [v for v in (before.r[insn.rn], before.r[insn.rm]) if v is not None]
-                count = known[0] + 1 if len(known) == 1 else None
+                mask = known[0] if len(known) == 1 else None
             elif insn.op == 'MOV' and insn.shift and insn.shift[0] == 'lsr' and (insn.shift[1] or 0) > 21:
                 count = 1 << (32 - insn.shift[1])
-            if count and 1 < count <= MAX_TABLE and count & count - 1 == 0:
-                out.append((k, insn.rd, count, True))
+            if mask:
+                # (any bits, not only the lowest: newlib's memcpy for ARMv7 jumps into its last steps by n & 56)
+                bits = [1 << b for b in range(32) if mask >> b & 1]
+                if len(bits) <= MAX_TABLE.bit_length() - 1:
+                    out.append((k, insn.rd, [sum(b for n, b in enumerate(bits) if v >> n & 1) for v in range(1 << len(bits))], True))
+            elif count and 1 < count <= MAX_TABLE and count & count - 1 == 0:
+                out.append((k, insn.rd, range(count), True))
         return out
 
     def _run(self, history, at):
@@ -703,9 +708,9 @@ class Finder:
 
     def _targets(self, f, history, limit, starts, known=None):
         """Where a jump goes for every value its register can have -> as _parted(), or (None, [])"""
-        where, register, count, after = limit
+        where, register, values, after = limit
         targets, read = [], set()
-        for value in range(count):
+        for value in values:
             to = self._trace(history, where, register, value, after, known)
             if to is None or to[1] != f.thumb or not self.image.is_code(to[0]):
                 return None, []
