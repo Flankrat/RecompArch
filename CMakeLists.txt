@@ -1872,6 +1872,7 @@ if(MACOS)
     add_custom_command(TARGET RecompArch POST_BUILD
         COMMAND ${CMAKE_COMMAND} -E copy_if_different $<TARGET_SONAME_FILE:SDL3-shared> ${RECOMP_MOLTENVK_LIB} $<TARGET_FILE_DIR:RecompArch>
         COMMAND ${CMAKE_COMMAND} -E copy_if_different ${RECOMP_MOLTENVK_LICENSE} ${RECOMP_OUT_DIR}/licenses/MoltenVK-LICENSE.txt
+        COMMAND ${CMAKE_COMMAND} -E copy_if_different ${CMAKE_SOURCE_DIR}/data/macos/licenses/MoltenVK-parts.txt ${RECOMP_OUT_DIR}/licenses/MoltenVK-parts.txt
         VERBATIM)
 endif()
 
