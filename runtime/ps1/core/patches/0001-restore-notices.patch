@@ -1,0 +1,1341 @@
+diff --git a/mednafen/cdrom/CDAccess.h b/mednafen/cdrom/CDAccess.h
+index 9a59607..1ff771b 100644
+--- a/mednafen/cdrom/CDAccess.h
++++ b/mednafen/cdrom/CDAccess.h
+@@ -1 +1,23 @@
++/* Notice restored by RecompArch from Mednafen 1.32.1, src/cdrom/CDAccess.h. */
++/******************************************************************************/
++/* Mednafen - Multi-system Emulator                                           */
++/******************************************************************************/
++/* CDAccess.h:
++**  Copyright (C) 2011-2017 Mednafen Team
++**
++** This program is free software; you can redistribute it and/or
++** modify it under the terms of the GNU General Public License
++** as published by the Free Software Foundation; either version 2
++** of the License, or (at your option) any later version.
++**
++** This program is distributed in the hope that it will be useful,
++** but WITHOUT ANY WARRANTY; without even the implied warranty of
++** MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
++** GNU General Public License for more details.
++**
++** You should have received a copy of the GNU General Public License
++** along with this program; if not, write to the Free Software Foundation, Inc.,
++** 51 Franklin Street, Fifth Floor, Boston, MA  02110-1301, USA.
++*/
++
+ #ifndef __MDFN_CDROMFILE_H
+diff --git a/mednafen/cdrom/CDUtility.h b/mednafen/cdrom/CDUtility.h
+index f18c0a1..c9d0a6a 100644
+--- a/mednafen/cdrom/CDUtility.h
++++ b/mednafen/cdrom/CDUtility.h
+@@ -1 +1,23 @@
++/* Notice restored by RecompArch from Mednafen 1.32.1, src/cdrom/CDUtility.h. */
++/******************************************************************************/
++/* Mednafen - Multi-system Emulator                                           */
++/******************************************************************************/
++/* CDUtility.h:
++**  Copyright (C) 2009-2021 Mednafen Team
++**
++** This program is free software; you can redistribute it and/or
++** modify it under the terms of the GNU General Public License
++** as published by the Free Software Foundation; either version 2
++** of the License, or (at your option) any later version.
++**
++** This program is distributed in the hope that it will be useful,
++** but WITHOUT ANY WARRANTY; without even the implied warranty of
++** MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
++** GNU General Public License for more details.
++**
++** You should have received a copy of the GNU General Public License
++** along with this program; if not, write to the Free Software Foundation, Inc.,
++** 51 Franklin Street, Fifth Floor, Boston, MA  02110-1301, USA.
++*/
++
+ #ifndef __MDFN_CDROM_CDUTILITY_H
+diff --git a/mednafen/cdrom/edc_crc32.h b/mednafen/cdrom/edc_crc32.h
+index 63b0a3f..810a2ba 100644
+--- a/mednafen/cdrom/edc_crc32.h
++++ b/mednafen/cdrom/edc_crc32.h
+@@ -1 +1,23 @@
++/* Notice restored by RecompArch from Mednafen 1.32.1, src/cdrom/dvdisaster.h. */
++/*  dvdisaster: Additional error correction for optical media.
++ *  Copyright (C) 2004-2007 Carsten Gnoerlich.
++ *  Project home page: http://www.dvdisaster.com
++ *  Email: carsten@dvdisaster.com  -or-  cgnoerlich@fsfe.org
++ *
++ *  This program is free software; you can redistribute it and/or modify
++ *  it under the terms of the GNU General Public License as published by
++ *  the Free Software Foundation; either version 2 of the License, or
++ *  (at your option) any later version.
++ *
++ *  This program is distributed in the hope that it will be useful,
++ *  but WITHOUT ANY WARRANTY; without even the implied warranty of
++ *  MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
++ *  GNU General Public License for more details.
++ *
++ *  You should have received a copy of the GNU General Public License
++ *  along with this program; if not, write to the Free Software
++ *  Foundation, Inc., 59 Temple Place, Suite 330, Boston, MA  02111-1307  USA,
++ *  or direct your browser at http://www.gnu.org.
++ */
++
+ #ifndef _EDC_CRC32_H
+diff --git a/mednafen/cdrom/galois.h b/mednafen/cdrom/galois.h
+index d7f4381..68b032e 100644
+--- a/mednafen/cdrom/galois.h
++++ b/mednafen/cdrom/galois.h
+@@ -1 +1,26 @@
++/* Notice restored by RecompArch from Mednafen 1.32.1, src/cdrom/galois.cpp. */
++/*  dvdisaster: Additional error correction for optical media.
++ *  Copyright (C) 2004-2007 Carsten Gnoerlich.
++ *  Project home page: http://www.dvdisaster.com
++ *  Email: carsten@dvdisaster.com  -or-  cgnoerlich@fsfe.org
++ *
++ *  The Reed-Solomon error correction draws a lot of inspiration - and even code -
++ *  from Phil Karn's excellent Reed-Solomon library: http://www.ka9q.net/code/fec/
++ *
++ *  This program is free software; you can redistribute it and/or modify
++ *  it under the terms of the GNU General Public License as published by
++ *  the Free Software Foundation; either version 2 of the License, or
++ *  (at your option) any later version.
++ *
++ *  This program is distributed in the hope that it will be useful,
++ *  but WITHOUT ANY WARRANTY; without even the implied warranty of
++ *  MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
++ *  GNU General Public License for more details.
++ *
++ *  You should have received a copy of the GNU General Public License
++ *  along with this program; if not, write to the Free Software
++ *  Foundation, Inc., 59 Temple Place, Suite 330, Boston, MA  02111-1307  USA,
++ *  or direct your browser at http://www.gnu.org.
++ */
++
+ #ifndef _GALOIS_H
+diff --git a/mednafen/cdrom/l-ec.h b/mednafen/cdrom/l-ec.h
+index 76b0a34..0bd53b1 100644
+--- a/mednafen/cdrom/l-ec.h
++++ b/mednafen/cdrom/l-ec.h
+@@ -1 +1,26 @@
++/* Notice restored by RecompArch from Mednafen 1.32.1, src/cdrom/l-ec.cpp. */
++/*  dvdisaster: Additional error correction for optical media.
++ *  Copyright (C) 2004-2007 Carsten Gnoerlich.
++ *  Project home page: http://www.dvdisaster.com
++ *  Email: carsten@dvdisaster.com  -or-  cgnoerlich@fsfe.org
++ *
++ *  The Reed-Solomon error correction draws a lot of inspiration - and even code -
++ *  from Phil Karn's excellent Reed-Solomon library: http://www.ka9q.net/code/fec/
++ *
++ *  This program is free software; you can redistribute it and/or modify
++ *  it under the terms of the GNU General Public License as published by
++ *  the Free Software Foundation; either version 2 of the License, or
++ *  (at your option) any later version.
++ *
++ *  This program is distributed in the hope that it will be useful,
++ *  but WITHOUT ANY WARRANTY; without even the implied warranty of
++ *  MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
++ *  GNU General Public License for more details.
++ *
++ *  You should have received a copy of the GNU General Public License
++ *  along with this program; if not, write to the Free Software
++ *  Foundation, Inc., 59 Temple Place, Suite 330, Boston, MA  02111-1307  USA,
++ *  or direct your browser at http://www.gnu.org.
++ */
++
+ #ifndef _L_EC_H
+diff --git a/mednafen/cdrom/recover-raw.h b/mednafen/cdrom/recover-raw.h
+index 08eb3ff..8d8d178 100644
+--- a/mednafen/cdrom/recover-raw.h
++++ b/mednafen/cdrom/recover-raw.h
+@@ -1 +1,23 @@
++/* Notice restored by RecompArch from Mednafen 1.32.1, src/cdrom/recover-raw.cpp. */
++/*  dvdisaster: Additional error correction for optical media.
++ *  Copyright (C) 2004-2007 Carsten Gnoerlich.
++ *  Project home page: http://www.dvdisaster.com
++ *  Email: carsten@dvdisaster.com  -or-  cgnoerlich@fsfe.org
++ *
++ *  This program is free software; you can redistribute it and/or modify
++ *  it under the terms of the GNU General Public License as published by
++ *  the Free Software Foundation; either version 2 of the License, or
++ *  (at your option) any later version.
++ *
++ *  This program is distributed in the hope that it will be useful,
++ *  but WITHOUT ANY WARRANTY; without even the implied warranty of
++ *  MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
++ *  GNU General Public License for more details.
++ *
++ *  You should have received a copy of the GNU General Public License
++ *  along with this program; if not, write to the Free Software
++ *  Foundation, Inc., 59 Temple Place, Suite 330, Boston, MA  02111-1307  USA,
++ *  or direct your browser at http://www.gnu.org.
++ */
++
+ #ifndef _RECOVER_RAW_H
+diff --git a/mednafen/error.h b/mednafen/error.h
+index a9851f8..e9c5f3e 100644
+--- a/mednafen/error.h
++++ b/mednafen/error.h
+@@ -1 +1,23 @@
++/* Notice restored by RecompArch from Mednafen 1.32.1, src/error.h. */
++/******************************************************************************/
++/* Mednafen - Multi-system Emulator                                           */
++/******************************************************************************/
++/* error.h:
++**  Copyright (C) 2007-2016 Mednafen Team
++**
++** This program is free software; you can redistribute it and/or
++** modify it under the terms of the GNU General Public License
++** as published by the Free Software Foundation; either version 2
++** of the License, or (at your option) any later version.
++**
++** This program is distributed in the hope that it will be useful,
++** but WITHOUT ANY WARRANTY; without even the implied warranty of
++** MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
++** GNU General Public License for more details.
++**
++** You should have received a copy of the GNU General Public License
++** along with this program; if not, write to the Free Software Foundation, Inc.,
++** 51 Franklin Street, Fifth Floor, Boston, MA  02110-1301, USA.
++*/
++
+ #ifndef __MDFN_ERROR_H
+diff --git a/mednafen/git.h b/mednafen/git.h
+index 4b15c98..375da41 100644
+--- a/mednafen/git.h
++++ b/mednafen/git.h
+@@ -1 +1,23 @@
++/* Notice restored by RecompArch from Mednafen 1.32.1, src/git.cpp. */
++/******************************************************************************/
++/* Mednafen - Multi-system Emulator                                           */
++/******************************************************************************/
++/* git.cpp:
++**  Copyright (C) 2014-2023 Mednafen Team
++**
++** This program is free software; you can redistribute it and/or
++** modify it under the terms of the GNU General Public License
++** as published by the Free Software Foundation; either version 2
++** of the License, or (at your option) any later version.
++**
++** This program is distributed in the hope that it will be useful,
++** but WITHOUT ANY WARRANTY; without even the implied warranty of
++** MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
++** GNU General Public License for more details.
++**
++** You should have received a copy of the GNU General Public License
++** along with this program; if not, write to the Free Software Foundation, Inc.,
++** 51 Franklin Street, Fifth Floor, Boston, MA  02110-1301, USA.
++*/
++
+ #ifndef _GIT_H
+diff --git a/mednafen/masmem.h b/mednafen/masmem.h
+index fd115f6..c8a2805 100644
+--- a/mednafen/masmem.h
++++ b/mednafen/masmem.h
+@@ -1 +1,23 @@
++/* Notice restored by RecompArch from Mednafen 1.32.1, src/psx/masmem.h. */
++/******************************************************************************/
++/* Mednafen Sony PS1 Emulation Module                                         */
++/******************************************************************************/
++/* masmem.h:
++**  Copyright (C) 2012-2016 Mednafen Team
++**
++** This program is free software; you can redistribute it and/or
++** modify it under the terms of the GNU General Public License
++** as published by the Free Software Foundation; either version 2
++** of the License, or (at your option) any later version.
++**
++** This program is distributed in the hope that it will be useful,
++** but WITHOUT ANY WARRANTY; without even the implied warranty of
++** MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
++** GNU General Public License for more details.
++**
++** You should have received a copy of the GNU General Public License
++** along with this program; if not, write to the Free Software Foundation, Inc.,
++** 51 Franklin Street, Fifth Floor, Boston, MA  02110-1301, USA.
++*/
++
+ #ifndef __MDFN_PSX_MASMEM_H
+diff --git a/mednafen/math_ops.h b/mednafen/math_ops.h
+index dcc615f..2bb4afb 100644
+--- a/mednafen/math_ops.h
++++ b/mednafen/math_ops.h
+@@ -1 +1,29 @@
++/* Notice restored by RecompArch from Mednafen 1.32.1, src/math_ops.h. */
++/******************************************************************************/
++/* Mednafen - Multi-system Emulator                                           */
++/******************************************************************************/
++/* math_ops.h:
++**  Copyright (C) 2007-2021 Mednafen Team
++**
++** This program is free software; you can redistribute it and/or
++** modify it under the terms of the GNU General Public License
++** as published by the Free Software Foundation; either version 2
++** of the License, or (at your option) any later version.
++**
++** This program is distributed in the hope that it will be useful,
++** but WITHOUT ANY WARRANTY; without even the implied warranty of
++** MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
++** GNU General Public License for more details.
++**
++** You should have received a copy of the GNU General Public License
++** along with this program; if not, write to the Free Software Foundation, Inc.,
++** 51 Franklin Street, Fifth Floor, Boston, MA  02110-1301, USA.
++*/
++
++/*
++** Some ideas from:
++**  blargg
++**  http://graphics.stanford.edu/~seander/bithacks.html
++*/
++
+ #ifndef __MDFN_MATH_OPS_H
+diff --git a/mednafen/mednafen.h b/mednafen/mednafen.h
+index 67cf03e..d343255 100644
+--- a/mednafen/mednafen.h
++++ b/mednafen/mednafen.h
+@@ -1 +1,19 @@
++/* Notice restored by RecompArch from Mednafen 1.32.1, src/mednafen.cpp. */
++/* Mednafen - Multi-system Emulator
++ *
++ * This program is free software; you can redistribute it and/or modify
++ * it under the terms of the GNU General Public License as published by
++ * the Free Software Foundation; either version 2 of the License, or
++ * (at your option) any later version.
++ *
++ * This program is distributed in the hope that it will be useful,
++ * but WITHOUT ANY WARRANTY; without even the implied warranty of
++ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
++ * GNU General Public License for more details.
++ *
++ * You should have received a copy of the GNU General Public License
++ * along with this program; if not, write to the Free Software
++ * Foundation, Inc., 59 Temple Place, Suite 330, Boston, MA  02111-1307  USA
++ */
++
+ #ifndef _MEDNAFEN_H
+diff --git a/mednafen/psx/FastFIFO.h b/mednafen/psx/FastFIFO.h
+index 8e6c00d..33e066e 100644
+--- a/mednafen/psx/FastFIFO.h
++++ b/mednafen/psx/FastFIFO.h
+@@ -1 +1,23 @@
++/* Notice restored by RecompArch from Mednafen 1.32.1, src/psx/FastFIFO.h. */
++/******************************************************************************/
++/* Mednafen Sony PS1 Emulation Module                                         */
++/******************************************************************************/
++/* FastFIFO.h:
++**  Copyright (C) 2014-2016 Mednafen Team
++**
++** This program is free software; you can redistribute it and/or
++** modify it under the terms of the GNU General Public License
++** as published by the Free Software Foundation; either version 2
++** of the License, or (at your option) any later version.
++**
++** This program is distributed in the hope that it will be useful,
++** but WITHOUT ANY WARRANTY; without even the implied warranty of
++** MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
++** GNU General Public License for more details.
++**
++** You should have received a copy of the GNU General Public License
++** along with this program; if not, write to the Free Software Foundation, Inc.,
++** 51 Franklin Street, Fifth Floor, Boston, MA  02110-1301, USA.
++*/
++
+ #ifndef __MDFN_FASTFIFO_H
+diff --git a/mednafen/psx/cdc.h b/mednafen/psx/cdc.h
+index 27c83c3..dbd27fd 100644
+--- a/mednafen/psx/cdc.h
++++ b/mednafen/psx/cdc.h
+@@ -1 +1,23 @@
++/* Notice restored by RecompArch from Mednafen 1.32.1, src/psx/cdc.h. */
++/******************************************************************************/
++/* Mednafen Sony PS1 Emulation Module                                         */
++/******************************************************************************/
++/* cdc.h:
++**  Copyright (C) 2011-2021 Mednafen Team
++**
++** This program is free software; you can redistribute it and/or
++** modify it under the terms of the GNU General Public License
++** as published by the Free Software Foundation; either version 2
++** of the License, or (at your option) any later version.
++**
++** This program is distributed in the hope that it will be useful,
++** but WITHOUT ANY WARRANTY; without even the implied warranty of
++** MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
++** GNU General Public License for more details.
++**
++** You should have received a copy of the GNU General Public License
++** along with this program; if not, write to the Free Software Foundation, Inc.,
++** 51 Franklin Street, Fifth Floor, Boston, MA  02110-1301, USA.
++*/
++
+ #ifndef __MDFN_PSX_CDC_H
+diff --git a/mednafen/psx/cdc_fifo.h b/mednafen/psx/cdc_fifo.h
+index 9120ac2..6bf5377 100644
+--- a/mednafen/psx/cdc_fifo.h
++++ b/mednafen/psx/cdc_fifo.h
+@@ -1 +1,23 @@
++/* Notice added by RecompArch: split off from Mednafen's src/psx/cdc.cpp. */
++/******************************************************************************/
++/* Mednafen Sony PS1 Emulation Module                                         */
++/******************************************************************************/
++/* cdc.cpp:
++**  Copyright (C) 2011-2023 Mednafen Team
++**
++** This program is free software; you can redistribute it and/or
++** modify it under the terms of the GNU General Public License
++** as published by the Free Software Foundation; either version 2
++** of the License, or (at your option) any later version.
++**
++** This program is distributed in the hope that it will be useful,
++** but WITHOUT ANY WARRANTY; without even the implied warranty of
++** MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
++** GNU General Public License for more details.
++**
++** You should have received a copy of the GNU General Public License
++** along with this program; if not, write to the Free Software Foundation, Inc.,
++** 51 Franklin Street, Fifth Floor, Boston, MA  02110-1301, USA.
++*/
++
+ /* SimpleFIFO: the CDC's byte FIFO, a power-of-two ring, used by the DMA
+diff --git a/mednafen/psx/cpu_run.h b/mednafen/psx/cpu_run.h
+index 2d6897f..b9283ff 100644
+--- a/mednafen/psx/cpu_run.h
++++ b/mednafen/psx/cpu_run.h
+@@ -1 +1,23 @@
++/* Notice added by RecompArch: split off from Mednafen's src/psx/cpu.cpp. */
++/******************************************************************************/
++/* Mednafen Sony PS1 Emulation Module                                         */
++/******************************************************************************/
++/* cpu.cpp:
++**  Copyright (C) 2011-2023 Mednafen Team
++**
++** This program is free software; you can redistribute it and/or
++** modify it under the terms of the GNU General Public License
++** as published by the Free Software Foundation; either version 2
++** of the License, or (at your option) any later version.
++**
++** This program is distributed in the hope that it will be useful,
++** but WITHOUT ANY WARRANTY; without even the implied warranty of
++** MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
++** GNU General Public License for more details.
++**
++** You should have received a copy of the GNU General Public License
++** along with this program; if not, write to the Free Software Foundation, Inc.,
++** 51 Franklin Street, Fifth Floor, Boston, MA  02110-1301, USA.
++*/
++
+ /* The interpreter's run loop (cpu.c), made twice: CPU_RunReal, the
+diff --git a/mednafen/psx/dma.h b/mednafen/psx/dma.h
+index 1287b7e..104c47c 100644
+--- a/mednafen/psx/dma.h
++++ b/mednafen/psx/dma.h
+@@ -1 +1,23 @@
++/* Notice restored by RecompArch from Mednafen 1.32.1, src/psx/dma.h. */
++/******************************************************************************/
++/* Mednafen Sony PS1 Emulation Module                                         */
++/******************************************************************************/
++/* dma.h:
++**  Copyright (C) 2011-2016 Mednafen Team
++**
++** This program is free software; you can redistribute it and/or
++** modify it under the terms of the GNU General Public License
++** as published by the Free Software Foundation; either version 2
++** of the License, or (at your option) any later version.
++**
++** This program is distributed in the hope that it will be useful,
++** but WITHOUT ANY WARRANTY; without even the implied warranty of
++** MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
++** GNU General Public License for more details.
++**
++** You should have received a copy of the GNU General Public License
++** along with this program; if not, write to the Free Software Foundation, Inc.,
++** 51 Franklin Street, Fifth Floor, Boston, MA  02110-1301, USA.
++*/
++
+ #ifndef __MDFN_PSX_DMA_H
+diff --git a/mednafen/psx/frontio.h b/mednafen/psx/frontio.h
+index 7dce097..f2959d3 100644
+--- a/mednafen/psx/frontio.h
++++ b/mednafen/psx/frontio.h
+@@ -1 +1,23 @@
++/* Notice restored by RecompArch from Mednafen 1.32.1, src/psx/frontio.h. */
++/******************************************************************************/
++/* Mednafen Sony PS1 Emulation Module                                         */
++/******************************************************************************/
++/* frontio.h:
++**  Copyright (C) 2011-2017 Mednafen Team
++**
++** This program is free software; you can redistribute it and/or
++** modify it under the terms of the GNU General Public License
++** as published by the Free Software Foundation; either version 2
++** of the License, or (at your option) any later version.
++**
++** This program is distributed in the hope that it will be useful,
++** but WITHOUT ANY WARRANTY; without even the implied warranty of
++** MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
++** GNU General Public License for more details.
++**
++** You should have received a copy of the GNU General Public License
++** along with this program; if not, write to the Free Software Foundation, Inc.,
++** 51 Franklin Street, Fifth Floor, Boston, MA  02110-1301, USA.
++*/
++
+ #ifndef __MDFN_PSX_FRONTIO_H
+diff --git a/mednafen/psx/gpu.h b/mednafen/psx/gpu.h
+index 035b9b7..a036a65 100644
+--- a/mednafen/psx/gpu.h
++++ b/mednafen/psx/gpu.h
+@@ -1 +1,23 @@
++/* Notice restored by RecompArch from Mednafen 1.32.1, src/psx/gpu.h. */
++/******************************************************************************/
++/* Mednafen Sony PS1 Emulation Module                                         */
++/******************************************************************************/
++/* gpu.h:
++**  Copyright (C) 2011-2017 Mednafen Team
++**
++** This program is free software; you can redistribute it and/or
++** modify it under the terms of the GNU General Public License
++** as published by the Free Software Foundation; either version 2
++** of the License, or (at your option) any later version.
++**
++** This program is distributed in the hope that it will be useful,
++** but WITHOUT ANY WARRANTY; without even the implied warranty of
++** MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
++** GNU General Public License for more details.
++**
++** You should have received a copy of the GNU General Public License
++** along with this program; if not, write to the Free Software Foundation, Inc.,
++** 51 Franklin Street, Fifth Floor, Boston, MA  02110-1301, USA.
++*/
++
+ // WARNING WARNING WARNING:  ONLY use CanRead() method of BlitterFIFO, and NOT CanWrite(), since the FIFO is larger than the actual PS1 GPU FIFO to accommodate
+diff --git a/mednafen/psx/gpu_common.h b/mednafen/psx/gpu_common.h
+index d84d149..76b691e 100644
+--- a/mednafen/psx/gpu_common.h
++++ b/mednafen/psx/gpu_common.h
+@@ -1 +1,23 @@
++/* Notice restored by RecompArch from Mednafen 1.32.1, src/psx/gpu_common.inc. */
++/******************************************************************************/
++/* Mednafen Sony PS1 Emulation Module                                         */
++/******************************************************************************/
++/* gpu_common.inc:
++**  Copyright (C) 2011-2017 Mednafen Team
++**
++** This program is free software; you can redistribute it and/or
++** modify it under the terms of the GNU General Public License
++** as published by the Free Software Foundation; either version 2
++** of the License, or (at your option) any later version.
++**
++** This program is distributed in the hope that it will be useful,
++** but WITHOUT ANY WARRANTY; without even the implied warranty of
++** MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
++** GNU General Public License for more details.
++**
++** You should have received a copy of the GNU General Public License
++** along with this program; if not, write to the Free Software Foundation, Inc.,
++** 51 Franklin Street, Fifth Floor, Boston, MA  02110-1301, USA.
++*/
++
+ #include <retro_atomic.h>
+diff --git a/mednafen/psx/gpu_draw_0.c b/mednafen/psx/gpu_draw_0.c
+index f1e2f94..f7521d0 100644
+--- a/mednafen/psx/gpu_draw_0.c
++++ b/mednafen/psx/gpu_draw_0.c
+@@ -1 +1,23 @@
++/* Notice added by RecompArch: split off from Mednafen's src/psx/gpu.cpp. */
++/******************************************************************************/
++/* Mednafen Sony PS1 Emulation Module                                         */
++/******************************************************************************/
++/* gpu.cpp:
++**  Copyright (C) 2011-2019 Mednafen Team
++**
++** This program is free software; you can redistribute it and/or
++** modify it under the terms of the GNU General Public License
++** as published by the Free Software Foundation; either version 2
++** of the License, or (at your option) any later version.
++**
++** This program is distributed in the hope that it will be useful,
++** but WITHOUT ANY WARRANTY; without even the implied warranty of
++** MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
++** GNU General Public License for more details.
++**
++** You should have received a copy of the GNU General Public License
++** along with this program; if not, write to the Free Software Foundation, Inc.,
++** 51 Franklin Street, Fifth Floor, Boston, MA  02110-1301, USA.
++*/
++
+ /* Drawing routines, slice 0 (gpu_raster.h: the drawing routines of
+diff --git a/mednafen/psx/gpu_draw_1.c b/mednafen/psx/gpu_draw_1.c
+index 22c2f99..7ebf548 100644
+--- a/mednafen/psx/gpu_draw_1.c
++++ b/mednafen/psx/gpu_draw_1.c
+@@ -1 +1,23 @@
++/* Notice added by RecompArch: split off from Mednafen's src/psx/gpu.cpp. */
++/******************************************************************************/
++/* Mednafen Sony PS1 Emulation Module                                         */
++/******************************************************************************/
++/* gpu.cpp:
++**  Copyright (C) 2011-2019 Mednafen Team
++**
++** This program is free software; you can redistribute it and/or
++** modify it under the terms of the GNU General Public License
++** as published by the Free Software Foundation; either version 2
++** of the License, or (at your option) any later version.
++**
++** This program is distributed in the hope that it will be useful,
++** but WITHOUT ANY WARRANTY; without even the implied warranty of
++** MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
++** GNU General Public License for more details.
++**
++** You should have received a copy of the GNU General Public License
++** along with this program; if not, write to the Free Software Foundation, Inc.,
++** 51 Franklin Street, Fifth Floor, Boston, MA  02110-1301, USA.
++*/
++
+ /* Drawing routines, slice 1 (gpu_raster.h: the drawing routines of
+diff --git a/mednafen/psx/gpu_draw_2.c b/mednafen/psx/gpu_draw_2.c
+index 8b70fb0..ab87aa2 100644
+--- a/mednafen/psx/gpu_draw_2.c
++++ b/mednafen/psx/gpu_draw_2.c
+@@ -1 +1,23 @@
++/* Notice added by RecompArch: split off from Mednafen's src/psx/gpu.cpp. */
++/******************************************************************************/
++/* Mednafen Sony PS1 Emulation Module                                         */
++/******************************************************************************/
++/* gpu.cpp:
++**  Copyright (C) 2011-2019 Mednafen Team
++**
++** This program is free software; you can redistribute it and/or
++** modify it under the terms of the GNU General Public License
++** as published by the Free Software Foundation; either version 2
++** of the License, or (at your option) any later version.
++**
++** This program is distributed in the hope that it will be useful,
++** but WITHOUT ANY WARRANTY; without even the implied warranty of
++** MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
++** GNU General Public License for more details.
++**
++** You should have received a copy of the GNU General Public License
++** along with this program; if not, write to the Free Software Foundation, Inc.,
++** 51 Franklin Street, Fifth Floor, Boston, MA  02110-1301, USA.
++*/
++
+ /* Drawing routines, slice 2 (gpu_raster.h: the drawing routines of
+diff --git a/mednafen/psx/gpu_draw_3.c b/mednafen/psx/gpu_draw_3.c
+index 127a97d..459495d 100644
+--- a/mednafen/psx/gpu_draw_3.c
++++ b/mednafen/psx/gpu_draw_3.c
+@@ -1 +1,23 @@
++/* Notice added by RecompArch: split off from Mednafen's src/psx/gpu.cpp. */
++/******************************************************************************/
++/* Mednafen Sony PS1 Emulation Module                                         */
++/******************************************************************************/
++/* gpu.cpp:
++**  Copyright (C) 2011-2019 Mednafen Team
++**
++** This program is free software; you can redistribute it and/or
++** modify it under the terms of the GNU General Public License
++** as published by the Free Software Foundation; either version 2
++** of the License, or (at your option) any later version.
++**
++** This program is distributed in the hope that it will be useful,
++** but WITHOUT ANY WARRANTY; without even the implied warranty of
++** MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
++** GNU General Public License for more details.
++**
++** You should have received a copy of the GNU General Public License
++** along with this program; if not, write to the Free Software Foundation, Inc.,
++** 51 Franklin Street, Fifth Floor, Boston, MA  02110-1301, USA.
++*/
++
+ /* Drawing routines, slice 3 (gpu_raster.h: the drawing routines of
+diff --git a/mednafen/psx/gpu_line.c b/mednafen/psx/gpu_line.c
+index 31100f8..adca3f3 100644
+--- a/mednafen/psx/gpu_line.c
++++ b/mednafen/psx/gpu_line.c
+@@ -1 +1,23 @@
++/* Notice restored by RecompArch from Mednafen 1.32.1, src/psx/gpu_line.cpp. */
++/******************************************************************************/
++/* Mednafen Sony PS1 Emulation Module                                         */
++/******************************************************************************/
++/* gpu_line.cpp:
++**  Copyright (C) 2011-2017 Mednafen Team
++**
++** This program is free software; you can redistribute it and/or
++** modify it under the terms of the GNU General Public License
++** as published by the Free Software Foundation; either version 2
++** of the License, or (at your option) any later version.
++**
++** This program is distributed in the hope that it will be useful,
++** but WITHOUT ANY WARRANTY; without even the implied warranty of
++** MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
++** GNU General Public License for more details.
++**
++** You should have received a copy of the GNU General Public License
++** along with this program; if not, write to the Free Software Foundation, Inc.,
++** 51 Franklin Street, Fifth Floor, Boston, MA  02110-1301, USA.
++*/
++
+ /* gpu_line.c is textually #included into gpu.c, which already
+diff --git a/mednafen/psx/gpu_polygon.c b/mednafen/psx/gpu_polygon.c
+index cb3bfa8..88a1710 100644
+--- a/mednafen/psx/gpu_polygon.c
++++ b/mednafen/psx/gpu_polygon.c
+@@ -1 +1,23 @@
++/* Notice restored by RecompArch from Mednafen 1.32.1, src/psx/gpu_polygon.cpp. */
++/******************************************************************************/
++/* Mednafen Sony PS1 Emulation Module                                         */
++/******************************************************************************/
++/* gpu_polygon.cpp:
++**  Copyright (C) 2011-2017 Mednafen Team
++**
++** This program is free software; you can redistribute it and/or
++** modify it under the terms of the GNU General Public License
++** as published by the Free Software Foundation; either version 2
++** of the License, or (at your option) any later version.
++**
++** This program is distributed in the hope that it will be useful,
++** but WITHOUT ANY WARRANTY; without even the implied warranty of
++** MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
++** GNU General Public License for more details.
++**
++** You should have received a copy of the GNU General Public License
++** along with this program; if not, write to the Free Software Foundation, Inc.,
++** 51 Franklin Street, Fifth Floor, Boston, MA  02110-1301, USA.
++*/
++
+ #include <math.h>
+diff --git a/mednafen/psx/gpu_polygon_sub.c b/mednafen/psx/gpu_polygon_sub.c
+index 624a284..b6fde97 100644
+--- a/mednafen/psx/gpu_polygon_sub.c
++++ b/mednafen/psx/gpu_polygon_sub.c
+@@ -1 +1,23 @@
++/* Notice restored by RecompArch from Mednafen 1.32.1, src/psx/gpu_polygon.cpp. */
++/******************************************************************************/
++/* Mednafen Sony PS1 Emulation Module                                         */
++/******************************************************************************/
++/* gpu_polygon.cpp:
++**  Copyright (C) 2011-2017 Mednafen Team
++**
++** This program is free software; you can redistribute it and/or
++** modify it under the terms of the GNU General Public License
++** as published by the Free Software Foundation; either version 2
++** of the License, or (at your option) any later version.
++**
++** This program is distributed in the hope that it will be useful,
++** but WITHOUT ANY WARRANTY; without even the implied warranty of
++** MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
++** GNU General Public License for more details.
++**
++** You should have received a copy of the GNU General Public License
++** along with this program; if not, write to the Free Software Foundation, Inc.,
++** 51 Franklin Street, Fifth Floor, Boston, MA  02110-1301, USA.
++*/
++
+ /* GPU polygon UV and line helpers. */
+diff --git a/mednafen/psx/gpu_raster.h b/mednafen/psx/gpu_raster.h
+index 47a2e2c..733fdfc 100644
+--- a/mednafen/psx/gpu_raster.h
++++ b/mednafen/psx/gpu_raster.h
+@@ -1 +1,23 @@
++/* Notice added by RecompArch: split off from Mednafen's src/psx/gpu_common.inc. */
++/******************************************************************************/
++/* Mednafen Sony PS1 Emulation Module                                         */
++/******************************************************************************/
++/* gpu_common.inc:
++**  Copyright (C) 2011-2017 Mednafen Team
++**
++** This program is free software; you can redistribute it and/or
++** modify it under the terms of the GNU General Public License
++** as published by the Free Software Foundation; either version 2
++** of the License, or (at your option) any later version.
++**
++** This program is distributed in the hope that it will be useful,
++** but WITHOUT ANY WARRANTY; without even the implied warranty of
++** MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
++** GNU General Public License for more details.
++**
++** You should have received a copy of the GNU General Public License
++** along with this program; if not, write to the Free Software Foundation, Inc.,
++** 51 Franklin Street, Fifth Floor, Boston, MA  02110-1301, USA.
++*/
++
+ /* The GPU's drawing: the rasterizer, the GP0 commands and their table, and
+diff --git a/mednafen/psx/gpu_sprite.c b/mednafen/psx/gpu_sprite.c
+index f522e5c..3e04adb 100644
+--- a/mednafen/psx/gpu_sprite.c
++++ b/mednafen/psx/gpu_sprite.c
+@@ -1 +1,23 @@
++/* Notice restored by RecompArch from Mednafen 1.32.1, src/psx/gpu_sprite.cpp. */
++/******************************************************************************/
++/* Mednafen Sony PS1 Emulation Module                                         */
++/******************************************************************************/
++/* gpu_sprite.cpp:
++**  Copyright (C) 2011-2017 Mednafen Team
++**
++** This program is free software; you can redistribute it and/or
++** modify it under the terms of the GNU General Public License
++** as published by the Free Software Foundation; either version 2
++** of the License, or (at your option) any later version.
++**
++** This program is distributed in the hope that it will be useful,
++** but WITHOUT ANY WARRANTY; without even the implied warranty of
++** MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
++** GNU General Public License for more details.
++**
++** You should have received a copy of the GNU General Public License
++** along with this program; if not, write to the Free Software Foundation, Inc.,
++** 51 Franklin Street, Fifth Floor, Boston, MA  02110-1301, USA.
++*/
++
+ /*
+diff --git a/mednafen/psx/gpu_update.h b/mednafen/psx/gpu_update.h
+index 6df7f0b..c253e0d 100644
+--- a/mednafen/psx/gpu_update.h
++++ b/mednafen/psx/gpu_update.h
+@@ -1 +1,23 @@
++/* Notice added by RecompArch: split off from Mednafen's src/psx/gpu.cpp. */
++/******************************************************************************/
++/* Mednafen Sony PS1 Emulation Module                                         */
++/******************************************************************************/
++/* gpu.cpp:
++**  Copyright (C) 2011-2019 Mednafen Team
++**
++** This program is free software; you can redistribute it and/or
++** modify it under the terms of the GNU General Public License
++** as published by the Free Software Foundation; either version 2
++** of the License, or (at your option) any later version.
++**
++** This program is distributed in the hope that it will be useful,
++** but WITHOUT ANY WARRANTY; without even the implied warranty of
++** MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
++** GNU General Public License for more details.
++**
++** You should have received a copy of the GNU General Public License
++** along with this program; if not, write to the Free Software Foundation, Inc.,
++** 51 Franklin Street, Fifth Floor, Boston, MA  02110-1301, USA.
++*/
++
+ /* The GPU's update (gpu.c), made twice: GPU_UpdateInt, the console's own,
+diff --git a/mednafen/psx/gpu_uv_phase.h b/mednafen/psx/gpu_uv_phase.h
+index 373eca8..71376d2 100644
+--- a/mednafen/psx/gpu_uv_phase.h
++++ b/mednafen/psx/gpu_uv_phase.h
+@@ -1 +1,23 @@
++/* Notice added by RecompArch: split off from Mednafen's src/psx/gpu.cpp. */
++/******************************************************************************/
++/* Mednafen Sony PS1 Emulation Module                                         */
++/******************************************************************************/
++/* gpu.cpp:
++**  Copyright (C) 2011-2019 Mednafen Team
++**
++** This program is free software; you can redistribute it and/or
++** modify it under the terms of the GNU General Public License
++** as published by the Free Software Foundation; either version 2
++** of the License, or (at your option) any later version.
++**
++** This program is distributed in the hope that it will be useful,
++** but WITHOUT ANY WARRANTY; without even the implied warranty of
++** MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
++** GNU General Public License for more details.
++**
++** You should have received a copy of the GNU General Public License
++** along with this program; if not, write to the Free Software Foundation, Inc.,
++** 51 Franklin Street, Fifth Floor, Boston, MA  02110-1301, USA.
++*/
++
+ #ifndef BEETLE_PSX_GPU_UV_PHASE_H__
+diff --git a/mednafen/psx/gte.h b/mednafen/psx/gte.h
+index d096ada..e1459c9 100644
+--- a/mednafen/psx/gte.h
++++ b/mednafen/psx/gte.h
+@@ -1 +1,23 @@
++/* Notice restored by RecompArch from Mednafen 1.32.1, src/psx/gte.h. */
++/******************************************************************************/
++/* Mednafen Sony PS1 Emulation Module                                         */
++/******************************************************************************/
++/* gte.h:
++**  Copyright (C) 2011-2016 Mednafen Team
++**
++** This program is free software; you can redistribute it and/or
++** modify it under the terms of the GNU General Public License
++** as published by the Free Software Foundation; either version 2
++** of the License, or (at your option) any later version.
++**
++** This program is distributed in the hope that it will be useful,
++** but WITHOUT ANY WARRANTY; without even the implied warranty of
++** MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
++** GNU General Public License for more details.
++**
++** You should have received a copy of the GNU General Public License
++** along with this program; if not, write to the Free Software Foundation, Inc.,
++** 51 Franklin Street, Fifth Floor, Boston, MA  02110-1301, USA.
++*/
++
+ #ifndef __MDFN_PSX_GTE_H
+diff --git a/mednafen/psx/irq.h b/mednafen/psx/irq.h
+index c70a2fa..7a1c87f 100644
+--- a/mednafen/psx/irq.h
++++ b/mednafen/psx/irq.h
+@@ -1 +1,23 @@
++/* Notice restored by RecompArch from Mednafen 1.32.1, src/psx/irq.h. */
++/******************************************************************************/
++/* Mednafen Sony PS1 Emulation Module                                         */
++/******************************************************************************/
++/* irq.h:
++**  Copyright (C) 2011-2016 Mednafen Team
++**
++** This program is free software; you can redistribute it and/or
++** modify it under the terms of the GNU General Public License
++** as published by the Free Software Foundation; either version 2
++** of the License, or (at your option) any later version.
++**
++** This program is distributed in the hope that it will be useful,
++** but WITHOUT ANY WARRANTY; without even the implied warranty of
++** MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
++** GNU General Public License for more details.
++**
++** You should have received a copy of the GNU General Public License
++** along with this program; if not, write to the Free Software Foundation, Inc.,
++** 51 Franklin Street, Fifth Floor, Boston, MA  02110-1301, USA.
++*/
++
+ #ifndef __MDFN_PSX_IRQ_H
+diff --git a/mednafen/psx/mdec.h b/mednafen/psx/mdec.h
+index 4c6f4a5..d18a378 100644
+--- a/mednafen/psx/mdec.h
++++ b/mednafen/psx/mdec.h
+@@ -1 +1,23 @@
++/* Notice restored by RecompArch from Mednafen 1.32.1, src/psx/mdec.h. */
++/******************************************************************************/
++/* Mednafen Sony PS1 Emulation Module                                         */
++/******************************************************************************/
++/* mdec.h:
++**  Copyright (C) 2011-2016 Mednafen Team
++**
++** This program is free software; you can redistribute it and/or
++** modify it under the terms of the GNU General Public License
++** as published by the Free Software Foundation; either version 2
++** of the License, or (at your option) any later version.
++**
++** This program is distributed in the hope that it will be useful,
++** but WITHOUT ANY WARRANTY; without even the implied warranty of
++** MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
++** GNU General Public License for more details.
++**
++** You should have received a copy of the GNU General Public License
++** along with this program; if not, write to the Free Software Foundation, Inc.,
++** 51 Franklin Street, Fifth Floor, Boston, MA  02110-1301, USA.
++*/
++
+ #ifndef __MDFN_PSX_MDEC_H
+diff --git a/mednafen/psx/mdec_idct.h b/mednafen/psx/mdec_idct.h
+index 5045abe..0e43e78 100644
+--- a/mednafen/psx/mdec_idct.h
++++ b/mednafen/psx/mdec_idct.h
+@@ -1 +1,23 @@
++/* Notice added by RecompArch: split off from Mednafen's src/psx/mdec.cpp. */
++/******************************************************************************/
++/* Mednafen Sony PS1 Emulation Module                                         */
++/******************************************************************************/
++/* mdec.cpp:
++**  Copyright (C) 2011-2016 Mednafen Team
++**
++** This program is free software; you can redistribute it and/or
++** modify it under the terms of the GNU General Public License
++** as published by the Free Software Foundation; either version 2
++** of the License, or (at your option) any later version.
++**
++** This program is distributed in the hope that it will be useful,
++** but WITHOUT ANY WARRANTY; without even the implied warranty of
++** MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
++** GNU General Public License for more details.
++**
++** You should have received a copy of the GNU General Public License
++** along with this program; if not, write to the Free Software Foundation, Inc.,
++** 51 Franklin Street, Fifth Floor, Boston, MA  02110-1301, USA.
++*/
++
+ /* The MDEC's IDCT: two 1-D passes over an 8x8 block through the matrix the
+diff --git a/mednafen/psx/psx.h b/mednafen/psx/psx.h
+index a0df69d..7149a75 100644
+--- a/mednafen/psx/psx.h
++++ b/mednafen/psx/psx.h
+@@ -1 +1,23 @@
++/* Notice restored by RecompArch from Mednafen 1.32.1, src/psx/psx.h. */
++/******************************************************************************/
++/* Mednafen Sony PS1 Emulation Module                                         */
++/******************************************************************************/
++/* psx.h:
++**  Copyright (C) 2011-2023 Mednafen Team
++**
++** This program is free software; you can redistribute it and/or
++** modify it under the terms of the GNU General Public License
++** as published by the Free Software Foundation; either version 2
++** of the License, or (at your option) any later version.
++**
++** This program is distributed in the hope that it will be useful,
++** but WITHOUT ANY WARRANTY; without even the implied warranty of
++** MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
++** GNU General Public License for more details.
++**
++** You should have received a copy of the GNU General Public License
++** along with this program; if not, write to the Free Software Foundation, Inc.,
++** 51 Franklin Street, Fifth Floor, Boston, MA  02110-1301, USA.
++*/
++
+ #ifndef __MDFN_PSX_PSX_C_H
+diff --git a/mednafen/psx/psx_events.h b/mednafen/psx/psx_events.h
+index e75d109..de1604d 100644
+--- a/mednafen/psx/psx_events.h
++++ b/mednafen/psx/psx_events.h
+@@ -1 +1,23 @@
++/* Notice added by RecompArch: split off from Mednafen's src/psx/psx.h. */
++/******************************************************************************/
++/* Mednafen Sony PS1 Emulation Module                                         */
++/******************************************************************************/
++/* psx.h:
++**  Copyright (C) 2011-2023 Mednafen Team
++**
++** This program is free software; you can redistribute it and/or
++** modify it under the terms of the GNU General Public License
++** as published by the Free Software Foundation; either version 2
++** of the License, or (at your option) any later version.
++**
++** This program is distributed in the hope that it will be useful,
++** but WITHOUT ANY WARRANTY; without even the implied warranty of
++** MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
++** GNU General Public License for more details.
++**
++** You should have received a copy of the GNU General Public License
++** along with this program; if not, write to the Free Software Foundation, Inc.,
++** 51 Franklin Street, Fifth Floor, Boston, MA  02110-1301, USA.
++*/
++
+ #ifndef __MDFN_PSX_PSX_EVENTS_H
+diff --git a/mednafen/psx/psx_mem.h b/mednafen/psx/psx_mem.h
+index cdf3a6c..ccd86b7 100644
+--- a/mednafen/psx/psx_mem.h
++++ b/mednafen/psx/psx_mem.h
+@@ -1 +1,23 @@
++/* Notice added by RecompArch: split off from Mednafen's src/psx/psx.h. */
++/******************************************************************************/
++/* Mednafen Sony PS1 Emulation Module                                         */
++/******************************************************************************/
++/* psx.h:
++**  Copyright (C) 2011-2023 Mednafen Team
++**
++** This program is free software; you can redistribute it and/or
++** modify it under the terms of the GNU General Public License
++** as published by the Free Software Foundation; either version 2
++** of the License, or (at your option) any later version.
++**
++** This program is distributed in the hope that it will be useful,
++** but WITHOUT ANY WARRANTY; without even the implied warranty of
++** MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
++** GNU General Public License for more details.
++**
++** You should have received a copy of the GNU General Public License
++** along with this program; if not, write to the Free Software Foundation, Inc.,
++** 51 Franklin Street, Fifth Floor, Boston, MA  02110-1301, USA.
++*/
++
+ #ifndef __MDFN_PSX_PSX_MEM_H
+diff --git a/mednafen/psx/sio.h b/mednafen/psx/sio.h
+index 5119904..f62648a 100644
+--- a/mednafen/psx/sio.h
++++ b/mednafen/psx/sio.h
+@@ -1 +1,23 @@
++/* Notice restored by RecompArch from Mednafen 1.32.1, src/psx/sio.h. */
++/******************************************************************************/
++/* Mednafen Sony PS1 Emulation Module                                         */
++/******************************************************************************/
++/* sio.h:
++**  Copyright (C) 2011-2016 Mednafen Team
++**
++** This program is free software; you can redistribute it and/or
++** modify it under the terms of the GNU General Public License
++** as published by the Free Software Foundation; either version 2
++** of the License, or (at your option) any later version.
++**
++** This program is distributed in the hope that it will be useful,
++** but WITHOUT ANY WARRANTY; without even the implied warranty of
++** MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
++** GNU General Public License for more details.
++**
++** You should have received a copy of the GNU General Public License
++** along with this program; if not, write to the Free Software Foundation, Inc.,
++** 51 Franklin Street, Fifth Floor, Boston, MA  02110-1301, USA.
++*/
++
+ #ifndef __MDFN_PSX_SIO_H
+diff --git a/mednafen/psx/spu.h b/mednafen/psx/spu.h
+index 3dbc7dd..3cd9a5d 100644
+--- a/mednafen/psx/spu.h
++++ b/mednafen/psx/spu.h
+@@ -1 +1,23 @@
++/* Notice restored by RecompArch from Mednafen 1.32.1, src/psx/spu.h. */
++/******************************************************************************/
++/* Mednafen Sony PS1 Emulation Module                                         */
++/******************************************************************************/
++/* spu.h:
++**  Copyright (C) 2011-2016 Mednafen Team
++**
++** This program is free software; you can redistribute it and/or
++** modify it under the terms of the GNU General Public License
++** as published by the Free Software Foundation; either version 2
++** of the License, or (at your option) any later version.
++**
++** This program is distributed in the hope that it will be useful,
++** but WITHOUT ANY WARRANTY; without even the implied warranty of
++** MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
++** GNU General Public License for more details.
++**
++** You should have received a copy of the GNU General Public License
++** along with this program; if not, write to the Free Software Foundation, Inc.,
++** 51 Franklin Street, Fifth Floor, Boston, MA  02110-1301, USA.
++*/
++
+ #ifndef __MDFN_PSX_SPU_H
+diff --git a/mednafen/psx/timer.h b/mednafen/psx/timer.h
+index 803a719..d52087c 100644
+--- a/mednafen/psx/timer.h
++++ b/mednafen/psx/timer.h
+@@ -1 +1,23 @@
++/* Notice restored by RecompArch from Mednafen 1.32.1, src/psx/timer.h. */
++/******************************************************************************/
++/* Mednafen Sony PS1 Emulation Module                                         */
++/******************************************************************************/
++/* timer.h:
++**  Copyright (C) 2011-2016 Mednafen Team
++**
++** This program is free software; you can redistribute it and/or
++** modify it under the terms of the GNU General Public License
++** as published by the Free Software Foundation; either version 2
++** of the License, or (at your option) any later version.
++**
++** This program is distributed in the hope that it will be useful,
++** but WITHOUT ANY WARRANTY; without even the implied warranty of
++** MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
++** GNU General Public License for more details.
++**
++** You should have received a copy of the GNU General Public License
++** along with this program; if not, write to the Free Software Foundation, Inc.,
++** 51 Franklin Street, Fifth Floor, Boston, MA  02110-1301, USA.
++*/
++
+ #ifndef __MDFN_PSX_TIMER_H
+diff --git a/mednafen/state.h b/mednafen/state.h
+index 74dc1af..ea5c13e 100644
+--- a/mednafen/state.h
++++ b/mednafen/state.h
+@@ -1 +1,23 @@
++/* Notice restored by RecompArch from Mednafen 1.32.1, src/state.h. */
++/******************************************************************************/
++/* Mednafen - Multi-system Emulator                                           */
++/******************************************************************************/
++/* state.h:
++**  Copyright (C) 2005-2020 Mednafen Team
++**
++** This program is free software; you can redistribute it and/or
++** modify it under the terms of the GNU General Public License
++** as published by the Free Software Foundation; either version 2
++** of the License, or (at your option) any later version.
++**
++** This program is distributed in the hope that it will be useful,
++** but WITHOUT ANY WARRANTY; without even the implied warranty of
++** MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
++** GNU General Public License for more details.
++**
++** You should have received a copy of the GNU General Public License
++** along with this program; if not, write to the Free Software Foundation, Inc.,
++** 51 Franklin Street, Fifth Floor, Boston, MA  02110-1301, USA.
++*/
++
+ #ifndef _STATE_H
+diff --git a/mednafen/state_helpers.h b/mednafen/state_helpers.h
+--- a/mednafen/state_helpers.h
++++ b/mednafen/state_helpers.h
+@@ -1 +1,23 @@
++/* Notice added by RecompArch: split off from Mednafen's src/state.h. */
++/******************************************************************************/
++/* Mednafen - Multi-system Emulator                                           */
++/******************************************************************************/
++/* state.h:
++**  Copyright (C) 2005-2020 Mednafen Team
++**
++** This program is free software; you can redistribute it and/or
++** modify it under the terms of the GNU General Public License
++** as published by the Free Software Foundation; either version 2
++** of the License, or (at your option) any later version.
++**
++** This program is distributed in the hope that it will be useful,
++** but WITHOUT ANY WARRANTY; without even the implied warranty of
++** MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
++** GNU General Public License for more details.
++**
++** You should have received a copy of the GNU General Public License
++** along with this program; if not, write to the Free Software Foundation, Inc.,
++** 51 Franklin Street, Fifth Floor, Boston, MA  02110-1301, USA.
++*/
++
+ #ifndef _STATE_HELPERS_H
+diff --git a/mednafen/video/surface.h b/mednafen/video/surface.h
+index 9f3806e..f3022b4 100644
+--- a/mednafen/video/surface.h
++++ b/mednafen/video/surface.h
+@@ -1 +1,23 @@
++/* Notice restored by RecompArch from Mednafen 1.32.1, src/video/surface.h. */
++/******************************************************************************/
++/* Mednafen - Multi-system Emulator                                           */
++/******************************************************************************/
++/* surface.h:
++**  Copyright (C) 2009-2023 Mednafen Team
++**
++** This program is free software; you can redistribute it and/or
++** modify it under the terms of the GNU General Public License
++** as published by the Free Software Foundation; either version 2
++** of the License, or (at your option) any later version.
++**
++** This program is distributed in the hope that it will be useful,
++** but WITHOUT ANY WARRANTY; without even the implied warranty of
++** MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
++** GNU General Public License for more details.
++**
++** You should have received a copy of the GNU General Public License
++** along with this program; if not, write to the Free Software Foundation, Inc.,
++** 51 Franklin Street, Fifth Floor, Boston, MA  02110-1301, USA.
++*/
++
+ #ifndef __MDFN_SURFACE_H
+diff --git a/pgxp/pgxp_cpu.c b/pgxp/pgxp_cpu.c
+index 428a3bb..0832a27 100644
+--- a/pgxp/pgxp_cpu.c
++++ b/pgxp/pgxp_cpu.c
+@@ -1 +1,21 @@
++/* Notice restored by RecompArch from this folder's pgxp_gpu.c, by the same author. */
++/***************************************************************************
++*   Copyright (C) 2016 by iCatButler                                      *
++*                                                                         *
++*   This program is free software; you can redistribute it and/or modify  *
++*   it under the terms of the GNU General Public License as published by  *
++*   the Free Software Foundation; either version 2 of the License, or     *
++*   (at your option) any later version.                                   *
++*                                                                         *
++*   This program is distributed in the hope that it will be useful,       *
++*   but WITHOUT ANY WARRANTY; without even the implied warranty of        *
++*   MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the         *
++*   GNU General Public License for more details.                          *
++*                                                                         *
++*   You should have received a copy of the GNU General Public License     *
++*   along with this program; if not, write to the                         *
++*   Free Software Foundation, Inc.,                                       *
++*   51 Franklin Street, Fifth Floor, Boston, MA 02110-1301 USA.           *
++***************************************************************************/
++
+ #include <string.h>
+diff --git a/pgxp/pgxp_main.c b/pgxp/pgxp_main.c
+index c3489c3..a8cc081 100644
+--- a/pgxp/pgxp_main.c
++++ b/pgxp/pgxp_main.c
+@@ -1 +1,21 @@
++/* Notice restored by RecompArch from this folder's pgxp_gpu.c, by the same author. */
++/***************************************************************************
++*   Copyright (C) 2016 by iCatButler                                      *
++*                                                                         *
++*   This program is free software; you can redistribute it and/or modify  *
++*   it under the terms of the GNU General Public License as published by  *
++*   the Free Software Foundation; either version 2 of the License, or     *
++*   (at your option) any later version.                                   *
++*                                                                         *
++*   This program is distributed in the hope that it will be useful,       *
++*   but WITHOUT ANY WARRANTY; without even the implied warranty of        *
++*   MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the         *
++*   GNU General Public License for more details.                          *
++*                                                                         *
++*   You should have received a copy of the GNU General Public License     *
++*   along with this program; if not, write to the                         *
++*   Free Software Foundation, Inc.,                                       *
++*   51 Franklin Street, Fifth Floor, Boston, MA 02110-1301 USA.           *
++***************************************************************************/
++
+ #include <stdlib.h>
+diff --git a/pgxp/pgxp_mem.c b/pgxp/pgxp_mem.c
+index 6f70fc4..814b14b 100644
+--- a/pgxp/pgxp_mem.c
++++ b/pgxp/pgxp_mem.c
+@@ -1 +1,21 @@
++/* Notice restored by RecompArch from this folder's pgxp_gpu.c, by the same author. */
++/***************************************************************************
++*   Copyright (C) 2016 by iCatButler                                      *
++*                                                                         *
++*   This program is free software; you can redistribute it and/or modify  *
++*   it under the terms of the GNU General Public License as published by  *
++*   the Free Software Foundation; either version 2 of the License, or     *
++*   (at your option) any later version.                                   *
++*                                                                         *
++*   This program is distributed in the hope that it will be useful,       *
++*   but WITHOUT ANY WARRANTY; without even the implied warranty of        *
++*   MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the         *
++*   GNU General Public License for more details.                          *
++*                                                                         *
++*   You should have received a copy of the GNU General Public License     *
++*   along with this program; if not, write to the                         *
++*   Free Software Foundation, Inc.,                                       *
++*   51 Franklin Street, Fifth Floor, Boston, MA 02110-1301 USA.           *
++***************************************************************************/
++
+ #include <string.h>
+diff --git a/pgxp/pgxp_types.h b/pgxp/pgxp_types.h
+index bb95622..865bcae 100644
+--- a/pgxp/pgxp_types.h
++++ b/pgxp/pgxp_types.h
+@@ -1 +1,21 @@
++/* Notice restored by RecompArch from this folder's pgxp_gpu.c, by the same author. */
++/***************************************************************************
++*   Copyright (C) 2016 by iCatButler                                      *
++*                                                                         *
++*   This program is free software; you can redistribute it and/or modify  *
++*   it under the terms of the GNU General Public License as published by  *
++*   the Free Software Foundation; either version 2 of the License, or     *
++*   (at your option) any later version.                                   *
++*                                                                         *
++*   This program is distributed in the hope that it will be useful,       *
++*   but WITHOUT ANY WARRANTY; without even the implied warranty of        *
++*   MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the         *
++*   GNU General Public License for more details.                          *
++*                                                                         *
++*   You should have received a copy of the GNU General Public License     *
++*   along with this program; if not, write to the                         *
++*   Free Software Foundation, Inc.,                                       *
++*   51 Franklin Street, Fifth Floor, Boston, MA 02110-1301 USA.           *
++***************************************************************************/
++
+ #ifndef _PGXP_TYPES_H_
+diff --git a/pgxp/pgxp_value.c b/pgxp/pgxp_value.c
+index f679dba..fcb39c2 100644
+--- a/pgxp/pgxp_value.c
++++ b/pgxp/pgxp_value.c
+@@ -1 +1,21 @@
++/* Notice restored by RecompArch from this folder's pgxp_gpu.c, by the same author. */
++/***************************************************************************
++*   Copyright (C) 2016 by iCatButler                                      *
++*                                                                         *
++*   This program is free software; you can redistribute it and/or modify  *
++*   it under the terms of the GNU General Public License as published by  *
++*   the Free Software Foundation; either version 2 of the License, or     *
++*   (at your option) any later version.                                   *
++*                                                                         *
++*   This program is distributed in the hope that it will be useful,       *
++*   but WITHOUT ANY WARRANTY; without even the implied warranty of        *
++*   MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the         *
++*   GNU General Public License for more details.                          *
++*                                                                         *
++*   You should have received a copy of the GNU General Public License     *
++*   along with this program; if not, write to the                         *
++*   Free Software Foundation, Inc.,                                       *
++*   51 Franklin Street, Fifth Floor, Boston, MA 02110-1301 USA.           *
++***************************************************************************/
++
+ #include <math.h>
