@@ -14,6 +14,8 @@
 #ifdef _WIN32
 #include <windows.h>
 #include <bcrypt.h>
+#elif defined(__APPLE__)
+#include <stdlib.h>
 #else
 #include <sys/random.h>
 #endif
@@ -81,6 +83,9 @@ void Random(uint8_t* p, size_t n)
 {
 #ifdef _WIN32
     const bool ok = BCryptGenRandom(nullptr, p, (ULONG)n, BCRYPT_USE_SYSTEM_PREFERRED_RNG) >= 0;
+#elif defined(__APPLE__)
+    arc4random_buf(p, n);   // (macOS has no getrandom; this one can't fail)
+    const bool ok = true;
 #else
     const bool ok = getrandom(p, n, 0) == (ssize_t)n;
 #endif

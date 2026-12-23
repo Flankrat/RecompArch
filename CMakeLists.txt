@@ -629,7 +629,7 @@ if(WIN32 OR LINUX OR MACOS)
         # (SHELL: CMake drops the second of two equal options otherwise)
         target_compile_options(recomparch_cafe_test PRIVATE "SHELL:-include ${CMAKE_SOURCE_DIR}/runtime/platform/compat.h"
                                                             "SHELL:-include ${CMAKE_SOURCE_DIR}/runtime/cpu/host_fma.h")
-        target_link_options(recomparch_cafe_test PRIVATE -static-libstdc++ -static-libgcc)
+        target_link_options(recomparch_cafe_test PRIVATE ${RECOMP_STATIC_CXX})
     endif()
     set_target_properties(recomparch_cafe_test PROPERTIES RUNTIME_OUTPUT_DIRECTORY ${RECOMP_OUT_DIR}
                                                  RUNTIME_OUTPUT_DIRECTORY_RELWITHDEBINFO ${RECOMP_OUT_DIR}
@@ -761,7 +761,7 @@ if(WIN32 OR LINUX OR MACOS)
             target_compile_options(recomparch_z80_test PRIVATE /EHsc /utf-8 /std:c++latest)
             target_compile_definitions(recomparch_z80_test PRIVATE _CRT_SECURE_NO_WARNINGS)
         else()
-            target_link_options(recomparch_z80_test PRIVATE -static-libstdc++ -static-libgcc)
+            target_link_options(recomparch_z80_test PRIVATE ${RECOMP_STATIC_CXX})
         endif()
         set_target_properties(recomparch_z80_test PROPERTIES RUNTIME_OUTPUT_DIRECTORY ${RECOMP_OUT_DIR}
                                                      RUNTIME_OUTPUT_DIRECTORY_RELWITHDEBINFO ${RECOMP_OUT_DIR}
@@ -920,7 +920,7 @@ if(WIN32 OR LINUX OR MACOS)
             target_compile_definitions(${t} PRIVATE NOMINMAX WIN32_LEAN_AND_MEAN _CRT_SECURE_NO_WARNINGS)
         else()
             target_link_libraries(${t} PRIVATE dl pthread m)
-            target_link_options(${t} PRIVATE -static-libstdc++ -static-libgcc)
+            target_link_options(${t} PRIVATE ${RECOMP_STATIC_CXX})
             target_compile_options(${t} PRIVATE -include ${CMAKE_SOURCE_DIR}/runtime/platform/compat.h)
             if(RECOMP_HAVE_SANITIZERS)
                 target_compile_options(${t} PRIVATE -fsanitize=address,undefined -fno-sanitize-recover=undefined)
@@ -1272,7 +1272,7 @@ endif()
 # recomparch_gx_fifo_test: the command processor's FIFO, its breakpoint and the FIFO reset
 # (runtime/gx/gx_fifo.cpp, #included whole) driven by the register sequences games write
 # (tools/gx_fifo_test)
-if(WIN32 OR LINUX)
+if(WIN32 OR LINUX OR MACOS)
     add_executable(recomparch_gx_fifo_test tools/gx_fifo_test/main.cpp)
     target_include_directories(recomparch_gx_fifo_test PRIVATE runtime runtime/gx)
     if(MSVC_FRONTEND)
@@ -1280,7 +1280,7 @@ if(WIN32 OR LINUX)
         target_compile_definitions(recomparch_gx_fifo_test PRIVATE NOMINMAX WIN32_LEAN_AND_MEAN _CRT_SECURE_NO_WARNINGS)
     else()
         target_compile_options(recomparch_gx_fifo_test PRIVATE -include ${CMAKE_SOURCE_DIR}/runtime/platform/compat.h)
-        target_link_options(recomparch_gx_fifo_test PRIVATE -static-libstdc++ -static-libgcc)
+        target_link_options(recomparch_gx_fifo_test PRIVATE ${RECOMP_STATIC_CXX})
         target_link_libraries(recomparch_gx_fifo_test PRIVATE pthread)
     endif()
     set_target_properties(recomparch_gx_fifo_test PROPERTIES RUNTIME_OUTPUT_DIRECTORY ${RECOMP_OUT_DIR}
@@ -1291,7 +1291,7 @@ endif()
 # recomparch_irq_test: the native interrupt dispatcher and handlers (runtime/audio/native_irq.cpp,
 # #included whole) on a made-up OS: they take no more of the interrupted thread's stack than the
 # console's, also nested (tools/irq_test, with address names of its own ahead of the build's)
-if(WIN32 OR LINUX)
+if(WIN32 OR LINUX OR MACOS)
     add_executable(recomparch_irq_test tools/irq_test/main.cpp runtime/cpu/code_shape.cpp)
     target_include_directories(recomparch_irq_test BEFORE PRIVATE tools/irq_test)
     target_include_directories(recomparch_irq_test PRIVATE runtime)
@@ -1300,7 +1300,7 @@ if(WIN32 OR LINUX)
         target_compile_definitions(recomparch_irq_test PRIVATE NOMINMAX WIN32_LEAN_AND_MEAN _CRT_SECURE_NO_WARNINGS)
     else()
         target_compile_options(recomparch_irq_test PRIVATE -include ${CMAKE_SOURCE_DIR}/runtime/platform/compat.h)
-        target_link_options(recomparch_irq_test PRIVATE -static-libstdc++ -static-libgcc)
+        target_link_options(recomparch_irq_test PRIVATE ${RECOMP_STATIC_CXX})
     endif()
     set_target_properties(recomparch_irq_test PROPERTIES RUNTIME_OUTPUT_DIRECTORY ${RECOMP_OUT_DIR}
                                                   RUNTIME_OUTPUT_DIRECTORY_RELWITHDEBINFO ${RECOMP_OUT_DIR}
@@ -1329,7 +1329,7 @@ endif()
 
 # recomparch_native_shader_test: every recorded shader key in GLSL, compiled with glslang
 # (tools/native_shader_test; runtime/gx/shader_language.h).
-if(WIN32 OR LINUX)
+if(WIN32 OR LINUX OR MACOS)
     add_executable(recomparch_native_shader_test tools/native_shader_test/main.cpp
         tools/native_shader_test/post_processing.cpp runtime/gx/native_shader.cpp runtime/gx/glsl_hlsl.cpp
         runtime/gx/quad_shaders.cpp
@@ -1341,7 +1341,7 @@ if(WIN32 OR LINUX)
         target_compile_definitions(recomparch_native_shader_test PRIVATE NOMINMAX WIN32_LEAN_AND_MEAN _CRT_SECURE_NO_WARNINGS)
     else()
         target_compile_options(recomparch_native_shader_test PRIVATE -include ${CMAKE_SOURCE_DIR}/runtime/platform/compat.h)
-        target_link_options(recomparch_native_shader_test PRIVATE -static-libstdc++ -static-libgcc)
+        target_link_options(recomparch_native_shader_test PRIVATE ${RECOMP_STATIC_CXX})
         target_link_libraries(recomparch_native_shader_test PRIVATE pthread)
     endif()
     set_target_properties(recomparch_native_shader_test PROPERTIES RUNTIME_OUTPUT_DIRECTORY ${RECOMP_OUT_DIR}

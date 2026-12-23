@@ -81,14 +81,20 @@ jobs:
         if: always()
         run: |
           failed=""
-          for t in key mods mods_ui pad config tas gecko wiimote gci nand ios kernel hw n3ds m68k minidump steam patch app_rename gamedll family \
-                   platform renderer motion camera; do
+          for t in key mods mods_ui pad config tas gecko wiimote gci nand ios kernel cafe hw n3ds m68k z80 minidump steam patch damaged \
+                   app_rename gamedll family irq gx_fifo platform renderer motion camera; do
             exe=out/recomparch_${t}_test
             if [ ! -x $exe ]; then echo "== $t: not built"; failed="$failed $t"; continue; fi
             if $exe > "$RUNNER_TEMP/$t.txt" 2>&1; then echo "== $t: passed"
             else echo "== $t: FAILED ($?)"; grep -E "^ *(FAIL|FAILED|WRONG)" "$RUNNER_TEMP/$t.txt" | head -20; tail -8 "$RUNNER_TEMP/$t.txt"; failed="$failed $t"; fi
           done
           out/recomparch_key_test_off > "$RUNNER_TEMP/off.txt" 2>&1 && echo "== key_off: passed" || { tail -20 "$RUNNER_TEMP/off.txt"; failed="$failed key_off"; }
+          # (the ones that take arguments, as in ci.yml)
+          with() { name=$1; shift; if "$@" > "$RUNNER_TEMP/$name.txt" 2>&1; then echo "== $name: passed"
+                   else echo "== $name: FAILED ($?)"; tail -20 "$RUNNER_TEMP/$name.txt"; failed="$failed $name"; fi; }
+          with update out/recomparch_update_test out/RecompArch-Updater
+          with native_shader out/recomparch_native_shader_test data/shadercache
+          with fuzz out/recomparch_fuzz --seconds 40
           test -z "$failed" || { echo "failed:$failed"; exit 1; }
 
       - name: The console test program, as a player's game
