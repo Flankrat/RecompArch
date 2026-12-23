@@ -194,7 +194,13 @@ GameEnd RunGame(const GameSetup& setup)
         OSThread_t* first = coreinit::OSGetDefaultThread(1);
         coreinit::OSSetThreadPriority(first, 16);
         coreinit::OSRunThread(first, MakeCallable(cafeOldExport<coreinit_start>), 0, nullptr);
-        RunThreads();
+        // (every thread waits for good: nothing it began will be finished, so a save in the middle counts as cut off,
+        // and gets its old content back instead of staying half)
+        if (RunThreads())
+        {
+            std::lock_guard lock(s_endLock);
+            if (s_end.how == GameEnd::Waits) s_cutOff = true;     // (else the first reason counts)
+        }
     }
     else s_end = { GameEnd::Failed, 0, error };
     EndThreads();

@@ -207,6 +207,7 @@ int Start(RaGame* game)
 int Pause(RaGame* game, int paused)
 {
     game->paused = paused != 0;
+    cafe::unfinished::Paused(paused != 0);      // (a removed save isn't forgotten while the game stands still)
     cafe::HoldThreads(paused != 0);
     return RA_OK;
 }
@@ -229,6 +230,7 @@ int Stop(RaGame* game)
         game->stopping = true;
         if (!game->running || game->over) return RA_OK;
     }
+    cafe::unfinished::Paused(false);
     cafe::HoldThreads(false);
     cafe::AskToLeave();
     std::unique_lock lock(game->lock);

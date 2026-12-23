@@ -210,6 +210,11 @@ FSA_RESULT Changing(OpenFile& open)
     if (!open.changed && result != FSA_RESULT::MAX_FILES) WriteFailed(nullptr);
     return result;
 }
+// A file of the game's is open there, or within that folder
+bool IsOpen(const fs::path& path)
+{
+    return std::any_of(s_open.begin(), s_open.end(), [&](const OpenFile& open) { return open.used && !open.isFolder && unfinished::Within(open.path, path); });
+}
 void Close(OpenFile& open)
 {
     if (open.file) fclose(open.file);
@@ -315,13 +320,13 @@ FSA_RESULT Rename(const Client& client, Request& r)
     if (!from.found || to.path.empty()) return FSA_RESULT::NOT_FOUND;
     // (/vol/save and the card themselves stay where they are)
     if (!from.writable || !to.writable || fromParts.size() < 3 || toParts.size() < 3) return FSA_RESULT::PERMISSION_ERROR;
-    // (one that is still being written: Windows refuses that too, and its old content belongs to the old name)
-    if (std::any_of(s_open.begin(), s_open.end(), [&](const OpenFile& open) { return open.used && open.changed && open.path == from.path; }))
-        return FSA_RESULT::PERMISSION_ERROR;
+    // (one that is open, or a folder with an open file in it, on either side: Windows refuses that too, and Linux
+    // would let a handle go on writing where the old name's copy no longer fits)
+    if (IsOpen(from.path) || IsOpen(to.path)) return FSA_RESULT::PERMISSION_ERROR;
     std::error_code e;
     unfinished::Changed();
     fs::rename(from.path, to.path, e);
-    if (!e) { unfinished::Done(from.path); unfinished::Done(to.path); }
+    if (!e) unfinished::Renamed(from.path, to.path);
     return FromSystem(e);
 }
 
@@ -433,6 +438,8 @@ FSA_RESULT Do(Request& r, Client& client)
         const Place place = Locate(parts);
         if (!place.found) return FSA_RESULT::NOT_FOUND;
         if (!place.writable || parts.size() < 3) return FSA_RESULT::PERMISSION_ERROR;
+        // (an open file: Windows refuses it; on Linux the game's writes would go into the copy set aside)
+        if (IsOpen(place.path)) return FSA_RESULT::PERMISSION_ERROR;
         unfinished::Changed();
         return FromSystem(unfinished::Remove(place.path));
     }
@@ -525,8 +532,16 @@ void InitializeFiles(const std::string& contentFolder, const std::string& saveFo
 }
 void ResetFiles(bool cutOff)
 {
+    // (one that could not be written all the way, the disk full say, gets its old content back also when the game
+    // leaves by itself without closing it: else the half file would stay and the old save be thrown away)
     for (OpenFile& open : s_open)
-        if (open.used) Close(open);
+        if (open.used)
+        {
+            const fs::path path = open.path;
+            const bool failed = open.failed;
+            Close(open);
+            if (failed) unfinished::Undo(path);
+        }
     using enum unfinished::Ended;
     if (const unfinished::Ended how = unfinished::End(cutOff); how != Whole)
         TellPlayer("The last save does not count", std::string("The game was ended while it was still saving. ") +
