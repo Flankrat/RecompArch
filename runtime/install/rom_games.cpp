@@ -45,9 +45,24 @@ bool IsGameBoyColor(const uint8_t* rom, size_t size, std::string& title)
 // ---- Genesis / Mega Drive: the console's name at 0x100 (a few files have a space before it), which
 // later consoles look for before they start a game. The 32X and the Pico write their own there; the
 // interleaved .smd copies don't have it in this place.
+//
+// Two kinds of file carry that name and are no cartridge game. A Mega-CD (Sega CD) disc's image begins with
+// "SEGA", where a cartridge has the address of its stack. The consoles' own start-up programs say so in their
+// name ("BOOT ROM", "GENESIS OS") and have the type "BR" or "OS" at 0x180, where a game has "GM" or "AI": they are
+// Sega's system files, which nobody needs here. (From descriptions of these headers; no such file was looked at.)
+const char* GenesisInstead(const uint8_t* rom, size_t size)
+{
+    if (size < kRomStart) return nullptr;
+    const std::string start((const char*)rom, kRomStart);
+    if (start.compare(0, 4, "SEGA") == 0 || start.compare(16, 4, "SEGA") == 0) return "a Mega-CD (Sega CD) disc, which can't be played yet";
+    const std::string names = start.substr(0x120, 96), type = start.substr(0x180, 3);
+    if (names.find("BOOT ROM") != std::string::npos || names.find("GENESIS OS") != std::string::npos || type == "BR " || type == "OS ")
+        return "a console's own start-up program, not a game; no game here needs it";
+    return nullptr;
+}
 bool GenesisStart(const uint8_t* rom, size_t size)
 {
-    if (size < kRomStart) return false;
+    if (size < kRomStart || GenesisInstead(rom, size)) return false;
     const std::string name((const char*)rom + 0x100, 16);
     if (name.compare(0, 4, "SEGA") != 0 && name.compare(0, 5, " SEGA") != 0) return false;
     return name.find("32X") == std::string::npos && name.find("PICO") == std::string::npos;
@@ -74,7 +89,7 @@ constexpr RomConsole kConsoles[] = {
 #ifndef __ANDROID__   // (the app can't play them yet)
     { "gb", "Game Boy", "core_gb", "gb", "GB", ".gb .gbc", 1, { 0.62f, 0.70f, 0.30f }, IsGameBoy },
     { "gbc", "Game Boy Color", "core_gb", "gb", "GBC", ".gb .gbc", 1, { 0.80f, 0.45f, 0.75f }, IsGameBoyColor },
-    { "md", "Genesis", "core_md", "md", "MD", ".md .gen .bin", 2, { 0.35f, 0.45f, 0.80f }, IsGenesis, GenesisStart },
+    { "md", "Genesis", "core_md", "md", "MD", ".md .gen .bin", 2, { 0.35f, 0.45f, 0.80f }, IsGenesis, GenesisStart, GenesisInstead },
 #endif
     {},
 };
@@ -198,12 +213,17 @@ bool Rom_Read(const fs::path& file, RomInfo& out, std::string& error, std::vecto
         return false;
     }
     std::string named;
+    const char* instead = nullptr;
     for (size_t i = 0; const RomConsole* c = RomConsole_At(i); i++)
     {
         if (!HasExtension(*c, file)) continue;
         if (named.empty()) named = c->name;
         std::string header;
-        if (!c->recognise(rom.data(), rom.size(), header)) continue;
+        if (!c->recognise(rom.data(), rom.size(), header))
+        {
+            if (c->instead && !instead) instead = c->instead(rom.data(), rom.size());
+            continue;
+        }
         out.console = c;
         out.id = IdOf(*c, rom);
         FromFileName(file, out);
@@ -211,7 +231,8 @@ bool Rom_Read(const fs::path& file, RomInfo& out, std::string& error, std::vecto
         if (contents) *contents = std::move(rom);
         return true;
     }
-    error = "this isn't a " + (named.empty() ? std::string("game") : named + " game") + " file, or it is damaged";
+    if (instead) error = "this isn't a " + named + " game: it is " + instead;
+    else error = "this isn't a " + (named.empty() ? std::string("game") : named + " game") + " file, or it is damaged";
     return false;
 }
 

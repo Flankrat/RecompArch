@@ -42,6 +42,8 @@ struct RomConsole
     // for endings that other files have too (".bin", ".md"): whether its first kRomStart bytes are a
     // game's. nullptr: the ending is enough
     bool (*starts)(const uint8_t* first, size_t size) = nullptr;
+    // what a file that isn't one of its games is instead, for the player ("a Mega-CD disc"); nullptr: not known
+    const char* (*instead)(const uint8_t* rom, size_t size) = nullptr;
 };
 // The consoles this program plays (null past the last one)
 const RomConsole* RomConsole_At(size_t i);

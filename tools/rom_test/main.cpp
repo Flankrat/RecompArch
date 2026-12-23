@@ -34,6 +34,19 @@ static std::vector<uint8_t> GameFile(const char* name, bool color, uint8_t seed)
     return rom;
 }
 
+// A Genesis cartridge's header, with nothing behind it; type: "GM" for a game
+static std::vector<uint8_t> GenesisFile(const char* name, const char* type)
+{
+    std::vector<uint8_t> rom(0x8000);
+    rom[1] = 0xFF, rom[6] = 0x02;   // (the stack, the start)
+    std::memset(&rom[0x100], ' ', 0xF0);
+    std::memcpy(&rom[0x100], "SEGA MEGA DRIVE", 15);
+    std::memcpy(&rom[0x120], name, std::strlen(name));
+    std::memcpy(&rom[0x150], name, std::strlen(name));
+    std::memcpy(&rom[0x180], type, std::strlen(type));
+    return rom;
+}
+
 static fs::path Put(const fs::path& file, const std::vector<uint8_t>& data)
 {
     std::ofstream(file, std::ios::binary).write((const char*)data.data(), (std::streamsize)data.size());
@@ -75,6 +88,28 @@ int main()
     CHECK(!Rom_IsId("GBAE01") && !Rom_IsId("GB1234567") && !Rom_IsId("GB1234567g") && !Rom_IsId(""));
     CHECK(Install_GameId(plain) == id && Install_GameTitle(plain) == "The Sky Quest - Part 2");
     CHECK(Install_GameId(bad).empty() && !Install_OpenError(bad).empty() && Install_OpenError(plain).empty());
+
+    // ---- the Genesis: files with other files' endings, and what has the console's name but is no game
+    CHECK(Rom_IsFile(Put(hub / "files" / "Own Game (World).bin", GenesisFile("OWN GAME", "GM 00000000-00"))));
+    CHECK(Rom_Read(hub / "files" / "Own Game (World).bin", rom, error) && rom.title == "Own Game" && !std::strcmp(rom.console->console, "md"));
+    CHECK(!Rom_IsFile(Put(hub / "files" / "readme.md", std::vector<uint8_t>(0x8000, '#'))));
+    std::vector<uint8_t> disc = GenesisFile("OWN DISC", "GM 00000000-00"), sectors(16);
+    std::memcpy(&disc[0], "SEGADISCSYSTEM", 14);
+    sectors.insert(sectors.end(), disc.begin(), disc.end());   // (with what a drive reads before a sector)
+    std::memcpy(&sectors[0x100], "SEGA MEGA DRIVE ", 16);
+    const struct { const char* file; std::vector<uint8_t> data; const char* says; } others[] = {
+        { "Own Disc.bin", disc, "Mega-CD" },
+        { "Own Disc, whole sectors.bin", sectors, "Mega-CD" },
+        { "Start-up 1.bin", GenesisFile("OWN-CD BOOT ROM", "GM 00000000-00"), "start-up program" },
+        { "Start-up 2.bin", GenesisFile("OWN", "BR 000000-0.00"), "start-up program" },
+        { "Start-up 3.md", GenesisFile("GENESIS OS", "OS 00000000-00"), "start-up program" },
+    };
+    for (const auto& o : others)
+    {
+        const fs::path file = Put(hub / "files" / o.file, o.data);
+        CHECK(!Rom_IsFile(file) && !Rom_Read(file, rom, error) && error.find(o.says) != std::string::npos);
+        CHECK(Install_GameId(file).empty());
+    }
 
     // ---- installing
     CHECK(LocalGames_FolderFor({ id, "", "The Sky Quest - Part 2" }) == "TheSkyQuestPart2");
