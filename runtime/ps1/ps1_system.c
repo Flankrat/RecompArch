@@ -32,6 +32,7 @@
 #include <string.h>
 
 #include "ps1_cards.h"
+#include "ps1_disc.h"
 #include "ps1_join_api.h"
 #include "ps1_machine.h"
 #include "ps1_system.h"
@@ -291,6 +292,8 @@ static int call_a(MipsState* s, uint32_t n)
     uint32_t i, a = REG(A0), b = REG(A1), c = REG(A2), v;
     switch (n)
     {
+    case 0x03: if (a != 1) return 0; for (i = 0, c = once(s, c); i < c; i++) out((char)get8(s, b + i)); REG(V0) = c; return 1; /* write: handle 1 is the text */
+    case 0x09: if (b != 1) return 0; out((char)a); REG(V0) = 1; return 1; /* putc */
     case 0x0E: case 0x0F: REG(V0) = (int32_t)a < 0 ? 0u - a : a; return 1;
     case 0x10: case 0x11: REG(V0) = to_number(s, a); return 1;
     case 0x13: /* setjmp */
@@ -474,6 +477,8 @@ static int call_b(MipsState* s, uint32_t n)
         REG(V0) = 1;
         return 1;
     case 0x4C: sys.cards_on = 0; return 1;
+    case 0x35: return call_a(s, 0x03);
+    case 0x3B: return call_a(s, 0x09);
     case 0x3D: return call_a(s, 0x3C);
     case 0x3F: return call_a(s, 0x3E);
     case 0x5B: REG(V0) = sys.clear_pad; sys.clear_pad = a != 0; return 1;
@@ -630,6 +635,13 @@ int ps1_system(MipsState* s)
         interrupt_goes_on(s);
         s->cycles += 20;
         return 1;
+    case PS1_DISC_BACK & 0x1FFFFFFF:
+        ps1_disc_program_ended(s);
+        s->cycles += 20;
+        return 1;
+    case PS1_DISC_STOP & 0x1FFFFFFF:
+        s->cycles += 2000; /* nothing is left to run; interrupts go on */
+        return 1;
     case 0x80:
         if (get32(s, 0x80) != STAY) return 0; /* the program has put a handler of its own there */
         n = s->cop0[CAUSE] >> 2 & 31;
@@ -642,6 +654,7 @@ int ps1_system(MipsState* s)
     }
     n = REG(9) & 0xFF;
     done = table == 0 ? call_a(s, n) : table == 1 ? call_b(s, n) : call_c(s, n);
+    if (!done) done = ps1_disc_call(s, table, n);
     if (!done) done = ps1_cards_call(s, table, n);
     if (!done) unknown_calls[table][n >> 5] |= 1u << (n & 31);
     if (done != 2) s->pc = REG(RA);
@@ -650,12 +663,13 @@ int ps1_system(MipsState* s)
 }
 void ps1_system_start(MipsState* s, void (*text)(char))
 {
-    static const uint32_t ENTRIES[6] = { 0x80, 0xA0, 0xB0, 0xC0, BACK, BACK_INTERRUPT };
+    static const uint32_t ENTRIES[8] = { 0x80, 0xA0, 0xB0, 0xC0, BACK, BACK_INTERRUPT, PS1_DISC_BACK, PS1_DISC_STOP };
     unsigned i;
     memset(&sys, 0, sizeof sys);
     memset(unknown_calls, 0, sizeof unknown_calls);
     ps1_cards_start();
-    for (i = 0; i < 6; i++) { put32(s, ENTRIES[i], STAY); put32(s, ENTRIES[i] + 4, 0); }
+    ps1_disc_start();
+    for (i = 0; i < 8; i++) { put32(s, ENTRIES[i], STAY); put32(s, ENTRIES[i] + 4, 0); }
     sys.threads[0].status = 2;
     sys.random = 1;
     sys.irq.stage = 5;

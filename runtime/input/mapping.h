@@ -11,7 +11,10 @@
 // Kept in <hub>/controllers/<Kind><N>.ini; named profiles in <hub>/profiles/<Kind>/<name>.ini.
 #pragma once
 
+#include "press_mode.h"
+
 #include <map>
+#include <memory>
 #include <string>
 #include <vector>
 
@@ -49,6 +52,9 @@ struct Mapping
     std::string device;                           // the controller's device ("Pad 1", "Keyboard")
     std::vector<std::vector<std::string>> bind;   // per control: its alternatives
     std::map<std::string, int> setting;           // by MapSetting key
+    std::map<int, PressMode> press;               // by control, only those that aren't Normal ("<key>.press" in the file)
+    // what those controls are doing now; shared by the copies Mapping_InUse hands out
+    std::shared_ptr<std::map<int, PressState>> pressed = std::make_shared<std::map<int, PressState>>();
 };
 
 // A port's mapping (port 0-3), loaded from its file the first time

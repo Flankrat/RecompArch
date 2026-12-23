@@ -24,6 +24,11 @@ REGS = 'r0 r1 r2 r3 r4 r5 r6 r7 r8 r9 r10 r11 r12 sp lr pc'.split()
 CONDS = 'eq ne hs lo mi pl vs vc hi ls ge lt gt le al'.split()
 
 
+LLVM_MC = shutil.which('llvm-mc') or next((p for v in range(30, 13, -1) if (p := shutil.which(f'llvm-mc-{v}'))), None)
+if not LLVM_MC and os.environ.get('GITHUB_ACTIONS'):       # (shown on the run's page, not only among thousands of lines)
+    print('::notice title=ARM decoder::llvm-mc is not on this runner, so the comparisons with LLVM (test_arm_thumb2.py, test_arm_isa.py) were left out', flush=True)
+
+
 def shift_text(shift):
     if not shift:
         return ''
@@ -544,6 +549,20 @@ class ItTest(unittest.TestCase):
         self.assertEqual((f.tables, f.unknown), ({0x1000: [0x1008, 0x100C]}, set()))
         self.assertEqual(f.data, {0x1004, 0x1006})          # (the table's bytes are data: no function begins there)
 
+    def test_a_table_by_two_halves_of_its_address(self):
+        """cmp r0, #2; bhi; movw r2, movt r2: the table; ldr.w pc, [r2, r0, lsl #2]"""
+        code = b''.join(h.to_bytes(2, 'little') for h in (0x2802, 0xD805, 0xF242, 0x0200, 0xF2C8, 0x1200, 0xF852, 0xF020, 0x4770, 0x4770, 0x4770))
+        table = b''.join(v.to_bytes(4, 'little') for v in (0x1011, 0x1013, 0x1011))
+        image = flow.Image([flow.Segment(0x1000, code, code=True), flow.Segment(0x81002000, table, constant=True)])
+        f = flow.Finder(image, isa.V7A).walk(0x1000, True)
+        self.assertEqual((f.tables, f.unknown), ({0x100C: [0x1010, 0x1012]}, set()))
+
+    def test_pop_into_pc_is_a_return(self):
+        """pop.w {r4, pc} and pop {r4, pc}; but LDM into PC from elsewhere is a jump nobody can follow"""
+        for halves, kind in (((0xE8BD, 0x8010), 'return'), ((0xBD10, 0), 'return'), ((0xE8B1, 0x8010), 'computed')):
+            insn = isa.decode_at(lambda a: halves[a >> 1 & 1], lambda a: 0, 0, True, isa.V7A)
+            self.assertEqual(insn.flow, kind, halves)
+
     def test_a_call_in_a_block_may_not_be_made(self):
         """Nonsense behind a call: it never comes back. Behind a call under IT's condition the code must go on"""
         nonsense = 0xB600, 0
@@ -578,7 +597,7 @@ class RegisterTest(unittest.TestCase):
         self.check((0xF000, 0xF800), (), (14, 15))              # bl
 
 
-@unittest.skipUnless(shutil.which('llvm-mc'), 'llvm-mc is not on this machine')
+@unittest.skipUnless(LLVM_MC, 'llvm-mc is not on this machine: the comparison of 20,000 random words with LLVM was LEFT OUT')
 class LiveTest(unittest.TestCase):
     """The decoder against LLVM on random words. LLVM is more lenient (it accepts bits that should be
     zero), so only this is asked: whatever both accept must read the same, and whatever LLVM calls
@@ -588,7 +607,7 @@ class LiveTest(unittest.TestCase):
         lines = []
         for w in words:
             lines.append('[' + ' '.join('0x%02x' % (w >> n & 255) for n in (16, 24, 0, 8)) + ']')
-        run = subprocess.run(['llvm-mc', '-disassemble', '-triple=thumbv7a-none-eabi', '-mcpu=cortex-a9', '-mattr=-hwdiv'],
+        run = subprocess.run([LLVM_MC, '-disassemble', '-triple=thumbv7a-none-eabi', '-mcpu=cortex-a9', '-mattr=-hwdiv'],
                              input='\n'.join(lines), capture_output=True, text=True)
         bad = {int(m[1]) - 1 for m in re.finditer(r'^<stdin>:(\d+):\d+: warning: invalid', run.stderr, re.M)}
         out = iter([t for t in run.stdout.splitlines() if t.strip() and not t.strip().startswith('.')])
