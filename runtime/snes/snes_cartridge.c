@@ -44,11 +44,15 @@ static uint16_t sum_of(const uint8_t* rom, uint32_t size)
 /* How much the 64 bytes at `at` look like the header of a cartridge wired as `map`. Below 1: not at all. */
 static int judge(const uint8_t* rom, uint32_t size, uint32_t at, SnesMap map)
 {
-    const uint8_t* h = rom + at;
-    const uint32_t reset = word(h + RESET), mode = h[MAP] & 0x2F;
+    const uint8_t* h;
+    uint32_t reset, mode;
     int points = 0, k, text = 1;
     uint8_t first;
-    if (at + 64 > size || reset < 0x8000)
+    if (at + 64 > size)
+        return 0; /* the file ends before it */
+    h = rom + at;
+    reset = word(h + RESET), mode = h[MAP] & 0x2F;
+    if (reset < 0x8000)
         return 0; /* the program must start in the cartridge */
     first = rom[(at & ~0x7FFFu) | (reset & 0x7FFF)];
     if (first == 0x00 || first == 0xFF || first == 0xDB || first == 0x02)
