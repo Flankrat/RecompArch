@@ -47,18 +47,25 @@ build\pkg-<game>\package.log. Exit code 1 if any game failed.
             hub's updater takes the changed files from) and RecompArch-<version>-windows-x64-files.json
             (the list of files with their SHA-256), with tools\make_update_files.py, which
             also writes the list into the folder as update_files.json. Upload both to the release.
-            With -Publish -Hub, the program's debug files (RecompArch.exe and .pdb) are uploaded
-            to the project's Sentry (tools\sentry_symbols.py), so crash reports of that build
-            show its functions; skipped, with a note, without sentry-cli and an auth token,
-            except with -Release: a release's debug files can only come from the very build
-            that is published, so there the packaging fails instead (v0.1.38 went out without them).
+            The program's debug files (RecompArch.exe and .pdb) are then uploaded to the
+            project's Sentry (tools\sentry_symbols.py), so crash reports of that build show its
+            functions. A release's debug files can only come from the very build that is
+            published, so the packaging fails without them (v0.1.38 went out without them).
+            The program must have the public update keys in it (runtime\update\update_keys.inc), so its
+            players' updates are signed ones; sign the release's files with tools\sign_release.ps1
+            before uploading them (docs\signed-updates.md).
+  -UploadSymbols  with -Publish -Hub, without -Release: upload the debug files of this package
+            too (skipped, with a note, without sentry-cli and an auth token). Without either
+            switch nothing is uploaded: a test package stays on this PC.
+  -UnsignedUpdates  with -Release: goes on without update keys. That release's players update by
+            GitHub's checksums alone, as before signed updates.
   -Vkd3dDll libvkd3d-shader-1.dll for the Vulkan and OpenGL backends (built with MinGW-w64:
             tools/build_vkd3d_windows.sh); default: $env:RECOMP_VKD3D_DLL. Without it the
             programs draw with Direct3D 11 only (their Vulkan and OpenGL say the DLL is missing);
             with -Release that is an error: every release has all three backends.
 #>
 param([string[]]$Games = @(), [switch]$Help, [switch]$Publish, [string]$OutDir = '', [switch]$Hub, [string]$Release = '',
-      [string]$Vkd3dDll = $env:RECOMP_VKD3D_DLL)
+      [string]$Vkd3dDll = $env:RECOMP_VKD3D_DLL, [switch]$UploadSymbols, [switch]$UnsignedUpdates)
 if ($Help) { Get-Help $MyInvocation.MyCommand.Path -Detailed; exit 0 }
 $ErrorActionPreference = 'Stop'
 $root = Split-Path -Parent $PSScriptRoot
@@ -72,6 +79,11 @@ if ($Vkd3dDll) {
     # without the DLL and only a warning said so)
     throw "-Release needs -Vkd3dDll (or RECOMP_VKD3D_DLL): every release has the Vulkan and OpenGL backends"
 } else { Write-Warning "no -Vkd3dDll / RECOMP_VKD3D_DLL: the programs get no Vulkan or OpenGL" }
+# a release that trusts no update key would accept unsigned updates for good: only when asked for
+if ($Release -and -not $UnsignedUpdates -and
+    -not (Select-String -Path (Join-Path $root 'runtime\update\update_keys.inc') -Pattern '^\s*\{ "[0-9a-f]{64}"' -Quiet)) {
+    throw "runtime\update\update_keys.inc has no public update key: the project's owner makes them (docs\signed-updates.md), or -UnsignedUpdates"
+}
 # "a,b" arrives as one string through powershell -File: split it
 $Games = @($Games | ForEach-Object { $_ -split ',' } | Where-Object { $_ })
 $publishDir = if ($OutDir) { [IO.Path]::GetFullPath($OutDir) } else { Join-Path $root 'dist\publish' }
@@ -199,10 +211,11 @@ if ($Publish -and $Hub) {
             if ($gameCode.Count) { "   game code in the package: $($gameCode.FullName -join ', ')"; $failed += 'hub' }
         }
     }
-    if ($failed -notcontains 'hub') {
+    if ($failed -notcontains 'hub' -and ($Release -or $UploadSymbols)) {
         # the program's debug files to Sentry, for the crash reports players send of this build
-        # (tools\sentry_symbols.py; skipped without sentry-cli and a token, not an error,
-        # except for a release: --require, and the packaging fails without them)
+        # (tools\sentry_symbols.py), only for a release or when asked for: with -UploadSymbols
+        # skipped without sentry-cli and a token, not an error; for a release --require, and the
+        # packaging fails without them
         $symArgs = @((Join-Path $PSScriptRoot 'sentry_symbols.py'), (Join-Path $bin 'out\RecompArch.exe'), (Join-Path $bin 'out\RecompArch.pdb'))
         if ($Release) { $symArgs += '--require' }
         & py -3 @symArgs
@@ -214,6 +227,7 @@ if ($Publish -and $Hub) {
         $base = Join-Path $publishDir "RecompArch-$Release-windows-x64"
         & py -3 (Join-Path $PSScriptRoot 'make_update_files.py') --dir (Join-Path $publishDir 'RecompArch') --version $Release --zip "$base.zip" --manifest "$base-files.json"
         if ($LASTEXITCODE -ne 0) { "   release files FAILED"; $failed += 'hub' }
+        else { "   next: the owner signs the release's files (tools\sign_release.ps1), then they can be uploaded" }
     }
 }
 if ($failed.Count) { "failed: $($failed -join ', ')"; exit 1 }

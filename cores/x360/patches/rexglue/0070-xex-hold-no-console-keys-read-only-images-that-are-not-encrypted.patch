@@ -1,0 +1,470 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: RecompArch contributors <noreply@github.com>
+Date: Tue, 22 Dec 2026 03:50:00 -0500
+Subject: [PATCH] filesystem, kernel: hold no console keys, read only images that are not encrypted
+
+The SDK opened an encrypted XEX with keys written out in src/filesystem/xex.cpp, when code is
+generated and again each time a title starts, and tried each of them even on an image that is not
+encrypted. tools/fetch_cores.py cuts those tables out of the source before this patch applies; the
+patch takes out what used them:
+
+- XEXImage::Decode reads an image that is not encrypted, once, and refuses an encrypted one ("XEX
+  image is encrypted"). Compression is read as before.
+- A title update is applied when it is not encrypted, else refused.
+- XEXKey and IXEXImage::GetKey are gone, nothing chooses a key any more.
+- XeKeysHmacSha, which signs with a key of the console, fails for every key number.
+
+The program that uses the SDK has to supply an executable that is not encrypted (RecompArch's
+installer stores it that way: runtime/install/xex_plain.h).
+
+Tests: every compression decodes when not encrypted and is refused when encrypted, with a key made
+up for the test.
+
+For ReXGlue 0.15.0. BSD-3-Clause, as the files it changes.
+Origin: written for RecompArch, Dec 22 2026.
+---
+diff --git a/include/rex/filesystem/xex.h b/include/rex/filesystem/xex.h
+index ac259c5..d85dd77 100644
+--- a/include/rex/filesystem/xex.h
++++ b/include/rex/filesystem/xex.h
+@@ -74,14 +74,6 @@ struct PEInfo {
+ 
+ namespace rex::filesystem {
+ 
+-/** AES key that decrypts the image key of an XEX. */
+-enum class XEXKey : u8 {
+-  kRetail,
+-  kDevKit,
+-  kRetailXEX1, /**< Retail key of the XEX1 era. */
+-  kDevKitXEX1, /**< Devkit key of the XEX1 era. */
+-};
+-
+ struct XEXPageRange {
+   kernel::XEXSectionType type = kernel::kXEXSectionCode;
+   u32 page_count = 0;
+@@ -90,7 +82,7 @@ struct XEXPageRange {
+ /** Security info of an XEX1 or XEX2 image. */
+ struct XEXSecurityInfo {
+   std::array<u8, 0x100> rsa_signature{};
+-  std::array<u8, 0x10> aes_key{}; /**< Image key, encrypted with the retail or devkit key. */
++  std::array<u8, 0x10> aes_key{}; /**< Encrypted image key, not used. */
+   u32 image_size = 0;             /**< Image size the security info stores. */
+   u32 image_flags = 0;            /**< `XEXImageFlags` bits. */
+   u32 export_table = 0;           /**< Guest address of the export table, 0 for none. */
+@@ -146,18 +138,15 @@ class IXEXImage {
+ 
+   virtual bool IsPatch() const = 0;
+ 
+-  /** Returns the key Decode selected. Retail before a successful Decode. */
+-  virtual XEXKey GetKey() const = 0;
+-
+   /** Returns the image size from the page descriptors. */
+   virtual u32 GetImageSize() const = 0;
+ 
+   /**
+-   * Decrypts and decompresses the image, trying the keys in XEXKey order.
++   * Decompresses the image. An encrypted image is refused, the SDK does not decrypt.
+    *
+    * @param file The whole file the image was parsed from.
+    * @param image Receives the image. Bytes past the decoded data are 0.
+-   * @return Ok when a key yields a PE image, else the last error.
++   * @return Ok when the data yields a PE image, a Crypto error when it is encrypted.
+    */
+   [[nodiscard]] virtual Result<void> Decode(std::span<const u8> file, std::span<u8> image) = 0;
+ 
+diff --git a/src/filesystem/xex.cpp b/src/filesystem/xex.cpp
+index 778e58a..808768a 100644
+--- a/src/filesystem/xex.cpp
++++ b/src/filesystem/xex.cpp
+@@ -14,8 +14,6 @@ namespace rex::filesystem {
+ 
+ namespace {
+ 
+-using Key = std::array<u8, 16>;
+-
+ constexpr u32 kXEX1Magic = 0x58455831;
+ constexpr u32 kXEX2Magic = 0x58455832;
+ constexpr u32 kExecutableMagic = 0x00905A4D;
+@@ -24,30 +22,6 @@ constexpr size_t kXEX1PageTableOffset = 0x168;
+ constexpr size_t kXEX2PageTableOffset = 0x184;
+ constexpr size_t kBlockInfoSize = 24;
+ 
+-const Key& MasterKey(XEXKey key) {
+-  return kMasterKeys[static_cast<size_t>(key)];
+-}
+-
+-class CBCDecryptor {
+- public:
+-  explicit CBCDecryptor(const Key& key) { ExCryptAesKey(&state_, key.data()); }
+-
+-  void Run(std::span<const u8> input, std::span<u8> output) {
+-    const u32 size = static_cast<u32>(input.size() & ~size_t{15});
+-    ExCryptAesCbc(&state_, input.data(), size, output.data(), chain_.data(), 0);
+-  }
+-
+- private:
+-  alignas(16) EXCRYPT_AES_STATE state_{};
+-  std::array<u8, 16> chain_{};
+-};
+-
+-Key DecryptKey(const Key& key, std::span<const u8, 16> encrypted) {
+-  Key out{};
+-  CBCDecryptor(key).Run(encrypted, out);
+-  return out;
+-}
+-
+ std::array<u8, 20> SHA1Digest(std::span<const u8> data) {
+   std::array<u8, 20> digest{};
+   ExCryptSha(data.data(), static_cast<u32>(data.size()), nullptr, 0, nullptr, 0, digest.data(),
+@@ -187,10 +161,6 @@ bool XEXImage::IsPatch() const {
+            kernel::kXEXModulePatchFull)) != 0;
+ }
+ 
+-XEXKey XEXImage::GetKey() const {
+-  return key_;
+-}
+-
+ u32 XEXImage::GetImageSize() const {
+   const u32 page_size = (security_.image_flags & kernel::kXEXImagePageSize4KB) ? 0x1000 : 0x10000;
+   u32 total = 0;
+@@ -316,39 +286,25 @@ Result<void> XEXImage::Decode(std::span<const u8> file, std::span<u8> image) {
+   if (file.size() < header_.size()) {
+     return FormatError<void>("XEX file is smaller than its header");
+   }
+-  const auto data = file.subspan(header_.size());
+-  Error last(ErrorCategory::kFormat, "XEX image is not a PE image");
+-  for (const auto key :
+-       {XEXKey::kRetail, XEXKey::kDevKit, XEXKey::kRetailXEX1, XEXKey::kDevKitXEX1}) {
+-    std::ranges::fill(image, u8{0});
+-    session_key_ = DecryptKey(MasterKey(key), security_.aes_key);
+-    auto decoded = DecodeWith(*format, data, image);
+-    if (decoded && IsExecutable(image)) {
+-      key_ = key;
+-      return Ok();
+-    }
+-    last = decoded ? Error(ErrorCategory::kFormat, "XEX image is not a PE image") : decoded.error();
++  if (format->encryption_type != kernel::kXEXEncryptionNone) {
++    return Err(ErrorCategory::kCrypto, "XEX image is encrypted");
+   }
+-  return Err(std::move(last));
++  std::ranges::fill(image, u8{0});
++  REX_TRY_VOID(DecodeWith(*format, file.subspan(header_.size()), image));
++  if (!IsExecutable(image)) {
++    return FormatError<void>("XEX image is not a PE image");
++  }
++  return Ok();
+ }
+ 
+ Result<void> XEXImage::DecodeWith(const kernel::XEXOptFileFormatInfo& format,
+                                   std::span<const u8> data, std::span<u8> image) const {
+-  const u16 encryption = format.encryption_type;
+-  if (encryption != kernel::kXEXEncryptionNone && encryption != kernel::kXEXEncryptionNormal) {
+-    return Err(ErrorCategory::kCrypto, "Unknown XEX encryption type");
+-  }
+-  const bool encrypted = encryption == kernel::kXEXEncryptionNormal;
+   switch (static_cast<u16>(format.compression_type)) {
+     case kernel::kXEXCompressionNone: {
+       if (data.size() > image.size()) {
+         return FormatError<void>("XEX image data is larger than the image");
+       }
+-      if (encrypted) {
+-        CBCDecryptor(session_key_).Run(data, image);
+-      } else {
+-        std::ranges::copy(data, image.begin());
+-      }
++      std::ranges::copy(data, image.begin());
+       return Ok();
+     }
+     case kernel::kXEXCompressionBasic: {
+@@ -360,7 +316,6 @@ Result<void> XEXImage::DecodeWith(const kernel::XEXOptFileFormatInfo& format,
+       if (reinterpret_cast<const u8*>(blocks + block_count) > header_.data() + header_.size()) {
+         return FormatError<void>("XEX basic compression table is out of range");
+       }
+-      CBCDecryptor decryptor(session_key_);
+       size_t in = 0;
+       size_t out = 0;
+       for (u32 n = 0; n < block_count; ++n) {
+@@ -369,36 +324,25 @@ Result<void> XEXImage::DecodeWith(const kernel::XEXOptFileFormatInfo& format,
+         if (in + data_size > data.size() || out + u64{data_size} + zero_size > image.size()) {
+           return FormatError<void>("XEX basic compression block is out of range");
+         }
+-        if (encrypted) {
+-          decryptor.Run(data.subspan(in, data_size), image.subspan(out, data_size));
+-        } else {
+-          std::ranges::copy(data.subspan(in, data_size), image.subspan(out).begin());
+-        }
++        std::ranges::copy(data.subspan(in, data_size), image.subspan(out).begin());
+         in += data_size;
+         out += data_size + zero_size;
+       }
+       return Ok();
+     }
+     case kernel::kXEXCompressionNormal: {
+-      std::vector<u8> plain;
+-      std::span<const u8> input = data;
+-      if (encrypted) {
+-        plain.resize(data.size());
+-        CBCDecryptor(session_key_).Run(data, plain);
+-        input = plain;
+-      }
+       const auto& normal = format.compression_info.normal;
+       std::vector<u8> compressed;
+-      compressed.reserve(input.size());
++      compressed.reserve(data.size());
+       u32 block_size = normal.first_block.block_size;
+       std::array<u8, 20> expected{};
+       std::memcpy(expected.data(), normal.first_block.block_hash, 20);
+       size_t offset = 0;
+       while (block_size) {
+-        if (block_size < kBlockInfoSize || offset + block_size > input.size()) {
++        if (block_size < kBlockInfoSize || offset + block_size > data.size()) {
+           return FormatError<void>("XEX compressed block is out of range");
+         }
+-        const auto block = input.subspan(offset, block_size);
++        const auto block = data.subspan(offset, block_size);
+         if (SHA1Digest(block) != expected) {
+           return Err(ErrorCategory::kCrypto, "XEX compressed block hash does not match");
+         }
+@@ -441,10 +385,7 @@ XEXImage XEXImage::Clone() const {
+   copy.patch_data_ = patch_data_;
+   copy.security_ = security_;
+   copy.imports_ = imports_;
+-  copy.session_key_ = session_key_;
+-  copy.previous_session_key_ = previous_session_key_;
+   copy.xex1_ = xex1_;
+-  copy.key_ = key_;
+   return copy;
+ }
+ 
+@@ -516,8 +457,6 @@ Result<XEXImage> XEXImage::ApplyHeaderDeltaTo(const XEXImage& patch) const {
+     out.header_.resize(target_size);
+   }
+   REX_TRY_VOID(out.ReadHeader());
+-  out.previous_session_key_ = session_key_;
+-  out.session_key_ = DecryptKey(MasterKey(key_), out.security_.aes_key);
+   return out;
+ }
+ 
+@@ -530,22 +469,10 @@ Result<void> XEXImage::ApplyImageDelta(const IXEXImage& patch_image, std::span<u
+   if (!descriptor || !format) {
+     return FormatError<void>("XEX patch has no delta descriptor");
+   }
+-  const Key patch_key = DecryptKey(session_key_, patch.security_.aes_key);
+-  if (DecryptKey(session_key_, std::span<const u8, 16>(descriptor->image_key_source, 16)) !=
+-      previous_session_key_) {
+-    return Err(ErrorCategory::kCrypto, "XEX patch image key does not match the base XEX");
+-  }
+-
+-  std::vector<u8> plain;
+-  std::span<const u8> input = patch.patch_data_;
+-  const u16 encryption = format->encryption_type;
+-  if (encryption == kernel::kXEXEncryptionNormal) {
+-    plain.resize(input.size());
+-    CBCDecryptor(patch_key).Run(input, plain);
+-    input = plain;
+-  } else if (encryption != kernel::kXEXEncryptionNone) {
+-    return Err(ErrorCategory::kCrypto, "Unknown XEX patch encryption type");
++  if (format->encryption_type != kernel::kXEXEncryptionNone) {
++    return Err(ErrorCategory::kCrypto, "XEX patch is encrypted");
+   }
++  const std::span<const u8> input = patch.patch_data_;
+ 
+   const u32 source_offset = descriptor->delta_image_source_offset;
+   const u32 source_size = descriptor->delta_image_source_size;
+@@ -593,7 +520,7 @@ Result<void> XEXImage::ApplyImageDelta(const IXEXImage& patch_image, std::span<u
+   }
+   const auto* dos = reinterpret_cast<const IMAGE_DOS_HEADER*>(image.data());
+   if (dos->e_magic != IMAGE_DOS_SIGNATURE) {
+-    return FormatError<PEInfo>("PE signature mismatch, the image was decoded with the wrong key");
++    return FormatError<PEInfo>("PE signature mismatch");
+   }
+   const size_t nt_offset = static_cast<u32>(dos->e_lfanew);
+   if (nt_offset + sizeof(IMAGE_NT_HEADERS32) > image.size()) {
+diff --git a/src/filesystem/xex_image.h b/src/filesystem/xex_image.h
+index 52a72a9..e64c646 100644
+--- a/src/filesystem/xex_image.h
++++ b/src/filesystem/xex_image.h
+@@ -61,7 +61,6 @@ class XEXImage final : public IXEXImage, public MoveOnly {
+   std::span<const XEXImportLibrary> GetImports() const override;
+   std::vector<u32> GetAlternateTitleIDs() const override;
+   bool IsPatch() const override;
+-  XEXKey GetKey() const override;
+   u32 GetImageSize() const override;
+   [[nodiscard]] Result<void> Decode(std::span<const u8> file, std::span<u8> image) override;
+   [[nodiscard]] Result<std::unique_ptr<IXEXImage>> ApplyHeaderDelta(
+@@ -85,10 +84,7 @@ class XEXImage final : public IXEXImage, public MoveOnly {
+   std::vector<u8> patch_data_;
+   XEXSecurityInfo security_;
+   std::vector<XEXImportLibrary> imports_;
+-  std::array<u8, 16> session_key_{};
+-  std::array<u8, 16> previous_session_key_{};
+   bool xex1_ = false;
+-  XEXKey key_ = XEXKey::kRetail;
+ };
+ 
+ }  // namespace rex::filesystem
+diff --git a/src/kernel/xboxkrnl/xboxkrnl_crypt.cpp b/src/kernel/xboxkrnl/xboxkrnl_crypt.cpp
+index b81c241..437f379 100644
+--- a/src/kernel/xboxkrnl/xboxkrnl_crypt.cpp
++++ b/src/kernel/xboxkrnl/xboxkrnl_crypt.cpp
+@@ -1206,21 +1206,10 @@ u32 XeCryptHmacShaVerify_entry(MappedVoid key, u32 key_size, MappedVoid inp_1, u
+              : 0;
+ }
+ 
+-u32 XeKeysHmacSha_entry(u32 key_num, MappedVoid inp_1, u32 inp_1_size, MappedVoid inp_2,
+-                        u32 inp_2_size, MappedVoid inp_3, u32 inp_3_size, MappedVoid out,
+-                        u32 out_size) {
+-  const u8* key = nullptr;
+-  if (key_num == 0x19) {
+-    key = kKey19;
+-  }
+-
+-  if (key) {
+-    XeCryptHmacSha_entry(MappedVoid::FromHost(const_cast<u8*>(key)), 0x10, inp_1, inp_1_size, inp_2,
+-                         inp_2_size, inp_3, inp_3_size, out, out_size);
+-
+-    return X_STATUS_SUCCESS;
+-  }
+-
++/** Signs with a key of the console. The SDK holds none, so every key number fails. */
++u32 XeKeysHmacSha_entry(u32 /*key_num*/, MappedVoid /*inp_1*/, u32 /*inp_1_size*/,
++                        MappedVoid /*inp_2*/, u32 /*inp_2_size*/, MappedVoid /*inp_3*/,
++                        u32 /*inp_3_size*/, MappedVoid /*out*/, u32 /*out_size*/) {
+   return X_STATUS_UNSUCCESSFUL;
+ }
+ 
+diff --git a/src/kernel/xex_module.cpp b/src/kernel/xex_module.cpp
+index 55293ec..ef9936e 100644
+--- a/src/kernel/xex_module.cpp
++++ b/src/kernel/xex_module.cpp
+@@ -240,12 +240,9 @@ bool XEXModule::Load(const std::string_view name, const std::string_view path, c
+   pending_image_.assign(alloc_size, 0);
+   std::span<u8> buffer(pending_image_);
+   if (auto decoded = image_->Decode(file, buffer); !decoded) {
+-    REXSYS_FAIL(false, "XEX load failed, tried both encryption keys, {}",
++    REXSYS_FAIL(false, "XEX load failed, {}",
+                 decoded.error().GetDescription());
+   }
+-  if (image_->GetKey() != filesystem::XEXKey::kRetail) {
+-    REXSYS_WARN("XEX decoded with a non retail key ({})", static_cast<u32>(image_->GetKey()));
+-  }
+   return true;
+ }
+ 
+diff --git a/tests/unit/base/xex_builder.h b/tests/unit/base/xex_builder.h
+index c277a82..3cb86b8 100644
+--- a/tests/unit/base/xex_builder.h
++++ b/tests/unit/base/xex_builder.h
+@@ -26,6 +26,9 @@ namespace rex::test {
+ 
+ using Key = std::array<u8, 16>;
+ 
++// Made up for the tests, as kSessionKey: no key of a console.
++inline constexpr Key kTestMasterKey = {'t', 'e', 's', 't', ' ', 'm', 'a', 's',
++                                       't', 'e', 'r', ' ', 'k', 'e', 'y', '.'};
+ inline constexpr Key kSessionKey = {0x10, 0x32, 0x54, 0x76, 0x98, 0xBA, 0xDC, 0xFE,
+                                     0x01, 0x23, 0x45, 0x67, 0x89, 0xAB, 0xCD, 0xEF};
+ 
+@@ -38,7 +41,6 @@ struct XEXImportSpec {
+ struct XEXSpec {
+   kernel::XEXCompressionType compression = kernel::kXEXCompressionNone;
+   bool encrypted = false;
+-  filesystem::XEXKey key = filesystem::XEXKey::kRetail;
+   bool page_size_4kb = true;
+   u32 module_flags = kernel::kXEXModuleTitle;
+   u32 load_address = 0x82000000;
+@@ -134,7 +136,6 @@ inline std::vector<u8> BuildXEX(const XEXSpec& spec) {
+   const bool patch = !spec.patch_descriptor.empty();
+   std::vector<u8> format;
+   std::vector<u8> data;
+-  const Key& master = kMasterKeys[static_cast<size_t>(spec.key)];
+   auto encrypt = [&](std::span<const u8> plain) {
+     return spec.encrypted ? EncryptCBC(kSessionKey, plain)
+                           : std::vector<u8>(plain.begin(), plain.end());
+@@ -271,7 +272,7 @@ inline std::vector<u8> BuildXEX(const XEXSpec& spec) {
+   PutBE32(header, security_offset + 0x10C, spec.page_size_4kb ? kernel::kXEXImagePageSize4KB : 0);
+   PutBE32(header, security_offset + 0x110, spec.load_address);
+   std::memcpy(header.data() + security_offset + 0x114, spec.section_digest.data(), 0x14);
+-  const Key encrypted_key = EncryptKey(master, kSessionKey);
++  const Key encrypted_key = EncryptKey(kTestMasterKey, kSessionKey);
+   std::memcpy(header.data() + security_offset + 0x150, encrypted_key.data(), 16);
+   PutBE32(header, security_offset + 0x160, spec.export_table);
+   PutBE32(header, security_offset + 0x180, 1);
+diff --git a/tests/unit/base/xex_test.cpp b/tests/unit/base/xex_test.cpp
+index d9c1243..a75aa8e 100644
+--- a/tests/unit/base/xex_test.cpp
++++ b/tests/unit/base/xex_test.cpp
+@@ -118,27 +118,26 @@ REX_TEST_CASE("XEX image size follows the 4 KB page flag", "[base][xex]") {
+   CHECK(large->GetImageSize() == 0x10000u);
+ }
+ 
+-REX_TEST_CASE("XEX decodes every compression and key", "[base][xex]") {
++REX_TEST_CASE("XEX decodes every compression and refuses encrypted images", "[base][xex]") {
+   const auto expected = TestImage(0x1000);
+   for (const auto compression :
+        {kernel::kXEXCompressionNone, kernel::kXEXCompressionBasic, kernel::kXEXCompressionNormal}) {
+     for (const bool encrypted : {false, true}) {
+-      for (const auto key : {filesystem::XEXKey::kRetail, filesystem::XEXKey::kDevKit,
+-                             filesystem::XEXKey::kRetailXEX1, filesystem::XEXKey::kDevKitXEX1}) {
+-        XEXSpec spec;
+-        spec.compression = compression;
+-        spec.encrypted = encrypted;
+-        spec.key = key;
+-        spec.image = expected;
+-        const auto file = BuildXEX(spec);
+-        auto image = XEXImage::Parse(file);
+-        REQUIRE(image);
+-        const auto decoded = DecodeAll(file, *image);
+-        CHECK(decoded == expected);
+-        if (encrypted) {
+-          CHECK(image->GetKey() == key);
+-        }
++      XEXSpec spec;
++      spec.compression = compression;
++      spec.encrypted = encrypted;
++      spec.image = expected;
++      const auto file = BuildXEX(spec);
++      auto image = XEXImage::Parse(file);
++      REQUIRE(image);
++      if (!encrypted) {
++        CHECK(DecodeAll(file, *image) == expected);
++        continue;
+       }
++      std::vector<u8> out(image->GetImageSize());
++      const auto result = image->Decode(file, out);
++      REQUIRE_FALSE(result);
++      CHECK(result.error().category == ErrorCategory::kCrypto);
+     }
+   }
+ }
+diff --git a/tests/unit/kernel/crypt_cipher_test.cpp b/tests/unit/kernel/crypt_cipher_test.cpp
+index 1fb6a46..b3f1f3a 100644
+--- a/tests/unit/kernel/crypt_cipher_test.cpp
++++ b/tests/unit/kernel/crypt_cipher_test.cpp
+@@ -143,8 +143,6 @@ constexpr u8 kAES256Out[] = {0x8E, 0xA2, 0xB7, 0xCA, 0x51, 0x67, 0x45, 0xBF,
+                              0xEA, 0xFC, 0x49, 0x90, 0x4B, 0x49, 0x60, 0x89};
+ constexpr u32 kAESScheduleDwords = 0x1D4 / 4;
+ constexpr u32 kAESScheduleRoundsOffset = 0x1D0;
+-constexpr u8 kHmacKey19Out[] = {0x06, 0x13, 0x38, 0x89, 0x01, 0x90, 0xBE, 0xB4, 0x78, 0x1F,
+-                                0x1D, 0x2F, 0x32, 0xAA, 0x83, 0x1F, 0x39, 0xDD, 0x25, 0x86};
+ 
+ constexpr u8 kNistTdesPlain[] = {0x6B, 0xC1, 0xBE, 0xE2, 0x2E, 0x40, 0x9F, 0x96, 0xE9, 0x3D, 0x7E,
+                                  0x11, 0x73, 0x93, 0x17, 0x2A, 0xAE, 0x2D, 0x8A, 0x57, 0x1E, 0x03,
+@@ -451,15 +449,14 @@ REX_TEST_CASE("The key wrappers act on the clear key behind the obscured key",
+   });
+ }
+ 
+-REX_TEST_CASE("The retail key 0x19 signs with HMAC SHA and other keys fail",
++REX_TEST_CASE("XeKeysHmacSha fails for every key number",
+               "[kernel][crypt][cipher][keys]") {
+   KernelFixture fixture;
+   fixture.RunOnGuestThread([](Caller& c) {
+     const u32 message = CopyToGuest(c, std::span<const u8>(kPatternPlain, 64));
+     const u32 digest = c.Alloc(0x20);
+     CHECK(c.Kernel("XeKeysHmacSha", {0x19, message, 10, message + 10, 20, message + 30, 34, digest,
+-                                     20}) == kStatusSuccess);
+-    CHECK(ReadBytes(c, digest, 20) == Bytes(kHmacKey19Out));
++                                     20}) == kStatusUnsuccessful);
+     CHECK(c.Kernel("XeKeysHmacSha", {0x18, message, 10, message + 10, 20, message + 30, 34, digest,
+                                      20}) == kStatusUnsuccessful);
+   });

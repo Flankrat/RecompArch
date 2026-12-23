@@ -65,13 +65,16 @@ next to it before you build it: played, started in our test, or the problem it h
 
 ## Playing
 
+**New to RecompArch?** The [player guides](docs/players/README.md) explain everything step by step,
+with a page per console. The sections below have the details.
+
 **Download** the newest release from the
 [Releases page](https://github.com/Flankrat/RecompArch/releases) (pre-releases for now):
 `RecompArch-<version>-windows-x64.zip` for Windows 10/11, `RecompArch-<version>-linux-x86_64.tar.xz`
 for Linux and the Steam Deck, or `RecompArch-<version>-android-arm64.apk` for Android
 (experimental, see [Android](#android-experimental)). Extract the zip or tar.xz anywhere: the
 folder is the whole program. Later versions come through the hub itself (**Help > Check for
-updates**).
+updates**); how an update is checked is in [docs/signed-updates.md](docs/signed-updates.md).
 
 Players get **one program, RecompArch**, for every GameCube and Wii game (made by
 `tools/package_all.ps1 -Publish -Hub`, see [Building](#building)). Each game you install gets
@@ -127,7 +130,9 @@ held).
      for it (a key file, or the key as 32 hex digits) and keeps it. RecompArch comes with no
      console keys. GameCube discs need no key.
    * Xbox and Xbox 360: an ISO of the disc (a full dump or an XISO), or the `default.xbe` /
-     `default.xex` of an already extracted game folder.
+     `default.xex` of an already extracted game folder. The program on an Xbox 360 disc is
+     encrypted: installing it needs the Xbox 360 executable key, which the launcher asks for once
+     in the same way. A game whose `default.xex` isn't encrypted, and Xbox games, need no key.
 2. The launcher installs the game into its folder, `games/<game>/game/<game ID>/` (a minute
    or two, a few GB). The image isn't needed afterwards.
 3. GameCube and Wii games: press **Build the game's code**. The launcher makes the game's
@@ -343,8 +348,11 @@ Attach that folder to a bug report: it holds nothing from the game itself.
   version, processor, memory, graphics card and driver, where the game code was with the
   game's call chain, the start and end of the log), the whole log, `config.ini`, and for a
   crash on Windows a small `minidump.dmp` (the program's threads with their stacks and
-  registers, and the loaded modules with their paths; no other memory). In the text files
-  your user folder is written as `~`.
+  registers, and the names of the loaded files; no other memory). In the text files your
+  user folder is written as `~`. In the minidump, files are named without their folders
+  (Windows' own excepted), and your user folder, user name and computer name are blanked
+  wherever they are found. The stacks are copied as they were, so a cut-off piece of a name,
+  a name inside a longer word, or a very short name on its own, can remain.
 * Not in it: the game's memory. A hang also saves that to `hang_dump/` next to the program;
   it is game data, so keep it to yourself (it is for debugging on your own copy).
 * Where the game's code was is named by function where the recipe has symbols (from a
@@ -363,10 +371,11 @@ its **Reports** section shows the newest report you haven't sent or declined, th
 it, and a box to say what you were doing. **Send** sends it to the project's crash
 reporting (Sentry), **Don't send** keeps it on your PC and stops offering it. **Report a
 problem with this game...** makes a report of the game picked (its log and settings, and an
-experimental game's recipe) and sends it the same way. Every file shown is sent except
-`minidump.dmp`, which stays on your PC. Sending works on Windows; on Linux, **Open the
-folder** lets you attach it to a bug report. (`--send-report <folder> ["note"]` sends one from
-the command line, for testing.)
+experimental game's recipe) and sends it the same way. Every file shown is sent, the
+minidump included; it is cleaned as described above once more before it goes, also in a report
+an older version made, and stays on your PC if that fails. Nothing is added that says who you
+are, but like any website the service sees the internet address a report comes from.
+(`--send-report <folder> ["note"]` sends one from the command line, for testing.)
 
 ## Mods (GameCube and Wii)
 
@@ -622,7 +631,7 @@ Details for every core, and how to add a game, are in
 
 The Xbox 360 core uses ReXGlue's code generator and runtime (kernel, XAM, the Xenos GPU on
 Direct3D 12 or Vulkan, XMA audio, input); the original Xbox core uses xboxrecomp's x86-to-C
-pipeline and runtime (kernel, Direct3D 8 on Direct3D 11, DirectSound, input).
+pipeline and runtime (kernel, graphics chip, xemu's sound chip, input).
 
 ## Testing
 

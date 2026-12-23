@@ -67,6 +67,7 @@ class MainActivity : AppCompatActivity() {
     // is read through its descriptor, /proc/self/fd/<n>, which the core opens like any path.
     private val pickDisc = registerForActivityResult(ActivityResultContracts.OpenDocument()) { uri -> uri?.let { install(it) } }
     private val pickKey = registerForActivityResult(ActivityResultContracts.OpenDocument()) { uri -> uri?.let { setKey(it) } }
+    private var keyPicked = NativeLibrary.KEY_WII   // which key the file being picked is for
     private val pickCode = registerForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
         val game = importFor
         if (uri != null && game != null) importCode(uri, game)
@@ -88,7 +89,10 @@ class MainActivity : AppCompatActivity() {
             menu.add(R.string.controllers).setOnMenuItemClickListener { startActivity(ControllersActivity.intent(this@MainActivity)); true }
             // (as the desktop hub's Tools > Save Manager: every installed game's saves, importing them)
             menu.add(R.string.save_manager).setOnMenuItemClickListener { startActivity(SaveManagerActivity.intent(this@MainActivity)); true }
-            menu.add(R.string.wii_key).setOnMenuItemClickListener { wiiKeyDialog(); true }
+            if (NativeLibrary.takesKeys()) {
+                menu.add(R.string.wii_key).setOnMenuItemClickListener { keyDialog(NativeLibrary.KEY_WII); true }
+                menu.add(R.string.xbox360_key).setOnMenuItemClickListener { keyDialog(NativeLibrary.KEY_XBOX360); true }
+            }
             menu.add(R.string.share_log).setOnMenuItemClickListener { shareLog(); true }
             menu.add(R.string.share_fifo).setOnMenuItemClickListener { shareFifo(); true }
             menu.add(R.string.update_check).setOnMenuItemClickListener { Updater.checkNow(this@MainActivity); true }
@@ -501,20 +505,28 @@ class MainActivity : AppCompatActivity() {
                 refresh()
                 when {
                     error.isEmpty() -> {}
-                    error.startsWith("wii-key: ") ->
-                        MaterialAlertDialogBuilder(this).setTitle(R.string.wii_key_needed).setMessage(error.removePrefix("wii-key: "))
-                            .setPositiveButton(R.string.enter_key) { _, _ -> wiiKeyDialog() }
+                    error.startsWith("key-") -> {
+                        // "key-<which>: <why>"
+                        val which = error.substring(4).substringBefore(':').toIntOrNull() ?: NativeLibrary.KEY_WII
+                        MaterialAlertDialogBuilder(this).setTitle(getString(R.string.key_needed, keyName(which)))
+                            .setMessage(error.substringAfter(": "))
+                            .setPositiveButton(R.string.enter_key) { _, _ -> keyDialog(which) }
                             .setNegativeButton(android.R.string.cancel, null).show()
+                    }
                     else -> message(getString(R.string.install_disc), error)
                 }
             }
         }.start()
     }
 
-    // ---- the Wii common key (the player's own: typed or pasted in, or from their key file;
-    // none is included)
+    // ---- the console keys (the player's own: typed or pasted in, or from their key file; none is
+    // included): the Wii common key, the Xbox 360 executable key
 
-    private fun wiiKeyDialog() {
+    private fun keyName(which: Int) =
+        getString(if (which == NativeLibrary.KEY_XBOX360) R.string.xbox360_key else R.string.wii_key)
+
+    private fun keyDialog(which: Int) {
+        val wii = which == NativeLibrary.KEY_WII
         val field = TextInputEditText(this).apply {
             inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS or
                 InputType.TYPE_TEXT_VARIATION_VISIBLE_PASSWORD
@@ -522,32 +534,33 @@ class MainActivity : AppCompatActivity() {
             isSingleLine = true
         }
         val box = TextInputLayout(this).apply {
-            hint = getString(R.string.wii_key_hint)
+            hint = getString(R.string.key_hint, keyName(which))
             addView(field)
             setPadding(dp(24), dp(8), dp(24), 0)
         }
         val dialog = MaterialAlertDialogBuilder(this)
-            .setTitle(R.string.wii_key)
-            .setMessage(if (NativeLibrary.haveWiiKey()) R.string.wii_key_have else R.string.wii_key_enter)
+            .setTitle(keyName(which))
+            .setMessage(if (NativeLibrary.haveKey(which)) getString(R.string.key_have, keyName(which))
+                        else getString(if (wii) R.string.wii_key_enter else R.string.xbox360_key_enter))
             .setView(box)
             .setPositiveButton(R.string.save, null)
-            .setNeutralButton(R.string.choose_key) { _, _ -> pickKey.launch(arrayOf("*/*")) }
+            .setNeutralButton(R.string.choose_key) { _, _ -> keyPicked = which; pickKey.launch(arrayOf("*/*")) }
             .setNegativeButton(android.R.string.cancel, null)
             .show()
         // (checked before it closes: a wrong key keeps the box open with the reason under it)
         dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener {
-            val error = NativeLibrary.setWiiKeyText(field.text?.toString() ?: "")
+            val error = NativeLibrary.setKeyText(which, field.text?.toString() ?: "")
             if (error.isEmpty()) {
                 dialog.dismiss()
-                message(getString(R.string.wii_key), getString(R.string.wii_key_saved))
+                message(keyName(which), getString(R.string.key_saved, keyName(which)))
             } else box.error = error
         }
     }
 
     private fun setKey(uri: Uri) {
-        val error = contentResolver.openFileDescriptor(uri, "r")?.use { NativeLibrary.setWiiKey("/proc/self/fd/${it.fd}") }
+        val error = contentResolver.openFileDescriptor(uri, "r")?.use { NativeLibrary.setKeyFile(keyPicked, "/proc/self/fd/${it.fd}") }
             ?: getString(R.string.cant_open)
-        message(getString(R.string.wii_key), error.ifEmpty { getString(R.string.wii_key_saved) })
+        message(keyName(keyPicked), error.ifEmpty { getString(R.string.key_saved, keyName(keyPicked)) })
     }
 
     // ---- a game's code library built elsewhere (a stop-gap until the app builds it on the phone)
