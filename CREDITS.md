@@ -43,6 +43,8 @@ under GPL-2.0-or-later is tagged `last-gpl2-or-later`); see
   | `runtime/gx/vertex_loader.cpp`, `GX_ComputeLayout` in `runtime/gx/gx_fifo.cpp` | `VideoCommon/VertexLoader.cpp`, `VertexLoader_Position.cpp`, `VertexLoader_Normal.cpp`, `VertexLoader_Color.cpp`, `VertexLoader_TextCoord.cpp`, `VertexLoaderUtils.h`, `VertexLoaderBase.cpp` (`GetVertexSize`, `GetVertexComponents`), `CPMemory.h` (commit 44f6a70) | ported (the software vertex loader: every attribute, format and index width), kept close to Dolphin's text; no JIT loaders or loader cache, and one fixed host vertex. The file lists its changes |
   | `RunCommands` in `runtime/gx/gx_fifo.cpp` | `VideoCommon/OpcodeDecoding.h` (`Callback`, `detail::RunCommand`, `RunCommand`, `Run`), `OpcodeDecoding.cpp` (`RunCallback`) (commit 44f6a70) | ported (the command decode loop with a callback class), kept close to Dolphin's text; the callback feeds RecompArch's register loads, display lists and draws, a command split across two bursts is left for the next one, and unknown opcodes end the burst. The file lists its changes |
   | `runtime/gx/ubershader.cpp` | `VideoCommon/UberShaderPixel.cpp`, `UberShaderVertex.cpp`, `UberShaderCommon.cpp`; `ShaderCache.cpp` (hybrid mode) | follows: ubershaders reading the GX state from constants, and drawing with them while specialized shaders compile (Dolphin's Hybrid / Exclusive Ubershaders) |
+  | `runtime/gx/native_shader.cpp` | `VideoCommon/Spirv.cpp` (`CompileShaderToSPV`) (commit 413bd3d) | adapted: GLSL to SPIR-V with glslang for the Vulkan backend's native shaders |
+  | `runtime/gx/shader_language.cpp`, `.h` | `VideoBackends/Vulkan/ShaderCompiler.cpp` (`SHADER_HEADER`), `VideoBackends/OGL/ProgramShaderCache.cpp` (`CreateHeader`) (commit 413bd3d) | follows: one generator for HLSL and GLSL, with a header that defines HLSL's type and function names for GLSL |
   | `runtime/gx/fifo_record.cpp` | `Core/FifoPlayer/FifoRecorder.cpp`, `FifoPlayer.cpp` (`LoadRegisters`) | follows: recording the command stream with the GP state and the RAM it reads, and putting the registers back through the GP (but the ones that start something) before playing it; the file format is RecompArch's own |
   | `Render_FifoPlayField` in `runtime/gx/renderer.cpp` | `VideoCommon/BPStructs.cpp` (display copy with immediate XFB off in the FIFO player), `Core/HW/VideoInterface.cpp` (`FakeVIUpdate`) (commit 44f6a70) | follows: with no VI running in playback, each frame shows the XFB the newest display copy went to, at that copy's size |
   | `tools/regress.py` | [FifoCI](https://github.com/dolphin-emu/fifoci) | idea only: replaying recordings with each build and showing the frames that changed (run locally here; no code from it) |
@@ -78,6 +80,7 @@ under GPL-2.0-or-later is tagged `last-gpl2-or-later`); see
   | `runtime/gx/renderer.cpp` (fast depth off), `shadergen.cpp` (indirect texcoord past the texgens) | `VideoCommon/PixelShaderGen.cpp` (`fast_depth_calc`, the Luigi's Mansion texcoord quirk) | follows: depth worked out per pixel; texcoord 0 for one that doesn't exist |
   | `runtime/gx/video.cpp` (`GameWide`) | `VideoCommon/Widescreen.cpp` (`GetWidescreenOverride`) | follows: a game's suggested 4:3 overrides the widescreen setting |
   | `runtime/gx/gx_fifo.cpp` (opcodes that do nothing) | `VideoCommon/CommandProcessor.cpp` (`HandleUnknownOpcode`) | follows: 0x01-0x07 and 0x3F skipped one byte at a time |
+  | `GX_ResetFifo` in `runtime/gx/gx_fifo.cpp` | `VideoCommon/CommandProcessor.cpp` (`CommandProcessorManager::ResetFifo`), `Core/HW/ProcessorInterface.cpp` (`PI_FIFO_RESET`) (commit 44f6a70) | follows: a FIFO reset also puts the command processor's control register, watermarks and counter select back to their defaults, in RecompArch's own code |
   | `runtime/cpu/interpreter.cpp` (dcbf, low dcbz), `tools/recomp.py` (`low_dcbz_hack`) | `Core/PowerPC/Interpreter/Interpreter_LoadStore.cpp` (`dcbf`, `dcbz`) | follows: dcbf drops the line from the interpreter's instruction cache; dcbz skips 0x80000000-0x80007FFF for LowDCBZHack games |
   | `runtime/cpu/interp/` (CPU interpreter: `Interpreter_Integer.cpp`, `Interpreter_FloatingPoint.cpp`, `Interpreter_Paired.cpp`, `Interpreter_LoadStore.cpp`, `Interpreter_LoadStorePaired.cpp`, `Interpreter_Branch.cpp`, `Interpreter_SystemRegisters.cpp`, `Interpreter_FPUtils.h`, `Interpreter.h`, `ExceptionUtils.h`, `FloatUtils.cpp`/`.h`, `FloatRules.h`, `interp_state.h`) | `Core/PowerPC/Interpreter/` (the same files; `Interpreter_Tables.cpp` for which handler serves which opcode), `Common/FloatUtils.cpp`/`.h`, `Core/PowerPC/Gekko.h`, `ConditionRegister.h`, `PowerPC.h`, `PowerPC.cpp` (the register definitions, FPRF update and paired-single accessors in `interp_state.h`), `Common/BitField.h` (its deleted copy assignment) (commit 44f6a70) | ported (GPL-2.0-or-later, Dolphin Emulator Project): the instruction handlers, kept close to Dolphin's text, run on RecompArch's thread context through `interp_state.h`; `FloatUtils` also gives `runtime/cpu/cpu.cpp` its reciprocal estimates (`ppc_fres`, `ppc_frsqrte`); `FloatRules.h` holds the FPRF classification, NaN quieting, default NaN and FPSCR exception update moved out of `FloatUtils.h`/`Interpreter_FPUtils.h`, shared with `runtime/cpu/ppc_context.h`. Each file lists its changes |
   | `runtime/hw/exi.cpp` (memory card size) | `Core/HW/EXI/EXI.cpp` (`MemoryCardSize` override) | follows: 4 Mbit << the game's value |
@@ -159,6 +162,20 @@ under GPL-2.0-or-later is tagged `last-gpl2-or-later`); see
   (`runtime/family/family.h`, `runtime/motion/motion_voice.*`, `motion_depth.*`,
   `motion_service.*`); no FRR code is in `cores/`, `family.h` or `recipes/`. Nothing comes from
   the "No Kinect Patch".
+- **[Cemu](https://github.com/cemu-project/Cemu)** by the Cemu contributors (MPL-2.0): the base of the
+  Wii U support in preparation (not in the program yet). Files taken from it stay under the MPL-2.0; each
+  says so at its top, with the file it comes from and what was changed (commit cf79c58):
+
+  | RecompArch | Cemu (`src/...`) | How |
+  |---|---|---|
+  | `tools/rpx.py` | `Cafe/OS/RPL/rpl.cpp`, `rpl_structs.h`, `Cafe/HW/MMU/MMU.h` | the layout of `.rpx` / `.rpl` files, the order of the linking steps, the memory areas, the names of the system libraries; written new |
+  | `runtime/cpu/ppc_espresso.h`, `tools/cafe_recomp.py` | `Cafe/HW/Espresso/Interpreter/PPCInterpreterLoadStore.hpp`, `PPCInterpreterInternal.h` | what a reservation (`lwarx` / `stwcx.`) means between cores, the numbers of the user-mode registers; written new |
+  | `runtime/cafe/common/` | `Common/betype.h`, `MemPtr.h`, `StackAllocator.h`, `CafeStaticVar.h`, `.cpp`, `Cafe/OS/common/OSUtil.h`, `OSCommon.h` (variable argument lists), `Cafe/HW/Espresso/PPCCallback.h` | ported: big-endian values and addresses in guest memory, calls between the game and the system's functions |
+  | `runtime/cafe/coreinit/` | `Cafe/OS/libs/coreinit/coreinit_Alarm`, `_Atomic`, `_Coroutine`, `_DynLoad`, `_FG`, `_FS`, `_GHS`, `_Init`, `_LockedCache`, `_MEM`, `_MEM_BlockHeap`, `_MEM_ExpHeap`, `_MEM_FrmHeap`, `_MEM_UnitHeap`, `_Memory`, `_MessageQueue`, `_Misc`, `_MPQueue`, `_Scheduler.h`, `_Spinlock`, `_Synchronization`, `_SysHeap`, `_Thread`, `_ThreadQueue`, `_Time` | ported: the console's threads, locks, alarms, clocks, memory heaps, C library helpers, text output and start of a program as games see them |
+  | `runtime/cafe/cafe_threads.cpp` | the other half of `coreinit_Thread.cpp`, `coreinit_Scheduler.cpp` | written new (which thread runs when, host threads, fibers); a thread's time share and its small variation have Cemu's numbers |
+  | `runtime/cafe/coreinit/fsa_types.h`, `iosu_fsa.h` | `Cafe/IOSU/fsa/fsa_types.h`, `iosu_fsa.h` | ported: what a file request and its answer look like |
+  | `runtime/cafe/cafe_files.cpp` | `Cafe/IOSU/fsa/iosu_fsa.cpp`, `Cafe/Filesystem` | follows: the answers a game gets, the most files open at once, the free space it is told; written new |
+  | `runtime/cafe/cafe_loader.cpp`, `cafe_start.cpp` | `Cafe/OS/RPL/rpl.cpp` (the names of its functions), `Cafe/HW/MMU/MMU.cpp`, `coreinit.cpp` | follows: the console's memory areas, the order in which coreinit gets ready; written new |
 
 ## Online services
 
@@ -209,7 +226,7 @@ under GPL-2.0-or-later is tagged `last-gpl2-or-later`); see
 | [libfreenect](https://github.com/OpenKinect/libfreenect) by the OpenKinect contributors (0.7.5; inside `recomparch_kinect`, Windows, Linux) | a real Kinect for Xbox 360 (its cameras), when a player chooses one for a game | Apache-2.0 option of its Apache-2.0 OR GPL-2.0 licence |
 | [libfreenect2](https://github.com/OpenKinect/libfreenect2) by the OpenKinect contributors (0.2.1, CPU depth pipeline; inside `recomparch_kinect`, Windows, Linux) | a real Kinect for Xbox One (its cameras), when a player chooses one for a game | Apache-2.0 option of its Apache-2.0 OR GPL-2.0 licence |
 | [stb_image](https://github.com/nothings/stb) by Sean Barrett and contributors (inside `recomparch_kinect`) | decoding the Kinect for Xbox One's JPEG colour pictures | public domain (or MIT, its choice) |
-| [glslang](https://github.com/KhronosGroup/glslang) (vulkan-sdk-1.4.341.0; the GLSL front end only) | compiling the post-processing shaders (Dolphin's GLSL format) to SPIR-V | BSD-3-Clause, BSD-2-Clause, MIT and Apache-2.0 (SPIRV-Tools' `hex_float.h` / `bitutils.h`), in its `LICENSE.txt`; its generated parser carries Bison's GPL-3.0 notice with Bison's exception, which lets it be used under any licence |
+| [glslang](https://github.com/KhronosGroup/glslang) (vulkan-sdk-1.4.341.0; the GLSL front end only) | compiling the post-processing shaders (Dolphin's GLSL format) and Vulkan's native shaders to SPIR-V | BSD-3-Clause, BSD-2-Clause, MIT and Apache-2.0 (SPIRV-Tools' `hex_float.h` / `bitutils.h`), in its `LICENSE.txt`; its generated parser carries Bison's GPL-3.0 notice with Bison's exception, which lets it be used under any licence |
 | [SPIRV-Cross](https://github.com/KhronosGroup/SPIRV-Cross) (vulkan-sdk-1.4.341.0; core, GLSL and HLSL writers) | turning those shaders into HLSL/GLSL for each backend | MIT option of its Apache-2.0 OR MIT licence |
 | [Vulkan-Headers](https://github.com/KhronosGroup/Vulkan-Headers), [SPIRV-Headers](https://github.com/KhronosGroup/SPIRV-Headers) (build) | headers | MIT option of their dual licence |
 
@@ -329,6 +346,16 @@ routine (Copyright (c) 2005, GPL-2.0-or-later, used under GPL-3.0-or-later; comp
 [Moira](https://github.com/dirkwhoffmann/Moira) 990e3d57, `Tests/ThirdParty/UAE/src/newcpu_common.cpp`). The count of legal opcodes was
 compared with [Musashi](https://github.com/kstenerud/Musashi) by Karl Stenerud (MIT). The tests and Musashi aren't part of the repository.
 
+### Zilog Z80 (in development, `tools/z80/`, `tools/cpu8/`, `runtime/z80/`)
+
+Written for RecompArch like the 68000 (for the Genesis / Mega Drive's sound, Master System and Game Gear); only
+`recomparch_z80_test` uses it yet. The behaviour Zilog's manual leaves out (the WZ and Q registers, undocumented
+instructions, flags of block instructions) was found out by the emulation community over many years; the code for it is
+written from memory of those published rules. One piece follows a known implementation closely and is marked as derived:
+the flags of INIR and its kin while they repeat (`z80_block_again` in `runtime/z80/z80_ops.h`), from
+[MAME](https://github.com/mamedev/mame)'s `z80.cpp` by Juergen Buchmueller (BSD-3-Clause; its text is in the file). Checked
+with [SingleStepTests/z80](https://github.com/SingleStepTests/z80) (MIT), which isn't part of the repository.
+
 ## Game patches (recipes)
 
 - **[Slippi](https://slippi.gg)**: Melee's game options are Slippi's Gecko codes, from
@@ -372,14 +399,6 @@ documentation.
   input mapping and real Wii Remote support (planned).
 - [N64Recomp](https://github.com/N64Recomp/N64Recomp) and [RT64](https://github.com/rt64/rt64)
   (MIT): planned base of the N64 support.
-- [Cemu](https://github.com/cemu-project/Cemu) (MPL-2.0): the reference for the Wii U support in
-  preparation. No Cemu code is in RecompArch so far; what follows Cemu's behaviour names the file
-  (commit cf79c58):
-
-  | RecompArch | Cemu (`src/Cafe/...`) | How |
-  |---|---|---|
-  | `tools/rpx.py` | `OS/RPL/rpl.cpp`, `OS/RPL/rpl_structs.h`, `HW/MMU/MMU.h` | the layout of `.rpx` / `.rpl` files, the order of the linking steps, the memory areas, the names of the system libraries; written new |
-  | `runtime/cpu/ppc_espresso.h`, `tools/cafe_recomp.py` | `HW/Espresso/Interpreter/PPCInterpreterLoadStore.hpp`, `PPCInterpreterInternal.h` | what a reservation (`lwarx` / `stwcx.`) means between cores, the numbers of the user-mode registers; written new |
 - Delfinovin: GameCube adapter to XInput
   bridge supported without admin rights (planned).
 
