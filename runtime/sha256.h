@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-// SHA-256, for the updater's file checks (ui/updater.cpp) and for recognising a game's
-// functions (cpu/code_shape.cpp).
+// SHA-256, for the updater's file checks (ui/updater.cpp), the signed update file
+// (update/manifest.cpp, tools/update_sign) and for recognising a game's functions
+// (cpu/code_shape.cpp).
 #pragma once
 #include <algorithm>
 #include <array>

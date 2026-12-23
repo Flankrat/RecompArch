@@ -352,6 +352,13 @@ bool Disc_Open(const std::string& dataDir, const std::string& isoPath, const std
                 LOG_ERROR("disc: fst.bin is damaged (folder entry {} ends outside its parent)", i);
                 return false;
             }
+            // (every folder's whole path is kept while its files are read: thousands of folders in
+            // each other would take gigabytes; no game's disc has more than a handful)
+            if (dirs.size() > 128)
+            {
+                LOG_ERROR("disc: fst.bin is damaged (folder entry {} is more than 128 folders deep)", i);
+                return false;
+            }
             dirs.push_back({end, path + "/"});
         }
         else

@@ -23,6 +23,6 @@ if not exist "%OUT%" mkdir "%OUT%"
 "%CLANGCL%" /nologo /std:c++20 /EHsc /O2 /W3 /D_CRT_SECURE_NO_WARNINGS /DNOMINMAX ^
   /I"%TREE%\runtime\gx" /I"%TREE%\runtime" /I"%VKD3D_INCLUDE%" ^
   "%HERE%c3e_test.cpp" "%HERE%c3e_keys.cpp" "%HERE%c3e_compile.cpp" "%HERE%c3e_render.cpp" ^
-  "%TREE%\runtime\gx\shadergen.cpp" "%TREE%\runtime\gx\ubershader.cpp" ^
+  "%TREE%\runtime\gx\shadergen.cpp" "%TREE%\runtime\gx\ubershader.cpp" "%TREE%\runtime\gx\shader_language.cpp" ^
   /Fo"%OUT%\\" /Fe"%OUT%\c3e_test.exe" d3d11.lib d3dcompiler.lib dxguid.lib
 exit /b %ERRORLEVEL%
