@@ -311,10 +311,12 @@ class Maker:
             a.w(0xE328F20F | r.randrange(16) << 0 & 0xF)                # msr cpsr_f, #n << 28
         elif kind == 3:                                                 # to Thumb without a jump: what was read ahead runs, not this
             a.w(0xE321F03F)
-            a.w(0x30010000)
+            a.w(0xE1A00000)
             name = self.new('t')
-            a.labels[name] = a.here - 2
+            a.label(name)                                               # (runs a nop here and add r0, #1 a place later)
             self.parts.add(name)
+            a.h(0x3001)
+            a.h(0x46C0)
             a.h(0x4778)                                                 # bx pc
             a.h(0x46C0)
         else:                                                           # into interrupt or system mode and back
