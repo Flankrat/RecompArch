@@ -40,6 +40,18 @@ SYSTEM(0x120, sceAudioOutOpenPort)
 SYSTEM(0x121, sceAudioOutOutput)
 SYSTEM(0x122, sceDisplayWaitVblankStart)
 SYSTEM(0x123, sceKernelGetThreadInfo)
+SYSTEM(0x124, sceIoSyncByFd)
+SYSTEM(0x125, sceKernelSignalSema)
+SYSTEM(0x126, sceTouchRead)
+SYSTEM(0x127, sceCtrlPeekBufferNegative)
+SYSTEM(0x128, sceCtrlPeekBufferPositive)
+SYSTEM(0x129, sceAudioOutSetVolume)
+SYSTEM(0x12A, sceDisplaySetFrameBuf)
+SYSTEM(0x12B, sceDisplayWaitSetFrameBuf)
+SYSTEM(0x12C, sceKernelCreateCallback)
+SYSTEM(0x12D, sceKernelNotifyCallback)
+SYSTEM(0x12E, sceKernelWaitSemaCB)
+SYSTEM(0x12F, sceKernelPollSema)
 
 #define NORMAL 0x10000100
 static int g_free, g_lock;
@@ -123,7 +135,94 @@ static void queues(void)
     ids[0] = sceKernelCreateThread("b", heir, NORMAL, 0x5000, 0, 0, 0);
     for (int i = 0; i < 2; i++) info[i][0] = 124, sceKernelGetThreadInfo(ids[i], info[i]);
     const u32 low = info[0][13], high = info[1][13], end = low + info[0][14] + 0x1000;      /* (its own words lie behind a stack) */
-    sceClibPrintf("stacks %s\n", low > high || end < high ? "apart" : "touch");
+    sceClibPrintf("stacks %s, before one %x\n", low > high || end < high ? "apart" : "touch", sceKernelWaitSema(g_free, 9, (void*)(low - 4)));
+}
+
+/* Two threads on two cores whose clocks are a little apart wake a third one again and again, which may go on wherever it is served
+ * first. Whoever is woken goes on no earlier than it went to sleep, and no more time is left than it asked for */
+static int g_ping[2], g_called, g_backwards, g_too_much, g_unwoken;
+static volatile u32 g_last;
+static volatile int g_stop;
+static int waker(u32 size, void* argument)
+{
+    const int me = *(int*)argument;
+    (void)size;
+    for (u32 i = 1; !g_stop; i++)
+    {
+        for (volatile u32 n = 0; n < 300 + (i * 37 + (u32)me * 13) % 700; n++) {}
+        sceKernelSignalSema(g_ping[me], 1);
+        if (me && g_called) sceKernelNotifyCallback(g_called, 0);
+    }
+    return 0;
+}
+static void look(void)
+{
+    const u32 now = (u32)sceKernelGetProcessTimeLow();
+    g_backwards += (int)(now - g_last) < 0;
+    g_last = now;
+}
+static int called(int by, int count, int argument, void* common) { (void)by; (void)count; (void)argument; (void)common; look(); for (volatile int n = 0; n < 900; n++) {} look(); return 0; }
+static int woken(u32 size, void* argument)
+{
+    (void)size; (void)argument;
+    for (int i = 0; i < 4000; i++)          /* (the second half with callbacks that come while it sleeps) */
+    {
+        u32 limit = 1000;
+        for (volatile int n = 0; n < i * 29 % 1700; n++) {}         /* (so its clock is ahead of theirs now and then) */
+        if (i == 2000) g_called = sceKernelCreateCallback("called", 0, called, 0);
+        sceKernelPollSema(g_ping[i < 2000 ? i & 1 : 0], 1);         /* (what came too early) */
+        look();
+        g_unwoken += (i < 2000 ? sceKernelWaitSema(g_ping[i & 1], 1, &limit) : sceKernelWaitSemaCB(g_ping[0], 1, &limit)) != 0;
+        look();
+        g_too_much += limit > 1000;
+    }
+    g_stop = 1;
+    return 0;
+}
+static int impatient(u32 size, void* argument)
+{
+    u32 limit = 300;
+    const u32 before = (u32)sceKernelGetProcessTimeLow();
+    (void)size; (void)argument;
+    g_got[0] = sceKernelLockMutex(g_lock, 1, &limit);
+    g_got[1] = (u32)sceKernelGetProcessTimeLow() - before >= 300;
+    return 0;
+}
+__attribute__((used)) int (*const g_more[])(u32, void*) = { waker, woken, impatient, (int (*)(u32, void*))called };
+static void clocks(void)
+{
+    int ids[3];
+    for (int i = 0; i < 2; i++) g_ping[i] = sceKernelCreateSema("ping", 0, 0, 1, 0);
+    for (int i = 0; i < 3; i++) ids[i] = sceKernelCreateThread("c", i < 2 ? waker : woken, NORMAL - i, 0x1000, 0, i < 2 ? 0x10000 << i : 0, 0);
+    for (int i = 0; i < 3; i++) sceKernelStartThread(ids[i], sizeof i, &i);
+    for (int i = 0; i < 3; i++) sceKernelWaitThreadEnd(ids[i], 0, 0);
+    sceClibPrintf("woken: %d before it slept, %d with too much time left, %d not\n", g_backwards, g_too_much, g_unwoken);
+    g_lock = sceKernelCreateMutex("held", 2, 2, 0);
+    const int id = sceKernelCreateThread("impatient", impatient, NORMAL, 0x1000, 0, 0, 0);
+    sceKernelStartThread(id, 0, 0);
+    sceKernelDelayThread(1000);
+    const int late = g_got[0], three = sceKernelUnlockMutex(g_lock, 3), two = sceKernelUnlockMutex(g_lock, 2);
+    sceClibPrintf("held: %x %d, three of two %x, two %x\n", late, g_got[1], three, two);
+    /* by priority too, who is as urgent as one who waits comes after it */
+    u32 limit = 100;
+    g_free = sceKernelCreateSema("equal", 0x2000, 1, 10, 0);
+    start_waiter(0, 0, 3, 0);
+    sceClibPrintf("behind an equal one %x\n", sceKernelWaitSema(g_free, 1, &limit));
+}
+
+/* the first beat of the screen: a picture given now is shown from the next one on. One that is refused changes nothing */
+static u32 g_picture[2 * 16];
+static void picture(void)
+{
+    u32 frame[6] = { 24, (u32)g_picture, 16, 0, 8, 2 };
+    for (int i = 0; i < 32; i++) g_picture[i] = 0xFF000000u + (u32)i;
+    const int before = sceDisplayWaitSetFrameBuf(), given = sceDisplaySetFrameBuf(frame, 1);
+    const u32 early = (u32)sceKernelGetProcessTimeLow();
+    sceDisplayWaitSetFrameBuf();
+    const u32 shown = (u32)sceKernelGetProcessTimeLow();
+    frame[4] = 2000;
+    sceClibPrintf("picture %x %x, %s, refused %x\n", before, given, early < 16683 && shown >= 16683 && shown < 16800 ? "shown at the next beat" : "not at the next beat", sceDisplaySetFrameBuf(frame, 1));
+    sceClibPrintf("%hhx %hhd %hu %hd|%.*f|%*d|%n%d\n", -1, 0x1FF, 0x12345, 0x18000, -1, 1.5, -4, 7, (int*)0, 5);
 }
 
 static int put(const char* name, int flags, const char* text, int size)
@@ -163,6 +262,38 @@ static void files(void)
     sceClibPrintf("\n");
 }
 
+/* the game's own folder is only to be read; and a file only for what it was opened for */
+static void rights(void)
+{
+    char text[8] = { 0 };
+    int f = sceIoOpen("app0:g.txt", 1, 0);
+    const int n = sceIoRead(f, text, 7), wrong = sceIoWrite(f, "x", 1), closed = sceIoClose(f);
+    sceClibPrintf("game: %d %s, %x %x, write %x, new %x, remove %x\n", n, text, wrong, closed, sceIoOpen("app0:g.txt", 3, 0), sceIoOpen("app0:n.txt", 0x602, 0777), sceIoRemove("app0:g.txt"));
+    put("ux0:data/two", 0x602, "one", 3);
+    put("ux0:data/two", 0x102, "two", 3);
+    const int out = sceIoRename("app0:g.txt", "ux0:data/g"), over = sceIoRename("ux0:data/two", "app0:g.txt"), in = sceIoRename("ux0:data/two", "app0:n.txt");
+    f = sceIoOpen("ux0:data/two", 1, 0);
+    text[sceIoRead(f, text, 7)] = 0;
+    sceIoClose(f);
+    f = sceIoOpen("ux0:data/two", 2, 0);
+    const int blind = sceIoRead(f, text + 7, 1), wrote = sceIoWrite(f, "O", 1), synced = sceIoSyncByFd(f);
+    sceClibPrintf("moved %x %x %x, %s, blind %x %d %x %x %x\n", out, over, in, text, blind, wrote, synced, sceIoClose(f), sceIoClose(f));
+}
+/* (only in the run that brings the folder "full": no file can be larger than 40960 bytes) */
+static void full(void)
+{
+    static char block[3900];
+    for (int way = 0; way < 2; way++)
+    {
+        const int f = sceIoOpen("ux0:data/save", 0x602, 0777);
+        int all = 0, bad = 0, last = 0;
+        for (int i = 0; i < 12; i++) (last = sceIoWrite(f, block, sizeof block)) < 0 ? bad++ : (all += last);
+        const int synced = way ? 0 : sceIoSyncByFd(f);
+        sceClibPrintf("full: %d written, %d not %x, sync %x, close %x\n", all, bad, last, synced, sceIoClose(f));
+    }
+    sceKernelExitProcess(0);
+}
+
 static void outside(void)
 {
     struct { u64 time; u32 buttons; unsigned char sticks[4], rest[16]; } pad;
@@ -170,8 +301,24 @@ static void outside(void)
     static short sound[2 * 256];
     u64 last = 0;
     int apart = 0;
+    sceCtrlPeekBufferNegative(0, &pad, 1);
+    const u32 none = pad.buttons;
+    sceTouchPeek(0, &touch, 1);
+    sceClibPrintf("at rest: %x, sticks %d %d, off %u touches, ", none, pad.sticks[0], pad.sticks[3], touch.count);
     sceCtrlSetSamplingMode(1);
     sceTouchSetSamplingState(0, 1);
+    sceTouchSetSamplingState(1, 1);
+    sceCtrlPeekBufferPositive(0, &pad, 1);
+    sceTouchPeek(1, &touch, 1);
+    sceClibPrintf("on: sticks %d %d, back %u touches\n", pad.sticks[0], pad.sticks[3], touch.count);
+    for (int i = 0; i < 6; i++)             /* one look a beat at each surface, however often it is asked */
+    {
+        const int result = sceTouchRead(i & 1, &touch, 1);
+        apart += result != 1 || (i > 1 && touch.time - last != (i & 1 ? 0 : 16683) && touch.time - last != (i & 1 ? 0 : 16684));
+        last = touch.time;
+    }
+    sceClibPrintf("touches %s\n", apart ? "not a beat apart" : "a beat apart");
+    last = 0, apart = 0;
     do
     {
         sceCtrlReadBufferPositive(0, &pad, 1);
@@ -181,7 +328,9 @@ static void outside(void)
     sceTouchPeek(0, &touch, 1);
     sceClibPrintf("start with %d %d, %d not a beat apart, %u touches, second at %d %d\n", pad.sticks[0], pad.sticks[3], apart, touch.count, touch.report[1].x, touch.report[1].y);
     for (int i = 0; i < 512; i++) sound[i] = (short)(i * 100);
-    const int port = sceAudioOutOpenPort(0, 256, 48000, 1);
+    const int port = sceAudioOutOpenPort(0, 256, 48000, 1), loud[2] = { 0, 40000 };
+    const int volume = sceAudioOutSetVolume(port, 3, loud), nowhere = sceAudioOutSetVolume(port, 3, 0), empty = sceAudioOutOutput(port, 0x1000);
+    sceClibPrintf("sound refused: %x %x %x %x %x\n", volume, nowhere, empty, sceAudioOutOpenPort(0, 100, 48000, 1), sceAudioOutOpenPort(0, 65536, 48000, 1));
     u32 before = (u32)sceKernelGetProcessTimeLow();
     for (int i = 0; i < 12; i++) sceAudioOutOutput(port, sound);
     const u32 ten = (u32)sceKernelGetProcessTimeLow() - before;                     /* one plays, one waits: ten blocks are through */
@@ -192,7 +341,12 @@ static void outside(void)
 
 int start(void)
 {
+    char state[88];
+    if (!sceIoGetstat("ux0:data/full", state)) full();
+    picture();
     queues();
+    clocks();
+    rights();
     files();
     outside();
     if (sceIoGetstat("ux0:data/fault", 0) != (int)0x80010002) *(volatile int*)0x12345678 = 1;    /* (only in the run that brings this file) */

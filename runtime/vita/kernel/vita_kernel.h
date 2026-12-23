@@ -14,6 +14,9 @@
 // How a thread is changed. No guest thread has a host stack: compiled code keeps nothing of the program's there
 // (runtime/arm/arm_functions.h, ArmCtx::leave). Here a thread's registers are put away and another's taken.
 //
+// The cores' clocks are up to a slice apart. So whoever wakes a thread may be behind the moment it went to sleep: it goes on from
+// that moment then (Wish::since), or the program would see time run backwards.
+//
 // Callbacks: functions of the program that belong to a thread and run in it when somebody notified them, but only while the
 // thread asks for it (a function whose name ends in CB) or waits in such a function. What the thread did or waited for is put aside meanwhile
 // (Pause); it keeps its place in the queue, and what it gets there in the meantime is given to it afterwards.
@@ -110,6 +113,7 @@ public:
         uint32_t result = 0;                // what the function gives back if it gets what it wants
         uint32_t late = 0;                  // and what if the time is up
         uint32_t timeLeft = 0;              // address of the time it was ready to wait, or 0
+        uint64_t since = 0;                 // when it went to sleep, or was told that its time is up: it goes on no earlier
         uint64_t until = kNever;
         std::function<void()> then;         // nobody woke it: done right before it goes on
         bool callbacks = false;             // its callbacks may run meanwhile

@@ -31,8 +31,8 @@ void WaitBeat(K& k, uint64_t beat) { if (beat > Beat(k)) k.SleepUntil(beat * K::
 uint32_t NextBeat(K& k, C&) { WaitBeat(k, Beat(k) + 1); return 0; }
 uint32_t BeatsOn(K& k, C& c) { WaitBeat(k, Beat(k) + std::max(c.r[0], 1u)); return 0; }
 // The picture given last is shown from the beat after it was given. (0: none was given yet, so there is nothing to wait for)
-uint32_t PictureShown(K& k, C&) { WaitBeat(k, k.Sys().pictureBeat ? k.Sys().pictureBeat + 1 : 0); return 0; }
-uint32_t PictureShownFor(K& k, C& c) { WaitBeat(k, k.Sys().pictureBeat ? k.Sys().pictureBeat + std::max(c.r[0], 1u) : 0); return 0; }
+uint32_t PictureShown(K& k, C&) { WaitBeat(k, k.Sys().pictureBeat); return 0; }
+uint32_t PictureShownFor(K& k, C& c) { WaitBeat(k, k.Sys().pictureBeat ? k.Sys().pictureBeat - 1 + std::max(c.r[0], 1u) : 0); return 0; }
 uint32_t RefreshRate(K& k, C& c) { return k.memory.Write(c.r[0], 59.94005994f) ? 0 : kErrorIllegalAddress; }
 
 // ---- buttons ----
@@ -105,13 +105,12 @@ template <bool On> uint32_t TouchForce(K& k, C& c)
     k.Sys().touchForce[c.r[0]] = On;
     return 0;
 }
-uint32_t PeekTouch(K& k, C& c)
+uint32_t FillTouch(K& k, uint32_t surface, uint32_t address, uint64_t beat)
 {
-    const uint32_t surface = c.r[0];
-    uint8_t* to = surface < 2 && c.r[2] && c.r[2] <= 64 ? (uint8_t*)k.memory.At(c.r[1], 144) : nullptr;
+    uint8_t* to = (uint8_t*)k.memory.At(address, 144);
     if (!to) return kTouchArgument;
     std::memset(to, 0, 144);
-    const uint64_t beat = Beat(k), time = beat * K::kBeat / K::kCyclesPerUs;
+    const uint64_t time = beat * K::kBeat / K::kCyclesPerUs;
     std::vector<System::Touch> touches;
     if (k.Sys().touchOn[surface] && k.Sys().touch) touches = k.Sys().touch((int)surface, beat);
     if (k.HasEnded()) return 0;
@@ -127,6 +126,20 @@ uint32_t PeekTouch(K& k, C& c)
         std::memcpy(r + 2, &t.x, 2);
         std::memcpy(r + 4, &t.y, 2);
     }
+    return 1;
+}
+bool TouchAsked(const C& c) { return c.r[0] < 2 && c.r[2] && c.r[2] <= 64; }
+uint32_t PeekTouch(K& k, C& c) { return TouchAsked(c) ? FillTouch(k, c.r[0], c.r[1], Beat(k)) : kTouchArgument; }
+// As Peek, but each look at a surface only once (VitaSDK's touch.h calls it blocking): as with the buttons
+uint32_t ReadTouch(K& k, C& c)
+{
+    if (!TouchAsked(c) || !k.memory.Has(c.r[1], 144)) return kTouchArgument;
+    const uint32_t surface = c.r[0], to = c.r[1];
+    auto& last = k.Sys().touchRead[surface];
+    const uint64_t now = Beat(k);
+    if (now > last) return FillTouch(k, surface, to, last = now);
+    const uint64_t beat = ++last;
+    k.SleepUntil(beat * K::kBeat, 1, [&k, surface, to, beat] { FillTouch(k, surface, to, beat); });
     return 1;
 }
 uint32_t TouchPanel(K& k, C& c)
@@ -326,7 +339,7 @@ constexpr VitaNamed kDevices[] = {
     {"sceCtrlReadBufferPositive", ReadPad<false>}, {"sceCtrlReadBufferPositive2", ReadPad<false>}, {"sceCtrlReadBufferNegative", ReadPad<true>},
     {"sceCtrlSetSamplingMode", SetPadMode}, {"sceCtrlGetSamplingMode", GetPadMode}, {"sceCtrlGetControllerPortInfo", PadPorts}, {"sceCtrlIsMultiControllerSupported", OnePadOnly},
     {"sceTouchSetSamplingState", SetTouch}, {"sceTouchGetSamplingState", GetTouch}, {"sceTouchEnableTouchForce", TouchForce<true>},
-    {"sceTouchDisableTouchForce", TouchForce<false>}, {"sceTouchPeek", PeekTouch}, {"sceTouchRead", PeekTouch}, {"sceTouchGetPanelInfo", TouchPanel},
+    {"sceTouchDisableTouchForce", TouchForce<false>}, {"sceTouchPeek", PeekTouch}, {"sceTouchRead", ReadTouch}, {"sceTouchGetPanelInfo", TouchPanel},
     {"sceMotionStartSampling", MotionOn}, {"sceMotionStopSampling", MotionOff}, {"sceMotionGetState", MotionState}, {"sceMotionGetSensorState", MotionSensor},
     {"sceMotionGetBasicOrientation", BasicOrientation}, {"sceMotionSetDeadband", SetMotion<0>}, {"sceMotionGetDeadband", GetMotion<0>},
     {"sceMotionSetTiltCorrection", SetMotion<1>}, {"sceMotionGetTiltCorrection", GetMotion<1>}, {"sceMotionSetGyroBiasCorrection", SetMotion<2>}, {"sceMotionGetGyroBiasCorrection", GetMotion<2>},

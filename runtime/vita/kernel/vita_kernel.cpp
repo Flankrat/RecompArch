@@ -151,6 +151,7 @@ void VitaKernel::Dispatch(int number, uint64_t start)
             if (o && o->kind == Object::EventFlag && w->answer) memory.Write(w->answer, o->bits);
             if (o) Serve(*o);                       // it was in the way of those behind it, perhaps
             if (w->then) w->then();
+            if (m_ended) return;                    // (the host may end the program when it is asked for a touch)
         }
         t->state = Thread::Running;
         t->core = number;
@@ -383,7 +384,8 @@ uint32_t VitaKernel::Wait(Object* o, int asks, uint32_t timeout, uint32_t late)
     w.asks = asks;
     w.late = late;
     w.timeLeft = timeout;
-    w.until = timeout ? m_cores[m_core].clock + (uint64_t)memory.Read<uint32_t>(timeout) * kCyclesPerUs : kNever;
+    w.since = m_cores[m_core].clock;
+    w.until = timeout ? w.since + (uint64_t)memory.Read<uint32_t>(timeout) * kCyclesPerUs : kNever;
     t.state = Thread::Waiting;
     t.readyAt = w.until;
     t.order = ++m_order;
@@ -394,10 +396,11 @@ uint32_t VitaKernel::Wait(Object* o, int asks, uint32_t timeout, uint32_t late)
 }
 void VitaKernel::Stop(Wish& w)
 {
-    const uint64_t clock = m_cores[m_core].clock;
+    // (another core's clock may be behind the thread's: its time doesn't go back)
+    w.since = std::max(w.since, m_cores[m_core].clock);
     if (w.object) std::erase(w.object->waiting, &w);
     w.object = nullptr;
-    if (w.timeLeft && w.until != kNever) memory.Write<uint32_t>(w.timeLeft, w.until > clock ? (uint32_t)((w.until - clock) / kCyclesPerUs) : 0);
+    if (w.timeLeft && w.until != kNever) memory.Write<uint32_t>(w.timeLeft, w.until > w.since ? (uint32_t)((w.until - w.since) / kCyclesPerUs) : 0);
     w.timeLeft = 0;
 }
 void VitaKernel::Wake(Wish& w, uint32_t result)
@@ -410,9 +413,10 @@ void VitaKernel::Wake(Wish& w, uint32_t result)
         w.over = true;
         return;
     }
+    const uint64_t at = w.since + kWakeDelay;
     t.wait.reset();
     t.registers.r[0] = result;
-    MakeReady(t, m_cores[m_core].clock + kWakeDelay);
+    MakeReady(t, at);
 }
 void VitaKernel::Delay(uint64_t us) { SleepUntil(m_cores[m_core].clock + us * kCyclesPerUs); }
 void VitaKernel::SleepUntil(uint64_t cycles, uint32_t result, std::function<void()> then)
@@ -797,7 +801,7 @@ void VitaKernel::Interrupt(Thread& t)
     if (t.wait)
     {
         t.pause->wait = std::move(t.wait);
-        MakeReady(t, m_cores[m_core].clock + kWakeDelay);
+        MakeReady(t, std::max(t.pause->wait->since, m_cores[m_core].clock) + kWakeDelay);
     }
     NextCallback(t);
 }
@@ -832,6 +836,7 @@ void VitaKernel::CallbackDone(Thread& t)
     }
     // Still not what it waits for: on it waits. (If its time has run out meanwhile it is told right away)
     t.wait = std::move(p->wait);
+    t.wait->since = m_cores[m_core].clock;
     t.state = Thread::Waiting;
     t.readyAt = t.wait->until;
     t.order = ++m_order;
