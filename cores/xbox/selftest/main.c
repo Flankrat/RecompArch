@@ -39,12 +39,14 @@ static void check(int ok, const char *what)
 /* A worker that parks itself (NtSuspendThread on the current thread) each time it is told to, twice,
  * as a title's loader threads do, and says when it runs again. */
 static HANDLE s_go, s_awake;
+static volatile LONG s_parks_now;   /* how often it got to its park */
 static DWORD WINAPI parks_itself(LPVOID unused)
 {
     int i;
     (void)unused;
     for (i = 0; i < 2; i++) {
         WaitForSingleObject(s_go, INFINITE);
+        InterlockedIncrement(&s_parks_now);
         xbox_NtSuspendThread((HANDLE)(LONG_PTR)-2, NULL);
         SetEvent(s_awake);
     }
@@ -139,9 +141,11 @@ static void guest_priorities(void)
         worker = CreateThread(NULL, 0, parks_itself, NULL, CREATE_SUSPENDED, NULL);
         xbox_GuestThreadInit(worker);
         xbox_KeSetBasePriorityThread(worker, i ? 0 : -2);
+        s_parks_now = 0;
         ResumeThread(worker);
         SetEvent(s_go);
-        Sleep(200);   /* (parked by now) */
+        while (!s_parks_now) Sleep(10);
+        Sleep(100);   /* (parked by now) */
         xbox_NtResumeThread(worker, NULL);
         check((WaitForSingleObject(s_awake, i ? 10000 : 200) == WAIT_OBJECT_0) == (i == 1),
               i ? "an equal worker is woken at once" : "a lower worker doesn't run before its waker waits");
@@ -160,18 +164,28 @@ static void guest_priorities(void)
 /* ---- patch 0040: the same rules in the cases patch 0011 left out ---- */
 
 /* A worker that suspends itself for its next job, over and over, and counts its runs. */
-typedef struct { volatile LONG runs, stop; HANDLE thread; } Worker;
+typedef struct { volatile LONG runs, stop, stops_now; HANDLE thread; } Worker;
 
 static DWORD WINAPI counts_its_runs(LPVOID param)
 {
     Worker *w = (Worker *)param;
     for (;;) {
+        InterlockedIncrement(&w->stops_now);
         xbox_NtSuspendThread((HANDLE)(LONG_PTR)-2, NULL);
         if (w->stop) break;
         InterlockedIncrement(&w->runs);
     }
     xbox_GuestThreadDone();
     return 0;
+}
+
+/* Until it has got to its first own suspend, and a moment for the call itself. Not a fixed time: on a busy PC a thread of
+ * low priority may need longer to start, and a resume that comes before counts otherwise (it is kept for that suspend). */
+static void worker_stops(Worker *w)
+{
+    int i;
+    for (i = 0; i < 1000 && !w->stops_now; i++) Sleep(10);
+    Sleep(100);
 }
 
 static void worker_start(Worker *w, LONG priority)
@@ -181,7 +195,7 @@ static void worker_start(Worker *w, LONG priority)
     xbox_GuestThreadInit(w->thread);
     xbox_KeSetBasePriorityThread(w->thread, priority);
     ResumeThread(w->thread);
-    Sleep(100);   /* (suspended itself by now) */
+    worker_stops(w);
 }
 
 static void worker_end(Worker *w)
@@ -303,6 +317,7 @@ static void order_of_threads(void)
     count = 9; xbox_NtResumeThread(w.thread, &count);
     check(count == 0, "... and a second time 0");
     xbox_GuestThreadResumesDue();
+    worker_stops(&w);
     check(ran(&w, 0), "... and the second one doesn't count as a wake for later");
     count = 9; xbox_NtResumeThread(w.thread, &count);
     check(count == 1, "a thread created suspended runs once its creator waits");

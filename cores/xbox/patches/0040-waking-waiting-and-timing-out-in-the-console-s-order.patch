@@ -11,6 +11,9 @@ Threads:
   counts as a real one, though the transfer is over at once here.
 - A thread is suspended by another only between interrupts and DPCs (under the one-CPU gate), and the
   resumes it holds back pass to the one that suspended it.
+  A thread that needs the gate for that, or for a time-out (below), asks for it closely instead of
+  queueing, as a suspended thread in the queue would keep the others asleep; and who leaves the gate
+  while somebody asks lets the others on its processor run first.
 - A thread's place in the table is freed when it ends. There are 128; a title that starts a
   thread for every load ran out of them, and early wakes were lost again.
 USB:
@@ -198,10 +201,32 @@ index 90ba2d5..5253fd9 100644
  
  void xbox_GuestCpuJoin(void)
 diff --git a/src/kernel/kernel_hal.c b/src/kernel/kernel_hal.c
-index 45d548c..159a173 100644
+index 45d548c..da30a1f 100644
 --- a/src/kernel/kernel_hal.c
 +++ b/src/kernel/kernel_hal.c
-@@ -668,6 +668,64 @@ static void irq_release_point(void)
+@@ -230,6 +230,7 @@ static XBOX_THREAD_LOCAL int t_dispatch_gate_held;
+  * runs a posted interrupt (see xbox_IrqPost). */
+ static XBOX_THREAD_LOCAL int t_gate_depth;
+ static volatile LONG s_gate_owner;
++static volatile LONG s_gate_asked;      /* somebody has just found it taken (xbox_DispatchGateEnterPolling) */
+ 
+ static BOOL CALLBACK dispatch_gate_init(PINIT_ONCE once, PVOID param, PVOID *ctx)
+ {
+@@ -270,6 +271,13 @@ static void gate_leave_raw(void)
+     if (--t_gate_depth == 0)
+         InterlockedExchange(&s_gate_owner, 0);
+     LeaveCriticalSection(&s_dispatch_gate);
++    /* On one processor a thread that asks for the gate would otherwise only
++     * run when this one's time is up, and that is mostly while it holds it.
++     * (Once for each time it asks: it may be suspended meanwhile.) */
++    if (s_gate_asked && !t_gate_depth) {
++        s_gate_asked = 0;
++        SwitchToThread();
++    }
+ }
+ 
+ unsigned long xbox_DispatchGateOwner(void)
+@@ -668,6 +676,83 @@ static void irq_release_point(void)
      gate_leave_raw();
  }
  
@@ -226,13 +251,32 @@ index 45d548c..159a173 100644
 +
 +/* A critical section wakes one waiter and no other until that one has run: a
 + * waiter that is suspended at that moment would keep all others asleep. So a
-+ * thread that can be suspended here asks again and again instead. */
++ * thread that can be suspended here asks again and again instead.
++ *
++ * Not only once a Sleep: that lasts up to a whole tick of the host's clock
++ * (15.6 ms on Windows), and where two threads take the gate by turns it is free
++ * for microseconds only. Asked once a tick it was found taken for seconds, and
++ * a wait of 20 ms took up to 9.5 s. So it is asked for closely, and only
++ * between two such spells does this thread sleep. SwitchToThread lets a holder
++ * on the same processor go on; whoever leaves the gate meanwhile does the same
++ * for this one (gate_leave_raw). */
++#define GATE_ASK_NS 2000000ull
 +void xbox_DispatchGateEnterPolling(void)
 +{
-+    if (!xbox_DispatchGateOn())
++    uint64_t since;
++
++    if (!xbox_DispatchGateOn() || gate_try())
 +        return;
-+    while (!gate_try())
-+        Sleep(1);
++    since = xbox_HostNowNs();
++    while (s_gate_asked = 1, !gate_try()) {
++        if (xbox_HostNowNs() - since < GATE_ASK_NS) {
++            SwitchToThread();
++        } else {
++            Sleep(1);
++            since = xbox_HostNowNs();
++        }
++    }
++    s_gate_asked = 0;
 +}
 +
 +/* The device makes the pass it owes, its interrupt runs here, and then the
