@@ -81,6 +81,20 @@ def playstation(rom, out_dir, missed):
     return files
 
 
+def nintendo_ds(rom, out_dir, missed):
+    # (code that is never found is interpreted, as on the PlayStation; no list of what was missed yet)
+    import nds_recomp
+    import nds_rom
+    try:
+        game = nds_rom.NdsRom(rom)
+        report = nds_recomp.recompile(game, out_dir)
+    except nds_rom.NdsError as e:
+        raise OSError(str(e)) from e
+    print(f'{report.functions} functions, {report.instructions} instructions ({report.hard} left to the interpreter); '
+          f'{len(report.files)} files', flush=True)
+    return [os.path.join(out_dir, name) for name in report.files]
+
+
 # (A console whose family is a library beside the program, runtime/install/library_consoles.h, has its entry in a file of its own,
 # tools/library_cores/core_<console>.py, which defines CORE. All of them are added below.)
 #
@@ -89,7 +103,9 @@ def playstation(rom, out_dir, missed):
 # where both are declared), and every file the result depends on (the build kit holds them:
 # tools/stage_build_kit.py). Besides:
 #   'flags'  more flags for the compiler
-#   'std'    'gnu++20': the console's files that end with .cpp are C++ of that kind. There is no C++ library (the console's own
+#   'targets', 'target_flags'  the systems it can be built for, and flags for one of them
+#   'cxx'    True: all of it is C++, the file with what the library exports too (CXX_FLAGS)
+#   'std'    'gnu++20': only the console's files that end with .cpp are C++, of that kind. There is no C++ library (the console's own
 #            kit folder, in 'flags', has stand-ins for the headers it includes), no exceptions, no code that runs at load
 #   'build'  function(Job) instead of 'recompile': builds the library its own way; None, or a sentence that says what is wrong.
 #            The library must hold Job.stamp in a string it exports as recomp_rom_stamp
@@ -132,6 +148,25 @@ CORES = {
         'files': ('tools/ps1/exe.py', 'tools/ps1/__init__.py', 'tools/mips/__init__.py', 'tools/mips/emit.py', 'tools/mips/flow.py', 'tools/mips/isa.py',
                   'tools/mips/semantics.py', 'runtime/ps1/ps1_play.h', 'runtime/ps1/ps1_bus.h', 'runtime/mips/mips_state.h', 'runtime/mips/mips_ops.h'),
     },
+    # C++ without any C++ library: melonDS's objects through runtime/nds/library/nds_view.h, which exists for the
+    # targets below only (runtime/nds/nds_game_library.h). The entry file exports recomp_nds_game itself.
+    'core_nds': {
+        'recompile': nintendo_ds,
+        'cxx': True,
+        'header': 'nds/library/nds_game_entry.cpp',
+        'export': '',
+        'declare': '',
+        'flags': ('-DNDS_GAME_LIBRARY',),
+        'targets': ('windows', 'linux'),
+        # (the ARM9's long functions can need more than a page of stack: no probe, which would be a C library call)
+        'target_flags': {'windows': ('-mno-stack-arg-probe',)},
+        'files': ('tools/nds_recomp.py', 'tools/nds_rom.py', 'tools/arm/emit_blocks.py', 'tools/arm/emit_functions.py',
+                  'tools/arm/flow.py', 'tools/arm/isa.py', 'tools/arm/neon.py', 'tools/arm/semantics.py', 'tools/arm/text.py',
+                  'tools/arm/thumb2.py', 'tools/arm/unwind.py', 'tools/arm/v5te.py', 'tools/arm/v6k.py', 'tools/arm/v7a.py',
+                  'runtime/nds/nds_code.h', 'runtime/nds/library/nds_game_entry.cpp', 'runtime/nds/library/nds_game_abi.h',
+                  'runtime/nds/library/nds_view.h', 'runtime/nds/library/nds_view_windows.h', 'runtime/nds/library/nds_view_linux.h',
+                  'runtime/arm/arm_ops.h', 'runtime/arm/arm_v5te.h'),
+    },
 }
 OWN = 'tools/build_rom_code.py'
 LIBRARY_CORES = 'tools/library_cores'
@@ -155,6 +190,10 @@ def library_cores(folder=os.path.join(ROOT, *LIBRARY_CORES.split('/'))):
 CORES.update(library_cores())
 FLAGS = ['-std=gnu11', '-O2', '-ffreestanding', '-nostdlibinc', '-fno-strict-aliasing', '-fno-stack-protector',
          '-fno-asynchronous-unwind-tables', '-w']
+# (C++ cores: no exceptions or run-time types, which would need the C++ library; no multiply-add fusing, so
+# that compiled code gives the interpreter's bits)
+CXX_FLAGS = ['-std=c++20', '-O2', '-ffreestanding', '-nostdlibinc', '-fno-exceptions', '-fno-rtti', '-fno-strict-aliasing',
+             '-ffp-contract=off', '-fno-stack-protector', '-fno-asynchronous-unwind-tables', '-w']
 
 
 def stamp(core, root=ROOT):
@@ -193,11 +232,13 @@ def stamps_cpp():
 def library_c(core):
     """The file with what the library exports: the game's tables and the stamp"""
     c = CORES[core]
+    export = f'EXPORT {c["export"]}\n' if c['export'] else ''   # (or the header exports it: core_nds)
+    linkage = 'extern "C" ' if c.get('cxx') else ''             # (the same name as from C)
     return (f'/* written by tools/build_rom_code.py */\n#include "{c["header"]}"\n'
             '#ifdef _WIN32\n#define EXPORT __declspec(dllexport)\n'
             '#else\n#define EXPORT __attribute__((visibility("default")))\n#endif\n'
-            f'{c["declare"]}\nEXPORT {c["export"]}\n'
-            f'EXPORT const char recomp_rom_stamp[] = "{stamp(core)}";\n')
+            f'{c["declare"]}\n{export}'
+            f'{linkage}EXPORT const char recomp_rom_stamp[] = "{stamp(core)}";\n')
 
 
 class Progress:
@@ -211,6 +252,9 @@ class Progress:
 
 def build(a, progress):
     import build_game_dll as dll
+    core = CORES[a.core]
+    if a.target not in core.get('targets', (a.target,)):
+        return f"the {a.core} games' code can't be built for {a.target} yet"
     with open(a.rom, 'rb') as f:
         rom = f.read()
     work = os.path.abspath(a.work or a.out + '.build')
@@ -219,24 +263,25 @@ def build(a, progress):
     os.makedirs(objs, exist_ok=True)
     progress(1, 0, 0, "Reading the game's code")
     missed = a.missed if a.missed and os.path.exists(a.missed) else None
-    if 'build' in CORES[a.core]:
+    if 'build' in core:
         out = os.path.abspath(a.out)
         os.makedirs(os.path.dirname(out), exist_ok=True)
-        problem = CORES[a.core]['build'](Job(os.path.abspath(a.rom), out, work, missed and os.path.abspath(missed), dll.find_llvm(a.llvm),
+        problem = core['build'](Job(os.path.abspath(a.rom), out, work, missed and os.path.abspath(missed), dll.find_llvm(a.llvm),
                                              a.target, max(1, a.jobs), progress, stamp(a.core)))
         return problem or (None if os.path.isfile(out) else "the game's code was not built (see the log)")
-    files = CORES[a.core]['recompile'](rom, gen, missed)
-    entry = os.path.join(gen, 'library.c')
+    files = core['recompile'](rom, gen, missed)
+    entry = os.path.join(gen, 'library.cpp' if core.get('cxx') else 'library.c')
     write_if_changed(entry, library_c(a.core))
     files = [*files, entry]
 
     llvm = '' if os.environ.get('RECOMP_LLVM_DRIVER') else dll.find_llvm(a.llvm)
     clang_cmd, clang = dll.tool(llvm, 'clang')
-    flags = [*FLAGS, *dll.TARGET[a.target], '-I' + os.path.join(ROOT, 'runtime'),
-             '-I' + os.path.join(ROOT, 'runtime', os.path.dirname(CORES[a.core]['header'])), *CORES[a.core].get('flags', ())]
+    flags = [*(CXX_FLAGS if core.get('cxx') else FLAGS), *dll.TARGET[a.target], '-I' + os.path.join(ROOT, 'runtime'),
+             '-I' + os.path.join(ROOT, 'runtime', os.path.dirname(core['header'])), *core.get('flags', ()),
+             *core.get('target_flags', {}).get(a.target, ())]
     if os.environ.get('RECOMP_CLANG_RESOURCE_DIR'):
         flags += ['-resource-dir', os.environ['RECOMP_CLANG_RESOURCE_DIR']]
-    std = CORES[a.core].get('std')
+    std = core.get('std')
     cxx_flags = [*(f for f in flags if f != '-std=gnu11'), f'-std={std}', '-nostdinc++', '-fno-exceptions', '-fno-rtti', '-fno-threadsafe-statics']
     signature = hashlib.sha1('\n'.join([clang, *flags, *(cxx_flags if std else ())]).encode()).hexdigest()
     sig_file = os.path.join(objs, 'flags.sha1')
