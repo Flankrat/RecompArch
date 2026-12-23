@@ -255,6 +255,22 @@ static void Contradictions(std::mt19937& r)
         g.One(6), g.One(4), g.Send(2, 0x20, { 1, 2, 3, 4 }, nullptr);
         Check(!chip.Written() && chip.File() == old, "written after write-disable");
     }
+    {   // a kind the player has chosen: a command it doesn't have does nothing
+        const Bytes old = Noise(r, k8.size);
+        NdsSaveChip chip(old, {}, k8.size);
+        Game g{ k8, chip, old };
+        g.One(6), g.Send(0x0A, 0x20, { 1, 2, 3, 4 }, nullptr);
+        g.One(6), g.Send(0xDB, 0x20, { 1 }, nullptr);
+        Check(chip.Sure() && chip.File() == old, "an EEPROM took a flash command");
+    }
+    {   // a short write over the beginning of a longer one: both count, also from the notes
+        Host h{ Bytes() };
+        Game g{ k64, h.chip, Bytes(k64.size, 0xFF) };
+        g.Write(0x100, Bytes(40, 7));
+        g.Write(0x100, { 7, 1, 2, 3 });       // (the same first byte: the same command under every reading but for its length)
+        h.Write();
+        Check(Same(NdsSaveChip(h.disk, h.notes, k64.size).File(), g.real), "a short write swallowed a longer one");
+    }
     {   // another game's save: a flash game, and a file that no flash chip can have left
         const Bytes old = Noise(r, k64.size);
         Host h(old);
