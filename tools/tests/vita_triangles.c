@@ -156,7 +156,7 @@ int start(void)
     sceGxmShaderPatcherRegisterProgram(g_patcher, &g_vertex, &g_vertexId);
     for (int i = 0; i < 4; i++) sceGxmShaderPatcherRegisterProgram(g_patcher, &g_fragment[i], &g_fragmentId[i]);
     for (u32 what; (what = word()) != 0;)
-        if (what == 1)          /* a scene: where, form, width, height, stride, whether there is depth, and with what it begins */
+        if (what == 1)          /* a scene: where, form, width, height, stride, whether there is depth, with what it begins, words of the surface changed */
         {
             const u32 at = word(), form = word(), width = word(), height = word(), stride = word(), depth = word();
             const float begins = number();
@@ -166,6 +166,11 @@ int start(void)
             sceGxmColorSurfaceInit(g_color, form, 0, 0, 0, width, height, stride, g_frame + at);
             sceGxmDepthStencilSurfaceInit(g_depth, 0x00044000, 0, 64, g_host, 0);
             sceGxmDepthStencilSurfaceSetBackgroundDepth(g_depth, begins);
+            for (u32 n = word(); n; n--)        /* words of the surface the program writes over itself, after its set-up was checked */
+            {
+                const u32 i = word();
+                g_color[i % 12] = word();
+            }
             const int result = sceGxmBeginScene(g_context, 0, target, 0, 0, 0, g_color, depth ? g_depth : 0);
             if (result) sceClibPrintf("scene %x\n", result);
         }

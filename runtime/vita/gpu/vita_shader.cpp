@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-// Where the fields of an instruction and of a GXP file's head lie, and what a move does: Vita3K (shader/src/usse_translator_entry.cpp,
-// usse_decode_helpers.cpp, translator/data.cpp, gxm/include/gxm/types.h, 187b09e, GPL-2.0-or-later). The code is ours. SPIR-V: Khronos' specification.
+// Where the fields of an instruction and of a GXP file's head lie, and what a move does: Vita3K (187b09e, GPL-2.0-or-later: shader/src/usse_translator_entry.cpp,
+// shader/src/usse_decode_helpers.cpp, shader/src/translator/data.cpp, shader/src/translator/special.cpp, shader/include/shader/usse_types.h,
+// gxm/include/gxm/types.h; as CREDITS.md lists them). The code is ours. SPIR-V: Khronos' specification.
 //
 // Only moves: so nothing has to be computed. Going through the program, a list says for every register which value lies in it, and at the end the
 // output registers' values are the result.

@@ -540,8 +540,11 @@ void VitaCard::Draw(const VitaMemory& memory, const G& g, const G::Scene& scene)
     if (c[1] != 0 && c[1] != 0x00100000) return v.Missing("a picture of this form");
     if (c[2] & 0x7FFFFFFF) return v.Missing("a picture that isn't in lines, or is made smaller");
     if (scene.depth && scene.depthSurface[0] & 6) v.Missing("depth that is kept from scene to scene");
+    // (the surface's words are the program's own, copied at the scene's beginning: whatever sceGxmColorSurfaceInit checked may have been written over since)
+    if (!width || !height || stride < width) return v.Missing("a picture without a size, or with lines shorter than it is wide");
     if (std::max(width, height) > v.properties.limits.maxImageDimension2D) return v.Missing("a picture of this size");
-    uint8_t* const picture = static_cast<uint8_t*>(memory.At(c[0], 4 * (stride * (height - 1) + width)));
+    const uint64_t span = 4 * ((uint64_t)stride * (height - 1) + width);           // (in 64 bits: a huge stride must not wrap round to a small span)
+    uint8_t* const picture = span <= 0xFFFFFFFF ? static_cast<uint8_t*>(memory.At(c[0], (uint32_t)span)) : nullptr;
     if (!picture) return v.Missing("a picture outside the program's memory");
     const VkFormat format = c[1] ? VK_FORMAT_B8G8R8A8_UNORM : VK_FORMAT_R8G8B8A8_UNORM;
     Inside::Target* const target = v.TargetFor(format, width, height);
@@ -580,7 +583,8 @@ void VitaCard::Draw(const VitaMemory& memory, const G& g, const G::Scene& scene)
     v.vkCmdCopyBufferToImage(v.list, v.shared, target->color.image, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &copy);
     v.Move(target->color.image, VK_IMAGE_ASPECT_COLOR_BIT, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL);
     VkClearValue first[2]{};
-    first[1].depthStencil = {scene.depth ? std::clamp(std::bit_cast<float>(scene.depthSurface[3]), 0.0f, 1.0f) : 1.0f, scene.depth ? scene.depthSurface[4] & 0xFF : 0};
+    const float background = scene.depth ? std::bit_cast<float>(scene.depthSurface[3]) : 1.0f;       // (the program's own word: it may be no number at all)
+    first[1].depthStencil = {std::isnan(background) ? 1.0f : std::clamp(background, 0.0f, 1.0f), scene.depth ? scene.depthSurface[4] & 0xFF : 0};
     VkRenderPassBeginInfo rb{VK_STRUCTURE_TYPE_RENDER_PASS_BEGIN_INFO};
     rb.renderPass = pass, rb.framebuffer = target->frame, rb.renderArea = {{}, {width, height}}, rb.clearValueCount = 2, rb.pClearValues = first;
     v.vkCmdBeginRenderPass(v.list, &rb, VK_SUBPASS_CONTENTS_INLINE);

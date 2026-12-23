@@ -47,12 +47,13 @@ class Model:
         self.near = [0] * len(self.memory)              # how many steps off it may be: one for each time it was blended
         self.order, self.write, self.cull = LESS_EQUAL, True, 0
 
-    def scene(self, y, width=64, height=48, form=0, first=None):
+    def scene(self, y, width=64, height=48, form=0, first=None, poke=()):
+        """poke: (word, value) pairs the program writes into its surface's description after sceGxmColorSurfaceInit"""
         self.at, self.width, self.height, self.form = WIDTH * y, width, height, form
         self.depth = [F(1 if first is None else first)] * (width * height)
         self.view = [F(width, 2), F(width, 2), F(height, 2), F(-height, 2), F(1, 2), F(1, 2)]
         self.clip = (0, 0, width - 1, height - 1)
-        self.list += [1, 4 * self.at, form, width, height, WIDTH, first is not None, bits(float(first or 0))]
+        self.list += [1, 4 * self.at, form, width, height, WIDTH, first is not None, bits(float(first or 0)), len(poke), *(w for pair in poke for w in pair)]
 
     def end(self):
         self.list.append(3)
@@ -310,6 +311,20 @@ class PictureTest(kernel.Programs):
         m.draw(corners, (9, 8, 7, 6))
         m.end()
         self.check(m, ['a shader with a color nobody has written', "a shader with an instruction that isn't there yet (0123456789abcdef)", 'lines, points and edges'])
+
+    def test_surface_written_over(self):
+        """A program writes over its surface's description after it was set up: a stride that would wrap round in 32 bits, no height, short lines.
+        Each scene is left out with a word, nothing outside the program's memory is touched, and a right scene after them is still drawn"""
+        m = Model(48)
+        corners = [(2, 2, 0), (60, 3, 0), (31, 44, 0)]
+        for poke in (((3, 5 << 16 | 1), (4, 0x40000001)), ((3, 64),), ((4, 32),), ((3, 0xFFFF << 16 | 64), (4, 0x10000))):
+            m.scene(0, poke=poke)
+            m.draw(corners, (1, 1, 1, 1), there=False)
+            m.end()
+        m.scene(0)
+        m.draw(corners, (9, 8, 7, 6))
+        m.end()
+        self.check(m, ['a picture outside the program\'s memory', 'a picture without a size, or with lines shorter than it is wide', 'a picture of this size'])
 
 
 if __name__ == '__main__':
