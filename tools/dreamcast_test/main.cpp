@@ -445,6 +445,39 @@ struct Scene
     void Draw() { Send(m, {0, 0, 0, 0, 0, 0, 0, 0}), m.Write(0xA05F8014, 1, 4); }
 };
 constexpr uint32_t SOLID = 1u << 29 | 2 << 22;
+
+// FPSCR's flags belong to the program. What the machine computes for itself meanwhile (colours out of the graphics
+// chip's lists, a picture, a hash table that grows) leaves none, and takes none of the program's away
+static void CheckFlags()
+{
+    for (const uint32_t own : {0x00u, 0x20u})       // the program's own: none; a division by zero
+        for (int part = 0; part < 4; part++)
+        {
+            Scene s;
+            DcMachine& m = s.m;
+            Start(m, 0x8C010000);
+            Put(m, 0x8C010000, {uint16_t(own ? 0xF123 : 0x0009), 0x6012, 0x7104, 0x0283, 0x4310, 0x8BFA, 0xAFFE, 0x0009});     // [fdiv fr2,fr1]; 1: mov.l @r1,r0; add #4,r1; pref @r2; dt r3; bf 1b
+            m.cpu.r[1] = 0x8C100000, m.cpu.r[2] = 0x8C100000, m.cpu.r[3] = 200;
+            m.cpu.fpscr = SH_FPSCR_DN | 1, m.cpu.fr[1] = 0x3F800000, m.cpu.fr[2] = 0;
+            if (part == 0) m.cpu.r[1] = 0xA1000000;                 // 200 places nothing answers at, each remembered
+            if (part == 1)                                          // 200 corners of a strip, their colour in one word
+            {
+                Send(m, {0x80000000, 7u << 29, SOLID, 0, 0, 0, 0, 0});
+                uint32_t at = 0xE0000000;
+                for (const uint32_t w : {0xE0000000u, F(3), F(5), F(1), 0u, 0u, 0x12345678u, 0u}) m.Write(at, w, 4), at += 4;
+                m.cpu.r[2] = 0xE0000000;
+            }
+            if (part == 2) s.Triangle(0, 0, SOLID, 0, 0x12345678), Send(m, {0, 0, 0, 0, 0, 0, 0, 0}),       // the program has a picture drawn, and events follow
+                Put(m, 0x8C010000, {uint16_t(own ? 0xF123 : 0x0009), 0x2652, 0xAFFE, 0x0009}), m.cpu.r[5] = 1, m.cpu.r[6] = 0xA05F8014;     // mov.l r5,@r6
+            if (part == 3) m.bios_call = [](int, DcBiosRegs& r) { volatile float x = 1, y = 3; r.r[0] = F(x / y); }, m.cpu.r[3] = 1, m.PrepareBios(),
+                Put(m, 0x8C010000, {uint16_t(own ? 0xF123 : 0x0009), 0x440B, 0x0009, 0xAFFE, 0x0009}), m.cpu.r[4] = m.BiosHost().call_address[0];       // jsr @r4
+            m.Run(m.now() + (part == 2 ? DC_CLOCK / 50 : 20000));
+            CHECK((m.cpu.fpscr & 0x7C) == own);
+            CHECK(part || m.unknown.size() == 200);
+            CHECK(part != 2 || m.drawings == 1);
+            CHECK(part != 3 || m.cpu.r[0] == 0x3EAAAAAA);
+        }
+}
 static void CheckDrawing()
 {
     {   // both ways round, and leaving one of them out
@@ -1705,7 +1738,7 @@ int main(int argc, char** argv)
         auto next = [&]() -> const char* { return i + 1 < argc ? argv[++i] : ""; };
         if (a == "--check")
         {
-            CheckMemory(), CheckLimits(), CheckTransfers(), CheckScanLines(), CheckTimers(), CheckWatchdog(), CheckInterrupts(), CheckTwo(), CheckBeam(), CheckDrawing(), CheckVmu(), CheckDisc();
+            CheckMemory(), CheckLimits(), CheckTransfers(), CheckScanLines(), CheckTimers(), CheckWatchdog(), CheckInterrupts(), CheckTwo(), CheckBeam(), CheckDrawing(), CheckFlags(), CheckVmu(), CheckDisc();
             CheckCrashes(), CheckDrawStart(), CheckShown(), CheckMoreInterrupts(), CheckMoreTransfers(), CheckVmuGuards(), CheckKeyboard(), CheckLists(), CheckMoreDrawing(), CheckManyLayers(), CheckParts(), CheckSorted(), CheckSmallerCopies(), CheckOverwrittenCode(), CheckBios(), CheckCalls(), CheckSaves();
             std::printf("%s\n", bad ? "FAILED" : "all right");
             return bad != 0;

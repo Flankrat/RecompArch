@@ -63,6 +63,32 @@ static inline uint32_t sh4_host_fpu_flags(void)
 #endif
 }
 static inline void sh4_host_fpu_keep(ShCpu* cpu) { SH_FPSCR |= sh4_host_fpu_flags(); }
+// Host code in the middle of guest code (a device's register, a system call, an event) computes too, and
+// that sets the same flags: sh4_host_fpu_mark before it and sh4_host_fpu_back after it leave the program's
+// flags as they were. The rounding isn't touched.
+static inline uint32_t sh4_host_fpu_mark(void)
+{
+    __asm__ volatile("" : : : "memory");
+#if SH_HOST_X86
+    return _mm_getcsr() & 0x3Fu;
+#else
+    uint64_t s;
+    __asm__ volatile("mrs %0, fpsr" : "=r"(s));
+    return (uint32_t)s;
+#endif
+}
+static inline void sh4_host_fpu_back(uint32_t mark)
+{
+    __asm__ volatile("" : : : "memory");
+#if SH_HOST_X86
+    const unsigned s = _mm_getcsr();             // (reading costs less than writing, and mostly nothing has changed)
+    if (SH_UNLIKELY((s & 0x3Fu) != mark)) _mm_setcsr((s & ~0x3Fu) | mark);
+#else
+    uint64_t s;
+    __asm__ volatile("mrs %0, fpsr" : "=r"(s));
+    if (SH_UNLIKELY((uint32_t)s != mark)) __asm__ volatile("msr fpsr, %0" : : "r"((uint64_t)mark));
+#endif
+}
 static inline void sh4_host_fpu_invalid(void)    // sets the invalid flag
 {
 #if SH_HOST_X86

@@ -14,9 +14,19 @@
 
 static DcMachine& Of(ShCpu* cpu) { return *static_cast<DcMachine*>(static_cast<DcBusHead*>(cpu->user)); }
 
+// Around everything of ours that runs while the program does: the flags the PC collects belong to the program
+// (sh_fpu.h), and our own sums, or the library's, must not add to them.
+struct HostCode
+{
+    const uint32_t flags = sh4_host_fpu_mark();
+    HostCode() = default;
+    HostCode(const HostCode&) = delete;
+    ~HostCode() { sh4_host_fpu_back(flags); }
+};
+
 // ---- the hooks of dc_bus.h
-uint32_t DcRead(ShCpu* cpu, uint32_t a, int size) { return Of(cpu).Read(a, size); }
-void DcWrite(ShCpu* cpu, uint32_t a, uint32_t v, int size) { Of(cpu).Write(a, v, size); }
+uint32_t DcRead(ShCpu* cpu, uint32_t a, int size) { HostCode ours; return Of(cpu).Read(a, size); }
+void DcWrite(ShCpu* cpu, uint32_t a, uint32_t v, int size) { HostCode ours; Of(cpu).Write(a, v, size); }
 void DcSrWritten(ShCpu* cpu) { Of(cpu).attention = true; }     // (recompiled code returns by itself after these two)
 void DcSleep(ShCpu* cpu) { Of(cpu).sleeping = Of(cpu).attention = true; }
 
@@ -33,6 +43,7 @@ void DcMachine::Exception(uint32_t code, uint32_t return_pc)
     cpu.pc = return_pc;
     char text[100];
     std::snprintf(text, sizeof text, "exception %03X at %08X while handling another one: the program has stopped", code, return_pc);
+    HostCode ours;
     if (log && !stopped) log(text);
     Leave(DC_LEAVE_CRASHED);
 }
@@ -58,12 +69,14 @@ void DcIllegal(ShCpu* cpu, uint32_t op, uint32_t pc, int in_slot)
     {
         cpu->pc = cpu->pr;                          // the call returns to its caller unless it decides otherwise
         cpu->cycles -= EXCEPTION_COST;              // (a caller at the call's own address mustn't stop the clock either)
+        HostCode ours;
         m.host_call(int((pc & DC_RAM_MASK) / 2));
         m.attention = true;
         return;
     }
     if (++m.illegal <= DC_ILLEGAL_LOGGED && m.log)
     {
+        HostCode ours;
         char text[80];
         std::snprintf(text, sizeof text, "illegal instruction %04X at %08X%s", op, pc, in_slot ? " in a delay slot" : "");
         m.log(text);
@@ -81,8 +94,9 @@ void DcPref(ShCpu* cpu, uint32_t a)
     DcMachine& m = Of(cpu);
     const uint32_t which = a >> 5 & 1, to = (m.qacr[which] & 0x1C) << 24 | (a & 0x03FFFFE0);
     const uint8_t* q = m.store_queue + which * 32;
-    if (dc_is_ram(to)) std::memcpy(m.ram + (to & DC_RAM_MASK), q, 32);
-    else if ((to >> 26 & 7) == 4) m.Area4(to, q, 32);
+    if (dc_is_ram(to)) { std::memcpy(m.ram + (to & DC_RAM_MASK), q, 32); return; }
+    HostCode ours;
+    if ((to >> 26 & 7) == 4) m.Area4(to, q, 32);
     else
         for (int i = 0; i < 32; i += 4)
         {
@@ -189,7 +203,10 @@ void DcMachine::Interpreted(uint32_t pc, uint64_t cycles)
     interpreted_time_ += cycles;
     interpreted_[dc_is_ram(pc) ? (pc & DC_RAM_MASK) >> 6 : interpreted_.size() - 1]++;
     if (begins_ && dc_is_ram(pc))
+    {
+        HostCode ours;
         if (begun_.size() < BEGUN_LIMIT || begun_.count(pc)) begun_[pc]++;
+    }
     begins_ = false;
 }
 std::string DcMachine::NativeReport() const
@@ -256,6 +273,7 @@ void DcMachine::Run(uint64_t until)
             const auto e = std::min_element(std::begin(due), std::end(due));
             if (*e > now()) break;
             *e = DC_NEVER;
+            HostCode ours;
             Happen(int(e - std::begin(due)));
         }
         attention = false;
@@ -728,7 +746,7 @@ void DcMachine::OwnCall(uint32_t pc)
     std::memcpy(regs.r, cpu.r, sizeof regs.r);
     regs.pc = regs.pr = cpu.pr;
     regs.sr = sh_get_sr(&cpu), regs.vbr = cpu.vbr, regs.fpscr = cpu.fpscr;
-    if (bios_call) bios_call(int(call), regs);
+    if (bios_call) { HostCode ours; bios_call(int(call), regs); }
     else regs.r[0] = ~0u;                           // nobody there: "not available"
     std::memcpy(cpu.r, regs.r, sizeof regs.r);
     cpu.pr = regs.pr, cpu.pc = regs.pc;
