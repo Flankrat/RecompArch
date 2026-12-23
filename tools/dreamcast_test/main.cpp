@@ -11,17 +11,23 @@
 //     --buttons HEX   what the player holds down
 //     --calls         the console's call entries are filled in, though nobody stands behind them yet: every call
 //                     answers "not available". Programs built with a library need the entries at least.
+//     --card FILE     the memory unit's file (made when the program writes)
 //     --report FILE   what of the program ran compiled (DcMachine::NativeReport)
 // Built with -DDC_CODE="file" the recompiled code in that file is used too; with -DDC_PROGRAM and the files
 // of tools/dreamcast/program.py, that program.
 #include <algorithm>
+#include <chrono>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <filesystem>
+#include <fstream>
+#include <iterator>
 #include <memory>
 #include <string>
 
 #include "dreamcast/dc_program.h"
+#include "dreamcast/dc_saves.h"
 #ifdef DC_CODE
 #include DC_CODE
 #endif
@@ -983,6 +989,134 @@ static void CheckVmu()
     CHECK(free_blocks == 200 && length == word(255, 0x4C));
 }
 
+// The player's saves on the disk: whatever happens, one whole file stays
+static void CheckSaves()
+{
+    namespace fs = std::filesystem;
+    std::error_code e;
+    const fs::path folder = fs::temp_directory_path() / ("dc-saves-" + std::to_string(std::chrono::steady_clock::now().time_since_epoch().count()));
+    const fs::path file = folder / "deep" / "unit.vmu";
+    auto beside = [&](const char* ending) { fs::path p = file; p += ending; return p; };
+    auto read = [](const fs::path& p) {
+        std::ifstream f(p, std::ios::binary);
+        return std::vector<uint8_t>(std::istreambuf_iterator<char>(f), {});
+    };
+    auto write = [](const fs::path& p, const std::vector<uint8_t>& d) { std::ofstream(p, std::ios::binary).write(reinterpret_cast<const char*>(d.data()), std::streamsize(d.size())); };
+    int lines = 0;
+    auto log = [&](const std::string&) { lines++; };
+    auto make = [&] { return DcSaveFile(file, 131072, DcVmu_Whole, log); };
+    // a file of `n` blocks from block `first` upwards, in entry `entry`; `contents` in all its bytes
+    auto add = [](DcVmu& v, int entry, int first, int n, uint8_t contents) {
+        uint8_t *d = &v.data[size_t(253 * 512 + entry * 32)], *table = &v.data[254 * 512];
+        d[0] = 0x33, d[2] = uint8_t(first), d[3] = 0, d[0x18] = uint8_t(n), d[0x19] = 0;
+        for (int b = first; b < first + n; b++)
+        {
+            const int next = b + 1 < first + n ? b + 1 : 0xFFFA;
+            table[b * 2] = uint8_t(next), table[b * 2 + 1] = uint8_t(next >> 8);
+            std::fill_n(v.data.begin() + b * 512, 512, contents);
+        }
+        v.changed = true;
+    };
+    // the tables
+    DcVmu v;
+    DcVmu_Format(v);
+    CHECK(DcVmu_Whole(v.data));
+    add(v, 0, 10, 5, 1), add(v, 15, 20, 1, 2);
+    CHECK(DcVmu_Whole(v.data));
+    const std::vector<uint8_t> good = v.data;
+    const struct { int at, value; } faults[] = {{254 * 512 + 12 * 2, 11},              // a chain in a ring
+        {254 * 512 + 20 * 2, 0x0B}, {254 * 512 + 11 * 2 + 1, 0x7F}, {253 * 512 + 0x18, 6}, {253 * 512 + 0x18, 4}, {253 * 512 + 0x18, 0},
+        {253 * 512 + 15 * 32 + 2, 14},      // the last block of another file
+        {253 * 512, 0x12}, {253 * 512 + 32, 0x33}, {255 * 512 + 3, 0}, {255 * 512 + 0x47, 1}, {255 * 512 + 0x4C, 12}};
+    for (const auto& x : faults)
+    {
+        std::vector<uint8_t> d = good;
+        d[size_t(x.at)] = uint8_t(x.value);
+        CHECK(!DcVmu_Whole(d));
+    }
+    CHECK(!DcVmu_Whole({}) && !DcVmu_Whole(std::vector<uint8_t>(131072)));
+
+    {   // the first save: not before it is quiet; then nothing more is written without a change
+        DcSaveFile s = make();
+        std::vector<uint8_t> d;
+        CHECK(!s.Load(d) && d.empty() && !lines);
+        s.Tick(v.data, v.changed, 1000);
+        CHECK(!v.changed && !fs::exists(file));
+        v.changed = true;
+        s.Tick(v.data, v.changed, DC_CLOCK / 4), s.Tick(v.data, v.changed, DC_CLOCK * 6 / 10);
+        CHECK(!fs::exists(file));                   // still quiet for too short
+        s.Tick(v.data, v.changed, DC_CLOCK);
+        CHECK(read(file) == good && !fs::exists(beside(".bak")) && !fs::exists(beside(".new")));
+        fs::remove(file, e);
+        s.Tick(v.data, v.changed, DC_CLOCK * 9);
+        CHECK(!fs::exists(file) && s.Flush(v.data, v.changed, DC_CLOCK * 9) && !fs::exists(file));
+        write(file, good);
+    }
+    const std::vector<uint8_t> first = good;
+    add(v, 1, 30, 2, 3);
+    const std::vector<uint8_t> second = v.data;
+    {   // the next session: the file from its start is kept, once; what a crash left behind doesn't matter
+        write(beside(".new"), {1, 2, 3});
+        DcSaveFile s = make();
+        std::vector<uint8_t> d;
+        CHECK(s.Load(d) && d == first);
+        s.Tick(v.data, v.changed, 0), s.Tick(v.data, v.changed, DC_CLOCK);
+        CHECK(read(file) == second && read(beside(".bak")) == first && !fs::exists(beside(".new")));
+        add(v, 2, 40, 1, 4);
+        s.Tick(v.data, v.changed, DC_CLOCK * 2), s.Tick(v.data, v.changed, DC_CLOCK * 3);
+        CHECK(read(file) == v.data && read(beside(".bak")) == first);
+        // tables that don't fit: the good file stays, the state goes beside it; a whole one replaces both
+        const std::vector<uint8_t> third = v.data;
+        v.data[253 * 512 + 0x18] = 7, v.changed = true;
+        s.Tick(v.data, v.changed, DC_CLOCK * 4), s.Tick(v.data, v.changed, DC_CLOCK * 5);
+        CHECK(read(file) == third && read(beside(".unfinished")) == v.data && lines == 1);
+        v.data = third, v.changed = true;
+        // the game ends right after a write: the file from before stays too
+        v.data[10 * 512] = 99;
+        CHECK(s.Flush(v.data, v.changed, DC_CLOCK * 6) && read(file) == v.data && read(beside(".before")) == third && !fs::exists(beside(".unfinished")));
+        // ... but not when it had long been quiet
+        fs::remove(beside(".before"), e);
+        v.data[10 * 512] = 98, v.changed = true;
+        s.Tick(v.data, v.changed, DC_CLOCK * 7);
+        CHECK(s.Flush(v.data, v.changed, DC_CLOCK * 8) && read(file) == v.data && !fs::exists(beside(".before")));
+    }
+    {   // the disk refuses: the old file stays, it is tried again, and only every five seconds
+        lines = 0;
+        const std::vector<uint8_t> old = read(file);
+        DcSaveFile s = make();
+        std::vector<uint8_t> d;
+        CHECK(s.Load(d));
+        fs::create_directories(beside(".new") / "in the way", e);
+        v.data[10 * 512] = 100, v.changed = true;
+        for (int i = 0; i < 40; i++) s.Tick(v.data, v.changed, DC_CLOCK * uint64_t(i) / 10);
+        CHECK(read(file) == old && lines == 1 && !s.Flush(v.data, v.changed, DC_CLOCK * 4) && read(file) == old);
+        fs::remove_all(beside(".new"), e);
+        s.Tick(v.data, v.changed, DC_CLOCK * 60);
+        CHECK(read(file) == v.data);
+    }
+    for (const size_t size : {size_t(0), size_t(131071), size_t(131073)})      // a file that isn't one: kept, never overwritten
+    {
+        lines = 0;
+        const std::vector<uint8_t> broken(size, 0x5A);
+        write(file, broken);
+        fs::remove(beside(".damaged"), e);
+        write(beside(".damaged"), {7});             // an earlier one is there already
+        fs::remove(beside(".damaged1"), e);
+        DcSaveFile s = make();
+        std::vector<uint8_t> d{5};
+        CHECK(!s.Load(d) && d.size() == 1 && lines == 1 && !fs::exists(file) && read(beside(".damaged1")) == broken && read(beside(".damaged")).size() == 1);
+        v.changed = true;
+        CHECK(s.Flush(v.data, v.changed, 0) && read(file) == v.data && read(beside(".damaged1")) == broken);
+    }
+    {   // contents without tables (the settings memory): any will do
+        DcSaveFile s(folder / "settings.bin", 4, nullptr, log);
+        std::vector<uint8_t> d{1, 2, 3, 4}, back;
+        bool changed = true;
+        CHECK(s.Flush(d, changed, 0) && s.Load(back) && back == d);
+    }
+    fs::remove_all(folder, e);
+}
+
 // The disc and what our system calls get to see of the machine
 static void CheckDisc()
 {
@@ -1138,7 +1272,7 @@ static bool Bmp(const char* path, const std::vector<uint32_t>& picture, int w, i
 
 int main(int argc, char** argv)
 {
-    std::string file, stop = "done\n", picture_path, report_path, said;
+    std::string file, stop = "done\n", picture_path, report_path, card_path, said;
     std::vector<std::pair<int, int>> pixels;
     double seconds = 10;
     unsigned buttons = 0;
@@ -1150,7 +1284,7 @@ int main(int argc, char** argv)
         if (a == "--check")
         {
             CheckMemory(), CheckLimits(), CheckTransfers(), CheckScanLines(), CheckTimers(), CheckInterrupts(), CheckTwo(), CheckBeam(), CheckDrawing(), CheckVmu(), CheckDisc();
-            CheckCrashes(), CheckDrawStart(), CheckShown(), CheckMoreInterrupts(), CheckMoreTransfers(), CheckVmuGuards(), CheckLists(), CheckMoreDrawing(), CheckManyLayers(), CheckParts(), CheckSorted(), CheckSmallerCopies(), CheckOverwrittenCode(), CheckBios();
+            CheckCrashes(), CheckDrawStart(), CheckShown(), CheckMoreInterrupts(), CheckMoreTransfers(), CheckVmuGuards(), CheckLists(), CheckMoreDrawing(), CheckManyLayers(), CheckParts(), CheckSorted(), CheckSmallerCopies(), CheckOverwrittenCode(), CheckBios(), CheckSaves();
             std::printf("%s\n", bad ? "FAILED" : "all right");
             return bad != 0;
         }
@@ -1159,6 +1293,7 @@ int main(int argc, char** argv)
         else if (a == "--calls") calls = true;
         else if (a == "--picture") picture_path = next();
         else if (a == "--report") report_path = next();
+        else if (a == "--card") card_path = next();
         else if (a == "--buttons") buttons = unsigned(std::strtoul(next(), nullptr, 16));
         else if (a == "--pixel")
         {
@@ -1183,6 +1318,8 @@ int main(int argc, char** argv)
     m.pad[0].connected = true, m.pad[0].buttons = uint16_t(buttons), m.pad[0].left = 0x12, m.pad[0].right = 0x34, m.pad[0].x = 0x56, m.pad[0].y = 0x78;
     m.vmu[0].connected = true;
     DcVmu_Format(m.vmu[0]);
+    DcSaveFile card(card_path, m.vmu[0].data.size(), DcVmu_Whole, m.log);
+    if (!card_path.empty()) card.Load(m.vmu[0].data), m.vmu[0].changed = false;
     m.LoadRam(0x8C010000, program.data(), program.size());
     Start(m, 0x8C010000);
     if (calls)
@@ -1205,9 +1342,11 @@ int main(int argc, char** argv)
     while (m.now() < end && !done && !m.stopped)
     {
         m.Run(m.now() + DC_CLOCK / 60);
+        if (!card_path.empty()) card.Tick(m.vmu[0].data, m.vmu[0].changed, m.now());
         done = !stop.empty() && said.find(stop) != std::string::npos;
     }
     m.Run(m.now() + DC_CLOCK / 20);                 // so that the last picture is shown
+    if (!card_path.empty()) card.Flush(m.vmu[0].data, m.vmu[0].changed, m.now());
     std::fputs(said.c_str(), stdout);
     uint64_t hash = 0xCBF29CE484222325ull;
     for (uint32_t v : picture) hash = (hash ^ v) * 0x100000001B3ull;
