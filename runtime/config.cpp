@@ -758,6 +758,7 @@ std::string TextOf(const Config& c, const std::string& base, bool allFamilies)
         const bool consoleBuilt = (std::strcmp(table.console, "x360") == 0 && AppInfo::kHasXbox360) ||
                                   (std::strcmp(table.console, "xbox") == 0 && AppInfo::kHasXbox) ||
                                   (std::strcmp(table.console, "gb") == 0 && AppInfo::kHasGameBoy) ||
+                                  (std::strcmp(table.console, "nes") == 0 && AppInfo::kHasNes) ||
                                   (std::strcmp(table.console, "md") == 0 && AppInfo::kHasGenesis) ||
                                   (std::strcmp(table.console, "ps1") == 0 && AppInfo::kHasPlayStation);
         auto held = c.familySettings.lower_bound(prefix);

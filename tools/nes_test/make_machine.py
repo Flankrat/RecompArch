@@ -3,6 +3,7 @@
 """Writes the test game of recomparch_nes_machine_test: a whole .nes file (MMC3 board, battery) and its recompiled code.
 
     python tools/nes_test/make_machine.py <out.inc>
+    python tools/nes_test/make_machine.py --family <out.inc>    the game of recomparch_nes_family_test
 
 The program is ours, a few hundred bytes. It shows a page of one tile with a sprite on it, changes the background's colour
 in the middle of the picture (the board's line counter), plays a tone, reads both pads, calls the same address in two banks
@@ -157,18 +158,67 @@ def other_bank(value):
     return p.done().ljust(0x2000, b"\xFF")
 
 
+def family_game():
+    """Counts its starts at 6000, keeps what both pads hold at 6001 and 6002 and shows the first one's buttons as the
+    picture's colour; a steady tone. Returns the file and where its BIT 6003 lies, which a test turns into INC."""
+    p = Program(0xE000)
+    p.label("reset")
+    p("SEI")
+    p("CLD")
+    p("LDX", "#", 0xFF)
+    p("TXS")
+    p.store((0x4017, 0x40), (0x2000, 0), (0x2001, 0), (0xA001, 0x80), (0xE000, 0))
+    p("INC", "abs", 0x6000)
+    p.store((0x4015, 1), (0x4000, 0xBF), (0x4001, 0), (0x4002, 253), (0x4003, 0))
+    p.label("loop")
+    p.store((0x4016, 1), (0x4016, 0))
+    p("LDX", "#", 8)
+    p.label("pads")
+    for pad in (0, 1):
+        p("LDA", "abs", 0x4016 + pad)
+        p("LSR", "a")
+        p("ROR", "zp", 0x14 + pad)
+    p("DEX")
+    p("BNE", "rel", "pads")
+    for pad in (0, 1):
+        p("LDA", "zp", 0x14 + pad)
+        p("STA", "abs", 0x6001 + pad)
+    busy = len(p.code)
+    p("BIT", "abs", 0x6003)
+    p.label("wait")
+    p("BIT", "abs", 0x2002)
+    p("BPL", "rel", "wait")
+    p.store((0x2006, 0x3F), (0x2006, 0x00))
+    p("LDA", "zp", 0x14)
+    p("STA", "abs", 0x2007)
+    p.store((0x2006, 0x3F), (0x2006, 0x00))  # with the picture off, the colour the address points at is shown
+    p("JMP", "abs", "loop")
+    code = p.done().ljust(0x1FFA, b"\xFF") + p.labels["reset"].to_bytes(2, "little") * 3
+    head = b"NES\x1A" + bytes([2, 0, 0x42, 0]) + bytes(8)
+    return head + bytes(0x6000) + code, busy
+
+
 def game():
     banks = [other_bank(0x40), other_bank(0x80), other_bank(0), main_bank()]
     head = b"NES\x1A" + bytes([2, 0, 0x42, 0]) + bytes(8)  # 32 KB of program, memory for tiles, board 4, battery
     return head + b"".join(banks)
 
 
+def rows_of(data):
+    return ",\n".join("    " + ",".join(map(str, data[i:i + 32])) for i in range(0, len(data), 32))
+
+
 def main():
+    if sys.argv[1] == "--family":
+        data, busy = family_game()
+        Path(sys.argv[2]).write_text("static const unsigned char family_game[%d] = {\n%s};\nstatic const int family_game_busy = %d;\n" % (len(data), rows_of(data), busy),
+                                     encoding="utf-8", newline="\n")
+        return
     data = game()
     # which bank lies at 8000 can't be seen in the call: the console's list of missed places says it
     text, code, _ = recompile.recompile(data, "0 32768\n8192 32768\n")
     rows = ",\n".join("    " + ",".join(map(str, data[i:i + 32])) for i in range(0, len(data), 32))
-    Path(sys.argv[1]).write_text("static const unsigned char test_game[%d] = {\n%s};\n#ifdef NES_CODE\n%s#endif\n" % (len(data), rows, text),
+    Path(sys.argv[1]).write_text("static const unsigned char test_game[%d] = {\n%s};\n#ifdef NES_CODE\n%s#endif\n" % (len(data), rows_of(data), text),
                                  encoding="utf-8", newline="\n")
     print("NES machine test: %d bytes, %d instructions recompiled" % (len(data), len(code.insns)))
 

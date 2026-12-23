@@ -356,6 +356,8 @@ jobs:
       - name: recomparch_nes_machine_test
         run: out/recomparch_nes_machine_test
 
+      - name: recomparch_nes_family_test
+        run: out/recomparch_nes_family_test
       - name: recomparch_v30mz_test
         run: out/recomparch_v30mz_test
 
