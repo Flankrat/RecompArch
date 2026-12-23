@@ -127,6 +127,13 @@ class Result(unittest.TestCase):
         self.assertEqual(self.look('Core/HLE/sceNew.cpp', '\tload("EBOOT.BIN"); dark_mode(); BENCHMARK4; "flash0:/kd/x.prx";'), [])
         self.assertLess(len(cuts.NAMES_A_MODULE), 8)
 
+    def test_every_cut_has_four_parts(self):
+        """Other tests read CUTS as (file, first, last, instead); a cut whose first line is there twice says which one
+        in PICK, never in a fifth part."""
+        self.assertEqual([c for c in cuts.CUTS if len(c) != 4], [])
+        firsts = [(name, first) for name, first, _, _ in cuts.CUTS]
+        self.assertFalse([k for k in cuts.PICK if k not in firsts])
+
     def test_the_boot_program(self):
         """Renamed programs and the plain second copy on a disc aren't looked for (the owner decides about the latter)."""
         firsts = [first for name, first, *_ in cuts.CUTS if name == 'Core/PSPLoaders.cpp']

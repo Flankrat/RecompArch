@@ -43,7 +43,7 @@ def sparse():
 
 
 def stamp():
-    text = '\0'.join([COMMIT, sparse(), *cuts.SUBMODULES, *('\0'.join(c) for c in cuts.CUTS)])
+    text = '\0'.join([COMMIT, sparse(), *cuts.SUBMODULES, *('\0'.join(c) for c in cuts.CUTS), *(f'{k[0]}\0{k[1]}\0{v}' for k, v in sorted(cuts.PICK.items()))])
     return f'PPSSPP {COMMIT} {hashlib.sha256(text.encode()).hexdigest()}\n'
 
 
@@ -83,11 +83,14 @@ def cut(text, first, last, instead, name='', which=None):
 
 def apply_cuts(root):
     texts = {}
-    for name, first, last, instead, *which in cuts.CUTS:
+    picked = set()
+    for name, first, last, instead in cuts.CUTS:
         if name not in texts:
             with open(os.path.join(root, *name.split('/')), encoding='utf-8', newline='') as f:
                 texts[name] = f.read().replace('\r\n', '\n')
-        texts[name] = cut(texts[name], first, last, instead, name, which[0] if which else None)
+        which = cuts.PICK.get((name, first)) if (name, first) not in picked else None   # (only the first cut with that start)
+        picked.add((name, first))
+        texts[name] = cut(texts[name], first, last, instead, name, which)
     for name, text in texts.items():
         with open(os.path.join(root, *name.split('/')), 'w', encoding='utf-8', newline='\n') as f:
             f.write(text)

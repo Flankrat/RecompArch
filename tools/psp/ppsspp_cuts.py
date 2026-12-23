@@ -321,9 +321,16 @@ static int sceKernelSetCompiledSdkVersion(int version) { return SetSdkVersion(ve
     ('ext/at3_standalone/get_bits.h', '#define UNCHECKED_BITSTREAM_READER !CONFIG_SAFE_BITSTREAM_READER', '#define UNCHECKED_BITSTREAM_READER',
      '#define UNCHECKED_BITSTREAM_READER 0     // RecompArch: the checked reader (FFmpeg\'s default), also for damaged frames\n'),
     #     (two remarks that name a library of the system software, put in our own words)
-    ('Core/HLE/sceAtrac.cpp', '// Note: This doesn\'t seem to be part of any available', '// So we should', '// RecompArch: not in the usual list of this library\'s functions; a game may still import it.\n', '2:0'),
+    ('Core/HLE/sceAtrac.cpp', '// Note: This doesn\'t seem to be part of any available', '// So we should', '// RecompArch: not in the usual list of this library\'s functions; a game may still import it.\n'),
     ('Core/HLE/sceAtrac.cpp', '// Note: This doesn\'t seem to be part of any available', '// See note', '// RecompArch: see the note above.\n'),
 ]
+
+# Cuts whose first line is there several times: (file, first line) -> 'COUNT:INDEX' = there must be exactly COUNT such
+# lines when the cut is made, and the INDEX-th (from 0, from the top) is taken. Kept apart from CUTS so that every CUTS
+# entry stays (file, first, last, instead), as the tests read them.
+PICK = {
+    ('Core/HLE/sceAtrac.cpp', '// Note: This doesn\'t seem to be part of any available'): '2:0',   # (the first of the two remarks; the second cut then finds one)
+}
 
 # (pattern, why): never in the source after the cuts
 NEVER = [
