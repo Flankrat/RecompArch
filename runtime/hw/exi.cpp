@@ -264,11 +264,17 @@ struct MemoryCard : EXIDevice
             folder.Sync(data.data(), size, notes);   // writes the card file's saves as .gci files
             for (const gci::File& f : files)          // and those that had no room on the card
                 if (folder.leftOut.count(f.Key())) folder.Keep(f, notes);
-            fs::path done = raw;
-            done += ".converted";
-            fs::rename(raw, done, ec);
-            notes.push_back("moved the saves of " + PathToUtf8(raw.filename()) + " into the folder; the old file is now " +
-                            PathToUtf8(done.filename()));
+            if (folder.notWritten.empty())
+            {
+                fs::path done = raw;
+                done += ".converted";
+                fs::rename(raw, done, ec);
+                notes.push_back("moved the saves of " + PathToUtf8(raw.filename()) + " into the folder; the old file is now " +
+                                PathToUtf8(done.filename()));
+            }
+            else   // (the card file stays as it is, so the next start reads its saves again and retries)
+                notes.push_back("not all saves of " + PathToUtf8(raw.filename()) + " could be written to the folder; the file is left as it is");
+            TellNotWritten();
         }
         LogNotes(notes);
         // (the log alone wouldn't tell the player why the game doesn't show a save that is there)
@@ -314,10 +320,39 @@ struct MemoryCard : EXIDevice
         return left > 0 && left--;
     }
 
+    // A save that could not be written (gci_folder.h notWritten: full disk, locked folder) is
+    // tried again every few seconds while the game runs, and the player is told once per streak:
+    // the save is only on the emulated card until a write works, and quitting would lose it.
+    uint64_t retryAt = 0;      // timebase of the next try after a failed write (0: none due)
+    bool toldNotWritten = false;
+
+    void TellNotWritten()
+    {
+        if (folder.notWritten.empty())
+        {
+            if (toldNotWritten)
+                Notice_Post(NoticeKind::Info, "Saves written",
+                            std::string("The memory card saves in slot ") + slotName + " are written to the disk now.");
+            toldNotWritten = false;
+            retryAt = 0;
+            return;
+        }
+        retryAt = Timebase_Now() + 5 * TB_FREQ;
+        if (toldNotWritten) return;
+        toldNotWritten = true;
+        Notice_Post(NoticeKind::Warning, "Save not written",
+                    std::to_string(folder.notWritten.size()) +
+                        (folder.notWritten.size() == 1 ? " save on the memory card in slot " : " saves on the memory card in slot ") +
+                        slotName + " couldn't be written to " + PathToUtf8(folder.dir) +
+                        ". Is the disk full, or the folder locked? The older files are kept as they were; RecompArch "
+                        "keeps trying while the game runs. Don't quit the game before this is solved, or the new save is lost.");
+    }
+
     // writes the saves out half a second after the game's last write to the card (runs on
     // every scheduler pass, kernel/scheduler.h)
     void FlushSoon()
     {
+        if (!lastWrite && retryAt && Timebase_Now() >= retryAt) lastWrite = 1;   // (try the failed writes again)
         if (lastWrite && Timebase_Now() - lastWrite > TB_FREQ / 2)
         {
             lastWrite = 0;
@@ -325,6 +360,7 @@ struct MemoryCard : EXIDevice
             folder.setAside.clear();
             folder.Sync(data.data(), size, notes);
             LogNotes(notes);
+            TellNotWritten();
             // (the player may want the older save back: say where it is)
             for (const std::filesystem::path& p : folder.setAside)
                 Notice_Post(NoticeKind::Warning, "Older save kept",

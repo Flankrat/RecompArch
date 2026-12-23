@@ -6,8 +6,11 @@
 // Saves that didn't fit on the card are followed through every order of events: room made, a save
 // of the same name made, changed and deleted, the game started again; first as written-out cases,
 // then as 60 random runs that compare the folder with what must be in it after every step.
+// A full disk while saves are written (a failing close, and on Linux a real ENOSPC from
+// /dev/full): the old file stays whole and the next Sync writes the save.
 // Usage: recomparch_gci_test   (exit code 0 when every check passes)
 #include "hw/gci_folder.h"
+#include "platform/save_file.h"
 
 #include <algorithm>
 #include <cstdio>
@@ -157,6 +160,91 @@ static fs::path Fresh(const fs::path& parent, const char* name)
 {
     fs::create_directories(parent / name);
     return parent / name;
+}
+
+static int TmpFiles(const fs::path& dir)
+{
+    int n = 0;
+    std::error_code ec;
+    for (const auto& it : fs::directory_iterator(dir, ec)) n += it.path().extension() == ".tmp";
+    return n;
+}
+
+// A full disk while a save is written (platform/save_file.h): the old file must stay whole, no
+// cut .tmp file may be left, the failure must reach notWritten (the player is told, exi.cpp),
+// and the next Sync must write the save once the disk has room again.
+static void FailedWrites(const fs::path& tmp)
+{
+    const gci::File old = MakeSave("G8ME01", "full", 3, 0x61), changed = MakeSave("G8ME01", "full", 3, 0x62),
+                    fresh = MakeSave("G8ME01", "new", 2, 0x63);
+    const fs::path dir = Fresh(tmp, "full");
+    Session s(dir);
+    s.Put(old);
+    CHECK(s.Files(old, true) == 1 && s.folder.notWritten.empty());
+
+    // the close fails (the last buffered bytes don't fit on the disk): before the fix the cut file
+    // was renamed over the save
+    g_saveFileFailClose = [](const fs::path&) { return true; };
+    s.Put(changed);
+    CHECK(s.Files(old, true) == 1 && s.Files(changed, false) == 0);
+    CHECK(s.folder.notWritten.size() == 1 && TmpFiles(dir) == 0);
+    // a new save that can't be written: no file at all, and none half written
+    s.Put(fresh);
+    CHECK(s.Files(fresh, false) == 0 && s.folder.notWritten.size() == 2 && TmpFiles(dir) == 0);
+    s.notes.clear();
+    s.Sync();   // still full: tried again, still nothing lost
+    CHECK(s.Files(old, true) == 1 && s.folder.notWritten.size() == 2);
+    bool said = false;
+    for (const std::string& n : s.notes) said |= n.find("could not write") != std::string::npos;
+    CHECK(said);
+
+    // room again: the next Sync writes both (the game didn't have to write again)
+    g_saveFileFailClose = nullptr;
+    s.Sync();
+    CHECK(s.Files(changed, true) == 1 && s.Files(old, false) == 0 && s.Files(fresh, true) == 1);
+    CHECK(s.folder.notWritten.empty() && TmpFiles(dir) == 0);
+    s.Start();   // and the next start reads them
+    CHECK(s.OnCard(changed) && s.OnCard(fresh));
+
+    // the helper itself: false, the reason, the old file as it was
+    const fs::path one = dir / "one.bin";
+    const std::vector<uint8_t> a(100, 0x11), b(100, 0x22);
+    CHECK(SaveFile_Replace(one, a));
+    g_saveFileFailClose = [](const fs::path&) { return true; };
+    std::string why;
+    CHECK(!SaveFile_Replace(one, b, &why) && !why.empty());
+    g_saveFileFailClose = nullptr;
+    CHECK(ReadFile(one) == a && TmpFiles(dir) == 0);
+
+#ifdef __linux__
+    // A real full disk, from the kernel: the .tmp file is a link to /dev/full, where every write
+    // fails with ENOSPC (no root needed). A small file stays in the stream's buffer until the close,
+    // so this is the exact failure the old code missed: it renamed the link over the save.
+    std::error_code ec;
+    if (fs::exists("/dev/full", ec))
+    {
+        fs::path link = one;
+        link += ".tmp";
+        fs::create_symlink("/dev/full", link, ec);
+        CHECK(!ec);
+        CHECK(!SaveFile_Replace(one, b, &why));
+        CHECK(ReadFile(one) == a && !fs::is_symlink(fs::symlink_status(one, ec)) && TmpFiles(dir) == 0);
+        // and a whole save through the folder (large writes fail at once, or at the close)
+        const fs::path file = s.folder.paths[changed.Key()];
+        fs::path saveLink = file;
+        saveLink += ".tmp";
+        fs::create_symlink("/dev/full", saveLink, ec);
+        CHECK(!ec);
+        const gci::File third = MakeSave("G8ME01", "full", 3, 0x64);
+        s.Put(third);
+        CHECK(Holds(ReadFile(file), changed) && !fs::is_symlink(fs::symlink_status(file, ec)));
+        CHECK(s.folder.notWritten.size() == 1 && TmpFiles(dir) == 0);
+        s.Sync();   // the link is gone with the cut .tmp: this time it is written
+        CHECK(Holds(ReadFile(file), third) && s.folder.notWritten.empty());
+    }
+    else
+        printf("note: no /dev/full here; the real full-disk case was skipped\n");
+#endif
 }
 
 static void LeftOutSaves(const fs::path& tmp)
@@ -640,6 +728,7 @@ int main()
     OtherFiles(dir);
     BeforeAChange(dir);
     RandomRuns(dir);
+    FailedWrites(dir);
 
     // no temporary files left behind
     int tmp = 0;

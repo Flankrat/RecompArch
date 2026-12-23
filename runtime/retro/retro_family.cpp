@@ -80,16 +80,27 @@ bool WriteFile(const fs::path& p, const std::vector<uint8_t>& data, const fs::pa
 {
     fs::path tmp = p;
     tmp += ".new";
+    std::error_code ec;
     {
         std::ofstream f(tmp, std::ios::binary | std::ios::trunc);
         f.write((const char*)data.data(), (std::streamsize)data.size());
-        if (!f.flush()) return false;
+        f.flush();
+        f.close();   // (the close can still fail, on a network drive or a quota: checked, not left to the destructor)
+        if (f.fail() || fs::file_size(tmp, ec) != data.size() || ec)
+        {
+            fs::remove(tmp, ec);   // (no cut .new file is left beside the save)
+            return false;
+        }
     }
-    std::error_code ec;
     if (!keep.empty())
     {
         fs::rename(p, keep, ec);
-        if (ec) return false;
+        if (ec)
+        {
+            std::error_code gone;
+            fs::remove(tmp, gone);
+            return false;
+        }
     }
     fs::rename(tmp, p, ec);   // (replaces the old one)
     if (ec && !keep.empty())

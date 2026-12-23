@@ -116,6 +116,10 @@ struct Folder
     std::map<std::string, std::vector<uint8_t>> contents;    // save key -> bytes last written/read
     std::multimap<std::string, std::filesystem::path> ignored;   // further files here with a key Load had already
     std::vector<std::filesystem::path> setAside;             // files Sync renamed to .left-out, under their new names
+    // saves the last Sync (cleared at its start) or a Keep could not write (full disk, locked
+    // folder): their old files are untouched, the card still holds the new state, and the next
+    // Sync tries again. The memory card tells the player (exi.cpp).
+    std::vector<std::filesystem::path> notWritten;
 
 private:
     // Renames a file so that Load doesn't read it (see Sync). False: it couldn't, and is as it was.
