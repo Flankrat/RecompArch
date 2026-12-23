@@ -2855,7 +2855,9 @@ void DrawSettings(State& st)
             const ImGuiContext& g = *ImGui::GetCurrentContext();
             const bool here = g.NavWindow && g.NavWindow->RootWindowForNav == ImGui::GetCurrentWindow() && !g.ActiveId;
             const ImGuiID was = std::exchange(st.settingsLeft, 0);
-            if (here && !narrow && was && was == g.NavId) st.settingsCursor = true;
+            // (in the narrow window too while searching: there Left from a result goes back to the search field, which
+            // cursorHere(searching) below takes; otherwise the narrow window has no list to go back to)
+            if (here && was && was == g.NavId && (!narrow || searching)) st.settingsCursor = true;
             else if (here && !narrow && was) intoList = true;
             else if (here && from < 0 && g.NavMoveSubmitted && g.NavMoveDir == ImGuiDir_Left) st.settingsLeft = g.NavId;
         }
@@ -2900,8 +2902,8 @@ void DrawSettings(State& st)
         ImGui::BeginGroup();
         ImGui::SetNextItemWidth(narrow ? -1 : listW);
         ImGui::InputTextWithHint("##search", "Search all settings", st.settingsSearch, sizeof(st.settingsSearch));
-        // (Left from what was found: no page is shown, so back to the search. Also in the narrow window: there the
-        // list's rows have no shown page while searching either, and the cursor waited for the search to be emptied)
+        // (Left from what was found: no page is shown, so back to the search, in both layouts; the Left handler above
+        // asks for it in the narrow window too while searching)
         cursorHere(searching);
         if (!narrow && ImGui::GetFocusID() == ImGui::GetItemID())
         {
