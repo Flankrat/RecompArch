@@ -163,6 +163,14 @@ under GPL-2.0-or-later is tagged `last-gpl2-or-later`); see
   (`runtime/family/family.h`, `runtime/motion/motion_voice.*`, `motion_depth.*`,
   `motion_service.*`); no FRR code is in `cores/`, `family.h` or `recipes/`. Nothing comes from
   the "No Kinect Patch".
+- **[melonDS](https://github.com/melonDS-emu/melonDS)** by Arisotura and the melonDS team
+  (GPL-3.0-or-later): the reference for how the Nintendo DS behaves (in preparation, not in the program
+  yet). The melonDS team has no part in RecompArch and doesn't support it.
+
+  | RecompArch | melonDS (`src/...`) | How |
+  |---|---|---|
+  | `tools/arm/v5te.py` (BKPT raises the undefined instruction exception; LDRD into its own base register keeps the loaded value) | `ARM_InstrTable.h`, `ARMInterpreter_LoadStore.cpp` (`A_LDRD`) (commit 068ef39) | follows: these two behaviours, in code of RecompArch's own |
+
 - **[Cemu](https://github.com/cemu-project/Cemu)** by the Cemu contributors (MPL-2.0): the base of the
   Wii U support in preparation (not in the program yet). Files taken from it stay under the MPL-2.0; each
   says so at its top, with the file it comes from and what was changed (commit cf79c58):
