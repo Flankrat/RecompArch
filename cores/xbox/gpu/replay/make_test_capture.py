@@ -115,14 +115,14 @@ odd = []
 if '--odd' in sys.argv or '--odd-copies' in sys.argv:
     END = 0x04000000                                  # the console has 64 MB
     index32 = lambda *v: [(0x17FC, 5)] + [(0x1808, i) for i in v] + [(0x17FC, 0)]
-    for bad in ([(0x1B00, 0xC5000000)] + quad(0), index32(0, 1, 0x07000000), [(0x210, 0x45323118), (0x1D94, 0xF3)],
+    for bad in ([(0x1B00, 0xC5000000)] + quad(0), index32(0, 1, 0x07000000), [(0x210, 0xC5323118), (0x1D94, 0xF3)],
                 [(0x1B00, END - 0x1000)] + quad(0), [(0x1B00, 0xFFFFF000)] + quad(0), [(0x1B10, 0xFFFF << 16), (0x1B1C, 4095 << 16 | 4095)] + quad(0),
                 [(0x1B04, 0x0B << 8 | 1 << 16 | 6 << 20 | 6 << 24), (0x1B20, END - 64)] + quad(0), [(0x1B04, 0x06 << 8 | 4 | 1 << 16 | 6 << 20 | 5 << 24)] + quad(0),
                 [(0x1B04, 0x06 << 8 | 1 << 16 | 12 << 20 | 12 << 24)] + quad(0), [(0x1720, END - 16)] + quad(0), [(0x172C, 0x7FFFFFF0)] + quad(0), quad(0xFFFFF0),
                 index32(0, 1, 0xFFFFFFF0), index32(0xFFFFFFF0, 0xFFFFFFF1, 0xFFFFFFF2), index32(0, 1, 1900000), [(0x1760, 2 | 4 << 4 | 255 << 8)] + index32(0, 1, 250000),
                 [(0x210, END - 0x1000)] + quad(0), [(0x210, 0xC532311B)] + quad(0), [(0x210, 0xC532311B), (0x1D94, 0xF3)], [(0x210, END - 0x1000), (0x1D94, 0xF3)], [(0x20C, 0xFFFF)] + quad(0), [(0x204, 4000 << 16 | 4000)] + quad(0), [(0x208, 0x0C0C0228)] + quad(0),
                 *([(3 << 16 | 0x300, 0xA), (3 << 16 | 0x304, 2560 << 16 | 2560), (3 << 16 | 0x308, far), (3 << 16 | 0x30C, COPY & P), (2 << 16 | 0x300, 0), (2 << 16 | 0x304, 0), (2 << 16 | 0x308, 480 << 16 | 640)]
-                  for far in (END - 0x1000, 0x45000000)),
+                  for far in (END - 0x1000, 0xC5000000)),
                 [(3 << 16 | 0x308, FB & P), (2 << 16 | 0x300, 0xFFFF << 16), (2 << 16 | 0x308, 480 << 16 | 640)]):
         if '--odd' in sys.argv or bad[0][0] >> 16:
             odd += common + surface(FB, 640, 480, 2560) + texture(TEX, 64, 64, 256) + bad
