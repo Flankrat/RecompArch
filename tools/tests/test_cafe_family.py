@@ -60,7 +60,8 @@ def game_file(slow=False):
         a.data('mode', 'w')
     a.data('status', b'\0' * 0xAC, 4)
     a.data('error', b'\0' * 4)
-    a.data('text', 'A')
+    a.data('text', 'A\nL')
+    a.data('jumped', 'the time jumped\n')
     a.data('pressed', 'pressed %x\n')
     a.data('saved', 'asked to save\n')
     a.data('left', 'left the loop\n')
@@ -103,6 +104,8 @@ def game_file(slow=False):
     a.code(m.li(3, GAMEPAD), m.lis(4, 0xF480))
     a.call('OSScreenSetBufferEx')
     screens('OSScreenEnableEx', m.li(4, 1))
+    a.call('OSGetTime')
+    a.code(m.mr(31, 4))
     a.label('again')
     a.code(m.li(3, 1))
     a.call('ProcUIProcessMessages', 'proc_ui')
@@ -113,6 +116,10 @@ def game_file(slow=False):
     a.call('ProcUIDrawDoneRelease', 'proc_ui')
     a.jump(m.b, 'again')
     a.label('draw')
+    a.call('OSGetTime')                                  # (its lower half does)
+    a.code(m.subf(5, 31, 4), m.mr(31, 4), m.lis(6, 0x298), m.subf(5, 6, 5), m.cmpwi(5, 0))
+    a.jump(m.bgt, 'it jumped')                           # 0.7 seconds since the last picture: while it was paused?
+    a.label('time looked at')
     a.address(4, 'status')
     a.address(6, 'error')
     a.code(m.li(3, 0), m.li(5, 1))
@@ -143,6 +150,21 @@ def game_file(slow=False):
     a.call('ProcUIShutdown', 'proc_ui')
     a.code(m.li(3, 5))
     a.call('exit')
+    a.leave()
+    a.label('it jumped')
+    a.address(3, 'jumped')
+    a.call('OSReport')
+    a.jump(m.b, 'time looked at')
+    a.file.entry = m.TEXT + a.labels['main']
+    return a.build()
+
+
+def failing_game_file():
+    a = game.Assembler()
+    a.data('last words', 'no way to go on')
+    a.enter('main')
+    a.address(3, 'last words')
+    a.call('OSFatal')
     a.leave()
     a.file.entry = m.TEXT + a.labels['main']
     return a.build()
@@ -271,8 +293,10 @@ class FamilyTest(unittest.TestCase):
             return tuple(pixels[at:at + 3])
         self.assertEqual(pixel(700, 400), (0xC0, 0, 0))
         # the letter: five by seven points, each two wide and three high, three in and two down
-        letter = [''.join('#' if pixel(3 + 2 * x, 2 + 3 * y) == (255, 255, 255) else '.' for x in range(5)) for y in range(7)]
-        self.assertEqual(letter, ['.###.', '#...#', '#...#', '#####', '#...#', '#...#', '#...#'])
+        def letter(line):
+            return [''.join('#' if pixel(3 + 2 * x, 24 * line + 2 + 3 * y) == (255, 255, 255) else '.' for x in range(5)) for y in range(7)]
+        self.assertEqual(letter(0), ['.###.', '#...#', '#...#', '#####', '#...#', '#...#', '#...#'])
+        self.assertEqual(letter(1), ['#....', '#....', '#....', '#....', '#....', '#....', '#####'])
 
     def test_the_gamepads_picture(self):
         status, lines = self.play('--seconds=1', '--set=screen=gamepad')
@@ -386,6 +410,30 @@ class FamilyTest(unittest.TestCase):
             status, lines = self.play('--stop-early=loading')
             self.assertEqual(status, 0, lines)
             self.assertIn('[info] the game ended itself (5)', lines)     # (it was told, and left: not ended by force)
+
+    def test_why_a_game_failed_is_said(self):
+        with open(os.path.join(self.here, 'fails.rpx'), 'wb') as out:
+            out.write(failing_game_file())
+        build_cafe_game.main([os.path.join(self.here, 'fails.rpx'), '--out', os.path.join(self.here, 'fails')])
+        status, lines = self.play(image=os.path.join(self.here, 'fails', 'cafe_image.bin'))
+        self.assertEqual(status, 1, lines)
+        told = [line for line in lines if line.startswith('[notice]')]
+        self.assertEqual(len(told), 1, lines)
+        self.assertRegex(told[0], 'The game stopped: .*no way to go on')
+
+    def test_code_of_another_version_is_refused(self):
+        other = os.path.join(self.here, 'other')
+        os.makedirs(other)
+        shutil.copy(self.image, other)
+        source = os.path.join(other, 'other.cpp')
+        with open(source, 'w', encoding='utf-8') as f:
+            f.write('#ifdef _WIN32\n#define OUT extern "C" __declspec(dllexport)\n#else\n#define OUT extern "C"\n#endif\n'
+                    'static unsigned s_none[256];          // version 0 of everything\n'
+                    'OUT void* RecompGame_Init(void*) { return s_none; }\nOUT void* CafeGame_Tables() { return s_none; }\n')
+        subprocess.run([*game.CXX, '-shared', *([] if game.WINDOWS else ['-fPIC']), '-o',
+                        os.path.join(other, 'cafe_code.dll' if game.WINDOWS else 'cafe_code.so'), source], check=True)
+        status, lines = self.play(image=os.path.join(other, 'cafe_image.bin'))
+        self.assertEqual((status, lines[-1]), (1, "not opened: The game's code was built for another version of RecompArch. Build the game again."))
 
     def test_what_is_missing_is_said(self):
         status, lines = self.play(image=os.path.join(self.here, 'cafe_image.bin'))

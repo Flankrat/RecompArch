@@ -7,7 +7,9 @@
 // Modified for RecompArch: requests go to cafe_files.cpp instead of an emulated IOSU; the SD card is a folder of the PC that is
 // always in the same place, if there is one; no other place to mount; FSAGetFreeSpaceSize and
 // FSAGetDeviceInfo asked for each other's answer, FSAChangeMode for a folder's rewinding; a fatal mistake
-// ends the game with a message, a read or write of 2 GB or more is only refused; taking a request out of the queue also cuts the link back to it.
+// ends the game with a message, a read or write of 2 GB or more is only refused; a request that is refused
+// before it is sent answers with its error, not with 0; FSFlushFile can be called; taking a request out of
+// the queue also cuts the link back to it.
 #include "../cafe_base.h"
 #include "coreinit_Thread.h"
 #include "coreinit_FS.h"
@@ -767,10 +769,9 @@ namespace coreinit
 		}
 		else
 		{
-			// todo - error handling
-			cemuLog_log(LogType::Force, "FS handleAsyncResult(): unexpected error {:08x}", errHandling);
-			cemu_assert_debug(false);
-			return 0;
+			// refused before it was sent: there is no answer to wait for
+			cemuLog_log(LogType::Force, "FS: a request was refused at once ({})", fsStatus);
+			return fsStatus;
 		}
 	}
 
@@ -2583,6 +2584,8 @@ namespace coreinit
 		cafeExportRegister("coreinit", FSOpenFileEx, LogType::CoreinitFile);
 		cafeExportRegister("coreinit", FSCloseFileAsync, LogType::CoreinitFile);
 		cafeExportRegister("coreinit", FSCloseFile, LogType::CoreinitFile);
+		cafeExportRegister("coreinit", FSFlushFileAsync, LogType::CoreinitFile);
+		cafeExportRegister("coreinit", FSFlushFile, LogType::CoreinitFile);
 
 		cafeExportRegister("coreinit", FSReadFileAsync, LogType::CoreinitFile);
 		cafeExportRegister("coreinit", FSReadFile, LogType::CoreinitFile);
