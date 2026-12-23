@@ -548,7 +548,7 @@ void MainProcessor()
             b.LongProgram();
             b.code1 = b.code;
             vu::Start(b.m, 0x80), vu::Start(b.m1, 0x80);
-            b.m.main_cycles = b.m1.main_cycles = b.s.cycles;
+            b.m.main_ahead = b.s.cycles - b.m.cycles, b.m1.main_ahead = b.s.cycles - b.m1.cycles;
             b.Set(vu::FBRST, bit << (unit * 8));
             Check(b.m.running == (unit == 1) && b.m1.running == (unit == 0), "FBRST stops unit " + std::to_string(unit) + " alone");
             Is(b.Get(vu::VPU_STAT), unit ? 1 : 0x100, "which unit runs");
@@ -570,14 +570,14 @@ void MainProcessor()
         b.code1 = b.code;
         vu::Machine& m = unit ? b.m1 : b.m;
         m.longest = 5000;
-        vu::Start(m, 0), m.main_cycles = b.s.cycles;
+        vu::StartAt(m, 0, b.s.cycles);
         const auto wait = [&] { unit ? b.Set(vu::CMSAR1, 0) : (void)b.Get(3, true); };
         wait();
         Check(b.traps == 1 && !m.running && m.problem && b.s.cycles == 6000, "a program that never ends is stopped");
         wait();
         Check(b.traps == 1 && b.s.cycles == 6000, "and costs its time only once");
         b.LongProgram();
-        vu::Start(b.m, 0x80), b.m.main_cycles = b.s.cycles;
+        vu::StartAt(b.m, 0x80, b.s.cycles);
         Check(b.Get(3, true) == 7 && b.traps == 1 && !b.m.problem, "the next program runs as usual");
     }
     for (int64_t meanwhile : {0, 100}) // a word that is no instruction, met while waiting or before: told once either way

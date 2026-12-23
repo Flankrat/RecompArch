@@ -66,12 +66,19 @@ struct Machine
     uint32_t table[256], table_base[2]; // the colour table that is loaded (as pixels of 32 or 16 bits)
     // The registers of the picture's output, which the main processor writes itself.
     uint64_t pmode, dispfb[2], display[2];
+    // What the chip tells the main processor: bits 0 SIGNAL and 1 FINISH, as in CSR, and the two marks beside them. A
+    // second SIGNAL before the first was answered holds the chip up.
+    uint32_t told, signal, label;
+    bool halted;
+    uint64_t held;
     uint64_t left_out, triangles, pixels;
 };
 void Reset(Machine& m);
+void ResetRegisters(Machine& m); // the memory stays as it is
+void Answer(Machine& m, uint32_t bits); // the main processor has seen these bits of `told`
 void Write(Machine& m, uint32_t number, uint64_t value); // one register, by its number
 // A packet, or a part of one, over path 0 to 2; whole groups of 16 bytes. How many bytes were used: it stops behind the
-// tag that says "end of packet", so that several packets in a row can be told apart.
+// tag that says "end of packet", so that several packets in a row can be told apart, and where the chip is `halted`.
 size_t Packet(Machine& m, uint32_t path, const uint8_t* data, size_t size);
 // Pixels that a transfer to the main processor hands out (TRXDIR 1).
 std::vector<uint8_t> ReadBack(Machine& m);

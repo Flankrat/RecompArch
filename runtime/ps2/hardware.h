@@ -1,0 +1,62 @@
+// Copyright 2002-2026 PCSX2 Dev Team
+// SPDX-License-Identifier: GPL-3.0-or-later
+//
+// What lies between the PlayStation 2's main processor and its vector units and graphics chip: the transfers (DMA), the
+// interrupt registers, the picture's clock, and the registers through which a program sees all of it.
+//
+// WHAT THIS IS, IN PLAIN WORDS
+// The main processor doesn't carry its data around itself. It writes down a list ("take these, then go on there") and a
+// transfer unit works through it while the program goes on. Ten of these transfers can run; here are the ones to both
+// data units, to the graphics chip and to and from the fast 16 KB memory. The list of a whole picture runs this way.
+//
+// Everything here has a time of its own. The main processor calls Run with its time before it looks at anything, and what
+// was due until then happens in the order of these times. So it makes no difference how often Run is called.
+//
+// Modified for RecompArch: follows PCSX2 (pcsx2/Dmac.cpp, Hw.cpp, SPR.cpp, Vif1_Dma.cpp, Gif.cpp and GS.cpp at commit af2896354507,
+// GPL-3.0+); written new. Checked against results recorded on a real PlayStation 2 (ps2autotests dma, gs).
+#pragma once
+#include "vif.h"
+
+namespace hw
+{
+enum : uint32_t { VIF0, VIF1, GIF, FROM_IPU, TO_IPU, SIF0, SIF1, SIF2, FROM_SPR, TO_SPR, CHANNELS };
+enum : uint32_t { I_GS, I_SBUS, I_VBLANK, I_VBLANK_END, I_VIF0, I_VIF1 }; // causes in I_STAT
+constexpr int64_t FIELD_CYCLES = 294912000 * 1001ll / 60000, BLANK_CYCLES = FIELD_CYCLES * 22 / 262, LINE_CYCLES = FIELD_CYCLES * 2 / 525;
+struct Channel
+{
+    uint32_t chcr, madr, qwc, tadr, asr[2], sadr;
+    bool last;       // when `qwc` is through, so is the transfer
+    uint32_t stretch; // FROM_SPR, TO_SPR: what is left before the next jump
+    int64_t at;      // GIF, FROM_SPR, TO_SPR (a data unit has its own clock)
+};
+struct Machine
+{
+    uint8_t *ram, *scratch; // 32 MB and 16 KB
+    vu::Machine* vu[2];
+    gs::Machine chip;
+    gif::Unit gif;
+    vif::Unit vif[2];
+    Channel channel[CHANNELS];
+    uint32_t d_ctrl, d_stat, d_pcr, d_sqwc, d_rbsr, d_rbor, d_stadr, d_enable, i_stat, i_mask;
+    uint8_t store[256]; // what waits before way 3 of the graphics chip
+    uint32_t stored;
+    uint64_t chip_regs[16];
+    bool to_main;          // BUSDIR: the chip's pixels go to the main processor
+    uint32_t csr, imr;     // (csr: only HSINT, VSINT and which half picture; the rest is in chip.told)
+    int64_t now, blank_at, line; // `blank_at`: when the picture's pause begins or ends next
+    bool blank;
+    uint64_t pictures;     // half pictures so far
+    std::vector<uint8_t> back; // pixels on their way to the main processor
+    size_t back_at;
+    uint64_t left_out;     // what a program asked for and this can't do yet
+};
+void Reset(Machine& h, uint8_t* ram, uint8_t* scratch, vu::Machine* vu0, vu::Machine* vu1);
+void Run(Machine& h, int64_t now);
+int64_t Next(const Machine& h); // when something is due next: compiled code should look up by then
+// Registers. False: not one of these. Addresses without the upper three bits; call Run first.
+bool Read(Machine& h, uint32_t address, void* out, uint32_t size);
+bool Write(Machine& h, uint32_t address, const void* in, uint32_t size);
+// The highest cause that waits for an answer, or -1; the console's own handler clears its bit.
+int PendingInterrupt(const Machine& h);
+int PendingTransfer(const Machine& h);
+} // namespace hw

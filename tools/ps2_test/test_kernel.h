@@ -6,12 +6,14 @@
 #pragma once
 #include <cstdint>
 #include <deque>
+#include <functional>
 #include <map>
 #include <set>
 #include <string>
 #include <vector>
 
 #include "ps2/ee_mips.h"
+#include "ps2/hardware.h"
 #include "ps2/ps2_elf.h"
 #include "ps2/vu.h"
 
@@ -30,6 +32,11 @@ public:
     void UseVuPrograms(const vu::Library* library) { vu_[0].library = vu_[1].library = library; }
     std::set<std::pair<std::pair<int, uint32_t>, std::vector<uint8_t>>> vu_started;
     int64_t VuPairs(bool built) const { return built ? vu_[0].pairs_built + vu_[1].pairs_built : vu_[0].pairs_stepped + vu_[1].pairs_stepped; }
+
+    // Called whenever a picture is ready: the program shows another one than before (it wrote DISPFB1 or 2) or begins to wait for
+    // the pause between two (it cleared VSINT). These are places in the program, not times, so two runs can be compared. False ends the run.
+    std::function<bool(const hw::Machine&, uint32_t which)> shown;
+    const hw::Machine& Hardware() const { return hw_; }
 
     std::string output, problem;
     uint64_t interpreted = 0, instructions = 0;
@@ -66,6 +73,9 @@ private:
     static void Trapped(ee::State& s, ee::Trap what, uint32_t word);
     static void ReadHardware(void* user, uint32_t address, void* out, uint32_t size);
     static void WriteHardware(void* user, uint32_t address, const void* in, uint32_t size);
+    static void CatchUp(void* user) { hw::Run(((TestMachine*)user)->hw_, ((TestMachine*)user)->s_.cycles); }
+    bool Answer(); // calls the program's handlers for interrupts that wait; false when there are none
+    void CallHandlers(bool dma, uint32_t cause);
     void Syscall(int32_t number);
     void Fail(const std::string& why);
     void Loop(uint32_t end_pc);
@@ -92,13 +102,15 @@ private:
     ee::State s_{};
     std::vector<uint8_t> ram_, scratch_, hardware_, iop_, vu_memory_;
     vu::Machine vu_[2];
+    hw::Machine hw_;
     int64_t max_ = 0;
     bool done_ = false, in_interrupt_ = false;
     std::vector<Thread> threads_; // by id; 0 unused
     std::vector<Semaphore> semas_;
     std::map<int32_t, std::deque<uint32_t>> ready_;
     uint32_t current_ = 0, heap_end_ = 0, settings_ = 0;
-    std::vector<Handler> handlers_;
+    std::vector<Handler> handlers_; // in the order they are called
+    uint32_t handler_id_ = 0;
     std::map<uint32_t, uint32_t> own_syscalls_, sif_regs_;
     uint32_t main_buffer_ = 0;
     std::deque<std::vector<uint32_t>> to_main_;

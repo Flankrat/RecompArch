@@ -7,6 +7,8 @@
 //
 // The main processor's side of the vector units: moves, loads and stores of their registers, and the
 // calculations it can order from unit 0 directly.
+#include <algorithm>
+
 #include "ee_ops.h"
 #include "vu.h"
 
@@ -15,12 +17,12 @@ namespace ee
 namespace
 {
 // The units run with the same clock as the main processor. They are only brought up to its time when
-// it looks at them.
+// it looks at them. Where the data units can start them too, the rest of the machine comes first.
 void CatchUp(State& s, vu::Machine& m)
 {
-    if (m.running && s.cycles > m.main_cycles)
-        vu::Run(m, s.cycles - m.main_cycles);
-    m.main_cycles = s.cycles;
+    if (s.bus.catch_up)
+        s.bus.catch_up(s.bus.user);
+    vu::CatchUp(m, s.cycles);
 }
 // Waits for a unit's program: to its end, or to the next pair that says "go on" (M bit). The main processor's
 // clock goes on meanwhile. False (after a trap) when the program can't go on or never ends.
@@ -28,10 +30,8 @@ bool WaitFor(State& s, vu::Machine& m, uint32_t i, bool to_handover)
 {
     if (m.running)
     {
-        const int64_t before = m.cycles;
         vu::RunToEnd(m, to_handover);
-        s.cycles += m.cycles - before;
-        m.main_cycles = s.cycles;
+        s.cycles = std::max(s.cycles, m.cycles + m.main_ahead);
     }
     if (!m.problem || m.problem_told) // (it may have stopped earlier, while it caught up)
         return true;
@@ -44,14 +44,10 @@ bool Ready(State& s, uint32_t i, bool to_handover)
 {
     if (!s.vu[0])
         return s.trap(s, Trap::Unimplemented, i), false;
-    CatchUp(s, *s.vu[0]);
+    vu::CatchUp(*s.vu[0], s.cycles); // (called for every coprocessor instruction: no look at the rest)
     return !(i & 1) || WaitForVu0(s, i, to_handover);
 }
-void StartUnit(State& s, vu::Machine& m, uint32_t address)
-{
-    vu::Start(m, address);
-    m.main_cycles = s.cycles;
-}
+void StartUnit(State& s, vu::Machine& m, uint32_t address) { vu::StartAt(m, address, s.cycles); }
 } // namespace
 
 bool Vu1Runs(State& s)
@@ -110,7 +106,7 @@ void op_cfc2(State& s, uint32_t i)
     case 24: v = m.fbrst; break; // (reserved too, but keeps the bits written to it)
     case vu::TPC: v = m.pc >> 3; break;
     case vu::CMSAR0: v = m.cmsar0; break;
-    case vu::VPU_STAT: v = (uint32_t)m.running | (uint32_t)Vu1Runs(s) << 8; break;
+    case vu::VPU_STAT: CatchUp(s, *s.vu[0]), v = (uint32_t)m.running | (uint32_t)Vu1Runs(s) << 8; break;
     case vu::CMSAR1: v = m.cmsar1; break;
     default: v = n < 16 ? m.vi[n] : 0; // 28 (FBRST) reads as zero
     }
@@ -132,7 +128,7 @@ void op_ctc2(State& s, uint32_t i)
     case vu::Q: m.q = v; break;
     case 24: m.fbrst = v & 0x0C0C; break;
     case vu::CMSAR0: m.cmsar0 = v & 0xFFFF; break;
-    case vu::FBRST: // force break and reset, bits 0 and 1 for unit 0, 8 and 9 for unit 1. What went wrong is over too
+    case vu::FBRST: CatchUp(s, m); // force break and reset, bits 0 and 1 for unit 0, 8 and 9 for unit 1. What went wrong is over too
         for (int unit = 0; unit < 2; unit++)
             if (vu::Machine* u = s.vu[unit]; u && (v >> (unit * 8) & 3))
                 u->running = false, u->ending = 0, u->branch = 0, u->problem = nullptr;

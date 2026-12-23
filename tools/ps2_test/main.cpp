@@ -20,6 +20,7 @@
 #include <iterator>
 #include <map>
 #include <random>
+#include <set>
 #include <span>
 #include <string>
 #if !defined(_WIN32)
@@ -42,6 +43,7 @@ void Check(bool ok, const std::string& what)
 void TestVectorUnits(); // vu_test.cpp
 void TestGraphics();    // gs_test.cpp
 gs::Picture FirstPicture();
+void TestHardware();    // hw_test.cpp
 
 namespace
 {
@@ -720,8 +722,16 @@ std::vector<std::string> Lines(const std::string& text)
         v.pop_back();
     return v;
 }
+bool WritePicture(const std::string& path, const gs::Picture& p) // as PPM
+{
+    std::ofstream out(path, std::ios::binary);
+    out << "P6 " << p.width << ' ' << p.height << " 255\n";
+    for (const uint32_t v : p.pixels)
+        out.put((char)v).put((char)(v >> 8)).put((char)(v >> 16));
+    return (bool)out;
+}
 int RunProgram(const std::string& path, const std::string& expected, const std::string& library, const std::string& starts, const std::string& vu_library,
-               const std::string& vu_folder, bool show)
+               const std::string& vu_folder, bool show, int pictures, const std::string& picture_file)
 {
     std::vector<uint8_t> file, want;
     if (!ReadFile(path, file))
@@ -756,7 +766,33 @@ int RunProgram(const std::string& path, const std::string& expected, const std::
     }
     TestMachine machine;
     machine.UseVuPrograms(vu_code);
-    const bool ran = machine.Run(program, code, 200000000);
+    // Pictures: every one that is ready is folded into one number, so that two runs can be compared.
+    uint64_t fold = 0xCBF29CE484222325ull;
+    int seen = 0;
+    gs::Picture last;
+    machine.shown = [&](const hw::Machine& h, uint32_t which) {
+        if (!pictures)
+            return true;
+        gs::Picture p = gs::Shown(h.chip, which);
+        if (p.pixels.empty())
+            return true;
+        for (const uint32_t v : p.pixels)
+            fold = (fold ^ v) * 0x100000001B3ull;
+        last = std::move(p);
+        return ++seen < pictures;
+    };
+    const bool ran = machine.Run(program, code, pictures ? 4000000000 : 200000000) && seen >= pictures;
+    if (pictures)
+    {
+        const hw::Machine& h = machine.Hardware();
+        std::set<uint32_t> colors(last.pixels.begin(), last.pixels.end());
+        std::printf("       %d pictures, %016llx, the last one %u x %u with %zu colours; %llu triangles, %llu pixels; not done: %llu drawing, %llu rest\n", seen,
+                    (unsigned long long)fold, last.width, last.height, colors.size(), (unsigned long long)h.chip.triangles,
+                    (unsigned long long)h.chip.pixels, (unsigned long long)h.chip.left_out,
+                    (unsigned long long)(h.left_out + h.gif.lost + h.vif[0].left_out + h.vif[1].left_out));
+        if (!picture_file.empty() && !WritePicture(picture_file, last))
+            return 2;
+    }
     if (show)
         std::printf("%s\n", machine.output.c_str());
     int wrong = 0, total = 0;
@@ -821,6 +857,8 @@ int ShowModule(const std::string& path)
 int main(int argc, char** argv)
 {
     std::string program, expected, library, module, starts, vu_library, vu_folder;
+    std::string last_picture;
+    int pictures = 0;
     bool show = false;
     for (int n = 1; n < argc; n++)
     {
@@ -842,26 +880,26 @@ int main(int argc, char** argv)
             vu_folder = argv[++n];
         else if (a == "--picture" && more) // draws the first picture into a file (PPM), to look at
         {
-            const gs::Picture p = FirstPicture();
-            std::ofstream out(argv[++n], std::ios::binary);
-            out << "P6 " << p.width << ' ' << p.height << " 255\n";
-            for (const uint32_t v : p.pixels)
-                out.put((char)v).put((char)(v >> 8)).put((char)(v >> 16));
-            return out ? 0 : 2;
+            return WritePicture(argv[++n], FirstPicture()) ? 0 : 2;
         }
+        else if (a == "--pictures" && more) // runs the program until it has shown so many
+            pictures = std::max(1, std::atoi(argv[++n]));
+        else if (a == "--last-picture" && more)
+            last_picture = argv[++n];
         else if (a == "--module" && more)
             module = argv[++n];
         else
         {
             std::printf("usage: recomparch_ps2_test [--program P.elf [--expected F] [--compiled LIB] [--interpreted LIST]\n"
-                        "       [--vu-compiled LIB] [--vu-programs FOLDER] [--show] | --module M.irx | --picture OUT.ppm]\n");
+                        "       [--vu-compiled LIB] [--vu-programs FOLDER] [--show]\n"
+                        "       [--pictures N [--last-picture OUT.ppm]] | --module M.irx | --picture OUT.ppm]\n");
             return 2;
         }
     }
     if (!module.empty())
         return ShowModule(module);
     if (!program.empty())
-        return RunProgram(program, expected, library, starts, vu_library, vu_folder, show);
+        return RunProgram(program, expected, library, starts, vu_library, vu_folder, show, pictures, last_picture);
     TestTable();
     TestFloats();
     TestFloats4();
@@ -871,6 +909,7 @@ int main(int argc, char** argv)
     TestFiles();
     TestVectorUnits();
     TestGraphics();
+    TestHardware();
     std::printf("%d checks, %d failed\n", g_checks, g_failed);
     return g_failed ? 1 : 0;
 }
