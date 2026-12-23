@@ -186,11 +186,73 @@ class Saves(unittest.TestCase):
         """What some PC can't write is refused on every one, before anything is written, and the next start works."""
         self.assertEqual(self.run_it('name', 'A.BIN', '%E3%82%BB.BIN', '%F0%9F%98%80'), ['saved'])
         self.assertEqual(sorted(os.listdir(self.save)), ['A.BIN', '\u30bb.BIN', '\U0001f600'])
-        for bad in ('%82%A0.BIN', 'A%FF', '%C0%AF', '%E0%80%AF', '%ED%A0%80', '%F4%90%80%80', '%E3%82', 'A?', 'A*', 'A<B', 'A>', 'A|B', '%22A%22', '..'):
+        for bad in ('%82%A0.BIN', 'A%FF', '%C0%AF', '%E0%80%AF', '%ED%A0%80', '%F4%90%80%80', '%E3%82', 'A?', 'A*', 'A<B', 'A>', 'A|B', '%22A%22', '..',
+                    'NUL', 'con', 'AUX.BIN', 'Com1', 'LPT9.TXT', 'NUL%20.BIN', 'COM%C2%B9', 'N' * 260):
             self.assertEqual(self.run_it('name', 'B.BIN', bad), ['refused'], bad)
             self.assertFalse(os.path.exists(self.waiting), bad)
             self.assertEqual(self.run_it('start'), ['ready'])
             self.assertEqual(len(os.listdir(self.save)), 3, bad)
+        for good in ('CONSOLE.BIN', 'NULL', 'COM10', 'AUXDATA'):      # (only the exact device names are kept by Windows)
+            self.assertEqual(self.run_it('name', good), ['saved'], good)
+
+    def first_byte(self, name):
+        path = os.path.join(self.save, name)
+        if os.path.isdir(path):
+            return 'folder'
+        with open(path, 'rb') as f:
+            return f.read(1)[0]
+
+    def make_a_folder_of(self, name):
+        path = os.path.join(self.save, name)
+        os.remove(path)
+        os.makedirs(os.path.join(path, 'inside'))
+
+    def test_a_file_that_cannot_be_replaced(self):
+        """A folder where DATA.BIN belongs: refused before the list counts, so nothing of the old save changes and the
+        next start is free (before: PARAM.SFO new, the rest old, and every start said "waiting")."""
+        self.run_it('write', 1)
+        self.make_a_folder_of('DATA.BIN')
+        self.assertEqual(self.run_it('write', 2)[0], 'refused')
+        self.assertEqual([self.first_byte(n) for n in SIZES], [1, 'folder', 1])
+        self.assertFalse(os.path.exists(self.waiting))
+        self.assertEqual(self.run_it('start'), ['ready'])
+        self.assertEqual(self.run_it('name', 'X.BIN'), ['saved'])      # (and later saves work)
+
+    def test_a_read_only_file(self):
+        """A save copied from a disc or a backup can be read-only (Windows): the PSP knows no such mark, it is replaced."""
+        import stat
+        self.run_it('write', 1)
+        os.chmod(os.path.join(self.save, 'DATA.BIN'), stat.S_IREAD)
+        self.assertEqual(self.run_it('write', 2)[0], 'saved')
+        self.assertEqual(self.value(), 2)
+        self.assertFalse(os.path.exists(self.waiting))
+
+    @unittest.skipIf(os.name == 'nt' or not hasattr(os, 'geteuid') or os.geteuid() == 0, 'needs a folder that this user can\'t write to')
+    def test_a_save_folder_that_cannot_be_written(self):
+        self.run_it('write', 1)
+        os.chmod(self.save, 0o555)
+        try:
+            self.assertEqual(self.run_it('write', 2)[0], 'refused')
+            self.assertEqual(self.run_it('start'), ['ready'])
+        finally:
+            os.chmod(self.save, 0o755)
+        self.assertEqual(self.value(), 1)
+
+    def test_a_save_that_can_never_be_finished(self):
+        """Left by a crash (or an older build) after PARAM.SFO was replaced, and DATA.BIN became a folder since: the first
+        start says "waiting", the second puts the waiting files aside, whole, and the stick is free again for good."""
+        self.run_it('write', 1)
+        self.run_it('write', 2, 'die', 11, code=9)          # (step 11: DATA.BIN, the second file, is put in its place)
+        self.make_a_folder_of('DATA.BIN')
+        self.assertEqual(self.run_it('start'), ['waiting'])
+        self.assertEqual(self.run_it('start'), ['aside'])
+        self.assertFalse(os.path.exists(self.waiting))
+        aside = os.path.join(self.stick, 'PSP', 'SYSTEM', 'RECOMPARCH_UNFINISHED', '1')
+        self.assertEqual(sorted(os.listdir(aside)), ['1', '2', 'list', 'tried'])
+        self.assertEqual(os.path.getsize(os.path.join(aside, '1')), SIZES['DATA.BIN'])
+        self.assertEqual([self.first_byte(n) for n in SIZES], [2, 'folder', 1])
+        self.assertEqual(self.run_it('start'), ['ready'])
+        self.assertEqual(self.run_it('name', 'X.BIN'), ['saved'])
 
     def test_how_many_files(self):
         self.assertEqual(self.run_it('many', 65), ['refused'])

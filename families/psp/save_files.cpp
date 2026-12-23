@@ -2,6 +2,7 @@
 // Saves are written whole or not at all: save_files.h says how.
 #include "save_files.h"
 
+#include <cctype>
 #include <chrono>
 #include <cstdint>
 #include <cstdio>
@@ -143,6 +144,20 @@ bool replace(const fs::path &from, const fs::path &to)
 #endif
 }
 
+// A name Windows keeps for a device ("NUL", also "NUL.BIN" or "com1"): writing to it writes to nothing, so the save
+// would be lost without a word. Refused on every system alike
+bool device_name(const std::string &part)
+{
+	std::string base = part.substr(0, part.find('.'));
+	while (!base.empty() && base.back() == ' ') base.pop_back();
+	for (char &c : base) c = (char)toupper((unsigned char)c);
+	if (base == "CON" || base == "PRN" || base == "AUX" || base == "NUL" || base == "CONIN$" || base == "CONOUT$") return true;
+	const bool port = base.compare(0, 3, "COM") == 0 || base.compare(0, 3, "LPT") == 0;
+	// (COM0 to COM9, and with a raised 1, 2 or 3 in UTF-8: Windows keeps those too)
+	return port && ((base.size() == 4 && base[3] >= '0' && base[3] <= '9') || base == base.substr(0, 3) + "\xC2\xB9"
+	                || base == base.substr(0, 3) + "\xC2\xB2" || base == base.substr(0, 3) + "\xC2\xB3");
+}
+
 // "PSP/SAVEDATA/FOLDER/FILE" (or without a folder, which some homebrew does) and nothing else: the list is a file, so it may say anything.
 // A name some PC can't write is refused on all of them, before anything is written: found out later, after the list
 // counts, it would be in the way of every next start. (A few games may use the PSP's own coding for Japanese
@@ -156,7 +171,7 @@ bool allowed(const std::string &name)
 		size_t end = name.find('/', at);
 		if (end == std::string::npos) end = name.size();
 		const std::string part = name.substr(at, end - at);
-		if (part.empty() || part.find_first_not_of('.') == std::string::npos) return false;
+		if (part.empty() || part.find_first_not_of('.') == std::string::npos || device_name(part)) return false;
 		for (const char c : part) if ((unsigned char)c < 32 || strchr("\\:<>\"|?*", c)) return false;
 		at = end + 1;
 	}
@@ -186,6 +201,43 @@ fs::path target(const std::string &name)
 	return path;
 }
 
+// Can `to` be replaced by a rename? Asked for every file before the list counts: found out only afterwards, a file
+// that can't be put in its place would leave half a save and be in the way of every next start.
+// No: a folder of that name, a folder that can't be written to, a name this PC can't make (too long). A read-only mark
+// (Windows; a save copied from a disc or a backup has it) is taken away: the PSP knows no such mark
+bool can_replace(const fs::path &to)
+{
+	std::error_code e;
+	const fs::path folder = to.parent_path();
+	const fs::file_status status = fs::status(to, e);
+	if (fs::exists(status))
+	{
+		if (fs::is_directory(status)) return false;
+#ifdef _WIN32
+		const DWORD marks = GetFileAttributesW(to.c_str());
+		if (marks == INVALID_FILE_ATTRIBUTES) return false;
+		if ((marks & FILE_ATTRIBUTE_READONLY) && !SetFileAttributesW(to.c_str(), marks & ~FILE_ATTRIBUTE_READONLY)) return false;
+		return true;
+#else
+		return access(folder.c_str(), W_OK) == 0;       // (a rename changes the folder, not the file)
+#endif
+	}
+	// Not there yet: make it and let it go again. On Windows the system removes it by itself, also if we die here
+	const bool made = !fs::exists(folder, e);
+	fs::create_directories(folder, e);
+#ifdef _WIN32
+	const HANDLE probe = CreateFileW(to.c_str(), GENERIC_WRITE, 0, nullptr, CREATE_NEW, FILE_ATTRIBUTE_NORMAL | FILE_FLAG_DELETE_ON_CLOSE, nullptr);
+	const bool good = probe != INVALID_HANDLE_VALUE;
+	if (good) CloseHandle(probe);
+#else
+	const int probe = open(to.c_str(), O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC, 0666);
+	const bool good = probe >= 0;
+	if (good) { close(probe); unlink(to.c_str()); }
+#endif
+	if (made) fs::remove(folder, e);        // (put_in_place makes it again; only removed when it is empty)
+	return good;
+}
+
 // Throws the waiting files away; the list first, so that no half-emptied folder ever counts
 bool discard()
 {
@@ -196,6 +248,7 @@ bool discard()
 	if (e) return false;
 	folder_to_disk(folder);
 	fs::remove(folder / "list.new", e);
+	fs::remove(folder / "tried", e);
 	for (size_t i = 0; i < FILES_MOST; i++)
 		if (fs::remove(waiting_file(i), e) && !PSP_SAVES_STEP()) return true;
 	fs::remove(folder, e);      // (only when it is empty)
@@ -274,6 +327,31 @@ bool finish_locked()
 	return put_in_place(list, false) == Put::All;
 }
 
+// A finished save that can't be put in its place. The first start that finds it says so: another program may hold a
+// file for a while. The next one moves the waiting files, whole and with their list, to
+// PSP/SYSTEM/RECOMPARCH_UNFINISHED/<n> and goes on, so that one save can't keep every game on this stick from starting
+// for good. (What was already replaced stays: that save may then be part new, part old)
+bool put_aside()
+{
+	std::error_code e;
+	const fs::path folder = waiting_folder(), tried = folder / "tried";
+	if (!fs::exists(tried, e))
+	{
+		if (FILE *f = open_file(tried, true)) fclose(f);
+		return false;
+	}
+	const fs::path aside = g_stick / "PSP" / "SYSTEM" / "RECOMPARCH_UNFINISHED";
+	fs::create_directories(aside, e);
+	for (int n = 1; n <= 999; n++)
+	{
+		const fs::path to = aside / std::to_string(n);
+		if (fs::exists(to, e)) continue;
+		fs::rename(folder, to, e);
+		return !e;
+	}
+	return false;
+}
+
 }
 
 std::string make_stick(const std::string &folder)
@@ -336,6 +414,7 @@ Stick open_stick(const std::string &folder)
 		return Stick::InUse;
 	}
 	if (finish_locked()) return Stick::Ready;
+	if (put_aside()) return Stick::PutAside;
 	let_go();
 	g_stick.clear();
 	return Stick::Waiting;
@@ -390,6 +469,10 @@ bool Files::commit()
 {
 	if (!good_ || done_) return false;
 	if (entries_.empty()) return true;
+	// Each file must be replaceable before the list counts (can_replace says why). Refused here, nothing has changed:
+	// the waiting files go, and the old save is whole
+	for (const Entry &entry : entries_)
+		if (!can_replace(target(entry.name))) return good_ = false;
 	std::string text = HEAD;
 	std::vector<Waiting> list;
 	for (const Entry &entry : entries_)

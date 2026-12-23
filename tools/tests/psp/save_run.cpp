@@ -11,7 +11,7 @@
 //   save_run STICK reopen                     opens it, closes it, opens it again: prints both
 //   save_run STICK padded HAVE                what copy_padded makes of HAVE bytes for 100
 //   save_run STICK make                       the stick's full name, or "no" when it can't be used
-//   save_run STICK start                      what the next start does. Prints "ready", "in use" or "waiting"
+//   save_run STICK start                      what the next start does. Prints "ready", "in use", "waiting" or "aside"
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -38,7 +38,7 @@ static void lose_files()
 static const char *opened(const char *stick)
 {
 	const psp_saves::Stick how = psp_saves::open_stick(stick);
-	return how == psp_saves::Stick::Ready ? "ready" : how == psp_saves::Stick::InUse ? "in use" : "waiting";
+	return how == psp_saves::Stick::Ready ? "ready" : how == psp_saves::Stick::InUse ? "in use" : how == psp_saves::Stick::PutAside ? "aside" : "waiting";
 }
 static bool save(const std::string &folder, int value)
 {

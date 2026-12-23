@@ -193,7 +193,10 @@ int psp_base_start(const PspBaseGame *game, char *error, int error_size)
     if (opened == psp_saves::Stick::InUse)
         return fail("Another PSP game is running with this memory stick. Close it first: two at once would spoil each other's saves.");
     if (opened == psp_saves::Stick::Waiting)
-        return fail("A save of the last session is still waiting, because another program holds its files. Close that program and start the game again.");
+        return fail("A save of the last session is still waiting: its files couldn't be put in their place. If another program holds them, close it and start the game again. "
+                    "If it can't be finished at the next start either, its files are put aside in PSP/SYSTEM/RECOMPARCH_UNFINISHED and the game starts.");
+    if (opened == psp_saves::Stick::PutAside)       // (the player has been told at the last start; this goes to the console window)
+        fprintf(stderr, "PSP: a save of an earlier session couldn't be finished; its files are in %s/PSP/SYSTEM/RECOMPARCH_UNFINISHED. That save may be part new, part old.\n", stick.c_str());
     static bool once;
     if (!once)
     {

@@ -22,7 +22,9 @@ std::string make_stick(const std::string &folder);
 enum class Stick {
 	Ready,
 	InUse,          // another program (or another start of this one) uses it: nothing was touched
-	Waiting,        // a finished save is waiting but couldn't be put in its place (another program holds the files)
+	Waiting,        // a finished save is waiting but couldn't be put in its place (another program may hold the files)
+	PutAside,       // the same at the next start again: its files were moved to PSP/SYSTEM/RECOMPARCH_UNFINISHED/<n>,
+	                // and the stick is ready. That save may be part new, part old
 };
 Stick open_stick(const std::string &folder);
 void close_stick();
