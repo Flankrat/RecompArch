@@ -6,12 +6,13 @@
 #include <cstring>
 #include <map>
 
+#include "arm/arm_v6_media.h"
+#include "arm/arm_vfp.h"
 #include "n3ds/cpu/arm11_execute.h"
-#include "n3ds/cpu/arm11_media.h"
-#include "n3ds/cpu/vfp11.h"
 #include "n3ds_test.h"
 
 using namespace n3ds;
+namespace vfp = arm::vfp;
 
 namespace
 {
