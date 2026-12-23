@@ -220,6 +220,11 @@ class ArmFunctions(unittest.TestCase):
                 for at_calls in (False, True):
                     _, together = self.run_it(entry, segments, wants, others=True, leave_at_calls=at_calls, leaves=True)
                     self.assertEqual(alone, together)
+        # (jumps written as BL, back and forth)
+        entry, segments, wants = load_programs('arm_far.txt')['gcc-v5te-O2']
+        _, alone = self.run_it(entry, segments, wants, arch=isa.V5TE)
+        _, together = self.run_it(entry, segments, wants, arch=isa.V5TE, others=True, leaves=True)
+        self.assertEqual(alone, together)
 
     def test_leaving_at_a_system_call(self):
         """The run ends behind the call, in the right state, with the registers as the system left them; also below another function"""
