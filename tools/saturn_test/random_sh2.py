@@ -246,7 +246,10 @@ def program(seed):
         a.branch('bra label', who + '_top')
         a.op('nop')
         a.flush()
-    a.label('patched')
+    a.label('patched')                                         # (the word that changes lies behind the two that are compared
+    a.op('xor Rm,Rn', n=7, m=6)                                # with the pipeline on entering: only a reported write shows)
+    a.op('extu.b Rm,Rn', n=6, m=6)
+    a.op('add Rm,Rn', n=5, m=7)
     a.label('patch')
     a.op('mov #imm,Rn', n=4, i=1)
     a.op('add Rm,Rn', n=5, m=4)

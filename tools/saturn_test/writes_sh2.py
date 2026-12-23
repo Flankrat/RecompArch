@@ -1,14 +1,16 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 """Saturn programs that change a function of theirs again and again, each in another way (compare_sh2.py --writes).
 
-  python tools/saturn_test/writes_sh2.py dma|dsp|low FILE
+  python tools/saturn_test/writes_sh2.py dma|dsp|low|own|cpu|self FILE
 
 Compiled code may only run while memory still holds the words it was made from, so everything that writes to work RAM has
-to report it (RA_CodeWrite in runtime/saturn/mednafen/ss). random_sh2.py's programs change code with the processors' own
-writes to high work RAM; games also do it in these ways:
+to report it (RA_CodeWrite in runtime/saturn/mednafen/ss):
   dma  the SCU's DMA copies one of two versions over the function (from video memory: it can't copy within work RAM)
   dsp  the SCU's maths chip does, with a DMA of its own
   low  the whole program lies in low work RAM (an ELF file) and the processor copies them itself
+  cpu  the processor copies them itself, in high work RAM
+  own  the processor's own DMA does
+  self the processor changes the function it is in, some instructions ahead, while it runs
 The two versions differ in one number, far enough from the function's start that only the report tells them apart. Each turn
 calls the function six times and stores the sum, so one run of the wrong version changes the console's state for good.
 """
@@ -21,10 +23,10 @@ sys.path[:0] = [os.path.dirname(HERE), HERE]
 import random_sh2  # noqa: E402
 import scu_dsp  # noqa: E402
 
-WAYS = ('dma', 'dsp', 'low')
+WAYS = ('dma', 'dsp', 'low', 'cpu', 'own', 'self')
 LOW = 0x00200000
 SUM, STACK = 0x0603A000, 0x06002000
-SCU, VIDEO = 0x25FE0000, 0x25C10000
+SCU, VIDEO, OWN_DMA = 0x25FE0000, 0x25C10000, 0xFFFFFF80
 
 
 def _words(third):
@@ -77,6 +79,10 @@ def program(way):
         for word in chip:
             a.const(0, word)
             a.op('mov.l Rm,@(disp,Rn)', n=2, m=0, d=1)
+    if way == 'own':
+        a.const(2, OWN_DMA)
+        a.const(0, 1)
+        a.op('mov.l Rm,@(disp,Rn)', n=2, m=0, d=12)              # its master switch
     a.branch('bra label', 'top')
     a.op('nop')
     a.flush()
@@ -90,6 +96,25 @@ def program(way):
         for register, value in ((4, function), (8, 16), (12, 0x102), (0x14, 7), (0x10, 0x101)):
             a.const(0, value)
             a.op('mov.l Rm,@(disp,Rn)', n=1, m=0, d=register // 4)
+    elif way == 'own':
+        a.op('mov.l @(disp,Rm),Rn', n=0, m=2, d=3)               # (read, then 0: the old one is over)
+        for register, value in ((3, 0), (0, None), (1, function | 0x20000000), (2, 4), (3, 0x5A01)):
+            if value is not None:
+                a.const(0, value)
+            a.op('mov.l Rm,@(disp,Rn)', n=2, m=8 if value is None else 0, d=register)
+    elif way == 'self':                                         # two instructions of its own, 3 and 9 ahead of the second write
+        a.op('mov.w @(disp,Rm),R0', m=8, d=3)
+        a.const(2, 'ahead')
+        a.const(4, 0x20000000)
+        a.op('or Rm,Rn', n=2, m=4)
+        a.op('mov.w R0,@(disp,Rn)', n=2, d=6)
+        a.op('mov.w R0,@(disp,Rn)', n=2, d=0)
+        a.op('nop')
+        a.op('nop')
+        a.op('nop')
+        a.label('ahead')
+        for third in (4, 1, 1, 1, 1, 1, 4):
+            a.words.append(0x7500 | third)
     else:
         a.op('mov Rm,Rn', n=3, m=8)
         if way == 'dsp':
@@ -103,7 +128,7 @@ def program(way):
         if way == 'dsp':
             a.const(0, 0x18000)                                 # go, from 0
             a.op('mov.l Rm,@Rn', n=2, m=0)
-    a.const(4, 300)                                             # until the chip is done
+    a.const(4, 30 if way in ('cpu', 'self') else 300)           # until the chip is done
     a.label('wait')
     a.op('dt Rn', n=4)
     a.branch('bf label', 'wait')
