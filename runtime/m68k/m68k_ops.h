@@ -411,6 +411,8 @@ static inline int m68k_irq_ready(const M68k* c)
 }
 /* Between instructions: takes a waiting interrupt. 1: one was taken. */
 int m68k_interrupt(M68k* c);
+/* The same without asking whether one waits: for a bus that decides that itself. */
+void m68k_take_interrupt(M68k* c, uint32_t level);
 void m68k_reset(M68k* c);
 
 #ifdef M68K_IMPLEMENT /* defined in one file per console: the interpreter's */
@@ -491,13 +493,9 @@ void m68k_address_error(M68k* c, uint32_t op, uint32_t addr, uint32_t fc, uint32
     m68k_to_handler(c, 3);
 }
 
-int m68k_interrupt(M68k* c)
+void m68k_take_interrupt(M68k* c, uint32_t level)
 {
-    uint32_t level = c->irq, sr, vector;
-    if (!m68k_irq_ready(c))
-        return 0;
-    if (level == 7)
-        c->irq_nmi = 0;
+    uint32_t sr, vector;
     sr = m68k_get_sr(c);
     if (c->stopped) /* go on behind the STOP */
         c->pc += 4;
@@ -510,7 +508,7 @@ int m68k_interrupt(M68k* c)
     if (c->a[7] & 1)
     {
         m68k_address_error(c, c->ird, c->a[7] + 4, 5, 0, c->pc);
-        return 1;
+        return;
     }
     m68k_wr16(c, c->a[7] + 4, c->pc);
     vector = M68K_IACK(c, level);
@@ -519,6 +517,16 @@ int m68k_interrupt(M68k* c)
     m68k_wr16(c, c->a[7], sr);
     m68k_wr16(c, c->a[7] + 2, c->pc >> 16);
     m68k_to_handler(c, vector);
+}
+
+int m68k_interrupt(M68k* c)
+{
+    const uint32_t level = c->irq;
+    if (!m68k_irq_ready(c))
+        return 0;
+    if (level == 7)
+        c->irq_nmi = 0;
+    m68k_take_interrupt(c, level);
     return 1;
 }
 
