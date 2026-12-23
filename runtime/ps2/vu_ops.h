@@ -64,6 +64,7 @@ struct Unit
     uint32_t top, itop;           // where the data unit (VIF) put the current batch
     void* user;
     void (*kick)(Unit& u, uint32_t address); // XGKICK: hands a list to the graphics chip
+    void* kick_user;
 };
 
 // --- fields of an instruction word (the same in upper, lower and coprocessor form) ---
