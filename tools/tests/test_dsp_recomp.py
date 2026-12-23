@@ -45,7 +45,9 @@ class Recompiler(unittest.TestCase):
             jobs, objs, rows, decls = [], [], [], []
             base = [*CXX, '-std=c++20', '-w', '-fno-strict-aliasing']
             for name, args in (('mix', ['--mix']), ('r1', ['--seed', '1', '--words', '320']),
-                               ('r2', ['--seed', '2', '--words', '320'])):
+                               ('r2', ['--seed', '2', '--words', '320']),
+                               # (the status bits' border cases, such as subtracting zero)
+                               ('e1', ['--edge', '--seed', '1', '--words', '600'])):
                 code, src = os.path.join(tmp, name + '.bin'), os.path.join(tmp, name + '.cpp')
                 subprocess.run([sys.executable, os.path.join(TEST, 'random_program.py'), '--repo', ROOT,
                                 '--out', code, *args], check=True, stdout=subprocess.DEVNULL)

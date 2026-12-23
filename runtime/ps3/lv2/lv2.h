@@ -208,6 +208,8 @@ void Files_Start();
 void Memory_AddCalls();
 void Pads_Start(); // ../libs
 void Audio_Start();
+void Net_Start();
+void Keyboard_Start();
 void Graphics_Start();
 void Modules_Start();
 inline void Answer(Ppu& c, uint64_t v) { c.r[3] = v; }

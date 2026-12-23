@@ -116,26 +116,48 @@ template <class C> std::basic_string<C> Text(const char* ascii)
     return std::basic_string<C>(ascii, ascii + std::strlen(ascii));
 }
 
-// How many characters from this byte on still belong to a file's or folder's name
-template <class C> size_t RestOfName(const std::vector<uint8_t>& d, size_t from)
+// A separator as an address writes it (%5C, %2F) at this byte
+template <class C> bool IsEncodedSep(const std::vector<uint8_t>& d, size_t byte)
+{
+    if (byte + 3 * sizeof(C) > d.size() || At<C>(d, byte) != C('%')) return false;
+    const C a = At<C>(d, byte + sizeof(C)), b = Upper(At<C>(d, byte + 2 * sizeof(C)));
+    return (a == C('5') && b == C('C')) || (a == C('2') && b == C('F'));
+}
+
+// How many characters from this byte on still belong to a file's or folder's name (encoded: a %5C or %2F
+// ends it too, for a path written as an address)
+template <class C> size_t RestOfName(const std::vector<uint8_t>& d, size_t from, bool encoded = false)
 {
     size_t count = 0;
     while (count < 256 && from + (count + 1) * sizeof(C) <= d.size())
     {
         const C c = At<C>(d, from + count * sizeof(C));
         if (IsSep(c) || (c >= C(0) && c < C(0x20)) || c == C('"') || c == C('<') || c == C('>') || c == C('|') || c == C(':') ||
-            c == C('*') || c == C('?'))
+            c == C('*') || c == C('?') || (encoded && IsEncodedSep<C>(d, from + count * sizeof(C))))
             break;
         count++;
     }
     return count;
 }
 
+// The rest of a name from this byte on. A UTF-16 name cut off by the end of the dump in the middle of a
+// character leaves one byte that is no whole character: it goes too when it is a name's (its low half)
+template <class C> void HideRest(std::vector<uint8_t>& d, size_t from, bool encoded = false)
+{
+    const size_t n = RestOfName<C>(d, from, encoded), end = from + n * sizeof(C);
+    Hide<C>(d, from, n);
+    if (sizeof(C) == 2 && n < 256 && end + 1 == d.size() && d[end] >= 0x20) d[end] = '~';
+}
+
 // A user folder: all of it, and all of the name of another one that only starts the same (Max, Maxine)
 template <class C> void HideFolder(std::vector<uint8_t>& d, const std::basic_string<C>& folder)
 {
     for (size_t at = 0; at + sizeof(C) <= d.size(); at++)
-        if (const size_t n = MatchAt(d, at, folder)) Hide<C>(d, at, n + RestOfName<C>(d, at + n * sizeof(C)));
+        if (const size_t n = MatchAt(d, at, folder))
+        {
+            Hide<C>(d, at, n);
+            HideRest<C>(d, at + n * sizeof(C));
+        }
 }
 
 // A name: as a part of a path (next to a separator), or alone when it is long enough to be no accident
@@ -154,18 +176,53 @@ template <class C> void HideName(std::vector<uint8_t>& d, const std::basic_strin
     }
 }
 
-// <drive>:\Users\<name>, whoever it is (and Wine's Z:\home\<name>): the name
+// Is the \home\ or \media\ (kind: 'h' or 'm') that starts at this byte one that Linux or Wine wrote, and not a
+// game's own folder (d:\media\x.wmv on an original Xbox, game:\media\bgm.xma on a 360, files\Home\menu.arc,
+// data/media/intro.bik, ./media/x)? Wine's root drive Z: in any letter case; else only in small letters as
+// Linux writes them, and media only at a path's start (no letter, digit, '.' or ':' before it) or after /run/.
+// What stands before is read from before all of the separators, so data//media/ is the same as data/media/
+template <class C> bool UnixParent(const std::vector<uint8_t>& d, size_t at, char kind)
+{
+    size_t start = at, h = at;   // start: where the separators begin; h: the folder's first letter
+    while (start >= sizeof(C) && IsSep(At<C>(d, start - sizeof(C)))) start -= sizeof(C);
+    while (IsSep(At<C>(d, h))) h += sizeof(C);
+    auto back = [&](size_t chars) { return start >= chars * sizeof(C) ? At<C>(d, start - chars * sizeof(C)) : C(0); };
+    C before = back(1);
+    if (before == C(':') && Upper(back(2)) == C('Z') && !IsWord(back(3))) return true;   // Wine's Z:\home\, Z:\media\ ...
+    // A colon followed by two forward slashes is an address's scheme (file:///home/bob, smb://), not a drive:
+    // the path starts there. A backslash run after a colon (JSON's d:\\media\\x) stays a drive.
+    if (before == C(':') && At<C>(d, start) == C('/') && start + sizeof(C) < h && At<C>(d, start + sizeof(C)) == C('/'))
+        before = C(0);
+    if (At<C>(d, h) != C(kind)) return false;                                         // (small letters only from here)
+    if (kind == 'h') return before != C(':');   // (\\wsl$\Debian\home\bob too, but not game:\home\x)
+    const bool afterRun = start >= 4 * sizeof(C) && MatchAt(d, start - 3 * sizeof(C), Text<C>("run")) == 3 && IsSep(back(4));
+    return afterRun || (!IsWord(before) && before != C('.') && before != C(':'));
+}
+
+// \Users\<name>, whoever it is and whatever stands before it (and Wine's \home\<name>): the name.
+// Nothing before it is asked for: a dump holds memory as it was, and a path's start can have been written
+// over by something else (a drive letter that is no letter any more, as recomparch_minidump_test found in
+// one Windows dump of six) or never have been copied in. Text_MakePrivate does the same for texts.
+// The same for \Documents and Settings\ (older Windows' name, still a link), Linux's \media\ and
+// \run\media\ (removable disks, by the user's name; Wine shows them as Z:\media\...), paths written as an
+// address (%5CUsers%5C), and the organisation's name in a work OneDrive's folder ("OneDrive - Contoso").
 template <class C> void HideAnyUser(std::vector<uint8_t>& d)
 {
-    for (const char* parent : { ":\\users\\", ":\\home\\" })
+    struct Parent { const char* text; bool unixOnly, encoded; };   // unixOnly: only as Linux or Wine writes it (UnixParent)
+    for (const Parent& parent : { Parent{ "\\users\\", false, false }, Parent{ "\\documents and settings\\", false, false },
+                                  Parent{ "\\onedrive - ", false, false }, Parent{ "\\home\\", true, false },
+                                  Parent{ "\\media\\", true, false }, Parent{ "%5cusers%5c", false, true },
+                                  Parent{ "%2fusers%2f", false, true }, Parent{ "%5cusers%2f", false, true },
+                                  Parent{ "%2fusers%5c", false, true } })
     {
-        const auto pattern = Text<C>(parent);
-        for (size_t at = sizeof(C); at + sizeof(C) <= d.size(); at++)
+        const auto pattern = Text<C>(parent.text);
+        for (size_t at = 0; at + sizeof(C) <= d.size(); at++)
         {
             const size_t n = MatchAt(d, at, pattern);
-            if (!n || !IsWord(At<C>(d, at - sizeof(C)))) continue;
-            const size_t from = at + n * sizeof(C);
-            Hide<C>(d, from, RestOfName<C>(d, from));
+            if (!n) continue;
+            // (home and media only as Linux or Wine writes them, not a game's own files: see UnixParent)
+            if (parent.unixOnly && !UnixParent<C>(d, at, parent.text[1])) continue;
+            HideRest<C>(d, at + n * sizeof(C), parent.encoded);
         }
     }
 }
@@ -268,6 +325,7 @@ bool ShortenModules(Reader& r, std::string& error)
 namespace
 {
 constexpr const char* kUser = "<user>";
+constexpr const char* kOrg = "<org>";   // (a work OneDrive's organisation)
 
 // Account and computer names that say nothing about anybody, and are ordinary words in a log
 bool NamesNobody(const std::string& name)
@@ -275,7 +333,7 @@ bool NamesNobody(const std::string& name)
     static constexpr const char* kWords[] = {
         "user",    "users",  "root",   "data",   "home",   "admin",     "administrator", "owner",   "player",    "guest",
         "default", "public", "game",   "games",  "test",   "desktop",   "laptop",        "computer", "localhost", "android",
-        "windows", "linux",  "debian", "ubuntu", "fedora", "archlinux", "steamdeck",     "deck",    "steamos",   "recomparch"
+        "windows", "linux",  "debian", "ubuntu", "fedora", "archlinux", "steamdeck",     "deck",    "steamos",   "recomparch", "azuread", "workgroup"
     };
     for (const char* w : kWords)
         if (name.size() == std::strlen(w) && std::equal(name.begin(), name.end(), w, [](char a, char b) { return Upper(a) == Upper(b); }))
@@ -304,10 +362,36 @@ struct TextCleaner
         while (const size_t one = Sep(at + n)) n += one;
         return n;
     }
+    // The characters of a forward slash here: 1 ('/'), 3 (%2F), or 0
+    size_t Slash(size_t at) const
+    {
+        if (at < s.size() && s[at] == '/') return 1;
+        return Sep(at) == 3 && s[at + 1] == '2' ? 3 : 0;
+    }
     bool WordAt(size_t at) const { return at < s.size() && IsWord(s[at]); }
     bool WordBefore(size_t at) const   // (the "5C" of a %5C isn't one)
     {
         return at > 0 && IsWord(s[at - 1]) && !(at >= 3 && s[at - 3] == '%' && IsHex(s[at - 2]) && IsHex(s[at - 1]));
+    }
+    // The \home\ or \media\ (kind 'h' or 'm') whose separators start here: Linux's or Wine's, as UnixParent has it
+    bool UnixParent(size_t at, char kind) const
+    {
+        size_t start = at;   // where the separators begin (also ones written as %5C or %2F)
+        while (true)
+            if (start >= 1 && IsSep(s[start - 1])) start--;
+            else if (start >= 3 && Sep(start - 3) == 3) start -= 3;
+            else break;
+        auto back = [&](size_t chars) { return start >= chars ? s[start - chars] : '\0'; };
+        char before = back(1);
+        if (before == ':' && Upper(back(2)) == 'Z' && !IsWord(back(3))) return true;   // Wine's Z:\home\, Z:\media\ ...
+        // A colon followed by two forward slashes (also written %2F) is an address's scheme (file:///home/bob),
+        // not a drive: the path starts there. A backslash run after a colon (JSON's d:\\media\\x) stays a drive
+        const size_t first = Slash(start);
+        if (before == ':' && first && Slash(start + first)) before = '\0';
+        if (s[at + Seps(at)] != kind) return false;                                     // (small letters only from here)
+        if (kind == 'h') return before != ':';
+        const bool afterRun = start >= 4 && Match(start - 3, "run") == 3 && (Sep(start - 4) || (start >= 6 && Sep(start - 6) == 3));
+        return afterRun || (!IsWord(before) && before != '.' && before != ':');
     }
     // How many characters from here on match the pattern (0: it isn't here), as MatchAt has it
     size_t Match(size_t at, const std::string& pattern) const
@@ -382,14 +466,30 @@ std::string Text_MakePrivate(const std::string& text, const PrivateNames& names)
             break;
         }
         // anybody's folder, whatever stands before it (a drive, a device, another PC, /c, /mnt/c): the name
-        for (const char* parent : { "\\users\\", "\\home\\" })
+        for (const char* parent : { "\\users\\", "\\documents and settings\\", "\\home\\", "\\media\\" })
         {
             if (used || !t.Sep(at)) break;
             const size_t n = t.Match(at, parent), name = n ? t.NameLength(at + n) : 0;
-            if (!name || (parent[1] == 'h' && text[at + t.Seps(at)] != 'h')) continue;   // (a game's own files\Home\...)
+            if (!name) continue;
+            // (home and media only as Linux or Wine writes them, as UnixParent has it for dumps)
+            if ((parent[1] == 'h' || parent[1] == 'm') && !t.UnixParent(at, parent[1])) continue;
             out.append(text, at, n).append(kUser);
             used = n + name;
         }
+        // a work OneDrive's folder: "OneDrive - Contoso Ltd", the organisation's name, up to the next separator
+        if (!used && t.Sep(at))
+            if (const size_t n = t.Match(at, "\\onedrive - "))
+            {
+                size_t org = 0;
+                while (at + n + org < text.size() && org < 256 && !t.Sep(at + n + org) && (unsigned char)text[at + n + org] >= 0x20 &&
+                       !std::strchr("\"<>|:*?`", text[at + n + org]))
+                    org++;
+                if (org)
+                {
+                    out.append(text, at, n).append(kOrg);
+                    used = n + org;
+                }
+            }
         // the names of the account, its folder and the computer, as whole words
         for (const Name& p : people)
         {
@@ -418,14 +518,17 @@ bool Minidump_MakePrivate(std::vector<uint8_t>& dump, const PrivateNames& names,
         HideFolder<char16_t>(dump, f);
         for (const std::string& n : AnyCase(f)) HideFolder<char>(dump, n);
     }
-    HideAnyUser<char16_t>(dump);
-    HideAnyUser<char>(dump);
+    // then the player's names, before anybody's folder: in the 8-bit code pages of Japanese and Chinese Windows
+    // (932, 936, 950) the second byte of a letter can be 0x5C, a backslash. Hiding anybody's folder first would
+    // stop at it and blank half the name, and the name would no longer be found to hide its rest
     for (const std::u16string& s : names.names)
     {
         if (s.empty()) continue;
         HideName<char16_t>(dump, s);
         for (const std::string& n : AnyCase(s)) HideName<char>(dump, n);
     }
+    HideAnyUser<char16_t>(dump);
+    HideAnyUser<char>(dump);
     return true;
 }
 
@@ -493,7 +596,8 @@ PrivateNames PrivateNames_Here()
         if (n && n < MAX_PATH) folder((const char16_t*)shortForm);
     }
     if (const wchar_t* w = _wgetenv(L"HOME"); w && *w) folder((const char16_t*)w);   // (set by hand, or by a shell)
-    for (const wchar_t* var : { L"USERNAME", L"COMPUTERNAME" })
+    // (USERDOMAIN, USERDNSDOMAIN: a work PC's domain names the employer; at home they are the computer's name or unset)
+    for (const wchar_t* var : { L"USERNAME", L"COMPUTERNAME", L"USERDOMAIN", L"USERDNSDOMAIN" })
         if (const wchar_t* w = _wgetenv(var); w && *w) p.names.push_back((const char16_t*)w);
     // (COMPUTERNAME holds its first 15 letters only)
     wchar_t host[256];
