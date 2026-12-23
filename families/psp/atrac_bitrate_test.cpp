@@ -13,7 +13,7 @@ int main(int argc, char **argv) {
 	if (argc == 3) {     // one stream: what we report
 		const int codec = static_cast<int>(std::strtol(argv[1], nullptr, 0));
 		const int bpf = static_cast<int>(std::strtol(argv[2], nullptr, 0));
-		std::printf("%d %d\n", recomp_atrac_bitrate(codec, bpf), recomp_atrac_bits_per_second(codec, bpf));
+		std::printf("%d %lld\n", recomp_atrac_bitrate(codec, bpf), recomp_atrac_bits_per_second(codec, bpf));
 		return 0;
 	}
 	int bad = 0;
@@ -24,14 +24,14 @@ int main(int argc, char **argv) {
 		for (int bpf = 1; bpf <= 65535; bpf++) {
 			const double exact = bpf * 8.0 * 44100.0 / samples;      // bits a second
 			const int kbps = recomp_atrac_bitrate(codec, bpf);
-			const int bps = recomp_atrac_bits_per_second(codec, bpf);
+			const long long bps = recomp_atrac_bits_per_second(codec, bpf);
 			// nearest, half up: |kbps*1000 - exact| <= 500, and exactly 500 only rounds up
 			const double off = kbps * 1000.0 - exact;
 			const bool kbpsOk = std::fabs(off) < 500.0 || off == 500.0;
 			const bool bpsOk = std::fabs(bps - exact) < 0.5 || bps - exact == 0.5;
 			if (!kbpsOk || !bpsOk || kbps < previous) {     // (a larger frame never gives a lower rate)
 				if (bad++ < 10)
-					std::printf("MISMATCH codec 0x%x bpf %d: kbps %d bps %d exact %.3f\n", codec, bpf, kbps, bps, exact);
+					std::printf("MISMATCH codec 0x%x bpf %d: kbps %d bps %lld exact %.3f\n", codec, bpf, kbps, bps, exact);
 			}
 			previous = kbps;
 		}

@@ -8,9 +8,9 @@
 #   ATRAC_TEST    build of psp_atrac_test (PPSSPP's RIFF parser: frame size, our rate through Track::Bitrate(), header)
 # Needs ffprobe. For each file it checks:
 #   1. the rate through PPSSPP's parser (what sceAtracGetBitrate hands a game) equals the unit's own answer;
-#   2. our bits a second equal FFmpeg's bit_rate to within 8 bit/s (the header stores whole bytes a second, so the
-#      exact 132,300 bit/s of a 384-byte ATRAC3 stream is written as 16,537 bytes = 132,296 bit/s);
-#   3. our kbit/s equal FFmpeg's bit_rate rounded to the nearest kbit/s.
+#   2. our bits a second equal FFmpeg's bit_rate to within 8 bit/s inclusive (the header stores whole bytes a second,
+#      so the exact 132,300 bit/s of a 384-byte ATRAC3 stream is written as 16,537 bytes = 132,296 bit/s);
+#   3. our kbit/s equal FFmpeg's bit_rate (or that plus 8 bit/s) rounded to the nearest kbit/s.
 # Exit 0 when every check passes, 1 otherwise. Prints one line per file.
 set -u
 BT=$1; AT=$2; shift 2
@@ -28,8 +28,9 @@ for f in "$@"; do
 	[ -n "$bpf" ] && [ "$codec" != 0 ] && [[ "$ffrate" =~ ^[0-9]+$ ]] || ok=0
 	if [ $ok = 1 ]; then
 		[ "$ours_track" = "$kbps" ] || ok=0                                    # 1.
-		d=$((bps - ffrate)); [ ${d#-} -lt 8 ] || ok=0                         # 2.
-		[ "$kbps" = $(( (ffrate + 500) / 1000 )) ] || ok=0                    # 3.
+		d=$((bps - ffrate)); [ ${d#-} -le 8 ] || ok=0                         # 2. (a fraction >= 15/16 byte gives exactly 8: rev-185h)
+		lo=$(( (ffrate + 500) / 1000 )); hi=$(( (ffrate + 8 + 500) / 1000 ))  # 3. FFmpeg's rate can be up to 8 bit/s low, which
+		[ "$kbps" = $lo ] || [ "$kbps" = $hi ] || ok=0                        #    may sit just under a rounding edge: either side
 	fi
 	echo "$( [ $ok = 1 ] && echo OK || echo FAIL ) $(basename "$f"): $ffname, $bpf bytes/frame; ours $kbps kbit/s ($bps bit/s), through the parser ${ours_track:-?}; FFmpeg ${ffrate:-?} bit/s"
 	[ $ok = 1 ] || fail=1

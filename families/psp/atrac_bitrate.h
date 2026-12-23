@@ -11,11 +11,11 @@
 //   - The codec numbers are PSPSDK's (pspaudiocodec.h, BSD): 0x1000 ATRAC3+, 0x1001 ATRAC3.
 // So one frame of B bytes lasts samples/44100 seconds and the stream carries B x 8 x 44100 / samples bits a second.
 //
-// Rounding: to the nearest kbit/s (half up). That gives Sony's published ATRAC3 rates 66, 105 and 132 kbit/s for
-// frames of 192, 304 and 384 bytes. NOT verified on a PSP: a real console might cut off the fraction instead
-// (which would give 104 for 304-byte frames and 352 instead of 353 for 2048-byte ATRAC3+ frames). The exact rate in
-// bits a second is kept separately (recomp_atrac_bits_per_second) so a test can compare it with what FFmpeg reads
-// from the same file.
+// Rounding: to the nearest kbit/s (half up). This is a CHOICE, NOT verified on a PSP, and Sony's published rate names
+// don't settle it either way: for ATRAC3 they fit rounding (66, 105, 132 kbit/s for 192-, 304-, 384-byte frames,
+// truncation would give 104 for 304), for ATRAC3+ they fit truncation (352 kbit/s for the 2048-byte frame = 352.8,
+// we give 353). A real console might cut the fraction off. The exact rate in bits a second is kept separately
+// (recomp_atrac_bits_per_second) so a test can compare it with what FFmpeg reads from the same file.
 #pragma once
 
 namespace recomp_atrac {
@@ -30,14 +30,14 @@ constexpr int SamplesPerFrame(int codecType) {
 }
 
 // B x 8 x 44100 / samples, rounded to the nearest whole number after dividing by 'unit' (1 = bits/s, 1000 = kbit/s).
-// 64-bit arithmetic: even a frame size of 2^31 - 1 bytes stays far inside the range (about 7.6e14).
-constexpr int RoundedRate(int codecType, int bytesPerFrame, long long unit) {
+// 64-bit arithmetic and result: even a frame size of 2^31 - 1 bytes stays far inside the range (about 7.6e14).
+constexpr long long RoundedRate(int codecType, int bytesPerFrame, long long unit) {
 	const long long samples = SamplesPerFrame(codecType);
 	if (samples == 0 || bytesPerFrame <= 0)
 		return 0;     // not an ATRAC stream, or no frame size known yet: no rate
 	const long long numerator = static_cast<long long>(bytesPerFrame) * 8 * kSampleRate;
 	const long long denominator = samples * unit;
-	return static_cast<int>((numerator + denominator / 2) / denominator);
+	return (numerator + denominator / 2) / denominator;
 }
 
 }  // namespace recomp_atrac
@@ -45,11 +45,12 @@ constexpr int RoundedRate(int codecType, int bytesPerFrame, long long unit) {
 // The rate in kbit/s, what a game reads back. codecType: 0x1000 / 0x1001; bytesPerFrame: the frame size of the stream
 // (both channels together), as the file header or the low-level set-up gives it.
 constexpr int recomp_atrac_bitrate(int codecType, int bytesPerFrame) {
-	return recomp_atrac::RoundedRate(codecType, bytesPerFrame, 1000);
+	return static_cast<int>(recomp_atrac::RoundedRate(codecType, bytesPerFrame, 1000));     // (at most about 370 million: fits)
 }
 
-// The rate in bits a second, rounded to whole bits (for tests: FFmpeg reports this for a RIFF file).
-constexpr int recomp_atrac_bits_per_second(int codecType, int bytesPerFrame) {
+// The rate in bits a second, rounded to whole bits (for tests: FFmpeg reports this for a RIFF file). 64-bit, because
+// above a frame size of about 6.2 MB the bits a second no longer fit an int (rev-185r).
+constexpr long long recomp_atrac_bits_per_second(int codecType, int bytesPerFrame) {
 	return recomp_atrac::RoundedRate(codecType, bytesPerFrame, 1);
 }
 
@@ -65,3 +66,4 @@ static_assert(recomp_atrac_bits_per_second(recomp_atrac::kCodecAtrac3, 384) == 1
 static_assert(recomp_atrac_bitrate(0x1002, 384) == 0 && recomp_atrac_bitrate(recomp_atrac::kCodecAtrac3, 0) == 0 &&
 	recomp_atrac_bitrate(recomp_atrac::kCodecAtrac3, -8) == 0, "MP3 / AAC / no frame size: 0");
 static_assert(recomp_atrac_bitrate(recomp_atrac::kCodecAtrac3Plus, 0x7FFFFFFF) > 0, "no overflow at the largest frame size");
+static_assert(recomp_atrac_bits_per_second(recomp_atrac::kCodecAtrac3, 0x7FFFFFFF) == 739875225255LL, "bits a second: 64-bit, no wrap (2^31-1 x 344.53125, rounded)");
