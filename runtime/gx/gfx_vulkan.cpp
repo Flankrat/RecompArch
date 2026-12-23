@@ -949,6 +949,7 @@ struct VkShader
     // where it is in the vertex depends on the draw's vertex mask: CreatePipeline)
     struct Input { uint32_t location, element; };
     std::vector<Input> inputs;
+    bool combinedSamplers = false;   // native_shader.h kNativeCombinedSamplers: s_combinedPipeLayout
 };
 
 VkFormat VertexElementFormat(uint32_t e)
@@ -1021,6 +1022,7 @@ GfxShader* Gfx_CreateShader(GfxStage stage, std::vector<uint8_t>& code)
     if (Native_IsCode(code))   // (native_shader.h: SPIR-V as it is; an input's location is its element)
     {
         const NativeShaderHeader& header = Native_Header(code);
+        sh->combinedSamplers = header.shaderInterface.textures & kNativeCombinedSamplers;
         for (uint32_t element = 0; element < GfxVtx_Elements; element++)
             if (header.shaderInterface.vertexInputs & (1u << element)) sh->inputs.push_back({ element, element });
         return MakeModule(sh, Native_Payload(code), header.payloadBytes);
@@ -1101,6 +1103,10 @@ namespace
 {
 VkDescriptorSetLayout s_setLayout = VK_NULL_HANDLE;
 VkPipelineLayout s_pipeLayout = VK_NULL_HANDLE;
+// The same without the XF memory and with each texture and sampler as one descriptor, for the pixel
+// shaders that ask for it (VkShader::combinedSamplers); game draws never use it
+VkDescriptorSetLayout s_combinedSetLayout = VK_NULL_HANDLE;
+VkPipelineLayout s_combinedPipeLayout = VK_NULL_HANDLE;
 VkPipelineCache s_pipeCache = VK_NULL_HANDLE;
 
 // The pipeline cache on disk (Dolphin's Vulkan ObjectCache: LoadPipelineCache / SavePipelineCache).
@@ -1380,7 +1386,7 @@ VkPipeline CreatePipeline(const PipelineKey& k)
     pi.pDepthStencilState = &ds;
     pi.pColorBlendState = &cb;
     pi.pDynamicState = &dy;
-    pi.layout = s_pipeLayout;
+    pi.layout = ps->combinedSamplers ? s_combinedPipeLayout : s_pipeLayout;
     VkPipeline p = VK_NULL_HANDLE;
     VkResult r;
     {
@@ -1580,6 +1586,7 @@ void BindDrawState(const GfxDraw& d, uint32_t stride, bool quad)
         images[i] = { VK_NULL_HANDLE, t->view, VK_IMAGE_LAYOUT_GENERAL };
         samplers[i] = { GetSampler(d.samplers[i]), VK_NULL_HANDLE, VK_IMAGE_LAYOUT_UNDEFINED };
     }
+    const bool combined = reinterpret_cast<const VkShader*>(d.ps)->combinedSamplers;
     VkWriteDescriptorSet w[19]{};
     for (auto& x : w) x.sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
     w[0].dstBinding = 0;
@@ -1590,6 +1597,19 @@ void BindDrawState(const GfxDraw& d, uint32_t stride, bool quad)
     w[1].descriptorCount = 1;
     w[1].descriptorType = VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER;
     w[1].pBufferInfo = &psc;
+    if (combined)
+    {
+        for (int i = 0; i < 8; i++)
+        {
+            images[i].sampler = samplers[i].sampler;
+            w[2 + i].dstBinding = 3 + i;
+            w[2 + i].descriptorCount = 1;
+            w[2 + i].descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
+            w[2 + i].pImageInfo = &images[i];
+        }
+        vkCmdPushDescriptorSetKHR(cb, VK_PIPELINE_BIND_POINT_GRAPHICS, s_combinedPipeLayout, 0, 10, w);
+        return;
+    }
     w[2].dstBinding = 2;
     w[2].descriptorCount = 1;
     w[2].descriptorType = VK_DESCRIPTOR_TYPE_UNIFORM_TEXEL_BUFFER;
@@ -2743,6 +2763,15 @@ bool Gfx_Init()
     pl.setLayoutCount = 1;
     pl.pSetLayouts = &s_setLayout;
     if (vkCreatePipelineLayout(s_dev, &pl, nullptr, &s_pipeLayout) != VK_SUCCESS) return false;
+    // the layout with combined samplers (bindings 0, 1 and 3 to 10)
+    VkDescriptorSetLayoutBinding combined[10] = { b[0], b[1] };
+    for (uint32_t i = 0; i < 8; i++)
+        combined[2 + i] = { 3 + i, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1, VK_SHADER_STAGE_FRAGMENT_BIT, nullptr };
+    li.bindingCount = 10;
+    li.pBindings = combined;
+    if (vkCreateDescriptorSetLayout(s_dev, &li, nullptr, &s_combinedSetLayout) != VK_SUCCESS) return false;
+    pl.pSetLayouts = &s_combinedSetLayout;
+    if (vkCreatePipelineLayout(s_dev, &pl, nullptr, &s_combinedPipeLayout) != VK_SUCCESS) return false;
     CreatePipelineCache();
     // a white 1x1 texture for unused slots
     uint32_t white = 0xFFFFFFFF;
@@ -2762,8 +2791,8 @@ bool Gfx_Init()
 // Its own function pointers: a running device's stay as they are.
 bool Probe(std::string& why)
 {
-    // (the shaders go through vkd3d-shader: Windows loads it, gx/vkd3d_util.h)
-    if (!Vkd3d_Load(why)) return false;
+    // (without native shaders they go through vkd3d-shader: Windows loads it, gx/vkd3d_util.h)
+    if (!NativeShadersWanted() && !Vkd3d_Load(why)) return false;
 #if defined(_WIN32)
     // (the window's loader, vulkan-1.dll: on Windows it needs no window to be loaded)
     auto gipa = (PFN_vkGetInstanceProcAddr)Window_VulkanGetInstanceProcAddr();

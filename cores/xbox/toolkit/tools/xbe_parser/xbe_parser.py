@@ -9,6 +9,7 @@ kernel's functions: kernel_exports.py, from nxdk.
 import argparse
 import json
 import struct
+import sys
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 
@@ -74,8 +75,15 @@ class XBEParser:
         with open(path, 'rb') as f:
             self.data = f.read()
 
-    def _u32(self, offset, count=1):
-        values = struct.unpack_from(f'<{count}I', self.data, offset)
+    def _unpack(self, layout, offset, what):
+        """Numbers of the file; a place outside it means the file is damaged, said in a sentence a player can use."""
+        if not 0 <= offset <= len(self.data) - struct.calcsize(layout):
+            raise ValueError(f'the file is cut off or damaged: {what} should be at byte {offset}, and it has {len(self.data)} '
+                             'bytes. Install the game again from your disc image.')
+        return struct.unpack_from(layout, self.data, offset)
+
+    def _u32(self, offset, count=1, what='a part of its header'):
+        values = self._unpack(f'<{count}I', offset, what)
         return values if count > 1 else values[0]
 
     def _text(self, offset, limit):
@@ -91,15 +99,17 @@ class XBEParser:
         kind = next((k for k, v in HIDE_ENTRY.items() if base <= entry ^ v < base + image_size), 'retail')
         xbe = Xbe(Header(base, image_size, timestamp, kind, entry ^ HIDE_ENTRY[kind], thunks ^ HIDE_THUNKS[kind]))
         for i in range(section_count):
-            flags, va, size, raw, raw_size, name_at = self._u32(sections_at - base + 56 * i, 6)
+            flags, va, size, raw, raw_size, name_at = self._u32(sections_at - base + 56 * i, 6, f'entry {i + 1} of its section list')
             name = self._text(name_at - base, 32) if name_at and 0 <= name_at - base < len(self.data) else ''
+            if raw_size:
+                self._unpack('<B', raw + raw_size - 1, f'the end of its section {name}')   # (all of it is there)
             xbe.sections.append(Section(name, flags, va, size, raw, raw_size))
         self._sections, self._base = xbe.sections, base
         certificate -= base
         xbe.title_id = self._u32(certificate + 8)
         xbe.title = self.data[certificate + 12:certificate + 92].decode('utf-16-le', errors='replace').rstrip('\0')
         for i in range(library_count if libraries_at else 0):
-            name, *version = struct.unpack_from('<8s4H', self.data, libraries_at - base + 16 * i)
+            name, *version = self._unpack('<8s4H', libraries_at - base + 16 * i, f'entry {i + 1} of its library list')
             xbe.libraries.append(Library(name.decode('ascii', errors='replace').rstrip('\0'), *version))
         xbe.kernel_imports = self._kernel_imports(xbe.header.kernel_thunk_addr)
         if tls_at:
@@ -170,7 +180,10 @@ def main():
     ap.add_argument('xbe', help='default.xbe')
     ap.add_argument('--json', metavar='FILE', help='write the summary to FILE')
     a = ap.parse_args()
-    xbe = XBEParser(a.xbe).parse()
+    try:
+        xbe = XBEParser(a.xbe).parse()
+    except ValueError as e:
+        sys.exit(f"{a.xbe} can't be read: {e}")
     print(f'{xbe.title} ({xbe.title_id:08X}, {xbe.header.kind}): {len(xbe.sections)} sections, '
           f'{len(xbe.kernel_imports)} kernel functions, entry point 0x{xbe.header.entry_point:08X}')
     if a.json:

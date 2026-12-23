@@ -4,10 +4,17 @@
 #include "shadergen.h"
 
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
 
 ShaderLanguage g_shaderLanguage = ShaderLanguage::HLSL;
 bool g_glslDualSource = true;
+
+bool NativeShadersWanted()
+{
+    const char* const setting = std::getenv("RECOMP_NATIVE_SHADERS");
+    return setting && *setting == '1';
+}
 
 std::string ShaderText(const char* markedText)
 {

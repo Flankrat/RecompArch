@@ -68,7 +68,7 @@ jobs:
             libx11-dev libxext-dev libxrandr-dev libxcursor-dev libxi-dev libxss-dev libxtst-dev libxkbcommon-dev \
             libxfixes-dev libxinerama-dev libwayland-dev wayland-protocols libdecor-0-dev libegl-dev libgl-dev \
             libdrm-dev libgbm-dev libasound2-dev libpulse-dev libpipewire-0.3-dev libudev-dev libdbus-1-dev \
-            libibus-1.0-dev libusb-1.0-0-dev
+            libibus-1.0-dev libusb-1.0-0-dev mesa-vulkan-drivers
           # the Xbox 360 core's ReXGlue SDK on Linux (its getting-started list: GTK 3, X11-XCB,
           # the Wayland scanner) on top of the above
           sudo apt-get install -y libgtk-3-dev libx11-xcb-dev libwayland-bin
@@ -263,6 +263,13 @@ jobs:
       - name: recomparch_family_test
         run: out/recomparch_family_test
 
+      - name: recomparch_save_backup_test
+        run: out/recomparch_save_backup_test
+
+      # (Linux: Mesa's software driver, installed with the build tools)
+      - name: recomparch_compositor_test
+        run: out/recomparch_compositor_test
+
       - name: recomparch_ps2_test
         run: out/recomparch_ps2_test
 
@@ -271,6 +278,10 @@ jobs:
 
       - name: recomparch_minidump_test
         run: out/recomparch_minidump_test
+
+      # (nothing is sent anywhere: the report is caught in the test itself)
+      - name: recomparch_report_test
+        run: out/recomparch_report_test
 
       - name: recomparch_cng_test (Windows)
         if: runner.os == 'Windows'
