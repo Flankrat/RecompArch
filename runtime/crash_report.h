@@ -4,7 +4,8 @@
 // helps to find out why and that can be shared: what happened, the program and game
 // versions, the computer (system, processor, memory, graphics card), the settings, the log
 // and, for a crash of the program itself on Windows, a small minidump (thread stacks and
-// registers, no memory contents). No game data goes in: the game's memory dumps
+// registers, no other memory; the player's folder and name taken out: minidump_private.h). No game
+// data goes in: the game's memory dumps
 // (hang_dump/) stay where they are and are only named in the report.
 //
 // Reports go to crash_reports/<program>_<date>_<time>_<kind>/ next to the log:

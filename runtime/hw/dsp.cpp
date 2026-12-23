@@ -259,13 +259,7 @@ static const bool s_lleNoAhead = getenv("RECOMP_DSP_NO_AHEAD") != nullptr;
 // (DSPLLE_Waiting): what it used
 static int LleAheadRun(int budget)
 {
-    int used = 0;
-    while (used + kLleAheadPiece <= budget && !DSPLLE_Waiting())
-    {
-        DSPLLE_Update((int)kLleAheadPiece);
-        used += (int)kLleAheadPiece;
-    }
-    return used;
+    return DSPLLE_RunAhead(budget, (int)kLleAheadPiece, DSPLLE_Waiting);
 }
 
 static void LleThread()
@@ -583,15 +577,11 @@ static void LleMailSlice(bool dspMailbox)
     }
     if (s_lleEager || s_lleNoAhead) return;
     // (the DSP's mail has its top bit set when there is one; the CPU's, until the DSP took it)
-    auto ready = [&] {
-        uint16_t hi = DSPLLE_ReadMailHigh(!dspMailbox);   // (true: the CPU's mailbox)
-        return dspMailbox ? (hi & 0x8000) != 0 : (hi & 0x8000) == 0;
-    };
-    while (!ready() && s_lleSlice > -kLleAheadMax)
-    {
-        DSPLLE_Update((int)kLleAheadPiece);
-        s_lleSlice -= kLleAheadPiece;
-    }
+    const auto ready = dspMailbox ? +[] { return (DSPLLE_ReadMailHigh(false) & 0x8000) != 0; }
+                                  : +[] { return (DSPLLE_ReadMailHigh(true) & 0x8000) == 0; };
+    // (whole pieces while the slice is above -kLleAheadMax: the last one may go past it)
+    const int64_t pieces = (s_lleSlice + kLleAheadMax + kLleAheadPiece - 1) / kLleAheadPiece;
+    if (pieces > 0) s_lleSlice -= DSPLLE_RunAhead((int)(pieces * kLleAheadPiece), (int)kLleAheadPiece, ready);
 }
 
 // ------------------------------------------------------------------ microcode stand-ins (high level)

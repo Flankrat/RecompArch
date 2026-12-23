@@ -1,0 +1,109 @@
+name: Problem
+description: Something the report inside RecompArch can't cover, such as a program that doesn't start.
+body:
+  - type: markdown
+    attributes:
+      value: |
+        **Did a game crash or misbehave? Please send a report from RecompArch first.** Open **Help > Reports...** and press **Send**: it adds the details we need. For a GameCube or Wii game that plays wrong, pick the game and press **Report a problem with this game...** there. (Android: in the menu of the game's **Settings**.)
+
+        This form is for the rest: RecompArch doesn't start or can't send, an Xbox or Xbox 360 game plays wrong without crashing, questions about building the source, mistakes in the guides.
+
+        **Issues are public.** Never add game files, disc images, keys or console system files, or links to them.
+  - type: dropdown
+    id: about
+    attributes:
+      label: What is it about?
+      options:
+        - RecompArch doesn't start
+        - A report can't be sent
+        - An Xbox or Xbox 360 game plays wrong
+        - Building the source
+        - A mistake in the guides or texts
+        - Something else
+    validations:
+      required: true
+  - type: textarea
+    id: happened
+    attributes:
+      label: What happened?
+      description: What did you do, and what did you see? Copy error messages word for word.
+    validations:
+      required: true
+  - type: textarea
+    id: expected
+    attributes:
+      label: What did you expect?
+  - type: input
+    id: version
+    attributes:
+      label: RecompArch version
+      description: At the bottom right of its window, or in the name of the file you downloaded.
+      placeholder: v0.1.54
+    validations:
+      required: true
+  - type: dropdown
+    id: system
+    attributes:
+      label: System
+      options:
+        - Windows 11
+        - Windows 10
+        - Linux (PC)
+        - Steam Deck
+        - Android
+        - Other
+    validations:
+      required: true
+  - type: dropdown
+    id: console
+    attributes:
+      label: Console
+      options:
+        - Not about a game
+        - GameCube
+        - Wii
+        - Xbox
+        - Xbox 360
+        - Other
+    validations:
+      required: true
+  - type: input
+    id: game
+    attributes:
+      label: Game
+      description: Its name and region, if this is about a game.
+  - type: dropdown
+    id: report
+    attributes:
+      label: Did you also send a report from RecompArch?
+      options:
+        - "No"
+        - "Yes"
+        - I tried, but it couldn't be sent
+    validations:
+      required: true
+  - type: input
+    id: report_when
+    attributes:
+      label: If yes, when?
+      description: Date, time and time zone, so we can find it.
+  - type: input
+    id: report_id
+    attributes:
+      label: Report ID, if RecompArch showed you one
+      placeholder: 1a2b3c4d
+  - type: textarea
+    id: files
+    attributes:
+      label: Pictures or the report's text files
+      description: |
+        If a report can't be sent: in Help > Reports... press "Open the folder" and drag `report.txt` and the log from there into this box. Leave `minidump.dmp` out. Read them first and take out anything personal, such as your name.
+  - type: checkboxes
+    id: checked
+    attributes:
+      label: Before you post
+      options:
+        - label: There are no game files, disc images, keys or console system files here, and no links to them.
+          required: true
+        - label: I looked through the files and pictures I added for personal data.
+          required: true

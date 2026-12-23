@@ -39,10 +39,12 @@ std::string Utf8(const fs::path& p)
     return std::string(u.begin(), u.end());
 }
 
-// Every byte of a file; empty when it cannot be opened
+// Every byte of a file; empty when it cannot be opened or isn't one (mod.json can name a folder)
 std::vector<uint8_t> ReadAll(const fs::path& p)
 {
     std::vector<uint8_t> fileBytes;
+    std::error_code ec;
+    if (!fs::is_regular_file(p, ec)) return fileBytes;   // (a folder opens as a file on Linux, and reading it throws)
     std::ifstream fileStream(p, std::ios::binary);
     if (fileStream) fileBytes.assign(std::istreambuf_iterator<char>(fileStream), std::istreambuf_iterator<char>());
     return fileBytes;
@@ -59,6 +61,22 @@ bool EndsWith(const std::string& s, const char* e)
 {
     size_t n = strlen(e);
     return s.size() >= n && s.compare(s.size() - n, n, e) == 0;
+}
+
+// Whether a path mod.json names stays inside the mod's folder (tools/code_mods.py's inside_mod, the
+// same rule): no drive, no leading separator, no ".."
+bool InsideMod(const std::string& rel)
+{
+    if (rel.empty() || rel.find(':') != std::string::npos || rel.find('\0') != std::string::npos) return false;
+    if (rel.front() == '/' || rel.front() == '\\') return false;
+    for (size_t start = 0; start <= rel.size();)
+    {
+        size_t end = rel.find_first_of("/\\", start);
+        if (end == std::string::npos) end = rel.size();
+        if (rel.compare(start, end - start, "..") == 0) return false;
+        start = end + 1;
+    }
+    return true;
 }
 
 // What a patch in a mod is for (tools/code_mods.py's patch_kind, the same rules): main.dol
@@ -93,6 +111,11 @@ CodeModInfo CodeMods_Scan(const fs::path& modDir)
     CodeModInfo info;
     std::set<std::string> named;   // code parts: paths inside the mod, '/'-separated
     auto add = [&](const std::string& rel, const std::string& what) {
+        if (!InsideMod(rel))   // (only mod.json can name such a path: the build refuses the mod)
+        {
+            info.unsupported.push_back(rel);
+            return;
+        }
         if (named.insert(rel).second) info.parts.push_back(what + " " + rel);
     };
 
