@@ -596,7 +596,8 @@ static void log_stuck(void)
     check(told == 1, "xk_seam_flush says once how many lines were dropped");
 }
 
-/* Afterwards no new kind of line comes any more, so this is the last test */
+/* Afterwards no new kind of line can be noted any more (the table of kinds is full), so only tests that need no
+ * new kind of line may come after it (start_line_and_counts is one) */
 static void log_flood(void)
 {
     unsigned i, before = xk_seam_notes(), was[3];
@@ -1078,12 +1079,19 @@ static void group_two(void)
     check(wrong == 0 && mirror && mapped + 3 >= count, "the mirrors of the RAM the toolkit mapped are memory, the others aren't");
     check(!xk_mem(mirror + size - 4, 5) && xk_mem(mirror + size - 4, 4) && !xk_mem(0x7F000000u, 4) && !xk_mem(0xFD000000u, 4),
           "up to their end, and nothing above them");
-    for (i = 0; i < 16; i++) put32(0x80001000u + 4 * i, 0x71717171u);
-    check(xk_mem(0xF0001000u, 64) && !memcmp(xk_mem(0xF0001000u, 64), xk_mem(0x80001000u, 64), 64),
-          "the tiled window is memory, the same as at 0x80000000");
-    check(two(269, 0xF0001000u, 64, 0x71717171u, 0).eax == 64 && two(269, s_arena + mirror, 8, get32(s_arena), 0).eax == 4,
-          "269 looks at both");
-    memset(host(0x80001000u), 0, 64);
+    /* The physical window is mapped at a fixed host address. When that failed at start (patch 0053 tells, and the
+     * "physical window ... is mapped" check earlier has FAILED already), writing through it would crash the test
+     * instead of failing it. Patch 0054 reserves the window together with the RAM, so it should no longer happen */
+    if (xbox_ContigWindowMapped()) {
+        for (i = 0; i < 16; i++) put32(0x80001000u + 4 * i, 0x71717171u);
+        check(xk_mem(0xF0001000u, 64) && !memcmp(xk_mem(0xF0001000u, 64), xk_mem(0x80001000u, 64), 64),
+              "the tiled window is memory, the same as at 0x80000000");
+        check(two(269, 0xF0001000u, 64, 0x71717171u, 0).eax == 64 && two(269, s_arena + mirror, 8, get32(s_arena), 0).eax == 4,
+              "269 looks at both");
+        memset(host(0x80001000u), 0, 64);
+    } else {
+        check(0, "the physical window at 0x80000000 is there for the tiled-window checks (left out)");
+    }
 
     /* forbidden pages, and the store looking for lost states in them */
     for (i = 0; i < 256; i++) bad += two(142, pages + 32 * i, 0, 0, 0).eax != 0;
