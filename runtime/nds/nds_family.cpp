@@ -153,6 +153,10 @@ uint32_t Buttons(const RaPad& p)
     return b;
 }
 
+// melonDS's log lines go to the host of the game that is open (HardwareLog below). Once that game is over
+// they mustn't: the host may have let its table go (a test's host, a hub that opens the next game anew)
+void DetachLog(const RaHost* host);
+
 // (its own type, not a second "struct RaGame": the gc_wii family and others define theirs)
 struct Game
 {
@@ -395,6 +399,7 @@ struct Game
         std::lock_guard g(lock);
         Finish();
         running = false;
+        DetachLog(host);
     }
 };
 
@@ -406,6 +411,10 @@ void HardwareLog(int level, const char* text)
     const RaHost* host = s_logHost;
     if (host && host->log) host->log(host, level >= 3 ? RA_LOG_ERROR : level == 2 ? RA_LOG_WARN : RA_LOG_INFO, "nds", text);
 }
+void DetachLog(const RaHost* host)
+{
+    s_logHost.compare_exchange_strong(host, nullptr);   // (only if it is still that game's host)
+}
 
 int Probe(const RaHost*, const RaGameInfo* info)
 {
@@ -414,8 +423,10 @@ int Probe(const RaHost*, const RaGameInfo* info)
 
 RaGame* Open(const RaHost* host, const RaGameInfo* info, char* err, size_t errSize)
 {
+    bool logging = false;   // (melonDS's lines go to this host from the console's start on)
     const auto fail = [&](const std::string& why) -> RaGame* {
         if (err && errSize) std::snprintf(err, errSize, "%s", why.c_str());
+        if (logging) DetachLog(host);
         return nullptr;
     };
     const fs::path file = info->disc_image && *info->disc_image ? FromUtf8(info->disc_image) : FromUtf8(info->install_dir) / kGameFile;
@@ -447,6 +458,7 @@ RaGame* Open(const RaHost* host, const RaGameInfo* info, char* err, size_t errSi
     if (!g->notesFile.empty() && fs::exists(g->notesFile, ec) && !ReadFile(g->notesFile, g->startNotes)) g->startNotes.clear();
     const size_t saveSize = NdsSetting_SaveSize(host);
     s_logHost = host;
+    logging = true;
     NdsPlatform_SetLog(HardwareLog);
     std::string error;
     g->console = NdsConsole::Open(rom, save, Now(), error, g->startNotes, saveSize);

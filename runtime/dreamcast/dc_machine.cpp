@@ -902,6 +902,8 @@ DcBiosHost DcMachine::BiosHost()
     };
     h.disc_ready_at = [](void* m, uint32_t sector, uint32_t count) { return static_cast<M*>(m)->DiscTime(sector, count); };
     h.disc_dma_done = [](void* m) { static_cast<M*>(m)->Raise(DC_IRQ_DISC_DMA); };
+    // the unit saw the end reported: clear that one bit, as a program's write of a 1 to it does; nothing else
+    h.disc_dma_seen = [](void* m) { static_cast<M*>(m)->irq_state[DC_IRQ_DISC_DMA >> 5] &= ~(1u << (DC_IRQ_DISC_DMA & 31)); };
     h.sound_play = [](void* m, uint32_t first, uint32_t end, int repeats) {
         M& x = *static_cast<M*>(m);
         x.disc_sound = DcDiscSound();
