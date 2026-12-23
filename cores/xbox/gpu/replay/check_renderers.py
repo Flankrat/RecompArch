@@ -71,6 +71,12 @@ def main():
         subprocess.run(make + [code, '--code'], check=True)
         two = os.path.join(t, 'two.nvcap')
         subprocess.run(make + [two, '--two-buffers'], check=True)
+        reshape = os.path.join(t, 'reshape.nvcap')
+        subprocess.run(make + [reshape, '--reshape'], check=True)
+
+        def kept(r):
+            m = re.search(r'(\d+) kept their picture as they grew', r.stdout)
+            return (m.group(1) if m else 'no count') + ' kept'
 
         def play(name, scene, *more, **env):
             out = os.path.join(t, name + '.bmp')
@@ -121,6 +127,14 @@ def main():
         # (colours aren't equal: the rasteriser interpolates them linearly on the screen, the console doesn't)
         near = within(gpu, soft, 32)
         check(near >= 99.8, 'graphics card, level 0 only: %.3f %% of pixels within 32 of the software picture (at least 99.8)' % near)
+        # the picture's surface grows in the middle of a frame (one pass, so no earlier pass hides a loss): its new image keeps
+        # what was drawn before, instead of being filled from memory that holds an older picture or none
+        r, grown = play('grown', reshape, '--gpu', '--loops', '1', NV2A_VK_NO_MIPS='1')
+        check(grown is not None and pixel(grown, 4, 4) == (32, 64, 96), 'graphics card: a surface that grows mid-frame keeps its clear (exit %d)' % r.returncode)
+        near = within(grown, soft, 32) if grown else 0
+        check(near >= 99.8, 'and its picture: %.3f %% of pixels within 32 of the software picture (at least 99.8)' % near)
+        check(' 1 kept their picture as they grew' in r.stdout,
+              'and only that surface keeps its picture, not the one whose width changed (%s)' % kept(r))
         r, wild = play('wild', odd, '--gpu', NV2A_VK_NO_MIPS='1')
         check(r.returncode == 0 and 'SOMETHING FAILED' not in r.stdout, 'graphics card: batches with impossible addresses and sizes do no harm (exit %d)' % r.returncode)
         check(wild is not None and wild[2] == gpu[2], 'and leave the picture as it is')

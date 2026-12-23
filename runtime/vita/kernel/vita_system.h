@@ -5,6 +5,7 @@
 #include <cstdio>
 #include <functional>
 #include <map>
+#include <memory>
 #include <set>
 #include <span>
 #include <string>
@@ -15,8 +16,11 @@
 
 namespace vita
 {
+struct VitaGraphics;                                    // vita_gxm.h
+
 struct VitaKernel::System
 {
+    System();
     struct Block { std::string name; uint32_t base = 0, size = 0; };
     struct File { FILE* host = nullptr; bool console = false, append = false, reads = false, writes = false; uint32_t error = 0; };     // error: of a write, not told by Sync or Close yet
     struct Folder
@@ -40,11 +44,7 @@ struct VitaKernel::System
         uint64_t end = 0, lastBegins = 0;               // when all it was given is through; when the last block begins
     };
 
-    ~System()
-    {
-        for (auto& [id, f] : files)
-            if (f.host) std::fclose(f.host);
-    }
+    ~System();
     void Say(const std::string& text) { if (say) say(text); }
 
     std::function<void(const std::string&)> say;        // text the program or the system writes to the console
@@ -71,6 +71,7 @@ struct VitaKernel::System
     bool touchOn[2] = {}, touchForce[2] = {}, motionOn = false;
     uint32_t motionCount = 0, motionSettings[4] = {}, motionAngle = 0x40A00000;        // (5.0: assumed)
     std::map<int, Sound> sounds;
+    std::unique_ptr<VitaGraphics> graphics;             // never null
     int nextId = 0x101, nextFile = 3;
 };
 
@@ -79,4 +80,6 @@ std::span<const VitaNamed> VitaFiles();                 // vita_files.cpp
 std::span<const VitaNamed> VitaDevices();               // vita_devices.cpp
 std::span<const VitaNamed> VitaSync();                  // vita_sync.cpp
 std::span<const VitaNamed> VitaClock();                 // vita_clock.cpp
+std::span<const VitaNamed> VitaGxm();                   // vita_gxm.cpp
+std::span<const VitaNamed> VitaGxmDrawing();            // vita_gxm_drawing.cpp
 }   // namespace vita

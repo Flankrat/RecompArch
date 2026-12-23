@@ -123,12 +123,31 @@ under GPL-2.0-or-later is tagged `last-gpl2-or-later`); see
   | `families/psp/absent/Core/HLE/plain_module.inc` | `Core/HLE/sceKernelModule.cpp` (`__KernelLoadELFFromPtr`) | adapted: only plain programs, encrypted ones are refused |
   | `families/psp/psp_base.cpp` | `headless/Headless.cpp` (`RunAutoTest`, `main`) | follows: how a program is started and run frame by frame |
   | `families/psp/absent/`, `absent.cpp` | names of functions and types from PPSSPP's headers | reference only: empty stand-ins for the parts left out |
+  | `families/psp/atrac_test.cpp` | `Core/HLE/AtracCtx.cpp` (`Atrac::CreateDecoder`, how the ATRAC3 decoder is set up) | follows: the same decoder set-up, on our own test files |
+  | `families/psp/absent/Core/HLE/sceAudiocodec.h`, `families/psp/atrac_bitrate.h` | names only (`SceAudiocodecCodec`, `IsAtrac3StreamJointStereo`, `Bitrate`) | our own: the codec block's size, the joint-stereo rule and the bit rate written from public ATRAC3 facts, without PPSSPP's sceAudiocodec files or its bit-rate formula |
   | `tools/tests/data/psp_golden.json` | PPSSPP run on this project's own made-up instructions and programs | checksums of its results |
   - Parts of PPSSPP's own code come from [JPCSP](https://github.com/jpcsp/jpcsp) (GPL-3.0-or-later), as its comments say: the font
     code, pieces of the thread manager and of the sound mixer.
   - Libraries in PPSSPP's source that are built with it: FFmpeg's ATRAC3 decoders (at3_standalone, LGPL-2.1-or-later), Basis
     Universal, jpge and cpu_features (Apache-2.0), cityhash, gason, udis86, libzip, snappy, zstd, libchdr, SFMT and RapidJSON
     (BSD / MIT), libpng, zlib, LZMA SDK, minimp3 (their own free licences or public domain), HqMAME/xBRZ by Zenju (GPL).
+  - **PSP program decryption with the player's own key file** (`runtime/install/psp_decrypt/`, built only with
+    `RECOMP_PLAYER_KEYS=ON`; owner's order of Dec 23 2026): adapted from PPSSPP at commit 06d5847. Every built-in key table
+    (306 of them) was removed by a script and replaced by an empty buffer that the player's key file fills by name; none of
+    PPSSPP's key values is in RecompArch. KIRK commands 12, 13, 16 and 17 (not used to decrypt programs) were cut out.
+    Notices: `data/licenses/psp-decrypt.txt`.
+
+    | RecompArch | From PPSSPP 06d5847 | Licence | How |
+    |---|---|---|---|
+    | `psp_decrypt/ext/libkirk/kirk_engine.c`, `kirk_engine.h` | `ext/libkirk/` (KIRK engine by Draan and the PSP scene names in its header) | GPL-3.0-or-later | adapted: keys removed, missing-value checks, commands 12-17 cut; KIRK 1/10 refuse a block whose data size and offset don't fit the buffer (a cut-short file read past its end), decrypted keys and AES key schedules wiped before returning |
+    | `psp_decrypt/ext/libkirk/AES.c`, `AES.h` | `ext/libkirk/AES.c` (rijndael-alg-fst by Rijmen, Bosselaers, Barreto, public domain, via OpenBSD; CBC and CMAC parts of libkirk) | public domain / GPL-3.0-or-later | unchanged |
+    | `psp_decrypt/ext/libkirk/bn.c`, `ec.c` | `ext/libkirk/` (Segher Boessenkool) | GPL-2.0 or GPL-3.0, used under GPL-3.0 | unchanged |
+    | `psp_decrypt/ext/libkirk/kirk_common.h` | `ext/libkirk/kirk_common.h` | as libkirk | unchanged |
+    | `psp_decrypt/Core/ELF/PrxDecrypter.cpp` | `Core/ELF/PrxDecrypter.cpp` (no header of its own; PPSSPP: GPL-2.0-or-later) | GPL-2.0-or-later, used under GPL-3.0-or-later | adapted: keys removed, missing-value checks, our own header in place of PPSSPP's `Common/`; `pspDecryptPRX` takes the output buffer's size and gives it to KIRK as the output bound (KIRK's input stays the file's own bytes, as in PPSSPP) and wipes KIRK's state before returning |
+    | `psp_decrypt/*.slots.inc`, `psp_key_slots.h`, `psp_key_switch.h`, `psp_prx_decrypt.h`, `ext/libkirk/SHA1.h`, `psp_sha1.cpp` | ours | GPL-3.0-or-later | names and sizes only; SHA-1 goes to the program's own |
+
+    Not used: PPSSPP's `PrxDecrypter.h` (its header says GPL version 2.0 without "or later"), libkirk's `SHA1.c`/`SHA1.h` (no
+    licence statement of their own), `amctrl.c` (encrypted game data and downloads), and every key table.
 - **[powerpc-rs](https://github.com/encounter/powerpc-rs)** (formerly ppc750cl) by Luke Street
   (MIT OR Apache-2.0, used here under MIT): the recompiler's PowerPC instruction tables,
   `tools/ppc_isa.py`, are generated from its `isa.yaml` (commit 4643ee0: the base set, the
@@ -412,6 +431,8 @@ that bend, D3D's vertex blending; for both renderers, not behind the console-fix
 `0028-two-dimensional-copies`, `0029-surfaces-of-five-bits-a-colour`,
 `0030-leave-out-what-no-game-uses`,
 `0040-waking-waiting-and-timing-out-in-the-console-s-order` (threads and USB),
+`0041-scan-the-whole-lap-at-a-ring-wrap` (no commands lost where the title's pushbuffer ring wraps;
+for both renderers, not behind the console-fixes switch),
 `0050-ask-our-own-kernel-functions-first`, `0051-directory-object-argument-sizes` and
 `0053-tell-whether-the-physical-window-is-there` change xboxrecomp's own files (MIT), and so do the
 single comment lines in `cores/xbox/toolkit-edits.json`;
@@ -468,6 +489,21 @@ Not used, downloaded or shipped: SameBoy's start-up programs, `Core/sgb.c` and b
 Checked with [SingleStepTests/sm83](https://github.com/SingleStepTests/sm83) (MIT) and
 [mooneye-test-suite](https://github.com/Gekkio/mooneye-test-suite) by Joonas Javanainen (MIT); neither is part of the repository.
 
+### Game Boy Advance (in development, `runtime/gameboy/gba_*`, `tools/gameboy/gba_recomp.py`)
+
+[mGBA](https://mgba.io) by Vicki Pfau and contributors (commit 0b40863f, MPL-2.0; already in the program for the integrated
+GBA) is the reference for the Game Boy Advance and supplies everything but the processor's work on the game's own code. mGBA itself isn't changed;
+its source at that commit is at https://github.com/mgba-emu/mgba/tree/0b40863f64d0940f333fa1c638e75f86f8a26a33.
+
+| What | From mGBA | How |
+|---|---|---|
+| `runtime/gameboy/gba_exec.c` | `src/arm/arm.c` (`ARMRunLoop`, `ARMStep`, `ThumbStep`) | takes the loop's place; its `interpret()` is adapted from the other two and stays available under the MPL-2.0 too |
+| `runtime/gameboy/gba_abi.h`, `tools/arm/emit_blocks.py` | `src/arm/isa-arm.c`, `isa-thumb.c` | what an instruction costs, and when the costs are read, follows them; the code is our own |
+
+Where mGBA and the console differ, [NanoBoyAdvance](https://github.com/nba-emu/NanoBoyAdvance) (commit 55b5cf0, GPL-3.0-or-later) was read for
+what the console does; no code of it is used. Checked with [gba-tests](https://github.com/jsmolka/gba-tests) by Julian Smolka (MIT), which
+isn't part of the repository.
+
 ### Motorola 68000 (in development, `tools/m68k/`, `runtime/m68k/`)
 
 The 68000 front end (for the Genesis / Mega Drive and the Saturn's sound processor) is written for RecompArch,
@@ -491,6 +527,7 @@ compared with [Musashi](https://github.com/kstenerud/Musashi) by Karl Stenerud (
   |---|---|---|
   | `tools/vita/relocations.py` | `vita3k/kernel/src/relocation.cpp` | ported to Python, adapted |
   | how message pipes behave, in `runtime/vita/kernel/vita_kernel.cpp` | `vita3k/kernel/src/sync_primitives.cpp` (`MsgPipe`) | the behaviour only, no code |
+  | how the graphics library keeps its books, in `runtime/vita/kernel/vita_gxm*` | `vita3k/modules/SceGxm/SceGxm.cpp`, `gxm/include/gxm/types.h` | the behaviour, error numbers' occasions and the layout of shader files; no code |
   | `tools/vita/system_functions.txt` | `vita3k/nids/include/nids/nids.inc`, `vita3k/modules/` | written by `tools/vita/survey.py`: names and numbers of system functions, and which ones Vita3K has its own version of |
   | seven error numbers in `runtime/vita/kernel/vita_kernel.h` | `vita3k/kernel/include/kernel/types.h` | the numbers only, no code |
 
@@ -525,6 +562,34 @@ written from memory of those published rules. One piece follows a known implemen
 the flags of INIR and its kin while they repeat (`z80_block_again` in `runtime/z80/z80_ops.h`), from
 [MAME](https://github.com/mamedev/mame)'s `z80.cpp` by Juergen Buchmueller (BSD-3-Clause; its text is in the file). Checked
 with [SingleStepTests/z80](https://github.com/SingleStepTests/z80) (MIT), which isn't part of the repository.
+
+### WDC 65816 and Sony SPC700 (in development, `tools/w65816/`, `runtime/w65816/`, `tools/spc700/`, `runtime/spc700/`)
+
+The SNES's main processor and the processor of its sound side, written for RecompArch like the two above; only
+their test programs use them yet. What the 65816 does follows WDC's data sheet. The order of the bus accesses of both was worked out
+and checked with [SingleStepTests/65816](https://github.com/SingleStepTests/65816) and
+[SingleStepTests/spc700](https://github.com/SingleStepTests/spc700) (MIT), which aren't part of the repository. What the SPC700
+does beyond its manual was found out by the SNES community. One function follows a known description step by step: the
+division (`spc700_div` in `runtime/spc700/spc700_ops.h`), as anomie described the chip's nine steps in his SPC700 notes;
+[MAME](https://github.com/mamedev/mame) uses the same steps. No console file is needed by them or part of them.
+
+SNES game files (`runtime/snes/snes_cartridge.c`, `tools/snes/cartridge.py`): how a header is recognised follows
+[bsnes](https://github.com/bsnes-emu/bsnes) by byuu and contributors (`scoreHeader` in `bsnes/heuristics/super-famicom.cpp`,
+11fa5e76, GPL-3.0-or-later) and [MAME](https://github.com/mamedev/mame) (`snes_validate_infoblock` in
+`src/devices/bus/snes/snes_slot.cpp`, a067d683, by Fabio Priuli and Cowering, BSD-3-Clause): a start below 8000 is refused, then the program's
+first instruction, the checksum pair and the map byte count. Which instructions are refused or liked comes from bsnes' lists. The code,
+the points and the look at the title are RecompArch's own.
+
+### The SNES as a whole (in development, `runtime/retro_mesen/`)
+
+The SNES (`runtime/retro_mesen`) runs on the picture chip, memory transfers, timers and sound chip of
+[MesenCE](https://github.com/nesdev-org/MesenCE) (b21adf2, GPL-3.0-or-later, Copyright (C) 2014-2026 Sour, 2026 contributors): the build downloads the 54
+files listed in `cmake/mesen.cmake`, unchanged. With them come miniz (public domain, unlicense.org) and
+magic_enum (MIT, Daniil Goncharov). `snes_machine.cpp` is derived from MesenCE's `Core/SNES/SnesConsole.cpp`, `SnesCpu.cpp`, `Spc.cpp`,
+`SnesControlManager.cpp` and `Input/SnesController.cpp`; `mesen_rest.h` gives MesenCE's names to parts written for RecompArch. MesenCE's
+processors aren't used, and its two files with data out of the console (the sound chip's table and start-up program) are never downloaded. In their place stand
+`runtime/snes/smooth4.c` and `runtime/snes/snes_boot.c`, written for RecompArch. When the 65816 goes on after WAI follows bsnes and MesenCE. So do the pointers
+of its (d,X) in emulation, and the read its two-cycle instructions make before an interrupt.
 
 ### Sega Genesis / Mega Drive (in development, `runtime/retro_sega/`, `tools/sega_test/`)
 
