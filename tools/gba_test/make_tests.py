@@ -179,10 +179,17 @@ class Maker:
             word |= 1 << 4 | r.randrange(4) << 5 | rm
         self.a.w(word)
 
+    def factor(self):
+        """A second factor at the edge of where the multiplier needs one step more"""
+        return (1 << 8 * self.r.randrange(1, 4)) + self.r.choice((0, 0, -1, 1)) ^ self.r.choice((0, 0xFFFFFFFF))
+
     def arm_multiply(self):
         r = self.r
         rd, rm, rs, rn = r.sample(range(10), 4)
-        if r.random() < 0.5:                                            # (few bytes in the factor: less time)
+        way = r.random()
+        if way < 0.3:
+            self.a.constant(rs, self.factor())
+        elif way < 0.6:                                                 # (few bytes in the factor: less time)
             self.a.w(0xE1A00000 | rs << 12 | r.randrange(1, 32) << 7 | r.choice((1, 2)) << 5 | rs)
         kind = r.choice((0, 1, 4, 5, 6, 7))
         self.a.w(self.cond() << 28 | kind << 21 | r.randrange(2) << 20 | rd << 16 | (rn if kind else 0) << 12 | rs << 8 | 0x90 | rm)
@@ -283,13 +290,21 @@ class Maker:
 
     def arm_status(self):
         r, a = self.r, self.a
-        kind = r.randrange(4)
+        kind = r.randrange(5)
         if kind == 0:
             a.w(0xE10F0000 | self.reg() << 12)                          # mrs r, cpsr
         elif kind == 1:
             a.w(0xE128F000 | self.reg())                                # msr cpsr_f, r
         elif kind == 2:
             a.w(0xE328F20F | r.randrange(16) << 0 & 0xF)                # msr cpsr_f, #n << 28
+        elif kind == 3:                                                 # to Thumb without a jump: what was read ahead runs, not this
+            a.w(0xE321F03F)
+            a.w(0x30010000)
+            name = self.new('t')
+            a.labels[name] = a.here - 2
+            self.parts.add(name)
+            a.h(0x4778)                                                 # bx pc
+            a.h(0x46C0)
         else:                                                           # into interrupt or system mode and back
             a.w(0xE321F000 | r.choice((0x92, 0x93, 0x9F, 0x12)))
             a.w(0xE14F0000 | self.reg() << 12)                          # mrs r, spsr
@@ -349,6 +364,10 @@ class Maker:
             if op in (2, 3, 4, 7) and r.random() < 0.5:
                 a.h(0x2700 | r.choice((0, 1, 31, 32, 33, 64, 255)))     # mov r7, #n
                 a.h(0x4000 | op << 6 | 7 << 3 | self.low())
+            elif op == 13 and r.random() < 0.5:
+                rd = self.low()
+                a.tconstant(rd, self.factor())
+                a.h(0x4340 | r.randrange(8) << 3 | rd)
             else:
                 a.h(0x4000 | op << 6 | r.randrange(8) << 3 | self.low())
         elif kind == 6:

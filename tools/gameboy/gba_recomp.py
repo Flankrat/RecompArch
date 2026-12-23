@@ -112,6 +112,8 @@ def main():
     ap.add_argument('--max-function', type=int, default=1500)
     ap.add_argument('--per-file', type=int, default=6000)
     a = ap.parse_args()
+    if not (a.name.isascii() and a.name.isidentifier()):
+        ap.error('--name: letters, digits and _ only, and no digit first (it becomes part of the C names)')
     with open(a.rom, 'rb') as f:
         rom = f.read(MAX_ROM + 1)
     if not 0xC0 <= len(rom) <= MAX_ROM:

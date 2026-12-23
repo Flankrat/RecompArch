@@ -112,7 +112,7 @@ static void side_listen(Side* s)
 }
 
 /* One instruction by mGBA's own loop. The one place where compiled code differs on purpose (gba_exec.c): C after
- * MULS and MLAS stays as it was. The interrupt that may follow at once keeps a copy of the flags. */
+ * MULS and MLAS stays as it was. */
 static void reference_step(struct ARMCore* cpu)
 {
     const uint32_t opcode = cpu->prefetch[0];
@@ -122,7 +122,7 @@ static void reference_step(struct ARMCore* cpu)
         const uint32_t next = (uint32_t)cpu->gprs[ARM_PC] + WORD_SIZE_ARM;
         ARMRun(cpu);
         if (cpu->cpsr.priv == mode && (uint32_t)cpu->gprs[ARM_PC] == next) cpu->cpsr.c = carry;
-        else cpu->spsr.c = carry;
+        else cpu->spsr.c = cpu->cpsr.c = carry;     /* (an interrupt came at once: it goes in with the flags as they were) */
         return;
     }
     ARMRun(cpu);
