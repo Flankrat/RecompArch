@@ -316,6 +316,8 @@ std::vector<uint32_t> MemoryCard::Chain(uint32_t first) const
         if (next_[first] == END)
             break;
         first = next_[first] & ~TAKEN;
+        if (!first) // a broken link into piece 0, the root's: the chain ends here (it never belongs to anything but the root)
+            break;
     }
     return v;
 }

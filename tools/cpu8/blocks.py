@@ -1,6 +1,6 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""The frame around recompiled code of the processors whose programs are bytes (Z80, 6502; next the
-6502's relatives, 65816, SPC700): one C++ function per group of instructions that lie together,
+"""The frame around recompiled code of the processors whose programs are bytes (Z80, 6502, SPC700;
+the 65816 has a frame of its own): one C++ function per group of instructions that lie together,
 a label per place something arrives at, and a table by which the program finds the functions.
 
 A processor's own emitter gives the instructions and the text of each; what the text means is

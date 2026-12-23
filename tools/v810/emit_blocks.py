@@ -107,6 +107,7 @@ def emit_code(read_half, entries, prefix="v810", max_insns=400):
                 out.append("L_%X:;" % addr)
             out.append("    { /* %08X %s */" % (addr, insn.text))
             out.append("        V810_CHECK(0x%Xu);" % addr)
+            out.append("        v810_fetch_insn(c, 0x%Xu, %d);" % (addr, insn.size))
             out.extend("        " + line for line in ctx.lines)
             out.append("    }")
         # falling off the end: the next instruction is somewhere else (or not found)

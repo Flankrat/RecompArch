@@ -65,6 +65,7 @@ struct z80_context
 
     uint8_t* block_state;   /* per recompiled function: 0 not looked at yet, 1 fits memory, 2 doesn't */
     uint8_t* code_bytes;    /* per address: 1 if a function that fits was made from it */
+    uint8_t in_missed;      /* the last instruction was interpreted and no function holds it */
     uint8_t* seen;          /* memory as it was when the functions were compared with it */
     uint32_t ahead;         /* a byte read before its turn (see sega_z80_peek): address, value */
     uint8_t ahead_value;

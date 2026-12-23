@@ -1,44 +1,84 @@
 name: Problem
-description: Something the report inside RecompArch can't cover, such as a program that doesn't start.
+description: A game plays or looks wrong, RecompArch doesn't start, or something else is broken.
+labels: ["bug"]
 body:
   - type: markdown
     attributes:
       value: |
-        **Did a game crash or misbehave? Please send a report from RecompArch first.** Open **Help > Reports...** and press **Send**: it adds the details we need. For a GameCube or Wii game that plays wrong, pick the game and press **Report a problem with this game...** there. (Android: in the menu of the game's **Settings**.)
+        **Did a game crash or misbehave? Please send a report from RecompArch too.** It adds your log, settings and system for us. After a crash it's already waiting in **Help > Reports...**. For a GameCube or Wii game that plays wrong, pick the game first, then press **Report a problem with this game...** there. (Android: in the menu of the game's **Settings**.)
 
-        This form is for the rest: RecompArch doesn't start or can't send, an Xbox or Xbox 360 game plays wrong without crashing, questions about building the source, mistakes in the guides.
+        Then fill in this form. The console, the graphics API and which window it was in matter most. The same picture problem can have a different cause on each.
 
-        **Issues are public.** Never add game files, disc images, keys or console system files, or links to them.
+        **Issues are public.** Never add game files, disc images, keys, BIOS or console system files, or links to them.
   - type: dropdown
     id: about
     attributes:
       label: What is it about?
       options:
-        - RecompArch doesn't start
+        - A game plays wrong (sound, speed, controls, saves, a freeze)
+        - A game looks wrong (flicker, black screen, wrong colours or shapes)
+        - A game crashes or won't start
+        - RecompArch itself doesn't start
         - A report can't be sent
-        - An Xbox or Xbox 360 game plays wrong
         - Building the source
         - A mistake in the guides or texts
         - Something else
     validations:
       required: true
-  - type: textarea
-    id: happened
+  - type: dropdown
+    id: console
     attributes:
-      label: What happened?
-      description: What did you do, and what did you see? Copy error messages word for word.
+      label: Console
+      description: The console the game is for. Consoles that are still being worked on are in the list too.
+      options:
+        - Not about a game
+        - GameCube
+        - Wii
+        - Wii U
+        - Xbox
+        - Xbox 360
+        - PlayStation
+        - PlayStation 2
+        - PlayStation 3
+        - PSP
+        - PlayStation Vita
+        - Nintendo 64
+        - Nintendo DS
+        - Nintendo 3DS
+        - Game Boy
+        - Game Boy Color
+        - Game Boy Advance
+        - NES
+        - SNES
+        - Virtual Boy
+        - Genesis / Mega Drive
+        - Saturn
+        - Dreamcast
+        - Another console (say which under "Game")
     validations:
       required: true
-  - type: textarea
-    id: expected
-    attributes:
-      label: What did you expect?
   - type: input
-    id: version
+    id: game
     attributes:
-      label: RecompArch version
-      description: At the bottom right of its window, or in the name of the file you downloaded.
-      placeholder: v0.1.54
+      label: Game
+      description: Its name, and if you know them, its region and version (for example "USA, revision 1", or a game ID such as RSBE01).
+      placeholder: The game's name (USA)
+  - type: dropdown
+    id: renderer
+    attributes:
+      label: Graphics API
+      description: |
+        What draws the game. It's in **Options > Settings...** under **Picture** (and on the console's own page there), or in the game's **Properties > Settings**. Older versions call it **Graphics backend**. If it says Automatic, pick Automatic: the log says which one was used. The original Xbox has its own **Renderer** setting (software or graphics card).
+      options:
+        - Automatic (I didn't change it)
+        - Direct3D 11
+        - Direct3D 12
+        - Vulkan
+        - OpenGL
+        - Software (original Xbox's Renderer setting)
+        - Graphics card (original Xbox's Renderer setting)
+        - I don't know
+        - Not about a game
     validations:
       required: true
   - type: dropdown
@@ -51,27 +91,55 @@ body:
         - Linux (PC)
         - Steam Deck
         - Android
-        - Other
-    validations:
-      required: true
-  - type: dropdown
-    id: console
-    attributes:
-      label: Console
-      options:
-        - Not about a game
-        - GameCube
-        - Wii
-        - Xbox
-        - Xbox 360
+        - macOS
         - Other
     validations:
       required: true
   - type: input
-    id: game
+    id: version
     attributes:
-      label: Game
-      description: Its name and region, if this is about a game.
+      label: RecompArch version
+      description: |
+        On a PC: at the bottom right of the hub's window, or in **Help > Check for updates**. On Android: the menu, then **About**. It is also in the name of the file you downloaded. If you built it yourself, add the commit.
+      placeholder: v0.1.54
+    validations:
+      required: true
+  - type: dropdown
+    id: where
+    attributes:
+      label: Where did it happen?
+      description: |
+        A game plays either inside the hub's window or in a window of its own. On Windows, **Options > Settings... > Window and screen > Render to the main window** decides which. On Linux it always gets its own window.
+      options:
+        - Inside the hub's window, while the game played
+        - In the game's own window
+        - Full screen (say under "What happened?" which of the two above, if you know)
+        - In the hub, with no game running
+        - On Android
+        - I don't know
+        - Not about a game
+    validations:
+      required: true
+  - type: textarea
+    id: happened
+    attributes:
+      label: What happened?
+      description: What did you see or hear? Copy error messages word for word.
+    validations:
+      required: true
+  - type: textarea
+    id: expected
+    attributes:
+      label: What did you expect?
+  - type: textarea
+    id: steps
+    attributes:
+      label: How do we make it happen?
+      description: What do we have to do to see it? Where in the game (level, menu, how long after starting), and whether it happens every time.
+      placeholder: |
+        1. Start the game and pick Story mode.
+        2. In the first race, after about a minute...
+        3. Happens every time / sometimes.
   - type: dropdown
     id: report
     attributes:
@@ -83,27 +151,32 @@ body:
     validations:
       required: true
   - type: input
-    id: report_when
-    attributes:
-      label: If yes, when?
-      description: Date, time and time zone, so we can find it.
-  - type: input
     id: report_id
     attributes:
       label: Report ID, if RecompArch showed you one
+      description: The hub shows it once the report is sent. If it didn't show one, write the date, time and time zone you sent it.
       placeholder: 1a2b3c4d
   - type: textarea
-    id: files
+    id: log
     attributes:
-      label: Pictures or the report's text files
+      label: Log file
       description: |
-        If a report can't be sent: in Help > Reports... press "Open the folder" and drag `report.txt` and the log from there into this box. Leave `minidump.dmp` out. Read them first and take out anything personal, such as your name.
+        Drag the log file into this box. Read it first and take out anything personal, such as your name.
+        - **Windows:** a GameCube or Wii game writes `RecompArch.log` next to `RecompArch.exe`. Any other game writes `games/<the game>/RecompArch.log`. If the problem is in the hub, add `RecompArch-hub.log`.
+        - **Linux:** the same names, next to the program, or in `~/.local/share/RecompArch/` for the AppImage.
+        - **Android:** the menu, then **Share log**.
+        - **After a crash:** the folder `crash_reports/` in the same place as `RecompArch-hub.log` holds a report folder with `report.txt` and the log (**Help > Reports...**, then **Open the folder**). Leave `minidump.dmp` out.
+  - type: textarea
+    id: pictures
+    attributes:
+      label: Screenshots or a video (optional)
+      description: For picture problems these help the most. Drag them into this box, or add a link to a video.
   - type: checkboxes
     id: checked
     attributes:
       label: Before you post
       options:
-        - label: There are no game files, disc images, keys or console system files here, and no links to them.
+        - label: There are no keys, BIOS or firmware files, console system files, game files or disc images here, and no links to them.
           required: true
         - label: I looked through the files and pictures I added for personal data.
           required: true

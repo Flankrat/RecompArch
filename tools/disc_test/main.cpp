@@ -10,6 +10,7 @@
 #include "platform/utf8_path.h"
 
 #include <atomic>
+#include <csignal>
 #include <cstdio>
 #include <cstdlib>
 #include <fstream>
@@ -151,6 +152,8 @@ static void TestSingleFiles()
         CHECK(Nothing(*d, n) && Nothing(*d, ~0ull) && Nothing(*d, 1ull << 53));
         Data x(2352, 0xCC), many(2048 * 3, 0xCC);
         CHECK(!d->read_raw(3, x.data()) && Zeros(x));                    // an ISO has only the data
+        Data m2(2336, 0xCC);
+        CHECK(!d->read_mode2(3, m2.data()) && Zeros(m2));
         CHECK(!d->read_data(n - 2, 3, many.data()) && Zeros(many));      // the last one of three isn't there: nothing of it
         CHECK(d->read_data(5, 0, nullptr));
         CHECK(d->sessions().size() == 1 && d->sessions()[0].lead_out == n && d->sessions()[0].last_track == 1);
@@ -163,6 +166,9 @@ static void TestSingleFiles()
             Data s(8, 0xCC), q(12, 0xCC);
             CHECK(d->subheader(37, s.data()) == (mode == 2) && (mode == 1 ? Zeros(s) : s == Data{ 1, 5, 8, 1, 1, 5, 8, 1 }));
             CHECK(!d->subq(9, q.data()) && Zeros(q));                    // never made up
+            Data m2(2336, 0xCC);
+            const Data r = Raw(37, mode);
+            CHECK(d->read_mode2(37, m2.data()) == (mode == 2) && (mode == 1 ? Zeros(m2) : m2 == Data(r.begin() + 16, r.end())));
         }
 }
 
@@ -185,6 +191,8 @@ static void TestCue()
         CHECK(IsRaw(*d, 60, Data(2352)) && IsRaw(*d, 209, Data(2352)) && IsRaw(*d, 234, Data(2352)) && Nothing(*d, 235));   // gaps: silence
         Data x(2048 * 2, 0xCC);
         CHECK(!d->read_data(50, 1, x.data()) && !d->read_data(39, 2, x.data()) && Zeros(x));   // music isn't data
+        Data m2(2336, 0xCC);
+        CHECK(!d->read_mode2(45, m2.data()) && Zeros(m2) && d->read_mode2(39, m2.data()));
         auto is = [&](uint64_t s, int track, int index, int64_t in)
         {
             const DiscPosition p = DiscImage_Position(*d, s);
@@ -212,7 +220,9 @@ static void TestCue()
     {
         const Data r = Raw(k, 2);
         mixed.insert(mixed.end(), r.begin() + 16, r.end());
+        if (k == 7) std::fill(mixed.end() - 4, mixed.end(), (uint8_t)0xEE);       // (a Form 2 sector's check, behind its 2324 bytes)
     }
+    Data seven(mixed.begin() + 7 * 2336, mixed.begin() + 8 * 2336);
     Add(mixed, Musics(20, 10));
     Put("mixed.bin", mixed);
     const std::string sheet = "FILE mixed.bin BINARY\n TRACK 01 MODE2/2336\n  INDEX 01 00:00:00\n TRACK 02 AUDIO\n  INDEX 01 00:00:20\n";
@@ -224,7 +234,26 @@ static void TestCue()
         {
             Data s(8), x(2352);
             CHECK(IsData(*d, 7, Users(7, 13), 13) && d->subheader(7, s.data()) && s[1] == 7 && !d->read_raw(7, x.data()) && IsRaw(*d, 20, Music(20)));
+            Data m2(2336, 0xCC);
+            CHECK(d->read_mode2(7, m2.data()) && m2 == seven && !d->read_mode2(20, m2.data()) && Zeros(m2) && !d->read_mode2(30, m2.data()));
         }
+    }
+    // sessions: the first one's lead-out (90 s) and the next one's lead-in (60 s) lie between them, in no file; behind a later
+    // session 30 s of lead-out. Each second session's file holds its 2-second gap (INDEX 00)
+    Put("s1.bin", Raws(0, 30, 1));
+    Put("s2.bin", Raws(30 + 6750 + 4500, 160, 1));
+    Put("s3.bin", Raws(11440 + 2250 + 4500, 160, 1));
+    if (auto d = OPEN(Put("sessions.cue", "REM SESSION 01\nFILE \"s1.bin\" BINARY\n TRACK 01 MODE1/2352\n  INDEX 01 00:00:00\nREM SESSION 02\nFILE \"s2.bin\" BINARY\n"
+                                          " TRACK 02 MODE1/2352\n  INDEX 00 00:00:00\n  INDEX 01 00:02:00\nREM SESSION 03\nFILE \"s3.bin\" BINARY\n"
+                                          " TRACK 03 MODE1/2352\n  INDEX 00 00:00:00\n  INDEX 01 00:02:00\n")))
+    {
+        const auto& t = d->tracks();
+        CHECK(t.size() == 3 && IsTrack(t[1], 2, Mode1, 11430, 150, 10, 2) && IsTrack(t[2], 3, Mode1, 18340, 150, 10, 3) && d->sectors() == 18350);
+        CHECK(d->sessions().size() == 3 && d->sessions()[0].lead_out == 30 && d->sessions()[1].lead_out == 11440 && d->sessions()[2].first_track == 3);
+        CHECK(IsRaw(*d, 11280, Raw(11280, 1)) && IsData(*d, 11430, User(11430)) && IsData(*d, 18349, User(18349)));
+        CHECK(Nothing(*d, 30) && Nothing(*d, 11279) && Nothing(*d, 11440) && Nothing(*d, 18189));
+        const DiscPosition lead_out = DiscImage_Position(*d, 5000), gap = DiscImage_Position(*d, 11280);
+        CHECK(lead_out.track == DISC_LEAD_OUT && gap.track == 2 && gap.index == 0 && gap.in_track == -150);
     }
     Put("u.bin", Users(0, 12));
     if (auto d = OPEN(Put("u.cue", "FILE \"u.bin\" BINARY\nTRACK 01 MODE1/2048\nINDEX 01 00:00:00")))
@@ -322,6 +351,16 @@ static void TestCso()
             for (int k = 0; k < 2; k++) CHECK(!d->read_data(5, 1, x.data()) && Zeros(x));
             CHECK(IsData(*d, 4, User(4)));
         }
+    }
+
+    // the unpacked side read straight, around its end (the image keeps its own reads inside; only this shows the CSO's own limit)
+    {
+        const auto cso = discs::OpenCso(discs::OpenFile(Put("end.cso", Cso(iso, Pack::Cso, 2048, 0))), "end.cso");
+        const uint64_t size = cso->size();
+        Data x(4096, 0xCC);
+        CHECK(size == 33 * 2048 && cso->read(size - 2048, 2048, x.data()) && Data(x.begin(), x.begin() + 2048) == Data(iso.end() - 2048, iso.end()));
+        CHECK(!cso->read(size - 2048, 2049, x.data()) && !cso->read(size, 1, x.data()) && !cso->read(size + 1, 0, x.data()) &&
+              !cso->read(size - 1, 4096, x.data()) && !cso->read(~0ull, 2, x.data()));
     }
 
     // LZ4 blocks by hand: an overlapping match, a match that reaches back too far, one that is cut off
@@ -537,6 +576,13 @@ static void TestNames()
     Put("in/\xC3\xA8.bin", Raws(0, 5, 1));
     REFUSED(Put("in/x.cue", "FILE \"\x8E\x9F.bin\" BINARY\n TRACK 01 MODE1/2352\n  INDEX 01 00:00:00\n"), "several files");
     REFUSED(Put("in/x.cue", "FILE \"\xC3\xAA.bin\" BINARY\n TRACK 01 MODE1/2352\n  INDEX 01 00:00:00\n"), "next to it");
+    // Shift-JIS 'hyou' ends in a backslash's byte: the name's tail behind it is no proof, another file may be called so
+    fs::create_directories(s_dir / "sj", ec);
+    const std::string hyou = "FILE \"D:\\x\\\x95\x5C" "music.bin\" BINARY\n TRACK 01 MODE1/2352\n  INDEX 01 00:00:00\n";
+    Put("sj/\xE8\xA1\xA8music.bin", Raws(0, 7, 1));
+    if (auto d = OPEN(Put("sj/x.cue", hyou))) CHECK(d->sectors() == 7);
+    Put("sj/music.bin", Raws(0, 3, 1));
+    REFUSED(Put("sj/x.cue", hyou), "several files");
 #ifndef _WIN32
     // names that are no text at all, on systems where a name is bytes
     const std::string bytes = "g\xE9\xFF.bin";
@@ -552,6 +598,9 @@ static void TestLarge()
     const fs::path path = s_dir / "large.iso";
     const uint64_t last = 4200000;
     { std::ofstream(path, std::ios::binary) << "x"; }
+#ifndef _WIN32
+    signal(SIGXFSZ, SIG_IGN);   // under a limit on file sizes (ulimit -f) the write fails instead of ending the test; it is left out then
+#endif
 #ifdef _WIN32
     DWORD got = 0;
     const HANDLE h = CreateFileW(path.c_str(), GENERIC_WRITE, 0, nullptr, OPEN_EXISTING, 0, nullptr);
