@@ -7,6 +7,7 @@
 // of our own are where handles point to, so a program that looks into one sees zeros.
 #include <algorithm>
 #include <cstring>
+#include <memory>
 #include <utility>
 #include <vector>
 
@@ -264,17 +265,24 @@ uint32_t AddPicture(K& k, C& c)
     // The data is taken now, while it is known to be there: the program may free it while this thread waits for a place
     std::vector<uint8_t> bytes = at ? std::vector<uint8_t>(at, at + g.dataSize) : std::vector<uint8_t>{};
     g.held[before]++, g.held[next]++;           // (their handles aren't given out again while we wait, even if the program destroys them)
-    return k.WaitFor(*k.FindObject(g.moment, K::Object::Moment), [&k, before, next, bytes = std::move(bytes)](uint32_t& result)
+    const auto letGo = [&k, before, next]
+    {
+        G& g = Of(k);
+        for (const uint32_t h : {before, next})
+            if (const auto it = g.held.find(h); it != g.held.end() && !--it->second) g.held.erase(it);
+    };
+    const auto done = std::make_shared<bool>(false);       // whether the wait below has ended (at once or later) and let go of the handles
+    const uint32_t r = k.WaitFor(*k.FindObject(g.moment, K::Object::Moment), [&k, letGo, done, before, next, bytes = std::move(bytes)](uint32_t& result)
     {
         G& g = Of(k);
         if (!g.thread)                          // the library was ended meanwhile (sceGxmTerminate): the place will never come
         {
+            letGo(), *done = true;
             result = kOff;
             return true;
         }
         if (g.queue.size() >= g.most) return false;
-        for (const uint32_t h : {before, next})
-            if (const auto it = g.held.find(h); it != g.held.end() && !--it->second) g.held.erase(it);
+        letGo(), *done = true;
         if (!g.syncs.count(before) || !g.syncs.count(next))     // thrown away while we waited: nothing is queued, and the program is told so
         {
             result = kPointer;
@@ -291,6 +299,8 @@ uint32_t AddPicture(K& k, C& c)
         g.picturesGiven++;
         return true;
     });
+    if (r && !*done) letGo();                   // the kernel refused to let this thread wait: nothing waits, so nothing holds the handles any more
+    return r;
 }
 uint32_t AddPictureAndGo(K& k, C& c)
 {

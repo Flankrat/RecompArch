@@ -266,26 +266,35 @@ FAR void terminate_waiting(u32 pictures)
     sceClibPrintf("terminated while waiting %x: ended %x, giver %x %x, shown %s\n", r, ended, waited, g_given, g_log);
 }
 
-/* The sync object of a picture that waits for its place is destroyed meanwhile: nothing is queued, and the call says so (follow-up of the review of #148) */
+/* The sync object of a picture that waits for its place is destroyed meanwhile: nothing is queued, and the call says so (follow-up of the review of #148).
+   The first picture uses another sync object, so only the waiting picture names g_sync; a new sync object made right after the destroy must not get its
+   handle while that picture still waits (#189's hands-on review: otherwise the picture would be queued on the new object's events) */
 FAR void destroyed_waiting(u32 pictures)
 {
     const u32 one[5] = { 0, 1, (u32)show, sizeof(struct picture), 0x100000 };
     const struct picture first = { pictures, 0 }, second = { pictures, 1 };
+    u32 limit = 1000000, other = 0, fresh = 0;
     const int r = sceGxmInitialize(one);
     g_region = (volatile u32*)sceGxmGetNotificationRegion();
     g_region[0] = 0;
     g_at = 0;
     g_given = 77;
+    sceGxmSyncObjectCreate(&other);
     sceGxmSyncObjectCreate(&g_sync);
-    sceGxmDisplayQueueAddEntry(g_sync, g_sync, &first);
+    sceGxmDisplayQueueAddEntry(other, other, &first);               /* the queue names `other`: only the waiting picture names g_sync */
     const int t = sceKernelCreateThread("giver", late_giver, NORMAL - 8, 0x1000, 0, 0, 0);
     const void* argument = &second;
     sceKernelStartThread(t, sizeof argument, &argument);
     sceKernelDelayThread(100);                                      /* the giver waits for the place by now */
+    const u32 old = g_sync;
     const int destroyed = sceGxmSyncObjectDestroy(g_sync);
-    sceKernelWaitThreadEnd(t, 0, 0);
+    sceGxmSyncObjectCreate(&fresh);                                 /* must not get the handle the waiting picture still names */
+    const int waited = sceKernelWaitThreadEnd(t, 0, &limit);        /* (with a limit: a fault fails here at once instead of hanging the test) */
     const int finished = sceGxmDisplayQueueFinish();
-    sceClibPrintf("destroyed while waiting %x: %x, giver %x, finished %x, shown %s, ended %x\n", r, destroyed, g_given, finished, g_log, sceGxmTerminate());
+    sceGxmSyncObjectDestroy(fresh);
+    sceGxmSyncObjectDestroy(other);
+    sceClibPrintf("destroyed while waiting %x: %x, fresh got old handle %d, giver %x %x, finished %x, shown %s, ended %x\n", r, destroyed, fresh == old, waited, g_given, finished, g_log,
+                  sceGxmTerminate());
 }
 
 /* A sync object is destroyed while a scene and a picture still name it, and a new one is made at once. The new one must not get the old handle:

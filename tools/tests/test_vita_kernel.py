@@ -220,7 +220,7 @@ class KernelTest(unittest.TestCase):
                     'freed while waiting 0 0 0 0, shown 0a1a, ended 0',
                     'same word 0: held 0, waiter 0 0, word 2, ended 0',
                     'terminated while waiting 0: ended 0, giver 0 805b0000, shown 0a',
-                    'destroyed while waiting 0: 0, giver 805b0004, finished 0, shown 0a, ended 0',
+                    'destroyed while waiting 0: 0, fresh got old handle 0, giver 0 805b0004, finished 0, shown 0a, ended 0',
                     'reused 0: destroyed 0, same handle 0, shown 0b1b, drawn 2, ended 0',
                     'reused while open 0: destroyed 0, same handle 0, shown 1b, drawn 2, ended 0',
                     'without a queue 0, 805b0000 805b0000, ended 0',
