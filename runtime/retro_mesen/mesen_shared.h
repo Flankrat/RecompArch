@@ -72,6 +72,7 @@ public:
     }
     SnesConfig& GetSnesConfig() { return _snes; }
     NesConfig& GetNesConfig() { return _nes; }
+    WsConfig& GetWsConfig() { return _ws; }
     GameConfig& GetGameConfig() { return _game; }
     uint32_t GetEmulationSpeed() { return 100; }
     uint32_t GetRandomValue(uint32_t) { return 0; }
@@ -80,6 +81,7 @@ public:
 private:
     SnesConfig _snes;
     NesConfig _nes;
+    WsConfig _ws;
     GameConfig _game;
 };
 
@@ -117,6 +119,20 @@ public:
     std::map<string, vector<uint8_t>> Kept;
 };
 
+// Sound arrives here: left and right in turn, a rate of its own per console.
+class SoundMixer
+{
+public:
+    void PlayAudioBuffer(int16_t* samples, uint32_t pairs, uint32_t rate) { Sound.insert(Sound.end(), samples, samples + pairs * 2), Rate = rate; }
+    vector<int16_t> Sound;
+    uint32_t Rate = 0;
+};
+
+struct ConsoleMemoryInfo
+{
+    void* Memory;
+    uint32_t Size;
+};
 struct RomInfo;
 class Debugger;
 class Emulator
@@ -129,6 +145,8 @@ public:
     VideoDecoder* GetVideoDecoder() { return &_picture; }
     VideoRenderer* GetVideoRenderer() { return &_renderer; }
     BatteryManager* GetBatteryManager() { return &_battery; }
+    SoundMixer* GetSoundMixer() { return &_sound; }
+    ConsoleMemoryInfo GetMemory(MemoryType type) { return _memory[type]; }
     Debugger* InternalGetDebugger() { return nullptr; } // asked for only while IsDebugging()
     RomInfo& GetRomInfo();                              // each console's own file says what it holds
     bool IsDebugging() { return false; }
@@ -136,12 +154,23 @@ public:
     void BreakIfDebugging(CpuType, BreakSource) {}
     void ProcessEvent(EventType, std::optional<CpuType> = std::nullopt) {}
     void ProcessEndOfFrame() {}
-    void RegisterMemory(MemoryType, void*, uint32_t) {}
+    void RegisterMemory(MemoryType type, void* memory, uint32_t size) { _memory[type] = {memory, size}; }
+    void DebugLog(const string&) {}
     template <CpuType> void AddDebugEvent(DebugEventType) {}
     template <CpuType> void ProcessPpuCycle() {}
+    template <CpuType> void ProcessHaltedCpu() {}
+    template <CpuType> void ProcessInstruction() {}
+#ifdef MESEN_WATCH // comparisons see every access; a program that plays has no use for that
+    template <CpuType, MemoryType where, MemoryOperationType what, typename T> void ProcessMemoryAccess(uint32_t a, T& v) { Watch(WatchUser, a | 0x100000, v, what); }
+    template <CpuType, uint8_t = 1, typename T> void ProcessMemoryRead(uint32_t a, T& v, MemoryOperationType what) { Watch(WatchUser, a, v, what); }
+    template <CpuType, uint8_t = 1, typename T> bool ProcessMemoryWrite(uint32_t a, T& v, MemoryOperationType what) { return Watch(WatchUser, a, v, what), true; }
+    void (*Watch)(void* user, uint32_t addr, uint32_t value, MemoryOperationType what) = [](void*, uint32_t, uint32_t, MemoryOperationType) {};
+    void* WatchUser = nullptr;
+#else
     template <CpuType, MemoryType, MemoryOperationType, typename T> void ProcessMemoryAccess(uint32_t, T&) {}
-    template <CpuType> void ProcessMemoryRead(uint32_t, uint8_t&, MemoryOperationType) {}
-    template <CpuType> bool ProcessMemoryWrite(uint32_t, uint8_t&, MemoryOperationType) { return true; }
+    template <CpuType, uint8_t = 1, typename T> void ProcessMemoryRead(uint32_t, T&, MemoryOperationType) {}
+    template <CpuType, uint8_t = 1, typename T> bool ProcessMemoryWrite(uint32_t, T&, MemoryOperationType) { return true; }
+#endif
     template <CpuType, typename T> void ProcessPpuWrite(uint32_t, T&, MemoryType) {}
     template <CpuType, typename T> void ProcessPpuRead(uint32_t, T&, MemoryType, MemoryOperationType = MemoryOperationType::Read) {}
 
@@ -153,4 +182,6 @@ private:
     VideoDecoder _picture;
     VideoRenderer _renderer;
     BatteryManager _battery;
+    SoundMixer _sound;
+    std::map<MemoryType, ConsoleMemoryInfo> _memory;
 };
