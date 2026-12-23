@@ -15,8 +15,13 @@
 //     --keys TEXT     a keyboard in the second port types this after a second; / is Enter, ~ waits a second
 //     --card FILE     the memory unit's file (made when the program writes)
 //     --report FILE   what of the program ran compiled (DcMachine::NativeReport)
+//     --watch         once a second of console time: where the processor is and which interrupts wait
+//     --memory FILE   main memory (16 MB, from 0C000000) at the end, for looking at where a program stands; sound
+//                     memory (2 MB) into FILE.sound
+//   dreamcast_test --image DISC [options]          the player's own disc (CUE, GDI, CHD) in the drive, started from it
+//                                                  by our own system calls as after switching on; needs -DDC_IMAGE
 // Built with -DDC_CODE="file" the recompiled code in that file is used too; with -DDC_PROGRAM and the files
-// of tools/dreamcast/program.py, that program.
+// of tools/dreamcast/program.py, that program. With -DDC_IMAGE (and runtime/disc linked in) --image works.
 #include <algorithm>
 #include <bit>
 #include <chrono>
@@ -26,6 +31,7 @@
 #include <filesystem>
 #include <fstream>
 #include <iterator>
+#include <map>
 #include <memory>
 #include <string>
 
@@ -34,6 +40,10 @@
 #include "dreamcast/dc_saves.h"
 #ifdef DC_CODE
 #include DC_CODE
+#endif
+#ifdef DC_IMAGE
+#include "disc/disc_image.h"
+#include "platform/utf8_path.h"
 #endif
 
 static int bad = 0;
@@ -1725,13 +1735,49 @@ struct PlainDisc : DcDisc
     }
 };
 
+#ifdef DC_IMAGE
+// --image: the player's own disc through the shared reader (runtime/disc). Both count sectors from 0 behind the
+// lead-in, and both put a GD-ROM's high density area at 45000, so the numbers pass through unchanged.
+struct ImageDisc : DcDisc
+{
+    std::unique_ptr<DiscSource> source;
+    bool whole = true;
+    bool Open(const std::string& path, std::string* error)
+    {
+        source = DiscImage_Open(PathFromUtf8(path), error);
+        if (!source) return false;
+        const DiscMedium medium = source->medium();
+        bool xa = false;
+        for (const DiscTrack& t : source->tracks())
+        {
+            if (t.start > 0xFFFFFFFFu || t.sectors > 0xFFFFFFFFu) return *error = "The image is larger than any disc.", false;
+            // the high density area is the second session of a GD-ROM (disc_image.h)
+            tracks.push_back({t.number, t.session, t.kind == DiscTrackKind::Audio, uint32_t(t.start), uint32_t(t.sectors),
+                              medium == DiscMedium::GdRom && t.session == 2});
+            whole = whole && t.whole;
+            xa = xa || t.kind == DiscTrackKind::Mode2;
+        }
+        kind = medium == DiscMedium::GdRom ? DC_DISC_GDROM : xa ? DC_DISC_CD_XA : DC_DISC_CD;
+        return true;
+    }
+    bool Read(uint32_t sector, uint32_t count, uint8_t* out) override { return source->read_data(sector, count, out); }
+    bool HasWhole() const override { return whole; }
+    bool ReadWhole(uint32_t sector, uint32_t count, uint8_t* out) override
+    {
+        for (uint32_t i = 0; i < count; i++)
+            if (!source->read_raw(uint64_t(sector) + i, out + size_t(i) * 2352)) return false;
+        return true;
+    }
+};
+#endif
+
 int main(int argc, char** argv)
 {
-    std::string file, stop = "done\n", picture_path, report_path, card_path, disc_path, keys, said;
+    std::string file, stop = "done\n", picture_path, report_path, card_path, disc_path, image_path, memory_path, keys, said;
     std::vector<std::pair<int, int>> pixels;
     double seconds = 10;
     unsigned buttons = 0;
-    bool calls = false;
+    bool calls = false, watch = false;
     for (int i = 1; i < argc; i++)
     {
         const std::string a = argv[i];
@@ -1756,7 +1802,10 @@ int main(int argc, char** argv)
         else if (a == "--report") report_path = next();
         else if (a == "--card") card_path = next();
         else if (a == "--disc") disc_path = next();
+        else if (a == "--image") image_path = next(), calls = true;     // a disc starts only through the system calls
         else if (a == "--keys") keys = next();
+        else if (a == "--watch") watch = true;
+        else if (a == "--memory") memory_path = next();
         else if (a == "--buttons") buttons = unsigned(std::strtoul(next(), nullptr, 16));
         else if (a == "--pixel")
         {
@@ -1765,11 +1814,18 @@ int main(int argc, char** argv)
         }
         else file = a;
     }
-    std::vector<uint8_t> program(0xFF0000);
-    std::FILE* f = std::fopen(file.c_str(), "rb");
-    if (!f) return std::fprintf(stderr, "can't open %s\n", file.c_str()), 2;
-    program.resize(std::fread(program.data(), 1, program.size(), f));
-    std::fclose(f);
+    std::vector<uint8_t> program;
+#ifndef DC_IMAGE
+    if (!image_path.empty()) return std::fprintf(stderr, "--image needs a build with -DDC_IMAGE\n"), 2;
+#endif
+    if (image_path.empty())                         // a plain program; with a disc image the program is the one on it
+    {
+        program.resize(0xFF0000);
+        std::FILE* f = std::fopen(file.c_str(), "rb");
+        if (!f) return std::fprintf(stderr, "can't open %s\n", file.c_str()), 2;
+        program.resize(std::fread(program.data(), 1, program.size(), f));
+        std::fclose(f);
+    }
 
     auto p = std::make_unique<DcMachine>();
     DcMachine& m = *p;
@@ -1795,11 +1851,21 @@ int main(int argc, char** argv)
         disc.tracks = {{1, 1, 0, 0, 300, 0}, {2, 1, 1, 300, 600, 0}, {3, 2, 0, 45000, uint32_t(disc.data.size() / 2048), 1}};
         m.disc = &disc;
     }
+#ifdef DC_IMAGE
+    ImageDisc image;
+    if (!image_path.empty())
+    {
+        std::string error;
+        if (!image.Open(image_path, &error)) return std::fprintf(stderr, "%s\n", error.c_str()), 2;
+        m.disc = &image;
+    }
+#endif
     DcCalls system(m);
     if (calls)
     {
         const DcBiosProgram whole{program.data(), uint32_t(program.size())};
-        if (system.Start(&whole) != DC_START_OK) return 2;
+        if (const int r = system.Start(image_path.empty() ? &whole : nullptr); r != DC_START_OK)
+            return std::fprintf(stderr, "the start failed: %d (DC_START_..., dc_bios.h)\n", r), 2;
         m.leave_game = [](int reason) { std::fprintf(stderr, "the program has left the console, reason %d\n", reason); };
     }
 #ifdef DC_CODE
@@ -1810,11 +1876,18 @@ int main(int argc, char** argv)
 #endif
     const uint64_t end = uint64_t(seconds * double(DC_CLOCK));
     bool done = false;
+    uint64_t last_watch = 0;
     size_t typed = 0;
     int waited = 0;
+    std::map<uint32_t, uint64_t> where, returns;    // --watch: the processor's place (and PR, where its call returns to), looked at every 100003 cycles (a prime, so a loop
+                                                    // that keeps step with the picture is not always caught at the same spot)
     while (m.now() < end && !done && !m.stopped)
     {
-        m.Run(m.now() + DC_CLOCK / 60);
+        if (watch)
+            for (const uint64_t until = m.now() + DC_CLOCK / 60; m.now() < until && !m.stopped;)
+                m.Run(std::min<uint64_t>(until, m.now() + 100003)), where[m.cpu.pc & ~15u]++, returns[m.cpu.pr]++;
+        else
+            m.Run(m.now() + DC_CLOCK / 60);
         // one key is down for five pictures and up for five
         if (const uint64_t turn = m.now() / (DC_CLOCK / 60); turn >= 60 && turn % 5 == 0 && typed / 2 < keys.size())
         {
@@ -1826,6 +1899,15 @@ int main(int argc, char** argv)
         }
         if (!card_path.empty()) card.Tick(m.vmu[0].data, m.vmu[0].changed, m.now());
         done = !stop.empty() && said.find(stop) != std::string::npos;
+        // --watch: where the program is, once a second of console time, and what interrupts it
+        if (watch && m.now() / DC_CLOCK != last_watch)
+        {
+            last_watch = m.now() / DC_CLOCK;
+            std::fprintf(stderr, "watch %llu s: pc %08X pr %08X sr %08X intevt %03X, pending %08X %08X %08X, to levels 6/4/2 %08X %08X %08X, %u shown, %u drawn, disc at %u, %llu interrupts, %llu instructions\n",
+                         (unsigned long long)last_watch, m.cpu.pc, m.cpu.pr, m.cpu.sr, m.intevt, m.irq_state[0], m.irq_state[1], m.irq_state[2],
+                         m.irq_mask[0][0], m.irq_mask[1][0], m.irq_mask[2][0],
+                         m.frames, m.drawings, m.disc_head, (unsigned long long)m.interrupts, (unsigned long long)m.instructions);
+        }
     }
     m.Run(m.now() + DC_CLOCK / 20);                 // so that the last picture is shown
     if (!card_path.empty()) card.Flush(m.vmu[0].data, m.vmu[0].changed, m.now());
@@ -1844,6 +1926,23 @@ int main(int argc, char** argv)
     if (!report_path.empty())
         if (std::FILE* r = std::fopen(report_path.c_str(), "wb")) std::fputs(m.NativeReport().c_str(), r), std::fclose(r);
     if (!picture_path.empty() && !picture.empty()) Bmp(picture_path.c_str(), picture, width, height);
+    if (watch)                                      // the twelve places the processor was seen most
+    {
+        for (const auto* seen : {&where, &returns})
+        {
+            std::vector<std::pair<uint64_t, uint32_t>> most;
+            for (const auto& [pc, n] : *seen) most.push_back({n, pc});
+            std::sort(most.rbegin(), most.rend());
+            for (size_t i = 0; i < most.size() && i < 12; i++)
+                std::fprintf(stderr, "seen %s %08X %llu times\n", seen == &where ? "at" : "pr", most[i].second, (unsigned long long)most[i].first);
+        }
+    }
+    if (!memory_path.empty())
+    {
+        if (std::FILE* r = std::fopen(memory_path.c_str(), "wb")) std::fwrite(&m.ram[0], 1, 0x1000000, r), std::fclose(r);
+        if (std::FILE* r = std::fopen((memory_path + ".sound").c_str(), "wb")) std::fwrite(m.sound_ram.data(), 1, 0x200000, r), std::fclose(r);
+        std::fprintf(stderr, "sound processor's reset word (00702C00): %08X\n", m.Read(0xA0702C00, 4));
+    }
 #ifdef DC_CODE
     CheckReplaced(program);
     std::printf("== interpreted %llu%s\n", (unsigned long long)m.instructions, bad ? " BAD" : "");
