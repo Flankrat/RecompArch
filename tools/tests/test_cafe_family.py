@@ -180,10 +180,13 @@ def touched_game_file():
     a.data('mode', 'r')
     a.data('reads', 'content: %s\n')
     a.data('argument', 'called %s\n')
+    a.label('nothing to save')
+    a.code(m.BLR)
     a.enter('main', 31)
     a.code(m.lwz(4, 0, 4))
     a.address(3, 'argument')
     a.call('OSReport')
+    a.address(3, 'nothing to save')
     a.call('ProcUIInit', 'proc_ui')
     a.call('VPADInit', 'vpad')
     a.call('OSScreenInit')
@@ -243,6 +246,32 @@ def touched_game_file():
         a.call('OSScreenFlipBuffersEx')
     a.code(m.li(3, 0), m.lis(4, 15))
     a.call('OSSleepTicks')
+    a.jump(m.b, 'again')
+    a.label('leave')
+    a.call('ProcUIShutdown', 'proc_ui')
+    a.code(m.li(3, 5))
+    a.call('exit')
+    a.leave()
+    a.file.entry = m.TEXT + a.labels['main']
+    return a.build()
+
+
+def busy_game_file():
+    """Counts without a pause and only now and then looks whether it is to leave."""
+    a = game.Assembler()
+    a.label('nothing to save')
+    a.code(m.BLR)
+    a.enter('main', 31)
+    a.address(3, 'nothing to save')
+    a.call('ProcUIInit', 'proc_ui')
+    a.label('again')
+    a.code(m.lis(4, 0x20), m.mtctr(4), m.bdnz(0), m.li(3, 1))
+    a.call('ProcUIProcessMessages', 'proc_ui')
+    a.code(m.cmpwi(3, EXIT))
+    a.jump(m.beq, 'leave')
+    a.code(m.cmpwi(3, RELEASING))
+    a.jump(m.bne, 'again')
+    a.call('ProcUIDrawDoneRelease', 'proc_ui')
     a.jump(m.b, 'again')
     a.label('leave')
     a.call('ProcUIShutdown', 'proc_ui')
@@ -513,6 +542,15 @@ class FamilyTest(unittest.TestCase):
                     self.assertIn('the pad shook: 1', lines)
                     self.assertIn('[info] the game ended itself (5)', lines)
                     self.assertEqual(any('everything is interpreted' in line for line in lines), compiled == '0', lines)
+
+    def test_a_game_slower_than_the_console_leaves_too(self):
+        # interpreted, it falls behind the console's time on any PC: seconds, after four of them
+        with open(os.path.join(self.here, 'busy.rpx'), 'wb') as out:
+            out.write(busy_game_file())
+        build_cafe_game.main([os.path.join(self.here, 'busy.rpx'), '--out', os.path.join(self.here, 'busy')])
+        status, lines = self.play('--set=compiled=0', '--seconds=4', image=os.path.join(self.here, 'busy', 'cafe_image.bin'))
+        self.assertEqual(status, 0, lines)
+        self.assertIn('[info] the game ended itself (5)', lines)
 
     def test_the_other_screen_while_it_plays(self):
         status, lines = self.play('--then-set=1:screen=gamepad', '--seconds=2')
