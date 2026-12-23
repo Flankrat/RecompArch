@@ -154,12 +154,17 @@ void SyncFolder(const fs::path& folder)
 // instead of being replaced. The new file is then named after it (keep + ".new"), so that FinishCutOffWrite() can tell which old
 // save belongs to a write that was cut off. Every step is checked: the close (where a full disk shows, since the stream hands over
 // its last bytes only then), the size, the sync to the disk, the renames. On any failure the new file is removed, so none is left
-// that could later be taken for the save.
-bool WriteFile(const fs::path& p, const std::vector<uint8_t>& data, const fs::path& keep = {})
+// that could later be taken for the save. One exception: when the last rename fails and the old save can't be moved back either,
+// there is no save under its own name, only the pair <keep> and <keep>.new. Then the .new stays (it is whole and on the disk), so
+// that FinishCutOffWrite() puts the old save back at the next start; removing it would leave <keep> alone, which reads as "the
+// player deleted the save". *pairLeft (if given) is set then, so the caller can say so.
+bool WriteFile(const fs::path& p, const std::vector<uint8_t>& data, const fs::path& keep = {}, bool* pairLeft = nullptr)
 {
+    if (pairLeft) *pairLeft = false;
     fs::path tmp = keep.empty() ? p : keep;
     tmp += ".new";
-    const char* fault = std::getenv("RECOMP_RETRO_SAVE_FAULT");   // tests only: "close" or "rename" fail on purpose
+    // tests only: "close" or "rename" fail on purpose; "rename+back" fails the last rename and also moving the old save back
+    const char* fault = std::getenv("RECOMP_RETRO_SAVE_FAULT");
     const auto planted = [&](const char* step) { return fault && !std::strcmp(fault, step); };
     const auto fail = [&] {
         std::error_code gone;
@@ -180,14 +185,21 @@ bool WriteFile(const fs::path& p, const std::vector<uint8_t>& data, const fs::pa
         fs::rename(p, keep, ec);
         if (ec) return fail();
     }
-    if (planted("rename")) ec = std::make_error_code(std::errc::io_error);
+    if (planted("rename") || planted("rename+back")) ec = std::make_error_code(std::errc::io_error);
     else fs::rename(tmp, p, ec);   // (replaces the old one)
     if (ec)
     {
         if (!keep.empty())
         {
             std::error_code back;
-            fs::rename(keep, p, back);
+            if (planted("rename+back")) back = std::make_error_code(std::errc::io_error);
+            else fs::rename(keep, p, back);
+            if (back)
+            {
+                // (no save under its name now: keep the pair whole, FinishCutOffWrite() brings the old one back next time)
+                if (pairLeft) *pairLeft = true;
+                return false;
+            }
         }
         return fail();
     }
@@ -242,13 +254,22 @@ struct RaGame
         if (saveFile.empty()) return;
         std::error_code ec;
         const std::string name = ToUtf8(saveFile.filename()), stem = name + ".before_";
-        fs::path old;
-        std::vector<fs::path> leftovers;
+        std::vector<fs::path> leftovers, olds;
         for (const auto& e : fs::directory_iterator(saveFile.parent_path(), ec))
         {
             const std::string n = ToUtf8(e.path().filename());
             if (n.starts_with(name + ".") && n.ends_with(".new")) leftovers.push_back(e.path());
-            else if (n.starts_with(stem) && n > ToUtf8(old.filename())) old = e.path();   // (the newest old save, by its time)
+            else if (n.starts_with(stem)) olds.push_back(e.path());
+        }
+        // The newest old save (by the time in its name) that has its own .new beside it. Only such a pair is a cut-off write: an old
+        // save without one was kept on purpose. Looking at the newest .before_ alone isn't enough: the names are local time, so after
+        // the clock was put back (or a time zone change) a kept-on-purpose file can carry a later name than the crash pair
+        fs::path old;
+        for (const fs::path& o : olds)
+        {
+            fs::path pair = o;
+            pair += ".new";
+            if (std::find(leftovers.begin(), leftovers.end(), pair) != leftovers.end() && ToUtf8(o.filename()) > ToUtf8(old.filename())) old = o;
         }
         fs::path fresh = old;
         fresh += ".new";
@@ -334,12 +355,21 @@ struct RaGame
         const std::vector<uint8_t> data = console->SaveRead();
         const uint64_t mark = console->SaveMark();
         if (data.empty() || saveFile.empty() || saveUnread) return;
-        if (WriteFile(saveFile, data, BackUp()))
+        const fs::path keep = BackUp();
+        bool pairLeft = false;
+        if (WriteFile(saveFile, data, keep, &pairLeft))
         {
             backedUp = true;   // (what this session writes from now on may replace its own)
             savedMark = mark;
             saveFailed = false;
             return;
+        }
+        if (pairLeft)   // (said every time: the save isn't under its own name until the next start)
+        {
+            Log(RA_LOG_ERROR, "the new save couldn't replace the old one, and the old one couldn't be put back: it is " + ToUtf8(keep) +
+                                  " (and the new one beside it, " + ToUtf8(keep.filename()) + ".new); the next start puts the old save back");
+            Notice(RA_NOTICE_WARNING, "The game's save couldn't be written, and the old save is under another name for now. Start the "
+                                      "game again to get it back; don't delete files in the save folder meanwhile.");
         }
         if (!saveFailed)   // (said once, tried again with the next change and at the end)
         {

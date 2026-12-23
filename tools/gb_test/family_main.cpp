@@ -220,7 +220,8 @@ void Fast(bool on)
     setenv("RECOMP_RETRO_FAST", on ? "1" : "0", 1);
 #endif
 }
-// a save write that fails on purpose at one step ("close" or "rename"; "" for none): retro_family.cpp WriteFile()
+// a save write that fails on purpose at one step ("close", "rename", or "rename+back": the last rename and putting the old save
+// back; "" for none): retro_family.cpp WriteFile()
 void Fault(const char* step)
 {
 #ifdef _WIN32
@@ -454,6 +455,57 @@ void Family()
                                              : "a failed close: the save as it was, nothing new beside it");
             Check(s_hub.log.find("couldn't be written") != std::string::npos, "and that is said");
         }
+    const std::vector<fs::path> keptBefore = [&] {   // old saves kept on purpose by the tests above: not counted below
+        std::vector<fs::path> o;
+        for (const auto& e : fs::directory_iterator(often.parent_path())) o.push_back(e.path());
+        return o;
+    }();
+    const auto olds = [&] {   // the old saves kept beside the save (<save>.before_<time>, not their .new) since then
+        std::vector<fs::path> o;
+        for (const auto& e : fs::directory_iterator(often.parent_path()))
+            if (Utf8(e.path().filename()).find(".before_") != std::string::npos && e.path().extension() != ".new" &&
+                std::find(keptBefore.begin(), keptBefore.end(), e.path()) == keptBefore.end())
+                o.push_back(e.path());
+        return o;
+    };
+    // the last rename fails and so does moving the old save back (no backup, so the old save had been moved aside): there is no save
+    // under its name, so the pair stays whole, and the next start puts the old save back, instead of reading it as a deleted save
+    {
+        fs::remove_all(kept);
+        Write(kept, { 1 });   // (a file where the backups' folder should be)
+        const std::vector<uint8_t> before = Read(often);
+        Fault("rename+back");
+        s_hub.log.clear();
+        play();
+        Fault("");
+        const std::vector<fs::path> o = olds();
+        fs::path pair = o.empty() ? fs::path() : o[0];
+        pair += ".new";
+        Check(!fs::exists(often) && o.size() == 1 && Read(o[0]) == before && news() == 1 && fs::exists(pair),
+              "old save not put back: it and the new one stay as a pair, nothing else");
+        Check(s_hub.log.find("couldn't be put back") != std::string::npos, "and that is said");
+        fs::remove_all(kept);
+        s_hub.log.clear();
+        play();
+        Check(Read(often)[0] == before[0] + 2 && s_hub.log.find("was cut off") != std::string::npos && news() == 0 && olds().empty(),
+              "the next start puts the old save back and goes on from it");
+    }
+    // a cut-off pair whose name is older than an old save kept on purpose (the clock was put back between them): the pair still
+    // counts, the kept one stays as it is
+    {
+        fs::remove_all(kept);
+        const std::vector<uint8_t> before = Read(often);
+        fs::rename(often, beside_it(".before_20990101_000000"));
+        Write(beside_it(".before_20990101_000000.new"), { 80 });
+        Write(beside_it(".before_20990101_000002"), { 81 });   // (kept on purpose, later by name)
+        s_hub.log.clear();
+        play();
+        Check(Read(often)[0] == before[0] + 2 && s_hub.log.find("was cut off") != std::string::npos,
+              "a cut-off pair older by name than a kept old save: the old save of the pair comes back");
+        Check(news() == 0 && !fs::exists(beside_it(".before_20990101_000000")) && Read(beside_it(".before_20990101_000002")) == std::vector<uint8_t>{ 81 },
+              "and the kept old save stays as it was");
+        fs::remove(beside_it(".before_20990101_000002"));
+    }
     fs::remove_all(kept);
     // no save, and no half-done write: a new game, whatever older files lie there. Also a .new that a crash left beside an old
     // save that was kept on purpose: it isn't that old save's own, so the save the player took away stays away, and it is removed
