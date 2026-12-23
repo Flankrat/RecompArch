@@ -99,6 +99,23 @@ class RecompileTest(unittest.TestCase):
         rom = arm(0xE12FFF1E) + bytes(0x3C) + thumb(0x2001, 0x4770)
         self.assertEqual(len(gba_recomp.find_code(rom, [(0x40, True)])) - len(gba_recomp.find_code(rom)), 2)
 
+    def test_code_in_ram(self):
+        # mov r0, #1; b +8 (over a word that isn't code); bx lr
+        copy, at = arm(0xE3A00001, 0xEA000000, 0xFFFFFFFF, 0xE12FFF1E, 0), 0x03001000
+        with tempfile.TemporaryDirectory() as d:
+            path = os.path.join(d, 'missed.txt')
+            with open(path, 'w') as f:
+                for address, first in ((at, at), (at + 4, at), (at, 0x08000000), (at + 64, at)):    # (the last two: not in RAM, not in the copy)
+                    f.write(f'arm7 ram {address:x} 0 {first:x} {copy.hex()}\n')
+            missed = gba_recomp.read_missed(path)
+            self.assertEqual([n[0] for n in missed.ram], [at, at + 4])
+            (first, data, used, _, group), = gba_recomp.ram_pieces(missed.ram, 1500)     # (the second is part of the first)
+            self.assertEqual((first, group), (at, (False, [at, at + 4, at + 12])))
+            self.assertEqual(data, copy[:8] + bytes(4) + copy[12:16])
+            self.assertEqual(used, b'\1' * 8 + bytes(4) + b'\1' * 4)
+            files, _, _ = gba_recomp.recompile(arm(0xE12FFF1E), 'x', d, missed)
+            self.assertIn(os.path.join(d, 'x_ram.c'), files)
+
     def test_same_input_same_files(self):
         rom = Maker(3, 60).program()
         with tempfile.TemporaryDirectory() as d:

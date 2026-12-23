@@ -4,8 +4,9 @@
  * mGBA (MPL-2.0) supplies everything but the processor's work on the game's own code: picture, sound,
  * timers, DMA, cartridge, link port, and its own replacement for the console's system calls (no
  * console file is needed). This takes the place of its processor loop, ARMRunLoop: where the game's
- * code was compiled (tools/gameboy/gba_recomp.py) that runs, everywhere else (code in RAM, the system
- * calls' own code) mGBA's interpreter does. Both use the same registers and the same clock, so either
+ * code was compiled (tools/gameboy/gba_recomp.py) that runs, everywhere else (the system calls' own code,
+ * what no build has seen yet) mGBA's interpreter does. Code in RAM is compiled as well: a run notes what it
+ * saw there, the next build compiles it, and it is used only while RAM holds exactly those bytes. Both use the same registers and the same clock, so either
  * can take over between any two instructions. mGBA itself isn't changed. */
 #ifndef RECOMP_GBA_EXEC_H
 #define RECOMP_GBA_EXEC_H
@@ -24,9 +25,10 @@ typedef struct GbaExec GbaExec;
 typedef struct GbaStats
 {
     uint64_t compiled;
+    uint64_t compiled_ram;  /* of those: code in RAM                                                      */
     uint64_t handed;        /* compiled code gave them to the interpreter: system calls, mode changes     */
     uint64_t interp_rom;    /* ROM code the recompiler hadn't found                                       */
-    uint64_t interp_ram;    /* code in RAM                                                                */
+    uint64_t interp_ram;    /* code in RAM that isn't compiled                                            */
     uint64_t interp_bios;   /* mGBA's replacement for the system: interrupts' way in and out, some calls */
     uint64_t entered;       /* how often compiled code was entered from the loop                          */
 } GbaStats;

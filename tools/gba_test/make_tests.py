@@ -578,8 +578,14 @@ class Maker:
         for _ in range(12):
             self.leaf(bool(r.randrange(2)))
         a.align()
-        a.label('ram')                                                  # runs from RAM: a sum, both ways round
-        for word in (0xE3A02010, 0xE0800001, 0xE0211000, 0xE2522001, 0x1AFFFFFB, 0xE12FFF1E):
+        a.label('ram')                                                  # runs from RAM
+        for word in (0xE3A02010, 0xE0800001, 0xE0211000, 0xE2522001, 0x1AFFFFFB,    # a sum, both ways round
+                     0xE31B0001, 0xE3A044E1, 0xE384460A, 0xE1A05004,    # every other round r4 and r5, two mov r0, r0,
+                     0x128F3008, 0x18830030, 0xE1A00000, 0xE1A00000, 0xE2800001, 0xE2811001,    # as a block over the two adds
+                     0xE20B20FF, 0xE38224E2, 0xE3822502,                # r2 = the instruction add r0, r0, #(the round's number)
+                     0xE58F2000, 0xE58F2000, 0xE2800001, 0xE2811001,    # written over two that are read ahead already: they still run
+                     0xE58F2004, 0xE1A00000, 0xE1A00000, 0xE2800003,    # and over one that isn't: the new one runs
+                     0xE28F3001, 0xE12FFF13, 0x40413001, 0x46C04770):   # on in Thumb: add r0, #1; eor r1, r0; bx lr
             a.w(word)
         a.label('round')
         left = self.cells
@@ -608,8 +614,10 @@ class Maker:
             a.label(to)
         a.constant(0, 'ram')                                            # copy the piece to RAM and call it there
         a.constant(PTR, RAM_CODE)
-        a.w(0xE890007E)
-        a.w(0xE880007E | PTR << 16)
+        for _ in range(5):                                              # ldm r0!, {r1-r6}; stm r10!, {r1-r6}
+            a.w(0xE8B0007E)
+            a.w(0xE8A0007E | PTR << 16)
+        a.constant(PTR, RAM_CODE)
         a.w(0xE1A0E00F)
         a.w(0xE12FFF10 | PTR)
         a.w(0xE2800001 | KEEP << 16 | KEEP << 12)
@@ -662,14 +670,17 @@ def main():
     os.makedirs(roms, exist_ok=True)
     table, written = [], set()
 
-    def add(name, rom, parts=()):
+    def add(name, rom, parts=(), ram=()):
         path = os.path.join(roms, name + '.gba')
         if not (os.path.exists(path) and open(path, 'rb').read() == rom):
             with open(path, 'wb') as f:
                 f.write(rom)
-        found = gba_recomp.find_code(rom, list(parts) + gba_recomp.read_missed(os.path.join(a.out, 'missed', name + '.txt')))
-        written.update(gba_recomp.recompile(rom, name, code, code=found)[0])
-        written.update(gba_recomp.recompile(rom, name + '_every', code, code=found, every=True)[0])
+        missed = gba_recomp.read_missed(os.path.join(a.out, 'missed', name + '.txt'))
+        missed.extend(parts)
+        missed.ram.extend(ram)
+        found = gba_recomp.find_code(rom, missed)
+        written.update(gba_recomp.recompile(rom, name, code, missed, code=found)[0])
+        written.update(gba_recomp.recompile(rom, name + '_every', code, missed, code=found, every=True)[0])
         table.append(name)
     for seed in range(a.first_seed, a.first_seed + a.seeds):
         name = f'random_{seed}'
@@ -677,7 +688,9 @@ def main():
         rom = maker.program()
         # (the finder stops at instructions no compiler writes, and these programs are full of them)
         parts = [(at - ROM, label[0] == 't') for label, at in maker.a.labels.items() if label in ('start', 'round') or label in maker.parts]
-        add(name, rom, parts)
+        at = maker.a.labels['ram'] - ROM
+        copy = rom[at:at + 120]
+        add(name, rom, parts, [(RAM_CODE, False, RAM_CODE, copy), (RAM_CODE + 112, True, RAM_CODE, copy)])
     add('link', link_program())
     for path in sorted(glob.glob(os.path.join(a.also, '*.gba'))) if a.also else ():
         with open(path, 'rb') as f:

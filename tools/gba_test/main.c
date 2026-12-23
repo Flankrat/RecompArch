@@ -360,13 +360,14 @@ int main(int argc, char** argv)
             const GbaStats* s = GbaExec_Stats(r.x);
             /* (a run without any compiled code compares mGBA with itself: that is no test) */
             if (!r.failed && !s->compiled) fail(&r, "nothing: no compiled code ran, which");
+            if (!r.failed && !strncmp(g->title, "random", 6) && r.steps > 100000 && !s->compiled_ram) fail(&r, "nothing: no compiled code ran in RAM, which");
             if (!r.failed && !strcmp(g->title, "link") && r.commands < 10) fail(&r, "nothing: the program didn't listen to the cable, which");
             if (r.commands) printf("     %llu commands over the link cable\n", (unsigned long long)r.commands);
             const double all = (double)(s->compiled + s->handed + s->interp_rom + s->interp_ram + s->interp_bios) + 1e-9;
-            printf("%s %s, %s: %llu instructions, %llu pictures; compiled %.2f %%, handed over %.2f %%, RAM code %.2f %%, system %.2f %%, "
-                   "not found %.2f %% (%u places); %.1f instructions a stay\n",
+            printf("%s %s, %s: %llu instructions, %llu pictures; compiled %.2f %% (in RAM %.2f), handed over %.2f %%, other RAM code %.2f %%, "
+                   "system %.2f %%, not found %.2f %% (%u places); %.1f instructions a stay\n",
                    r.failed ? "FAIL" : "same", g->title, every ? "every" : "run", (unsigned long long)r.steps, (unsigned long long)r.pictures,
-                   100 * s->compiled / all, 100 * s->handed / all, 100 * s->interp_ram / all, 100 * s->interp_bios / all, 100 * s->interp_rom / all,
+                   100 * s->compiled / all, 100 * s->compiled_ram / all, 100 * s->handed / all, 100 * s->interp_ram / all, 100 * s->interp_bios / all, 100 * s->interp_rom / all,
                    retro_code_missed_count(GbaExec_Code(r.x)), (double)(s->compiled + s->handed) / ((double)s->entered + 1e-9));
             bad += r.failed;
             total += r.steps;

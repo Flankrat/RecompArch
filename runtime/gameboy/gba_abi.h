@@ -20,7 +20,7 @@
 #include "../arm/arm_ops.h"
 #include "../retro/retro_abi.h"
 
-#define GBA_ABI 1
+#define GBA_ABI 2
 
 /* The flags word. N Z C V can be read and written on their own */
 typedef union GbaPsr
@@ -85,11 +85,12 @@ struct GbaCtx
     const GbaWaits* waits;
     const GbaHost* h;
     uint64_t count;         /* instructions compiled code ran (also those whose condition failed) */
+    uint32_t stop;          /* code in RAM: it wrote into itself, and has to be left before the next instruction */
     uint32_t alone;         /* tests, in code built with GBA_EVERY: instructions left before it stops */
 };
 
 /* One compiled function (a RetroFunc's fn): ARM or Thumb, enterable at every instruction, `at` being that
- * entry's index. Its places are offsets in the cartridge; its state is 1 for Thumb. */
+ * entry's index. Its places are offsets in the cartridge (code in RAM: addresses); its state is 1 for Thumb. */
 typedef void (*GbaFn)(GbaCtx* c, uint32_t at);
 
 typedef struct GbaGame
@@ -99,6 +100,8 @@ typedef struct GbaGame
     uint32_t rom_crc32;      /* the ROM the code was made from: it fits no other */
     uint32_t func_count;
     const RetroFunc* const* funcs;
+    uint32_t piece_count;    /* code that runs from RAM, known by its bytes */
+    const RetroPiece* const* pieces;
     uint32_t instructions;   /* how many were compiled (for reports) */
 } GbaGame;
 
@@ -127,13 +130,18 @@ typedef const GbaGame* (*GbaGetGame)(void);
 #else
 #define GBA_ALONE_
 #endif
+#ifdef GBA_RAM       /* code in RAM (see `stop`) */
+#define GBA_STOP_ || c->stop
+#else
+#define GBA_STOP_
+#endif
 #define GBA_FETCH_ (1 + (int32_t)(THUMB_ ? w->seq16 : w->seq32))
 /* after a load, a store or a multiplication the next fetch isn't in sequence any more */
 #define GBA_BROKEN_ ((int32_t)(THUMB_ ? w->nonseq16 - w->seq16 : w->nonseq32 - w->seq32))
 
 /* between two instructions */
 #define ARM_NEXT(address) \
-    do { if (GBA_RARE(cpu->cycles >= cpu->next_event GBA_ALONE_)) { h->leave(c, (address)); return; } c->count++; } while (0)
+    do { if (GBA_RARE(cpu->cycles >= cpu->next_event GBA_STOP_ GBA_ALONE_)) { h->leave(c, (address)); return; } c->count++; } while (0)
 /* an instruction whose condition doesn't hold */
 #define ARM_SKIP() (void)(cpu->cycles += GBA_FETCH_)
 /* around one that runs; pc: what it reads as PC */

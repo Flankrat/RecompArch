@@ -39,6 +39,7 @@ struct GbaExec
     struct ARMCore* cpu;
     struct GBA* gba;
     const GbaGame* game;
+    const RetroPiece* piece; /* the compiled code that runs is this piece of RAM; NULL: ROM */
     RetroCode* code;        /* where compiled code is, and what was missed */
     bool last_missed;
     GbaStats stats;
@@ -61,6 +62,9 @@ static inline void read_ahead(struct ARMCore* cpu, uint32_t at)
     }
 }
 
+/* An address in the memory the code is in -> where that is. (activeMask leaves out what an instruction's address can't have) */
+static inline uint32_t code_mask(const struct ARMCore* cpu) { return cpu->memory.activeMask | (WORD_SIZE_ARM - 1); }
+
 /* Before a memory access from compiled code: what mGBA's memory code may look at. PC always (how far the
  * cartridge was read ahead, who started a DMA); the instructions read ahead only where the answer can
  * depend on them: reading where nothing is, or registers that can't be read, gives what was last on the bus */
@@ -73,6 +77,23 @@ static inline struct ARMCore* look(GbaCtx* c, uint32_t pc, uint32_t address)
         read_ahead(cpu, pc - (cpu->executionMode == MODE_THUMB ? WORD_SIZE_THUMB : WORD_SIZE_ARM));
     return cpu;
 }
+
+/* Compiled code in RAM is about to write at address (or, a block of registers, up to 64 bytes around it): if it could
+ * hit the code itself, that stops being valid. It is left before the next instruction, with the two that
+ * the processor has read ahead as they were before the write: those still run, as on the console. */
+static void own_code(GbaCtx* c, uint32_t pc, uint32_t address, uint32_t reach)
+{
+    const RetroPiece* p = ((GbaExec*)c)->piece;
+    struct ARMCore* cpu = cpu_of(c);
+    if (address >> BASE_OFFSET != p->address >> BASE_OFFSET) return;
+    /* (RAM shows up many times: compared where it really is. The room on both sides: words not aligned, and what
+     * was read ahead past the piece's end) */
+    const uint32_t mask = code_mask(cpu), from = (address - reach - 4 - p->address) & mask;
+    if (from >= p->length + 8 && from + 2 * reach + 8 <= mask) return;
+    read_ahead(cpu, pc - (cpu->executionMode == MODE_THUMB ? WORD_SIZE_THUMB : WORD_SIZE_ARM));
+    c->stop = 1;
+}
+#define OWN_CODE(reach) if (UNLIKELY(((GbaExec*)c)->piece != NULL)) own_code(c, pc, address, reach)
 
 static uint32_t host_ld32(GbaCtx* c, uint32_t pc, uint32_t address, int32_t* t)
 {
@@ -92,16 +113,19 @@ static uint32_t host_ld8(GbaCtx* c, uint32_t pc, uint32_t address, int32_t* t)
 static void host_st32(GbaCtx* c, uint32_t pc, uint32_t address, uint32_t value, int32_t* t)
 {
     struct ARMCore* cpu = look(c, pc, address);
+    OWN_CODE(0);
     cpu->memory.store32(cpu, address, (int32_t)value, t);
 }
 static void host_st16(GbaCtx* c, uint32_t pc, uint32_t address, uint32_t value, int32_t* t)
 {
     struct ARMCore* cpu = look(c, pc, address);
+    OWN_CODE(0);
     cpu->memory.store16(cpu, address, (int16_t)value, t);
 }
 static void host_st8(GbaCtx* c, uint32_t pc, uint32_t address, uint32_t value, int32_t* t)
 {
     struct ARMCore* cpu = look(c, pc, address);
+    OWN_CODE(0);
     cpu->memory.store8(cpu, address, (int8_t)value, t);
 }
 static uint32_t host_ldm(GbaCtx* c, uint32_t pc, uint32_t address, uint32_t list, uint32_t kind, int32_t* t)
@@ -112,6 +136,7 @@ static uint32_t host_ldm(GbaCtx* c, uint32_t pc, uint32_t address, uint32_t list
 static uint32_t host_stm(GbaCtx* c, uint32_t pc, uint32_t address, uint32_t list, uint32_t kind, int32_t* t)
 {
     struct ARMCore* cpu = look(c, pc, address);
+    OWN_CODE(64);
     return cpu->memory.storeMultiple(cpu, address, (int)list, (enum LSMDirection)kind, t);
 }
 static int32_t host_stall(GbaCtx* c, uint32_t pc, int32_t wait)
@@ -140,7 +165,7 @@ static int32_t host_jump_x(GbaCtx* c, uint32_t to)
 static void host_leave(GbaCtx* c, uint32_t at)
 {
     struct ARMCore* cpu = cpu_of(c);
-    read_ahead(cpu, at);
+    if (!c->stop) read_ahead(cpu, at);      /* (else own_code did, before the write) */
     cpu->gprs[ARM_PC] = (int32_t)(at + (cpu->executionMode == MODE_THUMB ? WORD_SIZE_THUMB : WORD_SIZE_ARM));
 }
 
@@ -202,7 +227,7 @@ GbaExec* GbaExec_Create(struct GBA* gba, const GbaGame* game, const char** why)
     x->c.cpu = (GbaCpu*)gba->cpu;
     x->c.waits = (const GbaWaits*)&gba->cpu->memory.activeSeqCycles32;
     x->c.h = &s_hostTable;
-    x->code = game ? retro_code_new("arm7", game->funcs, game->func_count, NULL, 0) : retro_code_new("arm7", NULL, 0, NULL, 0);
+    x->code = game ? retro_code_new("arm7", game->funcs, game->func_count, game->pieces, game->piece_count) : retro_code_new("arm7", NULL, 0, NULL, 0);
     if (!x->code)
     {
         free(x);
@@ -219,16 +244,25 @@ void GbaExec_Destroy(GbaExec* x)
     free(x);
 }
 
-/* Compiled code for the instruction that is next. The code's addresses are those of the cartridge's first
+static uint8_t code_byte(void* user, uint32_t address)
+{
+    const struct ARMCore* cpu = (const struct ARMCore*)user;
+    return ((const uint8_t*)cpu->memory.activeRegion)[address & code_mask(cpu)];
+}
+static inline bool in_ram(uint32_t at) { return at >> BASE_OFFSET == GBA_REGION_EWRAM || at >> BASE_OFFSET == GBA_REGION_IWRAM; }
+
+/* Compiled code for the instruction that is next. The ROM code's addresses are those of the cartridge's first
  * place in memory (08000000); the same ROM shows up twice more with other waiting times, and code
  * running there goes to the interpreter. What the processor has read ahead must be what the ROM
- * holds: right after a mode change by MSR it isn't. */
+ * holds: right after a mode change by MSR it isn't. The same for code in RAM, where the instructions may just have been
+ * overwritten too; there the whole piece is compared with what it was compiled from. */
 static inline RetroEntry find(const GbaExec* x, uint32_t at, bool thumb)
 {
     const struct ARMCore* cpu = x->cpu;
     RetroEntry none = { NULL, 0, NULL };
-    if (!x->game || at - GBA_BASE_ROM0 >= x->game->rom_size || at & (thumb ? 1u : 3u) || cpu->memory.activeRegion != x->gba->memory.rom)
-        return none;
+    const bool ram = in_ram(at);
+    if (!x->game || at & (thumb ? 1u : 3u)) return none;
+    if (ram ? !x->game->piece_count : at - GBA_BASE_ROM0 >= x->game->rom_size || cpu->memory.activeRegion != x->gba->memory.rom) return none;
     uint32_t first, second;
     if (thumb)
     {
@@ -241,7 +275,17 @@ static inline RetroEntry find(const GbaExec* x, uint32_t at, bool thumb)
         LOAD_32(second, (at + WORD_SIZE_ARM) & cpu->memory.activeMask, cpu->memory.activeRegion);
     }
     if (first != cpu->prefetch[0] || second != cpu->prefetch[1]) return none;
-    return retro_code_find(x->code, at - GBA_BASE_ROM0, thumb);
+    return ram ? retro_code_find_ram(x->code, at, thumb, code_byte, x->cpu) : retro_code_find(x->code, at - GBA_BASE_ROM0, thumb);
+}
+
+/* Code in RAM that no build has seen: the memory around it is what the next one compiles */
+static void miss_ram(GbaExec* x, uint32_t at, bool thumb)
+{
+    const uint32_t mask = code_mask(x->cpu), place = at & mask;
+    const uint32_t back = place < RETRO_MAX_SNAPSHOT / 4 ? place & ~3u : RETRO_MAX_SNAPSHOT / 4, first = at - (at & 3u) - back;
+    uint32_t n = mask + 1 - (first & mask);
+    if (n > RETRO_MAX_SNAPSHOT) n = RETRO_MAX_SNAPSHOT;
+    retro_code_miss_ram(x->code, at, thumb, first, (const uint8_t*)x->cpu->memory.activeRegion + (first & mask), n);
 }
 
 uint32_t GbaExec_RunSome(GbaExec* x)
@@ -255,20 +299,28 @@ uint32_t GbaExec_RunSome(GbaExec* x)
     {
         const uint64_t before = x->c.count + x->stats.handed;
         x->c.alone = 1;
+        x->c.stop = 0;
+        x->piece = found.piece;
         x->stats.entered++;
         x->last_missed = false;
         ((GbaFn)found.func->fn)(&x->c, found.index);
-        return (uint32_t)(x->c.count + x->stats.handed - before);
+        const uint32_t ran = (uint32_t)(x->c.count + x->stats.handed - before);
+        if (found.piece) x->stats.compiled_ram += ran;
+        return ran;
     }
     const uint32_t region = at >> BASE_OFFSET;
-    const bool missed = region >= GBA_REGION_ROM0 && region <= GBA_REGION_ROM2_EX;
-    if (missed)
+    const bool rom = region >= GBA_REGION_ROM0 && region <= GBA_REGION_ROM2_EX, missed = rom || in_ram(at);
+    if (rom)
     {
         x->stats.interp_rom++;
         if (!x->last_missed && x->game && at - GBA_BASE_ROM0 < x->game->rom_size) retro_code_miss(x->code, at - GBA_BASE_ROM0, thumb);
     }
     else if (region == GBA_REGION_BIOS) x->stats.interp_bios++;
-    else x->stats.interp_ram++;
+    else
+    {
+        x->stats.interp_ram++;
+        if (missed && !x->last_missed && x->game) miss_ram(x, at, thumb);
+    }
     x->last_missed = missed;
     interpret(cpu);
     return 1;
