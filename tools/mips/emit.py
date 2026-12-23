@@ -211,7 +211,7 @@ class BlockWriter:
         if self.block.sync or self.interpret_next:
             return self._flag() + ([late] if land else [f's->pc = {fw.at(addr)};', 'return;'])
         if addr in fw.function.blocks:
-            if falls and fw.check == 'taken':
+            if falls and fw.check == 'taken' and fw.prog.variant.runs_past(self.block.insns[-2] if self.block.kind == 'branch' else None):
                 fw.fallen.add(addr)
                 return land + [f'goto F_{addr:08X};']
             return land + [f'goto L_{addr:08X};']

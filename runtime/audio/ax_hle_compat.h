@@ -77,13 +77,14 @@ public:
     template <typename T>
     void CopyFromEmuSwapped(T* data, u32 address, size_t size) const
     {
+        static_assert(sizeof(T) == 2 || sizeof(T) == 4);
         const u8* src = PhysPtr(address);
         for (size_t i = 0; i < size / sizeof(T); i++)
         {
-            T v{};
-            for (size_t b = 0; b < sizeof(T); b++)
-                v = (T)(((std::make_unsigned_t<T>)v << 8) | src[i * sizeof(T) + b]);
-            data[i] = v;
+            std::make_unsigned_t<T> v;
+            std::memcpy(&v, src + i * sizeof(T), sizeof(T));
+            if constexpr (sizeof(T) == 2) data[i] = (T)Common::swap16(v);
+            else data[i] = (T)Common::swap32(v);
         }
     }
 
@@ -94,8 +95,9 @@ public:
         for (size_t i = 0; i < size / sizeof(T); i++)
         {
             auto v = (std::make_unsigned_t<T>)data[i];
-            for (size_t b = 0; b < sizeof(T); b++)
-                dst[i * sizeof(T) + b] = (u8)(v >> (8 * (sizeof(T) - 1 - b)));
+            if constexpr (sizeof(T) == 2) v = Common::swap16(v);
+            else v = Common::swap32(v);
+            std::memcpy(dst + i * sizeof(T), &v, sizeof(T));
         }
     }
 };
@@ -135,6 +137,12 @@ inline u8 ReadARAM(u32 address)
 {
     if (g_isGameCube) return DSP_ARAM()[address & (kAramSize - 1)];
     return *PhysPtr(address);
+}
+// The same memory for the accelerator's 8-byte sample blocks (address a multiple of 8)
+inline const u8* SamplePointer(u32 address)
+{
+    if (g_isGameCube) return &DSP_ARAM()[address & (kAramSize - 1)];
+    return PhysPtr(address);
 }
 // The accelerator's write path (Dolphin's DSPManager::WriteARAM). The AX HLE never calls it (only
 // the accelerator's raw writes do, which AX doesn't use). On a Wii it writes main memory, where

@@ -20,12 +20,20 @@
 #include "mods/code_mods.h"
 #include "mods/mods.h"
 #include "platform/platform.h"
+#include "platform/utf8_path.h"
+#include "ios/host_utf8.h"
 #include "region.h"
 #include "save_import.h"
 #include "ui/game_art.h"
+#include "ui/library.h"
 
 #include <chrono>
 #include <cstring>
+#include <iterator>
+#include <thread>
+#ifdef _WIN32
+#include <windows.h>
+#endif
 
 namespace fs = std::filesystem;
 using Bytes = std::vector<uint8_t>;
@@ -104,6 +112,132 @@ static void TestXbox()
         Put(iso, named);
         CHECK(!XboxDisc_Extract(iso, s_root / "xout5", progress, error, canceled));
     }
+}
+
+// ---- names outside ASCII, on the disc and in the player's own folders
+// (this program has no manifest: its code page is the system's, as on Windows before 1903. The fuzz
+// program has RecompArch's own, UTF-8. A reader must be right in both.)
+static void TestNames()
+{
+    CHECK(Utf8_IsValid("") && Utf8_IsValid("abc") && Utf8_IsValid(kOddNames[0]) && Utf8_IsValid(kOddNames[1]));
+    for (size_t i = 2; i < std::size(kOddNames); i++) CHECK(!Utf8_IsValid(kOddNames[i]) && Utf8_IsValid(Utf8_FromForeign(kOddNames[i])));
+    CHECK(Utf8_FromForeign(kOddNames[0]) == kOddNames[0]);
+    CHECK(Utf8_FromForeign("Pok\xE9mon") == "Pok\xC3\xA9mon");
+    CHECK(Utf8_FromForeign("a.\x99in") == "a.\xE2\x84\xA2in" && Utf8_FromForeign("\x80\x81") == "\xE2\x82\xAC\xC2\x81");
+    std::string all;
+    for (int c = 1; c < 256; c++) all += (char)c;
+    const std::string allUtf8 = Utf8_FromForeign(all);
+    CHECK(Utf8_IsValid(allUtf8) && PathShown(PathFromUtf8("x" + allUtf8.substr(127))) == "x" + allUtf8.substr(127));
+#ifdef _WIN32
+    // the same table as Windows' own
+    std::wstring w(all.size(), L'\0');
+    CHECK(MultiByteToWideChar(1252, 0, all.data(), (int)all.size(), w.data(), (int)w.size()) == (int)all.size());
+    CHECK(fs::path(w) == PathFromUtf8(allUtf8));
+    // half a UTF-16 pair: no UTF-8 form, and still something to show
+    CHECK(PathShown(fs::path(L"a\xD800" L"b")) == "a\xEF\xBF\xBD" "b" && IOS::HLE::PathUtf8(fs::path(L"\xD83C\xDFAE")) == "\xF0\x9F\x8E\xAE");
+#endif
+
+    // a disc with such names, in a folder with one, installed into another
+    XboxTitle t;
+    std::string error;
+    InstallProgress progress;
+    bool canceled = false;
+    const fs::path home = s_root / PathFromUtf8("\xE3\x82\xB2\xE3\x83\xBC\xE3\x83\xA0 \xF0\x9F\x8E\xAE");
+    const fs::path iso = home / PathFromUtf8("Pok\xC3\xA9mon \xE6\x97\xA5\xE6\x9C\xAC.iso"), out = home / "out";
+    // (the input of CI's first failure is "a.\x99in": one byte changed in "a.bin")
+    std::vector<Entry> files = { { "default.xex", 34, 0x200, false }, { "a.\x99in", 36, 5, false } };
+    for (const char* n : kOddNames) files.push_back({ n, 36, 5, false });
+    files.push_back({ "f\xF6lder", 35, kSector, true });
+    Bytes image = XboxImage(40);
+    PutDirectory(image, 33, files);
+    memcpy(&image[34 * kSector], Xex(0x100).data(), 0x200);
+    PutDirectory(image, 35, { { "\xFC.bin", 36, 5, false } });
+    memcpy(&image[36 * kSector], "hello", 5);
+    Put(iso, image);
+    // the name a file gets: on Windows the text its bytes stand for, elsewhere the bytes themselves
+    auto onPc = [](const char* name) {
+#ifdef _WIN32
+        return PathFromUtf8(Utf8_FromForeign(name));
+#else
+        return fs::path(name);
+#endif
+    };
+    CHECK(XboxDisc_Is(iso) && XboxDisc_ReadTitle(iso, t, error) && t.titleId == 0x12345678);
+    CHECK(XboxDisc_Extract(iso, out, progress, error, canceled));
+    for (const Entry& f : files)
+        if (!f.dir && f.size == 5) CHECK(ReadHostFile(out / onPc(f.name.c_str())) == "hello");
+    CHECK(ReadHostFile(out / onPc("f\xF6lder") / onPc("\xFC.bin")) == "hello");
+    CHECK((size_t)std::distance(fs::directory_iterator(out), fs::directory_iterator()) == files.size());
+
+    // the game's folder instead of an image: the same files
+    CHECK(XboxDisc_ReadTitle(out / "default.xex", t, error) && XboxDisc_Extract(out / "default.xex", home / "copy", progress, error, canceled));
+    CHECK((size_t)std::distance(fs::directory_iterator(home / "copy"), fs::directory_iterator()) == files.size());
+
+    // the messages name such files and folders, and nothing throws while they are made
+    CHECK(!XboxDisc_ReadTitle(home / "gone" / "default.xex", t, error) && error == "cannot open " + PathShown(home / "gone" / "default.xex"));
+    Bytes shortened = image;
+    PutDirectory(shortened, 33, { { "\xE3\x82\xB2.bin", 39, 3 * kSector, false } });
+    Put(iso, shortened);
+    CHECK(!XboxDisc_Extract(iso, home / "short", progress, error, canceled) && error.find("cannot read \xE3\x82\xB2.bin") == 0);
+    PutDirectory(shortened, 33, { { "\xE3\x82\xB2", 36, 5, false }, { "\xE3\x82\xB2", 35, kSector, true } });
+    Put(iso, shortened);
+    CHECK(!XboxDisc_Extract(iso, home / "both", progress, error, canceled) && error.find("cannot create ") == 0);
+    PutDirectory(shortened, 33, { { "\xE3\x82\xB2", 35, kSector, true }, { "\xE3\x82\xB2", 36, 5, false } });
+    Put(iso, shortened);
+    CHECK(!XboxDisc_Extract(iso, home / "both2", progress, error, canceled) && error.find("cannot write ") == 0);
+#ifdef _WIN32
+    // a name that only becomes a device name on its way to a path (COM and a superscript 1)
+    for (const char* device : { "com\xB9", "LPT\xB3.txt", "com\xC2\xB2" })
+    {
+        PutDirectory(shortened, 33, { { device, 36, 5, false } });
+        Put(iso, shortened);
+        CHECK(!XboxDisc_Extract(iso, home / "device", progress, error, canceled) && error.find("invalid file name") != std::string::npos);
+    }
+#endif
+}
+
+// ---- the hub's game folders (ui/library.cpp), with an old encoding's letter in the names
+static int s_opened = 0;   // how many images the scan opened
+std::string Install_GameId(const fs::path& image) { s_opened++; return ReadHostFile(image).substr(0, 6); }
+std::string Install_GameTitle(const fs::path&) { return "T"; }
+fs::path CrashReport_Write(const char*, const std::string&, void*) { return {}; }
+static void TestLibrary()
+{
+    auto scan = [] {
+        s_opened = 0;
+        Library_StartScan();
+        while (Library_Scanning()) std::this_thread::sleep_for(std::chrono::milliseconds(5));
+        std::vector<LibraryImage> found;
+        Library_Poll(found);
+        return found;
+    };
+    // On Windows the folder's name is text, and the list has it as an old editor saves it. Elsewhere
+    // the byte is the name: the folder must be looked for by exactly that.
+    const std::string name = "Pok\xE9mon";
+#ifdef _WIN32
+    const fs::path dir = s_root / "library" / L"Pok\x00E9mon";
+#else
+    const fs::path dir = s_root / "library" / name;
+#endif
+    const fs::path image = dir / (dir.filename() += ".iso");
+    WriteHostFile(image, "GZZE01 made up");
+    WriteHostFile(Platform_UserDir() / "library.txt", "subfolders=true\n" + PathShown(s_root / "library") + "/" + name + "\n");
+    CHECK(Library_Folders().size() == 1 && fs::is_directory(Library_Folders()[0]));
+    std::vector<LibraryImage> found = scan();
+    CHECK(found.size() == 1 && found[0].id == "GZZE01" && fs::equivalent(found[0].path, image) && s_opened == 1);
+    // the list as the hub itself writes it (on Windows with "\\" where the one above has "/": the same file)
+    Library_SetFolders({ dir }, true);
+    CHECK(Library_Folders() == std::vector<fs::path>{ dir });
+    CHECK(scan().size() == 1 && s_opened == 0);   // (known from the first scan)
+    // an image that ended the program while it was read stays closed
+    std::string reading = PathShown(image);
+#ifdef _WIN32
+    std::replace(reading.begin(), reading.end(), '\\', '/');   // (noted while the list had "/")
+#endif
+    WriteHostFile(Platform_UserDir() / "library_reading.txt", reading + "\n");
+    CHECK(scan().empty() && s_opened == 0 && Library_Crashed() == std::vector<fs::path>{ image });
+    CHECK(scan().empty() && s_opened == 0);
+    Library_Stop();
 }
 
 // ---- Wii banners (ui/game_art.cpp)
@@ -327,6 +461,8 @@ int main()
 {
     s_root = FreshTestRoot("recomparch_damaged_test_" + std::to_string(std::chrono::steady_clock::now().time_since_epoch().count()));
     TestXbox();
+    TestNames();
+    TestLibrary();
     TestBanner();
     TestSaves();
     TestGraphicsMods();
