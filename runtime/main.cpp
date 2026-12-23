@@ -316,7 +316,7 @@ int main(int argc, char** argv)
     // ---- the command line
     bool sixtyFramesRequested = false, gfxOnCpuThread = false, skipLauncher = false, hubChild = false;
     int internalScaleArg = 0;   // 0: the setting
-    std::string devFamily;      // --family (below)
+    std::string devFamily, devFamilyCode;   // --family, --family-code (below)
     for (int i = 1; i < argc; i++)
     {
         const std::string a = argv[i];
@@ -332,6 +332,8 @@ int main(int argc, char** argv)
             isoPath = argv[++i];
             dataDir = fs::absolute(isoPath).parent_path().string();
         }
+        // ... and that program's compiled code, a library
+        else if (a == "--family-code" && left >= 1) devFamilyCode = fs::absolute(argv[++i]).string();
         else if (a == "--verbose") g_logLevel = 0;
         else if (a == "--60fps") sixtyFramesRequested = true;
         else if (a == "--profile" && left >= 2)
@@ -389,12 +391,10 @@ int main(int argc, char** argv)
         // (--console, --hidden, --precompile-shaders and --send-report were handled above;
         // anything unknown is skipped)
     }
-    const int scale = internalScaleArg ? internalScaleArg : g_config.internalScale;
-
     // ---- a FIFO recording instead of a game
     if (!s_fifo.file.empty())
     {
-        g_videoConfig.internalScale = scale;
+        g_videoConfig.internalScale = internalScaleArg ? internalScaleArg : g_config.internalScale;
         g_videoConfig.windowWidth = g_config.windowWidth;
         g_videoConfig.windowHeight = g_config.windowHeight;
         g_videoConfig.fullscreen = g_config.fullscreen;
@@ -453,6 +453,7 @@ int main(int argc, char** argv)
     const GameRelease* release = Release_Find(gameId);
     // the game's own settings, before any of them is used below
     if (release && release->gameInfo) GameFolder_UseSettings(*release->gameInfo);
+    const int scale = internalScaleArg ? internalScaleArg : g_config.internalScale;
 
     if (sixtyFramesRequested)
         g_cfgFrameRate = 60;
@@ -560,9 +561,9 @@ int main(int argc, char** argv)
     game.install_dir = installDir.c_str();
     game.disc_image = isoPath.c_str();
     if (!devFamily.empty()) game.console = libraryFamily->id;
-    const std::string libraryPath = !devFamily.empty() ? devFamily
-                                    : libraryFamily ? External_FamilyPath(*release->gameInfo).string()
-                                    : rom ? utf8Path(GameDll_Path(*release->gameInfo)) : std::string();
+    const std::string libraryPath = !devFamily.empty() ? devFamilyCode
+                                    : libraryFamily    ? External_FamilyPath(*release->gameInfo).string()
+                                    : rom              ? utf8Path(GameDll_Path(*release->gameInfo)) : std::string();
     game.game_code_lib = libraryPath.c_str();   // (a library family holds its game's code; a small console's game has its own)
     game.family_options = otherFamily ? nullptr : &s_gcWii;   // (read only by the GameCube/Wii family)
 

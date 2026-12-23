@@ -320,7 +320,9 @@ def _thumb_high(h, arch):
     # (both registers low: unpredictable before ARMv6; compilers use the other forms)
     regular = rd > 7 or rm > 7 or ('V6' in arch and op != 1)
     if op == 1:
-        return Insn('CMP', rn=rd, rm=rm, sets_flags=True, regular=regular and rd != PC, **f)
+        # (two low registers: ARM calls that form unpredictable, but clang writes it for atomic operations without
+        # optimisation, from ARMv6 on, and processors compare all the same)
+        return Insn('CMP', rn=rd, rm=rm, sets_flags=True, regular=(regular or 'V6' in arch) and rd != PC, **f)
     if rd == PC:
         f['flow'] = _jump_kind(rm) if op == 2 else 'computed'
     if op == 0:
