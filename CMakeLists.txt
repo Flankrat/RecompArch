@@ -1211,6 +1211,24 @@ if(WIN32 OR LINUX)
                                                   RUNTIME_OUTPUT_DIRECTORY_RELEASE ${RECOMP_OUT_DIR})
 endif()
 
+# recomparch_irq_time_test: when interrupts are taken inside a handler that switches them on
+# (runtime/kernel/threads.cpp ppc_check_irq, #included whole), with a clock of its own (tools/irq_time_test)
+if(WIN32 OR LINUX)
+    add_executable(recomparch_irq_time_test tools/irq_time_test/main.cpp)
+    target_include_directories(recomparch_irq_time_test BEFORE PRIVATE tools/irq_time_test)
+    target_include_directories(recomparch_irq_time_test PRIVATE runtime)
+    if(MSVC_FRONTEND)
+        target_compile_options(recomparch_irq_time_test PRIVATE /EHsc /utf-8 /std:c++latest)
+        target_compile_definitions(recomparch_irq_time_test PRIVATE NOMINMAX WIN32_LEAN_AND_MEAN _CRT_SECURE_NO_WARNINGS)
+    else()
+        target_compile_options(recomparch_irq_time_test PRIVATE -include ${CMAKE_SOURCE_DIR}/runtime/platform/compat.h)
+        target_link_options(recomparch_irq_time_test PRIVATE -static-libstdc++ -static-libgcc)
+    endif()
+    set_target_properties(recomparch_irq_time_test PROPERTIES RUNTIME_OUTPUT_DIRECTORY ${RECOMP_OUT_DIR}
+                                                  RUNTIME_OUTPUT_DIRECTORY_RELWITHDEBINFO ${RECOMP_OUT_DIR}
+                                                  RUNTIME_OUTPUT_DIRECTORY_RELEASE ${RECOMP_OUT_DIR})
+endif()
+
 # recomparch_renderer_test: the renderer (runtime/gx/renderer.cpp, #included whole so its file-private
 # state is reachable) against recording stand-ins for the graphics backend, memory, config and the
 # other subsystems it calls (tools/renderer_test): texture lookup incl. EFB copies, EFB peeks, bypass
