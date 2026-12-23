@@ -248,7 +248,7 @@ Their licence ships in the app's `licenses/` folder (`androidx-material-kotlin-L
 | [ReXGlue SDK](https://github.com/rexglue/rexglue-sdk) | Xbox 360 core (`cores/x360`): codegen and runtime (kernel, XAM, Xenos GPU, XMA audio, input); derived from [Xenia](https://github.com/xenia-project/xenia) | BSD-3-Clause (its `rexglue` command-line tool: GPL-2.0-or-later); the libraries it bundles keep their own licences (its `licenses/` folder): among them glslang and Vulkan-Headers with Apache-2.0 code, FFmpeg and libmspack (LGPL-2.1) |
 | Azahar (the continuation of the Citra emulator) | Nintendo 3DS family (`runtime/n3ds`, in the source only, not in the program yet): the reference for how the console behaves. Followed so far, in our own code: which part of a game file is the game, how its code is laid out and unpacked, how homebrew is relocated, and a thread's first floating-point settings (its `ncch_container.cpp`, `3dsx.cpp`, `thread.cpp`, commit 47578f8) | GPL-3.0-or-later (some files GPL-2.0-or-later) |
 | [xboxrecomp](https://github.com/sp00nznet/xboxrecomp) | original Xbox core (`cores/xbox`): x86-to-C pipeline and runtime (kernel, the graphics chip's command reader and rasteriser, input), only the files `cores/xbox/toolkit-files.txt` lists | MIT; its APU library comes from [xemu](https://github.com/xemu-project/xemu), LGPL-2.1-or-later, and holds, as xemu does, David Bryant's decoder from [ADPCM-XQ](https://github.com/dbry/adpcm-xq) (BSD-3-Clause, `licenses/xboxrecomp-ADPCM-XQ.txt`) and the state variable filter by Steve Harris and andy@vellocet from the [SWH plugins](https://github.com/swh/ladspa) (GPL) |
-| [nxdk](https://github.com/XboxDev/nxdk), its `lib/xboxkrnl/xboxkrnl.exe.def` by Stefan Schmidt | the original Xbox kernel's functions by number and name (`cores/xbox/toolkit/tools/xbe_parser/kernel_exports.py`, written from it at commit `112f0f4a5207`) | CC0-1.0 |
+| [nxdk](https://github.com/XboxDev/nxdk), its `lib/xboxkrnl/xboxkrnl.exe.def` by Stefan Schmidt | the original Xbox kernel's functions by number and name (`cores/xbox/toolkit/tools/xbe_parser/kernel_exports.py`, written from it at commit `112f0f4a5207`), and with their kinds and argument sizes (`cores/xbox/kernel/xk_numbers.c`, the same commit) | CC0-1.0 |
 | [capstone](https://www.capstone-engine.org) | the disassembler xboxrecomp's pipeline reads an Xbox game's code with (in the Windows build kit's Python) | BSD-3-Clause |
 | [MinGW-w64](https://www.mingw-w64.org), from [llvm-mingw](https://github.com/mstorsjo/llvm-mingw) | the Windows headers, start-up code and import libraries the Xbox cores' code is built against (x86_64-w64-mingw32), in the Windows build kit's `tools/mingw` | Zope Public License 2.1, with public-domain and MIT-style parts (`licenses/mingw-w64/`) |
 | LLVM's [libc++, libc++abi, libunwind and compiler-rt](https://llvm.org) (as built by llvm-mingw) | the C++ standard library and run-time support of the Xbox cores' code: libc++ (with libc++abi) and libunwind in one shared `rexcxx.dll` beside ReXGlue's DLLs that ReXGlue's DLLs, its codegen tool and each game's library use (compiler-rt's builtins linked into each) | Apache-2.0 WITH LLVM-exception (`licenses/llvm-mingw-LICENSE.txt`) |
@@ -293,12 +293,14 @@ RecompArch.
 xboxrecomp's MIT-licensed `templates/new-game` (its licence is in `cores/xbox/LICENSE-xboxrecomp`).
 `cores/xbox/toolkit/` holds RecompArch's own reader of an Xbox program's header (MIT), which takes
 the place of xboxrecomp's and keeps its interface, and the kernel's names from nxdk (CC0-1.0).
+`cores/xbox/kernel/` holds the seam to RecompArch's own kernel functions (MIT) and nxdk's list of exports (CC0-1.0).
 The patches in `cores/xbox/patches/` are changes to xboxrecomp's files and carry those files'
 licences: `0001-raster-depth-plane`, `0002-self-suspend-early-resume`, `0003-raster-stencil`,
 `0006-present-hook`, `0008-kernel-log-path`, `0009-posix-get-thread-id` (the thread ID on
 Linux, batch 11), `0010-mingw-xaudio2-default-library` (the MinGW-w64 build's link),
 `0011-guest-priorities-above-the-host-s-ordinary-threads` (a title's workers get the processor on
-a busy PC) and `0030-leave-out-what-no-game-uses` change xboxrecomp's own files (MIT), and so do the
+a busy PC), `0030-leave-out-what-no-game-uses`, `0050-ask-our-own-kernel-functions-first` and
+`0051-directory-object-argument-sizes` change xboxrecomp's own files (MIT), and so do the
 single comment lines in `cores/xbox/toolkit-edits.json`;
 `0004-mute-opens-no-audio-device`, `0005-meter-the-final-mix` and `0007-apu-mix-sink` change
 `src/apu/apu_core.c`, which comes from xemu, so those patches are under LGPL-2.1-or-later like

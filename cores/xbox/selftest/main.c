@@ -1,19 +1,25 @@
 // SPDX-License-Identifier: MIT (cores/xbox/LICENSE)
 /* recomparch_xbox_check: shows that the original Xbox core builds (the pinned compiler and the
    xboxrecomp runtime libraries) without any game, and checks the thread priorities of toolkit
-   patch 0011 (guest_priorities below). Prints a line a part and exits: 0 when all is well.
+   patch 0011 (guest_priorities below) and the seam to our own kernel functions (kernel_twin.c).
+   Prints a line a part and exits: 0 when all is well. With --kernel it prints instead which kernel
+   functions are RecompArch's own and which xboxrecomp's (RECOMP_XBOX_KERNEL counts).
 
    (Until batch 8 it also read port 1 through the pad bridge when the bridge started it in a
    game's place; the bridge is retired: games get their controllers from the hub child's host,
    host/family.c, which recomparch_xbox_family_compile builds.) */
 #include <stdint.h>
 #include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
 #ifdef _WIN32
 #include <windows.h>
 #endif
 
 #include "xinput_xbox.h"
 #include "kernel/kernel.h"
+#include "kernel_twin.h"
+#include "xk_seam.h"
 
 /* What a game's recompiled code provides (xboxrecomp.h): none here, so nothing is found */
 typedef void (*recomp_func_t)(void);
@@ -148,7 +154,9 @@ static void guest_priorities(void)
     check(!early_wake_is_kept(-2), "an early wake of a busy worker of lower priority is lost, as on the hardware");
 }
 
-int main(void)
+static void print_line(const char *text) { puts(text); }
+
+int main(int argc, char **argv)
 {
     /* (the input layer stays linked in: a game's program reads its controllers through it; on
      * Linux the kernel too, with everything it reaches, as a game's boot links it: batch 11) */
@@ -157,8 +165,20 @@ int main(void)
     void (*volatile kernel)(void) = xbox_kernel_init;
     if (!kernel) return 1;
 #endif
+    if (argc > 1 && strcmp(argv[1], "--kernel") == 0) {
+        xk_seam_install();
+        xk_seam_table(print_line);
+        return 0;
+    }
+#ifdef _WIN32
+    _putenv("RECOMP_KERNEL_LOG_BUDGET=0");   /* (200,000 calls: no line for each) */
+#else
+    setenv("RECOMP_KERNEL_LOG_BUDGET", "0", 1);
+#endif
     printf("RecompArch Xbox core: xboxrecomp libraries linked%s\n", get ? "" : " (no input layer)");
     guest_priorities();
     printf("RecompArch Xbox core: guest thread priorities %s\n", s_failed ? "FAILED" : "OK");
+    if (kernel_twin_check()) s_failed = 1;
+    printf("RecompArch Xbox core: kernel seam %s\n", s_failed ? "FAILED" : "OK");
     return s_failed;
 }
