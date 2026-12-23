@@ -1649,6 +1649,18 @@ if(WIN32 OR LINUX)
                                                     RUNTIME_OUTPUT_DIRECTORY_RELEASE ${RECOMP_OUT_DIR})
 endif()
 
+# recomparch_host_info_test: a Linux / Android crash report's "Computer:" lines (tools/host_info_test,
+# runtime/platform/linux/host_info.cpp) are whole: no NUL byte from a char array std::format wrote
+# whole (libc++, Android's, does; built with -stdlib=libc++ the test catches it).
+if(LINUX)
+    add_executable(recomparch_host_info_test tools/host_info_test/main.cpp runtime/platform/linux/host_info.cpp)
+    target_include_directories(recomparch_host_info_test PRIVATE runtime)
+    target_link_libraries(recomparch_host_info_test PRIVATE ${CMAKE_DL_LIBS})
+    set_target_properties(recomparch_host_info_test PROPERTIES RUNTIME_OUTPUT_DIRECTORY ${RECOMP_OUT_DIR}
+                                                        RUNTIME_OUTPUT_DIRECTORY_RELWITHDEBINFO ${RECOMP_OUT_DIR}
+                                                        RUNTIME_OUTPUT_DIRECTORY_RELEASE ${RECOMP_OUT_DIR})
+endif()
+
 # recomparch_stack_test (Windows only): a thread or game fiber that runs out of stack still gets its
 # crash handler, and a big unprobed frame just works (runtime/platform/win32/stack_reserve.h)
 if(WIN32)

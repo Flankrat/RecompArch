@@ -386,6 +386,10 @@ jobs:
       - name: recomparch_report_test
         run: out/recomparch_report_test
 
+      - name: recomparch_host_info_test (Linux)
+        if: runner.os == 'Linux'
+        run: out/recomparch_host_info_test
+
       - name: recomparch_cng_test (Windows)
         if: runner.os == 'Windows'
         run: out/recomparch_cng_test

@@ -436,7 +436,8 @@ bool BuildProgram(GLShader* sh)
         char log[1024] = {};
         glGetShaderInfoLog(s, sizeof(log), nullptr, log);
         static int n = 0;
-        if (n++ < 20) LOG_ERROR("OpenGL: a {} shader was refused: {}", native ? "GLSL" : "SPIR-V", log);
+        // (as string_view: libc++, Android's, would write the whole char array, NULs and all)
+        if (n++ < 20) LOG_ERROR("OpenGL: a {} shader was refused: {}", native ? "GLSL" : "SPIR-V", std::string_view(log));
         glDeleteShader(s);
         sh->failed = true;
         return false;
@@ -453,7 +454,7 @@ bool BuildProgram(GLShader* sh)
         char log[1024] = {};
         glGetProgramInfoLog(p, sizeof(log), nullptr, log);
         static int n = 0;
-        if (n++ < 20) LOG_ERROR("OpenGL: a shader program didn't link: {}", log);
+        if (n++ < 20) LOG_ERROR("OpenGL: a shader program didn't link: {}", std::string_view(log));
         glDeleteProgram(p);
         sh->failed = true;
         return false;
