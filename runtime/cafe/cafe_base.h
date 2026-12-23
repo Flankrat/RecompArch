@@ -43,7 +43,7 @@ using sint64 = int64_t;
 #define cemu_assert_suspicious() LOG_WARN("Wii U system code: something unexpected ({}:{})", __FILE__, __LINE__)
 
 // Cemu's log calls name a kind of message; what a game does wrong is a warning here too.
-enum class LogType { Force, APIErrors };
+enum class LogType { Force, APIErrors, GX2, OpenGLLogging, Placeholder, TextureCache, TextureReadback, VulkanValidation };
 #define cemuLog_log(type, ...) LOG_WARN(__VA_ARGS__)
 #define cemuLog_logDebug(type, ...) LOG_DEBUG(__VA_ARGS__)
 

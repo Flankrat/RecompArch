@@ -674,7 +674,7 @@ if(WIN32 OR LINUX)
     # runtime/kernel/core_pace.h) on a quiet and on a busy PC, with threads and guest memory of its
     # own (tools/cafe_test). CAFE_CHECKS: Cemu's debug assertions in the files that come from it
     file(GLOB_RECURSE RECOMP_CAFE_SOURCES CONFIGURE_DEPENDS runtime/cafe/*.cpp)
-    list(FILTER RECOMP_CAFE_SOURCES EXCLUDE REGEX "/runtime/cafe/cafe_(family|library)[.]cpp$")
+    list(FILTER RECOMP_CAFE_SOURCES EXCLUDE REGEX "/runtime/cafe/(cemu/|cafe_(family|library|graphics|vk_picture|shader_cache|surfaces|tiles)[.]cpp$)")
     if(WIN32)
         set(RECOMP_CAFE_FIBER runtime/platform/win32/fiber.cpp runtime/platform/win32/stack_reserve.cpp)
     else()
@@ -685,7 +685,7 @@ if(WIN32 OR LINUX)
     add_executable(recomparch_cafe_test tools/cafe_test/main.cpp ${RECOMP_CAFE_SOURCES}
                                         ${RECOMP_CAFE_INTERPRETER} ${RECOMP_CAFE_FIBER})
     target_include_directories(recomparch_cafe_test PRIVATE runtime)
-    target_compile_definitions(recomparch_cafe_test PRIVATE CAFE_CHECKS)
+    target_compile_definitions(recomparch_cafe_test PRIVATE CAFE_CHECKS CAFE_NO_GRAPHICS)
     # (Cemu writes the console's magic numbers as 'tHrD')
     target_compile_options(recomparch_cafe_test PRIVATE -Wno-multichar -Wno-invalid-offsetof)
     target_link_libraries(recomparch_cafe_test PRIVATE Threads::Threads)
@@ -1014,7 +1014,7 @@ if(WIN32 OR LINUX)
     # retro_mesen is missing when MesenCE's files couldn't be fetched (cmake/mesen.cmake warned): the test is left out
     if(Python3_FOUND AND TARGET retro_mesen)
         file(GLOB SNES_PARTS CONFIGURE_DEPENDS ${CMAKE_SOURCE_DIR}/tools/snes/*.py ${CMAKE_SOURCE_DIR}/tools/cpu8/*.py
-             ${CMAKE_SOURCE_DIR}/tools/w65816/*.py ${CMAKE_SOURCE_DIR}/tools/spc700/*.py)
+             ${CMAKE_SOURCE_DIR}/tools/w65816/*.py ${CMAKE_SOURCE_DIR}/tools/spc700/*.py ${CMAKE_SOURCE_DIR}/tools/gsu/*.py)
         add_custom_command(OUTPUT ${SNES_GEN}/machine_programs.inc
             COMMAND ${Python3_EXECUTABLE} ${CMAKE_SOURCE_DIR}/tools/snes_test/make_machine.py ${SNES_GEN}/machine_programs.inc
             DEPENDS ${CMAKE_SOURCE_DIR}/tools/snes_test/make_machine.py ${SNES_PARTS} VERBATIM)
@@ -1221,6 +1221,21 @@ if(WIN32 OR LINUX)
     include(cmake/nds.cmake)
     add_executable(recomparch_nds_test tools/nds_test/main.cpp tools/nds_test/save_test.cpp)
     target_link_libraries(recomparch_nds_test PRIVATE recomp_nds)
+    # its part "compiled code": the test programs' code compiled ahead of time by tools/nds_recomp.py
+    # (tools/nds_test/make_code.py, run when the build is configured); without Python the part is left out
+    find_package(Python3 3.10 COMPONENTS Interpreter)
+    if(Python3_FOUND)
+        set(NDS_TEST_CODE ${CMAKE_BINARY_DIR}/nds_test_code)
+        execute_process(COMMAND ${Python3_EXECUTABLE} ${CMAKE_SOURCE_DIR}/tools/nds_test/make_code.py --out ${NDS_TEST_CODE}
+                        OUTPUT_QUIET COMMAND_ERROR_IS_FATAL ANY)
+        set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS tools/nds_test/make_code.py tools/nds_test/programs.inc
+                     tools/nds_recomp.py tools/nds_rom.py)
+        file(GLOB_RECURSE NDS_TEST_CODE_CPP ${NDS_TEST_CODE}/*.cpp)
+        recomp_nds_code(recomp_nds_test_code ${NDS_TEST_CODE_CPP})
+        target_link_libraries(recomparch_nds_test PRIVATE recomp_nds_test_code)
+        target_include_directories(recomparch_nds_test PRIVATE ${NDS_TEST_CODE})
+        target_compile_definitions(recomparch_nds_test PRIVATE RECOMPARCH_NDS_TEST_CODE)
+    endif()
     if(MSVC_FRONTEND)
         target_compile_options(recomparch_nds_test PRIVATE /EHsc /utf-8 /std:c++latest)
     else()

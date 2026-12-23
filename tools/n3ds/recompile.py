@@ -52,7 +52,7 @@ def recompile_main(folder, info, out, description=None, missed=()):
     image = flow.Image([s for s in segments if s.data], description.patched if description else ())
     entries = [_entry(info['entry']), *map(_entry, description.exports if description else ()), *map(_entry, missed)]
     program = flow.discover(image, [e for e in entries if image.is_code(e[0])], isa.V6K)
-    return program, emit_functions.write(program, out, emit_functions.Options(header=HEADER, name='n3ds_main'))
+    return program, emit_functions.write(program, out, emit_functions.Options(header=HEADER, name='n3ds_main', leaves=True))
 
 
 def recompile_module(module, number, out, missed=()):
@@ -62,7 +62,7 @@ def recompile_module(module, number, out, missed=()):
     image = flow.Image(segments, module.patched)
     entries = [_entry(v) for v in [*module.exports, *missed]]
     program = flow.discover(image, [e for e in entries if image.is_code(e[0])], isa.V6K, pointers=False, hints=module.pointers)
-    options = emit_functions.Options(header=HEADER, name=f'n3ds_module_{number}', movable=True, number=number)
+    options = emit_functions.Options(header=HEADER, name=f'n3ds_module_{number}', movable=True, number=number, leaves=True)
     return program, emit_functions.write(program, out, options)
 
 

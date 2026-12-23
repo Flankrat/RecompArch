@@ -130,6 +130,7 @@ class _Function:
             self.steps[a] = self._step(a)
         self.returns += sorted(self.tops - set(self.returns) - {f.entry})
         self.saved_flags = 0            # flags somebody reads after this function returned (the program decides)
+        self.real_saved = 0             # the same without the guess behind lost calls (see flags_at_entry)
 
     # ---- one instruction ----
     def _costs(self):
@@ -271,34 +272,59 @@ class _Function:
         return f'switch ({moved}) {{ {cases} default: {lost} }}'
 
     # ---- what must be kept ----
-    def flags_at_entry(self, entry_of, returned):
+    def flags_at_entry(self, entry_of, returned, guess=True):
         """Follows the flags backwards. entry_of(key): the flags a function reads before setting them;
-        returned(key, flags): called for flags read after a call. -> flags read by this one's caller's values"""
+        returned(key, flags): called for flags read after a call. -> flags read by this one's caller's values
+        guess=True: the analysis the C++ is written from. A call taken for one that never comes back (f.lost) counts as if
+          all flags were read behind it, should it come back after all. Its result goes to self.live and self.live_after.
+        guess=False: only what code really reads, without that guess (self.real_live, self.real_saved). Only this one tells
+          every function about flags read behind a call through a pointer: the guess's ALL_FLAGS flows backwards into
+          the code above a lost call, and in every newlib program (exit(): `blx r3` to the cleanup hook, then `bl _exit`)
+          it would make every function keep all four flags (review of #191, FIX-1).
+          For that call only the flags that this function's own instructions read behind it, before the next call or the
+          function's end, count (`inner`). Flags that go on through a later call's entry or through the return to this
+          function's caller come from the may-liveness of compiled code (a conditional instruction that reads a flag only one
+          path sets; a call sets no flag here, so that flag reaches the function's entry and its callers). Counted, they made
+          every function of a big newlib program (own.3dsx, 2,379 functions) keep C through `blx r3; mov r0, r4; bl dtor`.
+          A hand-written function that hands a pointer callee's flags on further than its own instructions needs exact_flags"""
         live = {a: 0 for a in self.order}       # before each instruction
-        self.live_after = {}
+        inner = {a: 0 for a in self.order}      # (guess=False) read by this function's instructions before the next call or end
+        live_after = {}
         exact = ALL_FLAGS if self.o.exact_flags else 0
+        saved = self.saved_flags if guess else self.real_saved
         changed = True
         while changed:
             changed = False
             for a in reversed(self.order):
                 s = self.steps[a]
-                after = 0
+                after = mine = 0
                 for n in s.next:
                     after |= live.get(n, 0)
+                    mine |= inner.get(n, 0)
                 for kind, *key in s.leaves:
-                    after |= entry_of(key[0]) if kind == 'known' else self.saved_flags | exact
-                if a in self.f.lost:        # (should it come back after all, the run may go on behind it: whatever flags it left are read there)
+                    after |= entry_of(key[0]) if kind == 'known' else saved | exact
+                if guess and a in self.f.lost:  # (should it come back after all, the run may go on behind it: whatever flags it left are read there)
                     after = ALL_FLAGS
                 before = after & ~s.flags_set | s.flags_read
+                mine_before = mine & ~s.flags_set | s.flags_read      # (leaving the function adds nothing to it)
                 if s.call:
                     before |= entry_of(s.call[1]) if s.call[0] == 'known' else exact
+                    mine_before = s.flags_read      # (whatever is read behind a call: that call's own answer)
                     if after and s.call[0] == 'known':
                         returned(s.call[1], after)
-                self.live_after[a] = after
-                if before != live[a]:
-                    live[a] = before
+                    elif mine and not guess and not self.o.exact_flags and a not in self.f.calls:
+                        # A call through a pointer whose answer the code behind it reads in the flags (hand-written; no compiler
+                        # does that): nobody knows which function it is, so every function keeps those flags for its caller.
+                        # (A direct call to an address that isn't one of the functions is left out: it is none of them)
+                        returned(None, mine)
+                live_after[a] = after
+                if before != live[a] or mine_before != inner[a]:
+                    live[a], inner[a] = before, mine_before
                     changed = True
-        self.live = live
+        if guess:
+            self.live, self.live_after = live, live_after
+        else:
+            self.real_live = live
         return live[self.f.entry]
 
     def _dirty(self):
@@ -433,12 +459,22 @@ class _Function:
 
 
 def _settle_flags(functions):
-    """Which flags cross function borders, until nothing changes"""
-    entry = {key: 0 for key in functions}
+    """Which flags cross function borders, until nothing changes. Twice: first only what code really reads
+    (flags_at_entry guess=False: that one tells every function about flags read behind a call through a pointer),
+    then, starting from that, with the guess behind lost calls: what the C++ is written from"""
     callers = {}
     for key, w in functions.items():
         for to in w.f.leaves_to():
             callers.setdefault(to, set()).add(key)
+    _settle(functions, callers, 'real_saved', guess=False)
+    for w in functions.values():
+        w.saved_flags |= w.real_saved
+    return _settle(functions, callers, 'saved_flags', guess=True)
+
+
+def _settle(functions, callers, saved, guess):
+    """One round of _settle_flags; saved: the attribute of _Function that `returned` fills"""
+    entry = {key: 0 for key in functions}
     todo = list(functions)
     waiting = set(todo)
 
@@ -448,11 +484,16 @@ def _settle_flags(functions):
             todo.append(key)
 
     def returned(key, flags):
-        """Somebody reads these after `key` came back: it and whatever it ends in must keep them"""
-        w = functions.get(key)
-        if w is None or w.saved_flags | flags == w.saved_flags:
+        """Somebody reads these after `key` came back: it and whatever it ends in must keep them. key None: a function nobody
+        knows (a call through a pointer): then all of them"""
+        if key is None:
+            for k in functions:
+                returned(k, flags)
             return
-        w.saved_flags |= flags
+        w = functions.get(key)
+        if w is None or getattr(w, saved) | flags == getattr(w, saved):
+            return
+        setattr(w, saved, getattr(w, saved) | flags)
         again(key)
         for a, s in w.steps.items():
             for kind, *to in s.leaves:
@@ -462,7 +503,7 @@ def _settle_flags(functions):
     while todo:
         key = todo.pop()
         waiting.discard(key)
-        now = functions[key].flags_at_entry(lambda k: entry.get(k, 0), returned)
+        now = functions[key].flags_at_entry(lambda k: entry.get(k, 0), returned, guess)
         if now != entry[key]:
             entry[key] = now
             for c in callers.get(key, ()):

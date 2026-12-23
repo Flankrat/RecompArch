@@ -15,7 +15,7 @@
     You should have received a copy of the GNU General Public License along
     with melonDS. If not, see http://www.gnu.org/licenses/.
 */
-// Modified for RecompArch (Dec 2026): the DSi and encryption parts are left out.
+// Modified for RecompArch (Dec 2026): the DSi and encryption parts are left out; a change of the shared memory's mapping is told to the compiled code's hook (nds_code_hook.h).
 
 #include <assert.h>
 #include <stdio.h>
@@ -1285,6 +1285,7 @@ void NDS::MapSharedWRAM(u8 val)
         return;
 
     JIT.Memory.RemapSWRAM();
+    if (JIT.Code) JIT.Code->Remapped();
 
     WRAMCnt = val;
 

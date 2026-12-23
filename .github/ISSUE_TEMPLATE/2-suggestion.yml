@@ -1,5 +1,6 @@
 name: Suggestion
 description: Something you'd like RecompArch to do, or to do better.
+labels: ["enhancement"]
 body:
   - type: textarea
     id: what
@@ -24,5 +25,5 @@ body:
     attributes:
       label: Before you post
       options:
-        - label: There are no game files, disc images, keys or console system files here, and no links to them.
+        - label: There are no keys, BIOS or firmware files, console system files, game files or disc images here, and no links to them.
           required: true
