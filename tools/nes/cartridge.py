@@ -10,7 +10,7 @@ while playing: the running game notes what it ran without compiled code, for the
 
 Nothing here can make a game go wrong. If a board does something else than this says, code is
 compiled that never runs, and code that runs isn't compiled at first: before a function runs,
-m6502_block_fits looks whether all of it is really there, in steps of 2 KB, the smallest banks known. The
+m6502_block_fits looks whether all of it is really there, in steps of 1 KB. The
 windows' sizes come from the boards' descriptions in the NESdev wiki.
 """
 

@@ -28,7 +28,7 @@ typedef struct M6502Block
 
 /* Whether the console shows the whole function's place now. where(user, address): the place in the
  * cartridge whose byte the processor would read there, or 0xFFFFFFFF if it's none. It looks at the first
- * byte and at every 2 KB border: the smallest banks a board is known to have (NES 2.0 mapper 305). */
+ * byte and at every 1 KB border: NES 2.0 mapper 347 has one at CC00, where the program ends and RAM begins. */
 static inline int m6502_block_fits(const M6502Block* b, uint32_t (*where)(void* user, uint32_t addr), void* user)
 {
     const uint32_t shift = b->place - b->addr, last = b->first + b->size - 1;
@@ -37,7 +37,7 @@ static inline int m6502_block_fits(const M6502Block* b, uint32_t (*where)(void* 
     {
         if (where(user, a) != a + shift)
             return 0;
-        a = (a | 0x7FF) + 1;
+        a = (a | 0x3FF) + 1;
         if (a > last)
             return 1;
     }

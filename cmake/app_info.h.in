@@ -17,6 +17,8 @@ constexpr bool kHasGameCube = @APP_HAS_gc@;
 constexpr bool kHasWii = @APP_HAS_wii@;
 constexpr bool kHasXbox360 = @APP_HAS_x360@;
 constexpr bool kHasXbox = @APP_HAS_xbox@;
+// the small consoles whose games need no recipe (runtime/install/rom_games.h): in the hub
+constexpr bool kHasGameBoy = @APP_HAS_gb@;
 // the source folder this program was built from: a development build (no build kit next to
 // it) builds the game's code with the scripts there (runtime/cpu/game_build.cpp)
 constexpr const char* kSourceDir = "@CMAKE_SOURCE_DIR@";
