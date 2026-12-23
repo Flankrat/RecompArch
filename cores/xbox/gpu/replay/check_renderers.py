@@ -15,6 +15,7 @@ import sys
 import tempfile
 
 FIVE = [(r, g, b) for r in range(28, 37) for g in range(195, 210) for b in range(60, 70)]   # (32, 200, 64) in five bits a colour
+OFF = {470: (0, 0, 0), 430: (0, 0, 0), 390: (74, 148, 65)}   # x of the three squares only the fixes draw right: their colours without them
 HERE = os.path.dirname(os.path.abspath(__file__))
 failed = []
 
@@ -55,6 +56,10 @@ def main():
         make = [sys.executable, os.path.join(HERE, 'make_test_capture.py')]
         subprocess.run(make + [plain], check=True)
         subprocess.run(make + [lines, '--lines'], check=True)
+        odd = os.path.join(t, 'odd.nvcap')
+        subprocess.run(make + [odd, '--odd'], check=True)
+        copies = os.path.join(t, 'copies.nvcap')
+        subprocess.run(make + [copies, '--odd-copies'], check=True)
 
         def play(name, scene, *more, **env):
             out = os.path.join(t, name + '.bmp')
@@ -65,7 +70,7 @@ def main():
                                errors='replace', timeout=300)
             return r, picture(out) if r.returncode == 0 else None
 
-        r, soft = play('soft', plain)
+        r, soft = play('soft', plain, '--fixes')
         check(r.returncode == 0, 'the software renderer plays the scene')
         if not soft:
             print(r.stdout + r.stderr)
@@ -75,6 +80,11 @@ def main():
         check(pixel(soft, 470, 30) == (40, 80, 255), 'software: two dot products find texel (10, 20)')
         check(pixel(soft, 430, 30) == (40, 80, 255), 'software: a 2D copy of the picture is drawn from')
         check(pixel(soft, 390, 30) in FIVE, 'software: a 5:5:5 surface keeps its colours')
+        r, far = play('far', copies, '--fixes')
+        check(far is not None and far[2] == soft[2], 'software: 2D copies from and to impossible addresses are left out (exit %d)' % r.returncode)
+        # the setting on software: none of what came with the graphics-card renderer (patches 0022 to 0029)
+        r, off = play('off', plain)
+        check(off is not None and [pixel(off, x, 30) for x in OFF] == list(OFF.values()), 'software, as the setting leaves it: draws as it did before')
         r, gpu = play('gpu', plain, '--gpu', NV2A_VK_NO_MIPS='1')
         if r.returncode == 3:
             print(r.stdout.strip())
@@ -91,6 +101,9 @@ def main():
         # (colours aren't equal: the rasteriser interpolates them linearly on the screen, the console doesn't)
         near = within(gpu, soft, 32)
         check(near >= 99.8, 'graphics card, level 0 only: %.3f %% of pixels within 32 of the software picture (at least 99.8)' % near)
+        r, wild = play('wild', odd, '--gpu', NV2A_VK_NO_MIPS='1')
+        check(r.returncode == 0 and 'SOMETHING FAILED' not in r.stdout, 'graphics card: batches with impossible addresses and sizes do no harm (exit %d)' % r.returncode)
+        check(wild is not None and wild[2] == gpu[2], 'and leave the picture as it is')
         r, full = play('full', lines, '--gpu', '--window')
         check(r.returncode == 0 and '12 pictures shown' in r.stdout, 'graphics card: all 12 pictures reach the window path')
         if full:

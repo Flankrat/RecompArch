@@ -5,8 +5,9 @@ rigid. For such a batch Direct3D's composite matrix holds only the projection, s
 nowhere: Sonic Riders' characters had hands, shoes and the inside of a head, but no body. The position and
 the normal are now blended by the weights into eye space first. Odd modes carry one weight less than
 matrices (the last is what is missing to 1), even modes all of them.
+Only with RecompArch's graphics-card renderer (nv2a_console_fixes, patch 0021); without it nothing changes.
 diff --git a/src/kernel/nv2a_pb_exec.c b/src/kernel/nv2a_pb_exec.c
-index 3042559..a5b2b55 100644
+index 9699ce1..dc4667b 100644
 --- a/src/kernel/nv2a_pb_exec.c
 +++ b/src/kernel/nv2a_pb_exec.c
 @@ -1913,7 +1913,7 @@ static int batch_is_ffp(void)
@@ -28,7 +29,7 @@ index 3042559..a5b2b55 100644
 +{
 +    uint32_t mode = s_reg[0x0328 / 4];
 +
-+    return mode >= 1 && mode <= 6 && s_gpu.attr[1].size
++    return nv2a_console_fixes && mode >= 1 && mode <= 6 && s_gpu.attr[1].size
 +         ? (int)(mode + 1) / 2 + 1 : 0;
 +}
 +

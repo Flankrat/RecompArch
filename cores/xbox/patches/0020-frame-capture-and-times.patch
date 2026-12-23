@@ -6,8 +6,9 @@ RECOMP_NV2A_TIMES=1 logs every 60 flips where the time went: vertices, set-up, f
 RECOMP_NV2A_FRAMELOG=<file> writes 24 bytes a flip: the time in ns, then vertices, set-up and fill in
 microseconds and the batch count, for frame rates, 1 % lows and stutters.
 nv2a_pb_frame_count tells a host's test aid how many frames the game has finished, and the last one's batches.
+Without these switches the clock isn't read.
 diff --git a/src/kernel/nv2a_pb_exec.c b/src/kernel/nv2a_pb_exec.c
-index c0eae06..608c847 100644
+index c0eae06..69744e5 100644
 --- a/src/kernel/nv2a_pb_exec.c
 +++ b/src/kernel/nv2a_pb_exec.c
 @@ -42,6 +42,7 @@
@@ -18,7 +19,7 @@ index c0eae06..608c847 100644
  #include "nv2a_combiner.h"
  #include "nv2a_backend.h"
  #if defined(_WIN32)
-@@ -3097,13 +3098,80 @@ static XfTri s_xfq_tris[XF_QUEUE_MAX];
+@@ -3097,13 +3098,88 @@ static XfTri s_xfq_tris[XF_QUEUE_MAX];
  static int s_xfq_n;
  static long s_xfq_px;
  
@@ -26,6 +27,14 @@ index c0eae06..608c847 100644
 + * flips) and the capture replayer: vertex programs, triangle set-up and
 + * clipping, filling. (RecompArch patch) */
 +uint64_t nv2a_time_ns[3];
++int nv2a_times_on = -1;                 /* -1: not looked yet; the replayer sets 1 */
++static uint64_t times_now(void)
++{
++    if (nv2a_times_on < 0)
++        nv2a_times_on = getenv("RECOMP_NV2A_TIMES") || getenv("RECOMP_NV2A_FRAMELOG");
++    return nv2a_times_on ? xbox_HostNowNs() : 0;
++}
++
 +/* RECOMP_NV2A_FRAMELOG=<file>: 24 bytes a flip. (RecompArch patch) */
 +static void framelog_flip(uint64_t now)
 +{
@@ -69,7 +78,7 @@ index c0eae06..608c847 100644
 +    static int on = -1, n;
 +    static uint64_t last;
 +    uint64_t now;
-+    framelog_flip(xbox_HostNowNs());
++    framelog_flip(times_now());
 +    s_last_draws = s_gpu.draws - s_draws_before;
 +    s_draws_before = s_gpu.draws;
 +    s_flips_done++;
@@ -95,44 +104,44 @@ index c0eae06..608c847 100644
  
      if (!s_xfq_n)
          return;
-+    t0 = xbox_HostNowNs();
++    t0 = times_now();
      for (i = 0; i < s_xfq_n; i++)
          s_xfq_tris[i] = s_xfq[i].t;
      xf_rows_parallel(s_xfq_tris, s_xfq_n, s_xfq_px, &cnt);
-@@ -3112,6 +3180,7 @@ static void xf_queue_flush(void)
+@@ -3112,6 +3188,7 @@ static void xf_queue_flush(void)
      s_gpu.zpass_count += cnt.zpass;
      s_xfq_n = 0;
      s_xfq_px = 0;
-+    nv2a_time_ns[2] += xbox_HostNowNs() - t0;
++    nv2a_time_ns[2] += times_now() - t0;
  }
  
  static void xf_queue_push(const XfTri *T)
-@@ -3465,12 +3534,16 @@ static void xf_set_viewport(void)
+@@ -3465,12 +3542,16 @@ static void xf_set_viewport(void)
  static void raster_batch_program(void)
  {
      uint32_t i, n = s_gpu.idx_count;
-+    uint64_t t0 = xbox_HostNowNs(), t1, fill0;
++    uint64_t t0 = times_now(), t1, fill0;
  
      if (!s_xf && !(s_xf = (Nv2aVshOutput *)calloc(NV_MAX_INDICES, sizeof *s_xf)))
          return;
      for (i = 0; i < n; i++)
          if (!transform_vertex(s_gpu.idx[i], &s_xf[i]))
              return;                                    /* no program loaded */
-+    t1 = xbox_HostNowNs();
++    t1 = times_now();
 +    nv2a_time_ns[0] += t1 - t0;
 +    fill0 = nv2a_time_ns[2];
      xf_set_viewport();
      {
          const VertexAttr *tc = texcoord_attr();
-@@ -3606,6 +3679,7 @@ static void raster_batch_program(void)
+@@ -3606,6 +3687,7 @@ static void raster_batch_program(void)
      }
      /* The batch's triangles, all at once (see xf_queue_push). */
      xf_queue_flush();
-+    nv2a_time_ns[1] += xbox_HostNowNs() - t1 - (nv2a_time_ns[2] - fill0);
++    nv2a_time_ns[1] += times_now() - t1 - (nv2a_time_ns[2] - fill0);
      if (backend_draws())
          backend_flush(!s_xf_no_tex);
  }
-@@ -3750,6 +3824,234 @@ static void frame_trace_flip(void)
+@@ -3750,6 +3832,234 @@ static void frame_trace_flip(void)
      }
  }
  
@@ -367,7 +376,7 @@ index c0eae06..608c847 100644
  static void draw_primitive(void)
  {
      float v[4];
-@@ -3758,6 +4060,10 @@ static void draw_primitive(void)
+@@ -3758,6 +4068,10 @@ static void draw_primitive(void)
      if (!s_gpu.prim || !s_gpu.idx_count)
          return;
      s_gpu.draws++;
@@ -378,7 +387,7 @@ index c0eae06..608c847 100644
      if ((s_gpu.draws % 200) == 0)
          fprintf(stderr, "  [GPU] draw #%u\n", s_gpu.draws);
      s_gpu.verts += s_gpu.idx_count;
-@@ -3782,6 +4088,8 @@ static void draw_primitive(void)
+@@ -3782,6 +4096,8 @@ static void draw_primitive(void)
          uint32_t t0 = s_gpu.tris_drawn;
          uint64_t p0 = s_gpu.pixels;
          raster_batch();
@@ -387,7 +396,7 @@ index c0eae06..608c847 100644
          if (s_ftrace == 2) {
              fprintf(stderr, "[FTRACE] %s prim %u n %u surf %08X %ux%u+%u+%u"
                      " pitch %u | tex %s %08X %ux%u fmt %02X | blend %u %X/%X"
-@@ -4311,6 +4619,8 @@ int nv2a_pb_exec_constant_word(uint32_t method, uint32_t param)
+@@ -4311,6 +4627,8 @@ int nv2a_pb_exec_constant_word(uint32_t method, uint32_t param)
      }
      if (!on || !s_exec_inited)
          return 0;
@@ -396,7 +405,7 @@ index c0eae06..608c847 100644
      s_reg[(method & 0x1FFCu) / 4] = param;
      nv2a_vsh_constant_word(param);
      return 1;
-@@ -4343,8 +4653,13 @@ void nv2a_pb_exec_method(uint32_t subch, uint32_t method, uint32_t param)
+@@ -4343,8 +4661,13 @@ void nv2a_pb_exec_method(uint32_t subch, uint32_t method, uint32_t param)
          s_gpu.min_x = s_gpu.min_y = 1e30f;
          s_gpu.max_x = s_gpu.max_y = -1e30f;
      }
@@ -411,7 +420,7 @@ index c0eae06..608c847 100644
      /* Bring-up: the first parameters each surface method carries. A wrong
       * pitch or clip is indistinguishable from a method never arriving unless
       * the values are visible. Cached: this runs for every method, and an
-@@ -4530,6 +4845,8 @@ void nv2a_pb_exec_method(uint32_t subch, uint32_t method, uint32_t param)
+@@ -4530,6 +4853,8 @@ void nv2a_pb_exec_method(uint32_t subch, uint32_t method, uint32_t param)
                      param, s_gpu.color_offset, s_gpu.clip_w, s_gpu.clip_h,
                      s_gpu.clear_color, 10);
          clear_surface(param);
@@ -420,7 +429,7 @@ index c0eae06..608c847 100644
          if (param & 0x01)                         /* Z */
              zbuf_clear();
          if (param & 0x02)                         /* stencil */
-@@ -4552,6 +4869,8 @@ void nv2a_pb_exec_method(uint32_t subch, uint32_t method, uint32_t param)
+@@ -4552,6 +4877,8 @@ void nv2a_pb_exec_method(uint32_t subch, uint32_t method, uint32_t param)
                  draw_inline_array();
              else
                  draw_primitive();
@@ -429,7 +438,7 @@ index c0eae06..608c847 100644
              s_gpu.prim = 0;
              s_gpu.inline_count = 0;
              s_gpu.imm_count = 0;
-@@ -4703,6 +5022,13 @@ void nv2a_pb_exec_method(uint32_t subch, uint32_t method, uint32_t param)
+@@ -4703,6 +5030,13 @@ void nv2a_pb_exec_method(uint32_t subch, uint32_t method, uint32_t param)
                      dump_surface_bmp();
              }
          }

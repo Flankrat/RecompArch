@@ -3,8 +3,9 @@ cores/xbox/CMakeLists.txt. SET_SURFACE_FORMAT knows two
 16-bit kinds, 5:5:5 (1, 2) and 5:6:5 (3); the rasteriser wrote and blended both as 5:6:5. Read back as the
 5:5:5 texture it is, the picture came out in false colours: Sonic Riders' Sand Ruins, whose glow is drawn
 into such a surface and laid over the scene, had green and red walls.
+Only with RecompArch's graphics-card renderer (nv2a_console_fixes, patch 0021); without it nothing changes.
 diff --git a/src/kernel/nv2a_pb_exec.c b/src/kernel/nv2a_pb_exec.c
-index 728d81d..9e80a4e 100644
+index 7a832d4..6fba9c8 100644
 --- a/src/kernel/nv2a_pb_exec.c
 +++ b/src/kernel/nv2a_pb_exec.c
 @@ -622,6 +622,7 @@ static int fetch_attr(const VertexAttr *a, uint32_t index, float out[4])
@@ -39,7 +40,7 @@ index 728d81d..9e80a4e 100644
              uint16_t *p = (uint16_t *)row + s_gpu.clip_x;
              for (x = 0; x < s_gpu.clip_w; x++)
                  p[x] = v;
-@@ -1460,6 +1457,30 @@ static int surface_begin_batch(const uint8_t *mem)
+@@ -1459,6 +1456,30 @@ static int surface_begin_batch(const uint8_t *mem)
  
  static uint32_t pack_color(const float c[4]);
  
@@ -49,7 +50,7 @@ index 728d81d..9e80a4e 100644
 +{
 +    uint32_t f = s_gpu.format & 0xF;
 +
-+    if (f == 1 || f == 2)
++    if (nv2a_console_fixes && (f == 1 || f == 2))
 +        return (uint16_t)((f == 2 ? 0x8000u : 0u) | ((c >> 9) & 0x7C00)
 +                          | ((c >> 6) & 0x03E0) | ((c >> 3) & 0x001F));
 +    return (uint16_t)(((c >> 8) & 0xF800) | ((c >> 5) & 0x07E0)
@@ -60,7 +61,7 @@ index 728d81d..9e80a4e 100644
 +{
 +    uint32_t f = s_gpu.format & 0xF;
 +
-+    if (f == 1 || f == 2)
++    if (nv2a_console_fixes && (f == 1 || f == 2))
 +        return 0xFF000000u | ((t & 0x7C00u) << 9) | ((t & 0x03E0u) << 6)
 +             | ((t & 0x001Fu) << 3);
 +    return 0xFF000000u | ((t & 0xF800u) << 8) | ((t & 0x07E0u) << 5)
@@ -70,7 +71,7 @@ index 728d81d..9e80a4e 100644
  /* One GL blend factor, per channel (r g b a). */
  static void blend_factor(uint32_t f, const float s[4], const float d[4],
                           float out[4])
-@@ -1524,8 +1545,7 @@ static void put_pixel(uint8_t *mem, uint32_t bpp, int x, int y, uint32_t argb)
+@@ -1523,8 +1544,7 @@ static void put_pixel(uint8_t *mem, uint32_t bpp, int x, int y, uint32_t argb)
              dst = ((const uint32_t *)row)[xi];
          } else if (bpp == 2) {
              uint32_t t = ((const uint16_t *)row)[xi];
@@ -80,7 +81,7 @@ index 728d81d..9e80a4e 100644
          }
          for (k = 0; k < 4; k++) {           /* r g b a, 0..1 */
              int sh = k == 3 ? 24 : 16 - 8 * k;
-@@ -1559,16 +1579,14 @@ static void put_pixel(uint8_t *mem, uint32_t bpp, int x, int y, uint32_t argb)
+@@ -1558,16 +1578,14 @@ static void put_pixel(uint8_t *mem, uint32_t bpp, int x, int y, uint32_t argb)
              old = ((const uint32_t *)row)[xi];
          } else {
              uint32_t t = ((const uint16_t *)row)[xi];

@@ -3,8 +3,9 @@ cores/xbox/CMakeLists.txt. The graphics chip's 2D side (D3D's CopyRects) was
 ignored: a surface pair on subchannel 3 (format, pitches, source, destination), then point, point and size on
 subchannel 2, where the XDK's Direct3D puts them. Sonic Riders copies its picture that way for Egg Factory's
 heat haze. A raw back end copies between its own surfaces; otherwise guest memory is copied.
+Only with RecompArch's graphics-card renderer (nv2a_console_fixes, patch 0021); without it nothing changes.
 diff --git a/src/kernel/nv2a_backend.h b/src/kernel/nv2a_backend.h
-index c17eb49..4d5efd2 100644
+index 728fd4c..52af68b 100644
 --- a/src/kernel/nv2a_backend.h
 +++ b/src/kernel/nv2a_backend.h
 @@ -184,6 +184,12 @@ typedef struct {
@@ -19,12 +20,12 @@ index c17eb49..4d5efd2 100644
 +                uint32_t w, uint32_t h, uint32_t bytes_per_pixel);
  } Nv2aRawBackend;
  void nv2a_raw_backend_register(const Nv2aRawBackend *backend);
- 
+ /* 1: the walk and the rasteriser do what RecompArch's later patches (0022 on)
 diff --git a/src/kernel/nv2a_pb_exec.c b/src/kernel/nv2a_pb_exec.c
-index 7ca79a7..728d81d 100644
+index 88485b4..7a832d4 100644
 --- a/src/kernel/nv2a_pb_exec.c
 +++ b/src/kernel/nv2a_pb_exec.c
-@@ -4811,6 +4811,49 @@ static void flip_hold_report(void)
+@@ -4825,6 +4825,53 @@ static void flip_hold_report(void)
  
  static int s_exec_inited;
  
@@ -59,27 +60,31 @@ index 7ca79a7..728d81d 100644
 +            || ((in & 0xFFFF) + w) * bpp > sp || ((out & 0xFFFF) + w) * bpp > dp)
 +        return 0;
 +    from = dma_resolve(src); to = dma_resolve(dst);
-+    if (surface_hits_image(to, ((out >> 16) + h) * dp))
++    if (!nv2a_guest_span_ok(from, ((uint64_t)(in >> 16) + h) * sp)
++            || !nv2a_guest_span_ok(to, ((uint64_t)(out >> 16) + h) * dp)
++            || surface_hits_image(to, ((out >> 16) + h) * dp))
 +        return 0;
 +    if (s_raw && s_raw->copy(from, sp, in & 0xFFFF, in >> 16, to, dp,
 +                             out & 0xFFFF, out >> 16, w, h, bpp))
 +        return 1;
 +    from += (in >> 16) * sp + (in & 0xFFFF) * bpp;
 +    to += (out >> 16) * dp + (out & 0xFFFF) * bpp;
-+    for (y = 0; y < h; y++)
-+        memmove(mem + to + (size_t)y * dp, mem + from + (size_t)y * sp, (size_t)w * bpp);
++    for (y = 0; y < h; y++) {              /* (downwards in one surface: the last row first) */
++        size_t row = to > from ? h - 1 - y : y;
++        memmove(mem + to + row * dp, mem + from + row * sp, (size_t)w * bpp);
++    }
 +    return 1;
 +}
 +
  /* SET_TRANSFORM_CONSTANT(i), 0x0B80..0x0BFC on the 3D subchannel, without
   * the general dispatch. A title that skins or animates on the GPU uploads
   * these by the hundred thousand a frame -- most of its pushbuffer words --
-@@ -4953,7 +4996,8 @@ void nv2a_pb_exec_method(uint32_t subch, uint32_t method, uint32_t param)
+@@ -4967,7 +5014,8 @@ void nv2a_pb_exec_method(uint32_t subch, uint32_t method, uint32_t param)
          return;
      }
      if (subch != 0) {                      /* 3D class lives on subchannel 0 */
 -        note_unhandled(method, param);
-+        if (!copy_2d(subch, method, param))
++        if (!nv2a_console_fixes || !copy_2d(subch, method, param))
 +            note_unhandled(method, param);
          return;
      }

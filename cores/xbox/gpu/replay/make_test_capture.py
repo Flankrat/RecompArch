@@ -7,11 +7,14 @@ other colours, and a square whose texel is found by two dot products, and a
 2D copy of the picture, part of which is drawn beside it, and a
 square drawn into a surface of 5:5:5 bits and from there into the picture. A visibility test counts a quad of 60x40 pixels half behind another (GET_REPORT at 80B00000:
 the count is at 80B00008). With --lines also points, lines, a strip and a loop, which the software
-rasteriser leaves out. Two frames, the picture is what the
+rasteriser leaves out. With --odd each frame starts with batches no game should send (addresses outside the
+console's memory, sizes and vertex numbers far too large); the rest covers them, so the picture stays the same.
+--odd-copies: only the 2D copies among them.
+Two frames, the picture is what the
 software rasteriser draws (nv2a_replay prints how a renderer differs from it; the capture itself
 holds an empty picture, so compare the two renderers' --out files).
 
-  make_test_capture.py <out.nvcap> [--lines]
+  make_test_capture.py <out.nvcap> [--lines] [--odd | --odd-copies]
 """
 import struct
 import sys
@@ -92,8 +95,21 @@ common += [(0x1720, VB & P), (0x1760, 2 | 4 << 4 | stride << 8), (0x172C, (VB & 
 # one combiner stage: r0 = t0 * v0 (colour and alpha); final: r0
 common += [(0xAC0, 8 << 24 | 4 << 16), (0x260, 0x18 << 24 | 0x14 << 16), (0x1E40, 0xC << 4), (0xAA0, 0xC << 4), (0x1E60, 1), (0x1E70, 1),
            (0x288, 0x0000000C), (0x28C, 0x00001C00)]
+odd = []
+if '--odd' in sys.argv or '--odd-copies' in sys.argv:
+    END = 0x04000000                                  # the console has 64 MB
+    index32 = lambda *v: [(0x17FC, 5)] + [(0x1808, i) for i in v] + [(0x17FC, 0)]
+    for bad in ([(0x1B00, END - 0x1000)] + quad(0), [(0x1B00, 0xFFFFF000)] + quad(0), [(0x1B10, 0xFFFF << 16), (0x1B1C, 4095 << 16 | 4095)] + quad(0),
+                [(0x1B04, 0x0B << 8 | 1 << 16 | 6 << 20 | 6 << 24), (0x1B20, END - 64)] + quad(0), [(0x1B04, 0x06 << 8 | 4 | 1 << 16 | 6 << 20 | 5 << 24)] + quad(0),
+                [(0x1B04, 0x06 << 8 | 1 << 16 | 12 << 20 | 12 << 24)] + quad(0), [(0x1720, END - 16)] + quad(0), [(0x172C, 0x7FFFFFF0)] + quad(0), quad(0xFFFFF0),
+                index32(0, 1, 0xFFFFFFF0), index32(0xFFFFFFF0, 0xFFFFFFF1, 0xFFFFFFF2), index32(0, 1, 1900000), [(0x1760, 2 | 4 << 4 | 255 << 8)] + index32(0, 1, 250000),
+                [(0x210, END - 0x1000)] + quad(0), [(0x210, 0xC532311B)] + quad(0), [(0x210, 0xC532311B), (0x1D94, 0xF3)], [(0x210, END - 0x1000), (0x1D94, 0xF3)], [(0x20C, 0xFFFF)] + quad(0), [(0x204, 4000 << 16 | 4000)] + quad(0), [(0x208, 0x0C0C0228)] + quad(0),
+                [(3 << 16 | 0x300, 0xA), (3 << 16 | 0x304, 2560 << 16 | 2560), (3 << 16 | 0x308, END - 0x1000), (3 << 16 | 0x30C, COPY & P), (2 << 16 | 0x300, 0), (2 << 16 | 0x304, 0), (2 << 16 | 0x308, 480 << 16 | 640)],
+                [(3 << 16 | 0x308, FB & P), (2 << 16 | 0x300, 0xFFFF << 16), (2 << 16 | 0x308, 480 << 16 | 640)]):
+        if '--odd' in sys.argv or bad[0][0] >> 16:
+            odd += common + surface(FB, 640, 480, 2560) + texture(TEX, 64, 64, 256) + bad
 for frame in range(2):
-    m = common + surface(RT, 128, 128, 512) + texture(TEX, 64, 64, 256)
+    m = odd + common + surface(RT, 128, 128, 512) + texture(TEX, 64, 64, 256)
     m += [(0x1D90, 0xFF202020), (0x1D8C, 0xFFFFFF00), (0x1D94, 0xF3)] + [(0x1B04, 0x12 << 8 | 1 << 16)] + quad(11)
     m += surface(FB, 640, 480, 2560) + [(0x1D90, 0xFF204060), (0x1D94, 0xF3)] + quad(0)
     m += [(0x304, 1), (0x344, 0x302), (0x348, 0x303), (0x1E70, 0), (0x17FC, 5), (0x1810, 2 << 24 | 4), (0x17FC, 0), (0x1E70, 1), (0x304, 0)]

@@ -3,19 +3,21 @@ cores/xbox/CMakeLists.txt. The framebuffer window looked for a new
 frame every 16 ms (Sleep), on its own clock. At 60 frames a second that shows some frames twice and others
 never. With a host's presenter (patch 0006) the window's thread now wakes when a frame is finished, and
 looks by itself only after 20 ms without one (the video overlay of movies needs that).
+Only with RecompArch's graphics-card renderer (nv2a_console_fixes, patch 0021); without it nothing changes.
 diff --git a/src/video/fb_present.c b/src/video/fb_present.c
-index 1523278..c7be0b5 100644
+index 1523278..1801d23 100644
 --- a/src/video/fb_present.c
 +++ b/src/video/fb_present.c
-@@ -49,6 +49,7 @@ extern ptrdiff_t xbox_GetMemoryOffset(void);
+@@ -49,6 +49,8 @@ extern ptrdiff_t xbox_GetMemoryOffset(void);
  static volatile LONG s_fb_running;
  static uint32_t      s_fb_va, s_fb_pitch, s_fb_width = 640, s_fb_height = 480;
  static uint32_t     *s_rgb;           /* converted 32-bit copy for GDI */
 +static HANDLE        s_frame_event;   /* set by each flip (RecompArch patch) */
++extern int nv2a_console_fixes;        /* nv2a_pb_exec.c */
  
  /* A finished frame, taken at the flip and shown until the next one.
   *
-@@ -203,6 +204,8 @@ void xbox_FramebufferWindowPresent(uint32_t fb_va, uint32_t pitch)
+@@ -203,6 +205,8 @@ void xbox_FramebufferWindowPresent(uint32_t fb_va, uint32_t pitch)
      }
      s_present_idx = next;
      ReleaseSRWLockExclusive(&s_present_lock);
@@ -24,7 +26,7 @@ index 1523278..c7be0b5 100644
  }
  
  static int fb_copy_presented_frame(uint32_t *dst)
-@@ -644,7 +647,13 @@ static DWORD WINAPI fb_thread(LPVOID unused)
+@@ -644,7 +648,13 @@ static DWORD WINAPI fb_thread(LPVOID unused)
                  t0 = now; f0 = f;
              }
          }
@@ -39,11 +41,12 @@ index 1523278..c7be0b5 100644
              Sleep(16);                  /* D3D11's Present waited for vsync */
      }
  
-@@ -666,6 +675,7 @@ void xbox_FramebufferWindowStart(void)
+@@ -666,6 +676,8 @@ void xbox_FramebufferWindowStart(void)
          return;
      if (InterlockedCompareExchange(&s_fb_running, 1, 0) != 0)
          return;
-+    s_frame_event = CreateEventA(NULL, FALSE, FALSE, NULL);
++    if (nv2a_console_fixes)
++        s_frame_event = CreateEventA(NULL, FALSE, FALSE, NULL);
      th = CreateThread(NULL, 0, fb_thread, NULL, 0, NULL);
      if (th)
          CloseHandle(th);

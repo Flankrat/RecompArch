@@ -52,6 +52,8 @@ VK_FUNCS_D(DECL)
 #define MAX_SETS 4096
 #define MAX_COUNTS 1024
 #define MAX_TEX 8192
+#define DRAW_BYTES (12u << 20)        /* the most one batch's vertices, indices and constants take in the ring */
+#define SURFACE_BYTES (16u << 20)
 #define ALIGN(x, a) (((x) + (a) - 1) & ~((uint32_t)(a) - 1))
 #define CHECK(e) do { VkResult r_ = (e); if (r_ != VK_SUCCESS) { fprintf(stderr, "[NV2A-VK] %s: %d (line %d)\n", #e, (int)r_, __LINE__); s_failed = 1; } } while (0)
 
@@ -99,6 +101,8 @@ static volatile int s_failed;
 static int s_over, s_linear, s_cull, s_no_mips, s_write_back, s_bc, s_exact_counts, s_big_points, s_force_linear;
 static float s_aniso;
 static uint32_t s_fail_at, s_said;
+static uint32_t s_patience = 1;        /* times 5 seconds until a wait counts as failed; more when Vulkan runs on the processor */
+static int s_clock;                    /* the card can tell the time (frame times, for the statistics) */
 static const char *s_why = "";
 static VkInstance s_inst;
 static VkPhysicalDevice s_phys;
@@ -186,7 +190,7 @@ static int wait_value(uint64_t v)
     w.semaphoreCount = 1;
     w.pSemaphores = &s_done;
     w.pValues = &v;
-    r = vkWaitSemaphores(s_dev, &w, 5000000000ull);
+    r = vkWaitSemaphores(s_dev, &w, s_patience * 5000000000ull);
     if (r == VK_SUCCESS) return 1;
     if (!s_failed) fprintf(stderr, "[NV2A-VK] waiting for the graphics card: %d\n", (int)r);
     s_failed = 1;
@@ -375,7 +379,7 @@ static void frame_submit(int wait);
 static uint32_t ring(uint32_t bytes, uint32_t align)
 {
     uint32_t at = ALIGN(s_f->at, align);
-    if (at + bytes > RING_BYTES) {
+    if ((uint64_t)at + bytes > RING_BYTES) {
         fprintf(stderr, "[NV2A-VK] a frame filled its ring\n");
         s_failed = 1;
         at = 0;
@@ -383,6 +387,9 @@ static uint32_t ring(uint32_t bytes, uint32_t align)
     s_f->at = at + bytes;
     return at;
 }
+
+/* Is there room for that much, and `keep` after it? What a game sends can ask for anything: ask before ring() */
+static int fits(uint64_t bytes, uint32_t keep) { return s_f->at + 256 + bytes + keep <= RING_BYTES; }
 
 /* ---------------------------------------------------------------- frames */
 static void forget_textures(uint32_t frames);
@@ -398,7 +405,7 @@ static void frame_begin(void)
     if (s_f->submitted) {
         uint64_t q[2];
         if (!wait_value(s_f->value)) return;
-        if (vkGetQueryPoolResults(s_dev, s_query, k * 2, 2, sizeof q, q, 8, VK_QUERY_RESULT_64_BIT) == VK_SUCCESS) {
+        if (s_clock && vkGetQueryPoolResults(s_dev, s_query, k * 2, 2, sizeof q, q, 8, VK_QUERY_RESULT_64_BIT) == VK_SUCCESS) {
             double ms = (double)(q[1] - q[0]) * s_props.limits.timestampPeriod / 1e6;
             s_st.gpu_ms += ms;
             if (!s_st.gpu_best || ms < s_st.gpu_best) s_st.gpu_best = ms;
@@ -486,7 +493,7 @@ static void frame_submit(int wait)
 /* Before a draw: a frame about to outgrow its memory, its descriptor sets or its counts goes on in a new one */
 static void room_for_a_draw(void)
 {
-    if (s_f->at > RING_BYTES / 2 || s_f->nset + 8 > MAX_SETS || s_nq + 8 > MAX_COUNTS) frame_submit(0);
+    if (s_f->at > RING_BYTES / 4 || s_f->nset + 8 > MAX_SETS || s_nq + 8 > MAX_COUNTS) frame_submit(0);
 }
 
 /* ---------------------------------------------------------------- surfaces */
@@ -528,7 +535,9 @@ static uint64_t guest_hash(const Surface *s)
 
 static void copy_guest_in(Surface *s)
 {
-    uint32_t n = s->im.w * s->im.h * s->bpp, at = ring(n, 16);
+    uint32_t n = s->im.w * s->im.h * s->bpp, at;
+    if (!fits(n, DRAW_BYTES)) { say(4, "more pictures from its processor in one batch than there is room for"); return; }
+    at = ring(n, 16);
     if (s_failed) return;
     memcpy(s_f->ring.map + at, s_guest + s->va, n);
     barrier(s_f->up);
@@ -570,8 +579,8 @@ static Surface *surface_for(const Nv2aRawTarget *t)
     if (bpp != 2 && bpp != 4) { say(0, "a surface that isn't 16 or 32 bits deep"); return NULL; }
     w = swz ? 1u << ((t->format >> 16) & 0xF) : t->surface.pitch / bpp;
     h = swz ? 1u << ((t->format >> 24) & 0xF) : t->clip_y + t->surface.height;
-    if (!swz && h < 480 && w >= 640) h = 480;
-    if (!w || !h || w > 4096 || h > 4096) return NULL;
+    if (!swz && h < 480 && w >= 640 && nv2a_guest_span_ok(t->surface.color_va, (uint64_t)w * 480 * bpp)) h = 480;
+    if (!w || !h || w > 4096 || h > 4096 || w * h * bpp > SURFACE_BYTES || !nv2a_guest_span_ok(t->surface.color_va, w * h * bpp)) return NULL;
     if (s && s->im.w == w && s->im.h >= h && s->im.fmt == f && s->swizzled == swz) { surface_check(s); return s; }
     pass_end();
     lock();
@@ -732,6 +741,28 @@ static int decode(const Nv2aRawTexture *t, uint32_t offset, uint32_t w, uint32_t
     return nv2a_backend_decode_texture(&n, out);
 }
 
+/* Does all of the texture lie in the game's memory? *room: what its pixels take in the ring */
+static int texture_ok(const Nv2aRawTexture *t, uint32_t faces, uint32_t levels, int bc, uint64_t *room)
+{
+    uint64_t in = 0, out = 0;
+    uint32_t l;
+    if (!t->width || !t->height || t->width > 4096 || t->height > 4096 || (t->cube && t->width != t->height)) return 0;
+    for (l = 0; l < levels; l++) {
+        uint32_t w = t->width >> l ? t->width >> l : 1, h = t->height >> l ? t->height >> l : 1, size = level_bytes(t, l);
+        in += size;
+        out += bc ? size : w * h * 4;
+    }
+    if (!d3d8_format_is_swizzled(t->color) && !d3d8_format_dxt_block_bytes(t->color)) { /* a row may be longer than the pitch says */
+        uint32_t texel = t->color == 0x13 || t->color == 0x1F ? 1 : t->color == 0x10 || t->color == 0x11 || t->color == 0x1C || t->color == 0x1D
+                         || t->color == 0x24 || t->color == 0x25 ? 2 : 4;
+        uint64_t last = (uint64_t)t->pitch * (t->height - 1) + (uint64_t)t->width * texel;
+        if (last > in) in = last;
+    }
+    *room = out * faces;
+    return nv2a_guest_span_ok(t->offset, (uint64_t)(faces - 1) * t->face_stride + in)
+        && (t->color != 0x0B || !t->palette || nv2a_guest_span_ok(t->palette, 1024));
+}
+
 static uint32_t chain_of(const Nv2aRawTexture *t)
 {
     uint32_t h = (t->offset >> 7) * 0x9E3779B1u ^ t->color * 0x85EBCA6Bu ^ (t->width << 16 | t->height) * 0xC2B2AE35u ^ t->palette;
@@ -794,21 +825,23 @@ static Image *texture_for(const Nv2aRawTexture *t)
 {
     Tex *e = NULL;
     uint32_t i, faces = t->cube ? 6 : 1, bytes = level_bytes(t, 0), levels = levels_of(t), c = chain_of(t);
-    uint64_t h;
+    uint64_t h, room;
     VkFormat bc = s_bc ? bc_format(t->color) : VK_FORMAT_UNDEFINED;
-    if (!bytes || t->width > 4096 || t->height > 4096) return NULL;
+    if (!bytes) return NULL;
     for (i = s_tex_head[c]; i; i = s_tex[i - 1].next) {
         const Nv2aRawTexture *o = &s_tex[i - 1].t;
         if (o->offset == t->offset && o->color == t->color && o->width == t->width && o->height == t->height
             && o->pitch == t->pitch && o->palette == t->palette && o->cube == t->cube && o->levels == levels) { e = &s_tex[i - 1]; break; }
     }
     if (e && e->frame == s_frame) return e->im.view ? &e->im : NULL;
+    if (!texture_ok(t, faces, levels, bc != VK_FORMAT_UNDEFINED, &room)) { say(5, "a texture that lies outside the console's memory, or a cube that isn't one"); return NULL; }
     h = hash_bytes(s_guest + t->offset, bytes);
     for (i = 1; i < faces; i++) h = h * 31 + hash_bytes(s_guest + t->offset + i * t->face_stride, bytes);
     if (t->color == 0x0B && t->palette) h = h * 31 + hash_bytes(s_guest + t->palette, 1024);
     s_st.tex_checked++;
     s_st.tex_bytes += (uint64_t)bytes * faces;
     if (e && e->hash == h) { e->frame = s_frame; return e->im.view ? &e->im : NULL; }
+    if (!fits(room, DRAW_BYTES)) { say(6, "larger textures in one batch than there is room for"); return NULL; } /* (drawn white; tried again next time) */
     if (e) { /* the game wrote a new picture there (an animated texture, a movie): into the same image */
         e->hash = h; e->frame = s_frame;
         if (!e->im.view) return NULL;
@@ -921,7 +954,7 @@ static VkPipeline pipeline_for(const Nv2aRenderState *r, VkFormat cf, int has_z,
     uint32_t i;
     for (i = 0; i < s_npipe; i++)
         if (s_pipe[i].key == key) return s_pipe[i].p;
-    if (s_npipe == 512) { s_failed = 1; return VK_NULL_HANDLE; }
+    if (s_npipe == 512) { say(7, "more kinds of blending than it keeps"); return VK_NULL_HANDLE; }
     {
         VkSpecializationMapEntry me[2] = { { 0, 0, 4 }, { 1, 4, 4 } };
         VkBool32 sv[2];
@@ -1023,6 +1056,13 @@ static uint32_t program_inputs(const uint32_t (*p)[4], uint32_t start)
     return m;
 }
 
+/* Bytes one element of a vertex array takes, as the shader's fetch reads it */
+static uint32_t element_bytes(const Nv2aRawAttr *a)
+{
+    uint32_t n = a->size < 4 ? a->size : 4;
+    return a->type == 0 || a->type == 6 ? 4 : a->type == 1 || a->type == 5 ? 2 * n : a->type == 4 ? n : 4 * n;
+}
+
 /* The graphics card or its driver failed: from the next batch on xboxrecomp's software rasteriser draws */
 static void fail_over(void)
 {
@@ -1038,7 +1078,7 @@ static void vk_draw(const Nv2aRawBatch *b)
     PixelBlock px;
     const Nv2aRenderState *r = &b->target.state;
     uint32_t lo = ~0u, hi = 0, i, k, n = b->index_count, iat, count, off[4];
-    struct { uint32_t from, to, at; } range[16];
+    struct { uint64_t from, to; uint32_t at; } range[16];
     uint32_t nrange = 0;
     Image *img[4] = { 0 };
     VkImageView view[4];
@@ -1130,28 +1170,42 @@ static void vk_draw(const Nv2aRawBatch *b)
         s_st.vtx_bytes += n * sizeof(Nv2aVshOutput);
     } else {
         for (i = 0; i < n; i++) { uint32_t v = b->index[i]; if (v < lo) lo = v; if (v > hi) hi = v; }
+        if (hi - lo > 0xFFFFFF) { s_st.skipped++; return; } /* (more than a graphics card has to count to) */
         if (s_inputs_rev != b->program_revision || s_inputs_slot != b->start_slot) {
             s_inputs = program_inputs(b->program, b->start_slot);
             s_inputs_rev = b->program_revision; s_inputs_slot = b->start_slot;
         }
         for (i = 0; i < 16; i++) {
             const Nv2aRawAttr *a = &b->attr[i];
-            uint32_t from, to, at;
+            uint32_t at, el = element_bytes(a), have;
+            uint64_t from, to, end;
             memcpy(d.current[i], b->current[i], 16);
             if (!a->size || !(s_inputs >> i & 1)) continue;
-            from = a->offset + lo * a->stride;
-            to = a->offset + (hi + 1) * a->stride;
-            if (b->inline_data && to > b->inline_bytes) to = b->inline_bytes;
+            from = a->offset + (uint64_t)lo * a->stride;
+            end = a->offset + (uint64_t)hi * a->stride + el; /* of the last vertex's element */
+            to = a->stride > el ? end - el + a->stride : end;
+            if (!b->inline_data) {
+                if (!nv2a_guest_span_ok(from, to - from)) to = end;
+                if (!a->offset || !nv2a_guest_span_ok(from, to - from)) { /* not in the game's memory: absent, as the rasteriser reads it */
+                    d.current[i][0] = d.current[i][1] = d.current[i][2] = 0;
+                    d.current[i][3] = 1;
+                    continue;
+                }
+            }
             for (k = 0; k < nrange; k++)
-                if (from >= range[k].from && a->offset + hi * a->stride + 4 <= range[k].to) break;
+                if (from >= range[k].from && end <= range[k].to) break;
             if (k == nrange) {
-                at = ring(to - from + 8, 16) + (from & 3);
-                memcpy(s_f->ring.map + at, (b->inline_data ? b->inline_data : s_guest) + from, to - from);
+                if (!fits(to - from + 8, 2u << 20)) { say(8, "a batch with more vertices than there is room for"); s_st.skipped++; return; }
+                have = (uint32_t)(!b->inline_data || to <= b->inline_bytes ? to - from : from < b->inline_bytes ? b->inline_bytes - from : 0);
+                at = ring((uint32_t)(to - from) + 8, 16) + (from & 3);
+                if (s_failed) { fail_over(); return; }
+                memcpy(s_f->ring.map + at, (b->inline_data ? b->inline_data : s_guest) + from, have);
+                memset(s_f->ring.map + at + have, 0, (size_t)(to - from) - have);
                 range[k].from = from; range[k].to = to; range[k].at = at;
                 nrange++;
                 s_st.vtx_bytes += to - from;
             }
-            d.attr[i][0] = range[k].at + (from - range[k].from);
+            d.attr[i][0] = range[k].at + (uint32_t)(from - range[k].from);
             d.attr[i][1] = a->type; d.attr[i][2] = a->size; d.attr[i][3] = a->stride;
         }
         if (s_prog_at == ~0u || s_prog_rev != b->program_revision) {
@@ -1192,6 +1246,7 @@ static void vk_draw(const Nv2aRawBatch *b)
     { float t = px.fog_colour[0]; px.fog_colour[0] = px.fog_colour[2]; px.fog_colour[2] = t; } /* (red is the low byte) */
     px.alpha[0] = r->alpha_test_enable; px.alpha[1] = r->alpha_func; px.alpha[2] = r->alpha_ref;
     px.dot[0] = b->dot_mapping; px.dot[1] = b->other_input;
+    if ((px.dot[1] >> 20 & 3) == 3) px.dot[1] &= ~(3u << 20); /* (3 names no earlier stage: stage 0, as in the rasteriser) */
     px.clip[0] = b->clip_plane_mode; px.clip[2] = img[0] != NULL;
 
     off[0] = s_prog_at; off[1] = s_const_at;
@@ -1243,6 +1298,7 @@ static void vk_draw(const Nv2aRawBatch *b)
 
     pipe = pipeline_for(r, s_c->im.fmt, s_z != NULL, b->prim == 1 ? 2 : b->prim < 5);
     if (s_failed) { fail_over(); return; }
+    if (!pipe) { s_st.skipped++; return; }
     vkCmdBindPipeline(s_f->cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, pipe);
     vkCmdBindDescriptorSets(s_f->cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, s_layout, 0, 1, &s_f->set0, 4, off);
     vkCmdBindDescriptorSets(s_f->cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, s_layout, 1, 1, &set, 0, NULL);
@@ -1360,9 +1416,11 @@ static int vk_flip(uint32_t va, uint32_t pitch, uint32_t w, uint32_t h, uint32_t
     Surface *s = surface_at(va);
     VkBufferImageCopy c;
     uint32_t j;
+    uint32_t tries = 0;
     if (s_fail_at && s_frame >= s_fail_at) s_failed = 1; /* (test aid) */
     if (s_failed) { fail_over(); return 0; }
-    if (!s_write_back || !s || s->bpp != bpp || w > s->im.w || h > s->im.h || (size_t)w * h * bpp > (8u << 20)) {
+    if (!s_write_back || !s || s->bpp != bpp || !w || !h || w > s->im.w || h > s->im.h || (size_t)w * h * bpp > (8u << 20)
+        || !nv2a_guest_span_ok(va, (uint64_t)pitch * (h - 1) + w * bpp)) {
         frame_submit(0);
         if (s_failed) fail_over();
         return 0;
@@ -1370,7 +1428,7 @@ static int vk_flip(uint32_t va, uint32_t pitch, uint32_t w, uint32_t h, uint32_t
     lock();
     while (s_in - s_out >= FRAMES && !s_failed) {
         s_st.waited++;
-        if (!wait_5s() && s_in - s_out >= FRAMES) s_failed = 1;
+        if (!wait_5s() && s_in - s_out >= FRAMES && ++tries >= s_patience) s_failed = 1;
     }
     s->known_ok = 0; /* (until show_thread has written there) */
     s->coming++;
@@ -1506,8 +1564,9 @@ static int pick_device(void)
         score = p.deviceType == VK_PHYSICAL_DEVICE_TYPE_DISCRETE_GPU ? 3 : p.deviceType == VK_PHYSICAL_DEVICE_TYPE_INTEGRATED_GPU ? 2 : 1;
         vkGetPhysicalDeviceQueueFamilyProperties(d[i], &nq, q);
         for (k = 0; k < nq; k++)
-            if ((q[k].queueFlags & VK_QUEUE_GRAPHICS_BIT) && score > best) { best = score; s_phys = d[i]; s_family = k; s_props = p; break; }
+            if ((q[k].queueFlags & VK_QUEUE_GRAPHICS_BIT) && score > best) { best = score; s_phys = d[i]; s_family = k; s_props = p; s_clock = q[k].timestampValidBits != 0; break; }
     }
+    if (best > 0 && s_props.deviceType == VK_PHYSICAL_DEVICE_TYPE_CPU) s_patience = 12;
     return best > 0;
 }
 
@@ -1688,6 +1747,7 @@ int nv2a_vk_start(uint8_t *guest)
 #endif
     fprintf(stderr, "[NV2A-VK] %s, Vulkan %u.%u, depth %s, BC textures %s\n", s_props.deviceName, VK_API_VERSION_MAJOR(s_props.apiVersion),
             VK_API_VERSION_MINOR(s_props.apiVersion), s_depth_fmt == VK_FORMAT_D24_UNORM_S8_UINT ? "24+8" : "32F+8", s_bc ? "yes" : "no");
+    nv2a_console_fixes = 1; /* (what patches 0022 to 0029 put right; also for the rasteriser, should it take over) */
     nv2a_raw_backend_register(&back);
     return 1;
 }

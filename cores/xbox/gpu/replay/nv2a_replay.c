@@ -3,7 +3,9 @@
  * game: through xboxrecomp's software rasteriser (the reference) or through the graphics-card
  * renderer (../nv2a_vk.c), and says how long each took and how far the pictures differ.
  *
- *   nv2a_replay <file.nvcap> [--gpu] [--loops 20] [--out picture.bmp] [--stats] [--surface VA:W:H] [--window] [--word VA]
+ *   nv2a_replay <file.nvcap> [--gpu | --fixes] [--loops 20] [--out picture.bmp] [--stats] [--surface VA:W:H] [--window] [--word VA]
+ *     --fixes:   the software rasteriser as it is after a graphics card failed (nv2a_console_fixes); without
+ *                it, as with the setting on software
  *     --surface: also writes the renderer's surface at that guest address (hex) as <out>.surface.bmp
  *     --window:  finished pictures go through guest memory to the window path, as in a game, and that
  *                picture is compared
@@ -69,6 +71,7 @@ void nv2a_pb_exec_method(uint32_t subch, uint32_t method, uint32_t param);
 int nv2a_pb_exec_constant_word(uint32_t method, uint32_t param);
 void nv2a_pb_exec_report(void);
 extern uint64_t nv2a_time_ns[3];
+extern int nv2a_times_on;
 
 static void commit(uint32_t va, uint32_t bytes)
 {
@@ -220,6 +223,9 @@ int main(int argc, char **argv)
 
     for (i = 1; i < argc; i++) {
         if (!strcmp(argv[i], "--gpu")) gpu = 1;
+#ifdef NV2A_REPLAY_GPU
+        else if (!strcmp(argv[i], "--fixes")) nv2a_console_fixes = 1;
+#endif
         else if (!strcmp(argv[i], "--stats")) stats = 1;
         else if (!strcmp(argv[i], "--loops") && i + 1 < argc) loops = atoi(argv[++i]);
         else if (!strcmp(argv[i], "--out") && i + 1 < argc) out = argv[++i];
@@ -229,7 +235,7 @@ int main(int argc, char **argv)
         else file = argv[i];
     }
     if (!file || file[0] == '-' || loops < 1 || loops > 4096) {
-        printf("usage: nv2a_replay <file.nvcap> [--gpu] [--loops 20] [--out picture.bmp] [--stats] [--surface VA:W:H] [--window] [--word VA]\n");
+        printf("usage: nv2a_replay <file.nvcap> [--gpu | --fixes] [--loops 20] [--out picture.bmp] [--stats] [--surface VA:W:H] [--window] [--word VA]\n");
         return 2;
     }
     f = fopen(file, "rb");
@@ -257,6 +263,7 @@ int main(int argc, char **argv)
 #else
     if (gpu) { printf("built without the GPU renderer\n"); return 3; }
 #endif
+    nv2a_times_on = 1;
     for (i = 0; i < loops; i++) {
         nv2a_time_ns[0] = nv2a_time_ns[1] = nv2a_time_ns[2] = 0;
         if (!play()) return 1;

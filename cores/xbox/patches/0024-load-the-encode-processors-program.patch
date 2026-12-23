@@ -7,6 +7,8 @@ program, and left that memory empty. The XDK's DirectSoundDoWork looks at word 6
 program holds the marker 0xCCCCCC in it. Anything else means the processor has crashed, and DirectSound
 resets the sound hardware and waits 10 ms (KeStallExecutionProcessor(10000)), so a game that calls it every
 frame (Sonic Riders) lost 10 ms of every frame. The first 2048 words are now copied as the hardware does.
+Only when the host names the memory (mcpx_apu_dsp_ep_window), which RecompArch's does with its graphics-card
+renderer; without it nothing changes.
 diff --git a/src/apu/apu_dsp.c b/src/apu/apu_dsp.c
 index bd36f2a..f933322 100644
 --- a/src/apu/apu_dsp.c
