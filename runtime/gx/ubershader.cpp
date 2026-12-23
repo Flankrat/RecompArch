@@ -7,6 +7,10 @@
 // the same with either; each choice the generator makes for one state is a branch on a constant
 // here.
 //
+// Both languages come from this one text (shader_language.h ShaderText): where HLSL and GLSL differ,
+// a mark @{HLSL@|GLSL@} holds both. Most are conditions: HLSL takes a number as a truth value, GLSL
+// wants a comparison.
+//
 // Written for every HLSL compiler the backends use (Microsoft's for D3D11, vkd3d-shader's for
 // Vulkan and under Wine/Proton). The pixel shader's TEV stages and indirect stages run in real
 // loops ([loop]) up to the counts in the constants, as Dolphin's UberShaderPixel.cpp does
@@ -22,6 +26,8 @@
 // (shadergen.h) one-line early returns compile to plain selects, with no flag; neither compiled
 // ubershader has a flag left (W3, Dec 18 2026, checked on the DXBC).
 #include "ubershader.h"
+#include "gfx.h"
+#include "shader_language.h"
 #include "vertex_loader.h"
 
 #include <cstddef>
@@ -61,10 +67,10 @@ void Uber_FillPS(UberPSParams& u, const PSKey& k)
 }
 
 static const char* kUberVS = R"(
-)" SHARED_VERTEX_HELPERS_HLSL R"(
-cbuffer VSConst : register(b0)
+)" "//@@VERTEX_HELPERS@@" R"(
+//@@CONSTANT_BLOCK@@
 {
-    row_major float4x4 proj;
+    @{row_major float4x4 proj@|float4 proj[4]@};
     float4 depthp;
     int4 materials[4];
     float4 pixelOffset;
@@ -117,42 +123,42 @@ uint texMtxInfo(uint texgenIndex) { return pick4(texgenIndex < 4u ? u_texMtx[0] 
 uint postMtxInfo(uint texgenIndex) { return pick4(texgenIndex < 4u ? u_postMtx[0] : u_postMtx[1], texgenIndex & 3u); }
 struct VSIn
 {
-    float3 pos : POSITION;
-    float3 nrm : NORMAL;
-    float3 bin : BINORMAL;
-    float3 tan : TANGENT;
-    float4 col0 : COLOR0;
-    float4 col1 : COLOR1;
-    float2 tex0 : TEXCOORD0;
-    float2 tex1 : TEXCOORD1;
-    float2 tex2 : TEXCOORD2;
-    float2 tex3 : TEXCOORD3;
-    float2 tex4 : TEXCOORD4;
-    float2 tex5 : TEXCOORD5;
-    float2 tex6 : TEXCOORD6;
-    float2 tex7 : TEXCOORD7;
-    uint3 mtx : BLENDINDICES;
+    float3 pos@{ : POSITION@|@};
+    float3 nrm@{ : NORMAL@|@};
+    float3 bin@{ : BINORMAL@|@};
+    float3 tan@{ : TANGENT@|@};
+    float4 col0@{ : COLOR0@|@};
+    float4 col1@{ : COLOR1@|@};
+    float2 tex0@{ : TEXCOORD0@|@};
+    float2 tex1@{ : TEXCOORD1@|@};
+    float2 tex2@{ : TEXCOORD2@|@};
+    float2 tex3@{ : TEXCOORD3@|@};
+    float2 tex4@{ : TEXCOORD4@|@};
+    float2 tex5@{ : TEXCOORD5@|@};
+    float2 tex6@{ : TEXCOORD6@|@};
+    float2 tex7@{ : TEXCOORD7@|@};
+    uint3 mtx@{ : BLENDINDICES@|@};
 };
 struct VSOut
 {
-    float4 pos : SV_Position;
-    float4 col0 : COLOR0;
-    float4 col1 : COLOR1;
-    float4 clipPos : TEXCOORD8;
+    float4 pos@{ : SV_Position@|@};
+    float4 col0@{ : COLOR0@|@};
+    float4 col1@{ : COLOR1@|@};
+    float4 clipPos@{ : TEXCOORD8@|@};
 #if PIXEL_LIGHTING
-    float3 normal : TEXCOORD9;
-    float3 viewPos : TEXCOORD10;
+    float3 normal@{ : TEXCOORD9@|@};
+    float3 viewPos@{ : TEXCOORD10@|@};
 #endif
-    float3 tex0 : TEXCOORD0;
-    float3 tex1 : TEXCOORD1;
-    float3 tex2 : TEXCOORD2;
-    float3 tex3 : TEXCOORD3;
-    float3 tex4 : TEXCOORD4;
-    float3 tex5 : TEXCOORD5;
-    float3 tex6 : TEXCOORD6;
-    float3 tex7 : TEXCOORD7;
+    float3 tex0@{ : TEXCOORD0@|@};
+    float3 tex1@{ : TEXCOORD1@|@};
+    float3 tex2@{ : TEXCOORD2@|@};
+    float3 tex3@{ : TEXCOORD3@|@};
+    float3 tex4@{ : TEXCOORD4@|@};
+    float3 tex5@{ : TEXCOORD5@|@};
+    float3 tex6@{ : TEXCOORD6@|@};
+    float3 tex7@{ : TEXCOORD7@|@};
 #if CLIP_DISTANCE
-    float2 clipDist : SV_ClipDistance0;
+    float2 clipDist@{ : SV_ClipDistance0@|@};
 #endif
 };
 float2 texIn(VSIn v, uint t)
@@ -202,7 +208,7 @@ float lightFactor(uint reg, uint light, float3 pos, float3 n)
         ldir = xf3(b + 10) - pos.xyz;
         float dist2 = dot(ldir, ldir); float dist = sqrt(dist2); ldir = ldir / dist;
         attn = max(0.0, dot(ldir, xf3(b + 13)));
-        attn = max(0.0, xf[b + 4] + xf[b + 5] * attn + xf[b + 6] * attn * attn) / dot(xf3(b + 7), float3(1.0, dist, dist2));
+        attn = max(0.0, @{xf[b + 4] + xf[b + 5] * attn + xf[b + 6] * attn * attn@|xfWord(b + 4u) + xfWord(b + 5u) * attn + xfWord(b + 6u) * attn * attn@}) / dot(xf3(b + 7), float3(1.0, dist, dist2));
     }
     else
     {
@@ -222,25 +228,25 @@ float4 lighting(uint c, uint a, int4 matU, int4 ambU, float4 base, float3 pos, f
     bool cMatVtx = (c & 1) != 0, aMatVtx = (a & 1) != 0;
     int4 mat = cMatVtx ? int4(round(base * 255.0)) : matU;
     int4 lacc = int4(255, 255, 255, 255);
-    if (c & 2) lacc = (c & 0x40) ? int4(round(base * 255.0)) : ambU;
+    if (@{c & 2@|(c & 2u) != 0u@}) lacc = (@{c & 0x40@|(c & 0x40u) != 0u@}) ? int4(round(base * 255.0)) : ambU;
     if (aMatVtx != cMatVtx) mat.w = aMatVtx ? int(round(base.w * 255.0)) : matU.w;
     lacc.w = 255;
-    if (a & 2) lacc.w = (a & 0x40) ? int(round(base.w * 255.0)) : ambU.w;
+    if (@{a & 2@|(a & 2u) != 0u@}) lacc.w = (@{a & 0x40@|(a & 0x40u) != 0u@}) ? int(round(base.w * 255.0)) : ambU.w;
     uint cmask = ((c >> 2) & 15u) | (((c >> 11) & 15u) << 4);
     uint amask = ((a >> 2) & 15u) | (((a >> 11) & 15u) << 4);
     LIGHT_LOOP for (uint i = 0; i < 8; i++)
-        if ((c & 2) && ((cmask >> i) & 1))
-            lacc.rgb += int3(round(lightFactor(c, i, pos, n) * float3(lightColor(i).rgb)));
+        if (@{(c & 2) && ((cmask >> i) & 1)@|(c & 2u) != 0u && ((cmask >> i) & 1u) != 0u@})
+            lacc.rgb += @{int3@|toInt3@}(round(lightFactor(c, i, pos, n) * float3(lightColor(i).rgb)));
     LIGHT_LOOP for (uint j = 0; j < 8; j++)
-        if ((a & 2) && ((amask >> j) & 1))
-            lacc.a += int(round(lightFactor(a, j, pos, n) * float(lightColor(j).a)));
+        if (@{(a & 2) && ((amask >> j) & 1)@|(a & 2u) != 0u && ((amask >> j) & 1u) != 0u@})
+            lacc.a += @{int@|toInt@}(round(lightFactor(a, j, pos, n) * float(lightColor(j).a)));
     lacc = clamp(lacc, 0, 255);
     return float4((mat * (lacc + (lacc >> 7))) >> 8) / 255.0;
 }
 )";
 
 static const char* kUberVSMain = R"(
-VSOut main(VSIn v)
+VSOut @{main@|gxVertexMain@}(VSIn v)
 {
     VSOut o;
     uint comps = u_misc.x, ntex = u_misc.y, dualTex = u_misc.z, nchan = u_misc.w;
@@ -253,7 +259,7 @@ VSOut main(VSIn v)
     bool hasN = (comps & VC_NRM) != 0, hasNBT = (comps & VC_NBT) != 0;
     // (a vertex without a normal / tangent / binormal uses the last one loaded, as the
     // specialised vertex shader does)
-    float3 rn = hasN ? v.nrm : (any(cachedNormal.xyz != 0.0) ? cachedNormal.xyz : float3(0, 0, 1));
+    float3 rn = hasN ? v.nrm : (@{any(cachedNormal.xyz != 0.0)@|any(notEqual(cachedNormal.xyz, float3(0.0, 0.0, 0.0)))@} ? cachedNormal.xyz : float3(0, 0, 1));
     float3 rt = hasNBT ? v.tan : cachedTangent.xyz, rb = hasNBT ? v.bin : cachedBinormal.xyz;
     float3 n = normalize(float3(dot(nrow(nb), rn), dot(nrow(nb + 3), rn), dot(nrow(nb + 6), rn)));
     float3 _t = float3(dot(nrow(nb), rt), dot(nrow(nb + 3), rt), dot(nrow(nb + 6), rt));
@@ -276,7 +282,7 @@ VSOut main(VSIn v)
 #endif
 
     o.tex0 = o.tex1 = o.tex2 = o.tex3 = o.tex4 = o.tex5 = o.tex6 = o.tex7 = float3(0, 0, 0);
-    [unroll] for (uint i = 0; i < 8; i++)
+    @{[unroll] @|@}for (uint i = 0; i < 8; i++)
     {
         if (i < ntex)
         {
@@ -312,15 +318,15 @@ VSOut main(VSIn v)
             }
             else if (type == 2) r = float3(lit0.x, lit0.y, 1.0);
             else r = float3(lit1.x, lit1.y, 1.0);
-            if (dualTex && type == 0)
+            if (@{dualTex@|dualTex != 0u@} && type == 0)
             {
                 uint post = postMtxInfo(i);
                 uint r0 = (post & 0x3F) * 4, r1 = ((post + 1) & 0x3F) * 4, r2 = ((post + 2) & 0x3F) * 4;
-                if ((post >> 8) & 1) r = normalize(r);
+                if (@{(post >> 8) & 1@|((post >> 8) & 1u) != 0u@}) r = normalize(r);
                 float4 rp = float4(r, 1.0);
-                r = float3(dot(float4(xf[0x200 + r0], xf[0x201 + r0], xf[0x202 + r0], xf[0x203 + r0]), rp),
-                           dot(float4(xf[0x200 + r1], xf[0x201 + r1], xf[0x202 + r1], xf[0x203 + r1]), rp),
-                           dot(float4(xf[0x200 + r2], xf[0x201 + r2], xf[0x202 + r2], xf[0x203 + r2]), rp));
+                r = float3(dot(@{float4(xf[0x200 + r0], xf[0x201 + r0], xf[0x202 + r0], xf[0x203 + r0])@|xrow(128u + r0 / 4u)@}, rp),
+                           dot(@{float4(xf[0x200 + r1], xf[0x201 + r1], xf[0x202 + r1], xf[0x203 + r1])@|xrow(128u + r1 / 4u)@}, rp),
+                           dot(@{float4(xf[0x200 + r2], xf[0x201 + r2], xf[0x202 + r2], xf[0x203 + r2])@|xrow(128u + r2 / 4u)@}, rp));
             }
             if (type == 0u && r.z == 0.0) r.xy = clamp(r.xy / 2.0, -1.0, 1.0);
             if (i == 0) o.tex0 = r; else if (i == 1) o.tex1 = r; else if (i == 2) o.tex2 = r; else if (i == 3) o.tex3 = r;
@@ -328,7 +334,7 @@ VSOut main(VSIn v)
         }
     }
 
-    o.pos = mul(proj, pos);
+    o.pos = @{mul(proj, pos)@|float4(dot(proj[0], pos), dot(proj[1], pos), dot(proj[2], pos), dot(proj[3], pos))@};
     uint ex = v.mtx.z >> 8;
     if ((ex & 12u) != 0)
     {
@@ -369,7 +375,7 @@ static_assert(offsetof(PSConstants, texMode) == 45 * 16 && sizeof(PSConstants) =
 
 // ---------------------------------------------------------------------- pixel ubershader
 static const char* kUberPS = R"(
-cbuffer PSConst : register(b0)
+//@@CONSTANT_BLOCK@@
 {
     int4 colors[4];
     int4 konst[4];
@@ -399,10 +405,9 @@ cbuffer PSConst : register(b0)
     uint4 u_order[2];
     uint4 u_ksel[2];
 };
-Texture2D tex[8] : register(t0);
-SamplerState samp[8] : register(s0);
+//@@TEXTURES@@
 //@@PIXEL_LIGHTING@@
-)" SHARED_PIXEL_HELPERS_HLSL R"(
+)" "//@@PIXEL_HELPERS@@" R"(
 int4 sampleTex(uint m, int2 uv)
 {
     int4 sampledColor;
@@ -454,7 +459,7 @@ int4 regOut(Regs g, uint i) { return i == 0 ? g.prev : i == 1 ? g.c0 : i == 2 ? 
 int3 colorIn(Regs g, uint s)
 {
     int4 r = s < 8 ? regOut(g, s >> 1) : s < 10 ? g.textemp : g.rastemp;
-    int3 picked = (s & 1) ? r.aaa : r.rgb;
+    int3 picked = @{(s & 1) ? r.aaa@|(s & 1u) != 0u ? r.aaa@} : r.rgb;
     return s < 12 ? picked : s == 12 ? int3(255, 255, 255) : s == 13 ? int3(128, 128, 128) : s == 14 ? g.konsttemp.rgb : zero.rgb;
 }
 int alphaIn(Regs g, uint s)
@@ -468,9 +473,9 @@ int tevRegular(int a, int b, int c, int d, uint bias, uint op, uint scale)
     uint sl = scale == 1 ? 1 : scale == 2 ? 2 : 0;
     int dd = (d + bv) << sl;
     int lerp = ((a << 8) + (b - a) * (c + (c >> 7))) << sl;
-    if (scale != 3) lerp += op ? 127 : 128;
+    if (scale != 3) lerp += @{op ? 127 : 128@|op != 0u ? 127 : 128@};
     lerp = lerp >> 8;
-    int r = op ? dd - lerp : dd + lerp;
+    int r = @{op ? dd - lerp@|op != 0u ? dd - lerp@} : dd + lerp;
     return scale == 3 ? r >> 1 : r;
 }
 // a TEV stage's comparison combiner (greater-than / equal on R, RG, RGB or each component): for
@@ -478,41 +483,41 @@ int tevRegular(int a, int b, int c, int d, uint bias, uint op, uint scale)
 int tevCompare(int4 a, int4 b, int4 c, uint op, uint scale, uint k, bool alpha)
 {
     bool hit;
-    if (scale == 0) hit = op ? a.r == b.r : a.r > b.r;
-    else if (scale == 1) { int x = idot(a.rgb, int3(1, 256, 0)), y = idot(b.rgb, int3(1, 256, 0)); hit = op ? x == y : x > y; }
-    else if (scale == 2) { int x = idot(a.rgb, int3(1, 256, 65536)), y = idot(b.rgb, int3(1, 256, 65536)); hit = op ? x == y : x > y; }
+    if (scale == 0) hit = @{op ? a.r == b.r@|op != 0u ? a.r == b.r@} : a.r > b.r;
+    else if (scale == 1) { int x = idot(a.rgb, int3(1, 256, 0)), y = idot(b.rgb, int3(1, 256, 0)); hit = @{op@|op != 0u@} ? x == y : x > y; }
+    else if (scale == 2) { int x = idot(a.rgb, int3(1, 256, 65536)), y = idot(b.rgb, int3(1, 256, 65536)); hit = @{op@|op != 0u@} ? x == y : x > y; }
     else
     {
         // per component (color), or alpha against alpha
         int x = alpha ? a.a : ipick4(a, k), y = alpha ? b.a : ipick4(b, k);
-        hit = op ? x == y : x > y;
+        hit = @{op@|op != 0u@} ? x == y : x > y;
     }
     return hit ? (alpha ? c.a : ipick4(c, k)) : 0;
 }
 struct PSIn
 {
-    float4 pos : SV_Position;
-    INTERP float4 col0 : COLOR0;
-    INTERP float4 col1 : COLOR1;
-    INTERP float4 clipPos : TEXCOORD8;
+    float4 pos@{ : SV_Position@|@};
+    @{INTERP @|@}float4 col0@{ : COLOR0@|@};
+    @{INTERP @|@}float4 col1@{ : COLOR1@|@};
+    @{INTERP @|@}float4 clipPos@{ : TEXCOORD8@|@};
 #if PIXEL_LIGHTING
-    INTERP float3 normal : TEXCOORD9;
-    INTERP float3 viewPos : TEXCOORD10;
+    @{INTERP @|@}float3 normal@{ : TEXCOORD9@|@};
+    @{INTERP @|@}float3 viewPos@{ : TEXCOORD10@|@};
 #endif
-    INTERP float3 tex0 : TEXCOORD0;
-    INTERP float3 tex1 : TEXCOORD1;
-    INTERP float3 tex2 : TEXCOORD2;
-    INTERP float3 tex3 : TEXCOORD3;
-    INTERP float3 tex4 : TEXCOORD4;
-    INTERP float3 tex5 : TEXCOORD5;
-    INTERP float3 tex6 : TEXCOORD6;
-    INTERP float3 tex7 : TEXCOORD7;
+    @{INTERP @|@}float3 tex0@{ : TEXCOORD0@|@};
+    @{INTERP @|@}float3 tex1@{ : TEXCOORD1@|@};
+    @{INTERP @|@}float3 tex2@{ : TEXCOORD2@|@};
+    @{INTERP @|@}float3 tex3@{ : TEXCOORD3@|@};
+    @{INTERP @|@}float3 tex4@{ : TEXCOORD4@|@};
+    @{INTERP @|@}float3 tex5@{ : TEXCOORD5@|@};
+    @{INTERP @|@}float3 tex6@{ : TEXCOORD6@|@};
+    @{INTERP @|@}float3 tex7@{ : TEXCOORD7@|@};
 };
 struct PSOut
 {
-    float4 col : SV_Target0;
-    float4 col1 : SV_Target1;
-    float depth : SV_Depth;
+    float4 col@{ : SV_Target0@|@};
+    float4 col1@{ : SV_Target1@|@};
+    float depth@{ : SV_Depth@|@};
 };
 float3 texIn(PSIn i, uint t)
 {
@@ -523,11 +528,11 @@ int2 fixUV(PSIn i, uint t, uint ntex)
 {
     float3 tc = texIn(i, t);
     float2 uvf = (tc.z == 0.0) ? tc.xy : tc.xy / tc.z;
-    int2 fixedCoordinate = int2(uvf * float2(texDim[t].zw) * 128.0);
+    int2 fixedCoordinate = @{int2@|toInt2@}(uvf * float2(texDim[t].zw) * 128.0);
     return t < ntex ? fixedCoordinate : int2(0, 0);
 }
 
-PSOut main(PSIn i)
+PSOut @{main@|gxPixelMain@}(PSIn i)
 {
     PSOut o;
 #if PIXEL_LIGHTING
@@ -544,7 +549,7 @@ PSOut main(PSIn i)
 
     // the indirect stages' texture values
     int3 iindtex0 = int3(0, 0, 0), iindtex1 = int3(0, 0, 0), iindtex2 = int3(0, 0, 0), iindtex3 = int3(0, 0, 0);
-    [loop] for (uint is = 0; is < min(nind, 4u); is++)
+    @{[loop] @|@}for (uint is = 0; is < min(nind, 4u); is++)
     {
         {
             uint map = (indOrder >> (6 * is)) & 7, coord = (indOrder >> (6 * is + 3)) & 7;
@@ -554,7 +559,7 @@ PSOut main(PSIn i)
         }
     }
 
-    [loop] for (uint n = 0; n < min(nstages, 16u); n++)
+    @{[loop] @|@}for (uint n = 0; n < min(nstages, 16u); n++)
     {
         {
             uint ordReg = pick4(u_order[(n / 2) >> 2], (n / 2) & 3);
@@ -579,9 +584,9 @@ PSOut main(PSIn i)
                 uint fshift = fmt == 0 ? 0 : fmt == 1 ? 3 : fmt == 2 ? 4 : 5;
                 int3 crd = iind >> fshift;
                 int badd = fmt == 0 ? -128 : 1;
-                if (bias & 1) crd.x += badd;
-                if (bias & 2) crd.y += badd;
-                if (bias & 4) crd.z += badd;
+                if (@{bias & 1@|(bias & 1u) != 0u@}) crd.x += badd;
+                if (@{bias & 2@|(bias & 2u) != 0u@}) crd.y += badd;
+                if (@{bias & 4@|(bias & 4u) != 0u@}) crd.z += badd;
                 uint mtxIdx = 2 * ((mid & 3) - 1), mtxId = mid >> 2;
                 int4 m0 = mtxIdx == 0 ? indMtx[0] : mtxIdx == 2 ? indMtx[2] : indMtx[4];
                 int4 m1 = mtxIdx == 0 ? indMtx[1] : mtxIdx == 2 ? indMtx[3] : indMtx[5];
@@ -594,7 +599,7 @@ PSOut main(PSIn i)
             {
                 wrappedcoord.x = sw == 0 ? fuv.x : sw >= 6 ? 0 : fuv.x & (((256 >> (sw - 1)) << 7) - 1);
                 wrappedcoord.y = tw == 0 ? fuv.y : tw >= 6 ? 0 : fuv.y & (((256 >> (tw - 1)) << 7) - 1);
-                if (fb) tevcoord.xy += wrappedcoord + indtevtrans;
+                if (@{fb@|fb != 0u@}) tevcoord.xy += wrappedcoord + indtevtrans;
                 else tevcoord.xy = wrappedcoord + indtevtrans;
                 tevcoord.xy = (tevcoord.xy << 8) >> 8;
             }
@@ -638,9 +643,9 @@ PSOut main(PSIn i)
             else
                 rc = td.rgb + int3(tevCompare(ta, tb, tc, cop, cscale, 0, false), tevCompare(ta, tb, tc, cop, cscale, 1, false),
                                    tevCompare(ta, tb, tc, cop, cscale, 2, false));
-            rc = cclamp ? clamp(rc, int3(0, 0, 0), int3(255, 255, 255)) : clamp(rc, int3(-1024, -1024, -1024), int3(1023, 1023, 1023));
+            rc = @{cclamp@|cclamp != 0u@} ? clamp(rc, int3(0, 0, 0), int3(255, 255, 255)) : clamp(rc, int3(-1024, -1024, -1024), int3(1023, 1023, 1023));
             int ra = abias != 3 ? tevRegular(ta.a, tb.a, tc.a, td.a, abias, aop, ascale) : td.a + tevCompare(ta, tb, tc, aop, ascale, 3, true);
-            ra = aclamp ? clamp(ra, 0, 255) : clamp(ra, -1024, 1023);
+            ra = @{aclamp@|aclamp != 0u@} ? clamp(ra, 0, 255) : clamp(ra, -1024, 1023);
             if (cdest == 0) g.prev.rgb = rc; else if (cdest == 1) g.c0.rgb = rc; else if (cdest == 2) g.c1.rgb = rc; else g.c2.rgb = rc;
             if (adest == 0) g.prev.a = ra; else if (adest == 1) g.c0.a = ra; else if (adest == 2) g.c1.a = ra; else g.c2.a = ra;
         }
@@ -666,8 +671,8 @@ PSOut main(PSIn i)
     // depth (with z freeze, from the plane of the last triangle drawn before the freeze)
     uint flags = u_misc2.z;
     float2 screenpos = i.pos.xy * efbScale.xy;
-    int zCoord = (flags & 4u) ? int(zSlope.z + zSlope.x * screenpos.x + zSlope.y * screenpos.y)
-                              : int(depthParams.x) + int((i.clipPos.z / i.clipPos.w) * depthParams.y);
+    int zCoord = @{(flags & 4u) ? int@|(flags & 4u) != 0u ? toInt@}(zSlope.z + zSlope.x * screenpos.x + zSlope.y * screenpos.y)
+                              : int(depthParams.x) + @{int@|toInt@}((i.clipPos.z / i.clipPos.w) * depthParams.y);
     zCoord = clamp(zCoord, 0, 16777215);
     uint zop = (u_misc1.y >> 2) & 3;
     if (zop != 0 && nstages > 0)
@@ -676,10 +681,10 @@ PSOut main(PSIn i)
         zCoord = zCoord & 0xFFFFFF;
     }
     // (the specialized shader writes the depth only for a z texture; the rasterized one otherwise)
-    o.depth = u_misc2.y ? float(zCoord) / 16777216.0 : i.pos.z;
+    o.depth = @{u_misc2.y@|u_misc2.y != 0u@} ? float(zCoord) / 16777216.0 : i.pos.z;
 
     // RGBA6 dithering (flag bit 0: a 2x2 pattern added before the colour drops to 6 bits)
-    if (flags & 1u)
+    if (@{flags & 1u@|(flags & 1u) != 0u@})
     {
         int2 dither = int2(i.pos.xy) & 1;
         prev.rgb = (prev.rgb - (prev.rgb >> 6)) + (dither.x ^ dither.y) * 2 + dither.y;
@@ -691,17 +696,17 @@ PSOut main(PSIn i)
     if (fsel >= 2u)
     {
         float ze = fproj == 0 ? (fogF.x * 16777216.0) / float(fogI.y - (zCoord >> fogI.w)) : fogF.x * float(zCoord) / 16777216.0;
-        if (frange)
+        if (@{frange@|frange != 0u@})
         {
             float offset = (2.0 * (i.pos.x / fogF.w)) - 1.0 - fogF.z;
-            float floatindex = clamp(9.0 - abs(offset) * 9.0, 0.0, 9.0);
+            float floatindex = @{clamp@|clampFloat@}(9.0 - abs(offset) * 9.0, 0.0, 9.0);
             uint indexlower = uint(floatindex); uint indexupper = indexlower + 1u;
             float klower = fogRange[indexlower >> 2u][indexlower & 3u];
             float kupper = fogRange[indexupper >> 2u][indexupper & 3u];
             float kk = lerp(klower, kupper, frac(floatindex));
             ze *= sqrt(offset * offset + kk * kk) / kk;
         }
-        float fog = clamp(ze - fogF.y, 0.0, 1.0);
+        float fog = @{clamp@|clampFloat@}(ze - fogF.y, 0.0, 1.0);
         if (fsel == 4) fog = 1.0 - exp2(-8.0 * fog);
         else if (fsel == 5) fog = 1.0 - exp2(-8.0 * fog * fog);
         else if (fsel == 6) fog = exp2(-8.0 * (1.0 - fog));
@@ -712,7 +717,7 @@ PSOut main(PSIn i)
 
     // a logic op approximated by blending: the part the pixel shader does (the blend state does
     // the rest)
-    if (flags & 8u)
+    if (@{flags & 8u@|(flags & 8u) != 0u@})
     {
         uint lop = (flags >> 4) & 15u;
         if (lop == 0u || lop == 5u) prev = int4(0, 0, 0, 0);
@@ -722,31 +727,151 @@ PSOut main(PSIn i)
 
     bool rgba6 = u_misc1.w == 1;
     o.col.rgb = rgba6 ? float3(prev.rgb >> 2) / 63.0 : float3(prev.rgb) / 255.0;
-    int outA = u_misc2.x ? alphaRef.z : prev.a;
+    int outA = @{u_misc2.x@|u_misc2.x != 0u@} ? alphaRef.z : prev.a;
     o.col.a = rgba6 ? float(outA >> 2) / 63.0 : float(outA) / 255.0;
     o.col1 = float4(0.0, 0.0, 0.0, float(prev.a) / 255.0);
     return o;
 }
 )";
 
-static std::string WithDefines(const char* body)
+// The structs above get their values from, and give them to, GLSL's global inputs and outputs here
+// (shadergen.cpp writePixelInterfaceGlsl has the why)
+static const char* kUberVSMainGLSL = R"(
+layout(location = 0) in float3 inPos;
+layout(location = 1) in float3 inNrm;
+layout(location = 2) in float3 inBin;
+layout(location = 3) in float3 inTan;
+layout(location = 4) in float4 inCol0;
+layout(location = 5) in float4 inCol1;
+layout(location = 6) in float2 inTex0;
+layout(location = 7) in float2 inTex1;
+layout(location = 8) in float2 inTex2;
+layout(location = 9) in float2 inTex3;
+layout(location = 10) in float2 inTex4;
+layout(location = 11) in float2 inTex5;
+layout(location = 12) in float2 inTex6;
+layout(location = 13) in float2 inTex7;
+layout(location = 14) in uint3 inMtx;
+void main()
 {
+    VSOut o = gxVertexMain(VSIn(inPos, inNrm, inBin, inTan, inCol0, inCol1, inTex0, inTex1, inTex2, inTex3, inTex4, inTex5, inTex6, inTex7, inMtx));
+    gl_Position = o.pos;
+#if VULKAN_POINT_SIZE
+    gl_PointSize = 1.0;
+#endif
+    outChannelColor0 = o.col0;
+    outChannelColor1 = o.col1;
+    outGxClipPosition = o.clipPos;
+#if PIXEL_LIGHTING
+    outLightingNormal = o.normal;
+    outLightingViewPosition = o.viewPos;
+#endif
+    outGeneratedCoordinate0 = o.tex0;
+    outGeneratedCoordinate1 = o.tex1;
+    outGeneratedCoordinate2 = o.tex2;
+    outGeneratedCoordinate3 = o.tex3;
+    outGeneratedCoordinate4 = o.tex4;
+    outGeneratedCoordinate5 = o.tex5;
+    outGeneratedCoordinate6 = o.tex6;
+    outGeneratedCoordinate7 = o.tex7;
+#if CLIP_DISTANCE
+    gl_ClipDistance[0] = o.clipDist.x;
+    gl_ClipDistance[1] = o.clipDist.y;
+#endif
+}
+)";
+static const char* kUberPSMainGLSL = R"(
+layout(location = 0) INTERP in float4 inCol0;
+layout(location = 1) INTERP in float4 inCol1;
+layout(location = 2) INTERP in float4 inClipPos;
+#if PIXEL_LIGHTING
+layout(location = 3) INTERP in float3 inNormal;
+layout(location = 4) INTERP in float3 inViewPos;
+#endif
+layout(location = 5) INTERP in float3 inTex0;
+layout(location = 6) INTERP in float3 inTex1;
+layout(location = 7) INTERP in float3 inTex2;
+layout(location = 8) INTERP in float3 inTex3;
+layout(location = 9) INTERP in float3 inTex4;
+layout(location = 10) INTERP in float3 inTex5;
+layout(location = 11) INTERP in float3 inTex6;
+layout(location = 12) INTERP in float3 inTex7;
+#if DUAL_SOURCE
+layout(location = 0, index = 0) out float4 outColor;
+layout(location = 0, index = 1) out float4 outSecondBlendSource;
+#else
+layout(location = 0) out float4 outColor;
+#endif
+void main()
+{
+    PSOut o = gxPixelMain(PSIn(gl_FragCoord, inCol0, inCol1, inClipPos,
+#if PIXEL_LIGHTING
+                               inNormal, inViewPos,
+#endif
+                               inTex0, inTex1, inTex2, inTex3, inTex4, inTex5, inTex6, inTex7));
+    outColor = o.col;
+#if DUAL_SOURCE
+    outSecondBlendSource = o.col1;
+#endif
+    gl_FragDepth = o.depth;
+}
+)";
+
+static std::string WithDefines(const std::string& body)
+{
+    std::string defines;
+    if (ShaderIsGlsl())   // (GLSL's #if doesn't take an undefined name as 0, so every name gets a value)
+        defines = std::string("#define PIXEL_LIGHTING ") + (g_pixelLighting ? "1" : "0") + "\n#define CLIP_DISTANCE " +
+                  (g_gxClipDistance ? "1" : "0") + "\n#define SCALAR_TEV_MASK " + (g_gxScalarTevMask ? "1" : "0") + "\n#define DUAL_SOURCE " +
+                  (g_glslDualSource ? "1" : "0") + "\n#define VULKAN_POINT_SIZE " +
+                  (g_shaderLanguage == ShaderLanguage::GlslVulkan ? "1" : "0") + "\n";
+    else
+        defines = std::string(g_pixelLighting ? "#define PIXEL_LIGHTING 1\n" : "") +   // (#if of an undefined name: 0)
+                  (g_gxClipDistance ? "#define CLIP_DISTANCE 1\n" : "") +              // (shadergen.h)
+                  (g_gxScalarTevMask ? "#define SCALAR_TEV_MASK 1\n" : "");            // (shadergen.h: ARM Mali)
     // the vertex component bits (vertex_loader.h), as the specialized shaders test them
     return "#define VC_NRM " + std::to_string((unsigned)VC_NRM) + "u\n#define VC_NBT " + std::to_string((unsigned)VC_NBT) +
            "u\n#define VC_COL0 " + std::to_string((unsigned)VC_COL0) + "u\n#define VC_COL1 " + std::to_string((unsigned)VC_COL1) +
-           "u\n#define VC_TEX0 " + std::to_string((unsigned)VC_TEX0) + "u\n" +
-           (g_pixelLighting ? "#define PIXEL_LIGHTING 1\n" : "") +   // (#if of an undefined name: 0)
-           (g_gxClipDistance ? "#define CLIP_DISTANCE 1\n" : "") +   // (shadergen.h)
-           (g_gxScalarTevMask ? "#define SCALAR_TEV_MASK 1\n" : "") +   // (shadergen.h: ARM Mali)
+           "u\n#define VC_TEX0 " + std::to_string((unsigned)VC_TEX0) + "u\n" + defines +
            "#define INTERP " + g_interpModifier + "\n" + body;   // (anti-aliasing's interpolation: shadergen.h)
 }
 
-std::string GenerateUberVertexShader() { return WithDefines((std::string(kUberVS) + kGxLightingHLSL + kUberVSMain).c_str()); }
+// A "//@@NAME@@" placeholder in the texts above, replaced by what this language has there
+static void Fill(std::string& text, const char* placeholder, const std::string& with)
+{
+    text.replace(text.find(placeholder), strlen(placeholder), with);
+}
+
+std::string GenerateUberVertexShader()
+{
+    std::string vs = ShaderText(kUberVS) + ShaderText(kGxLightingHLSL) + ShaderText(kUberVSMain);
+    if (!ShaderIsGlsl())
+    {
+        Fill(vs, "//@@VERTEX_HELPERS@@", SHARED_VERTEX_HELPERS_HLSL);
+        Fill(vs, "//@@CONSTANT_BLOCK@@", "cbuffer VSConst : register(b0)");
+        return WithDefines(vs);
+    }
+    Fill(vs, "//@@VERTEX_HELPERS@@", GlslXfBuffer(true) + SHARED_XF_READ_HELPERS_GLSL SHARED_ISNAN_HLSL SHARED_COMPONENT_PICK_HLSL "#define LIGHT_LOOP\n");
+    Fill(vs, "//@@CONSTANT_BLOCK@@", GlslConstantBlock(true, "VSConst"));
+    return GlslShader(true, GfxVtx_All, 0, true, WithDefines(vs + GlslVertexOutputs(8) + kUberVSMainGLSL));
+}
+
 std::string GenerateUberPixelShader()
 {
-    // per-pixel lighting's functions where the marker is (after the textures, before main)
-    std::string ps = kUberPS;
-    size_t at = ps.find("//@@PIXEL_LIGHTING@@");
-    ps.replace(at, strlen("//@@PIXEL_LIGHTING@@"), g_pixelLighting ? PixelLightingHLSL() : std::string());
-    return WithDefines(ps.c_str());
+    std::string ps = ShaderText(kUberPS);
+    // per-pixel lighting's functions come after the textures, before main
+    Fill(ps, "//@@PIXEL_LIGHTING@@", g_pixelLighting ? PixelLightingHLSL() : std::string());
+    if (!ShaderIsGlsl())
+    {
+        Fill(ps, "//@@CONSTANT_BLOCK@@", "cbuffer PSConst : register(b0)");
+        Fill(ps, "//@@TEXTURES@@", "Texture2D tex[8] : register(t0);\nSamplerState samp[8] : register(s0);");
+        Fill(ps, "//@@PIXEL_HELPERS@@", SHARED_PIXEL_HELPERS_HLSL);
+        return WithDefines(ps);
+    }
+    Fill(ps, "//@@CONSTANT_BLOCK@@", GlslConstantBlock(false, "PSConst"));
+    Fill(ps, "//@@TEXTURES@@", GlslTextures(0xFF));
+    Fill(ps, "//@@PIXEL_HELPERS@@",
+         SHARED_COMPONENT_PICK_HLSL SHARED_IPICK4_HLSL SHARED_IPICK3_HLSL SHARED_IDOT3_HLSL SHARED_IDOT4_HLSL SHARED_TEXTURE_COORDINATE_GLSL
+             SHARED_SAMPLE_ANY_MAP_GLSL);
+    return GlslShader(false, 0, 0xFF, g_pixelLighting, WithDefines(ps + kUberPSMainGLSL));
 }
