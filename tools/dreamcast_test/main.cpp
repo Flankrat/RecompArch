@@ -1940,6 +1940,63 @@ static void CheckSoundTiming()
         CHECK(exact && m.arm.cycles > 0);
     }
 }
+
+// sound_l1.s and sound_l2.s beside this file, assembled as sound_arm.s says
+static const uint32_t SOUND_L1[] = {
+    0xE59F0020, 0xE3A02A01, 0xE5921000, 0xE3510000, 0x0AFFFFFC, 0xE3A01040,
+    0xE58010B4, 0xE3A01001, 0xE5821004, 0xEAFFFFFE, 0x00802800,
+};
+static const uint32_t SOUND_L2[] = {
+    0xEA000016, 0xEAFFFFFE, 0xEAFFFFFE, 0xEAFFFFFE, 0xEAFFFFFE, 0xEAFFFFFE,
+    0xEAFFFFFE, 0xE59F8080, 0xE5989000, 0xE2099007, 0xE3A0AA01, 0xE59AB000,
+    0xE08AC10B, 0xE58C9004, 0xE28BB001, 0xE58AB000, 0xE3590001, 0x03A0B040,
+    0x13A0B080, 0xE59FC054, 0xE58CB000, 0xE3A0B001, 0xE588B004, 0xE25EF004,
+    0xE59F0044, 0xE3A01040, 0xE58010A8, 0xE3A01080, 0xE58010AC, 0xE3A01000,
+    0xE58010B0, 0xE59F102C, 0xE58010A4, 0xE3A010C0, 0xE580109C, 0xE3A010F0,
+    0xE3A020F0, 0xE2803090, 0xE8830006, 0xE321F093, 0xEAFFFFFE, 0x00802D00,
+    0x008028A4, 0x00802800, 0x000007FF,
+};
+
+// When the sound processor itself enables an interrupt to the main processor (28B4) during a look of the main
+// processor's, the chip is looked at every sample from then on: the interrupt comes in the main cycle of the sample
+// that brings timer A over FF, not at the next look of the every-32-samples rate set when the processor was let go
+static void CheckSoundL1()
+{
+    constexpr uint32_t REGS = 0xA0700000, MEM = 0xA0800000;
+    auto p = std::make_unique<DcMachine>();
+    DcMachine& m = *p;
+    Put(m, 0x8C010000, {0xAFFE, 0x0009});
+    Start(m, 0x8C010000);
+    for (size_t i = 0; i < std::size(SOUND_L1); i++) m.Write(MEM + uint32_t(i) * 4, SOUND_L1[i], 4);
+    m.Write(REGS + 0x2C00, 0, 4);
+    m.Run(m.now() + DC_CLOCK / 1000);
+    m.Write(REGS + 0x2890, 0xF0, 4);                    // timer A every sample from F0: over FF 16 samples on
+    m.Write(MEM + 0x1000, 1, 4);                        // now the sound processor enables it for us, inside a look of ours
+    for (int i = 0; i < 100000 && !m.Read(MEM + 0x1004, 4); i++) m.Run(m.now() + 50);
+    for (int i = 0; i < 400000 && !(m.irq_state[1] & 2); i++) m.Run(m.now() + 1);
+    const uint64_t seen = m.now();
+    const uint32_t count = m.Read(REGS + 0x2890, 4) & 0xFF;    // steps since the overflow (a look: brings it up to now)
+    const uint64_t over = m.sound_samples - 1 - count, at = (over * 2'000'000 + 440) / 441;
+    CHECK((m.irq_state[1] & 2) && seen >= at && seen < at + 8);
+}
+
+// Two fast-interrupt sources pending at once (timers A and B over FF in the same sample, levels 1 and 2). The handler
+// clears its own source and then says done (2D04); the second source is still pending and enabled, so its fast
+// interrupt follows at once (dc_aica.h: 2D04 looks again)
+static void CheckSoundSecondSource()
+{
+    constexpr uint32_t REGS = 0xA0700000, MEM = 0xA0800000, OUT = MEM + 0x1000;
+    auto p = std::make_unique<DcMachine>();
+    DcMachine& m = *p;
+    Put(m, 0x8C010000, {0xAFFE, 0x0009});
+    Start(m, 0x8C010000);
+    for (size_t i = 0; i < std::size(SOUND_L2); i++) m.Write(MEM + uint32_t(i) * 4, SOUND_L2[i], 4);
+    m.Write(REGS + 0x2C00, 0, 4);
+    m.Run(m.now() + DC_CLOCK / 1000);                   // 44 samples: both timers went over FF after 16
+    (void)m.Read(REGS + 0x2890, 4);
+    CHECK(Word(m, OUT) == 2 && Word(m, OUT + 4) == 1 && Word(m, OUT + 8) == 2);
+    CHECK(m.arm.strays == 0 && m.arm.undefined == 0);
+}
 #ifdef DC_IMAGE
 // --image: the player's own disc through the shared reader (runtime/disc). Both count sectors from 0 behind the
 // lead-in, and both put a GD-ROM's high density area at 45000, so the numbers pass through unchanged.
@@ -1990,7 +2047,7 @@ int main(int argc, char** argv)
         if (a == "--check")
         {
             CheckMemory(), CheckLimits(), CheckTransfers(), CheckScanLines(), CheckTimers(), CheckWatchdog(), CheckInterrupts(), CheckTwo(), CheckBeam(), CheckDrawing(), CheckFlags(), CheckVmu(), CheckDisc();
-            CheckCrashes(), CheckDrawStart(), CheckShown(), CheckMoreInterrupts(), CheckMoreTransfers(), CheckVmuGuards(), CheckKeyboard(), CheckLists(), CheckMoreDrawing(), CheckManyLayers(), CheckParts(), CheckSorted(), CheckSmallerCopies(), CheckOverwrittenCode(), CheckBios(), CheckCalls(), CheckSaves(), CheckSound(), CheckSoundModes(), CheckSoundTiming();
+            CheckCrashes(), CheckDrawStart(), CheckShown(), CheckMoreInterrupts(), CheckMoreTransfers(), CheckVmuGuards(), CheckKeyboard(), CheckLists(), CheckMoreDrawing(), CheckManyLayers(), CheckParts(), CheckSorted(), CheckSmallerCopies(), CheckOverwrittenCode(), CheckBios(), CheckCalls(), CheckSaves(), CheckSound(), CheckSoundModes(), CheckSoundTiming(), CheckSoundL1(), CheckSoundSecondSource();
             std::printf("%s\n", bad ? "FAILED" : "all right");
             return bad != 0;
         }

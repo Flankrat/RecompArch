@@ -70,7 +70,7 @@ void DcAica::Write(uint32_t offset, uint32_t v, int size, bool from_sound_cpu)
         break;
     case MCIRE: mci_pending &= ~low; break;
     case IRQR:
-        if (low & 1) fiq = false;
+        if (low & 1) fiq = false, Check();          // done: a source still pending and enabled asks again at once
         break;
     case ARMRST:
         if (held && !(low & 1)) released = true;

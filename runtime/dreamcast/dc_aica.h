@@ -20,7 +20,9 @@
 //   - its interrupt comes when the count goes from FF to 00, 256 - v steps after v was written (MAME's when the
 //     count reaches FF, one step earlier);
 //   - the fast interrupt is raised whenever something new is pending and enabled (a timer, a write of bit 5,
-//     a write of the enables), with the level of the lowest such source; a write of 1 to 2D04 lowers it (as MAME).
+//     a write of the enables), with the level of the lowest such source; a write of 1 to 2D04 lowers it and looks
+//     again, so a second source still pending and enabled asks at once (MAME only lowers it; a chip whose line
+//     follows its pending sources would ask again; KallistiOS's driver clears its source before writing 2D04).
 #pragma once
 #include <cstdint>
 
