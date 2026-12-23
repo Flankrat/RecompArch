@@ -3,6 +3,7 @@
 #include "fakes.h"
 #include "gx/gx_state.h"
 #include "gx/gx_stats.h"
+#include "gx/quad_shaders.h"
 #include "gx/shader_language.h"
 #include "gx/shadergen.h"
 #include "gx/ubershader.h"
@@ -80,6 +81,8 @@ bool g_dumpTextures = false;
 bool g_pixelLighting = false, g_gxClipDistance = false, g_gxScalarTevMask = false;
 ShaderLanguage g_shaderLanguage = ShaderLanguage::HLSL;
 bool g_glslDualSource = true;
+bool NativeShadersWanted() { return false; }
+std::string QuadShaderText(const char* entry, uint32_t samples) { return std::format("// quad {} {}\n", entry, samples); }
 const char* g_interpModifier = "";
 bool g_gfxSampleShading = false;
 uint32_t g_viFieldCount = 0;
