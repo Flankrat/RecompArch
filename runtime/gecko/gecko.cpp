@@ -64,15 +64,7 @@ void ReadTextSections(const std::filesystem::path& dol)
 // header 00D0C0DE 00D0C0DE): the address of its first line, or 0
 uint32_t FindListInGuest(const std::string& dataDir)
 {
-    std::vector<uint8_t> d = ReadFile(std::filesystem::path(dataDir) / "sys" / "main.dol");
-    if (d.size() < 0x100) return 0;
-    auto be = [&](size_t o) { return (uint32_t)d[o] << 24 | d[o + 1] << 16 | d[o + 2] << 8 | d[o + 3]; };
-    for (int i = 7; i < 18; i++)
-    {
-        uint32_t off = be(4 * i), addr = be(0x48 + 4 * i), size = be(0x90 + 4 * i);
-        if (size >= 16 && off + 8 <= d.size() && be(off) == 0x00D0C0DE && be(off + 4) == 0x00D0C0DE) return addr + 8;
-    }
-    return 0;
+    return Gecko_ListInDol(ReadFile(std::filesystem::path(dataDir) / "sys" / "main.dol"));
 }
 
 bool IsCode(uint32_t a)
