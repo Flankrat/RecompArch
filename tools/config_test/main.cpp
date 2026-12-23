@@ -1067,7 +1067,12 @@ static void SettingsTable()
                 if (back != value) { printf("  %s %s = %s comes back as %s\n", l.section.c_str(), key.c_str(), value.c_str(), back.c_str()); picks = false; }
                 picks &= !label.empty() && values.insert(value).second && labels.insert(label).second;
             }
-            if (r.kind == SettingKind::Choice) start &= values.count(TextValue(text, l.section, key)) == 1;
+            const std::string first = TextValue(text, l.section, key);
+            if (r.kind == SettingKind::Choice) start &= values.count(first) == 1;
+            // (an on/off setting is a switch, and nothing else is one)
+            if (r.kind != SettingKind::Special) start &= (first == "true" || first == "false") == (r.kind == SettingKind::Switch);
+            // a console family says itself what a running game takes at once
+            if (const RaSetting* f = FamilySettings_Row(l.section.substr(1, l.section.size() - 2) + "." + key)) start &= l.restart == !f->live;
             if (l.high > l.low && l.section[1] != 'x')
                 for (const double v : { l.low - 1, l.high + 1 })
                 {
@@ -1079,9 +1084,14 @@ static void SettingsTable()
     CHECK(picks);
     CHECK(start);
     CHECK(limits);
+    // the names of the languages are the values' own
+    for (const auto& [value, label] : Setting_Choices(*Setting_LineFor(*Settings_Find("console_language"), "wii")))
+        CHECK(value.substr(1) == label.substr(1) && std::toupper((unsigned char)value[0]) == label[0]);
+    CHECK(Setting_Choices(*Setting_LineFor(*Settings_Find("console_language"), "wii")).size() == 7);
     // one row, another line for each console
     const SettingRow* res = Settings_Find("internal_resolution");
     CHECK(res && Setting_LineFor(*res, "wii")->keys == "internal_scale" && Setting_LineFor(*res, "x360")->keys == "xbox_scale" && !Setting_LineFor(*res, "xbox"));
+    CHECK(!Setting_LineFor(*res, "wii")->restart && Setting_LineFor(*res, "x360")->restart && Setting_LineFor(*Settings_Find("anti_aliasing"), "gc")->restart);
     CHECK(Setting_LineFor(*Settings_Find("vsync"), "xbox") && !Settings_Find("no_such") && !Settings_RowOfLine("[Input]", "wiimote5"));
 }
 
@@ -1130,6 +1140,56 @@ static void ByLine(const fs::path& tmp)
     CHECK(Config_SetConsolesLine(ini, ci, V, scale, &two) && Config_LineIsOwn(V, scale) && FileText(ci).find("internal_scale = 2") != std::string::npos);
     Config_Switch(ini);
     CHECK(FileText(ini) == globalText);
+
+    // a console's value while a game is in use whose console or own settings have changes not saved yet (the
+    // volume keys): they stay, whichever console the value is for, and nothing but the value changes
+    const std::string gc = (hub / "consoles" / "gc.ini").string(), five = "5";
+    std::ofstream(ci, std::ios::binary) << mark << "[Video]\ninternal_scale = 3\nvsync = true\n";
+    std::ofstream(gi, std::ios::binary) << mark << "[Video]\nanisotropy = 8\n";
+    Config_UseLayered(ini, gi, ci);
+    g_config.volume = 25;
+    g_config.bind[0] = "Y";
+    const std::string inUse = Config_Text(g_config), below = Config_Text(Config_Below()), global = Config_Text(Config_Global()), gameText = FileText(gi);
+    auto untouched = [&] {
+        return Config_Text(g_config) == inUse && Config_Text(Config_Below()) == below && Config_Text(Config_Global()) == global && Config_Path() == gi &&
+               Config_Layered() && !Config_EditsConsole() && Config_LineIsOwn(V, "anisotropy") && Config_LineBelowIsConsoles(V, "vsync") && !Config_LineIsOwn(V, "vsync");
+    };
+    CHECK(Config_SetConsolesLine(ini, gc, V, scale, &five) && untouched());   // (another console's)
+    CHECK(Config_ConsolesLine(ini, gc, V, scale, &own) == "5" && own && Config_ConsolesLine(ini, gc, V, "vsync", &own) == "false" && !own && untouched());
+    CHECK(Config_SetConsolesLine(ini, gc, V, scale, nullptr) && untouched());
+    CHECK(Config_SetConsolesLine(ini, ci, V, scale, &five) && g_config.internalScale == 5 && Config_Below().internalScale == 5);   // (its own console's)
+    g_config.internalScale = 3;
+    CHECK(g_config.volume == 25 && g_config.bind[0] == "Y" && Config_Text(g_config) == inUse && FileText(gi) == gameText && FileText(ini) == globalText);
+    g_config.internalScale = 5;
+    // where the game has a value of its own, that one stays
+    const std::string two16 = "16";
+    CHECK(Config_SetConsolesLine(ini, ci, V, "anisotropy", &two16) && g_config.anisotropy == 8 && Config_Below().anisotropy == 16);
+    CHECK(Config_SetConsolesLine(ini, ci, V, "anisotropy", nullptr) && g_config.anisotropy == 8 && Config_Below().anisotropy == 1);
+    // no such line, whatever the value: nothing is set or made
+    const std::string empty;
+    fs::remove(gc);
+    CHECK(!Config_SetLine(V, "no_such", "") && !Config_SetConsolesLine(ini, gc, V, "no_such", &empty) && !fs::exists(gc));
+    CHECK(Config_SetConsolesLine(ini, gc, V, scale, nullptr) && !fs::exists(gc));   // (nothing to take out: no file for it)
+    // one value of a console family: the others of it don't become the console's own
+    CHECK(Config_SetConsolesLine(ini, gc, "[x360]", "anisotropy", &two) && FileText(gc).find("anisotropy = 2") != std::string::npos && FileText(gc).find("language") == std::string::npos);
+    // a file that can't be written (its folder is gone, and a file has the name): said so both ways, and nothing changes
+    const fs::path lost = hub / "lost";
+    const std::string page = (lost / "wii.ini").string();
+    fs::create_directories(lost);
+    std::ofstream(page, std::ios::binary) << mark << "[Video]\ninternal_scale = 3\n";
+    Config_UseConsole(ini, page);
+    fs::remove_all(lost);
+    std::ofstream(lost) << "x";
+    CHECK(!Config_SetConsolesLine(ini, page, V, scale, &five) && !Config_SetConsolesLine(ini, page, V, scale, nullptr));
+    CHECK(g_config.internalScale == 3 && Config_LineIsOwn(V, scale) && !Config_ResetLine(V, scale));
+    Config_Switch(ini);
+    // a global value not saved yet counts for the consoles too
+    g_config.volume = 40;
+    CHECK(Config_ConsolesLine(ini, gc, "[System]", "volume") == "40");
+    Config_Switch((hub / "other.ini").string());
+    // reading without a global file makes none
+    const fs::path none = tmp / "ByLineNone";
+    CHECK(Config_ConsolesLine((none / "config.ini").string(), (none / "c.ini").string(), V, scale) == "3" && !fs::exists(none));
 }
 
 int main()

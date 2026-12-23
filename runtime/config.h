@@ -209,14 +209,14 @@ bool Config_SetLine(const std::string& section, const std::string& key, const st
 // below is the console's, and putting that one back (saved)
 bool Config_LineIsOwn(const std::string& section, const std::string& key);
 bool Config_LineBelowIsConsoles(const std::string& section, const std::string& key);
-void Config_ResetLine(const std::string& section, const std::string& key);
+bool Config_ResetLine(const std::string& section, const std::string& key);   // (false: not saved)
 // The value a console's games get, whatever file is in use; own: whether the console's file has one, or
-// it is the global one
+// it is the global one. Nothing is written, and the settings in use aren't touched.
 std::string Config_ConsolesLine(const std::string& hubFile, const std::string& consoleFile, const std::string& section,
                                 const std::string& key, bool* own = nullptr);
 // Sets it in the console's file, or takes it out there (value nullptr: the global one counts again). The
-// settings in use stay the ones in use, with the new value where they lie on top of that file. False:
-// not a value it can hold, or not written.
+// settings in use stay the ones in use, also with changes not saved yet, and get this one value where they lie
+// on top of that file. False, and nothing changed: not a value it can hold, or not written.
 bool Config_SetConsolesLine(const std::string& hubFile, const std::string& consoleFile, const std::string& section,
                             const std::string& key, const std::string* value);
 
