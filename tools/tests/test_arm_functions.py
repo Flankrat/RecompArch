@@ -378,6 +378,82 @@ class ArmFunctions(unittest.TestCase):
         del program.functions[lost]
         self.assertEqual(flow._missing(program), {lost: [(0x1000, False)]})
 
+    def test_a_switch_in_a_loop(self):
+        """GCC loads the table's address once, before the loop: too far back, or not at all on the way from the loop's end"""
+        for gap in 2, 40:
+            head = (0xE59FC000 | 4 * (gap + 17) - 8,                    # ldr r12, =table
+                    *(0xE320F000,) * gap, 0xE3A01000)                   # nop ...; mov r1, #0
+            loop = 0x1000 + 4 * len(head)
+            words = (*head,
+                     0xE3500003, 0x8A00000A, 0xE19C30D0, 0xE08FF103, 0xE320F000,    # 1: cmp r0, #3; bhi d; ldrsb r3, [r12, r0]; add pc, pc, r3, lsl #2; nop
+                     0xE2811001, 0xEA000003,                            # case 0: add r1, r1, #1; b next
+                     0xE2811A01, 0xEA000001,                            # case 3: add r1, r1, #4096; b next
+                     0xE2811C01, 0xE1A00000,                            # case 1: add r1, r1, #256; nop
+                     0xE2800002, 0xEAFFFFF2,                            # next (and case 2): add r0, r0, #2; b 1b
+                     0xE1A00001, 0xE12FFF1E,                            # d: mov r0, r1; bx lr
+                     0x2000)
+            self.assertEqual(words[1 + gap + 16], 0x2000)
+            table = flow.Segment(0x2000, bytes((0, 4, 6, 2)), constant=True)
+            program, _ = recompile(0x1000, [arm_words(0x1000, *words), table])
+            f = program.functions[0x1000, False]
+            case = loop + 20
+            self.assertEqual((f.tables, f.unknown, f.guesses), ({loop + 12: [case, case + 16, case + 24, case + 8]}, set(), {}), gap)
+            self.run_it(0x1000, [arm_words(0x1000, *words), table], [(0, 0, 1), (1, 0, 0x1100), (2, 0, 0), (3, 0, 0x1000), (9, 0, 0)])
+
+    def test_a_switch_that_is_not_understood(self):
+        """The table's address is one of two: no row of steps, no switch, but an open jump that the report names"""
+        words = (0xE59FC030, 0xE3510000, 0x159FC02C,                    # ldr r12, =table; cmp r1, #0; ldrne r12, =other
+                 0xE3500001, 0x8A000006, 0xE19C30D0, 0xE08FF103, 0xE320F000,    # cmp r0, #1; bhi d; ldrsb r3, [r12, r0]; add pc, pc, r3, lsl #2; nop
+                 0xE3A0000A, 0xE12FFF1E, 0xE3A00014, 0xE12FFF1E,        # mov r0, #10; bx lr; mov r0, #20; bx lr       1020 1028
+                 0xE3A0001E, 0xE12FFF1E,                                # d: mov r0, #30; bx lr
+                 0x2000, 0x2002)
+        segments = [arm_words(0x1000, *words), flow.Segment(0x2000, bytes((0, 2, 2, 0)), constant=True)]
+        with tempfile.TemporaryDirectory() as d:
+            program, report = recompile(0x1000, segments, folder=d)
+        self.assertEqual((program.functions[0x1000, False].tables, report.unknown), ({}, [(0x1000, 0x1018)]))
+        self.run_it(0x1000, segments, [(5, 0, 30)])
+
+    def test_a_wrong_guess_about_a_call(self):
+        """Taken for one that never comes back, but it does: the run ends behind it, and goes on nowhere else"""
+        words = (0xE92D4010, 0xE3500005, 0x0A000003,                    # push {r4, lr}; cmp r0, #5; beq 1f
+                 0xEB000006, 0x00811001, 0xE3A00007, 0xE8BD8010,        # bl 2f; addeq r1, r1, r1; mov r0, #7; pop {r4, pc}
+                 0xE3A00063, 0xE8BD8010, 0xE1A00000, 0xE1A00000,        # 1: mov r0, #99; pop {r4, pc}
+                 0xE12FFF1E)                                            # 2: bx lr
+        code = [arm_words(0x1000, *words)]
+        report, _ = self.run_it(0x1000, code, [(0, 0, 0x1010)], nowhere=True)
+        self.assertEqual(report.guesses, [(0x1000, 0x100C, 'a call that never comes back')])
+        self.run_it(0x1000, code, [(5, 0, 99)])
+        program = flow.discover(flow.Image(code), [(0x1000, False), (0x1010, False)], isa.V6K)      # (what --missed does)
+        self.assertEqual(program.functions[0x1000, False].falls, {0x100C: (0x1010, False)})
+        self.assertFalse(program.functions[0x1000, False].guesses)
+
+    def test_a_branch_to_no_instruction(self):
+        words = (0xE3500000, 0x0A000001, 0xE3A00001, 0xE12FFF1E, 0xFFFFFFFF)       # cmp r0, #0; beq 1f; mov r0, #1; bx lr; 1: no instruction
+        report, _ = self.run_it(0x1000, [arm_words(0x1000, *words)], [(5, 0, 1)])
+        self.assertEqual(report.bad, [(0x1000, 0x1010, 'no instruction')])
+        self.run_it(0x1000, [arm_words(0x1000, *words)], [(0, 0, 0x1010)], nowhere=True)
+
+    def test_a_number_that_looks_like_an_address(self):
+        """It lies in the middle of a function only a pointer names, between a switch and one of its cases: no case may be lost"""
+        head = (0xE92D4010, 0xE59F3008, 0xE5933000, 0xE12FFF33, 0xE8BD8010, 0x2000, 0xE320F000, 0xE320F000)     # calls what the word at 2000 names
+        cases = (0xE3A0000A, 0xE8BD8010, 0xE3A00014, 0xE2800000, 0xE8BD8010, 0xE3A0001E, 0xE8BD8010)
+        for first in 0xE92D4010, 0xE1A0C00D:        # push {r4, lr}: begins as a function does; mov r12, sp: doesn't
+            body = (0xE3500002, 0x979FF100, 0xEA000008, 0x103C, 0x1044, 0x1050, *cases)
+            if first != 0xE92D4010:
+                body = tuple(0xE12FFF1E if w == 0xE8BD8010 else w for w in body)
+            code = arm_words(0x1000, *head, first, *body)
+            wants = [(0, 0, 10), (1, 0, 20), (2, 0, 30), (7, 0, 7)]
+            for number in 2, 0x1048, 0x1044:
+                with self.subTest(first=first, number=number):
+                    data = flow.Segment(0x2000, (0x1020).to_bytes(4, 'little') + number.to_bytes(4, 'little'))
+                    program, _ = recompile(0x1000, [code, data])
+                    self.assertFalse(program.missing)
+                    found = {a for f in program.functions.values() for a in f.code}
+                    self.assertTrue({0x103C, 0x1044, 0x1050} <= found)
+                    if first == 0xE92D4010:
+                        self.assertEqual({a for a, _ in program.functions}, {0x1000, 0x1020})
+                    self.run_it(0x1000, [code, data], wants)
+
     def test_a_jump_to_where_no_code_is(self):
         """The run ends there and says where: also at address 0, a pointer nobody set"""
         words = (0xE12FFF11, 0xE320F000,                        # bx r1; nop
