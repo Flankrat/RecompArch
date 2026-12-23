@@ -2443,12 +2443,17 @@ void DrawKeyFiles(State& st, bool& play, const std::string& isoPath)
                 if (!have[i]) keys.push_back(rows[i].key);
             std::vector<KeyBytes> found;
             KeySetup_ScanFolder(dir, keys, found);
-            std::string error;
+            std::string error;   // (every failed save's message, one after another: two failures show both)
             for (size_t i = 0; i < keys.size(); i++)
             {
                 if (found[i].empty()) continue;
-                if (!(keys[i] == PlayerKey::Wii ? WiiKey_Save(found[i], error) : PlayerKey_Save(keys[i], found[i], error)))
+                std::string one;
+                if (!(keys[i] == PlayerKey::Wii ? WiiKey_Save(found[i], one) : PlayerKey_Save(keys[i], found[i], one)))
+                {
+                    PlayerKey_Wipe(found[i].data(), found[i].size());
                     found[i].clear();   // (not kept: not reported as found)
+                    error += (error.empty() ? "" : " ") + one;
+                }
                 else added = true;
             }
             st.keyFilesMsg = keys.empty() ? "Every key file is in place already." : KeySetup_ScanText(keys, found);

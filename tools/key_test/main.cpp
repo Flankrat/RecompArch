@@ -432,6 +432,28 @@ int main()
         // a folder that isn't there, or no keys asked for: nothing, no error
         CHECK(KeySetup_ScanFolder(dir / "not-there", both, found) == 0 && found.size() == 2);
         CHECK(KeySetup_ScanFolder(scan, {}, found) == 0 && found.empty());
+        // the files limit counts files, not keys: a folder holding only the key is found with a limit of 1, not of 0
+        Write(dir / "one" / "key.txt", Bytes(hex.begin(), hex.end()));
+        KeySetupScanLimits oneFile, noFile;
+        oneFile.files = 1;
+        noFile.files = 0;
+        CHECK(KeySetup_ScanFolder(dir / "one", both, found, oneFile) == 1 && found[1] == K(console));
+        CHECK(KeySetup_ScanFolder(dir / "one", both, found, noFile) == 0 && found[1].empty());
+        CHECK(KeySetup_ScanFolder(scan, both, found, noFile) == 0);
+        // links are not followed (from rev-hubh's review of #176): a link to the key file, and a link to a folder holding
+        // it, are passed over. (Making links needs developer mode or admin rights on Windows: then the case is skipped.)
+        {
+            std::error_code ec, ec2;
+            fs::create_directories(dir / "links");
+            fs::create_symlink(scan / "sub" / "notes.txt", dir / "links" / "key.txt", ec);
+            fs::create_directory_symlink(scan / "sub", dir / "links" / "dir", ec2);
+            if (!ec && !ec2) CHECK(KeySetup_ScanFolder(dir / "links", both, found) == 0 && found[1].empty());
+            else printf("  (links not made here: %s; that case skipped)\n", (ec ? ec : ec2).message().c_str());
+        }
+        // a key file removed after it was stored reads "missing" again (the screens look again, nothing is remembered)
+        std::error_code rm;
+        fs::remove(PlayerKey_Path(x360), rm);
+        CHECK(!rm && KeySetup_AnyMissing(x360Row));
         PlayerKey_SetFolder({});
     }
 
