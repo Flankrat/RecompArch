@@ -115,6 +115,7 @@ jobs:
       # bundle with a home folder of its own, building and playing the test program there. After
       # that every file in the bundle must still be the one that was signed.
       - name: The app
+        if: ${{ !cancelled() }}
         run: |
           python tools/package_macos.py --zip
           mkdir "$RUNNER_TEMP/unpacked" "$RUNNER_TEMP/home"
