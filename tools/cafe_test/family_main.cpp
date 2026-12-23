@@ -12,10 +12,13 @@
 //            [--press=n:buttons]   presses these pad buttons (RaPad's bits) after n seconds
 //            [--each=n:pad;pad...] after n seconds one after the other, each let go in between; a pad is
 //                                  buttons,lx,ly,rx,ry,lt,rt
+//            [--play=n:pad;pad...]  the same for a real game, which says nothing: each held for 0.3 s, then half a second of nothing
 //            [--touch=n:x,y;x,y..] after n seconds touches these places of the picture one after the other (RaPointer's x, y)
 //            [--then-set=n:key=value] after n seconds the hub saves this setting while the game plays
 //            [--set=key=value]...  a setting, e.g. screen=gamepad
 //            [--picture=<file.ppm>] writes the last picture
+//            [--seen=<file>]       writes a number for each different picture (p) and block of sound (s) that came: two runs of one
+//                                  program, compiled and interpreted, can be compared that way although their timing differs
 // Exit status: 0 when the game ended or stopped as asked, 1 for anything else.
 #include <algorithm>
 #include <atomic>
@@ -25,6 +28,7 @@
 #include <cstring>
 #include <map>
 #include <mutex>
+#include <set>
 #include <string>
 #include <thread>
 #include <vector>
@@ -49,8 +53,22 @@ std::atomic<uint64_t> s_soundFrames{ 0 };    // the sound the family pushed, as 
 std::atomic<int> s_soundPeak{ 0 }, s_soundChannels{ 0 }, s_soundRate{ 0 };
 RaPad s_pad{};                       // under s_lock
 RaPointer s_pointer{};               // under s_lock
+bool s_lists = false;                // --seen
+std::set<uint64_t> s_seenPictures, s_seenSound;     // under s_lock
 std::atomic<int> s_shakes{ 0 };      // how often the pad began to shake
 
+uint64_t NumberOf(const void* bytes, size_t size)        // (FNV-1a over words of 8 bytes)
+{
+    uint64_t h = 14695981039346656037ull;
+    for (size_t i = 0; i + 8 <= size; i += 8)
+    {
+        uint64_t word;
+        std::memcpy(&word, (const char*)bytes + i, 8);
+        h = (h ^ word) * 1099511628211ull;
+        h ^= h >> 29;
+    }
+    return h;
+}
 RaHost Host()
 {
     RaHost h{};
@@ -75,6 +93,7 @@ RaHost Host()
                 for (int c = 0; c < 3; c++)
                     s_picture[((size_t)y * s_width + x) * 3 + c] = ((const unsigned char*)f->pixels)[(size_t)y * f->pitch + x * 4 + 2 - c];
         s_pictures++;
+        if (s_lists) s_seenPictures.insert(NumberOf(s_picture.data(), s_picture.size()));
         return RA_OK;
     };
     h.frame_target = [](const RaHost*, RaFrameTarget*) { return RA_ERR_UNSUPPORTED; };
@@ -84,6 +103,7 @@ RaHost Host()
         int peak = s_soundPeak;
         for (uint32_t k = 0; k < b->frames * b->channels; k++) peak = (std::max)(peak, s[k] < 0 ? -(int)s[k] : (int)s[k]);
         s_soundPeak = peak;
+        if (s_lists && peak) { std::lock_guard lock(s_lock); s_seenSound.insert(NumberOf(s, (size_t)b->frames * b->channels * 2)); }
         s_soundFrames += b->frames;
         s_soundChannels = (int)b->channels;
         s_soundRate = (int)b->rate;
@@ -138,8 +158,9 @@ int main(int argc, char** argv)
     double seconds = 0, pause = 0, press = 0, each = 0, stopPaused = 0;
     RaPad button{};
     std::vector<RaPad> pads;
-    std::string picture, early, code, laterKey, laterValue;
-    double touch = 0, later = 0;
+    std::string picture, early, code, laterKey, laterValue, seen;
+    double touch = 0, later = 0, play = 0;
+    std::vector<RaPad> played;
     std::vector<RaPointer> places;
     s_saves = argv[3];
     for (int i = 4; i < argc; i++)
@@ -150,9 +171,9 @@ int main(int argc, char** argv)
         else if (a.starts_with("--pause=")) pause = std::atof(a.c_str() + 8);
         else if (a.starts_with("--press=")) { press = std::atof(a.c_str() + 8); button.buttons = (uint16_t)std::strtoul(a.c_str() + a.find(':') + 1, nullptr, 0); }
         else if (a.starts_with("--stop-paused=")) stopPaused = std::atof(a.c_str() + 14);
-        else if (a.starts_with("--each="))
+        else if (a.starts_with("--each=") || a.starts_with("--play="))
         {
-            each = std::atof(a.c_str() + 7);
+            (a[2] == 'e' ? each : play) = std::atof(a.c_str() + 7);
             for (size_t at = a.find(':'); at != std::string::npos; at = a.find(';', at + 1))
             {
                 int v[7] = {};
@@ -161,7 +182,7 @@ int main(int argc, char** argv)
                 pad.buttons = (uint16_t)v[0];
                 pad.lx = (int16_t)v[1]; pad.ly = (int16_t)v[2]; pad.rx = (int16_t)v[3]; pad.ry = (int16_t)v[4];
                 pad.lt = (uint8_t)v[5]; pad.rt = (uint8_t)v[6];
-                pads.push_back(pad);
+                (a[2] == 'e' ? pads : played).push_back(pad);
             }
         }
         else if (a.starts_with("--touch="))
@@ -185,6 +206,7 @@ int main(int argc, char** argv)
         }
         else if (a.starts_with("--code=")) code = a.substr(7);
         else if (a.starts_with("--picture=")) picture = a.substr(10);
+        else if (a.starts_with("--seen=")) { seen = a.substr(7); s_lists = true; }
         else if (a.starts_with("--set=")) { const size_t at = a.find('=', 6); s_settings["wiiu." + a.substr(6, at - 6)] = a.substr(at + 1); }
         else { std::printf("unknown option %s\n", argv[i]); return 1; }
     }
@@ -232,6 +254,8 @@ int main(int argc, char** argv)
         if (press && until(press)) Press(button, 0.2);
         if (each && until(each))
             for (const RaPad& pad : pads) { Press(pad, 0.12); Wait(0.12); }
+        if (play && until(play))
+            for (const RaPad& pad : played) { Press(pad, 0.3); Wait(0.5); }
         if (touch && until(touch))
             for (const RaPointer& place : places)
             {
@@ -278,6 +302,13 @@ int main(int argc, char** argv)
             std::fwrite(s_picture.data(), 1, s_picture.size(), file);
             std::fclose(file);
         }
+    if (FILE* file = seen.empty() ? nullptr : std::fopen(seen.c_str(), "w"))
+    {
+        std::lock_guard lock(s_lock);
+        for (const uint64_t n : s_seenPictures) std::fprintf(file, "p %016llx\n", (unsigned long long)n);
+        for (const uint64_t n : s_seenSound) std::fprintf(file, "s %016llx\n", (unsigned long long)n);
+        std::fclose(file);
+    }
     std::fflush(stdout);
     std::_Exit(started != RA_OK || bad || s_notices ? 1 : 0);     // (the program ends its process with the game too)
 }
