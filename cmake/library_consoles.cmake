@@ -45,6 +45,8 @@ option(RECOMP_MADEUP_CONSOLE "Also build a made-up console, to test consoles who
 if(RECOMP_MADEUP_CONSOLE)
     file(COPY ${CMAKE_SOURCE_DIR}/tools/library_console_test/core_madeup.py DESTINATION ${CMAKE_SOURCE_DIR}/tools/library_cores)
     recomp_library_console(madeup ../tools/library_console_test/madeup.cmake recomparch_madeup tools/library_console_test/madeup_console.h)
+else()
+    file(REMOVE ${CMAKE_SOURCE_DIR}/tools/library_cores/core_madeup.py)
 endif()
 
 # ----

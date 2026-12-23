@@ -484,6 +484,8 @@ static void ConsoleTableOnce(bool unfinishedShown)
         const ConsoleInfo* c = Console_Find(r.console);
         want += shown;
         CHECK((c != nullptr) == shown && c == Console_ByName(r.name) && LibraryConsole_Find(r.console) == l);
+        // (what the player needs no file for reaches the console's page)
+        if (c) CHECK(*l->noSystemFiles ? c->noSystemFiles && !strcmp(c->noSystemFiles, l->noSystemFiles) : !c->noSystemFiles);
         CHECK(std::string(r.library).rfind("recomparch_", 0) == 0 && std::string(r.core).rfind("core_", 0) == 0 && *l->files);
         if (l->settingCount) CHECK(FamilySettings_ForConsole(r.console) == FamilySettings_ForId(r.family) && FamilySettings_ForId(r.family)->rows == l->settings);
     }

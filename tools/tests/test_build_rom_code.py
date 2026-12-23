@@ -264,7 +264,11 @@ class BuildTest(unittest.TestCase):
         self.assertEqual((jobs[0].rom, jobs[0].out, jobs[0].missed, jobs[0].stamp), (os.path.abspath(self.rom), os.path.abspath(out), None, stamp))
         self.assertTrue(os.path.isdir(jobs[0].work) and os.path.isdir(jobs[0].llvm))
         self.assertEqual(self.made_up(b'x', 5, build=lambda job: 'this game needs more memory')[2], 'failed this game needs more memory\n')
-        self.assertIn('was not built', self.made_up(b'x', 6, build=lambda job: None)[2])     # (it says nothing, and there is no library)
+        # it says nothing, and there is no library, or only one from an older version
+        self.assertIn('was not built', self.made_up(b'x', 6, build=lambda job: None)[2])
+        with open(out, 'w') as f:
+            f.write('rom:core_madeup:0123456789abcdef')
+        self.assertIn('was not built', self.made_up(b'x', 4, build=lambda job: None)[2])
 
     def test_a_file_that_is_not_there_is_said(self):
         status = os.path.join(self.dir, 'status')

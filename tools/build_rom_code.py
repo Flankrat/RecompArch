@@ -250,6 +250,15 @@ class Progress:
         build_game_code.replace_text(self.path, f'{step} 2 {done} {total} {text}\n')
 
 
+def holds_stamp(library, core):
+    """Whether the library is there and was built from these sources"""
+    try:
+        with open(library, 'rb') as f:
+            return stamp(core).encode() in f.read()
+    except OSError:
+        return False
+
+
 def build(a, progress):
     import build_game_dll as dll
     core = CORES[a.core]
@@ -267,8 +276,9 @@ def build(a, progress):
         out = os.path.abspath(a.out)
         os.makedirs(os.path.dirname(out), exist_ok=True)
         problem = core['build'](Job(os.path.abspath(a.rom), out, work, missed and os.path.abspath(missed), dll.find_llvm(a.llvm),
-                                             a.target, max(1, a.jobs), progress, stamp(a.core)))
-        return problem or (None if os.path.isfile(out) else "the game's code was not built (see the log)")
+                                    a.target, max(1, a.jobs), progress, stamp(a.core)))
+        # (it may have said nothing and written nothing, with a library from an older version still there)
+        return problem or (None if holds_stamp(out, a.core) else "the game's code was not built (see the log)")
     files = core['recompile'](rom, gen, missed)
     entry = os.path.join(gen, 'library.cpp' if core.get('cxx') else 'library.c')
     write_if_changed(entry, library_c(a.core))

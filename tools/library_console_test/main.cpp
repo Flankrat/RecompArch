@@ -6,6 +6,9 @@
 #include <chrono>
 #include <cstdio>
 #include <fstream>
+#ifndef _WIN32
+#include <dlfcn.h>
+#endif
 
 namespace fs = std::filesystem;
 
@@ -30,6 +33,10 @@ int main()
     std::string s;
     const FamilyLibrary good = FamilyLibrary_LoadConsole(libs, "recomparch_test_good", "good", "Good Console", "Own Game", s);
     Check(good.family && good.problem == FamilyLibraryProblem::None && s.empty() && good.build == "1.2.3 test", "a good library, and which version built it: " + s);
+#ifndef _WIN32
+    // (kept to itself: a library loaded later doesn't find this one's functions)
+    Check(!dlsym(RTLD_DEFAULT, "ra_family_get"), "a console's library stays out of the global scope");
+#endif
     const auto file = [](const char* name) { return FamilyLibrary_FileName(name); };
     Check(Sentence(libs, "recomparch_nothing") == "Own Game can't be played: " + file("recomparch_nothing") +
               ", the part of RecompArch that plays Good Console games, is missing. Install RecompArch again.", "a missing library");
