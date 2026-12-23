@@ -12,6 +12,9 @@
  *     --word:    prints the 32-bit word at that guest address (hex) at the end: a visibility test's count
  *
  * A capture holds a game's own graphics data: never publish one or put it in the repository. */
+#ifndef _WIN32
+#define _GNU_SOURCE 1 /* memfd_create */
+#endif
 #include <math.h>
 #include <stddef.h>
 #include <stdint.h>
@@ -23,6 +26,7 @@
 #else
 #include <sys/mman.h>
 #include <time.h>
+#include <unistd.h>
 #endif
 #include "nv2a_backend.h"
 #include "nv2a_vsh_interp.h"
@@ -31,8 +35,13 @@
 #endif
 
 /* ---- what the executor expects the runtime to provide ------------------------------- */
-#define GUEST_SPAN 0x84010000ull
+#define GUEST_SPAN 0x100000000ull
+#define RAM 0x4000000u               /* 64 MB */
+#define MIRRORS 28u                  /* xbox_memory_layout.h: XBOX_NUM_MIRRORS */
+#define WINDOW 0x80000000u           /* contiguous memory */
+#define TILED 0xF0000000u            /* the same, by the tiled aperture's name */
 static uint8_t *s_mem;
+static uint8_t *s_code;              /* the title's image as the capture holds it */
 static uint32_t s_contig_bytes;
 ptrdiff_t xbox_GetMemoryOffset(void) { return (ptrdiff_t)s_mem; }
 uint32_t g_xbox_image_lo, g_xbox_image_hi;
@@ -73,12 +82,50 @@ void nv2a_pb_exec_report(void);
 extern uint64_t nv2a_time_ns[3];
 extern int nv2a_times_on;
 
-static void commit(uint32_t va, uint32_t bytes)
+/* The console's memory as a game's runtime maps it: 64 MB at 0 and again at each of its mirrors, the contiguous
+ * window and the tiled aperture, which shows the window again. Nothing else is there: whoever reads or writes
+ * elsewhere ends the program, as in a game. */
+static int mapped(uint32_t va)
 {
+    return va < RAM * (1 + MIRRORS) || (va >= WINDOW && va - WINDOW < RAM) || (va >= TILED && va - TILED < RAM);
+}
+
+static int map_memory(void)
+{
+    uint32_t k;
 #ifdef _WIN32
-    VirtualAlloc(s_mem + va, bytes, MEM_COMMIT, PAGE_READWRITE);
+    HANDLE ram = CreateFileMappingA(INVALID_HANDLE_VALUE, NULL, PAGE_READWRITE, 0, RAM, NULL);
+    HANDLE window = CreateFileMappingA(INVALID_HANDLE_VALUE, NULL, PAGE_READWRITE, 0, RAM, NULL);
+    int tries;
+    if (!ram || !window) return 0;
+    /* a view can't go into a reservation: a free range is looked for, given back and filled. Another thread may take
+     * a piece of it in between; then again elsewhere */
+    for (tries = 0; tries < 8; tries++) {
+        int ok = 1;
+        s_mem = (uint8_t *)VirtualAlloc(NULL, GUEST_SPAN, MEM_RESERVE, PAGE_NOACCESS);
+        if (!s_mem) return 0;
+        VirtualFree(s_mem, 0, MEM_RELEASE);
+        for (k = 0; k <= MIRRORS; k++)
+            ok &= MapViewOfFileEx(ram, FILE_MAP_ALL_ACCESS, 0, 0, RAM, s_mem + (size_t)k * RAM) != NULL;
+        ok &= MapViewOfFileEx(window, FILE_MAP_ALL_ACCESS, 0, 0, RAM, s_mem + WINDOW) != NULL;
+        ok &= MapViewOfFileEx(window, FILE_MAP_ALL_ACCESS, 0, 0, RAM, s_mem + TILED) != NULL;
+        /* (nothing of the program's own may land in the gaps) */
+        ok &= VirtualAlloc(s_mem + (size_t)(1 + MIRRORS) * RAM, WINDOW - (1 + MIRRORS) * RAM, MEM_RESERVE, PAGE_NOACCESS) != NULL;
+        ok &= VirtualAlloc(s_mem + WINDOW + RAM, TILED - WINDOW - RAM, MEM_RESERVE, PAGE_NOACCESS) != NULL;
+        ok &= VirtualAlloc(s_mem + TILED + RAM, (size_t)(GUEST_SPAN - TILED - RAM), MEM_RESERVE, PAGE_NOACCESS) != NULL;
+        if (ok) return 1;
+    }
+    return 0;
 #else
-    mprotect(s_mem + va, bytes, PROT_READ | PROT_WRITE);
+    int ram = memfd_create("ram", 0), window = memfd_create("window", 0);
+    if (ram < 0 || window < 0 || ftruncate(ram, RAM) || ftruncate(window, RAM)) return 0;
+    s_mem = (uint8_t *)mmap(NULL, GUEST_SPAN, PROT_NONE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE, -1, 0);
+    if (s_mem == MAP_FAILED) return 0;
+#define VIEW(at, file) (mmap(s_mem + (at), RAM, PROT_READ | PROT_WRITE, MAP_SHARED | MAP_FIXED, file, 0) != MAP_FAILED)
+    for (k = 0; k <= MIRRORS; k++)
+        if (!VIEW((size_t)k * RAM, ram)) return 0;
+    return VIEW(WINDOW, window) && VIEW(TILED, window);
+#undef VIEW
 #endif
 }
 
@@ -125,8 +172,10 @@ static int play(void)
         if (tag == 'E') return 1;
         if (tag == 'M') {
             uint32_t va = s_d[i++];
-            commit(va, 4096);
+            if ((va & 4095) || !mapped(va)) { printf("a page at %08X\n", va); return 0; }
             memcpy(s_mem + va, &s_d[i], 4096);
+            if (va < RAM * (1 + MIRRORS)) va %= RAM;
+            if (s_code && va < g_xbox_image_hi && va + 4096 > g_xbox_image_lo) memcpy(s_code + va, &s_d[i], 4096);
             i += 1024; s_pages++;
         } else if (tag == 'W') {
             uint32_t n = s_d[i++];
@@ -245,20 +294,10 @@ int main(int argc, char **argv)
     s_d = (uint32_t *)malloc(size + 16);
     if (!s_d || fread(s_d, 4, s_n, f) != s_n || s_n < 16 || s_d[0] != 0x50414356u) { printf("not a capture\n"); return 2; }
     fclose(f);
-#ifdef _WIN32
-    s_mem = (uint8_t *)VirtualAlloc(NULL, GUEST_SPAN, MEM_RESERVE, PAGE_READWRITE);
-#else
-    s_mem = (uint8_t *)mmap(NULL, GUEST_SPAN, PROT_NONE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE, -1, 0);
-    if (s_mem == MAP_FAILED) s_mem = NULL;
-#endif
-    if (!s_mem) { printf("no address space\n"); return 2; }
+    if (!map_memory()) { printf("no address space\n"); return 2; }
     s_contig_bytes = s_d[2]; g_xbox_image_lo = s_d[3]; g_xbox_image_hi = s_d[4];
     g_xbox_stack_base = s_d[5];
-    /* The console's memory, at both addresses it is seen at. Anything else ends the program, as in a game:
-     * so a scene with impossible addresses shows a renderer that doesn't check them. (A game's runtime also maps
-     * RAM's mirrors, 0x04000000 to 0x73FFFFFF; here only the pages of them that a capture holds are there) */
-    commit(0x80000000u, 0x4000000);
-    commit(0, 0x4000000);
+    if (g_xbox_image_lo < g_xbox_image_hi && g_xbox_image_hi <= RAM) s_code = (uint8_t *)calloc(1, (size_t)RAM + 4096);
 #ifdef NV2A_REPLAY_GPU
     if (gpu && !nv2a_vk_start(s_mem)) { printf("not on the graphics card: %s\n", nv2a_vk_why()); return 3; }
     if (gpu) nv2a_vk_write_back(window);
@@ -283,7 +322,12 @@ int main(int argc, char **argv)
         while (xbox_HostNowNs() - t < 300000000ull) {}
         printf("  %d pictures shown\n", s_presented);
     }
-    if (word) printf("  word at %08X: %u\n", word, *(uint32_t *)(s_mem + word));
+    if (word && mapped(word)) printf("  word at %08X: %u\n", word, *(uint32_t *)(s_mem + word));
+    if (s_code) {
+        uint32_t at, n = 0;
+        for (at = g_xbox_image_lo; at < g_xbox_image_hi; at++) n += s_mem[at] != s_code[at];
+        printf("  the title's image: %u bytes overwritten\n", n);
+    }
     if (s_f_pix) compare(gpu && window ? 2 : gpu, out);
 #ifdef NV2A_REPLAY_GPU
     if (gpu && out && sw && sh) {

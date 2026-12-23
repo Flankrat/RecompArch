@@ -5,10 +5,10 @@ console's usual layout). Such a texture was drawn as a filled rectangle: Sonic R
 bright see-through box over the middle of the picture instead of a round glow with rays.
 Only when the host asks for it (nv2a_console_fixes, patch 0021); without it nothing changes.
 diff --git a/src/kernel/nv2a_pb_exec.c b/src/kernel/nv2a_pb_exec.c
-index 34edaa7..162f21a 100644
+index b64e697..b21ee21 100644
 --- a/src/kernel/nv2a_pb_exec.c
 +++ b/src/kernel/nv2a_pb_exec.c
-@@ -1169,6 +1169,8 @@ static uint32_t linear_twin(uint32_t fmt)
+@@ -1190,6 +1190,8 @@ static uint32_t linear_twin(uint32_t fmt)
      case 0x06: return 0x12;                /* A8R8G8B8  -> LIN_A8R8G8B8  */
      case 0x07: return 0x1E;                /* X8R8G8B8  -> LIN_X8R8G8B8  */
      case 0x19: return 0x1F;                /* A8        -> LIN_A8        */

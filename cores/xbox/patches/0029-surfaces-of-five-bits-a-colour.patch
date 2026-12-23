@@ -5,10 +5,10 @@ cores/xbox/CMakeLists.txt. SET_SURFACE_FORMAT knows two
 into such a surface and laid over the scene, had green and red walls.
 Only when the host asks for it (nv2a_console_fixes, patch 0021); without it nothing changes.
 diff --git a/src/kernel/nv2a_pb_exec.c b/src/kernel/nv2a_pb_exec.c
-index 5929978..cfb1b49 100644
+index c104b63..d1df006 100644
 --- a/src/kernel/nv2a_pb_exec.c
 +++ b/src/kernel/nv2a_pb_exec.c
-@@ -637,6 +637,7 @@ static int fetch_attr(const VertexAttr *a, uint32_t index, float out[4])
+@@ -641,6 +641,7 @@ static int fetch_attr(const VertexAttr *a, uint32_t index, float out[4])
  }
  
  static uint32_t surface_bpp(void);
@@ -16,7 +16,7 @@ index 5929978..cfb1b49 100644
  
  static void note_drawn(void)
  {
-@@ -958,9 +959,7 @@ static void clear_surface(uint32_t param)
+@@ -979,9 +980,7 @@ static void clear_surface(uint32_t param)
          uint32_t sh = 1u << ((s_gpu.format >> 24) & 0xF);
          uint32_t x0 = s_gpu.clip_x, x1 = s_gpu.clip_x + s_gpu.clip_w;
          uint32_t y0 = s_gpu.clip_y, y1 = s_gpu.clip_y + s_gpu.clip_h;
@@ -27,7 +27,7 @@ index 5929978..cfb1b49 100644
          if ((s_gpu.clear_rect_set & 3) == 3) {
              x0 = s_gpu.clear_rect_h & 0xFFFF; x1 = (s_gpu.clear_rect_h >> 16) + 1;
              y0 = s_gpu.clear_rect_v & 0xFFFF; y1 = (s_gpu.clear_rect_v >> 16) + 1;
-@@ -985,10 +984,8 @@ static void clear_surface(uint32_t param)
+@@ -1006,10 +1005,8 @@ static void clear_surface(uint32_t param)
                  p[x] = s_gpu.clear_color;
          } else if (bpp == 2) {
              /* The clear value is always given as A8R8G8B8; a 16-bit surface
@@ -40,7 +40,7 @@ index 5929978..cfb1b49 100644
              uint16_t *p = (uint16_t *)row + s_gpu.clip_x;
              for (x = 0; x < s_gpu.clip_w; x++)
                  p[x] = v;
-@@ -1474,6 +1471,30 @@ static int surface_begin_batch(const uint8_t *mem)
+@@ -1495,6 +1492,30 @@ static int surface_begin_batch(const uint8_t *mem)
  
  static uint32_t pack_color(const float c[4]);
  
@@ -71,7 +71,7 @@ index 5929978..cfb1b49 100644
  /* One GL blend factor, per channel (r g b a). */
  static void blend_factor(uint32_t f, const float s[4], const float d[4],
                           float out[4])
-@@ -1538,8 +1559,7 @@ static void put_pixel(uint8_t *mem, uint32_t bpp, int x, int y, uint32_t argb)
+@@ -1559,8 +1580,7 @@ static void put_pixel(uint8_t *mem, uint32_t bpp, int x, int y, uint32_t argb)
              dst = ((const uint32_t *)row)[xi];
          } else if (bpp == 2) {
              uint32_t t = ((const uint16_t *)row)[xi];
@@ -81,7 +81,7 @@ index 5929978..cfb1b49 100644
          }
          for (k = 0; k < 4; k++) {           /* r g b a, 0..1 */
              int sh = k == 3 ? 24 : 16 - 8 * k;
-@@ -1573,16 +1593,14 @@ static void put_pixel(uint8_t *mem, uint32_t bpp, int x, int y, uint32_t argb)
+@@ -1594,16 +1614,14 @@ static void put_pixel(uint8_t *mem, uint32_t bpp, int x, int y, uint32_t argb)
              old = ((const uint32_t *)row)[xi];
          } else {
              uint32_t t = ((const uint16_t *)row)[xi];

@@ -693,10 +693,12 @@ static uint32_t level_bytes(const Nv2aRawTexture *t, uint32_t lv)
     if (!h) h = 1;
     if (bb) return ((w + 3) / 4) * ((h + 3) / 4) * bb;
     if (!d3d8_format_is_swizzled(t->color)) return lv ? 0 : t->pitch * t->height;
+    /* (the last texel is the furthest; w * h of them only when both are powers of two, and a size sent after the format needn't be) */
+    w = swizzle_offset(w - 1, h - 1, w, h) + 1;
     switch (t->color) {
-    case 0x00: case 0x01: case 0x0B: case 0x19: return w * h;
-    case 0x02: case 0x03: case 0x04: case 0x05: return w * h * 2;
-    default: return w * h * 4;
+    case 0x00: case 0x01: case 0x0B: case 0x19: return w;
+    case 0x02: case 0x03: case 0x04: case 0x05: return w * 2;
+    default: return w * 4;
     }
 }
 
