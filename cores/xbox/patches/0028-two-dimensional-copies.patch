@@ -1,0 +1,126 @@
+RecompArch patch to xboxrecomp 0.18.0 (github.com/sp00nznet/xboxrecomp, MIT), applied by
+cores/xbox/CMakeLists.txt. The graphics chip's 2D side (D3D's CopyRects) was
+ignored: a surface pair on subchannel 3 (format, pitches, source, destination), then point, point and size on
+subchannel 2, where the XDK's Direct3D puts them. Sonic Riders copies its picture that way for Egg Factory's
+heat haze. A raw back end copies between its own surfaces; otherwise guest memory is copied.
+Only when the host asks for it (nv2a_console_fixes, patch 0021); without it nothing changes.
+diff --git a/src/kernel/nv2a_backend.h b/src/kernel/nv2a_backend.h
+index e6ecb35..a8004df 100644
+--- a/src/kernel/nv2a_backend.h
++++ b/src/kernel/nv2a_backend.h
+@@ -184,6 +184,12 @@ typedef struct {
+      * and stencil tests since the last clear (waits for them); clear: 1
+      * starts a new count and returns 0. */
+     uint32_t (*pixels_passed)(int clear);
++    /* A 2D copy from one surface to another (guest addresses, pitches, points
++     * and size in pixels). 0: not a surface of the back end's; the executor
++     * copies guest memory then. */
++    int (*copy)(uint32_t src, uint32_t src_pitch, uint32_t sx, uint32_t sy,
++                uint32_t dst, uint32_t dst_pitch, uint32_t dx, uint32_t dy,
++                uint32_t w, uint32_t h, uint32_t bytes_per_pixel);
+ } Nv2aRawBackend;
+ void nv2a_raw_backend_register(const Nv2aRawBackend *backend);
+ /* 1: the walk and the rasteriser do what RecompArch's later patches (0022 on)
+diff --git a/src/kernel/nv2a_pb_exec.c b/src/kernel/nv2a_pb_exec.c
+index fa38e9d..c104b63 100644
+--- a/src/kernel/nv2a_pb_exec.c
++++ b/src/kernel/nv2a_pb_exec.c
+@@ -4862,6 +4862,79 @@ static void flip_hold_report(void)
+ 
+ static int s_exec_inited;
+ 
++/* The 2D copy (NV062 surfaces on subchannel 3, NV09F image blit on 2, as XDK
++ * D3D binds them); SIZE starts it. Only plain copies of 1, 2 or 4 bytes a
++ * pixel. (RecompArch patch) */
++static struct { uint32_t format, pitch, src, dst, in, out; } s_2d;
++
++/* The bytes a pixel of the copy that SIZE `param` starts, and where it reads
++ * and writes; 0 when it can't be made. */
++static uint32_t copy_2d_ok(uint32_t param, uint32_t *from, uint32_t *to)
++{
++    uint32_t f = s_2d.format, w = param & 0xFFFF, h = param >> 16;
++    uint32_t sp = s_2d.pitch & 0xFFFF, dp = s_2d.pitch >> 16;
++    uint32_t bpp = f == 1 ? 1 : f >= 2 && f <= 5 ? 2 : f >= 6 && f <= 0xB ? 4 : 0;
++
++    if (!bpp || !s_2d.src || !s_2d.dst || !w || !h || w > 4096 || h > 4096
++            || ((s_2d.in & 0xFFFF) + w) * bpp > sp
++            || ((s_2d.out & 0xFFFF) + w) * bpp > dp)
++        return 0;
++    *from = dma_resolve(s_2d.src); *to = dma_resolve(s_2d.dst);
++    if (!nv2a_guest_span_ok(*from, ((uint64_t)(s_2d.in >> 16) + h) * sp)
++            || !nv2a_guest_span_ok(*to, ((uint64_t)(s_2d.out >> 16) + h) * dp)
++            || surface_hits_image(*to, ((uint64_t)(s_2d.out >> 16) + h) * dp))
++        return 0;
++    return bpp;
++}
++
++/* For a recording, before the copy: where a graphics card draws, memory still
++ * holds something older after it, and written at the first use that would undo
++ * the copy in the replay (as for a clear: patch 0020). */
++static void cap_copy_2d(uint32_t param)
++{
++    uint32_t from, to, h = param >> 16;
++
++    if (!nv2a_console_fixes || !copy_2d_ok(param, &from, &to))
++        return;
++    cap_range(from, ((uint64_t)(s_2d.in >> 16) + h) * (s_2d.pitch & 0xFFFF), 1);
++    cap_range(to, ((uint64_t)(s_2d.out >> 16) + h) * (s_2d.pitch >> 16), 1);
++}
++
++static int copy_2d(uint32_t subch, uint32_t method, uint32_t param)
++{
++    uint32_t bpp, sp, dp, w, h, y, from, to, in, out;
++    uint8_t *mem = (uint8_t *)xbox_GetMemoryOffset();
++
++    if (subch == 3) {
++        switch (method) {
++        case 0x0300: s_2d.format = param; return 1;
++        case 0x0304: s_2d.pitch = param; return 1;
++        case 0x0308: s_2d.src = param; return 1;
++        case 0x030C: s_2d.dst = param; return 1;
++        }
++        return 0;
++    }
++    if (subch != 2)
++        return 0;
++    if (method == 0x0300) { s_2d.in = param; return 1; }
++    if (method == 0x0304) { s_2d.out = param; return 1; }
++    if (method != 0x0308 || !(bpp = copy_2d_ok(param, &from, &to)))
++        return 0;
++    w = param & 0xFFFF; h = param >> 16;
++    sp = s_2d.pitch & 0xFFFF; dp = s_2d.pitch >> 16;
++    in = s_2d.in; out = s_2d.out;
++    if (s_raw && s_raw->copy(from, sp, in & 0xFFFF, in >> 16, to, dp,
++                             out & 0xFFFF, out >> 16, w, h, bpp))
++        return 1;
++    from += (in >> 16) * sp + (in & 0xFFFF) * bpp;
++    to += (out >> 16) * dp + (out & 0xFFFF) * bpp;
++    for (y = 0; y < h; y++) {              /* (downwards in one surface: the last row first) */
++        size_t row = to > from ? h - 1 - y : y;
++        memmove(mem + to + row * dp, mem + from + row * sp, (size_t)w * bpp);
++    }
++    return 1;
++}
++
+ /* SET_TRANSFORM_CONSTANT(i), 0x0B80..0x0BFC on the 3D subchannel, without
+  * the general dispatch. A title that skins or animates on the GPU uploads
+  * these by the hundred thousand a frame -- most of its pushbuffer words --
+@@ -4920,6 +4993,8 @@ void nv2a_pb_exec_method(uint32_t subch, uint32_t method, uint32_t param)
+      * first draw that picture would undo the clear in the replay) */
+     if (s_cap.state == 2 && subch == 0 && method == NV097_CLEAR_SURFACE)
+         cap_surface(1);
++    if (s_cap.state == 2 && subch == 2 && method == 0x0308)
++        cap_copy_2d(param);
+     /* (an END goes in after the pages its draw reads: see SET_BEGIN_END) */
+     if (s_cap.state == 2 && !(subch == 0 && method == NV097_SET_BEGIN_END && !param))
+         cap_word(subch, method, param);
+@@ -5009,7 +5084,8 @@ void nv2a_pb_exec_method(uint32_t subch, uint32_t method, uint32_t param)
+         return;
+     }
+     if (subch != 0) {                      /* 3D class lives on subchannel 0 */
+-        note_unhandled(method, param);
++        if (!nv2a_console_fixes || !copy_2d(subch, method, param))
++            note_unhandled(method, param);
+         return;
+     }
+     switch (method) {

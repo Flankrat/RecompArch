@@ -32,6 +32,8 @@ TestMachine::TestMachine() : ram_(RAM_SIZE), scratch_(SCRATCH_SIZE), hardware_(0
     vu::Reset(vu_[0], 0, &vu_memory_[0x4000], &vu_memory_[0]);
     vu::Reset(vu_[1], 1, &vu_memory_[0xC000], &vu_memory_[0x8000]);
     vu_[0].other = &vu_[1];
+    vu_[0].user = vu_[1].user = this;
+    vu_[0].unbuilt = vu_[1].unbuilt = Unbuilt;
     s_.vu[0] = &vu_[0], s_.vu[1] = &vu_[1];
     s_.bus = {ram_.data(), scratch_.data(), this, ReadHardware, WriteHardware};
     s_.user = this;
@@ -68,7 +70,18 @@ void TestMachine::WriteHardware(void* user, uint32_t address, const void* in, ui
     if (p >= 0x10000000 && p - 0x10000000 + size <= m.hardware_.size())
         std::memcpy(&m.hardware_[p - 0x10000000], in, size);
     if (p >= 0x11000000 && p < 0x11010000)
-        std::memcpy(&m.vu_memory_[VuAt(p)], in, size);
+    {
+        const uint32_t at = VuAt(p);
+        if (at & 0x4000)
+            std::memcpy(&m.vu_memory_[at], in, size);
+        else
+            vu::Upload(m.vu_[at >> 15], at & 0x3FFF, in, size);
+    }
+}
+void TestMachine::Unbuilt(vu::Machine& m, uint32_t start)
+{
+    auto& t = *(TestMachine*)m.user;
+    t.vu_started.insert({{&m == &t.vu_[1], start}, std::vector<uint8_t>(m.code, m.code + m.code_mask + 1)});
 }
 
 bool TestMachine::Run(const ps2::Program& program, const MipsPiece* compiled, uint64_t max_instructions)

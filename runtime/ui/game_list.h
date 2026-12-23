@@ -13,6 +13,7 @@
 struct LibraryImage;
 
 struct GameInfo;
+struct ImVec4;
 struct GameRelease;
 
 struct GameListEntry
@@ -25,7 +26,9 @@ struct GameListEntry
     std::string internalName;       // the name in the disc's header ("AnimalCrossing"), for the details
     std::string region;             // the release's name, e.g. "USA"
     std::string console;            // "GameCube", "Wii", "Xbox 360", "Xbox"
-    std::string status;             // "Functional", "Experimental", "Not built yet", "Not installed", ...
+    // two things kept apart: what can be done with it now, and how well it runs
+    std::string status;             // "Ready", "Not built yet", "Not installed", "Update available", ...
+    std::string compat;             // "Playable", "Functional", "In progress", "Experimental"; "": can't be told
     bool experimental = false;      // a disc without a recipe (local_games.h) that we haven't tested
     bool ready = false;             // its code (or program) is built: Play should work
     bool unplayable = false;        // not installed: an Xbox disc no recipe knows, which can't be installed or tried
@@ -58,9 +61,18 @@ struct GameListAction
     int activated = -1;    // ... double-clicked or Enter / A pressed on it: play it
     int properties = -1;   // "Properties" from its right-click menu
     int openFolder = -1;   // "Open game folder" from its right-click menu
+    bool inside = false;   // the keyboard's or controller's cursor is on a game
+    bool framed = false;   // ... on the list as a whole (after Escape / B)
 };
 
+// The colour a compatibility is written in, in the list and in the game's Properties
+ImVec4 GameList_CompatColor(const std::string& compat);
+
 // Draws the list in the space given (0,0 = what is left of the window). filter: only titles
-// or IDs containing it (any case). current: the chosen game's index (-1: none).
+// or IDs containing it (any case). console: only its games ("": all). current: the chosen game's index (-1: none).
 GameListAction GameList_Draw(const std::vector<GameListEntry>& entries, int current, GameListView view,
-                             const char* filter, float width, float height);
+                             const char* filter, const char* console, float width, float height);
+
+// Test aid: this many made-up games of made-up consoles ("RECOMP_UI_MADE_UP=<consoles>,<games>"), added to
+// the list to see a big library; nothing else knows them
+void GameList_AddMadeUp(std::vector<GameListEntry>& list);

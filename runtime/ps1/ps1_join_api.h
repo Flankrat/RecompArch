@@ -17,4 +17,15 @@ void ps1_join_written(uint32_t addr, uint32_t bytes); /* memory changed without 
 void ps1_join_flush(void); /* FlushCache: nobody goes on with instructions that memory no longer holds */
 void ps1_join_start(uint32_t pc);
 
+/* Memory as a system call sees it, for one byte or for a word at a multiple of 4: main memory, or the scratchpad (some programs
+ * keep their stack there, or read a sector into it). Anywhere else a call reads 0 and writes nothing. */
+static inline uint8_t* ps1_memory(MipsState* s, uint32_t a)
+{
+    static uint32_t nowhere;
+    if (PS1_IS_RAM(a)) return s->ram + (a & s->ram_mask);
+    if (PS1_IS_SCRATCHPAD(a)) return s->scratchpad + (a & 0x3FF);
+    nowhere = 0;
+    return (uint8_t*)&nowhere;
+}
+
 #endif

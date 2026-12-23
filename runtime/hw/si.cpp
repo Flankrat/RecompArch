@@ -508,7 +508,7 @@ void SendCommands()
         {
             s_ch[ch].rumble = on;
             if (Gamepad_FromAdapter(ch)) GcAdapter_SetRumble(ch, on);   // the real controller's motor
-            else Pad_SetRumble(ch, on ? 30000 : 0, on ? 20000 : 0);
+            else Pad_SetRumble(ch, Gamepad_RumbleStrength(on ? 30000 : 0), Gamepad_RumbleStrength(on ? 20000 : 0));
         }
         bool polled = (s_poll >> (7 - ch)) & 1;   // EN0 is bit 7
         if (!polled) s_ch[ch].mode = (uint8_t)((out >> 8) & 0xFF);

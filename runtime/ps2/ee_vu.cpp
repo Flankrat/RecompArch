@@ -26,15 +26,18 @@ void CatchUp(State& s, vu::Machine& m)
 // clock goes on meanwhile. False (after a trap) when the program can't go on or never ends.
 bool WaitFor(State& s, vu::Machine& m, uint32_t i, bool to_handover)
 {
-    if (!m.running)
+    if (m.running)
+    {
+        const int64_t before = m.cycles;
+        vu::RunToEnd(m, to_handover);
+        s.cycles += m.cycles - before;
+        m.main_cycles = s.cycles;
+    }
+    if (!m.problem || m.problem_told) // (it may have stopped earlier, while it caught up)
         return true;
-    const int64_t before = m.cycles;
-    const bool fine = vu::RunToEnd(m, to_handover);
-    s.cycles += m.cycles - before;
-    m.main_cycles = s.cycles;
-    if (!fine)
-        s.trap(s, Trap::Unimplemented, i);
-    return fine;
+    m.problem_told = true;
+    s.trap(s, Trap::Unimplemented, i);
+    return false;
 }
 bool WaitForVu0(State& s, uint32_t i, bool to_handover) { return WaitFor(s, *s.vu[0], i, to_handover); }
 bool Ready(State& s, uint32_t i, bool to_handover)
@@ -129,10 +132,10 @@ void op_ctc2(State& s, uint32_t i)
     case vu::Q: m.q = v; break;
     case 24: m.fbrst = v & 0x0C0C; break;
     case vu::CMSAR0: m.cmsar0 = v & 0xFFFF; break;
-    case vu::FBRST: // force break and reset, bits 0 and 1 for unit 0, 8 and 9 for unit 1
+    case vu::FBRST: // force break and reset, bits 0 and 1 for unit 0, 8 and 9 for unit 1. What went wrong is over too
         for (int unit = 0; unit < 2; unit++)
             if (vu::Machine* u = s.vu[unit]; u && (v >> (unit * 8) & 3))
-                u->running = false, u->ending = 0, u->branch = 0;
+                u->running = false, u->ending = 0, u->branch = 0, u->problem = nullptr;
         break;
     case vu::CMSAR1:
         m.cmsar1 = v & 0xFFFF;
