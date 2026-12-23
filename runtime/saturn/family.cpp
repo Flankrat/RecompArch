@@ -58,7 +58,16 @@ struct RaGame
     std::condition_variable changed; // paused, stop, ended
     bool ended = false;
     bool compiled = false; // compiled code is there
+    uint64_t frames = 0;   // frames since the console last started (its instruction counts start again then too)
 };
+
+namespace saturn_family {
+// When the log says how much of the game ran as compiled code: at frame 600 and each time the count doubles (1200, 2400,
+// 4800, ...). The share is counted from the start, so one line at 600 frames (still the logos) says little about a game
+// played for minutes; doubling keeps a long run's log short. The machine test checks the rule.
+bool ShareDue(uint64_t frames);
+bool ShareDue(uint64_t frames) { return frames >= 600 && frames % 600 == 0 && ((frames / 600) & (frames / 600 - 1)) == 0; }
+} // namespace saturn_family
 
 namespace {
 
@@ -269,10 +278,11 @@ const saturn::SatLibrary* LoadCode(const char* file, std::string& why)
 void SayCompiled(RaGame* g)
 {
     const saturn::Counts c = saturn::CountInstructions();
-    char text[160];
+    char text[200];
     double share[2];
     for (int n = 0; n < 2; n++) share[n] = 100.0 * double(c.compiled[n]) / double(std::max<uint64_t>(1, c.compiled[n] + c.interpreted[n]));
-    std::snprintf(text, sizeof text, "compiled code did %.2f %% of the first processor's instructions and %.2f %% of the second's", share[0], share[1]);
+    std::snprintf(text, sizeof text, "after %llu frames, compiled code did %.2f %% of the first processor's instructions and %.2f %% of the second's",
+                  (unsigned long long)g->frames, share[0], share[1]);
     Say(g, RA_LOG_INFO, text);
 }
 
@@ -305,7 +315,7 @@ void Play(RaGame* g)
     saturn::Start(g->program);
     g->state = RA_STATE_RUNNING;
     Clock::time_point due = Clock::now();
-    uint32_t frames = 0;
+    g->frames = 0;
     while (!g->stop)
     {
         if (g->paused)
@@ -328,6 +338,7 @@ void Play(RaGame* g)
         {
             KeepSpoiled(g);
             saturn::Start(g->program);
+            g->frames = 0; // (Start counts the instructions from 0 again)
         }
         for (uint32_t port = 0; port < 2; port++) // (more with the multitap, once the host has more ports)
         {
@@ -338,7 +349,7 @@ void Play(RaGame* g)
         }
         saturn::Frame f;
         saturn::RunFrame(f);
-        if (g->compiled && ++frames == 600) SayCompiled(g); // (closing the hub's window ends the program before Start can say it)
+        if (g->compiled && saturn_family::ShareDue(++g->frames)) SayCompiled(g); // (closing the hub's window ends the program before Start can say it)
         if (Clock::now() >= g->next_try) WriteAllDue(g);
 
         RaAudioBlock sound{};

@@ -39,6 +39,7 @@
 #endif
 
 extern "C" const RaFamily* ra_family_get(uint32_t host_abi);
+namespace saturn_family { bool ShareDue(uint64_t frames); } // (family.cpp: when the log gives the compiled share)
 
 namespace {
 
@@ -553,6 +554,16 @@ void TestRotationModes()
     Check(g_messages.empty(), "rotation layers: messages: " + g_messages);
 }
 
+// When the family's log gives the compiled share: at 600 frames and each time the count doubles, never between.
+// (Before, only at frame 600 and at the end: the hub, whose window closing ends the program, showed only a share from the logos.)
+void TestShareDue()
+{
+    for (uint64_t f : { 0ull, 1ull, 300ull, 599ull, 601ull, 1800ull, 3000ull, 3600ull, 6000ull, 9599ull })
+        Check(!saturn_family::ShareDue(f), "compiled share: not said at frame " + std::to_string(f));
+    for (uint64_t f : { 600ull, 1200ull, 2400ull, 4800ull, 9600ull, 19200ull, 600ull << 20 })
+        Check(saturn_family::ShareDue(f), "compiled share: said at frame " + std::to_string(f));
+}
+
 // The console family's library as the hub uses it, with a stand-in for the hub.
 std::filesystem::path g_folder;
 std::atomic<int> g_pictures{ 0 }, g_sound_frames{ 0 };
@@ -1049,6 +1060,8 @@ int Own(const char* file, const char* library)
         Same(uint32_t(PlayFamily(bytes, [] { return g_pictures > 300; }).size()), 0, "own program: plays in the family");
         const size_t at = g_family_log.find("compiled code did ");
         Check(at != std::string::npos && std::atof(g_family_log.c_str() + at + 18) > 90, "own program: compiled in the family too: " + g_family_log);
+        const size_t after = g_family_log.rfind("after ", at); // the line names how many frames its share covers (here: up to the stop, > 300)
+        Check(after != std::string::npos && std::atoll(g_family_log.c_str() + after + 6) > 300, "own program: the share says its frames: " + g_family_log);
         Check(Bytes(g_folder / "backup.bkr").find("OWNPROGRAM") != std::string::npos, "own program: its save in the family's file");
         std::error_code ec;
         std::filesystem::remove_all(g_folder, ec);
@@ -1072,6 +1085,7 @@ int main(int argc, char** argv)
         TestMachine(true);
         TestBackupMemory();
         TestRotationModes();
+        TestShareDue();
         TestFamily();
         TestFamilySaves();
     }
