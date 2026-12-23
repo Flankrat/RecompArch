@@ -41,17 +41,15 @@ class PipelineFoldersTest(unittest.TestCase):
         self.run_generate()
         pipe = os.path.join(self.out_root, 'sonicriders', 'pipeline')
         names = [s[0] for s in self.steps]
-        self.assertEqual(names, ['tools.xbe_parser', 'tools.disasm', 'tools.func_id', 'tools.abi_analysis', 'tools.recomp'])
+        self.assertEqual(names, ['tools.xbe_parser', 'tools.disasm', 'tools.abi_analysis', 'tools.recomp'])
         by = {s[0]: s for s in self.steps}
         self.assertEqual(by['tools.disasm'][by['tools.disasm'].index('-o') + 1], os.path.join(pipe, 'disasm'))
-        self.assertEqual(by['tools.func_id'][by['tools.func_id'].index('-o') + 1], os.path.join(pipe, 'func_id'))
         self.assertEqual(by['tools.abi_analysis'][by['tools.abi_analysis'].index('--output-dir') + 1],
                          os.path.join(pipe, 'abi_analysis'))
         self.assertEqual(by['tools.recomp'][by['tools.recomp'].index('-o') + 1], os.path.join(pipe, 'recomp'))
         # and they read each other's files from there, not from <toolkit>/tools/<step>/output
-        for flag, step in (('--functions', 'tools.func_id'), ('--strings', 'tools.func_id'), ('--xrefs', 'tools.func_id'),
-                           ('--disasm-dir', 'tools.abi_analysis'), ('--func-id-dir', 'tools.abi_analysis'),
-                           ('--disasm-dir', 'tools.recomp'), ('--func-id-dir', 'tools.recomp'), ('--abi-dir', 'tools.recomp')):
+        for flag, step in (('--disasm-dir', 'tools.abi_analysis'), ('--identified', 'tools.abi_analysis'),
+                           ('--disasm-dir', 'tools.recomp'), ('--identified', 'tools.recomp'), ('--abi-dir', 'tools.recomp')):
             value = by[step][by[step].index(flag) + 1]
             self.assertTrue(value.startswith(pipe), f'{step} {flag} {value}')
         for step in self.steps:

@@ -67,7 +67,7 @@ Install one from your own disc image (ISO, RVZ, WBFS, GCZ, CISO, NFS…) with th
     <string name="quit_title">Quit the game?</string>
     <string name="quit_text">Anything the game hasn\'t saved yet is lost.</string>
     <string name="play">Play</string>
-    <string name="credits">RecompArch is a static recompiler for GameCube and Wii games. Much of what makes it work is learned from the Dolphin emulator (dolphin-emu.org), with thanks. No game data or keys are included: everything comes from your own discs.</string>
+    <string name="credits">RecompArch is a static recompiler for GameCube and Wii games. Much of what makes it work is learned from the Dolphin emulator (dolphin-emu.org), with thanks. No keys and no game data are included: the games come from your own discs.</string>
     <string name="about">About</string>
     <string name="cant_open">Couldn\'t open that file.</string>
     <string name="key_needed">This game needs the %1$s</string>

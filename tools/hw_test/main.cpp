@@ -14,9 +14,11 @@
 //  * EXI: the IPL device (SRAM, RTC, UART, RTC flags, font) through immediate transfers and DMA,
 //    CSR write-1-to-clear, EXT, chip select, TCINT, DMA outside RAM;
 //  * Hollywood: the IPC control register, the Broadway flag, ack/reply timing, IPC_IsReady,
-//    the mask write's reset; PI/MI/mmio dispatch by block and width; SI registers.
+//    the mask write's reset; PI/MI/mmio dispatch by block and width; SI registers;
+//  * the native layers' check of a game's function by its hash (cpu/code_shape.h).
 // Usage: run recomparch_hw_test with no arguments. Every check that fails is printed, and the
 // exit status is zero only when there were no failures.
+#include "notices.h"
 #include "hw/hw.h"
 #include "hw/dsp.h"
 #include "hw/gba_core.h"
@@ -34,6 +36,8 @@
 #include "platform/net.h"
 #include "platform/platform.h"
 #include "save_backup.h"
+#include "sha256.h"
+#include "cpu/code_shape.h"
 #include "cpu/cpu.h"
 #include "cpu/ppc_context.h"
 #include "dolphin_flags.h"
@@ -194,6 +198,7 @@ void EFB_Write32(uint32_t ea, uint32_t v) { s_trace.push_back(std::format("EFB w
 void EFB_FlushPokesNow() {}
 static int s_fifoResets = 0;
 void GX_ResetFifo() { s_fifoResets++; }
+void GX_NoteWptrRead(uint32_t) {}
 void GX_CatchUpToBreakpoint() {}
 void DI_Init() {}
 void GX_Init() {}
@@ -258,6 +263,7 @@ const std::string& IOS_NandRoot()
     return root;
 }
 void SaveBackup_Before(const std::filesystem::path&) {}
+void Notice_Post(NoticeKind, const std::string&, const std::string&) {}
 bool DolphinValue_For(const std::string&, uint32_t, uint32_t&) { return false; }
 
 // ---- input: no controller, no microphone, no GBA, no network (si.cpp, exi.cpp)
@@ -1517,6 +1523,64 @@ static void TestXfbYuyv()
     }
 }
 
+// ================================================================== cpu/code_shape.cpp
+// Made-up code, and the same hash as tools/tests/test_code_shape.py has
+static void TestCodeShape()
+{
+    Sha256 sha;
+    sha.Add((const uint8_t*)"abc", 3);   // (FIPS 180-4's own example)
+    CHECK(sha.Hex() == "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad");
+
+    static constexpr CodeShape shape(24, "3-4b 6h 8s 10d 12n 14x 16-18u", 0x71f99647103a746f, 0x2afaff6b7a86f06a);
+    uint32_t code[24], x = 0x1234567;
+    for (uint32_t& w : code) w = x = x * 1103515245 + 12345;
+    code[3] = 0x48001231;
+    code[4] = 0x4BFFF001;
+    const uint32_t at = 0x80004000;
+    const auto put = [&](uint32_t f) {
+        for (uint32_t i = 0; i < 24; i++) Write32(f + 4 * i, code[i]);
+    };
+    // whether it still matches with some bits of a word changed
+    const auto with = [&](uint32_t i, uint32_t bits) {
+        put(at);
+        Write32(at + 4 * i, code[i] ^ bits);
+        return CodeIs(at, shape);
+    };
+    put(at);
+    CHECK(CodeIs(at, shape));
+    CHECK(!CodeIs(at + 4, shape));
+    // each kind of varying word: the bits that may change, and one that may not
+    CHECK(with(3, 0x03FFFFFC) && !with(3, 1) && !with(4, 2));
+    CHECK(with(6, 0xFFFF) && !with(6, 0x10000));
+    CHECK(with(8, 0x001FFFFF) && !with(8, 0x00200000));
+    CHECK(with(10, 0x03E0FFFF) && !with(10, 0x00010000));
+    CHECK(with(12, 0xF) && !with(12, 0x10));
+    CHECK(with(14, 0xFFFFFFFF));
+    // one changed word
+    for (uint32_t i : { 0u, 5u, 15u, 16u, 19u, 23u }) CHECK(!with(i, 1) && !with(i, 0x80000000));
+    // the words that come in any order
+    put(at);
+    Write32(at + 4 * 16, code[18]);
+    Write32(at + 4 * 18, code[16]);
+    CHECK(CodeIs(at, shape));
+    Write32(at + 4 * 18, code[19]);
+    Write32(at + 4 * 19, code[16]);
+    CHECK(!CodeIs(at, shape));
+    // up to the last word of memory; and cut short there, where reading on would be a fault
+    const uint32_t end = 0x90000000 + MEM2_SIZE;
+    put(end - 4 * 24);
+    CHECK(CodeIs(end - 4 * 24, shape));
+    for (uint32_t n : { 1u, 4u, 5u, 23u })
+    {
+        for (uint32_t i = 0; i < n; i++) Write32(end - 4 * n + 4 * i, code[i]);
+        CHECK(!CodeIs(end - 4 * n, shape));
+    }
+    // code read another way (a game's virtual memory)
+    CHECK(CodeIs(0x7F000000, shape, [](uint32_t a) { return Read32(a - 0x7F000000 + 0x80004000 + 0x1000); }) == false);
+    put(at + 0x1000);
+    CHECK(CodeIs(0x7F000000, shape, [](uint32_t a) { return Read32(a - 0x7F000000 + 0x80004000 + 0x1000); }));
+}
+
 int main()
 {
     // guest memory: MEM1 and MEM2 in a 4 GiB reservation, as the program has it
@@ -1556,5 +1620,6 @@ int main()
     TestMmio();
     TestSi();
     TestXfbYuyv();
+    TestCodeShape();
     return TestSummary();
 }
