@@ -9,7 +9,8 @@
  *    and once to ours. Result, registers, stack and every byte of the console's memory must be the
  *    same. Until a group of ours is there it runs on two stand-ins, functions no group has yet, and on
  *    faulty copies of them, which it must notice.
- * A new group adds its functions to s_twins with a maker of inputs each. */
+ * A new group adds its functions to s_group_twins with a maker of inputs each. Where ours follows its
+ * note and xboxrecomp's doesn't, the maker says so with the reason (s_known); nothing else may differ. */
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -17,6 +18,7 @@
 
 #include "kernel/kernel.h"
 #include "kernel/xbox_memory_layout.h"
+#include "xk_group3.h"
 #include "xk_seam.h"
 #include "kernel_twin.h"
 
@@ -142,7 +144,11 @@ typedef struct {
     uint16_t number;
     /* makes input i: arguments, and what lies in the arena (random already) */
     void (*input)(uint32_t *arg, unsigned i);
+    /* or, where only the answers show it: the reason why the two may differ, else NULL */
+    const char *(*judge)(const uint32_t *arg, uint32_t today, uint32_t ours);
 } Twin;
+static const char *s_known; /* an input sets it to the reason why the two may differ */
+static unsigned s_explained; /* how many did */
 
 /* Two imports of each number: the first stays the toolkit's, the second goes through the seam */
 static uint8_t s_second[XK_NUMBERS];
@@ -172,6 +178,7 @@ static unsigned twin(const Twin *t, unsigned count, int tell)
         After a, b;
         int same;
         for (k = 0; k < ARENA; k += 4) put32(s_arena + k, rnd());
+        s_known = NULL;
         t->input(arg, i);
         memcpy(before, host(s_arena), ARENA);
         a = call(0, n, arg, eax, edx);
@@ -180,6 +187,11 @@ static unsigned twin(const Twin *t, unsigned count, int tell)
         b = call(1, n, arg, eax, edx);
         same = a.eax == b.eax && a.edx == b.edx && a.esp == b.esp && b.esp == s_stack
             && memcmp(a.stack, b.stack, sizeof(a.stack)) == 0 && memcmp(old, host(s_arena), ARENA) == 0;
+        if (!same && t->judge && a.edx == b.edx) s_known = t->judge(arg, a.eax, b.eax);
+        if (!same && s_known && b.edx == edx && b.esp == s_stack && memcmp(a.stack, b.stack, sizeof(a.stack)) == 0) {
+            s_explained++;
+            same = 1;
+        }
         if (!same && bad++ < 3 && tell)
             printf("  %u %s, input %u (%08X %08X %08X): result %08X and %08X, memory %s\n", t->number, n->name, i,
                    arg[0], arg[1], arg[2], a.eax, b.eax, memcmp(old, host(s_arena), ARENA) ? "differs" : "the same");
@@ -229,7 +241,7 @@ static const XkEntry s_standins[] = {
     { 316, 4, "RtlUpperChar", standin_upper_char },
     { 320, 8, "RtlZeroMemory", standin_zero_memory },
 };
-static const Twin s_twins[] = { { 316, input_char }, { 320, input_range } };
+static const Twin s_twins[] = { { 316, input_char, NULL }, { 320, input_range, NULL } };
 static const struct { XkEntry entry; const char *what; } s_faults[] = {
     { { 316, 4, "RtlUpperChar", fault_last_letter }, "one letter forgotten" },
     { { 316, 4, "RtlUpperChar", fault_whole_register }, "a second byte in the result" },
@@ -376,6 +388,329 @@ static void log_lines(void)
     check(xk_seam_notes() == before + 17, "another line still comes");
 }
 
+/* ---- groups 1 and 3 ---- */
+
+#ifdef _WIN32
+#define ON_LINUX NULL
+#else /* xboxrecomp's date functions use Windows' own there; what it has for Linux is weaker */
+#define ON_LINUX "xboxrecomp's date functions on Linux: no time before 1970, no check of the fields"
+#endif
+
+static void put_low(uint32_t address, uint32_t value, unsigned bytes)
+{
+    while (bytes--) { *host(address++) = (uint8_t)value; value >>= 8; }
+}
+
+static void input_compare(uint32_t *arg, unsigned i)
+{
+    uint32_t pattern = rnd(), stop = rnd() % 90, at = s_arena + 4 * (rnd() % 64), k;
+    if (i % 10 == 0) pattern = (pattern & 0xFF) * 0x01010101u; /* (the same from any byte on) */
+    for (k = 0; k < 80; k++) put32(at + 4 * k, k == stop ? ~pattern : pattern);
+    if (i % 10 == 0) {
+        at += rnd() % 4;
+        if (at & 3) s_known = "269: a Source between two units is answered with 0";
+    }
+    arg[0] = at;
+    arg[1] = rnd() % 300;
+    arg[2] = pattern;
+}
+
+static void input_equal(uint32_t *arg, unsigned i)
+{
+    static const uint8_t set[14] = { 'a', 'A', 'z', 'Z', '[', '{', '@', '`', '1', '_', 0xE4, 0xC4, 0xFF, 0 };
+    static const uint32_t flags[5] = { 0, 1, 1, 0xFF, 0x100 };
+    uint32_t one = s_arena + 64 + rnd() % 8, two = s_arena + 128 + rnd() % 8;
+    unsigned n = i == 0 ? 0 : rnd() % 8, m = rnd() % 8 ? n : rnd() % 8, kinds = i % 3 == 0 ? 10 : 9 + i % 6, k;
+    int zero = 0, high = 0;
+    for (k = 0; k < 8; k++) {
+        uint8_t c = set[rnd() % kinds], d = c;
+        if (rnd() % 3 == 0 && (c | 32) >= 'a' && (c | 32) <= 'z') d = c ^ 32;
+        else if (rnd() % 12 == 0) d = set[rnd() % kinds];
+        *host(one + k) = c;
+        *host(two + k) = d;
+        if (k < n) { zero |= !c || !d; high |= c > 127 || d > 127; }
+    }
+    put_low(s_arena, n, 2); put_low(s_arena + 2, 8, 2); put32(s_arena + 4, one);
+    put_low(s_arena + 8, m, 2); put_low(s_arena + 10, 8, 2); put32(s_arena + 12, two);
+    arg[0] = s_arena;
+    arg[1] = s_arena + 8;
+    arg[2] = flags[rnd() % 5];
+    if (n == m && zero) s_known = "279: a zero byte doesn't end a counted string";
+    else if (n == m && high && (arg[2] & 0xFF)) s_known = "279: letters above 127 have capitals too";
+}
+
+static void input_init(uint32_t *arg, unsigned i)
+{
+    *host(s_arena + ARENA - 1) = 0;
+    arg[0] = s_arena + rnd() % 32;
+    arg[1] = i == 0 ? 0 : s_arena + 64 + rnd() % (ARENA - 64);
+}
+
+static void input_status(uint32_t *arg, unsigned i)
+{
+    static const uint16_t upper[8] = { 0, 0x4000, 0x8000, 0xC000, 0xC005, 0x8007, 0xD000, 0x2000 };
+    arg[0] = i < 0x1000 ? 0xC0000000u | i : (uint32_t)upper[i % 8] << 16 | (rnd() & (i & 8 ? 0x3FF : 0xFFFF));
+}
+static const char *judge_status(const uint32_t *arg, uint32_t today, uint32_t ours)
+{
+    if (today == 317 && ours != 317) return "301: ours knows more codes";
+    return arg[0] == 0x104 && today == 0 && ours == 741 ? "301: status 0x104 has a number of its own" : NULL;
+}
+
+static void put_fields(uint32_t address, const int *field)
+{
+    unsigned k;
+    for (k = 0; k < 8; k++) put_low(address + 2 * k, (uint32_t)field[k], 2);
+}
+
+static void input_fields(uint32_t *arg, unsigned i)
+{
+    int f[8] = { 1601 + (int)(rnd() % (i & 1 ? 700 : 29226)), 1 + (int)(rnd() % 12), 1 + (int)(rnd() % 28), (int)(rnd() % 24),
+                 (int)(rnd() % 60), (int)(rnd() % 60), (int)(rnd() % 1000), (int)(rnd() % 7) };
+    if (i % 4 == 3) { /* a field out of range */
+        static const int wrong[10][2] = { { 0, 1600 }, { 1, 0 }, { 1, 13 }, { 2, 0 }, { 2, 32 }, { 3, 24 }, { 4, 60 },
+                                          { 5, 60 }, { 6, 1000 }, { 3, -1 } };
+        unsigned k = rnd() % 11;
+        if (k < 10) f[wrong[k][0]] = wrong[k][1];
+        else { f[1] = 2; f[2] = 30; }
+        s_known = ON_LINUX;
+    } else if (i % 40 == 2) {
+        f[0] = 30828 + (int)(rnd() % 1900);
+        s_known = "304: years above 30827 are dates too";
+    } else if (i % 40 == 6) {
+        f[7] = 7 + (int)(rnd() % 30000); /* the day of the week isn't looked at */
+    }
+    put_fields(s_arena, f);
+    arg[0] = s_arena;
+    arg[1] = s_arena + 32;
+}
+
+static void input_time(uint32_t *arg, unsigned i)
+{
+    uint64_t time = ((uint64_t)rnd() << 32 | rnd()) >> 1;
+    if (i % 4 == 0) time %= 2650467743999990000u; /* (up to the year 10000) */
+    if (i % 8 == 1) time %= 116444736000000000u;  /* (before 1970) */
+    if (i == 2) time = INT64_MAX;
+    if (i % 50 == 3) time |= (uint64_t)1 << 63;
+    if (time >> 63 || time < 116444736000000000u) s_known = ON_LINUX;
+    put32(s_arena, (uint32_t)time);
+    put32(s_arena + 4, (uint32_t)(time >> 32));
+    arg[0] = s_arena;
+    arg[1] = s_arena + 32;
+}
+
+static void input_hmac(uint32_t *arg, unsigned i)
+{
+    arg[0] = s_arena + 1024;
+    arg[1] = i % 3 ? rnd() % 65 : rnd() % 200;
+    arg[2] = s_arena + 1300 + rnd() % 64;
+    arg[3] = rnd() % 200;
+    arg[4] = s_arena + 1300 + rnd() % 300;
+    arg[5] = rnd() % 200;
+    arg[6] = s_arena + (rnd() % 4 ? 8 : 1024 + rnd() % 500); /* (now and then over the key or the text) */
+    if (i % 20 == 1) arg[2] = arg[3] = 0;
+    if (i % 20 == 2) arg[4] = arg[5] = 0;
+    if (arg[1] > 64) s_known = "340: of a longer key the first 64 bytes count";
+}
+
+static const struct { uint32_t index, bytes; } s_settings[] = {
+    { 0, 4 }, { 1, 4 }, { 2, 4 }, { 3, 4 }, { 4, 4 }, { 5, 4 }, { 6, 4 }, { 7, 4 }, { 8, 4 }, { 9, 4 }, { 10, 4 },
+    { 11, 4 }, { 12, 4 }, { 13, 4 }, { 14, 4 }, { 15, 4 }, { 16, 4 }, { 17, 4 }, { 18, 4 }, { 0xFF, 96 },
+    { 0x103, 4 }, { 0x104, 4 }, { 0x100, 12 }, { 0x101, 6 }, { 0x102, 16 }, { 0x1FF, 48 }, { 0xFFFE, 48 }, { 0xFFFF, 256 },
+};
+#define SETTINGS (sizeof(s_settings) / sizeof(s_settings[0]))
+
+static void input_setting(uint32_t *arg, unsigned i)
+{
+    unsigned k = rnd() % (SETTINGS + 1);
+    arg[0] = k < SETTINGS ? s_settings[k].index : 0x13 + rnd() % 0xE0;
+    arg[1] = i % 16 == 1 ? 0 : s_arena + 16;
+    arg[2] = s_arena + 64;
+    arg[3] = k < SETTINGS ? s_settings[k].bytes : 4;
+    arg[4] = i % 16 == 2 ? 0 : s_arena + 32;
+    if (arg[0] >= 2 && arg[0] <= 5) s_known = "24: numbers 2 to 5 in nxdk's order";
+    if (arg[0] > 18 && arg[0] != 0xFF) s_known = "24: the maker's part and unknown numbers aren't zeros of any length";
+    if (i % 4 == 3) {
+        arg[3] = i % 8 == 3 ? arg[3] - 1 : arg[3] + rnd() % 100;
+        s_known = "24: a wrong length: told when too short, nothing cleared behind when too long";
+    }
+}
+
+static const Twin s_group_twins[] = {
+    { 269, input_compare, NULL }, { 279, input_equal, NULL }, { 289, input_init, NULL }, { 301, input_status, judge_status },
+    { 304, input_fields, NULL }, { 305, input_time, NULL }, { 340, input_hmac, NULL }, { 24, input_setting, NULL },
+};
+
+/* The two kinds side by side: import 2k goes to the toolkit's function, 2k + 1 to ours */
+static const uint16_t s_eleven[] = { 24, 269, 279, 289, 301, 304, 305, 335, 336, 337, 340 };
+#define ELEVEN (sizeof(s_eleven) / sizeof(s_eleven[0]))
+static void both_kinds(void)
+{
+    uint16_t numbers[2 * ELEVEN];
+    unsigned k;
+    for (k = 0; k < 2 * ELEVEN; k++) numbers[k] = s_eleven[k / 2];
+    memset(s_second, 0, sizeof(s_second));
+    imports(numbers, 2 * ELEVEN, both);
+}
+static uint32_t ask(int ours, uint32_t number, uint32_t a, uint32_t b, uint32_t c, uint32_t d, uint32_t e, uint32_t f, uint32_t g)
+{
+    const uint32_t arg[XK_MAX_ARGS] = { a, b, c, d, e, f, g };
+    unsigned k = 0;
+    After after;
+    while (s_eleven[k] != number) k++;
+    after = call(2 * k + (unsigned)ours, xk_number(number), arg, 0x5AFE5AFEu, 0x0DD0DD0Du);
+    check(after.esp == s_stack && after.edx == 0x0DD0DD0Du, "stack and EDX after a call of a group's function");
+    return after.eax;
+}
+
+/* SHA-1: the contexts differ inside, so whole sums are compared */
+static void sums(void)
+{
+    unsigned i, bad = 0;
+    for (i = 0; i < 20000; i++) {
+        uint32_t length = rnd() % 700, cut[12], k, at, side;
+        uint8_t digest[2][20];
+        for (k = 0; k < 700; k += 4) put32(s_arena + 1024 + k, rnd());
+        for (k = 0; k < 12; k++) cut[k] = k ? rnd() % 130 : 64;
+        for (side = 0; side < 2; side++) {
+            uint32_t context = s_arena + 256 + 128 * side;
+            ask((int)side, 335, context, 0, 0, 0, 0, 0, 0);
+            for (at = 0, k = 0; at < length; k++) {
+                uint32_t part = cut[k % 12] < length - at ? cut[k % 12] : length - at;
+                ask((int)side, 336, context, s_arena + 1024 + at, part, 0, 0, 0, 0);
+                at += part;
+            }
+            ask((int)side, 337, context, s_arena + 700, 0, 0, 0, 0, 0);
+            memcpy(digest[side], host(s_arena + 700), 20);
+        }
+        bad += memcmp(digest[0], digest[1], 20) != 0;
+    }
+    check(bad == 0, "335-337: ours makes the sums xboxrecomp's makes");
+}
+
+static int fields_are(uint32_t address, const int *field)
+{
+    unsigned k;
+    for (k = 0; k < 8; k++)
+        if (*host(address + 2 * k) != (uint8_t)field[k] || *host(address + 2 * k + 1) != (uint8_t)(field[k] >> 8)) return 0;
+    return 1;
+}
+
+/* Where the two may differ the twin test says nothing about ours, so here are answers from outside: the
+ * calendar, FIPS 180-4 and RFC 2202, the status table of the note */
+static void answers(void)
+{
+    static const uint32_t status[][2] = {
+        { 0, 0 }, { 0x104, 741 }, { 0xC0000018u, 487 }, { 0xC0000034u, 2 }, { 0xC000007Fu, 112 }, { 0xC00000BBu, 50 },
+        { 0x80070005u, 5 }, { 0xC0070002u, 2 }, { 0xD0000034u, 2 }, { 0xA0000001u, 0xA0000001u }, { 0xC0FFFFFFu, 317 },
+    };
+    static const uint8_t abc[20] = { 0xA9, 0x99, 0x3E, 0x36, 0x47, 0x06, 0x81, 0x6A, 0xBA, 0x3E, 0x25, 0x71, 0x78, 0x50, 0xC2,
+                                     0x6C, 0x9C, 0xD0, 0xD8, 0x9D };
+    static const uint8_t jefe[20] = { 0xEF, 0xFC, 0xDF, 0x6A, 0xE5, 0xEB, 0x2F, 0xA2, 0xD2, 0x74, 0x16, 0xD5, 0xF1, 0x84, 0xDF,
+                                      0x9C, 0x25, 0x9A, 0x7C, 0x79 };
+    static const int first[8] = { 1601, 1, 1, 0, 0, 0, 0, 1 }, leap[8] = { 2000, 2, 29, 23, 59, 58, 999, 2 };
+    static const int none[8] = { 2001, 2, 29, 0, 0, 0, 0, 0 }, late[8] = { 24, 1, 1, 24, 0, 0, 0, 0 };
+    const uint32_t A = s_arena;
+    uint8_t block[256];
+    unsigned k;
+    memset(host(A), 0x77, 64);
+    check(ask(1, 269, A, 35, 0x77777777u, 0, 0, 0, 0) == 32 && ask(1, 269, A + 1, 32, 0x77777777u, 0, 0, 0, 0) == 0, "269: whole units");
+    memset(host(A), 0, 16);
+    check(ask(1, 279, A, A + 8, 0, 0, 0, 0, 0) == 1, "279: two empty strings are equal, wherever they are");
+    memcpy(host(A + 32), "a\0\xE4" "A\0\xC4", 6);
+    put_low(A, 3, 2); put32(A + 4, A + 32); put_low(A + 8, 3, 2); put32(A + 12, A + 35);
+    check(ask(1, 279, A, A + 8, 1, 0, 0, 0, 0) == 1 && ask(1, 279, A, A + 8, 0, 0, 0, 0, 0) == 0, "279: capitals");
+    *host(A + 37) = 0xC5;
+    check(ask(1, 279, A, A + 8, 1, 0, 0, 0, 0) == 0, "279: a difference behind a zero byte");
+    for (k = 0; k < sizeof(status) / sizeof(status[0]); k++)
+        check(ask(1, 301, status[k][0], 0, 0, 0, 0, 0, 0) == status[k][1], "301: known codes");
+    memset(host(A), 0, 8);
+    ask(1, 305, A, A + 32, 0, 0, 0, 0, 0);
+    check(fields_are(A + 32, first), "305: time 0 is Monday, January 1, 1601");
+    put_fields(A, leap);
+    check(ask(1, 304, A, A + 16, 0, 0, 0, 0, 0) == 1, "304: February 29, 2000");
+    ask(1, 305, A + 16, A + 32, 0, 0, 0, 0, 0);
+    check(fields_are(A + 32, leap), "305: and back, a Tuesday");
+    put_fields(A, none);
+    check(ask(1, 304, A, A + 16, 0, 0, 0, 0, 0) == 0, "304: no February 29 in 2001");
+    put_fields(A, late);
+    check(ask(1, 304, A, A + 16, 0, 0, 0, 0, 0) == 0, "304: no year 24, no hour 24");
+    memcpy(host(A), "abcJefewhat do ya want for nothing?", 35);
+    ask(1, 335, A + 256, 0, 0, 0, 0, 0, 0);
+    ask(1, 336, A + 256, A, 3, 0, 0, 0, 0);
+    ask(1, 337, A + 256, A + 512, 0, 0, 0, 0, 0);
+    check(memcmp(host(A + 512), abc, 20) == 0, "335-337: FIPS 180-4's example");
+    ask(1, 340, A + 3, 4, A + 7, 28, 0, 0, A + 512);
+    check(memcmp(host(A + 512), jefe, 20) == 0, "340: RFC 2202's second example");
+    /* the settings: each number its own bytes of the block, and the values a game was told before */
+    xk_settings_read(block);
+    for (k = 0; k < SETTINGS; k++) {
+        const uint32_t n = s_settings[k].bytes;
+        memset(host(A), 0xEE, 600);
+        check(ask(1, 24, s_settings[k].index, A, A + 16, n, A + 8, 0, 0) == 0 && get32(A + 8) == n
+              && (get32(A) == 3 || get32(A) == 4) && *host(A + 16 + n) == 0xEE, "24: every setting, in its size");
+        check(ask(1, 24, s_settings[k].index, A, A + 16, n - 1, A + 8, 0, 0) == 0xC0000023u && get32(A + 8) == n, "24: too short");
+    }
+    check(memcmp(host(A + 16), block, 255) == 0, "24: the last one is the whole block, as nothing was written since");
+    check(ask(1, 24, 0x13, A, A + 16, 4, A + 8, 0, 0) == 0xC0000034u, "24: an unknown setting");
+    check(!memcmp(block + 0xB8, "\0\0\0", 4) && !memcmp(block + 0x58, "\0\0\0", 4) && !memcmp(block + 0x2C, "\0\0\0", 4)
+          && block[0xBC] == 1 && block[0x90] == 1, "24: summer time counts, no region set, DVD region 1, English");
+}
+
+/* The nine data exports: today's values at our own address */
+static void group_data(void)
+{
+    static const uint16_t nine[9] = { 40, 322, 323, 324, 325, 326, 354, 356, 357 };
+    uint32_t today[9], ours[9];
+    char what[80];
+    unsigned i, k;
+    imports(nine, 9, NULL);
+    for (i = 0; i < 9; i++) today[i] = get32(s_table + 4 * i);
+    check(xk_seam_choose("ours:40,322-326,354,356,357"), "nine data exports can be chosen");
+    imports(nine, 9, xk_seam_import);
+    for (i = 0; i < 9; i++) ours[i] = get32(s_table + 4 * i);
+    for (i = 0; i < 9; i++) {
+        unsigned bytes = 0;
+        for (k = 0; k < xk_group3_data_count; k++) if (xk_group3_data[k].number == nine[i]) bytes = xk_group3_data[k].bytes;
+        snprintf(what, sizeof(what), "%u: today's values at an address of our own", nine[i]);
+        if (nine[i] == 326) { /* a string: lengths, address, text */
+            uint32_t a = get32(today[i] + 4), b = get32(ours[i] + 4);
+            check(ours[i] != today[i] && get32(ours[i]) == get32(today[i]) && b == ours[i] + 8
+                  && !strcmp((char *)host(a), (char *)host(b)) && strlen((char *)host(b)) == (get32(ours[i]) & 0xFFFF), what);
+            continue;
+        }
+        if (nine[i] == 357) { /* an empty list that points to itself */
+            check(get32(ours[i] + 40) == ours[i] + 40 && get32(ours[i] + 44) == ours[i] + 40, what);
+            put32(ours[i] + 40, today[i] + 40);
+            put32(ours[i] + 44, today[i] + 40);
+        }
+        check(bytes && ours[i] != today[i] && memcmp(host(today[i]), host(ours[i]), bytes) == 0, what);
+    }
+}
+
+static void groups(void)
+{
+    unsigned i, calls;
+    char what[120];
+    s_all = malloc(g_xbox_map_size ? g_xbox_map_size : g_xbox_total_ram);
+    if (!s_all) { check(0, "room for a copy of the memory"); return; }
+    xk_seam_install(); /* (the other tests put functions of their own in some places) */
+    check(xk_seam_choose("ours:24,269,279,289,301,304,305,335-337,340"), "groups 1 and 3 can be chosen");
+    for (i = 0; i < sizeof(s_group_twins) / sizeof(s_group_twins[0]); i++) {
+        snprintf(what, sizeof(what), "%u: ours differs from xboxrecomp's only where its note says so", s_group_twins[i].number);
+        s_explained = 0;
+        calls = s_group_twins[i].number == 24 ? 4000 : 100000; /* (xboxrecomp's logs every unknown setting) */
+        check(twin(&s_group_twins[i], calls, 1) == 0, what);
+        printf("RecompArch Xbox core: kernel function %u: %u calls, %u differ as they should\n",
+               s_group_twins[i].number, calls, s_explained);
+    }
+    both_kinds();
+    sums();
+    answers();
+    group_data();
+    free(s_all);
+}
+
 /* A program without anything in it, for the toolkit to set the console's memory up around */
 static int console_memory(void)
 {
@@ -402,6 +737,7 @@ int kernel_twin_check(void)
     data_exports();
     log_lines();
     twins();
+    groups();
     xk_seam_choose(NULL);
     return s_failed;
 }
