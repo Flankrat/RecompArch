@@ -1,9 +1,11 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-// recomparch_minidump_test: the player's folder and name taken out of a minidump
+// recomparch_minidump_test: the player's folder and name taken out of a minidump and out of texts
 // (runtime/minidump_private.h).
 //  * Made-up dumps, byte by byte: the lists of files (names and debug files shortened in place, debug IDs
 //    and everything around them untouched), text in the stacks in every spelling, what must stay, and
 //    broken files, which are refused.
+//  * Texts (logs, config.ini): each way a name can be written, what must stay, and that a second time changes
+//    nothing.
 //  * Windows only: a real minidump, written by a copy of this program running in a made-up user folder
 //    with spaces and letters of several alphabets in its name: the name is in it before and nowhere
 //    after, Windows' own reader still reads it, and no register or code address on a stack changed.
@@ -162,6 +164,71 @@ static void Texts()
     Bytes noise;
     for (uint32_t i = 0, x = 1; i < 200000; i++) noise.push_back((uint8_t)((x = x * 1664525u + 1013904223u) >> 24));
     CHECK(after(noise) == noise);
+}
+
+// Texts of a report: a player "Max" on the computer MAXPC-7, and one with letters beyond ASCII
+static void TextFiles()
+{
+    PrivateNames max;
+    max.folders = { u"C:\\Users\\Max" };
+    max.names = { u"MAXPC-7", u"Max" };
+    auto is = [](const PrivateNames& who, const std::string& text, const std::string& want) {
+        const std::string got = Text_MakePrivate(text, who);
+        if (got != want) std::printf("%s\n  became   %s\n  expected %s\n", text.c_str(), got.c_str(), want.c_str());
+        CHECK(got == want);
+        CHECK(Text_MakePrivate(got, who) == got);
+    };
+    // the player's folder, in every spelling
+    is(max, "open C:\\Users\\Max\\x.log", "open ~\\x.log");
+    is(max, "c:/users/max/x C:\\\\Users\\\\Max\\\\x", "~/x ~\\\\x");
+    is(max, "C:\\Users\\Max", "~");
+    is(max, "'C:\\Users\\Max' (C:\\Users\\Max), \"C:\\Users\\Max\"", "'~' (~), \"~\"");
+    is(max, "\\\\?\\C:\\Users\\Max\\x", "\\\\?\\~\\x");
+    // somebody whose name only starts the same, and anybody else
+    is(max, "C:\\Users\\Maxine\\x", "C:\\Users\\<user>\\x");
+    is(max, "C:\\Users\\Max Q. Public\\x", "C:\\Users\\<user>\\x");
+    is(max, "D:\\Users\\Miles O'Brien\\x", "D:\\Users\\<user>\\x");
+    is(max, "\\Device\\HarddiskVolume3\\Users\\Max\\x", "\\Device\\HarddiskVolume3\\Users\\<user>\\x");
+    is(max, "\\Device\\HarddiskVolume12\\Users\\Zo\\x", "\\Device\\HarddiskVolume12\\Users\\<user>\\x");
+    is(max, "\\\\PC\\Users\\Zo\\x /c/Users/Zo/x /mnt/c/Users/Zo/x", "\\\\PC\\Users\\<user>\\x /c/Users/<user>/x /mnt/c/Users/<user>/x");
+    is(max, "file:///C%3A%5CUsers%5CZo%20Q%5Cx C%3a%2fusers%2fZo%2fx", "file:///C%3A%5CUsers%5C<user>%5Cx C%3a%2fusers%2f<user>%2fx");
+    is(max, "/home/zo/x\n/home/zo", "/home/<user>/x\n/home/<user>");
+    // the names alone
+    is(max, "USERNAME=Max\r\nCOMPUTERNAME=MAXPC-7\r\nhost maxpc-7.lan", "USERNAME=<user>\r\nCOMPUTERNAME=<user>\r\nhost <user>.lan");
+    is(max, "D:\\max\\x E%3A%5Cmax%5Cx", "D:\\<user>\\x E%3A%5C<user>%5Cx");
+    // what must stay
+    for (const char* same : { "max 8 threads, MAX_PATH, Maximum, Climax, ReMax", "files\\Home\\menu.arc", "the users / homes of it", "", "C:\\Users\\",
+                              "C:\\Windows\\x", "100%5", "%", "volume=80\n[pad1]\na=Button 0\n" })
+        is(max, same, same);
+    PrivateNames nobody;   // (a Steam Deck, an Android phone)
+    nobody.folders = { u"/home/deck", u"/data" };
+    nobody.names = { u"steamdeck", u"deck", u"data" };
+    is(nobody, "/home/deck/Games /data/app/x /database/x /mnt/data/x deck data on a steamdeck", "~/Games ~/app/x /database/x /mnt/data/x deck data on a steamdeck");
+    // letters beyond ASCII
+    PrivateNames zoe = Names();
+    is(zoe, "C:\\Users\\" + kName8 + "\\x " + kName8 + "!", "~\\x <user>!");
+    is(zoe, "C:\\Users\\" + kName8 + "ine\\x", "C:\\Users\\<user>\\x");
+    is(zoe, "c:\\users\\zolu~1\\x", "~\\x");
+#ifdef _WIN32
+    is(zoe, (const char*)u8"C:\\USERS\\ZO\u00CB \u0141U\u00C7 \u03A9MEGA\\x", "~\\x");
+#endif
+    // this computer's own names, as a report's writer looks them up
+#ifdef _WIN32
+    _wputenv_s(L"USERPROFILE", L"C:\\Users\\Quimbert");
+    _wputenv_s(L"USERNAME", L"Zolnay");
+    _wputenv_s(L"COMPUTERNAME", L"QUIMPC01");
+    is(PrivateNames_Here(), "C:\\Users\\Quimbert\\x Quimbert Zolnay QUIMPC01", "~\\x <user> <user> <user>");
+#else
+    setenv("HOME", "/srv/quimbert", 1);
+    setenv("USER", "zolnay", 1);
+    is(PrivateNames_Here(), "/srv/quimbert/x quimbert Zolnay", "~/x <user> <user>");
+#endif
+
+    const fs::path root = FreshTestRoot("minidump_test");
+    std::string why;
+    WriteHostFile(root / "a.log", "C:\\Users\\Max\\x\n");
+    CHECK(Text_MakePrivateFile(root / "a.log", max, why) && ReadHostFile(root / "a.log") == "~\\x\n");
+    CHECK(!Text_MakePrivateFile(root / "none.log", max, why) && !why.empty());
 }
 
 static void Refused()
@@ -334,6 +401,7 @@ int main(int argc, char** argv)
     FileLists();
     Texts();
     Refused();
+    TextFiles();
 #ifdef _WIN32
     RealDump();
 #endif

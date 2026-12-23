@@ -12,10 +12,11 @@ Nothing here comes from a game: the words are random numbers.
 """
 import random
 
-from mips import allegrex, vfpu
+from mips import allegrex, emit, flow, isa, vfpu
 
-# In front of these a prefix may stand, but it isn't theirs
-_MEMORY = {'lv_s', 'sv_s', 'lvl_q', 'lvr_q', 'svl_q', 'svr_q', 'lv_q', 'sv_q'}
+# Memory accesses and the alignment their address needs
+_MEMORY = {'lv_s': 4, 'sv_s': 4, 'lvl_q': 4, 'lvr_q': 4, 'svl_q': 4, 'svr_q': 4, 'lv_q': 16, 'sv_q': 16, 'lwc1': 4, 'swc1': 4,
+           'll': 4, 'sc': 4, 'lw': 4, 'sw': 4, 'lh': 2, 'lhu': 2, 'sh': 2, 'lb': 1, 'lbu': 1, 'sb': 1, 'lwl': 1, 'lwr': 1, 'swl': 1, 'swr': 1}
 MEMORY_BASE = 0x08900000
 MEMORY_SIZE = 1024
 STATES = 24         # random starting states per case
@@ -27,9 +28,9 @@ def _word(rng, name, mask, match, size=None):
     if size is not None and match >> 26 in (24, 25, 27, 52, 60):
         word = word & ~0x8080 | (size & 1) << 7 | (size >> 1) << 15
     if name in _MEMORY:     # an address inside the test memory: any register but r0, a small offset
-        step = 16 if name in ('lv_q', 'sv_q') else 4
-        offset = rng.randrange(-256, 256, step) & 0xFFFC
-        word = word & 0xFC1F0003 | rng.randrange(1, 32) << 21 | offset
+        offset = rng.randrange(-256, 256, _MEMORY[name]) & 0xFFFF
+        low = 3 if name[1] == 'v' else 0        # (the vector unit keeps part of the register number there)
+        word = word & (0xFC1F0000 | low) | rng.randrange(1, 32) << 21 | offset
     elif name in ('mfv', 'mtv', 'vmfvc', 'vmtvc') and rng.random() < 0.5:   # half of them on control registers
         field = 0x80 | rng.randrange(20)
         word = word & ~0xFF | field if name in ('mfv', 'mtv') else \
@@ -52,9 +53,10 @@ def cases(per_instruction=12, seed=20261222):
     """[(name, [words])]: always the same ones for the same arguments."""
     rng = random.Random(seed)
     out = []
-    skip = set(allegrex.interpreted_only())
-    for name, mask, match, _form, _needs in allegrex.ROWS:
-        if name in skip or allegrex.is_branch(name):
+    skip = set(allegrex.interpreted_only()) | {'cache'}
+    for row in allegrex.ALLEGREX.rows:
+        name, mask, match = row.name, row.mask, row.match
+        if name in skip or row.flow:
             continue
         for i in range(per_instruction * (6 if name == 'vrot' else 1)):   # (vrot has the most special cases)
             words = []
@@ -68,19 +70,40 @@ def cases(per_instruction=12, seed=20261222):
             words.append(_word(rng, name, mask, match, i // 3 % 4))
             if name in ('mtv', 'vmtvc') or name.startswith('vpfx'):
                 # what a prefix loaded from a register does is only seen in the next instruction
-                words.append(_word(rng, 'vadd', *vfpu.ROWS[[r[0] for r in vfpu.ROWS].index('vadd')][1:3]))
+                words.append(_word(rng, 'vadd', 0xFF800000, 0x60000000))
+            if name in ('ctc1', 'div.s'):           # what they leave in the float unit's control register
+                words.append(_word(rng, 'cfc1', 0xFFE0F800, 0x4440F800))
+            if name == 'cfc1' and i < 2:            # register 0 says which unit this is
+                words[-1] &= ~(31 << 11)
+            if name == 'll':
+                words.append(_word(rng, 'sc', 0xFC000000, 0xE0000000))
             out.append((name, words))
     # rare enough that chance may leave it out: a T prefix alone, naming a lane vrot's operand doesn't have
     out.append(('vrot', [0xDD0000E5, 0xF3A4A184]))
     return out
 
 
+class _Context(emit.BlockWriter):
+    """What the meaning plug works with, for instructions on their own: no block, and nothing traps"""
+
+    def __init__(self):
+        super().__init__(emit.FunctionWriter(flow.Program(allegrex.ALLEGREX, [], []), 'alone'), None)
+
+    def trap(self, *_args, **_more):
+        return ';'
+
+    def leave_as_is(self):
+        return ';'
+
+
 def function(index, words):
     """One case as a C++ function."""
-    prefixes = vfpu.Prefixes()
-    lines = [vfpu.block(allegrex.emit(w, prefixes)) for w in words]
-    end, _interpreter = prefixes.finish()
-    return f'static void case{index}(State* s)\n{{\n    ' + '\n    '.join(line for line in lines + end if line) + '\n}\n'
+    ctx = _Context()
+    lines = []
+    for word in words:
+        lines += allegrex.emit(isa.decode(word, allegrex.ALLEGREX), ctx)
+    end, _interpreter = ctx.scratch.get('prefixes', vfpu.Prefixes()).finish()
+    return f'static void case{index}(State* s)\n{{\n    ' + '\n    '.join(lines + end) + '\n}\n'
 
 
 # What the console's own header will define, on a plain struct
@@ -89,15 +112,17 @@ HEAD = r'''
 #include <stdio.h>
 #include <string.h>
 #include "psp/allegrex_ops.h"
+#include "psp/fpu_ops.h"
 #include "psp/vfpu_ops.h"
 
 struct State
 {
-    uint32_t r[32], hi, lo, v[128], ctrl[16];
+    uint32_t r[32], hi, lo, v[128], ctrl[16], f[32], fcr31, fcond, ll;
     alignas(16) uint8_t mem[%d];
 };
-static uint32_t Load(State* s, uint32_t at) { uint32_t v; memcpy(&v, s->mem + (at - 0x%Xu), 4); return v; }
-static void Store(State* s, uint32_t at, uint32_t v) { memcpy(s->mem + (at - 0x%Xu), &v, 4); }
+typedef State MipsState;
+static uint32_t Load(State* s, uint32_t at, uint32_t size) { uint32_t v = 0; memcpy(&v, s->mem + (at - 0x%Xu), size); return v; }
+static void Store(State* s, uint32_t at, uint32_t v, uint32_t size) { memcpy(s->mem + (at - 0x%Xu), &v, size); }
 void Interpret(State* s, uint32_t word);
 #define R32(n) (s->r[n])
 #define W32(n, value) (s->r[n] = (value))
@@ -105,10 +130,21 @@ void Interpret(State* s, uint32_t word);
 #define MIPS_LO (s->lo)
 #define MIPS_V(n) (s->v[n])
 #define MIPS_VCTRL(n) (s->ctrl[n])
-#define MIPS_LD32(at) Load(s, at)
-#define MIPS_ST32(at, value) Store(s, at, value)
-#define MIPS_ALIGN16(at) ((void)(at))
-#define MIPS_INTERP(word) Interpret(s, word)
+#define MIPS_F(n) (s->f[n])
+#define MIPS_FCR31 (s->fcr31)
+#define MIPS_FCOND (s->fcond)
+#define MIPS_LLBIT (s->ll)
+#define MIPS_LD8(s, at, left) Load(s, at, 1)
+#define MIPS_LD16(s, at, left) Load(s, at, 2)
+#define MIPS_LD32(s, at, left) Load(s, at, 4)
+#define MIPS_ST8(s, at, value, left) Store(s, at, value, 1)
+#define MIPS_ST16(s, at, value, left) Store(s, at, value, 2)
+#define MIPS_ST32(s, at, value, left) Store(s, at, value, 4)
+#define MIPS_ALIGN16(s, at) ((void)(at))
+#define MIPS_ALIGN_CHECK 0
+#define MIPS_INTERP(s, word) Interpret(s, word)
+#define MIPS_STATE_FROM_CONSOLE
+#include "mips/mips_ops.h"
 ''' % (MEMORY_SIZE, MEMORY_BASE, MEMORY_BASE)
 
 # Random states (always the same ones), and the checksum
@@ -143,6 +179,11 @@ void MakeState(State* s, uint32_t index, uint32_t round, bool addresses)
     s->ctrl[4] = Next();
     s->ctrl[7] = 0x7772CEAB;
     for (int i = 8; i < 16; i++) s->ctrl[i] = 0x3F800000 | (Next() & 0xFFFFF);
+    for (uint32_t& f : s->f) f = NextFloat();
+    s->fcr31 = Next() & 0x0101FFFC & ~(FLUSH ? 0u : 1u << 24);      // half of the states round to nearest, as games do
+    if (Next() & 1) s->fcr31 |= Next() & 3;
+    s->fcond = Next() & 1;
+    s->ll = Next() & 1;
     for (int i = 0; i < %d; i += 4) { const uint32_t v = NextFloat(); memcpy(s->mem + i, &v, 4); }
 }
 // Which NaN comes out of plain float arithmetic depends on the PC, so all NaNs count the same
@@ -154,6 +195,8 @@ uint64_t Checksum(uint64_t h, const State* s)
     add(s->hi); add(s->lo);
     for (uint32_t v : s->v) add(v);
     for (uint32_t c : s->ctrl) add(c);
+    for (uint32_t f : s->f) add(f);
+    add(s->fcr31); add(s->fcond); add(s->ll);
     for (int i = 0; i < %d; i += 4) { uint32_t v; memcpy(&v, s->mem + i, 4); add(v); }
     return h;
 }
@@ -199,8 +242,8 @@ int main()
 ''' % STATES
 
 
-def program(all_cases, like_base=True, ordinary=False):
+def program(all_cases, like_base=True, ordinary=False, flush=False):
     """like_base: calculate as PPSSPP's interpreter does (vfpu_ops.h); ordinary: no NaNs, infinities,
-    denormals or random bits among the numbers"""
-    return (('#define VFPU_LIKE_BASE\n' if like_base else '') + f'#define ORDINARY {int(ordinary)}\n'
+    denormals or random bits among the numbers; flush: also states whose float unit drops tiny results"""
+    return (('#define VFPU_LIKE_BASE\n' if like_base else '') + f'#define ORDINARY {int(ordinary)}\n#define FLUSH {int(flush)}\n'
             + HEAD + TAIL + tables(all_cases) + MAIN)
