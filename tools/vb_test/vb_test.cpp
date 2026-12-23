@@ -218,6 +218,28 @@ void Refusals()
     vb::Close(c.c);
 }
 
+// HALT as Beetle VB has it: the processor goes on behind HALT until the time to the next event is up, and waits from then on.
+// The cartridge: at the start address HALT, then a branch back to it; interrupts stay off (NP after switching on).
+void HaltRunsOn()
+{
+    std::vector<uint8_t> rom(256, 0xFF);
+    const uint16_t code[2] = {0x1A << 10, (uint16_t)(0x8000 | 5 << 9 | 0x1FE)}; // HALT / BR -2
+    memcpy(&rom[256 - 16], code, sizeof code);
+    vb::Console* c = vb::Open(rom.data(), rom.size(), 48000);
+    Check(c != nullptr, "HALT", "the cartridge wasn't taken");
+    if (!c)
+        return;
+    vb::RunPicture(c, 0);
+    const vb::Counts& k = vb::Counted(c);
+    // until the first event: HALT, BR, HALT, BR ... (stopping at once would leave one HALT); then only waiting
+    Check(k.interpreted >= 3, "HALT", "the instructions behind HALT didn't go on until the next event");
+    Check(k.interpreted < 10000 && k.waiting_clocks > 300000, "HALT", "after the next event it didn't wait");
+    const uint64_t before = k.interpreted;
+    vb::RunPicture(c, 0);
+    Check(vb::Counted(c).interpreted == before, "HALT", "it ran on again in the next picture");
+    vb::Close(c);
+}
+
 void Colors()
 {
     std::vector<uint8_t> l(vb::kColumns * vb::kLines), r(l.size());
@@ -254,6 +276,7 @@ int RunVbTests(bool print)
     for (uint32_t rate : {8000u, 192000u}) // the least and the most Open takes
         SoundLeftAlone(vb_programs[1], rate);
     Refusals();
+    HaltRunsOn();
     Colors();
     printf("Virtual Boy: %zu programs, %d pictures each, %s\n", i, kPictures, g_bad ? "FAILED" : "OK");
     return g_bad;
