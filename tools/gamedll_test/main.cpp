@@ -12,6 +12,8 @@
 //                 the FMA3 instruction), on Windows also with the C library forced onto its
 //                 software fma (_set_FMA3_enable(0), what a PC without FMA3 gets), plus ordinary
 //                 results that must stay exactly the C library's
+//   quiet load    runtime/platform/quiet_load.h (Windows): a damaged library is refused with
+//                 ERROR_BAD_EXE_FORMAT and no "Bad Image" box, the thread's mode put back
 // Usage: recomparch_gamedll_test   (exit code 0 when every check passes)
 #include "cpu/host_fma.h"
 #include "cpu/game_dll_stamp.h"
@@ -27,6 +29,7 @@
 #include <string>
 
 #ifdef _WIN32
+#include "platform/quiet_load.h"
 extern "C" int __cdecl _set_FMA3_enable(int);
 #endif
 
@@ -161,6 +164,27 @@ int main()
     const int was = _set_FMA3_enable(0);   // (Windows' C library: its software fma from now on)
     printf("_set_FMA3_enable(0) returned %d\n", was);
     FusedStep("the C library's software fma");
+
+    // a damaged library (seven loose bytes, and 4 KB of filler with "MZ" in front) is refused
+    // without Windows' "Bad Image" box: without quiet_load.h's thread mode this test would hang
+    // behind that box until its time ran out. The thread's earlier mode is back afterwards.
+    {
+        const DWORD before = GetThreadErrorMode();
+        fs::path seven = s_base / "seven.dll";
+        std::ofstream(seven, std::ios::binary).write("MZ\x90\x00\x03\x00\x00", 7);
+        fs::path filler = Lib(4096, { { 0, "MZ" } });
+        for (const fs::path& f : { seven, filler })
+        {
+            SetLastError(0);
+            HMODULE lib = Platform_LoadLibraryQuiet(f.wstring().c_str());
+            const DWORD error = GetLastError();
+            CHECK(lib == nullptr);
+            CHECK(error == ERROR_BAD_EXE_FORMAT);
+            CHECK(GetThreadErrorMode() == before);
+            if (lib) FreeLibrary(lib);
+        }
+        printf("damaged libraries refused without a box\n");
+    }
 #endif
 
     std::error_code ec;
