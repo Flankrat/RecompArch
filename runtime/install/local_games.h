@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #pragma once
-// Experimental games: GameCube and Wii games without a recipe built into this exe.
+// Experimental games: GameCube and Wii games without a recipe built into this exe, and every
+// game of the small consoles (rom_games.h), which need no recipe: their builds find the code from
+// the game file alone.
 //
 // The hub plays any GameCube or Wii disc the player installs. A disc whose release isn't
 // built in (install/releases.h) is installed into a game folder of its own like the others,

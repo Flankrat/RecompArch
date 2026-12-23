@@ -11,14 +11,24 @@
 #define SIZE 0x200000u
 #define HEAP 0x80100000u
 static uint8_t ram[SIZE];
+static MipsState s;
 static uint32_t r[34], cop0[32];
 static uint32_t load(MipsState* s, uint32_t a, unsigned size, int left) { (void)s; (void)a; (void)size; (void)left; return 0; }
 static void store(MipsState* s, uint32_t a, uint32_t v, unsigned size, int left) { (void)s; (void)a; (void)v; (void)size; (void)left; }
-static const Ps1Bus bus = { load, store, 0, 0, 0, 0 };
-static MipsState s;
+static const Ps1Bus bus = { load, store, 0, 0, 0, 0, 0 };
 
 void ps1_join_written(uint32_t a, uint32_t n) { (void)a; (void)n; }
 void ps1_join_flush(void) {}
+int64_t ps1_machine_time(void) { return s.cycles; }
+static uint8_t card[PS1_CARD_SIZE];
+int ps1_machine_card_here(unsigned slot) { return slot == 0; }
+int ps1_machine_card_new(unsigned slot) { (void)slot; return 0; }
+int ps1_machine_card_sector(unsigned slot, uint32_t n, uint8_t* data, bool write)
+{
+    if (slot || n >= PS1_CARD_SIZE / 128) return 0;
+    if (write) memcpy(card + 128 * n, data, 128); else memcpy(data, card + 128 * n, 128);
+    return 1;
+}
 uint16_t ps1_machine_pad_lines(unsigned port) { (void)port; return 0xFFFF; }
 
 static void word(uint32_t a, uint32_t v) { memcpy(ram + (a & (SIZE - 1)), &v, 4); }
@@ -36,7 +46,8 @@ static void heap(void) { memset(ram + (HEAP & (SIZE - 1)), 0, 0x1000); call(0x39
 int main(void)
 {
     uint32_t a, b;
-    s.r = r; s.cop0 = cop0; s.ram = ram; s.ram_mask = SIZE - 1; s.bus = &bus;
+    static uint8_t scratchpad[1024];
+    s.r = r; s.cop0 = cop0; s.ram = ram; s.scratchpad = scratchpad; s.ram_mask = SIZE - 1; s.bus = &bus;
     ps1_system_start(&s, 0);
     /* a sound heap: all of it, not a word more */
     heap(); SAME(call(0x33, 0xFFC, 0, 0), HEAP + 4); SAME(call(0x33, 4, 0, 0), 0);
