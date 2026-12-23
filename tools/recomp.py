@@ -3209,7 +3209,9 @@ class Generator:
         """A function definition from its entries; labels are entry indices (R8.6)."""
         text = []
         if comment:
-            text.append('// ' + ' '.join(comment.split()) + '\n')
+            # (no backslash at the end: it would join the next line, the function's own, to the
+            # comment. Names come from the disc's own symbol maps too)
+            text.append('// ' + ' '.join(comment.split()).rstrip('\\ ') + '\n')
         text.append(f'PPC_GEN_FUNC({name}) {{\n\tPPC_FUNC_PROLOGUE();\n')
         label_indices = frozenset(labels)
         # per entry one piece: its label line when it has one, then its text when not empty

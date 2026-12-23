@@ -142,6 +142,20 @@ std::vector<GeckoCode> Gecko_ParseGct(const std::vector<uint8_t>& d, const std::
     return { c };
 }
 
+uint32_t Gecko_ListInDol(const std::vector<uint8_t>& d)
+{
+    if (d.size() < 0x100) return 0;
+    auto be = [&](size_t o) { return (uint32_t)d[o] << 24 | d[o + 1] << 16 | d[o + 2] << 8 | d[o + 3]; };
+    for (int i = 7; i < 18; i++)
+    {
+        // (the offset as size_t: in 32 bits one near the end of the range wraps in the check below)
+        const size_t off = be(4 * i);
+        const uint32_t addr = be(0x48 + 4 * i), size = be(0x90 + 4 * i);
+        if (size >= 16 && off + 8 <= d.size() && be(off) == 0x00D0C0DE && be(off + 4) == 0x00D0C0DE) return addr + 8;
+    }
+    return 0;
+}
+
 bool Gecko_ValidAddress(uint32_t a, uint32_t size)
 {
     if (size == 0) return false;
@@ -169,6 +183,10 @@ uint32_t Gecko_HookKey(uint32_t addr, const uint32_t* words, size_t count)
 namespace
 {
 constexpr size_t kMaxSteps = 200000;   // lines run in one frame before a loop counts as endless
+// The same for what the lines do: one line can fill 128 KB, or add an if to thousands that are open.
+// (bytes written, 16 for each write, 256 for each problem to describe, 8 for each line of assembly
+// looked at and 1 for each open if a line looks at; all of MEM1 is 24 MB)
+constexpr size_t kMaxWork = 64u << 20;
 
 // a Gecko register operation (86/88): T selects it; false when T is not one
 bool RegisterOp(uint32_t t, uint32_t a, uint32_t b, uint32_t& r)
@@ -276,6 +294,7 @@ void GeckoEngine::PopIfs(int n)
 
 void GeckoEngine::Report(GeckoCode& c, const std::string& what, std::vector<std::string>& out)
 {
+    m_work += 256;
     // each problem once per code (a big list, like a disc's own, can have several that come
     // back every frame: all of them are remembered, up to 64, then nothing more is logged)
     if (c.problem == what || std::find(c.seen.begin(), c.seen.end(), what) != c.seen.end()) return;
@@ -313,6 +332,7 @@ void GeckoEngine::WriteValue(GeckoCode& c, uint32_t addr, uint32_t size, uint32_
 
 void GeckoEngine::Write(GeckoCode& c, uint32_t addr, const uint8_t* data, uint32_t size, std::vector<std::string>& out)
 {
+    m_work += 16 + (size_t)size;
     addr = PhysToCached(addr, size);
     if (!Gecko_ValidAddress(addr, size))
     {
@@ -392,6 +412,7 @@ std::vector<std::string> GeckoEngine::RunFrame()
     m_ba = m_po = kDefault;
     m_ifs.clear();
     size_t steps = 0;
+    m_work = 0;
     size_t i = 0;
     while (i < m_lines.size())
     {
@@ -404,9 +425,12 @@ std::vector<std::string> GeckoEngine::RunFrame()
             m_ifs.clear();               // don't let a half-run code affect the next ones
             m_ba = m_po = kDefault;
         };
-        if (++steps > kMaxSteps)
+        m_work += m_ifs.size();
+        if (++steps > kMaxSteps || m_work > kMaxWork)
         {
-            unsupported(std::format("ran more than {} lines in one frame (a goto or repeat that never ends)", kMaxSteps));
+            unsupported(steps > kMaxSteps
+                            ? std::format("ran more than {} lines in one frame (a goto or repeat that never ends)", kMaxSteps)
+                            : std::string("does more in one frame than a game has time for (a goto or repeat that never ends)"));
             break;
         }
         // the lines after this one (multi-line codes); 0 past the end
@@ -730,6 +754,7 @@ std::vector<std::string> GeckoEngine::RunFrame()
                 // it with the execution on turns it on, like the real handler writing the branch
                 size_t n = lo;
                 if (i + 1 + n > m_lines.size()) { unsupported("insert assembly runs past the end of the code"); continue; }
+                m_work += 8 * n;
                 if (act)
                 {
                     uint32_t addr = ptr + off;
@@ -812,6 +837,7 @@ std::vector<std::string> GeckoEngine::RunFrame()
                 // clearly; either reading turns it on.
                 size_t n = lo & 0xFF;
                 if (i + 1 + n > m_lines.size()) { unsupported("insert assembly runs past the end of the code"); continue; }
+                m_work += 8 * n;
                 if (act)
                 {
                     uint32_t addr = (op == 0xF4 ? m_po : m_ba) + off;
