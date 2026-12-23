@@ -31,6 +31,10 @@
 #include "ps2/gs.h"
 #include "test_kernel.h"
 #include "mips/mips_code.h"
+#if __has_include("install/library_consoles.h") // (there once the hub knows consoles whose family is a library)
+#include "ps2/ps2_console.h"
+#define HUB_ROW
+#endif
 
 using namespace ee;
 
@@ -1022,6 +1026,26 @@ int RunProgram(const std::string& path, const std::string& expected, const std::
     }
     return ran && !wrong ? 0 : 1;
 }
+// Which files the hub takes for this console's: several consoles' programs are .elf files.
+void TestHubRow()
+{
+#ifdef HUB_ROW
+    const auto file = [](uint8_t bits, uint8_t order, uint8_t type, uint8_t machine, uint32_t flags, size_t size = 52) {
+        std::vector<uint8_t> f(52);
+        const uint8_t head[7] = {0x7F, 'E', 'L', 'F', bits, order, 1};
+        std::memcpy(f.data(), head, 7), f[16] = type, f[18] = machine, std::memcpy(&f[36], &flags, 4);
+        std::string title = "?";
+        const bool yes = kLibraryConsole_ps2.rom.starts(f.data(), size);
+        Check(yes == kLibraryConsole_ps2.rom.recognise(f.data(), size, title) && title.empty(), "hub row: both looks agree");
+        return yes;
+    };
+    Check(file(1, 1, 2, 8, 0x20924001) && file(1, 1, 2, 8, 0x20920025), "hub row: PlayStation 2 programs");
+    Check(!file(1, 1, 2, 8, 0x10A23001), "hub row: a PSP program isn't ours");
+    Check(!file(1, 2, 2, 8, 0x20924001) && !file(2, 1, 2, 8, 0x20924001), "hub row: another order of bytes, 64 bits");
+    Check(!file(1, 1, 2, 42, 0) && !file(1, 1, 2, 40, 0x05000000) && !file(1, 1, 1, 8, 0x20924001), "hub row: SuperH, ARM, a part of a program");
+    Check(!file(1, 1, 2, 8, 0x20924001, 51) && !file(1, 1, 2, 8, 0x20924001, 0), "hub row: cut short");
+#endif
+}
 int ShowModule(const std::string& path)
 {
     std::vector<uint8_t> file;
@@ -1099,6 +1123,7 @@ int main(int argc, char** argv)
     if (!program.empty())
         return RunProgram(program, expected, library, starts, vu_library, vu_folder, show, pictures, last_picture, outside);
     TestTable();
+    TestHubRow();
     TestFloats();
     TestFloats4();
     TestInstructions();
