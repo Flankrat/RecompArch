@@ -437,6 +437,16 @@ class ArmFunctions(unittest.TestCase):
         self.assertEqual(program.functions[0x1000, False].falls, {0x100C: (0x1010, False)})
         self.assertFalse(program.functions[0x1000, False].guesses)
 
+    def test_a_pointer_to_a_function_that_never_returns(self):
+        """Only its address is known, and it ends in a call that never comes back: still a function"""
+        words = (0xE92D4010, 0xE59F3004, 0xE12FFF33, 0xE8BD8010, 0x1014,    # push {r4, lr}; ldr r3, =f; blx r3; pop {r4, pc}
+                 0xE92D4010, 0xE3A00007, 0xEB000000, 0xFFFFFFFF,            # f: push {r4, lr}; mov r0, #7; bl g; no instruction
+                 0xE8BD4010, 0xE12FFF1E)                                    # g: pop {r4, lr}; bx lr (goes back for f)
+        program, _ = recompile(0x1000, [arm_words(0x1000, *words)])
+        self.assertEqual(program.found_by.get((0x1014, False)), 'pointer')
+        self.assertEqual(program.functions[0x1014, False].lost, {0x101C})
+        self.run_it(0x1000, [arm_words(0x1000, *words)], [(0, 0, 7)])
+
     def test_a_branch_to_no_instruction(self):
         words = (0xE3500000, 0x0A000001, 0xE3A00001, 0xE12FFF1E, 0xFFFFFFFF)       # cmp r0, #0; beq 1f; mov r0, #1; bx lr; 1: no instruction
         report, _ = self.run_it(0x1000, [arm_words(0x1000, *words)], [(5, 0, 1)])

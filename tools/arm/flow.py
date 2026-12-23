@@ -871,8 +871,9 @@ class Finder:
 
     @staticmethod
     def _ends(f):
-        """Something in it returns or leaves (a run of data that happens to decode rarely does)"""
-        return bool(f.tails or f.falls) or any(i.flow in ('return', 'computed') for i in f.code.values())
+        """Something in it returns or leaves (a run of data that happens to decode rarely does). A call that never
+        comes back is an end too: a thread's function, or one that switches to another stack for good"""
+        return bool(f.tails or f.falls or f.lost) or any(i.flow in ('return', 'computed') for i in f.code.values())
 
 
 def discover(image, entries, arch, pointers=True, gaps=True, hints=(), progress=None):
