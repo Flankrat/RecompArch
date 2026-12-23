@@ -1275,6 +1275,11 @@ static void groups(void)
     s_all = malloc(g_xbox_map_size ? g_xbox_map_size : g_xbox_total_ram);
     if (!s_all) { check(0, "room for a copy of the memory"); return; }
     xk_seam_install(); /* (the other tests put functions of their own in some places) */
+    /* group 6 (memory) is listed, but waits for RAM as one store: neither by number nor with "ours" */
+    check(xk_seam_is_ours(15) == 0 && !xk_seam_choose("ours:15,17,23,165,166,168,171,173,175,176,178-182,184,199,217")
+          && !xk_seam_is_ours(15) && !xk_seam_is_ours(217), "group 6 can't be chosen yet");
+    check(xk_seam_choose("ours") && xk_seam_is_ours(24) && xk_seam_is_ours(125) && !xk_seam_is_ours(15) && !xk_seam_is_ours(184),
+          "ours: everything of ours but group 6");
     check(xk_seam_choose("ours:24,269,279,289,301,304,305,335-337,340"), "groups 1 and 3 can be chosen");
     for (i = 0; i < sizeof(s_group_twins) / sizeof(s_group_twins[0]); i++) {
         snprintf(what, sizeof(what), "%u: ours differs from xboxrecomp's only where its note says so", s_group_twins[i].number);
