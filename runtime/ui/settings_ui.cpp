@@ -719,7 +719,10 @@ void PlayersRows(SettingsHost host)
         // family/family_host.cpp RaHost.pad, input/xbox_mapping.h)
         ImGui::Spacing();
         const RomConsole* rom = UiRom();
-        Note(rom ? "Player 1's PC controller: the D-pad or left stick moves, A or B is A, X or Y is B. This console's games share the Xbox games' controller mappings: for another mapping (or the keyboard), set port 1 in Options > Controllers > Xbox Controllers."
+        // (the DS has as many buttons as the PC controller, and a touch screen: family/family_host.cpp Pointer)
+        const bool ds = rom && !strcmp(rom->console, "nds");
+        Note(ds ? "The PC controller: the D-pad or left stick is the D-pad; A, B, X, Y, L and R (also the triggers) and Start are the DS buttons of the same names, and Back is Select. The mouse is the finger on the lower screen: hold its left button down there to touch. This console's games share the Xbox games' controller mappings: for another mapping (or the keyboard), set port 1 in Options > Controllers > Xbox Controllers."
+                 : rom ? "Player 1's PC controller: the D-pad or left stick moves, A or B is A, X or Y is B. This console's games share the Xbox games' controller mappings: for another mapping (or the keyboard), set port 1 in Options > Controllers > Xbox Controllers."
                  : "Each player's PC controller is that player's Xbox controller, as it is. A port can have its own mapping (any controller, the keyboard) in Options > Controllers > Xbox Controllers.");
         if (Config_Layered() || host == SettingsHost::InGame)
         {
