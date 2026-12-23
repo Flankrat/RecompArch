@@ -1,0 +1,89 @@
+diff --git a/mednafen/psx/cpu.c b/mednafen/psx/cpu.c
+index 5cdc54f..09dc419 100644
+--- a/mednafen/psx/cpu.c
++++ b/mednafen/psx/cpu.c
+@@ -885,6 +885,9 @@ void CPU_CodeWritten(uint32_t address, uint32_t words)
+    if (lightrec_state)
+       lightrec_invalidate(lightrec_state, address, words * 4);
+ #endif
++#ifdef RECOMPARCH_PS1
++   CPU_LightrecClear(address, words);
++#endif
+ }
+ 
+ #ifdef HAVE_LIGHTREC
+@@ -2614,6 +2617,10 @@ static INLINE void cpu_run_begin(PS_CPU *self)
+ #endif
+ }
+ 
++#ifdef RECOMPARCH_PS1
++#include "ps1_join.h"
++#endif
++
+ static int32_t CPU_RunGame(PS_CPU *self, int32_t timestamp_in)
+ {
+    cpu_run_begin(self);
+@@ -2634,6 +2641,10 @@ static int32_t CPU_RunGame(PS_CPU *self, int32_t timestamp_in)
+       cpu_interpreter_active = false;
+       return lightrec_plugin_execute(self, timestamp_in);
+    }
++#endif
++#ifdef RECOMPARCH_PS1
++   if (ps1_state.r)
++      return ps1_execute(self, timestamp_in);
+ #endif
+    return CPU_RunReal(self, timestamp_in, NULL);
+ }
+diff --git a/mednafen/psx/cpu.h b/mednafen/psx/cpu.h
+index 2686c8e..6eb05b5 100644
+--- a/mednafen/psx/cpu.h
++++ b/mednafen/psx/cpu.h
+@@ -203,7 +203,7 @@ extern "C" {
+ void CPU_AssertIRQ(unsigned which, bool asserted);
+ void CPU_SetHalt(bool status);
+ 
+-#ifdef HAVE_LIGHTREC
++#if defined(HAVE_LIGHTREC) || defined(RECOMPARCH_PS1)
+ void CPU_LightrecClear(uint32_t addr, uint32_t size);
+ #endif
+ 
+diff --git a/mednafen/psx/dma.c b/mednafen/psx/dma.c
+index fa3681b..7a89688 100644
+--- a/mednafen/psx/dma.c
++++ b/mednafen/psx/dma.c
+@@ -472,7 +472,7 @@ static INLINE void ChRW(const unsigned ch, const uint32_t CRModeCache, const uin
+ static INLINE void RunChannel(int32_t timestamp, int32_t clocks, int ch)
+ {
+    uint32_t inv_first = 0, inv_count = 0;
+-#ifdef HAVE_LIGHTREC
++#if defined(HAVE_LIGHTREC) || defined(RECOMPARCH_PS1)
+    uint32_t inv_min = 0, inv_max = 0;
+ #endif
+    /* Mask out the bits that the DMA controller will modify during the course of operation. */
+@@ -685,7 +685,7 @@ static INLINE void RunChannel(int32_t timestamp, int32_t clocks, int ch)
+                 * each actual destination; contiguous channels are batched. */
+                if(ch == CH_MDEC_OUT && PGXP_enabled())
+                   PGXP_InvalidateRAMWord(waddr);
+-#ifdef HAVE_LIGHTREC
++#if defined(HAVE_LIGHTREC) || defined(RECOMPARCH_PS1)
+                if(!inv_count)
+                {
+                   inv_min = waddr;
+@@ -770,7 +770,7 @@ SkipPayloadStuff: ;
+    if(inv_count && ch != CH_MDEC_OUT && PGXP_enabled())
+       PGXP_InvalidateRAM(inv_first, inv_count, (CRModeCache & 0x2) != 0);
+ 
+-#ifdef HAVE_LIGHTREC
++#if defined(HAVE_LIGHTREC) || defined(RECOMPARCH_PS1)
+    /* Invalidate the whole written range in one call once the transfer
+     * slice is done. Doing it per-word leaves a window where a block
+     * overlapping the range can be fetched and re-validated against
+@@ -900,7 +900,7 @@ static void DMA_FreeRun(unsigned ch)
+ 
+    c->ChanControl &= ~(0x11U << 24);
+ 
+-#ifdef HAVE_LIGHTREC
++#if defined(HAVE_LIGHTREC) || defined(RECOMPARCH_PS1)
+    if (inv_min <= inv_max)
+       CPU_LightrecClear(inv_min, ((inv_max - inv_min) >> 2) + 1);
+ #endif
