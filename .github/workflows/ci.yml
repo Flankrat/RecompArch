@@ -280,6 +280,9 @@ jobs:
       - name: recomparch_damaged_test
         run: out/recomparch_damaged_test
 
+      - name: recomparch_disc_test
+        run: out/recomparch_disc_test
+
       - name: recomparch_fuzz
         run: out/recomparch_fuzz --seconds 40
 
