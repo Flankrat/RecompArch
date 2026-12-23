@@ -4,6 +4,7 @@
 // discs.
 #include "family/family.h"
 #include "saturn.h"
+#include "sh2_code.h"
 
 #include <algorithm>
 #include <atomic>
@@ -27,6 +28,8 @@
 #endif
 #define WIN32_LEAN_AND_MEAN
 #include <windows.h>
+#else
+#include <dlfcn.h>
 #endif
 
 namespace fs = std::filesystem;
@@ -53,6 +56,7 @@ struct RaGame
     std::mutex lock;
     std::condition_variable changed; // paused, stop, ended
     bool ended = false;
+    bool compiled = false; // compiled code is there
 };
 
 namespace {
@@ -207,6 +211,35 @@ void WriteLast(RaGame* g)
         if (!g->files[k].due.empty()) Say(g, RA_LOG_ERROR, (std::string(SaveName(saturn::SaveKind(k))) + " could not be written: what the game saved last is lost").c_str());
 }
 
+// The game's compiled code (tools/saturn_sh2.py --library), or nullptr with the reason. It stays loaded to the program's
+// end. Whether it fits the program needs no check here: each piece is compared with memory before it runs (sh2_run.inc).
+const saturn::SatLibrary* LoadCode(const char* file, std::string& why)
+{
+    using Get = const saturn::SatLibrary* (*)();
+#ifdef _WIN32
+    const HMODULE module = LoadLibraryW(Utf8(file).wstring().c_str());
+    if (!module) { why = "Windows error " + std::to_string(GetLastError()); return nullptr; }
+    const Get get = reinterpret_cast<Get>(reinterpret_cast<void*>(GetProcAddress(module, "saturn_code")));
+#else
+    void* module = dlopen(file, RTLD_NOW | RTLD_LOCAL);
+    if (!module) { const char* text = dlerror(); why = text ? text : "?"; return nullptr; }
+    const Get get = reinterpret_cast<Get>(dlsym(module, "saturn_code"));
+#endif
+    if (!get) why = "it holds no Saturn code";
+    return get ? get() : nullptr;
+}
+
+// How much of what the game ran was compiled: for the log, to see what the finder missed.
+void SayCompiled(RaGame* g)
+{
+    const saturn::Counts c = saturn::CountInstructions();
+    char text[160];
+    double share[2];
+    for (int n = 0; n < 2; n++) share[n] = 100.0 * double(c.compiled[n]) / double(std::max<uint64_t>(1, c.compiled[n] + c.interpreted[n]));
+    std::snprintf(text, sizeof text, "compiled code did %.2f %% of the first processor's instructions and %.2f %% of the second's", share[0], share[1]);
+    Say(g, RA_LOG_INFO, text);
+}
+
 // The host's pad (an Xbox 360 controller's layout) as the Saturn's six-button pad.
 uint16_t Buttons(const RaPad& p)
 {
@@ -341,6 +374,14 @@ RaGame* Open(const RaHost* host, const RaGameInfo* game, char* err, size_t err_s
     try { saturn::Open(config, calls); }
     catch (const std::exception& e) { return fail(e.what()); }
     s_opened = true;
+    if (game->game_code_lib && *game->game_code_lib)
+    {
+        std::string why;
+        const saturn::SatLibrary* code = LoadCode(game->game_code_lib, why);
+        g->compiled = code && saturn::UseCode(code);
+        if (code && !g->compiled) why = "it was built for another version of RecompArch";
+        if (!g->compiled) Say(g.get(), RA_LOG_WARN, ("the game's compiled code can't be used, it runs interpreted: " + why).c_str());
+    }
     return g.release();
 }
 
@@ -350,6 +391,7 @@ int Start(RaGame* g)
     std::thread console([g] {
         try { Play(g); }
         catch (const std::exception& e) { Say(g, RA_LOG_ERROR, e.what()); }
+        if (g->compiled) SayCompiled(g);
         saturn::Close();
         WriteLast(g);
         s_opened = false;

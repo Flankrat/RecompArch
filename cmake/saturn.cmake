@@ -24,7 +24,7 @@ find_package(Threads REQUIRED)
 target_link_libraries(saturn_machine PUBLIC Threads::Threads)
 
 add_library(recomparch_saturn SHARED runtime/saturn/family.cpp)
-target_link_libraries(recomparch_saturn PRIVATE saturn_machine)
+target_link_libraries(recomparch_saturn PRIVATE saturn_machine ${CMAKE_DL_LIBS})
 set(SATURN_TARGETS recomparch_saturn)
 if(NOT ANDROID)
     add_executable(recomparch_saturn_machine_test tools/saturn_test/machine_test.cpp runtime/saturn/family.cpp)

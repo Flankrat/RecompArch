@@ -64,6 +64,14 @@ class PieceTest(unittest.TestCase):
         self.assertNotIn(BASE + 8, p.needed)        # data behind the function
 
 
+class DivideTest(unittest.TestCase):
+    def test_same_register_twice(self):
+        (p,) = pieces(words(0x3334, 0x3344, 0x000B, 0x0009))   # div1 r3,r3 ; div1 r4,r3 ; rts ; nop
+        text = p.emit()
+        self.assertIn('sat_div1_same(cpu, 3)', text)
+        self.assertIn('sh_div1(cpu, 3, 4)', text)
+
+
 class CompileTest(unittest.TestCase):
     def test_random_program_compiles(self):
         cxx = cxx_compiler.find_cxx()

@@ -186,6 +186,8 @@ class Piece:
             m, n = f'SH_R({insn.m})', f'SH_R({insn.n})'
             return (f'{{ const uint32_t x = SH_RD{size * 8}(cpu, {m}); {m} += {size}; const uint32_t y = SH_RD{size * 8}(cpu, {n}); '
                     f'{n} += {size}; {f}(cpu, x, y); ts += 1; }}')
+        if r.name == 'div1 Rm,Rn' and insn.n == insn.m:
+            return f'{{ sat_div1_same(cpu, {insn.n}); }}'
         text = text.replace('; WR8(a, v ', '; ts += 1; WR8(a, v ')      # AND.B, OR.B, XOR.B
         if '(disp,PC),Rn' in r.name:
             text = text.replace('RD16(', 'SAT_POOL16(').replace('RD32(', 'SAT_POOL32(')

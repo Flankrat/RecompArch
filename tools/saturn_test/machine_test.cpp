@@ -4,8 +4,10 @@
 // pads, backup memory. No console file, no game.
 // Usage: recomparch_saturn_machine_test [program file [frames [out.ppm]]]
 //        recomparch_saturn_machine_test --compare CODE_LIBRARY program file [frames [cartridge MB]]
+//        recomparch_saturn_machine_test --own own_program.elf [CODE_LIBRARY]
 // The second runs the program twice, in the interpreter and with its compiled code (tools/saturn_sh2.py --library), and
-// compares after every frame: registers, clocks, caches, memory, instruction counts, picture and sound.
+// compares after every frame: registers, clocks, caches, memory, instruction counts, picture and sound. The third runs
+// own_program.c, which checks itself, and looks at what it can't see: picture, sound and the save on the outside.
 #include "family/family.h"
 #include "saturn/bios.h"
 #include "saturn/saturn.h"
@@ -547,7 +549,7 @@ void TestFamily()
     host.setting = [](const RaHost*, const char* key) -> const char* { return std::strcmp(key, "saturn.television") ? nullptr : "50"; };
     host.present = [](const RaHost*, const RaFrame* f) { g_pictures++; g_picture_size = f->width << 16 | f->height; return RA_OK; };
     host.audio_push = [](const RaHost*, const RaAudioBlock* b) { g_sound_frames += int(b->frames); return RA_OK; };
-    host.pad = [](const RaHost*, uint32_t port, RaPad* p) { p->connected = port == 0; p->buttons = 0x1000; return RA_OK; };
+    host.pad = [](const RaHost*, uint32_t port, RaPad* p) { p->connected = port == 0; p->buttons = 0x1007; return RA_OK; }; // A, left, up and down
     host.log = [](const RaHost*, RaLogLevel, const char*, const char* text) { g_messages += std::string(text) + "\n"; };
     g_messages.clear();
 
@@ -568,8 +570,17 @@ void TestFamily()
     Code a;                                  // writes a save, then stays
     a.Const(4, 0x06025000); a.Const(5, kLibrary); a.Const(6, kConfig); a.Service(0x06000358);
     a.Set(4, 0); a.Const(5, kCode + 0x1000); a.Const(6, kCode); a.Set(7, 0); a.Bup(4);
-    const uint32_t stay = a.pc;
-    a.Bra(stay); a.Nop();
+    a.PoolHere();
+    const uint32_t stay = a.pc;              // asks for the pads over and over
+    a.WaitSmpc();
+    a.Write8(0x20100001, 0); a.Write8(0x20100003, 8); a.Write8(0x20100005, int8_t(0xF0));
+    a.Smpc(0x10); a.WaitSmpc();
+    a.Const(1, 0x20100021); a.LoadB(0, 1); a.Op(0x88F1);             // cmp/eq #-15,r0: one pad has answered
+    const uint32_t not_yet = a.BranchLater(false);
+    a.Const(1, 0x20100025); a.LoadB(0, 1); a.Const(2, kUncached | 0x06021100); a.StoreB(2, 0);
+    a.Land(not_yet);
+    a.PoolHere();
+    a.Const(0, stay); a.Jump(0);
     std::vector<uint8_t> bytes = a.Done().parts[0].data;
     bytes.resize(0x1000 + 32);
     std::memcpy(&bytes[0x1000], "FAMILYTEST", 10);
@@ -601,6 +612,7 @@ void TestFamily()
     Check(wait([&] { return g_pictures > before + 10; }), "family: goes on after a reset");
     Same(uint32_t(f->stop(g)), RA_OK, "family: stops");
     Same(uint32_t(f->state(g)), RA_STATE_STOPPING, "family: and only comes back when it has");
+    Same(saturn::Peek(0x06021100), 0xBB, "family: the pad: A and left, and not up and down at once");
     player.join();
     std::error_code ec;
     Same(uint32_t(fs::file_size(g_folder / "backup.bkr", ec)), 0x8000, "family: the save is there after stopping");
@@ -616,6 +628,7 @@ void TestFamily()
 
 std::mutex g_told_lock;
 std::string g_told;
+std::string g_family_log, g_family_code; // (what the family logged; the library of compiled code it is given)
 std::string Told() { std::lock_guard<std::mutex> l(g_told_lock); return g_told; }
 
 std::string Bytes(const std::filesystem::path& file)
@@ -641,18 +654,19 @@ template <class F> std::string PlayFamily(const std::vector<uint8_t>& program, F
         h.present = [](const RaHost*, const RaFrame*) { g_pictures++; return RA_OK; };
         h.audio_push = [](const RaHost*, const RaAudioBlock*) { return RA_OK; };
         h.pad = [](const RaHost*, uint32_t, RaPad* p) { p->connected = 0; return RA_OK; };
-        h.log = [](const RaHost*, RaLogLevel, const char*, const char*) {};
+        h.log = [](const RaHost*, RaLogLevel, const char*, const char* text) { std::lock_guard<std::mutex> l(g_told_lock); g_family_log += std::string(text) + "\n"; };
         h.notice = [](const RaHost*, RaNoticeKind, const char*, const char* text) { std::lock_guard<std::mutex> l(g_told_lock); g_told += std::string(text) + "\n"; };
         return h;
     }();
     const std::string file = (g_folder / "program.bin").string();
     std::ofstream(file, std::ios::binary).write(reinterpret_cast<const char*>(program.data()), std::streamsize(program.size()));
-    { std::lock_guard<std::mutex> l(g_told_lock); g_told.clear(); }
+    { std::lock_guard<std::mutex> l(g_told_lock); g_told.clear(); g_family_log.clear(); }
     g_pictures = 0;
     RaGameInfo game{};
     game.struct_size = sizeof(game);
     game.console = "saturn";
     game.disc_image = file.c_str();
+    game.game_code_lib = g_family_code.c_str();
     char error[256] = "";
     const RaFamily* f = ra_family_get(RA_FAMILY_ABI);
     RaGame* g = f->open(&host, &game, error, sizeof error);
@@ -725,11 +739,12 @@ void TestFamilySaves()
     // a save that can't be written for a while: a folder stands where the new file is written
     const fs::path blocker = g_folder / "backup.bkr.new";
     fs::create_directories(blocker);
-    bool freed = false;
+    bool freed = false, while_running = false;
     PlayFamily(idle, [&] {
         if (!freed && Told().find("can't be written") != std::string::npos) { fs::remove_all(blocker, ec); freed = true; }
-        return freed && fs::exists(file);
+        return while_running = freed && fs::exists(file);
     });
+    Check(while_running, "save that can't be written: tried again while the game runs");
     Check(freed, "save that can't be written: the player is told");
     Check(Bytes(file).starts_with("BackUpRam Format"), "save that can't be written: written when it can be");
     Check(Told().find("written now") != std::string::npos, "save that can't be written: and the player hears that too: " + Told());
@@ -740,6 +755,14 @@ void TestFamilySaves()
     PlayFamily(idle, [&] { later = std::thread([&] { std::this_thread::sleep_for(std::chrono::milliseconds(700)); fs::remove_all(blocker); }); return true; });
     later.join();
     Check(Bytes(file).starts_with("BackUpRam Format"), "save that can't be written: tried again at the end");
+    // compiled code that isn't there, and a file that is no library: the game runs all the same, and the log says why
+    for (const char* name : { "nothing.so", "program.bin" })
+    {
+        g_family_code = (g_folder / name).string();
+        Same(uint32_t(PlayFamily(idle, at_once).size()), 0, std::string("compiled code that can't be used, ") + name + ": plays");
+        Check(g_family_log.find("runs interpreted") != std::string::npos, std::string("compiled code that can't be used, ") + name + ": said in the log: " + g_family_log);
+    }
+    g_family_code.clear();
     fs::remove_all(g_folder, ec);
 }
 
@@ -863,6 +886,65 @@ int Compare(const char* library, const char* file, int frames, int cartridge)
     return 0;
 }
 
+int Own(const char* file, const char* library)
+{
+    std::ifstream in(file, std::ios::binary);
+    const std::vector<uint8_t> bytes((std::istreambuf_iterator<char>(in)), {});
+    saturn::Program p;
+    std::string error;
+    if (!saturn::ReadProgram(bytes, p, error)) { std::printf("%s: %s\n", file, error.c_str()); return 1; }
+    const saturn::SatLibrary* code = library ? LoadCode(library) : nullptr;
+    Check(!library || code, "own program: compiled code");
+    g_saves.clear(); g_messages.clear();
+    saturn::Open({}, TestCallbacks());
+    Check(saturn::UseCode(code), "own program: compiled code of this version");
+    saturn::Start(p);
+    constexpr uint32_t kOwn = 0x060F0000;
+    saturn::SetPad(0, true, 0);
+    int frames = 0;
+    while (frames < 1200 && saturn::Peek32(kOwn) != 0x5341544E) { Frames(1); frames++; }
+    Check(saturn::Peek32(kOwn) == 0x5341544E, "own program: gets to its end (" + std::to_string(frames) + " frames)");
+    Same(saturn::Peek32(kOwn + 8), 0, "own program: checks that failed, the first one number " + std::to_string(saturn::Peek32(kOwn + 12)));
+    Same(saturn::Peek32(kOwn + 4), 21, "own program: checks it made");
+    Frames(30);
+    Same(saturn::Peek32(kOwn + 16), 0, "own program: no button yet");
+    saturn::SetPad(0, true, saturn::kA);
+    const Run run = Frames(30);
+    Same(saturn::Peek32(kOwn + 16), 1, "own program: sees the A button");
+    const uint32_t middle = run.last.pixels[run.last.height / 2 * run.last.pitch + run.last.width / 2] & 0xFFFFFF;
+    Check(((middle >> 8) & 0xFF) >= 0xF8 && !(middle & 0xFF00FF), "own program: a green picture");
+    Check(run.peak > 1000, "own program: sound (peak " + std::to_string(run.peak) + ")");
+    int turns = 0; // of a 441 Hz wave in the last picture's sound
+    for (uint32_t i = 1; i < run.last.sound_frames; i++) turns += (run.last.sound[i * 2] < 0) != (run.last.sound[i * 2 - 2] < 0);
+    Check(turns >= 13 && turns <= 16, "own program: of 441 Hz (" + std::to_string(turns) + " changes of sign in a frame)");
+    if (code)
+    {
+        const saturn::Counts c = saturn::CountInstructions();
+        for (int n = 0; n < 2; n++)
+        {
+            const double share = 100.0 * double(c.compiled[n]) / double(std::max<uint64_t>(1, c.compiled[n] + c.interpreted[n]));
+            Check(share > 90, "own program: processor " + std::to_string(n + 1) + " runs compiled code (" + std::to_string(share) + " %)");
+        }
+    }
+    Check(g_messages.empty(), "own program: messages: " + g_messages);
+    saturn::Close();
+    Check(std::string(g_saves[0].begin(), g_saves[0].end()).find("OWNPROGRAM") != std::string::npos, "own program: its save");
+    if (code) // once more the way the hub plays it
+    {
+        g_folder = std::filesystem::temp_directory_path() / ("saturn_own_" + std::to_string(std::chrono::steady_clock::now().time_since_epoch().count()));
+        std::filesystem::create_directories(g_folder);
+        g_family_code = library;
+        Same(uint32_t(PlayFamily(bytes, [] { return g_pictures > 300; }).size()), 0, "own program: plays in the family");
+        const size_t at = g_family_log.find("compiled code did ");
+        Check(at != std::string::npos && std::atof(g_family_log.c_str() + at + 18) > 90, "own program: compiled in the family too: " + g_family_log);
+        Check(Bytes(g_folder / "backup.bkr").find("OWNPROGRAM") != std::string::npos, "own program: its save in the family's file");
+        std::error_code ec;
+        std::filesystem::remove_all(g_folder, ec);
+    }
+    std::printf("%d checks, %d failed\n", g_checks, g_failed);
+    return g_failed ? 1 : 0;
+}
+
 } // namespace
 
 int main(int argc, char** argv)
@@ -871,6 +953,7 @@ int main(int argc, char** argv)
     {
         if (argc > 3 && !std::strcmp(argv[1], "--compare"))
             return Compare(argv[2], argv[3], argc > 4 ? std::max(1, std::atoi(argv[4])) : 300, argc > 5 ? std::atoi(argv[5]) : 0);
+        if (argc > 2 && !std::strcmp(argv[1], "--own")) return Own(argv[2], argc > 3 ? argv[3] : nullptr);
         if (argc > 1) return Play(argv[1], argc > 2 ? std::max(1, std::atoi(argv[2])) : 300, argc > 3 ? argv[3] : nullptr);
         TestReader();
         TestMachine(false);

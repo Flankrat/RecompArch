@@ -140,6 +140,15 @@ static inline void sat_macl(ShCpu* cpu, uint32_t a, uint32_t b)
     cpu->macl = (uint32_t)sum;
     cpu->mach = (uint32_t)(sum >> 32);
 }
+// DIV1 Rn,Rn: the SH-2 takes the divisor after the shift, as Mednafen has it (sh_div1, made for the SH-4 too, before it).
+static inline void sat_div1_same(ShCpu* cpu, uint32_t n)
+{
+    const uint32_t old_q = cpu->sr >> 8 & 1, m = cpu->sr >> 9 & 1, top = cpu->r[n] >> 31, v = cpu->r[n] << 1 | cpu->t;
+    const uint32_t res = old_q == m ? 0 : v + v, carry = old_q == m ? 0 : res < v, q = top ^ carry ^ m;
+    cpu->r[n] = res;
+    cpu->sr = (cpu->sr & ~SH_SR_Q) | q << 8;
+    cpu->t = q == m;
+}
 static inline void sat_macw(ShCpu* cpu, uint32_t a, uint32_t b)
 {
     const int32_t p = (int32_t)(int16_t)a * (int16_t)b;

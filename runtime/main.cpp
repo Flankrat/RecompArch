@@ -314,7 +314,7 @@ int main(int argc, char** argv)
     // ---- the command line
     bool sixtyFramesRequested = false, gfxOnCpuThread = false, skipLauncher = false, hubChild = false;
     int internalScaleArg = 0;   // 0: the setting
-    std::string devFamily;      // --family (below)
+    std::string devFamily, devFamilyCode;   // --family, --family-code (below)
     for (int i = 1; i < argc; i++)
     {
         const std::string a = argv[i];
@@ -330,6 +330,8 @@ int main(int argc, char** argv)
             isoPath = argv[++i];
             dataDir = fs::absolute(isoPath).parent_path().string();
         }
+        // ... and that program's compiled code, a library
+        else if (a == "--family-code" && left >= 1) devFamilyCode = fs::absolute(argv[++i]).string();
         else if (a == "--verbose") g_logLevel = 0;
         else if (a == "--60fps") sixtyFramesRequested = true;
         else if (a == "--profile" && left >= 2)
@@ -542,7 +544,7 @@ int main(int argc, char** argv)
     game.install_dir = dataDir.c_str();
     game.disc_image = isoPath.c_str();
     if (!devFamily.empty()) game.console = libraryFamily->id;
-    const std::string libraryPath = !devFamily.empty() ? devFamily : libraryFamily ? External_FamilyPath(*release->gameInfo).string() : std::string();
+    const std::string libraryPath = !devFamily.empty() ? devFamilyCode : libraryFamily ? External_FamilyPath(*release->gameInfo).string() : std::string();
     game.game_code_lib = libraryPath.c_str();   // (a library family holds its game's code)
     game.family_options = libraryFamily ? nullptr : &s_gcWii;   // (read only by the GameCube/Wii family)
 
