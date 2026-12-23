@@ -420,7 +420,7 @@ struct PixelWriter
         case 0x21: v = "vec4(0.0)"; break;
         case 0x22: v = "vec4(cos(a.x))"; break;
         case 0x23: v = "vec4(sin(a.x))"; break;
-        case 0x24: v = "vec4(uintBitsToFloat(packHalf2x16(a.xy)))"; break;
+        case 0x24: v = "vec4(uintBitsToFloat(packHalf2x16(AsHalf(a).xy)))"; break;
         case 0x25: v = "unpackHalf2x16(floatBitsToUint(a.x)).xyxy"; break;
         case 0x26: v = "vec4(Power(a.x, b.x))"; break;
         case 0x27: v = "vec4(uintBitsToFloat(packUnorm4x8(Held(a))))"; break;
@@ -459,6 +459,7 @@ struct PixelWriter
         const uint32_t n = i.half ? i.register_ / 2 : i.register_;
         if (!(Full(n) && Half(n))) return write(i.half ? Say("h%u", i.register_) : Say("r%u", i.register_), i.half ? "AsHalf(v)" : "v");
         if (!i.half) return write(Say("b%u", n), "floatBitsToUint(v)");
+        to += "v = AsHalf(v);\n"; // (what is packed fits exactly then, however the card rounds)
         for (int k = 0; k < 4; k++)
         {
             if (!(i.mask >> k & 1)) continue;
@@ -590,7 +591,17 @@ bool Translate(const CardDrawing& c, PixelText& out)
     for (int t = 0; t < c.colours; t++) Add(to, "layout(location = %d) out vec4 out%d;\n", t, t);
     to += kBoth;
     to += R"(vec4 FromHalves(uvec2 b) { return vec4(unpackHalf2x16(b.x), unpackHalf2x16(b.y)); }
-vec4 AsHalf(vec4 v) { return FromHalves(uvec2(packHalf2x16(v.xy), packHalf2x16(v.zw))); }
+// To the nearest number half precision has, ties to even. By hand: NVIDIA's driver takes "pack, then unpack" for doing nothing
+vec4 AsHalf(vec4 v)
+{
+    uvec4 b = floatBitsToUint(v), m = b & 0x7FFFFFFFu;
+    uvec4 usual = (m + 0xFFFu + (m >> 13 & 1u)) & ~0x1FFFu;
+    uvec4 small = floatBitsToUint(roundEven(uintBitsToFloat(m) * 16777216.0) / 16777216.0);
+    uvec4 r = mix(usual, small, lessThan(m, uvec4(0x38800000u)));
+    r = mix(r, uvec4(0x7F800000u), greaterThanEqual(m, uvec4(0x477FF000u)));
+    r = mix(r, m, greaterThan(m, uvec4(0x7F800000u)));
+    return uintBitsToFloat(r | (b & 0x80000000u));
+}
 vec4 Mapped(vec4 v, int n)
 {
     uint m = remap[n >> 2][n & 3];
