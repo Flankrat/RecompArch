@@ -91,16 +91,18 @@ void Ram()
     Check(!retro_code_find_ram(c, 0xC011, 0, At, nullptr).func && s_reads == 0, "not an entry: memory isn't even read");
     Check(!retro_code_find_ram(c, 0xC010, 1, At, nullptr).func, "another state");
     Check(retro_piece_holds(&a, 0xC011) && !retro_piece_holds(&a, 0xC012) && !retro_piece_holds(&a, 0xC014) &&
-              !retro_piece_holds(&a, 0xC00F), "which addresses are a piece's code");
+              !retro_piece_holds(&a, 0xC00F) && !retro_piece_holds(nullptr, 0xC011), "which addresses are a piece's code");
     retro_code_free(c);
 }
 
 void Missed()
 {
-    const fs::path dir = fs::temp_directory_path() / "recomparch_retro_test";
+    // (a name with letters no single Windows code page has: the path is UTF-8)
+    const fs::path dir = fs::temp_directory_path() / u8"recomparch_retro_test_é_ñ_ポ";
     fs::remove_all(dir);
     fs::create_directories(dir);
-    const std::string file = (dir / "missed.txt").string();
+    const std::u8string name = (dir / "missed.txt").u8string();
+    const std::string file(name.begin(), name.end());
     RetroCode* c = retro_code_new("test", nullptr, 0, nullptr, 0);
     for (int round = 0; round < 2; round++)
         for (uint32_t i = 0; i < 3000; i++) retro_code_miss(c, i * 5, (uint8_t)(i & 1));
@@ -117,8 +119,8 @@ void Missed()
     retro_code_miss_ram(c, 0xFFF0, 0, 0xFF80, mem, 64);
     Check(retro_code_missed_count(c) == 3002, "an address outside the copy is refused");
     Check(retro_code_write_missed(c, file.c_str()) == 3002, "all are written the first time");
-    const std::string first = ReadAll(file);
-    Check(retro_code_write_missed(c, file.c_str()) == 0 && ReadAll(file) == first, "none twice");
+    const std::string first = ReadAll(dir / "missed.txt");
+    Check(retro_code_write_missed(c, file.c_str()) == 0 && ReadAll(dir / "missed.txt") == first, "none twice");
     Check(first.find("test rom 5 1\n") != std::string::npos, "a cartridge line");
     Check(first.find("test ram ff88 0 ff80 00000000000000003e00") != std::string::npos, "a RAM line");
     for (int i = 0; i < 200; i++) { mem[10] = (uint8_t)i; retro_code_miss_ram(c, 0xFF88, 0, 0xFF80, mem, 64); }
@@ -126,9 +128,9 @@ void Missed()
     retro_code_free(c);
     c = retro_code_new("other", nullptr, 0, nullptr, 0);
     retro_code_miss(c, 5, 1);
-    Check(retro_code_write_missed(c, file.c_str()) == 1 && ReadAll(file).find("test rom 5 1\n") != std::string::npos,
+    Check(retro_code_write_missed(c, file.c_str()) == 1 && ReadAll(dir / "missed.txt").find("test rom 5 1\n") != std::string::npos,
           "another processor's lines are added, the old ones stay");
-    Check(retro_code_write_missed(c, (dir / "no such folder" / "x").string().c_str()) == -1, "a file that can't be written");
+    Check(retro_code_write_missed(c, (file + "/no such folder/x").c_str()) == -1, "a file that can't be written");
     retro_code_free(c);
     fs::remove_all(dir);
 }

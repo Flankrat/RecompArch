@@ -97,6 +97,10 @@ bool StartNext()
             s_installProgress.total = 0;
             s_installProgress.cancel = false;
             s_installError.clear();
+            // its folder is chosen now, not when the list was made: a game of the same title that was
+            // installed since then may have taken the one that was free (they would share their saves)
+            if (GameFolder_PerGame() && !it.releaseId.empty())
+                it.installTo = GameFolder_InstallDir(it.releaseId, it.installTo.parent_path(), it.title);
             s_installedTo = it.installTo;
             LOG_INFO("build all: installing {} from {} ({} of {})", it.title, it.image.string(), i + 1, s_state.items.size());
             if (s_installThread.joinable()) s_installThread.join();

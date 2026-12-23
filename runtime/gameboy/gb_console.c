@@ -15,6 +15,7 @@ struct GbConsole
     int16_t* sound;
     size_t sound_count, sound_room, sound_given;
     double rumble;
+    uint64_t clock_writes;   /* how often the game set the cartridge's clock */
     GbModel model;
     RetroCounts before;   /* what ran in the start-up program: not the game's */
 };
@@ -53,6 +54,21 @@ static void on_sample(GB_gameboy_t* gb, GB_sample_t* s)
 
 static void on_rumble(GB_gameboy_t* gb, double strength) { ((GbConsole*)GB_get_user_data(gb))->rumble = strength; }
 static void no_log(GB_gameboy_t* gb, const char* text, GB_log_attributes_t a) { (void)gb; (void)text; (void)a; }
+
+/* A cartridge's clock belongs to its save, but it goes on by itself, so its value can't tell whether the
+ * game changed something. The game's own writes to it are counted instead (the places are those of SameBoy's
+ * Core/memory.c write_mbc_ram, write_huc3 and TPP1's commands). Only watches: the write always goes on. */
+static bool on_write(GB_gameboy_t* gb, uint16_t address, uint8_t value)
+{
+    const int type = gb->cartridge_type->mbc_type;
+    bool clock = false;
+    if (address >= 0xA000 && address < 0xC000)
+        clock = type == GB_HUC3 ? gb->huc3.mode == 0xB && (value >> 4 == 2 || value >> 4 == 3)
+                                : gb->mbc_ram_enable && gb->mbc3.rtc_mapped && gb->mbc_ram_bank <= 4;
+    else if (type == GB_TPP1 && address < 0x4000 && (address & 3) == 3) clock = value == 0x11 || value == 0x18 || value == 0x19;
+    if (clock) ((GbConsole*)GB_get_user_data(gb))->clock_writes++;
+    return true;
+}
 
 /* SameBoy knows multi-game cartridges by the header's picture appearing a second time further on.
  * Home-made games often leave that area empty, and a big one is empty in both places: it was taken
@@ -125,6 +141,7 @@ GbConsole* gb_console_new(const uint8_t* rom, size_t size, const GbrGame* code, 
     static const uint32_t grey[4] = { 0xFFFFFF, 0xAAAAAA, 0x555555, 0x000000 };
     gb_console_colors(g, grey);
     load_rom(g, rom, size);
+    if (g->gb->cartridge_type->has_rtc) GB_set_write_memory_callback(g->gb, on_write);
     GB_reset(g->gb);
     g->x = GbrExec_Create(g->gb, code, why);
     if (!g->x && code) g->x = GbrExec_Create(g->gb, NULL, NULL);   /* (*why stays: it doesn't fit) */
@@ -200,6 +217,7 @@ uint64_t gb_console_save_mark(const GbConsole* g)
 {
     uint64_t h = 14695981039346656037ull;
     for (uint32_t i = 0; i < g->gb->mbc_ram_size; i++) h = (h ^ g->gb->mbc_ram[i]) * 1099511628211ull;
+    h = (h ^ g->clock_writes) * 1099511628211ull;
     return h;
 }
 
