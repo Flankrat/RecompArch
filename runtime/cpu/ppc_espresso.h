@@ -96,6 +96,23 @@ PPC_FORCEINLINE void espresso_stwcx(PPCContext& ctx, uint8_t* base, uint32_t ea,
         ESPRESSO_TAIL(ppc_lookup(target_));                           \
     } while (0)
 
+// After every call. A function returns to where LR points, and that is right after the call unless
+// the program jumped out of functions that were still open: longjmp, a C++ exception on its way to the
+// handler, a hand-written jump. All of them load LR and r1 and "return". Every open function then sees
+// here that it isn't the one to go on, and returns too, until the one whose stack r1 points into: the
+// runtime runs the rest of that one (ppc_lr_jump: from LR until it returns; it gets entry_sp, what r1
+// was when the function began). So no such function has to be recognised, and the PC's stack is
+// given back on the way. (r1 tells them apart, so all must be on one stack: a program that puts a stack of
+// its own under itself by hand, instead of asking the system for a coroutine, falls out of all of them.)
+#define ESPRESSO_CAME_BACK(here)                                  \
+    do {                                                          \
+        if (ctx.lr != (here)) [[unlikely]]                        \
+        {                                                         \
+            if (ctx.r[1] < entry_sp) ppc_lr_jump(ctx, base, entry_sp); \
+            return;                                               \
+        }                                                         \
+    } while (0)
+
 // ------------------------------------------------------------------ memory
 // A Wii U game has no hardware registers in its address space (it asks the system for everything), so
 // its loads and stores skip the test GameCube/Wii code makes for them: integers through ppc_context.h's
@@ -139,3 +156,15 @@ extern "C" const PPCFuncMapping g_cafeFunctions[];
 extern "C" const uint32_t g_cafeFunctionCount;
 extern "C" const CafeImport g_cafeImportNames[];
 extern "C" const uint32_t g_cafeImportCount;
+// The same handed out by a game's code when it is a library of its own (tools/build_cafe_game.py): its
+// function CafeGame_Tables, asked after RecompGame_Init (game_dll_support.cpp)
+#define CAFE_GAME_TABLES_VERSION 1
+struct CafeGameTables
+{
+    uint32_t version, size;
+    const PPCFuncMapping* functions;
+    uint32_t functionCount, importCount;
+    const CafeImport* importNames;
+    PPCFunc* imports;
+    void (**missing)(PPCContext&, uint8_t*, uint32_t);
+};

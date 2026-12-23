@@ -553,6 +553,21 @@ void MainProcessor()
             Check(b.m.running == (unit == 1) && b.m1.running == (unit == 0), "FBRST stops unit " + std::to_string(unit) + " alone");
             Is(b.Get(vu::VPU_STAT), unit ? 1 : 0x100, "which unit runs");
         }
+    {   // review #147, 3: a program that the rest of the machine starts meanwhile (as VIF0's MSCAL does) is seen by the next
+        // COP2 order, because Ready brings the whole machine up first; before, only the unit was brought up and vi3 read 0
+        MainBench b;
+        b.LongProgram();
+        static bool started;
+        started = false;
+        b.s.bus.user = &b;
+        b.s.bus.catch_up = [](void* user) {
+            auto& t = *(MainBench*)user;
+            if (!started)
+                started = true, vu::StartAt(t.m, 0x80, t.s.cycles);
+        };
+        Is(b.Get(3, true), 7, "a program started by the machine is waited for");
+        Check(started && b.s.cycles == 1016 && !b.m.running, "until its end: " + std::to_string(b.s.cycles));
+    }
     {   // a second program for unit 1 waits for the first
         MainBench b;
         b.LongProgram();

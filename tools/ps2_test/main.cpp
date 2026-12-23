@@ -30,6 +30,7 @@
 #include "ps2/ee_float4.h"
 #include "ps2/gs.h"
 #include "test_kernel.h"
+#include "mips/mips_code.h"
 
 using namespace ee;
 
@@ -751,6 +752,75 @@ uint16_t Pressed(const std::string& press, uint64_t now)
     }
     return v;
 }
+// review #147, 2: the test kernel answers every interrupt that waits before compiled code gets its next slice (up to 100,000 cycles).
+// A program of words put together here installs two handlers, VIF1's interrupt and the end of channel 1, which come a few cycles
+// apart, and then waits in a loop that counts as compiled code (a function of this file that only lets the time pass). Each handler
+// notes the time it was called. Before the fix the second one was called a whole slice after the first.
+namespace two_interrupts
+{
+constexpr uint32_t A0 = 4, A1 = 5, A2 = 6, A3 = 7, V0 = 2, V1 = 3, T0 = 8, T1 = 9, RA = 31;
+constexpr uint32_t Lui(uint32_t rt, uint32_t v) { return 0x3C000000 | rt << 16 | v; }
+constexpr uint32_t Ori(uint32_t rt, uint32_t rs, uint32_t v) { return 0x34000000 | rs << 21 | rt << 16 | v; }
+constexpr uint32_t Li(uint32_t rt, uint32_t v) { return 0x24000000 | rt << 16 | v; } // addiu rt, zero, v
+constexpr uint32_t Addiu(uint32_t rt, uint32_t rs, uint32_t v) { return 0x24000000 | rs << 21 | rt << 16 | v; }
+constexpr uint32_t Sw(uint32_t rt, uint32_t offset, uint32_t rs) { return 0xAC000000 | rs << 21 | rt << 16 | offset; }
+constexpr uint32_t Lw(uint32_t rt, uint32_t offset, uint32_t rs) { return 0x8C000000 | rs << 21 | rt << 16 | offset; }
+constexpr uint32_t J(uint32_t to) { return 0x08000000 | (to >> 2 & 0x3FFFFFF); }
+constexpr uint32_t SYSCALL = 0x0000000C, JR_RA = RA << 21 | 8, LOOP = 0x100100, NOTES = 0x200000, END = 0x80000200; // (END: test_kernel.cpp's END_PC)
+void WaitInLoop(ee::State* s) // the compiled "loop": time passes until both handlers have run, then the program ends
+{
+    uint32_t count;
+    std::memcpy(&count, s->bus.ram + NOTES + 8, 4);
+    if (count >= 2)
+        s->pc = END;
+    else
+        s->cycles = std::max(s->cycles, s->limit);
+}
+void TestAnswersEveryInterrupt()
+{
+    std::vector<uint32_t> code(0xC0, 0);
+    const uint32_t main_part[] = {
+        Li(V1, 16), Li(A0, hw::I_VIF1), Lui(A1, 0x10), Ori(A1, A1, 0x200), Li(A2, 0), Li(A3, 0), SYSCALL, // AddIntcHandler(VIF1, at 0x100200)
+        Li(V1, 20), Li(A0, hw::I_VIF1), SYSCALL,                                                           // EnableIntc
+        Li(V1, 18), Li(A0, hw::VIF1), Lui(A1, 0x10), Ori(A1, A1, 0x280), Li(A2, 0), Li(A3, 0), SYSCALL,    // AddDmacHandler(1, at 0x100280)
+        Li(V1, 22), Li(A0, hw::VIF1), SYSCALL,                                                             // EnableDmac
+        Lui(T0, 0x1000), Ori(T0, T0, 0x9000), Lui(T1, 0x18), Sw(T1, 0x10, T0), Li(T1, 1), Sw(T1, 0x20, T0), Li(T1, 0x101), Sw(T1, 0, T0), // VIF1: 1 group at 0x180000
+        J(LOOP), 0};
+    std::copy(std::begin(main_part), std::end(main_part), code.begin());
+    code[0x40] = J(LOOP); // 0x100100
+    for (uint32_t which = 0; which < 2; which++) // 0x100200 and 0x100280: note timer 0 (the processor's cycles) and count
+    {
+        const uint32_t handler[] = {Lui(T0, 0x1000), Lw(T1, 0, T0), Lui(T0, NOTES >> 16), Sw(T1, which * 4, T0), Lw(T1, 8, T0), Addiu(T1, T1, 1), Sw(T1, 8, T0), Li(V0, 0), JR_RA, 0};
+        std::copy(std::begin(handler), std::end(handler), code.begin() + 0x80 + which * 0x20);
+    }
+    ps2::Program program;
+    program.entry = 0x100000;
+    ps2::Segment text, stream;
+    text.address = 0x100000, text.executable = true;
+    std::vector<uint8_t> text_bytes(code.size() * 4), stream_bytes = {0x01, 0x00, 0x00, 0x87}; // MARK 1 that tells the processor
+    std::memcpy(text_bytes.data(), code.data(), text_bytes.size());
+    stream_bytes.resize(16);
+    text.data = text_bytes, text.memory_size = (uint32_t)text_bytes.size();
+    stream.address = 0x180000, stream.data = stream_bytes, stream.memory_size = 16;
+    program.segments = {text, stream};
+    // The loop as one compiled function, made from its 8 bytes.
+    static uint32_t base, number;
+    static const MipsRange range[] = {{LOOP, LOOP + 8, 0}};
+    static const MipsEntry entry[] = {{LOOP, 0}};
+    static MipsFuncInfo func[1];
+    func[0] = {WaitInLoop, mips_hash_words(2166136261u, (const uint8_t*)&code[0x40], 8), 0, 1};
+    MipsPiece piece{};
+    piece.name = "loop", piece.base = &base, piece.funcs = func, piece.ranges = range, piece.sorted = range, piece.entries = entry;
+    piece.func_count = piece.range_count = piece.entry_count = 1, piece.number = &number;
+    TestMachine machine;
+    const bool ran = machine.Run(program, &piece, 50000000);
+    Check(ran, "two interrupts and a compiled loop: " + machine.problem);
+    const uint64_t vif = machine.Peek32(NOTES), dma = machine.Peek32(NOTES + 4);
+    Check(machine.Peek32(NOTES + 8) == 2 && vif && dma && (vif > dma ? vif - dma : dma - vif) < 1000,
+          "both handlers are called at once: at " + std::to_string(vif) + " and " + std::to_string(dma));
+}
+} // namespace two_interrupts
+
 int RunProgram(const std::string& path, const std::string& expected, const std::string& library, const std::string& starts, const std::string& vu_library,
                const std::string& vu_folder, bool show, int pictures, const std::string& picture_file, const Outside& outside)
 {
@@ -955,6 +1025,7 @@ int main(int argc, char** argv)
     TestVectorUnits();
     TestGraphics();
     TestHardware();
+    two_interrupts::TestAnswersEveryInterrupt();
     TestCards();
     TestIoSide();
     std::printf("%d checks, %d failed\n", g_checks, g_failed);

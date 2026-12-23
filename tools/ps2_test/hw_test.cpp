@@ -734,6 +734,9 @@ void TestListsMore()
         b.Put(CSR, 8), Check(!(b.Get(CSR) & 8), "CSR: a one clears its bit");
         b.Put(0x1000F010, 4), b.Put(0x1000F010, 8), Check(b.Get(0x1000F010) == 0xC, "I_MASK: ones turn round");
         b.Put(D_SQWC, 0x120034), b.Put(D_SQWC, 0x56, 1), Check(b.Get(D_SQWC) == 0x120056, "a byte of a register");
+        // planted faults of rev-ps2vif that nothing noticed: "CSR does not say which chip", "mode 3 kept"
+        Check(((uint32_t)b.Get(CSR) >> 16) == 0x551B, "CSR says which chip it is");
+        b.Put(ChannelAt(TO_SPR), 0xC), Check((b.Get(ChannelAt(TO_SPR)) & 0xC) == 4, "a transfer's mode 3 is taken as a list (mode 1)");
     }
 }
 
@@ -810,6 +813,157 @@ void TestRandomLists()
             Check(RunRandom(seed, step, wild) == whole, "random list " + std::to_string(seed) + ", looked at every " + std::to_string(step) + " cycles");
     }
 }
+// Cases for faults planted by the review of #147 that no test noticed (reviews\147-hands.md, end).
+void TestPlantedFaults()
+{
+    constexpr uint32_t MARK = 0x07000000, GIF_CTRL = 0x10003000, D_ENABLE = 0x1000F590, HOLD = 0x10000;
+    const auto label = [](Bench& b) { return (uint32_t)(b.Get(SIGLBLID, 8) >> 32); };
+    const auto marked = [](Bench& b, uint32_t unit) { return (uint32_t)b.Get(VifAt(unit) + 0x30); };
+    const auto start = [](Bench& b, uint32_t n, Words w) { // a stream for a data unit, started without waiting
+        while (w.size() % 4)
+            w.push_back(0);
+        b.Store(0x100000, w);
+        b.Put(ChannelAt(n) + 0x10, 0x100000), b.Put(ChannelAt(n) + 0x20, (uint32_t)w.size() / 4), b.Put(ChannelAt(n), 0x101);
+    };
+    // --- data units ---
+    {   // filling (CL 1, WL 3) with 4 written: the last group, cut off, still takes its number from the stream
+        Bench b;
+        b.Send(1, {Cycle(1, 3), Spread(0, 4, 30), 1, MARK | 0x66});
+        Check(b.Vector(1, 33)[0] == (MARK | 0x66) && marked(b, 1) == 0, "the fourth vector is sent, not an order: mark " + std::to_string(marked(b, 1)));
+    }
+    {   // NUM of an UNPACK counts down while its data comes
+        Bench b;
+        b.Send(1, {Cycle(4, 4), Spread(12, 4, 0), 1, 2, 3, 4, 5, 6, 7, 8});
+        Check((b.Get(VifAt(1)) & 3) == 1 && b.Get(VifAt(1) + 0x60) == 2, "two of four vectors there: NUM " + std::to_string(b.Get(VifAt(1) + 0x60)));
+    }
+    {   // the store counts a group begun as a whole one; the unit stops behind FLUSHE with one word left
+        Bench b;
+        Words lower(200, L_NOP);
+        start(b, 1, Together({Program(lower), {Mscal(0), FLUSHE, MARK | 1}})); // (408 words: MARK is the last of its group)
+        for (int k = 0; k < 100 && b.Get(VifAt(1) + 0x80) != FLUSHE; k++) // until FLUSHE waits for the program
+            b.Wait(10);
+        b.Put(VifAt(1) + 0x10, 4), b.Wait(1000); // VSS: stop behind this order
+        Check(marked(b, 1) == 0 && (b.Get(VifAt(1)) & 3) == 2 && b.Get(VifAt(1)) >> 24 == 1, "stopped with one word: " + std::to_string(b.Get(VifAt(1)) >> 24));
+    }
+    {   // colours (V4-5) are not added to the row in STMOD 1
+        Bench b;
+        b.Send(1, {Cycle(4, 4), STROW, 0x1000, 0x1000, 0x1000, 0x1000, 0x05000001, Spread(15, 1, 2), 0xFFFF});
+        Same(b.Vector(1, 2), {0xF8, 0xF8, 0xF8, 0x80}, "V4-5 with STMOD 1");
+    }
+    {   // a reset of VIF1 opens way 3 again after MSKPATH3
+        Bench b;
+        b.Send(1, {0x06008000});
+        b.Put(VifAt(1) + 0x10, 1), b.Wait();
+        b.Packet(Label(0x31)), b.Wait();
+        Check(!(b.Get(GIF_STAT) & 2) && label(b) == 0x31, "way 3 open after the reset");
+    }
+    {   // FLG adds TOPS, which BASE alone doesn't change until the next OFFSET
+        Bench b;
+        b.Send(1, {0x03000040, 0x02000020, 0x03000080, Spread(0, 1, 0x8003), 7});
+        Check(b.Vector(1, 0x43)[0] == 7 && b.Vector(1, 0x83)[0] == 0, "to TOPS (0x40), not BASE (0x80)");
+    }
+    for (uint32_t unit = 0; unit < 2; unit++) // the column registers can be written by the processor, and filling uses them
+    {
+        Bench b;
+        for (uint32_t n = 0; n < 4; n++)
+            b.Put(VifAt(unit) + 0x140 + n * 16, 0x50 + n);
+        Check(b.Get(VifAt(unit) + 0x150) == 0x51, "a column register written and read");
+        b.Send(unit, {Mask(0), 0xAAAAAAAA, Cycle(4, 4), Spread(0x10, 2, 0), 1, 2});
+        Same(b.Vector(unit, 1), {0x51, 0x51, 0x51, 0x51}, "the second column in every lane");
+    }
+    // --- the ways into the chip ---
+    {   // the end of way 3's packet is when a DIRECT that waited for it may go on
+        Bench b;
+        const Words whole = Rows({{0, 0, 0x7F}, {0x41, ~0u, 0x62}});
+        b.Packet(Words(whole.begin(), whole.begin() + 8)), b.Wait();
+        b.Send(1, Together({{0x50000002}, Label(0x42)}));
+        Check(label(b) == 0, "DIRECT waits for way 3's packet");
+        const int64_t end = b.now;
+        b.Packet(Words(whole.begin() + 8, whole.end())), b.Wait();
+        Check(label(b) == 0x42 && b.h.vif[1].at >= end, "and goes on after its end: " + std::to_string(b.h.vif[1].at - end));
+    }
+    {   // MSKPATH3 or M3R inside way 3's packet: the packet is still sent to its end
+        for (bool by_mode : {false, true})
+        {
+            Bench b;
+            const Words whole = Rows({{0, 0, 0x7F}, {0x43, ~0u, 0x62}});
+            b.Packet(Words(whole.begin(), whole.begin() + 8)), b.Wait();
+            by_mode ? b.Put(0x10003010, 1) : b.Send(1, {0x06008000});
+            b.Packet(Words(whole.begin() + 8, whole.end())), b.Wait();
+            Check(label(b) == 0x43, std::string("way 3 closed inside its packet by ") + (by_mode ? "M3R" : "MSKPATH3") + ": the rest goes");
+        }
+    }
+    {   // a kicked list of exactly 16 KB, the whole memory of unit 1, is sent
+        Bench b;
+        Words list = {1023 | 0x8000, 1u << 28, 0xE, 0};
+        for (int n = 0; n < 1022; n++)
+            list.insert(list.end(), {0, 0, 0x7F, 0});
+        list.insert(list.end(), {0x44, ~0u, 0x62, 0});
+        std::memcpy(b.vu[1].mem, list.data(), 0x4000);
+        b.Send(1, Together({Program({Ori(1, 0, 0), Kick(1)}), {Mscal(0), FLUSH}}));
+        Check(label(b) == 0x44 && b.h.gif.lost == 0, "a list of 16 KB");
+    }
+    {   // a reset of the GIF empties way 3's store as well
+        Bench b;
+        b.Put(GIF_CTRL, 8), b.Packet(Label(0x45)), b.Wait();
+        Check(b.Get(GIF_STAT) >> 24 == 2 && label(b) == 0, "a packet in the store of the stopped GIF");
+        b.Put(GIF_CTRL, 1), b.Wait();
+        Check(b.Get(GIF_STAT) >> 24 == 0 && label(b) == 0, "gone after the reset");
+    }
+    // --- transfers ---
+    {   // a register read inside its 16 bytes gives the bytes at that place
+        Bench b;
+        b.Put(SIGLBLID, 0x1122334455667788ull, 8);
+        Check(b.Get(SIGLBLID + 4) == 0x11223344 && b.Get(SIGLBLID + 1, 1) == 0x77, "SIGLBLID read at 4 and at 1");
+        b.Put(ChannelAt(1) + 0x10, 0x00ABCDE0);
+        Check(b.Get(ChannelAt(1) + 0x11, 1) == 0xCD, "MADR read at its second byte");
+    }
+    {   // a running transfer can't be started again, only stopped; and when all transfers were held, it doesn't make up for lost time
+        Bench b;
+        b.Put(D_ENABLE, 0x1201 | HOLD);
+        b.Put(ChannelAt(TO_SPR) + 0x10, 0x10000), b.Put(ChannelAt(TO_SPR) + 0x80, 0), b.Put(ChannelAt(TO_SPR) + 0x20, 0x400);
+        b.Put(ChannelAt(TO_SPR), 0x100);
+        b.Put(ChannelAt(TO_SPR), 0x104);
+        Check(b.Get(ChannelAt(TO_SPR)) == 0x100, "CHCR stays as it was while the transfer runs");
+        b.Wait(100000);
+        b.Put(D_ENABLE, 0x1201);
+        b.now += 100, Run(b.h, b.now);
+        Check((b.Get(ChannelAt(TO_SPR)) & 0x100) && b.Get(ChannelAt(TO_SPR) + 0x20) > 0x380, "100 cycles after the hold: " + std::to_string(b.Get(ChannelAt(TO_SPR) + 0x20)) + " groups left");
+        b.Wait();
+        Check(!(b.Get(ChannelAt(TO_SPR)) & 0x100) && b.Get(ChannelAt(TO_SPR) + 0x20) == 0, "then the whole transfer");
+    }
+    {   // a list to the fast memory with CNT: the next entry lies behind the data
+        Bench b;
+        b.Tag(0x1000, 1, 2), b.Store(0x1010, {0x11111111, 1, 2, 3, 4, 5, 6, 7});
+        b.Tag(0x1030, 7, 1), b.Store(0x1040, {0x77, 0x78, 0x79, 0x7A});
+        b.Put(ChannelAt(TO_SPR) + 0x30, 0x1000), b.Put(ChannelAt(TO_SPR) + 0x80, 0), b.Put(ChannelAt(TO_SPR), 0x104), b.Wait();
+        uint32_t third;
+        std::memcpy(&third, &b.scratch[0x20], 4);
+        Check(!(b.Get(ChannelAt(TO_SPR)) & 0x100) && b.Get(ChannelAt(TO_SPR) + 0x80) == 0x30 && third == 0x77, "CNT, then END behind its data");
+    }
+    {   // a list started with QWC and an END already in CHCR: only that data goes, no entry is read
+        Bench b;
+        b.Store(0x3000, {0x99, 0, 0, 0});
+        b.Tag(0x1000, 1, 4);
+        b.Put(ChannelAt(TO_SPR) + 0x10, 0x3000), b.Put(ChannelAt(TO_SPR) + 0x20, 1), b.Put(ChannelAt(TO_SPR) + 0x30, 0x1000), b.Put(ChannelAt(TO_SPR) + 0x80, 0);
+        b.Put(ChannelAt(TO_SPR), 0x70000104), b.Wait();
+        Check(!(b.Get(ChannelAt(TO_SPR)) & 0x100) && b.Get(ChannelAt(TO_SPR) + 0x80) == 0x10 && b.Get(ChannelAt(TO_SPR) + 0x30) == 0x1000, "one group, then the end");
+    }
+    {   // VIF0 waits for unit 0's program (FLUSHE): a caller that follows Next sees the mark soon after the program's end
+        Bench b;
+        start(b, 0, Together({Program(Words(200, L_NOP)), {Mscal(0), FLUSHE, MARK | 1}}));
+        const int64_t from = b.now;
+        while (marked(b, 0) != 1 && b.now < from + 200000)
+            b.now = std::min(b.now + 100000, Next(b.h)), Run(b.h, b.now);
+        Check(marked(b, 0) == 1 && b.now - from < 2000, "VIF0 goes on after the program: after " + std::to_string(b.now - from) + " cycles");
+    }
+    {   // a reset of the chip (CSR bit 9) leaves its memory alone
+        Bench b;
+        b.h.chip.memory[0x1234] = 0x5A;
+        b.Put(CSR, 0x200);
+        Check(b.h.chip.memory.size() == gs::MEMORY && b.h.chip.memory[0x1234] == 0x5A, "the picture stays after a reset");
+    }
+}
 } // namespace
 
 void TestHardware()
@@ -822,4 +976,5 @@ void TestHardware()
     TestWaysMore();
     TestListsMore();
     TestRandomLists();
+    TestPlantedFaults();
 }
