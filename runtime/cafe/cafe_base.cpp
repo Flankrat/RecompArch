@@ -78,6 +78,8 @@ void SetCode(const PPCFuncMapping* functions, uint32 functionCount, const CafeIm
 
 uint32 AllocSystem(uint32 size, uint32 alignment)
 {
+    static std::mutex s_lock;            // (the graphics thread asks too)
+    std::lock_guard lock(s_lock);
     const uint32 at = (s_systemNext + alignment - 1) & ~(alignment - 1);
     cemu_assert(size <= kSystemAreaEnd - at);
     s_systemNext = at + size;

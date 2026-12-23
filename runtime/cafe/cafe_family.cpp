@@ -174,6 +174,9 @@ RaGame* Open(const RaHost* host, const RaGameInfo* info, char* error, size_t err
     game->setup.content = PathToUtf8(image.parent_path() / "content");
     game->setup.save = PathToUtf8(PathFromUtf8(saves) / "wiiu" / "save");
     game->setup.card = PathToUtf8(PathFromUtf8(saves) / "wiiu" / "sdcard");
+    char cache[4096];
+    if (host->path(host, RA_PATH_CACHE, cache, sizeof cache) == RA_OK) game->setup.cache = PathToUtf8(PathFromUtf8(cache) / "wiiu" / "graphics");
+    else game->setup.cache = PathToUtf8(image.parent_path() / "cache");
     game->setup.tell = [host](const std::string& title, const std::string& text) { host->notice(host, RA_NOTICE_WARNING, title.c_str(), text.c_str()); };
     s_game = game.get();
     game->setup.threads.sideBySide = Setting("wiiu.cores") == "side";

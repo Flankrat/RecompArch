@@ -357,6 +357,36 @@ void m68k_execute(m68k_context* x, uint32_t target)
 static sync_fun* new_sync;
 static int_ack_fun new_int_ack;
 
+/* BlastEm's backend.c defines these adapters but its backend.h doesn't declare them: each calls the
+ * handler it gets as data with the handler's own parameters. */
+uint16_t interp_read_fixed_16(uint32_t address, void* context, void* data);
+uint8_t interp_read_fixed_8(uint32_t address, void* context, void* data);
+void interp_write_ignored_16(uint32_t address, void* context, uint16_t value, void* data);
+void interp_write_ignored_8(uint32_t address, void* context, uint8_t value, void* data);
+uint16_t interp_read_func_16(uint32_t address, void* context, void* data);
+uint8_t interp_read_func_8(uint32_t address, void* context, void* data);
+void interp_write_func_16(uint32_t address, void* context, uint16_t value, void* data);
+void interp_write_func_8(uint32_t address, void* context, uint8_t value, void* data);
+
+/* For a page handled by one of the console's own functions (the I/O ports, the picture chip...),
+ * get_interp_* hands back that function itself, cast to the interp_* type, which has one parameter
+ * more (backend.c: "not safe for all calling conventions due to the extra param"); its data is then
+ * NULL. Calling a function through a pointer of another type is undefined in C (clang's
+ * -fsanitize=function reported it at sega_m68k_rd16 for genesis.c's unused_read). So such a page gets
+ * BlastEm's own adapter instead, with the function as its data, as BlastEm's WebAssembly build does.
+ * The other answers with NULL data (a fixed value of 0, writes that are ignored) are adapters already. */
+static void own_handler_wrapped(m68k_context* x, uint32_t page)
+{
+    if (!x->read16_data[page] && x->read16[page] != interp_read_fixed_16)
+        x->read16_data[page] = (void*)x->read16[page], x->read16[page] = interp_read_func_16;
+    if (!x->read8_data[page] && x->read8[page] != interp_read_fixed_8)
+        x->read8_data[page] = (void*)x->read8[page], x->read8[page] = interp_read_func_8;
+    if (!x->write16_data[page] && x->write16[page] != interp_write_ignored_16)
+        x->write16_data[page] = (void*)x->write16[page], x->write16[page] = interp_write_func_16;
+    if (!x->write8_data[page] && x->write8[page] != interp_write_ignored_8)
+        x->write8_data[page] = (void*)x->write8[page], x->write8[page] = interp_write_func_8;
+}
+
 void init_m68k_opts(m68k_options* opts, memmap_chunk* memmap, uint32_t num_chunks, uint32_t clock_divider,
                     sync_fun* sync_components, int_ack_fun int_ack)
 {
@@ -394,6 +424,7 @@ m68k_context* init_68k_context(m68k_options* opts, m68k_reset_handler* reset_han
         x->read8[i] = get_interp_read_8(x, &opts->gen, i << 16, (i + 1) << 16, x->read8_data + i);
         x->write16[i] = get_interp_write_16(x, &opts->gen, i << 16, (i + 1) << 16, x->write16_data + i);
         x->write8[i] = get_interp_write_8(x, &opts->gen, i << 16, (i + 1) << 16, x->write8_data + i);
+        own_handler_wrapped(x, i);
     }
     if (block_count)
     {

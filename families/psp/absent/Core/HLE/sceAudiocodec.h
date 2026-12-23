@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-// RecompArch: stands in for a part of PPSSPP that is not used here (tools/psp/ppsspp_cuts.py): only
-// the names the rest of PPSSPP mentions, and nothing behind them. Written without looking at PPSSPP's
-// sceAudiocodec files (lane psp-media, Dec 23 2026).
+// RecompArch: stands in for a part of PPSSPP that is not used here (tools/psp/ppsspp_cuts.py): the names the
+// rest of PPSSPP mentions. Written without looking at PPSSPP's sceAudiocodec files (lane psp-media, Dec 23 2026);
+// the library behind the four functions at the end is our own clean-room unit A (families/psp/audiocodec*.cpp).
 #pragma once
 #include "Common/CommonTypes.h"
 class PointerWrap;
@@ -25,7 +25,9 @@ constexpr bool IsAtrac3StreamJointStereo(int codecType, int bytesPerFrame, int c
 static_assert(!IsAtrac3StreamJointStereo(PSP_CODEC_AT3, 384, 2) && IsAtrac3StreamJointStereo(PSP_CODEC_AT3, 304, 2) &&
 	IsAtrac3StreamJointStereo(PSP_CODEC_AT3, 192, 2), "ATRAC3 joint stereo below 384 bytes per frame");
 static_assert(!IsAtrac3StreamJointStereo(PSP_CODEC_AT3, 192, 1) && !IsAtrac3StreamJointStereo(PSP_CODEC_AT3PLUS, 192, 2), "mono / ATRAC3+: never");
-inline void __AudioCodecInit() {}
-inline void __AudioCodecShutdown() {}
-inline void Register_sceAudiocodec() {}
-inline void __sceAudiocodecDoState(PointerWrap &) {}
+// The library itself is ours (unit A, psp/audiocodec): families/psp/audiocodec.cpp decodes, audiocodec_hle.cpp gives
+// these four to the rest of PPSSPP (start, stop, the game-facing function table, save states).
+void __AudioCodecInit();
+void __AudioCodecShutdown();
+void Register_sceAudiocodec();
+void __sceAudiocodecDoState(PointerWrap &p);
