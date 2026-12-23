@@ -222,12 +222,31 @@ static const Z80Block* find_block(z80_context* x, uint32_t pc)
     return left_out;
 }
 
-/* As the 68000's count_interpreted. The Z80's programs are so small that every new place is told of. */
-static inline void count_interpreted(z80_context* x)
+/* Whether a function is made for what is at pc, though it can't be entered there: when its time is up it stops at any
+ * instruction, and the interpreter goes on to the next place with a way in. code_bytes says so too, but not after a
+ * change to the memory, until the function has been checked again. Slow, so asked only before telling of a place. */
+static int inside_a_block(z80_context* x, uint32_t pc)
+{
+    uint32_t i;
+    for (i = 0; x->block_state && i < block_count; i++)
+    {
+        if (pc - blocks[i].first >= blocks[i].size)
+            continue;
+        if (!x->block_state[i])
+            x->block_state[i] = block_fits(x, &blocks[i]) ? 1 : 2;
+        if (x->block_state[i] == 1)
+            return 1;
+    }
+    return 0;
+}
+
+/* As the 68000's count_interpreted. The Z80's programs are so small that every new place is told of.
+ * left_out: the library knows that this instruction is the interpreter's. */
+static inline void count_interpreted(z80_context* x, int left_out)
 {
     const uint32_t pc = x->cpu.pc;
     sega_cpu_counts.z80_interpreted++;
-    if (x->cpu.halted || (x->code_bytes && x->code_bytes[pc]) || (!x->in_missed && find_block(x, pc)))
+    if (left_out || x->cpu.halted || (x->code_bytes && x->code_bytes[pc]) || (!x->in_missed && inside_a_block(x, pc)))
     {
         x->in_missed = 0;
         return;
@@ -293,7 +312,7 @@ static void execute(z80_context* x, uint32_t target)
                 if (c->cycles != started)
                     continue;
             }
-            count_interpreted(x);
+            count_interpreted(x, b && !b->run);
             z80_step(c);
         }
         x->cycles = now(x);
