@@ -331,6 +331,42 @@ class ArmFunctions(unittest.TestCase):
         self.assertEqual(program.functions[0x1000, False].tables, {0x1008: list(range(0x1010, 0x1074, 12))})
         self.run_it(0x1000, [arm_words(0x1000, *words)], [(100, n, 100 + n) for n in range(9)])
 
+    def test_a_jump_by_some_bits_of_a_number(self):
+        """r0 + (r1 & 56) / 8. newlib's memcpy for ARMv7 copies its last bytes like this: with all three bits set the jump goes
+        to the instruction right behind it, before the place where a row of steps counted from 0 begins"""
+        words = (0xE2011038, 0xE2611034, 0xE08FF001,                    # and r1, r1, #56; rsb r1, r1, #52; add pc, pc, r1
+                 *(0xE2800001, 0xE320F000) * 7, 0xE12FFF1E)             # add r0, r0, #1; nop
+        program, _ = recompile(0x1000, [arm_words(0x1000, *words)])
+        f = program.functions[0x1000, False]
+        self.assertEqual((sorted(f.tables[0x1008]), f.guesses, f.unknown), (list(range(0x100C, 0x1045, 8)), {}, set()))
+        self.run_it(0x1000, [arm_words(0x1000, *words)], [(100, n, 100 + (n >> 3 & 7)) for n in (0, 7, 8, 16, 63, 56, 40, 0xFFFFFFC7)])
+
+    def test_a_jump_by_some_bits_reached_another_way(self):
+        """The same row, but r2 is 20 on one of two ways: what the bits allow isn't all there is, so every step counts"""
+        words = (0xE3510000, 0x0A000014,                                # cmp r1, #0; beq 1060
+                 0xE2012038, 0xE262203C, 0xE08FF002,                    # and r2, r1, #56; 100c: rsb r2, r2, #60; add pc, pc, r2
+                 *(0xE2800001,) * 17, 0xE12FFF1E, 0xE1A00000,           # add r0, r0, #1 ...; bx lr; nop
+                 0xE3A02014, 0xEAFFFFE8)                                # 1060: mov r2, #20; b 100c
+        program, _ = recompile(0x1000, [arm_words(0x1000, *words)])
+        f = program.functions[0x1000, False]
+        self.assertEqual((f.guesses, f.unknown), ({0x1010: 'a jump into a row of steps'}, set()))
+        steps = lambda skipped: 100 + (0x1058 - (0x1018 + 60 - skipped)) // 4
+        self.run_it(0x1000, [arm_words(0x1000, *words)], [(100, n, steps(n & 56 if n else 20)) for n in (0, 8, 56, 60)])
+
+    def test_some_bits_of_a_number_and_a_table(self):
+        """switch (x & 9), where 0 and 1 were sent elsewhere before the jump and nothing is in the table for them: what lies
+        there belongs to another switch. Its places are no functions; the jump stays open, and the report says so"""
+        words = (0xE2011009, 0xE3510001, 0x9A000004,                    # and r1, r1, #9; cmp r1, #1; bls 1020
+                 0xE2411008, 0xE59F2004, 0xE792F101,                    # sub r1, r1, #8; ldr r2, [101c]; ldr pc, [r2, r1, lsl #2]
+                 0xE1A00000, 0x00002020,
+                 0xE3A00001, 0xEAFFFFFF,                                # 1020: mov r0, #1; b 1028
+                 0xE2800001, 0xE2800002, 0xE2800003, 0xE12FFF1E,        # 1028: what the words before the table point into
+                 0xE3A00008, 0xE12FFF1E, 0xE3A00009, 0xE12FFF1E)        # 1038, 1040: the two cases
+        table = b''.join(v.to_bytes(4, 'little') for v in (0x102C, 0x1030, 0, 0, 0, 0, 0, 0, 0x1038, 0x1040))
+        program = flow.discover(flow.Image([arm_words(0x1000, *words), flow.Segment(0x2000, table, constant=True)]), [(0x1000, False)], isa.V6K, pointers=False, gaps=False)
+        f = program.functions[0x1000, False]
+        self.assertEqual((set(program.functions), f.tables, f.unknown), ({(0x1000, False)}, {}, {0x1014}))
+
     def test_a_function_in_pieces(self):
         """A number in the data that looks like a pointer into a function: still one function, switch and all"""
         words = (0xE92D4010, 0xEB00000C, 0xE8BD8010,                    # push {r4, lr}; bl 1f; pop {r4, pc}
@@ -400,6 +436,38 @@ class ArmFunctions(unittest.TestCase):
             self.assertEqual((f.tables, f.unknown, f.guesses), ({loop + 12: [case, case + 16, case + 24, case + 8]}, set(), {}), gap)
             self.run_it(0x1000, [arm_words(0x1000, *words), table], [(0, 0, 1), (1, 0, 0x1100), (2, 0, 0), (3, 0, 0x1000), (9, 0, 0)])
 
+    def test_a_switch_behind_a_short_multiply(self):
+        """SMLABB r3 leaves r4 alone, and r4 holds the table's address (GCC -Os, a switch on two characters)"""
+        words = (0xE92D4010, 0xE59F4038, 0xE3A02000, 0xE1030282,            # push {r4, lr}; ldr r4, =table; mov r2, #0; smlabb r3, r2, r2, r0
+                 0xE3530003, 0x8A000008, 0xE19430D3, 0xE08FF103, 0xE320F000,    # cmp r3, #3; bhi d; ldrsb r3, [r4, r3]; add pc, pc, r3, lsl #2; nop
+                 0xE3A00001, 0xE8BD8010, 0xE3A00002, 0xE8BD8010, 0xE3A00003, 0xE8BD8010,    # mov r0, #1; pop {r4, pc}; and so on
+                 0xE3A00063, 0xE8BD8010, 0x2000)                            # d: mov r0, #99; pop {r4, pc}
+        table = flow.Segment(0x2000, bytes((4, 0, 2, 0)), constant=True)
+        program, _ = recompile(0x1000, [arm_words(0x1000, *words), table])
+        f = program.functions[0x1000, False]
+        self.assertEqual((f.tables, f.unknown, f.guesses), ({0x101C: [0x1034, 0x1024, 0x102C]}, set(), {}))
+        self.run_it(0x1000, [arm_words(0x1000, *words), table], [(0, 0, 3), (1, 0, 1), (2, 0, 2), (3, 0, 1), (9, 0, 99)])
+
+    def test_a_pointer_to_a_function_that_goes_round_for_ever(self):
+        """A thread's function: it only leaves through a call that changes to another stack"""
+        words = (0xE92D4010, 0xE59F3018, 0xE1A0400D, 0xE12FFF33, 0xE8BD8010,    # push {r4, lr}; ldr r3, =f; mov r4, sp; blx r3; pop {r4, pc}
+                 0xE92D4070, 0xE2800001, 0xEB000002, 0xEAFFFFFC,            # f: push {r4-r6, lr}; 1: add r0, r0, #1; bl g; b 1b
+                 0x1014, 0,
+                 0xE3500005, 0x01A0D004, 0x059FE000, 0xE12FFF1E, 0x1010)    # g: cmp r0, #5; moveq sp, r4; ldreq lr, =0x1010; bx lr
+        program, _ = recompile(0x1000, [arm_words(0x1000, *words)])
+        self.assertEqual(program.found_by.get((0x1014, False)), 'pointer')
+        self.assertEqual(program.refused, set())
+        self.run_it(0x1000, [arm_words(0x1000, *words)], [(0, 0, 5)])
+
+    def test_what_looks_like_a_function_and_is_none(self):
+        """Left out, and the report says so"""
+        words = (0xE59F0000, 0xE12FFF1E, 0x1010, 0xE320F000,                # ldr r0, =0x1010; bx lr
+                 0xE92D4010, 0xE3A00007, 0xFFFFFFFF)                        # push {r4, lr}; mov r0, #7; no instruction
+        with tempfile.TemporaryDirectory() as d:
+            program, report = recompile(0x1000, [arm_words(0x1000, *words)], folder=d)
+        self.assertNotIn((0x1010, False), program.functions)
+        self.assertEqual(report.refused, [(0x1010, False)])
+
     def test_a_switch_that_is_not_understood(self):
         """The table's address is one of two: no row of steps, no switch, but an open jump that the report names"""
         words = (0xE59FC030, 0xE3510000, 0x159FC02C,                    # ldr r12, =table; cmp r1, #0; ldrne r12, =other
@@ -426,6 +494,16 @@ class ArmFunctions(unittest.TestCase):
         program = flow.discover(flow.Image(code), [(0x1000, False), (0x1010, False)], isa.V6K)      # (what --missed does)
         self.assertEqual(program.functions[0x1000, False].falls, {0x100C: (0x1010, False)})
         self.assertFalse(program.functions[0x1000, False].guesses)
+
+    def test_a_pointer_to_a_function_that_never_returns(self):
+        """Only its address is known, and it ends in a call that never comes back: still a function"""
+        words = (0xE92D4010, 0xE59F3004, 0xE12FFF33, 0xE8BD8010, 0x1014,    # push {r4, lr}; ldr r3, =f; blx r3; pop {r4, pc}
+                 0xE92D4010, 0xE3A00007, 0xEB000000, 0xFFFFFFFF,            # f: push {r4, lr}; mov r0, #7; bl g; no instruction
+                 0xE8BD4010, 0xE12FFF1E)                                    # g: pop {r4, lr}; bx lr (goes back for f)
+        program, _ = recompile(0x1000, [arm_words(0x1000, *words)])
+        self.assertEqual(program.found_by.get((0x1014, False)), 'pointer')
+        self.assertEqual(program.functions[0x1014, False].lost, {0x101C})
+        self.run_it(0x1000, [arm_words(0x1000, *words)], [(0, 0, 7)])
 
     def test_a_branch_to_no_instruction(self):
         words = (0xE3500000, 0x0A000001, 0xE3A00001, 0xE12FFF1E, 0xFFFFFFFF)       # cmp r0, #0; beq 1f; mov r0, #1; bx lr; 1: no instruction
