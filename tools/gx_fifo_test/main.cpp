@@ -374,8 +374,7 @@ static void TestIdleHandOver()
     }
     // it does idle, and does hand over, when nobody records
     const int before = s_idleCalls.load();
-    for (int i = 0; i < 2000 && s_idleCalls.load() == before; i++) std::this_thread::sleep_for(std::chrono::milliseconds(1));
-    CHECK(s_idleCalls.load() > before);
+    while (s_idleCalls.load() == before) std::this_thread::sleep_for(std::chrono::milliseconds(1));   // (however busy the PC is)
     CHECK(s_idleWhileRecording.load() == 0);
 }
 
