@@ -191,6 +191,14 @@ class Dreamcast(unittest.TestCase):
         # the same to the last line but memory's hash: the disc's boot area lies in memory too
         same = lambda text: [x.split(' memory ')[0] for x in text.replace('\r', '').split('\n')]
         self.assertEqual(same(r.stdout), same(plain.stdout))
+        # the tracks as the system calls report them: the music track is music, only the high density area's is area 1,
+        # and of two whole sectors the second starts 2352 bytes on (its header: sector 45001 + 150 = 10:02:01, mode 1)
+        r = subprocess.run([exe, '--image', cue, '--tracks'], capture_output=True, text=True, timeout=60)
+        self.assertEqual(r.returncode, 0, r.stderr[-2000:])
+        tracks = [line.split() for line in r.stdout.replace('\r', '').split('\n') if line.startswith('track ')]
+        self.assertEqual([(t[1], t[5], t[11]) for t in tracks], [('1', '0', '0'), ('2', '1', '0'), ('3', '0', '1')], r.stdout)
+        self.assertEqual(tracks[2][7], '45000')
+        self.assertEqual(' '.join(tracks[2][13:]), '00 ff ff ff ff ff ff ff ff ff ff 00 10 02 01 01')
         # a disc that isn't there, and one whose boot area names a file that isn't on it: one sentence, no start
         r = subprocess.run([exe, '--image', os.path.join(self.temp.name, 'none.cue')], capture_output=True, text=True, timeout=60)
         self.assertEqual(r.returncode, 2)

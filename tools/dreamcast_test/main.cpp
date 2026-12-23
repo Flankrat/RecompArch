@@ -20,6 +20,8 @@
 //                     memory (2 MB) into FILE.sound
 //   dreamcast_test --image DISC [options]          the player's own disc (CUE, GDI, CHD) in the drive, started from it
 //                                                  by our own system calls as after switching on; needs -DDC_IMAGE
+//     --tracks        only prints the tracks as the system calls report them, and the first 16 bytes of the second
+//                     of two whole sectors read from each track's start, then ends
 // Built with -DDC_CODE="file" the recompiled code in that file is used too; with -DDC_PROGRAM and the files
 // of tools/dreamcast/program.py, that program. With -DDC_IMAGE (and runtime/disc linked in) --image works.
 #include <algorithm>
@@ -1777,7 +1779,7 @@ int main(int argc, char** argv)
     std::vector<std::pair<int, int>> pixels;
     double seconds = 10;
     unsigned buttons = 0;
-    bool calls = false, watch = false;
+    bool calls = false, watch = false, list_tracks = false;
     for (int i = 1; i < argc; i++)
     {
         const std::string a = argv[i];
@@ -1806,6 +1808,7 @@ int main(int argc, char** argv)
         else if (a == "--keys") keys = next();
         else if (a == "--watch") watch = true;
         else if (a == "--memory") memory_path = next();
+        else if (a == "--tracks") list_tracks = true;
         else if (a == "--buttons") buttons = unsigned(std::strtoul(next(), nullptr, 16));
         else if (a == "--pixel")
         {
@@ -1817,7 +1820,9 @@ int main(int argc, char** argv)
     std::vector<uint8_t> program;
 #ifndef DC_IMAGE
     if (!image_path.empty()) return std::fprintf(stderr, "--image needs a build with -DDC_IMAGE\n"), 2;
+    (void)list_tracks;
 #endif
+    if (!image_path.empty() && !file.empty()) std::fprintf(stderr, "%s is not used: with --image the program is the one on the disc\n", file.c_str());
     if (image_path.empty())                         // a plain program; with a disc image the program is the one on it
     {
         program.resize(0xFF0000);
@@ -1840,7 +1845,7 @@ int main(int argc, char** argv)
     m.keyboard[1].connected = !keys.empty();
     DcSaveFile card(card_path, m.vmu[0].data.size(), DcVmu_Whole, m.log);
     if (!card_path.empty()) card.Load(m.vmu[0].data), m.vmu[0].changed = false;
-    m.LoadRam(0x8C010000, program.data(), program.size());
+    if (!program.empty()) m.LoadRam(0x8C010000, program.data(), program.size());    // (with --image there is none here)
     Start(m, 0x8C010000);
     PlainDisc disc;
     if (!disc_path.empty())
@@ -1858,6 +1863,26 @@ int main(int argc, char** argv)
         std::string error;
         if (!image.Open(image_path, &error)) return std::fprintf(stderr, "%s\n", error.c_str()), 2;
         m.disc = &image;
+        if (list_tracks)                            // what the system calls report, and the second of two whole sectors of each track
+        {
+            const DcBiosHost h = m.BiosHost();
+            DcTrack list[99];
+            const int n = h.disc_tracks(h.m, list, 99);
+            for (int k = 0; k < n; k++)
+            {
+                const DcTrack& t = list[k];
+                std::printf("track %d session %d audio %d start %u sectors %u area %d", t.number, t.session, t.audio, unsigned(t.start),
+                            unsigned(t.sectors), t.area);
+                static uint8_t two[2 * 2352];
+                if (h.disc_has_whole(h.m) && t.sectors >= 2 && h.disc_read_whole(h.m, t.start, 2, two))
+                {
+                    std::printf(" second");
+                    for (int i = 0; i < 16; i++) std::printf(" %02x", two[2352 + i]);
+                }
+                std::printf("\n");
+            }
+            return 0;
+        }
     }
 #endif
     DcCalls system(m);
@@ -1939,8 +1964,13 @@ int main(int argc, char** argv)
     }
     if (!memory_path.empty())
     {
-        if (std::FILE* r = std::fopen(memory_path.c_str(), "wb")) std::fwrite(&m.ram[0], 1, 0x1000000, r), std::fclose(r);
-        if (std::FILE* r = std::fopen((memory_path + ".sound").c_str(), "wb")) std::fwrite(m.sound_ram.data(), 1, 0x200000, r), std::fclose(r);
+        auto save = [](const std::string& path, const void* data, size_t size) {
+            std::FILE* r = std::fopen(path.c_str(), "wb");
+            const bool fine = r && std::fwrite(data, 1, size, r) == size;
+            if ((r && std::fclose(r)) || !fine) std::fprintf(stderr, "can't write %s\n", path.c_str());
+        };
+        save(memory_path, &m.ram[0], 0x1000000);
+        save(memory_path + ".sound", m.sound_ram.data(), 0x200000);
         std::fprintf(stderr, "sound processor's reset word (00702C00): %08X\n", m.Read(0xA0702C00, 4));
     }
 #ifdef DC_CODE
