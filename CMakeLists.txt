@@ -1689,6 +1689,8 @@ add_custom_command(TARGET RecompArch POST_BUILD
             ${RECOMP_OUT_DIR}/licenses/
     # the boot ROM font the runtime gives GameCube games is drawn from DejaVu Sans (runtime/hw/exi.cpp)
     COMMAND ${CMAKE_COMMAND} -E copy ${CMAKE_SOURCE_DIR}/runtime/hw/rom_font_LICENSE.txt ${RECOMP_OUT_DIR}/licenses/rom-font-DejaVu-LICENSE.txt
+    # and the font it gives Dreamcast programs from DejaVu and Noto Sans CJK (runtime/dreamcast/dc_font.cpp)
+    COMMAND ${CMAKE_COMMAND} -E copy ${CMAKE_SOURCE_DIR}/runtime/dreamcast/dc_font_LICENSE.txt ${RECOMP_OUT_DIR}/licenses/dreamcast-font-LICENSE.txt
     COMMAND ${CMAKE_COMMAND} -E copy ${RECOMP_DEPS_PREFIX}/libarchive/src/recomp_libarchive/COPYING ${RECOMP_OUT_DIR}/licenses/libarchive-COPYING.txt
     COMMAND ${CMAKE_COMMAND} -E copy ${RECOMP_DEPS_PREFIX}/zlib/src/recomp_zlib/LICENSE ${RECOMP_OUT_DIR}/licenses/zlib-LICENSE.txt
     COMMAND ${CMAKE_COMMAND} -E copy ${RECOMP_RCHEEVOS_LICENSE} ${RECOMP_OUT_DIR}/licenses/rcheevos-LICENSE.txt

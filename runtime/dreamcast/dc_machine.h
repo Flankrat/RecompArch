@@ -38,6 +38,7 @@ constexpr size_t DC_FLASH_SIZE = 0x20000;           // the settings memory, 128 
 // belongs to the system) and our handlers for programs that crash; the font, where nothing else answers.
 constexpr uint32_t DC_OWN_CALLS = 0x8C001000, DC_OWN_VECTORS = 0x8C002000, DC_FONT_AT = 0xA0300000;
 constexpr size_t DC_FONT_SIZE = 536496;
+const std::vector<uint8_t>& DcFont();              // our own font in the console's order (dc_font.cpp); what a machine starts with
 enum { DC_OWN_END = DC_CALL_COUNT, DC_OWN_BACK, DC_OWN_COUNT };     // behind the calls of dc_bios.h: the program has ended; a function is done
 constexpr size_t DC_UNKNOWN_LIMIT = 4096;           // addresses nothing answers that are counted one by one
 constexpr size_t DC_PLAIN_LIMIT = 32768;            // from here on no new registers that only hold a value

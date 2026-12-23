@@ -21,7 +21,7 @@ ROOT = os.path.dirname(TOOLS)
 sys.path.insert(0, TOOLS)
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from cxx_compiler import find_cxx   # noqa: E402
-from dreamcast import program   # noqa: E402
+from dreamcast import font, program   # noqa: E402
 from superh import cgen, flow, isa   # noqa: E402
 
 CXX = find_cxx()
@@ -121,6 +121,17 @@ class Dreamcast(unittest.TestCase):
         self.assertEqual(r.returncode, 0, r.stderr[-2000:])
         shown = lambda text: [x.split(',')[0] if x.startswith('== picture') else x for x in text.replace('\r', '').split('\n')]
         self.assertEqual(shown(r.stdout), shown(self.interpreted))
+
+    def test_font(self):
+        """The files font.py wrote, unpacked by it and by dc_font.cpp, are the same font."""
+        layers = [font.unpack(font.read(os.path.join(font.OUT, f))) for f in font.FILES]
+        out = os.path.join(self.temp.name, 'font.bin')
+        subprocess.run([self.plain, '--font', out], check=True, timeout=60)
+        with open(out, 'rb') as f:
+            self.assertEqual(f.read(), font.font_bytes(*layers))
+        shown = [any(g is not None for g in both) for both in zip(*layers)]
+        missing = [t for t, s in zip(font.letters(), shown) if t and not s]
+        self.assertEqual(missing, [])
 
     def test_demo(self):
         lines = self.interpreted.split('\n')

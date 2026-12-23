@@ -95,7 +95,7 @@ void DcPref(ShCpu* cpu, uint32_t a)
 
 // ---- making one
 DcMachine::DcMachine()
-    : ram_(0x1000000 + 16), vram(0x800000 + 16), sound_ram(0x200000 + 16), flash(DC_FLASH_SIZE + 16, 0xFF), on_chip_ram(0x2000 + 16), font(DC_FONT_SIZE + 16)
+    : ram_(0x1000000 + 16), vram(0x800000 + 16), sound_ram(0x200000 + 16), flash(DC_FLASH_SIZE + 16, 0xFF), on_chip_ram(0x2000 + 16), font(DcFont())
 {                                                   // (16 bytes more, the flash too: an access may start on the last one)
     ram = ram_.data();
     cpu.user = static_cast<DcBusHead*>(this);

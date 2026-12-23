@@ -10,12 +10,14 @@
 //     --pixel X,Y     prints that dot of the last picture (may be given more than once)
 //     --buttons HEX   what the player holds down
 //     --calls         started by our own system calls (dc_calls.h), as programs built with a library need it
+//     --font FILE     writes the font programs get (dc_font.cpp) and ends
 //     --keys TEXT     a keyboard in the second port types this after a second; / is Enter, ~ waits a second
 //     --card FILE     the memory unit's file (made when the program writes)
 //     --report FILE   what of the program ran compiled (DcMachine::NativeReport)
 // Built with -DDC_CODE="file" the recompiled code in that file is used too; with -DDC_PROGRAM and the files
 // of tools/dreamcast/program.py, that program.
 #include <algorithm>
+#include <bit>
 #include <chrono>
 #include <cstdio>
 #include <cstdlib>
@@ -1253,6 +1255,50 @@ static void CheckDisc()
     CHECK(h.ram(h.m, 0x8C000000, 16) == p->ram && !h.ram(h.m, 0x8CFFFFFF, 2) && !h.ram(h.m, 0, 1) && h.now(h.m) == p->now());
 }
 
+// The font, read the way a program reads it: 12 dots a row, two rows in three bytes; wide letters 24 dots, three bytes
+static void CheckLetters(DcMachine& m, uint32_t font)
+{
+    using Rows = std::vector<uint32_t>;
+    auto narrow = [&](uint32_t n) {
+        Rows r;
+        for (uint32_t at = font + n * 36; r.size() < 24; at += 3)
+        {
+            const uint32_t v = m.Read(at, 1) << 16 | m.Read(at + 1, 1) << 8 | m.Read(at + 2, 1);
+            r.push_back(v >> 12), r.push_back(v & 0xFFF);
+        }
+        return r;
+    };
+    auto wide = [&](uint32_t n) {
+        Rows r;
+        for (uint32_t at = font + 288 * 36 + n * 72; r.size() < 24; at += 3) r.push_back(m.Read(at, 1) << 16 | m.Read(at + 1, 1) << 8 | m.Read(at + 2, 1));
+        return r;
+    };
+    auto inked = [](const Rows& r) { Rows out; for (uint32_t v : r) if (v) out.push_back(v); return out; };
+    std::vector<Rows> seen;
+    for (uint32_t c = 33; c < 127; c++)             // every letter shows something, and no two show the same
+    {
+        const Rows r = narrow(c - 32);
+        CHECK(!inked(r).empty() && std::find(seen.begin(), seen.end(), r) == seen.end());
+        seen.push_back(r);
+    }
+    // upright and not mirrored: L is a bar at the left and a longer one at its foot, 7 the other way round
+    const Rows l = inked(narrow('L' - 32)), seven = inked(narrow('7' - 32));
+    CHECK(l.size() > 12 && l.front() == l[5] && (l.back() & l.front()) == l.front() && l.back() > l.front() && std::popcount(l.back()) > 6);
+    CHECK(seven.size() == l.size() && std::popcount(seven.front()) > 6 && std::popcount(seven.back()) < 4);
+    CHECK(narrow(96 + 0xE9 - 160) != narrow('e' - 32) && inked(narrow(96)).empty());                  // e with an accent; a fixed space
+    CHECK(!inked(narrow(192 + 0xB1 - 160)).empty() && inked(narrow(287)).empty());                    // the small Japanese a; behind the last one
+    // wide: row 1, cell 1 is a blank; row 3, cell 33 a wide A; row 16, cell 76 (after seven rows) "one", a line; the last letters
+    const Rows one = inked(wide(658 + 75));
+    CHECK(inked(wide(0)).empty() && inked(wide(2 * 94 + 32)).size() > 12 && !one.empty() && one.size() < 5 && std::popcount(one[0]) > 15);
+    CHECK(!inked(wide(7055)).empty() && !inked(wide(7056)).empty() && !inked(wide(7077)).empty() && wide(7059) != wide(7060));
+    // pictures, 32 x 32, on their heads and mirrored: the letter L (107) has its foot in the first rows and its bar at the right
+    Rows picture;
+    for (uint32_t at = font + 288 * 36 + 7078 * 72 + 107 * 128, y = 0; y < 32; y++, at += 4)
+        picture.push_back(m.Read(at, 1) << 24 | m.Read(at + 1, 1) << 16 | m.Read(at + 2, 1) << 8 | m.Read(at + 3, 1));
+    const Rows p = inked(picture);
+    CHECK(p.size() > 15 && std::popcount(p.front()) > std::popcount(p.back()) && (p.front() & p.back()) == p.back() && (p.back() & (0u - p.back())) == (p.front() & (0u - p.front())));
+}
+
 // The machine's side of dc_bios.h: calls and their registers, functions of the program run in between, the
 // end of a program, crashes, music, whole sectors, the font's place
 static void CheckBios()
@@ -1277,6 +1323,22 @@ static void CheckBios()
     m.cpu.r[1] = h.call_address[DC_CALL_DISC], m.cpu.r[6] = 77, m.cpu.r[8] = 88, m.cpu.r[4] = 44;
     m.Run(1000);
     CHECK(calls == 1 && Word(m, 0x8C100000) == 2 && m.cpu.r[5] == 1234 && m.cpu.r[0] == 1234 && m.cpu.r[8] == 88 && m.cpu.r[4] == 44 && !m.stopped && left == -1);
+    // FPSCR's flags: a function in between neither loses the program's nor leaves its own behind, and the end of
+    // Run() keeps them. fdiv fr2,fr1 (a division by zero); mov r0,r5... as above; the function's own fdiv is 0 / 0
+    Put(m, 0x8C010000, {0xF123, 0x410B, 0x0009, 0x6503, 0xAFFE, 0x0009});
+    Put(m, 0x8C020000, {0xF123, 0x000B, 0x0009});
+    m.bios_call = [&](int, DcBiosRegs& r) {
+        CHECK((r.fpscr & 0x7C) == 0x20);
+        m.cpu.fr[1] = 0, h.call_program(h.m, 0x8C020000, 0);
+    };
+    m.cpu.pc = 0x8C010000, m.cpu.fpscr = SH_FPSCR_DN | 1, m.cpu.fr[1] = 0x3F800000, m.cpu.fr[2] = 0;
+    m.Run(m.now() + 1000);
+    CHECK((m.cpu.fpscr & 0x7C) == 0x20 && m.cpu.pc - 0x8C010008 < 4);
+    Put(m, 0x8C010000, {0xF123, 0xAFFE, 0x0009});   // the same with nothing in between: only the end of Run() keeps them
+    m.cpu.pc = 0x8C010000, m.cpu.fpscr = SH_FPSCR_DN | 1, m.cpu.fr[1] = 0x3F800000, m.cpu.fr[2] = 0;
+    m.Run(m.now() + 100);
+    CHECK((m.cpu.fpscr & 0x7C) == 0x20);
+    Put(m, 0x8C010000, {0x410B, 0x0009, 0x6503, 0xAFFE, 0x0009});
     m.bios_call = nullptr;                          // nobody behind the call: "not available"
     m.cpu.pc = 0x8C010000;
     m.Run(m.now() + 1000);
@@ -1313,6 +1375,7 @@ static void CheckBios()
         for (uint32_t i = 0; i < s.size; i++) used[s.offset + i]++;
     CHECK(std::count(used.begin(), used.end(), 1) == int(DC_FLASH_SIZE) && h.system_number_at % 8 == 0 && h.system_number_at <= 16);
     // the font can be read to its last byte and is nobody else's place
+    CheckLetters(m, h.font_address);
     m.font[0] = 0x12, m.font[DC_FONT_SIZE - 1] = 0x34;
     CHECK(m.Read(h.font_address, 1) == 0x12 && m.Read(h.font_address + DC_FONT_SIZE - 1, 4) == 0x34 && m.unknown.empty());
     // music: by the console's clock, 75 sectors a second
@@ -1478,6 +1541,12 @@ int main(int argc, char** argv)
         else if (a == "--seconds") seconds = std::atof(next());
         else if (a == "--stop") stop = next();
         else if (a == "--calls") calls = true;
+        else if (a == "--font")                     // writes our own font as programs see it, and ends
+        {
+            std::FILE* f = std::fopen(next(), "wb");
+            if (!f || std::fwrite(DcFont().data(), 1, DC_FONT_SIZE, f) != DC_FONT_SIZE || std::fclose(f)) return 1;
+            return 0;
+        }
         else if (a == "--picture") picture_path = next();
         else if (a == "--report") report_path = next();
         else if (a == "--card") card_path = next();
