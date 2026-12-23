@@ -27,6 +27,10 @@ uint16_t DSPLLE_WriteControl(uint16_t v);
 
 // The DSP runs for this many of the CPU's cycles (it runs at a sixth of the CPU clock)
 void DSPLLE_Update(int cpuCycles);
+// The DSP runs ahead: as DSPLLE_Update(piece) again and again until enough() is true before one, at
+// most cpuCycles in all, but without stopping at each piece's end. What it used. enough() may
+// look at the mailboxes and at DSPLLE_Waiting (Interpreter::RunPieces).
+int DSPLLE_RunAhead(int cpuCycles, int piece, bool (*enough)());
 // Whether the DSP can only go on once the CPU does something: it is halted, or in one of its
 // idle loops (Dolphin's DSP analyzer, CODE_IDLE_SKIP: polling a mailbox), with no interrupt or
 // exception pending for it. Running it then only spins in that loop (hw/dsp.cpp parks it).
@@ -39,7 +43,8 @@ std::string DSPLLE_DebugLine();
 // of DSP::Aot::FreeProgram pointers ending with null; runtime/cpu/game_dll.cpp), replacing the
 // previous library's; null: none. Used while the instruction RAM holds the code each was made
 // from (aot/dsp_aot.h), in the fully native mode (or RECOMP_DSP_AOT=1).
-// with2: the list is of DSP::Aot::FreeProgram2 (RecompGame_DspPrograms2)
-void DSPLLE_SetGamePrograms(const void* const* programs, bool with2);
+// version: 1 for that list; 2 and 3 for one of DSP::Aot::FreeProgram2 (RecompGame_DspPrograms2, and
+// RecompGame_DspPrograms3, whose runs end after a mailbox access)
+void DSPLLE_SetGamePrograms(const void* const* programs, int version);
 // how many recompiled microcodes the game's code library has (DSPLLE_SetGamePrograms)
 int DSPLLE_GameProgramCount();

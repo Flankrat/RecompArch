@@ -13,7 +13,9 @@
 //       its keyed mutex held while drawing), then the hub is told (Embed_Publish), exactly as a
 //       GameCube/Wii game's Direct3D 11 renderer does; the hub presents it with the game's VSync;
 //     - in this process's own window: into its swap chain, presented with the VSync setting.
+//     Over it, the overlay's notices and frame rate (ui/overlay.h), as over a GameCube/Wii game.
 //  3. The frame counter goes up (the status line's fps).
+//  4. If a screenshot was asked for, the frame is read back and saved (family/frame_shot.h).
 #include "family/compositor.h"
 #include "config.h"
 #include "log.h"
@@ -21,18 +23,27 @@
 #include <cstddef>
 
 #ifdef _WIN32
+#include "family/family_host.h"
+#include "family/frame_shot.h"
+#include "input/hotkeys.h"
 #include "platform/embed.h"
 #include "platform/window.h"
+#include "ui/overlay.h"
 
 #include <windows.h>
 #include <d3d11_4.h>
 #include <d3dcompiler.h>
 #include <dxgi1_2.h>
+#ifdef RECOMP_HAS_OVERLAY
+#include <imgui.h>
+#include <imgui_impl_dx11.h>
+#endif
 
 #include <algorithm>
 #include <atomic>
 #include <chrono>
 #include <cstring>
+#include <filesystem>
 #include <map>
 #include <mutex>
 #include <thread>
@@ -180,6 +191,10 @@ void DrawTo(ID3D11RenderTargetView* rtv, uint32_t tw, uint32_t th, float aspect)
     s_ctx->Draw(3, 0);
     ID3D11ShaderResourceView* none = nullptr;
     s_ctx->PSSetShaderResources(0, 1, &none);
+#ifdef RECOMP_HAS_OVERLAY
+    // (nothing to show, as nearly always: nullptr. ImGui's renderer puts the state it changes back)
+    if (ImDrawData* dd = Overlay_Frame((float)tw, (float)th, ImGui_ImplDX11_NewFrame)) ImGui_ImplDX11_RenderDrawData(dd);
+#endif
     s_ctx->OMSetRenderTargets(0, nullptr, nullptr);
 }
 
@@ -296,9 +311,44 @@ void ShowInWindow(float aspect)
 
 bool CopyD3D12(const Newest& n);
 
+// (holding s_deviceLock) The frame in s_frameTex, read back for a screenshot
+bool ReadFrame(std::vector<uint32_t>& rgba)
+{
+    D3D11_TEXTURE2D_DESC d = {};
+    s_frameTex->GetDesc(&d);
+    const FramePixels kind = d.Format == DXGI_FORMAT_B8G8R8A8_UNORM || d.Format == DXGI_FORMAT_B8G8R8X8_UNORM ? FramePixels::Bgra8
+                             : d.Format == DXGI_FORMAT_R8G8B8A8_UNORM    ? FramePixels::Rgba8
+                             : d.Format == DXGI_FORMAT_R10G10B10A2_UNORM ? FramePixels::Rgb10A2
+                                                                         : FramePixels::Unknown;
+    d.Usage = D3D11_USAGE_STAGING;
+    d.BindFlags = 0;
+    d.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
+    d.MiscFlags = 0;
+    ID3D11Texture2D* copy = nullptr;
+    if (kind == FramePixels::Unknown || FAILED(s_dev->CreateTexture2D(&d, nullptr, &copy)))
+    {
+        LOG_WARN("compositor: a frame of format {} can't be read for a screenshot", (int)d.Format);
+        return false;
+    }
+    s_ctx->CopyResource(copy, s_frameTex);
+    D3D11_MAPPED_SUBRESOURCE m = {};
+    bool ok = SUCCEEDED(s_ctx->Map(copy, 0, D3D11_MAP_READ, 0, &m));
+    if (ok)
+    {
+        ok = FrameShot_Rgba((const uint8_t*)m.pData, (size_t)m.RowPitch * d.Height, m.RowPitch, d.Width, d.Height, kind, rgba);
+        s_ctx->Unmap(copy, 0);
+    }
+    Free(copy);
+    return ok;
+}
+
 // The drawing thread: the newest frame, when there is one
 void DrawThread()
 {
+#ifdef RECOMP_HAS_OVERLAY
+    // the overlay (its failure leaves the game running without it: notices are only logged then)
+    if (Overlay_Begin(Window_Handle()) && ImGui_ImplDX11_Init(s_dev, s_ctx)) Overlay_SetReady();
+#endif
     std::vector<uint8_t> drawn;   // (the buffer the newest frame's pixels are swapped into)
     uint64_t seen = 0;
     for (;;)
@@ -318,20 +368,29 @@ void DrawThread()
             // (the two buffers change places: present() fills the other one next time)
             if (!onGpu && !d12.d3d12) std::swap(drawn, s_newest.pixels);
         }
-        std::lock_guard g(s_deviceLock);
-        if (d12.d3d12)
+        std::filesystem::path shot;   // a screenshot asked for: its file, and this frame
+        std::vector<uint32_t> picture;
+        uint32_t pw = 0, ph = 0;
         {
-            if (!CopyD3D12(d12)) continue;
+            std::lock_guard g(s_deviceLock);
+            if (d12.d3d12)
+            {
+                if (!CopyD3D12(d12)) continue;
+            }
+            else if (!onGpu)
+            {
+                if (!FrameTexture(w, h, DXGI_FORMAT_B8G8R8A8_UNORM) || drawn.size() < (size_t)w * h * 4) continue;
+                s_ctx->UpdateSubresource(s_frameTex, 0, nullptr, drawn.data(), w * 4, 0);
+            }
+            else if (!s_frameTex)
+                continue;
+            if (Hotkeys_TakeScreenshotIn(FamilyHost_GameFolder(), shot) && ReadFrame(picture)) pw = s_fw, ph = s_fh;
+            if (Embed_Active()) ShowInHub(aspect);
+            else ShowInWindow(aspect);
         }
-        else if (!onGpu)
-        {
-            if (!FrameTexture(w, h, DXGI_FORMAT_B8G8R8A8_UNORM) || drawn.size() < (size_t)w * h * 4) continue;
-            s_ctx->UpdateSubresource(s_frameTex, 0, nullptr, drawn.data(), w * 4, 0);
-        }
-        else if (!s_frameTex)
-            continue;
-        if (Embed_Active()) ShowInHub(aspect);
-        else ShowInWindow(aspect);
+        // (written with the device let go: the family's thread never waits for the file)
+        if (pw) FrameShot_Save(shot, pw, ph, picture);
+        else if (!shot.empty()) FrameShot_Failed(shot);
     }
 }
 
