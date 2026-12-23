@@ -2,7 +2,8 @@
 """Tests of tools/n3ds/system_font.py: the shared font archive made from Unifont-style .hex glyphs. The glyphs here are
 made up for the test. The file is read back the way its users do: a RomFS reader as the system's (root folder, file
 entries by name), an LZ11 decoder, and a CFNT reader that finds glyphs as libctru's font functions do (CMAP chain,
-CWDH, cells of (width+1) x (height+1) in A4 sheets of 8x8 Z-order tiles, rows from the bottom up). The relocation
+CWDH, cells of (width+1) x (height+1)). Glyphs are read as the graphics chip draws them: through the texture coordinates
+libctru works out, from an A4 texture of 8x8 Z-order tiles whose first row in memory lies at v = 1. The relocation
 rule the system applies (pointers 8 bytes into sections that follow each other) is checked too.
 """
 import contextlib
@@ -132,8 +133,17 @@ class Font:
             at = nxt - self.base if nxt else 0
         return None
 
-    def pixel(self, sheet, x, y):
-        y = self.sheet_h - 1 - y
+    def texcoords(self, index):
+        """libctru's fontCalcGlyphPos: -> sheet, left, top, right, bottom (v = 1 is the top of the sheet)"""
+        sheet, cell = divmod(index, self.columns * self.rows)
+        line, row = divmod(cell, self.columns)
+        left = (row * (self.cell_w + 1) + 1) / self.sheet_w
+        top = 1 - (line * (self.cell_h + 1) + 1) / self.sheet_h
+        return sheet, left, top, left + self.cell_w / self.sheet_w, top - self.cell_h / self.sheet_h
+
+    def sample(self, sheet, u, v):
+        """The graphics chip's nearest texel at (u, v): it counts v from the last row in memory to the first"""
+        x, y = int(u * self.sheet_w), self.sheet_h - 1 - int(v * self.sheet_h)
         tile = (y // 8) * (self.sheet_w // 8) + x // 8
         lx, ly = x % 8, y % 8
         z = 0
@@ -144,12 +154,11 @@ class Font:
         return byte >> 4 if p & 1 else byte & 15
 
     def glyph(self, cp):
-        """-> 16 rows as text, '#' for alpha 15"""
-        index = self.index(cp)
-        per = self.columns * self.rows
-        sheet, cell = divmod(index, per)
-        x0, y0 = 1 + cell % self.columns * (self.cell_w + 1), 1 + cell // self.columns * (self.cell_h + 1)
-        return [''.join('#' if self.pixel(sheet, x0 + x, y0 + y) == 15 else '.' for x in range(self.cell_w)) for y in range(self.cell_h)]
+        """-> 16 rows as text from the top, '#' for alpha 15: the picture of the glyph drawn at its own size"""
+        sheet, left, top, right, bottom = self.texcoords(self.index(cp))
+        du, dv = (right - left) / self.cell_w, (bottom - top) / self.cell_h
+        return [''.join('#' if self.sample(sheet, left + (x + 0.5) * du, top + (y + 0.5) * dv) == 15 else '.'
+                        for x in range(self.cell_w)) for y in range(self.cell_h)]
 
 
 def rows_of(hexbits, width):

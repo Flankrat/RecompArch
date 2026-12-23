@@ -21,7 +21,7 @@ into the shared font memory (0x332000 bytes with a 0x80-byte header) and relocat
 same file (APT falls back to cbf_std when its region's own name is missing).
 
 The formats are the public ones (3dbrew's RomFS and CFNT pages, libctru's font.h): no console file was looked at.
-  CFNT: header, FINF (font info), TGLP (glyph sheets: A4 pixels, 8x8 tiles in Z order, rows from the bottom up, cells
+  CFNT: header, FINF (font info), TGLP (glyph sheets: A4 pixels, 8x8 tiles in Z order, rows from the top down, cells
         of (width+1) x (height+1) pixels from x=1, y=1), CWDH (widths), CMAP (code point -> glyph: direct ranges).
         Pointers in it count from the file's start and point 8 bytes into their section, behind magic and size.
   LZ11: 0x11 | size << 8, then groups of a flag byte and 8 items; this tool writes literal bytes only (flag 0).
@@ -114,8 +114,8 @@ def font_size(codes):
 
 
 def _sheet_offset(x, y):
-    """Byte and nibble of pixel (x, y) (y from the top of the picture) in an A4 sheet as the GPU reads it"""
-    y = SHEET_H - 1 - y                                     # (rows are stored from the bottom up)
+    """Byte and nibble of pixel (x, y) (y from the top of the picture) in an A4 sheet as the GPU reads it. The first row
+    in memory is the top one: the GPU finds it at v = 1, and there libctru looks for the first line (fontCalcGlyphPos)"""
     tile = (y // 8) * (SHEET_W // 8) + x // 8
     lx, ly = x % 8, y % 8
     z = (lx & 1) | (ly & 1) << 1 | (lx & 2) << 1 | (ly & 2) << 2 | (lx & 4) << 2 | (ly & 4) << 3
