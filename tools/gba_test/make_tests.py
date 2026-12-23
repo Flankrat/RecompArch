@@ -247,6 +247,14 @@ class Maker:
             self.arm_data()
         self.a.label(name)
 
+    def arm_never(self):
+        """Condition 15: no instruction, whatever the rest says"""
+        self.arm_data()
+        self.a.out[-1] |= 0xF0
+        name = self.new('a')            # (the finder stops there)
+        self.a.label(name)
+        self.parts.add(name)
+
     def arm_call(self):
         r, a = self.r, self.a
         label, thumb = r.choice(self.leaves)
@@ -512,7 +520,7 @@ class Maker:
 
     def arm_part(self, cells):
         choices = [self.arm_data] * 9 + [self.arm_multiply] * 2 + [self.arm_memory] * 6 + [self.arm_block] * 3 + [self.arm_skip] * 2 + [
-            self.arm_call] * 2 + [self.arm_switch, self.arm_status, self.arm_waits]
+            self.arm_call] * 2 + [self.arm_switch, self.arm_status, self.arm_waits, self.arm_never]
         for k in range(cells):
             self.r.choice(choices)()
             if self.r.random() < 0.02:

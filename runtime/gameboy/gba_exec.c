@@ -158,7 +158,7 @@ static void interpret(struct ARMCore* cpu)
     }
     cpu->gprs[ARM_PC] += WORD_SIZE_ARM;
     LOAD_32(cpu->prefetch[1], cpu->gprs[ARM_PC] & cpu->memory.activeMask, cpu->memory.activeRegion);
-    /* (condition 15 is "never" on this processor; mGBA's ARMTestCondition says "always") */
+    /* (condition 15 is "never" on this processor, as in mGBA's own loop; the helper used here, ARMTestCondition, says "always") */
     if (opcode >> 28 == 0xF || !ARMTestCondition(cpu, opcode >> 28))
     {
         cpu->cycles += 1 + (int32_t)cpu->memory.activeSeqCycles32;
