@@ -27,13 +27,23 @@ from arm import isa
 from arm.isa import COMPARES, LOGICAL, LR, PC
 
 OPEN = {
-    'pc-with-register-shift': 'PC as an operand beside a shift by a register: + 12 assumed for v4T and v5TE. To check against mGBA and melonDS',
-    'odd-halfword': 'LDRH and LDRSH at an odd address on v4T and v5TE: the aligned halfword assumed. To check against mGBA and melonDS',
-    'stored-pc': 'the PC value STR and STM store on v4T and v5TE: + 12 assumed (v6K: + 8). To check against mGBA and melonDS',
-    'stm-base': 'STM with writeback and its base in the list, not first: the moved address assumed. To check against mGBA and melonDS',
-    'empty-list': 'LDM and STM with an empty list: treated as undefined. To check against mGBA and melonDS',
-    'mul-carry': 'C after MULS and its kin on v4T: unchanged assumed. To check against mGBA',
+    # ARMv4T is checked (below); what is left concerns ARMv5TE, to check against melonDS
+    'pc-with-register-shift': 'PC as an operand beside a shift by a register: + 12 on v4T, assumed for v5TE too',
+    'odd-halfword': 'LDRH and LDRSH at an odd address on v5TE: the aligned halfword assumed',
+    'stored-pc': 'the PC value STR and STM store: + 12 on v4T, assumed for v5TE too (v6K: + 8)',
+    'stm-base': 'STM with writeback and its base in the list, not first: the moved address on v4T, assumed for v5TE too',
+    'empty-list': 'LDM and STM with an empty list: a console hands them to its interpreter (no compiler writes them)',
 }
+# How ARMv4T does it, checked against mGBA 0b40863f (tools/gba_test runs both, instruction by
+# instruction) and, where the two differ, by reading NanoBoyAdvance 55b5cf0 and running jsmolka's test programs (a7113b6):
+#   PC beside a register shift, and the PC value stored: + 12, both emulators.
+#   Halfwords at odd addresses: LDRH turns the aligned halfword by 8 bits, LDRSH gives the signed byte there. Both.
+#   C after MULS and MLAS: ARM calls it meaningless. Here it stays. The real chip leaves a bit of its multiplier's
+#     inner state (NanoBoyAdvance works it out); mGBA's ARM forms leave the carry of whatever shift came last, by
+#     accident, its Thumb form leaves C alone.
+#   STM with its base in the list, not first: the chip and NanoBoyAdvance store the moved address, as here. mGBA
+#     stores the old one, so an Advance game on mGBA goes through mGBA's own function (emit_blocks.py).
+#   Empty list: PC alone is moved and the base goes on by 64 bytes; mGBA goes up even for the forms that count down.
 
 
 class Vary:
@@ -48,11 +58,15 @@ class Vary:
         # LDM with writeback and the base in the list (nds, from melonDS 068ef39, A_LDM in src/ARMInterpreter_LoadStore.cpp; CREDITS.md): v4T keeps the
         # loaded value; v5TE keeps the moved address if the base is the only register or not the last
         self.ldm_base_moves = 'V5' in arch and 'V6' not in arch
+        self.odd_half_turns = 'V5' not in arch          # LDRH at an odd address turns the halfword, LDRSH reads a byte
 
 
 class Context:
     """What emit() needs to know about where the code is. A module that can be loaded anywhere
     overrides address(); a console whose code can't change may answer literal()."""
+
+    turned_loads = False    # True: the console's ARM_LD16 and ARM_LD32 already give what the processor makes of
+                            # an address that isn't a multiple of the size, because its memory code does it
 
     def __init__(self, arch, thumb=False):
         self.arch, self.thumb, self.vary = arch, thumb, Vary(arch)
@@ -64,6 +78,12 @@ class Context:
     def goto(self, value, thumb):
         """Leaves for an address (C text) in a state ('0', '1' or C text), as one C statement"""
         return f'ARM_GOTO({value}, {thumb});'
+
+    def goto_value(self, value, switches):
+        """Leaves for an address the program computed, given as it stands. switches: its bit 0 chooses the state"""
+        if switches:
+            return f'{{ const uint32_t t = {value}; {self.goto("t & (t & 1u ? ~1u : ~3u)", "t & 1u")} }}'
+        return self.goto(f'({value}) & {"~1u" if self.thumb else "~3u"}', str(int(self.thumb)))
 
     def literal(self, address):
         """The word at a fixed address if it can never change (C text), else None"""
@@ -91,10 +111,7 @@ class _Emitter:
         return self.ctx.address(self.pc + (ahead or (4 if self.ctx.thumb else 8)))
 
     def goto(self, value, switches):
-        """Leave for the address in `value`; switches: its bit 0 chooses the state"""
-        if switches:
-            return f'{{ const uint32_t t = {value}; {self.ctx.goto("t & (t & 1u ? ~1u : ~3u)", "t & 1u")} }}'
-        return self.ctx.goto(f'({value}) & {"~1u" if self.ctx.thumb else "~3u"}', str(int(self.ctx.thumb)))
+        return self.ctx.goto_value(value, switches)
 
     # ---- data processing ----
     def operand(self, want_carry):
@@ -183,7 +200,14 @@ class _Emitter:
             return f'(uint32_t)(int32_t)(int8_t)ARM_LD8({a}, 0)' if m.signed else f'ARM_LD8({a}, 0)'
         if m.size == 2:
             half = f'ARM_LD16U({a}, 0)' if v.unaligned else f'ARM_LD16({a}, 0)'
+            if v.odd_half_turns:
+                if m.signed:
+                    turned = half if self.ctx.turned_loads else f'arm_turn({half}, ({a} & 1u) * 8u)'
+                    return f'arm_signed_half({turned}, {a} & 1u)'
+                return half if self.ctx.turned_loads else f'arm_turn({half}, ({a} & 1u) * 8u)'
             return f'(uint32_t)(int32_t)(int16_t){half}' if m.signed else half
+        if self.ctx.turned_loads:
+            return f'ARM_LD32({a}, 0)'
         return f'ARM_LD32U({a}, 0)' if v.unaligned else f'arm_turn(ARM_LD32({a}, 0), ({a} & 3u) * 8u)'
 
     def load(self):
@@ -193,7 +217,8 @@ class _Emitter:
             known = self.ctx.literal(self.pc + (4 if self.ctx.thumb else 8) + (i.imm if m.add else -i.imm) & (~3 if self.ctx.thumb else ~0))
             if known is not None:
                 return [f'ARM_R({i.rd}) = {known};']
-        simple = not m.writeback and i.rd != PC and ('+' not in moved and '-' not in moved or self.ctx.vary.unaligned or m.size != 4)
+        simple = not m.writeback and i.rd != PC and ('+' not in moved and '-' not in moved or self.ctx.vary.unaligned or
+                                                               self.ctx.turned_loads or m.size == 1 or m.size == 2 and not self.ctx.vary.odd_half_turns)
         if simple:
             return [f'ARM_R({i.rd}) = {self.loaded(moved)};']
         out = f'{{ const uint32_t a = {moved if m.index else base}; '
