@@ -870,7 +870,7 @@ static void BootTests(const fs::path& root)
         CHECK(conf.GetData<u8>("IPL.AR", 0xFF) == 0);
         CHECK(conf.GetData<u8>("IPL.PGS", 0xFF) == 0);
         CHECK(conf.GetData<u8>("IPL.E60", 0xFF) == 1);
-        // stereo, as Dolphin's SYSCONF setting IPL.SND (a game reading the sound mode found nothing before)
+        // stereo where there was no entry, as Dolphin
         CHECK(conf.GetData<u8>("IPL.SND", 0xFF) == 1);
         CHECK(conf.GetData<u8>("IPL.SSV", 0xFF) == 1);
         CHECK(conf.GetData<u8>("IPL.EULA", 0xFF) == 1);
@@ -889,6 +889,17 @@ static void BootTests(const fs::path& root)
     {
         SysConf conf(EmulationKernel::Get().GetFS());
         CHECK(conf.GetData<u8>("IPL.AR", 0xFF) == 1 && conf.GetData<u8>("IPL.PGS", 0xFF) == 1);
+    }
+    // the player's own sound mode (0 mono, 2 surround) stays through a boot
+    for (const u8 mode : {u8{0}, u8{2}})
+    {
+        {
+            SysConf conf(EmulationKernel::Get().GetFS());
+            conf.SetData<u8>("IPL.SND", SysConf::Entry::Byte, mode);
+        }   // (written here)
+        NAND_InitSystemFiles();
+        SysConf conf(EmulationKernel::Get().GetFS());
+        CHECK(conf.GetData<u8>("IPL.SND", 0xFF) == mode);
     }
 
     // setting.txt is made when absent

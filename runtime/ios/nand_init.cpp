@@ -51,9 +51,9 @@ void WriteSysconf(std::shared_ptr<FS::FileSystem> fs)
     conf.SetData<u8>("IPL.AR", E::Byte, g_config.widescreen ? 1 : 0);
     conf.SetData<u8>("IPL.PGS", E::Byte, (g_videoConfig.dolphinFlags & DF_NO_PROGRESSIVE) ? 0 : 1);
     conf.SetData<u8>("IPL.E60", E::Byte, 1);
-    // the sound mode a game reads (SCGetSoundMode): stereo, as Dolphin writes it each boot
-    // (its SYSCONF setting IPL.SND, 1 by default); the defaults in sysconf.cpp have no such entry
-    conf.SetData<u8>("IPL.SND", E::Byte, 1);
+    // the sound mode a game reads (SCGetSoundMode): stereo where there is no entry yet (the
+    // defaults in sysconf.cpp have none), as Dolphin; a stored choice (0 mono, 2 surround) stays
+    if (!conf.GetEntry("IPL.SND")) conf.SetData<u8>("IPL.SND", E::Byte, 1);
     conf.SetData<u8>("IPL.SSV", E::Byte, 1);
     conf.SetData<u8>("IPL.EULA", E::ByteBool, 1);
     conf.SetData<u32>("IPL.CB", E::Long, 0);
