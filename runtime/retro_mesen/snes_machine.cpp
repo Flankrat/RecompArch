@@ -70,7 +70,8 @@ void snes_sound_begin(Spc700* c, uint32_t at) { ((Spc*)c->user)->Begin((uint16_t
 void SnesCpu::ProcessCpuCycle()
 {
     _cycles++;
-    const bool stopped = _dma->HasPendingTransfer() && _dma->ProcessPendingTransfers();
+    const bool pending = _dma->HasPendingTransfer(), stopped = pending && _dma->ProcessPendingTransfers();
+    _transfer_next = pending && !stopped;
     if (_nmi_delay && --_nmi_delay == 0)
     {
         if (stopped)
@@ -82,9 +83,17 @@ void SnesCpu::ProcessCpuCycle()
 
 // The processor looks at the lines before an instruction's last cycle. MesenCE looks as that cycle begins, after a
 // transfer that starts there, and then not at all; so a transfer that is about to start hides the lines here too.
+// It starts in the second cycle after it was asked for: the first one is as if there were none. (With no channel on,
+// the start of a picture asks for one that never comes.)
 void SnesCpu::Sync()
 {
-    const bool transfer = _dma->HasPendingTransfer();
+    bool transfer = _transfer_next && _dma->HasPendingTransfer();
+    if (transfer && !_dma->GetState().HdmaChannels)
+    {
+        transfer = false;
+        for (const DmaChannelConfig& c : _dma->GetState().Channel)
+            transfer |= c.DmaActive;
+    }
     Cpu.irq_line = _irq != 0 && !transfer;
     if (_nmi_delay == 1 && !transfer)
         _nmi_delay = 0, Cpu.nmi_pending = 1;
