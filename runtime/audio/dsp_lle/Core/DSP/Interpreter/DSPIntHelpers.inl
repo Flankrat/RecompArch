@@ -205,6 +205,11 @@ inline s16 Interpreter::GetAccHigh(s32 reg) const
 inline s64 Interpreter::GetLongProduct() const
 {
   const auto& state = m_dsp_core.DSPState();
+#ifdef AOT_NOTED_RESULTS
+  // (RecompArch: recompiled code, aot/dll_shim)
+  if (state.prod_known)
+    return state.prod_value;
+#endif
 
   s64 val = static_cast<s8>(static_cast<u8>(state.r.prod.h));
   val <<= 32;
@@ -234,6 +239,12 @@ inline void Interpreter::SetLongProduct(s64 value)
   // For accurate emulation, this is wrong - but the real prod registers behave
   // in completely bizarre ways. Not needed to emulate them correctly for game ucodes.
   m_dsp_core.DSPState().r.prod.val = static_cast<u64>(value & 0x000000FFFFFFFFFFULL);
+#ifdef AOT_NOTED_RESULTS
+  // (RecompArch: what GetLongProduct puts together from the parts just written: prod.m2 is 0,
+  // so it is the 40 bits, sign-extended)
+  m_dsp_core.DSPState().prod_value = dsp_convert_long_acc(value);
+  m_dsp_core.DSPState().prod_known = true;
+#endif
 }
 
 inline s64 Interpreter::GetMultiplyProduct(u16 a, u16 b, u8 sign) const
@@ -293,6 +304,16 @@ inline s64 Interpreter::MultiplyMulX(u8 axh0, u8 axh1, u16 val1, u16 val2) const
 inline void Interpreter::UpdateSR16(s16 value, bool carry, bool overflow, bool over_s32)
 {
   auto& state = m_dsp_core.DSPState();
+#ifdef AOT_NOTED_RESULTS
+  // (RecompArch, recompiled code: noted, not worked out; aot/dll_shim Core/DSP/DSPCore.h)
+  state.sr_noted = state.SR_NOTED_WORD;
+  state.sr_result = value;
+  state.sr_carry = carry;
+  state.sr_over = over_s32;
+  state.sr_overflow = overflow ? -1 : 0;
+  state.sr_sticky |= state.sr_overflow;
+  return;
+#endif
 
   state.r.sr &= ~SR_CMP_MASK;
 
@@ -345,6 +366,14 @@ inline void Interpreter::UpdateSR64(s64 value, bool carry, bool overflow)
   DEBUG_ASSERT(IsProperlySignExtended(value));
 
   auto& state = m_dsp_core.DSPState();
+#ifdef AOT_NOTED_RESULTS
+  state.sr_noted = state.SR_NOTED_VALUE;
+  state.sr_result = value;
+  state.sr_carry = carry;
+  state.sr_overflow = overflow ? -1 : 0;
+  state.sr_sticky |= state.sr_overflow;
+  return;
+#endif
 
   state.r.sr &= ~SR_CMP_MASK;
 
@@ -394,6 +423,15 @@ inline void Interpreter::UpdateSR64Add(s64 val1, s64 val2, s64 result)
   DEBUG_ASSERT(((val1 + val2) & 0xff'ffff'ffffULL) == (result & 0xff'ffff'ffffULL));
   DEBUG_ASSERT(IsProperlySignExtended(val1));
   DEBUG_ASSERT(IsProperlySignExtended(val2));
+#ifdef AOT_NOTED_RESULTS
+  auto& state = m_dsp_core.DSPState();
+  state.sr_noted = state.SR_NOTED_ADD;
+  state.sr_result = result;
+  state.sr_first = val1;
+  state.sr_overflow = (val1 ^ result) & (val2 ^ result);   // (isOverflow's sign)
+  state.sr_sticky |= state.sr_overflow;
+  return;
+#endif
   UpdateSR64(result, isCarryAdd(val1, result), isOverflow(val1, val2, result));
 }
 
@@ -405,6 +443,15 @@ inline void Interpreter::UpdateSR64Sub(s64 val1, s64 val2, s64 result)
   DEBUG_ASSERT(((val1 - val2) & 0xff'ffff'ffffULL) == (result & 0xff'ffff'ffffULL));
   DEBUG_ASSERT(IsProperlySignExtended(val1));
   DEBUG_ASSERT(IsProperlySignExtended(val2));
+#ifdef AOT_NOTED_RESULTS
+  auto& state = m_dsp_core.DSPState();
+  state.sr_noted = state.SR_NOTED_SUB;
+  state.sr_result = result;
+  state.sr_first = val1;
+  state.sr_overflow = (val1 ^ result) & (-val2 ^ result);   // (isOverflow's sign)
+  state.sr_sticky |= state.sr_overflow;
+  return;
+#endif
   UpdateSR64(result, isCarrySubtract(val1, result), isOverflow(val1, -val2, result));
 }
 
@@ -496,6 +543,12 @@ inline u16 Interpreter::OpReadRegister(int reg_)
   }
 }
 
+// (RecompArch, recompiled code: the product's parts were written, so its value has to be put together again)
+#ifdef AOT_NOTED_RESULTS
+#define AOT_PROD_CHANGED state.prod_known = false
+#else
+#define AOT_PROD_CHANGED ((void)0)
+#endif
 inline void Interpreter::OpWriteRegister(int reg_, u16 val)
 {
   const int reg = reg_ & 0x1f;
@@ -543,16 +596,20 @@ inline void Interpreter::OpWriteRegister(int reg_, u16 val)
     break;
   case DSP_REG_PRODL:
     state.r.prod.l = val;
+    AOT_PROD_CHANGED;
     break;
   case DSP_REG_PRODM:
     state.r.prod.m = val;
+    AOT_PROD_CHANGED;
     break;
   case DSP_REG_PRODH:
     // Unlike ac0.h and ac1.h, prod.h is not sign-extended
     state.r.prod.h = val & 0x00ff;
+    AOT_PROD_CHANGED;
     break;
   case DSP_REG_PRODM2:
     state.r.prod.m2 = val;
+    AOT_PROD_CHANGED;
     break;
   case DSP_REG_AXL0:
   case DSP_REG_AXL1:

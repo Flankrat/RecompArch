@@ -21,7 +21,9 @@ A branch's row has `target` (and `cond`) worked out before the delay slot runs; 
 registers) runs before the slot too.
 
 Sources: Hitachi's published SH-1/SH-2 and SH-4 programming manuals (the operations and the cycle
-counts: SH-2 execution states, SH-4 issue cycles). No emulator's code is in here.
+counts: SH-2 execution states, SH-4 issue cycles), from knowledge of them: they weren't open while this
+was written. Flycast's SH-4 code had been read before, and the costs were compared with its table. No
+emulator's code is in here (CREDITS.md).
 """
 import re
 from collections import namedtuple
