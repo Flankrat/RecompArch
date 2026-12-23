@@ -13,6 +13,8 @@
 #include "gba_abi.h"
 #include "../retro/retro_code.h"
 
+#include <stdbool.h>
+
 #ifdef __cplusplus
 extern "C" {
 #endif
@@ -32,9 +34,17 @@ typedef struct GbaStats
 } GbaStats;
 
 /* gba: with the ROM loaded that the code was made from. NULL (and why): the code doesn't fit it.
- * game NULL: the interpreter runs everything. */
+ * game NULL: the interpreter runs everything. It may be made at any time, also when the cartridge's clock or a cheat has
+ * changed mGBA's copy of the ROM already.
+ *
+ * The ROM may change while it runs. As soon as one compiled instruction is no longer what the ROM holds, the interpreter runs
+ * everything, and compiled code goes on when the old bytes are back. What mGBA changes itself (cheats, at a picture's end) is
+ * noticed. Whoever writes to the ROM at another moment calls GbaExec_RomChanged() afterwards. */
 GbaExec* GbaExec_Create(struct GBA* gba, const GbaGame* game, const char** why);
 void GbaExec_Destroy(GbaExec* x);
+void GbaExec_RomChanged(GbaExec* x);
+/* Whether the interpreter runs everything because of that */
+bool GbaExec_RomIsOther(const GbaExec* x);
 
 /* In place of ARMRunLoop: runs until the console's clock has something to do, and does that. */
 void GbaExec_RunLoop(GbaExec* x);

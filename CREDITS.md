@@ -415,8 +415,9 @@ Checked with [SingleStepTests/sm83](https://github.com/SingleStepTests/sm83) (MI
 
 ### Game Boy Advance (in development, `runtime/gameboy/gba_*`, `tools/gameboy/gba_recomp.py`)
 
-[mGBA](https://mgba.io) by Jeffrey (Vicki) Pfau and contributors (commit 0b40863f, MPL-2.0; already in the program for the integrated
-GBA) is the reference for the Game Boy Advance and supplies everything but the processor's work on the game's own code. mGBA itself isn't changed.
+[mGBA](https://mgba.io) by Vicki Pfau and contributors (commit 0b40863f, MPL-2.0; already in the program for the integrated
+GBA) is the reference for the Game Boy Advance and supplies everything but the processor's work on the game's own code. mGBA itself isn't changed;
+its source at that commit is at https://github.com/mgba-emu/mgba/tree/0b40863f64d0940f333fa1c638e75f86f8a26a33.
 
 | What | From mGBA | How |
 |---|---|---|

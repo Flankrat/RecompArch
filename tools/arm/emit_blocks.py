@@ -127,6 +127,8 @@ class Code:
             if insn is None:
                 continue
             to = self.target(address, thumb)
+            if insn.op == 'BL_PREFIX' and address + 2 in self.insns[True]:     # (its second half was reached first, on its own)
+                to = self.target(address + 2, True)
             if to:
                 todo.append(to)
             if self.goes_on(insn) or insn.flow in CALLS:

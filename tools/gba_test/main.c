@@ -11,6 +11,8 @@
  * must be byte-equal at every picture and every few thousand instructions, and every picture and all
  * sound must be equal. (One exception on purpose: reference_step below.) No console file is used: both run mGBA's replacement for the system calls.
  *
+ * A third run changes one instruction of the ROM and puts it back, again and again, as a cheat does: compiled code must notice.
+ *
  * A program that listens to the link cable is sent a GameCube's commands, the same to both.
  *
  * Usage: recomparch_gba_test [--roms <folder>] [--instructions N] [--only text] [--keys]
@@ -27,8 +29,11 @@
 #include <mgba/core/core.h>
 #include <mgba/core/log.h>
 #include <mgba/internal/arm/arm.h>
+#include <mgba/internal/arm/macros.h>
 #include <mgba/internal/gba/gba.h>
 #include <mgba/internal/gba/io.h>
+#include <mgba/internal/gba/memory.h>
+#include <mgba/internal/gba/savedata.h>
 #include <mgba/internal/gba/serialize.h>
 #include <mgba/internal/gba/sio.h>
 #include <mgba-util/audio-buffer.h>
@@ -226,6 +231,10 @@ static void compare_cpu(Run* r)
 
 static void compare_state(Run* r)
 {
+    /* (the save isn't part of mGBA's state) */
+    const struct GBASavedata *p = &r->a.gba->memory.savedata, *q = &r->b.gba->memory.savedata;
+    if (p->type != q->type) fail(r, "the save's kind");
+    else if (p->data && q->data && memcmp(p->data, q->data, GBASavedataSize(p))) fail(r, "what is saved");
     r->a.core->saveState(r->a.core, r->a.state);
     r->b.core->saveState(r->b.core, r->b.state);
     if (!memcmp(r->a.state, r->b.state, sizeof *r->a.state)) return;
@@ -270,6 +279,62 @@ static void talk(Run* r, uint32_t* seed)
     const uint32_t mixed = r->sent ^ 0x5A, answer = a[0] | (uint32_t)a[1] << 8 | (uint32_t)a[2] << 16 | (uint32_t)a[3] << 24;
     if (command == JOY_TRANS && answer != (mixed >> 8 | mixed << 24)) fail(r, "the answer over the link cable from the right one, which");
     r->commands++;
+}
+
+/* An instruction every program of ours runs again and again: add r11, r11, #1 (random ones) or add r4, r4, #1 -> its place, 0: none */
+static uint32_t counter_in(const uint8_t* rom, size_t size)
+{
+    for (size_t at = 0xC0; at + 4 <= size; at += 4)
+    {
+        const uint32_t w = rom[at] | (uint32_t)rom[at + 1] << 8 | (uint32_t)rom[at + 2] << 16 | (uint32_t)rom[at + 3] << 24;
+        if (w == 0xE28BB001 || w == 0xE2844001) return (uint32_t)at;
+    }
+    return 0;
+}
+
+/* It adds 2 for some pictures, then 1 again */
+static void change_rom(Run* r, uint32_t place)
+{
+    const uint32_t phase = (uint32_t)(r->pictures % 4);
+    if (phase != 1 && phase != 3) return;
+    uint32_t w;
+    LOAD_32(w, place, r->a.gba->memory.rom);
+    w = (w & ~3u) | (phase == 1 ? 2 : 1);
+    GBAPatch32(r->a.cpu, GBA_BASE_ROM0 + place, (int32_t)w, NULL);
+    GBAPatch32(r->b.cpu, GBA_BASE_ROM0 + place, (int32_t)w, NULL);
+}
+
+/* When code is taken, with a ROM mGBA has changed already (the cartridge's clock does), and when it isn't */
+static bool check_create(Side* s, const GbaGame* game, uint32_t place, const char* title)
+{
+    const char* wrong = NULL;
+    GbaGame other = *game;
+    GbaExec* x;
+    other.rom_crc32 ^= 1;
+    if ((x = GbaExec_Create(s->gba, &other, NULL))) wrong = "code with another checksum is taken";
+    GbaExec_Destroy(x);
+    int8_t old;
+    int32_t code;
+    GBAPatch8(s->cpu, GBA_BASE_ROM0 + 0xA0, 'X', &old);                 /* (its title: no code) */
+    x = GbaExec_Create(s->gba, game, NULL);
+    if (!x) wrong = "the code is refused because the ROM's data changed";
+    else if (GbaExec_RomIsOther(x)) wrong = "the ROM's data taken for code";
+    GbaExec_Destroy(x);
+    LOAD_32(code, place, s->gba->memory.rom);
+    GBAPatch32(s->cpu, GBA_BASE_ROM0 + place, code + 1, NULL);
+    x = GbaExec_Create(s->gba, game, NULL);
+    if (!x) wrong = "the code is refused because the ROM was patched before";
+    else if (!GbaExec_RomIsOther(x)) wrong = "a patched ROM isn't noticed at the start";
+    else
+    {
+        GBAPatch32(s->cpu, GBA_BASE_ROM0 + place, code, NULL);
+        GbaExec_RomChanged(x);
+        if (GbaExec_RomIsOther(x)) wrong = "the old ROM isn't taken back";
+    }
+    GbaExec_Destroy(x);
+    GBAPatch8(s->cpu, GBA_BASE_ROM0 + 0xA0, old, NULL);
+    if (wrong) printf("FAIL %s: %s\n", title, wrong);
+    return !wrong;
 }
 
 static uint8_t* read_file(const char* folder, const char* name, size_t* size)
@@ -356,13 +421,15 @@ int main(int argc, char** argv)
         if (!rom) { printf("  %s: can't read %s/%s\n", g->title, roms, g->file); bad++; continue; }
         char name[256];
         snprintf(name, sizeof name, "%.*s", (int)(strlen(g->file) - 4), g->file);
-        for (int every = 1; every >= 0; every--)
+        const uint32_t counter = counter_in(rom, size);
+        enum { CHANGED = -1 };
+        for (int every = 1; every >= (counter ? CHANGED : 0); every--)
         {
             static Run r;
             memset(&r, 0, sizeof r);
             r.title = g->title;
             const char* why = "mGBA can't load it";
-            if (side_init(&r.a, rom, size) && side_init(&r.b, rom, size)) r.x = GbaExec_Create(r.a.gba, every ? g->every() : g->code(), &why);
+            if (side_init(&r.a, rom, size) && side_init(&r.b, rom, size)) r.x = GbaExec_Create(r.a.gba, every > 0 ? g->every() : g->code(), &why);
             if (!r.x) { printf("  %s: %s\n", g->title, why); return 1; }
             r.a.events = r.b.events = s_mgba_events = r.b.cpu->irqh.processEvents;
             r.b.cpu->irqh.processEvents = reference_events;
@@ -370,6 +437,7 @@ int main(int argc, char** argv)
             uint32_t seed = 0x2545F491;
             int picture = r.a.gba->video.frameCounter;
             bool spoil = fault;
+            uint64_t changes = 0, compiled_since = 0;
             while (r.steps < instructions && r.pictures - awake < ASLEEP_PICTURES && !r.failed)
             {
                 const uint32_t n = GbaExec_RunSome(r.x);
@@ -390,6 +458,15 @@ int main(int argc, char** argv)
                 {
                     picture = r.a.gba->video.frameCounter;
                     compare_picture(&r);
+                    if (every == CHANGED)
+                    {
+                        const bool was = GbaExec_RomIsOther(r.x);
+                        const uint64_t compiled = GbaExec_Stats(r.x)->compiled;
+                        if (was && compiled != compiled_since) fail(&r, "nothing: compiled code ran with a changed ROM, which");
+                        change_rom(&r, counter);
+                        changes += was && r.pictures % 4 == 3;
+                        compiled_since = compiled;
+                    }
                     if (keys && r.pictures % 7 == 0)
                     {
                         const uint32_t pressed = next_random(&seed) & next_random(&seed) & 0x3FF;
@@ -402,6 +479,7 @@ int main(int argc, char** argv)
             }
             if (!r.failed) compare_state(&r);
             const GbaStats* s = GbaExec_Stats(r.x);
+            if (!r.failed && every == CHANGED && r.pictures > 3 && !changes) fail(&r, "nothing: the ROM wasn't changed often enough, which");
             /* (a run without any compiled code compares mGBA with itself: that is no test) */
             if (!r.failed && !s->compiled) fail(&r, "nothing: no compiled code ran, which");
             if (!r.failed && !strcmp(g->title, "link") && r.commands < 10) fail(&r, "nothing: the program didn't listen to the cable, which");
@@ -409,7 +487,7 @@ int main(int argc, char** argv)
             const double all = (double)(s->compiled + s->handed + s->interp_rom + s->interp_ram + s->interp_bios) + 1e-9;
             printf("%s %s, %s: %llu instructions, %llu pictures; compiled %.2f %%, handed over %.2f %%, RAM code %.2f %%, system %.2f %%, "
                    "not found %.2f %% (%u places); %.1f instructions a stay\n",
-                   r.failed ? "FAIL" : "same", g->title, every ? "every" : "run", (unsigned long long)r.steps, (unsigned long long)r.pictures,
+                   r.failed ? "FAIL" : "same", g->title, every > 0 ? "every" : every ? "changed ROM" : "run", (unsigned long long)r.steps, (unsigned long long)r.pictures,
                    100 * s->compiled / all, 100 * s->handed / all, 100 * s->interp_ram / all, 100 * s->interp_bios / all, 100 * s->interp_rom / all,
                    retro_code_missed_count(GbaExec_Code(r.x)), (double)(s->compiled + s->handed) / ((double)s->entered + 1e-9));
             bad += r.failed;
@@ -435,6 +513,7 @@ int main(int argc, char** argv)
                 }
             }
             GbaExec_Destroy(r.x);
+            if (every == 1 && counter && !check_create(&r.a, g->code(), counter, g->title)) bad++;
             side_free(&r.a);
             side_free(&r.b);
             fflush(stdout);

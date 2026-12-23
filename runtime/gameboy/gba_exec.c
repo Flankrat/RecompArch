@@ -14,9 +14,11 @@
 #include <mgba/internal/arm/isa-thumb.h>
 #include <mgba/internal/gba/gba.h>
 #include <mgba-util/crc32.h>
+#include <mgba-util/vfs.h>
 
 #include <stddef.h>
 #include <stdlib.h>
+#include <string.h>
 
 /* Compiled code uses mGBA's processor in place: it must look as gba_abi.h says */
 #define SAME(ours, theirs) _Static_assert(offsetof(GbaCpu, ours) == offsetof(struct ARMCore, theirs), #theirs)
@@ -33,6 +35,11 @@ SAME_WAIT(nonseq32, activeNonseqCycles32);
 SAME_WAIT(nonseq16, activeNonseqCycles16);
 _Static_assert(LSM_B == 1 && LSM_D == 2, "how a block moves");
 
+/* The ROM the code was made from, to notice when the console's has become another one while it runs: a cheat patches it, and
+ * the cartridge's clock writes its port into mGBA's copy. Compared in blocks, and only those that hold compiled code */
+#define ROM_BLOCK 256u
+typedef struct RomRun { uint32_t first, size; } RomRun;     /* blocks with code, one behind the other */
+
 struct GbaExec
 {
     GbaCtx c;               /* first: GbaCtx* and GbaExec* are the same address */
@@ -41,6 +48,13 @@ struct GbaExec
     const GbaGame* game;
     RetroCode* code;        /* where compiled code is, and what was missed */
     bool last_missed;
+    bool changed;           /* the ROM isn't the code's now: the interpreter runs everything */
+    uint8_t* made;          /* the ROM the code was made from */
+    uint8_t* is_code;       /* a bit for each half word of it that was compiled */
+    RomRun* runs;
+    uint32_t run_count;
+    const uint32_t* seen_rom;   /* where the ROM was when it was last compared, and in which picture */
+    int32_t seen_picture;
     GbaStats stats;
 };
 
@@ -106,7 +120,11 @@ static void host_st8(GbaCtx* c, uint32_t pc, uint32_t address, uint32_t value, i
 }
 static uint32_t host_ldm(GbaCtx* c, uint32_t pc, uint32_t address, uint32_t list, uint32_t kind, int32_t* t)
 {
-    struct ARMCore* cpu = look(c, pc, address);
+    /* (mGBA takes the whole block from where its lowest address lies, which needn't be where the base points) */
+    uint32_t first = address;
+    if (kind & LSM_D) first -= 4 * (uint32_t)__builtin_popcount(list) - 4;
+    if (kind & LSM_B) first += kind & LSM_D ? -4u : 4u;
+    struct ARMCore* cpu = look(c, pc, first);
     return cpu->memory.loadMultiple(cpu, address, (int)list, (enum LSMDirection)kind, t);
 }
 static uint32_t host_stm(GbaCtx* c, uint32_t pc, uint32_t address, uint32_t list, uint32_t kind, int32_t* t)
@@ -182,20 +200,124 @@ static void host_step(GbaCtx* c, uint32_t at)
 static const GbaHost s_hostTable = { host_ld32, host_ld16, host_ld8,   host_st32, host_st16,   host_st8,   host_ldm,
                                 host_stm,  host_stall, host_jump, host_jump_x, host_leave, host_step };
 
+/* The ROM the code was made from: mGBA's copy, or if that was changed already (see RomRun) the file it came from */
+static uint8_t* original_rom(struct GBA* gba, const GbaGame* game, const char** why)
+{
+    uint8_t* rom = (uint8_t*)malloc(game->rom_size ? game->rom_size : 1);
+    if (!rom)
+    {
+        *why = "out of memory";
+        return NULL;
+    }
+    if (gba->memory.rom && game->rom_size <= gba->memory.romSize)
+    {
+        memcpy(rom, gba->memory.rom, game->rom_size);
+        if (doCrc32(rom, game->rom_size) == game->rom_crc32) return rom;
+    }
+    struct VFile* file = gba->romVf;
+    if (file && gba->memory.unl.type == GBA_UNL_CART_NONE && file->size(file) == (ssize_t)game->rom_size)
+    {
+        const off_t place = file->seek(file, 0, SEEK_CUR);
+        const bool all = file->seek(file, 0, SEEK_SET) == 0 && file->read(file, rom, game->rom_size) == (ssize_t)game->rom_size;
+        file->seek(file, place, SEEK_SET);
+        if (all && doCrc32(rom, game->rom_size) == game->rom_crc32) return rom;
+    }
+    free(rom);
+    *why = "the code was made from another ROM";
+    return NULL;
+}
+
+/* Where the ROM holds compiled code -> false: out of memory */
+static bool note_code(GbaExec* x)
+{
+    const GbaGame* g = x->game;
+    const uint32_t blocks = g->rom_size / ROM_BLOCK + 1;
+    uint8_t* used = (uint8_t*)calloc(blocks, 1);
+    x->is_code = (uint8_t*)calloc(g->rom_size / 16 + 1, 1);
+    if (!used || !x->is_code)
+    {
+        free(used);
+        return false;
+    }
+    for (uint32_t f = 0; f < g->func_count; f++)
+        for (uint32_t i = 0; i < g->funcs[f]->count; i++)
+        {
+            const RetroFunc* func = g->funcs[f];
+            const uint32_t size = func->state && func->state[i] ? WORD_SIZE_THUMB : WORD_SIZE_ARM;
+            for (uint32_t at = func->place[i]; at < func->place[i] + size && at < g->rom_size; at += 2)
+            {
+                x->is_code[at >> 4] |= (uint8_t)(1u << (at >> 1 & 7));
+                used[at / ROM_BLOCK] = 1;
+            }
+        }
+    for (uint32_t b = 0; b < blocks; b++) x->run_count += used[b] && !(b && used[b - 1]);
+    x->runs = (RomRun*)calloc(x->run_count + 1, sizeof *x->runs);
+    if (x->runs)
+        for (uint32_t b = 0, n = 0; b < blocks; b++)
+            if (used[b])
+            {
+                if (!(b && used[b - 1])) x->runs[n++].first = b * ROM_BLOCK;
+                const uint32_t left = g->rom_size - b * ROM_BLOCK;
+                x->runs[n - 1].size += left < ROM_BLOCK ? left : ROM_BLOCK;
+            }
+    free(used);
+    return x->runs != NULL;
+}
+
+/* Does the ROM still hold every compiled instruction? Its data may differ: compiled code reads that from the console */
+static bool rom_holds_code(const GbaExec* x)
+{
+    if (!x->gba->memory.rom || x->gba->memory.romSize < x->game->rom_size) return false;
+    if (x->gba->memory.matrix.size) return false;       /* (a cartridge that swaps parts of itself while compiled code runs) */
+    const uint8_t* now = (const uint8_t*)x->gba->memory.rom;
+    for (uint32_t r = 0; r < x->run_count; r++)
+    {
+        const uint32_t end = x->runs[r].first + x->runs[r].size;
+        if (!memcmp(now + x->runs[r].first, x->made + x->runs[r].first, x->runs[r].size)) continue;
+        for (uint32_t at = x->runs[r].first; at < end; at++)
+            if (now[at] != x->made[at] && x->is_code[at >> 4] >> (at >> 1 & 7) & 1) return false;
+    }
+    return true;
+}
+
+void GbaExec_RomChanged(GbaExec* x)
+{
+    if (!x->game) return;
+    x->seen_rom = x->gba->memory.rom;
+    x->seen_picture = x->gba->video.frameCounter;
+    x->changed = !rom_holds_code(x);
+}
+
+/* Before compiled code runs. mGBA changes the ROM at a picture's end (cheats) or gives it a new place first, and as long as
+ * it is "pristine" it is the file's own memory, which nobody can write to: then one comparison is enough */
+static inline void look_at_rom(GbaExec* x)
+{
+    const struct GBA* gba = x->gba;
+    if (LIKELY(gba->memory.rom == x->seen_rom && gba->video.frameCounter == x->seen_picture)) return;
+    if (gba->memory.rom == x->seen_rom && gba->isPristine) x->seen_picture = gba->video.frameCounter;
+    else GbaExec_RomChanged(x);
+}
+
 GbaExec* GbaExec_Create(struct GBA* gba, const GbaGame* game, const char** why)
 {
     const char* dummy;
     if (!why) why = &dummy;
     *why = NULL;
+    uint8_t* made = NULL;
     if (game)
     {
         if (game->abi != GBA_ABI) *why = "the code was made by another version: build the game again";
-        else if (!gba->memory.rom || game->rom_size > gba->memory.romSize || doCrc32(gba->memory.rom, game->rom_size) != game->rom_crc32)
-            *why = "the code was made from another ROM";
+        else made = original_rom(gba, game, why);
         if (*why) return NULL;
     }
     GbaExec* x = (GbaExec*)calloc(1, sizeof *x);
-    if (!x) return NULL;
+    if (!x)
+    {
+        free(made);
+        *why = "out of memory";
+        return NULL;
+    }
+    x->made = made;
     x->cpu = gba->cpu;
     x->gba = gba;
     x->game = game;
@@ -203,19 +325,23 @@ GbaExec* GbaExec_Create(struct GBA* gba, const GbaGame* game, const char** why)
     x->c.waits = (const GbaWaits*)&gba->cpu->memory.activeSeqCycles32;
     x->c.h = &s_hostTable;
     x->code = game ? retro_code_new("arm7", game->funcs, game->func_count, NULL, 0) : retro_code_new("arm7", NULL, 0, NULL, 0);
-    if (!x->code)
+    if (!x->code || (game && !note_code(x)))
     {
-        free(x);
+        GbaExec_Destroy(x);
         *why = "out of memory";
         return NULL;
     }
+    GbaExec_RomChanged(x);
     return x;
 }
 
 void GbaExec_Destroy(GbaExec* x)
 {
     if (!x) return;
-    retro_code_free(x->code);
+    if (x->code) retro_code_free(x->code);
+    free(x->made);
+    free(x->is_code);
+    free(x->runs);
     free(x);
 }
 
@@ -227,7 +353,7 @@ static inline RetroEntry find(const GbaExec* x, uint32_t at, bool thumb)
 {
     const struct ARMCore* cpu = x->cpu;
     RetroEntry none = { NULL, 0, NULL };
-    if (!x->game || at - GBA_BASE_ROM0 >= x->game->rom_size || at & (thumb ? 1u : 3u) || cpu->memory.activeRegion != x->gba->memory.rom)
+    if (!x->game || x->changed || at - GBA_BASE_ROM0 >= x->game->rom_size || at & (thumb ? 1u : 3u) || cpu->memory.activeRegion != x->gba->memory.rom)
         return none;
     uint32_t first, second;
     if (thumb)
@@ -250,6 +376,7 @@ uint32_t GbaExec_RunSome(GbaExec* x)
     if (cpu->cycles >= cpu->nextEvent) return 0;
     const bool thumb = cpu->executionMode == MODE_THUMB;
     const uint32_t at = (uint32_t)cpu->gprs[ARM_PC] - (thumb ? WORD_SIZE_THUMB : WORD_SIZE_ARM);
+    if (x->game) look_at_rom(x);
     const RetroEntry found = find(x, at, thumb);
     if (found.func)
     {
@@ -265,7 +392,8 @@ uint32_t GbaExec_RunSome(GbaExec* x)
     if (missed)
     {
         x->stats.interp_rom++;
-        if (!x->last_missed && x->game && at - GBA_BASE_ROM0 < x->game->rom_size) retro_code_miss(x->code, at - GBA_BASE_ROM0, thumb);
+        /* (code of a changed ROM isn't the game's: the next build would compile it from the wrong bytes) */
+        if (!x->last_missed && x->game && !x->changed && at - GBA_BASE_ROM0 < x->game->rom_size) retro_code_miss(x->code, at - GBA_BASE_ROM0, thumb);
     }
     else if (region == GBA_REGION_BIOS) x->stats.interp_bios++;
     else x->stats.interp_ram++;
@@ -289,3 +417,4 @@ const GbaStats* GbaExec_Stats(GbaExec* x)
 }
 
 RetroCode* GbaExec_Code(GbaExec* x) { return x->code; }
+bool GbaExec_RomIsOther(const GbaExec* x) { return x->changed; }

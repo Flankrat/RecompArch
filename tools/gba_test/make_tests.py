@@ -234,7 +234,10 @@ class Maker:
     def arm_block(self):
         r, a = self.r, self.a
         load, base = r.randrange(2), PTR
-        a.constant(PTR, self.address(4) if r.random() < 0.8 or not load else self.odd_place() & ~3)
+        if load and r.random() < 0.15:      # its first word lies where the base doesn't point: nowhere, or among the registers
+            a.constant(PTR, r.choice((EWRAM, IO, PALETTE, 0x03FFFFFC, 0x04FFFFFC)))
+        else:
+            a.constant(PTR, self.address(4) if r.random() < 0.8 or not load else self.odd_place() & ~3)
         regs = 0
         while not regs:
             regs = r.randrange(1 << 10) | r.randrange(2) << TMP | r.randrange(2) << LR
@@ -324,6 +327,24 @@ class Maker:
             a.w(0xE14F0000 | self.reg() << 12)                          # mrs r, spsr
             self.arm_data()
             a.w(0xE321F01F)
+
+    def arm_user(self):
+        """From interrupt mode: the user's own SP and LR into memory and back (LDM and STM with ^), LDRT and STRT"""
+        r, a = self.r, self.a
+        a.constant(PTR, r.choice((WORK, EWRAM)) + 4 * r.randrange(0x40, 0x300))
+        a.w(0xE321F092)                                                 # msr cpsr_c, #92
+        regs = 0x6000 | r.randrange(1 << 10)
+        for word in (0xE8C00000 | PTR << 16 | regs, 0xE8D00000 | PTR << 16 | regs,
+                     0xE4A00000 | PTR << 16 | self.reg() << 12 | r.randrange(16) * 4, 0xE4B00000 | PTR << 16 | self.reg() << 12 | r.randrange(16) * 4):
+            name = self.new('a')                                        # (the finder stops there)
+            a.label(name)
+            self.parts.add(name)
+            a.w(word)
+        name = self.new('a')
+        a.label(name)
+        self.parts.add(name)
+        a.w(0xE1A0000D | self.reg() << 12)                              # mov r, sp: the interrupts'
+        a.w(0xE321F01F)
 
     def arm_system(self):
         r, a = self.r, self.a
@@ -446,6 +467,28 @@ class Maker:
         a.tconstant(6, ('t', label) if thumb else label)                # bl to "bx r6", as compilers do it
         a.tbl('by_r6')
 
+    def thumb_half_call(self):
+        """The second half of a BL on its own: it goes where LR says, which isn't where the pair goes"""
+        r, a = self.r, self.a
+        first, second, other, there, done = self.new(), self.new(), self.new(), self.new('t'), self.new('t')
+        self.parts.update((there, done))                                # (the finder can't follow half a BL)
+        a.tconstant(6, other)
+        a.h(0x46B6)                                                     # mov lr, r6
+        a.tbc(first, r.randrange(14))
+        a.tb(second)
+        a.label(first)
+        a.h(0xF000)                                                     # bl: to the "add r0" below
+        a.label(second)
+        a.h(0xF801)
+        a.tb(done)
+        a.h(0x3001)                                                     # add r0, #1; bx lr
+        a.label(other)                                                  # (LR + 2: the "add r1")
+        a.h(0x4770)
+        a.label(there)
+        a.h(0x3103)                                                     # add r1, #3; bx lr
+        a.h(0x4770)
+        a.label(done)
+
     def thumb_switch(self):
         r, a = self.r, self.a
         done, cases, table = self.new(), [self.new('c') for _ in range(4)], self.new('t')
@@ -526,7 +569,7 @@ class Maker:
 
     def arm_part(self, cells):
         choices = [self.arm_data] * 9 + [self.arm_multiply] * 2 + [self.arm_memory] * 6 + [self.arm_block] * 3 + [self.arm_skip] * 2 + [
-            self.arm_call] * 2 + [self.arm_switch, self.arm_status, self.arm_waits, self.arm_never]
+            self.arm_call] * 2 + [self.arm_switch, self.arm_status, self.arm_waits, self.arm_never, self.arm_user]
         for k in range(cells):
             self.r.choice(choices)()
             if self.r.random() < 0.02:
@@ -540,7 +583,7 @@ class Maker:
                 self.a.label(over)
 
     def thumb_part(self, cells):
-        choices = [self.thumb_data] * 10 + [self.thumb_memory] * 7 + [self.thumb_skip] * 2 + [self.thumb_call] * 2 + [self.thumb_switch]
+        choices = [self.thumb_data] * 10 + [self.thumb_memory] * 7 + [self.thumb_skip] * 2 + [self.thumb_call] * 2 + [self.thumb_switch, self.thumb_half_call]
         for k in range(cells):
             self.r.choice(choices)()
             if self.r.random() < 0.02:
@@ -614,6 +657,7 @@ class Maker:
         a.w(0xE880007E | PTR << 16)
         a.w(0xE1A0E00F)
         a.w(0xE12FFF10 | PTR)
+        a.label('again')                                                # (main.c counter_in() looks for this one)
         a.w(0xE2800001 | KEEP << 16 | KEEP << 12)
         a.b('round')
         return a.finish()
@@ -717,7 +761,7 @@ def main():
         maker = Maker(seed, a.cells)
         rom = maker.program()
         # (the finder stops at instructions no compiler writes, and these programs are full of them)
-        parts = [(at - ROM, label[0] == 't') for label, at in maker.a.labels.items() if label in ('start', 'round') or label in maker.parts]
+        parts = [(at - ROM, label[0] == 't') for label, at in maker.a.labels.items() if label in ('start', 'round', 'again') or label in maker.parts]
         add(name, rom, parts)
     add('link', link_program())
     add('sleep', *sleep_program())
