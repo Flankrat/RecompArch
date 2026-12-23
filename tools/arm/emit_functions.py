@@ -287,6 +287,7 @@ class _Function:
                     after |= live.get(n, 0)
                 for kind, *key in s.leaves:
                     after |= entry_of(key[0]) if kind == 'known' else self.saved_flags | exact
+                read_behind = after         # (what the code behind really reads; not the guess's ALL_FLAGS)
                 if a in self.f.lost:        # (should it come back after all, the run may go on behind it: whatever flags it left are read there)
                     after = ALL_FLAGS
                 before = after & ~s.flags_set | s.flags_read
@@ -294,6 +295,10 @@ class _Function:
                     before |= entry_of(s.call[1]) if s.call[0] == 'known' else exact
                     if after and s.call[0] == 'known':
                         returned(s.call[1], after)
+                    elif read_behind and not self.o.exact_flags:
+                        # A call through a pointer whose answer the code behind it reads in the flags (hand-written; no compiler
+                        # does that): nobody knows which function it is, so every function keeps those flags for its caller
+                        returned(None, read_behind)
                 self.live_after[a] = after
                 if before != live[a]:
                     live[a] = before
@@ -448,7 +453,12 @@ def _settle_flags(functions):
             todo.append(key)
 
     def returned(key, flags):
-        """Somebody reads these after `key` came back: it and whatever it ends in must keep them"""
+        """Somebody reads these after `key` came back: it and whatever it ends in must keep them. key None: a function nobody
+        knows (a call through a pointer): then all of them"""
+        if key is None:
+            for k in functions:
+                returned(k, flags)
+            return
         w = functions.get(key)
         if w is None or w.saved_flags | flags == w.saved_flags:
             return
