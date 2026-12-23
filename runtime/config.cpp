@@ -757,7 +757,8 @@ std::string TextOf(const Config& c, const std::string& base, bool allFamilies)
         const std::string prefix = std::string(table.id) + ".";
         const bool consoleBuilt = (std::strcmp(table.console, "x360") == 0 && AppInfo::kHasXbox360) ||
                                   (std::strcmp(table.console, "xbox") == 0 && AppInfo::kHasXbox) ||
-                                  (std::strcmp(table.console, "gb") == 0 && AppInfo::kHasGameBoy);
+                                  (std::strcmp(table.console, "gb") == 0 && AppInfo::kHasGameBoy) ||
+                                  (std::strcmp(table.console, "ps1") == 0 && AppInfo::kHasPlayStation);
         auto held = c.familySettings.lower_bound(prefix);
         const bool holds = held != c.familySettings.end() && held->first.compare(0, prefix.size(), prefix) == 0;
         if (!consoleBuilt && !holds && !allFamilies) continue;
@@ -839,8 +840,38 @@ static const std::string& OwnName()
     return name;
 }
 
+// A program that ends in the middle of a save leaves its temporary file behind, and no later one has the same
+// name. So before the first save of a file the old ones beside it go: those with a name OwnName() makes, and
+// (another program may be saving at this moment) only when nobody has written to them for an hour.
+static void RemoveLeftovers(const std::string& path)
+{
+    static std::set<std::string> s_looked;
+    if (!s_looked.insert(path).second) return;
+    const fs::path file(path);
+    const std::string start = file.filename().string() + ".";
+    const auto now = fs::file_time_type::clock::now();
+    std::error_code ec;
+    std::vector<fs::path> old;
+    for (fs::directory_iterator it(file.parent_path().empty() ? fs::path(".") : file.parent_path(), ec), end; !ec && it != end; it.increment(ec))
+    {
+        const std::string name = it->path().filename().string();
+        if (!name.starts_with(start) || !name.ends_with(".tmp") || name.size() <= start.size() + 4) continue;
+        const std::string middle = name.substr(start.size(), name.size() - start.size() - 4);   // "1234-0f3a99c1", older "1234"
+        const size_t dash = middle.find('-');
+        const std::string process = middle.substr(0, dash), number = dash == std::string::npos ? "" : middle.substr(dash + 1);
+        if (process.empty() || process.find_first_not_of("0123456789") != std::string::npos) continue;
+        if (dash != std::string::npos && (number.size() != 8 || number.find_first_not_of("0123456789abcdef") != std::string::npos)) continue;
+        std::error_code bad;
+        if (!it->is_regular_file(bad) || it->is_symlink(bad)) continue;
+        const auto written = it->last_write_time(bad);
+        if (!bad && now - written > std::chrono::hours(1)) old.push_back(it->path());
+    }
+    for (const fs::path& p : old) fs::remove(p, ec);
+}
+
 static bool WriteSettings(const std::string& path, const std::string& text)
 {
+    RemoveLeftovers(path);
     // The text goes to a temporary file first and is then renamed over config.ini, so if the program dies
     // or the power fails during a save, config.ini is either the complete old file or the complete new one.
     // The temporary file's name is this program's own: two programs that save at once (two hubs, or the hub
@@ -893,10 +924,40 @@ static void KeepGlobals(Config& c, const Config& global)
     c.isoPath = global.isoPath;
 }
 
+// Reading a game's file adds its [Mods] lines to the global list below it: keep the game's own entries
+static void KeepOwnMods(Config& c, const std::vector<ModSetting>& global)
+{
+    std::vector<ModSetting> own;
+    for (const ModSetting& m : c.mods)
+        if (std::none_of(global.begin(), global.end(), [&](const ModSetting& g) { return g.folder == m.folder; })) own.push_back(m);
+    if (!global.empty() && !own.empty()) c.mods = std::move(own);
+}
+
+// What a file from before settings version 4 needs. (c.settingsVersion: the file's own line, 0 without one.)
+// True when it was one. Version 4: hybrid is the default on every platform (it was specialized on PCs). A saved
+// settings file always lists shader_mode, so a file cannot tell "never chosen" from "chose specialized" -- the
+// same as the old phone-only version 3 move. A file from before version 4 that holds specialized is taken as
+// the old default and moves to hybrid once; skip and the exclusive ubershaders were always a choice and stay;
+// hybrid stays. After the move the file is version 4, so specialized chosen again later is kept. (Older
+// versions' hybrid -> specialized move is gone: a file from before version 2 that holds hybrid ends on hybrid
+// either way.) A game's own settings file (gameOnly) is not moved: whatever it lists is its own choice.
+static bool BringUpToDate(Config& c, bool gameOnly)
+{
+    if (c.settingsVersion >= 4) return false;
+    if (!gameOnly && c.shaderMode == 0)
+    {
+        c.shaderMode = 2;
+        LOG_INFO("settings: shader mode moved from specialized to the new default, hybrid");
+    }
+    c.settingsVersion = 4;
+    return true;
+}
+
 // Before the first save over a settings file that gave nothing when it was loaded: it may give something now.
 // Then `now` is what it holds, over `start`, with what was changed in `inUse` since on top. False: it still
 // can't be opened. `text` stays empty when the file is empty for good, or gone: nothing to lose.
-static bool ReadUnread(const std::string& path, const Config& start, const Config& inUse, Config& now, std::string& text)
+// asIs: a console's file, which is read as it stands (Config_UseConsole).
+static bool ReadUnread(const std::string& path, const Config& start, const Config& inUse, Config& now, std::string& text, bool asIs = false)
 {
     bool missing = false;
     now = inUse;
@@ -909,10 +970,28 @@ static bool ReadUnread(const std::string& path, const Config& start, const Confi
     }
     const std::vector<Pair> before = Lines(Config_Text(start));
     now = start;
+    if (!asIs) now.settingsVersion = 0;
     ParseInto(text, now, path);
+    if (!asIs)
+    {
+        const bool gameOnly = StartsWithMarker(text);
+        if (gameOnly && now.settingsVersion == 0) now.settingsVersion = start.settingsVersion;
+        BringUpToDate(now, gameOnly);
+    }
+    KeepOwnMods(now, start.mods);
     for (const Pair& line : Lines(Config_Text(inUse)))
         if (line.first != "[Mods]" && std::find(before.begin(), before.end(), line) == before.end())
             ParseInto(line.first + "\n" + line.second + "\n", now, path);
+    // The mods that were switched since. The Mods page lists every mod it finds, off when the settings say nothing
+    // about it: so one that is off and wasn't on before tells nothing, and the file's word counts
+    for (const ModSetting& m : inUse.mods)
+    {
+        auto same = [&](const ModSetting& o) { return o.folder == m.folder; };
+        const auto was = std::find_if(start.mods.begin(), start.mods.end(), same);
+        if (m.enabled == (was != start.mods.end() && was->enabled)) continue;
+        if (const auto in = std::find_if(now.mods.begin(), now.mods.end(), same); in != now.mods.end()) in->enabled = m.enabled;
+        else now.mods.push_back(m);
+    }
     return true;
 }
 
@@ -922,7 +1001,7 @@ static bool TakeUnread()
 {
     std::string text;
     Config now;
-    if (!ReadUnread(s_settingsFile, s_layered ? s_below : Config{}, g_config, now, text)) return false;
+    if (!ReadUnread(s_settingsFile, s_layered ? s_below : Config{}, g_config, now, text, s_layered && s_editConsole)) return false;
     if (!text.empty())
     {
         if (s_layered && s_editConsole) KeepGlobals(now, s_global);
@@ -996,25 +1075,7 @@ void Config_Load(const std::string& path)
     ParseInto(text, g_config, s_settingsFile);
     if (gameOnly && g_config.settingsVersion == 0) g_config.settingsVersion = previousVersion;
 
-    if (g_config.settingsVersion < 4)
-    {
-        // version 4: hybrid is the default on every platform (it was specialized on PCs). A saved
-        // settings file always lists shader_mode, so a file cannot tell "never chosen" from
-        // "chose specialized" -- the same as the old phone-only version 3 move. A file from before
-        // version 4 that holds specialized is taken as the old default and moves to hybrid once;
-        // skip and the exclusive ubershaders were always a choice and stay; hybrid stays. After
-        // the move the file is version 4, so specialized chosen again later is kept. (Older
-        // versions' hybrid -> specialized move is gone: a file from before version 2 that holds
-        // hybrid ends on hybrid either way.) A game's own settings file is not moved: whatever
-        // it lists is its own choice.
-        if (!gameOnly && g_config.shaderMode == 0)
-        {
-            g_config.shaderMode = 2;
-            LOG_INFO("settings: shader mode moved from specialized to the new default, hybrid");
-        }
-        g_config.settingsVersion = 4;
-        if (!gameOnly) Config_Save();
-    }
+    if (BringUpToDate(g_config, gameOnly) && !gameOnly) Config_Save();
 
     if (g_hiddenRun)
     {
@@ -1026,13 +1087,24 @@ void Config_Load(const std::string& path)
 
 bool Config_ReadInUse(Config& out)
 {
-    const bool settingsPathKnown = !s_settingsFile.empty();
-    if (!settingsPathKnown) return false;
-    out = Config{};
-    std::string text;
-    if (s_layered && ReadFile(s_globalPath, text)) ParseInto(text, out, s_globalPath);
-    if (s_layered && !s_consolePath.empty() && ReadFile(s_consolePath, text)) ParseInto(text, out, s_consolePath);
-    if (ReadFile(s_settingsFile, text)) ParseInto(text, out, s_settingsFile);
+    if (s_settingsFile.empty()) return false;
+    Config c;
+    // (the hub has just saved one of them, so it can be shut or empty for a moment, as when it is loaded)
+    auto read = [&](const std::string& path) {
+        std::string text;
+        bool missing = false;
+        if (ReadSettings(path, text, missing)) ParseInto(text, c, path);
+        else if (!missing && !ReadFile(path, text))
+        {
+            LOG_WARN("the settings in {} can't be opened just now: the ones in use stay", path);
+            return false;
+        }
+        return true;
+    };
+    if (s_layered && !read(s_globalPath)) return false;
+    if (s_layered && !s_consolePath.empty() && !read(s_consolePath)) return false;
+    if (!read(s_settingsFile)) return false;
+    out = c;
     return true;
 }
 
@@ -1058,6 +1130,7 @@ bool Config_SetDataIn(const std::string& path, const std::string& dataDir)
     const Config keep = g_config;
     const std::string keepPath = s_settingsFile;
     const bool keepLayered = s_layered;
+    const bool unread = s_unread.count(path);
 
     s_layered = false;
     g_config = Config{};
@@ -1069,6 +1142,8 @@ bool Config_SetDataIn(const std::string& path, const std::string& dataDir)
     g_config = keep;
     s_settingsFile = keepPath;
     s_layered = keepLayered;
+    // (the settings that are back in use still aren't what the file holds, also when it could be read here)
+    if (unread) s_unread.insert(path);
     return ok;
 }
 
@@ -1104,13 +1179,15 @@ void Config_UseLayered(const std::string& hubFile, const std::string& gameFile, 
 
     // then the console's, when there is a file with some
     s_consolePath = consoleFile;
-    bool noConsole = false;
+    bool noConsole = false, consoleRead = false;
     if (std::string own; !consoleFile.empty() && ReadSettings(consoleFile, own, noConsole))
     {
+        consoleRead = true;
         ReadConsoles(own, consoleFile, s_global, g_config);
         s_consoleLines = LinesOf(own, g_config, consoleFile);
     }
     s_below = g_config;
+    const bool belowKnown = !s_unread.count(hubFile) && (consoleFile.empty() || noConsole || consoleRead);
 
     // then the game's own on top
     std::string text;
@@ -1122,22 +1199,13 @@ void Config_UseLayered(const std::string& hubFile, const std::string& gameFile, 
     if (exists)
     {
         Config_Load(gameFile);
-        // loading added the game's [Mods] lines to the global list: keep the game's own entries
-        if (!s_global.mods.empty())
-        {
-            std::vector<ModSetting> own;
-            for (const ModSetting& m : g_config.mods)
-            {
-                bool inGlobal = std::any_of(s_global.mods.begin(), s_global.mods.end(),
-                                            [&](const ModSetting& g) { return g.folder == m.folder; });
-                if (!inGlobal) own.push_back(m);
-            }
-            if (!own.empty()) g_config.mods = std::move(own);
-        }
+        KeepOwnMods(g_config, s_global.mods);
     }
     ProgramsOwn();
     s_settingsFile = gameFile;
-    if (marked) s_ownLines = LinesOf(text, g_config, gameFile);
+    // (an older full copy keeps all its lines when the settings below it couldn't be read: one that says the same
+    // as the defaults may well differ from them)
+    if (marked || (exists && !belowKnown)) s_ownLines = LinesOf(text, g_config, gameFile);
     s_layered = true;
 
     if (exists && !marked)

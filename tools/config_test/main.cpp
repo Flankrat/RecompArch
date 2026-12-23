@@ -16,6 +16,7 @@
 
 #include <chrono>
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
 #include <filesystem>
 #include <fstream>
@@ -40,9 +41,11 @@ static int s_failed = 0;
 
 // what config.cpp needs from the rest of the runtime
 void Log_Write(int, const std::string& s) { printf("  log: %s\n", s.c_str()); }
+static std::string s_lastTemporary;   // the name of the last temporary file a save made
 bool Platform_ReplaceFile(const std::string& from, const std::string& to)
 {
     std::error_code ec;
+    s_lastTemporary = fs::path(from).filename().string();
     fs::rename(from, to, ec);   // replaces the target on Windows and POSIX
     return !ec;
 }
@@ -232,13 +235,26 @@ static void OwnLinesStay(const fs::path& tmp)
 }
 
 // ---- the table of consoles (runtime/consoles.h)
-static void ConsoleTable()
+// (the switch that shows unfinished consoles: "1" on, "" off)
+static void UnfinishedConsoles(const char* v)
 {
-    const bool built[] = { AppInfo::kHasGameCube, AppInfo::kHasWii, AppInfo::kHasXbox360, AppInfo::kHasXbox, AppInfo::kHasGameBoy, AppInfo::kHasGameBoy };
-    const char* const ids[] = { "gc", "wii", "x360", "xbox", "gb", "gbc" };
-    const char* const names[] = { "GameCube", "Wii", "Xbox 360", "Xbox", "Game Boy", "Game Boy Color" };
+#ifdef _WIN32
+    _putenv_s("RECOMP_UNFINISHED_CONSOLES", v);
+#else
+    if (*v) setenv("RECOMP_UNFINISHED_CONSOLES", v, 1);
+    else unsetenv("RECOMP_UNFINISHED_CONSOLES");
+#endif
+}
+
+static void ConsoleTableOnce(bool unfinishedShown)
+{
+    // (the PlayStation is unfinished: in the table only with the switch, as in the hub)
+    const bool built[] = { AppInfo::kHasGameCube, AppInfo::kHasWii, AppInfo::kHasXbox360, AppInfo::kHasXbox, AppInfo::kHasGameBoy, AppInfo::kHasGameBoy,
+                           AppInfo::kHasPlayStation && unfinishedShown };
+    const char* const ids[] = { "gc", "wii", "x360", "xbox", "gb", "gbc", "ps1" };
+    const char* const names[] = { "GameCube", "Wii", "Xbox 360", "Xbox", "Game Boy", "Game Boy Color", "PlayStation" };
     size_t want = 0;
-    for (int i = 0; i < 6; i++)
+    for (int i = 0; i < 7; i++)
     {
         want += built[i];
         const ConsoleInfo* c = Console_Find(ids[i]);
@@ -258,6 +274,21 @@ static void ConsoleTable()
     for (size_t i = 0; i < tables; i++)
         if (const ConsoleInfo* c = Console_Find(t[i].console)) CHECK(std::string(c->name) == t[i].name);
     CHECK(Console_Name(nullptr).empty() && Console_Name("other") == "other" && !Console_Find("other") && !Console_ByName(""));
+}
+
+static void ConsoleTable()
+{
+    // both ways, then the switch as it was (the settings window shows a console's rows only for the table's consoles,
+    // so an unfinished console's settings stay hidden with it)
+    const char* was = getenv("RECOMP_UNFINISHED_CONSOLES");
+    const std::string before = was ? was : "";
+    UnfinishedConsoles("");
+    ConsoleTableOnce(false);
+    UnfinishedConsoles("1");
+    ConsoleTableOnce(true);
+    UnfinishedConsoles("0");   // (only "1" shows them, as in the hub's RomConsole_At)
+    ConsoleTableOnce(false);
+    UnfinishedConsoles(before.c_str());
 }
 
 static std::string FileText(const fs::path& p)
@@ -543,7 +574,7 @@ static void RoundTrips(const fs::path& tmp)
         CHECK(shapeOk);
         CHECK(order == std::string("[Video][System][Input][Keyboard][Mods][Options][Paths][GBA]") +
                            (AppInfo::kHasXbox360 ? "[x360]" : "") + (AppInfo::kHasXbox ? "[xbox]" : "") +
-                           (AppInfo::kHasGameBoy ? "[gb]" : ""));
+                           (AppInfo::kHasGameBoy ? "[gb]" : "") + (AppInfo::kHasPlayStation ? "[ps1]" : ""));
         CHECK(t.find('\r') == std::string::npos);
         CHECK(TextValue(t, "[Video]", "frame_rate") == "60");
         CHECK(TextValue(t, "[Video]", "custom_aspect_ratio") == "32:10");
@@ -899,6 +930,7 @@ static void GoldenDefaults()
                 "language = 1\n";
     if (AppInfo::kHasXbox) want += "[xbox]\n" "renderer = software\n" "texture_filter = nearest\n" "widescreen = false\n" "raster_threads = 0\n" "hrtf = true\n";
     if (AppInfo::kHasGameBoy) want += "[gb]\n" "colours = grey\n" "screen_colours = true\n" "model = auto\n" "compiled = true\n";
+    if (AppInfo::kHasPlayStation) want += "[ps1]\n" "region = auto\n" "compiled = true\n";
     std::string got = SettingsLines(Config_Text(Config{}));
     CHECK(got == want);
     if (got != want) {
@@ -1042,7 +1074,7 @@ static void SettingsTable()
     CHECK(held.size() > 150);
     auto names = Setting_Keys;
     std::map<std::string, std::set<std::string>> rowsOf;   // a file's line -> the rows that name it
-    std::set<std::string> ids, consoles = { "gc", "wii", "x360", "xbox", "gb", "gbc" };
+    std::set<std::string> ids, consoles = { "gc", "wii", "x360", "xbox", "gb", "gbc", "ps1" };
     bool complete = true, real = true, known = true;
     for (const SettingRow& r : Settings_Rows())
     {
@@ -1378,6 +1410,126 @@ static void NothingToRead(const fs::path& tmp)
 #endif
 }
 
+// ---- the same, second part: what is put together from a file that could be read only later
+static void ReadLater(const fs::path& tmp)
+{
+    const fs::path dir = tmp / "ReadLater", game = dir / "game";
+    fs::create_directories(game);
+    const std::string ini = (dir / "config.ini").string(), gi = (game / "config.ini").string(), ci = (dir / "console.ini").string();
+    auto text = [](const std::string& p) {
+        std::ifstream f(p, std::ios::binary);
+        return std::string((std::istreambuf_iterator<char>(f)), {});
+    };
+    auto put = [](const std::string& p, const std::string& t) { std::ofstream(p, std::ios::binary | std::ios::trunc) << t; };
+    auto has = [&](const std::string& p, const char* what) { return text(p).find(what) != std::string::npos; };
+    const std::string marker = "; game settings: only what differs from the global settings\n";
+    // mods: one was switched on meanwhile. The page listed the others as off, since it knew nothing of them
+    put(ini, "");
+    g_config = Config{};
+    Config_Load(ini);
+    put(ini, "[System]\nsettings_version = 4\n[Mods]\non = first\noff = second\non = third\n");
+    g_config.mods = { { "first", false }, { "second", true }, { "third", false }, { "new", true }, { "newer", false } };
+    CHECK(Config_Save() && has(ini, "on = first\non = second\non = third\non = new\n") && !has(ini, "newer"));
+    // a game's file: its own mods stay, one of the global list is switched off, and the global ones aren't copied into it
+    put(gi, "");
+    Config_UseLayered(ini, gi);
+    CHECK(g_config.mods.size() == 4);
+    put(gi, marker + "[Mods]\non = own\n");
+    g_config.mods.push_back({ "own2", true });
+    CHECK(Config_Save() && has(gi, "[Mods]\non = own\non = own2\n") && !has(gi, "first"));
+    put(gi, "");
+    Config_Switch(ini);
+    Config_UseLayered(ini, gi);
+    put(gi, marker + "[Mods]\non = own\n");
+    g_config.mods[0].enabled = false;
+    CHECK(Config_Save() && has(gi, "[Mods]\non = own\noff = first\n"));
+    Config_Switch(ini);
+    // a file from before version 4 still moves to hybrid once; what was chosen meanwhile stays, and so does a game's
+    put(ini, "");
+    g_config = Config{};
+    Config_Load(ini);
+    put(ini, "[Video]\nshader_mode = specialized\n[System]\nvolume = 30\n");
+    CHECK(Config_Save() && g_config.shaderMode == 2 && g_config.volume == 30 && g_config.settingsVersion == 4);
+    put(ini, "");
+    g_config = Config{};
+    Config_Load(ini);
+    put(ini, "[Video]\nshader_mode = hybrid\n[System]\nsettings_version = 3\n");
+    g_config.shaderMode = 0;
+    CHECK(Config_Save() && g_config.shaderMode == 0 && has(ini, "settings_version = 4"));
+    put(ini, "[System]\nsettings_version = 4\n");
+    put(gi, "");
+    Config_UseLayered(ini, gi);
+    put(gi, marker + "[Video]\nshader_mode = specialized\n");
+    CHECK(Config_Save() && g_config.shaderMode == 0 && has(gi, "shader_mode = specialized"));
+    Config_Switch(ini);
+    // a console's file can't change what belongs to the program, also when it is read later
+    put(ci, "");
+    Config_UseConsole(ini, ci);
+    put(ci, "[Video]\nanisotropy = 4\n[Mods]\non = consoles\n[Paths]\ndata = elsewhere\n");
+    CHECK(Config_Save() && g_config.anisotropy == 4 && g_config.mods.empty() && g_config.dataDir.empty() && !has(ci, "elsewhere") && !has(ci, "consoles\n"));
+    Config_Switch(ini);
+    // the game's folder set in a file that couldn't be read: the next save still doesn't write the defaults over it
+    put(ini, "");
+    g_config = Config{};
+    Config_Load(ini);
+    put(ini, "[System]\nsettings_version = 4\nvolume = 30\n");
+    CHECK(Config_SetDataIn(ini, (dir / "data").string()) && g_config.volume == Config{}.volume && has(ini, "volume = 30") && has(ini, "data = data"));
+    g_config.vsync = !Config{}.vsync;
+    CHECK(Config_Save() && has(ini, "volume = 30") && has(ini, "data = data") && g_config.volume == 30 && g_config.vsync != Config{}.vsync);
+    // a game's full copy from an older version, while the global file gives nothing: none of its lines is dropped,
+    // though they say the same as the defaults
+    put(ini, "");
+    Config c;
+    put(gi, Config_Text(c));
+    Config_Switch(gi);   // (any other file in use)
+    Config_UseLayered(ini, gi);
+    CHECK(text(gi).starts_with(marker) && has(gi, "\nvolume = ") && has(gi, "\nanisotropy = ") && text(ini).empty());
+    put(ini, "[System]\nsettings_version = 4\nvolume = 30\n");
+    Config_Switch(ini);
+    Config_UseLayered(ini, gi);
+    CHECK(g_config.volume == Config{}.volume);
+    // a running game that looks at the files while one can't be opened keeps what it has
+    Config seen;
+    seen.volume = 77;
+    CHECK(Config_ReadInUse(seen) && seen.volume == Config{}.volume);
+    seen.volume = 77;
+    fs::remove(gi);
+    fs::create_directories(gi);
+    CHECK(!Config_ReadInUse(seen) && seen.volume == 77);
+    fs::remove(gi);
+    CHECK(Config_ReadInUse(seen) && seen.volume == 30);   // (gone: no settings of its own)
+    Config_Switch(ini);
+}
+
+// ---- the temporary files of a save: their name, and old ones somebody left
+static void TemporaryFiles(const fs::path& tmp)
+{
+    const fs::path dir = tmp / "TemporaryFiles";
+    fs::create_directories(dir);
+    const std::string ini = (dir / "config.ini").string();
+    const auto old = fs::file_time_type::clock::now() - std::chrono::hours(2);
+    auto make = [&](const char* name, bool isOld) {
+        std::ofstream(dir / name) << "x";
+        if (isOld) fs::last_write_time(dir / name, old);
+    };
+    const char* go[] = { "config.ini.4711.tmp", "config.ini.4711-0f3a99c1.tmp" };
+    const char* stay[] = { "config.ini.tmp", "config.ini.mine.tmp", "config.ini.12-34.tmp", "config.ini.12-0f3a99cX.tmp", "config.ini.-0f3a99c1.tmp",
+                           "config.ini.4711-0f3a99c1", "other.ini.4711-0f3a99c1.tmp", "config.ini.backup" };
+    for (const char* n : go) make(n, true);
+    for (const char* n : stay) make(n, true);
+    make("config.ini.4712-0f3a99c1.tmp", false);   // (another program that is saving just now)
+    g_config = Config{};
+    Config_Load(ini);
+    CHECK(fs::exists(ini));
+    for (const char* n : go) CHECK(!fs::exists(dir / n));
+    for (const char* n : stay) CHECK(fs::exists(dir / n));
+    CHECK(fs::exists(dir / "config.ini.4712-0f3a99c1.tmp"));
+    // its own: "config.ini.<process>-<8 digits, made up>.tmp"
+    const size_t dash = s_lastTemporary.find('-');
+    CHECK(s_lastTemporary.starts_with("config.ini.") && dash != std::string::npos && s_lastTemporary.size() == dash + 13);
+    CHECK(s_lastTemporary.substr(dash + 1, 8) != "00000000");
+}
+
 int main()
 {
     // (a folder of its own for each run: two at once, from two copies of the source, would undo each other's files)
@@ -1587,7 +1739,16 @@ int main()
     ResetLine(tmp);
     ConsoleLayer(tmp);
     OwnLinesStay(tmp);
-    SettingsTable();
+    // the settings table with and without unfinished consoles (an unfinished one's rows are checked once it is shown)
+    {
+        const char* was = getenv("RECOMP_UNFINISHED_CONSOLES");
+        const std::string before = was ? was : "";
+        UnfinishedConsoles("");
+        SettingsTable();
+        UnfinishedConsoles("1");
+        SettingsTable();
+        UnfinishedConsoles(before.c_str());
+    }
     ByLine(tmp);
     // a new Config starts with the new default
     {
@@ -1626,6 +1787,8 @@ int main()
     FamilyRowsCases(tmp);
 
     NothingToRead(tmp);
+    ReadLater(tmp);
+    TemporaryFiles(tmp);
 
     fs::remove_all(tmp, ec);
     printf(s_failed ? "%d FAILED\n" : "ALL PASSED (0 failed)\n", s_failed);

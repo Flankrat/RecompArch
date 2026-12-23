@@ -11,7 +11,8 @@ opcode while running; in recompiled code they are written in as numbers, so the 
 emit_function(func, name) writes one piece of guest code (flow.py's Function) as a C function that
 runs from cpu->pc until control leaves the piece. It can be entered at every block start and leaves
 at loop ends once cpu->cycles is below zero, so processors can take turns and an interrupt gets in
-within one round of any loop.
+within one round of any loop. With cost='exact' it leaves so early that the interpreter can run the
+last instructions: then an interrupt comes at the very same instruction as in an interpreted run.
 """
 import os
 import re
@@ -196,8 +197,12 @@ def _hex(v):
     return f'0x{v & 0xFFFFFFFF:08X}u'
 
 
-def _insn_c(insn, pc, pcb, in_slot, arch):
-    """The C lines of one instruction's body, without its jump."""
+_ACCESS = re.compile(r'\bSH_(LOAD8|LOAD16|LOAD32|LOADTAS|STORE8|STORE16|STORE32|PREF)\(')
+
+
+def _insn_c(insn, pc, pcb, in_slot, arch, left=None, own=0):
+    """The C lines of one instruction's body, without its jump. left ('exact' only): the time of the block's
+    instructions behind this one, charged already; own: this one's."""
     r = insn.row
     values = dict(_FP_MODES, N=str(insn.n), M=str(insn.m), I=f'{insn.i:#x}u', D=f'{insn.d}u',
                   PCB=_hex(pcb), NEXT=_hex(pc + 2))
@@ -205,20 +210,33 @@ def _insn_c(insn, pc, pcb, in_slot, arch):
     if 'mem' in r.flags:
         lines.append(f'SH_AT(cpu, {_hex(pc)}, {int(in_slot)});')
     if 'fpu' in r.flags:
-        lines.append(f'if (SH_UNLIKELY(SH_SR & SH_SR_FD)) {{ cpu->pc = {_hex(pc - 2 if in_slot else pc)}; SH_FPU_OFF(cpu, {_hex(pc)}, {int(in_slot)}); return; }}')
-    if r.body:
-        lines.append('{ ' + to_c(r.body, arch, values) + ' }')
+        back = f'cpu->cycles += {left + own}; ' if left is not None and left + own else ''       # it hasn't run
+        lines.append(f'if (SH_UNLIKELY(SH_SR & SH_SR_FD)) {{ {back}cpu->pc = {_hex(pc - 2 if in_slot else pc)}; SH_FPU_OFF(cpu, {_hex(pc)}, {int(in_slot)}); return; }}')
+    body = to_c(r.body, arch, values) if r.body else ''
+    if left is not None and _ACCESS.search(body):
+        # sh_state.h, SH_LOOK: an access outside plain memory sees the time as it is at this instruction, and may change it
+        lines.append(f'{{ enum {{ sh_left = {left} }}; const uint32_t sh_at = {_hex(pc - 2 if in_slot else pc)}; int sh_looked = 0;')
+        lines.append('{ ' + _ACCESS.sub(r'SH_LOOK_\1(', body) + ' }')
+        if not in_slot:                 # (after a slot comes the jump, and the time is looked at behind that)
+            lines.append(f'if (SH_UNLIKELY(sh_looked)) {{ if (cpu->cycles <= {left}) {{ cpu->pc = {_hex(pc + 2)}; SH_TIME_UP(cpu); return; }} cpu->cycles -= {left}; }}')
+        lines.append('}')
+    elif body:
+        lines.append('{ ' + body + ' }')
     return lines, values
 
 
 def emit_function(func, name, static=True, cost='block', line=0):
     """C for one flow.Function. cost: 'block' charges a block's cycles at its start; 'access'
     keeps cpu->cycles right at every memory access (for a console that orders processors by it).
+    'exact' (SH-4): as 'access' for everything SH_PLAIN doesn't call plain memory, and the function stops
+    before the first block that may not fit into the time left, or right behind an access that made the time
+    left shorter. When the console's interpreter runs what is left, everything happens at the same instruction
+    as in an interpreted run. It stops at cycles <= 0, as such a console's loop around the interpreter must.
     line: bytes per instruction cache line; SH_FETCH_LINE(cpu, address) is then written wherever the
     code enters a line, for a console whose games depend on what the cache holds."""
-    if cost not in ('block', 'access'):
+    arch, exact = func.arch, cost == 'exact'
+    if cost not in ('block', 'access', 'exact') or exact and arch != isa.SH4:
         raise ValueError(cost)
-    arch = func.arch
     out = [f'// {func.start:08X}-{func.end:08X}', f'{"static " if static else ""}void {name}(ShCpu* cpu)', '{']
     # Registers change only after an access worked (isa.py), so a fault leaves everything as it was
     # before the instruction; SH_AT has told the console which one it was.
@@ -234,7 +252,7 @@ def emit_function(func, name, static=True, cost='block', line=0):
         if leave or target not in func.blocks:
             return [f'cpu->pc = {_hex(target)};', 'return;']
         lines = []
-        if target <= here:          # a loop: the place to stop when the time is up
+        if target <= here and not exact:    # a loop: the place to stop when the time is up
             lines.append(f'if (SH_UNLIKELY(cpu->cycles < 0)) {{ cpu->pc = {_hex(target)}; return; }}')
         return lines + [f'goto L_{target:08X};']
 
@@ -247,6 +265,13 @@ def emit_function(func, name, static=True, cost='block', line=0):
         lines, pending = [], 0             # pending: cycles not charged yet ('access' only)
         if cost == 'block' and sum(costs):
             lines.append(f'SH_COST(cpu, {sum(costs)});')
+        if exact:                       # (a taken branch's extra time counts afterwards, as for the interpreter)
+            lines += [f'if (SH_UNLIKELY(cpu->cycles <= {sum(costs)})) {{ cpu->pc = {_hex(start)}; SH_TIME_UP(cpu); return; }}',
+                      f'cpu->cycles -= {sum(costs)};']
+
+        def time(k):
+            """What _insn_c needs to know about the block's instruction k."""
+            return (sum(costs[k + 1:]), costs[k]) if exact else ()
 
         def charge(k, insn):
             nonlocal pending
@@ -278,7 +303,7 @@ def emit_function(func, name, static=True, cost='block', line=0):
             lines.append(f'// {pc:08X} {isa.text(insn, pc)}')
             charge(k, insn)
             if r.flow == isa.SEQ:
-                lines += _insn_c(insn, pc, pc + 4, False, arch)[0]
+                lines += _insn_c(insn, pc, pc + 4, False, arch, *time(k))[0]
                 k += 1
                 if 'sr' in r.flags:      # an interrupt may be let in here: through the dispatcher
                     lines += [f'cpu->pc = {_hex(pc + 2)};', 'return;']
@@ -325,7 +350,7 @@ def emit_function(func, name, static=True, cost='block', line=0):
                     else:
                         lines += _insn_c(slot, spc, target + 2, True, arch)[0]
                 else:
-                    lines += _insn_c(slot, spc, spc + 4, True, arch)[0]
+                    lines += _insn_c(slot, spc, spc + 4, True, arch, *time(k + 1))[0]
             if pending:
                 lines.append(f'SH_COST(cpu, {pending});')
                 pending = 0
@@ -341,7 +366,7 @@ def emit_function(func, name, static=True, cost='block', line=0):
                 lines.append(f'SH_CALL(cpu, {where}, {_hex(after)});')
                 lines += go(after, pc)     # (reached only with a console's own SH_CALL)
             elif r.flow == isa.JUMPR and func.switches.get(pc):
-                lines += ['cpu->pc = target;', 'if (SH_UNLIKELY(cpu->cycles < 0)) return;', 'goto enter;']
+                lines += ['cpu->pc = target;'] + ([] if exact else ['if (SH_UNLIKELY(cpu->cycles < 0)) return;']) + ['goto enter;']
             else:
                 lines += ['cpu->pc = target;', 'return;']
             lines.append('}')
