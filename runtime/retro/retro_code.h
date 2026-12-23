@@ -68,7 +68,10 @@ uint32_t retro_code_missed_count(const RetroCode* c);
 /* Adds this run's notes to a text file (path in UTF-8, on every system), keeping the lines already there and writing none twice:
  *   <processor> rom <place> <state>                                    (hex)
  *   <processor> ram <address> <state> <first byte's address> <bytes>   (hex)
+ * RAM lines are long: a list of RETRO_MAX_LIST bytes gets no more of them, or a program that never
+ * looks the same twice would make it grow with every session.
  * Returns how many lines are new, -1 when the file can't be written (the old one is then kept). */
+#define RETRO_MAX_LIST (4u << 20)
 int retro_code_write_missed(const RetroCode* c, const char* path);
 
 /* Instructions by who ran them, counted by the console; `events` are those the interpreter must

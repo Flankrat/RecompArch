@@ -191,9 +191,10 @@ static int block_fits(z80_context* x, const Z80Block* b)
     memset(x->code_bytes + b->first, 1, b->size);
     return 1;
 }
-/* The list is sorted by address. */
+/* The list is sorted by address. A block without a function: the interpreter is meant to run what is there. */
 static const Z80Block* find_block(z80_context* x, uint32_t pc)
 {
+    const Z80Block* left_out = NULL;
     uint32_t lo = 0, hi = block_count;
     if (!x->block_state)
         return NULL;
@@ -208,12 +209,17 @@ static const Z80Block* find_block(z80_context* x, uint32_t pc)
     /* Several sound programs may have been made for one place; at most one fits what is there now. */
     for (; lo < block_count && blocks[lo].addr == pc; lo++)
     {
+        if (!blocks[lo].run)
+        {
+            left_out = &blocks[lo];
+            continue;
+        }
         if (!x->block_state[lo])
             x->block_state[lo] = block_fits(x, &blocks[lo]) ? 1 : 2;
         if (x->block_state[lo] == 1)
             return &blocks[lo];
     }
-    return NULL;
+    return left_out;
 }
 
 /* As the 68000's count_interpreted. The Z80's programs are so small that every new place is told of. */
@@ -221,7 +227,7 @@ static inline void count_interpreted(z80_context* x)
 {
     const uint32_t pc = x->cpu.pc;
     sega_cpu_counts.z80_interpreted++;
-    if (x->cpu.halted || (x->code_bytes && x->code_bytes[pc]))
+    if (x->cpu.halted || (x->code_bytes && x->code_bytes[pc]) || (!x->in_missed && find_block(x, pc)))
     {
         x->in_missed = 0;
         return;
@@ -277,7 +283,7 @@ static void execute(z80_context* x, uint32_t target)
                 c->code_changed = 0;
             }
             b = !c->halted && !z80_irq_ready(c) && x->ahead == NOTHING_AHEAD ? find_block(x, c->pc) : NULL;
-            if (b)
+            if (b && b->run)
             {
                 const uint64_t started = c->cycles;
                 /* What the interpreter does before each instruction. Recompiled code sets these where it matters. */

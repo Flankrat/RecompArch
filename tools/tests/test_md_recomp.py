@@ -41,6 +41,56 @@ def sound(op):
     return bytes([op, 0x18, 0xFD]) + bytes(0x1FFD)
 
 
+class ChangingTest(unittest.TestCase):
+    """Sound programs that change their own code"""
+
+    def program(self, number=0x10, other=0x3C):
+        """0: 40 times inc a; ld b,<number>; call 80; jr 0. 80: ld (29),a (the number); ret"""
+        p = bytearray(0x2000)
+        p[0:0x28] = b'\x3c' * 0x27 + bytes([other])
+        p[0x28:0x2F] = bytes([0x06, number, 0xCD, 0x80, 0x00, 0x18, 0xD1])
+        p[0x80:0x84] = bytes([0x32, 0x29, 0x00, 0xC9])
+        return bytes(p)
+
+    def test_states_of_one_program_are_one(self):
+        notes = [(0, self.program(n)) for n in range(5)] + [(0x80, self.program(9))]
+        one, = md_recomp.sound_programs(notes)
+        self.assertEqual(one.changing, {0x29})
+        functions, left = one.functions('s')
+        self.assertEqual(left, [(0x28, '0', 0x28, 0, 0)])
+        self.assertEqual([t[0][2:4] for _, _, t in functions], [(0, 0x28), (0x2A, 5), (0x80, 4)])
+        # behind the instruction left out there is a way in
+        self.assertIn(0x2A, [r[0] for r in functions[1][2]])
+        # in another order, the same
+        other, = md_recomp.sound_programs(notes[::-1])
+        self.assertEqual([t for _, _, t in other.functions('s')[0]], [t for _, _, t in functions])
+
+    def test_what_lies_around_the_code_may_change(self):
+        a, b = bytearray(self.program()), bytearray(self.program())
+        b[0x1000:0x1800] = bytes(range(256)) * 8
+        one, = md_recomp.sound_programs([(0, bytes(a)), (0, bytes(b))])
+        self.assertEqual(one.functions('s')[1], [])
+
+    def test_another_program_stays_another(self):
+        other = bytes([0x04] * 0x28 + [0x18, 0xD6]) + bytes(0x1FD6)
+        self.assertEqual(len(md_recomp.sound_programs([(0, self.program()), (0, other), (0, self.program(3))])), 2)
+        # a small one at the same place, nearly all of it different, doesn't spoil the big one either
+        small = bytearray(self.program())
+        small[0x80:0x84] = bytes([0x3C, 0x3D, 0x18, 0xFC])
+        self.assertEqual(len(md_recomp.sound_programs([(0, self.program()), (0x80, bytes(small))])), 2)
+
+    def test_the_table_has_the_instructions_left_out(self):
+        with tempfile.TemporaryDirectory() as d:
+            files, found = md_recomp.recompile(game(), 'game', d, ((), [(0, self.program(1)), (0, self.program(2))]))
+            with open(files[-1], encoding='utf-8') as f:
+                index = f.read()
+        self.assertIn('    {0x28, 0, 0x28, 0, 0x00000000u},', index)
+        count = int(re.search(r'\d+, (\d+), s_m68k, s_z80', index).group(1))
+        table = index[index.index('s_z80[] = {'):]
+        self.assertEqual(count, table[:table.index('};')].count('\n    {'))
+        self.assertIn('1 of them change', found)
+
+
 class SplitTest(unittest.TestCase):
     def setUp(self):
         tmp = tempfile.TemporaryDirectory(ignore_cleanup_errors=True)

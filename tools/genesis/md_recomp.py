@@ -16,7 +16,10 @@ costs a function nobody enters, never a wrong result: compiled code only runs wh
 
 SOUND PROGRAMS. The Z80's code isn't in a known place of the file, often packed. The game copies it into
 the Z80's memory, and a session notes that memory when it runs there uncompiled. Notes of the same
-program are put together here; several programs may use the same addresses.
+program are put together here; several programs may use the same addresses. Many sound programs change
+their own code (a number inside an instruction that says which channel is next): the instructions that
+aren't the same in all notes are left to the interpreter, and the functions end before them. Otherwise
+a function would fit one state of its bytes only, and every state would look like another program.
 
 Code beyond the first 4 MB (a few games switch banks) and 68000 code in RAM stay interpreted.
 """
@@ -32,7 +35,7 @@ from m68k import emit_blocks as m68k_blocks  # noqa: E402
 from m68k.flow import ENDS, find_code, known_target  # noqa: E402
 from m68k.isa import IMM, decode, extension_words  # noqa: E402
 from z80 import emit_blocks as z80_blocks  # noqa: E402
-from z80.flow import find_code as find_z80_code  # noqa: E402
+from z80.flow import Code, find_code as find_z80_code  # noqa: E402
 
 ROM_END = 0x400000
 SOUND_RAM = 0x2000
@@ -140,42 +143,55 @@ def read_missed(path):
     return [p for p in places if not p & 1 and p < ROM_END], sound
 
 
+def bytes_of(code):
+    return {a + k for a, (_, n) in code.insns.items() for k in range(n)}
+
+
 class SoundProgram:
-    """One program in the sound memory, put together from notes: the memory of the first, and every
-    place the notes entered it at."""
+    """One program in the sound memory, put together from notes: the memory of the first, the code
+    reached from every place the notes entered it at, and the bytes of that code that change."""
 
-    def __init__(self, addr, data):
-        self.data, self.entries = data, {addr}
-        self.follow()
+    def __init__(self, data, code):
+        self.data, self.code, self.known, self.changing = data, code, bytes_of(code), set()
 
-    def reader(self, data):
-        return lambda a: data[a] if a < len(data) else None
+    def read_byte(self, a):
+        return self.data[a] if a < len(self.data) else None
 
-    def follow(self):
-        self.code = find_z80_code(self.reader(self.data), sorted(self.entries))
-
-    def bytes_of(self, code):
-        return [a + k for a, (_, n) in code.insns.items() for k in range(n)]
-
-    def take(self, addr, data):
-        """Whether the note is of this program: the code known so far is the same in it, and what it
-        entered is the same here."""
-        if len(data) != len(self.data) or any(self.data[a] != data[a] for a in self.bytes_of(self.code)):
+    def take(self, data, theirs):
+        """Whether the note (its memory, the code reached in it) is of this program: all the code known
+        so far is there, but for a few bytes. What makes another program is measured, not known: here
+        one byte in sixteen of all the code, or one in four of what the note reaches."""
+        if len(data) != len(self.data):
             return False
-        theirs = find_z80_code(self.reader(data), [addr])
-        if any(self.data[a] != data[a] for a in self.bytes_of(theirs)):
+        reached = bytes_of(theirs)
+        differ = {a for a in self.known | reached if self.data[a] != data[a]}
+        if 16 * len(differ) > len(self.known | reached) or 4 * len(differ & reached) > len(reached):
             return False
-        if addr not in self.entries:
-            self.entries.add(addr)
-            self.follow()
+        self.changing |= differ
+        self.known |= reached
+        self.code.leaders |= theirs.leaders
+        for addr, insn in theirs.insns.items():
+            self.code.insns.setdefault(addr, insn)
         return True
+
+    def settled(self):
+        """The code whose bytes stay as they are, and the addresses of the other instructions."""
+        left = {a for a, (_, n) in self.code.insns.items() if any(a + k in self.changing for k in range(n))}
+        return Code({a: i for a, i in self.code.insns.items() if a not in left}, self.code.leaders), sorted(left)
+
+    def functions(self, prefix):
+        """As emit_blocks.emit_functions, and the table's lines for the instructions left out: no
+        function and no bytes (sega_z80.c doesn't note such a place as missed)."""
+        code, left = self.settled()
+        return list(z80_blocks.emit_functions(self.read_byte, code, prefix)), [(a, "0", a, 0, 0) for a in left]
 
 
 def sound_programs(notes):
     out = []
     for addr, data in notes:
-        if not any(p.take(addr, data) for p in out):
-            out.append(SoundProgram(addr, data))
+        code = find_z80_code(lambda a: data[a] if a < len(data) else None, [addr])
+        if not any(p.take(data, code) for p in out):
+            out.append(SoundProgram(data, code))
     return out
 
 
@@ -229,11 +245,13 @@ def recompile(rom, name, out_dir, missed=((), ()), per_file=1000):
     m68k = add(m68k_blocks.emit_functions(rom_reader(rom), code, "m"), m68k_rows, "M68k")
     for first, group in pieces(m68k, per_file):
         write(f"{first:06X}", [f[2] for f in group])
-    sounds, seen = sound_programs(missed[1]), set()
+    sounds, seen, left_out = sound_programs(missed[1]), set(), set()
     for i, p in enumerate(sounds):
         # (a routine two programs share is kept once)
         fresh = []
-        for fn, body, table in z80_blocks.emit_functions(p.reader(p.data), p.code, f"s{i}"):
+        functions, left = p.functions(f"s{i}")
+        left_out |= set(left)
+        for fn, body, table in functions:
             key = (table[0][2:], tuple(r[0] for r in table))
             if key not in seen:
                 seen.add(key)
@@ -245,11 +263,11 @@ def recompile(rom, name, out_dir, missed=((), ()), per_file=1000):
         lines = "".join("    {0x%X, %s, 0x%X, %d, 0x%08Xu},\n" % r for r in sorted(table))
         return f"static const {kind}Block s_{kind.lower()}[] = {{\n{lines or '    {0, 0, 0, 0, 0},' + chr(10)}}};\n"
     index = ("#define M68K_IMPLEMENT\n#define Z80_IMPLEMENT\n" + HEAD + "\n".join(declared) + "\n\n" +
-             rows("M68k", m68k_rows) + rows("Z80", z80_rows) +
+             rows("M68k", m68k_rows) + rows("Z80", z80_rows + sorted(left_out)) +
              "HIDDEN const SegaHost* sega_host;\n"
              f"const SegaGame* md_{name}(uint32_t abi, const SegaHost* host)\n{{\n"
              f"    static const SegaGame g = {{ SEGA_LIBRARY_ABI, {len(rom)}, {zlib.crc32(rom):#010x}, {len(m68k_rows)}, "
-             f"{len(z80_rows)}, s_m68k, s_z80 }};\n"
+             f"{len(z80_rows) + len(left_out)}, s_m68k, s_z80 }};\n"
              "    if (abi != SEGA_LIBRARY_ABI) return 0;\n    sega_host = host;\n    return &g;\n}\n")
     path = os.path.join(out_dir, f"{name}_index.c")
     write_if_changed(path, index)
@@ -257,7 +275,7 @@ def recompile(rom, name, out_dir, missed=((), ()), per_file=1000):
     sound = sum(len(p.code.insns) for p in sounds)
     return files, (f"{len(code.insns)} 68000 instructions ({guesses} routines were guesses), "
                    f"{len(code.computed)} jumps to places not known ahead, "
-                   f"{len(sounds)} sound programs with {sound} instructions; {len(files)} files")
+                   f"{len(sounds)} sound programs with {sound} instructions, {len(left_out)} of them change; {len(files)} files")
 
 
 def main():

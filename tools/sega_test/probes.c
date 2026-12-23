@@ -730,10 +730,11 @@ static void z80_program(void)
     };
     static const char* const how[] = {"interpreted", "recompiled", "interpreted, saved and loaded after every picture",
                                       "recompiled, saved and loaded after every picture",
-                                      "recompiled, into a new console every 25 pictures"};
+                                      "recompiled, into a new console every 25 pictures",
+                                      "recompiled, what changes left to the interpreter"};
     static uint8_t want[PICTURES][10];
-    uint32_t mode, i, k, loop;
-    for (mode = 0; mode < 5; mode++)
+    uint32_t mode, i, k, loop, missed = 0;
+    for (mode = 0; mode < 6; mode++)
     {
         const int recompiled = mode == 1 || mode >= 3;
         uint32_t wrong = 0;
@@ -751,7 +752,9 @@ static void z80_program(void)
             copy8(0xA01E00 + i, 0xFF0000 + i);
         w(0x0C42), w(100), w(0x6610), put8(0xA00090, 0x06), put8(0xA00045, 0x3D); /* cmpi.w #100,d2; bne over both */
         put16(0xA11100, 0), w(0x4EF9), l(loop);
-        sega_test_use_own_z80(recompiled);
+        sega_test_use_own_z80(mode == 5 ? 2 : recompiled);
+        told = 0;
+        sega_cpu_on_missed(tell, NULL);
         memset(&sega_cpu_counts, 0, sizeof(sega_cpu_counts));
         if (!sega_open(rom, rom_size, NULL, error, sizeof(error)))
             return;
@@ -799,6 +802,15 @@ static void z80_program(void)
         }
         check(recompiled ? sega_cpu_counts.z80_blocks > 100 : !sega_cpu_counts.z80_blocks,
               recompiled ? "  recompiled code ran" : "  only interpreted");
+        if (mode == 1)
+            missed = (uint32_t)sega_cpu_counts.z80_missed;
+        if (mode == 5)
+        {
+            snprintf(line, sizeof(line), "  and nothing is missed: %u instructions, told of %u times (%u with the whole code)",
+                     (uint32_t)sega_cpu_counts.z80_missed, told, missed);
+            check(!sega_cpu_counts.z80_missed && !told && missed > 100, line);
+        }
+        sega_cpu_on_missed(NULL, NULL);
         sega_close();
     }
 }
