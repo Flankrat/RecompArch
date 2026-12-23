@@ -510,9 +510,10 @@ class FamilyTest(unittest.TestCase):
         os.makedirs(os.path.dirname(file))
         with open(file, 'wb') as out:
             out.write(touched_game_file())
-        os.makedirs(os.path.join(folder, content))
-        with open(os.path.join(folder, content, 'hello.txt'), 'w', encoding='ascii') as out:
-            out.write('from ' + name)
+        if content:
+            os.makedirs(os.path.join(folder, content))
+            with open(os.path.join(folder, content, 'hello.txt'), 'w', encoding='ascii') as out:
+                out.write('from ' + name)
         library = os.path.join(folder, "the game's code" + ('.dll' if game.WINDOWS else '.so'))
         whole = os.path.basename(os.path.dirname(file)) == 'code'
         self.assertIsNone(cafe_library.build(folder if whole else file, library, os.path.join(folder, 'work'), stamp='made by a test'))
@@ -542,6 +543,13 @@ class FamilyTest(unittest.TestCase):
                     self.assertIn('the pad shook: 1', lines)
                     self.assertIn('[info] the game ended itself (5)', lines)
                     self.assertEqual(any('everything is interpreted' in line for line in lines), compiled == '0', lines)
+
+    def test_a_program_whose_content_folder_is_missing_says_so(self):
+        file, library = self.players_program('alone', 'rom.bin', None)
+        status, lines = self.play(f'--code={library}', '--seconds=1', image=file)
+        self.assertEqual(status, 1, lines)                       # (the hub counts what the player is told)
+        self.assertEqual([line.split(':')[0] for line in lines if line.startswith('[notice]')], ['[notice] Files of this program are missing'], lines)
+        self.assertIn('[info] the game ended itself (5)', lines)
 
     def test_a_game_slower_than_the_console_leaves_too(self):
         # interpreted, it falls behind the console's time on any PC: seconds, after four of them
