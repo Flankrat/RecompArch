@@ -31,9 +31,11 @@
 //   24  0-4 pan, 8-11 volume     28  8-15 attenuation, steps of 3/8 dB
 // All attenuations are kept in steps of 3/32 dB (the envelope's own), so they are added, not multiplied.
 //
-// Not done: noise, the filter (2C-44 and 28 bits 0-5), the effects program and what is sent to it (20; stage S5).
+// Not done: noise, the filter (2C-44 and 28 bits 0-5), the effects program and what is sent to it (20; stage S5), and the
+// 18-bit output (2800 bit 8: the host takes 16 bits).
 // Choices of ours: one voice at full volume in the middle is the full 16 bits on both sides (MAME says itself that it
-// isn't sure of the scale); the first decay begins as soon as the attack is over, also when its rate is 0 (MAME stays
+// isn't sure of the scale; its own is half as loud); the oscillator turns at the speed its table says at all 32 speeds (MAME
+// rounds its step to 1/65536 of a turn, so its eight slowest stand still); the first decay begins as soon as the attack is over, also when its rate is 0 (MAME stays
 // in "attack" then); a wave without a loop that has ended counts as released, so it can be started again.
 #include "dreamcast/dc_aica.h"
 
@@ -62,7 +64,7 @@ struct Tables
 {
     int32_t gain[1024];                             // 32768 * 10 ^ (-3/32 dB * i / 20)
     int32_t attack[64], decay[64];                  // steps of the level a sample
-    uint16_t speed[32];                             // steps of the oscillator's 65536 a sample
+    uint32_t speed[32];                             // steps of the oscillator's 2^32 a sample
     uint32_t bend[8][256];                          // 65536 * 2 ^ (cents / 1200)
     uint8_t noise[256];
     Tables()
@@ -70,7 +72,7 @@ struct Tables
         for (int i = 0; i < 1024; i++) gain[i] = int32_t(std::lround(32768 * std::pow(10.0, -3.0 * i / 32 / 20)));
         const auto rate = [](double ms) { return ms == 0 ? 0 : int32_t(1023 * 1000.0 / (44100 * ms) * LEVEL_ONE); };
         for (int i = 0; i < 64; i++) attack[i] = i >= 62 ? 1024 * LEVEL_ONE : rate(kAttack[i]), decay[i] = rate(kDecay[i]);
-        for (int i = 0; i < 32; i++) speed[i] = uint16_t(kSpeed[i] * 65536 / 44100);
+        for (int i = 0; i < 32; i++) speed[i] = uint32_t(kSpeed[i] * 4294967296.0 / 44100);
         for (int d = 0; d < 8; d++)
             for (int i = 0; i < 256; i++) bend[d][i] = uint32_t(std::lround(65536 * std::pow(2.0, kCents[d] * (i - 128) / 128 / 1200)));
         uint32_t x = 1;
@@ -161,7 +163,7 @@ void DcAica::KeysNow()
         DcVoice& v = voice[n];
         if (!(r[0] & 0x4000)) { v.state = RELEASE; continue; }
         if (v.state != RELEASE) continue;           // (it is held already)
-        const uint16_t phase = v.phase;
+        const uint32_t phase = v.phase;
         v = DcVoice{};
         v.on = true, v.state = ATTACK, v.level = BEGIN, v.phase = phase;
         v.now = Wave(v, r, 0);
@@ -211,8 +213,8 @@ void DcAica::Voices()
         }
         // the oscillator
         const uint32_t lfo = r[7];
-        v.phase = uint16_t(v.phase + t.speed[lfo >> 10 & 31]);
-        const uint32_t turn = v.phase >> 8;
+        v.phase += t.speed[lfo >> 10 & 31];
+        const uint32_t turn = v.phase >> 24;
         // its sound
         if (v.on && !(r[0] & 0x400))
         {

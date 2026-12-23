@@ -41,7 +41,7 @@ struct DcVoice
     uint32_t at = 0, next_at = 0, fraction = 0;             // the position in the wave, and the sample behind it
     int32_t now = 0, next = 0;          // those two samples
     int32_t wave = 0, step = 0x7F, loop_wave = 0, loop_step = 0x7F;     // ADPCM: the last sample and its step; the same at the loop start
-    uint16_t phase = 0;                 // of the low-frequency oscillator
+    uint32_t phase = 0;                 // of the low-frequency oscillator: 2^32 a turn
 };
 
 struct DcAica
