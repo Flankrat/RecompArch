@@ -183,12 +183,14 @@ static atomic_uint s_notes_written;
  * other thread that writes a line would then wait until it is resumed (VERIFY-RESULT-2, doubt 2). So the
  * line is put into a slot of a fixed ring, without a lock and without waiting, and one thread of our own
  * writes the ring out. Ring full: the line is dropped and counted, and xk_seam_flush says how many.
- * Before the writer runs (or if it couldn't be started) lines are written directly, as before. */
+ * Before the writer runs (or if it couldn't be started) lines are written directly, as before. The writer
+ * is started only when something is ours (xk_seam_choose), so a game with the defaults gets no new thread. */
 #define RING_SLOTS 1024u
 enum { SLOT_FREE, SLOT_FILLING, SLOT_FULL, SLOT_WRITING };
 static struct { atomic_uint state; char text[448]; } s_ring[RING_SLOTS];
 static atomic_uint s_ring_next;    /* where the next line goes (counts on; taken modulo RING_SLOTS) */
 static atomic_uint s_ring_dropped; /* lines lost because the ring was full */
+static atomic_uint s_ring_written; /* lines that reached the log (from the ring or directly) */
 static atomic_int s_writer;        /* 0: not started, 1: running, -1: couldn't be started */
 
 /* Writes out every full slot, oldest first (beginning where the next line will go). The writer and
@@ -198,9 +200,12 @@ static unsigned ring_drain(void)
     unsigned i, written = 0, from = atomic_load(&s_ring_next);
     for (i = 0; i < RING_SLOTS; i++) {
         unsigned k = (from + i) % RING_SLOTS, full = SLOT_FULL;
+        /* (a plain read first: most slots are free, and a compare-and-swap on each would lock the bus 1024 times a pass) */
+        if (atomic_load_explicit(&s_ring[k].state, memory_order_relaxed) != SLOT_FULL) continue;
         if (!atomic_compare_exchange_strong(&s_ring[k].state, &full, SLOT_WRITING)) continue;
         fputs(s_ring[k].text, stderr);
         atomic_store(&s_ring[k].state, SLOT_FREE);
+        atomic_fetch_add(&s_ring_written, 1);
         written++;
     }
     return written;
@@ -213,7 +218,8 @@ static DWORD WINAPI ring_writer(LPVOID unused)
         if (!ring_drain()) Sleep(2); /* (nothing came: look again in 2 ms) */
 }
 
-/* Started once, by xk_seam_install, so no thread is ever made from interrupt code or a game's call */
+/* Started once, by xk_seam_choose when it made something ours; xk_seam_choose runs only from xk_seam_install
+ * and tests, so no thread is ever made from interrupt code or a game's call */
 static void ring_start(void)
 {
     int none = 0;
@@ -229,6 +235,7 @@ static void ring_put(const char *text, const char *tail)
     unsigned k, free_slot = SLOT_FREE;
     if (atomic_load(&s_writer) != 1) { /* no writer (yet): directly, in one piece */
         fprintf(stderr, "  [KERNEL] %s%s\n", text, tail);
+        atomic_fetch_add(&s_ring_written, 1);
         return;
     }
     k = atomic_fetch_add(&s_ring_next, 1) % RING_SLOTS;
@@ -253,6 +260,13 @@ void xk_seam_flush(void)
         fprintf(stderr, "  [KERNEL] %u lines of RecompArch's kernel functions were dropped: they came faster than the log took them\n",
                 dropped - before);
     fflush(stderr);
+}
+
+void xk_seam_ring_counts(unsigned *written, unsigned *dropped, int *writer)
+{
+    *written = atomic_load(&s_ring_written);
+    *dropped = atomic_load(&s_ring_dropped);
+    *writer = atomic_load(&s_writer);
 }
 
 unsigned xk_seam_notes_waiting(void)
@@ -480,6 +494,9 @@ int xk_seam_choose(const char *text)
         for (i = 0; s_sets[k].numbers[i]; i++) s_ours[s_sets[k].numbers[i]] = 0;
         ok = 0;
     }
+    /* the thread that writes our functions' lines, only when there are functions of ours to write them */
+    for (i = 0; i < XK_NUMBERS && !s_ours[i]; i++) {}
+    if (i < XK_NUMBERS) ring_start();
     return ok;
 }
 
@@ -515,7 +532,6 @@ void xk_seam_install(void)
     unsigned i;
     xk_console_install();
     xk_host_install();
-    ring_start(); /* (the thread that writes our functions' lines) */
     xbox_SetProtectWatch(protection_changes);
     for (i = 0; i < sizeof(s_groups) / sizeof(s_groups[0]); i++)
         xk_seam_add(s_groups[i].entries, *s_groups[i].count);

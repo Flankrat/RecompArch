@@ -397,6 +397,7 @@ static LONG CALLBACK veh_handler(PEXCEPTION_POINTERS ep)
 #ifdef RECOMP_ICALL_FEEDBACK
         icall_dump();   /* a game that dies is the one whose targets are wanted */
 #endif
+        xk_seam_flush();   /* (our functions' last lines may still wait in the seam's ring) */
         fflush(stderr);
     }
 

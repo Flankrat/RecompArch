@@ -120,7 +120,8 @@ static void sizes(void)
     static uint16_t all[XK_NUMBERS];
     static const uint16_t two[] = { 201, 208 };
     static const uint32_t args[XK_MAX_ARGS] = { 0 };
-    unsigned i, wrong = 0;
+    unsigned i, wrong = 0, written, dropped;
+    int writer, any = 0;
     char what[120];
     check(xk_numbers_count == 371 && xk_numbers_count <= XBOX_KERNEL_THUNK_TABLE_SIZE, "the list has 371 exports");
     for (i = 0; i < xk_numbers_count; i++) {
@@ -128,6 +129,12 @@ static void sizes(void)
         check(i == 0 || all[i] > all[i - 1], "the list is sorted");
         check(xk_numbers[i].arg_bytes <= 4 * XK_MAX_ARGS && xk_numbers[i].arg_bytes % 4 == 0, "whole arguments, ten at most");
     }
+    /* the defaults (a game's start with the switch not set): no thread writes our lines unless a default is ours
+     * (none are today). (xk_seam_install itself isn't called here: it would add the data exports too early) */
+    xk_seam_choose(NULL);
+    for (i = 0; i < XK_NUMBERS; i++) any |= xk_seam_is_ours(i);
+    xk_seam_ring_counts(&written, &dropped, &writer);
+    check(writer == (any ? 1 : 0), "a writer thread for our lines only once something is ours");
     /* "old": exactly what the toolkit does by itself */
     xk_seam_choose("old");
     imports(all, xk_numbers_count, note_sizes);
@@ -441,9 +448,34 @@ static void data_exports(void)
     memset(host(own), 0, 4096);
 }
 
+/* Every line handed in is written or dropped, none lost on the way: waits up to a second for the writer
+ * thread to finish the line it may be writing. Returns the lines dropped since the counts in *was. */
+static unsigned ring_accounts(const unsigned was[3], const char *what)
+{
+    unsigned i, written = 0, dropped = 0;
+    int writer;
+    xk_seam_flush();
+    for (i = 0; i < 500; i++) {
+        xk_seam_ring_counts(&written, &dropped, &writer);
+        if ((written - was[1]) + (dropped - was[2]) == xk_seam_notes() - was[0]) break;
+        xbox_HostSleepNs(2000000u);
+    }
+    check(writer == 1, "a writer thread runs once something is ours");
+    check((written - was[1]) + (dropped - was[2]) == xk_seam_notes() - was[0] && written > was[1], what);
+    return dropped - was[2];
+}
+
+static void ring_mark(unsigned was[3])
+{
+    int writer;
+    was[0] = xk_seam_notes();
+    xk_seam_ring_counts(&was[1], &was[2], &writer);
+}
+
 static void log_lines(void)
 {
-    unsigned i, before = xk_seam_notes();
+    unsigned i, before = xk_seam_notes(), was[3];
+    ring_mark(was);
     for (i = 0; i < 1000; i++) xk_note("self-test: line %u of one that comes 1000 times", i + 1);
     check(xk_seam_notes() == before + 16, "a line that comes again and again stops after sixteen");
     xk_note("self-test: another line");
@@ -459,16 +491,20 @@ static void log_lines(void)
     /* the lines go through a ring that a thread of the seam writes out (xk_seam.c, ring_put): it empties by itself */
     for (i = 0; i < 500 && xk_seam_notes_waiting(); i++) xbox_HostSleepNs(2000000u);
     check(xk_seam_notes_waiting() == 0, "the seam's own thread writes our lines out within a second");
+    /* (113 lines in a ring of 1024 with its writer running: none may be dropped) */
+    check(ring_accounts(was, "every line of ours handed in is written") == 0, "and none is dropped");
 }
 
 /* Afterwards no new kind of line comes any more, so this is the last test */
 static void log_flood(void)
 {
-    unsigned i, before = xk_seam_notes();
+    unsigned i, before = xk_seam_notes(), was[3];
+    ring_mark(was);
     for (i = 0; i < 3000; i++) xk_note("%s %c%c%c", "self-test: a name", 'a' + i % 26, 'a' + i / 26 % 26, 'a' + i / 676);
     check(xk_seam_notes() - before > 900 && xk_seam_notes() - before <= 1024 + 16, "endlessly many kinds come to an end as well");
     xk_seam_flush(); /* (may say that lines were dropped: a thousand came at once) */
     check(xk_seam_notes_waiting() == 0, "after xk_seam_flush nothing of ours waits in the ring");
+    ring_accounts(was, "every line of a flood is written or counted as dropped");
 }
 
 /* ---- groups 1 and 3 ---- */
