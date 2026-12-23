@@ -3,6 +3,7 @@
 #include "overlay.h"
 #include "settings_ui.h"
 #include "../cpu/discovered.h"
+#include "../family/compositor.h"
 #include "../notices.h"
 #include "../gx/video.h"
 #include "../gx/gx_stats.h"
@@ -144,21 +145,24 @@ ImDrawData* Overlay_Frame(float w, float h, void (*rendererNewFrame)())
         s_shown.erase(s_shown.begin());
     }
     // Display > Show frame rate (Dolphin's "Show FPS"): the frames the player saw over the last
-    // second (gx/renderer.cpp g_framesShown: one per VI field at most, what the screen shows)
+    // second (gx/renderer.cpp g_framesShown: one per VI field at most, what the screen shows;
+    // a console family's frames: family/compositor.cpp)
     extern uint32_t g_framesShown;
+    const uint32_t framesShown = Compositor_Started() ? (uint32_t)Compositor_FramesShown() : g_framesShown;
     static uint64_t fpsSince = now;
-    static uint32_t fpsFrames = g_framesShown;
+    static uint32_t fpsFrames = framesShown;
     static float fps = 0;
     if (now - fpsSince >= 1000)
     {
-        fps = (g_framesShown - fpsFrames) * 1000.0f / (float)(now - fpsSince);
+        fps = (framesShown - fpsFrames) * 1000.0f / (float)(now - fpsSince);
         fpsSince = now;
-        fpsFrames = g_framesShown;
+        fpsFrames = framesShown;
     }
     bool showFps = g_videoConfig.showFps;
     bool showNotice = !s_shown.empty();
     // Show graphics statistics: its lines under the frame rate (gx/gx_stats.h)
-    std::string stats = g_videoConfig.showGxStats ? gxstats::Summary() : std::string();
+    // (the GameCube/Wii renderer's numbers: none for a console family that draws by itself)
+    std::string stats = g_videoConfig.showGxStats && !Compositor_Started() ? gxstats::Summary() : std::string();
     // (a frame is still made while pictures wait to be let go: their requests go to the renderer)
     if (!showFps && !showNotice && stats.empty() && s_dying.empty()) return nullptr;
 
