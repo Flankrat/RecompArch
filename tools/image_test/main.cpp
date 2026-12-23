@@ -149,6 +149,29 @@ int main()
         CHECK(ReadWholeFile(base / "big.png") == "KEEP");
         CHECK(!fs::exists(base / "big.png.part"));
     }
+    // a full disk that only shows at the close: a small PNG (16 x 16 noise, about 1.1 KB) sits whole in
+    // stdio's buffer, so every fwrite succeeds and the bytes only reach the file at fclose, which then
+    // fails (200-byte limit). A writer that ignores fclose's result would rename a cut-off file over "KEEP".
+    {
+        const uint32_t side = 16;
+        std::vector<uint32_t> noise((size_t)side * side);
+        uint32_t seed = 54321;
+        for (uint32_t& word : noise) word = seed = seed * 1664525u + 1013904223u;   // noise doesn't compress
+        WriteHostFile(base / "small.png", "KEEP");
+        rlimit old{};
+        getrlimit(RLIMIT_FSIZE, &old);
+        rlimit tiny = old;
+        tiny.rlim_cur = 200;   // 200 bytes: less than the PNG, which is less than stdio's buffer
+        void (*oldHandler)(int) = std::signal(SIGXFSZ, SIG_IGN);
+        const bool limited = setrlimit(RLIMIT_FSIZE, &tiny) == 0;
+        const bool saved = Image_SavePNG(base / "small.png", side, side, noise.data());
+        setrlimit(RLIMIT_FSIZE, &old);   // both back before any CHECK, which may write
+        std::signal(SIGXFSZ, oldHandler);
+        CHECK(limited);
+        CHECK(!saved);
+        CHECK(ReadWholeFile(base / "small.png") == "KEEP");
+        CHECK(!fs::exists(base / "small.png.part"));
+    }
 #endif
 
     std::error_code ec;
