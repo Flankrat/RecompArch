@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // RecompArch. test_disc.cpp: tests of unit DCB2, written from NOTE.md, ANSWERS.md and TESTS-IDEAS.md (T1 to T29).
-// R and a number is a row of the second or third round of answers, F and a word one of the fourth, S and a number a rule of the sixth.
+// R and a number is a row of the second or third round of answers, F and a word one of the fourth, S and a number a rule of the sixth,
+// E and a number one of the eighth; (a) to (i) are the eighth round's tests as the task lists them.
 // Build, in the unit's folder: clang++ -std=c++20 -g -fsanitize=address,undefined -I. out/disc.cpp out/tests/test_disc.cpp -o test_disc
 #include "pretend_machine.h"
 
@@ -1034,6 +1035,173 @@ void handlersAndTheRest()
     CHECK_EQ(c.lines.size(), size_t(15));
 }
 
+// ==== the eighth round: the DMA end is seen (E37 to E39)
+
+// A read by 17 handed in and worked on up to the call 2 that ends it; that call has just returned
+uint32_t readEnded(Console& c, uint32_t sector = 45250)
+{
+    const uint32_t id = c.request(17, { sector, 2, 0x0C400000, 0 });
+    CHECK(int32_t(id) >= 1);
+    c.work();
+    c.clock += 1u << 20;
+    const int seen = c.dmaSeen;
+    c.work();
+    CHECK(c.bit14);                                         // raised
+    CHECK_EQ(c.dmaSeen, seen);                              // (c) and not cleared by the call that raised it
+    return id;
+}
+
+void interruptSeen()
+{
+    {   // (a) and (i): a new unit has no mark; after a read by 17 the next call 2 clears bit 14, once
+        Console c;
+        c.gdrom();
+        for (int i = 0; i < 3; ++i) { c.work(); CHECK_EQ(c.disc(1, 5, kAnswer), 0u); c.disc(7, 5, kAnswer); }
+        CHECK_EQ(c.dmaSeen, 0);                             // (i)
+        const uint32_t id = readEnded(c);
+        c.work();
+        CHECK(!c.bit14);
+        CHECK_EQ(c.dmaSeen, 1);
+        c.work();
+        CHECK_EQ(c.ask(id), 2u);
+        c.disc(7, id, kAnswer);
+        CHECK_EQ(c.dmaSeen, 1);                             // dropped: nothing more to clear
+        CHECK(c.holds(0x8C400000, 45100, 4096));
+    }
+    {   // (b) K's order: its handler clears bit 14 itself first, then call 2. Still one, and no harm
+        Console c;
+        c.gdrom();
+        const uint32_t id = readEnded(c);
+        c.bit14 = false;
+        c.work();
+        CHECK(!c.bit14);
+        CHECK_EQ(c.dmaSeen, 1);
+        CHECK_EQ(c.ask(id), 2u);
+        CHECK_EQ(c.dmaSeen, 1);
+    }
+    {   // (c) also for a piece of a DMA stream: the call 2 that ends it doesn't clear, the next one does
+        Console c;
+        c.gdrom();
+        const uint32_t id = openStream(c, 28, 4);
+        almost(c, id, 0, 6);
+        c.work();
+        CHECK(c.bit14);
+        CHECK_EQ(c.dmaSeen, 0);
+        CHECK_EQ(c.ask(id), 3u);
+        CHECK(!c.bit14);
+        CHECK_EQ(c.dmaSeen, 1);
+    }
+    {   // (d) ends of two calls with no 1, 2 or 7 between them can't happen (every end is raised inside a call 2, which looks first),
+        // so: two ends in calls 2 one after the other; each clears the earlier one before raising its own, never two at once
+        Console c;
+        c.gdrom();
+        const uint32_t id = openStream(c, 28, 4);
+        CHECK_EQ(c.piece(id, 0x0C100000, 1024), 0u);
+        c.work();                                           // starts piece 1
+        c.clock += 1u << 20;
+        c.work();                                           // ends piece 1, inside a sector that is kept
+        CHECK_EQ(c.piece(id, 0x0C100400, 1024), 0u);        // a 6: doesn't clear
+        CHECK_EQ(c.dmaSeen, 0);
+        CHECK(c.bit14);
+        c.work();                                           // clears piece 1's end, starts piece 2; the kept sector makes it due at once
+        CHECK_EQ(c.dmaSeen, 1);
+        CHECK_EQ(runs(c, "dma"), 2u);                       // and ends piece 2 in the same call
+        CHECK(c.bit14);
+        c.disc(7, id, kAnswer);
+        c.disc(7, id, kAnswer);
+        c.work();
+        CHECK_EQ(c.dmaSeen, 2);                             // one for each end, the second only once
+        CHECK(!c.bit14);
+    }
+    {   // (e) calls other than 1, 2 and 7 leave it: 0, 3 to 6, 8 to 15, the miscellaneous group, a handler's group, an unknown group
+        Console c;
+        c.gdrom();
+        readEnded(c);
+        c.request(29);
+        c.disc(3);
+        c.disc(4, kAnswer);
+        c.disc(5, kF, kV);
+        c.piece(5, 0x0C100000, 32);
+        c.disc(8, 5);
+        c.disc(9);
+        c.setWords(kWords, { 1, 0, 0, 0 });
+        c.disc(10, kWords);
+        c.disc(11, 0, 0);
+        c.piece(5, 0x0C100000, 32, 12);
+        c.disc(13, 5, kAnswer);
+        c.disc(14);
+        c.disc(15);
+        c.disc(16);
+        c.misc(1, 3, 0x8C020000);
+        c.raw(0, 0, 3, 2);                                  // goes to the handler of group 3
+        c.raw(0, 0, 9, 1);
+        c.misc(0);
+        CHECK(c.bit14);
+        CHECK_EQ(c.dmaSeen, 0);
+        c.work();                                           // a call 3 or 9 between didn't drop it either
+        CHECK_EQ(c.dmaSeen, 1);
+    }
+    for (const uint32_t call : { 7u, 1u })                  // (f) call 7 and call 1 clear as call 2 does, also with an id that means nothing
+        for (const uint32_t id : { 0u, 77u })
+        {
+            Console c;
+            c.gdrom();
+            const uint32_t read = readEnded(c);
+            c.setWords(kAnswer, { 9, 9, 9, 9 });
+            CHECK_EQ(c.disc(call, id, kAnswer), 0u);
+            CHECK(!c.bit14);
+            CHECK_EQ(c.dmaSeen, 1);
+            c.work();
+            CHECK_EQ(c.ask(read), 2u);
+            CHECK_EQ(c.dmaSeen, 1);
+        }
+    {   // (g) a host without disc_dma_seen: nothing breaks, the answers are the same, bit 14 stays for the program
+        Console c;
+        c.gdrom();
+        c.host.disc_dma_seen = nullptr;
+        const uint32_t id = readEnded(c);
+        c.work();
+        c.disc(7, id, kAnswer);
+        CHECK_EQ(c.ask(id), 2u);
+        CHECK(c.bit14);
+        CHECK_EQ(c.dmaSeen, 0);
+        CHECK(c.holds(0x8C400000, 45100, 4096));
+    }
+}
+
+// (h) E39: the program's functions run as before. K's table and a function set once, both with and without disc_dma_seen
+void functionsUnchanged()
+{
+    for (const bool seen : { true, false })
+        for (const bool handler : { true, false })
+            for (uint32_t pieces = 1; pieces <= 3; ++pieces)
+            {
+                Console c;
+                c.gdrom();
+                if (!seen) c.host.disc_dma_seen = nullptr;
+                const uint32_t id = openStream(c, 28, pieces * 2);
+                if (!handler) c.disc(5, kF, kV);            // set once beforehand (S25)
+                for (uint32_t i = 0; i < pieces; ++i)
+                {
+                    almost(c, id, i, 6);
+                    c.work();                               // the picture handler: ends the piece
+                    CHECK(c.bit14);
+                    CHECK_EQ(c.ask(id), 3u);
+                    c.work();                               // irq
+                    CHECK_EQ(c.ask(id), i + 1 == pieces ? 2u : 3u);
+                    if (handler) c.disc(5, kF, kV);
+                    CHECK_EQ(runs(c, kRunF), i + 1);        // one run for each piece, as in the sixth round
+                    CHECK_EQ(runs(c, "dma"), i + 1);
+                    CHECK_EQ(c.dmaSeen, seen ? int(i + 1) : 0);
+                    CHECK_EQ(c.bit14, !seen);
+                }
+                Events expected;
+                for (uint32_t i = 0; i < pieces; ++i) { expected.push_back("dma"); expected.push_back(kRunF); }
+                CHECK(c.events == expected);
+                CHECK(c.holds(kBuffer, 45000, pieces * kPieceBytes));
+            }
+}
+
 // T29 and hostile values: two consoles get the same calls and must stay alike; nothing is written outside main memory
 void randomCalls()
 {
@@ -1041,9 +1209,11 @@ void randomCalls()
                                  0x8D000000, 0x7FFFFFFF, 0x80000000, 0xFFFFFFFF, 0xFFFFFF00, kWords, 0x1000000, 0x200000 };
     const uint32_t numbers[] = { 16, 17, 19, 20, 21, 22, 23, 24, 28, 28, 28, 29, 33, 34, 37, 37 };
     Console a, b;
+    b.host.disc_dma_seen = nullptr;                         // E37, E39: a host without it hears and sees exactly the same
     std::vector<uint32_t> heard[2];
     for (Console* c : { &a, &b })
     {
+        bool unseen = false;                                // E38 as a model: what `a` should do with each call
         Dice dice{ std::mt19937(29) };
         const auto any = [&] { return dice() % 8 ? corners[dice() % std::size(corners)] : dice(); };
         c->gdrom();
@@ -1065,13 +1235,24 @@ void randomCalls()
                 r4 = kind == 0 ? numbers[dice() % std::size(numbers)] : id;
                 r5 = kind == 2 ? kAnswer : kWords;
             }
+            const size_t eventsBefore = c->events.size();
+            const int seenBefore = c->dmaSeen;
             const DcBiosRegs r = c->raw(r4, r5, group, what);
+            if (c == &a)                                    // only 1, 2 and 7 of the disc group clear, and only an end of an earlier call
+            {
+                const bool clears = group == 0 && (what == 1 || what == 2 || what == 7) && unseen;
+                CHECK_EQ(c->dmaSeen - seenBefore, clears ? 1 : 0);
+                const bool ended = std::count(c->events.begin() + std::ptrdiff_t(eventsBefore), c->events.end(), std::string("dma")) > 0;
+                unseen = (unseen && !clears) || ended;
+                CHECK_EQ(c->bit14, unseen);                 // nobody else clears bit 14 here
+            }
             if (group == 0 && what == 0 && int32_t(r.r[0]) > 0) id = r.r[0];
             heard[c == &a ? 0 : 1].push_back(r.r[0]);
         }
     }
     CHECK(heard[0] == heard[1] && a.memory == b.memory && a.events == b.events && a.lines == b.lines);
     CHECK(a.events.size() > 1000 && a.reads.size() > 1000 && a.lines.size() < 300);
+    CHECK(a.dmaSeen > 100 && b.dmaSeen == 0);               // the model above was really put to work
 }
 } // namespace
 
@@ -1094,6 +1275,8 @@ int main()
     callFive();
     sound();
     handlersAndTheRest();
+    interruptSeen();
+    functionsUnchanged();
     randomCalls();
     return report("dcb2");
 }

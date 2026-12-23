@@ -69,6 +69,7 @@ typedef struct DcBiosHost               // what the machine offers; `m` is passe
     int (*disc_read_whole)(void* m, uint32_t sector, uint32_t count, uint8_t* out);     // 2352 bytes a sector, music too; 0 = failed
     uint32_t (*disc_ready_at)(void* m, uint32_t sector, uint32_t count);           // cycles from now until such a read is done
     void (*disc_dma_done)(void* m);                             // raises the interrupt "the disc's DMA transfer is done"
+    void (*disc_dma_seen)(void* m);                             // clears that interrupt's state, nothing else; may be NULL
 
     // Music on the disc. The machine plays and keeps the time; a unit only passes on what the program wants
     void (*sound_play)(void* m, uint32_t first, uint32_t end, int repeats);        // first <= sector < end; repeats 0: once

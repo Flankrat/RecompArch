@@ -38,6 +38,8 @@ struct PretendMachine
     uint32_t cyclesPerSector = 1000;
     std::vector<std::pair<uint32_t, uint32_t>> asked, reads;        // disc_ready_at, disc_read(_whole)
     std::vector<std::string> events;                        // interrupts and program functions, in order
+    bool bit14 = false;                                     // the DMA-end interrupt's state: disc_dma_done sets it, disc_dma_seen or the program's handler clears it
+    int dmaSeen = 0;                                        // how often disc_dma_seen came (not in `events`, so their lists stay as they were)
 
     int sound = DC_SOUND_NONE;
     uint32_t playFirst = 0, playEnd = 0;
@@ -108,7 +110,8 @@ struct PretendMachine
         h.disc_has_whole = [](void* m) { return int(of(m).whole); };
         h.disc_read_whole = [](void* m, uint32_t s, uint32_t c, uint8_t* out) { return of(m).whole ? of(m).read(s, c, out, 2352) : 0; };
         h.disc_ready_at = [](void* m, uint32_t s, uint32_t c) { of(m).asked.push_back({ s, c }); return uint32_t(uint64_t(c) * of(m).cyclesPerSector); };
-        h.disc_dma_done = [](void* m) { of(m).events.push_back("dma"); };
+        h.disc_dma_done = [](void* m) { of(m).events.push_back("dma"); of(m).bit14 = true; };
+        h.disc_dma_seen = [](void* m) { ++of(m).dmaSeen; of(m).bit14 = false; };     // clearing twice changes nothing
         h.sound_play = [](void* m, uint32_t first, uint32_t end, int repeats)
         {
             PretendMachine& x = of(m);

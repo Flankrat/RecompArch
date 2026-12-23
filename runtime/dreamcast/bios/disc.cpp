@@ -2,7 +2,7 @@
 // RecompArch. disc.cpp: the disc calls and the miscellaneous group (unit DCB2).
 // Written from the behaviour note cleanroom-impl/dreamcast-dcb2/NOTE.md and its ANSWERS.md, and from nothing else.
 // Numbers in brackets are the note's; R and a number is a row of the second or third round of
-// answers, F and a word one of the fourth, S and a number a rule of the sixth.
+// answers, F and a word one of the fourth, S and a number a rule of the sixth, E and a number one of the eighth.
 //
 // The drive has one job at a time. Only call 2 moves it on; its outcome waits in a small ring until call 1 asks.
 #include "dreamcast/dc_bios.h"
@@ -148,6 +148,7 @@ struct DcBiosDisc
     SectorFormat format;
     EndFunction afterDma, afterProcessor;                   // kept for the pieces still to come
     DmaEnd waitingEnd = DmaEnd::None;                       // never a piece while afterDma has a function
+    bool dmaEndUnseen = false;                              // disc_dma_done was made and no later call 1, 2 or 7 has told the host it is seen (E38)
     std::array<uint32_t, kLastProgramGroup + 1> handlers{};
     uint64_t logged[kLogKinds] = {};                        // a bit for each number; 63 stands for all from there on
 
@@ -157,6 +158,8 @@ private:
     void logOnce(const DcBiosHost* host, LogKind kind, uint32_t number, const char* text);
     uint32_t notAvailable(const DcBiosHost* host, LogKind kind, uint32_t number, const char* what);
     void countAsking(const DcBiosHost* host);
+    void reportDmaEnd(const DcBiosHost* host);
+    void dmaEndSeen(const DcBiosHost* host);
 
     uint32_t miscellaneous(const DcBiosHost* host, const DcBiosRegs& in);
     uint32_t setHandler(uint32_t group, uint32_t address);
@@ -216,6 +219,24 @@ void DcBiosDisc::countAsking(const DcBiosHost* host)
     else logOnce(host, kLogDetail, 4, "bios: the program keeps asking for a piece of a disc stream (calls 7, 13) and never makes call 2, which would move it on");
 }
 
+// ==== the DMA-end interrupt (10.2, E37 to E39)
+
+// The only way to raise it: the host hears of the end, and the unit remembers that nobody has seen it yet (E38)
+void DcBiosDisc::reportDmaEnd(const DcBiosHost* host)
+{
+    host->disc_dma_done(host->m);
+    dmaEndUnseen = true;
+}
+
+// Calls 1, 2 and 7 come here before they do anything, so an end raised in this very call can't be cleared by it:
+// the program's own handler gets its chance first. Two ends are one mark, so one clearing (E38). Nothing else changes (E39)
+void DcBiosDisc::dmaEndSeen(const DcBiosHost* host)
+{
+    if (!dmaEndUnseen) return;
+    dmaEndUnseen = false;
+    if (host->disc_dma_seen) host->disc_dma_seen(host->m);  // E37: a host may have none
+}
+
 // ==== sorting the calls (section 1)
 
 void DcBiosDisc::call(const DcBiosHost* host, DcBiosRegs& regs)
@@ -251,13 +272,14 @@ uint32_t DcBiosDisc::discCall(const DcBiosHost* host, const DcBiosRegs& in)
     switch (in.r[7])
     {
     case 0: return handIn(host, a, b);
-    case 1: return ask(host, a, b);
-    case 2: work(host); return 0;
+    case 1: dmaEndSeen(host); return ask(host, a, b);
+    case 2: dmaEndSeen(host); work(host); return 0;
     case 3: forgetAll(); return 0;
     case 4: return driveState(host, a);
     case 5: setDmaFunction(host, { a, b }); return 0;
     case 6: return movePiece(host, a, b, kStreamDma);
-    case 7: case 13: countAsking(host); return pieceState(host, a, b);
+    case 7: dmaEndSeen(host); countAsking(host); return pieceState(host, a, b);
+    case 13: countAsking(host); return pieceState(host, a, b);      // by the processor: never an end to clear (E38 names 1, 2, 7)
     case 8: return breakOff(a);
     case 9: forgetAll(); return 0;
     case 10: return sectorFormat(host, a);
@@ -426,7 +448,7 @@ void DcBiosDisc::endRead(const DcBiosHost* host)
     const bool dma = job.byDma();
     finish(true, bytes);
     if (!dma) return;
-    host->disc_dma_done(host->m);
+    reportDmaEnd(host);
     waitingEnd = DmaEnd::Read;                              // S28
 }
 
@@ -539,7 +561,7 @@ void DcBiosDisc::endPiece(const DcBiosHost* host)
         if (s.at != s.end) run(afterProcessor);             // S20; after the last piece the program's library does it itself (S21)
         return;
     }
-    host->disc_dma_done(host->m);
+    reportDmaEnd(host);
     run(afterDma);                                          // S25
     waitingEnd = afterDma.address ? DmaEnd::None : DmaEnd::Piece;
 }
