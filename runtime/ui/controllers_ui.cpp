@@ -545,16 +545,18 @@ void GbaSettings()
 // its own mapping (Configure). Shown when the build has such games.
 void XboxSection()
 {
-    // (the PlayStation only while the hub shows it: an unfinished console is left out, rom_games.h RomConsole_At)
-    static const bool playStation = [] {
+    // (these two only while the hub shows them: an unfinished console is left out, rom_games.h RomConsole_At)
+    static const auto shown = [](const char* console) {
         for (size_t i = 0; const RomConsole* c = RomConsole_At(i); i++)
-            if (!std::strcmp(c->console, "ps1")) return AppInfo::kHasPlayStation;
+            if (!std::strcmp(c->console, console)) return true;
         return false;
-    }();
+    };
+    static const bool playStation = AppInfo::kHasPlayStation && shown("ps1");
+    static const bool nds = AppInfo::kHasNds && shown("nds");
     static const bool any = [] {
         for (size_t i = 0; i < kGameCount; i++)
             if (Game_IsExternal(kGames[i])) return true;
-        return AppInfo::kHasGameBoy || AppInfo::kHasGenesis || playStation || AppInfo::kHasNds;
+        return AppInfo::kHasGameBoy || AppInfo::kHasGenesis || playStation || nds;
     }();
     if (!any) return;
     const ControllerKind& k = XboxPad_Kind();
@@ -565,7 +567,7 @@ void XboxSection()
         if (AppInfo::kHasGameBoy) games.push_back("Game Boy");
         if (AppInfo::kHasGenesis) games.push_back("Genesis");
         if (playStation) games.push_back("PlayStation");
-        if (AppInfo::kHasNds) games.push_back("Nintendo DS");
+        if (nds) games.push_back("Nintendo DS");
         std::string s = "Xbox Controllers (";
         for (size_t i = 0; i < games.size(); i++) s += (i == 0 ? "" : i + 1 == games.size() ? " and " : ", ") + games[i];
         return s + " games)";
