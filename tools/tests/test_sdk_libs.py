@@ -116,7 +116,8 @@ class ExactTest(unittest.TestCase):
 
     def test_split_needs_its_name_listed(self):
         # another name's code split that early stays unnamed; from half its length on it is named
-        self.assertEqual(self.named((0x802AAD5C, LONG[:25]), (0x802AAD5C + 100, LONG[25:])), {})
+        for n in (25, 40, 67):
+            self.assertEqual(self.named((0x802AAD5C, LONG[:n]), (0x802AAD5C + 4 * n, LONG[n:])), {}, n)
         self.assertEqual(self.named((0x802AAD5C, LONG[:68]), (0x802AAD5C + 272, LONG[68:])), {0x802AAD5C: 'XDFifoWrapCheck'})
 
 

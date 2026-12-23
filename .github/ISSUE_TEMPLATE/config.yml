@@ -1,0 +1,6 @@
+# The page "New issue" shows: the forms in this folder, and this link. No empty issues.
+blank_issues_enabled: false
+contact_links:
+  - name: "Did a game crash or misbehave? Send a report from RecompArch"
+    url: https://github.com/Flankrat/RecompArch#crash-reports
+    about: "In RecompArch, open Help > Reports... and press Send. It adds the details we need. Use the problem form only for what that report can't cover."

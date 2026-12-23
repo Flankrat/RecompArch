@@ -21,7 +21,7 @@ sys.path.insert(0, HERE)
 
 import psp_vfpu_cases as made_up  # noqa: E402
 from cxx_compiler import find_cxx  # noqa: E402
-from mips import allegrex, vfpu  # noqa: E402
+from mips import allegrex, isa, vfpu  # noqa: E402
 
 RUNTIME = os.path.join(os.path.dirname(TOOLS), 'runtime')
 CXX = find_cxx()
@@ -43,12 +43,13 @@ def run_cxx(source):
 class Decoding(unittest.TestCase):
     def test_no_word_means_two_things(self):
         for a, b in itertools.combinations(allegrex.ROWS, 2):
-            both = a[1] & b[1]
-            self.assertNotEqual(a[2] & both, b[2] & both, f'{a[0]} and {b[0]}')
+            both = a.mask & b.mask
+            self.assertNotEqual(a.match & both, b.match & both, f'{a.name} and {b.name}')
+        self.assertEqual(isa.check_table(allegrex.ALLEGREX), [])
 
     def test_known_words(self):
         for word, name in ((0x7C831820, 'wsbh'), (0x00221002, 'rotr'), (0x00021042, None), (0x7C021520, 'bitrev'),
-                           (0x7C021420, 'seb'), (0x7C021620, 'seh'), (0x0043102C, 'max'), (0x46020000, 'add.s'), (0x49000000, 'bvf'),
+                           (0x7C021420, 'seb'), (0x7C021620, 'seh'), (0x0043102C, 'max'), (0x46020000, 'add.s'), (0x46200000, None), (0x49000000, 'bvf'),
                            (0xD8A40000, 'lv_q'), (0x60010080 | 0x8000, 'vadd'), (0xF3860080 | 0x8000, 'vmzero'), (0xFFFF0000, 'vflush'),
                            (0x24020001, None), (0xD0190000, None)):
             self.assertEqual(allegrex.lookup(word), name, f'{word:08X}')
@@ -63,13 +64,13 @@ class Decoding(unittest.TestCase):
         up, down = vfpu.matrix_regs(0x04, 4), vfpu.matrix_regs(0x24, 4)
         self.assertEqual([list(x) for x in zip(*up)], down)
 
+    def test_what_is_left_to_the_interpreter(self):
+        self.assertEqual(sorted(allegrex.interpreted_only()), ['halt', 'mfic', 'mtic'])
+
     def test_vector_branches(self):
         for word, want in ((0x49000000, ('!((MIPS_VCTRL(3) >> 0) & 1)', False)), (0x49150000, ('((MIPS_VCTRL(3) >> 5) & 1)', False)),
                            (0x490E0000, ('!((MIPS_VCTRL(3) >> 3) & 1)', True)), (0x49130000, ('((MIPS_VCTRL(3) >> 4) & 1)', True))):
             self.assertEqual(vfpu.branch_condition(word), want, f'{word:08X}')
-
-    def test_every_vector_instruction_has_code(self):
-        self.assertFalse([n for n in allegrex.interpreted_only() if n in {r[0] for r in vfpu.ROWS}])
 
 
 class PendingPrefix(unittest.TestCase):
@@ -93,7 +94,7 @@ class PendingPrefix(unittest.TestCase):
     def test_a_prefix_from_a_register_is_left_to_the_interpreter(self):
         p = vfpu.Prefixes()
         vfpu.emit(0x48E20080, p)        # mtvc r2, the S prefix
-        self.assertEqual(vfpu.emit(self.VADD, p), [f'MIPS_INTERP({vfpu.hexu(self.VADD)});'])
+        self.assertEqual(vfpu.emit(self.VADD, p), [f'MIPS_INTERP(s, {vfpu.hexu(self.VADD)});'])
         self.assertTrue(p.is_default())
 
     def test_only_the_bits_that_exist(self):

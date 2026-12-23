@@ -77,6 +77,8 @@ GAME = [
     'last_register', m.mtspr(903, 3), m.li(3, 0), m.mfspr(3, 903), m.BLR,
     # post(flag, box, value): like send, with the lighter barrier
     'post', m.stw(5, 0, 4), m.LWSYNC, m.stw(5, 0, 3), m.BLR,
+    # reserve_other(word, other): a store to another address ends the hold on the word too; r8: CR after the store to the word
+    'reserve_other', m.lwarx(5, 0, 3), m.addi(5, 5, 1), m.stwcx_(5, 0, 4), m.stwcx_(5, 0, 3), m.mfcr(8), m.BLR,
     # take(): the address of a function nothing else names
     'take', m.lis(3, 0), m.addi(3, 3, 0), m.BLR, 'only', m.li(3, 88), m.BLR,
     # core(): which core this is
@@ -120,7 +122,7 @@ def game_file():
     f.relocate(text, at('help'), f.imports('helper', ['Help'])[0], m.REL24)
     f.exports({name: (text, m.TEXT + at(name)) for name in
                ('start', 'count_up', 'send', 'receive', 'send_number', 'announce', 'look', 'wait_fixed', 'pick', 'ping', 'pong', 'spin',
-                'spin3', 'zero', 'reserve', 'last_register', 'post', 'take', 'core', 'say', 'help', 'pairs', 'lost')})
+                'spin3', 'zero', 'reserve', 'reserve_other', 'last_register', 'post', 'take', 'core', 'say', 'help', 'pairs', 'lost')})
     return f.build()
 
 
@@ -356,6 +358,10 @@ int main(int, char** argv)
         e.ppc.r[3] = word; e.ppc.r[4] = box;
         Find(RESERVE)(e.ppc, base);
         printf("CR %x %x %x, words %u %u\n", e.ppc.r[8] >> 28, e.ppc.r[9] >> 28, e.ppc.r[10] >> 28, ld32n(base, word), ld32n(base, box));
+        e = Fresh(0);
+        e.ppc.r[3] = word; e.ppc.r[4] = box;
+        Find(RESERVE_OTHER)(e.ppc, base);
+        printf("CR %x, words %u %u\n", e.ppc.r[8] >> 28, ld32n(base, word), ld32n(base, box));
     }
     printf("UGQR7 %x\n", Call(0, LAST_REGISTER, 0x70007));
     printf("only %u\n", Call(0, Call(0, TAKE)));
@@ -406,6 +412,7 @@ spun, scheduler asked 9 and 29 times
 turned often
 cleared 255 0 0 255
 CR 0 2 1, words 6 5
+CR 0, words 6 5
 UGQR7 70007
 only 88
 pick 10 20 30 -1
@@ -492,6 +499,17 @@ class AnalysisTest(unittest.TestCase):
         self.assertEqual([f['start'] for f in helper], [0x0A000000])
         self.assertEqual({f['start'] - m.TEXT: f.get('name') for f in game}[at('say')], 'say')
 
+    def test_a_function_only_an_instruction_pair_names(self):
+        """Nothing else says that a function starts there: the code before it runs on into it."""
+        f = m.Rpx()
+        text = f.text([m.lis(3, 0), m.addi(3, 3, 0), m.BLR, m.li(4, 1), m.li(5, 2), m.BLR])
+        code = f.symbol('', m.TEXT, text)
+        f.relocate(text, 2, code, m.HA, 16)
+        f.relocate(text, 6, code, m.LO, 16)
+        f.exports({'take': (text, m.TEXT), 'before': (text, m.TEXT + 12)})
+        program = cafe_recomp.CafeProgram(rpx.link([rpx.Module(f.build(), 'g.rpx')]))
+        self.assertEqual([x['start'] - m.TEXT for x in program.functions[0]], [0, 12, 16])
+
     def test_summary(self):
         summary = self.program.summary()
         self.assertEqual(summary['in_functions'], summary['code_words'])
@@ -526,9 +544,18 @@ class CoverageTest(unittest.TestCase):
         missing = {name for name, *_ in OPCODES if name not in recomp.INSTRUCTION_TRANSLATORS}
         self.assertEqual(missing, {'fsqrt', 'fsqrts'})
 
-    def test_barriers(self):
+    def test_cache_lines(self):
+        """Of the instructions about the data cache only dcbz does something a program can see."""
+        def dcb(xo):
+            return 31 << 26 | 3 << 16 | 4 << 11 | xo << 1
+        body = self.body(dcb(86), dcb(54), dcb(278), dcb(246), m.dcbz(3, 4), m.BLR)
+        self.assertEqual(sum('ea' in line for line in body), 1, body)
+        self.assertEqual(sum('espresso_dcbz(base, ea);' in line for line in body), 1, body)
+
+    def body(self, *code):
+        """The lines written for some instructions."""
         class Unit:
-            far_jumps, words = {}, [m.SYNC, m.LWSYNC, m.EIEIO, m.ISYNC, m.BLR]
+            far_jumps, words = {}, code
 
             def __init__(self):
                 self.dol = self
@@ -538,8 +565,10 @@ class CoverageTest(unittest.TestCase):
 
             def is_func(self, address):
                 return False
-        body = cafe_recomp.EspressoGen(Unit(), {'start': 0, 'end': 20}).gen()
-        self.assertEqual([e.strip() for e in body.entries[1:5]],
+        return [e.strip() for e in cafe_recomp.EspressoGen(Unit(), {'start': 0, 'end': 4 * len(code)}).gen().entries]
+
+    def test_barriers(self):
+        self.assertEqual(self.body(m.SYNC, m.LWSYNC, m.EIEIO, m.ISYNC, m.BLR)[1:5],
                          ['ESPRESSO_SYNC();', 'ESPRESSO_LWSYNC();', 'ESPRESSO_LWSYNC();', 'ESPRESSO_ISYNC();'])
 
 
@@ -565,8 +594,8 @@ class CommandLineTest(unittest.TestCase):
             done = subprocess.run([sys.executable, os.path.join(ROOT, 'tools', 'cafe_recomp.py'), folder, output],
                                   capture_output=True, text=True, check=True)
             self.assertIn('1 system functions', done.stdout)
-            self.assertEqual(sorted(os.listdir(output)), ['cafe_code.h', 'cafe_code_000.cpp', 'cafe_tables.cpp',
-                                                          'functions.json', 'report.json'])
+            self.assertEqual(sorted(os.listdir(output)), ['cafe_code.h', 'cafe_code_000.cpp', 'cafe_image.bin',
+                                                          'cafe_tables.cpp', 'functions.json', 'report.json'])
             with open(os.path.join(output, 'report.json'), encoding='utf-8') as report:
                 self.assertEqual(json.load(report)['missing'], [])
 
