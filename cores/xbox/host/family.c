@@ -46,6 +46,7 @@
 #include "boot.h"
 #include "xk_host.h"
 #include "xbox_settings.h"
+#include "xbox_renderer.h"   /* which renderer draws (the graphics card by default) */
 
 /* xboxrecomp with RecompArch's patches: the framebuffer window's frames (0006, video_player.h)
  * and the APU's final mix (0007, apu_core.c) */
@@ -593,7 +594,7 @@ static void apply_switches(void)
     const char *filter = row_value("texture_filter", "nearest");
     const int bilinear = strcmp(filter, "bilinear") == 0;
     const char *aniso = strcmp(filter, "aniso8") == 0 ? "8" : strcmp(filter, "aniso16") == 0 ? "16" : NULL;
-    set_switch("RECOMP_XBOX_GPU", strcmp(row_value("renderer", "software"), "gpu") == 0 ? "1" : NULL, "renderer");
+    set_switch("RECOMP_XBOX_GPU", xbox_renderer_switch(row_value("renderer", XBOX_RENDERER_DEFAULT)), "renderer");
     set_switch("RECOMP_TEX_BILINEAR", bilinear ? "1" : NULL, "texture_filter");
     set_switch("RECOMP_TEX_ANISO", aniso, "texture_filter");   /* (implies bilinear in xboxrecomp) */
     set_switch("RECOMP_VIDEO_WIDESCREEN", strcmp(row_value("widescreen", "0"), "1") == 0 ? "1" : NULL, "widescreen");
@@ -646,27 +647,41 @@ static void last_words(void)
     log_drain();
 }
 
-/* Who draws: RecompArch's renderer on the graphics card when the player chose it (RECOMP_XBOX_GPU=1),
- * else, or when that can't be used here, xboxrecomp's software rasteriser. Its finished pictures go
- * into the game's framebuffer in guest memory, so everything after it (the window path, the hub) is
- * the same for both. (If the graphics card fails later on, nv2a_vk.c says so and hands back.) */
+/* Who draws (xbox_renderer.h): RecompArch's renderer on the graphics card, the default, unless the
+ * player chose software (RECOMP_XBOX_GPU=0); xboxrecomp's software rasteriser also when the graphics
+ * card can't be used here. Its finished pictures go into the game's framebuffer in guest memory, so
+ * everything after it (the window path, the hub) is the same for both. (If the graphics card fails
+ * later on, nv2a_vk.c says so and hands back to the software rasteriser.) */
+#ifdef RECOMP_XBOX_VULKAN
+static int start_gpu(void *unused)
+{
+    (void)unused;
+    if (!nv2a_vk_start((uint8_t *)xbox_GetMemoryOffset())) return 0;
+    nv2a_vk_write_back(1);
+    return 1;
+}
+#endif
+
 static void choose_renderer(void)
 {
-    const char *want = getenv("RECOMP_XBOX_GPU");
     char line[256];
-    if (!want || atoi(want) <= 0) {
-        s_host->log(s_host, RA_LOG_INFO, "xbox", "renderer: software");
+#ifdef RECOMP_XBOX_VULKAN
+    const int got = xbox_renderer_pick(getenv("RECOMP_XBOX_GPU"), start_gpu, NULL);
+#else
+    const int got = xbox_renderer_pick(getenv("RECOMP_XBOX_GPU"), NULL, NULL);
+#endif
+    if (got == XBOX_RENDERER_SOFTWARE_CHOSEN) {
+        s_host->log(s_host, RA_LOG_INFO, "xbox", "renderer: software (chosen)");
         return;
     }
-#ifdef RECOMP_XBOX_VULKAN
-    if (nv2a_vk_start((uint8_t *)xbox_GetMemoryOffset())) {
-        nv2a_vk_write_back(1);
+    if (got == XBOX_RENDERER_GPU) {
         s_host->log(s_host, RA_LOG_INFO, "xbox", "renderer: graphics card (Vulkan)");
         return;
     }
-    snprintf(line, sizeof(line), "renderer: software, not the graphics card as set: %s", nv2a_vk_why());
+#ifdef RECOMP_XBOX_VULKAN
+    snprintf(line, sizeof(line), "renderer: software, the graphics card can't be used here: %s", nv2a_vk_why());
 #else
-    snprintf(line, sizeof(line), "renderer: software, not the graphics card as set: this build has no graphics-card renderer");
+    snprintf(line, sizeof(line), "renderer: software, the graphics card can't be used here: this build has no graphics-card renderer");
 #endif
     s_host->log(s_host, RA_LOG_WARN, "xbox", line);
 }

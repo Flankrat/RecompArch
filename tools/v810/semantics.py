@@ -24,6 +24,7 @@ FLOAT = {"ADDF.S": "v810_addf", "SUBF.S": "v810_subf", "MULF.S": "v810_mulf", "D
 LOAD = {"LD.B": "(uint32_t)(int32_t)(int8_t)V810_RD8(c, %s)", "LD.H": "(uint32_t)(int32_t)(int16_t)V810_RD16(c, %s & ~1u)",
         "LD.W": "V810_RD32(c, %s & ~3u)", "IN.B": "(uint8_t)V810_IN8(c, %s)", "IN.H": "(uint16_t)V810_IN16(c, %s & ~1u)",
         "IN.W": "V810_IN32(c, %s & ~3u)"}
+SIZE = {"B": 1, "H": 2, "W": 4}  # bytes moved by a load, store, IN or OUT, by its name's last letter
 STORE = {"ST.B": "V810_WR8(c, %s, (uint8_t)%s);", "ST.H": "V810_WR16(c, %s & ~1u, (uint16_t)%s);",
          "ST.W": "V810_WR32(c, %s & ~3u, %s);", "OUT.B": "V810_OUT8(c, %s, (uint8_t)%s);",
          "OUT.H": "V810_OUT16(c, %s & ~1u, (uint16_t)%s);", "OUT.W": "V810_OUT32(c, %s & ~3u, %s);"}
@@ -74,6 +75,12 @@ class Ctx:
     def time(self, what):
         self.out("v810_time(c, V810_T_%s);" % what)
 
+    def time_long(self, what):   # multiplication, division and the float group: a load behind it waits less
+        self.out("v810_time_long(c, V810_T_%s);" % what)
+
+    def time_jump(self, to):     # a jump taken, to `to` (one more clock to a word's second half, cache on)
+        self.out("v810_time_jump(c, %s);" % to)
+
 
 def emit(insn, x):
     name = insn.name
@@ -86,7 +93,7 @@ def emit(insn, x):
         x.time("ONE")
         x.set_reg2("%s + %s" % (x.reg1(), operand if name == "MOVEA" else "(%s << 16)" % operand))
     elif name in TWO:
-        x.time("MUL" if name.startswith("MUL") else "ONE")
+        x.time_long("MUL") if name.startswith("MUL") else x.time("ONE")
         x.set_reg2("%s(c, %s, %s)" % (TWO[name], x.reg1() if name == "ADDI" else x.reg2(), operand))
     elif name in LOGIC:
         x.time("ONE")
@@ -103,7 +110,7 @@ def emit(insn, x):
         x.out("    v810_raise(c, 0xFF80, 0xFFFFFF80u, %s);" % x.here())
         x.leave()
         x.out("}")
-        x.time(name)
+        x.time_long(name)
         x.set_reg2("v810_%s(c, %s, divisor)" % (name.lower(), x.reg2()))
     elif name == "SETF":
         x.time("ONE")
@@ -113,30 +120,31 @@ def emit(insn, x):
         if insn.cond == 13:  # never: the V810's NOP
             x.time("ONE")
         elif insn.cond == 5:
-            x.time("JUMP")
+            x.time_jump(x.target())
             return x.jump(x.target())
         else:
             x.out("if (%s) {" % COND[insn.cond])
-            x.time("JUMP")
+            x.time_jump(x.target())
             x.jump(x.target())
             x.out("}")
             x.time("ONE")
     elif name in ("JR", "JAL"):
-        x.time("JUMP")
+        x.time_jump(x.target())
         if name == "JAL":
             x.set_reg(31, x.after())
         return x.jump(x.target())
     elif name == "JMP":
-        x.time("JUMP")
-        return x.jump("%s & ~1u" % operand)
+        x.out("uint32_t to = %s & ~1u;" % operand)
+        x.time_jump("to")
+        return x.jump("to")
 
     elif name in LOAD:
         x.out("uint32_t v = %s;" % (LOAD[name] % ("(%s + %s)" % (x.reg1(), operand))))
-        x.out("v810_time_load(c);")
+        x.out("v810_time_%s(c, %d);" % ("in" if name.startswith("IN") else "load", SIZE[name[-1]]))
         x.set_reg2("v")
     elif name in STORE:
         x.out(STORE[name] % ("(%s + %s)" % (x.reg1(), operand), x.reg2()))
-        x.out("v810_time_store(c);")
+        x.out("v810_time_%s(c, %d);" % ("out" if name.startswith("OUT") else "store", SIZE[name[-1]]))
     elif name == "CAXI":  # compare and exchange, in one go as far as anybody else on the bus can tell
         x.out("uint32_t at = (%s + %s) & ~3u;" % (x.reg1(), operand))
         x.out("uint32_t v = V810_RD32(c, at);")
@@ -146,10 +154,10 @@ def emit(insn, x):
         x.set_reg2("v")
 
     elif name == "CMPF.S":
-        x.time("CMPF")
+        x.time_long("CMPF")
         _float(x, "v810_cmpf(c, %s, %s)" % (x.reg2(), operand), None)
     elif name in FLOAT:
-        x.time(FLOAT[name][5:].upper())
+        x.time_long(FLOAT[name][5:].upper())
         x.out("uint32_t v = 0;")
         args = operand if name in ("CVT.WS", "CVT.SW", "TRNC.SW") else "%s, %s" % (x.reg2(), operand)
         _float(x, "%s(c, %s, &v)" % (FLOAT[name], args), "v")
@@ -161,19 +169,19 @@ def emit(insn, x):
         x.out("if (!v810_%s(c, %d)) {" % ("search" if n < 8 else "bits", n))
         x.jump(x.here())
         x.out("}")
-    elif name == "XB":
-        x.time("XB")
+    elif name == "XB":  # XB, XH, REV and MPYHW belong to the float group (Beetle's FPP): "long" behind them
+        x.time_long("XB")
         x.out("uint32_t v = %s;" % x.reg2())
         x.set_reg2("(v & 0xFFFF0000u) | (v >> 8 & 0xFF) | (v & 0xFF) << 8")
     elif name == "XH":
-        x.time("ONE")
+        x.time_long("XH")
         x.out("uint32_t v = %s;" % x.reg2())
         x.set_reg2("v >> 16 | v << 16")
     elif name == "REV":
-        x.time("REV")
+        x.time_long("REV")
         x.set_reg2("v810_reverse(%s)" % operand)
     elif name == "MPYHW":
-        x.time("MPYHW")
+        x.time_long("MPYHW")
         x.set_reg2("%s * ((%s & 0x1FFFFu) ^ 0x10000u) - (%s << 16)" % (x.reg2(), operand, x.reg2()))
 
     elif name in ("CLI", "SEI"):
@@ -196,6 +204,7 @@ def emit(insn, x):
     elif name == "HALT":
         x.time("ONE")
         x.out("c->halted = 1;")
+        x.out("c->halt_wait = 0;")  # it stops when the console says so (V810_HALT_STOPS)
         x.out("c->pc = %s;" % x.after())
         return x.leave()
     else:

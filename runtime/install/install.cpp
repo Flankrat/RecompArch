@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "install.h"
+#include "game_file.h"
 #include "game.h"
 #include "releases.h"
 #include "local_games.h"
@@ -50,7 +51,7 @@ static std::string PlainGameId(const char* id)
 // Rom_Endings: a hidden one's files aren't offered). (Linux's file dialog has its own list:
 // platform/linux/ui.cpp)
 static const std::wstring kInstallImageFilterText = [] {
-    std::wstring s = L"*.iso;*.rvz;*.wia;*.wbfs;*.ciso;*.gcz;*.nfs;*.xiso;default.xex;default.xbe";
+    std::wstring s = L"*.iso;*.gcm;*.rvz;*.wia;*.wbfs;*.ciso;*.gcz;*.nfs;*.tgc;*.xiso;default.xex;default.xbe";
     for (const std::string& e : Rom_Endings()) s += L";*." + std::wstring(e.begin(), e.end());   // (the endings are plain letters)
     return s;
 }();
@@ -94,10 +95,9 @@ OwnedDiscHandle OpenDisc(const fs::path& image, std::string& error)
     // a file given as an open descriptor (/proc/self/fd/<n>: the Android app passes the file
     // the player picked this way, as it may not open the file's own path): read through a dup
     // of the descriptor itself, as nod would otherwise open the path again by its name
-    std::string path = image.string();
-    if (path.starts_with("/proc/self/fd/"))
+    if (const int handed = GameFile_Descriptor(image); handed >= 0)
     {
-        int fd = dup(atoi(path.c_str() + 14));
+        int fd = dup(handed);
         if (fd < 0)
         {
             error = "no access to the file";
