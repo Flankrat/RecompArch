@@ -223,7 +223,8 @@ def superfx():
     program belongs to it (the 65816 reads 0s and 1s there), so the 65816 starts it and waits from the console's RAM
     (7E:0200) until the chip's GO bit is clear, then keeps what it finds: 7E:0040-41 the sum read at 70:0100, 7E:0042 the
     chip's flags (3031; bit 7: it asked for an interrupt), 7E:0043 the first byte of the chip's program read at 40:A000 (the
-    program's whole view in banks 40-5F; A0). (10-13 are the interrupt's.)
+    program's whole view in banks 40-5F; A0), 7E:0046-47 how many turns the 65816 waited (the chip's speed against its own).
+    (10-13 are the interrupt's.)
     The chip's instructions are written here from the Super FX's published description; no game's code."""
     r = begin()
     here = r.at
@@ -232,13 +233,15 @@ def superfx():
     r.put("=gloop", 0xD1, 0x51, 0x3C, 0x01)                 # INC R1; ADD R1 (R0 += R1); LOOP (R12-1, on to R13 if not 0); NOP after it
     r.put(0xF2, 0x00, 0x01, 0x32, 0x00, 0x01)               # IWT R2,#0100; STW (R2); STOP; NOP
     r.to(here)
-    # in RAM: LDA #A0, STA 301F (R15's upper byte: that starts the chip), LDA 3030, AND #20, BNE back, RTL
-    for k, b in enumerate((0xA9, 0xA0, 0x8D, 0x1F, 0x30, 0xAD, 0x30, 0x30, 0x29, 0x20, 0xD0, 0xF9, 0x6B)):
+    # in RAM: LDA #A0, STA 301F (R15's upper byte: that starts the chip), then INX, LDA 3030, AND #20, BNE back, RTL: X counts
+    # the turns the 65816 waited, which pins the chip's speed against the 65816's (a chip run too seldom still finishes)
+    for k, b in enumerate((0xA9, 0xA0, 0x8D, 0x1F, 0x30, 0xE8, 0xAD, 0x30, 0x30, 0x29, 0x20, 0xD0, 0xF8, 0x6B)):
         r.set(0x0200 + k, b)
     r.set(0x3037, 0x00), r.set(0x3039, 0x00), r.set(0x3034, 0x00)                      # interrupt on, standard clock, bank 00
     r.set(0x303A, 0x18)                                     # the chip may use the program and its RAM
     r.set(0x301E, 0x00)                                     # R15's lower byte
-    r.put(0x22, 0x00, 0x02, 0x7E)                           # JSL 7E:0200
+    r.put(0xA2, 0x00, 0x00, 0x22, 0x00, 0x02, 0x7E)         # LDX #0, JSL 7E:0200
+    r.put(0x86, 0x46)                                       # STX 46: the turns waited
     r.put(0xAD, 0x31, 0x30, 0x85, 0x42)                     # LDA 3031 (its flags; clears the interrupt), STA 42
     r.put(0xAF, 0x00, 0x01, 0x70, 0x85, 0x40, 0xAF, 0x01, 0x01, 0x70, 0x85, 0x41)       # LDA 70:0100, STA 40, LDA 70:0101, STA 41
     r.put(0xAF, 0x00, 0xA0, 0x40, 0x85, 0x43)               # LDA 40:A000, STA 43

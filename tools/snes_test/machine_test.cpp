@@ -144,6 +144,7 @@ static void Edge(const char* name, const uint8_t* rom, int base, const char* exp
 // make_machine.py's superfx(): MesenCE's Super FX (GSU) on the cartridge, run by the memory manager's clock. The chip adds 1
 // to 100 and stores 5050 in its RAM; the 65816 waits for it in the console's RAM and keeps what it read. Interpreted, then
 // with the 65816's compiled code: the same results and the same time.
+#define SUPERFX_TURNS 30u // this commit's count, interpreted and compiled alike (MesenCE's clock: the chip every 2 ticks)
 static void SuperFx()
 {
     uint64_t clock[2] = {};
@@ -163,6 +164,11 @@ static void SuperFx()
         CHECK(sum == 5050, "superfx: the chip's sum read at 70:0100 is %u (%s)", sum, compiled ? "compiled" : "interpreted");
         CHECK(snes_machine_peek(m, 0x7E0042) & 0x80, "superfx: no interrupt flag after STOP (3031 = %02X)", snes_machine_peek(m, 0x7E0042));
         CHECK(snes_machine_peek(m, 0x7E0043) == 0xA0, "superfx: 40:A000 is %02X, not the program's A0", snes_machine_peek(m, 0x7E0043));
+        // How long the 65816 waited, in turns of its loop: the chip's speed against its own. A chip that runs at another
+        // rate (or is run too seldom: Gsu::Run catches up, so the sum still comes) changes it.
+        const uint32_t turns = snes_machine_peek(m, 0x7E0046) | snes_machine_peek(m, 0x7E0047) << 8;
+        CHECK(turns == SUPERFX_TURNS, "superfx: the 65816 waited %u turns for the chip, not %u (%s)", turns, SUPERFX_TURNS,
+              compiled ? "compiled" : "interpreted");
         CHECK(snes_machine_peek(m, 0x7E0016) > 5, "superfx: the pictures after it didn't come (%u)", snes_machine_peek(m, 0x7E0016));
         uint32_t size;
         const uint8_t* save = snes_machine_save(m, &size); // the chip's own RAM is the save
