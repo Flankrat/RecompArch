@@ -9,6 +9,8 @@
 //     --picture FILE  the last picture as a BMP file
 //     --pixel X,Y     prints that dot of the last picture (may be given more than once)
 //     --buttons HEX   what the player holds down
+//     --calls         the console's call entries are filled in, though nobody stands behind them yet: every call
+//                     answers "not available". Programs built with a library need the entries at least.
 // Built with -DDC_CODE="file" the recompiled code in that file is used too.
 #include <algorithm>
 #include <cstdio>
@@ -941,6 +943,7 @@ int main(int argc, char** argv)
     std::vector<std::pair<int, int>> pixels;
     double seconds = 10;
     unsigned buttons = 0;
+    bool calls = false;
     for (int i = 1; i < argc; i++)
     {
         const std::string a = argv[i];
@@ -954,6 +957,7 @@ int main(int argc, char** argv)
         }
         else if (a == "--seconds") seconds = std::atof(next());
         else if (a == "--stop") stop = next();
+        else if (a == "--calls") calls = true;
         else if (a == "--picture") picture_path = next();
         else if (a == "--buttons") buttons = unsigned(std::strtoul(next(), nullptr, 16));
         else if (a == "--pixel")
@@ -981,12 +985,21 @@ int main(int argc, char** argv)
     DcVmu_Format(m.vmu[0]);
     m.LoadRam(0x8C010000, program.data(), program.size());
     Start(m, 0x8C010000);
+    if (calls)
+    {
+        m.PrepareBios();
+        const DcBiosHost h = m.BiosHost();
+        const uint32_t entry[DC_CALL_COUNT] = {0x8C0000B0, 0x8C0000B4, 0x8C0000B8, 0x8C0000BC, 0x8C0000E0};   // in the order of DC_CALL_...
+        for (int i = 0; i < DC_CALL_COUNT; i++) m.Write(entry[i], h.call_address[i], 4);
+        m.cpu.pr = h.end_address, m.cpu.vbr = h.vector_base, m.cpu.sr |= SH_SR_IMASK;
+        m.leave_game = [](int reason) { std::fprintf(stderr, "the program has left the console, reason %d\n", reason); };
+    }
 #ifdef DC_CODE
     m.AddCode(code, sizeof code / sizeof *code);
 #endif
     const uint64_t end = uint64_t(seconds * double(DC_CLOCK));
     bool done = false;
-    while (m.now() < end && !done)
+    while (m.now() < end && !done && !m.stopped)
     {
         m.Run(m.now() + DC_CLOCK / 60);
         done = !stop.empty() && said.find(stop) != std::string::npos;
