@@ -22,6 +22,9 @@ namespace hw
 enum : uint32_t { VIF0, VIF1, GIF, FROM_IPU, TO_IPU, SIF0, SIF1, SIF2, FROM_SPR, TO_SPR, CHANNELS };
 enum : uint32_t { I_GS, I_SBUS, I_VBLANK, I_VBLANK_END, I_VIF0, I_VIF1 }; // causes in I_STAT
 constexpr int64_t FIELD_CYCLES = 294912000 * 1001ll / 60000, BLANK_CYCLES = FIELD_CYCLES * 22 / 262, LINE_CYCLES = FIELD_CYCLES * 2 / 525;
+// How many pixels the graphics chip may look at in the time of a half picture. The console itself fills about 40 million then; what
+// asks for much more is a broken list, and could hold the program up for minutes.
+constexpr uint64_t FIELD_PIXELS = 1ull << 26;
 struct Channel
 {
     uint32_t chcr, madr, qwc, tadr, asr[2], sadr;

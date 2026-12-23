@@ -334,6 +334,19 @@ void TestWays()
         b.Wait();
         Check(label(b) == 10 && b.Get(VifAt(1) + 0x30) == 2, "until the picture is through");
     }
+    {   // boxes of 2,048 x 2,048 pixels without end: the chip stops, and draws again with the next half picture
+        Bench b;
+        std::vector<std::array<uint32_t, 3>> rows = {{0, 2047u << 16, 0x40}, {2047u << 16, 0, 0x40}, {6, 0, 0}};
+        rows[0] = {2047u << 16, 2047u << 16, 0x40}, rows[1] = {1 << 16, 0, 0x4C};
+        for (int n = 0; n < 40; n++)
+            rows.push_back({0, 0, 5}), rows.push_back({0x7FF07FF0, 0, 5});
+        Check(b.h.chip.limit == FIELD_PIXELS, "how much is allowed"), b.h.chip.limit = 1 << 20; // (less, for the time it takes)
+        b.Packet(Rows(rows));
+        b.Wait(10000);
+        Check(b.h.chip.work > 1 << 20 && b.h.chip.work < (1 << 20) + 10000 && b.h.chip.left_out > 0, "too much for one picture");
+        b.Wait(FIELD_CYCLES);
+        Check(b.h.chip.work == 0, "the next picture may be drawn");
+    }
     {   // SIGNAL, as recorded, and a second one that has to wait for the answer
         Bench b;
         b.Put(CSR, 1), b.Put(SIGLBLID, 0x7654321000000000ull, 8);

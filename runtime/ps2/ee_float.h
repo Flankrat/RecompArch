@@ -4,8 +4,8 @@
 // Modified for RecompArch: adapted from the exact software floats GitHubProUser67 wrote for PCSX2
 // (PS2Float.cpp in pull request 12001, commit 81fe6c9a8d33, GPL-3.0+; not merged into PCSX2 when this
 // was written, December 2026, so it is no part of a PCSX2 release): the multiplier's Booth recoding and adder tree,
-// the divide and square root digit selection (the steps are ours: three digits' worth at once), the bits an addition drops, and which result wins when
-// a multiply-add overflows. Rewritten as plain functions on 32-bit numbers, with a shortcut in the
+// the divide and square root digit selection (the steps are ours: three digits' worth at once), the bits an
+// addition drops, and which result wins when a multiply-add overflows. Rewritten as plain functions on 32-bit numbers, with a shortcut in the
 // multiplication that skips the slow part where it can't matter.
 //
 // WHAT IS SPECIAL ABOUT THE PS2'S FLOATS

@@ -395,14 +395,20 @@ int main(int argc, char** argv)
 # Asked of the processor itself: the compiler's own question (__builtin_cpu_supports) needs a library that a Windows program doesn't have.
 HAS_AVX2 = r"""
 #if defined(__x86_64__)
-#include <cpuid.h>
+struct Said { unsigned a, b, c, d; }; // (not <cpuid.h>: its macro clashes with Windows' <intrin.h>)
+static Said Ask(unsigned leaf)
+{
+    Said s;
+    __asm__ volatile("cpuid" : "=a"(s.a), "=b"(s.b), "=c"(s.c), "=d"(s.d) : "a"(leaf), "c"(0));
+    return s;
+}
 static bool HasAvx2()
 {
-    unsigned a, b, c, d, saved = 0, high;
-    if (!__get_cpuid(1, &a, &b, &c, &d) || !(c >> 27 & 1)) // (the system says which registers it keeps)
+    if (Ask(0).a < 7 || !(Ask(1).c >> 27 & 1)) // (the system says which registers it keeps)
         return false;
+    unsigned saved, high;
     __asm__ volatile("xgetbv" : "=a"(saved), "=d"(high) : "c"(0));
-    return (saved & 6) == 6 && __get_cpuid_count(7, 0, &a, &b, &c, &d) && (b >> 5 & 1);
+    return (saved & 6) == 6 && (Ask(7).b >> 5 & 1);
 }
 #else
 static bool HasAvx2() { return false; }

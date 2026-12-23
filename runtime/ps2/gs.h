@@ -10,11 +10,16 @@
 // values. Writing a corner's position is what draws: with the third corner of a triangle the triangle is there.
 //
 // This one is small, exact about where things lie in memory, and slow: it is what tests compare with, and what draws
-// until PCSX2's renderer is in (PS2-DESIGN.md, 6). What it doesn't do yet it counts in `left_out`, so nobody
-// takes a wrong picture for a right one.
+// until PCSX2's renderer is in. What it doesn't do yet it counts in `left_out`, so nobody takes a wrong picture for a
+// right one. Not counted: `Shown` gives one output circuit by itself, not the two mixed with each other and the background.
 //
-// Modified for RecompArch: which bits of a register mean what, and how pixels are laid out in the chip's memory, follows
-// PCSX2 (pcsx2/GS/GSRegs.h and GSTables.cpp at commit af2896354507, GPL-3.0+); written new.
+// Modified for RecompArch: follows PCSX2 (pcsx2/GS at commit af2896354507, GPL-3.0+), written new:
+//   GSRegs.h                     which bits of a register mean what; what a failed alpha test lets through
+//   GSTables.cpp, GSLocalMemory  how pixels lie in the chip's memory; which colours the depth formats hold; widths of 0
+//   GSClut.cpp                   the colour table: its 512 places, when it is loaded, how a texture finds its colour
+//   GSState.cpp                  when a transfer takes over its registers
+//   GSDrawingContext.cpp         textures that say they are larger than 1,024
+//   Renderers/SW/GSRendererSW.cpp, GSRasterizer.cpp   no test of an alpha that isn't stored; which edges of a shape count
 #pragma once
 #include <cstddef>
 #include <cstdint>
@@ -51,7 +56,7 @@ struct Path // one of the three ways into the chip; a packet may come in parts
     uint32_t loops, field; // still to come: rows, and which register of a row is next
     bool inside;
 };
-struct Machine
+struct Machine // `Reset` comes first: it makes the memory
 {
     std::vector<uint8_t> memory;
     uint64_t reg[0x80];
@@ -59,11 +64,14 @@ struct Machine
     Vertex now, corner[3]; // what the next position is sent with, and the corners so far
     uint32_t corners;
     float q; // comes with ST in a packet, and counts for the colour after it
-    // A transfer that runs: where the next pixel goes, and what is left of one that came in two halves.
+    // A transfer that runs: BITBLTBUF, TRXPOS and TRXREG as they were when it began (later writes are for the next one),
+    // where the next pixel goes, and what is left of one that came in two halves.
+    uint64_t transfer[3];
     uint32_t moving, at_x, at_y;
     uint8_t part[16];
     uint32_t part_size;
-    uint32_t table[256], table_base[2]; // the colour table that is loaded (as pixels of 32 or 16 bits)
+    uint16_t table[512]; // the colour table that is loaded: colours of 16 bits, or the halves of 32
+    uint32_t table_base[2];
     // The registers of the picture's output, which the main processor writes itself.
     uint64_t pmode, dispfb[2], display[2];
     // What the chip tells the main processor: bits 0 SIGNAL and 1 FINISH, as in CSR, and the two marks beside them. A
@@ -72,13 +80,17 @@ struct Machine
     bool halted;
     uint64_t held;
     uint64_t left_out, triangles, pixels;
+    // A way to stop: `work` counts the pixels that were looked at. Beyond `limit` (0: none; `Reset` keeps it) nothing is drawn or
+    // moved any more, and `left_out` counts what was asked for, until somebody sets `work` back, for example with every picture.
+    uint64_t work, limit = 0;
 };
 void Reset(Machine& m);
 void ResetRegisters(Machine& m); // the memory stays as it is
 void Answer(Machine& m, uint32_t bits); // the main processor has seen these bits of `told`
 void Write(Machine& m, uint32_t number, uint64_t value); // one register, by its number
 // A packet, or a part of one, over path 0 to 2; whole groups of 16 bytes. How many bytes were used: it stops behind the
-// tag that says "end of packet", so that several packets in a row can be told apart, and where the chip is `halted`.
+// tag that says "end of packet", so that several packets in a row can be told apart, and where the chip is `halted`. With fewer
+// than 16 bytes it uses none.
 size_t Packet(Machine& m, uint32_t path, const uint8_t* data, size_t size);
 // Pixels that a transfer to the main processor hands out (TRXDIR 1).
 std::vector<uint8_t> ReadBack(Machine& m);

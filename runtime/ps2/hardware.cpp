@@ -290,6 +290,7 @@ void Reset(Machine& h, uint8_t* ram, uint8_t* scratch, vu::Machine* vu0, vu::Mac
     h = {};
     h.ram = ram, h.scratch = scratch, h.vu[0] = vu0, h.vu[1] = vu1;
     gs::Reset(h.chip);
+    h.chip.limit = FIELD_PIXELS;
     gif::Reset(h.gif, &h.chip);
     vif::Reset(h.vif[0], 0, vu0, nullptr);
     vif::Reset(h.vif[1], 1, vu1, &h.gif);
@@ -325,6 +326,7 @@ void Run(Machine& h, int64_t now)
     h.now = now;
     for (; h.blank_at <= now; h.blank = !h.blank)
     {
+        h.chip.work = 0;
         h.i_stat |= 1u << (h.blank ? I_VBLANK_END : I_VBLANK);
         if (!h.blank)
             h.csr = (h.csr | CSR_VSINT) ^ CSR_FIELD, h.pictures++;

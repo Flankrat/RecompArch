@@ -106,6 +106,12 @@ set(EXTERNAL_GAMES "")
 foreach(c gc wii x360 xbox)
     set(APP_HAS_${c} false)
 endforeach()
+# (the small consoles' games need no recipe: the hub plays them, runtime/install/rom_games.h)
+if(GAME_COUNT GREATER 1 AND NOT ANDROID)
+    set(APP_HAS_gb true)
+else()
+    set(APP_HAS_gb false)
+endif()
 foreach(json ${GAME_JSONS})
     get_filename_component(dir ${json} DIRECTORY)
     get_filename_component(id ${dir} NAME)
@@ -356,6 +362,7 @@ if(WIN32 OR LINUX)
 
     add_library(recomp_installer STATIC runtime/install/install.cpp runtime/install/verify.cpp runtime/install/releases.cpp
                               runtime/install/local_games.cpp runtime/install/title_db.cpp runtime/install/xbox_disc.cpp
+                              runtime/install/rom_games.cpp
                               runtime/install/wii_key.cpp runtime/install/player_key.cpp runtime/install/xex_plain.cpp
                               runtime/install/tested_games.cpp ${GAME_REGISTRY})
     target_include_directories(recomp_installer PUBLIC runtime)
@@ -417,6 +424,17 @@ if(WIN32 OR LINUX)
     set_target_properties(recomparch_install PROPERTIES RUNTIME_OUTPUT_DIRECTORY ${RECOMP_OUT_DIR}
                                                  RUNTIME_OUTPUT_DIRECTORY_RELWITHDEBINFO ${RECOMP_OUT_DIR}
                                                  RUNTIME_OUTPUT_DIRECTORY_RELEASE ${RECOMP_OUT_DIR})
+
+    # recomparch_rom_test: the small consoles' game files (runtime/install/rom_games.h) from file to
+    # installed game, with made-up files
+    add_executable(recomparch_rom_test tools/rom_test/main.cpp)
+    target_link_libraries(recomparch_rom_test PRIVATE recomp_installer)
+    if(MSVC_FRONTEND)
+        target_compile_options(recomparch_rom_test PRIVATE /EHsc /utf-8 /std:c++latest)
+    endif()
+    set_target_properties(recomparch_rom_test PROPERTIES RUNTIME_OUTPUT_DIRECTORY ${RECOMP_OUT_DIR}
+                                              RUNTIME_OUTPUT_DIRECTORY_RELWITHDEBINFO ${RECOMP_OUT_DIR}
+                                              RUNTIME_OUTPUT_DIRECTORY_RELEASE ${RECOMP_OUT_DIR})
 
     include(cmake/mod_deps.cmake)   # the mod libraries: recomp_archive, recomp_json, recomp_xdelta
 
@@ -508,6 +526,20 @@ if(WIN32 OR LINUX)
         target_link_options(recomparch_gecko_test PRIVATE -static-libstdc++ -static-libgcc)
     endif()
     set_target_properties(recomparch_gecko_test PROPERTIES RUNTIME_OUTPUT_DIRECTORY ${RECOMP_OUT_DIR}
+                                                  RUNTIME_OUTPUT_DIRECTORY_RELWITHDEBINFO ${RECOMP_OUT_DIR}
+                                                  RUNTIME_OUTPUT_DIRECTORY_RELEASE ${RECOMP_OUT_DIR})
+
+    # recomparch_saturn_test: the Saturn family's parts on programs of our own (tools/saturn_test);
+    # programs_aot.cpp is made by tools/scu_dsp.py from the .dsp files beside it
+    add_executable(recomparch_saturn_test tools/saturn_test/main.cpp tools/saturn_test/programs_aot.cpp
+                                          runtime/saturn/scu_dsp.cpp)
+    target_include_directories(recomparch_saturn_test PRIVATE runtime)
+    if(MSVC_FRONTEND)
+        target_compile_options(recomparch_saturn_test PRIVATE /EHsc /utf-8 /std:c++latest)
+    else()
+        target_link_options(recomparch_saturn_test PRIVATE -static-libstdc++ -static-libgcc)
+    endif()
+    set_target_properties(recomparch_saturn_test PROPERTIES RUNTIME_OUTPUT_DIRECTORY ${RECOMP_OUT_DIR}
                                                   RUNTIME_OUTPUT_DIRECTORY_RELWITHDEBINFO ${RECOMP_OUT_DIR}
                                                   RUNTIME_OUTPUT_DIRECTORY_RELEASE ${RECOMP_OUT_DIR})
 
@@ -695,9 +727,47 @@ if(WIN32 OR LINUX)
                                                     RUNTIME_OUTPUT_DIRECTORY_RELWITHDEBINFO ${RECOMP_OUT_DIR}
                                                     RUNTIME_OUTPUT_DIRECTORY_RELEASE ${RECOMP_OUT_DIR})
 
+    # recomparch_gb_test: recompiled Game Boy code (tools/gameboy, runtime/gameboy) against SameBoy's
+    # interpreter, compared after every instruction, on programs made here (tools/gb_test)
+    include(cmake/sameboy.cmake)
+    find_package(Python3 3.10 COMPONENTS Interpreter)
+    if(Python3_FOUND)
+        set(GB_TEST_DIR ${CMAKE_BINARY_DIR}/gb_test)
+        execute_process(COMMAND ${Python3_EXECUTABLE} ${CMAKE_SOURCE_DIR}/tools/gb_test/make_tests.py --out ${GB_TEST_DIR}
+                        COMMAND_ERROR_IS_FATAL ANY)
+        file(GLOB GB_TEST_CODE ${GB_TEST_DIR}/code/*.c)
+        set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS tools/gb_test/make_tests.py
+                     tools/gameboy/gb_recomp.py tools/gameboy/sm83.py)
+        add_executable(recomparch_gb_test tools/gb_test/main.c runtime/gameboy/gb_exec.c runtime/gameboy/gb_start.c
+                                          runtime/retro/retro_code.c ${GB_TEST_CODE})
+        target_include_directories(recomparch_gb_test PRIVATE tools/gb_test)
+        target_compile_definitions(recomparch_gb_test PRIVATE GB_TEST_ROMS="${GB_TEST_DIR}/roms")
+        target_link_libraries(recomparch_gb_test PRIVATE recomp_sameboy_core)
+        target_compile_options(recomparch_gb_test PRIVATE -w)
+        # recomparch_gb_family_test: the Game Boy family driven by a made-up hub (tools/gb_test)
+        add_executable(recomparch_gb_family_test tools/gb_test/family_main.cpp)
+        # recomparch_retro_test: the kit the small consoles share (runtime/retro), by itself
+        add_executable(recomparch_retro_test tools/retro_test/main.cpp runtime/retro/retro_code.c)
+        target_link_libraries(recomparch_gb_family_test PRIVATE recomp_gameboy recomp_sameboy_core)
+        foreach(t recomparch_gb_family_test recomparch_retro_test)
+            target_include_directories(${t} PRIVATE runtime)
+            if(MSVC_FRONTEND)
+                target_compile_options(${t} PRIVATE $<$<COMPILE_LANGUAGE:CXX>:/EHsc /utf-8 /std:c++latest>)
+            else()
+                target_link_options(${t} PRIVATE -static-libstdc++ -static-libgcc)
+                target_link_libraries(${t} PRIVATE pthread dl)
+            endif()
+        endforeach()
+        set_target_properties(recomparch_gb_test recomparch_gb_family_test recomparch_retro_test PROPERTIES
+                              RUNTIME_OUTPUT_DIRECTORY ${RECOMP_OUT_DIR}
+                              RUNTIME_OUTPUT_DIRECTORY_RELWITHDEBINFO ${RECOMP_OUT_DIR}
+                              RUNTIME_OUTPUT_DIRECTORY_RELEASE ${RECOMP_OUT_DIR})
+    endif()
+
     # recomparch_v810_test: the Virtual Boy's processor (tools/v810, runtime/v810): arithmetic,
     # exceptions, and recompiled code against the interpreter on programs made here
-    # (tools/v810_test). Both are written out by Python at build time.
+    # (tools/v810_test); then the whole console (runtime/retro_vb) on four programs of our own
+    # (tools/vb_test). Interpreter, programs and recompiled code are written out by Python at build time.
     find_package(Python3 3.10 COMPONENTS Interpreter)
     if(Python3_FOUND)
         set(V810_GEN ${CMAKE_BINARY_DIR}/v810)
@@ -710,8 +780,16 @@ if(WIN32 OR LINUX)
             COMMAND ${Python3_EXECUTABLE} ${CMAKE_SOURCE_DIR}/tools/v810_test/make_tests.py ${V810_GEN}/v810_programs.inc
             DEPENDS ${V810_TOOLS} ${CMAKE_SOURCE_DIR}/tools/v810/emit_blocks.py ${CMAKE_SOURCE_DIR}/tools/v810/flow.py
                     ${CMAKE_SOURCE_DIR}/tools/v810_test/make_tests.py VERBATIM)
+        add_custom_command(OUTPUT ${V810_GEN}/vb_programs.inc
+            COMMAND ${Python3_EXECUTABLE} ${CMAKE_SOURCE_DIR}/tools/vb_test/make_programs.py ${V810_GEN}/vb_programs.inc
+            DEPENDS ${V810_TOOLS} ${CMAKE_SOURCE_DIR}/tools/v810/emit_blocks.py ${CMAKE_SOURCE_DIR}/tools/v810/flow.py
+                    ${CMAKE_SOURCE_DIR}/tools/vb_test/asm.py ${CMAKE_SOURCE_DIR}/tools/vb_test/programs.py
+                    ${CMAKE_SOURCE_DIR}/tools/vb_test/make_programs.py VERBATIM)
         add_executable(recomparch_v810_test tools/v810_test/main.cpp ${V810_GEN}/v810_interp.inc
-                       ${V810_GEN}/v810_programs.inc)
+                       ${V810_GEN}/v810_programs.inc tools/vb_test/vb_test.cpp ${V810_GEN}/vb_programs.inc
+                       runtime/retro_vb/vb_console.cpp runtime/retro_vb/vb_vip.cpp runtime/retro_vb/vb_vsu.cpp
+                       runtime/retro_vb/vb_timer.cpp runtime/retro_vb/vb_pad.cpp runtime/retro_vb/vb_picture.cpp
+                       runtime/retro_vb/blip/Blip_Buffer.cpp)
         target_include_directories(recomparch_v810_test PRIVATE runtime tools/v810_test ${V810_GEN})
         if(MSVC_FRONTEND)
             target_compile_options(recomparch_v810_test PRIVATE /EHsc /utf-8 /std:c++latest)
@@ -780,6 +858,37 @@ if(WIN32 OR LINUX)
                                                      RUNTIME_OUTPUT_DIRECTORY_RELEASE ${RECOMP_OUT_DIR})
     endif()
 
+    # recomparch_sega_test: the Genesis (runtime/retro_sega) with a test program of its own, interpreted,
+    # recompiled, saved and loaded (tools/sega_test)
+    if(Python3_FOUND)
+        include(cmake/blastem.cmake)
+    endif()
+    if(RETRO_SEGA_FOUND)
+        set(SEGA_GEN ${CMAKE_BINARY_DIR}/sega_test)
+        file(MAKE_DIRECTORY ${SEGA_GEN})
+        add_custom_command(OUTPUT ${SEGA_GEN}/game.inc ${SEGA_GEN}/genesis_rom.inc
+            COMMAND ${Python3_EXECUTABLE} ${CMAKE_SOURCE_DIR}/tools/sega_test/make_code.py
+                    ${CMAKE_SOURCE_DIR}/tools/sega_test/genesis.bin ${SEGA_GEN}/game.inc ${SEGA_GEN}/genesis_rom.inc
+            DEPENDS ${M68K_TOOLS} ${Z80_TOOLS} ${CMAKE_SOURCE_DIR}/tools/m68k/emit_blocks.py
+                    ${CMAKE_SOURCE_DIR}/tools/m68k/flow.py ${CMAKE_SOURCE_DIR}/tools/z80/emit_blocks.py
+                    ${CMAKE_SOURCE_DIR}/tools/z80/flow.py ${CMAKE_SOURCE_DIR}/tools/cpu8/blocks.py
+                    ${CMAKE_SOURCE_DIR}/tools/sega_test/make_code.py ${CMAKE_SOURCE_DIR}/tools/sega_test/genesis.bin
+            VERBATIM)
+        add_executable(recomparch_sega_test tools/sega_test/main.c tools/sega_test/code.c tools/sega_test/probes.c
+                       ${SEGA_GEN}/game.inc ${SEGA_GEN}/genesis_rom.inc)
+        target_include_directories(recomparch_sega_test PRIVATE tools/sega_test ${SEGA_GEN})
+        target_link_libraries(recomparch_sega_test PRIVATE retro_sega)
+        set_target_properties(recomparch_sega_test PROPERTIES C_STANDARD 11 C_EXTENSIONS ON
+                                                     RUNTIME_OUTPUT_DIRECTORY ${RECOMP_OUT_DIR}
+                                                     RUNTIME_OUTPUT_DIRECTORY_RELWITHDEBINFO ${RECOMP_OUT_DIR}
+                                                     RUNTIME_OUTPUT_DIRECTORY_RELEASE ${RECOMP_OUT_DIR})
+        if(MSVC_FRONTEND)
+            target_compile_definitions(recomparch_sega_test PRIVATE _CRT_SECURE_NO_WARNINGS)
+        else()
+            target_link_libraries(recomparch_sega_test PRIVATE m)
+        endif()
+    endif()
+
     # recomparch_family_test: the console-family plumbing (runtime/family/family_core.cpp) driven
     # by a made-up family: table checks, picking, launch order, the hub's commands (tools/family_test)
     add_executable(recomparch_family_test tools/family_test/main.cpp runtime/family/family_core.cpp)
@@ -792,6 +901,20 @@ if(WIN32 OR LINUX)
     set_target_properties(recomparch_family_test PROPERTIES RUNTIME_OUTPUT_DIRECTORY ${RECOMP_OUT_DIR}
                                                    RUNTIME_OUTPUT_DIRECTORY_RELWITHDEBINFO ${RECOMP_OUT_DIR}
                                                    RUNTIME_OUTPUT_DIRECTORY_RELEASE ${RECOMP_OUT_DIR})
+
+    # recomparch_ps3_test: the PlayStation 3 family's first parts (runtime/ps3): the reader of program
+    # files, on files made up in the test, and the main processor's instructions, compared with recorded
+    # results from QEMU (tools/ps3_test). Only this test uses them so far; the hub doesn't.
+    add_executable(recomparch_ps3_test tools/ps3_test/ppu_cases.cpp tools/ps3_test/file_test.cpp
+                                       runtime/ps3/loader/ps3_file.cpp runtime/ps3/ppu/ppu_run.cpp)
+    if(MSVC_FRONTEND)
+        target_compile_options(recomparch_ps3_test PRIVATE /EHsc /utf-8 /std:c++latest)
+    else()
+        target_link_options(recomparch_ps3_test PRIVATE -static-libstdc++ -static-libgcc)
+    endif()
+    set_target_properties(recomparch_ps3_test PROPERTIES RUNTIME_OUTPUT_DIRECTORY ${RECOMP_OUT_DIR}
+                                                RUNTIME_OUTPUT_DIRECTORY_RELWITHDEBINFO ${RECOMP_OUT_DIR}
+                                                RUNTIME_OUTPUT_DIRECTORY_RELEASE ${RECOMP_OUT_DIR})
 
     # recomparch_save_backup_test: the save backups (runtime/save_backup.cpp) on made-up saves: when one
     # is made, what is in it, the newest five, failed and cut-short copies (tools/save_backup_test)
@@ -887,7 +1010,7 @@ if(WIN32 OR LINUX)
                                  runtime/mods/mod_install.cpp runtime/mods/gamebanana.cpp runtime/net/http.cpp
                                  runtime/mods/patch_apply.cpp runtime/mods/image_patch.cpp runtime/mods/file_map.cpp
                                  runtime/install/install.cpp runtime/install/xbox_disc.cpp runtime/install/wii_key.cpp
-                                 runtime/install/player_key.cpp runtime/install/xex_plain.cpp
+                                 runtime/install/player_key.cpp runtime/install/xex_plain.cpp runtime/install/rom_games.cpp
                                  ${RECOMP_PLATFORM_DIR}/http.cpp ${RECOMP_PLATFORM_DIR}/image_decode.cpp
                                  ${RECOMP_PLATFORM_DIR}/sha1.cpp)
     # nod: --install --image applies a whole-image patch for real
@@ -916,7 +1039,9 @@ if(WIN32 OR LINUX)
                               runtime/ui/game_art.cpp runtime/gx/texture_decode.cpp runtime/gx/graphics_mods.cpp
                               runtime/save_import.cpp runtime/hw/gci_folder.cpp runtime/mods/code_mods.cpp
                               runtime/mods/patch_apply.cpp runtime/ios/disc.cpp ${RECOMP_PLATFORM_DIR}/sha1.cpp)
-    add_executable(recomparch_damaged_test tools/damaged_test/main.cpp runtime/ui/library.cpp ${RECOMP_READER_SOURCES})
+    # (library.cpp asks rom_games.cpp whether a file is a small console's game)
+    add_executable(recomparch_damaged_test tools/damaged_test/main.cpp runtime/ui/library.cpp
+                                           runtime/install/rom_games.cpp ${RECOMP_READER_SOURCES})
     add_executable(recomparch_fuzz tools/fuzz/fuzz.cpp tools/fuzz/archive.cpp ${RECOMP_READER_SOURCES}
                                    runtime/gx/hires.cpp runtime/mods/mods.cpp runtime/mods/mod_install.cpp
                                    runtime/mods/gamebanana.cpp runtime/mods/file_map.cpp runtime/gecko/gecko_engine.cpp
@@ -967,7 +1092,7 @@ elseif(ANDROID)
     set(RECOMP_INSTALL_COMMON runtime/install/verify.cpp runtime/install/releases.cpp runtime/install/local_games.cpp
                            runtime/install/title_db.cpp runtime/install/tested_games.cpp
                            runtime/install/xbox_disc.cpp runtime/install/player_key.cpp runtime/install/xex_plain.cpp
-                           ${GAME_REGISTRY} runtime/platform/linux/sha1.cpp)
+                           runtime/install/rom_games.cpp ${GAME_REGISTRY} runtime/platform/linux/sha1.cpp)
     if(RECOMP_NOD_ANDROID)
         find_package(nod REQUIRED CONFIG PATHS ${RECOMP_NOD_ANDROID} NO_DEFAULT_PATH NO_CMAKE_FIND_ROOT_PATH)
         add_library(recomp_installer STATIC ${RECOMP_INSTALL_COMMON} runtime/install/install.cpp runtime/install/wii_key.cpp)
@@ -1227,6 +1352,28 @@ if(WIN32 OR LINUX)
                                                        RUNTIME_OUTPUT_DIRECTORY_RELEASE ${RECOMP_OUT_DIR})
 endif()
 
+# recomparch_image_test: the colours of the PNG files the program writes and reads (tools/image_test),
+# with the system's own reader and writer. A program of its own: Linux's need the real SDL3, for which
+# recomparch_platform_test has stand-ins.
+if(WIN32 OR LINUX)
+    if(WIN32)
+        add_executable(recomparch_image_test tools/image_test/main.cpp runtime/platform/win32/image.cpp)
+        target_link_libraries(recomparch_image_test PRIVATE windowscodecs ole32)
+    else()
+        add_executable(recomparch_image_test tools/image_test/main.cpp runtime/platform/linux/image.cpp)
+        target_link_libraries(recomparch_image_test PRIVATE SDL3::SDL3)
+        target_link_options(recomparch_image_test PRIVATE -static-libstdc++ -static-libgcc)
+    endif()
+    target_include_directories(recomparch_image_test PRIVATE runtime)
+    if(MSVC_FRONTEND)
+        target_compile_options(recomparch_image_test PRIVATE /EHsc /utf-8 /std:c++latest)
+        target_compile_definitions(recomparch_image_test PRIVATE NOMINMAX WIN32_LEAN_AND_MEAN _CRT_SECURE_NO_WARNINGS)
+    endif()
+    set_target_properties(recomparch_image_test PROPERTIES RUNTIME_OUTPUT_DIRECTORY ${RECOMP_OUT_DIR}
+                                                    RUNTIME_OUTPUT_DIRECTORY_RELWITHDEBINFO ${RECOMP_OUT_DIR}
+                                                    RUNTIME_OUTPUT_DIRECTORY_RELEASE ${RECOMP_OUT_DIR})
+endif()
+
 # recomparch_stack_test (Windows only): a thread or game fiber that runs out of stack still gets its
 # crash handler, and a big unprobed frame just works (runtime/platform/win32/stack_reserve.h)
 if(WIN32)
@@ -1306,6 +1453,24 @@ if(WIN32 OR LINUX)
         target_link_options(recomparch_irq_test PRIVATE -static-libstdc++ -static-libgcc)
     endif()
     set_target_properties(recomparch_irq_test PROPERTIES RUNTIME_OUTPUT_DIRECTORY ${RECOMP_OUT_DIR}
+                                                  RUNTIME_OUTPUT_DIRECTORY_RELWITHDEBINFO ${RECOMP_OUT_DIR}
+                                                  RUNTIME_OUTPUT_DIRECTORY_RELEASE ${RECOMP_OUT_DIR})
+endif()
+
+# recomparch_irq_time_test: when interrupts are taken inside a handler that switches them on
+# (runtime/kernel/threads.cpp ppc_check_irq, #included whole), with a clock of its own (tools/irq_time_test)
+if(WIN32 OR LINUX)
+    add_executable(recomparch_irq_time_test tools/irq_time_test/main.cpp)
+    target_include_directories(recomparch_irq_time_test BEFORE PRIVATE tools/irq_time_test)
+    target_include_directories(recomparch_irq_time_test PRIVATE runtime)
+    if(MSVC_FRONTEND)
+        target_compile_options(recomparch_irq_time_test PRIVATE /EHsc /utf-8 /std:c++latest)
+        target_compile_definitions(recomparch_irq_time_test PRIVATE NOMINMAX WIN32_LEAN_AND_MEAN _CRT_SECURE_NO_WARNINGS)
+    else()
+        target_compile_options(recomparch_irq_time_test PRIVATE -include ${CMAKE_SOURCE_DIR}/runtime/platform/compat.h)
+        target_link_options(recomparch_irq_time_test PRIVATE -static-libstdc++ -static-libgcc)
+    endif()
+    set_target_properties(recomparch_irq_time_test PROPERTIES RUNTIME_OUTPUT_DIRECTORY ${RECOMP_OUT_DIR}
                                                   RUNTIME_OUTPUT_DIRECTORY_RELWITHDEBINFO ${RECOMP_OUT_DIR}
                                                   RUNTIME_OUTPUT_DIRECTORY_RELEASE ${RECOMP_OUT_DIR})
 endif()
@@ -1487,11 +1652,17 @@ endif()
 # shared sources plus one platform's code
 # from runtime/platform/ (picked below)
 file(GLOB_RECURSE RUNTIME_SOURCES CONFIGURE_DEPENDS runtime/*.cpp)
+# (runtime/retro_vb: the Virtual Boy, in preparation. Only recomparch_v810_test uses it, with a file that test makes)
+list(FILTER RUNTIME_SOURCES EXCLUDE REGEX "/runtime/retro_vb/")
 # (runtime/n3ds: the Nintendo 3DS family, which will be a library of its own; only its test uses it today)
 list(FILTER RUNTIME_SOURCES EXCLUDE REGEX "/runtime/n3ds/")
 list(FILTER RUNTIME_SOURCES EXCLUDE REGEX "/runtime/(install|platform)/")
+# (libraries of their own: cmake/retro.cmake, cmake/sameboy.cmake)
+list(FILTER RUNTIME_SOURCES EXCLUDE REGEX "/runtime/(retro|gameboy)/")
 # (the Kinect driver library's own files: cmake/kinect.cmake)
 list(FILTER RUNTIME_SOURCES EXCLUDE REGEX "/runtime/motion/kinect_driver/")
+# (the Saturn family is a library of its own: cmake/saturn.cmake)
+list(FILTER RUNTIME_SOURCES EXCLUDE REGEX "/runtime/saturn/")
 # compiled into each game's library, not into the program (tools/build_game_dll.py)
 list(FILTER RUNTIME_SOURCES EXCLUDE REGEX "/(game|hot)_dll_support[.]cpp$")
 # the Wii U's system (in preparation): only in recomparch_cafe_test so far
@@ -1614,6 +1785,10 @@ target_include_directories(RecompArch PRIVATE ${CMAKE_BINARY_DIR}/gx)
 # Dolphin (its USE_MGBA is on for Android too)
 include(cmake/mgba.cmake)
 target_link_libraries(RecompArch PRIVATE mgba)
+# the Game Boy (runtime/gameboy, cmake/sameboy.cmake); not in the Android app yet
+if(NOT ANDROID)
+    target_link_libraries(RecompArch PRIVATE recomp_gameboy)
+endif()
 target_compile_definitions(RecompArch PRIVATE RECOMP_HAS_MGBA)
 if(NOT ANDROID)
     # libusb, for Wii USB passthrough (ios/usb/libusb_device.cpp, cmake/libusb.cmake); __LIBUSB__
@@ -1690,6 +1865,21 @@ else()
                                       "extern const CodeStamp g_codeStamps[] = { { nullptr, nullptr } };\n")
 endif()
 target_sources(RecompArch PRIVATE ${RECOMP_CODE_STAMPS_CPP})
+# the same for the small consoles' games (tools/build_rom_code.py, runtime/cpu/rom_build.cpp)
+set(RECOMP_ROM_STAMPS_CPP ${CMAKE_BINARY_DIR}/rom_stamps.cpp)
+if(Python3_FOUND)
+    add_custom_target(recomp_rom_stamps
+        COMMAND ${Python3_EXECUTABLE} ${CMAKE_SOURCE_DIR}/tools/build_rom_code.py --stamps-cpp ${RECOMP_ROM_STAMPS_CPP}
+        BYPRODUCTS ${RECOMP_ROM_STAMPS_CPP} VERBATIM)
+    add_dependencies(RecompArch recomp_rom_stamps)
+    if(NOT EXISTS ${RECOMP_ROM_STAMPS_CPP})
+        execute_process(COMMAND ${Python3_EXECUTABLE} ${CMAKE_SOURCE_DIR}/tools/build_rom_code.py --stamps-cpp ${RECOMP_ROM_STAMPS_CPP})
+    endif()
+else()
+    file(WRITE ${RECOMP_ROM_STAMPS_CPP} "struct RomStamp { const char* core; const char* stamp; };\n"
+                                       "extern const RomStamp g_romStamps[] = { { nullptr, nullptr } };\n")
+endif()
+target_sources(RecompArch PRIVATE ${RECOMP_ROM_STAMPS_CPP})
 if(WIN32)
     # hid + setupapi: real Wii Remotes (runtime/platform/win32/hid.cpp); bthprops: connecting them
     # (runtime/platform/win32/bluetooth.cpp); SDL3: non-XInput controllers; ws2_32: the DSU
@@ -1769,6 +1959,12 @@ add_custom_command(TARGET RecompArch POST_BUILD
 if(RECOMP_MGBA_LICENSE)
     add_custom_command(TARGET RecompArch POST_BUILD
         COMMAND ${CMAKE_COMMAND} -E copy ${RECOMP_MGBA_LICENSE} ${RECOMP_OUT_DIR}/licenses/mGBA-LICENSE.txt
+        VERBATIM)
+endif()
+# SameBoy's licence (Expat), likewise (cmake/sameboy.cmake)
+if(RECOMP_SAMEBOY_LICENSE AND NOT ANDROID)
+    add_custom_command(TARGET RecompArch POST_BUILD
+        COMMAND ${CMAKE_COMMAND} -E copy ${RECOMP_SAMEBOY_LICENSE} ${RECOMP_OUT_DIR}/licenses/SameBoy-LICENSE.txt
         VERBATIM)
 endif()
 # libusb's licence (LGPL-2.1), likewise (cmake/libusb.cmake)
@@ -1879,3 +2075,5 @@ endif()
 # The Xbox 360 and original Xbox cores (cores/x360, cores/xbox) with the pinned LLVM, when
 # -DRECOMP_BUILD_CORES=ON (cmake/cores.cmake; their toolkits: python tools/fetch_cores.py)
 include(cmake/cores.cmake)
+# The Saturn family's library and its test (runtime/saturn)
+include(cmake/saturn.cmake)
