@@ -7,6 +7,7 @@
 // of our own are where handles point to, so a program that looks into one sees zeros.
 #include <algorithm>
 #include <cstring>
+#include <memory>
 #include <utility>
 #include <vector>
 
@@ -58,6 +59,24 @@ void VitaGraphics::Go(VitaKernel& k)
             }
         if (VitaKernel::Object* const o = k.FindObject(moment, VitaKernel::Object::Moment)) k.Look(*o);
     }
+    GiveBack();
+}
+bool VitaGraphics::Named(uint32_t sync) const
+{
+    if (held.count(sync)) return true;
+    for (const Scene& s : scenes)
+        if (s.sync == sync) return true;
+    for (const auto& [at, c] : contexts)
+        if (c.inScene && c.scene.sync == sync) return true;
+    for (const Shown& s : queue)
+        if (s.before == sync || s.next == sync) return true;
+    return false;
+}
+void VitaGraphics::GiveBack()
+{
+    for (auto it = released.begin(); it != released.end();)
+        if (Named(it->first)) ++it;
+        else freeHandles[it->first] = 0, it = released.erase(it);
 }
 
 uint32_t VitaGraphics::NewHandle()
@@ -214,7 +233,7 @@ uint32_t DestroySync(K& k, C& c)
 {
     G& g = Of(k);
     if (!g.syncs.erase(c.r[0])) return kPointer;
-    g.freeHandles[c.r[0]] = 0;
+    g.released[c.r[0]] = 0;             // (back to freeHandles once nothing names it: Go() ends with GiveBack)
     g.Go(k);
     return 0;
 }
@@ -245,11 +264,31 @@ uint32_t AddPicture(K& k, C& c)
     if (!g.syncs.count(before) || !g.syncs.count(next) || (g.dataSize && !at)) return kPointer;
     // The data is taken now, while it is known to be there: the program may free it while this thread waits for a place
     std::vector<uint8_t> bytes = at ? std::vector<uint8_t>(at, at + g.dataSize) : std::vector<uint8_t>{};
-    return k.WaitUntil(*k.FindObject(g.moment, K::Object::Moment), [&k, before, next, bytes = std::move(bytes)]
+    g.held[before]++, g.held[next]++;           // (their handles aren't given out again while we wait, even if the program destroys them)
+    const auto letGo = [&k, before, next]
     {
         G& g = Of(k);
+        for (const uint32_t h : {before, next})
+            if (const auto it = g.held.find(h); it != g.held.end() && !--it->second) g.held.erase(it);
+    };
+    const auto done = std::make_shared<bool>(false);       // whether the wait below has ended (at once or later) and let go of the handles
+    const uint32_t r = k.WaitFor(*k.FindObject(g.moment, K::Object::Moment), [&k, letGo, done, before, next, bytes = std::move(bytes)](uint32_t& result)
+    {
+        G& g = Of(k);
+        if (!g.thread)                          // the library was ended meanwhile (sceGxmTerminate): the place will never come
+        {
+            letGo(), *done = true;
+            result = kOff;
+            return true;
+        }
         if (g.queue.size() >= g.most) return false;
-        if (!g.syncs.count(before) || !g.syncs.count(next)) return true;        // (thrown away while we waited)
+        letGo(), *done = true;
+        if (!g.syncs.count(before) || !g.syncs.count(next))     // thrown away while we waited: nothing is queued, and the program is told so
+        {
+            result = kPointer;
+            g.GiveBack();
+            return true;
+        }
         G::Sync &a = g.syncs[before], &b = g.syncs[next];
         const uint32_t copy = g.driver + 0x1000 + g.dataSize * g.slot;
         g.slot = (g.slot + 1) % g.most;
@@ -260,6 +299,8 @@ uint32_t AddPicture(K& k, C& c)
         g.picturesGiven++;
         return true;
     });
+    if (r && !*done) letGo();                   // the kernel refused to let this thread wait: nothing waits, so nothing holds the handles any more
+    return r;
 }
 uint32_t AddPictureAndGo(K& k, C& c)
 {

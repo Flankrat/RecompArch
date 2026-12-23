@@ -39,6 +39,7 @@
 #endif
 
 extern "C" const RaFamily* ra_family_get(uint32_t host_abi);
+namespace saturn_family { bool ShareDue(uint64_t frames); } // (family.cpp: when the log gives the compiled share)
 
 namespace {
 
@@ -132,7 +133,7 @@ void TestMachine(bool pal)
     g_saves.clear(); g_messages.clear();
     saturn::Config config;
     config.pal = pal;
-    config.full_cache = pal;                 // (both ways Mednafen has for the cache)
+    if (pal) config.cache = saturn::Config::Cache::Full;                 // (both ways Mednafen has for the cache)
     saturn::Open(config, TestCallbacks());
 
     Code a;
@@ -526,6 +527,41 @@ void TestBackupMemory()
     Same(Ask(kAskRead, 0, kAskInfo, kAskBack, 0), 8, "backup memory: a broken save");
     Check(g_messages.empty(), "backup memory: messages: " + g_messages);
     saturn::Close();
+}
+
+// Both rotation layers on (BGON bit 4 RBG0, bit 5 RBG1) with the rotation parameter mode RPMD = 2 or 3, as NiGHTS' runaway copy once
+// left the registers. RBG1 takes parameter set B, so RBG0 must use set A only; the picture chip's tables for the sets have two
+// entries. Before dc027a8a every dot got set 3: a read past KTCTL and a write past a two-entry local on the render thread's
+// stack (Windows: exit 0xC0000409). Without the address checker the bad reads usually pass unseen; with it (asan_wsl.sh) this fails.
+void TestRotationModes()
+{
+    g_messages.clear();
+    for (const uint16_t rpmd : { 2, 3 })
+    {
+        saturn::Open(saturn::Config{}, TestCallbacks());
+        Code a;
+        a.Write16(0x25F800B0, rpmd);         // RPMD: rotation parameter mode 2 or 3
+        a.Write16(0x25F80020, 0x0030);       // BGON: RBG0 and RBG1 on
+        a.Write16(0x25F80000, 0x8000);       // TVMD: display on, 320 dots
+        a.PoolHere();
+        const uint32_t self = a.pc;
+        a.Bra(self); a.Nop();                // then wait for ever
+        saturn::Start(a.Done());
+        const Run run = Frames(5);           // DrawLine -> SetupRotVars on every visible line
+        Check(run.last.width >= 320 && run.last.height >= 224, "rotation layers, RPMD " + std::to_string(rpmd) + ": a picture comes"); // (320 dots + Mednafen's overscan)
+        saturn::Close();
+    }
+    Check(g_messages.empty(), "rotation layers: messages: " + g_messages);
+}
+
+// When the family's log gives the compiled share: at 600 frames and each time the count doubles, never between.
+// (Before, only at frame 600 and at the end: the hub, whose window closing ends the program, showed only a share from the logos.)
+void TestShareDue()
+{
+    for (uint64_t f : { 0ull, 1ull, 300ull, 599ull, 601ull, 1800ull, 3000ull, 3600ull, 6000ull, 9599ull })
+        Check(!saturn_family::ShareDue(f), "compiled share: not said at frame " + std::to_string(f));
+    for (uint64_t f : { 600ull, 1200ull, 2400ull, 4800ull, 9600ull, 19200ull, 600ull << 20 })
+        Check(saturn_family::ShareDue(f), "compiled share: said at frame " + std::to_string(f));
 }
 
 // The console family's library as the hub uses it, with a stand-in for the hub.
@@ -1024,6 +1060,8 @@ int Own(const char* file, const char* library)
         Same(uint32_t(PlayFamily(bytes, [] { return g_pictures > 300; }).size()), 0, "own program: plays in the family");
         const size_t at = g_family_log.find("compiled code did ");
         Check(at != std::string::npos && std::atof(g_family_log.c_str() + at + 18) > 90, "own program: compiled in the family too: " + g_family_log);
+        const size_t after = g_family_log.rfind("after ", at); // the line names how many frames its share covers (here: up to the stop, > 300)
+        Check(after != std::string::npos && std::atoll(g_family_log.c_str() + after + 6) > 300, "own program: the share says its frames: " + g_family_log);
         Check(Bytes(g_folder / "backup.bkr").find("OWNPROGRAM") != std::string::npos, "own program: its save in the family's file");
         std::error_code ec;
         std::filesystem::remove_all(g_folder, ec);
@@ -1046,6 +1084,8 @@ int main(int argc, char** argv)
         TestMachine(false);
         TestMachine(true);
         TestBackupMemory();
+        TestRotationModes();
+        TestShareDue();
         TestFamily();
         TestFamilySaves();
     }
