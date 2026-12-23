@@ -71,6 +71,7 @@ def _numbers(program, report, name):
     return {'name': name, 'functions': report.functions, 'instructions': report.instructions, 'files': report.files,
             'codeBytes': code, 'reachedBytes': program.bytes_of_code(), 'computedJumpsLeftOpen': len(report.unknown), 'pathsWithoutCode': len(report.bad),
             'placesNotCompiled': len(report.missing), 'decidedByLooks': len(report.guesses),
+            'leftOut': [f'{a | t:x}' for a, t in report.refused],       # (begins like a function, but not all of it like code)
             'foundBy': {why: sum(1 for w in program.found_by.values() if w == why) for why in ('entry', 'call', 'table', 'pointer', 'gap')}}
 
 

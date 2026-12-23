@@ -459,6 +459,38 @@ class ArmFunctions(unittest.TestCase):
             self.assertEqual((f.tables, f.unknown, f.guesses), ({loop + 12: [case, case + 16, case + 24, case + 8]}, set(), {}), gap)
             self.run_it(0x1000, [arm_words(0x1000, *words), table], [(0, 0, 1), (1, 0, 0x1100), (2, 0, 0), (3, 0, 0x1000), (9, 0, 0)])
 
+    def test_a_switch_behind_a_short_multiply(self):
+        """SMLABB r3 leaves r4 alone, and r4 holds the table's address (GCC -Os, a switch on two characters)"""
+        words = (0xE92D4010, 0xE59F4038, 0xE3A02000, 0xE1030282,            # push {r4, lr}; ldr r4, =table; mov r2, #0; smlabb r3, r2, r2, r0
+                 0xE3530003, 0x8A000008, 0xE19430D3, 0xE08FF103, 0xE320F000,    # cmp r3, #3; bhi d; ldrsb r3, [r4, r3]; add pc, pc, r3, lsl #2; nop
+                 0xE3A00001, 0xE8BD8010, 0xE3A00002, 0xE8BD8010, 0xE3A00003, 0xE8BD8010,    # mov r0, #1; pop {r4, pc}; and so on
+                 0xE3A00063, 0xE8BD8010, 0x2000)                            # d: mov r0, #99; pop {r4, pc}
+        table = flow.Segment(0x2000, bytes((4, 0, 2, 0)), constant=True)
+        program, _ = recompile(0x1000, [arm_words(0x1000, *words), table])
+        f = program.functions[0x1000, False]
+        self.assertEqual((f.tables, f.unknown, f.guesses), ({0x101C: [0x1034, 0x1024, 0x102C]}, set(), {}))
+        self.run_it(0x1000, [arm_words(0x1000, *words), table], [(0, 0, 3), (1, 0, 1), (2, 0, 2), (3, 0, 1), (9, 0, 99)])
+
+    def test_a_pointer_to_a_function_that_goes_round_for_ever(self):
+        """A thread's function: it only leaves through a call that changes to another stack"""
+        words = (0xE92D4010, 0xE59F3018, 0xE1A0400D, 0xE12FFF33, 0xE8BD8010,    # push {r4, lr}; ldr r3, =f; mov r4, sp; blx r3; pop {r4, pc}
+                 0xE92D4070, 0xE2800001, 0xEB000002, 0xEAFFFFFC,            # f: push {r4-r6, lr}; 1: add r0, r0, #1; bl g; b 1b
+                 0x1014, 0,
+                 0xE3500005, 0x01A0D004, 0x059FE000, 0xE12FFF1E, 0x1010)    # g: cmp r0, #5; moveq sp, r4; ldreq lr, =0x1010; bx lr
+        program, _ = recompile(0x1000, [arm_words(0x1000, *words)])
+        self.assertEqual(program.found_by.get((0x1014, False)), 'pointer')
+        self.assertEqual(program.refused, set())
+        self.run_it(0x1000, [arm_words(0x1000, *words)], [(0, 0, 5)])
+
+    def test_what_looks_like_a_function_and_is_none(self):
+        """Left out, and the report says so"""
+        words = (0xE59F0000, 0xE12FFF1E, 0x1010, 0xE320F000,                # ldr r0, =0x1010; bx lr
+                 0xE92D4010, 0xE3A00007, 0xFFFFFFFF)                        # push {r4, lr}; mov r0, #7; no instruction
+        with tempfile.TemporaryDirectory() as d:
+            program, report = recompile(0x1000, [arm_words(0x1000, *words)], folder=d)
+        self.assertNotIn((0x1010, False), program.functions)
+        self.assertEqual(report.refused, [(0x1010, False)])
+
     def test_a_switch_that_is_not_understood(self):
         """The table's address is one of two: no row of steps, no switch, but an open jump that the report names"""
         words = (0xE59FC030, 0xE3510000, 0x159FC02C,                    # ldr r12, =table; cmp r1, #0; ldrne r12, =other
