@@ -204,6 +204,7 @@ def emit(insn, x):
     elif name == "HALT":
         x.time("ONE")
         x.out("c->halted = 1;")
+        x.out("c->halt_wait = 0;")  # it stops when the console says so (V810_HALT_STOPS)
         x.out("c->pc = %s;" % x.after())
         return x.leave()
     else:

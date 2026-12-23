@@ -60,6 +60,8 @@ class Cartridge:
         bank, low, half = address >> 16 & 0xFF, address & 0xFFFF, address >> 16 & 0x7F
         if bank in (0x7E, 0x7F):
             return None
+        if self.chip == "superfx":
+            return self._superfx_place(bank, low)
         if self.map == LOROM:
             if low >= 0x8000:
                 return "rom", wrap(half << 15 | low & 0x7FFF, len(self.rom))
@@ -72,6 +74,31 @@ class Cartridge:
             return None
         upper = 0x400000 if self.map == EXHIROM and bank < 0x80 else 0
         return "rom", wrap(upper | (half & 0x3F) << 16 | low, len(self.rom))
+
+    def _superfx_place(self, bank, low):
+        """The Super FX's wiring, as MesenCE's Gsu constructor maps it: see superfx_place() in snes_cartridge.c. The chip's
+        RAM is "ram", so the code finder takes it for data."""
+        size = len(self.rom)
+        pages = size + 0xFFF >> 12
+        small = pages <= 0x100
+        lower = bank < 0x40 or 0x80 <= bank < 0xC0
+        if lower and 0x3000 <= low < 0x4000:
+            return None                                   # the chip's registers
+        if lower and bank & 0x3F != 0x3F and 0x6000 <= low < 0x8000:
+            return ("ram", (low - 0x6000) % self.ram_size) if self.ram_size else None
+        if bank in (0x70, 0x71) or small and bank in (0xF0, 0xF1):
+            return ("ram", ((bank & 1) << 16 | low) % self.ram_size) if self.ram_size else None
+        if bank < 0x40 and low >= 0x8000:
+            first, page = 0, bank << 3 | (low - 0x8000) >> 12
+        elif 0x40 <= bank < 0x60:
+            first, page = 0, (bank - 0x40) << 4 | low >> 12
+        elif 0x80 <= bank < 0xC0 and low >= 0x8000 and (small or pages > 0x200):
+            first, page = 0 if small else 0x200 % pages, (bank - 0x80) << 3 | (low - 0x8000) >> 12
+        elif bank >= 0xC0 and (bank < 0xE0 if small else pages > 0x400):
+            first, page = 0 if small else 0x400 % pages, (bank - 0xC0) << 4 | low >> 12
+        else:
+            return None
+        return "rom", (((first + page) % pages) << 12 | low & 0xFFF) % size
 
     def read_byte(self, address):
         at = self.place(address)
@@ -108,6 +135,8 @@ def read(contents):
     kind, ram, region = rom[at + 0x16], rom[at + 0x18], rom[at + 0x19]
     if kind & 15 < 3 or kind == 0xFF:
         chip = "none"
+    elif kind in (0x17, 0x18):
+        chip = "other"                                    # MesenCE's "FX3", a newer Super FX for homebrew: not yet
     elif kind >> 4 < 6:
         chip = CHIPS[1 + (kind >> 4)]
     else:
@@ -118,6 +147,9 @@ def read(contents):
         if not 0x20 <= b < 0x7F:
             break
         title += chr(b)
-    return Cartridge(rom, wiring, chip, 0 if kind & 15 == 0 or not 0 < ram < 10 else 1024 << ram, kind != 0xFF and kind & 15 in (2, 5, 6, 9),
+    ram_size = 0 if kind & 15 == 0 or not 0 < ram < 10 else 1024 << ram
+    if chip == "superfx":                                 # its own RAM, also the save: the size at 00FFBD, else 64 KB (MesenCE)
+        ram_size = 1024 << rom[at - 3] if 1 <= rom[at - 3] <= 7 else 0x10000
+    return Cartridge(rom, wiring, chip, ram_size, kind != 0xFF and kind & 15 in (2, 5, 6, 9, 10),
                      rom[at + 0x15] & 0xF0 == 0x30, 2 <= region <= 12 or region == 17,
                      total(rom) & 0xFFFF == stored and stored ^ _word(rom, at + 0x1C) == 0xFFFF, _word(rom, at + 0x3C), title.rstrip(" "), skip)
