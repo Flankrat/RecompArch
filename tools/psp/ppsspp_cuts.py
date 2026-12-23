@@ -210,6 +210,10 @@ CUTS = [
 \t\treturn SCE_KERNEL_ERROR_ERRNO_FILE_ALREADY_EXISTS;
 \tbool retValue = File::Rename(fullFrom, fullToPath);
 """),
+    # --- what a program is told about a file is the same on every PC (families/psp/file_facts.h)
+    ('Core/FileSystems/DirectoryFileSystem.cpp', '#include "Core/FileSystems/DirectoryFileSystem.h"', '#include', '#include "Core/FileSystems/DirectoryFileSystem.h"\n#include "file_facts.h"\n'),
+    ('Core/FileSystems/DirectoryFileSystem.cpp', '\tx.type = info.isDirectory ?', '\tx.type =', '\tsame_on_every_pc(info);\n\tx.type = info.isDirectory ? FILETYPE_DIRECTORY : FILETYPE_NORMAL;\n'),
+    ('Core/FileSystems/DirectoryFileSystem.cpp', '\t\tPSPFileInfo entry;', '\t\tPSPFileInfo', '\t\tsame_on_every_pc(file);\n\t\tPSPFileInfo entry;\n'),
     # --- damaged files found by trying: a disc without a readable directory, a program whose lists lie outside it
     ('Core/FileSystems/ISOFileSystem.cpp', '\tTreeEntry *entry = treeroot;', '\tTreeEntry', '\tif (!treeroot)\n\t\treturn nullptr;\n\tTreeEntry *entry = treeroot;\n'),
     ('Core/HLE/sceKernelModule.cpp', '\tmodule->libstub = modinfo->libstub;', '\tmodule->libstub =', """\tfor (const auto &list : { std::pair<u32, u32>(modinfo->libent, modinfo->libentend), std::pair<u32, u32>(modinfo->libstub, modinfo->libstubend) }) {
@@ -235,6 +239,11 @@ CUTS = [
     # --- a sender that waited for room in a message pipe runs at once when a less important thread makes room,
     #     as it already is the other way round
     ('Core/HLE/sceKernelMsgPipe.cpp', '\t\t\t\tm->CheckSendThreads();', '\t\t\t\tm->CheckSendThreads', '\t\t\t\tif (m->CheckSendThreads())\n\t\t\t\t\tneedsResched = true;\n'),
+    # --- the vector unit's sine, roots, logarithm and so on: the ones recompiled code uses (families/psp/vector_math.cpp).
+    #     PPSSPP's read tables that aren't fetched, and without them ask the PC's C library, which is less exact and
+    #     not the same on Windows and Linux
+    ('Core/MIPS/MIPSVFPUUtils.cpp', '// Lookup tables.', 'void InitVFPU() {', '// (RecompArch: families/psp/vector_math.cpp)\nvoid InitVFPU() {\n'),
+    ('Core/MIPS/InterpreterVFPU.cpp', 'static const bool USE_VFPU_SQRT', 'static const bool', 'static const bool USE_VFPU_SQRT = true;     // RecompArch\n'),
     # --- PPSSPP's own tools, and the microphone through its Windows program
     ('Core/HLE/sceUsbMic.cpp', '#define HAVE_WIN32_MICROPHONE', '#define', ''),
     ('Core/System.cpp', '#include "ext/lua', '#include', ''),

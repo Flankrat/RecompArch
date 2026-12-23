@@ -30,7 +30,10 @@ set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS ${PSP_TOOL}/ppssp
 file(GLOB_RECURSE PSP_SOURCES ${PPSSPP_DIR}/Common/*.cpp ${PPSSPP_DIR}/Core/*.cpp ${PPSSPP_DIR}/GPU/*.cpp)
 set(PSP_NOT
     # code made while playing for other processors; tools for people who take games apart
-    Core/MIPS/ARM/ Core/MIPS/ARM64/ Core/MIPS/RiscV/ Core/MIPS/LoongArch64/ Core/MIPS/MIPSAsm Core/Debugger/WebSocket
+    Core/MIPS/ARM/ Core/MIPS/ARM64/ Core/MIPS/RiscV/ Core/MIPS/LoongArch64/ Core/MIPS/MIPSAsm
+    # (sine, roots and so on from the PC's C library: vector_math.cpp instead)
+    Core/MIPS/MIPSVFPUFallbacks
+    Core/Debugger/WebSocket
     Common/File/VFS/SevenZip "Common/(ArmEmitter|Arm64Emitter|LoongArch|RiscV|MipsEmitter|ArmCPU|FakeCPU|GhidraClient|DbgNew|Battery|LogReporting)"
     # other renderers, PPSSPP's own user interface and headsets (families/psp/gpu_choice.cpp takes GPU.cpp's place)
     "GPU/(GLES|Vulkan|D3D11|Metal)/" "GPU/GPU[.]cpp" "Common/GPU/(Vulkan|OpenGL|D3D11|D3D9|Metal)/" "Common/GPU/Shader(Translation)?[.]cpp" Common/Render/AtlasGen Core/FileSystems/CSOCompress
@@ -71,7 +74,9 @@ else()
     list(FILTER PSP_LIBRARIES EXCLUDE REGEX "win32")
 endif()
 
-add_library(recomp_psp_base STATIC ${PSP_SOURCES} ${PSP_LIBRARIES} absent.cpp gpu_choice.cpp psp_base.cpp save_files.cpp)
+add_library(recomp_psp_base STATIC ${PSP_SOURCES} ${PSP_LIBRARIES} absent.cpp gpu_choice.cpp psp_base.cpp save_files.cpp
+    vector_math.cpp ../../runtime/psp/vfpu_math.cpp)
+set_source_files_properties(vector_math.cpp ../../runtime/psp/vfpu_math.cpp PROPERTIES INCLUDE_DIRECTORIES ${CMAKE_CURRENT_SOURCE_DIR}/../../runtime)
 # (first our stand-ins, so that they are found before PPSSPP's folders)
 target_include_directories(recomp_psp_base PRIVATE absent absent/Core/HLE ${PPSSPP_DIR} ${PPSSPP_DIR}/Common ${PPSSPP_DIR}/ext ${PPSSPP_DIR}/ext/native
     ${PPSSPP_DIR}/ext/zstd/lib ${PPSSPP_DIR}/ext/snappy ${PPSSPP_DIR}/ext/xbrz ${PPSSPP_DIR}/ext/udis86 ${PPSSPP_DIR}/ext/libchdr/include

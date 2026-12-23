@@ -1,9 +1,10 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later */
 /* Plays a PSP program without a window, for tests: runs a number of frames and writes down what came out.
  *
- *   psp_play PROGRAM MEMORY_STICK DATA FRAMES [log] [press=FROM-TO:BUTTONS(hex)]... [stick=FROM-TO:X,Y]... [shot=FRAME:FILE.ppm]... [wav=FILE] [clock=now] [twice]
+ *   psp_play PROGRAM MEMORY_STICK DATA FRAMES [log] [press=FROM-TO:BUTTONS(hex)]... [stick=FROM-TO:X,Y]... [shot=FRAME:FILE.ppm]... [wav=FILE] [each=FILE] [clock=now] [twice]
  *
  * The console's clock always starts at the same moment (Nov 14 2023), so that two runs can be compared; clock=now: the PC's time.
+ * each=FILE: a line per frame (console time, checksum of the picture and of all sound so far): where do two systems part?
  * twice: starts it a second time after the first has ended. X and Y: -1 to 1. The exit code is 0 when all frames
  * ran or the program ended by itself, 1 when it wasn't started, 3 when an error stopped it. Prints: frames run, how often the picture changed, a checksum of the last picture, sound pairs, how loud. */
 #include <stdio.h>
@@ -35,7 +36,7 @@ static int play(int argc, char** argv)
     static int16_t sound[2 * 8192];
     char error[400] = "";
     PspBaseGame game = { 0 };
-    FILE* wav = NULL;
+    FILE *wav = NULL, *each = NULL;
     int frame, i, n, result = 0, loud = 0, frames, changes = 0, first = -1;
     unsigned long long pairs = 0, sound_hash = 0xCBF29CE484222325ull;
     uint64_t last = 0;
@@ -47,6 +48,7 @@ static int play(int argc, char** argv)
     {
         if (!strcmp(argv[i], "log")) game.log = 1;
         if (!strcmp(argv[i], "clock=now")) game.clock = 0;
+        if (!strncmp(argv[i], "each=", 5)) each = fopen(argv[i] + 5, "w");
         if (!strncmp(argv[i], "wav=", 4) && (wav = fopen(argv[i] + 4, "wb")) != NULL) fseek(wav, 44, SEEK_SET);
     }
     if (!psp_base_start(&game, error, sizeof error)) { printf("not started: %s\n", error); return 1; }
@@ -80,6 +82,7 @@ static int play(int argc, char** argv)
             sound_hash = hash(sound, (size_t)n * 4, sound_hash);     /* (one sum over all of it, however it is handed out) */
             pairs += (unsigned long long)n;
         }
+        if (each) fprintf(each, "%d %llu %016llx %016llx\n", frame, (unsigned long long)psp_base_time(), (unsigned long long)last, sound_hash);
         for (i = 5; i < argc; i++)
         {
             int at, skip = 0;
@@ -88,6 +91,7 @@ static int play(int argc, char** argv)
     }
     printf("frames %d time %.3f s pictures %d first %d last %016llx sound %llu pairs loudest %d hash %016llx\n", frame, (double)psp_base_time() / 1e6, changes, first,
            (unsigned long long)last, pairs, loud, sound_hash);
+    if (each) fclose(each);
     if (wav)
     {
         const uint32_t bytes = (uint32_t)(4 * pairs);
