@@ -331,6 +331,16 @@ class ArmFunctions(unittest.TestCase):
         self.assertEqual(program.functions[0x1000, False].tables, {0x1008: list(range(0x1010, 0x1074, 12))})
         self.run_it(0x1000, [arm_words(0x1000, *words)], [(100, n, 100 + n) for n in range(9)])
 
+    def test_a_jump_by_some_bits_of_a_number(self):
+        """r0 + (r1 & 56) / 8. newlib's memcpy for ARMv7 copies its last bytes like this: with all three bits set the jump goes
+        to the instruction right behind it, before the place where a row of steps counted from 0 begins"""
+        words = (0xE2011038, 0xE2611034, 0xE08FF001,                    # and r1, r1, #56; rsb r1, r1, #52; add pc, pc, r1
+                 *(0xE2800001, 0xE320F000) * 7, 0xE12FFF1E)             # add r0, r0, #1; nop
+        program, _ = recompile(0x1000, [arm_words(0x1000, *words)])
+        f = program.functions[0x1000, False]
+        self.assertEqual((sorted(f.tables[0x1008]), f.guesses, f.unknown), (list(range(0x100C, 0x1045, 8)), {}, set()))
+        self.run_it(0x1000, [arm_words(0x1000, *words)], [(100, n, 100 + (n >> 3 & 7)) for n in (0, 7, 8, 16, 63, 56, 40, 0xFFFFFFC7)])
+
     def test_a_function_in_pieces(self):
         """A number in the data that looks like a pointer into a function: still one function, switch and all"""
         words = (0xE92D4010, 0xEB00000C, 0xE8BD8010,                    # push {r4, lr}; bl 1f; pop {r4, pc}
