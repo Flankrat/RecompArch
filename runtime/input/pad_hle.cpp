@@ -220,6 +220,6 @@ PPC_OVERRIDE(PADControlMotor)
     {
         s_motor[chan] = on;
         if (Gamepad_FromAdapter(chan)) GcAdapter_SetRumble(chan, on);   // the real controller's motor
-        else Pad_SetRumble(chan, on ? 30000 : 0, on ? 20000 : 0);
+        else Pad_SetRumble(chan, Gamepad_RumbleStrength(on ? 30000 : 0), Gamepad_RumbleStrength(on ? 20000 : 0));
     }
 }

@@ -19,7 +19,6 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
-from cpu8.blocks import groups  # noqa: E402
 from v30mz.flow import find_code  # noqa: E402
 from v30mz.isa import address_size  # noqa: E402
 from v30mz.semantics import AX, BP, BX, CX, DI, SI, SS, DS, Ctx, emit  # noqa: E402,F401
@@ -135,6 +134,20 @@ class BlockCtx(Ctx):
 _LEAVES = re.compile(r"^(return|goto \w+);$")
 
 
+def _groups(insns, leaders, max_insns):
+    """insns: address -> (anything, length). Yields lists of addresses that follow each other, in pieces no compiler
+    minds. A long one is cut only where execution arrives anyway (tools/cpu8/blocks.py cuts anywhere)."""
+    group, end = [], None
+    for addr in sorted(insns):
+        if group and (addr != end or (len(group) >= max_insns and addr in leaders)):
+            yield group
+            group = []
+        group.append(addr)
+        end = addr + insns[addr][1]
+    if group:
+        yield group
+
+
 def emit_code(read_byte, entries, prefix="v30", max_insns=400):
     """C text for all code reachable from `entries`, and what was found (flow.Code)."""
     code = find_code(read_byte, entries)
@@ -142,9 +155,7 @@ def emit_code(read_byte, entries, prefix="v30", max_insns=400):
     for segment in sorted({s for s, _ in code.insns}):
         insns = {o: (i, i.size) for (s, o), i in code.insns.items() if s == segment}
         leaders = {o for s, o in code.leaders if s == segment}
-        # a long piece may be cut between any two instructions (prefixes belong to theirs): the cut-off part
-        # starts a function of its own, and the part before it leaves with c->ip set to where it went on
-        for group in groups(insns, max_insns):
+        for group in _groups(insns, leaders, max_insns):
             first, end = group[0], group[-1] + insns[group[-1]][1]
             crc = zlib.crc32(b"".join(insns[o][0].data for o in group))
             labels = {o for o in group if o in leaders or o == first}

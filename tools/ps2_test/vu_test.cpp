@@ -12,7 +12,7 @@
 #include <vector>
 
 #include "ps2/ee_ops.h"
-#include "ps2/vu.h"
+#include "ps2/vu_built.h"
 
 void Check(bool ok, const std::string& what);
 
@@ -548,11 +548,56 @@ void MainProcessor()
             b.LongProgram();
             b.code1 = b.code;
             vu::Start(b.m, 0x80), vu::Start(b.m1, 0x80);
-            b.m.main_cycles = b.m1.main_cycles = b.s.cycles;
+            b.m.main_ahead = b.s.cycles - b.m.cycles, b.m1.main_ahead = b.s.cycles - b.m1.cycles;
             b.Set(vu::FBRST, bit << (unit * 8));
             Check(b.m.running == (unit == 1) && b.m1.running == (unit == 0), "FBRST stops unit " + std::to_string(unit) + " alone");
             Is(b.Get(vu::VPU_STAT), unit ? 1 : 0x100, "which unit runs");
         }
+    {   // review #147, 3: a program that the rest of the machine starts meanwhile (as VIF0's MSCAL does) is seen by the next
+        // COP2 order, because Ready brings the whole machine up first; before, only the unit was brought up and vi3 read 0
+        MainBench b;
+        b.LongProgram();
+        static bool started;
+        started = false;
+        b.s.bus.user = &b;
+        b.s.bus.catch_up = [](void* user) {
+            auto& t = *(MainBench*)user;
+            if (!started)
+                started = true, vu::StartAt(t.m, 0x80, t.s.cycles);
+        };
+        Is(b.Get(3, true), 7, "a program started by the machine is waited for");
+        Check(started && b.s.cycles == 1016 && !b.m.running, "until its end: " + std::to_string(b.s.cycles));
+    }
+    {   // rev-ps2c: cfc2 with the wait bit on VPU_STAT; while it waits, the machine (VIF0 behind FLUSHE) starts unit 0 again
+        MainBench b;
+        b.LongProgram();
+        b.Call(0x80);
+        static bool again;
+        again = false;
+        b.s.bus.user = &b;
+        b.s.bus.catch_up = [](void* user) {
+            auto& t = *(MainBench*)user;
+            if (!again && !t.m.running && t.s.cycles >= 1016)
+                again = true, vu::StartAt(t.m, 0x80, t.s.cycles);
+        };
+        const uint32_t first = b.Get(vu::VPU_STAT, true), second = b.Get(vu::VPU_STAT);
+        Check(again && b.s.cycles == 1016 && first == second, "rev-ps2c: VPU_STAT after the wait, then again at the same time: " + std::to_string(first) + " " + std::to_string(second));
+    }
+    {   // rev-ps2c: the same without the wait bit: a program the machine starts is seen by cfc2 20 cycles later
+        MainBench b;
+        b.LongProgram();
+        static bool started2;
+        started2 = false;
+        b.s.bus.user = &b;
+        b.s.bus.catch_up = [](void* user) {
+            auto& t = *(MainBench*)user;
+            if (!started2)
+                started2 = true, vu::StartAt(t.m, 0x80, t.s.cycles);
+        };
+        b.Get(3);
+        b.s.cycles += 20;
+        Is(b.Get(3), 7, "rev-ps2c: without the wait bit, 20 cycles later");
+    }
     {   // a second program for unit 1 waits for the first
         MainBench b;
         b.LongProgram();
@@ -570,16 +615,143 @@ void MainProcessor()
         b.code1 = b.code;
         vu::Machine& m = unit ? b.m1 : b.m;
         m.longest = 5000;
-        vu::Start(m, 0), m.main_cycles = b.s.cycles;
+        vu::StartAt(m, 0, b.s.cycles);
         const auto wait = [&] { unit ? b.Set(vu::CMSAR1, 0) : (void)b.Get(3, true); };
         wait();
         Check(b.traps == 1 && !m.running && m.problem && b.s.cycles == 6000, "a program that never ends is stopped");
         wait();
         Check(b.traps == 1 && b.s.cycles == 6000, "and costs its time only once");
         b.LongProgram();
-        vu::Start(b.m, 0x80), b.m.main_cycles = b.s.cycles;
+        vu::StartAt(b.m, 0x80, b.s.cycles);
         Check(b.Get(3, true) == 7 && b.traps == 1 && !b.m.problem, "the next program runs as usual");
     }
+    for (int64_t meanwhile : {0, 100}) // a word that is no instruction, met while waiting or before: told once either way
+    {
+        MainBench b;
+        b.Wait(3).Low(0x7FFFFFFF);
+        b.Call(0);
+        b.s.cycles += meanwhile;
+        (void)b.Get(3, true);
+        Check(b.traps == 1 && b.m.problem, "a broken program after " + std::to_string(meanwhile) + " cycles: " + std::to_string(b.traps));
+        (void)b.Get(3, true);
+        Check(b.traps == 1, "a broken program is told once");
+    }
+    for (int unit = 0; unit < 2; unit++) // what went wrong before a reset or a break is over: the next program starts, without a trap
+        for (uint32_t bit : {1u, 2u})
+        {
+            MainBench b;
+            b.LongProgram();
+            b.at = 0;
+            b.Low(0x7FFFFFFF);
+            b.code1 = b.code;
+            vu::Machine& m = unit ? b.m1 : b.m;
+            const auto start = [&](uint32_t address) { unit ? b.Set(vu::CMSAR1, address / 8) : b.Call(address); };
+            start(0);
+            b.s.cycles += 100;
+            (void)b.Get(vu::VPU_STAT);
+            Check(!m.running && m.problem && b.traps == 0, "a broken program stops");
+            b.Set(vu::FBRST, bit << (unit * 8));
+            start(0x80);
+            Check(m.running && m.pc == 0x80 && b.traps == 0, "a start after a reset, unit " + std::to_string(unit));
+        }
+    {   // writing program memory: past the end it goes on at the beginning; a start that isn't built is told once for each change
+        Bench b(0);
+        static std::vector<uint32_t> told;
+        told.clear();
+        b.m.unbuilt = [](vu::Machine&, uint32_t start) { told.push_back(start); };
+        const uint8_t six[6] = {1, 2, 3, 4, 5, 6};
+        vu::Upload(b.m, 0xFFC, six, 6);
+        Check(b.code[0xFFF] == 4 && b.code[0] == 5 && b.code[1] == 6 && b.code[0x1000] == 0, "program memory written past its end");
+        vu::Start(b.m, 8), vu::Start(b.m, 8), vu::Start(b.m, 16), vu::Start(b.m, 8);
+        vu::Upload(b.m, 0xFFC, six, 6); // (nothing changes)
+        vu::Start(b.m, 8);
+        Check(told == std::vector<uint32_t>{8, 16}, "programs that aren't built are told once");
+        vu::Upload(b.m, 0, six, 1);
+        vu::Start(b.m, 8);
+        Check(told.size() == 3, "and again after a change");
+    }
+}
+
+// A built program may only run in place of the stepper when the memory holds all of its words, for its own unit, and
+// when exactly what it was built for is on its way. Here with one that only notes that it ran.
+int noted;
+void NoteThatItRan(vu::Machine& m, uint32_t at, int64_t, bool) { noted = (int)at, m.cycles++, m.running = false; }
+void WhenBuiltCodeRuns()
+{
+    const uint32_t first[4] = {1, 2, 3, 4}, second[2] = {5, 6};
+    const vu::Stretch stretches[] = {{0x20, 16, first}, {0x100, 8, second}};
+    // Moment 0: nothing on its way. 1: something of every kind (from there on the pair at 0x28).
+    const vu::Late late[] = {{5, X | W, 3}, {32 + 7, 0, 2}};
+    const vu::Moment moments[] = {{0x20, 0, 0, 0, 0, {}, {}, 0, 0, 0, 0}, {0x28, 0, 2, 3, 2, {1, 4}, {vu::SETS_MAC, vu::SETS_CLIP}, 6, 9, 4, 2}};
+    const uint16_t entry_at[] = {0, 1};
+    const vu::Piece pieces[2] = {{0, 0x20, stretches, 2, moments, 2, entry_at, 4, 2, late, NoteThatItRan},
+                                 {1, 0x20, stretches, 2, moments, 2, entry_at, 4, 2, late, NoteThatItRan}};
+    const vu::Piece* const list[2][2] = {{&pieces[0], &pieces[1]}, {&pieces[1], &pieces[0]}};
+    for (int unit = 0; unit < 2; unit++)
+        for (int order = 0; order < 2; order++)
+        {
+            Bench b(unit);
+            const vu::Library library = {list[order], 2}, other = {&list[1 - unit][0], 1};
+            b.m.library = &library;
+            vu::Upload(b.m, 0x20, first, 16), vu::Upload(b.m, 0x100, second, 8);
+            vu::Start(b.m, 0x20);
+            Check(b.m.piece == &pieces[unit], "a built program is found for its own unit");
+            for (uint32_t at : {0x20u, 0x2Cu, 0x100u, 0x104u}) // one bit of any of its words
+            {
+                b.code[at] ^= 0x80;
+                b.m.found_count = 0;
+                vu::Start(b.m, 0x20);
+                Check(!b.m.piece, "a built program isn't used when its words changed at " + std::to_string(at));
+                b.code[at] ^= 0x80;
+            }
+            b.m.found_count = 0;
+            b.m.library = &other;
+            vu::Start(b.m, 0x20);
+            Check(!b.m.piece, "a built program isn't used for the other unit");
+        }
+    const auto ran = [&](uint32_t pc, void (*change)(vu::Machine&)) {
+        Bench b;
+        b.m.piece = &pieces[1];
+        b.m.running = true;
+        b.m.pc = pc;
+        b.m.cycles = 100;
+        b.m.vf_ready[9][1] = 101; // (ready for the next pair: the same as nothing)
+        if (pc == 0x28)
+        {
+            b.m.vf_ready[5][0] = b.m.vf_ready[5][3] = 103, b.m.vi_ready[7] = 102;
+            b.m.flags_first = 3, b.m.flags_count = 2; // (the ring goes on at its beginning)
+            b.m.flags_coming[3] = {101, 0, 0, 0, vu::SETS_MAC}, b.m.flags_coming[0] = {104, 0, 0, 0, vu::SETS_CLIP};
+            b.m.q_coming = b.m.p_coming = true, b.m.q_at = 106, b.m.p_at = 109;
+            b.m.old_reg = 4, b.m.old_left = 2;
+        }
+        change(b.m);
+        noted = -1;
+        vu::Run(b.m, 1);
+        return noted;
+    };
+    using M = vu::Machine;
+    const auto none = [](M&) {};
+    Check(ran(0x20, none) == 0 && ran(0x28, none) == 1, "built code runs when what it was built for is on its way");
+    Check(ran(0x20, [](M& m) { m.old_left = 1; }) == 0, "an old value that is over before the next pair doesn't count");
+    const struct
+    {
+        const char* what;
+        void (*change)(M&);
+    } nothing[] = {{"a late lane", [](M& m) { m.vf_ready[3][2] = 102; }}, {"a late whole number", [](M& m) { m.vi_ready[3] = 102; }},
+                   {"flags", [](M& m) { m.flags_count = 1, m.flags_coming[0] = {102, 0, 0, 0, vu::SETS_MAC}; }},
+                   {"Q", [](M& m) { m.q_coming = true, m.q_at = 102; }}, {"P", [](M& m) { m.p_coming = true, m.p_at = 102; }},
+                   {"an old value", [](M& m) { m.old_left = 2; }}, {"a branch", [](M& m) { m.branch = 1; }}, {"the end", [](M& m) { m.ending = 1; }}},
+      other[] = {{"a lane later", [](M& m) { m.vf_ready[5][3]++; }}, {"a lane more", [](M& m) { m.vf_ready[5][1] = 103; }},
+                 {"another lane", [](M& m) { m.vf_ready[5][3] = 0, m.vf_ready[5][2] = 103; }}, {"another register", [](M& m) { m.vi_ready[7] = 0, m.vi_ready[8] = 102; }},
+                 {"a whole number later", [](M& m) { m.vi_ready[7]++; }}, {"flags later", [](M& m) { m.flags_coming[0].at--; }},
+                 {"flags of another kind", [](M& m) { m.flags_coming[3].which = vu::SETS_STATUS; }}, {"flags fewer", [](M& m) { m.flags_count = 1; }},
+                 {"Q later", [](M& m) { m.q_at++; }}, {"no Q", [](M& m) { m.q_coming = false; }}, {"P later", [](M& m) { m.p_at++; }},
+                 {"no P", [](M& m) { m.p_coming = false; }}, {"another old value", [](M& m) { m.old_reg = 5; }}, {"no old value", [](M& m) { m.old_left = 0; }},
+                 {"an old value for longer", [](M& m) { m.old_left = 3; }}};
+    for (const auto& c : nothing)
+        Check(ran(0x20, c.change) == -1, std::string("built code runs though something is on its way: ") + c.what);
+    for (const auto& c : other)
+        Check(ran(0x28, c.change) == -1, std::string("built code runs though something else is on its way: ") + c.what);
 }
 
 // The elementary functions, against a real console (vu/lower/efu of ps2autotests).
@@ -653,6 +825,7 @@ void TestVectorUnits()
     Corners();
     OtherUnit();
     MainProcessor();
+    WhenBuiltCodeRuns();
     Elementary();
     Anything();
 }

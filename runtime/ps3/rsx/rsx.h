@@ -4,7 +4,8 @@
 // It reads commands from memory: numbers for its registers, some of which make it do something. This part
 // reads them, keeps the registers, and does what needs no 3D: clearing, copying and scaling pictures, writing the
 // marks ("labels") programs wait for. All of it on the PC's processor, in the console's own memory, so the
-// result is exact and a program can read it back. Drawing triangles is not here yet: it is counted and named.
+// result is exact and a program can read it back. Triangles are drawn the same way (rsx_draw.cpp, rsx_shaders.cpp):
+// slowly, as the measure for drawing with the PC's graphics card, which is not here yet.
 //
 // Register numbers and command words from PSL1GHT's rsx/nv40.h (taken there from the free nouveau driver's
 // register list) and librsx (MIT, commit 44970be).
@@ -39,4 +40,5 @@ constexpr uint32_t kShow = 7 << 13 | 0x1F00, kWaitShown = 7 << 13 | 0x1F04;
 extern bool (*g_show)(uint32_t buffer); // false: has to wait
 extern bool (*g_all_shown)();
 extern uint64_t (*g_clock)(); // nanoseconds of guest time
+extern uint64_t g_most_work;  // of one drawing, in instructions of the small programs and the like (Work in rsx_inside.h)
 } // namespace ps3::rsx

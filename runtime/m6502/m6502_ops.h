@@ -151,14 +151,25 @@ static inline void m6502_jam(M6502* c, uint32_t behind) /* reads on without an e
 
 /* In an instruction's last cycle: does an interrupt follow? Decided by what the lines were when
  * this cycle began, and by the I flag before the instruction changes it. */
-static inline void m6502_poll(M6502* c) { c->interrupt = c->sample & (M6502_NMI | (c->i ^ 1)); }
+static inline void m6502_poll(M6502* c)
+{
+    c->interrupt = c->sample & (M6502_NMI | (c->i ^ 1));
+#ifdef M6502_NMI_LIKE_MESENCE
+    c->polled_at = c->cycles;
+#endif
+}
 static inline void m6502_poll_again(M6502* c) { c->interrupt |= c->sample & (M6502_NMI | (c->i ^ 1)); }
 
 /* Before a taken branch's third cycle the chip doesn't look, neither for an IRQ nor for an NMI (sources:
  * _branch in tools/m6502/semantics.py). MesenCE does look for an NMI; defining M6502_NMI_LIKE_MESENCE does it
- * its way, so that a comparison with it finds everything else. */
+ * its way, so that a comparison with it finds everything else.
+ * MesenCE also decides anew when a memory copy stopped the processor in the third cycle (more than one cycle went by
+ * since the poll in the second): its copy's cycles keep sampling the lines (NesCpu.cpp EndCpuCycle), so the last of
+ * them decides, IRQ included (NesCpu.h BranchRelative's `_runIrq = _prevRunIrq` is overwritten; b21adf2). */
 #ifdef M6502_NMI_LIKE_MESENCE
-#define M6502_BRANCH_POLL(c) ((c)->interrupt |= (c)->sample & M6502_NMI)
+#define M6502_BRANCH_POLL(c) \
+    ((c)->cycles - (c)->polled_at > 1 ? (void)((c)->interrupt = (c)->sample & (M6502_NMI | ((c)->i ^ 1))) \
+                                       : (void)((c)->interrupt |= (c)->sample & M6502_NMI))
 #else
 #define M6502_BRANCH_POLL(c) ((void)0)
 #endif

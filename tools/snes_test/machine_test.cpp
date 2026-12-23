@@ -1,100 +1,196 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // recomparch_snes_machine_test: a whole SNES (runtime/retro_mesen) with two programs of our own, one for each
-// processor, written here as bytes: picture, memory transfer, interrupt, pad, save, time and sound. No game file, no
-// file from a console. The sound program is put into its memory directly (see snes_machine_load_sound).
+// processor (tools/snes_test/make_machine.py): picture, memory transfer, interrupt, pad, save, time and sound. No game file, no
+// file from a console. Sound programs arrive as games send them; "talk" gets its own directly (snes_machine_load_sound).
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
 #include <initializer_list>
+#include <string>
 #include <vector>
+#include "snes_code.h"
 #include "snes_machine.h"
+#include "machine_programs.inc" // made by tools/snes_test/make_machine.py: our own programs, and their recompiled code
 
 static int g_bad, g_done;
 #define CHECK(x, ...) (g_done++, (x) ? 0 : (g_bad++, printf("FAILED line %d: %s: ", __LINE__, #x), printf(__VA_ARGS__), puts("")))
 
-struct Rom
+// Everything a run leaves behind, and what it was like after each picture.
+struct Seen
 {
-    std::vector<uint8_t> bytes = std::vector<uint8_t>(0x8000, 0xEA);
-    uint32_t at = 0;
-    void To(uint32_t address) { at = address - 0x8000; }
-    void Put(std::initializer_list<int> b) { for (int v : b) bytes[at++] = (uint8_t)v; }
-    void Set(int reg, int v) { Put({0xA9, v, 0x8D, reg & 255, reg >> 8}); } // LDA #v, STA reg
+    std::vector<uint64_t> pictures; // one number for each: time, picture, sound, memory
+    std::vector<uint32_t> missed;
+    std::vector<uint8_t> sound_program; // as tools/snes/recompile.py reads it
+    SnesCounts counts;
 };
-
-static std::vector<uint8_t> OwnGame(bool ask_sound)
+template <uint32_t N, uint32_t M> static uint32_t Use(SnesMachine* m, const W65816Block (&code)[N], const Spc700Block (&sound)[M])
 {
-    Rom r;
-    r.To(0x8000);
-    r.Put({0x78, 0x18, 0xFB, 0xC2, 0x10, 0xE2, 0x20}); // SEI, CLC, XCE, REP #10, SEP #20: 16-bit X and Y, 8-bit A
-    r.Put({0xA2, 0xFF, 0x1F, 0x9A});                   // LDX #1FFF, TXS
-    r.Set(0x2100, 0x80);                               // picture off
-    r.Set(0x2121, 0), r.Set(0x2122, 0x00), r.Set(0x2122, 0x7C), r.Set(0x2122, 0x1F), r.Set(0x2122, 0x00); // 0 blue, 1 red
-    r.Set(0x2115, 0x80);                               // VRAM: next word after the upper byte
-    r.Set(0x2116, 0x08), r.Set(0x2117, 0x10);          // word 1008: picture 1 of the set at 1000
-    r.Set(0x4300, 0x01), r.Set(0x4301, 0x18);          // transfer 0: pairs to 2118, 2119
-    r.Set(0x4302, 0x00), r.Set(0x4303, 0x90), r.Set(0x4304, 0x00); // from 00:9000
-    r.Set(0x4305, 16), r.Set(0x4306, 0);
-    r.Set(0x420B, 1);
-    r.Set(0x2116, 98), r.Set(0x2117, 0);               // column 2, row 3 of the map at 0
-    r.Set(0x2118, 1), r.Set(0x2119, 0);
-    r.Set(0x2105, 0), r.Set(0x2107, 0), r.Set(0x210B, 1), r.Set(0x212C, 1);
-    r.Put({0xA9, 0x5A, 0x8F, 0x34, 0x12, 0x70});       // LDA #5A, STA 70:1234: the save
-    r.Set(0x2100, 0x0F), r.Set(0x4200, 0x81);          // picture on; interrupt and pads once a picture
-    const uint32_t loop = r.at;
-    r.Put({0xCB});                                     // WAI
-    if (ask_sound)
-        r.Put({0xA5, 0x10, 0x8D, 0x40, 0x21, 0xAD, 0x41, 0x21, 0x85, 0x14}); // LDA 10, STA 2140, LDA 2141, STA 14
-    r.Put({0xE6, 0x16, 0x80, 0});                      // INC 16, BRA loop
-    r.bytes[r.at - 1] = (uint8_t)(loop - r.at);
-    r.To(0x8800); // the interrupt: count, wait until the pads are read, keep them
-    r.Put({0x48, 0xE6, 0x10, 0xAD, 0x12, 0x42, 0x4A, 0x90, 0xFA, 0xAD, 0x12, 0x42, 0x4A, 0xB0, 0xFA}); // PHA, INC 10, LDA 4212, LSR ...
-    r.Put({0xAD, 0x18, 0x42, 0x85, 0x12, 0xAD, 0x19, 0x42, 0x85, 0x13, 0x68, 0x40}); // LDA 4218, STA 12, ..., PLA, RTI
-    r.To(0x9000);
-    for (int i = 0; i < 8; i++)
-        r.Put({0xFF, 0x00});
-    r.To(0xFFC0);
-    for (int i = 0; i < 21; i++)
-        r.Put({"RECOMPARCH TEST      "[i]});
-    r.Put({0x20, 0x02, 0x05, 0x03, 0x01, 0x00, 0x00, 0xFF, 0xFF, 0x00, 0x00}); // map, RAM with battery, 32 KB, 8 KB, checksum
-    r.To(0xFFEA), r.Put({0x00, 0x88});
-    r.To(0xFFFC), r.Put({0x00, 0x80});
-    uint32_t sum = 0;
-    for (uint8_t b : r.bytes)
-        sum += b;
-    r.To(0xFFDC), r.Put({(int)(~sum & 255), (int)(~sum >> 8 & 255), (int)(sum & 255), (int)(sum >> 8 & 255)});
-    return r.bytes;
+    return snes_machine_use_code(m, code, N, sound, M);
+}
+static Seen Watch(SnesMachine* m, int pictures)
+{
+    Seen seen = {};
+    for (int k = 0; k < pictures; k++)
+    {
+        const uint16_t pads[2] = {(uint16_t)(k * 2654435761u >> 20 & 0xFFF0), 0};
+        snes_machine_frame(m, pads);
+        uint64_t sum = 0xCBF29CE484222325ull;
+        auto add = [&sum](const void* what, size_t size) {
+            for (size_t i = 0; i < size; i++)
+                sum = (sum ^ ((const uint8_t*)what)[i]) * 0x100000001B3ull;
+        };
+        uint32_t w, h, n;
+        const uint64_t clock = snes_machine_clock(m);
+        const uint16_t* p = snes_machine_picture(m, &w, &h);
+        add(&clock, sizeof clock), add(p, w * h * 2);
+        const int16_t* s = snes_machine_sound(m, &n);
+        add(s, n * 4);
+        const uint8_t* memory;
+        uint16_t places[64];
+        for (uint32_t a = 0; a < (k % 16 ? 0x100u : 0x20000u); a++)
+        {
+            const uint8_t v = snes_machine_peek(m, a);
+            add(&v, 1);
+        }
+        const uint32_t found = snes_machine_sound_missed(m, &memory, places, 64);
+        if (k % 16 == 0)
+            add(memory, 0x10000);
+        if (found && seen.sound_program.empty())
+            seen.sound_program.assign(memory, memory + 0x10000);
+        for (uint32_t i = 0; i < found; i++)
+            seen.sound_program.push_back((uint8_t)places[i]), seen.sound_program.push_back((uint8_t)(places[i] >> 8));
+        seen.pictures.push_back(sum);
+    }
+    seen.missed.resize(1000);
+    seen.missed.resize(snes_machine_missed(m, seen.missed.data(), 1000));
+    seen.counts = snes_machine_counts(m);
+    return seen;
 }
 
-static std::vector<uint8_t> OwnSound() // for 0200 to 0408
+// The same program interpreted and compiled: the same time, picture, sound and memory after every picture.
+template <uint32_t N, uint32_t M> static void Compare(const char* name, const uint8_t* rom, const uint8_t* sound, uint32_t sound_size,
+                                                      const W65816Block (&code)[N], const Spc700Block (&sound_code)[M], int pictures)
 {
-    std::vector<uint8_t> p;
-    auto chip = [&](int reg, int v) { for (int b : {0x8F, reg, 0xF2, 0x8F, v, 0xF3}) p.push_back((uint8_t)b); };
-    const int set[][2] = {{0x6C, 0x20}, {0x5C, 0}, {0x0C, 0x7F}, {0x1C, 0x7F}, {0x2C, 0}, {0x3C, 0}, {0x4D, 0}, {0x3D, 0}, {0x2D, 0},
-                          {0x5D, 3}, {0x00, 0x7F}, {0x01, 0x40}, {0x02, 0}, {0x03, 0x10}, {0x04, 0}, {0x05, 0}, {0x07, 0x7F}, {0x4C, 1}};
-    for (auto& s : set)
-        chip(s[0], s[1]);
-    for (int b : {0xE4, 0xF4, 0xBC, 0xC4, 0xF5, 0x2F, 0xF9}) // port 0 plus one goes to port 1, for ever
-        p.push_back((uint8_t)b);
-    p.resize(0x100);
-    for (int b : {0, 4, 0, 4})
-        p.push_back((uint8_t)b);
-    p.resize(0x200);
-    for (int b : {0xC3, 0x77, 0x77, 0x77, 0x77, 0x88, 0x88, 0x88, 0x88}) // 8 samples up, 8 down, again and again
-        p.push_back((uint8_t)b);
-    return p;
+    Seen seen[2];
+    for (int compiled = 0; compiled < 2; compiled++)
+    {
+        const char* why;
+        SnesMachine* m = snes_machine_new(rom, 0x8000, &why);
+        if (compiled)
+            CHECK(Use(m, code, sound_code) == N, "%s: its own code was refused", name);
+        if (sound)
+            snes_machine_load_sound(m, 0x200, sound, sound_size, 0x200);
+        seen[compiled] = Watch(m, pictures);
+        snes_machine_free(m);
+    }
+    int k = 0;
+    while (k < pictures && seen[0].pictures[k] == seen[1].pictures[k])
+        k++;
+    CHECK(k == pictures, "%s: compiled and interpreted differ in picture %d", name, k);
+    const SnesCounts a = seen[0].counts, b = seen[1].counts;
+    CHECK(!a.cpu_functions && !a.sound_functions, "%s: compiled code nobody gave", name);
+    CHECK(seen[0].missed.size() > 1 && seen[0].sound_program.size() >= 0x10002u, "%s: places missed", name);
+    CHECK(seen[1].missed.empty(), "%s: %zu places missed with compiled code, one is %07X", name, seen[1].missed.size(), seen[1].missed.empty() ? 0 : seen[1].missed[0]);
+    for (size_t i = 0x10000; i < seen[1].sound_program.size(); i += 2) // only the part that writes over itself, at most 8 forms
+        CHECK(seen[1].sound_program[i] >= 0x91 && seen[1].sound_program[i + 1] == 2 && i < 0x10000 + 2 * 2 * 8, "%s: sound program, %02X%02X missed", name,
+              seen[1].sound_program[i + 1], seen[1].sound_program[i]);
+    CHECK(b.cpu_functions && b.cpu_interpreted * 4 < a.cpu_interpreted && b.sound_interpreted * 2 <= a.sound_interpreted, "%s: too much was interpreted", name);
+    printf("%s: %d pictures the same; of %llu and %llu instructions %llu and %llu were left to the interpreter\n", name, k, (unsigned long long)a.cpu_interpreted,
+           (unsigned long long)a.sound_interpreted, (unsigned long long)b.cpu_interpreted, (unsigned long long)b.sound_interpreted);
+}
+
+// make_machine.py's edge(): 64 pictures, the interrupt one dot later in each (from dot `base`). Each step left the dot the
+// interrupt was seen at and where the processor was (dma: the return address; hdma, start: the line). Written as
+// "dots after the interrupt's own dot / where" with "xN" for N steps alike, so a change shows where the edge moved.
+// The expected strings are this commit's results; its rule is MesenCE's (SnesCpu::Sync) and its accesses matched
+// undisbeliever's inidisp_forgot_to_force_blank with MesenCE's processor. Each of these turns them: the lines hidden also in
+// the cycle that waits for the transfer (the rule before), never hidden, or hidden for the picture start's empty request.
+// dma's three "/80F8" steps: the IRQ comes between LDA #1 and STA 420B. Its handler keeps A since this change; before, it
+// left C2 in A, the STA started transfers 1, 6 and 7 with 64 KB each and the processor stood still for frames.
+static void Edge(const char* name, const uint8_t* rom, int base, const char* expected)
+{
+    const char* why;
+    SnesMachine* m = snes_machine_new(rom, 0x8000, &why);
+    const uint16_t none[2] = {0, 0};
+    for (int k = 0; k < 66; k++)
+        snes_machine_frame(m, none);
+    std::string seen;
+    char one[32], last[32] = "";
+    int count = 0;
+    for (int k = 0; k <= 64; k++)
+    {
+        one[0] = 0;
+        if (k < 64)
+        {
+            const uint32_t a = 0x7E1000 + 4 * k, dot = snes_machine_peek(m, a) | (snes_machine_peek(m, a + 1) & 1) << 8;
+            const uint32_t where = snes_machine_peek(m, a + 2) | snes_machine_peek(m, a + 3) << 8;
+            snprintf(one, sizeof one, "%d/%X", (int)dot - base - k, where);
+        }
+        if (count && strcmp(one, last))
+        {
+            seen += seen.empty() ? "" : " ";
+            seen += last;
+            if (count > 1)
+                seen += "x" + std::to_string(count);
+            count = 0;
+        }
+        strcpy(last, one), count++;
+    }
+    snes_machine_free(m);
+    CHECK(seen == expected, "%s: seen \"%s\"", name, seen.c_str());
+    printf("edge %s: %s\n", name, seen.c_str());
+}
+
+// make_machine.py's superfx(): MesenCE's Super FX (GSU) on the cartridge, run by the memory manager's clock. The chip adds 1
+// to 100 and stores 5050 in its RAM; the 65816 waits for it in the console's RAM and keeps what it read. Interpreted, then
+// with the 65816's compiled code: the same results and the same time.
+#define SUPERFX_TURNS 30u // this commit's count, interpreted and compiled alike (MesenCE's clock: the chip every 2 ticks)
+static void SuperFx()
+{
+    uint64_t clock[2] = {};
+    for (int compiled = 0; compiled < 2; compiled++)
+    {
+        const char* why = nullptr;
+        SnesMachine* m = snes_machine_new(superfx_rom, sizeof superfx_rom, &why);
+        CHECK(m && !why, "superfx: %s", why ? why : "");
+        if (!m)
+            return;
+        if (compiled)
+            CHECK(Use(m, superfx_blocks, superfx_sound_blocks), "superfx: its own code was refused");
+        const uint16_t none[2] = {0, 0};
+        for (int k = 0; k < 10; k++)
+            snes_machine_frame(m, none);
+        const uint32_t sum = snes_machine_peek(m, 0x7E0040) | snes_machine_peek(m, 0x7E0041) << 8;
+        CHECK(sum == 5050, "superfx: the chip's sum read at 70:0100 is %u (%s)", sum, compiled ? "compiled" : "interpreted");
+        CHECK(snes_machine_peek(m, 0x7E0042) & 0x80, "superfx: no interrupt flag after STOP (3031 = %02X)", snes_machine_peek(m, 0x7E0042));
+        CHECK(snes_machine_peek(m, 0x7E0043) == 0xA0, "superfx: 40:A000 is %02X, not the program's A0", snes_machine_peek(m, 0x7E0043));
+        // How long the 65816 waited, in turns of its loop: the chip's speed against its own. A chip that runs at another
+        // rate (or is run too seldom: Gsu::Run catches up, so the sum still comes) changes it.
+        const uint32_t turns = snes_machine_peek(m, 0x7E0046) | snes_machine_peek(m, 0x7E0047) << 8;
+        CHECK(turns == SUPERFX_TURNS, "superfx: the 65816 waited %u turns for the chip, not %u (%s)", turns, SUPERFX_TURNS,
+              compiled ? "compiled" : "interpreted");
+        CHECK(snes_machine_peek(m, 0x7E0016) > 5, "superfx: the pictures after it didn't come (%u)", snes_machine_peek(m, 0x7E0016));
+        uint32_t size;
+        const uint8_t* save = snes_machine_save(m, &size); // the chip's own RAM is the save
+        CHECK(size == 0x8000 && save[0x100] == 0xBA && save[0x101] == 0x13 && save[0x1234] == 0x5A, "superfx: save %u", size);
+        if (compiled)
+            CHECK(snes_machine_counts(m).cpu_functions > 0, "superfx: no compiled code ran");
+        clock[compiled] = snes_machine_clock(m);
+        snes_machine_free(m);
+    }
+    CHECK(clock[0] == clock[1], "superfx: compiled and interpreted took different time");
+    printf("superfx: the chip's sum 5050 seen, interpreted and compiled alike\n");
 }
 
 int main(int argc, char** argv)
 {
     const char* why = nullptr;
     const uint16_t none[2] = {0, 0}, held[2] = {SNES_START | SNES_A, 0};
-    const std::vector<uint8_t> game = OwnGame(true), quiet = OwnGame(false), sound = OwnSound();
 
-    SnesMachine* m = snes_machine_new(game.data(), game.size(), &why);
+    SnesMachine* m = snes_machine_new(picture_rom, sizeof picture_rom, &why);
     CHECK(m && !why, "%s", why ? why : "");
     if (!m)
         return 1;
-    snes_machine_load_sound(m, 0x200, sound.data(), (uint32_t)sound.size(), 0x200);
     std::vector<int16_t> heard;
     uint64_t start = 0;
     for (int k = 0; k < 120; k++)
@@ -124,7 +220,7 @@ int main(int argc, char** argv)
     CHECK(blue == 256 * 224 - 64, "%u blue points", blue);
 
     const uint8_t shown = snes_machine_peek(m, 0x7E0010), rounds = snes_machine_peek(m, 0x7E0016);
-    CHECK(shown >= 118 && shown <= 120, "%u interrupts", shown);
+    CHECK(shown >= 115 && shown <= 118, "%u interrupts", shown); // sending the sound program takes the first two or three pictures
     CHECK(rounds == shown || rounds + 1 == shown, "%u rounds, %u interrupts", rounds, shown);
     CHECK(snes_machine_peek(m, 0x7E0012) == 0x80 && snes_machine_peek(m, 0x7E0013) == 0x10, "pad %02X%02X", snes_machine_peek(m, 0x7E0013), snes_machine_peek(m, 0x7E0012));
     const uint8_t echo = snes_machine_peek(m, 0x7E0014); // answers the number of the round before: it had no time yet
@@ -146,7 +242,7 @@ int main(int argc, char** argv)
     CHECK(top > 8000, "loudest %d", top);
     CHECK(again == 1584 && turns >= 197 && turns <= 199, "2,000 a second: %d of 1584 the same 16 later, %d turns", again, turns);
     CHECK(louder == 1584, "left is louder: %d", louder);
-    printf("%d pictures, %llu clocks each, loudest %d, %llu ports read early\n", 120, (unsigned long long)each, top, (unsigned long long)snes_machine_ports_early(m));
+    printf("%d pictures, %llu clocks each, loudest %d\n", 120, (unsigned long long)each, top);
     if (argc > 1)
         if (FILE* f = fopen(argv[1], "wb"))
         {
@@ -157,8 +253,7 @@ int main(int argc, char** argv)
         }
 
     // the same again gives the same, bit for bit
-    SnesMachine* twin = snes_machine_new(game.data(), game.size(), &why);
-    snes_machine_load_sound(twin, 0x200, sound.data(), (uint32_t)sound.size(), 0x200);
+    SnesMachine* twin = snes_machine_new(picture_rom, sizeof picture_rom, &why);
     std::vector<int16_t> second;
     for (int k = 0; k < 120; k++)
     {
@@ -171,18 +266,52 @@ int main(int argc, char** argv)
     snes_machine_free(twin);
     snes_machine_free(m);
 
-    // without a sound program: a game that never asks runs, one that asks gets the sentence
-    m = snes_machine_new(quiet.data(), quiet.size(), &why);
+    // a sound program sent as games do it arrives whole, also a second one after the first has gone back to the start
+    for (const uint8_t* rom : {picture_rom, twice_rom})
+    {
+        m = snes_machine_new(rom, 0x8000, &why);
+        for (int k = 0; k < 60; k++)
+            CHECK(snes_machine_frame(m, none) == SNES_RUN_OK, "picture %d", k);
+        const uint8_t* memory;
+        snes_machine_sound_missed(m, &memory, nullptr, 0);
+        CHECK(!memcmp(memory + 0x200, picture_sound, sizeof picture_sound), "the sound program didn't arrive");
+        CHECK(!memcmp(picture_sound, twice_sound, sizeof picture_sound) && snes_machine_peek(m, 0x7E0016) > 30, "it didn't go on");
+        snes_machine_free(m);
+    }
+    Compare("picture", picture_rom, nullptr, 0, picture_blocks, picture_sound_blocks, 120);
+    Compare("twice", twice_rom, nullptr, 0, twice_blocks, twice_sound_blocks, 120);
+    Compare("talk", talk_rom, talk_sound, sizeof talk_sound, talk_blocks, talk_sound_blocks, 600);
+    m = snes_machine_new(talk_rom, sizeof talk_rom, &why);
+    const uint32_t fits = Use(m, picture_blocks, picture_sound_blocks); // (both have the same interrupt)
+    CHECK(fits && fits < sizeof picture_blocks / sizeof *picture_blocks, "another game's code: %u places taken", fits);
+    snes_machine_free(m);
+
+    // a game without sound; and one whose sound program jumps to where RecompArch has nothing
+    m = snes_machine_new(silent_rom, sizeof silent_rom, &why);
     SnesRun got = SNES_RUN_OK;
     for (int k = 0; k < 20 && got == SNES_RUN_OK; k++)
         got = snes_machine_frame(m, none);
-    CHECK(got == SNES_RUN_OK, "a silent game was refused");
+    CHECK(got == SNES_RUN_OK && snes_machine_peek(m, 0x7E0016) > 15, "a silent game doesn't run");
     snes_machine_free(m);
-    m = snes_machine_new(game.data(), game.size(), &why);
+    m = snes_machine_new(lost_rom, sizeof lost_rom, &why);
     for (int k = 0; k < 20 && got == SNES_RUN_OK; k++)
         got = snes_machine_frame(m, none);
-    CHECK(got == SNES_RUN_NO_SOUND_START && strlen(snes_machine_words(got)) > 20, "%d", got);
+    CHECK(got == SNES_RUN_SOUND_LOST && strlen(snes_machine_words(got)) > 20, "%d", got);
     snes_machine_free(m);
+
+    // an interrupt that comes one dot later each picture, past the cycle a transfer starts in (snes_machine.cpp, SnesCpu::Sync)
+    Edge("dma", edge_dma_rom, 120,
+         "41/80EDx2 39/80EDx2 40/80EEx2 38/80EEx2 40/80EFx2 38/80EFx2 39/80F0 36/80EF 34/80EFx2 35/80F0 32/80EF 30/80EFx2 31/80F0x2 "
+         "29/80F0x2 31/80F1x2 29/80F1x2 30/80F2x2 28/80F2x2 30/80F3x2 31/80F4x2 29/80F4x2 31/80F5x2 29/80F5x2 30/80F6x2 28/80F6x2 "
+         "30/80F8 29/80F8 28/80F8 50/80FB 48/80FB 47/80FB 45/80FB 46/80FB 43/80FBx3 47/80FDx3 46/80FD 43/80FDx3");
+    Edge("hdma", edge_hdma_rom, 250,
+         "14/64x3 15/64 14/64 15/64 14/64 15/64x3 14/64x4 22/64 21/64x2 22/64 23/64 24/64 22/64 24/64 25/64 24/64x2 23/64 20/64 19/64 "
+         "18/64 17/64x2 16/64x2 15/64x2 14/64x4 15/64x2 14/64x4 15/64x2 14/64x4 15/64x2 14/64x4 15/64x2 14/64 13/64 14/64x3");
+    Edge("start", edge_start_rom, 0,
+         "14/0x4 15/0x2 14/0x4 15/0x2 14/0x4 15/0x2 14/0x4 15/0x2 14/0x4 15/0x2 14/0x4 15/0x2 14/0x4 15/0x2 14/0x4 15/0x2 14/0x4 "
+         "15/0x2 14/0x4 15/0x2 14/0x4");
+
+    SuperFx();
 
     std::vector<uint8_t> nothing(0x8000, 0);
     CHECK(!snes_machine_new(nothing.data(), nothing.size(), &why) && why, "zeros were taken for a game");

@@ -62,9 +62,6 @@ class InterpCtx(Ctx):
         self.out("c->pc = (uint16_t)%s;" % to)
         self.out("return;")
 
-    def skip(self):
-        self.out("c->pc++;")
-
     def sleep(self, how):
         self.out("c->%s = 1;" % how)
 

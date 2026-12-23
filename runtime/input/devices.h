@@ -18,6 +18,8 @@ std::vector<std::string> Devices_List();
 std::vector<std::string> Devices_Inputs(const std::string& device);
 // An input's value now, 0..1 (0 for a device or input that isn't there)
 float Devices_Read(const std::string& device, const std::string& input);
+// Whether a device can be read now: it is connected, and the keyboard is this program's
+bool Devices_Reachable(const std::string& device);
 // The device's name to show ("Pad 1: DualSense Wireless Controller")
 std::string Devices_Describe(const std::string& device);
 

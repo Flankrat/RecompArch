@@ -20,8 +20,9 @@ void snes_machine_free(SnesMachine* m);
 typedef enum SnesRun
 {
     SNES_RUN_OK,
-    SNES_RUN_NO_SOUND_START /* the game waits for the sound chip's own start-up program, for which RecompArch has no
-                             * replacement yet: snes_machine_words() is the sentence for the player */
+    SNES_RUN_SOUND_LOST /* the sound program jumped into the middle of the sound chip's own start-up program, of which
+                         * RecompArch only replaces what it does from its beginning (runtime/snes/snes_boot.c):
+                         * snes_machine_words() is the sentence for the player */
 } SnesRun;
 
 /* Runs until the next picture is finished. pads: the buttons of two pads, SNES_* below. */
@@ -35,11 +36,29 @@ const int16_t* snes_machine_sound(const SnesMachine* m, uint32_t* frames);
 /* The cartridge's RAM (a save, if there is a battery). */
 uint8_t* snes_machine_save(SnesMachine* m, uint32_t* size);
 
-/* For tests, until the start-up program has a replacement: puts a program into the sound side's memory and starts it. */
+/* For tests: puts a program into the sound side's memory and starts it, without the conversation every game begins with. */
 void snes_machine_load_sound(SnesMachine* m, uint16_t to, const uint8_t* bytes, uint32_t size, uint16_t entry);
 uint8_t snes_machine_peek(SnesMachine* m, uint32_t address); /* a byte of the console's own 128 KB, 7E0000 to 7FFFFF */
 uint64_t snes_machine_clock(const SnesMachine* m);
-uint64_t snes_machine_ports_early(const SnesMachine* m); /* see Spc::Run in snes_machine.cpp */
+
+/* Compiled code, as tools/snes/recompile.py makes it: call before the first picture. Rows that don't fit this game are left
+ * out; the answer is how many of the first table do fit. The sound side's are compared with its memory again
+ * and again, because the game puts its sound programs there while it runs. The tables stay the caller's and have to
+ * live as long as the console. */
+struct W65816Block;
+struct Spc700Block;
+uint32_t snes_machine_use_code(SnesMachine* m, const struct W65816Block* code, uint32_t count, const struct Spc700Block* sound,
+                               uint32_t sound_count);
+/* How much ran where: functions entered, instructions interpreted. */
+typedef struct SnesCounts
+{
+    uint64_t cpu_functions, cpu_interpreted, sound_functions, sound_interpreted;
+} SnesCounts;
+SnesCounts snes_machine_counts(const SnesMachine* m);
+/* Where it ran without compiled code, for the next build (recompile.py --missed and --sound). For the sound side: places
+ * that are new since the last call, and its 64 KB as they are now; ask after every picture. */
+uint32_t snes_machine_missed(const SnesMachine* m, uint32_t* places, uint32_t most);
+uint32_t snes_machine_sound_missed(SnesMachine* m, const uint8_t** memory, uint16_t* places, uint32_t most);
 
 enum
 {

@@ -44,11 +44,12 @@ NesCpu::NesCpu(NesConsole* console) : _console(console)
     Cpu.user = &bus;
 }
 
-void NesCpu::AddCode(const M6502Block* b, size_t count)
+size_t NesCpu::AddCode(const M6502Block* b, size_t count)
 {
     for (const M6502Block* end = b + count; b < end; b++)
         if (b->run)
             Blocks[(uint64_t)b->place << 32 | b->addr] = b;
+    return Blocks.size();
 }
 
 void NesCpu::SetMasterClockDivider(ConsoleRegion region)
@@ -275,6 +276,11 @@ void NesCpu::Exec()
         if (in_ram)
             Time.in_ram += Cpu.cycles - before;
     }
+    // An interrupt that the last instruction asked for is entered in the same call, as MesenCE's NesCpu::Exec does
+    // (NesCpu.cpp 170-184: IRQ() right after the instruction). So a picture that ends during the instruction ends
+    // after the interrupt's seven cycles, and the frame call stops where MesenCE's does.
+    if (Cpu.interrupt && !Cpu.jammed)
+        m6502_step(&Cpu);
     Time.all += Cpu.cycles - before;
 }
 
@@ -469,14 +475,15 @@ NesMachine* nes_machine_new(const uint8_t* file, size_t length, const NesKept* k
     if (!board)
         return *why = "This game's cartridge has a board that RecompArch doesn't know yet.", nullptr;
     std::map<string, vector<uint8_t>> had;
-    for (uint32_t k = 0; k < parts; k++)
-        had[kept[k].name].assign(kept[k].bytes, kept[k].bytes + kept[k].size);
+    for (uint32_t k = 0; kept && k < parts; k++)   // (a part without a name, or without bytes, is left out)
+        if (kept[k].name && (kept[k].bytes || !kept[k].size))
+            had[kept[k].name].assign(kept[k].bytes, kept[k].bytes + kept[k].size);
     auto m = std::make_unique<NesMachine>();
     m->console.reset(new NesConsole(std::move(board), data, had));
     return m.release();
 }
 void nes_machine_free(NesMachine* m) { delete m; }
-void nes_machine_code(NesMachine* m, const M6502Block* blocks, size_t count) { m->console->GetCpu()->AddCode(blocks, count); }
+size_t nes_machine_code(NesMachine* m, const M6502Block* blocks, size_t count) { return m->console->GetCpu()->AddCode(blocks, count); }
 void nes_machine_frame(NesMachine* m, const uint8_t pads[2])
 {
     memcpy(m->console->GetControlManager()->Buttons, pads, 2);
@@ -506,13 +513,18 @@ int nes_machine_kept(NesMachine* m, uint32_t part, NesKept* kept)
 void nes_machine_time(const NesMachine* m, NesMachineTime* time) { *time = m->console->GetCpu()->Time; }
 size_t nes_machine_missed(const NesMachine* m, char* text, size_t size)
 {
+    // text always ends with a 0 (when size > 0) and holds the leading whole lines that fit: once one doesn't, none after it
     size_t need = 0, put = 0;
+    bool full = false;
+    if (text && size)
+        text[0] = 0;
     for (uint64_t key : m->console->GetCpu()->Missed)
     {
         char line[32];
         const int n = snprintf(line, sizeof line, "%u %u\n", (uint32_t)(key >> 32), (uint32_t)key);
         need += n;
-        if (put + n < size)
+        full = full || !text || put + n >= size;
+        if (!full)
             memcpy(text + put, line, n + 1), put += n;
     }
     return need;

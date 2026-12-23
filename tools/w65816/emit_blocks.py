@@ -76,9 +76,6 @@ class BlockCtx(Ctx):
             self.out("W65816_HERE(0x%Xu);" % to)
             self.out("return;")
 
-    def skip(self):
-        pass
-
     def sleep(self, how):
         self.out("c->%s = 1;" % how)
         self.out("W65816_HERE(%su);" % self.next_pc())

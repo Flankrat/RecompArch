@@ -15,7 +15,6 @@ using namespace ee;
 namespace
 {
 constexpr uint32_t END_PC = 0x80000200, EXIT_STUB = 0x80000100, KERNEL_STACK = 0x8007FF00;
-constexpr uint32_t IOP_RAM = 2u << 20, IOP_COMMANDS = 0x1000, IOP_CALL_BUFFER = 0x2000, IOP_SERVER = 0x0BADF00D;
 std::string Hex(uint32_t v)
 {
     char t[16];
@@ -26,18 +25,39 @@ std::string Hex(uint32_t v)
 uint32_t VuAt(uint32_t p) { return p & ((p & 0x8000) ? 0xFFFF : 0x4FFF); }
 } // namespace
 
-TestMachine::TestMachine() : ram_(RAM_SIZE), scratch_(SCRATCH_SIZE), hardware_(0x10000), iop_(IOP_RAM), vu_memory_(0x10000)
+TestMachine::TestMachine() : ram_(RAM_SIZE), scratch_(SCRATCH_SIZE), hardware_(0x10000), vu_memory_(0x10000)
 {
     // unit 0's program and data, unit 1's program and data, as they lie at 0x11000000
     vu::Reset(vu_[0], 0, &vu_memory_[0x4000], &vu_memory_[0]);
     vu::Reset(vu_[1], 1, &vu_memory_[0xC000], &vu_memory_[0x8000]);
     vu_[0].other = &vu_[1];
+    vu_[0].user = vu_[1].user = this;
+    vu_[0].unbuilt = vu_[1].unbuilt = Unbuilt;
     s_.vu[0] = &vu_[0], s_.vu[1] = &vu_[1];
-    s_.bus = {ram_.data(), scratch_.data(), this, ReadHardware, WriteHardware};
+    s_.bus = {ram_.data(), scratch_.data(), this, ReadHardware, WriteHardware, CatchUp};
+    s_.cop0[COP0_STATUS] = STATUS_EIE;
+    hw::Reset(hw_, ram_.data(), scratch_.data(), &vu_[0], &vu_[1]);
+    hw_.d_ctrl = 1; // (the console's kernel has switched the transfers on before a program starts)
     s_.user = this;
     s_.trap = Trapped;
     s_.limit = INT64_MAX;
     threads_.resize(1);
+    io.read_main = [this](uint32_t address, void* out, uint32_t size) {
+        const uint8_t* p = Place(address, size);
+        return p ? std::memcpy(out, p, size), true : false;
+    };
+    io.write_main = [this](uint32_t address, const void* in, uint32_t size) {
+        uint8_t* p = Place(address, size);
+        return p ? std::memcpy(p, in, size), true : false;
+    };
+    io.print = [this](std::string_view t) { output += t; };
+}
+uint8_t* TestMachine::Place(uint32_t address, uint32_t size)
+{
+    uint8_t* const p = Plain(s_, address);
+    if (p >= ram_.data() && p < ram_.data() + RAM_SIZE)
+        return size <= (size_t)(ram_.data() + RAM_SIZE - p) ? p : nullptr;
+    return p && size <= (size_t)(scratch_.data() + SCRATCH_SIZE - p) ? p : nullptr;
 }
 TestMachine::~TestMachine() { mips_code_free(&s_); }
 
@@ -53,6 +73,9 @@ void TestMachine::ReadHardware(void* user, uint32_t address, void* out, uint32_t
 {
     auto& m = *(TestMachine*)user;
     const uint32_t p = address & 0x1FFFFFFF;
+    CatchUp(user);
+    if (hw::Read(m.hw_, p, out, size))
+        return;
     std::memset(out, 0, size);
     if (p >= 0x10000000 && p - 0x10000000 + size <= m.hardware_.size())
         std::memcpy(out, &m.hardware_[p - 0x10000000], size);
@@ -65,10 +88,35 @@ void TestMachine::WriteHardware(void* user, uint32_t address, const void* in, ui
 {
     auto& m = *(TestMachine*)user;
     const uint32_t p = address & 0x1FFFFFFF;
+    CatchUp(user);
+    if (hw::Write(m.hw_, p, in, size))
+    {
+        m.s_.limit = std::min(m.s_.limit, hw::Next(m.hw_));
+        // It shows another picture, or begins to wait for the pause between two of them: then this one is ready.
+        // (Before it waits it writes CSR to forget the last pause, whether there was one or not. When it answers SIGNAL or FINISH
+        // instead, it has often just wiped the picture: PS2SDK's sample vu1 showed nothing but empty ones that way.)
+        uint32_t csr = 0;
+        std::memcpy(&csr, in, std::min(size, 4u));
+        const bool other = p == 0x12000070 || p == 0x12000090, waits = p == 0x12001000 && !(csr & 0x203);
+        if ((other || waits) && m.shown && !m.shown(m.hw_, other ? p >> 5 & 1 : (uint32_t)(m.hw_.chip.pmode >> 1 & 1)))
+            m.done_ = true, m.s_.limit = 0;
+        return;
+    }
     if (p >= 0x10000000 && p - 0x10000000 + size <= m.hardware_.size())
         std::memcpy(&m.hardware_[p - 0x10000000], in, size);
     if (p >= 0x11000000 && p < 0x11010000)
-        std::memcpy(&m.vu_memory_[VuAt(p)], in, size);
+    {
+        const uint32_t at = VuAt(p);
+        if (at & 0x4000)
+            std::memcpy(&m.vu_memory_[at], in, size);
+        else
+            vu::Upload(m.vu_[at >> 15], at & 0x3FFF, in, size);
+    }
+}
+void TestMachine::Unbuilt(vu::Machine& m, uint32_t start)
+{
+    auto& t = *(TestMachine*)m.user;
+    t.vu_started.insert({{&m == &t.vu_[1], start}, std::vector<uint8_t>(m.code, m.code + m.code_mask + 1)});
 }
 
 bool TestMachine::Run(const ps2::Program& program, const MipsPiece* compiled, uint64_t max_instructions)
@@ -96,7 +144,7 @@ void TestMachine::Loop(uint32_t end_pc)
     {
         if (const MipsFn fn = s_.code ? mips_code_find(&s_, s_.pc) : nullptr)
         {
-            s_.limit = s_.cycles + 100000;
+            s_.limit = std::min(s_.cycles + 100000, hw::Next(hw_));
             fn(&s_);
         }
         else
@@ -107,8 +155,17 @@ void TestMachine::Loop(uint32_t end_pc)
         instructions = (uint64_t)s_.cycles;
         if (s_.cycles > max_)
             Fail("still running after " + std::to_string(max_) + " instructions");
-        if (!to_main_.empty())
+        hw::Run(hw_, s_.cycles);
+        HalfPictures();
+        for (vu::Machine& m : vu_)
+            if (m.problem)
+                Fail(std::string("vector unit: ") + m.problem);
+        if (!done_ && !io.to_main.empty())
             Interrupts();
+        // Every interrupt that waits is answered before compiled code gets its next block (up to 100,000 cycles);
+        // the bound only stops a handler that never clears its cause from hanging the test.
+        for (int n = 0; n < 64 && !done_ && (s_.cop0[COP0_STATUS] & STATUS_EIE) && Answer(); n++)
+            ;
     }
 }
 
@@ -194,9 +251,21 @@ void TestMachine::Schedule()
             s_.limit = 0;
             return;
         }
-        if (to_main_.empty())
+        if (!io.to_main.empty())
+        {
+            Interrupts();
+            continue;
+        }
+        if (std::none_of(handlers_.begin(), handlers_.end(), [this](const Handler& h) { return (h.dma ? hw_.d_stat >> 16 : hw_.i_mask) >> h.cause & 1; }))
             return Fail("every thread waits and nothing is left that could wake one");
-        Interrupts();
+        for (const int64_t from = s_.cycles; !done_ && !current_ && !Answer();) // the processor idles until an interrupt
+        {
+            s_.cycles = std::max(s_.cycles, hw::Next(hw_));
+            hw::Run(hw_, s_.cycles);
+            HalfPictures();
+            if (s_.cycles - from > 10 * hw::FIELD_CYCLES)
+                return Fail("every thread waits, and no interrupt wakes one");
+        }
     }
 }
 int32_t TestMachine::StartThread(uint32_t id, uint32_t arg)
@@ -283,14 +352,23 @@ void TestMachine::Syscall(int32_t number)
         s_.limit = 0;
         return;
     case 16: case 18: // Add(Intc|Dmac)Handler(cause, func, before, arg)
-        handlers_.push_back({(uint32_t)handlers_.size() + 1, a0, a1, Arg(3), n == 18});
-        v = (int32_t)handlers_.size();
+    {
+        // `before`: another one's number, 0 first, -1 last (ps2autotests kernel/ee/interrupt)
+        const auto at = a2 == 0 ? handlers_.begin() : std::find_if(handlers_.begin(), handlers_.end(), [a2](const Handler& h) { return h.id == a2; });
+        handlers_.insert(at, {++handler_id_, a0, a1, Arg(3), n == 18});
+        v = (int32_t)handler_id_;
         break;
+    }
     case 17: case 19:
         std::erase_if(handlers_, [&](const Handler& h) { return h.id == a1 && h.cause == a0 && h.dma == (n == 19); });
         break;
-    case 20: case 21: case 22: case 23: case 26: case 27: case 28: case 29: // interrupt masks
-        v = 1;
+    case 20: case 21: case 26: case 27: // (En|Dis)ableIntc
+        v = (hw_.i_mask >> (a0 & 15) & 1) == (n & 1);
+        hw_.i_mask = (hw_.i_mask & ~(1u << (a0 & 15))) | (uint32_t)!(n & 1) << (a0 & 15);
+        break;
+    case 22: case 23: case 28: case 29: // (En|Dis)ableDmac
+        v = (hw_.d_stat >> (16 + (a0 & 15)) & 1) == (n & 1);
+        hw_.d_stat = (hw_.d_stat & ~(0x10000u << (a0 & 15))) | (uint32_t)!(n & 1) << (16 + (a0 & 15));
         break;
     case 32: // CreateThread
     {
@@ -489,7 +567,14 @@ void TestMachine::Syscall(int32_t number)
                 Put32(a1 + k * 4, words[k]);
         }
         break;
-    case 2: case 104: case 112: case 113: case 120: // screen mode, cache, GS mask, SifSetDChain
+    case 2: case 104: case 120: // screen mode, cache, SifSetDChain
+        break;
+    case 112: // GsGetIMR
+        v = (int32_t)hw_.imr;
+        break;
+    case 113: // GsPutIMR
+        v = (int32_t)hw_.imr;
+        Put32(0xB2001010, a0);
         break;
     case 100: // FlushCache(2: forget the instructions): a program that changed its own code calls it, and
               // it has to, or the console would go on with the old ones. So compiled code looks again here.
@@ -516,7 +601,7 @@ void TestMachine::Syscall(int32_t number)
         sif_regs_[a0] = a1;
         break;
     case 122: // SifGetReg: 2 the I/O side's command buffer, 4 its status ("commands ready, started up")
-        v = (int32_t)(a0 == 2 ? IOP_COMMANDS : a0 == 4 ? 0x60000 : sif_regs_[a0]);
+        v = (int32_t)(a0 == 2 ? iop::Side::PACKETS : a0 == 4 ? 0x60000 : sif_regs_[a0]);
         break;
     case 127:
         v = (int32_t)RAM_SIZE;
@@ -528,74 +613,58 @@ void TestMachine::Syscall(int32_t number)
     Schedule();
 }
 
-// --- the pretend I/O processor: takes commands over the link (SIF) and answers remote calls ---
+// --- interrupts of the hardware ---
+void TestMachine::CallHandlers(bool dma, uint32_t cause)
+{
+    const std::vector<Handler> all = handlers_; // (a handler may take itself off the list)
+    for (const Handler& h : all)
+        if (!done_ && h.dma == dma && h.cause == cause && (int32_t)CallGuest(h.func, cause, h.arg) < 0)
+            break;
+}
+bool TestMachine::Answer()
+{
+    if (in_interrupt_)
+        return false;
+    const int cause = hw::PendingInterrupt(hw_), channel = hw::PendingTransfer(hw_);
+    if (cause < 0 && channel < 0)
+        return false;
+    // The console's kernel clears the bit, then calls everybody who asked for it.
+    in_interrupt_ = true;
+    if (cause >= 0)
+        hw_.i_stat &= ~(1u << cause), CallHandlers(false, (uint32_t)cause);
+    else
+        hw_.d_stat &= ~(1u << channel), CallHandlers(true, (uint32_t)channel);
+    in_interrupt_ = false;
+    if (current_)
+    {
+        threads_[current_].status = RUN;
+        Schedule();
+    }
+    return true;
+}
+
+// --- the I/O processor's side (runtime/ps2/iop.h) ---
+void TestMachine::HalfPictures()
+{
+    for (; pictures_ < hw_.pictures; pictures_++)
+        io.HalfPicture();
+}
 void TestMachine::SifTransfer(uint32_t list, uint32_t count)
 {
     for (uint32_t k = 0; k < count; k++)
     {
-        const uint32_t src = U32(list + k * 16), dest = U32(list + k * 16 + 4) & 0x1FFFFF, size = U32(list + k * 16 + 8),
-                       attr = U32(list + k * 16 + 12);
-        const uint8_t* from = Plain(s_, src);
-        if (!from || size > IOP_RAM - dest || size > RAM_SIZE - (src & 0x1FFFFFFF))
+        const uint32_t src = U32(list + k * 16), size = U32(list + k * 16 + 8);
+        const uint8_t* from = Place(src, size);
+        if (!from || !io.Receive(U32(list + k * 16 + 4), from, size, U32(list + k * 16 + 12) & 4))
             return Fail("a transfer to the I/O processor leaves memory");
-        std::memcpy(&iop_[dest], from, size);
-        if (attr & 4)
-            SifCommand(dest);
     }
-}
-void TestMachine::SifCommand(uint32_t at)
-{
-    uint32_t w[16];
-    std::memcpy(w, &iop_[at], sizeof w); // 0-3 the header (sizes, data address, command, option)
-    switch (w[2])
-    {
-    case 0x80000000: // the main processor's command buffer moved
-        main_buffer_ = w[4];
-        break;
-    case 0x80000002: // start: of the commands (option 0), of the remote calls (1)
-        if (w[3] == 0)
-            main_buffer_ = w[4];
-        else
-            ToMain(0x80000001, {0, 1});
-        break;
-    case 0x80000009: // find a server: we have the one that prints; 7 client, 8 which
-        ToMain(0x80000008, {w[4], w[5], w[6], w[7], w[2], w[8] == 0x80000001 ? IOP_SERVER : IOP_SERVER + 1, IOP_CALL_BUFFER,
-                            IOP_CALL_BUFFER});
-        break;
-    case 0x8000000A: // call: 8 function, 9 bytes sent, 10 and 11 the answer's place and size
-    {
-        uint32_t answer = 0;
-        if (w[13] == IOP_SERVER && w[8] == 3) // write(fd, ptr, size, n, first n bytes)
-        {
-            uint32_t a[4];
-            std::memcpy(a, &iop_[IOP_CALL_BUFFER], sizeof a);
-            const uint32_t early = std::min(std::min(a[3], 16u), a[2]);
-            output.append((const char*)&iop_[IOP_CALL_BUFFER + 16], early);
-            for (uint32_t k = early; k < a[2]; k++)
-                output += (char)Load<uint8_t>(s_, a[1] + k);
-            answer = a[2];
-        }
-        if (w[11] >= 4)
-            Put32(w[10], answer);
-        ToMain(0x80000008, {w[4], w[5], w[6], w[7], w[2]});
-        break;
-    }
-    default:
-        break;
-    }
-}
-void TestMachine::ToMain(uint32_t cid, const std::vector<uint32_t>& words)
-{
-    std::vector<uint32_t> packet = {(uint32_t)(16 + words.size() * 4), 0, cid, 0};
-    packet.insert(packet.end(), words.begin(), words.end());
-    to_main_.push_back(std::move(packet));
 }
 void TestMachine::Interrupts()
 {
     if (in_interrupt_)
         return;
     const auto h = std::find_if(handlers_.begin(), handlers_.end(), [](const Handler& x) { return x.dma && x.cause == 5; });
-    if (h == handlers_.end() || !main_buffer_)
+    if (h == handlers_.end() || !io.main_packets)
     {
         if (!current_)
             Fail("the I/O side answered, but the program doesn't listen");
@@ -603,12 +672,12 @@ void TestMachine::Interrupts()
     }
     const Handler handler = *h;
     in_interrupt_ = true;
-    while (!to_main_.empty() && !done_)
+    while (!io.to_main.empty() && !done_)
     {
-        const std::vector<uint32_t> packet = to_main_.front();
-        to_main_.pop_front();
+        const std::vector<uint32_t> packet = io.to_main.front();
+        io.to_main.pop_front();
         for (uint32_t k = 0; k < packet.size(); k++)
-            Put32(main_buffer_ + k * 4, packet[k]);
+            Put32(io.main_packets + k * 4, packet[k]);
         CallGuest(handler.func, 5, handler.arg);
     }
     in_interrupt_ = false;

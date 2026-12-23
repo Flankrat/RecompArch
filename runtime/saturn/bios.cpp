@@ -33,7 +33,10 @@
 //  - which interrupts wait while another is handled is worked out from the SCU's own levels (kLevel), not a table;
 //  - names must match in full, except when listing; dates are worked out with the calendar;
 //  - a processor fault is logged with its address and stops the program there.
-// Not here: the CD player and memory screens (the hub has its own pages), starting discs.
+//  - a program from a disc starts when the drive has looked at the disc, as after the console's own start (BuildDiscStart).
+//    The host has put it into memory (disc_start.cpp). The small programs in the disc's first sectors aren't run, and the
+//    BIOS's comparison of what they hold isn't made.
+// Not here: the CD player and memory screens (the hub has its own pages).
 #include "bios.h"
 #include "saturn.h"
 #include "sh2_asm.h"
@@ -41,6 +44,7 @@
 #include <algorithm>
 #include <cstdio>
 #include <cstring>
+#include <stdexcept>
 #include <vector>
 
 namespace saturn {
@@ -57,12 +61,14 @@ enum : uint32_t
 {
     kHostCall = 0x200FFFF0,     // machine.inc hands writes here to BiosCall
     kEntry = 0x10, kBoot = 0x200, kBareRte = 0x300, kFault = 0x310, kInterrupts = 0x400, kInterruptBody = 0x500,
-    kHostBody = 0x600, kServices = 0x800, kMaskTable = 0x1000, kSrTable = 0x1080, kHardwareTable = 0x1100,
+    kHostBody = 0x600, kServices = 0x800, kMaskTable = 0x1000, kSrTable = 0x1080, kHardwareTable = 0x1100, kMissing = 0x1300, kDiscStart = 0x1700,
 
     kHandlers = 0x06000900,     // + vector * 4: what programs registered for the SCU's interrupts
     kMask = 0x06000348,         // the SCU's interrupt mask as last set
     kClock = 0x06000324,
     kSemaphores = 0x06000B00,
+    kTable = 0x06000200,        // pointers to the services, 128
+    kSlaveEntry = 0x06000250, kSlaveStack = 0x060002AC, // in that table, but data: where the second processor starts, its stack
     kBupTable = 0x06000354,
     kScuMask = 0x25FE00A0, kScuStatus = 0x25FE00A4, kScuAck = 0x25FE00A8,
 };
@@ -70,10 +76,11 @@ enum : uint32_t
 enum Service
 {
     kSvcFault, kSvcPriorities, kSvcBupInit, kSvcBupPartition, kSvcBupFormat, kSvcBupStatus, kSvcBupWrite, kSvcBupRead,
-    kSvcBupDelete, kSvcBupDirectory, kSvcBupVerify, kSvcBupGetDate, kSvcBupSetDate, kSvcCount
+    kSvcBupDelete, kSvcBupDirectory, kSvcBupVerify, kSvcBupGetDate, kSvcBupSetDate, kSvcDiscReady, kSvcMissing, kSvcCount
 };
 uint32_t g_service[kSvcCount]; // each one's stub
 uint32_t g_bare_return;
+uint32_t g_asked[128];           // how often a program called a service that isn't there, by its place in the table
 
 // The SCU's interrupts: the level each one asks the processor for (Mednafen, src/ss/scu.inc, internal_tab and
 // external_tab). Bit n of the mask register holds back source n; bit 15 all sixteen of the cartridge port.
@@ -97,7 +104,7 @@ void DefaultPriorities()
 
 // ---- the programs -------------------------------------------------------------------------------
 
-void BuildBoot(const Config& config, uint32_t entry)
+void BuildBoot(const Config& config, uint32_t entry, bool from_disc)
 {
     for (uint32_t at : { 0u, 8u }) // power on and manual reset: where to start, stack
     {
@@ -107,6 +114,10 @@ void BuildBoot(const Config& config, uint32_t entry)
     PutLong(kEntry, entry);
 
     Asm a = At(kBoot);
+    // Each processor's cache starts out as all-zero entries, which look like valid lines for addresses 0 to 0x3FF holding
+    // zeros (Mednafen, sh7095.inc, TruePowerOn). The console's BIOS purges the cache before anything runs; without that, a
+    // program that turns the cache on reads zeros from this ROM's first KB (constants of the code at kBoot and kFault).
+    a.Const(1, 0xFFFFFE92); a.Set(0, 0x10); a.StoreB(1, 0); // CCR: purge, cache still off
     // the bus controller as every Saturn has it (values: Mednafen, src/ss/sh7095.inc, "Unusual ... register value")
     a.Const(1, 0xFFFFFFE0);
     a.Const(0, 0xA55A03F1); a.Store(1, 0); a.Add(1, 4);
@@ -127,21 +138,23 @@ void BuildBoot(const Config& config, uint32_t entry)
     a.Land(done);
     a.Const(0, 0x06000000); a.LoadVbr(0);
     a.Const(15, config.master_stack);
+    if (from_disc) { a.Const(0, kDiscStart); a.Call(0); }
     a.Const(0, kEntry); a.Load(0, 0);
     a.Set(1, 0); a.LoadSr(1);               // interrupts open; the SCU still holds all of its own back
     a.Jump(0);
     // --- the second: where the program told it to start
     a.Land(second);
     a.Const(0, 0x06000400); a.LoadVbr(0);
-    a.Const(0, 0x260002AC); a.Load(15, 0);  // a stack of the program's choice
+    a.Const(0, 0x20000000 | kSlaveStack); a.Load(15, 0);  // a stack of the program's choice
     a.Test(15, 15);
     const uint32_t has_stack = a.BranchLater(false);
     a.Const(15, config.slave_stack);
     a.Land(has_stack);
-    a.Const(0, 0x26000250); a.Load(0, 0);
+    a.Const(0, 0x20000000 | kSlaveEntry); a.Load(0, 0);
     a.Set(1, 0); a.LoadSr(1);
     a.Jump(0);
     a.Pool();
+    if (a.pc > kBareRte) throw std::logic_error("the BIOS replacement's start doesn't fit its place");
 
     // The state programs find after the BIOS (Kronos, YabauseSpeedySetup): SCU quiet, picture on, one plain layer.
     static const struct { uint32_t address; uint16_t value; } kHardware[] = {
@@ -157,6 +170,42 @@ void BuildBoot(const Config& config, uint32_t entry)
     uint32_t at = kHardwareTable;
     for (const auto& h : kHardware) { PutLong(at, h.address); PutLong(at + 4, h.value); at += 8; }
     PutLong(at, 0); PutLong(at + 4, 0);
+}
+
+// Waits until the drive has read the disc's table of contents, then asks it what kind of disc that is. The drive answers
+// that by itself, by reading the first sector (Mednafen, src/ss/cdb.cpp, COMMAND_AUTH_DEVICE); it hands out no data before.
+// Commands: four words to 0x25890018 and on; bit 0 of 0x25890008 says that one was taken, bit 9 that such a question is answered.
+void BuildDiscStart()
+{
+    Asm a = At(kDiscStart);
+    a.Op(0x4F22);                                       // PR kept
+    a.Const(8, 0x25890008);
+    a.Const(5, 0xFDFE);                                 // clears bits 0 and 9
+    const auto command = [&a](uint32_t first) {
+        a.Mov(0, 5); a.Op(0x8180);                      // mov.w r0,@(0,r8)
+        a.Const(0, first); a.Op(0x8188);                // mov.w r0,@(16,r8)
+        a.Set(0, 0); a.Op(0x818A); a.Op(0x818C); a.Op(0x818E);
+        const uint32_t wait = a.pc;
+        a.Op(0x8580); a.Op(0xC801); a.BranchBack(true, wait);
+        a.Op(0x8588); a.Mov(4, 0);                      // the answer's first word: R4; the others are read too, or it stays
+        a.Op(0x858A); a.Op(0x858C); a.Op(0x858E);
+    };
+    const uint32_t again = a.pc;
+    command(0x0000);                                    // how are you?
+    a.Mov(0, 4); a.Op(0x4019); a.Op(0xC90F);            // shlr8 r0; and #15,r0
+    a.Op(0x8801); a.BranchBack(false, again);           // until it says "paused"
+    command(0xE000);
+    a.Const(3, 0x200);
+    const uint32_t looking = a.pc;
+    a.Op(0x8580); a.Test(0, 3); a.BranchBack(true, looking);
+    // The drive raised "disc changed" (bit 5) when the disc went in (Mednafen, src/ss/cdb.cpp, HIRQ_DCHG). The start has
+    // dealt with that disc, so the program mustn't find the flag: NiGHTS' file library takes it for a new disc and won't
+    // start, so the game loads no sound driver and later copies with a table from the empty sound memory over itself.
+    a.Const(0, 0xFFDF); a.Op(0x8180);                   // mov.w r0,@(0,r8): writing 0 clears a bit, only bit 5 here
+    a.Const(0, g_service[kSvcDiscReady]); a.Call(0);
+    a.Op(0x4F26);
+    a.Return();
+    a.Pool();
 }
 
 void BuildInterrupts()
@@ -232,6 +281,17 @@ void BuildServices(uint32_t at)
 {
     auto begin = [&](uint32_t pointer) { at = (at + 3) & ~3u; Link(pointer, at); return At(at); };
     auto end = [&](Asm& a) { a.Pool(); at = a.pc; };
+    // Every place in the table has something, so that a program that calls a service we don't have goes on, and the log names it.
+    // Not the two places that hold data: where the second processor starts and its stack (0: the default). A stub's address in the
+    // stack's place gave the second processor a stack in ROM, and it never reached its program.
+    for (uint32_t i = 0; i < 128; i++)
+    {
+        g_asked[i] = 0;
+        if (kTable + i * 4 == kSlaveEntry || kTable + i * 4 == kSlaveStack) continue;
+        Asm a = At(kMissing + i * 8);
+        a.Set(0, int(i)); a.Bra(g_service[kSvcMissing]); a.Nop();
+        Link(kTable + i * 4, kMissing + i * 8);
+    }
     // nothing to do here: memory clear, CD player, Video CD card, two CD start-up calls
     for (uint32_t p : { 0x06000210u, 0x0600026Cu, 0x06000274u, 0x0600029Cu, 0x060002DCu }) Link(p, g_bare_return);
     auto set_vector = [&](Asm& a, uint32_t otherwise) { // [R1 + R4 * 4] = R5, or `otherwise` for 0
@@ -497,15 +557,16 @@ uint32_t Days(uint32_t year, uint32_t month, uint32_t day)
 
 } // namespace
 
-void BiosInstall(uint16_t* rom, const BiosHost& host, const Config& config, uint32_t entry)
+void BiosInstall(uint16_t* rom, const BiosHost& host, const Config& config, const Program& program)
 {
     g_rom = rom;
     g_host = host;
     std::memset(rom, 0, 0x80000);
-    BuildBoot(config, entry);
+    BuildBoot(config, program.entry, program.from_disc);
     BuildInterrupts();
     DefaultPriorities();
     const uint32_t at = BuildHostCalls(kServices);
+    BuildDiscStart();
 
     for (int v = 0; v < 128; v++)
     {
@@ -546,12 +607,12 @@ void BiosCall(uint32_t frame)
     uint32_t result = kOk;
     BackupDevice* d = Device(r4);
     const auto saved = [&] { return Bup{ *d }.Find(r5, 2, false); };
-    char text[128];
+    char text[200];
     switch (service)
     {
     case kSvcFault: // R4: the stack as the processor left it: PC, SR
-        std::snprintf(text, sizeof text, "the program hit an instruction or address it can't use at 0x%08X (SR 0x%03X) and stopped", Get(r4, 4),
-                      Get(r4 + 4, 4));
+        std::snprintf(text, sizeof text, "the program hit an instruction or address it can't use at 0x%08X (SR 0x%03X, stack 0x%08X) and stopped", Get(r4, 4),
+                      Get(r4 + 4, 4), r4); // the stack too: PC and SR read as 0 where it lies outside work RAM
         g_host.log(true, text);
         break;
     case kSvcPriorities: // 32 longs: SR for the source, mask to add
@@ -628,6 +689,18 @@ void BiosCall(uint32_t frame)
     case kSvcBupSetDate:
         result = (Days(1980 + g_host.read(r4), g_host.read(r4 + 1), g_host.read(r4 + 2)) * 24 + g_host.read(r4 + 3)) * 60 + g_host.read(r4 + 4);
         break;
+    case kSvcDiscReady: g_host.disc_ready(); break;
+    case kSvcMissing: // R0: which
+    {
+        const uint32_t which = Get(frame + 20, 4) & 127;
+        if (g_asked[which]++ < 3)
+        {
+            std::snprintf(text, sizeof text, "the program called the BIOS service at 0x%08X, which RecompArch doesn't have (R4 0x%X, R5 0x%X, R6 0x%X, R7 0x%X)",
+                          kTable + which * 4, r4, r5, r6, r7);
+            g_host.log(true, text);
+        }
+        break;
+    }
     default:
         g_host.log(true, "a program asked the BIOS for something that isn't there");
         break;
