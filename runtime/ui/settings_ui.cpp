@@ -1793,7 +1793,7 @@ void SettingsUI_DrawGame(SettingsHost host)
         const std::string every = "Settings of every " + Console_Name(console.c_str()) + " game";
         SameLineIfRoom(ImGui::CalcTextSize("Only what differs").x + ImGui::GetFrameHeight() * 1.5f);
         OnlyWhatDiffers(differs);
-        SameLineIfRoom(ImGui::CalcTextSize(every.c_str()).x + ImGui::GetFontSize());
+        SameLineIfRoom(ImGui::CalcTextSize(every.c_str()).x + ImGui::GetStyle().FramePadding.x * 2);
         if (ImGui::Button(every.c_str())) s_openConsole = console;
     }
     Page([&] { PageRows(host, console, true, words, differs && Config_Layered()); });

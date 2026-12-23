@@ -2775,11 +2775,13 @@ void DrawSettings(State& st)
     const ConsoleInfo* toConsole = nullptr;
     if (ImGui::Begin("Settings###settings", &open, ImGuiWindowFlags_NoSavedSettings | ImGuiWindowFlags_NoCollapse))
     {
-        if (ImGui::IsWindowAppearing()) st.settingsCursor = true;
+        const bool appearing = ImGui::IsWindowAppearing();
+        if (appearing) st.settingsCursor = true;
         // Without this the first press would land on the page's first setting, and Enter would change it.
-        // (set at once, as in DrawConsoleList; the frame around it shows from the first press on)
+        // (set directly, as in DrawConsoleList, but not in the window's first frame: ImGui looks for a place of its
+        // own then, the search field, and takes that in the next one. The highlight shows from the first press on)
         auto cursorHere = [&](bool here) {
-            if (!here || !st.settingsCursor) return;
+            if (!here || !st.settingsCursor || appearing) return;
             ImGui::SetFocusID(ImGui::GetItemID(), ImGui::GetCurrentWindow());
             ImGui::ScrollToItem();
             st.settingsCursor = false;
