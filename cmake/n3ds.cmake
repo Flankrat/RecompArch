@@ -37,7 +37,7 @@ find_package(Python3 3.10 COMPONENTS Interpreter REQUIRED)
 set(N3DS_UNIFONT https://unifoundry.com/pub/unifont/unifont-18.0.02)
 FetchContent_Declare(n3ds_unifont URL ${N3DS_UNIFONT}/unifont-18.0.02.tar.gz DOWNLOAD_EXTRACT_TIMESTAMP OFF
     URL_HASH SHA256=a36f000d6f465880a285c0b9aa45bcbed66fb9a217e9d593efc81e8b7066f8c7)
-FetchContent_Declare(n3ds_unifont_hex URL ${N3DS_UNIFONT}/unifont-18.0.02.hex.gz DOWNLOAD_NO_EXTRACT ON
+FetchContent_Declare(n3ds_unifont_hex URL ${N3DS_UNIFONT}/font-builds/unifont-18.0.02.hex.gz DOWNLOAD_NO_EXTRACT ON
     URL_HASH SHA256=d3ce17bd594725ae99c2b15b964852d3c697f041c24cb977ea263dbef8363b7c)
 FetchContent_MakeAvailable(n3ds_unifont n3ds_unifont_hex)
 set(N3DS_TOOLS ${CMAKE_CURRENT_LIST_DIR}/../tools/n3ds)

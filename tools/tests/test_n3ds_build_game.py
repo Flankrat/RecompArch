@@ -155,12 +155,20 @@ class BuildGame(unittest.TestCase):
         out = os.path.join(self.dir.name, name)
         job = types.SimpleNamespace(rom=rom, out=out, work=os.path.join(self.dir.name, 'work'), missed=None, llvm=llvm(), target=build_game_dll.own_target(), jobs=2,
                                     stamp=stamp, progress=lambda *step: self.steps.append(step))
+        before = len(self.steps)
         self.assertIsNone(core_n3ds.CORE['build'](job))
+        steps = self.steps[before:]
+        # what the hub shows: step 1 (reading) and then 2 (compiling), how much of how much, and a text
+        self.assertEqual({step[0] for step in steps}, {1, 2})
+        self.assertEqual([step[0] for step in steps], sorted(step[0] for step in steps))
+        for _, done, total, text in steps:
+            self.assertLessEqual(done, total)
+            self.assertTrue(text)
         return out
 
     def compiled(self):
         """How many files the last build compiled"""
-        return sum(step[0] == 'compile' for step in self.steps)
+        return sum(step[3] == 'Compiling' for step in self.steps)
 
     def test_library(self):
         library = ctypes.CDLL(self.build('one.dll', homebrew()))        # (needs no other library: it has no imports at all)
