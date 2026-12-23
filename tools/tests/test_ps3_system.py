@@ -73,12 +73,14 @@ GCC_OPTIONS = ["-O2", "-Wall", "-Wextra", "-Werror", "-mcpu=cell", "-ffreestandi
 
 
 def build_program(name, to):
-    if os.name == "nt":  # in a folder of its own with short names, so that no Windows path has to be told to Linux
-        with tempfile.TemporaryDirectory() as t:
-            for p in PROGRAMS.glob("*.*"):
-                shutil.copy(p, t)
-            subprocess.run(["wsl.exe", "-e", "powerpc64-linux-gnu-gcc", *GCC_OPTIONS, "-T", "ps3.ld", "-o", "program.elf", f"{name}.c"], check=True, cwd=t)
-            shutil.copy(pathlib.Path(t) / "program.elf", to)
+    if os.name == "nt":
+        # In a folder of its own with short names, so that no Windows path has to be told to Linux. It goes with the folder
+        # the program is put into, not at once: WSL may hold it for a moment after its command has ended.
+        work = pathlib.Path(tempfile.mkdtemp(prefix="wsl-", dir=pathlib.Path(to).parent))
+        for p in PROGRAMS.glob("*.*"):
+            shutil.copy(p, work)
+        subprocess.run(["wsl.exe", "-e", "powerpc64-linux-gnu-gcc", *GCC_OPTIONS, "-T", "ps3.ld", "-o", "program.elf", f"{name}.c"], check=True, cwd=work)
+        shutil.copy(work / "program.elf", to)
         return
     subprocess.run([GCC, *GCC_OPTIONS, "-T", str(PROGRAMS / "ps3.ld"), "-o", str(to), str(PROGRAMS / f"{name}.c")], check=True)
 
