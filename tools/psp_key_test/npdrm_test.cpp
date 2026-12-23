@@ -35,6 +35,126 @@ static void AesEnc(const uint8_t key[16], const uint8_t in[16], uint8_t out[16])
 {
     AES_ctx a; AES_set_key(&a, key, 128); AES_encrypt(&a, in, out);
 }
+
+// ---- Known answers. The tests further down make MACs and ciphertexts with the port itself, so a step that is wrong
+// the same way in both directions (e.g. a missed shift in MacFinal, the cipher's counter in the wrong word) would
+// still pass them. The values below were computed by JPCSP 00ac4d6d's OWN AMCTRL.java and DRM.java (its stripped
+// copies, compiled in a small Java harness that stays outside this repository; KIRK commands 4 and 7 taken verbatim
+// from its KIRK.java) with exactly these MADE-UP inputs: every value is Counter(16, seed), the data are counters too.
+// So each expected byte string is the output of made-up values, not a key.
+static PspBytes FromHex(const char* h)
+{
+    PspBytes b;
+    for (; h[0] && h[1]; h += 2)
+    {
+        auto nib = [](char c) { return c <= '9' ? c - '0' : c - 'a' + 10; };
+        b.push_back((uint8_t)(nib(h[0]) << 4 | nib(h[1])));
+    }
+    return b;
+}
+static uint64_t Fnv1a(const uint8_t* p, size_t n)
+{
+    uint64_t h = 0xcbf29ce484222325ull;
+    while (n--) { h ^= *p++; h *= 0x100000001b3ull; }
+    return h;
+}
+
+static void KnownAnswers(int& fails)
+{
+    // the made-up values, by name (the harness's KeyVault holds the same: Counter(16, seed))
+    const std::pair<const char*, uint32_t> seeds[] = {
+        {"psp_npdrm_amHashKey3", 0x1003}, {"psp_npdrm_amHashKey4", 0x1004}, {"psp_npdrm_amHashKey5", 0x1005},
+        {"psp_npdrm_drmRifKey", 0x1010}, {"psp_npdrm_drmActdatKey", 0x1011}, {"psp_openpsid", 0x1100},
+        {"psp_kirk_vault_38", 0x1038}, {"psp_kirk_vault_39", 0x1039}, {"psp_kirk_vault_3a", 0x103A}, {"psp_kirk_vault_63", 0x1063}};
+    NamedKeys k;
+    for (auto& [name, seed] : seeds) k[name] = Counter(16, seed);
+    const PspBytes gameKey = Counter(16, 0x2000);
+
+    // BB MAC over Counter(len, len): MacFinal with the game key, MacFinal with no key, and GetKeyFromBBMac with the
+    // MAC Counter(16, 0x3000 + len). Lengths with a full last block (16, 0x800, 0x810) and a short one (37, 0x1234)
+    struct MacKat { int mode, len; const char *withKey, *noKey, *keyFromMac; };
+    static const MacKat macs[] = {
+        {1, 0x10, "3a2838dd9a1705250020a831223751d9", "58da7dbd3c1a51aa527ef55ee3401359", "60e29c8670698d188002013cb98d9048"},
+        {1, 0x25, "6d369942e52d1f66df76f471d91318c3", "e346c934d87c676b10e6fe053e80d539", "b912a52f8079f1109265eb812bb5f16b"},
+        {1, 0x800, "9a20fb9804f0e79e33cd3df587f9ff4d", "507e44b9192f08f3d7f0f34fefd0850b", "17e785d459fc0e4d8a2f7a683dc1801b"},
+        {1, 0x810, "e5912797dcffcf40cc1903f4cbfae782", "70b9bdcad85312f070df8473af50cf8f", "789a11f9a78a7c2b29bbc313beaf9e39"},
+        {1, 0x1234, "a4692827efa7655a3451a95be1322de7", "8be29a36c08664428a4d6bc0db4b17b6", "9ef37aad965e490d5504e0891b595c34"},
+        {3, 0x10, "3a2838dd9a1705250020a831223751d9", "58da7dbd3c1a51aa527ef55ee3401359", "e6c88d20c2698bbd4274f92aa0261596"},
+        {3, 0x25, "6d369942e52d1f66df76f471d91318c3", "e346c934d87c676b10e6fe053e80d539", "76295cedc20570467e81b9d72b382c95"},
+        {3, 0x800, "9a20fb9804f0e79e33cd3df587f9ff4d", "507e44b9192f08f3d7f0f34fefd0850b", "2526d8295bb724417913b9316c1fea3e"},
+        {3, 0x810, "e5912797dcffcf40cc1903f4cbfae782", "70b9bdcad85312f070df8473af50cf8f", "b3330811aa9d5ef2f5fe7dee701aaf00"},
+        {3, 0x1234, "a4692827efa7655a3451a95be1322de7", "8be29a36c08664428a4d6bc0db4b17b6", "c6ec93c22af2d0a06faeaa3293d8cca4"},
+    };
+    for (const auto& t : macs)
+    {
+        const PspBytes data = Counter((size_t)t.len, (uint32_t)t.len);
+        uint8_t h[16] = {}, got[16] = {};
+        {
+            PspAmctrl am(k); PspAmctrl::Mac m;
+            am.MacInit(m, t.mode); am.MacUpdate(m, data.data(), t.len);
+            CHECK(am.MacFinal(m, h, gameKey.data()) == 0 && PspBytes(h, h + 16) == FromHex(t.withKey));
+        }
+        {
+            PspAmctrl am(k); PspAmctrl::Mac m;
+            am.MacInit(m, t.mode); am.MacUpdate(m, data.data(), t.len);
+            CHECK(am.MacFinal(m, h, nullptr) == 0 && PspBytes(h, h + 16) == FromHex(t.noKey));
+        }
+        {
+            PspAmctrl am(k); PspAmctrl::Mac m;
+            am.MacInit(m, t.mode); am.MacUpdate(m, data.data(), t.len);
+            const PspBytes mac = Counter(16, 0x3000u + (uint32_t)t.len);
+            CHECK(am.GetKeyFromBBMac(m, mac.data(), got) && PspBytes(got, got + 16) == FromHex(t.keyFromMac));
+        }
+    }
+
+    // BB cipher, decryption (encMode 1, genMode 2): Counter(16 + len, 0x4000 + len) = header + data, opened with the
+    // game key; first and last 16 bytes of the result and an FNV-1a hash of all of it. 0x830 and 0x1010 cross the
+    // 0x800 blocks, so the counter is carried from block to block
+    struct CipherKat { int seed, len; const char *first, *last; uint64_t fnv; };
+    static const CipherKat ciphers[] = {
+        {0, 0x10, "14659bef9845e262e2b5c0ab4df20874", "14659bef9845e262e2b5c0ab4df20874", 0x0a3599e97b8a7c18ull},
+        {0, 0x30, "ce36e14380f3434191b6996c03057f3c", "1ebd64993d973c2d4d15f1426c257041", 0x13fb8b4c311a9bb5ull},
+        {0, 0x800, "11cc38f7930ade42aa7d28ee5dc857eb", "ed06ebc97b3d969031d06ff66a7d21db", 0x546d1fd5342c0a9bull},
+        {0, 0x830, "3368beb70fc5c0bb4c1a6b622d280534", "eca11da92746d1851717d8afa46d319c", 0x69858e7b2d30f659ull},
+        {0, 0x1010, "71966e8dd7d53dfa27607bcade0a8268", "d9242443e84ceb34e9f927a6b5db84b4", 0x8e41d59b79b8ecccull},
+        {1, 0x10, "8c229596c6702d809a561fa29e5a328a", "8c229596c6702d809a561fa29e5a328a", 0xf9c4830d17a68986ull},
+        {1, 0x30, "5a1efdf6f7f44e705178d70d30957d30", "4188305ae7375aa0826e155a6c1f82a8", 0xc919320778a1799full},
+        {1, 0x800, "5f23dcc68236313596815292a0d786fa", "29f310252707cb5aaeeece92c7aa38fe", 0xef0f8e3cd5db42e8ull},
+        {1, 0x830, "0d3444927d96a8c0e876e1cd51651345", "86d7c7da4664f542916046cd6b2b62bc", 0x4a2ed0b03df8acd7ull},
+        {1, 0x1010, "07dba34684f0a772dc3c4f6a4ad0df42", "534c2a10fdcece7814a4607084c9e414", 0xbae27d6332e29f71ull},
+    };
+    for (const auto& t : ciphers)
+    {
+        PspBytes enc = Counter(16 + (size_t)t.len, 0x4000u + (uint32_t)t.len);
+        PspAmctrl am(k); PspAmctrl::Cipher c;
+        CHECK(am.CipherInit(c, 1, 2, enc.data(), gameKey.data(), t.seed) == 0);
+        CHECK(am.CipherUpdate(c, enc.data() + 16, t.len) == 0);
+        const uint8_t* d = enc.data() + 16;
+        CHECK(PspBytes(d, d + 16) == FromHex(t.first) && PspBytes(d + t.len - 16, d + t.len) == FromHex(t.last));
+        CHECK(Fnv1a(d, (size_t)t.len) == t.fnv);
+    }
+
+    // Licence + act.dat: index block (byte 15 = index) encrypted with drmRifKey at 0x40, Counter(16, 0x5000) as the
+    // licence's key field at 0x50, act.dat = Counter(0x1038, 0x6000). Index 0x7F is the row past act.dat's 0x7F0
+    // bytes JPCSP opens (its copy is zero there)
+    struct RifKat { int index; const char* key; };
+    static const RifKat rifs[] = {
+        {0x0, "91fdf2c949f4ce09abd6f26ba9751f5a"}, {0x5, "452e178a41330524402f5e3f659cf178"},
+        {0x7e, "7f34de58ca3d9a29e6c86d47c761e25e"}, {0x7f, "7911be8bd83a9207e6052bc5bca022c0"},
+    };
+    for (const auto& t : rifs)
+    {
+        PspBytes licence(0x98, 0);
+        uint8_t idx[16] = {}; idx[15] = (uint8_t)t.index;
+        AesEnc(k.at("psp_npdrm_drmRifKey").data(), idx, licence.data() + 0x40);
+        const PspBytes field = Counter(16, 0x5000);
+        std::memcpy(licence.data() + 0x50, field.data(), 16);
+        std::vector<std::string> missing;
+        uint8_t got[16];
+        CHECK(PspDrm_KeyFromRif(licence, Counter(0x1038, 0x6000), k, got, missing) == PspNpdrm::Ok &&
+              PspBytes(got, got + 16) == FromHex(t.key));
+    }
+}
 #endif
 
 void PspNpdrmTests(int& fails)
@@ -59,6 +179,7 @@ void PspNpdrmTests(int& fails)
     const NamedKeys all = MadeUp(31337);
     uint8_t gameKey[16]; for (int i = 0; i < 16; i++) gameKey[i] = (uint8_t)(0x40 + i * 9);
     CHECK(PspNpdrm_KeyNames().size() == 10);
+    KnownAnswers(fails);   // the port against JPCSP's own code, made-up values
 
     // BB MAC: made with a key, checked with the same key; a changed byte or key fails
     for (int len : {16, 37, 0x800, 0x800 + 0x10, 0x1234})
