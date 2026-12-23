@@ -22,7 +22,6 @@
 #include <fstream>
 #include <map>
 #include <memory>
-#include <regex>
 #include <set>
 #include <tuple>
 #include <unordered_map>
@@ -39,6 +38,16 @@ struct BuiltInModFile
     size_t size;
 };
 #include "graphic_mods.inc"   // (kBuiltInModFiles: cmake/graphic_mods.cmake)
+
+// A member's text, "" when it isn't there or isn't text. (json::value throws when it is there with
+// another type, and these files are read as the game starts: one wrong value in a mod's metadata.json
+// ended the program.)
+std::string Text(const json& j, const char* key)
+{
+    if (!j.is_object()) return {};
+    const auto it = j.find(key);
+    return it != j.end() && it->is_string() ? it->get<std::string>() : std::string();
+}
 
 std::string U8(const fs::path& p)
 {
@@ -62,7 +71,10 @@ struct ModRoot
                 if (rel == f.path) return std::string((const char*)f.data, f.size);
             return {};
         }
-        std::ifstream in(dir / fs::path(std::u8string(rel.begin(), rel.end())), std::ios::binary);
+        const fs::path file = dir / fs::path(std::u8string(rel.begin(), rel.end()));
+        std::error_code ec;
+        if (!fs::is_regular_file(file, ec)) return {};   // (a folder opens as a file on Linux, and reading it throws)
+        std::ifstream in(file, std::ios::binary);
         return std::string(std::istreambuf_iterator<char>(in), {});
     }
 };
@@ -159,13 +171,30 @@ struct Mod
 // DeserializeFBTargetFromConfig; the copy count after _n is left out)
 bool ParseFB(const std::string& name, Target& t)
 {
-    static const std::regex re(R"(_(\d+)x(\d+)_(\d+)(?:_.*)?$)");
-    std::smatch m;
-    if (!std::regex_search(name, m, re)) return false;
-    t.width = (uint32_t)std::stoul(m[1]);
-    t.height = (uint32_t)std::stoul(m[2]);
-    t.format = (uint32_t)std::stoul(m[3]);
-    return true;
+    // the first "_<width>x<height>_<format>" that the name ends after, or goes on from with '_'
+    // (by hand, not with std::regex and std::stoul: those overflow the stack on a very long name and
+    // throw on a number that is too big)
+    auto number = [&](size_t& at, uint32_t& value) {
+        const size_t from = at;
+        uint64_t n = 0;
+        for (; at < name.size() && name[at] >= '0' && name[at] <= '9'; at++)
+            n = std::min<uint64_t>(n * 10 + (uint64_t)(name[at] - '0'), 1ull << 32);
+        value = (uint32_t)n;
+        return at > from && n <= 0xFFFFFFFFull;
+    };
+    for (size_t start = name.find('_'); start != std::string::npos; start = name.find('_', start + 1))
+    {
+        size_t at = start + 1;
+        uint32_t w, h, f;
+        if (!number(at, w) || at >= name.size() || name[at++] != 'x') continue;
+        if (!number(at, h) || at >= name.size() || name[at++] != '_') continue;
+        if (!number(at, f) || (at < name.size() && name[at] != '_')) continue;
+        t.width = w;
+        t.height = h;
+        t.format = f;
+        return true;
+    }
+    return false;
 }
 
 // A texture_filename as Dolphin keeps it: EFB/XFB names without their copy count
@@ -291,10 +320,10 @@ std::vector<Mod> LoadMods(const std::string& gameId, const fs::path& gameFolder)
             if (m.title.empty()) m.title = path.substr(0, path.find('/'));
             if (profile.contains("mods") && profile["mods"].is_array())
                 for (const json& p : profile["mods"])
-                    if (p.is_object() && p.value("source", "") == m.source && p.value("path", "") == m.path)
+                    if (Text(p, "source") == m.source && Text(p, "path") == m.path)
                     {
-                        m.enabled = p.value("enabled", false);
-                        m.weight = p.value("weight", 0);
+                        m.enabled = p.contains("enabled") && p["enabled"].is_boolean() && p["enabled"].get<bool>();
+                        m.weight = p.contains("weight") && p["weight"].is_number_integer() ? p["weight"].get<int>() : 0;
                     }
             mods.push_back(std::move(m));
         }
@@ -325,7 +354,7 @@ const char* Unsupported(const std::string& action)
 const json* Asset(const Mod& m, const std::string& name)
 {
     for (const json& a : m.assets)
-        if (a.is_object() && a.value("name", "") == name && a.contains("data") && a["data"].is_object()) return &a["data"];
+        if (Text(a, "name") == name && a.contains("data") && a["data"].is_object()) return &a["data"];
     return nullptr;
 }
 
@@ -335,8 +364,16 @@ std::string AssetFile(const Mod& m, const json& data, const char* key)
 {
     if (!data.contains(key) || !data[key].is_string()) return {};
     const std::string dir = m.path.substr(0, m.path.rfind('/') + 1);
-    const std::string rel = fs::path(dir + data[key].get<std::string>()).lexically_normal().generic_string();
-    return m.read(rel);
+    // (as UTF-8, the way the root's files are listed)
+    const std::string named = dir + data[key].get<std::string>();
+    const fs::path rel = fs::path(std::u8string(named.begin(), named.end())).lexically_normal();
+    // (inside the mods' folder only: not above it, nor on another drive)
+    if (rel.empty() || rel.has_root_path() || *rel.begin() == "..")
+    {
+        LOG_WARN("graphics mod '{}': a file it names is outside the mods folder; not read: {}", m.title, named);
+        return {};
+    }
+    return m.read(U8(rel.generic_u8string()));
 }
 
 // How many 4-byte parts a property type has, and the GLSL type of each (Dolphin's ShaderProperty:
@@ -398,9 +435,9 @@ std::shared_ptr<GraphicsModMaterial> LoadMaterial(const Mod& m, const std::strin
     {
         const json& p = props[i];
         const char* glsl = nullptr;
-        const std::string type = p.is_object() ? p.value("type", "") : "";
+        const std::string type = Text(p, "type");
         const uint32_t parts = PropertyParts(type, glsl);
-        const std::string code = p.is_object() ? p.value("code_name", "") : "";
+        const std::string code = Text(p, "code_name");
         if (!parts || code.empty())
         {
             why = "its shader '" + shaderName + "' has a property RecompArch doesn't know (" + type + ")";
@@ -443,7 +480,7 @@ std::shared_ptr<GraphicsModMaterial> LoadMaterial(const Mod& m, const std::strin
     {
         const json& sj = samplers[i];
         GraphicsModMaterial::Sampler smp;
-        smp.name = sj.is_object() ? sj.value("name", "") : "";
+        smp.name = Text(sj, "name");
         // its type: Dolphin's AbstractTextureType (0 2D array, 1 2D, 2 cube map)
         const int type = sj.is_object() && sj.contains("type") && sj["type"].is_number() ? sj["type"].get<int>() : -1;
         if (smp.name.empty() || type < 0 || type > 2)
@@ -455,7 +492,7 @@ std::shared_ptr<GraphicsModMaterial> LoadMaterial(const Mod& m, const std::strin
         smp.type = (uint8_t)type;
         // the texture asset's type name for it (TextureAsset.cpp's "type")
         const char* wantType = type == 2 ? "texturecube" : type == 0 ? "texture2darray" : "texture2d";
-        const std::string texName = i < textures.size() && textures[i].is_object() ? textures[i].value("asset", "") : "";
+        const std::string texName = i < textures.size() ? Text(textures[i], "asset") : std::string();
         if (!texName.empty())
         {
             const json* tdata = Asset(m, texName);
@@ -478,7 +515,7 @@ std::shared_ptr<GraphicsModMaterial> LoadMaterial(const Mod& m, const std::strin
             if (!meta.empty())
             {
                 const json tm = json::parse(meta, nullptr, false, true);
-                std::string ttype = tm.is_object() ? tm.value("type", "") : "";
+                std::string ttype = Text(tm, "type");
                 std::transform(ttype.begin(), ttype.end(), ttype.begin(), [](unsigned char c) { return (char)std::tolower(c); });
                 // (the texture's type and the shader's sampler's must agree: a cube map can't be
                 // read as a 2D texture or the other way round. Dolphin doesn't check and binds it
@@ -490,7 +527,7 @@ std::shared_ptr<GraphicsModMaterial> LoadMaterial(const Mod& m, const std::strin
                     return nullptr;
                 }
                 auto wrap = [](const json& o, const char* k, uint8_t& out) {
-                    std::string v = o.is_object() ? o.value(k, "") : "";
+                    std::string v = Text(o, k);
                     std::transform(v.begin(), v.end(), v.begin(), [](unsigned char c) { return (char)std::tolower(c); });
                     if (v == "clamp") out = 0;
                     else if (v == "repeat") out = 1;
@@ -499,7 +536,7 @@ std::shared_ptr<GraphicsModMaterial> LoadMaterial(const Mod& m, const std::strin
                     return true;
                 };
                 auto filter = [](const json& o, const char* k, bool& linear) {
-                    std::string v = o.is_object() ? o.value(k, "") : "";
+                    std::string v = Text(o, k);
                     std::transform(v.begin(), v.end(), v.begin(), [](unsigned char c) { return (char)std::tolower(c); });
                     if (v != "linear" && v != "near") return false;
                     linear = v == "linear";
@@ -550,7 +587,7 @@ std::unique_ptr<Action> MakeAction(const Feature& f, const Mod& m)
     {
         // (Dolphin's CustomPipelineAction: its material runs after the EFB copies of the group)
         a->kind = Action::CustomPipeline;
-        const std::string name = f.data.is_object() ? f.data.value("material_asset", "") : "";
+        const std::string name = Text(f.data, "material_asset");
         std::string why;
         a->material = name.empty() ? nullptr : LoadMaterial(m, name, 0, why);
         if (!a->material)
@@ -632,7 +669,7 @@ bool GraphicsMods_SetEnabled(const std::string& gameId, const fs::path& gameFold
     if (!profile.contains("mods") || !profile["mods"].is_array()) profile["mods"] = json::array();
     bool found = false;
     for (json& p : profile["mods"])
-        if (p.is_object() && p.value("source", "") == source && p.value("path", "") == path)
+        if (Text(p, "source") == source && Text(p, "path") == path)
         {
             p["enabled"] = enabled;
             found = true;
@@ -697,7 +734,10 @@ void GraphicsMods_Load(bool on)
             std::unique_ptr<Action> a = MakeAction(f, m);
             if (!a)
             {
-                LOG_WARN("graphics mod '{}': action '{}' left out ({})", m.title, f.action, Unsupported(f.action));
+                // (null for an action that is known but can't run: MakeAction has said why. Formatting the
+                // null pointer crashed the game as it started)
+                const char* why = Unsupported(f.action);
+                LOG_WARN("graphics mod '{}': action '{}' left out ({})", m.title, f.action, why ? why : "see above");
                 continue;
             }
             for (const Target& t : it->second)
@@ -796,9 +836,10 @@ bool GraphicsMods_BeforeEFB(uint32_t width, uint32_t height, uint32_t format, ui
             case Action::Skip: skip = true; break;
             case Action::Scale:
                 // (as Dolphin's ScaleAction::BeforeEFB: relative to the copy's own size, so 1 is
-                // the console's resolution whatever the internal one)
-                if (a->x > 0) scaledW = (uint32_t)((float)width * a->x);
-                if (a->y > 0) scaledH = (uint32_t)((float)height * a->y);
+                // the console's resolution whatever the internal one; at most the biggest texture
+                // graphics cards make)
+                if (a->x > 0) scaledW = (uint32_t)std::min((float)width * a->x, 16384.0f);
+                if (a->y > 0) scaledH = (uint32_t)std::min((float)height * a->y, 16384.0f);
                 break;
             case Action::Print:
                 Print(*a, std::format("EFB copy {}x{} format {}, made at {}x{}", width, height, format, scaledW, scaledH));

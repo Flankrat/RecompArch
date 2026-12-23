@@ -198,7 +198,7 @@ class FiguresActivity : AppCompatActivity() {
     private fun copyIn(uri: Uri): String? {
         var name = "figure"
         contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use {
-            if (it.moveToFirst() && !it.isNull(0)) name = it.getString(0)
+            if (it.moveToFirst() && !it.isNull(0)) name = plainFileName(it.getString(0))
         }
         val folder = File(NativeLibrary.figureFolder(skylander))
         var file = File(folder, name)

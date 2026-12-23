@@ -80,6 +80,7 @@ under GPL-2.0-or-later is tagged `last-gpl2-or-later`); see
   | `runtime/gx/renderer.cpp` (fast depth off), `shadergen.cpp` (indirect texcoord past the texgens) | `VideoCommon/PixelShaderGen.cpp` (`fast_depth_calc`, the Luigi's Mansion texcoord quirk) | follows: depth worked out per pixel; texcoord 0 for one that doesn't exist |
   | `runtime/gx/video.cpp` (`GameWide`) | `VideoCommon/Widescreen.cpp` (`GetWidescreenOverride`) | follows: a game's suggested 4:3 overrides the widescreen setting |
   | `runtime/gx/gx_fifo.cpp` (opcodes that do nothing) | `VideoCommon/CommandProcessor.cpp` (`HandleUnknownOpcode`) | follows: 0x01-0x07 and 0x3F skipped one byte at a time |
+  | `GX_ResetFifo` in `runtime/gx/gx_fifo.cpp` | `VideoCommon/CommandProcessor.cpp` (`CommandProcessorManager::ResetFifo`), `Core/HW/ProcessorInterface.cpp` (`PI_FIFO_RESET`) (commit 44f6a70) | follows: a FIFO reset also puts the command processor's control register, watermarks and counter select back to their defaults, in RecompArch's own code |
   | `runtime/cpu/interpreter.cpp` (dcbf, low dcbz), `tools/recomp.py` (`low_dcbz_hack`) | `Core/PowerPC/Interpreter/Interpreter_LoadStore.cpp` (`dcbf`, `dcbz`) | follows: dcbf drops the line from the interpreter's instruction cache; dcbz skips 0x80000000-0x80007FFF for LowDCBZHack games |
   | `runtime/cpu/interp/` (CPU interpreter: `Interpreter_Integer.cpp`, `Interpreter_FloatingPoint.cpp`, `Interpreter_Paired.cpp`, `Interpreter_LoadStore.cpp`, `Interpreter_LoadStorePaired.cpp`, `Interpreter_Branch.cpp`, `Interpreter_SystemRegisters.cpp`, `Interpreter_FPUtils.h`, `Interpreter.h`, `ExceptionUtils.h`, `FloatUtils.cpp`/`.h`, `FloatRules.h`, `interp_state.h`) | `Core/PowerPC/Interpreter/` (the same files; `Interpreter_Tables.cpp` for which handler serves which opcode), `Common/FloatUtils.cpp`/`.h`, `Core/PowerPC/Gekko.h`, `ConditionRegister.h`, `PowerPC.h`, `PowerPC.cpp` (the register definitions, FPRF update and paired-single accessors in `interp_state.h`), `Common/BitField.h` (its deleted copy assignment) (commit 44f6a70) | ported (GPL-2.0-or-later, Dolphin Emulator Project): the instruction handlers, kept close to Dolphin's text, run on RecompArch's thread context through `interp_state.h`; `FloatUtils` also gives `runtime/cpu/cpu.cpp` its reciprocal estimates (`ppc_fres`, `ppc_frsqrte`); `FloatRules.h` holds the FPRF classification, NaN quieting, default NaN and FPSCR exception update moved out of `FloatUtils.h`/`Interpreter_FPUtils.h`, shared with `runtime/cpu/ppc_context.h`. Each file lists its changes |
   | `runtime/hw/exi.cpp` (memory card size) | `Core/HW/EXI/EXI.cpp` (`MemoryCardSize` override) | follows: 4 Mbit << the game's value |
@@ -105,7 +106,8 @@ under GPL-2.0-or-later is tagged `last-gpl2-or-later`); see
   | `runtime/psp/vfpu_math.cpp` | `Core/MIPS/MIPSVFPUUtils.cpp` (`vfpu_dot`, `vfpu_sin` and the other functions with their tables, `vrnd_*`, `vfpu_h2f`, `vfpu_f2h`; by fp64 and PPSSPP's authors, from measurements on PSPs) | ported: the arithmetic and tables unchanged, on float bits instead of floats, only the portable dot product |
   | `runtime/psp/vfpu_ops.h` | `Core/MIPS/InterpreterVFPU.cpp`, `MIPSVFPUUtils.cpp` (`vfpu_mul`, `vfpu_div`, `vfpu_minmax_key`); `docs/cpu-equivalence.md` (what a PSP gives for NaNs and denormals) | adapted: one function per operation |
   | `tools/mips/vfpu.py` | `Core/MIPS/InterpreterVFPU.cpp`, `MIPSVFPUUtils.cpp` (register numbering), `MIPSTables.cpp` (encodings) | adapted: writes C at build time; which registers and prefixes each vector instruction uses |
-  | `tools/mips/allegrex.py` | `Core/MIPS/MIPSTables.cpp`, `MIPSCodeUtils.h` (`AllegrexBitOp`) | reference only: which words mean which instruction |
+  | `tools/mips/allegrex.py` | `Core/MIPS/MIPSTables.cpp`, `MIPSCodeUtils.h` (`AllegrexBitOp`), `Interpreter.cpp` | follows: which words mean which instruction, what each does in odd cases (division by zero, control registers), how many cycles it costs, after which branches the clock is looked at |
+  | `runtime/psp/fpu_ops.h`, `allegrex_ops.h` | `docs/cpu-equivalence.md`, `Core/MIPS/Interpreter.cpp` | reference only: the float unit's rules for NaNs, rounding and tiny numbers, and what a division by zero leaves behind |
   | `tools/psp/prx.py` | `Core/ELF/ElfReader.cpp` (`LoadInto`, `LoadRelocations`, `LoadRelocations2`), `Core/HLE/sceKernelModule.cpp` (the import and export tables) | ported to Python; it also writes down every relocated place |
   | `tools/psp/pbp.py` | `Core/ELF/PBPReader.h` | reference only: the order of a package's parts |
   | `tools/tests/data/psp_golden.json` | PPSSPP run on this project's own made-up instructions and programs | checksums of its results |
@@ -161,6 +163,14 @@ under GPL-2.0-or-later is tagged `last-gpl2-or-later`); see
   (`runtime/family/family.h`, `runtime/motion/motion_voice.*`, `motion_depth.*`,
   `motion_service.*`); no FRR code is in `cores/`, `family.h` or `recipes/`. Nothing comes from
   the "No Kinect Patch".
+- **[melonDS](https://github.com/melonDS-emu/melonDS)** by Arisotura and the melonDS team
+  (GPL-3.0-or-later): the reference for how the Nintendo DS behaves (in preparation, not in the program
+  yet). The melonDS team has no part in RecompArch and doesn't support it.
+
+  | RecompArch | melonDS (`src/...`) | How |
+  |---|---|---|
+  | `tools/arm/v5te.py` (BKPT raises the undefined instruction exception; LDRD into its own base register keeps the loaded value) | `ARM_InstrTable.h`, `ARMInterpreter_LoadStore.cpp` (`A_LDRD`) (commit 068ef39) | follows: these two behaviours, in code of RecompArch's own |
+
 - **[Cemu](https://github.com/cemu-project/Cemu)** by the Cemu contributors (MPL-2.0): the base of the
   Wii U support in preparation (not in the program yet). Files taken from it stay under the MPL-2.0; each
   says so at its top, with the file it comes from and what was changed (commit cf79c58):
@@ -206,6 +216,7 @@ under GPL-2.0-or-later is tagged `last-gpl2-or-later`); see
 | [zlib](https://zlib.net) | compression (libarchive) | zlib |
 | liblzma from [XZ Utils](https://tukaani.org/xz/) | compression (libarchive) | 0BSD |
 | [nlohmann/json](https://github.com/nlohmann/json) | JSON (mods, settings) | MIT |
+| [Monocypher](https://monocypher.org) 4.0.3 by Loup Vaillant and contributors | checking the signature of updates (Ed25519); encrypting the release key's file | BSD-2-Clause OR CC0-1.0 |
 | [rcheevos](https://github.com/RetroAchievements/rcheevos) by RetroAchievements.org | RetroAchievements: login, achievement sets, unlocks, disc hashes | MIT |
 | MD5 from [rcheevos](https://github.com/RetroAchievements/rcheevos) (`src/rhash/md5.c`, v12.5.0), by L. Peter Deutsch (Aladdin Enterprises) | MD5 of mod downloads and of the USB figures' keys, on Linux and Android (Windows uses its own CNG) | zlib-style permissive licence (its notice is in the source file) |
 | SHA-1 by Steve Reid, [clibs/sha1](https://github.com/clibs/sha1) `sha1.c` at commit d651812 | SHA-1 of installed game files, mods and the USB figures' keys, on Linux and Android (Windows uses its own CNG) | public domain |
@@ -344,6 +355,27 @@ The times of divisions (`m68k_divu_idle` and `m68k_divs_idle` in `runtime/m68k/m
 routine (Copyright (c) 2005, GPL-2.0-or-later, used under GPL-3.0-or-later; compared with the copy in
 [Moira](https://github.com/dirkwhoffmann/Moira) 990e3d57, `Tests/ThirdParty/UAE/src/newcpu_common.cpp`). The count of legal opcodes was
 compared with [Musashi](https://github.com/kstenerud/Musashi) by Karl Stenerud (MIT). The tests and Musashi aren't part of the repository.
+
+### Zilog Z80 (in development, `tools/z80/`, `tools/cpu8/`, `runtime/z80/`)
+
+Written for RecompArch like the 68000 (for the Genesis / Mega Drive's sound, Master System and Game Gear); only
+`recomparch_z80_test` uses it yet. The behaviour Zilog's manual leaves out (the WZ and Q registers, undocumented
+instructions, flags of block instructions) was found out by the emulation community over many years; the code for it is
+written from memory of those published rules. One piece follows a known implementation closely and is marked as derived:
+the flags of INIR and its kin while they repeat (`z80_block_again` in `runtime/z80/z80_ops.h`), from
+[MAME](https://github.com/mamedev/mame)'s `z80.cpp` by Juergen Buchmueller (BSD-3-Clause; its text is in the file). Checked
+with [SingleStepTests/z80](https://github.com/SingleStepTests/z80) (MIT), which isn't part of the repository.
+
+### NEC V810 (in development, `tools/v810/`, `runtime/v810/`)
+
+The V810 front end (the Virtual Boy's processor) is written for RecompArch; no emulator code is in it. Not in a release
+yet: only `recomparch_v810_test` uses it. What an instruction does follows the *Virtual Boy Sacred Tech Scroll* by Guy
+Perfect. Three things it leaves open were settled by reading two emulators, and the comments name the places: how a float
+result of zero sets the flags and where a bit search stops
+([Beetle VB](https://github.com/libretro/beetle-vb-libretro), that is Mednafen's Virtual Boy with David Tucker's V810,
+GPL-2.0-or-later), the same search and the time bit strings take ([MAME](https://www.mamedev.org/)'s V810 by Tomasz Slanina
+and Angelo Salese, BSD-3-Clause, which quotes NEC's tables). That an overflowing float result keeps its exponent less 192
+follows Mednafen too. The finished front end was compared with both, instruction by instruction, outside the repository.
 
 ## Game patches (recipes)
 

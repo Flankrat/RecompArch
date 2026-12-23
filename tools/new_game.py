@@ -121,6 +121,8 @@ def read_disc(data):
                 title = name or title
         except UnicodeDecodeError:
             pass
+    # one line of plain text: it goes into the recipe's files, some of which are read line by line
+    title = ' '.join(''.join(c if c.isprintable() else ' ' for c in title).split())
     return gid, console, title
 
 
