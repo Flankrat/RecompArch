@@ -10,6 +10,7 @@
 #include "install/verify.h"
 
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
 #include <filesystem>
 #include <fstream>
@@ -50,10 +51,31 @@ static fs::path Put(const fs::path& file, const std::vector<uint8_t>& data)
     return file;
 }
 
+// Whether the hub shows the PlayStation (it is hidden until it plays a game's disc)
+static bool PlayStationShown()
+{
+    for (size_t i = 0; const RomConsole* c = RomConsole_At(i); i++)
+        if (!std::strcmp(c->console, "ps1")) return true;
+    return false;
+}
+
 int main()
 {
     const fs::path hub = fs::temp_directory_path() / "recomparch_rom_test";
     std::error_code ec;
+    // ---- an unfinished console stays out of the hub: not listed, its files not taken; the switch shows it (for the rest)
+#ifdef _WIN32
+    _putenv_s("RECOMP_UNFINISHED_CONSOLES", "");
+#else
+    unsetenv("RECOMP_UNFINISHED_CONSOLES");
+#endif
+    CHECK(!PlayStationShown() && !Rom_IsFile("Star Catcher (World).psexe") && Rom_IsFile("Sky Quest.gb"));
+#ifdef _WIN32
+    _putenv_s("RECOMP_UNFINISHED_CONSOLES", "1");
+#else
+    setenv("RECOMP_UNFINISHED_CONSOLES", "1", 1);
+#endif
+    CHECK(PlayStationShown() && Rom_IsFile("Star Catcher (World).psexe"));
     fs::remove_all(hub, ec);
     fs::create_directories(hub / "files", ec);
     LocalGames_SetHubDir(hub);

@@ -7,6 +7,7 @@
 #include <algorithm>
 #include <array>
 #include <cctype>
+#include <cstdlib>
 #include <cstring>
 #include <format>
 #include <fstream>
@@ -54,9 +55,10 @@ bool IsPlayStation(const uint8_t* rom, size_t size, std::string& title)
 
 constexpr RomConsole kConsoles[] = {
 #ifndef __ANDROID__   // (the app can't play them yet)
-    { "gb", "Game Boy", "core_gb", "gb", "GB", ".gb .gbc", 1, { 0.62f, 0.70f, 0.30f }, IsGameBoy },
-    { "gbc", "Game Boy Color", "core_gb", "gb", "GBC", ".gb .gbc", 1, { 0.80f, 0.45f, 0.75f }, IsGameBoyColor },
-    { "ps1", "PlayStation", "core_ps1", "ps1", "PSX", ".psexe .ps-exe", 2, { 0.45f, 0.55f, 0.75f }, IsPlayStation },
+    { "gb", "Game Boy", "core_gb", "gb", "GB", ".gb .gbc", 1, { 0.62f, 0.70f, 0.30f }, IsGameBoy, false },
+    { "gbc", "Game Boy Color", "core_gb", "gb", "GBC", ".gb .gbc", 1, { 0.80f, 0.45f, 0.75f }, IsGameBoyColor, false },
+    // (unfinished: hidden in the hub until it plays a game's disc; coordinator's decision on #144, point 5)
+    { "ps1", "PlayStation", "core_ps1", "ps1", "PSX", ".psexe .ps-exe", 2, { 0.45f, 0.55f, 0.75f }, IsPlayStation, true },
 #endif
     {},
 };
@@ -141,7 +143,12 @@ void FromFileName(const fs::path& file, RomInfo& out)
 
 const RomConsole* RomConsole_At(size_t i)
 {
-    return i < std::size(kConsoles) && kConsoles[i].console ? &kConsoles[i] : nullptr;
+    // (whether unfinished consoles are shown too)
+    const char* v = std::getenv("RECOMP_UNFINISHED_CONSOLES");
+    const bool all = v && v[0] == '1';
+    for (const RomConsole& c : kConsoles)
+        if (c.console && (all || !c.unfinished) && i-- == 0) return &c;   // (the i-th one that is shown)
+    return nullptr;
 }
 
 const RomConsole* RomConsole_Of(const GameInfo* game)

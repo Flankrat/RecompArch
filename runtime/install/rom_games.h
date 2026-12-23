@@ -37,8 +37,11 @@ struct RomConsole
     float color[3];           // its badge in the game list
     // whether the file is one of its games; headerTitle: the name inside it ("" if none)
     bool (*recognise)(const uint8_t* rom, size_t size, std::string& headerTitle);
+    // true while the console can't play a game's disc yet: the hub leaves it out (RomConsole_At)
+    bool unfinished;
 };
-// The consoles this program plays (null past the last one)
+// The consoles this program plays (null past the last one). Unfinished ones are left out, so the hub neither offers nor
+// lists them, unless RECOMP_UNFINISHED_CONSOLES=1 is set (for tests and the lanes' own runs)
 const RomConsole* RomConsole_At(size_t i);
 // The console of an installed game; null for every other kind of game
 const RomConsole* RomConsole_Of(const GameInfo* game);

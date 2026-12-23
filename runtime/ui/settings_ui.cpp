@@ -210,12 +210,20 @@ bool ExternalGame() { return UiOtherFamily(); }
 // (family/family_settings.h: the Xbox 360's and the Xbox's rows, drawn from their tables and kept
 // in config.ini's [x360] / [xbox]; batch 8 of the Xbox cores plan)
 
-// Whether the build has a table's console
+// Whether the hub shows a small console (an unfinished one is left out: rom_games.h RomConsole_At)
+bool HubShows(const char* console)
+{
+    for (size_t i = 0; const RomConsole* c = RomConsole_At(i); i++)
+        if (strcmp(c->console, console) == 0) return true;
+    return false;
+}
+
+// Whether the build has a table's console (and the hub shows it)
 bool BuildHas(const FamilySettingsTable& t)
 {
     return (strcmp(t.console, "x360") == 0 && AppInfo::kHasXbox360) || (strcmp(t.console, "xbox") == 0 && AppInfo::kHasXbox) ||
            (strcmp(t.console, "gb") == 0 && AppInfo::kHasGameBoy) ||
-           (strcmp(t.console, "ps1") == 0 && AppInfo::kHasPlayStation);
+           (strcmp(t.console, "ps1") == 0 && AppInfo::kHasPlayStation && HubShows("ps1"));
 }
 
 // The chosen game's family table (nullptr: a GameCube/Wii game, or none chosen)
