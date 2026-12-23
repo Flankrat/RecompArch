@@ -78,5 +78,26 @@ class MainEntriesTest(unittest.TestCase):
         self.assertEqual(build_generated.bl_target(bytes(dol), 0x800072B0), 0x80007200)
 
 
+
+class DumpToolTest(unittest.TestCase):
+    """A memory dump no module can be made from must not stop the build (tools/rel_dump.py exits with
+    an error then); any other step's failure still does."""
+
+    def script(self, text):
+        d = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, d)
+        path = os.path.join(d, 'step.py')
+        with open(path, 'w', encoding='utf-8') as f:
+            f.write(text)
+        return path
+
+    def test_build_goes_on(self):
+        failing = self.script("import sys; sys.exit('module 0 has no executable section')")
+        with mock.patch('builtins.print'):
+            build_generated.run_dump_tool(failing, 'GAFE01')   # (raises nothing)
+            with self.assertRaises(build_generated.subprocess.CalledProcessError):
+                build_generated.run(failing, 'GAFE01')
+
+
 if __name__ == '__main__':
     unittest.main()

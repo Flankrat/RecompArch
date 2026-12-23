@@ -75,6 +75,16 @@ def run(*args):
     subprocess.check_call([sys.executable, *args], cwd=ROOT)
 
 
+def run_dump_tool(*args):
+    """Runs a tool on a memory dump the program saved by itself. One it can't make a module from (no
+    code section, sections apart, the module isn't in it) only leaves that code to the interpreter,
+    as before the dump. It used to stop the build, and so every later build of that game too."""
+    try:
+        run(*args)
+    except subprocess.CalledProcessError:
+        print('the memory dump gave no module (why is above): that code stays interpreted, the build goes on', flush=True)
+
+
 def find_dsy():
     """A signature database to name the SDK functions with, asked for on purpose (--dsy,
     RECOMP_TOTALDB), else None: the recipe's sdk_names.txt names them (sdk_names_source)."""
@@ -514,7 +524,7 @@ def main():
             for name, script in (('mem2_dump.bin', 'rso.py'), ('mem1_dump.bin', 'rel_dump.py')):
                 dump = r.dump(name)
                 if dump and (not os.path.exists(info) or os.path.getmtime(info) < os.path.getmtime(dump)):
-                    run(tool(script), r.game_id)
+                    run_dump_tool(tool(script), r.game_id)
             if not os.path.exists(info) and any(x.module() for x in REGIONS):
                 print(f'warning: {r.game_id} has no "module" entry in recipe.json, so the code it links '
                       'while running will be interpreted (slow); see docs/adding-a-game.md, "Code modules"')
