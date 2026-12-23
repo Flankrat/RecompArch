@@ -479,9 +479,12 @@ if(WIN32 OR LINUX)
                                                 RUNTIME_OUTPUT_DIRECTORY_RELEASE ${RECOMP_OUT_DIR})
 
     # recomparch_config_test: checks that config.ini paths keep the program folder portable
-    # (relative inside the folder, tools/config_test)
+    # (relative inside the folder, tools/config_test); also the table of consoles (runtime/consoles.h)
+    # and the credits the hub shows (runtime/credits.h), and the table of settings (runtime/settings_table.h)
     # (on Windows with the program's manifest: UTF-8 as its code page, which the paths go through)
-    add_executable(recomparch_config_test tools/config_test/main.cpp runtime/config.cpp runtime/family/family_settings.cpp)
+    add_executable(recomparch_config_test tools/config_test/main.cpp runtime/config.cpp runtime/family/family_settings.cpp
+                                          runtime/consoles.cpp runtime/credits.cpp runtime/settings_table.cpp runtime/ui/found_games.cpp)
+    target_compile_definitions(recomparch_config_test PRIVATE TEST_CREDITS_FILE="${CMAKE_SOURCE_DIR}/CREDITS.md")
     if(WIN32)
         target_sources(recomparch_config_test PRIVATE data/windows/recomparch.manifest)
     endif()
@@ -622,6 +625,7 @@ if(WIN32 OR LINUX)
     # runtime/kernel/core_pace.h) on a quiet and on a busy PC, with threads and guest memory of its
     # own (tools/cafe_test). CAFE_CHECKS: Cemu's debug assertions in the files that come from it
     file(GLOB_RECURSE RECOMP_CAFE_SOURCES CONFIGURE_DEPENDS runtime/cafe/*.cpp)
+    list(FILTER RECOMP_CAFE_SOURCES EXCLUDE REGEX "/runtime/cafe/cafe_(family|library)[.]cpp$")
     if(WIN32)
         set(RECOMP_CAFE_FIBER runtime/platform/win32/fiber.cpp runtime/platform/win32/stack_reserve.cpp)
     else()
@@ -629,7 +633,7 @@ if(WIN32 OR LINUX)
     endif()
     find_package(Threads REQUIRED)
     file(GLOB RECOMP_CAFE_INTERPRETER CONFIGURE_DEPENDS runtime/cpu/interp/*.cpp)
-    add_executable(recomparch_cafe_test tools/cafe_test/main.cpp tools/cafe_run/cafe_host.cpp ${RECOMP_CAFE_SOURCES}
+    add_executable(recomparch_cafe_test tools/cafe_test/main.cpp ${RECOMP_CAFE_SOURCES}
                                         ${RECOMP_CAFE_INTERPRETER} ${RECOMP_CAFE_FIBER})
     target_include_directories(recomparch_cafe_test PRIVATE runtime)
     target_compile_definitions(recomparch_cafe_test PRIVATE CAFE_CHECKS)
@@ -926,6 +930,33 @@ if(WIN32 OR LINUX)
         endforeach()
     endif()
 
+    # recomparch_v30mz_test: the WonderSwan's processor (tools/v30mz, runtime/v30mz), checked the way
+    # recomparch_m68k_test checks the 68000 (tools/v30mz_test)
+    if(Python3_FOUND)
+        set(V30MZ_GEN ${CMAKE_BINARY_DIR}/v30mz)
+        file(MAKE_DIRECTORY ${V30MZ_GEN})
+        set(V30MZ_TOOLS ${CMAKE_SOURCE_DIR}/tools/v30mz/isa.py ${CMAKE_SOURCE_DIR}/tools/v30mz/semantics.py)
+        add_custom_command(OUTPUT ${V30MZ_GEN}/v30mz_interp.inc
+            COMMAND ${Python3_EXECUTABLE} ${CMAKE_SOURCE_DIR}/tools/v30mz/gen_interp.py ${V30MZ_GEN}/v30mz_interp.inc
+            DEPENDS ${V30MZ_TOOLS} ${CMAKE_SOURCE_DIR}/tools/v30mz/gen_interp.py VERBATIM)
+        add_custom_command(OUTPUT ${V30MZ_GEN}/v30mz_programs.inc
+            COMMAND ${Python3_EXECUTABLE} ${CMAKE_SOURCE_DIR}/tools/v30mz_test/make_tests.py ${V30MZ_GEN}/v30mz_programs.inc
+            DEPENDS ${V30MZ_TOOLS} ${CMAKE_SOURCE_DIR}/tools/v30mz/emit_blocks.py ${CMAKE_SOURCE_DIR}/tools/v30mz/flow.py
+                    ${CMAKE_SOURCE_DIR}/tools/cpu8/blocks.py ${CMAKE_SOURCE_DIR}/tools/v30mz_test/make_tests.py VERBATIM)
+        add_executable(recomparch_v30mz_test tools/v30mz_test/main.cpp ${V30MZ_GEN}/v30mz_interp.inc
+                       ${V30MZ_GEN}/v30mz_programs.inc)
+        target_include_directories(recomparch_v30mz_test PRIVATE runtime tools/v30mz_test ${V30MZ_GEN})
+        if(MSVC_FRONTEND)
+            target_compile_options(recomparch_v30mz_test PRIVATE /EHsc /utf-8 /std:c++latest)
+            target_compile_definitions(recomparch_v30mz_test PRIVATE _CRT_SECURE_NO_WARNINGS)
+        else()
+            target_link_options(recomparch_v30mz_test PRIVATE -static-libstdc++ -static-libgcc)
+        endif()
+        set_target_properties(recomparch_v30mz_test PROPERTIES RUNTIME_OUTPUT_DIRECTORY ${RECOMP_OUT_DIR}
+                                                     RUNTIME_OUTPUT_DIRECTORY_RELWITHDEBINFO ${RECOMP_OUT_DIR}
+                                                     RUNTIME_OUTPUT_DIRECTORY_RELEASE ${RECOMP_OUT_DIR})
+    endif()
+
     # recomparch_family_test: the console-family plumbing (runtime/family/family_core.cpp) driven
     # by a made-up family: table checks, picking, launch order, the hub's commands (tools/family_test)
     add_executable(recomparch_family_test tools/family_test/main.cpp runtime/family/family_core.cpp)
@@ -938,6 +969,20 @@ if(WIN32 OR LINUX)
     set_target_properties(recomparch_family_test PROPERTIES RUNTIME_OUTPUT_DIRECTORY ${RECOMP_OUT_DIR}
                                                    RUNTIME_OUTPUT_DIRECTORY_RELWITHDEBINFO ${RECOMP_OUT_DIR}
                                                    RUNTIME_OUTPUT_DIRECTORY_RELEASE ${RECOMP_OUT_DIR})
+
+    # recomparch_nds_test: the Nintendo DS (runtime/nds, cmake/nds.cmake) with small programs written
+    # for it: answers, pictures, sound, saves, damaged files, the family on a made-up host (tools/nds_test)
+    include(cmake/nds.cmake)
+    add_executable(recomparch_nds_test tools/nds_test/main.cpp tools/nds_test/save_test.cpp)
+    target_link_libraries(recomparch_nds_test PRIVATE recomp_nds)
+    if(MSVC_FRONTEND)
+        target_compile_options(recomparch_nds_test PRIVATE /EHsc /utf-8 /std:c++latest)
+    else()
+        target_link_options(recomparch_nds_test PRIVATE -static-libstdc++ -static-libgcc)
+    endif()
+    set_target_properties(recomparch_nds_test PROPERTIES RUNTIME_OUTPUT_DIRECTORY ${RECOMP_OUT_DIR}
+                                                RUNTIME_OUTPUT_DIRECTORY_RELWITHDEBINFO ${RECOMP_OUT_DIR}
+                                                RUNTIME_OUTPUT_DIRECTORY_RELEASE ${RECOMP_OUT_DIR})
 
     # recomparch_ps3_test: the PlayStation 3 family's first parts (runtime/ps3): the reader of program
     # files, on files made up in the test, and the main processor's instructions, compared with recorded
@@ -1722,6 +1767,8 @@ list(FILTER RUNTIME_SOURCES EXCLUDE REGEX "/runtime/motion/kinect_driver/")
 list(FILTER RUNTIME_SOURCES EXCLUDE REGEX "/runtime/saturn/")
 # compiled into each game's library, not into the program (tools/build_game_dll.py)
 list(FILTER RUNTIME_SOURCES EXCLUDE REGEX "/(game|hot)_dll_support[.]cpp$")
+# the Nintendo DS (in preparation): a library of its own, only in recomparch_nds_test so far (cmake/nds.cmake)
+list(FILTER RUNTIME_SOURCES EXCLUDE REGEX "/runtime/nds/")
 # the Wii U's system (in preparation): only in recomparch_cafe_test so far
 list(FILTER RUNTIME_SOURCES EXCLUDE REGEX "/runtime/cafe/")
 if(WIN32)
@@ -2132,5 +2179,9 @@ endif()
 # The Xbox 360 and original Xbox cores (cores/x360, cores/xbox) with the pinned LLVM, when
 # -DRECOMP_BUILD_CORES=ON (cmake/cores.cmake; their toolkits: python tools/fetch_cores.py)
 include(cmake/cores.cmake)
+# The Wii U family's library (runtime/cafe)
+if(WIN32 OR LINUX)
+    include(cmake/cafe.cmake)
+endif()
 # The Saturn family's library and its test (runtime/saturn)
 include(cmake/saturn.cmake)

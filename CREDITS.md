@@ -164,13 +164,22 @@ under GPL-2.0-or-later is tagged `last-gpl2-or-later`); see
   `motion_service.*`); no FRR code is in `cores/`, `family.h` or `recipes/`. Nothing comes from
   the "No Kinect Patch".
 - **[melonDS](https://github.com/melonDS-emu/melonDS)** by Arisotura and the melonDS team
-  (GPL-3.0-or-later): the reference for how the Nintendo DS behaves (in preparation, not in the program
-  yet). The melonDS team has no part in RecompArch and doesn't support it.
+  (GPL-3.0-or-later): the base of the Nintendo DS support in preparation (not in the program yet).
+  Its files keep their names, copyright and licence headers; a changed one says so right below its
+  header (commit 068ef39). The melonDS team has no part in RecompArch and doesn't support it.
 
   | RecompArch | melonDS (`src/...`) | How |
   |---|---|---|
+  | `runtime/nds/melonds/` (the console: both processors, memory, 2D and 3D pictures, sound, cartridge, touch, clock) | the same names in `src/`, and `freebios/` | taken as they are; in 21 files the parts for the Nintendo DSi, the encryption of cartridges, a real console's wireless calibration, the driver for an SD card, the "SNES Gaussian" sound option or an unused include are left out, or RecompArch's own save chip (`runtime/nds/nds_save.*`) answers. `README.txt` there lists what else is left out |
+  | `runtime/nds/nds_platform.cpp` | `Platform.h` | written new to its declarations |
   | `tools/arm/v5te.py` (BKPT raises the undefined instruction exception; LDRD into its own base register keeps the loaded value) | `ARM_InstrTable.h`, `ARMInterpreter_LoadStore.cpp` (`A_LDRD`) (commit 068ef39) | follows: these two behaviours, in code of RecompArch's own |
   | `tools/arm/semantics.py` (LDM with writeback and its base register in the list, on ARMv5TE: the moved address stays if the base is the only register or not the last one) | `ARMInterpreter_LoadStore.cpp` (`A_LDM`) (commit 068ef39) | follows: this one behaviour, in code of RecompArch's own |
+
+  In that folder with licences of their own: **FreeBIOS** by Gilead Kutnick (BSD-2-Clause,
+  `freebios/drastic_bios_readme.txt`), the free replacement of the console's system calls;
+  **[FatFs](http://elm-chan.org/fsw/ff/)** by ChaN (`fatfs/LICENSE.txt`);
+  **[blip-buf](https://code.google.com/archive/p/blip-buf/)** by Shay Green (LGPL-2.1-or-later,
+  `blip-buf/license.txt`).
 
 - **[Cemu](https://github.com/cemu-project/Cemu)** by the Cemu contributors (MPL-2.0): the base of the
   Wii U support in preparation (not in the program yet). Files taken from it stay under the MPL-2.0; each
@@ -181,9 +190,11 @@ under GPL-2.0-or-later is tagged `last-gpl2-or-later`); see
   | `tools/rpx.py` | `Cafe/OS/RPL/rpl.cpp`, `rpl_structs.h`, `Cafe/HW/MMU/MMU.h` | the layout of `.rpx` / `.rpl` files, the order of the linking steps, the memory areas, the names of the system libraries; written new |
   | `runtime/cpu/ppc_espresso.h`, `tools/cafe_recomp.py` | `Cafe/HW/Espresso/Interpreter/PPCInterpreterLoadStore.hpp`, `PPCInterpreterInternal.h` | what a reservation (`lwarx` / `stwcx.`) means between cores, the numbers of the user-mode registers; written new |
   | `runtime/cafe/common/` | `Common/betype.h`, `MemPtr.h`, `StackAllocator.h`, `CafeStaticVar.h`, `.cpp`, `Cafe/OS/common/OSUtil.h`, `OSCommon.h` (variable argument lists), `Cafe/HW/Espresso/PPCCallback.h` | ported: big-endian values and addresses in guest memory, calls between the game and the system's functions |
-  | `runtime/cafe/coreinit/` | `Cafe/OS/libs/coreinit/coreinit_Alarm`, `_Atomic`, `_Coroutine`, `_DynLoad`, `_FG`, `_FS`, `_GHS`, `_Init`, `_LockedCache`, `_MEM`, `_MEM_BlockHeap`, `_MEM_ExpHeap`, `_MEM_FrmHeap`, `_MEM_UnitHeap`, `_Memory`, `_MessageQueue`, `_Misc`, `_MPQueue`, `_Scheduler.h`, `_Spinlock`, `_Synchronization`, `_SysHeap`, `_Thread`, `_ThreadQueue`, `_Time` | ported: the console's threads, locks, alarms, clocks, memory heaps, C library helpers, text output and start of a program as games see them |
+  | `runtime/cafe/coreinit/` | `Cafe/OS/libs/coreinit/coreinit_Alarm`, `_Atomic`, `_Coroutine`, `_DynLoad`, `_FG`, `_FS`, `_GHS`, `_Init`, `_IPCBuf`, `_LockedCache`, `_MEM`, `_MEM_BlockHeap`, `_MEM_ExpHeap`, `_MEM_FrmHeap`, `_MEM_UnitHeap`, `_Memory`, `_MessageQueue`, `_Misc`, `_MPQueue`, `_OSScreen` (without Cemu's font), `_Scheduler.h`, `_Spinlock`, `_Synchronization`, `_SysHeap`, `_SystemInfo`, `_Thread`, `_ThreadQueue`, `_Time` | ported: the console's threads, locks, alarms, clocks, memory heaps, C library helpers, text output and start of a program as games see them |
   | `runtime/cafe/cafe_threads.cpp` | the other half of `coreinit_Thread.cpp`, `coreinit_Scheduler.cpp` | written new (which thread runs when, host threads, fibers); a thread's time share and its small variation have Cemu's numbers |
   | `runtime/cafe/coreinit/fsa_types.h`, `iosu_fsa.h` | `Cafe/IOSU/fsa/fsa_types.h`, `iosu_fsa.h` | ported: what a file request and its answer look like |
+  | `runtime/cafe/proc_ui/` | `Cafe/OS/libs/proc_ui/proc_ui` | ported: how a program is told to give up the screen and to end |
+  | `runtime/cafe/cafe_pad.cpp`, `cafe_life.cpp` | `Cafe/OS/libs/vpad`, `Cafe/OS/libs/coreinit/coreinit_Misc.cpp` | follows: the layout of what the GamePad reports, what a program is told about itself; written new |
   | `runtime/cafe/cafe_files.cpp` | `Cafe/IOSU/fsa/iosu_fsa.cpp`, `Cafe/Filesystem` | follows: the answers a game gets, the most files open at once, the free space it is told; written new |
   | `runtime/cafe/cafe_loader.cpp`, `cafe_start.cpp` | `Cafe/OS/RPL/rpl.cpp` (the names of its functions), `Cafe/HW/MMU/MMU.cpp`, `coreinit.cpp` | follows: the console's memory areas, the order in which coreinit gets ready; written new |
 
@@ -219,6 +230,9 @@ under GPL-2.0-or-later is tagged `last-gpl2-or-later`); see
   | `tools/mips/r5900.py`, `runtime/ps2/ee_isa.inc` | `pcsx2/R5900OpcodeTables.cpp` (commit af289635) | follows (which instructions exist, and their names) |
   | `runtime/ps2/vu_ops.h`, `vu_isa.inc` | `pcsx2/VUops.cpp`, `VUflags.cpp`, `x86/microVU_Lower.inl`, `x86/microVU_Misc.h` (commit af289635) | follows (what each vector unit instruction does and which bits name it; the steps and coefficients of the elementary functions, with corrections from recorded results), rewritten |
   | `runtime/ps2/vu.h`, `vu.cpp`, `ee_vu.cpp` | `pcsx2/VUops.cpp`, `VU0microInterp.cpp`, `VU0.cpp` (commit af289635) | follows (how long results take, what waits for what), rewritten |
+  | `tools/ps2/vu_find.py` | `pcsx2/Vif_Codes.cpp` (commit af289635) | follows (what the bits of the order MPG mean) |
+  | `runtime/ps2/ee_wide.h` | the same rules as `ee_float.h` (pull request 12001) | our own way to keep the exact numbers in doubles |
+  | `runtime/ps2/vu_built.h`, `tools/ps2/vu_translate.py` | `pcsx2/VUops.cpp`, `VUflags.cpp`, `VU1microInterp.cpp`, `x86/microVU.h`, `x86/microVU_Compile.inl` (commit af289635) | follows (how long results take, what waits for what; the idea of building a block once per state of the pipeline), rewritten |
 
 - **[ps2autotests](https://github.com/unknownbrackets/ps2autotests)** by its contributors (ISC): results
   recorded on a real console. `tools/ps2_test/fpu_hardware.inc` and `vu_hardware.inc` hold its results
@@ -259,6 +273,7 @@ under GPL-2.0-or-later is tagged `last-gpl2-or-later`); see
 | liblzma from [XZ Utils](https://tukaani.org/xz/) | compression (libarchive) | 0BSD |
 | [nlohmann/json](https://github.com/nlohmann/json) | JSON (mods, settings) | MIT |
 | [Monocypher](https://monocypher.org) 4.0.3 by Loup Vaillant and contributors | checking the signature of updates (Ed25519); encrypting the release key's file | BSD-2-Clause OR CC0-1.0 |
+| [DejaVu Sans](https://dejavu-fonts.github.io/) Bold by the DejaVu fonts team, from Bitstream Vera (Bitstream, Inc.) and the Arev fonts (Tavmjong Bah) | the boot ROM font served to GameCube games, a bitmap drawn from it by `tools/rom_font.py` (`runtime/hw/rom_font_ansi.inc`) | Bitstream Vera licence and Arev licence (DejaVu's own changes public domain); both notices in `licenses/rom-font-DejaVu-LICENSE.txt` |
 | [rcheevos](https://github.com/RetroAchievements/rcheevos) by RetroAchievements.org | RetroAchievements: login, achievement sets, unlocks, disc hashes | MIT |
 | MD5 from [rcheevos](https://github.com/RetroAchievements/rcheevos) (`src/rhash/md5.c`, v12.5.0), by L. Peter Deutsch (Aladdin Enterprises) | MD5 of mod downloads and of the USB figures' keys, on Linux and Android (Windows uses its own CNG) | zlib-style permissive licence (its notice is in the source file) |
 | SHA-1 by Steve Reid, [clibs/sha1](https://github.com/clibs/sha1) `sha1.c` at commit d651812 | SHA-1 of installed game files, mods and the USB figures' keys, on Linux and Android (Windows uses its own CNG) | public domain |
@@ -280,7 +295,7 @@ under GPL-2.0-or-later is tagged `last-gpl2-or-later`); see
 | [stb_image](https://github.com/nothings/stb) by Sean Barrett and contributors (inside `recomparch_kinect`) | decoding the Kinect for Xbox One's JPEG colour pictures | public domain (or MIT, its choice) |
 | [glslang](https://github.com/KhronosGroup/glslang) (vulkan-sdk-1.4.341.0; the GLSL front end only) | compiling the post-processing shaders (Dolphin's GLSL format) and Vulkan's native shaders to SPIR-V | BSD-3-Clause, BSD-2-Clause, MIT and Apache-2.0 (SPIRV-Tools' `hex_float.h` / `bitutils.h`), in its `LICENSE.txt`; its generated parser carries Bison's GPL-3.0 notice with Bison's exception, which lets it be used under any licence |
 | [SPIRV-Cross](https://github.com/KhronosGroup/SPIRV-Cross) (vulkan-sdk-1.4.341.0; core, GLSL and HLSL writers) | turning those shaders into HLSL/GLSL for each backend | MIT option of its Apache-2.0 OR MIT licence |
-| [Vulkan-Headers](https://github.com/KhronosGroup/Vulkan-Headers), [SPIRV-Headers](https://github.com/KhronosGroup/SPIRV-Headers) (build) | headers | MIT option of their dual licence |
+| [Vulkan-Headers](https://github.com/KhronosGroup/Vulkan-Headers), [SPIRV-Headers](https://github.com/KhronosGroup/SPIRV-Headers) (build; Vulkan's C headers also ship in the Windows build kit, for the original Xbox's graphics-card renderer) | headers | MIT option of their dual licence; Vulkan's C headers name Apache-2.0 only, and ship with its text |
 
 The Android app (`android/`) also has these, from Google's Maven repository:
 
@@ -315,8 +330,8 @@ order of Mednafen's `psx.cpp`; `ps1_system.c`, the console's system as native co
 Ryan Schultz, gameblabla, dmitrysmagin and senquack (GPL-2.0-or-later). Its comments name nocash's public
 hardware documents as a source; its events, interrupts and handlers' chains are our own, written after the same documents. No system file of the console is used,
 needed or included. In `ps1_bus.h` and `ps1_join.h` the waits that compiled code counts (loads, the multiplier, the
-instruction cache) follow the core's own processor (Mednafen's `cpu.c`, GPL-2.0-or-later). `ps1_cards.c`, the calls for
-memory cards, is our own, written after nocash's public documents.
+instruction cache) follow the core's own processor (Mednafen's `cpu.c`, GPL-2.0-or-later). `ps1_cards.c` and `ps1_disc.c`,
+the calls for memory cards and for files on the disc, are our own, written after nocash's public documents.
 
 An Xbox or Xbox 360 game plays inside RecompArch's own program, as a "console family": its
 game's library (the game's recompiled code with its core's runtime, built on the player's PC
@@ -361,12 +376,20 @@ licences: `0001-raster-depth-plane`, `0002-self-suspend-early-resume`, `0003-ras
 `0006-present-hook`, `0008-kernel-log-path`, `0009-posix-get-thread-id` (the thread ID on
 Linux, batch 11), `0010-mingw-xaudio2-default-library` (the MinGW-w64 build's link),
 `0011-guest-priorities-above-the-host-s-ordinary-threads` (a title's workers get the processor on
-a busy PC), `0030-leave-out-what-no-game-uses` and
-`0040-waking-waiting-and-timing-out-in-the-console-s-order` (threads and USB) change xboxrecomp's own files (MIT), and so do the
+a busy PC), `0020-frame-capture-and-times`, `0021-raw-render-back-end` (what RecompArch's own
+graphics-card renderer, `cores/xbox/gpu/`, is given), `0022-show-a-frame-when-it-is-finished`,
+`0023-answer-kickoffs-at-every-command`, `0025-blend-skinned-vertices` (fixed-function meshes
+that bend, D3D's vertex blending; for both renderers, not behind the console-fixes switch),
+`0026-read-the-other-channel-orders`, `0027-dot-product-texture-coordinates`,
+`0028-two-dimensional-copies`, `0029-surfaces-of-five-bits-a-colour`,
+`0030-leave-out-what-no-game-uses` and
+`0040-waking-waiting-and-timing-out-in-the-console-s-order` (threads and USB) change xboxrecomp's
+own files (MIT), and so do the
 single comment lines in `cores/xbox/toolkit-edits.json`;
 `0004-mute-opens-no-audio-device`, `0005-meter-the-final-mix` and `0007-apu-mix-sink` change
 `src/apu/apu_core.c`, which comes from xemu, so those patches are under LGPL-2.1-or-later like
-the file they change.
+the file they change; `0024-load-the-encode-processors-program` changes `src/apu/apu_dsp.c` and is
+under LGPL-2.1-or-later for the same reason.
 The patches in `cores/x360/patches/rexglue/` are changes to ReXGlue's files and stay under
 ReXGlue's licence, BSD-3-Clause (written by RecompArch's contributors):
 `0001-gpu-frame-export-hand-each-title-frame-to-the-host-p.patch` (the frame export: each
@@ -430,7 +453,7 @@ routine (Copyright (c) 2005, GPL-2.0-or-later, used under GPL-3.0-or-later; comp
 [Moira](https://github.com/dirkwhoffmann/Moira) 990e3d57, `Tests/ThirdParty/UAE/src/newcpu_common.cpp`). The count of legal opcodes was
 compared with [Musashi](https://github.com/kstenerud/Musashi) by Karl Stenerud (MIT). The tests and Musashi aren't part of the repository.
 
-### PlayStation Vita (first stage: reading files and decoding; no game runs yet)
+### PlayStation Vita (first stages: simple homebrew runs in our tests; not in the program yet)
 
 - **[Vita3K](https://github.com/Vita3K/Vita3K)** by the Vita3K team (GPL-2.0-or-later, used here under
   GPL-3.0-or-later): the reference for the PlayStation Vita. Ported files keep its header.
@@ -438,13 +461,20 @@ compared with [Musashi](https://github.com/kstenerud/Musashi) by Karl Stenerud (
   | RecompArch | From Vita3K (commit 187b09e) | How |
   |---|---|---|
   | `tools/vita/relocations.py` | `vita3k/kernel/src/relocation.cpp` | ported to Python, adapted |
+  | how message pipes behave, in `runtime/vita/kernel/vita_kernel.cpp` | `vita3k/kernel/src/sync_primitives.cpp` (`MsgPipe`) | the behaviour only, no code |
   | `tools/vita/system_functions.txt` | `vita3k/nids/include/nids/nids.inc`, `vita3k/modules/` | written by `tools/vita/survey.py`: names and numbers of system functions, and which ones Vita3K has its own version of |
+  | seven error numbers in `runtime/vita/kernel/vita_kernel.h` | `vita3k/kernel/include/kernel/types.h` | the numbers only, no code |
 
 - [UVLoader](https://github.com/yifanlu/UVLoader) by Yifan Lu (Apache-2.0): two of the cases in that file (writing
-  addresses into Thumb instructions) come from it by way of Vita3K.
+  addresses into Thumb instructions) come from it by way of Vita3K. The licence's text, as UVLoader ships it:
+  `data/licenses/UVLoader-Apache-2.0.txt`.
 
 - [vita-toolchain](https://github.com/vitasdk/vita-toolchain) by the VitaSDK contributors (MIT): the layout of the
   Vita's program files (`src/self.h`, `src/sce-elf-defs.h`), read as documentation; no code from it is used.
+- [VitaSDK's headers](https://github.com/vitasdk/vita-headers) by the VitaSDK contributors (MIT): names, numbers and structures of the
+  system functions in `runtime/vita/kernel/`, read as documentation; nothing is copied from them.
+- [PPSSPP](https://github.com/hrydgard/ppsspp) (GPL-2.0-or-later): one behaviour, that clearing an event flag keeps the bits it is given
+  (`Core/HLE/sceKernelEventFlag.cpp`, commit 161d8cf; the PSP's, taken over for the Vita). No code.
 
 ### Hitachi SuperH: SH-4 and SH-2 (in development, `tools/superh/`, `runtime/superh/`)
 
@@ -497,6 +527,14 @@ What SHA, SHX, SHY and TAS store when the console has just stopped the processor
 `tools/m6502/semantics.py`) was learned from [MesenCE](https://github.com/nesdev-org/MesenCE)'s `Core/NES/NesCpu.h` (b21adf2,
 GPL-3.0-or-later); so was its other way with an NMI at a branch, a build switch for comparisons with it. Checked with
 [SingleStepTests/65x02](https://github.com/SingleStepTests/65x02) (MIT), which isn't part of the repository.
+
+### NEC V30MZ (in development, `tools/v30mz/`, `runtime/v30mz/`)
+
+The WonderSwan's processor follows [MesenCE](https://github.com/nesdev-org/MesenCE) (Copyright (C) 2014-2026 Sour, 2026
+contributors, GPL-3.0-or-later), commit b21adf2: `Core/WS/WsCpu.cpp` for what each instruction does, the flags the manual
+leaves open, the order of accesses and the clocks, `Core/WS/WsCpuPrefetch.cpp` for the bytes fetched ahead. It is written
+anew as a description that both an interpreter and a recompiler are made from. Nothing in a release uses it yet. It is
+compared with MesenCE, and with [SingleStepTests/v20](https://github.com/SingleStepTests/v20) (MIT), outside the repository.
 
 ### NEC V810 (in development, `tools/v810/`, `runtime/v810/`)
 
