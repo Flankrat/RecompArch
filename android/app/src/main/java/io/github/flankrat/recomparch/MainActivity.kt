@@ -474,8 +474,9 @@ class MainActivity : AppCompatActivity() {
 
     /** The game folders searched again (in the background), then the list. */
     private fun scanFolders() {
-        if (Library.folders(this).isEmpty()) return
         if (scanning) { scanAgain = true; return }
+        val folders = Library.folders(this)
+        if (folders.isEmpty()) return
         scanning = true
         val added = newFolder
         val app = applicationContext
@@ -483,7 +484,7 @@ class MainActivity : AppCompatActivity() {
             val new = try { Library.scan(app) } catch (_: Exception) { found }
             ui.post {
                 scanning = false
-                found = new
+                if (Library.folders(app) == folders) found = new   // (else a folder removed meanwhile would come back)
                 if (isDestroyed) return@post
                 if (HubData.games != null) showRows()
                 if (scanAgain) { scanAgain = false; scanFolders() }
@@ -494,12 +495,13 @@ class MainActivity : AppCompatActivity() {
 
     /** What is in a folder just added (ui/found_games.h, as in the desktop hub): a line per file. */
     private fun showFoundGames(folder: Uri) {
+        fun here(files: List<Uri>) = files.map { found.addressIn(folder, it).toString() }.toTypedArray()
         val games = HubData.games.orEmpty().map { "${it.id}\t${it.title}\t${it.standing.console}\t\t1\t0" } + notInstalled().map {
             val s = standing(it.gameId)
-            "${it.gameId}\t${it.title.ifEmpty { it.name }}\t${s.standing.console}\t${it.uri}\t0\t${if (s.unplayable) 1 else 0}"
+            "${it.gameId}\t${it.title.ifEmpty { it.name }}\t${s.standing.console}\t${found.addressIn(folder, it.uri)}\t0\t${if (s.unplayable) 1 else 0}"
         }
-        HubData.found = NativeLibrary.foundGames(arrayOf(Library.documentsIn(folder)), found.discs.map { "${it.uri}\t${it.gameId}" }.toTypedArray(),
-            found.unknown.map { "$it" }.toTypedArray(), found.crashed.map { "$it" }.toTypedArray(), found.locked.map { "$it" }.toTypedArray(), games.toTypedArray())
+        HubData.found = NativeLibrary.foundGames(arrayOf(Library.documentsIn(folder)), found.discs.map { "${found.addressIn(folder, it.uri)}\t${it.gameId}" }.toTypedArray(),
+            here(found.unknown), here(found.crashed), here(found.locked), games.toTypedArray())
             .mapNotNull { FoundRow.parse(it) }
         if (HubData.found.isEmpty()) message(getString(R.string.games_found), getString(R.string.games_found_none))
         else showFound.launch(Unit)
@@ -654,7 +656,7 @@ class MainActivity : AppCompatActivity() {
 
     private fun install(files: List<Uri>) {
         val titles = found.discs.associate { it.uri to it.title.ifEmpty { it.name } }
-        val items = files.map { InstallQueue.Item(it, titles[it] ?: Library.nameOf(this, it).ifEmpty { getString(R.string.this_file) }) }
+        val items = files.map { InstallQueue.Item(it, titles[found.foundAs(it)] ?: Library.nameOf(this, it).ifEmpty { getString(R.string.this_file) }) }
         val app = applicationContext
         val started = HubData.installs.start(items, { NativeLibrary.installBegin() }) { uri -> installOne(app, uri) }
         val busy = !started && HubData.installs.running

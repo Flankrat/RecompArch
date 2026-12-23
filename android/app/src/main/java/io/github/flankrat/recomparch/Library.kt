@@ -8,6 +8,7 @@ import android.content.Intent
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.net.Uri
+import android.os.Process
 import android.provider.DocumentsContract
 import android.provider.OpenableColumns
 import org.json.JSONObject
@@ -29,13 +30,20 @@ object Library {
     /** What a search of the folders found: the games, the files that look like one but aren't one we know,
      *  those that are skipped because reading them ended the app, and those Android didn't let us open. */
     data class Found(val discs: List<Disc> = emptyList(), val unknown: List<Uri> = emptyList(), val crashed: List<Uri> = emptyList(),
-                     val locked: List<Uri> = emptyList())
+                     val locked: List<Uri> = emptyList(),
+                     /** Folders inside each other: a file is found once, under the first one. The addresses it has in the others, by folder. */
+                     val again: Map<Uri, Map<Uri, Uri>> = emptyMap()) {
+        /** That file's address in this folder. */
+        fun addressIn(folder: Uri, file: Uri) = again[folder]?.get(file) ?: file
+        /** The address a file is found under, from the one it has in any folder. */
+        fun foundAs(address: Uri) = again.values.firstNotNullOfOrNull { m -> m.entries.firstOrNull { it.value == address }?.key } ?: address
+    }
 
     private const val PREFS = "library"
     private const val FOLDERS = "folders"
     private const val CACHE = "library_cache.json"
     private const val READING = "library_reading.json"   // the file being read right now (there: the app ended while it was)
-    // the kinds of files the installer reads, as the desktop's game folders search for
+    // the kinds of files the installer reads
     private val extensions by lazy { NativeLibrary.gameFileEndings().toSet() }
     // (a file this version doesn't know is looked at again by the next one, which may)
     private const val VERSION = BuildConfig.VERSION_NAME + " " + BuildConfig.RECOMP_COMMIT
@@ -72,9 +80,10 @@ object Library {
 
     /**
      * Every game file in the folders and their subfolders (a few levels down), read or taken
-     * from the cache. Blocks: call it on a worker thread.
+     * from the cache. Blocks: call it on a worker thread. One at a time in the app: a screen made again
+     * during a search starts one of its own, which would find the first one's note of the file being read.
      */
-    fun scan(context: Context): Found {
+    @Synchronized fun scan(context: Context): Found {
         val cacheFile = File(context.filesDir, CACHE)
         val old = try { JSONObject(cacheFile.readText()) } catch (_: Exception) { JSONObject() }
         noteCrash(context, old)
@@ -83,12 +92,15 @@ object Library {
         val unknown = ArrayList<Uri>()
         val crashed = ArrayList<Uri>()
         val locked = LinkedHashSet<Uri>()
+        val first = HashMap<String, Uri>()
+        val again = HashMap<Uri, HashMap<Uri, Uri>>()
         for (tree in folders(context)) {
             val root = try { DocumentsContract.getTreeDocumentId(tree) } catch (_: Exception) { continue }
             walk(context, tree, root, 0) { doc, name, size, time ->
                 val uri = DocumentsContract.buildDocumentUriUsingTree(tree, doc)
+                // (a folder inside another one: the address names the folder it was picked with, the document is the same)
+                first.putIfAbsent("${tree.authority}/$doc", uri)?.let { again.getOrPut(tree) { HashMap() }[it] = uri; return@walk }
                 val key = uri.toString()
-                if (cache.has(key)) return@walk   // (a folder inside another one)
                 val stamp = "$size:$time"
                 var entry = old.optJSONObject(key)?.takeIf { it.optString("stamp") == stamp }
                     ?.takeIf { it.optString("id").isNotEmpty() || it.optString("version") == VERSION }
@@ -106,22 +118,25 @@ object Library {
             }
         }
         try { cacheFile.writeText(cache.toString()) } catch (_: Exception) {}
-        return Found(discs.sortedBy { it.title.lowercase() }, unknown, crashed, locked.toList())
+        return Found(discs.sortedBy { it.title.lowercase() }, unknown, crashed, locked.toList(), again)
     }
 
     /**
      * A file that crashed the app while it was being read is skipped until it changes or a new version
-     * comes, as in the desktop hub, instead of ending the app at every start. Only a real crash counts:
-     * Android also ends an app that is in the background, whatever it was reading.
+     * comes, as in the desktop hub, instead of ending the app at every start. Only a crash in the core counts, and
+     * only of the process that was reading: Android also ends an app that is in the background, whatever it was
+     * reading, and a screen's own mistake says nothing about a file.
      */
     private fun noteCrash(context: Context, cache: JSONObject) {
         val file = File(context.filesDir, READING)
         val reading = try { JSONObject(file.readText()) } catch (_: Exception) { null }
+        val since = file.lastModified()
         file.delete()
         val key = reading?.optString("file")?.ifEmpty { null } ?: return
-        val last = context.getSystemService(ActivityManager::class.java).getHistoricalProcessExitReasons(null, 0, 8)
-            .firstOrNull { it.processName == context.packageName } ?: return
-        if (last.reason != ApplicationExitInfo.REASON_CRASH_NATIVE && last.reason != ApplicationExitInfo.REASON_CRASH) return
+        val pid = reading.optInt("pid")
+        if (pid == 0 || pid == Process.myPid()) return
+        val end = context.getSystemService(ActivityManager::class.java).getHistoricalProcessExitReasons(null, pid, 1).firstOrNull() ?: return
+        if (end.processName != context.packageName || end.timestamp < since || end.reason != ApplicationExitInfo.REASON_CRASH_NATIVE) return
         cache.put(key, JSONObject().put("crashed", true).put("version", VERSION).put("stamp", reading.optString("stamp")))
     }
 
@@ -152,7 +167,7 @@ object Library {
     private fun read(context: Context, uri: Uri, name: String, stamp: String): JSONObject? {
         val pfd = try { context.contentResolver.openFileDescriptor(uri, "r") } catch (_: Exception) { null } ?: return null
         val reading = File(context.filesDir, READING)
-        try { reading.writeText(JSONObject().put("file", uri.toString()).put("stamp", stamp).toString()) } catch (_: Exception) {}
+        try { reading.writeText(JSONObject().put("file", uri.toString()).put("stamp", stamp).put("pid", Process.myPid()).toString()) } catch (_: Exception) {}
         val info = pfd.use { NativeLibrary.discInfo("/proc/self/fd/${it.fd}", name) }.split('\t')
         reading.delete()
         return JSONObject().apply {

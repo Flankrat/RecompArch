@@ -17,11 +17,11 @@ import com.google.android.material.textfield.TextInputLayout
  * activity is made (it registers a file picker). changed: called when a key was saved.
  */
 class PlayerKeys(private val activity: AppCompatActivity, private val changed: () -> Unit = {}) {
-    companion object {
-        private var picked = NativeLibrary.KEY_WII   // which key the file being picked is for (the screen can be made again meanwhile)
+    // a file picker for each key: Android gives the file to the same one again, also when it ended the app meanwhile,
+    // so a file picked for one key is never checked as the other
+    private val pickKey = listOf(NativeLibrary.KEY_WII, NativeLibrary.KEY_XBOX360).associateWith { which ->
+        activity.registerForActivityResult(ActivityResultContracts.OpenDocument()) { uri -> uri?.let { fromFile(which, it) } }
     }
-
-    private val pickKey = activity.registerForActivityResult(ActivityResultContracts.OpenDocument()) { uri -> uri?.let { fromFile(it) } }
 
     fun name(which: Int): String = activity.getString(if (which == NativeLibrary.KEY_XBOX360) R.string.xbox360_key else R.string.wii_key)
 
@@ -44,7 +44,7 @@ class PlayerKeys(private val activity: AppCompatActivity, private val changed: (
                         else activity.getString(if (which == NativeLibrary.KEY_WII) R.string.wii_key_enter else R.string.xbox360_key_enter))
             .setView(box)
             .setPositiveButton(R.string.save, null)
-            .setNeutralButton(R.string.choose_key) { _, _ -> picked = which; pickKey.launch(arrayOf("*/*")) }
+            .setNeutralButton(R.string.choose_key) { _, _ -> pickKey.getValue(which).launch(arrayOf("*/*")) }
             .setNegativeButton(android.R.string.cancel, null)
             .show()
         // (checked before it closes: a wrong key keeps the box open with the reason under it)
@@ -57,11 +57,11 @@ class PlayerKeys(private val activity: AppCompatActivity, private val changed: (
         }
     }
 
-    private fun fromFile(uri: Uri) {
+    private fun fromFile(which: Int, uri: Uri) {
         val error = try {
-            activity.contentResolver.openFileDescriptor(uri, "r")?.use { NativeLibrary.setKeyFile(picked, "/proc/self/fd/${it.fd}") }
+            activity.contentResolver.openFileDescriptor(uri, "r")?.use { NativeLibrary.setKeyFile(which, "/proc/self/fd/${it.fd}") }
         } catch (_: Exception) { null } ?: activity.getString(R.string.cant_open)
-        if (error.isEmpty()) saved(picked) else message(name(picked), error)
+        if (error.isEmpty()) saved(which) else message(name(which), error)
     }
 
     private fun saved(which: Int) {
