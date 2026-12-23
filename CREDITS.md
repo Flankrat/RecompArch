@@ -400,6 +400,17 @@ documentation.
   input mapping and real Wii Remote support (planned).
 - [N64Recomp](https://github.com/N64Recomp/N64Recomp) and [RT64](https://github.com/rt64/rt64)
   (MIT): planned base of the N64 support.
+- [KallistiOS](https://github.com/KallistiOS/KallistiOS) (KOS License, BSD-like): the open-source
+  Dreamcast library. Its headers are the reference for what the hardware's registers mean
+  (runtime/dreamcast); no code is taken from it.
+- [Flycast](https://github.com/flyinghead/flycast) (GPL-2.0-or-later where its files name a version): the
+  reference emulator for the Dreamcast support in preparation. No Flycast code is in RecompArch so far.
+  Seven numbers in `runtime/dreamcast` are credited to it (commit ec8e7148): the processor's name
+  (`core/hw/sh4/modules/ccn.cpp`), the graphics chip's name and two start values of its picture timing
+  (`core/hw/pvr/pvr_regs.cpp`), and three words by which controllers and memory units describe themselves
+  (`core/hw/maple/maple_devs.cpp`).
+- [MAME](https://www.mamedev.org/) `src/mame/sega/powervr2.cpp` (Olivier Galibert, BSD-3-Clause): what the
+  forms of the Dreamcast's scan line interrupt mean; written new.
 - Delfinovin: GameCube adapter to XInput
   bridge supported without admin rights (planned).
 
