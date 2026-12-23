@@ -44,8 +44,8 @@ enum { STATUS = 12, CAUSE = 13, EPC = 14 };
 /* The stack handlers run on: just under the end of the 64 KB that belong to the system. Our own choice, as is
  * the first random number below; neither is a value of the console's ROM. */
 #define INTERRUPT_STACK 0x8000FF00u
-/* What lies at the system's entries: a branch to itself. The core's interpreter may run an instruction or two
- * further than asked (those behind a load cost nothing); so it can't run past an entry before we look. */
+/* What lies at the system's entries: a branch to itself. The interpreter hands over after every instruction, so nothing
+ * there runs while the system is asked first (ps1_join.h); and where it isn't, nobody runs past an entry. */
 #define STAY 0x1000FFFFu
 #define NOT_SAID 2u
 
@@ -75,11 +75,11 @@ static void (*text_out)(char);
 static uint32_t unknown_calls[3][8]; /* a bit per call nobody has written yet */
 
 /* ---- memory ---- */
-static inline uint8_t* at(MipsState* s, uint32_t a) { return s->ram + (a & s->ram_mask); }
-static inline uint32_t get32(MipsState* s, uint32_t a) { uint32_t v; memcpy(&v, s->ram + (a & s->ram_mask & ~3u), 4); return v; }
+static inline uint8_t* at(MipsState* s, uint32_t a) { return ps1_memory(s, a); }
+static inline uint32_t get32(MipsState* s, uint32_t a) { uint32_t v; memcpy(&v, at(s, a & ~3u), 4); return v; }
 static inline void put32(MipsState* s, uint32_t a, uint32_t v)
 {
-    memcpy(s->ram + (a & s->ram_mask & ~3u), &v, 4);
+    memcpy(at(s, a & ~3u), &v, 4);
     ps1_join_written(a & ~3u, 4);
 }
 static inline uint8_t get8(MipsState* s, uint32_t a) { return *at(s, a); }
