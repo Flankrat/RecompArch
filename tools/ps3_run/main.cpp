@@ -1,12 +1,13 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // ps3_run: runs a PlayStation 3 program without a window. For tests and for trying things out.
-//   ps3_run PROGRAM.elf [--folder /dev_hdd0=FOLDER]... [--pads SCRIPT] [--sound FILE] [--pictures FOLDER] [--seed N] [--real-time] [--interpret] [-- ARGUMENTS]
+//   ps3_run PROGRAM.elf [--folder /dev_hdd0=FOLDER]... [--pads SCRIPT] [--sound FILE] [--pictures FOLDER] [--seed N] [--most-work N] [--real-time] [--interpret] [-- ARGUMENTS]
 // --pads: lines "milliseconds buttons left-x left-y right-x right-y [exit]" (buttons in hex, as lv2::Pad has them): the first
 // controller from that moment on. --sound: what is played, as raw 32-bit floats, left and right. --pictures: every picture shown, as 0.ppm, 1.ppm and so on.
 // What the program prints goes to stdout; a last line on stderr says how it ended, so that two runs can be compared:
 //   ended exited code 0 hash 0123456789ABCDEF guest 0.123456 interpreted 0
 // Built with PS3_TRANSLATED and a program's translated code (tools/ps3/ppu_translate.py), it uses that.
 #include "../../runtime/ps3/lv2/lv2.h"
+#include "../../runtime/ps3/rsx/rsx.h"
 
 #include <cstdio>
 #include <cstdlib>
@@ -56,6 +57,7 @@ int main(int argc, char** argv)
         else if (a == "--interpret") interpret = true;
         else if (a == "--real-time") o.real_time = true;
         else if (a == "--seed" && k + 1 < argc) o.seed = std::strtoull(argv[++k], nullptr, 10);
+        else if (a == "--most-work" && k + 1 < argc) rsx::g_most_work = std::strtoull(argv[++k], nullptr, 10); // for the test that a drawing is ended
         else if (a == "--sound" && k + 1 < argc)
         {
             sound = std::fopen(argv[++k], "wb");
@@ -109,7 +111,7 @@ int main(int argc, char** argv)
             o.folders.emplace_back(f.substr(0, at), f.substr(at + 1));
         }
         else if (program.empty() && a[0] != '-') program = a;
-        else return std::fprintf(stderr, "usage: ps3_run PROGRAM.elf [--folder /dev_hdd0=FOLDER]... [--pads SCRIPT] [--sound FILE] [--seed N] [--real-time] [--interpret] [-- ARGUMENTS]\n"), 2;
+        else return std::fprintf(stderr, "usage: ps3_run PROGRAM.elf [--folder /dev_hdd0=FOLDER]... [--pads SCRIPT] [--sound FILE] [--seed N] [--most-work N] [--real-time] [--interpret] [-- ARGUMENTS]\n"), 2;
     }
     std::ifstream f(program, std::ios::binary);
     if (!f) return std::fprintf(stderr, "can't open %s\n", program.c_str()), 2;

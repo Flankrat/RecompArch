@@ -65,8 +65,18 @@ struct DiscSource
     // The 2352 bytes of a sector as they are on the disc; music as little-endian 16-bit samples, left first
     virtual bool read_raw(uint64_t sector, uint8_t out[2352]) = 0;
     // The 2048 bytes a program sees, of `count` sectors in a row. (Of a Mode 2 Form 2 sector, which has 2324, the first 2048:
-    // take read_raw and subheader for film and sound sectors.) Music: false
+    // take read_mode2 for film and sound sectors.) Music: false
     virtual bool read_data(uint64_t sector, uint32_t count, void* out) = 0;
+    // A Mode 2 sector without its sync and header: the 8 bytes of subheader, then the rest as stored (Form 1: 2048 bytes of data and
+    // 280 of checks; Form 2: 2324 bytes of data and 4 of check). Also where the image keeps only these 2336 bytes (a CUE sheet's
+    // MODE2/2336, a CHD's MODE2 and MODE2_FORM_MIX), which read_raw can't give. Mode 1 sectors and music: false
+    virtual bool read_mode2(uint64_t sector, uint8_t out[2336])
+    {
+        uint8_t raw[2352];
+        const bool good = read_raw(sector, raw) && raw[15] == 2;
+        for (int i = 0; i < 2336; i++) out[i] = good ? raw[16 + i] : 0;
+        return good;
+    }
     // A Mode 2 sector's 8 bytes of file number, channel, submode and coding, twice
     virtual bool subheader(uint64_t sector, uint8_t out[8]) = 0;
     // The subchannels, only where the image holds them (some CHD files): the 12 bytes of Q with their

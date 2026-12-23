@@ -18,6 +18,7 @@
 ** along with this program; if not, write to the Free Software Foundation, Inc.,
 ** 51 Franklin Street, Fifth Floor, Boston, MA  02110-1301, USA.
 */
+// Modified for RecompArch (Dec 2026): SetupRotVars gives each dot the rotation parameter set it really uses (EffRPMD, 0 or 1) instead of the register's RPMD (0 to 3), which read and wrote past two-entry arrays when RBG1 was on.
 
 // TODO: 31KHz monitor mode.
 // When implementing GetRegister(), remember RPRCTL and window x start and end registers can
@@ -1864,7 +1865,7 @@ static void SetupRotVars(const T* rs, const unsigned rbg_w)
  if(EffRPMD < 2)
  {
   for(unsigned x = 0; MDFN_LIKELY(x < rbg_w); x++)
-   LB.rotabsel[x] = RPMD;
+   LB.rotabsel[x] = EffRPMD;	// RecompArch: was RPMD, which is 2 or 3 here when RBG1 is on: index 3 into the two-entry KTCTL, rs and coeff
  }
  else if(EffRPMD == 3)
   GetWinRotAB();
