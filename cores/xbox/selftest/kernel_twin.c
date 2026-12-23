@@ -552,6 +552,7 @@ static void log_stuck(void)
     if (capture) saved = fd_dup(fd_of(stderr));
     if (saved < 0 || fd_dup2(fd_of(capture), fd_of(stderr)) < 0) {
         check(0, "stderr can be caught in a file");
+        if (saved >= 0) fd_close(saved); /* (the copy was made, only the redirect failed) */
         if (capture) fclose(capture);
         return;
     }
@@ -563,12 +564,16 @@ static void log_stuck(void)
     check(xk_seam_notes() - was[0] == STUCK_KINDS * 16, "1088 lines are handed in");
     check(written == was[1], "nothing is written while the writer is stuck");
     check(dropped - was[2] == STUCK_KINDS * 16 - XK_SEAM_RING_SLOTS, "a full ring drops what its free slots can't take, and counts it");
+    /* still under stderr's lock, which is recursive for this thread: the writer stays stuck, so this one pass of
+     * xk_seam_flush alone must take every waiting line, the oldest slot included (after the unlock the writer's
+     * pass would hide a slot this pass skipped) */
+    xk_seam_flush();
+    check(xk_seam_notes_waiting() == 0, "one pass of xk_seam_flush takes every waiting line while the writer is stuck");
     LOG_UNLOCK();
-    xk_seam_flush(); /* (with the writer: both take slots, each line comes once) */
     ring_accounts(was, "every line of a full ring is written or counted as dropped");
     check(xk_seam_notes_waiting() == 0, "and nothing of it waits in the ring");
     fflush(stderr);
-    fd_dup2(saved, fd_of(stderr));
+    check(fd_dup2(saved, fd_of(stderr)) >= 0, "stderr comes back from the file");
     fd_close(saved);
     snprintf(expect, sizeof(expect), "  [KERNEL] %u lines of RecompArch's kernel functions were dropped",
              STUCK_KINDS * 16 - XK_SEAM_RING_SLOTS);
