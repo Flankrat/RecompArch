@@ -9,6 +9,13 @@ static const u32 corner_program[] = {
     0x00001C6C, 0x0080000D, 0x81BFC083, 0x6041FFFC, 0x401F9C6C, 0x0100100D, 0x8106C0C3, 0x6021FF80,
     0x401F9C6C, 0x0040030D, 0x8106C083, 0x6041FF84, 0x401F9C6C, 0x0040080D, 0x8106C083, 0x6041FF9D,
 };
+// out.position = mul(float4(position.xyz, 1), m); out.colour = colour: a row times a matrix whose rows are c[0] to c[3];
+// the compiler takes the 1 from a constant of its own, c[4]
+static const u32 matrix_program[] = {
+    0x00001C6C, 0x00404000, 0x0186C083, 0x60403FFC, 0x00001C6C, 0x0040000D, 0x0106C083, 0x6041DFFC, 0x00009C6C, 0x0080102A, 0x8086C0C3, 0x6041FFFC,
+    0x00009C6C, 0x01000000, 0x0086C0C3, 0x60A1FFFC, 0x00009C6C, 0x01002055, 0x0086C0C3, 0x60A1FFFC, 0x401F9C6C, 0x0100307F, 0x8086C0C3, 0x60A1FF80,
+    0x401F9C6C, 0x0040030D, 0x8106C083, 0x6041FF85,
+};
 // o = colour
 static const u32 colour_program[] = { 0x3E010100, 0xC8011C9D, 0xC8000001, 0xC8003FE1 };
 // o = texture(place) * colour
@@ -269,6 +276,18 @@ static void more_fields(u32 colour, u32 picture, u32 shown)
     pixel(FP(1, 0) | FP_PLACE | 1, FP_IN | FP_EVER, 6u << 28, 0);
     use(at, 2);
     shaded(0, 0);
+    field(52); // a whole matrix in one command, rows from c[0] on, as games send it; then the program's own 1 in c[4]
+    one(0, 0x1E9C, 120);
+    many(0, 0xB80, sizeof matrix_program / 4, matrix_program);
+    one(0, 0x1EA0, 120);
+    MANY(0, 0x1EFC, 0, bits(0.25f), 0, 0, 0, 0, bits(-1.f / 3), 0, 0, bits(-0.5f), bits(-0.25f), 0, bits(0.25f), bits(-0.125f), bits(-1.f / 6), 0, bits(1.5f));
+    MANY(0, 0x1EFC, 4, bits(1), 0, 0, 0);
+    use(colour, 2);
+    input(3, 0.2f, 0.6f, 1, 1);
+    begin_with(8); // corners 0 and 1 at a depth of 2 (and a last part the program doesn't read): every corner gets w = 2
+    input(0, 0, 0, 2, 0), input(0, 1, 0, 2, 0), input(0, 1, 1, 2, 0), input(0, 0, 1, 2, 0);
+    end();
+    MANY(0, 0x1EFC, 0, bits(-1), bits(1), 0, 0, bits(2.0f / W), bits(-2.0f / H), bits(1), bits(1));
     one(0, 0x1EA0, 0);
 
     // pixel programs

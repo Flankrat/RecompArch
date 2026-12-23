@@ -30,6 +30,9 @@ using Clock = std::chrono::steady_clock;
 
 const char* const kRetroMissedFile = "missed_code.txt";
 
+// RetroConsole's key function (see retro_family.h): its type information is made here only
+RetroConsole::~RetroConsole() = default;
+
 namespace
 {
 fs::path FromUtf8(const std::string& s) { return fs::path(std::u8string(s.begin(), s.end())); }

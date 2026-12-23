@@ -5511,7 +5511,7 @@ static void LiveTestSteps()
         {
             if (!strcmp(what, "scale")) g_videoConfig.internalScale = atoi(value);
             else if (!strcmp(what, "pack")) g_config.texturePack = !strcmp(value, "on");
-            LOG_INFO("live test: frame {}: {} = {}", frame, what, value);
+            LOG_INFO("live test: frame {}: {} = {}", frame, std::string_view(what), std::string_view(value));   // (char arrays: see host_info.cpp)
         }
         const char* comma = strchr(p, ',');
         if (!comma) break;
