@@ -18,7 +18,10 @@
 // thread asks for it (a function whose name ends in CB) or waits in such a function. What the thread did or waited for is put aside meanwhile
 // (Pause); it keeps its place in the queue, and what it gets there in the meantime is given to it afterwards.
 //
-// Not there yet: message pipes, changing a thread's cores.
+// Message pipes: bytes in a row that threads put in and take out. How whole and partial transfers, looks without taking and the order of
+// those who wait work together is what Vita3K found out (kernel/src/sync_primitives.cpp, class MsgPipe, 187b09e, GPL-2.0-or-later); the code is ours.
+//
+// Not there yet: changing a thread's cores.
 #include <cstdint>
 #include <deque>
 #include <functional>
@@ -40,11 +43,13 @@ enum VitaError : uint32_t
     kErrorInvalidArgument = 0x80020005,
     kErrorIllegalAddress = 0x80020006,
     kErrorIllegalSize = 0x8002000B,
+    kErrorIllegalType = 0x8002000C,
     kErrorIllegalCount = 0x8002000F,
     kErrorBlock = 0x80024700,
     kErrorNoMemory = 0x8002710B,
     kErrorWaitTimeout = 0x80028005,
     kErrorWaitDelete = 0x80028006,
+    kErrorWaitCancel = 0x80028007,
     kErrorUnknownThread = 0x80028021,
     kErrorIllegalThread = 0x80028022,
     kErrorIllegalPriority = 0x80028023,
@@ -64,6 +69,8 @@ enum VitaError : uint32_t
     kErrorCondition = 0x800281A0,           // a condition variable; + 0x20: a light one
     kErrorUnknownCondition = 0x800281A1,
     kErrorUnknownLightCondition = 0x800281C1,
+    kErrorUnknownPipe = 0x80028221,
+    kErrorPipeFull = 0x80028222,            // asked without waiting, and it would have to; + 1: nothing there
 };
 
 class VitaKernel final : public VitaHost
@@ -107,6 +114,9 @@ public:
         std::function<void()> then;         // nobody woke it: done right before it goes on
         bool callbacks = false;             // its callbacks may run meanwhile
         bool over = false;                  // it has ended while a callback ran, with `result`
+        // of a message pipe; `answer` is told how many bytes have gone through so far
+        uint32_t buffer = 0, size = 0, left = 0;
+        bool sends = false, whole = false, look = false;    // all of it or go on waiting; take nothing out
     };
     struct Pause                            // what a thread did when a callback of its came
     {
@@ -134,7 +144,7 @@ public:
     };
     struct Object
     {
-        enum Kind { Mutex, LightMutex, Semaphore, ThreadEnd, EventFlag, Condition, LightCondition } kind = Mutex;
+        enum Kind { Mutex, LightMutex, Semaphore, ThreadEnd, EventFlag, Condition, LightCondition, Pipe } kind = Mutex;
         int id = 0;
         std::string name;
         bool byPriority = false, recursive = false;
@@ -142,7 +152,8 @@ public:
         int count = 0, most = 0;
         int lock = 0;                       // a condition variable's mutex
         uint32_t attributes = 0, bits = 0, firstBits = 0;
-        std::deque<Wish*> waiting;       // as they came
+        std::deque<Wish*> waiting;       // as they came. A message pipe's all send or all receive
+        std::deque<uint8_t> bytes;          // what is in a message pipe; `most` fit
     };
     struct Callback { int id = 0; std::string name; int thread = 0; uint32_t function = 0, common = 0; int count = 0, argument = 0; };
 
@@ -174,6 +185,8 @@ public:
     uint32_t WaitBits(Object& o, uint32_t bits, uint32_t mode, uint32_t answer, uint32_t timeout, bool tryOnly);
     uint32_t WaitCondition(Object& o, uint32_t timeout);
     uint32_t SignalCondition(Object& o, bool all, int onlyThread = 0);
+    uint32_t Transfer(Object& o, bool send, uint32_t buffer, uint32_t size, uint32_t mode, uint32_t answer, uint32_t timeout, bool tryOnly);
+    void CancelPipe(Object& o);
     std::map<uint32_t, int> lightObjects;   // address of the program's work area -> object
 
     int NewCallback(const std::string& name, uint32_t function, uint32_t common);   // the current thread's
@@ -207,6 +220,9 @@ private:
     void Wake(Wish& w, uint32_t result);
     void TakeLockBack(Wish& w, uint32_t result);
     static Wish* First(const Object& o);
+    void PipeIn(Object& o, Wish& w, size_t n), PipeOut(Object& o, Wish& w, size_t n), PipeFill(Object& o, Wish& w), PipeTold(const Wish& w);
+    static bool PipeDone(const Wish& w) { return w.whole ? !w.left : w.left < w.size; }
+    void Send(Object& o, Wish& w), Receive(Object& o, Wish& w), ServePipe(Object& o);
     void Interrupt(Thread& t);
     bool NextCallback(Thread& t);
     void CallbackDone(Thread& t);

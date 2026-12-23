@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 """Tests of runtime/vita/kernel: vita_threads.c, vita_system.c and vita_sync.c (ours) are compiled for the Vita's processor, recompiled, and
 run by the kernel: threads, locks and times; hard cases of locks, files and folders, and buttons, touch and sound;
-event flags, condition variables, callbacks and dates. Skipped where clang can't build for ARM."""
+event flags, condition variables, callbacks, message pipes and dates. Skipped where clang can't build for ARM."""
 import os
 import re
 import subprocess
@@ -113,7 +113,7 @@ class KernelTest(unittest.TestCase):
                 self.assertEqual((r.returncode, r.stdout.splitlines()[-1]), (3, '[stopped: no memory at 12345678 (thread main)]'))
 
     def test_sync(self):
-        """Event flags, condition variables, callbacks, dates and power. The dates are what Python's datetime says"""
+        """Event flags, condition variables, callbacks, message pipes, dates and power. The dates are what Python's datetime says"""
         for options in ('-mthumb -O2', '-marm -O0'):
             with self.subTest(options):
                 lines = self.program('vita_sync', options, 'clock 1766000000\nzone 90\n').splitlines()
@@ -126,6 +126,7 @@ class KernelTest(unittest.TestCase):
                     'deleted 0 80028006, again 800280e1',
                     'only one 800280e2',
                     'without the lock 80028146, no lock 80028141',
+                    "somebody else's 80028146, 100",
                     'order abcdCCAA-BBDD, 0',
                     'late 80028005, left 0, still mine 0 80028146',
                     'deleted 800281a4 aAA, again 800281a1',
@@ -141,11 +142,23 @@ class KernelTest(unittest.TestCase):
                     'late 80028005, left 0',
                     'called: 1 times, 5, with this',
                     'condition 0, mine 0',
-                    'order cscct, 21',
+                    'called: 1 times, 5, with this',
+                    'signalled in time 0, mine 0',
+                    'order csccct, 21',
                     'called: 1 times, 9, mine',
                     'once 1, then 800280a1',
                     'with its thread 800280a1',
                     'power 0 802b0001 802b0000 0 802b0002, 333 444',
+                    'type 8002000c, empty 80028223 0, too long 8002000b, nowhere 80020006, nothing 0 0',
+                    'ones 3 abc, 0 defghi, 10 defghijklm, sent 7',
+                    'look 0 3, not all 80028223, no 77',
+                    'full 80028222 80028222, info 60 pipe c 4096 96 2 0, 0, CD 200 46',
+                    '3849, 0c, rest 245 c d, late 80028005 4, left 0',
+                    'with what waits 0, more 80028223, the rest 0',
+                    'emptied 0 80028223',
+                    'looked ef 8 12345678, 5 12345',
+                    'cancelled 0 0 2, 80028007, deleted 0, 80028006, again 80028221',
+                    'urgent bcda, begun 2 67, 1 8',
                     'tick 63901596800000000',
                     'local 2025-12-17 21:3:20.000000',
                     '1:1/31 1900:3/28 2000:2/29 2024:2/31 9999:5/31 80251083 80251082',

@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-// Event flags, condition variables and callbacks as a recompiled Vita program calls them; how they work is in vita_kernel.cpp.
+// Event flags, condition variables, message pipes and callbacks as a recompiled Vita program calls them; how they work is in vita_kernel.cpp.
 // Written from VitaSDK's public headers (names, numbers, structures).
 //
 // Assumed, as on the PSP or as elsewhere: sceKernelClearEventFlag keeps the bits it is given and clears the others (PSP: found by PPSSPP,
@@ -143,6 +143,48 @@ uint32_t SignalLightTo(K& k, C& c)
     return c.r[1] ? k.SignalCondition(*o, false, (int)c.r[1]) : kErrorUnknownThread;
 }
 
+// ---- message pipes ----
+Object* PipeOf(K& k, uint32_t id) { return k.FindObject((int)id, Object::Pipe); }
+uint32_t CreatePipe(K& k, C& c)
+{
+    const uint32_t size = Fifth(k, c) ? k.memory.Read<uint32_t>(Fifth(k, c)) : 0;       // (of the options, which say how often it may be opened)
+    if (c.r[1] != 0x40) return kErrorIllegalType;
+    if (!c.r[3] || c.r[3] > 0x1000000 || size > 20) return kErrorIllegalSize;
+    Object& o = k.NewObject(Object::Pipe, k.memory.Text(c.r[0], 31), c.r[2]);
+    o.byPriority = false;
+    o.most = (int)((c.r[3] + 0xFFF) & ~0xFFFu);
+    return (uint32_t)o.id;
+}
+uint32_t DeletePipe(K& k, C& c)
+{
+    Object* o = PipeOf(k, c.r[0]);
+    return o ? k.DeleteObject(*o) : kErrorUnknownPipe;
+}
+template <bool Send, bool Try> uint32_t Transfer(K& k, C& c)
+{
+    Object* o = PipeOf(k, c.r[0]);
+    return o ? k.Transfer(*o, Send, c.r[1], c.r[2], c.r[3], Fifth(k, c), Try ? 0 : k.memory.Read<uint32_t>(c.r[13] + 4), Try) : kErrorUnknownPipe;
+}
+uint32_t CancelPipe(K& k, C& c)
+{
+    Object* o = PipeOf(k, c.r[0]);
+    if (!o) return kErrorUnknownPipe;
+    const bool send = !o->waiting.empty() && o->waiting.front()->sends;
+    const uint32_t count = (uint32_t)o->waiting.size();
+    k.CancelPipe(*o);
+    if (c.r[1]) k.memory.Write(c.r[1], send ? count : 0);
+    if (c.r[2]) k.memory.Write(c.r[2], send ? 0 : count);
+    return 0;
+}
+uint32_t PipeInfo(K& k, C& c)
+{
+    const Object* o = PipeOf(k, c.r[0]);
+    if (!o) return kErrorUnknownPipe;
+    const uint32_t count = (uint32_t)o->waiting.size();
+    const bool send = count && o->waiting.front()->sends;
+    return Tell(k, c.r[1], o->id, o->name, {o->attributes, (uint32_t)o->most, (uint32_t)o->most - (uint32_t)o->bytes.size(), send ? count : 0, send ? 0 : count});
+}
+
 // ---- callbacks ----
 uint32_t CreateCallback(K& k, C& c)
 {
@@ -190,6 +232,8 @@ constexpr VitaNamed kSync[] = {
     {"sceKernelSignalCondAll", SignalCondition<true>}, {"sceKernelSignalCondTo", SignalConditionTo},
     {"sceKernelCreateLwCond", CreateLight}, {"sceKernelDeleteLwCond", DeleteLight}, {"sceKernelWaitLwCond", WaitLight}, {"sceKernelSignalLwCond", SignalLight<false>},
     {"sceKernelSignalLwCondAll", SignalLight<true>}, {"sceKernelSignalLwCondTo", SignalLightTo},
+    {"sceKernelCreateMsgPipe", CreatePipe}, {"sceKernelDeleteMsgPipe", DeletePipe}, {"sceKernelSendMsgPipe", Transfer<true, false>}, {"sceKernelTrySendMsgPipe", Transfer<true, true>},
+    {"sceKernelReceiveMsgPipe", Transfer<false, false>}, {"sceKernelTryReceiveMsgPipe", Transfer<false, true>}, {"sceKernelCancelMsgPipe", CancelPipe}, {"sceKernelGetMsgPipeInfo", PipeInfo},
     {"sceKernelCreateCallback", CreateCallback}, {"sceKernelDeleteCallback", DeleteCallback}, {"sceKernelNotifyCallback", NotifyCallback}, {"sceKernelCancelCallback", CancelCallback},
     {"sceKernelGetCallbackCount", CallbackCount}, {"sceKernelGetCallbackInfo", CallbackInfo}, {"sceKernelCheckCallback", CheckCallback},
 };

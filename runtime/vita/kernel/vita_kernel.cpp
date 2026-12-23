@@ -455,6 +455,7 @@ void VitaKernel::Serve(Object& o)
 {
     // Give what is free to those who wait, in their order. Whoever wants more than there is holds up the ones behind.
     // To be called whenever something became free or the queue changed
+    if (o.kind == Object::Pipe) return ServePipe(o);
     if (o.kind != Object::Mutex && o.kind != Object::LightMutex && o.kind != Object::Semaphore) return;
     while (Wish* const w = First(o))
     {
@@ -475,6 +476,9 @@ void VitaKernel::Serve(Object& o)
 VitaKernel::Wish* VitaKernel::First(const Object& o)
 {
     if (o.waiting.empty()) return nullptr;
+    // (who has part of its bytes through a pipe stays the first: another one's can't come between them)
+    for (Wish* w : o.waiting)
+        if (w->left != w->size) return w;
     if (!o.byPriority) return o.waiting.front();
     return *std::min_element(o.waiting.begin(), o.waiting.end(), [](const Wish* a, const Wish* b) { return a->thread->priority < b->thread->priority; });
 }
@@ -629,6 +633,136 @@ void VitaKernel::TakeLockBack(Wish& w, uint32_t result)
     if (w.thread->wait.get() == &w) w.thread->readyAt = kNever;
     lock->waiting.push_back(&w);
     Serve(*lock);
+}
+
+// ---- message pipes ----
+namespace
+{
+constexpr uint32_t kWhole = 1, kDontWait = 0x10, kLook = 0x100;                 // SCE_KERNEL_MSG_PIPE_MODE_FULL, DONT_WAIT, DONT_REMOVE
+constexpr uint32_t kSendersByPriority = 1, kReceiversByPriority = 2;            // of its attributes
+}   // namespace
+// (memory that the program has given back meanwhile: the bytes go nowhere, or are zero)
+void VitaKernel::PipeIn(Object& o, Wish& w, size_t n)
+{
+    const auto* from = (const uint8_t*)memory.At(w.buffer + w.size - w.left, (uint32_t)n);
+    if (from) o.bytes.insert(o.bytes.end(), from, from + n);
+    else o.bytes.insert(o.bytes.end(), n, 0);
+    w.left -= (uint32_t)n;
+}
+void VitaKernel::PipeOut(Object& o, Wish& w, size_t n)
+{
+    const auto end = o.bytes.begin() + (ptrdiff_t)n;
+    if (auto* to = (uint8_t*)memory.At(w.buffer + w.size - w.left, (uint32_t)n)) std::copy(o.bytes.begin(), end, to);
+    if (!w.look) o.bytes.erase(o.bytes.begin(), end);
+    w.left -= (uint32_t)n;
+}
+void VitaKernel::PipeTold(const Wish& w)
+{
+    if (w.answer) memory.Write(w.answer, w.size - w.left);
+}
+void VitaKernel::PipeFill(Object& o, Wish& w)
+{
+    const size_t n = std::min<size_t>(w.left, (size_t)o.most - o.bytes.size());
+    if (!w.whole || n == w.left) PipeIn(o, w, n);
+}
+void VitaKernel::Send(Object& o, Wish& w)
+{
+    // Whoever waits for bytes comes first, and then the pipe
+    while (Wish* const to = o.waiting.empty() || o.waiting.front()->sends ? nullptr : First(o))
+    {
+        const uint32_t n = std::min(to->left, w.left);
+        if (to->look)
+        {
+            Object only;            // it sees the new bytes, and they stay the sender's
+            Wish same = w;
+            PipeIn(only, same, n);
+            PipeOut(only, *to, n);
+        }
+        else
+        {
+            PipeIn(o, w, n);        // (behind what one who only looked has left there)
+            PipeOut(o, *to, n);
+        }
+        PipeTold(*to);
+        if (!PipeDone(*to)) break;
+        Wake(*to, 0);
+        if (!w.left) break;
+    }
+    PipeFill(o, w);
+}
+void VitaKernel::Receive(Object& o, Wish& w)
+{
+    PipeOut(o, w, std::min<size_t>(w.left, o.bytes.size()));
+    while (Wish* const from = o.waiting.empty() || !o.waiting.front()->sends ? nullptr : First(o))
+    {
+        const uint32_t n = std::min(w.left, from->left);
+        if (w.look)
+        {
+            Object only;
+            Wish same = *from;
+            PipeIn(only, same, n);
+            return PipeOut(only, w, n);
+        }
+        PipeIn(o, *from, n);        // (the pipe is empty here, unless n is 0)
+        PipeOut(o, w, n);
+        PipeFill(o, *from);
+        PipeTold(*from);
+        if (!PipeDone(*from)) return;
+        Wake(*from, 0);
+    }
+}
+void VitaKernel::ServePipe(Object& o)
+{
+    while (Wish* const w = First(o))
+    {
+        if (w->sends) PipeFill(o, *w);
+        else if (w->left == w->size) Receive(o, *w);        // (one with a part already has had all there was)
+        PipeTold(*w);
+        if (!PipeDone(*w)) return;
+        Wake(*w, 0);
+    }
+}
+uint32_t VitaKernel::Transfer(Object& o, bool send, uint32_t buffer, uint32_t size, uint32_t mode, uint32_t answer, uint32_t timeout, bool tryOnly)
+{
+    if (mode & kDontWait) tryOnly = true, answer = 0;
+    if (!buffer) return kErrorIllegalAddress;
+    if (size > (uint32_t)o.most) return kErrorIllegalSize;
+    if ((size && !memory.Has(buffer, size)) || (answer && !memory.Has(answer, 4)) || (timeout && !tryOnly && !memory.Has(timeout, 4))) return kErrorIllegalAddress;
+    Wish w;
+    w.thread = m_current;
+    w.buffer = buffer;
+    w.size = w.left = size;
+    w.answer = answer;
+    w.sends = send;
+    w.whole = mode & kWhole;
+    w.look = !send && mode & kLook;
+    if (!size) return PipeTold(w), 0;
+    // Behind those who wait on the same side, unless it is more urgent than all of them and none has begun
+    const Wish* const head = o.waiting.empty() || o.waiting.front()->sends != send ? nullptr : First(o);
+    const bool byPriority = o.attributes & (send ? kSendersByPriority : kReceiversByPriority);
+    const bool first = !head || (byPriority && head->left == head->size && head->thread->priority > m_current->priority);
+    if (tryOnly)
+    {
+        size_t can = send ? (size_t)o.most - o.bytes.size() : o.bytes.size();
+        if (!send)
+            for (const Wish* other : o.waiting) can += other->sends ? other->left : 0;
+        if (!first || (w.whole && size > can)) return kErrorPipeFull + !send;
+    }
+    if (first) send ? Send(o, w) : Receive(o, w);
+    PipeTold(w);
+    if (PipeDone(w)) return 0;
+    if (tryOnly) return kErrorPipeFull + !send;
+    if (const uint32_t refused = Wait(&o, 0, timeout, kErrorWaitTimeout)) return refused;
+    Wish& mine = *m_current->wait;
+    mine.buffer = w.buffer, mine.size = w.size, mine.left = w.left, mine.answer = answer;
+    mine.sends = send, mine.whole = w.whole, mine.look = w.look;
+    o.byPriority = byPriority;
+    return 0;
+}
+void VitaKernel::CancelPipe(Object& o)
+{
+    while (!o.waiting.empty()) Wake(*o.waiting.front(), kErrorWaitCancel);
+    o.bytes.clear();
 }
 
 // ---- callbacks ----
