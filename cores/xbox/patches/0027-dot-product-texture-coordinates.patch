@@ -18,7 +18,7 @@ index 621b209..e6ecb35 100644
  typedef struct {
      void (*clear)(const Nv2aRawTarget *t, uint32_t flags);
 diff --git a/src/kernel/nv2a_pb_exec.c b/src/kernel/nv2a_pb_exec.c
-index 170caa2..1d93c50 100644
+index 162f21a..e5d565d 100644
 --- a/src/kernel/nv2a_pb_exec.c
 +++ b/src/kernel/nv2a_pb_exec.c
 @@ -2676,6 +2676,30 @@ static int rc_stage_fetch(int st, const float c[4], const float *cx,

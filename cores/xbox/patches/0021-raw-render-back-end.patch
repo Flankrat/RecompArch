@@ -88,7 +88,7 @@ index 87788ed..621b209 100644
 +
  #endif /* NV2A_BACKEND_H */
 diff --git a/src/kernel/nv2a_pb_exec.c b/src/kernel/nv2a_pb_exec.c
-index 69744e5..e0f9be5 100644
+index 0419fd5..8e8c2b2 100644
 --- a/src/kernel/nv2a_pb_exec.c
 +++ b/src/kernel/nv2a_pb_exec.c
 @@ -83,6 +83,11 @@ static int surface_hits_image(uint32_t base, uint32_t bytes)
@@ -272,7 +272,7 @@ index 69744e5..e0f9be5 100644
      if (s_gpu.idx_count < 3)
          return;
      if (batch_uses_program() || batch_is_ffp()) {
-@@ -4818,6 +4958,8 @@ void nv2a_pb_exec_method(uint32_t subch, uint32_t method, uint32_t param)
+@@ -4823,6 +4963,8 @@ void nv2a_pb_exec_method(uint32_t subch, uint32_t method, uint32_t param)
      case 0x09C4: memcpy(&s_gpu.fog_param[1], &param, 4); break;
      case 0x17C8:                                  /* CLEAR_REPORT_VALUE */
          s_gpu.zpass_count = 0;
@@ -281,7 +281,7 @@ index 69744e5..e0f9be5 100644
          break;
      case 0x17CC:                                  /* SET_ZPASS_PIXEL_COUNT_ENABLE */
          s_gpu.zpass_enable = param;
-@@ -4834,6 +4976,8 @@ void nv2a_pb_exec_method(uint32_t subch, uint32_t method, uint32_t param)
+@@ -4839,6 +4981,8 @@ void nv2a_pb_exec_method(uint32_t subch, uint32_t method, uint32_t param)
          uint32_t at = dma_resolve(param & 0x00FFFFFFu);
          uint64_t stamp = (uint64_t)s_gpu.reports++ * 1000u;
          memcpy(mem + at, &stamp, 8);
@@ -290,7 +290,7 @@ index 69744e5..e0f9be5 100644
          memcpy(mem + at + 8, &s_gpu.zpass_count, 4);
          memset(mem + at + 12, 0, 4);
          break;
-@@ -4852,6 +4996,18 @@ void nv2a_pb_exec_method(uint32_t subch, uint32_t method, uint32_t param)
+@@ -4857,6 +5001,18 @@ void nv2a_pb_exec_method(uint32_t subch, uint32_t method, uint32_t param)
              fprintf(stderr, "[FTRACE] clear %X surf %08X %ux%u colour %08X%c",
                      param, s_gpu.color_offset, s_gpu.clip_w, s_gpu.clip_h,
                      s_gpu.clear_color, 10);
@@ -309,7 +309,7 @@ index 69744e5..e0f9be5 100644
          clear_surface(param);
          if (s_cap.state == 2)
              cap_surface(0);
-@@ -4968,6 +5124,7 @@ void nv2a_pb_exec_method(uint32_t subch, uint32_t method, uint32_t param)
+@@ -4973,6 +5129,7 @@ void nv2a_pb_exec_method(uint32_t subch, uint32_t method, uint32_t param)
           * host frame, and that time counts against the hold. */
          uint64_t stall_ns = xbox_HostNowNs();
          int clock_ok;
@@ -317,7 +317,7 @@ index 69744e5..e0f9be5 100644
          uint32_t stall_vbl;
          (void)flip_clock(stall_ns, &clock_ok);
          stall_vbl = s_walk_vbl;
-@@ -4983,6 +5140,12 @@ void nv2a_pb_exec_method(uint32_t subch, uint32_t method, uint32_t param)
+@@ -4988,6 +5145,12 @@ void nv2a_pb_exec_method(uint32_t subch, uint32_t method, uint32_t param)
          xbox_Nv2aFrameCounterFlip();
          if (s_backend_present_sync)
              s_backend_present_sync();
@@ -330,7 +330,7 @@ index 69744e5..e0f9be5 100644
          /* Hand the window a copy of the frame just finished.
           *
           * The buffer the title has finished is the one the last batch drew
-@@ -5006,7 +5169,8 @@ void nv2a_pb_exec_method(uint32_t subch, uint32_t method, uint32_t param)
+@@ -5011,7 +5174,8 @@ void nv2a_pb_exec_method(uint32_t subch, uint32_t method, uint32_t param)
              if (done) {
                  xbox_FramebufferWindowSet(dma_resolve(done), pitch);
                  xbox_FramebufferWindowSetAA(s_gpu.aa_sy > 1.5f ? 2 : 1);
