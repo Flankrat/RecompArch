@@ -40,11 +40,12 @@ These are in the hub and can be played:
 | Game Boy, Game Boy Color | Experimental. Any `.gb` or `.gbc` file, no recipe needed. | Windows, Linux |
 | Genesis / Mega Drive | New and experimental. | Windows, Linux |
 
-The PlayStation already installs, builds and plays programs in the hub, but stays hidden there
-until it plays a game from a disc (developers can show it with `RECOMP_UNFINISHED_CONSOLES=1`).
+The PlayStation and the NES can already install, build and play programs in the hub, but they stay
+hidden there until they're further along (developers can show them with
+`RECOMP_UNFINISHED_CONSOLES=1`).
 
 The rest are still in progress, and the hub doesn't offer them yet. Homebrew runs in our tests on
-the NES, SNES, Game Boy Advance, Nintendo DS, Saturn, Dreamcast, PSP, PS3 and Wii U. The PS2,
+the SNES, Game Boy Advance, Nintendo DS, Saturn, Dreamcast, PSP, PS3 and Wii U. The PS2,
 PS Vita and Virtual Boy are further back: they run small test programs and draw their first
 pictures. The 3DS can read a game file and translate its code but doesn't run it yet, and the
 WonderSwan is only a processor so far.
@@ -666,6 +667,7 @@ Details for every core, and how to add a game, are in
 | `core_xbox` | original Xbox (x86) | [xboxrecomp](https://github.com/sp00nznet/xboxrecomp) | `cores/xbox/` |
 | `core_gb` | Game Boy, Game Boy Color (SM83) | RecompArch's own recompiler, on the hardware of [SameBoy](https://github.com/LIJI32/SameBoy) | `tools/gameboy/`, `runtime/gameboy/` |
 | `core_md` | Genesis / Mega Drive (68000, Z80) | RecompArch's own recompilers, on the chips of [BlastEm](https://www.retrodev.com/blastem/) | `runtime/retro_sega/`, `runtime/m68k/`, `runtime/z80/` |
+| `core_nes` (new, hidden until finished) | NES (6502) | RecompArch's own recompiler, on the picture chip, sound chip and cartridge boards of [MesenCE](https://github.com/nesdev-org/MesenCE) | `tools/nes/`, `tools/m6502/`, `runtime/retro_mesen/` |
 
 Every core talks to the hub through one small plain-C interface, `runtime/family/family.h`. The
 consoles that are still in progress have their own folders under `runtime/` and `tools/`, and the
