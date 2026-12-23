@@ -14,8 +14,8 @@ Properties list the ones that are.
 **Controls.** Your controller stands in for an Xbox controller. LB and RB are the Black and White
 buttons. To change buttons, use **Options > Controllers...**, under **Xbox Controllers**.
 
-**Saves.** Choose the game, then **Game > Open save folder**. There are
-[no automatic backups yet](../saves.md), so copy them now and then.
+**Saves.** Choose the game, then **Game > Open save folder**. They are
+[backed up for you](../saves.md#automatic-backups).
 
 **Good to know**
 

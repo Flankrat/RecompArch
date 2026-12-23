@@ -109,7 +109,7 @@ target_compile_options(recomparch_kinect PRIVATE ${_rk_cxx})
 if(WIN32)
     target_compile_definitions(recomparch_kinect PRIVATE NOMINMAX WIN32_LEAN_AND_MEAN)
 else()
-    target_link_options(recomparch_kinect PRIVATE -static-libstdc++ -static-libgcc)
+    target_link_options(recomparch_kinect PRIVATE ${RECOMP_STATIC_CXX})
     # libusb-1.0.so is found beside it
     set_target_properties(recomparch_kinect PROPERTIES BUILD_RPATH "$ORIGIN" INSTALL_RPATH "$ORIGIN" CXX_VISIBILITY_PRESET hidden)
 endif()

@@ -93,7 +93,7 @@ jobs:
           failed=""
           for t in key mods mods_ui pad config tas gecko wiimote gci nand ios kernel cafe hw n3ds m68k z80 minidump steam patch damaged \
                    app_rename gamedll family irq gx_fifo platform renderer motion camera \
-                   rom ps2 ps3 saturn saturn_machine gb_family retro v810 sega save_backup; do
+                   rom ps2 ps3 saturn saturn_machine gb_family retro v810 sega save_backup m6502 nes; do
             exe=out/recomparch_${t}_test
             if [ ! -x $exe ]; then echo "== $t: not built"; failed="$failed $t"; continue; fi
             if $exe > "$RUNNER_TEMP/$t.txt" 2>&1; then echo "== $t: passed"

@@ -131,10 +131,11 @@ bool ListDir(Volume& v, uint32_t sector, uint32_t size, const std::string& prefi
             return false;
         }
         std::string name((const char*)e + 14, nameLen);
-#ifdef _WIN32
+#if defined(_WIN32) || defined(__APPLE__)
         // The disc has bytes, Windows wants text: a name that isn't UTF-8 (Western European letters
-        // in one byte each, or damage) can't become a path as it is, and trying to throws. Done before
-        // the check below, which must see the name the file will have. (Elsewhere a file name is bytes.)
+        // in one byte each, or damage) can't become a path as it is, and trying to throws. A Mac's disk
+        // refuses such a name ("illegal byte sequence"), so it gets the same letters there. Done before
+        // the check below, which must see the name the file will have. (On Linux a file name is bytes.)
         name = Utf8_FromForeign(name);
 #endif
         if (!FileName_IsPlain(name))   // (one plain name: file_names.h)

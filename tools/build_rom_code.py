@@ -173,13 +173,10 @@ def build(a, progress):
     rsp = os.path.join(objs, 'link.rsp')
     with open(rsp, 'w', encoding='utf-8') as f:
         f.write('\n'.join('"' + obj_of(s).replace('\\', '/') + '"' for s in files))
-    if a.target == 'windows':
-        cmd, linker = dll.tool(llvm, 'lld-link')
-        cmd += ['/dll', '/noentry', '/nodefaultlib', '/noimplib', '/out:' + tmp, '@' + rsp]
-    else:
-        cmd, linker = dll.tool(llvm, 'ld.lld')
-        cmd += ['-shared', '-z', 'defs', '-z', 'now', *dll.LINK[a.target], '-o', tmp, '@' + rsp]
-    r = subprocess.run(cmd, executable=linker, capture_output=True, text=True)
+    # (the same linker and options as a big console's game: a Mach-O library on macOS, signed ad hoc)
+    # (run_linker: lld in the library's folder, so a "%" in a folder's name does no harm; rsp holds full paths)
+    cmd, linker = dll.link_command(llvm, a.target, tmp, ['@' + rsp])
+    r = dll.run_linker(cmd, linker, tmp)
     if r.returncode:
         print((r.stdout + r.stderr)[:4000], flush=True)
         return 'linking the game\'s code failed (see the log)'
@@ -200,8 +197,9 @@ def main():
     ap.add_argument('--llvm', help='folder with clang and lld (default: as tools/build_game_dll.py finds it)')
     ap.add_argument('--jobs', type=int, default=max(1, min(4, (os.cpu_count() or 2) // 2)) if sys.platform == 'android'
                     else os.cpu_count() or 4)
-    ap.add_argument('--target', choices=('windows', 'linux', 'android'),
-                    default='windows' if os.name == 'nt' else 'android' if sys.platform == 'android' else 'linux')
+    import build_game_dll
+    # (the computer it runs on; a Mac's default was 'linux', whose ELF library macOS can't load)
+    ap.add_argument('--target', choices=('windows', 'linux', 'android', 'macos'), default=build_game_dll.host_target())
     a = ap.parse_args()
     if a.stamps_cpp:
         write_if_changed(a.stamps_cpp, stamps_cpp())

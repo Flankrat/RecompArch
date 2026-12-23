@@ -35,6 +35,11 @@ def sees_old(insn, loaded):
     return bool((insn.reads | insn.delayed) & loaded)
 
 
+def _shows_time(insn):
+    """Whether what it does depends on the time it runs at, or sets a time."""
+    return bool(insn.mem or insn.row.cop is not None or insn.row.hilo or insn.flow in ('trap', 'eret', 'sync'))
+
+
 class BlockWriter:
     """What a variant's emit(insn, ctx) works with (semantics.py lists what it may use), while the
     lines of one block are written. `scratch` is the plug's own: empty at every block's start."""
@@ -46,6 +51,9 @@ class BlockWriter:
         self.pending = None      # (register, C variable): a load the current instruction must not see
         self.interpret_next = False   # set by block_end: whatever comes next is the interpreter's
         self.insn, self.slot, self.left, self._aside, self._new = None, 0, 0, False, None
+        # the load that the instructions after it may overlap: its register, whether the next one still can't, how many have
+        self.waits = fw.prog.variant.has('WAITS')
+        self.over, self.over_new, self.overlapped, self.after_load = None, False, 0, False
 
     # ---- for the meaning plugs ----
     def src(self, n):
@@ -122,9 +130,60 @@ class BlockWriter:
         land = f'W32({self.pending[0]}, {self.pending[1]}); ' if self.pending else ''
         return f'{{ {land}MIPS_CYCLES(s, -{self.left}); return; }}'
 
+    # ---- waits (feature WAITS): the processor goes on while a load is on its way, until something needs its register ----
+    def _overlap(self, insn):
+        """Before `insn`: its cache line, where it begins one; accounts for the overlap so far where time can be seen, and
+        ends it where the register is named."""
+        if insn.pc % 16 == 0 and insn is not self.block.insns[0]:
+            # another line of the instruction cache: if it isn't there, nothing overlaps the last load any more, unless that
+            # is the instruction just before
+            self._overlap_done()
+            self.lines.append(f'MIPS_CACHE_LINE{"_AFTER_LOAD" if self.over is not None and self.over_new else ""}(s, {self.pc(insn)});')
+        if self.over is None:
+            return
+        named = not self.over_new and (insn.reads | insn.writes | insn.delayed) >> self.over & 1
+        if not self.over_new:
+            self.overlapped += 1
+        self.over_new = False
+        if named or _shows_time(insn):
+            self._overlap_done()
+        if named:
+            self.lines.append('MIPS_OVERLAP_END(s);')
+            self.over = None
+
+    def _overlap_done(self):
+        if self.overlapped:
+            self.lines.append(f'MIPS_OVERLAP(s, {self.overlapped});')
+            self.overlapped = 0
+
+    def _overlap_ahead(self, addr):
+        """Before going on at addr: how many of the instructions there still overlap the last load. Where a line of the
+        instruction cache begins that isn't there, that ends, but not for the instruction right after the load."""
+        if self.over is None:
+            return []
+        n, new, slot, lines = 0, self.over_new, False, []
+        for a in range(addr, addr + 4 * 8, 4):
+            insn = self.fw.prog.insn(a)
+            if insn is None:
+                break
+            if not new and (a == addr or a % 16 == 0):
+                lines.append((n, self.fw.at(a)))
+            n += not new
+            named = not new and (insn.reads | insn.writes | insn.delayed) >> self.over & 1
+            new = False
+            if named or slot or _shows_time(insn):
+                break
+            slot = insn.has_slot
+        count = str(n)
+        for before, line in reversed(lines):
+            count = f'MIPS_IS_CACHED(s, {line}) ? {count} : {before}'
+        return [f'MIPS_OVERLAP_AHEAD(s, {count});'] if n else []
+
     # ---- one block ----
     def _run(self, insn, following, left, slot=0):
         self.insn, self.left, self.slot, self._new = insn, left, slot, None
+        if self.waits:
+            self._overlap(insn)
         self._aside = bool(self.delay and insn.delayed
                            and (following is UNKNOWN or sees_old(following, insn.delayed)))
         if self._aside:
@@ -132,6 +191,10 @@ class BlockWriter:
         self.lines += self.fw.prog.variant.emit(insn, self)
         self._land()
         self.pending = self._new
+        if self.waits:
+            if insn.delayed or (insn.mem and not insn.mem[2]):
+                self.over, self.over_new, self.overlapped = insn.rt, True, 0
+            self.after_load = bool(insn.delayed)
 
     def _land(self):
         if self.pending:
@@ -155,11 +218,15 @@ class BlockWriter:
         if b.kind in ('trap', 'eret'):
             return self.lines + self._flag() + ['return;']
         if not jumps:
+            self._overlap_done()
             self.lines += self._go(b.next, True)
             return self.lines
 
         jump, slot = insns[-2:]
         self.insn, self.left, self.slot = jump, cost(slot), 0
+        if self.waits:
+            self._overlap(jump)
+            self.after_load = False
         if b.kind == 'branch':
             self.lines.append(f'const int taken = {self.fw.prog.variant.condition(jump, self)};')
         elif b.kind in ('jump_reg', 'call_reg'):
@@ -183,6 +250,7 @@ class BlockWriter:
             return self.lines
         self.lines += slot_pc
         self._run(slot, UNKNOWN, 0, 1)
+        self._overlap_done()
         if b.kind == 'branch':
             self.lines += ['if (taken) {', *self._go(b.target), '}', *self._go(b.end, True)]
         elif b.kind in ('jump', 'call'):
@@ -200,6 +268,10 @@ class BlockWriter:
         fw, there = self.fw, self.fw.prog.insn(addr)
         if addr in fw.prog.imports:
             return self._import(addr)
+        return self._overlap_ahead(addr) + self._go_there(addr, there, falls)
+
+    def _go_there(self, addr, there, falls):
+        fw = self.fw
         land, wait = [], False
         if self.pending:
             reg, var = self.pending
@@ -277,7 +349,10 @@ class FunctionWriter:
             out += [f'L_{b.start:08X}:', f'    MIPS_CHECK(s, {self.at(b.start)});']
             if b.start in self.fallen:
                 out += [f'F_{b.start:08X}:']
-            out += [f'    MIPS_CYCLES(s, {sum(self.prog.variant.cost(i) for i in b.insns)});', '    {']
+            if self.prog.variant.has('WAITS'):   # (the lines it enters further on: _overlap)
+                out += [f'    MIPS_CACHE_LINE(s, {self.at(b.start)});']
+            out += [f'    MIPS_CYCLES(s, {sum(self.prog.variant.cost(i) for i in b.insns)});']
+            out += ['    {']
             out += ['        ' + line for line in text]
             out += ['    }']
         return '\n'.join(out + ['}', ''])

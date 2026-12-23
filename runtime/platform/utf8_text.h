@@ -43,7 +43,7 @@ inline bool Utf8_IsValid(const std::string& s)
 // std::system_error for bytes that aren't UTF-8, in every program and whatever the code page. So a
 // name out of a disc image, an archive or a list has to come through here before PathFromUtf8.
 // Not for paths on Linux and Android, where names are bytes and any change names another file
-// (PathFromForeign, utf8_path.h, does it on Windows only).
+// (PathFromForeign, utf8_path.h, does it on Windows and macOS only: a Mac's disk refuses such names).
 // Check a name (install/file_names.h) after this, not before: "com\xB9" becomes the device name COM1
 // with a superscript digit.
 inline std::string Utf8_FromForeign(const std::string& s)

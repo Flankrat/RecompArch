@@ -1,6 +1,7 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 """tools/build_game_dll.py: the source list and the incremental check (clang dependency files)."""
 import os
+import subprocess
 import sys
 import tempfile
 import time
@@ -188,13 +189,93 @@ class TargetTest(unittest.TestCase):
         self.assertIn(f'--target=arm64-apple-macos{b.MACOS_MIN}', b.TARGET['macos'])
 
     def test_elf_link_unchanged(self):
+        # (no output option: run_linker adds it, in the library's folder)
         cmd, _ = b.link_command('llvm', 'linux', 'o.so', ['a.o'])
-        self.assertEqual(cmd[1:], ['-shared', '-z', 'defs', '-z', 'now', '-o', 'o.so', 'a.o'])
+        self.assertEqual(cmd[1:], ['-shared', '-z', 'defs', '-z', 'now', 'a.o'])
         cmd, _ = b.link_command('llvm', 'android', 'o.so', ['a.o'])
         self.assertEqual(cmd[1:], ['-shared', '-z', 'defs', '-z', 'now', '-z', 'max-page-size=16384',
-                                   '--hash-style=both', '-o', 'o.so', 'a.o'])
+                                   '--hash-style=both', 'a.o'])
         cmd, _ = b.link_command('llvm', 'windows', 'o.dll', ['a.o'])
-        self.assertEqual(cmd[1:], ['/dll', '/noentry', '/nodefaultlib', '/noimplib', '/out:o.dll', 'a.o'])
+        self.assertEqual(cmd[1:], ['/dll', '/noentry', '/nodefaultlib', '/noimplib', 'a.o'])
+        # run_linker tells lld-link from the others by /dll: ld64.lld gets -o too
+        cmd, _ = b.link_command('llvm', 'macos', 'o.dylib', ['a.o'])
+        self.assertNotIn('/dll', cmd)
+        self.assertFalse([c for c in cmd if c == '-o' or c.startswith('/out:')])
+
+
+def real_llvm():
+    """The folder with a clang and lld for this computer's libraries, or None."""
+    try:
+        llvm = b.find_llvm(None)
+    except SystemExit:
+        return None
+    linker = {'windows': 'lld-link', 'macos': 'ld64.lld'}.get(b.host_target(), 'ld.lld')   # (this computer's)
+    return llvm if os.path.exists(os.path.join(llvm, b.exe(linker))) else None
+
+
+@unittest.skipUnless(real_llvm(), 'no clang and lld here')
+class PercentFolderTest(unittest.TestCase):
+    """A "%" in a folder's name: lld must never see that name in the path it writes to (run_linker).
+    Real builds of a made-up library, in folders called like that."""
+    FOLDERS = ('plain', '100% games', 'per%20cent %s')
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.env = dict(os.environ, RECOMP_LLVM=real_llvm())
+        self.ext = b.lib_ext(b.host_target())
+
+    def folder(self, name):
+        d = os.path.join(self.tmp.name, name)
+        os.makedirs(d)
+        return d
+
+    def test_game_library(self):
+        gen = self.folder('generated')
+        for name, text in (('sources.txt', 'ppc_regions.cpp\n'), ('stamp.txt', '0123456789abcdef\n'),
+                           ('ppc_regions.cpp',
+                            '#include "ppc_context.h"\n'
+                            'extern "C" const PPCRegionCode* const g_ppcGameCodes[] = { nullptr };\n'
+                            'extern "C" const PPCHostOverride g_ppcHostOverrides[] = { { nullptr, nullptr } };\n')):
+            with open(os.path.join(gen, name), 'w') as f:
+                f.write(text)
+        for name in self.FOLDERS:
+            for relative in (False, True):   # (the hub gives full paths, a developer often doesn't)
+                with self.subTest(folder=name, relative=relative):
+                    d = self.folder(os.path.join('relative' if relative else 'full', name))
+                    # (a relative one names another folder than the script runs in: the linker runs in the
+                    # library's folder, where a path meant for the script's folder would lead nowhere)
+                    out = os.path.join('sub' if relative else d, 'stub' + self.ext)
+                    r = subprocess.run([sys.executable, os.path.abspath(b.__file__), '--game', 'stub', '--generated', gen,
+                                        '--out', out], cwd=d, env=self.env, capture_output=True, text=True)
+                    self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+                    self.assertEqual([f for f in sorted(os.listdir(os.path.join(d, os.path.dirname(out)))) if f.startswith('stub')],
+                                     ['stub' + self.ext, 'stub' + self.ext + '.objs'])
+                    # (a probe that can't be linked only makes the build choose the slower code)
+                    self.assertNotIn('linking it failed', r.stdout)
+
+    def test_probe_and_piece(self):
+        # the processor probe, and a piece of code found while playing (tools/hot_entry.py)
+        import hot_entry
+        target = b.host_target()
+        cpu = os.path.join(b.REPO, 'runtime', 'cpu')
+        clang_cmd, clang = b.tool(real_llvm(), 'clang++')
+        for name in self.FOLDERS:
+            with self.subTest(folder=name):
+                d = self.folder(name)
+                probe, piece = os.path.join(d, 'probe' + self.ext), os.path.join(d, 'piece' + self.ext)
+                if b.own_target():   # (the processor probe is built on x86-64 PCs only: choose_variant)
+                    self.assertIsNone(b.build_probe(clang_cmd, clang, real_llvm(), target, cpu, probe))
+                    self.assertTrue(os.path.exists(probe))
+                src = os.path.join(d, 'piece.cpp')
+                with open(src, 'w') as f:
+                    f.write('#include "ppc_context.h"\n'
+                            'static void nothing(PPCContext& __restrict, uint8_t* __restrict) {}\n'
+                            'extern "C" const PPCFunc g_ppcHotFunc = nothing;\n'
+                            'extern "C" const uint32_t g_ppcHotCode[4] = { 0, 0, 0, 0 };\n'
+                            'extern "C" const PPCHostOverride g_ppcHostOverrides[] = { { nullptr, nullptr } };\n')
+                hot_entry.build(src, piece, d, target, real_llvm())
+                self.assertTrue(os.path.exists(piece))
 
 
 class CompilerCrashedTest(unittest.TestCase):
