@@ -570,6 +570,39 @@ void TestBrokenEntries(const fs::path& at)
         Card again;
         Check(again.Insert(file, why) && Load(again, "/G/keep") == Some(4, 2) && Load(again, "/new") == Some(3000, 4), "the root stays, the card can be read again" + way + ": " + why);
     }
+    for (const bool write : {false, true}) // second review of #159 (rev-ps2sys2): the file's first piece is fine, but its link leads into piece 0
+    {
+        const fs::path file = at / (write ? "chain2.ps2" : "chain1.ps2");
+        {
+            Card c;
+            c.Insert(file, why), c.Open("/G", Card::NEW_FOLDER), Save(c, "/G/f", Some(4, 5)), Save(c, "/G/keep", Some(4, 6));
+        }
+        Data d = FileOf(file);
+        const auto byte = [](uint32_t cluster, uint32_t offset) { return (size_t)(cluster * 2 + offset / 512) * RAW + offset % 512; };
+        const auto u32 = [&](size_t a) { uint32_t v; std::memcpy(&v, &d[a], 4); return v; };
+        uint32_t first = ~0u;
+        for (size_t p = 0; p + RAW <= d.size(); p += RAW) // f's first piece, from its entry
+            if ((u32(p) & 0x8010) == 0x8010 && !std::strncmp((const char*)&d[p + 64], "f", 32))
+                first = u32(p + 16);
+        const uint32_t table = u32(byte(u32(0x50), 0)), link = 0x80000000; // the first table of pieces; "taken, next is piece 0"
+        if (first < 256)
+            std::memcpy(&d[byte(table, first * 4)], &link, 4);
+        PutFile(file, d);
+        const std::string way = write ? " (2,000 bytes written)" : " (deleted)";
+        Card c;
+        bool done = first < 256 && c.Insert(file, why);
+        if (write)
+        {
+            const int32_t f = c.Open("/G/f", Card::READ | Card::WRITE);
+            done = done && c.Write(f, Some(2000, 7).data(), 2000) == 2000 && c.Close(f) == Card::OK && Load(c, "/G/f") == Some(2000, 7);
+        }
+        else
+            done = done && c.Delete("/G/f") == Card::OK;
+        Save(c, "/new", Some(3000, 8)), c.Eject();
+        Card again;
+        Check(done && again.Insert(file, why) && Load(again, "/G/keep") == Some(4, 6) && Load(again, "/new") == Some(3000, 8),
+              "a link into the root's piece ends the chain: the root stays" + way + ": " + why);
+    }
     {   // a piece given out again after a delete reads as zeros where nothing was written (Take zeroes it)
         Card c;
         c.Insert(at / "gap1.ps2", why), Save(c, "/a", Data(2048, 0xFF)), c.Delete("/a");
