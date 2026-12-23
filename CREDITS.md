@@ -566,6 +566,9 @@ result of zero sets the flags and where a bit search stops
 GPL-2.0-or-later), the same search and the time bit strings take ([MAME](https://www.mamedev.org/)'s V810 by Tomasz Slanina
 and Angelo Salese, BSD-3-Clause, which quotes NEC's tables). That an overflowing float result keeps its exponent less 192
 follows Mednafen too. The finished front end was compared with both, instruction by instruction, outside the repository.
+The clocks (instruction fetch and the instruction cache, a jump into a word's second half, loads and stores by size and by what
+came before, system registers and floats) follow Beetle VB 3d8052c's V810 (David Tucker, Mednafen; GPL-2.0-or-later,
+`mednafen/hw_cpu/v810/v810_oploop.inc` and `v810_cpu.cpp`): the numbers and rules only, written anew, no code taken.
 
 ### Virtual Boy (in development, `runtime/retro_vb/`, `tools/vb_test/`)
 

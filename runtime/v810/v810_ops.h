@@ -100,7 +100,10 @@ static inline void v810_time_out(V810* c, uint32_t bytes)
     c->pipe = V810_AFTER_OUT;
 }
 
-/* Fetching a halfword of the program. With the cache off the first halfword of an instruction comes for free and
+/* Only the cache's effect on time is modelled: which addresses it holds, not their bytes (the program is always read from
+ * memory), and CHCW's dump and restore commands (Beetle: CacheDump/CacheRestore, writing the cache to memory and back) do
+ * nothing here, neither their memory accesses nor their time. Only CHCW's clear command is followed.
+ * Fetching a halfword of the program. With the cache off the first halfword of an instruction comes for free and
  * the second costs 2 (`off`); with it on, a halfword whose word is in the cache costs nothing, and a word that has to
  * come in costs 3 (Beetle's RDOP and RDCACHE: 2, and 1 more for the second access of the 16-bit bus). */
 static inline void v810_fetch_time(V810* c, uint32_t addr, uint32_t off)

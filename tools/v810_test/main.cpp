@@ -501,6 +501,29 @@ static void TestResults()
     Check(run({kStw, 0, kStw, 0}, 2, 0) == 9, "time: ST.W behind ST.W: 3, then 6");
     Check(run({RR(0x08), kLdb, 0}, 2, 0) == 16, "time: LD.B behind MUL: 13, then 3");
     Check(run({RR(0x1C, 7, 5), kLdb, 0}, 2, 0) == 6, "time: LD.B behind LDSR: 1, then 5");
+    // a load starts early only behind multiplication, division and the float group (Beetle's lastop -1)
+    Check(run({RR(0x09), kLdb, 0}, 2, 0) == 41, "time: early load: LD.B behind DIV: 38, then 3");
+    Check(run({RR(0x3E), Fl(8), kLdb, 0}, 2, 0) == 7, "time: early load: LD.B behind XB (float group): 4, then 3");
+    Check(run({RR(0x3E), Fl(12), kLdb, 0}, 2, 0) == 14, "time: early load: LD.B behind MPYHW (float group): 11, then 3");
+    Check(run({RR(0x3A), 0, kLdb, 0}, 2, 0) == 33, "time: early load: not behind CAXI (26 clocks, but not long): 28, then 5");
+    Check(run({RR(0x38), 0, kLdb, 0}, 2, 0) == 10, "time: early load: not behind IN.B, nor as behind a load: 5, then 5");
+    // OUT behind OUT, IN.W
+    Check(run({RR(0x3C, 7, 6), 0, RR(0x3C, 7, 6), 0}, 2, 0) == 7, "time: OUT.B behind OUT.B: 3, then 4");
+    Check(run({RR(0x3F, 7, 6), 0, RR(0x3F, 7, 6), 0}, 2, 0) == 9, "time: OUT.W behind OUT.W: 3, then 6");
+    Check(run({RR(0x3B), 0}, 1, 0) == 7, "time: IN.W: 5 and the fetch");
+    {
+        // the cache's address tag: kAt and kAt + 1 KB use the same line; one must not count as the other
+        run({kMov}, 1, 2);
+        memcpy(&mem[(kAt & 0xFFFFFF) + 0x400], &kMov, 2);
+        c.pc = kAt + 0x400, c.cycles = 0, v810_step(&c);
+        Check(c.cycles == 4, "time: cache tag: 1 KB further on, the same line holds another address: it comes in");
+        c.pc = kAt, c.cycles = 0, v810_step(&c);
+        Check(c.cycles == 4, "time: cache tag: and the first address has to come in again");
+        memcpy(&mem[(kAt & 0xFFFFFF) + 8], &kMov, 2);
+        c.pc = kAt + 8, c.cycles = 0, v810_step(&c); // the next line: kAt's stays
+        c.pc = kAt, c.cycles = 0, v810_step(&c);
+        Check(c.cycles == 1, "time: cache tag: the next line doesn't push kAt's out");
+    }
 
     for (const BitResult& t : bit_results)
     {
