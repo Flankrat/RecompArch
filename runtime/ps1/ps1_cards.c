@@ -34,7 +34,7 @@ enum { READY = 0x01, READING = 0x02, WRITING = 0x04, ASKING = 0x08, STATE_NO_ANS
 
 static struct
 {
-    struct { uint32_t used, slot, first, size, pos, mode, error; } file[FILES];
+    Ps1File file[FILES];
     uint32_t state[2], error, allow_new;
     /* what is under way: when it is done, how it went, whom to tell, and a read's target */
     struct { uint32_t busy, slot, result, low, high, fd, to, first, from, count; int64_t due; } job;
@@ -260,6 +260,21 @@ static int sector_call(MipsState* s, uint32_t state, uint32_t port, uint32_t n, 
 }
 
 /* ---- files ---- */
+Ps1File* ps1_file(uint32_t fd) { return fd < FILES && cards.file[fd].used ? &cards.file[fd] : NULL; }
+uint32_t ps1_file_new(uint32_t slot, uint32_t first, uint32_t size, uint32_t mode)
+{
+    uint32_t fd;
+    for (fd = FIRST_FILE; fd < FILES && cards.file[fd].used; fd++) {}
+    if (fd == FILES) return 0;
+    memset(&cards.file[fd], 0, sizeof cards.file[fd]);
+    cards.file[fd].used = 1;
+    cards.file[fd].slot = slot;
+    cards.file[fd].first = first;
+    cards.file[fd].size = size;
+    cards.file[fd].mode = mode;
+    return fd;
+}
+void ps1_file_error(uint32_t error) { cards.error = error; }
 static int fail(MipsState* s, uint32_t error, uint32_t value) { cards.error = error; REG(V0) = value; return 1; }
 static int open_file(MipsState* s, uint32_t a, uint32_t mode)
 {
@@ -277,13 +292,7 @@ static int open_file(MipsState* s, uint32_t a, uint32_t mode)
         sector(slot, entry, b, 0);
     }
     if (!entry) return fail(s, NOT_FOUND, 0xFFFFFFFFu);
-    memset(&cards.file[fd], 0, sizeof cards.file[fd]);
-    cards.file[fd].used = 1;
-    cards.file[fd].slot = slot;
-    cards.file[fd].first = entry;
-    cards.file[fd].size = size_of(b);
-    cards.file[fd].mode = mode;
-    REG(V0) = fd;
+    REG(V0) = ps1_file_new(slot, entry, size_of(b), mode);
     return 1;
 }
 static int file_fail(MipsState* s, uint32_t fd, uint32_t error) { cards.file[fd].error = error; return fail(s, error, 0xFFFFFFFFu); }
