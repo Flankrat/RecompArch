@@ -71,7 +71,8 @@ uint32_t Port_Only(uint32_t port) { return Port(port) ? kOk : kInvalid; } // lig
 uint32_t Port_And(uint32_t port, uint32_t) { return Port(port) ? kOk : kInvalid; }
 // A key's letter on the US layout (USB numbers): letters, digits, space, enter; shift (left or right) or caps lock for capitals.
 // Anything else comes back as itself with kRaw. (The other layouts and the keys with signs: unsettled. The modifier keys and
-// lights come as structures of one word each, taken here as that word in the low half of the register: unsettled too.)
+// lights come as structures of one word each, which arrive as that word in the low half of the register: PSL1GHT's compiler
+// and a plain powerpc64 gcc both pass them so.)
 uint32_t Letter(uint32_t, uint32_t modifiers, uint32_t lights, uint32_t raw)
 {
     raw &= 0xFFFF;

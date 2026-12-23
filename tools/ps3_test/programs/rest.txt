@@ -131,3 +131,23 @@ letter 65097
 no such port 80010002
 lights 00000000
 keyboard ends 00000000
+read before start 80010002
+start for 9 00000000
+start twice 80010002
+at most 7
+info nowhere 80010002
+read nowhere 80010002
+port 7 80010002
+port 6 00000000
+config nowhere 80010002
+mode 2 80010002
+caps a 65
+shift caps a 97
+right shift z 90
+1 9 0 495748
+shift 1 0000801E
+space enter 3210
+minus 0000802D
+high bits, control 97097
+ends 00000000
+ends again 80010002

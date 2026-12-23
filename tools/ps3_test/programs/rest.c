@@ -441,6 +441,28 @@ static void network(void)
     say_hex("no such port", (u32)kb_clear(9));
     say_hex("lights", (u32)(kb_lights(0, 0) | kb_clear(0)));
     say_hex("keyboard ends", (u32)kb_end());
+    // the edges: before a start, a start again, one port past the last, memory that isn't there, the letter table's corners
+    say_hex("read before start", (u32)kb_read(0, &data));
+    say_hex("start for 9", (u32)kb_init(9));
+    say_hex("start twice", (u32)kb_init(2));
+    kb_info(info);
+    say_number("at most", info[3]);
+    say_hex("info nowhere", (u32)(kb_info((void*)0x10) | kb_info((void*)(u64)0xFFFFFFF0u)));
+    say_hex("read nowhere", (u32)kb_read(0, (void*)0x10));
+    say_hex("port 7", (u32)kb_read(7, &data));
+    say_hex("port 6", (u32)kb_read(6, &data));
+    say_hex("config nowhere", (u32)kb_config(0, (void*)0x10));
+    say_hex("mode 2", (u32)kb_mode(0, 2));
+    say_number("caps a", (u64)kb_letter(0, 0, 2, 0x04));
+    say_number("shift caps a", (u64)kb_letter(0, 2, 2, 0x04));
+    say_number("right shift z", (u64)kb_letter(0, 0x20, 0, 0x1D));
+    say_number("1 9 0", (u64)(kb_letter(0, 0, 0, 0x1E) * 10000 + kb_letter(0, 0, 0, 0x26) * 100 + kb_letter(0, 0, 0, 0x27)));
+    say_hex("shift 1", (u32)kb_letter(0, 2, 0, 0x1E));
+    say_number("space enter", (u64)(kb_letter(0, 0, 0, 0x2C) * 100 + kb_letter(0, 0, 0, 0x28)));
+    say_hex("minus", (u32)kb_letter(0, 0, 0, 0x2D));
+    say_number("high bits, control", (u64)(kb_letter(0, 0, 0, 0x10004) * 1000 + kb_letter(0, 1, 0, 0x04)));
+    say_hex("ends", (u32)kb_end());
+    say_hex("ends again", (u32)kb_end());
 }
 
 static int test(int argc, char** argv)
