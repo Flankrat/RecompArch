@@ -57,6 +57,8 @@ public:
         sega_cpu_on_missed(Missed, this);
         std::memset(&sega_cpu_counts, 0, sizeof(sega_cpu_counts));
 
+        m_host = game.host;
+        m_stopped = false;
         const std::string region = game.Setting("region");
         SegaOptions options = {};
         options.region = region == "us" ? 'U' : region == "jp" ? 'J' : region == "eu" ? 'E' : 0;
@@ -72,7 +74,15 @@ public:
         uint16_t held[SEGA_PADS] = {};
         for (uint32_t p = 0; p < count && p < SEGA_PADS; p++)
             if (pads[p].connected) held[p] = Buttons(pads[p]);
-        sega_run(held);
+        if (!sega_run(held) && !m_stopped)
+        {
+            // (the console gave up: the last picture stays, and the player hears why)
+            m_stopped = true;
+            const char* why = "";
+            sega_hang_count(&why);
+            if (m_host->log) m_host->log(m_host, RA_LOG_ERROR, "md", (std::string("the game stopped: ") + why).c_str());
+            if (m_host->notice) m_host->notice(m_host, RA_NOTICE_WARNING, "Genesis / Mega Drive", "The game has stopped: it did something this console can't do.");
+        }
         // (families.h pictures carry their alpha; the console's have none)
         const SegaPicture s = sega_picture();
         if (!s.pixels || !s.width || !s.height) return;   // (before the first one is finished)
@@ -180,7 +190,8 @@ private:
     }
 
     static MdFamilyConsole* s_running;
-    bool m_open = false;
+    bool m_open = false, m_stopped = false;
+    const RaHost* m_host = nullptr;
     std::vector<uint32_t> m_pixels;
     RetroPicture m_picture;
     mutable std::vector<uint8_t> m_saveNow;
