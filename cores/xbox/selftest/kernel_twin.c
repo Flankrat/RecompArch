@@ -21,6 +21,11 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#ifdef _WIN32
+#include <io.h> /* dup, dup2, close (stderr caught in start_line_and_counts) */
+#else
+#include <unistd.h>
+#endif
 
 #include "kernel/kernel.h"
 #include "kernel/xbox_memory_layout.h"
@@ -417,7 +422,11 @@ static void choosing(void)
               "xk_mem: memory, no bytes, the first page");
         check(xk_mem(size - 4, 4) && !xk_mem(size - 4, 5) && !xk_mem(0xFFFFFFFCu, 8) && !xk_mem(0x7FFFFFFCu, 8),
               "xk_mem: up to the end");
-        check(xk_mem(0x80000000u, 4) && !xk_mem(0x80000000u + XBOX_CONTIG_SIZE - 4, 5), "xk_mem: the physical window");
+        /* (the toolkit maps the window at a fixed host address and only warns when that fails: then xk_mem must
+         * refuse it, and this test must not pass without a window) */
+        check(xbox_ContigWindowMapped(), "the physical window at 0x80000000 is mapped (patch 0053)");
+        check(xk_mem(0x80000000u, 4) == host(0x80000000u) && !xk_mem(0x80000000u + XBOX_CONTIG_SIZE - 4, 5),
+              "xk_mem: the physical window");
         memcpy(host(s_arena), "abc", 4);
         check(xk_cstr_len(s_arena, 100) == 3 && xk_cstr_len(s_arena, 2) == 2 && xk_cstr_len(0, 9) == 0, "xk_cstr_len");
         i = size - 2;
@@ -891,6 +900,24 @@ static void answers(void)
     check(!memcmp(block + 0xB8, "\0\0\0", 4) && !memcmp(block + 0x58, "\0\0\0", 4) && !memcmp(block + 0x2C, "\0\0\0", 4)
           && block[0xBC] == 1 && block[0x90] == 1, "24: summer time counts, no region set, DVD region 1, English");
     check(block[0x34] == '0' && block[0x3F] == '0' && block[0x40] == 2 && block[0x45] == 1, "24: a serial number of zeros, a made-up network address");
+    /* xk_console.c's two ways: xboxrecomp gives its 96 bytes of the user part (copied whole), or doesn't (group 3's own
+     * values, but "various" 0 as xboxrecomp says it: group 3's own 2 would shift every date in summer) */
+    {
+        uint8_t mine[256], user[96];
+        xk_group3_default_settings(mine);
+        check(mine[0xB8] != 0, "group 3's own 'various' isn't 0 (so the next check can see the change)");
+        xk_console_install_from(NULL);
+        xk_settings_read(block);
+        check(!memcmp(block + 0xB8, "\0\0\0", 4) && !memcmp(block + 0x60, mine + 0x60, 0xB8 - 0x60)
+              && !memcmp(block + 0xBC, mine + 0xBC, 4) && !memcmp(block + 0x2C, "\0\0\0", 4) && !memcmp(block + 0x58, "\0\0\0", 4),
+              "settings without xboxrecomp's user part: group 3's own, 'various', region and picture standard 0");
+        memset(user, 0x5A, sizeof(user));
+        xk_console_install_from(user);
+        xk_settings_read(block);
+        check(block[0x60] == 0x5A && block[0x60 + 95] == 0x5A && block[0xB8] == 0x5A && !memcmp(block + 0x2C, "\0\0\0", 4),
+              "settings with xboxrecomp's user part: all 96 bytes of it");
+        xk_console_install(); /* (back to what the game gets) */
+    }
 }
 
 /* The nine data exports: today's values at our own address */
@@ -1251,6 +1278,64 @@ static void groups(void)
     free(s_all);
 }
 
+/* ---- the start line and the call counts (xk_seam_report, xk_seam_install, xk_seam_calls) ---- */
+
+/* What a function writes to stderr: fd 2 goes into a temporary file meanwhile */
+static void caught(void (*what)(void), char *text, size_t room)
+{
+    FILE *f = tmpfile();
+    int saved;
+    size_t got = 0;
+    text[0] = 0;
+    if (!f) { check(0, "a temporary file for stderr"); return; }
+    fflush(stderr);
+    saved = dup(2);
+    if (saved < 0 || dup2(fileno(f), 2) < 0) { check(0, "stderr can be caught"); fclose(f); return; }
+    what();
+    fflush(stderr);
+    dup2(saved, 2);
+    close(saved);
+    rewind(f);
+    got = fread(text, 1, room - 1, f);
+    text[got] = 0;
+    fclose(f);
+}
+
+static void set_count(const char *value)
+{
+#ifdef _WIN32
+    _putenv_s("RECOMP_XBOX_KERNEL_COUNT", value);
+#else
+    if (*value) setenv("RECOMP_XBOX_KERNEL_COUNT", value, 1); else unsetenv("RECOMP_XBOX_KERNEL_COUNT");
+#endif
+}
+
+static void start_line_and_counts(void)
+{
+    static const uint16_t numbers[] = { 316, 320, 21 };
+    static const uint32_t args[XK_MAX_ARGS] = { 'a' };
+    static char text[8192];
+    /* the start line counts the imports that are ours, not the functions there are */
+    xk_seam_add(s_standins, 2);
+    check(xk_seam_choose("ours:316"), "ours:316");
+    imports(numbers, 3, xk_seam_import);
+    call(0, xk_number(316), args, 0, 0);
+    check(xk_seam_report() == 1, "the start line counts one of three imports as ours");
+    check(xk_seam_choose("ours:316,320") && xk_seam_report() == 2, "... and two when two are chosen");
+    /* the call counts: nothing without RECOMP_XBOX_KERNEL_COUNT=1, ours and the toolkit's apart with it */
+    set_count("");
+    caught(xk_seam_calls, text, sizeof(text));
+    check(strstr(text, "calls so far") == NULL, "no call counts without RECOMP_XBOX_KERNEL_COUNT"); /* (the ring's writer may add lines) */
+    set_count("1");
+    caught(xk_seam_calls, text, sizeof(text));
+    check(strstr(text, "calls so far, RecompArch's own: 316:") != NULL && strstr(text, "calls so far, xboxrecomp's:") != NULL,
+          "RECOMP_XBOX_KERNEL_COUNT=1: ours (316) and xboxrecomp's are counted apart");
+    set_count("");
+    /* a new start forgets the last program's imports */
+    xk_seam_install();
+    check(xk_seam_choose("ours:316,320") && xk_seam_report() == 0, "xk_seam_install forgets what was imported before");
+}
+
 /* A program without anything in it, for the toolkit to set the console's memory up around */
 static int console_memory(void)
 {
@@ -1281,6 +1366,7 @@ int kernel_twin_check(void)
     groups();
     log_stuck();
     log_flood();
+    start_line_and_counts();
     xk_seam_choose(NULL);
     return s_failed;
 }

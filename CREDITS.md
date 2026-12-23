@@ -395,9 +395,9 @@ that bend, D3D's vertex blending; for both renderers, not behind the console-fix
 `0028-two-dimensional-copies`, `0029-surfaces-of-five-bits-a-colour`,
 `0030-leave-out-what-no-game-uses`,
 `0040-waking-waiting-and-timing-out-in-the-console-s-order` (threads and USB),
-`0050-ask-our-own-kernel-functions-first`, `0051-directory-object-argument-sizes` and
-`0052-tell-what-guest-memory-is-there` change xboxrecomp's own files (MIT), and so do the single
-comment lines in `cores/xbox/toolkit-edits.json`;
+`0050-ask-our-own-kernel-functions-first`, `0051-directory-object-argument-sizes`,
+`0052-tell-what-guest-memory-is-there` and `0053-tell-whether-the-physical-window-is-there` change
+xboxrecomp's own files (MIT), and so do the single comment lines in `cores/xbox/toolkit-edits.json`;
 `0004-mute-opens-no-audio-device`, `0005-meter-the-final-mix` and `0007-apu-mix-sink` change
 `src/apu/apu_core.c`, which comes from xemu, so those patches are under LGPL-2.1-or-later like
 the file they change; `0024-load-the-encode-processors-program` changes `src/apu/apu_dsp.c` and is

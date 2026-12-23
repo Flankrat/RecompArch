@@ -53,6 +53,8 @@ unsigned xk_stack_bytes(const XkNumber *n); /* what the function takes off the s
 void xk_seam_install(void);
 /* xk_console.c: what our functions say about the console, set before any of them is called (xk_seam_install does) */
 void xk_console_install(void);
+/* The same with xboxrecomp's user part of the settings (96 bytes) given, or NULL when it gave none */
+void xk_console_install_from(const uint8_t *user);
 /* After xbox_kernel_bridge_init: the start line, which every log carries. Returns how many of the game's
  * imports it calls ours. */
 unsigned xk_seam_report(void);
