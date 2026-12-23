@@ -71,8 +71,8 @@ public:
     void SetSensor(std::shared_ptr<BodySensor> sensor);
     bool HasSensor();
 
-    // Two players stand this far apart in races (metres either side of the middle), so their
-    // depth silhouettes and hands don't overlap. [to verify in batch 9 against the game]
+    // Two players stand this far apart (metres either side of the middle, player 1 on the -x
+    // side), so their depth silhouettes and hands don't overlap and a game can tell who is first.
     static constexpr float kPlayerSpacing = 0.45f;
 
 private:

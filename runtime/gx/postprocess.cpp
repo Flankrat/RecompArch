@@ -22,6 +22,7 @@
 #include "../log.h"
 #include "../cpu/cpu.h"   // (GuestTimeFreeze)
 #include "../platform/platform.h"
+#include "../platform/utf8_path.h"
 
 #include <algorithm>
 #include <chrono>
@@ -53,13 +54,14 @@ const char kColorCorrection[] = "default_pre_post_process";
 
 fs::path UserShaderDir() { return Platform_UserDir() / "shaders"; }
 fs::path IniPath() { return Platform_UserDir() / "postprocess.ini"; }
-// paths to and from UTF-8 text (names in config.ini and the log)
+// paths to and from UTF-8 text (names in config.ini and the log; an #include in a player's shader can
+// be in another encoding)
 std::string Utf8(const fs::path& p)
 {
     std::u8string s = p.u8string();
     return std::string(s.begin(), s.end());
 }
-fs::path FromUtf8(const std::string& s) { return fs::path(std::u8string(s.begin(), s.end())); }
+fs::path FromUtf8(const std::string& s) { return PathFromForeign(s); }
 
 // A shader's text: the user's .glsl of that name, else the built-in one (Dolphin's
 // LoadShaderFromFile: the user's Shaders folder, then Sys). false: neither has it.

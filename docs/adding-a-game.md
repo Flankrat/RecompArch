@@ -291,8 +291,8 @@ runs (Settings > Game options, `config.ini` `[Options]`): recipe.json
 Dolphin INIs), and each option names its codes in them. `setting: "widescreen"` makes an
 option follow Video > Widescreen instead of a switch of its own.
 
-An optional `presets` list gives the versions the launcher offers on its Play tab (and the
-Game options tab, above the list):
+An optional `presets` list gives the versions the hub offers in the game's Properties > Info (and in
+Settings > Game options, above the list):
 `{ "id": "slippi", "name": "Slippi", "about": "...", "options": ["ucf", ...] }`. Picking one
 turns its options on and every other option off (an option that follows a setting is left
 alone); once single options are changed the picker shows "Custom". Melee has Original (no
