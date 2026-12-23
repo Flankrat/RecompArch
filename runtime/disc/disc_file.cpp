@@ -164,8 +164,8 @@ bool Plain(const std::string& name)
 #ifdef _WIN32
     return FileName_IsPlain(Utf8_FromForeign(name));
 #else
-    // (':' is an ordinary character here)
-    return !name.empty() && name != "." && name != ".." && name.find('\0') == std::string::npos;
+    // (':' and '\' are ordinary characters here; a '/' can come in as the second byte of an old encoding's pair)
+    return !name.empty() && name != "." && name != ".." && name.find('\0') == std::string::npos && name.find('/') == std::string::npos;
 #endif
 }
 
@@ -216,7 +216,19 @@ fs::path Beside(const fs::path& sheet, const std::string& name)
 {
     const fs::path folder = sheet.parent_path();
     const std::string own = LastPart(name);
-    if (Plain(own))
+    const bool foreign = !Utf8_IsValid(name);
+    // In an old Japanese, Chinese or Korean encoding a character's second byte can be a backslash's: then the name ends
+    // elsewhere than it seems. Where the encodings disagree, the short reading's file is no proof (it may be another one
+    // that happens to be called like the name's tail): the search below asks all of them.
+    bool sure = true;
+    for (const Pairs pairs : { Pairs::ShiftJis, Pairs::AllHigh })
+    {
+        const std::string part = foreign ? LastPart(name, pairs) : own;
+        if (part == own) continue;
+        sure = false;
+        if (Plain(part) && IsFile(folder / PathFromForeign(part))) return folder / PathFromForeign(part);
+    }
+    if (sure && Plain(own))
     {
         const fs::path path = folder / PathFromForeign(own);
         if (IsFile(path)) return path;
@@ -224,7 +236,6 @@ fs::path Beside(const fs::path& sheet, const std::string& name)
     // Nobody has exactly that name: another case (Linux and Android tell them apart), or the sheet
     // was written in an old encoding and the file has its name in today's. Which encoding doesn't
     // matter: the one file that is the same in everything but the foreign letters is it.
-    const bool foreign = !Utf8_IsValid(name);
     std::vector<std::string> shapes;
     for (const Pairs pairs : { Pairs::None, Pairs::ShiftJis, Pairs::AllHigh })
         if (foreign || pairs == Pairs::None) shapes.push_back(Shape(LastPart(name, pairs), pairs));

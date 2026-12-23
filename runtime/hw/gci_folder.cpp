@@ -10,6 +10,7 @@
 // (directory, block allocation table, checksums) follows Dolphin's GCMemcard and its GCI
 // folder (GPL-2.0-or-later).
 #include "gci_folder.h"
+#include "../platform/save_file.h"
 #include "../platform/utf8_path.h"
 
 #include <algorithm>
@@ -70,20 +71,11 @@ bool SameSave(const std::vector<uint8_t>& a, const std::vector<uint8_t>& b)
     return memcmp(a.data(), b.data(), 0x36) == 0 && memcmp(a.data() + 0x38, b.data() + 0x38, a.size() - 0x38) == 0;
 }
 
-// writes a whole file safely: to <name>.tmp, then renamed over the old one
-bool WriteAll(const fs::path& p, const std::vector<uint8_t>& bytes)
+// writes a whole file safely: to <name>.tmp, closed and checked, then renamed over the old one
+// (platform/save_file.h; on failure the old file stays and why goes to error)
+bool WriteAll(const fs::path& p, const std::vector<uint8_t>& bytes, std::string& error)
 {
-    fs::path tmp = p;
-    tmp += ".tmp";
-    {
-        std::ofstream f(tmp, std::ios::binary | std::ios::trunc);
-        if (!f) return false;
-        f.write((const char*)bytes.data(), (std::streamsize)bytes.size());
-        if (!f) return false;
-    }
-    std::error_code ec;
-    fs::rename(tmp, p, ec);
-    return !ec;
+    return SaveFile_Replace(p, bytes, &error);
 }
 }   // namespace
 
@@ -406,11 +398,15 @@ void Folder::Keep(const File& save, std::vector<std::string>& notes)
     if (beforeChange) beforeChange();
     fs::path path = NewPath(save, notes);
     std::vector<uint8_t> bytes = save.Bytes();
-    if (!WriteAll(path, bytes))
+    std::string why;
+    if (!WriteAll(path, bytes, why))
     {
-        notes.push_back("could not write " + PathToUtf8(path));
+        notes.push_back("could not write " + PathToUtf8(path) + ": " + why);
+        notWritten.push_back(path);
+        notKept[key] = save;   // (the next Sync tries again: the card doesn't hold this save)
         return;
     }
+    notKept.erase(key);
     notes.push_back("saved " + PathToUtf8(path.filename()));
     paths[key] = path;
     contents[key] = std::move(bytes);
@@ -422,7 +418,8 @@ void Folder::Sync(const uint8_t* card, size_t size, std::vector<std::string>& no
     // (a save the card still lists but can't be read whole isn't a deleted one: its file stays as
     // it is. It used to be removed, right after the note that the save was "not written out")
     std::set<std::string> present;
-    if (!ReadCard(card, size, files, notes, &present)) return;
+    if (!ReadCard(card, size, files, notes, &present)) return;   // (notWritten stays: nothing was tried)
+    notWritten.clear();
     std::error_code ec;
     fs::create_directories(dir, ec);
 
@@ -456,9 +453,13 @@ void Folder::Sync(const uint8_t* card, size_t size, std::vector<std::string>& no
             ignored.erase(from, to);
         }
         fs::path path = p != paths.end() ? p->second : NewPath(f, notes);
-        if (!WriteAll(path, bytes))
+        // (on failure the old file stays whole, and contents keeps the old bytes: the next Sync
+        // sees the save as changed and tries again)
+        std::string why;
+        if (!WriteAll(path, bytes, why))
         {
-            notes.push_back("could not write " + PathToUtf8(path));
+            notes.push_back("could not write " + PathToUtf8(path) + ": " + why);
+            notWritten.push_back(path);
             continue;
         }
         notes.push_back("saved " + PathToUtf8(path.filename()));
@@ -481,6 +482,42 @@ void Folder::Sync(const uint8_t* card, size_t size, std::vector<std::string>& no
         notes.push_back("removed " + PathToUtf8(it->second.filename()) + " (the game deleted that save)");
         contents.erase(it->first);
         it = paths.erase(it);
+    }
+    // saves from an old card file that had no room on the card and that Keep couldn't write: tried
+    // again here. (Sync cleared notWritten above; without this they dropped off the list, and the
+    // player was told "Saves written" while one of them was still only in the card file)
+    std::map<std::string, File> retry;
+    retry.swap(notKept);
+    for (const auto& [key, save] : retry)
+    {
+        if (leftOut.count(key))
+        {
+            Keep(save, notes);   // (on failure it is back in notKept and notWritten)
+            continue;
+        }
+        // The game has made a save of that name since (it never saw this one): the older one is
+        // written as <name>.gci.left-out, as Sync sets aside a left-out save's file in that case.
+        // Load doesn't read it (the game's own save of that name is the one on the card), and the
+        // player is told where it is (setAside).
+        if (beforeChange) beforeChange();
+        fs::path path = dir / save.DolphinName();
+        path += ".left-out";
+        for (int i = 2; fs::exists(path, ec); i++)
+        {
+            path = dir / save.DolphinName();
+            path += ".left-out" + std::to_string(i);
+        }
+        std::string why;
+        if (!WriteAll(path, save.Bytes(), why))
+        {
+            notes.push_back("could not write " + PathToUtf8(path) + ": " + why);
+            notWritten.push_back(path);
+            notKept.emplace(key, save);
+            continue;
+        }
+        notes.push_back("kept the older save from the card file as " + PathToUtf8(path.filename()) +
+                        " (the game has made a save of that name since)");
+        setAside.push_back(path);
     }
 }
 

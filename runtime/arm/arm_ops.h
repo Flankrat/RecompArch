@@ -40,6 +40,13 @@ static inline uint32_t arm_ror(uint32_t v, uint32_t by, uint32_t* carry)
     return v;
 }
 
+/* ARMv4T's LDRSH: the signed halfword, or at an odd address (where `turned`, the halfword turned by 8
+ * bits, has the odd byte lowest) that byte, signed */
+static inline uint32_t arm_signed_half(uint32_t turned, uint32_t odd)
+{
+    return odd ? (uint32_t)(int32_t)(int8_t)turned : (uint32_t)(int32_t)(int16_t)turned;
+}
+
 /* a + b + carry (0 or 1) with the C and V flags. A subtraction a - b is a + ~b + 1. */
 static inline uint32_t arm_add_flags(uint32_t a, uint32_t b, uint32_t carry, uint32_t* c, uint32_t* v)
 {

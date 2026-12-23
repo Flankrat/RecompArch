@@ -242,9 +242,10 @@ under GPL-2.0-or-later is tagged `last-gpl2-or-later`); see
   | RecompArch | From Mednafen (`src/ss/...`) | How |
   |---|---|---|
   | `runtime/saturn/scu_dsp.h`, `scu_dsp.cpp` | `scu_dsp_common.inc`, `scu_dsp_gen.cpp`, `scu_dsp_mvi.cpp`, `scu_dsp_jmp.cpp`, `scu_dsp_misc.cpp`, and the DSP parts of `scu.inc` | adapted (the SCU DSP: every instruction, its DMA, timing and the CPUs' ports) into one set of functions that serves the interpreter and the recompiled programs; the files list the changes |
-  | `runtime/saturn/mednafen/ss/`, `mednafen/hw_cpu/m68k/` | the console's hardware (both SH-2, SCU, SMPC, VDP1, VDP2, SCSP, CD block, cartridges, controllers) and the 68000, from `src/ss` and `src/hw_cpu/m68k` | as they are; ten files changed, each with a note at its top (no BIOS file, no disc images, no arcade games, no debugger, saves as bytes, our SCU DSP, compiled SH-2 code) |
+  | `runtime/saturn/mednafen/ss/`, `mednafen/hw_cpu/m68k/` | the console's hardware (both SH-2, SCU, SMPC, VDP1, VDP2, SCSP, CD block, cartridges, controllers) and the 68000, from `src/ss` and `src/hw_cpu/m68k` | as they are; eleven files changed, each with a note at its top (no BIOS file, no disc images, no arcade games, no debugger, saves as bytes, our SCU DSP, compiled SH-2 code) |
   | `runtime/saturn/mednafen/*.h`, `hash/`, `resampler/`, `string/`, `video/`, `cdrom/` | Mednafen's general headers those files need, from `src` (`resampler.h` is Speex's, BSD 3-clause; `gettext.h` is the Free Software Foundation's, LGPL-2.0-or-later) | as they are |
   | `runtime/saturn/machine.inc` | the start, saving and stopping code of `ss.cpp` | rewritten without files and settings |
+  | `runtime/saturn/disc.cpp` | `cdrom/CDInterface.h`, `CDUtility.h` (from `src`), the game number in `ss.cpp` (`CalcGameID`) | follows: a disc in the form its CD block reads, and how its lists of games are asked; written new |
   | `tools/saturn_sh2.py`, `runtime/saturn/sh2_code.h`, `sh2_run.inc` | `sh7095.h`, `sh7095.inc`, `sh7095_ops.inc` and the run loop of `ss.cpp` | adapted: the SH-2's clock rules, `MAC.L`/`MAC.W` and the pipeline's state, for compiled code that runs beside Mednafen's interpreter |
 
 - **[Yabause](https://github.com/Yabause/yabause)** by Theo Berkau, Guillaume Duhamel and others, as kept in
@@ -268,6 +269,7 @@ under GPL-2.0-or-later is tagged `last-gpl2-or-later`); see
   | `runtime/ps2/vu_ops.h`, `vu_isa.inc` | `pcsx2/VUops.cpp`, `VUflags.cpp`, `x86/microVU_Lower.inl`, `x86/microVU_Misc.h` (commit af289635) | follows (what each vector unit instruction does and which bits name it; the steps and coefficients of the elementary functions, with corrections from recorded results), rewritten |
   | `runtime/ps2/vu.h`, `vu.cpp`, `ee_vu.cpp` | `pcsx2/VUops.cpp`, `VU0microInterp.cpp`, `VU0.cpp` (commit af289635) | follows (how long results take, what waits for what), rewritten |
   | `tools/ps2/vu_find.py` | `pcsx2/Vif_Codes.cpp` (commit af289635) | follows (what the bits of the order MPG mean) |
+  | `runtime/ps2/gs.h`, `gs.cpp` | `pcsx2/GS/GSRegs.h`, `GSTables.cpp`, `GSLocalMemory.h`, `GSLocalMemory.cpp`, `GSClut.cpp`, `GSState.cpp`, `GSDrawingContext.cpp`, `GS/Renderers/SW/GSRendererSW.cpp`, `GSRasterizer.cpp` (commit af289635) | follows (which bits of the graphics chip's registers mean what, how pixels are laid out in its memory, the colour table, transfers, which pixels pass the tests; what was tried on a console), written new |
   | `runtime/ps2/ee_wide.h` | the same rules as `ee_float.h` (pull request 12001) | our own way to keep the exact numbers in doubles |
   | `runtime/ps2/vu_built.h`, `tools/ps2/vu_translate.py` | `pcsx2/VUops.cpp`, `VUflags.cpp`, `VU1microInterp.cpp`, `x86/microVU.h`, `x86/microVU_Compile.inl` (commit af289635) | follows (how long results take, what waits for what; the idea of building a block once per state of the pipeline), rewritten |
 
@@ -421,8 +423,10 @@ graphics-card renderer, `cores/xbox/gpu/`, is given), `0022-show-a-frame-when-it
 that bend, D3D's vertex blending; for both renderers, not behind the console-fixes switch),
 `0026-read-the-other-channel-orders`, `0027-dot-product-texture-coordinates`,
 `0028-two-dimensional-copies`, `0029-surfaces-of-five-bits-a-colour`,
-`0030-leave-out-what-no-game-uses` and
-`0040-waking-waiting-and-timing-out-in-the-console-s-order` (threads and USB) change xboxrecomp's
+`0030-leave-out-what-no-game-uses`,
+`0040-waking-waiting-and-timing-out-in-the-console-s-order` (threads and USB) and
+`0041-scan-the-whole-lap-at-a-ring-wrap` (no commands lost where the title's pushbuffer ring wraps;
+for both renderers, not behind the console-fixes switch) change xboxrecomp's
 own files (MIT), and so do the
 single comment lines in `cores/xbox/toolkit-edits.json`;
 `0004-mute-opens-no-audio-device`, `0005-meter-the-final-mix` and `0007-apu-mix-sink` change
@@ -478,10 +482,26 @@ Not used, downloaded or shipped: SameBoy's start-up programs, `Core/sgb.c` and b
 Checked with [SingleStepTests/sm83](https://github.com/SingleStepTests/sm83) (MIT) and
 [mooneye-test-suite](https://github.com/Gekkio/mooneye-test-suite) by Joonas Javanainen (MIT); neither is part of the repository.
 
+### Game Boy Advance (in development, `runtime/gameboy/gba_*`, `tools/gameboy/gba_recomp.py`)
+
+[mGBA](https://mgba.io) by Vicki Pfau and contributors (commit 0b40863f, MPL-2.0; already in the program for the integrated
+GBA) is the reference for the Game Boy Advance and supplies everything but the processor's work on the game's own code. mGBA itself isn't changed;
+its source at that commit is at https://github.com/mgba-emu/mgba/tree/0b40863f64d0940f333fa1c638e75f86f8a26a33.
+
+| What | From mGBA | How |
+|---|---|---|
+| `runtime/gameboy/gba_exec.c` | `src/arm/arm.c` (`ARMRunLoop`, `ARMStep`, `ThumbStep`) | takes the loop's place; its `interpret()` is adapted from the other two and stays available under the MPL-2.0 too |
+| `runtime/gameboy/gba_abi.h`, `tools/arm/emit_blocks.py` | `src/arm/isa-arm.c`, `isa-thumb.c` | what an instruction costs, and when the costs are read, follows them; the code is our own |
+
+Where mGBA and the console differ, [NanoBoyAdvance](https://github.com/nba-emu/NanoBoyAdvance) (commit 55b5cf0, GPL-3.0-or-later) was read for
+what the console does; no code of it is used. Checked with [gba-tests](https://github.com/jsmolka/gba-tests) by Julian Smolka (MIT), which
+isn't part of the repository.
+
 ### Motorola 68000 (in development, `tools/m68k/`, `runtime/m68k/`)
 
 The 68000 front end (for the Genesis / Mega Drive and the Saturn's sound processor) is written for RecompArch,
-except for the two functions named below. Not in a release yet: only `recomparch_m68k_test` and `recomparch_sega_test` use it. What an instruction does follows Motorola's
+except for the two functions named below. Not in a release yet: the hub's
+Genesis (`core_md`), `recomparch_m68k_test` and `recomparch_sega_test` use it. What an instruction does follows Motorola's
 *M68000 Family Programmer's Reference Manual*; the order and time of its bus accesses, and what an address error
 leaves behind, were worked out and checked with
 [SingleStepTests/m68000](https://github.com/SingleStepTests/m68000) (MIT), whose data was made with
@@ -529,8 +549,8 @@ against [QEMU](https://www.qemu.org/)'s SH-4. None of their code is in the repos
 
 ### Zilog Z80 (in development, `tools/z80/`, `tools/cpu8/`, `runtime/z80/`)
 
-Written for RecompArch like the 68000 (for the Genesis / Mega Drive's sound, Master System and Game Gear); only
-`recomparch_z80_test` and `recomparch_sega_test` use it yet. The behaviour Zilog's manual leaves out (the WZ and Q registers, undocumented
+Written for RecompArch like the 68000 (for the Genesis / Mega Drive's sound, Master System and Game Gear); the hub's
+Genesis, `recomparch_z80_test` and `recomparch_sega_test` use it, not in a release yet. The behaviour Zilog's manual leaves out (the WZ and Q registers, undocumented
 instructions, flags of block instructions) was found out by the emulation community over many years; the code for it is
 written from memory of those published rules. One piece follows a known implementation closely and is marked as derived:
 the flags of INIR and its kin while they repeat (`z80_block_again` in `runtime/z80/z80_ops.h`), from
@@ -565,14 +585,15 @@ processors aren't used, and its two files with data out of the console (the soun
 `runtime/snes/smooth4.c` and `runtime/snes/snes_boot.c`, written for RecompArch. When the 65816 goes on after WAI follows bsnes and MesenCE. So do the pointers
 of its (d,X) in emulation, and the read its two-cycle instructions make before an interrupt.
 
-### Sega Genesis / Mega Drive (in development, `runtime/retro_sega/`, `tools/sega_test/`)
+### Sega Genesis / Mega Drive (in development, `runtime/retro_sega/`, `tools/genesis/`, `tools/sega_test/`)
 
 The console is **[BlastEm](https://www.retrodev.com/blastem/)** by Michael Pavone and contributors (GPL-3.0-or-later): its
 picture and sound chips, bus, controllers and cartridge hardware, and its list of cartridges with unusual hardware. None of
 its files is in this repository: `cmake/blastem.cmake` downloads the ones it lists, unchanged, from commit
 b910633a2564a167939891c1c66b8b8de0c6f22f of [libretro's mirror](https://github.com/libretro/blastem). BlastEm's own
-processors aren't used; RecompArch's 68000 and Z80 take their place. Only `recomparch_sega_test` uses it yet, with a test program
-written for RecompArch; it isn't in a release.
+processors aren't used; RecompArch's 68000 and Z80 take their place. RecompArch itself (the hub's Genesis games, not in
+the Android app), `recomparch_sega_test` and `recomparch_md_family_test` are linked with it; no release has it yet. BlastEm's licence
+text comes with the program in `licenses/`. The test programs were written for RecompArch.
 
 | RecompArch | From BlastEm | How |
 |---|---|---|
@@ -614,6 +635,9 @@ result of zero sets the flags and where a bit search stops
 GPL-2.0-or-later), the same search and the time bit strings take ([MAME](https://www.mamedev.org/)'s V810 by Tomasz Slanina
 and Angelo Salese, BSD-3-Clause, which quotes NEC's tables). That an overflowing float result keeps its exponent less 192
 follows Mednafen too. The finished front end was compared with both, instruction by instruction, outside the repository.
+The clocks (instruction fetch and the instruction cache, a jump into a word's second half, loads and stores by size and by what
+came before, system registers and floats) follow Beetle VB 3d8052c's V810 (David Tucker, Mednafen; GPL-2.0-or-later,
+`mednafen/hw_cpu/v810/v810_oploop.inc` and `v810_cpu.cpp`): the numbers and rules only, written anew, no code taken.
 
 ### Virtual Boy (in development, `runtime/retro_vb/`, `tools/vb_test/`)
 
@@ -694,6 +718,9 @@ documentation.
   (`core/hw/maple/maple_devs.cpp`).
 - [MAME](https://www.mamedev.org/) `src/mame/sega/powervr2.cpp` (Olivier Galibert, BSD-3-Clause): what the
   forms of the Dreamcast's scan line interrupt mean; written new.
+- [Kronos](https://github.com/FCare/Kronos) (GPL-2.0-or-later) and
+  [Ymir](https://github.com/StrikerX3/Ymir) (GPL-3.0): facts about a Saturn disc's header and how
+  its first program is found (`tools/saturn_ip.py`, `runtime/saturn/disc_start.cpp`); no code.
 - Delfinovin: GameCube adapter to XInput
   bridge supported without admin rights (planned).
 
