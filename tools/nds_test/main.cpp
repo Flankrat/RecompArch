@@ -436,6 +436,7 @@ struct Host
     std::mutex lock;
     fs::path folder;
     int pictures = 0, soundFrames = 0, warnings = 0, infos = 0;
+    std::atomic<int> lateLines{ 0 };  // melonDS's lines after the games were over
     bool shapeOk = true;
     uint32_t upper = 0, lower = 0;   // the last picture's first pixel on each screen
     std::atomic<uint32_t> buttons{ 0 };
@@ -800,6 +801,14 @@ static void Family(const fs::path& folder)
         CHECK(Shown(host.lower) == Shown(direct->Picture()[256 * 192]) && (Shown(host.lower) != 0) == lowerHalf, "the finger shows %04x", Shown(host.lower));
     }
     CHECK(host.warnings == 0, "%d notices", host.warnings);
+    // Once its games are over, melonDS's lines don't go to the host any more: it may have let its table go.
+    // (They did: the next part's consoles called this host's log after Family() had returned, which jumped
+    // into the old stack on Windows.)
+    host.table.log = [](const RaHost*, RaLogLevel, const char*, const char*) { s_host->lateLines++; };
+    {
+        auto late = Start("input");
+        CHECK(late && host.lateLines == 0, "%d lines of melonDS reached the host after its games were over", host.lateLines.load());
+    }
     s_host = nullptr;   // (the games are left as they are: a family has no close, the program ends)
 }
 
