@@ -1135,6 +1135,34 @@ struct KeepInUse
 };
 }   // namespace
 
+ConfigLines Config_Lines()
+{
+    const auto values = [](const Config& c) {
+        std::map<LineKey, std::string> out;
+        for (const Pair& p : Lines(Config_Text(c))) out[KeyOf(p)] = Trim(p.second.substr(p.second.find('=') + 1));
+        return out;
+    };
+    std::map<LineKey, std::string> below, global;
+    if (s_layered) below = values(s_below);
+    if (s_layered && !s_editConsole) global = values(s_global);
+    ConfigLines out;
+    for (const auto& [key, value] : values(g_config))
+    {
+        ConfigLine line{ value };
+        line.own = s_layered && (value != below[key] || s_ownLines.count(key));
+        line.consoles = !line.own && s_layered && !s_editConsole && (below[key] != global[key] || s_consoleLines.count(key));
+        out[key] = line;
+    }
+    return out;
+}
+
+ConfigLines Config_ConsolesLines(const std::string& hubFile, const std::string& consoleFile)
+{
+    const KeepInUse keep;
+    Config_UseConsole(hubFile, consoleFile);
+    return Config_Lines();
+}
+
 std::string Config_ConsolesLine(const std::string& hubFile, const std::string& consoleFile, const std::string& section,
                                 const std::string& key, bool* own)
 {

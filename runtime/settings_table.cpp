@@ -285,6 +285,31 @@ std::string Settings_WithoutRow(const std::string& section, const std::string& k
     return {};
 }
 
+std::vector<std::string> Setting_Keys(const SettingLine& line)
+{
+    std::vector<std::string> out;
+    for (const std::string& k : Words(line.keys))
+        if (const size_t at = k.find('#'); at == std::string::npos) out.push_back(k);
+        else
+            for (char n = '1'; n <= '4'; n++) out.push_back(k.substr(0, at) + n + k.substr(at + 1));
+    return out;
+}
+
+bool Setting_Matches(const SettingRow& row, const SettingLine& line, const std::string& words, bool* inName)
+{
+    auto lower = [](std::string s) {
+        for (char& c : s)
+            if (c >= 'A' && c <= 'Z') c = (char)(c - 'A' + 'a');
+        return s;
+    };
+    const std::string name = lower(row.name);
+    std::string all = name + "\n" + lower(row.help) + "\n" + lower(row.search) + "\n" + lower(row.heading);
+    for (const auto& [value, label] : Setting_Choices(line)) all += "\n" + lower(label);
+    const std::vector<std::string> wanted = Words(lower(words));
+    if (inName) *inName = !wanted.empty() && name.find(wanted[0]) != std::string::npos;
+    return std::all_of(wanted.begin(), wanted.end(), [&](const std::string& w) { return all.find(w) != std::string::npos; });
+}
+
 std::vector<std::pair<std::string, std::string>> Setting_Choices(const SettingLine& line)
 {
     std::vector<std::pair<std::string, std::string>> out;

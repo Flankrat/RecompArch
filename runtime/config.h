@@ -220,6 +220,18 @@ std::string Config_ConsolesLine(const std::string& hubFile, const std::string& c
 bool Config_SetConsolesLine(const std::string& hubFile, const std::string& consoleFile, const std::string& section,
                             const std::string& key, const std::string* value);
 
+// All of them at once, for a page that shows many: by section and key in small letters, each with whether
+// it is the file's own and, where it isn't, whether it is the console's
+struct ConfigLine
+{
+    std::string value;
+    bool own = false, consoles = false;
+};
+using ConfigLines = std::map<std::pair<std::string, std::string>, ConfigLine>;
+ConfigLines Config_Lines();
+// The same for a console's file, whatever file is in use
+ConfigLines Config_ConsolesLines(const std::string& hubFile, const std::string& consoleFile);
+
 // The whole config.ini text for c
 std::string Config_Text(const Config& c);
 // Reads config.ini text into c, setting only what the text has (single lines work too)

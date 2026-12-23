@@ -14,10 +14,12 @@
 #include "input/press_mode.h"
 #include "family/family_settings.h"
 
+#include <chrono>
 #include <cstdio>
 #include <filesystem>
 #include <fstream>
 #include <iterator>
+#include <random>
 #include <set>
 #include <sstream>
 #include <string>
@@ -1006,16 +1008,7 @@ static void SettingsTable()
         }
     }
     CHECK(held.size() > 150);
-    // the names a table's line stands for ("wiimote#": four)
-    auto names = [](const SettingLine& l) {
-        std::vector<std::string> out;
-        std::istringstream in(l.keys);
-        for (std::string k; in >> k;)
-            if (const size_t at = k.find('#'); at == std::string::npos) out.push_back(k);
-            else
-                for (char n = '1'; n <= '4'; n++) out.push_back(k.substr(0, at) + n + k.substr(at + 1));
-        return out;
-    };
+    auto names = Setting_Keys;
     std::map<std::string, std::set<std::string>> rowsOf;   // a file's line -> the rows that name it
     std::set<std::string> ids, consoles = { "gc", "wii", "x360", "xbox" };
     bool complete = true, real = true, known = true;
@@ -1082,6 +1075,16 @@ static void SettingsTable()
     // one row, another line for each console
     const SettingRow* res = Settings_Find("internal_resolution");
     CHECK(res && Setting_LineFor(*res, "wii")->keys == "internal_scale" && Setting_LineFor(*res, "x360")->keys == "xbox_scale" && !Setting_LineFor(*res, "xbox"));
+    CHECK(Setting_Keys(*Setting_LineFor(*Settings_Find("players"), "wii")).size() == 16 && Setting_Keys(res->lines[0]).size() == 1);
+    // the search: every word, in any case, also in the help, the other words and the choices of that console
+    auto found = [](const char* id, const char* console, const char* words, bool* inName = nullptr) {
+        const SettingRow& r = *Settings_Find(id);
+        return Setting_Matches(r, *Setting_LineFor(r, console), words, inName);
+    };
+    bool inName = false;
+    CHECK(found("internal_resolution", "wii", "INTERNAL", &inName) && inName && found("internal_resolution", "wii", "sharp", &inName) && !inName);
+    CHECK(found("internal_resolution", "wii", "resolution  4k") && !found("internal_resolution", "wii", "resolution penguin") && found("vsync", "", " "));
+    CHECK(found("internal_resolution", "wii", "528") && !found("internal_resolution", "x360", "528") && found("slot_a", "gc", "memory card"));
     CHECK(Setting_LineFor(*Settings_Find("vsync"), "xbox") && !Settings_Find("no_such") && !Settings_RowOfLine("[Input]", "wiimote5"));
 }
 
@@ -1117,12 +1120,28 @@ static void ByLine(const fs::path& tmp)
     CHECK(Config_SetConsolesLine(ini, ci, V, scale, &two));
     CHECK(Config_Path() == gi && Config_Layered() && !Config_EditsConsole() && g_config.internalScale == 2 && g_config.anisotropy == 8);
     CHECK(Config_LineBelowIsConsoles(V, scale) && FileText(ci).find("internal_scale = 2") != std::string::npos);   // (chosen: it stays, though the global one is the same)
+    // all lines at once say the same
+    auto same = [](const ConfigLines& all) {
+        size_t wrong = 0;
+        for (const auto& [name, line] : all)
+            wrong += line.value != Config_Line(g_config, name.first, name.second) || line.own != Config_LineIsOwn(name.first, name.second) ||
+                     line.consoles != (!line.own && Config_LineBelowIsConsoles(name.first, name.second));
+        return !all.empty() && !wrong;
+    };
+    CHECK(same(Config_Lines()));
+    CHECK(Config_Lines().at({ "[video]", scale }).consoles && Config_Lines().at({ "[video]", "anisotropy" }).own);
+    {
+        const ConfigLines wii = Config_ConsolesLines(ini, ci);
+        CHECK(wii.at({ "[video]", scale }).own && !wii.at({ "[video]", "anisotropy" }).own && wii.at({ "[video]", "anisotropy" }).value == "1");
+        CHECK(Config_Path() == gi && g_config.anisotropy == 8);
+    }
     // the game's own, and back to the console's
     CHECK(Config_SetLine(V, scale, "4") && Config_Save() && Config_LineIsOwn(V, scale) && FileText(gi).find("internal_scale = 4") != std::string::npos);
     Config_ResetLine(V, scale);
     CHECK(g_config.internalScale == 2 && !Config_LineIsOwn(V, scale) && FileText(gi).find("internal_scale") == std::string::npos);
     // on the console's own page, then its value taken out again: the global one counts
     Config_UseConsole(ini, ci);
+    CHECK(same(Config_Lines()));
     CHECK(Config_LineIsOwn(V, scale) && Config_SetConsolesLine(ini, ci, V, scale, &three) && g_config.internalScale == 3 && Config_EditsConsole());
     CHECK(Config_SetConsolesLine(ini, ci, V, scale, nullptr) && g_config.internalScale == 2 && !Config_LineIsOwn(V, scale));
     CHECK(FileText(ci).find("internal_scale") == std::string::npos && Config_ConsolesLine(ini, ci, V, scale, &own) == "2" && !own);
@@ -1134,9 +1153,10 @@ static void ByLine(const fs::path& tmp)
 
 int main()
 {
-    fs::path tmp = fs::temp_directory_path() / "recomparch_config_test";
+    // (a folder of its own for each run: two at once, from two copies of the source, would undo each other's files)
+    const fs::path tmp = fs::temp_directory_path() / ("recomparch_config_test-" + std::to_string(std::random_device{}()) + "-" +
+                                                      std::to_string(std::chrono::steady_clock::now().time_since_epoch().count()));
     std::error_code ec;
-    fs::remove_all(tmp, ec);
     fs::path a = tmp / "ProgramA", b = tmp / "ProgramB", outside = tmp / "Downloads";
     fs::create_directories(a / "game" / "RENE8P" / "sys");
     fs::create_directories(outside);
