@@ -568,6 +568,36 @@ void MainProcessor()
         Is(b.Get(3, true), 7, "a program started by the machine is waited for");
         Check(started && b.s.cycles == 1016 && !b.m.running, "until its end: " + std::to_string(b.s.cycles));
     }
+    {   // rev-ps2c: cfc2 with the wait bit on VPU_STAT; while it waits, the machine (VIF0 behind FLUSHE) starts unit 0 again
+        MainBench b;
+        b.LongProgram();
+        b.Call(0x80);
+        static bool again;
+        again = false;
+        b.s.bus.user = &b;
+        b.s.bus.catch_up = [](void* user) {
+            auto& t = *(MainBench*)user;
+            if (!again && !t.m.running && t.s.cycles >= 1016)
+                again = true, vu::StartAt(t.m, 0x80, t.s.cycles);
+        };
+        const uint32_t first = b.Get(vu::VPU_STAT, true), second = b.Get(vu::VPU_STAT);
+        Check(again && b.s.cycles == 1016 && first == second, "rev-ps2c: VPU_STAT after the wait, then again at the same time: " + std::to_string(first) + " " + std::to_string(second));
+    }
+    {   // rev-ps2c: the same without the wait bit: a program the machine starts is seen by cfc2 20 cycles later
+        MainBench b;
+        b.LongProgram();
+        static bool started2;
+        started2 = false;
+        b.s.bus.user = &b;
+        b.s.bus.catch_up = [](void* user) {
+            auto& t = *(MainBench*)user;
+            if (!started2)
+                started2 = true, vu::StartAt(t.m, 0x80, t.s.cycles);
+        };
+        b.Get(3);
+        b.s.cycles += 20;
+        Is(b.Get(3), 7, "rev-ps2c: without the wait bit, 20 cycles later");
+    }
     {   // a second program for unit 1 waits for the first
         MainBench b;
         b.LongProgram();
