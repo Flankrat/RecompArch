@@ -1,9 +1,10 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "cafe_unfinished.h"
 
+#include <algorithm>
 #include <atomic>
+#include <cstdlib>
 #include <map>
-#include <system_error>
 
 #include "../log.h"
 
@@ -14,8 +15,11 @@ namespace cafe::unfinished
 {
 namespace
 {
+constexpr std::chrono::milliseconds kQuiet{ 10000 };
+
 std::vector<fs::path> s_folders;
-std::map<fs::path, fs::path> s_files;                 // the file -> the copy (empty: it is new)
+// The file -> the copy (empty: it is new). One with a copy that isn't there itself was removed.
+std::map<fs::path, fs::path> s_files;
 std::atomic<Clock::duration::rep> s_lastChange{ 0 };
 
 fs::path CopiesOf(const fs::path& folder) { return folder.parent_path() / "unfinished" / folder.filename(); }
@@ -31,11 +35,34 @@ fs::path CopyOf(const fs::path& file)
     }
     return {};
 }
+bool IsThere(const fs::path& file) { std::error_code e; return fs::exists(file, e); }
+// In two steps, so that a copy that is there is always a whole one
+std::error_code MakeCopy(const fs::path& file, const fs::path& copy)
+{
+    const fs::path part = CopiesOf(s_folders.front()).parent_path() / "part";
+    std::error_code e, ignored;
+    fs::create_directories(copy.parent_path(), e);
+    if (!e && fs::file_size(file, ignored) > LargestFile() && !ignored) e = std::make_error_code(std::errc::no_space_on_device);
+    if (!e) fs::copy_file(file, part, fs::copy_options::overwrite_existing, e);
+    if (!e) fs::rename(part, copy, e);
+    if (e)
+    {
+        LOG_WARN("A save could not be copied, so the game may not change it: {}", e.message());
+        fs::remove(part, ignored);
+    }
+    return e;
+}
 bool PutBack(const fs::path& copy, const fs::path& file)
 {
     std::error_code e;
     fs::create_directories(file.parent_path(), e);
     fs::rename(copy, file, e);        // (takes the place of what is there)
+    if (e == std::errc::cross_device_link)        // (the folder of saves leads to another disk)
+    {
+        fs::copy_file(copy, file, fs::copy_options::overwrite_existing, e);
+        std::error_code ignored;
+        if (!e) fs::remove(copy, ignored);
+    }
     if (e) LOG_ERROR("A save that was not finished could not be put back: {}", e.message());
     return !e;
 }
@@ -76,32 +103,66 @@ void Begin(const std::vector<fs::path>& folders)
     RemoveFolders();
 }
 
-void Changes(const fs::path& file)
+std::error_code Changes(const fs::path& file)
 {
-    if (s_files.contains(file)) return;
+    if (s_files.contains(file)) return {};
     std::error_code e;
-    if (!fs::exists(file, e)) { s_files.emplace(file, fs::path()); return; }
-    const fs::path copy = CopyOf(file);
-    if (copy.empty()) return;
-    // (in two steps, so that a copy that is there is always a whole one)
-    const fs::path part = CopiesOf(s_folders.front()).parent_path() / "part";
-    fs::create_directories(part.parent_path(), e);
-    fs::create_directories(copy.parent_path(), e);
-    fs::copy_file(file, part, fs::copy_options::overwrite_existing, e);
-    if (!e) fs::rename(part, copy, e);
-    if (e)
+    if (!fs::exists(file, e))
     {
-        LOG_WARN("There is no copy of the save the game is about to change: {}", e.message());
-        fs::remove(part, e);
-        return;
+        if (!e) s_files.emplace(file, fs::path());       // (an error: nobody knows whether there is one)
+        return e;
     }
-    s_files[file] = copy;
+    const fs::path copy = CopyOf(file);
+    if (copy.empty()) return {};
+    e = MakeCopy(file, copy);
+    if (!e) s_files[file] = copy;
+    return e;
+}
+
+std::error_code Remove(const fs::path& file)
+{
+    std::error_code e;
+    const auto it = s_files.find(file);
+    const fs::path copy = CopyOf(file);
+    if (it != s_files.end() || copy.empty() || fs::is_directory(file, e))
+    {
+        fs::remove(file, e);
+        if (!e && it != s_files.end() && it->second.empty()) s_files.erase(it);     // (new, and gone again)
+        return e;
+    }
+    fs::create_directories(copy.parent_path(), e);
+    if (!e) fs::rename(file, copy, e);
+    if (e == std::errc::cross_device_link)
+    {
+        e = MakeCopy(file, copy);
+        if (!e) fs::remove(file, e);
+        std::error_code ignored;
+        if (e) fs::remove(copy, ignored);
+    }
+    if (!e) s_files[file] = copy;
+    return e;
+}
+
+void Settle()
+{
+    std::chrono::milliseconds quiet = kQuiet;
+#ifdef CAFE_CHECKS
+    if (const char* given = std::getenv("RECOMP_TEST_QUIET")) quiet = std::chrono::milliseconds(std::atoi(given));
+#endif
+    if (s_files.empty() || Clock::now() - LastChange() < quiet) return;
+    // (a file is still being written: the game isn't done saving, however long it takes)
+    if (std::any_of(s_files.begin(), s_files.end(), [](const auto& f) { return IsThere(f.first); })) return;
+    std::error_code e;
+    for (const auto& [file, copy] : s_files)
+        if (!copy.empty()) fs::remove(copy, e);
+    s_files.clear();
 }
 
 void Done(const fs::path& file)
 {
     const auto it = s_files.find(file);
     if (it == s_files.end()) return;
+    if (!it->second.empty() && !IsThere(file)) return;       // (removed; the new one could not even be begun)
     std::error_code e;
     if (!it->second.empty()) fs::remove(it->second, e);
     s_files.erase(it);
@@ -115,19 +176,28 @@ void Undo(const fs::path& file)
     s_files.erase(it);
 }
 
-bool End(bool cutOff)
+Ended End(bool cutOff)
 {
+    if (cutOff) Settle();
     std::error_code e;
+    Ended how = Ended::Whole;
     for (const auto& [file, copy] : s_files)
     {
         if (!cutOff) { if (!copy.empty()) fs::remove(copy, e); }
-        else if (copy.empty()) fs::remove(file, e);
-        else PutBack(copy, file);
+        else if (copy.empty()) { fs::remove(file, e); how = std::max(how, Ended::NewOnesGone); }
+        else how = std::max(how, PutBack(copy, file) ? Ended::OldOnesBack : Ended::OldOnesMissing);
     }
-    const bool any = cutOff && !s_files.empty();
     s_files.clear();
     RemoveFolders();
-    return any;
+    return how;
+}
+
+uint64_t LargestFile()
+{
+#ifdef CAFE_CHECKS
+    if (const char* full = std::getenv("RECOMP_TEST_DISK_FULL")) return std::strtoull(full, nullptr, 0);
+#endif
+    return UINT64_MAX;
 }
 
 void Changed() { s_lastChange = Clock::now().time_since_epoch().count(); }

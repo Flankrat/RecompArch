@@ -200,8 +200,7 @@ GameEnd RunGame(const GameSetup& setup)
     EndThreads();
     proc_ui::ReleaseMemory();
     EndLife();
-    if (ResetFiles(s_cutOff))
-        TellPlayer("The last save does not count", "The game was ended while it was still saving. The save from before that was kept.");
+    ResetFiles(s_cutOff);
     s_tell = nullptr;
     gCoreinitData.reset();
     std::lock_guard lock(s_endLock);

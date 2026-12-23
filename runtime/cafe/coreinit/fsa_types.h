@@ -4,7 +4,7 @@
 // MPL was not distributed with this file, You can obtain one at https://mozilla.org/MPL/2.0/.
 //
 // From Cemu, src/Cafe/IOSU/fsa/fsa_types.h, commit cf79c58637cd.
-// Modified for RecompArch: includes and the operators of FSFlag only.
+// Modified for RecompArch: includes, the operators of FSFlag, STORAGE_FULL (numbers: wut's filesystem.h and filesystem_fsa.h).
 #pragma once
 #include "../cafe_files.h"
 
@@ -18,6 +18,7 @@ enum class FS_RESULT : sint32 // aka FSStatus
 	NOT_FILE = -7,
 	NOT_DIR = -8,
 	PERMISSION_ERROR = -10,
+	STORAGE_FULL = -12,
 
 	FATAL_ERROR = -0x400,
 	ERR_PLACEHOLDER = -9999, // used when exact error code has yet to be determined
@@ -35,6 +36,7 @@ enum class FSA_RESULT : sint32 // aka FSError/FSAStatus
 	ALREADY_EXISTS = -0x30000 - 0x16,
 	NOT_FOUND = -0x30000 - 0x17,
 	PERMISSION_ERROR = -0x30000 - 0x1A,
+	STORAGE_FULL = -0x30000 - 0x1C,
 	INVALID_PARAM = -0x30000 - 0x21,
 	INVALID_PATH = -0x30000 - 0x22,
 	INVALID_BUFFER = -0x30000 - 0x23,

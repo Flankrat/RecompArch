@@ -9,7 +9,7 @@
 // FSAGetDeviceInfo asked for each other's answer, FSAChangeMode for a folder's rewinding; a fatal mistake
 // ends the game with a message, a read or write of 2 GB or more is only refused; a request that is refused
 // before it is sent answers with its error, not with 0; FSFlushFile can be called; taking a request out of
-// the queue also cuts the link back to it.
+// the queue also cuts the link back to it; a full disk has an answer of its own (STORAGE_FULL).
 #include "../cafe_base.h"
 #include "coreinit_Thread.h"
 #include "coreinit_FS.h"
@@ -561,6 +561,10 @@ namespace coreinit
 		case FSA_RESULT::PERMISSION_ERROR:
 		{
 			return FS_RESULT::PERMISSION_ERROR;
+		}
+		case FSA_RESULT::STORAGE_FULL:
+		{
+			return FS_RESULT::STORAGE_FULL;
 		}
 		case FSA_RESULT::NOT_FILE:
 		{
@@ -2425,6 +2429,7 @@ namespace coreinit
 	CafeStaticVar s_fsaStr_ALREADY_EXISTS(g_coreinitStaticData, "FSA_STATUS_ALREADY_EXISTS");
 	CafeStaticVar s_fsaStr_NOT_FOUND(g_coreinitStaticData, "FSA_STATUS_NOT_FOUND");
 	CafeStaticVar s_fsaStr_PERMISSION_ERROR(g_coreinitStaticData, "FSA_STATUS_PERMISSION_ERROR");
+	CafeStaticVar s_fsaStr_STORAGE_FULL(g_coreinitStaticData, "FSA_STATUS_STORAGE_FULL");
 	CafeStaticVar s_fsaStr_INVALID_PARAM(g_coreinitStaticData, "FSA_STATUS_INVALID_PARAM");
 	CafeStaticVar s_fsaStr_INVALID_PATH(g_coreinitStaticData, "FSA_STATUS_INVALID_PATH");
 	CafeStaticVar s_fsaStr_INVALID_BUFFER(g_coreinitStaticData, "FSA_STATUS_INVALID_BUFFER");
@@ -2480,6 +2485,10 @@ namespace coreinit
 		case FSA_RESULT::PERMISSION_ERROR:
 		{
 			return s_fsaStr_PERMISSION_ERROR.GetPtr();
+		}
+		case FSA_RESULT::STORAGE_FULL:
+		{
+			return s_fsaStr_STORAGE_FULL.GetPtr();
 		}
 		case FSA_RESULT::INVALID_PARAM:
 		{

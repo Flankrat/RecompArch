@@ -173,9 +173,10 @@ def failing_game_file():
 LARGE = 32 << 20
 
 
-def saving_game_file(ends):
+def saving_game_file(ends, removes=(), before=True, half=True):
     """Saves twice, the second time only half. Then it ends itself, with two writes still under way (ends), or it
-    never listens to being told to leave."""
+    never listens to being told to leave. removes: the saves it removes in between; before, half: without the
+    first or the second time."""
     a = game.Assembler()
     for client in 'ab':
         a.data('client ' + client, b'\0' * 0x1700, 64)
@@ -188,6 +189,7 @@ def saving_game_file(ends):
     a.data('mode', 'w')
     a.data('says', '%s %d\n')
     a.data('half', 'half saved')
+    a.data('opened', 'opened')
     a.data('told', b'\0' * 12)
 
     def call(*arguments):
@@ -203,15 +205,22 @@ def saving_game_file(ends):
         a.call('FSAddClient')
         a.address(3, 'block ' + client)
         a.call('FSInitCmdBlock')
-    call('FSOpenFile', 'a', 'at save', 'mode', 'file a')
-    call('FSWriteFile', 'a', 'old', 1, len(OLD), '*', 0)
-    call('FSCloseFile', 'a', '*')
-    call('FSOpenFile', 'a', 'at short', 'mode', 'file a')
-    call('FSWriteFile', 'a', 'old', 1, len(OLD), '*', 0)
-    call('FSCloseFile', 'a', '*')
-    call('FSOpenFile', 'a', 'at short', 'mode', 'file a')
-    call('FSWriteFile', 'a', 'new', 1, len(NEW), '*', 0)
-    call('FSCloseFile', 'a', '*')
+
+    def say(what):                               # and the last answer
+        a.code(m.mr(5, 3))
+        a.address(3, 'says')
+        a.address(4, what)
+        a.call('OSReport')
+
+    if before:
+        for name, content, size in (('save', 'old', len(OLD)), ('short', 'old', len(OLD)), ('short', 'new', len(NEW))):
+            call('FSOpenFile', 'a', 'at ' + name, 'mode', 'file a')
+            if name == 'save':
+                say('opened')
+            call('FSWriteFile', 'a', content, 1, size, '*', 0)
+            call('FSCloseFile', 'a', '*')
+    for name in removes:
+        call('FSRemove', 'a', 'at ' + name)
     if ends:
         call('FSOpenFile', 'a', 'at large', 'mode', 'file a')
         call('FSOpenFile', 'b', 'at last', 'mode', 'file b')
@@ -225,14 +234,12 @@ def saving_game_file(ends):
         a.code(m.li(3, 5))
         a.call('exit')
     else:
-        call('FSOpenFile', 'a', 'at save', 'mode', 'file a')
-        call('FSWriteFile', 'a', 'new', 1, len(NEW), '*', 0)
-        call('FSOpenFile', 'b', 'at last', 'mode', 'file b')
-        call('FSWriteFile', 'b', 'new', 1, len(NEW), '*', 0)
-        a.code(m.mr(5, 3))
-        a.address(3, 'says')
-        a.address(4, 'half')
-        a.call('OSReport')
+        if half:
+            call('FSOpenFile', 'a', 'at save', 'mode', 'file a')
+            call('FSWriteFile', 'a', 'new', 1, len(NEW), '*', 0)
+            call('FSOpenFile', 'b', 'at last', 'mode', 'file b')
+            call('FSWriteFile', 'b', 'new', 1, len(NEW), '*', 0)
+            say('half')
         a.label('for ever')
         a.code(m.li(3, 0), m.lis(4, 15))
         a.call('OSSleepTicks')
@@ -307,10 +314,10 @@ class FamilyTest(unittest.TestCase):
         status, lines = self.play('--seconds=1', '--set=cores=side')
         self.assertEqual(status, 0, lines)
 
-    def saving_game(self, name, ends):
+    def saving_game(self, name, ends, **how):
         """Builds that game: its image and its folder of saves, empty."""
         with open(os.path.join(self.here, name + '.rpx'), 'wb') as out:
-            out.write(saving_game_file(ends))
+            out.write(saving_game_file(ends, **how))
         build_cafe_game.main([os.path.join(self.here, name + '.rpx'), '--out', os.path.join(self.here, name)])
         shutil.rmtree(os.path.join(self.here, 'saves'), ignore_errors=True)
         return os.path.join(self.here, name, 'cafe_image.bin'), os.path.join(self.here, 'saves', 'wiiu', 'save')
@@ -324,25 +331,56 @@ class FamilyTest(unittest.TestCase):
         for name, content in wanted.items():
             self.assertTrue(found[name] == content, f'{name}: {len(found[name])} bytes, {found[name][:40]}')
 
-    def test_a_save_cut_off_goes_back_to_the_one_before(self):
-        image, saves = self.saving_game('stubborn', ends=False)
-        status, lines = self.play('--seconds=2', image=image)
-        self.assertEqual(status, 1, lines)                       # (the hub counts what the player is told)
-        self.assertEqual([line.split(':')[0] for line in lines if line.startswith('[notice]')], ['[notice] The last save does not count'])
+    def cut_off(self, image, saves, *told, **environment):
+        """Plays a game that has to be ended. told: words of the notice about it; none: there is none."""
+        status, lines = self.play('--seconds=2', image=image, **environment)
+        self.assertEqual(status, len(told), lines)               # (the hub counts what the player is told)
+        notices = [line for line in lines if line.startswith('[notice]')]
+        self.assertEqual(len(notices), len(told), lines)
+        for notice, words in zip(notices, told):
+            self.assertRegex(notice, 'The last save does not count: .*' + words)
         for line in ('stop: 0', '[info] the game was ended: it did not leave by itself'):
             self.assertIn(line, lines)
-        self.assertTrue(any('half saved' in line for line in lines), lines)
+        self.assertEqual(sorted(os.listdir(os.path.dirname(saves))), ['save', 'sdcard'])
+        return lines
+
+    def test_a_save_cut_off_goes_back_to_the_one_before(self):
+        for removes in ((), ('save', 'short')):                  # (removed first: many games write a save anew that way)
+            with self.subTest(removes=removes):
+                image, saves = self.saving_game('stubborn', ends=False, removes=removes)
+                lines = self.cut_off(image, saves, 'The save from before that was kept')
+                self.assertTrue(any('half saved' in line for line in lines), lines)
+                self.check_saves(saves, save=OLD, short=NEW)
+
+    def test_a_first_save_cut_off_is_not_said_to_be_kept(self):
+        image, saves = self.saving_game('beginner', ends=False, before=False)
+        self.cut_off(image, saves, 'there was no save of that name before')
+        self.check_saves(saves)
+
+    def test_a_save_removed_long_ago_stays_removed(self):
+        image, saves = self.saving_game('remover', ends=False, removes=('short',), half=False)
+        self.cut_off(image, saves, RECOMP_TEST_QUIET='1000')
+        self.check_saves(saves, save=OLD)
+        self.cut_off(image, saves, 'was kept')                   # (just now: the new one may have been about to come)
         self.check_saves(saves, save=OLD, short=NEW)
+        image, saves = self.saving_game('remover too', ends=True, removes=('short',))
+        status, lines = self.play(image=image)
+        self.assertEqual(status, 0, lines)
+        self.check_saves(saves, save=OLD, large=bytes(LARGE), last=OLD)
         self.assertEqual(sorted(os.listdir(os.path.dirname(saves))), ['save', 'sdcard'])
 
-    def test_a_save_when_the_program_itself_is_ended(self):
-        image, saves = self.saving_game('stubborn too', ends=False)
+    def test_a_removed_save_when_the_program_itself_is_ended(self):
+        self.test_a_save_when_the_program_itself_is_ended(('save', 'short'))
+
+    def test_a_save_when_the_program_itself_is_ended(self, removes=()):
+        image, saves = self.saving_game('stubborn too', ends=False, removes=removes)
         with subprocess.Popen([self.hub, self.library, image, os.path.join(self.here, 'saves')], stdout=subprocess.PIPE, text=True) as hub:
             for line in hub.stdout:
                 if 'half saved' in line:
                     break
             hub.kill()
-        self.check_saves(saves, save=NEW, last=NEW, short=NEW)              # (nobody was there to put it back)
+        # (nobody was there to put it back)
+        self.check_saves(saves, save=NEW, last=NEW, **({} if removes else {'short': NEW}))
         copy = os.path.join(os.path.dirname(saves), 'unfinished', 'save', 'save.sav')
         with open(copy, 'rb') as f:
             self.assertEqual(f.read(), OLD)
@@ -375,12 +413,14 @@ class FamilyTest(unittest.TestCase):
     def test_a_full_disk_is_told_and_the_old_save_stays(self):
         image, saves = self.saving_game('full disk', ends=True)
         self.play(image=image)
-        for most, wanted in ((len(NEW), OLD), (0, OLD)):         # (nothing longer than that fits any more)
+        # Nothing longer than that fits any more, copies included: with 7 bytes the short save can be copied, and
+        # writing the longer one fails; of the others there is no copy, so the game may not open them for writing.
+        for most in (len(NEW), 0):
             status, lines = self.play(image=image, RECOMP_TEST_DISK_FULL=str(most))
             self.assertEqual(status, 1, lines)
             self.assertEqual([line.split(':')[0] for line in lines if line.startswith('[notice]')], ['[notice] The game could not save'])
-            with open(os.path.join(saves, 'save.sav'), 'rb') as f:
-                self.assertEqual(f.read(), wanted)
+            self.assertTrue(any('opened -12' in line for line in lines), lines)      # (no room)
+            self.check_saves(saves, save=OLD, large=bytes(LARGE), last=OLD, short=NEW)
 
     def test_stopped_while_paused(self):
         status, lines = self.play('--stop-paused=1')

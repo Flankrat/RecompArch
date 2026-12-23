@@ -27,8 +27,8 @@ namespace cafe
 // cardFolder: the PC's folder that is the SD card, empty: there is none
 void InitializeFiles(const std::string& contentFolder, const std::string& saveFolder, const std::string& cardFolder);
 bool HasCard();
-// Closes everything. cutOff: the game did not end itself; says whether it was saving then (cafe_unfinished.h)
-bool ResetFiles(bool cutOff);
+// Closes everything. cutOff: the game did not end itself; the player is told what became of a save it was at
+void ResetFiles(bool cutOff);
 // One per FSClient: its own current folder. Returns its handle, 0 when there are too many.
 sint32 OpenFileClient();
 void CloseFileClient(sint32 handle);

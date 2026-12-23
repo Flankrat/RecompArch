@@ -175,13 +175,14 @@ OpenFile* NewHandle(uint32& handle)
         }
     return nullptr;
 }
-// Before a file changes (cafe_unfinished.h)
-void Changing(OpenFile& open)
+FSA_RESULT FromSystem(const std::error_code& e)
 {
-    unfinished::Changed();
-    if (open.changed) return;
-    open.changed = true;
-    unfinished::Changes(open.path);
+    if (!e) return FSA_RESULT::OK;
+    if (e == std::errc::no_such_file_or_directory) return FSA_RESULT::NOT_FOUND;
+    if (e == std::errc::file_exists || e == std::errc::directory_not_empty) return FSA_RESULT::ALREADY_EXISTS;
+    if (e == std::errc::no_space_on_device) return FSA_RESULT::STORAGE_FULL;
+    if (e == std::errc::too_many_files_open || e == std::errc::too_many_files_open_in_system) return FSA_RESULT::MAX_FILES;
+    return FSA_RESULT::PERMISSION_ERROR;
 }
 // The game has closed it or wants it to be on the disk: whole, unless it is being written elsewhere too
 void Whole(OpenFile& open)
@@ -198,6 +199,16 @@ void WriteFailed(OpenFile* open)
     if (s_toldFailure) return;
     s_toldFailure = true;
     TellPlayer("The game could not save", "The disk may be full, or RecompArch may not write to the folder of saves (" + s_save + ").");
+}
+// Before a file changes (cafe_unfinished.h). Not OK: it can't be kept as it is now, so it must not change.
+FSA_RESULT Changing(OpenFile& open)
+{
+    unfinished::Changed();
+    if (open.changed) return FSA_RESULT::OK;
+    const FSA_RESULT result = FromSystem(unfinished::Changes(open.path));
+    open.changed = result == FSA_RESULT::OK;
+    if (!open.changed && result != FSA_RESULT::MAX_FILES) WriteFailed(nullptr);
+    return result;
 }
 void Close(OpenFile& open)
 {
@@ -238,7 +249,12 @@ FSA_RESULT Open(const Client& client, Request& r)
     open->canWrite = writes;
     open->path = place.path;
     open->emptied = mode[0] == 'w' || !place.found;
-    if (writes && open->emptied) Changing(*open);
+    if (writes && open->emptied)
+        if (const FSA_RESULT result = Changing(*open); result != FSA_RESULT::OK)
+        {
+            Close(*open);
+            return result;
+        }
     open->file = OpenOnPc(place.path, mode[0] == 'w' ? "w+b" : !writes ? "rb" : place.found ? "r+b" : "w+b");
     if (!open->file)
     {
@@ -291,13 +307,6 @@ FSA_RESULT ReadFolder(Request& r)
     }
     return FSA_RESULT::END_OF_DIRECTORY;
 }
-FSA_RESULT FromSystem(const std::error_code& e)
-{
-    if (!e) return FSA_RESULT::OK;
-    if (e == std::errc::no_such_file_or_directory) return FSA_RESULT::NOT_FOUND;
-    if (e == std::errc::file_exists || e == std::errc::directory_not_empty) return FSA_RESULT::ALREADY_EXISTS;
-    return FSA_RESULT::PERMISSION_ERROR;
-}
 FSA_RESULT Rename(const Client& client, Request& r)
 {
     const std::vector<std::string> fromParts = Parts(client, (const char*)r.request.cmdRename.srcPath);
@@ -306,6 +315,9 @@ FSA_RESULT Rename(const Client& client, Request& r)
     if (!from.found || to.path.empty()) return FSA_RESULT::NOT_FOUND;
     // (/vol/save and the card themselves stay where they are)
     if (!from.writable || !to.writable || fromParts.size() < 3 || toParts.size() < 3) return FSA_RESULT::PERMISSION_ERROR;
+    // (one that is still being written: Windows refuses that too, and its old content belongs to the old name)
+    if (std::any_of(s_open.begin(), s_open.end(), [&](const OpenFile& open) { return open.used && open.changed && open.path == from.path; }))
+        return FSA_RESULT::PERMISSION_ERROR;
     std::error_code e;
     unfinished::Changed();
     fs::rename(from.path, to.path, e);
@@ -377,7 +389,7 @@ FSA_RESULT Do(Request& r, Client& client)
         if (!open) return FSA_RESULT::INVALID_FILE_HANDLE;
         if (!open->canWrite) return FSA_RESULT::PERMISSION_ERROR;
         fflush(open->file);
-        Changing(*open);
+        if (const FSA_RESULT result = Changing(*open); result != FSA_RESULT::OK) return result;
         fs::resize_file(open->path, open->position, e);
         return FromSystem(e);
     }
@@ -421,9 +433,8 @@ FSA_RESULT Do(Request& r, Client& client)
         const Place place = Locate(parts);
         if (!place.found) return FSA_RESULT::NOT_FOUND;
         if (!place.writable || parts.size() < 3) return FSA_RESULT::PERMISSION_ERROR;
-        fs::remove(place.path, e);     // (one file, or one empty folder)
-        if (!e) unfinished::Done(place.path);
-        return FromSystem(e);
+        unfinished::Changed();
+        return FromSystem(unfinished::Remove(place.path));
     }
     case Operation::RENAME: return Rename(client, r);
     case Operation::QUERYINFO:
@@ -449,16 +460,10 @@ FSA_RESULT Do(Request& r, Client& client)
     }
 }
 // How much of it the disk takes: all, but in the tests as if the disk were full after so many bytes
-size_t Room(size_t size, [[maybe_unused]] uint64 position)
+size_t Room(size_t size, uint64 position)
 {
-#ifdef CAFE_CHECKS
-    if (const char* full = getenv("RECOMP_TEST_DISK_FULL"))
-    {
-        const uint64 most = strtoull(full, nullptr, 0);
-        return position >= most ? 0 : (size_t)std::min<uint64>(size, most - position);
-    }
-#endif
-    return size;
+    const uint64 most = unfinished::LargestFile();
+    return position >= most ? 0 : (size_t)std::min<uint64>(size, most - position);
 }
 // Reading and writing, to and from a buffer of ours: the game's memory changes when it is told, not before.
 FSA_RESULT Transfer(Request& r, std::vector<uint8>& bytes, bool writes)
@@ -470,7 +475,8 @@ FSA_RESULT Transfer(Request& r, std::vector<uint8>& bytes, bool writes)
     if (r.request.cmdReadFile.flag & FSA_CMD_FLAG_SET_POS) open->position = r.request.cmdReadFile.filePos;
     if (writes && open->appends) { fflush(open->file); open->position = SizeOf(open->path); }
     if (!SeekTo(open->file, open->position)) return FSA_RESULT::FATAL_ERROR;
-    if (writes) Changing(*open);
+    if (writes)
+        if (const FSA_RESULT result = Changing(*open); result != FSA_RESULT::OK) return result;
     const size_t done = writes ? fwrite(bytes.data(), 1, Room(bytes.size(), open->position), open->file) : fread(bytes.data(), 1, bytes.size(), open->file);
     open->position += done;
     if (writes)
@@ -517,16 +523,20 @@ void InitializeFiles(const std::string& contentFolder, const std::string& saveFo
     if (_getmaxstdio() < 2 * (int)kMostHandles) _setmaxstdio(2 * (int)kMostHandles);
 #endif
 }
-bool ResetFiles(bool cutOff)
+void ResetFiles(bool cutOff)
 {
     for (OpenFile& open : s_open)
         if (open.used) Close(open);
-    const bool wasSaving = unfinished::End(cutOff);
+    using enum unfinished::Ended;
+    if (const unfinished::Ended how = unfinished::End(cutOff); how != Whole)
+        TellPlayer("The last save does not count", std::string("The game was ended while it was still saving. ") +
+                   (how == OldOnesBack ? "The save from before that was kept." :
+                    how == NewOnesGone ? "What it had begun to write is removed; there was no save of that name before." :
+                                         "The save from before that could not be put back. RecompArch tries again when the game is started."));
     s_toldFailure = false;
     s_nextCheck = 1;
     for (Client& client : s_clients) client = {};
     s_answers.clear();
-    return wasSaving;
 }
 sint32 OpenFileClient()
 {
@@ -565,6 +575,7 @@ static void Submit(Request* request, std::function<void(sint32)> then)
     HostWorkThen(cycles,
         [work, reads, writes, client] {
             if (reads && LastWork()) return;     // (nobody will look at it)
+            unfinished::Settle();
             work->result = reads || writes ? Transfer(*work->request, work->bytes, writes) : Do(*work->request, s_clients[(size_t)client - 1]);
         },
         [work, reads, then = std::move(then)] {

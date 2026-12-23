@@ -4,8 +4,14 @@
 // before lies beside the folder of saves (<folder>/../unfinished). If the game is cut off in between (the
 // player stops it and it doesn't leave by itself, it fails, the program is ended), the file gets its old
 // content back: at once, or at the next start. So a save is the new one or the old one, never half of each.
+// No copy, no change: when the disk has no room for the copy, the game is told so and the file stays.
+// A file the game removes is moved to where its copy would be: many games remove the old save and then write
+// the new one. It is gone for good when a new file of that name is whole, when the game ends by itself, or
+// after kQuiet without saving (or a save the player deleted would come back hours later).
 #include <chrono>
+#include <cstdint>
 #include <filesystem>
+#include <system_error>
 #include <vector>
 
 namespace cafe::unfinished
@@ -13,10 +19,17 @@ namespace cafe::unfinished
 // All but LastChange: only on the thread that does the work with files, or while there is none.
 // folders: those a game may write to. Puts back what an earlier run of the program left unfinished.
 void Begin(const std::vector<std::filesystem::path>& folders);
-void Changes(const std::filesystem::path& file);      // before it changes for the first time, or is made
-void Done(const std::filesystem::path& file);         // it is as the game wants it; also: removed, renamed
+// Before a file changes for the first time, or is made. An error: there is no copy, so it must not change.
+[[nodiscard]] std::error_code Changes(const std::filesystem::path& file);
+[[nodiscard]] std::error_code Remove(const std::filesystem::path& file);    // removes it: a file, or an empty folder
+void Done(const std::filesystem::path& file);         // it is as the game wants it; also: renamed
 void Undo(const std::filesystem::path& file);         // it could not be written: back to what it was (a new one stays as it is)
-bool End(bool cutOff);                                // true: what isn't done becomes what it was; false: it stays. Says whether there was any
+void Settle();                                        // forgets removed files after kQuiet; before every request
+
+enum class Ended { Whole, NewOnesGone, OldOnesBack, OldOnesMissing };       // OldOnesMissing: the next start tries again
+Ended End(bool cutOff);                               // true: what isn't done becomes what it was; false: it stays
+
+uint64_t LargestFile();                               // that the disk has room for: any, but in tests of a full one
 
 void Changed();                                       // the game is saving at this moment
 std::chrono::steady_clock::time_point LastChange();   // when it last did; from any thread
