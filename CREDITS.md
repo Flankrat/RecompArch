@@ -218,6 +218,9 @@ under GPL-2.0-or-later is tagged `last-gpl2-or-later`); see
   | `tools/mips/r5900.py`, `runtime/ps2/ee_isa.inc` | `pcsx2/R5900OpcodeTables.cpp` (commit af289635) | follows (which instructions exist, and their names) |
   | `runtime/ps2/vu_ops.h`, `vu_isa.inc` | `pcsx2/VUops.cpp`, `VUflags.cpp`, `x86/microVU_Lower.inl`, `x86/microVU_Misc.h` (commit af289635) | follows (what each vector unit instruction does and which bits name it; the steps and coefficients of the elementary functions, with corrections from recorded results), rewritten |
   | `runtime/ps2/vu.h`, `vu.cpp`, `ee_vu.cpp` | `pcsx2/VUops.cpp`, `VU0microInterp.cpp`, `VU0.cpp` (commit af289635) | follows (how long results take, what waits for what), rewritten |
+  | `tools/ps2/vu_find.py` | `pcsx2/Vif_Codes.cpp` (commit af289635) | follows (what the bits of the order MPG mean) |
+  | `runtime/ps2/ee_wide.h` | the same rules as `ee_float.h` (pull request 12001) | our own way to keep the exact numbers in doubles |
+  | `runtime/ps2/vu_built.h`, `tools/ps2/vu_translate.py` | `pcsx2/VUops.cpp`, `VUflags.cpp`, `VU1microInterp.cpp`, `x86/microVU.h`, `x86/microVU_Compile.inl` (commit af289635) | follows (how long results take, what waits for what; the idea of building a block once per state of the pipeline), rewritten |
 
 - **[ps2autotests](https://github.com/unknownbrackets/ps2autotests)** by its contributors (ISC): results
   recorded on a real console. `tools/ps2_test/fpu_hardware.inc` and `vu_hardware.inc` hold its results
@@ -258,6 +261,7 @@ under GPL-2.0-or-later is tagged `last-gpl2-or-later`); see
 | liblzma from [XZ Utils](https://tukaani.org/xz/) | compression (libarchive) | 0BSD |
 | [nlohmann/json](https://github.com/nlohmann/json) | JSON (mods, settings) | MIT |
 | [Monocypher](https://monocypher.org) 4.0.3 by Loup Vaillant and contributors | checking the signature of updates (Ed25519); encrypting the release key's file | BSD-2-Clause OR CC0-1.0 |
+| [DejaVu Sans](https://dejavu-fonts.github.io/) Bold by the DejaVu fonts team, from Bitstream Vera (Bitstream, Inc.) and the Arev fonts (Tavmjong Bah) | the boot ROM font served to GameCube games, a bitmap drawn from it by `tools/rom_font.py` (`runtime/hw/rom_font_ansi.inc`) | Bitstream Vera licence and Arev licence (DejaVu's own changes public domain); both notices in `licenses/rom-font-DejaVu-LICENSE.txt` |
 | [rcheevos](https://github.com/RetroAchievements/rcheevos) by RetroAchievements.org | RetroAchievements: login, achievement sets, unlocks, disc hashes | MIT |
 | MD5 from [rcheevos](https://github.com/RetroAchievements/rcheevos) (`src/rhash/md5.c`, v12.5.0), by L. Peter Deutsch (Aladdin Enterprises) | MD5 of mod downloads and of the USB figures' keys, on Linux and Android (Windows uses its own CNG) | zlib-style permissive licence (its notice is in the source file) |
 | SHA-1 by Steve Reid, [clibs/sha1](https://github.com/clibs/sha1) `sha1.c` at commit d651812 | SHA-1 of installed game files, mods and the USB figures' keys, on Linux and Android (Windows uses its own CNG) | public domain |
@@ -279,7 +283,7 @@ under GPL-2.0-or-later is tagged `last-gpl2-or-later`); see
 | [stb_image](https://github.com/nothings/stb) by Sean Barrett and contributors (inside `recomparch_kinect`) | decoding the Kinect for Xbox One's JPEG colour pictures | public domain (or MIT, its choice) |
 | [glslang](https://github.com/KhronosGroup/glslang) (vulkan-sdk-1.4.341.0; the GLSL front end only) | compiling the post-processing shaders (Dolphin's GLSL format) and Vulkan's native shaders to SPIR-V | BSD-3-Clause, BSD-2-Clause, MIT and Apache-2.0 (SPIRV-Tools' `hex_float.h` / `bitutils.h`), in its `LICENSE.txt`; its generated parser carries Bison's GPL-3.0 notice with Bison's exception, which lets it be used under any licence |
 | [SPIRV-Cross](https://github.com/KhronosGroup/SPIRV-Cross) (vulkan-sdk-1.4.341.0; core, GLSL and HLSL writers) | turning those shaders into HLSL/GLSL for each backend | MIT option of its Apache-2.0 OR MIT licence |
-| [Vulkan-Headers](https://github.com/KhronosGroup/Vulkan-Headers), [SPIRV-Headers](https://github.com/KhronosGroup/SPIRV-Headers) (build) | headers | MIT option of their dual licence |
+| [Vulkan-Headers](https://github.com/KhronosGroup/Vulkan-Headers), [SPIRV-Headers](https://github.com/KhronosGroup/SPIRV-Headers) (build; Vulkan's C headers also ship in the Windows build kit, for the original Xbox's graphics-card renderer) | headers | MIT option of their dual licence; Vulkan's C headers name Apache-2.0 only, and ship with its text |
 
 The Android app (`android/`) also has these, from Google's Maven repository:
 
@@ -360,12 +364,19 @@ licences: `0001-raster-depth-plane`, `0002-self-suspend-early-resume`, `0003-ras
 `0006-present-hook`, `0008-kernel-log-path`, `0009-posix-get-thread-id` (the thread ID on
 Linux, batch 11), `0010-mingw-xaudio2-default-library` (the MinGW-w64 build's link),
 `0011-guest-priorities-above-the-host-s-ordinary-threads` (a title's workers get the processor on
-a busy PC), `0030-leave-out-what-no-game-uses` and
-`0040-waking-waiting-and-timing-out-in-the-console-s-order` (threads and USB) change xboxrecomp's own files (MIT), and so do the
+a busy PC), `0020-frame-capture-and-times`, `0021-raw-render-back-end` (what RecompArch's own
+graphics-card renderer, `cores/xbox/gpu/`, is given), `0022-show-a-frame-when-it-is-finished`,
+`0023-answer-kickoffs-at-every-command`, `0025-blend-skinned-vertices`,
+`0026-read-the-other-channel-orders`, `0027-dot-product-texture-coordinates`,
+`0028-two-dimensional-copies`, `0029-surfaces-of-five-bits-a-colour`,
+`0030-leave-out-what-no-game-uses` and
+`0040-waking-waiting-and-timing-out-in-the-console-s-order` (threads and USB) change xboxrecomp's
+own files (MIT), and so do the
 single comment lines in `cores/xbox/toolkit-edits.json`;
 `0004-mute-opens-no-audio-device`, `0005-meter-the-final-mix` and `0007-apu-mix-sink` change
 `src/apu/apu_core.c`, which comes from xemu, so those patches are under LGPL-2.1-or-later like
-the file they change.
+the file they change; `0024-load-the-encode-processors-program` changes `src/apu/apu_dsp.c` and is
+under LGPL-2.1-or-later for the same reason.
 The patches in `cores/x360/patches/rexglue/` are changes to ReXGlue's files and stay under
 ReXGlue's licence, BSD-3-Clause (written by RecompArch's contributors):
 `0001-gpu-frame-export-hand-each-title-frame-to-the-host-p.patch` (the frame export: each
@@ -429,7 +440,7 @@ routine (Copyright (c) 2005, GPL-2.0-or-later, used under GPL-3.0-or-later; comp
 [Moira](https://github.com/dirkwhoffmann/Moira) 990e3d57, `Tests/ThirdParty/UAE/src/newcpu_common.cpp`). The count of legal opcodes was
 compared with [Musashi](https://github.com/kstenerud/Musashi) by Karl Stenerud (MIT). The tests and Musashi aren't part of the repository.
 
-### PlayStation Vita (first stage: reading files and decoding; no game runs yet)
+### PlayStation Vita (first stages: simple homebrew runs in our tests; not in the program yet)
 
 - **[Vita3K](https://github.com/Vita3K/Vita3K)** by the Vita3K team (GPL-2.0-or-later, used here under
   GPL-3.0-or-later): the reference for the PlayStation Vita. Ported files keep its header.
@@ -437,13 +448,20 @@ compared with [Musashi](https://github.com/kstenerud/Musashi) by Karl Stenerud (
   | RecompArch | From Vita3K (commit 187b09e) | How |
   |---|---|---|
   | `tools/vita/relocations.py` | `vita3k/kernel/src/relocation.cpp` | ported to Python, adapted |
+  | how message pipes behave, in `runtime/vita/kernel/vita_kernel.cpp` | `vita3k/kernel/src/sync_primitives.cpp` (`MsgPipe`) | the behaviour only, no code |
   | `tools/vita/system_functions.txt` | `vita3k/nids/include/nids/nids.inc`, `vita3k/modules/` | written by `tools/vita/survey.py`: names and numbers of system functions, and which ones Vita3K has its own version of |
+  | seven error numbers in `runtime/vita/kernel/vita_kernel.h` | `vita3k/kernel/include/kernel/types.h` | the numbers only, no code |
 
 - [UVLoader](https://github.com/yifanlu/UVLoader) by Yifan Lu (Apache-2.0): two of the cases in that file (writing
-  addresses into Thumb instructions) come from it by way of Vita3K.
+  addresses into Thumb instructions) come from it by way of Vita3K. The licence's text, as UVLoader ships it:
+  `data/licenses/UVLoader-Apache-2.0.txt`.
 
 - [vita-toolchain](https://github.com/vitasdk/vita-toolchain) by the VitaSDK contributors (MIT): the layout of the
   Vita's program files (`src/self.h`, `src/sce-elf-defs.h`), read as documentation; no code from it is used.
+- [VitaSDK's headers](https://github.com/vitasdk/vita-headers) by the VitaSDK contributors (MIT): names, numbers and structures of the
+  system functions in `runtime/vita/kernel/`, read as documentation; nothing is copied from them.
+- [PPSSPP](https://github.com/hrydgard/ppsspp) (GPL-2.0-or-later): one behaviour, that clearing an event flag keeps the bits it is given
+  (`Core/HLE/sceKernelEventFlag.cpp`, commit 161d8cf; the PSP's, taken over for the Vita). No code.
 
 ### Hitachi SuperH: SH-4 and SH-2 (in development, `tools/superh/`, `runtime/superh/`)
 
@@ -496,6 +514,14 @@ What SHA, SHX, SHY and TAS store when the console has just stopped the processor
 `tools/m6502/semantics.py`) was learned from [MesenCE](https://github.com/nesdev-org/MesenCE)'s `Core/NES/NesCpu.h` (b21adf2,
 GPL-3.0-or-later); so was its other way with an NMI at a branch, a build switch for comparisons with it. Checked with
 [SingleStepTests/65x02](https://github.com/SingleStepTests/65x02) (MIT), which isn't part of the repository.
+
+### NEC V30MZ (in development, `tools/v30mz/`, `runtime/v30mz/`)
+
+The WonderSwan's processor follows [MesenCE](https://github.com/nesdev-org/MesenCE) (Copyright (C) 2014-2026 Sour, 2026
+contributors, GPL-3.0-or-later), commit b21adf2: `Core/WS/WsCpu.cpp` for what each instruction does, the flags the manual
+leaves open, the order of accesses and the clocks, `Core/WS/WsCpuPrefetch.cpp` for the bytes fetched ahead. It is written
+anew as a description that both an interpreter and a recompiler are made from. Nothing in a release uses it yet. It is
+compared with MesenCE, and with [SingleStepTests/v20](https://github.com/SingleStepTests/v20) (MIT), outside the repository.
 
 ### NEC V810 (in development, `tools/v810/`, `runtime/v810/`)
 

@@ -23,13 +23,20 @@
 #endif
 
 /* key              xboxrecomp switch
+ * renderer         RECOMP_XBOX_GPU=1 (gpu): RecompArch's own renderer (cores/xbox/gpu); the software one
+ *                  takes over by itself when that can't be used (family.c)
  * texture_filter   RECOMP_TEX_BILINEAR=1 (bilinear), RECOMP_TEX_ANISO=8|16 (anisotropic)
  * widescreen       RECOMP_VIDEO_WIDESCREEN=1
  * raster_threads   RECOMP_RASTER_THREADS=<n> (0: not set, xboxrecomp chooses)
  * hrtf             RECOMP_APU_HRTF=0 when off */
 static const RaSetting kRaXboxSettings[] = {
+    { "renderer", "Renderer",
+      "What draws the game. Software: the processor, exact but slow in busy scenes. Graphics card: much faster, new "
+      "and tested with few games so far; it needs Vulkan 1.3. If it can't be used, the software renderer takes over.",
+      "graphics", RA_SETTING_CHOICE, "software",
+      "software=Software (as before)|gpu=Graphics card (new)", 0, 0, 0 },
     { "texture_filter", "Texture filtering",
-      "How the software renderer samples textures. Nearest is the sharp, blocky look the game gets without "
+      "How textures are sampled where the game leaves it open. Nearest is the sharp, blocky look the game gets without "
       "filtering; bilinear smooths; anisotropic also keeps slanted surfaces sharp and is slower.",
       "graphics", RA_SETTING_CHOICE, "nearest",
       "nearest=Nearest (as before)|bilinear=Bilinear|aniso8=Anisotropic 8x|aniso16=Anisotropic 16x", 0, 0, 0 },
@@ -38,7 +45,7 @@ static const RaSetting kRaXboxSettings[] = {
       "it draw 16:9; others ignore it.",
       "graphics", RA_SETTING_BOOL, "0", 0, 0, 0, 0 },
     { "raster_threads", "Renderer threads",
-      "Threads the software renderer draws with. 0: chosen for this computer (it leaves a few cores for the game).",
+      "Threads the software renderer draws with (the graphics card doesn't use this). 0: chosen for this computer (it leaves a few cores for the game).",
       "graphics", RA_SETTING_INT, "0", 0, 0, 64, 0 },
     { "hrtf", "3D sound (HRTF)",
       "The console's 3D sound processing for voices placed around the player. Off: those voices play flat.",
