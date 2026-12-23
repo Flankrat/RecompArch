@@ -238,11 +238,13 @@ int retro_code_write_missed(const RetroCode* c, const char* path)
     add_line(&all, head, sizeof head - 1);
     char text[64 + RETRO_MAX_SNAPSHOT * 2 + 64];
     FILE* f = open_file(path, 0);
+    size_t size = 0;
     if (f)
     {
         while (fgets(text, sizeof text, f))
         {
             size_t n = strcspn(text, "\r\n");
+            size += n + 1;
             if (n) add_line(&all, text, n);
         }
         fclose(f);
@@ -258,9 +260,10 @@ int retro_code_write_missed(const RetroCode* c, const char* path)
     for (uint32_t i = 0; i < c->ram_count; i++)
     {
         const RamNote* r = &c->ram[i];
+        if (size >= RETRO_MAX_LIST) break;
         int n = snprintf(text, sizeof text, "%s ram %x %x %x ", c->name, (unsigned)r->address, r->state, (unsigned)r->first);
         for (uint32_t b = 0; b < r->length; b++) n += snprintf(text + n, sizeof text - (size_t)n, "%02x", r->bytes[b]);
-        added += add_line(&all, text, (size_t)n);
+        if (add_line(&all, text, (size_t)n)) added++, size += (size_t)n + 1;
     }
     int ok = 1;
     if (added)

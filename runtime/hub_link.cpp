@@ -248,12 +248,15 @@ void Thread()
 
 void HubLink_Start()
 {
-    Config_ReadInUse(s_fileConfig);
+    HubLink_Init();
     LOG_INFO("hub: playing for the hub (commands on the input)");
     std::thread(Thread).detach();
 }
 
-void HubLink_Init() { Config_ReadInUse(s_fileConfig); }
+void HubLink_Init()
+{
+    if (!Config_ReadInUse(s_fileConfig)) s_fileConfig = g_config;
+}
 
 void HubLink_Command(const std::string& cmd) { Command(cmd); }
 

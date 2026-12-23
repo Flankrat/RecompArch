@@ -2,7 +2,12 @@
 // Tests for psp_plain and the adapted PPSSPP decryption. Every key here is MADE UP (bytes from a counter); no real value.
 #include "psp_plain.h"
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
+#include <ctime>
+#include <filesystem>
+#include <fstream>
+#include <iterator>
 #include <set>
 #if RECOMP_PLAYER_KEYS
 #include "psp_decrypt/psp_key_slots.h"
@@ -44,27 +49,41 @@ static PspKeySlot* Slot(const char* name)
     return nullptr;
 }
 
+// Puts every value of keys (of its slot's size) into its slot; WipeSlots empties all slots again
+static void LoadSlots(const NamedKeys& keys)
+{
+    for (auto& [name, v] : keys) { PspKeySlot* s = Slot(name.c_str()); if (s && v.size() == s->size) { std::memcpy(s->buf, v.data(), s->size); s->loaded = 1; } }
+}
+static void WipeSlots()
+{
+    size_t n; PspKeySlot* s = psp_kirk_slots(&n);
+    for (size_t i = 0; i < n; i++) { std::memset(s[i].buf, 0, s[i].size); s[i].loaded = 0; }
+    s = psp_prx_slots(&n);
+    for (size_t i = 0; i < n; i++) { std::memset(s[i].buf, 0, s[i].size); s[i].loaded = 0; }
+}
+
 // The three values a file with tag 0xE92410F0 needs: the KIRK 1 key, the KIRK key row its code names (0x40), its tag's value
 static const char* const kRoundTripNeeds[] = {"psp_kirk_kirk1_key", "psp_kirk_vault_40", "psp_prx_drmkeys_6XX_1"};
 
 // Our own encrypter, TEST ONLY and with MADE-UP values: makes a type-2 encrypted program from a plain one by running
-// pspDecryptType2 (PrxDecrypter.cpp) backwards. n = elf.size() must be a multiple of 16.
+// pspDecryptType2 (PrxDecrypter.cpp) backwards. n = elf.size(); the body is padded to a multiple of 16 (KIRK encrypts
+// whole 16-byte blocks), the program's own length n stands in the headers.
 // tag/code/seed_name: the table-2 row it encrypts for (default: tag 0xE92410F0, KIRK row 0x40, drmkeys_6XX_1).
 // Every value in keys is put in its slot for the encryption and wiped afterwards.
 static PspBytes EncryptType2(const PspBytes& elf, const NamedKeys& keys, const char* module, uint32_t stated_size = 0,
                              uint32_t tag = 0xE92410F0, int code = 0x40, const char* seed_name = "psp_prx_drmkeys_6XX_1")
 {
-    for (auto& [name, v] : keys) { PspKeySlot* s = Slot(name.c_str()); if (s && v.size() == s->size) { std::memcpy(s->buf, v.data(), s->size); s->loaded = 1; } }
+    LoadSlots(keys);
     const u8* seed = (const u8*)Slot(seed_name)->buf;
-    const size_t n = elf.size();
+    const size_t n = elf.size(), padded = (n + 15) & ~(size_t)15;
     // The open header the file starts with: marker, module name, plain length
-    PspBytes f(0x150 + n, 0);
+    PspBytes f(0x150 + padded, 0);
     std::memcpy(f.data(), "~PSP", 4);
     std::memcpy(f.data() + 0x0A, module, std::strlen(module));
     uint32_t n32 = (uint32_t)n, stated = stated_size ? stated_size : n32;
     std::memcpy(f.data() + 0x28, &stated, 4);   // the plain length the open header states (a test may state a wrong one)
     // 1. A KIRK 1 block: header with this file's own AES and CMAC keys (made up), the open header, the program
-    std::vector<u8> blk(0x90 + 0x80 + n, 0), enc(blk.size());
+    std::vector<u8> blk(0x90 + 0x80 + padded, 0), enc(blk.size());
     for (int i = 0; i < 32; i++) blk[i] = (u8)(0xA0 + i);
     KIRK_CMD1_HEADER* h = (KIRK_CMD1_HEADER*)blk.data();
     h->mode = KIRK_MODE_CMD1; h->data_size = n32; h->data_offset = 0x80;
@@ -101,7 +120,7 @@ static PspBytes EncryptType2(const PspBytes& elf, const NamedKeys& keys, const c
     std::memcpy(f.data() + 0xCC, kh + 0x3C, 4);
     std::memcpy(f.data() + 0xB0, enc.data() + 0x70, 0x10);
     std::memcpy(f.data() + 0xD0, &tag, 4);
-    std::memcpy(f.data() + 0x150, enc.data() + 0x110, n);
+    std::memcpy(f.data() + 0x150, enc.data() + 0x110, padded);
     for (auto& [name, v] : keys) { PspKeySlot* s = Slot(name.c_str()); if (s) { std::memset(s->buf, 0, s->size); s->loaded = 0; } }
     return f;
 }
@@ -157,12 +176,48 @@ static void RoundTrip()
         PspDecrypt r = PspPlain_Decrypt(cut, keys, plain, missing);
         if (r != PspDecrypt::WrongValues || !plain.empty() || !missing.empty()) { CHECK(r == PspDecrypt::WrongValues && plain.empty() && missing.empty()); std::printf("  cut to %zu bytes\n", len); break; }
     }
-    // pspDecryptPRX itself refuses an output buffer smaller than the file and a file smaller than its header
+    // pspDecryptPRX itself refuses an output buffer smaller than the file and a file smaller than its header. The
+    // slots are filled with the made-up values first (LoadSlots), so every type's tag lookup succeeds and the call
+    // really reaches the size checks: with empty slots it returned at the lookup and the guard went untested.
     {
-        PspBytes out(f.size() - 1);
-        CHECK(pspDecryptPRX(f.data(), out.data(), (u32)f.size(), (u32)out.size()) < 0);
+        LoadSlots(keys);
+        PspBytes in = f, out(f.size() - 1);
+        CHECK(pspDecryptPRX(in.data(), out.data(), (u32)in.size(), (u32)out.size()) < 0);
         PspBytes small(0x100), out2(0x200);
         CHECK(pspDecryptPRX(small.data(), out2.data(), (u32)small.size(), (u32)out2.size()) < 0);
+        // the same call with room enough opens it: the refusal above was the size check, not a missing value
+        PspBytes in2 = f, out3(f.size() + 0x10);
+        CHECK(pspDecryptPRX(in2.data(), out3.data(), (u32)f.size(), (u32)out3.size()) == (int)elf.size());
+        CHECK(std::equal(elf.begin(), elf.end(), out3.begin()));
+        WipeSlots();
+    }
+}
+
+// A program whose length isn't a multiple of 16. KIRK encrypts and reads its data rounded up to 16 bytes, and its check
+// value covers that padding: a padded file opens to exactly the program, also with extra bytes after it; a file cut to
+// the program's own length is refused and never read past (kirk_cmd1_fits checks the block against the file's own bytes).
+static void OddLengths()
+{
+    NamedKeys keys = MadeUp();
+    std::vector<std::string> missing; PspBytes plain;
+    for (size_t n : {0x3F5u, 0x401u, 0x40Fu})
+    {
+        PspBytes elf(n, 0);
+        for (size_t i = 0; i < n; i++) elf[i] = (u8)(i * 11 + 1);
+        std::memcpy(elf.data(), "\x7f" "ELF", 4); std::memcpy(elf.data() + 0x100, "OddLengthModule", 15);
+        PspBytes f = EncryptType2(elf, keys, "OddLengthModule");      // body padded to 16, as KIRK writes it
+        CHECK(f.size() == 0x150 + ((n + 15) & ~(size_t)15));
+        CHECK(PspPlain_Decrypt(f, keys, plain, missing) == PspDecrypt::Ok && plain == elf);
+        // a file whose own length isn't a multiple of 16 either (bytes after the body): opens the same
+        PspBytes tail = f; tail.insert(tail.end(), 7, 0xEE);
+        CHECK(tail.size() % 16 != 0);
+        CHECK(PspPlain_Decrypt(tail, keys, plain, missing) == PspDecrypt::Ok && plain == elf);
+        // the body cut to the program's own length (its last block's padding gone): refused, nothing read past the
+        // file (ASan), never a program with a wrong end
+        PspBytes cut(f.begin(), f.begin() + 0x150 + n);
+        CHECK(cut.size() % 16 != 0);
+        PspDecrypt r = PspPlain_Decrypt(cut, keys, plain, missing);
+        CHECK(r == PspDecrypt::WrongValues && plain.empty());
     }
 }
 
@@ -383,6 +438,218 @@ static void SharedTagOpensWithoutUnusedValue()
 }
 #endif
 
+// A folder of this test's own for keys/ (removed at the end)
+static std::filesystem::path TestFolder()
+{
+    static const std::filesystem::path p = std::filesystem::temp_directory_path() /
+                                           ("recomparch_psp_key_test_" + std::to_string((unsigned long long)std::rand()) + "_" +
+                                            std::to_string((unsigned long long)std::time(nullptr)));
+    return p;
+}
+static void WriteFile(const std::filesystem::path& p, const std::string& s)
+{
+    std::filesystem::create_directories(p.parent_path());
+    std::ofstream f(p, std::ios::binary | std::ios::trunc);
+    f.write(s.data(), (std::streamsize)s.size());
+}
+[[maybe_unused]] static std::string ReadFile(const std::filesystem::path& p)   // (only the build with player keys)
+{
+    std::ifstream f(p, std::ios::binary);
+    return std::string(std::istreambuf_iterator<char>(f), std::istreambuf_iterator<char>());
+}
+
+// The PSP's row in player_key.h: keys/psp.key, a named key file without a hash (made-up values only)
+static void KeyFileRow()
+{
+    namespace fs = std::filesystem;
+    const PlayerKeyInfo& info = PlayerKey_Info(PlayerKey::Psp);
+    CHECK(std::string(info.file) == "psp.key" && std::string(info.console) == "PSP" && info.copy);
+    CHECK(PlayerKey_Named(PlayerKey::Psp) && PlayerKey_FileOnly(PlayerKey::Psp) && PlayerKey_Size(PlayerKey::Psp) == 0);
+    CHECK(!PlayerKey_Named(PlayerKey::Wii) && !PlayerKey_FileOnly(PlayerKey::Wii) && !PlayerKey_Named(PlayerKey::Xbox360));
+    CHECK(!PlayerKey_Info(PlayerKey::Wii).copy && !PlayerKey_Info(PlayerKey::Xbox360).copy);
+    PlayerKey_SetFolder(TestFolder());
+    CHECK(PlayerKey_Path(PlayerKey::Psp) == TestFolder() / "keys" / "psp.key");
+    // the fixed form: only psp_ lines, sorted, hex in capitals; other consoles' and unknown lines are not kept
+    KeyBytes k;
+    CHECK(PlayerKey_Parse(PlayerKey::Psp, "# made up\npsp_b = 0a 0b\nwii_common = 00112233\npsp_a=ff\n", k));
+    CHECK(std::string(k.begin(), k.end()) == "psp_a = FF\npsp_b = 0A0B\n");
+    CHECK(PlayerKey_Check(PlayerKey::Psp, k));
+    // not the fixed form (an extra line, lower case, another prefix): not a stored key
+    for (const char* bad : {"psp_a = FF\npsp_b = 0A0B\nother = 00\n", "psp_a = ff\n", "wii_common = 00\n", "", "psp_a = FF"})
+    { KeyBytes b(bad, bad + std::strlen(bad)); CHECK(!PlayerKey_Check(PlayerKey::Psp, b)); }
+    // refused: no psp_ line, a broken line, a value twice with different digits, an odd number of digits
+    for (const char* bad : {"wii_common = 00112233\n", "psp_a = FF\nnot a line\n", "psp_a = 00\npsp_a = 01\n", "psp_a = 0\n", ""})
+        CHECK(!PlayerKey_Parse(PlayerKey::Psp, bad, k));
+    // files: text with a UTF-8 mark or as UTF-16 (Notepad); an empty file is never "the bytes themselves" (size 0)
+    const fs::path f = TestFolder() / "pick" / "mine.txt";
+    WriteFile(f, "\xEF\xBB\xBFpsp_a = 01\r\npsp_c = 0203\r\n");
+    CHECK(PlayerKey_ParseFile(PlayerKey::Psp, f, k) && std::string(k.begin(), k.end()) == "psp_a = 01\npsp_c = 0203\n");
+    CHECK(PlayerKey_ParseMessage(PlayerKey::Psp, f).empty());
+    WriteFile(f, std::string("\xFF\xFE" "p\0s\0p\0_\0a\0=\0" "0\0" "1\0", 18));
+    CHECK(PlayerKey_ParseFile(PlayerKey::Psp, f, k) && std::string(k.begin(), k.end()) == "psp_a = 01\n");
+    WriteFile(f, "");
+    CHECK(!PlayerKey_ParseFile(PlayerKey::Psp, f, k));
+    WriteFile(f, "psp_a = 01\nthis isn't one\n");
+    CHECK(!PlayerKey_ParseFile(PlayerKey::Psp, f, k) && PlayerKey_ParseMessage(PlayerKey::Psp, f).find("Line 2") != std::string::npos);
+    // the line number counts every line of the file, comments and blank lines too (as an editor shows it)
+    WriteFile(f, "# c\n\npsp_a = 01\nbad\n");
+    CHECK(PlayerKey_ParseMessage(PlayerKey::Psp, f).find("Line 4") != std::string::npos);
+    WriteFile(f, "wii_common = 00112233\n");
+    CHECK(PlayerKey_ParseMessage(PlayerKey::Psp, f) == "That file doesn't hold PSP keys. It needs a line for each: name = hex digits.");
+    WriteFile(f, "psp_a = 0011\npsp_a = 0012\n");
+    CHECK(PlayerKey_ParseMessage(PlayerKey::Psp, f).find("psp_a is in the file twice") != std::string::npos);
+    CHECK(!PlayerKey_ParseMessage(PlayerKey::Psp, TestFolder() / "pick" / "none.txt").empty());   // not there
+    // the "missing" words: recognised as the PSP's, never as another key's (each key's own words)
+    PlayerKey which = PlayerKey::Wii;
+    const std::string need = PlayerKey_NeededError(PlayerKey::Psp, "This PSP game");
+#if RECOMP_PLAYER_KEYS
+    CHECK(need == "This PSP game is encrypted: the PSP key file is needed.");
+    CHECK(PlayerKey_IsMissingError(need, &which) && which == PlayerKey::Psp);
+    CHECK(PlayerKey_ShownError(need) == need);
+    // a reader's own message with the PSP's words is shown as the PSP's (ShownError goes through every row, the PSP's too)
+    CHECK(PlayerKey_ShownError(PlayerKey_NeededError(PlayerKey::Psp, "x")) == need);
+    CHECK(PlayerKey_ShownError("Reading x failed: the PSP key file is needed.") == need);
+    CHECK(PlayerKey_IsMissingError(PlayerKey_NeededError(PlayerKey::Wii, "x"), &which) && which == PlayerKey::Wii);
+    CHECK(PlayerKey_IsMissingError(PlayerKey_NeededError(PlayerKey::Xbox360, "x"), &which) && which == PlayerKey::Xbox360);
+    // saved: written beside, then put in place; nothing left beside it; read back the same; replaced whole
+    CHECK(!PlayerKey_Have(PlayerKey::Psp));
+    std::string error;
+    CHECK(PlayerKey_Parse(PlayerKey::Psp, "psp_b = 0a0b\npsp_a = ff\n", k) && PlayerKey_Save(PlayerKey::Psp, k, error) && error.empty());
+    fs::path part = PlayerKey_Path(PlayerKey::Psp); part += ".new";
+    CHECK(PlayerKey_Have(PlayerKey::Psp) && !fs::exists(part) && ReadFile(PlayerKey_Path(PlayerKey::Psp)) == "psp_a = FF\npsp_b = 0A0B\n");
+    KeyBytes back;
+    CHECK(PlayerKey_Load(PlayerKey::Psp, back) && back == k);
+    CHECK(PlayerKey_Parse(PlayerKey::Psp, "psp_z = 01\n", k) && PlayerKey_Save(PlayerKey::Psp, k, error));
+    CHECK(ReadFile(PlayerKey_Path(PlayerKey::Psp)) == "psp_z = 01\n" && !fs::exists(part));
+    // a file put there by hand, as text in any form, is read too
+    WriteFile(PlayerKey_Path(PlayerKey::Psp), "# by hand\npsp_q = 0102\n");
+    CHECK(PlayerKey_Load(PlayerKey::Psp, back) && std::string(back.begin(), back.end()) == "psp_q = 0102\n");
+    // never stored: not the fixed form (a caller handing over raw text), or nothing of the PSP's in it
+    KeyBytes raw{'p', 's', 'p', '_', 'a', '=', 'f', 'f'};
+    CHECK(!PlayerKey_Save(PlayerKey::Psp, raw, error) && error == "That isn't the PSP key file.");
+    // a key file that can't be put in place (a folder of its name): refused, the part file cleaned up
+    fs::remove(PlayerKey_Path(PlayerKey::Psp));
+    fs::create_directories(PlayerKey_Path(PlayerKey::Psp) / "x");
+    CHECK(PlayerKey_Parse(PlayerKey::Psp, "psp_a = 01\n", k) && !PlayerKey_Save(PlayerKey::Psp, k, error));
+    CHECK(error.find("couldn't be saved") != std::string::npos && !fs::exists(part));
+    fs::remove_all(PlayerKey_Path(PlayerKey::Psp));
+    // never written in place: with the part file's name taken (a folder), saving fails and the old key file stays byte
+    // for byte (a save that wrote straight into psp.key would have replaced it)
+    WriteFile(PlayerKey_Path(PlayerKey::Psp), "psp_old = 0102\n");
+    fs::create_directories(part / "x");
+    CHECK(PlayerKey_Parse(PlayerKey::Psp, "psp_new = 03\n", k) && !PlayerKey_Save(PlayerKey::Psp, k, error));
+    CHECK(ReadFile(PlayerKey_Path(PlayerKey::Psp)) == "psp_old = 0102\n");
+    fs::remove_all(part);
+    CHECK(PlayerKey_Parse(PlayerKey::Psp, "psp_new = 03\n", k) && PlayerKey_Save(PlayerKey::Psp, k, error));
+#ifndef _WIN32
+    // a saved key file is the player's own: only the owner reads and writes it (0600)
+    CHECK((fs::status(PlayerKey_Path(PlayerKey::Psp)).permissions() & fs::perms::all) == (fs::perms::owner_read | fs::perms::owner_write));
+#endif
+    // a value the decryption knows, of the wrong size: refused when the file is saved, naming the value (psp_plain's
+    // check, PlayerKey_SetValueCheck); the old file stays. Names it doesn't know are kept.
+    CHECK(PlayerKey_Parse(PlayerKey::Psp, "psp_kirk_kirk1_key = 0011\npsp_later = 01\n", k) && !PlayerKey_Save(PlayerKey::Psp, k, error));
+    CHECK(error == "The value psp_kirk_kirk1_key has 4 hex digits; it needs 32." && ReadFile(PlayerKey_Path(PlayerKey::Psp)) == "psp_new = 03\n");
+    {
+        std::string ok16 = "psp_kirk_kirk1_key = "; for (int i = 0; i < 16; i++) ok16 += "0a"; ok16 += "\npsp_later = 01\n";
+        CHECK(PlayerKey_Parse(PlayerKey::Psp, ok16, k) && PlayerKey_Save(PlayerKey::Psp, k, error));
+        CHECK(ReadFile(PlayerKey_Path(PlayerKey::Psp)).find("psp_later = 01\n") != std::string::npos);
+    }
+    fs::remove(PlayerKey_Path(PlayerKey::Psp));
+#else
+    CHECK(need == "This PSP game is encrypted, which this version of the program doesn't read.");
+    CHECK(!PlayerKey_IsMissingError(need, &which));
+    std::string error;
+    CHECK(PlayerKey_Parse(PlayerKey::Psp, "psp_a = 01\n", k) && !PlayerKey_Save(PlayerKey::Psp, k, error));
+    CHECK(!fs::exists(PlayerKey_Path(PlayerKey::Psp)));
+    WriteFile(PlayerKey_Path(PlayerKey::Psp), "psp_a = 01\n");   // even one put there by hand isn't read
+    CHECK(!PlayerKey_Have(PlayerKey::Psp));
+    fs::remove(PlayerKey_Path(PlayerKey::Psp));
+#endif
+    PlayerKey_Wipe(k.data(), k.size());
+}
+
+// The three ways together (PspPlain_Open): BOOT.BIN, the decrypted copy (every build), the stored key file
+static void OpenWays()
+{
+    namespace fs = std::filesystem;
+    PlayerKey_SetFolder(TestFolder());
+    fs::remove(PlayerKey_Path(PlayerKey::Psp));
+    PspBytes elf(0x400, 0);
+    for (size_t i = 0; i < elf.size(); i++) elf[i] = (uint8_t)(i * 5 + 9);
+    std::memcpy(elf.data(), "\x7f" "ELF", 4); std::memcpy(elf.data() + 0x100, "OpenWaysModule", 14);
+    PspBytes plain;
+    // a plain program needs nothing; junk that is neither is refused
+    PspOpenResult r = PspPlain_Open(elf, nullptr, nullptr, false, plain);
+    CHECK(r.what == PspOpen::Plain && plain == elf);
+    r = PspPlain_Open(PspBytes(0x400, 3), nullptr, nullptr, false, plain);
+    CHECK(r.what == PspOpen::Refused && plain.empty() && r.message == "This file is damaged.");
+#if RECOMP_PLAYER_KEYS
+    NamedKeys keys = MadeUp();
+    PspBytes enc = EncryptType2(elf, keys, "OpenWaysModule");
+#else
+    PspBytes enc = Header(0x12345678, "OpenWaysModule", (uint32_t)elf.size(), 0x600);
+#endif
+    // 1. a plain BOOT.BIN is taken first; one of zeros isn't
+    r = PspPlain_Open(enc, &elf, nullptr, false, plain);
+    CHECK(r.what == PspOpen::Plain && plain == elf);
+    PspBytes zeros(0x400, 0);
+    // 3. no key file stored: the prompt, saying the key file is needed (ON) or not read (OFF), and that a copy works
+    r = PspPlain_Open(enc, &zeros, nullptr, false, plain);
+    CHECK(r.what == PspOpen::AskKeyOrCopy && plain.empty() && r.message.find("A decrypted copy of its program works too.") != std::string::npos);
+    PlayerKey which = PlayerKey::Wii;
+    CHECK(PlayerKey_IsMissingError(r.message, &which) == (bool)RECOMP_PLAYER_KEYS);
+    if (RECOMP_PLAYER_KEYS) CHECK(which == PlayerKey::Psp);
+    // 2. the decrypted copy, in every build: right one taken; another game's refused; another length asked first
+    r = PspPlain_Open(enc, nullptr, &elf, false, plain);
+    CHECK(r.what == PspOpen::Plain && plain == elf);
+    PspBytes longer = elf; longer.resize(elf.size() + 16);
+    r = PspPlain_Open(enc, nullptr, &longer, false, plain);
+    CHECK(r.what == PspOpen::AskOtherVersion && plain.empty() && r.message.find("Use it anyway?") != std::string::npos);
+    r = PspPlain_Open(enc, nullptr, &longer, true, plain);
+    CHECK(r.what == PspOpen::Plain && plain == longer);
+    PspBytes other = elf; std::memcpy(other.data() + 0x100, "SomethingElse!", 14);
+    r = PspPlain_Open(enc, nullptr, &other, true, plain);
+    CHECK(r.what == PspOpen::Refused && plain.empty() && r.message.find("another game") != std::string::npos);
+    r = PspPlain_Open(enc, nullptr, &enc, true, plain);
+    CHECK(r.what == PspOpen::Refused && r.message == "This copy is still encrypted.");
+    // BOOT.BIN comes before the copy: with both (a copy of another length, which alone would ask first) BOOT.BIN is taken
+    r = PspPlain_Open(enc, &elf, &longer, false, plain);
+    CHECK(r.what == PspOpen::Plain && plain == elf);
+#if RECOMP_PLAYER_KEYS
+    // 3. with the made-up key file stored (as the prompt or the setup screen saves it): opens to the program
+    std::string text;
+    for (auto& [name, v] : keys) { text += name + " ="; for (uint8_t b : v) { char h[4]; std::snprintf(h, sizeof h, " %02x", b); text += h; } text += "\n"; }
+    KeyBytes kb; std::string error;
+    CHECK(PlayerKey_Parse(PlayerKey::Psp, text, kb) && PlayerKey_Save(PlayerKey::Psp, kb, error));
+    r = PspPlain_Open(enc, &zeros, nullptr, false, plain);
+    CHECK(r.what == PspOpen::Plain && plain == elf && r.message.empty() && r.missing.empty());
+    // a stored file without a value this game needs: the prompt again, naming it
+    NamedKeys less = keys; less.erase("psp_kirk_vault_40");
+    text.clear();
+    for (auto& [name, v] : less) { text += name + " ="; for (uint8_t b : v) { char h[4]; std::snprintf(h, sizeof h, " %02x", b); text += h; } text += "\n"; }
+    CHECK(PlayerKey_Parse(PlayerKey::Psp, text, kb) && PlayerKey_Save(PlayerKey::Psp, kb, error));
+    r = PspPlain_Open(enc, nullptr, nullptr, false, plain);
+    CHECK(r.what == PspOpen::AskKeyOrCopy && plain.empty() && r.missing.size() == 1 && r.missing[0] == "psp_kirk_vault_40");
+    CHECK(r.message == "This game needs a value that isn't in your key file: psp_kirk_vault_40.");
+    // a stored file with a wrong value: the prompt, "don't open"
+    NamedKeys wrong = keys; wrong["psp_kirk_vault_40"][0] ^= 1;
+    text.clear();
+    for (auto& [name, v] : wrong) { text += name + " ="; for (uint8_t b : v) { char h[4]; std::snprintf(h, sizeof h, " %02x", b); text += h; } text += "\n"; }
+    CHECK(PlayerKey_Parse(PlayerKey::Psp, text, kb) && PlayerKey_Save(PlayerKey::Psp, kb, error));
+    r = PspPlain_Open(enc, nullptr, nullptr, false, plain);
+    CHECK(r.what == PspOpen::AskKeyOrCopy && plain.empty() && r.message.find("don't open this game") != std::string::npos);
+    CHECK(!PlayerKey_IsMissingError(r.message));   // (AskKeyOrCopy, but not the "key file is needed" words: see psp_plain.h)
+    // the stored key file comes last: with that wrong file stored, a usable BOOT.BIN and a copy each still give the program
+    r = PspPlain_Open(enc, &elf, nullptr, false, plain);
+    CHECK(r.what == PspOpen::Plain && plain == elf);
+    r = PspPlain_Open(enc, nullptr, &elf, false, plain);
+    CHECK(r.what == PspOpen::Plain && plain == elf);
+    PlayerKey_Wipe(kb.data(), kb.size()); PlayerKey_Wipe(text.data(), text.size()); PlayerKey_WipeNamed(keys);
+    PlayerKey_WipeNamed(less); PlayerKey_WipeNamed(wrong);
+    fs::remove(PlayerKey_Path(PlayerKey::Psp));
+#endif
+}
+
 int main()
 {
     std::string err; NamedKeys k;
@@ -425,6 +692,7 @@ int main()
         u8 zero[20] = {}; CHECK(std::memcmp(a, zero, 20) != 0);
     }
     RoundTrip();          // CMAC-checked (type 2) file
+    OddLengths();
     RoundTripSigned();    // signed (type 6) file
     EachTagNeedsItsOwnValue();
     SharedTagOpensWithoutUnusedValue();
@@ -461,6 +729,11 @@ int main()
     CHECK(PspPlain_Decrypt(enc, NamedKeys{}, plain, missing) == PspDecrypt::NotSupported);
 #endif
     PspSaveTests(fails);   // save data (save_test.cpp), both builds
+    // keys/psp.key and the three ways together (both builds)
+    KeyFileRow();
+    OpenWays();
+    std::error_code ec;
+    std::filesystem::remove_all(TestFolder(), ec);
     std::printf("%s (%d failed)\n", fails ? "FAILED" : "OK", fails);
     return fails ? 1 : 0;
 }

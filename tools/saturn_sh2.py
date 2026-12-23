@@ -23,7 +23,8 @@
   python tools/saturn_sh2.py PROGRAM -o FOLDER [--entry ADDRESS ...] [--files N] [--report]
   python tools/saturn_sh2.py PROGRAM -o FOLDER --library FILE [--cxx clang++]
 
-PROGRAM is what runtime/saturn/program.cpp reads: a big-endian SuperH ELF file, or plain code for 0x06004000. FOLDER gets
+PROGRAM is what runtime/saturn/program.cpp reads: a big-endian SuperH ELF file, or plain code for 0x06004000. Or a disc image
+(.cue, .iso): then it is the disc's first program, at the address its header names (tools/saturn_ip.py). FOLDER gets
 C++ files, one function per piece of guest code, and a table of them (saturn_code). --library also compiles them into a
 shared library the Saturn family loads (runtime/saturn/saturn.h, UseCode). --report says how much of the program was found.
 
@@ -89,6 +90,20 @@ def read_program(data):
         if kind == 1 and in_memory:
             parts.append((address, data[offset:offset + in_file]))
     return Image(parts, [entry])
+
+
+def read_disc(path):
+    """An Image with the first program of a player's disc."""
+    import saturn_ip
+    from disc import image as images, iso9660
+    try:
+        with images.open_image(path) as disc:
+            files = iso9660.FileSystem(disc)
+            plan = saturn_ip.boot_plan(disc.read_data, lambda: [(f.name, f.lba, f.size, f.is_dir) for f in files.root()])
+            data = disc.read_data(plan.sector, (plan.size + saturn_ip.SECTOR - 1) // saturn_ip.SECTOR)[:plan.size]
+    except (images.DiscError, iso9660.FileSystemError) as e:
+        raise ValueError(str(e))
+    return Image([(plan.address, data)], [plan.address])
 
 
 def find(image, entries=()):
@@ -468,11 +483,14 @@ def main(argv=None):
     ap.add_argument('--jobs', type=int, default=2)
     ap.add_argument('--report', action='store_true')
     a = ap.parse_args(argv)
-    with open(a.program, 'rb') as f:
-        try:
-            image = read_program(f.read())
-        except ValueError as e:
-            raise SystemExit(f'saturn_sh2: {a.program}: {e}')
+    try:
+        if a.program.lower().endswith(('.cue', '.iso')):
+            image = read_disc(a.program)
+        else:
+            with open(a.program, 'rb') as f:
+                image = read_program(f.read())
+    except ValueError as e:
+        raise SystemExit(f'saturn_sh2: {a.program}: {e}')
     functions = find(image, a.entry)
     count = sum(len(p.order) for p in pieces(image, functions))
     texts = generate(image, functions, a.files or max(1, count // 8000))
