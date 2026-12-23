@@ -129,6 +129,9 @@ int main(int argc, char** argv)
     if (fread(image, 1, RAM_SIZE, f) != RAM_SIZE) return 2;
     fclose(f);
     s.ram = (uint8_t*)malloc(RAM_SIZE);
+    /* the last bytes of the memory: what goes past them is at its start again */
+    test_store(&s, RAM_BASE + RAM_SIZE - 1, 0x11223344, 4);
+    if (s.ram[RAM_SIZE - 1] != 0x44 || s.ram[0] != 0x33 || s.ram[2] != 0x11 || test_load(&s, RAM_BASE + RAM_SIZE - 1, 4) != 0x11223344) return 2;
     if (!mips_code_init(&s) || !mips_code_add(&s, &mips_piece_main)) return 2;
     for (n = 3; n < argc; n++)
     {

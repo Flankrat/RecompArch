@@ -1,8 +1,9 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // The Saturn as the rest of the family sees it: open it, give it a program, run it frame by frame.
 //
-// Behind this stands Mednafen's hardware (runtime/saturn/mednafen, machine.inc joins it to this) with the interpreter
-// for the processors, and our own replacement for the console's BIOS (bios.cpp). No console file is read or needed.
+// Behind this stands Mednafen's hardware (runtime/saturn/mednafen, machine.inc joins it to this). The two SH-2 processors
+// run compiled code where there is some (UseCode; tools/saturn_sh2.py makes it) and Mednafen's interpreter elsewhere, with
+// the same results at the same console time (sh2_run.inc). The BIOS is our own replacement (bios.cpp). No console file is read or needed.
 // One Saturn per process for now: Mednafen keeps its state in globals.
 #pragma once
 #include <cstddef>
@@ -19,6 +20,7 @@ struct Config
     bool memory_cartridge = true; // a 512 KB backup memory cartridge when there is no RAM cartridge
     bool full_cache = false;      // the instruction cache too (Mednafen's list says which games need it)
     uint32_t master_stack = 0x06002000, slave_stack = 0x06001000;
+    int64_t clock = 0;            // the console's date and time as seconds since 1970; 0: now (tests need the same every time)
 };
 
 // A program ready to be put into memory (ReadProgram).
@@ -58,7 +60,12 @@ struct Callbacks
     void (*save)(void* user, SaveKind kind, const void* data, size_t size); // (mustn't throw)
 };
 
+struct SatLibrary; // sh2_code.h
+
 void Open(const Config& config, const Callbacks& callbacks); // throws std::exception with the reason
+// Compiled code for the program about to start (nullptr: none). Between Open and Start; `code` must stay loaded until
+// Close. False: it was made for another version of this. With full_cache only the interpreter runs.
+bool UseCode(const SatLibrary* code);
 void Start(const Program& program);                          // power on, program in memory, ready to run it
 void RunFrame(Frame& out);
 void Close();                                                // saves what changed
@@ -75,6 +82,12 @@ enum PadButton : uint16_t // (Mednafen's order)
 };
 void SetPad(unsigned port, bool connected, uint16_t buttons);
 void SetMultitap(unsigned socket, bool on); // between Open and Start
+
+// How much ran compiled and how much in the interpreter since Start, for the first processor [0] and the second [1].
+struct Counts { uint64_t compiled[2], interpreted[2]; };
+Counts CountInstructions();
+// A number made from both processors' registers, clocks and caches and from work RAM: equal states give equal numbers.
+uint64_t StateHash();
 
 // Work RAM by console address, for tests and tools (elsewhere: 0, and nothing is written).
 uint8_t Peek(uint32_t address);

@@ -1,0 +1,19 @@
+/* SPDX-License-Identifier: GPL-3.0-or-later */
+/* ps1_family_settings.h: the PlayStation family's rows on the hub's settings pages (family.h "Settings"), stored under [ps1]
+ * in config.ini. */
+#ifndef RECOMP_PS1_SETTINGS_H
+#define RECOMP_PS1_SETTINGS_H
+
+#include "family/family.h"
+
+static const RaSetting kRaPs1Settings[] = {
+    { "region", "Console",
+      "Which console runs the game. Automatic: what the game says. European consoles are slower (50 pictures a second instead of 60).",
+      "system", RA_SETTING_CHOICE, "auto", "auto=Automatic|ntsc=America, Japan (60)|pal=Europe (50)", 0, 0, 0 },
+    { "compiled", "Use the compiled code",
+      "Off: the whole game is interpreted, to compare when something looks wrong.",
+      "system", RA_SETTING_BOOL, "1", NULL, 0, 0, 0 },
+};
+#define RA_PS1_SETTING_COUNT (sizeof(kRaPs1Settings) / sizeof(kRaPs1Settings[0]))
+
+#endif
