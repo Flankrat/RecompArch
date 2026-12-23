@@ -150,7 +150,7 @@ class _Function:
     def far(self, a, target, before='', after=''):
         """Goes to an address by the processor's own JumpTo; C++ that returns"""
         return (f'{{ const uint32_t jump = {target}; NDS_PACK(); cpu->R[15] = 0x{a + self.ahead:08x}u; {before}'
-                f'nds_host::JumpTo_{self.cpu}(static_cast<{self.cls}*>(cpu), jump); {after}NDS_DONE({self.which}, true) }}')
+                f'nds_host::JumpTo_{self.cpu}(nds_code::As<{self.cls}>(cpu), jump); {after}NDS_DONE({self.which}, true) }}')
 
     def _word(self, a):
         """What the processor has already fetched from a, if it is the function's own code"""
@@ -171,7 +171,7 @@ class _Function:
             inside = any(start <= a and a + 4 <= start + size for start, size in self.run)
             words = (self.image.read(a, 2), self.image.read(a + 2, 2)) if inside else (None, None)
         if None in words:
-            fetch = f'nds_host::FillPipeline_{self.cpu}(static_cast<{self.cls}*>(cpu));'
+            fetch = f'nds_host::FillPipeline_{self.cpu}(nds_code::As<{self.cls}>(cpu));'
         else:
             fetch = f'cpu->NextInstr[0] = 0x{words[0]:x}u; cpu->NextInstr[1] = 0x{words[1]:x}u;'
         return f'{ready} {fetch} NDS_DONE({self.which}, {"true" if more else "false"})'
@@ -237,9 +237,8 @@ class _Function:
         if store or i.op in ('LDR', 'LDM', 'LDRD'):
             lines = self.memory(a, i, ctx)
             if i.op == 'LDM':       # (melonDS adds the time after the jump, by the place it went to)
-                # (the ARM9's is inline in melonDS's ARM.h; the ARM7's is a call: nds_host)
-                cdi = 'static_cast<melonDS::ARMv5*>(cpu)->melonDS::ARMv5::AddCycles_CDI(); ' if self.v5 else \
-                    'nds_host::AddCycles_CDI_7(static_cast<melonDS::ARMv4*>(cpu)); '
+                # (the ARM9's is a sum of fields, as in melonDS's ARM.h: nds_code.h; the ARM7's is a call: nds_host)
+                cdi = 'nds_code::AddCyclesCDI9(cpu); ' if self.v5 else 'nds_host::AddCycles_CDI_7(nds_code::Seven(cpu)); '
                 leave[0] = lambda t: self.far(a, t, after=cdi)
             else:
                 leave[0] = lambda t: f'{{ cpu->Cycles = {self.data_time(a, False)}; {self.far(a, t)} }}'
@@ -330,9 +329,9 @@ def _access_macros(cpu):
     for bits in (8, 16, 32):     # (nds_host:: in nds_code.h: direct calls, or a game library's table)
         out.append(f'#define ARM_LD{bits}(address, seq) NDS_READ({c}, {cpu}, {bits}, , address)' if bits != 32 else
                    f'#define ARM_LD32(address, seq) (seq ? NDS_READ({c}, {cpu}, 32, S, address) : NDS_READ({c}, {cpu}, 32, , address))')
-        out.append(f'#define ARM_ST{bits}(address, value, seq) nds_host::Write{bits}_{cpu}(static_cast<{c}*>(cpu), (address), (value))' if bits != 32 else
-                   f'#define ARM_ST32(address, value, seq) (seq ? nds_host::Write32S_{cpu}(static_cast<{c}*>(cpu), (address), (value)) '
-                   f': nds_host::Write32_{cpu}(static_cast<{c}*>(cpu), (address), (value)))')
+        out.append(f'#define ARM_ST{bits}(address, value, seq) nds_host::Write{bits}_{cpu}(nds_code::As<{c}>(cpu), (address), (value))' if bits != 32 else
+                   f'#define ARM_ST32(address, value, seq) (seq ? nds_host::Write32S_{cpu}(nds_code::As<{c}>(cpu), (address), (value)) '
+                   f': nds_host::Write32_{cpu}(nds_code::As<{c}>(cpu), (address), (value)))')
     return '\n'.join(out) + '\n'
 
 

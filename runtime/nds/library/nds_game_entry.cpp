@@ -5,7 +5,7 @@
 #error "only for a game's library: define NDS_GAME_LIBRARY"
 #endif
 #include "nds/nds_code.h"
-#include "nds/nds_game_library.h"
+#include "nds/library/nds_game_abi.h"
 
 #ifdef _WIN32
 #define NDS_EXPORT __declspec(dllexport)
