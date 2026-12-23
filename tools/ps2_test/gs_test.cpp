@@ -634,9 +634,17 @@ void Limit()
     s.Set(SCISSOR_1, (uint64_t)63 << 48 | 63 << 16), s.Box(RED, 0, 0, 8, 8), Check(s.Pixel(1, 1) != RED, "graphics, nothing is drawn beyond the limit");
     s.m.work = 0, s.Box(GREEN, 0, 0, 8, 8), Is(s.Pixel(1, 1), GREEN, "drawing goes on once there is time again");
     Reset(s.m), Check(s.m.limit == 100000 && s.m.work == 0, "graphics, a reset keeps the limit");
+    // Somebody waits for the end: from then on nothing is drawn, also after a reset.
+    static bool stopped;
+    stopped = false;
+    Screen t;
+    t.m.stop = [](const void* user) { return *static_cast<const bool*>(user); }, t.m.stop_user = &stopped;
+    t.Box(GREEN, 0, 0, 8, 8), stopped = true, t.Box(RED, 0, 0, 8, 8), Is(t.Pixel(1, 1), GREEN, "nothing is drawn once it is to stop");
+    ResetRegisters(t.m), Check(t.m.stop && t.m.stop_user == &stopped, "graphics, a reset keeps the way to stop");
 }
 
 // Anything may be sent. It must stay inside the memory (the sanitizer build looks).
+constexpr uint64_t SUM_OF_ANYTHING = 0x95EB7FCC02B20623;
 void Anything()
 {
     std::mt19937_64 rng(20261223);
@@ -661,6 +669,14 @@ void Anything()
         b = (uint8_t)rng();
     for (size_t at = 0; at < junk.size();)
         at += Packet(m, 1, &junk[at], junk.size() - at), Answer(m, 3); // (or a second SIGNAL would hold it up for ever)
+    // Every kind of drawing in every kind of picture has left something here. The number is what the plain, slow way of drawing gave (each
+    // pixel by itself, every register read anew): faster ways must give the same memory.
+    uint64_t sum = 0xCBF29CE484222325ull;
+    for (const uint8_t b : m.memory)
+        sum = (sum ^ b) * 0x100000001B3ull;
+    char text[17];
+    std::snprintf(text, sizeof text, "%016llx", (unsigned long long)sum);
+    Check(sum == SUM_OF_ANYTHING, std::string("graphics, the memory after random packets: ") + text);
     m.pmode = 3, m.dispfb[0] = rng(), m.display[0] = rng(), m.dispfb[1] = CT16 << 15 | 63 << 9, m.display[1] = 639ull << 32 | 223ull << 44;
     (void)Shown(m, 0);
     Check(Shown(m, 1).pixels.size() == 640 * 224, "graphics, the size of the picture that is shown");

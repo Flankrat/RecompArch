@@ -148,6 +148,7 @@ std::unique_ptr<ps2::System> Begin(RaGame* g)
         Tell(g, "Saves", "The memory card's file (" + g->card.filename().string() + ") can't be used: " + why + ". It stays as it is; the program plays without a memory card.");
     if (!c.Load(g->program, g->code ? g->code->pieces : nullptr, g->code ? g->code->count : 0))
         Say(g, RA_LOG_ERROR, c.problem);
+    c.StopDrawing([](const void* game) { return static_cast<const RaGame*>(game)->stop.load(); }, g); // (a half picture can ask for seconds of drawing)
     return console;
 }
 

@@ -52,6 +52,7 @@ public:
     // the pause between two (it wrote CSR, but answered neither SIGNAL nor FINISH). These are places in the program, not times, so two runs can be compared. False ends the run.
     std::function<bool(const hw::Machine&, uint32_t which)> shown;
     const hw::Machine& Hardware() const { return hw_; }
+    void StopDrawing(bool (*when)(const void*), const void* user) { hw_.chip.stop = when, hw_.chip.stop_user = user; } // gs.h, `stop`; the program's pictures are wrong from then on
     uint32_t Peek32(uint32_t address) { return U32(address); } // a word of the program's memory, for tests
 
     iop::Side io; // set its folder, cards and pads before Run
