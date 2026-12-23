@@ -384,6 +384,12 @@ void Poke(uint32_t address, uint8_t value)
  {
   *p = value;
   RA_CodeWrite((address & 0x1FFFFFFF) >= 0x06000000, address & 0xFFFFF, 1);
+  // The BIOS replacement writes here for the program (a service's result in its stack frame, saves read for it). On the
+  // console the BIOS's own write goes through the processor's cache; here it goes past it, so a line the processors hold
+  // would still show the old bytes (the program then took a stale return value, or popped 0 as its address). Forgetting
+  // that line in both caches makes the next read fetch what memory holds now.
+  CPU[0].Cache_AssocPurge(address & 0x1FFFFFFF);
+  CPU[1].Cache_AssocPurge(address & 0x1FFFFFFF);
  }
 }
 
