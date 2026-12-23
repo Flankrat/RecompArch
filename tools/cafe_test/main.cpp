@@ -343,12 +343,16 @@ static void CloseTogether()
 
 // ---- the starter's race: a thread starts a helper on another core and only then, a few hundred
 // instructions on, writes what the helper needs. On the console the helper always comes too late to
-// see it missing (GitHub issue 41's shape).
+// see it missing (GitHub issue 41's shape). The helper has to be asleep for that: one that is awake and finds
+// the semaphore signalled goes on at once, on the console too. So it starts the starter itself: that begins
+// a wakeDelay later at the earliest, when the helper waits.
 static OSThread_t* s_helper;
+static OSThread_t* s_starter;
 static uint32 s_tooEarly;
 static uint64 s_starts;
 GUEST(Helper)
 {
+    OSResumeThread(s_starter);
     for (;;)
     {
         OSWaitSemaphore(s_semaphore);
@@ -377,8 +381,8 @@ static void StartersRace()
     s_starts = 0;
     OSInitSemaphore(s_semaphore = Make<OSSemaphore>(), 0);
     OSInitEvent(s_answer = Make<OSEvent>(), OSEvent::EVENT_STATE::STATE_NOT_SIGNALED, OSEvent::EVENT_MODE::MODE_AUTO);
+    s_starter = MakeThread(2, 16, Starter, 0, false);
     s_helper = MakeThread(4, 10, Helper);
-    MakeThread(2, 16, Starter);
     MakeThread(1, 16, Heater);          // (the third core is busy too: it must not matter)
     Run();
     CHECK_EQ(s_starts, (uint64)3000);

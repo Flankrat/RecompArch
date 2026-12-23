@@ -7,8 +7,9 @@
 //            [--stop-early=when]   asks it to stop before it is started (before) or while it is being loaded (loading)
 //            [--pause=n]           after n seconds it is paused for half a second; no picture may come then
 //            [--stop-paused=n]     pauses it after n seconds and asks it to stop then
-//            [--press=n:buttons]   presses these pad buttons (RaPad's bits) after n seconds
-//            [--each=n:pad;pad...] after n seconds one after the other, each let go in between; a pad is
+//            [--press=n:buttons]   presses these pad buttons (RaPad's bits) after n seconds, as --each does
+//            [--each=n:pad;pad...] after n seconds one after the other, each held until the game has written
+//                                  "pressed ..." and let go until it has written "released ..."; a pad is
 //                                  buttons,lx,ly,rx,ry,lt,rt
 //            [--set=key=value]...  a setting, e.g. screen=gamepad
 //            [--picture=<file.ppm>] writes the last picture
@@ -39,7 +40,7 @@ std::string s_saves;
 std::mutex s_lock;
 std::vector<unsigned char> s_picture;
 unsigned s_width, s_height;
-std::atomic<int> s_pictures{ 0 }, s_notices{ 0 };
+std::atomic<int> s_pictures{ 0 }, s_notices{ 0 }, s_pressed{ 0 }, s_released{ 0 };
 RaPad s_pad{};                       // under s_lock
 
 RaHost Host()
@@ -84,6 +85,8 @@ RaHost Host()
         static const char* const kLevels[] = { "debug", "info", "warning", "error" };
         std::printf("[%s] %s\n", kLevels[level], text);
         std::fflush(stdout);
+        s_pressed += std::strstr(text, "] pressed ") != nullptr;
+        s_released += std::strstr(text, "] released ") != nullptr;
     };
     h.notice = [](const RaHost*, RaNoticeKind, const char* title, const char* text) {
         s_notices++;
@@ -93,12 +96,18 @@ RaHost Host()
     return h;
 }
 void Wait(double seconds) { std::this_thread::sleep_for(std::chrono::duration<double>(seconds)); }
-void Press(const RaPad& pad, double seconds)
-{
-    { std::lock_guard lock(s_lock); s_pad = pad; }
-    Wait(seconds);
-    { std::lock_guard lock(s_lock); s_pad = {}; }
 }
+
+// Gives the pad and waits for the game's answer, one more in `count`. (A game looks at the pad as often as it gets
+// to it: with a fixed time a busy PC can let go and press the next button between two looks.)
+bool Answered(const RaPad& pad, const std::atomic<int>& count, const std::atomic<bool>& over)
+{
+    const int before = count;
+    { std::lock_guard lock(s_lock); s_pad = pad; }
+    for (int tries = 0; tries < 6000 && !over; tries++, Wait(0.005))
+        if (count > before) return true;
+    std::puts("the game did not answer to the pad");
+    return false;
 }
 
 int main(int argc, char** argv)
@@ -180,9 +189,10 @@ int main(int argc, char** argv)
         }
         double now = 0;
         const auto until = [&](double then) { while (now < then && !over) { Wait(0.02); now += 0.02; } return !over; };
-        if (press && until(press)) Press(button, 0.2);
+        if (press && until(press)) bad += !Answered(button, s_pressed, over) || !Answered({}, s_released, over);
         if (each && until(each))
-            for (const RaPad& pad : pads) { Press(pad, 0.12); Wait(0.12); }
+            for (const RaPad& pad : pads)
+                if (!Answered(pad, s_pressed, over) || !Answered({}, s_released, over)) { bad++; break; }
         if (stopPaused && until(stopPaused)) { family->pause(game, 1); Wait(0.3); stop(); }
         if (pause && until(pause))
         {
