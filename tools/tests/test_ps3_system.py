@@ -5,6 +5,7 @@ for each other, memory, files, time, controllers, sound, pictures without 3D.
 The programs in tools/ps3_test/programs are compiled for the console with a 64-bit PowerPC compiler
 (Debian, Ubuntu: gcc-powerpc64-linux-gnu) and skipped without one. What they should print was worked out
 from what each line means and stands in the .txt files."""
+import math
 import os
 import pathlib
 import re
@@ -65,7 +66,7 @@ class SystemTest(unittest.TestCase):
         for s in SOURCES:  # once for all programs
             objects.append(cls.folder / (s.stem + ".o"))
             subprocess.run([*CXX, "-std=c++20", "-O1", "-DPS3_TRANSLATED", "-c", "-o", str(objects[-1]), str(s)], check=True)
-        for name in ("threads", "files", "stuck", "devices", "picture", "rest", "order", "wrong"):
+        for name in ("threads", "files", "stuck", "devices", "picture", "rest", "order", "wrong", "triangles"):
             elf = cls.folder / f"{name}.elf"
             build_program(name, elf)
             _, files = ppu_translate.translate(ps3_program.read_program(elf.read_bytes()), cls.folder / name)
@@ -159,6 +160,84 @@ class SystemTest(unittest.TestCase):
                 self.assertEqual(len(list(pathlib.Path(t).iterdir())), 4)
                 for n in range(4):
                     self.assertTrue((pathlib.Path(t) / f"{n}.ppm").read_bytes() == want[n], f"picture {n} {how}")
+
+    # triangles.c, worked out from what each picture is meant to be, not from how it is drawn
+    @staticmethod
+    def texel(x, y):
+        x, y = min(max(x, 0), 15), min(max(y, 0), 15)
+        return x * 17, y * 17, (x ^ y) * 17
+
+    def expected_triangles(self, n, x, y):
+        """The colour of a pixel, and how far off each part may be."""
+        px, py = x + 0.5, y + 0.5
+        if n == 0:
+            if 40 <= x < 200 and 30 <= y < 110:
+                return (255, 128, 64), 0
+            if 150 <= x < 300 and 130 <= y < 230:
+                return (102, 102, 102), 0
+            if 220 <= x < 260 and 20 <= y < 60 and px - 220 < py - 20:  # (on the slope itself: not ours to say)
+                return (0, 0, 255), 0
+            if px - 220 == py - 20 and 20 <= y < 60:
+                return None, 0
+            if 20 <= x < 120 and 120 <= y < 220 and px - 20 <= py - 120:
+                if px - 20 == py - 120:
+                    return None, 0
+                blue = (px - 20) / 100
+                red = 1 - (py - 120) / 100
+                return tuple(255 * v for v in (red, 1 - red - blue, blue)), 1
+        elif n == 1:
+            if 10 <= x < 26 and 10 <= y < 26:
+                return self.texel(x - 10, y - 10), 0
+            if 40 <= x < 72 and 10 <= y < 42:
+                return self.texel((x - 40) // 2, (y - 10) // 2), 0
+            if 100 <= x < 228 and 50 <= y < 178:
+                u, v = (px - 100) / 8 - 0.5, (py - 50) / 8 - 0.5
+                a, b = math.floor(u), math.floor(v)
+                corners = [[self.texel(a + i, b + j) for i in (0, 1)] for j in (0, 1)]
+                u, v = u - a, v - b
+                return tuple((corners[0][0][k] * (1 - u) + corners[0][1][k] * u) * (1 - v) + (corners[1][0][k] * (1 - u) + corners[1][1][k] * u) * v
+                             for k in range(3)), 1
+        elif n == 2:
+            first, second = 40 <= x < 280 and 40 <= y < 160, 40 <= x < 280 and 80 <= y < 200
+            if first and (not second or px < 160):  # nearer on the left half
+                return (255, 64, 0), 0
+            if second:
+                return (0, 255, 128), 0
+        else:
+            # the floor: at height t the distance is 1 + t, and the place on the screen (220 + (40 - 220) t) / (1 + t)
+            t = (220 - py) / (py + 180)
+            s = (px * (1 + t) - 20 - 140 * t) / 280
+            edges = [s, 1 - s, t, 1 - t]
+            if min(abs(e) for e in edges) < 1e-3 or min(edges) > 0 and (abs(s - t) < 4e-3 or abs(t - 0.25) < 4e-3 or abs(s * 8 % 1 - round(s * 8 % 1)) < 3e-2):
+                return None, 0  # an edge runs through here
+            if min(edges) > 0 and not (s * 4 % 1 > 0.5 and t < 0.25):
+                red, green = (s * s, 0.5) if s > t else (math.sqrt(t), math.cos(s))
+                return tuple(255 * v for v in (red, green, (0.6 * t + 0.4) / math.sqrt(s * s + t * t + 0.25))), 1
+        return (0, 0, 0), 0
+
+    def test_triangles(self):
+        first = None
+        for how in ((), ("--interpret",), ("--seed", "3")):
+            with tempfile.TemporaryDirectory() as t:
+                text, end, code, _, _ = self.run_program("triangles", "--pictures", t, *how)
+                self.assertEqual((text, end, code), ((PROGRAMS / "triangles.txt").read_text(), "exited", 0), how)
+                pictures = [(pathlib.Path(t) / f"{n}.ppm").read_bytes() for n in range(4)]
+            if first:
+                self.assertTrue(pictures == first, how)
+                continue
+            first = pictures
+            for n, picture in enumerate(pictures):
+                self.assertTrue(picture.startswith(b"P6\n320 240\n255\n"))
+                pixels, left_out = picture[-320 * 240 * 3:], 0
+                for y in range(240):
+                    for x in range(320):
+                        want, off = self.expected_triangles(n, x, y)
+                        got = tuple(pixels[(y * 320 + x) * 3:][:3])
+                        if want is None:
+                            left_out += 1
+                        elif max(abs(a - b) for a, b in zip(got, want)) > off + (0.51 if off else 0):
+                            self.fail(f"picture {n}, {x} {y}: {got}, not {want}")
+                self.assertLess(left_out, (141, 1, 1, 4000)[n])
 
     def test_the_rest(self):
         script = self.folder / "still.txt"

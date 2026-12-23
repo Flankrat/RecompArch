@@ -1,7 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-#include "rsx.h"
-
-#include "../lv2/lv2.h"
+#include "rsx_inside.h"
 
 #include <algorithm>
 #include <map>
@@ -33,8 +31,9 @@ enum : uint32_t
     kWidth = 0x200, kHeight = 0x204, kFormat = 0x208, kColour0Pitch = 0x20C, kColour0Offset = 0x210, kDepthOffset = 0x214, kColour1Offset = 0x218,
     kColour1Pitch = 0x21C, kTargets = 0x220, kDepthPitch = 0x22C, kColour2Pitch = 0x280, kColour2Offset = 0x288,
     kColourMask = 0x324, kScissorX = 0x8C0, kScissorY = 0x8C4,
-    kReport = 0x1800, kBeginEnd = 0x1808, kBackOffset = 0x1D6C, kBackWrite = 0x1D70, kTextureWrite = 0x1D74, kClearDepth = 0x1D8C, kClearColour = 0x1D90, kClear = 0x1D94,
+    kReport = 0x1800, kBackOffset = 0x1D6C, kBackWrite = 0x1D70, kTextureWrite = 0x1D74, kClearDepth = 0x1D8C, kClearColour = 0x1D90, kClear = 0x1D94,
 };
+} // namespace
 uint32_t Reg(uint32_t unit, uint32_t method) { return s_registers[unit][method / 4]; }
 
 void Missing(const char* what)
@@ -50,8 +49,11 @@ uint32_t From565(uint32_t v)
     return 0xFF000000 | (r << 3 | r >> 2) << 16 | (g << 2 | g >> 4) << 8 | (b << 3 | b >> 2);
 }
 uint32_t To565(uint32_t v) { return (v >> 19 & 31) << 11 | (v >> 10 & 63) << 5 | (v >> 3 & 31); }
+namespace
+{
 uint32_t SwapRedBlue(uint32_t v) { return (v & 0xFF00FF00) | (v >> 16 & 0xFF) | (v & 0xFF) << 16; }
 
+} // namespace
 // Commands come from the program, and their numbers may be anything: a pitch of 0 would let one command write the same line
 // four billion times. More than this many pixels or bytes (four times the largest picture, 4096 x 4096) is no real command.
 bool TooMuch(uint64_t width, uint64_t height)
@@ -61,10 +63,6 @@ bool TooMuch(uint64_t width, uint64_t height)
     return true;
 }
 
-struct Area
-{
-    uint32_t left, top, right, bottom;
-};
 Area Drawable() // the target's area, cut to the scissor
 {
     const auto cut = [](uint32_t a, uint32_t b) {
@@ -76,6 +74,8 @@ Area Drawable() // the target's area, cut to the scissor
     return { left, top, right, bottom };
 }
 
+namespace
+{
 void Clear(uint32_t what)
 {
     const uint32_t format = Reg(0, kFormat), colour = format & 31, depth = format >> 5 & 7;
@@ -222,9 +222,7 @@ bool Method(uint32_t unit, uint32_t method, uint32_t value)
             break;
         }
         case kClear: Clear(value); break;
-        case kBeginEnd:
-            if (value) Missing("drawing");
-            break;
+        default: Draw_Method(method, value); break;
         }
         break;
     case 1:
@@ -275,7 +273,15 @@ void Reset()
     std::memset(s_registers, 0, sizeof s_registers);
     s_registers[0][kColourMask / 4] = 0x01010101;
     s_registers[0][kScissorX / 4] = s_registers[0][kScissorY / 4] = 4096u << 16;
+    s_registers[0][0x1828 / 4] = s_registers[0][0x182C / 4] = 0x1B02; // triangles are filled
+    s_registers[0][0x1834 / 4] = 0x901, s_registers[0][0x1830 / 4] = 0x405;
+    s_registers[0][0x368 / 4] = 0x1D01;
+    s_registers[0][0x398 / 4] = 0x3F800000; // depth ends at 1
+    s_registers[0][0xA6C / 4] = 0x201, s_registers[0][0x308 / 4] = 0x207;
+    s_registers[0][0x314 / 4] = 0x10001, s_registers[0][0x320 / 4] = 0x80068006;
+    s_registers[0][0x1D60 / 4] = 0x40;
     s_return = 0;
+    Draw_Reset();
 }
 
 bool Run()
