@@ -4,8 +4,11 @@
 The same text serves two users. The interpreter's context (gen_interp.py) reads the bytes behind the opcode while
 running; the recompiler's (emit_blocks.py) knows them and writes numbers. So the two can't disagree about an
 instruction, and either can take over between any two. The order of idle clocks, program bytes and accesses is part
-of it: it decides when each access happens. It follows MesenCE's Core/WS/WsCpu.cpp (b21adf2); so do the
-arithmetic, in runtime/v30mz/v30mz_ops.h, and the results the manual leaves open.
+of it: it decides when each access happens.
+
+Rewritten for RecompArch (Dec 2026, by Claude Opus 5.6 for Flankrat) from Core/WS/WsCpu.cpp of MesenCE
+(https://github.com/nesdev-org/MesenCE, commit b21adf2), Copyright (C) 2014-2026 Sour, 2026 contributors,
+GPL-3.0-or-later. The arithmetic, runtime/v30mz/v30mz_ops.h, and the results the manual leaves open follow it too.
 """
 
 ES, CS, SS, DS = range(4)

@@ -57,6 +57,8 @@ static const Result results[] = {
     {"ROL AL,1", "D0 C0", "ax=80", "ax=01 f=OC", 1},
     {"ROR AX,1", "D1 C8", "ax=1", "ax=8000 f=OC", 1},
     {"RCL AX,1", "D1 D0", "ax=8000 f=C", "ax=1 f=OC", 1},
+    {"RCR AX,1", "D1 D8", "ax=2 f=C", "ax=8001 f=O", 1},
+    {"RCR AL,3", "C0 D8 03", "ax=05 f=C", "ax=60 f=OC", 3},
     {"RCR AL,9: all the way round", "D2 D8", "cx=9 ax=5A f=C", "f=OC", 3},
     {"SHL AX,4", "C1 E0 04", "ax=1801", "ax=8010 f=SC", 3},
     {"SHR AX,1", "D1 E8", "ax=8001", "ax=4000 f=OPC", 1},

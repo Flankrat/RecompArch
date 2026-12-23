@@ -69,6 +69,8 @@ def programs(seed):
             starts.append(START + len(data))
             data += instruction(rng, op, field, mode, segment, START + len(data))
         yield segment, data + [0xEB, 0xFE], starts  # for good: a jump to itself
+    # mov cs, ax / jmp +0 / inc bx / jmp to itself: the first jump leads into the new segment, not on in this one
+    yield 0x7000, [0x8E, 0xC8, 0xEB, 0x00, 0x43, 0xEB, 0xFE], [START, START + 2]
 
 
 def main():

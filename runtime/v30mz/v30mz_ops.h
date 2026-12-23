@@ -2,7 +2,9 @@
 /* What V30MZ instructions compute and how long they take, for the interpreter and for recompiled code (both
  * written out by tools/v30mz). Plain C, no library calls.
  *
- * Follows the V30MZ of MesenCE (https://github.com/nesdev-org/MesenCE, commit b21adf2, GPL-3.0-or-later):
+ * Rewritten for RecompArch (Dec 2026, by Claude Opus 5.6 for Flankrat) from the V30MZ of MesenCE
+ * (https://github.com/nesdev-org/MesenCE, commit b21adf2), Copyright (C) 2014-2026 Sour, 2026 contributors,
+ * GPL-3.0-or-later:
  * Core/WS/WsCpu.cpp (flags, also those the manual calls undefined, the order of accesses, clocks) and
  * Core/WS/WsCpuPrefetch.cpp (the bytes fetched ahead). MesenCE checks both against WonderSwan test programs.
  *
