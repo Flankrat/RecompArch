@@ -3,6 +3,8 @@
 // The console's shared archives (shared font, later word list and country names) from free replacements that
 // tools/n3ds/system_font.py makes: one RomFS image per archive, named by its title ID in hex
 // (FOLDER/0004009b00014002.romfs). No file of the console is read or needed.
+// Built only together with the clean Azahar copy (it uses core/recomparch/system_archives.h), by nothing in this
+// repository's CMake yet (as compiled_cpu.cpp): CI doesn't compile it.
 #include <cstdint>
 #include <string>
 #include <vector>

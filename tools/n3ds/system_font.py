@@ -5,10 +5,14 @@ of the console is needed (N3DS-DESIGN.md part 7, tier T0). For now: the shared f
   python tools/n3ds/system_font.py OUT --unifont unifont-18.0.02.hex.gz [--first izmg16-plane00.hex]
 
 GNU Unifont (https://unifoundry.com, glyphs dual-licensed under the SIL Open Font License 1.1 and the GNU GPL 2 or
-later with the font embedding exception; the Izumi glyphs of izmg16-plane00.hex are in the public domain) gives the
-letters: a bitmap font, 16 pixels high, 8 or 16 wide, as text (`CODE:HEX` per line). The player's build fetches it;
-nothing of it is in this repository. --first: a second .hex file whose code points come first after the alphabets and
-symbols, with its own glyphs (izmg16-plane00.hex: the JIS X 0213 kanji, in Japanese forms).
+later with the font embedding exception, COPYING; izmg16-plane00.hex holds glyphs of the public-domain Izumi font,
+font/plane00/README, which Unifont distributes under the same dual licence) gives the letters: a bitmap font, 16 pixels
+high, 8 or 16 wide, as text (`CODE:HEX` per line). It must be given with --unifont: GNU Unifont 18.0.02,
+unifont-18.0.02.hex.gz from unifoundry.com, sha256
+d3ce17bd594725ae99c2b15b964852d3c697f041c24cb977ea263dbef8363b7c; the build does not fetch it yet, and nothing of it
+is in this repository. --first: a second .hex file whose code points come
+first after the alphabets and symbols, with its own glyphs (izmg16-plane00.hex of the same release's tarball: the
+JIS X 0213 kanji, in Japanese forms).
 
 OUT gets one file per archive, named by its title ID in hex (0004009b00014002.romfs, ...): a RomFS image (level 3,
 as the console's archives hold it) that runtime/n3ds/system/system_archives.cpp gives to the system when a program

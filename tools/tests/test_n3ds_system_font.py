@@ -5,6 +5,8 @@ entries by name), an LZ11 decoder, and a CFNT reader that finds glyphs as libctr
 CWDH, cells of (width+1) x (height+1) in A4 sheets of 8x8 Z-order tiles, rows from the bottom up). The relocation
 rule the system applies (pointers 8 bytes into sections that follow each other) is checked too.
 """
+import contextlib
+import io
 import os
 import struct
 import sys
@@ -63,6 +65,37 @@ def romfs_file(image, name):
             return image[data_at + offset:data_at + offset + length]
         at = nxt
     return None
+
+
+def romfs_hash(parent, name):
+    """3dbrew's RomFS name hash, written again from the page (UTF-16 code units)"""
+    h = parent ^ 123456789
+    for unit in struct.unpack(f'<{len(name)}H', name.encode('utf-16-le')):
+        h = ((h >> 5) | (h << 27)) & 0xFFFFFFFF
+        h ^= unit
+    return h
+
+
+def romfs_file_by_hash(image, name):
+    """The other way readers find a file: through the file hash table (bucket = hash % buckets, chain through each
+    entry's same-hash link) -> bytes or None"""
+    h = struct.unpack_from('<10I', image)
+    hash_at, hash_len, file_table, data_at = h[5], h[6], h[7], h[9]
+    buckets = hash_len // 4
+    at = struct.unpack_from('<I', image, hash_at + 4 * (romfs_hash(0, name) % buckets))[0]
+    while at != 0xFFFFFFFF:
+        parent, nxt, offset, length, same_hash, name_len = struct.unpack_from('<IIQQII', image, file_table + at)
+        if parent == 0 and image[file_table + at + 0x20:file_table + at + 0x20 + name_len].decode('utf-16-le') == name:
+            return image[data_at + offset:data_at + offset + length]
+        at = same_hash
+    return None
+
+
+def made_up_glyph(k):
+    """Glyph number k of a large made-up set: 16 wide, every glyph its own pattern (rows 0-1 spell k, the rest a
+    diagonal that moves with k), so a glyph read from the wrong cell, line or sheet shows"""
+    rows = [0x8000 | k & 0x7FFF, 0x8000 | (k >> 15) & 0x7FFF] + [1 << ((y + k) % 16) for y in range(14)]
+    return 16, rows
 
 
 class Font:
@@ -181,21 +214,51 @@ class SystemFont(unittest.TestCase):
         self.assertIsNone(romfs_file(image, 'cbf_zh-Hans-CN.bcfnt.lz'))
         self.assertEqual(struct.unpack_from('<I', image, 0x24)[0] % 0x10, 0)
 
+    def test_glyphs_on_later_lines_and_sheets(self):
+        """1,000 made-up glyphs: three sheets of 15 x 30 cells. Glyphs at the ends of a line, on line 2, at the end of
+        sheet 1 and on sheets 2 and 3 read back from where libctru looks (nRows = cells in a line, nLines = lines)"""
+        glyphs = {0x4E00 + k: made_up_glyph(k) for k in range(1000)}
+        codes = sorted(glyphs)
+        font = Font(system_font.build_font(glyphs, codes))
+        self.assertEqual((font.columns, font.rows, font.sheets), (15, 30, 3))   # (literal: the header must say what the cells are)
+        self.assertEqual((font.sheet_w, font.sheet_h, font.sheet_size), (256, 512, 0x10000))
+        for k in (0, 14, 15, 16, 29, 30, 449, 450, 451, 899, 900, 999):
+            width, rows = made_up_glyph(k)
+            expected = [''.join('#' if row >> (15 - x) & 1 else '.' for x in range(16)) for row in rows]
+            self.assertEqual(font.glyph(0x4E00 + k), expected, f'glyph {k}')
+            self.assertEqual(font.widths(font.index(0x4E00 + k)), (0, 16, 16))
+        self.assertEqual(font.index(0x4E00 + 999), 999)
+
+    def test_romfs_hash_table(self):
+        """Every file is found through the file hash table too, with more files than buckets' worth of one"""
+        files = {f'file{k}.bin': bytes([k]) * (k + 1) for k in range(7)}
+        files['cbf_std.bcfnt.lz'] = b'font'
+        image = system_font.romfs(files)
+        for name, data in files.items():
+            self.assertEqual(romfs_file_by_hash(image, name), data, name)
+            self.assertEqual(romfs_file(image, name), data, name)
+        self.assertIsNone(romfs_file_by_hash(image, 'cbf_ko-Hang-KR.bcfnt.lz'))
+        one = system_font.romfs({'cbf_std.bcfnt.lz': b'font'})       # (as the tool writes it: one file)
+        self.assertEqual(romfs_file_by_hash(one, 'cbf_std.bcfnt.lz'), b'font')
+
     def test_choose_fits_the_shared_memory(self):
         """A full set (every code point of FIRST and of the ideographs): what is kept fits, FIRST and --first come first"""
         glyphs = {cp: (16, [0x8001] * 16) for lo, hi in system_font.FIRST for cp in range(lo, hi + 1)}
         glyphs.update({cp: (16, [0xFFFF] * 16) for cp in range(0x4E00, 0xA000)})
         first = {cp: glyphs[cp] for cp in range(0x9F00, 0x9F10)}
         codes = system_font.choose(glyphs, first)
-        self.assertLessEqual(system_font.font_size(codes), system_font.FONT_MEMORY)
-        self.assertGreater(system_font.font_size(codes + [0x9FFF]), system_font.FONT_MEMORY - 3 * 150)
+        memory = 0x332000 - 0x80            # the shared font memory behind APT's 0x80-byte header (literal, not the tool's constant)
+        self.assertEqual(system_font.FONT_MEMORY, memory)
+        self.assertLessEqual(system_font.font_size(codes), memory)
+        self.assertGreater(system_font.font_size(codes + [0x9FFF]), memory - 3 * 150)
         self.assertTrue(set(glyphs) - set(range(0x4E00, 0xA000)) <= set(codes))
         self.assertTrue(set(first) <= set(codes))
         self.assertNotIn(0x9FFF, codes)
 
     def test_main_writes_every_region(self):
         out = os.path.join(self.dir.name, 'out')
-        self.assertEqual(system_font.main([out, '--unifont', self.hex]), 0)
+        with contextlib.redirect_stdout(io.StringIO()):         # (main's report line stays out of the test output)
+            self.assertEqual(system_font.main([out, '--unifont', self.hex]), 0)
         names = sorted(os.listdir(out))
         self.assertEqual(names, [f'{t:016x}.romfs' for t in system_font.FONT_TITLES])
         with open(os.path.join(out, names[0]), 'rb') as f:
