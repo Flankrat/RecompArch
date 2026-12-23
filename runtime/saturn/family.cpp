@@ -39,6 +39,7 @@ struct SaveFile
     bool keep_first = false; // the file can't be used, and couldn't be renamed yet: nothing is written over it
     std::string due;        // what couldn't be written yet
     bool told = false;      // the player knows
+    bool spoiled = false;   // the game itself destroyed the memory while it ran
 };
 
 struct RaGame
@@ -93,7 +94,11 @@ bool ReadSave(RaGame* g, saturn::SaveKind kind)
         if (tries) std::this_thread::sleep_for(std::chrono::milliseconds(100));
         std::error_code ec;
         const fs::file_status status = fs::status(file, ec);
-        if (status.type() == fs::file_type::not_found) return true;
+        if (status.type() == fs::file_type::not_found)
+        {
+            if (fs::symlink_status(file, ec).type() == fs::file_type::symlink) continue; // (a link to a place that isn't there now)
+            return true;
+        }
         if (status.type() != fs::file_type::regular) continue;
         const auto size = fs::file_size(file, ec);
         if (ec) continue;
@@ -108,11 +113,14 @@ bool ReadSave(RaGame* g, saturn::SaveKind kind)
     return false;
 }
 
-// Gives a file that can't be used another name, one that is free. It is the player's to repair or bring back.
+// Gives a file that can't be used another name, one that is free. It is the player's to repair or bring back. True: there is
+// nothing in the way any more, also when somebody else took the file away.
 bool SetAside(RaGame* g, saturn::SaveKind kind)
 {
+    SaveFile& f = g->files[int(kind)];
     const fs::path file = g->saves / SaveName(kind);
     std::error_code ec;
+    if (fs::symlink_status(file, ec).type() == fs::file_type::not_found) { f.keep_first = false; return true; }
     for (int n = 1; n < 1000; n++)
     {
         const fs::path to = g->saves / (file.stem().string() + ".damaged" + std::to_string(n) + file.extension().string());
@@ -121,14 +129,27 @@ bool SetAside(RaGame* g, saturn::SaveKind kind)
         if (there != fs::file_type::not_found) continue;
         fs::rename(file, to, ec);
         if (ec) return false;
-        g->files[int(kind)].keep_first = false;
-        const std::string text = std::string("The file with this game's saves (") + SaveName(kind) + ") is damaged and can't be used. It is kept as "
-                                 + to.filename().string() + "; the game starts with an empty memory.";
+        f.keep_first = false;
+        const std::string text = f.spoiled ? std::string("The game has damaged its saves' memory, which is empty after the reset. The file with the saves (")
+                                                 + SaveName(kind) + ") is kept as " + to.filename().string() + "."
+                                           : std::string("The file with this game's saves (") + SaveName(kind) + ") is damaged and can't be used. It is kept as "
+                                                 + to.filename().string() + "; the game starts with an empty memory.";
         Say(g, RA_LOG_WARN, text.c_str());
         if (kind != saturn::SaveKind::Clock) Tell(g, text); // (the clock's holds nothing of the player's)
         return true;
     }
     return false;
+}
+
+// SetAside, and if it doesn't work, the player hears what that means.
+void PutAway(RaGame* g, saturn::SaveKind kind)
+{
+    if (SetAside(g, kind)) return;
+    const std::string text = std::string("The file with this game's saves (") + SaveName(kind) + ") can't be used, and it can't be renamed either. It stays as it is. "
+                             "The game has an empty memory, and nothing it saves is written until that file can be renamed. Is the folder locked?";
+    Say(g, RA_LOG_WARN, text.c_str());
+    if (kind != saturn::SaveKind::Clock) Tell(g, text);
+    g->files[int(kind)].told = true;
 }
 
 bool LoadSave(void* user, saturn::SaveKind kind, void* data, size_t size)
@@ -143,8 +164,19 @@ bool LoadSave(void* user, saturn::SaveKind kind, void* data, size_t size)
         return true;
     }
     f.keep_first = true;
-    SetAside(g, kind);
+    PutAway(g, kind);
     return false;
+}
+
+// Before a reset: the BIOS empties a memory that has lost its format, and that would go over what the disk still has of it.
+void KeepSpoiled(RaGame* g)
+{
+    for (const saturn::SaveKind kind : { saturn::SaveKind::Internal, saturn::SaveKind::Cartridge })
+    {
+        if (saturn::MemoryFormatted(kind)) continue;
+        g->files[int(kind)].spoiled = g->files[int(kind)].keep_first = true;
+        PutAway(g, kind);
+    }
 }
 
 // Writes what is due. It is written beside the old file first, so that a crash or a full disk never leaves half a save.
@@ -153,11 +185,13 @@ void WriteDue(RaGame* g, saturn::SaveKind kind)
 {
     SaveFile& f = g->files[int(kind)];
     if (f.due.empty()) return;
-    const fs::path file = g->saves / SaveName(kind);
-    fs::path fresh = file;
-    fresh += ".new";
+    fs::path file = g->saves / SaveName(kind);
     std::error_code ec;
     if (f.keep_first && !SetAside(g, kind)) ec = std::make_error_code(std::errc::permission_denied);
+    std::error_code none;
+    if (!ec && fs::is_symlink(fs::symlink_status(file, none))) file = fs::canonical(file, ec); // (the file it leads to, not the link)
+    fs::path fresh = file;
+    fresh += ".new";
     if (!ec)
     {
         std::ofstream out(fresh, std::ios::binary | std::ios::trunc);
@@ -170,8 +204,10 @@ void WriteDue(RaGame* g, saturn::SaveKind kind)
     {
         f.due.clear();
         if (f.told) Say(g, RA_LOG_INFO, (std::string(SaveName(kind)) + " is written now").c_str());
-        if (f.told && kind != saturn::SaveKind::Clock) Tell(g, "The game's saves are written now.");
+        const bool waited = f.told && kind != saturn::SaveKind::Clock;
         f.told = false;
+        const auto waits = [&](saturn::SaveKind k) { return !g->files[int(k)].due.empty(); };
+        if (waited && !waits(saturn::SaveKind::Internal) && !waits(saturn::SaveKind::Cartridge)) Tell(g, "The game's saves are written now.");
         return;
     }
     g->next_try = std::chrono::steady_clock::now() + std::chrono::seconds(1);
@@ -240,15 +276,25 @@ void Play(RaGame* g)
     {
         if (g->paused)
         {
+            saturn::SaveChanges(); // (a paused program may be ended without a word: Android does)
             std::unique_lock<std::mutex> l(g->lock);
             g->state = RA_STATE_PAUSED;
             g->changed.notify_all();
-            g->changed.wait(l, [&] { return !g->paused || g->stop; });
+            while (!g->changed.wait_for(l, std::chrono::seconds(1), [&] { return !g->paused || g->stop; }))
+            {
+                l.unlock();
+                WriteAllDue(g);
+                l.lock();
+            }
             g->state = RA_STATE_RUNNING;
             due = Clock::now();
             continue;
         }
-        if (g->reset.exchange(false)) saturn::Start(g->program);
+        if (g->reset.exchange(false))
+        {
+            KeepSpoiled(g);
+            saturn::Start(g->program);
+        }
         for (uint32_t port = 0; port < 2; port++) // (more with the multitap, once the host has more ports)
         {
             RaPad pad{};

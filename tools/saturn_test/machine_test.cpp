@@ -614,6 +614,7 @@ std::string Bytes(const std::filesystem::path& file)
 }
 
 // Plays `program` through the family's own functions until `done` (at most some seconds). "": all right, else the reason.
+RaGame* g_family_game;
 template <class F> std::string PlayFamily(const std::vector<uint8_t>& program, F done)
 {
     static RaHost host = [] {
@@ -646,6 +647,7 @@ template <class F> std::string PlayFamily(const std::vector<uint8_t>& program, F
     const RaFamily* f = ra_family_get(RA_FAMILY_ABI);
     RaGame* g = f->open(&host, &game, error, sizeof error);
     if (!g) return *error ? error : "?";
+    g_family_game = g;
     std::thread player([&] { f->start(g); });
     for (int i = 0; i < 1500 && !(g_pictures > 40 && done()); i++) std::this_thread::sleep_for(std::chrono::milliseconds(20));
     const bool stopped = f->stop(g) == RA_OK;
@@ -729,6 +731,91 @@ void TestFamilySaves()
     PlayFamily(idle, [&] { later = std::thread([&] { std::this_thread::sleep_for(std::chrono::milliseconds(700)); fs::remove_all(blocker); }); return true; });
     later.join();
     Check(Bytes(file).starts_with("BackUpRam Format"), "save that can't be written: tried again at the end");
+
+    // the cartridge's memory gets the same care
+    const fs::path cartridge = g_folder / "cartridge.bcr";
+    const std::string broken(1000, 'C');
+    std::ofstream(cartridge, std::ios::binary | std::ios::trunc) << broken;
+    PlayFamily(idle, at_once);
+    Check(Bytes(g_folder / "cartridge.damaged1.bcr") == broken, "damaged cartridge file: kept");
+    Check(Told().find("cartridge.damaged1.bcr") != std::string::npos, "damaged cartridge file: the player is told: " + Told());
+
+    // a damaged file that can't be renamed (all names are taken, which works on every system): never written over
+    fs::remove_all(g_folder, ec);
+    fs::create_directories(g_folder);
+    for (int n = 1; n < 1000; n++) std::ofstream(g_folder / ("backup.damaged" + std::to_string(n) + ".bkr")) << n;
+    put(cut);
+    PlayFamily(idle, at_once);
+    Check(Bytes(file) == cut, "damaged file that can't be renamed: stays as it is");
+    Check(Told().find("can't be used") != std::string::npos && Told().find("written now") == std::string::npos, "damaged file that can't be renamed: the player is told: " + Told());
+    // ... until somebody takes it away while the game runs
+    bool taken = false;
+    PlayFamily(idle, [&] { if (!taken) taken = fs::remove(file, ec); return Bytes(file).size() == good.size(); });
+    Check(taken && Bytes(file).starts_with("BackUpRam Format") && Told().find("written now") != std::string::npos, "damaged file taken away meanwhile: saves are written again: " + Told());
+    fs::remove_all(g_folder, ec);
+    fs::create_directories(g_folder);
+
+    // programs that write their memory without end: a counter at 0x20180001 + 2 * `at`
+    const auto writer = [](int at, int step) {
+        Code a;
+        a.Const(1, 0x20180001 + at * 2); a.Set(0, 0x41);
+        const uint32_t again = a.pc;
+        a.StoreB(1, 0); a.Add(0, step);
+        a.Const(2, 20000);
+        const uint32_t wait = a.pc;
+        a.Op(0x4210);                        // dt r2
+        a.BranchBack(false, wait);
+        a.Bra(again); a.Nop();
+        return a.Done().parts[0].data;
+    };
+    const auto changed = [&] { const std::string now = Bytes(file); return now.size() == good.size() && now != good; };
+    put(good);
+    bool in_time = false;
+    PlayFamily(writer(0x7FFF, 1), [&] { in_time = changed(); return in_time || g_pictures > 300; });
+    Check(in_time, "memory written without end: on the disk within five seconds");
+    put(good);
+    bool when_paused = false;
+    PlayFamily(writer(0x7FFF, 1), [&] { // (after about 41 pictures: before those two seconds are over)
+        ra_family_get(RA_FAMILY_ABI)->pause(g_family_game, 1);
+        when_paused = changed();
+        ra_family_get(RA_FAMILY_ABI)->pause(g_family_game, 0);
+        return true;
+    });
+    Check(when_paused, "pause: what changed is on the disk");
+
+    // a game that destroys the format while it runs, then a reset: the BIOS empties the memory, the player's file is kept
+    {
+        Code a;
+        a.Const(1, 0x20180001); a.Set(0, 0x55); a.Set(2, 64);
+        const uint32_t again = a.pc;
+        a.StoreB(1, 0); a.Add(1, 2); a.Op(0x4210); a.BranchBack(false, again);
+        a.Set(0, 0); a.Const(1, 0x20180001 + 0x7FFF * 2);
+        const uint32_t stay = a.pc;
+        a.StoreB(1, 0); a.Add(0, 1); a.Bra(stay); a.Nop();
+        put(good);
+        bool reset = false;
+        int then = 0;
+        PlayFamily(a.Done().parts[0].data, [&] {
+            if (!reset) { reset = true; then = g_pictures; ra_family_get(RA_FAMILY_ABI)->reset(g_family_game); }
+            return g_pictures > then + 60;
+        });
+        Check(Bytes(first).find("MYSAVE_1") != std::string::npos, "format destroyed, then a reset: the player's saves are kept");
+        Check(Told().find("backup.damaged1.bkr") != std::string::npos, "format destroyed, then a reset: the player is told: " + Told());
+        fs::remove(first, ec);
+    }
+
+    // a link in the file's place (Windows needs a right for making one: then not checked)
+    fs::remove(file, ec);
+    const fs::path real = g_folder / "elsewhere" / "real.bkr";
+    fs::create_symlink(real, file, ec);
+    if (!ec)
+    {
+        Check(!PlayFamily(idle, at_once).empty() && fs::is_symlink(file), "link to a place that isn't there: the game isn't started, the link stays");
+        fs::create_directories(real.parent_path());
+        std::ofstream(real, std::ios::binary) << good;
+        PlayFamily(writer(0x7FFF, 1), at_once);
+        Check(fs::is_symlink(file) && Bytes(real).size() == good.size() && Bytes(real) != good, "link to a real file: that one is written, the link stays");
+    }
     fs::remove_all(g_folder, ec);
 }
 

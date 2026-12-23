@@ -527,12 +527,16 @@ void BiosInstall(uint16_t* rom, const BiosHost& host, const Config& config, uint
     }
 }
 
+bool HasFormat(SaveKind kind, const void* data, size_t size)
+{
+    BackupDevice d{ const_cast<uint8_t*>(static_cast<const uint8_t*>(data)), size, kind == SaveKind::Internal ? kInternalBlock : kCartridgeBlock }; // (only read)
+    return Bup{ d }.Formatted();
+}
+
 bool SaveUsable(SaveKind kind, const void* data, size_t size)
 {
-    if (kind == SaveKind::Clock) return true;
     const uint8_t* bytes = static_cast<const uint8_t*>(data);
-    BackupDevice d{ const_cast<uint8_t*>(bytes), size, kind == SaveKind::Internal ? kInternalBlock : kCartridgeBlock }; // (only read)
-    return Bup{ d }.Formatted() || std::all_of(bytes, bytes + size, [](uint8_t b) { return !b; });
+    return kind == SaveKind::Clock || HasFormat(kind, data, size) || std::all_of(bytes, bytes + size, [](uint8_t b) { return !b; });
 }
 
 void BiosCall(uint32_t frame)

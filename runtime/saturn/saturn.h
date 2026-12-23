@@ -62,6 +62,10 @@ void Open(const Config& config, const Callbacks& callbacks); // throws std::exce
 void Start(const Program& program);                          // power on, program in memory, ready to run it
 void RunFrame(Frame& out);
 void Close();                                                // saves what changed
+void SaveChanges();                                          // the same, at once; the console goes on afterwards
+// Does the running console's backup memory still have its format? If not, the next Start empties it, so what was kept of
+// it has to be put away first. (true for a memory that isn't there, and for the clock)
+bool MemoryFormatted(SaveKind kind);
 
 // Pads: ports 0 and 1; 0-11 with both multitaps (0-5 on the first socket, 6-11 on the second).
 enum PadButton : uint16_t // (Mednafen's order)

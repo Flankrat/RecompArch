@@ -28,6 +28,8 @@ struct BiosHost
     void (*log)(bool warning, const char* text);
 };
 
+enum class SaveKind;
+bool HasFormat(SaveKind kind, const void* data, size_t size); // is this a backup memory the BIOS knows?
 // Writes the replacement into `rom` (256 K halfwords, host byte order) and what programs expect in low work RAM.
 void BiosInstall(uint16_t* rom, const BiosHost& host, const Config& config, uint32_t entry);
 // A service's stub asked for the host: `frame` is where it put the registers.
