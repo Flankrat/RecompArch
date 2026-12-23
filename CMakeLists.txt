@@ -1027,7 +1027,7 @@ if(WIN32 OR LINUX)
     # retro_mesen is missing when MesenCE's files couldn't be fetched (cmake/mesen.cmake warned): the test is left out
     if(Python3_FOUND AND TARGET retro_mesen)
         file(GLOB SNES_PARTS CONFIGURE_DEPENDS ${CMAKE_SOURCE_DIR}/tools/snes/*.py ${CMAKE_SOURCE_DIR}/tools/cpu8/*.py
-             ${CMAKE_SOURCE_DIR}/tools/w65816/*.py ${CMAKE_SOURCE_DIR}/tools/spc700/*.py)
+             ${CMAKE_SOURCE_DIR}/tools/w65816/*.py ${CMAKE_SOURCE_DIR}/tools/spc700/*.py ${CMAKE_SOURCE_DIR}/tools/gsu/*.py)
         add_custom_command(OUTPUT ${SNES_GEN}/machine_programs.inc
             COMMAND ${Python3_EXECUTABLE} ${CMAKE_SOURCE_DIR}/tools/snes_test/make_machine.py ${SNES_GEN}/machine_programs.inc
             DEPENDS ${CMAKE_SOURCE_DIR}/tools/snes_test/make_machine.py ${SNES_PARTS} VERBATIM)

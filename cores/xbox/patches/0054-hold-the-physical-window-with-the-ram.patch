@@ -1,0 +1,94 @@
+RecompArch patch to xboxrecomp 0.18.0 (github.com/sp00nznet/xboxrecomp, MIT), applied by
+cores/xbox/CMakeLists.txt. On Linux and macOS, holds the contiguous window at 0x80000000 in the
+same reservation as the RAM and its mirrors, so nothing else can take its host address first.
+The stock span reserved only the RAM and the 28 mirrors (1.8 GB at a 64 MB map); the window is
+mapped 192 MB past that span's end, at a fixed host address nobody held. Linux places mappings
+top-down, so the range above a fresh span is where the process's other mappings already are, and
+now and then one of them sat there: the window failed ("contiguous window ... failed (error 8)")
+and every pinned physical buffer would fault (RecompArch's self-test crashed in about 1 of 24 runs
+under load). The span now runs on to the end of the window, and the window's slice is handed back
+just before the window is mapped there (as the RECOMP_EXT_VMA whole-window span already does).
+The stretch between the last mirror and the window, unmapped before, is held without access
+(the POSIX VirtualAlloc reserves readable and writable memory, so it is decommitted), so an access
+there still faults. Guest addresses don't move; only the host picks a larger hole for the base.
+RECOMP_EXT_VMA and Windows are unchanged.
+
+diff --git a/src/kernel/xbox_memory_layout.c b/src/kernel/xbox_memory_layout.c
+index 26aab86..0271a10 100644
+--- a/src/kernel/xbox_memory_layout.c
++++ b/src/kernel/xbox_memory_layout.c
+@@ -87,6 +87,14 @@ static size_t g_span_size = 0;
+  * every fixed-address window is carved out of it (layout_map_view,
+  * layout_commit_at). See the span reservation in xbox_MemoryLayoutInit. */
+ static int g_span_whole_window = 0;
++/* POSIX, stock span: the span runs on past the mirrors to the end of the
++ * contiguous window (guest 0x80000000 + XBOX_CONTIG_SIZE), so that nothing else
++ * can take the window's fixed host address before it is mapped. Only the
++ * window's own part is handed back by span_release_for; the mirror loop still
++ * frees its slices itself. RecompArch patch 0054. */
++#if !defined(_WIN32)
++static int g_span_holds_contig = 0;
++#endif
+ 
+ /* POSIX: hand back the part of our span reservation a fixed-address window is
+  * about to take. Only when the span holds the whole window; the stock span
+@@ -98,7 +106,9 @@ static void span_release_for(void *addr, size_t size)
+ {
+ #if !defined(_WIN32)
+     uintptr_t a = (uintptr_t)addr, lo = (uintptr_t)g_span_base;
+-    if (g_span_whole_window && a >= lo && a + size <= lo + g_span_size)
++    int ours = g_span_whole_window
++        || (g_span_holds_contig && a >= lo + XBOX_CONTIG_BASE);
++    if (ours && a >= lo && a + size <= lo + g_span_size)
+         VirtualFree(addr, size, MEM_RELEASE);
+ #else
+     (void)addr; (void)size;
+@@ -2706,6 +2716,17 @@ BOOL xbox_MemoryLayoutInit(const void *xbe_data, size_t xbe_size)
+             g_span_size = (size_t)1 << 32;
+             g_span_whole_window = 1;
+         }
++        /* Without it, run the span on to the end of the contiguous window.
++         * The window is mapped at base + 0x80000000, past the mirrors' end;
++         * unheld, that address was sometimes taken by another mapping first
++         * (Linux places mappings top-down, so the range above a fresh span is
++         * where the process's other mappings are), the window failed and
++         * every pinned physical buffer faulted. Guest addresses don't move:
++         * only the host picks a larger hole for the base. RecompArch 0054. */
++        if (!g_span_whole_window) {
++            g_span_size = (size_t)XBOX_CONTIG_BASE + XBOX_CONTIG_SIZE;
++            g_span_holds_contig = 1;
++        }
+         g_span_base = VirtualAlloc(NULL, g_span_size, MEM_RESERVE, PAGE_NOACCESS);
+         if (g_span_base) {
+             VirtualFree(g_span_base, g_memory_size, MEM_RELEASE);
+@@ -2717,9 +2738,20 @@ BOOL xbox_MemoryLayoutInit(const void *xbe_data, size_t xbe_size)
+                 g_span_base = NULL;
+                 g_span_size = 0;
+                 g_span_whole_window = 0;
++                g_span_holds_contig = 0;
++            } else if (g_span_holds_contig) {
++                /* A reservation made here is readable and writable (this
++                 * VirtualAlloc can't reserve without access). The stretch
++                 * between the last mirror and the window held nothing before,
++                 * so an access there faulted: keep it that way. */
++                size_t top = g_memory_size * (size_t)(1 + XBOX_NUM_MIRRORS);
++                if (top < XBOX_CONTIG_BASE)
++                    VirtualFree((uint8_t *)g_span_base + top,
++                                XBOX_CONTIG_BASE - top, MEM_DECOMMIT);
+             }
+         } else {
+             g_span_whole_window = 0;
++            g_span_holds_contig = 0;
+         }
+ #endif
+ 
+@@ -3798,6 +3830,9 @@ void xbox_MemoryLayoutShutdown(void)
+         g_span_base = NULL;
+         g_span_size = 0;
+         g_span_whole_window = 0;
++#if !defined(_WIN32)
++        g_span_holds_contig = 0;
++#endif
+     }
+ #if defined(_WIN32)
+     /* The rest of the Windows guest window: the leftover placeholders and
