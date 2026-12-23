@@ -322,9 +322,14 @@ jobs:
       - name: recomparch_nes_test
         run: out/recomparch_nes_test
 
+      - name: recomparch_v30mz_test
+        run: out/recomparch_v30mz_test
+
       - name: recomparch_family_test
         run: out/recomparch_family_test
 
+      - name: recomparch_nds_test
+        run: out/recomparch_nds_test
       - name: recomparch_ps3_test
         run: out/recomparch_ps3_test
 
