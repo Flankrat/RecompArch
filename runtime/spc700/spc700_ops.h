@@ -164,7 +164,7 @@ static inline void spc700_mul(Spc700* c)
 }
 /* YA / X. The chip makes nine quotient bits by shifting and subtracting in 17 bits; the ninth is V. When the
  * quotient doesn't fit, those bits are what is left over, and programs can see it. H compares the
- * low halves of Y and X. */
+ * low halves of Y and X. The steps are those anomie described in his notes on the SPC700. */
 static inline void spc700_div(Spc700* c)
 {
     const uint32_t divisor = (uint32_t)c->x << 9;
