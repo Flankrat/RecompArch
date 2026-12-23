@@ -7,9 +7,11 @@
 #include "../platform/utf8_path.h"
 #include <algorithm>
 #include <cctype>
+#include <cstdio>
 #include <cstring>
 #include <filesystem>
 #include <fstream>
+#include <new>
 
 namespace
 {
@@ -47,6 +49,11 @@ struct SelfInfo
 
 constexpr uint32_t kTypeApplication = 4, kTypeNpdrm = 8;
 constexpr uint16_t kFakeRevision = 0x8000;
+// The most a program may grow to when it is put back together. The headers say where each part goes; a damaged or hostile
+// file could ask for gigabytes with a few bytes. The PS3 has 256 MB of main memory, so 512 MB is far more than any game
+// program needs. Checked before every resize of the output.
+constexpr uint64_t kMaxElf = 512ull << 20;
+inline bool FitsElf(uint64_t at, uint64_t n) { return at <= kMaxElf && n <= kMaxElf - at; }
 
 SelfInfo ReadSelf(const Ps3Bytes& f)
 {
@@ -276,7 +283,7 @@ bool PlaceSegment(Ps3Bytes& elf, const Ps3Bytes& file, const SelfInfo& s, uint32
     if (index >= s.phnum) return false;
     const uint64_t ph = s.phdrOff + (uint64_t)index * 0x38;
     const uint64_t off = in.u64(ph + 0x08), filesz = in.u64(ph + 0x20);
-    if (filesz > (1ull << 31) || off > (1ull << 31)) return false;
+    if (!FitsElf(off, filesz)) return false;   // also bounds the inflate below (its limit is filesz)
     Ps3Bytes inflated;
     if (zlib)
     {
@@ -295,8 +302,8 @@ bool StartElf(Ps3Bytes& elf, const Ps3Bytes& file, const SelfInfo& s)
 {
     elf.assign(0x40, 0);
     std::memcpy(elf.data(), file.data() + s.elfOff, 0x40);
+    if (!FitsElf(s.phoff, (uint64_t)s.phnum * 0x38)) return false;
     const uint64_t phEnd = s.phoff + (uint64_t)s.phnum * 0x38;
-    if (s.phoff > (1ull << 31) || phEnd > (1ull << 31)) return false;
     if (elf.size() < phEnd) elf.resize((size_t)phEnd);
     std::memcpy(elf.data() + s.phoff, file.data() + s.phdrOff, (size_t)s.phnum * 0x38);
     return true;
@@ -304,8 +311,8 @@ bool StartElf(Ps3Bytes& elf, const Ps3Bytes& file, const SelfInfo& s)
 bool EndElf(Ps3Bytes& elf, const Ps3Bytes& file, const SelfInfo& s)
 {
     if (!s.shdrOff || !s.shnum) return true;
+    if (!FitsElf(s.shoff, (uint64_t)s.shnum * 0x40)) return false;
     const uint64_t shEnd = s.shoff + (uint64_t)s.shnum * 0x40;
-    if (s.shoff > (1ull << 31) || shEnd > (1ull << 31)) return false;
     if (elf.size() < shEnd) elf.resize((size_t)shEnd);
     std::memcpy(elf.data() + s.shoff, file.data() + s.shdrOff, (size_t)s.shnum * 0x40);
     return true;
@@ -435,6 +442,7 @@ std::string Ps3Plain_DecryptMessage(Ps3Decrypt r, const std::vector<std::string>
     case Ps3Decrypt::OtherLicence: return "That licence file belongs to another game.";
     case Ps3Decrypt::WrongValues: return "These values don't open this game. One of them is wrong, or the game's file is damaged.";
     case Ps3Decrypt::NotSupported: return "This file is encrypted, which this version of the program doesn't read.";
+    case Ps3Decrypt::NotAProgram: return "This isn't a PS3 game's program file, or it is damaged.";
     }
     return {};
 }
@@ -478,39 +486,52 @@ Klic LicenceKlic(const SelfInfo& s, const Ps3Licence& l, Lookup& k, uint8_t* kli
         return Klic::Ok;
     }
     if (s.drmType != 2) return Klic::Wrong;   // network-only or unknown kinds: not taken
+    // A licence is matched to the game by the content ID both name. A download whose own content ID isn't a valid one can't
+    // be matched to any licence: refused as another game's, never tried.
+    if (l.kind != Ps3Licence::Kind::None && !IsHexContentId(s.contentId)) return Klic::Other;
     if (l.kind == Ps3Licence::Kind::Rap)
     {
         if (l.rap.size() != 16) return Klic::NoLicence;
-        if (!l.contentId.empty() && l.contentId != s.contentId) return Klic::Other;
+        // a .rap holds no content ID: its file name is the only thing that ties it to a game, so without one it isn't taken
+        if (l.contentId.empty()) return Klic::NoLicence;
+        if (l.contentId != s.contentId) return Klic::Other;
         const uint8_t* init = k.get("ps3_np_rap_init", 16);
-        const uint8_t* pbox = k.get("ps3_np_rap_pbox", 16);
-        const uint8_t* e1 = k.get("ps3_np_rap_e1", 16);
-        const uint8_t* e2 = k.get("ps3_np_rap_e2", 16);
-        if (!init || !pbox || !e1 || !e2) return Klic::Missing;
+        const uint8_t* order = k.get("ps3_np_rap_pbox", 16);
+        const uint8_t* mask = k.get("ps3_np_rap_e1", 16);
+        const uint8_t* sub = k.get("ps3_np_rap_e2", 16);
+        if (!init || !order || !mask || !sub) return Klic::Missing;
+        // The order value is a permutation of the 16 byte positions; any other value (a position twice, or past 15)
+        // can't be the right one.
+        uint16_t usedPositions = 0;
         for (int i = 0; i < 16; i++)
-            if (pbox[i] >= 16) return Klic::Wrong;   // a permutation of 0..15: anything else isn't the right value
-        uint8_t r[16];
-        std::memcpy(r, l.rap.data(), 16);
-        EcbDecrypt(init, r);
+        {
+            if (order[i] >= 16 || (usedPositions >> order[i] & 1)) return Klic::Wrong;
+            usedPositions |= (uint16_t)(1u << order[i]);
+        }
+        // The .rap's 16 bytes, AES-decrypted with the init value, then five rounds. In each round the bytes are visited in
+        // the order the permutation gives (position order[0] first):
+        //   1. every byte is XORed with the mask value's byte at the same position;
+        //   2. going from the last visited position back to the second, each byte is XORed with the byte visited before it;
+        //   3. the 16 bytes, read in visiting order as one number whose first byte is the lowest, have the sub value (read
+        //      the same way) subtracted from them, with the borrow carried from each byte to the next.
+        uint8_t v[16];
+        std::memcpy(v, l.rap.data(), 16);
+        EcbDecrypt(init, v);
         for (int round = 0; round < 5; round++)
         {
-            for (int i = 0; i < 16; i++) r[pbox[i]] ^= e1[pbox[i]];
-            for (int i = 15; i >= 1; i--) r[pbox[i]] ^= r[pbox[i - 1]];
-            uint8_t o = 0;
-            for (int i = 0; i < 16; i++)
+            for (int pos = 0; pos < 16; pos++) v[pos] ^= mask[pos];   // a permutation visits each position once
+            for (int step = 15; step > 0; step--) v[order[step]] ^= v[order[step - 1]];
+            int borrow = 0;
+            for (int step = 0; step < 16; step++)
             {
-                const uint8_t p = pbox[i];
-                const uint8_t kc = (uint8_t)(r[p] - o), ec2 = e2[p];
-                if (o != 1 || kc != 0xFF)
-                {
-                    o = kc < ec2 ? 1 : 0;
-                    r[p] = (uint8_t)(kc - ec2);
-                }
-                else r[p] = (uint8_t)(kc - ec2);
+                const int pos = order[step];
+                const int diff = (int)v[pos] - (int)sub[pos] - borrow;
+                v[pos] = (uint8_t)diff;   // modulo 256
+                borrow = diff < 0 ? 1 : 0;
             }
         }
-        std::memcpy(klic, r, 16);
-        WipeBytes(r, 16);
+        std::memcpy(klic, v, 16);
+        WipeBytes(v, 16);
         return Klic::Ok;
     }
     if (l.kind == Ps3Licence::Kind::Rif)
@@ -526,7 +547,7 @@ Klic LicenceKlic(const SelfInfo& s, const Ps3Licence& l, Lookup& k, uint8_t* kli
         std::memcpy(index, l.rif.data() + 0x40, 16);
         EcbDecrypt(rifKey, index);
         const uint32_t entry = (uint32_t)index[12] << 24 | index[13] << 16 | index[14] << 8 | index[15];
-        if (entry >= 0x80) return Klic::Wrong;
+        if (entry >= 0x80) { WipeBytes(index, 16); return Klic::Wrong; }   // past act.dat's 0x80-entry table
         std::memcpy(actKey, l.actdat.data() + 0x10 + entry * 16, 16);
         std::memcpy(idpsKey, idpsConst, 16);
         EcbEncrypt(idps, idpsKey);                  // the constant, encrypted with the console's ID
@@ -542,24 +563,25 @@ Klic LicenceKlic(const SelfInfo& s, const Ps3Licence& l, Lookup& k, uint8_t* kli
 } // namespace
 #endif
 
-Ps3Decrypt Ps3Plain_Decrypt(const Ps3Bytes& f, const NamedKeys& keys, const Ps3Licence& licence, Ps3Bytes& plain,
-                            std::vector<std::string>& missing)
+// The work of Ps3Plain_Decrypt; may throw std::bad_alloc, which Ps3Plain_Decrypt catches
+static Ps3Decrypt DecryptUnguarded(const Ps3Bytes& f, const NamedKeys& keys, const Ps3Licence& licence, Ps3Bytes& plain,
+                                   std::vector<std::string>& missing)
 {
-    plain.clear();
-    missing.clear();
     const Ps3FileKind kind = Ps3Plain_Kind(f);
     if (kind == Ps3FileKind::PlainElf) { plain = f; return Ps3Decrypt::Ok; }
     const SelfInfo s = ReadSelf(f);
     if (kind == Ps3FileKind::FakeSelf)
     {
+        // nothing is locked in a fake SELF, so a failure here is a damaged file, never a wrong value
         if (UnwrapFake(f, s, plain)) return Ps3Decrypt::Ok;
         plain.clear();
-        return Ps3Decrypt::WrongValues;
+        return Ps3Decrypt::NotAProgram;
     }
-    if (kind == Ps3FileKind::Other) return Ps3Decrypt::NotSupported;
+    if (kind == Ps3FileKind::Other) return Ps3Decrypt::NotAProgram;
 #if !RECOMP_PLAYER_KEYS
     (void)keys;
     (void)licence;
+    (void)missing;
     return Ps3Decrypt::NotSupported;
 #else
     In in{f};
@@ -590,8 +612,14 @@ Ps3Decrypt Ps3Plain_Decrypt(const Ps3Bytes& f, const NamedKeys& keys, const Ps3L
 
     // the encrypted header part: 0x40 bytes of key and IV (each followed by 16 zero bytes), then the rest up to headerLen
     const uint64_t meta = 0x20 + (uint64_t)s.metaOffset;
-    if (!in.has(meta, 0x40) || s.headerLen < meta + 0x40 + 0x20 || !in.has(0, s.headerLen)) return Ps3Decrypt::WrongValues;
+    if (!in.has(meta, 0x40) || s.headerLen < meta + 0x40 + 0x20 || !in.has(0, s.headerLen))
+    {
+        WipeBytes(klic, 16);
+        return Ps3Decrypt::WrongValues;
+    }
     Ps3Bytes head(f.begin() + (size_t)meta, f.begin() + (size_t)s.headerLen);
+    // if an allocation below throws, the decrypted header part and the klicensee are still wiped on the way out
+    struct WipeOnExit { Ps3Bytes& head; uint8_t* klic; ~WipeOnExit() { WipeBytes(head.data(), head.size()); WipeBytes(klic, 16); } } guard{ head, klic };
     auto fail = [&]() { WipeBytes(head.data(), head.size()); WipeBytes(klic, 16); plain.clear(); return Ps3Decrypt::WrongValues; };
     uint8_t zero[16] = {};
     if (npdrm) CbcDecrypt(klic, 128, zero, head.data(), 0x40);
@@ -611,8 +639,9 @@ Ps3Decrypt Ps3Plain_Decrypt(const Ps3Bytes& f, const NamedKeys& keys, const Ps3L
         const uint32_t type = h.u32(at + 0x10), id = h.u32(at + 0x14), enc = h.u32(at + 0x20);
         const uint32_t keyIdx = h.u32(at + 0x24), ivIdx = h.u32(at + 0x28), comp = h.u32(at + 0x2C);
         if (type != 2) continue;   // only program segments go into the ELF (section and version entries don't)
-        if (!in.has(off, size) || size > (1ull << 31) || (comp != 1 && comp != 2)) return fail();
+        if (!in.has(off, size) || size > kMaxElf || (comp != 1 && comp != 2)) return fail();
         Ps3Bytes seg(f.begin() + (size_t)off, f.begin() + (size_t)(off + size));
+        struct SegWipe { Ps3Bytes& b; ~SegWipe() { WipeBytes(b.data(), b.size()); } } segGuard{ seg };
         if (enc == 3)
         {
             if (keyIdx >= attrs || ivIdx >= attrs) return fail();
@@ -628,6 +657,24 @@ Ps3Decrypt Ps3Plain_Decrypt(const Ps3Bytes& f, const NamedKeys& keys, const Ps3L
     if (!EndElf(plain, f, s)) { plain.clear(); return Ps3Decrypt::WrongValues; }
     return Ps3Decrypt::Ok;
 #endif
+}
+
+Ps3Decrypt Ps3Plain_Decrypt(const Ps3Bytes& f, const NamedKeys& keys, const Ps3Licence& licence, Ps3Bytes& plain,
+                            std::vector<std::string>& missing)
+{
+    plain.clear();
+    missing.clear();
+    try
+    {
+        return DecryptUnguarded(f, keys, licence, plain, missing);
+    }
+    catch (const std::bad_alloc&)
+    {
+        // a hostile or damaged file must not end the program: report it like any unreadable file
+        Ps3Bytes().swap(plain);
+        missing.clear();
+        return Ps3Decrypt::NotAProgram;
+    }
 }
 
 bool Ps3Plain_FindLicence(const std::string& picked, const std::string& contentId, Ps3Licence& out)
@@ -688,8 +735,14 @@ bool Ps3Plain_FindLicence(const std::string& picked, const std::string& contentI
                 {
                     Ps3Bytes act;
                     for (const char* n : { "act.dat", "ACT.DAT", "Act.dat" })
+                    {
+                        // only a real file: a link is never followed (ps3_plain.h), wherever it points
+                        std::error_code se;
+                        if (!fs::is_regular_file(fs::symlink_status(dir / n, se))) continue;
                         if (read(dir / n, 0x4000, act) && act.size() >= 0x810) break;
-                        else act.clear();
+                        WipeBytes(act.data(), act.size());
+                        act.clear();
+                    }
                     if (!act.empty())
                     {
                         out.kind = Ps3Licence::Kind::Rif;
@@ -734,14 +787,22 @@ bool Ps3Disc_IsLockedSector(const std::vector<Ps3DiscRegion>& regions, uint32_t 
     return false;   // past the last open region: the image ends there
 }
 
+bool Ps3Disc_KeyFromFile(const Ps3Bytes& file, std::vector<uint8_t>& key)
+{
+    key.clear();
+    if (file.size() == 16)   // the raw 16 bytes
+    {
+        key = file;
+        return true;
+    }
+    if (file.size() > 256) return false;   // no text form of 32 hex digits is that long
+    return Ps3Disc_ParseKey(std::string(file.begin(), file.end()), key);
+}
+
 bool Ps3Disc_ParseKey(const std::string& text, std::vector<uint8_t>& key)
 {
     key.clear();
-    if (text.size() == 16)   // the raw 16 bytes
-    {
-        key.assign(text.begin(), text.end());
-        return true;
-    }
+    // typed or text: always 32 hex digits (spaces and '-' between them allowed); 16 typed characters are never raw bytes
     std::string hex;
     for (char c : text)
     {
@@ -769,7 +830,7 @@ bool Ps3Disc_DecryptSector(const std::vector<uint8_t>& discKey, uint32_t lba, ui
 
 bool Ps3Disc_KeyOpens(const std::vector<uint8_t>& discKey, uint32_t lba, const uint8_t* sector, const uint8_t* expect, size_t n)
 {
-    if (n > 2048) return false;
+    if (n < 4 || n > 2048) return false;   // fewer than 4 known bytes would let almost any key through (0: every key)
     uint8_t copy[2048];
     std::memcpy(copy, sector, 2048);
     const bool ok = Ps3Disc_DecryptSector(discKey, lba, copy) && std::memcmp(copy, expect, n) == 0;

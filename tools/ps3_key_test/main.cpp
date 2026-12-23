@@ -99,6 +99,7 @@ struct SelfSpec
     const uint8_t* klic = nullptr;   // NPDRM: the klicensee (before the klic_key step)
     const uint8_t* klicKey = nullptr;
     size_t padSeg1 = 0;         // extra bytes in segment 1's data: not the length its program header states
+    size_t cutSeg1 = 0;         // bytes missing from segment 1's data: shorter than its program header states
     bool versionEntry = true;   // a third entry of another type (a version entry), which isn't a program segment
 };
 static Bytes MakeSelf(const Elf& e, const SelfSpec& sp, uint16_t fakeRevision = 0)
@@ -151,6 +152,7 @@ static Bytes MakeSelf(const Elf& e, const SelfSpec& sp, uint16_t fakeRevision = 
 #else
     // the encrypted header part: meta info, certification header, 2 segment entries, 4 keys
     if (sp.padSeg1) data[1].resize(data[1].size() + sp.padSeg1, 0x77);
+    if (sp.cutSeg1) data[1].resize(data[1].size() - sp.cutSeg1);
     const uint32_t entries = sp.versionEntry ? 3 : 2;
     const uint64_t cert = meta + 0x40, segs = cert + 0x20, keys = segs + entries * 0x30, headerLen = keys + 4 * 16;
     const uint64_t at0 = headerLen, at1 = (at0 + data[0].size() + 15) & ~15ull;
@@ -232,6 +234,10 @@ int main()
     CHECK(Ps3Plain_Kind(elf.file) == Ps3FileKind::PlainElf);
     CHECK(Ps3Plain_Decrypt(elf.file, {}, none, plain, missing) == Ps3Decrypt::Ok && plain == elf.file);
     CHECK(Ps3Plain_Kind(Bytes(100, 0)) == Ps3FileKind::Other);
+    // any file that isn't a PS3 program: its own result and a neutral sentence (not "encrypted"), in every build
+    CHECK(Ps3Plain_Decrypt(Bytes(4096, 'A'), {}, none, plain, missing) == Ps3Decrypt::NotAProgram && plain.empty());
+    CHECK(Ps3Plain_DecryptMessage(Ps3Decrypt::NotAProgram, {}).find("encrypted") == std::string::npos &&
+          Ps3Plain_DecryptMessage(Ps3Decrypt::NotAProgram, {}).find("isn't a PS3") != std::string::npos);
     CHECK(Ps3Plain_RapContentId("C:/x/UP0001-BLUS12345_00-ABCDEFGHIJKLMNOP.rap") == "UP0001-BLUS12345_00-ABCDEFGHIJKLMNOP");
     CHECK(Ps3Plain_RapContentId("UP0001-BLUS12345_00-ABCDEFGHIJKLMNOP.RAP") == "UP0001-BLUS12345_00-ABCDEFGHIJKLMNOP");
     CHECK(Ps3Plain_RapContentId("game.rap").empty() && Ps3Plain_RapContentId("UP0001-BLUS12345_00-ABCDEFGHIJKLMNOP.rif").empty());
@@ -251,7 +257,62 @@ int main()
         CHECK(Ps3Plain_Decrypt(fake, {}, none, plain, missing) == Ps3Decrypt::Ok && plain == elf.file);
         Bytes bad = fake;
         bad[bad.size() - 0x234 - 40] ^= 0x10;   // inside the compressed stream: the Adler-32 or the codes catch it
-        CHECK(Ps3Plain_Decrypt(bad, {}, none, plain, missing) == Ps3Decrypt::WrongValues && plain.empty());
+        // (nothing is locked in a fake SELF: damage is "not a program / damaged", never "wrong values")
+        CHECK(Ps3Plain_Decrypt(bad, {}, none, plain, missing) == Ps3Decrypt::NotAProgram && plain.empty());
+        // headers asking for a huge program (a few bytes could ask for gigabytes): refused before anything is allocated.
+        // The fake SELF's copy of the ELF header is at 0x90, its program headers at 0xD0 (MakeSelf).
+        const uint64_t cap = 512ull << 20;
+        for (uint64_t big : std::vector<uint64_t>{ 0x7FFFF000ull, cap, cap - 0x10 + 1, 0xFFFFFFFFFFFFFFF0ull })
+        {
+            Bytes t = fake;
+            Put(t, 0xD0 + 0x08, big, 8);   // program header 0: p_offset
+            CHECK(Ps3Plain_Decrypt(t, {}, none, plain, missing) == Ps3Decrypt::NotAProgram && plain.empty());
+            t = fake;
+            Put(t, 0x90 + 0x20, big, 8);   // e_phoff (where the program headers go in the ELF)
+            CHECK(Ps3Plain_Decrypt(t, {}, none, plain, missing) == Ps3Decrypt::NotAProgram && plain.empty());
+            t = fake;
+            Put(t, 0x90 + 0x28, big, 8);   // e_shoff (where the section headers go)
+            CHECK(Ps3Plain_Decrypt(t, {}, none, plain, missing) == Ps3Decrypt::NotAProgram && plain.empty());
+            t = fake;
+            Put(t, 0xD0 + 0x38 + 0x20, big, 8);   // program header 1: p_filesz
+            CHECK(Ps3Plain_Decrypt(t, {}, none, plain, missing) == Ps3Decrypt::NotAProgram && plain.empty());
+        }
+        {
+            // a place well inside the limit still works (only the size of the result changes)
+            Bytes t = fake;
+            Put(t, 0x90 + 0x28, 0x20000, 8);
+            CHECK(Ps3Plain_Decrypt(t, {}, none, plain, missing) == Ps3Decrypt::Ok && plain.size() == 0x20000 + 0x40);
+        }
+        // a segment shorter than its program header states (the segment extended header of segment 1 at 0x140): refused
+        {
+            const size_t segext = 0xD0 + 2 * 0x38;
+            Bytes t = fake;
+            uint64_t sz = 0;
+            for (int i = 0; i < 8; i++) sz = sz << 8 | t[segext + 0x20 + 8 + i];
+            Put(t, segext + 0x20 + 8, sz - 16, 8);
+            CHECK(Ps3Plain_Decrypt(t, {}, none, plain, missing) == Ps3Decrypt::NotAProgram && plain.empty());
+        }
+        // the program-header table past the end of the file: not a readable SELF at all
+        {
+            Bytes t = fake;
+            Put(t, 0x20 + 0x18, t.size() - 0x38, 8);   // extended header: where the program headers are (2 of 0x38 bytes)
+            CHECK(Ps3Plain_Kind(t) == Ps3FileKind::Other);
+            CHECK(Ps3Plain_Decrypt(t, {}, none, plain, missing) == Ps3Decrypt::NotAProgram && plain.empty());
+        }
+        // a locked SELF (the same file, but a real key revision instead of the fake one): without player keys it is
+        // refused politely ("this version doesn't read it"); with them, these made-up bytes don't decrypt
+        {
+            Bytes t = fake;
+            Put(t, 8, 0x0A, 2);
+            CHECK(Ps3Plain_Kind(t) == Ps3FileKind::Self);
+            const Ps3Decrypt r = Ps3Plain_Decrypt(t, {}, none, plain, missing);
+#if RECOMP_PLAYER_KEYS
+            CHECK(r == Ps3Decrypt::MissingValues && plain.empty());
+#else
+            CHECK(r == Ps3Decrypt::NotSupported && plain.empty() && missing.empty());
+            CHECK(Ps3Plain_DecryptMessage(r, missing).find("encrypted") != std::string::npos);
+#endif
+        }
         for (size_t cut : std::vector<size_t>{ 0x20, 0x90, fake.size() / 2, fake.size() - 1 })
         {
             Bytes t(fake.begin(), fake.begin() + cut);
@@ -307,6 +368,20 @@ int main()
         std::vector<uint8_t> key;
         CHECK(Ps3Disc_ParseKey("00112233445566778899AABBCCDDEEFF\n", key) && key.size() == 16 && key[15] == 0xFF);
         CHECK(!Ps3Disc_ParseKey("0011", key) && !Ps3Disc_ParseKey("zz112233445566778899AABBCCDDEEFF", key));
+        // typed text is always hex: 16 typed characters (half the digits) are refused, never taken as raw bytes
+        CHECK(!Ps3Disc_ParseKey("0123456789abcdef", key) && key.empty());
+        CHECK(Ps3Disc_ParseKey("00112233-44556677 8899aabb-ccddeeff", key) && key.size() == 16 && key[4] == 0x44);
+        // a .dkey file: exactly 16 bytes are the raw key; otherwise its text is read as hex digits
+        Bytes raw16(16);
+        for (int i = 0; i < 16; i++) raw16[i] = (uint8_t)(0xF0 + i);
+        CHECK(Ps3Disc_KeyFromFile(raw16, key) && key == raw16);
+        const std::string text = "00112233445566778899AABBCCDDEEFF\r\n";
+        CHECK(Ps3Disc_KeyFromFile(Bytes(text.begin(), text.end()), key) && key.size() == 16 && key[15] == 0xFF);
+        CHECK(!Ps3Disc_KeyFromFile(Bytes(15, 1), key) && !Ps3Disc_KeyFromFile(Bytes(17, 1), key) && !Ps3Disc_KeyFromFile(Bytes(), key));
+        CHECK(!Ps3Disc_KeyFromFile(Bytes(4096, '0'), key));
+        // too few known bytes to tell a right disc key from a wrong one: never "it opens"
+        uint8_t sec[2048] = {};
+        CHECK(!Ps3Disc_KeyOpens(raw16, 0, sec, sec, 0) && !Ps3Disc_KeyOpens(raw16, 0, sec, sec, 3));
     }
 
 #if !RECOMP_PLAYER_KEYS
@@ -427,6 +502,10 @@ int main()
         SelfSpec pad = sp;
         pad.padSeg1 = 16;
         CHECK(Ps3Plain_Decrypt(MakeSelf(elf, pad), keys, none, plain, missing) == Ps3Decrypt::WrongValues && plain.empty());
+        // ... also when it is shorter
+        SelfSpec shortSeg = sp;
+        shortSeg.cutSeg1 = 16;
+        CHECK(Ps3Plain_Decrypt(MakeSelf(elf, shortSeg), keys, none, plain, missing) == Ps3Decrypt::WrongValues && plain.empty());
         // cut short anywhere: never Ok, never a crash
         for (size_t cut = 0; cut < self.size(); cut += 7)
         {
@@ -475,6 +554,31 @@ int main()
         k = keys;
         k["ps3_np_rap_pbox"][0] = 16;   // not a permutation
         CHECK(Ps3Plain_Decrypt(self, k, l, plain, missing) == Ps3Decrypt::WrongValues);
+        k = keys;
+        k["ps3_np_rap_pbox"][1] = k["ps3_np_rap_pbox"][0];   // a position twice: not a permutation either
+        CHECK(Ps3Plain_Decrypt(self, k, l, plain, missing) == Ps3Decrypt::WrongValues && plain.empty());
+        // a .rap holds no content ID, so its name is the only tie to the game: without one it isn't tried
+        o = l;
+        o.contentId.clear();
+        CHECK(Ps3Plain_Decrypt(self, keys, o, plain, missing) == Ps3Decrypt::NeedsLicence && plain.empty());
+        // a download whose own content ID is blank (or not a valid one) can't be matched to any licence: refused, not tried
+        {
+            SelfSpec blank = sp;
+            blank.contentId = "";
+            const Bytes noId = MakeSelf(elf, blank);
+            CHECK(Ps3Plain_Kind(noId) == Ps3FileKind::NpdrmSelf && Ps3Plain_ContentId(noId).empty());
+            Ps3Licence emptyRap = l;
+            emptyRap.contentId.clear();
+            CHECK(Ps3Plain_Decrypt(noId, keys, emptyRap, plain, missing) == Ps3Decrypt::OtherLicence && plain.empty());
+            CHECK(Ps3Plain_Decrypt(noId, keys, l, plain, missing) == Ps3Decrypt::OtherLicence && plain.empty());
+            Ps3Licence badRif;
+            badRif.kind = Ps3Licence::Kind::Rif;
+            badRif.rif.assign(0x98, 0);              // its content ID isn't valid either: "" == "" must not pass
+            badRif.actdat.assign(0x810, 0);
+            CHECK(Ps3Plain_Decrypt(noId, keys, badRif, plain, missing) == Ps3Decrypt::OtherLicence && plain.empty());
+            blank.contentId = "UP0001-BLUS12345_00-ABCDEFGHIJKLMN!!";   // 36 characters, but not a content ID
+            CHECK(Ps3Plain_Decrypt(MakeSelf(elf, blank), keys, l, plain, missing) == Ps3Decrypt::OtherLicence);
+        }
         Ps3Plain_WipeLicence(l);
         CHECK(l.rap.empty() && l.kind == Ps3Licence::Kind::None && l.contentId.empty());
         // many made-up licences: the .rap step's every branch (its borrow) agrees with the test's own reading
@@ -485,6 +589,7 @@ int main()
             Ps3Licence li;
             li.kind = Ps3Licence::Kind::Rap;
             li.rap = MadeUp(16);
+            li.contentId = cid;   // (a .rap without the name's content ID isn't tried at all)
             const Bytes kl = RapKlic(li.rap, keys["ps3_np_rap_init"], keys["ps3_np_rap_pbox"], keys["ps3_np_rap_e1"], keys["ps3_np_rap_e2"]);
             SelfSpec s2 = sp;
             s2.klic = kl.data();
@@ -535,6 +640,21 @@ int main()
         std::memcpy(r2.rif.data() + 0x40, far.data(), 16);
         r2.actdat.resize(0x810);
         CHECK(Ps3Plain_Decrypt(self, keys, r2, plain, missing) == Ps3Decrypt::WrongValues && plain.empty());
+        // the table's edge, with an act.dat of exactly 0x10 + 0x80 entries: entry 0x7F (the last) is used and opens the
+        // game; entry 0x80 lies just past the end and is refused without reading it (the checkers would see that read)
+        for (uint32_t edge : { 0x7Fu, 0x80u })
+        {
+            Ps3Licence re = r;
+            re.actdat = Bytes(0x810, 0);   // a new buffer of exactly 0x810 bytes, so a read past it is seen by the checkers
+            Bytes idx = MadeUp(16);
+            idx[12] = 0; idx[13] = 0; idx[14] = 0; idx[15] = (uint8_t)edge;
+            ps3aes::EcbEncrypt(keys["ps3_np_rif_key"].data(), idx.data());
+            std::memcpy(re.rif.data() + 0x40, idx.data(), 16);
+            if (edge < 0x80) std::memcpy(re.actdat.data() + 0x10 + edge * 16, actEntry.data(), 16);
+            const Ps3Decrypt res = Ps3Plain_Decrypt(self, keys, re, plain, missing);
+            if (edge < 0x80) CHECK(res == Ps3Decrypt::Ok && plain == elf.file);
+            else CHECK(res == Ps3Decrypt::WrongValues && plain.empty());
+        }
     }
     {
         // finding a download's licence where the player keeps the game: by name (.rap) or by the content ID inside (.rif)
@@ -568,6 +688,34 @@ int main()
         write(game / "act.dat", Bytes(0x1038, 7));
         CHECK(Ps3Plain_FindLicence(PathToUtf8(game), cid, l) && l.kind == Ps3Licence::Kind::Rif && l.rif == rif && l.actdat.size() == 0x1038);
         CHECK(!Ps3Plain_FindLicence(PathToUtf8(game), "UP0001-BLUS77777_00-ABCDEFGHIJKLMNOP", l));
+        fs::remove(game / "act.dat");
+        fs::remove(game / "exdata" / "license.rif");
+        // how deep it looks: a .rap 2 and 3 folders down is found, 4 folders down it isn't
+        fs::create_directories(game / "a" / "b" / "c" / "d");
+        write(game / "a" / "b" / (cid + ".rap"), rap);
+        CHECK(Ps3Plain_FindLicence(PathToUtf8(game), cid, l) && l.kind == Ps3Licence::Kind::Rap && l.rap == rap);
+        fs::rename(game / "a" / "b" / (cid + ".rap"), game / "a" / "b" / "c" / (cid + ".rap"));
+        CHECK(Ps3Plain_FindLicence(PathToUtf8(game), cid, l) && l.kind == Ps3Licence::Kind::Rap && l.rap == rap);
+        fs::rename(game / "a" / "b" / "c" / (cid + ".rap"), game / "a" / "b" / "c" / "d" / (cid + ".rap"));
+        CHECK(!Ps3Plain_FindLicence(PathToUtf8(game), cid, l) && l.kind == Ps3Licence::Kind::None);
+        fs::remove_all(game / "a");
+        // links are never followed: a .rif whose act.dat is only a link to a real act.dat elsewhere isn't taken
+        {
+            write(game / "exdata" / "license.rif", rif);
+            const fs::path elsewhere = root / "elsewhere";
+            fs::create_directories(elsewhere);
+            write(elsewhere / "act.dat", Bytes(0x1038, 7));
+            std::error_code se;
+            fs::create_symlink(elsewhere / "act.dat", game / "exdata" / "act.dat", se);
+            if (!se)
+            {
+                CHECK(!Ps3Plain_FindLicence(PathToUtf8(game), cid, l) && l.kind == Ps3Licence::Kind::None);
+                fs::remove(game / "exdata" / "act.dat");
+                write(game / "exdata" / "act.dat", Bytes(0x1038, 7));   // the real file next to it: taken
+                CHECK(Ps3Plain_FindLicence(PathToUtf8(game), cid, l) && l.kind == Ps3Licence::Kind::Rif);
+            }
+            else std::printf("note: no symbolic links here (%s); the act.dat link case was skipped\n", se.message().c_str());
+        }
         fs::remove_all(root);
     }
     {

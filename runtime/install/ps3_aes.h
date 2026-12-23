@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // AES (FIPS-197) for the PS3 module (ps3_plain.cpp) and its test: 128- and 256-bit keys, ECB blocks, CBC and counter mode.
-// Written from the standard; the S-box is computed from its definition. Holds no key. Only built with RECOMP_PLAYER_KEYS.
+// Written from the standard; the S-box is computed from its definition in FIPS-197 5.1.1 (inverse, then equation 5.1).
+// Holds no key. Only built with RECOMP_PLAYER_KEYS.
 #pragma once
 #include <cstddef>
 #include <cstdint>
@@ -18,6 +19,13 @@ struct Aes
 {
     uint32_t rk[60];
     int rounds;
+    // Multiplication in GF(2^8) modulo x^8 + x^4 + x^3 + x + 1 (FIPS-197 4.2)
+    static uint8_t Mul(uint8_t a, uint8_t b)
+    {
+        uint8_t r = 0;
+        while (b) { if (b & 1) r ^= a; a = (uint8_t)(a << 1) ^ (a & 0x80 ? 0x1B : 0); b >>= 1; }
+        return r;
+    }
     // [0..255] the S-box, [256..511] its inverse; computed once (a local static: safe with threads)
     static const uint8_t* Sbox()
     {
@@ -26,27 +34,38 @@ struct Aes
             uint8_t t[512];
             Table()
             {
-                // the S-box from its definition: inverse in GF(2^8), then the affine map (FIPS-197 5.1.1)
-                uint8_t p = 1, q = 1;
-                do
+                // The S-box exactly as FIPS-197 5.1.1 defines it, byte by byte:
+                for (int x = 0; x < 256; x++)
                 {
-                    p = p ^ (uint8_t)(p << 1) ^ (p & 0x80 ? 0x1B : 0);
-                    q ^= q << 1; q ^= q << 2; q ^= q << 4; if (q & 0x80) q ^= 0x09;
-                    uint8_t x = q ^ (uint8_t)(q << 1 | q >> 7) ^ (uint8_t)(q << 2 | q >> 6) ^ (uint8_t)(q << 3 | q >> 5) ^ (uint8_t)(q << 4 | q >> 4);
-                    t[p] = x ^ 0x63;
-                } while (p != 1);
-                t[0] = 0x63;
+                    // 1. the multiplicative inverse in GF(2^8); 0 stays 0. Every non-zero b has b^255 = 1, so the
+                    //    inverse is b^254, taken here by square-and-multiply.
+                    uint8_t inverse = 0;
+                    if (x)
+                    {
+                        inverse = 1;
+                        uint8_t power = (uint8_t)x;
+                        for (int e = 254; e; e >>= 1)
+                        {
+                            if (e & 1) inverse = Mul(inverse, power);
+                            power = Mul(power, power);
+                        }
+                    }
+                    // 2. the affine transformation (equation 5.1): bit i of the result is
+                    //    b(i) ^ b(i+4) ^ b(i+5) ^ b(i+6) ^ b(i+7) ^ c(i), indices mod 8, with c = 0x63
+                    uint8_t result = 0;
+                    for (int i = 0; i < 8; i++)
+                    {
+                        const int bit = (inverse >> i ^ inverse >> ((i + 4) & 7) ^ inverse >> ((i + 5) & 7) ^
+                                         inverse >> ((i + 6) & 7) ^ inverse >> ((i + 7) & 7) ^ 0x63 >> i) & 1;
+                        result |= (uint8_t)(bit << i);
+                    }
+                    t[x] = result;
+                }
                 for (int i = 0; i < 256; i++) t[256 + t[i]] = (uint8_t)i;
             }
         };
         static const Table table;
         return table.t;
-    }
-    static uint8_t Mul(uint8_t a, uint8_t b)
-    {
-        uint8_t r = 0;
-        while (b) { if (b & 1) r ^= a; a = (uint8_t)(a << 1) ^ (a & 0x80 ? 0x1B : 0); b >>= 1; }
-        return r;
     }
     Aes(const uint8_t* key, int bits)
     {
@@ -136,6 +155,8 @@ inline void CbcDecrypt(const uint8_t* key, int bits, const uint8_t* ivIn, uint8_
         for (int i = 0; i < 16; i++) data[off + i] ^= iv[i];
         std::memcpy(iv, next, 16);
     }
+    Wipe(iv, 16);
+    Wipe(next, 16);
 }
 // Counter mode: the 16-byte counter counts up as one big-endian number
 inline void Ctr(const uint8_t* key, const uint8_t* ivIn, uint8_t* data, size_t n)

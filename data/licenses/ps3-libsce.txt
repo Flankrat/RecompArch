@@ -2,7 +2,8 @@ PS3 program, download and disc decryption with the player's own files (runtime/i
 written after the file layouts and steps of libsce (https://github.com/LittleBigRefresh/libsce, commit
 a21647badc3ee41a483032392d4d273af5b5801b), whose code is under the MIT licence below. Its key files (keys/*.json) are not
 used, copied or read by RecompArch: the values come by name from the player's own key file. Built only with
-RECOMP_PLAYER_KEYS=ON.
+RECOMP_PLAYER_KEYS=ON. libsce's vendored aes/aes.c (PolarSSL, GPL-2.0-or-later) is not used; RecompArch's AES is its own
+(runtime/install/ps3_aes.h, from FIPS-197).
 
 MIT License
 

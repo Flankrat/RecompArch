@@ -48,7 +48,8 @@ struct Ps3Licence
     std::vector<uint8_t> rap;      // Rap: the 16 bytes of <content ID>.rap
     std::vector<uint8_t> rif;      // Rif: the .rif file (0x98 bytes or more) ...
     std::vector<uint8_t> actdat;   // ... and the console's act.dat; the console's ID is the key file's ps3_idps
-    std::string contentId;         // Rap: the content ID its file name gives (Ps3Plain_RapContentId); must match the game's
+    std::string contentId;         // Rap: the content ID its file name gives (Ps3Plain_RapContentId); required (a .rap
+                                   // without one is not taken) and must match the game's
 };
 // The content ID a .rif names (0x10, 48 bytes); empty if it isn't one
 std::string Ps3Plain_RifContentId(const Ps3Bytes& rif);
@@ -59,7 +60,8 @@ void Ps3Plain_WipeLicence(Ps3Licence& licence);
 // Looks for this download's licence where the player keeps the game (PLAYER-KEYS.md, vita's points 1-2): inside the picked
 // folder (down to 3 levels), then beside it. A .rap counts by its name (<content ID>.rap), a .rif by the content ID inside
 // it (with an act.dat in the same folder or above it, up to the picked folder's parent); files of the wrong size are passed
-// over and links aren't followed. False if none fits (the installer then asks once, naming the game and the file kinds).
+// over and links (to files or folders, act.dat included) aren't followed. False if none fits (the installer then asks once,
+// naming the game and the file kinds).
 // Only with RECOMP_PLAYER_KEYS (false without: nothing is read). To be replaced by the shared "find this game's licence"
 // helper once that exists (PLAYER-KEYS.md notes); the matching rules stay.
 bool Ps3Plain_FindLicence(const std::string& pickedFolder, const std::string& contentId, Ps3Licence& out);
@@ -72,9 +74,12 @@ enum class Ps3Decrypt
     NeedsLicence,    // a download whose licence wasn't given (or whose act.dat/ps3_idps is missing: missing names it)
     OtherLicence,    // the licence names another content ID
     WrongValues,     // the values (or the licence) don't open it, or the file is damaged
-    NotSupported,    // a build without player keys, or a file kind no game has
+    NotSupported,    // a locked program in a build without player keys
+    NotAProgram,     // not a PS3 game's program file (or a SELF kind no game has), or so damaged that it can't be read,
+                     // or it asks for more memory than any game program could need (every build; no key involved)
 };
-// plain is left empty unless Ok. A fake SELF and a plain ELF are Ok without any key (plain = the ELF).
+// plain is left empty unless Ok. A fake SELF and a plain ELF are Ok without any key (plain = the ELF). Never throws: a
+// file that would need more memory than there is gives NotAProgram.
 Ps3Decrypt Ps3Plain_Decrypt(const Ps3Bytes& file, const NamedKeys& keys, const Ps3Licence& licence, Ps3Bytes& plain,
                             std::vector<std::string>& missing);
 // The sentence for the window (never holds a value)
@@ -91,10 +96,13 @@ struct Ps3DiscRegion { uint32_t first, last; bool locked; };
 std::vector<Ps3DiscRegion> Ps3Disc_Regions(const uint8_t* sector0, size_t size);
 // Whether sector lba lies in a locked region
 bool Ps3Disc_IsLockedSector(const std::vector<Ps3DiscRegion>& regions, uint32_t lba);
-// The disc key from what the player gave: a .dkey file (16 bytes, or 32 hex digits) or typed digits. False if neither.
+// The disc key from typed text: exactly 32 hex digits (spaces and '-' between them allowed). Anything else is false, also
+// 16 typed characters (never taken as raw bytes: half the digits must not become a silent wrong key).
 bool Ps3Disc_ParseKey(const std::string& text, std::vector<uint8_t>& key);
+// The disc key from a .dkey file: exactly 16 bytes are the raw key; otherwise the file is text, read as Ps3Disc_ParseKey.
+bool Ps3Disc_KeyFromFile(const Ps3Bytes& file, std::vector<uint8_t>& key);
 // Decrypts one 2048-byte sector of a locked region in place (RECOMP_PLAYER_KEYS; false without it)
 bool Ps3Disc_DecryptSector(const std::vector<uint8_t>& discKey, uint32_t lba, uint8_t* sector);
 // Whether a disc key opens this image: sector lba is locked and should start with expect (e.g. a known file's first
-// bytes, "SCE\0" for EBOOT.BIN). The installer passes a sector it knows the contents of.
+// bytes, "SCE\0" for EBOOT.BIN). The installer passes a sector it knows the contents of. n must be 4 to 2048 (else false).
 bool Ps3Disc_KeyOpens(const std::vector<uint8_t>& discKey, uint32_t lba, const uint8_t* sector, const uint8_t* expect, size_t n);
