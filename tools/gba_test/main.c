@@ -43,6 +43,7 @@
 #endif
 #define WIDTH 240
 #define HEIGHT 160
+#define MAX_PICTURES 2000   /* a program that is done may sleep for good, and then no instruction ever comes */
 
 typedef struct Side
 {
@@ -327,7 +328,7 @@ int main(int argc, char** argv)
             uint32_t seed = 0x2545F491;
             int picture = r.a.gba->video.frameCounter;
             bool spoil = fault;
-            while (r.steps < instructions && !r.failed)
+            while (r.steps < instructions && r.pictures < MAX_PICTURES && !r.failed)
             {
                 const uint32_t n = GbaExec_RunSome(r.x);
                 while (r.a.cpu->cycles >= r.a.cpu->nextEvent) GbaExec_Events(r.x);
