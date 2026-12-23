@@ -120,7 +120,7 @@ static uint32_t read_path(MipsState* s, uint32_t a, char* path)
         if (c == '\\') c = '/';
         if (!c) break;
         if (c == '/' && (!n || path[n - 1] == '/')) continue;
-        if (n >= PATH - 1) return NOT_FOUND;
+        if (n >= PATH - 1) { path[PATH - 1] = 0; return NOT_FOUND; } /* (a current folder of 127 letters fills it with no end) */
         path[n++] = c;
     }
     if (n && path[n - 1] == '/') n--;
@@ -262,14 +262,16 @@ static int search(MipsState* s, uint32_t a, uint32_t to)
 {
     char path[PATH];
     const uint32_t error = read_path(s, a, path);
-    char* last = strrchr(path, '/');
+    char* last;
     disc.search.on = 0;
     if (error == NO_DEVICE) return 0;
     disc.search.on = 1;
     disc.search.next = 0;
     disc.search.pattern[0] = 0;
     REG(V0) = 0;
-    if (error || strlen(last ? last + 1 : path) >= sizeof disc.search.pattern) { disc.search.next = 0xFFFFFFFFu; return 1; }
+    if (error) { disc.search.next = 0xFFFFFFFFu; return 1; } /* (the path is looked into only when it is whole) */
+    last = strrchr(path, '/');
+    if (strlen(last ? last + 1 : path) >= sizeof disc.search.pattern) { disc.search.next = 0xFFFFFFFFu; return 1; }
     if (last) { memcpy(disc.search.pattern, last + 1, strlen(last + 1) + 1); *last = 0; }
     else { memcpy(disc.search.pattern, path, strlen(path) + 1); path[0] = 0; }
     if (!disc.search.pattern[0]) memcpy(disc.search.pattern, "*", 2);
