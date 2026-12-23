@@ -14,11 +14,12 @@
 static MipsState ps1_state;
 static Ps1System ps1_system;
 
-/* after anything the program did to the hardware: an event may be nearer now, or an interrupt due */
+/* After anything the program did to the hardware: an event may be nearer now, or an interrupt due. Then the code leaves at the next
+ * block, whatever its clock says: `cycles` would not do, because what overlaps the load is taken off again afterwards. */
 static void ps1_look_again(MipsState* s)
 {
     if (next_event_ts < s->limit) s->limit = next_event_ts;
-    if (IPCache) s->limit = s->cycles;
+    if (IPCache) s->limit = INT64_MIN;
 }
 
 static uint32_t ps1_load(MipsState* s, uint32_t a, unsigned size, int left)

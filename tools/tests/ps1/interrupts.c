@@ -35,6 +35,9 @@ static int deeper(void) { const u32 d = ++depth; if (d < 10) sys_deliver(0xF4000
 __asm__(".text\n.p2align 4\n.set push\n.set noreorder\n.globl piece\npiece:\nli $2, 100\njr $31\naddu $2, $2, $4\nnop\n.globl next_to_it\nnext_to_it:\nli $2, 200\njr $31\naddu $2, $2, $4\nnop\n.set pop\n");
 extern u32 piece[]; extern u32 next_to_it(u32);
 typedef u32 (*Fn)(u32);
+/* asks the controllers' port over and over; the clock goes back a little after each answer, for what overlaps it */
+extern void ask_port(u32 turns);
+__asm__(".text\n.p2align 4\n.set push\n.set noreorder\n.globl ask_port\nask_port:\nlui $5, 0x1F80\n1: lw $2, 0x1044($5)\nnop\naddiu $4, $4, -1\nbnez $4, 1b\nnop\njr $31\nnop\n.set pop\n");
 
 int main(void)
 {
@@ -98,5 +101,9 @@ int main(void)
     R32(0x1F8010F0) |= 0x8000000; R32(0x1F8010F4) = 0x7FC00000; I_STAT = 0; I_MASK = 8; unlock();
     list_clear(); pause(1000); put(cleared); put(sys_test(f)); put(I_STAT & 8);
     by_system = 1; sys_clears(3, 1); list_clear(); pause(1000); put(cleared); put(sys_test(f)); put(I_STAT & 8);
+    /* blanks come through while the program does nothing but ask a device (some three and a half pictures long) */
+    lock(); sys_close(e); sys_close(f); e = sys_open(0xF2000003, 2, 0x1000, tick); sys_enable(e); ticks = 0; I_STAT = 0; I_MASK = 1; unlock();
+    while (!ticks) {}
+    ticks = 0; ask_port(250000); put(ticks);
     end();
 }

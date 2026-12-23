@@ -110,7 +110,7 @@ PROGRAMS = {
     # opened, written, a sector, its time, right; the end; a cut chain; a size that can't be; a worn out sector; blocks apart; code; the scratchpad
     'badcards': (200, [2, 1024, 1, 1, 1, 128, -1, 0x16, -1, 0x10, 0, -1, 0x10, -1, 128, -1, 0x10, -1, 0x16, 256, 1, 1, 1, 1, 1, 1, 256, 1, 1, 1, 1, 2,
                        1, 0x434D, 0x1000FFFF, 0x1000FFFF, 1, 0x1000FFFF, 1, 1, 1, 0x1000FFFF, 0], None),
-    'interrupts': (60, [4, 0x20, 1, 1, 1, 0, 1, 0, 1, 0x155, 1, 0, 20, 20, 10, 0x447A3, 1, 21, 0, 1, 1, 0, 0x1F24, 0x1F1C, 8, 1, 1, 0, 2, 1, 0], None),
+    'interrupts': (60, [4, 0x20, 1, 1, 1, 0, 1, 0, 1, 0x155, 1, 0, 20, 20, 10, 0x447A3, 1, 21, 0, 1, 1, 0, 0x1F24, 0x1F1C, 8, 1, 1, 0, 2, 1, 0, 3], None),
     # the same program with a disc that has no region letters
     'unmarked': (60, [3, 2, 3, 2, 3, 5, 0x80], None),
     'corners': (60, [5 * 1500 + 50, 11, 12, 13, 14, 6, 110, 210, 15, 0xFFFFFF, 510, 0, 0, 0xFFFFFF, 0, 7, 0, 16, 17, 5 << 16 | 77, 0x56781234, 77, 1, 1, 1, 1, 0x345678, 0x345678, 0x5678, 0x78, 0x5678, 0x78,
