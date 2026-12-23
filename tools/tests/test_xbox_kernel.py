@@ -1,0 +1,130 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+"""Tests for the original Xbox core's own kernel functions (cores/xbox/kernel/): the list of exports,
+the functions of ours and their sets agree with each other, and STATUS.md is up to date.
+
+  python -m unittest discover -s tools/tests      (from the repo root)
+  python tools/tests/test_xbox_kernel.py --write  writes STATUS.md anew
+"""
+import glob
+import hashlib
+import importlib.util
+import os
+import re
+import sys
+import unittest
+
+ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+KERNEL = os.path.join(ROOT, 'cores', 'xbox', 'kernel')
+STATUS = os.path.join(KERNEL, 'STATUS.md')
+# of the lines between "xk_numbers[] = {" and "};", as made from nxdk's list at the commit the file names
+NUMBERS_SHA256 = 'ece5e0da7456e706acc49105d24f0a9b0c12fb7bfd167e441f3d60a0e1603281'
+
+
+def read(*parts):
+    with open(os.path.join(*parts), encoding='utf-8') as f:
+        return f.read()
+
+
+def block(text, start):
+    i = text.index(start) + len(start)
+    return text[i:text.index('};', i)]
+
+
+def no_comments(text):
+    return re.sub(r'/\*.*?\*/', '', text, flags=re.S)
+
+
+def numbers():
+    """{number: (name, kind, bytes)}"""
+    rows = re.findall(r'\{\s*(\d+), XK_(\w+),\s*(\d+), "(\w+)"\}', block(read(KERNEL, 'xk_numbers.c'), 'xk_numbers[] = {'))
+    return {int(n): (name, kind.lower(), int(size)) for n, kind, size, name in rows}
+
+
+def defaults(seam):
+    return [int(n) for n in re.findall(r'\d+', no_comments(block(seam, 's_default_ours[] = {'))) if n != '0']
+
+
+def sets(seam):
+    return [(name, [int(n) for n in re.findall(r'\d+', body) if n != '0'])
+            for name, body in re.findall(r'\{ "([^"]+)", \{([^}]*)\}', no_comments(block_sets(seam)))]
+
+
+def block_sets(seam):
+    i = seam.index('} s_sets[] = {')
+    return seam[i:seam.index('\n};', i)]
+
+
+def groups():
+    """{group: [(number, bytes, name)]} from the tables of xk_group*.c"""
+    out = {}
+    for path in sorted(glob.glob(os.path.join(KERNEL, 'xk_group*.c'))):
+        rows = re.findall(r'\{\s*(\d+)\s*,\s*(\d+)\s*,\s*"(\w+)"\s*,\s*\w+\s*\}', no_comments(read(path)))
+        out[os.path.basename(path)[:-2]] = [(int(n), int(size), name) for n, size, name in rows]
+    return out
+
+
+def status():
+    listed, seam = numbers(), read(KERNEL, 'xk_seam.c')
+    ours, there = set(defaults(seam)), {n: g for g, rows in groups().items() for n, _, _ in rows}
+    functions = [n for n in listed if listed[n][1] != 'data']
+    out = ["# RecompArch's own kernel functions for the original Xbox", '',
+           'Made by `python tools/tests/test_xbox_kernel.py --write` from `xk_seam.c`, `xk_numbers.c` and the',
+           "groups' tables; a tools test fails when it is out of date. How the choice works: `xk_seam.h`.", '',
+           f"The console's kernel has {len(listed)} exports, {len(functions)} of them functions. RecompArch has "
+           f'{len(there)} of its own;', f"{len(ours)} are used by default. All others are xboxrecomp's.", '']
+    if there:
+        out += ['| Number | Name | Bytes | Table | Default |', '|---|---|---|---|---|']
+        out += [f"| {n} | {listed[n][0]} | {listed[n][2]} | {there[n]} | {'ours' if n in ours else 'xboxrecomp'} |"
+                for n in sorted(there)]
+        out.append('')
+    out += ['These change over only together:', '']
+    out += [f"- {name}: {', '.join(map(str, members))}" for name, members in sets(seam)]
+    return '\n'.join(out) + '\n'
+
+
+class XboxKernelTest(unittest.TestCase):
+    def test_the_list_is_nxdks(self):
+        """not edited by hand, and its names are those the program reader shows"""
+        text = block(read(KERNEL, 'xk_numbers.c'), 'xk_numbers[] = {')
+        self.assertEqual(hashlib.sha256(text.encode()).hexdigest(), NUMBERS_SHA256)
+        spec = importlib.util.spec_from_file_location('kernel_exports', os.path.join(
+            ROOT, 'cores', 'xbox', 'toolkit', 'tools', 'xbe_parser', 'kernel_exports.py'))
+        exports = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(exports)
+        self.assertEqual({n: v[0] for n, v in numbers().items()}, exports.KERNEL_EXPORTS)
+        self.assertIn(f'xk_numbers_count = {len(exports.KERNEL_EXPORTS)};', read(KERNEL, 'xk_numbers.c'))
+
+    def test_our_functions_match_the_list(self):
+        listed, seen = numbers(), set()
+        seam = read(KERNEL, 'xk_seam.c')
+        for group, rows in groups().items():
+            self.assertTrue(rows, f'{group}.c has no table the test can read')
+            self.assertIn(f'XK_GROUP({group})', no_comments(seam))
+            for n, size, name in rows:
+                self.assertEqual((name, size), (listed[n][0], listed[n][2]), f'{group}: {n}')
+                self.assertNotEqual(listed[n][1], 'data')
+                self.assertNotIn(n, seen, 'one function in two tables')
+                seen.add(n)
+        self.assertLessEqual(set(defaults(seam)), seen, 'a default without a function of ours')
+
+    def test_no_set_is_split(self):
+        seam, listed = read(KERNEL, 'xk_seam.c'), numbers()
+        ours, in_sets = set(defaults(seam)), []
+        self.assertGreaterEqual(len(sets(seam)), 5)
+        for name, members in sets(seam):
+            self.assertLessEqual(set(members), set(listed), name)
+            self.assertLess(len(members), 40, f'{name}: no room for the closing 0')
+            self.assertIn(len(ours & set(members)), (0, len(members)), f'{name}: half of it would be ours')
+            in_sets += members
+        self.assertEqual(len(in_sets), len(set(in_sets)), 'one function in two sets')
+
+    def test_status_is_up_to_date(self):
+        self.assertEqual(read(STATUS), status(), 'run: python tools/tests/test_xbox_kernel.py --write')
+
+
+if __name__ == '__main__':
+    if sys.argv[1:] == ['--write']:
+        with open(STATUS, 'w', encoding='utf-8', newline='\n') as out_file:
+            out_file.write(status())
+    else:
+        unittest.main()
