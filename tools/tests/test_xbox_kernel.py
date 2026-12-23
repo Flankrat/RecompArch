@@ -54,27 +54,42 @@ def block_sets(seam):
     return seam[i:seam.index('\n};', i)]
 
 
-def groups():
-    """{group: [(number, bytes, name)]} from the tables of xk_group*.c"""
+def groups(data=False):
+    """{group: [(number, bytes, name)]} from the function tables of xk_group*.c, or {group: [(number, name)]}
+    from their tables of data exports (whose sizes the program's self-test checks)"""
     out = {}
     for path in sorted(glob.glob(os.path.join(KERNEL, 'xk_group*.c'))):
-        rows = re.findall(r'\{\s*(\d+)\s*,\s*(\d+)\s*,\s*"(\w+)"\s*,\s*\w+\s*\}', no_comments(read(path)))
-        out[os.path.basename(path)[:-2]] = [(int(n), int(size), name) for n, size, name in rows]
+        group, text = os.path.basename(path)[:-2], no_comments(read(path))
+        start = f"{group}{'_data' if data else ''}[] = {{"
+        if start not in text:
+            continue
+        table = text[text.index(start) + len(start):]
+        table = table[:table.index('\n};')]
+        if data:
+            rows = [(int(n), name) for n, name in re.findall(r'\{\s*(\d+)\s*,[^"{}]*,\s*"(\w+)"\s*,\s*\w+\s*\}', table)]
+        else:
+            rows = [(int(n), int(size), name) for n, size, name in
+                    re.findall(r'\{\s*(\d+)\s*,\s*(\d+)\s*,\s*"(\w+)"\s*,\s*\w+\s*\}', table)]
+        assert len(rows) == table.count('{'), f'{path}: a line of the table the test cannot read'
+        out[group] = rows
     return out
 
 
 def status():
     listed, seam = numbers(), read(KERNEL, 'xk_seam.c')
     ours, there = set(defaults(seam)), {n: g for g, rows in groups().items() for n, _, _ in rows}
+    data = {n: g for g, rows in groups(data=True).items() for n, _ in rows}
     functions = [n for n in listed if listed[n][1] != 'data']
     out = ["# RecompArch's own kernel functions for the original Xbox", '',
            'Made by `python tools/tests/test_xbox_kernel.py --write` from `xk_seam.c`, `xk_numbers.c` and the',
            "groups' tables; a tools test fails when it is out of date. How the choice works: `xk_seam.h`.", '',
            f"The console's kernel has {len(listed)} exports, {len(functions)} of them functions. RecompArch has "
-           f'{len(there)} of its own;', f"{len(ours)} are used by default. All others are xboxrecomp's.", '']
+           f'{len(there)} functions and {len(data)} data exports of its own;',
+           f"{len(ours)} are used by default. All others are xboxrecomp's.", '']
+    there.update(data)
     if there:
         out += ['| Number | Name | Bytes | Table | Default |', '|---|---|---|---|---|']
-        out += [f"| {n} | {listed[n][0]} | {listed[n][2]} | {there[n]} | {'ours' if n in ours else 'xboxrecomp'} |"
+        out += [f"| {n} | {listed[n][0]} | {'data' if n in data else listed[n][2]} | {there[n]} | {'ours' if n in ours else 'xboxrecomp'} |"
                 for n in sorted(there)]
         out.append('')
     out += ['These change over only together:', '']
@@ -104,6 +119,13 @@ class XboxKernelTest(unittest.TestCase):
                 self.assertEqual((name, size), (listed[n][0], listed[n][2]), f'{group}: {n}')
                 self.assertNotEqual(listed[n][1], 'data')
                 self.assertNotIn(n, seen, 'one function in two tables')
+                seen.add(n)
+        for group, rows in groups(data=True).items():
+            self.assertTrue(rows, f'{group}.c has a table of data exports the test can read')
+            self.assertIn(f'XK_GROUP_DATA({group})', no_comments(seam))
+            for n, name in rows:
+                self.assertEqual((name, 'data'), listed[n][:2], f'{group}: {n}')
+                self.assertNotIn(n, seen, 'one export in two tables')
                 seen.add(n)
         self.assertLessEqual(set(defaults(seam)), seen, 'a default without a function of ours')
 

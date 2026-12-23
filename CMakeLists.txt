@@ -367,7 +367,7 @@ if(WIN32 OR LINUX)
     add_library(recomp_installer STATIC runtime/install/install.cpp runtime/install/verify.cpp runtime/install/releases.cpp
                               runtime/install/local_games.cpp runtime/install/title_db.cpp runtime/install/xbox_disc.cpp
                               runtime/install/rom_games.cpp
-                              runtime/install/wii_key.cpp runtime/install/player_key.cpp runtime/install/xex_plain.cpp
+                              runtime/install/wii_key.cpp runtime/install/player_key.cpp runtime/install/key_setup.cpp runtime/install/xex_plain.cpp
                               runtime/install/player_key_named.cpp runtime/install/tested_games.cpp runtime/install/game_file.cpp ${GAME_REGISTRY})
     target_include_directories(recomp_installer PUBLIC runtime)
     target_link_libraries(recomp_installer PUBLIC nod::nod_static recomp_rcheevos)
@@ -381,7 +381,7 @@ if(WIN32 OR LINUX)
         set(_key_test_sha1 runtime/platform/linux/sha1.cpp)
     endif()
     foreach(t recomparch_key_test recomparch_key_test_off)
-        add_executable(${t} tools/key_test/main.cpp runtime/install/player_key.cpp runtime/install/xex_plain.cpp
+        add_executable(${t} tools/key_test/main.cpp runtime/install/player_key.cpp runtime/install/key_setup.cpp runtime/install/xex_plain.cpp
                             runtime/install/player_key_named.cpp ${_key_test_sha1})
         target_include_directories(${t} PRIVATE runtime)
         target_compile_definitions(${t} PRIVATE RECOMP_KEY_TEST)   # a made-up key's hash in the table
@@ -407,9 +407,11 @@ if(WIN32 OR LINUX)
     if(RECOMP_PLAYER_KEYS)
         include(cmake/psp_decrypt.cmake)   # recomp_psp_decrypt (families/psp uses the same file)
     endif()
+    # (psp_npdrm: PSP downloaded games, JPCSP's steps with the keys removed; see runtime/install/psp_npdrm.h)
     add_executable(recomparch_psp_key_test tools/psp_key_test/main.cpp tools/psp_key_test/save_test.cpp
                    tools/psp_key_test/save_keys_test.cpp families/psp/save_keys.cpp
                    runtime/install/psp_plain.cpp runtime/install/psp_save_crypt.cpp
+                   tools/psp_key_test/npdrm_test.cpp runtime/install/psp_npdrm/npdrm.cpp
                    runtime/install/player_key_named.cpp runtime/install/player_key.cpp ${_key_test_sha1})
     target_include_directories(recomparch_psp_key_test PRIVATE runtime/install runtime)
     if(RECOMP_PLAYER_KEYS)
@@ -511,7 +513,8 @@ if(WIN32 OR LINUX)
     # recomparch_ps2_test: checks the PlayStation 2 family's groundwork (tools/ps2_test): the main
     # processor's and the vector units' instructions and floating point, the readers of its program files
     add_executable(recomparch_ps2_test tools/ps2_test/main.cpp tools/ps2_test/test_kernel.cpp tools/ps2_test/vu_test.cpp
-                                       tools/ps2_test/gs_test.cpp tools/ps2_test/hw_test.cpp runtime/ps2/gs.cpp runtime/ps2/gif.cpp
+                                       tools/ps2_test/gs_test.cpp tools/ps2_test/hw_test.cpp tools/ps2_test/card_test.cpp
+                                       tools/ps2_test/iop_test.cpp runtime/ps2/iop.cpp runtime/ps2/memory_card.cpp runtime/ps2/gs.cpp runtime/ps2/gif.cpp
                                        runtime/ps2/vif.cpp runtime/ps2/hardware.cpp runtime/ps2/ee_interp.cpp runtime/ps2/ee_vu.cpp runtime/ps2/vu.cpp
                                        runtime/ps2/ps2_elf.cpp)
     target_include_directories(recomparch_ps2_test PRIVATE runtime tools/ps2_test)
@@ -1082,6 +1085,16 @@ if(WIN32 OR LINUX)
     set_target_properties(recomparch_md_family_test PROPERTIES RUNTIME_OUTPUT_DIRECTORY ${RECOMP_OUT_DIR}
                                                       RUNTIME_OUTPUT_DIRECTORY_RELWITHDEBINFO ${RECOMP_OUT_DIR}
                                                       RUNTIME_OUTPUT_DIRECTORY_RELEASE ${RECOMP_OUT_DIR})
+    # recomparch_md_test_library: a game library without code that names whatever game file the family
+    # test tells it, so the test sees which libraries the family uses (tools/sega_test/test_library.c)
+    add_library(recomparch_md_test_library MODULE tools/sega_test/test_library.c)
+    target_include_directories(recomparch_md_test_library PRIVATE runtime)
+    set_target_properties(recomparch_md_test_library PROPERTIES C_VISIBILITY_PRESET hidden PREFIX ""
+                                                      LIBRARY_OUTPUT_DIRECTORY ${RECOMP_OUT_DIR}
+                                                      LIBRARY_OUTPUT_DIRECTORY_RELWITHDEBINFO ${RECOMP_OUT_DIR}
+                                                      LIBRARY_OUTPUT_DIRECTORY_RELEASE ${RECOMP_OUT_DIR})
+    add_dependencies(recomparch_md_family_test recomparch_md_test_library)
+    target_compile_definitions(recomparch_md_family_test PRIVATE MD_TEST_LIBRARY="$<TARGET_FILE:recomparch_md_test_library>")
 
     # recomparch_m6502_test, recomparch_nes_test: the NES's 6502 (tools/m6502, runtime/m6502), checked as
     # recomparch_z80_test checks the Z80, and its cartridges: reading .nes files, recompiled code from
@@ -1690,6 +1703,18 @@ if(WIN32 OR LINUX)
     set_target_properties(recomparch_image_test PROPERTIES RUNTIME_OUTPUT_DIRECTORY ${RECOMP_OUT_DIR}
                                                     RUNTIME_OUTPUT_DIRECTORY_RELWITHDEBINFO ${RECOMP_OUT_DIR}
                                                     RUNTIME_OUTPUT_DIRECTORY_RELEASE ${RECOMP_OUT_DIR})
+endif()
+
+# recomparch_host_info_test: a Linux / Android crash report's "Computer:" lines (tools/host_info_test,
+# runtime/platform/linux/host_info.cpp) are whole: no NUL byte from a char array std::format wrote
+# whole (libc++, Android's, does; built with -stdlib=libc++ the test catches it).
+if(LINUX)
+    add_executable(recomparch_host_info_test tools/host_info_test/main.cpp runtime/platform/linux/host_info.cpp)
+    target_include_directories(recomparch_host_info_test PRIVATE runtime)
+    target_link_libraries(recomparch_host_info_test PRIVATE ${CMAKE_DL_LIBS})
+    set_target_properties(recomparch_host_info_test PROPERTIES RUNTIME_OUTPUT_DIRECTORY ${RECOMP_OUT_DIR}
+                                                        RUNTIME_OUTPUT_DIRECTORY_RELWITHDEBINFO ${RECOMP_OUT_DIR}
+                                                        RUNTIME_OUTPUT_DIRECTORY_RELEASE ${RECOMP_OUT_DIR})
 endif()
 
 # recomparch_stack_test (Windows only): a thread or game fiber that runs out of stack still gets its
