@@ -53,7 +53,7 @@ std::string LocalGames_FolderFor(const DiscHeader& disc);
 // The experimental games installed in the hub, in folder order. Found the first time any of
 // these (or Game_Count, Release_Count, Release_Find) is used; LocalGames_Rescan finds the
 // ones installed since. Entries are never removed while the program runs, so pointers to
-// them stay valid.
+// them stay valid. All of them can be called from several threads.
 size_t LocalGames_Count();
 const GameInfo* LocalGames_Game(size_t i);
 const GameRelease* LocalGames_Release(size_t i);
