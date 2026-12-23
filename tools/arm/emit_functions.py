@@ -32,7 +32,9 @@ _FLAG = {'N': 8, 'Z': 4, 'C': 2, 'V': 1}
 _REG = re.compile(r'ARM_R\((\d+)\)( = (?!=))?')
 _FLAGS = re.compile(r'ARM_([NZCV])\b( = (?!=))?')
 SAVE, LOAD = '@SAVE@', '@LOAD@'
-Report = namedtuple('Report', 'functions instructions files unknown bad')
+# unknown: computed jumps nobody could explain; bad: where a path met no instruction; missing: places code goes to that
+# aren't compiled; guesses: what flow.py decided by its looks, not by proof. Each a list of (function, address, ...)
+Report = namedtuple('Report', 'functions instructions files unknown bad missing guesses')
 
 
 @dataclass
@@ -153,11 +155,14 @@ class _Function:
             if a in f.tables:
                 s.lines += [LOAD, self._switch(a, 'c->r[15] & ~1u', None)]
                 s.next = list(f.tables[a])
+            elif a in f.lost:       # (taken for a call that never comes back. If it does, the run ends there and says where)
+                s.lines += ['return;']
             else:
                 s.lines += [f'if (c->r[15] != {back}) return;', LOAD]
             s.syncs = True
         elif insn.flow == 'computed-call' and insn.op == 'BLX_REG' or a in f.links:
-            called = lambda value: f'{SAVE} arm_call(c, {value}); if (c->r[15] != {back}) return; {LOAD}'
+            came_back = 'return;' if a in f.lost else f'if (c->r[15] != {back}) return; {LOAD}'
+            called = lambda value: f'{SAVE} arm_call(c, {value}); {came_back}'
             if a in f.links:
                 ctx.replaced = lambda value, thumb: f'{{ {called(_with_bit(value, thumb))} }}'
                 s.lines = semantics.emit(insn, a, ctx)
@@ -170,19 +175,24 @@ class _Function:
             s.leaves.append(('known', f.tails[a]) if f.tails[a] in self.known else ('unknown',))
         elif insn.flow == 'jump':
             to = isa.target_of(insn, a, f.thumb)[0]
-            s.lines = [f'{"ARM_TICK(); " if to <= a else ""}goto L_{to:08x};']
-            s.next = [to]
+            if to in f.code:
+                s.lines = [f'{"ARM_TICK(); " if to <= a else ""}goto L_{to:08x};']
+                s.next = [to]
+            else:                   # (no instruction is there: the run ends, and says where)
+                s.lines = [f'{{ {SAVE} c->r[15] = {_with_bit(ctx.address(to), state)}; return; }}']
+                s.leaves.append(('unknown',))
         elif a in f.tables:
             ctx.replaced = lambda value, thumb: self._switch(a, value, thumb)
             s.lines = semantics.emit(insn, a, ctx)
             ctx.replaced = None
             s.next = list(f.tables[a])
-            s.leaves.append(('unknown',))
+            s.leaves += [('unknown',), *(('known', to) for to in f.cuts.get(a, ()) if to in self.known)]
         elif insn.flow in ('computed', 'table'):
             ctx.replaced = lambda value, thumb: f'{{ {SAVE} ARM_TAIL_TO({_with_bit(value, thumb)}); }}'
             s.lines = semantics.emit(insn, a, ctx)
             ctx.replaced = None
             s.leaves.append(('known', f.tails[a]) if f.tails.get(a) in self.known else ('unknown',))
+            s.leaves += [('known', to) for to in f.cuts.get(a, ()) if to in self.known]
         else:
             s.lines = semantics.emit(insn, a, ctx)
             if insn.ext in ('v5te', 'v6k') and self.o.movable:         # (extensions write PC-relative addresses as numbers)
@@ -229,7 +239,8 @@ class _Function:
     def _switch(self, a, value, thumb):
         """Go to one of a table's targets. thumb None: the value is in c->r[15] and the state is saved"""
         start = self.o.start if self.o.movable else 0
-        cases = ' '.join(f'case 0x{t - start & 0xFFFFFFFF:08x}u: {"ARM_TICK(); " if t <= a else ""}goto L_{t:08x};' for t in self.f.tables[a])
+        cases = ' '.join(f'case 0x{t - start & 0xFFFFFFFF:08x}u: {"ARM_TICK(); " if t <= a else ""}goto L_{t:08x};'
+                         for t in self.f.tables[a] if t in self.f.code)
         moved = f'({value}) - base' if self.o.movable else value
         lost = 'return;' if thumb is None else f'{SAVE} ARM_TAIL_TO({_with_bit(value, thumb)});'
         return f'switch ({moved}) {{ {cases} default: {lost} }}'
@@ -479,4 +490,6 @@ def write(program, folder, options):
             os.remove(os.path.join(folder, old))
     return Report(len(functions), sum(len(w.order) for w in functions.values()), files,
                   sorted((w.f.entry, a) for w in functions.values() for a in w.f.unknown),
-                  sorted((w.f.entry, a, why) for w in functions.values() for a, why in w.f.bad.items()))
+                  sorted((w.f.entry, a, why) for w in functions.values() for a, why in w.f.bad.items()),
+                  sorted((key[0], to[0]) for to, who in program.missing.items() for key in who),
+                  sorted((w.f.entry, a, why) for w in functions.values() for a, why in w.f.guesses.items()))
