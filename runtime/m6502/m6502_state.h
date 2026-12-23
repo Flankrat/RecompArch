@@ -27,6 +27,9 @@ typedef struct M6502
     uint8_t code_changed; /* set by the bus: compiled code must be looked up again (m6502_blocks.h) */
     uint64_t cycles, limit;
     void* user;           /* the console's */
+#ifdef M6502_NMI_LIKE_MESENCE
+    uint64_t polled_at;   /* comparisons with MesenCE only: `cycles` at the last m6502_poll (m6502_ops.h) */
+#endif
 } M6502;
 
 #endif
