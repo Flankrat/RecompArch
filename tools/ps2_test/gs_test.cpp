@@ -189,6 +189,23 @@ void PixelTests()
         Is(s.Pixel(5, 5), RED, "the depth test that nothing passes");
         s.Set(TEST_1, 1 << 16 | 1 << 17), s.Set(ZBUF_1, (uint64_t)Screen::Z_BASE / 32 | (format & 15) << 24 | 1ull << 32), s.Box(WHITE, 0, 0, 8, 8, 9);
         Is(ReadPixel(s.m, Screen::Z_BASE, 1, format, 7, 7), 0x5001, "a depth buffer that isn't to be written");
+        s.Set(ZBUF_1, (uint64_t)Screen::Z_BASE / 32 | (format & 15) << 24), s.Box(WHITE, 0, 0, 8, 8, 0x12345678);
+        Is(ReadPixel(s.m, Screen::Z_BASE, 1, format, 7, 7), format == Z32 ? 0x12345678 : format == Z24 ? 0xFFFFFF : 0xFFFF, "a depth that is too great for its format");
+    }
+    {
+        Screen s;
+        s.Set(FOGCOL, 0xFF0000), s.Set(FOG, (uint64_t)64 << 56), s.Box(RED, 0, 0, 4, 4, 0, FOGGED);
+        Is(s.Pixel(1, 1), 0x80BF003F, "a quarter of the colour, the rest fog");
+        // The second set of registers, with a picture of its own
+        s.Set(FRAME_1 + 1, 1 << 16 | Screen::TEXTURE_AT / 32), s.Set(SCISSOR_1 + 1, (uint64_t)63 << 48 | 63 << 16), s.Set(XYOFFSET_1 + 1, (uint64_t)(2048 * 16) << 32 | 2048 * 16);
+        s.Set(ZBUF_1 + 1, Screen::Z_BASE / 32), s.Set(TEST_1 + 1, 1 << 16 | 1 << 17), s.Box(GREEN, 8, 8, 12, 12, 0, CONTEXT_2);
+        Is(ReadPixel(s.m, Screen::TEXTURE_AT, 1, CT32, 9, 9), GREEN, "drawn with the second set of registers"), Is(s.Pixel(9, 9), CLEAR, "and not with the first");
+        // A packet whose number of registers is 0 has 16
+        s.Quad(1 | 1 << 15, 0xEFFFFFFFFFFFFFFF);
+        for (int n = 0; n < 15; n++)
+            s.Quad(~0ull, FOGCOL);
+        s.Quad(0x123456, FOGCOL);
+        Is((uint32_t)Packet(s.m, 2, s.packet.data(), s.packet.size()), 17 * 16, "16 registers"), Is((uint32_t)s.m.reg[FOGCOL], 0x123456, "the last of them");
     }
     for (uint32_t how = 0; how < 8; how++) // alpha 0x7F, 0x80 and 0x81 against 0x80
     {
