@@ -35,7 +35,7 @@ CONSOLE = '''
 #include "arm/arm_v6_media.h"
 #include "arm/arm_vfp_host.h"
 #include "arm/arm_functions.h"
-struct Machine { ArmCtx cpu; uint8_t mem[0x400000]; uint32_t marked, markedBytes, swi; };
+struct Machine { ArmCtx cpu; uint8_t mem[0x400000]; uint32_t marked, markedBytes, swi; bool leaveAtCalls; };
 inline Machine& M(ArmCtx* c) { return *(Machine*)c; }
 template <class T> inline T Load(ArmCtx* c, uint32_t a) { T v; std::memcpy(&v, M(c).mem + (a & 0x3FFFFF), sizeof v); return v; }
 template <class T> inline void Store(ArmCtx* c, uint32_t a, T v) { std::memcpy(M(c).mem + (a & 0x3FFFFF), &v, sizeof v); }
@@ -50,7 +50,7 @@ template <class T> inline void Store(ArmCtx* c, uint32_t a, T v) { std::memcpy(M
 #define ARM_ST16U(a, v, s) Store<uint16_t>(c, (a), (uint16_t)(v))
 #define ARM_ST32U(a, v, s) Store<uint32_t>(c, (a), (v))
 [[noreturn]] inline void Undefined(uint32_t word, uint32_t pc) { std::printf("undefined %08x at %08x\\n", word, pc); std::exit(1); }
-#define ARM_SWI(n, pc) (c->r[0] = c->r[0] * 3 + (n), M(c).swi++)
+#define ARM_SWI(n, pc) (c->r[0] = c->r[0] * 3 + (n), M(c).swi++, M(c).leaveAtCalls ? (void)(c->leave = 1) : (void)0)
 #define ARM_UNDEF(w, pc) Undefined((w), (pc))
 inline uint32_t Take(Machine& m, uint32_t a, uint32_t n) { const bool ok = m.marked == a && m.markedBytes == n; m.markedBytes = 0; return ok; }
 #define ARM_EXCL_MARK(a, n) (M(c).marked = (a), M(c).markedBytes = (n))
@@ -65,7 +65,24 @@ MAIN = '''
 #include "console.h"
 extern const ArmModule test_program;
 static int64_t given;
-static void GiveTime(ArmCtx* c) { c->ticks += 1000; given += 1000; }
+static const bool others = OTHERS;
+static ArmCtx kept;
+static bool swapped;
+static int turns;
+// others: another thread gets the processor whenever time is up. Its registers are nonsense, so whoever
+// goes on without looking at c->leave, or left something out of *c, gives a wrong result
+static void GiveTime(ArmCtx* c)
+{
+    const int time = others ? 20 : 1000;
+    c->ticks += time; given += time;
+    if (!others) return;
+    kept = *c;
+    swapped = true;
+    turns++;
+    for (uint32_t i = 0; i < 16; i++) c->r[i] = 0xDEAD0001 + 0x111 * i;
+    c->n ^= 1; c->z ^= 1; c->c ^= 1; c->v ^= 1;
+    c->leave = 1;
+}
 struct Part { uint32_t address; const char* hex; };
 struct Want { uint32_t which, x, value; };
 #include "data.inc"
@@ -83,7 +100,16 @@ int main()
     {
         m.cpu.r[0] = w.which; m.cpu.r[1] = w.x; m.cpu.r[13] = 0x300000; m.cpu.r[14] = 0xFFFFFFF0; m.cpu.r[15] = entry;
         arm::vfp::SetHostFpu(m.cpu.fpscr);
-        const bool done = arm_run(&m.cpu, 0xFFFFFFF0);
+        m.leaveAtCalls = LEAVE_AT_CALLS;
+        m.cpu.leave = 0;
+        bool done = arm_run(&m.cpu, 0xFFFFFFF0);
+        while (others && !done && m.cpu.leave)
+        {
+            if (swapped) m.cpu = kept;
+            swapped = false;
+            m.cpu.leave = 0;
+            done = arm_run(&m.cpu, 0xFFFFFFF0);
+        }
         arm::vfp::LeaveHostFpu();
         if (nowhere)        // no code there: the run ends, and says where
         {
@@ -96,6 +122,7 @@ int main()
             std::printf("run(%u, %u) = %x, not %x; at %x, stack %x\\n", w.which, w.x, m.cpu.r[0], w.value, m.cpu.r[15], m.cpu.r[13]);
         }
     }
+    if (others) std::printf("turns %d\\n", turns);
     std::printf("done %d, %lld ticks, %u system calls\\n", bad, (long long)(given - m.cpu.ticks), m.swi);
     return 0;
 }
@@ -132,7 +159,7 @@ def arm_words(address, *words):
 
 
 class ArmFunctions(unittest.TestCase):
-    def run_it(self, entry, segments, wants, base=0, flags=('-O1',), nowhere=False, **options):
+    def run_it(self, entry, segments, wants, base=0, flags=('-O1',), nowhere=False, others=False, leave_at_calls=False, **options):
         cxx = find_cxx()
         if not cxx:
             self.skipTest('no C++ compiler')
@@ -141,7 +168,7 @@ class ArmFunctions(unittest.TestCase):
             shift = base - options['start'] if options.get('movable') else 0
             parts = ', '.join(f'{{0x{s.address + shift:x}u, "{s.data.hex()}"}}' for s in segments if any(s.data))
             rows = ', '.join(f'{{{w}, {x}, 0x{v:x}u}}' for w, x, v in wants)
-            for name, text in (('console.h', CONSOLE), ('main.cpp', MAIN), (
+            for name, text in (('console.h', CONSOLE), ('main.cpp', MAIN.replace('OTHERS', str(others).lower()).replace('LEAVE_AT_CALLS', str(leave_at_calls).lower())), (
                     'data.inc', f'static const uint32_t entry = 0x{entry + shift:x}u, base = 0x{base:x}u;\nstatic const bool nowhere = {str(nowhere).lower()};\nstatic const Part parts[] = {{{parts}}};\n'
                                 f'static const Want wants[] = {{{rows}}};\n')):
                 with open(os.path.join(d, name), 'w', encoding='utf-8') as f:
@@ -153,7 +180,9 @@ class ArmFunctions(unittest.TestCase):
             self.assertEqual(r.returncode, 0, r.stderr[-3000:])
             out = subprocess.run([exe], capture_output=True, text=True, timeout=300).stdout.split('\n')
         self.assertTrue(out[-2].startswith('done'), out[-4:])
-        self.assertEqual(out[:-2], [])
+        self.assertEqual(out[:-3] if others else out[:-2], [])
+        if others:
+            self.assertGreater(int(out[-3].split()[1]), 50, out[-3])
         return report, out[-2]
 
     def test_whole_programs(self):
@@ -162,6 +191,26 @@ class ArmFunctions(unittest.TestCase):
                 self.assertGreater(len(wants), 80)
                 report, _ = self.run_it(entry, segments, wants)
                 self.assertEqual(report.bad, [])
+
+    def test_threads_without_stacks_of_their_own(self):
+        """leaves=True: another thread's registers come and go at any loop, and nothing changes: not the results, not the time"""
+        for name, (entry, segments, wants) in load_programs().items():
+            with self.subTest(name):
+                _, alone = self.run_it(entry, segments, wants)
+                for at_calls in (False, True):
+                    _, together = self.run_it(entry, segments, wants, others=True, leave_at_calls=at_calls, leaves=True)
+                    self.assertEqual(alone, together)
+
+    def test_leaving_at_a_system_call(self):
+        """The run ends behind the call, in the right state, with the registers as the system left them; also below another function"""
+        code = arm_words(0x1000, 0xE92D4010, 0xE2814001, 0xEB000001, 0xE0800004, 0xE8BD8010,    # push {r4, lr}; add r4, r1, #1; bl f; add r0, r0, r4; pop {r4, pc}
+                         0xE1A00001, 0xEF000005, 0xE12FFF1E)                                    # f: mov r0, r1; svc #5; bx lr
+        self.run_it(0x1000, [code], [(0, 7, 7 * 3 + 5 + 8)], leaves=True)
+        self.run_it(0x1000, [code], [(0, 7, 0x101C)], leaves=True, leave_at_calls=True, nowhere=True)
+        program, _ = recompile(0x1000, [code])
+        self.assertIn(0x1014, [key[0] for key in program.functions])
+        thumb = flow.Segment(0x1000, bytes.fromhex('081c 05df 7047'.replace(' ', '')), code=True)   # movs r0, r1; svc #5; bx lr
+        self.run_it(0x1001, [thumb], [(0, 7, 0x1005)], leaves=True, leave_at_calls=True, nowhere=True)
 
     def test_every_function_is_found(self):
         """The C programs' functions in number, and no path that ends in something else than code"""
