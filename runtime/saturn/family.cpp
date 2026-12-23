@@ -305,6 +305,7 @@ void Play(RaGame* g)
     saturn::Start(g->program);
     g->state = RA_STATE_RUNNING;
     Clock::time_point due = Clock::now();
+    uint32_t frames = 0;
     while (!g->stop)
     {
         if (g->paused)
@@ -337,6 +338,7 @@ void Play(RaGame* g)
         }
         saturn::Frame f;
         saturn::RunFrame(f);
+        if (g->compiled && ++frames == 600) SayCompiled(g); // (closing the hub's window ends the program before Start can say it)
         if (Clock::now() >= g->next_try) WriteAllDue(g);
 
         RaAudioBlock sound{};
