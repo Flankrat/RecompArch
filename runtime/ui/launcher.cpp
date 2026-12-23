@@ -228,6 +228,7 @@ struct State
     std::vector<fs::path> foundFolders;    // the added folders ("Games found" is open while there are any)
     std::vector<FoundGame> found;
     bool foundReady = false;               // the scan that reads them has finished
+    bool foundCursor = false;              // the keyboard's cursor goes to its first row
     bool buildAllAuto = false;   // opened by itself after an update: closes again if no game needs building
     // after an update, the games built by the older version are first checked for whether
     // their code changed at all (GameBuildMode::Check): checking now, and done for this window
@@ -2247,18 +2248,32 @@ void DrawFoundGames(State& st)
                 {
                     const FoundGame& f = st.found[i];
                     const std::string file = PathUtf8(f.file);
+                    const char* why = FoundGame_Why(f.state);
                     ImGui::TableNextRow();
                     ImGui::TableNextColumn();
+                    // (the row can be picked only so that the keyboard and a controller get to it: that
+                    // scrolls the list, and shows the file and the reason as pointing at it does)
+                    ImGui::PushID(i);
+                    ImGui::Selectable("##row", false, ImGuiSelectableFlags_SpanAllColumns);
+                    if (i == 0 && st.foundCursor)
+                    {
+                        ImGui::SetKeyboardFocusHere(-1);
+                        st.foundCursor = false;
+                    }
+                    const bool lit = ImGui::IsItemHovered();   // (the row the cursor is on, too)
+                    if (lit) ImGui::SetTooltip("%s%s%s", file.c_str(), *why ? "\n" : "", why);
+                    ImGui::SameLine(0, 0);
                     ImGui::TextUnformatted(f.title.empty() ? PathUtf8(f.file.filename()).c_str() : f.title.c_str());
-                    if (ImGui::IsItemHovered()) ImGui::SetTooltip("%s", file.c_str());
+                    ImGui::PopID();
                     ImGui::TableNextColumn();
                     ImGui::TextUnformatted(f.console.c_str());
                     ImGui::TableNextColumn();
                     if (f.state == FoundGame::State::Ready)
                         ImGui::TextColored(ImVec4(0.45f, 0.80f, 0.40f, 1), "%s", FoundGame_StateText(f.state));
+                    else if (lit)
+                        ImGui::TextUnformatted(FoundGame_StateText(f.state));   // (grey on the highlight can't be read)
                     else
                         ImGui::TextDisabled("%s", FoundGame_StateText(f.state));
-                    if (const char* why = FoundGame_Why(f.state); *why && ImGui::IsItemHovered()) ImGui::SetTooltip("%s", why);
                 }
             ImGui::EndTable();
         }
@@ -3821,8 +3836,8 @@ bool Launcher_Run(std::string& dataDir, const std::string& isoPath, const fs::pa
             for (const LibraryImage& i : st.images) images.push_back({ i.path, i.id });
             std::vector<KnownGame> games;
             for (const GameListEntry& e : st.list) games.push_back({ e.id, e.title, e.console, e.image, !e.data.empty(), e.unplayable });
-            st.found = FoundGames_List(st.foundFolders, images, Library_Unknown(), Library_Crashed(), games);
-            st.foundReady = true;
+            st.found = FoundGames_List(st.foundFolders, images, Library_Unknown(), Library_Crashed(), Library_Locked(), games);
+            st.foundReady = st.foundCursor = true;
         }
         // the game inside this window: its fullscreen requests (the game is part of this window's
         // own picture, under its menus, so nothing the hub opens needs a window of its own)

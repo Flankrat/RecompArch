@@ -39,6 +39,7 @@ constexpr const char* kCrashed = "!crashed";
 std::vector<fs::path> s_crashed;   // files skipped for that, for the hub to tell the player (s_mutex)
 
 std::vector<fs::path> s_unknown;   // files that aren't a game we know (s_mutex)
+std::vector<fs::path> s_locked;    // files that couldn't be opened (s_mutex)
 
 // paths are kept as UTF-8 in the text files
 std::string ToUtf8(const fs::path& p) { return PathToUtf8(p); }
@@ -119,7 +120,7 @@ void Scan(std::vector<fs::path> folders, bool subfolders)
     std::map<std::string, CacheEntry> cache = LoadCache(), seen;
     RecordCrashedProbe(cache);
     std::vector<LibraryImage> found;
-    std::vector<fs::path> crashed, unknown;
+    std::vector<fs::path> crashed, unknown, locked;
     std::error_code ec;
     auto visit = [&](const fs::directory_entry& de) {
         if (!de.is_regular_file(ec) || !IsGameFile(de.path())) return;
@@ -157,7 +158,16 @@ void Scan(std::vector<fs::path> folders, bool subfolders)
         }
         if (e.id.empty())
         {
-            unknown.push_back(de.path());
+            if (std::ifstream(de.path(), std::ios::binary))
+            {
+                unknown.push_back(de.path());
+                return;
+            }
+            // nothing was learnt about it, so nothing is remembered: with the file unchanged, the
+            // next scan would otherwise take it for no game, also once it can be opened
+            locked.push_back(de.path());
+            seen.erase(key);
+            cache.erase(key);
             return;
         }
         found.push_back({ de.path(), e.id, e.title });
@@ -199,6 +209,7 @@ void Scan(std::vector<fs::path> folders, bool subfolders)
     s_result = std::move(found);
     s_crashed = std::move(crashed);
     s_unknown = std::move(unknown);
+    s_locked = std::move(locked);
     s_changed = true;
 }
 }   // namespace
@@ -259,6 +270,12 @@ std::vector<fs::path> Library_Unknown()
 {
     std::lock_guard lk(s_mutex);
     return s_unknown;
+}
+
+std::vector<fs::path> Library_Locked()
+{
+    std::lock_guard lk(s_mutex);
+    return s_locked;
 }
 
 bool Library_Poll(std::vector<LibraryImage>& out)

@@ -108,19 +108,19 @@ static void FoundGames()
     const std::vector<FoundImage> images = { { a / "moth.rvz", "RBBE01" }, { a / "moth2.iso", "RBBE01" }, { a / "kite.iso", "GAAE01" },
                                              { a / "sub" / "lamp.iso", "GCCE01" }, { a / "tram" / "default.xbe", "12345678" },
                                              { b / "other.iso", "RBBE01" } };
-    const std::vector<FoundGame> f = FoundGames_List({ a }, images, { a / "linux.iso", b / "x.iso" }, { a / "bad.iso" }, games);
-    const S want[] = { S::Ready, S::Ready, S::Installed, S::Copy, S::NoRecipe, S::Unreadable, S::Unknown };
+    const std::vector<FoundGame> f = FoundGames_List({ a }, images, { a / "linux.iso", b / "x.iso" }, { a / "bad.iso" }, { a / "shut.iso", b / "shut.iso" }, games);
+    const S want[] = { S::Ready, S::Ready, S::Installed, S::Copy, S::NoRecipe, S::Locked, S::Unreadable, S::Unknown };
     CHECK(f.size() == std::size(want));   // (nothing of Games2, though its name starts the same)
     if (f.size() != std::size(want)) return;
     for (size_t i = 0; i < f.size(); i++) CHECK(f[i].state == want[i]);
     CHECK(f[0].title == "Lamp" && f[1].title == "Moth" && f[3].file == a / "moth2.iso" && f[4].console == "Xbox");
-    CHECK(FoundGames_List({ a / "" }, images, {}, {}, games).size() == 5);   // (a folder written with a "/" at its end)
-    CHECK(FoundGames_List({}, images, {}, {}, games).empty());
+    CHECK(FoundGames_List({ a / "" }, images, {}, {}, {}, games).size() == 5);   // (a folder written with a "/" at its end)
+    CHECK(FoundGames_List({}, images, {}, {}, {}, games).empty());
     // a folder and one inside it, both searched: every file comes twice, and is listed once
     std::vector<FoundImage> twice = images;
     twice.insert(twice.end(), images.begin(), images.end());
-    CHECK(FoundGames_List({ a, a / "sub" }, twice, { a / "linux.iso", a / "linux.iso" }, { a / "bad.iso", a / "bad.iso" }, games).size() == f.size());
-    CHECK(!*FoundGame_Why(S::Ready) && *FoundGame_Why(S::Copy) && *FoundGame_Why(S::Unknown));
+    CHECK(FoundGames_List({ a, a / "sub" }, twice, { a / "linux.iso", a / "linux.iso" }, { a / "bad.iso", a / "bad.iso" }, { a / "shut.iso", a / "shut.iso" }, games).size() == f.size());
+    CHECK(!*FoundGame_Why(S::Ready) && *FoundGame_Why(S::Copy) && *FoundGame_Why(S::Locked) && *FoundGame_Why(S::Unknown));
 }
 
 // ---- the credits as the hub shows them (runtime/credits.h)
@@ -324,6 +324,32 @@ static void ConsoleLayer(const fs::path& tmp)
     CHECK(g_config.internalScale == 2 && g_config.mods.empty() && g_config.gameOptions.empty());
     Config_ResetToGlobal(&g_config.internalScale, sizeof(int));
     CHECK(g_config.internalScale == 4 && FileText(ci).find("internal_scale") == std::string::npos);
+    // a file without the first line (empty, or written by hand) is read as it stands: opening the page
+    // writes nothing, least of all the shader mode an old full copy of the settings would be moved to
+    for (const char* text : { "", "[Video]\nanisotropy = 8\n" })
+    {
+        std::ofstream(ini, std::ios::binary | std::ios::trunc) << globalText << "[Video]\nshader_mode = specialized\n";
+        std::ofstream(ci, std::ios::binary | std::ios::trunc) << text;
+        Config_Switch(ini.string());
+        Config_UseConsole(ini.string(), ci.string());
+        CHECK(g_config.shaderMode == 0 && g_config.anisotropy == (*text ? 8 : 1) && g_config.internalScale == 4);
+        CHECK(FileText(ci) == text);
+        // the game that was played last isn't the console's: only the change is saved
+        g_config.dataDir = (hub / "games" / "G" / "game" / "AAAE01").string();
+        g_config.isoPath = (hub / "a.iso").string();
+        g_config.vsync = false;
+        CHECK(Config_Save());
+        const std::string saved = FileText(ci);
+        CHECK(saved.find("vsync = false") != std::string::npos && saved.find("[Paths]") == std::string::npos &&
+              saved.find("shader_mode") == std::string::npos);
+        CHECK((saved.find("anisotropy = 8") != std::string::npos) == (*text != 0));
+    }
+    // (nor when an earlier version wrote it there)
+    std::ofstream(ci, std::ios::binary | std::ios::trunc) << "; game settings: x\n[Paths]\ndata = old\niso = old.iso\n";
+    Config_UseLayered(ini.string(), gi.string(), ci.string());
+    CHECK(Config_Below().dataDir == Config_Global().dataDir && Config_Below().isoPath == Config_Global().isoPath);
+    std::ofstream(ini, std::ios::binary | std::ios::trunc) << globalText;
+    Config_Switch(ini.string());
     // what isn't a console's is ignored in its file
     std::ofstream(ci, std::ios::trunc) << "; game settings: x\n[System]\nsettings_version = 1\n[Mods]\non = No\n[Options]\nG.y = on\n";
     Config_UseLayered(ini.string(), gi.string(), ci.string());

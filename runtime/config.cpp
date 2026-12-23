@@ -437,6 +437,9 @@ bool CanStay(const LineKey& key)
            !(key.first == "[system]" && kHubs.count(key.second));
 }
 
+// Which game is played, with which disc image: never a console's
+bool NotAConsoles(const LineKey& key) { return key.first == "[paths]" && (key.second == "data" || key.second == "iso"); }
+
 // The lines a layered file holds, as far as they count: those written as `in use` (the settings read
 // from it) would be. A damaged value was not taken, so it isn't the player's choice.
 std::set<LineKey> LinesOf(const std::string& fileText, const Config& inUse)
@@ -504,6 +507,7 @@ std::string LayeredText()
         bool own = p.first == "[Mods]" || p.first == "[Options]";
         if (own && s_editConsole) continue;   // (a console has neither)
         const LineKey key = KeyOf(p);
+        if (s_editConsole && NotAConsoles(key)) continue;
         if (!own && globalSet.count(p) && !s_ownLines.count(key)) continue;
         if (CanStay(key)) written.insert(key);
         if (p.first != current)
@@ -907,6 +911,18 @@ bool Config_SetDataIn(const std::string& path, const std::string& dataDir)
     return ok;
 }
 
+// A console's file over the global settings in g_config
+static void ReadConsoles(const std::string& text, const std::string& file)
+{
+    ParseInto(text, g_config, file);
+    // (what belongs to the program or to one game, not to a console, whatever the file says)
+    g_config.settingsVersion = s_global.settingsVersion;
+    g_config.mods = s_global.mods;
+    g_config.gameOptions = s_global.gameOptions;
+    g_config.dataDir = s_global.dataDir;
+    g_config.isoPath = s_global.isoPath;
+}
+
 void Config_UseLayered(const std::string& hubFile, const std::string& gameFile, const std::string& consoleFile)
 {
     if (s_layered && !s_editConsole && s_globalPath == hubFile && s_settingsFile == gameFile && s_consolePath == consoleFile) return;
@@ -924,11 +940,7 @@ void Config_UseLayered(const std::string& hubFile, const std::string& gameFile, 
     s_consolePath = consoleFile;
     if (std::string own; !consoleFile.empty() && ReadFile(consoleFile, own))
     {
-        ParseInto(own, g_config, consoleFile);
-        // (what belongs to the program or to one game, not to a console, whatever the file says)
-        g_config.settingsVersion = s_global.settingsVersion;
-        g_config.mods = s_global.mods;
-        g_config.gameOptions = s_global.gameOptions;
+        ReadConsoles(own, consoleFile);
         s_consoleLines = LinesOf(own, g_config);
     }
     s_below = g_config;
@@ -969,7 +981,16 @@ void Config_UseConsole(const std::string& hubFile, const std::string& consoleFil
 {
     if (s_layered && s_editConsole && s_globalPath == hubFile && s_settingsFile == consoleFile) return;
     s_layered = false;   // (read the global file again)
-    Config_UseLayered(hubFile, consoleFile, "");
+    Config_UseLayered(hubFile, "", "");
+    // (read here, not as a game's file: without its first line that one is taken for a full copy of
+    // the settings from an older version and brought up to date; a console's file never was one, so an
+    // empty or hand-written one is read as it stands and nothing is written)
+    if (std::string own; ReadFile(consoleFile, own))
+    {
+        ReadConsoles(own, consoleFile);
+        s_ownLines = LinesOf(own, g_config);
+    }
+    s_settingsFile = consoleFile;
     s_editConsole = true;
 }
 

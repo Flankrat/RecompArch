@@ -33,5 +33,7 @@ bool Library_Poll(std::vector<LibraryImage>& out);
 std::vector<std::filesystem::path> Library_Crashed();
 // The files of the last scan that look like a disc image but aren't a game we know
 std::vector<std::filesystem::path> Library_Unknown();
+// The files the last scan couldn't open (no permission, or in use); tried again at the next scan
+std::vector<std::filesystem::path> Library_Locked();
 // Stops a running scan (before the program exits)
 void Library_Stop();
