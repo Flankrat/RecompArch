@@ -3,7 +3,8 @@
   * its reading of the instruction table, blocks, and what it refuses or leaves to the stepper;
   * random programs, compiled, against the stepper of runtime/ps2/vu.cpp: the same registers, memory, flags
     and things on their way after every slice of cycles;
-  * the widened numbers of ee_wide.h against the plain functions of ee_float.h, and one program built plain and
+  * the widened numbers of ee_wide.h against the plain functions of ee_float.h, its division and roots against the
+    same digit by digit, and one program built plain and
     with AVX2 into one binary (these need clang++, and are skipped without it).
 
   python -m unittest discover -s tools/tests      (from the repo root)
@@ -147,6 +148,29 @@ static uint32_t Number()
         return s ^ (uint32_t)(r >> 63) << 31;
     return s = (uint32_t)(r >> 63) << 31 | e << 23 | m;
 }
+// The divider, one digit after the other as PCSX2's exact floats do it (PS2Float.cpp, pull request 12001, GPL-3.0+). FDigits
+// works out three digits' next steps at once and must choose the same ones.
+static uint32_t Digits(uint32_t rest, uint32_t divisor, bool root)
+{
+    uint32_t sum = rest, carry = 0, so_far = 0;
+    int digit = 1;
+    const auto next_digit = [](uint32_t s, uint32_t c) {
+        const uint32_t low = (1u << 24) - 1;
+        const int32_t estimate = (int32_t)(((s & ~low) + c) | (s & low));
+        return estimate >= 1 << 23 ? 1 : estimate < -(1 << 24) ? -1 : 0;
+    };
+    for (int i = 0; i < 25; i++)
+    {
+        const uint32_t amount = root ? so_far * 2 + (uint32_t)(digit * (1 << (24 - i))) : divisor;
+        so_far += (uint32_t)(digit * (1 << (24 - i)));
+        const uint32_t add = digit > 0 ? ~amount : digit < 0 ? amount : 0;
+        carry += digit > 0;
+        const uint32_t u = sum ^ carry, s = u ^ add, c = ((sum & carry) | (u & add)) << 1;
+        digit = digit ? next_digit(s, c) : next_digit(sum, carry);
+        sum = s << 1, carry = c << 1;
+    }
+    return so_far;
+}
 static U4 Numbers() { return U4{Number(), Number(), Number(), Number()}; }
 int main(int argc, char** argv)
 {
@@ -157,6 +181,12 @@ int main(int argc, char** argv)
     U4 acc{}, over{};
     wide::Acc now = wide::WidenAcc(acc, over);
     int bad = 0, special[2] = {};
+    for (int n = 0; n < rounds; n++)
+    {
+        const uint32_t a = FMantissa(Number()) << 2, b = FMantissa(Number()) << 2, c = FMantissa(Number()) << (1 + n % 2);
+        if ((FDigits<false>(a, b) != Digits(a, b, false) || FDigits<true>(c, 0) != Digits(c, 0, true)) && ++bad < 4)
+            std::printf("divider: %08x %08x, root %08x\\n", a, b, c);
+    }
     for (int n = 0; n < rounds; n++)
     {
         const uint32_t op = rng() % 10;

@@ -4,7 +4,7 @@
 // Modified for RecompArch: adapted from the exact software floats GitHubProUser67 wrote for PCSX2
 // (PS2Float.cpp in pull request 12001, commit 81fe6c9a8d33, GPL-3.0+; not merged into PCSX2 when this
 // was written, December 2026, so it is no part of a PCSX2 release): the multiplier's Booth recoding and adder tree,
-// the divide and square root digit selection, the bits an addition drops, and which result wins when
+// the divide and square root digit selection (the steps are ours: three digits' worth at once), the bits an addition drops, and which result wins when
 // a multiply-add overflows. Rewritten as plain functions on 32-bit numbers, with a shortcut in the
 // multiplication that skips the slow part where it can't matter.
 //
@@ -23,6 +23,9 @@
 // for both, and that may be the one an older processor can't run.
 #pragma once
 #include <cstdint>
+#if defined(__AVX__)
+#include <immintrin.h>
+#endif
 
 namespace ee
 {
@@ -169,25 +172,66 @@ static inline FloatResult FMulAdd(uint32_t acc, bool acc_over, uint32_t a, uint3
 
 // Divider and square root: 25 steps that each choose the next digit (-1, 0 or 1) from an estimate of
 // the remainder, which is kept as two numbers (sum and carry) so no step waits for a long addition.
-struct FRemainder
+// Which digits come out depends on how the remainder happens to be split into the two, so the steps
+// can't be replaced by the PC's own division: the last bit would differ now and then.
+//
+// Every step waits for the one before, and that is what makes it slow. So a step works out what follows for all
+// three digits side by side, while the digit itself is still being found, and then only picks one of them.
+// `amount` is what digit 1 takes away: the divisor, or for a root twice the root so far plus the new digit's place.
+template <bool ROOT> static inline uint32_t FDigits(uint32_t rest, uint32_t divisor)
 {
-    uint32_t sum, carry;
-};
-static inline int32_t FNextDigit(FRemainder r)
-{
-    const uint32_t low = (1u << 24) - 1;
-    const int32_t estimate = (int32_t)(((r.sum & ~low) + r.carry) | (r.sum & low));
-    return estimate >= (1 << 23) ? 1 : estimate < -(1 << 24) ? -1 : 0;
-}
-static inline int32_t FStep(FRemainder& r, int32_t digit, uint32_t amount)
-{
-    const uint32_t add = digit > 0 ? ~amount : digit < 0 ? amount : 0;
-    r.carry += digit > 0;
-    const uint32_t u = r.sum ^ r.carry;
-    const FRemainder next = {u ^ add, ((r.sum & r.carry) | (u & add)) << 1};
-    const int32_t following = FNextDigit(digit ? next : r);
-    r = {next.sum << 1, next.carry << 1};
-    return following;
+#if defined(__AVX__)
+    // Lanes 0 to 2: what follows digit 1, 0 and -1. Their numbers are what is picked with (`digit`), too.
+    const __m128i high = _mm_set1_epi32((int)0xFF000000);
+    const auto pick = [](__m128i x, __m128i lane) { return _mm_castps_si128(_mm_permutevar_ps(_mm_castsi128_ps(x), lane)); };
+    const __m128i flip = _mm_setr_epi32(-1, 0, 0, 0), none = _mm_setr_epi32(-1, 0, -1, 0), one = _mm_setr_epi32(1, 0, 0, 0);
+    const __m128i taken = _mm_and_si128(_mm_xor_si128(_mm_set1_epi32((int)divisor), flip), none);
+    __m128i sum = _mm_set1_epi32((int)rest), carry = _mm_setzero_si128(), digit = carry, digits = carry, root = carry;
+    __m128i place = _mm_setr_epi32(1 << 24, 0, -(1 << 24), 0);
+#pragma clang loop unroll(full)
+    for (int i = 0; i < 25; i++)
+    {
+        __m128i add = taken;
+        if constexpr (ROOT)
+        {
+            const __m128i amount = _mm_add_epi32(root, place);
+            add = _mm_and_si128(_mm_xor_si128(amount, flip), none);
+            root = pick(_mm_add_epi32(amount, place), digit);
+            place = _mm_srai_epi32(place, 1);
+        }
+        // (the lowest bits of sum and carry are 0 here: the 1 that digit 1 adds goes straight into u)
+        const __m128i u = _mm_or_si128(_mm_xor_si128(sum, carry), one), both = _mm_and_si128(sum, carry);
+        const __m128i next_sum = _mm_xor_si128(u, add), half = _mm_or_si128(both, _mm_and_si128(u, add)), next_carry = _mm_add_epi32(half, half);
+        // The estimate. Behind digit 0 it looks at the two numbers as they were.
+        const __m128i s = _mm_blend_epi16(next_sum, sum, 0x0C), c = _mm_blend_epi16(next_carry, carry, 0x0C);
+        const __m128i about = _mm_or_si128(_mm_add_epi32(_mm_and_si128(s, high), c), _mm_andnot_si128(high, s));
+        const __m128i not_plus = _mm_cmpgt_epi32(_mm_set1_epi32(1 << 23), about), minus = _mm_cmpgt_epi32(high, about);
+        const __m128i following = _mm_sub_epi32(_mm_setzero_si128(), _mm_add_epi32(not_plus, minus)); // 0, 1, 2 for digit 1, 0, -1
+        digits = _mm_add_epi32(_mm_add_epi32(digits, digits), digit);
+        const __m128i ns = pick(next_sum, digit), nc = pick(next_carry, digit);
+        sum = _mm_add_epi32(ns, ns), carry = _mm_add_epi32(nc, nc);
+        digit = pick(following, digit);
+    }
+    return (1u << 25) - 1 - (uint32_t)_mm_cvtsi128_si32(digits); // (1 - lane is the digit)
+#else
+    constexpr uint32_t LOW = (1u << 24) - 1;
+    const auto about = [](uint32_t s, uint32_t c) { return (int32_t)(((s & ~LOW) + c) | (s & LOW)); };
+    uint32_t sum = rest, carry = 0, digits = 0;
+    int32_t estimate = 1 << 23; // (the first digit is 1)
+    for (int i = 0; i < 25; i++)
+    {
+        const bool plus = estimate >= 1 << 23, minus = estimate < -(1 << 24);
+        const uint32_t place = ROOT ? 1u << (24 - i) : 0, so_far = ROOT ? digits << (26 - i) : divisor;
+        const uint32_t u = sum ^ carry, both = sum & carry, add_plus = ~(so_far + place), add_minus = so_far - place;
+        const uint32_t s1 = (u | 1) ^ add_plus, c1 = (both | ((u | 1) & add_plus)) << 1, s3 = u ^ add_minus, c3 = (both | (u & add_minus)) << 1;
+        const int32_t e1 = about(s1, c1), e2 = about(sum, carry), e3 = about(s3, c3);
+        digits = digits * 2 + plus - minus;
+        sum = (plus ? s1 : minus ? s3 : u) << 1;
+        carry = (plus ? c1 : minus ? c3 : both << 1) << 1;
+        estimate = plus ? e1 : minus ? e3 : e2;
+    }
+    return digits;
+#endif
 }
 
 static inline FloatResult FDiv(uint32_t a, uint32_t b)
@@ -197,22 +241,8 @@ static inline FloatResult FDiv(uint32_t a, uint32_t b)
         return {sign | FMAX, FIsZero(a) ? F_INVALID : F_DIVZERO};
     if (FIsZero(a))
         return {sign, F_OK};
-    FRemainder r = {FMantissa(a) << 2, 0};
-    const uint32_t divisor = FMantissa(b) << 2;
-    uint32_t quotient = 0;
-    int32_t digit = 1;
-    for (int i = 0; i < 25; i++)
-    {
-        quotient = (quotient << 1) + (uint32_t)digit;
-        digit = FStep(r, digit, divisor);
-    }
-    int32_t exponent = (int32_t)FExponent(a) - (int32_t)FExponent(b) + 126;
-    if (quotient >= 1u << 24)
-    {
-        exponent++;
-        quotient >>= 1;
-    }
-    return FPack(sign, exponent, quotient);
+    const uint32_t quotient = FDigits<false>(FMantissa(a) << 2, FMantissa(b) << 2), more = quotient >> 24; // 1: it has 25 bits, not 24
+    return FPack(sign, (int32_t)FExponent(a) - (int32_t)FExponent(b) + 126 + (int32_t)more, quotient >> more);
 }
 
 // The root of |a|; F_INVALID says a was negative.
@@ -221,19 +251,9 @@ static inline FloatResult FSqrt(uint32_t a)
     const uint8_t flags = (a & FSIGN) ? F_INVALID : F_OK;
     if (FIsZero(a))
         return {0, flags};
-    uint32_t m = FMantissa(a) << 1;
-    if (!(a & 0x800000)) // an odd power of two: take one more bit in
-        m <<= 1;
-    FRemainder r = {m, 0};
-    uint32_t root = 0;
-    int32_t digit = 1;
-    for (int i = 0; i < 25; i++)
-    {
-        const uint32_t amount = root + (uint32_t)(digit * (1 << (24 - i)));
-        root += (uint32_t)(digit * (1 << (25 - i)));
-        digit = FStep(r, digit, amount);
-    }
-    return {((root >> 2) & 0x7FFFFF) | ((FExponent(a) + 127) >> 1) << 23, flags};
+    // (an odd power of two: one more bit goes in)
+    const uint32_t root = FDigits<true>(FMantissa(a) << ((a & 0x800000) ? 1 : 2), 0);
+    return {(root >> 1 & 0x7FFFFF) | ((FExponent(a) + 127) >> 1) << 23, flags};
 }
 
 static inline FloatResult FRsqrt(uint32_t a, uint32_t b)
