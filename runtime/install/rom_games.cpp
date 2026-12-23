@@ -43,6 +43,60 @@ bool IsGameBoyColor(const uint8_t* rom, size_t size, std::string& title)
     return GameBoyHeader(rom, size, title) && (rom[0x143] & 0x80);
 }
 
+// ---- Genesis / Mega Drive: the console's name at 0x100 (a few files have a space before it), which
+// later consoles look for before they start a game. The 32X and the Pico write their own there; the
+// interleaved .smd copies don't have it in this place.
+//
+// Two kinds of file carry that name and are no cartridge game. A Mega-CD (Sega CD) disc's image begins with
+// "SEGA", where a cartridge has the address of its stack. The consoles' own start-up programs say so in their
+// name ("BOOT ROM", "GENESIS OS") and have the type "BR" or "OS" at 0x180, where a game has "GM" or "AI": they are
+// Sega's system files, which nobody needs here. (From descriptions of these headers; no such file was looked at.)
+const char* GenesisInstead(const uint8_t* rom, size_t size)
+{
+    if (size < kRomStart) return nullptr;
+    const std::string start((const char*)rom, kRomStart);
+    if (start.compare(0, 4, "SEGA") == 0 || start.compare(16, 4, "SEGA") == 0) return "a Mega-CD (Sega CD) disc, which can't be played yet";
+    // (the whole name, not a part of it: "XX-CD BOOT ROM" ends with it, "GENESIS OS" is all of it; a game called
+    // "BOOT ROM RACER" is still a game)
+    const std::string type = start.substr(0x180, 3);
+    bool named = false;
+    for (const size_t at : { (size_t)0x120, (size_t)0x150 })
+    {
+        std::string title = start.substr(at, 48);
+        title.erase(title.find_last_not_of(' ') + 1);   // (npos + 1 = 0: all spaces leaves nothing)
+        title.erase(0, title.find_first_not_of(' ') == std::string::npos ? title.size() : title.find_first_not_of(' '));
+        const bool boot = title.size() >= 8 && title.compare(title.size() - 8, 8, "BOOT ROM") == 0;
+        named = named || boot || title == "GENESIS OS";
+    }
+    if (named || type == "BR " || type == "OS ")
+        return "a console's own start-up program, not a game; no game here needs it";
+    return nullptr;
+}
+bool GenesisStart(const uint8_t* rom, size_t size)
+{
+    if (size < kRomStart || GenesisInstead(rom, size)) return false;
+    const std::string name((const char*)rom + 0x100, 16);
+    if (name.compare(0, 4, "SEGA") != 0 && name.compare(0, 5, " SEGA") != 0) return false;
+    return name.find("32X") == std::string::npos && name.find("PICO") == std::string::npos;
+}
+bool IsGenesis(const uint8_t* rom, size_t size, std::string& title)
+{
+    if (!GenesisStart(rom, size)) return false;
+    title.clear();
+    // the name outside Japan, else the one there; padded with spaces, also between words
+    for (const size_t at : { (size_t)0x150, (size_t)0x120 })
+    {
+        for (size_t i = at; i < at + 48; i++)
+        {
+            const char c = rom[i] >= 0x20 && rom[i] < 0x7F ? (char)rom[i] : ' ';
+            if (c != ' ' || (!title.empty() && title.back() != ' ')) title += c;
+        }
+        while (!title.empty() && title.back() == ' ') title.pop_back();
+        if (!title.empty()) break;
+    }
+    return true;
+}
+
 // ---- PlayStation programs by themselves ("PS-X EXE": homebrew, not yet a game's disc). The header is 2 KB; at 0x1C stands how
 // many bytes follow it. It holds no title.
 bool IsPlayStation(const uint8_t* rom, size_t size, std::string& title)
@@ -57,6 +111,7 @@ constexpr RomConsole kConsoles[] = {
 #ifndef __ANDROID__   // (the app can't play them yet)
     { "gb", "Game Boy", "core_gb", "gb", "GB", ".gb .gbc", 1, { 0.62f, 0.70f, 0.30f }, IsGameBoy, false },
     { "gbc", "Game Boy Color", "core_gb", "gb", "GBC", ".gb .gbc", 1, { 0.80f, 0.45f, 0.75f }, IsGameBoyColor, false },
+    { "md", "Genesis", "core_md", "md", "MD", ".md .gen .bin", 2, { 0.35f, 0.45f, 0.80f }, IsGenesis, false, GenesisStart, GenesisInstead },
     // (unfinished: hidden in the hub until it plays a game's disc; coordinator's decision on #144, point 5)
     { "ps1", "PlayStation", "core_ps1", "ps1", "PSX", ".psexe .ps-exe", 2, { 0.45f, 0.55f, 0.75f }, IsPlayStation, true },
 #endif
@@ -77,6 +132,17 @@ bool HasExtension(const RomConsole& c, const fs::path& file)
     for (std::string e; list >> e;)
         if (e == ext) return true;
     return false;
+}
+
+// Whether a file is named like this console's games, and starts like one where that isn't enough
+bool IsNamed(const RomConsole& c, const fs::path& file)
+{
+    if (!HasExtension(c, file)) return false;
+    if (!c.starts) return true;
+    uint8_t first[kRomStart];
+    std::ifstream f(file, std::ios::binary);
+    f.read((char*)first, sizeof(first));
+    return c.starts(first, (size_t)f.gcount());
 }
 
 uint32_t Crc32(const std::vector<uint8_t>& data)
@@ -174,7 +240,7 @@ const RomConsole* RomConsole_Of(const GameInfo* game)
 bool Rom_IsFile(const fs::path& file)
 {
     for (size_t i = 0; const RomConsole* c = RomConsole_At(i); i++)
-        if (HasExtension(*c, file)) return true;
+        if (IsNamed(*c, file)) return true;
     return false;
 }
 
@@ -188,12 +254,17 @@ bool Rom_Read(const fs::path& file, RomInfo& out, std::string& error, std::vecto
         return false;
     }
     std::string named;
+    const char* instead = nullptr;
     for (size_t i = 0; const RomConsole* c = RomConsole_At(i); i++)
     {
         if (!HasExtension(*c, file)) continue;
         if (named.empty()) named = c->name;
         std::string header;
-        if (!c->recognise(rom.data(), rom.size(), header)) continue;
+        if (!c->recognise(rom.data(), rom.size(), header))
+        {
+            if (c->instead && !instead) instead = c->instead(rom.data(), rom.size());
+            continue;
+        }
         out.console = c;
         out.id = IdOf(*c, rom);
         FromFileName(file, out);
@@ -201,7 +272,8 @@ bool Rom_Read(const fs::path& file, RomInfo& out, std::string& error, std::vecto
         if (contents) *contents = std::move(rom);
         return true;
     }
-    error = "this isn't a " + (named.empty() ? std::string("game") : named + " game") + " file, or it is damaged";
+    if (instead) error = "this isn't a " + named + " game: it is " + instead;
+    else error = "this isn't a " + (named.empty() ? std::string("game") : named + " game") + " file, or it is damaged";
     return false;
 }
 
