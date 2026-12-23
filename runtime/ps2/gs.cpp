@@ -493,6 +493,7 @@ void StartTransfer(Machine& m)
 }
 
 // --- packets ---
+void Mark(uint32_t& mark, uint64_t v) { mark = (mark & ~(uint32_t)(v >> 32)) | ((uint32_t)v & (uint32_t)(v >> 32)); } // (only the bits its upper half names)
 uint64_t Low(const uint8_t* p) { uint64_t v; std::memcpy(&v, p, 8); return v; }
 void Packed(Machine& m, uint32_t number, const uint8_t* p) // 16 bytes for one register, handily spread for the sender
 {
@@ -540,13 +541,26 @@ void WritePixel(Machine& m, uint32_t base, uint32_t width, uint32_t format, uint
 
 void Reset(Machine& m)
 {
+    m.memory.assign(MEMORY, 0);
+    ResetRegisters(m);
+}
+void ResetRegisters(Machine& m)
+{
+    std::vector<uint8_t> memory = std::move(m.memory);
     const uint64_t limit = m.limit;
     m = {};
-    m.limit = limit;
-    m.memory.resize(MEMORY);
+    m.memory = std::move(memory), m.limit = limit;
     m.reg[PRMODECONT] = 1;
     m.moving = 3;
     m.q = 1;
+}
+void Answer(Machine& m, uint32_t bits)
+{
+    m.told &= ~bits;
+    if (!(bits & 1) || !m.halted)
+        return;
+    m.halted = false;
+    Write(m, SIGNAL, m.held); // the one that had to wait
 }
 void Write(Machine& m, uint32_t number, uint64_t value)
 {
@@ -580,6 +594,17 @@ void Write(Machine& m, uint32_t number, uint64_t value)
     }
     case TRXDIR: StartTransfer(m); break;
     case HWREG: Receive(m, (const uint8_t*)&value, 8); break;
+    case SIGNAL:
+        if (m.told & 1)
+        {
+            m.halted = true, m.held = value;
+            break;
+        }
+        m.told |= 1;
+        Mark(m.signal, value);
+        break;
+    case FINISH: m.told |= 2; break;
+    case LABEL: Mark(m.label, value); break;
     default: break;
     }
 }
@@ -587,7 +612,7 @@ size_t Packet(Machine& m, uint32_t number, const uint8_t* data, size_t size)
 {
     Path& p = m.path[number % 3];
     size_t used = 0;
-    while (size - used >= 16)
+    while (size - used >= 16 && !m.halted)
     {
         const uint8_t* const q = data + used;
         used += 16;

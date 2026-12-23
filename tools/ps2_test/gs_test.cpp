@@ -660,7 +660,7 @@ void Anything()
     for (auto& b : junk)
         b = (uint8_t)rng();
     for (size_t at = 0; at < junk.size();)
-        at += Packet(m, 1, &junk[at], junk.size() - at);
+        at += Packet(m, 1, &junk[at], junk.size() - at), Answer(m, 3); // (or a second SIGNAL would hold it up for ever)
     m.pmode = 3, m.dispfb[0] = rng(), m.display[0] = rng(), m.dispfb[1] = CT16 << 15 | 63 << 9, m.display[1] = 639ull << 32 | 223ull << 44;
     (void)Shown(m, 0);
     Check(Shown(m, 1).pixels.size() == 640 * 224, "graphics, the size of the picture that is shown");

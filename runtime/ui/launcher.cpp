@@ -1857,9 +1857,8 @@ void DrawSharedGame(ImVec2 at, ImVec2 size, HWND hwnd)
 
 // The menu bar (File, Game, Options, View, Help), as in Dolphin's main window
 // Where each menu of the menu bar is, on the screen (the hub test's "menu:<name>" step clicks it)
-// The consoles that have games in the list, with how many; the list beside the games needs this many
-// of them to be worth its room (with fewer, sorting by the Console column does)
-constexpr size_t kConsoleListFrom = 5;
+// The consoles that have games in the list, with how many (kConsoleListFrom, consoles.h: from how many
+// of them on the list beside the games is shown)
 std::map<std::string, int> ConsolesWithGames(const State& st)
 {
     std::map<std::string, int> consoles;

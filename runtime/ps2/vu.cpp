@@ -311,6 +311,16 @@ void Start(Machine& m, uint32_t address)
     m.ending = 0;
     m.running = true;
 }
+void StartAt(Machine& m, uint32_t address, int64_t now)
+{
+    Start(m, address);
+    m.main_ahead = now - m.cycles;
+}
+void CatchUp(Machine& m, int64_t now)
+{
+    if (m.running && now - m.main_ahead > m.cycles)
+        Run(m, now - m.main_ahead - m.cycles);
+}
 void Upload(Machine& m, uint32_t address, const void* data, uint32_t size)
 {
     const uint8_t* from = (const uint8_t*)data;

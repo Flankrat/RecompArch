@@ -48,7 +48,7 @@ struct Machine : Unit
     int ending;          // pairs until the program ends (after the end bit: 2)
     bool handover;       // a pair with the M bit ran: the main processor may go on
     int64_t longest;     // a program still running after so many cycles has no end (RunToEnd)
-    int64_t main_cycles; // the main processor's clock when this unit was last brought up to date
+    int64_t main_ahead;  // by how much the main processor's clock is ahead of `cycles` (while a program runs)
     uint32_t cmsar0, cmsar1, fbrst;
     const char* problem; // why it had to be stopped: no instruction, or a program without an end. Until the next Start
     bool problem_told;   // the main processor was told (ee_vu.cpp): once is enough
@@ -81,6 +81,10 @@ struct Machine : Unit
 };
 void Reset(Machine& m, int unit, uint8_t* mem, uint8_t* code); // unit 0 or 1
 void Start(Machine& m, uint32_t address);                      // in bytes
+// The same at a time of the main processor's clock, and what a unit does until such a time. Whoever looks at a unit calls
+// CatchUp first; how often that happens makes no difference to the result.
+void StartAt(Machine& m, uint32_t address, int64_t now);
+void CatchUp(Machine& m, int64_t now);
 // Writes `size` bytes into the program memory; an address past its end goes on at its beginning.
 void Upload(Machine& m, uint32_t address, const void* data, uint32_t size);
 // Runs until the program ends, about `cycles` have passed, or (to_handover) a pair has the M bit.
