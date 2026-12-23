@@ -15,6 +15,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <initializer_list>
+#include <iterator>
 #include <string>
 #include <vector>
 
@@ -501,6 +502,46 @@ static void TestSpecialCases()
     m68k_step(&c);
     if (c.pc != 0x5300 || c.stopped || word(0x7FFE) != 0x4004 || c.ipl_mask != 1 || c.cycles != 144)
         Fail("an interrupt out of STOP");
+
+    // An interrupt between two instructions takes 44 cycles: 6 idle, the PC's lower word, 4 to ask for
+    // the vector, 4 idle, status, the PC's upper word, the vector, and the handler's first two words
+    // with 2 idle between them. (BlastEm's 68000 stacks the status first and needs 10 fewer: compared
+    // access by access with it, this is one of the places where the two part: tools/sega_test/expected.inc.)
+    put(0x4000, {0x4E71, 0x4E71, 0x4E71});
+    c = start(0x2000);
+    c.irq = 1;
+    bus.keep_log = 1;
+    bus.count = 0;
+    m68k_step(&c);
+    bus.keep_log = 0;
+    {
+        static const struct { uint32_t at, addr, data, write; } want[] = {
+            {6, 0x7FFE, 0x4000, 1}, {18, 0x7FFA, 0x2000, 1}, {22, 0x7FFC, 0, 1},      {26, 0x64, 0, 0},
+            {30, 0x66, 0x5300, 0},  {34, 0x5300, 0, 0},      {40, 0x5302, 0, 0}};
+        bool same = bus.count == std::size(want) && c.cycles == 44 && c.pc == 0x5300;
+        for (uint32_t i = 0; same && i < bus.count; i++)
+            same = bus.log[i].at == want[i].at && bus.log[i].addr == want[i].addr && bus.log[i].data == want[i].data &&
+                   bus.log[i].write == want[i].write;
+        if (!same)
+            Fail("the order or the time of an interrupt's accesses");
+    }
+
+    // How long the instructions take that BlastEm's 68000 times differently; these are the numbers of
+    // the published one-instruction tests (SingleStepTests/m68000)
+    static const struct { std::initializer_list<uint32_t> code; uint32_t cycles; const char* name; } timed[] = {
+        {{0x4EE8, 0x0010}, 10, "JMP d16(An)"},       {{0x4EF8, 0x6000}, 10, "JMP abs.w"},
+        {{0x4EF9, 0, 0x6000}, 12, "JMP abs.l"},      {{0x4EA8, 0x0010}, 18, "JSR d16(An)"},
+        {{0x4EB9, 0, 0x6000}, 20, "JSR abs.l"},      {{0x40D0}, 12, "MOVE SR,(An)"},
+        {{0x40F9, 0, 0x6000}, 20, "MOVE SR,abs.l"},  {{0x013C, 0x0001}, 10, "BTST Dn,#"}};
+    for (const auto& t : timed)
+    {
+        put(0x4000, t.code);
+        c = start(0x2700);
+        c.a[0] = 0x6000;
+        m68k_step(&c);
+        if (c.cycles != t.cycles)
+            Fail(std::string("the time of ") + t.name + ": " + std::to_string(c.cycles));
+    }
 
     // Reset: stack pointer and start from the first two longs, supervisor, no interrupts
     put(0, {0x0012, 0x3456, 0x0000, 0x4000});
