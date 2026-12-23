@@ -3,9 +3,12 @@
 #include "family/family_core.h"
 
 #include <atomic>
+#include <chrono>
 #include <cstdlib>
 #include <cstring>
+#include <memory>
 #include <set>
+#include <thread>
 
 namespace
 {
@@ -176,6 +179,20 @@ void Family_TogglePause() { Family_Pause(!Family_Paused()); }
 void Family_Stop()
 {
     if (const RaFamily* f = Target()) f->stop(s_game);
+}
+
+void Family_StopThenEnd(void (*end)(), uint32_t limitMs)
+{
+    const auto ended = std::make_shared<std::atomic<bool>>(false);
+    const auto endOnce = [ended, end] { if (!ended->exchange(true)) end(); };
+    std::thread([endOnce] {
+        Family_Stop();
+        endOnce();
+    }).detach();
+    std::thread([endOnce, limitMs] {
+        std::this_thread::sleep_for(std::chrono::milliseconds(limitMs));
+        endOnce();
+    }).detach();
 }
 
 void Family_ApplySettings()

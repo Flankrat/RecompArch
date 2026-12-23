@@ -21,6 +21,7 @@
 #include "game_folder.h"
 #include "log.h"
 #include "notices.h"
+#include "input/gamepad.h"
 #include "input/hotkeys.h"
 #include "save_backup.h"
 #include "input/mapping.h"
@@ -583,6 +584,16 @@ void FamilyHost_SettingsChanged()
     }
     // the body's source, if a Kinect game started the motion service (Controller: the camera closes)
     if (motion::MotionService* m = MotionStarted()) StartBodySource(*m);
+}
+
+void FamilyHost_EndGame()
+{
+    static std::atomic<bool> asked{ false };
+    if (asked.exchange(true)) return;
+    Family_StopThenEnd([] {
+        Gamepad_StopRumble();
+        Platform_Terminate(0);
+    }, 5000);
 }
 
 void FamilyHost_TakeFamilySettings(const std::map<std::string, std::string>& rows)
