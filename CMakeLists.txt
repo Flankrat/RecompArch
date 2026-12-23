@@ -1653,8 +1653,9 @@ endif()
 file(GLOB_RECURSE RUNTIME_SOURCES CONFIGURE_DEPENDS runtime/*.cpp)
 # (runtime/retro_vb: the Virtual Boy, in preparation. Only recomparch_v810_test uses it, with a file that test makes)
 list(FILTER RUNTIME_SOURCES EXCLUDE REGEX "/runtime/retro_vb/")
-# (consoles in preparation: each will be a library of its own, and only the tests use these files today. A
-# folder that isn't there yet does no harm. The console that gets its library takes its name out here)
+# (consoles in preparation: only the tests use these files today. A folder that isn't there yet does no harm.
+# A console that gets a library of its own stays in this list: its own .cmake file names its files, and
+# without the line here they would be built into the program as well)
 foreach(console arm dreamcast n3ds ps2 ps3 psp vita)
     list(FILTER RUNTIME_SOURCES EXCLUDE REGEX "/runtime/${console}/")
 endforeach()
