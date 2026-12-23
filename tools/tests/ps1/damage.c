@@ -7,6 +7,7 @@
 #include "ps1_join_api.h"
 #include "ps1_machine.h"
 #include "ps1_system.h"
+#include "ps1_disc.h"
 
 #define SIZE 0x200000u
 #define HEAP 0x80100000u
@@ -108,6 +109,50 @@ static void damaged_disc(void)
     r[4] = 0x80002000u; r[9] = 0x43; s.pc = 0xA0; ps1_system(&s); SAME(s.pc, 0xFFFFFFFFu); /* (what it says; nothing is cleared) */
     SAME(file_call(0xA0, 0x42, "cdrom:\\A;1", 0x80002000u, 0), 0);
 }
+/* review rev-ps1c of #143: faults planted in ps1_disc.c that no test noticed. Each check below fails with one of them */
+static void put(uint8_t* b, uint32_t v) { memcpy(b, &v, 4); }
+/* a program P;1 on the disc: its header in sector `first`, `bytes` to load at 80100000, started at 80100000 */
+static void program(uint32_t first, uint32_t size, uint32_t bytes)
+{
+    root(2048); record(18, 0, 38, "P;1", first, size, 0);
+    memcpy(image[first], "PS-X EXE", 8); put(image[first] + 0x10, 0x80100000u); put(image[first] + 0x18, 0x80100000u); put(image[first] + 0x1C, bytes);
+}
+/* CdReadSector (A5) of one sector, asked once, from a call that returns to `ra` */
+static void ask(uint32_t ra) { r[4] = 1; r[5] = 20; r[6] = 0x80100000u; r[9] = 0xA5; r[29] = 0x801FFF00u; r[31] = ra; s.pc = 0xA0; ps1_system(&s); }
+static void planted(void)
+{
+    int64_t before;
+    /* two waiting calls alike but for their return address are two calls; each ends where it was made (faults: a call not
+     * told apart by its return address; one waiting call at a time) */
+    root(2048);
+    ask(0x80010000u); SAME(s.pc, 0xA0);
+    s.cycles += 100000000;
+    ask(0x80010010u); SAME(s.pc, 0xA0);               /* (a new call, not the first one's end) */
+    s.cycles += 100000000;
+    ask(0x80010000u); SAME(s.pc, 0x80010000u);         /* (the first one is still there, and done) */
+    ask(0x80010010u); SAME(s.pc, 0x80010010u);
+    /* a file is no folder: nothing is found inside it */
+    root(2048); record(18, 0, 38, "F", 20, 2048, 0); record(20, 0, 38, "B;1", 21, 2048, 0);
+    SAME(OPEN("cdrom:\\F\\B;1"), -1);
+    image[18][25] = 2; SAME(OPEN("cdrom:\\F\\B;1"), 2); file_call(0xB0, 0x36, 0, 0, 0); /* (the same as a folder is found) */
+    /* a program larger than memory: refused, and nothing of it is loaded */
+    program(20, 0x400000, 0x300000); memset(image[21], 0x77, 2048); ram[0x100000] = 0x55;
+    SAME(file_call(0xA0, 0x42, "cdrom:\\P;1", 0x80002000u, 0), 0); SAME(ram[0x100000], 0x55);
+    /* DoExecute clears what the header asks for */
+    memset(ram + 0x2000, 0, 60); put(ram + 0x2000, 0x80100000u); put(ram + 0x2000 + 24, 0x80150000u); put(ram + 0x2000 + 28, 0x100);
+    memset(ram + 0x150000, 0xAA, 0x101);
+    call(0x43, 0x80002000u, 0, 0); SAME(s.pc, 0x80100000u); SAME(ram[0x150000], 0); SAME(ram[0x1500FF], 0); SAME(ram[0x150100], 0xAA);
+    /* LoadAndExecute: interrupts on, the stack it is given, and a program that can't be loaded is not started */
+    program(20, 4096, 0x800); cop0[12] = 0; r[29] = 0x12345678u;
+    file_call(0xA0, 0x51, "cdrom:\\P;1", 0x801FF000u, 0x100);
+    SAME(s.pc, 0x80100000u); SAME(cop0[12] & 0x401, 0x401); SAME(r[29], 0x801FF100u);
+    program(39, 4096, 0x800); /* (its second sector is past the disc's end) */
+    file_call(0xA0, 0x51, "cdrom:\\P;1", 0x801FF000u, 0x100); SAME(s.pc, PS1_DISC_STOP);
+    /* a read of two sectors takes the time of two (and the seek) */
+    root(2048); before = s.cycles;
+    file_call(0xA0, 0xA5, 0, 20, 0x80100000u); /* (no name: two sectors) */
+    SAME(s.cycles - before >= 3386880 + 2 * 225792, 1);
+}
 static void heap(void) { memset(ram + (HEAP & (SIZE - 1)), 0, 0x1000); call(0x39, HEAP, 0x1000, 0); }
 
 int main(void)
@@ -137,6 +182,7 @@ int main(void)
     ram[5] = 'y'; /* (still found where memory starts again) */
     SAME(call(0x2E, HEAP, 'y', 0xF1000000u), HEAP + 0x100005u); SAME(call(0x29, HEAP, HEAP + 1, 0xFFFFFFFFu), (uint32_t)('x' - 'y'));
     damaged_disc();
+    planted();
     if (!wrong) printf("ok\n");
     return wrong;
 }
