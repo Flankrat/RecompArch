@@ -32,6 +32,11 @@ SYSTEM(0x11A, sceGxmMidSceneFlush)
 SYSTEM(0x11B, sceGxmEndScene)
 SYSTEM(0x11C, sceKernelGetThreadId)
 SYSTEM(0x11D, sceKernelDelayThread)
+SYSTEM(0x11E, sceKernelFreeMemBlock)
+SYSTEM(0x11F, sceKernelCreateThread)
+SYSTEM(0x120, sceKernelStartThread)
+SYSTEM(0x121, sceKernelWaitThreadEnd)
+#define NORMAL 0x10000100
 
 #define FAR __attribute__((noinline)) static
 struct picture { u32 base; int number; };
@@ -151,6 +156,87 @@ FAR void one_place(u32 pictures)
     sceClibPrintf("one place %x %x, shown %s, ended %x\n", r, finished, g_log, sceGxmTerminate());
 }
 
+/* A picture that has to wait for its place: its data is taken when it is given, so the program may free that memory while it waits (review of #148, point 1) */
+static u32 g_sync, g_given;
+static int late_giver(u32 size, void* argument)
+{
+    (void)size;
+    g_given = (u32)sceGxmDisplayQueueAddEntry(g_sync, g_sync, *(void**)argument);
+    return 0;
+}
+FAR void freed_data(u32 pictures)
+{
+    const u32 one[5] = { 0, 1, (u32)show, sizeof(struct picture), 0x100000 };
+    const struct picture first = { pictures, 0 };
+    u32 base = 0;
+    const int uid = sceKernelAllocMemBlock("data", 0x0C20D060, 0x1000, 0);
+    sceKernelGetMemBlockBase(uid, &base);
+    struct picture* const second = (struct picture*)base;          /* the picture that waits, in a block of its own */
+    second->base = pictures;
+    second->number = 1;
+    const int r = sceGxmInitialize(one);
+    g_region = (volatile u32*)sceGxmGetNotificationRegion();
+    g_at = 0;
+    g_given = 77;
+    sceGxmSyncObjectCreate(&g_sync);
+    sceGxmDisplayQueueAddEntry(g_sync, g_sync, &first);             /* the one place is taken until this one has been shown */
+    const int t = sceKernelCreateThread("giver", late_giver, NORMAL - 8, 0x1000, 0, 0, 0);
+    void* argument = second;
+    sceKernelStartThread(t, sizeof argument, &argument);
+    sceKernelDelayThread(100);                                      /* the giver is waiting for the place by now */
+    const int freed = sceKernelFreeMemBlock(uid);
+    sceKernelWaitThreadEnd(t, 0, 0);
+    const int finished = sceGxmDisplayQueueFinish();
+    sceClibPrintf("freed while waiting %x %x %x %x, shown %s, ended %x\n", r, freed, g_given, finished, g_log, sceGxmTerminate());
+}
+
+/* Two scenes that end with the same notification word and are drawn in one go: whoever waits for the first value is woken all the same (review of #148, point 2) */
+static u32 g_waited;
+static int first_waiter(u32 size, void* argument)
+{
+    const struct notification one = { g_region + 1, 1 };
+    (void)size;
+    (void)argument;
+    g_waited = (u32)sceGxmNotificationWait(&one);
+    return 0;
+}
+FAR void same_word(u32 pool, u32 pictures)
+{
+    static u32 host[0x800 / 4 + 2];
+    const u32 how[5] = { 0, 2, (u32)show, sizeof(struct picture), 0x100000 };
+    const u32 context_is[11] = { (u32)host, sizeof host, pool, 0x20000, pool + 0x20000, 0x80000, pool + 0xA0000, 0x40000, pool + 0xE0000, 0x4000, 0x04000000 };
+    const u32 target_is[5] = { 0, 544u << 16 | 960, 1, 0, 0xFFFFFFFF };
+    const u32 color[12] = { 0 };
+    const struct picture p = { pictures, 0 };
+    u32 context = 0, target = 0, sync = 0, limit = 1000000;
+    const int r = sceGxmInitialize(how);
+    g_region = (volatile u32*)sceGxmGetNotificationRegion();
+    g_region[1] = 0;
+    g_at = 0;
+    g_waited = 77;
+    sceGxmCreateContext(context_is, &context);
+    sceGxmCreateRenderTarget(target_is, &target);
+    sceGxmSyncObjectCreate(&sync);
+    const int t = sceKernelCreateThread("waiter", first_waiter, NORMAL - 8, 0x1000, 0, 0, 0);
+    sceKernelStartThread(t, 0, 0);
+    sceKernelDelayThread(100);                                      /* it waits for the value 1 by now */
+    sceGxmDisplayQueueAddEntry(sync, sync, &p);                     /* both scenes wait until this picture has been shown */
+    for (u32 i = 1; i <= 2; i++)
+    {
+        const struct notification done = { g_region + 1, i };
+        sceGxmBeginScene(context, 0, target, 0, 0, sync, color, 0);
+        sceGxmEndScene(context, 0, &done);
+    }
+    const u32 held = g_region[1];
+    sceGxmDisplayQueueFinish();
+    sceGxmFinish(context);
+    const int ended = sceKernelWaitThreadEnd(t, 0, &limit);
+    sceClibPrintf("same word %x: held %u, waiter %x %x, word %u, ", r, held, ended, g_waited, g_region[1]);
+    sceGxmDestroyRenderTarget(target);
+    sceGxmDestroyContext(context);
+    sceClibPrintf("ended %x\n", sceGxmTerminate());
+}
+
 int start(void)
 {
     const u32 how[5] = { 0, 2, (u32)show, sizeof(struct picture), 0x100000 }, odd[5] = { 0, 2, (u32)show, sizeof(struct picture), 0x1000 }, many[5] = { 0, 17, (u32)show, 8, 0x100000 },
@@ -165,6 +251,8 @@ int start(void)
     memory(pool);
     frames(pool, pictures);
     one_place(pictures);
+    freed_data(pictures);
+    same_word(pool, pictures);
     sceClibPrintf("without a queue %x, %x %x, ", sceGxmInitialize(quiet), sceGxmDisplayQueueFinish(), sceGxmDisplayQueueAddEntry(1, 1, &none));
     sceClibPrintf("ended %x\n", sceGxmTerminate());
     sceKernelExitProcess(0);

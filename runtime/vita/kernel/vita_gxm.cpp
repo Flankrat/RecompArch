@@ -8,6 +8,7 @@
 #include <algorithm>
 #include <cstring>
 #include <utility>
+#include <vector>
 
 #include "vita_gxm.h"
 #include "vita_system.h"
@@ -45,6 +46,9 @@ void VitaGraphics::Go(VitaKernel& k)
             Happened(s.sync, s.mark);
             for (const Notification& n : {s.vertex, s.fragment})
                 if (n.address) k.memory.Write(n.address, n.value);
+            // Those who wait for this scene's notification are asked now, before the next scene may write another value to the same word
+            if (s.vertex.address || s.fragment.address)
+                if (VitaKernel::Object* const o = k.FindObject(moment, VitaKernel::Object::Moment)) k.Look(*o);
         }
         if (!showing && !queue.empty() && Has(queue.front().before, queue.front().beforeAt) && Has(queue.front().next, queue.front().nextAt))
             if (VitaKernel::Thread* const t = k.FindThread(thread); t && !k.StartThread(*t, 0, 0))
@@ -237,8 +241,11 @@ uint32_t AddPicture(K& k, C& c)
     G& g = Of(k);
     if (!g.thread) return kOff;
     const uint32_t before = c.r[0], next = c.r[1], data = c.r[2];
-    if (!g.syncs.count(before) || !g.syncs.count(next) || !k.memory.Has(data, g.dataSize)) return kPointer;
-    return k.WaitUntil(*k.FindObject(g.moment, K::Object::Moment), [&k, before, next, data]
+    const uint8_t* const at = g.dataSize ? static_cast<const uint8_t*>(k.memory.At(data, g.dataSize)) : nullptr;
+    if (!g.syncs.count(before) || !g.syncs.count(next) || (g.dataSize && !at)) return kPointer;
+    // The data is taken now, while it is known to be there: the program may free it while this thread waits for a place
+    std::vector<uint8_t> bytes = at ? std::vector<uint8_t>(at, at + g.dataSize) : std::vector<uint8_t>{};
+    return k.WaitUntil(*k.FindObject(g.moment, K::Object::Moment), [&k, before, next, bytes = std::move(bytes)]
     {
         G& g = Of(k);
         if (g.queue.size() >= g.most) return false;
@@ -246,7 +253,7 @@ uint32_t AddPicture(K& k, C& c)
         G::Sync &a = g.syncs[before], &b = g.syncs[next];
         const uint32_t copy = g.driver + 0x1000 + g.dataSize * g.slot;
         g.slot = (g.slot + 1) % g.most;
-        std::memmove(k.memory.Base() + copy, k.memory.Base() + data, g.dataSize);
+        if (!bytes.empty()) std::memcpy(k.memory.Base() + copy, bytes.data(), bytes.size());
         g.queue.push_back({before, next, a.given, b.given, copy});
         a.shown = ++a.given;
         if (before != next) b.shown = ++b.given;

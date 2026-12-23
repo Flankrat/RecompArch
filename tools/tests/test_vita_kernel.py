@@ -216,6 +216,8 @@ class KernelTest(unittest.TestCase):
                     'waited 0 6, outside 805b0003, at the end beat 6, shown 0b1c2d3e4f5g, in another thread 6',
                     "nobody's 805b0004, destroy 0 0 0, again 805b0004, ended 0, shown 0b1c, again 805b0000",
                     'one place 0 0, shown 0a1a2a3a, ended 0',
+                    'freed while waiting 0 0 0 0, shown 0a1a, ended 0',
+                    'same word 0: held 0, waiter 0 0, word 2, ended 0',
                     'without a queue 0, 805b0000 805b0000, ended 0',
                 ])
                 self.assertRegex(lines[-1], r'^\[end: code 0, 960x544 ')
