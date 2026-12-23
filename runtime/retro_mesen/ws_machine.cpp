@@ -2,8 +2,9 @@
 // ws_machine.h: the wiring between MesenCE's WonderSwan chips and RecompArch's V30MZ.
 // MesenCE: Copyright (C) 2014-2026 Sour, 2026 contributors, GPL-3.0-or-later (CREDITS.md).
 // Derived from MesenCE b21adf2: when the processor and the other chips meet (WsCpu.cpp, WsMemoryManager.h) and what the
-// buttons answer (WsControlManager.cpp). Modified for RecompArch: MesenCE's processor isn't in it. Its WsConsole.cpp was not
-// used. What a cartridge's last bytes mean and how the start-up program leaves the ports: WSdev wiki.
+// buttons answer (WsControlManager.cpp). Modified for RecompArch: MesenCE's processor isn't in it. Its WsConsole.cpp is not
+// downloaded; facts about the start state were looked up in it (InitPostBootRomState). What a cartridge's last bytes mean
+// and how the start-up program leaves the ports: WSdev wiki.
 #include "ws_rest.h"
 #include "WS/APU/WsApu.h"
 #include "WS/Carts/WsCart.h"
@@ -40,7 +41,8 @@ WsCpu::WsCpu(Emulator*, WsConsole* console, WsMemoryManager* memory) : _memory(m
 {
     // the Color's processor leaves another zero flag after a multiplication (MesenCE: WsCpu::MulUnsigned, IsColorModel)
     Cpu.color = console->IsColorModel();
-    // as the console's start-up program leaves them (the same values as in MesenCE)
+    // MesenCE's power-on values (WsCpu.cpp's constructor: what the processor holds before any start-up program runs), not
+    // the state a start-up program leaves behind; the ports are set below as the WSdev wiki says that program leaves them
     Cpu.s[V30_CS] = 0xFFFF;
     Cpu.r[V30_BX] = 0x1C00, Cpu.r[V30_CX] = 4, Cpu.r[V30_SP] = 0x2000, Cpu.r[V30_DI] = 0x6FFF;
     Cpu.md = 1;
@@ -158,7 +160,8 @@ WsConsole::WsConsole(const uint8_t* file, size_t length, const std::map<string, 
     memcpy(&_rom[size - length], file, length);
     const uint8_t* head = &_rom[size - 16];
     _vertical = head[12] & 1;
-    static const struct { uint8_t type; uint32_t ram, eeprom; } sizes[] = {{1, 0x2000, 0}, {2, 0x8000, 0}, {3, 0x20000, 0}, {4, 0x40000, 0}, {5, 0x80000, 0},
+    // kept memory by the header's save type; 01h is 256 Kbit = 32 KB (WSdev wiki's header page: "often documented as 64 Kbit")
+    static const struct { uint8_t type; uint32_t ram, eeprom; } sizes[] = {{1, 0x8000, 0}, {2, 0x8000, 0}, {3, 0x20000, 0}, {4, 0x40000, 0}, {5, 0x80000, 0},
                                                                            {0x10, 0, 0x80}, {0x20, 0, 0x800}, {0x50, 0, 0x400}};
     for (const auto& s : sizes)
         if (head[11] == s.type)
@@ -238,7 +241,8 @@ WsMachine* ws_machine_new(const uint8_t* file, size_t length, const WsKept* kept
         return *why = "This game's cartridge has hardware that RecompArch doesn't know yet.", nullptr;
     std::map<string, vector<uint8_t>> had;
     for (uint32_t k = 0; k < parts; k++)
-        had[kept[k].name].assign(kept[k].bytes, kept[k].bytes + kept[k].size);
+        if (kept[k].name && (kept[k].bytes || !kept[k].size)) // a part without a name (or without its bytes) is left out
+            had[kept[k].name].assign(kept[k].bytes, kept[k].bytes + kept[k].size);
     auto m = std::make_unique<WsMachine>();
     m->console.reset(new WsConsole(file, length, had, true)); // a Color plays both kinds
     return m.release();

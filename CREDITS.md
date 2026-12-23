@@ -494,9 +494,10 @@ Sour, 2026 contributors): the build downloads the files listed in `cmake/mesen_w
 With them come miniz (public domain, unlicense.org) and magic_enum (MIT, Daniil Goncharov). `ws_machine.cpp` is derived from MesenCE's
 `Core/WS/WsCpu.cpp`, `WsMemoryManager.h` and `WsControlManager.cpp` (where the processor meets the other chips, what the buttons answer);
 `ws_rest.h` gives MesenCE's names to parts written for RecompArch. The processor is RecompArch's V30MZ (below), not MesenCE's.
-The console starts as it is after its start-up program, from facts on the [WSdev wiki](https://ws.nesdev.org/wiki/) (what a cartridge's
-last bytes mean, how the ports are left). MesenCE's `Core/WS/WsConsole.cpp` (it holds the grey palette the start-up program leaves) and
-its start-up programs are never downloaded or used.
+The processor starts with MesenCE's power-on register values; the ports are set as the start-up program leaves them, from facts on the
+[WSdev wiki](https://ws.nesdev.org/wiki/) (what a cartridge's last bytes mean, how the ports are left). MesenCE's `Core/WS/WsConsole.cpp`
+(it holds the grey palette the start-up program leaves) is never downloaded; facts about the start state were looked up in it. Its
+start-up programs are never downloaded or used.
 
 ### NEC V30MZ (in development, `tools/v30mz/`, `runtime/v30mz/`)
 

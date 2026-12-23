@@ -20,6 +20,7 @@ struct Result
 static const Result results[] = {
     // sums
     {"ADD AX,BX", "03 C3", "ax=7FFF bx=1", "ax=8000 f=OSAP", 1},
+    {"ADD AL,BL: low nibbles to exactly 15, no half carry", "02 C3", "ax=8 bx=7", "ax=F f=P", 1},
     {"ADD [BX+SI],AL", "00 00", "bx=10 si=2 ax=F0 @30012=1220", "@30012=1210 f=C", 4},
     {"ADC AX,k", "15 FF FF", "f=C", "f=ZAPC", 1},
     {"SBB AL,BL", "1A C3", "bx=FF f=C", "f=ZAPC", 1},
