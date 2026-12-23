@@ -174,9 +174,9 @@ struct Game
     {
         if (host->log) host->log(host, level, "nds", text.c_str());
     }
-    void Notice(const std::string& text) const
+    void Notice(const std::string& text, RaNoticeKind kind = RA_NOTICE_WARNING) const
     {
-        if (host->notice) host->notice(host, RA_NOTICE_WARNING, "Nintendo DS", text.c_str());
+        if (host->notice) host->notice(host, kind, "Nintendo DS", text.c_str());
     }
 
     // False: a copy that is due couldn't be made, or the save couldn't be written; then what is there is untouched
@@ -198,10 +198,13 @@ struct Game
             {
                 if (!KeepCopy(saveFile, disk, copy)) return false;
                 Log(RA_LOG_INFO, "the save that was there is kept as " + ToUtf8(copy.filename()));
-                if (!newKind && !loadedSave.empty() && disk != loadedSave)
+                if (newKind)
+                    Notice("This game's save memory is of another kind than it seemed. Its save has been written anew, and the earlier one is kept as " + ToUtf8(copy.filename()) + ".");
+                else if (!loadedSave.empty() && disk != loadedSave)
                     Notice("Something else changed this game's save while it was played. That save is kept as " + ToUtf8(copy.filename()) + ".");
             }
             if (!WriteFile(saveFile, data)) return false;
+            if (disk.empty() && !console->SaveCertain()) SayGuess(data.size());
             disk = ownSave = loadedSave = std::move(data);
         }
         kindChanges = console->SaveKindChanges();
@@ -242,6 +245,15 @@ struct Game
         if (known || !saveLost || toldLost) return;
         toldLost = true;
         Notice("The game saves more than RecompArch can keep without knowing its save memory. Choose it in the game's settings: System, Save memory.");
+    }
+    // A new game's first save file, while another kind of save memory is still possible. A wrong guess can't be told from
+    // a right one: records of 15 bytes on a 128 KB chip are, byte for byte, records of 16 bytes on one of 8 KB. So the
+    // player hears it once, and the notes hold every write until it is certain, for any kind he chooses
+    void SayGuess(size_t size)
+    {
+        const std::string text = size < 1024 ? std::to_string(size) + " bytes" : std::to_string(size >> 10) + " KB";
+        Log(RA_LOG_INFO, "the save memory is taken for " + text + "; another kind isn't ruled out yet, all writes are kept in " + ToUtf8(notesFile.filename()));
+        Notice("RecompArch takes this game's save memory for " + text + ", going by how it saves. If the game doesn't find its save later, choose the kind in its settings: System, Save memory. What it saved is kept for that.", RA_NOTICE_INFO);
     }
     void SayUnknown()
     {
@@ -417,6 +429,8 @@ RaGame* Open(const RaHost* host, const RaGameInfo* info, char* err, size_t errSi
     if (!g->console) return fail(error);
     const NdsConsole::Notes notes = g->console->NotesTaken();
     if (notes == NdsConsole::Notes::UsedAndKnown) g->ownSave = save;
+    // (the player has chosen another kind than the save was written for: that one is kept, though it is RecompArch's own)
+    if (saveSize && g->console->Save() != save) g->ownSave.clear();
     if (notes == NdsConsole::Notes::None && !g->startNotes.empty())
     {
         // (the save was replaced since, or the player has chosen another kind; what a game saved may be in there alone)

@@ -263,6 +263,14 @@ static void Contradictions(std::mt19937& r)
         g.One(6), g.Send(0xDB, 0x20, { 1 }, nullptr);
         Check(chip.Sure() && chip.File() == old, "an EEPROM took a flash command");
     }
+    {   // a new game's kind that a command contradicts isn't sure any more, whatever the points say
+        NdsSaveChip chip({});
+        Game g{ k64, chip, Bytes(k64.size, 0xFF) };
+        for (int i = 0; i < 40 && !chip.Sure(); i++) g.Write((i * 37 % 100) * 48, Bytes(16, 1));
+        Check(chip.Sure() && chip.New(), "records of 16 bytes: not sure, or beyond doubt");
+        chip.Select(), chip.Transfer(3), chip.Transfer(0), chip.Release();   // (a read with half an address)
+        Check(!chip.Sure(), "sure of a kind that the game contradicts");
+    }
     {   // a short write over the beginning of a longer one: both count, also from the notes
         Host h{ Bytes() };
         Game g{ k64, h.chip, Bytes(k64.size, 0xFF) };

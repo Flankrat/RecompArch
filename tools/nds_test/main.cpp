@@ -377,7 +377,7 @@ struct Host
     RaHost table = {};
     std::mutex lock;
     fs::path folder;
-    int pictures = 0, soundFrames = 0, warnings = 0;
+    int pictures = 0, soundFrames = 0, warnings = 0, infos = 0;
     bool shapeOk = true;
     uint32_t upper = 0, lower = 0;   // the last picture's first pixel on each screen
     std::atomic<uint32_t> buttons{ 0 };
@@ -427,7 +427,7 @@ static void HostLog(const RaHost*, RaLogLevel level, const char*, const char* te
     if (level >= RA_LOG_ERROR) std::printf("  log: %s\n", text);
 }
 static const char* HostSetting(const RaHost*, const char* key) { return std::strcmp(key, "nds.save_memory") ? nullptr : s_host->saveMemory.c_str(); }
-static void HostNotice(const RaHost*, RaNoticeKind, const char*, const char*) { s_host->warnings++; }
+static void HostNotice(const RaHost*, RaNoticeKind kind, const char*, const char*) { (kind == RA_NOTICE_INFO ? s_host->infos : s_host->warnings)++; }
 
 static void SetEnv(const char* name, const char* value)
 {
@@ -514,7 +514,7 @@ static void Family(const fs::path& folder)
     const auto put2 = [&](const fs::path& p, const std::vector<uint8_t>& d) { std::ofstream(p, std::ios::binary).write((const char*)d.data(), (std::streamsize)d.size()); };
     const auto play = [&](const char* pictures = "120") -> bool {
         SetEnv("RECOMP_NDS_PICTURES", pictures);
-        host.warnings = host.pictures = 0;
+        host.warnings = host.infos = host.pictures = 0;
         g = f->open(&host.table, &info, err, sizeof(err));
         if (g) f->start(g);
         return g != nullptr;
@@ -611,6 +611,53 @@ static void Family(const fs::path& folder)
     CHECK(play() && fs::is_symlink(sav) && !fs::is_symlink(folder / "far" / "x.sav") && onDisk(sav)[0x40] == 0x35, "a link in the way");
     clear(), fs::remove_all(folder / "far");
 #endif
+    {
+        // A game that leaves its save memory alone in this start: what an earlier one left in the notes gets into the
+        // save all the same, as soon as the kind is known
+        auto quiet = MakeRom("cpu", 0x4000, 0x900);
+        Put(quiet, 0x0C, 0x4541525A);   // (the game code of a cartridge)
+        put2(folder / "game.nds", quiet);
+        const auto send = [](NdsSaveChip& chip, const std::vector<uint8_t>& bytes) {
+            chip.Select();
+            for (const uint8_t v : bytes) chip.Transfer(v);
+            chip.Release();
+        };
+        clear();
+        NdsSaveChip small({});
+        send(small, { 6 }), send(small, { 2, 0, 0x40, 1, 2, 3, 4 });
+        put2(notes, small.Notes({}));
+        host.saveMemory = "0";
+        CHECK(play() && !fs::exists(sav) && host.warnings == 1, "a game that only waits: %d notices, %s", host.warnings, err);
+        host.saveMemory = "8192";
+        CHECK(play() && onDisk(sav).size() == 8192 && onDisk(sav)[0x40] == 1 && onDisk(sav)[0x43] == 4 && !host.warnings && !host.infos, "known only by the player's choice: %zu bytes", onDisk(sav).size());
+        // A guess that is wrong and can't be known to be: records of 15 bytes on a 128 KB chip. Said once; everything is
+        // right when the player chooses the kind, and the save of the wrong one is kept
+        clear();
+        host.saveMemory = "0";
+        NdsSaveChip guess({});
+        std::vector<uint8_t> real(128 << 10, 0xFF);
+        for (int i = 1; i < 40 && !guess.Sure(); i++)
+        {
+            const uint32_t at = (uint32_t)(i * 37 % 500) * 15;
+            std::vector<uint8_t> w{ 2, 0, (uint8_t)(at >> 8), (uint8_t)at };
+            for (int k = 0; k < 15; k++) w.push_back(real[at + k] = (uint8_t)(i * 16 + k));
+            send(guess, { 6 }), send(guess, w);
+        }
+        CHECK(guess.Sure() && guess.New() && guess.File().size() == 8192, "the wrong guess isn't one: %zu bytes", guess.File().size());
+        put2(notes, guess.Notes({}));
+        CHECK(play() && onDisk(sav) == guess.File() && host.infos == 1 && !host.warnings, "a guess: said %d times", host.infos);
+        CHECK(play() && onDisk(sav) == guess.File() && host.infos == 0 && !host.warnings && copies().empty(), "a guess, the next start: said %d times", host.infos);
+        host.saveMemory = "131072";
+        CHECK(play() && onDisk(sav) == real && copies().size() == 1 && onDisk(copies()[0]) == guess.File(), "a wrong guess put right: %zu bytes, %zu copies", onDisk(sav).size(), copies().size());
+        CHECK(play() && onDisk(sav) == real && copies().size() == 1, "and once more: %zu copies", copies().size());
+        // (and only once, though the file is written again while it is still a guess)
+        clear();
+        host.saveMemory = "0";
+        put2(notes, guess.Notes({}));
+        CHECK(play() && host.infos == 1, "a guess, again: said %d times", host.infos);
+        put("save");
+        CHECK(play() && onDisk(sav) != guess.File() && host.infos == 0 && !host.warnings, "a guess, written again: said %d times", host.infos);
+    }
 #ifndef _WIN32
     const std::string longId(300, 'x');   // (a name no file can have: the question itself fails)
     RaGameInfo odd = info;

@@ -167,6 +167,11 @@ public:
         const NdsSaveChip* chip = Chip();
         return !chip || !chip->Written() || chip->Sure();
     }
+    bool SaveCertain() const override
+    {
+        const NdsSaveChip* chip = Chip();
+        return !chip || (chip->Sure() && !chip->New());
+    }
     std::vector<uint8_t> SaveNotes(const std::vector<uint8_t>& saveFile) const override
     {
         const NdsSaveChip* chip = Chip();

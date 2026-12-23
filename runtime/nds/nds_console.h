@@ -57,6 +57,7 @@ public:
     virtual uint64_t SaveMark() const = 0;             // changes whenever one of them does
     virtual std::vector<uint8_t> Save() const = 0;     // empty: the game has none
     virtual bool SaveKnown() const = 0;
+    virtual bool SaveCertain() const = 0;              // no other kind of save memory is possible any more; SaveKnown() alone can be a (good) guess
     virtual std::vector<uint8_t> SaveNotes(const std::vector<uint8_t>& saveFile) const = 0;   // saveFile: what is on the disk. Empty: too much
     enum class Notes { None, Used, UsedAndKnown };     // the ones given to Open(): not for this save; taken over; and it was RecompArch that wrote the save
     virtual Notes NotesTaken() const = 0;
