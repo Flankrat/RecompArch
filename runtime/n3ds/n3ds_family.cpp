@@ -50,12 +50,16 @@
 #include "core/recomparch/processor.h"
 #include "video_core/gpu.h"
 #include "video_core/renderer_software/renderer_software.h"
+#ifdef ENABLE_VULKAN
+#include "video_core/renderer_vulkan/vk_instance.h"
+#endif
 
 #include "family/family.h"
 #include "platform/utf8_path.h"
 #include "n3ds/loader/n3ds_program.h"
 #include "n3ds/loader/sha256.h"
 #include "n3ds/n3ds_library.h"
+#include "n3ds/n3ds_settings.h"
 #include "n3ds/system/compiled_cpu.h"
 #include "n3ds/system/system_archives.h"
 
@@ -72,7 +76,7 @@ constexpr uint32_t kSoundRate = 32728;      // what the console's sound processo
 struct RaGame
 {
     const RaHost* host = nullptr;
-    std::string file, user, logs;
+    std::string file, user, logs, cache;
     ArmCode code;
     bool compiled = false;                  // `code` holds this program
     std::atomic<bool> paused{ false }, running{ false }, stopping{ false }, over{ false };
@@ -242,12 +246,14 @@ void CopyScreen(const SwRenderer::ScreenInfo& from, std::vector<uint8_t>& to, ui
     }
 }
 
+// The graphics card's renderer lays both screens out by itself (Azahar's default layout is the one above) and hands
+// each picture over in memory, from a thread of its own; the processor's leaves them in its ScreenInfo
 class Window final : public Frontend::EmuWindow
 {
 public:
-    Window() : m_picture((size_t)kWidth * kHeight * 4)
+    explicit Window(uint32_t scale) : m_picture((size_t)kWidth * kHeight * 4)
     {
-        UpdateCurrentFramebufferLayout(kWidth, kHeight);
+        UpdateCurrentFramebufferLayout(kWidth * scale, kHeight * scale);
         // For tests: RECOMP_N3DS_PICTURE=<seconds>:<file> writes the first picture from that time of the console's on (PPM)
         if (const char* text = std::getenv("RECOMP_N3DS_PICTURE"))
             if (const char* colon = std::strchr(text, ':')) m_writeAt = std::atof(text), m_writeTo = colon + 1;
@@ -267,18 +273,9 @@ public:
             for (size_t i = 0; i < m_picture.size(); i += 4) std::memcpy(&m_picture[i], "\0\0\0\xFF", 4);
             CopyScreen(renderer->Screen(VideoCore::ScreenId::TopLeft), m_picture, 0, 0, kTopWidth);
             CopyScreen(renderer->Screen(VideoCore::ScreenId::Bottom), m_picture, kBottomLeft, kScreenHeight, kBottomWidth);
-            RaFrame frame{};
-            frame.struct_size = sizeof frame;
-            frame.kind = RA_FRAME_CPU_BGRA8;
-            frame.width = kWidth;
-            frame.height = kHeight;
-            frame.aspect = (float)kWidth / kHeight;
-            frame.pixels = m_picture.data();
-            frame.pitch = kWidth * 4;
-            frame.done_us = (uint64_t)std::chrono::duration_cast<std::chrono::microseconds>(Clock::now().time_since_epoch()).count();
-            s_game->host->present(s_game->host, &frame);
-            if (!m_writeTo.empty() && (double)(Core::System::GetInstance().CoreTiming().GetGlobalTicks() - m_start) / BASE_CLOCK_RATE_ARM11 >= m_writeAt) Write();
+            TakeFrame(m_picture.data(), kWidth, kHeight);
         }
+        m_seconds = (double)(Core::System::GetInstance().CoreTiming().GetGlobalTicks() - m_start) / BASE_CLOCK_RATE_ARM11;
         if (s_game->paused)
         {
             std::unique_lock lock(s_game->lock);
@@ -287,16 +284,31 @@ public:
         }
         Measure();
     }
+    void TakeFrame(const u8* pixels, u32 width, u32 height) override
+    {
+        RaFrame frame{};
+        frame.struct_size = sizeof frame;
+        frame.kind = RA_FRAME_CPU_BGRA8;
+        frame.width = width;
+        frame.height = height;
+        frame.aspect = (float)kWidth / kHeight;
+        frame.pixels = pixels;
+        frame.pitch = width * 4;
+        frame.done_us = (uint64_t)std::chrono::duration_cast<std::chrono::microseconds>(Clock::now().time_since_epoch()).count();
+        s_game->host->present(s_game->host, &frame);
+        if (!m_writeTo.empty() && m_seconds >= m_writeAt) Write(pixels, width, height);
+    }
     void MakeCurrent() override {}
     void DoneCurrent() override {}
 
 private:
-    void Write()
+    void Write(const u8* pixels, u32 width, u32 height)
     {
-        std::ofstream file(PathFromUtf8(m_writeTo), std::ios::binary);
-        file << "P6\n" << kWidth << ' ' << kHeight << "\n255\n";
-        for (size_t i = 0; i < m_picture.size(); i += 4)
-            for (int c = 2; c >= 0; c--) file.put((char)m_picture[i + c]);
+        std::string rows;
+        rows.reserve((size_t)width * height * 3);
+        for (size_t i = 0; i < (size_t)width * height * 4; i += 4)
+            for (int c = 2; c >= 0; c--) rows += (char)pixels[i + c];
+        std::ofstream(PathFromUtf8(m_writeTo), std::ios::binary) << "P6\n" << width << ' ' << height << "\n255\n" << rows;
         m_writeTo.clear();
     }
     void Measure()
@@ -315,6 +327,7 @@ private:
     bool m_ready = false;
     std::string m_writeTo;
     double m_writeAt = 0;
+    std::atomic<double> m_seconds{ 0 };     // of the console's time, at the last picture
     Clock::time_point m_since;
     s64 m_ticks = 0, m_start = 0;
 };
@@ -514,23 +527,59 @@ void PutSoundStandIn(const std::string& user)
     std::ofstream(file, std::ios::binary).write((const char*)bytes.data(), (std::streamsize)bytes.size());
 }
 
-// Azahar's settings, as far as a player's differ from its defaults
-void ChooseSettings()
+// The player's choice; tests can make it with an environment variable
+std::string Setting(const char* key, const char* variable, const char* otherwise)
+{
+    if (const char* value = std::getenv(variable)) return value;
+    const char* value = s_game->host->setting(s_game->host, key);
+    return value && *value ? value : otherwise;
+}
+
+// Whether a graphics card (the first one: the one Azahar takes) can draw for Azahar
+bool CardDraws()
+{
+#ifdef ENABLE_VULKAN
+    if (Setting("n3ds.renderer", "RECOMP_N3DS_RENDERER", "auto") == "processor") return false;
+    try
+    {
+        const Vulkan::Instance vulkan(false, false);
+        const auto cards = vulkan.GetPhysicalDevices();
+        if (cards.empty()) return false;
+        const auto card = cards[0].getProperties();
+        Say(RA_LOG_INFO, std::format("graphics card: {} (Vulkan {}.{})", card.deviceName.data(), VK_VERSION_MAJOR(card.apiVersion), VK_VERSION_MINOR(card.apiVersion)));
+        return card.apiVersion >= VK_API_VERSION_1_1;
+    }
+    catch (const std::exception& e)
+    {
+        Say(RA_LOG_WARN, std::format("no graphics card for the 3DS's graphics: {}", e.what()));
+    }
+#endif
+    return false;
+}
+
+// Azahar's settings, as far as a player's differ from its defaults. -> the picture's size, in the console's own
+uint32_t ChooseSettings()
 {
     auto& v = Settings::values;
     v.instant_debug_log.SetValue(true);     // (its own log thread loses lines when the process ends)
-    v.graphics_api = Settings::GraphicsAPI::Software;
+    const bool card = CardDraws();
+    const uint32_t scale = card ? std::clamp((uint32_t)std::atoi(Setting("n3ds.scale", "RECOMP_N3DS_SCALE", "2").c_str()), 1u, 8u) : 1;
+    v.graphics_api = card ? Settings::GraphicsAPI::Vulkan : Settings::GraphicsAPI::Software;
+    v.resolution_factor = scale;
+    if (!card) Say(RA_LOG_WARN, "the processor draws: most games are far too slow that way");
     v.output_type = AudioCore::SinkType::Null;      // (Sound above has the samples)
     v.input_type = AudioCore::InputType::Null;
     // For measuring: RECOMP_N3DS_SPEED=0 runs as fast as it can, 200 at twice the console's speed
     if (const char* speed = std::getenv("RECOMP_N3DS_SPEED")) v.frame_limit = std::clamp(std::atof(speed), 0.0, 1000.0);
     for (const auto& module : Service::service_module_map) v.lle_modules.emplace(module.name, false);
     ConnectControls();
+    return scale;
 }
 
 void StartLog()
 {
     FileUtil::SetUserPath(s_game->user);
+    if (!s_game->cache.empty()) FileUtil::UpdateUserPath(FileUtil::UserPath::ShaderDir, s_game->cache);
     if (!s_game->logs.empty()) FileUtil::UpdateUserPath(FileUtil::UserPath::LogDir, s_game->logs);
     Common::Log::Initialize("n3ds_console.txt");
     Common::Log::Start();
@@ -545,7 +594,7 @@ void RunConsole()
     RaGame& game = *s_game;
     game.thread = std::this_thread::get_id();
     StartLog();
-    ChooseSettings();
+    const uint32_t scale = ChooseSettings();
     PutSoundStandIn(game.user);
     Core::System& system = Core::System::GetInstance();
     // (whoever ends the process with exit(), as the X library does when its server is gone: the console stops before
@@ -566,7 +615,7 @@ void RunConsole()
     system.RegisterSoftwareKeyboard(std::make_shared<Keyboard>());
     RecompArch::SetMissingPartHandler(PartIsMissing);
     system.RegisterVideoDumper(std::make_shared<Sound>());
-    Window window;
+    Window window(scale);
     auto status = system.Load(window, game.file);
     if (status != Core::System::ResultStatus::Success)
     {
@@ -607,7 +656,14 @@ void RunConsole()
 
 void Play()
 {
-    RunConsole();
+    try
+    {
+        RunConsole();
+    }
+    catch (const std::exception& e)     // (the graphics driver's errors, mostly)
+    {
+        Tell("The game stopped", std::format("The console stopped with an error: {}", e.what()));
+    }
     std::lock_guard lock(s_game->lock);
     s_game->over = true;
     s_game->changed.notify_all();
@@ -652,7 +708,7 @@ private:
 };
 
 // The free replacements for the console's shared archives (tools/n3ds/system_font.py): RECOMP_N3DS_SYSTEM, else the
-// folder n3ds_system beside this library
+// folder console_files/n3ds beside this library
 fs::path SystemFolder()
 {
     if (const char* folder = std::getenv("RECOMP_N3DS_SYSTEM")) return PathFromUtf8(folder);
@@ -661,11 +717,11 @@ fs::path SystemFolder()
     wchar_t name[32768];
     GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT, (const wchar_t*)&SystemFolder, &me);
     if (!GetModuleFileNameW(me, name, (DWORD)std::size(name))) return {};
-    return fs::path(name).parent_path() / "n3ds_system";
+    return fs::path(name).parent_path() / "console_files" / "n3ds";
 #else
     Dl_info me{};
     if (!dladdr((const void*)&SystemFolder, &me) || !me.dli_fname) return {};
-    return fs::absolute(me.dli_fname).parent_path() / "n3ds_system";
+    return fs::absolute(me.dli_fname).parent_path() / "console_files" / "n3ds";
 #endif
 }
 
@@ -701,6 +757,7 @@ RaGame* Open(const RaHost* host, const RaGameInfo* info, char* error, size_t err
     s_game->file = PathToUtf8(fs::absolute(file));
     s_game->user = WithSlash(PathFromUtf8(folder) / "3ds");
     if (host->path(host, RA_PATH_LOGS, folder, sizeof folder) == RA_OK) s_game->logs = WithSlash(PathFromUtf8(folder));
+    if (host->path(host, RA_PATH_CACHE, folder, sizeof folder) == RA_OK) s_game->cache = WithSlash(PathFromUtf8(folder) / "3ds");
     const std::string why = UseLibrary(info->game_code_lib, program, s_game->code);
     s_game->compiled = why.empty();
     if (s_game->compiled) Say(RA_LOG_INFO, "the program's code is compiled");
@@ -773,6 +830,8 @@ extern "C" RA_FAMILY_EXPORT const RaFamily* ra_family_get(uint32_t abi)
         f.abi = RA_FAMILY_ABI;
         f.id = "n3ds";
         f.name = "Nintendo 3DS";
+        f.settings = kRaN3dsSettings;
+        f.setting_count = RA_N3DS_SETTING_COUNT;
         f.probe = Probe;
         f.open = Open;
         f.start = Start;

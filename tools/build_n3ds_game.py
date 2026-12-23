@@ -1,10 +1,10 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 """Builds a Nintendo 3DS program's own library (.dll/.so) on the player's PC: the program's code as C++, compiled.
 
-  python tools/build_n3ds_game.py GAME OUT [--work FOLDER] [--unpack PROGRAM] [--llvm FOLDER] [--jobs N] [--missed FILE]
+  python tools/build_n3ds_game.py GAME OUT [--work FOLDER] [--llvm FOLDER] [--jobs N] [--missed FILE]
 
-GAME is a .3dsx, or a .cxi/.3ds that is readable (not encrypted). Steps: recomparch_n3ds_unpack takes the file
-apart (tools/n3ds_unpack), tools/n3ds/recompile.py writes the C++, clang and lld (as for the other consoles,
+GAME is a .3dsx, or a .cxi/.3ds that is readable (not encrypted). Steps: tools/n3ds/unpack.py takes the file
+apart, tools/n3ds/recompile.py writes the C++, clang and lld (as for the other consoles,
 tools/build_game_dll.py) make the library. The family (runtime/n3ds/n3ds_family.cpp) opens it; what the two are to
 each other is runtime/n3ds/n3ds_library.h.
 
@@ -26,7 +26,7 @@ from concurrent.futures import ThreadPoolExecutor
 REPO = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, os.path.join(REPO, 'tools'))
 import build_game_dll as dll  # noqa: E402
-from n3ds import recompile  # noqa: E402
+from n3ds import recompile, unpack  # noqa: E402
 
 # No C library, as for the other consoles; runtime/n3ds/library/freestanding stands in for the few C++ headers that
 # shared files name. A 3DS thread rounds towards zero, so the compiler may not work numbers out by itself. Unwind
@@ -61,7 +61,7 @@ def put(new, out):
     shutil.rmtree(new)
 
 
-def compile_all(sources, objs, flags, clang_cmd, clang, jobs, say):
+def compile_all(sources, objs, flags, clang_cmd, clang, jobs, say, progress=lambda done, total: None):
     os.makedirs(objs, exist_ok=True)
     sig = hashlib.sha1('\n'.join([clang] + flags).encode()).hexdigest()
     sig_file = os.path.join(objs, 'flags.sha1')
@@ -91,7 +91,7 @@ def compile_all(sources, objs, flags, clang_cmd, clang, jobs, say):
         for done, (src, code, text) in enumerate(pool.map(one, todo), 1):
             if code:
                 failed.append(f'{src}:\n{text[:3000]}')
-            say(f'progress {done} {len(todo)}')
+            progress(done, len(todo))
     if failed:
         raise BuildError(f'{len(failed)} files failed to compile\n' + '\n'.join(failed[:3]))
     with open(sig_file, 'w', encoding='ascii') as f:
@@ -117,21 +117,18 @@ def link(objects, objs, out, target, llvm):
     dll.install(out + '.tmp', out)
 
 
-def build(game, out, work, unpack, llvm, jobs, missed=None, say=print):
-    start = time.time()
-    pieces, code = os.path.join(work, 'pieces'), os.path.join(work, 'code')
-    if os.path.isdir(pieces):
-        shutil.rmtree(pieces)
-    r = subprocess.run([unpack, game, pieces], capture_output=True, text=True, encoding='utf-8', errors='replace')
-    if r.returncode:
-        raise BuildError(r.stderr.strip() or f'{unpack} ended with {r.returncode}')
-    with open(os.path.join(pieces, 'program.json'), encoding='utf-8') as f:
-        info = json.load(f)
-    fresh = os.path.join(work, 'fresh')
-    if os.path.isdir(fresh):
-        shutil.rmtree(fresh)
+def build(rom, out, work, llvm, jobs, missed=None, say=print, progress=None, stamp=''):
+    """rom: the program's file, as bytes. progress(step, done, total): "recompile", "compile" or "link". stamp: for the
+    hub, which asks a library what it was built from and by which version (its recomp_rom_stamp)"""
+    progress = progress or (lambda step, done, total: None)
+    pieces, code, fresh = (os.path.join(work, n) for n in ('pieces', 'code', 'fresh'))
+    for folder in (pieces, fresh):
+        if os.path.isdir(folder):
+            shutil.rmtree(folder)
+    progress('recompile', 0, 1)
+    info = unpack.write(unpack.take_apart(rom), pieces)
     description = None
-    for m in info.get('modules', []):
+    for m in info['modules']:
         if m['name'].lower().endswith('.crs'):
             with open(os.path.join(pieces, m['file']), 'rb') as f:
                 description = recompile.modules.read(f.read(), main_program=True)
@@ -141,7 +138,9 @@ def build(game, out, work, unpack, llvm, jobs, missed=None, say=print):
     _, report = recompile.recompile_main(pieces, info, fresh, description, (missed or {}).get(0, ()))
     say(f'main program: {report.functions} functions')
     with open(os.path.join(fresh, 'source.cpp'), 'w', encoding='ascii', newline='\n') as f:
-        f.write(f'extern const char g_n3dsSource[] = "{source_hash(pieces, info)}";\n')
+        f.write(f'extern const char g_n3dsSource[] = "{source_hash(pieces, info)}";\n'
+                '#ifdef _WIN32\n#define EXPORT __declspec(dllexport)\n#else\n#define EXPORT __attribute__((visibility("default")))\n#endif\n'
+                f'extern "C" EXPORT const char recomp_rom_stamp[] = {json.dumps(stamp)};\n')
     put(fresh, code)
 
     runtime = os.path.join(REPO, 'runtime')
@@ -153,26 +152,30 @@ def build(game, out, work, unpack, llvm, jobs, missed=None, say=print):
     sources = [os.path.join(code, n) for n in sorted(os.listdir(code)) if n.endswith('.cpp')]
     sources += [os.path.join(runtime, 'n3ds', 'library', 'glue.cpp'), os.path.join(runtime, 'arm', 'arm_vfp.cpp')]
     objs = os.path.join(work, 'objs')
-    link(compile_all(sources, objs, flags, clang_cmd, clang, jobs, say), objs, out, target, llvm)
-    say(f'built {out} in {time.time() - start:.0f} s')
+    objects = compile_all(sources, objs, flags, clang_cmd, clang, jobs, say, lambda done, total: progress('compile', done, total))
+    progress('link', 0, 1)
+    link(objects, objs, out, target, llvm)
+    progress('link', 1, 1)
 
 
 def main():
-    name = 'recomparch_n3ds_unpack' + ('.exe' if os.name == 'nt' else '')
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument('game')
     ap.add_argument('out')
     ap.add_argument('--work')
-    ap.add_argument('--unpack', default=os.path.join(REPO, 'out', name), help='recomparch_n3ds_unpack (default: out/)')
     ap.add_argument('--llvm', help='the folder with clang and lld (default: as tools/build_game_dll.py finds it)')
     ap.add_argument('--jobs', type=int, default=max(1, min(4, (os.cpu_count() or 2) // 2)))
     ap.add_argument('--missed', metavar='FILE')
     a = ap.parse_args()
+    start = time.time()
     try:
-        build(a.game, a.out, a.work or a.out + '.work', a.unpack, dll.find_llvm(a.llvm), a.jobs,
+        with open(a.game, 'rb') as f:
+            rom = f.read()
+        build(rom, a.out, a.work or a.out + '.work', dll.find_llvm(a.llvm), a.jobs,
               recompile.read_missed(a.missed) if a.missed else None, lambda text: print(text, flush=True))
-    except BuildError as e:
+    except (BuildError, OSError) as e:
         sys.exit(f'build_n3ds_game: {e}')
+    print(f'built {a.out} in {time.time() - start:.0f} s')
 
 
 if __name__ == '__main__':

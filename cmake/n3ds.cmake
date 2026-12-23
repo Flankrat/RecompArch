@@ -30,6 +30,30 @@ else()
     target_compile_options(recomparch_n3ds PRIVATE -frounding-math -ffp-contract=off -msse4.2)
     target_link_options(recomparch_n3ds PRIVATE -static-libstdc++ -static-libgcc -Wl,--exclude-libs,ALL)
 endif()
+# The shared fonts, made from GNU Unifont and our own symbols (tools/n3ds/system_font.py): console_files/n3ds beside the
+# program. Unifont comes from its own site; its two licences go along
+include(FetchContent)
+find_package(Python3 3.10 COMPONENTS Interpreter REQUIRED)
+set(N3DS_UNIFONT https://unifoundry.com/pub/unifont/unifont-18.0.02)
+FetchContent_Declare(n3ds_unifont URL ${N3DS_UNIFONT}/unifont-18.0.02.tar.gz DOWNLOAD_EXTRACT_TIMESTAMP OFF
+    URL_HASH SHA256=a36f000d6f465880a285c0b9aa45bcbed66fb9a217e9d593efc81e8b7066f8c7)
+FetchContent_Declare(n3ds_unifont_hex URL ${N3DS_UNIFONT}/unifont-18.0.02.hex.gz DOWNLOAD_NO_EXTRACT ON
+    URL_HASH SHA256=d3ce17bd594725ae99c2b15b964852d3c697f041c24cb977ea263dbef8363b7c)
+FetchContent_MakeAvailable(n3ds_unifont n3ds_unifont_hex)
+set(N3DS_TOOLS ${CMAKE_CURRENT_LIST_DIR}/../tools/n3ds)
+set(N3DS_FILES ${RECOMP_OUT_DIR}/console_files/n3ds)
+set(N3DS_FONTS)
+foreach(title 0004009b00014002 0004009b00014102 0004009b00014202 0004009b00014302)
+    list(APPEND N3DS_FONTS ${N3DS_FILES}/${title}.romfs)
+endforeach()
+add_custom_command(OUTPUT ${N3DS_FONTS}
+    COMMAND ${Python3_EXECUTABLE} -B ${N3DS_TOOLS}/system_font.py ${N3DS_FILES} --unifont ${n3ds_unifont_hex_SOURCE_DIR}/unifont-18.0.02.hex.gz
+            --first ${n3ds_unifont_SOURCE_DIR}/font/plane00/izmg16-plane00.hex
+    COMMAND ${CMAKE_COMMAND} -E make_directory ${RECOMP_OUT_DIR}/licenses/unifont
+    COMMAND ${CMAKE_COMMAND} -E copy_if_different ${n3ds_unifont_SOURCE_DIR}/COPYING ${n3ds_unifont_SOURCE_DIR}/OFL-1.1.txt ${RECOMP_OUT_DIR}/licenses/unifont
+    DEPENDS ${N3DS_TOOLS}/system_font.py ${N3DS_TOOLS}/console_symbols.py COMMENT "Making the Nintendo 3DS's fonts" VERBATIM)
+add_custom_target(recomparch_n3ds_files DEPENDS ${N3DS_FONTS})
+add_dependencies(recomparch_n3ds recomparch_n3ds_files)
 set_target_properties(recomparch_n3ds PROPERTIES CXX_STANDARD 20 CXX_VISIBILITY_PRESET hidden
     RUNTIME_OUTPUT_DIRECTORY ${RECOMP_OUT_DIR} RUNTIME_OUTPUT_DIRECTORY_RELWITHDEBINFO ${RECOMP_OUT_DIR}
     RUNTIME_OUTPUT_DIRECTORY_RELEASE ${RECOMP_OUT_DIR} LIBRARY_OUTPUT_DIRECTORY ${RECOMP_OUT_DIR})
