@@ -31,8 +31,11 @@ struct SettingLine
     std::string section;     // "[Video]"
     std::string keys;        // "internal_scale"; several, with a space between, when they are set together.
                              // "#" stands for 1 to 4 (a player, a port): "wiimote#"
-    // Choice: what can be picked, as "value=name|value=name" with the values as the file has them; the
-    // first is the one to recommend. (A family's own rows: from its table.)
+    // a running game of these consoles takes it only when it starts again (a family's: from its table)
+    bool restart = false;
+    // Choice: what can be picked, as "value=name|value=name" with the values as the file has them. (A
+    // family's own rows: from its table.) The first isn't always the value a new file starts with: a
+    // "Default" button asks a new Config for that (config.h Config_Line).
     std::string choices;
     double low = 0, high = 0;   // Number
 };
@@ -46,7 +49,6 @@ struct SettingRow
     SettingsPage page;
     std::string heading;     // the group on its page
     bool advanced;           // rarely needed: folded away under "Advanced"
-    bool restart;            // a running game takes it only when it starts again
     SettingKind kind;
     std::vector<SettingLine> lines;
 };

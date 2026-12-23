@@ -1185,7 +1185,7 @@ bool GameOptionRows(SettingsHost host, const std::string& words)
     for (uint32_t i = 0; i < GameOptions_Count(); i++)
     {
         const PPCGameOption& o = GameOptions_Get(i);
-        const SettingRow row{ "", o.name, o.about, o.group, SettingsPage::Console, "", false, false, SettingKind::Switch, {} };
+        const SettingRow row{ "", o.name, o.about, o.group, SettingsPage::Console, "", false, SettingKind::Switch, {} };
         if (!*o.setting && Setting_Matches(row, {}, words)) shown.push_back(i);
     }
     if (shown.empty() && (!words.empty() || !GameOptions_PresetCount())) return false;
@@ -1449,13 +1449,13 @@ void TableRow(SettingsHost host, const SettingRow& row, const SettingLine& line)
     const ConfigLine now = ValueIn(InUse(), line.section, key);
     std::string next = now.value;
     ImGui::PushID(row.id.c_str());
-    if (EditValue(row, line, Tagged(row.name.c_str(), host, row.restart), now.value, next)) Help(row.help.c_str());
+    if (EditValue(row, line, Tagged(row.name.c_str(), host, line.restart), now.value, next)) Help(row.help.c_str());
     if (LayerMark(&kTableRow, now.own, now.consoles))
     {
         Config_ResetLine(line.section, key);
-        Changed(host, row.restart);
+        Changed(host, line.restart);
     }
-    else if (next != now.value && Config_SetLine(line.section, key, next)) Changed(host, row.restart);
+    else if (next != now.value && Config_SetLine(line.section, key, next)) Changed(host, line.restart);
     ImGui::PopID();
 }
 
@@ -1494,17 +1494,19 @@ void ConsoleValue(const SettingRow& row, const SettingLine& line, const ConsoleI
     const ConfigLine now = ValueIn(LinesOf(c), line.section, key);
     std::string next = now.value;
     bool back = false;
+    // (a running game of that console may not take it: said here, as nothing asks for a new start)
+    const std::string help = row.help + (line.restart ? " Counts from the next start of a game." : "");
     ImGui::PushID(c.id);
     ImGui::PushID(row.id.c_str());
-    if (EditValue(row, line, label, now.value, next)) Help(row.help.c_str());
+    if (EditValue(row, line, label, now.value, next)) Help(help.c_str());
     else
     {
         ImGui::AlignTextToFramePadding();
         ImGui::TextUnformatted((label + (row.page == SettingsPage::Shared ? ": " + ValueName(row, line, now.value) : "")).c_str());
-        Help(row.help.c_str());
+        Help(help.c_str());
         ImGui::SameLine();
         if (ImGui::TextLink("On its page")) s_openConsole = c.id;
-        Help(row.help.c_str());
+        Help(help.c_str());
     }
     if (OwnIn(LinesOf(c), line))
     {
