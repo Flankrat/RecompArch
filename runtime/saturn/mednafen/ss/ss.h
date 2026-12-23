@@ -18,6 +18,7 @@
 ** along with this program; if not, write to the Free Software Foundation, Inc.,
 ** 51 Franklin Street, Fifth Floor, Boston, MA  02110-1301, USA.
 */
+// Modified for RecompArch (Dec 2026): includes runtime/saturn/sh2_code.h for sh7095.h.
 
 #ifndef __MDFN_SS_SS_H
 #define __MDFN_SS_SS_H

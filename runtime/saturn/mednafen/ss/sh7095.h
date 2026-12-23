@@ -18,6 +18,7 @@
 ** along with this program; if not, write to the Free Software Foundation, Inc.,
 ** 51 Franklin Street, Fifth Floor, Boston, MA  02110-1301, USA.
 */
+// Modified for RecompArch (Dec 2026): the registers and the pipeline are a base class in runtime/saturn/sh2_code.h, which compiled code shares.
 
 #ifndef __MDFN_SH7095_H
 #define __MDFN_SH7095_H

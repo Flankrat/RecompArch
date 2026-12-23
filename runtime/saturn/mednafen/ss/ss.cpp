@@ -19,7 +19,7 @@
 ** 51 Franklin Street, Fifth Floor, Boston, MA  02110-1301, USA.
 */
 // SPDX-License-Identifier: GPL-2.0-or-later
-// Modified for RecompArch (Dec 2026): no files, no BIOS file, no disc images here; one address of the BIOS ROM calls runtime/saturn/bios.cpp; from the frame function on runtime/saturn/machine.inc takes the place of the parts that belong to Mednafen's own front end.
+// Modified for RecompArch (Dec 2026): no files, no BIOS file, no disc images here; one address of the BIOS ROM calls runtime/saturn/bios.cpp; from the frame function on runtime/saturn/machine.inc takes the place of the parts that belong to Mednafen's own front end; the run loop runs compiled SH-2 code where there is some (runtime/saturn/sh2_run.inc), and writes to work RAM are reported to it.
 // WARNING: Be careful with 32-bit access to 16-bit space, bus locking, etc. in respect to DMA and event updates(and where they can occur).
 
 #include <mednafen/mednafen.h>

@@ -19,7 +19,7 @@
 ** 51 Franklin Street, Fifth Floor, Boston, MA  02110-1301, USA.
 */
 // SPDX-License-Identifier: GPL-2.0-or-later
-// Modified for RecompArch (Dec 2026): the SCU DSP is runtime/saturn/scu_dsp.h (one text for interpreter and recompiled code); no save states, no debugger registers.
+// Modified for RecompArch (Dec 2026): the SCU DSP is runtime/saturn/scu_dsp.h (one text for interpreter and recompiled code); no save states, no debugger registers; writes to work RAM are reported to runtime/saturn/sh2_run.inc.
 // TODO: Investigate different instruction dispatch mechanisms for DSP to take advantage of modern branch
 //	 prediction, to improve performance and reduce instruction cache footprint.
 // TODO: Test slave SH-2 IRQ handling.

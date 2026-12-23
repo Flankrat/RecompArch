@@ -19,7 +19,7 @@
 ** 51 Franklin Street, Fifth Floor, Boston, MA  02110-1301, USA.
 */
 // SPDX-License-Identifier: GPL-2.0-or-later
-// Modified for RecompArch (Dec 2026): no second copy of the slave's loop for the debugger.
+// Modified for RecompArch (Dec 2026): no second copy of the slave's loop for the debugger; a reset is noted for compiled code (runtime/saturn/sh2_run.inc).
 /*
  Emulation implementation notes/deficiencies:
 	Cache multiple-way tag collisions (ostensibly an illegal condition) during reads/writes are not handled accurately.
