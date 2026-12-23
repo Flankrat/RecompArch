@@ -314,6 +314,7 @@ int main(int argc, char** argv)
     // ---- the command line
     bool sixtyFramesRequested = false, gfxOnCpuThread = false, skipLauncher = false, hubChild = false;
     int internalScaleArg = 0;   // 0: the setting
+    std::string devFamily;      // --family (below)
     for (int i = 1; i < argc; i++)
     {
         const std::string a = argv[i];
@@ -321,6 +322,14 @@ int main(int argc, char** argv)
         if (a == "--log" && left >= 1) ++i;   // (used above for the log file; skip its value here)
         else if (a == "--data" && left >= 1) dataDir = argv[++i];
         else if (a == "--iso" && left >= 1) isoPath = argv[++i];
+        // for developers: a console family's library and the program file it should play, for a
+        // console no recipe uses yet; the program's folder also gets its saves
+        else if (a == "--family" && left >= 2)
+        {
+            devFamily = argv[++i];
+            isoPath = argv[++i];
+            dataDir = fs::absolute(isoPath).parent_path().string();
+        }
         else if (a == "--verbose") g_logLevel = 0;
         else if (a == "--60fps") sixtyFramesRequested = true;
         else if (a == "--profile" && left >= 2)
@@ -414,7 +423,7 @@ int main(int argc, char** argv)
     }
 
     // the launcher, unless this run goes straight to the game
-    const bool noLauncher = skipLauncher || hubChild;
+    const bool noLauncher = skipLauncher || hubChild || !devFamily.empty();
     if (!Tas_Active() && !noLauncher)
     {
         if (!Launcher_Run(dataDir, isoPath, installDest))
@@ -479,7 +488,14 @@ int main(int argc, char** argv)
     // like any family below. (The pad bridge and the game's own program as a player's path were
     // retired in batch 8; the program stays only as a hidden developer option.)
     const RaFamily* libraryFamily = nullptr;
-    if (release && Game_IsExternal(release->gameInfo))
+    if (!devFamily.empty())
+    {
+        std::string why;
+        const fs::path file = fs::absolute(devFamily);
+        libraryFamily = FamilyHost_LoadLibrary(file, file.parent_path(), why);
+        if (!libraryFamily) FATAL("--family: {}", why);
+    }
+    else if (release && Game_IsExternal(release->gameInfo))
     {
         const GameInfo& info = *release->gameInfo;
         if (External_DevProgram(info))
@@ -525,7 +541,8 @@ int main(int argc, char** argv)
     game.core = info && info->core ? info->core : "";
     game.install_dir = dataDir.c_str();
     game.disc_image = isoPath.c_str();
-    const std::string libraryPath = libraryFamily ? External_FamilyPath(*release->gameInfo).string() : std::string();
+    if (!devFamily.empty()) game.console = libraryFamily->id;
+    const std::string libraryPath = !devFamily.empty() ? devFamily : libraryFamily ? External_FamilyPath(*release->gameInfo).string() : std::string();
     game.game_code_lib = libraryPath.c_str();   // (a library family holds its game's code)
     game.family_options = libraryFamily ? nullptr : &s_gcWii;   // (read only by the GameCube/Wii family)
 
@@ -542,8 +559,11 @@ int main(int argc, char** argv)
     {
         // the host's services such a family uses (family_host.h), before it opens the game; its
         // folders are the game's own (games\<Name>\)
-        if (GameFolder_PerGame()) FamilyHost_SetGameFolder(GameFolder_Of(*release->gameInfo));
+        if (!devFamily.empty()) FamilyHost_SetGameFolder(dataDir);
+        else if (GameFolder_PerGame()) FamilyHost_SetGameFolder(GameFolder_Of(*release->gameInfo));
         if (!FamilyHost_StartServices(family)) LOG_WARN("{}: its pictures can't be shown on this computer", family->name);
+        // its saves as the last session left them, before this one can change them (save_backup.h)
+        FamilyHost_BackUpSaves(family, dataDir, libraryPath);
         TestPad_Start();   // (a test script's timeline starts now: input/test_pad.h)
     }
 
