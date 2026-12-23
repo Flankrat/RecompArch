@@ -32,6 +32,8 @@ void StartThreads(uint8* base, const SchedulerSettings& settings);
 bool RunThreads();
 void StopThreads();               // from any thread, a guest's too
 void HoldThreads(bool hold);       // pause: all guest cores stop where they can, and guest time with them; any thread
+// After RunThreads: does what the game had asked for and is not done yet (HostWork). EndThreads does it too.
+void FinishHostWork();
 void EndThreads();                // after RunThreads: gives everything back
 
 #ifdef CAFE_CHECKS

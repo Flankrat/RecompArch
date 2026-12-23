@@ -45,6 +45,7 @@ struct GameSetup
     std::vector<std::string> arguments;   // after the program's name
     std::string content, save;       // the game's folders on the PC (UTF-8): read-only, and its own saves
     std::string card;                // the SD card (empty: none)
+    std::string cache;               // for what can be made again: the game's shaders
     uint64 title = 0;                // the program's number on the console (its app.xml)
     uint64 leaveAfter = 0;           // milliseconds of guest time after which it is told to leave (0: never)
     SchedulerSettings threads;
