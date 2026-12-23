@@ -3,9 +3,9 @@ cores/xbox/CMakeLists.txt. The graphics chip's 2D side (D3D's CopyRects) was
 ignored: a surface pair on subchannel 3 (format, pitches, source, destination), then point, point and size on
 subchannel 2, where the XDK's Direct3D puts them. Sonic Riders copies its picture that way for Egg Factory's
 heat haze. A raw back end copies between its own surfaces; otherwise guest memory is copied.
-Only with RecompArch's graphics-card renderer (nv2a_console_fixes, patch 0021); without it nothing changes.
+Only when the host asks for it (nv2a_console_fixes, patch 0021); without it nothing changes.
 diff --git a/src/kernel/nv2a_backend.h b/src/kernel/nv2a_backend.h
-index 728fd4c..52af68b 100644
+index e6ecb35..a8004df 100644
 --- a/src/kernel/nv2a_backend.h
 +++ b/src/kernel/nv2a_backend.h
 @@ -184,6 +184,12 @@ typedef struct {
@@ -22,10 +22,10 @@ index 728fd4c..52af68b 100644
  void nv2a_raw_backend_register(const Nv2aRawBackend *backend);
  /* 1: the walk and the rasteriser do what RecompArch's later patches (0022 on)
 diff --git a/src/kernel/nv2a_pb_exec.c b/src/kernel/nv2a_pb_exec.c
-index 88485b4..7a832d4 100644
+index 1d93c50..4d8e696 100644
 --- a/src/kernel/nv2a_pb_exec.c
 +++ b/src/kernel/nv2a_pb_exec.c
-@@ -4825,6 +4825,53 @@ static void flip_hold_report(void)
+@@ -4840,6 +4840,53 @@ static void flip_hold_report(void)
  
  static int s_exec_inited;
  
@@ -79,7 +79,7 @@ index 88485b4..7a832d4 100644
  /* SET_TRANSFORM_CONSTANT(i), 0x0B80..0x0BFC on the 3D subchannel, without
   * the general dispatch. A title that skins or animates on the GPU uploads
   * these by the hundred thousand a frame -- most of its pushbuffer words --
-@@ -4967,7 +5014,8 @@ void nv2a_pb_exec_method(uint32_t subch, uint32_t method, uint32_t param)
+@@ -4982,7 +5029,8 @@ void nv2a_pb_exec_method(uint32_t subch, uint32_t method, uint32_t param)
          return;
      }
      if (subch != 0) {                      /* 3D class lives on subchannel 0 */

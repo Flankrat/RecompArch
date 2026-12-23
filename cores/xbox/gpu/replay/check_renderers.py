@@ -15,7 +15,7 @@ import sys
 import tempfile
 
 FIVE = [(r, g, b) for r in range(28, 37) for g in range(195, 210) for b in range(60, 70)]   # (32, 200, 64) in five bits a colour
-OFF = {470: (0, 0, 0), 430: (0, 0, 0), 390: (74, 148, 65), 310: (32, 64, 96)}   # x of squares only the fixes draw right: their colours without them
+OFF = {470: (0, 0, 0), 430: (0, 0, 0), 390: (74, 148, 65), 310: (32, 64, 96), 350: (255, 255, 255)}   # x of squares only the fixes draw right: their colours without them
 BONES = (200, 0, 200)
 HERE = os.path.dirname(os.path.abspath(__file__))
 failed = []
@@ -81,6 +81,8 @@ def main():
         check(pixel(soft, 470, 30) == (40, 80, 255), 'software: two dot products find texel (10, 20)')
         check(pixel(soft, 430, 30) == (40, 80, 255), 'software: a 2D copy of the picture is drawn from')
         check(pixel(soft, 390, 30) in FIVE, 'software: a 5:5:5 surface keeps its colours')
+        check(pixel(soft, 306, 48) == (224, 160, 32), "software: vertices, a surface, a 2D copy and a texture in RAM's first mirror")
+        check(pixel(soft, 336, 48) == (128, 64, 192), "software: a palette in RAM's first mirror")
         r, far = play('far', copies, '--fixes')
         check(far is not None and far[2] == soft[2], 'software: 2D copies from and to impossible addresses are left out (exit %d)' % r.returncode)
         check(pixel(soft, 350, 30) == (0, 0, 255), 'software: a swizzled A8B8G8R8 texture is blue')
@@ -88,6 +90,10 @@ def main():
         # without the switch: none of what patches 0022 to 0029 put right
         r, off = play('off', plain)
         check(off is not None and [pixel(off, x, 30) for x in OFF] == list(OFF.values()), 'software without the switch: draws as it did before')
+        # the setting on software: none of what came with the graphics-card renderer (patches 0022 to 0029)
+        r, off = play('off', plain, '--word', '80CBBCB0')
+        check('word at 80CBBCB0: 0\n' in r.stdout, 'software, as the setting leaves it: no 2D copy is made')   # (a pixel of the copy)
+        check(off is not None and [pixel(off, x, 30) for x in OFF] == list(OFF.values()), 'software, as the setting leaves it: draws as it did before')
         r, gpu = play('gpu', plain, '--gpu', NV2A_VK_NO_MIPS='1')
         if r.returncode == 3:
             print(r.stdout.strip())
@@ -116,6 +122,8 @@ def main():
             check(pixel(full, 390, 30) in FIVE, 'graphics card: a 5:5:5 surface keeps its colours')
             check(pixel(full, 350, 30) == (0, 0, 255), 'graphics card: a swizzled A8B8G8R8 texture is blue')
             check(pixel(full, 310, 30) == BONES, 'graphics card: a square moved by two bones lies between them')
+            check(pixel(full, 306, 48) == (224, 160, 32), "graphics card: vertices, a surface, a 2D copy and a texture in RAM's first mirror")
+            check(pixel(full, 336, 48) == (128, 64, 192), "graphics card: a palette in RAM's first mirror")
             check(pixel(full, 70, 60) == (0, 255, 0), 'graphics card: lines are drawn')
             check(pixel(full, 20, 20) == (255, 255, 0), 'graphics card: points are drawn')
         r, over = play('over', plain, '--gpu', '--window', NV2A_VK_FAIL_AT='5')

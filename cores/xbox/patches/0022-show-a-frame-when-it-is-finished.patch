@@ -3,7 +3,7 @@ cores/xbox/CMakeLists.txt. The framebuffer window looked for a new
 frame every 16 ms (Sleep), on its own clock. At 60 frames a second that shows some frames twice and others
 never. With a host's presenter (patch 0006) the window's thread now wakes when a frame is finished, and
 looks by itself only after 20 ms without one (the video overlay of movies needs that).
-Only with RecompArch's graphics-card renderer (nv2a_console_fixes, patch 0021); without it nothing changes.
+Only when the host asks for it (nv2a_console_fixes, patch 0021); without it nothing changes.
 diff --git a/src/video/fb_present.c b/src/video/fb_present.c
 index 1523278..1801d23 100644
 --- a/src/video/fb_present.c

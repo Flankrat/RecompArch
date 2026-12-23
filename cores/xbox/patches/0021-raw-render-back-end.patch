@@ -7,13 +7,15 @@ scene right nor take the vertex work off the processor. Fixed-function batches a
 It also answers visibility tests, and may hand a finished frame to the window itself, later, from another
 thread. It can be taken away again at any batch (register NULL): the software rasteriser then goes on.
 Without a registered raw back end nothing changes.
-nv2a_console_fixes (0; a host's raw back end sets 1 when it starts) turns on what patches 0022 to 0029 do, so a
-game drawn by the rasteriser alone runs as without them. It stays 1 when the rasteriser takes over.
+nv2a_console_fixes (0; a host's raw back end sets 1 when it starts, or the host itself) turns on what patches 0022
+to 0029 do. It stays 1 when the rasteriser takes over. With it memory also counts under its other names: RAM's
+mirrors (MmGetPhysicalAddress names heap memory by the first one) and the tiled aperture, for vertices, surfaces
+and 2D copies as for textures.
 diff --git a/src/kernel/nv2a_backend.h b/src/kernel/nv2a_backend.h
-index 87788ed..81d4908 100644
+index 87788ed..621b209 100644
 --- a/src/kernel/nv2a_backend.h
 +++ b/src/kernel/nv2a_backend.h
-@@ -127,4 +127,70 @@ int nv2a_backend_decode_texture(const Nv2aTexture *tex, uint32_t *argb_out);
+@@ -127,4 +127,71 @@ int nv2a_backend_decode_texture(const Nv2aTexture *tex, uint32_t *argb_out);
   * the semaphore context DMA object through RAMIN. */
  void nv2a_pb_set_semaphore_target(uint32_t guest_va);
  
@@ -76,8 +78,9 @@ index 87788ed..81d4908 100644
 +} Nv2aRawBackend;
 +void nv2a_raw_backend_register(const Nv2aRawBackend *backend);
 +/* 1: the walk and the rasteriser do what RecompArch's later patches (0022 on)
-+ * put right. A raw back end's host sets it before the title starts; it stays
-+ * set when the back end is taken away. 0 (without one): as without them. */
++ * put right. Set before the title starts, by a raw back end's host or for the
++ * rasteriser alone; it stays set when the back end is taken away. 0: as
++ * without them. */
 +extern int nv2a_console_fixes;
 +/* Is [addr, addr + bytes) memory the guest owns? Addresses and sizes come
 + * from the title's commands; after a fault in those they can be anything. */
@@ -85,10 +88,35 @@ index 87788ed..81d4908 100644
 +
  #endif /* NV2A_BACKEND_H */
 diff --git a/src/kernel/nv2a_pb_exec.c b/src/kernel/nv2a_pb_exec.c
-index 69744e5..9699ce1 100644
+index 69744e5..e0f9be5 100644
 --- a/src/kernel/nv2a_pb_exec.c
 +++ b/src/kernel/nv2a_pb_exec.c
-@@ -382,6 +382,7 @@ static float reg_f(uint32_t method)
+@@ -83,6 +83,11 @@ static int surface_hits_image(uint32_t base, uint32_t bytes)
+ {
+     if (!bytes)
+         return 0;
++    /* A mirror of RAM: what lies there is what lies at the first 64 MB, the
++     * title's code among it. (RecompArch patch) */
++    if (nv2a_console_fixes && base >= XBOX_CONTIG_SIZE
++            && base < (uint64_t)XBOX_CONTIG_SIZE * (1 + XBOX_NUM_MIRRORS))
++        base %= XBOX_CONTIG_SIZE;
+     /* The thread stacks sit just above the image. No surface lives there, so
+      * a DMA offset that reads as a VA in that range is just as wrong as one
+      * that lands on the image. */
+@@ -122,6 +127,12 @@ static uint32_t dma_resolve(uint32_t offset)
+ {
+     extern uint32_t xbox_ContiguousAllocatedBytes(void);
+ 
++    /* The tiled aperture shows the contiguous window: one name for both, so
++     * a surface drawn by one is found by the other. (RecompArch patch) */
++    if (nv2a_console_fixes && offset >= XBOX_TILED_BASE
++            && offset - XBOX_TILED_BASE < XBOX_CONTIG_SIZE)
++        return XBOX_CONTIG_BASE + (offset - XBOX_TILED_BASE);
++
+     /* Did this runtime hand the offset out as contiguous memory? Then the
+      * bytes live in the window, and that is not a guess: the arena is a bump
+      * allocator from XBOX_CONTIG_BASE, so everything below its high-water
+@@ -382,6 +393,7 @@ static float reg_f(uint32_t method)
  
  /* Where BACK_END_WRITE_SEMAPHORE_RELEASE lands; see nv2a_backend.h. */
  static uint32_t s_sem_va;
@@ -96,7 +124,18 @@ index 69744e5..9699ce1 100644
  void nv2a_pb_set_semaphore_target(uint32_t guest_va) { s_sem_va = guest_va; }
  
  /* Unhandled methods, ranked. The interesting output is not that something was
-@@ -3692,12 +3693,136 @@ static void raster_batch_program(void)
+@@ -534,6 +546,10 @@ static int guest_span_ok(uint64_t addr, uint32_t bytes)
+ 
+     if (end <= (uint64_t)XBOX_CONTIG_SIZE)
+         return 1;
++    /* RAM's mirrors (RecompArch patch) */
++    if (nv2a_console_fixes
++            && end <= (uint64_t)XBOX_CONTIG_SIZE * (1 + XBOX_NUM_MIRRORS))
++        return 1;
+     return addr >= XBOX_CONTIG_BASE
+         && end <= (uint64_t)XBOX_CONTIG_BASE + XBOX_CONTIG_SIZE;
+ }
+@@ -3692,12 +3708,136 @@ static void raster_batch_program(void)
          backend_flush(!s_xf_no_tex);
  }
  
@@ -233,7 +272,7 @@ index 69744e5..9699ce1 100644
      if (s_gpu.idx_count < 3)
          return;
      if (batch_uses_program() || batch_is_ffp()) {
-@@ -4818,6 +4943,8 @@ void nv2a_pb_exec_method(uint32_t subch, uint32_t method, uint32_t param)
+@@ -4818,6 +4958,8 @@ void nv2a_pb_exec_method(uint32_t subch, uint32_t method, uint32_t param)
      case 0x09C4: memcpy(&s_gpu.fog_param[1], &param, 4); break;
      case 0x17C8:                                  /* CLEAR_REPORT_VALUE */
          s_gpu.zpass_count = 0;
@@ -242,7 +281,7 @@ index 69744e5..9699ce1 100644
          break;
      case 0x17CC:                                  /* SET_ZPASS_PIXEL_COUNT_ENABLE */
          s_gpu.zpass_enable = param;
-@@ -4834,6 +4961,8 @@ void nv2a_pb_exec_method(uint32_t subch, uint32_t method, uint32_t param)
+@@ -4834,6 +4976,8 @@ void nv2a_pb_exec_method(uint32_t subch, uint32_t method, uint32_t param)
          uint32_t at = dma_resolve(param & 0x00FFFFFFu);
          uint64_t stamp = (uint64_t)s_gpu.reports++ * 1000u;
          memcpy(mem + at, &stamp, 8);
@@ -251,7 +290,7 @@ index 69744e5..9699ce1 100644
          memcpy(mem + at + 8, &s_gpu.zpass_count, 4);
          memset(mem + at + 12, 0, 4);
          break;
-@@ -4852,6 +4981,18 @@ void nv2a_pb_exec_method(uint32_t subch, uint32_t method, uint32_t param)
+@@ -4852,6 +4996,18 @@ void nv2a_pb_exec_method(uint32_t subch, uint32_t method, uint32_t param)
              fprintf(stderr, "[FTRACE] clear %X surf %08X %ux%u colour %08X%c",
                      param, s_gpu.color_offset, s_gpu.clip_w, s_gpu.clip_h,
                      s_gpu.clear_color, 10);
@@ -270,7 +309,7 @@ index 69744e5..9699ce1 100644
          clear_surface(param);
          if (s_cap.state == 2)
              cap_surface(0);
-@@ -4968,6 +5109,7 @@ void nv2a_pb_exec_method(uint32_t subch, uint32_t method, uint32_t param)
+@@ -4968,6 +5124,7 @@ void nv2a_pb_exec_method(uint32_t subch, uint32_t method, uint32_t param)
           * host frame, and that time counts against the hold. */
          uint64_t stall_ns = xbox_HostNowNs();
          int clock_ok;
@@ -278,7 +317,7 @@ index 69744e5..9699ce1 100644
          uint32_t stall_vbl;
          (void)flip_clock(stall_ns, &clock_ok);
          stall_vbl = s_walk_vbl;
-@@ -4983,6 +5125,12 @@ void nv2a_pb_exec_method(uint32_t subch, uint32_t method, uint32_t param)
+@@ -4983,6 +5140,12 @@ void nv2a_pb_exec_method(uint32_t subch, uint32_t method, uint32_t param)
          xbox_Nv2aFrameCounterFlip();
          if (s_backend_present_sync)
              s_backend_present_sync();
@@ -291,7 +330,7 @@ index 69744e5..9699ce1 100644
          /* Hand the window a copy of the frame just finished.
           *
           * The buffer the title has finished is the one the last batch drew
-@@ -5006,7 +5154,8 @@ void nv2a_pb_exec_method(uint32_t subch, uint32_t method, uint32_t param)
+@@ -5006,7 +5169,8 @@ void nv2a_pb_exec_method(uint32_t subch, uint32_t method, uint32_t param)
              if (done) {
                  xbox_FramebufferWindowSet(dma_resolve(done), pitch);
                  xbox_FramebufferWindowSetAA(s_gpu.aa_sy > 1.5f ? 2 : 1);

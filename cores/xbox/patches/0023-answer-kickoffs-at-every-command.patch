@@ -5,7 +5,7 @@ until the bit clears; on the console that is over in an instant. While the execu
 was cleared only every 256 commands, so the game stood still for that long at every kickoff (a quarter of
 Sonic Riders' main thread in a race). It is now looked at before every command, which costs one read. The
 meaning is the same: the walk already answered from the middle of a frame, only seldom.
-Only with RecompArch's graphics-card renderer (nv2a_console_fixes, patch 0021); without it nothing changes.
+Only when the host asks for it (nv2a_console_fixes, patch 0021); without it nothing changes.
 diff --git a/src/kernel/nv2a_pb_scan.c b/src/kernel/nv2a_pb_scan.c
 index 5fab4c3..9800ea9 100644
 --- a/src/kernel/nv2a_pb_scan.c
