@@ -754,27 +754,33 @@ def _strip_packing(name):
     return name
 
 
+def _folder_name(name):
+    """name as one plain folder name: a disc archive's own names can hold anything."""
+    name = re.sub(r'[<>:"/\\|?*\x00-\x1f]', '_', name)
+    return name if name.strip('. ') else '_'
+
+
 def cname(path):
     """A module's name: its file name without .rel (made unique with its folder if needed);
     one inside an archive: the archive's name and its index (common2_18)."""
     if '>' in path:   # on a .tgc's own disc (in an archive there): its own name
-        return os.path.splitext(os.path.basename(path.split('>', 1)[1].split(':')[-1]))[0]
+        return _folder_name(os.path.splitext(os.path.basename(path.split('>', 1)[1].split(':')[-1]))[0])
     name, _, inner = path.partition(':')
     if inner and not inner.isdigit():   # in a disc archive: its own name
-        return os.path.splitext(os.path.basename(_strip_packing(inner)))[0]
+        return _folder_name(os.path.splitext(os.path.basename(_strip_packing(inner)))[0])
     stem = os.path.splitext(os.path.basename(_strip_packing(name)))[0]
-    return f'{stem}_{inner}' if inner else stem
+    return _folder_name(f'{stem}_{inner}' if inner else stem)
 
 
 def long_name(path):
     """The name with the folders in it, for two modules whose cname is the same."""
     if '>' in path:
-        return path.split('>', 1)[1].rsplit('.', 1)[0].replace('/', '_').replace(':', '_').replace('.', '_')
+        return _folder_name(path.split('>', 1)[1].rsplit('.', 1)[0].replace('/', '_').replace(':', '_').replace('.', '_'))
     name, _, inner = path.partition(':')
     stem = _strip_packing(name).rsplit('.', 1)[0].replace('/', '_')
     if inner and not inner.isdigit():   # in a disc archive: the archive's and its own path
         inner = _strip_packing(inner).rsplit('.', 1)[0].replace('/', '_').replace('.', '_')
-    return f'{stem}_{inner}' if inner else stem
+    return _folder_name(f'{stem}_{inner}' if inner else stem)
 
 
 def link_any(path, data, static=None):

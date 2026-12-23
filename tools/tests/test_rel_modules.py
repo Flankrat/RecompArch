@@ -75,6 +75,16 @@ class RelModulesTest(unittest.TestCase):
         self.assertEqual((begin + 0x10 + li) & 0xFFFFFFFF, rel_modules.PLACEHOLDER_CALL)
 
 
+    def test_names_are_one_folder(self):
+        self.assertEqual(rel_modules.cname('rel/a.rel'), 'a')
+        self.assertEqual(rel_modules.cname('x/common2.pac:18'), 'common2_18')
+        self.assertEqual(rel_modules.cname('a.arc:dir/m.rel'), 'm')
+        # a disc archive's own names can hold anything: a drive, "..", a stream name
+        for p in ('a.arc:c:m.rel', 'a.arc:..', 'a.arc:b/...rel', 'a.arc:b\\c.rel', 'a.arc:x|y.rel'):
+            for name in (rel_modules.cname(p), rel_modules.long_name(p)):
+                self.assertNotRegex(name, r'[<>:"/\\|?*]', p)
+                self.assertTrue(name.strip('. '), p)
+
     def test_compressed_module_files(self):
         # Animal Crossing's foresta.rel.szs (Yaz0) and New Super Mario Bros. Wii's .rel.LZ are
         # modules too, named without their compression suffix
