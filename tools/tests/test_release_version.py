@@ -49,10 +49,10 @@ class PackageAllPs1(unittest.TestCase):
 
     def test_session_environment_untouched(self):
         # setting RECOMP_VERSION in the PowerShell session would outlive the script in the caller's window,
-        # whichever way it is written: $env:X = ..., [Environment]::SetEnvironmentVariable('X', ...),
+        # whichever way it is written: $env:X = ... or ${env:X} = ... (also +=), [Environment]::SetEnvironmentVariable('X', ...),
         # or the env: drive (Set-Item / New-Item / Set-Content and their short names)
         ways = [
-            r'\$env:RECOMP_VERSION\s*[+]?=',
+            r'\$\{?env:RECOMP_VERSION\}?\s*[+]?=',
             r'\[(System\.)?Environment\]::SetEnvironmentVariable\(\s*[\'"]RECOMP_VERSION[\'"]',
             r'\b(Set-Item|New-Item|Set-Content|si|ni|sc)\b[^\n]*env:[\\/]?RECOMP_VERSION\b',
         ]
@@ -62,6 +62,7 @@ class PackageAllPs1(unittest.TestCase):
     def test_session_check_catches_every_way(self):
         # the check above, run on lines that each set it in the session (each must be caught)
         planted = ['$env:RECOMP_VERSION = $Release', '$Env:recomp_version="v1"',
+                   '${env:RECOMP_VERSION} = $Release', '$env:RECOMP_VERSION += "-rc"',
                    "[Environment]::SetEnvironmentVariable('RECOMP_VERSION', $Release)",
                    '[System.Environment]::SetEnvironmentVariable( "RECOMP_VERSION", $Release, "Process")',
                    'Set-Item -Path env:RECOMP_VERSION -Value $Release', 'Set-Item Env:\\RECOMP_VERSION $Release',
