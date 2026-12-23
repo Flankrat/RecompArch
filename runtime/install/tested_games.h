@@ -23,19 +23,8 @@ struct TestedGame
     const char* note;     // one sentence for players, "" if none
 };
 
-// A console as a whole (tested_consoles.inc, made by tools/tested_games.py from the consoles' test
-// results, such as a passed homebrew gate). It says nothing about a game nobody has tried
-struct TestedConsole
-{
-    const char* console;   // consoles.h / rom_games.h id: "md", "ps1"
-    TestedStatus status;   // Plays: we played games on it; Runs: our test programs run; Problem: they don't
-};
-
 // The list's entry for a game ID, nullptr if we haven't tried that disc
 const TestedGame* TestedGames_Find(const std::string& gameId);
-
-// The console list's entry for a console id, nullptr if it has none
-const TestedConsole* TestedConsoles_Find(const std::string& console);
 
 // What we saw, in a sentence or two for players ("In our tests: ...", with the entry's note)
 std::string TestedGames_Text(const TestedGame& t);

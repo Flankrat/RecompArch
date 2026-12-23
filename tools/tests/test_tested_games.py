@@ -181,17 +181,16 @@ class TestedGamesTest(unittest.TestCase):
         self.assertEqual(got['ps1'], ('runs', 'no result', False))
         self.assertNotIn('nes', got)
 
-    def test_consoles_inc_round_trip(self):
-        # sorted, an empty end row (the table is never empty), and read back as written
-        inc = tested_games.render_consoles_inc({'ps1': {'status': 'runs'}, 'md': {'status': 'problem'}})
-        rows = [l for l in inc.splitlines() if l.startswith('{')]
-        self.assertEqual(rows, ['{ "md", TestedStatus::Problem },', '{ "ps1", TestedStatus::Runs },',
-                                '{ "", TestedStatus::Problem },'])
-        p = os.path.join(self.dir, 'c.inc')
-        with open(p, 'w', encoding='utf-8') as f: f.write(inc)
+    def test_consoles_list_round_trip(self):
+        # sorted, and read back as written; a word it doesn't know is an error
+        text = tested_games.render_consoles({'ps1': {'status': 'runs'}, 'md': {'status': 'problem'}})
+        self.assertLess(text.index('"md"'), text.index('"ps1"'))
+        p = os.path.join(self.dir, 'c.json')
+        with open(p, 'w', encoding='utf-8') as f: f.write(text)
         self.assertEqual(tested_games.stored_consoles(p), {'md': 'problem', 'ps1': 'runs'})
-        empty = tested_games.render_consoles_inc({})
-        self.assertEqual([l for l in empty.splitlines() if l.startswith('{')], ['{ "", TestedStatus::Problem },'])
+        with open(p, 'w', encoding='utf-8') as f: f.write(text.replace('"runs"', '"maybe"'))
+        with self.assertRaises(SystemExit):
+            tested_games.stored_consoles(p)
 
     def test_stored_games_reads_inc(self):
         g = {'GAAE01': {'status': 'plays', 'title': 'A, B', 'note': '', 'console': 'gc'}}
@@ -203,8 +202,7 @@ class TestedGamesTest(unittest.TestCase):
         # the lists in the checkout read back (so the regression check sees every entry)
         with open(tested_games.INC, encoding='utf-8') as f: inc = f.read()
         self.assertEqual(len(tested_games.stored_games()), sum(1 for l in inc.splitlines() if l.startswith('{ "')))
-        with open(tested_games.CONSOLES_INC, encoding='utf-8') as f: cinc = f.read()
-        self.assertEqual(len(tested_games.stored_consoles()), sum(1 for l in cinc.splitlines() if l.startswith('{ "') and not l.startswith('{ ""')))
+        self.assertTrue(tested_games.stored_consoles())
 
     def test_parse_args(self):
         a = tested_games.parse_args(['a.csv', '--check', '--consoles', 'c.csv', 'd.csv'])
@@ -219,12 +217,11 @@ class MainTest(unittest.TestCase):
         self.addCleanup(self.tmp.cleanup)
         d = self.dir = self.tmp.name
         paths = {'ROOT': d, 'NOTES': os.path.join(d, 'notes.json'), 'INC': os.path.join(d, 'games.inc'),
-                 'CONSOLES_INC': os.path.join(d, 'consoles.inc'), 'DOC': os.path.join(d, 'games.md'),
+                 'CONSOLES': os.path.join(d, 'consoles.json'), 'DOC': os.path.join(d, 'games.md'),
                  'TITLES': os.path.join(d, 'none.txt')}
         p = mock.patch.multiple(tested_games, **paths)
         p.start()
         self.addCleanup(p.stop)
-        os.makedirs(os.path.join(d, 'recipes', 'gc', 'r'))
         self.write('recipes/gc/r/recipe.json', '{ "releases": [ { "game_id": "GRRE01" } ] }')
         self.write('notes.json', json.dumps({
             'leave_out': ['GXXE01'],
@@ -237,6 +234,7 @@ class MainTest(unittest.TestCase):
 
     def write(self, name, text):
         p = os.path.join(self.dir, *name.split('/'))
+        os.makedirs(os.path.dirname(p), exist_ok=True)
         with open(p, 'w', encoding='utf-8', newline='') as f: f.write(text)
         return p
 
@@ -250,7 +248,7 @@ class MainTest(unittest.TestCase):
 
     def files(self):
         out = {}
-        for p in (tested_games.INC, tested_games.CONSOLES_INC, tested_games.DOC):
+        for p in (tested_games.INC, tested_games.CONSOLES, tested_games.DOC):
             with open(p, encoding='utf-8') as f: out[p] = f.read()
         return out
 
@@ -335,6 +333,44 @@ class MainTest(unittest.TestCase):
         for p in (self.write('ce.csv', ''), self.consoles('ch.csv', {})):
             for flags in (['--regressions'], ['--check'], [], ['--allow-drop']):
                 self.refused(2, '--consoles', p, *flags, says='incomplete results')
+
+    def test_pass_results_after_consoles(self):
+        # --consoles takes every file after it: a pass there must not be read as console results
+        # (its games would never be compared, and a "gc" row written)
+        c = self.consoles('c.csv', {'md': 'runs', 'nes': 'runs'})
+        p = self.passes('p.csv', {**self.good, 'GAAE01': 'crash'})
+        small = self.write('small.csv', 'id,Console,Stage\nGAAE01,gc,crash\n')
+        for bad in (p, small):
+            for flags in (['--regressions'], ['--regressions', '--partial'], ['--check'], [], ['--allow-drop']):
+                self.refused(2, '--consoles', c, bad, *flags, says='give them before --consoles')
+        self.refused(2, c, '--regressions', says='no column "Id"')          # and the other way round
+        self.refused(1, p, '--consoles', c, '--regressions', says='REGRESSED game GAAE01')
+        usage = self.main('--help')[1].split('Writes the')[0]
+        self.assertLess(usage.index('PASS_RESULTS.csv'), usage.index('--consoles'))
+
+    def test_recipe_games_without_a_result(self):
+        # named, but the exit status stays: an all-games pass never tests them
+        self.write('recipes/wii/lost/recipe.json', '{ "game_id": "RLLE01" }')
+        self.write('recipes/x360/other/recipe.json', '{ "game_id": "XXXUSA" }')   # (not in these tests at all)
+        p = self.passes('p.csv', {**self.good, 'GRRE01': 'built-in runs'})
+        out = self.refused(0, p, '--regressions', says='no result for 1 games with a recipe: wii/lost\n')
+        self.assertNotIn('GRRE01', out)
+        p = self.passes('q.csv', {**self.good, 'GRRE01': 'built-in (skipped)'})
+        self.refused(0, p, '--regressions', says='no result for 2 games with a recipe: gc/r, wii/lost\n')
+        p = self.passes('r.csv', {**self.good, 'GRRE01': 'built-in runs', 'RLLE01': 'built-in runs'})
+        self.assertNotIn('with a recipe', self.refused(0, p, '--regressions'))
+
+    def test_listed_game_that_has_a_recipe_now(self):
+        # its result counts, whichever kind of row it has: it isn't called "not tested", and it may
+        # leave the list without --allow-drop
+        self.write('recipes/gc/new/recipe.json', '{ "game_id": "GAAE01" }')
+        for stage in ('runs', 'built-in runs'):
+            p = self.passes('p.csv', {**self.good, 'GAAE01': stage})
+            self.assertNotIn('not tested', self.refused(0, p, '--regressions'))
+        self.refused(1, self.passes('c.csv', {**self.good, 'GAAE01': 'built-in crash'}), '--regressions',
+                     says='recipe game GAAE01')
+        self.assertEqual(self.main(p)[0], 0)
+        self.assertNotIn('GAAE01', tested_games.stored_games())
 
     def test_partial(self):
         p = self.passes('p.csv', {'GAAE01': 'runs'})

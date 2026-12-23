@@ -11,20 +11,7 @@ namespace
 const TestedGame kTestedGames[] = {
 #include "tested_games.inc"
 };
-// one row per console, sorted by its id (also written by tools/tested_games.py), and an empty end
-// row so the table is never empty
-const TestedConsole kTestedConsoles[] = {
-#include "tested_consoles.inc"
-};
 }   // namespace
-
-const TestedConsole* TestedConsoles_Find(const std::string& console)
-{
-    if (console.empty()) return nullptr;
-    for (const TestedConsole& c : kTestedConsoles)
-        if (*c.console && console == c.console) return &c;
-    return nullptr;
-}
 
 const TestedGame* TestedGames_Find(const std::string& id)
 {

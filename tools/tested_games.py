@@ -1,10 +1,10 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 """Writes the tested-games list the program ships with: what we saw of each GameCube / Wii disc
 without a recipe that we tried (runtime/install/tested_games.inc, which the hub and the Android app
-show next to such a game before it is built, and docs/tested-games.md), and what our tests say of
-each console as a whole (runtime/install/tested_consoles.inc). Every time, it also compares the new
-test results with the status the program lists now and prints each game or console whose result is
-different: a worse one is a regression.
+show next to such a game before it is built, and docs/tested-games.md), and keeps what our tests say
+of each console as a whole (tools/data/tested_consoles.json, only for this comparison: the program
+doesn't have it). Every time, it compares the new test results with the listed status and prints each
+game or console whose result is different: a worse one is a regression.
 
   python tools/tested_games.py PASS_RESULTS.csv [...] [--consoles CONSOLES.csv ...]
                                [--accept ID ...] [--allow-drop]     write the files
@@ -20,7 +20,9 @@ Exit status: 0 fine; 1 something regressed, or (--check) a file is out of date; 
 incomplete or can't be read, or the command line is wrong: then nothing can be said about what is
 missing. A listed game or console without a result is counted and named, and makes the results
 incomplete unless it is in tools/data/tested_games.json (some discs there aren't part of a pass).
---partial says that only some games were meant to be tested. A file without a single result, or
+--partial says that only some games were meant to be tested. GameCube and Wii games with a recipe
+that have no result are named too, but don't change the exit status: an all-games pass skips them,
+and a master test run can be a short one. A file without a single result, or
 with a broken row (a run that was cut off), is always an error.
 
 Writing never loses anything silently. Only the lists whose results are given are written (the
@@ -37,7 +39,8 @@ A pass's rows for games with a recipe ("built-in <stage>", e.g. from the master 
 compared: such a game is listed as Functional, so any result but "runs" is a regression. Rows
 "built-in (skipped)" weren't tested and are left out.
 
-CONSOLES.csv: one row per console test (columns Console, Stage[, Note]): Console is the
+CONSOLES.csv: every file after --consoles, so the pass results go before it (one among them is an
+error). One row per console test (columns Console, Stage[, Note]): Console is the
 program's console id (consoles.h / rom_games.h: "md", "ps1"), Stage "plays" (we played games on
 it), "runs" (our homebrew gate passed: our own test programs and the homebrew run), or anything
 else (a problem). For one console in several rows the worse wins. tools/data/tested_games.json's
@@ -78,7 +81,7 @@ import sys
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 NOTES = os.path.join(ROOT, 'tools', 'data', 'tested_games.json')
 INC = os.path.join(ROOT, 'runtime', 'install', 'tested_games.inc')
-CONSOLES_INC = os.path.join(ROOT, 'runtime', 'install', 'tested_consoles.inc')
+CONSOLES = os.path.join(ROOT, 'tools', 'data', 'tested_consoles.json')
 DOC = os.path.join(ROOT, 'docs', 'tested-games.md')
 # GameTDB's English titles, which the hub shows too (runtime/install/title_db.h)
 TITLES = os.path.join(ROOT, 'data', 'titles', 'wiitdb-en.txt')
@@ -128,6 +131,9 @@ def read_rows(path, key):
             for col in (key, 'Stage'):
                 if col not in (reader.fieldnames or []):
                     raise Incomplete(f'{path}: no column "{col}"')
+            # (a pass has Console and Stage too: read as console results, its games would be lost)
+            if key == 'Console' and any(c.strip().lower() == 'id' for c in reader.fieldnames):
+                raise Incomplete(f'{path}: these are pass results (column "Id"): give them before --consoles')
             for row in reader:
                 # (None: the row has fewer fields than the first line, so it was cut off)
                 if None in row.values() or (row[key].strip() and not row['Stage'].strip()):
@@ -192,17 +198,23 @@ def built_in_rows(path):
     return out
 
 
-def recipe_ids(root=None):
-    """The game IDs the recipes know (recipes/*/*/recipe.json "game_id"): such games are never
-    listed, even when a pass from before their recipe tested them as discs without one."""
-    ids = set()
+def recipe_games(root=None):
+    """{"<console>/<game>": its game IDs} of the recipes (recipes/*/*/recipe.json "game_id")."""
+    games = {}
     base = os.path.join(root or ROOT, 'recipes')
     for dirpath, _, files in os.walk(base):
         if 'recipe.json' in files:
             with open(os.path.join(dirpath, 'recipe.json'), encoding='utf-8') as f:
                 text = f.read()
-            ids |= set(re.findall(r'"game_id"\s*:\s*"([A-Z0-9]{6})"', text))
-    return ids
+            name = os.path.relpath(dirpath, base).replace(os.sep, '/')
+            games[name] = set(re.findall(r'"game_id"\s*:\s*"([A-Z0-9]{6})"', text))
+    return games
+
+
+def recipe_ids(root=None):
+    """The game IDs the recipes know: such games are never listed, even when a pass from before
+    their recipe tested them as discs without one."""
+    return set().union(*recipe_games(root).values())
 
 
 def pass_results(paths, ids):
@@ -276,16 +288,15 @@ def stored_games(path=None):
 
 
 def stored_consoles(path=None):
-    """{console id: status} of the console list the program has now (tested_consoles.inc)."""
-    path = path or CONSOLES_INC
+    """{console id: status} of the console list (tools/data/tested_consoles.json)."""
+    path = path or CONSOLES
     if not os.path.exists(path):
         return {}
-    pat = re.compile(r'^\{ "([^"]+)", TestedStatus::(\w+) \}')
-    out = {}
     with open(path, encoding='utf-8') as f:
-        for line in f:
-            m = pat.match(line)
-            if m: out[m.group(1)] = STATUS_WORDS[m.group(2)]
+        out = json.load(f)['consoles']
+    for cid, status in out.items():
+        if status not in ORDER:
+            sys.exit(f'{path}: {cid}: status must be one of {", ".join(ORDER)}')
     return out
 
 
@@ -391,22 +402,21 @@ def render_doc(games):
     return '\n'.join(out)
 
 
-def render_consoles_inc(consoles):
-    lines = ['// Generated by tools/tested_games.py from the consoles\' test results and',
-             '// tools/data/tested_games.json: do not edit. What our tests say of each console as a whole',
-             '// (runtime/install/tested_games.h). { console id, status }; the empty last row ends it']
-    for cid in sorted(consoles):
-        status = {'plays': 'Plays', 'runs': 'Runs', 'problem': 'Problem'}[consoles[cid]['status']]
-        lines.append(f'{{ "{c_str(cid)}", TestedStatus::{status} }},')
-    lines.append('{ "", TestedStatus::Problem },')
-    return '\n'.join(lines) + '\n'
+def render_consoles(consoles):
+    comment = ('Written by tools/tested_games.py --consoles: do not edit. What our tests say of each console as a '
+               'whole (plays / runs / problem), which its next results are compared with.')
+    return json.dumps({'_comment': comment, 'consoles': {c: consoles[c]['status'] for c in sorted(consoles)}},
+                      indent=4, ensure_ascii=False) + '\n'
 
 
 def parse_args(argv):
     """The command line; a wrong one (an unknown flag, too) ends the program with exit status 2."""
     # (allow_abbrev: "--regression" must be an error, not a guess)
+    # (usage: argparse's own puts the pass results last, where --consoles would take them)
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter,
-                                 allow_abbrev=False)
+                                 allow_abbrev=False, usage='''%(prog)s [PASS_RESULTS.csv ...]
+           [--check | --regressions [--partial] | [--accept ID ...] [--allow-drop]]
+           [--consoles CONSOLES.csv ...]''')
     ap.add_argument('passes', nargs='*', metavar='PASS_RESULTS.csv')
     ap.add_argument('--consoles', nargs='+', action='extend', default=[], metavar='CONSOLES.csv')
     mode = ap.add_mutually_exclusive_group()
@@ -466,6 +476,10 @@ def run(a):
     lost = []   # listed, but without a result (and not noted by hand)
     if a.passes:
         lost += no_result('games', set(listed_games) - leave_out, set(tested) | set(recipes), game_notes)
+        without = sorted(name for name, gids in recipe_games().items()
+                         if name.split('/')[0] in ('gc', 'wii') and not gids & set(recipes))
+        if without:
+            print(f'no result for {len(without)} games with a recipe: ' + ', '.join(without))
     if a.consoles:
         lost += no_result('consoles', listed_consoles, console_results, console_notes)
     want, worse = {}, []
@@ -477,7 +491,7 @@ def run(a):
     if a.consoles:
         # (no console results given: the console list stays as it is)
         consoles = merge_consoles(console_results, console_notes)
-        want[CONSOLES_INC] = render_consoles_inc(consoles)
+        want[CONSOLES] = render_consoles(consoles)
         worse += [(k, listed_consoles[k], e['status']) for k, e in consoles.items() if k in listed_consoles]
     # a status that would be stored worse than it is listed though the tests agree ("plays" whose
     # note is gone would become "runs"): a regression of the list
