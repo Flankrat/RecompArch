@@ -17,7 +17,8 @@
 //                 library is refused with ERROR_BAD_EXE_FORMAT, the thread's mode put back
 //   rebuilt       runtime/cpu/game_dll_open.h GameDll_OpenFile: a library whose file a build
 //                 replaced while it was loaded (twice, the way build_game_dll.py install does it)
-//                 gives the new build each time, and the same one while the file stays the same;
+//                 gives the new build each time, and the same one while the file stays the same,
+//                 with no extra files left, not from an earlier session either;
 //                 two versions of one library, recomparch_gamedll_swap1.lib1 and swap2.lib2
 // Usage: recomparch_gamedll_test   (exit code 0 when every check passes)
 #include "cpu/host_fma.h"
@@ -159,15 +160,25 @@ static void Rebuilt(const fs::path& programDir)
         CHECK(!ec);
         fs::last_write_time(game, fs::file_time_type::clock::now(), ec);   // (a copy keeps the made file's on Windows)
     };
+    auto extra = [&] {   // (files named after the game's library, besides itself)
+        int n = 0;
+        for (const auto& e : fs::directory_iterator(s_base)) n += e.path().filename().string().starts_with("rebuilt.dll.");
+        return n;
+    };
     CHECK(OpenedVersion(game) == 0);   // (not there yet)
     fs::copy_file(one, game, ec);
+    std::ofstream(game.string() + ".old-123") << "moved aside by a build of an earlier session";
+    std::ofstream(game.string() + ".native") << "a note that stays";
     CHECK(OpenedVersion(game) == 1);
     CHECK(OpenedVersion(game) == 1);
+    CHECK(extra() == 1);
     build(two, ".old-1");
     CHECK(OpenedVersion(game) == 2);
     CHECK(OpenedVersion(game) == 2);
+    CHECK(extra() == 2);   // (the note, and the first build, which this test moved aside)
     build(one, ".old-2");
     CHECK(OpenedVersion(game) == 1);
+    CHECK(extra() == 3);
 #ifdef _WIN32
     // (closed, so that Windows lets the test remove its files; each open of a new file counts once)
     std::set<void*> each(s_libs.begin(), s_libs.end());

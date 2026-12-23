@@ -8,8 +8,10 @@
 // old library, without looking at the file. The hub then judged the old build again and went on
 // asking for a rebuild after every good one, until it was started again (Sentry RECOMPARCH-H).
 // So a replaced file is loaded by a name of its own: a hard link next to it (a copy where the
-// drive has no hard links), named "<library>.old-loaded<n>". The next build removes it with the
-// others it moved aside (build_game_dll.py install: "<library>.old-*").
+// drive has no hard links), named "<library>.old-loaded<n>" and removed again as soon as it is
+// loaded. What can't be removed while it is loaded (such a copy; on Windows the file each further
+// build moves aside, "<library>.old-<time>", build_game_dll.py install) goes when a program next
+// opens that library for the first time, or with the next build.
 //
 // Header only, so that tools/gamedll_test can use it without the runtime.
 #include <cstdint>
@@ -55,7 +57,14 @@ inline void* GameDll_OpenFile(const std::filesystem::path& path, std::string& wh
     now.size = fs::file_size(path, ec);
     auto before = s_opened.find(path);
     if (before == s_opened.end())
+    {
+        // (files moved aside by builds of earlier sessions; one still loaded somewhere stays)
+        const fs::path::string_type aside = path.filename().native() + fs::path(".old-").native();
+        std::error_code ignored;
+        for (const auto& e : fs::directory_iterator(fs::absolute(path, ignored).parent_path(), ignored))
+            if (e.path().filename().native().starts_with(aside)) fs::remove(e.path(), ignored);
         now.lib = load(path);
+    }
     else if (before->second.written == now.written && before->second.size == now.size)
     {
         why.clear();
@@ -63,12 +72,14 @@ inline void* GameDll_OpenFile(const std::filesystem::path& path, std::string& wh
     }
     else
     {
-        // a name no file has yet (another hub, or one before this, may have left some)
+        // a name no file has yet (another hub, or one before this, may have left some) and this
+        // program hasn't loaded before either: the loader would give that library again
+        static int s_names = 0;
         fs::path own;
-        for (int n = 1;; n++)
+        for (;;)
         {
             own = path;
-            own += std::format(".old-loaded{}", n);
+            own += std::format(".old-loaded{}", ++s_names);
             if (fs::exists(own, ec)) continue;
             fs::create_hard_link(path, own, ec);
             if (ec) fs::copy_file(path, own, ec);
@@ -80,6 +91,7 @@ inline void* GameDll_OpenFile(const std::filesystem::path& path, std::string& wh
             return nullptr;
         }
         now.lib = load(own);
+        fs::remove(own, ec);   // (the loaded library doesn't need the name)
     }
     if (now.lib) s_opened[path] = now;
     return now.lib;
