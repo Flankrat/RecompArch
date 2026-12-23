@@ -456,6 +456,26 @@ GPL-2.0-or-later), the same search and the time bit strings take ([MAME](https:/
 and Angelo Salese, BSD-3-Clause, which quotes NEC's tables). That an overflowing float result keeps its exponent less 192
 follows Mednafen too. The finished front end was compared with both, instruction by instruction, outside the repository.
 
+### Virtual Boy (in development, `runtime/retro_vb/`, `tools/vb_test/`)
+
+[Beetle VB](https://github.com/libretro/beetle-vb-libretro) (commit 3d8052c), libretro's version of the Virtual Boy in
+[Mednafen](https://mednafen.github.io/) by the Mednafen Team, is the reference for the Virtual Boy, as Dolphin is for
+GameCube/Wii. Not in a release yet: only `recomparch_v810_test` uses it. The files below keep its licence header
+(GPL-2.0-or-later, used here under GPL-3.0-or-later), and each lists its changes.
+
+| RecompArch (`runtime/retro_vb/`) | From Beetle VB | How |
+|---|---|---|
+| `vb_vip.cpp` | `mednafen/vb/vip.c`, `vip_draw.inc` | ported (the picture chip): state in a struct, Beetle's own 3D and colour modes left out |
+| `vb_vsu.cpp`, `vb_timer.cpp`, `vb_pad.cpp` | `mednafen/vb/vsu.c`, `timer.c`, `input.c` | ported (sound chip, timer, pad port): state in a struct |
+| `vb_chips.h` | the variables of those files; macros from `mednafen/math_ops.h`, `masmem.h`, `git.h` | gathered in one header |
+| `vb_console.cpp` | `libretro.cpp` (memory map, serving the chips, rolling the clock over) | follows, around RecompArch's own V810 |
+| `blip/Blip_Buffer.cpp`, `.h` | `mednafen/sound/Blip_Buffer.c`, `mednafen/include/blip/Blip_Buffer.h` | almost unchanged (one fault mended, named in the file): Blip_Buffer 0.4.1, copyright (C) 2003-2006 Shay Green, LGPL-2.1-or-later |
+
+`vb_bus.h`, `vb_picture.cpp` and the test programs are written for RecompArch. The four programs
+(`tools/vb_test/programs.py`) make all their pictures and sounds themselves. The ported chips were compared with Beetle's
+own files on random reads and writes, and the pictures of the four programs with the whole of Beetle VB, both outside the
+repository.
+
 ## Game patches (recipes)
 
 - **[Slippi](https://slippi.gg)**: Melee's game options are Slippi's Gecko codes, from
