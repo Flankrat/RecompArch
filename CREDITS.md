@@ -138,6 +138,7 @@ under GPL-2.0-or-later is tagged `last-gpl2-or-later`); see
     `RECOMP_PLAYER_KEYS=ON`; owner's order of Dec 23 2026): adapted from PPSSPP at commit 06d5847. Every built-in key table
     (306 of them) was removed by a script and replaced by an empty buffer that the player's key file fills by name; none of
     PPSSPP's key values is in RecompArch. KIRK commands 12, 13, 16 and 17 (not used to decrypt programs) were cut out.
+    Save data (`runtime/install/psp_save_crypt.h`) uses PPSSPP's save cipher the same way: its 6 tables removed too.
     Notices: `data/licenses/psp-decrypt.txt`.
 
     | RecompArch | From PPSSPP 06d5847 | Licence | How |
@@ -147,10 +148,13 @@ under GPL-2.0-or-later is tagged `last-gpl2-or-later`); see
     | `psp_decrypt/ext/libkirk/bn.c`, `ec.c` | `ext/libkirk/` (Segher Boessenkool) | GPL-2.0 or GPL-3.0, used under GPL-3.0 | unchanged |
     | `psp_decrypt/ext/libkirk/kirk_common.h` | `ext/libkirk/kirk_common.h` | as libkirk | unchanged |
     | `psp_decrypt/Core/ELF/PrxDecrypter.cpp` | `Core/ELF/PrxDecrypter.cpp` (no header of its own; PPSSPP: GPL-2.0-or-later) | GPL-2.0-or-later, used under GPL-3.0-or-later | adapted: keys removed, missing-value checks, our own header in place of PPSSPP's `Common/`; `pspDecryptPRX` takes the output buffer's size and gives it to KIRK as the output bound (KIRK's input stays the file's own bytes, as in PPSSPP) and wipes KIRK's state before returning |
+    | `psp_decrypt/Core/HLE/sceChnnlsv.cpp` | `Core/HLE/sceChnnlsv.cpp` (save-data cipher and MAC) | GPL-2.0-or-later (its header), used under GPL-3.0-or-later | adapted: its 6 key tables removed (`psp_save_*` in the key file), missing-value checks, game-facing HLE wrappers and module tables left out, KIRK set up per call with 20 bytes of system randomness in its generator (one setup per call seeded only by the clock in seconds gave two saves in the same second the same IV) and wiped afterwards |
+    | `psp_decrypt/Core/Dialog/SavedataCrypt.cpp` | `Core/Dialog/SavedataParam.cpp`: `EncryptData`, `DecryptData`, `UpdateHash`, `BuildHash` | GPL-2.0-or-later (its header), used under GPL-3.0-or-later | taken out of the class; `UpdateHash` writes PPSSPP's result for the fuse-key hash (16 bytes of 0x01) without running the steps that always fail; for checking a save (`PspSave_CheckSfoHash`) it keeps the file's own 11D0 hash instead |
+    | `psp_decrypt/psp_save_chnnlsv.h` | `Core/HLE/sceChnnlsv.h`: the two context structs and the six `sceSd*` prototypes | GPL-2.0-or-later (its header), used under GPL-3.0-or-later | PPSSPP's includes and HLE registration left out; our own declarations (`psp_save_begin`/`end`, `psp_savedata`) added |
     | `psp_decrypt/*.slots.inc`, `psp_key_slots.h`, `psp_key_switch.h`, `psp_prx_decrypt.h`, `ext/libkirk/SHA1.h`, `psp_sha1.cpp` | ours | GPL-3.0-or-later | names and sizes only; SHA-1 goes to the program's own |
 
     Not used: PPSSPP's `PrxDecrypter.h` (its header says GPL version 2.0 without "or later"), libkirk's `SHA1.c`/`SHA1.h` (no
-    licence statement of their own), `amctrl.c` (encrypted game data and downloads), and every key table.
+    licence statement of their own), `amctrl.c` (encrypted game data and downloads; it states no licence either), and every key table.
 - **[JPCSP](https://github.com/jpcsp/jpcsp)** (GPL-3.0-or-later): PSP downloaded games with the player's own files
   (`runtime/install/psp_npdrm/npdrm.cpp`, `runtime/install/psp_npdrm.h`): the BB MAC and BB cipher of
   `src/jpcsp/crypto/AMCTRL.java`, `PGD.java`'s `DecryptPGD` and `DRM.java`'s licence-file / act.dat steps
@@ -378,7 +382,7 @@ Their licence ships in the app's `licenses/` folder (`androidx-material-kotlin-L
 | Toolkit | Used for | Licence |
 |---|---|---|
 | [ReXGlue SDK](https://github.com/rexglue/rexglue-sdk) | Xbox 360 core (`cores/x360`): codegen and runtime (kernel, XAM, Xenos GPU, XMA audio, input); derived from [Xenia](https://github.com/xenia-project/xenia) | BSD-3-Clause (its `rexglue` command-line tool: GPL-2.0-or-later); the libraries it bundles keep their own licences (its `licenses/` folder): among them glslang and Vulkan-Headers with Apache-2.0 code, FFmpeg and libmspack (LGPL-2.1) |
-| Azahar (the continuation of the Citra emulator) | Nintendo 3DS family (`runtime/n3ds`, in the source only, not in the program yet): the reference for how the console behaves. Followed so far, in our own code: which part of a game file is the game, how its code is laid out and unpacked, how homebrew is relocated, a thread's first floating-point settings, and what the tables of a game's code modules mean (its `ncch_container.cpp`, `3dsx.cpp`, `thread.cpp`, `cro_helper.cpp`, commit 47578f8) | GPL-3.0-or-later (some files GPL-2.0-or-later) |
+| Azahar (the continuation of the Citra emulator) | Nintendo 3DS family (`runtime/n3ds`, in the source only, not in the program yet): the reference for how the console behaves. Followed so far, in our own code: which part of a game file is the game, how its code is laid out and unpacked, how homebrew is relocated, a thread's first floating-point settings, and what the tables of a game's code modules mean (its `ncch_container.cpp`, `3dsx.cpp`, `thread.cpp`, `cro_helper.cpp`, commit 47578f8), and how a processor core is asked to run and how time is counted (`runtime/n3ds/system/compiled_cpu.cpp`, after its `src/core/arm/fastinterp/fastinterp.cpp` and `handlers/arm_misc.inc`, commit 47578f8) | GPL-3.0-or-later (some files GPL-2.0-or-later) |
 | [xboxrecomp](https://github.com/sp00nznet/xboxrecomp) | original Xbox core (`cores/xbox`): x86-to-C pipeline and runtime (kernel, the graphics chip's command reader and rasteriser, input), only the files `cores/xbox/toolkit-files.txt` lists | MIT; its APU library comes from [xemu](https://github.com/xemu-project/xemu), LGPL-2.1-or-later, and holds, as xemu does, David Bryant's decoder from [ADPCM-XQ](https://github.com/dbry/adpcm-xq) (BSD-3-Clause, `licenses/xboxrecomp-ADPCM-XQ.txt`) and the state variable filter by Steve Harris and andy@vellocet from the [SWH plugins](https://github.com/swh/ladspa) (GPL) |
 | [nxdk](https://github.com/XboxDev/nxdk), its `lib/xboxkrnl/xboxkrnl.exe.def` by Stefan Schmidt | the original Xbox kernel's functions by number and name (`cores/xbox/toolkit/tools/xbe_parser/kernel_exports.py`, written from it at commit `112f0f4a5207`), and with their kinds and argument sizes (`cores/xbox/kernel/xk_numbers.c`, the same commit) | CC0-1.0 |
 | [Beetle PSX](https://github.com/libretro/beetle-psx-libretro) by the libretro team, a continuation of [Mednafen](https://mednafen.github.io)'s PlayStation module by the Mednafen Team | PlayStation core (in development, in no release): processor, picture, sound, disc drive, controllers. Fetched at a fixed commit with our patches (`tools/ps1/fetch_core.py`, which lists what is left out); 30 files that had lost their copyright notice get it back from Mednafen 1.32.1 and five of PGXP's from its author's other files; 13 files that were split off from Mednafen's get the notice of the file they come from; twelve files whose authors give no licence sentence are not used, with small files of our own in their place | GPL-2.0-or-later; its disc code has parts by Carsten Gnoerlich (from dvdisaster) and Andreas Mueller (GPL-2.0-or-later); PGXP by iCatButler (GPL-2.0-or-later); its helpers (`libretro-common`) MIT. Both texts lie next to the program: `licenses/Beetle-PSX-COPYING.txt`, `licenses/libretro-common-LICENSE.txt` |
@@ -440,13 +444,17 @@ xboxrecomp's MIT-licensed `templates/new-game` (its licence is in `cores/xbox/LI
 `cores/xbox/toolkit/` holds RecompArch's own reader of an Xbox program's header (MIT), which takes
 the place of xboxrecomp's and keeps its interface, and the kernel's names from nxdk (CC0-1.0).
 `cores/xbox/kernel/` holds RecompArch's own kernel functions and the seam to them (MIT) and nxdk's list of exports (CC0-1.0).
-The functions (`xk_group1.c`, `xk_group3.c`) were written in a closed folder, from a note on what the console does, by a
+The functions (`xk_group1.c` to `xk_group5.c`) were written in a closed folder, from a note on what the console does, by a
 writer who hadn't seen xboxrecomp's. The notes took facts, no code and no text, from: nxdk's headers (CC0-1.0) and
 libraries (MIT); Microsoft's public driver documentation (CC BY 4.0); Microsoft's Open Specification
 [MS-ERREF] (codes and names of status values; the error number that belongs to each was asked of a running Windows)
 and, for one of these numbers, [MS-CIFS];
-FIPS 180-4 and RFC 2104; the results in Cxbx-Reloaded's `xbox_kernel_test_suite` (GPL-3.0) and one behaviour from
-Cxbx-Reloaded (GPL-2.0-or-later); and xboxdevwiki.net with the Xbox-Linux project's description of the management chip.
+FIPS 180-4 and RFC 2104; Intel's software developer's manual (the processor's floating point state); the results in
+Cxbx-Reloaded's `xbox_kernel_test_suite` (GPL-3.0) and one behaviour from Cxbx-Reloaded (GPL-2.0-or-later); xemu's
+behaviour (facts only, no code); and xboxdevwiki.net with the Xbox-Linux project's description of the management chip.
+One piece is code, not facts: the table of the 29 display modes in `xk_group5.c` comes from nxdk under its MIT licence;
+its credit stands over the table, and nxdk's MIT text is `cores/xbox/kernel/NXDK-MIT.txt`, also in the packages' licences.
+`xk_host.c` (what these functions ask of the PC) and `xk_seam.c` are RecompArch's own, written by the fitter.
 The patches in `cores/xbox/patches/` are changes to xboxrecomp's files and carry those files'
 licences: `0001-raster-depth-plane`, `0002-self-suspend-early-resume`, `0003-raster-stencil`,
 `0006-present-hook`, `0008-kernel-log-path`, `0009-posix-get-thread-id` (the thread ID on
@@ -462,9 +470,10 @@ that bend, D3D's vertex blending; for both renderers, not behind the console-fix
 `0040-waking-waiting-and-timing-out-in-the-console-s-order` (threads and USB),
 `0041-scan-the-whole-lap-at-a-ring-wrap` (no commands lost where the title's pushbuffer ring wraps;
 for both renderers, not behind the console-fixes switch),
-`0050-ask-our-own-kernel-functions-first`, `0051-directory-object-argument-sizes` and
-`0053-tell-whether-the-physical-window-is-there` change xboxrecomp's own files (MIT), and so do the
-single comment lines in `cores/xbox/toolkit-edits.json`;
+`0050-ask-our-own-kernel-functions-first`, `0051-directory-object-argument-sizes`,
+`0052-tell-what-guest-memory-is-there`, `0053-tell-whether-the-physical-window-is-there` and
+`0054-hold-the-physical-window-with-the-ram` change
+xboxrecomp's own files (MIT), and so do the single comment lines in `cores/xbox/toolkit-edits.json`;
 `0004-mute-opens-no-audio-device`, `0005-meter-the-final-mix` and `0007-apu-mix-sink` change
 `src/apu/apu_core.c`, which comes from xemu, so those patches are under LGPL-2.1-or-later like
 the file they change; `0024-load-the-encode-processors-program` changes `src/apu/apu_dsp.c` and is
@@ -620,7 +629,9 @@ files listed in `cmake/mesen.cmake`, unchanged. With them come miniz (public dom
 magic_enum (MIT, Daniil Goncharov). `snes_machine.cpp` is derived from MesenCE's `Core/SNES/SnesConsole.cpp`, `SnesCpu.cpp`, `Spc.cpp`,
 `SnesControlManager.cpp`, `Input/SnesController.cpp` and, for the Super FX's pages and clock, `BaseCartridge.cpp`; `mesen_rest.h` gives MesenCE's
 names to parts written for RecompArch. The Super FX's wiring in `runtime/snes/snes_cartridge.c` and `tools/snes/cartridge.py` follows the mappings
-of MesenCE's `Gsu.cpp`, and its RAM size and battery rule those of `BaseCartridge.cpp`. MesenCE's
+of MesenCE's `Gsu.cpp`, and its RAM size and battery rule those of `BaseCartridge.cpp`. The Super FX recompiler (`tools/gsu/emit_blocks.py`,
+`runtime/gsu/gsu_blocks.h`) is written for RecompArch from the chip's published description; what each instruction does to the registers, flags
+and clock follows MesenCE's `Gsu.cpp` and `Gsu.Instructions.cpp`, against which the machine test checks it instruction by instruction. MesenCE's
 65816 and SPC700 aren't used, and its two files with data out of the console (the sound chip's table and start-up program) are never downloaded. In their place stand
 `runtime/snes/smooth4.c` and `runtime/snes/snes_boot.c`, written for RecompArch. When the 65816 goes on after WAI follows bsnes and MesenCE. So do the pointers
 of its (d,X) in emulation, and the read its two-cycle instructions make before an interrupt.
@@ -765,6 +776,16 @@ documentation.
   [Noto Sans CJK JP](https://github.com/notofonts/noto-cjk) (SIL Open Font License 1.1): the letters of the font Dreamcast
   programs get, drawn as small bitmaps by tools/dreamcast/font.py (`runtime/dreamcast/dc_font_*.inc`, licences in
   `dc_font_LICENSE.txt`). Nothing of a console's own font is in it.
+- [GNU Unifont](https://unifoundry.com/unifont/) by Roman Czyborra, Paul Hardy and its contributors (glyphs under the SIL Open Font
+  License 1.1, or the GNU GPL 2 or later with the font embedding exception, its `COPYING`; the Japanese glyphs of `izmg16-plane00.hex`
+  come from the public-domain Izumi font, its `font/plane00/README`, and Unifont distributes them under the same dual licence): the letters
+  of the Nintendo 3DS shared font that tools/n3ds/system_font.py makes (cbf_std.bcfnt in the font archives
+  runtime/n3ds/system/system_archives.cpp hands to the system). Unifont 18.0.02 (`unifont-18.0.02.hex.gz` from unifoundry.com, sha256
+  d3ce17bd594725ae99c2b15b964852d3c697f041c24cb977ea263dbef8363b7c) is given to that tool by hand; the build does not fetch it yet, and none
+  of it is in this repository.
+  A package that carries the made archives carries Unifont's `OFL-1.1.txt` and `COPYING` beside them. The font's file format comes from
+  public documentation (3dbrew's RomFS page, libctru's font.h) and from what Azahar's code expects of it (`apt.cpp` LoadSharedFont,
+  `apt/bcfnt/bcfnt.cpp`, `hle/romfs.cpp`, commit 47578f8; no code taken, no font file of Azahar's opened); nothing of a console's own font is in it.
 - Marcus Comstedt's [Dreamcast programming pages](https://mc.pp.se/dc/): facts about the start of a program, the
   system calls and the GD-ROM (runtime/dreamcast/bios); no code is taken from them.
 - [Flycast](https://github.com/flyinghead/flycast) (GPL-2.0-or-later where its files name a version): the
@@ -775,6 +796,12 @@ documentation.
   (`core/hw/maple/maple_devs.cpp`).
 - [MAME](https://www.mamedev.org/) `src/mame/sega/powervr2.cpp` (Olivier Galibert, BSD-3-Clause): what the
   forms of the Dreamcast's scan line interrupt mean; written new.
+- [MAME](https://github.com/mamedev/mame) commit a9ce991f, `src/devices/sound/aica.cpp` (ElSemi, Deunan Knute, R. Belmont,
+  BSD-3-Clause), `src/mame/sega/dc.cpp` (Samuele Zannoli, R. Belmont, ElSemi, David Haywood, Angelo Salese, Olivier Galibert,
+  MetalliC) and `dccons.cpp` (Angelo Salese, R. Belmont), both LGPL-2.1-or-later: facts about the
+  Dreamcast's sound chip used in `runtime/dreamcast/dc_aica.*` and `dc_machine.*` (where its timer, interrupt and reset
+  registers are and what their bits do, the sound processor's memory map, its clock of 2.8224 MHz and that it is an
+  ARM7DI without Thumb or long multiply); written new, no code taken.
 - [Kronos](https://github.com/FCare/Kronos) (GPL-2.0-or-later) and
   [Ymir](https://github.com/StrikerX3/Ymir) (GPL-3.0): facts about a Saturn disc's header and how
   its first program is found (`tools/saturn_ip.py`, `runtime/saturn/disc_start.cpp`); no code.
