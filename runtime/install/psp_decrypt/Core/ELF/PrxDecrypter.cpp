@@ -759,7 +759,7 @@ static int pspDecryptType0(KirkState *kirk, const u8 *inbuf, u8 *outbuf, u32 siz
 	memcpy(reinterpret_cast<u8*>(header)+sizeof(KIRK_CMD1_HEADER), type0.prxHeader, sizeof(type0.prxHeader));
 	decryptKirkHeaderType0(reinterpret_cast<u8*>(header), type0.kirkBlock, xorbuf, pti->code);
 
-	if (kirk_sceUtilsBufferCopyWithRange(kirk, outbuf, (int)outsize, reinterpret_cast<u8*>(header), (int)(outsize - offset), KIRK_CMD_DECRYPT_PRIVATE) != 0)
+	if (kirk_sceUtilsBufferCopyWithRange(kirk, outbuf, (int)outsize, reinterpret_cast<u8*>(header), (int)(size - offset), KIRK_CMD_DECRYPT_PRIVATE) != 0)
 	{
 		return -4;
 	}
@@ -814,7 +814,7 @@ static int pspDecryptType1(KirkState *kirk, const u8 *inbuf, u8 *outbuf, u32 siz
 	memcpy(reinterpret_cast<u8*>(header)+sizeof(KIRK_CMD1_HEADER), type1.prxHeader, sizeof(type1.prxHeader));
 	decryptKirkHeaderType0(reinterpret_cast<u8*>(header), type1.kirkBlock, xorbuf, pti->code);
 
-	if (kirk_sceUtilsBufferCopyWithRange(kirk, outbuf, (int)outsize, reinterpret_cast<u8*>(header), (int)(outsize - offset), KIRK_CMD_DECRYPT_PRIVATE) != 0)
+	if (kirk_sceUtilsBufferCopyWithRange(kirk, outbuf, (int)outsize, reinterpret_cast<u8*>(header), (int)(size - offset), KIRK_CMD_DECRYPT_PRIVATE) != 0)
 	{
 		return -4;
 	}
@@ -878,7 +878,7 @@ static int pspDecryptType2(KirkState *kirk, const u8 *inbuf, u8 *outbuf, u32 siz
 	decryptKirkHeader(reinterpret_cast<u8*>(header), type2.kirkHeader, xorbuf.cbegin()+0x10, pti->code);
 	header->mode = 1;
 
-	if (kirk_sceUtilsBufferCopyWithRange(kirk, outbuf, (int)outsize, reinterpret_cast<u8*>(header), (int)(outsize - offset), KIRK_CMD_DECRYPT_PRIVATE) != 0)
+	if (kirk_sceUtilsBufferCopyWithRange(kirk, outbuf, (int)outsize, reinterpret_cast<u8*>(header), (int)(size - offset), KIRK_CMD_DECRYPT_PRIVATE) != 0)
 	{
 		return -4;
 	}
@@ -942,7 +942,7 @@ static int pspDecryptType5(KirkState *kirk, const u8 *inbuf, u8 *outbuf, u32 siz
 	decryptKirkHeader(reinterpret_cast<u8*>(header), type5.kirkHeader, xorbuf.cbegin()+0x10, pti->code);
 	header->mode = 1;
 
-	if (kirk_sceUtilsBufferCopyWithRange(kirk, outbuf, (int)outsize, reinterpret_cast<u8*>(header), (int)(outsize - offset), KIRK_CMD_DECRYPT_PRIVATE) != 0)
+	if (kirk_sceUtilsBufferCopyWithRange(kirk, outbuf, (int)outsize, reinterpret_cast<u8*>(header), (int)(size - offset), KIRK_CMD_DECRYPT_PRIVATE) != 0)
 	{
 		return -4;
 	}
@@ -1009,7 +1009,7 @@ static int pspDecryptType6(KirkState *kirk, const u8 *inbuf, u8 *outbuf, u32 siz
 	header->mode = 1;
 	header->ecdsa_hash = 1;
 
-	if (kirk_sceUtilsBufferCopyWithRange(kirk, outbuf, (int)outsize, reinterpret_cast<u8*>(header), (int)(outsize - offset), KIRK_CMD_DECRYPT_PRIVATE) != 0)
+	if (kirk_sceUtilsBufferCopyWithRange(kirk, outbuf, (int)outsize, reinterpret_cast<u8*>(header), (int)(size - offset), KIRK_CMD_DECRYPT_PRIVATE) != 0)
 	{
 		return -4;
 	}
@@ -1027,7 +1027,9 @@ static void prx_wipe(void *p, size_t n)
 int pspDecryptPRX(const u8 *inbuf, u8 *outbuf, u32 size, u32 outsize, const u8 *seed)
 {
 	// RecompArch: the header must be there, the output must hold the whole file (it is copied there and worked on
-	// in place), and the sizes must fit KIRK's int sizes
+	// in place), and the sizes must fit KIRK's int sizes. Each type function gives KIRK the FILE's bytes as its input
+	// (size - offset, as PPSSPP does) and outsize only as the output bound: a signed (type 6) block's data signature
+	// covers everything KIRK is given, so bytes past the file's end would make a real program's signature fail.
 	if (size < RECOMP_PSP_HEADER_SIZE || outsize < size || outsize > 0x7fffffffu)
 		return -5;
 

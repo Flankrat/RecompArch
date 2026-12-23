@@ -194,7 +194,7 @@ static void RoundTrip()
 
 // A program whose length isn't a multiple of 16. KIRK encrypts and reads its data rounded up to 16 bytes, and its check
 // value covers that padding: a padded file opens to exactly the program, also with extra bytes after it; a file cut to
-// the program's own length is refused and never read past (psp_plain's 16 zeroed bytes of room, kirk_cmd1_fits).
+// the program's own length is refused and never read past (kirk_cmd1_fits checks the block against the file's own bytes).
 static void OddLengths()
 {
     NamedKeys keys = MadeUp();
@@ -218,6 +218,150 @@ static void OddLengths()
         PspDecrypt r = PspPlain_Decrypt(cut, keys, plain, missing);
         CHECK(r == PspDecrypt::WrongValues && plain.empty());
     }
+}
+
+// A MADE-UP curve for signed (type 6) files: the published SEC 2 curve secp160r1 stands in for the key file's curve
+// values (it is a public standard curve, not the console's), with our own private key below. Order 161 bits, like the
+// 21-byte value it fills, so libkirk's 20-byte random nonce is always below it.
+static const u8 kCurveP[20]  = {0xFF,0xFF,0xFF,0xFF,0xFF,0xFF,0xFF,0xFF,0xFF,0xFF,0xFF,0xFF,0xFF,0xFF,0xFF,0xFF,0x7F,0xFF,0xFF,0xFF};
+static const u8 kCurveA[20]  = {0xFF,0xFF,0xFF,0xFF,0xFF,0xFF,0xFF,0xFF,0xFF,0xFF,0xFF,0xFF,0xFF,0xFF,0xFF,0xFF,0x7F,0xFF,0xFF,0xFC};
+static const u8 kCurveB[20]  = {0x1C,0x97,0xBE,0xFC,0x54,0xBD,0x7A,0x8B,0x65,0xAC,0xF8,0x9F,0x81,0xD4,0xD4,0xAD,0xC5,0x65,0xFA,0x45};
+static const u8 kCurveN[21]  = {0x01,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x01,0xF4,0xC8,0xF9,0x27,0xAE,0xD3,0xCA,0x75,0x22,0x57};
+static const u8 kCurveGx[20] = {0x4A,0x96,0xB5,0x68,0x8E,0xF5,0x73,0x28,0x46,0x64,0x69,0x89,0x68,0xC3,0x8B,0xB9,0x13,0xCB,0xFC,0x82};
+static const u8 kCurveGy[20] = {0x23,0xA6,0x28,0x55,0x31,0x68,0x94,0x7D,0x59,0xDC,0xC9,0x12,0x04,0x23,0x51,0x37,0x7A,0xC5,0xFB,0x32};
+
+// The made-up key file with that curve and the public point of our own private key (0x11, 0x12, ... ; below the order)
+static NamedKeys MadeUpSigned()
+{
+    NamedKeys k = MadeUp();
+    auto put = [&](const char* name, const u8* v, size_t n) { k[name].assign(v, v + n); };
+    put("psp_kirk_ec_p", kCurveP, 20); put("psp_kirk_ec_a", kCurveA, 20); put("psp_kirk_ec_b1", kCurveB, 20);
+    put("psp_kirk_ec_N1", kCurveN, 21); put("psp_kirk_Gx1", kCurveGx, 20); put("psp_kirk_Gy1", kCurveGy, 20);
+    // public point = priv * G: G set as the "public" point, then ec_pub_mult multiplies it by the plain scalar
+    u8 priv[21] = {0}, g[40], q[40];
+    for (int i = 1; i < 21; i++) priv[i] = (u8)(0x10 + i);
+    ecdsa_set_curve(kCurveP, kCurveA, kCurveB, kCurveN, kCurveGx, kCurveGy);
+    std::memcpy(g, kCurveGx, 20); std::memcpy(g + 20, kCurveGy, 20);
+    ecdsa_set_pub(g);
+    ec_pub_mult(priv, q);
+    put("psp_kirk_Px1", q, 20); put("psp_kirk_Py1", q + 20, 20);
+    return k;
+}
+
+// Our own encrypter for SIGNED (type 6) programs, TEST ONLY and with MADE-UP values: pspDecryptType6 backwards. The KIRK
+// 1 block carries two signatures (made with ec.c's signing and our private key) instead of CMACs: one over its header
+// fields, one over everything from header + 0x60 to the end of the FILE. n = elf.size() must be a multiple of 16.
+static PspBytes EncryptType6(const PspBytes& elf, const NamedKeys& keys, const char* module,
+                             uint32_t tag = 0xE92410F0, int code = 0x40, const char* seed_name = "psp_prx_drmkeys_6XX_1")
+{
+    for (auto& [name, v] : keys) { PspKeySlot* s = Slot(name.c_str()); if (s && v.size() == s->size) { std::memcpy(s->buf, v.data(), s->size); s->loaded = 1; } }
+    const u8* seed = (const u8*)Slot(seed_name)->buf;
+    const size_t n = elf.size();
+    PspBytes f(0x150 + n, 0);
+    std::memcpy(f.data(), "~PSP", 4);
+    std::memcpy(f.data() + 0x0A, module, std::strlen(module));
+    uint32_t n32 = (uint32_t)n;
+    std::memcpy(f.data() + 0x28, &n32, 4);
+    // 1. The KIRK 1 block (signed mode): own AES key (made up), the open header, the program. kirk_CMD0 encrypts the
+    //    data and the AES key (with the KIRK 1 key); the CMACs it also writes are replaced by the signatures below.
+    std::vector<u8> blk(0x90 + 0x80 + n, 0), enc(blk.size());
+    for (int i = 0; i < 32; i++) blk[i] = (u8)(0xB0 + i);
+    KIRK_CMD1_ECDSA_HEADER* h = (KIRK_CMD1_ECDSA_HEADER*)blk.data();
+    h->mode = KIRK_MODE_CMD1; h->ecdsa_hash = 1; h->data_size = n32; h->data_offset = 0x80;
+    std::memcpy(blk.data() + 0x90, f.data(), 0x80);
+    std::memcpy(blk.data() + 0x110, elf.data(), n);
+    KirkState ks{}; kirk_init(&ks);
+    CHECK(kirk_CMD0(&ks, enc.data(), blk.data(), (int)blk.size(), 0) == KIRK_OPERATION_SUCCESS);
+    // 2. The signatures: header fields (0x60..0x90) and header + 0x60 up to the file's end (= the block's end)
+    KIRK_CMD1_ECDSA_HEADER* e = (KIRK_CMD1_ECDSA_HEADER*)enc.data();
+    auto key = [&](const char* name) { return keys.at(name).data(); };
+    ecdsa_set_curve(key("psp_kirk_ec_p"), key("psp_kirk_ec_a"), key("psp_kirk_ec_b1"), key("psp_kirk_ec_N1"), key("psp_kirk_Gx1"), key("psp_kirk_Gy1"));
+    u8 priv[20]; for (int i = 0; i < 20; i++) priv[i] = (u8)(0x11 + i);   // the same private key as MadeUpSigned
+    ecdsa_set_priv(priv);
+    u8 hh[20], dh[20], pub[40];
+    SHA_CTX c; SHAInit(&c); SHAUpdate(&c, enc.data() + 0x60, 0x30); SHAFinal(hh, &c);
+    SHAInit(&c); SHAUpdate(&c, enc.data() + 0x60, (int)enc.size() - 0x60); SHAFinal(dh, &c);
+    ecdsa_sign(&ks, hh, e->header_sig_r, e->header_sig_s);
+    ecdsa_sign(&ks, dh, e->data_sig_r, e->data_sig_s);
+    // (the encrypter checks its own signatures against the key file's public point, so a fault here isn't the decrypter's)
+    std::memcpy(pub, key("psp_kirk_Px1"), 20); std::memcpy(pub + 20, key("psp_kirk_Py1"), 20);
+    ecdsa_set_pub(pub);
+    CHECK(ecdsa_verify(hh, e->header_sig_r, e->header_sig_s) && ecdsa_verify(dh, e->data_sig_r, e->data_sig_s));
+    // 3. The xor stream from the tag's value, and the KIRK header's first 0x40 bytes backwards through decryptKirkHeader
+    u8 x[0x90];
+    for (int i = 0; i < 0x90; i += 0x10) { std::memcpy(x + i, seed, 16); x[i] = (u8)(i / 0x10); }
+    kirk7(x, x, 0x90, code);
+    u8 kh[0x40];
+    for (int i = 0; i < 0x40; i++) kh[i] = enc[i] ^ x[0x50 + i];
+    kirk4(kh, kh, 0x40, code);
+    for (int i = 0; i < 0x40; i++) kh[i] ^= x[0x10 + i];
+    // 4. The check value pspDecryptType6 computes: like type 2's, with the signature's tail (header 0x40..0x60, stored
+    //    open at 0x10C) after 0x38 zero bytes
+    const u8* tail = enc.data() + 0x40;
+    u8 id[0x10], zero[0x38] = {}, tagb[4], sha[0x14];
+    for (int i = 0; i < 0x10; i++) id[i] = (u8)(0x50 + i);
+    std::memcpy(tagb, &tag, 4);
+    SHAInit(&c);
+    SHAUpdate(&c, tagb, 4); SHAUpdate(&c, x, 0x10); SHAUpdate(&c, zero, 0x38); SHAUpdate(&c, tail, 0x20); SHAUpdate(&c, id, 0x10);
+    SHAUpdate(&c, kh, 0x40); SHAUpdate(&c, enc.data() + 0x70, 0x10); SHAUpdate(&c, f.data(), 0x80);
+    SHAFinal(sha, &c);
+    // 5. id, check value and kh[0..0x3C] stored encrypted, then everything where PRXType6 reads it
+    u8 d[0x60];
+    std::memcpy(d, id, 0x10); std::memcpy(d + 0x10, sha, 0x14); std::memcpy(d + 0x24, kh, 0x3C);
+    kirk4(d, d, 0x60, code);
+    std::memcpy(f.data() + 0x140, d, 0x10);
+    std::memcpy(f.data() + 0x12C, d + 0x10, 0x14);
+    std::memcpy(f.data() + 0x80, d + 0x24, 0x30);
+    std::memcpy(f.data() + 0xC0, d + 0x54, 0x0C);
+    std::memcpy(f.data() + 0xCC, kh + 0x3C, 4);
+    std::memcpy(f.data() + 0xB0, enc.data() + 0x70, 0x10);
+    std::memcpy(f.data() + 0xD0, &tag, 4);
+    std::memcpy(f.data() + 0x10C, tail, 0x20);
+    std::memcpy(f.data() + 0x150, enc.data() + 0x110, n);
+    for (auto& [name, v] : keys) { PspKeySlot* s = Slot(name.c_str()); if (s) { std::memset(s->buf, 0, s->size); s->loaded = 0; } }
+    std::memset(priv, 0, sizeof(priv));
+    return f;
+}
+
+// A signed (type 6) round trip. KIRK must be given exactly the file's bytes: the data signature covers everything from
+// the block's header + 0x60 to the end of what KIRK is given, so even zeroed room past the file's end makes it fail.
+static void RoundTripSigned()
+{
+    NamedKeys keys = MadeUpSigned();
+    PspBytes elf(0x400, 0);
+    for (size_t i = 0; i < elf.size(); i++) elf[i] = (u8)(i * 29 + 3);
+    std::memcpy(elf.data(), "\x7f" "ELF", 4); std::memcpy(elf.data() + 0x100, "SignedModule", 12);
+    PspBytes f = EncryptType6(elf, keys, "SignedModule");
+    std::vector<std::string> missing; PspBytes plain;
+    CHECK(PspPlain_IsEncrypted(f) && std::memcmp(f.data() + 0x150, elf.data() + 0x10, 0x10) != 0);
+    CHECK(PspPlain_Decrypt(f, keys, plain, missing) == PspDecrypt::Ok && missing.empty() && plain == elf);
+    // pspDecryptPRX called directly with an output LARGER than the file (as a caller may give): still opens, because
+    // KIRK's input is the file (size - offset), not the output (outsize - offset)
+    for (size_t extra : {(size_t)0, (size_t)0x10, (size_t)0x40})
+    {
+        for (auto& [name, v] : keys) { PspKeySlot* s = Slot(name.c_str()); if (s && v.size() == s->size) { std::memcpy(s->buf, v.data(), s->size); s->loaded = 1; } }
+        PspBytes out(f.size() + extra, 0);
+        int len = pspDecryptPRX(f.data(), out.data(), (u32)f.size(), (u32)out.size());
+        for (auto& [name, v] : keys) { PspKeySlot* s = Slot(name.c_str()); if (s) { std::memset(s->buf, 0, s->size); s->loaded = 0; } }
+        CHECK(len == (int)elf.size() && std::memcmp(out.data(), elf.data(), elf.size()) == 0);
+        if (len != (int)elf.size()) std::printf("  signed file with %zu bytes of room: %d\n", extra, len);
+    }
+    // A damaged program or a changed open header breaks the data signature; a curve value left out is named
+    PspBytes damaged = f; damaged[0x150 + 0x40] ^= 1;
+    CHECK(PspPlain_Decrypt(damaged, keys, plain, missing) == PspDecrypt::WrongValues && plain.empty());
+    PspBytes header = f; header[0x30] ^= 1;
+    CHECK(PspPlain_Decrypt(header, keys, plain, missing) == PspDecrypt::WrongValues && plain.empty());
+    for (const char* need : {"psp_kirk_Px1", "psp_kirk_ec_N1"})
+    {
+        NamedKeys k = keys; k.erase(need);
+        CHECK(PspPlain_Decrypt(f, k, plain, missing) == PspDecrypt::MissingValues && plain.empty());
+        CHECK(std::find(missing.begin(), missing.end(), need) != missing.end());
+    }
+    NamedKeys wrong = keys; wrong["psp_kirk_Py1"][5] ^= 0x01;   // another public point: the signatures don't fit
+    CHECK(PspPlain_Decrypt(f, wrong, plain, missing) == PspDecrypt::WrongValues && missing.empty() && plain.empty());
+    // A signed file with bytes after its program (the signature covers them, so they must be the ones it was made with)
+    PspBytes longer = f; longer.push_back(0);
+    CHECK(PspPlain_Decrypt(longer, keys, plain, missing) == PspDecrypt::WrongValues && plain.empty());
 }
 
 // The slot name of a table entry's value buffer, nullptr if none
@@ -508,8 +652,9 @@ int main()
         CHECK(Sha1_Hash(msg, 200, b) && std::memcmp(a, b, 20) == 0 && c.impl == nullptr);
         u8 zero[20] = {}; CHECK(std::memcmp(a, zero, 20) != 0);
     }
-    RoundTrip();
+    RoundTrip();          // CMAC-checked (type 2) file
     OddLengths();
+    RoundTripSigned();    // signed (type 6) file
     EachTagNeedsItsOwnValue();
     SharedTagOpensWithoutUnusedValue();
     // A file with a known tag and an empty key file: the names it needs are listed
