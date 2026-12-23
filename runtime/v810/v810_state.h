@@ -33,6 +33,7 @@ typedef struct V810
 
     uint8_t irq;    /* what the console asks for: 0 nothing, else the interrupt's level + 1  */
     uint8_t halted; /* HALT: waiting for an interrupt                                */
+    uint8_t halt_wait; /* the console says the halt has begun (V810_HALT_STOPS in v810_ops.h) */
     uint8_t fatal;  /* a third fault inside the second: only a reset helps           */
     uint8_t code_changed; /* set to 1 by the bus when a write hits memory that compiled code was made from */
     uint8_t pipe;   /* what came before, for the time of loads and stores (v810_ops.h) */
@@ -70,7 +71,7 @@ static inline void v810_reset(V810* c)
     v810_set_psw(c, V810_NP);
     c->eipc = c->eipsw = c->fepc = c->fepsw = c->adtre = c->chcw = 0;
     c->ecr = 0xFFF0u;
-    c->halted = c->fatal = c->pipe = c->code_changed = 0;
+    c->halted = c->halt_wait = c->fatal = c->pipe = c->code_changed = 0;
     for (i = 0; i < 128; i++)
         c->cache_tag[i] = 0, c->cache_valid[i] = 0;
 }
