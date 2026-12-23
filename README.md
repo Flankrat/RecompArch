@@ -65,6 +65,9 @@ next to it before you build it: played, started in our test, or the problem it h
 
 ## Playing
 
+**New to RecompArch?** The [player guides](docs/players/README.md) explain everything step by step,
+with a page per console. The sections below have the details.
+
 **Download** the newest release from the
 [Releases page](https://github.com/Flankrat/RecompArch/releases) (pre-releases for now):
 `RecompArch-<version>-windows-x64.zip` for Windows 10/11, `RecompArch-<version>-linux-x86_64.tar.xz`
