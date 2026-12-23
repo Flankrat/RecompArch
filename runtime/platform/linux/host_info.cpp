@@ -12,6 +12,7 @@
 #include <filesystem>
 #include <signal.h>
 #include <string>
+#include <string_view>
 #include <thread>
 #include <unistd.h>
 #include <sys/utsname.h>
@@ -46,7 +47,10 @@ std::string Platform_HostSummary()
     utsname u{};
     uname(&u);
     std::string os = FileValue("/etc/os-release", "PRETTY_NAME", '=');
-    s += std::format("  system:    {} (kernel {} {})\n", os.empty() ? "Linux" : os, u.release, u.machine);
+    // (utsname's fields are char arrays: libc++'s std::format, Android's, writes a char array whole,
+    // NULs and all, and the report read as a C string then ended here; as string_view only the text)
+    s += std::format("  system:    {} (kernel {} {})\n", os.empty() ? "Linux" : os,
+                     std::string_view(u.release), std::string_view(u.machine));
     std::string cpu = FileValue("/proc/cpuinfo", "model name", ':');
     s += std::format("  processor: {} ({} threads)\n", cpu.empty() ? "?" : cpu, std::thread::hardware_concurrency());
     long pages = sysconf(_SC_PHYS_PAGES), avail = sysconf(_SC_AVPHYS_PAGES), ps = sysconf(_SC_PAGE_SIZE);

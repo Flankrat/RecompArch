@@ -1,0 +1,50 @@
+/* SPDX-License-Identifier: GPL-3.0-or-later
+   The Nintendo DS test programs, second processor. The same program for every test: buttons and touch into shared
+   memory, answers to test 5, the tone of test 7, the save memory of test 8. */
+typedef unsigned int u32; typedef unsigned short u16; typedef unsigned char u8;
+#define R32(a) (*(volatile u32*)(a))
+#define R16(a) (*(volatile u16*)(a))
+#define SHARED ((volatile u32*)0x02201000)
+static u32 spi(u32 cnt, u32 v) { while (R16(0x040001C0) & 0x80) {} R16(0x040001C0) = cnt; R16(0x040001C2) = v; while (R16(0x040001C0) & 0x80) {} return R16(0x040001C2) & 0xFF; }
+static u32 tsc(u32 cmd) { spi(0x8A01, cmd); u32 h = spi(0x8A01, 0); u32 l = spi(0x8201, 0); return (h << 8 | l) >> 3 & 0xFFF; }
+#if TEST == 8
+/* the cartridge's save memory: an EEPROM with 16-bit addresses on the cartridge's serial bus */
+static u32 aux(u32 v, int more) { R16(0x040001A0) = 0xA000 | (more ? 0x40 : 0); R16(0x040001A2) = v; while (R16(0x040001A0) & 0x80) {} return R16(0x040001A2) & 0xFF; }
+static u32 save_read(void) { aux(3, 1); aux(0, 1); aux(0x40, 1); u32 v = 0; for (int i = 0; i < 4; i++) v |= aux(0, i < 3) << (i * 8); return v; }
+static void save_write(u32 v)
+{
+    aux(6, 0); aux(2, 1); aux(0, 1); aux(0x40, 1); for (int i = 0; i < 4; i++) aux(v >> (i * 8) & 0xFF, i < 3);
+    for (;;) { aux(5, 1); if (!(aux(0, 0) & 1)) break; }
+}
+#endif
+void program(void)
+{
+#if TEST == 7
+    static u8 wave[64] __attribute__((aligned(4)));
+    for (int i = 0; i < 64; i++) wave[i] = i < 32 ? 0x60 : 0xA0;
+    R16(0x04000304) = 1; R16(0x04000504) = 0x200; R16(0x04000500) = 0x807F;
+    R32(0x04000404) = (u32)wave; R16(0x04000408) = (u16)-(16756991 / (440 * 64)); R16(0x0400040A) = 0; R32(0x0400040C) = 16;
+    R32(0x04000400) = 0x8840007F;                                             /* 8 bits, repeat, middle, full volume */
+#endif
+#if TEST == 8
+    u32 v = save_read(); SHARED[8] = v;
+    save_write(v == 0xFFFFFFFF ? 0x1234 : v + 1); SHARED[9] = save_read(); SHARED[7] = 0x38;
+#endif
+    u32 last = 0, bad = 0, n = 0;
+    SHARED[4] = 0; SHARED[6] = 0; SHARED[0] = 0x37;
+    for (;;)
+    {
+#if TEST == 5
+        u32 i = R16(0x04000180) & 15;
+        if (i != last) { last = i; n++; if (SHARED[4] != n * 3) SHARED[6] = ++bad; SHARED[5] = n * 5; R16(0x04000180) = i << 8; }
+#else
+        (void)last; (void)bad; (void)n;
+        while (R16(0x04000004) & 1) {} while (!(R16(0x04000004) & 1)) {}
+        u32 ext = R16(0x04000136);
+        if (!(ext & 0x40)) { u32 y = tsc(0x91), x = tsc(0xD1); SHARED[2] = x | y << 16; } else SHARED[2] = 0;
+        SHARED[1] = ext & 0x7F;
+#endif
+    }
+}
+__attribute__((naked, section(".start"))) void _start(void)
+{ asm volatile("ldr sp, =0x0380FF00\n mov r0, #0x04000000\n str r0, [r0, #0x208]\n b program"); }

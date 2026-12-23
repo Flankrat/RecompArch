@@ -75,6 +75,9 @@ jobs:
           # the original Xbox core's xboxrecomp runtime on Linux (from its tools/linux/install_deps.sh,
           # what the runtime libraries use: SDL2, OpenGL with libepoxy, OpenSSL)
           sudo apt-get install -y libsdl2-dev libgl1-mesa-dev libepoxy-dev libssl-dev
+          # tools/tests/test_ps3_translate.py: a PowerPC compiler for its own small programs, and QEMU to
+          # say what they should print (separate programs, for this test only)
+          sudo apt-get install -y gcc-powerpc64-linux-gnu qemu-user
 
       # The compiler: the LLVM release pinned in tools/fetch_toolchain.py, the same one that
       # builds the program on developers' PCs and in releases, and players' game code. Its
@@ -235,6 +238,7 @@ jobs:
         run: |
           out/recomparch_key_test
           out/recomparch_key_test_off   # as RECOMP_PLAYER_KEYS=OFF builds it
+          out/recomparch_psp_key_test   # PSP: made-up values, a full encrypt/decrypt round trip
 
       - name: recomparch_gecko_test
         run: out/recomparch_gecko_test
@@ -242,6 +246,12 @@ jobs:
         run: out/recomparch_saturn_test
       - name: recomparch_saturn_machine_test
         run: out/recomparch_saturn_machine_test
+      - name: recomparch_saturn_disc_test
+        run: out/recomparch_saturn_disc_test
+      # with the pinned LLVM's clang++, as for the game code library above: the clang++ first on the
+      # Windows runner's PATH is older than the Visual Studio C++ library accepts (STL1000)
+      - name: Saturn, compiled SH-2 code against the interpreter
+        run: python3 tools/saturn_test/compare_sh2.py out/recomparch_saturn_machine_test --seeds 1-6 --writes --give-way --cxx "$LLVM_BIN/clang++"
 
       - name: recomparch_wiimote_test
         run: out/recomparch_wiimote_test
@@ -277,6 +287,9 @@ jobs:
       - name: recomparch_damaged_test
         run: out/recomparch_damaged_test
 
+      - name: recomparch_disc_test
+        run: out/recomparch_disc_test
+
       - name: recomparch_fuzz
         run: out/recomparch_fuzz --seconds 40
 
@@ -292,8 +305,14 @@ jobs:
       - name: recomparch_gb_test
         run: out/recomparch_gb_test --instructions 200000
 
+      - name: recomparch_gba_test
+        run: out/recomparch_gba_test --instructions 200000 --keys
+
       - name: recomparch_gb_family_test
         run: out/recomparch_gb_family_test
+
+      - name: recomparch_ps1_family_test
+        run: out/recomparch_ps1_family_test
 
       - name: recomparch_retro_test
         run: out/recomparch_retro_test
@@ -310,8 +329,48 @@ jobs:
       - name: recomparch_z80_test
         run: out/recomparch_z80_test
 
+      - name: recomparch_spc700_test
+        run: out/recomparch_spc700_test
+
+      - name: recomparch_w65816_test
+        run: out/recomparch_w65816_test
+
+      - name: recomparch_snes_test
+        run: out/recomparch_snes_test
+      - name: recomparch_snes_machine_test
+        run: out/recomparch_snes_machine_test
+
+      - name: recomparch_smooth4_test
+        run: out/recomparch_smooth4_test
+      - name: recomparch_snes_boot_test
+        run: out/recomparch_snes_boot_test
+
+      - name: recomparch_sega_test
+        run: out/recomparch_sega_test
+
+      - name: recomparch_m6502_test
+        run: out/recomparch_m6502_test
+
+      - name: recomparch_nes_test
+        run: out/recomparch_nes_test
+      - name: recomparch_nes_machine_test
+        run: out/recomparch_nes_machine_test
+
+      - name: recomparch_nes_family_test
+        run: out/recomparch_nes_family_test
+      - name: recomparch_v30mz_test
+        run: out/recomparch_v30mz_test
+
       - name: recomparch_family_test
         run: out/recomparch_family_test
+
+      - name: recomparch_gc_adapter_test
+        run: out/recomparch_gc_adapter_test
+
+      - name: recomparch_nds_test
+        run: out/recomparch_nds_test
+      - name: recomparch_ps3_test
+        run: out/recomparch_ps3_test
 
       - name: recomparch_save_backup_test
         run: out/recomparch_save_backup_test
@@ -326,6 +385,9 @@ jobs:
       - name: recomparch_platform_test
         run: out/recomparch_platform_test
 
+      - name: recomparch_image_test
+        run: out/recomparch_image_test
+
       - name: recomparch_minidump_test
         run: out/recomparch_minidump_test
 
@@ -333,12 +395,18 @@ jobs:
       - name: recomparch_report_test
         run: out/recomparch_report_test
 
+      - name: recomparch_host_info_test (Linux)
+        if: runner.os == 'Linux'
+        run: out/recomparch_host_info_test
+
       - name: recomparch_cng_test (Windows)
         if: runner.os == 'Windows'
         run: out/recomparch_cng_test
 
       - name: recomparch_irq_test
         run: out/recomparch_irq_test
+      - name: recomparch_irq_time_test
+        run: out/recomparch_irq_time_test
 
       - name: recomparch_gx_fifo_test
         run: out/recomparch_gx_fifo_test
@@ -400,6 +468,14 @@ jobs:
 
       - name: recomparch_xbox_check
         run: build/${{ matrix.preset }}/cores/xbox-build/recomparch_xbox_check
+
+      # The original Xbox's two renderers on a scene of our own (cores/xbox/gpu/replay): the graphics-card
+      # one with Mesa's software Vulkan on Linux; the Windows runner has no Vulkan, so only the software one
+      - name: Xbox renderers
+        shell: bash
+        run: |
+          if [ "$RUNNER_OS" = Linux ]; then sudo apt-get install -y mesa-vulkan-drivers; more="--need-gpu --device llvmpipe"; fi
+          python cores/xbox/gpu/replay/check_renderers.py "$(ls build/${{ matrix.preset }}/cores/xbox-build/recomparch_xbox_replay* | grep -E 'replay(\.exe)?$')" $more
 
       # Each game's standalone program must build on its own too: shared runtime code may name
       # functions only one game lists (Linux only, to keep the Windows job short). Runs after

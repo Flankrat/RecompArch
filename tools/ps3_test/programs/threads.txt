@@ -1,0 +1,50 @@
+arguments 3
+one
+two
+mutex 00000000
+cond 00000000
+returned 1434
+returned 1435
+returned 1436
+returned 1437
+returned 1438
+returned 1439
+returned 1440
+returned 1441
+counter 1628
+mine 1234
+atomic 60000
+rounds 300
+consumed 13577060992191212204
+queue 00000000
+not connected 80010005
+events 5050
+order abc
+helpers that found their place 50
+semaphore in vain 8001000B
+condition in vain 8001000B
+still ours 00000000
+ten milliseconds
+one second
+lock twice 80010008
+destroy a locked one 8001000A
+unlock somebody's 80010009
+recursive 00000000
+not so often 80010009
+no such mutex 80010005
+a semaphore as a mutex 80010005
+too many 8001000A
+none there 8001000A
+join oneself 80010008
+no such call 80010003
+no such function 80010003
+once 100
+in vain 8001000B
+light counter 1000
+light destroyed 00000000
+memory 00000000
+fresh 0
+odd size 80010002
+far too much 80010004
+freed 00000000
+freed twice 80010002

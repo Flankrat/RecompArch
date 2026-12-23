@@ -708,6 +708,7 @@ const FuzzTarget* Targets(size_t& count)
         { "texture", RunTexture, TextureSeeds },
         { "fifo", RunFifo, FifoSeeds },
         { "disc", RunDisc, DiscSeeds },
+        kImageTarget,
         { "config", RunConfig, ConfigSeeds },
     };
     count = std::size(t);

@@ -229,6 +229,36 @@ static void ResetClearsControl()
     CHECK(CP_Read16(0x2C) == 0 && CP_Read16(0x2E) == 0);
 }
 
+// ... and forgets every stream position from before it. The games set the FIFO up again right after a
+// reset, which hides one that is kept until something else goes between the two
+static void ResetForgetsPositions()
+{
+    s_enable = 0;
+    SetFifo(0x00300000, 0x10000, 0x00300000);
+    Put(0x100);
+    Orphan(20);
+    EnableBreakPt(ReadWritePointer());
+    Put(0x100);
+    DisableBreakPt();   // (the GP was let go from there)
+    CHECK(s_releasedAt >= 0 && s_releasedMax >= 0 && !s_orphans.empty());
+    EnableBreakPt(ReadWritePointer());
+    Put(0x100);
+    CHECK(s_gpStopAt.load() >= 0 && s_cpInterrupt);
+    GX_ResetFifo();
+    CHECK(s_gpStopAt.load() == -1);
+    CHECK(s_releasedAt == -1 && s_releasedMax == -1);
+    CHECK(s_orphans.empty());
+    CHECK(!s_cpInterrupt);   // (taken back at once, not at the next register the game writes)
+    CHECK(FromBeforeReset(s_wptrReads[(s_wptrReadCount - 1) % std::size(s_wptrReads)]));
+    // a breakpoint the GP hasn't come to yet
+    SetFifo(0x00300000, 0x10000, 0x00300000);
+    Put(0x40);
+    EnableBreakPt(0x00300800);
+    CHECK(s_breakAt.load() >= 0 && !BreakPointHit());
+    GX_ResetFifo();
+    CHECK(s_breakAt.load() == -1);
+}
+
 // The frame loop of Treyarch's engine up to a movie's end, the write pointer then at `wanted`:
 // redirected pipes orphan bytes on the way, and the GP is held at the last frame's end
 static uint32_t MovieFrames(uint32_t base, uint32_t size, uint32_t wanted, int orphans)
@@ -327,6 +357,7 @@ int main()
     AheadOfWritePointer(0, 5);
     AheadOfWritePointer(40, 5);
     ResetClearsControl();
+    ResetForgetsPositions();
     CallOfDuty2();
     SpiderMan2(false);
     SpiderMan2(true);

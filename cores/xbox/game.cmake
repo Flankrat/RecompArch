@@ -62,7 +62,7 @@ function(recomparch_xbox_game dir)
     target_compile_definitions(${app_name}_code PRIVATE RX_TITLE="${app_title}" RX_RELEASE="${release}")
     target_include_directories(${app_name}_code PRIVATE "${gen}" "${XBOXRECOMP_DIR}/include" "${host}")
     # (xboxrecomp's include folders and definitions; nothing is linked into an object library)
-    target_link_libraries(${app_name}_code PRIVATE xboxrecomp)
+    target_link_libraries(${app_name}_code PRIVATE recomparch_xbox_kernel xboxrecomp)
     if(MSVC)
         target_compile_options(${app_name}_code PRIVATE /bigobj)
     endif()
@@ -75,7 +75,7 @@ function(recomparch_xbox_game dir)
             $<TARGET_OBJECTS:${app_name}_code>)
         target_compile_definitions(${app_name} PRIVATE RX_TITLE="${app_title}" RX_RELEASE="${release}")
         target_include_directories(${app_name} PRIVATE "${XBOXRECOMP_DIR}/include" "${host}")
-        target_link_libraries(${app_name} PRIVATE xboxrecomp d3d11 dxgi dxguid d3dcompiler ${RECOMP_XINPUT_LIB} winmm dbghelp)
+        target_link_libraries(${app_name} PRIVATE recomparch_xbox_kernel xboxrecomp d3d11 dxgi dxguid d3dcompiler ${RECOMP_XINPUT_LIB} winmm dbghelp)
         if(MSVC)
             target_link_options(${app_name} PRIVATE /LARGEADDRESSAWARE)
             target_compile_options(${app_name} PRIVATE $<$<COMPILE_LANGUAGE:C>:/bigobj>)   # not for the icon's .rc
@@ -92,9 +92,17 @@ function(recomparch_xbox_game dir)
         "${host}/family.c"
         $<TARGET_OBJECTS:${app_name}_code>)
     target_compile_definitions(${app_name}_family PRIVATE RX_TITLE="${app_title}" RX_RELEASE="${release}")
+    # the graphics-card renderer (gpu/nv2a_vk.c, toolkit patch 0021; the player's setting [xbox]
+    # renderer chooses). Only Vulkan's headers are needed: nothing is linked, Vulkan is loaded at run time.
+    if(RECOMP_VULKAN_HEADERS)
+        target_sources(${app_name}_family PRIVATE "${CMAKE_CURRENT_FUNCTION_LIST_DIR}/gpu/nv2a_vk.c")
+        target_compile_definitions(${app_name}_family PRIVATE RECOMP_XBOX_VULKAN)
+        target_include_directories(${app_name}_family PRIVATE "${RECOMP_VULKAN_HEADERS}"
+                                   "${XBOXRECOMP_DIR}/src/kernel" "${XBOXRECOMP_DIR}/src")
+    endif()
     # (family.h: RecompArch's family interface, MIT like this core)
     target_include_directories(${app_name}_family PRIVATE "${XBOXRECOMP_DIR}/include" "${RECOMPARCH_ROOT}/runtime/family" "${host}")
-    target_link_libraries(${app_name}_family PRIVATE xboxrecomp d3d11 dxgi dxguid d3dcompiler ${RECOMP_XINPUT_LIB} winmm dbghelp)
+    target_link_libraries(${app_name}_family PRIVATE recomparch_xbox_kernel xboxrecomp d3d11 dxgi dxguid d3dcompiler ${RECOMP_XINPUT_LIB} winmm dbghelp)
     # (PREFIX "": recomparch_xbox.dll, not the MinGW name librecomparch_xbox.dll, when it is built
     # with the MinGW toolchain, cmake/llvm-mingw-toolchain.cmake, as a player's kit does)
     set_target_properties(${app_name}_family PROPERTIES

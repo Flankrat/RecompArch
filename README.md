@@ -17,6 +17,7 @@ It has one **core** per console family:
 | `core_x360` | Xbox 360 (PowerPC) | [ReXGlue SDK](https://github.com/rexglue/rexglue-sdk) (derived from Xenia) | `cores/x360/` |
 | `core_xbox` | original Xbox (x86) | [xboxrecomp](https://github.com/sp00nznet/xboxrecomp) | `cores/xbox/` |
 | `core_gb` (new, experimental) | Game Boy, Game Boy Color (SM83) | RecompArch's own recompiler, on the hardware of [SameBoy](https://github.com/LIJI32/SameBoy) | `tools/gameboy/`, `runtime/gameboy/` |
+| `core_nes` (new, hidden until finished) | NES (6502) | RecompArch's own recompiler, on the picture chip, sound chip and cartridge boards of [MesenCE](https://github.com/nesdev-org/MesenCE) | `tools/nes/`, `tools/m6502/`, `runtime/retro_mesen/` |
 
 Each game is a **recipe**, `recipes/<console>/<game>/` (see
 [docs/adding-a-game.md](docs/adding-a-game.md)). For a GameCube or Wii game,
@@ -46,7 +47,8 @@ interpreted and noted while you play, and the hub then offers to build it in. Sa
 the game's `saves/` folder as ordinary `.sav` files, with backups in `save_backups/`. No
 console file is needed.
 
-The hub's game list shows each game's status:
+The hub's game list shows how well each game runs in its Compatibility column (Status beside it says
+what can be done now, such as *Ready* or *Not built yet*):
 
 * **Playable**: plays through from start to end (Sonic and the Black Knight).
 * **Functional**: builds, starts and runs in our tests (menus, gameplay), but nobody has
@@ -93,6 +95,8 @@ RecompArch/
   RecompArch.exe            the launcher and the games
   tools/ python/ runtime/ recipes/ licenses/    what builds each game's code on your PC
   shadercache/
+  config.ini                the settings for every game
+  consoles/                 a console's own settings (Options > Settings), once some are set
   games/
     Brawl/                  game/RSBE01/ (the install; game/RSBEPP/ for Project+),
                             game_code/ (its built code), nand/ (saves), mods/, gecko/,
@@ -181,9 +185,8 @@ GameCube and Wii games run inside that exe. An Xbox or Xbox 360 game runs inside
 (`games/<game>/game_code/`, with the console's runtime in the folder's `cores/`), which the
 game's process loads, so it is drawn inside the hub's window, plays its
 sound through the hub's output and is paused, reset and stopped from the hub like any other
-game. Its settings are on the hub's settings pages like any game's (Display > Xbox 360 or
-Xbox, Input, Audio, System; global in Options > Configuration, per game in its Properties),
-kept in `config.ini` under `[x360]` / `[xbox]`. Each player's PC controller is that player's
+game. Its settings are on the hub's settings pages like any game's (for every game of the
+console in Options > Settings, for one game in its Properties), kept under `[x360]` / `[xbox]`. Each player's PC controller is that player's
 Xbox controller, and Options > Controllers > Xbox Controllers maps a port to any controller or
 the keyboard, with profiles per game. Its log is `games/<Name>/RecompArch.log`.
 
@@ -252,6 +255,10 @@ Wii U". It needs no driver: Windows' own works. An adapter already set up for Do
 Zadig's WinUSB driver works as it is. Steam's GameCube controller support and a running
 Dolphin hold the adapter for themselves, so turn that off or close Dolphin first.
 
+**Easier presses**: in a controller's mapping window (Options > Controllers > Configure),
+right-click a button to have holding it press it again and again, or to have one press hold it
+until the next. **Rumble strength** is in the settings, Input.
+
 In GameCube and Wii games:
 
 * The hub stays open while you play: what you change in its settings reaches the game at once, or
@@ -289,7 +296,7 @@ Sonic Free Riders is Kinect-only on the Xbox 360; gamepad controls for it are in
 
 In the hub, a game's **Properties** (right-click it) hold everything about it: **Info** (game data
 status, install and file checks), **Settings** and, for GameCube and Wii games, **Mods** and
-**Graphics Mods**. Options > Configuration has the settings every game shares. A game built as a
+**Graphics Mods**. Options > Settings has the settings every game shares. A game built as a
 program of its own opens with the same tabs; its first one is called **Play**. Each start checks that every installed file is
 there with the right size; "Verify game files" compares the hash of every file
 (`recomparch_install --verify <folder>` does the same from the command line). It asks for a
@@ -303,8 +310,15 @@ parts of consoles it isn't (they are left out of the build, not only hidden). Ev
 program has the game's own picture as its icon (the disc banner, the Wii Menu icon or the
 Xbox title picture; made at build time from your installed game by `tools/game_icon.py`).
 
-The settings show only what applies to the chosen game and controller. Changes save to
-`config.ini` next to the exe at once; most apply immediately (internal resolution and
+Settings lie in three layers, and the nearest one wins: what every game shares is on the first pages
+of Options > Settings (`config.ini` next to the exe), what is for one console on its page there
+(`consoles/<console>.ini`: gc, wii, x360, xbox, gb, gbc), what is for one game in its Properties
+(`games/<game>/config.ini`). A value says when it is the game's or the console's own, with a
+button that puts back the one below it. The last two files hold only what differs, and there is
+none for a console until something is set for it.
+
+The settings show only what applies to the chosen game and controller. Changes are saved
+at once; most apply immediately (internal resolution and
 texture packs too, between two frames), and the rest (frame rate, widescreen, language,
 mods, the graphics thread) ask to restart the game. Xbox 360 and Xbox games have their
 consoles' own rows on the same pages (graphics API, filtering, anti-aliasing, readback, the
@@ -365,7 +379,8 @@ Attach that folder to a bug report: it holds nothing from the game itself.
   program noticing (closed from the task manager, killed, power cut).
 * In it: `report.txt` (what happened, program version, the game and release, Windows/Linux
   version, processor, memory, graphics card and driver, where the game code was with the
-  game's call chain, the start and end of the log), the whole log, `config.ini`, and for a
+  game's call chain, the start and end of the log), the whole log, `config.ini` and what the game
+  and its console set for themselves, and for a
   crash on Windows a small `minidump.dmp` (the program's threads with their stacks and
   registers, and the names of the loaded files; no other memory). In the text files your
   user folder is written as `~`, and your user name, your computer's name and the name of
@@ -719,6 +734,8 @@ The programs contain third-party code: [Dear ImGui](https://github.com/ocornut/i
 [libarchive](https://libarchive.org) (BSD-2-Clause), [zlib](https://zlib.net), liblzma from
 [XZ Utils](https://tukaani.org/xz/) (0BSD), [nlohmann/json](https://github.com/nlohmann/json)
 (MIT), [rcheevos](https://github.com/RetroAchievements/rcheevos) (MIT),
+[libchdr](https://github.com/rtissera/libchdr) (BSD-3-Clause, with parts of the LZMA SDK, miniz (MIT),
+zstd (BSD-3-Clause) and dr_flac (public domain)),
 [sentry-native](https://github.com/getsentry/sentry-native) (MIT, with mpack (MIT) and, on
 Android, libunwindstack (Apache-2.0)), [mGBA](https://mgba.io) (MPL-2.0),
 [xdelta3](https://github.com/jmacd/xdelta-gpl) (GPL-2.0-or-later),

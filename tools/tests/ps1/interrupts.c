@@ -11,6 +11,7 @@ CALL(sys_return, 0xB0, 0x17); CALL(sys_unhook, 0xB0, 0x18); CALL(sys_hook, 0xB0,
 CALL(sys_chain, 0xC0, 0x02); CALL(sys_unchain, 0xC0, 0x03);
 static volatile u32 seen, blanks, ticks, asked, answer, depth;
 static u32 hook[12], hook_stack[256], jump[12], link[3][4];
+__asm__(".text\n.globl stack\nstack:\nmove $2, $29\njr $31\n"); u32 stack(void);
 static void pause(u32 n) { while (n--) __asm__ volatile("nop"); }
 /* timer 1 on the clock: an interrupt after `clocks`, once */
 static void timer(u32 clocks) { R16(0x1F801118) = (u16)clocks; R16(0x1F801114) = 0x0018; }
@@ -21,7 +22,7 @@ static int slow_blank(void) { if (!blanks++) { timer(100); pause(20000); } retur
 static int tick(void) { ticks++; return 0; }
 static int ask_no(void) { asked++; return 0; }
 static int ask_yes(void) { asked++; return 0x55; }
-static int answered(u32 v) { answer = v; return 0; }
+static int answered(u32 v) { answer = v | 0x100; return 0; }
 static int long_work(void) { ticks++; pause(300000); return 0; }
 static int leaves(void) { seen++; sys_longjmp(jump, 7); return 0; }
 static int deeper(void) { const u32 d = ++depth; if (d < 10) sys_deliver(0xF4000010 + d, 4); seen = seen * 3 + d; return 0; }
@@ -79,7 +80,10 @@ int main(void)
     seen = 0; for (n = 0; n < 10; n++) sys_enable(sys_open(0xF4000010 + n, 4, 0x1000, deeper));
     sys_deliver(0xF4000010, 4); put(depth); put(seen);
     e = sys_open(0xF4000003, 4, 0x2000, 0); sys_enable(e); sys_deliver(0xF4000003, 4); put(sys_test(e)); put(ticks);
-    sys_printf("[%5s|%-5s|%.2s|%5.1s|%*s]\n", "ab", "cd", "efgh", "ij", 4, "kl");
+    /* two that only remember: both do. Whoever sets something off gets the stack back as it was, also when nobody listens */
+    e = sys_open(0xF4000004, 4, 0x2000, 0); f = sys_open(0xF4000004, 4, 0x2000, 0); sys_enable(e); sys_enable(f);
+    n = stack(); sys_deliver(0xF4000004, 4); sys_deliver(0xF4000005, 4); put(n - stack()); put(sys_test(e)); put(sys_test(f)); put(sys_test(f));
+    sys_printf("[%5s|%-5s|%.2s|%5.1s|%*s|%3-d]\n", "ab", "cd", "efgh", "ij", 4, "kl", 7);
     { static u8 b[40]; for (n = 0; n < 40; n++) b[n] = (u8)n; sys_memmove(b + 4, b, 32); put(b[4] << 16 | b[35] << 8 | b[36]); sys_memmove(b, b + 4, 32); put(b[0] << 16 | b[31] << 8 | b[32]); }
     /* new instructions over old ones: after FlushCache the new ones run, whoever ran the old ones, and again when the old ones are back */
     for (n = 0; n < 6; n++) { piece[0] = 0x24020000 | (n == 5 ? 100 : n); sys_flush(); depth = ((Fn)piece)(5) * 1000 + next_to_it(5); if (depth != (n == 5 ? 105 : n + 5) * 1000 + 205) put(0xBAD00000 | depth); }

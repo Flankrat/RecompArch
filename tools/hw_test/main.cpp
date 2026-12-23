@@ -282,6 +282,7 @@ void MicIn_Close(MicIn*) {}
 bool Gamepad_FromAdapter(int) { return false; }
 void Gamepad_Poll(int, GamepadState& out) { out = GamepadState{}; }
 bool Gamepad_RumbleAllowed() { return false; }
+uint16_t Gamepad_RumbleStrength(int motor) { return (uint16_t)motor; }
 PadType Gamepad_Type(int port) { return port == 2 ? PadType::GameCube : PadType::None; }
 uint16_t GbaPad_Keys(int) { return 0; }
 bool GcAdapter_PortConnected(int, bool*) { return false; }
@@ -1580,6 +1581,32 @@ static void TestCodeShape()
     CHECK(CodeIs(0x7F000000, shape, [](uint32_t a) { return Read32(a - 0x7F000000 + 0x80004000 + 0x1000); }) == false);
     put(at + 0x1000);
     CHECK(CodeIs(0x7F000000, shape, [](uint32_t a) { return Read32(a - 0x7F000000 + 0x80004000 + 0x1000); }));
+
+    // where each memory ends (the reader gives the code wherever it is asked for, so nothing has to
+    // be mapped there): up to the last word, and not one word further
+    static uint32_t s_code[24], s_at;
+    std::copy(code, code + 24, s_code);
+    const auto fits = [](uint32_t f) {
+        s_at = f;
+        return CodeIs(f, shape, [](uint32_t a) { return s_code[(a - s_at) / 4]; });
+    };
+    constexpr uint32_t kSize = 4 * 24, kMain = MEM1_MAP_SIZE * MEM1_MIRRORS;   // (main memory with its copies)
+    for (uint32_t segment : { 0u, 0x80000000u, 0xC0000000u })
+    {
+        CHECK(fits(segment + kMain - kSize) && !fits(segment + kMain - kSize + 4) && !fits(segment + kMain - 4));
+        CHECK(fits(segment + 0x10000000 + MEM2_SIZE - kSize) && !fits(segment + 0x10000000 + MEM2_SIZE - kSize + 4));
+        for (uint32_t copy = MEM1_MAP_SIZE; copy < kMain; copy += MEM1_MAP_SIZE) CHECK(fits(segment + copy - 8));
+        CHECK(fits(segment + (24u << 20) - 8));
+    }
+    CHECK(fits(0x80000000 - kSize) && !fits(0x80000000 - kSize + 4));   // (the virtual memory window)
+
+    // 13, 14 and 15 words: with 14 (56 bytes) the hash's own length no longer fits its last block
+    static constexpr CodeShape shapes[] = { { 13, "1h", 0xc5113eea87af5926, 0x27c273bd7c872fd9 },
+                                            { 14, "1h", 0xf4416461bdd2ef0d, 0xd580127524f4b0ca },
+                                            { 15, "1h", 0x19f44aaf80d6aa6c, 0x785d58c8e0cd9074 } };
+    x = 0x2468ACE;
+    for (uint32_t i = 0; i < 15; i++) Write32(at + 4 * i, x = x * 1103515245 + 12345);
+    for (const CodeShape& s : shapes) CHECK(CodeIs(at, s));
 }
 
 int main()
