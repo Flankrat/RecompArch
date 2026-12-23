@@ -2460,7 +2460,7 @@ bool CreateDevice()
             // On Android every queue family of every GPU can present to any window (the
             // Vulkan spec, VK_KHR_android_surface: "all physical devices and queue families
             // must be capable of presentation with any native window"). A driver whose query
-            // fails or says no (a Mali-G720 phone reported no queue that presents, Sentry
+            // fails or says no (one has been seen reporting no queue that presents, Sentry
             // RECOMPARCH-X) is taken at the spec's word; a real problem with the window then
             // shows when the swap chain is made, with its own error.
             if (pr != VK_SUCCESS || !present)
@@ -2529,8 +2529,8 @@ bool CreateDevice()
     if (!s_gpu)
     {
         LOG_ERROR("Vulkan: no GPU that can draw and present here");
-        // (the reason the last GPU gave, set above; a player whose Mali phone failed every game
-        // with only "video init failed" couldn't tell why, Sentry RECOMPARCH-X)
+        // (the reason the last GPU gave, set above; with only "video init failed" a report
+        // can't tell why every game failed on a device, Sentry RECOMPARCH-X)
         return false;
     }
     g_videoFailReason.clear();
