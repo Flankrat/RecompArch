@@ -70,19 +70,19 @@ static void FoundGames()
     const std::vector<FoundImage> images = { { a / "moth.rvz", "RBBE01" }, { a / "moth2.iso", "RBBE01" }, { a / "kite.iso", "GAAE01" },
                                              { a / "sub" / "lamp.iso", "GCCE01" }, { a / "tram" / "default.xbe", "12345678" },
                                              { b / "other.iso", "RBBE01" } };
-    const std::vector<FoundGame> f = FoundGames_List({ a }, images, { a / "linux.iso", b / "x.iso" }, { a / "bad.iso" }, games);
-    const S want[] = { S::Ready, S::Ready, S::Installed, S::Copy, S::NoRecipe, S::Unreadable, S::Unknown };
+    const std::vector<FoundGame> f = FoundGames_List({ a }, images, { a / "linux.iso", b / "x.iso" }, { a / "bad.iso" }, { a / "shut.iso", b / "shut.iso" }, games);
+    const S want[] = { S::Ready, S::Ready, S::Installed, S::Copy, S::NoRecipe, S::Locked, S::Unreadable, S::Unknown };
     CHECK(f.size() == std::size(want));   // (nothing of Games2, though its name starts the same)
     if (f.size() != std::size(want)) return;
     for (size_t i = 0; i < f.size(); i++) CHECK(f[i].state == want[i]);
     CHECK(f[0].title == "Lamp" && f[1].title == "Moth" && f[3].file == a / "moth2.iso" && f[4].console == "Xbox");
-    CHECK(FoundGames_List({ a / "" }, images, {}, {}, games).size() == 5);   // (a folder written with a "/" at its end)
-    CHECK(FoundGames_List({}, images, {}, {}, games).empty());
+    CHECK(FoundGames_List({ a / "" }, images, {}, {}, {}, games).size() == 5);   // (a folder written with a "/" at its end)
+    CHECK(FoundGames_List({}, images, {}, {}, {}, games).empty());
     // a folder and one inside it, both searched: every file comes twice, and is listed once
     std::vector<FoundImage> twice = images;
     twice.insert(twice.end(), images.begin(), images.end());
-    CHECK(FoundGames_List({ a, a / "sub" }, twice, { a / "linux.iso", a / "linux.iso" }, { a / "bad.iso", a / "bad.iso" }, games).size() == f.size());
-    CHECK(!*FoundGame_Why(S::Ready) && *FoundGame_Why(S::Copy) && *FoundGame_Why(S::Unknown));
+    CHECK(FoundGames_List({ a, a / "sub" }, twice, { a / "linux.iso", a / "linux.iso" }, { a / "bad.iso", a / "bad.iso" }, { a / "shut.iso", a / "shut.iso" }, games).size() == f.size());
+    CHECK(!*FoundGame_Why(S::Ready) && *FoundGame_Why(S::Copy) && *FoundGame_Why(S::Locked) && *FoundGame_Why(S::Unknown));
 }
 
 // ---- the credits as the hub shows them (runtime/credits.h)
