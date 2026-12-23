@@ -125,8 +125,9 @@ class NamesTest(unittest.TestCase):
         def classes(name):
             return set(re.findall(r'^(?:class|struct) (\w+)[^;]*$', read(os.path.join(root, 'runtime', 'retro_mesen', name)), re.M))
         both = classes('mesen_rest.h') & (classes('mesen_shared.h') | classes('nes_rest.h') | classes('nes_left_out.h'))
-        own = re.search(r'set\(SNES_OWN_NAMES ([^)]*)\)', read(os.path.join(root, 'cmake', 'snes_family.cmake'))).group(1).split()
-        self.assertLessEqual(both, set(own))
+        cmake = read(os.path.join(root, 'cmake', 'snes_family.cmake'))
+        self.assertLessEqual(both, set(re.search(r'set\(SNES_OWN_NAMES ([^)]*)\)', cmake).group(1).split()))
+        self.assertIn('target_compile_definitions(retro_mesen PRIVATE ${name}=Snes${name})', cmake)
 
 
 def have_tools():
