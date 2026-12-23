@@ -107,3 +107,8 @@ endif()
 add_executable(psp_play psp_play.c)
 target_link_libraries(psp_play PRIVATE recomp_psp_base)
 set_target_properties(psp_play PROPERTIES LINKER_LANGUAGE CXX)
+
+# ATRAC music: PPSSPP's file parser and decoders on our own test files (tools/psp/atrac_compare.sh)
+add_executable(psp_atrac_test atrac_test.cpp)
+target_include_directories(psp_atrac_test PRIVATE absent absent/Core/HLE ${PPSSPP_DIR} ${PPSSPP_DIR}/Common ${PPSSPP_DIR}/ext)
+target_link_libraries(psp_atrac_test PRIVATE recomp_psp_base)
