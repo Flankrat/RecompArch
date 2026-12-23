@@ -73,6 +73,7 @@ static void Alone(const fs::path& dir)
     vf->unmap(vf, m, 0x8000);
     vf->seek(vf, 0x8000, SEEK_SET);
     Check(vf->write(vf, "0123456789\nabcde", 16) == 16 && vf->size(vf) == 0x8010, "something behind it");
+    Check(File(p).size() == 0x8010, "what is written behind it goes to disk at once, not only at the close");
     Check(vf->map(vf, 0x8000, MAP_WRITE) == m && m[5] == 2, "the same memory");
     uint8_t* copy = (uint8_t*)vf->map(vf, 0x8000, MAP_READ);
     copy[5] = 9;
