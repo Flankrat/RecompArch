@@ -21,6 +21,7 @@ sys.path.insert(0, str(ROOT / "tools" / "ps3"))
 sys.path.insert(0, str(ROOT / "tools" / "tests"))
 import cxx_compiler  # noqa: E402
 import ppu_translate  # noqa: E402
+import ps3_drawings  # noqa: E402
 import ps3_program  # noqa: E402
 
 GCC = shutil.which("powerpc64-linux-gnu-gcc")
@@ -66,7 +67,7 @@ class SystemTest(unittest.TestCase):
         for s in SOURCES:  # once for all programs
             objects.append(cls.folder / (s.stem + ".o"))
             subprocess.run([*CXX, "-std=c++20", "-O1", "-ffp-contract=off", "-DPS3_TRANSLATED", "-c", "-o", str(objects[-1]), str(s)], check=True)
-        for name in ("threads", "files", "stuck", "devices", "picture", "rest", "order", "wrong", "triangles"):
+        for name in ("threads", "files", "stuck", "devices", "picture", "rest", "order", "wrong", "triangles", "list"):
             elf = cls.folder / f"{name}.elf"
             build_program(name, elf)
             _, files = ppu_translate.translate(ps3_program.read_program(elf.read_bytes()), cls.folder / name)
@@ -264,6 +265,14 @@ class SystemTest(unittest.TestCase):
                         elif max(abs(a - b) for a, b in zip(got, want)) > off + (0.51 if off else 0):
                             self.fail(f"picture {n}, {x} {y}: {got}, not {want}")
                 self.assertLess(left_out, (141, 1, 1, 4000, 1)[n])
+
+    def test_table_of_drawings(self):
+        # every operation of both kinds of small programs, tests, mixing, textures, corners: ps3_drawings.py
+        for how in ((), ("--interpret",)):
+            with tempfile.TemporaryDirectory() as t:
+                wrong, said, cases = ps3_drawings.run([self.folder / "list.run", self.folder / "list.elf", *how], t)
+                self.assertEqual(wrong, [], said)
+                self.assertGreater(cases, 2600)
 
     def test_a_drawing_that_takes_too_much_work(self):
         # with room for 2,500 instructions and the like, the first box (3,200 squares of 2 x 2 pixels, each looked at and run through one instruction) stops in the middle,

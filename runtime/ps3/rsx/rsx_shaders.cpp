@@ -4,8 +4,8 @@
 //
 // The layout of the instructions, the numbers of operations and registers: the descriptions at the top of
 // PSL1GHT's shader compiler (common/librsxcgc/common/rsx_vp_ucode.c and rsx_fp_ucode.h, commit 44970be, Apache-2.0).
-// Facts only, no code taken. What the operations do: OpenGL's public extensions NV_vertex_program2,
-// NV_vertex_program3 and NV_fragment_program2, whose operations have the same names.
+// Facts only, no code taken. What the operations do: OpenGL's public extensions NV_vertex_program, NV_vertex_program2,
+// NV_vertex_program3, NV_fragment_program and NV_fragment_program2, whose operations have the same names.
 //
 // Results must be the same on every PC. So nothing here uses the C++ library's exp, log or sin, which
 // differ between systems: those are worked out with plain sums and products below.
@@ -59,7 +59,7 @@ float Sine(float x, int quarters) // of x plus so many quarter turns
     }
     return float(quarter & 2 ? -sum : sum);
 }
-float ReciprocalRoot(float x) { return float(1 / std::sqrt(std::fabs(double(x)))); }
+float ReciprocalRoot(float x) { return x < 0 || x != x ? kNan : x == 0 ? std::copysign(kInfinity, x) : float(1 / std::sqrt(double(x))); }
 float Power(float x, float y) // as the operation is defined: 2 to the (y times log2 x)
 {
     return Exp2(y * Log2(x));
@@ -92,6 +92,8 @@ bool Compare(uint32_t order, float a, float b) // in the order of the set-if ope
     default: return true;
     }
 }
+// The same in a vertex program: "not a number" on either side gives "not a number" (NV_vertex_program2; pixel programs say no, or yes for "not equal")
+float CornerCompare(uint32_t order, float a, float b) { return order != 3 && order != 7 && (a != a || b != b) ? kNan : float(Compare(order, a, b)); }
 constexpr uint32_t Part(uint32_t word, int low, int bits) { return word >> low & ((1u << bits) - 1); }
 } // namespace
 
@@ -176,14 +178,14 @@ bool RunVertexProgram(const VertexUnit& unit, const Four (&in)[16], Four (&out)[
         case 0x06: v.fill(a[0] * b[0] + a[1] * b[1] + a[2] * b[2] + b[3]); break;
         case 0x07: v.fill(a[0] * b[0] + a[1] * b[1] + a[2] * b[2] + a[3] * b[3]); break;
         case 0x08: v = { 1, a[1] * b[1], a[2], b[3] }; break;
-        case 0x09: for (int k = 0; k < 4; k++) v[k] = a[k] < b[k] ? a[k] : b[k]; break;
-        case 0x0A: for (int k = 0; k < 4; k++) v[k] = a[k] > b[k] ? a[k] : b[k]; break;
-        case 0x0B: case 0x0C: for (int k = 0; k < 4; k++) v[k] = Compare(vector - 0x0B, a[k], b[k]); break;
+        case 0x09: for (int k = 0; k < 4; k++) v[k] = a[k] != a[k] || a[k] < b[k] ? a[k] : b[k]; break;
+        case 0x0A: for (int k = 0; k < 4; k++) v[k] = a[k] != a[k] || a[k] > b[k] ? a[k] : b[k]; break;
+        case 0x0B: case 0x0C: for (int k = 0; k < 4; k++) v[k] = CornerCompare(vector - 0x0B, a[k], b[k]); break;
         case 0x0D: for (int k = 0; k < 4; k++) v[k] = std::floor(a[k]); break; // to an address register
         case 0x0E: for (int k = 0; k < 4; k++) v[k] = a[k] - std::floor(a[k]); break;
         case 0x0F: for (int k = 0; k < 4; k++) v[k] = std::floor(a[k]); break;
         case 0x10: case 0x11: case 0x12: case 0x13: case 0x14: case 0x15:
-            for (int k = 0; k < 4; k++) v[k] = Compare(vector - 0x10 + 2, a[k], b[k]);
+            for (int k = 0; k < 4; k++) v[k] = CornerCompare(vector - 0x10 + 2, a[k], b[k]);
             break;
         case 0x16: for (int k = 0; k < 4; k++) v[k] = a[k] == a[k] ? float((a[k] > 0) - (a[k] < 0)) : a[k]; break;
         case 0x17: for (int k = 0; k < 4; k++) v[k] = std::floor(a[k] + 0.5f); break; // rounded, to an address register
@@ -345,6 +347,10 @@ bool ReadPixelProgram(uint32_t address, uint32_t bytes_there, PixelProgram& prog
                 for (uint32_t k = 0; k < 4; k++) i.constant[k] = std::bit_cast<float>(word(at + k));
                 at += 4;
             }
+            // (which input is read may move with a loop's index: 0x7FC, or 0 in programs written by hand, is "it doesn't")
+            const uint32_t moved = Part(w[3], 19, 11);
+            if (moved != 0 && moved != 0x7FC && std::any_of(std::begin(i.source), std::end(i.source), [](const PixelSource& s) { return s.kind == PixelSource::Input; }))
+                Missing("inputs picked by a loop's index in pixel programs");
             if (ReadsTexture(i.op)) program.units |= 1u << i.unit;
             if (i.op == kKill) program.kills = true;
         }

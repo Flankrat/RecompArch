@@ -12,8 +12,9 @@
 // rounded to 1/256 of a pixel, depth to the nearest step, colours between corners stay between 0 and 1, the parts of a
 // one-byte texture nobody writes, that x comes first where the bits of x and y take turns, which way round is
 // "front" (this way PSL1GHT's sample rsxtest_bump, which leaves out all backs, shows its things from the outside), that
-// the mark which starts a strip anew counts only in lists of numbers (OpenGL's rule since 3.1), and that a target without
-// alpha counts as solid when colours are mixed.
+// the mark which starts a strip anew counts only in lists of numbers (OpenGL's rule since 3.1), that a target without
+// alpha counts as solid when colours are mixed, and what "mirrored once, then held" (wrap 8) shows at its outer edge: half the border, as OpenGL's
+// "clamp" does.
 #include "rsx_inside.h"
 
 #include <algorithm>
@@ -34,7 +35,7 @@ enum : uint32_t
     kBlendHow = 0x320, kColourMask = 0x324, kStencilBack = 0x328, kStencilFront = 0x348, kFlat = 0x368, kBlendOthers = 0x36C, kMaskOthers = 0x370,
     kLogic = 0x374, kDepthBounds = 0x380, kDepthNear = 0x394, kDepthFar = 0x398, kPixelProgram = 0x8E4, kViewX = 0xA00, kViewY = 0xA04, kMove = 0xA20,
     kStretch = 0xA30, kPushFill = 0xA68, kDepthOrder = 0xA6C, kDepthWrite = 0xA70, kDepthTest = 0xA74, kPushSlope = 0xA78, kPushSteps = 0xA7C,
-    kCode = 0xB80, kTwoSides = 0x142C, kCutPlanes = 0x1478, kStipple = 0x147C, kInput3 = 0x1500, kArray = 0x1680, kFirstIndex = 0x173C, kArrayFormat = 0x1740,
+    kCode = 0xB80, kTwoSides = 0x142C, kCutPlanes = 0x1478, kStipple = 0x147C, kInput3 = 0x1500, kArray = 0x1680, kInputScaled = 0xA80, kInput2Whole = 0x1900, kInput4Whole = 0x1980, kFirstIndex = 0x173C, kArrayFormat = 0x1740,
     kBeginEnd = 0x1808, kIndex16 = 0x180C, kIndex32 = 0x1810, kBatch = 0x1814, kInline = 0x1818, kIndexOffset = 0x181C, kIndexPlace = 0x1820,
     kIndexBatch = 0x1824, kFillFront = 0x1828, kFillBack = 0x182C, kCullWhich = 0x1830, kFrontIs = 0x1834, kCull = 0x183C, kTexturePitch = 0x1840,
     kInput2 = 0x1880, kInputBytes = 0x1940, kTexture = 0x1A00, kInput4 = 0x1C00, kPixelControl = 0x1D60, kDepthControl = 0x1D78, kWindow = 0x1D88,
@@ -42,6 +43,7 @@ enum : uint32_t
     kInputs = 0x1FF0, kBooleans = 0x1FF8,
 };
 constexpr uint32_t kMostCorners = 1 << 22; // of one drawing; more is no real one
+constexpr uint32_t kMostDifferent = 1 << 20; // of them that aren't the same: each takes 300 bytes of the PC's memory
 uint32_t R(uint32_t method) { return Reg(0, method); }
 float F(uint32_t method) { return std::bit_cast<float>(R(method)); }
 
@@ -223,7 +225,18 @@ Four OneLevel(const TextureUnit& t, const Level& l, const Four& place, bool smoo
     else x *= float(l.width), y *= float(l.height);
     const auto sane = [](float f) { return f == f ? std::clamp(f, -1e9f, 1e9f) : 0.f; };
     x = sane(x), y = sane(y);
-    if (!smooth) return Pixel(t, l, int64_t(std::floor(x)), int64_t(std::floor(y)));
+    if (!smooth)
+    {
+        // (with the nearest pixel, "clamp" is always one of the picture's: the place is held inside)
+        const auto inside = [](uint32_t how, float f, uint32_t size) {
+            const int64_t n = int64_t(std::floor(f)), end = size;
+            return how == 5 ? std::clamp<int64_t>(n, 0, end - 1) : how == 8 ? std::clamp<int64_t>(n, -end, end - 1) : n;
+        };
+        return Pixel(t, l, inside(t.wrap[0], x, l.width), inside(t.wrap[1], y, l.height));
+    }
+    // "Clamp" (5, and 8 behind its mirror) holds the place, not the pixel, inside the picture: at the edge itself half of what is seen is border
+    const auto held = [](uint32_t how, float f, uint32_t size) { return how == 5 ? std::clamp(f, 0.f, float(size)) : how == 8 ? std::clamp(f, -float(size), float(size)) : f; };
+    x = held(t.wrap[0], x, l.width), y = held(t.wrap[1], y, l.height);
     const float left = std::floor(x - 0.5f), top = std::floor(y - 0.5f), a = x - 0.5f - left, b = y - 0.5f - top;
     const int64_t u = int64_t(left), v = int64_t(top);
     const Four p = Pixel(t, l, u, v), q = Pixel(t, l, u + 1, v), r = Pixel(t, l, u, v + 1), s = Pixel(t, l, u + 1, v + 1);
@@ -525,9 +538,10 @@ void Fill(const Seen (&c)[3], const Place (&p)[3], bool front, const Seen& flat)
                     inside = inside && e >= edge[k];
                     part[n][k] = double(e) / whole;
                 }
-                double depth = part[n][0] * p[0].z + part[n][1] * p[1].z + part[n][2] * p[2].z + push;
-                if (clamp_depth) depth = std::clamp(depth, low, high);
-                else if (!(depth >= low - 1e-7 && depth <= high + 1e-7)) inside = false; // in front of or behind everything
+                double depth = part[n][0] * p[0].z + part[n][1] * p[1].z + part[n][2] * p[2].z;
+                // What is in front of or behind everything is cut off first. Only then is the depth pushed, and held to what can be stored
+                if (!clamp_depth && !(depth >= low - 1e-7 && depth <= high + 1e-7)) inside = false;
+                depth = std::clamp(depth + push, clamp_depth ? low : 0, clamp_depth ? high : 1);
                 z[n] = float(depth);
                 if (inside) covered |= 1u << n;
             }
@@ -744,10 +758,10 @@ void Draw()
     if (R(kStipple) & 1) Missing("triangles with a pattern of holes");
     if (R(kGamma) & 1) Missing("colours made brighter when written");
     const uint32_t code = R(kPixelProgram), place = (code & 3) == 2 ? 0xFEED0001 : 0xFEED0000, offset = code & ~3u;
-    // (how long the program is shows only while reading it: so much of what follows as is there)
+    // (how long the program is shows only while reading it: so much of what follows as is there. Memory is opened in whole MiB)
     uint32_t there = 1 << 17;
-    while (there >= 16 && !Address(place, offset, there)) there /= 2;
-    if (there < 16 || !ReadPixelProgram(Address(place, offset, there), there, d.program)) return Missing("a pixel program that can't be read");
+    if (!Address(place, offset, there)) there = std::min(there, 0x100000 - (offset & 0xFFFFF));
+    if (!Address(place, offset, there) || !ReadPixelProgram(Address(place, offset, there), there, d.program)) return Missing("a pixel program that can't be read");
     d.half_result = !(R(kPixelControl) & 0x40);
     d.own_depth = (R(kPixelControl) & 0xE) == 0xE;
     for (uint32_t n = 0; n < 16; n++)
@@ -779,6 +793,7 @@ void Draw()
     const auto corner = [&](uint32_t index) -> uint32_t {
         const auto [k, fresh] = known.try_emplace(index, uint32_t(seen.size()));
         if (!fresh) return k->second;
+        if (seen.size() >= kMostDifferent) return Missing("a drawing with more than a million different corners"), fine = false, 0;
         Corner c;
         seen.emplace_back();
         if (given) c = s_given[index];
@@ -807,7 +822,8 @@ void Draw()
         {
         case 5: for (size_t j = 0; j + 2 < n; j += 3) triangle(i[j], i[j + 1], i[j + 2]); break;
         case 6: for (size_t j = 0; j + 2 < n; j++) j & 1 ? triangle(i[j + 1], i[j], i[j + 2]) : triangle(i[j], i[j + 1], i[j + 2]); break;
-        case 7: case 10: for (size_t j = 1; j + 1 < n; j++) triangle(i[0], i[j], i[j + 1]); break;
+        case 7: for (size_t j = 1; j + 1 < n; j++) triangle(i[0], i[j], i[j + 1]); break;
+        case 10: for (size_t j = 1; j + 1 < n; j++) triangle(i[j], i[j + 1], i[0]); break; // (the last one's colour counts where it is flat; a polygon's is its first: OpenGL)
         case 8: for (size_t j = 0; j + 3 < n; j += 4) triangle(i[j], i[j + 1], i[j + 3]), triangle(i[j + 1], i[j + 2], i[j + 3]); break;
         case 9: for (size_t j = 0; j + 3 < n; j += 2) triangle(i[j], i[j + 1], i[j + 3]), triangle(i[j + 2], i[j], i[j + 3]); break;
         default: Missing("drawing lines and points"); break;
@@ -885,8 +901,17 @@ void Draw_Method(uint32_t method, uint32_t value)
         else Missing("a drawing with too many corners among the commands");
         return;
     case kCodeAt: s_code_word = 0; return;
+    case kDepthControl: // bit 0 cuts what is nearer or farther than everything, bit 4 holds its depth instead, bit 8 is about corners behind the eye
+        if (!(value & 0x11)) Missing("depth that is neither cut nor held at the ends (it is cut)");
+        return;
     }
     const auto f = [&](uint32_t back) { return F(method - 4 * back); };
+    // numbers of 16 bits with a sign, two to a word, the first in the lower half; "scaled": from -1 to 1
+    const auto whole = [](std::array<uint32_t, 2> words, float scale) {
+        Four v;
+        for (size_t k = 0; k < 4; k++) v[k] = std::max(float(int16_t(words[k / 2] >> 16 * (k & 1))) / scale, scale == 1 ? -32768.f : -1.f);
+        return v;
+    };
     if (method >= kCode && method < kCode + 128)
     {
         // four words are one instruction; the place moves on by itself
@@ -902,6 +927,13 @@ void Draw_Method(uint32_t method, uint32_t value)
     else if (method >= kInput4 && method < kInput4 + 256 && method % 16 == 12) Input((method - kInput4) / 16, { f(3), f(2), f(1), f(0) });
     else if (method >= kInput3 && method < kInput3 + 256 && method % 16 == 8) Input((method - kInput3) / 16, { f(2), f(1), f(0), 1 });
     else if (method >= kInput2 && method < kInput2 + 128 && method % 8 == 4) Input((method - kInput2) / 8, { f(1), f(0), 0, 1 });
+    else if (method >= kInput4Whole && method < kInput4Whole + 128 && method % 8 == 4) Input((method - kInput4Whole) / 8, whole({ R(method - 4), value }, 1));
+    else if (method >= kInputScaled && method < kInputScaled + 128 && method % 8 == 4) Input((method - kInputScaled) / 8, whole({ R(method - 4), value }, 32767));
+    else if (method >= kInput2Whole && method < kInput2Whole + 64)
+    {
+        const Four v = whole({ value, 0 }, 1);
+        Input((method - kInput2Whole) / 4, { v[0], v[1], 0, 1 });
+    }
     else if (method >= kInputBytes && method < kInputBytes + 64)
         Input((method - kInputBytes) / 4, { float(value & 255) / 255, float(value >> 8 & 255) / 255, float(value >> 16 & 255) / 255, float(value >> 24) / 255 });
 }
