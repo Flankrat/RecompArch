@@ -429,9 +429,9 @@ void TestNothingIsLost(const fs::path& at)
         Check(FileOf(file) == before, "deleted, half written, ended: nothing has happened to the old one");
     }
     {   // While a file is being written nothing is written quietly, however long it takes: its close decides.
+        int steps = 0; // (before the card: the card's end still writes, and counts here)
         Card c;
         c.Insert(file, why);
-        int steps = 0;
         c.before_step = [&](int) { return steps++, Card::GO; };
         const int32_t w = c.Open("/G/slow", RW_NEW);
         c.Write(w, fresh.data(), 5000);
