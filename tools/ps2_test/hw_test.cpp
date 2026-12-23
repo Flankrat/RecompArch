@@ -496,7 +496,7 @@ void TestOrdersInParts()
         }
         {   // four numbers for the registers, the first with its order, the others later; a stop in between waits for the order's end
             Bench b;
-            b.Send(unit, {0, 0, STROW, 10}), b.Send(unit, {11, 12, 13, STCOL}), b.Send(unit, {20, 21, 22, 23});
+            b.Send(unit, {0, 0, STROW, 10}), b.Send(unit, {11, 12, 13, 0}), b.Send(unit, {0, 0, STCOL, 20}), b.Send(unit, {21, 22, 23, 0});
             bool right = true;
             for (uint32_t n = 0; n < 4; n++)
                 right &= b.Get(VifAt(unit) + 0x100 + n * 16) == 10 + n && b.Get(VifAt(unit) + 0x140 + n * 16) == 20 + n;
@@ -601,12 +601,12 @@ void TestWaysMore()
         put(b, 0x100, {1100 | 0x8000, 2u << 26, 0, 0}), kick(b);
         Check(b.h.gif.lost == 1, "a list longer than the memory");
     }
-    {   // what comes first in time comes first: the program kicks after 1,000 cycles, way 2 sends long before
+    {   // what comes first in time comes first: the program kicks after 200 cycles, way 2 sends after 60
         Bench b;
         put(b, 0x100, Label(0x11));
         Words lower = {Ori(1, 0, 0x10)};
         lower.resize(200, L_NOP), lower.push_back(Kick(1));
-        b.Send(1, Together({Program(lower), {Mscal(0), 0x50000002}, Label(0x22)}));
+        b.Send(1, Together({Program(lower), {Mscal(0)}, Words(120, 0), {0x50000002}, Label(0x22)}));
         Check(label(b) == 0x11, "the later list is the last one");
     }
     {   // an interrupt that is wanted only after its cause
