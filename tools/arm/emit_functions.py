@@ -32,6 +32,7 @@ _FLAG = {'N': 8, 'Z': 4, 'C': 2, 'V': 1}
 _REG = re.compile(r'ARM_R\((\d+)\)( = (?!=))?')
 _FLAGS = re.compile(r'ARM_([NZCV])\b( = (?!=))?')
 SAVE, LOAD = '@SAVE@', '@LOAD@'
+_TICK = re.compile('@TICK:([0-9a-f]{8})@')         # (leaves=True: looks at the time before a jump back to that address)
 # unknown: computed jumps nobody could explain; bad: where a path met no instruction; missing: places code goes to that
 # aren't compiled; guesses: what flow.py decided by its looks, not by proof. Each a list of (function, address, ...)
 # refused: addresses a value points to that begin like a function and were left out all the same
@@ -47,6 +48,7 @@ class Options:
     start: int = 0                  # (movable) the address the image gives the module's start
     fold_constants: bool = True     # words in constant segments are read now, not while the game runs
     exact_flags: bool = False       # see above
+    leaves: bool = False            # threads share one host stack: see c->leave in runtime/arm/arm_functions.h
     comments: bool = False          # the instruction beside its C++
     per_file: int = 6000            # instructions
 
@@ -109,10 +111,11 @@ class _Function:
         self.leaders = {f.entry} | f.labels
         self.returns = sorted(f.doors)  # places inside it that can be entered: these, and the ones behind calls
         self.steps = {}
+        self.tops = set()               # (leaves) where loops begin, and where a call that chooses by a table comes back to
         for a in self.order:
             insn = f.code[a]
             after = f.next(a)
-            if (a in f.calls or a in f.links or insn.flow == 'computed-call') and a + insn.size in f.code and a + insn.size not in f.doors:
+            if (a in f.calls or a in f.links or insn.flow == 'computed-call' or options.leaves and insn.op == 'SVC') and a + insn.size in f.code and a + insn.size not in f.doors:
                 self.returns.append(a + insn.size)
         self.leaders.update(self.returns)
         for k, a in enumerate(self.order):
@@ -123,6 +126,7 @@ class _Function:
         self.cost = self._costs()
         for a in self.order:
             self.steps[a] = self._step(a)
+        self.returns += sorted(self.tops - set(self.returns) - {f.entry})
         self.saved_flags = 0            # flags somebody reads after this function returned (the program decides)
 
     # ---- one instruction ----
@@ -136,6 +140,15 @@ class _Function:
             cost[at] = cost.get(at, 0) + 1
             before = a
         return cost
+
+    def _back(self, a, to):
+        """What a jump back does first: others may want their turn"""
+        if to > a:
+            return ''
+        if not self.o.leaves:
+            return 'ARM_TICK(); '
+        self.tops.add(to)
+        return f'@TICK:{to:08x}@ '
 
     def _enter(self, key):
         """Go on in another function for good"""
@@ -156,6 +169,8 @@ class _Function:
             if a in f.tables:
                 s.lines += [LOAD, self._switch(a, 'c->r[15] & ~1u', None)]
                 s.next = list(f.tables[a])
+                if self.o.leaves:           # (the function called may be left, and comes back later by itself)
+                    self.tops.update(to for to in s.next if to in f.code)
             elif a in f.lost:       # (taken for a call that never comes back. If it does, the run ends there and says where)
                 s.lines += ['return;']
             else:
@@ -177,7 +192,7 @@ class _Function:
         elif insn.flow == 'jump':
             to = isa.target_of(insn, a, f.thumb)[0]
             if to in f.code:
-                s.lines = [f'{"ARM_TICK(); " if to <= a else ""}goto L_{to:08x};']
+                s.lines = [f'{self._back(a, to)}goto L_{to:08x};']
                 s.next = [to]
             else:                   # (no instruction is there: the run ends, and says where)
                 s.lines = [f'{{ {SAVE} c->r[15] = {_with_bit(ctx.address(to), state)}; return; }}']
@@ -222,6 +237,8 @@ class _Function:
         if s.test:
             s.flags_maybe, s.flags_set = s.flags_maybe | s.flags_set, 0
         if 'ARM_SWI(' in text:          # the system reads and writes the registers
+            if self.o.leaves:
+                s.lines = [f'c->r[15] = {back};'] + s.lines + ['if (c->leave) return;']
             s.lines = [SAVE] + s.lines + [LOAD]
             s.syncs = True
         elif 'ARM_UNDEF(' in text:      # (never comes back, but whoever looks at the crash wants to see them)
@@ -240,7 +257,7 @@ class _Function:
     def _switch(self, a, value, thumb):
         """Go to one of a table's targets. thumb None: the value is in c->r[15] and the state is saved"""
         start = self.o.start if self.o.movable else 0
-        cases = ' '.join(f'case 0x{t - start & 0xFFFFFFFF:08x}u: {"ARM_TICK(); " if t <= a else ""}goto L_{t:08x};'
+        cases = ' '.join(f'case 0x{t - start & 0xFFFFFFFF:08x}u: {self._back(a, t)}goto L_{t:08x};'
                          for t in self.f.tables[a] if t in self.f.code)
         moved = f'({value}) - base' if self.o.movable else value
         lost = 'return;' if thumb is None else f'{SAVE} ARM_TAIL_TO({_with_bit(value, thumb)});'
@@ -340,7 +357,7 @@ class _Function:
                 out.append(f'L_{a:08x}: k += {self.cost[a]};')
             save = self._save(dirty[a], s, entry_of)
             lines = [line.replace(SAVE, save).replace(LOAD, load + listed(s, a)) for line in s.lines]
-            lines = [line for line in lines if line.strip()]
+            lines = [_TICK.sub(lambda m: self._look(int(m[1], 16), dirty[a] | s.writes), line) for line in lines if line.strip()]
             note = ''
             if self.o.comments:
                 from arm import text
@@ -365,6 +382,17 @@ class _Function:
                 out.append(f'    goto L_{onward:08x};')
         out.append('}')
         return '\n'.join(out)
+
+    def _look(self, to, dirty):
+        """ARM_TICK with the registers in *c when time is up, and a way out"""
+        kept = self._stores(dirty, self.live[to] | self.saved_flags)
+        return (f'c->ticks -= k; k = 0; if (__builtin_expect(c->ticks < 0, 0)) {{ {kept} '
+                f'c->r[15] = {_with_bit(self.ctx.address(to), str(int(self.f.thumb)))}; c->code->tick(c); if (c->leave) return; }}')
+
+    @staticmethod
+    def _stores(dirty, flags):
+        return ' '.join([f'c->r[{n}] = r{n};' for n in range(15) if dirty >> n & 1] +
+                        [f'c->{n.lower()} = (uint8_t)f{n};' for n in 'NZCV' if flags & _FLAG[n] and dirty >> 16 & _FLAG[n]])
 
     @staticmethod
     def _after(dirty, s):
@@ -392,9 +420,7 @@ class _Function:
         if s.syncs:
             for n in s.next:
                 wanted |= self.live.get(n, 0)
-        parts = [f'c->r[{n}] = r{n};' for n in range(15) if dirty >> n & 1]
-        parts += [f'c->{n.lower()} = (uint8_t)f{n};' for n in 'NZCV' if wanted & _FLAG[n] and dirty >> 16 & _FLAG[n]]
-        return ' '.join(parts + ['c->ticks -= k; k = 0;'])
+        return ' '.join(filter(None, [self._stores(dirty, wanted), 'c->ticks -= k; k = 0;']))
 
 
 def _settle_flags(functions):

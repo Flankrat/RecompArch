@@ -6,11 +6,11 @@ Xbox, PlayStation, Switch Pro and most other controllers work by USB or Bluetoot
 connect them while playing. Buttons count by their **position**: the bottom button is always the
 same one, whatever is printed on it. Keyboard and mouse work too.
 
-To see what each button does in a GameCube or Wii game, open its **Properties > Settings > Input**.
+To see what each button does in a GameCube or Wii game, open its **Properties > Settings**, under **Controllers**.
 
 ## Change the buttons
 
-* **For one GameCube or Wii game:** in the same place, on the **Input** tab.
+* **For one GameCube or Wii game:** in the same place, under **Buttons** and **Keyboard and mouse**.
 * **For a controller port:** choose **Options > Controllers...** and press **Configure** beside the
   port. Click a control, then press the button you want. Right-click a control to add a second
   button or to clear it.
@@ -39,7 +39,7 @@ game's picture once: after a click elsewhere in the hub, the hub has the keyboar
 ## Motion
 
 Your normal controller stands in for the Wii Remote. The right stick or the mouse moves the pointer.
-In games made around swinging the Remote like a sword, buttons can do the swings; the **Input** tab
+In games made around swinging the Remote like a sword, buttons can do the swings; **Controllers** in the game's settings
 shows them.
 
 For real motion from a controller or phone, RecompArch can read a motion program that offers a "DSU"
@@ -50,9 +50,9 @@ sensors.
 ## Kinect games
 
 You don't need a Kinect. Kinect games are played with a normal controller unless you choose something
-else, and the **Input** tab lists which button makes which movement.
+else, and **Controllers** in the game's settings lists which button makes which movement.
 
-If you want to use your body, open the game's **Properties > Settings > Input** and look for
+If you want to use your body, open the game's **Properties > Settings** and look for
 **Kinect input**:
 
 | Choice | What it uses |

@@ -10,6 +10,8 @@
 #include <algorithm>
 #include <atomic>
 #include <cstdint>
+#include <cstdio>
+#include <cstdlib>
 #include <string>
 
 #include <windows.h>
@@ -75,6 +77,10 @@ LRESULT CALLBACK HandleStartupWindowMessage(HWND hwnd, UINT msg, WPARAM wp, LPAR
             return 0;
         }
         break;
+    case WM_GETMINMAXINFO:
+        // (Windows allows no window larger than the desktop; a test one may be, UiWindow_Create)
+        if (TestWindow_On()) reinterpret_cast<MINMAXINFO*>(lp)->ptMaxTrackSize = { 8192, 8192 };
+        break;
     case WM_CLOSE:
         s_quit = true;   // (the window stays; UiWindow_Destroy removes it)
         return 0;
@@ -102,6 +108,14 @@ void* UiWindow_Create(const char* title, int width, int height)
     {
         width = std::min(width, (int)((work.right - work.left) * 9 / 10));
         height = std::min(height, (int)((work.bottom - work.top) * 9 / 10));
+    }
+    // (test aid: RECOMP_UI_SIZE=<w>x<h> with RECOMP_TEST_WINDOW: exactly that inside, on any monitor)
+    if (int w = 0, h = 0; TestWindow_On() && getenv("RECOMP_UI_SIZE") && sscanf(getenv("RECOMP_UI_SIZE"), "%dx%d", &w, &h) == 2)
+    {
+        RECT r{ 0, 0, w, h };
+        AdjustWindowRect(&r, WS_OVERLAPPEDWINDOW, FALSE);
+        width = r.right - r.left;
+        height = r.bottom - r.top;
     }
     int x = work.left + std::max(0, (int)(work.right - work.left) - width) / 2;
     int y = work.top + std::max(0, (int)(work.bottom - work.top) - height) / 2;
