@@ -51,7 +51,13 @@
 #include <atomic>
 #include <chrono>
 #include <cmath>
+#include <condition_variable>
+#include <deque>
+#include <future>
+#include <cstdio>
+#include <cstdlib>
 #include <cstring>
+#include <string>
 #include <map>
 #include <mutex>
 #include <thread>
@@ -383,10 +389,12 @@ struct VertexAttr
 struct GLShader
 {
     GfxStage stage;
-    std::vector<uint8_t> spirv;       // until made into a program (on the GPU thread)...
+    std::vector<uint8_t> spirv;       // until made into a program (GPU thread or a shader worker)...
     std::string glsl;                 // ...or, for a native shader, its text (native_shader.h)
     GLuint program = 0;
     bool failed = false;
+    // who makes the program (ProgramState, below): program and failed are final once it is Done
+    std::atomic<int> state{ 0 };
     std::vector<Combined> textures;
     std::vector<VertexAttr> attrs;    // vertex shaders: what they read of HostVertex
 };
@@ -410,19 +418,71 @@ bool HostVertexElement(const char* name, unsigned index, VertexAttr& a)
     return true;
 }
 
-// Makes the program on the thread with the context (the first draw with the shader)
+// RECOMP_GL_CACHE_NONCE=1 (measurements only): every shader of this run is new to the driver's own
+// disk cache (NVIDIA's GLCache, Mesa's shader cache), so the time taken is a first start's. A
+// number unique to the run goes into each shader: a comment at the end of GLSL text, an
+// OpSourceExtension in SPIR-V (a debug instruction: it changes nothing the shader does).
+uint32_t CacheNonce()
+{
+    static const uint32_t nonce = []() -> uint32_t {
+        const char* v = std::getenv("RECOMP_GL_CACHE_NONCE");
+        if (!v || !*v || *v == '0') return 0;
+        uint64_t t = (uint64_t)std::chrono::steady_clock::now().time_since_epoch().count();
+        return (uint32_t)(t ^ (t >> 32)) | 1u;   // (never 0: 0 means off)
+    }();
+    return nonce;
+}
+
+// The SPIR-V module with "nonce<N>" as an OpSourceExtension, placed where the debug instructions
+// start: after the capabilities, extensions, imports, memory model, entry points and execution modes
+std::vector<uint32_t> SpirvWithNonce(const std::vector<uint8_t>& code, uint32_t nonce)
+{
+    std::vector<uint32_t> w(code.size() / 4);
+    std::memcpy(w.data(), code.data(), w.size() * 4);
+    size_t at = 5;   // (after the five header words)
+    while (at < w.size())
+    {
+        uint32_t op = w[at] & 0xffff, count = w[at] >> 16;
+        bool before = op == 17 || op == 10 || op == 11 || op == 14 || op == 15 || op == 16 || op == 331;
+        if (!before || count == 0) break;
+        at += count;
+    }
+    char text[16] = {};   // (a nul-terminated string padded to whole words: 15 bytes at most here)
+    std::snprintf(text, sizeof(text), "nonce%08x", nonce);
+    size_t words = std::strlen(text) / 4 + 1;
+    std::vector<uint32_t> ins(1 + words, 0);
+    ins[0] = (uint32_t)((1 + words) << 16) | 4u;   // OpSourceExtension
+    std::memcpy(&ins[1], text, std::strlen(text));
+    w.insert(w.begin() + (ptrdiff_t)std::min(at, w.size()), ins.begin(), ins.end());
+    return w;
+}
+
+thread_local bool t_shaderWorker = false;   // a thread of the shader workers below
+
+// Makes the program, on the thread with the context (the first draw with the shader) or on a shader
+// worker with a shared one; only by the thread that claimed it (Claim, below)
 bool BuildProgram(GLShader* sh)
 {
     if (sh->program) return true;
     if (sh->failed) return false;
+    // (timed: the driver's compile and link, which a draw waits for on this thread)
+    const auto t0 = std::chrono::steady_clock::now();
     GLuint s = glCreateShader(sh->stage == GfxStage::Vertex ? GL_VERTEX_SHADER : GL_FRAGMENT_SHADER);
     const bool native = !sh->glsl.empty();
+    const uint32_t nonce = CacheNonce();
     if (native)
     {
+        if (nonce) sh->glsl += "\n// nonce" + std::to_string(nonce) + "\n";
         const GLchar* text = sh->glsl.data();
         const GLint length = (GLint)sh->glsl.size();
         glShaderSource(s, 1, &text, &length);
         glCompileShader(s);
+    }
+    else if (nonce)
+    {
+        std::vector<uint32_t> w = SpirvWithNonce(sh->spirv, nonce);
+        glShaderBinary(1, &s, GL_SHADER_BINARY_FORMAT_SPIR_V, w.data(), (GLsizei)(w.size() * 4));
+        glSpecializeShader(s, "main", 0, nullptr, nullptr);
     }
     else
     {
@@ -459,11 +519,146 @@ bool BuildProgram(GLShader* sh)
         return false;
     }
     sh->program = p;
+    // (into the log, as Vulkan's "new pipeline made": the driver's part of a new effect's hitch;
+    // capped, so Android-sized logs keep their summaries)
+    const double ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
+    static std::atomic<int> logged{ 0 };
+    if (logged++ < 2000)
+        LOG_INFO("OpenGL: {} {} shader made in {:.2f} ms ({})", native ? "GLSL" : "SPIR-V", sh->stage == GfxStage::Vertex ? "vertex" : "pixel", ms,
+                 t_shaderWorker ? "a worker" : "drawing thread");
     sh->spirv.clear();
     sh->spirv.shrink_to_fit();
     sh->glsl.clear();
     sh->glsl.shrink_to_fit();
     return true;
+}
+
+// ------------------------------------------------------------ programs made off the drawing thread
+// As Dolphin's SharedContextAsyncShaderCompiler (VideoBackends/OGL/ProgramShaderCache.cpp): worker
+// threads, each with a context that shares the main one's objects (Window_GLCreateSharedContext),
+// compile and link the programs, so the drawing thread doesn't wait for the driver. A shader is
+// queued when it is made (Gfx_CreateShader), and again at the front when a draw wants it
+// (Gfx_PipelineReady). Each program is made once, by whichever thread claims it first: a worker,
+// or the drawing thread if a draw needs it before any worker started it (that is quicker than
+// waiting); a draw that needs one a worker is making waits for that worker.
+// On by default with native shaders (GLSL takes the driver about twice SPIR-V's time, DESIGN.md);
+// RECOMP_GL_COMPILE_THREADS=N sets the number of workers for both paths (0: off, as before).
+enum ProgramState : int
+{
+    kIdle = 0,       // nobody has asked for it
+    kQueued = 1,     // in a worker queue
+    kBuilding = 2,   // claimed: being made
+    kDone = 3,       // made, or failed (program 0)
+};
+std::mutex s_buildLock;                        // the queues; Done is set under it (s_doneCv)
+std::condition_variable s_buildCv, s_doneCv;   // work for the workers; a program done
+// a draw waits for these / made as they come / ubershaders' stand-ins (GfxReady::Later). A shader
+// can be in two (wanted by a draw after it was queued): whoever comes second finds it claimed.
+std::deque<GLShader*> s_buildUrgent, s_buildNormal, s_buildLater;
+std::atomic<int> s_buildWorkers{ 0 };   // workers running (set in Gfx_Init, before any draw)
+
+// Takes the job of making sh's program; false: another thread has it, or it is done
+bool Claim(GLShader* sh)
+{
+    int s = sh->state.load();
+    while (s == kIdle || s == kQueued)
+        if (sh->state.compare_exchange_weak(s, kBuilding)) return true;
+    return false;
+}
+
+void FinishProgram(GLShader* sh)
+{
+    {
+        std::lock_guard lk(s_buildLock);
+        sh->state.store(kDone, std::memory_order_release);
+    }
+    s_doneCv.notify_all();
+}
+
+void WaitProgram(GLShader* sh)
+{
+    std::unique_lock lk(s_buildLock);
+    s_doneCv.wait(lk, [sh] { return sh->state.load(std::memory_order_acquire) == kDone; });
+}
+
+// Into a worker queue (urgent: a draw wants it, at the front); nothing if it is claimed or done
+enum class BuildTier { Urgent, Normal, Later };
+void QueueProgram(GLShader* sh, BuildTier tier)
+{
+    if (!s_buildWorkers || !sh) return;
+    int s = kIdle;
+    // (a queued one goes into the urgent queue as well when a draw wants it)
+    if (!sh->state.compare_exchange_strong(s, kQueued) && !(s == kQueued && tier == BuildTier::Urgent)) return;
+    {
+        std::lock_guard lk(s_buildLock);
+        if (tier == BuildTier::Urgent) s_buildUrgent.push_back(sh);
+        else (tier == BuildTier::Normal ? s_buildNormal : s_buildLater).push_back(sh);
+    }
+    s_buildCv.notify_one();
+}
+
+// The program for a draw, on the drawing thread: made here if no worker has started it, waited for
+// if one has. false: there is none (refused by the driver)
+bool EnsureProgram(GLShader* sh)
+{
+    if (sh->state.load(std::memory_order_acquire) != kDone)
+    {
+        if (Claim(sh))
+        {
+            BuildProgram(sh);
+            FinishProgram(sh);
+        }
+        else
+            WaitProgram(sh);
+    }
+    return sh->program != 0;
+}
+
+void ShaderWorker(void* shared, std::promise<bool>* started)
+{
+    Thread_SetPriority(ThreadPriority::BelowNormal);
+    t_shaderWorker = true;
+    const bool ok = Window_GLMakeSharedCurrent(shared);
+    started->set_value(ok);   // (started is gone after this)
+    if (!ok) return;
+    for (;;)
+    {
+        GLShader* sh;
+        {
+            std::unique_lock lk(s_buildLock);
+            s_buildCv.wait(lk, [] { return !s_buildUrgent.empty() || !s_buildNormal.empty() || !s_buildLater.empty(); });
+            std::deque<GLShader*>& q = !s_buildUrgent.empty() ? s_buildUrgent : !s_buildNormal.empty() ? s_buildNormal : s_buildLater;
+            sh = q.front();
+            q.pop_front();
+        }
+        if (!Claim(sh)) continue;
+        BuildProgram(sh);
+        // (Dolphin: finished before another context uses it; some drivers lock up otherwise, and
+        // OpenGL makes an object's changes in one context safe to use in another only once complete)
+        glFinish();
+        FinishProgram(sh);
+    }
+}
+
+// On the thread with the main context current (Gfx_Init): the shared contexts made there, and
+// a worker started for each
+void StartShaderWorkers()
+{
+    static bool once = false;   // (their contexts live as long as the program)
+    if (once) return;
+    once = true;
+    int n = NativeShadersWanted() ? 2 : 0;
+    if (const char* v = std::getenv("RECOMP_GL_COMPILE_THREADS"); v && *v) n = std::clamp(std::atoi(v), 0, 8);
+    for (int i = 0; i < n; i++)
+    {
+        void* shared = Window_GLCreateSharedContext();
+        if (!shared) break;
+        std::promise<bool> started;
+        std::future<bool> ok = started.get_future();
+        std::thread(ShaderWorker, shared, &started).detach();
+        if (ok.get()) s_buildWorkers++;
+    }
+    if (n) LOG_INFO("OpenGL: {} of {} shader worker threads with shared contexts", s_buildWorkers.load(), n);
 }
 
 // ------------------------------------------------------------ drawing state
@@ -666,7 +861,7 @@ bool BindDrawState(const GfxDraw& d, bool quad)
 {
     auto* vs = (GLShader*)d.vs;
     auto* ps = (GLShader*)d.ps;
-    if (!BuildProgram(vs) || !BuildProgram(ps)) return false;
+    if (!EnsureProgram(vs) || !EnsureProgram(ps)) return false;
     ApplyTarget();
     if (s_viewportDirty)
     {
@@ -1111,10 +1306,43 @@ bool PresentToHub(GfxTexture* tex, float u0, float v0, float u1, float v1, int s
 // ------------------------------------------------------------ gfx.h
 const GfxCaps& Gfx_Caps() { return glb::s_caps; }
 
+// No pipeline objects: a pipeline here is its two programs. With shader workers (above) it is
+// ready when both are made; if they aren't, they are queued for the workers (a draw's at the
+// front) and the renderer draws with the ubershaders meanwhile. Without: ready (the draw makes
+// them, as before).
+bool Gfx_PipelineReady(const GfxPipelineDesc& d, GfxReady how)
+{
+    using namespace glb;
+    if (!s_buildWorkers) return true;
+    auto* vs = (GLShader*)d.vs;
+    auto* ps = (GLShader*)d.ps;
+    if (!vs || !ps) return false;
+    const bool vsDone = vs->state.load(std::memory_order_acquire) == kDone;
+    const bool psDone = ps->state.load(std::memory_order_acquire) == kDone;
+    if (vsDone && psDone) return true;   // (a refused one too: the draw then leaves itself out)
+    if (how != GfxReady::Peek)
+    {
+        const BuildTier tier = how == GfxReady::Later ? BuildTier::Later : BuildTier::Urgent;
+        if (!vsDone) QueueProgram(vs, tier);
+        if (!psDone) QueueProgram(ps, tier);
+    }
+    return false;
+}
+// The pipelines a game used before (renderer.cpp, two threads at start): their programs made by
+// the workers, this thread waiting. No workers: nothing (the first draw makes them).
+bool Gfx_PrecompilePipeline(const GfxPipelineDesc& d)
+{
+    using namespace glb;
+    if (!s_buildWorkers || !d.vs || !d.ps) return false;
+    auto* vs = (GLShader*)d.vs;
+    auto* ps = (GLShader*)d.ps;
+    QueueProgram(vs, BuildTier::Normal);
+    QueueProgram(ps, BuildTier::Normal);
+    WaitProgram(vs);
+    WaitProgram(ps);
+    return vs->program && ps->program;
+}
 // (glFlush: the commands so far go to the GPU without waiting; Dolphin's OGL backend does the same)
-// (no pipeline objects: the driver links programs when first used)
-bool Gfx_PrecompilePipeline(const GfxPipelineDesc&) { return false; }
-bool Gfx_PipelineReady(const GfxPipelineDesc&, GfxReady) { return true; }
 void Gfx_Kick()
 {
     using namespace glb;
@@ -1430,7 +1658,7 @@ bool Gfx_CompileShader(GfxStage stage, const std::string& source, const char* en
 bool Gfx_ShaderCodeValid(GfxStage, const std::vector<uint8_t>& code) { return Native_IsCode(code) ? Native_CodeValid(code) : Vkd3d_DXBCValid(code); }
 
 // DXBC -> SPIR-V for OpenGL (no OpenGL calls: worker threads make shaders too)
-GfxShader* Gfx_CreateShader(GfxStage stage, std::vector<uint8_t>& code)
+GfxShader* CreateShaderObject(GfxStage stage, std::vector<uint8_t>& code)
 {
     using namespace glb;
     auto* sh = new GLShader();
@@ -1564,6 +1792,15 @@ GfxShader* Gfx_CreateShader(GfxStage stage, std::vector<uint8_t>& code)
     sh->spirv.assign((const uint8_t*)spirv.code, (const uint8_t*)spirv.code + spirv.size);
     vkd3d_shader_free_shader_code(&spirv);
     return (GfxShader*)sh;
+}
+
+// The shader, and its program queued for the shader workers at once (if there are any), so it is
+// usually made before the first draw that needs it
+GfxShader* Gfx_CreateShader(GfxStage stage, std::vector<uint8_t>& code)
+{
+    GfxShader* sh = CreateShaderObject(stage, code);
+    glb::QueueProgram((glb::GLShader*)sh, glb::BuildTier::Normal);
+    return sh;
 }
 
 // ------------------------------------------------------------ drawing
@@ -1757,6 +1994,8 @@ bool Gfx_Init()
     s_dummy = G(gfx_gl::Gfx_CreateTexture(1, 1, 1, GfxFormat::RGBA8, 0, lv));
     GLenum err = glGetError();
     if (err != GL_NO_ERROR) LOG_WARN("OpenGL: error {:x} while starting", err);
+    // the programs' worker threads (this thread has the main context current)
+    StartShaderWorkers();
     return s_dummy != nullptr;
 }
 

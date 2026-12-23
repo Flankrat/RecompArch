@@ -172,6 +172,37 @@ void* Window_GLGetProcAddress(const char* name) { return (void*)SDL_GL_GetProcAd
 void Window_GLSwap() { SDL_GL_SwapWindow(s_playWindow); }
 void Window_GLSetSwapInterval(int interval) { SDL_GL_SetSwapInterval(interval); }
 
+// A context sharing the main one's objects (SDL makes a new context current where it is made, so
+// the main one is made current again). On its worker it is made current without a surface where
+// the driver allows that (EGL_KHR_surfaceless_context, GLX with ARB_create_context: Dolphin's
+// EGL contexts do the same), else on the game window: GLX lets a window be current in two threads,
+// EGL doesn't (then that worker isn't used).
+void* Window_GLCreateSharedContext()
+{
+    SDL_GLContext main = SDL_GL_GetCurrentContext();
+    SDL_Window* mainWindow = SDL_GL_GetCurrentWindow();
+    if (!main) return nullptr;
+    SDL_GL_SetAttribute(SDL_GL_SHARE_WITH_CURRENT_CONTEXT, 1);
+    SDL_GLContext c = SDL_GL_CreateContext(s_playWindow);
+    SDL_GL_SetAttribute(SDL_GL_SHARE_WITH_CURRENT_CONTEXT, 0);
+    if (!c)
+    {
+        LOG_WARN("OpenGL: no shared context for compiling shaders ({})", SDL_GetError());
+        return nullptr;
+    }
+    SDL_GL_MakeCurrent(mainWindow, main);
+    return c;
+}
+
+bool Window_GLMakeSharedCurrent(void* shared)
+{
+    if (!shared) return false;
+    if (SDL_GL_MakeCurrent(nullptr, (SDL_GLContext)shared)) return true;
+    if (SDL_GL_MakeCurrent(s_playWindow, (SDL_GLContext)shared)) return true;
+    LOG_WARN("OpenGL: a shader worker's context can't be made current ({})", SDL_GetError());
+    return false;
+}
+
 static void GLProbeOnMain(void* userdata)
 {
     GLProbe& r = *(GLProbe*)userdata;
