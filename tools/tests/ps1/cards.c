@@ -101,6 +101,6 @@ int main(void)
     put(next_file(entry[1]) == (int)entry[1]); put(entry[1][12]); put(next_file(entry[1]));
     put(file_rename("bu00:BATEST-00000TWO", "bu00:BATEST-00000NEW")); put(file_delete("bu00:BATEST-00000ONE")); put(first_file("bu00:*", entry[0]) != 0); put(entry[0][12]);
     put(file_undelete("bu00:BATEST-00000ONE")); fd = file_open("bu00:BATEST-00000ONE", 1); file_read(fd, in, 256); put(same(in, out, 256)); file_close(fd);
-    put(format("bu10:")); put(first_file("bu10:*", entry[0])); put(file_open("cdrom:X", 1)); put(last_error());
+    put(format("bu10:")); put(first_file("bu10:*", entry[0])); put(file_open("other:X", 1)); put(last_error());
     end();
 }

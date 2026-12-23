@@ -27,6 +27,7 @@
 #ifdef _WIN32
 #define WIN32_LEAN_AND_MEAN
 #include <windows.h>
+#include "../platform/quiet_load.h"
 #else
 #include <dlfcn.h>
 #endif
@@ -292,7 +293,7 @@ const PPCRegionCode* const* GameDll_Load(const GameInfo& game, const std::string
     // load it and find its entry point
     using InitFn = const PPCGameModule* (*)(const PPCHostApi*);
 #ifdef _WIN32
-    HMODULE lib = LoadLibraryW(path.wstring().c_str());
+    HMODULE lib = Platform_LoadLibraryQuiet(path.wstring().c_str());   // (no "Bad Image" box: quiet_load.h)
     InitFn init = lib ? (InitFn)GetProcAddress(lib, "RecompGame_Init") : nullptr;
     std::string why = lib ? "" : std::format("error {}", GetLastError());
 #else
@@ -355,7 +356,7 @@ PPCFunc GameDll_LoadPiece(const std::filesystem::path& path, std::string& error,
     using InitFn = PPCFunc (*)(const PPCHostApi*, const PPCGuestVars*, const char**);
     using CodeFn = const uint32_t* (*)();
 #ifdef _WIN32
-    HMODULE lib = LoadLibraryW(path.wstring().c_str());
+    HMODULE lib = Platform_LoadLibraryQuiet(path.wstring().c_str());   // (no "Bad Image" box: quiet_load.h)
     InitFn init = lib ? (InitFn)GetProcAddress(lib, "RecompHot_Init") : nullptr;
     CodeFn codeFn = lib ? (CodeFn)GetProcAddress(lib, "RecompHot_Code") : nullptr;
 #else

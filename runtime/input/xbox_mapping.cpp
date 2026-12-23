@@ -169,5 +169,5 @@ void XboxMapping_Rumble(int port, uint16_t low, uint16_t high)
     if (!g_config.rumble) low = high = 0;
     const Mapping m = Mapping_InUse(XboxPad_Kind(), port);
     int slot = m.custom ? PadSlot(m.device) : port;
-    if (slot >= 0) Pad_SetRumble(slot, low, high);
+    if (slot >= 0) Pad_SetRumble(slot, Gamepad_RumbleStrength(low), Gamepad_RumbleStrength(high));
 }

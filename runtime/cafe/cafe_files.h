@@ -4,7 +4,8 @@
 // they fill in a request, this carries it out on a host thread, and a guest thread is told at a guest
 // time that follows from the request alone, however fast or slow the PC's disk is.
 //
-// What a game sees: /vol/content, its own files, read-only; /vol/save, its saves, a folder on the PC.
+// What a game sees: /vol/content, its own files, read-only; /vol/save, its saves, a folder on the PC;
+// /vol/external01, the SD card, another one (homebrew).
 // Names are found whatever their upper and lower case, as on the console's own file system.
 #include <string>
 
@@ -23,11 +24,16 @@ namespace iosu::fsa { struct FSAShimBuffer; }
 
 namespace cafe
 {
-void InitializeFiles(const std::string& contentFolder, const std::string& saveFolder);
-void ResetFiles();                  // closes everything (the game has ended)
+// cardFolder: the PC's folder that is the SD card, empty: there is none
+void InitializeFiles(const std::string& contentFolder, const std::string& saveFolder, const std::string& cardFolder);
+bool HasCard();
+// Closes everything. cutOff: the game did not end itself; the player is told what became of a save it was at
+void ResetFiles(bool cutOff);
 // One per FSClient: its own current folder. Returns its handle, 0 when there are too many.
 sint32 OpenFileClient();
 void CloseFileClient(sint32 handle);
 // Carries out request->operationType. Then a guest thread calls callback(result, context).
 void SubmitFileRequest(iosu::fsa::FSAShimBuffer* request, MPTR callback, void* context);
+// The same for a guest thread that waits for the answer
+sint32 DoFileRequest(iosu::fsa::FSAShimBuffer* request);
 }
