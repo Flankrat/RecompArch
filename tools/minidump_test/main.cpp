@@ -190,6 +190,20 @@ static void Texts()
     CHECK(wide(u"/run/media/bob/usb") == u"/run/media/~~~/usb");
     CHECK(wide(u"data/media/intro.bik files\\Media\\x") == u"data/media/intro.bik files\\Media\\x");
     CHECK(narrow("data/media/intro.bik files\\Media\\x") == "data/media/intro.bik files\\Media\\x");
+    // a console game's own media and home folders after its drive's colon (original Xbox d:, 360 game:), and
+    // relative paths, doubled or JSON-doubled separators, and a word that only ends in "run"
+    for (const char* same : { "d:\\media\\x.wmv", "D:\\Media\\x.wmv", "game:\\media\\bgm.xma", "GAME:\\MEDIA\\BGM.XMA",
+                              "./media/x", "..\\media\\x", "data//media/x", "data\\\\media\\\\x", "rerun/media/x",
+                              "game:\\home\\x", "game:\\Home\\x", "hdd1:/home/x", "Z_:\\media\\x", "xz:\\media\\x" })
+    {
+        const std::string n8 = same;
+        CHECK(narrow(n8) == n8);
+        CHECK(wide(std::u16string(n8.begin(), n8.end())) == std::u16string(n8.begin(), n8.end()));
+    }
+    // but still: Wine's Z: in either case, quoted, doubled separators at a path's start, /run//media/, WSL's home
+    CHECK(narrow("z:\\media\\bob\\x \"/media/bob/x\" //media/bob/x /run//media/bob/x \\\\wsl$\\Debian\\home\\bob\\x") ==
+          "z:\\media\\~~~\\x \"/media/~~~/x\" //media/~~~/x /run//media/~~~/x \\\\wsl$\\Debian\\home\\~~~\\x");
+    CHECK(wide(u"\\\\?\\Z:\\MEDIA\\Bob\\x (/media/bob/x)") == u"\\\\?\\Z:\\MEDIA\\~~~\\x (/media/~~~/x)");
     // older Windows' folder name, still a link to Users
     CHECK(wide(u"C:\\Documents and Settings\\Bob Q\\x") == u"C:\\Documents and Settings\\~~~~~\\x");
     CHECK(narrow("\x01:\\documents and settings\\Bob\\x"s) == "\x01:\\documents and settings\\~~~\\x"s);
@@ -199,6 +213,7 @@ static void Texts()
     // paths written as an address (a file:// link, a URL in memory)
     CHECK(narrow("file:///C%3A%5CUsers%5CBob%20Q%5Cx C%3a%2fusers%2fBob%2fx") == "file:///C%3A%5CUsers%5C~~~~~~~%5Cx C%3a%2fusers%2f~~~%2fx");
     CHECK(wide(u"C%3A%5CUsers%5CBob%5Cx") == u"C%3A%5CUsers%5C~~~%5Cx");
+    CHECK(narrow("%5CUsers%2FBob%5Cx %2fusers%5cBob") == "%5CUsers%2F~~~%5Cx %2fusers%5c~~~");   // (the two kinds mixed)
     // the player's names before anybody's folder: in Japanese and Chinese code pages (932, 936, 950) a letter's
     // second byte can be 0x5C, a backslash (e.g. 83 5C). A name with a backslash in it stands for that here: hiding
     // anybody's folder first blanked only its first part, and then the name was no longer found to hide its rest
@@ -276,8 +291,14 @@ static void TextFiles()
     // what must stay
     for (const char* same : { "max 8 threads, MAX_PATH, Maximum, Climax, ReMax", "files\\Home\\menu.arc", "the users / homes of it", "", "C:\\Users\\",
                               "C:\\Windows\\x", "100%5", "%", "volume=80\n[pad1]\na=Button 0\n",
-                              "data/media/intro.bik files\\Media\\x C:\\OneDrive\\x" })
+                              "data/media/intro.bik files\\Media\\x C:\\OneDrive\\x",
+                              // (a console game's own media and home folders, relative paths, doubled and JSON separators)
+                              "d:\\media\\x.wmv D:\\Media\\x.wmv game:\\media\\bgm.xma GAME:\\MEDIA\\BGM.XMA",
+                              "./media/x ..\\media\\x data//media/x data\\\\media\\\\x rerun/media/x data%5Cmedia%5Cx",
+                              "game:\\home\\x game:\\Home\\x hdd1:/home/x xz:\\media\\x" })
         is(max, same, same);
+    is(max, "z:\\media\\zo\\x \"/media/zo/x\" /run//media/zo/x \\\\wsl$\\Debian\\home\\zo\\x %5Crun%5Cmedia%5Czo",
+       "z:\\media\\<user>\\x \"/media/<user>/x\" /run//media/<user>/x \\\\wsl$\\Debian\\home\\<user>\\x %5Crun%5Cmedia%5C<user>");
     PrivateNames nobody;   // (a Steam Deck, an Android phone)
     nobody.folders = { u"/home/deck", u"/data" };
     nobody.names = { u"steamdeck", u"deck", u"data" };
@@ -355,8 +376,9 @@ static size_t NameLeft(const Bytes& d)
 static DWORD WINAPI WriteDump(void* path)
 {
     HANDLE f = CreateFileW((const wchar_t*)path, GENERIC_WRITE, 0, nullptr, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
-    // the leftover once more in a stream of its own, wide and 8-bit, so that it is surely in the file wherever
-    // the compiler kept the stack's copies
+    // what a real dump held once in six runs: a path whose drive letter was written over (kLeftover), wide and
+    // 8-bit. Twice in the file: this array is on the dump thread's own stack, which the dump holds (as a real
+    // leftover would be), and it is handed over as a stream of its own too, so it is there whatever the stack holds
     char extra[64] = {};
     std::memcpy(extra, kLeftover, sizeof(kLeftover));
     for (size_t i = 0; kLeftover[i]; i++) extra[sizeof(kLeftover) + 2 + i] = (char)kLeftover[i];
@@ -378,19 +400,11 @@ static __declspec(noinline) int DumpMyself(const wchar_t* out)
     std::wmemcpy(capitals, wide, 400);
     CharUpperBuffW(capitals, 400);
     WideCharToMultiByte(CP_UTF8, 0, wide, -1, narrow, sizeof(narrow), nullptr, nullptr);
-    // and what a real dump held once in six runs: a path whose drive letter was written over (kLeftover)
-    volatile wchar_t leftWide[16] = {};
-    volatile char leftNarrow[16] = {};
-    for (int i = 0; kLeftover[i]; i++)
-    {
-        leftWide[i] = kLeftover[i];
-        leftNarrow[i] = (char)kLeftover[i];
-    }
     HANDLE t = CreateThread(nullptr, 0, WriteDump, (void*)out, 0, nullptr);
     WaitForSingleObject(t, INFINITE);
     DWORD ok = 0;
     GetExitCodeThread(t, &ok);
-    volatile wchar_t keep = wide[3] + capitals[3] + narrow[3] + leftWide[3] + leftNarrow[3];
+    volatile wchar_t keep = wide[3] + capitals[3] + narrow[3];
     return ok && keep ? 0 : 1;
 }
 
@@ -446,7 +460,8 @@ static void RealDump()
     // the planted leftover was there in both encodings and is gone; nor is any other account's name left
     CHECK(Has(before, std::u16string(u"\\Users\\Qzwx")) && Has(before, std::string("\\Users\\Qzwx")));
     {
-        // (how many copies were found: one each is the extra stream's, more are the stack's)
+        // (how many copies were found: one each is the extra stream's, the other WriteDump's array on the dump
+        // thread's stack. Both must be there, so that the cleaning is tried on a leftover in stack memory too)
         auto count = [&](const auto& s) {
             size_t n = 0;
             for (size_t at = Find(before, s); at != std::string::npos; n++)
@@ -457,8 +472,9 @@ static void RealDump()
             }
             return n;
         };
-        std::printf("the planted leftover before cleaning: %zu wide, %zu 8-bit copies\n", count(std::u16string(u"\\Users\\Qzwx")),
-                    count(std::string("\\Users\\Qzwx")));
+        const size_t wideCopies = count(std::u16string(u"\\Users\\Qzwx")), narrowCopies = count(std::string("\\Users\\Qzwx"));
+        std::printf("the planted leftover before cleaning: %zu wide, %zu 8-bit copies\n", wideCopies, narrowCopies);
+        CHECK(wideCopies >= 2 && narrowCopies >= 2);
     }
     CHECK(!Has(after, std::u16string(u"Qzwx")) && !Has(after, std::string("Qzwx")));
     if (const size_t at = NameLeft(after); at != std::string::npos)

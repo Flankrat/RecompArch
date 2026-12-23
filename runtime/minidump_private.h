@@ -13,8 +13,9 @@
 //    separator, any letter case; UTF-16, UTF-8 or the system's code pages), the name after any other
 //    \Users\ or \Documents and Settings\ whatever stands before it (a drive, a device, another PC, a
 //    drive letter written over, or nothing), also as an address writes it (%5CUsers%5C, %2FUsers%2F),
-//    after \home\ and \media\ as Linux and Wine write them (after a drive's colon, or in small letters;
-//    media also only at a path's start or in /run/media/),
+//    after \home\ and \media\ as Linux and Wine write them (after Wine's Z:, or in small letters and not after
+//    another drive's colon; media also only at a path's start or in /run/media/, not a game's d:\media\ or
+//    data/media/),
 //    the organisation in a work OneDrive's folder ("OneDrive - <org>"), and the account's, profile
 //    folder's, computer's and domain's names are overwritten with '~', character for character:
 //    nothing moves, so every offset in the file still fits.

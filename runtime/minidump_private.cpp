@@ -176,6 +176,25 @@ template <class C> void HideName(std::vector<uint8_t>& d, const std::basic_strin
     }
 }
 
+// Is the \home\ or \media\ (kind: 'h' or 'm') that starts at this byte one that Linux or Wine wrote, and not a
+// game's own folder (d:\media\x.wmv on an original Xbox, game:\media\bgm.xma on a 360, files\Home\menu.arc,
+// data/media/intro.bik, ./media/x)? Wine's root drive Z: in any letter case; else only in small letters as
+// Linux writes them, and media only at a path's start (no letter, digit, '.' or ':' before it) or after /run/.
+// What stands before is read from before all of the separators, so data//media/ is the same as data/media/
+template <class C> bool UnixParent(const std::vector<uint8_t>& d, size_t at, char kind)
+{
+    size_t start = at, h = at;   // start: where the separators begin; h: the folder's first letter
+    while (start >= sizeof(C) && IsSep(At<C>(d, start - sizeof(C)))) start -= sizeof(C);
+    while (IsSep(At<C>(d, h))) h += sizeof(C);
+    auto back = [&](size_t chars) { return start >= chars * sizeof(C) ? At<C>(d, start - chars * sizeof(C)) : C(0); };
+    const C before = back(1);
+    if (before == C(':') && Upper(back(2)) == C('Z') && !IsWord(back(3))) return true;   // Wine's Z:\home\, Z:\media\ ...
+    if (At<C>(d, h) != C(kind)) return false;                                         // (small letters only from here)
+    if (kind == 'h') return before != C(':');   // (\\wsl$\Debian\home\bob too, but not game:\home\x)
+    const bool afterRun = start >= 4 * sizeof(C) && MatchAt(d, start - 3 * sizeof(C), Text<C>("run")) == 3 && IsSep(back(4));
+    return afterRun || (!IsWord(before) && before != C('.') && before != C(':'));
+}
+
 // \Users\<name>, whoever it is and whatever stands before it (and Wine's \home\<name>): the name.
 // Nothing before it is asked for: a dump holds memory as it was, and a path's start can have been written
 // over by something else (a drive letter that is no letter any more, as recomparch_minidump_test found in
@@ -185,28 +204,20 @@ template <class C> void HideName(std::vector<uint8_t>& d, const std::basic_strin
 // address (%5CUsers%5C), and the organisation's name in a work OneDrive's folder ("OneDrive - Contoso").
 template <class C> void HideAnyUser(std::vector<uint8_t>& d)
 {
-    struct Parent { const char* text; bool unixOnly, encoded; };   // unixOnly: only as Linux or Wine writes it (see below)
+    struct Parent { const char* text; bool unixOnly, encoded; };   // unixOnly: only as Linux or Wine writes it (UnixParent)
     for (const Parent& parent : { Parent{ "\\users\\", false, false }, Parent{ "\\documents and settings\\", false, false },
                                   Parent{ "\\onedrive - ", false, false }, Parent{ "\\home\\", true, false },
                                   Parent{ "\\media\\", true, false }, Parent{ "%5cusers%5c", false, true },
-                                  Parent{ "%2fusers%2f", false, true } })
+                                  Parent{ "%2fusers%2f", false, true }, Parent{ "%5cusers%2f", false, true },
+                                  Parent{ "%2fusers%5c", false, true } })
     {
         const auto pattern = Text<C>(parent.text);
         for (size_t at = 0; at + sizeof(C) <= d.size(); at++)
         {
             const size_t n = MatchAt(d, at, pattern);
             if (!n) continue;
-            // (home and media only after a drive's colon, or in small letters as Linux writes them and at a path's
-            // start or after /run: not a game's files\Home\... or data/media/...)
-            if (parent.unixOnly)
-            {
-                size_t h = at;
-                while (IsSep(At<C>(d, h))) h += sizeof(C);
-                const C before = at >= sizeof(C) ? At<C>(d, at - sizeof(C)) : C(0);
-                const bool afterRun = at >= 3 * sizeof(C) && MatchAt(d, at - 3 * sizeof(C), Text<C>("run")) == 3;
-                const bool small = At<C>(d, h) == C(parent.text[1]) && (!IsWord(before) || afterRun || parent.text[1] == 'h');
-                if (!small && before != C(':')) continue;
-            }
+            // (home and media only as Linux or Wine writes them, not a game's own files: see UnixParent)
+            if (parent.unixOnly && !UnixParent<C>(d, at, parent.text[1])) continue;
             HideRest<C>(d, at + n * sizeof(C), parent.encoded);
         }
     }
@@ -352,6 +363,22 @@ struct TextCleaner
     {
         return at > 0 && IsWord(s[at - 1]) && !(at >= 3 && s[at - 3] == '%' && IsHex(s[at - 2]) && IsHex(s[at - 1]));
     }
+    // The \home\ or \media\ (kind 'h' or 'm') whose separators start here: Linux's or Wine's, as UnixParent has it
+    bool UnixParent(size_t at, char kind) const
+    {
+        size_t start = at;   // where the separators begin (also ones written as %5C or %2F)
+        while (true)
+            if (start >= 1 && IsSep(s[start - 1])) start--;
+            else if (start >= 3 && Sep(start - 3) == 3) start -= 3;
+            else break;
+        auto back = [&](size_t chars) { return start >= chars ? s[start - chars] : '\0'; };
+        const char before = back(1);
+        if (before == ':' && Upper(back(2)) == 'Z' && !IsWord(back(3))) return true;   // Wine's Z:\home\, Z:\media\ ...
+        if (s[at + Seps(at)] != kind) return false;                                     // (small letters only from here)
+        if (kind == 'h') return before != ':';
+        const bool afterRun = start >= 4 && Match(start - 3, "run") == 3 && (Sep(start - 4) || (start >= 6 && Sep(start - 6) == 3));
+        return afterRun || (!IsWord(before) && before != '.' && before != ':');
+    }
     // How many characters from here on match the pattern (0: it isn't here), as MatchAt has it
     size_t Match(size_t at, const std::string& pattern) const
     {
@@ -430,12 +457,8 @@ std::string Text_MakePrivate(const std::string& text, const PrivateNames& names)
             if (used || !t.Sep(at)) break;
             const size_t n = t.Match(at, parent), name = n ? t.NameLength(at + n) : 0;
             if (!name) continue;
-            // (home and media in small letters as Linux writes them, not a game's own files\Home\...; media only at a
-            // path's start, after a drive's colon or after /run, not data/media/...)
-            if (parent[1] == 'h' && text[at + t.Seps(at)] != 'h') continue;
-            if (parent[1] == 'm' && (text[at + t.Seps(at)] != 'm' ||
-                                     (t.WordBefore(at) && !(at >= 3 && t.Match(at - 3, "run") == 3))))
-                continue;
+            // (home and media only as Linux or Wine writes them, as UnixParent has it for dumps)
+            if ((parent[1] == 'h' || parent[1] == 'm') && !t.UnixParent(at, parent[1])) continue;
             out.append(text, at, n).append(kUser);
             used = n + name;
         }
