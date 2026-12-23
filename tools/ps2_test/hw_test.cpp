@@ -910,6 +910,36 @@ void TestPlantedFaults()
         b.Put(GIF_CTRL, 1), b.Wait();
         Check(b.Get(GIF_STAT) >> 24 == 0 && label(b) == 0, "gone after the reset");
     }
+    {   // a group of DIRECT that comes in pieces of under four words, and way 3 opens a packet between the pieces: the group's
+        // words wait (the last one in the store) and go whole and in order once the packet has ended
+        Bench b;
+        const auto fifo = [&](Words q) { Run(b.h, b.now), Write(b.h, 0x10005000, q.data(), 16), b.Wait(1000); }; // processor to VIF1
+        const Words direct = Label(0x46), three = Rows({{0, 0, 0x7F}, {0x45, ~0u, 0x62}});
+        fifo({0, 0x50000002, direct[0], direct[1]}); // NOP, DIRECT of two groups, half of the first
+        b.Packet(Words(three.begin(), three.begin() + 8)), b.Wait();
+        fifo({direct[2], direct[3], direct[4], direct[5]}); // the first group is whole now, but way 3's packet is open
+        fifo({direct[6], direct[7], 0, 0});
+        Check(label(b) == 0 && b.h.vif[1].inside, "DIRECT's group waits for way 3's packet");
+        b.Packet(Words(three.begin() + 8, three.end())), b.Wait();
+        Check(label(b) == 0x46 && !b.h.vif[1].inside && !b.h.chip.path[1].inside, "then both its groups go, the first one whole: label " + std::to_string(label(b)));
+    }
+    {   // lists that wait for the chip have a limit: a program of unit 1 kicks a list of 16 KB 70 times while the ways are stopped
+        // (PSE); 1 MB waits, the six kicks above that are dropped and counted, and what waits goes once the ways go again
+        Bench b;
+        Words list = {1023 | 0x8000, 1u << 28, 0xE, 0};
+        for (int n = 0; n < 1022; n++)
+            list.insert(list.end(), {0, 0, 0x7F, 0});
+        list.insert(list.end(), {0x47, ~0u, 0x62, 0});
+        std::memcpy(b.vu[1].mem, list.data(), 0x4000);
+        b.Put(GIF_CTRL, 8);
+        Words lower = {Ori(1, 0, 0)};
+        lower.insert(lower.end(), 70, Kick(1));
+        b.Send(1, Together({Program(lower), {Mscal(0), FLUSHE, MARK | 1}}));
+        Check(marked(b, 1) == 1 && b.h.gif.lost == 6 && b.h.gif.kicked.size() == (1u << 20),
+              "70 kicks, 1 MB waits: " + std::to_string(b.h.gif.kicked.size()) + " bytes, " + std::to_string(b.h.gif.lost) + " dropped");
+        b.Put(GIF_CTRL, 0), b.Wait(2000000);
+        Check(label(b) == 0x47 && b.h.gif.kicked.empty(), "and goes when the ways go again");
+    }
     // --- transfers ---
     {   // a register read inside its 16 bytes gives the bytes at that place
         Bench b;

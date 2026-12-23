@@ -66,6 +66,44 @@ static void TestKnownPlaces()
         const SnesPlace kind = snes_cartridge_place(&c, k.address, &offset);
         Check(kind == k.kind && offset == k.offset, "a known place", n++);
     }
+    // Super FX, from the mappings in MesenCE's Gsu constructor (b21adf2), written down by hand: 2 MB (Super FX 2, nothing at
+    // 80-FF), 1 MB (Super FX 1: 80-BF, C0-DF and F0-F1 repeat), 4 MB (80-BF from 2 MB on); 32 KB of the chip's RAM, 4 KB once
+    struct { uint32_t size, ram, address; SnesPlace kind; uint32_t offset; } fx[] = {
+        {0x200000, 0x8000, 0x008000, SNES_PLACE_ROM, 0},        {0x200000, 0x8000, 0x3FFFFF, SNES_PLACE_ROM, 0x1FFFFF},
+        {0x200000, 0x8000, 0x400000, SNES_PLACE_ROM, 0},        {0x200000, 0x8000, 0x5FFFFF, SNES_PLACE_ROM, 0x1FFFFF},
+        {0x200000, 0x8000, 0x013000, SNES_PLACE_NONE, 0},       {0x200000, 0x8000, 0x006000, SNES_PLACE_RAM, 0},
+        {0x200000, 0x8000, 0xBE7FFF, SNES_PLACE_RAM, 0x1FFF},   {0x200000, 0x8000, 0x3F6000, SNES_PLACE_NONE, 0},
+        {0x200000, 0x8000, 0x700000, SNES_PLACE_RAM, 0},        {0x200000, 0x8000, 0x71FFFF, SNES_PLACE_RAM, 0x7FFF},
+        {0x200000, 0x8000, 0x808000, SNES_PLACE_NONE, 0},       {0x200000, 0x8000, 0xC00000, SNES_PLACE_NONE, 0},
+        {0x200000, 0x8000, 0xF00000, SNES_PLACE_NONE, 0},       {0x200000, 0x8000, 0x600000, SNES_PLACE_NONE, 0},
+        {0x100000, 0x8000, 0x808000, SNES_PLACE_ROM, 0},        {0x100000, 0x8000, 0xC00000, SNES_PLACE_ROM, 0},
+        {0x100000, 0x8000, 0xDFFFFF, SNES_PLACE_ROM, 0xFFFFF},  {0x100000, 0x8000, 0xF00010, SNES_PLACE_RAM, 0x10},
+        {0x100000, 0x8000, 0xE00000, SNES_PLACE_NONE, 0},       {0x100000, 0x8000, 0x208000, SNES_PLACE_ROM, 0}, /* wraps */
+        {0x400000, 0x8000, 0x808000, SNES_PLACE_ROM, 0x200000}, {0x400000, 0x8000, 0xBFFFFF, SNES_PLACE_ROM, 0x3FFFFF},
+        {0x400000, 0x8000, 0xC00000, SNES_PLACE_NONE, 0},       {0x200000, 0x1000, 0x007000, SNES_PLACE_RAM, 0},
+        {0x200000, 0, 0x700000, SNES_PLACE_NONE, 0},            {0x200000, 0, 0x006000, SNES_PLACE_NONE, 0},
+    };
+    for (const auto& k : fx)
+    {
+        SnesCartridge c = {};
+        c.map = SNES_MAP_LOROM, c.chip = SNES_CHIP_SUPERFX, c.size = k.size, c.ram_size = k.ram;
+        uint32_t offset;
+        const SnesPlace kind = snes_cartridge_place(&c, k.address, &offset);
+        Check(kind == k.kind && offset == k.offset, "a known Super FX place", n++);
+    }
+    // Which Super FX cartridges the machine takes: a power-of-two program of 4 KB or more (MesenCE pads others, which isn't
+    // modelled), 4 KB or more of the chip's RAM, LoROM wiring
+    struct { uint32_t size, ram; SnesMap map; int taken; } take[] = {
+        {0x200000, 0x8000, SNES_MAP_LOROM, 1}, {0x100000, 0x1000, SNES_MAP_LOROM, 1}, {0x80000, 0x10000, SNES_MAP_LOROM, 1},
+        {0x180000, 0x8000, SNES_MAP_LOROM, 0}, {0x200000 + 0x1000, 0x8000, SNES_MAP_LOROM, 0}, {0x200000, 0x800, SNES_MAP_LOROM, 0},
+        {0x200000, 0x8000, SNES_MAP_HIROM, 0}, {0x800, 0x8000, SNES_MAP_LOROM, 0},
+    };
+    for (const auto& k : take)
+    {
+        SnesCartridge c = {};
+        c.map = k.map, c.chip = SNES_CHIP_SUPERFX, c.size = k.size, c.ram_size = k.ram;
+        Check(snes_cartridge_known(&c) == k.taken, "a Super FX cartridge taken or refused", n++);
+    }
 }
 
 static void TestSmooth()

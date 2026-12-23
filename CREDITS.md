@@ -149,6 +149,13 @@ under GPL-2.0-or-later is tagged `last-gpl2-or-later`); see
 
     Not used: PPSSPP's `PrxDecrypter.h` (its header says GPL version 2.0 without "or later"), libkirk's `SHA1.c`/`SHA1.h` (no
     licence statement of their own), `amctrl.c` (encrypted game data and downloads), and every key table.
+- **[JPCSP](https://github.com/jpcsp/jpcsp)** (GPL-3.0-or-later): PSP downloaded games with the player's own files
+  (`runtime/install/psp_npdrm/npdrm.cpp`, `runtime/install/psp_npdrm.h`): the BB MAC and BB cipher of
+  `src/jpcsp/crypto/AMCTRL.java`, `PGD.java`'s `DecryptPGD` and `DRM.java`'s licence-file / act.dat steps
+  (`GetKeyFromRif`, `DecryptActdat`, `GetConsoleKey`), commit 00ac4d6d, ported to C++. Every value JPCSP keeps in
+  `KeyVault.java` (and `DRM.java`'s own table) was removed: the steps read them by name from the player's key file.
+  `KeyVault.java` itself is not used; KIRK commands 4 and 7 run on libkirk's AES with the player's KIRK rows instead of
+  JPCSP's `KIRK.java`. Notices: `data/licenses/psp-decrypt.txt`. Not used: PPSSPP's `amctrl.c` (no licence statement).
 - **[powerpc-rs](https://github.com/encounter/powerpc-rs)** (formerly ppc750cl) by Luke Street
   (MIT OR Apache-2.0, used here under MIT): the recompiler's PowerPC instruction tables,
   `tools/ppc_isa.py`, are generated from its `isa.yaml` (commit 4643ee0: the base set, the
@@ -364,7 +371,7 @@ Their licence ships in the app's `licenses/` folder (`androidx-material-kotlin-L
 | Toolkit | Used for | Licence |
 |---|---|---|
 | [ReXGlue SDK](https://github.com/rexglue/rexglue-sdk) | Xbox 360 core (`cores/x360`): codegen and runtime (kernel, XAM, Xenos GPU, XMA audio, input); derived from [Xenia](https://github.com/xenia-project/xenia) | BSD-3-Clause (its `rexglue` command-line tool: GPL-2.0-or-later); the libraries it bundles keep their own licences (its `licenses/` folder): among them glslang and Vulkan-Headers with Apache-2.0 code, FFmpeg and libmspack (LGPL-2.1) |
-| Azahar (the continuation of the Citra emulator) | Nintendo 3DS family (`runtime/n3ds`, in the source only, not in the program yet): the reference for how the console behaves. Followed so far, in our own code: which part of a game file is the game, how its code is laid out and unpacked, how homebrew is relocated, and a thread's first floating-point settings (its `ncch_container.cpp`, `3dsx.cpp`, `thread.cpp`, commit 47578f8); the graphics chip's shader programs compiled ahead (`tools/n3ds/pica_shader.py`, `runtime/n3ds/gpu`) do what its shader interpreter does (`video_core/shader/shader_interpreter.cpp`, quirks included), use its number type and are compared with it (`tools/n3ds_test/pica_shader_check`); the instruction layout is 3dbrew's, as also in nihstro (BSD-3-Clause, by Tony Wasserka, in Azahar's externals) | GPL-3.0-or-later (some files GPL-2.0-or-later) |
+| Azahar (the continuation of the Citra emulator) | Nintendo 3DS family (`runtime/n3ds`, in the source only, not in the program yet): the reference for how the console behaves. Followed so far, in our own code: which part of a game file is the game, how its code is laid out and unpacked, how homebrew is relocated, a thread's first floating-point settings, and what the tables of a game's code modules mean (its `ncch_container.cpp`, `3dsx.cpp`, `thread.cpp`, `cro_helper.cpp`, commit 47578f8); the graphics chip's shader programs compiled ahead (`tools/n3ds/pica_shader.py`, `runtime/n3ds/gpu`) do what its shader interpreter does (`video_core/shader/shader_interpreter.cpp`, quirks included), use its number type and are compared with it (`tools/n3ds_test/pica_shader_check`); the instruction layout is 3dbrew's, as also in nihstro (BSD-3-Clause, by Tony Wasserka, in Azahar's externals) | GPL-3.0-or-later (some files GPL-2.0-or-later) |
 | [xboxrecomp](https://github.com/sp00nznet/xboxrecomp) | original Xbox core (`cores/xbox`): x86-to-C pipeline and runtime (kernel, the graphics chip's command reader and rasteriser, input), only the files `cores/xbox/toolkit-files.txt` lists | MIT; its APU library comes from [xemu](https://github.com/xemu-project/xemu), LGPL-2.1-or-later, and holds, as xemu does, David Bryant's decoder from [ADPCM-XQ](https://github.com/dbry/adpcm-xq) (BSD-3-Clause, `licenses/xboxrecomp-ADPCM-XQ.txt`) and the state variable filter by Steve Harris and andy@vellocet from the [SWH plugins](https://github.com/swh/ladspa) (GPL) |
 | [nxdk](https://github.com/XboxDev/nxdk), its `lib/xboxkrnl/xboxkrnl.exe.def` by Stefan Schmidt | the original Xbox kernel's functions by number and name (`cores/xbox/toolkit/tools/xbe_parser/kernel_exports.py`, written from it at commit `112f0f4a5207`), and with their kinds and argument sizes (`cores/xbox/kernel/xk_numbers.c`, the same commit) | CC0-1.0 |
 | [Beetle PSX](https://github.com/libretro/beetle-psx-libretro) by the libretro team, a continuation of [Mednafen](https://mednafen.github.io)'s PlayStation module by the Mednafen Team | PlayStation core (in development, in no release): processor, picture, sound, disc drive, controllers. Fetched at a fixed commit with our patches (`tools/ps1/fetch_core.py`, which lists what is left out); 30 files that had lost their copyright notice get it back from Mednafen 1.32.1 and five of PGXP's from its author's other files; 13 files that were split off from Mednafen's get the notice of the file they come from; twelve files whose authors give no licence sentence are not used, with small files of our own in their place | GPL-2.0-or-later; its disc code has parts by Carsten Gnoerlich (from dvdisaster) and Andreas Mueller (GPL-2.0-or-later); PGXP by iCatButler (GPL-2.0-or-later); its helpers (`libretro-common`) MIT. Both texts lie next to the program: `licenses/Beetle-PSX-COPYING.txt`, `licenses/libretro-common-LICENSE.txt` |
@@ -425,7 +432,14 @@ RecompArch.
 xboxrecomp's MIT-licensed `templates/new-game` (its licence is in `cores/xbox/LICENSE-xboxrecomp`).
 `cores/xbox/toolkit/` holds RecompArch's own reader of an Xbox program's header (MIT), which takes
 the place of xboxrecomp's and keeps its interface, and the kernel's names from nxdk (CC0-1.0).
-`cores/xbox/kernel/` holds the seam to RecompArch's own kernel functions (MIT) and nxdk's list of exports (CC0-1.0).
+`cores/xbox/kernel/` holds RecompArch's own kernel functions and the seam to them (MIT) and nxdk's list of exports (CC0-1.0).
+The functions (`xk_group1.c`, `xk_group3.c`) were written in a closed folder, from a note on what the console does, by a
+writer who hadn't seen xboxrecomp's. The notes took facts, no code and no text, from: nxdk's headers (CC0-1.0) and
+libraries (MIT); Microsoft's public driver documentation (CC BY 4.0); Microsoft's Open Specification
+[MS-ERREF] (codes and names of status values; the error number that belongs to each was asked of a running Windows)
+and, for one of these numbers, [MS-CIFS];
+FIPS 180-4 and RFC 2104; the results in Cxbx-Reloaded's `xbox_kernel_test_suite` (GPL-3.0) and one behaviour from
+Cxbx-Reloaded (GPL-2.0-or-later); and xboxdevwiki.net with the Xbox-Linux project's description of the management chip.
 The patches in `cores/xbox/patches/` are changes to xboxrecomp's files and carry those files'
 licences: `0001-raster-depth-plane`, `0002-self-suspend-early-resume`, `0003-raster-stencil`,
 `0006-present-hook`, `0008-kernel-log-path`, `0009-posix-get-thread-id` (the thread ID on
@@ -593,11 +607,14 @@ the points and the look at the title are RecompArch's own.
 ### The SNES as a whole (in development, `runtime/retro_mesen/`)
 
 The SNES (`runtime/retro_mesen`) runs on the picture chip, memory transfers, timers and sound chip of
-[MesenCE](https://github.com/nesdev-org/MesenCE) (b21adf2, GPL-3.0-or-later, Copyright (C) 2014-2026 Sour, 2026 contributors): the build downloads the 54
+[MesenCE](https://github.com/nesdev-org/MesenCE) (b21adf2, GPL-3.0-or-later, Copyright (C) 2014-2026 Sour, 2026 contributors), and on its Super FX
+(`Core/SNES/Coprocessors/GSU/`, with `BaseCoprocessor.h`) for cartridges that have one: the build downloads the 61
 files listed in `cmake/mesen.cmake`, unchanged. With them come miniz (public domain, unlicense.org) and
 magic_enum (MIT, Daniil Goncharov). `snes_machine.cpp` is derived from MesenCE's `Core/SNES/SnesConsole.cpp`, `SnesCpu.cpp`, `Spc.cpp`,
-`SnesControlManager.cpp` and `Input/SnesController.cpp`; `mesen_rest.h` gives MesenCE's names to parts written for RecompArch. MesenCE's
-processors aren't used, and its two files with data out of the console (the sound chip's table and start-up program) are never downloaded. In their place stand
+`SnesControlManager.cpp`, `Input/SnesController.cpp` and, for the Super FX's pages and clock, `BaseCartridge.cpp`; `mesen_rest.h` gives MesenCE's
+names to parts written for RecompArch. The Super FX's wiring in `runtime/snes/snes_cartridge.c` and `tools/snes/cartridge.py` follows the mappings
+of MesenCE's `Gsu.cpp`, and its RAM size and battery rule those of `BaseCartridge.cpp`. MesenCE's
+65816 and SPC700 aren't used, and its two files with data out of the console (the sound chip's table and start-up program) are never downloaded. In their place stand
 `runtime/snes/smooth4.c` and `runtime/snes/snes_boot.c`, written for RecompArch. When the 65816 goes on after WAI follows bsnes and MesenCE. So do the pointers
 of its (d,X) in emulation, and the read its two-cycle instructions make before an interrupt.
 
@@ -611,6 +628,12 @@ and magic_enum (MIT, Daniil Goncharov). `nes_machine.cpp` and `nes_boards.cpp` a
 and `nes_left_out.h` give MesenCE's names to parts written for RecompArch. The colours are calculated from the signal's measured
 heights ([NESdev wiki](https://www.nesdev.org/wiki/NTSC_video)). MesenCE's processor and palettes aren't used, and its files with data out of a
 console or a cartridge's chip are never downloaded.
+
+The hub plays NES games through `runtime/retro_mesen/nes_family.cpp` (RecompArch's own, on the family kit of `runtime/retro/`); it
+is hidden until a game has been played through the hub itself (`RECOMP_UNFINISHED_CONSOLES=1` shows it). Next to the program,
+`licenses/` holds MesenCE's licence (`MesenCE-LICENSE.txt`, fetched with its files) and where its source is (`MesenCE-SOURCE.txt`),
+blip_buf's (`blip_buf-LICENSE.txt`, LGPL-2.1: the same library and text as melonDS's `blip-buf/license.txt`) and magic_enum's notice
+(`magic_enum-LICENSE.txt`, kept in `data/licenses/`). miniz is public domain and needs none.
 
 ### Sega Genesis / Mega Drive (in development, `runtime/retro_sega/`, `tools/genesis/`, `tools/sega_test/`)
 
