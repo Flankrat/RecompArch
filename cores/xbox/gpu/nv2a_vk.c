@@ -146,7 +146,7 @@ static Depth *s_z;
 /* what the last batch uploaded, reused while the revision stands */
 static uint32_t s_prog_rev, s_const_rev, s_prog_at, s_const_at, s_inputs, s_inputs_rev, s_inputs_slot;
 static struct {
-    uint64_t frames, draws, passes, tex_made, tex_updated, tex_freed, surf_updated, surf_dropped, waited, tex_checked, tex_bytes, pipes, snaps, surf_as_tex, skipped, vtx_bytes, sets;
+    uint64_t frames, draws, passes, tex_made, tex_updated, tex_freed, surf_updated, surf_dropped, surf_kept, waited, tex_checked, tex_bytes, pipes, snaps, surf_as_tex, skipped, vtx_bytes, sets;
     double gpu_ms, gpu_best;
     uint32_t bad_fmt[16], nbad;
 } s_st;
@@ -572,6 +572,8 @@ static int surface_check(Surface *s)
 static Surface *surface_for(const Nv2aRawTarget *t)
 {
     Surface *s = surface_at(t->surface.color_va);
+    Image old;     /* a re-created surface's old image: what the graphics card drew there (retired, alive FRAMES frames) */
+    uint32_t coming = 0, keep = 0;
     int swz = ((t->format >> 8) & 0xF) == 2;
     uint32_t bpp = t->surface.bytes_per_pixel, w, h, i;
     int five = bpp == 2 && ((t->format & 0xF) == 1 || (t->format & 0xF) == 2); /* X1R5G5B5 */
@@ -584,6 +586,12 @@ static Surface *surface_for(const Nv2aRawTarget *t)
     if (s && s->im.w == w && s->im.h >= h && s->im.fmt == f && s->swizzled == swz) { surface_check(s); return s; }
     pass_end();
     lock();
+    memset(&old, 0, sizeof old);
+    if (s) coming = s->coming; /* (same address: its pictures on their way to guest memory still land there) */
+    if (s && !s->swizzled && !swz && s->im.fmt == f && s->im.w == w) { /* the same render target, only taller: keep its picture */
+        old = s->im;
+        keep = 1;
+    }
     if (!s) {
         for (i = 0; i < s_nsurf && s_surf[i].va; i++) {}
         if (i == s_nsurf && s_nsurf < 64) s_nsurf++;
@@ -595,14 +603,32 @@ static Surface *surface_for(const Nv2aRawTarget *t)
     }
     s->va = t->surface.color_va;
     s->bpp = bpp; s->pitch = t->surface.pitch; s->swizzled = swz;
-    s->known_ok = s->shown = s->coming = 0;
+    s->known_ok = s->shown = 0;
+    s->coming = coming; /* (a picture of it still on its way to guest memory: show_thread hashes it when it lands) */
     s->frame = s_frame;
     unlock();
     make_image(&s->im, w, h, 1, f, VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_SAMPLED_BIT, 0);
     if (s_failed) return NULL;
-    if (!swz) copy_guest_in(s); /* what the game (or a movie) put there before */
-    s->known = guest_hash(s);
-    s->known_ok = 1;
+    if (!swz) copy_guest_in(s); /* what the game (or a movie) put there before (runs first: in the upload buffer) */
+    if (keep && old.img) { /* then, after everything already drawn into the old image, its picture on top */
+        VkImageCopy c;
+        memset(&c, 0, sizeof c);
+        c.srcSubresource.aspectMask = c.dstSubresource.aspectMask = VK_IMAGE_ASPECT_COLOR_BIT;
+        c.srcSubresource.layerCount = c.dstSubresource.layerCount = 1;
+        c.extent.width = old.w < w ? old.w : w;
+        c.extent.height = old.h < h ? old.h : h;
+        c.extent.depth = 1;
+        barrier(s_f->cmd);
+        vkCmdCopyImage(s_f->cmd, old.img, VK_IMAGE_LAYOUT_GENERAL, s->im.img, VK_IMAGE_LAYOUT_GENERAL, 1, &c);
+        barrier(s_f->cmd);
+        s_st.surf_kept++;
+    }
+    lock();
+    if (!s->coming) {
+        s->known = guest_hash(s);
+        s->known_ok = 1;
+    }
+    unlock();
     s->written = 1;
     return s;
 }

@@ -148,6 +148,10 @@ for frame in range(2):
     m = odd + common + surface(RT, 128, 128, 512) + texture(TEX, 64, 64, 256)
     m += [(0x1D90, 0xFF202020), (0x1D8C, 0xFFFFFF00), (0x1D94, 0xF3)] + [(0x1B04, 0x12 << 8 | 1 << 16)] + quad(11)
     m += surface(FB, 640, 480, 2560) + [(0x1D90, 0xFF204060), (0x1D94, 0xF3)] + quad(0)
+    if '--reshape' in sys.argv and frame == 1:
+        # the picture's surface grows (a taller clip) in the middle of the last frame: the graphics card makes it a new image,
+        # which must keep the clear and the square drawn so far (Sonic Riders' menus lost them: black and white flicker)
+        m += [(0x204, 500 << 16)]
     m += [(0x304, 1), (0x344, 0x302), (0x348, 0x303), (0x1E70, 0), (0x17FC, 5), (0x1810, 2 << 24 | 4), (0x17FC, 0), (0x1E70, 1), (0x304, 0)]
     # mark a square in the stencil, then draw the render target where the mark is not
     m += [(0x32C, 1), (0x364, 0x207), (0x368, 1), (0x36C, 0xFF), (0x360, 0xFF), (0x370, 0x1E00), (0x374, 0x1E00), (0x378, 0x1E01), (0x358, 0), (0x30C, 0), (0x35C, 0),
