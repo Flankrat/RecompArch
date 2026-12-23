@@ -241,6 +241,11 @@ static void Instructions()
     auto zero = [](ScuDsp& d) { d.z = true; };
     { auto& d = One(0x920FFFFE, zero); EQ(d.rx, 0); }                                                // NZ: no
     { auto& d = One(0x930FFFFE, zero); EQ(d.rx, 0xFFFFFFFE); }                                       // Z: yes
+    auto busy = [](ScuDsp& d) { d.t0_until = -1000; };
+    { auto& d = One(0x9347FFFE, busy); EQ(d.rx, 0xFFFFFFFE); }                                       // T0, a DMA runs: yes
+    { auto& d = One(0x9247FFFE, busy); EQ(d.rx, 0); }                                                // NT0: no
+    { auto& d = One(0x9347FFFE, zero); EQ(d.rx, 0); }                                                // T0, none runs: no
+    { auto& d = One(0x9247FFFE, zero); EQ(d.rx, 0xFFFFFFFE); }                                       // NT0: yes
     auto at10 = [](ScuDsp& d) { d.pc = 0x11; d.prog[0x11] = 0x12345678; };
     // jumps change where the instruction AFTER the next comes from: the next is fetched already
     { auto& d = One(0xD0000020, at10); EQ(d.next, 0x12345678); EQ(d.next_slot, 0x11); EQ(d.pc, 0x20); }
@@ -250,6 +255,7 @@ static void Instructions()
     { auto& d = One(0xE0000000, loop); EQ(d.pc, 7); EQ(d.lop, 0); scudsp::Step(d, 0xE0000000, false);
       EQ(d.pc, 8); EQ(d.lop, 0xFFF); }                                                               // BTM
     { auto& d = One(0xE8000000, loop); EQ(d.next_looped, 1); }                                       // LPS
+    { auto& d = One(0, [](ScuDsp& d) { d.next_looped = true; }); EQ(d.lop, 0xFFF); }                 // the repeat's end: 12 bits
     { auto& d = One(0xF8000000, loop); EQ(d.end, 1); EQ(g_console.irq, 1); EQ(d.Running(), 0); }     // ENDI
     { auto& d = One(0x40000000, ap(5, 6)); EQ(d.ac, 5); EQ(d.cycles, -2); }                          // undefined: time only
     // DMA: into a bank (address kept with H), out of one with the length from RAM, steps of 8
@@ -303,6 +309,13 @@ static void Programs(bool compiled)
         Start(d);
         Finish(d);
         EQ(c.Get(0x14000), sum);
+        // the CPU puts an ENDI over the first instruction: the old program mustn't run again
+        c.Put(0x14000, 0);
+        ScuDspWrite(d, 0x80, 1u << 15);
+        ScuDspWrite(d, 0x84, 0xF8000000);
+        Start(d);
+        Finish(d);
+        EQ(c.Get(0x14000), 0);
     }
     { // reload.dsp: once with new instructions
         PowerOn(d, c);
