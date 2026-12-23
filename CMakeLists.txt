@@ -1866,8 +1866,10 @@ if(LINUX)
 endif()
 if(MACOS)
     # SDL3 and MoltenVK lie beside the program, where it looks for them (@loader_path: the folder
-    # of the file that loads them, macOS's $ORIGIN)
-    set_target_properties(RecompArch PROPERTIES BUILD_RPATH "@loader_path" INSTALL_RPATH "@loader_path"
+    # of the file that loads them, macOS's $ORIGIN); in the app bundle (tools/package_macos.py) in
+    # Contents/Frameworks, the place Apple gives libraries there
+    set(_macos_rpath "@loader_path;@loader_path/../Frameworks")
+    set_target_properties(RecompArch PROPERTIES BUILD_RPATH "${_macos_rpath}" INSTALL_RPATH "${_macos_rpath}"
                                                 BUILD_WITH_INSTALL_RPATH ON)
     add_custom_command(TARGET RecompArch POST_BUILD
         COMMAND ${CMAKE_COMMAND} -E copy_if_different $<TARGET_SONAME_FILE:SDL3-shared> ${RECOMP_MOLTENVK_LIB} $<TARGET_FILE_DIR:RecompArch>

@@ -13,6 +13,11 @@ name: macOS
 
 on:
   workflow_dispatch:
+    inputs:
+      keep_package:
+        description: Keep the app for a day, for a tester with a Mac (not a release)
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -100,6 +105,36 @@ jobs:
       - name: The console test program, as a player's game
         if: always()
         run: python tools/console_test/run_test.py --exe out/RecompArch --llvm "$LLVM_BIN" --kit "$RUNNER_TEMP/kit" --seconds 90
+
+      # The app a player would get (tools/package_macos.py), tried where it can be: started from the
+      # bundle with a home folder of its own, building and playing the test program there. After
+      # that every file in the bundle must still be the one that was signed.
+      - name: The app
+        run: |
+          python tools/package_macos.py --zip
+          mkdir "$RUNNER_TEMP/unpacked" "$RUNNER_TEMP/home"
+          ditto -x -k dist/publish-macos/RecompArch-*-macos-arm64.zip "$RUNNER_TEMP/unpacked"
+          app="$RUNNER_TEMP/unpacked/RecompArch.app"; data="$RUNNER_TEMP/home/Library/Application Support/RecompArch"
+          plutil -lint "$app/Contents/Info.plist"; du -sh "$app"; otool -L "$app/Contents/MacOS/RecompArch"
+          iconutil -c iconset "$app/Contents/Resources/RecompArch.icns" -o "$RUNNER_TEMP/icon.iconset"; ls -l "$RUNNER_TEMP/icon.iconset"
+          mkdir -p "$data"
+          HOME="$RUNNER_TEMP/home" python tools/console_test/run_test.py --exe "$app/Contents/MacOS/RecompArch" \
+            --hub "$data" --llvm "$LLVM_BIN" --kit "$app/Contents/Resources" --seconds 90
+          (cd /; HOME="$RUNNER_TEMP/home" RECOMP_UI_SHOT="$RUNNER_TEMP/app.bmp" RECOMP_MUTE=1 \
+            "$app/Contents/MacOS/RecompArch" --nobox > "$RUNNER_TEMP/app.txt" 2>&1) &
+          for i in $(seq 60); do sleep 1; kill -0 $! 2>/dev/null || break; done
+          kill -9 $! 2>/dev/null || true
+          tail -20 "$RUNNER_TEMP/app.txt"; test -s "$RUNNER_TEMP/app.bmp"
+          ls "$data"
+          python tools/package_macos.py --verify "$app"
+
+      - name: Keep the app for a day
+        if: inputs.keep_package
+        uses: actions/upload-artifact@v4
+        with:
+          name: RecompArch-macos-arm64-test
+          path: dist/publish-macos/RecompArch-*-macos-arm64.zip
+          retention-days: 1
 
       # The hub itself: its window drawn on Metal, a picture of it saved, and closed again
       # (RECOMP_UI_SHOT, runtime/ui/launcher.cpp). The only game in it is the test program.

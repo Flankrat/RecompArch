@@ -93,6 +93,7 @@ void Log_Write(int level, const std::string& text)
     if (level > 1 && getenv("UPDATE_TEST_LOG")) std::printf("    log: %s\n", text.c_str());
 }
 fs::path Platform_ExeDir() { return s_root; }
+fs::path Platform_UserDir() { return s_root; }
 fs::path Platform_ExePath() { return s_root / "RecompArch"; }
 std::vector<std::string> s_started;
 bool Platform_ExecProgram(const fs::path& target, const std::vector<std::string>& args, const fs::path&, std::string&)

@@ -14,7 +14,7 @@ It is the Linux build's desktop side with the Android build's ARM64 rules:
 | Game code | `<game>.dylib`, made by the same scripts with LLVM's clang and `ld64.lld` alone. It uses nothing of Apple's SDK, so a player needs no Xcode. The linker signs it "ad hoc" (without an identity), which macOS asks of all code on Apple silicon |
 
 Not there: Xbox and Xbox 360 games, the webcam, the Kinect, connecting Wii Remotes over
-Bluetooth, the overlay's OpenGL and Direct3D paths, updates, an app bundle.
+Bluetooth, the overlay's OpenGL and Direct3D paths, updates.
 
 ## Building
 
@@ -37,6 +37,19 @@ the console's keys built in, and RecompArch includes none.
 
 LLVM's project has published no macOS build of the release the other systems use, so macOS has a
 pin of its own (`LLVM_VERSION_MACOS` in `tools/fetch_toolchain.py`), of the same series.
+
+## The app
+
+`python3 tools/package_macos.py --zip` makes `dist/publish-macos/RecompArch.app` of a finished build and
+packs it. It carries everything that builds the games' code, so a player installs nothing else.
+
+- **Games, saves and settings** are in `~/Library/Application Support/RecompArch`, never inside the
+  app: its signature covers every file in it, and an update replaces the whole app. (A program that
+  is not in an `.app`, such as `out/RecompArch`, keeps them beside itself, as on the other systems.)
+- **The signature is "ad hoc"**, checksums without a name. Apple silicon runs nothing without one, but
+  Apple hasn't looked at the app: macOS warns about a downloaded copy, and the player has to allow it
+  once under System Settings > Privacy & Security.
+- `python3 tools/package_macos.py --verify <app>` says whether every file is still as it was signed.
 
 ## Testing without a game
 
