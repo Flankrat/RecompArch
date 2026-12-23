@@ -236,8 +236,14 @@ jobs:
       - name: recomparch_kernel_test
         run: out/recomparch_kernel_test
 
+      - name: recomparch_cafe_test
+        run: out/recomparch_cafe_test
+
       - name: recomparch_hw_test
         run: out/recomparch_hw_test
+
+      - name: recomparch_n3ds_test
+        run: out/recomparch_n3ds_test
 
       - name: recomparch_steam_test
         run: out/recomparch_steam_test
@@ -245,8 +251,18 @@ jobs:
       - name: recomparch_patch_test
         run: out/recomparch_patch_test
 
+      # files damaged on purpose, and random damage for 40 seconds, through the program's readers
+      - name: recomparch_damaged_test
+        run: out/recomparch_damaged_test
+
+      - name: recomparch_fuzz
+        run: out/recomparch_fuzz --seconds 40
+
       - name: recomparch_app_rename_test
         run: out/recomparch_app_rename_test
+
+      - name: recomparch_update_test
+        run: out/recomparch_update_test out/RecompArch-Updater
 
       - name: recomparch_gamedll_test
         run: out/recomparch_gamedll_test
@@ -254,15 +270,27 @@ jobs:
       - name: recomparch_m68k_test
         run: out/recomparch_m68k_test
 
+      - name: recomparch_z80_test
+        run: out/recomparch_z80_test
+
       - name: recomparch_family_test
         run: out/recomparch_family_test
 
       - name: recomparch_platform_test
         run: out/recomparch_platform_test
 
+      - name: recomparch_minidump_test
+        run: out/recomparch_minidump_test
+
       - name: recomparch_cng_test (Windows)
         if: runner.os == 'Windows'
         run: out/recomparch_cng_test
+
+      - name: recomparch_irq_test
+        run: out/recomparch_irq_test
+
+      - name: recomparch_gx_fifo_test
+        run: out/recomparch_gx_fifo_test
 
       - name: recomparch_stack_test (Windows)
         if: runner.os == 'Windows'
@@ -270,6 +298,10 @@ jobs:
 
       - name: recomparch_renderer_test
         run: out/recomparch_renderer_test
+
+      # the generated shaders in GLSL, compiled with glslang (RECOMP_NATIVE_SHADERS)
+      - name: recomparch_native_shader_test
+        run: out/recomparch_native_shader_test data/shadercache
 
       - name: recomparch_motion_test
         run: out/recomparch_motion_test

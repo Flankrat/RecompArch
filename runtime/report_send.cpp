@@ -5,6 +5,7 @@
 #include "crash_report.h"
 #include "game.h"
 #include "log.h"
+#include "minidump_private.h"
 #include "version.h"
 #include "install/releases.h"
 #include "platform/platform.h"
@@ -192,6 +193,9 @@ sentry_value_t BeforeSend(sentry_value_t event, sentry_hint_t*, void* data)
 {
     auto& x = *(SendExtras*)data;
     sentry_value_remove_by_key(event, "debug_meta");
+    // sentry-native makes up an ID for this installation, keeps it and adds it to every event as its
+    // user, which would tie one player's reports together: not sent
+    sentry_value_remove_by_key(event, "user");
     if (!x.minidump && !sentry_value_is_null(x.stack.frames))
     {
         sentry_value_t exc = sentry_value_new_exception(x.kind.c_str(), x.what.c_str());
@@ -391,16 +395,28 @@ bool ReportSend_Send(const fs::path& dir, const std::string& note, std::string& 
     std::string text = ReadText(dir / "report.txt");
     SendExtras extras;
     extras.minidump = std::find(r.files.begin(), r.files.end(), kMinidump) != r.files.end();
+    // whoever wrote it (an older version left the paths in): cleaned now, or it isn't sent
+    if (std::string why; extras.minidump && !Minidump_MakePrivateFile(dir / kMinidump, PrivateNames_Here(), why))
+    {
+        LOG_WARN("report {}: minidump.dmp isn't sent, paths couldn't be taken out of it ({})", Utf8(dir.filename()), why);
+        extras.minidump = false;   // (stack.txt becomes the stack trace instead)
+    }
     extras.kind = r.kind;
     extras.what = r.what;
     extras.stack = ReadStack(ReadText(dir / "stack.txt"));
     sentry_options_set_before_send(o, BeforeSend, &extras);
+    // sentry-native's own folder. When a send doesn't finish it leaves the report in there and sends it
+    // along with the next one: the folder older versions used can hold reports not cleaned as above, so it
+    // goes and another name is used.
+    std::error_code gone;
+    fs::remove_all(ReportsDir() / ".sentry", gone);
+    const fs::path sentryDir = ReportsDir() / ".sending";
 #ifdef _WIN32
-    sentry_options_set_database_pathw(o, (Platform_UserDir() / "crash_reports" / ".sentry").c_str());
+    sentry_options_set_database_pathw(o, sentryDir.c_str());
     for (const std::string& f : r.files)
         if (f != kMinidump) sentry_options_add_attachmentw(o, (dir / fs::path(std::u8string((const char8_t*)f.c_str()))).c_str());
 #else
-    sentry_options_set_database_path(o, (Platform_UserDir() / "crash_reports" / ".sentry").string().c_str());
+    sentry_options_set_database_path(o, sentryDir.string().c_str());
     for (const std::string& f : r.files)
         if (f != kMinidump) sentry_options_add_attachment(o, (dir / f).string().c_str());
     // the program's own transport (above); it sends while sentry_capture_event runs

@@ -1,8 +1,9 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // The OpenGL backend of gfx.h (RECOMP_GFX=opengl: Linux, for machines without Vulkan), with
 // the context (video.h's Video_Init) and presentation. As Dolphin's VideoBackends/OGL, the
-// renderer's draws go straight to an OpenGL 4.5 core context; unlike Dolphin's, which writes
-// its own GLSL, the shaders are the same HLSL as every other backend:
+// renderer's draws go straight to an OpenGL 4.5 core context. With native shaders on
+// (shader_language.h), the generated shaders are GLSL the driver compiles, as Dolphin's; otherwise
+// they are the same HLSL as every other backend:
 //   - HLSL -> DXBC with vkd3d-shader (the shader cache's files are D3D11's and Vulkan's), then
 //     DXBC -> SPIR-V for OpenGL (vkd3d-shader's OpenGL 4.5 environment), loaded with
 //     glShaderBinary + glSpecializeShader (GL 4.6, or ARB_gl_spirv on 4.5: Mesa's drivers,
@@ -27,6 +28,8 @@
 //     if it laps the GPU (Reserve), else orphaned (glNamedBufferData) when full.
 // Bindings: uniform blocks 0 (vertex b0) and 1 (pixel b0); texture units as above.
 #include "gfx.h"
+#include "native_shader.h"
+#include "shader_language.h"
 #include "shadergen.h"
 #include "vertex_loader.h"
 #include "video.h"
@@ -81,7 +84,7 @@ namespace glb
     X(glCheckNamedFramebufferStatus) X(glBindFramebuffer) X(glBlitNamedFramebuffer) X(glDeleteFramebuffers)            \
     X(glCreateVertexArrays) X(glBindVertexArray) X(glEnableVertexArrayAttrib) X(glDisableVertexArrayAttrib)            \
     X(glVertexArrayAttribFormat) X(glVertexArrayAttribIFormat) X(glVertexArrayAttribBinding)                           \
-    X(glVertexArrayVertexBuffer) X(glVertexArrayElementBuffer) X(glCreateShader) X(glShaderBinary) X(glGetShaderiv)    \
+    X(glVertexArrayVertexBuffer) X(glVertexArrayElementBuffer) X(glCreateShader) X(glShaderSource) X(glCompileShader) X(glShaderBinary) X(glGetShaderiv)    \
     X(glGetShaderInfoLog) X(glDeleteShader) X(glCreateProgram) X(glProgramParameteri) X(glAttachShader)                \
     X(glDetachShader) X(glLinkProgram) X(glGetProgramiv) X(glGetProgramInfoLog) X(glDeleteProgram)                     \
     X(glCreateProgramPipelines) X(glBindProgramPipeline) X(glUseProgramStages) X(glDrawElements) X(glDrawArrays)       \
@@ -162,6 +165,8 @@ decltype(&::glSpecializeShader) glb_glSpecializeShader = nullptr;
 #define glVertexArrayVertexBuffer glb_glVertexArrayVertexBuffer
 #define glVertexArrayElementBuffer glb_glVertexArrayElementBuffer
 #define glCreateShader glb_glCreateShader
+#define glShaderSource glb_glShaderSource
+#define glCompileShader glb_glCompileShader
 #define glShaderBinary glb_glShaderBinary
 #define glGetShaderiv glb_glGetShaderiv
 #define glGetShaderInfoLog glb_glGetShaderInfoLog
@@ -378,22 +383,30 @@ struct VertexAttr
 struct GLShader
 {
     GfxStage stage;
-    std::vector<uint8_t> spirv;       // until made into a program (on the GPU thread)
+    std::vector<uint8_t> spirv;       // until made into a program (on the GPU thread)...
+    std::string glsl;                 // ...or, for a native shader, its text (native_shader.h)
     GLuint program = 0;
     bool failed = false;
     std::vector<Combined> textures;
     std::vector<VertexAttr> attrs;    // vertex shaders: what they read of HostVertex
 };
 
-// The vertex element an input semantic reads, and its format
-bool HostVertexElement(const char* name, unsigned index, VertexAttr& a)
+// A vertex element's format (its location in the shader still to be set), and the element an input
+// semantic reads
+VertexAttr AttrOfElement(uint32_t e)
 {
-    int e = Gfx_VertexElement(name, index);
-    if (e < 0) return false;
+    VertexAttr a;
     if (e < 4) a = { 0, 3, GL_FLOAT, GL_FALSE, GL_FALSE, (GLuint)e };
     else if (e < 6) a = { 0, 4, GL_UNSIGNED_BYTE, GL_TRUE, GL_FALSE, (GLuint)e };
     else if (e < 14) a = { 0, 2, GL_FLOAT, GL_FALSE, GL_FALSE, (GLuint)e };
     else a = { 0, 3, GL_UNSIGNED_INT, GL_FALSE, GL_TRUE, (GLuint)e };
+    return a;
+}
+bool HostVertexElement(const char* name, unsigned index, VertexAttr& a)
+{
+    int e = Gfx_VertexElement(name, index);
+    if (e < 0) return false;
+    a = AttrOfElement((uint32_t)e);
     return true;
 }
 
@@ -403,8 +416,19 @@ bool BuildProgram(GLShader* sh)
     if (sh->program) return true;
     if (sh->failed) return false;
     GLuint s = glCreateShader(sh->stage == GfxStage::Vertex ? GL_VERTEX_SHADER : GL_FRAGMENT_SHADER);
-    glShaderBinary(1, &s, GL_SHADER_BINARY_FORMAT_SPIR_V, sh->spirv.data(), (GLsizei)sh->spirv.size());
-    glSpecializeShader(s, "main", 0, nullptr, nullptr);
+    const bool native = !sh->glsl.empty();
+    if (native)
+    {
+        const GLchar* text = sh->glsl.data();
+        const GLint length = (GLint)sh->glsl.size();
+        glShaderSource(s, 1, &text, &length);
+        glCompileShader(s);
+    }
+    else
+    {
+        glShaderBinary(1, &s, GL_SHADER_BINARY_FORMAT_SPIR_V, sh->spirv.data(), (GLsizei)sh->spirv.size());
+        glSpecializeShader(s, "main", 0, nullptr, nullptr);
+    }
     GLint ok = 0;
     glGetShaderiv(s, GL_COMPILE_STATUS, &ok);
     if (!ok)
@@ -412,7 +436,7 @@ bool BuildProgram(GLShader* sh)
         char log[1024] = {};
         glGetShaderInfoLog(s, sizeof(log), nullptr, log);
         static int n = 0;
-        if (n++ < 20) LOG_ERROR("OpenGL: a SPIR-V shader was refused: {}", log);
+        if (n++ < 20) LOG_ERROR("OpenGL: a {} shader was refused: {}", native ? "GLSL" : "SPIR-V", log);
         glDeleteShader(s);
         sh->failed = true;
         return false;
@@ -437,6 +461,8 @@ bool BuildProgram(GLShader* sh)
     sh->program = p;
     sh->spirv.clear();
     sh->spirv.shrink_to_fit();
+    sh->glsl.clear();
+    sh->glsl.shrink_to_fit();
     return true;
 }
 
@@ -832,6 +858,8 @@ bool CreateContext()
     }
     s_caps.logicOp = true;
     s_caps.bcTextures = HasExtension("GL_EXT_texture_compression_s3tc");
+    s_caps.nativeShaders = ShaderLanguage::GlslOpenGL;
+    s_caps.nativeCodeIsText = true;
     s_caps.clipDistance = true;   // (gl_ClipDistance: core since 3.0, at least 8 of them)
     // ARM's own Mali driver (GL_VENDOR "ARM", as Dolphin's DriverDetails detection: Mesa's
     // Panfrost on a Mali reports another vendor and doesn't have the bug): its shader compiler's
@@ -1386,14 +1414,20 @@ void Gfx_ReleaseReadback(GfxReadback* rb)
 
 // ------------------------------------------------------------ shaders: HLSL -> DXBC -> SPIR-V
 // The same DXBC as D3D11 and Vulkan: the shader cache's files are shared between them
-const char* Gfx_ShaderTag(GfxStage stage) { return stage == GfxStage::Vertex ? "vs_5_0" : "ps_5_0"; }
-
-bool Gfx_CompileShader(GfxStage stage, const std::string& hlsl, const char* entry, std::vector<uint8_t>& code, std::string& error)
+// (native shaders aren't cached: GfxCaps::nativeCodeIsText)
+const char* Gfx_ShaderTag(GfxStage stage)
 {
-    return Vkd3d_CompileHLSL(stage, hlsl, entry, code, error);
+    if (ShaderIsGlsl()) return stage == GfxStage::Vertex ? "glsl_vs" : "glsl_ps";
+    return stage == GfxStage::Vertex ? "vs_5_0" : "ps_5_0";
 }
 
-bool Gfx_ShaderCodeValid(GfxStage, const std::vector<uint8_t>& code) { return Vkd3d_DXBCValid(code); }
+bool Gfx_CompileShader(GfxStage stage, const std::string& source, const char* entry, std::vector<uint8_t>& code, std::string& error)
+{
+    if (Native_IsGlsl(source)) return Native_CompileGlsl(stage, source, false, code, error);
+    return Vkd3d_CompileHLSL(stage, source, entry, code, error);
+}
+
+bool Gfx_ShaderCodeValid(GfxStage, const std::vector<uint8_t>& code) { return Native_IsCode(code) ? Native_CodeValid(code) : Vkd3d_DXBCValid(code); }
 
 // DXBC -> SPIR-V for OpenGL (no OpenGL calls: worker threads make shaders too)
 GfxShader* Gfx_CreateShader(GfxStage stage, std::vector<uint8_t>& code)
@@ -1401,6 +1435,24 @@ GfxShader* Gfx_CreateShader(GfxStage stage, std::vector<uint8_t>& code)
     using namespace glb;
     auto* sh = new GLShader();
     sh->stage = stage;
+    if (Native_IsCode(code))   // (native_shader.h: the text; its bindings are shader_language.cpp's)
+    {
+        const NativeShaderHeader& header = Native_Header(code);
+        const NativeShaderInterface& shape = header.shaderInterface;
+        sh->glsl.assign((const char*)Native_Payload(code), header.payloadBytes);
+        for (uint32_t element = 0; element < GfxVtx_Elements; element++)
+        {
+            if (!(shape.vertexInputs & (1u << element))) continue;
+            VertexAttr a = AttrOfElement(element);
+            a.location = element;
+            sh->attrs.push_back(a);
+        }
+        for (uint32_t i = 0; i < 8; i++)
+            if (shape.textures & (1u << i)) sh->textures.push_back({ i, i == 1 && (shape.textures & kNativeTexture1UsesSampler0) ? 0 : i, i });
+        // the XF memory: t0 of a vertex shader, t8 of a pixel shader; no sampler
+        if (shape.readsXf) sh->textures.push_back(stage == GfxStage::Vertex ? Combined{ 0, ~0u, kVertexUnitBase } : Combined{ 8, ~0u, 8 });
+        return (GfxShader*)sh;
+    }
     vkd3d_shader_code dxbc{ code.data(), code.size() };
     vkd3d_shader_visibility vis = stage == GfxStage::Vertex ? VKD3D_SHADER_VISIBILITY_VERTEX : VKD3D_SHADER_VISIBILITY_PIXEL;
     vkd3d_shader_compile_option options[] = { { VKD3D_SHADER_COMPILE_OPTION_API_VERSION, VKD3D_SHADER_API_VERSION_1_19 } };
@@ -1712,8 +1764,8 @@ bool Gfx_Init()
 // SPIR-V shaders CreateContext asks for, from a context of its own (Window_GLProbe)
 bool Probe(std::string& why)
 {
-    // (the shaders go through vkd3d-shader: Windows loads it, gx/vkd3d_util.h)
-    if (!Vkd3d_Load(why)) return false;
+    // (without native shaders they go through vkd3d-shader: Windows loads it, gx/vkd3d_util.h)
+    if (!NativeShadersWanted() && !Vkd3d_Load(why)) return false;
     GLProbe p = Window_GLProbe();
     std::string version = std::to_string(p.major) + "." + std::to_string(p.minor);
     if (!p.context) why = "no OpenGL 4.5 core context";
