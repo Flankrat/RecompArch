@@ -332,6 +332,8 @@ static void print_guest_context(void *rip)
 typedef struct MCPXAPUState MCPXAPUState;
 extern MCPXAPUState *mcpx_apu_init_standalone(uint8_t *ram_ptr);
 extern MCPXAPUState *g_apu_state;
+extern void mcpx_apu_dsp_ep_window(void *window);   /* (toolkit patch 0024) */
+extern int nv2a_console_fixes;   /* (0021) 1: what patches 0022 to 0029 put right is on */
 void xbox_OhciInit(void);   /* xboxrecomp src/usb/ohci.h: the USB host controller model */
 
 static LONG CALLBACK veh_handler(PEXCEPTION_POINTERS ep)
@@ -537,6 +539,8 @@ int ra_xbox_boot_run(const char *save_dir)
      * base. */
     if (getenv("RECOMP_AC97_READY")) {
         g_apu_state = mcpx_apu_init_standalone((uint8_t *)xbox_GetMemoryBase());
+        /* (the encode processor's memories, where its program is loaded: patch 0024) */
+        if (nv2a_console_fixes) mcpx_apu_dsp_ep_window((void *)(uintptr_t)(0xFE850000u + (uintptr_t)xbox_GetMemoryOffset()));
         fprintf(stderr, "[BOOT] emulated APU %s\n",
                 g_apu_state ? "up" : "FAILED to initialise");
     }
