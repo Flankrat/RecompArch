@@ -2,7 +2,7 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 """A PSP game's code as C, for the library the running console loads (families/psp/compiled.cpp).
 
-  python tools/psp/recompile.py --out LIBRARY [--missed FILE] [--work FOLDER] [--llvm FOLDER] [--jobs N] PROGRAM [MODULE...]
+  python tools/psp/recompile.py --out LIBRARY [--missed FILE] [--work FOLDER] [--llvm FOLDER] [--jobs N] [--target SYSTEM] PROGRAM [MODULE...]
 
 PROGRAM  a package (EBOOT.PBP) or a plain program (PRX, ELF). MODULE: modules it loads while it runs
 --missed what earlier sessions ran without compiled code ("module address" a line: psp_play's missed=FILE)
@@ -142,6 +142,7 @@ def main():
     ap.add_argument('--missed')
     ap.add_argument('--work')
     ap.add_argument('--llvm')
+    ap.add_argument('--target', help='windows, linux or android (default: this PC)')
     ap.add_argument('--jobs', type=int, default=4)
     a = ap.parse_args()
     import build_rom_code as build
@@ -160,7 +161,7 @@ def main():
         return save(files, out_dir)
     build.CORES = {**build.CORES, 'core_psp': {**CORE, 'recompile': all_of_them}}
     sys.argv = ['build_rom_code.py', '--core', 'core_psp', '--rom', a.program, '--out', a.out, '--jobs', str(a.jobs),
-                *(x for option, value in (('--missed', a.missed), ('--work', a.work), ('--llvm', a.llvm)) if value for x in (option, value))]
+                *(x for option, value in (('--missed', a.missed), ('--work', a.work), ('--llvm', a.llvm), ('--target', a.target)) if value for x in (option, value))]
     return build.main()
 
 
