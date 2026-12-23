@@ -300,7 +300,7 @@ void TestSfo()
               t.Text("TITLE") == "A title" && t.Text("VERSIONX") == "ab",
           "PARAM.SFO: an unused entry: " + why);
     const Bytes unused = Sfo_Write(t);
-    Check(Sfo_Read(unused.data(), unused.size(), again) && again.Text("TITLE_ID").empty() && again.Find("TITLE_ID")->room == 16 && again.Text("TITLE") == "A title",
+    Check(Sfo_Read(unused.data(), unused.size(), again) && again.Find("TITLE_ID") && again.Text("TITLE_ID").empty() && again.Find("TITLE_ID")->room == 16 && again.Text("TITLE") == "A title",
           "PARAM.SFO: an unused entry written and read again");
     v = good;
     v[20 + 1 * 16 + 4] = 0; // PARENTAL_LEVEL: a number always has 4 bytes
