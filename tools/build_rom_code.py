@@ -174,8 +174,9 @@ def build(a, progress):
     with open(rsp, 'w', encoding='utf-8') as f:
         f.write('\n'.join('"' + obj_of(s).replace('\\', '/') + '"' for s in files))
     # (the same linker and options as a big console's game: a Mach-O library on macOS, signed ad hoc)
+    # (run_linker: lld in the library's folder, so a "%" in a folder's name does no harm; rsp holds full paths)
     cmd, linker = dll.link_command(llvm, a.target, tmp, ['@' + rsp])
-    r = subprocess.run(cmd, executable=linker, capture_output=True, text=True)
+    r = dll.run_linker(cmd, linker, tmp)
     if r.returncode:
         print((r.stdout + r.stderr)[:4000], flush=True)
         return 'linking the game\'s code failed (see the log)'

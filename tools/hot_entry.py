@@ -285,8 +285,8 @@ def build(src, out, gen, target, llvm_dir):
             raise RuntimeError(f'{os.path.basename(s)} did not compile:\n{r.stderr[:3000]}')
         objs.append(obj)
     tmp = out + '.tmp'
-    cmd, linker = b.link_command(llvm, target, tmp, objs)
-    r = subprocess.run(cmd, executable=linker, capture_output=True, text=True)
+    cmd, linker = b.link_command(llvm, target, tmp, [os.path.abspath(o) for o in objs])
+    r = b.run_linker(cmd, linker, tmp)
     if r.returncode:
         raise RuntimeError(f'link failed:\n{(r.stdout + r.stderr)[:3000]}')
     for o in objs:

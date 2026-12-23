@@ -120,22 +120,24 @@ def host_target():
 
 
 def link_command(llvm, target, out, inputs):
-    """(command, the program to start it with) that links objects (or an @response file) into a
-    library without a C library and with every name in it defined."""
+    """(command, the program to start it with) that links objects (or an @response file; full paths)
+    into a library without a C library and with every name in it defined. Without the output option:
+    run_linker adds it, in the library's folder. out is the file the linker writes (macOS names the
+    library after it)."""
     if target == 'windows':
         # (no import library: nothing links against it, the program finds RecompGame_Init itself)
         cmd, linker = tool(llvm, 'lld-link')
-        cmd += ['/dll', '/noentry', '/nodefaultlib', '/noimplib', '/out:' + out, *inputs]
+        cmd += ['/dll', '/noentry', '/nodefaultlib', '/noimplib', *inputs]
     elif target == 'macos':
         # Apple silicon runs only signed code; -adhoc_codesign makes lld write a signature without
         # an identity (a checksum of every page), which is all macOS asks of a library made on the
         # Mac that loads it
         cmd, linker = tool(llvm, 'ld64.lld')
         cmd += ['-dylib', '-arch', 'arm64', '-platform_version', 'macos', MACOS_MIN, MACOS_MIN, '-adhoc_codesign',
-                '-install_name', '@rpath/' + os.path.basename(out).removesuffix('.tmp'), '-o', out, *inputs]
+                '-install_name', '@rpath/' + os.path.basename(out).removesuffix('.tmp'), *inputs]
     else:
         cmd, linker = tool(llvm, 'ld.lld')
-        cmd += ['-shared', '-z', 'defs', '-z', 'now', *LINK[target], '-o', out, *inputs]
+        cmd += ['-shared', '-z', 'defs', '-z', 'now', *LINK[target], *inputs]
     return cmd, linker
 
 
@@ -153,6 +155,18 @@ def tool(llvm, name):
         return [name], driver
     path = os.path.join(llvm, exe(name))
     return [path], path
+
+
+def run_linker(cmd, linker, out):
+    """Runs lld (cmd without its output option; every other path in it a full one) so that it writes
+    the file out: lld-link takes "/out:", the others "-o". It is started IN the file's folder and
+    given the file's name alone. lld writes to a new file beside the finished one first and gets its
+    name from LLVM's createUniqueFile, which puts a random digit in place of every "%" of the path it
+    is given, the folders' too: with "D:/100% games/..." it asked for a file in a folder that isn't
+    there, and every build in such a folder ended with "cannot open output file"."""
+    folder, name = os.path.split(os.path.abspath(out))
+    output = ['/out:' + name] if '/dll' in cmd else ['-o', name]
+    return subprocess.run([*cmd, *output], executable=os.path.abspath(linker), cwd=folder, capture_output=True, text=True)
 
 
 def find_llvm(given):
@@ -322,8 +336,8 @@ def build_probe(clang_cmd, clang, llvm, target, cpu, lib):
                            executable=clang, capture_output=True, text=True)
         if r.returncode:
             return f'compiling it failed: {(r.stdout + r.stderr).strip()[:300]}'
-        cmd, linker = link_command(llvm, target, tmp, [obj])
-        r = subprocess.run(cmd, executable=linker, capture_output=True, text=True)
+        cmd, linker = link_command(llvm, target, tmp, [os.path.abspath(obj)])
+        r = run_linker(cmd, linker, tmp)
         if r.returncode:
             return f'linking it failed: {(r.stdout + r.stderr).strip()[:300]}'
         try:
@@ -519,11 +533,12 @@ def main():
     # link: no C library, no entry point; the only export is RecompGame_Init
     rsp = os.path.join(objs, 'link.rsp')
     with open(rsp, 'w') as f:
-        f.write('\n'.join('"' + obj_of(s).replace('\\', '/') + '"' for s in srcs))
+        # (full paths: the linker runs in the library's folder, run_linker)
+        f.write('\n'.join('"' + os.path.abspath(obj_of(s)).replace('\\', '/') + '"' for s in srcs))
     tmp = a.out + '.tmp'
     os.makedirs(os.path.dirname(os.path.abspath(a.out)), exist_ok=True)   # (the linker writes there)
-    cmd, linker = link_command(llvm, a.target, tmp, ['@' + rsp])
-    r = subprocess.run(cmd, executable=linker, capture_output=True, text=True)
+    cmd, linker = link_command(llvm, a.target, tmp, ['@' + os.path.abspath(rsp)])
+    r = run_linker(cmd, linker, tmp)
     if r.returncode:
         sys.exit(f'build_game_dll: link failed:\n{(r.stdout + r.stderr)[:4000]}')
     install(tmp, a.out)
