@@ -186,6 +186,24 @@ under GPL-2.0-or-later is tagged `last-gpl2-or-later`); see
   | `runtime/cafe/cafe_files.cpp` | `Cafe/IOSU/fsa/iosu_fsa.cpp`, `Cafe/Filesystem` | follows: the answers a game gets, the most files open at once, the free space it is told; written new |
   | `runtime/cafe/cafe_loader.cpp`, `cafe_start.cpp` | `Cafe/OS/RPL/rpl.cpp` (the names of its functions), `Cafe/HW/MMU/MMU.cpp`, `coreinit.cpp` | follows: the console's memory areas, the order in which coreinit gets ready; written new |
 
+- **[Mednafen](https://mednafen.github.io)** by the Mednafen Team (GPL-2.0-or-later): the reference
+  for the Sega Saturn. Files taken from it keep its copyright and licence header, with a note of
+  what was changed. So far (version 1.32.1, `src/ss`):
+
+  | RecompArch | From Mednafen (`src/ss/...`) | How |
+  |---|---|---|
+  | `runtime/saturn/scu_dsp.h`, `scu_dsp.cpp` | `scu_dsp_common.inc`, `scu_dsp_gen.cpp`, `scu_dsp_mvi.cpp`, `scu_dsp_jmp.cpp`, `scu_dsp_misc.cpp`, and the DSP parts of `scu.inc` | adapted (the SCU DSP: every instruction, its DMA, timing and the CPUs' ports) into one set of functions that serves the interpreter and the recompiled programs; the files list the changes |
+  | `runtime/saturn/mednafen/ss/`, `mednafen/hw_cpu/m68k/` | the console's hardware (both SH-2, SCU, SMPC, VDP1, VDP2, SCSP, CD block, cartridges, controllers) and the 68000, from `src/ss` and `src/hw_cpu/m68k` | as they are; eight files changed, each with a note at its top (no BIOS file, no disc images, no arcade games, no debugger, saves as bytes, our SCU DSP) |
+  | `runtime/saturn/mednafen/*.h`, `hash/`, `resampler/`, `string/`, `video/`, `cdrom/` | Mednafen's general headers those files need, from `src` (`resampler.h` is Speex's, BSD 3-clause; `gettext.h` is the Free Software Foundation's, LGPL-2.0-or-later) | as they are |
+  | `runtime/saturn/machine.inc` | the start, saving and stopping code of `ss.cpp` | rewritten without files and settings |
+
+- **[Yabause](https://github.com/Yabause/yabause)** by Theo Berkau, Guillaume Duhamel and others, as kept in
+  **[Kronos](https://github.com/FCare/Kronos)** by FCare and others (GPL-2.0-or-later): `runtime/saturn/bios.cpp`, our
+  replacement for the Saturn's BIOS, follows its high-level BIOS (`yabause/src/sys/bios/src/bios.c`, commit
+  e21fe2f9): which services there are, their arguments and results, and the layout of the backup memory. The picture
+  and SCU registers' starting values are those of `yabause/src/ctrl/src/yabause.c` (Guillaume Duhamel, Theo Berkau,
+  Anders Montonen). The services themselves are SH-2 programs of our own. No file of the console was used.
+
 ## PlayStation 2 groundwork
 
 - **[PCSX2](https://github.com/PCSX2/pcsx2)** by the PCSX2 Dev Team (GPL-3.0-or-later): the
@@ -290,6 +308,7 @@ Their licence ships in the app's `licenses/` folder (`androidx-material-kotlin-L
 | LLVM's [libc++, libc++abi, libunwind and compiler-rt](https://llvm.org) (as built by llvm-mingw) | the C++ standard library and run-time support of the Xbox cores' code: libc++ (with libc++abi) and libunwind in one shared `rexcxx.dll` beside ReXGlue's DLLs that ReXGlue's DLLs, its codegen tool and each game's library use (compiler-rt's builtins linked into each) | Apache-2.0 WITH LLVM-exception (`licenses/llvm-mingw-LICENSE.txt`) |
 | [DirectX-Headers](https://github.com/microsoft/DirectX-Headers) | Microsoft's Direct3D 12 / DXGI headers for that build (ReXGlue's Direct3D 12 driver) | MIT |
 | [CMake](https://cmake.org) and [Ninja](https://ninja-build.org) | the build tools of the Xbox cores' CMake projects on a player's PC (Windows build kit's `tools/cmake`, `tools/ninja`) | BSD-3-Clause (with the licences of the libraries CMake contains, `licenses/cmake/`); Apache-2.0 |
+| [PSL1GHT](https://github.com/ps3dev/PSL1GHT) | PlayStation 3 (`tools/ps3/import_names.txt`): the names of the system libraries' functions, for reports about a program | MIT (notice in the file) |
 
 Two files of the PlayStation support in this repository are taken from other programs, changed, and keep their
 notices (`runtime/ps1/`): `ps1_machine.c` has the memory map, the bus timing, the event list and the power-on
@@ -378,6 +397,24 @@ descriptions of those formats. So is `runtime/install/xex_plain.cpp`, which stor
 `default.xex` decrypted with the key file the player supplies; for the layout of the image data it
 follows ReXGlue's `src/filesystem/xex.cpp` (BSD-3-Clause) without its code.
 
+### Game Boy and Game Boy Color (in development, `runtime/gameboy/`, `tools/gameboy/`)
+
+[SameBoy](https://github.com/LIJI32/SameBoy) by Lior Halphon (1.0.5, commit ea667ad7; Expat licence) is the reference for the
+Game Boy and Game Boy Color, as Dolphin is for GameCube/Wii. Its licence is in
+`licenses/SameBoy-LICENSE.txt` next to the program.
+
+| What | From SameBoy | How |
+|---|---|---|
+| the hardware (picture, sound, timers, cartridges, DMA) | the files listed in `cmake/sameboy-files.txt` | unchanged, downloaded by the build |
+| `runtime/gameboy/gb_exec.c` | `Core/sm83_cpu.c`, `Core/gb.c` (`GB_run`), `Core/memory.c` (`GB_read_memory`) | includes the first unchanged; what happens between two instructions and in an opcode fetch follows them |
+| `tools/gameboy/sm83.py` | `Core/sm83_cpu.c` | the order of memory accesses in each instruction follows it; the code is our own |
+| `runtime/gameboy/gb_console.c`, `gb_family.cpp` | its public functions (`Core/gb.h` and the like) | calls them; the start-up program (`gb_start.c`) and the colour sets are our own |
+
+Not used, downloaded or shipped: SameBoy's start-up programs, `Core/sgb.c` and border pictures (`cmake/sameboy.cmake` says why).
+
+Checked with [SingleStepTests/sm83](https://github.com/SingleStepTests/sm83) (MIT) and
+[mooneye-test-suite](https://github.com/Gekkio/mooneye-test-suite) by Joonas Javanainen (MIT); neither is part of the repository.
+
 ### Motorola 68000 (in development, `tools/m68k/`, `runtime/m68k/`)
 
 The 68000 front end (for the Genesis / Mega Drive and the Saturn's sound processor) is written for RecompArch,
@@ -385,11 +422,23 @@ except for the two functions named below. Not in a release yet: only `recomparch
 *M68000 Family Programmer's Reference Manual*; the order and time of its bus accesses, and what an address error
 leaves behind, were worked out and checked with
 [SingleStepTests/m68000](https://github.com/SingleStepTests/m68000) (MIT), whose data was made with
-[MAME](https://www.mamedev.org/)'s 68000. 
+[MAME](https://www.mamedev.org/)'s 68000. Known cycle tables of the 68000 were used beside them; the names of the steps in
+`tools/m68k/semantics.py` (np, nr, nw, n) are the notation of such tables. Which table it was isn't recorded.
 The times of divisions (`m68k_divu_idle` and `m68k_divs_idle` in `runtime/m68k/m68k_ops.h`) are derived from Jorge Cwik's
 routine (Copyright (c) 2005, GPL-2.0-or-later, used under GPL-3.0-or-later; compared with the copy in
 [Moira](https://github.com/dirkwhoffmann/Moira) 990e3d57, `Tests/ThirdParty/UAE/src/newcpu_common.cpp`). The count of legal opcodes was
 compared with [Musashi](https://github.com/kstenerud/Musashi) by Karl Stenerud (MIT). The tests and Musashi aren't part of the repository.
+
+### Hitachi SuperH: SH-4 and SH-2 (in development, `tools/superh/`, `runtime/superh/`)
+
+The SuperH front end (for the Dreamcast's SH-4 and the Saturn's SH-2) is written for RecompArch; no emulator code is in it.
+Not in a release yet: only the Dreamcast machine in preparation (`runtime/dreamcast`) and the tests use it.
+What an instruction does and how many cycles it takes follow Hitachi's
+published SH-1/SH-2 and SH-4 programming manuals, from knowledge of them: they weren't open while it was written.
+[Flycast](https://github.com/flyinghead/flycast)'s SH-4 code (its floating-point file, opcode list and interpreter loop) had
+been read before, and the cycle counts were compared with its table: they agree in every row. Checked with
+[SingleStepTests/sh4](https://github.com/SingleStepTests/sh4) (MIT; recorded with the Reicast emulator, not on a console) and
+against [QEMU](https://www.qemu.org/)'s SH-4. None of their code is in the repository.
 
 ### Zilog Z80 (in development, `tools/z80/`, `tools/cpu8/`, `runtime/z80/`)
 
@@ -411,6 +460,26 @@ result of zero sets the flags and where a bit search stops
 GPL-2.0-or-later), the same search and the time bit strings take ([MAME](https://www.mamedev.org/)'s V810 by Tomasz Slanina
 and Angelo Salese, BSD-3-Clause, which quotes NEC's tables). That an overflowing float result keeps its exponent less 192
 follows Mednafen too. The finished front end was compared with both, instruction by instruction, outside the repository.
+
+### Virtual Boy (in development, `runtime/retro_vb/`, `tools/vb_test/`)
+
+[Beetle VB](https://github.com/libretro/beetle-vb-libretro) (commit 3d8052c), libretro's version of the Virtual Boy in
+[Mednafen](https://mednafen.github.io/) by the Mednafen Team, is the reference for the Virtual Boy, as Dolphin is for
+GameCube/Wii. Not in a release yet: only `recomparch_v810_test` uses it. The files below keep its licence header
+(GPL-2.0-or-later, used here under GPL-3.0-or-later), and each lists its changes.
+
+| RecompArch (`runtime/retro_vb/`) | From Beetle VB | How |
+|---|---|---|
+| `vb_vip.cpp` | `mednafen/vb/vip.c`, `vip_draw.inc` | ported (the picture chip): state in a struct, Beetle's own 3D and colour modes left out |
+| `vb_vsu.cpp`, `vb_timer.cpp`, `vb_pad.cpp` | `mednafen/vb/vsu.c`, `timer.c`, `input.c` | ported (sound chip, timer, pad port): state in a struct |
+| `vb_chips.h` | the variables of those files; macros from `mednafen/math_ops.h`, `masmem.h`, `git.h` | gathered in one header |
+| `vb_console.cpp` | `libretro.cpp` (memory map, serving the chips, rolling the clock over) | follows, around RecompArch's own V810 |
+| `blip/Blip_Buffer.cpp`, `.h` | `mednafen/sound/Blip_Buffer.c`, `mednafen/include/blip/Blip_Buffer.h` | almost unchanged (one fault mended, named in the file): Blip_Buffer 0.4.1, copyright (C) 2003-2006 Shay Green, LGPL-2.1-or-later |
+
+`vb_bus.h`, `vb_picture.cpp` and the test programs are written for RecompArch. The four programs
+(`tools/vb_test/programs.py`) make all their pictures and sounds themselves. The ported chips were compared with Beetle's
+own files on random reads and writes, and the pictures of the four programs with the whole of Beetle VB, both outside the
+repository.
 
 ## Game patches (recipes)
 
@@ -453,8 +522,6 @@ documentation.
   multi-`.rel` lifting and CodeWarrior `.map` ingestion concepts (planned).
 - [WiiCompiled](https://github.com/patchzyy/WiiCompiled) (GPL-3.0): ideas for Dolphin-style
   input mapping and real Wii Remote support (planned).
-- [N64Recomp](https://github.com/N64Recomp/N64Recomp) and [RT64](https://github.com/rt64/rt64)
-  (MIT): planned base of the N64 support.
 - [KallistiOS](https://github.com/KallistiOS/KallistiOS) (KOS License, BSD-like): the open-source
   Dreamcast library. Its headers are the reference for what the hardware's registers mean
   (runtime/dreamcast); no code is taken from it.

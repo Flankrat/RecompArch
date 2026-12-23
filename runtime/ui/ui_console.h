@@ -8,6 +8,7 @@
 // at compile time and the compiler drops what they guard.
 #include "app_info.h"
 #include "../game.h"
+#include "../install/rom_games.h"
 
 // The hub's Options > Configuration (the global settings) is being drawn: no game is the
 // chosen one for what is shown, so every console the build has shows its settings
@@ -38,3 +39,8 @@ inline bool UiGcWii() { return UiWii() || UiGameCube(); }
 inline bool UiExternal() { return (AppInfo::kHasXbox360 || AppInfo::kHasXbox) && Game_IsExternal(UiGame()); }
 inline bool UiXbox360() { return UiExternal() && Game_Is(UiGame(), "x360"); }
 inline bool UiXbox() { return UiExternal() && Game_Is(UiGame(), "xbox"); }
+// a small console's game (install/rom_games.h): its console, else null
+inline const RomConsole* UiRom() { return AppInfo::kHasGameBoy ? RomConsole_Of(UiGame()) : nullptr; }
+// a game of any other console family than GameCube/Wii's: the settings every console shares and
+// its family's own, no mods
+inline bool UiOtherFamily() { return UiExternal() || UiRom(); }
