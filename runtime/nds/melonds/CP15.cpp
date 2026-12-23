@@ -15,7 +15,7 @@
     You should have received a copy of the GNU General Public License along
     with melonDS. If not, see http://www.gnu.org/licenses/.
 */
-// Modified for RecompArch (Dec 2026): the DSi and encryption parts are left out.
+// Modified for RecompArch (Dec 2026): the DSi and encryption parts are left out; writes to the fast instruction memory reach the compiled code's hook (nds_code_hook.h).
 
 #include <stdio.h>
 #include <string.h>
@@ -1017,9 +1017,7 @@ void ARMv5::DataWrite32S(u32 addr, u32 val)
     {
         DataCycles += 1;
         *(u32*)&ITCM[addr & (ITCMPhysicalSize - 1)] = val;
-#ifdef JIT_ENABLED
         NDS.JIT.CheckAndInvalidate<0, ARMJIT_Memory::memregion_ITCM>(addr);
-#endif
         return;
     }
     if ((addr & DTCMMask) == DTCMBase)

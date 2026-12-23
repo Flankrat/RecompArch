@@ -23,3 +23,19 @@ if(MSVC_FRONTEND)
 else()
     target_compile_options(recomp_nds PRIVATE -ffp-contract=off -fno-strict-aliasing)
 endif()
+
+# recomp_nds_code(<target> <file.cpp> ...): a DS program's code as tools/nds_recomp.py writes it, built as runtime/nds
+# needs it (melonDS's headers, its options; OBJECT, so that nothing of it is dropped at linking). The test's programs
+# use it now, a game's code later (tools/build_nds_code.py).
+function(recomp_nds_code target)
+    add_library(${target} OBJECT EXCLUDE_FROM_ALL ${ARGN})
+    target_include_directories(${target} PRIVATE ${CMAKE_SOURCE_DIR}/runtime)
+    target_include_directories(${target} BEFORE PRIVATE ${CMAKE_SOURCE_DIR}/runtime/nds/include ${CMAKE_SOURCE_DIR}/runtime/nds/melonds)
+    # (generated: its warnings say nothing; the same bits on every PC, as recomp_nds)
+    if(MSVC_FRONTEND)
+        target_compile_options(${target} PRIVATE -w /EHsc /utf-8 /clang:-fno-char8_t /clang:-ffp-contract=off /clang:-fno-strict-aliasing)
+        target_compile_definitions(${target} PRIVATE NOMINMAX WIN32_LEAN_AND_MEAN _CRT_SECURE_NO_WARNINGS _USE_MATH_DEFINES)
+    else()
+        target_compile_options(${target} PRIVATE -w -fno-char8_t -ffp-contract=off -fno-strict-aliasing)
+    endif()
+endfunction()
