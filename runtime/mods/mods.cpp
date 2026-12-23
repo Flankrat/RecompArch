@@ -220,7 +220,7 @@ fs::path FindModIniFile(const ModInfo& modInfo)
     for (const fs::path& candidate : candidates)
     {
         std::error_code statusError;
-        if (fs::exists(candidate, statusError)) return candidate;
+        if (fs::is_regular_file(candidate, statusError)) return candidate;
     }
     return fs::path();
 }

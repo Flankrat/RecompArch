@@ -117,7 +117,7 @@ FetchContent_Declare(xdelta
     DOWNLOAD_EXTRACT_TIMESTAMP FALSE
     SOURCE_SUBDIR no_cmake)   # sources only (no CMakeLists there): its own builds tools we don't need
 FetchContent_MakeAvailable(xdelta)
-add_library(recomp_xdelta STATIC ${xdelta_SOURCE_DIR}/xdelta3/xdelta3.c)
+add_library(recomp_xdelta STATIC ${CMAKE_SOURCE_DIR}/runtime/mods/xdelta3_lib.c)   # (xdelta3.c, with a memory limit)
 add_dependencies(recomp_xdelta recomp_lzma)
 target_include_directories(recomp_xdelta PRIVATE ${xdelta_SOURCE_DIR}/xdelta3 ${RECOMP_DEPS_INSTALL}/include)
 target_compile_definitions(recomp_xdelta PRIVATE
