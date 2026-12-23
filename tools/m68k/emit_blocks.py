@@ -136,11 +136,11 @@ def _groups(code, max_insns):
         yield group
 
 
-def emit_code(read_word, entries, prefix="m68k", max_insns=400):
-    """C++ text for all code reachable from `entries`, and what was found (flow.Code)."""
-    code = find_code(read_word, entries)
-    out, table = [], []
+def emit_functions(read_word, code, prefix="m68k", max_insns=400):
+    """What find_code found, one function after another: yields (name, C text, its lines for the table:
+    [(address, name, first byte, size, CRC-32)])."""
     for group in _groups(code, max_insns):
+        out, table = [], []
         first = group[0]
         last_insn, last_words = code.insns[group[-1]]
         size = group[-1] + 2 * len(last_words) + 2 - first  # with the word read ahead
@@ -165,6 +165,16 @@ def emit_code(read_word, entries, prefix="m68k", max_insns=400):
         # falling off the end: the next instruction is somewhere else (or not found)
         end = group[-1] + 2 * len(last_words)
         out.append("    m68k_end_of_code(c, 0x%Xu, 0x%Xu);\n}\n" % (end, last_words[-1]))
+        yield name, "\n".join(out), table
+
+
+def emit_code(read_word, entries, prefix="m68k", max_insns=400):
+    """C++ text for all code reachable from `entries`, and what was found (flow.Code)."""
+    code = find_code(read_word, entries)
+    out, table = [], []
+    for _, text, rows in emit_functions(read_word, code, prefix, max_insns):
+        out.append(text)
+        table += rows
     out.append("static const M68kBlock %s_blocks[] = {" % prefix)
     for a, name, first, size, crc in sorted(table):
         out.append("    {0x%Xu, %s, 0x%Xu, %d, 0x%08Xu}," % (a, name, first, size, crc))

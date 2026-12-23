@@ -249,12 +249,12 @@ static void UnfinishedConsoles(const char* v)
 static void ConsoleTableOnce(bool unfinishedShown)
 {
     // (the PlayStation is unfinished: in the table only with the switch, as in the hub)
-    const bool built[] = { AppInfo::kHasGameCube, AppInfo::kHasWii, AppInfo::kHasXbox360, AppInfo::kHasXbox, AppInfo::kHasGameBoy, AppInfo::kHasGameBoy,
+    const bool built[] = { AppInfo::kHasGameCube, AppInfo::kHasWii, AppInfo::kHasXbox360, AppInfo::kHasXbox, AppInfo::kHasGameBoy, AppInfo::kHasGameBoy, AppInfo::kHasGenesis,
                            AppInfo::kHasPlayStation && unfinishedShown };
-    const char* const ids[] = { "gc", "wii", "x360", "xbox", "gb", "gbc", "ps1" };
-    const char* const names[] = { "GameCube", "Wii", "Xbox 360", "Xbox", "Game Boy", "Game Boy Color", "PlayStation" };
+    const char* const ids[] = { "gc", "wii", "x360", "xbox", "gb", "gbc", "md", "ps1" };
+    const char* const names[] = { "GameCube", "Wii", "Xbox 360", "Xbox", "Game Boy", "Game Boy Color", "Genesis", "PlayStation" };
     size_t want = 0;
-    for (int i = 0; i < 7; i++)
+    for (int i = 0; i < 8; i++)
     {
         want += built[i];
         const ConsoleInfo* c = Console_Find(ids[i]);
@@ -574,7 +574,7 @@ static void RoundTrips(const fs::path& tmp)
         CHECK(shapeOk);
         CHECK(order == std::string("[Video][System][Input][Keyboard][Mods][Options][Paths][GBA]") +
                            (AppInfo::kHasXbox360 ? "[x360]" : "") + (AppInfo::kHasXbox ? "[xbox]" : "") +
-                           (AppInfo::kHasGameBoy ? "[gb]" : "") + (AppInfo::kHasPlayStation ? "[ps1]" : ""));
+                           (AppInfo::kHasGameBoy ? "[gb]" : "") + (AppInfo::kHasGenesis ? "[md]" : "") + (AppInfo::kHasPlayStation ? "[ps1]" : ""));
         CHECK(t.find('\r') == std::string::npos);
         CHECK(TextValue(t, "[Video]", "frame_rate") == "60");
         CHECK(TextValue(t, "[Video]", "custom_aspect_ratio") == "32:10");
@@ -930,6 +930,7 @@ static void GoldenDefaults()
                 "language = 1\n";
     if (AppInfo::kHasXbox) want += "[xbox]\n" "renderer = software\n" "texture_filter = nearest\n" "widescreen = false\n" "raster_threads = 0\n" "hrtf = true\n";
     if (AppInfo::kHasGameBoy) want += "[gb]\n" "colours = grey\n" "screen_colours = true\n" "model = auto\n" "compiled = true\n";
+    if (AppInfo::kHasGenesis) want += "[md]\n" "region = auto\n" "pads = six\n" "compiled = true\n";
     if (AppInfo::kHasPlayStation) want += "[ps1]\n" "region = auto\n" "compiled = true\n";
     std::string got = SettingsLines(Config_Text(Config{}));
     CHECK(got == want);
@@ -1074,7 +1075,7 @@ static void SettingsTable()
     CHECK(held.size() > 150);
     auto names = Setting_Keys;
     std::map<std::string, std::set<std::string>> rowsOf;   // a file's line -> the rows that name it
-    std::set<std::string> ids, consoles = { "gc", "wii", "x360", "xbox", "gb", "gbc", "ps1" };
+    std::set<std::string> ids, consoles = { "gc", "wii", "x360", "xbox", "gb", "gbc", "md", "ps1" };
     bool complete = true, real = true, known = true;
     for (const SettingRow& r : Settings_Rows())
     {
@@ -1363,6 +1364,25 @@ static void NothingToRead(const fs::path& tmp)
     CHECK(Config_SetConsolesLine(ini, ci, "[Video]", "internal_scale", &six) && g_config.anisotropy == 4 && g_config.internalScale == 6);
     CHECK(text(ci).find("anisotropy = 4") != std::string::npos && text(ci).find("internal_scale = 6") != std::string::npos);
     Config_Switch(ini);
+    // (rev-hub3's R1) a game's own file that gave nothing at load and later lists a line of the program's own: the
+    // save keeps the game's own lines, and check_updates stays the global file's (TakeUnread -> ProgramsOwn)
+    put(ini, "[System]\nsettings_version = 4\ncheck_updates = true\n");
+    put(gi, "");
+    Config_UseLayered(ini, gi);
+    put(gi, "; game settings: only what differs from the global settings\n[System]\ncheck_updates = false\n[Video]\nanisotropy = 2\n");
+    g_config.vsync = true;
+    CHECK(Config_Save() && g_config.checkUpdates && g_config.anisotropy == 2 && g_config.vsync);
+    CHECK(text(gi).find("anisotropy = 2") != std::string::npos && text(gi).find("vsync = true") != std::string::npos);
+    Config_Switch(ini);
+    CHECK(g_config.checkUpdates);
+    // (rev-hub3's R3) a console's file that isn't in use, with a line of the program's own in it: setting one value
+    // keeps its own volume and drops check_updates, which is never a console's (KeepGlobals)
+    const std::string other = (dir / "other-console.ini").string();
+    put(other, "; game settings: only what differs from the global settings\n[System]\ncheck_updates = false\nvolume = 33\n");
+    CHECK(Config_SetConsolesLine(ini, other, "[Video]", "internal_scale", &six));
+    CHECK(text(other).find("volume = 33") != std::string::npos && text(other).find("internal_scale = 6") != std::string::npos &&
+          text(other).find("check_updates") == std::string::npos);
+    CHECK(g_config.checkUpdates);
     // one that can't be opened (here a folder): never written, and saving says so
     const std::string shut = (dir / "shut.ini").string();
     fs::create_directories(shut);
