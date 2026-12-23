@@ -215,6 +215,13 @@ class XboxToolkitListTest(unittest.TestCase):
         self.assertEqual(len(re.findall(r'^-\s+if \(!fb_pinned\)\n-\s+fb_overlay\(\);$', text, re.M)), 2)
         self.assertNotRegex(text, r'(?m)^[ +].*fb_pinned')
 
+    def test_what_no_build_would_miss(self):
+        # the licences are copied "if they are there", and this step of the recompiler is loaded only while
+        # a game is translated: without its line, the first to notice would be a player
+        files = fc.wanted_files(fc.TOOLKITS['xboxrecomp'])
+        for p in ('LICENSE', 'LICENSES/LGPL-2.1.txt', 'tools/recomp/manual_scan.py'):
+            self.assertIn(p, files)
+
     def test_no_tests_samples_or_documents(self):
         files = fc.wanted_files(fc.TOOLKITS['xboxrecomp'])
         self.assertEqual(len(files), len(set(files)))
