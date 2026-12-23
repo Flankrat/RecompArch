@@ -237,6 +237,127 @@ FAR void same_word(u32 pool, u32 pictures)
     sceClibPrintf("ended %x\n", sceGxmTerminate());
 }
 
+/* A picture waits for its place while sceGxmTerminate waits for the queue to empty, Terminate having come first: when the place comes the library is ended,
+   and the waiting picture is told so instead of waiting for ever (follow-up of the review of #148) */
+static int terminate_giver(u32 size, void* argument)
+{
+    (void)size;
+    sceKernelDelayThread(50);                                       /* Terminate waits by now; the one place is still taken */
+    g_given = (u32)sceGxmDisplayQueueAddEntry(g_sync, g_sync, *(void**)argument);
+    return 0;
+}
+FAR void terminate_waiting(u32 pictures)
+{
+    const u32 one[5] = { 0, 1, (u32)show, sizeof(struct picture), 0x100000 };
+    const struct picture first = { pictures, 0 }, second = { pictures, 1 };
+    u32 limit = 1000000;
+    const int r = sceGxmInitialize(one);
+    g_region = (volatile u32*)sceGxmGetNotificationRegion();
+    g_region[0] = 0;
+    g_at = 0;
+    g_given = 77;
+    sceGxmSyncObjectCreate(&g_sync);
+    sceGxmDisplayQueueAddEntry(g_sync, g_sync, &first);
+    const int t = sceKernelCreateThread("giver", terminate_giver, NORMAL - 8, 0x1000, 0, 0, 0);
+    const void* argument = &second;
+    sceKernelStartThread(t, sizeof argument, &argument);
+    const int ended = sceGxmTerminate();
+    const int waited = sceKernelWaitThreadEnd(t, 0, &limit);
+    sceClibPrintf("terminated while waiting %x: ended %x, giver %x %x, shown %s\n", r, ended, waited, g_given, g_log);
+}
+
+/* The sync object of a picture that waits for its place is destroyed meanwhile: nothing is queued, and the call says so (follow-up of the review of #148) */
+FAR void destroyed_waiting(u32 pictures)
+{
+    const u32 one[5] = { 0, 1, (u32)show, sizeof(struct picture), 0x100000 };
+    const struct picture first = { pictures, 0 }, second = { pictures, 1 };
+    const int r = sceGxmInitialize(one);
+    g_region = (volatile u32*)sceGxmGetNotificationRegion();
+    g_region[0] = 0;
+    g_at = 0;
+    g_given = 77;
+    sceGxmSyncObjectCreate(&g_sync);
+    sceGxmDisplayQueueAddEntry(g_sync, g_sync, &first);
+    const int t = sceKernelCreateThread("giver", late_giver, NORMAL - 8, 0x1000, 0, 0, 0);
+    const void* argument = &second;
+    sceKernelStartThread(t, sizeof argument, &argument);
+    sceKernelDelayThread(100);                                      /* the giver waits for the place by now */
+    const int destroyed = sceGxmSyncObjectDestroy(g_sync);
+    sceKernelWaitThreadEnd(t, 0, 0);
+    const int finished = sceGxmDisplayQueueFinish();
+    sceClibPrintf("destroyed while waiting %x: %x, giver %x, finished %x, shown %s, ended %x\n", r, destroyed, g_given, finished, g_log, sceGxmTerminate());
+}
+
+/* A sync object is destroyed while a scene and a picture still name it, and a new one is made at once. The new one must not get the old handle:
+   else the old scene's and picture's events count on it, and its own scene is drawn before the picture it waits for has been shown (review of #148) */
+FAR void reused_handle(u32 pool, u32 pictures)
+{
+    static u32 host[0x800 / 4 + 2];
+    const u32 how[5] = { 0, 2, (u32)show, sizeof(struct picture), 0x100000 };
+    const u32 context_is[11] = { (u32)host, sizeof host, pool, 0x20000, pool + 0x20000, 0x80000, pool + 0xA0000, 0x40000, pool + 0xE0000, 0x4000, 0x04000000 };
+    const u32 target_is[5] = { 0, 544u << 16 | 960, 1, 0, 0xFFFFFFFF };
+    const u32 color[12] = { 0 };
+    const struct picture p0 = { pictures, 0 }, p1 = { pictures + 0x200000, 1 };
+    u32 context = 0, target = 0, a = 0, b = 0;
+    const int r = sceGxmInitialize(how);
+    g_region = (volatile u32*)sceGxmGetNotificationRegion();
+    const struct notification one = { g_region, 1 }, two = { g_region, 2 };
+    g_region[0] = 0;
+    g_at = 0;
+    sceGxmCreateContext(context_is, &context);
+    sceGxmCreateRenderTarget(target_is, &target);
+    sceGxmSyncObjectCreate(&a);
+    sceGxmDisplayQueueAddEntry(a, a, &p0);                          /* shown at once, for a beat */
+    sceGxmBeginScene(context, 0, target, 0, 0, a, color, 0);        /* waits until p0 has been shown */
+    sceGxmEndScene(context, 0, &one);
+    const int destroyed = sceGxmSyncObjectDestroy(a);
+    sceGxmSyncObjectCreate(&b);
+    sceGxmDisplayQueueAddEntry(b, b, &p1);                          /* shown after p0 */
+    sceGxmBeginScene(context, 0, target, 0, 0, b, color, 0);        /* waits until p1 has been shown */
+    sceGxmEndScene(context, 0, &two);
+    sceGxmDisplayQueueFinish();
+    sceGxmFinish(context);
+    sceClibPrintf("reused %x: destroyed %x, same handle %d, shown %s, drawn %u, ", r, destroyed, a == b, g_log, g_region[0]);
+    sceGxmDestroyRenderTarget(target);
+    sceGxmDestroyContext(context);
+    sceGxmSyncObjectDestroy(b);
+    sceClibPrintf("ended %x\n", sceGxmTerminate());
+}
+
+/* The same with a scene that is begun but not ended yet when its sync object is destroyed: the open scene still names the handle */
+FAR void reused_open(u32 pool, u32 pictures)
+{
+    static u32 host[0x800 / 4 + 2];
+    const u32 how[5] = { 0, 2, (u32)show, sizeof(struct picture), 0x100000 };
+    const u32 context_is[11] = { (u32)host, sizeof host, pool, 0x20000, pool + 0x20000, 0x80000, pool + 0xA0000, 0x40000, pool + 0xE0000, 0x4000, 0x04000000 };
+    const u32 target_is[5] = { 0, 544u << 16 | 960, 1, 0, 0xFFFFFFFF };
+    const u32 color[12] = { 0 };
+    const struct picture p1 = { pictures + 0x200000, 1 };
+    u32 context = 0, target = 0, a = 0, b = 0;
+    const int r = sceGxmInitialize(how);
+    g_region = (volatile u32*)sceGxmGetNotificationRegion();
+    const struct notification one = { g_region, 1 }, two = { g_region, 2 };
+    g_region[0] = 0;
+    g_at = 0;
+    sceGxmCreateContext(context_is, &context);
+    sceGxmCreateRenderTarget(target_is, &target);
+    sceGxmSyncObjectCreate(&a);
+    sceGxmBeginScene(context, 0, target, 0, 0, a, color, 0);        /* open while a is destroyed, and nothing else names a */
+    const int destroyed = sceGxmSyncObjectDestroy(a);
+    sceGxmSyncObjectCreate(&b);
+    sceGxmDisplayQueueAddEntry(b, b, &p1);
+    sceGxmEndScene(context, 0, &one);
+    sceGxmBeginScene(context, 0, target, 0, 0, b, color, 0);        /* waits until p1 has been shown */
+    sceGxmEndScene(context, 0, &two);
+    sceGxmDisplayQueueFinish();
+    sceGxmFinish(context);
+    sceClibPrintf("reused while open %x: destroyed %x, same handle %d, shown %s, drawn %u, ", r, destroyed, a == b, g_log, g_region[0]);
+    sceGxmDestroyRenderTarget(target);
+    sceGxmDestroyContext(context);
+    sceGxmSyncObjectDestroy(b);
+    sceClibPrintf("ended %x\n", sceGxmTerminate());
+}
+
 int start(void)
 {
     const u32 how[5] = { 0, 2, (u32)show, sizeof(struct picture), 0x100000 }, odd[5] = { 0, 2, (u32)show, sizeof(struct picture), 0x1000 }, many[5] = { 0, 17, (u32)show, 8, 0x100000 },
@@ -253,6 +374,10 @@ int start(void)
     one_place(pictures);
     freed_data(pictures);
     same_word(pool, pictures);
+    terminate_waiting(pictures);
+    destroyed_waiting(pictures);
+    reused_handle(pool, pictures);
+    reused_open(pool, pictures);
     sceClibPrintf("without a queue %x, %x %x, ", sceGxmInitialize(quiet), sceGxmDisplayQueueFinish(), sceGxmDisplayQueueAddEntry(1, 1, &none));
     sceClibPrintf("ended %x\n", sceGxmTerminate());
     sceKernelExitProcess(0);

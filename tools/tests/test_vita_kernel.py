@@ -198,6 +198,7 @@ class KernelTest(unittest.TestCase):
                     'dos 583fbf7d is 2024-1-31 23:59:58.000000',
                     'windows 133512191981234560 is 2024-1-31 23:59:58.123456',
                     'unix 1706745598, not valid 80251083, nowhere 80251001',
+                    'storm: ended 0 0 0 0, every kind of wait answered 1',
                 ])
                 self.assertRegex(lines[-1], r'^\[end: code 0, ')
 
@@ -218,6 +219,10 @@ class KernelTest(unittest.TestCase):
                     'one place 0 0, shown 0a1a2a3a, ended 0',
                     'freed while waiting 0 0 0 0, shown 0a1a, ended 0',
                     'same word 0: held 0, waiter 0 0, word 2, ended 0',
+                    'terminated while waiting 0: ended 0, giver 0 805b0000, shown 0a',
+                    'destroyed while waiting 0: 0, giver 805b0004, finished 0, shown 0a, ended 0',
+                    'reused 0: destroyed 0, same handle 0, shown 0b1b, drawn 2, ended 0',
+                    'reused while open 0: destroyed 0, same handle 0, shown 1b, drawn 2, ended 0',
                     'without a queue 0, 805b0000 805b0000, ended 0',
                 ])
                 self.assertRegex(lines[-1], r'^\[end: code 0, 960x544 ')
