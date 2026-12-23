@@ -1,6 +1,6 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""The frame around recompiled code of the processors whose programs are bytes (Z80; next 6502 and
-its relatives, 65816, SPC700): one C++ function per group of instructions that lie together,
+"""The frame around recompiled code of the processors whose programs are bytes (Z80, SPC700; next
+the 6502 and its relatives; the 65816 has a frame of its own): one C++ function per group of instructions that lie together,
 a label per place something arrives at, and a table by which the program finds the functions.
 
 A processor's own emitter gives the instructions and the text of each; what the text means is
@@ -14,10 +14,11 @@ import zlib
 
 def groups(insns, leaders, max_insns=400):
     """insns: address -> (anything, length). Yields lists of addresses that follow each other, in
-    pieces no compiler minds."""
+    pieces no compiler minds: cut where something arrives if such a place comes in time, else anywhere."""
     group, end = [], None
     for addr in sorted(insns):
-        if group and (addr != end or (len(group) >= max_insns and addr in leaders)):
+        if group and (addr != end or (len(group) >= max_insns and addr in leaders) or
+                      len(group) >= 2 * max_insns):
             yield group
             group = []
         group.append(addr)
