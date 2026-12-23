@@ -242,6 +242,113 @@ static void NewGames(std::mt19937& r)
     std::printf("save chip: %d new games with odd lengths: %d not sure yet (%d of them guessed wrong); file wrong so far: at the end %d, at some time %d\n", games, unsure, unsureWrong, wrong, wrongEver);
 }
 
+// A new game that looks after its save the way games do: at every start it reads its records, each with a
+// checksum; is one wrong, it starts afresh and writes them all. Records with gaps between them (each at the next
+// multiple of 32, 64 or 256) and of any length: what it saved is there at the next start, or the player is told and
+// has everything beside the save. (From the review of #95: 289 of 7,637 such games lost their progress in silence.)
+struct Records
+{
+    const Kind& kind;
+    uint32_t length, count, stride, base;
+    int style;                          // of its commands: 1 reads in pieces, 2 reads back what it wrote, 4 flash by "erase" and "program"
+    std::vector<int> progress;
+
+    Bytes Make(uint32_t i, int value) const
+    {
+        Bytes b(length);
+        uint8_t sum = 0;
+        for (uint32_t j = 0; j < length; j++) b[j] = (uint8_t)(j * 13 + i * 7 + value * 31 + 0x5A);
+        if (length > 1) b[1] = (uint8_t)value;
+        for (uint32_t j = 0; j + 1 < length; j++) sum += b[j];
+        b[length - 1] = ~sum;
+        return b;
+    }
+    Bytes Read(NdsSaveChip& chip, uint32_t address, uint32_t n) const
+    {
+        Bytes out;
+        for (uint32_t at = 0; at < n;)
+        {
+            uint32_t part = style & 1 ? std::min<uint32_t>(n - at, 24) : n - at;
+            if (kind.width == 1) part = std::min(part, 0x100 - (address + at) % 0x100);
+            Game g{ kind, chip, {} };
+            g.Send(3, address + at, Bytes(part), &out);
+            at += part;
+        }
+        return out;
+    }
+    bool Load(NdsSaveChip& chip)
+    {
+        bool all = true;
+        std::vector<int> found(count, -1);
+        for (uint32_t i = 0; i < count && !chip.WantsRestart(); i++)
+        {
+            const Bytes b = Read(chip, base + i * stride, length);
+            for (int v = 0; v < 12 && found[i] < 0; v++) if (b == Make(i, v)) found[i] = v;
+            all &= found[i] >= 0;
+        }
+        return all && (progress.empty() || found == progress);
+    }
+    void Save(NdsSaveChip& chip, Bytes& real, int value)
+    {
+        progress.assign(count, value);
+        Game g{ kind, chip, std::move(real) };
+        for (uint32_t i = 0; i < count; i++)
+        {
+            g.Write(base + i * stride, Make(i, value), style & 4);
+            if (style & 2) Read(chip, base + i * stride, length);
+        }
+        real = std::move(g.real);
+    }
+};
+
+static void NextStarts()
+{
+    int games = 0, told = 0, wrong = 0, copies = 0, guesses = 0, again = 0;
+    const uint32_t strides[] = { 0, 32, 64, 256 };
+    for (int k = 0; k < 7; k++)
+        for (uint32_t length = 4; length <= 260; length += length < 70 ? 1 : 13)
+            for (const uint32_t gap : strides)
+                for (const uint32_t count : { 1u, 2u, 4u, 8u, 20u })
+                {
+                    const Kind& kind = kKinds[k];
+                    const uint32_t stride = gap ? (length + gap - 1) / gap * gap : length, base = games % 3 == 1 ? 0x400 : 0;
+                    if (gap && stride == length) continue;
+                    if (base + count * stride > kind.size) continue;
+                    Records g{ kind, length, count, stride, base, games % 8, {} };
+                    const std::string what = std::string(kind.name) + ", " + std::to_string(count) + " records of " + std::to_string(length) + ", each at the next " + std::to_string(stride) + ", style " + std::to_string(g.style);
+                    Host h{ Bytes() };
+                    Bytes real(kind.size, 0xFF);
+                    bool said = false, everWrong = false;
+                    int value = 0;
+                    for (int start = 0; start < 4; start++)
+                    {
+                        const Bytes before = h.notes, saved = h.disk;
+                        bool there = g.Load(h.chip);
+                        if (h.chip.WantsRestart()) h.chip.Restarted(), there = g.Load(h.chip), again++;
+                        said |= start && !h.chip.Sure();
+                        if (!there && start)
+                        {
+                            // (the player says what it is: everything comes back)
+                            Check(NdsSaveChip(saved, before, kind.size).File() == real || Same(NdsSaveChip(saved, before, kind.size).File(), real), what + ": lost for good");
+                            g.Save(h.chip, real, value = 0);
+                            const bool copy = h.chip.Doubtful();
+                            Check(said || copy, what + ": start " + std::to_string(start) + " doesn't find what the game saved, and nothing is said");
+                            told++, copies += copy;
+                            break;
+                        }
+                        if (!start) g.Save(h.chip, real, value);
+                        for (int i = 0; i < 2; i++) g.Save(h.chip, real, ++value), h.Write();
+                        said |= !h.chip.Sure();
+                        everWrong |= h.chip.Sure() && !Same(h.disk, real);
+                        guesses += !start && h.chip.Sure() && !h.chip.Certain();
+                        Check(Same(NdsSaveChip(h.disk, h.notes, kind.size).File(), real), what + ": not everything is in the notes");
+                        h.Again();
+                    }
+                    games++, wrong += everWrong;
+                }
+    std::printf("save chip: %d new games with gaps, four starts each: %d didn't find their save and the player was told (%d with a copy); %d had a file laid out for another kind, which the game reads all the same; %d guesses after the first start, %d started over\n", games, told, copies, wrong, guesses, again);
+}
+
 // Commands that contradict the save, one by one
 static void Contradictions(std::mt19937& r)
 {
@@ -278,6 +385,54 @@ static void Contradictions(std::mt19937& r)
         g.Write(0x100, { 7, 1, 2, 3 });       // (the same first byte: the same command under every reading but for its length)
         h.Write();
         Check(Same(NdsSaveChip(h.disk, h.notes, k64.size).File(), g.real), "a short write swallowed a longer one");
+    }
+    for (const uint32_t size : { 256u << 10, 1u << 20 })
+    {   // flash's plain write only clears bits, also before the game has erased anything: FF leaves a byte alone
+        const Bytes old = Noise(r, size);
+        NdsSaveChip chip(old);
+        Game g{ flash, chip, old };
+        Bytes mark(16, 0xFF), after = old;
+        mark[0] = 0, after[0x2000] = 0;
+        g.One(6), g.Send(2, 0x2000, mark, nullptr);
+        Check(chip.File() == after && chip.Sure(), "a flag cleared on flash took its neighbours with it");
+    }
+    {   // and a save of 128 KB that somebody filled up isn't flash: there the same command writes what it says, over several starts
+        const Kind& k128 = kKinds[4];
+        Bytes old = Noise(r, k128.size);
+        old.resize(512 << 10, 0xFF);
+        Host h(old);
+        Game g{ k128, h.chip, old };
+        for (int i = 0; i < 60; i++)
+        {
+            g.Write(r() % 100 * 200, Noise(r, 1 + r() % 200));
+            if (i % 9 == 8) h.Write(), h.Again();
+        }
+        Check(h.chip.File() == g.real, "a filled-up save of 128 KB taken for flash");
+    }
+    {   // A game that was misread at an earlier start and has begun a new save since: when that comes out, the old one is
+        // back, what was written upon the misreading is put aside, and the game starts over
+        const Kind& k128 = kKinds[4];
+        Host h{ Bytes() };
+        Records records{ k128, 15, 2, 64, 0, 0, {} };
+        Bytes real(k128.size, 0xFF);
+        for (int i = 0; i < 4; i++) records.Save(h.chip, real, i), h.Write();   // (it never looks first: nothing tells it from 16 bytes on 8 KB)
+        Check(h.chip.Sure() && !h.chip.Certain(), "four times two records of 15 bytes: not a guess");
+        h.Again();
+        Check(!h.chip.Doubtful(), "in doubt before the game has done anything");
+        records.Read(h.chip, 0, 40);                                            // (more than a record: here the kinds differ)
+        Bytes other = real;
+        const std::vector<int> saved = records.progress;
+        records.Save(h.chip, other, 0);
+        Check(h.chip.Doubtful(), "saved over what it may have misread, and no doubt");
+        const Bytes alone = NdsSaveChip::Alone(h.notes);
+        Check(NdsSaveChip({}, alone).NotesUsed() && Same(NdsSaveChip({}, alone, k128.size).File(), real), "the notes don't stand alone");
+        records.Read(h.chip, 64, 15);                                           // (an address that ends in 40: three bytes)
+        Check(h.chip.WantsRestart() && Same(h.chip.File(), real), "the earlier save isn't back");
+        const Bytes dropped = h.chip.TakeDropped();
+        Check(!dropped.empty() && Same(NdsSaveChip({}, dropped, k128.size).File(), other), "what was put aside is lost");
+        h.chip.Restarted();
+        records.progress = saved;
+        Check(records.Load(h.chip) && h.chip.Certain(), "and not read after starting over");
     }
     {   // another game's save: a flash game, and a file that no flash chip can have left
         const Bytes old = Noise(r, k64.size);
@@ -390,6 +545,7 @@ int NdsSave_Test(int& checks)
     OwnSaves(r);
     FilledUp(r);
     NewGames(r);
+    NextStarts();
     Contradictions(r);
 
     for (const size_t s : { 1, 511, 513, 8191, 8193, 8192 + 122, 16 << 10, 70000, 2 << 20, 4 << 20 }) Check(!NdsSaveChip::KnownSize(s), "no such chip: " + std::to_string(s));

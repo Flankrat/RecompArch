@@ -269,7 +269,7 @@ static void Saves()
     const auto rom = MakeRom("save");
     std::string error;
     auto next = NdsConsole::Open(rom, {}, {}, error, c->SaveNotes({}));
-    CHECK(next && next->NotesTaken() == NdsConsole::Notes::UsedAndKnown && RunUntilDone(*next) && Result(*next, 0) == 0x1235, "the next start: %s", error.c_str());
+    CHECK(next && next->NotesTaken() == NdsConsole::Notes::Used && RunUntilDone(*next) && Result(*next, 0) == 0x1235, "the next start: %s", error.c_str());
     // the player says what it is: a whole save
     next = NdsConsole::Open(rom, {}, {}, error, c->SaveNotes({}), 8192);
     CHECK(next && next->SaveKnown() && next->Save().size() == 8192 && next->Save()[0x40] == 0x35, "with the kind chosen");
@@ -279,9 +279,9 @@ static void Saves()
     CHECK(Start("cpu")->Save().empty(), "a program without save memory has a save");
 
     // Notes that take the save for the larger kind, just about. The program's first look at it tips the balance:
-    // the console goes off and on, and the program finds what is there
+    // it has got something else by then, so the console goes off and on, and the program finds what is there
     NdsSaveChip chip({});
-    for (const std::vector<uint8_t>& bytes : { std::vector<uint8_t>{ 6 }, { 2, 0, 1, 0, 9, 9, 9, 9 }, { 6 }, { 2, 0, 0x40, 0x44, 0x33, 0x22, 0x11 } })
+    for (const std::vector<uint8_t>& bytes : { std::vector<uint8_t>{ 6 }, { 2, 0, 1, 0, 9, 9, 9, 9 }, { 6 }, { 2, 0, 0x40, 0, 9 }, { 6 }, { 2, 0, 0x40, 0x44, 0x33, 0x22, 0x11 } })
     {
         chip.Select();
         for (const uint8_t v : bytes) chip.Transfer(v);
@@ -529,12 +529,16 @@ static void Family(const fs::path& folder)
     const auto clear = [&] {
         for (const auto& c : copies()) fs::remove(c);
         fs::remove(sav), fs::remove(notes);
+        std::vector<fs::path> old;
+        for (const auto& e : fs::directory_iterator(folder))
+            if (e.path().filename().string().rfind("ZRAE.sav.notes.", 0) == 0) old.push_back(e.path());
+        for (const auto& o : old) fs::remove(o);
     };
     clear();
-    // a new game that says too little about its save memory: the notes alone, over two starts; the player quits right
-    // after saving. Then he chooses the kind, and everything is in the save
+    // a new game that says too little about its save memory: the notes alone; the player quits right after saving. At
+    // the next start it reads what it wrote: that is enough, and the save is written. Then he chooses the kind
     CHECK(play("5") && !fs::exists(sav) && fs::exists(notes) && host.warnings == 0, "a new game: %d notices, %s", host.warnings, err);
-    CHECK(play() && !fs::exists(sav) && host.warnings == 1, "still not clear: %d notices", host.warnings);
+    CHECK(play() && onDisk(sav).size() == 8192 && onDisk(sav)[0x40] == 0x35 && host.warnings == 0 && host.infos == 1, "clear at the second start: %d notices, %d informations", host.warnings, host.infos);
     host.saveMemory = "8192";
     CHECK(play() && onDisk(sav).size() == 8192 && onDisk(sav)[0x40] == 0x36 && onDisk(sav)[0x41] == 0x12 && host.warnings == 0, "the kind chosen: %d notices", host.warnings);
     CHECK(play("5") && onDisk(sav)[0x40] == 0x37 && copies().empty(), "RecompArch's own save was copied, or not written at the end");
@@ -564,6 +568,12 @@ static void Family(const fs::path& folder)
         CHECK(host.warnings == !round && (round || is(3)), "changed while the game is played: %d notices", host.warnings);
         host.atPicture5 = nullptr;
     }
+    // written back unchanged at its first start, or recognised and not written: still somebody else's, so copied
+    clear();
+    put2(sav, old);
+    put2(notes, NdsSaveChip(old).Notes(old));
+    CHECK(play() && onDisk(sav)[0x40] == (uint8_t)(old[0x40] + 1) && copies().size() == 1 && onDisk(copies()[0]) == old, "a save from elsewhere at its second start: %zu copies", copies().size());
+    CHECK(play() && copies().size() == 1, "its third start: %zu copies", copies().size());
     clear();
     // one that may have been filled up, and one of no known size: untouched
     for (const size_t size : { 512 << 10, 70000 })
@@ -650,6 +660,35 @@ static void Family(const fs::path& folder)
         host.saveMemory = "131072";
         CHECK(play() && onDisk(sav) == real && copies().size() == 1 && onDisk(copies()[0]) == guess.File(), "a wrong guess put right: %zu bytes, %zu copies", onDisk(sav).size(), copies().size());
         CHECK(play() && onDisk(sav) == real && copies().size() == 1, "and once more: %zu copies", copies().size());
+        {
+            // A kind that is taken for right but isn't certain, a game that gets something else than another kind would
+            // give it, and saves: what was there is kept, he is told, and it can be put back
+            clear();
+            put("save");
+            host.saveMemory = "0";
+            NdsSaveChip wide({});
+            for (int i = 0; i < 24; i++)
+            {
+                std::vector<uint8_t> w{ 2, 1, (uint8_t)(i * 3), (uint8_t)(i ? 0 : 7) };
+                for (int k = 0; k < 16; k++) w.push_back((uint8_t)(i * 5 + k * k + 1));
+                send(wide, { 6 }), send(wide, w);
+            }
+            send(wide, { 6 }), send(wide, { 2, 0, 0x40, 0, 9 }), send(wide, { 6 }), send(wide, { 2, 0, 0x40, 0x44, 0x33, 0x22, 0x11 });
+            CHECK(wide.Sure() && !wide.Certain() && wide.File().size() == 128 << 10, "not what this needs: %zu bytes", wide.File().size());
+            put2(sav, wide.File());
+            put2(notes, wide.Notes(wide.File(), true));
+            CHECK(play() && host.warnings == 1, "saved over what it may have misread: %d notices", host.warnings);
+            std::vector<fs::path> kept;
+            for (const auto& e : fs::directory_iterator(folder))
+                if (e.path().filename().string().rfind("ZRAE.sav.notes.2", 0) == 0) kept.push_back(e.path());
+            CHECK(kept.size() == 1, "%zu notes kept", kept.size());
+            // (as the notice says)
+            fs::remove(sav);
+            if (!kept.empty()) fs::remove(notes), fs::rename(kept[0], notes);
+            host.saveMemory = "8192";
+            put2(folder / "game.nds", quiet);
+            CHECK(play() && onDisk(sav).size() == 8192 && onDisk(sav)[0x40] == 0x44 && onDisk(sav)[0x43] == 0x11, "put back: %zu bytes, %02x", onDisk(sav).size(), onDisk(sav).size() > 0x40 ? onDisk(sav)[0x40] : 0);
+        }
         // (and only once, though the file is written again while it is still a guess)
         clear();
         host.saveMemory = "0";

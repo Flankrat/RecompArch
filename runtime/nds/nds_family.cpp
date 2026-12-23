@@ -7,6 +7,7 @@
 #include "nds_family.h"
 #include "nds_console.h"
 #include "nds_platform.h"
+#include "nds_save.h"
 #include "nds_settings.h"
 
 #include <atomic>
@@ -32,6 +33,7 @@ namespace
 {
 constexpr const char* kGameFile = "game.nds";   // in the installed game's folder
 constexpr uint32_t kSaveQuietPictures = 30;     // a save is written once the game has left it alone this long
+constexpr uint32_t kUnclearPictures = 90;       // so long the kind of save memory may stay unclear at a later start, unsaid
 constexpr int kStick = 14000;                   // a little under half way
 
 fs::path FromUtf8(const char* s)
@@ -159,7 +161,8 @@ struct Game
     fs::path saveFile, notesFile;       // ZRAE.sav, and ZRAE.sav.notes: what nds_save.h's Notes() is about
     std::vector<uint8_t> loadedSave;    // what saveFile held when it was last read or written
     std::vector<uint8_t> ownSave;       // what RecompArch last wrote to saveFile; empty: what is there isn't known to be its own
-    std::vector<uint8_t> startNotes;    // notesFile at the start, until a change of kind has had it copied
+    std::vector<uint8_t> startNotes;    // notesFile at the start, until it has been copied
+    std::vector<uint8_t> dropped;       // notes with what the game wrote after misreading its save, until they are on the disk
     int kindChanges = 0, restarts = 0;
 
     std::mutex lock;   // the console: held while a picture is made
@@ -167,7 +170,8 @@ struct Game
     std::atomic<bool> paused{ false }, stopping{ false }, resetWanted{ false }, running{ false };
     bool finished = false, saveFailed = false, saveUnknown = false, saveLost = false, toldUnknown = false, toldLost = false, stoppedSaid = false;
     uint64_t savedMark = 0, seenMark = 0, stopAfter = 0;
-    uint32_t quiet = 0;
+    uint32_t quiet = 0, waited = 0;     // pictures: since the save changed, and with a save that isn't clear
+    bool laterStart = false;            // a new game's, going on from the notes alone
     bool fast = false;
 
     void Log(RaLogLevel level, const std::string& text) const
@@ -190,6 +194,23 @@ struct Game
         const bool newKind = kindChanges != console->SaveKindChanges();
         if (newKind && !startNotes.empty() && !KeepCopy(notesFile, startNotes, copy)) return false;
         if (newKind) startNotes.clear();
+        if (std::vector<uint8_t> d = console->SaveDropped(); !d.empty()) dropped = std::move(d);
+        if (!dropped.empty())
+        {
+            if (!KeepCopy(notesFile, dropped, copy)) return false;
+            dropped.clear();
+            Log(RA_LOG_INFO, "what the game saved after misreading its save is kept as " + ToUtf8(copy.filename()));
+        }
+        if (!startNotes.empty() && console->SaveDoubtful())
+        {
+            // The game saves over what an earlier start left, and it isn't certain that it could read that
+            if (!KeepCopy(notesFile, NdsSaveChip::Alone(startNotes), copy)) return false;
+            startNotes.clear();
+            const std::string name = ToUtf8(copy.filename());
+            Log(RA_LOG_WARN, "the kind of save memory isn't certain and the game saves over what it saved before: that is kept as " + name);
+            Notice("RecompArch isn't certain which save memory this game has. If the game didn't find its save this time: what it had saved is kept as " + name +
+                   ". To go back to it, close the game, remove " + ToUtf8(saveFile.filename()) + ", name that file " + ToUtf8(notesFile.filename()) + ", and choose the kind in the game's settings: System, Save memory.");
+        }
         if (!data.empty() && data != disk)
         {
             // Not RecompArch's own (brought from elsewhere, or changed by something else while the game runs),
@@ -209,7 +230,7 @@ struct Game
         }
         kindChanges = console->SaveKindChanges();
         // (after the save, and it says which save it belongs to: a crash in between costs the notes, not the save)
-        notes = console->SaveNotes(disk);
+        notes = console->SaveNotes(disk, !disk.empty() && disk == ownSave);
         saveLost = notes.empty();
         return saveLost || WriteFile(notesFile, notes);
     }
@@ -235,11 +256,11 @@ struct Game
             Log(RA_LOG_INFO, "how this game's save memory works is clear now: the save is written");
             if (toldUnknown) Notice("The game's save is recognised now and has been written.");
         }
-        else if (!known && !saveUnknown)
+        else if (!known)
         {
-            Log(RA_LOG_WARN, "how this game's save memory works isn't clear yet: what it saves is kept in " + ToUtf8(notesFile.filename()));
-            // (a new game: a matter of a few saves, and nothing is there that could look wrong)
-            if (!console->Save().empty()) SayUnknown();
+            if (!saveUnknown) Log(RA_LOG_WARN, "how this game's save memory works isn't clear yet: what it saves is kept in " + ToUtf8(notesFile.filename()));
+            // (a new game's first start: a matter of a few saves, and nothing is there that could look wrong)
+            if (!console->Save().empty() || laterStart) SayUnknown();
         }
         saveUnknown = !known;
         if (known || !saveLost || toldLost) return;
@@ -248,12 +269,13 @@ struct Game
     }
     // A new game's first save file, while another kind of save memory is still possible. A wrong guess can't be told from
     // a right one: records of 15 bytes on a 128 KB chip are, byte for byte, records of 16 bytes on one of 8 KB. So the
-    // player hears it once, and the notes hold every write until it is certain, for any kind he chooses
+    // player hears it once. The notes hold every write until the kind is beyond doubt, for whatever a later start shows
+    // and for any kind he chooses; what a game would write over them after misreading its save is kept too (WriteBoth)
     void SayGuess(size_t size)
     {
         const std::string text = size < 1024 ? std::to_string(size) + " bytes" : std::to_string(size >> 10) + " KB";
         Log(RA_LOG_INFO, "the save memory is taken for " + text + "; another kind isn't ruled out yet, all writes are kept in " + ToUtf8(notesFile.filename()));
-        Notice("RecompArch takes this game's save memory for " + text + ", going by how it saves. If the game doesn't find its save later, choose the kind in its settings: System, Save memory. What it saved is kept for that.", RA_NOTICE_INFO);
+        Notice("RecompArch takes this game's save memory for " + text + ", going by how it saves; it isn't certain yet. Beside the save it keeps everything as the game sent it, so that this can be put right. If the game doesn't find its save at the next start, close it before it saves again and choose the kind in its settings: System, Save memory.", RA_NOTICE_INFO);
     }
     void SayUnknown()
     {
@@ -274,6 +296,8 @@ struct Game
         seenMark = mark;
         if (mark != savedMark && quiet == kSaveQuietPictures) WriteSave();
         else if (saveUnknown && quiet > kSaveQuietPictures && console->SaveKnown()) WriteSave();   // (the game has only read since)
+        // (what it reads at its start is mostly enough to know; if it isn't, the player hears it)
+        if (saveUnknown && !console->SaveKnown() && ++waited == kUnclearPictures) SayUnknown();
     }
     void Finish()   // (with the lock)
     {
@@ -428,7 +452,7 @@ RaGame* Open(const RaHost* host, const RaGameInfo* info, char* err, size_t errSi
     g->console = NdsConsole::Open(rom, save, Now(), error, g->startNotes, saveSize);
     if (!g->console) return fail(error);
     const NdsConsole::Notes notes = g->console->NotesTaken();
-    if (notes == NdsConsole::Notes::UsedAndKnown) g->ownSave = save;
+    if (notes == NdsConsole::Notes::UsedAndOwn) g->ownSave = save;
     // (the player has chosen another kind than the save was written for: that one is kept, though it is RecompArch's own)
     if (saveSize && g->console->Save() != save) g->ownSave.clear();
     if (notes == NdsConsole::Notes::None && !g->startNotes.empty())
@@ -442,7 +466,8 @@ RaGame* Open(const RaHost* host, const RaGameInfo* info, char* err, size_t errSi
     g->savedMark = g->seenMark = g->console->SaveMark();
     if (const std::vector<uint8_t> now = g->console->Save(); g->console->SaveKnown() && !now.empty() && now != save) g->savedMark--;   // (known only now: written soon)
     g->saveUnknown = !g->console->SaveKnown();
-    if (g->saveUnknown) g->SayUnknown();
+    g->laterStart = g->saveUnknown && save.empty();
+    if (g->saveUnknown && !g->laterStart) g->SayUnknown();
     if (!save.empty()) g->Log(RA_LOG_INFO, "save loaded: " + ToUtf8(g->saveFile.filename()) + " (" + std::to_string(save.size()) + " bytes)");
     g->Log(RA_LOG_INFO, "processors: interpreted");
     if (const char* v = std::getenv("RECOMP_NDS_PICTURES")) g->stopAfter = std::strtoull(v, nullptr, 10);   // tests

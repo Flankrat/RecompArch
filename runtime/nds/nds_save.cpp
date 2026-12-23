@@ -3,6 +3,7 @@
 #include "nds_save.h"
 
 #include <algorithm>
+#include <bit>
 #include <cstring>
 #include <iterator>
 
@@ -12,7 +13,7 @@ namespace
 constexpr uint8_t kSetStatus = 0x01, kWrite = 0x02, kRead = 0x03, kWriteOff = 0x04, kStatus = 0x05, kWriteOn = 0x06,
                   kWrite2 = 0x0A, kRead2 = 0x0B, kEraseSector = 0xD8, kErasePage = 0xDB;
 constexpr size_t kSizes[] = { 512, 8 << 10, 32 << 10, 64 << 10, 128 << 10, 256 << 10, 512 << 10, 1 << 20, 8 << 20 };
-constexpr uint32_t kTinySize = 512, kSmallSize = 64 << 10, kWideSize = 1 << 20, kLargest = 8 << 20;
+constexpr uint32_t kTinySize = 512, kSmallSize = 64 << 10, kLargest = 8 << 20;
 constexpr uint32_t kMost[] = { kTinySize, kSmallSize, kLargest };   // the largest chip of each kind
 constexpr int kEnough = 16;                         // points for a new game's kind
 constexpr size_t kMostRemembered = 8 << 20, kMostSeen = 1 << 16, kPerWrite = 64;
@@ -46,11 +47,11 @@ bool FilledUp(const std::vector<uint8_t>& d, size_t n)
     return one || again;
 }
 
-// Notes: this, the save file's hash, kind, flags, filler, the three m_against, the size a new game's
-// contents begin with, the number of writes; each write: command, length, bytes; a hash of it all
-constexpr char kMagic[8] = { 'R', 'A', 'D', 'S', 'S', 'V', '0', '1' };
-constexpr size_t kHead = 8 + 8 + 6 + 4 + 4;
-enum Flag : uint8_t { kFlagNew = 1, kFlagSettled = 2, kFlagSure = 4, kFlagFlash = 8, kFlagChosen = 16 };
+// Notes: this, the save file's hash, kind, flags, filler, the three m_against, m_behind and m_points, m_judged,
+// the size a new game's contents begin with, the number of writes; each write: command, length, bytes; a hash of it all
+constexpr char kMagic[8] = { 'R', 'A', 'D', 'S', 'S', 'V', '0', '2' };
+constexpr size_t kHead = 8 + 8 + 6 + 3 + 3 * 4 + 4 + 4 + 4;
+enum Flag : uint8_t { kFlagNew = 1, kFlagSettled = 2, kFlagSure = 4, kFlagFlash = 8, kFlagChosen = 16, kFlagOwn = 32 };
 
 void Put(std::vector<uint8_t>& d, uint64_t v, int bytes)
 {
@@ -79,6 +80,7 @@ NdsSaveChip::NdsSaveChip(std::vector<uint8_t> file, const std::vector<uint8_t>& 
     }
     Rebuild();
     m_written = m_continued = !m_writes.empty();
+    if (m_new) m_begun = m_writes;
     if (m_chosen || m_settled) Settle();
 }
 
@@ -93,16 +95,19 @@ void NdsSaveChip::LookAtFile()
         if (k < m_kind && FilledUp(m_file, kMost[k])) m_couldBe[k] = true, m_settled = false;
 }
 
-std::vector<uint8_t> NdsSaveChip::Notes(const std::vector<uint8_t>& disk) const
+std::vector<uint8_t> NdsSaveChip::Notes(const std::vector<uint8_t>& disk, bool own) const
 {
     std::vector<uint8_t> d;
     if (m_full) return d;
     d.insert(d.end(), std::begin(kMagic), std::end(kMagic));
     Put(d, Hash(disk.data(), disk.size()), 8);
     d.push_back((uint8_t)m_kind);
-    d.push_back((uint8_t)((m_new ? kFlagNew : 0) | (m_settled ? kFlagSettled : 0) | (m_sure ? kFlagSure : 0) | (m_flash ? kFlagFlash : 0) | (m_chosen ? kFlagChosen : 0)));
+    d.push_back((uint8_t)((m_new ? kFlagNew : 0) | (m_settled ? kFlagSettled : 0) | (m_sure ? kFlagSure : 0) | (m_flash ? kFlagFlash : 0) | (m_chosen ? kFlagChosen : 0) | (own ? kFlagOwn : 0)));
     d.push_back(m_file.empty() ? 0xFF : m_file[0]);
     d.insert(d.end(), std::begin(m_against), std::end(m_against));
+    d.insert(d.end(), std::begin(m_behind), std::end(m_behind));
+    for (const int p : m_points) Put(d, (uint32_t)p, 4);
+    Put(d, (uint32_t)m_judged, 4);
     Put(d, m_new ? m_file.size() : 0, 4);
     Put(d, m_writes.size(), 4);
     for (const auto& [place, w] : m_writes)
@@ -115,6 +120,17 @@ std::vector<uint8_t> NdsSaveChip::Notes(const std::vector<uint8_t>& disk) const
     return d;
 }
 
+std::vector<uint8_t> NdsSaveChip::Alone(std::vector<uint8_t> notes)
+{
+    if (notes.size() < kHead + 8 || !(notes[17] & kFlagNew)) return notes;
+    const uint64_t none = Hash(nullptr, 0);
+    for (int i = 0; i < 8; i++) notes[8 + i] = (uint8_t)(none >> (8 * i));
+    notes[17] &= (uint8_t)~kFlagOwn;
+    notes.resize(notes.size() - 8);
+    Put(notes, Hash(notes.data(), notes.size()), 8);
+    return notes;
+}
+
 // False: not for this save (it was changed or replaced since), or damaged; then nothing has been taken over
 bool NdsSaveChip::ReadNotes(const std::vector<uint8_t>& notes)
 {
@@ -123,7 +139,7 @@ bool NdsSaveChip::ReadNotes(const std::vector<uint8_t>& notes)
     const size_t end = notes.size() - 8;
     if (Get(p + end, 8) != Hash(p, end) || Get(p + 8, 8) != Hash(m_file.data(), m_file.size())) return false;
     const uint8_t kind = p[16], flags = p[17], filler = p[18];
-    const size_t size = (size_t)Get(p + 22, 4), count = (size_t)Get(p + 26, 4);
+    const size_t size = (size_t)Get(p + 41, 4), count = (size_t)Get(p + 45, 4);
     const bool isNew = flags & kFlagNew;
     if (kind >= kKinds || (isNew && size && !KnownSize(size)) || (!isNew && m_file.empty())) return false;
     // What the player chose holds while he chooses it. And what a game wrote upon a save it had misread
@@ -146,21 +162,15 @@ bool NdsSaveChip::ReadNotes(const std::vector<uint8_t>& notes)
     m_new = isNew;
     m_settled = flags & kFlagSettled;
     m_flash = flags & kFlagFlash;
-    m_notesKnew = m_settled || m_new;
+    m_notesOwn = flags & kFlagOwn;
     if (m_new) m_file.assign(size, filler);
     else if (!m_settled)
         for (const Kind k : { kTiny, kSmall }) m_couldBe[k] = k < m_kind && FilledUp(m_file, kMost[k]);
-    for (Write& w : writes)
-    {
-        if (m_new)
-        {
-            m_command = w.command, m_sent = w.sent, m_writeEnabled = true;
-            Judge((uint32_t)w.sent.size());
-        }
-        Remember(std::move(w));
-    }
-    m_command = 0, m_sent.clear(), m_writeEnabled = false;
-    for (int k = 0; k < kKinds; k++) m_against[k] |= p[19 + k];
+    for (Write& w : writes) Remember(std::move(w));
+    m_judged = (int)Get(p + 37, 4);
+    for (int k = 0; k < kKinds; k++) m_against[k] = p[19 + k], m_behind[k] = p[22 + k] != 0, m_points[k] = (int)(int32_t)Get(p + 25 + 4 * k, 4);
+    // (a kind taken for right through many starts can still turn out wrong)
+    for (; m_judged > 64; m_judged /= 2) for (int& points : m_points) points /= 2;
     m_sure = flags & kFlagSure;
     return true;
 }
@@ -178,20 +188,52 @@ uint32_t NdsSaveChip::Address(Kind kind, uint8_t command, const std::vector<uint
     return a;
 }
 
-uint8_t& NdsSaveChip::At(uint32_t address)
+uint8_t& NdsSaveChip::At(Kind kind, uint32_t address)
 {
+    std::vector<uint8_t>& m = m_memory[kind];
     address &= kLargest - 1;
-    if (m_kind == kWide && address >= m_memory.size()) m_memory.resize(kLargest, 0xFF);
-    return m_memory[address & (m_memory.size() - 1)];
+    if (kind == kWide && address >= m.size()) m.resize(std::bit_ceil(address + 1), 0xFF);   // (as large as it is used)
+    return m[address & (m.size() - 1)];
 }
 
 void NdsSaveChip::Rebuild()
 {
-    const size_t size = m_kind == kTiny ? kTinySize : m_kind == kSmall ? kSmallSize : std::max<size_t>(kWideSize, m_file.size() > kWideSize ? kLargest : 0);
-    m_memory.assign(size, 0xFF);
-    std::copy_n(m_file.begin(), std::min(size, m_file.size()), m_memory.begin());
-    m_used = 0;
+    for (int k = 0; k < kKinds; k++)
+    {
+        m_memory[k].clear();
+        m_covered[k].clear();
+        m_blocks[k].clear();
+        m_torn[k] = 0, m_third[k] = false, m_used[k] = 0;
+        if (!Lives(k)) continue;
+        const size_t size = k == kTiny ? kTinySize : k == kSmall ? kSmallSize : std::max<size_t>(kSmallSize, m_file.size());
+        m_memory[k].assign(size, 0xFF);
+        std::copy_n(m_file.begin(), std::min(size, m_file.size()), m_memory[k].begin());
+    }
     for (const auto& [place, w] : m_writes) Apply(w);
+}
+
+bool NdsSaveChip::Covered(Kind kind, uint32_t address) const
+{
+    address &= kMost[kind] - 1;
+    return address < m_covered[kind].size() && m_covered[kind][address];
+}
+
+// A new game has written [address, end) there
+void NdsSaveChip::Cover(Kind kind, uint32_t address, uint32_t end)
+{
+    std::vector<bool>& c = m_covered[kind];
+    end = std::min(end, kMost[kind]);
+    if (address >= end) return;
+    if (c.size() < end) c.resize(end);
+    std::fill(c.begin() + address, c.begin() + end, true);
+    // Does it take a part of another block, and only a part? (One inside another is a field of a record)
+    auto& blocks = m_blocks[kind];
+    const auto next = blocks.upper_bound(address);
+    // Two such cases count, or one of two blocks that begin nearly at the same place, which no game would do
+    if (next != blocks.end() && next->first < end && next->second > end) m_torn[kind] += next->first - address <= 8 ? 2 : 1;
+    if (const auto before = blocks.lower_bound(address); before != blocks.begin())
+        if (const auto& [from, to] = *std::prev(before); to > address && to < end) m_torn[kind] += address - from <= 8 ? 2 : 1;
+    blocks[address] = end;
 }
 
 // The kind is beyond doubt: from here on a write goes into the memory and needn't be remembered
@@ -204,27 +246,53 @@ void NdsSaveChip::Settle()
     m_places.clear();
     m_writeBytes = 0;
     m_seen.clear();
+    m_begun.clear();
+    for (int k = 0; k < kKinds; k++)
+        if (k != m_kind) m_memory[k] = {};
+        else m_covered[k] = {}, m_blocks[k].clear();
     std::fill(std::begin(m_couldBe), std::end(m_couldBe), false);
 }
 
 void NdsSaveChip::Apply(const Write& w)
 {
-    const uint32_t address = Address(m_kind, w.command, w.sent), first = AddressBytes(m_kind, w.command);
+    for (int k = 0; k < kKinds; k++)
+        if (Lives(k)) ApplyTo((Kind)k, w);
+}
+
+void NdsSaveChip::ApplyTo(Kind kind, const Write& w)
+{
+    const uint32_t address = Address(kind, w.command, w.sent), first = AddressBytes(kind, w.command);
     if (Erases(w.command))
     {
-        if (m_kind != kWide) return;
+        if (kind != kWide) return;
         const uint32_t size = w.command == kErasePage ? 0x100 : 0x10000;
-        for (uint32_t i = 0; i < size; i++) At((address & ~(size - 1)) + i) = 0xFF;
+        for (uint32_t i = 0; i < size; i++) At(kind, (address & ~(size - 1)) + i) = 0xFF;
         return;
     }
-    if (m_kind == kSmall && w.command == kWrite2) return;   // (this kind has no such command)
+    if (kind == kSmall && w.command == kWrite2) return;   // (this kind has no such command)
+    // Flash can only clear bits, unless the command erases first. A save of 256 KB or more is flash's, or one of 128 KB
+    // that somebody filled up: until an erase shows it, a write that does no more than clear bits (FF: leave the byte
+    // alone) is taken as flash takes it, and any other one as the 128 KB chip does, as flash couldn't do what is asked
+    bool clears = kind == kWide && w.command == kWrite && m_flash;
+    if (!clears && kind == kWide && w.command == kWrite && m_settled && m_file.size() >= 256 << 10)
+    {
+        bool data = false;
+        clears = true;
+        for (uint32_t i = first; i < w.sent.size() && clears; i++)
+            if (const uint8_t b = w.sent[i]; b != 0xFF) data = true, clears = (At(kind, address + i - first) & b) == b;
+        clears &= data;
+    }
     for (uint32_t i = first; i < w.sent.size(); i++)
     {
-        uint8_t& to = At(address + i - first);
-        // (flash can only clear bits, unless the command erases first)
-        to = m_kind == kWide && m_flash && w.command == kWrite ? to & w.sent[i] : w.sent[i];
+        uint8_t& to = At(kind, address + i - first);
+        to = clears ? to & w.sent[i] : w.sent[i];
     }
-    if (w.sent.size() > first) m_used = std::max(m_used, (address & (kLargest - 1)) + (uint32_t)w.sent.size() - first);
+    if (w.sent.size() <= first) return;
+    const uint32_t at = address & (kLargest - 1), end = at + (uint32_t)w.sent.size() - first;
+    m_used[kind] = std::max(m_used[kind], end);
+    if (!m_new) return;
+    m_third[kind] |= w.sent[first] != 0;
+    Cover(kind, at, end);
 }
 
 void NdsSaveChip::Remember(Write w)
@@ -270,9 +338,58 @@ uint8_t NdsSaveChip::Transfer(uint8_t value)
     if (Reads(m_command))
     {
         const uint32_t n = m_count - 1, first = AddressBytes(m_kind, m_command);
-        return n <= first ? 0 : At(Address(m_kind, m_command, m_sent) + n - first - 1);
+        if (Open()) return Answer(n);
+        return n <= first ? 0 : At(m_kind, Address(m_kind, m_command, m_sent) + n - first - 1);
     }
     return Writes(m_command) || Erases(m_command) || m_command == kSetStatus ? 0 : 0xFF;
+}
+
+// While the kind is looked for. A game takes no notice of what comes back while it still sends the address,
+// so each byte can be the answer of a kind that has got its address already
+uint8_t NdsSaveChip::Answer(uint32_t n)
+{
+    if (n == 4)
+    {
+        // Zeros are sent behind the address: something else there is a part of it. (Both looked at together: a
+        // game that sends something else everywhere says nothing by it)
+        bool news = false;
+        for (int k = 0; k < kKinds; k++)
+            for (uint32_t i = AddressBytes((Kind)k, m_command); i < 4; i++) news |= m_sent[i] && !m_behind[k], m_behind[k] |= m_sent[i] != 0;
+        if (news) Decide();
+        if (m_restart) return 0;
+        if (!Open()) return At(m_kind, Address(m_kind, m_command, m_sent) + n - AddressBytes(m_kind, m_command) - 1);   // (beyond doubt now)
+    }
+    const auto has = [&](int k) { return n > AddressBytes((Kind)k, m_command) && !(k == kSmall && m_command == kRead2); };
+    if (n <= 4)
+    {
+        // The kind that is taken for right answers, unless the game has never written there and has under another one
+        bool out[kKinds];
+        Out(out);
+        int best = -1;
+        for (int k = 0; k < kKinds; k++)
+        {
+            if (!has(k)) continue;
+            const int worth = (out[k] ? 0 : 4) + (Covered((Kind)k, Address((Kind)k, m_command, m_sent)) ? 2 : 0) + (k == m_kind);
+            if (worth >= best) best = worth, m_pick = (Kind)k;
+        }
+        if (best < 0) return 0;
+    }
+    const auto byte = [&](Kind k) { return At(k, Address(k, m_command, m_sent) + n - AddressBytes(k, m_command) - 1); };
+    const uint8_t given = byte(m_pick);
+    for (int k = 0; k < kKinds; k++)
+        if (k != m_pick && has(k) && byte((Kind)k) != given)
+        {
+            m_differed[k] = true;
+            m_hidden[k] = m_hidden[k] || Covered((Kind)k, Address((Kind)k, m_command, m_sent) + n - AddressBytes((Kind)k, m_command) - 1);
+        }
+    return given;
+}
+
+void NdsSaveChip::Restarted()
+{
+    m_restart = false;
+    std::fill(std::begin(m_differed), std::end(m_differed), false);
+    std::fill(std::begin(m_hidden), std::end(m_hidden), false);
 }
 
 bool NdsSaveChip::Release()
@@ -298,7 +415,7 @@ bool NdsSaveChip::Release()
     if (Reads(m_command))
     {
         if (n > AddressBytes(m_kind, m_command) && m_new)
-            m_used = std::max(m_used, std::min(kLargest, Address(m_kind, m_command, m_sent) + n - AddressBytes(m_kind, m_command)));
+            m_used[m_kind] = std::max(m_used[m_kind], std::min(kLargest, Address(m_kind, m_command, m_sent) + n - AddressBytes(m_kind, m_command)));
         return false;
     }
     m_writeEnabled = false;
@@ -349,8 +466,34 @@ void NdsSaveChip::Weigh(uint32_t n)
     }
     uint64_t key = (uint64_t)c << 56 | (uint64_t)(n & 0xFFFFFF) << 32;
     for (size_t i = 0; i < 4 && i < m_sent.size(); i++) key |= (uint64_t)m_sent[i] << (8 * i);
+    // What a game reads is what it wrote: is every byte of it written, under one kind and not under another?
+    if (Reads(c) && !m_writes.empty() && n > 4 && m_seen.size() < kMostSeen && m_seen.insert(~key).second)   // (each place once)
+    {
+        bool out[kKinds], full[kKinds] = {}, begins[kKinds] = {}, any = false;
+        Out(out);
+        for (int k = 0; k < kKinds; k++)
+        {
+            const uint32_t from = Address((Kind)k, c, m_sent), length = n - AddressBytes((Kind)k, c);
+            if (out[k]) continue;
+            begins[k] = full[k] = Covered((Kind)k, from);
+            for (uint32_t i = 1; i < length && full[k]; i++) full[k] = Covered((Kind)k, from + i);
+            any |= full[k];
+        }
+        for (int k = 0; k < kKinds && any; k++)
+            if (!out[k]) m_points[k] += full[k] ? 6 : begins[k] ? 0 : -6;
+    }
     if (m_seen.size() >= kMostSeen || !m_seen.insert(key).second) return;
     m_judged++;
+    // And it writes where it has looked before: a read of the same length began at this address, if the byte
+    // behind it is the first one of the data and not a part of the address
+    for (int k = kTiny; Writes(c) && k <= kSmall; k++)
+    {
+        const uint32_t first = AddressBytes((Kind)k, c);
+        if (n <= first || !m_sent[first]) continue;
+        const uint64_t read = (uint64_t)(c == kWrite ? kRead : kRead2) << 56 | (uint64_t)(n & 0xFFFFFF) << 32 | (key & ((1u << 8 * first) - 1));
+        if (!m_seen.contains(read) || !m_seen.insert(~read ^ 1ull << 63).second) continue;   // (each place once)
+        for (int j = 0; j < kKinds; j++) m_points[j] += j == k ? 6 : -6;
+    }
     if (c == kWrite2 || c == kRead2) m_points[kSmall] -= 8;      // (it has neither)
     for (int k = 0; k < kKinds; k++)
     {
@@ -394,21 +537,65 @@ void NdsSaveChip::Decide()
         Settle();
         return;
     }
-    int best = 0, second = 0;
-    for (int k = 1; k < kKinds; k++) if (m_points[k] > m_points[best]) best = k;
-    for (int k = 0; k < kKinds; k++) if (k != best) second = std::max(second, m_points[k]);
-    if (m_points[best] > second && best != m_kind)
+    bool out[kKinds];
+    Out(out);
+    int left = 0, best = m_kind, second = 0;
+    for (int k = 0; k < kKinds; k++) left += !out[k];
+    // (none is left: the game does something this doesn't know. Not sure, then)
+    if (!left) { m_sure = false; return; }
+    for (int k = 0; k < kKinds; k++)
+        if (!out[k] && (out[best] || m_points[k] > m_points[best])) best = k;
+    for (int k = 0; k < kKinds; k++)
+        if (!out[k] && k != best) second = std::max(second, m_points[k]);
+    const bool clear = left == 1 || (m_points[best] >= std::max(kEnough, m_judged / 2) && m_points[best] >= 3 * second);
+    if (best == m_kind)
     {
-        m_kind = (Kind)best;
-        m_sure = false;
-        m_changes++;
-        // (a save of an earlier start that the game is only looking at: started again, it reads it rightly. Once
-        // it writes, it stays on, and its writes come on top)
-        m_restart = m_continued && !m_wroteNow && Reads(m_command);
+        m_sure = m_sure || clear;
+        if (m_sure && m_against[(m_kind + 1) % kKinds] && m_against[(m_kind + 2) % kKinds]) Settle();
+        return;
+    }
+    // Another kind. If an earlier start has saved something and the game has been given something else, it
+    // starts over with that; what it has written since is built on nonsense and is put aside, not lost
+    const bool nonsense = m_continued && m_differed[best];
+    if (nonsense && m_wroteNow && (!clear || m_rollbacks)) { m_sure = false; return; }   // (only for a good reason, and once)
+    if (nonsense && m_wroteNow)
+    {
+        m_rollbacks++;
+        m_dropped = Notes({});
+        m_writes = m_begun, m_places.clear(), m_writeBytes = 0;
+        for (const auto& [place, w] : m_writes) m_writeBytes += w.sent.size() + kPerWrite;
+        m_wroteNow = false;
         Rebuild();
     }
-    m_sure = best == m_kind && !m_against[m_kind] && (m_sure || (m_points[best] >= std::max(kEnough, m_judged / 2) && m_points[best] >= 3 * second));
-    if (m_sure && m_against[(m_kind + 1) % kKinds] && m_against[(m_kind + 2) % kKinds]) Settle();
+    m_kind = (Kind)best;
+    m_changes++;
+    m_sure = clear;
+    m_restart = nonsense;
+    if (!m_restart && m_sure && m_against[(m_kind + 1) % kKinds] && m_against[(m_kind + 2) % kKinds]) Settle();
+}
+
+// Which kinds the game's commands rule out
+void NdsSaveChip::Out(bool (&out)[3]) const
+{
+    for (int k = 0; k < kKinds; k++)
+        out[k] = m_against[k] || (m_behind[k] && !m_behind[kWide]) || (m_torn[k] >= 2 && !m_third[k]);
+}
+
+bool NdsSaveChip::Certain() const
+{
+    bool out[kKinds];
+    Out(out);
+    return Sure() && (!m_new || m_chosen || out[kTiny] + out[kSmall] + out[kWide] == 2);
+}
+
+bool NdsSaveChip::Doubtful() const
+{
+    if (!m_new || m_chosen || !m_continued || !m_wroteNow) return false;
+    bool out[kKinds];
+    Out(out);
+    for (int k = 0; k < kKinds; k++)
+        if (k != m_kind && !out[k] && m_hidden[k]) return true;
+    return false;
 }
 
 std::vector<uint8_t> NdsSaveChip::File() const
@@ -417,9 +604,9 @@ std::vector<uint8_t> NdsSaveChip::File() const
     const size_t least = m_chosen ? m_chosen : m_kind == kTiny ? kTinySize : m_kind == kSmall ? 8 << 10 : m_flash ? 256 << 10 : 128 << 10;
     size_t size = std::max(least, m_file.size());
     for (const size_t s : kSizes)
-        if (s >= size) { size = s; if (s >= m_used) break; }
+        if (s >= size) { size = s; if (s >= m_used[m_kind]) break; }
     std::vector<uint8_t> out = m_file;
     out.resize(size, 0xFF);
-    std::copy_n(m_memory.begin(), std::min(size, m_memory.size()), out.begin());
+    std::copy_n(m_memory[m_kind].begin(), std::min(size, m_memory[m_kind].size()), out.begin());
     return out;
 }

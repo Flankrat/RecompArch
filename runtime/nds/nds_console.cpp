@@ -14,6 +14,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <new>
+#include <utility>
 
 namespace
 {
@@ -123,6 +124,7 @@ public:
             {
                 // the save there is belongs to another kind of memory than it seemed: the game has read it wrongly
                 chip->Restarted();
+                if (auto d = chip->TakeDropped(); !d.empty()) m_dropped = std::move(d);
                 m_restarts++;
                 Reset();
                 return;
@@ -170,17 +172,23 @@ public:
     bool SaveCertain() const override
     {
         const NdsSaveChip* chip = Chip();
-        return !chip || (chip->Sure() && !chip->New());
+        return !chip || chip->Certain();
     }
-    std::vector<uint8_t> SaveNotes(const std::vector<uint8_t>& saveFile) const override
+    bool SaveDoubtful() const override
     {
         const NdsSaveChip* chip = Chip();
-        return chip ? chip->Notes(saveFile) : std::vector<uint8_t>();
+        return chip && chip->Doubtful();
+    }
+    std::vector<uint8_t> SaveDropped() override { return std::exchange(m_dropped, {}); }
+    std::vector<uint8_t> SaveNotes(const std::vector<uint8_t>& saveFile, bool own) const override
+    {
+        const NdsSaveChip* chip = Chip();
+        return chip ? chip->Notes(saveFile, own) : std::vector<uint8_t>();
     }
     Notes NotesTaken() const override
     {
         const NdsSaveChip* chip = Chip();
-        return !chip || !chip->NotesUsed() ? Notes::None : chip->NotesKnew() ? Notes::UsedAndKnown : Notes::Used;
+        return !chip || !chip->NotesUsed() ? Notes::None : chip->NotesOwn() ? Notes::UsedAndOwn : Notes::Used;
     }
     int SaveKindChanges() const override { return m_kindChanges; }
     int SaveRestarts() const override { return m_restarts; }
@@ -225,6 +233,7 @@ private:
     std::unique_ptr<melonDS::NDS> m_nds;
     std::unique_ptr<melonDS::NDSCart::CartCommon> m_cart;
     uint64_t m_saveMark = 0;
+    std::vector<uint8_t> m_dropped;
     int m_kindChanges = 0, m_restarts = 0;
     const char* m_stopped = nullptr;
 };

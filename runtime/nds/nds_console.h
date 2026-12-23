@@ -58,8 +58,11 @@ public:
     virtual std::vector<uint8_t> Save() const = 0;     // empty: the game has none
     virtual bool SaveKnown() const = 0;
     virtual bool SaveCertain() const = 0;              // no other kind of save memory is possible any more; SaveKnown() alone can be a (good) guess
-    virtual std::vector<uint8_t> SaveNotes(const std::vector<uint8_t>& saveFile) const = 0;   // saveFile: what is on the disk. Empty: too much
-    enum class Notes { None, Used, UsedAndKnown };     // the ones given to Open(): not for this save; taken over; and it was RecompArch that wrote the save
+    virtual bool SaveDoubtful() const = 0;             // the game may have misread its save at this start, and has written since
+    virtual std::vector<uint8_t> SaveDropped() = 0;    // notes with what the game wrote after misreading its save, once; or nothing
+    // saveFile: what is on the disk; own: written by RecompArch. Empty: too much
+    virtual std::vector<uint8_t> SaveNotes(const std::vector<uint8_t>& saveFile, bool own = false) const = 0;
+    enum class Notes { None, Used, UsedAndOwn };       // the ones given to Open(): not for this save; taken over; and it was RecompArch that wrote the save
     virtual Notes NotesTaken() const = 0;
     virtual int SaveKindChanges() const = 0;           // how often the save memory turned out to be another kind
     virtual int SaveRestarts() const = 0;              // and the console was switched off and on for that
