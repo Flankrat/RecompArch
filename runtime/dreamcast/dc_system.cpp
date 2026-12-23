@@ -10,7 +10,7 @@
 constexpr uint32_t SB_CH2_TO = 0x800, SB_CH2_SIZE = 0x804, SB_CH2_GO = 0x808, SB_IRQ = 0x900, SB_MASK = 0x910,
                    SB_MAPLE_LIST = 0xC04, SB_MAPLE_ON_VBLANK = 0xC10, SB_MAPLE_ON = 0xC14, SB_MAPLE_GO = 0xC18,
                    SB_G2 = 0x1800, SB_PVR_DMA = 0x1C00;
-constexpr uint32_t PVR_START = 0x14, PVR_VBLANK = 0xCC, PVR_HBLANK = 0xC8, PVR_SPG = 0xD0, PVR_SCAN = 0xD8,
+constexpr uint32_t PVR_RESET = 0x08, PVR_START = 0x14, PVR_VBLANK = 0xCC, PVR_HBLANK = 0xC8, PVR_SPG = 0xD0, PVR_SCAN = 0xD8,
                    PVR_STATUS = 0x10C, PVR_FB_R_CTRL = 0x44, PVR_LIST_START = 0x128, PVR_LIST_AT = 0x138, PVR_LIST_INIT = 0x144,
                    PVR_OPB_START = 0x164, PVR_OPB_AT = 0x134, PVR_FB_READ_AT = 0x114, PVR_FB_R_START = 0x50;
 
@@ -137,6 +137,9 @@ void DcMachine::PvrWrite(uint32_t a, uint32_t v)
         pvr[PVR_OPB_AT / 4] = pvr[PVR_OPB_START / 4] >> 2;
         pvr[a / 4] = 0;
         ta.Begin(pvr[PVR_LIST_START / 4] & 0xF00000);
+        break;
+    case PVR_RESET:                                 // bit 1: the part that draws. Its drawing is over, and no end is told;
+        if (v & 2) due[DC_EV_RENDER] = DC_NEVER;    // else a start right after the reset would be ignored
         break;
     case PVR_START:
         // The chip draws one scene at a time. A start while it draws is ignored: otherwise a transfer or a

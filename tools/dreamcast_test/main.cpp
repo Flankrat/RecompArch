@@ -517,6 +517,17 @@ static void CheckDrawStart()
     CHECK(m.drawings == 1 && !(m.irq_state[0] & 7));
     m.Run(DC_CLOCK / 600 + 1000);
     CHECK(m.drawings == 2 && (m.irq_state[0] & 7) == 7);       // told, and the next start counts again
+    // A reset of the part that draws ends a drawing without telling; one of the part that takes lists doesn't
+    m.Reset();
+    for (const uint32_t part : {1u, 2u})
+    {
+        m.Write(0xA05F8014, 1, 4);
+        const uint32_t before = m.drawings;
+        m.Write(0xA05F8008, part, 4), m.Write(0xA05F8008, 0, 4);
+        CHECK(!(m.irq_state[0] & 7));
+        m.Write(0xA05F8014, 1, 4);
+        CHECK(m.drawings == before + (part == 2));
+    }
 }
 
 // Pictures of one dot are counted, not shown a million times a second; ordinary ones are all shown
