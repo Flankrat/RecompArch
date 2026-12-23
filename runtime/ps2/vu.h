@@ -7,7 +7,7 @@
 //
 // Runs programs of the two vector units pair by pair, with the console's timing: a program can read a
 // flag or the divider's result before the new one is there, and many count on the old value. This is
-// the fallback and the reference for vector unit code that is built ahead (a later stage).
+// the fallback and the reference for vector unit code that is built ahead (vu_built.h).
 #pragma once
 #include "vu_ops.h"
 
@@ -37,6 +37,9 @@ const OpInfo* FindSpecial(uint32_t word);
 const OpInfo* FindUpper(uint32_t word);
 const OpInfo* FindLower(uint32_t word);
 
+struct Piece;   // a program built ahead of time, and a set of them (vu_built.h)
+struct Library;
+
 // One unit with its clock and everything that is on its way.
 struct Machine : Unit
 {
@@ -48,6 +51,7 @@ struct Machine : Unit
     int64_t main_cycles; // the main processor's clock when this unit was last brought up to date
     uint32_t cmsar0, cmsar1, fbrst;
     const char* problem; // why it had to be stopped: no instruction, or a program without an end. Until the next Start
+    bool problem_told;   // the main processor was told (ee_vu.cpp): once is enough
     int64_t vf_ready[32][4]; // when a waiting instruction may use the lane
     int64_t vi_ready[16];    // only loads take time, and only branches wait
     struct Flags
@@ -59,9 +63,23 @@ struct Machine : Unit
     uint32_t flags_first, flags_count;
     bool q_coming, p_coming;
     int64_t q_at, p_at;
+
+    // Programs built ahead of time. Whoever writes the program memory does it with Upload, so that a built
+    // program never runs in place of another one.
+    const Library* library;    // or nullptr: everything is stepped
+    const Piece* piece;        // what the program that runs was built as, or nullptr
+    struct Found
+    {
+        uint32_t start;
+        const Piece* piece;
+    } found[8];                // looked up since the last change of the program memory
+    uint32_t found_count, found_next;
+    int64_t pairs_built, pairs_stepped;
 };
 void Reset(Machine& m, int unit, uint8_t* mem, uint8_t* code); // unit 0 or 1
 void Start(Machine& m, uint32_t address);                      // in bytes
+// Writes `size` bytes into the program memory; an address past its end goes on at its beginning.
+void Upload(Machine& m, uint32_t address, const void* data, uint32_t size);
 // Runs until the program ends, about `cycles` have passed, or (to_handover) a pair has the M bit.
 void Run(Machine& m, int64_t cycles, bool to_handover = false);
 // The same without a time, for a main processor that waits. A program that is still running after `longest`

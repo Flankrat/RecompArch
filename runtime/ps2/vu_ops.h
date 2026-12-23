@@ -13,7 +13,7 @@
 // calculates and a "lower" one that loads, stores, divides and branches.
 //
 // Here is the meaning of every instruction, one small function each, and nothing about time: when a
-// result can be seen is the business of whoever calls them (vu.h; code built ahead in a later stage).
+// result can be seen is the business of whoever calls them (vu.h; vu_built.h for programs built ahead).
 #pragma once
 #include <cstdint>
 
