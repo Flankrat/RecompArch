@@ -19,6 +19,12 @@
 //                                                    "<port> <hold ms> <buttons hex> [<lx> <ly> <lt>
 //                                                    <rx> <ry> <rt>]" (test_pad.cpp LivePad)
 //
+//   RECOMP_TEST_POINTER_SCRIPT=<file>                the pointer on the game's picture (RaHost.pointer: a
+//                                                    mouse, a finger) follows a timeline: each line
+//                                                    "<ms> <x> <y> <buttons>", x and y 0..1 across the
+//                                                    picture (y down), buttons 1 pressed, 0 only there;
+//                                                    "<ms> -" takes it away
+//
 // XInput button bits: 0x10 Start, 0x1000 A, 0x2000 B. The names the pad bridge had before it
 // was retired (RECOMP_BRIDGE_TEST, RECOMP_BRIDGE_SCRIPT; batch 8 of the Xbox cores plan, Dec
 // 2026) are read too, so existing test scripts keep working. (Not RECOMP_PAD_SCRIPT: that name
@@ -31,3 +37,6 @@ bool TestPad_Read(int port, XboxPadState& state);
 bool TestPad_Fixed();
 // A script's timeline starts now (called when the game starts; the first read starts it too)
 void TestPad_Start();
+// The scripted pointer: whether there is a script, and where it is now (false: nowhere)
+bool TestPointer_Scripted();
+bool TestPointer_Read(float& x, float& y, uint32_t& buttons);

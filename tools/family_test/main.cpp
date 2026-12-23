@@ -9,6 +9,7 @@
 #include "../../cores/x360/host/x360_settings.h"
 #include "../../cores/xbox/host/xbox_settings.h"
 
+#include <cmath>
 #include <cstdio>
 #include <cstring>
 #include <string>
@@ -331,10 +332,31 @@ void TestHeader()
     Check(RA_OK == 0 && RA_ERR_UNSUPPORTED < 0 && RA_ERR_FAILED < 0 && RA_ERR_ARGS < 0, "result codes: 0 ok, below 0 not");
     Check(std::strcmp(RA_FAMILY_GET_NAME, "ra_family_get") == 0, "the DLL entry's name");
 }
+
+// Where a point of the game area is on the picture (the mouse, a finger): the picture as the compositor places it
+void TestPicturePoint()
+{
+    float x = 9, y = 9;
+    const auto at = [&](float wantX, float wantY) { return std::abs(x - wantX) < 1e-4f && std::abs(y - wantY) < 1e-4f; };
+    // a DS's two screens (256x384) in a wide area: 1280x720 shows them 480x720 in the middle, from 400 to 880
+    const float ds = 256.0f / 384.0f;
+    Check(Family_PicturePoint(0.5f, 0.75f, 1280, 720, ds, x, y) && at(0.5f, 0.75f), "the middle of the lower screen");
+    Check(Family_PicturePoint(400.0f / 1280, 0, 1280, 720, ds, x, y) && at(0, 0), "the picture's upper left corner");
+    Check(Family_PicturePoint(880.0f / 1280, 1, 1280, 720, ds, x, y) && at(1, 1), "its lower right corner");
+    Check(!Family_PicturePoint(399.0f / 1280, 0.5f, 1280, 720, ds, x, y) && !Family_PicturePoint(881.0f / 1280, 0.5f, 1280, 720, ds, x, y),
+          "the black beside it is not on it");
+    // a 16:9 picture in a tall area: 600x337.5, bars above and below
+    Check(Family_PicturePoint(0.25f, 0.5f, 600, 800, 16.0f / 9, x, y) && at(0.25f, 0.5f), "bars above and below: the middle row");
+    Check(!Family_PicturePoint(0.5f, 0.28f, 600, 800, 16.0f / 9, x, y) && Family_PicturePoint(0.5f, 0.30f, 600, 800, 16.0f / 9, x, y),
+          "the picture starts at 231 of 800 lines");
+    Check(!Family_PicturePoint(0.5f, 0.5f, 0, 720, ds, x, y) && !Family_PicturePoint(0.5f, 0.5f, 1280, 720, 0, x, y),
+          "no area, or no picture yet: no point");
+}
 }  // namespace
 
 int main()
 {
+    TestPicturePoint();
     TestChecks();
     TestPick();
     TestLaunchAndCommands();
