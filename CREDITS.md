@@ -235,7 +235,7 @@ The Android app (`android/`) also has these, from Google's Maven repository:
 
 | Library | Used for | Licence |
 |---|---|---|
-| [AndroidX](https://developer.android.com/jetpack/androidx) Core KTX, AppCompat and Preference | the app's screens and settings | Apache-2.0 |
+| [AndroidX](https://developer.android.com/jetpack/androidx) Core KTX, AppCompat, Preference and RecyclerView | the app's screens, lists and settings | Apache-2.0 |
 | [Material Components for Android](https://github.com/material-components/material-components-android) | the app's look (buttons, dialogs, cards) | Apache-2.0 |
 | [Kotlin standard library](https://github.com/JetBrains/kotlin) (pulled in by the Kotlin code and Core KTX) | the app's Kotlin code | Apache-2.0 |
 
