@@ -479,9 +479,12 @@ if(WIN32 OR LINUX)
                                                 RUNTIME_OUTPUT_DIRECTORY_RELEASE ${RECOMP_OUT_DIR})
 
     # recomparch_config_test: checks that config.ini paths keep the program folder portable
-    # (relative inside the folder, tools/config_test)
+    # (relative inside the folder, tools/config_test); also the table of consoles (runtime/consoles.h)
+    # and the credits the hub shows (runtime/credits.h), and the table of settings (runtime/settings_table.h)
     # (on Windows with the program's manifest: UTF-8 as its code page, which the paths go through)
-    add_executable(recomparch_config_test tools/config_test/main.cpp runtime/config.cpp runtime/family/family_settings.cpp)
+    add_executable(recomparch_config_test tools/config_test/main.cpp runtime/config.cpp runtime/family/family_settings.cpp
+                                          runtime/consoles.cpp runtime/credits.cpp runtime/settings_table.cpp runtime/ui/found_games.cpp)
+    target_compile_definitions(recomparch_config_test PRIVATE TEST_CREDITS_FILE="${CMAKE_SOURCE_DIR}/CREDITS.md")
     if(WIN32)
         target_sources(recomparch_config_test PRIVATE data/windows/recomparch.manifest)
     endif()
@@ -622,6 +625,7 @@ if(WIN32 OR LINUX)
     # runtime/kernel/core_pace.h) on a quiet and on a busy PC, with threads and guest memory of its
     # own (tools/cafe_test). CAFE_CHECKS: Cemu's debug assertions in the files that come from it
     file(GLOB_RECURSE RECOMP_CAFE_SOURCES CONFIGURE_DEPENDS runtime/cafe/*.cpp)
+    list(FILTER RECOMP_CAFE_SOURCES EXCLUDE REGEX "/runtime/cafe/cafe_(family|library)[.]cpp$")
     if(WIN32)
         set(RECOMP_CAFE_FIBER runtime/platform/win32/fiber.cpp runtime/platform/win32/stack_reserve.cpp)
     else()
@@ -629,7 +633,7 @@ if(WIN32 OR LINUX)
     endif()
     find_package(Threads REQUIRED)
     file(GLOB RECOMP_CAFE_INTERPRETER CONFIGURE_DEPENDS runtime/cpu/interp/*.cpp)
-    add_executable(recomparch_cafe_test tools/cafe_test/main.cpp tools/cafe_run/cafe_host.cpp ${RECOMP_CAFE_SOURCES}
+    add_executable(recomparch_cafe_test tools/cafe_test/main.cpp ${RECOMP_CAFE_SOURCES}
                                         ${RECOMP_CAFE_INTERPRETER} ${RECOMP_CAFE_FIBER})
     target_include_directories(recomparch_cafe_test PRIVATE runtime)
     target_compile_definitions(recomparch_cafe_test PRIVATE CAFE_CHECKS)
@@ -965,6 +969,20 @@ if(WIN32 OR LINUX)
     set_target_properties(recomparch_family_test PROPERTIES RUNTIME_OUTPUT_DIRECTORY ${RECOMP_OUT_DIR}
                                                    RUNTIME_OUTPUT_DIRECTORY_RELWITHDEBINFO ${RECOMP_OUT_DIR}
                                                    RUNTIME_OUTPUT_DIRECTORY_RELEASE ${RECOMP_OUT_DIR})
+
+    # recomparch_nds_test: the Nintendo DS (runtime/nds, cmake/nds.cmake) with small programs written
+    # for it: answers, pictures, sound, saves, damaged files, the family on a made-up host (tools/nds_test)
+    include(cmake/nds.cmake)
+    add_executable(recomparch_nds_test tools/nds_test/main.cpp tools/nds_test/save_test.cpp)
+    target_link_libraries(recomparch_nds_test PRIVATE recomp_nds)
+    if(MSVC_FRONTEND)
+        target_compile_options(recomparch_nds_test PRIVATE /EHsc /utf-8 /std:c++latest)
+    else()
+        target_link_options(recomparch_nds_test PRIVATE -static-libstdc++ -static-libgcc)
+    endif()
+    set_target_properties(recomparch_nds_test PROPERTIES RUNTIME_OUTPUT_DIRECTORY ${RECOMP_OUT_DIR}
+                                                RUNTIME_OUTPUT_DIRECTORY_RELWITHDEBINFO ${RECOMP_OUT_DIR}
+                                                RUNTIME_OUTPUT_DIRECTORY_RELEASE ${RECOMP_OUT_DIR})
 
     # recomparch_ps3_test: the PlayStation 3 family's first parts (runtime/ps3): the reader of program
     # files, on files made up in the test, and the main processor's instructions, compared with recorded
@@ -1749,6 +1767,8 @@ list(FILTER RUNTIME_SOURCES EXCLUDE REGEX "/runtime/motion/kinect_driver/")
 list(FILTER RUNTIME_SOURCES EXCLUDE REGEX "/runtime/saturn/")
 # compiled into each game's library, not into the program (tools/build_game_dll.py)
 list(FILTER RUNTIME_SOURCES EXCLUDE REGEX "/(game|hot)_dll_support[.]cpp$")
+# the Nintendo DS (in preparation): a library of its own, only in recomparch_nds_test so far (cmake/nds.cmake)
+list(FILTER RUNTIME_SOURCES EXCLUDE REGEX "/runtime/nds/")
 # the Wii U's system (in preparation): only in recomparch_cafe_test so far
 list(FILTER RUNTIME_SOURCES EXCLUDE REGEX "/runtime/cafe/")
 if(WIN32)
@@ -2028,6 +2048,8 @@ add_custom_command(TARGET RecompArch POST_BUILD
             ${RECOMP_OUT_DIR}/licenses/
     # the boot ROM font the runtime gives GameCube games is drawn from DejaVu Sans (runtime/hw/exi.cpp)
     COMMAND ${CMAKE_COMMAND} -E copy ${CMAKE_SOURCE_DIR}/runtime/hw/rom_font_LICENSE.txt ${RECOMP_OUT_DIR}/licenses/rom-font-DejaVu-LICENSE.txt
+    # and the font it gives Dreamcast programs from DejaVu and Noto Sans CJK (runtime/dreamcast/dc_font.cpp)
+    COMMAND ${CMAKE_COMMAND} -E copy ${CMAKE_SOURCE_DIR}/runtime/dreamcast/dc_font_LICENSE.txt ${RECOMP_OUT_DIR}/licenses/dreamcast-font-LICENSE.txt
     COMMAND ${CMAKE_COMMAND} -E copy ${RECOMP_DEPS_PREFIX}/libarchive/src/recomp_libarchive/COPYING ${RECOMP_OUT_DIR}/licenses/libarchive-COPYING.txt
     COMMAND ${CMAKE_COMMAND} -E copy ${RECOMP_DEPS_PREFIX}/zlib/src/recomp_zlib/LICENSE ${RECOMP_OUT_DIR}/licenses/zlib-LICENSE.txt
     COMMAND ${CMAKE_COMMAND} -E copy ${RECOMP_RCHEEVOS_LICENSE} ${RECOMP_OUT_DIR}/licenses/rcheevos-LICENSE.txt
@@ -2159,5 +2181,14 @@ endif()
 # The Xbox 360 and original Xbox cores (cores/x360, cores/xbox) with the pinned LLVM, when
 # -DRECOMP_BUILD_CORES=ON (cmake/cores.cmake; their toolkits: python tools/fetch_cores.py)
 include(cmake/cores.cmake)
+# The Wii U family's library (runtime/cafe)
+if(WIN32 OR LINUX)
+    include(cmake/cafe.cmake)
+endif()
 # The Saturn family's library and its test (runtime/saturn)
 include(cmake/saturn.cmake)
+# -DRECOMP_BUILD_PSP=ON: the PSP family's base (families/psp; its source: python tools/psp/fetch_ppsspp.py)
+option(RECOMP_BUILD_PSP "Also build the PSP family's base (families/psp)" OFF)
+if(RECOMP_BUILD_PSP)
+    add_subdirectory(families/psp)
+endif()

@@ -9,6 +9,7 @@ import json
 import os
 import random
 import struct
+import subprocess
 import sys
 import tempfile
 import unittest
@@ -366,6 +367,45 @@ class RomTest(unittest.TestCase):
             NdsRom(m.build()).files
         count = 7
         self.assertEqual(len(NdsRom(m.build()).files), 7)
+
+    def test_long_names_in_deep_folders(self):
+        # seven folders with the longest names inside each other, 4,000 files in the last: 32 KB of names, 3.6 MB of
+        # paths; with files of long names it would be far more than any game has
+        def deep(files, length):
+            def make(first):
+                table, lists, count = b'', b'', 8
+                for k in range(count):
+                    table += struct.pack('<IHH', count * 8 + len(lists), first, 0xF000 + k - 1 if k else count)
+                    lists += b'\xff' + b'd' * 127 + struct.pack('<H', 0xF001 + k) if k + 1 < count else \
+                        b''.join(bytes([length]) + b'%0*d' % (length, i) for i in range(files))
+                    lists += b'\0'
+                return table + lists
+            return make
+        m = RomMaker()
+        m.names = deep(4000, 7)
+        self.assertEqual(len(NdsRom(m.build()).files), 4000)
+        m.names = deep(20000, 100)
+        with self.assertRaisesRegex(NdsError, 'name table'):
+            NdsRom(m.build()).files
+
+    def test_more_files_than_numbers(self):
+        m = RomMaker()
+        m.files = [b''] * 0xF000
+        self.assertEqual(len(NdsRom(m.build()).fat), 0xF000)
+        m.files += [b'']
+        with self.assertRaisesRegex(NdsError, 'more files'):
+            NdsRom(m.build())
+
+    def test_a_japanese_title_on_a_western_console(self):
+        m = RomMaker()
+        m.titles = {1: '\u30b2\u30fc\u30e0'}
+        with tempfile.TemporaryDirectory() as d:
+            path = os.path.join(d, 'g.nds')
+            with open(path, 'wb') as f:
+                f.write(m.build())
+            r = subprocess.run([sys.executable, nds_rom.__file__, path], capture_output=True, env={**os.environ, 'PYTHONIOENCODING': 'cp1252', 'PYTHONUTF8': '0'})
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertIn(b'\\u30b2', r.stdout)
 
     def test_homebrew_with_code_where_the_secure_area_would_be(self):
         # mov, add, ldr, str, cmp, bne, bl, bx lr: as compiled code starts, no mark in front
