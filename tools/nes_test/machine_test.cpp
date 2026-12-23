@@ -9,6 +9,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <iterator>
+#include <set>
 #include <string>
 #include <vector>
 
@@ -138,7 +139,13 @@ int main()
     if (!a)
         return 1;
     NesMachine* b = Start(Game(), &why);
-    nes_machine_code(b, game_blocks, std::size(game_blocks));
+    // every row of the table that has a function is taken, none more (one row too few or too many is seen without ASan)
+    std::set<uint64_t> places;
+    for (const M6502Block& r : game_blocks)
+        if (r.run)
+            places.insert((uint64_t)r.place << 32 | r.addr);
+    const size_t taken = nes_machine_code(b, game_blocks, std::size(game_blocks));
+    CHECK(taken == places.size() && places.size() > 10, "%zu of %zu places with code taken", taken, places.size());
     std::vector<int16_t> sound;
     const Seen sa = Play(a, 120, &sound), sb = Play(b, 120);
     CHECK(sa.sum == sb.sum && sa.count == sb.count, "interpreted %016llX, recompiled %016llX", (unsigned long long)sa.sum, (unsigned long long)sb.sum);
@@ -158,6 +165,14 @@ int main()
     CHECK(missed.find("8192 32768\n") != std::string::npos && missed.find("0 32768\n") != std::string::npos, "%.200s", missed.c_str());
     char few[8];
     CHECK(nes_machine_missed(a, few, sizeof few) == missed.size() - 1 && strlen(few) < sizeof few, "list cut to %zu", strlen(few));
+    // a cut list is its leading whole lines, and always ends with a 0, also when not even the first line fits
+    std::string half(missed.size() / 2, 'x');
+    nes_machine_missed(a, half.data(), half.size());
+    const std::string cut = half.c_str();
+    CHECK(missed.compare(0, cut.size(), cut) == 0 && (cut.empty() || cut.back() == '\n'), "cut list %.80s", cut.c_str());
+    char one[1] = { 'x' };
+    nes_machine_missed(a, one, sizeof one);
+    CHECK(one[0] == 0, "a 1-byte list holds %d", one[0]);
 
     // the battery: the game counts its starts at 6000
     NesKept kept, none;

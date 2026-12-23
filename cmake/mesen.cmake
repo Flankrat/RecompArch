@@ -132,8 +132,8 @@ foreach(cpu spc700 w65816)
 endforeach()
 file(MAKE_DIRECTORY ${CMAKE_BINARY_DIR}/retro_mesen)
 add_library(retro_mesen STATIC EXCLUDE_FROM_ALL ${mesen_ours}/snes_machine.cpp ${mesen_cpp} ${mesen_gen}
-            ${CMAKE_SOURCE_DIR}/runtime/snes/snes_cartridge.c ${CMAKE_SOURCE_DIR}/runtime/snes/snes_smooth.c
-            ${CMAKE_SOURCE_DIR}/runtime/snes/smooth4.c)
+            ${CMAKE_SOURCE_DIR}/runtime/snes/snes_boot.c ${CMAKE_SOURCE_DIR}/runtime/snes/snes_cartridge.c
+            ${CMAKE_SOURCE_DIR}/runtime/snes/snes_smooth.c ${CMAKE_SOURCE_DIR}/runtime/snes/smooth4.c)
 target_include_directories(retro_mesen PUBLIC ${mesen_ours}
     PRIVATE ${MESEN_DIR}/ours ${MESEN_DIR}/Core ${MESEN_DIR} ${MESEN_DIR}/Utilities ${CMAKE_SOURCE_DIR}/runtime ${CMAKE_BINARY_DIR}/retro_mesen)
 set_target_properties(retro_mesen PROPERTIES CXX_STANDARD 20)

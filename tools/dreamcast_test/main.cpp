@@ -1833,6 +1833,11 @@ int main(int argc, char** argv)
     uint64_t hash = 0xCBF29CE484222325ull;
     for (uint32_t v : picture) hash = (hash ^ v) * 0x100000001B3ull;
     std::printf("== picture %dx%d %016llx, %u shown, stopped %d, unknown %zu\n", width, height, (unsigned long long)hash, m.frames, int(done), m.unknown.size());
+    // the very same run, interpreted or recompiled, says the same here: when and where each interrupt came, and what it left behind
+    hash = 0xCBF29CE484222325ull;
+    for (uint32_t i = 0; i < 0x1000000; i++) hash = (hash ^ m.ram[i]) * 0x100000001B3ull;
+    for (const uint32_t v : m.cpu.r) hash = (hash ^ v) * 0x100000001B3ull;
+    std::printf("== run %llu cycles, %llu interrupts, trail %016llx, memory %016llx, pc %08X\n", (unsigned long long)m.now(), (unsigned long long)m.interrupts, (unsigned long long)m.trail, (unsigned long long)hash, m.cpu.pc);
     for (auto [x, y] : pixels) std::printf("== pixel %d,%d %06X\n", x, y, x < width && y < height ? picture[size_t(y) * width + x] & 0xFFFFFF : 0xBADBAD);
     std::fprintf(stderr, "%.3f s of console time, %llu interrupts, %llu instructions interpreted, %llu entries into recompiled code\n",
                  double(m.now()) / double(DC_CLOCK), (unsigned long long)m.interrupts, (unsigned long long)m.instructions, (unsigned long long)m.native_entries);

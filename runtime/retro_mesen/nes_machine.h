@@ -29,7 +29,7 @@ void nes_machine_free(NesMachine* m);
 
 /* Recompiled code: the table of recompile.py and how many rows it has (one without a function is left out).
  * It has to stay where it is. */
-void nes_machine_code(NesMachine* m, const struct M6502Block* blocks, size_t count);
+size_t nes_machine_code(NesMachine* m, const struct M6502Block* blocks, size_t count); /* returns how many places have code now */
 
 /* Runs until the next picture is finished. pads: the buttons of two pads, NES_* below. */
 void nes_machine_frame(NesMachine* m, const uint8_t pads[2]);
@@ -46,7 +46,8 @@ uint32_t nes_machine_rate(const NesMachine* m); /* pictures in 1000 seconds */
 int nes_machine_kept(NesMachine* m, uint32_t part, NesKept* kept);
 
 /* How much of the time ran compiled, and the places without compiled code that were reached: "place address" lines
- * for recompile.py --missed. The list is written to `text` (at most `size` bytes, whole lines); returns its full length. */
+ * for recompile.py --missed. The list's leading whole lines that fit are written to `text` (at most `size` bytes with the
+ * ending 0, always written when size > 0; text may be NULL with size 0); returns its full length. */
 void nes_machine_time(const NesMachine* m, NesMachineTime* time);
 size_t nes_machine_missed(const NesMachine* m, char* text, size_t size);
 
