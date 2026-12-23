@@ -57,15 +57,15 @@ class LibraryTest(unittest.TestCase):
         """The table's rows: place -> function"""
         return {int(a, 16): fn for a, fn in re.findall(r'^    \{0x([0-9A-F]+)u, (f_\w+), ', texts['game_index.c'], re.M)}
 
-    def test_a_file_for_each_32_kb(self):
+    def test_a_file_for_each_8_kb(self):
         rom = two_banks()
         texts, found = self.make(rom)
-        self.assertEqual(sorted(texts), ['game_001.c', 'game_003.c', 'game_index.c'])
+        self.assertEqual(sorted(texts), ['game_004.c', 'game_00C.c', 'game_index.c'])
         self.assertIn('LoROM cartridge, 64 KB', found)
         rows = self.places(texts)
         self.assertEqual(set(rows), {0x7008000, 0x7018000})
         for key, fn in rows.items():      # every function is in the file of its place, and declared once in the index
-            self.assertIn('HIDDEN void %s(W65816* c)\n{' % fn, texts['game_%03X.c' % ((key & 0xFFFFFF) >> 15)])
+            self.assertIn('HIDDEN void %s(W65816* c)\n{' % fn, texts['game_%03X.c' % ((key & 0xFFFFFF) >> 13)])
             self.assertEqual(texts['game_index.c'].count('HIDDEN void %s(W65816* c);' % fn), 1)
         self.assertIn('SNES_LIBRARY_ABI, %d, 0x%08Xu, 2, s_blocks' % (len(rom), zlib.crc32(rom)), texts['game_index.c'])
 
@@ -102,13 +102,13 @@ class LibraryTest(unittest.TestCase):
         # a copier's 512 bytes in front: the same code, but the library is for this file
         rom = two_banks()
         plain, copied = self.make(rom)[0], self.make(bytes(512) + rom)[0]
-        self.assertEqual(plain['game_001.c'], copied['game_001.c'])
+        self.assertEqual(plain['game_004.c'], copied['game_004.c'])
         self.assertIn('SNES_LIBRARY_ABI, %d, 0x%08Xu' % (len(rom) + 512, zlib.crc32(bytes(512) + rom)), copied['game_index.c'])
 
     def test_files_that_stay_the_same_are_left_alone(self):
         rom = two_banks()
         self.make(rom)
-        path = os.path.join(self.dir, 'gen', 'game_001.c')
+        path = os.path.join(self.dir, 'gen', 'game_004.c')
         os.utime(path, (1, 1))
         with open(self.missed, 'w', encoding='utf-8') as f:
             f.write('w65816 rom 19000 1\n')

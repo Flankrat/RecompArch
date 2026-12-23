@@ -60,7 +60,7 @@ struct Hub
     RaPad pad[2] = {};
     bool mash = false;
     uint64_t pictures = 0, sound = 0, loud = 0, sum = 7;
-    uint32_t rate = 0, w = 0, h = 0, point = 0, top = 0;
+    uint32_t rate = 0, w = 0, h = 0, point = 0, top = 0, bottom = 0;
     float aspect = 0;
     std::string log, notices;
 } s_hub;
@@ -94,6 +94,7 @@ int Present(const RaHost*, const RaFrame* f)
     s_hub.pictures++;
     s_hub.w = f->width, s_hub.h = f->height, s_hub.aspect = f->aspect;
     s_hub.top = *(const uint32_t*)f->pixels;
+    s_hub.bottom = *(const uint32_t*)((const char*)f->pixels + (size_t)(f->height - 1) * f->pitch);
     s_hub.point = *(const uint32_t*)((const char*)f->pixels + 100 * f->pitch + 400);
     for (uint32_t y = 0; y < f->height; y++) Sum((const char*)f->pixels + (size_t)y * f->pitch, f->width * 4u);
     return RA_OK;
@@ -244,6 +245,11 @@ void Family(const fs::path& root)
         s_hub.pad[1].buttons = 0x4000 | 0x8000 | 0x2000 | 0x0100 | 0x0020 | 0x0004 | 0x0008; // X, Y, B, left shoulder, Back, left and right at once
         s_hub.pad[1].rt = 255;
         s_hub.pad[1].ly = 30000;
+    }
+    WaitPictures(5);
+    {
+        std::lock_guard g(s_hub.lock);
+        Check(s_hub.h == 224 && s_hub.top == s_hub.point && s_hub.bottom == s_hub.point && s_hub.point != 0xFF000000u, "with the edges hidden the 224 lines are all of the game's");
         s_hub.settings["snes.edges"] = "1";
     }
     f->apply_settings(s.game);
@@ -252,7 +258,7 @@ void Family(const fs::path& root)
         std::lock_guard g(s_hub.lock);
         Check(s_hub.h == 239 && s_hub.aspect > 1.22f && s_hub.aspect < 1.23f, "the edges shown, while playing");
         Check(s_hub.point == 0xFF004221u, "the picture shows the held buttons (B, Start, right: 9100) as its colour, 15 bits made 24");
-        Check(s_hub.top == 0xFF000000u, "and above the 224 lines the console draws it is black");
+        Check(s_hub.top == 0xFF000000u && s_hub.bottom == 0xFF000000u, "and above and below the 224 lines the console draws it is black");
     }
     const Bytes kept = Read(save);
     Check(kept.size() == 0x2000 && kept[0] == 0x00, "the battery's memory is written once it is quiet: 8 KB, FF + 1 at the first start");
@@ -360,6 +366,21 @@ void Library(const fs::path& root)
     Check(off.sum == plain.sum && off.status == "compiled 0.0 %" && Has(off.notices, "settings ask"), "nor when the settings say so");
     s_hub.settings.clear();
     s_hub.mash = false;
+    {
+        s_hub.game = root / "Again";
+        Write(s_hub.game / "game" / kRetroGameFile, Game());
+        Session s;
+        Check(s.Open(s_hub.game / "game", SNES_TEST_LIBRARY), "opens with its library");
+        s.Start();
+        WaitPictures(10);
+        s.family->reset(s.game);
+        WaitPictures(40);
+        s.Stop();
+        char status[128] = {};
+        s.family->status(s.game, status, sizeof(status));
+        part = 0;
+        Check(std::sscanf(status, "compiled %lf", &part) == 1 && part > 99, "after a reset the compiled code is used as before");
+    }
 
     // The rate the family names is the console's: 32,000 pairs of sound a second
     Bytes european = Game();

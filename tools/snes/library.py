@@ -21,7 +21,8 @@ from snes.recompile import OLD, entries, read_missed  # noqa: E402
 from w65816 import emit_blocks, flow  # noqa: E402
 
 HEAD = "/* Made by tools/snes/library.py from the player's own game: never publish it. */\n#include \"snes_game.h\"\n\n"
-PIECE = 15   # bits: each 32 KB of the processor's memory have a file of their own
+PIECE = 13   # bits: each 8 KB of the processor's memory have a file of their own. (A file full of code takes clang some 170 MB;
+             # with 32 KB it would be 600, times the processor's cores)
 
 
 def read_list(path):

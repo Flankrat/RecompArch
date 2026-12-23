@@ -24,7 +24,8 @@ if(WIN32 OR LINUX)
     file(MAKE_DIRECTORY ${SNES_FAMILY_GEN})
     file(GLOB snes_family_parts CONFIGURE_DEPENDS ${CMAKE_SOURCE_DIR}/tools/snes/*.py ${CMAKE_SOURCE_DIR}/tools/cpu8/*.py
          ${CMAKE_SOURCE_DIR}/tools/w65816/*.py ${CMAKE_SOURCE_DIR}/tools/spc700/*.py)
-    add_custom_command(OUTPUT ${SNES_FAMILY_GEN}/snes_family_game.inc ${SNES_FAMILY_GEN}/library_001.c ${SNES_FAMILY_GEN}/library_index.c
+    add_custom_command(OUTPUT ${SNES_FAMILY_GEN}/snes_family_game.inc ${SNES_FAMILY_GEN}/library_004.c
+                              ${SNES_FAMILY_GEN}/library_007.c ${SNES_FAMILY_GEN}/library_index.c
         COMMAND ${Python3_EXECUTABLE} ${CMAKE_SOURCE_DIR}/tools/snes_test/make_family.py ${SNES_FAMILY_GEN}/snes_family_game.inc ${SNES_FAMILY_GEN}
         DEPENDS ${CMAKE_SOURCE_DIR}/tools/snes_test/make_family.py ${CMAKE_SOURCE_DIR}/tools/snes_test/make_machine.py ${snes_family_parts}
         VERBATIM)
@@ -45,7 +46,7 @@ if(WIN32 OR LINUX)
     # (the libraries stay in the build folder: out/ is what gets packed)
     foreach(kind game old)
         add_library(snes_family_test_${kind} MODULE ${CMAKE_SOURCE_DIR}/tools/snes_test/family_library.c
-                    ${SNES_FAMILY_GEN}/library_001.c ${SNES_FAMILY_GEN}/library_index.c)
+                    ${SNES_FAMILY_GEN}/library_004.c ${SNES_FAMILY_GEN}/library_007.c ${SNES_FAMILY_GEN}/library_index.c)
         target_include_directories(snes_family_test_${kind} PRIVATE ${CMAKE_SOURCE_DIR}/runtime ${CMAKE_SOURCE_DIR}/runtime/retro_mesen)
         set_target_properties(snes_family_test_${kind} PROPERTIES EXCLUDE_FROM_ALL ON)
         add_dependencies(recomparch_snes_family_test snes_family_test_${kind})

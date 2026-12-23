@@ -9,7 +9,7 @@
                 so that the save changes in every picture
   lost_game     its sound program jumps to where nothing is
   chip_game     a Super FX cartridge whose chip leaves a sum in its RAM, which is the save
-The library: family_game's code as tools/snes/library.py writes it, in library_001.c and library_index.c.
+The library: family_game's code as tools/snes/library.py writes it, in library_004.c, library_007.c and library_index.c.
 """
 
 import argparse
@@ -49,7 +49,7 @@ def main():
             machine.numbers("lost_game", machine.picture([bytes([0x5F, 0xC5, 0xFF])])), machine.numbers("chip_game", machine.superfx())]
     a.out.write_text("\n".join(text), encoding="utf-8", newline="\n")
     files, found = library.library(game, "library", str(a.folder))
-    assert [Path(f).name for f in files] == ["library_001.c", "library_index.c"], files   # (cmake/snes_family.cmake names them)
+    assert [Path(f).name for f in files] == ["library_004.c", "library_007.c", "library_index.c"], files   # (cmake/snes_family.cmake names them)
     print("SNES family test: " + found)
 
 
