@@ -727,6 +727,36 @@ if(WIN32 OR LINUX)
                                                      RUNTIME_OUTPUT_DIRECTORY_RELEASE ${RECOMP_OUT_DIR})
     endif()
 
+    # recomparch_spc700_test, recomparch_w65816_test: the SNES's sound and main processors (tools/spc700,
+    # tools/w65816, tools/cpu8 and their runtime/ folders), checked the same way
+    if(Python3_FOUND)
+        foreach(cpu spc700 w65816)
+            set(CPU_GEN ${CMAKE_BINARY_DIR}/${cpu})
+            file(MAKE_DIRECTORY ${CPU_GEN})
+            set(CPU_TOOLS ${CMAKE_SOURCE_DIR}/tools/${cpu}/isa.py ${CMAKE_SOURCE_DIR}/tools/${cpu}/semantics.py
+                          ${CMAKE_SOURCE_DIR}/tools/cpu8/text.py)
+            add_custom_command(OUTPUT ${CPU_GEN}/${cpu}_interp.inc
+                COMMAND ${Python3_EXECUTABLE} ${CMAKE_SOURCE_DIR}/tools/${cpu}/gen_interp.py ${CPU_GEN}/${cpu}_interp.inc
+                DEPENDS ${CPU_TOOLS} ${CMAKE_SOURCE_DIR}/tools/${cpu}/gen_interp.py VERBATIM)
+            add_custom_command(OUTPUT ${CPU_GEN}/${cpu}_programs.inc
+                COMMAND ${Python3_EXECUTABLE} ${CMAKE_SOURCE_DIR}/tools/${cpu}_test/make_tests.py ${CPU_GEN}/${cpu}_programs.inc
+                DEPENDS ${CPU_TOOLS} ${CMAKE_SOURCE_DIR}/tools/${cpu}/emit_blocks.py ${CMAKE_SOURCE_DIR}/tools/${cpu}/flow.py
+                        ${CMAKE_SOURCE_DIR}/tools/cpu8/blocks.py ${CMAKE_SOURCE_DIR}/tools/${cpu}_test/make_tests.py VERBATIM)
+            add_executable(recomparch_${cpu}_test tools/${cpu}_test/main.cpp ${CPU_GEN}/${cpu}_interp.inc
+                           ${CPU_GEN}/${cpu}_programs.inc)
+            target_include_directories(recomparch_${cpu}_test PRIVATE runtime tools tools/${cpu}_test ${CPU_GEN})
+            if(MSVC_FRONTEND)
+                target_compile_options(recomparch_${cpu}_test PRIVATE /EHsc /utf-8 /std:c++latest)
+                target_compile_definitions(recomparch_${cpu}_test PRIVATE _CRT_SECURE_NO_WARNINGS)
+            else()
+                target_link_options(recomparch_${cpu}_test PRIVATE -static-libstdc++ -static-libgcc)
+            endif()
+            set_target_properties(recomparch_${cpu}_test PROPERTIES RUNTIME_OUTPUT_DIRECTORY ${RECOMP_OUT_DIR}
+                                                         RUNTIME_OUTPUT_DIRECTORY_RELWITHDEBINFO ${RECOMP_OUT_DIR}
+                                                         RUNTIME_OUTPUT_DIRECTORY_RELEASE ${RECOMP_OUT_DIR})
+        endforeach()
+    endif()
+
     # recomparch_family_test: the console-family plumbing (runtime/family/family_core.cpp) driven
     # by a made-up family: table checks, picking, launch order, the hub's commands (tools/family_test)
     add_executable(recomparch_family_test tools/family_test/main.cpp runtime/family/family_core.cpp)

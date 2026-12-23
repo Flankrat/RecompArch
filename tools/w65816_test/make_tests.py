@@ -4,7 +4,7 @@
 
     python tools/w65816_test/make_tests.py <out.inc> [--seed N]
 
-Every opcode appears once in every mode, with random operands, in programs that mean nothing. Every fourth
+Every opcode appears twice in every mode, with random operands, in programs that mean nothing. Every fourth
 program lies in the first two pages, where the stack and the direct page often are, so it changes itself.
 Nothing in them comes from a game.
 """
@@ -41,7 +41,7 @@ def instruction(rng, op, mode, base):
 def programs(seed):
     rng = random.Random(seed)
     n = 0
-    for mode in isa.MODES:
+    for all_starts, mode in [(s, m) for s in (True, False) for m in isa.MODES]:
         picks = list(range(256))
         rng.shuffle(picks)
         for k in range(0, len(picks), PER_PROGRAM):
@@ -50,7 +50,7 @@ def programs(seed):
             for op in picks[k:k + PER_PROGRAM]:
                 starts.append(mode << 24 | base + len(data))
                 data += instruction(rng, op, mode, base)
-            yield base, data + [0x80, 0xFE], starts  # for good: BRA to itself
+            yield base, data + [0x80, 0xFE], starts, all_starts  # for good: BRA to itself
             n += 1
 
 
@@ -60,12 +60,12 @@ def main():
     ap.add_argument("--seed", type=int, default=816)
     a = ap.parse_args()
     out, progs, total = ["/* Made by tools/w65816_test/make_tests.py */"], [], 0
-    for n, (base, data, starts) in enumerate(programs(a.seed)):
+    for n, (base, data, starts, all_starts) in enumerate(programs(a.seed)):
         def read_byte(addr, base=base, data=data):
             return data[addr - base] if 0 <= addr - base < len(data) else None
 
-        # every other program: enter only at its start, so that code without labels is tried too
-        text, code = emit_blocks.emit_code(read_byte, starts if n % 2 else starts[:1], "p%d" % n)
+        # the second half: found from its start only, so that code without labels is tried too
+        text, code = emit_blocks.emit_code(read_byte, starts if all_starts else starts[:1], "p%d" % n)
         out.append(text)
         out.append("static const uint8_t p%d_bytes[] = {%s};" % (n, ",".join(map(str, data))))
         out.append("static const uint32_t p%d_starts[] = {%s};" % (n, ",".join("0x%X" % s for s in starts)))

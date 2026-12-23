@@ -304,7 +304,9 @@ def _jumps(c, name, way):
         c.finish()
         c.jump(to, bank)
     else:                                    # BRK, COP: the byte behind is for the handler
-        c.imm()
+        v = c.imm()
+        if isinstance(v, str):
+            c.out("(void)%s;" % v)
         if not c.emulation:
             c.push8("c->pb")
         c.push(c.next_pc())

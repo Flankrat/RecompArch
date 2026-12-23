@@ -34,15 +34,18 @@ def instruction(rng, op, base):
 
 def programs(seed):
     rng = random.Random(seed)
-    picks = [op for op in range(256)] * 2
-    rng.shuffle(picks)
+    picks = []
+    for _ in range(2):
+        half = list(range(256))
+        rng.shuffle(half)
+        picks += half
     for n, k in enumerate(range(0, len(picks), PER_PROGRAM)):
         base = 0x20 + rng.choice((0, 0x100)) if n % 4 == 3 else 0x8000
         data, starts = [], []
         for op in picks[k:k + PER_PROGRAM]:
             starts.append(base + len(data))
             data += instruction(rng, op, base)
-        yield base, data + [0x2F, 0xFE], starts  # for good: jump to itself
+        yield base, data + [0x2F, 0xFE], starts, k < 256  # for good: jump to itself
 
 
 def main():
@@ -51,12 +54,12 @@ def main():
     ap.add_argument("--seed", type=int, default=700)
     a = ap.parse_args()
     out, progs, total = ["/* Made by tools/spc700_test/make_tests.py */"], [], 0
-    for n, (base, data, starts) in enumerate(programs(a.seed)):
+    for n, (base, data, starts, all_starts) in enumerate(programs(a.seed)):
         def read_byte(addr, base=base, data=data):
             return data[addr - base] if 0 <= addr - base < len(data) else None
 
-        # every other program: enter only at its start, so that code without labels is tried too
-        text, code = emit_blocks.emit_code(read_byte, starts if n % 2 else starts[:1], "p%d" % n)
+        # the second half: found from its start only, so that code without labels is tried too
+        text, code = emit_blocks.emit_code(read_byte, starts if all_starts else starts[:1], "p%d" % n)
         out.append(text)
         out.append("static const uint8_t p%d_bytes[] = {%s};" % (n, ",".join(map(str, data))))
         out.append("static const uint32_t p%d_starts[] = {%s};" % (n, ",".join("0x%X" % s for s in starts)))
