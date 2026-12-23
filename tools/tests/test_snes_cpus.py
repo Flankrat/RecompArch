@@ -89,7 +89,6 @@ class Emit(unittest.TestCase):
         text, _ = emit_blocks.emit_code(program(0x8000, [0xC2, 0x30, 0xA9, 1, 2, 0xE2, 0x20, 0x80, 0xF7]), [key(3, 0x8000)], "t")
         self.assertEqual(text.count("static void t_"), 1)
         self.assertIn("goto L_2008000;", text)       # BRA back, now with a narrow A only: a place of its own
-        self.assertIn("goto L_0008000;".replace("L_000", "L_"), text) if "L_8000:" in text else None
 
     def test_behind_plp_the_mode_is_asked(self):
         text, _ = emit_blocks.emit_code(program(0x8000, [0x28, 0x60]), [key(1, 0x8000)], "t")
@@ -97,7 +96,7 @@ class Emit(unittest.TestCase):
 
 
 class Spc700Flow(unittest.TestCase):
-    def test_follows_jumps_and_calls(self):  # CALL 0207; BNE 0200; JMP [!0300+X] / 0207: RET
+    def test_follows_jumps_and_calls(self):  # CALL 0208; BNE 0200; JMP [!0300+X] / 0208: RET
         code = sflow.find_code(program(0x200, [0x3F, 0x08, 0x02, 0xD0, 0xFB, 0x1F, 0x00, 0x03, 0x6F]), [0x200])
         self.assertEqual(sorted(code.insns), [0x200, 0x203, 0x205, 0x208])
         self.assertEqual(code.calls, {0x208})

@@ -757,6 +757,25 @@ if(WIN32 OR LINUX)
         endforeach()
     endif()
 
+    # recomparch_snes_test: the SNES's cartridges (runtime/snes), against what the recompiler's reader says (tools/snes)
+    if(Python3_FOUND)
+        set(SNES_GEN ${CMAKE_BINARY_DIR}/snes)
+        file(MAKE_DIRECTORY ${SNES_GEN})
+        add_custom_command(OUTPUT ${SNES_GEN}/snes_recipes.inc
+            COMMAND ${Python3_EXECUTABLE} ${CMAKE_SOURCE_DIR}/tools/snes_test/make_tests.py ${SNES_GEN}/snes_recipes.inc
+            DEPENDS ${CMAKE_SOURCE_DIR}/tools/snes_test/make_tests.py ${CMAKE_SOURCE_DIR}/tools/snes/cartridge.py VERBATIM)
+        add_executable(recomparch_snes_test tools/snes_test/main.cpp runtime/snes/snes_cartridge.c ${SNES_GEN}/snes_recipes.inc)
+        target_include_directories(recomparch_snes_test PRIVATE runtime ${SNES_GEN})
+        if(MSVC_FRONTEND)
+            target_compile_options(recomparch_snes_test PRIVATE /EHsc /utf-8)
+        else()
+            target_link_options(recomparch_snes_test PRIVATE -static-libstdc++ -static-libgcc)
+        endif()
+        set_target_properties(recomparch_snes_test PROPERTIES RUNTIME_OUTPUT_DIRECTORY ${RECOMP_OUT_DIR}
+                                                     RUNTIME_OUTPUT_DIRECTORY_RELWITHDEBINFO ${RECOMP_OUT_DIR}
+                                                     RUNTIME_OUTPUT_DIRECTORY_RELEASE ${RECOMP_OUT_DIR})
+    endif()
+
     # recomparch_family_test: the console-family plumbing (runtime/family/family_core.cpp) driven
     # by a made-up family: table checks, picking, launch order, the hub's commands (tools/family_test)
     add_executable(recomparch_family_test tools/family_test/main.cpp runtime/family/family_core.cpp)
