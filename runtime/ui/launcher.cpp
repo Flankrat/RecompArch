@@ -239,6 +239,7 @@ struct State
     bool configOpen = false;
     SettingsPage settingsPage = SettingsPage::Window;   // ... on this one
     bool consolesOpen = false;             // (its settings) ...
+    char settingsSearch[64] = {};          // the words typed there ("": the page is shown)
     std::string consolePage;               // ... at this console (its id; "": the first)
     bool controllersOpen = false;          // Options > Controllers is open
     GameListView view = GameListView::List;
@@ -2593,7 +2594,7 @@ void DrawDetails(State& st, bool& play, const std::string& isoPath, const char* 
                                    "for every game of its console, or for all games, are in Options > Settings.");
                 ImGui::PopStyleColor();
             }
-            SettingsUI_Draw(HostFor(st, false));
+            SettingsUI_DrawGame(HostFor(st, false));
             ImGui::EndTabItem();
         }
         // (test aid: RECOMP_UI_SHOT_TAB=mods)
@@ -2694,11 +2695,10 @@ void DrawConsolePage(State& st, const ConsoleInfo& c, bool& toControllers)
     }
     if (ImGui::Button("Controllers...")) toControllers = true;
     ImGui::PushStyleColor(ImGuiCol_Text, ImGui::GetStyleColorVec4(ImGuiCol_TextDisabled));
-    ImGui::TextWrapped("For every %s game, unless its own Properties > Settings change them. What isn't marked \"this console\" "
-                       "is the global setting.", c.name);
+    ImGui::TextWrapped("For every %s game, unless its own Properties > Settings say something else.", c.name);
     ImGui::PopStyleColor();
     g_uiConsole = c.id;
-    SettingsUI_Draw(HostFor(st, true));
+    SettingsUI_DrawConsole(HostFor(st, true));
     g_uiConsole = nullptr;
 }
 
@@ -2732,9 +2732,16 @@ void DrawPageButtons(State& st, bool& toControllers)
 // drop-down.
 void DrawSettings(State& st)
 {
+    // (a row or a game's Properties asked for a console's page)
+    if (const std::string console = SettingsUI_TakeConsole(); !console.empty())
+    {
+        st.settingsSearch[0] = 0;
+        OpenConsoles(st, console);
+    }
     if (!st.configOpen && !st.consolesOpen) return;
-    const ConsoleInfo* c = nullptr;   // the console whose page is shown (nullptr: a general page)
-    if (st.consolesOpen && Consoles_Count())
+    const bool searching = std::string(st.settingsSearch).find_first_not_of(' ') != std::string::npos;
+    const ConsoleInfo* c = nullptr;   // the console whose page is shown (nullptr: a general page, or what is searched for)
+    if (st.consolesOpen && Consoles_Count() && !searching)
     {
         c = Console_Find(st.consolePage);
         if (!c) c = &Consoles_At(0);
@@ -2762,14 +2769,29 @@ void DrawSettings(State& st)
     if (ImGui::Begin("Settings###settings", &open, ImGuiWindowFlags_NoSavedSettings | ImGuiWindowFlags_NoCollapse))
     {
         auto rows = [&] {
+            ImGui::TextDisabled("General");
             for (int i = 0; i < (int)SettingsPage::Console; i++)
-                if (ImGui::Selectable(SettingsPage_Name((SettingsPage)i), !c && st.settingsPage == (SettingsPage)i)) toPage = i;
-            if (Consoles_Count()) ImGui::SeparatorText("Consoles");
+                if (ImGui::Selectable(SettingsPage_Name((SettingsPage)i), !c && !searching && st.settingsPage == (SettingsPage)i)) toPage = i;
+            if (!Consoles_Count()) return;
+            ImGui::Separator();
+            ImGui::TextDisabled("Consoles");
             for (size_t i = 0; i < Consoles_Count(); i++)
+            {
                 if (ImGui::Selectable(Consoles_At(i).name, &Consoles_At(i) == c)) toConsole = &Consoles_At(i);
+                // (a dot: it has settings of its own)
+                if (!SettingsUI_ConsoleDiffers(Consoles_At(i))) continue;
+                const ImVec2 lo = ImGui::GetItemRectMin(), hi = ImGui::GetItemRectMax();
+                ImGui::GetWindowDrawList()->AddCircleFilled(ImVec2(hi.x - ImGui::GetFontSize() * 0.6f, (lo.y + hi.y) * 0.5f),
+                                                            ImGui::GetFontSize() * 0.13f, ImGui::GetColorU32(ImGuiCol_Text));
+            }
         };
-        const char* title = c ? c->name : SettingsPage_Name(st.settingsPage);
-        if (ImGui::GetContentRegionAvail().x < ImGui::GetFontSize() * 36)
+        const char* title = searching ? "Search" : c ? c->name : SettingsPage_Name(st.settingsPage);
+        const bool narrow = ImGui::GetContentRegionAvail().x < ImGui::GetFontSize() * 36;
+        const float listW = ImGui::GetFontSize() * 13;
+        ImGui::BeginGroup();
+        ImGui::SetNextItemWidth(narrow ? -1 : listW);
+        ImGui::InputTextWithHint("##search", "Search all settings", st.settingsSearch, sizeof(st.settingsSearch));
+        if (narrow)
         {
             ImGui::SetNextItemWidth(-1);
             if (ImGui::BeginCombo("##page", title, ImGuiComboFlags_HeightLargest))
@@ -2780,30 +2802,33 @@ void DrawSettings(State& st)
         }
         else
         {
-            ImGui::BeginChild("list", ImVec2(ImGui::GetFontSize() * 13, 0), ImGuiChildFlags_Borders | ImGuiChildFlags_NavFlattened);
+            ImGui::BeginChild("list", ImVec2(listW, 0), ImGuiChildFlags_Borders | ImGuiChildFlags_NavFlattened);
             rows();
             ImGui::EndChild();
-            ImGui::SameLine();
         }
+        ImGui::EndGroup();
+        if (!narrow) ImGui::SameLine();
         // (a page of its own for each, so that none starts scrolled down where another was left)
         ImGui::BeginChild(c ? c->id : title, ImVec2(0, 0), ImGuiChildFlags_NavFlattened);
         PageTitle(title);
         if (c) DrawConsolePage(st, *c, toControllers);
         else
         {
-            if (st.settingsPage == SettingsPage::Shared)
+            if (st.settingsPage == SettingsPage::Shared && !searching)
             {
                 ImGui::PushStyleColor(ImGuiCol_Text, ImGui::GetStyleColorVec4(ImGuiCol_TextDisabled));
-                ImGui::TextWrapped("For every console that can do it, unless its own page here or a game's Properties > Settings says something else.");
+                ImGui::TextWrapped("The value for every console that can do it. A console's page or a game can differ.");
                 ImGui::PopStyleColor();
             }
             g_uiAllConsoles = true;
-            SettingsUI_DrawGeneral(HostFor(st, true), st.settingsPage, [&] { DrawPageButtons(st, toControllers); });
+            if (searching) SettingsUI_DrawSearch(HostFor(st, true), st.settingsSearch);
+            else SettingsUI_DrawGeneral(HostFor(st, true), st.settingsPage, [&] { DrawPageButtons(st, toControllers); });
             g_uiAllConsoles = false;
         }
         ImGui::EndChild();
     }
     ImGui::End();
+    if (toControllers || !open || toConsole || toPage >= 0) st.settingsSearch[0] = 0;
     if (toControllers || !open)
     {
         st.configOpen = st.consolesOpen = false;
@@ -3642,6 +3667,8 @@ bool Launcher_Run(std::string& dataDir, const std::string& isoPath, const fs::pa
     {
         OpenConfiguration(st);
         st.settingsPage = (SettingsPage)std::clamp(atoi(c), 0, (int)SettingsPage::Console - 1);
+        // (RECOMP_UI_SHOT_SEARCH=<words>: with these typed in its search)
+        if (const char* words = getenv("RECOMP_UI_SHOT_SEARCH")) std::snprintf(st.settingsSearch, sizeof(st.settingsSearch), "%s", words);
     }
     // test aid: RECOMP_UI_CONSOLES=<id> opens Options > Settings at that console
     if (const char* c = getenv("RECOMP_UI_CONSOLES")) OpenConsoles(st, c);

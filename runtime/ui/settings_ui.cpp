@@ -31,6 +31,7 @@
 #include "../ios/usb/usb_utils.h"
 
 #include <imgui.h>
+#include <imgui_internal.h>   // (ImGui::RenderArrow)
 #include <type_traits>
 
 #include <algorithm>
@@ -48,6 +49,7 @@
 #include <span>
 #include <string>
 #include <thread>
+#include <utility>
 #include <vector>
 
 
@@ -61,6 +63,9 @@ int s_keyWait = -1;
 bool s_keyAdd = false;
 bool s_keysReleased = false;
 bool s_openRestartPrompt = false;    // show the "restart the game?" box on the next frame
+bool s_linesStale = true, s_consolesStale = true;   // a value has changed: read them again (InUse, LinesOf)
+bool s_consoleOnly = false;          // the row being drawn is one only consoles have
+std::string s_openConsole;           // a console's page was asked for (SettingsUI_TakeConsole)
 const char* s_hoverHelp = nullptr;   // what the setting under the mouse or keyboard cursor does
 
 void (*s_liveHook)() = nullptr;   // the hub: a playing game takes the saved settings over
@@ -71,6 +76,7 @@ void (*s_liveHook)() = nullptr;   // the hub: a playing game takes the saved set
 void Changed(SettingsHost shownIn, bool relaunchRequired)
 {
     Config_Save();
+    s_linesStale = s_consolesStale = true;
     if (s_liveHook != nullptr) s_liveHook();
     // the launcher stops here: hotkeys and the restart box belong to a running game
     if (shownIn != SettingsHost::InGame) return;
@@ -94,6 +100,16 @@ void Help(const char* text)
     if (!text || !(ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled) || FocusedByNavigation())) return;
     kept = text;
     s_hoverHelp = kept.c_str();
+}
+
+// How wide a row's list or slider is (the labels stand in line after them), less in a narrow window
+float RowWidth() { return std::min(ImGui::GetFontSize() * 14, ImGui::GetContentRegionAvail().x * 0.48f); }
+
+// What comes next goes beside the last item when it fits there, else under it
+void SameLineIfRoom(float width)
+{
+    if (ImGui::GetItemRectMax().x + ImGui::GetStyle().ItemSpacing.x + width <= ImGui::GetCursorScreenPos().x + ImGui::GetContentRegionAvail().x)
+        ImGui::SameLine();
 }
 
 // A note after the label of a setting the running game only takes when it starts again
@@ -126,21 +142,22 @@ bool LayerMark(const void* id, bool own, bool belowIsConsoles)
     if (!own)
     {
         if (!belowIsConsoles) return false;
-        ImGui::SameLine();
+        SameLineIfRoom(ImGui::CalcTextSize(("(from " + ConsoleOfGame() + ")").c_str()).x);
         ImGui::TextDisabled("(from %s)", ConsoleOfGame().c_str());
         if (ImGui::IsItemHovered())
             ImGui::SetTooltip("Set for every %s game in Options > Settings. A change here is for this game only.", ConsoleOfGame().c_str());
         return false;
     }
     const bool console = Config_EditsConsole();
-    ImGui::SameLine();
-    ImGui::TextColored(ImGui::GetStyleColorVec4(ImGuiCol_CheckMark), console ? "(this console)" : "(this game)");
+    const char* mark = console ? "(this console)" : "(this game)";
+    const std::string label = belowIsConsoles ? "Use " + ConsoleOfGame() + "'s" : s_consoleOnly ? "Default" : "Use general";
+    SameLineIfRoom(ImGui::CalcTextSize(mark).x + ImGui::CalcTextSize(label.c_str()).x + ImGui::GetFontSize());
+    ImGui::TextColored(ImGui::GetStyleColorVec4(ImGuiCol_CheckMark), "%s", mark);
     if (ImGui::IsItemHovered())
         ImGui::SetTooltip(console ? "Set for every game of this console; a game can still have its own in its Properties > Settings."
                                   : "Set for this game only. What is set for its console or for all games is in Options > Settings.");
     ImGui::SameLine();
     ImGui::PushID(id);
-    const std::string label = belowIsConsoles ? "Use " + ConsoleOfGame() + "'s" : "Use global";
     const bool back = ImGui::SmallButton((label + "###back").c_str());
     ImGui::PopID();
     return back;
@@ -192,7 +209,7 @@ bool Combo(SettingsHost host, const char* label, T& value, const T* values, cons
             break;
         }
     bool picked = false;
-    ImGui::SetNextItemWidth(ImGui::GetFontSize() * 14);
+    ImGui::SetNextItemWidth(RowWidth());
     if (ImGui::BeginCombo(Tagged(label, host, needsRestart).c_str(), count > 0 ? names[shown] : ""))
     {
         for (int i = 0; count > i; ++i)
@@ -224,122 +241,6 @@ bool ExternalGame() { return UiExternal(); }
 // not on a console's page or in the global settings, whatever game is chosen in the list
 bool ShownGameKnown() { return !g_uiAllConsoles && !g_uiConsole && g_gameAddrs; }
 
-// ---------------------------------------------------------------- console families' own rows
-// (family/family_settings.h: the Xbox 360's and the Xbox's rows, drawn from their tables and kept
-// in config.ini's [x360] / [xbox]; batch 8 of the Xbox cores plan)
-
-// The chosen game's family table (nullptr: a GameCube/Wii game, or none chosen)
-const FamilySettingsTable* GameFamilyTable()
-{
-    if (g_uiConsole) return FamilySettings_ForConsole(g_uiConsole);
-    const GameInfo* g = UiGame();
-    return g && Game_IsExternal(g) ? FamilySettings_ForConsole(g->console) : nullptr;
-}
-
-// A family row's mark and its button, as GameMark's. The button's ID is fixed: FamilyRow has pushed the
-// row's key (the key's address, made anew each frame, would be another button on release than on press)
-const char kFamilyRow = 0;
-void FamilyMark(SettingsHost host, const std::string& key, bool needsRestart)
-{
-    if (!LayerMark(&kFamilyRow, Config_FamilyIsGameOverride(key), Config_FamilyBelowIsConsoles(key))) return;
-    Config_FamilyResetToGlobal(key);
-    Changed(host, needsRestart);
-}
-
-// One family row: a check box, a list, a number or a text, saved as soon as it changes (a row
-// the game takes only at its next start says so while playing)
-void FamilyRow(SettingsHost host, const FamilySettingsTable& t, const RaSetting& row)
-{
-    const std::string key = std::string(t.id) + "." + row.key;
-    const bool restart = !row.live;
-    const std::string label = Tagged(row.label, host, restart);
-    const std::string value = Config_Family(g_config, key);
-    std::string next = value;
-    ImGui::PushID(key.c_str());
-    switch (row.type)
-    {
-    case RA_SETTING_BOOL:
-    {
-        bool on = value == "1";
-        if (ImGui::Checkbox(label.c_str(), &on)) next = on ? "1" : "0";
-        break;
-    }
-    case RA_SETTING_CHOICE:
-    {
-        const auto choices = FamilySettings_Choices(row);
-        size_t shown = 0;
-        for (size_t i = 0; i < choices.size(); i++)
-            if (choices[i].first == value) shown = i;
-        ImGui::SetNextItemWidth(ImGui::GetFontSize() * 14);
-        if (ImGui::BeginCombo(label.c_str(), choices.empty() ? "" : choices[shown].second.c_str()))
-        {
-            for (size_t i = 0; i < choices.size(); i++)
-            {
-                if (ImGui::Selectable(choices[i].second.c_str(), i == shown) && i != shown) next = choices[i].first;
-                if (i == shown) ImGui::SetItemDefaultFocus();
-            }
-            ImGui::EndCombo();
-        }
-        break;
-    }
-    case RA_SETTING_INT:
-    {
-        int v = std::atoi(value.c_str());
-        ImGui::SetNextItemWidth(ImGui::GetFontSize() * 7);
-        if (ImGui::InputInt(label.c_str(), &v)) next = std::to_string(std::clamp(v, (int)row.min, (int)row.max));
-        break;
-    }
-    case RA_SETTING_FLOAT:
-    {
-        float v = (float)std::atof(value.c_str());
-        ImGui::SetNextItemWidth(ImGui::GetFontSize() * 14);
-        if (ImGui::SliderFloat(label.c_str(), &v, (float)row.min, (float)row.max, "%.2f")) next = std::format("{}", v);
-        break;
-    }
-    case RA_SETTING_TEXT:
-    {
-        char buf[512];
-        std::snprintf(buf, sizeof(buf), "%s", value.c_str());
-        ImGui::SetNextItemWidth(ImGui::GetFontSize() * 14);
-        ImGui::InputText(label.c_str(), buf, sizeof(buf));
-        if (ImGui::IsItemDeactivatedAfterEdit()) next = buf;
-        break;
-    }
-    }
-    Help(row.help);
-    if (next != value && Config_SetFamily(key, next)) Changed(host, restart);
-    FamilyMark(host, key, restart);
-    ImGui::PopID();
-}
-
-// A table's rows of one page ("graphics", "controllers", "audio", "system"); false: none
-bool FamilyRows(SettingsHost host, const FamilySettingsTable& t, const char* page)
-{
-    bool any = false;
-    for (uint32_t i = 0; i < t.count; i++)
-        if (strcmp(t.rows[i].page, page) == 0)
-        {
-            FamilyRow(host, t, t.rows[i]);
-            any = true;
-        }
-    return any;
-}
-
-// Whether the family these settings are for has rows on a page
-bool FamilyHasPage(const char* page)
-{
-    const FamilySettingsTable* t = GameFamilyTable();
-    for (uint32_t i = 0; t && i < t->count; i++)
-        if (strcmp(t->rows[i].page, page) == 0) return true;
-    return false;
-}
-
-// A page's rows of the family the settings are for (the chosen game's, or a console's page)
-void FamilyPage(SettingsHost host, const char* page)
-{
-    if (const FamilySettingsTable* t = GameFamilyTable()) FamilyRows(host, *t, page);
-}
-
 // How big the game's own window opens
 void WindowSizeRow(SettingsHost host)
 {
@@ -351,7 +252,7 @@ void WindowSizeRow(SettingsHost host)
         if (c.windowWidth == kSizes[i][0] && c.windowHeight == kSizes[i][1]) shown = i;
     std::string current = shown >= 0 ? std::format("{} x {}", kSizes[shown][0], kSizes[shown][1])
                                      : std::format("{} x {} (set by hand)", c.windowWidth, c.windowHeight);
-    ImGui::SetNextItemWidth(ImGui::GetFontSize() * 14);
+    ImGui::SetNextItemWidth(RowWidth());
     if (ImGui::BeginCombo("Window size", current.c_str()))
     {
         for (int i = 0; i < 5; i++)
@@ -370,52 +271,6 @@ void WindowSizeRow(SettingsHost host)
     Help("How big the game's own window is when it isn't fullscreen.");
 }
 
-// Display, as Dolphin's Graphics settings: General for every console (the game's window),
-// then how the console's games are drawn. The global settings have General only; a console's page
-// (Options > Settings) and a game's settings both.
-void DisplayGeneral(SettingsHost host)
-{
-    Config& c = g_config;
-    ImGui::SeparatorText("Window");
-#ifdef _WIN32
-    Check(host, "Render to the main window", c.renderToMain, true,
-          "The game plays inside this window, where the game list is (as Dolphin's \"Render to Main Window\"). "
-          "Off: it opens a window of its own.");
-#else
-    ImGui::BeginDisabled();
-    bool own = false;
-    ImGui::Checkbox("Render to the main window", &own);
-    ImGui::EndDisabled();
-    Help("Not on Linux yet: the game opens a window of its own.");
-#endif
-    Check(host, "Fullscreen", c.fullscreen, false,
-          "Fills the whole screen with the game. F11 or Alt+Enter switch it while playing; with the game inside "
-          "the main window, it is the main window that goes fullscreen.");
-    WindowSizeRow(host);
-    Check(host, "Auto-adjust window size", c.autoAdjustWindow, false,
-          "The game's own window takes the picture's size at the internal resolution (not in the main window or fullscreen).");
-    Check(host, "Keep window on top", c.keepOnTop, false,
-          "The game's window stays above other windows (with the game in the main window, the main window does).");
-    // as Dolphin's "Show Mouse Cursor"
-    const int cursors[] = { 0, 1, 2 };
-    const char* cursorNames[] = { "On movement", "Always", "Never" };
-    if (Combo(host, "Mouse cursor", c.mouseCursor, cursors, cursorNames, 3, false,
-              "The mouse cursor over the game. On movement: shown while the mouse moves, hidden after 3 seconds still. "
-              "(The Wii Remote pointer is the game's own.)"))
-        Changed(host, false);
-    ImGui::SeparatorText("Presentation");
-    Check(host, "VSync", c.vsync, false,
-          "Shows each frame in step with the screen's refresh. Only worth turning on if moving pictures tear "
-          "(look split in two across the screen).");
-    ImGui::SeparatorText("On-screen display");
-    Check(host, "Show frame rate", c.showFps, false, "The frames per second the game shows, in the picture's top left corner.");
-    Check(host, "Show graphics statistics", c.showGxStats, false,
-          "Below the frame rate, as Dolphin's Show Statistics: frame times and their variation, the game's speed, "
-          "how long the game's own thread and the graphics thread take each frame (and what they wait for), and "
-          "what the game sends: draws, vertices, register loads, EFB copies, new textures, shaders and pipelines. "
-          "For finding out why a game runs slowly.");
-}
-
 // A whole number setting typed in (with - and + buttons), kept within lo..hi
 bool IntInput(SettingsHost host, const char* label, int& v, int lo, int hi, const char* help)
 {
@@ -431,7 +286,7 @@ bool IntInput(SettingsHost host, const char* label, int& v, int lo, int hi, cons
 // A setting with a fractional value on a slider, kept within lo..hi
 bool FloatSlider(SettingsHost host, const char* label, float& v, float lo, float hi, const char* format, const char* help)
 {
-    ImGui::SetNextItemWidth(ImGui::GetFontSize() * 14);   // (all value controls line up)
+    ImGui::SetNextItemWidth(RowWidth());   // (all value controls line up)
     bool changed = ImGui::SliderFloat(label, &v, lo, hi, format, ImGuiSliderFlags_AlwaysClamp);
     Help(help);
     if (changed) Changed(host, false);
@@ -442,7 +297,7 @@ bool FloatSlider(SettingsHost host, const char* label, float& v, float lo, float
 // A whole number setting on a slider, kept within lo..hi
 bool IntSlider(SettingsHost host, const char* label, int& v, int lo, int hi, const char* format, const char* help)
 {
-    ImGui::SetNextItemWidth(ImGui::GetFontSize() * 14);   // (all value controls line up)
+    ImGui::SetNextItemWidth(RowWidth());   // (all value controls line up)
     bool changed = ImGui::SliderInt(label, &v, lo, hi, format, ImGuiSliderFlags_AlwaysClamp);
     Help(help);
     if (changed) Changed(host, false);
@@ -455,7 +310,6 @@ bool IntSlider(SettingsHost host, const char* label, int& v, int lo, int hi, con
 void Stereoscopy(SettingsHost host)
 {
     Config& c = g_config;
-    ImGui::SeparatorText("Stereoscopic 3D");
     const int modes[] = { 0, 1, 2, 3, 4 };
     const char* modeNames[] = { "Off", "Side-by-side", "Top-and-bottom", "Anaglyph", "Passive" };
     const int before = c.stereoMode;
@@ -537,7 +391,7 @@ void PostEffect(SettingsHost host)
             ImGui::BeginDisabled(parent && parent->type == PPOption::Type::Bool && !parent->boolValue);
             ImGui::PushID(o.name.c_str());
             const char* label = o.guiName.empty() ? o.name.c_str() : o.guiName.c_str();
-            ImGui::SetNextItemWidth(ImGui::GetFontSize() * 14);   // (all value controls line up)
+            ImGui::SetNextItemWidth(RowWidth());   // (all value controls line up)
             if (o.type == PPOption::Type::Bool) edited |= ImGui::Checkbox(label, &o.boolValue);
             else
             {
@@ -548,7 +402,7 @@ void PostEffect(SettingsHost host)
                 {
                     std::string l = count == 1 ? std::string(label) : std::format("{} ({})", label, "xyzw"[i]);
                     ImGui::PushID((int)i);
-                    ImGui::SetNextItemWidth(ImGui::GetFontSize() * 14);   // (all value controls line up)
+                    ImGui::SetNextItemWidth(RowWidth());   // (all value controls line up)
                     if (isFloat)
                     {
                         auto at = [&](const std::vector<float>& v, float d) { return i < v.size() ? v[i] : d; };
@@ -658,7 +512,7 @@ void BackendCombo(SettingsHost host)
     std::string curName = cur ? cur->name : autoName;
     if (bool ok; cur && Gfx_BackendKnown(cur, ok) && !ok) curName += " (can't be used here)";
     bool changed = false;
-    ImGui::SetNextItemWidth(ImGui::GetFontSize() * 14);
+    ImGui::SetNextItemWidth(RowWidth());
     if (ImGui::BeginCombo(Tagged("Graphics backend", host, true).c_str(), curName.c_str()))
     {
         if (ImGui::Selectable(autoName.c_str(), !cur) && cur)
@@ -730,111 +584,10 @@ void CropRows(SettingsHost host)
     }
 }
 
-void DisplayGcWii(SettingsHost host)
+// (Dolphin's Free Look Settings: Enable, Camera Control, Configure Controller)
+void FreeLookRows(SettingsHost host)
 {
     Config& c = g_config;
-    ImGui::SeparatorText("Backend");
-    BackendCombo(host);
-    ImGui::SeparatorText("Picture");
-    Check(host, "Widescreen (16:9)", c.widescreen, true,
-          UiWii() && !UiGameCube() ? "Same as the Wii's own 16:9 system option. Unchecked gives 4:3." : "Draws a 16:9 picture. Unchecked keeps the original 4:3.");
-    AspectRows(host);
-    // (Dolphin's Widescreen Hack)
-    Check(host, "Widescreen hack", c.widescreenHack, false,
-          "With Aspect ratio Force 16:9, Stretch or Custom, a 4:3 game's 3D scenes are widened to fill "
-          "the picture, showing more at the sides, instead of being stretched. The HUD and menus still "
-          "stretch, and some games hide things at the edges they never expected to show.");
-    CropRows(host);
-    // only games with a frame-rate patch (game_addrs.txt FrameRateTarget) can change it;
-    // shown while the game isn't known yet, and in the global settings (every game's)
-    if (!ShownGameKnown() || GameAddr(GA::FrameRateTarget))
-    {
-        const int rates[] = { 30, 60 };
-        const char* rateNames[] = { "30 FPS (as the original)", "60 FPS" };
-        if (Combo(host, "Frame rate", c.frameRate, rates, rateNames, 2, true,
-                  "60 shows twice as many frames each second for smoother motion; the game itself still runs at "
-                  "its usual speed. Takes effect when the game starts again."))
-            Changed(host, true);
-    }
-    ImGui::SeparatorText("Enhancements");
-    // each step multiplies the console's 640 x 528 frame buffer
-    const int scales[] = { 1, 2, 3, 4, 5, 6 };
-    const char* resolutionScaleLabels[] = { "1x (640 x 528)",    "2x (1280 x 1056)", "3x (1920 x 1584)",
-                                 "4x (2560 x 2112)", "5x (3200 x 2640)", "6x (3840 x 3168)" };
-    // (both change while the game plays: gx/renderer.cpp ApplyLiveSettings)
-    if (Combo(host, "Internal resolution", c.internalScale, scales, resolutionScaleLabels, 6, false, "The size the game's image is drawn at before it is scaled to the window. Higher is sharper but costs more GPU time."))
-        Changed(host, false);
-    {
-        const int levels[] = { 1, 2, 4, 8, 16 };
-        const char* levelNames[] = { "Game's choice (off by default)", "2x", "4x", "8x", "16x" };
-        if (Combo(host, "Anisotropic filtering", c.anisotropy, levels, levelNames, 5, false,
-                  "Keeps textures sharp when they are seen at a shallow angle, such as floors and roads "
-                  "stretching away into the distance."))
-            Changed(host, false);
-    }
-    {
-        // (Dolphin's Texture Filtering)
-        const int modes[] = { 0, 1, 2 };
-        const char* modeNames[] = { "Game's choice (default)", "Force nearest", "Force linear" };
-        if (Combo(host, "Texture filtering", c.textureFilter, modes, modeNames, 3, false,
-                  "Game's choice (default): each texture is filtered the way the game requests it. "
-                  "Force nearest: every texture is sampled with nearest-neighbour, giving hard, blocky pixel edges. "
-                  "Force linear: every texture is smoothed with bilinear sampling, which can blur text or HUD art the game meant to be sharp."))
-            Changed(host, false);
-    }
-    // (Dolphin's Disable Fog)
-    Check(host, "Disable fog", c.disableFog, false,
-          "Removes the game's fog, so distant things are clear. Some games use fog for other effects "
-          "(Mario Kart Wii's depth blur, darkening in some scenes): those break with it.");
-    {
-        // (Dolphin's Anti-Aliasing: MSAA, or SSAA with the box below; the EFB is made with it at start)
-        const int counts[] = { 1, 2, 4, 8 };
-        const char* countNames[] = { "None", "2x", "4x", "8x" };
-        if (Combo(host, "Anti-aliasing", c.msaa, counts, countNames, 4, true,
-                  "Smooths the jagged edges of 3D models by taking several samples per pixel (MSAA). 4x is a "
-                  "good start; more costs the graphics card more, at a high internal resolution most of all. "
-                  "Takes effect when the game starts again."))
-            Changed(host, true);
-        Check(host, "Supersampling (SSAA)", c.ssaa, true,
-              "With anti-aliasing on: shades every sample, not only each pixel's edges, so textures and "
-              "shimmering lights are smoothed too. Much slower than MSAA alone. Takes effect when the game "
-              "starts again.");
-    }
-    // (Dolphin's Per-Pixel Lighting; the shaders are made for it at start)
-    Check(host, "Per-pixel lighting", c.perPixelLighting, true,
-          "Works out the lighting for each pixel instead of each corner of the 3D models, so lights, "
-          "spotlights and shine on low-polygon models are smooth instead of blotchy. A little slower on "
-          "the graphics card. Takes effect when the game starts again.");
-    {
-        // (Dolphin's Arbitrary Mipmap Detection, with Dolphin's per-game choice as Auto)
-        const int modes[] = { 0, 1, 2 };
-        const char* modeNames[] = { "Auto (as Dolphin runs the game)", "On", "Off" };
-        if (Combo(host, "Arbitrary mipmap detection", c.arbitraryMipmaps, modes, modeNames, 3, false,
-                  "Some games draw their smaller texture versions by hand for effects that switch on at a "
-                  "distance (fog, water, the sky in Mario Galaxy). At a higher internal resolution those "
-                  "effects would move farther away; this keeps them where they are at 1x. Auto: for the games "
-                  "Dolphin's settings turn it on for."))
-            Changed(host, false);
-    }
-    Check(host, "Load custom textures", c.texturePack, false,
-          "Loads HD replacement textures made for Dolphin. It searches texture_pack_dir from config.ini; "
-          "without that, a textures folder beside the program, game/textures, "
-          "and Dolphin's Load/Textures, in this order.");
-    // (Dolphin's Dump Textures: the start of a texture pack)
-    Check(host, "Dump textures", c.dumpTextures, false,
-          "Writes every texture the game uses as a PNG in dump/textures/<game ID>, named as texture packs "
-          "name them, to make a pack from. Slows the game while new textures appear.");
-    // (Dolphin's Graphics > Advanced > Enable Graphics Mods)
-    Check(host, "Graphics mods", c.graphicsMods, false,
-          "Dolphin's graphics mods: small fixes and changes to what a game draws (removing or fixing bloom, "
-          "depth of field or the HUD, effects at their original resolution). Which ones are on is picked in "
-          "each game's Properties > Graphics Mods; off here, none of them is used.");
-    // (Dolphin's Post-Processing Effect and Color Correction, then its Stereoscopy)
-    PostEffect(host);
-    ColourCorrection(host);
-    Stereoscopy(host);
-    // (Dolphin's Free Look Settings: Enable, Camera Control, Configure Controller)
-    ImGui::SeparatorText("Free Look");
     Check(host, "Free Look", c.freeLook, false,
           "A camera of your own, moved around the game's 3D scenes with the Free Look controls (by default "
           "Shift + W/A/S/D to move, Shift + Q/E down and up, Shift + R back to the game's view, and dragging "
@@ -849,104 +602,6 @@ void DisplayGcWii(SettingsHost host)
             Changed(host, false);
     }
     if (ImGui::Button("Free Look controls...")) ControllersUI_OpenFreeLook();
-    // engine internals: the game's graphics are still GPU commands translated as the game
-    // runs, so these exist, but nobody needs to change them to play
-    ImGui::SeparatorText("Advanced");
-    {
-        // (Dolphin's Shader Compilation)
-        const int modes[] = { 0, 1, 2, 3 };
-        const char* modeNames[] = { "Specialized", "Skip drawing", "Hybrid ubershaders (default)", "Exclusive ubershaders" };
-        if (Combo(host, "Shader compilation", c.shaderMode, modes, modeNames, 4, false,
-                  "How new effects are made ready. Specialized (as in Dolphin): the game waits the "
-                  "first time an effect needs a new shader, a short hitch once; the cheapest while playing. "
-                  "Skip drawing: made in the background, an object may show up a frame or two late. "
-                  "Hybrid ubershaders (default): made in the background and drawn with ubershaders meanwhile, so nothing "
-                  "is missing or hitches, but those draws are slow on phones and weaker graphics cards. "
-                  "Exclusive ubershaders: always them, no compiling while playing, slower on the graphics card."))
-            Changed(host, false);
-    }
-    {
-        // (Dolphin's Store EFB Copies to Texture Only, the other way round)
-        const int modes[] = { 0, 1, 2 };
-        const char* modeNames[] = { "Auto (as Dolphin runs the game)", "Always (slower)", "Never (GPU only, fastest)" };
-        if (Combo(host, "EFB copies to RAM", c.efbCopies, modes, modeNames, 3, true,
-              "Copies the game makes of its picture (reflections, blur, screen wipes) stay on the graphics card. "
-              "Some games read them with the CPU too, so they also have to be written to RAM, which is slower. "
-              "Auto does that for the games Dolphin's settings mark (e.g. Super Mario Sunshine). "
-              "Always: for an effect that looks wrong in a game not marked. Never: fastest, but such effects can break."))
-            Changed(host, true);
-    }
-    {
-        // (Dolphin's Hacks > Scaled EFB Copy, with Dolphin's per-game choice as Auto)
-        const int modes[] = { 0, 1, 2 };
-        const char* modeNames[] = { "Auto (on; off where Dolphin turns it off)", "On", "Off (the console's resolution)" };
-        if (Combo(host, "Scaled EFB copies", c.scaledEfbCopies, modes, modeNames, 3, false,
-                  "The game's copies of its picture (reflections, blur, bloom) at the internal resolution, or at "
-                  "the console's own. Off makes those effects blockier, and fixes the few games whose effects "
-                  "look wrong at a higher resolution."))
-            Changed(host, false);
-    }
-    Check(host, "GPU on its own thread", c.gpuThread, true,
-          "Processes the game's GPU command stream on a separate thread (a second core). Recommended on; turn it off only for debugging.");
-}
-
-// Xbox 360 games: the internal resolution (a setting kept with the others, "xbox_scale"), then
-// the Xbox 360 family's graphics rows (cores/x360/host/x360_settings.h)
-void DisplayXbox360(SettingsHost host)
-{
-    Config& c = g_config;
-    ImGui::SeparatorText("Picture");
-    const int xs[] = { 1, 2, 3 };
-    const char* xsNames[] = { "1x (1280 x 720)", "2x (2560 x 1440)", "3x (3840 x 2160)" };
-    // (ReXGlue makes its render targets at the start: a new scale needs the game started again)
-    if (Combo(host, "Internal resolution##x360", c.xboxScale, xs, xsNames, 3, true, "Resolution Xbox 360 games are rendered at."))
-        Changed(host, true);
-    if (const FamilySettingsTable* t = FamilySettings_ForId("x360")) FamilyRows(host, *t, "graphics");
-}
-
-// original Xbox games: the Xbox family's graphics rows (cores/xbox/host/xbox_settings.h)
-void DisplayXbox(SettingsHost host)
-{
-    ImGui::SeparatorText("Picture");
-    if (const FamilySettingsTable* t = FamilySettings_ForId("xbox")) FamilyRows(host, *t, "graphics");
-}
-
-// The Display tab: General, then the console's own
-void DrawDisplayPane(SettingsHost host)
-{
-    // the console this shows: the page's or the chosen game's (none in the global settings)
-    bool gcWii = !g_uiAllConsoles && UiGcWii() && !ExternalGame();
-    bool x360 = !g_uiAllConsoles && UiXbox360();
-    bool xbox = !g_uiAllConsoles && UiXbox();
-    // test aid: RECOMP_UI_SHOT_DISPLAYTAB=<tab name> opens that Display tab first (UI screenshots)
-    static const char* captureTabName = getenv("RECOMP_UI_SHOT_DISPLAYTAB");
-    static int tabShotFrameCount = 0;
-    const bool shot = captureTabName && tabShotFrameCount++ < 2;   // (only while the first two frames are drawn)
-    auto pick = [&](const char* name) { return shot && !_stricmp(captureTabName, name) ? ImGuiTabItemFlags_SetSelected : 0; };
-    if (ImGui::BeginTabBar("display"))
-    {
-        if (ImGui::BeginTabItem("General", nullptr, pick("General")))
-        {
-            DisplayGeneral(host);
-            ImGui::EndTabItem();
-        }
-        if (gcWii && ImGui::BeginTabItem("GameCube / Wii", nullptr, pick("GameCube / Wii")))
-        {
-            DisplayGcWii(host);
-            ImGui::EndTabItem();
-        }
-        if (x360 && ImGui::BeginTabItem("Xbox 360", nullptr, pick("Xbox 360")))
-        {
-            DisplayXbox360(host);
-            ImGui::EndTabItem();
-        }
-        if (xbox && ImGui::BeginTabItem("Xbox", nullptr, pick("Xbox")))
-        {
-            DisplayXbox(host);
-            ImGui::EndTabItem();
-        }
-        ImGui::EndTabBar();
-    }
 }
 
 // ---------------------------------------------------------------- binding names
@@ -1008,7 +663,7 @@ const char* KeyActionLabel(int i)
 void ProfileCombo(SettingsHost host, const char* label, const ControllerKind& k, int port, std::string& value)
 {
     const char* none = "(the port's own mapping)";
-    ImGui::SetNextItemWidth(ImGui::GetFontSize() * 14);
+    ImGui::SetNextItemWidth(RowWidth());
     if (ImGui::BeginCombo(label, value.empty() ? none : value.c_str()))
     {
         std::vector<std::string> names = Mapping_Profiles(k);
@@ -1025,22 +680,10 @@ void ProfileCombo(SettingsHost host, const char* label, const ControllerKind& k,
 }
 
 // The Input tab: controllers, their button bindings, and the keyboard and mouse
-void DrawControlsPane(SettingsHost host)
+// Which controller each player has, and the saved mapping it uses
+void PlayersRows(SettingsHost host)
 {
     Config& c = g_config;
-    ImGui::SeparatorText("Controller");
-    Check(host, "Rumble", c.rumble, false, "Lets the controller vibrate whenever the game asks for rumble.");
-    ImGui::BeginDisabled(!c.rumble);
-    IntSlider(host, "Rumble strength", c.rumbleStrength, 10, 100, "%d%%",
-              "How strong it is. A real Wii Remote and a controller on the GameCube adapter only know on and off.");
-    ImGui::EndDisabled();
-    if (g_uiAllConsoles)
-    {
-        ImGui::Spacing();
-        ImGui::TextDisabled("Which controller each player has is in Options > Controllers; a console's buttons and keys are on its");
-        ImGui::TextDisabled("page in Options > Settings.");
-        return;
-    }
     if (ExternalGame())
     {
         // (its console family reads four Xbox controllers from this program's mappings:
@@ -1048,87 +691,6 @@ void DrawControlsPane(SettingsHost host)
         ImGui::Spacing();
         ImGui::TextDisabled("Each player's PC controller is that player's Xbox controller, as it is. A port can have its");
         ImGui::TextDisabled("own mapping (any controller, the keyboard) in Options > Controllers > Xbox Controllers.");
-        // a Kinect game played without a sensor (batch 9): which Xbox control makes which body
-        // action, so each can be put on any key or controller through those mappings
-        const GameInfo* g = UiGame();
-        if (g && g->bodyActions)
-        {
-            // what plays the body (batch 14; batch 13 adds its Kinect sensors to this list):
-            // Controller is the default and opens nothing; Webcam is offered only in a game's own
-            // settings (off by default, per game: FRR-STUDY 5.2) and lists the cameras only once
-            // picked (motion/camera_gate.h)
-            ImGui::SeparatorText("Kinect input");
-            // (batch 13: a real Kinect through its open driver, libfreenect / libfreenect2; on
-            // Windows the sensor needs the WinUSB driver, set once with Zadig: docs/kinect.md.
-            // Windows and Linux only: the driver library isn't in the Android app)
-#if defined(__ANDROID__)
-            static const std::string kBodyInputs[] = { "controller", "webcam" };
-            static const char* const kBodyInputNames[] = { "Controller (no camera)", "Webcam" };
-#else
-            static const std::string kBodyInputs[] = { "controller", "webcam", "kinect1", "kinect2" };
-            static const char* const kBodyInputNames[] = { "Controller (no camera)", "Webcam", "Kinect (Xbox 360 sensor)",
-                                                           "Kinect (Xbox One sensor)" };
-#endif
-            constexpr int kBodyInputCount = int(sizeof(kBodyInputs) / sizeof(kBodyInputs[0]));
-            const bool perGame = !g_uiConsole && (Config_Layered() || host == SettingsHost::InGame);
-            if (!perGame)
-                ImGui::TextDisabled("A webcam or a Kinect is chosen in each game's own settings (Properties > Input); off unless picked there.");
-            else
-            {
-                const bool wasWebcam = c.bodyInput == "webcam";
-                if (Combo(host, "Body##bodyinput", c.bodyInput, kBodyInputs, kBodyInputNames, kBodyInputCount, false,
-                          "Controller: the body is made from the Xbox controls below; no camera is used.\n"
-                          "Webcam: a camera in front of you finds your body (ONNX Runtime and the MediaPipe pose model, "
-                          "on this PC only); player 1 plays with the body, a controller takes over while it is touched.\n"
-                          "Kinect: a real Kinect plays both players, as on a console (its own driver, no Microsoft runtime). "
-                          "On Windows the sensor needs the WinUSB driver, set once with Zadig (docs/kinect.md).\n"
-                          "While the camera is on the hub says \"Camera on\"; one click there (or Ctrl+Shift+C) turns it off."))
-                    Changed(host, false);
-                if (c.bodyInput == "webcam")
-                {
-                    if (!wasWebcam) CameraUI_Devices(true);   // (picked just now: list them now)
-                    const std::vector<std::string>& cams = CameraUI_Devices();
-                    ImGui::SetNextItemWidth(ImGui::GetFontSize() * 14);
-                    if (ImGui::BeginCombo("Camera##cameradevice", c.cameraDevice.empty() ? (cams.empty() ? "(none found)" : cams[0].c_str())
-                                                                                         : c.cameraDevice.c_str()))
-                    {
-                        for (const std::string& n : cams)
-                            if (ImGui::Selectable(n.c_str(), n == c.cameraDevice) && n != c.cameraDevice)
-                            {
-                                c.cameraDevice = n;
-                                Changed(host, false);
-                            }
-                        ImGui::EndCombo();
-                    }
-                    Help("The camera by its name (the first one when none is picked).");
-                    GameMarkStr(host, &c.cameraDevice);
-                    ImGui::SameLine();
-                    if (ImGui::SmallButton("Look again##cameras")) CameraUI_Devices(true);
-                    Check(host, "The camera mirrors its picture", c.cameraMirror, false,
-                          "Some cameras (phone webcam apps) hand over a mirrored picture; nothing in a picture tells, so say so here "
-                          "if your left and right come out swapped.");
-                    CameraUI_Preview(c.cameraDevice, c.cameraMirror, HubGame_Running() && HubGame_CameraOn());
-                    ImGui::TextDisabled("Pictures stay on this PC: none is saved or sent.");
-                }
-            }
-            ImGui::SeparatorText("Kinect actions (no sensor needed)");
-            ImGui::TextDisabled("This game is played with Kinect. Without a sensor these Xbox controls make the motions; map");
-            ImGui::TextDisabled(c.bodyInput == "webcam" ? "them to any keys or controller like any Xbox control (they take over from the webcam while used)."
-                                                        : "them to any keys or controller like any Xbox control. No camera or microphone is used.");
-            if (ImGui::BeginTable("##bodyactions", 2, ImGuiTableFlags_RowBg | ImGuiTableFlags_SizingFixedFit))
-            {
-                for (const char* const* a = g->bodyActions; *a; a++)
-                {
-                    const char* eq = std::strchr(*a, '=');
-                    ImGui::TableNextRow();
-                    ImGui::TableNextColumn();
-                    ImGui::TextUnformatted(*a, eq ? eq : *a + std::strlen(*a));
-                    ImGui::TableNextColumn();
-                    ImGui::TextUnformatted(eq ? eq + 1 : "");
-                }
-                ImGui::EndTable();
-            }
-        }
         if (Config_Layered() || host == SettingsHost::InGame)
         {
             ImGui::SeparatorText(g_uiConsole ? "Controller profiles for this console" : "Controller profiles for this game");
@@ -1141,7 +703,6 @@ void DrawControlsPane(SettingsHost host)
                 ImGui::PopID();
             }
         }
-        FamilyPage(host, "controllers");   // (its family's own controller rows, if it has any)
         return;
     }
     // button names as printed on player 1's controller
@@ -1229,8 +790,12 @@ void DrawControlsPane(SettingsHost host)
     if (!BindingsAsGameCube())
         ImGui::TextDisabled(ps ? "On PlayStation pads, the PS button (or Create and Options together) gives the Wii HOME button."
                                : "On other pads, View and Start together give the Wii HOME button.");
+}
 
-    ImGui::SeparatorText("Button bindings");
+void ButtonRows(SettingsHost host)
+{
+    Config& c = g_config;
+    const bool ps = Pad_PlayStation(0);
     ImGui::TextDisabled(BindingsAsGameCube() ? "Names for player 1's GameCube controller; rows the GameCube controller doesn't have are hidden."
                                              : "Names for player 1's Wii Remote and Nunchuk; rows that do nothing in this game are hidden.");
     // what config.ini stores for a button (the names input/gamepad.cpp reads; NONE: unbound),
@@ -1264,7 +829,11 @@ void DrawControlsPane(SettingsHost host)
         Changed(host, false);
     }
 
-    ImGui::SeparatorText("Keyboard and mouse");
+}
+
+void KeyRows(SettingsHost host)
+{
+    Config& c = g_config;
     // A row of the keys table is listening for a new key; Esc aborts. First every key and button must be
     // up (including the mouse click that started the listening); then the first key or mouse button
     // pressed is assigned.
@@ -1342,53 +911,104 @@ void DrawControlsPane(SettingsHost host)
                                 : "Fullscreen, pause and screenshot keys are in Options > Hotkey Settings.");
 }
 
-// The Audio tab of an Xbox 360 or Xbox game: the volume (the hub's own, the same as the System
-// tab's for other games: the host applies it to the family's sound), then its family's rows
-void DrawFamilySoundPane(SettingsHost host)
+// What plays the body of a Kinect game
+void KinectRows(SettingsHost host)
 {
     Config& c = g_config;
-    ImGui::SeparatorText("Sound");
-    const int vols[] = { 0, 10, 20, 30, 40, 50, 60, 70, 80, 90, 100 };
-    const char* volNames[] = { "Muted", "10%", "20%", "30%", "40%", "50%", "60%", "70%", "80%", "90%", "100%" };
-    if (Combo(host, "Volume", c.volume, vols, volNames, 11, false,
-              "The game's sound volume (the Volume Up / Down / Mute hotkeys change it too)."))
-        Changed(host, false);
-    FamilyPage(host, "audio");
-}
-
-// The System tab of an Xbox 360 or Xbox game: its family's rows (the console's language...)
-void DrawFamilySystemPane(SettingsHost host)
-{
-    ImGui::SeparatorText("System");
-    if (!FamilyHasPage("system")) ImGui::TextDisabled("Nothing to set for this console here.");
-    FamilyPage(host, "system");
-    ImGui::Spacing();
-    ImGui::TextDisabled("Settings are kept in %s", Config_Path().c_str());
-}
-
-// The Audio tab (Wii games): the Wii Remote's own speaker
-void DrawSoundPane(SettingsHost host)
-{
-    if (!UiWii()) return;
-    Config& c = g_config;
-    ImGui::SeparatorText("Wii Remote speaker");
-    // only meaningful for a game with Wii Remote speaker sounds and an emulated remote
-    bool emulatedRemote = false;
-    for (int i = 0; i < 4; i++) emulatedRemote |= PlayerType(i) == PadType::WiiRemote;
-    if ((!ShownGameKnown() || GameAddr(GA::WPADSendStreamData)) && emulatedRemote)
-        Check(host, "Emulated Wii Remote speaker audio", c.remoteSpeaker, false,
-              "Audio a game sends to the controller's speaker comes out of the computer's sound output instead.");
-    else
-        ImGui::TextDisabled("Nothing to set: no player uses an emulated Wii Remote with a speaker.");
+    // a Kinect game played without a sensor (batch 9): which Xbox control makes which body
+    // action, so each can be put on any key or controller through those mappings
+    const GameInfo* g = UiGame();
+    if (g && g->bodyActions)
+    {
+        // what plays the body (batch 14; batch 13 adds its Kinect sensors to this list):
+        // Controller is the default and opens nothing; Webcam is offered only in a game's own
+        // settings (off by default, per game: FRR-STUDY 5.2) and lists the cameras only once
+        // picked (motion/camera_gate.h)
+        ImGui::SeparatorText("Kinect input");
+        // (batch 13: a real Kinect through its open driver, libfreenect / libfreenect2; on
+        // Windows the sensor needs the WinUSB driver, set once with Zadig: docs/kinect.md.
+        // Windows and Linux only: the driver library isn't in the Android app)
+#if defined(__ANDROID__)
+        static const std::string kBodyInputs[] = { "controller", "webcam" };
+        static const char* const kBodyInputNames[] = { "Controller (no camera)", "Webcam" };
+#else
+        static const std::string kBodyInputs[] = { "controller", "webcam", "kinect1", "kinect2" };
+        static const char* const kBodyInputNames[] = { "Controller (no camera)", "Webcam", "Kinect (Xbox 360 sensor)",
+                                                       "Kinect (Xbox One sensor)" };
+#endif
+        constexpr int kBodyInputCount = int(sizeof(kBodyInputs) / sizeof(kBodyInputs[0]));
+        const bool perGame = !g_uiConsole && (Config_Layered() || host == SettingsHost::InGame);
+        if (!perGame)
+            ImGui::TextDisabled("A webcam or a Kinect is chosen in each game's own settings (Properties > Input); off unless picked there.");
+        else
+        {
+            const bool wasWebcam = c.bodyInput == "webcam";
+            if (Combo(host, "Body##bodyinput", c.bodyInput, kBodyInputs, kBodyInputNames, kBodyInputCount, false,
+                      "Controller: the body is made from the Xbox controls below; no camera is used.\n"
+                      "Webcam: a camera in front of you finds your body (ONNX Runtime and the MediaPipe pose model, "
+                      "on this PC only); player 1 plays with the body, a controller takes over while it is touched.\n"
+                      "Kinect: a real Kinect plays both players, as on a console (its own driver, no Microsoft runtime). "
+                      "On Windows the sensor needs the WinUSB driver, set once with Zadig (docs/kinect.md).\n"
+                      "While the camera is on the hub says \"Camera on\"; one click there (or Ctrl+Shift+C) turns it off."))
+                Changed(host, false);
+            if (c.bodyInput == "webcam")
+            {
+                if (!wasWebcam) CameraUI_Devices(true);   // (picked just now: list them now)
+                const std::vector<std::string>& cams = CameraUI_Devices();
+                ImGui::SetNextItemWidth(RowWidth());
+                if (ImGui::BeginCombo("Camera##cameradevice", c.cameraDevice.empty() ? (cams.empty() ? "(none found)" : cams[0].c_str())
+                                                                                     : c.cameraDevice.c_str()))
+                {
+                    for (const std::string& n : cams)
+                        if (ImGui::Selectable(n.c_str(), n == c.cameraDevice) && n != c.cameraDevice)
+                        {
+                            c.cameraDevice = n;
+                            Changed(host, false);
+                        }
+                    ImGui::EndCombo();
+                }
+                Help("The camera by its name (the first one when none is picked).");
+                GameMarkStr(host, &c.cameraDevice);
+                ImGui::SameLine();
+                if (ImGui::SmallButton("Look again##cameras")) CameraUI_Devices(true);
+                Check(host, "The camera mirrors its picture", c.cameraMirror, false,
+                      "Some cameras (phone webcam apps) hand over a mirrored picture; nothing in a picture tells, so say so here "
+                      "if your left and right come out swapped.");
+                CameraUI_Preview(c.cameraDevice, c.cameraMirror, HubGame_Running() && HubGame_CameraOn());
+                ImGui::TextDisabled("Pictures stay on this PC: none is saved or sent.");
+            }
+        }
+        ImGui::SeparatorText("Kinect actions (no sensor needed)");
+        ImGui::TextDisabled("This game is played with Kinect. Without a sensor these Xbox controls make the motions; map");
+        ImGui::TextDisabled(c.bodyInput == "webcam" ? "them to any keys or controller like any Xbox control (they take over from the webcam while used)."
+                                                    : "them to any keys or controller like any Xbox control. No camera or microphone is used.");
+        if (ImGui::BeginTable("##bodyactions", 2, ImGuiTableFlags_RowBg | ImGuiTableFlags_SizingFixedFit))
+        {
+            for (const char* const* a = g->bodyActions; *a; a++)
+            {
+                const char* eq = std::strchr(*a, '=');
+                ImGui::TableNextRow();
+                ImGui::TableNextColumn();
+                ImGui::TextUnformatted(*a, eq ? eq : *a + std::strlen(*a));
+                ImGui::TableNextColumn();
+                ImGui::TextUnformatted(eq ? eq + 1 : "");
+            }
+            ImGui::EndTable();
+        }
+    }
+    else if (g_uiConsole)
+    {
+        ImGui::TextDisabled("Kinect games: a webcam or a Kinect is chosen in each game's own settings, and is off until then.");
+    }
 }
 
 #ifdef __LIBUSB__
 // Dolphin's Whitelisted USB Passthrough Devices (WiiPane) and its device picker
 // (USBDevicePicker): real USB devices handed to Wii games, kept in config.h
 // usbPassthroughDevices; the game takes up the list while playing (ios/usb/usb_scanner.h)
-static void UsbPassthroughSettings(SettingsHost host, Config& c)
+void UsbDeviceRows(SettingsHost host)
 {
-    ImGui::SeparatorText("USB passthrough");
+    Config& c = g_config;
     ImGui::TextWrapped("Real USB devices given to Wii games (guitars, drums, microphones, cameras...): while a game "
                        "runs, the computer can't use them.");
     // device names, looked up once each (finding one can open the device)
@@ -1491,129 +1111,91 @@ static void UsbPassthroughSettings(SettingsHost host, Config& c)
           "PlayStation 3 Rock Band guitars, drums and keyboards are shown to the game as their Wii versions, so Wii "
           "games accept them. A change applies the next time the device is plugged in.");
 }
+#else
+void UsbDeviceRows(SettingsHost) {}
 #endif
 
-// The System tab: language, running in the background, speed, volume and console devices
-void DrawSystemPane(SettingsHost host)
+// (Dolphin's Emulated USB Devices: Wii Speak and Logitech USB Microphones, ios/usb/; at once while playing)
+void UsbMicRows(SettingsHost host)
 {
     Config& c = g_config;
-    const int vols[] = { 0, 10, 20, 30, 40, 50, 60, 70, 80, 90, 100 };
-    const char* volNames[] = { "Muted", "10%", "20%", "30%", "40%", "50%", "60%", "70%", "80%", "90%", "100%" };
-    auto volume = [&] {
-        if (Combo(host, "Volume", c.volume, vols, volNames, 11, false,
-                  "The game's sound volume (the Volume Up / Down / Mute hotkeys change it too)."))
-            Changed(host, false);
+    auto mic = [&](const char* name, bool& on, bool& muted, int& volume, const char* help) {
+        ImGui::PushID(name);
+        Check(host, name, on, false, help);
+        if (on)
+        {
+            ImGui::SameLine();
+            Check(host, "Muted", muted, false, "The game hears silence.");
+            ImGui::SameLine();
+            ImGui::SetNextItemWidth(ImGui::GetFontSize() * 8);
+            if (ImGui::SliderInt("Volume", &volume, -50, 50, "%+d dB")) Changed(host, false);
+        }
+        ImGui::PopID();
     };
-    auto pauseBehind = [&] {
-        Check(host, "Pause in the background", c.pauseOnFocusLoss, false,
-              "When this window loses focus, the game is suspended; it carries on again as soon as focus comes back.");
-    };
-    ImGui::SeparatorText("System");
-    if (g_uiAllConsoles)
-    {
-        // (what every console's games share; the rest is on the consoles' pages)
-        pauseBehind();
-        volume();
-        ImGui::Spacing();
-        ImGui::TextDisabled("Settings are kept in %s", Config_Path().c_str());
-        return;
-    }
-    // (the Wii's language numbers: 0 is Japanese)
-    const int languageValues[] = { 1, 2, 3, 4, 5, 6, 0 };
-    const char* languageLabels[] = { "English", "German", "French", "Spanish", "Italian", "Dutch", "Japanese" };
-    if (Combo(host, "Language", c.language, languageValues, languageLabels, 7, true,
-              UiWii() && !UiGameCube() ? "The language of in-game text and menus; this is the Wii's system language option."
-                                       : "The language of in-game text and menus, for games that ship several; this is the console's language option."))
-        Changed(host, true);
-    pauseBehind();
-    Check(host, "Fully native (experimental)", c.fullyNative, true,
-              "The game's code runs only as recompiled PC code, never in the slower interpreter. Building the "
-              "game checks that none of its code is left out. If the game still reaches code the build doesn't "
-              "have, it is noted, the game stops with a report, and the next build of the game includes it. "
-              "Cheat codes and code mods still run in the interpreter. Rebuild the game after turning this on.");
-    {
-        // (Dolphin's Emulation Speed, its alternate speed for the fast-forward hotkey, and Volume;
-        // all at once while playing: Hotkeys_ApplySettings)
-        const int speeds[] = { 25, 50, 75, 100, 150, 200, 300, 500, 1000 };
-        const char* speedNames[] = { "25%", "50%", "75%", "100% (normal)", "150%", "200%", "300%", "500%", "1000%" };
-        if (Combo(host, "Emulation speed", c.emulationSpeed, speeds, speedNames, 9, false,
-                  "How fast the game runs compared with the console. VSync is only used at 100%. A faster "
-                  "speed needs a computer fast enough for it; the sound skips when the game runs faster."))
-            Changed(host, false);
-        if (Combo(host, "Fast forward speed", c.fastForwardSpeed, speeds, speedNames, 9, false,
-                  "The speed the Toggle Fast Forward hotkey (Tab by default) switches to, and back."))
-            Changed(host, false);
-        volume();
-    }
-    if (UiGameCube())
-    {
-        // (Dolphin's Config > GameCube > Device Settings, Slot A / Slot B, with the devices
-        // RecompArch has: hw/exi.cpp)
-        ImGui::SeparatorText("GameCube slots");
-        const int devs[] = { 0, 1, 2 };
-        const char* devNames[] = { "Nothing", "Memory Card", "Microphone" };
-        if (Combo(host, "Slot A", c.gcSlotA, devs, devNames, 3, true,
-                  "What is plugged into the GameCube's first memory card slot. Games that use the GameCube "
-                  "Microphone (Mario Party 6 and 7) want it in slot A, with the memory card in slot B."))
-            Changed(host, true);
-        if (Combo(host, "Slot B", c.gcSlotB, devs, devNames, 3, true,
-                  "What is plugged into the second slot. A memory card here on its own keeps using the saves of "
-                  "the card in slot A (Card A); with cards in both slots, this one's saves are kept in Card B. "
-                  "The microphone records from the computer's default microphone; its button is the GameCube "
-                  "controller's Microphone button (Controllers > the controller of this slot's number)."))
-            Changed(host, true);
-    }
-    if (UiWii())
-    {
-        // (Dolphin's Emulated USB Devices: Wii Speak and Logitech USB Microphones, ios/usb/; at once
-        // while playing)
-        ImGui::SeparatorText("USB microphones");
-        auto mic = [&](const char* name, bool& on, bool& muted, int& volume, const char* help) {
-            ImGui::PushID(name);
-            Check(host, name, on, false, help);
-            if (on)
-            {
-                ImGui::SameLine();
-                Check(host, "Muted", muted, false, "The game hears silence.");
-                ImGui::SameLine();
-                ImGui::SetNextItemWidth(ImGui::GetFontSize() * 8);
-                if (ImGui::SliderInt("Volume", &volume, -50, 50, "%+d dB")) Changed(host, false);
-            }
-            ImGui::PopID();
-        };
-        mic("Emulate Wii Speak", c.usbWiiSpeak, c.wiiSpeakMuted, c.wiiSpeakVolume,
-            "A Wii Speak plugged in (Animal Crossing: City Folk, Monster Hunter Tri...): it records from this computer's "
+    mic("Emulate Wii Speak", c.usbWiiSpeak, c.wiiSpeakMuted, c.wiiSpeakVolume,
+        "A Wii Speak plugged in (Animal Crossing: City Folk, Monster Hunter Tri...): it records from this computer's "
+        "microphone.");
+    for (int i = 0; i < 4; i++)
+        mic(std::format("Emulate Logitech USB Microphone {}", i + 1).c_str(), c.usbLogitechMic[i], c.logitechMicMuted[i],
+            c.logitechMicVolume[i],
+            "A Logitech USB Microphone plugged in (SingStar, Rock Band, Guitar Hero...): it records from this computer's "
             "microphone.");
-        for (int i = 0; i < 4; i++)
-            mic(std::format("Emulate Logitech USB Microphone {}", i + 1).c_str(), c.usbLogitechMic[i], c.logitechMicMuted[i],
-                c.logitechMicVolume[i],
-                "A Logitech USB Microphone plugged in (SingStar, Rock Band, Guitar Hero...): it records from this computer's "
-                "microphone.");
-#ifdef __LIBUSB__
-        UsbPassthroughSettings(host, c);
-#endif
-    }
-    ImGui::Spacing();
-    ImGui::TextDisabled("Settings are kept in %s", Config_Path().c_str());
 }
+
+// (Dolphin's Tools > Emulated USB Devices: the figures themselves are in figures_ui.cpp)
+void ToyRows(SettingsHost host)
+{
+    Check(host, "Skylanders Portal", g_config.usbSkylanderPortal, false, "A Skylanders Portal is plugged in. The figures are placed on it in Tools > Skylanders Portal.");
+    Check(host, "Infinity Base", g_config.usbInfinityBase, false, "A Disney Infinity Base is plugged in. The figures are placed on it in Tools > Infinity Base.");
+}
+
+void GbaRow(SettingsHost)
+{
+    ImGui::PushStyleColor(ImGuiCol_Text, ImGui::GetStyleColorVec4(ImGuiCol_TextDisabled));
+    ImGui::TextWrapped("Game Boy Advance on a controller port: chosen below for a player; its BIOS and cartridges are in Options > Controllers.");
+    ImGui::PopStyleColor();
+}
+
+#ifndef _WIN32
+void NoMainWindowRow(SettingsHost)
+{
+    ImGui::BeginDisabled();
+    bool own = false;
+    ImGui::Checkbox("Render to the main window", &own);
+    ImGui::EndDisabled();
+    Help("Not on Linux yet: the game opens a window of its own.");
+}
+#endif
 
 // Game options (gecko.h): the game's own patches the build compiled in, each on or off at
 // once while playing, under its group's heading; the help line says what it does and who
 // made it. An option that follows a setting (Video > Widescreen) is switched there.
-void OptionsTab(SettingsHost host)
+// words: only those whose name, group or text has them. False: none.
+bool GameOptionRows(SettingsHost host, const std::string& words)
 {
     (void)host;   // options switch at the next frame in game, and apply from the start otherwise
-    SettingsUI_DrawVersionPicker();
-    AchievementsUI_ModsNote();
-    static std::string help;   // the hovered option's text (s_hoverHelp points here)
-    const char* lastGroup = nullptr;
+    std::vector<uint32_t> shown;
     for (uint32_t i = 0; i < GameOptions_Count(); i++)
     {
         const PPCGameOption& o = GameOptions_Get(i);
-        if (*o.setting) continue;
+        const SettingRow row{ "", o.name, o.about, o.group, SettingsPage::Console, "", false, false, SettingKind::Switch, {} };
+        if (!*o.setting && Setting_Matches(row, {}, words)) shown.push_back(i);
+    }
+    if (shown.empty() && (!words.empty() || !GameOptions_PresetCount())) return false;
+    ImGui::SeparatorText("Made for this game");
+    if (words.empty())
+    {
+        SettingsUI_DrawVersionPicker();
+        AchievementsUI_ModsNote();
+    }
+    static std::string help;   // the hovered option's text (s_hoverHelp points here)
+    const char* lastGroup = nullptr;
+    for (const uint32_t i : shown)
+    {
+        const PPCGameOption& o = GameOptions_Get(i);
         if (!lastGroup || strcmp(lastGroup, o.group) != 0)
         {
-            ImGui::SeparatorText(*o.group ? o.group : "Options");
+            if (*o.group) ImGui::TextDisabled("%s", o.group);
             lastGroup = o.group;
         }
         bool on = GameOptions_IsOn(i);
@@ -1626,6 +1208,7 @@ void OptionsTab(SettingsHost host)
             s_hoverHelp = help.c_str();
         }
     }
+    return true;
 }
 
 // The Mods page (mods_ui.h): a change there is saved and needs the game started again
@@ -1647,7 +1230,7 @@ void SettingsUI_DrawVersionPicker()
     uint32_t n = GameOptions_PresetCount();
     if (!n) return;
     int cur = GameOptions_CurrentPreset();
-    ImGui::SetNextItemWidth(ImGui::GetFontSize() * 14);
+    ImGui::SetNextItemWidth(RowWidth());
     if (ImGui::BeginCombo("Version", cur >= 0 ? GameOptions_GetPreset(cur).name : "Custom"))
     {
         for (uint32_t p = 0; p < n; p++)
@@ -1679,12 +1262,12 @@ float HelpAreaHeight()
 
 // A page in a scrolling region above the help area. Its controls share the tab bar's
 // navigation, so Down from the tabs lands on the first setting.
-void Page(SettingsHost host, void (*draw)(SettingsHost))
+void Page(const std::function<void()>& draw)
 {
     const float height = std::max(ImGui::GetFrameHeight(), ImGui::GetContentRegionAvail().y - HelpAreaHeight());
     if (ImGui::BeginChild("page", ImVec2(0, height), ImGuiChildFlags_NavFlattened))
     {
-        draw(host);
+        draw();
         // test aid: RECOMP_UI_SHOT_BOTTOM=<pixels> scrolls to that far above the page's end
         static const char* bottom = getenv("RECOMP_UI_SHOT_BOTTOM");
         if (bottom) ImGui::SetScrollY(std::max(0.0f, ImGui::GetScrollMaxY() - (float)atof(bottom)));
@@ -1726,82 +1309,102 @@ void Footer()
 }
 }   // namespace
 
-void SettingsUI_Draw(SettingsHost host)
-{
-    s_hoverHelp = nullptr;
-    // a tab: its name and what draws its page
-    struct Tab
-    {
-        const char* name;
-        void (*draw)(SettingsHost);
-    };
-    if (ImGui::BeginTabBar("settings"))
-    {
-        // another core's game (Xbox 360, Xbox): the shared settings that apply to it and its
-        // console family's rows (Audio: volume + its rows; System: its rows). Otherwise Audio
-        // has the Wii Remote speaker (Wii games)
-        std::vector<Tab> tabs = { { "Display", DrawDisplayPane }, { "Input", DrawControlsPane } };
-        if (ExternalGame())
-        {
-            tabs.push_back({ "Audio", DrawFamilySoundPane });
-            tabs.push_back({ "System", DrawFamilySystemPane });
-        }
-        else
-        {
-            if (UiWii() && !g_uiAllConsoles) tabs.push_back({ "Audio", DrawSoundPane });
-            tabs.push_back({ "System", DrawSystemPane });
-            // (a game's own options: not in the global settings)
-            if (!g_uiAllConsoles && !g_uiConsole && GameOptions_Count()) tabs.push_back({ "Game options", OptionsTab });
-        }
-        // Test aid for UI screenshots: RECOMP_UI_SHOT_SUBTAB=<tab name> selects that settings tab at the start.
-        static const char* captureTabName = getenv("RECOMP_UI_SHOT_SUBTAB");
-        static int tabShotFrameCount = 0;
-        int shotPick = -1;
-        if (captureTabName && tabShotFrameCount < 2)
-        {
-            tabShotFrameCount++;
-            for (size_t i = 0; i < tabs.size(); i++)
-                if (!_stricmp(tabs[i].name, captureTabName)) shotPick = (int)i;
-        }
-        static int selected = 0;   // the tab open last frame (for the controller's L2 / R2)
-        if (selected >= (int)tabs.size()) selected = 0;
-        int pick = SettingsUI_PadTab(selected, (int)tabs.size(), false);
-        for (int i = 0; i < (int)tabs.size(); i++)
-            if (SettingsUI_TabItem(tabs[i].name, i, pick, i == shotPick))
-            {
-                selected = i;
-                Page(host, tabs[i].draw);
-                ImGui::EndTabItem();
-            }
-        ImGui::EndTabBar();
-    }
-    Footer();
-}
-
 namespace
 {
-// An ordinary row of the table of settings (settings_table.h), for the file in use: saved as soon as it changes
-const char kTableRow = 0;
-void TableRow(SettingsHost host, const SettingRow& row, const SettingLine& line, const char* help)
+// ---- the values the pages show, read once for all rows of a frame, and again after a change
+std::string Small(std::string s)
 {
-    const std::string key = line.keys.substr(0, line.keys.find(' '));
-    const std::string value = Config_Line(g_config, line.section, key);
-    const std::string label = Tagged(row.name.c_str(), host, row.restart);
-    std::string next = value;
-    ImGui::PushID(row.id.c_str());
-    switch (row.kind)
+    std::transform(s.begin(), s.end(), s.begin(), [](unsigned char ch) { return (char)std::tolower(ch); });
+    return s;
+}
+
+ConfigLine ValueIn(const ConfigLines& all, const std::string& section, const std::string& key)
+{
+    const auto it = all.find({ Small(section), Small(key) });
+    return it == all.end() ? ConfigLine{} : it->second;
+}
+
+bool OwnIn(const ConfigLines& all, const SettingLine& line)
+{
+    for (const std::string& key : Setting_Keys(line))
+        if (ValueIn(all, line.section, key).own) return true;
+    return false;
+}
+
+const ConfigLines& InUse()
+{
+    static ConfigLines lines;
+    static int frame = -1;
+    if (s_linesStale || frame != ImGui::GetFrameCount()) lines = Config_Lines();
+    frame = ImGui::GetFrameCount();
+    s_linesStale = false;
+    return lines;
+}
+
+std::string GlobalFile() { return (Platform_UserDir() / "config.ini").string(); }
+
+// What a console's games get, whatever file is in use (its file is read again after a change here, and
+// every few seconds for one made elsewhere)
+const ConfigLines& LinesOf(const ConsoleInfo& c)
+{
+    struct Kept
     {
-    case SettingKind::Switch:
-        if (bool on = value == "true"; ImGui::Checkbox(label.c_str(), &on)) next = on ? "true" : "false";
-        break;
-    case SettingKind::Choice:
+        ConfigLines lines;
+        double readAt = -1;
+    };
+    static std::map<std::string, Kept> kept;
+    if (s_consolesStale)
+        for (auto& [id, k] : kept) k.readAt = -1;
+    s_consolesStale = false;
+    Kept& k = kept[c.id];
+    if (k.readAt < 0 || ImGui::GetTime() - k.readAt > 5)
     {
-        const auto choices = Setting_Choices(line);
+        const auto file = GameFolder_ConsoleSettings(c.id);
+        k.lines = file.empty() ? ConfigLines{} : Config_ConsolesLines(GlobalFile(), file.string());
+        k.readAt = ImGui::GetTime();
+    }
+    return k.lines;
+}
+
+// A value as the player reads it, short: "2x", "on"
+std::string ValueName(const SettingRow& row, const SettingLine& line, const std::string& value)
+{
+    for (const auto& [v, name] : Setting_Choices(line))
+        if (v == value) return name.substr(0, name.find(" ("));
+    if (value == "true") return "on";
+    if (value == "false") return "off";
+    if (row.id == "graphics_api")
+    {
+        const GfxBackend* b = Gfx_FindBackend(value);
+        return b ? b->name : "Automatic";
+    }
+    return value.empty() ? "off" : value;
+}
+
+// test aid: RECOMP_UI_SHOT_OPEN=<row ids, "advanced"> starts with these parts opened (UI screenshots)
+bool ShotOpens(const std::string& id)
+{
+    static const std::string open = std::string(" ") + (getenv("RECOMP_UI_SHOT_OPEN") ? getenv("RECOMP_UI_SHOT_OPEN") : "") + " ";
+    return open.find(" " + id + " ") != std::string::npos;
+}
+
+bool Fold(const char* label, const std::string& id)
+{
+    ImGui::SetNextItemOpen(ShotOpens(id), ImGuiCond_Appearing);
+    return ImGui::TreeNodeEx(std::format("{}###{}", label, id).c_str(), ImGuiTreeNodeFlags_SpanAvailWidth);
+}
+
+// ---- rows
+// The control for a value kept as text, with what its line can hold. False: it needs rows of its own
+bool EditValue(const SettingRow& row, const SettingLine& line, const std::string& label, const std::string& value, std::string& next)
+{
+    if (const auto choices = Setting_Choices(line); !choices.empty())
+    {
         // (a value set by hand that isn't in the list is shown as it stands)
         std::string shown = value + " (set by hand)";
         for (const auto& [v, name] : choices)
             if (v == value) shown = name;
-        ImGui::SetNextItemWidth(ImGui::GetFontSize() * 14);
+        ImGui::SetNextItemWidth(RowWidth());
         if (ImGui::BeginCombo(label.c_str(), shown.c_str()))
         {
             for (const auto& [v, name] : choices)
@@ -1811,109 +1414,379 @@ void TableRow(SettingsHost host, const SettingRow& row, const SettingLine& line,
             }
             ImGui::EndCombo();
         }
-        break;
+        return true;
     }
-    case SettingKind::Number:
+    if (row.kind == SettingKind::Switch)
     {
+        bool on = value == "true";
+        if (ImGui::Checkbox(label.c_str(), &on)) next = on ? "true" : "false";
+        return true;
+    }
+    if (row.kind == SettingKind::Number)
+    {
+        // (a family's numbers are counts, the program's own percentages)
         int v = std::atoi(value.c_str());
-        ImGui::SetNextItemWidth(ImGui::GetFontSize() * 14);
-        if (ImGui::SliderInt(label.c_str(), &v, (int)line.low, (int)line.high, "%d%%", ImGuiSliderFlags_AlwaysClamp)) next = std::to_string(v);
-        break;
+        ImGui::SetNextItemWidth(RowWidth());
+        if (ImGui::SliderInt(label.c_str(), &v, (int)line.low, (int)line.high, line.section[1] == 'x' ? "%d" : "%d%%", ImGuiSliderFlags_AlwaysClamp))
+            next = std::to_string(v);
+        return true;
     }
-    case SettingKind::Text:
-    case SettingKind::Special: break;
-    }
-    Help(help);
-    if (next != value && Config_SetLine(line.section, key, next)) Changed(host, row.restart);
-    if (LayerMark(&kTableRow, Config_LineIsOwn(line.section, key), Config_LineBelowIsConsoles(line.section, key)))
+    return false;
+}
+
+// An ordinary row of the table of settings (settings_table.h), for the file in use: saved as soon as it changes
+const char kTableRow = 0;
+void TableRow(SettingsHost host, const SettingRow& row, const SettingLine& line)
+{
+    const std::string key = Setting_Keys(line).front();
+    const ConfigLine now = ValueIn(InUse(), line.section, key);
+    std::string next = now.value;
+    ImGui::PushID(row.id.c_str());
+    if (EditValue(row, line, Tagged(row.name.c_str(), host, row.restart), now.value, next)) Help(row.help.c_str());
+    if (LayerMark(&kTableRow, now.own, now.consoles))
     {
         Config_ResetLine(line.section, key);
         Changed(host, row.restart);
     }
+    else if (next != now.value && Config_SetLine(line.section, key, next)) Changed(host, row.restart);
     ImGui::PopID();
 }
 
-// "GameCube and Wii": the consoles of a line this program has
-std::string ConsolesOf(const SettingLine& line)
+// Rows with parts of their own, for the file in use. False: an ordinary one
+bool SpecialRow(SettingsHost host, const SettingRow& row, const SettingLine& line)
 {
-    std::vector<std::string> names;
-    for (size_t i = 0; i < Consoles_Count(); i++)
-        if ((" " + line.consoles + " ").find(std::string(" ") + Consoles_At(i).id + " ") != std::string::npos) names.push_back(Consoles_At(i).name);
-    std::string out;
-    for (size_t i = 0; i < names.size(); i++) out += (i == 0 ? "" : i + 1 == names.size() ? " and " : ", ") + names[i];
-    return out;
+    static const std::map<std::string, void (*)(SettingsHost)> kRows = {
+        { "window_size", WindowSizeRow }, { "aspect_ratio", AspectRows }, { "cut_edges", CropRows }, { "post_processing", PostEffect },
+        { "colour_correction", ColourCorrection }, { "stereo_3d", Stereoscopy }, { "free_look", FreeLookRows }, { "gba", GbaRow },
+        { "toys", ToyRows }, { "usb_microphones", UsbMicRows }, { "usb_devices", UsbDeviceRows }, { "kinect", KinectRows },
+        { "players", PlayersRows }, { "buttons", ButtonRows }, { "keys", KeyRows },
+#ifndef _WIN32
+        { "render_to_main", NoMainWindowRow },
+#endif
+    };
+    if (row.id == "graphics_api" && line.section == "[Video]") BackendCombo(host);   // (the families' have a list of their own)
+    else if (const auto it = kRows.find(row.id); it != kRows.end()) it->second(host);
+    else return false;
+    return true;
 }
 
-// A row of a general page. One several consoles have sets the general value here, which a console's page or
-// a game can replace.
-void GeneralRow(SettingsHost host, const SettingRow& row)
+void AnyRow(SettingsHost host, const SettingRow& row, const SettingLine& line)
 {
-    const SettingLine& line = row.lines.front();
-    std::string help = row.help;
-    if (row.page == SettingsPage::Shared)
-    {
-        help += "\nFor " + ConsolesOf(line) + ".";
-        for (size_t i = 1; i < row.lines.size(); i++)
-            if (const std::string other = ConsolesOf(row.lines[i]); !other.empty()) help += " " + other + " has its own, on its page.";
-    }
-    if (row.id == "window_size") WindowSizeRow(host);
-    else if (row.id == "aspect_ratio") AspectRows(host);
-    else if (row.id == "cut_edges") CropRows(host);
-    else if (row.id == "post_processing") PostEffect(host);
-    else if (row.id == "graphics_api") BackendCombo(host);
-#ifndef _WIN32
-    else if (row.id == "render_to_main")
-    {
-        ImGui::BeginDisabled();
-        bool own = false;
-        ImGui::Checkbox(row.name.c_str(), &own);
-        ImGui::EndDisabled();
-        Help("Not on Linux yet: the game opens a window of its own.");
-    }
-#endif
+    s_consoleOnly = row.page == SettingsPage::Console;
+    const bool off = row.id == "rumble_strength" && !g_config.rumble;
+    ImGui::BeginDisabled(off);
+    if (!SpecialRow(host, row, line)) TableRow(host, row, line);
+    ImGui::EndDisabled();
+    s_consoleOnly = false;
+}
+
+// A row's value for one console, changed in that console's file while another one is in use
+void ConsoleValue(const SettingRow& row, const SettingLine& line, const ConsoleInfo& c, const std::string& label)
+{
+    const std::string key = Setting_Keys(line).front();
+    const ConfigLine now = ValueIn(LinesOf(c), line.section, key);
+    std::string next = now.value;
+    bool back = false;
+    ImGui::PushID(c.id);
+    ImGui::PushID(row.id.c_str());
+    if (EditValue(row, line, label, now.value, next)) Help(row.help.c_str());
     else
     {
-        const bool off = row.id == "rumble_strength" && !g_config.rumble;
-        ImGui::BeginDisabled(off);
-        TableRow(host, row, line, help.c_str());
-        ImGui::EndDisabled();
+        ImGui::AlignTextToFramePadding();
+        ImGui::TextUnformatted((label + (row.page == SettingsPage::Shared ? ": " + ValueName(row, line, now.value) : "")).c_str());
+        Help(row.help.c_str());
+        ImGui::SameLine();
+        if (ImGui::TextLink("On its page")) s_openConsole = c.id;
+        Help(row.help.c_str());
     }
+    if (OwnIn(LinesOf(c), line))
+    {
+        // (a setting only consoles have, or one this console keeps for itself, goes back to its start value)
+        const char* text = row.page == SettingsPage::Shared && &line == &row.lines.front() ? "Use general" : "Default";
+        SameLineIfRoom(ImGui::CalcTextSize("(this console)").x + ImGui::CalcTextSize(text).x + ImGui::GetFontSize());
+        ImGui::TextColored(ImGui::GetStyleColorVec4(ImGuiCol_CheckMark), "(this console)");
+        if (now.own)
+        {
+            ImGui::SameLine();
+            back = ImGui::SmallButton(text);
+        }
+    }
+    ImGui::PopID();
+    ImGui::PopID();
+    if (!back && next == now.value) return;
+    Config_SetConsolesLine(GlobalFile(), GameFolder_ConsoleSettings(c.id).string(), line.section, key, back ? nullptr : &next);
+    s_linesStale = s_consolesStale = true;
+    if (s_liveHook) s_liveHook();   // (a game of that console may be playing)
 }
 
-SettingsPage s_generalPage = SettingsPage::Window;
-const std::function<void()>* s_generalMore = nullptr;
+// After a shared row: how many consoles have it, a click away with their values, and those that differ
+void ConsolesOfRow(const SettingRow& row)
+{
+    std::vector<std::pair<const ConsoleInfo*, const SettingLine*>> has;
+    for (size_t i = 0; i < Consoles_Count(); i++)
+        if (const SettingLine* l = Setting_LineFor(row, Consoles_At(i).id)) has.emplace_back(&Consoles_At(i), l);
+    if (has.empty()) return;
+    static std::set<std::string> opened, asked;
+    if (asked.insert(row.id).second && ShotOpens(row.id)) opened.insert(row.id);
+    const bool open = opened.count(row.id) != 0;
+    const float em = ImGui::GetFontSize();
+    ImGui::PushID(row.id.c_str());
+    const std::string count = std::format("     {} console{}", has.size(), has.size() == 1 ? "" : "s");
+    SameLineIfRoom(ImGui::CalcTextSize(count.c_str()).x);
+    ImGui::AlignTextToFramePadding();
+    if (ImGui::TextLink((count + "###consoles").c_str()))
+    {
+        if (open) opened.erase(row.id);
+        else opened.insert(row.id);
+    }
+    Help("Shows the value of each console, to change it there.");
+    const ImVec2 at = ImGui::GetItemRectMin();
+    ImGui::RenderArrow(ImGui::GetWindowDrawList(), ImVec2(at.x + em * 0.1f, at.y + (ImGui::GetItemRectSize().y - em) * 0.5f),
+                       ImGui::GetColorU32(ImGuiCol_TextLink), open ? ImGuiDir_Down : ImGuiDir_Right, 0.8f);
+    // (one with a value line of its own differs when it reads differently, own or not)
+    const SettingLine& general = row.lines.front();
+    const std::string usual = ValueName(row, general, ValueIn(InUse(), general.section, Setting_Keys(general).front()).value);
+    bool first = true;
+    for (const auto& [c, l] : has)
+    {
+        const std::string value = ValueName(row, *l, ValueIn(LinesOf(*c), l->section, Setting_Keys(*l).front()).value);
+        if (value == usual) continue;
+        const std::string text = std::string(c->name) + ": " + value;
+        if (first)
+        {
+            SameLineIfRoom(ImGui::CalcTextSize(("Different: " + text).c_str()).x + em);
+            ImGui::TextDisabled("Different:");
+        }
+        first = false;
+        SameLineIfRoom(ImGui::CalcTextSize(text.c_str()).x);
+        if (ImGui::TextLink(text.c_str())) s_openConsole = c->id;
+        Help("Opens this console's page.");
+    }
+    if (open)
+    {
+        ImGui::Indent(em * 1.5f);
+        for (const auto& [c, l] : has) ConsoleValue(row, *l, *c, c->name);
+        ImGui::Unindent(em * 1.5f);
+        ImGui::Spacing();
+    }
+    ImGui::PopID();
+}
 
-void DrawGeneralPage(SettingsHost host)
+// Whether a row makes sense for the game shown: only games with a frame rate patch have that choice
+// (game_addrs.txt FrameRateTarget), and not every Wii game uses the remote's speaker
+bool Applies(const SettingRow& row)
+{
+#ifndef __LIBUSB__
+    if (row.id == "usb_devices") return false;
+#endif
+    if (row.id == "motion_servers") return false;   // (set where its servers are: Controllers)
+    if (!ShownGameKnown()) return true;
+    if (row.id == "frame_rate") return GameAddr(GA::FrameRateTarget) != 0;
+    if (row.id == "remote_speaker") return GameAddr(GA::WPADSendStreamData) != 0;
+    return true;
+}
+
+// The first pages of the Settings window
+void GeneralRows(SettingsHost host, SettingsPage page, const std::string& words)
 {
     std::string heading;
     for (const SettingRow& row : Settings_Rows())
     {
-        // (motion from other programs is set where its servers are: Controllers)
-        if (row.page != s_generalPage || row.advanced) continue;
-        if (row.page == SettingsPage::Shared && ConsolesOf(row.lines.front()).empty()) continue;   // (a program without these consoles)
-        if (row.heading != heading) ImGui::SeparatorText(row.heading.c_str());
-        heading = row.heading;
-        GeneralRow(host, row);
+        if (row.page != page || !Applies(row)) continue;
+        // (the general value is the first console's line; a program without that console has the next one's)
+        const SettingLine* line = page == SettingsPage::Shared ? nullptr : &row.lines.front();
+        for (size_t i = 0; !line && i < Consoles_Count(); i++)
+            if (Setting_LineFor(row, Consoles_At(i).id) == &row.lines.front()) line = &row.lines.front();
+        if (!line || (!words.empty() && !Setting_Matches(row, *line, words))) continue;
+        const std::string title = words.empty() ? row.heading : SettingsPage_Name(page);
+        if (title != heading) ImGui::SeparatorText(title.c_str());
+        heading = title;
+        AnyRow(host, row, *line);
+        if (page == SettingsPage::Shared) ConsolesOfRow(row);
+    }
+}
+
+// A console's page, or a game's settings: what only it has, what consoles share, its controllers, then the
+// general settings changed for it. words, differs: only the rows found, only those that are its own
+void PageRows(SettingsHost host, const std::string& console, bool game, const std::string& words, bool differs)
+{
+    const bool all = words.empty() && !differs, layered = Config_Layered();
+    using Rows = std::vector<std::pair<const SettingRow*, const SettingLine*>>;
+    Rows only, advanced, shared, controls, general, hidden;
+    // (general settings the player asked for with "Change another one...", until the program ends)
+    static std::set<std::string> added;
+    for (const SettingRow& row : Settings_Rows())
+    {
+        const SettingLine* line = Setting_LineFor(row, console);
+        if (!line || !Applies(row) || row.page == SettingsPage::Games || row.page == SettingsPage::Program) continue;
+        const bool own = OwnIn(InUse(), *line);
+        if ((!words.empty() && !Setting_Matches(row, *line, words)) || (differs && !own)) continue;
+        if (row.page == SettingsPage::Shared) shared.emplace_back(&row, line);
+        else if (row.page != SettingsPage::Console)
+            (all && layered && !own && !added.count(Config_Path() + row.id) ? hidden : general).emplace_back(&row, line);
+        else (row.heading == "Controllers" ? controls : row.advanced ? advanced : only).emplace_back(&row, line);
+    }
+    bool any = false;
+    if (game && !differs) any |= GameOptionRows(host, words);
+    auto draw = [&](const Rows& rows) {
+        for (const auto& [row, line] : rows) AnyRow(host, *row, *line);
+        any |= !rows.empty();
+    };
+    if (!only.empty() || !advanced.empty()) ImGui::SeparatorText(game ? (Console_Name(console.c_str()) + " only").c_str() : "Only on this console");
+    draw(only);
+    if (!all) draw(advanced);
+    else if (!advanced.empty() && Fold(std::format("Advanced ({})", advanced.size()).c_str(), "advanced"))
+    {
+        draw(advanced);
+        ImGui::TreePop();
+    }
+    std::string heading;
+    for (const auto& entry : shared)
+    {
+        if (entry.first->heading != heading) ImGui::SeparatorText(entry.first->heading.c_str());
+        heading = entry.first->heading;
+        draw({ entry });
+    }
+    if (!controls.empty()) ImGui::SeparatorText("Controllers");
+    for (const auto& entry : controls)
+    {
+        // (long lists: folded until asked for)
+        if (entry.first->id == "players" || !all) draw({ entry });
+        else if (Fold(entry.first->name.c_str(), entry.first->id))
+        {
+            draw({ entry });
+            ImGui::TreePop();
+        }
+    }
+    if (layered && (!general.empty() || !hidden.empty()))
+        ImGui::SeparatorText(game ? "General settings changed for this game" : "General settings changed for this console");
+    heading.clear();
+    for (const auto& entry : general)
+    {
+        if (!layered && entry.first->heading != heading) ImGui::SeparatorText(entry.first->heading.c_str());
+        heading = entry.first->heading;
+        draw({ entry });
+    }
+    if (!hidden.empty())
+    {
+        ImGui::SetNextItemWidth(RowWidth());
+        if (ImGui::BeginCombo("##another", "Change another one...", ImGuiComboFlags_HeightLarge))
+        {
+            for (const auto& [row, line] : hidden)
+                if (ImGui::Selectable(row->name.c_str())) added.insert(Config_Path() + row->id);
+            ImGui::EndCombo();
+        }
+        Help("The settings every game shares (window, sound, rumble and so on), with a value of their own here.");
+        any = true;
     }
     ImGui::Spacing();
-    if (*s_generalMore) (*s_generalMore)();
+    if (!any) ImGui::TextDisabled(differs ? "Nothing here differs from the general settings." : "No setting found.");
+    if (all) ImGui::TextDisabled("Settings are kept in %s", Config_Path().c_str());
+}
+
+// Every setting the words are found in, to change it right there: the general ones, then each console's
+void SearchRows(SettingsHost host, const std::string& words)
+{
+    const float before = ImGui::GetCursorPosY();
+    for (int p = 0; p < (int)SettingsPage::Console; p++) GeneralRows(host, (SettingsPage)p, words);
+    for (size_t i = 0; i < Consoles_Count(); i++)
+    {
+        const ConsoleInfo& c = Consoles_At(i);
+        // (those with the words in their name first)
+        bool titled = false;
+        for (const bool named : { true, false })
+            for (const SettingRow& row : Settings_Rows())
+            {
+                const SettingLine* line = row.page == SettingsPage::Console && Applies(row) ? Setting_LineFor(row, c.id) : nullptr;
+                bool inName = false;
+                if (!line || !Setting_Matches(row, *line, words, &inName) || inName != named) continue;
+                if (!titled) ImGui::SeparatorText(c.name);
+                titled = true;
+                ConsoleValue(row, *line, c, row.name);
+                if (row.advanced)
+                {
+                    SameLineIfRoom(ImGui::CalcTextSize("Advanced").x);
+                    ImGui::TextDisabled("Advanced");
+                }
+            }
+    }
+    if (ImGui::GetCursorPosY() == before) ImGui::TextDisabled("No setting found. Try another word, such as \"sharp\" or \"memory card\".");
+}
+
+bool OnlyWhatDiffers(bool& on)
+{
+    // (test aid: RECOMP_UI_SHOT_DIFFERS=1 starts with it on)
+    static const bool shot = getenv("RECOMP_UI_SHOT_DIFFERS") != nullptr;
+    static bool taken = false;
+    if (shot && !taken) on = taken = true;
+    return ImGui::Checkbox("Only what differs", &on);
 }
 }   // namespace
 
 void SettingsUI_DrawGeneral(SettingsHost host, SettingsPage page, const std::function<void()>& more)
 {
     s_hoverHelp = nullptr;
-    s_generalPage = page;
-    s_generalMore = &more;
-    Page(host, DrawGeneralPage);
-    s_generalMore = nullptr;
+    Page([&] {
+        GeneralRows(host, page, "");
+        ImGui::Spacing();
+        more();
+    });
     Footer();
+}
+
+void SettingsUI_DrawConsole(SettingsHost host)
+{
+    s_hoverHelp = nullptr;
+    static bool differs = false;
+    OnlyWhatDiffers(differs);
+    Page([&] { PageRows(host, g_uiConsole, false, "", differs); });
+    Footer();
+}
+
+void SettingsUI_DrawSearch(SettingsHost host, const char* words)
+{
+    s_hoverHelp = nullptr;
+    Page([&] { SearchRows(host, words); });
+    Footer();
+}
+
+void SettingsUI_DrawGame(SettingsHost host)
+{
+    s_hoverHelp = nullptr;
+    // (the console of the settings in use: the game itself isn't known yet when its code isn't built)
+    std::string console = GameFolder_SettingsConsole();
+    if (console.empty() && UiGame() && UiGame()->console) console = UiGame()->console;
+    g_uiGameConsole = console.c_str();
+    static char words[64] = "";
+    static bool differs = false;
+    if (static bool asked = false; !asked && getenv("RECOMP_UI_SHOT_SEARCH")) std::snprintf(words, sizeof(words), "%s", getenv("RECOMP_UI_SHOT_SEARCH")), asked = true;
+    ImGui::SetNextItemWidth(std::min(ImGui::GetFontSize() * 17, ImGui::GetContentRegionAvail().x));
+    ImGui::InputTextWithHint("##find", "Search this game's settings", words, sizeof(words));
+    if (Config_Layered())
+    {
+        const std::string every = "Settings of every " + Console_Name(console.c_str()) + " game";
+        SameLineIfRoom(ImGui::CalcTextSize("Only what differs").x + ImGui::GetFrameHeight() * 1.5f);
+        OnlyWhatDiffers(differs);
+        SameLineIfRoom(ImGui::CalcTextSize(every.c_str()).x + ImGui::GetFontSize());
+        if (ImGui::Button(every.c_str())) s_openConsole = console;
+    }
+    Page([&] { PageRows(host, console, true, words, differs && Config_Layered()); });
+    Footer();
+    g_uiGameConsole = nullptr;
+}
+
+std::string SettingsUI_TakeConsole() { return std::exchange(s_openConsole, {}); }
+
+bool SettingsUI_ConsoleDiffers(const ConsoleInfo& c)
+{
+    const ConfigLines& all = LinesOf(c);
+    return std::any_of(all.begin(), all.end(), [](const auto& line) { return line.second.own; });
 }
 
 void SettingsUI_DrawMods(SettingsHost host)
 {
     s_hoverHelp = nullptr;
-    Page(host, ModsPage);
+    Page([&] { ModsPage(host); });
     Footer();
 }
 

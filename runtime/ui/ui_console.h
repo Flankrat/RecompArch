@@ -18,6 +18,9 @@ inline bool g_uiAllConsoles = false;
 // A console's page in Options > Settings is being drawn (its id, "gc"): that console's settings, as
 // for a game of it but with no game chosen; nullptr: not
 inline const char* g_uiConsole = nullptr;
+// A game's settings are being drawn: its console, which counts while the game itself isn't known (its code
+// isn't built yet); nullptr: not
+inline const char* g_uiGameConsole = nullptr;
 
 // the chosen game; in a one-game build that game even before it is installed
 inline const GameInfo* UiGame()
@@ -34,6 +37,7 @@ inline bool UiShows(bool buildHas, const char* console)
     if (!buildHas) return false;
     if (g_uiConsole) return strcmp(g_uiConsole, console) == 0;
     const GameInfo* g = UiGame();
+    if (!g && g_uiGameConsole && *g_uiGameConsole) return strcmp(g_uiGameConsole, console) == 0;
     return !g || Game_Is(g, console);
 }
 
@@ -45,9 +49,9 @@ inline bool UiGcWii() { return UiWii() || UiGameCube(); }
 inline bool UiExternal()
 {
     if (!AppInfo::kHasXbox360 && !AppInfo::kHasXbox) return false;
-    if (g_uiConsole)
+    if (const char* console = g_uiConsole ? g_uiConsole : UiGame() ? nullptr : g_uiGameConsole; console && *console)
     {
-        const ConsoleInfo* c = Console_Find(g_uiConsole);
+        const ConsoleInfo* c = Console_Find(console);
         return c && *c->family;
     }
     return Game_IsExternal(UiGame());

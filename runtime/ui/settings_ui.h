@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #pragma once
-// The settings pages (Display, Input, Audio, System, Game options) and the Mods page, drawn
+// The settings pages (general, a console's, a game's, the search) and the Mods page, drawn
 // with Dear ImGui inside the launcher / hub window.
+#include "../consoles.h"
 #include "../settings_table.h"
 
 #include <functional>
@@ -17,11 +18,18 @@ enum class SettingsHost
     InGame,
 };
 
-// The settings tabs and the help line under them.
-void SettingsUI_Draw(SettingsHost host);
 // A general page of the Settings window: its rows of settings_table.h for the global file, then more() (the
 // buttons to the windows that belong there), with the same help line.
 void SettingsUI_DrawGeneral(SettingsHost host, SettingsPage page, const std::function<void()>& more);
+// A console's page (ui_console.h g_uiConsole, its file in use), the settings of the chosen game (its file in
+// use), and the settings found by the words typed in the Settings window (the global file in use): the same rows
+void SettingsUI_DrawConsole(SettingsHost host);
+void SettingsUI_DrawGame(SettingsHost host);
+void SettingsUI_DrawSearch(SettingsHost host, const char* words);
+// The console whose page a row or button asked for since the last call ("": none)
+std::string SettingsUI_TakeConsole();
+// Whether a console has settings of its own
+bool SettingsUI_ConsoleDiffers(const ConsoleInfo& c);
 // The Mods page alone, with the same help line.
 void SettingsUI_DrawMods(SettingsHost host);
 // A gamepad shortcut for switching tabs: the new index, or -1 when no button was pressed.
