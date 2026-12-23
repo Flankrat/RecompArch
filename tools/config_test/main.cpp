@@ -16,6 +16,7 @@
 
 #include <chrono>
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
 #include <filesystem>
 #include <fstream>
@@ -232,13 +233,26 @@ static void OwnLinesStay(const fs::path& tmp)
 }
 
 // ---- the table of consoles (runtime/consoles.h)
-static void ConsoleTable()
+// (the switch that shows unfinished consoles: "1" on, "" off)
+static void UnfinishedConsoles(const char* v)
 {
-    const bool built[] = { AppInfo::kHasGameCube, AppInfo::kHasWii, AppInfo::kHasXbox360, AppInfo::kHasXbox, AppInfo::kHasGameBoy, AppInfo::kHasGameBoy };
-    const char* const ids[] = { "gc", "wii", "x360", "xbox", "gb", "gbc" };
-    const char* const names[] = { "GameCube", "Wii", "Xbox 360", "Xbox", "Game Boy", "Game Boy Color" };
+#ifdef _WIN32
+    _putenv_s("RECOMP_UNFINISHED_CONSOLES", v);
+#else
+    if (*v) setenv("RECOMP_UNFINISHED_CONSOLES", v, 1);
+    else unsetenv("RECOMP_UNFINISHED_CONSOLES");
+#endif
+}
+
+static void ConsoleTableOnce(bool unfinishedShown)
+{
+    // (the PlayStation is unfinished: in the table only with the switch, as in the hub)
+    const bool built[] = { AppInfo::kHasGameCube, AppInfo::kHasWii, AppInfo::kHasXbox360, AppInfo::kHasXbox, AppInfo::kHasGameBoy, AppInfo::kHasGameBoy,
+                           AppInfo::kHasPlayStation && unfinishedShown };
+    const char* const ids[] = { "gc", "wii", "x360", "xbox", "gb", "gbc", "ps1" };
+    const char* const names[] = { "GameCube", "Wii", "Xbox 360", "Xbox", "Game Boy", "Game Boy Color", "PlayStation" };
     size_t want = 0;
-    for (int i = 0; i < 6; i++)
+    for (int i = 0; i < 7; i++)
     {
         want += built[i];
         const ConsoleInfo* c = Console_Find(ids[i]);
@@ -258,6 +272,21 @@ static void ConsoleTable()
     for (size_t i = 0; i < tables; i++)
         if (const ConsoleInfo* c = Console_Find(t[i].console)) CHECK(std::string(c->name) == t[i].name);
     CHECK(Console_Name(nullptr).empty() && Console_Name("other") == "other" && !Console_Find("other") && !Console_ByName(""));
+}
+
+static void ConsoleTable()
+{
+    // both ways, then the switch as it was (the settings window shows a console's rows only for the table's consoles,
+    // so an unfinished console's settings stay hidden with it)
+    const char* was = getenv("RECOMP_UNFINISHED_CONSOLES");
+    const std::string before = was ? was : "";
+    UnfinishedConsoles("");
+    ConsoleTableOnce(false);
+    UnfinishedConsoles("1");
+    ConsoleTableOnce(true);
+    UnfinishedConsoles("0");   // (only "1" shows them, as in the hub's RomConsole_At)
+    ConsoleTableOnce(false);
+    UnfinishedConsoles(before.c_str());
 }
 
 static std::string FileText(const fs::path& p)
@@ -543,7 +572,7 @@ static void RoundTrips(const fs::path& tmp)
         CHECK(shapeOk);
         CHECK(order == std::string("[Video][System][Input][Keyboard][Mods][Options][Paths][GBA]") +
                            (AppInfo::kHasXbox360 ? "[x360]" : "") + (AppInfo::kHasXbox ? "[xbox]" : "") +
-                           (AppInfo::kHasGameBoy ? "[gb]" : ""));
+                           (AppInfo::kHasGameBoy ? "[gb]" : "") + (AppInfo::kHasPlayStation ? "[ps1]" : ""));
         CHECK(t.find('\r') == std::string::npos);
         CHECK(TextValue(t, "[Video]", "frame_rate") == "60");
         CHECK(TextValue(t, "[Video]", "custom_aspect_ratio") == "32:10");
@@ -899,6 +928,7 @@ static void GoldenDefaults()
                 "language = 1\n";
     if (AppInfo::kHasXbox) want += "[xbox]\n" "renderer = software\n" "texture_filter = nearest\n" "widescreen = false\n" "raster_threads = 0\n" "hrtf = true\n";
     if (AppInfo::kHasGameBoy) want += "[gb]\n" "colours = grey\n" "screen_colours = true\n" "model = auto\n" "compiled = true\n";
+    if (AppInfo::kHasPlayStation) want += "[ps1]\n" "region = auto\n" "compiled = true\n";
     std::string got = SettingsLines(Config_Text(Config{}));
     CHECK(got == want);
     if (got != want) {
@@ -1042,7 +1072,7 @@ static void SettingsTable()
     CHECK(held.size() > 150);
     auto names = Setting_Keys;
     std::map<std::string, std::set<std::string>> rowsOf;   // a file's line -> the rows that name it
-    std::set<std::string> ids, consoles = { "gc", "wii", "x360", "xbox", "gb", "gbc" };
+    std::set<std::string> ids, consoles = { "gc", "wii", "x360", "xbox", "gb", "gbc", "ps1" };
     bool complete = true, real = true, known = true;
     for (const SettingRow& r : Settings_Rows())
     {
@@ -1606,7 +1636,16 @@ int main()
     ResetLine(tmp);
     ConsoleLayer(tmp);
     OwnLinesStay(tmp);
-    SettingsTable();
+    // the settings table with and without unfinished consoles (an unfinished one's rows are checked once it is shown)
+    {
+        const char* was = getenv("RECOMP_UNFINISHED_CONSOLES");
+        const std::string before = was ? was : "";
+        UnfinishedConsoles("");
+        SettingsTable();
+        UnfinishedConsoles("1");
+        SettingsTable();
+        UnfinishedConsoles(before.c_str());
+    }
     ByLine(tmp);
     // a new Config starts with the new default
     {

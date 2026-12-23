@@ -733,6 +733,8 @@ The programs contain third-party code: [Dear ImGui](https://github.com/ocornut/i
 [libarchive](https://libarchive.org) (BSD-2-Clause), [zlib](https://zlib.net), liblzma from
 [XZ Utils](https://tukaani.org/xz/) (0BSD), [nlohmann/json](https://github.com/nlohmann/json)
 (MIT), [rcheevos](https://github.com/RetroAchievements/rcheevos) (MIT),
+[libchdr](https://github.com/rtissera/libchdr) (BSD-3-Clause, with parts of the LZMA SDK, miniz (MIT),
+zstd (BSD-3-Clause) and dr_flac (public domain)),
 [sentry-native](https://github.com/getsentry/sentry-native) (MIT, with mpack (MIT) and, on
 Android, libunwindstack (Apache-2.0)), [mGBA](https://mgba.io) (MPL-2.0),
 [xdelta3](https://github.com/jmacd/xdelta-gpl) (GPL-2.0-or-later),
