@@ -23,6 +23,7 @@
 #include "render.h"
 #include "render_audio.h"
 #include "sega_console.h"
+#include "sega_cpu.h"
 #include "sega_crc.h"
 #include "sega_mapper.h"
 #include "util.h"
@@ -370,6 +371,12 @@ static void collect_sound(void)
 
 /* ---- the console ---- */
 
+const SegaHost sega_host_table = {
+#define X(type, name, params, args) sega_##name,
+    SEGA_CALLS(X)
+#undef X
+};
+
 static uint16_t held[SEGA_PADS];
 static int started, stopped;
 static uint32_t game_crc; /* of the file and of 50 or 60 Hz: a state only fits a console of its kind */
@@ -548,6 +555,9 @@ void sega_reset(void) { console()->reset_cycle = console()->m68k->cycles; }
 
 SegaPicture sega_picture(void) { return picture; }
 uint16_t* sega_work_ram(void) { return console()->work_ram; }
+const uint8_t* sega_sound_ram(void) { return console()->zram; }
+uint64_t sega_m68k_compiled(void) { return current_system ? console()->m68k->bus.compiled : 0; }
+uint64_t sega_z80_compiled(void) { return current_system ? console()->z80->bus.compiled : 0; }
 uint32_t sega_hang_count(const char** last)
 {
     if (last)

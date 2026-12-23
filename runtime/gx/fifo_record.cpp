@@ -295,7 +295,7 @@ void FifoPlay_Run(const std::filesystem::path& file, int loops, bool fast)
     std::vector<FifoFileRecord> records;
     const int frames = FifoFile_ReadRecords(f, records);
     fclose(f);
-    LOG_INFO("FIFO playback: {} ({}), {} frames", file.string(), id, frames);
+    LOG_INFO("FIFO playback: {} ({}), {} frames", file.string(), std::string_view(id), frames);   // (char array: libc++ would add its NUL)
     { void Video_ApplyGameSettings(const std::string&); Video_ApplyGameSettings(id); }   // (main.cpp: the game's graphics settings)
     if (!frames) FATAL("{} has no complete frame", file.string());
     // this thread does the graphics thread's work here: its steps are timed as that thread's

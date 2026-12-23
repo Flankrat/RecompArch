@@ -1,0 +1,312 @@
+#!/usr/bin/env python3
+# SPDX-License-Identifier: GPL-3.0-or-later
+"""Makes the programs recomparch_snes_machine_test runs on a whole SNES, and their recompiled code.
+
+    python tools/snes_test/make_machine.py <out.inc>
+
+Five cartridges and their sound programs, our own, written here instruction by instruction; no game file and
+nothing from a console:
+  picture  draws, copies, saves, sends a sound program and makes a tone
+  silent   the same without a word to the sound side
+  twice    sends one sound program after the other
+  lost     its sound program jumps to where nothing is
+  talk     lets the two processors talk without a pause and depends on every cycle of both. It uses what makes recompiling
+           hard: changing register widths, jumps through tables, code in RAM, transfers that stop the processor, and a
+           sound program that writes over itself
+  superfx  a Super FX cartridge: the chip runs a small program of ours while the 65816 waits in RAM (see superfx())
+And three without sound, run interpreted only: edge_dma, edge_hdma, edge_start move an interrupt one dot a picture past
+the cycle a memory transfer starts in (see edge()).
+"""
+
+import argparse
+import sys
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
+
+from snes import recompile  # noqa: E402
+
+
+class Program:
+    """Bytes at an address. Words: numbers, "=name" (here), "name" (its address, 2 bytes), "~name" (distance, 1 byte)."""
+
+    def __init__(self, start, size, fill):
+        self.start, self.bytes, self.at, self.names, self.later = start, bytearray([fill] * size), start, {}, []
+
+    def to(self, address):
+        self.at = address
+        return self
+
+    def put(self, *words):
+        for w in words:
+            if isinstance(w, int):
+                self.bytes[self.at - self.start] = w
+                self.at += 1
+            elif w[0] == "=":
+                self.names[w[1:]] = self.at
+            else:
+                self.later.append((self.at, w))
+                self.at += 1 if w[0] == "~" else 2
+        return self
+
+    def set(self, reg, *values):                    # LDA #v, STA reg
+        for v in values:
+            self.put(0xA9, v, 0x8D, reg & 255, reg >> 8)
+
+    def done(self):
+        for at, w in self.later:
+            i = at - self.start
+            if w[0] == "~":
+                self.bytes[i] = self.names[w[1:]] - at - 1 & 255
+                assert -129 < self.names[w[1:]] - at - 1 < 128
+            else:
+                self.bytes[i:i + 2] = self.names[w].to_bytes(2, "little")
+        return bytes(self.bytes)
+
+
+def begin():
+    """The beginning of each cartridge: 16-bit X and Y, 8-bit A, a stack, a red letter on blue, a byte in the save."""
+    r = Program(0x8000, 0x8000, 0xDB)                        # what is left over stops the processor (STP)
+    r.put(0x78, 0x18, 0xFB, 0xC2, 0x10, 0xE2, 0x20)         # SEI, CLC, XCE, REP #10, SEP #20
+    r.put(0xA2, 0xFF, 0x1F, 0x9A)                           # LDX #1FFF, TXS
+    r.set(0x2100, 0x80)                                     # picture off
+    r.set(0x2121, 0)
+    r.set(0x2122, 0x00, 0x7C, 0x1F, 0x00)                   # colour 0 blue, 1 red
+    r.set(0x2115, 0x80)                                     # VRAM: next word after the upper byte
+    r.set(0x2116, 0x08), r.set(0x2117, 0x10)                # word 1008: picture 1 of the set at 1000
+    r.set(0x4300, 0x01), r.set(0x4301, 0x18)                # transfer 0: pairs to 2118, 2119
+    r.set(0x4302, 0x00), r.set(0x4303, 0x90), r.set(0x4304, 0x00)   # from 00:9000
+    r.set(0x4305, 16), r.set(0x4306, 0)
+    r.set(0x420B, 1)
+    r.set(0x2116, 98), r.set(0x2117, 0)                     # column 2, row 3 of the map at 0
+    r.set(0x2118, 1), r.set(0x2119, 0)
+    r.set(0x2105, 0), r.set(0x2107, 0), r.set(0x210B, 1), r.set(0x212C, 1)
+    r.put(0xA9, 0x5A, 0x8F, 0x34, 0x12, 0x70)               # LDA #5A, STA 70:1234
+    return r
+
+
+def end(r, title, irq=None, kind=0x02, chip_ram=None):
+    """The interrupt (count, wait until the pads are read, keep them), the letter, the header with its sums; `irq`: where the
+    native IRQ goes (else to an STP); `kind`: the header's ROM/RAM/chip byte; `chip_ram`: the chip's RAM size at FFBD."""
+    if chip_ram is not None:
+        r.to(0xFFBD).put(chip_ram)
+    r.to(0x8800).put(0x48, 0xE6, 0x10, "=on", 0xAD, 0x12, 0x42, 0x4A, 0x90, "~on", "=off", 0xAD, 0x12, 0x42, 0x4A, 0xB0, "~off")
+    r.put(0xAD, 0x18, 0x42, 0x85, 0x12, 0xAD, 0x19, 0x42, 0x85, 0x13, 0x68, 0x40)       # LDA 4218, STA 12, ..., PLA, RTI
+    r.to(0x9000).put(*[0xFF, 0x00] * 8)
+    r.to(0xFFC0).put(*title.ljust(21).encode())
+    r.put(0x20, kind, 0x05, 0x03, 0x01, 0x00, 0x00, 0xFF, 0xFF, 0x00, 0x00)             # map, RAM and battery, 32 KB, 8 KB, sums
+    r.to(0xFFE4).put(*[0xE0, 0xFF] * 14)                    # the interrupts nobody uses: to an STP
+    r.to(0xFFE0).put(0xDB, 0xDB, 0xDB, 0xDB)
+    r.to(0x8880).put(0xE6, 0x2E, 0x40)                      # the interrupt in the old mode: INC 2E, RTI
+    r.to(0xFFEA).put(0x00, 0x88)
+    if irq:
+        r.to(0xFFEE).put(irq & 255, irq >> 8)
+    r.to(0xFFFA).put(0x80, 0x88)
+    r.to(0xFFFC).put(0x00, 0x80)
+    total = sum(r.done()) & 0xFFFF
+    r.to(0xFFDC).put(~total & 255, ~total >> 8 & 255, total & 255, total >> 8)
+    return r.done()
+
+
+def upload(r, name, address, data):
+    """Sends a sound program from `address` in the cartridge to 0200 and starts it, as the sound chip's start-up conversation
+    wants it: wait for AA and BB; place, kind and CC; each byte with its number; a last number at least 2 higher."""
+    here = r.at
+    r.to(address).put(*data).to(here)
+    r.put(0xA2, 0xAA, 0xBB, "=%s0" % name, 0xEC, 0x40, 0x21, 0xD0, "~%s0" % name)       # LDX #BBAA, CPX 2140, BNE
+    r.put(0xA2, 0x00, 0x02, 0x8E, 0x42, 0x21)                                          # LDX #0200, STX 2142
+    r.set(0x2141, 1), r.set(0x2140, 0xCC)
+    r.put("=%s1" % name, 0xCD, 0x40, 0x21, 0xD0, "~%s1" % name, 0xA2, 0x00, 0x00)       # CMP 2140, BNE, LDX #0
+    r.put("=%s2" % name, 0xBD, address & 255, address >> 8, 0x8D, 0x41, 0x21, 0x8A, 0x8D, 0x40, 0x21)   # byte to 2141, number to 2140
+    r.put("=%s3" % name, 0xCD, 0x40, 0x21, 0xD0, "~%s3" % name, 0xE8, 0xE0, len(data) & 255, len(data) >> 8, 0xD0, "~%s2" % name)
+    r.put(0xA2, 0x00, 0x02, 0x8E, 0x42, 0x21, 0x9C, 0x41, 0x21)                        # start at 0200, STZ 2141
+    r.set(0x2140, (len(data) + 1 & 255) or 1)
+    r.put("=%s4" % name, 0xCD, 0x40, 0x21, 0xD0, "~%s4" % name)
+
+
+def picture(sounds):
+    r = begin()
+    for k, data in enumerate(sounds):
+        if k:                                               # let the one before play, then send it back to its beginning
+            r.put(0xA0, 0x00, 0x10, "=play%d" % k, *[0xEA] * 20, 0x88, 0xD0, "~play%d" % k)     # LDY #1000, NOP ..., DEY, BNE
+            r.set(0x2140, 0xF0)
+        upload(r, "send%d" % k, 0xA000 + 0x400 * k, data)
+    r.put("=blank", 0xAD, 0x12, 0x42, 0x30, "~blank")       # LDA 4212, BMI: not between two pictures, the pads are read there
+    r.set(0x2100, 0x0F), r.set(0x4200, 0x81)                # picture on; interrupt and pads once a picture
+    r.put("=loop", 0xCB)                                    # WAI
+    if sounds:
+        r.put(0xA5, 0x10, 0x8D, 0x40, 0x21, 0xAD, 0x41, 0x21, 0x85, 0x14)   # LDA 10, STA 2140, LDA 2141, STA 14
+    r.put(0xE6, 0x16, 0x80, "~loop")                        # INC 16, BRA loop
+    return end(r, "RECOMPARCH TEST")
+
+
+def talk():
+    r = begin()
+    r.put(0xC2, 0x30, 0xA2, "ram", 0xA0, 0x00, 0x20, 0xA9, 0x0F, 0x00, 0x8B, 0x54, 0x7E, 0x00, 0xAB, 0xE2, 0x20)  # MVN: "ram" to 7E:2000
+    r.set(0x2100, 0x0F), r.set(0x4200, 0x81)
+    r.put("=loop", 0xE6, 0x20, 0xA5, 0x20, 0x8D, 0x40, 0x21, 0x8D, 0x42, 0x21)          # INC 20, LDA 20, STA 2140, STA 2142
+    r.put(0x20, "work")                                     # JSR work
+    r.put("=wait", 0xAD, 0x41, 0x21, 0xC5, 0x20, 0xD0, "~wait")                         # until the sound side answers the number
+    r.put(0x18, 0x6D, 0x43, 0x21, 0x65, 0x22, 0x85, 0x22)   # CLC, ADC 2143, ADC 22, STA 22: its free-running counter
+    r.put(0x4D, 0x42, 0x21, 0xA6, 0x24, 0x9F, 0x00, 0x30, 0x7E, 0xE8, 0xE0, 0x00, 0x40)  # EOR 2142, LDX 24, STA 7E3000,X, INX, CPX #4000
+    r.put(0xD0, "~more", 0xA2, 0x00, 0x00, "=more", 0x86, 0x24, 0x80, "~loop")           # and all of them kept
+    r.put("=work", 0x08, 0xC2, 0x30, 0xA5, 0x20, 0x29, 0x07, 0x00, 0x0A, 0xAA)           # PHP, REP #30, LDA 20, AND #7, ASL, TAX
+    r.put(0xBC, "waits", "=down", 0x88, 0xD0, "~down")      # LDY waits,X, DEY, BNE
+    r.put(0xFC, "table", 0x28, 0x60)                        # JSR (table,X), PLP, RTS
+    r.put("=waits", *[b for n in (1, 2, 5, 3, 9, 1, 40, 7) for b in (n, 0)])
+    r.put("=table", "times", "copy", "far", "move", "times", "far", "narrow", "copy")
+    r.put("=times", 0xE2, 0x20, 0xA5, 0x22, 0x8D, 0x02, 0x42, 0xA5, 0x20, 0x8D, 0x03, 0x42)  # the console's multiplier
+    r.put(0xEA, 0xEA, 0xAE, 0x16, 0x42, 0x86, 0x26, 0x60)   # NOP, NOP, LDX 4216 (in time or not), STX 26, RTS
+    r.put("=copy", 0xE2, 0x20)                              # a transfer from the cartridge to 7E:2100
+    r.set(0x4310, 0x00), r.set(0x4311, 0x80), r.set(0x4312, 0x00), r.set(0x4313, 0x80), r.set(0x4314, 0x00)
+    r.set(0x4315, 0x25), r.set(0x4316, 0x00), r.set(0x2181, 0x00), r.set(0x2182, 0x21), r.set(0x2183, 0x00), r.set(0x420B, 2)
+    r.put(0x60)
+    r.put("=far", 0x22, 0x00, 0x20, 0x7E, 0x60)             # JSL 7E:2000, RTS
+    r.put("=ram", 0xE2, 0x30, 0xA5, 0x20, 0x0A, 0x69, 0x05, 0x85, 0x28, 0xC2, 0x30, 0x6B)  # SEP #30, ..., STA 28, REP #30, RTL
+    r.put("=move", 0x8B, 0xA2, 0x00, 0x80, 0xA0, 0x80, 0x21, 0xA9, 0x06, 0x00, 0x54, 0x7E, 0x00, 0xAB, 0x60)       # PHB, MVN of 7, PLB, RTS
+    r.put("=narrow", 0xF8, 0xA5, 0x2A, 0x69, 0x99, 0x01, 0x85, 0x2A, 0xD8)               # decimal: ADC #0199
+    r.put(0x3B, 0x85, 0x2C, 0x38, 0xFB, 0xA9, 0x11, 0x48, 0x68, 0x18, 0xFB)             # a few steps in the old processor's mode,
+    r.put(0xC2, 0x30, 0xA5, 0x2C, 0x1B, 0x60)                                           # and the stack pointer it cut, put back
+    return end(r, "RECOMPARCH TALK")
+
+
+def edge(kind):
+    """64 pictures, one a step: an interrupt (line 100, or line 0) comes one dot later each time, past the cycle a memory
+    transfer starts in. What was seen goes to 7E:1000 + 4 x step. A transfer hides the interrupt lines only in the cycle it
+    starts in (runtime/retro_mesen/snes_machine.cpp, SnesCpu::Sync), so an interrupt is taken one cycle or instruction later
+    there and nowhere else.
+      dma    the processor runs: asks for a transfer (MDMAEN) and goes on; the IRQ handler keeps the dot it began at and
+             where it came from (its return address)
+      hdma   the processor sleeps (WAI with I set) while the line's HDMA starts; it keeps the dot it woke at and the line
+      start  the same at the start of a picture with no HDMA channel on: that asks for a transfer that never comes, and
+             hides nothing"""
+    r = begin()
+    r.set(0x4300, 0x00), r.set(0x4301, 0x80)                # transfer 0: to the RAM port (2180), from 00:9000
+    r.set(0x2181, 0x00), r.set(0x2182, 0x40), r.set(0x2183, 0x00)   # to 7E:4000
+    if kind == "hdma":                                      # HDMA 1: every line a byte to 2132 (the colour added)
+        r.set(0x4310, 0x00), r.set(0x4311, 0x32), r.set(0x4312, 0x00), r.set(0x4313, 0x91), r.set(0x4314, 0x00), r.set(0x420C, 2)
+    r.set(0x4209, 0 if kind == "start" else 100), r.set(0x420A, 0), r.set(0x4208, 0)
+    r.set(0x4200, 0x30)                                     # IRQ at a line and dot; no NMI, no pads
+    r.put(0x64, 0x30, 0xA2, 0x00, 0x00)                     # STZ 30 (the step), LDX #0
+    r.put("=loop")
+    base = {"dma": 120, "hdma": 250, "start": 0}[kind]
+    if kind == "dma":
+        r.set(0x4207, 20)                                   # wake at dot 20 of line 100; from there all is the same each time
+        r.put(0xAD, 0x11, 0x42, 0xCB, 0xAD, 0x11, 0x42)     # LDA 4211 (line down), WAI, LDA 4211
+    r.put(0xA5, 0x30, 0x18, 0x69, base, 0x8D, 0x07, 0x42)   # LDA 30, CLC, ADC #base, STA 4207: the dot of the interrupt
+    r.put(0xA9, 0x00, 0x69, 0x00, 0x8D, 0x08, 0x42)         # LDA #0, ADC #0, STA 4208: its ninth bit
+    if kind == "dma":
+        r.set(0x4305, 4)                                    # 4 bytes
+        r.put(0x58, *[0xEA] * 21)                           # CLI, NOP ... (to dot 150 or so)
+        r.set(0x420B, 1)                                    # the transfer
+        r.put(*[0xEA] * 48, 0x78)                           # NOP ... (each at its own place), SEI
+    else:
+        r.put(0xAD, 0x11, 0x42, 0xCB)                       # LDA 4211, WAI (I is set: it wakes and goes on)
+        r.put(0xAD, 0x37, 0x21, 0xAD, 0x3F, 0x21)           # LDA 2137 (keep the counters), LDA 213F
+        r.put(0xAD, 0x3C, 0x21, 0x9D, 0x00, 0x10, 0xAD, 0x3C, 0x21, 0x29, 0x01, 0x9D, 0x01, 0x10)   # the dot to 1000,X
+        r.put(0xAD, 0x3D, 0x21, 0x9D, 0x02, 0x10, 0xAD, 0x3D, 0x21, 0x29, 0x01, 0x9D, 0x03, 0x10)   # the line to 1002,X
+    r.put(0xE6, 0x30, 0xE8, 0xE8, 0xE8, 0xE8, 0xE0, 0x00, 0x01, 0xF0, 0x03, 0x4C, "loop")      # INC 30, 4 x INX, CPX #0100, BEQ, JMP loop
+    r.put("=stop", 0x80, 0xFE)                              # BRA here
+    # The IRQ keeps A: it can come between LDA #1 and STA 420B, and with A changed (4211's 80 + open bus 42 = C2) that STA
+    # would start transfers 1, 6 and 7 with their 64 KB counts, which stops the processor for frames (as a console would).
+    r.to(0x8900).put(0x2C, 0x37, 0x21, 0x48, 0xAD, 0x3F, 0x21)  # the IRQ: BIT 2137 (keep the counters, A untouched), PHA
+    r.put(0xAD, 0x3C, 0x21, 0x9D, 0x00, 0x10, 0xAD, 0x3C, 0x21, 0x29, 0x01, 0x9D, 0x01, 0x10)       # the dot
+    r.put(0xA3, 0x03, 0x9D, 0x02, 0x10, 0xA3, 0x04, 0x9D, 0x03, 0x10)                               # where it came from (A is at 1,S)
+    r.put(0xAD, 0x11, 0x42, 0x68, 0x40)                     # LDA 4211, PLA, RTI
+    r.to(0x9100).put(0xFF, *range(127), 0xFF, *range(127), 0)       # HDMA: 127 lines a byte each, twice
+    return end(r, "RECOMPARCH EDGE", irq=0x8900)
+
+
+def superfx():
+    """A Super FX cartridge (header kind 15: ROM, Super FX, RAM, battery; 32 KB of the chip's RAM). The Super FX adds 1 to 100
+    in a loop and stores the sum (5050 = 13BA) as a word at 0100 of its RAM, then stops. While it runs the cartridge's
+    program belongs to it (the 65816 reads 0s and 1s there), so the 65816 starts it and waits from the console's RAM
+    (7E:0200) until the chip's GO bit is clear, then keeps what it finds: 7E:0040-41 the sum read at 70:0100, 7E:0042 the
+    chip's flags (3031; bit 7: it asked for an interrupt), 7E:0043 the first byte of the chip's program read at 40:A000 (the
+    program's whole view in banks 40-5F; A0), 7E:0046-47 how many turns the 65816 waited (the chip's speed against its own).
+    (10-13 are the interrupt's.)
+    The chip's instructions are written here from the Super FX's published description; no game's code."""
+    r = begin()
+    here = r.at
+    r.to(0xA000).put(0xA0, 0x00, 0xA1, 0x00)                # the chip's program: IBT R0,#0; IBT R1,#0
+    r.put(0xFC, 100, 0x00, 0xFD, "gloop")                   # IWT R12,#100; IWT R13,#gloop
+    r.put("=gloop", 0xD1, 0x51, 0x3C, 0x01)                 # INC R1; ADD R1 (R0 += R1); LOOP (R12-1, on to R13 if not 0); NOP after it
+    r.put(0xF2, 0x00, 0x01, 0x32, 0x00, 0x01)               # IWT R2,#0100; STW (R2); STOP; NOP
+    r.to(here)
+    # in RAM: LDA #A0, STA 301F (R15's upper byte: that starts the chip), then INX, LDA 3030, AND #20, BNE back, RTL: X counts
+    # the turns the 65816 waited, which pins the chip's speed against the 65816's (a chip run too seldom still finishes)
+    for k, b in enumerate((0xA9, 0xA0, 0x8D, 0x1F, 0x30, 0xE8, 0xAD, 0x30, 0x30, 0x29, 0x20, 0xD0, 0xF8, 0x6B)):
+        r.set(0x0200 + k, b)
+    r.set(0x3037, 0x00), r.set(0x3039, 0x00), r.set(0x3034, 0x00)                      # interrupt on, standard clock, bank 00
+    r.set(0x303A, 0x18)                                     # the chip may use the program and its RAM
+    r.set(0x301E, 0x00)                                     # R15's lower byte
+    r.put(0xA2, 0x00, 0x00, 0x22, 0x00, 0x02, 0x7E)         # LDX #0, JSL 7E:0200
+    r.put(0x86, 0x46)                                       # STX 46: the turns waited
+    r.put(0xAD, 0x31, 0x30, 0x85, 0x42)                     # LDA 3031 (its flags; clears the interrupt), STA 42
+    r.put(0xAF, 0x00, 0x01, 0x70, 0x85, 0x40, 0xAF, 0x01, 0x01, 0x70, 0x85, 0x41)       # LDA 70:0100, STA 40, LDA 70:0101, STA 41
+    r.put(0xAF, 0x00, 0xA0, 0x40, 0x85, 0x43)               # LDA 40:A000, STA 43
+    r.put("=blank", 0xAD, 0x12, 0x42, 0x30, "~blank")       # as picture(): then pictures and pads, a WAI loop
+    r.set(0x2100, 0x0F), r.set(0x4200, 0x81)
+    r.put("=loop", 0xCB, 0xE6, 0x16, 0x80, "~loop")
+    return end(r, "RECOMPARCH SUPER FX", kind=0x15, chip_ram=5)
+
+
+def voice(p, pitch=0x10):
+    for reg, v in ((0x6C, 0x20), (0x5C, 0), (0x0C, 0x7F), (0x1C, 0x7F), (0x2C, 0), (0x3C, 0), (0x4D, 0), (0x3D, 0), (0x2D, 0),
+                   (0x5D, 3), (0x00, 0x7F), (0x01, 0x40), (0x02, 0), (0x03, pitch), (0x04, 0), (0x05, 0), (0x07, 0x7F), (0x4C, 1)):
+        p.put(0x8F, reg, 0xF2, 0x8F, v, 0xF3)               # MOV F2,#reg, MOV F3,#v
+
+
+def samples(p):
+    p.to(0x300).put(0, 4, 0, 4)
+    p.to(0x400).put(0xC3, 0x77, 0x77, 0x77, 0x77, 0x88, 0x88, 0x88, 0x88)   # 8 samples up, 8 down, again and again
+    return p.done()
+
+
+def tone(pitch=0x10):
+    """Port 0 plus one goes to port 1, until port 0 is F0: then back to the chip's start-up program."""
+    p = Program(0x200, 0x209, 0)
+    voice(p, pitch)
+    p.put("=loop", 0xE4, 0xF4, 0x68, 0xF0, 0xF0, "~back", 0xBC, 0xC4, 0xF5, 0x2F, "~loop")
+    p.put("=back", 0x8F, 0xB0, 0xF1, 0x5F, 0xC0, 0xFF)      # MOV F1,#B0: that program is there, ports cleared; JMP FFC0
+    return samples(p)
+
+
+def answer():
+    p = Program(0x200, 0x209, 0)
+    voice(p)
+    p.put(0x8F, 20, 0xFA, 0x8F, 0x01, 0xF1)                 # timer 0 every 20
+    p.put("=loop", 0xE4, 0xF4, 0xC4, 0xF5, 0x3D, 0xD8, 0xF7, 0x3F, "mix")   # port 0 to port 1; INC X, to port 3; CALL mix
+    p.put(0x7D, 0x28, 0x0F, 0xD0, "~loop", 0x3F, "own", 0x2F, "~loop")      # every 16th round: CALL own
+    p.put("=mix", 0xEB, 0xFD, 0x2D, 0xBA, 0xF4, 0xCF, 0xC4, 0xF6, 0xAE, 0x6F)   # timer, ports 0 and 1 at once, MUL, to port 2
+    p.put(0, "=own", 0xE8, "=here", 0x05, 0xC4, 0xF6, 0xAC, "here", 0x6F)       # MOV A,#5; it adds one to that 5
+    return samples(p)
+
+
+def numbers(name, data):
+    lines = ["static const uint8_t %s[%d] = {" % (name, len(data))]
+    lines += ["    " + ",".join(map(str, data[k:k + 32])) + "," for k in range(0, len(data), 32)]
+    return "\n".join(lines + ["};"]) + "\n"
+
+
+def main():
+    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap.add_argument("out", type=Path)
+    out = ap.parse_args().out
+    text = []
+    for name, rom, sounds in (("picture", picture([tone()]), [tone()]), ("silent", picture([]), []), ("talk", talk(), [answer()]),
+                              ("twice", picture([tone(0x20), tone()]), [tone(0x20), tone()]),
+                              ("lost", picture([bytes([0x5F, 0xC5, 0xFF])]), []), ("superfx", superfx(), [])):
+        text.append(numbers(name + "_rom", rom))
+        if sounds:
+            text.append(numbers(name + "_sound", sounds[-1]))
+        images = [recompile.sound_file(bytes(0x200) + s + bytes(0x10000 - 0x200 - len(s)), [0x200]) for s in sounds]
+        code, _ = recompile.recompile(rom, name, sounds=images)
+        text.append(code)
+    for kind in ("dma", "hdma", "start"):                   # (interpreted only: the rule is the same for compiled code)
+        text.append(numbers("edge_%s_rom" % kind, edge(kind)))
+    out.write_text("\n".join(text), encoding="utf-8", newline="\n")
+
+
+if __name__ == "__main__":
+    main()

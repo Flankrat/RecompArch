@@ -90,14 +90,56 @@ class Result(unittest.TestCase):
                 found = self.look(name, text)
                 self.assertEqual([(where, line) for where, line, _why in found][:1], [(name, 2)], text)
 
+    def test_only_our_bit_rate(self):
+        """PPSSPP's ATRAC bit-rate formula in the shapes we know can't come back: a bit-rate function that works it out,
+        a rate from the frame size, a formula going on, arithmetic with 44100 in an ATRAC file, the OMA table elsewhere.
+        The made-up lines below are deliberately not PPSSPP's."""
+        caught = {   # text -> the line (counted from 1; line 1 is 'int fine;') that must be named
+            '\tint Bitrate() const { return 7 * 1000; }': 2,
+            '\tint BitRate() const {\n\t\treturn sampleSize * 3;\n\t}': 2,
+            '\tint Bitrate() const\n\t{\n\t\treturn bytesPerFrame / 2;\n\t}': 2,                 # (brace on the next line)
+            '\tint GetBitrate(int bpf) const {\n\t\treturn bpf * 8 * 1234;\n\t}': 2,            # (with parameters)
+            '\tint Bitrate() const override {\n\t\treturn track_.bytesPerFrame * 5;\n\t}': 2,    # (override)
+            '\ttrack_.bitrate = bytesPerFrame + 1;': 2,
+            '\tbitrate_ *= sampleSize;': 2,
+            '\tint bitRate = BytesPerFrame;': 2,
+            '\tint rate = bytesPerFrame * 3;': 2,                                              # (a local variable)
+            '\ttrack_.bitrate = (codec\n\t\t* 3) / 7;': 2,                                    # (goes on to the next line)
+            '\tstatic int KbpsOf(int n) { return n * 8 * 44100 / 1000; }': 2,                  # (a helper with another name)
+            '\tu32 r = at3SampleRates[i] * n;': 2,                                             # (the OMA table elsewhere)
+        }
+        for text, line in caught.items():
+            self.assertIn(line, [n for _, n, _ in self.look('Core/HLE/AtracCtx.cpp', text)], text)
+        # a function named kbps working the rate out from the frame size, also outside the ATRAC files (rev-171h)
+        for text in ('\tint Kbps() const {\n\t\treturn bytesPerFrame * 8 / 3;\n\t}', '\tstatic int streamKbps(int sampleSize) { return sampleSize * 11; }'):
+            self.assertIn(2, [n for _, n, _ in self.look('Core/HLE/sceMpeg.cpp', text)], text)
+        allowed = ('\tint Bitrate() const { return recomp_atrac_bitrate(codecType, bytesPerFrame); }     // RecompArch',
+                   '\tint Bitrate() const override {\n\t\treturn track_.Bitrate();\n\t}',      # (AtracCtx.h's pass-through)
+                   '\ttrack_.bitrate = recomp_atrac_bitrate(codecType, track_.bytesPerFrame);', '\ttrack->bitrate = avgBytesPerSec * 8;',
+                   '\tif (bitrate == bytesPerFrame) {', '\tint Bitrate() const;', '\tx = Bitrate(a, b);',
+                   'static u32 sceAtracGetBitrate(int atracID, u32 outBitrateAddr) {\n\tint bitrate = atrac->Bitrate();\n\treturn 0;\n}')
+        for text in allowed:
+            self.assertEqual(self.look('Core/HLE/AtracCtx.cpp', text), [], text)
+        # the OMA reader: the table and two uses in AtracTrack.cpp only
+        oma = '\tconst u32 at3SampleRates[3] = { 1, 2, 3 };\n\ttrack->bitrate = at3SampleRates[k] * track->bytesPerFrame;\n\tb = at3SampleRates[k];'
+        self.assertEqual(self.look('Core/Util/AtracTrack.cpp', oma), [])
+        self.assertTrue(self.look('Core/Util/AtracTrack.cpp', oma + '\n\tc = at3SampleRates[k];'))
+
     def test_what_may_stay(self):
         self.assertEqual(self.look('Core/HLE/sceGe.cpp', '// breaks the gpu/signals/suspend.prx test'), [])
         self.assertEqual(self.look('Core/HLE/sceNew.cpp', '\tload("EBOOT.BIN"); dark_mode(); BENCHMARK4; "flash0:/kd/x.prx";'), [])
         self.assertLess(len(cuts.NAMES_A_MODULE), 8)
 
+    def test_every_cut_has_four_parts(self):
+        """Other tests read CUTS as (file, first, last, instead); a cut whose first line is there twice says which one
+        in PICK, never in a fifth part."""
+        self.assertEqual([c for c in cuts.CUTS if len(c) != 4], [])
+        firsts = [(name, first) for name, first, _, _ in cuts.CUTS]
+        self.assertFalse([k for k in cuts.PICK if k not in firsts])
+
     def test_the_boot_program(self):
         """Renamed programs and the plain second copy on a disc aren't looked for (the owner decides about the latter)."""
-        firsts = [first for name, first, _, _ in cuts.CUTS if name == 'Core/PSPLoaders.cpp']
+        firsts = [first for name, first, *_ in cuts.CUTS if name == 'Core/PSPLoaders.cpp']
         for start in ('// Chinese translators like to rename', '\tif (!hasEncrypted) {'):
             self.assertIn(start, firsts)
 
