@@ -418,7 +418,9 @@ if(WIN32 OR LINUX)
             target_compile_options(recomp_psp_decrypt PRIVATE -w)   # PPSSPP's and libkirk's code as it came
         endif()
     endif()
+    # (psp_npdrm: PSP downloaded games, JPCSP's steps with the keys removed; see runtime/install/psp_npdrm.h)
     add_executable(recomparch_psp_key_test tools/psp_key_test/main.cpp runtime/install/psp_plain.cpp
+                   tools/psp_key_test/npdrm_test.cpp runtime/install/psp_npdrm/npdrm.cpp
                    runtime/install/player_key_named.cpp runtime/install/player_key.cpp ${_key_test_sha1})
     target_include_directories(recomparch_psp_key_test PRIVATE runtime/install runtime)
     if(RECOMP_PLAYER_KEYS)
