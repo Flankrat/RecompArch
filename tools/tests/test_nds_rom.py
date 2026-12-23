@@ -502,5 +502,116 @@ class RomTest(unittest.TestCase):
             self.assertIn('too small', errors.getvalue())
 
 
+class EdgeTest(unittest.TestCase):
+    """Edges the hands-on review of PR #65 found untested: each of these fails when its check is taken out."""
+
+    def test_copy_that_would_write_before_the_start(self):
+        # three bytes as they are, 18 copied, 18 more, but only 30 in all: there is room for 9
+        body = b'\x00\xF0' * 2 + b'xyz' + bytes([0x18])
+        with self.assertRaisesRegex(NdsError, 'from or to a place outside'):
+            unpack_backward(body + struct.pack('<2I', 8 << 24 | 16, 14))
+
+    def test_copy_cut_off_in_the_middle(self):
+        # the copy's second byte would be the last plain one, which isn't packed code
+        body = b'\xF0' + b'xyz' + bytes([0x10])
+        with self.assertRaisesRegex(NdsError, 'ends too early'):
+            unpack_backward(b'PQ' + body + struct.pack('<2I', 8 << 24 | 13, 10))
+
+    def test_the_last_byte_of_the_file(self):
+        rom = NdsRom(RomMaker().build())
+        end = len(rom.raw)
+        self.assertEqual(rom._slice(end - 4, 4, 'it'), rom.raw[-4:])
+        with self.assertRaisesRegex(NdsError, 'past the end'):
+            rom._slice(end - 4, 5, 'it')
+
+    def test_where_programs_may_lie(self):
+        size9, size7 = 0x900, 0x200
+        for header, good in (({0x24: RAM9 + size9 - 4}, True), ({0x24: RAM9 + size9}, False), ({0x24: RAM9 - 4}, False),
+                             ({0x34: RAM7 + size7 - 4}, True), ({0x34: RAM7 + size7}, False), ({0x34: RAM7 - 4}, False),
+                             ({0x28: RAM9 + 2}, False), ({0x38: RAM7 + 2, 0x34: RAM7 + 4}, False),
+                             ({0x38: 0x037F8000, 0x34: 0x037F8000}, True), ({0x38: 0x04000000, 0x34: 0x04000000}, False),
+                             ({0x28: 0x03000000, 0x24: 0x03000000}, False)):
+            m = RomMaker()
+            m.header = header
+            with self.subTest(header={hex(k): hex(v) for k, v in header.items()}):
+                if good:
+                    self.assertEqual(len(NdsRom(m.build()).programs()), 2)
+                else:
+                    with self.assertRaisesRegex(NdsError, 'not a DS game file'):
+                        NdsRom(m.build())
+
+    def test_japanese_file_names(self):
+        name = '\u30b2\u30fc\u30e0.bin'
+        raw = name.encode('shift_jis')
+        m = RomMaker()
+        m.names = lambda first: struct.pack('<IHH', 8, first, 1) + bytes([len(raw)]) + raw + b'\0'
+        self.assertEqual(list(NdsRom(m.build()).files), [name])
+
+    def test_more_folders_than_a_byte_can_count(self):
+        count = 300
+
+        def many(first):
+            root = b''.join(b'\x84%04d' % k + struct.pack('<H', 0xF000 + k) for k in range(1, count)) + b'\0'
+            table = struct.pack('<IHH', count * 8, first, count)
+            for k in range(1, count):
+                table += struct.pack('<IHH', count * 8 + len(root) + (k - 1) * 3, first + k - 1, 0xF000)
+            return table + root + b'\x01f\0' * (count - 1)
+        m = RomMaker()
+        m.names = many
+        files = NdsRom(m.build()).files
+        self.assertEqual(files, {f'{k:04d}/f': k - 1 for k in range(1, count)})
+
+    def test_a_folder_reached_twice(self):
+        m = RomMaker()
+        m.names = lambda first: struct.pack('<IHHIHH', 16, first, 2, 24, first, 0xF000) + \
+            b'\x81a\x01\xF0' + b'\x81b' + b'\x01\xF0' + b'\0'
+        with self.assertRaisesRegex(NdsError, 'name table'):
+            NdsRom(m.build()).files
+        m.names = lambda first: struct.pack('<IHHIHH', 16, first, 2, 20, first, 0xF000) + b'\x81a\x01\xF0' + b'\0'
+        self.assertEqual(NdsRom(m.build()).files, {})
+
+    def test_other_flags_of_an_overlay(self):
+        code = pattern(64, 2) * 4
+        packed = pack_backward(code)
+        m = RomMaker()
+        m.overlays9 = [(0, 0x02100000, len(packed), 0, packed, 2 << 24 | len(packed)),       # (2: signed, not packed)
+                       (1, 0x02100000, len(code), 0, packed, 3 << 24 | len(packed))]
+        overlays = NdsRom(m.build()).overlays
+        self.assertEqual([o.packed for o in overlays], [False, True])
+        self.assertEqual([o.data for o in overlays], [packed, code])
+
+    def test_a_ds_game_has_no_dsi_programs(self):
+        m = RomMaker()
+        m.files = [pattern(0x40)]
+        at = NdsRom(m.build()).fat[0][0]
+        m.header = {0x1C0: at, 0x1C8: 0x02400000, 0x1CC: 0x40}   # (a plain DS game may have anything there)
+        self.assertEqual(len(NdsRom(m.build()).programs()), 2)
+
+    def test_where_the_packing_ends(self):
+        stored, whole = with_autoload([(0x01FF8000, pattern(0x40), 0)], 3, True)
+        m = RomMaker()
+        m.arm9 = stored + pattern(12)   # (bytes behind the packed part don't belong to it)
+        self.assertEqual(NdsRom(m.build()).programs()[0].data, whole)
+        for end in (len(stored) + 4, 4):
+            m.arm9 = stored[:0x834] + struct.pack('<I', RAM9 + end) + stored[0x838:]
+            with self.assertRaisesRegex(NdsError, 'outside itself'):
+                NdsRom(m.build()).programs()
+
+    def test_an_autoload_list_outside_the_program(self):
+        program, _ = with_autoload([(0x01FF8000, pattern(0x40), 0)], 3)
+        m = RomMaker()
+        m.arm9 = program[:0x824] + struct.pack('<I', RAM9 + len(program) + 12) + program[0x828:]
+        with self.assertRaisesRegex(NdsError, 'lies outside it'):
+            NdsRom(m.build()).programs()
+
+    def test_a_title_that_is_cut_off(self):
+        m = RomMaker()
+        m.titles = {1: 'Made up'}
+        good = m.build()
+        at, = struct.unpack_from('<I', good, 0x68)
+        self.assertEqual(NdsRom(good[:at + 0x840]).banner_titles, {'English': 'Made up'})
+        self.assertEqual(NdsRom(good[:at + 0x83F]).banner_titles, {})
+
+
 if __name__ == '__main__':
     unittest.main()

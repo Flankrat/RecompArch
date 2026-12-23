@@ -6,13 +6,16 @@
 #include "xbox_disc.h"
 #include "../platform/sha1.h"
 #include "wii_key.h"
+#include "xex_plain.h"
 #include "file_names.h"
+#include "room.h"
 
 #include <nod.h>
 #include <rc_consoles.h>
 #include <rc_hash.h>
 
 #include <algorithm>
+#include <cctype>
 #include <cstdio>
 #include <cstring>
 #include <format>
@@ -29,6 +32,16 @@
 #endif
 
 namespace fs = std::filesystem;
+
+// The game ID in a disc header names folders and files here (the install folder, the game list's
+// pictures and covers): letters and digits only, as every real one is, "" for anything else (a
+// damaged or made-up header could name another folder or a drive)
+static std::string PlainGameId(const char* id)
+{
+    for (int i = 0; i < 6; i++)
+        if (!std::isalnum((unsigned char)id[i])) return {};
+    return std::string(id, 6);
+}
 
 // Everything the installer accepts: GameCube/Wii discs in any format nod reads, Xbox and
 // Xbox 360 images (.iso, .xiso), and the executable of an unpacked Xbox game (the folder it is
@@ -53,7 +66,7 @@ using OwnedDiscHandle = std::unique_ptr<NodHandle, DiscHandleReleaser>;
 std::string LastDiscLibraryMessage()
 {
     const char* message = nod_error_message();
-    return message && *message ? message : "nod did not say why";
+    return message && *message ? PlayerKey_ShownError(message) : "nod did not say why";
 }
 
 // A path as UTF-8, for messages (path::string() can throw on Windows for some names)
@@ -301,6 +314,14 @@ InstallResult InstallXbox(const fs::path& image, const fs::path& dest, InstallPr
     if (rel->titleId == 0)
         fprintf(stderr, "note: the recipe of %s %s lists no title ID yet; taking title %s to be that game\n", rel->gameId, rel->name,
                 XboxDisc_TitleHex(t.titleId).c_str());
+    // an encrypted Xbox 360 program is stored decrypted, with the player's key (xex_plain.h):
+    // asked for before anything is copied
+    KeyBytes key;
+    if (t.encrypted && !PlayerKey_Load(PlayerKey::Xbox360, key))
+    {
+        error = Xex_KeyNeeded();
+        return InstallResult::OpenFailed;
+    }
     // the files go to <dest>.partial first, which is removed again however this ends
     fs::path tmp = PartialDir(dest);
     RemoveOnExit cleanup{ tmp };
@@ -316,6 +337,14 @@ InstallResult InstallXbox(const fs::path& image, const fs::path& dest, InstallPr
         return canceled ? InstallResult::Canceled
                         : error.rfind("cannot write", 0) == 0 || error.rfind("cannot create", 0) == 0 ? InstallResult::WriteFailed
                                                                                                       : InstallResult::OpenFailed;
+    if (t.encrypted)
+    {
+        std::string note;
+        const bool ok = Xex_DecryptInstall(tmp, key, error, &note);
+        PlayerKey_Wipe(key.data(), key.size());
+        if (!note.empty()) fprintf(stderr, "note: %s\n", note.c_str());
+        if (!ok) return InstallResult::OpenFailed;
+    }
     // which release this is (Release_InstalledId), and the title ID the disc had
     std::string marker = std::string(rel->gameId) + "\n" + XboxDisc_TitleHex(t.titleId) + "\n";
     if (!WriteFile(tmp / kReleaseMarker, marker.data(), marker.size()))
@@ -342,7 +371,7 @@ std::string Install_GameId(const fs::path& image)
     OwnedDiscHandle disc{ OpenDisc(image, error) };
     NodDiscHeader h;
     if (!disc || nod_disc_header(disc.get(), &h) != NOD_RESULT_OK) return {};
-    return std::string(h.game_id, 6);
+    return PlainGameId(h.game_id);
 }
 
 std::string Install_OpenError(const fs::path& image)
@@ -415,7 +444,12 @@ InstallResult Install_Run(const fs::path& image, const fs::path& destIn, Install
         error = LastDiscLibraryMessage();
         return InstallResult::OpenFailed;
     }
-    std::string gameId(header.game_id, 6);
+    const std::string gameId = PlainGameId(header.game_id);
+    if (gameId.empty())
+    {
+        error = "the disc's header has no usable game ID (a damaged image?)";
+        return InstallResult::OpenFailed;
+    }
     const GameRelease* rel = Release_Find(gameId);
     if (!rel && !anyGame)
     {
@@ -498,6 +532,8 @@ InstallResult Install_Run(const fs::path& image, const fs::path& destIn, Install
     uint64_t total = 0;
     for (const PartitionNode& e : fst)
         if (!e.dir) total += e.size;
+    if (!Install_RoomFor(dest, total, error))
+        return total > kInstallMaxBytes ? InstallResult::OpenFailed : InstallResult::WriteFailed;
     progress.total = total;
     progress.done = 0;
 

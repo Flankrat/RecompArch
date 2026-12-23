@@ -1,0 +1,173 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Starts and ends a Wii U game (cafe_loader.h RunGame): the order of the steps is coreinit's
+// (Cemu's coreinit.cpp RPLMapped and rpl_entry), the steps themselves are in coreinit/.
+#include "cafe_files.h"
+#include "cafe_legacy.h"
+#include "cafe_loader.h"
+#include "common/PPCCallback.h"
+#include "coreinit/coreinit_Alarm.h"
+#include "coreinit/coreinit_Atomic.h"
+#include "coreinit/coreinit_Coroutine.h"
+#include "coreinit/coreinit_DynLoad.h"
+#include "coreinit/coreinit_FG.h"
+#include "coreinit/coreinit_FS.h"
+#include "coreinit/coreinit_LockedCache.h"
+#include "coreinit/coreinit_MPQueue.h"
+#include "coreinit/coreinit_GHS.h"
+#include "coreinit/coreinit_MEM.h"
+#include "coreinit/coreinit_MEM_BlockHeap.h"
+#include "coreinit/coreinit_MEM_ExpHeap.h"
+#include "coreinit/coreinit_MEM_FrmHeap.h"
+#include "coreinit/coreinit_Memory.h"
+#include "coreinit/coreinit_MessageQueue.h"
+#include "coreinit/coreinit_Misc.h"
+#include "coreinit/coreinit_Spinlock.h"
+#include "coreinit/coreinit_SysHeap.h"
+#include "coreinit/coreinit_Thread.h"
+#include "coreinit/coreinit_Time.h"
+
+std::optional<CoreinitSharedData> gCoreinitData;
+void coreinit_start(PPCContext* cpu);
+
+namespace coreinit
+{
+extern uint32be* g_cppExceptionInit;
+extern uint32be* g_cppExceptionCleanup;
+
+// -- small functions about the console itself --
+static uint32 OSGetCoreCount() { return Espresso::CORE_COUNT; }
+static uint32 OSGetMainCoreId() { return 1; }
+static bool OSIsMainCore() { return OSGetCoreId() == 1; }
+static uint32 OSGetStackPointer() { return cafe::CurrentCpu()->r[1]; }
+static uint32 OSIsDebuggerInitialized() { return 0; }
+static uint32 OSIsDebuggerPresent() { return 0; }
+static void OSPanic(const char* file, sint32 line, const char* text)
+{
+    cafe::GameFailed(std::format("The game stopped with an error: {} ({}:{})", text ? text : "", file ? file : "", line));
+}
+static void coreinit_exit(sint32 code)
+{
+    if (gCoreinitData->__atexit_cleanup) PPCCoreCallback(gCoreinitData->__atexit_cleanup.GetMPTR(), code);
+    if (gCoreinitData->__stdio_cleanup) PPCCoreCallback(gCoreinitData->__stdio_cleanup.GetMPTR());
+    cafe::GameLeft(code);
+}
+static void __PPCExit(sint32 code) { cafe::GameLeft(code); }
+
+// -- code a game makes while it runs: the interpreter runs it from where it lies (cafe_cpu.h), so there
+// is no copy of it that a change would have to be told to --
+constexpr uint32 kMadeCodeSize = 0x01000000;
+static void OSGetCodegenVirtAddrRange(uint32be* start, uint32be* size)
+{
+    constexpr uint32 kStart = cafe::kSystemArea - kMadeCodeSize;     // the end of the code area
+    if (cafe::CodeEnd() > kStart) cafe::GameFailed("The game's code leaves no room for the code it makes itself.");
+    *start = kStart;
+    *size = kMadeCodeSize;
+}
+static uint32 OSCodegenCopy(void* to, const void* from, uint32 size)
+{
+    memmove(to, from, size);
+    return 0;
+}
+static bool OSSwitchSecCodeGenMode(bool) { return true; }
+static void ICInvalidateRange(uint32, uint32) {}
+
+static void InitializeCore()
+{
+    cafeExportRegister("coreinit", OSGetCodegenVirtAddrRange, 0);
+    cafeExportRegister("coreinit", OSCodegenCopy, 0);
+    cafeExportRegister("coreinit", OSSwitchSecCodeGenMode, 0);
+    cafeExportRegister("coreinit", ICInvalidateRange, 0);
+    cafeExportRegister("coreinit", OSGetCoreCount, 0);
+    cafeExportRegister("coreinit", OSGetMainCoreId, 0);
+    cafeExportRegister("coreinit", OSIsMainCore, 0);
+    cafeExportRegister("coreinit", OSGetStackPointer, 0);
+    cafeExportRegister("coreinit", OSIsDebuggerInitialized, 0);
+    cafeExportRegister("coreinit", OSIsDebuggerPresent, 0);
+    cafeExportRegister("coreinit", OSPanic, 0);
+    cafeExportRegisterFunc(coreinit_exit, "coreinit", "exit", 0);
+    cafeExportRegister("coreinit", __PPCExit, 0);
+}
+}
+
+namespace cafe
+{
+void AddArguments(const std::vector<std::string>& arguments);
+
+static GameEnd s_end;
+static std::mutex s_endLock;
+
+static void EndWith(GameEnd end)
+{
+    {
+        std::lock_guard lock(s_endLock);
+        if (s_end.how == GameEnd::Waits) s_end = std::move(end);   // (the first reason counts)
+    }
+    StopThreads();
+    for (;;) PPCCore_switchToScheduler();     // (the calling thread is not resumed)
+}
+void GameFailed(const std::string& text)
+{
+    LOG_ERROR("{}", text);
+    EndWith({ GameEnd::Failed, 0, text });
+    std::abort();
+}
+void GameLeft(sint32 code) { EndWith({ GameEnd::Left, code, {} }); }
+
+static void PrepareCoreinit()
+{
+    using namespace coreinit;
+    gCoreinitData.emplace(*DataItem<MEMPTR<void>>("coreinit", "MEMAllocFromDefaultHeap"), *DataItem<MEMPTR<void>>("coreinit", "MEMAllocFromDefaultHeapEx"),
+                          *DataItem<MEMPTR<void>>("coreinit", "MEMFreeToDefaultHeap"), *DataItem<MEMPTR<void>>("coreinit", "__atexit_cleanup"),
+                          *DataItem<MEMPTR<void>>("coreinit", "__stdio_cleanup"));
+    g_cppExceptionInit = DataItem<uint32be>("coreinit", "__cpp_exception_init_ptr");
+    g_cppExceptionCleanup = DataItem<uint32be>("coreinit", "__cpp_exception_cleanup_ptr");
+    PrepareGHSRuntime();
+    InitializeCore();
+    InitializeSysHeap();
+    InitializeMEM();
+    InitializeMEMFrmHeap();
+    InitializeMEMUnitHeap();
+    InitializeMEMBlockHeap();
+    expheap_load();
+    InitializeFG();
+    InitializeDynLoad();
+    InitializeGHS();
+    InitializeAtomic();
+    InitializeMemory();
+    InitializeTimeAndCalendar();
+    MapAlarmExports();
+    InitializeSpinlock();
+    InitializeMessageQueue();
+    InitializeReports();
+    InitializeFS();
+    InitializeCoroutine();
+    InitializeMP();
+    InitializeLC();
+}
+
+GameEnd RunGame(const GameSetup& setup)
+{
+    s_end = { GameEnd::Waits, 0, {} };
+    uint8* memory = MapConsoleMemory();
+    if (!memory) return { GameEnd::Failed, 0, "The PC has no room for the game's memory (4 GB of addresses, about 1.2 GB used)." };
+    std::string error;
+    StartThreads(memory, setup.threads);
+    if (LoadImageFile(setup.image, error))
+    {
+        AddArguments(setup.arguments);
+        PrepareCoreinit();
+        BindImports(setup.code);
+        coreinit::InitializeAlarm();
+        InitializeFiles(setup.content, setup.save);
+        OSThread_t* first = coreinit::OSGetDefaultThread(1);
+        coreinit::OSSetThreadPriority(first, 16);
+        coreinit::OSRunThread(first, MakeCallable(cafeOldExport<coreinit_start>), 0, nullptr);
+        RunThreads();
+    }
+    else s_end = { GameEnd::Failed, 0, error };
+    EndThreads();
+    ResetFiles();
+    gCoreinitData.reset();
+    return s_end;
+}
+}
