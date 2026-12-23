@@ -85,6 +85,11 @@ bool InstallUI_RunEx(const fs::path& dest, const std::string& discCandidate, con
 
 namespace
 {
+// Whether this program has a console whose games may need the player's key file: the key prompt, the first start's
+// key-files step and Settings > Program > "Key files..." are drawn only then. One place: a new console with a key (the
+// PSP) adds its AppInfo::kHas* here and its row in consoles.cpp (needsKey, key), and every key screen picks it up.
+constexpr bool kKeyConsoles = AppInfo::kHasWii || AppInfo::kHasXbox360;
+
 // Test aid for UI screenshots (only with RECOMP_UI_SHOT): presses the keys listed in
 // RECOMP_UI_SHOT_KEYS, comma-separated, starting RECOMP_UI_SHOT_KEYS_DELAY seconds (default 1)
 // after the first frame. "Click@x:y" is a left click at that spot, "Type@words" types them; anything else is the name
@@ -1704,7 +1709,7 @@ void DrawHome(State& st, bool& play, const std::string& isoPath)
         ImGui::TextDisabled("%s", text.c_str());
     }
     // 12. a console key, asked for when a disc needs it (the hub asks from its own window)
-    if constexpr (AppInfo::kHasWii || AppInfo::kHasXbox360)
+    if constexpr (kKeyConsoles)
         if (!hub) DrawKeyPrompt(st, play, isoPath);
     // 13. reports about this game
     DrawReports(st, true);
@@ -3970,7 +3975,7 @@ bool Launcher_Run(std::string& dataDir, const std::string& isoPath, const fs::pa
     // ... with the key files first (step 1, skippable) when some console needs one that isn't in place
     // (KEYS-UI.md); the welcome window follows when it closes. (test aid: RECOMP_UI_KEYS=1 opens it
     // as on the first start, =2 as from Settings > Program > "Key files...")
-    if constexpr (AppInfo::kHasWii || AppInfo::kHasXbox360)
+    if constexpr (kKeyConsoles)
     {
         const char* keysTest = getenv("RECOMP_UI_KEYS");
         if (st.welcomeOpen && KeySetup_AnyMissing(KeyFileRows()))
@@ -4268,14 +4273,14 @@ bool Launcher_Run(std::string& dataDir, const std::string& isoPath, const fs::pa
         if (hub)
         {
             DrawGameFolders(st);
-            if constexpr (AppInfo::kHasWii || AppInfo::kHasXbox360) DrawKeyFiles(st, play, isoPath);
+            if constexpr (kKeyConsoles) DrawKeyFiles(st, play, isoPath);
             DrawWelcome(st, isoPath);
 #ifndef __ANDROID__
             DrawUpdate(st);
 #endif
             DrawSaveManager(st);
             // (in a one-game program these are on its Play tab: DrawHome)
-            if constexpr (AppInfo::kHasWii || AppInfo::kHasXbox360) DrawKeyPrompt(st, play, isoPath);
+            if constexpr (kKeyConsoles) DrawKeyPrompt(st, play, isoPath);
         }
         ImGui::End();
         if (hub)
