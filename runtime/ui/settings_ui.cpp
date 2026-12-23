@@ -64,7 +64,8 @@ bool s_keyAdd = false;
 bool s_keysReleased = false;
 bool s_openRestartPrompt = false;    // show the "restart the game?" box on the next frame
 bool s_linesStale = true, s_consolesStale = true;   // a value has changed: read them again (InUse, LinesOf)
-bool s_consoleOnly = false;          // the row being drawn is one only consoles have
+bool s_ownStart = false;             // the row being drawn has no general value: its console's goes back to a start value
+std::string s_notSaved;              // the settings file the last change couldn't be written to ("": it was)
 std::string s_openConsole;           // a console's page was asked for (SettingsUI_TakeConsole)
 const char* s_hoverHelp = nullptr;   // what the setting under the mouse or keyboard cursor does
 
@@ -75,7 +76,7 @@ void (*s_liveHook)() = nullptr;   // the hub: a playing game takes the saved set
 // brings up the restart question. For host InGame, the edited settings belong to the running game.
 void Changed(SettingsHost shownIn, bool relaunchRequired)
 {
-    Config_Save();
+    SettingsUI_Save();
     s_linesStale = s_consolesStale = true;
     if (s_liveHook != nullptr) s_liveHook();
     // the launcher stops here: hotkeys and the restart box belong to a running game
@@ -166,7 +167,8 @@ bool LayerMark(const void* id, bool own, bool belowIsConsoles)
     }
     const bool console = Config_EditsConsole();
     const char* mark = console ? "(this console)" : "(this game)";
-    const std::string label = belowIsConsoles ? "Use " + ConsoleOfGame() + "'s" : s_consoleOnly ? "Default" : "Use general";
+    // (what only consoles have, a game gets from its console, changed there or not)
+    const std::string label = belowIsConsoles || (s_ownStart && !console) ? "Use " + ConsoleOfGame() + "'s" : s_ownStart ? "Default" : "Use general";
     SameLineIfRoom(ImGui::CalcTextSize(mark).x + ImGui::CalcTextSize(label.c_str()).x + ImGui::GetFontSize());
     ImGui::TextColored(ImGui::GetStyleColorVec4(ImGuiCol_CheckMark), "%s", mark);
     if (ImGui::IsItemHovered())
@@ -179,10 +181,19 @@ bool LayerMark(const void* id, bool own, bool belowIsConsoles)
     return back;
 }
 
+// The settings a new file starts with
+const Config& FreshConfig()
+{
+    static const Config fresh;
+    return fresh;
+}
+
 bool GameMark(SettingsHost host, void* member, size_t size, bool needsRestart)
 {
     if (!LayerMark(member, Config_IsGameOverride(member, size), Config_BelowIsConsoles(member, size))) return false;
     Config_ResetToGlobal(member, size);
+    if (s_ownStart && Config_EditsConsole())   // ("Default": StartValue)
+        std::memcpy(member, reinterpret_cast<const char*>(&FreshConfig()) + (static_cast<char*>(member) - reinterpret_cast<char*>(&g_config)), size);
     Changed(host, needsRestart);
     return true;
 }
@@ -192,6 +203,8 @@ bool GameMarkStr(SettingsHost host, std::string* member)
 {
     if (!LayerMark(member, Config_IsGameOverride(member), Config_BelowIsConsoles(member))) return false;
     Config_ResetToGlobal(member);
+    if (s_ownStart && Config_EditsConsole())
+        *member = *reinterpret_cast<const std::string*>(reinterpret_cast<const char*>(&FreshConfig()) + (reinterpret_cast<char*>(member) - reinterpret_cast<char*>(&g_config)));
     Changed(host, false);
     return true;
 }
@@ -381,7 +394,7 @@ void PostEffect(SettingsHost host)
     for (size_t i = 1; i < values.size(); i++) names.push_back(values[i].c_str());
     if (Combo(host, "Post-processing effect", c.postProcessingShader, values.data(), names.data(), (int)values.size(), false,
               "A shader run over the whole picture: Dolphin's post-processing effects (FXAA smooths edges, "
-              "crt_lottes_fast and crt_pi look like a CRT TV, others change the colours), or your own "
+              "crt_lottes_fast and crt_pi look like a CRT TV, others change the colors), or your own "
               "Dolphin-format .glsl files in the shaders folder next to config.ini."))
         Changed(host, false);
 
@@ -470,7 +483,7 @@ void ColourCorrection(SettingsHost host)
     if (ImGui::TreeNode("Color correction"))
     {
         Check(host, "Correct color space", c.correctColorSpace, false,
-              "Converts the game's colours from the TV standard it was made for to your screen's (sRGB), "
+              "Converts the game's colors from the TV standard it was made for to your screen's (sRGB), "
               "so they look as they did on a TV of the time.");
         const int spaces[] = { 0, 1, 2 };
         const char* spaceNames[] = { "NTSC-M (America)", "NTSC-J (Japan)", "PAL (Europe)" };
@@ -1272,11 +1285,15 @@ namespace
 // Room kept under the page for the help text: three lines. In a low window (a phone held sideways) there is
 // none to spare: there the text shows beside the setting instead
 bool s_low = false;
+std::string NotSavedText() { return "Not saved: " + s_notSaved + " can't be written. Is it read-only, or the disk full?"; }
 float HelpAreaHeight()
 {
     s_low = ImGui::GetContentRegionAvail().y < ImGui::GetFontSize() * 18;
-    if (s_low) return 0;
-    return ImGui::GetTextLineHeightWithSpacing() * 3 + ImGui::GetStyle().ItemSpacing.y;
+    float height = s_low ? 0 : ImGui::GetTextLineHeightWithSpacing() * 3 + ImGui::GetStyle().ItemSpacing.y;
+    // (and for the line that says a change wasn't saved, on as many lines as the path makes it)
+    if (!s_notSaved.empty())
+        height += ImGui::CalcTextSize(NotSavedText().c_str(), nullptr, false, ImGui::GetContentRegionAvail().x).y + ImGui::GetStyle().ItemSpacing.y;
+    return height;
 }
 
 // A page in a scrolling region above the help area. Its controls share the tab bar's
@@ -1299,6 +1316,12 @@ void Page(const std::function<void()>& draw)
 void Footer()
 {
     s_enterPage = false;   // (a page without a setting: the cursor stays where it is)
+    if (!s_notSaved.empty())
+    {
+        ImGui::PushStyleColor(ImGuiCol_Text, ImVec4(0.95f, 0.5f, 0.4f, 1));
+        ImGui::TextWrapped("%s", NotSavedText().c_str());
+        ImGui::PopStyleColor();
+    }
     if (!s_low)
     {
         ImGui::Separator();
@@ -1464,6 +1487,20 @@ bool EditValue(const SettingRow& row, const SettingLine& line, const std::string
     return false;
 }
 
+// Whether a row has no general value for the console this line is for: only consoles have it, or this console
+// keeps a value of its own (the Xbox 360's resolution)
+bool OwnStart(const SettingRow& row, const SettingLine& line)
+{
+    return row.page == SettingsPage::Console || (row.page == SettingsPage::Shared && &line != &row.lines.front());
+}
+
+// The value a line has in a new settings file. "Default" goes back to it. (Taking the console's value out isn't
+// always enough: v0.1.54 kept the consoles' settings in the general file, which would count again)
+std::string StartValue(const SettingLine& line, const std::string& key)
+{
+    return Config_Line(FreshConfig(), line.section, key);
+}
+
 // An ordinary row of the table of settings (settings_table.h), for the file in use: saved as soon as it changes
 const char kTableRow = 0;
 void TableRow(SettingsHost host, const SettingRow& row, const SettingLine& line)
@@ -1476,6 +1513,8 @@ void TableRow(SettingsHost host, const SettingRow& row, const SettingLine& line)
     if (LayerMark(&kTableRow, now.own, now.consoles))
     {
         Config_ResetLine(line.section, key);
+        if (const std::string start = StartValue(line, key); s_ownStart && Config_EditsConsole() && Config_Line(g_config, line.section, key) != start)
+            Config_SetLine(line.section, key, start);
         Changed(host, line.restart);
     }
     else if (next != now.value && Config_SetLine(line.section, key, next)) Changed(host, line.restart);
@@ -1502,12 +1541,12 @@ bool SpecialRow(SettingsHost host, const SettingRow& row, const SettingLine& lin
 
 void AnyRow(SettingsHost host, const SettingRow& row, const SettingLine& line)
 {
-    s_consoleOnly = row.page == SettingsPage::Console;
+    s_ownStart = OwnStart(row, line);
     const bool off = row.id == "rumble_strength" && !g_config.rumble;
     ImGui::BeginDisabled(off);
     if (!SpecialRow(host, row, line)) TableRow(host, row, line);
     ImGui::EndDisabled();
-    s_consoleOnly = false;
+    s_ownStart = false;
 }
 
 // A row's value for one console, changed in that console's file while another one is in use
@@ -1533,8 +1572,7 @@ void ConsoleValue(const SettingRow& row, const SettingLine& line, const ConsoleI
     }
     if (OwnIn(LinesOf(c), line))
     {
-        // (a setting only consoles have, or one this console keeps for itself, goes back to its start value)
-        const char* text = row.page == SettingsPage::Shared && &line == &row.lines.front() ? "Use general" : "Default";
+        const char* text = OwnStart(row, line) ? "Default" : "Use general";
         SameLineIfRoom(ImGui::CalcTextSize("(this console)").x + ImGui::CalcTextSize(text).x + ImGui::GetFontSize());
         ImGui::TextColored(ImGui::GetStyleColorVec4(ImGuiCol_CheckMark), "(this console)");
         if (now.own)
@@ -1546,7 +1584,11 @@ void ConsoleValue(const SettingRow& row, const SettingLine& line, const ConsoleI
     ImGui::PopID();
     ImGui::PopID();
     if (!back && next == now.value) return;
-    Config_SetConsolesLine(GlobalFile(), GameFolder_ConsoleSettings(c.id).string(), line.section, key, back ? nullptr : &next);
+    const std::string file = GameFolder_ConsoleSettings(c.id).string();
+    bool saved = Config_SetConsolesLine(GlobalFile(), file, line.section, key, back ? nullptr : &next);
+    if (const std::string start = StartValue(line, key); saved && back && OwnStart(row, line) && Config_ConsolesLine(GlobalFile(), file, line.section, key) != start)
+        saved = Config_SetConsolesLine(GlobalFile(), file, line.section, key, &start);
+    s_notSaved = saved || g_hiddenRun ? "" : file;   // (then the row shows the old value again)
     s_linesStale = s_consolesStale = true;
     if (s_liveHook) s_liveHook();   // (a game of that console may be playing)
 }
@@ -1809,6 +1851,16 @@ void SettingsUI_DrawGame(SettingsHost host)
     Footer();
     g_uiGameConsole = nullptr;
 }
+
+bool SettingsUI_Save()
+{
+    const bool saved = Config_Save();
+    // (a hidden run saves nothing on purpose)
+    s_notSaved = saved || g_hiddenRun ? "" : Config_Path();
+    return saved;
+}
+
+const std::string& SettingsUI_NotSaved() { return s_notSaved; }
 
 std::string SettingsUI_TakeConsole() { return std::exchange(s_openConsole, {}); }
 

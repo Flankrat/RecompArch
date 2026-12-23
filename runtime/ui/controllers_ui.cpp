@@ -15,6 +15,7 @@
 #include "../input/xbox_mapping.h"
 #include "../game.h"
 #include "hub_game.h"
+#include "settings_ui.h"
 #include "../input/wiimote_real.h"
 #include "../input/gc_adapter.h"
 #include "../input/dsu_client.h"
@@ -436,7 +437,7 @@ void GameCubeSection()
                 if (ImGui::Selectable(c.name, c.value == type) && c.value != type)
                 {
                     type = c.value;
-                    Config_Save();
+                    SettingsUI_Save();
                     HubGame_SettingsChanged();   // (a playing game takes it over)
                 }
             ImGui::EndCombo();
@@ -515,7 +516,7 @@ void GbaSettings()
             if (Dialog_PickGbaFile(picked, bios ? "Choose the GBA BIOS" : std::string(label) + ": choose a GBA ROM", bios))
             {
                 value = PathU8(picked);
-                Config_Save();
+                SettingsUI_Save();
                 HubGame_SettingsChanged();
             }
         }
@@ -524,7 +525,7 @@ void GbaSettings()
         if (ImGui::Button("Clear"))
         {
             value.clear();
-            Config_Save();
+            SettingsUI_Save();
             HubGame_SettingsChanged();
         }
         ImGui::EndDisabled();
@@ -607,7 +608,7 @@ void WiiSection()
                 if (ImGui::Selectable(c.name, c.value == type) && c.value != type)
                 {
                     type = c.value;
-                    Config_Save();
+                    SettingsUI_Save();
                     HubGame_SettingsChanged();   // (a playing game takes it over)
                 }
             ImGui::EndCombo();
@@ -681,7 +682,7 @@ void WiiSection()
     ImGui::SameLine();
     if (ImGui::Checkbox("Continuous Scanning", &g_config.wiimoteScan))
     {
-        Config_Save();
+        SettingsUI_Save();
         HubGame_SettingsChanged();
     }
     if (ImGui::IsItemHovered())
@@ -736,7 +737,7 @@ void DsuSection()
     ImGui::EndDisabled();
     if (changed)
     {
-        Config_Save();
+        SettingsUI_Save();
         HubGame_SettingsChanged();   // (a playing game listens to the same servers)
     }
     ImGui::SameLine();

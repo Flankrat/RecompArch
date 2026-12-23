@@ -581,7 +581,7 @@ std::string TextOf(const Config& c, const std::string& base, bool allFamilies)
     w.Set("ssaa", BoolText(c.ssaa));
     w.Comment("post-processing shader by name; leave empty for none");
     w.Set("post_processing_shader", c.postProcessingShader);
-    w.Comment("colour correction: the TV colour space the game was made for (ntsc-m, ntsc-j, pal),");
+    w.Comment("color correction: the TV color space the game was made for (ntsc-m, ntsc-j, pal),");
     w.Comment("its gamma (1.0 to 4.0), and the display's gamma (sRGB, or a custom value 1.0 to 4.0)");
     w.Set("correct_color_space", BoolText(c.correctColorSpace));
     w.Set("game_color_space", NameOf(kColorSpace, c.gameColorSpace));

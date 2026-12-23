@@ -149,7 +149,7 @@ std::vector<SettingRow> Made()
           "ssaa anti-aliasing", P::Console, "Picture", true, K::Switch, { { kGcWii, "[Video]", "ssaa", true } } },
         { "mipmap_detection", "Arbitrary mipmap detection", "Keeps effects that some games switch on at a distance (fog, water) where they were at a higher internal resolution.",
           "distance effects", P::Console, "Picture", true, K::Choice, { { kGcWii, "[Video]", "arbitrary_mipmap_detection", false, kAutoOnOff } } },
-        { "colour_correction", "Color correction", "Shows the game's colours and brightness as a TV of the time did.",
+        { "colour_correction", "Color correction", "Shows the game's colors and brightness as a TV of the time did.",
           "colour gamma space ntsc pal dark", P::Console, "Picture", true, K::Special,
           { { kGcWii, "[Video]", "correct_color_space game_color_space correct_gamma game_gamma sdr_display_gamma_srgb sdr_display_custom_gamma" } } },
         { "stereo_3d", "Stereoscopic 3D", "A picture for each eye, for 3D TVs, viewers and red and blue glasses. About twice the work for the graphics chip.",

@@ -2807,12 +2807,14 @@ void DrawSettings(State& st)
             if (enter) SettingsUI_EnterPage();
             if (goTo || enter) ImGui::NavMoveRequestCancel();   // (goTo 0: from the first row up to the search, as ImGui does it)
         }
-        // Left from the page goes to the page's row in the list, where nothing else was to the left of the setting
+        // Left from the page goes to the shown page's row in the list, where no other setting was to the left
+        bool intoList = false;   // ImGui took it to whatever is level with the setting there: any row, or the search
         {
             const ImGuiContext& g = *ImGui::GetCurrentContext();
             const bool here = g.NavWindow && g.NavWindow->RootWindowForNav == ImGui::GetCurrentWindow() && !g.ActiveId;
             const ImGuiID was = std::exchange(st.settingsLeft, 0);
             if (here && !narrow && was && was == g.NavId) st.settingsCursor = true;
+            else if (here && !narrow && was) intoList = true;
             else if (here && from < 0 && g.NavMoveSubmitted && g.NavMoveDir == ImGuiDir_Left) st.settingsLeft = g.NavId;
         }
         auto rowDrawn = [&] {
@@ -2823,7 +2825,9 @@ void DrawSettings(State& st)
                 ImGui::SetNavCursorVisibleAfterMove();
                 ImGui::ScrollToItem();
             }
-            if (ImGui::GetFocusID() == ImGui::GetItemID()) st.settingsRow = row;
+            if (ImGui::GetFocusID() != ImGui::GetItemID()) return;
+            st.settingsRow = row;
+            if (std::exchange(intoList, false)) st.settingsCursor = true;
         };
         auto rows = [&] {
             ImGui::TextDisabled("General");
@@ -2854,7 +2858,11 @@ void DrawSettings(State& st)
         ImGui::BeginGroup();
         ImGui::SetNextItemWidth(narrow ? -1 : listW);
         ImGui::InputTextWithHint("##search", "Search all settings", st.settingsSearch, sizeof(st.settingsSearch));
-        if (!narrow && ImGui::GetFocusID() == ImGui::GetItemID()) st.settingsRow = 0;
+        if (!narrow && ImGui::GetFocusID() == ImGui::GetItemID())
+        {
+            st.settingsRow = 0;
+            if (std::exchange(intoList, false)) st.settingsCursor = true;
+        }
         if (narrow)
         {
             ImGui::SetNextItemWidth(-1);
@@ -3473,6 +3481,12 @@ void DrawStatusBar(State& st)
     }
     else
         ImGui::TextDisabled("%s", st.release.c_str());
+    if (!SettingsUI_NotSaved().empty())
+    {
+        ImGui::SameLine();
+        ImGui::TextColored(ImVec4(0.95f, 0.5f, 0.4f, 1), "  |  The last change of a setting wasn't saved");
+        if (ImGui::IsItemHovered()) ImGui::SetTooltip("%s can't be written. Is it read-only, or the disk full?", SettingsUI_NotSaved().c_str());
+    }
     if (Library_Scanning())
     {
         ImGui::SameLine();
