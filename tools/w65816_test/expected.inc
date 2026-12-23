@@ -8,6 +8,9 @@
 // These numbers were made by the interpreter that passes all 5,080,400 of SingleStepTests/65816 307c63f.
 // Dec 23 2026: the five for C8 to CB are new. WAI goes on one cycle later after an interrupt that comes while it waits, as in
 // bsnes and MesenCE; its 20,000 published tests still pass.
+// Dec 23 2026, later: the 17 numbers of NOP, INX, TAX, CLC, ASL A, XCE and their like, and WDM, in each of the 5 modes, and the one
+// of A0 to A3 in emulation, changed: the last cycle before an interrupt is a read, WDM reads its operand, (d,X) in emulation
+// stays in its page (commit "65816: three faults that free homebrew showed").
 static const uint32_t kExpected[5 * 64] = {
 0xDE446C9D, 0x55F98FD4, 0x261CD238, 0xEBC2D06F, 0xC5EFD7B5, 0x78AC67C0, 0x2D325DE5, 0x0954E068,
 0x438084A0, 0x194012AF, 0x3352210C, 0x72A8004F, 0xC91C913B, 0xC2BA1D0D, 0xA92AD9FA, 0x716A5600,
