@@ -1082,7 +1082,7 @@ class ArmFunctions(unittest.TestCase):
         self.assertNotIn((0x1010, False), program.functions)
         self.assertEqual([f.bad for f in program.functions.values() if f.bad], [])
 
-    def test_exception_table_names_an_arm_function_that_never_returns(self):
+    def test_exception_table_names_an_arm_function_on_v6k_and_v7a(self):
         """The other way round: an ARM function that never returns. Its first word read as Thumb is an instruction and a jump a few bytes back,
         which looks like an end, but isn't a return (11 of 85 such functions built for the 3DS's processor were taken for Thumb)"""
         code = bytearray(b'\xFF' * 0xC0)
