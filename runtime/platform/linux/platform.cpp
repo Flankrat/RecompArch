@@ -37,6 +37,7 @@
 #include <ctime>
 #include <fstream>
 #ifdef __APPLE__
+#include "../macos/app_bundle.h"
 #include <pthread/qos.h>
 #include <sys/sysctl.h>
 #else
@@ -66,8 +67,13 @@ void Platform_Init(int count, char** values)
     // one SDL looks for an installed Vulkan by itself. SDL_VULKAN_LIBRARY in the environment wins.
     {
         std::error_code ec;
-        const fs::path vulkan = Platform_ExeDir() / "libMoltenVK.dylib";
+        const fs::path programDir = Platform_SelfPath().parent_path();
+        const bool inBundle = !AppBundle_Resources(programDir).empty();
+        const fs::path vulkan = (inBundle ? AppBundle_Frameworks(programDir) : programDir) / "libMoltenVK.dylib";
         if (fs::exists(vulkan, ec)) SDL_SetHintWithPriority(SDL_HINT_VULKAN_LIBRARY, vulkan.c_str(), SDL_HINT_DEFAULT);
+        // Nothing may be written into an app bundle, its signature covers every file: the build
+        // kit's Python (a child of this program) leaves its compiled scripts out
+        if (inBundle) setenv("PYTHONDONTWRITEBYTECODE", "1", 1);
     }
 #else
     // dxvk-native finds its window through SDL3 (unless the user chose otherwise).
@@ -471,10 +477,14 @@ fs::path Platform_ExeDir()
 #ifdef __ANDROID__
     return Android_AppDir();
 #else
-    // The folder of the running program (the current folder if that can't be found).
+    // The folder of the running program (the current folder if that can't be found). In a macOS app
+    // bundle: Contents/Resources, where the files lie that are beside the program elsewhere.
     static const fs::path dir = [] {
         std::error_code ec;
         const fs::path exe = Platform_SelfPath();
+#ifdef __APPLE__
+        if (const fs::path resources = AppBundle_Resources(exe.parent_path()); !resources.empty()) return resources;
+#endif
         return exe.empty() ? fs::current_path(ec) : exe.parent_path();
     }();
     return dir;
@@ -504,10 +514,16 @@ fs::path Platform_UserDir()
     return Android_AppDir();
 #else
     // Next to the program when that is writable and it is no AppImage (which is read-only);
-    // else the user's data folder.
+    // else the user's data folder. Never inside a macOS app bundle, even where it can be written
+    // to: that would break its signature, and an update, which replaces the app, would take the
+    // player's games and saves with it.
     static const fs::path dir = [] {
         fs::path exeDir = Platform_ExeDir();
-        if (!getenv("APPIMAGE") && access(exeDir.c_str(), W_OK) == 0) return exeDir;
+        bool portable = !getenv("APPIMAGE");
+#ifdef __APPLE__
+        if (!AppBundle_Resources(Platform_SelfPath().parent_path()).empty()) portable = false;
+#endif
+        if (portable && access(exeDir.c_str(), W_OK) == 0) return exeDir;
 #ifdef __APPLE__
         const fs::path base = XdgDir("XDG_DATA_HOME", "Library/Application Support");
 #else

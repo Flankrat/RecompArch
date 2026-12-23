@@ -16,8 +16,10 @@
 //    program's stand-ins when they were recorded; they equal the earlier stand-ins' answers). To record
 //    new text after a change on purpose, run with PLATFORM_TEST_SAVE_COMPAT / _WFOPEN / _KEYS set to a
 //    file name and copy that file's text into the .inc file (between R"golden( and )golden").
+//  * macos/app_bundle.h, on every system: which folders count as an app bundle's;
 // The Windows CNG failure paths (create / hash / finish failing) are in recomparch_cng_test.
 // Usage: recomparch_platform_test (no arguments). Prints each failed check; exits non-zero if any failed.
+#include "platform/macos/app_bundle.h"
 #include "platform/md5.h"
 #include "platform/sdl_gamepad.h"
 #include "platform/sha1.h"
@@ -521,10 +523,23 @@ static const char kKeysGolden[] =
     ;
 #endif   // !_WIN32
 
+// Which program folders are an app bundle's, and where its files are then
+static void AppBundleTests()
+{
+    CHECK(AppBundle_Resources("/Applications/RecompArch.app/Contents/MacOS") == fs::path("/Applications/RecompArch.app/Contents/Resources"));
+    CHECK(AppBundle_Resources("/Users/a b/My Copy.app/Contents/MacOS") == fs::path("/Users/a b/My Copy.app/Contents/Resources"));
+    CHECK(AppBundle_Frameworks("/Applications/RecompArch.app/Contents/MacOS") == fs::path("/Applications/RecompArch.app/Contents/Frameworks"));
+    // a plain folder, a build folder, a folder that only looks a little like one, a place deeper inside
+    for (const char* no : { "/home/me/RecompArch", "/src/out", "", "/", "MacOS", "/x/Contents/MacOS", "/x/RecompArch/Contents/MacOS",
+                            "/x/RecompArch.app/MacOS", "/x/RecompArch.app/Contents/Resources", "/x/RecompArch.app/Contents/MacOS/sub" })
+        CHECK(AppBundle_Resources(no).empty());
+}
+
 int main()
 {
     const fs::path base = FreshTestRoot("recomparch_platform_test");
     SdlGamepadTests();
+    AppBundleTests();
     HashTests(base / "hash");
 #ifndef _WIN32
     const std::string w = (base / "compat").string();
