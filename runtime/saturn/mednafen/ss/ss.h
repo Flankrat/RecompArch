@@ -26,6 +26,8 @@
 
 #include <trio/trio.h>
 
+#include "../../sh2_code.h"	// (sh7095.h needs it, and is included inside the namespace)
+
 using namespace Mednafen;
 
 namespace MDFN_IEN_SS

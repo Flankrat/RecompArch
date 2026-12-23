@@ -182,7 +182,7 @@ void Open(const Config& config, const Callbacks& callbacks)
  CartNV_SaveDelay = 0;
 
  {              // the console's clock shows the computer's time
-  const time_t now = time(nullptr);
+  const time_t now = config.clock ? (time_t)config.clock : time(nullptr);
   const struct tm* local = localtime(&now);
 
   if(local)
@@ -195,6 +195,8 @@ void Open(const Config& config, const Callbacks& callbacks)
  s_was_interlaced = false;
  s_open = true;
 }
+
+bool UseCode(const SatLibrary* code) { return RA_CodeUse(code); }
 
 void Start(const Program& program)
 {
@@ -220,6 +222,7 @@ void Start(const Program& program)
  for(const Program::Part& part : program.parts)
   for(size_t i = 0; i < part.data.size(); i++)
    Poke(part.address + (uint32)i, part.data[i]);
+ RA_CodeReset();
 }
 
 void RunFrame(Frame& out)
@@ -313,5 +316,63 @@ void SetPad(unsigned port, bool connected, uint16_t buttons)
 void SetMultitap(unsigned socket, bool on) { if(socket < 2) SMPC_SetMultitap(socket, on); }
 
 uint8_t Peek(uint32_t address) { const uint8* p = RamByte(address); return p ? *p : 0; }
-void Poke(uint32_t address, uint8_t value) { if(uint8* p = RamByte(address)) *p = value; }
+void Poke(uint32_t address, uint8_t value)
+{
+ if(uint8* p = RamByte(address))
+ {
+  *p = value;
+  RA_CodeWrite((address & 0x1FFFFFFF) >= 0x06000000, address & 0xFFFFF, 1);
+ }
+}
+
+Counts CountInstructions()
+{
+ return { { CPU[0].compiled, CPU[1].compiled }, { CPU[0].interpreted, CPU[1].interpreted } };
+}
+
+uint64_t StateHash()
+{
+ uint64 h = 0xCBF29CE484222325ULL;
+ const auto add = [&h](const void* data, size_t size)
+ {
+  const uint8* p = (const uint8*)data;
+
+  for(; size >= 8; size -= 8, p += 8)
+  {
+   uint64 v;
+
+   memcpy(&v, p, 8);
+   h = (h ^ v) * 0x9E3779B97F4A7C15ULL;
+   h ^= h >> 29;
+  }
+  while(size--)
+   h = (h ^ *p++) * 0x100000001B3ULL;
+ };
+
+ add(WorkRAML, sizeof(WorkRAML));
+ add(WorkRAMH, sizeof(WorkRAMH));
+ add(&SH7095_mem_timestamp, sizeof(SH7095_mem_timestamp));
+ for(unsigned n = 0; n < 2; n++)
+ {
+  SH7095& c = CPU[n];
+  const uint32 left = c.left_at, id = c.Pipe_ID, next = c.Pipe_IF;
+
+  if(left)	// (as the interpreter would have it)
+   RaHandOver(c, *ra_pieces[ra_running[n]].code);
+  c.Pipe_IF = (uint16)c.Pipe_IF;
+  add(c.R, sizeof(c.R));
+  add(&c.PC, sizeof(c.PC));
+  add(c.CtrlRegs, sizeof(c.CtrlRegs));
+  add(c.SysRegs, sizeof(c.SysRegs));
+  const int32 clocks[] = { c.timestamp, c.MA_until, c.MM_until, c.write_finish_timestamp, (int32)c.EPending, (int32)c.Pipe_ID, (int32)c.Pipe_IF };
+  add(clocks, sizeof(clocks));
+  add(c.WB_until, sizeof(c.WB_until));
+  add(c.Cache, sizeof(c.Cache));
+  add(c.Cache_LRU, sizeof(c.Cache_LRU));
+  c.left_at = left;
+  c.Pipe_ID = id;
+  c.Pipe_IF = next;
+ }
+ return h;
+}
 }

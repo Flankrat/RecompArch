@@ -26,7 +26,9 @@
 #include <mednafen/general.h>
 #include <mednafen/mempatcher.h>
 
+#include <algorithm>
 #include <bitset>
+#include <vector>
 
 #include <trio/trio.h>
 
@@ -102,6 +104,15 @@ static bool NeedEmuICache;
 static const uint8 BRAM_Init_Data[0x10] = { 0x42, 0x61, 0x63, 0x6b, 0x55, 0x70, 0x52, 0x61, 0x6d, 0x20, 0x46, 0x6f, 0x72, 0x6d, 0x61, 0x74 };
 
 enum : uint32 { RA_BIOS_CALL = 0x000FFFF0 };
+// compiled code in work RAM (runtime/saturn/sh2_run.inc): every write to work RAM calls RA_CodeWrite afterwards
+enum : unsigned { RA_CODE_PAGE = 6 };
+static uint8 RA_CodeLive[2][0x100000 >> RA_CODE_PAGE];
+static void RA_CodeWritten(unsigned ram, uint32 offset, unsigned size);
+static INLINE void RA_CodeWrite(unsigned ram, uint32 offset, unsigned size)
+{
+ if(MDFN_UNLIKELY(RA_CodeLive[ram][offset >> RA_CODE_PAGE]))
+  RA_CodeWritten(ram, offset, size);
+}
 static void RA_BiosCallWrite(uint32 A, uint32 DB);
 static void SaveBackupRAM(void);
 static void LoadBackupRAM(void);
@@ -217,7 +228,10 @@ static INLINE void BusRW_DB_CS0(const uint32 A, uint32& DB, const bool BurstHax,
   }
 
   if(IsWrite)
+  {
    ne16_wbo_be<T>(WorkRAML, A & 0xFFFFF, DB >> (((A & 1) ^ (2 - sizeof(T))) << 3));
+   RA_CodeWrite(0, A & 0xFFFFF, sizeof(T));
+  }
   else
    DB = (DB & 0xFFFF0000) | ne16_rbo_be<uint16>(WorkRAML, A & 0xFFFFE);
 
@@ -374,6 +388,8 @@ static INLINE void BusRW_DB_CS3(const uint32 A, uint32& DB, const bool BurstHax,
   ne16_rwbo_be<uint32, IsWrite>(WorkRAMH, A & 0xFFFFC, &DB);
  else
   ne16_wbo_be<T>(WorkRAMH, A & 0xFFFFF, DB >> (((A & 3) ^ (4 - sizeof(T))) << 3));
+ if(IsWrite)
+  RA_CodeWrite(1, A & 0xFFFFF, sizeof(T));
 }
 
 //
@@ -691,6 +707,8 @@ void SS_RequestMLExit(void)
  next_event_ts = 0;
 }
 
+#include "../../sh2_run.inc"
+
 #if defined(__GNUC__) && !defined(__clang__)
  #pragma GCC push_options
  #pragma GCC optimize("O2,no-unroll-loops,no-peel-loops,no-crossjumping")
@@ -721,7 +739,10 @@ static INLINE int32 RunLoop_INLINE(EmulateSpecStruct* espec)
      DBG_CPUHandler<0>();
     }
 
-    CPU[0].Step<0, EmulateICache, DebugMode>();
+    if(!EmulateICache && !DebugMode)
+     RaStep<0>();
+    else
+     CPU[0].Step<0, EmulateICache, DebugMode>();
     CPU[0].DMA_BusTimingKludge();
 
     if(EmulateICache)
@@ -738,7 +759,10 @@ static INLINE int32 RunLoop_INLINE(EmulateSpecStruct* espec)
       if(DebugMode)
        DBG_CPUHandler<1>();
 
-      CPU[1].Step<1, false, DebugMode>();
+      if(!DebugMode)
+       RaStep<1>();
+      else
+       CPU[1].Step<1, false, DebugMode>();
      }
     }
 

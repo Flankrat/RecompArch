@@ -22,7 +22,7 @@
 #ifndef __MDFN_SH7095_H
 #define __MDFN_SH7095_H
 
-class SH7095 final
+class SH7095 final : public saturn::Sh2	// (the registers and the pipeline: runtime/saturn/sh2_code.h)
 {
  public:
 
@@ -73,25 +73,7 @@ class SH7095 final
  NO_CLONE NO_INLINE void RunSlaveUntil_Debug(sscpu_timestamp_t bound_timestamp) MDFN_COLD;
 
  //private:
- uint32 R[16];
- uint32 PC;
-
- // Control registers
- union
- {
-  struct
-  {
-   uint32 SR;
-   uint32 GBR;
-   uint32 VBR;
-  };
-  uint32 CtrlRegs[3];
- };
-
- sscpu_timestamp_t timestamp;
- sscpu_timestamp_t MA_until;
- sscpu_timestamp_t MM_until;
- sscpu_timestamp_t write_finish_timestamp;
+ bool was_reset;	// for compiled code (sh2_run.inc)
 
  INLINE void SetT(bool new_value) { SR &= ~1; SR |= new_value; }
  INLINE bool GetT(void) { return SR & 1; }
@@ -101,18 +83,6 @@ class SH7095 final
  INLINE bool GetM(void) { return (bool)(SR & 0x200); }
  INLINE void SetQ(bool new_q) { SR = (SR &~ 0x100) | (new_q << 8); }
  INLINE void SetM(bool new_m) { SR = (SR &~ 0x200) | (new_m << 9); }
-
- // System registers
- union
- {
-  struct
-  {
-   uint32 MACH;
-   uint32 MACL;
-   uint32 PR;
-  };
-  uint32 SysRegs[3];
- };
 
  INLINE uint64 GetMAC64(void) { return MACL | ((uint64)MACH << 32); }
  INLINE void SetMAC64(uint64 nv) { MACL = nv; MACH = nv >> 32; }
@@ -131,8 +101,6 @@ class SH7095 final
  enum { EPENDING_PEXBITS_SHIFT = 16 };
  enum { EPENDING_OP_OR = 0xFF000000 };
 
- uint32 EPending;
-
  INLINE void SetPEX(const unsigned which)
  {
   EPending |= (1U << (which + EPENDING_PEXBITS_SHIFT));
@@ -146,9 +114,6 @@ class SH7095 final
   if(!(EPending & (0xFF << EPENDING_PEXBITS_SHIFT)))
    EPending = 0;
  }
-
- uint32 Pipe_ID;
- uint32 Pipe_IF;
 
  enum
  {
@@ -208,8 +173,6 @@ class SH7095 final
 
  void RecalcMRWFP_0(void);
  void RecalcMRWFP_1_7(void);
-
- sscpu_timestamp_t WB_until[16];
 
  //
  //

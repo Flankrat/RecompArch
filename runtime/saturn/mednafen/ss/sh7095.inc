@@ -2938,6 +2938,8 @@ void NO_INLINE SH7095::Reset(bool power_on_reset, bool from_internal_wdt)
  SetPEX(power_on_reset ? PEX_POWERON : PEX_RESET);
  Pipe_ID = EPending;
  ResumePoint = nullptr;
+ left_at = 0;
+ was_reset = true;
 }
 
 void NO_INLINE SH7095::INTC_Reset(void)

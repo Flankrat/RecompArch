@@ -1540,6 +1540,7 @@ static INLINE void DMA_Write(DMALevelS* d, uint32 DB)
  else
  {
   ne16_wbo_be<T>(WorkRAMH, A & 0xFFFFF, DB >> (((A & 3) ^ (4 - sizeof(T))) << 3));
+  RA_CodeWrite(1, A & 0xFFFFF, sizeof(T));
  }
 
  SCU_DMA_TimeCounter -= WriteOverhead;
@@ -1707,7 +1708,10 @@ static uint32_t DSP_Read32(void*, uint32_t addr, int32_t* until)
 static void DSP_Write32(void*, uint32_t addr, uint32_t value, int32_t* until)
 {
  if(addr >= 0x06000000)
+ {
   ne16_wbo_be<uint32>(WorkRAMH, addr & 0xFFFFC, value);
+  RA_CodeWrite(1, addr & 0xFFFFC, 4);
+ }
  else
   ABus_Write_DB32<uint32>(addr, value, NULL, until);
 }

@@ -1,9 +1,14 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // recomparch_saturn_machine_test: the whole Saturn (runtime/saturn) without a window, on programs made here with the
 // small assembler: the BIOS replacement's services, interrupts, both processors, the 68000, sound, both picture chips,
-// pads, backup memory. No console file, no game. Usage: recomparch_saturn_machine_test [program file [frames [out.ppm]]]
+// pads, backup memory. No console file, no game.
+// Usage: recomparch_saturn_machine_test [program file [frames [out.ppm]]]
+//        recomparch_saturn_machine_test --compare CODE_LIBRARY program file [frames [cartridge MB]]
+// The second runs the program twice, in the interpreter and with its compiled code (tools/saturn_sh2.py --library), and
+// compares after every frame: registers, clocks, caches, memory, instruction counts, picture and sound.
 #include "family/family.h"
 #include "saturn/saturn.h"
+#include "saturn/sh2_code.h"
 #include "saturn/sh2_asm.h"
 
 #include <algorithm>
@@ -21,6 +26,12 @@
 #include <string>
 #include <thread>
 #include <vector>
+#ifdef _WIN32
+#define NOMINMAX
+#include <windows.h>
+#else
+#include <dlfcn.h>
+#endif
 
 extern "C" const RaFamily* ra_family_get(uint32_t host_abi);
 
@@ -466,12 +477,98 @@ int Play(const char* file, int frames, const char* picture)
     return 0;
 }
 
+const saturn::SatLibrary* LoadCode(const char* file)
+{
+    using Get = const saturn::SatLibrary* (*)();
+#ifdef _WIN32
+    const HMODULE module = LoadLibraryA(file);
+    const Get get = module ? reinterpret_cast<Get>(GetProcAddress(module, "saturn_code")) : nullptr;
+#else
+    void* module = dlopen(file, RTLD_NOW | RTLD_LOCAL);
+    if (!module) std::printf("%s\n", dlerror());
+    const Get get = module ? reinterpret_cast<Get>(dlsym(module, "saturn_code")) : nullptr;
+#endif
+    return get ? get() : nullptr;
+}
+
+uint64_t HashOf(const void* data, size_t size, uint64_t h = 0xCBF29CE484222325ull)
+{
+    for (const uint8_t* p = static_cast<const uint8_t*>(data); size--; p++) h = (h ^ *p) * 0x100000001B3ull;
+    return h;
+}
+
+// What a frame leaves behind.
+struct Trace { uint64_t state, first, second, picture, sound; double seconds; };
+
+std::vector<Trace> Record(const saturn::Program& p, const saturn::Config& config, const saturn::SatLibrary* code, int frames, saturn::Counts& counts, double& took)
+{
+    g_saves.clear();
+    saturn::Open(config, TestCallbacks());
+    if (!saturn::UseCode(code)) { std::printf("the compiled code is for another version\n"); std::exit(1); }
+    saturn::Start(p);
+    std::vector<Trace> out;
+    took = 0;
+    for (int i = 0; i < frames; i++)
+    {
+        saturn::SetPad(0, true, i % 120 >= 60 && i % 120 < 66 ? saturn::kA : i % 97 < 9 ? saturn::kRight : i % 89 < 7 ? saturn::kStart : 0);
+        saturn::Frame f;
+        const auto begin = std::chrono::steady_clock::now();
+        saturn::RunFrame(f);
+        took += std::chrono::duration<double>(std::chrono::steady_clock::now() - begin).count();
+        const saturn::Counts c = saturn::CountInstructions();
+        uint64_t picture = f.width << 16 | f.height;
+        for (uint32_t y = 0; y < f.height; y++) picture = HashOf(f.pixels + y * f.pitch, f.width * 4, picture);
+        out.push_back({ saturn::StateHash(), c.compiled[0] + c.interpreted[0], c.compiled[1] + c.interpreted[1], picture,
+                        HashOf(f.sound, f.sound_frames * 4), f.seconds });
+    }
+    counts = saturn::CountInstructions();
+    saturn::Close();
+    return out;
+}
+
+int Compare(const char* library, const char* file, int frames, int cartridge)
+{
+    std::ifstream in(file, std::ios::binary);
+    const std::vector<uint8_t> bytes((std::istreambuf_iterator<char>(in)), {});
+    saturn::Program p;
+    std::string error;
+    if (!saturn::ReadProgram(bytes, p, error)) { std::printf("%s: %s\n", file, error.c_str()); return 1; }
+    const saturn::SatLibrary* code = LoadCode(library);
+    if (!code) { std::printf("%s: no compiled code in it\n", library); return 1; }
+    saturn::Config config;
+    config.clock = 1000000000;
+    config.cartridge_mb = cartridge;
+    saturn::Counts plain, mixed;
+    double plain_time, mixed_time;
+    const std::vector<Trace> a = Record(p, config, nullptr, frames, plain, plain_time), b = Record(p, config, code, frames, mixed, mixed_time);
+    for (int i = 0; i < frames; i++)
+    {
+        const std::pair<const char*, bool> same[] = { { "state", a[i].state == b[i].state }, { "first processor's count", a[i].first == b[i].first },
+            { "second processor's count", a[i].second == b[i].second }, { "picture", a[i].picture == b[i].picture }, { "sound", a[i].sound == b[i].sound },
+            { "time", a[i].seconds == b[i].seconds } };
+        std::string wrong;
+        for (const auto& [what, ok] : same) if (!ok) wrong += std::string(wrong.empty() ? "" : ", ") + what;
+        if (wrong.empty()) continue;
+        std::printf("DIFFERENT in frame %d: %s\n  instructions %llu / %llu and %llu / %llu\n", i, wrong.c_str(), (unsigned long long)a[i].first,
+                    (unsigned long long)b[i].first, (unsigned long long)a[i].second, (unsigned long long)b[i].second);
+        return 1;
+    }
+    std::printf("EQUAL: %d frames\n", frames);
+    for (int n = 0; n < 2; n++)
+        std::printf("  processor %d: %llu instructions, %.3f %% of them compiled\n", n + 1, (unsigned long long)(mixed.compiled[n] + mixed.interpreted[n]),
+                    100.0 * mixed.compiled[n] / std::max<uint64_t>(1, mixed.compiled[n] + mixed.interpreted[n]));
+    std::printf("  ms a frame: %.3f interpreted, %.3f compiled\n", plain_time * 1000 / frames, mixed_time * 1000 / frames);
+    return 0;
+}
+
 } // namespace
 
 int main(int argc, char** argv)
 {
     try
     {
+        if (argc > 3 && !std::strcmp(argv[1], "--compare"))
+            return Compare(argv[2], argv[3], argc > 4 ? std::max(1, std::atoi(argv[4])) : 300, argc > 5 ? std::atoi(argv[5]) : 0);
         if (argc > 1) return Play(argv[1], argc > 2 ? std::max(1, std::atoi(argv[2])) : 300, argc > 3 ? argv[3] : nullptr);
         TestReader();
         TestMachine(false);
