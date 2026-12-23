@@ -3,6 +3,7 @@
 // support built into SDL3.
 #include "../image.h"
 #include <SDL3/SDL.h>
+#include <cstdio>
 #include <cstring>
 
 void Image_Init()
@@ -40,8 +41,21 @@ bool Image_SavePNG(const std::filesystem::path& destinationFile, uint32_t column
     // spoil the good one that was there before. (rename replaces an older file in one step.)
     std::filesystem::path part = destinationFile;
     part += ".part";
-    bool ok = SDL_SavePNG(s, part.c_str());
+    // The PNG is made in memory and written out here, not with SDL_SavePNG: SDL (3.4.18, SDL_stb.c)
+    // takes a short write as success, so on a full disk a big PNG would be cut off, reported saved and
+    // renamed over the good file. Here every byte count and the close are checked.
+    SDL_IOStream* mem = SDL_IOFromDynamicMem();
+    bool ok = mem && SDL_SavePNG_IO(s, mem, false);
     SDL_DestroySurface(s);
+    if (ok)
+    {
+        const void* data = SDL_GetPointerProperty(SDL_GetIOProperties(mem), SDL_PROP_IOSTREAM_DYNAMIC_MEMORY_POINTER, nullptr);
+        const Sint64 size = SDL_TellIO(mem);
+        FILE* f = std::fopen(part.c_str(), "wb");
+        ok = f && data && size > 0 && std::fwrite(data, 1, (size_t)size, f) == (size_t)size;
+        if (f) ok = (std::fclose(f) == 0) && ok;   // the close writes what was still buffered: checked too
+    }
+    if (mem) SDL_CloseIO(mem);
     std::error_code ec;
     if (ok) std::filesystem::rename(part, destinationFile, ec);
     ok = ok && !ec;

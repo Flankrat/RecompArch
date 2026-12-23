@@ -15,10 +15,23 @@
 #include <cstdint>
 #include <cstdio>
 #include <filesystem>
+#include <fstream>
+#include <iterator>
 #include <string>
 #include <vector>
+#ifndef _WIN32
+#include <csignal>
+#include <sys/resource.h>
+#endif
 
 namespace fs = std::filesystem;
+
+// The whole file as bytes ("" if it can't be read)
+static std::string ReadWholeFile(const fs::path& file)
+{
+    std::ifstream in(file, std::ios::binary);
+    return std::string(std::istreambuf_iterator<char>(in), std::istreambuf_iterator<char>());
+}
 
 // 4 x 1 pixels: red, green, blue, and 10 20 30 at half opacity (R, G, B, A bytes, as PNG stores them;
 // the data block holds them uncompressed: ff 00 00 ff, 00 ff 00 ff, 00 00 ff ff, 10 20 30 80)
@@ -101,6 +114,42 @@ int main()
     CHECK(!Image_SavePNG(base / "taken.png", 1, 1, &pixel));
     CHECK(fs::is_directory(base / "taken.png"));
     CHECK(!fs::exists(base / "taken.png.part"));
+
+    // the point of the ".part" file: a save that fails leaves the older file whole. A folder holds the
+    // ".part" name, so the new file can't be written; a writer that writes straight to the name would
+    // spoil "KEEP"
+    WriteHostFile(base / "f.png", "KEEP");
+    fs::create_directories(base / "f.png.part");
+    WriteHostFile(base / "f.png.part" / "inside", "x");
+    CHECK(!Image_SavePNG(base / "f.png", 1, 1, &pixel));
+    CHECK(ReadWholeFile(base / "f.png") == "KEEP");
+    CHECK(ReadWholeFile(base / "f.png.part" / "inside") == "x");
+
+#ifndef _WIN32
+    // a full disk: the PNG (about 4 MB of noise) can only be written in part. The file-size limit gives the
+    // write the same error as a full disk (EFBIG instead of ENOSPC); SIGXFSZ, which would end the program,
+    // is ignored for this. The save must fail, and the older file must keep its bytes.
+    {
+        const uint32_t side = 1024;
+        std::vector<uint32_t> noise((size_t)side * side);
+        uint32_t seed = 12345;
+        for (uint32_t& word : noise) word = seed = seed * 1664525u + 1013904223u;   // noise doesn't compress
+        WriteHostFile(base / "big.png", "KEEP");
+        rlimit old{};
+        getrlimit(RLIMIT_FSIZE, &old);
+        rlimit small = old;
+        small.rlim_cur = 1 << 20;   // 1 MB
+        if (old.rlim_cur != RLIM_INFINITY && old.rlim_cur < small.rlim_cur) small.rlim_cur = old.rlim_cur;
+        void (*oldHandler)(int) = std::signal(SIGXFSZ, SIG_IGN);
+        CHECK(setrlimit(RLIMIT_FSIZE, &small) == 0);
+        const bool saved = Image_SavePNG(base / "big.png", side, side, noise.data());
+        setrlimit(RLIMIT_FSIZE, &old);
+        std::signal(SIGXFSZ, oldHandler);
+        CHECK(!saved);
+        CHECK(ReadWholeFile(base / "big.png") == "KEEP");
+        CHECK(!fs::exists(base / "big.png.part"));
+    }
+#endif
 
     std::error_code ec;
     fs::remove_all(base, ec);
