@@ -1,0 +1,62 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Files and folders, by system call and through the library.
+#include "ps3.h"
+
+typedef struct { s32 mode, uid, gid; s64 accessed, modified, changed; u64 size, block; } __attribute__((packed)) Stat;
+static u8 data[100000], back[100000];
+
+static int test(int argc, char** argv)
+{
+    (void)argc;
+    (void)argv;
+    u32 f;
+    u64 n;
+    Stat s;
+    say_hex("folder", call(811, "/dev_hdd0/new", 0777));
+    say_hex("again", call(811, "/dev_hdd0/new", 0777));
+    say_hex("not there", call(801, "/dev_hdd0/new/file", 0, &f, 0, 0, 0));
+    say_hex("no such device", call(801, "/dev_nothing/file", 0, &f, 0, 0, 0));
+    say_hex("made", call(801, "/dev_hdd0/new/file", 01102, &f, 0666, 0, 0));
+    for (u32 k = 0; k < sizeof data; k++) data[k] = (u8)(k * 7 + (k >> 8));
+    say_hex("written", call(803, f, data, sizeof data, &n));
+    say_number("bytes", n);
+    say_hex("back to", call(818, f, 1000, 0, &n));
+    say_hex("read", call(802, f, back, 5000, &n));
+    u32 wrong = 0;
+    for (u32 k = 0; k < 5000; k++) wrong += back[k] != data[1000 + k];
+    say_number("wrong bytes", wrong);
+    call(818, f, -10, 2, &n);
+    say_number("ten before the end", n);
+    say_hex("read past it", call(802, f, back, 5000, &n));
+    say_number("got", n);
+    say_hex("closed", call(804, f));
+    say_hex("closed twice", call(804, f));
+    say_hex("described", call(808, "/dev_hdd0/new/file", &s));
+    say_number("size", s.size);
+    say_number("a file", (s.mode & 0170000) == 0100000);
+    call(808, "/dev_hdd0/new", &s);
+    say_number("a folder", (s.mode & 0170000) == 0040000);
+
+    s32 g;
+    say_hex("by library", (u32)fs_open("/dev_hdd0//./new/../new/file", 0, &g, 0, 0));
+    fs_read(g, back, 16, &n);
+    say_number("got", n);
+    say_hex("may not write", call(803, g, back, 16, &n));
+    say_hex("to nowhere", call(802, g, 0x1000, 16, &n));
+    fs_close(g);
+
+    say_hex("out of it", call(801, "/dev_hdd0/../../secret", 0, &f, 0, 0, 0));
+    say_hex("out of it too", call(801, "/dev_hdd0/..\\..\\secret", 0, &f, 0, 0, 0));
+    say_hex("not empty", call(813, "/dev_hdd0/new"));
+    say_hex("renamed", call(812, "/dev_hdd0/new/file", "/dev_hdd0/new/other"));
+    call(801, "/dev_hdd0/new/a", 0101, &f, 0666, 0, 0);
+    call(804, f);
+    say_hex("open folder", call(805, "/dev_hdd0/new", &f));
+    struct { u8 type, length; char name[256]; } e;
+    while (call(806, f, &e, &n) == 0 && n) say(e.type == 1 ? "folder " : "file "), say(e.name), say("\n");
+    say_hex("closed", call(807, f));
+    say_hex("gone", call(814, "/dev_hdd0/new/other") | call(814, "/dev_hdd0/new/a"));
+    say_hex("folder gone", call(813, "/dev_hdd0/new"));
+    say_hex("the disk itself", call(813, "/dev_hdd0"));
+    return 0;
+}

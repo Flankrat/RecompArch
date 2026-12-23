@@ -165,7 +165,7 @@ bool Config_SetDataIn(const std::string& path, const std::string& dataDir);
 // none, exactly as before there was this layer). The nearest wins: game, console, global. Each file
 // holds only what differs from the ones under it.
 void Config_UseLayered(const std::string& hubFile, const std::string& gameFile, const std::string& consoleFile = {});
-// The console's own settings on top of the global ones, to change them (Options > Consoles):
+// The console's own settings on top of the global ones, to change them (Options > Settings):
 // consoleFile becomes the file in use, made at the first change (its folder must be there)
 void Config_UseConsole(const std::string& hubFile, const std::string& consoleFile);
 bool Config_EditsConsole();
@@ -201,9 +201,38 @@ std::string Config_Family(const Config& c, const std::string& key);
 bool Config_SetFamily(const std::string& key, const std::string& value);
 bool Config_FamilyIsGameOverride(const std::string& key);
 void Config_FamilyResetToGlobal(const std::string& key);
-// The same for any line of the file, by its names in it ("[Video]", "vsync"): the value below it again, and the
-// line taken out. Writing the value below over it isn't enough: a line stays the file's own. False: not saved.
-bool Config_ResetLine(const std::string& section, const std::string& key);
+
+// A setting by its line in the file ("[Video]", "internal_scale"), as runtime/settings_table.h names it: its
+// value in c as the file writes it ("": no such line). Not for paths, which are written relative to a file.
+std::string Config_Line(const Config& c, const std::string& section, const std::string& key);
+// Sets it in g_config (not saved yet). False, and nothing changed, when the setting can't hold that value.
+bool Config_SetLine(const std::string& section, const std::string& key, const std::string& value);
+// While layered, as for the members above: whether it is the own one of the file in use, whether the value
+// below is the console's, and putting that one back (saved)
+bool Config_LineIsOwn(const std::string& section, const std::string& key);
+bool Config_LineBelowIsConsoles(const std::string& section, const std::string& key);
+bool Config_ResetLine(const std::string& section, const std::string& key);   // (false: not saved)
+// The value a console's games get, whatever file is in use; own: whether the console's file has one, or
+// it is the global one. Nothing is written, and the settings in use aren't touched.
+std::string Config_ConsolesLine(const std::string& hubFile, const std::string& consoleFile, const std::string& section,
+                                const std::string& key, bool* own = nullptr);
+// Sets it in the console's file, or takes it out there (value nullptr: the global one counts again). The
+// settings in use stay the ones in use, also with changes not saved yet, and get this one value where they lie
+// on top of that file. False, and nothing changed: not a value it can hold, or not written.
+bool Config_SetConsolesLine(const std::string& hubFile, const std::string& consoleFile, const std::string& section,
+                            const std::string& key, const std::string* value);
+
+// All of them at once, for a page that shows many: by section and key in small letters, each with whether
+// it is the file's own and, where it isn't, whether it is the console's
+struct ConfigLine
+{
+    std::string value;
+    bool own = false, consoles = false;
+};
+using ConfigLines = std::map<std::pair<std::string, std::string>, ConfigLine>;
+ConfigLines Config_Lines();
+// The same for a console's file, whatever file is in use
+ConfigLines Config_ConsolesLines(const std::string& hubFile, const std::string& consoleFile);
 
 // The whole config.ini text for c
 std::string Config_Text(const Config& c);

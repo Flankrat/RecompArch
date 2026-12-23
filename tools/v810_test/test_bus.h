@@ -21,6 +21,7 @@ typedef struct TestBus
     uint8_t* mem; /* 16 MB, low byte first (this file is for little-endian PCs) */
     BusAccess log[4096];
     uint32_t count;
+    uint32_t code_first, code_end; /* compiled code was made from what lies here (places in mem) */
 } TestBus;
 
 static inline void tb_note(V810* c, uint32_t a, uint32_t v, int write, int bytes)
@@ -45,7 +46,11 @@ static inline uint32_t tb_read(V810* c, uint32_t a, int bytes)
 }
 static inline void tb_write(V810* c, uint32_t a, uint32_t v, int bytes)
 {
-    memcpy(((TestBus*)c->user)->mem + (a & 0xFFFFFF), &v, (size_t)bytes);
+    TestBus* b = (TestBus*)c->user;
+    a &= 0xFFFFFF;
+    memcpy(b->mem + a, &v, (size_t)bytes);
+    if (a < b->code_end && a + (uint32_t)bytes > b->code_first)
+        c->code_changed = 1; /* running compiled code leaves before its next instruction */
     tb_note(c, a, v, 1, bytes);
 }
 static inline uint32_t tb_fetch(V810* c, uint32_t a)

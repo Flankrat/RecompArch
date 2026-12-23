@@ -9,10 +9,14 @@
 
 namespace cafe
 {
-// Calls the function at a guest address: recompiled, one of ours, or interpreted.
+// A call by the system of the function at a guest address: recompiled, one of ours, or interpreted. It has
+// to come back here: there is no function of the game around it that a jump could go on in.
 void CallGuest(PPCContext& cpu, uint32 address);
 // Runs code from espresso(cpu).target on until it returns, as a recompiled function does.
 void Interpret(PPCContext& __restrict cpu, uint8_t* __restrict base);
+// The rest of a function that a jump out of its callees goes on in (ppc_espresso.h ESPRESSO_CAME_BACK):
+// from cpu.lr until it returns. entrySp: what r1 was when it began.
+void GoOnAtLr(PPCContext& cpu, uint32 entrySp);
 // Addresses the interpreter was started at, for the next build of the game (each once)
 std::vector<uint32> InterpretedCode();
 

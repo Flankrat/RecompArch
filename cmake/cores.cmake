@@ -308,6 +308,7 @@ if(RECOMP_CORE_XBOX AND UNIX AND NOT ANDROID AND NOT APPLE)
             "-DCMAKE_RANLIB=${_llvm}/llvm-ranlib"
             "-DXBOXRECOMP_DIR=${_xboxrecomp_src}"
             "-DRECOMP_XBOX_OUT_DIR=${RECOMP_OUT_DIR}/cores/xbox"
+            "-DRECOMP_VULKAN_HEADERS=${vulkan_headers_SOURCE_DIR}/include"
             "-DRECOMP_GAMES=${_core_games}"
         LIST_SEPARATOR |
         BUILD_ALWAYS ON)
@@ -337,6 +338,7 @@ if(RECOMP_CORE_XBOX AND WIN32)
             ${_xbox_tools}
             "-DXBOXRECOMP_DIR=${_xboxrecomp_src}"
             "-DRECOMP_XBOX_OUT_DIR=${RECOMP_OUT_DIR}/cores/xbox"
+            "-DRECOMP_VULKAN_HEADERS=${vulkan_headers_SOURCE_DIR}/include"
             "-DRECOMP_GAMES=${_core_games}"
             "-DRECOMP_CORE_NO_GAMES=${_core_no_games}"
         LIST_SEPARATOR |

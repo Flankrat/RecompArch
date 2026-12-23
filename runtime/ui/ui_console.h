@@ -13,12 +13,15 @@
 
 #include <cstring>
 
-// The hub's Options > Configuration (the global settings) is being drawn: only what every console
+// The hub's Options > Settings (the global settings) is being drawn: only what every console
 // shares is shown; no game is the chosen one
 inline bool g_uiAllConsoles = false;
-// A console's page in Options > Consoles is being drawn (its id, "gc"): that console's settings, as
+// A console's page in Options > Settings is being drawn (its id, "gc"): that console's settings, as
 // for a game of it but with no game chosen; nullptr: not
 inline const char* g_uiConsole = nullptr;
+// A game's settings are being drawn: its console, which counts while the game itself isn't known (its code
+// isn't built yet); nullptr: not
+inline const char* g_uiGameConsole = nullptr;
 
 // the chosen game; in a one-game build that game even before it is installed
 inline const GameInfo* UiGame()
@@ -35,6 +38,7 @@ inline bool UiShows(bool buildHas, const char* console)
     if (!buildHas) return false;
     if (g_uiConsole) return strcmp(g_uiConsole, console) == 0;
     const GameInfo* g = UiGame();
+    if (!g && g_uiGameConsole && *g_uiGameConsole) return strcmp(g_uiGameConsole, console) == 0;
     return !g || Game_Is(g, console);
 }
 
@@ -46,18 +50,19 @@ inline bool UiGcWii() { return UiWii() || UiGameCube(); }
 inline const RomConsole* UiRom()
 {
     if (!AppInfo::kHasGameBoy) return nullptr;
-    if (!g_uiConsole) return RomConsole_Of(UiGame());
+    const char* console = g_uiConsole ? g_uiConsole : UiGame() ? nullptr : g_uiGameConsole;
+    if (!console || !*console) return RomConsole_Of(UiGame());
     for (size_t i = 0; const RomConsole* c = RomConsole_At(i); i++)
-        if (strcmp(c->console, g_uiConsole) == 0) return c;
+        if (strcmp(c->console, console) == 0) return c;
     return nullptr;
 }
 // a game of another core (Xbox 360, Xbox): its own program, settings partly from here
 inline bool UiExternal()
 {
     if (!AppInfo::kHasXbox360 && !AppInfo::kHasXbox) return false;
-    if (g_uiConsole)
+    if (const char* console = g_uiConsole ? g_uiConsole : UiGame() ? nullptr : g_uiGameConsole; console && *console)
     {
-        const ConsoleInfo* c = Console_Find(g_uiConsole);
+        const ConsoleInfo* c = Console_Find(console);
         return c && *c->family && !UiRom();
     }
     return Game_IsExternal(UiGame());

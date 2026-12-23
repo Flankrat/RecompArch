@@ -17,6 +17,10 @@
 //     and quotients and roots follow the divider's own digit rule.
 // Games were tuned on that hardware: collision tests, AI and recorded demos of some depend on the last
 // bit. So the functions here give the console's bits, not a close value.
+//
+// Everything here, in ee_ops.h and in vu_ops.h is `static`: a game's code may be built for this PC's processor
+// (AVX2 and later) and linked with code built for any PC. With plain `inline` functions the linker keeps one copy
+// for both, and that may be the one an older processor can't run.
 #pragma once
 #include <cstdint>
 
@@ -39,11 +43,11 @@ struct FloatResult
     uint8_t flags;
 };
 
-inline uint32_t FExponent(uint32_t x) { return (x >> 23) & 0xFF; }
-inline uint32_t FMantissa(uint32_t x) { return (x & 0x7FFFFF) | 0x800000; }
-inline bool FIsZero(uint32_t x) { return (x & FEXP) == 0; } // denormals count as zero
+static inline uint32_t FExponent(uint32_t x) { return (x >> 23) & 0xFF; }
+static inline uint32_t FMantissa(uint32_t x) { return (x & 0x7FFFFF) | 0x800000; }
+static inline bool FIsZero(uint32_t x) { return (x & FEXP) == 0; } // denormals count as zero
 
-inline FloatResult FPack(uint32_t sign, int32_t exponent, uint32_t mantissa24)
+static inline FloatResult FPack(uint32_t sign, int32_t exponent, uint32_t mantissa24)
 {
     if (exponent > 255)
         return {sign | FMAX, F_OVER};
@@ -52,7 +56,7 @@ inline FloatResult FPack(uint32_t sign, int32_t exponent, uint32_t mantissa24)
     return {sign | (uint32_t)exponent << 23 | (mantissa24 & 0x7FFFFF), F_OK};
 }
 
-inline FloatResult FAdd(uint32_t a, uint32_t b)
+static inline FloatResult FAdd(uint32_t a, uint32_t b)
 {
     if (FIsZero(a) || FIsZero(b))
     {
@@ -85,12 +89,12 @@ inline FloatResult FAdd(uint32_t a, uint32_t b)
     const uint32_t mantissa = (uint32_t)(top >= 23 ? sum >> (top - 23) : sum << (23 - top));
     return FPack(a & FSIGN, (int32_t)FExponent(a) + top - 47, mantissa);
 }
-inline FloatResult FSub(uint32_t a, uint32_t b) { return FAdd(a, b ^ FSIGN); }
+static inline FloatResult FSub(uint32_t a, uint32_t b) { return FAdd(a, b ^ FSIGN); }
 
 // The multiplier's array: b is taken three bits at a time (Booth's method), giving rows that are added
 // by carry-save adders. The hardware leaves out the lowest columns, so the carry out of them is
 // sometimes missing: then the product is one unit of bit 15 too small.
-inline uint32_t FBoothLow(uint32_t a, uint32_t b)
+static inline uint32_t FBoothLow(uint32_t a, uint32_t b)
 {
     struct Row
     {
@@ -125,7 +129,7 @@ inline uint32_t FBoothLow(uint32_t a, uint32_t b)
     return (t5.lo & ~0x7FFFu) + ((t5.hi + r7.negate) & ~0x7FFFu);
 }
 
-inline uint64_t FMulMantissa(uint32_t a, uint32_t b)
+static inline uint64_t FMulMantissa(uint32_t a, uint32_t b)
 {
     const uint64_t full = (uint64_t)a * b;
     // Shortcut (ours): the missing carry takes 0x8000 away. That reaches the 24 bits that are kept only
@@ -136,7 +140,7 @@ inline uint64_t FMulMantissa(uint32_t a, uint32_t b)
     return full - ((FBoothLow(a, b) ^ (uint32_t)full) & 0x8000);
 }
 
-inline FloatResult FMul(uint32_t a, uint32_t b)
+static inline FloatResult FMul(uint32_t a, uint32_t b)
 {
     const uint32_t sign = (a ^ b) & FSIGN;
     if (FIsZero(a) || FIsZero(b))
@@ -153,7 +157,7 @@ inline FloatResult FMul(uint32_t a, uint32_t b)
 
 // acc + a * b (or acc - a * b). acc_over: the accumulator itself came from an overflow; the unit
 // remembers that, and an overflow anywhere decides the result by itself.
-inline FloatResult FMulAdd(uint32_t acc, bool acc_over, uint32_t a, uint32_t b, bool subtract)
+static inline FloatResult FMulAdd(uint32_t acc, bool acc_over, uint32_t a, uint32_t b, bool subtract)
 {
     const FloatResult product = FMul(a, b);
     if (acc_over && !(product.flags & F_OVER))
@@ -169,13 +173,13 @@ struct FRemainder
 {
     uint32_t sum, carry;
 };
-inline int32_t FNextDigit(FRemainder r)
+static inline int32_t FNextDigit(FRemainder r)
 {
     const uint32_t low = (1u << 24) - 1;
     const int32_t estimate = (int32_t)(((r.sum & ~low) + r.carry) | (r.sum & low));
     return estimate >= (1 << 23) ? 1 : estimate < -(1 << 24) ? -1 : 0;
 }
-inline int32_t FStep(FRemainder& r, int32_t digit, uint32_t amount)
+static inline int32_t FStep(FRemainder& r, int32_t digit, uint32_t amount)
 {
     const uint32_t add = digit > 0 ? ~amount : digit < 0 ? amount : 0;
     r.carry += digit > 0;
@@ -186,7 +190,7 @@ inline int32_t FStep(FRemainder& r, int32_t digit, uint32_t amount)
     return following;
 }
 
-inline FloatResult FDiv(uint32_t a, uint32_t b)
+static inline FloatResult FDiv(uint32_t a, uint32_t b)
 {
     const uint32_t sign = (a ^ b) & FSIGN;
     if (FIsZero(b))
@@ -212,7 +216,7 @@ inline FloatResult FDiv(uint32_t a, uint32_t b)
 }
 
 // The root of |a|; F_INVALID says a was negative.
-inline FloatResult FSqrt(uint32_t a)
+static inline FloatResult FSqrt(uint32_t a)
 {
     const uint8_t flags = (a & FSIGN) ? F_INVALID : F_OK;
     if (FIsZero(a))
@@ -232,7 +236,7 @@ inline FloatResult FSqrt(uint32_t a)
     return {((root >> 2) & 0x7FFFFF) | ((FExponent(a) + 127) >> 1) << 23, flags};
 }
 
-inline FloatResult FRsqrt(uint32_t a, uint32_t b)
+static inline FloatResult FRsqrt(uint32_t a, uint32_t b)
 {
     const FloatResult root = FSqrt(b);
     FloatResult r = FDiv(a, root.v);
@@ -241,7 +245,7 @@ inline FloatResult FRsqrt(uint32_t a, uint32_t b)
 }
 
 // Comparing: as signed numbers, with every zero (and denormal) equal.
-inline int64_t FOrder(uint32_t x)
+static inline int64_t FOrder(uint32_t x)
 {
     if (FIsZero(x))
         return 0;
@@ -250,7 +254,7 @@ inline int64_t FOrder(uint32_t x)
 }
 
 // To a whole number: cut off, and the nearest end of the range when it doesn't fit.
-inline uint32_t FToInt(uint32_t x)
+static inline uint32_t FToInt(uint32_t x)
 {
     const int32_t e = (int32_t)FExponent(x) - 127;
     if (e < 0)
@@ -261,7 +265,7 @@ inline uint32_t FToInt(uint32_t x)
     return (x & FSIGN) ? 0u - v : v;
 }
 // From a whole number: cut off after 24 bits.
-inline uint32_t FFromInt(uint32_t x)
+static inline uint32_t FFromInt(uint32_t x)
 {
     if (x == 0)
         return 0;
