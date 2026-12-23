@@ -1,13 +1,16 @@
 // SPDX-License-Identifier: MIT (cores/xbox/LICENSE)
 /* recomparch_xbox_check: shows that the original Xbox core builds (the pinned compiler and the
    xboxrecomp runtime libraries) without any game, and checks the thread priorities of toolkit
-   patch 0011 (guest_priorities below). Prints a line a part and exits: 0 when all is well.
+   patch 0011 (guest_priorities below) and, on Windows, when patch 0022 shows a finished picture
+   (finished_frames). Prints a line a part and exits: 0 when all is well.
 
    (Until batch 8 it also read port 1 through the pad bridge when the bridge started it in a
    game's place; the bridge is retired: games get their controllers from the hub child's host,
    host/family.c, which recomparch_xbox_family_compile builds.) */
 #include <stdint.h>
+#include <stddef.h>
 #include <stdio.h>
+#include <stdlib.h>
 #ifdef _WIN32
 #include <windows.h>
 #endif
@@ -148,6 +151,62 @@ static void guest_priorities(void)
     check(!early_wake_is_kept(-2), "an early wake of a busy worker of lower priority is lost, as on the hardware");
 }
 
+#ifdef _WIN32
+/* Patch 0022: the window's thread shows a picture when it is finished, not at the next look of its own
+ * 16 ms clock. 60 pictures, 21 ms apart (no multiple of 16), each a colour of its own; the window stays
+ * hidden, and the hook that a host gets the pictures through says when each came. */
+extern int nv2a_console_fixes;
+void xbox_FramebufferSetPresentHook(int (*hook)(const uint32_t *, uint32_t, uint32_t), int hide_window);
+void xbox_FramebufferWindowSet(uint32_t va, uint32_t pitch);
+void xbox_FramebufferWindowStart(void);
+void xbox_FramebufferWindowPresent(uint32_t va, uint32_t pitch);
+ptrdiff_t xbox_GetMemoryOffset(void);
+#define PICTURES 60
+static volatile LONG64 s_came[PICTURES + 1];
+static LONG64 ticks(void) { LARGE_INTEGER t; QueryPerformanceCounter(&t); return t.QuadPart; }
+static int picture_came(const uint32_t *argb, uint32_t w, uint32_t h)
+{
+    const uint32_t n = argb[(size_t)w * h - 1] & 0xFF;
+    if (n <= PICTURES) InterlockedCompareExchange64(&s_came[n], ticks(), 0);
+    return 0;
+}
+static int by_size(const void *a, const void *b) { const double x = *(const double *)a, y = *(const double *)b; return (x > y) - (x < y); }
+
+static void finished_frames(void)
+{
+    double late[PICTURES];
+    LARGE_INTEGER hz;
+    LONG64 done[PICTURES + 1];
+    int i, k, came = 0;
+    /* (guest addresses have 32 bits: a piece of memory below 4 GB; the toolkit's guest memory isn't set up) */
+    uint32_t *fb = NULL;
+    uintptr_t at;
+    for (at = 0x20000000u; at < 0xF0000000u && !fb; at += 0x01000000u)
+        fb = (uint32_t *)VirtualAlloc((void *)at, 640 * 480 * 4, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE);
+    if (!fb || xbox_GetMemoryOffset() != 0) { check(0, "memory for a picture"); return; }
+    QueryPerformanceFrequency(&hz);
+    _putenv_s("RECOMP_FB_WINDOW", "1");
+    nv2a_console_fixes = 1;
+    xbox_FramebufferSetPresentHook(picture_came, 1);
+    xbox_FramebufferWindowSet((uint32_t)(uintptr_t)fb, 640 * 4);
+    xbox_FramebufferWindowStart();
+    Sleep(1000);                                /* (the window opens) */
+    for (i = 1; i <= PICTURES; i++) {
+        for (k = 0; k < 640 * 480; k++) fb[k] = 0xFF000000u | (uint32_t)i;
+        done[i] = ticks();
+        xbox_FramebufferWindowPresent((uint32_t)(uintptr_t)fb, 640 * 4);
+        Sleep(21);
+    }
+    Sleep(200);
+    for (i = 1; i <= PICTURES; i++)
+        if (s_came[i]) late[came++] = 1000.0 * (double)(s_came[i] - done[i]) / (double)hz.QuadPart;
+    qsort(late, (size_t)came, sizeof late[0], by_size);
+    printf("RecompArch Xbox core: %d of %d finished pictures shown, half of them within %.1f ms\n", came, PICTURES, came ? late[came / 2] : 0.0);
+    check(came >= PICTURES - 3, "nearly every finished picture is shown (patch 0022)");
+    check(came && late[came / 2] < 5.0, "a finished picture is shown at once (patch 0022)");
+}
+#endif
+
 int main(void)
 {
     /* (the input layer stays linked in: a game's program reads its controllers through it; on
@@ -160,5 +219,8 @@ int main(void)
     printf("RecompArch Xbox core: xboxrecomp libraries linked%s\n", get ? "" : " (no input layer)");
     guest_priorities();
     printf("RecompArch Xbox core: guest thread priorities %s\n", s_failed ? "FAILED" : "OK");
+#ifdef _WIN32
+    finished_frames();
+#endif
     return s_failed;
 }

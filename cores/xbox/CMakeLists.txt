@@ -142,6 +142,13 @@ if(NOT RECOMP_CORE_PLAYER_BUILD)
         target_link_libraries(recomparch_xbox_check PRIVATE d3d11 dxgi dxguid d3dcompiler ${RECOMP_XINPUT_LIB} winmm)
     endif()
     target_include_directories(recomparch_xbox_check PRIVATE "${XBOXRECOMP_DIR}/src/input" "${XBOXRECOMP_DIR}/src")
+    # The fixes of patches 0023 and 0024, on the two files they change alone
+    add_executable(recomparch_xbox_fixes_check selftest/console_fixes.c
+        "${XBOXRECOMP_DIR}/src/kernel/nv2a_pb_scan.c" "${XBOXRECOMP_DIR}/src/apu/apu_dsp.c")
+    target_include_directories(recomparch_xbox_fixes_check PRIVATE "${XBOXRECOMP_DIR}/src" "${XBOXRECOMP_DIR}/src/apu" "${XBOXRECOMP_DIR}/src/kernel")
+    if(NOT WIN32)
+        target_link_libraries(recomparch_xbox_fixes_check PRIVATE m)
+    endif()
 endif()
 # The console family library's own code and the boot compiled without any game too (CI has no
 # game): a change that breaks them is caught there, not only on a PC with a game set up. (Not
