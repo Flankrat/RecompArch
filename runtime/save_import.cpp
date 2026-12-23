@@ -31,6 +31,8 @@ std::string Lower(std::string s)
 
 std::vector<uint8_t> ReadFile(const fs::path& p)
 {
+    std::error_code ec;
+    if (!fs::is_regular_file(p, ec)) return {};   // (a folder opens as a file on Linux, and reading it throws)
     std::ifstream f(p, std::ios::binary);
     return std::vector<uint8_t>(std::istreambuf_iterator<char>(f), {});
 }
@@ -90,6 +92,16 @@ fs::path WiiDataFolder(const fs::path& source, const std::string& hex)
     return {};
 }
 
+// The first 4 characters of a game ID as every real one is: letters and digits. The code in
+// a save is whatever its file holds, and saves of games that aren't installed wait in a folder of
+// that name (SaveImport_All): any other code isn't a game's, and its save is left out.
+bool PlainGameCode(const std::string& code)
+{
+    return code.size() == 4 && std::all_of(code.begin(), code.end(), [](char c) {
+               return (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9');
+           });
+}
+
 // The Wii games (first 4 characters of their game IDs) a folder has saves of, as WiiDataFolder
 // finds them: the <hex> folders with a data folder, in any of those places
 std::vector<std::string> WiiSaveCodes(const fs::path& source)
@@ -101,7 +113,7 @@ std::vector<std::string> WiiSaveCodes(const fs::path& source)
         if (h.size() != 8 || !fs::is_directory(hexDir / "data", ec)) return;
         std::string code;
         for (size_t i = 0; i < 8; i += 2) code += (char)strtol(h.substr(i, 2).c_str(), nullptr, 16);
-        if (std::find(codes.begin(), codes.end(), code) == codes.end()) codes.push_back(code);
+        if (PlainGameCode(code) && std::find(codes.begin(), codes.end(), code) == codes.end()) codes.push_back(code);
     };
     if (Lower(U8(source.filename())) == "data") addHex(source.parent_path());
     addHex(source);
@@ -354,7 +366,7 @@ std::vector<std::string> GameCubeSaveCodes(const fs::path& source, std::string& 
     std::vector<std::string> notes;
     std::error_code ec;
     auto add = [&](const std::string& c) {
-        if (std::find(codes.begin(), codes.end(), c) == codes.end()) codes.push_back(c);
+        if (PlainGameCode(c) && std::find(codes.begin(), codes.end(), c) == codes.end()) codes.push_back(c);
     };
     auto takeFile = [&](const fs::path& p, bool alone) {
         std::vector<uint8_t> bytes = ReadFile(p);

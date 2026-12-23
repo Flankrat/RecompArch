@@ -68,13 +68,16 @@ jobs:
             libx11-dev libxext-dev libxrandr-dev libxcursor-dev libxi-dev libxss-dev libxtst-dev libxkbcommon-dev \
             libxfixes-dev libxinerama-dev libwayland-dev wayland-protocols libdecor-0-dev libegl-dev libgl-dev \
             libdrm-dev libgbm-dev libasound2-dev libpulse-dev libpipewire-0.3-dev libudev-dev libdbus-1-dev \
-            libibus-1.0-dev libusb-1.0-0-dev
+            libibus-1.0-dev libusb-1.0-0-dev mesa-vulkan-drivers
           # the Xbox 360 core's ReXGlue SDK on Linux (its getting-started list: GTK 3, X11-XCB,
           # the Wayland scanner) on top of the above
           sudo apt-get install -y libgtk-3-dev libx11-xcb-dev libwayland-bin
           # the original Xbox core's xboxrecomp runtime on Linux (from its tools/linux/install_deps.sh,
           # what the runtime libraries use: SDL2, OpenGL with libepoxy, OpenSSL)
           sudo apt-get install -y libsdl2-dev libgl1-mesa-dev libepoxy-dev libssl-dev
+          # tools/tests/test_ps3_translate.py: a PowerPC compiler for its own small programs, and QEMU to
+          # say what they should print (separate programs, for this test only)
+          sudo apt-get install -y gcc-powerpc64-linux-gnu qemu-user
 
       # The compiler: the LLVM release pinned in tools/fetch_toolchain.py, the same one that
       # builds the program on developers' PCs and in releases, and players' game code. Its
@@ -238,6 +241,10 @@ jobs:
 
       - name: recomparch_gecko_test
         run: out/recomparch_gecko_test
+      - name: recomparch_saturn_test
+        run: out/recomparch_saturn_test
+      - name: recomparch_saturn_machine_test
+        run: out/recomparch_saturn_machine_test
 
       - name: recomparch_wiimote_test
         run: out/recomparch_wiimote_test
@@ -254,6 +261,9 @@ jobs:
       - name: recomparch_kernel_test
         run: out/recomparch_kernel_test
 
+      - name: recomparch_cafe_test
+        run: out/recomparch_cafe_test
+
       - name: recomparch_hw_test
         run: out/recomparch_hw_test
 
@@ -266,27 +276,86 @@ jobs:
       - name: recomparch_patch_test
         run: out/recomparch_patch_test
 
+      # files damaged on purpose, and random damage for 40 seconds, through the program's readers
+      - name: recomparch_damaged_test
+        run: out/recomparch_damaged_test
+
+      - name: recomparch_fuzz
+        run: out/recomparch_fuzz --seconds 40
+
       - name: recomparch_app_rename_test
         run: out/recomparch_app_rename_test
+
+      - name: recomparch_update_test
+        run: out/recomparch_update_test out/RecompArch-Updater
 
       - name: recomparch_gamedll_test
         run: out/recomparch_gamedll_test
 
+      - name: recomparch_gb_test
+        run: out/recomparch_gb_test --instructions 200000
+
+      - name: recomparch_gb_family_test
+        run: out/recomparch_gb_family_test
+
+      - name: recomparch_retro_test
+        run: out/recomparch_retro_test
+
+      - name: recomparch_rom_test
+        run: out/recomparch_rom_test
+
+      - name: recomparch_v810_test
+        run: out/recomparch_v810_test
+
       - name: recomparch_m68k_test
         run: out/recomparch_m68k_test
+
+      - name: recomparch_z80_test
+        run: out/recomparch_z80_test
+
+      - name: recomparch_sega_test
+        run: out/recomparch_sega_test
 
       - name: recomparch_family_test
         run: out/recomparch_family_test
 
+      - name: recomparch_ps3_test
+        run: out/recomparch_ps3_test
+
+      - name: recomparch_save_backup_test
+        run: out/recomparch_save_backup_test
+
+      # (Linux: Mesa's software driver, installed with the build tools)
+      - name: recomparch_compositor_test
+        run: out/recomparch_compositor_test
+
+      - name: recomparch_ps2_test
+        run: out/recomparch_ps2_test
+
       - name: recomparch_platform_test
         run: out/recomparch_platform_test
+
+      - name: recomparch_image_test
+        run: out/recomparch_image_test
 
       - name: recomparch_minidump_test
         run: out/recomparch_minidump_test
 
+      # (nothing is sent anywhere: the report is caught in the test itself)
+      - name: recomparch_report_test
+        run: out/recomparch_report_test
+
       - name: recomparch_cng_test (Windows)
         if: runner.os == 'Windows'
         run: out/recomparch_cng_test
+
+      - name: recomparch_irq_test
+        run: out/recomparch_irq_test
+      - name: recomparch_irq_time_test
+        run: out/recomparch_irq_time_test
+
+      - name: recomparch_gx_fifo_test
+        run: out/recomparch_gx_fifo_test
 
       - name: recomparch_stack_test (Windows)
         if: runner.os == 'Windows'
@@ -294,6 +363,10 @@ jobs:
 
       - name: recomparch_renderer_test
         run: out/recomparch_renderer_test
+
+      # the generated shaders in GLSL, compiled with glslang (RECOMP_NATIVE_SHADERS)
+      - name: recomparch_native_shader_test
+        run: out/recomparch_native_shader_test data/shadercache
 
       - name: recomparch_motion_test
         run: out/recomparch_motion_test
@@ -456,7 +529,7 @@ jobs:
       - name: Build
         run: |
           for try in 1 2 3 4; do
-            cmake --build build/android --target RecompArch cores && exit 0
+            cmake --build build/android --target RecompArch cores recomparch_saturn && exit 0
             echo "::warning::build failed (try $try), retrying in 30 s"
             sleep 30
           done

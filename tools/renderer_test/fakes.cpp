@@ -3,6 +3,8 @@
 #include "fakes.h"
 #include "gx/gx_state.h"
 #include "gx/gx_stats.h"
+#include "gx/quad_shaders.h"
+#include "gx/shader_language.h"
 #include "gx/shadergen.h"
 #include "gx/ubershader.h"
 #include "gx/texture_decode.h"
@@ -77,6 +79,10 @@ bool g_isGameCube = true;
 uint8_t* g_base = (uint8_t*)((uintptr_t)fake::ram.data() - 0x80000000u);   // (PhysPtr adds 0x80000000)
 bool g_dumpTextures = false;
 bool g_pixelLighting = false, g_gxClipDistance = false, g_gxScalarTevMask = false;
+ShaderLanguage g_shaderLanguage = ShaderLanguage::HLSL;
+bool g_glslDualSource = true;
+bool NativeShadersWanted() { return false; }
+std::string QuadShaderText(const char* entry, uint32_t samples) { return std::format("// quad {} {}\n", entry, samples); }
 const char* g_interpModifier = "";
 bool g_gfxSampleShading = false;
 uint32_t g_viFieldCount = 0;
