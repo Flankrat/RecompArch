@@ -131,11 +131,24 @@ template <class C> size_t RestOfName(const std::vector<uint8_t>& d, size_t from)
     return count;
 }
 
+// The rest of a name from this byte on. A UTF-16 name cut off by the end of the dump in the middle of a
+// character leaves one byte that is no whole character: it goes too when it is a name's (its low half)
+template <class C> void HideRest(std::vector<uint8_t>& d, size_t from)
+{
+    const size_t n = RestOfName<C>(d, from), end = from + n * sizeof(C);
+    Hide<C>(d, from, n);
+    if (sizeof(C) == 2 && n < 256 && end + 1 == d.size() && d[end] >= 0x20) d[end] = '~';
+}
+
 // A user folder: all of it, and all of the name of another one that only starts the same (Max, Maxine)
 template <class C> void HideFolder(std::vector<uint8_t>& d, const std::basic_string<C>& folder)
 {
     for (size_t at = 0; at + sizeof(C) <= d.size(); at++)
-        if (const size_t n = MatchAt(d, at, folder)) Hide<C>(d, at, n + RestOfName<C>(d, at + n * sizeof(C)));
+        if (const size_t n = MatchAt(d, at, folder))
+        {
+            Hide<C>(d, at, n);
+            HideRest<C>(d, at + n * sizeof(C));
+        }
 }
 
 // A name: as a part of a path (next to a separator), or alone when it is long enough to be no accident
@@ -154,18 +167,26 @@ template <class C> void HideName(std::vector<uint8_t>& d, const std::basic_strin
     }
 }
 
-// <drive>:\Users\<name>, whoever it is (and Wine's Z:\home\<name>): the name
+// \Users\<name>, whoever it is and whatever stands before it (and Wine's \home\<name>): the name.
+// Nothing before it is asked for: a dump holds memory as it was, and a path's start can have been written
+// over by something else (a drive letter that is no letter any more, as recomparch_minidump_test found in
+// one Windows dump of six) or never have been copied in. Text_MakePrivate does the same for texts.
 template <class C> void HideAnyUser(std::vector<uint8_t>& d)
 {
-    for (const char* parent : { ":\\users\\", ":\\home\\" })
+    for (const char* parent : { "\\users\\", "\\home\\" })
     {
         const auto pattern = Text<C>(parent);
-        for (size_t at = sizeof(C); at + sizeof(C) <= d.size(); at++)
+        for (size_t at = 0; at + sizeof(C) <= d.size(); at++)
         {
             const size_t n = MatchAt(d, at, pattern);
-            if (!n || !IsWord(At<C>(d, at - sizeof(C)))) continue;
-            const size_t from = at + n * sizeof(C);
-            Hide<C>(d, from, RestOfName<C>(d, from));
+            if (!n) continue;
+            if (parent[1] == 'h')   // (home only after a drive's colon or in small letters as Linux writes it: not a game's files\Home\...)
+            {
+                size_t h = at;
+                while (IsSep(At<C>(d, h))) h += sizeof(C);
+                if (At<C>(d, h) != C('h') && !(at >= sizeof(C) && At<C>(d, at - sizeof(C)) == C(':'))) continue;
+            }
+            HideRest<C>(d, at + n * sizeof(C));
         }
     }
 }

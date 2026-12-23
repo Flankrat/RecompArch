@@ -155,6 +155,36 @@ static void Texts()
     CHECK(wide(u"C:\\USERS\\ZO\u00CB \u0141U\u00C7 \u03A9MEGA\\x") == folderGone + u"\\x");
     CHECK(narrow((const char*)u8"c:\\users\\zo\u00EB \u0142u\u00E7 \u03C9mega\\x") == std::string(9 + kName8.size(), '~') + "\\x");
 #endif
+    // anyone's folder whatever stands before \Users\: in a real Windows dump (1 in 6) four letters of a name stayed
+    // after ":\Users\" whose drive letter had been written over, with 0003 0000 0001 after them; this is that case
+    CHECK(wide(u"\x0001:\\Users\\Kpqr\x0003\0\x0001"s) == u"\x0001:\\Users\\~~~~\x0003\0\x0001"s);
+    CHECK(narrow("\x01:\\Users\\Kpqr\x03\0\x01"s) == "\x01:\\Users\\~~~~\x03\0\x01"s);
+    for (size_t shift = 0; shift < 8; shift++)   // (at every address)
+    {
+        CHECK(wide(u"\0:\\Users\\Kpqr\x0003"s, shift) == u"\0:\\Users\\~~~~\x0003"s);
+        CHECK(wide(u"?:\\USERS\\Bob Q\\x", shift) == u"?:\\USERS\\~~~~~\\x");
+        CHECK(wide(u"\\users\\bob", shift) == u"\\users\\~~~");                         // (no colon at all)
+    }
+    CHECK(narrow("\\\\PC\\Users\\Bob\\x /mnt/c/Users/Bob/x") == "\\\\PC\\Users\\~~~\\x /mnt/c/Users/~~~/x");
+    CHECK(wide(u"\\Users\\B\\x") == u"\\Users\\~\\x");                                    // a one-letter name
+    const std::u16string longName(255, u'q');                                            // the longest a folder can have
+    CHECK(wide(u"\\Users\\" + longName + u"\\x") == u"\\Users\\" + std::u16string(255, u'~') + u"\\x");
+    CHECK(narrow("\\Users\\" + std::string(255, 'q') + "\\x") == "\\Users\\" + std::string(255, '~') + "\\x");
+    // at the edges of the dump: the name its last bytes, and one cut off in the middle of its last UTF-16 character
+    CHECK(wide(u"\\Users\\Kpqr") == u"\\Users\\~~~~");
+    CHECK(narrow("\\Users\\Kpqr") == "\\Users\\~~~~");
+    {
+        Bytes t;
+        PutW(t, u"\\Users\\Kpqr");
+        t.push_back('e');
+        const Bytes r = after(t);
+        CHECK(r.back() == '~' && !Has(r, std::u16string(u"Kpqr")));
+    }
+    // Wine's and Linux's home folders, but not a game's own files\Home\...
+    CHECK(wide(u"Z:\\Home\\Bob\\x /home/bob/x") == u"Z:\\Home\\~~~\\x /home/~~~/x");
+    CHECK(narrow("/home/bob/x") == "/home/~~~/x");
+    CHECK(wide(u"files\\Home\\menu.arc") == u"files\\Home\\menu.arc");
+    CHECK(narrow("files\\Home\\menu.arc") == "files\\Home\\menu.arc");
     // a two-letter name: in a path yes, alone or inside a word no
     CHECK(wide(u"\\Al\\") == u"\\~~\\");
     CHECK(wide(u"(Al)") == u"(Al)");
@@ -257,6 +287,22 @@ static void Refused()
 
 // ---------------------------------------------------------------- a real one
 #ifdef _WIN32
+static const wchar_t kLeftover[] = L"\x0001:\\Users\\Qzwx\x0003";
+
+// Where "\Users\" is followed by a name that wasn't hidden, in UTF-16 or 8-bit, at any byte (npos: nowhere)
+static size_t NameLeft(const Bytes& d)
+{
+    auto letter = [](unsigned c) { return c >= 0x20 && c != '~' && !(c < 0x80 && std::strchr("\\/\"<>|:*?", (int)c)); };
+    for (size_t i = 0; i + 16 <= d.size(); i++)
+    {
+        char16_t w[8];
+        std::memcpy(w, d.data() + i, sizeof(w));
+        if (w[0] == u'\\' && _wcsnicmp((const wchar_t*)w + 1, L"Users\\", 6) == 0 && letter(w[7])) return i;
+        if (d[i] == '\\' && _strnicmp((const char*)d.data() + i + 1, "Users\\", 6) == 0 && letter(d[i + 7])) return i;
+    }
+    return std::string::npos;
+}
+
 static DWORD WINAPI WriteDump(void* path)
 {
     HANDLE f = CreateFileW((const wchar_t*)path, GENERIC_WRITE, 0, nullptr, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
@@ -276,11 +322,19 @@ static __declspec(noinline) int DumpMyself(const wchar_t* out)
     std::wmemcpy(capitals, wide, 400);
     CharUpperBuffW(capitals, 400);
     WideCharToMultiByte(CP_UTF8, 0, wide, -1, narrow, sizeof(narrow), nullptr, nullptr);
+    // and what a real dump held once in six runs: a path whose drive letter was written over (kLeftover)
+    volatile wchar_t leftWide[16] = {};
+    volatile char leftNarrow[16] = {};
+    for (int i = 0; kLeftover[i]; i++)
+    {
+        leftWide[i] = kLeftover[i];
+        leftNarrow[i] = (char)kLeftover[i];
+    }
     HANDLE t = CreateThread(nullptr, 0, WriteDump, (void*)out, 0, nullptr);
     WaitForSingleObject(t, INFINITE);
     DWORD ok = 0;
     GetExitCodeThread(t, &ok);
-    volatile wchar_t keep = wide[3] + capitals[3] + narrow[3];
+    volatile wchar_t keep = wide[3] + capitals[3] + narrow[3] + leftWide[3] + leftNarrow[3];
     return ok && keep ? 0 : 1;
 }
 
@@ -332,15 +386,13 @@ static void RealDump()
     std::u16string capitals = kName;
     CharUpperBuffW((LPWSTR)capitals.data(), (DWORD)capitals.size());
     CHECK(!Has(after, kName) && !Has(after, capitals) && !Has(after, kName8));
-    for (size_t i = 0; i + 20 < after.size(); i++)
+    // the planted leftover was there in both encodings and is gone; nor is any other account's name left
+    CHECK(Has(before, std::u16string(u"\\Users\\Qzwx")) && Has(before, std::string("\\Users\\Qzwx")));
+    CHECK(!Has(after, std::u16string(u"Qzwx")) && !Has(after, std::string("Qzwx")));
+    if (const size_t at = NameLeft(after); at != std::string::npos)
     {
-        char16_t w[9];
-        std::memcpy(w, after.data() + i, sizeof(w));
-        if (w[0] == u':' && w[1] == u'\\' && _wcsnicmp((const wchar_t*)w + 2, L"Users\\", 6) == 0 && w[8] >= 0x20 && w[8] != u'~')
-        {
-            CHECK(!"an account's folder is left");
-            break;
-        }
+        std::printf("an account's folder is left at byte %zu\n", at);
+        CHECK(!"an account's folder is left");
     }
 
     // Windows' reader: the same files at the same addresses with the same debug IDs, names without folders
