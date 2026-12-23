@@ -1,0 +1,14 @@
+start 00000000
+again 80010002
+own memory 1
+720p 1
+wide 1280
+video 00000000
+not open yet 80010002
+opened 00000000
+at 1048576
+and back 1048581
+depth 4294967040
+a pixel read back 1056819
+flips 4
+beats

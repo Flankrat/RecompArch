@@ -75,6 +75,9 @@ jobs:
           # the original Xbox core's xboxrecomp runtime on Linux (from its tools/linux/install_deps.sh,
           # what the runtime libraries use: SDL2, OpenGL with libepoxy, OpenSSL)
           sudo apt-get install -y libsdl2-dev libgl1-mesa-dev libepoxy-dev libssl-dev
+          # tools/tests/test_ps3_translate.py: a PowerPC compiler for its own small programs, and QEMU to
+          # say what they should print (separate programs, for this test only)
+          sudo apt-get install -y gcc-powerpc64-linux-gnu qemu-user
 
       # The compiler: the LLVM release pinned in tools/fetch_toolchain.py, the same one that
       # builds the program on developers' PCs and in releases, and players' game code. Its
@@ -238,6 +241,10 @@ jobs:
 
       - name: recomparch_gecko_test
         run: out/recomparch_gecko_test
+      - name: recomparch_saturn_test
+        run: out/recomparch_saturn_test
+      - name: recomparch_saturn_machine_test
+        run: out/recomparch_saturn_machine_test
 
       - name: recomparch_wiimote_test
         run: out/recomparch_wiimote_test
@@ -285,6 +292,18 @@ jobs:
       - name: recomparch_gamedll_test
         run: out/recomparch_gamedll_test
 
+      - name: recomparch_gb_test
+        run: out/recomparch_gb_test --instructions 200000
+
+      - name: recomparch_gb_family_test
+        run: out/recomparch_gb_family_test
+
+      - name: recomparch_retro_test
+        run: out/recomparch_retro_test
+
+      - name: recomparch_rom_test
+        run: out/recomparch_rom_test
+
       - name: recomparch_v810_test
         run: out/recomparch_v810_test
 
@@ -294,8 +313,20 @@ jobs:
       - name: recomparch_z80_test
         run: out/recomparch_z80_test
 
+      - name: recomparch_sega_test
+        run: out/recomparch_sega_test
+
+      - name: recomparch_m6502_test
+        run: out/recomparch_m6502_test
+
+      - name: recomparch_nes_test
+        run: out/recomparch_nes_test
+
       - name: recomparch_family_test
         run: out/recomparch_family_test
+
+      - name: recomparch_ps3_test
+        run: out/recomparch_ps3_test
 
       - name: recomparch_save_backup_test
         run: out/recomparch_save_backup_test
@@ -304,8 +335,14 @@ jobs:
       - name: recomparch_compositor_test
         run: out/recomparch_compositor_test
 
+      - name: recomparch_ps2_test
+        run: out/recomparch_ps2_test
+
       - name: recomparch_platform_test
         run: out/recomparch_platform_test
+
+      - name: recomparch_image_test
+        run: out/recomparch_image_test
 
       - name: recomparch_minidump_test
         run: out/recomparch_minidump_test
@@ -320,6 +357,8 @@ jobs:
 
       - name: recomparch_irq_test
         run: out/recomparch_irq_test
+      - name: recomparch_irq_time_test
+        run: out/recomparch_irq_time_test
 
       - name: recomparch_gx_fifo_test
         run: out/recomparch_gx_fifo_test
@@ -496,7 +535,7 @@ jobs:
       - name: Build
         run: |
           for try in 1 2 3 4; do
-            cmake --build build/android --target RecompArch cores && exit 0
+            cmake --build build/android --target RecompArch cores recomparch_saturn && exit 0
             echo "::warning::build failed (try $try), retrying in 30 s"
             sleep 30
           done

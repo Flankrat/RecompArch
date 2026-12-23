@@ -631,7 +631,8 @@ std::string Config_Text(const Config& c)
         const FamilySettingsTable& table = tables[t];
         const std::string prefix = std::string(table.id) + ".";
         const bool consoleBuilt = (std::strcmp(table.console, "x360") == 0 && AppInfo::kHasXbox360) ||
-                                  (std::strcmp(table.console, "xbox") == 0 && AppInfo::kHasXbox);
+                                  (std::strcmp(table.console, "xbox") == 0 && AppInfo::kHasXbox) ||
+                                  (std::strcmp(table.console, "gb") == 0 && AppInfo::kHasGameBoy);
         auto held = c.familySettings.lower_bound(prefix);
         const bool holds = held != c.familySettings.end() && held->first.compare(0, prefix.size(), prefix) == 0;
         if (!consoleBuilt && !holds) continue;
