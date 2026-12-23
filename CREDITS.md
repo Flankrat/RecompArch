@@ -486,6 +486,18 @@ and `nes_left_out.h` give MesenCE's names to parts written for RecompArch. The c
 heights ([NESdev wiki](https://www.nesdev.org/wiki/NTSC_video)). MesenCE's processor and palettes aren't used, and its files with data out of a
 console or a cartridge's chip are never downloaded.
 
+### The WonderSwan as a whole (in development, `runtime/retro_mesen/`)
+
+The WonderSwan and WonderSwan Color (`ws_machine.h`) run on the picture chip, sound chip, timers, memory copies, serial line, EEPROMs,
+cartridge chips and clock chip of [MesenCE](https://github.com/nesdev-org/MesenCE) (b21adf2, GPL-3.0-or-later, Copyright (C) 2014-2026
+Sour, 2026 contributors): the build downloads the files listed in `cmake/mesen_ws.cmake`, unchanged, each checked against its SHA-256.
+With them come miniz (public domain, unlicense.org) and magic_enum (MIT, Daniil Goncharov). `ws_machine.cpp` is derived from MesenCE's
+`Core/WS/WsCpu.cpp`, `WsMemoryManager.h` and `WsControlManager.cpp` (where the processor meets the other chips, what the buttons answer);
+`ws_rest.h` gives MesenCE's names to parts written for RecompArch. The processor is RecompArch's V30MZ (below), not MesenCE's.
+The console starts as it is after its start-up program, from facts on the [WSdev wiki](https://ws.nesdev.org/wiki/) (what a cartridge's
+last bytes mean, how the ports are left). MesenCE's `Core/WS/WsConsole.cpp` (it holds the grey palette the start-up program leaves) and
+its start-up programs are never downloaded or used.
+
 ### NEC V30MZ (in development, `tools/v30mz/`, `runtime/v30mz/`)
 
 The WonderSwan's processor follows [MesenCE](https://github.com/nesdev-org/MesenCE) (Copyright (C) 2014-2026 Sour, 2026
