@@ -12,6 +12,7 @@
 #include "family/gc_wii_family.h"
 #ifndef __ANDROID__
 #include "gameboy/gb_family.h"
+#include "retro_mesen/nes_family.h"
 #include "retro_sega/md_family.h"
 #include "ps1/ps1_family.h"
 #include "nds/nds_family.h"
@@ -566,6 +567,7 @@ const RaFamily* const* FamilyHost_List(size_t& count)
         GcWii_Family(RA_FAMILY_ABI),
 #ifndef __ANDROID__   // (the app can't play these yet: install/rom_games.cpp)
         Gb_Family(RA_FAMILY_ABI),
+        Nes_Family(RA_FAMILY_ABI),
         Md_Family(RA_FAMILY_ABI),
         Ps1_Family(RA_FAMILY_ABI),
         Nds_Family(RA_FAMILY_ABI),

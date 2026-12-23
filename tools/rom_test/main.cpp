@@ -89,13 +89,15 @@ static fs::path Put(const fs::path& file, const std::vector<uint8_t>& data)
     return file;
 }
 
-// Whether the hub shows the PlayStation (it is hidden until it plays a game's disc)
-static bool PlayStationShown()
+// Whether the hub shows a console (the PlayStation is hidden until it plays a game's disc, the NES until a game has been
+// played through the hub itself)
+static bool Shown(const char* console)
 {
     for (size_t i = 0; const RomConsole* c = RomConsole_At(i); i++)
-        if (!std::strcmp(c->console, "ps1")) return true;
+        if (!std::strcmp(c->console, console)) return true;
     return false;
 }
+static bool PlayStationShown() { return Shown("ps1"); }
 
 int main()
 {
@@ -108,6 +110,7 @@ int main()
     unsetenv("RECOMP_UNFINISHED_CONSOLES");
 #endif
     CHECK(!PlayStationShown() && !Rom_IsFile("Star Catcher (World).psexe") && Rom_IsFile("Sky Quest.gb"));
+    CHECK(!Shown("nes") && !Rom_IsFile("Own Game (World).nes"));
     CHECK(Rom_Endings() == std::vector<std::string>({ "gb", "gbc", "md", "gen", "bin" }));   // (what the file dialogs offer)
     CHECK(!Rom_IsFile("Star Catcher (World).nds"));   // (the DS is unfinished too, until a homebrew program has run in the hub)
 #ifdef _WIN32
@@ -116,7 +119,8 @@ int main()
     setenv("RECOMP_UNFINISHED_CONSOLES", "1", 1);
 #endif
     CHECK(PlayStationShown() && Rom_IsFile("Star Catcher (World).psexe") && Rom_IsFile("Star Catcher (World).nds"));
-    CHECK(Rom_Endings() == std::vector<std::string>({ "gb", "gbc", "md", "gen", "bin", "psexe", "ps-exe", "nds" }));
+    CHECK(Shown("nes") && Rom_IsFile("Own Game (World).nes"));
+    CHECK(Rom_Endings() == std::vector<std::string>({ "gb", "gbc", "nes", "md", "gen", "bin", "psexe", "ps-exe", "nds" }));
     fs::remove_all(hub, ec);
     fs::create_directories(hub / "files", ec);
     LocalGames_SetHubDir(hub);
@@ -148,6 +152,15 @@ int main()
     CHECK(!Rom_IsId("GBAE01") && !Rom_IsId("GB1234567") && !Rom_IsId("GB1234567g") && !Rom_IsId(""));
     CHECK(Install_GameId(plain) == id && Install_GameTitle(plain) == "The Sky Quest - Part 2");
     CHECK(Install_GameId(bad).empty() && !Install_OpenError(bad).empty() && Install_OpenError(plain).empty());
+
+    // ---- the NES: a file with its mark, as long as its header says
+    std::vector<uint8_t> nes(16 + 0x8000, 1);
+    std::memcpy(&nes[0], "NES\x1A\x02\0\0\0\0\0\0\0\0\0\0", 16);
+    CHECK(Rom_IsFile(Put(hub / "files" / "Own Game (World).nes", nes)));
+    CHECK(Rom_Read(hub / "files" / "Own Game (World).nes", rom, error) && rom.title == "Own Game" && !std::strcmp(rom.console->console, "nes"));
+    CHECK(rom.id.size() == 11 && rom.id.compare(0, 3, "NES") == 0 && Rom_IsId(rom.id));
+    nes.resize(0x8000);
+    CHECK(!Rom_Read(Put(hub / "files" / "cut.nes", nes), rom, error) && error.find("NES game") != std::string::npos);
 
     // ---- the Genesis: files with other files' endings, and what has the console's name but is no game
     CHECK(Rom_IsFile(Put(hub / "files" / "Own Game (World).bin", GenesisFile("OWN GAME", "GM 00000000-00"))));
