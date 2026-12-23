@@ -27,7 +27,9 @@
 //   - Only games' programs (self type APP); system software (other self types, SRVK, SPKG) is refused.
 //   - OpenSSL's EVP replaced by the public-domain Rijndael code PPSSPP's libkirk carries (CBC and CTR written
 //     here); every key, key schedule and worked-out key is wiped after use.
-//   - Every offset, size, count and index is checked against the file before it is used.
+//   - Every offset, size, count and index is checked against the file before it is used. The ELF header and the
+//     segment table must lie inside the header (below header_length), and the segments are decrypted from the
+//     offsets and sizes checked before any change, never read again from the file while it is being changed.
 //   - The program is made plain IN PLACE (each encrypted segment decrypted where it lies, and marked plain in the
 //     segment table) instead of being unpacked and wrapped into a new fake SELF: packed segments stay packed, and
 //     RecompArch's own reader (tools/vita/container.py) reads the result as it reads homebrew.
@@ -64,6 +66,7 @@ constexpr uint8_t kPlatformVita = 0x40;
 constexpr uint32_t kSelfTypeApp = 0x08;
 constexpr size_t kSceHeaderSize = 32, kSelfHeaderSize = 88, kAppInfoSize = 32;
 constexpr size_t kMetaInfoSize = 64, kMetaHeaderSize = 32, kMetaSectionSize = 48, kSegInfoSize = 32;
+constexpr size_t kElfHeaderSize = 52;   // a 32-bit ELF header
 constexpr uint32_t kEncAes128Ctr = 3;
 constexpr uint32_t kPlainNo = 1, kPlainYes = 2;
 
@@ -169,6 +172,8 @@ VitaSelfResult ReadLayout(const std::vector<uint8_t>& f, Layout& l)
     if (!Read(f, kSceHeaderSize + 24, appinfo_at) || !Read(f, kSceHeaderSize + 32, elf_at) ||
         !Read(f, kSceHeaderSize + 56, l.seginfo_at))
         return VitaSelfResult::Damaged;
+    // (each place is checked against the file before a field's offset is added to it, so the sum can't wrap around)
+    if (appinfo_at > f.size() || elf_at > f.size()) return VitaSelfResult::Damaged;
     uint32_t self_type = 0;
     if (!Read(f, appinfo_at + 12, self_type) || !Read(f, appinfo_at + 16, l.sys_version)) return VitaSelfResult::Damaged;
     if (self_type != kSelfTypeApp) return VitaSelfResult::Unsupported;
@@ -176,7 +181,11 @@ VitaSelfResult ReadLayout(const std::vector<uint8_t>& f, Layout& l)
     uint8_t ident[4] = {};
     if (!Read(f, elf_at, ident) || std::memcmp(ident, "\x7f" "ELF", 4) != 0 || !Read(f, elf_at + 44, l.phnum))
         return VitaSelfResult::Damaged;
-    if (l.phnum == 0 || l.phnum > 64 || l.seginfo_at > f.size() || (uint64_t)l.phnum * kSegInfoSize > f.size() - l.seginfo_at)
+    // The ELF header and the segment table must lie inside the header (below header_length). Segments start at or
+    // after header_length, so decrypting one can never change the table or the ELF header it was read from.
+    if (elf_at + kElfHeaderSize > l.header_length) return VitaSelfResult::Damaged;
+    if (l.phnum == 0 || l.phnum > 64 || l.seginfo_at > l.header_length ||
+        (uint64_t)l.phnum * kSegInfoSize > l.header_length - l.seginfo_at)
         return VitaSelfResult::Damaged;
     (void)kAppInfoSize; (void)kSelfHeaderSize;
     return VitaSelfResult::Ok;
@@ -292,6 +301,10 @@ VitaSelfResult VitaSelf_Decrypt(std::vector<uint8_t>& f, const uint8_t klic[16],
         if (section_of[sections[i].seg_idx] >= 0) return fail(VitaSelfResult::Damaged);
         section_of[sections[i].seg_idx] = (int)i;
     }
+    //    What is checked here is kept, and step 4 uses only these kept values: it never reads the table again, so
+    //    nothing a decrypted segment changed could reach it (ReadLayout also keeps the table out of every segment).
+    struct Todo { uint64_t offset, size; bool encrypted; };
+    std::vector<Todo> todo(l.phnum, Todo{ 0, 0, false });
     for (uint16_t seg = 0; seg < l.phnum; seg++)
     {
         const uint64_t at = l.seginfo_at + (uint64_t)seg * kSegInfoSize;
@@ -303,21 +316,17 @@ VitaSelfResult VitaSelf_Decrypt(std::vector<uint8_t>& f, const uint8_t klic[16],
         if (plain == kPlainYes) continue;
         if (plain != kPlainNo || section_of[seg] < 0) return fail(VitaSelfResult::Damaged);
         if (offset > f.size() || size > f.size() - offset || offset < l.header_length) return fail(VitaSelfResult::Damaged);
+        todo[seg] = Todo{ offset, size, true };
     }
     // 4. Decrypt each one where it lies (AES-128-CTR with its own key and IV from the pool) and mark it plain
     const uint8_t* pool_at = m + start;
     for (uint16_t seg = 0; seg < l.phnum; seg++)
     {
+        if (!todo[seg].encrypted) continue;
         const uint64_t at = l.seginfo_at + (uint64_t)seg * kSegInfoSize;
-        uint64_t offset, size;
-        uint32_t plain;
-        Read(f, at, offset);
-        Read(f, at + 8, size);
-        Read(f, at + 24, plain);
-        if (plain == kPlainYes) continue;
         const Section& x = sections[section_of[seg]];
         Aes a(pool_at + (size_t)x.key_idx * 16, 128);
-        a.Ctr(pool_at + (size_t)x.iv_idx * 16, f.data() + offset, (size_t)size);
+        a.Ctr(pool_at + (size_t)x.iv_idx * 16, f.data() + todo[seg].offset, (size_t)todo[seg].size);
         std::memcpy(f.data() + at + 24, &kPlainYes, 4);
     }
     Wipe(meta.data(), meta.size());

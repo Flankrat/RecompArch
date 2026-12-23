@@ -50,7 +50,9 @@ bool VitaPlain_IsEncrypted(const VitaBytes& f)
     // the SELF header names the segment table (at 32 + 56) and the open ELF header its length (e_phnum at 44)
     uint64_t elf_at = 0, table = 0;
     uint16_t phnum = 0;
-    if (!Read(f, 32 + 32, elf_at) || !Read(f, 32 + 56, table) || !Read(f, elf_at + 44, phnum)) return false;
+    if (!Read(f, 32 + 32, elf_at) || !Read(f, 32 + 56, table)) return false;
+    // (both places checked against the file before an offset is added to them, so the sums can't wrap around)
+    if (elf_at > f.size() || table > f.size() || !Read(f, elf_at + 44, phnum)) return false;
     for (uint16_t i = 0; i < phnum && i < 64; i++)
     {
         uint32_t plain = 0;

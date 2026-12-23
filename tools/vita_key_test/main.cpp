@@ -4,6 +4,7 @@
 // value is in this file. Built twice by CMake: with RECOMP_PLAYER_KEYS (decrypts) and without (refuses politely).
 #include "vita_plain.h"
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
 #include <filesystem>
 #include <fstream>
@@ -270,6 +271,40 @@ static void TestDamaged()
     VitaBytes bad_block = enc;
     bad_block[0x430] ^= 1;                               // the key block itself: the check fails
     CHECK(VitaPlain_Decrypt(bad_block, lic, keys, plain, missing) == VitaDecrypt::WontOpen);
+    // the segment table moved into segment 0 with its entries still valid there: refused before anything changes,
+    // because decrypting segment 0 in place would scramble the table that segment 1's offset and size come from
+    VitaBytes table_in_seg = enc;
+    std::memcpy(table_in_seg.data() + 0x1020, enc.data() + 0x140, 0x40);
+    Put<uint64_t>(table_in_seg, 32 + 56, 0x1020);
+    CHECK(VitaPlain_Decrypt(table_in_seg, lic, keys, plain, missing) == VitaDecrypt::Damaged);
+    // the same for the ELF header (it gives the table's length): it must end inside the header, too
+    VitaBytes elf_in_seg = enc;
+    std::memcpy(elf_in_seg.data() + 0x1040, enc.data() + 0xA0, 52);
+    Put<uint64_t>(elf_in_seg, 32 + 32, 0x1040);
+    CHECK(VitaPlain_Decrypt(elf_in_seg, lic, keys, plain, missing) == VitaDecrypt::Damaged);
+    VitaBytes elf_across = enc;                          // starts inside the header, ends past header_length
+    std::memcpy(elf_across.data() + 0x600 - 40, enc.data() + 0xA0, 52);
+    Put<uint64_t>(elf_across, 32 + 32, 0x600 - 40);
+    CHECK(VitaPlain_Decrypt(elf_across, lic, keys, plain, missing) == VitaDecrypt::Damaged);
+    // a segment that starts inside the header (below header_length): never decrypted there
+    VitaBytes seg_in_header = enc;
+    Put<uint64_t>(seg_in_header, 0x140, 0x200);
+    Put<uint64_t>(seg_in_header, 0x148, 0x40);
+    CHECK(VitaPlain_Decrypt(seg_in_header, lic, keys, plain, missing) == VitaDecrypt::Damaged);
+    // places so large that adding a field's offset would wrap around: damaged, nothing read from the wrong place
+    for (const uint64_t huge : { ~0ull, ~0ull - 11, ~0ull - 43 })
+    {
+        VitaBytes wrap = enc;
+        Put<uint64_t>(wrap, 32 + 24, huge);              // the app info
+        CHECK(VitaPlain_Decrypt(wrap, lic, keys, plain, missing) == VitaDecrypt::Damaged);
+        wrap = enc;
+        Put<uint64_t>(wrap, 32 + 32, huge);              // the ELF header
+        CHECK(VitaPlain_Decrypt(wrap, lic, keys, plain, missing) == VitaDecrypt::Damaged);
+        CHECK(!VitaPlain_IsEncrypted(wrap));
+        wrap = enc;
+        Put<uint64_t>(wrap, 32 + 72, huge);              // the control blocks: no content ID
+        CHECK(VitaPlain_ContentId(wrap).empty());
+    }
     // random damage anywhere: any answer but a crash, and Ok only with a file that is plain
     std::mt19937 rng(1234);
     for (int n = 0; n < 3000; n++)
@@ -342,6 +377,54 @@ static void TestLicenceSearch(const fs::path& root)
     fs::create_symlink(root / "elsewhere" / "deep" / "work.bin", g6 / "work.bin", ec);
     CHECK(GameLicence_Find(kVitaLicence, g6, kId, out) == LicenceFind::NotFound);
     CHECK(GameLicence_Check(kVitaLicence, g6 / "work.bin", kId, out) == LicenceFind::OtherGame);
+#endif
+}
+
+// The search's limits at their edges: how deep it looks, that every entry counts toward the limit, and that a
+// Windows junction (a folder link std::filesystem doesn't call a symlink) is never gone into
+static void TestSearchLimits(const fs::path& root)
+{
+    VitaBytes out;
+    // inside: a licence 5 folders below the picked one is found (depth_inside 6 counts the file's own level) ...
+    fs::path i1 = root / "i1" / "Game";
+    Write(i1 / "1" / "2" / "3" / "4" / "5" / "x.rif", Licence(kId));
+    CHECK(GameLicence_Find(kVitaLicence, i1, kId, out) == LicenceFind::Found);
+    // ... one folder deeper it isn't
+    fs::path i2 = root / "i2" / "Game";
+    Write(i2 / "1" / "2" / "3" / "4" / "5" / "6" / "x.rif", Licence(kId));
+    CHECK(GameLicence_Find(kVitaLicence, i2, kId, out) == LicenceFind::NotFound);
+    // beside: 3 folders below the folder the picked one lies in is found (depth_beside 4), 4 folders isn't
+    fs::path b1 = root / "b1" / "Game";
+    fs::create_directories(b1);
+    Write(root / "b1" / "a" / "b" / "c" / "x.rif", Licence(kId));
+    CHECK(GameLicence_Find(kVitaLicence, b1, kId, out) == LicenceFind::Found);
+    fs::path b2 = root / "b2" / "Game";
+    fs::create_directories(b2);
+    Write(root / "b2" / "a" / "b" / "c" / "d" / "x.rif", Licence(kId));
+    CHECK(GameLicence_Find(kVitaLicence, b2, kId, out) == LicenceFind::NotFound);
+    // every entry counts toward the limit, folders too: 30 empty folders inside use up a limit of 20, so the
+    // licence beside is never reached; without the limit it is
+    fs::path c1 = root / "c1" / "Game";
+    for (int n = 0; n < 30; n++) fs::create_directories(c1 / ("empty" + std::to_string(n)));
+    Write(root / "c1" / "x.rif", Licence(kId));
+    LicenceSearchLimits twenty;
+    twenty.files = 20;
+    CHECK(GameLicence_Find(kVitaLicence, c1, kId, out, nullptr, twenty) == LicenceFind::NotFound);
+    CHECK(GameLicence_Find(kVitaLicence, c1, kId, out) == LicenceFind::Found);
+    GameLicence_Wipe(out);
+#ifdef _WIN32
+    // a junction inside the game folder that leads to a licence elsewhere is not followed (mklink /J needs no admin)
+    fs::path j1 = root / "j1" / "Game";
+    fs::create_directories(j1);
+    Write(root / "jelsewhere" / "deep" / "work.bin", Licence(kId));
+    const std::string cmd = "mklink /J \"" + (j1 / "junction").string() + "\" \"" + (root / "jelsewhere").string() + "\" >NUL 2>&1";
+    if (std::system(cmd.c_str()) == 0 && fs::exists(j1 / "junction" / "deep" / "work.bin"))
+    {
+        CHECK(GameLicence_Find(kVitaLicence, j1, kId, out) == LicenceFind::NotFound);
+        fs::remove(j1 / "junction");   // the junction only (removing it never touches what it leads to)
+    }
+    else
+        std::printf("note: no junction could be made here; junction case skipped\n");
 #endif
 }
 
@@ -448,7 +531,7 @@ int main()
     fs::create_directories(root);
     // the table row
     CHECK(std::string(PlayerKey_Info(PlayerKey::Vita).file) == "vita.key" && PlayerKey_Named(PlayerKey::Vita) && PlayerKey_FileOnly(PlayerKey::Vita));
-    CHECK((size_t)PlayerKey::Vita == 3);   // the Android app's KEY_VITA
+    CHECK((size_t)PlayerKey::Vita == 4);   // the Android app's KEY_VITA (after #210's Ps3 = 3)
 #if RECOMP_PLAYER_KEYS
     CHECK(VitaPlain_KeyNames().size() == 18);
     for (auto& [name, size] : VitaPlain_KeyNames()) CHECK(name.rfind("vita_", 0) == 0 && (size == 16 || size == 32));
@@ -459,6 +542,7 @@ int main()
     TestDamaged();
 #endif
     TestLicenceSearch(root);
+    TestSearchLimits(root);
     TestOpen(root);
     fs::remove_all(root, ec);
     if (fails) std::printf("%d FAILED\n", fails);

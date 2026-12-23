@@ -37,7 +37,7 @@ struct LicenceSearchLimits
 {
     int depth_inside = 6;     // folders below the one picked
     int depth_beside = 4;     // below the folder it lies in, and below a "license" folder next to that one
-    int files = 20000;        // files looked at in all
+    int files = 20000;        // entries looked at in all (files, folders and links each count one)
 };
 // picked: what the player chose (a game's folder, or a file such as a package; for a file only "beside" is searched).
 // where (may be nullptr): the licence's path, for the installer's own use only (never shown or logged).

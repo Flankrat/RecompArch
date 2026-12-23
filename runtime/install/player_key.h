@@ -10,6 +10,9 @@
 //   PSP programs         the PSP key file              (psp_plain.h: the program is stored decrypted
 //                        when the game is installed; a plain BOOT.BIN on the disc or the
 //                        player's own decrypted copy need no key file at all)
+//   PS3 programs         the PS3 key file              (ps3_plain.h: programs and modules are stored decrypted when
+//                        the game is installed; a download also needs its own licence and a locked disc image its
+//                        disc key, both used once and never kept; plain programs and open disc copies need nothing)
 //   Vita games           the Vita key file             (vita_plain.h: the game's programs are stored plain when it
 //                        is installed; each game also needs its own licence file, found inside or beside what the
 //                        player picked by content ID (game_licence.h), asked for once only if none is found, and
@@ -49,10 +52,11 @@ enum class PlayerKey
     Wii,
     Xbox360,
     Psp,
-    Vita,   // (at the end: the Android app uses the numbers, NativeLibrary.kt KEY_*)
+    Ps3,
+    Vita,   // (at the end: the Android app uses the numbers, NativeLibrary.kt KEY_*; 4, after #210's Ps3)
 };
 // Every PlayerKey, in its order (for the screens and messages that go through them all)
-inline constexpr PlayerKey kPlayerKeys[] = { PlayerKey::Wii, PlayerKey::Xbox360, PlayerKey::Psp, PlayerKey::Vita };
+inline constexpr PlayerKey kPlayerKeys[] = { PlayerKey::Wii, PlayerKey::Xbox360, PlayerKey::Psp, PlayerKey::Ps3, PlayerKey::Vita };
 
 // One value of a key file: most hold a single one, a console with several keys names each
 struct PlayerKeyValue
