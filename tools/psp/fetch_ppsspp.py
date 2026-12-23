@@ -59,11 +59,18 @@ def is_fetched(cache):
         return f.read() == stamp()
 
 
-def cut(text, first, last, instead, name=''):
+def cut(text, first, last, instead, name='', which=None):
     """The text without the lines from the one that starts with `first` to the next that starts with `last`.
-    When both are the same text, or `last` is only the beginning of `first`, that one line goes."""
+    When both are the same text, or `last` is only the beginning of `first`, that one line goes.
+    `which` ('COUNT:INDEX', e.g. '2:0') picks one of several lines that start the same way: there must be exactly
+    COUNT of them, and the INDEX-th (from 0, counted from the top) is taken."""
     lines = text.splitlines(True)
     at = [i for i, line in enumerate(lines) if line.startswith(first)]
+    if which is not None:
+        count, _, index = which.partition(':')
+        if len(at) != int(count):
+            raise ValueError(f'{name}: a piece to take out is there {len(at)} times, not {count}: {first.strip()[:50]!r}')
+        at = [at[int(index)]]
     if len(at) != 1:
         raise ValueError(f'{name}: a piece to take out is there {len(at)} times, not once: {first.strip()[:50]!r}')
     end = at[0]
@@ -76,11 +83,11 @@ def cut(text, first, last, instead, name=''):
 
 def apply_cuts(root):
     texts = {}
-    for name, first, last, instead in cuts.CUTS:
+    for name, first, last, instead, *which in cuts.CUTS:
         if name not in texts:
             with open(os.path.join(root, *name.split('/')), encoding='utf-8', newline='') as f:
                 texts[name] = f.read().replace('\r\n', '\n')
-        texts[name] = cut(texts[name], first, last, instead, name)
+        texts[name] = cut(texts[name], first, last, instead, name, which[0] if which else None)
     for name, text in texts.items():
         with open(os.path.join(root, *name.split('/')), 'w', encoding='utf-8', newline='\n') as f:
             f.write(text)

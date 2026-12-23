@@ -123,6 +123,8 @@ under GPL-2.0-or-later is tagged `last-gpl2-or-later`); see
   | `families/psp/absent/Core/HLE/plain_module.inc` | `Core/HLE/sceKernelModule.cpp` (`__KernelLoadELFFromPtr`) | adapted: only plain programs, encrypted ones are refused |
   | `families/psp/psp_base.cpp` | `headless/Headless.cpp` (`RunAutoTest`, `main`) | follows: how a program is started and run frame by frame |
   | `families/psp/absent/`, `absent.cpp` | names of functions and types from PPSSPP's headers | reference only: empty stand-ins for the parts left out |
+  | `families/psp/atrac_test.cpp` | `Core/HLE/AtracCtx.cpp` (`Atrac::CreateDecoder`, how the ATRAC3 decoder is set up) | follows: the same decoder set-up, on our own test files |
+  | `families/psp/absent/Core/HLE/sceAudiocodec.h`, `families/psp/atrac_bitrate.h` | names only (`SceAudiocodecCodec`, `IsAtrac3StreamJointStereo`, `Bitrate`) | our own: the codec block's size, the joint-stereo rule and the bit rate written from public ATRAC3 facts, without PPSSPP's sceAudiocodec files or its bit-rate formula |
   | `tools/tests/data/psp_golden.json` | PPSSPP run on this project's own made-up instructions and programs | checksums of its results |
   - Parts of PPSSPP's own code come from [JPCSP](https://github.com/jpcsp/jpcsp) (GPL-3.0-or-later), as its comments say: the font
     code, pieces of the thread manager and of the sound mixer.

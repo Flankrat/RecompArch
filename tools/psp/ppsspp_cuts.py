@@ -85,11 +85,10 @@ LEFT_OUT = """
 # only there for modified consoles
 /Core/HLE/SystemCtrl.*
 /Core/HLE/KUBridge.*
-# built on those
-/Core/HLE/sceAtrac.*
-/Core/HLE/AtracCtx*
-/Core/HLE/AtracBase.h
-/Core/Util/AtracTrack.*
+# built on those. (ATRAC music, sceAtrac with PPSSPP's older context AtracCtx.*, AtracBase.h and AtracTrack.*,
+# came back on psp/atrac3: its bit-rate formula and its use of the newer context are cut below. The newer
+# context reads sceAudiocodec's tables and stays out until our own replacement exists.)
+/Core/HLE/AtracCtx2.*
 /Core/HLE/sceMpeg.cpp
 /Core/HLE/scePsmf.cpp
 /Core/HLE/sceMp4.cpp
@@ -287,6 +286,37 @@ static int sceKernelSetCompiledSdkVersion(int version) { return SetSdkVersion(ve
     ('Core/HLE/sceReg.cpp', '// Updater checks for', '// Updater', '#endif\n'),
     ('Core/HLE/sceReg.cpp', '\tstatic_assert(numCategories == 4);', '\tstatic_assert', ''),
     ('Core/HLE/sceOpenPSID.cpp', 'SceOpenPSID dummyOpenPSID', 'SceOpenPSID dummy', "SceOpenPSID dummyOpenPSID = { 'R', 'e', 'c', 'o', 'm', 'p', 'A', 'r', 'c', 'h', ' ', 'P', 'S', 'P', 0, 0 };\n"),
+    # --- ATRAC music (sceAtrac). The bit rate a stream reports: PPSSPP's formula came from a reading of the
+    #     system software (its commit d822be8a, 2013), so every copy of it goes and our own stands there
+    #     (families/psp/atrac_bitrate.h). The bit rate a file's own header states is still read from the file.
+    ('Core/Util/AtracTrack.h', '#include "Core/HLE/AtracBase.h"', '#include', '#include "Core/HLE/AtracBase.h"\n#include "atrac_bitrate.h"     // RecompArch\n'),
+    ('Core/Util/AtracTrack.h', '\tint Bitrate() const {', '\t}', '\tint Bitrate() const { return recomp_atrac_bitrate(codecType, bytesPerFrame); }     // RecompArch\n'),
+    ('Core/HLE/AtracBase.h', '#include "Core/HLE/sceAudiocodec.h"', '#include', '#include "Core/HLE/sceAudiocodec.h"\n#include "atrac_bitrate.h"     // RecompArch\n'),
+    ('Core/HLE/AtracBase.h', '\tint BitRate() const {', '\t}', '\tint BitRate() const { return recomp_atrac_bitrate(codec, sampleSize); }     // RecompArch\n'),
+    ('Core/HLE/AtracCtx.cpp', 'void Atrac::InitLowLevel(', '\t} else {', """void Atrac::InitLowLevel(const Atrac3LowLevelParams &params, int codecType) {
+\ttrack_ = Track();
+\ttrack_.codecType = codecType;
+\ttrack_.endSample = 0;
+\ttrack_.channels = params.encodedChannels;
+\toutputChannels_ = params.outputChannels;
+\tbufferMaxSize_ = params.bytesPerFrame;
+\ttrack_.bytesPerFrame = bufferMaxSize_;
+\tfirst_.writableBytes = track_.bytesPerFrame;
+\tResetData();
+
+\tif (codecType == PSP_CODEC_AT3 || codecType == PSP_CODEC_AT3PLUS) {
+\t\ttrack_.bitrate = recomp_atrac_bitrate(codecType, track_.bytesPerFrame);     // RecompArch
+\t\ttrack_.jointStereo = codecType == PSP_CODEC_AT3 && IsAtrac3StreamJointStereo(codecType, params.bytesPerFrame, params.encodedChannels);
+\t} else {
+"""),
+    #     PPSSPP's newer context (AtracCtx2) isn't fetched: the older one is always used, and a save state made
+    #     with the newer one can't be loaded
+    ('Core/HLE/sceAtrac.cpp', '#include "Core/HLE/AtracCtx2.h"', '#include', ''),
+    ('Core/HLE/sceAtrac.cpp', '\t\t\t\tDoSubClass<AtracBase, Atrac2>(p, atracContexts[i]);', '\t\t\t\tDoSubClass', '\t\t\t\tp.SetError(p.ERROR_FAILURE);     // RecompArch: the newer context is not used\n\t\t\t\treturn;\n'),
+    ('Core/HLE/sceAtrac.cpp', '\t\t\tif (!g_Config.bUseOldAtrac', '\t\t\t} else {', '\t\t\t{     // RecompArch: always the older context\n'),
+    #     (two remarks that name a library of the system software, put in our own words)
+    ('Core/HLE/sceAtrac.cpp', '// Note: This doesn\'t seem to be part of any available', '// So we should', '// RecompArch: not in the usual list of this library\'s functions; a game may still import it.\n', '2:0'),
+    ('Core/HLE/sceAtrac.cpp', '// Note: This doesn\'t seem to be part of any available', '// See note', '// RecompArch: see the note above.\n'),
 ]
 
 # (pattern, why): never in the source after the cuts
