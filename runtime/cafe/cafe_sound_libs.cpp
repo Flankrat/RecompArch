@@ -38,6 +38,7 @@ void Tick(void*)
 void InitializeSoundLibraries()
 {
     s_loaded = true;
+    snd_core::AXOut_init();      // (counts from 0 again: after another game in this process the first frame would never be asked for)
     for (COSModule* library : { snd_core::GetModuleSndCore1(), snd_core::GetModuleSndCore2() })
     {
         library->RPLMapped();

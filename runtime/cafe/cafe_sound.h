@@ -16,7 +16,7 @@ enum SoundDevice { kTelevision = 0, kGamePad = 1 };
 using SoundSink = std::function<void(int device, const int16_t* samples, uint32_t frames, uint32_t channels)>;
 void SetSoundSink(SoundSink sink);         // before the game starts; empty: the sound is made and dropped
 void SoundOut(int device, const int16_t* samples, uint32_t frames, uint32_t channels);    // from the AX library's thread
-uint64_t SoundFrames(int device);          // frames handed out since the start (tests, the status line)
+uint64_t SoundFrames(int device);          // frames handed out since the sink was set (tools/cafe_test/sound_main.cpp)
 
 // cafe_sound_libs.cpp (with the graphics' files: they share Cemu's names, so tests of the system leave both out)
 void InitializeSoundLibraries();           // snd_core and sndcore2 name their functions

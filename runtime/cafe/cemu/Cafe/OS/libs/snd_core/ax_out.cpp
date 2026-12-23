@@ -382,7 +382,7 @@ namespace snd_core
 	{
 	}
 
-	// RecompArch: called every 3 ms of the GUEST's time (cafe_sound.cpp, an event of the scheduler), not by the PC's clock:
+	// RecompArch: called every 3 ms of the GUEST's time (cafe_sound_libs.cpp, an event of the scheduler), not by the PC's clock:
 	// so a game hears its frames at the pace its own time goes, and two runs give the same sound in the same order.
 	// A frame is only asked for when the last one is done, as Cemu does.
 	void AXOut_update()

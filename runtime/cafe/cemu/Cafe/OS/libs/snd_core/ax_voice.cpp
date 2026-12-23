@@ -4,7 +4,8 @@
 // MPL was not distributed with this file, You can obtain one at https://mozilla.org/MPL/2.0/.
 //
 // From Cemu, src/Cafe/OS/libs/snd_core/ax_voice.cpp, commit cf79c58637cd.
-// Modified for RecompArch: nothing but this notice.
+// Modified for RecompArch: AXVPB_DropVoice calls the game's drop callbacks without __AXVoiceListSpinlock, the voice being in no list
+// meanwhile, and AXFreeVoice leaves such a voice alone (__AXVoiceIsBeingDropped).
 #include "Cafe/OS/common/OSCommon.h"
 #include "Cafe/HW/Espresso/PPCState.h"
 #include "Cafe/HW/Espresso/PPCCallback.h"
@@ -30,6 +31,7 @@ namespace snd_core
 
 	std::vector<AXVPB*> __AXVoicesPerPriority[AX_PRIORITY_MAX];
 	std::vector<AXVPB*> __AXFreeVoices;
+	bool __AXVoiceIsBeingDropped[AX_MAX_VOICES]{}; // (RecompArch) in no list while the game's drop callback runs; under the spinlock
 
 	void AXVoiceList_AddFreeVoice(AXVPB* vpb)
 	{
@@ -88,6 +90,7 @@ namespace snd_core
         __AXFreeVoices.clear();
         for (uint32 i = 0; i < AX_PRIORITY_MAX; i++)
             __AXVoicesPerPriority[i].clear();
+        std::fill(std::begin(__AXVoiceIsBeingDropped), std::end(__AXVoiceIsBeingDropped), false);
     }
 
 	CafeStaticVar<AXVPBInternal_t, AX_MAX_VOICES> _buffer__AXVPBInternalVoiceArray{g_sndStaticData};
@@ -365,6 +368,7 @@ namespace snd_core
 		memset(&internal->reserved258, 0, 0x20);
 	}
 
+	// (RecompArch: called with __AXVoiceListSpinlock held; gives it up while the callbacks run)
 	AXVPB* AXVPB_DropVoice(sint32 priority)
 	{
 		for (sint32 i = 1; i < priority; i++)
@@ -381,6 +385,12 @@ namespace snd_core
 				{
 					voiceItr->depop = 1;
 				}
+				// RecompArch: the callbacks are guest code, and another guest thread can get its turn in them. If that is the AX thread it
+				// waits for this spinlock, which knows nothing of the scheduler, and nothing would ever run again. So they run without
+				// the lock, and the voice is in no list meanwhile: nobody else can take it.
+				AXVoiceList_RemoveVoice(voiceItr);
+				__AXVoiceIsBeingDropped[(uint32)voiceItr->index] = true;
+				__AXVoiceListSpinlock.unlock();
 				// do drop callback
 				if (voiceItr->callback)
 				{
@@ -392,7 +402,8 @@ namespace snd_core
 					PPCCoreCallback(voiceItr->callbackEx, voiceItr, voiceItr->userParam, voiceItr->ukn4C_dropReason);
 				}
 				// move voice to new stack
-				AXVoiceList_RemoveVoice(voiceItr);
+				__AXVoiceListSpinlock.lock();
+				__AXVoiceIsBeingDropped[(uint32)voiceItr->index] = false;
 				AXVoiceList_AddVoice(voiceItr, priority);
 				return voiceItr;
 			}
@@ -432,6 +443,12 @@ namespace snd_core
 	{
 		cemu_assert(vpb != nullptr);
 		__AXVoiceListSpinlock.lock();
+		if (__AXVoiceIsBeingDropped[(uint32)vpb->index])
+		{
+			// RecompArch: it is no longer the caller's; freed here it would be in two lists
+			__AXVoiceListSpinlock.unlock();
+			return;
+		}
 		if (vpb->priority == (uint32be)AX_PRIORITY_FREE)
 		{
 			cemuLog_log(LogType::Force, "AXFreeVoice() called on free voice");
