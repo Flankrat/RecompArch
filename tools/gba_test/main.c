@@ -11,6 +11,8 @@
  * must be byte-equal at every picture and every few thousand instructions, and every picture and all
  * sound must be equal. (One exception on purpose: reference_step below.) No console file is used: both run mGBA's replacement for the system calls.
  *
+ * A program that listens to the link cable is sent a GameCube's commands, the same to both.
+ *
  * Usage: recomparch_gba_test [--roms <folder>] [--instructions N] [--only text] [--keys]
  *            [--pictures <folder>] [--missed <folder>] [--speed] [--force-fault]
  *   --keys         press random buttons (the same on both)
@@ -27,6 +29,7 @@
 #include <mgba/internal/arm/arm.h>
 #include <mgba/internal/gba/gba.h>
 #include <mgba/internal/gba/serialize.h>
+#include <mgba/internal/gba/sio.h>
 #include <mgba-util/audio-buffer.h>
 #include <mgba-util/vfs.h>
 
@@ -49,6 +52,7 @@ typedef struct Side
     mColor* pixels;
     uint64_t sound, samples;    /* a running hash of every sample, and how many */
     struct GBASerializedState* state;
+    struct GBASIODriver cable;  /* a GameCube's end of the link cable, as in hw/gba_core.cpp */
 } Side;
 
 typedef struct Run
@@ -58,10 +62,18 @@ typedef struct Run
     const char* title;
     uint64_t steps, pictures;
     bool failed;
+    uint32_t sent;              /* over the link cable */
+    uint64_t commands;
 } Run;
 
 static void no_log(struct mLogger* l, int category, enum mLogLevel level, const char* format, va_list args) {}
 static struct mLogger s_logger = { .log = no_log };
+
+static bool cable_init(struct GBASIODriver* d) { return true; }
+static void cable_nothing(struct GBASIODriver* d) {}
+static void cable_mode(struct GBASIODriver* d, enum GBASIOMode mode) {}
+static bool cable_handles(struct GBASIODriver* d, enum GBASIOMode mode) { return mode == GBA_SIO_JOYBUS; }
+static int cable_devices(struct GBASIODriver* d) { return 1; }
 
 static bool side_init(Side* s, uint8_t* rom, size_t size)
 {
@@ -85,6 +97,9 @@ static bool side_init(Side* s, uint8_t* rom, size_t size)
     s->core->reset(s->core);
     s->gba = s->core->board;
     s->cpu = s->core->cpu;
+    s->cable = (struct GBASIODriver){ .init = cable_init, .deinit = cable_nothing, .reset = cable_nothing, .setMode = cable_mode,
+                                      .handlesMode = cable_handles, .connectedDevices = cable_devices };
+    GBASIOSetDriver(&s->gba->sio, &s->cable);
     s->sound = 14695981039346656037ull;
     s->state = calloc(1, sizeof *s->state);
     return true;
@@ -191,6 +206,31 @@ static void compare_picture(Run* r)
     compare_state(r);
 }
 
+static uint32_t next_random(uint32_t* s)
+{
+    *s ^= *s << 13;
+    *s ^= *s >> 17;
+    *s ^= *s << 5;
+    return *s;
+}
+
+/* What a GameCube game does over the link cable, for a program that listens: send a word, fetch the program's answer,
+ * ask for the status. Both Advances must say the same, and the answer must be the one make_tests.py's program works out. */
+static void talk(Run* r, uint32_t* seed)
+{
+    if (r->b.gba->sio.mode != GBA_SIO_JOYBUS) return;
+    static const enum GBASIOJOYCommand order[3] = { JOY_RECV, JOY_TRANS, JOY_POLL };
+    const enum GBASIOJOYCommand command = order[r->commands % 3];
+    if (command == JOY_RECV) r->sent = next_random(seed);
+    uint8_t a[8] = { (uint8_t)r->sent, (uint8_t)(r->sent >> 8), (uint8_t)(r->sent >> 16), (uint8_t)(r->sent >> 24) }, b[8];
+    memcpy(b, a, sizeof b);
+    const int n = GBASIOJOYSendCommand(&r->a.cable, command, a), m = GBASIOJOYSendCommand(&r->b.cable, command, b);
+    if (n != m || memcmp(a, b, sizeof a)) fail(r, "what comes over the link cable");
+    const uint32_t mixed = r->sent ^ 0x5A, answer = a[0] | (uint32_t)a[1] << 8 | (uint32_t)a[2] << 16 | (uint32_t)a[3] << 24;
+    if (command == JOY_TRANS && answer != (mixed >> 8 | mixed << 24)) fail(r, "the answer over the link cable from the right one, which");
+    r->commands++;
+}
+
 static uint8_t* read_file(const char* folder, const char* name, size_t* size)
 {
     char path[1024];
@@ -211,14 +251,6 @@ static double seconds(void)
     struct timespec t;
     timespec_get(&t, TIME_UTC);
     return (double)t.tv_sec + t.tv_nsec / 1e9;
-}
-
-static uint32_t next_random(uint32_t* s)
-{
-    *s ^= *s << 13;
-    *s ^= *s >> 17;
-    *s ^= *s << 5;
-    return *s;
 }
 
 static double time_run(uint8_t* rom, size_t size, const GbaGame* code, bool own_loop, int pictures)
@@ -291,7 +323,7 @@ int main(int argc, char** argv)
             const char* why = "mGBA can't load it";
             if (side_init(&r.a, rom, size) && side_init(&r.b, rom, size)) r.x = GbaExec_Create(r.a.gba, every ? g->every() : g->code(), &why);
             if (!r.x) { printf("  %s: %s\n", g->title, why); return 1; }
-            uint64_t compare_at = 5000;
+            uint64_t compare_at = 5000, talk_at = 5000;
             uint32_t seed = 0x2545F491;
             int picture = r.a.gba->video.frameCounter;
             bool spoil = fault;
@@ -322,11 +354,14 @@ int main(int argc, char** argv)
                     }
                 }
                 else if (r.steps >= compare_at) compare_state(&r), compare_at = r.steps + 5000;
+                if (r.steps >= talk_at) talk(&r, &seed), talk_at = r.steps + 500 + next_random(&seed) % 1500;
             }
             if (!r.failed) compare_state(&r);
             const GbaStats* s = GbaExec_Stats(r.x);
             /* (a run without any compiled code compares mGBA with itself: that is no test) */
             if (!r.failed && !s->compiled) fail(&r, "nothing: no compiled code ran, which");
+            if (!r.failed && !strcmp(g->title, "link") && r.commands < 10) fail(&r, "nothing: the program didn't listen to the cable, which");
+            if (r.commands) printf("     %llu commands over the link cable\n", (unsigned long long)r.commands);
             const double all = (double)(s->compiled + s->handed + s->interp_rom + s->interp_ram + s->interp_bios) + 1e-9;
             printf("%s %s, %s: %llu instructions, %llu pictures; compiled %.2f %%, handed over %.2f %%, RAM code %.2f %%, system %.2f %%, "
                    "not found %.2f %% (%u places); %.1f instructions a stay\n",

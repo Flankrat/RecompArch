@@ -11,12 +11,16 @@ the processor's mode, waiting times that change, DMA, code copied to RAM, and ti
 that interrupt all of it at any moment. No game code and no console code: everything is written out
 below. The header's picture area is left empty.
 
-Usage: make_tests.py --out <folder> [--seeds N] [--first-seed N] [--cells N]
+Usage: make_tests.py --out <folder> [--seeds N] [--first-seed N] [--cells N] [--also <folder with .gba files>]
+--also: other free test programs, compared too (CMake: RECOMP_GBA_TEST_ROMS)
+<folder>/missed/<name>.txt, if there: code the comparison's --missed found, compiled as well
 Output: <folder>/roms/*.gba, <folder>/code/*.c (two versions of each program's code, see gba_test.h)
 """
 import argparse
+import glob
 import os
 import random
+import re
 import struct
 import sys
 
@@ -613,30 +617,74 @@ class Maker:
         return a.finish()
 
 
+def link_program():
+    """A program at the other end of a GameCube's link cable: its interrupt takes a word, works on it and
+    puts it out as the answer (main.c talk() knows what must come)"""
+    a = Asm(ROM)
+    a.b('start')
+    a.out += bytes(0xC0 - 4)
+    a.out[0xA0:0xAC] = b'TEST LINK   '
+    a.out[0xB2] = 0x96
+    a.label('start')
+    a.constant(1, 'interrupt')
+    a.constant(2, 0x03007FFC)
+    for word in (0xE5821000,                                            # str r1, [r2]
+                 0xE3A00301, 0xE3A01000, 0xE1C010B0,                    # r0 = 04000000; the picture on (one colour)
+                 0xE3A01903, 0xE2802F4D, 0xE1C210B0,                    # RCNT = C000: the GameCube's cable
+                 0xE3A01040, 0xE2802F50, 0xE1C210B0,                    # JOYCNT: an interrupt for each command
+                 0xE3A01080, 0xE2802C02, 0xE1C210B0, 0xE3A01001, 0xE1C210B8):   # IE = the serial port; IME = 1
+        a.w(word)
+    a.constant(6, PALETTE)
+    a.label('loop')
+    a.w(0xE2844001)                                                     # add r4, r4, #1
+    a.w(0xE02551E4)                                                     # eor r5, r5, r4, ror #3
+    a.w(0xE1C670B0)                                                     # strh r7, [r6]: the last word as the picture's colour
+    a.b('loop')
+    a.flush()
+    a.label('interrupt')
+    for word in (0xE3A00301, 0xE2802C02, 0xE5921000, 0xE0011821, 0xE1C210B2,    # which one: tell the console
+                 0xE2802F50, 0xE1D210B0, 0xE3813040, 0xE1C230B0,                # JOYCNT: taken
+                 0xE3110002, 0x012FFF1E,                                        # no word came: back
+                 0xE5927010, 0xE227705A, 0xE1A07467, 0xE5827014, 0xE12FFF1E):   # take it, eor #5A, ror #8, answer
+        a.w(word)
+    return a.finish()
+
+
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument('--out', required=True)
     ap.add_argument('--seeds', type=int, default=4)
     ap.add_argument('--first-seed', type=int, default=1)
     ap.add_argument('--cells', type=int, default=700)
+    ap.add_argument('--also')
     a = ap.parse_args()
     roms, code = os.path.join(a.out, 'roms'), os.path.join(a.out, 'code')
     os.makedirs(roms, exist_ok=True)
-    table = []
-    for seed in range(a.first_seed, a.first_seed + a.seeds):
-        name = f'random_{seed}'
-        maker = Maker(seed, a.cells)
-        rom = maker.program()
+    table, written = [], set()
+
+    def add(name, rom, parts=()):
         path = os.path.join(roms, name + '.gba')
         if not (os.path.exists(path) and open(path, 'rb').read() == rom):
             with open(path, 'wb') as f:
                 f.write(rom)
+        found = gba_recomp.find_code(rom, list(parts) + gba_recomp.read_missed(os.path.join(a.out, 'missed', name + '.txt')))
+        written.update(gba_recomp.recompile(rom, name, code, code=found)[0])
+        written.update(gba_recomp.recompile(rom, name + '_every', code, code=found, every=True)[0])
+        table.append(name)
+    for seed in range(a.first_seed, a.first_seed + a.seeds):
+        name = f'random_{seed}'
+        maker = Maker(seed, a.cells)
+        rom = maker.program()
         # (the finder stops at instructions no compiler writes, and these programs are full of them)
         parts = [(at - ROM, label[0] == 't') for label, at in maker.a.labels.items() if label in ('start', 'round') or label in maker.parts]
-        found = gba_recomp.find_code(rom, parts + gba_recomp.read_missed(os.path.join(a.out, 'missed', name + '.txt')))
-        gba_recomp.recompile(rom, name, code, code=found)
-        gba_recomp.recompile(rom, name + '_every', code, code=found, every=True)
-        table.append(name)
+        add(name, rom, parts)
+    add('link', link_program())
+    for path in sorted(glob.glob(os.path.join(a.also, '*.gba'))) if a.also else ():
+        with open(path, 'rb') as f:
+            add('p_' + re.sub(r'\W', '_', os.path.splitext(os.path.basename(path))[0].lower()), f.read())
+    for path in glob.glob(os.path.join(code, '*.c')):       # (of programs an earlier run had)
+        if path not in written and os.path.basename(path) != 'games.c':
+            os.remove(path)
     text = '/* Made by tools/gba_test/make_tests.py */\n#include "gba_test.h"\n'
     text += ''.join(f'const GbaGame* gba_{n}(void);\nconst GbaGame* gba_{n}_every(void);\n' for n in table)
     text += 'const GbaTestGame g_games[] = {\n' + ''.join(f'    {{ "{n}", "{n}.gba", gba_{n}, gba_{n}_every }},\n' for n in table)

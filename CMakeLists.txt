@@ -695,8 +695,9 @@ if(WIN32 OR LINUX)
     find_package(Python3 3.10 COMPONENTS Interpreter)
     if(Python3_FOUND)
         set(GB_TEST_DIR ${CMAKE_BINARY_DIR}/gb_test)
+        set(RECOMP_GB_TEST_ROMS "" CACHE PATH "recomparch_gb_test: a folder with other free test programs, instead of the ones made here")
         execute_process(COMMAND ${Python3_EXECUTABLE} ${CMAKE_SOURCE_DIR}/tools/gb_test/make_tests.py --out ${GB_TEST_DIR}
-                        COMMAND_ERROR_IS_FATAL ANY)
+                        --roms=${RECOMP_GB_TEST_ROMS} COMMAND_ERROR_IS_FATAL ANY)
         file(GLOB GB_TEST_CODE ${GB_TEST_DIR}/code/*.c)
         set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS tools/gb_test/make_tests.py
                      tools/gameboy/gb_recomp.py tools/gameboy/sm83.py)
@@ -1558,8 +1559,9 @@ target_compile_definitions(RecompArch PRIVATE RECOMP_HAS_MGBA)
 # against mGBA's own processor loop, compared after every instruction, on programs made here (tools/gba_test)
 if(NOT ANDROID AND Python3_FOUND)
     set(GBA_TEST_DIR ${CMAKE_BINARY_DIR}/gba_test)
+    set(RECOMP_GBA_TEST_ROMS "" CACHE PATH "recomparch_gba_test: a folder with other free test programs, compared too")
     execute_process(COMMAND ${Python3_EXECUTABLE} ${CMAKE_SOURCE_DIR}/tools/gba_test/make_tests.py --out ${GBA_TEST_DIR} --seeds 3
-                    COMMAND_ERROR_IS_FATAL ANY)
+                    --also=${RECOMP_GBA_TEST_ROMS} COMMAND_ERROR_IS_FATAL ANY)
     file(GLOB GBA_TEST_CODE ${GBA_TEST_DIR}/code/*.c)
     file(GLOB GBA_TEST_TOOLS CONFIGURE_DEPENDS ${CMAKE_SOURCE_DIR}/tools/arm/*.py)
     set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS tools/gba_test/make_tests.py
