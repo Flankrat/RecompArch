@@ -2,7 +2,10 @@
 /* ps1_join.h: compiled code in the core's processor loop. Included at the end of the core's cpu.c (our
  * patch), because it works on that file's own variables. The core already lets another engine take turns
  * with its interpreter: CPU_RunReal(..., &ready) runs until nothing is half done and hands back. Here
- * that engine is the game's compiled code; whatever wasn't compiled stays the interpreter's. */
+ * that engine is the game's compiled code; whatever wasn't compiled stays the interpreter's.
+ *
+ * The waits (loads, the geometry coprocessor, the instruction cache) follow the core's processor,
+ * cpu.c and cpu_run.h of Beetle PSX, which come from Mednafen: Copyright (C) 2011-2016 Mednafen Team, GPL-2.0-or-later. */
 #include "ps1_bus.h"
 #include "mips_code.h"
 #include "r3000a_cop0.h"
@@ -123,6 +126,20 @@ void ps1_join_start(uint32_t pc)
     BDBT = 0;
 }
 
+/* Compiled code left with a load on its way: one in the slot of `jr`, or of a call to a function nobody has looked at yet.
+ * Where compiled code goes on and its first instruction doesn't name the register, the value can land at once. Without this
+ * the interpreter would take over, and keep the rest of the block; and a function that is only ever called with a load in the
+ * slot would never be looked at, so never run compiled. */
+static void ps1_land(MipsState* s)
+{
+    uint32_t w;
+    if (!PS1_IS_RAM(s->pc) || !mips_code_find(s, s->pc)) return;
+    memcpy(&w, s->ram + (s->pc & s->ram_mask), 4);
+    if (w >> 27 != 1 && ((w >> 21 & 31) == s->pend_reg || (w >> 16 & 31) == s->pend_reg)) return; /* (J and JAL name none) */
+    W32(s->pend_reg, s->pend_val);
+    s->pend_reg = 0;
+}
+
 /* CPU_Run's part for a program with compiled code */
 static int32_t ps1_execute(PS_CPU* self, int32_t timestamp)
 {
@@ -151,7 +168,7 @@ static int32_t ps1_execute(PS_CPU* self, int32_t timestamp)
         if (!fn)
         {
             bool ready = false;
-            s->interpreted++;
+            s->interpreted += !Halted; /* (a DMA may hold the processor: time passes, nothing runs) */
             timestamp = CPU_RunReal(self, timestamp, &ready);
             if (!ready) return timestamp;
             continue;
@@ -165,6 +182,7 @@ static int32_t ps1_execute(PS_CPU* self, int32_t timestamp)
         s->hilo_ready = (int64_t)timestamp + muldiv_ts_done;
         s->load_wait = 0;
         fn(s);
+        if (s->pend_reg) ps1_land(s);
         gte_ts_done = gte_ts_done > s->cycles ? gte_ts_done - (int32_t)s->cycles : 0;
         muldiv_ts_done = s->hilo_ready > s->cycles ? (int32_t)(s->hilo_ready - s->cycles) : 0;
         s->compiled += (uint64_t)(s->cycles - timestamp);

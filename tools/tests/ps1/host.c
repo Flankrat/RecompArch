@@ -84,7 +84,8 @@ int main(int argc, char** argv)
         /* a console shows its logo while the disc comes up to speed */
         s->cop0[13] = 9 << 2;
         ps1_join_start(0x80000080u);
-        for (k = 0; k < 70; k++) ps1_machine_frame(&f);
+        for (k = 0; k < 600 && !ps1_machine_disc_ready(); k++) ps1_machine_frame(&f);
+        if (k == 0 || k == 600) { printf("the drive was ready after %u frames\n", k); return 2; }
         ended = 0;
         s->cop0[13] = 0;
     }

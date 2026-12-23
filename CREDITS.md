@@ -244,7 +244,9 @@ order of Mednafen's `psx.cpp`; `ps1_system.c`, the console's system as native co
 [PCSX-ReARMed](https://github.com/notaz/pcsx_rearmed)'s `psxbios.c` (October 2022), by the PCSX team, the PCSX-df team,
 Ryan Schultz, gameblabla, dmitrysmagin and senquack (GPL-2.0-or-later). Its comments name nocash's public
 hardware documents as a source; its events, interrupts and handlers' chains are our own, written after the same documents. No system file of the console is used,
-needed or included.
+needed or included. In `ps1_bus.h` and `ps1_join.h` the waits that compiled code counts (loads, the multiplier, the
+instruction cache) follow the core's own processor (Mednafen's `cpu.c`, GPL-2.0-or-later). `ps1_cards.c`, the calls for
+memory cards, is our own, written after nocash's public documents.
 
 An Xbox or Xbox 360 game plays inside RecompArch's own program, as a "console family": its
 game's library (the game's recompiled code with its core's runtime, built on the player's PC

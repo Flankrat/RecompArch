@@ -39,8 +39,8 @@ typedef struct TestConsole
 #define MIPS_LD8(s, a, left) test_ld8(s, a)
 #define MIPS_LD16(s, a, left) test_ld16(s, a)
 #define MIPS_LD32(s, a, left) test_ld32(s, a)
-#define MIPS_ST8(s, a, v, left) test_st(s, a, v, 1, left)
-#define MIPS_ST16(s, a, v, left) test_st(s, a, v, 2, left)
+#define MIPS_ST8(s, a, v, left) test_st(s, a, (v) & 0xFFu, 1, left)
+#define MIPS_ST16(s, a, v, left) test_st(s, a, (v) & 0xFFFFu, 2, left)
 #define MIPS_ST32(s, a, v, left) test_st(s, a, v, 4, left)
 #define MIPS_FETCH(s, a, out) (*(out) = test_ld32(s, a), 1)
 

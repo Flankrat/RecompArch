@@ -118,6 +118,8 @@ def emit(insn, ctx):
                 *ctx.load(insn, value), '}']
     if op in STORES:
         store, mask = STORES[op]
+        if ctx.fw.prog.variant.has('WHOLE_STORES'):
+            mask = ''
         return ['{', _address(insn, ctx), *_aligned(insn, ctx, True),
                 *_around_access(insn, ctx, f'{store}(s, a, {t}{mask}, {ctx.left});'), '}']
     if op in ('swl', 'swr'):

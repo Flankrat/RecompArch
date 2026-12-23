@@ -20,6 +20,9 @@ int ps1_machine_open(bool pal); /* 0: out of memory */
 /* region: the four letters the drive reads off a PlayStation disc ("SCEA"), or NULL for a disc that has none. They come
  * from the player's disc, never from a setting. 0: the image can't be opened */
 int ps1_machine_disc(const char* path, const char* region);
+/* 0 while a disc is still coming up to speed (the drive answers a program only after that; a console shows its logo
+ * meanwhile, so programs expect a drive that is ready). Run frames until it is, then start the program */
+int ps1_machine_disc_ready(void);
 void ps1_machine_close(void);
 void ps1_machine_frame(Ps1Frame* out);
 uint8_t* ps1_machine_ram(void);

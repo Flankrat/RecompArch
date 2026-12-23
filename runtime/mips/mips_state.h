@@ -7,7 +7,7 @@
  * this file; what it leaves out gets the default here. It must supply the memory accesses:
  *
  *   MIPS_LD8 / LD16 / LD32(s, addr, left)          a value in the low bits, never sign-extended
- *   MIPS_ST8 / ST16 / ST32(s, addr, value, left)
+ *   MIPS_ST8 / ST16 / ST32(s, addr, value, left)   (value: cut to its size, but for variants with the feature WHOLE_STORES)
  *
  * `left`: how many cycles of the current block are already charged but not run yet, so the exact
  * console time of the access is s->cycles - left (only hardware registers care).

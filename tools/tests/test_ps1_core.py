@@ -84,11 +84,11 @@ PROGRAMS = {
     'picture': (30, [0x20802080, 0x7FFF7FFF, None, None, None, 0x20802080, None, None], '350x240'),
     # RTPS by hand: 110, 220, 2000; depth; 160 + 110 * 256 / 2000 and 120 + 220 * 256 / 2000; no flags; NCLIP; two words; zeros
     'geometry': (5, [110, 220, 2000, 2000, 148 << 16 | 174, 0, 5000, 200 << 16 | 100, 1000, 15], None),
-    # the pad's answers (nothing, nothing, then frame * 111h pressed), five blanks, timer ticks, undisturbed
-    'irqpad': (30, [0x415AFFFF, 0x415AFFFF, 0x415AEEFE, 0x415ADDFD, 0x415ACCFC, 5, None, 1, 1], '350x240'),
+    # the pad's answers (nothing, nothing, then frame * 111h pressed), five blanks, timer ticks, undisturbed; the second pad (frame * 1003h)
+    'irqpad': (30, [0x415AFFFF, 0x415AFFFF, 0x415AEEFE, 0x415ADDFD, 0x415ACCFC, 5, None, 1, 1, 0x415AFFFF, 0x415AFFFF, 0x415AFCEF, 0x415AF9DF, 0x415AF6CF], '350x240'),
     'disc': (60, [3, 2, 3, 2, 3, 2, 0, int.from_bytes(b'SCEA', 'big'), 3, 1, WORD.unpack(b'\1CD0')[0], WORD.unpack(b'TEST')[0], 1, 1, 1, file_sum()], None),
     # the program's way out sees the drive's, a timer's and the blank's interrupt, a function runs on after that; ticks; chains
-    # (no answer, taken out, not there; order, answer, both; not called any more); jumps; depth; memmove; new code
+    # (no answer, taken out, not there; order, answer, both; not called any more); jumps; depth; events that only remember; memmove; new code
     'sound': (90, [0x567, 0x1234, 0x12340567, 0, 0, 0, 1, 1, 3, 1, 0, 1], None),
     'discsound': (300, [3, 2, 3, 3, 3, 3, 3, 2, 3, 3, 3, 2, 1, 3, 2], None),
     'overlay': (240, 'overlay_numbers', None),
@@ -97,10 +97,10 @@ PROGRAMS = {
     'cards': (60, [0x47, 8, 128, 0x47, 0x47, 0, 1, 0x4E, 0, 1, 0x2000, 0x2000, 1, 0x100, 1, 0x2000, 1, 4, 0x4D43, 4, 4, 4, 1, 1, 0x47, 1,
                    -1, 2, 1, -1, 0x11, 256, 0x1E00, 1024, 0x2000, -1, 0x16, 1, 1024, 1, 0, 0, 4, 1, 1, -1, 0x1C, 1, ord('O'), 0x4000, 64,
                    1, ord('T'), 0, 1, 1, 1, ord('N'), 1, 1, 1, 0, -1, 0x13], None),
-    'interrupts': (60, [4, 0x20, 1, 1, 1, 0, 1, 0, 1, 0x55, 1, 0, 20, 20, 10, 0x447A3, 1, 21, 0x1F24, 0x1F1C, 8], None),
+    'interrupts': (60, [4, 0x20, 1, 1, 1, 0, 1, 0, 1, 0x155, 1, 0, 20, 20, 10, 0x447A3, 1, 21, 0, 1, 1, 0, 0x1F24, 0x1F1C, 8], None),
     # the same program with a disc that has no region letters
     'unmarked': (60, [3, 2, 3, 2, 3, 5, 0x80], None),
-    'corners': (60, [5 * 1500 + 50, 11, 12, 13, 14, 6, 110, 210, 15, 0xFFFFFF, 510, 16, 17, 5 << 16 | 77, 77, 1, 1, 1, 1], '350x240'),
+    'corners': (60, [5 * 1500 + 50, 11, 12, 13, 14, 6, 110, 210, 15, 0xFFFFFF, 510, 16, 17, 5 << 16 | 77, 77, 1, 1, 1, 1, 0x345678, 0x345678, 0x5678, 0x78, 0x5678, 0x78], '350x240'),
     'services': (60, [0x4321, 12, 0, 1, HI_LO, 0, 1, 1, 1, 0x41, 1, 1, 0x10002, 0x400080, 0x400080, 0x1F001F, 0x03E003E0], '350x240'),
     'system': (30, [6, 0, 1, -1234 & 0xFFFFFFFF, 1, 1, 0, 1, 12, 1, 0, 0, 0, 1, 0, 2, 123, 1, 1, 1, None, 0x41, None, 1, 1, 1], None),
 }
@@ -287,7 +287,7 @@ class Core(unittest.TestCase):
                         if name == 'system':
                             self.assertEqual(text, 'text -5 00042 beef ok z%\n')
                         if name == 'interrupts':
-                            self.assertEqual(text, '[   ab|cd   |ef|    i|  kl]\n')
+                            self.assertEqual(text, '[   ab|cd   |ef|    i|  kl|7  ]\n')
 
 
 @unittest.skipUnless(CXX, 'no C compiler')

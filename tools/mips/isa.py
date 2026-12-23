@@ -145,6 +145,8 @@ class Variant:
     `skipped_slot_costs` whether a likely branch that isn't taken pays for the slot it skips,
     feature WAITS: the code says where time passes besides `cost`: what overlaps a load, the multiplier, the instruction
     cache's lines (mips_state.h, "waits"),
+    feature WHOLE_STORES: SB and SH hand the bus the whole register, as the processor does; hardware registers that don't
+    look at the size take all of it (the console's macros cut it for memory),
     `runs_past(branch)` whether emit's check='taken' runs on past this branch when it isn't taken
     (branch None: a block that only ends because another begins),
     `condition(insn, ctx)` a branch's condition as C (default semantics.condition), `headers` what
@@ -249,6 +251,6 @@ def _condition(insn, ctx):
 
 
 _R3000 = ['MIPS1', 'COP0_R3000', 'LOAD_DELAY', 'REGIMM_LOOSE']
-R3000A = Variant('R3000A', _R3000 + ['GTE', 'WAITS'], ROWS + GTE_ROWS, emit=_emit32)      # PlayStation
+R3000A = Variant('R3000A', _R3000 + ['GTE', 'WAITS', 'WHOLE_STORES'], ROWS + GTE_ROWS, emit=_emit32)      # PlayStation
 R3000A_IOP = Variant('R3000A_IOP', _R3000, ROWS, emit=_emit32)                    # PS2's I/O processor
 VARIANTS = {v.name: v for v in (R3000A, R3000A_IOP)}

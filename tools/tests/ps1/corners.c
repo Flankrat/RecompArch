@@ -40,6 +40,8 @@ static u32 clock8(void) { return R16(0x1F801120); } /* timer 2, an eighth of the
 /* how many turns of a loop without any hardware access until `ticks` changes */
 static u32 turns(void) { u32 n; for (n = 0; n < 60000 && !ticks; n++) {} return n; }
 
+__asm__(".text\n.set push\n.set noreorder\n.globl store8\nstore8:\njr $31\nsb $5, 0($4)\n.globl store16\nstore16:\njr $31\nsh $5, 0($4)\n.set pop\n");
+void store8(u32 address, u32 value); void store16(u32 address, u32 value);
 int main(void)
 {
     static u32 word = 77, back[4];
@@ -95,5 +97,9 @@ int main(void)
     for (n = 0; n < 200; n++) __asm__ volatile(".word 0x4A280030\n.word 0x4808F800\nnop\nnop" : : : "$8"); /* RTPT, then a register of its */
     t = (clock8() - t) & 0xFFFF;
     put(t * 8 > 200 * 20 && t * 8 < 200 * 60);
+    /* a byte or half a word written to a hardware register that doesn't look at the size: the whole register arrives. Memory takes its part */
+    R32(0x1F801080) = 0; store8(0x1F801080, 0x12345678); put(R32(0x1F801080)); R32(0x1F801080) = 0; store16(0x1F801080, 0x12345678); put(R32(0x1F801080));
+    store8(0x1F801128, 0x12345678); put(R16(0x1F801128));
+    word = 0; store8((u32)&word, 0x12345678); put(word); store16((u32)&word, 0x12345678); put(word); R32(0x1F800010) = 0; store8(0x1F800010, 0x12345678); put(R32(0x1F800010));
     end();
 }

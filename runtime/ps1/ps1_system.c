@@ -169,6 +169,7 @@ static void print(MipsState* s, uint32_t format)
         while ((c = (char)get8(s, format++)) != 0 && strchr("-+ #0123456789.*lh", c) && k < 12)
         {
             if (c == '*') { k += (unsigned)snprintf(spec + k, 5, "%d", (int)(ARGUMENT % 100)); n++; }
+            else if (c == '-') { memmove(spec + 2, spec + 1, k - 1); spec[1] = c; k++; } /* (the console takes it after the width, too: "%2-d") */
             else if (c != 'l' && c != 'h') spec[k++] = c;
         }
         if (!c) break;

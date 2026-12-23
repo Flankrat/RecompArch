@@ -2,7 +2,10 @@
 /* ps1_bus.h: the PlayStation as recompiled code sees it (runtime/mips/mips_state.h says what a console
  * supplies). Included by the code of a game's library and by the core's side (ps1_join.h). The
  * registers and system registers are the core's own, so its interpreter can take over at any
- * instruction; main memory is read and written directly, everything else goes through `bus`. */
+ * instruction; main memory is read and written directly, everything else goes through `bus`.
+ *
+ * The waits (loads, the multiplier, the instruction cache) follow the core's processor,
+ * cpu.c and cpu_run.h of Beetle PSX, which come from Mednafen: Copyright (C) 2011-2016 Mednafen Team, GPL-2.0-or-later. */
 #ifndef RECOMPARCH_PS1_BUS_H
 #define RECOMPARCH_PS1_BUS_H
 

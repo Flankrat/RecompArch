@@ -44,6 +44,8 @@ static u32 time(u32 (*f)(u32, u32, u32), u32 turns, u32 a, u32 b)
 int main(void)
 {
     RESULTS[0] = 0;
+    too_long(1, 0, 0); /* (called by name: a function known only by a pointer isn't believed to be code when it goes on for
+                          more than 1024 instructions without a jump, tools/mips/flow.py) */
     put(time(empty, 1000, 0, 0));
     put(time(mult_wait, 1000, 100, 7)); put(time(mult_wait, 1000, 100000, 7)); put(time(mult_wait, 1000, 0x12345678, 7)); put(time(mult_wait, 1000, (u32)-100, 7));
     put(time(mult_busy, 1000, 0x80000000u, 7)); put(time(div_wait, 1000, 100, 7));
