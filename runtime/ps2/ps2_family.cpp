@@ -186,9 +186,9 @@ void SayCompiled(RaGame* g, const ps2::System& c)
 {
     const double n = (double)std::max<uint64_t>(1, g->fields);
     char text[240];
-    std::snprintf(text, sizeof text, "%llu instructions, %.4f %% of them interpreted; a half picture took %.1f ms to run and %.1f ms to show (16.7 ms are there)",
-                  (unsigned long long)c.instructions, c.instructions ? 100.0 * (double)c.interpreted / (double)c.instructions : 0.0, g->run_s * 1000 / n,
-                  g->show_s * 1000 / n);
+    std::snprintf(text, sizeof text, "instructions: %.4f %% compiled, of %llu; a half picture took %.1f ms to run and %.1f ms to show (16.7 ms are there)",
+                  c.instructions ? 100.0 - 100.0 * (double)c.interpreted / (double)c.instructions : 0.0, (unsigned long long)c.instructions,
+                  g->run_s * 1000 / n, g->show_s * 1000 / n);
     Say(g, RA_LOG_INFO, text);
 }
 
