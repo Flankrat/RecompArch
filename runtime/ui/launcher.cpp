@@ -2782,10 +2782,13 @@ void DrawSettings(State& st)
         if (appearing) st.settingsCursor = true;
         // Without this the first press would land on the page's first setting, and Enter would change it.
         // (set directly, as in DrawConsoleList, but not in the window's first frame: ImGui looks for a place of its
-        // own then, the search field, and takes that in the next one. The highlight shows from the first press on)
+        // own then, the search field, and takes that in the next one. SetFocusID hides the highlight: it comes back
+        // when it was there, after a key or the controller, and stays away for somebody who uses the mouse)
         auto cursorHere = [&](bool here) {
             if (!here || !st.settingsCursor || appearing) return;
+            const bool seen = ImGui::GetCurrentContext()->NavCursorVisible;
             ImGui::SetFocusID(ImGui::GetItemID(), ImGui::GetCurrentWindow());
+            if (seen) ImGui::SetNavCursorVisibleAfterMove();
             ImGui::ScrollToItem();
             st.settingsCursor = false;
         };
@@ -2859,6 +2862,7 @@ void DrawSettings(State& st)
         ImGui::BeginGroup();
         ImGui::SetNextItemWidth(narrow ? -1 : listW);
         ImGui::InputTextWithHint("##search", "Search all settings", st.settingsSearch, sizeof(st.settingsSearch));
+        cursorHere(searching && !narrow);   // (Left from what was found: no page is shown, so back to the search)
         if (!narrow && ImGui::GetFocusID() == ImGui::GetItemID())
         {
             st.settingsRow = 0;
