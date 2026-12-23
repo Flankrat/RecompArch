@@ -74,8 +74,9 @@ bool ReadIfThere(const fs::path& p, std::vector<uint8_t>& data)
     return data.size() >= size;
 }
 
-// Written beside it first, so a crash or a full disk never leaves half a save
-bool WriteFile(const fs::path& p, const std::vector<uint8_t>& data)
+// Written beside it first, so a crash or a full disk never leaves half a save. keep (may be empty): where the
+// old file goes, instead of being replaced
+bool WriteFile(const fs::path& p, const std::vector<uint8_t>& data, const fs::path& keep = {})
 {
     fs::path tmp = p;
     tmp += ".new";
@@ -85,7 +86,17 @@ bool WriteFile(const fs::path& p, const std::vector<uint8_t>& data)
         if (!f.flush()) return false;
     }
     std::error_code ec;
+    if (!keep.empty())
+    {
+        fs::rename(p, keep, ec);
+        if (ec) return false;
+    }
     fs::rename(tmp, p, ec);   // (replaces the old one)
+    if (ec && !keep.empty())
+    {
+        std::error_code back;
+        fs::rename(keep, p, back);
+    }
     return !ec;
 }
 
@@ -145,15 +156,16 @@ struct RaGame
         savedMark = seenMark = console->SaveMark();
         Log(RA_LOG_INFO, std::format("save loaded: {} ({} bytes)", ToUtf8(saveFile.filename()), data.size()));
     }
-    // The file as it was before this session first changes it, the newest few kept
-    void BackUp()
+    // The file as it was before this session first changes it, the newest few kept. When no copy can be made, the
+    // answer is a name to keep the old file itself under
+    fs::path BackUp()
     {
         std::error_code ec;
-        if (backedUp) return;
+        if (backedUp) return {};
         if (!fs::exists(saveFile, ec))
         {
             backedUp = true;   // (this session makes it: nothing of an earlier one to keep)
-            return;
+            return {};
         }
         fs::create_directories(backups, ec);
         char when[32] = {};
@@ -169,13 +181,16 @@ struct RaGame
         fs::copy_file(saveFile, backups / FromUtf8(stem + when + ".sav"), fs::copy_options::overwrite_existing, ec);
         if (ec)
         {
-            if (!backupFailed)   // (said once; the game's save itself is more important than its backup)
+            if (!backupFailed)   // (said once)
             {
                 Log(RA_LOG_WARN, "the save's backup couldn't be written: " + ec.message());
-                Notice(RA_NOTICE_WARNING, "No backup of the game's save could be made. Is the disk full or the folder read-only?");
+                Notice(RA_NOTICE_WARNING, "No backup of the game's save could be made; the old save is kept beside the new one. "
+                                          "Is the disk full or the folder read-only?");
             }
             backupFailed = true;
-            return;
+            fs::path keep = saveFile;
+            keep += std::string(".before_") + when;
+            return keep;
         }
         backedUp = true;
         std::vector<fs::path> old;
@@ -183,15 +198,16 @@ struct RaGame
             if (e.is_regular_file(ec) && ToUtf8(e.path().filename()).starts_with(stem)) old.push_back(e.path());
         std::sort(old.begin(), old.end());
         for (size_t i = 0; i + kBackups < old.size(); i++) fs::remove(old[i], ec);
+        return {};
     }
     void WriteSave()
     {
         const std::vector<uint8_t> data = console->SaveRead();
         const uint64_t mark = console->SaveMark();
         if (data.empty() || saveFile.empty() || saveUnread) return;
-        BackUp();
-        if (WriteFile(saveFile, data))
+        if (WriteFile(saveFile, data, BackUp()))
         {
+            backedUp = true;   // (what this session writes from now on may replace its own)
             savedMark = mark;
             saveFailed = false;
             return;
