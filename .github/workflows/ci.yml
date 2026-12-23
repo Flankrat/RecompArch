@@ -146,6 +146,24 @@ jobs:
       - name: Xbox cores' toolkits (fetch)
         run: python tools/fetch_cores.py ${{ steps.cores.outputs.kits }}
 
+      # The PlayStation core (tools/ps1/fetch_core.py): only the listed files of Beetle PSX at a pinned
+      # commit, with our patches. test_ps1_core builds and runs it with our own programs. The folder's
+      # name holds the commit and a hash of the lists and patches.
+      - name: PlayStation core (key)
+        id: ps1
+        run: |
+          dir=$(python tools/ps1/fetch_core.py --print-dir | tr '\\' '/')
+          echo "dir=$dir" >> "$GITHUB_OUTPUT"
+          echo "key=ps1-src-$RUNNER_OS-$(basename "$dir")" >> "$GITHUB_OUTPUT"
+
+      - uses: actions/cache@v4
+        with:
+          path: ${{ steps.ps1.outputs.dir }}
+          key: ${{ steps.ps1.outputs.key }}
+
+      - name: PlayStation core (fetch)
+        run: python tools/ps1/fetch_core.py
+
       # Visual Studio's headers, libraries and Windows SDK for clang-cl (the compiler itself
       # is the pinned LLVM's)
       - name: Visual Studio developer environment (Windows)

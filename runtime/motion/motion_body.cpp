@@ -313,17 +313,16 @@ Joints BodyPoser::Pose(RaMotionScene scene, const RaMotionRace& r, const MenuHan
     else m_shakePhase = 0;
     if (m_powerLeft >= 0) left = {-0.7f, 0.6f, 2.45f};
     if (m_powerRight >= 0) right = {0.7f, 0.6f, 2.45f};
-    if (r.hold_hands)   // a hand out towards the partner (player 1 stands to player 2's left)
+    if (r.hold_hands)   // a hand out towards the partner (player 1 stands on the -x side)
     {
         if (player == 0) right = {0.55f, 0.0f, 2.45f};
         else left = {-0.55f, 0.0f, 2.45f};
     }
-    // A bike's trick: one hand raised on the turn's side while the trick can start
-    // ([to verify in batch 9] which side the game's 1 and 2 are; 1 is taken as the left here, a
-    // turn the stick's way round to the left). Only in the window, so a board rider's arms don't
-    // stay up for the rest of the jump.
-    if (r.air_trick_window && r.bike_trick_hand == 1) left = {-0.25f, 0.85f, 2.45f};
-    else if (r.air_trick_window && r.bike_trick_hand == 2) right = {0.25f, 0.85f, 2.45f};
+    // A bike's trick: one hand raised on the turn's side while the trick can start: hand 1 is the
+    // right one, 2 the left (Free Riders reads them so: its arms-up detector). Only in the window,
+    // so a board rider's arms don't stay up for the rest of the jump.
+    if (r.air_trick_window && r.bike_trick_hand == 1) right = {0.25f, 0.85f, 2.45f};
+    else if (r.air_trick_window && r.bike_trick_hand == 2) left = {-0.25f, 0.85f, 2.45f};
     Joints j = StandingPose(left, right);
 
     // ---- stance and legs ----
