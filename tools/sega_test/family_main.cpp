@@ -320,6 +320,17 @@ void Family()
     Check(idle.Open(install), "opens a game that won't be started");
     idle.Close();
     Check(!odd.game && !idle.game, "a stopped game and one that never ran are freed");
+    // one session opened twice in a row: the first game goes (the leak checker sees it if not), the second plays
+    Session twice;
+    bool both = twice.Open(install) && twice.Open(install);
+    if (both)
+    {
+        twice.Start();
+        both = WaitPictures(5);
+        twice.Stop();
+    }
+    Check(both, "the same session opens a game twice, and the second plays");
+    twice.Close();
     fs::remove_all(root);
 }
 

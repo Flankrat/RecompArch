@@ -110,8 +110,8 @@ struct RaGame
 {
     const RetroFamilyDef* def = nullptr;
     const RaHost* host = nullptr;
-    std::unique_ptr<RetroConsole> console;
-    RetroGame game;
+    RetroGame game;                          // (before the console: members go in reverse order, so the
+    std::unique_ptr<RetroConsole> console;   // console is gone before the game file it may point into)
     fs::path folder, saveFile, backups;
 
     std::mutex lock;                   // the console: held while a picture is made
