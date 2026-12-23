@@ -666,7 +666,7 @@ if(WIN32 OR LINUX)
     # runtime/kernel/core_pace.h) on a quiet and on a busy PC, with threads and guest memory of its
     # own (tools/cafe_test). CAFE_CHECKS: Cemu's debug assertions in the files that come from it
     file(GLOB_RECURSE RECOMP_CAFE_SOURCES CONFIGURE_DEPENDS runtime/cafe/*.cpp)
-    list(FILTER RECOMP_CAFE_SOURCES EXCLUDE REGEX "/runtime/cafe/(cemu/|cafe_(family|library|graphics|vk_picture|shader_cache|surfaces|tiles)[.]cpp$)")
+    list(FILTER RECOMP_CAFE_SOURCES EXCLUDE REGEX "/runtime/cafe/(cemu/|cafe_(family|library|graphics|vk_picture|shader_cache|surfaces|tiles|sound_libs)[.]cpp$)")
     if(WIN32)
         set(RECOMP_CAFE_FIBER runtime/platform/win32/fiber.cpp runtime/platform/win32/stack_reserve.cpp)
     else()

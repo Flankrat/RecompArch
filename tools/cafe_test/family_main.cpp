@@ -13,6 +13,7 @@
 //            [--set=key=value]...  a setting, e.g. screen=gamepad
 //            [--picture=<file.ppm>] writes the last picture
 // Exit status: 0 when the game ended or stopped as asked, 1 for anything else.
+#include <algorithm>
 #include <atomic>
 #include <chrono>
 #include <cstdio>
@@ -40,6 +41,8 @@ std::mutex s_lock;
 std::vector<unsigned char> s_picture;
 unsigned s_width, s_height;
 std::atomic<int> s_pictures{ 0 }, s_notices{ 0 };
+std::atomic<uint64_t> s_soundFrames{ 0 };    // the sound the family pushed, as a host's status line counts it
+std::atomic<int> s_soundPeak{ 0 }, s_soundChannels{ 0 }, s_soundRate{ 0 };
 RaPad s_pad{};                       // under s_lock
 
 RaHost Host()
@@ -68,7 +71,17 @@ RaHost Host()
         return RA_OK;
     };
     h.frame_target = [](const RaHost*, RaFrameTarget*) { return RA_ERR_UNSUPPORTED; };
-    h.audio_push = [](const RaHost*, const RaAudioBlock*) { return RA_OK; };
+    h.audio_push = [](const RaHost*, const RaAudioBlock* b) {
+        if (b->format != RA_SAMPLES_S16) return RA_ERR_UNSUPPORTED;
+        const int16_t* s = (const int16_t*)b->samples;
+        int peak = s_soundPeak;
+        for (uint32_t k = 0; k < b->frames * b->channels; k++) peak = (std::max)(peak, s[k] < 0 ? -(int)s[k] : (int)s[k]);
+        s_soundPeak = peak;
+        s_soundFrames += b->frames;
+        s_soundChannels = (int)b->channels;
+        s_soundRate = (int)b->rate;
+        return RA_OK;
+    };
     h.pad = [](const RaHost*, uint32_t port, RaPad* pad) {
         const uint32_t size = pad->struct_size;
         {
@@ -205,6 +218,8 @@ int main(int argc, char** argv)
     const int started = family->start(game);
     over = true;
     player.join();
+    // (before the pictures' line, which tests expect last)
+    std::printf("sound: %llu frames, %d channels at %d, peak %d\n", (unsigned long long)s_soundFrames, (int)s_soundChannels, (int)s_soundRate, (int)s_soundPeak);
     std::printf("pictures: %d, last %u x %u\n", (int)s_pictures, s_width, s_height);
     if (!picture.empty() && !s_picture.empty())
         if (FILE* file = std::fopen(picture.c_str(), "wb"))
