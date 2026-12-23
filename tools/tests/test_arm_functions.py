@@ -36,7 +36,7 @@ CONSOLE = '''
 #include "arm/arm_v6_media.h"
 #include "arm/arm_vfp_host.h"
 #include "arm/arm_functions.h"
-struct Machine { ArmCtx cpu; uint8_t mem[0x400000]; uint32_t marked, markedBytes, swi; };
+struct Machine { ArmCtx cpu; uint8_t mem[0x400000]; uint32_t marked, markedBytes, swi; bool leaveAtCalls; };
 inline Machine& M(ArmCtx* c) { return *(Machine*)c; }
 template <class T> inline T Load(ArmCtx* c, uint32_t a) { T v; std::memcpy(&v, M(c).mem + (a & 0x3FFFFF), sizeof v); return v; }
 template <class T> inline void Store(ArmCtx* c, uint32_t a, T v) { std::memcpy(M(c).mem + (a & 0x3FFFFF), &v, sizeof v); }
@@ -51,7 +51,7 @@ template <class T> inline void Store(ArmCtx* c, uint32_t a, T v) { std::memcpy(M
 #define ARM_ST16U(a, v, s) Store<uint16_t>(c, (a), (uint16_t)(v))
 #define ARM_ST32U(a, v, s) Store<uint32_t>(c, (a), (v))
 [[noreturn]] inline void Undefined(uint32_t word, uint32_t pc) { std::printf("undefined %08x at %08x\\n", word, pc); std::exit(1); }
-#define ARM_SWI(n, pc) (c->r[0] = c->r[0] * 3 + (n), M(c).swi++)
+#define ARM_SWI(n, pc) (c->r[0] = c->r[0] * 3 + (n), M(c).swi++, M(c).leaveAtCalls ? (void)(c->leave = 1) : (void)0)
 #define ARM_UNDEF(w, pc) Undefined((w), (pc))
 inline uint32_t Take(Machine& m, uint32_t a, uint32_t n) { const bool ok = m.marked == a && m.markedBytes == n; m.markedBytes = 0; return ok; }
 #define ARM_EXCL_MARK(a, n) (M(c).marked = (a), M(c).markedBytes = (n))
@@ -66,7 +66,24 @@ MAIN = '''
 #include "console.h"
 extern const ArmModule test_program;
 static int64_t given;
-static void GiveTime(ArmCtx* c) { c->ticks += 1000; given += 1000; }
+static const bool others = OTHERS;
+static ArmCtx kept;
+static bool swapped;
+static int turns;
+// others: another thread gets the processor whenever time is up. Its registers are nonsense, so whoever
+// goes on without looking at c->leave, or left something out of *c, gives a wrong result
+static void GiveTime(ArmCtx* c)
+{
+    const int time = others ? 20 : 1000;
+    c->ticks += time; given += time;
+    if (!others) return;
+    kept = *c;
+    swapped = true;
+    turns++;
+    for (uint32_t i = 0; i < 16; i++) c->r[i] = 0xDEAD0001 + 0x111 * i;
+    c->n ^= 1; c->z ^= 1; c->c ^= 1; c->v ^= 1;
+    c->leave = 1;
+}
 struct Part { uint32_t address; const char* hex; };
 struct Want { uint32_t which, x, value; };
 #include "data.inc"
@@ -84,7 +101,16 @@ int main()
     {
         m.cpu.r[0] = w.which; m.cpu.r[1] = w.x; m.cpu.r[13] = 0x300000; m.cpu.r[14] = 0xFFFFFFF0; m.cpu.r[15] = entry;
         arm::vfp::SetHostFpu(m.cpu.fpscr);
-        const bool done = arm_run(&m.cpu, 0xFFFFFFF0);
+        m.leaveAtCalls = LEAVE_AT_CALLS;
+        m.cpu.leave = 0;
+        bool done = arm_run(&m.cpu, 0xFFFFFFF0);
+        while (others && !done && m.cpu.leave)
+        {
+            if (swapped) m.cpu = kept;
+            swapped = false;
+            m.cpu.leave = 0;
+            done = arm_run(&m.cpu, 0xFFFFFFF0);
+        }
         arm::vfp::LeaveHostFpu();
         if (nowhere)        // no code there: the run ends, and says where
         {
@@ -97,6 +123,7 @@ int main()
             std::printf("run(%u, %u) = %x, not %x; at %x, stack %x\\n", w.which, w.x, m.cpu.r[0], w.value, m.cpu.r[15], m.cpu.r[13]);
         }
     }
+    if (others) std::printf("turns %d\\n", turns);
     std::printf("done %d, %lld ticks, %u system calls\\n", bad, (long long)(given - m.cpu.ticks), m.swi);
     return 0;
 }
@@ -133,7 +160,7 @@ def arm_words(address, *words):
 
 
 class ArmFunctions(unittest.TestCase):
-    def run_it(self, entry, segments, wants, base=0, flags=('-O1',), nowhere=False, **options):
+    def run_it(self, entry, segments, wants, base=0, flags=('-O1',), nowhere=False, others=False, leave_at_calls=False, **options):
         cxx = find_cxx()
         if not cxx:
             self.skipTest('no C++ compiler')
@@ -142,7 +169,7 @@ class ArmFunctions(unittest.TestCase):
             shift = base - options['start'] if options.get('movable') else 0
             parts = ', '.join(f'{{0x{s.address + shift:x}u, "{s.data.hex()}"}}' for s in segments if any(s.data))
             rows = ', '.join(f'{{{w}, {x}, 0x{v:x}u}}' for w, x, v in wants)
-            for name, text in (('console.h', CONSOLE), ('main.cpp', MAIN), (
+            for name, text in (('console.h', CONSOLE), ('main.cpp', MAIN.replace('OTHERS', str(others).lower()).replace('LEAVE_AT_CALLS', str(leave_at_calls).lower())), (
                     'data.inc', f'static const uint32_t entry = 0x{entry + shift:x}u, base = 0x{base:x}u;\nstatic const bool nowhere = {str(nowhere).lower()};\nstatic const Part parts[] = {{{parts}}};\n'
                                 f'static const Want wants[] = {{{rows}}};\n')):
                 with open(os.path.join(d, name), 'w', encoding='utf-8') as f:
@@ -154,7 +181,9 @@ class ArmFunctions(unittest.TestCase):
             self.assertEqual(r.returncode, 0, r.stderr[-3000:])
             out = subprocess.run([exe], capture_output=True, text=True, timeout=300).stdout.split('\n')
         self.assertTrue(out[-2].startswith('done'), out[-4:])
-        self.assertEqual(out[:-2], [])
+        self.assertEqual(out[:-3] if others else out[:-2], [])
+        if others:
+            self.assertGreater(int(out[-3].split()[1]), 50, out[-3])
         return report, out[-2]
 
     def test_whole_programs(self):
@@ -182,6 +211,26 @@ class ArmFunctions(unittest.TestCase):
                 far += sum(len(f.far) for f in program.functions.values())
                 self.run_it(entry, segments, wants, arch=arch)
         self.assertGreater(far, 40)
+
+    def test_threads_without_stacks_of_their_own(self):
+        """leaves=True: another thread's registers come and go at any loop, and nothing changes: not the results, not the time"""
+        for name, (entry, segments, wants) in load_programs().items():
+            with self.subTest(name):
+                _, alone = self.run_it(entry, segments, wants)
+                for at_calls in (False, True):
+                    _, together = self.run_it(entry, segments, wants, others=True, leave_at_calls=at_calls, leaves=True)
+                    self.assertEqual(alone, together)
+
+    def test_leaving_at_a_system_call(self):
+        """The run ends behind the call, in the right state, with the registers as the system left them; also below another function"""
+        code = arm_words(0x1000, 0xE92D4010, 0xE2814001, 0xEB000001, 0xE0800004, 0xE8BD8010,    # push {r4, lr}; add r4, r1, #1; bl f; add r0, r0, r4; pop {r4, pc}
+                         0xE1A00001, 0xEF000005, 0xE12FFF1E)                                    # f: mov r0, r1; svc #5; bx lr
+        self.run_it(0x1000, [code], [(0, 7, 7 * 3 + 5 + 8)], leaves=True)
+        self.run_it(0x1000, [code], [(0, 7, 0x101C)], leaves=True, leave_at_calls=True, nowhere=True)
+        program, _ = recompile(0x1000, [code])
+        self.assertIn(0x1014, [key[0] for key in program.functions])
+        thumb = flow.Segment(0x1000, bytes.fromhex('081c 05df 7047'.replace(' ', '')), code=True)   # movs r0, r1; svc #5; bx lr
+        self.run_it(0x1001, [thumb], [(0, 7, 0x1005)], leaves=True, leave_at_calls=True, nowhere=True)
 
     def test_every_function_is_found(self):
         """The C programs' functions in number, and no path that ends in something else than code"""
@@ -386,6 +435,20 @@ class ArmFunctions(unittest.TestCase):
         program = flow.discover(flow.Image([arm_words(0x1000, *words), flow.Segment(0x2000, table, constant=True)]), [(0x1000, False)], isa.V6K, pointers=False, gaps=False)
         f = program.functions[0x1000, False]
         self.assertEqual((set(program.functions), f.tables, f.unknown), ({(0x1000, False)}, {}, {0x1014}))
+
+    def test_a_row_of_steps_by_way_of_a_register(self):
+        """r0 + r1 in Thumb-2, entered like libgcc's division: adr r2, first; add r1, r2, r1, lsl #2; mov pc, r1"""
+        halves = (0xF1C1, 0x0104, 0xA201, 0xEB02, 0x0181, 0x468F,       # rsb r1, r1, #4; adr r2, 100c; add r1, r2, r1, lsl #2; mov pc, r1
+                  *(0x3001, 0xBF00) * 4, 0x4770, 0xBF00)                # 100c: adds r0, #1; nop ...; bx lr
+        code = [flow.Segment(0x1000, b''.join(h.to_bytes(2, 'little') for h in halves), code=True)]
+        f = flow.discover(flow.Image(code), [(0x1000, True)], isa.V7A).functions[0x1000, True]
+        self.assertEqual((f.tables, f.unknown), ({0x100A: [0x100C, 0x1010, 0x1014, 0x1018, 0x101C]}, set()))
+        self.assertEqual(f.guesses, {0x100A: 'a jump into a row of steps'})
+        # as long as libgcc's: 32 steps of 16 bytes, and the return only behind another instruction
+        halves = (0xF1C1, 0x0120, 0xA201, 0xEB02, 0x1101, 0x468F, *(0x3001, *(0xBF00,) * 7) * 32, 0x4602, 0x4770)
+        code = [flow.Segment(0x1000, b''.join(h.to_bytes(2, 'little') for h in halves), code=True)]
+        f = flow.discover(flow.Image(code), [(0x1000, True)], isa.V7A).functions[0x1000, True]
+        self.assertEqual((f.tables, f.unknown), ({0x100A: list(range(0x100C, 0x120D, 16))}, set()))
 
     def test_a_function_in_pieces(self):
         """A number in the data that looks like a pointer into a function: still one function, switch and all"""
@@ -922,6 +985,39 @@ class ArmFunctions(unittest.TestCase):
         self.assertEqual(program.found_by.get((0x1010, False)), 'table')
         self.assertEqual(program.functions[0x1010, False].lost, {0x1014})
         self.assertNotIn((0x1010, True), program.functions)
+
+    def test_exception_table_names_a_thumb_function(self):
+        """The list doesn't say ARM or Thumb. The second of these Thumb functions, read as ARM, is a call into data, and behind it is no instruction:
+        that passed for a call that never comes back (four functions of a C++ program for the Vita)"""
+        code = bytearray(0x40)
+        code[0:4] = bytes.fromhex('00b500bd')                                       # 1000: push {lr}; pop {pc}
+        code[0x10:0x18] = bytes.fromhex('020000eb00007047')                         # 1010: movs r2, r0; add.w r0, r0, r0; bx lr. As ARM: bl 1020
+        code[0x18:0x40] = bytes.fromhex('ffffffff') * 10
+        prel = lambda to, at: to - at & 0x7FFFFFFF
+        rows = [w for k, f in enumerate((0x1000, 0x1010, 0x1018, 0x101C, 0x1040)) for w in (prel(f, 0x2000 + 8 * k), 1)]
+        image = flow.Image([flow.Segment(0x1000, bytes(code), code=True), flow.Segment(0x2000, b''.join(w.to_bytes(4, 'little') for w in rows), constant=True)])
+        program = flow.discover(image, [(0x1000, True)], isa.V7A, pointers=False, gaps=False)
+        self.assertIn((0x1010, True), program.functions)
+        self.assertNotIn((0x1010, False), program.functions)
+        self.assertEqual([f.bad for f in program.functions.values() if f.bad], [])
+
+    def test_exception_table_names_an_arm_function_on_v6k_and_v7a(self):
+        """The other way round: an ARM function that never returns. Its first word read as Thumb is an instruction and a jump a few bytes back,
+        which looks like an end, but isn't a return (11 of 85 such functions built for the 3DS's processor were taken for Thumb)"""
+        code = bytearray(b'\xFF' * 0xC0)
+        code[0:4] = bytes.fromhex('00b500bd')                                       # 1000: push {lr}; pop {pc}, Thumb
+        words = (0xE7D01001, 0xE3510000, 0x0A000000, 0xE2811001, 0xEB000002)        # 1080: ldrb r1, [r0, r1]; cmp r1, #0; beq 1f; add r1, r1, #1; 1: bl 10A0
+        code[0x80:0x94] = b''.join(w.to_bytes(4, 'little') for w in words)
+        code[0xA0:0xA4] = 0xEAFFFFFE .to_bytes(4, 'little')                         # 10A0: b 10A0
+        prel = lambda to, at: to - at & 0x7FFFFFFF
+        rows = [w for k, f in enumerate((0x1000, 0x1080, 0x10A0, 0x10C0)) for w in (prel(f, 0x2000 + 8 * k), 1)]
+        image = flow.Image([flow.Segment(0x1000, bytes(code), code=True), flow.Segment(0x2000, b''.join(w.to_bytes(4, 'little') for w in rows), constant=True)])
+        for arch in (isa.V6K, isa.V7A):
+            finder = flow.Finder(image, arch)
+            self.assertIsNotNone(finder.plausible(0x1080, True, []))             # (both ways could be code)
+            program = flow.discover(image, [(0x1000, True)], arch, pointers=False, gaps=False)
+            self.assertIn((0x1080, False), program.functions)
+            self.assertNotIn((0x1080, True), program.functions)
 
     def test_hints(self):
         """What a relocation table points to: functions nobody calls, and places inside known ones"""
