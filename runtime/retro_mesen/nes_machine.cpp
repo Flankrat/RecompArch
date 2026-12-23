@@ -275,6 +275,11 @@ void NesCpu::Exec()
         if (in_ram)
             Time.in_ram += Cpu.cycles - before;
     }
+    // An interrupt that the last instruction asked for is entered in the same call, as MesenCE's NesCpu::Exec does
+    // (NesCpu.cpp 170-184: IRQ() right after the instruction). So a picture that ends during the instruction ends
+    // after the interrupt's seven cycles, and the frame call stops where MesenCE's does.
+    if (Cpu.interrupt && !Cpu.jammed)
+        m6502_step(&Cpu);
     Time.all += Cpu.cycles - before;
 }
 
