@@ -93,4 +93,5 @@ def emit_functions(read_byte, code, prefix="z80", max_insns=400):
 def emit_code(read_byte, entries, prefix="z80", max_insns=400):
     """C++ text for all code reachable from `entries`, and what was found (flow.Code)."""
     code = find_code(read_byte, entries)
-    return blocks.write(prefix, "Z80", code.insns, code.leaders, read_byte, _lines_of(read_byte, code), max_insns), code
+    text, rows = blocks.write(prefix, "Z80", code.insns, code.leaders, read_byte, _lines_of(read_byte, code), max_insns)
+    return text + blocks.table(prefix, "Z80", rows), code
