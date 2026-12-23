@@ -107,6 +107,7 @@ object NativeLibrary {
     // the console keys a player supplies (runtime/install/player_key.h, enum PlayerKey)
     const val KEY_WII = 0
     const val KEY_XBOX360 = 1
+    const val KEY_PSP = 2   // a named key file: only as a file, never typed (PlayerKey_FileOnly)
     /** Saves one from the player's own key file: "" when done, else why not. */
     @JvmStatic external fun setKeyFile(which: Int, path: String): String
     /** Copies a game's code library built elsewhere to where the game loads it from (testing). */

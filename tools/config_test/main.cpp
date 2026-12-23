@@ -49,9 +49,11 @@ static int s_failed = 0;
 
 // what config.cpp needs from the rest of the runtime
 void Log_Write(int, const std::string& s) { printf("  log: %s\n", s.c_str()); }
+static std::string s_lastTemporary;   // the name of the last temporary file a save made
 bool Platform_ReplaceFile(const std::string& from, const std::string& to)
 {
     std::error_code ec;
+    s_lastTemporary = fs::path(from).filename().string();
     fs::rename(from, to, ec);   // replaces the target on Windows and POSIX
     return !ec;
 }
@@ -1597,6 +1599,126 @@ static void NothingToRead(const fs::path& tmp)
 #endif
 }
 
+// ---- the same, second part: what is put together from a file that could be read only later
+static void ReadLater(const fs::path& tmp)
+{
+    const fs::path dir = tmp / "ReadLater", game = dir / "game";
+    fs::create_directories(game);
+    const std::string ini = (dir / "config.ini").string(), gi = (game / "config.ini").string(), ci = (dir / "console.ini").string();
+    auto text = [](const std::string& p) {
+        std::ifstream f(p, std::ios::binary);
+        return std::string((std::istreambuf_iterator<char>(f)), {});
+    };
+    auto put = [](const std::string& p, const std::string& t) { std::ofstream(p, std::ios::binary | std::ios::trunc) << t; };
+    auto has = [&](const std::string& p, const char* what) { return text(p).find(what) != std::string::npos; };
+    const std::string marker = "; game settings: only what differs from the global settings\n";
+    // mods: one was switched on meanwhile. The page listed the others as off, since it knew nothing of them
+    put(ini, "");
+    g_config = Config{};
+    Config_Load(ini);
+    put(ini, "[System]\nsettings_version = 4\n[Mods]\non = first\noff = second\non = third\n");
+    g_config.mods = { { "first", false }, { "second", true }, { "third", false }, { "new", true }, { "newer", false } };
+    CHECK(Config_Save() && has(ini, "on = first\non = second\non = third\non = new\n") && !has(ini, "newer"));
+    // a game's file: its own mods stay, one of the global list is switched off, and the global ones aren't copied into it
+    put(gi, "");
+    Config_UseLayered(ini, gi);
+    CHECK(g_config.mods.size() == 4);
+    put(gi, marker + "[Mods]\non = own\n");
+    g_config.mods.push_back({ "own2", true });
+    CHECK(Config_Save() && has(gi, "[Mods]\non = own\non = own2\n") && !has(gi, "first"));
+    put(gi, "");
+    Config_Switch(ini);
+    Config_UseLayered(ini, gi);
+    put(gi, marker + "[Mods]\non = own\n");
+    g_config.mods[0].enabled = false;
+    CHECK(Config_Save() && has(gi, "[Mods]\non = own\noff = first\n"));
+    Config_Switch(ini);
+    // a file from before version 4 still moves to hybrid once; what was chosen meanwhile stays, and so does a game's
+    put(ini, "");
+    g_config = Config{};
+    Config_Load(ini);
+    put(ini, "[Video]\nshader_mode = specialized\n[System]\nvolume = 30\n");
+    CHECK(Config_Save() && g_config.shaderMode == 2 && g_config.volume == 30 && g_config.settingsVersion == 4);
+    put(ini, "");
+    g_config = Config{};
+    Config_Load(ini);
+    put(ini, "[Video]\nshader_mode = hybrid\n[System]\nsettings_version = 3\n");
+    g_config.shaderMode = 0;
+    CHECK(Config_Save() && g_config.shaderMode == 0 && has(ini, "settings_version = 4"));
+    put(ini, "[System]\nsettings_version = 4\n");
+    put(gi, "");
+    Config_UseLayered(ini, gi);
+    put(gi, marker + "[Video]\nshader_mode = specialized\n");
+    CHECK(Config_Save() && g_config.shaderMode == 0 && has(gi, "shader_mode = specialized"));
+    Config_Switch(ini);
+    // a console's file can't change what belongs to the program, also when it is read later
+    put(ci, "");
+    Config_UseConsole(ini, ci);
+    put(ci, "[Video]\nanisotropy = 4\n[Mods]\non = consoles\n[Paths]\ndata = elsewhere\n");
+    CHECK(Config_Save() && g_config.anisotropy == 4 && g_config.mods.empty() && g_config.dataDir.empty() && !has(ci, "elsewhere") && !has(ci, "consoles\n"));
+    Config_Switch(ini);
+    // the game's folder set in a file that couldn't be read: the next save still doesn't write the defaults over it
+    put(ini, "");
+    g_config = Config{};
+    Config_Load(ini);
+    put(ini, "[System]\nsettings_version = 4\nvolume = 30\n");
+    CHECK(Config_SetDataIn(ini, (dir / "data").string()) && g_config.volume == Config{}.volume && has(ini, "volume = 30") && has(ini, "data = data"));
+    g_config.vsync = !Config{}.vsync;
+    CHECK(Config_Save() && has(ini, "volume = 30") && has(ini, "data = data") && g_config.volume == 30 && g_config.vsync != Config{}.vsync);
+    // a game's full copy from an older version, while the global file gives nothing: none of its lines is dropped,
+    // though they say the same as the defaults
+    put(ini, "");
+    Config c;
+    put(gi, Config_Text(c));
+    Config_Switch(gi);   // (any other file in use)
+    Config_UseLayered(ini, gi);
+    CHECK(text(gi).starts_with(marker) && has(gi, "\nvolume = ") && has(gi, "\nanisotropy = ") && text(ini).empty());
+    put(ini, "[System]\nsettings_version = 4\nvolume = 30\n");
+    Config_Switch(ini);
+    Config_UseLayered(ini, gi);
+    CHECK(g_config.volume == Config{}.volume);
+    // a running game that looks at the files while one can't be opened keeps what it has
+    Config seen;
+    seen.volume = 77;
+    CHECK(Config_ReadInUse(seen) && seen.volume == Config{}.volume);
+    seen.volume = 77;
+    fs::remove(gi);
+    fs::create_directories(gi);
+    CHECK(!Config_ReadInUse(seen) && seen.volume == 77);
+    fs::remove(gi);
+    CHECK(Config_ReadInUse(seen) && seen.volume == 30);   // (gone: no settings of its own)
+    Config_Switch(ini);
+}
+
+// ---- the temporary files of a save: their name, and old ones somebody left
+static void TemporaryFiles(const fs::path& tmp)
+{
+    const fs::path dir = tmp / "TemporaryFiles";
+    fs::create_directories(dir);
+    const std::string ini = (dir / "config.ini").string();
+    const auto old = fs::file_time_type::clock::now() - std::chrono::hours(2);
+    auto make = [&](const char* name, bool isOld) {
+        std::ofstream(dir / name) << "x";
+        if (isOld) fs::last_write_time(dir / name, old);
+    };
+    const char* go[] = { "config.ini.4711.tmp", "config.ini.4711-0f3a99c1.tmp" };
+    const char* stay[] = { "config.ini.tmp", "config.ini.mine.tmp", "config.ini.12-34.tmp", "config.ini.12-0f3a99cX.tmp", "config.ini.-0f3a99c1.tmp",
+                           "config.ini.4711-0f3a99c1", "other.ini.4711-0f3a99c1.tmp", "config.ini.backup" };
+    for (const char* n : go) make(n, true);
+    for (const char* n : stay) make(n, true);
+    make("config.ini.4712-0f3a99c1.tmp", false);   // (another program that is saving just now)
+    g_config = Config{};
+    Config_Load(ini);
+    CHECK(fs::exists(ini));
+    for (const char* n : go) CHECK(!fs::exists(dir / n));
+    for (const char* n : stay) CHECK(fs::exists(dir / n));
+    CHECK(fs::exists(dir / "config.ini.4712-0f3a99c1.tmp"));
+    // its own: "config.ini.<process>-<8 digits, made up>.tmp"
+    const size_t dash = s_lastTemporary.find('-');
+    CHECK(s_lastTemporary.starts_with("config.ini.") && dash != std::string::npos && s_lastTemporary.size() == dash + 13);
+    CHECK(s_lastTemporary.substr(dash + 1, 8) != "00000000");
+}
+
 int main()
 {
     // (a folder of its own for each run: two at once, from two copies of the source, would undo each other's files)
@@ -1856,6 +1978,8 @@ int main()
     FamilyRowsCases(tmp);
 
     NothingToRead(tmp);
+    ReadLater(tmp);
+    TemporaryFiles(tmp);
 
     fs::remove_all(tmp, ec);
     printf(s_failed ? "%d FAILED\n" : "ALL PASSED (0 failed)\n", s_failed);

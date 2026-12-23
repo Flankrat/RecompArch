@@ -211,6 +211,9 @@ NATIVE(void, installBegin)(JNIEnv*, jclass)
 
 NATIVE(void, installCancel)(JNIEnv*, jclass) { s_progress.cancel = true; }
 
+// Whether the Kotlin side's key number is one of player_key.h's (it indexes the key table: never past its end)
+static bool KnownKey(jint which) { return which >= 0 && (size_t)which < std::size(kPlayerKeys); }
+
 // A checked key of the player's, kept: "" when saved, else why not
 static std::string SaveKey(jint which, const KeyBytes& key)
 {
@@ -226,7 +229,12 @@ NATIVE(jstring, setKeyFile)(JNIEnv* env, jclass, jint which, jstring path)
 {
     KeyBytes key;
     std::string error;
-    if (!PlayerKey_ParseFile((PlayerKey)which, P(Str(env, path)), key)) error = "That file doesn't hold a key.";
+    if (!KnownKey(which)) error = "This app doesn't know that key.";
+    else if (!PlayerKey_ParseFile((PlayerKey)which, P(Str(env, path)), key))
+    {
+        error = PlayerKey_ParseMessage((PlayerKey)which, P(Str(env, path)));   // which line, or what it should hold
+        if (error.empty()) error = "That file doesn't hold a key.";
+    }
     else error = SaveKey(which, key);
     PlayerKey_Wipe(key.data(), key.size());
     return Android_NewString(env, error.c_str());
@@ -550,7 +558,9 @@ NATIVE(jstring, setKeyText)(JNIEnv* env, jclass, jint which, jstring text)
 {
     KeyBytes key;
     std::string error;
-    if (!PlayerKey_Parse((PlayerKey)which, Str(env, text), key)) error = std::format("That isn't a key: it needs {} hexadecimal digits (0-9, A-F).",
+    if (!KnownKey(which)) error = "This app doesn't know that key.";
+    else if (PlayerKey_FileOnly((PlayerKey)which)) error = "This key file can't be typed: choose the file.";   // (several or named values)
+    else if (!PlayerKey_Parse((PlayerKey)which, Str(env, text), key)) error = std::format("That isn't a key: it needs {} hexadecimal digits (0-9, A-F).",
                                                                                            PlayerKey_Size((PlayerKey)which) * 2);
     else error = SaveKey(which, key);
     PlayerKey_Wipe(key.data(), key.size());
@@ -561,7 +571,7 @@ NATIVE(jstring, setKeyText)(JNIEnv* env, jclass, jint which, jstring text)
 NATIVE(jboolean, takesKeys)(JNIEnv*, jclass) { return PlayerKey_Supported(); }
 
 // Whether that key is saved
-NATIVE(jboolean, haveKey)(JNIEnv*, jclass, jint which) { return PlayerKey_Have((PlayerKey)which); }
+NATIVE(jboolean, haveKey)(JNIEnv*, jclass, jint which) { return KnownKey(which) && PlayerKey_Have((PlayerKey)which); }
 
 // ---- building a game's code on the phone, as the desktop hub does (cpu/game_build.h): the
 // build kit's scripts in the app's folder, its Python and clang/lld in the native library folder
