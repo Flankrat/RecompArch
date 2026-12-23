@@ -72,7 +72,7 @@ Install one from your own disc image (ISO, RVZ, WBFS, GCZ, CISO, NFS…) with th
     <string name="share_fifo">Share FIFO recording</string>
     <string name="no_fifo">There is no FIFO recording yet. While a game plays, open its menu and choose \"Start/stop FIFO recording\", play the part that looks wrong for a few seconds, then choose it again.</string>
     <string name="settings">Settings</string>
-    <string name="game_settings_note">This game\'s settings (its console\'s and the global ones unless changed here)</string>
+    <string name="game_settings_note">For this game only</string>
     <string name="use_global_one">Use the global setting for this game again?</string>
     <string name="use_global_short">Use global</string>
     <string name="this_game">This game: %1$s</string>
@@ -403,7 +403,7 @@ Install one from your own disc image (ISO, RVZ, WBFS, GCZ, CISO, NFS…) with th
     <string name="console_count">%1$s (%2$d)</string>
     <string name="console_settings">Console settings</string>
     <string name="console_settings_of">%1$s settings</string>
-    <string name="console_settings_note">For every %1$s game, unless its own settings change it</string>
+    <string name="console_settings_note">For every %1$s game</string>
     <string name="console_about">%1$s. Installs from %2$s.</string>
     <string name="console_games">%1$s, %2$d ready to play</string>
     <plurals name="n_games">
@@ -413,6 +413,8 @@ Install one from your own disc image (ISO, RVZ, WBFS, GCZ, CISO, NFS…) with th
     <string name="consoles_about">Settings of one console: %1$s</string>
     <string name="key_in_place">%1$s: in place</string>
     <string name="key_missing">%1$s: not given. Only games that are encrypted need it.</string>
+    <string name="key_here">In place</string>
+    <string name="key_not_here">Not given. Only games that are encrypted need it.</string>
     <string name="this_console">This console: %1$s</string>
     <string name="from_console">From %1$s: %2$s</string>
     <string name="use_global_console">Use the global setting for this console again?</string>

@@ -40,6 +40,8 @@
 #include <cstring>
 #include <filesystem>
 #include <format>
+#include <fstream>
+#include <iterator>
 #include <map>
 #include <mutex>
 #include <sstream>
@@ -408,10 +410,13 @@ static jobjectArray SettingsInUse(JNIEnv* env)
     if (Config_Layered())
     {
         auto mine = Lines(Config_Text(g_config)), below = Lines(Config_Text(Config_Below())), global = Lines(Config_Text(Config_Global()));
+        std::ifstream file(P(Config_Path()), std::ios::binary);
+        auto held = Lines(std::string(std::istreambuf_iterator<char>(file), {}));
         for (auto& [k, v] : mine)
         {
             if (k.starts_with("mods/") || k.starts_with("options/")) continue;
-            if (below[k] != v) own += k + "\n";
+            // (a line the file holds is its own also when it says the same as the ones below: config.h)
+            if (auto it = held.find(k); below[k] != v || (it != held.end() && it->second == v)) own += k + "\n";
             if (!Config_EditsConsole() && global[k] != below[k]) consoles += k + "\n";
         }
     }
@@ -453,12 +458,11 @@ NATIVE(void, settingsSet)(JNIEnv* env, jclass, jstring section, jstring key, jst
 // A game's setting back to its console's or the global one (it leaves the game's config.ini)
 NATIVE(void, settingsReset)(JNIEnv* env, jclass, jstring section, jstring key)
 {
-    std::string s = Str(env, section), k = Str(env, key);
-    auto global = Lines(Config_Text(Config_Below()));
-    auto it = global.find(s + "/" + k);
-    if (it == global.end()) return;
-    Config_ParseText(std::format("[{}]\n{} = {}\n", s, k, it->second), g_config);
-    Config_Save();
+    // (through config.h, which also takes the line out of the file; writing the value below over it would leave it there)
+    const std::string s = Str(env, section), k = Str(env, key);
+    if (s != "gba") Config_ResetLine("[" + s + "]", k);
+    else if (k == "bios") Config_ResetToGlobal(&g_config.gbaBios);   // (paths: not by their line)
+    else if (k.size() == 4 && k.starts_with("rom") && k[3] >= '1' && k[3] <= '4') Config_ResetToGlobal(&g_config.gbaRom[k[3] - '1']);
 }
 
 // The post-processing shaders to pick from (gx/postprocess.h: Dolphin's, built in, and the

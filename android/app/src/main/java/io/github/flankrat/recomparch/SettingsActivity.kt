@@ -241,6 +241,14 @@ class SettingsActivity : AppCompatActivity() {
             }
             note(screen, getString(R.string.settings_apply_note) + if (layered) "\n" + getString(R.string.settings_put_back_note) else "")
             markOwn()
+            fun walk(group: androidx.preference.PreferenceGroup) {
+                for (i in group.preferenceCount - 1 downTo 0) {
+                    val p = group.getPreference(i)
+                    p.isSingleLineTitle = false   // (large text, a narrow screen: the whole name)
+                    if (p is androidx.preference.PreferenceGroup) if (p.preferenceCount == 0) group.removePreference(p) else walk(p)
+                }
+            }
+            walk(screen)
             // (the list is made anew: it stays where the player was)
             if (place != null) listView.post { if (view != null) listView.layoutManager?.onRestoreInstanceState(place) }
         }
@@ -427,11 +435,18 @@ class SettingsActivity : AppCompatActivity() {
             val volumeNames = volumes.map { if (it.startsWith("-") || it == "0") "$it dB" else "+$it dB" }.toTypedArray()
             val mics = listOf(Triple("wii_speak", getString(R.string.emulate_wii_speak), getString(R.string.emulate_wii_speak_about))) +
                 (1..4).map { Triple("logitech_mic$it", getString(R.string.emulate_logitech_mic_n, it), getString(R.string.emulate_logitech_mic_about)) }
+            var free = false   // (one more Logitech microphone is offered than are plugged in)
             for ((name, title, about) in mics) {
+                val plugged = isOn(values["system/emulate_$name"])
+                if (name != "wii_speak") { if (free && !plugged) continue; free = free || !plugged }
                 // (the config.ini keys: emulate_wii_speak / wii_speak_muted / wii_speak_volume, and
                 // emulate_logitech_micN / logitech_micN_muted / logitech_micN_volume)
                 val on = switch(cat, "system/emulate_$name", title, about)
-                asksForMicrophone(on) { it == true }
+                asksForMicrophone(on) { value ->
+                    listView.post { if (view != null) build() }   // (its rows below come and go with it)
+                    value == true
+                }
+                if (!plugged) continue
                 switch(cat, "system/${name}_muted", getString(R.string.mic_muted, title), null).dependency = on.key
                 list(cat, "system/${name}_volume", getString(R.string.mic_volume, title), volumeNames, volumes).dependency = on.key
             }
@@ -566,7 +581,7 @@ class SettingsActivity : AppCompatActivity() {
             load()   // (counting the games put their settings in use)
             if (c.key >= 0) screen.addPreference(Preference(ctx).apply {
                 title = c.keyName
-                summary = getString(if (NativeLibrary.haveKey(c.key)) R.string.key_in_place else R.string.key_missing, c.keyName)
+                summary = getString(if (NativeLibrary.haveKey(c.key)) R.string.key_here else R.string.key_not_here)
                 isIconSpaceReserved = false
                 setOnPreferenceClickListener { (activity as? SettingsActivity)?.keys?.ask(c.key); true }
             })
