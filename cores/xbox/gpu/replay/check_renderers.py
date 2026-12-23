@@ -9,6 +9,7 @@ card and checks that both draw what they should: CI runs it on Linux with Mesa's
 """
 import argparse
 import os
+import re
 import struct
 import subprocess
 import sys
@@ -38,6 +39,11 @@ def pixel(p, x, y):
     return p[2][i + 2], p[2][i + 1], p[2][i]
 
 
+def overwritten(r):
+    m = re.search("the title's image: (.*)", r.stdout)
+    return 'exit %d, %s' % (r.returncode, m.group(1) if m else 'no answer')
+
+
 def within(a, b, limit):
     n = a[0] * a[1]
     x, y = a[2], b[2]
@@ -60,6 +66,11 @@ def main():
         subprocess.run(make + [odd, '--odd'], check=True)
         copies = os.path.join(t, 'copies.nvcap')
         subprocess.run(make + [copies, '--odd-copies'], check=True)
+
+        code = os.path.join(t, 'code.nvcap')
+        subprocess.run(make + [code, '--code'], check=True)
+        two = os.path.join(t, 'two.nvcap')
+        subprocess.run(make + [two, '--two-buffers'], check=True)
 
         def play(name, scene, *more, **env):
             out = os.path.join(t, name + '.bmp')
@@ -84,10 +95,16 @@ def main():
         check(pixel(soft, 336, 48) == (128, 64, 192), "software: a palette in RAM's first mirror")
         r, far = play('far', copies, '--fixes')
         check(far is not None and far[2] == soft[2], 'software: 2D copies from and to impossible addresses are left out (exit %d)' % r.returncode)
+        check(pixel(soft, 366, 48) == (224, 160, 32), 'software: a surface drawn by its tiled name and read by the other')
+        r, safe = play('safe', code, '--fixes')
+        check(r.returncode == 0 and "the title's image: 0 bytes overwritten\n" in r.stdout,
+              "software: surfaces, clears and copies over the title's code are left out (%s)" % overwritten(r))
+        check(safe is not None and safe[2] == soft[2], 'and leave the picture as it is')
         # the setting on software: none of what came with the graphics-card renderer (patches 0022 to 0029)
         r, off = play('off', plain, '--word', '80CBBCB0')
         check('word at 80CBBCB0: 0\n' in r.stdout, 'software, as the setting leaves it: no 2D copy is made')   # (a pixel of the copy)
         check(off is not None and [pixel(off, x, 30) for x in OFF] == list(OFF.values()), 'software, as the setting leaves it: draws as it did before')
+        check(off is not None and pixel(off, 306, 48) == (32, 64, 96), "software, as the setting leaves it: RAM's mirrors hold no vertices, as before")
         r, gpu = play('gpu', plain, '--gpu', NV2A_VK_NO_MIPS='1')
         if r.returncode == 3:
             print(r.stdout.strip())
@@ -107,6 +124,19 @@ def main():
         r, wild = play('wild', odd, '--gpu', NV2A_VK_NO_MIPS='1')
         check(r.returncode == 0 and 'SOMETHING FAILED' not in r.stdout, 'graphics card: batches with impossible addresses and sizes do no harm (exit %d)' % r.returncode)
         check(wild is not None and wild[2] == gpu[2], 'and leave the picture as it is')
+        r, safe = play('safe', code, '--gpu', '--window', NV2A_VK_NO_MIPS='1')
+        check(r.returncode == 0 and "the title's image: 0 bytes overwritten\n" in r.stdout and 'SOMETHING FAILED' not in r.stdout,
+              "graphics card: surfaces, clears and copies over the title's code are left out (%s)" % overwritten(r))
+        # the recorder while a graphics card draws: the second frame, whose buffer in memory still holds an older picture
+        name = os.path.join(t, 'recorded')
+        open(name + '.go', 'w').close()
+        r, _ = play('recording', two, '--gpu', '--loops', '1', NV2A_VK_NO_MIPS='1', RECOMP_NV2A_CAPTURE=name)
+        check(os.path.exists(name + '_0.nvcap'), 'a frame drawn by the graphics card is recorded (exit %d)' % r.returncode)
+        if os.path.exists(name + '_0.nvcap'):
+            r, again = play('again', name + '_0.nvcap', '--fixes', '--loops', '1')
+            check(again is not None and pixel(again, 4, 4) == pixel(soft, 4, 4) == (32, 64, 96), 'and the recording starts with the clear, not with the older picture')
+            near = within(again, soft, 0) if again else 0
+            check(near >= 99.99, 'and gives the same picture, the 2D copies in it too: %.3f %% of pixels equal (at least 99.99)' % near)
         r, full = play('full', lines, '--gpu', '--window')
         check(r.returncode == 0 and '12 pictures shown' in r.stdout, 'graphics card: all 12 pictures reach the window path')
         if full:
@@ -116,6 +146,7 @@ def main():
             check(pixel(full, 390, 30) in FIVE, 'graphics card: a 5:5:5 surface keeps its colours')
             check(pixel(full, 306, 48) == (224, 160, 32), "graphics card: vertices, a surface, a 2D copy and a texture in RAM's first mirror")
             check(pixel(full, 336, 48) == (128, 64, 192), "graphics card: a palette in RAM's first mirror")
+            check(pixel(full, 366, 48) == (224, 160, 32), 'graphics card: a surface drawn by its tiled name and read by the other')
             check(pixel(full, 70, 60) == (0, 255, 0), 'graphics card: lines are drawn')
             check(pixel(full, 20, 20) == (255, 255, 0), 'graphics card: points are drawn')
         r, over = play('over', plain, '--gpu', '--window', NV2A_VK_FAIL_AT='5')

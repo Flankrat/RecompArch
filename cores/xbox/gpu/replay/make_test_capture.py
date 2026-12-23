@@ -5,17 +5,20 @@ a checked texture on a tilted quad drawn by a vertex program, a blended triangle
 stencil-masked quad, a render target used as a texture, and a texture drawn small, with its mip levels in
 other colours, and a square whose texel is found by two dot products, and a
 2D copy of the picture, part of which is drawn beside it, and a
-square whose vertices, surface, 2D copy and texture all lie in RAM's first mirror, one whose palette does, and a
+square whose vertices, surface, 2D copy and texture all lie in RAM's first mirror, one whose palette does, one drawn
+into a surface by its name in the tiled aperture and read by the other name, and a
 square drawn into a surface of 5:5:5 bits and from there into the picture. A visibility test counts a quad of 60x40 pixels half behind another (GET_REPORT at 80B00000:
 the count is at 80B00008). With --lines also points, lines, a strip and a loop, which the software
 rasteriser leaves out. With --odd each frame starts with batches no game should send (addresses outside the
 console's memory, sizes and vertex numbers far too large); the rest covers them, so the picture stays the same.
---odd-copies: only the 2D copies among them.
+--odd-copies: only the 2D copies among them. --code: a title's image lies at 0x10000, and each frame starts with
+surfaces, clears and 2D copies that would overwrite it: through a mirror of RAM, over the end of RAM, and with
+a size that is small only in 32 bits. --two-buffers: the first frame goes to another buffer, as in a game.
 Two frames, the picture is what the
 software rasteriser draws (nv2a_replay prints how a renderer differs from it; the capture itself
 holds an empty picture, so compare the two renderers' --out files).
 
-  make_test_capture.py <out.nvcap> [--lines] [--odd | --odd-copies]
+  make_test_capture.py <out.nvcap> [--lines] [--odd | --odd-copies | --code] [--two-buffers]
 """
 import struct
 import sys
@@ -28,6 +31,9 @@ P = 0x7FFFFFFF
 # named by RAM's first mirror, as MmGetPhysicalAddress names memory from a game's heap: MIP above and these
 VERTS2, RT2, COPY2, PALETTE = 0x04920000, 0x04E40000, 0x04E80000, 0x04EC0000
 VERTS3, INDICES = 0x80930000, 0x80940000
+RT3, TILED = 0x80E60000, 0x70000000                          # (0xF0E60000 is RT3 in the tiled aperture)
+IMAGE, IMAGE_END, FB2 = 0x10000, 0x110000, 0x80240000
+CODE = '--code' in sys.argv
 
 
 def page(va, data):
@@ -47,7 +53,10 @@ def mov(o, v, last=0):
     return (0, 1 << 21 | v << 9 | 0x1B, 2 << 26, 15 << 12 | 1 << 11 | o << 3 | last)
 
 
-u32(0x50414356, 1, 0x4000000, 0, 0, 0, 0, 0)
+# (with an image also less contiguous memory, so that addresses above it mean RAM and its mirrors)
+u32(0x50414356, 1, *((0x1000000, IMAGE, IMAGE_END) if CODE else (0x4000000, 0, 0)), 0, 0, 0)
+if CODE:
+    page(IMAGE, bytes(range(1, 256)) * ((IMAGE_END - IMAGE) // 255) + bytes((IMAGE_END - IMAGE) % 255))
 tex = b''.join(struct.pack('<I', 0xFF000000 | ((x * 4) << 16) | ((y * 4) << 8) | (255 if (x // 8 + y // 8) & 1 else 0)) for y in range(64) for x in range(64))
 page(TEX, tex)
 page(REPORT, bytes(4096))
@@ -79,7 +88,9 @@ page(RT2, bytes(64 * 256))
 page(COPY2, bytes(64 * 256))
 page(PALETTE, struct.pack('<I', 0xFF8040C0) * 256)
 page(INDICES, bytes(64))
-page(VERTS3, b''.join(V(330 + 12 * x, 42 + 12 * y, .1 * Z, 1, 0xFFFFFFFF, x, y) for x, y in ((0, 0), (1, 0), (1, 1), (0, 1))))
+page(VERTS3, b''.join(V(330 + 12 * x, 42 + 12 * y, .1 * Z, 1, 0xFFFFFFFF, x, y) for x, y in ((0, 0), (1, 0), (1, 1), (0, 1)))
+     + b''.join(V(360 + x, 42 + y, .1 * Z, 1, 0xFFFFFFFF, x, y) for x, y in ((0, 0), (12, 0), (12, 12), (0, 12))))
+page(RT3, bytes(64 * 256))
 prog = [mov(0, 0), mov(3, 3), mov(9, 9), mov(10, 10), mov(11, 11, 1)]
 u32(ord('V'))
 for i in range(192):
@@ -113,7 +124,8 @@ if '--odd' in sys.argv or '--odd-copies' in sys.argv:
     for bad in ([(0x1B00, 0xC5000000)] + quad(0), index32(0, 1, 0x07000000), [(0x210, 0xC5323118), (0x1D94, 0xF3)],
                 [(0x1B00, END - 0x1000)] + quad(0), [(0x1B00, 0xFFFFF000)] + quad(0), [(0x1B10, 0xFFFF << 16), (0x1B1C, 4095 << 16 | 4095)] + quad(0),
                 [(0x1B04, 0x0B << 8 | 1 << 16 | 6 << 20 | 6 << 24), (0x1B20, END - 64)] + quad(0), [(0x1B04, 0x06 << 8 | 4 | 1 << 16 | 6 << 20 | 5 << 24)] + quad(0),
-                [(0x1B04, 0x06 << 8 | 1 << 16 | 12 << 20 | 12 << 24)] + quad(0), [(0x1720, END - 16)] + quad(0), [(0x172C, 0x7FFFFFF0)] + quad(0), quad(0xFFFFF0),
+                [(0x1B04, 0x06 << 8 | 1 << 16 | 12 << 20 | 12 << 24)] + quad(0),
+                [(0x1B00, END - 0x9C80), (0x1B04, 0x06 << 8 | 1 << 16 | 6 << 20 | 6 << 24), (0x1B1C, 100 << 16 | 100)] + quad(0), [(0x1720, END - 16)] + quad(0), [(0x172C, 0x7FFFFFF0)] + quad(0), quad(0xFFFFF0),
                 index32(0, 1, 0xFFFFFFF0), index32(0xFFFFFFF0, 0xFFFFFFF1, 0xFFFFFFF2), index32(0, 1, 1900000), [(0x1760, 2 | 4 << 4 | 255 << 8)] + index32(0, 1, 250000),
                 [(0x210, END - 0x1000)] + quad(0), [(0x210, 0xC532311B)] + quad(0), [(0x210, 0xC532311B), (0x1D94, 0xF3)], [(0x210, END - 0x1000), (0x1D94, 0xF3)], [(0x20C, 0xFFFF)] + quad(0), [(0x204, 4000 << 16 | 4000)] + quad(0), [(0x208, 0x0C0C0228)] + quad(0),
                 *([(3 << 16 | 0x300, 0xA), (3 << 16 | 0x304, 2560 << 16 | 2560), (3 << 16 | 0x308, far), (3 << 16 | 0x30C, COPY & P), (2 << 16 | 0x300, 0), (2 << 16 | 0x304, 0), (2 << 16 | 0x308, 480 << 16 | 640)]
@@ -121,6 +133,17 @@ if '--odd' in sys.argv or '--odd-copies' in sys.argv:
                 [(3 << 16 | 0x308, FB & P), (2 << 16 | 0x300, 0xFFFF << 16), (2 << 16 | 0x308, 480 << 16 | 640)]):
         if '--odd' in sys.argv or bad[0][0] >> 16:
             odd += common + surface(FB, 640, 480, 2560) + texture(TEX, 64, 64, 256) + bad
+if CODE:
+    show = [(0x12C, 0), (0x130, 0)]                   # (the graphics card writes a picture to memory when it is finished)
+    # just below RAM's end, below the end of the first and third mirror, in the first mirror, and from before the image into it
+    for at in (0x03FF0000, 0x07FF0000, 0x0FFF0000, 0x04010000, 0x04000000 + IMAGE_END - 0x1000, 0x04002000):
+        for what in ([(0x1D90, 0xFF0000FF), (0x1D94, 0xF3)], quad(0)):
+            odd += common + surface(FB, 640, 480, 2560) + texture(TEX, 64, 64, 256) + [(0x210, at)] + what + show
+        odd += [(3 << 16 | 0x300, 0xA), (3 << 16 | 0x304, 2560 << 16 | 2560), (3 << 16 | 0x308, FB & P), (3 << 16 | 0x30C, at), (2 << 16 | 0x300, 0), (2 << 16 | 0x304, 0), (2 << 16 | 0x308, 480 << 16 | 640)]
+    # 0x10400 rows (two samples a pixel, or half of them above the clip) of 0xFC10 bytes: 0x4000 bytes in 32 bits
+    for clip, form in ((0x8200 << 16, 0x2128), (0x8200 << 16 | 0x8200, 0x128)):
+        for what in ([(0x1D90, 0xFF0000FF), (0x1D94, 0xF3)], quad(0)):
+            odd += common + surface(0x01200000, 640, 480, 0xFC10) + texture(TEX, 64, 64, 256) + [(0x204, clip), (0x208, form)] + what
 for frame in range(2):
     m = odd + common + surface(RT, 128, 128, 512) + texture(TEX, 64, 64, 256)
     m += [(0x1D90, 0xFF202020), (0x1D8C, 0xFFFFFF00), (0x1D94, 0xF3)] + [(0x1B04, 0x12 << 8 | 1 << 16)] + quad(11)
@@ -138,6 +161,9 @@ for frame in range(2):
     m += [(3 << 16 | 0x300, 0xA), (3 << 16 | 0x304, 256 << 16 | 256), (3 << 16 | 0x308, RT2 & P), (3 << 16 | 0x30C, COPY2 & P), (2 << 16 | 0x300, 0), (2 << 16 | 0x304, 0), (2 << 16 | 0x308, 64 << 16 | 64)]
     m += surface(FB, 640, 480, 2560) + texture(COPY2, 64, 64, 256, 3) + [(0x1E70, 1), (0xAC0, 8 << 24 | 0x20 << 16)] + quad(4)
     m += verts_at(VERTS3) + texture(INDICES, 8, 8, 8, 3) + [(0x1B20, PALETTE), (0x1B04, 0x0B << 8 | 1 << 16 | 3 << 20 | 3 << 24)] + quad(0)
+    # drawn into a surface named by the tiled aperture, read by the contiguous window's name
+    m += verts_at(VERTS2) + surface(RT3, 64, 64, 256) + [(0x210, RT3 + TILED), (0x1E70, 0), (0xAC0, 4 << 24 | 0x20 << 16)] + quad(0)
+    m += verts_at(VERTS3) + surface(FB, 640, 480, 2560) + texture(RT3, 64, 64, 256, 3) + [(0x1E70, 1), (0xAC0, 8 << 24 | 0x20 << 16)] + quad(4)
     m += verts_at(VB) + [(0xAC0, 8 << 24 | 4 << 16), (0x260, 0x18 << 24 | 0x14 << 16)]
     # stage 1 multiplies (10.5, 0, 0) with stage 0's colour, stage 2 (20.5, 0, 0): texel (10, 20) of the checked texture
     at = lambda s, tex: [(r + 64 * s, v) for r, v in texture(tex, 64, 64, 256, 3)]
@@ -155,6 +181,8 @@ for frame in range(2):
         m += [(0x43C, 8 * 8), (0x17FC, 1), (0x1810, 3 << 24 | LINES), (0x17FC, 0), (0x17FC, 2), (0x1810, 5 << 24 | LINES + 4), (0x17FC, 0)]
         m += [(0x17FC, 4), (0x1810, 3 << 24 | LINES + 10), (0x17FC, 0)]
     m += [(0x35C, 0), (0x1E70, 1), (0x12C, 0), (0x130, 0)]
+    if '--two-buffers' in sys.argv and frame == 0:
+        m = [(r, FB2 & P if v == FB & P and r in (0x210, 0x1B00, 3 << 16 | 0x308) else v) for r, v in m]
     words(m)
 u32(ord('F'), FB, 2560, 640, 480, 4)
 out.extend(bytes(2560 * 480))

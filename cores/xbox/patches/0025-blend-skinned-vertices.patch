@@ -7,10 +7,10 @@ the normal are now blended by the weights into eye space first. Odd modes carry 
 matrices (the last is what is missing to 1), even modes all of them.
 Only when the host asks for it (nv2a_console_fixes, patch 0021); without it nothing changes.
 diff --git a/src/kernel/nv2a_pb_exec.c b/src/kernel/nv2a_pb_exec.c
-index 8e8c2b2..34edaa7 100644
+index 9a6529b..b64e697 100644
 --- a/src/kernel/nv2a_pb_exec.c
 +++ b/src/kernel/nv2a_pb_exec.c
-@@ -1928,7 +1928,7 @@ static int batch_is_ffp(void)
+@@ -1949,7 +1949,7 @@ static int batch_is_ffp(void)
   *
   * ponytail: normals go through the model-view matrix itself rather than the
   * inverse transpose (exact for rotations and uniform scale), no specular, no
@@ -19,7 +19,7 @@ index 8e8c2b2..34edaa7 100644
   * wrong rather than dark. */
  #define NV_LIGHTS 8
  
-@@ -1959,6 +1959,49 @@ static int ffp_flip_normals(void)
+@@ -1980,6 +1980,49 @@ static int ffp_flip_normals(void)
      return on;
  }
  
@@ -69,7 +69,7 @@ index 8e8c2b2..34edaa7 100644
  static int lit_color(uint32_t index, float out[4])
  {
      const float *mv = (const float *)&s_reg[0x0480 / 4];
-@@ -1979,6 +2022,8 @@ static int lit_color(uint32_t index, float out[4])
+@@ -2000,6 +2043,8 @@ static int lit_color(uint32_t index, float out[4])
          n[i] = mv[4 * i] * nrm[0] + mv[4 * i + 1] * nrm[1]
               + mv[4 * i + 2] * nrm[2];
      }
@@ -78,7 +78,7 @@ index 8e8c2b2..34edaa7 100644
      len = sqrtf(n[0] * n[0] + n[1] * n[1] + n[2] * n[2]);
      if (len > 1e-8f) { n[0] /= len; n[1] /= len; n[2] /= len; }
      /* Optional (RECOMP_FFP_FLIP_NORMALS): light the side the viewer sees.
-@@ -2049,6 +2094,13 @@ static int ffp_vertex(uint32_t index, Nv2aVshOutput *out)
+@@ -2070,6 +2115,13 @@ static int ffp_vertex(uint32_t index, Nv2aVshOutput *out)
  
      if (!fetch_attr(&s_gpu.attr[0], index, in))
          return 0;
