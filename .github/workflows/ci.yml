@@ -224,6 +224,8 @@ jobs:
         run: out/recomparch_saturn_test
       - name: recomparch_saturn_machine_test
         run: out/recomparch_saturn_machine_test
+      - name: recomparch_saturn_disc_test
+        run: out/recomparch_saturn_disc_test
       - name: Saturn, compiled SH-2 code against the interpreter
         run: python3 tools/saturn_test/compare_sh2.py out/recomparch_saturn_machine_test --seeds 1-6 --writes
 
