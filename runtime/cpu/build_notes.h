@@ -37,7 +37,7 @@ inline bool BuildNotes_DumpUnused(const std::filesystem::path& dumpDir, const st
 inline std::filesystem::file_time_type BuildNotes_LibraryTime(const std::filesystem::path& lib, std::error_code& ec)
 {
     const auto built = std::filesystem::last_write_time(lib, ec);
-    if (ec) return std::filesystem::file_time_type::min();
+    if (ec) return (std::filesystem::file_time_type::min)();   // (Windows' headers make min a macro)
     std::filesystem::path note = lib;
     note += ".verified";
     std::error_code none;

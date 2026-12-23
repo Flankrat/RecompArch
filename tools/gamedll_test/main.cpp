@@ -209,7 +209,7 @@ static void Notes()
     // a library, a sound program saved after it, then a check that found nothing to compile
     const fs::path lib = s_base / "noted.dll", note = s_base / "noted.dll.verified";
     std::error_code ec;
-    CHECK(BuildNotes_LibraryTime(lib, ec) == fs::file_time_type::min());
+    CHECK(BuildNotes_LibraryTime(lib, ec) == (fs::file_time_type::min)());   // (Windows' headers make min a macro)
     CHECK(ec);
     std::ofstream(lib) << "x";
     const fs::file_time_type t = fs::last_write_time(lib);
