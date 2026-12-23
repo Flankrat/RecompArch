@@ -11,6 +11,8 @@ import unittest
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), '..'))
 from code_shape import CALL, CodeShape, code_hash, runs   # noqa: E402
+from dol import Dol   # noqa: E402
+from test_dol_embedded import make_dol   # noqa: E402
 
 VARY = '3-4b 6h 8s 10d 12n 14x 16-18u'
 HASH = '71f99647103a746f2afaff6b7a86f06a'
@@ -71,6 +73,18 @@ class CodeShapeTest(unittest.TestCase):
         # the function's last words aren't there: another function, or the end of memory
         for n in (0, 1, 4, 5, 23):
             self.assertFalse(self.matches(made_up()[:n]), n)
+
+    def test_end_of_a_section(self):
+        # read from a program (Dol.words_at): up to the section's last word, and not past it, also
+        # when another section follows
+        ws = made_up()
+        code = b''.join(w.to_bytes(4, 'big') for w in ws)
+        dol = Dol(make_dol([(0, 0x80003100, code), (1, 0x80010000, code[:-4]), (7, 0x80100000, code)], entry=0x80003100))
+        self.assertTrue(self.shape.at(dol.words_at, 0x80003100))
+        self.assertFalse(self.shape.at(dol.words_at, 0x80010000))
+        self.assertEqual(dol.words_at(0x80003100 + 4 * 20, 4), tuple(ws[20:]))
+        for at, n in ((0x80003104, 24), (0x80003100, 25), (0x80003100 + 4 * 23, 2), (0x80003100 + 4 * 24, 1), (0x800030FC, 1)):
+            self.assertIsNone(dol.words_at(at, n), (hex(at), n))
 
     def test_call_kinds(self):
         # "b" is a bl only, "c" also a bla
