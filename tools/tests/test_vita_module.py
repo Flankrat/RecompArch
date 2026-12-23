@@ -314,6 +314,68 @@ class PackageTest(unittest.TestCase):
         with self.assertRaises(BadFile):
             open_package(path)
 
+    def test_odd_zips(self):
+        """What Python's zip reader answers with an error of its own ends in BadFile too"""
+        with open(self.vpk(), 'rb') as fp:
+            whole = fp.read()
+        entry = whole.index(b'PK\1\2')                      # the list at the end, its first file: eboot.bin
+        path = os.path.join(self.dir, 'odd.vpk')
+        for what, at, new in (('needs version 9.9', 6, struct.pack('<H', 99)), ('an offset beyond the file', 42, b'\xff\xff\xff\x7f'),
+                              ('more extra data than there is', 30, b'\xff\xff')):
+            with open(path, 'wb') as fp:
+                fp.write(whole[:entry + at] + new + whole[entry + at + len(new):])
+            with self.assertRaises(BadFile, msg=what):
+                open_package(path)
+        for where in (b'PK\3\4', b'PK\1\2'):                 # a name that says it is UTF-8 and isn't, in either list
+            data = bytearray(whole)
+            at = data.index(where)
+            flags = at + (6 if where == b'PK\3\4' else 8)
+            data[flags + 1] |= 8
+            name = data.index(b'eboot.bin', at)
+            data[name:name + 2] = b'\xff\xfe'
+            with open(path, 'wb') as fp:
+                fp.write(data)
+            with self.assertRaises(BadFile):
+                open_package(path)
+
+    def test_other_packings(self):
+        """LZMA and bzip2: not in a VPK, and not every Python has them. Refused before anything is unpacked"""
+        for method in (zipfile.ZIP_BZIP2, zipfile.ZIP_LZMA):
+            path = os.path.join(self.dir, 'packed.vpk')
+            with open(self.vpk(), 'rb') as fp:
+                data = bytearray(fp.read())
+            data[data.index(b'PK\1\2') + 10] = method
+            with open(path, 'wb') as fp:
+                fp.write(data)
+            state, problem = self.state(path)
+            self.assertEqual(state, 'damaged')
+            self.assertIn("eboot.bin is packed in a way RecompArch can't read", problem)
+
+    def test_many_folders(self):
+        """A zip of many games takes time by its length, not by the square of it: each looks at its own files only"""
+        path = os.path.join(self.dir, 'many.zip')
+        with zipfile.ZipFile(path, 'w') as out:
+            for n in range(300):
+                out.writestr(f'a{n}/eboot.bin', b'')
+                out.writestr(f'a{n}/more/eboot.bin', b'')       # (inside a game: not one of its own)
+                out.writestr(f'a{n}.txt', b'')
+        games = find_games(path)
+        self.addCleanup(games[0].files.close)
+        self.assertEqual(sorted(g.top for g in games), sorted(f'a{n}/' for n in range(300)))
+        self.assertTrue(all(sorted(g.names) == ['eboot.bin', 'more/eboot.bin'] for g in games))
+
+        class Counted(list):
+            read = 0
+
+            def __getitem__(self, k):
+                out = list.__getitem__(self, k)
+                Counted.read += len(out) if isinstance(k, slice) else 1
+                return out
+        games[0].files.sorted = Counted(games[0].files.sorted)
+        for g in games:
+            games[0].files.under(g.top)
+        self.assertLess(Counted.read, 300 * 40)
+
     def test_command_line(self):
         out, err = io.StringIO(), io.StringIO()
         with redirect_stdout(out), redirect_stderr(err):

@@ -20,11 +20,12 @@ decided by its program files alone, by what their own tables say (find_games, Ga
 
 Every size and offset in a file is checked before it is used, and a game's programs together may be no
 larger than the console's memory: a damaged or malicious file ends in BadFile, never in a crash or in
-gigabytes of memory.
+more memory than a real game of that size takes.
 
 SELF layout: vita-toolchain's src/self.h (MIT, Copyright 2015 Sergi Granell, Danielle Church), read
 as documentation of the format; no code from it is used.
 """
+import bisect
 import os
 import struct
 import zipfile
@@ -50,6 +51,10 @@ _FOREIGN = 'sce_module/steroid.suprx'
 _KINDS = {'.png': b'\x89PNG', '.sfo': b'\0PSF', '.gxt': b'GXT\0', '.gxp': b'GXP\0', '.at9': b'RIFF', '.wav': b'RIFF', '.ogg': b'OggS',
           '.jpg': b'\xff\xd8\xff', '.zip': b'PK'}
 _SAMPLE = 12
+
+# What Python's zip reader raises for damaged files besides BadZipFile: ValueError for names that aren't the
+# text they claim to be, OverflowError and struct.error for impossible offsets, NotImplementedError for versions
+_ZIP_ERRORS = (zipfile.BadZipFile, zlib.error, struct.error, EOFError, NotImplementedError, OSError, OverflowError, ValueError)
 
 # Files that are encrypted packages by design, by their first bytes
 _PACKAGES = (b'\x7fPKG', b'SCEUF\0')
@@ -206,28 +211,36 @@ class _Zip:
     def __init__(self, path):
         try:
             self.zip = zipfile.ZipFile(path)
-        except (zipfile.BadZipFile, OSError) as e:
+        except _ZIP_ERRORS as e:
             raise BadFile(f'not a readable VPK: {e}') from None
         self.names = {i.filename.replace('\\', '/').lower(): i for i in self.zip.infolist() if not i.is_dir()}
+        self.sorted = sorted(self.names)            # so that a folder's files lie together
 
     def close(self):
         self.zip.close()
 
+    def _inside(self, top):
+        """The names below a folder ('' or 'x/y/')"""
+        if not top:
+            return self.sorted
+        first = bisect.bisect_left(self.sorted, top)
+        return self.sorted[first:bisect.bisect_left(self.sorted, top[:-1] + chr(ord('/') + 1), first)]
+
     def games(self):
         """The folders inside that hold a program ('' for the top), not looking inside one again"""
-        found = []
+        found = {}
         for name in sorted((n for n in self.names if n.rpartition('/')[2] == 'eboot.bin'), key=lambda n: n.count('/')):
             top = name[:-len('eboot.bin')]
-            if not any(top.startswith(f) for f in found):
-                found.append(top)
-        return found
+            if '' not in found and not any(top[:k + 1] in found for k, c in enumerate(top) if c == '/'):
+                found[top] = None
+        return list(found)
 
     def under(self, top):
         """{name inside the folder: name for read()}"""
-        return {n[len(top):]: n for n in self.names if n.startswith(top)}
+        return {n[len(top):]: n for n in self._inside(top)}
 
     def additions(self, top):
-        return sorted({n[len(top):].split('/')[0] for n in self.names if n.startswith(top) and '/' in n[len(top):]})
+        return sorted({n[len(top):].split('/')[0] for n in self._inside(top) if '/' in n[len(top):]})
 
     def read(self, name, limit=MAX_FILE, part=False):
         """The file, which may be no larger than limit; part: its first `limit` bytes"""
@@ -236,10 +249,13 @@ class _Zip:
             raise Refused(ENCRYPTED)
         if not part and info.file_size > limit:
             raise TooLarge(f'{name} is too large')
+        if info.compress_type not in (zipfile.ZIP_STORED, zipfile.ZIP_DEFLATED):
+            # The two a VPK can have. The others (LZMA, bzip2) can ask for much memory, and not every Python has them
+            raise BadFile(f'{name} is packed in a way RecompArch can\'t read. Unpack it and choose the folder instead')
         try:
             with self.zip.open(info) as fp:
                 return fp.read(limit)
-        except (zipfile.BadZipFile, zlib.error, EOFError, NotImplementedError, OSError) as e:
+        except _ZIP_ERRORS as e:
             raise BadFile(f'{name}: {e}') from None
 
 
