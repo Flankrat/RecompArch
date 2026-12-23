@@ -78,6 +78,8 @@ static std::vector<uint8_t> NdsFile(const char* title, size_t bytes, uint8_t see
     std::memcpy(rom.data(), title, std::strlen(title));
     const auto put32 = [&](size_t at, uint32_t v) { for (int i = 0; i < 4; i++) rom[at + i] = (uint8_t)(v >> 8 * i); };
     put32(0x20, 0x4000), put32(0x2C, 0x1000), put32(0x30, 0x5000), put32(0x3C, 0x1000);
+    put32(0x24, 0x02000000), put32(0x28, 0x02000000), put32(0x34, 0x02380000), put32(0x38, 0x02380000);   // (where they start and lie)
+    std::memcpy(&rom[0x0C], "ZTST", 4);   // (a cartridge's kind of code: homebrew has "####")
     rom[0x200] = seed;
     NdsCrc(rom);
     return rom;
@@ -304,6 +306,68 @@ int main()
             CHECK(!Rom_Read(damaged, ds, error) && error.find("Nintendo DS") != std::string::npos);
             CHECK(Install_GameId(damaged).empty());
         }
+        // a DS file that can't be played says why when it is installed, not only when it is started (nds/nds_file.h)
+        std::vector<uint8_t> dsi = NdsFile("STARCATCHER", 0x6000, 7), secret = dsi, plain9 = dsi, code = dsi, lost = dsi;
+        dsi[0x12] = 3;                                                        // (only for a DSi)
+        lost[0x2B] = 0x08;                                                    // (the ARM9's program would lie at 0x08000000)
+        for (size_t i = 0; i < 0x800; i++) secret[0x4000 + i] = (uint8_t)(i * 167 + (i >> 8) * 13);   // (every byte equally often)
+        plain9 = secret;
+        for (size_t i = 0; i < 8; i++) plain9[0x4000 + i] = (uint8_t)(0xE7FFDEFFu >> 8 * (i % 4));   // (the mark of plain code)
+        code = secret;
+        std::memcpy(&code[0x0C], "####", 4);                                  // (homebrew may look like that)
+        for (auto* file : { &dsi, &lost, &code }) NdsCrc(*file);
+        const struct { const std::vector<uint8_t>& file; const char* says; } refused[] = {
+            { dsi, "needs a Nintendo DSi" }, { secret, "looks encrypted" }, { lost, "is damaged" } };
+        for (const auto& r : refused)
+        {
+            const fs::path file = Put(hub / "files" / "Refused.nds", r.file);
+            error.clear();
+            CHECK(Rom_IsFile(file) && !Rom_Read(file, ds, error) && error.find(r.says) != std::string::npos && error.find('.') == error.size() - 1);
+            CHECK(Install_OpenError(file) == error && Install_GameId(file).empty() && Install_GameTitle(file).empty());
+            const fs::path none = hub / "games" / "Refused" / "game" / "NDS00000000";
+            CHECK(Install_Run(file, none, progress, error, true) == InstallResult::OpenFailed && !fs::exists(none) && error.find(r.says) != std::string::npos);
+        }
+        for (const auto* file : { &plain9, &code }) CHECK(Rom_Read(Put(hub / "files" / "Fine.nds", *file), ds, error));
+        // larger than what is kept in memory (kRomWhole): the same ID as from the whole file, and installed byte for byte
+        {
+            const fs::path large = hub / "files" / "Large Game (World).nds";
+            std::vector<uint8_t> whole = NdsFile("LARGE", (65u << 20) + 5, 3);
+            whole.back() = 0x77, whole[(64u << 20) - 1] = 0x55, whole[64u << 20] = 0x66;   // (either side of the seam)
+            Put(large, whole);
+            uint32_t crc32 = ~0u;
+            for (const uint8_t b : whole)
+            {
+                crc32 ^= b;
+                for (int i = 0; i < 8; i++) crc32 = crc32 & 1 ? 0xEDB88320u ^ crc32 >> 1 : crc32 >> 1;
+            }
+            char want[16];
+            std::snprintf(want, sizeof(want), "NDS%08X", ~crc32);
+            CHECK(Install_GameId(large) == want && Install_GameTitle(large) == "Large Game" && Install_OpenError(large).empty());
+            std::vector<uint8_t> kept(1);
+            CHECK(Rom_Read(large, ds, error, &kept) && ds.id == want);
+            const fs::path to2 = hub / "games" / "Large_Game" / "game" / want;
+            CHECK(Install_Run(large, to2, progress, error, true) == InstallResult::Ok && progress.done == whole.size() && progress.total == whole.size());
+            std::ifstream in(to2 / kRetroGameFile, std::ios::binary);
+            CHECK(std::vector<uint8_t>(std::istreambuf_iterator<char>(in), {}) == whole);
+            in.close();
+            std::string problem2;
+            CHECK(Install_QuickCheck(to2, problem2) == DataStatus::Ok);
+            std::fstream(to2 / kRetroGameFile, std::ios::binary | std::ios::in | std::ios::out).seekp((64 << 20) + 1).put(1);
+            CHECK(Install_QuickCheck(to2, problem2) == DataStatus::Corrupt);
+            // (a file that is another one by the time it is copied; an install stopped on the way)
+            CHECK(!Rom_Copy(large, hub / "copy.bin", "NDS00000000", nullptr, nullptr, error) && error.find("changed") != std::string::npos);
+            std::atomic<bool> stop{ true };
+            CHECK(!Rom_Copy(large, hub / "copy.bin", want, nullptr, &stop, error) && error == "canceled");
+            // the real limit, and another console's, said as such (and nothing of the file is read)
+            fs::resize_file(large, (512ull << 20) + 1, ec);
+            CHECK(!ec && !Rom_Read(large, ds, error) && error == "this file has 513 MB, and no Nintendo DS game is larger than 512 MB");
+            const fs::path gb = hub / "files" / "Huge.gb";
+            fs::rename(large, gb, ec);
+            fs::resize_file(gb, (64ull << 20) + 1, ec);
+            CHECK(!Rom_Read(gb, ds, error) && error.find("65 MB") != std::string::npos && error.find("larger than 64 MB") != std::string::npos);
+            fs::remove(gb, ec), fs::remove(hub / "copy.bin", ec), fs::remove_all(hub / "games" / "Large_Game", ec);
+        }
+
         const std::string own = Install_GameId(game);
         const fs::path there = hub / "games" / LocalGames_FolderFor({ own, "", "Star Catcher" }) / "game" / own;
         CHECK(Install_Run(game, there, progress, error, true) == InstallResult::Ok);

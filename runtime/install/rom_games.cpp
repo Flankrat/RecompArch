@@ -3,6 +3,7 @@
 #include "rom_games.h"
 #include "releases.h"
 #include "../game.h"
+#include "../nds/nds_file.h"
 
 #include <algorithm>
 #include <array>
@@ -11,6 +12,7 @@
 #include <cstring>
 #include <format>
 #include <fstream>
+#include <functional>
 #include <iterator>
 #include <sstream>
 
@@ -18,9 +20,6 @@ namespace fs = std::filesystem;
 
 namespace
 {
-// (larger than any cartridge of these consoles: a file over this isn't read into memory)
-constexpr uint64_t kLargestFile = 64u << 20;
-
 // ---- Game Boy: the header's own checksum (0x14D, over 0x134-0x14C) tells a game from other files;
 // the real console starts nothing without it. 0x143: 0x80 or 0xC0 when it was made for the Color.
 bool GameBoyHeader(const uint8_t* rom, size_t size, std::string& title)
@@ -142,6 +141,8 @@ bool IsNds(const uint8_t* rom, size_t size, std::string& title)
     return true;
 }
 
+const char* NdsRefuse(const uint8_t* rom, size_t size) { return nds_file::WhyNot(rom, size); }
+
 constexpr RomConsole kConsoles[] = {
 #ifndef __ANDROID__   // (the app can't play them yet)
     { "gb", "Game Boy", "core_gb", "gb", "GB", ".gb .gbc", 1, { 0.62f, 0.70f, 0.30f }, IsGameBoy, false },
@@ -154,7 +155,8 @@ constexpr RomConsole kConsoles[] = {
     { "ps1", "PlayStation", "core_ps1", "ps1", "PSX", ".psexe .ps-exe", 2, { 0.45f, 0.55f, 0.75f }, IsPlayStation, true },
     // (unfinished: hidden in the hub until its games can be touched there: family_host.cpp Pointer(). Its code library:
     // tools/build_rom_code.py core_nds)
-    { "nds", "Nintendo DS", "core_nds", "nds", "NDS", ".nds", 1, { 0.80f, 0.80f, 0.85f }, IsNds, true },
+    { "nds", "Nintendo DS", "core_nds", "nds", "NDS", ".nds", 1, { 0.80f, 0.80f, 0.85f }, IsNds, true, nullptr, nullptr, NdsRefuse,
+      nds_file::kLargest },
 #endif
     {},
 };
@@ -186,34 +188,41 @@ bool IsNamed(const RomConsole& c, const fs::path& file)
     return c.starts(first, (size_t)f.gcount());
 }
 
-uint32_t Crc32(const std::vector<uint8_t>& data)
+// A file's CRC-32, one piece after another
+struct Crc32
 {
-    static const auto table = [] {
-        std::array<uint32_t, 256> t{};
-        for (uint32_t i = 0; i < 256; i++)
-        {
-            uint32_t v = i;
-            for (int bit = 0; bit < 8; bit++) v = v & 1 ? 0xEDB88320u ^ v >> 1 : v >> 1;
-            t[i] = v;
-        }
-        return t;
-    }();
-    uint32_t crc = ~0u;
-    for (uint8_t b : data) crc = table[(crc ^ b) & 0xFF] ^ crc >> 8;
-    return ~crc;
-}
+    uint32_t value = ~0u;
+    void Add(const uint8_t* data, size_t size)
+    {
+        static const auto table = [] {
+            std::array<uint32_t, 256> t{};
+            for (uint32_t i = 0; i < 256; i++)
+            {
+                uint32_t v = i;
+                for (int bit = 0; bit < 8; bit++) v = v & 1 ? 0xEDB88320u ^ v >> 1 : v >> 1;
+                t[i] = v;
+            }
+            return t;
+        }();
+        uint32_t crc = value;
+        for (size_t i = 0; i < size; i++) crc = table[(crc ^ data[i]) & 0xFF] ^ crc >> 8;
+        value = crc;
+    }
+    std::string Text() const { return std::format("{:08X}", ~value); }
+};
 
-bool ReadFile(const fs::path& file, std::vector<uint8_t>& out)
+// Reads a file from where f stands to `size` more bytes, a piece at a time; false: it can't be read that far, or `piece` said stop
+bool ReadPieces(std::ifstream& f, uint64_t size, const std::function<bool(const uint8_t*, size_t)>& piece)
 {
-    std::error_code ec;
-    const uint64_t size = fs::file_size(file, ec);
-    if (ec || size > kLargestFile) return false;
-    std::ifstream f(file, std::ios::binary);
-    out.resize((size_t)size);
-    return f && (size == 0 || f.read((char*)out.data(), (std::streamsize)size));
+    std::vector<uint8_t> buffer((size_t)std::min<uint64_t>(size, 1u << 20));
+    for (uint64_t left = size; left;)
+    {
+        const size_t n = (size_t)std::min<uint64_t>(left, buffer.size());
+        if (!f.read((char*)buffer.data(), (std::streamsize)n) || !piece(buffer.data(), n)) return false;
+        left -= n;
+    }
+    return true;
 }
-
-std::string IdOf(const RomConsole& c, const std::vector<uint8_t>& file) { return std::format("{}{:08X}", c.idPrefix, Crc32(file)); }
 
 // "Legend of the Sky, The - Second Part (USA, Europe) (Rev 1)" as these files are usually named:
 // the title "The Legend of the Sky - Second Part" and the region "USA, Europe"
@@ -285,11 +294,30 @@ bool Rom_IsFile(const fs::path& file)
     return false;
 }
 
-bool Rom_Read(const fs::path& file, RomInfo& out, std::string& error, std::vector<uint8_t>* contents)
+static bool ReadRom(const fs::path& file, RomInfo& out, std::string& error, std::vector<uint8_t>* contents, bool wantId)
 {
     out = {};
-    std::vector<uint8_t> rom;
-    if (!ReadFile(file, rom))
+    std::error_code ec;
+    const uint64_t size = fs::file_size(file, ec);
+    std::ifstream f(file, std::ios::binary);
+    if (ec || !f)
+    {
+        error = "the file can't be read";
+        return false;
+    }
+    // (what is larger than any game of its console isn't one, and says so: it isn't damaged, and nothing of it is read)
+    const RomConsole* roomy = nullptr;
+    for (size_t i = 0; const RomConsole* c = RomConsole_At(i); i++)
+        if (HasExtension(*c, file) && (!roomy || c->largest > roomy->largest)) roomy = c;
+    const uint64_t largest = roomy ? roomy->largest : kRomWhole;
+    if (size > largest)
+    {
+        error = std::format("this file has {} MB, and no {} is larger than {} MB", (size + (1u << 20) - 1) >> 20,
+                            roomy ? std::string(roomy->name) + " game" : std::string("game"), largest >> 20);
+        return false;
+    }
+    std::vector<uint8_t> rom((size_t)std::min(size, kRomWhole));
+    if (!rom.empty() && !f.read((char*)rom.data(), (std::streamsize)rom.size()))
     {
         error = "the file can't be read";
         return false;
@@ -298,19 +326,35 @@ bool Rom_Read(const fs::path& file, RomInfo& out, std::string& error, std::vecto
     const char* instead = nullptr;
     for (size_t i = 0; const RomConsole* c = RomConsole_At(i); i++)
     {
-        if (!HasExtension(*c, file)) continue;
+        if (!HasExtension(*c, file) || size > c->largest) continue;
         if (named.empty()) named = c->name;
         std::string header;
-        if (!c->recognise(rom.data(), rom.size(), header))
+        if (!c->recognise(rom.data(), (size_t)size, header))
         {
-            if (c->instead && !instead) instead = c->instead(rom.data(), rom.size());
+            if (c->instead && !instead) instead = c->instead(rom.data(), (size_t)size);
             continue;
         }
+        if (const char* why = c->refuse ? c->refuse(rom.data(), (size_t)size) : nullptr)
+        {
+            error = why;
+            return false;
+        }
         out.console = c;
-        out.id = IdOf(*c, rom);
         FromFileName(file, out);
+        if (wantId || (out.title.empty() && header.empty()))
+        {
+            Crc32 crc;
+            crc.Add(rom.data(), rom.size());
+            if (!ReadPieces(f, size - rom.size(), [&](const uint8_t* p, size_t n) { return crc.Add(p, n), true; }))
+            {
+                out = {};
+                error = "the file can't be read";
+                return false;
+            }
+            out.id = c->idPrefix + crc.Text();
+        }
         if (out.title.empty()) out.title = header.empty() ? out.id : header;
-        if (contents) *contents = std::move(rom);
+        if (contents && size == rom.size()) *contents = std::move(rom);
         return true;
     }
     if (instead) error = "this isn't a " + named + " game: it is " + instead;
@@ -361,6 +405,36 @@ bool Rom_ReadInstall(const fs::path& data, RomInfo& out)
     return out.console != nullptr;
 }
 
+bool Rom_Read(const fs::path& file, RomInfo& out, std::string& error, std::vector<uint8_t>* contents)
+{
+    return ReadRom(file, out, error, contents, true);
+}
+bool Rom_Look(const fs::path& file, RomInfo& out, std::string& error) { return ReadRom(file, out, error, nullptr, false); }
+
+bool Rom_Copy(const fs::path& from, const fs::path& to, const std::string& id, std::atomic<uint64_t>* done, const std::atomic<bool>* cancel, std::string& error)
+{
+    std::error_code ec;
+    const uint64_t size = fs::file_size(from, ec);
+    std::ifstream in(from, std::ios::binary);
+    std::ofstream out(to, std::ios::binary | std::ios::trunc);
+    Crc32 crc;
+    bool stopped = false;
+    const bool all = !ec && in && ReadPieces(in, size, [&](const uint8_t* p, size_t n) {
+        if (cancel && *cancel) return stopped = true, false;
+        crc.Add(p, n);
+        out.write((const char*)p, (std::streamsize)n);
+        if (done) *done += n;
+        return (bool)out;
+    });
+    out.flush();
+    if (stopped) error = "canceled";
+    else if (!out) error = "writing " + Utf8(to) + " failed";
+    else if (!all) error = "the file can't be read";
+    else if (id.size() < 8 || crc.Text() != id.substr(id.size() - 8)) error = "the file changed while it was being installed";
+    else return true;
+    return false;
+}
+
 bool Rom_CheckInstall(const fs::path& data, const std::string& id, bool& missing, std::string& problem)
 {
     std::error_code ec;
@@ -370,10 +444,12 @@ bool Rom_CheckInstall(const fs::path& data, const std::string& id, bool& missing
         problem = "this folder has no installed game in it; the game has to be installed first";
         return false;
     }
-    std::vector<uint8_t> rom;
-    if (!ReadFile(data / kRetroGameFile, rom))
+    const uint64_t size = fs::file_size(data / kRetroGameFile, ec);
+    std::ifstream f(data / kRetroGameFile, std::ios::binary);
+    Crc32 crc;
+    if (ec || !f || !ReadPieces(f, size, [&](const uint8_t* p, size_t n) { return crc.Add(p, n), true; }))
         problem = std::string(kRetroGameFile) + " can't be read";
-    else if (id.size() < 8 || std::format("{:08X}", Crc32(rom)) != id.substr(id.size() - 8))
+    else if (id.size() < 8 || crc.Text() != id.substr(id.size() - 8))
         problem = std::string(kRetroGameFile) + " has changed since the game was installed";
     else return true;
     return false;

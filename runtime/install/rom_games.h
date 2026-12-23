@@ -14,6 +14,7 @@
 //   rom.bin                  the game file, unchanged (kRetroGameFile)
 //   recomparch_release.txt   the ID, then "console", "title" and "region" lines
 //   disc/source_image.txt    where the file was
+#include <atomic>
 #include <cstddef>
 #include <cstdint>
 #include <filesystem>
@@ -26,6 +27,8 @@ struct GameInfo;
 inline constexpr const char* kRetroGameFile = "rom.bin";
 
 inline constexpr size_t kRomStart = 0x200;
+// The largest file of most of these consoles, and as much of a larger one as `recognise` gets to see
+inline constexpr uint64_t kRomWhole = 64ull << 20;
 
 struct RomConsole
 {
@@ -46,6 +49,12 @@ struct RomConsole
     bool (*starts)(const uint8_t* first, size_t size) = nullptr;
     // what a file that isn't one of its games is instead, for the player ("a Mega-CD disc"); nullptr: not known
     const char* (*instead)(const uint8_t* rom, size_t size) = nullptr;
+    // one of its games that can't be played all the same: why, a whole sentence for the player; nullptr: it can. Asked
+    // before anything is installed, so that he doesn't hear it only when he starts the game
+    const char* (*refuse)(const uint8_t* rom, size_t size) = nullptr;
+    // no game of it is larger. Over kRomWhole, `recognise` and the others get the file's own size, but only its first
+    // kRomWhole bytes
+    uint64_t largest = kRomWhole;
 };
 // The consoles this program plays (null past the last one). Unfinished ones are left out, so the hub neither offers nor
 // lists them, unless RECOMP_UNFINISHED_CONSOLES=1 is set (for tests and the lanes' own runs)
@@ -67,8 +76,15 @@ struct RomInfo
 // Whether the file is named like one of these consoles' games. Only where other files have that ending
 // too are its first bytes looked at.
 bool Rom_IsFile(const std::filesystem::path& file);
-// Reads a game file; false with why it isn't one. contents (may be null): the file.
+// Reads a game file; false with why it isn't one. Only its first kRomWhole bytes are ever in memory: the rest is read
+// through for the ID and forgotten. contents (may be null): the file, or nothing when it is larger than that (Rom_Copy).
 bool Rom_Read(const std::filesystem::path& file, RomInfo& out, std::string& error, std::vector<uint8_t>* contents = nullptr);
+// The same without the ID (empty, unless it has to serve as the title), for which the whole file must be read
+bool Rom_Look(const std::filesystem::path& file, RomInfo& out, std::string& error);
+// Copies a game file in pieces, checking that it still is the one with this ID. done counts the bytes, cancel stops it (both
+// may be null). False: error says why
+bool Rom_Copy(const std::filesystem::path& from, const std::filesystem::path& to, const std::string& id, std::atomic<uint64_t>* done,
+              const std::atomic<bool>* cancel, std::string& error);
 // Whether this is the ID of such a game, and of which console (null: none)
 bool Rom_IsId(const std::string& id);
 const RomConsole* RomConsole_OfId(const std::string& id);
