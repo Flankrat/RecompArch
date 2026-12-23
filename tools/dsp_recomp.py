@@ -2,7 +2,6 @@
 """Static recompiler for the GameCube/Wii audio DSP's code (its ROM and the games' microcode).
 
   python tools/dsp_recomp.py <code.bin> --base <hex address> --name <C++ name> --out <file.cpp>
-  python tools/dsp_recomp.py <code.bin> --base 0 --name <C++ name> --freestanding --out <file.cpp>
   python tools/dsp_recomp.py --rom --out runtime/audio/dsp_lle/aot/dsp_rom_aot.cpp
   python tools/dsp_recomp.py -h
 
@@ -16,26 +15,20 @@ and the DSP address of its first word (--base: 0x0000 for code in instruction RA
 the ROM). --rom takes the free ROM the program ships (runtime/audio/dsp_lle/dsp_roms.inc,
 Dolphin's) instead.
 
-Output: C++ with one function per program,
+Output: C++ with a function <name>_Run(View* v, int budget, u16 end) that runs up to budget
+instructions from the DSP's pc, exactly as that many Interpreter::Step (DSPInterpreter.cpp) would, and
+returns how many it ran (0: it can't run from this address, or not a whole block: one Step
+does it), and <name>_Program2 (an Aot::FreeProgram2, aot/dsp_aot_view.h) that lists it.
 
-    bool <name>_Exec(DSP::Interpreter::Interpreter& I, DSP::SDSP& s)
-
-that runs the instruction at s.pc, as Interpreter::Step's fetch-and-execute does
-(DSPInterpreter.cpp ExecuteInstruction), and returns false for an address the program doesn't
-cover (the interpreter runs it then). Stage 1 of the recompiler: each instruction is decoded
-here, at build time, into direct calls of the interpreter's own handlers with the instruction
-word as a constant, so the run-time decoding (two table lookups and a call through a member
-pointer per instruction) is gone and the result is the interpreter's, bit for bit. Stage 2:
-the handlers and their helpers are inline definitions (Interpreter/DSPIntInline.h, Dolphin's
-code marked inline), so the compiler inlines each one into its case with the instruction word
-known: register numbers, conditions and immediates fold away and each case becomes that
-instruction's own code (see docs/fully-native.md).
-
---freestanding: for a game's library, which is built without the C++ library and can't call the
-program's DSP code: the same handlers are built into it against runtime/audio/dsp_lle/aot/dll_shim
-(an SDSP and DSPCore that work on the program's DSP state through an Aot::View the program hands
-over, aot/dsp_aot_view.h), and the function is <name>_Exec(View*), listed by <name>_Program
-(an Aot::FreeProgram) for the program to register.
+Each instruction is decoded here, at build time, into direct calls of the interpreter's own
+handlers with the instruction word as a constant. The handlers and their helpers are inline
+(Interpreter/DSPIntInline.h, Dolphin's code), so register numbers, conditions and immediates fold
+away and each becomes that instruction's own code. The instructions are put together in
+blocks, with what Step looks at between two of them only where it can matter (run_blocks
+below). They are built against runtime/audio/dsp_lle/aot/dll_shim, an SDSP and DSPCore that
+work on the program's DSP state through an Aot::View the program hands over: a game's library
+is built without the C++ library and can't call the program's DSP code. The boot ROM's version, in
+the program itself, is built the same way (CMakeLists.txt).
 
 The instruction tables are read from the interpreter's sources (DSPTables.cpp for each
 instruction's size and whether it has an extension op, Interpreter/DSPIntTables.cpp for its
@@ -142,43 +135,6 @@ def rom_words():
     return [struct.unpack_from('>H', data, i * 2)[0] for i in range(len(data) // 2)]
 
 
-def insn_body(word, pc, ops, ext, tmpl, inline=False, skip_nop_ext=False):
-    """(C++ statements running the instruction word at pc, as the interpreter's fetch and execute,
-    its size): the pc moves past the first word, the handlers run (a two-word instruction's
-    handler reads its second word itself). inline: each handler call is inlined (AOT_INL), so the
-    compiler sees the instruction word as a constant and folds its decoding away: the register
-    numbers, immediates and condition codes are filled in, as a JIT would (stage 3's runs).
-    skip_nop_ext: an extended instruction whose extension is the empty one (nop_ext, Dolphin's
-    empty handler) gets neither the extension's call nor ApplyWriteBackLog: the extension
-    writes nothing, so the write-back log is empty (each instruction with an extension applies
-    and clears its own), and applying an empty log does nothing but walk it."""
-    op, x, size = decode(word, ops, ext, tmpl)
-    if skip_nop_ext and x == 'nop_ext':
-        x = None
-    inl = 'AOT_INL ' if inline else ''
-    body = [f's.pc = 0x{(pc + 1) & 0xFFFF:04x};']
-    if x:
-        body.append(f'{inl}I.{x}(0x{word:04x});')
-    body.append(f'{inl}I.{op}(0x{word:04x});')
-    if x:
-        body.append('I.ApplyWriteBackLog();')
-    return ' '.join(body), size
-
-
-# (DSPAnalyzer: the instructions after which Dolphin's JIT looks for exceptions, the loads and stores
-# and every extended instruction: the only DSP instructions that can raise one, by reading or
-# writing the accelerator's registers. The other source, the CPU's external interrupt, is set
-# between runs: dsp_lle.cpp's RunCycles loop)
-EXC_OPCODES = (0x00c0, 0x00e0, 0x1600, 0x1800, 0x1880, 0x1900, 0x1980, 0x1a00, 0x1a80,
-               0x1b00, 0x1b80, 0x2000, 0x2800, 0x2c00)
-
-
-def may_raise(inst, tmpl):
-    """Whether the instruction can raise a DSP exception (DSPAnalyzer's CODE_CHECK_EXC rule)."""
-    t = first(tmpl, inst)
-    return bool(t) and (t[1] in EXC_OPCODES or t[4])
-
-
 def loop_ends(words, base):
     """Every address the DSP analyzer can mark as a loop's end (CODE_LOOP_END, Analyzer::
     FindInstructionStarts) from these words: the address in a BLOOP/BLOOPI's second word, and
@@ -222,260 +178,489 @@ def chunk_bounds(words, base, target, ops, ext, tmpl):
     return bounds
 
 
-def run_chunked(words, base, name, ops, ext, tmpl, target):
-    """<name>_Run for a game's library as several functions (--chunk): the pieces
-    (<name>_Run<k>, run_function over a range of words) and the function that goes from one to
-    the next. One function for a whole microcode (3,700 labels, each reachable from the
-    dispatch) took clang minutes once the registers were values of its own (most of it in GVN),
-    and its register allocation was worse than a small function's. A piece ends where the pc
-    leaves its words; the driver then does what the one function's dispatch did before going
-    on (the range, a pending exception, the idle loop) and calls the piece of the new pc. An
-    instruction that goes straight on into the next piece's first word skips those checks
-    there too (fall), as its goto did."""
+# ---- The run function: blocks (stage 5; docs/fully-native.md section 2)
+
+# Handlers that jump: a block ends with them
+JUMPS = {'call', 'callr', 'ifcc', 'jcc', 'jmprcc', 'ret', 'rti', 'halt', 'loop', 'loopi', 'bloop', 'bloopi'}
+CONDITIONAL = {'call', 'callr', 'ifcc', 'jcc', 'jmprcc', 'ret', 'rti'}      # (the low 4 bits: the condition)
+# Handlers with a register number (0-31) in their word: bits 0-4, and MRR's second in bits 5-9
+REG_LOW = {'mrr', 'lri', 'lrr', 'lrrd', 'lrri', 'lrrn', 'srr', 'srrd', 'srri', 'srrn', 'lr', 'sr', 'loop', 'bloop'}
+MEMORY = {'lr', 'sr', 'si', 'lrs', 'srs', 'srsh', 'lrr', 'lrrd', 'lrri', 'lrrn', 'srr', 'srrd', 'srri', 'srrn'}
+EXT_NO_MEMORY = {None, 'nop_ext', 'dr', 'ir', 'nr', 'mv'}
+REG_SR = 0x13
+MAX_BLOCK = 32         # instructions: a slice that ends inside a block runs its rest one at a time
+# The first words of the analyzer's idle loops (DSPAnalyzer.cpp idle_skip_sigs): only at one of
+# these can an address have its CODE_IDLE_SKIP flag, which is what the code looks at
+IDLE_FIRST = (0x26fc, 0x27fc, 0x26fe, 0x27fe, 0x00de, 0x00da, 0x8100)
+FLAG_IDLE, FLAG_LOOP_END = 0x02, 0x08       # (DSPAnalyzer.h CODE_IDLE_SKIP, CODE_LOOP_END)
+
+
+def flag_setters():
+    """The handlers that set all the status register's result bits (SR_CMP_MASK), read from the
+    interpreter's sources: those that call UpdateSR64 (or ...Add / ...Sub) or UpdateSR16, which
+    each does as its last word on them and in every case (none returns early)."""
+    out = set()
+    for f in ('DSPIntArithmetic.inl', 'DSPIntMultiplier.inl'):
+        with open(os.path.join(LLE, 'Core', 'DSP', 'Interpreter', f), encoding='utf-8') as fp:
+            text = fp.read()
+        parts = re.split(r'\ninline void Interpreter::(\w+)\(', text)
+        for name, body in zip(parts[1::2], parts[2::2]):
+            if re.search(r'\n  UpdateSR(64|64Add|64Sub|16)\(', body):
+                if 'return;' in body:
+                    sys.exit(f'dsp_recomp: {name} returns early: may not set the flags')
+                out.add(name)
+    return out
+
+
+class Insn:
+    """One decoded instruction: at word at, its word, handler, extension (None: none, or the
+    empty one, which writes nothing) and size."""
+
+    def __init__(self, at, word, op, x, size):
+        self.at, self.word, self.op, self.size = at, word, op, size
+        self.x = None if x == 'nop_ext' else x
+
+    @property
+    def next(self):
+        return self.at + self.size
+
+    @property
+    def always(self):
+        return self.op not in CONDITIONAL or (self.word & 0xF) == 0xF
+
+    def may_enable_exceptions(self):
+        """writes the status register, or its bit that lets exceptions 1 to 6 be taken"""
+        return self.uses_sr() or self.op == 'sbset' and (self.word & 7) + 6 == 9
+
+    def uses_sr(self):
+        """reads, writes or saves the status register itself (not only a condition)"""
+        if self.op == 'rti':
+            return True
+        if self.op in ('sbclr', 'sbset'):
+            return (self.word & 7) + 6 == 7          # (the sticky overflow bit; the others aren't noted)
+        if self.op in REG_LOW and (self.word & 0x1F) == REG_SR:
+            return True
+        return self.op == 'mrr' and ((self.word >> 5) & 0x1F) == REG_SR
+
+
+class Program:
+    """A program cut into blocks: straight runs of instructions that are only entered at the
+    first and left at the last (or, rarely, through a side exit)."""
+
+    def __init__(self, words, base, ops, ext, tmpl):
+        self.words, self.base, self.n = words, base, len(words)
+        self.tables = (ops, ext, tmpl)
+        self.setters = flag_setters()
+        self.ends = {(e - base) & 0xFFFF for e in loop_ends(words, base)}   # every possible loop end
+        self.loop_starts = {}         # a loop's end -> where it starts, from the loops found
+        self.find_blocks()
+
+    def insn(self, a):
+        """The instruction at word a; None where the run function leaves it to single steps: past
+        the program, its second word is, or the size of what it would skip isn't known."""
+        if not 0 <= a < self.n:
+            return None
+        i = Insn(a, self.words[a], *decode(self.words[a], *self.tables))
+        if i.next > self.n:
+            return None
+        if i.op in ('ifcc', 'loop', 'loopi') and i.next >= self.n:
+            return None
+        if i.op in ('bloop', 'bloopi') and not i.next <= self.rel(self.words[a + 1]) < self.n:
+            return None
+        return i
+
+    def rel(self, address):
+        return (address - self.base) & 0xFFFF
+
+    def size_at(self, a):
+        return decode(self.words[a], *self.tables)[2]
+
+    def zeros_from(self, a):
+        """padding: a stretch of zero words (NOPs) no code runs through"""
+        return not any(self.words[a:a + 8])
+
+    def targets(self, i):
+        """The words an instruction that ends a block can go on to, as far as they are known here"""
+        if i.op == 'ifcc':
+            return [i.next, i.next + self.size_at(i.next)]
+        if i.op in ('loop', 'loopi'):
+            return [i.next, i.next + self.size_at(i.next)]
+        if i.op in ('bloop', 'bloopi'):
+            end = self.rel(self.words[i.at + 1])
+            return [i.next, end + self.size_at(end)]
+        if i.op in ('jcc', 'call'):
+            to = self.rel(self.words[i.at + 1])
+            # (a call comes back to the next word: a block starts there, though it isn't gone to from here)
+            return [to] if i.op == 'jcc' and i.always else [i.next, to]
+        if i.op in ('ret', 'jmprcc') and not i.always or i.op == 'callr':
+            return [i.next]
+        return []
+
+    def find_blocks(self):
+        # Block starts: the program's start and the exception vectors, where jumps and calls lead,
+        # and the word after a jump that never goes on (a function or a jump table's target
+        # usually starts there), then whatever those reach
+        todo = [0] + [2 * k for k in range(1, 8) if self.base == 0]
+        todo += [a + 1 for a in range(self.n - 1) if self.words[a] in (0x02df, 0x02ff, 0x0021)]
+        todo += [a + 2 for a in range(self.n - 2) if self.words[a] == 0x029f]
+        # (and the first word after padding: the boot ROM's functions, called from the games' programs,
+        # stand at the real ROM's addresses with zeros between them)
+        todo += [a for a in range(4, self.n) if self.words[a] and not any(self.words[a - 4:a])]
+        starts, seen = set(), set()
+        while todo:
+            a = todo.pop()
+            if a in starts or not 0 <= a < self.n or self.zeros_from(a):
+                continue
+            starts.add(a)
+            while a not in seen:
+                seen.add(a)
+                i = self.insn(a)
+                if i is None or self.words[a] == 0 and self.zeros_from(a):
+                    break
+                if i.at and self.words[a] in IDLE_FIRST:
+                    starts.add(a)
+                if i.op in ('loop', 'loopi'):
+                    # (the loop's end is the next instruction's first word: LOOP repeats one-word ones)
+                    self.loop_starts.setdefault(i.next, set()).add(i.next)
+                if i.op in ('bloop', 'bloopi'):
+                    end = self.rel(self.words[a + 1])
+                    self.loop_starts.setdefault(end, set()).add(i.next)
+                    todo.append(end + 1)
+                if i.op in JUMPS:
+                    todo += self.targets(i)
+                    break
+                a = i.next
+        self.blocks = {}
+        todo = sorted(starts)
+        while todo:
+            a = todo.pop()
+            if a in self.blocks:
+                continue
+            block, at = [], a
+            while True:
+                i = self.insn(at)
+                if i is None or self.words[at] == 0 and self.zeros_from(at):
+                    break
+                block.append(i)
+                at = i.next
+                if i.op in JUMPS or at - 1 in self.loop_starts or at in starts:
+                    break
+                if len(block) == MAX_BLOCK:
+                    starts.add(at)
+                    todo.append(at)
+                    break
+            if block:
+                self.blocks[a] = block
+
+    def needs(self, a):
+        """The words that have to be loaded for block a: its last word, and what it skips over"""
+        block = self.blocks[a]
+        last = block[-1]
+        n = last.next
+        if last.op in ('ifcc', 'loop', 'loopi'):
+            n += 1
+        elif last.op in ('bloop', 'bloopi'):
+            n = max(n, self.rel(self.words[last.at + 1]) + 1)
+        return n
+
+    def data_test(self, i):
+        """For an instruction that reads or writes memory, the C++ test that all its addresses are
+        in data memory (below 0x1000); 'true' or 'false' where the address is a constant;
+        None: no memory access"""
+        w = i.word
+        if i.op in ('lr', 'sr'):
+            return 'true' if self.words[i.at + 1] < 0x1000 else 'false'
+        if i.op == 'si':
+            return 'true' if not w & 0x80 else 'false'
+        if i.op in ('lrs', 'srs', 'srsh'):
+            return 's.r.cr < 0x10'
+        if i.op in MEMORY:
+            return f's.r.ar[{(w >> 5) & 3}] < 0x1000'
+        if i.x in EXT_NO_MEMORY:
+            return None
+        if i.x in ('s', 'sn', 'l', 'ln'):
+            return f's.r.ar[{w & 3}] < 0x1000'
+        first = (w >> 5) & 1 if i.x.startswith('ldax') else w & 3 if i.x.startswith('ld') else 0
+        return f'(s.r.ar[{first}] | s.r.ar[3]) < 0x1000'
+
+    def replaces_flags(self, a):
+        """Whether block a sets all the status register's result bits before an instruction uses
+        the ones it was entered with. (A side exit may come first: it writes them into the
+        register then, whatever they were noted from)"""
+        for i in self.blocks[a]:
+            if i.may_enable_exceptions() or i.op in CONDITIONAL and not i.always:
+                return False
+            if i.op in self.setters:
+                return True
+            if i.op in JUMPS:
+                return False
+        return False
+
+    def counted_loop(self, a):
+        """Whether block a is the whole body of a counted loop, leaving alone what the loop runs
+        on (its three stacks) and the settings run_piece's quick version of it takes as given
+        (the address wrapping, the 40-bit mode)"""
+        end = self.blocks[a][-1].next - 1
+        if a not in self.loop_starts.get(end, ()) or end not in self.ends or self.blocks[a][-1].op in JUMPS:
+            return False
+        for i in self.blocks[a]:
+            regs = [i.word & 0x1F] if i.op in REG_LOW else []
+            if i.op == 'mrr':
+                regs.append((i.word >> 5) & 0x1F)
+            if any(8 <= r <= 0x0F or r == REG_SR for r in regs) or i.may_enable_exceptions():
+                return False
+            if i.op == 'srbith' and (i.word >> 8) & 7 >= 6 or i.op in ('sbclr', 'sbset') and (i.word & 7) + 6 == 14:
+                return False
+            if i is not self.blocks[a][-1] and i.next - 1 in self.ends:
+                return False
+        return True
+
+
+def run_blocks(words, base, name, ops, ext, tmpl, target):
+    """<name>_Run: up to budget instructions in a row from the pc, each with the result of one
+    Interpreter::Step. The program is cut into blocks (class Program), and what Step does between
+    two instructions is done once for a block, where it can matter:
+      - the budget and the end of what the game loaded: before a block, for all of it. One that
+        doesn't fit ends the run (single steps do the rest: Interpreter::RunCycles);
+      - an exception: only an access to a hardware register can raise one, and only a write to the status
+        register can enable them, so it is looked for after those (SDSP::hw_access,
+        ExceptionDue), and ends the run;
+      - an idle loop: before a block that starts with one's first word;
+      - a loop's end: after an instruction whose last word can be one (loop_ends).
+    So the compiler sees a block's instructions as one piece: registers stay in the host's, and
+    what a later instruction replaces is never worked out, above all the status register's
+    result bits (SDSP::NotedFlag). A block goes straight to the next one's code, a loop's end to
+    its start; only returns and jumps through a register look the address up.
+    target: the function is cut into pieces of about that many words (0: one piece), which is
+    quicker to build and better for the compiler's register allocation; <name>_Run calls the
+    piece the pc is in."""
+    p = Program(words, base, ops, ext, tmpl)
     n = len(words)
     bounds = chunk_bounds(words, base, target, ops, ext, tmpl)
+    # (a piece holds the blocks that start in it)
     out = []
     for k, (lo, hi) in enumerate(bounds):
-        out += run_function(words, base, name, True, ops, ext, tmpl, lo, hi, k)
-    end_hex = f'0x{(base + n) & 0xFFFF:04x}'
-    out.append(f'static const unsigned char {name}_ChunkOf[{n}] = {{')
+        out += run_piece(p, name, lo, hi, k)
     of = [k for k, (lo, hi) in enumerate(bounds) for _ in range(lo, hi)]
+    out.append(f'static const unsigned char {name}_PieceOf[{n}] = {{')
     for k in range(0, n, 32):
         out.append('  ' + ','.join(str(c) for c in of[k:k + 32]) + ',')
     out += ['};',
             f'static int {name}_Run(View* v, int budget, u16 end)',
             '{',
             '  const u8* flags = v->code_flags;',
-            '  int done = 0, fall = 0;',
-            f'  if (end > {end_hex}) end = {end_hex};',
-            '  for (;;)',
+            '  int done = 0;',
+            f'  if (end > 0x{(base + n) & 0xFFFF:04x}) end = 0x{(base + n) & 0xFFFF:04x};',
+            '  // (until an exception has to be taken, the DSP is halted, or a hardware access ended it)',
+            '  for (bool stop = false; !stop && !ExceptionDue(*v->exceptions, v->r->sr) && !(done && (*v->control_reg & CR_HALT));)',
             '  {',
             '    const u16 pc = *v->pc;',
-            '    if (fall && (flags[pc] & 0x02)) break;   // (straight on into an idle loop: the run ends)',
-            '    if (!fall)',
-            '    {',
-            '      // (the one function\'s dispatch: the range, a pending exception, an idle loop)',
-            f'      if (pc < 0x{base:04x} || pc >= end || *v->exceptions) break;',
-            '      if (done && (flags[pc] & 0x02)) break;',
-            '    }',
+            f'    if (pc < 0x{base:04x} || pc >= end) break;',
+            f'    if (done && (flags[pc] & 0x{FLAG_IDLE:02x})) break;   // (an idle loop: RunCycles ends the slice)',
             '    int n = 0;',
-            f'    switch ({name}_ChunkOf[pc - 0x{base:04x}])',
+            f'    switch ({name}_PieceOf[pc - 0x{base:04x}])',
             '    {']
-    out += [f'    case {k}: n = {name}_Run{k}(v, budget - done, end, fall); break;' for k in range(len(bounds))]
+    out += [f'    case {k}: n = {name}_Run{k}(v, budget - done, end, stop); break;' for k in range(len(bounds))]
     out += ['    }',
+            '    if (n == 0) break;   // (the budget, or no block starts at the pc)',
             '    done += n;',
-            '    if (!fall && n == 0) break;   // (the budget, or a word the program doesn\'t cover)',
             '  }',
             '  return done;',
             '}']
     return out
 
 
-def run_function(words, base, name, freestanding, ops, ext, tmpl, lo=0, hi=None, chunk=None):
-    """Stage 3: <name>_Run, which runs up to budget instructions in a row, each exactly as one
-    Interpreter::Step (the step counter, the instruction, a loop's end by the analyzer's flags, as
-    Step checks it), going straight on to the next instruction's code when the pc is where the
-    instruction ended, and back to its dispatch after a jump. It stops before an instruction
-    when an exception is pending (Step's CheckExceptions takes it then), at the budget, or at an
-    address the program doesn't cover (end: the first word past what the game loaded), and
-    returns how many it ran. Every word gets an entry, as in <name>_Exec (code can jump to the
-    second word of a two-word instruction). chunk (run_chunked): piece number chunk, the words
-    lo to hi only; it also ends where the pc leaves them, with fall set when an instruction
-    went straight on into the next piece."""
-    n = len(words)
-    if hi is None:
-        hi = n
-    end_hex = f'0x{(base + n) & 0xFFFF:04x}'
-    if chunk is not None:
-        out = [f'[[gnu::noinline]] static int {name}_Run{chunk}(View* v, int budget, u16 end, int& fall)',
-               '{',
-               '  SDSP s(*v);',
-               '  DSPCore core(s);',
-               '  Interpreter::Interpreter I(core);',
-               '  const u8* flags = v->code_flags;',
-               '#define AOT_EXC (*v->exceptions)',
-               '#define AOT_RET() do { *v->step_counter += done; return done; } while (0)']
-    elif freestanding:
-        out = [f'static int {name}_Run(View* v, int budget, u16 end)',
-               '{',
-               '  SDSP s(*v);',
-               '  DSPCore core(s);',
-               '  Interpreter::Interpreter I(core);',
-               '  const u8* flags = v->code_flags;',
-               '#define AOT_EXC (*v->exceptions)',
-               '#define AOT_RET() do { *v->step_counter += done; return done; } while (0)']
-    else:
-        out = [f'int {name}_Run(Interpreter::Interpreter& I, SDSP& s, int budget, u16 end)',
-               '{',
-               '  const u8* flags = s.GetAnalyzer().CodeFlagsData();',
-               '#define AOT_EXC (s.exceptions)',
-               '#define AOT_RET() do { *s.StepCounterPtr() += done; return done; } while (0)']
-    out += ['  int done = 0;']
-    if chunk is not None:
-        # (come straight on from the piece before, into this one's first word: its label,
-        # without the dispatch's checks, as the goto there was)
-        entry = '  if (fall) { fall = 0;'
-        if lo + 1 < hi and words[lo + 1] != 0:
-            entry += f' if (s.pc == 0x{(base + lo + 1) & 0xFFFF:04x}) goto L{lo + 1:04x};'
-        if words[lo] != 0:
-            entry += f' goto L{lo:04x};'
-        out += [entry + ' }',
-                'dispatch:',
-                f'  if (s.pc < 0x{(base + lo) & 0xFFFF:04x} || s.pc >= 0x{(base + hi) & 0xFFFF:04x} || s.pc >= end || AOT_EXC) AOT_RET();']
-    else:
-        out += [f'  if (end > {end_hex}) end = {end_hex};',
-                'dispatch:',
-                f'  if (s.pc < 0x{base:04x} || s.pc >= end || AOT_EXC) AOT_RET();']
-    out += [
-            # (idle skipping, as Dolphin's DSP JIT does it: a jump back into one of the
-            # analyzer's idle loops (CODE_IDLE_SKIP = 2, e.g. the microcode polling its mailbox
-            # for the CPU's next mail) ends the run, and Interpreter::RunCycles ends the slice
-            # there, instead of spinning through the loop for the rest of the budget)
-            '  if (done && (flags[s.pc] & 0x02)) AOT_RET();',
+def run_piece(p, name, lo, hi, k):
+    """Piece k of the run function: the blocks that start in the words lo to hi - 1. It returns how
+    many instructions it ran, with the pc where it stopped."""
+    here = [a for a in sorted(p.blocks) if lo <= a < hi]
+    adr = lambda a: f'0x{(p.base + a) & 0xFFFF:04x}'
+    out = [f'[[gnu::noinline]] static int {name}_Run{k}(View* v, int budget, u16 end, bool& stop)',
+           '{',
+           '  SDSP s(*v);',
+           '  DSPCore core(s);',
+           '  Interpreter::Interpreter I(core);',
+           '  const u8* flags = v->code_flags;',
+           '  int left = budget;']
+
+    def loop_check(last):
+        # (HandleLoop where the analyzer marks a loop's end does something only when the loop
+        # address register is that address and the counter isn't 0)
+        return (f'__builtin_expect(s.r.st[2] == {last}, 0) && s.r.st[2] && s.r.st[3] && (flags[{last}] & 0x{FLAG_LOOP_END:02x})')
+
+    def edge(a, cur):
+        """going on to word a from block cur: straight to its block's code if it is in this piece"""
+        go = f's.pc = {adr(a)}; '
+        if a not in p.blocks or not lo <= a < hi:
+            return '{ ' + go + 'goto out; }'
+        tests = [f'left < {len(p.blocks[a])}']
+        if cur is None or p.needs(a) > p.needs(cur):
+            tests.append(f'end < {adr(p.needs(a) - 1)} + 1')
+        if p.words[a] in IDLE_FIRST:
+            tests.append(f'(flags[{adr(a)}] & 0x{FLAG_IDLE:02x})')
+        flush = '' if p.replaces_flags(a) else 's.FlushSR(); '
+        return f'{{ if ({" || ".join(tests)}) {{ {go}goto out; }} {flush}goto B{a:04x}; }}'
+
+    def instruction(i, undo):
+        """Instruction i: the lines that run it and leave the block after it if they have to
+        (undo: what the budget gets back then)"""
+        pre = [f's.pc = {adr(i.at + 1)};']
+        if i.size == 2:
+            pre.append(f's.second_word = 0x{p.words[i.at + 1]:04x};')
+        if i.op in ('ifcc', 'loop', 'loopi'):
+            pre.append(f's.skipped_size = {p.size_at(i.next)};')
+        elif i.op in ('bloop', 'bloopi'):
+            pre.append(f's.skipped_size = {p.size_at(p.rel(p.words[i.at + 1]))};')
+        if i.uses_sr():
+            pre.append('s.FlushSRAll();')
+        op = f'AOT_INL I.{i.op}(0x{i.word:04x});'
+        if i.op == 'clrp':
+            op += ' s.prod_known = false;'
+        if i.x:
+            op += ' I.ApplyWriteBackLog();'
+        x = f'AOT_INL I.{i.x}(0x{i.word:04x});' if i.x else ''
+        end_here = i.next - 1 in p.ends
+        loop = f'if ({loop_check(adr(i.next - 1))}) I.HandleLoop(); ' if end_here else ''
+        test = p.data_test(i)
+        if test is None:
+            lines = [' '.join(z for z in pre + [x, op] if z)]
+        else:
+            # The access itself is x (then op does the rest) or op. In data memory, nearly always:
+            # a plain load or store. Anywhere else: the interpreter's way, and a look at what a
+            # hardware register may have started
+            access, rest = (x, op) if x else (op, '')
+            other = (f'{access} if (s.hw_access) {{ s.hw_access = false; if (s.ExceptionDue() || s.leave) '
+                     f'{{ {rest} {undo}{loop}goto out; }} }}')
+            quickly = f's.data_only = true; {access} s.data_only = false;'
+            if test == 'true':
+                lines = [' '.join(pre + [quickly, rest])]
+            elif test == 'false':
+                lines = [' '.join(pre + [other, rest])]
+            else:
+                lines = [' '.join(pre), f'if (__builtin_expect({test}, 1)) {{ {quickly} }}', f'else {{ {other} }}', rest]
+        if i.may_enable_exceptions() and i.op != 'rti':
+            lines.append(f'if (s.ExceptionDue()) {{ {undo}{loop}goto out; }}')
+        return ['  ' + x.rstrip() for x in lines if x]
+
+    body, quick_loops = [], []
+    for a in here:
+        block = p.blocks[a]
+        count = len(block)
+        # What the block is entered with: the status register's bits right, or (where the block
+        # sets them before it uses them) noted from any instruction before it
+        entry = '' if p.replaces_flags(a) else 's.sr_noted = s.SR_NOTED_NONE; '
+        entry += 's.prod_known = false;'
+        body.append(f'B{a:04x}:')
+        if p.counted_loop(a):
+            # A counted loop that is one block, where mixers spend their time: a version of it for the
+            # usual settings (no address wrapping; one for each accumulator mode), which goes
+            # round by itself. What it starts with is tested once: this loop is the one on the
+            # stacks. Nothing in the block changes any of it.
+            end, after = block[-1].next - 1, block[-1].next
+            uses_mode = any(i.x or i.op in REG_LOW or i.op in ('lrs', 'lris', 'srs', 'srsh') or i.op.startswith('ilrr') for i in block)
+            body.append(f'  if (s.r.st[2] == {adr(end)} && s.r.st[0] == {adr(a)} && s.r.st[3] && {adr(end)} != 0 && '
+                        f'(flags[{adr(end)}] & 0x{FLAG_LOOP_END:02x}) && (s.r.wr[0] & s.r.wr[1] & s.r.wr[2] & s.r.wr[3]) == 0xffff)')
+            body.append('  {' + (f' if (s.r.sr & SR_40_MODE_BIT) goto F{a:04x}_40;' if uses_mode else '') + f' goto F{a:04x}; }}')
+            for mode in (0, 1) if uses_mode else (None,):
+                label = f'F{a:04x}' + ('_40' if mode else '')
+                given = 's.r.wr[0] = s.r.wr[1] = s.r.wr[2] = s.r.wr[3] = 0xffff;'
+                if mode is not None:
+                    given += ' s.r.sr |= SR_40_MODE_BIT;' if mode else ' s.r.sr &= (u16)~SR_40_MODE_BIT;'
+                text = [f'{label}:', f'  {entry} {given}', f'  left -= {count};']
+                for q, i in enumerate(block):
+                    text += instruction(i, f'left += {count - 1 - q}; ' if q < count - 1 else '')
+                flush = '' if p.replaces_flags(a) else 's.FlushSR(); '
+                text += [f'  if (--s.r.st[3] != 0) {{ if (left < {count}) {{ s.pc = {adr(a)}; goto out; }} {flush}goto {label}; }}',
+                         '  s.PopStack(StackRegister::Call); s.PopStack(StackRegister::LoopAddress); s.PopStack(StackRegister::LoopCounter);',
+                         f'  {edge(after, a)}']
+                quick_loops += text
+        body += [f'  {entry}', f'  left -= {count};']
+        for q, i in enumerate(block):
+            last = q == count - 1
+            undo = '' if last else f'left += {count - 1 - q}; '
+            body += instruction(i, undo)
+            if not last:
+                if i.next - 1 in p.ends:
+                    body.append(f'  if ({loop_check(adr(i.next - 1))}) {{ {undo}I.HandleLoop(); goto dispatch_flush; }}')
+                continue
+            # the block's end
+            known = [i.next] if i.op not in JUMPS else [] if i.op == 'callr' else p.targets(i)
+            if i.op == 'call' and i.always:
+                known = known[1:]
+            for j, t in enumerate(known):
+                only = j == len(known) - 1 and i.op not in ('ret', 'jmprcc')
+                cond = '' if only else f'if (s.pc == {adr(t)}) '
+                text = []
+                if (t - 1) & 0xFFFF in p.ends:
+                    e = adr(t - 1)
+                    inner = ''.join(f'if (s.pc == {adr(x)}) {edge(x, a)} ' for x in sorted(p.loop_starts.get(t - 1, ())))
+                    if t in p.blocks:
+                        inner += f'if (s.pc == {adr(t)}) {edge(t, a)} '
+                    text.append(f'if ({loop_check(e)}) {{ I.HandleLoop(); {inner}goto dispatch_flush; }}')
+                text.append(edge(t, a))
+                body.append(f'  {cond}{{ ' + ' '.join(text) + ' }')
+            if i.op in ('ret', 'jmprcc', 'callr', 'rti', 'halt'):
+                body.append('  s.FlushSR();')
+                body.append(f'  if ({loop_check("(u16)(s.pc - 1)")}) I.HandleLoop();')
+                if i.op == 'rti':
+                    body.append('  if (s.ExceptionDue()) goto out;')
+                body.append('  goto out;' if i.op == 'halt' else '  goto dispatch;')
+    body += quick_loops
+    # (the first dispatch jumps over the labels it is reached by from the blocks)
+    out += ['  goto dispatch;',
+            'dispatch_flush:',
+            '  s.FlushSR();',
+            'dispatch:',
+            f'  if (left != budget && (flags[s.pc] & 0x{FLAG_IDLE:02x})) goto out;',
             '  switch (s.pc)',
             '  {']
-    # (a zero word, NOP or padding, gets no entry: the interpreter runs it. The free ROM is 94% zero
-    # words, and a case for each made a function so big that clang-cl crashed building it)
-    covered = [a for a in range(lo, hi) if words[a] != 0]
-    # (an exception pending before an instruction was raised by the one before it, which then went
-    # on to its next word: only there is it looked for, and at dispatch (after jumps and a loop's
-    # end), which every other way in passes. Interpreter::Step looks before every instruction, and
-    # the run stops at the same place it would: a pending exception can only appear there)
-    check_exc = set()
-    for a in covered:
-        if may_raise(words[a], tmpl):
-            check_exc.add(a + first(tmpl, words[a])[3])
-    out += [f'  case 0x{(base + a) & 0xFFFF:04x}: goto L{a:04x};' for a in covered]
-    ends = loop_ends(words, base)
-    out += ['  default: AOT_RET();', '  }']
-    # (the step counter, which only Dolphin's save states read, is added once per run: AOT_RET)
-    # (Step: HandleLoop where the analyzer marks a loop's end, which does something only when
-    # the loop address is pc - 1 and the counter isn't 0: those compared first, the same result)
-    loop_check = ('s.r.st[2] == (u16)(s.pc - 1) && s.r.st[2] && s.r.st[3] && '
-                  '(flags[(u16)(s.pc - 1)] & 0x08)')
-    for a in covered:
-        pc = (base + a) & 0xFFFF
-        body, size = insn_body(words[a], pc, ops, ext, tmpl, inline=True, skip_nop_ext=True)
-        nxt = a + size
-        nxt_pc = (base + nxt) & 0xFFFF
-        out.append(f'L{a:04x}:')
-        out.append(f'  if (done >= budget{" || AOT_EXC" if a in check_exc else ""}) AOT_RET();')
-        out.append(f'  {body}')
-        out.append('  done++;')
-        # Gone on to the next instruction (the usual case): its last word, pc - 1, can only be a
-        # loop's end where some BLOOP/BLOOPI names it or a LOOP/LOOPI precedes it (loop_ends:
-        # every place the analyzer can mark), so only there is HandleLoop looked at; after it
-        # the pc may be the loop's start, so dispatch. Jumped elsewhere: looked at always.
-        if (nxt_pc - 1) & 0xFFFF in ends:
-            out.append(f'  if (s.pc == 0x{nxt_pc:04x} && ({loop_check})) {{ I.HandleLoop(); goto dispatch; }}')
-        if nxt < n and words[nxt] != 0 and nxt >= hi:
-            # (on into the next piece, to the label of its first word, or of its second after a
-            # two-word instruction at this piece's last word: by way of the driver, which
-            # skips the dispatch's checks as the goto did)
-            out.append(f'  if (s.pc == 0x{nxt_pc:04x} && s.pc < end) {{ fall = 1; AOT_RET(); }}')
-        elif nxt < n and words[nxt] != 0:
-            # (straight on into an idle loop's first instruction: the run ends there too. RunCycles
-            # looks for an idle loop before every Step, not only after a jump, and a loop that
-            # waits for the CPU's mail is first reached from the code above it)
-            out.append(f'  if (s.pc == 0x{nxt_pc:04x} && s.pc < end) {{ if (flags[0x{nxt_pc:04x}] & 0x02) AOT_RET(); goto L{nxt:04x}; }}')
-        else:
-            out.append(f'  if (s.pc == 0x{nxt_pc:04x}) goto dispatch;')
-        out.append(f'  if ({loop_check}) I.HandleLoop();')
-        out.append('  goto dispatch;')
-    out += ['#undef AOT_EXC', '#undef AOT_RET', '}']
+    out += [f'  case {adr(a)}: if (left < {len(p.blocks[a])} || end < {adr(p.needs(a) - 1)} + 1) goto out; goto B{a:04x};' for a in here]
+    out += ['  default: goto out;', '  }'] + body
+    out += ['out:',
+            '  s.FlushSRAll();',
+            '  stop = s.leave;',
+            '  *v->step_counter += budget - left;',
+            '  return budget - left;',
+            '}']
     return out
 
 
-def generate(words, base, name, freestanding=False, chunk=0):
-    """The C++ for one program (see the module text). freestanding: for a game's library (built
-    without the C++ library): the handlers come from aot/dll_shim and work on the program's DSP
-    state through an Aot::View; the function is <name>_Exec(View*) and <name>_Program describes it.
-    chunk: its run function in pieces of about that many words (run_chunked; 0: one function)."""
+def generate(words, base, name, chunk=0):
+    """The C++ for one program (see the module text), and its CRC-32. The handlers come from
+    aot/dll_shim and work on the program's DSP state through an Aot::View; <name>_Exec(View*) runs
+    one instruction, <name>_Run a stretch of them, and <name>_Program2 lists both.
+    chunk: the run function in pieces of about that many words (run_blocks; 0: one function)."""
     ops, ext, tmpl = load_tables()
     raw = b''.join(struct.pack('>H', w) for w in words)
     crc = zlib.crc32(raw) & 0xFFFFFFFF
     out = [f'// Generated by tools/dsp_recomp.py from {len(words)} DSP words at {base:04x} (CRC-32 {crc:08x}).',
            '// Do not edit: run the tool again. The handlers are the DSP interpreter\'s own',
-           '// (runtime/audio/dsp_lle, Dolphin\'s, GPL-2.0-or-later).',
-           ]
-    if freestanding:
-        out += ['// (a game\'s library: the handlers built against aot/dll_shim, on the program\'s DSP state)',
-                '#include "dsp_dll_interp.h"',
-                '',
-                'namespace DSP::Aot',
-                '{',
-                f'static bool {name}_Exec(View* v)',
-                '{',
-                '  SDSP s(*v);',
-                '  DSPCore core(s);',
-                '  Interpreter::Interpreter I(core);']
-    else:
-        out += ['#include "Core/DSP/DSPCore.h"',
-                '#include "Core/DSP/Interpreter/DSPInterpreter.h"',
-                '#include "Core/DSP/Interpreter/DSPIntInline.h"   // (the handlers, inlined into each case)',
-                '',
-                'namespace DSP::Aot',
-                '{',
-                f'extern const u32 {name}_Crc = 0x{crc:08x}u;      // of the words it was made from',
-                f'extern const u16 {name}_Base = 0x{base:04x};',
-                f'extern const u16 {name}_Size = {len(words)};',
-                '',
-                f'bool {name}_Exec(Interpreter::Interpreter& I, SDSP& s)',
-                '{']
-    # (clang's statement attribute: inline this call whatever its size heuristics say. Without it
-    # clang called the handlers out of line with the instruction word, decoding it at run time
-    # again (Dec 10 2026: 8,082 calls in Sunshine's microcode), which made the runs no faster than
-    # the interpreter's own dispatch. GCC and MSVC: their usual inlining)
-    out += ['#if defined(__clang__)',
-            '#define AOT_INL [[clang::always_inline]]',
-            '#else',
-            '#define AOT_INL',
-            '#endif']
-    out += ['  switch (s.pc)',
-            '  {']
-    a = 0
-    while a < len(words):
-        inst = words[a]
-        op, x, size = decode(inst, ops, ext, tmpl)
-        pc = base + a
-        # (fetch: pc moves past the first word; a two-word instruction's handler reads the
-        # second itself, as in the interpreter)
-        body = [f's.pc = 0x{(pc + 1) & 0xFFFF:04x};']
-        if x:
-            body.append(f'I.{x}(0x{inst:04x});')
-        body.append(f'I.{op}(0x{inst:04x});')
-        if x:
-            body.append('I.ApplyWriteBackLog();')
-        if inst != 0:   # (a zero word, NOP or padding, gets no case: run_function)
-            out.append(f'  case 0x{pc:04x}: {" ".join(body)} return true;')
-        # the second word of a two-word instruction can be jumped to as well (it is decoded
-        # as an instruction of its own then, as the interpreter would)
-        for k in range(1, size):
-            if a + k < len(words) and words[a + k] != 0:
-                i2 = words[a + k]
-                op2, x2, _ = decode(i2, ops, ext, tmpl)
-                b2 = [f's.pc = 0x{(pc + k + 1) & 0xFFFF:04x};']
-                if x2:
-                    b2.append(f'I.{x2}(0x{i2:04x});')
-                b2.append(f'I.{op2}(0x{i2:04x});')
-                if x2:
-                    b2.append('I.ApplyWriteBackLog();')
-                out.append(f'  case 0x{pc + k:04x}: {" ".join(b2)} return true;')
-        a += size
-    out += ['  default: return false;', '  }', '}', '']
-    if freestanding and chunk:
-        out += run_chunked(words, base, name, ops, ext, tmpl, chunk)
-    else:
-        out += run_function(words, base, name, freestanding, ops, ext, tmpl)
-    if freestanding:
-        # (the words it was made from: the program matches the part a game uploads against them)
-        out.append(f'static const u16 {name}_Words[{len(words)}] = {{')
-        for k in range(0, len(words), 16):
-            out.append('  ' + ', '.join(f'0x{w:04x}' for w in words[k:k + 16]) + ',')
-        out.append('};')
-        out += [f'extern const FreeProgram {name}_Program = {{"{name}", 0x{base:04x}, {len(words)}, 0x{crc:08x}u, '
-                f'&{name}_Exec, {name}_Words}};',
-                f'extern const FreeProgram2 {name}_Program2 = {{{name}_Program, &{name}_Run}};']
+           '// (runtime/audio/dsp_lle, Dolphin\'s, GPL-2.0-or-later), built against aot/dll_shim, on the',
+           '// program\'s DSP state.',
+           '#include "dsp_dll_interp.h"',
+           '',
+           '// (clang\'s statement attribute: inline this call whatever its size heuristics say. Without it',
+           '// clang called the handlers out of line with the instruction word, decoding it at run time',
+           '// again: 8,082 calls in Sunshine\'s microcode, which made the runs no faster than the',
+           '// interpreter\'s own dispatch)',
+           '#define AOT_INL [[clang::always_inline]]',
+           '',
+           'namespace DSP::Aot',
+           '{',
+           '// (one instruction at a time, as the start and the end of a slice inside a block need it: the',
+           '// interpreter\'s Step does it faster than a compiled case per instruction did, which had to',
+           '// take the registers over and hand them back for each)',
+           f'static bool {name}_Exec(View*) {{ return false; }}',
+           '']
+    out += run_blocks(words, base, name, ops, ext, tmpl, chunk)
+    # (the words it was made from: the program matches the part a game uploads against them)
+    out.append(f'static const u16 {name}_Words[{len(words)}] = {{')
+    for k in range(0, len(words), 16):
+        out.append('  ' + ', '.join(f'0x{w:04x}' for w in words[k:k + 16]) + ',')
+    out.append('};')
+    out += [f'extern const FreeProgram {name}_Program = {{"{name}", 0x{base:04x}, {len(words)}, 0x{crc:08x}u, '
+            f'&{name}_Exec, {name}_Words}};',
+            f'extern const FreeProgram2 {name}_Program2 = {{{name}_Program, &{name}_Run}};']
     out += ['}  // namespace DSP::Aot', '']
     return '\n'.join(out), crc
 
@@ -486,12 +671,9 @@ def main():
     ap.add_argument('--base', default='0')
     ap.add_argument('--name')
     ap.add_argument('--rom', action='store_true', help="the program's free DSP ROM (dsp_roms.inc)")
-    ap.add_argument('--freestanding', action='store_true',
-                    help="for a game's library: built against runtime/audio/dsp_lle/aot/dll_shim (put it "
-                         "first on the include path, then runtime/audio/dsp_lle)")
     ap.add_argument('--chunk', type=int, default=0,
-                    help="with --freestanding: the run function in pieces of about this many words "
-                         "(quicker to build, see run_chunked); 0: one function")
+                    help="the run function in pieces of about this many words (quicker to build, see "
+                         "run_blocks); 0: one function")
     ap.add_argument('--out', required=True)
     a = ap.parse_args()
     if a.rom:
@@ -502,7 +684,7 @@ def main():
         data = open(a.code, 'rb').read()
         words = [struct.unpack_from('>H', data, i * 2)[0] for i in range(len(data) // 2)]
         base, name = int(a.base, 16), a.name
-    text, crc = generate(words, base, name, a.freestanding, a.chunk)
+    text, crc = generate(words, base, name, a.chunk)
     os.makedirs(os.path.dirname(os.path.abspath(a.out)), exist_ok=True)
     open(a.out, 'w', encoding='utf-8', newline='\n').write(text)
     print(f'dsp_recomp: {name}: {len(words)} words at {base:04x}, CRC-32 {crc:08x} -> {a.out}')
