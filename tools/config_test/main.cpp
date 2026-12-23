@@ -974,6 +974,24 @@ int main()
         CHECK(PathsValue(hub / "config.ini", "data") == "data");
         Config_Switch((hub / "config.ini").string());
         CHECK(!g_config.consoleList && !g_config.gameCovers && g_config.frameRate == 60 && !g_config.vsync);
+        // switched as the menu does it (the opposite of what is shown), with a game's file from v0.1.54
+        // that holds another value than the global one: the new value counts for everybody
+        for (const bool global : { true, false })
+        {
+            std::ofstream(hub / "config.ini", std::ios::trunc) << "[System]\nsettings_version = 4\ngame_covers = " << (global ? "true\n" : "false\n");
+            std::ofstream(game / "config.ini", std::ios::trunc) << "; game settings: only what differs from the global settings\n[System]\n"
+                                                                   "game_covers = " << (global ? "false\n" : "true\n");
+            Config_Switch((hub / "other.ini").string());
+            Config_UseLayered((hub / "config.ini").string(), (game / "config.ini").string());
+            CHECK(g_config.gameCovers == !global);
+            Config_ChangeGlobal([on = !g_config.gameCovers](Config& c) { c.gameCovers = on; });
+            CHECK(g_config.gameCovers == global && Config_Global().gameCovers == global);
+            Config_Switch((hub / "config.ini").string());
+            CHECK(g_config.gameCovers == global);
+            Config_UseLayered((hub / "config.ini").string(), (game / "config.ini").string());
+            CHECK(g_config.gameCovers == global);
+            Config_Switch((hub / "config.ini").string());
+        }
     }
     ConsoleLayer(tmp);
     // a new Config starts with the new default

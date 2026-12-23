@@ -6,6 +6,7 @@
 // (the Android app, tools/build_game_code.py) and by players' existing files: keep them as
 // they are.
 #include "mods/mods.h"
+#include <functional>
 #include <map>
 #include <string>
 #include <vector>
@@ -176,7 +177,9 @@ bool Config_FamilyBelowIsConsoles(const std::string& key);
 bool Config_Layered();
 // Changes something that belongs to the hub, not to a game (the game list's look, looking for updates):
 // saved in the global file even while a game's settings are in use, and never as that game's own
-void Config_ChangeGlobal(void (*change)(Config&));
+// change runs on each layer, so it must set a value, not turn one round: a layer may hold another value
+// than the one shown (a v0.1.54 game's file can hold its own box art line).
+void Config_ChangeGlobal(const std::function<void(Config&)>& change);
 // the global settings while layered, else g_config
 const Config& Config_Global();
 // While layered: whether the member of g_config at member (size bytes) differs from the value below it (Config_Below)
