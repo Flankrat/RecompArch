@@ -104,14 +104,14 @@ object SettingsPlan {
         row.id in notHere || row.kind == "special" && row.id !in drawn -> false
         screen == Screen.GENERAL -> row.page != SHARED && row.page != CONSOLE
         screen == Screen.SHARED -> row.page == SHARED
-        row.page in programPages -> false
+        row.page in programPages || row.lineFor(console) == null -> false
         // Motion servers belong to the controllers; a GameCube or Wii game could always have its own
         row.id == "motion_servers" -> screen == Screen.GAME && (console.isEmpty() || console in both)
         // (a camera is chosen for one game, never for all)
-        row.id == "kinect" -> screen == Screen.GAME && row.lineFor(console) != null
+        row.id == "kinect" -> screen == Screen.GAME
         // (which pad an Xbox or Xbox 360 player has isn't chosen on a phone)
         row.id == "players" -> console.isEmpty() || console in both
-        else -> row.lineFor(console) != null
+        else -> true
     }
 
     fun part(row: SettingRow): Part = when {
