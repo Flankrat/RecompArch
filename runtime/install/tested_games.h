@@ -23,8 +23,8 @@ struct TestedGame
     const char* note;     // one sentence for players, "" if none
 };
 
-// A console as a whole, for its games without an entry of their own (tested_consoles.inc, made by
-// tools/tested_games.py from the consoles' test results, such as a passed homebrew gate)
+// A console as a whole (tested_consoles.inc, made by tools/tested_games.py from the consoles' test
+// results, such as a passed homebrew gate). It says nothing about a game nobody has tried
 struct TestedConsole
 {
     const char* console;   // consoles.h / rom_games.h id: "md", "ps1"

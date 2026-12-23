@@ -4,11 +4,15 @@ and the C++ table it writes (sorted by game ID, for the program's binary search)
 
   python -m unittest discover -s tools/tests      (from the repo root)
 """
+import contextlib
 import csv
+import io
+import json
 import os
 import sys
 import tempfile
 import unittest
+from unittest import mock
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 import tested_games   # noqa: E402
@@ -118,12 +122,31 @@ class TestedGamesTest(unittest.TestCase):
             {'Id': 'GMSE01', 'Title': 'Sunshine', 'Stage': 'built-in (skipped)'},
             {'Id': 'G8ME01', 'Title': 'TTYD', 'Stage': 'hang'},
         ])
-        rec = tested_games.recipe_results([p])
-        self.assertEqual(set(rec), {'GALE01', 'RSBE01'})
-        tested, rec = tested_games.split_recipes(tested_games.from_pass([p]), rec, {'G8ME01'})
+        tested, rec = tested_games.pass_results([p], {'G8ME01'})
         self.assertEqual(tested, {})
+        self.assertEqual(set(rec), {'GALE01', 'RSBE01', 'G8ME01'})
         d = tested_games.differences(tested, rec, None, {}, {})
         self.assertEqual(sorted((x[1], x[5]) for x in d), [('G8ME01', True), ('RSBE01', True)])
+
+    def test_recipe_games_later_file_wins(self):
+        # like the other games, whichever kind of row a file has; in one file the worse disc wins
+        crash = self.csv('crash.csv', [{'Id': 'GALE01', 'Stage': 'built-in crash'}])
+        runs = self.csv('runs.csv', [{'Id': 'GALE01', 'Stage': 'built-in runs'}])
+        plain = self.csv('plain.csv', [{'Id': 'GALE01', 'Stage': 'crash'}])
+        both = self.csv('both.csv', [{'Id': 'GALE01', 'Stage': 'built-in crash'},
+                                     {'Id': 'GALE01', 'Stage': 'built-in runs'}])
+        skipped = self.csv('skipped.csv', [{'Id': 'GALE01', 'Stage': 'built-in (skipped)'}])
+
+        def got(*paths):
+            discs, rec = tested_games.pass_results(paths, set())
+            self.assertEqual(discs, {})
+            return rec['GALE01']['status'], rec['GALE01']['stage']
+        self.assertEqual(got(crash, runs), ('runs', 'runs'))
+        self.assertEqual(got(runs, crash), ('problem', 'crash'))
+        self.assertEqual(got(runs, plain), ('problem', 'It crashed in our test'))
+        self.assertEqual(got(plain, runs), ('runs', 'runs'))
+        self.assertEqual(got(runs, both), ('problem', 'crash'))
+        self.assertEqual(got(crash, skipped), ('problem', 'crash'))   # (a skipped game has no new result)
 
     def test_recipe_ids_from_recipes(self):
         # the checkout's own recipes are read: Black Knight's release is one of them
@@ -184,8 +207,180 @@ class TestedGamesTest(unittest.TestCase):
         self.assertEqual(len(tested_games.stored_consoles()), sum(1 for l in cinc.splitlines() if l.startswith('{ "') and not l.startswith('{ ""')))
 
     def test_parse_args(self):
-        self.assertEqual(tested_games.parse_args(['a.csv', '--check', '--consoles', 'c.csv', 'd.csv']),
-                         (['a.csv'], ['c.csv', 'd.csv'], {'--check'}))
+        a = tested_games.parse_args(['a.csv', '--check', '--consoles', 'c.csv', 'd.csv'])
+        self.assertEqual((a.passes, a.consoles, a.check, a.regressions), (['a.csv'], ['c.csv', 'd.csv'], True, False))
+
+
+class MainTest(unittest.TestCase):
+    """main() on made-up lists in a scratch folder: exit statuses, and what it writes."""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        d = self.dir = self.tmp.name
+        paths = {'ROOT': d, 'NOTES': os.path.join(d, 'notes.json'), 'INC': os.path.join(d, 'games.inc'),
+                 'CONSOLES_INC': os.path.join(d, 'consoles.inc'), 'DOC': os.path.join(d, 'games.md'),
+                 'TITLES': os.path.join(d, 'none.txt')}
+        p = mock.patch.multiple(tested_games, **paths)
+        p.start()
+        self.addCleanup(p.stop)
+        os.makedirs(os.path.join(d, 'recipes', 'gc', 'r'))
+        self.write('recipes/gc/r/recipe.json', '{ "releases": [ { "game_id": "GRRE01" } ] }')
+        self.write('notes.json', json.dumps({
+            'leave_out': ['GXXE01'],
+            'games': {'GPPE01': {'status': 'plays', 'title': 'P', 'console': 'gc'}}}))
+        # listed: A and B run, C is a problem, P was played (by hand); two consoles run
+        self.good = {'GAAE01': 'runs', 'GBBE01': 'runs', 'GCCE01': 'crash'}
+        self.assertEqual(self.main(self.passes('first.csv', self.good), '--consoles',
+                                   self.consoles('first_c.csv', {'md': 'runs', 'nes': 'runs'}))[0], 0)
+        self.before = self.files()
+
+    def write(self, name, text):
+        p = os.path.join(self.dir, *name.split('/'))
+        with open(p, 'w', encoding='utf-8', newline='') as f: f.write(text)
+        return p
+
+    def passes(self, name, stages):
+        p = os.path.join(self.dir, name)
+        write_csv(p, [{'Id': k, 'Console': 'gc', 'Title': k, 'Stage': s} for k, s in stages.items()])
+        return p
+
+    def consoles(self, name, stages):
+        return self.write(name, 'Console,Stage\n' + ''.join(f'{k},{s}\n' for k, s in stages.items()))
+
+    def files(self):
+        out = {}
+        for p in (tested_games.INC, tested_games.CONSOLES_INC, tested_games.DOC):
+            with open(p, encoding='utf-8') as f: out[p] = f.read()
+        return out
+
+    def main(self, *argv):
+        """(exit status, what it printed)"""
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out), contextlib.redirect_stderr(out):
+            try:
+                code = tested_games.main(list(argv))
+            except SystemExit as e:
+                code = e.code
+        return code, out.getvalue()
+
+    def refused(self, code, *argv, says=''):
+        """main() ends with this status, says so, and wrote nothing."""
+        got, out = self.main(*argv)
+        self.assertEqual(got, code, out)
+        self.assertIn(says, out)
+        self.assertEqual(self.files(), self.before)
+        return out
+
+    def test_fine(self):
+        p, c = self.passes('p.csv', self.good), self.consoles('c.csv', {'md': 'runs', 'nes': 'runs'})
+        for mode in ('--regressions', '--check'):
+            out = self.refused(0, p, '--consoles', c, mode, says='0 regressed')
+            self.assertIn('no result for 1 of 4 listed games, 1 of them noted by hand', out)
+        self.refused(0, p, '--consoles', c)   # (a write that changes nothing)
+
+    def test_regressed(self):
+        p = self.passes('p.csv', {**self.good, 'GAAE01': 'crash'})
+        self.refused(1, p, '--regressions', says='REGRESSED game GAAE01')
+        self.refused(1, p, '--check', says='REGRESSED game GAAE01')
+        c = self.consoles('c.csv', {'md': 'crash', 'nes': 'runs'})
+        self.refused(1, '--consoles', c, '--regressions', says='REGRESSED console md')
+        # a recipe game's, and a game's that has a hand note: the files would stay the same, so only
+        # the regression itself can make --check fail
+        for gid, stage in (('GRRE01', 'hang'), ('GPPE01', 'crash')):
+            p = self.passes('r.csv', {**self.good, gid: stage})
+            for mode in ('--regressions', '--check'):
+                self.assertNotIn('out of date', self.refused(1, p, mode, says=f'game {gid}'))
+
+    def test_regression_stays_until_accepted(self):
+        p = self.passes('p.csv', {**self.good, 'GAAE01': 'crash', 'GBBE01': 'hang'})
+        self.refused(1, p, says='nothing written')
+        self.refused(1, p, '--accept', 'GAAE01', says='GBBE01')          # each one by its name
+        self.refused(2, p, '--accept', 'GCCE01', says='not among the regressions')
+        self.refused(1, p, '--regressions', says='2 regressed')          # the signal is still there
+        code, out = self.main(p, '--accept', 'GAAE01', '--accept', 'GBBE01')
+        self.assertEqual(code, 0, out)
+        self.assertEqual(tested_games.stored_games()['GAAE01'], 'problem')
+        c = self.consoles('c.csv', {'md': 'runs', 'nes': 'hang'})
+        self.assertEqual(self.main('--consoles', c)[0], 1)
+        self.assertEqual(self.main('--consoles', c, '--accept', 'nes')[0], 0)
+        self.assertEqual(tested_games.stored_consoles(), {'md': 'runs', 'nes': 'problem'})
+
+    def test_played_never_becomes_runs_by_itself(self):
+        # the hand note of a played game is gone and the pass says "runs": the tests agree, but the
+        # list would get worse
+        self.write('notes.json', '{ "games": {} }')
+        p = self.passes('p.csv', {**self.good, 'GPPE01': 'runs'})
+        self.refused(0, p, '--regressions')
+        self.refused(1, p, says='GPPE01')
+        self.assertEqual(self.main(p, '--accept', 'GPPE01')[0], 0)
+
+    def test_nothing_tested_is_an_error(self):
+        files = {
+            'empty': self.write('empty.csv', ''),
+            'header': self.passes('header.csv', {}),
+            'skipped': self.passes('skipped.csv', {'GAAE01': 'built-in (skipped)'}),
+            'columns': self.write('columns.csv', 'A,B\n1,2\n'),
+            'cut off': self.write('cut.csv', 'Id,Console,Title,Stage\nGAAE01,gc,A,runs\nGBBE01,gc'),
+            'open quote': self.write('quote.csv', 'Id,Stage\nGAAE01,runs\nGBBE01,"ru'),
+            'no stage': self.passes('stage.csv', {**self.good, 'GAAE01': ''}),
+            'missing': os.path.join(self.dir, 'missing.csv'),
+        }
+        good = self.passes('p.csv', self.good)
+        for name, p in files.items():
+            with self.subTest(name):
+                for flags in (['--regressions'], ['--regressions', '--partial'], ['--check'], [], ['--allow-drop']):
+                    self.refused(2, p, *flags, says='incomplete results')
+                self.refused(2, good, p, '--regressions', says='incomplete results')   # beside a good one
+        for p in (self.write('ce.csv', ''), self.consoles('ch.csv', {})):
+            for flags in (['--regressions'], ['--check'], [], ['--allow-drop']):
+                self.refused(2, '--consoles', p, *flags, says='incomplete results')
+
+    def test_partial(self):
+        p = self.passes('p.csv', {'GAAE01': 'runs'})
+        out = self.refused(2, p, '--regressions', says='no result for 3 of 4 listed games, 1 of them noted by hand')
+        self.assertIn('not tested: GBBE01, GCCE01', out)
+        self.refused(0, p, '--regressions', '--partial', says='no result for 3 of 4')
+        self.refused(2, p, '--check')
+        c = self.consoles('c.csv', {'md': 'runs'})
+        self.refused(2, '--consoles', c, '--regressions', says='not tested: nes')
+        self.refused(0, '--consoles', c, '--regressions', '--partial')
+        # a regression among a few games is one all the same
+        self.refused(1, self.passes('q.csv', {'GAAE01': 'crash'}), '--regressions', '--partial')
+
+    def test_never_shorter_by_accident(self):
+        p, c = self.passes('p.csv', {'GAAE01': 'runs'}), self.consoles('c.csv', {'md': 'runs'})
+        self.refused(2, p, says='would disappear')
+        self.refused(2, '--consoles', c, says='would disappear')
+        self.assertEqual(self.main(p, '--consoles', c, '--allow-drop')[0], 0)
+        self.assertEqual(tested_games.stored_games(), {'GAAE01': 'runs', 'GPPE01': 'plays'})
+        self.assertEqual(tested_games.stored_consoles(), {'md': 'runs'})
+
+    def test_wrong_command_line(self):
+        p = self.passes('p.csv', {**self.good, 'GDDE01': 'runs'})   # (a write would change the list)
+        for flags in (['--regression'], ['--chek'], ['--consoles'], ['--partial'], ['--check', '--partial'],
+                      ['--check', '--regressions'], ['--check', '--accept', 'GAAE01'],
+                      ['--regressions', '--allow-drop']):
+            with self.subTest(flags):
+                self.refused(2, p, *flags)
+        self.refused(2)
+        self.refused(0, '--help', says='Exit status')
+
+    def test_check_out_of_date(self):
+        p = self.passes('p.csv', {**self.good, 'GDDE01': 'runs'})
+        self.refused(1, p, '--check', says='out of date: games.inc')
+        self.refused(0, p, '--regressions', says='CHANGED   game GDDE01')
+        self.assertEqual(self.main(p)[0], 0)
+        self.assertEqual(self.main(p, '--check')[0], 0)
+
+    def test_left_out_and_recipe_games_not_listed(self):
+        p = self.passes('p.csv', {**self.good, 'GXXE01': 'runs', 'GRRE01': 'runs', 'GQQE01': 'built-in runs'})
+        out = self.refused(0, p)
+        self.assertNotIn('GXXE01', out)
+
+    def test_nothing_to_compare_with(self):
+        os.remove(tested_games.INC)
+        self.assertEqual(self.main(self.passes('p.csv', self.good), '--regressions')[0], 2)
 
 
 if __name__ == '__main__':
