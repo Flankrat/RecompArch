@@ -61,6 +61,8 @@ def needs_interpreter(insn):
     if insn.op in ('MSR', 'SVC', 'SWP', 'SWPB', 'COP', 'UNDEF', 'BKPT'):
         return True
     if not insn.regular:
+        if insn.op in isa.COMPARES and insn.word >> 16 and insn.word >> 12 & 15 == PC:
+            return True     # ARM's old CMPP, TEQP and kin: they put the saved status back, so the mode changes
         # (arithmetic with PC beside a shift by a register: what it does is known, semantics.py)
         return insn.op not in isa.DATA_OPS or insn.rd == PC or insn.rs == PC
     return bool(insn.mem and insn.mem.user) or insn.op == 'MRS' and bool(insn.imm)

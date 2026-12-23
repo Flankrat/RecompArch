@@ -78,6 +78,8 @@ class CodeTest(unittest.TestCase):
                            (0xE14F0000, True),          # mrs r0, spsr
                            (0xE10F0000, False),         # mrs r0, cpsr
                            (0xE8FD8000, True),          # ldm sp!, {pc}^: back from an interrupt
+                           (0xE15FF000, True),          # cmpp pc, r0: the saved status back
+                           (0xE1500001, False),         # cmp r0, r1
                            (0xE0000291, False),         # mul
                            (0xE5910000, False)):        # ldr
             insn = isa.decode(word, False, isa.V4T)

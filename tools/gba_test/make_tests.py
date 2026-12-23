@@ -654,7 +654,9 @@ def link_program():
 
 def sleep_program():
     """A program that sleeps: some rounds in which the picture's end wakes it although no interrupt may come through (IME = 0),
-    then for good, with nothing switched on that could wake it (main.c must still come to an end)"""
+    then for good, with nothing switched on that could wake it (main.c must still come to an end). In each round it also
+    goes to interrupt mode and comes back by ARM's old CMPP, a comparison that puts the saved status back.
+    -> (the ROM, places the finder must be told: no compiler writes a CMPP)"""
     a = Asm(ROM)
     a.b('start')
     a.out += bytes(0xC0 - 4)
@@ -673,12 +675,20 @@ def sleep_program():
     a.label('round')
     for word in (0xE3A01001, 0xE1C210B2, 0xEF020000, 0xE0877005, 0xE2555001):   # IF: taken; sleep; add r7, r7, r5; subs r5, r5, #1
         a.w(word)
-    a.b('round', NE)
-    a.w(0xE1C250B0)                                                     # IE = 0
+    a.b('good', EQ)
+    a.w(0xE321F092)                                                     # msr cpsr_c, #92
+    a.w(0xE369F01F)                                                     # msr spsr_fc, #1F
+    a.label('back')
+    a.w(0xE155F004)                                                     # cmpp r5, r4
+    a.label('there')
+    a.w(0xE1A0800D)                                                     # mov r8, sp: which mode's?
+    a.b('round')
     a.label('good')
+    a.w(0xE1C250B0)                                                     # IE = 0
+    a.label('asleep')
     a.w(0xEF020000)
-    a.b('good')
-    return a.finish()
+    a.b('asleep')
+    return a.finish(), [(a.labels[name] - ROM, False) for name in ('back', 'there')]
 
 
 def main():
@@ -710,7 +720,7 @@ def main():
         parts = [(at - ROM, label[0] == 't') for label, at in maker.a.labels.items() if label in ('start', 'round') or label in maker.parts]
         add(name, rom, parts)
     add('link', link_program())
-    add('sleep', sleep_program())
+    add('sleep', *sleep_program())
     for path in sorted(glob.glob(os.path.join(a.also, '*.gba'))) if a.also else ():
         with open(path, 'rb') as f:
             add('p_' + re.sub(r'\W', '_', os.path.splitext(os.path.basename(path))[0].lower()), f.read())
