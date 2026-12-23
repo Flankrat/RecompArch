@@ -713,6 +713,20 @@ if(WIN32 OR LINUX)
                                                    RUNTIME_OUTPUT_DIRECTORY_RELWITHDEBINFO ${RECOMP_OUT_DIR}
                                                    RUNTIME_OUTPUT_DIRECTORY_RELEASE ${RECOMP_OUT_DIR})
 
+    # recomparch_save_backup_test: the save backups (runtime/save_backup.cpp) on made-up saves: when one
+    # is made, what is in it, the newest five, failed and cut-short copies (tools/save_backup_test)
+    add_executable(recomparch_save_backup_test tools/save_backup_test/main.cpp runtime/save_backup.cpp)
+    target_include_directories(recomparch_save_backup_test PRIVATE runtime)
+    if(MSVC_FRONTEND)
+        target_compile_options(recomparch_save_backup_test PRIVATE /EHsc /utf-8 /std:c++latest)
+        target_compile_definitions(recomparch_save_backup_test PRIVATE NOMINMAX WIN32_LEAN_AND_MEAN _CRT_SECURE_NO_WARNINGS)
+    else()
+        target_link_options(recomparch_save_backup_test PRIVATE -static-libstdc++ -static-libgcc)
+    endif()
+    set_target_properties(recomparch_save_backup_test PROPERTIES RUNTIME_OUTPUT_DIRECTORY ${RECOMP_OUT_DIR}
+                                                   RUNTIME_OUTPUT_DIRECTORY_RELWITHDEBINFO ${RECOMP_OUT_DIR}
+                                                   RUNTIME_OUTPUT_DIRECTORY_RELEASE ${RECOMP_OUT_DIR})
+
     # recomparch_motion_test: Kinect input made from the controls (runtime/motion, batch 9 prep):
     # the NUI skeleton frame's layout, every race action and its pose, the two-skeleton cap, the
     # menu hand cursor, voice buttons, smoothing and the depth picture (tools/motion_test)

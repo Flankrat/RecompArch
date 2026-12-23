@@ -263,6 +263,13 @@ jobs:
       - name: recomparch_family_test
         run: out/recomparch_family_test
 
+      - name: recomparch_save_backup_test
+        run: out/recomparch_save_backup_test
+
+      # (Linux: Mesa's software driver, installed with the build tools)
+      - name: recomparch_compositor_test
+        run: out/recomparch_compositor_test
+
       - name: recomparch_platform_test
         run: out/recomparch_platform_test
 

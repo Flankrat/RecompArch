@@ -119,6 +119,13 @@ corrupted or a crash cuts one off, close the game and copy a backup back over th
 came from (`save_backups/memcard_USA_Card A/<date>/` holds what `nand/memcard/USA/Card A/`
 held).
 
+Xbox and Xbox 360 games' saves are backed up the same way, to `save_backups/saves/<date>/`: when
+the game starts, if the last session changed them. To go back to one, close the game and copy what
+is in it over the game's `saves/` folder. The Xbox's hard disk images (`Partition*.img`) and
+caches, and an Xbox 360 game's downloaded packages, are no saves and are left out. A backup is
+only kept once it has been read back and compared, so a full disk or a crash leaves none that is
+cut short.
+
 1. Start `RecompArch.exe`. On the first start its launcher asks for your disc image; pick it
    wherever it is, nothing needs copying (to add another game later: **Install from a disc
    image...**):
