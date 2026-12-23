@@ -19,8 +19,8 @@ end without meeting a word that is no instruction or one no compiler writes (Ins
 Switch tables aren't recognised by their looks. When a jump goes to a computed address and a
 comparison before it limits a register, the instructions between the two are worked through once
 for every value the register can have (_Tracer). That covers every compiler's way of writing a
-switch, ARM or Thumb, tables of addresses, of bytes, and the library helper that reads a table behind
-its own call.
+switch, ARM or Thumb, tables of addresses, of bytes, and the library helpers that read a table behind
+their own call (_helper).
 
 A function here is everything reachable from its start by jumps, without crossing the start of
 another. Two may share code; each then has its own copy, which is allowed.
@@ -41,11 +41,17 @@ from arm.isa import ALWAYS, LR, PC  # noqa: E402
 M32 = 0xFFFFFFFF
 HISTORY = 24            # how many instructions before a computed jump are looked at
 MAX_TABLE = 1024
+PROLOGUE = 6            # how many instructions a function may begin with before it saves its return address
+ROUNDS = 12             # how often discover() begins anew, at most
 
 
 @dataclass
 class Segment:
-    """A piece of the program in memory. constant: nothing writes to it while the program runs."""
+    """A piece of the program in memory. constant: nothing writes to it while the program runs. That is taken for granted for
+    code, and is right where a program's code can't be written to (Nintendo 3DS, a Game Boy Advance cartridge). A program
+    that runs in ordinary memory (Nintendo DS) may keep variables beside its code: discover() finds those that code writes by
+    a fixed address (Program.written) and they are never read ahead of time, but not what is written through a pointer.
+    Options.fold_constants=False of emit_functions.py reads every word while the program runs; the finder still uses the file's"""
     address: int
     data: bytes
     code: bool = False
@@ -62,11 +68,13 @@ class Segment:
 
 class Image:
     """The program's memory as the file gives it. patched: addresses of words that a loader fills in
-    while the program runs (another module's addresses); what the file has there means nothing."""
+    while the program runs (another module's addresses); what the file has there means nothing.
+    written: the same for words the program itself writes (discover() fills it in)."""
 
     def __init__(self, segments, patched=()):
         self.segments = sorted(segments, key=lambda s: s.address)
         self.patched = frozenset(patched)
+        self.written = frozenset()
 
     def segment(self, address):
         for s in self.segments:
@@ -79,8 +87,10 @@ class Image:
         s = self.segment(address)
         if s is None or address + size > s.end or code and not s.code or constant and not s.constant:
             return None
-        if constant and self.patched and not self.patched.isdisjoint(range(address & ~3, address + size, 4)):
-            return None
+        if constant and (self.patched or self.written):
+            words = range(address & ~3, address + size, 4)
+            if not self.patched.isdisjoint(words) or not self.written.isdisjoint(words):
+                return None
         at = address - s.address
         return int.from_bytes(s.data[at:at + size], 'little')
 
@@ -117,6 +127,8 @@ class Function:
     cuts: dict = field(default_factory=dict)        # address of a computed jump (None: the unwinder) -> [(address, thumb)]:
                                                     # places it goes to that lie before this function or past another one's start.
                                                     # They become functions of their own
+    far: set = field(default_factory=set)           # Thumb's BL used as a jump inside a function: a branch reaches 2 KB only (Finder._is_piece)
+    backs: set = field(default_factory=set)         # returns by way of a register: POP {r1}; BX r1, as code for ARMv4T writes it
     guesses: dict = field(default_factory=dict)     # address -> what was decided there by how it looks, not by proof
 
     @property
@@ -131,7 +143,7 @@ class Function:
         """The address behind an instruction if the code goes on there, else None"""
         insn = self.code[at]
         ends = insn.cond == ALWAYS and insn.flow in ('jump', 'return', 'computed', 'table') and at not in self.links
-        if ends or insn.op in ('UNDEF', 'BKPT', 'COP', 'COP2') or insn.flow in ('call', 'callx') and at in self.tables or at in self.lost:
+        if ends or insn.op in ('UNDEF', 'BKPT', 'COP', 'COP2') or insn.flow in ('call', 'callx') and at in self.tables or at in self.lost or at in self.far:
             return None
         return at + insn.size
 
@@ -148,11 +160,14 @@ class Program:
     functions: dict = field(default_factory=dict)   # (address, thumb) -> Function
     found_by: dict = field(default_factory=dict)    # (address, thumb) -> entry, call, table, pointer or gap
     without_code: set = field(default_factory=set)  # (address, thumb) that something calls, but no instruction is there
-    refused: set = field(default_factory=set)       # (address, thumb) that only a value points to: begins like a function, but
-                                                    # not every path in it ends well, so it isn't compiled. Data, or a fault of the finder
+    refused: set = field(default_factory=set)       # (address, thumb) that only a value or the exception table points to: begins like one, but
+                                                    # not every path in it ends well; or all of it is code, but nothing in it ever
+                                                    # ends. Not compiled. Data, or a fault of the finder
     missing: dict = field(default_factory=dict)     # (address, thumb) that code goes to, where instructions are,
                                                     # but that is no function -> who goes there. A fault of
                                                     # the finder's; nothing else tells of it
+    written: dict = field(default_factory=dict)     # address of a word in a constant code segment that code writes to all the same -> who does:
+                                                    # {addresses of instructions}. A variable beside the code
     pointed: set = field(default_factory=set)       # values found that point into a known function's middle
 
     def bytes_of_code(self):
@@ -167,6 +182,15 @@ def _writes(insn):
     """The registers an instruction writes, as a bit mask. Too many are as bad as too few: a register that
     holds a table's address would be forgotten, and its switch not understood"""
     return insn.writes
+
+
+def _moves_base(insn):
+    """Whether a load or store changes its base register"""
+    return insn.writeback if insn.op in ('LDRD', 'STRD') and insn.ext == 'v5te' else bool(getattr(insn, 'mem', None)) and insn.mem.writeback
+
+
+def _stores(insn):
+    return insn.op == 'STRD' if insn.ext == 'v5te' else bool(insn.mem) and insn.mem.store
 
 
 def _is_ordinary(insn):
@@ -200,20 +224,31 @@ class _Tracer:
         self.read = set()               # even addresses of the constants loaded since a register was given its value
         self.given = False
         self.r = [None] * 16
-        self.kept = {}                  # (base register, offset) -> the value stored there, or ('r', n): register
-                                        # n's, unknown. Code compiled without optimisation keeps everything in memory
+        self.same = list(range(16))     # registers holding the same unknown value have the same number here
+        self.numbers = 16
+        self.kept = {}                  # (base register, offset) -> the value stored there, or ('same', number): an
+                                        # unknown one. Code compiled without optimisation keeps everything in memory
         self.flags = None               # (n, z, c, v) after a comparison of known values
 
     def know(self, n, value):
-        """Register n turns out to hold this, and so does every place it was stored to"""
-        self.r[n] = value
+        """Register n turns out to hold this, and so does every register and place with a copy of it"""
         self.given = True
+        number = self.same[n]
+        for m in range(15):
+            if self.same[m] == number:
+                self.r[m] = value
         for place, held in self.kept.items():
-            if held == ('r', n):
+            if held == ('same', number):
                 self.kept[place] = value
 
     def _changed(self, n):
-        self.kept = {p: v for p, v in self.kept.items() if p[0] != n and v != ('r', n)}
+        self.same[n] = self.numbers
+        self.numbers += 1
+        self.kept = {p: v for p, v in self.kept.items() if p[0] != n}
+
+    def forget(self, n):
+        self.r[n] = None
+        self._changed(n)
 
     def holds(self, cond):
         if cond == ALWAYS:
@@ -250,14 +285,38 @@ class _Tracer:
             return (v >> amount | v << (32 - amount)) & M32
         return None
 
+    def access(self, i, at, thumb):
+        """Where a load or store goes -> (its lowest address, bytes, the base register afterwards or None), or None if that can't be told"""
+        base = self.reg(i.rn, at, thumb)
+        if base is None:
+            return None
+        if i.rn == PC and thumb:
+            base &= ~3
+        if i.ext == 'v5te':                         # LDRD, STRD
+            offset = i.imm if i.rm is None else self.reg(i.rm, at, thumb)
+            size, add, before = 8, i.up, i.pre
+        else:
+            m = i.mem
+            size, add, before = m.size * m.count, m.add, m.index
+            if i.reglist is not None or i.op in ('VLDM', 'VSTM'):
+                move = size if i.reglist is not None else i.imm
+                first = base + (4 if before and i.reglist is not None else 0) if add else base - move + (0 if before else 4)
+                return first & M32, size, base + (move if add else -move) & M32
+            # (rm is no offset in these: it's what is stored)
+            offset = 0 if m.exclusive or i.op in ('SWP', 'SWPB') else (i.imm or 0) if i.rm is None else self.operand(i, at, thumb)
+        moved = None if offset is None else base + (offset if add else -offset) & M32
+        return None if before and moved is None else (moved if before else base, size, moved)
+
     def step(self, i, at, thumb):
         """Runs one instruction whose condition holds. -> the address (and state) it jumps to, or None.
         ValueError: it goes somewhere unknown."""
         get = lambda n: self.reg(n, at, thumb)
         place = (i.rn, i.imm if i.mem.add else -i.imm) if i.op in ('LDR', 'STR') and i.rm is None and i.mem.index and not i.mem.writeback else None
         if i.op == 'STR' and place and i.mem.size == 4:
-            self.kept[place] = self.r[i.rd] if self.r[i.rd] is not None else ('r', i.rd)
+            self.kept[place] = self.r[i.rd] if self.r[i.rd] is not None else ('same', self.same[i.rd])
             return None
+        if i.op == 'STR' and place:
+            self.kept.pop(place, None)
         held = self.kept.get(place)
         for n in range(15):
             if _writes(i) >> n & 1:
@@ -283,6 +342,10 @@ class _Tracer:
                         raise ValueError
                     return v & (~1 if thumb else ~3) & M32, thumb
                 self.r[i.rd] = None if v is None else v & M32
+                if i.op == 'MOV' and i.rm not in (None, PC) and not i.shift:
+                    self.same[i.rd] = self.same[i.rm]
+                elif i.op == 'ADD' and i.imm == 0 and i.rn not in (None, PC, i.rd):     # (old Thumb code copies with ADDS r0, r1, #0)
+                    self.same[i.rd] = self.same[i.rn]
             return None
         if i.op == 'LDR':
             m = i.mem
@@ -292,7 +355,7 @@ class _Tracer:
             if v is None and base is not None and offset is not None:
                 moved = base + (offset if m.add else -offset) & M32
                 v = self.image.read(moved if m.index else base, m.size, constant=True)
-                if self.given and i.rn != PC:
+                if self.given and (i.rn != PC or i.rm is not None):
                     self.read.update(range((moved if m.index else base) & ~1, (moved if m.index else base) + m.size, 2))
                 if v is not None and m.signed:
                     v = isa.signed(v, 8 * m.size) & M32
@@ -300,13 +363,13 @@ class _Tracer:
                     self.r[i.rn] = moved
             elif m.writeback:
                 self.r[i.rn] = None
-            if held and v is None and i.rd != PC and place:
-                self.kept[place] = held         # (still the same unknown value)
             if i.rd == PC:
                 if v is None:
                     raise ValueError
                 return (v & ~1, True) if v & 1 else (v & ~3, False)
             self.r[i.rd] = v
+            if isinstance(held, tuple) and m.size == 4:
+                self.same[i.rd] = held[1]
             return None
         if i.op == 'BX':
             v = get(i.rm)
@@ -319,9 +382,12 @@ class _Tracer:
             return isa.target_of(i, at, thumb)
         if i.flow and i.flow != 'exception':
             raise ValueError
+        reach = self.access(i, at, thumb) if _moves_base(i) else None
         for n in range(15):
             if _writes(i) >> n & 1:
                 self.r[n] = None
+        if reach:
+            self.r[i.rn] = reach[2]
         self.flags = None
         return None
 
@@ -335,6 +401,13 @@ class Finder:
         self.helpers = {}
         self.pads = {}                  # address of a function -> places inside it that only exceptions lead to
         self.labels = {}                # (address, thumb) of a function -> the places its table of labels names
+        self.label_words = {}           # (address, thumb) of a function -> where that table's words are
+        self.borrowed = set()           # those of them whose table is known to be another switch's
+        self.borders = set()            # (address, thumb): where a function of that state certainly begins, right behind a call in
+                                        # code of the other state (_borders)
+        self.answers = {}               # (address, thumb) of a function -> _answers_in_flags()
+        self.pieces = {}                # address in Thumb code -> _is_piece()
+        self.endless = False            # what plausible() was asked about last is all code, but nothing in it ever ends
 
     def at(self, address, thumb):
         key = address, thumb
@@ -399,7 +472,9 @@ class Finder:
             insn = f.code[at]
             t = _Tracer(self.image, self.arch)
             t.r = list(held[at])
-            if insn.flow in ('call', 'callx', 'computed-call', 'exception') or at in f.links:
+            if at in f.far:
+                gone = [LR]
+            elif insn.flow in ('call', 'callx', 'computed-call', 'exception') or at in f.links:
                 gone = [0, 1, 2, 3, 12, LR]
             elif insn.flow or insn.cond != ALWAYS:
                 gone = [n for n in range(15) if _writes(insn) >> n & 1]
@@ -409,7 +484,7 @@ class Finder:
             for n in gone:
                 t.r[n] = None
             onward = [f.next(at), *f.tables.get(at, ())]
-            if insn.flow == 'jump':
+            if insn.flow == 'jump' or at in f.far:
                 onward.append(isa.target_of(insn, at, f.thumb)[0])
             for to in onward:
                 if to not in f.code:
@@ -440,19 +515,21 @@ class Finder:
                     f.falls[history[-1][0]] = at, thumb      # runs on into the next function
                     break
                 insn = self.at(at, thumb)
-                before, behind = history[-1] if history else None, at
-                for a, i, _ in reversed(history):           # (over filler, up to a call)
+                # (behind a call only if the call was made: a jump written as BL leads here without one)
+                before, behind = history[-1] if history and not history[-1][2] else None, at
+                for a, i, _ in reversed(history if before else ()):         # (over filler, up to a call)
                     if a + i.size != behind or not (_is_filler(i.word) or i.flow):
                         break
                     before, behind = (a, i, None), a
                     if i.flow:
                         break
                 if before and before[1].flow in ('call', 'callx', 'computed-call') and before[1].cond == ALWAYS and before[0] + before[1].size <= at and (
-                        insn is None or not _is_ordinary(insn) or at in barred or insn.size == 4 and insn.word >> 24 == 0):
+                        insn is None or not _is_ordinary(insn) or at in barred or self._other_begins(at, thumb) or
+                        insn.size == 4 and insn.word >> 24 == 0 and not self._answers_in_flags(f.calls.get(before[0]))):
                     # (not after a call under a condition: when it isn't made, the code behind it runs)
                     f.guesses[before[0]] = 'a call that never comes back'
-                    f.lost.add(before[0])       # (a word 00xxxxxx would be an ANDEQ and its like: never the first thing after a call)
-                    break
+                    f.lost.add(before[0])       # (a word 00xxxxxx would be an ANDEQ and its like: the first thing after a call
+                    break                       # only where that call's answer is in the flags)
                 if insn is None or not _is_ordinary(insn):
                     f.bad[at] = 'no instruction' if insn is None else 'an instruction no compiler writes'
                     break
@@ -465,20 +542,27 @@ class Finder:
                     at = after
                     continue
                 target = isa.target_of(insn, at, thumb)
-                if flow == 'jump':
+                if flow == 'call' and thumb and not self._helper(target) and self._is_piece(target[0]):
+                    f.far.add(at)
+                if flow == 'jump' or at in f.far:
                     if self._leaves(starts, entry, target[0]):
                         f.tails[at] = target
                     else:
                         f.labels.add(target[0])
                         todo.append((target[0], history[:-1] + ((at, insn, True),)))
+                    if at in f.far:
+                        break
                 elif flow in ('call', 'callx'):
                     f.calls[at] = target
-                    if self._is_helper(target):
-                        if not self._table(f, at, history, todo, starts, call=True):
+                    helper = self._helper(target)
+                    if helper:
+                        if not self._table(f, at, history, todo, starts, helper):
                             f.unknown.add(at)
                         break
                 elif flow in ('computed', 'table') and self._links(history, after, thumb):
                     f.links.add(at)
+                elif flow == 'computed' and self._from_stack(history):
+                    f.backs.add(at)
                 elif flow in ('computed', 'table') and not self._table(f, at, history, todo, starts):
                     f.unknown.add(at)
                 elif flow == 'exception':
@@ -488,7 +572,37 @@ class Finder:
                     break
                 history = history[:-1] + ((at, insn, False),)
                 at = after
+            else:
+                self._second_way(f, at, history, todo, starts)
         return f
+
+    def _second_way(self, f, at, history, todo, starts):
+        """A computed jump that was reached first on a way without the comparison: CMP r0, #90; BLS 1f; BL abort; 1: BL helper,
+        where nobody knew that the first call never comes back. The branch, which comes later, says how many values there are"""
+        for _ in range(HISTORY):
+            insn = f.code[at]
+            history = history[-HISTORY:] + ((at, insn, None),)
+            if insn.flow:
+                break
+            at += insn.size
+            if at not in f.code:
+                return
+        if at in f.unknown and self._table(f, at, history, todo, starts, self._helper(f.calls[at]) if at in f.calls else None):
+            f.unknown.discard(at)
+
+    @staticmethod
+    def _from_stack(history):
+        """Whether a BX goes where a word just taken from the stack says: a return, as far as anybody can tell. (If it is
+        none, nothing is lost: the function is left, and whoever called it sees that the program is elsewhere)"""
+        jump = history[-1][1]
+        if jump.op != 'BX' or jump.rm in (PC, isa.SP):
+            return False
+        for _, insn, _ in reversed(history[:-1]):
+            if insn.flow:
+                return False
+            if _writes(insn) >> jump.rm & 1:
+                return insn.op == 'LDM' and insn.rn == isa.SP and insn.mem.writeback and insn.cond == ALWAYS
+        return False
 
     def _links(self, history, after, thumb):
         """MOV LR, PC (or ADD LR, PC, #n) right before a computed jump: that is a call"""
@@ -524,31 +638,139 @@ class Finder:
         k = bisect.bisect_right(starts, entry)
         return k < len(starts) and starts[k] <= target
 
+    def _is_piece(self, start):
+        """Whether a place that Thumb code goes to with BL lies inside a function, so that the BL is a jump. Thumb's branch reaches
+        2 KB, and in longer functions compilers write BL instead: they have saved LR before, so it may be lost. Such a place either
+        gives back more of the stack than it took (its function's own frame) and leaves, or it loses LR without having saved it and
+        never returns to it. A function can do neither. If one did, the jump would still be right: LR is set, and
+        nothing comes back."""
+        if 'THUMB2' in self.arch:               # (a branch reaches 16 MB there)
+            return False
+        if start not in self.pieces:
+            self.pieces[start] = not self.begins(start, True) and self._gives_back(start)
+        return self.pieces[start]
+
+    def _gives_back(self, start):
+        todo, seen, lost, returns = [(start, False, 0, 0)], set(), False, False
+        while todo and len(seen) < 20000:
+            # gone: LR was overwritten by a call; depth: bytes of stack given back since the start, None: unknown;
+            # popped: registers with a word from the stack
+            at, gone, depth, popped = place = todo.pop()
+            insn = self.at(at, True) if place not in seen else None
+            seen.add(place)
+            if insn is None or not _is_ordinary(insn):
+                continue
+            above = depth is None or depth > 0
+            if insn.flow == 'computed' and insn.op in ('BX', 'MOV'):
+                if above and popped >> insn.rm & 1:         # (pop {r1}; bx r1)
+                    return True
+                continue
+            if insn.flow == 'return':
+                if insn.rn == isa.SP:
+                    if depth is None or depth + 4 * insn.mem.count > 0:
+                        return True
+                else:
+                    returns |= not gone
+                continue
+            if getattr(insn, 'reads', 0) >> LR & 1 or insn.op == 'STM' and insn.reglist >> LR & 1:     # (LR is kept: a function)
+                returns |= not gone
+                continue
+            if insn.rn == isa.SP and insn.op in ('STM', 'LDM'):
+                depth = None if depth is None else depth + (4 if insn.op == 'LDM' else -4) * insn.mem.count
+            elif insn.op in ('ADD', 'SUB') and insn.rd == insn.rn == isa.SP and insn.imm is not None:
+                depth = None if depth is None else depth + (insn.imm if insn.op == 'ADD' else -insn.imm)
+            elif _writes(insn) >> isa.SP & 1:
+                depth = None
+            popped = popped | insn.reglist if insn.op == 'LDM' and insn.rn == isa.SP else popped & ~_writes(insn)
+            if insn.flow in ('call', 'callx', 'computed-call'):
+                lost |= not gone
+                gone, popped = True, popped & 0xFF0
+                if insn.flow == 'call' and not self.begins(isa.target_of(insn, at, True)[0], True):      # (that may be a jump, too)
+                    todo.append((isa.target_of(insn, at, True)[0], gone, depth, popped))
+            elif insn.flow == 'jump':
+                todo.append((isa.target_of(insn, at, True)[0], gone, depth, popped))
+            elif insn.flow not in (None, 'exception') or insn.op in ('UNDEF', 'BKPT', 'COP', 'COP2'):
+                continue
+            if insn.flow != 'jump' or insn.cond != ALWAYS:
+                todo.append((at + insn.size, gone, depth, popped))
+        return lost and not returns and len(seen) < 20000
+
     # ---- switches ----
-    def _is_helper(self, target):
-        """Whether a call's target reads the words behind the call (a switch table there): one of its
-        first instructions loads through LR"""
+    def _helper(self, target):
+        """Whether a call's target reads the words behind the call (a switch table there) -> None, 'limits' or 'limited'.
+        limits: one of its first instructions loads through LR. The number is in r3, and past the table's end it takes
+        the last entry (armcc). limited: it copies LR and drops the lowest bit or two, loads through the copy, and
+        writes LR anew: GCC's __gnu_thumb1_case_uqi and its like. The number is in r0, and the program has compared it before"""
         if target not in self.helpers:
             address, thumb = target
-            found = False
-            for _ in range(5):
+            found, held, number = None, {LR}, {0}       # (registers with the address behind the call; with the number or a multiple of it)
+            for _ in range(12):
                 insn = self.at(address, thumb)
                 if insn is None or not insn.regular:
                     break
                 if insn.op == 'LDR' and insn.rn == LR:
-                    found = True
+                    found = 'limits'
                     break
                 if insn.op == 'BX' and insn.rm == PC:            # (Thumb stepping over into ARM code)
                     address, thumb = isa.reads_pc_as(address, thumb) & ~3, False
                     continue
-                if insn.flow or _writes(insn) >> LR & 1:
+                if insn.op == 'LDR' and not found and insn.rm is not None and (insn.rn in held and insn.rm in number or insn.rn in number and insn.rm in held):
+                    found = 'reads'
+                elif insn.flow or _writes(insn) >> LR & 1:
+                    found = 'limited' if found and insn.op in ('ADD', 'MOV') and insn.rd == LR else None
                     break
+                elif insn.op == 'STM' and insn.reglist >> LR & 1:      # (an ordinary function that saves it)
+                    break
+                gone = {n for n in range(15) if _writes(insn) >> n & 1}
+                kept = insn.op in ('MOV', 'ADD', 'SUB', 'BIC') and (insn.rm if insn.op == 'MOV' else insn.rn) in held and (insn.op == 'MOV' or insn.rm is None)
+                held = held | gone if kept else held - gone
+                number = number | gone if insn.op == 'MOV' and insn.rm in number else number - gone
                 address += insn.size
-            self.helpers[target] = found
+            self.helpers[target] = found if found != 'reads' else None
         return self.helpers[target]
 
-    def _table(self, f, at, history, todo, starts, call=False):
-        """Works out where a computed jump can go, and follows it. False if it can't be told."""
+    def _other_begins(self, at, thumb):
+        """Whether a function in the other state (ARM code behind Thumb code, or Thumb behind ARM) begins here: one that is
+        known, or a PUSH with the return address where the same bytes make no sense for the state we are in"""
+        if 'THUMB' not in self.arch:
+            return False
+        if (at, not thumb) in self.borders:
+            return True
+        if thumb:
+            behind = self.at(at + 2, True)
+            return at & 3 == 0 and _saves_return(self.at(at, False)) and (behind is None or not _is_ordinary(behind))
+        # (as an ARM instruction this would need a condition, and a call leaves the flags to anybody)
+        return self.read16(at) is not None and self.read16(at) >> 8 == 0xB5 and (self.read16(at + 2) or 0) >> 12 < 14
+
+    def _answers_in_flags(self, target):
+        """Whether a function gives its answer in the flags, as ARM's __aeabi_cdcmpeq does: on some way through it the
+        last thing to set them is a comparison that nothing in it asks about any more"""
+        if target is None or target in self.answers:
+            return self.answers.get(target, False)
+        todo, seen, found = [(target, False)], set(), False
+        while todo and not found and len(seen) < 500:
+            (at, thumb), asked = place = todo.pop()         # (asked: such a comparison is waiting)
+            insn = self.at(at, thumb) if place not in seen else None
+            seen.add(place)
+            if insn is None or not _is_ordinary(insn):
+                continue
+            if insn.flow == 'return' and insn.cond == ALWAYS:
+                found = asked
+                continue
+            if insn.op in isa.COMPARES or insn.op == 'MSR':
+                asked = True
+            elif insn.cond != ALWAYS or getattr(insn, 'sets_flags', False) or insn.flow in ('call', 'callx', 'computed-call'):
+                asked = False
+            if insn.flow == 'jump':
+                todo.append((isa.target_of(insn, at, thumb), asked))
+            if insn.cond != ALWAYS or insn.flow in (None, 'call', 'callx', 'computed-call'):
+                todo.append(((at + insn.size, thumb), asked))
+        self.answers[target] = found
+        return found
+
+    def _table(self, f, at, history, todo, starts, call=None):
+        """Works out where a computed jump can go, and follows it. call: what _helper() says of a call that reads a
+        table. False if it can't be told."""
         to = None if call or at in self.varied else self._trace(history)
         if to is not None and self.image.is_code(to[0]):
             f.tails[at] = to                    # always the same place: a jump too far for a branch
@@ -558,9 +780,9 @@ class Finder:
                     break
             return True
         self.histories[at] = history
-        limited = self._limit(history, call)
+        limited = self._limit(history, call == 'limits')
         limits = [limited] if limited else []
-        limits += [] if call else self._masked(history)
+        limits += [] if call == 'limits' else self._masked(history)
         for limit in limits:
             if isinstance(limit[2], list):
                 targets, cut = None if at in self.varied else self._steps(f, at, history, limit, starts), []
@@ -580,6 +802,8 @@ class Finder:
                 targets, cut = self._row(f, history, starts, limited), []
             if not targets and f.key in self.labels:
                 guess = 'a table of labels'
+                if f.key in self.borrowed:      # (its places are followed, but this jump's own table hasn't been found)
+                    f.unknown.add(at)
                 targets, cut = self._parted(f, self.labels[f.key], starts)
             if targets:
                 f.guesses[at] = guess
@@ -604,10 +828,10 @@ class Finder:
                 cut[t] = None
         return list(inside), list(cut)
 
-    def _limit(self, history, call):
+    def _limit(self, history, helped):
         """The comparison that limits a register before the jump -> (its place in history, register, the values, False)"""
         jump_at, jump, _ = history[-1]
-        if call:
+        if helped:
             return -1, 3, range(256), False    # (the helper limits r3 itself: past the end it takes the last entry)
         cond = None
         if jump.cond != ALWAYS:
@@ -660,12 +884,11 @@ class Finder:
         """What is known after these instructions, whatever else holds"""
         t = _Tracer(self.image, self.arch)
         thumb = self.at(history[-1][0], True) is history[-1][1] if history else False
-        for a, insn, _ in history:
+        for a, insn, taken in history:
             if insn.flow or insn.cond != ALWAYS:
                 for n in range(15):
-                    if insn.flow in ('call', 'callx', 'computed-call') or _writes(insn) >> n & 1:
-                        t.r[n] = None
-                        t._changed(n)
+                    if insn.flow in ('call', 'callx', 'computed-call') and not taken or _writes(insn) >> n & 1:
+                        t.forget(n)
             else:
                 t.step(insn, a, thumb)
         return t
@@ -705,6 +928,8 @@ class Finder:
         """ADD PC, PC, r, LSL #n without a limit: a jump into a row of steps written out one after the other
         (a division bit by bit, a copy loop), further in for fewer steps. Every step up to the row's end."""
         at, jump, _ = history[-1]
+        if jump.op == 'MOV':
+            return self._far_row(f, history, starts)
         if f.thumb or jump.op != 'ADD' or jump.rn != PC or jump.rm in (None, PC) or jump.shift and (jump.shift[0] != 'lsl' or jump.shift[1] is None):
             return None
         size = 1 << jump.shift[1] if jump.shift else 4
@@ -736,6 +961,33 @@ class Finder:
             if not kind and insn.flow:                      # (the row ends in a jump or return, which is the last target)
                 break
         return list(range(first, to, size)) if to - first >= 2 * size else None
+
+    def _far_row(self, f, history, starts):
+        """The same by way of a register, as libgcc divides in Thumb: ADR r2, first; ADD r3, r2, r3, LSL #4; MOV PC, r3. The
+        number of the step comes from arithmetic, not from memory; its steps go on to the first jump or return"""
+        jump = history[-1][1]
+        if jump.rm in (None, PC) or jump.shift or jump.cond != ALWAYS:
+            return None
+        k = next((k for k in range(len(history) - 2, -1, -1) if _writes(history[k][1]) >> jump.rm & 1), None)
+        add = history[k][1] if k is not None else None
+        if not add or add.op != 'ADD' or add.cond != ALWAYS or add.rm in (None, PC) or not add.shift or add.shift[0] != 'lsl' or not 1 < (add.shift[1] or 0) < 8:
+            return None
+        first = self._run(history[:k], history[k][0]).r[add.rn] if add.rn not in (None, PC) else None
+        made = next((i for _, i, _ in reversed(history[:k]) if _writes(i) >> add.rm & 1), None)
+        if first is None or made is None or made.op == 'LDR' or first <= history[-1][0] or self._leaves(starts, f.entry, first):
+            return None
+        # (a step for each bit of a number, at most, and behind the last one what brings the result back)
+        to, end, size = first, first + (32 << add.shift[1]) + 16, 1 << add.shift[1]
+        while to <= end and not self._leaves(starts, f.entry, to):
+            insn = self.at(to, f.thumb)
+            if insn is None or not _is_ordinary(insn):
+                return None
+            to += insn.size
+            if insn.flow:
+                break
+        else:
+            return None
+        return [t for t in range(first, to, size)] if to - first >= 2 * size else None
 
     def _unlimited(self, f, history, starts):
         """A switch whose other cases the program's author ruled out has no comparison, only a table
@@ -795,18 +1047,20 @@ class Finder:
                 last = k == len(history) - 1
                 if k == where and not after or where == -1 and last:
                     t.know(register, value)
-                if insn.op == 'B' and not last:
+                if not last and (insn.op == 'B' or taken):
+                    if insn.op != 'B':
+                        t.forget(LR)            # (a jump written as BL)
                     continue                    # (the path is known already)
                 if not last and insn.flow:
                     for n in (0, 1, 2, 3, 12, 14):      # a call before the switch: these are anybody's
-                        t.r[n] = None
+                        t.forget(n)
                     t.flags = None
                     continue
                 if not last and t.holds(insn.cond) is not True:
                     if t.holds(insn.cond) is None:
                         for n in range(15):
                             if _writes(insn) >> n & 1:
-                                t.r[n] = None
+                                t.forget(n)
                     continue
                 to = t.step(insn, at, thumb)
                 if k == where and after:
@@ -839,14 +1093,14 @@ class Finder:
 
     # ---- tables of labels ----
     def pointer_runs(self):
-        """Rows of four or more words in the program that all point into code -> [[value]]"""
+        """Rows of four or more words in the program that all point into code -> [[(where it is, value)]]"""
         runs = []
         for s in self.image.segments:
             row = []
             for at in range(-s.address % 4, len(s.data) - 3, 4):
                 value = int.from_bytes(s.data[at:at + 4], 'little')
                 if value and self.image.is_code(value & ~1):
-                    row.append(value)
+                    row.append((s.address + at, value))
                     continue
                 if len(row) > 3:
                     runs.append(row)
@@ -861,39 +1115,63 @@ class Finder:
         like a function's start. True if there is one that wasn't known."""
         k = bisect.bisect_right(starts, f.entry)
         end = starts[k] if k < len(starts) else self.image.segment(f.entry).end
-        found = set()
+        found, words = set(), set()
         for run in runs:
-            row = []
-            for value in run + [0]:
-                if f.entry < value & ~1 < end:
+            row, places = [], []
+            # (GCC gives Thumb labels without bit 0, and functions with it: a table of functions may follow directly)
+            run = [(at, v if n == 0 or v & 1 == run[n - 1][1] & 1 else -v) for n, (at, v) in enumerate(run)] + [(0, 0)]
+            for at, value in run:
+                inside = f.entry < abs(value) & ~1 < end
+                if inside and value > 0:
                     row.append(value & ~1)
+                    places.append(at)
                     continue
                 if len(row) > 3:
                     firsts = [self.at(t, f.thumb) for t in set(row)]
                     if all(i is not None and _is_ordinary(i) and (i.op == 'BX' or not _starts_like_one(i)) for i in firsts):
                         found.update(row)
-                row = []
+                        words.update(places)
+                row, places = [abs(value) & ~1] * inside, [at] * inside
         if not found or found <= set(self.labels.get(f.key, ())):
             return False
         self.labels[f.key] = sorted(found)
+        self.label_words[f.key] = words
         return True
 
     # ---- is it code? ----
     def plausible(self, entry, thumb, starts=()):
         """A function at a place only a value points to, or None: every path has to end properly"""
+        self.endless = False
         if entry & (1 if thumb else 3) or not self.image.is_code(entry):
             return None
         first = self.at(entry, thumb)
         if first is None or not first.regular or _is_filler(first.word) or first.cond != ALWAYS:
             return None
         f = self.walk(entry, thumb, starts)
-        # (one that saves its return address may also go round for ever, as a thread's function does: every
-        # path in it still has to come back to code, which a run of data doesn't)
-        if f.bad or len(f.code) < 1 or not self._ends(f) and not _starts_like_one(first):
+        if f.bad or len(f.code) < 1 or any(not self.image.is_code(t[0]) for t in f.leaves_to()):
             return None
-        if any(not self.image.is_code(t[0]) for t in f.leaves_to()):
+        # (one that saves its return address may also go round for ever, as a thread's function does: every
+        # path in it still has to come back to code, which a run of data doesn't. One that doesn't save it is
+        # left out, but discover() says so)
+        if not self._ends(f) and not self.begins(entry, thumb):
+            self.endless = True
             return None
         return f
+
+    def begins(self, entry, thumb):
+        """Whether a function's beginning is here: it saves its return address, if not at once, then after a few
+        instructions (GCC likes to put MOVS r1, #3 before the PUSH)"""
+        at = entry
+        for _ in range(PROLOGUE):
+            insn = self.at(at, thumb)
+            if insn is None or not _is_ordinary(insn) or insn.cond != ALWAYS:
+                return False
+            if _saves_return(insn):
+                return True
+            if insn.flow or _writes(insn) >> LR & 1:
+                return False
+            at += insn.size
+        return False
 
     @staticmethod
     def _ends(f):
@@ -907,7 +1185,61 @@ def discover(image, entries, arch, pointers=True, gaps=True, hints=(), progress=
     point to code (bit 0: Thumb), from a relocation table for instance: a function, or a place inside
     one. pointers: look at everything the code loads and the data holds; not for a module with
     a relocation table, where those are no addresses yet."""
+    borders = set()
+    image.written = frozenset()
+    for _ in range(ROUNDS):     # (what was found by following one state's code into the other's is all wrong: so from the beginning)
+        program, more = _discover(image, entries, arch, pointers, gaps, hints, progress, borders)
+        # (a variable read as a constant may have led anywhere, too)
+        written = frozenset(program.written) | image.written
+        if more <= borders and written == image.written:
+            break
+        borders |= more
+        image.written = written
+    return program
+
+
+def _find_written(program, finder):
+    """Words in constant code segments that the program writes to by a fixed address -> {address: {who}}. Fixed: the registers of
+    the one function that writes tell it. An address handed over by a caller, or taken from data, isn't"""
+    image, out = program.image, {}
+    fixed = lambda v: v is not None and (s := image.segment(v)) is not None and s.code and s.constant
+    for f in program.functions.values():
+        stores = [a for a, i in f.code.items() if _stores(i)]
+        if not stores:
+            continue
+        held = finder._constants(f)
+        t = _Tracer(image, program.arch)
+        for a in stores:
+            if a not in held:
+                continue
+            t.r = held[a]
+            reach = t.access(f.code[a], a, f.thumb)
+            if reach is None:
+                continue
+            at, size, _ = reach
+            for word in range(at & ~3, at + size, 4):
+                if fixed(word):
+                    out.setdefault(word, set()).add(a)
+    return out
+
+
+def _borders(program, finder, starts):
+    """Functions that met words which are no code, or what was refused as one (it may have jumped to nowhere, too), and in which the
+    place right behind a call is the known start of a function of the other state: that call never comes back -> {(address, thumb)}"""
+    out = set()
+    for key in {key for key, f in program.functions.items() if f.bad} | program.refused:
+        f = program.functions.get(key) or finder.walk(*key, starts[key[1]])
+        for a, i in f.code.items():
+            if (f.bad or key in program.refused) and a not in f.far and i.flow in ('call', 'callx', 'computed-call') and i.cond == ALWAYS and (
+                    finder._is_start(starts[not f.thumb], a + i.size)):
+                out.add((a + i.size, not f.thumb))
+    return out
+
+
+def _discover(image, entries, arch, pointers, gaps, hints, progress, borders):
+    """discover() with what is known so far of places where the state changes -> (Program, more such places)"""
     finder = Finder(image, arch)
+    finder.borders, more = borders, set()
     program = Program(image, arch)
     starts = {False: [], True: []}
     pending, added = [], []
@@ -981,10 +1313,16 @@ def discover(image, entries, arch, pointers=True, gaps=True, hints=(), progress=
     follow_labels()
     for address in tables.starts:
         if (address, False) not in program.found_by and (address, True) not in program.found_by:
-            for thumb in ((False, True) if 'THUMB' in arch and starts[True] else (False,)):
-                if finder.plausible(address, thumb, starts[thumb]) is not None:
-                    add((address, thumb), 'table')
-                    break
+            # The table doesn't say ARM or Thumb. Read the wrong way, a function's first word can be a call into nowhere with no
+            # instruction behind it, which passes for one that never comes back: a way that returns goes first. (Not one that only
+            # jumps away: half of nearly every ARM instruction is a jump in Thumb)
+            ways = [(thumb, finder.plausible(address, thumb, starts[thumb])) for thumb in ((False, True) if 'THUMB' in arch and starts[True] else (False,))]
+            ways = [(thumb, f) for thumb, f in ways if f is not None]
+            if ways:
+                add((address, next((thumb for thumb, f in ways if f.backs or any(i.flow == 'return' for i in f.code.values())), ways[0][0])), 'table')
+            elif not _filler_at(image, address):        # (zeros in front of the list look like more of its rows)
+                # Its last call may never come back, with a function of the other state behind it: _borders() looks at these
+                program.refused.add((address, 'THUMB' in arch and finder.begins(address, True) and not finder.begins(address, False)))
     settle()
     follow_labels()
 
@@ -996,12 +1334,26 @@ def discover(image, entries, arch, pointers=True, gaps=True, hints=(), progress=
         if key[0] in covered:       # inside a known function: a place to enter it, or no pointer at all
             if covered[key[0]] is thumb:
                 program.pointed.add(value)
+            elif covered[key[0]] is not None:       # (one of the two is wrong)
+                if key[0] in behind_calls() and finder.plausible(*key, starts[thumb]) is not None:
+                    more.add(key)
+                elif finder.begins(*key):
+                    program.refused.add(key)
             return
-        if certain or starts[thumb] or _starts_like_one(finder.at(*key)):
+        like_one = _starts_like_one(finder.at(*key)) or finder.begins(*key)
+        if certain or starts[thumb] or like_one:
             if finder.plausible(*key, starts[thumb]) is not None:
                 add(key, 'pointer')
-            elif certain or _starts_like_one(finder.at(*key)):
+            elif certain or like_one or finder.endless:
                 program.refused.add(key)
+
+    behind = {}
+    def behind_calls():
+        """The places right behind a call, in functions that met words which are no code"""
+        if behind.get('functions') != len(program.functions):
+            behind.update(functions=len(program.functions), places={a + i.size for f in program.functions.values() if f.bad for a, i in f.code.items() if a not in f.far
+                                                                    if i.flow in ('call', 'callx', 'computed-call') and i.cond == ALWAYS})
+        return behind['places']
 
     covered = _covered(program)
     for value in hints:
@@ -1037,6 +1389,14 @@ def discover(image, entries, arch, pointers=True, gaps=True, hints=(), progress=
     if gaps:
         _fill_gaps(program, finder, starts, add, settle)
     _join(program, finder, starts, settle)
+    used = set().union(*(f.data for f in program.functions.values()))
+    for key in [key for key, words in finder.label_words.items() if words <= used]:
+        finder.borrowed.add(key)
+        if key in program.functions:
+            put(key, finder.walk(*key, starts[key[1]]))
+            for to in program.functions[key].leaves_to():
+                add(to, 'call')
+    follow_labels()
     while True:                 # (whatever the steps above did: what code goes to is a function)
         for key in _missing(program):
             program.found_by.pop(key, None)
@@ -1048,10 +1408,12 @@ def discover(image, entries, arch, pointers=True, gaps=True, hints=(), progress=
     for key in program.without_code:
         del program.functions[key], program.found_by[key]
     program.missing = _missing(program)
+    more |= _borders(program, finder, starts)
     covered = _covered(program)
-    program.refused = {key for key in program.refused if key[0] not in covered}
+    program.refused = {key for key in program.refused if key not in program.functions and covered.get(key[0]) is not key[1]}
     _find_doors(program)
-    return program
+    program.written = _find_written(program, finder)
+    return program, more
 
 
 def _missing(program):
@@ -1189,9 +1551,16 @@ def _starts_like_one(insn):
     when it saves its return address first, or is a one-step function"""
     if insn is None or not insn.regular or insn.cond != ALWAYS:
         return False
-    if insn.op == 'STM' and insn.rn == isa.SP and insn.reglist >> LR & 1:
-        return True
-    return insn.op in ('BX',) and insn.rm == LR
+    return _saves_return(insn) or insn.op == 'BX' and insn.rm == LR
+
+
+def _saves_return(insn):
+    """PUSH with LR in it, or STR LR, [SP, #-4]!, which is how ARM code saves LR alone"""
+    if insn is None or insn.rn != isa.SP or insn.cond != ALWAYS or not insn.regular:
+        return False
+    if insn.op == 'STM':
+        return bool(insn.reglist >> LR & 1)
+    return insn.op == 'STR' and insn.rd == LR and insn.mem.size == 4 and insn.mem.writeback and not insn.mem.add
 
 
 def main():
@@ -1211,9 +1580,11 @@ def main():
         print(f'{f.entry:08x}{"t" if f.thumb else " "} {len(f.code):5} instructions, {len(f.calls)} calls, {len(f.tables)} switches, '
               f'{len(f.unknown)} unknown jumps{", bad: " + str(len(f.bad)) if f.bad else ""}  ({program.found_by[key]})')
     for address, thumb in sorted(program.refused):
-        print(f'  {address:08x} looks like the start of a function{" (Thumb)" if thumb else ""}, but not all of it like code: left out')
+        print(f'  {address:08x} looks like the start of a function{" (Thumb)" if thumb else ""}, but not all of it like code, or it never ends: left out')
     for (address, thumb), who in sorted(program.missing.items()):
         print(f'{address:08x}{"t" if thumb else " "} is no function, but {len(who)} go there')
+    for address, who in sorted(program.written.items()):
+        print(f'{address:08x} lies among the code, but {", ".join(f"{a:08x}" for a in sorted(who))} write to it')
     print(f'{len(program.functions)} functions, {program.bytes_of_code()} bytes of code, '
           f'{sum(len(f.guesses) for f in program.functions.values())} places decided by their looks')
 

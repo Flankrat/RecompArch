@@ -35,7 +35,9 @@ SAVE, LOAD = '@SAVE@', '@LOAD@'
 # unknown: computed jumps nobody could explain; bad: where a path met no instruction; missing: places code goes to that
 # aren't compiled; guesses: what flow.py decided by its looks, not by proof. Each a list of (function, address, ...)
 # refused: addresses a value points to that begin like a function and were left out all the same
-Report = namedtuple('Report', 'functions instructions files unknown bad missing guesses refused')
+# written: (address, who) of words among the code that code writes to. Those are read while the program runs; where one is found,
+# others may be written through a pointer, which nobody can see here: then Options.fold_constants=False is the safe way
+Report = namedtuple('Report', 'functions instructions files unknown bad missing guesses refused written')
 
 
 @dataclass
@@ -172,9 +174,9 @@ class _Function:
                 s.lines = [f'{{ const uint32_t t = {self._register(insn.rm, a)}; ARM_R(14) = {back}; {called("(t & 1u ? t : t & ~3u)")} }}']
             s.call, s.syncs = ('unknown',), True
         elif a in f.tails and a not in f.fixed:     # (what flow.py worked out is for finding code: the jump itself is computed)
-            s.lines = [self._enter(f.tails[a])]
+            s.lines = [f'ARM_R(14) = {back};'] * (a in f.far) + [self._enter(f.tails[a])]
             s.leaves.append(('known', f.tails[a]) if f.tails[a] in self.known else ('unknown',))
-        elif insn.flow == 'jump':
+        elif insn.flow == 'jump' or a in f.far:
             to = isa.target_of(insn, a, f.thumb)[0]
             if to in f.code:
                 s.lines = [f'{"ARM_TICK(); " if to <= a else ""}goto L_{to:08x};']
@@ -182,6 +184,11 @@ class _Function:
             else:                   # (no instruction is there: the run ends, and says where)
                 s.lines = [f'{{ {SAVE} c->r[15] = {_with_bit(ctx.address(to), state)}; return; }}']
                 s.leaves.append(('unknown',))
+            if a in f.far:          # (a call by its form: it leaves the address behind it in LR, though nobody goes back there)
+                s.lines.insert(0, f'ARM_R(14) = {back};')
+        elif a in f.backs:
+            s.lines = semantics.emit(insn, a, ctx)
+            s.leaves.append(('return',))
         elif a in f.tables:
             ctx.replaced = lambda value, thumb: self._switch(a, value, thumb)
             s.lines = semantics.emit(insn, a, ctx)
@@ -261,6 +268,8 @@ class _Function:
                     after |= live.get(n, 0)
                 for kind, *key in s.leaves:
                     after |= entry_of(key[0]) if kind == 'known' else self.saved_flags | exact
+                if a in self.f.lost:        # (should it come back after all, the run may go on behind it: whatever flags it left are read there)
+                    after = ALL_FLAGS
                 before = after & ~s.flags_set | s.flags_read
                 if s.call:
                     before |= entry_of(s.call[1]) if s.call[0] == 'known' else exact
@@ -336,7 +345,7 @@ class _Function:
             s = self.steps[a]
             if a in self.leaders:
                 out.append(f'L_{a:08x}: k += {self.cost[a]};')
-            save = self._save(dirty[a], s, entry_of)
+            save = self._save(dirty[a], s, entry_of, lost=a in f.lost)
             lines = [line.replace(SAVE, save).replace(LOAD, load + listed(s, a)) for line in s.lines]
             lines = [line for line in lines if line.strip()]
             note = ''
@@ -376,12 +385,12 @@ class _Function:
             return ''.join(f' f{n} = c->{n.lower()};' for n in flags if wanted & _FLAG[n])
         return loads
 
-    def _save(self, dirty, s, entry_of, fall=False):
+    def _save(self, dirty, s, entry_of, fall=False, lost=False):
         """Everything that must be in memory when the function is left here"""
         dirty |= 0 if fall else s.writes
         wanted = 0
         if s.call:
-            wanted = (entry_of(s.call[1]) if s.call[0] == 'known' else 0) | (ALL_FLAGS if self.o.exact_flags else 0)
+            wanted = (entry_of(s.call[1]) if s.call[0] == 'known' else 0) | (ALL_FLAGS if self.o.exact_flags or lost else 0)
         elif s.syncs:
             wanted = ALL_FLAGS
         for kind, *key in s.leaves:
@@ -492,4 +501,5 @@ def write(program, folder, options):
                   sorted((w.f.entry, a, why) for w in functions.values() for a, why in w.f.bad.items()),
                   sorted((key[0], to[0]) for to, who in program.missing.items() for key in who),
                   sorted((w.f.entry, a, why) for w in functions.values() for a, why in w.f.guesses.items()),
-                  sorted(program.refused))
+                  sorted(program.refused),
+                  sorted((to, a) for to, who in program.written.items() for a in who))
