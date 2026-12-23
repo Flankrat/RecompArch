@@ -2,6 +2,7 @@
 /* recomparch_xbox_check's look at the kernel seam (cores/xbox/kernel/xk_seam.h), without any game:
  *  - the sizes: every export takes off the guest stack what nxdk's list says, and the two of toolkit
  *    patch 0051 do so in a real call;
+ *  - RECOMP_XBOX_KERNEL not set: every import goes where xboxrecomp sends it, but for s_expected_ours;
  *  - choosing: RECOMP_XBOX_KERNEL's forms, and that half a set is refused;
  *  - data exports of ours: a place of their own, filled before the game starts, the toolkit's untouched;
  *  - the log: a line that comes again and again stops after sixteen;
@@ -136,6 +137,55 @@ static void sizes(void)
         wrong += s_today[all[i]] != s_changed[all[i]];
     }
     printf("RecompArch Xbox core: %u of the toolkit's argument sizes put right by nxdk's list\n", wrong);
+}
+
+/* ---- the switch not set ---- */
+
+/* What a player gets without RECOMP_XBOX_KERNEL, written down here a second time: a group that is only
+ * there to be tried must not become everybody's by a slip in xk_seam.c. Ended by 0. */
+static const uint16_t s_expected_ours[] = { 0 };
+
+static uint8_t s_moved[XK_NUMBERS]; /* the exports the seam sends somewhere else than the toolkit */
+static void note_moves(uint32_t number, uint32_t *data_va, void (**bridge)(void), int *arg_bytes)
+{
+    uint32_t data = data_va ? *data_va : 0;
+    void (*function)(void) = bridge ? *bridge : NULL;
+    xk_seam_import(number, data_va, bridge, arg_bytes);
+    if (number < XK_NUMBERS) s_moved[number] = (data_va && *data_va != data) || (bridge && *bridge != function);
+}
+
+static void switch_not_set(void)
+{
+    static uint16_t all[XK_NUMBERS];
+    unsigned i, k, expected = 0, groups = 0;
+    int way;
+#ifdef _WIN32
+    _putenv("RECOMP_XBOX_KERNEL=");
+#else
+    unsetenv("RECOMP_XBOX_KERNEL");
+#endif
+    while (s_expected_ours[expected]) expected++;
+    for (i = 0; i < xk_numbers_count; i++) all[i] = xk_numbers[i].number;
+    for (way = 0; way < 4; way++) { /* not set, set to nothing, nonsense, and once "ours" to see that the look sees */
+        unsigned wrong = 0, moved = 0;
+        xk_seam_install(); /* as a game's start does */
+        if (way == 1) check(xk_seam_choose(""), "RECOMP_XBOX_KERNEL empty");
+        if (way == 2) check(!xk_seam_choose("ourselves"), "RECOMP_XBOX_KERNEL with nonsense in it");
+        if (way == 3) xk_seam_choose("ours");
+        memset(s_moved, 0, sizeof(s_moved));
+        imports(all, xk_numbers_count, note_moves);
+        for (i = 0; i < XK_NUMBERS; i++) {
+            int listed = 0;
+            for (k = 0; k < expected; k++) listed |= s_expected_ours[k] == i;
+            wrong += xk_seam_is_ours(i) != listed || s_moved[i] != listed;
+            moved += s_moved[i];
+        }
+        if (way == 3) groups = moved;
+        else check(wrong == 0, "without the switch every import is xboxrecomp's, but for the defaults");
+        check(xk_seam_report() == moved, "the start line counts what is ours");
+    }
+    check(groups > expected && groups >= 20, "'ours' does move imports");
+    printf("RecompArch Xbox core: without RECOMP_XBOX_KERNEL %u of %u exports are ours\n", expected, xk_numbers_count);
 }
 
 /* ---- the twin test ---- */
@@ -644,7 +694,7 @@ static void answers(void)
      * row changes it: compute it anew from the note then. */
     for (k = 0; k < 5 * 0x400; k++)
         sum = (sum ^ ask(1, 301, upper[k / 0x400] | (k % 0x400), 0, 0, 0, 0, 0, 0)) * 0x01000193u;
-    check(sum == 0x97CDE34Du, "301: every row of the note's table");
+    check(sum == 0x5049FA56u, "301: every row of the note's table");
     memset(host(A), 0, 8);
     ask(1, 305, A, A + 32, 0, 0, 0, 0, 0);
     check(fields_are(A + 32, first), "305: time 0 is Monday, January 1, 1601");
@@ -765,6 +815,7 @@ int kernel_twin_check(void)
     data_exports();
     log_lines();
     twins();
+    switch_not_set();
     groups();
     xk_seam_choose(NULL);
     return s_failed;

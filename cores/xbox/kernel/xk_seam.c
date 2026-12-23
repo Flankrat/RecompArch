@@ -372,7 +372,7 @@ void xk_seam_install(void)
     xbox_kernel_set_own_imports(xk_seam_import);
 }
 
-void xk_seam_report(void)
+unsigned xk_seam_report(void)
 {
     char list[XK_NUMBERS * 4 + 4] = "";
     unsigned i, all = 0, ours = 0;
@@ -389,6 +389,7 @@ void xk_seam_report(void)
     fprintf(stderr, "[KERNEL] %u of %u functions are RecompArch's own%s, %u xboxrecomp's\n", ours, all, list,
             all - ours);
     if (count && *count == '1') atexit(xk_seam_calls);
+    return ours;
 }
 
 void xk_seam_calls(void)

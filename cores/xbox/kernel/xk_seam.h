@@ -6,7 +6,7 @@
  * toolkit fills its table of the game's imports (patch 0050). A call costs nothing extra.
  *
  * RECOMP_XBOX_KERNEL      not set: each function as its default says (s_default_ours in xk_seam.c)
- *                         old: xboxrecomp's everywhere, with its argument sizes, as before the seam
+ *                         old: xboxrecomp's everywhere, with its argument sizes (201 and 208: patch 0051's)
  *                         ours: every function and data export there is of ours
  *                         ours:289,335-337: these are ours, all others xboxrecomp's
  * RECOMP_XBOX_KERNEL_COUNT=1: the log says how often each function was called */
@@ -53,8 +53,9 @@ unsigned xk_stack_bytes(const XkNumber *n); /* what the function takes off the s
 void xk_seam_install(void);
 /* xk_console.c: what our functions say about the console, set before any of them is called (xk_seam_install does) */
 void xk_console_install(void);
-/* After xbox_kernel_bridge_init: the start line, which every log carries */
-void xk_seam_report(void);
+/* After xbox_kernel_bridge_init: the start line, which every log carries. Returns how many of the game's
+ * imports it calls ours. */
+unsigned xk_seam_report(void);
 /* How often each function was called so far; prints nothing unless RECOMP_XBOX_KERNEL_COUNT=1 */
 void xk_seam_calls(void);
 

@@ -315,7 +315,8 @@ the place of xboxrecomp's and keeps its interface, and the kernel's names from n
 The functions (`xk_group1.c`, `xk_group3.c`) were written in a closed folder, from a note on what the console does, by a
 writer who hadn't seen xboxrecomp's. The notes took facts, no code and no text, from: nxdk's headers (CC0-1.0) and
 libraries (MIT); Microsoft's public driver documentation (CC BY 4.0); Microsoft's Open Specification
-[MS-ERREF] (codes and names of status values; the error number that belongs to each was asked of a running Windows);
+[MS-ERREF] (codes and names of status values; the error number that belongs to each was asked of a running Windows)
+and, for one of these numbers, [MS-CIFS];
 FIPS 180-4 and RFC 2104; the results in Cxbx-Reloaded's `xbox_kernel_test_suite` (GPL-3.0) and one behaviour from
 Cxbx-Reloaded (GPL-2.0-or-later); and xboxdevwiki.net with the Xbox-Linux project's description of the management chip.
 The patches in `cores/xbox/patches/` are changes to xboxrecomp's files and carry those files'
