@@ -96,7 +96,7 @@ off_t Seek(VFile* vf, off_t offset, int whence)
 ssize_t Read(VFile* vf, void* buffer, size_t size)
 {
     SaveFile* s = Of(vf);
-    const size_t n = s->at < s->size ? std::min(size, s->size - s->at) : 0;
+    const size_t n = s->at < s->size ? (std::min)(size, s->size - s->at) : 0;
     memcpy(buffer, s->room.get() + s->at, n);
     s->at += n;
     return (ssize_t)n;
@@ -118,7 +118,7 @@ ssize_t WriteAt(VFile* vf, const void* buffer, size_t size)
     if (size > kRoom - s->at) return -1;
     memcpy(s->room.get() + s->at, buffer, size);
     s->at += size;
-    s->size = std::max(s->size, s->at);
+    s->size = (std::max)(s->size, s->at);
     s->Store();
     return (ssize_t)size;
 }
@@ -141,7 +141,7 @@ void Unmap(VFile* vf, void* memory, size_t)
 void Truncate(VFile* vf, size_t size)
 {
     SaveFile* s = Of(vf);
-    size = std::min(size, kRoom);
+    size = (std::min)(size, kRoom);
     if (size < s->size) memset(s->room.get() + size, 0, s->size - size);
     s->size = size;
 }
@@ -151,7 +151,7 @@ ssize_t Size(VFile* vf) { return (ssize_t)Of(vf)->size; }
 bool Sync(VFile* vf, void* buffer, size_t size)
 {
     SaveFile* s = Of(vf);
-    if (buffer && buffer != s->room.get()) memcpy(s->room.get(), buffer, std::min(size, kRoom));   // (a copy of Map's: now it is kept)
+    if (buffer && buffer != s->room.get()) memcpy(s->room.get(), buffer, (std::min)(size, kRoom));   // (a copy of Map's: now it is kept)
     return s->Store();
 }
 }   // namespace
