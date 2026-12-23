@@ -1,6 +1,7 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 """tools/build_game_dll.py: the source list and the incremental check (clang dependency files)."""
 import os
+import subprocess
 import sys
 import tempfile
 import time
@@ -163,6 +164,77 @@ class InstallTest(unittest.TestCase):
         b.install(self.out + '.tmp', self.out)
         self.assertEqual(sorted(os.listdir(self.tmp.name)), ['brawl.dll'])
 
+
+
+def real_llvm():
+    """The folder with a clang and lld for this computer's libraries, or None."""
+    try:
+        llvm = b.find_llvm(None)
+    except SystemExit:
+        return None
+    return llvm if os.path.exists(os.path.join(llvm, b.exe('lld-link' if os.name == 'nt' else 'ld.lld'))) else None
+
+
+@unittest.skipUnless(real_llvm(), 'no clang and lld here')
+class PercentFolderTest(unittest.TestCase):
+    """A "%" in a folder's name: lld must never see that name in the path it writes to (run_linker).
+    Real builds of a made-up library, in folders called like that."""
+    FOLDERS = ('plain', '100% games', 'per%20cent %s')
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.env = dict(os.environ, RECOMP_LLVM=real_llvm())
+        self.ext = '.dll' if os.name == 'nt' else '.so'
+
+    def folder(self, name):
+        d = os.path.join(self.tmp.name, name)
+        os.makedirs(d)
+        return d
+
+    def test_game_library(self):
+        gen = self.folder('generated')
+        for name, text in (('sources.txt', 'ppc_regions.cpp\n'), ('stamp.txt', '0123456789abcdef\n'),
+                           ('ppc_regions.cpp',
+                            '#include "ppc_context.h"\n'
+                            'extern "C" const PPCRegionCode* const g_ppcGameCodes[] = { nullptr };\n'
+                            'extern "C" const PPCHostOverride g_ppcHostOverrides[] = { { nullptr, nullptr } };\n')):
+            with open(os.path.join(gen, name), 'w') as f:
+                f.write(text)
+        for name in self.FOLDERS:
+            for relative in (False, True):   # (the hub gives full paths, a developer often doesn't)
+                with self.subTest(folder=name, relative=relative):
+                    d = self.folder(os.path.join('relative' if relative else 'full', name))
+                    out = os.path.join('.' if relative else d, 'stub' + self.ext)
+                    r = subprocess.run([sys.executable, os.path.abspath(b.__file__), '--game', 'stub', '--generated', gen,
+                                        '--out', out], cwd=d, env=self.env, capture_output=True, text=True)
+                    self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+                    self.assertEqual([f for f in sorted(os.listdir(d)) if f.startswith('stub')],
+                                     ['stub' + self.ext, 'stub' + self.ext + '.objs'])
+                    # (a probe that can't be linked only makes the build choose the slower code)
+                    self.assertNotIn('linking it failed', r.stdout)
+
+    def test_probe_and_piece(self):
+        # the processor probe, and a piece of code found while playing (tools/hot_entry.py)
+        import hot_entry
+        target = 'windows' if os.name == 'nt' else 'linux'
+        cpu = os.path.join(b.REPO, 'runtime', 'cpu')
+        clang_cmd, clang = b.tool(real_llvm(), 'clang++')
+        for name in self.FOLDERS:
+            with self.subTest(folder=name):
+                d = self.folder(name)
+                probe, piece = os.path.join(d, 'probe' + self.ext), os.path.join(d, 'piece' + self.ext)
+                self.assertIsNone(b.build_probe(clang_cmd, clang, real_llvm(), target, cpu, probe))
+                self.assertTrue(os.path.exists(probe))
+                src = os.path.join(d, 'piece.cpp')
+                with open(src, 'w') as f:
+                    f.write('#include "ppc_context.h"\n'
+                            'static void nothing(PPCContext& __restrict, uint8_t* __restrict) {}\n'
+                            'extern "C" const PPCFunc g_ppcHotFunc = nothing;\n'
+                            'extern "C" const uint32_t g_ppcHotCode[4] = { 0, 0, 0, 0 };\n'
+                            'extern "C" const PPCHostOverride g_ppcHostOverrides[] = { { nullptr, nullptr } };\n')
+                hot_entry.build(src, piece, d, target, real_llvm())
+                self.assertTrue(os.path.exists(piece))
 
 
 class CompilerCrashedTest(unittest.TestCase):

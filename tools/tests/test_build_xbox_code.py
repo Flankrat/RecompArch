@@ -179,6 +179,19 @@ class CheckTest(unittest.TestCase):
         self.assertTrue(status.startswith('failed '))
 
 
+class OutputFolderTest(unittest.TestCase):
+    """Where CMake's project puts the library: beside the build folder as always (another place would
+    build every player's game again), inside it only below a folder with a "%" in its name."""
+    def test_place(self):
+        work = os.path.join('games', 'Sonic', 'build')
+        self.assertEqual(build_xbox_code.output_folder(work, 'xbox'), os.path.join(work, 'xbox-out'))
+        self.assertEqual(build_xbox_code.output_folder(work, 'x360'), os.path.join(work, 'x360-out'))
+        work = os.path.join('100% games', 'Sonic', 'build')
+        for console in ('xbox', 'x360'):
+            self.assertEqual(os.path.dirname(build_xbox_code.output_folder(work, console)),
+                             os.path.join(work, f'{console}-build'))
+
+
 class InstallLibraryTest(unittest.TestCase):
     """The finished library is MOVED into game_code/ (no second copy in <work>/<console>-out/), as a
     GameCube/Wii build keeps its library only there (DESIGN.md "Build files like GC/Wii")."""
