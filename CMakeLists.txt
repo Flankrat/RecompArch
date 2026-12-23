@@ -435,6 +435,24 @@ if(WIN32 OR LINUX)
     set_target_properties(recomparch_psp_key_test PROPERTIES RUNTIME_OUTPUT_DIRECTORY ${RECOMP_OUT_DIR}
                                                              RUNTIME_OUTPUT_DIRECTORY_RELWITHDEBINFO ${RECOMP_OUT_DIR}
                                                              RUNTIME_OUTPUT_DIRECTORY_RELEASE ${RECOMP_OUT_DIR})
+    # recomparch_psp_save_check KEYFILE SAVEFOLDER [GAMEKEY]: checks a real PSP save against the save code with the
+    # player's own key file (tools/psp_save_check/main.cpp; prints results only). Built, not run, by CI: it needs real files.
+    if(RECOMP_PLAYER_KEYS)
+        add_executable(recomparch_psp_save_check tools/psp_save_check/main.cpp runtime/install/psp_save_crypt.cpp
+                       runtime/install/psp_plain.cpp runtime/install/player_key_named.cpp ${_key_test_sha1})
+        target_include_directories(recomparch_psp_save_check PRIVATE runtime/install runtime)
+        target_link_libraries(recomparch_psp_save_check PRIVATE recomp_psp_decrypt)
+        if(WIN32)
+            target_link_libraries(recomparch_psp_save_check PRIVATE bcrypt)
+            target_compile_definitions(recomparch_psp_save_check PRIVATE NOMINMAX WIN32_LEAN_AND_MEAN _CRT_SECURE_NO_WARNINGS)
+        endif()
+        if(MSVC_FRONTEND)
+            target_compile_options(recomparch_psp_save_check PRIVATE /EHsc /std:c++latest /utf-8)
+        endif()
+        set_target_properties(recomparch_psp_save_check PROPERTIES RUNTIME_OUTPUT_DIRECTORY ${RECOMP_OUT_DIR}
+                                                                  RUNTIME_OUTPUT_DIRECTORY_RELWITHDEBINFO ${RECOMP_OUT_DIR}
+                                                                  RUNTIME_OUTPUT_DIRECTORY_RELEASE ${RECOMP_OUT_DIR})
+    endif()
     if(WIN32)
         target_compile_definitions(recomp_installer PUBLIC NOMINMAX WIN32_LEAN_AND_MEAN _CRT_SECURE_NO_WARNINGS)
         target_sources(recomp_installer PRIVATE runtime/platform/win32/sha1.cpp)

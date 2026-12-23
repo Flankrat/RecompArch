@@ -141,6 +141,76 @@ PspSaveCrypt PspSave_UpdateSfoHash(PspBytes& sfo, size_t paramsOffset, int encry
 #endif
 }
 
+static uint32_t Le(const PspBytes& b, size_t at, int n)
+{
+    uint32_t v = 0;
+    for (int i = n - 1; i >= 0; i--) v = (v << 8) | b[at + i];
+    return v;
+}
+
+long PspSave_SfoValueOffset(const PspBytes& sfo, const char* key, uint32_t want)
+{
+    if (sfo.size() < 20 || std::memcmp(sfo.data(), "\0PSF", 4) != 0) return -1;
+    uint64_t keys = Le(sfo, 8, 4), data = Le(sfo, 12, 4), count = Le(sfo, 16, 4);
+    if (20 + count * 16 > sfo.size()) return -1;                     // every number from the file is checked first
+    size_t klen = std::strlen(key);
+    for (uint64_t i = 0; i < count; i++)
+    {
+        size_t e = 20 + (size_t)i * 16;
+        uint64_t k = keys + Le(sfo, e, 2), len = Le(sfo, e + 4, 4), room = Le(sfo, e + 8, 4), at = data + Le(sfo, e + 12, 4);
+        if (k + klen + 1 > sfo.size() || std::memcmp(sfo.data() + k, key, klen + 1) != 0) continue;
+        if (std::max(len, room) < want || at + want > sfo.size()) return -1;
+        return (long)at;
+    }
+    return -1;
+}
+
+int PspSave_SfoMode(const PspBytes& sfo)
+{
+    long at = PspSave_SfoValueOffset(sfo, "SAVEDATA_PARAMS", 1);
+    if (at < 0) return -1;
+    switch (sfo[at])
+    {
+    case 0x00: return 0;
+    case 0x01: return 1;
+    case 0x21: return 3;
+    case 0x41: return 5;
+    }
+    return 1;                                                        // as PPSSPP: not zero, so encrypted
+}
+
+bool PspSave_SfoFileHash(const PspBytes& sfo, const std::string& name, uint8_t hash[16])
+{
+    const uint32_t rows = 99, row = 32;                              // PPSSPP's FILE_LIST_COUNT_MAX rows of 32 bytes
+    long at = PspSave_SfoValueOffset(sfo, "SAVEDATA_FILE_LIST", row);
+    if (at < 0 || name.empty() || name.size() > 12) return false;
+    for (uint32_t i = 0; i < rows && (size_t)at + (i + 1) * row <= sfo.size(); i++)
+    {
+        const uint8_t* r = sfo.data() + at + i * row;
+        if (r[0] == 0) break;
+        if (strnlen((const char*)r, 13) == name.size() && std::memcmp(r, name.data(), name.size()) == 0)
+        {
+            std::memcpy(hash, r + 13, 16);
+            return true;
+        }
+    }
+    return false;
+}
+
+PspSaveCrypt PspSave_CheckSfoHash(const PspBytes& sfo, const NamedKeys& keys, std::vector<std::string>& missing)
+{
+    missing.clear();
+    int mode = PspSave_SfoMode(sfo);
+    long at = PspSave_SfoValueOffset(sfo, "SAVEDATA_PARAMS", 128);
+    if (mode <= 0 || at < 0) return PspSaveCrypt::BadInput;
+    PspBytes again = sfo;
+    PspSaveCrypt r = PspSave_UpdateSfoHash(again, (size_t)at, mode, keys, missing);
+    if (r != PspSaveCrypt::Ok) return r;
+    bool same = std::memcmp(again.data() + at + 0x10, sfo.data() + at + 0x10, 16) == 0;
+    if (mode != 1) same = same && std::memcmp(again.data() + at + 0x70, sfo.data() + at + 0x70, 16) == 0;
+    return same ? PspSaveCrypt::Ok : PspSaveCrypt::WrongValues;
+}
+
 std::string PspSave_Message(PspSaveCrypt r, const std::vector<std::string>& missing)
 {
     std::string names;

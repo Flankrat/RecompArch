@@ -57,6 +57,30 @@ static PspBytes MadeUpSfo(size_t n, size_t at)
 }
 #endif
 
+// A made-up PARAM.SFO in the PSP's layout, written by the test: entries TITLE, SAVEDATA_FILE_LIST (99 rows of 32),
+// SAVEDATA_PARAMS (128 bytes). Where SAVEDATA_PARAMS' data starts is returned in paramsAt.
+static PspBytes MadeUpParamSfo(const char* dataFile, const uint8_t* dataHash, size_t& paramsAt)
+{
+    struct E { const char* key; uint32_t len; } es[] = {{"SAVEDATA_FILE_LIST", 99 * 32}, {"SAVEDATA_PARAMS", 128}, {"TITLE", 128}};
+    std::string keys; std::vector<uint32_t> koff, doff; uint32_t d = 0;
+    for (auto& e : es) { koff.push_back((uint32_t)keys.size()); keys += e.key; keys += '\0'; doff.push_back(d); d += e.len; }
+    while (keys.size() % 4) keys += '\0';
+    uint32_t n = 3, keyStart = 20 + n * 16, dataStart = keyStart + (uint32_t)keys.size();
+    PspBytes s(dataStart + d, 0);
+    auto put = [&](size_t at, uint32_t v, int bytes) { for (int i = 0; i < bytes; i++) s[at + i] = (uint8_t)(v >> (8 * i)); };
+    std::memcpy(s.data(), "\0PSF", 4); put(4, 0x0101, 4); put(8, keyStart, 4); put(12, dataStart, 4); put(16, n, 4);
+    for (uint32_t i = 0; i < n; i++) { size_t e = 20 + i * 16; put(e, koff[i], 2); put(e + 2, 0x0004, 2); put(e + 4, es[i].len, 4); put(e + 8, es[i].len, 4); put(e + 12, doff[i], 4); }
+    std::memcpy(s.data() + keyStart, keys.data(), keys.size());
+    size_t list = dataStart + doff[0];
+    std::memcpy(s.data() + list, "OTHER.BIN", 9);                    // row 1: another file
+    std::memset(s.data() + list + 13, 0x5C, 16);
+    std::memcpy(s.data() + list + 32, dataFile, std::strlen(dataFile));   // row 2: ours
+    if (dataHash) std::memcpy(s.data() + list + 32 + 13, dataHash, 16);
+    std::memcpy(s.data() + dataStart + doff[2], "Made-up title", 13);
+    paramsAt = dataStart + doff[1];
+    return s;
+}
+
 void PspSaveTests(int& fails)
 {
     std::vector<std::string> missing;
@@ -215,6 +239,32 @@ void PspSaveTests(int& fails)
         }
         CHECK(AllSlotsWiped());
     }
+    // A whole save as a PSP-format write does it: encrypt the data file, put its hash into SAVEDATA_FILE_LIST, then the
+    // SFO's own hashes. Then the check a reader does: the SFO's hashes match, and the data file opens with its listed hash.
+    for (int mode : {1, 3, 5})
+    {
+        const uint8_t* key = mode > 1 ? gameKey : nullptr;
+        PspBytes plain = MadeUpData(3000, 5), data; uint8_t h[16], listed[16];
+        CHECK(PspSave_Encrypt(mode, plain, key, all, data, h, missing) == PspSaveCrypt::Ok);
+        size_t at = 0;
+        PspBytes sfo = MadeUpParamSfo("DATA.BIN", h, at);
+        CHECK(PspSave_SfoValueOffset(sfo, "SAVEDATA_PARAMS", 128) == (long)at);
+        CHECK(PspSave_SfoMode(sfo) == 0);                                // nothing written yet: "not encrypted"
+        CHECK(PspSave_CheckSfoHash(sfo, all, missing) == PspSaveCrypt::BadInput);
+        CHECK(PspSave_UpdateSfoHash(sfo, at, mode, all, missing) == PspSaveCrypt::Ok);
+        CHECK(PspSave_SfoMode(sfo) == mode);                             // the flags read back as PPSSPP reads them
+        CHECK(PspSave_CheckSfoHash(sfo, all, missing) == PspSaveCrypt::Ok);
+        CHECK(PspSave_SfoFileHash(sfo, "DATA.BIN", listed) && std::memcmp(listed, h, 16) == 0);
+        CHECK(!PspSave_SfoFileHash(sfo, "DATA.BI", listed) && !PspSave_SfoFileHash(sfo, "NOPE.BIN", listed));
+        CHECK(PspSave_Decrypt(mode, data, key, listed, all, back, missing) == PspSaveCrypt::Ok && back == plain);
+        // A changed title, or a wrong MAC value, and the SFO's hashes no longer match
+        PspBytes changed = sfo; changed[changed.size() - 100] ^= 1;
+        CHECK(PspSave_CheckSfoHash(changed, all, missing) == PspSaveCrypt::WrongValues);
+        NamedKeys wrong = all; wrong["psp_kirk_vault_03"][0] ^= 1;
+        CHECK(PspSave_CheckSfoHash(sfo, wrong, missing) == PspSaveCrypt::WrongValues);
+        CHECK(PspSave_CheckSfoHash(sfo, NamedKeys{}, missing) == PspSaveCrypt::MissingValues && !missing.empty());
+        CHECK(AllSlotsWiped());
+    }
     PspBytes tiny(100, 0);
     CHECK(PspSave_UpdateSfoHash(tiny, 0x40, 1, all, missing) == PspSaveCrypt::BadInput);   // 128 bytes don't fit there
     CHECK(PspSave_UpdateSfoHash(tiny, 0, 2, all, missing) == PspSaveCrypt::BadInput);
@@ -228,4 +278,26 @@ void PspSaveTests(int& fails)
     CHECK(PspSave_UpdateSfoHash(sfo, 0x40, 1, NamedKeys{}, missing) == PspSaveCrypt::NotSupported && sfo == orig);
     CHECK(!PspSave_Message(PspSaveCrypt::NotSupported, {}).empty());
 #endif
+    // The PARAM.SFO reader (every build) on damaged files: cut at every length, and each header number made huge.
+    // Nothing may read outside the file (ASan watches); a cut file answers "not there" or a place inside it.
+    size_t at = 0;
+    uint8_t h16[16] = {1, 2, 3};
+    const PspBytes good = MadeUpParamSfo("DATA.BIN", h16, at);
+    CHECK(PspSave_SfoValueOffset(good, "SAVEDATA_PARAMS", 128) == (long)at && PspSave_SfoMode(good) == 0);
+    for (size_t len = 0; len < good.size(); len += (len < 400 ? 1 : 97))
+    {
+        PspBytes cut(good.begin(), good.begin() + len);
+        long o = PspSave_SfoValueOffset(cut, "SAVEDATA_PARAMS", 128);
+        CHECK(o < 0 || (size_t)o + 128 <= cut.size());
+        uint8_t hh[16]; (void)PspSave_SfoFileHash(cut, "DATA.BIN", hh); (void)PspSave_SfoMode(cut);
+    }
+    for (size_t field : {(size_t)8, (size_t)12, (size_t)16, (size_t)20, (size_t)24, (size_t)28, (size_t)32})
+    {
+        PspBytes bad = good; bad[field + 1] = 0xFF; bad[field + 2] = 0xFF; bad[field + 3] = 0x7F;
+        long o = PspSave_SfoValueOffset(bad, "SAVEDATA_PARAMS", 128);
+        CHECK(o < 0 || (size_t)o + 128 <= bad.size());
+        uint8_t hh[16]; (void)PspSave_SfoFileHash(bad, "DATA.BIN", hh);
+    }
+    PspBytes notsfo = good; notsfo[1] = 'X';
+    CHECK(PspSave_SfoValueOffset(notsfo, "SAVEDATA_PARAMS", 1) == -1 && PspSave_SfoMode(notsfo) == -1);
 }

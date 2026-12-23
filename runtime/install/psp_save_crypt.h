@@ -33,5 +33,19 @@ PspSaveCrypt PspSave_Decrypt(int mode, const PspBytes& file, const uint8_t* game
 // written in encryptMode (1, 3 or 5). The whole file is hashed, so call it last, after every other change to the file.
 PspSaveCrypt PspSave_UpdateSfoHash(PspBytes& sfo, size_t paramsOffset, int encryptMode, const NamedKeys& keys,
                                    std::vector<std::string>& missing);
+// PARAM.SFO (plain parts, every build). The PSP's SFO layout: "\0PSF", version, key-table and data-table starts, entry
+// count, then 16-byte entries (key offset u16, format u16, length u32, room u32, data offset u32).
+// The offset of an entry's data, or -1 if the file has no such entry (or is damaged). want: the bytes it must have room for
+long PspSave_SfoValueOffset(const PspBytes& sfo, const char* key, uint32_t want);
+// The mode a save was written in, from SAVEDATA_PARAMS' first byte as PPSSPP reads it: 0 not encrypted, 1, 3 or 5;
+// -1 if PARAM.SFO has no SAVEDATA_PARAMS
+int PspSave_SfoMode(const PspBytes& sfo);
+// The hash PARAM.SFO's SAVEDATA_FILE_LIST keeps for a data file (32-byte rows: 13-byte name, 16-byte hash, 3 spare)
+bool PspSave_SfoFileHash(const PspBytes& sfo, const std::string& name, uint8_t hash[16]);
+// Recomputes PARAM.SFO's hashes of itself for its own mode and compares them with the stored ones (the 11C0 hash, and
+// for modes 3/5 the 1220 hash; the 11D0 hash is console-bound and not compared). Ok: they match. WrongValues: they
+// don't (a wrong value, or the file was changed). BadInput: not an encrypted save's SFO.
+PspSaveCrypt PspSave_CheckSfoHash(const PspBytes& sfo, const NamedKeys& keys, std::vector<std::string>& missing);
+
 // The sentence for the player (no key value, no word on where values come from)
 std::string PspSave_Message(PspSaveCrypt result, const std::vector<std::string>& missing);
