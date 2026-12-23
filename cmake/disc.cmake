@@ -5,8 +5,10 @@
 #
 # CHD through libchdr (https://github.com/rtissera/libchdr, BSD-3-Clause), downloaded at configure time. Inside
 # it: the LZMA SDK's decoder (public domain), miniz (MIT), zstd's decoder (BSD-3-Clause option) and dr_flac
-# (public domain or MIT-0). A commit behind v0.3.0: that release still crashes on some damaged files
-# (its pull request 198). Built by runtime/disc/libchdr.c, not by its own CMakeLists.
+# (public domain or MIT-0). A commit newer than v0.3.0 (125 commits after it): that release still crashes on some
+# damaged files (its pull request 198). Built by runtime/disc/libchdr.c, not by its own CMakeLists.
+# Licence texts: CMakeLists.txt copies runtime/disc/libchdr_LICENSES.txt to out/licenses/libchdr-LICENSES.txt. Any other
+# package that links recomp_disc (the Android app especially) must carry that file too.
 include(FetchContent)
 FetchContent_Declare(libchdr
     URL https://github.com/rtissera/libchdr/archive/72db197125ab29f1ef3bec4066884ec0e10851c8.tar.gz
