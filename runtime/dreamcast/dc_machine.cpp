@@ -296,6 +296,7 @@ void DcMachine::Run(uint64_t until)
             instructions += uint64_t(sh4_step(&cpu));
         }
     }
+    sh4_host_fpu_keep(&cpu);
     sh4_host_fpu_leave(host);
 }
 
@@ -720,6 +721,7 @@ void DcMachine::OwnCall(uint32_t pc)
         return NextFunction();
     }
     DcBiosRegs regs;
+    sh4_host_fpu_keep(&cpu);
     std::memcpy(regs.r, cpu.r, sizeof regs.r);
     regs.pc = regs.pr = cpu.pr;
     regs.sr = sh_get_sr(&cpu), regs.vbr = cpu.vbr, regs.fpscr = cpu.fpscr;
