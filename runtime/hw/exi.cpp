@@ -226,6 +226,7 @@ struct MemoryCard : EXIDevice
         // before the session's first change to its saves: the folder as it was (save_backup.h)
         folder.beforeChange = [dir = folder.dir] { SaveBackup_Before(dir); };
         folder.gameCode = gameId.substr(0, 4);
+        convertingRaw.clear();
         std::vector<std::string> notes;
         std::vector<gci::File> files = folder.Load(notes);
         size_t fromFolder = files.size();
@@ -264,11 +265,12 @@ struct MemoryCard : EXIDevice
             folder.Sync(data.data(), size, notes);   // writes the card file's saves as .gci files
             for (const gci::File& f : files)          // and those that had no room on the card
                 if (folder.leftOut.count(f.Key())) folder.Keep(f, notes);
-            fs::path done = raw;
-            done += ".converted";
-            fs::rename(raw, done, ec);
-            notes.push_back("moved the saves of " + PathToUtf8(raw.filename()) + " into the folder; the old file is now " +
-                            PathToUtf8(done.filename()));
+            convertingRaw = raw;
+            if (!FinishConversion(notes))   // (the card file stays as it is until every save is written)
+                notes.push_back("not all saves of " + PathToUtf8(raw.filename()) +
+                                " could be written to the folder yet; the file is left as it is, and they are tried again");
+            DropRepeatedFailures(notes);
+            TellNotWritten();
         }
         LogNotes(notes);
         // (the log alone wouldn't tell the player why the game doesn't show a save that is there)
@@ -314,17 +316,84 @@ struct MemoryCard : EXIDevice
         return left > 0 && left--;
     }
 
+    // A save that could not be written (gci_folder.h notWritten: full disk, locked folder) is
+    // tried again every few seconds while the game runs, and the player is told once per streak:
+    // the save is only on the emulated card until a write works, and quitting would lose it.
+    // The wait doubles with every failed try, from 5 s up to 60 s, so a disk that stays full doesn't
+    // mean a write attempt (and its log lines) every 5 s for hours.
+    uint64_t retryAt = 0;      // timebase of the next try after a failed write (0: none due)
+    uint64_t retryWait = 0;    // the wait before that try (0: no failure in this streak yet)
+    bool toldNotWritten = false;
+    std::set<std::string> loggedFailures;   // "could not write" lines already logged in this streak
+
+    // A save that keeps failing is logged once per streak, not at every try: the same line again
+    // tells nothing new. (A new save, or a new reason, is still logged)
+    void DropRepeatedFailures(std::vector<std::string>& notes)
+    {
+        std::erase_if(notes, [&](const std::string& n) {
+            return n.starts_with("could not write ") && !loggedFailures.insert(n).second;
+        });
+    }
+
+    // The old card file whose saves are being moved into the folder (Open), until every one of them
+    // is written: only then is it renamed to .converted. Until then the next start reads it again,
+    // so a save that still couldn't be written isn't lost by quitting.
+    std::filesystem::path convertingRaw;
+
+    bool FinishConversion(std::vector<std::string>& notes)
+    {
+        if (convertingRaw.empty()) return true;
+        if (!folder.notWritten.empty() || !folder.notKept.empty()) return false;
+        std::filesystem::path done = convertingRaw;
+        done += ".converted";
+        std::error_code ec;
+        std::filesystem::rename(convertingRaw, done, ec);
+        notes.push_back("moved the saves of " + PathToUtf8(convertingRaw.filename()) + " into the folder; the old file is now " +
+                        PathToUtf8(done.filename()));
+        convertingRaw.clear();
+        return true;
+    }
+
+    void TellNotWritten()
+    {
+        if (folder.notWritten.empty() && folder.notKept.empty())
+        {
+            if (toldNotWritten)
+                Notice_Post(NoticeKind::Info, "Saves written",
+                            std::string("The memory card saves in slot ") + slotName + " are written to the disk now.");
+            toldNotWritten = false;
+            retryAt = 0;
+            retryWait = 0;
+            loggedFailures.clear();
+            return;
+        }
+        retryWait = retryWait ? std::min<uint64_t>(retryWait * 2, 60 * TB_FREQ) : 5 * TB_FREQ;
+        retryAt = Timebase_Now() + retryWait;
+        if (toldNotWritten) return;
+        toldNotWritten = true;
+        Notice_Post(NoticeKind::Warning, "Save not written",
+                    std::to_string(folder.notWritten.size()) +
+                        (folder.notWritten.size() == 1 ? " save on the memory card in slot " : " saves on the memory card in slot ") +
+                        slotName + " couldn't be written to " + PathToUtf8(folder.dir) +
+                        ". Is the disk full, or the folder locked? The older files are kept as they were; RecompArch "
+                        "keeps trying while the game runs. Don't quit the game before this is solved, or the new save is lost.");
+    }
+
     // writes the saves out half a second after the game's last write to the card (runs on
     // every scheduler pass, kernel/scheduler.h)
     void FlushSoon()
     {
+        if (!lastWrite && retryAt && Timebase_Now() >= retryAt) lastWrite = 1;   // (try the failed writes again)
         if (lastWrite && Timebase_Now() - lastWrite > TB_FREQ / 2)
         {
             lastWrite = 0;
             std::vector<std::string> notes;
             folder.setAside.clear();
             folder.Sync(data.data(), size, notes);
+            FinishConversion(notes);   // (an old card file whose last saves are written now)
+            DropRepeatedFailures(notes);
             LogNotes(notes);
+            TellNotWritten();
             // (the player may want the older save back: say where it is)
             for (const std::filesystem::path& p : folder.setAside)
                 Notice_Post(NoticeKind::Warning, "Older save kept",

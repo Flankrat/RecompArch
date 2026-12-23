@@ -6,6 +6,7 @@
 #include "hw/gci_folder.h"
 #include "log.h"
 #include "platform/platform.h"
+#include "platform/save_file.h"
 
 #include <algorithm>
 #include <cstdlib>
@@ -37,18 +38,11 @@ std::vector<uint8_t> ReadFile(const fs::path& p)
     return std::vector<uint8_t>(std::istreambuf_iterator<char>(f), {});
 }
 
-// written to a temporary file, then renamed over the target (a crash never leaves half a save)
-bool WriteFile(const fs::path& p, const std::vector<uint8_t>& bytes)
+// written to a temporary file, closed and checked, then renamed over the target (a crash or a
+// full disk never leaves half a save; platform/save_file.h). why: the failed step.
+bool WriteFile(const fs::path& p, const std::vector<uint8_t>& bytes, std::string& why)
 {
-    fs::path tmp = p;
-    tmp += ".tmp";
-    {
-        std::ofstream f(tmp, std::ios::binary | std::ios::trunc);
-        if (!f.write((const char*)bytes.data(), (std::streamsize)bytes.size())) return false;
-    }
-    std::error_code ec;
-    fs::rename(tmp, p, ec);
-    return !ec;
+    return SaveFile_Replace(p, bytes, &why);
 }
 
 // A name next to p that isn't taken: "<p>.before-import", then "<p>.before-import-2", ...
@@ -147,9 +141,10 @@ void PutSave(const gci::File& save, gci::Folder& folder, SaveImportResult& r)
         r.lines.push_back(std::format("{}: already here, the same", U8(path.filename())));
         return;
     }
+    fs::path keep;   // where the save that was here went (empty: there was none)
     if (fs::exists(path, ec))
     {
-        fs::path keep = KeepName(path);
+        keep = KeepName(path);
         fs::rename(path, keep, ec);
         if (ec)
         {
@@ -159,9 +154,16 @@ void PutSave(const gci::File& save, gci::Folder& folder, SaveImportResult& r)
         }
         r.lines.push_back(std::format("{}: the save here was kept as {}", U8(path.filename()), U8(keep.filename())));
     }
-    if (!WriteFile(path, bytes))
+    std::string why;
+    if (!WriteFile(path, bytes, why))
     {
-        r.lines.push_back(std::format("{}: couldn't be written", U8(path)));
+        r.lines.push_back(std::format("{}: couldn't be written ({})", U8(path), why));
+        if (!keep.empty())   // the save that was here goes back to its name: nothing changed
+        {
+            std::error_code back;
+            fs::rename(keep, path, back);
+            if (!back) r.lines.push_back(std::format("{}: the save here is back as it was", U8(path.filename())));
+        }
         return;
     }
     folder.paths[save.Key()] = path;
