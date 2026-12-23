@@ -287,7 +287,7 @@ void Gecko_Init(const std::string& gameId, const std::string& dataDir)
         ReadTextSections(std::filesystem::path(dataDir) / "sys" / "main.dol");
         for (uint32_t i = 0; i < std::min<uint32_t>(GameOptions_Count(), PPC_MAX_OPTIONS); i++)
             s_optionWanted[i].store(GameOptions_IsOn(i), std::memory_order_relaxed);
-        LOG_INFO("game options: {} (Game options tab)", GameOptions_Count());
+        LOG_INFO("game options: {} (Properties > Settings)", GameOptions_Count());
     }
     s_activeCodes = {};
     std::filesystem::path dir = GameFolder_Current() / "gecko";   // the game's own folder in the hub

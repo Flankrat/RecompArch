@@ -52,7 +52,7 @@ sensors.
 You don't need a Kinect. Kinect games are played with a normal controller unless you choose something
 else, and **Controllers** in the game's settings lists which button makes which movement.
 
-If you want to use your body, open the game's **Properties > Settings**, under **Controllers** and look for
+If you want to use your body, open the game's **Properties > Settings** and look for
 **Kinect input**:
 
 | Choice | What it uses |

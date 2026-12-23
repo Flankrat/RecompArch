@@ -939,7 +939,7 @@ void KinectRows(SettingsHost host)
         constexpr int kBodyInputCount = int(sizeof(kBodyInputs) / sizeof(kBodyInputs[0]));
         const bool perGame = !g_uiConsole && (Config_Layered() || host == SettingsHost::InGame);
         if (!perGame)
-            ImGui::TextDisabled("A webcam or a Kinect is chosen in each game's own settings (Properties > Input); off unless picked there.");
+            ImGui::TextDisabled("A webcam or a Kinect is chosen in each game's own settings (Properties > Settings); off unless picked there.");
         else
         {
             const bool wasWebcam = c.bodyInput == "webcam";
@@ -1243,7 +1243,7 @@ void SettingsUI_DrawVersionPicker()
     }
     ImGui::PushTextWrapPos(0);
     if (cur >= 0) ImGui::TextDisabled("%s", GameOptions_GetPreset(cur).about);
-    else ImGui::TextDisabled("Your own choice of patches (Settings > Game options). Pick a version to start from it.");
+    else ImGui::TextDisabled("Your own choice of patches (below). Pick a version to start from it.");
     ImGui::PopTextWrapPos();
 }
 
