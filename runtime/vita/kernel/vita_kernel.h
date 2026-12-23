@@ -116,7 +116,7 @@ public:
         uint64_t since = 0;                 // when it went to sleep, or was told that its time is up: it goes on no earlier
         uint64_t until = kNever;
         std::function<void()> then;         // nobody woke it: done right before it goes on
-        std::function<bool()> ready;        // of a Moment: is it here? What it changes when it says yes is done by then
+        std::function<bool(uint32_t& result)> ready;        // of a Moment: is it here? What it changes when it says yes is done by then; result: what the call returns (0 unless set)
         bool callbacks = false;             // its callbacks may run meanwhile
         bool over = false;                  // it has ended while a callback ran, with `result`
         // of a message pipe; `answer` is told how many bytes have gone through so far
@@ -195,6 +195,7 @@ public:
     void CancelPipe(Object& o);
     // For the system's own parts. The running thread goes on when ready() says yes: at once, or when Look finds it so. Look asks everybody, in the order they came
     uint32_t WaitUntil(Object& moment, std::function<bool()> ready);
+    uint32_t WaitFor(Object& moment, std::function<bool(uint32_t& result)> ready);      // the same, but ready() may set what the call returns (an error: it ended without its work)
     void Look(Object& moment);
     std::map<uint32_t, int> lightObjects;   // address of the program's work area -> object
 
