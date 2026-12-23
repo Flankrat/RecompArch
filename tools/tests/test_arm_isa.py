@@ -189,6 +189,14 @@ class LiveTest(unittest.TestCase):
         self.assertEqual(missing[:20], [], f'{len(missing)}')
 
 
+class CompilersOwnForms(unittest.TestCase):
+    def test_compare_of_two_low_registers_in_the_long_form(self):
+        """clang -O0 writes cmp r0, r1 as 4508 between LDREX and STREX. Refused, it took the whole function along"""
+        insn = isa.decode_at(lambda a: 0x4508, lambda a: 0x45084508, 0x1000, True, isa.V6K)
+        self.assertEqual((insn.op, insn.rn, insn.rm, insn.regular), ('CMP', 0, 1, True))
+        self.assertFalse(isa.decode_at(lambda a: 0x4508, lambda a: 0x45084508, 0x1000, True, isa.V4T).regular)     # (not on older ones)
+
+
 class WrittenRegisters(unittest.TestCase):
     def test_the_list_is_what_the_code_writes(self):
         """Insn.writes against the C++ of the same instruction: flow.py works with the one, the program runs the other"""
