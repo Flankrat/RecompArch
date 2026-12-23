@@ -126,6 +126,9 @@ private:
     size_t m_writeBytes = 0;
     Kind m_kind = kSmall;
     size_t m_chosen = 0;
+    // The chip's size where it is known for sure (the player's choice): addresses behind it wrap to 0, as on the chip.
+    // 0: not known, the memory grows as it is used
+    uint32_t m_wrap = 0;
     uint8_t m_against[kKinds] = {};    // the sorts of commands seen that make no sense for the kind (Sort)
     bool m_couldBe[kKinds] = {};       // for a save that is there: smaller kinds it could have been filled up from
     int m_points[kKinds] = {}, m_judged = 0, m_changes = 0;

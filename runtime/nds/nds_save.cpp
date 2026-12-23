@@ -78,6 +78,10 @@ NdsSaveChip::NdsSaveChip(std::vector<uint8_t> file, const std::vector<uint8_t>& 
         m_kind = KindOf(m_chosen);
         m_flash = m_chosen >= 256 << 10;
     }
+    // Only the player's choice says how large the chip is. A save file doesn't: one that RecompArch laid out for a new
+    // game is as large as what the game had used, not as the chip, and once it is settled no notes say who wrote it.
+    // Wrapping at its size would write a 64 KB game's later records over its first ones
+    m_wrap = (uint32_t)m_chosen;
     Rebuild();
     m_written = m_continued = !m_writes.empty();
     if (m_new) m_begun = m_writes;
@@ -191,7 +195,9 @@ uint32_t NdsSaveChip::Address(Kind kind, uint8_t command, const std::vector<uint
 uint8_t& NdsSaveChip::At(Kind kind, uint32_t address)
 {
     std::vector<uint8_t>& m = m_memory[kind];
-    address &= kLargest - 1;
+    // (a chip of known size wraps behind its end, as melonDS 068ef39 does: src/NDSCart/CartRetail.cpp, SRAMAddr & (SRAMLength-1).
+    // Like melonDS, a write across a page isn't wrapped inside the page: no game does that, and no byte is lost either way)
+    address &= (m_wrap && KindOf(m_wrap) == kind ? m_wrap : kLargest) - 1;
     if (kind == kWide && address >= m.size()) m.resize(std::bit_ceil(address + 1), 0xFF);   // (as large as it is used)
     return m[address & (m.size() - 1)];
 }
@@ -288,8 +294,9 @@ void NdsSaveChip::ApplyTo(Kind kind, const Write& w)
         to = clears ? to & w.sent[i] : w.sent[i];
     }
     if (w.sent.size() <= first) return;
-    const uint32_t at = address & (kLargest - 1), end = at + (uint32_t)w.sent.size() - first;
-    m_used[kind] = std::max(m_used[kind], end);
+    const uint32_t size = m_wrap && KindOf(m_wrap) == kind ? m_wrap : kLargest;
+    const uint32_t at = address & (size - 1), end = at + (uint32_t)w.sent.size() - first;
+    m_used[kind] = std::max(m_used[kind], std::min(end, size));
     if (!m_new) return;
     m_third[kind] |= w.sent[first] != 0;
     Cover(kind, at, end);

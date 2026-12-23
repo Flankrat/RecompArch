@@ -150,7 +150,10 @@ static void OwnSaves(std::mt19937& r)
             for (int i = 0; i < 10; i++) g.Read(r() % (area / length) * length, length);
             for (uint32_t i = r() % 3; i; i--)
             {
-                g.Write(r() % (area / length) * length, Noise(r, length), r() & 1);
+                // (one after another: in one call's arguments the order would be the compiler's)
+                const uint32_t at = r() % (area / length) * length;
+                const Bytes data = Noise(r, length);
+                g.Write(at, data, r() & 1);
                 h.Write();
                 Check(h.disk == g.real || (mostlyEmpty && !h.chip.Sure() && h.disk == old), what + ": wrong bytes in a save that was right");
             }
@@ -225,7 +228,8 @@ static void NewGames(std::mt19937& r)
                 const uint32_t length = one ? always : 1 + r() % most, at = r() % (kind.size - length);
                 if (r() & 1) g.Read(at, length);
                 if (h.chip.WantsRestart()) h.chip.Restarted();
-                g.Write(at, Noise(r, length), r() & 1);
+                const Bytes data = Noise(r, length);
+                g.Write(at, data, r() & 1);
                 h.Write();
                 const bool right = Same(h.chip.File(), g.real);
                 ever |= h.chip.Sure() && !right;
@@ -346,7 +350,69 @@ static void NextStarts()
                     }
                     games++, wrong += everWrong;
                 }
+    // (telling the player is the last way out, not a pass: every one of these games finds its save)
+    Check(told == 0, std::to_string(told) + " new games with gaps didn't find their save at a next start");
     std::printf("save chip: %d new games with gaps, four starts each: %d didn't find their save and the player was told (%d with a copy); %d had a file laid out for another kind, which the game reads all the same; %d guesses after the first start, %d started over\n", games, told, copies, wrong, guesses, again);
+}
+
+// 128 KB, two records of 15 bytes at 0 and 256. Read with two address bytes, they are blocks at 1 and 2 that tear each
+// other, and the first data byte is always 0: only that rules the wrong kind out, for its 16-byte lengths get more
+// points than 15 (from the review of #95: without the rule 160 of NextStarts' games didn't find their save)
+static void TornRecords()
+{
+    const Kind& k128 = kKinds[4];
+    for (int style = 0; style < 8; style++)
+    {
+        Records g{ k128, 15, 2, 256, 0, style, {} };
+        Host h{ Bytes() };
+        Bytes real(k128.size, 0xFF);
+        int value = 0;
+        g.Save(h.chip, real, value);
+        for (int i = 0; i < 2; i++) g.Save(h.chip, real, ++value), h.Write();
+        h.Again();
+        bool there = g.Load(h.chip);
+        if (h.chip.WantsRestart()) h.chip.Restarted(), there = g.Load(h.chip);
+        Check(there, "two records of 15 bytes at 0 and 256 on 128 KB, style " + std::to_string(style) + ": not found at the next start");
+    }
+}
+
+// The size the player chose: behind its end the chip wraps to 0, as on the cartridge (and in melonDS). A save file alone
+// says nothing of the chip's size (RecompArch's own for a new game is as large as what it used): there the file grows
+static void Wrapping(std::mt19937& r)
+{
+    const Kind &k8 = kKinds[1], &k128 = kKinds[4];
+    for (const Kind* kind : { &k8, &k128 })
+    {
+        const uint32_t past = kind->size + 0x10;   // (8 KB: 2 address bytes, 0x2010; 128 KB: 3, 0x20010)
+        const Bytes data{ 9, 8, 7, 6 };
+        for (const size_t chosen : { (size_t)0, (size_t)kind->size })
+        {
+            const Bytes old = Noise(r, kind->size);
+            Host h(old, chosen);
+            Game g{ *kind, h.chip, old };
+            g.One(6), g.Send(2, past, data, nullptr);
+            h.Write();
+            const std::string what = std::string(kind->name) + ", written behind the end" + (chosen ? " (chosen)" : "");
+            Bytes want = old;
+            if (chosen) std::copy(data.begin(), data.end(), want.begin() + 0x10);
+            else want.resize(std::max<size_t>(h.disk.size(), past + 4), 0xFF), std::copy(data.begin(), data.end(), want.begin() + past);
+            Check(h.disk == want, what + (chosen ? ": not wrapped to 0x10" : ": the save isn't kept with the write behind it"));
+            Bytes got;
+            g.Send(3, chosen ? 0x10 : past, Bytes(4), &got);
+            Check(got == data, what + ": read back wrongly");
+        }
+    }
+    {   // a new game's 8 KB file, made by RecompArch: a later write at 0x3000 is a larger chip's, nothing wraps over the save
+        Host h{ Bytes() };
+        Records g{ kKinds[3], 16, 8, 32, 0, 0, {} };
+        Bytes real(kKinds[3].size, 0xFF);
+        for (int i = 0; i < 3; i++) g.Save(h.chip, real, i), h.Write();
+        h.Again();
+        Game more{ kKinds[3], h.chip, real };
+        more.Write(0x3000, Bytes(16, 0x42));
+        h.Write();
+        Check(Same(NdsSaveChip(h.disk, h.notes, kKinds[3].size).File(), more.real), "a new game's own file wrapped at its size");
+    }
 }
 
 // Commands that contradict the save, one by one
@@ -404,7 +470,8 @@ static void Contradictions(std::mt19937& r)
         Game g{ k128, h.chip, old };
         for (int i = 0; i < 60; i++)
         {
-            g.Write(r() % 100 * 200, Noise(r, 1 + r() % 200));
+            const uint32_t at = r() % 100 * 200;
+            g.Write(at, Noise(r, 1 + r() % 200));
             if (i % 9 == 8) h.Write(), h.Again();
         }
         Check(h.chip.File() == g.real, "a filled-up save of 128 KB taken for flash");
@@ -507,7 +574,11 @@ int NdsSave_Test(int& checks)
                     g.Write(kind.size / 2, Noise(r, block), style & 1);
                     g.Write(kind.size - 64, Noise(r, 64), style & 1);
                     g.Read(kind.size / 2, block);
-                    for (int i = 0; i < 6; i++) g.Write(r() % (kind.size / 4 - 16) * 4, Noise(r, 4 + r() % 12 * 4), true);
+                    for (int i = 0; i < 6; i++)
+                    {
+                        const uint32_t at = r() % (kind.size / 4 - 16) * 4;
+                        g.Write(at, Noise(r, 4 + r() % 12 * 4), true);
+                    }
                     if (!chip.WantsRestart()) break;
                     Check(!go && start == 2 && chip.File() == file, what + ": a restart that isn't due, or that touched the save");
                     chip.Restarted();
@@ -546,7 +617,9 @@ int NdsSave_Test(int& checks)
     FilledUp(r);
     NewGames(r);
     NextStarts();
+    TornRecords();
     Contradictions(r);
+    Wrapping(r);
 
     for (const size_t s : { 1, 511, 513, 8191, 8193, 8192 + 122, 16 << 10, 70000, 2 << 20, 4 << 20 }) Check(!NdsSaveChip::KnownSize(s), "no such chip: " + std::to_string(s));
     checks += s_checks;
