@@ -179,6 +179,70 @@ class CheckTest(unittest.TestCase):
         self.assertTrue(status.startswith('failed '))
 
 
+class OutputFolderTest(unittest.TestCase):
+    """Where CMake's project puts the library: beside the build folder as always (another place would
+    build every player's game again), inside it only below a folder with a "%" in its name."""
+    def test_place(self):
+        work = os.path.join('games', 'Sonic', 'build')
+        self.assertEqual(build_xbox_code.output_folder(work, 'xbox'), os.path.join(work, 'xbox-out'))
+        self.assertEqual(build_xbox_code.output_folder(work, 'x360'), os.path.join(work, 'x360-out'))
+        work = os.path.join('100% games', 'Sonic', 'build')
+        for console in ('xbox', 'x360'):
+            self.assertEqual(os.path.dirname(build_xbox_code.output_folder(work, console)),
+                             os.path.join(work, f'{console}-build'))
+
+    def build(self, work, game):
+        """A whole run of the script for Windows (on any computer) with stand-ins for the tools: "CMake"
+        notes the folder the configure command gives it for the library and "compiles" one into it, as
+        cores/<console>/game.cmake does. Returns the build folder and that folder."""
+        recipe, _ = build_xbox_code.find_recipe(game)
+        console = 'x360' if recipe['core'] == 'core_x360' else 'xbox'
+        install, out = os.path.join(work, '..', 'game'), os.path.join(work, '..', 'game_code', 'lib.dll')
+        release = os.path.join(install, recipe['releases'][0]['id'])
+        os.makedirs(release)
+        with open(os.path.join(release, 'default.xex' if console == 'x360' else 'default.xbe'), 'w') as f:
+            f.write('made up')
+        told = {}
+
+        def run(_, cmd, env, text, cwd=None):
+            if '-B' in cmd:
+                told['build'] = cmd[cmd.index('-B') + 1]
+                told['out'] = next(c.split('=', 1)[1] for c in cmd if c.startswith(f'-DRECOMP_{console.upper()}_OUT_DIR='))
+                os.makedirs(told['build'], exist_ok=True)
+            elif '--out-root' in cmd:   # (cores/xbox/generate.py)
+                os.makedirs(os.path.join(cmd[cmd.index('--out-root') + 1], game))
+            elif '--build' in cmd:
+                made = os.path.join(told['out'], recipe['app_name'])
+                os.makedirs(made)
+                with open(os.path.join(made, f'recomparch_{console}.dll'), 'w') as f:
+                    f.write('library of ' + game)
+            return True
+
+        fake = os.path.join(work, 'no tools')
+        with mock.patch.multiple(build_xbox_code, WINDOWS=True, find_windows_tool=lambda n: n, find_mingw=lambda: fake,
+                                 find_llvm=lambda: fake, find_rexglue_sdk=lambda: fake, find_xboxrecomp=lambda: fake,
+                                 compiler_names=lambda llvm, w: (fake, [], [])), \
+                mock.patch.object(build_xbox_code.Build, 'run', run), mock.patch('xbox_code_inputs.Inputs'):
+            self.assertEqual(build_xbox_code.main(['--game', game, '--out', out, '--work', work, '--install', install,
+                                                   '--status', os.path.join(work, 'status'),
+                                                   '--progress', os.path.join(work, 'progress')]), 0)
+        with open(out) as f:
+            self.assertEqual(f.read(), 'library of ' + game)
+        return os.path.normpath(told['build']), os.path.normpath(told['out'])
+
+    def test_used_by_the_build(self):
+        # the folder CMake is told, and the one the finished library is then taken from: both places
+        with tempfile.TemporaryDirectory() as d:
+            for game, console in (('sonicriders', 'xbox'), ('freeriders', 'x360')):
+                for name in ('plain', '100% games'):
+                    with self.subTest(game=game, folder=name):
+                        work = os.path.join(d, name, game, 'build')
+                        os.makedirs(work)
+                        bld, out = self.build(work, game)
+                        self.assertEqual(bld, os.path.join(work, f'{console}-build'))
+                        self.assertEqual(out, os.path.join(bld, 'out') if '%' in name else os.path.join(work, f'{console}-out'))
+
+
 class InstallLibraryTest(unittest.TestCase):
     """The finished library is MOVED into game_code/ (no second copy in <work>/<console>-out/), as a
     GameCube/Wii build keeps its library only there (DESIGN.md "Build files like GC/Wii")."""
