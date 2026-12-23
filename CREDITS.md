@@ -366,6 +366,17 @@ the flags of INIR and its kin while they repeat (`z80_block_again` in `runtime/z
 [MAME](https://github.com/mamedev/mame)'s `z80.cpp` by Juergen Buchmueller (BSD-3-Clause; its text is in the file). Checked
 with [SingleStepTests/z80](https://github.com/SingleStepTests/z80) (MIT), which isn't part of the repository.
 
+### NEC V810 (in development, `tools/v810/`, `runtime/v810/`)
+
+The V810 front end (the Virtual Boy's processor) is written for RecompArch; no emulator code is in it. Not in a release
+yet: only `recomparch_v810_test` uses it. What an instruction does follows the *Virtual Boy Sacred Tech Scroll* by Guy
+Perfect. Three things it leaves open were settled by reading two emulators, and the comments name the places: how a float
+result of zero sets the flags and where a bit search stops
+([Beetle VB](https://github.com/libretro/beetle-vb-libretro), that is Mednafen's Virtual Boy with David Tucker's V810,
+GPL-2.0-or-later), the same search and the time bit strings take ([MAME](https://www.mamedev.org/)'s V810 by Tomasz Slanina
+and Angelo Salese, BSD-3-Clause, which quotes NEC's tables). That an overflowing float result keeps its exponent less 192
+follows Mednafen too. The finished front end was compared with both, instruction by instruction, outside the repository.
+
 ## Game patches (recipes)
 
 - **[Slippi](https://slippi.gg)**: Melee's game options are Slippi's Gecko codes, from

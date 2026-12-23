@@ -267,6 +267,9 @@ jobs:
       - name: recomparch_gamedll_test
         run: out/recomparch_gamedll_test
 
+      - name: recomparch_v810_test
+        run: out/recomparch_v810_test
+
       - name: recomparch_m68k_test
         run: out/recomparch_m68k_test
 
