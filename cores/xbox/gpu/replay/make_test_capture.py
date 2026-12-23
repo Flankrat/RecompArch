@@ -5,6 +5,7 @@ a checked texture on a tilted quad drawn by a vertex program, a blended triangle
 stencil-masked quad, a render target used as a texture, and a texture drawn small, with its mip levels in
 other colours, and a square whose texel is found by two dot products, and a
 2D copy of the picture, part of which is drawn beside it, and a
+square whose vertices, surface, 2D copy and texture all lie in RAM's first mirror, one whose palette does, and a
 square drawn into a surface of 5:5:5 bits and from there into the picture. A visibility test counts a quad of 60x40 pixels half behind another (GET_REPORT at 80B00000:
 the count is at 80B00008). With --lines also points, lines, a strip and a loop, which the software
 rasteriser leaves out. With --odd each frame starts with batches no game should send (addresses outside the
@@ -24,7 +25,9 @@ u32 = lambda *v: out.extend(struct.pack('<%dI' % len(v), *v))
 f2u = lambda f: struct.unpack('<I', struct.pack('<f', f))[0]
 FB, ZB, TEX, VB, RT, REPORT, MIP, ONE, COPY, FIVE = 0x80100000, 0x80400000, 0x80800000, 0x80900000, 0x80A00000, 0x80B00000, 0x04B10000, 0x80B20000, 0x80C00000, 0x80E00000
 P = 0x7FFFFFFF
-# (MIP is named by RAM's first mirror, as a game names a texture in its heap)
+# named by RAM's first mirror, as MmGetPhysicalAddress names memory from a game's heap: MIP above and these
+VERTS2, RT2, COPY2, PALETTE = 0x04920000, 0x04E40000, 0x04E80000, 0x04EC0000
+VERTS3, INDICES = 0x80930000, 0x80940000
 
 
 def page(va, data):
@@ -70,6 +73,13 @@ LINES = len(verts)
 verts += [V(20.5 + 30 * k, 20.5, .01 * Z, 1, 0xFFFFFF00, 0, 0) for k in range(4)] + [V(20, 60 + 10 * k + .5, .01 * Z, 1, 0xFF00FF00, 0, 0) if s == 0 else V(120, 60 + 10 * k + .5, .01 * Z, 1, 0xFF00FF00, 0, 0) for k in range(3) for s in range(2)]
 verts += [V(20, 100.5, .01 * Z, 1, 0xFF00FFFF, 0, 0), V(60, 130.5, .01 * Z, 1, 0xFF00FFFF, 0, 0), V(100, 100.5, .01 * Z, 1, 0xFF00FFFF, 0, 0), V(140, 130.5, .01 * Z, 1, 0xFF00FFFF, 0, 0)]
 page(VB, b''.join(verts))
+page(VERTS2, b''.join(V(x, y, .1 * Z, 1, 0xFFE0A020, 0, 0) for x, y in ((0, 0), (64, 0), (64, 64), (0, 64)))
+     + b''.join(V(300 + x, 42 + y, .1 * Z, 1, 0xFFFFFFFF, x, y) for x, y in ((0, 0), (12, 0), (12, 12), (0, 12))))
+page(RT2, bytes(64 * 256))
+page(COPY2, bytes(64 * 256))
+page(PALETTE, struct.pack('<I', 0xFF8040C0) * 256)
+page(INDICES, bytes(64))
+page(VERTS3, b''.join(V(330 + 12 * x, 42 + 12 * y, .1 * Z, 1, 0xFFFFFFFF, x, y) for x, y in ((0, 0), (1, 0), (1, 1), (0, 1))))
 prog = [mov(0, 0), mov(3, 3), mov(9, 9), mov(10, 10), mov(11, 11, 1)]
 u32(ord('V'))
 for i in range(192):
@@ -122,6 +132,13 @@ for frame in range(2):
     m += [(0x200, 640 << 16), (0x204, 480 << 16), (0x358, 0x01010101), (0x364, 0x205), (0x378, 0x1E00)] + texture(RT, 128, 128, 512, 3) + quad(7) + [(0x32C, 0)]
     # 64 texels on 16 pixels: level 2, which is blue (the rasteriser shows level 0, red)
     m += texture(MIP, 64, 64, 256) + [(0x1B04, 0x07 << 8 | 7 << 16 | 6 << 20 | 6 << 24), (0x1B14, 2 << 24 | 4 << 16), (0x1B0C, 0x4003FFC0)] + quad(15)
+    # by RAM's first mirror: a square drawn into a surface there, copied to another place there, and drawn from the copy
+    verts_at = lambda va: [(0x1720, va & P), (0x172C, (va & P) + 16), (0x1744, (va & P) + 20)]
+    m += verts_at(VERTS2) + surface(RT2, 64, 64, 256) + [(0x1E70, 0), (0xAC0, 4 << 24 | 0x20 << 16), (0x260, 0x18 << 24 | 0x30 << 16)] + quad(0)
+    m += [(3 << 16 | 0x300, 0xA), (3 << 16 | 0x304, 256 << 16 | 256), (3 << 16 | 0x308, RT2 & P), (3 << 16 | 0x30C, COPY2 & P), (2 << 16 | 0x300, 0), (2 << 16 | 0x304, 0), (2 << 16 | 0x308, 64 << 16 | 64)]
+    m += surface(FB, 640, 480, 2560) + texture(COPY2, 64, 64, 256, 3) + [(0x1E70, 1), (0xAC0, 8 << 24 | 0x20 << 16)] + quad(4)
+    m += verts_at(VERTS3) + texture(INDICES, 8, 8, 8, 3) + [(0x1B20, PALETTE), (0x1B04, 0x0B << 8 | 1 << 16 | 3 << 20 | 3 << 24)] + quad(0)
+    m += verts_at(VB) + [(0xAC0, 8 << 24 | 4 << 16), (0x260, 0x18 << 24 | 0x14 << 16)]
     # stage 1 multiplies (10.5, 0, 0) with stage 0's colour, stage 2 (20.5, 0, 0): texel (10, 20) of the checked texture
     at = lambda s, tex: [(r + 64 * s, v) for r, v in texture(tex, 64, 64, 256, 3)]
     m += at(0, ONE) + at(2, TEX) + [(0x1E70, 1 | 17 << 5 | 9 << 10), (0x1E74, 0x11), (0x1E78, 0), (0xAC0, 0xA << 24 | 0x20 << 16), (0x260, 0x1A << 24 | 0x30 << 16)]

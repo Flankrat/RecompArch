@@ -4,9 +4,9 @@ products (SHADER_STAGE_PROGRAM: DOT_PRODUCT, then DOT_ST) read zero. Each multip
 colour an earlier stage read (stage 1: stage 0's; later stages: SHADER_OTHER_STAGE_INPUT), taken from 0..1 to
 -1..1 as SET_DOT_RGBMAPPING says; the two results are where the second stage's texture is read. Sonic Riders'
 Egg Factory bends a copy of the picture with it: the heat haze. A raw back end gets the two registers.
-Only with RecompArch's graphics-card renderer (nv2a_console_fixes, patch 0021); without it nothing changes.
+Only when the host asks for it (nv2a_console_fixes, patch 0021); without it nothing changes.
 diff --git a/src/kernel/nv2a_backend.h b/src/kernel/nv2a_backend.h
-index 81d4908..728fd4c 100644
+index 621b209..e6ecb35 100644
 --- a/src/kernel/nv2a_backend.h
 +++ b/src/kernel/nv2a_backend.h
 @@ -169,6 +169,7 @@ typedef struct {
@@ -18,10 +18,10 @@ index 81d4908..728fd4c 100644
  typedef struct {
      void (*clear)(const Nv2aRawTarget *t, uint32_t flags);
 diff --git a/src/kernel/nv2a_pb_exec.c b/src/kernel/nv2a_pb_exec.c
-index 29e0b5f..88485b4 100644
+index 170caa2..1d93c50 100644
 --- a/src/kernel/nv2a_pb_exec.c
 +++ b/src/kernel/nv2a_pb_exec.c
-@@ -2661,6 +2661,30 @@ static int rc_stage_fetch(int st, const float c[4], const float *cx,
+@@ -2676,6 +2676,30 @@ static int rc_stage_fetch(int st, const float c[4], const float *cx,
      }
  }
  
@@ -52,7 +52,7 @@ index 29e0b5f..88485b4 100644
  /* The fixed-function fog unit, per vertex, from the program's oFog.x
   * (xemu vsh.c). Fog disabled reads as factor 1: no fog. */
  static float fog_factor(float d)
-@@ -2817,7 +2841,7 @@ static void xf_rows(const XfTri *T, int y0, int step, XfCount *cnt)
+@@ -2832,7 +2856,7 @@ static void xf_rows(const XfTri *T, int y0, int step, XfCount *cnt)
                          col[k] = l0 * va->d0[k] + l1 * vb->d0[k] + l2 * vc->d0[k];
                      pw = l0 * T->iw[0] + l1 * T->iw[1] + l2 * T->iw[2];
                      if (T->use_rc) {
@@ -61,7 +61,7 @@ index 29e0b5f..88485b4 100644
                          int st, j, keep = 1;
                          for (k = 0; k < 4; k++)
                              d1[k] = l0 * va->d1[k] + l1 * vb->d1[k] + l2 * vc->d1[k];
-@@ -2832,6 +2856,18 @@ static void xf_rows(const XfTri *T, int y0, int step, XfCount *cnt)
+@@ -2847,6 +2871,18 @@ static void xf_rows(const XfTri *T, int y0, int step, XfCount *cnt)
                              for (j = 0; j < 4; j++)
                                  tc[j] = (l0 * T->stc[0][st][j] + l1 * T->stc[1][st][j]
                                         + l2 * T->stc[2][st][j]) / pw;
@@ -80,7 +80,7 @@ index 29e0b5f..88485b4 100644
                              if (aniso) {
                                  /* The same coordinate one pixel right and one
                                   * down: the difference is the gradient. */
-@@ -3854,6 +3890,8 @@ static void raw_batch(void)
+@@ -3869,6 +3905,8 @@ static void raw_batch(void)
      b.aa_sx = aa_scale_x();
      b.aa_sy = aa_scale_y();
      b.count_pixels = s_gpu.zpass_enable != 0;

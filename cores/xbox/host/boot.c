@@ -330,7 +330,7 @@ typedef struct MCPXAPUState MCPXAPUState;
 extern MCPXAPUState *mcpx_apu_init_standalone(uint8_t *ram_ptr);
 extern MCPXAPUState *g_apu_state;
 extern void mcpx_apu_dsp_ep_window(void *window);   /* (toolkit patch 0024) */
-extern int nv2a_console_fixes;   /* (0021) 1 with the graphics-card renderer */
+extern int nv2a_console_fixes;   /* (0021) 1: what patches 0022 to 0029 put right is on */
 void xbox_OhciInit(void);   /* xboxrecomp src/usb/ohci.h: the USB host controller model */
 
 static LONG CALLBACK veh_handler(PEXCEPTION_POINTERS ep)
