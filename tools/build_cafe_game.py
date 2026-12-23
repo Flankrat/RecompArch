@@ -2,8 +2,10 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 """Makes a Wii U game ready to play: a folder the Wii U library (runtime/cafe/cafe_family.cpp) runs.
 
-  python tools/build_cafe_game.py <game.rpx | its code folder> --out <folder> [--content <the game's content folder>]
-      [--llvm <folder with clang and lld>] [--jobs N]
+  python tools/build_cafe_game.py <game.rpx | its code folder | a decrypted game's folder> --out <folder>
+      [--content <the game's content folder>] [--llvm <folder with clang and lld>] [--jobs N]
+  An encrypted game (.wud, .wux, a title folder with title.tmd): add --installer <recomparch_wiiu_install>
+      [--key-file <the player's Wii U key file>]; it is installed into <out>/game first, then built.
   RecompArch.exe --family recomparch_wiiu.dll <folder>/cafe_image.bin
 
 Written to the folder: cafe_image.bin, cafe_code.dll (Linux: .so), content (a copy), and build, which holds
@@ -32,6 +34,35 @@ def link(game):
         return rpx.link([rpx.Module(f.read(), os.path.basename(game))])
 
 
+def subfolder(folder, name):
+    """folder/name in any case, or None"""
+    for entry in os.listdir(folder):
+        if entry.lower() == name and os.path.isdir(os.path.join(folder, entry)):
+            return os.path.join(folder, entry)
+    return None
+
+
+def unpack(options):
+    """The code folder (or .rpx) and the content folder to build from. A decrypted game's folder (with code/) gives
+    its code/ and content/; an encrypted game goes through the installer first (runtime/install/wiiu_plain.h), which
+    reads the key file itself: this script never sees a key."""
+    game = options.game
+    title = os.path.isdir(game) and not subfolder(game, 'code') and any(
+        name.lower() in ('title.tmd', 'tmd') for name in os.listdir(game))
+    image = os.path.isfile(game) and not game.lower().endswith(('.rpx', '.rpl'))
+    if options.installer and (title or image):
+        target = os.path.join(options.out, 'game')
+        if not os.path.isdir(target):
+            command = [options.installer, game, target] + (['--key-file', options.key_file] if options.key_file else [])
+            done = subprocess.run(command, capture_output=True, text=True)
+            if done.returncode:
+                sys.exit(f'build_cafe_game: {done.stdout.strip()}')
+        game = target
+    if os.path.isdir(game) and subfolder(game, 'code'):
+        return subfolder(game, 'code'), subfolder(game, 'content')
+    return game, None
+
+
 def main(arguments=None):
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument('game', help='the .rpx file, or the folder with it and its .rpl files')
@@ -39,7 +70,12 @@ def main(arguments=None):
     parser.add_argument('--content', help="the game's content folder")
     parser.add_argument('--llvm', help='folder with clang and lld')
     parser.add_argument('--jobs', type=int, help='compiles at the same time')
+    parser.add_argument('--installer', help='recomparch_wiiu_install, for a game that is still encrypted (a .wud, '
+                        '.wux or a title folder with title.tmd): it is installed into <out>/game first')
+    parser.add_argument('--key-file', help="the player's Wii U key file, passed on to the installer (its path only)")
     options = parser.parse_args(arguments)
+    options.game, content = unpack(options)
+    options.content = options.content or content
     generated = os.path.join(options.out, 'build', 'generated')
     os.makedirs(generated, exist_ok=True)
     try:
