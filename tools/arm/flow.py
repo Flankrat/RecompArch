@@ -160,7 +160,7 @@ class Program:
     functions: dict = field(default_factory=dict)   # (address, thumb) -> Function
     found_by: dict = field(default_factory=dict)    # (address, thumb) -> entry, call, table, pointer or gap
     without_code: set = field(default_factory=set)  # (address, thumb) that something calls, but no instruction is there
-    refused: set = field(default_factory=set)       # (address, thumb) that only a value points to: begins like a function, but
+    refused: set = field(default_factory=set)       # (address, thumb) that only a value or the exception table points to: begins like one, but
                                                     # not every path in it ends well; or all of it is code, but nothing in it ever
                                                     # ends. Not compiled. Data, or a fault of the finder
     missing: dict = field(default_factory=dict)     # (address, thumb) that code goes to, where instructions are,
@@ -182,6 +182,15 @@ def _writes(insn):
     """The registers an instruction writes, as a bit mask. Too many are as bad as too few: a register that
     holds a table's address would be forgotten, and its switch not understood"""
     return insn.writes
+
+
+def _moves_base(insn):
+    """Whether a load or store changes its base register"""
+    return insn.writeback if insn.op in ('LDRD', 'STRD') and insn.ext == 'v5te' else bool(getattr(insn, 'mem', None)) and insn.mem.writeback
+
+
+def _stores(insn):
+    return insn.op == 'STRD' if insn.ext == 'v5te' else bool(insn.mem) and insn.mem.store
 
 
 def _is_ordinary(insn):
@@ -276,6 +285,28 @@ class _Tracer:
             return (v >> amount | v << (32 - amount)) & M32
         return None
 
+    def access(self, i, at, thumb):
+        """Where a load or store goes -> (its lowest address, bytes, the base register afterwards or None), or None if that can't be told"""
+        base = self.reg(i.rn, at, thumb)
+        if base is None:
+            return None
+        if i.rn == PC and thumb:
+            base &= ~3
+        if i.ext == 'v5te':                         # LDRD, STRD
+            offset = i.imm if i.rm is None else self.reg(i.rm, at, thumb)
+            size, add, before = 8, i.up, i.pre
+        else:
+            m = i.mem
+            size, add, before = m.size * m.count, m.add, m.index
+            if i.reglist is not None or i.op in ('VLDM', 'VSTM'):
+                move = size if i.reglist is not None else i.imm
+                first = base + (4 if before and i.reglist is not None else 0) if add else base - move + (0 if before else 4)
+                return first & M32, size, base + (move if add else -move) & M32
+            # (rm is no offset in these: it's what is stored)
+            offset = 0 if m.exclusive or i.op in ('SWP', 'SWPB') else (i.imm or 0) if i.rm is None else self.operand(i, at, thumb)
+        moved = None if offset is None else base + (offset if add else -offset) & M32
+        return None if before and moved is None else (moved if before else base, size, moved)
+
     def step(self, i, at, thumb):
         """Runs one instruction whose condition holds. -> the address (and state) it jumps to, or None.
         ValueError: it goes somewhere unknown."""
@@ -351,9 +382,12 @@ class _Tracer:
             return isa.target_of(i, at, thumb)
         if i.flow and i.flow != 'exception':
             raise ValueError
+        reach = self.access(i, at, thumb) if _moves_base(i) else None
         for n in range(15):
             if _writes(i) >> n & 1:
                 self.r[n] = None
+        if reach:
+            self.r[i.rn] = reach[2]
         self.flags = None
         return None
 
@@ -1165,24 +1199,24 @@ def discover(image, entries, arch, pointers=True, gaps=True, hints=(), progress=
 
 
 def _find_written(program, finder):
-    """Words in constant code segments that the program writes to by a fixed address -> {address: {who}}"""
+    """Words in constant code segments that the program writes to by a fixed address -> {address: {who}}. Fixed: the registers of
+    the one function that writes tell it. An address handed over by a caller, or taken from data, isn't"""
     image, out = program.image, {}
     fixed = lambda v: v is not None and (s := image.segment(v)) is not None and s.code and s.constant
     for f in program.functions.values():
-        stores = [a for a, i in f.code.items() if getattr(i, 'mem', None) and i.mem.store and i.rn not in (None, PC, isa.SP)]
-        if not stores or not any(map(fixed, f.made)) and not any(fixed(image.read(a, 4)) for a in f.literals):
+        stores = [a for a, i in f.code.items() if _stores(i)]
+        if not stores:
             continue
         held = finder._constants(f)
+        t = _Tracer(image, program.arch)
         for a in stores:
-            i, r = f.code[a], held.get(a)
-            base = r and r[i.rn]
-            offset = 0 if not r or i.mem.index is False else i.imm or 0 if i.rm is None else r[i.rm] if not i.shift else None
-            if base is None or offset is None:
+            if a not in held:
                 continue
-            at = base + (offset if i.mem.add else -offset) & M32
-            size = i.mem.size * (i.mem.count or 1)
-            if i.op == 'STM' and not i.mem.add:
-                at -= size - 4
+            t.r = held[a]
+            reach = t.access(f.code[a], a, f.thumb)
+            if reach is None:
+                continue
+            at, size, _ = reach
             for word in range(at & ~3, at + size, 4):
                 if fixed(word):
                     out.setdefault(word, set()).add(a)
@@ -1190,13 +1224,14 @@ def _find_written(program, finder):
 
 
 def _borders(program, finder, starts):
-    """Functions, or what was refused as one, that met words which are no code, and in which the place right behind a call is
-    the known start of a function of the other state: that call never comes back -> {(address, thumb)}"""
+    """Functions that met words which are no code, or what was refused as one (it may have jumped to nowhere, too), and in which the
+    place right behind a call is the known start of a function of the other state: that call never comes back -> {(address, thumb)}"""
     out = set()
     for key in {key for key, f in program.functions.items() if f.bad} | program.refused:
         f = program.functions.get(key) or finder.walk(*key, starts[key[1]])
         for a, i in f.code.items():
-            if f.bad and a not in f.far and i.flow in ('call', 'callx', 'computed-call') and i.cond == ALWAYS and finder._is_start(starts[not f.thumb], a + i.size):
+            if (f.bad or key in program.refused) and a not in f.far and i.flow in ('call', 'callx', 'computed-call') and i.cond == ALWAYS and (
+                    finder._is_start(starts[not f.thumb], a + i.size)):
                 out.add((a + i.size, not f.thumb))
     return out
 
@@ -1285,6 +1320,9 @@ def _discover(image, entries, arch, pointers, gaps, hints, progress, borders):
             ways = [(thumb, f) for thumb, f in ways if f is not None]
             if ways:
                 add((address, next((thumb for thumb, f in ways if f.backs or any(i.flow == 'return' for i in f.code.values())), ways[0][0])), 'table')
+            elif not _filler_at(image, address):        # (zeros in front of the list look like more of its rows)
+                # Its last call may never come back, with a function of the other state behind it: _borders() looks at these
+                program.refused.add((address, 'THUMB' in arch and finder.begins(address, True) and not finder.begins(address, False)))
     settle()
     follow_labels()
 
