@@ -216,7 +216,12 @@ void Platform_Restart(bool skipLauncher, bool)
     // as soon as the AppImage's first process (this one) is gone.
     Gamepad_StopRumble();
     fflush(stdout);
+#ifdef __APPLE__
     execv(Platform_SelfPath().c_str(), argv.data());
+#else
+    // (not by its name: this still works when the file was replaced or deleted while it ran)
+    execv("/proc/self/exe", argv.data());
+#endif
     // execv only comes back on failure
     LOG_WARN("could not restart the program: {}", strerror(errno));
     Platform_Terminate(0);
