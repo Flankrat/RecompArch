@@ -7,7 +7,7 @@
 //
 // Memory: a Vita program sees plain memory only, never hardware, so its 4 GB are one reserved piece of the PC's address space
 // and an access is one addition. Where the program has no memory the piece has none either: a wrong address
-// faults, and the runtime's fault handler names it (guest address = host address - memory).
+// faults, and whoever runs the program names it (guest address = host address - memory; tools/vita_test/vita_run.cpp does).
 #include <cstdint>
 #include <cstring>
 
@@ -52,6 +52,7 @@ struct VitaCpu : ArmCtx
     uint32_t exclusiveBytes = 0;
     void CancelExclusive() { exclusive = false; }
 
+    int32_t givenAway = 0;          // ticks the thread didn't use because it lets others go first (YIELD)
     uint8_t* memory = nullptr;      // the host's address of the guest's address 0
     VitaHost* host = nullptr;
 };
@@ -90,6 +91,14 @@ inline bool Take(ArmCtx* c, uint32_t address, uint32_t bytes)
     Cpu(c).CancelExclusive();
     return mine;
 }
+// The thread lets others go first at the next place that looks. What it had left isn't time that passes: a program that asks
+// a thousand times and then gives up would else be out of time far too early
+inline void Yield(ArmCtx* c)
+{
+    if (c->ticks < 0) return;
+    Cpu(c).givenAway += c->ticks + 1;
+    c->ticks = -1;
+}
 }   // namespace code
 }   // namespace vita
 
@@ -110,8 +119,8 @@ inline bool Take(ArmCtx* c, uint32_t address, uint32_t bytes)
 #define ARM_EXCL_MARK(a, bytes) vita::code::Mark(c, (a), (bytes))
 #define ARM_EXCL_TAKE(a, bytes) vita::code::Take(c, (a), (bytes))
 #define ARM_EXCL_CLEAR() vita::code::Cpu(c).CancelExclusive()
-// YIELD, WFE, WFI: the thread waits for others, so its time is over at the next place that looks
-#define ARM_HINT(n) ((void)((n) <= 3 ? c->ticks = -1 : 0))
+// YIELD, WFE, WFI
+#define ARM_HINT(n) ((void)((n) <= 3 ? vita::code::Yield(c) : (void)0))
 // The only special register a program reads; what it may write there are memory barriers, and guest threads take turns
 #define ARM_CP15_READ(key) ((key) == 0xD03 ? vita::code::Cpu(c).threadLocal : 0u)
 #define ARM_CP15_WRITE(key, value) ((void)(value))

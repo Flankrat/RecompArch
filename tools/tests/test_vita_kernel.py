@@ -1,6 +1,6 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""Tests of runtime/vita/kernel: vita_threads.c (ours) is compiled for the Vita's processor, recompiled, and run by the
-kernel with threads, locks, semaphores and times. Skipped where clang can't build for ARM."""
+"""Tests of runtime/vita/kernel: vita_threads.c and vita_system.c (ours) are compiled for the Vita's processor, recompiled, and
+run by the kernel: threads, locks and times; hard cases of locks, files and folders, and buttons, touch and sound. Skipped where clang can't build for ARM."""
 import os
 import re
 import subprocess
@@ -15,7 +15,6 @@ from cxx_compiler import find_cxx  # noqa: E402
 from test_arm_v7_programs import read_elf  # noqa: E402
 
 RUNTIME = os.path.join(HERE, '..', '..', 'runtime')
-SOURCE = os.path.join(HERE, 'vita_threads.c')
 FLAGS = ['-std=c++20', '-O1', '-frounding-math', '-ffp-contract=off', '-I', RUNTIME]
 
 
@@ -35,19 +34,20 @@ class KernelTest(unittest.TestCase):
         cls.addClassCleanup(d.cleanup)
         cls.dir = d.name
         cls.shared = []
-        for source in (*(os.path.join(RUNTIME, 'vita', 'kernel', n) for n in ('vita_kernel.cpp', 'vita_functions.cpp', 'vita_memory.cpp')), os.path.join(RUNTIME, 'vita', 'cpu', 'vita_code.cpp'),
+        for source in (*(os.path.join(RUNTIME, 'vita', 'kernel', n) for n in ('vita_kernel.cpp', 'vita_functions.cpp', 'vita_files.cpp', 'vita_devices.cpp', 'vita_memory.cpp')), os.path.join(RUNTIME, 'vita', 'cpu', 'vita_code.cpp'),
                        *(os.path.join(RUNTIME, 'arm', n) for n in ('arm_functions.cpp', 'arm_vfp.cpp')), os.path.join(HERE, '..', 'vita_test', 'vita_run.cpp')):
             made = os.path.join(cls.dir, os.path.basename(source) + '.o')
             run([*cls.cxx, *FLAGS, '-c', source, '-o', made], source)
             cls.shared.append(made)
 
-    def program(self, options):
-        """-> the program's text"""
-        d = os.path.join(self.dir, re.sub(r'\W', '', options))
+    def program(self, name, options, player=None):
+        """-> the program's text. player: what vita_run's --input says. Each run gets an empty folder for its files"""
+        source = os.path.join(HERE, name + '.c')
+        d = os.path.join(self.dir, name + re.sub(r'\W', '', options))
         os.makedirs(os.path.join(d, 'memory'))
         elf = os.path.join(d, 'threads.elf')
         cc = [c for c in self.cxx if c != '--driver-mode=g++'] + ['-x', 'c']
-        r = subprocess.run([*cc, '--target=armv7a-none-eabihf', '-mcpu=cortex-a9', '-mfpu=neon', '-ffreestanding', '-nostdlib', '-fuse-ld=lld', '-w', *options.split(), SOURCE,
+        r = subprocess.run([*cc, '--target=armv7a-none-eabihf', '-mcpu=cortex-a9', '-mfpu=neon', '-ffreestanding', '-nostdlib', '-fuse-ld=lld', '-w', *options.split(), source,
                             '-Wl,--image-base=0x81000000,-e,start', '-o', elf], capture_output=True, text=True, errors='replace')
         if r.returncode and re.search(r'unable to create target|No available targets|invalid linker|unknown target', r.stderr):
             self.skipTest('this clang does not build for ARM')
@@ -56,7 +56,7 @@ class KernelTest(unittest.TestCase):
         program = flow.discover(flow.Image([flow.Segment(a, b, code=x, constant=c) for a, b, x, c in parts if b]), [(entry & ~1, bool(entry & 1))], isa.V7A)
         report = emit_functions.write(program, d, emit_functions.Options(header='vita/cpu/vita_code.h', name='vita_program', leaves=True))
         self.assertEqual((report.unknown, report.bad, report.missing), ([], [], []))
-        with open(SOURCE, encoding='utf-8') as f:
+        with open(source, encoding='utf-8') as f:
             names = re.findall(r'^SYSTEM\((0x\w+), (\w+)', f.read(), re.M)
         segments = []
         for n, (address, data, _, constant) in enumerate(parts):
@@ -70,21 +70,46 @@ class KernelTest(unittest.TestCase):
                     f'extern const VitaGame vita_game;\nconst VitaGame vita_game = {{segments, {len(segments)}, starts, 1, imports, {len(names)}}};\n')
         exe = os.path.join(d, 'threads.exe')
         run([*self.cxx, *FLAGS, '-w', os.path.join(d, 'game.cpp'), *(os.path.join(d, n) for n in report.files), *self.shared, '-o', exe], options)
-        texts = [subprocess.run([exe, os.path.join(d, 'memory')], capture_output=True, text=True, timeout=30).stdout for _ in range(3)]
+        with open(os.path.join(d, 'player.txt'), 'w', encoding='utf-8') as f:
+            f.write(player or '')
+        texts = []
+        for n in range(3):
+            folder = os.path.join(d, f'data{n}')
+            os.mkdir(folder)
+            texts.append(subprocess.run([exe, '--input', os.path.join(d, 'player.txt'), os.path.join(d, 'memory'), '', folder], capture_output=True, text=True, timeout=30).stdout)
+        self.last = [exe, os.path.join(d, 'memory')]
         self.assertEqual(len(set(texts)), 1, 'not the same in every run')       # (with the sum over who ran when)
         return texts[0]
 
     def test_threads(self):
         for options in ('-mthumb -O2', '-marm -O2', '-mthumb -O0'):
             with self.subTest(options):
-                lines = self.program(options).splitlines()
+                lines = self.program('vita_threads', options).splitlines()
                 self.assertEqual([line.split(':')[0] for line in lines[:4]], [f'worker {n}' for n in (1, 2, 3, 4)], lines)
                 for n, line in enumerate(lines[:4], 1):
                     self.assertEqual(int(line.split()[-1]) % 10, n + 4)         # its number, and the size of its argument
                 self.assertEqual(lines[4:8], ['shared 160, clashes 0, atomic 400', 'consumer 45, twice 80028021', 'late 80028005, left 0, took as long as asked',
                                               '[vita] not there yet: sceKernelNobodyHasThis'])
-                self.assertEqual(lines[8:11], ['spinner 77, try 80028141, not there', ' 2.50 text x 00000abc 78187493530 7   |', 'order abBAcC'])
+                self.assertEqual(lines[8:12], ['spinner 77, try 80028141, not there', ' 2.50 text x 00000abc 78187493530 7   |', 'order abBAcC', 'mark refused 1, left 7'])
                 self.assertRegex(lines[-1], r'^\[end: code 5, 0x0 picture \w+, \d+ switches, order \w+, \d+ us\]$')
+
+    def test_system(self):
+        player = 'pad 0 0\npad 9 4008 200 1 2 3\ntouch 0 0 1 100 5 6 2 100 700 800\n'
+        for options in ('-mthumb -O2', '-marm -O0'):
+            with self.subTest(options):
+                lines = self.program('vita_system', options, player).splitlines()
+                self.assertEqual(lines[:-3], [
+                    'behind one that gave up: 0 2 1', 'more urgent: 0 1', 'other priority: 0 0 1',
+                    *['heir 80028145 80028146'] * 3, 'too often 80028143, no time there 80020006', 'a thousand yields: short', 'stacks apart',
+                    'new 5, only new 80010011, still 5 first', 'folder: state 0 1000 10 0, open 80010015, remove 80010015 80010015', 'file: 2000 20 5',
+                    'folders 0 80010011 8001005a 0 0 8001000d', '[a 2000] [save 2000] [z 1000] 0', 'names: 9 refused, 4 taken, ',
+                    'start with 200 3, 0 not a beat apart, 2 touches, second at 700 800', 'sound: ten blocks in time, all in time, bad rate 80260008', ], lines)
+                self.assertRegex(lines[-2], r'^\[sound: 12 blocks, \w+\]$')
+                self.assertRegex(lines[-1], r'^\[end: code 0, ')
+                with tempfile.TemporaryDirectory() as folder:
+                    os.makedirs(os.path.join(folder, 'ux0', 'data', 'fault'))
+                    r = subprocess.run([*self.last[:1], '--input', os.path.join(os.path.dirname(self.last[0]), 'player.txt'), self.last[1], '', folder], capture_output=True, text=True, timeout=30)
+                self.assertEqual((r.returncode, r.stdout.splitlines()[-1]), (3, '[stopped: no memory at 12345678 (thread main)]'))
 
 
 if __name__ == '__main__':

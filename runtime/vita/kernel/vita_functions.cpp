@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-// The system functions a recompiled Vita program can call so far, by name. Written from VitaSDK's public headers and
+// The system functions a recompiled Vita program can call so far, by name (files: vita_files.cpp, picture's beat, input and sound: vita_devices.cpp). Written from VitaSDK's public headers and
 // from what its samples and its C library expect. A function that isn't here says so once in the console's text and returns an error.
 #include <algorithm>
 #include <cstring>
@@ -16,7 +16,6 @@ using C = VitaCpu;
 using Object = K::Object;
 using Thread = K::Thread;
 
-constexpr uint32_t kNoFile = 0x80010002, kBadFile = 0x80010009, kNoAccess = 0x8001000D, kBadArgument = 0x80010016;    // 0x80010000 + errno
 constexpr uint32_t kUnixTime = 1766000000;      // the clock begins here: the same in every run
 
 // Arguments: r0 to r3, then the stack
@@ -41,9 +40,14 @@ std::string Format(K& k, const C& c, const std::string& format, int next)
         }
         if (i >= format.size()) break;
         const char kind = format[i];
-        char text[512];
+        char text[512] = "";
         if (kind == '%') { out += '%'; continue; }
-        if (spec.size() > 24) return out;       // (no width a real program asks for)
+        if (spec.size() > 24) return out;
+        for (size_t at = 1, number = 0; at < spec.size(); at++)     // no width and no precision over 511: that is all there is room for
+        {
+            number = spec[at] >= '0' && spec[at] <= '9' ? number * 10 + (size_t)(spec[at] - '0') : 0;
+            if (number > 511) return out;
+        }
         if (std::strchr("diuxXoc", kind) && longs < 2) std::snprintf(text, sizeof text, (spec + kind).c_str(), Arg(k, c, next++));
         else if (std::strchr("diuxXo", kind)) std::snprintf(text, sizeof text, (spec + "ll" + kind).c_str(), (unsigned long long)wide());
         else if (std::strchr("fFeEgGaA", kind))
@@ -129,7 +133,7 @@ uint32_t CreateMutex(K& k, C& c)
     const int count = (int)c.r[2];
     if (count < 0 || (count > 1 && !(c.r[1] & 2))) return kErrorIllegalCount;
     Object& o = k.NewObject(Object::Mutex, k.memory.Text(c.r[0], 31), c.r[1]);
-    if (count) o.owner = &k.Current(), o.count = count;
+    if (count) o.owner = k.Current().id, o.count = count;
     return (uint32_t)o.id;
 }
 template <bool Try> uint32_t LockMutex(K& k, C& c)
@@ -158,7 +162,7 @@ uint32_t CreateLight(K& k, C& c)
     if (!k.memory.Has(c.r[0], 32)) return kErrorIllegalAddress;
     if (count < 0 || (count > 1 && !(c.r[2] & 2))) return kErrorIllegalCount;
     Object& o = k.NewObject(Object::LightMutex, k.memory.Text(c.r[1], 31), c.r[2]);
-    if (count) o.owner = &k.Current(), o.count = count;
+    if (count) o.owner = k.Current().id, o.count = count;
     k.lightMutexes[c.r[0]] = o.id;
     return 0;
 }
@@ -235,6 +239,12 @@ uint32_t FreeBlock(K& k, C& c)
 {
     const auto it = k.Sys().blocks.find((int)c.r[0]);
     if (it == k.Sys().blocks.end()) return kErrorBlock;
+    auto& sys = k.Sys();
+    if (sys.picture.base - it->second.base < it->second.size)       // what is shown goes with it
+    {
+        if (sys.gone) sys.gone(sys.picture);
+        sys.picture = {};
+    }
     k.memory.Take(it->second.base, it->second.size);
     k.Sys().blocks.erase(it);
     return 0;
@@ -245,158 +255,6 @@ uint32_t FindBlock(K& k, C& c)
         if (c.r[0] - b.base < b.size) return (uint32_t)id;
     return kErrorBlock;
 }
-
-// ---- files ----
-// "ux0:data/x" -> a file below the player's folder for it. "" for a path that would leave that folder, or a device there is no folder for
-std::string HostPath(K& k, const std::string& path)
-{
-    const size_t colon = path.find(':');
-    const std::string device = colon == std::string::npos ? "" : path.substr(0, colon);
-    const std::string& root = device == "app0" ? k.Sys().gameFolder : k.Sys().dataFolder;
-    if (device.empty() || root.empty() || device.find_first_not_of("abcdefghijklmnopqrstuvwxyz0123456789") != std::string::npos) return "";
-    std::string out = device == "app0" ? root : root + "/" + device, part;
-    for (const char ch : path.substr(colon + 1) + "/")
-    {
-        if ((unsigned char)ch < 32 || std::strchr("\\:*?\"<>|", ch)) return "";
-        if (ch != '/') { part += ch; continue; }
-        if (!part.empty() && part.back() == '.' && part != ".") return "";      // "..", and names Windows would shorten
-        if (!part.empty() && part != ".") out += "/" + part;
-        part.clear();
-    }
-    return out;
-}
-uint32_t Open(K& k, C& c)
-{
-    const std::string path = k.memory.Text(c.r[0], 1024);
-    const uint32_t flags = c.r[1];
-    auto& sys = k.Sys();
-    if (path.rfind("tty", 0) == 0)
-    {
-        sys.files[sys.nextFile] = {nullptr, true, false};
-        return (uint32_t)sys.nextFile++;
-    }
-    const std::string host = HostPath(k, path);
-    if (host.empty()) return kNoFile;
-    const bool write = flags & 2;
-    if (write && path.rfind("app0:", 0) == 0) return kNoAccess;             // the game's own files stay as they are
-    FILE* f = flags & 0x400 && write ? nullptr : std::fopen(host.c_str(), write ? "r+b" : "rb");
-    if (!f && write && flags & 0x600)
-    {
-        if (!(flags & 0x200))                                               // (emptied, but only if it is there)
-        {
-            f = std::fopen(host.c_str(), "rb");
-            if (!f) return kNoFile;
-            std::fclose(f);
-        }
-        f = std::fopen(host.c_str(), "w+b");
-    }
-    if (!f) return kNoFile;
-    sys.files[sys.nextFile] = {f, false, (flags & 0x100) != 0};
-    return (uint32_t)sys.nextFile++;
-}
-K::System::File* FileOf(K& k, uint32_t id)
-{
-    const auto it = k.Sys().files.find((int)id);
-    return it == k.Sys().files.end() ? nullptr : &it->second;
-}
-uint32_t Close(K& k, C& c)
-{
-    auto* f = FileOf(k, c.r[0]);
-    if (!f) return kBadFile;
-    if (f->host) std::fclose(f->host);
-    k.Sys().files.erase((int)c.r[0]);
-    return 0;
-}
-uint32_t Write(K& k, C& c)
-{
-    const uint32_t size = c.r[2];
-    const void* from = size ? k.memory.At(c.r[1], size) : "";
-    if (!from) return kErrorIllegalAddress;
-    auto* f = FileOf(k, c.r[0]);
-    if (c.r[0] == 1 || c.r[0] == 2 || (f && f->console))
-    {
-        k.Sys().Say(std::string((const char*)from, size));
-        return size;
-    }
-    if (!f) return kBadFile;
-    std::fseek(f->host, 0, f->append ? SEEK_END : SEEK_CUR);        // (C wants a seek between reading and writing)
-    return (uint32_t)std::fwrite(from, 1, size, f->host);
-}
-uint32_t Read(K& k, C& c)
-{
-    const uint32_t size = c.r[2];
-    if (!size) return 0;
-    void* to = k.memory.At(c.r[1], size);
-    if (!to) return kErrorIllegalAddress;
-    auto* f = FileOf(k, c.r[0]);
-    if (!f && c.r[0] > 2) return kBadFile;
-    if (!f || !f->host) return 0;
-    std::fseek(f->host, 0, SEEK_CUR);
-    return (uint32_t)std::fread(to, 1, size, f->host);
-}
-int64_t Seek(K& k, uint32_t id, int64_t to, uint32_t from)
-{
-    auto* f = FileOf(k, id);
-    if (!f || !f->host) return (int64_t)(int32_t)kBadFile;
-    if (from > 2 || std::fseek(f->host, (long)to, from == 0 ? SEEK_SET : from == 1 ? SEEK_CUR : SEEK_END)) return (int64_t)(int32_t)kBadArgument;
-    return std::ftell(f->host);
-}
-uint32_t Seek64(K& k, C& c)
-{
-    const int64_t at = Seek(k, c.r[0], (int64_t)((uint64_t)c.r[3] << 32 | c.r[2]), Arg(k, c, 4));
-    c.r[1] = (uint32_t)((uint64_t)at >> 32);
-    return (uint32_t)at;
-}
-uint32_t Seek32(K& k, C& c) { return (uint32_t)Seek(k, c.r[0], (int32_t)c.r[1], c.r[2]); }
-uint32_t Remove(K& k, C& c)
-{
-    const std::string path = k.memory.Text(c.r[0], 1024), host = HostPath(k, path);
-    if (path.rfind("app0:", 0) == 0) return kNoAccess;
-    return !host.empty() && !std::remove(host.c_str()) ? 0 : kNoFile;
-}
-uint32_t FileState(K& k, uint32_t to, FILE* f)
-{
-    uint8_t* s = (uint8_t*)k.memory.At(to, 88);
-    if (!s) return kErrorIllegalAddress;
-    std::memset(s, 0, 88);
-    const uint32_t mode = f ? 0x21B6 : 0x4000 | 0x1B6;          // a file that may be read and written, or a device
-    int64_t size = 0;
-    if (f)
-    {
-        const long at = std::ftell(f);
-        std::fseek(f, 0, SEEK_END);
-        size = std::ftell(f);
-        std::fseek(f, at, SEEK_SET);
-    }
-    std::memcpy(s, &mode, 4);
-    std::memcpy(s + 8, &size, 8);
-    return 0;
-}
-uint32_t State(K& k, C& c)
-{
-    const std::string host = HostPath(k, k.memory.Text(c.r[0], 1024));
-    FILE* f = host.empty() ? nullptr : std::fopen(host.c_str(), "rb");
-    if (!f) return kNoFile;
-    const uint32_t result = FileState(k, c.r[1], f);
-    std::fclose(f);
-    return result;
-}
-uint32_t StateByFile(K& k, C& c)
-{
-    auto* f = FileOf(k, c.r[0]);
-    if (!f && c.r[0] > 2) return kBadFile;
-    return FileState(k, c.r[1], f ? f->host : nullptr);
-}
-uint32_t Sync(K& k, C& c)
-{
-    auto* f = FileOf(k, c.r[0]);
-    if (!f) return kBadFile;
-    if (f->host) std::fflush(f->host);
-    return 0;
-}
-uint32_t Stdin(K&, C&) { return 0; }
-uint32_t Stdout(K&, C&) { return 1; }
-uint32_t Stderr(K&, C&) { return 2; }
 
 // ---- time ----
 uint32_t ProcessTimeLow(K& k, C&) { return (uint32_t)k.Now(); }
@@ -411,11 +269,11 @@ uint32_t TimeOfDay(K& k, C& c)
     return 0;
 }
 
-// ---- picture and buttons ----
+// ---- picture ----
 uint32_t SetFrameBuffer(K& k, C& c)
 {
     auto& p = k.Sys().picture;
-    p = {};
+    K::System::Picture next;
     if (c.r[0])
     {
         uint32_t v[6];      // SceDisplayFrameBuf: its size, base, pitch, format, width, height
@@ -425,15 +283,17 @@ uint32_t SetFrameBuffer(K& k, C& c)
         if (v[1])
         {
             if (v[4] > 960 || v[5] > 544 || v[2] < v[4] || v[2] > 0x1000 || !v[5] || !k.memory.Has(v[1], 4 * v[2] * v[5])) return kErrorInvalidArgument;
-            p = {v[1], v[2], v[3], v[4], v[5]};
+            next = {v[1], v[2], v[3], v[4], v[5]};
         }
     }
+    if (p.base && p.base != next.base && k.Sys().gone) k.Sys().gone(p);
+    p = next;
+    k.Sys().pictureBeat = k.Cycles() / K::kBeat;
     if (k.Sys().show) k.Sys().show(p);
     return 0;
 }
 
-struct Named { std::string_view name; uint32_t (*function)(K&, C&); };
-constexpr Named kFunctions[] = {
+constexpr VitaNamed kFunctions[] = {
     {"sceKernelExitProcess", ExitProcess}, {"sceClibPrintf", ClibPrintf}, {"sceClibStrnlen", ClibStrnlen},
     {"sceKernelCreateThread", CreateThread}, {"sceKernelStartThread", StartThread}, {"sceKernelExitThread", ExitThread},
     {"sceKernelExitDeleteThread", ExitDeleteThread}, {"sceKernelDeleteThread", DeleteThread}, {"sceKernelWaitThreadEnd", WaitThreadEnd},
@@ -447,9 +307,6 @@ constexpr Named kFunctions[] = {
     {"sceKernelCreateSema", CreateSemaphore}, {"sceKernelWaitSema", WaitSemaphore<false>}, {"sceKernelPollSema", WaitSemaphore<true>},
     {"sceKernelSignalSema", SignalSemaphore}, {"sceKernelDeleteSema", DeleteSemaphore},
     {"sceKernelAllocMemBlock", AllocBlock}, {"sceKernelGetMemBlockBase", BlockBase}, {"sceKernelFreeMemBlock", FreeBlock}, {"sceKernelFindMemBlockByAddr", FindBlock},
-    {"sceIoOpen", Open}, {"sceIoClose", Close}, {"sceIoWrite", Write}, {"sceIoRead", Read}, {"sceIoLseek", Seek64}, {"sceIoLseek32", Seek32},
-    {"sceIoRemove", Remove}, {"sceIoGetstat", State}, {"sceIoGetstatByFd", StateByFile}, {"sceIoSyncByFd", Sync},
-    {"sceKernelGetStdin", Stdin}, {"sceKernelGetStdout", Stdout}, {"sceKernelGetStderr", Stderr},
     {"sceKernelGetProcessTimeLow", ProcessTimeLow}, {"sceKernelGetProcessTimeWide", ProcessTimeWide}, {"sceKernelGetSystemTimeWide", ProcessTimeWide}, {"sceKernelLibcGettimeofday", TimeOfDay},
     {"sceDisplaySetFrameBuf", SetFrameBuffer}, {"_sceDisplaySetFrameBuf", SetFrameBuffer},
 };
@@ -457,8 +314,9 @@ constexpr Named kFunctions[] = {
 
 VitaKernel::Function VitaKernel::FindFunction(const char* name)
 {
-    for (const Named& f : kFunctions)
-        if (f.name == name) return f.function;
+    for (const std::span<const VitaNamed> list : {std::span<const VitaNamed>(kFunctions), VitaFiles(), VitaDevices()})
+        for (const VitaNamed& f : list)
+            if (f.name == name) return f.function;
     return nullptr;
 }
 }   // namespace vita

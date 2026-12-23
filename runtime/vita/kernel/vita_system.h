@@ -5,7 +5,10 @@
 #include <cstdio>
 #include <functional>
 #include <map>
+#include <span>
 #include <string>
+#include <string_view>
+#include <vector>
 
 #include "vita_kernel.h"
 
@@ -15,8 +18,26 @@ struct VitaKernel::System
 {
     struct Block { std::string name; uint32_t base = 0, size = 0; };
     struct File { FILE* host = nullptr; bool console = false, append = false; };
+    struct Folder
+    {
+        struct Entry { std::string name; bool folder; int64_t size; };
+        std::vector<Entry> names;                       // as it was when it was opened
+        size_t next = 0;
+    };
     // As the program gave it: 4 bytes a pixel (red first), pitch in pixels. base 0: nothing is shown
     struct Picture { uint32_t base = 0, pitch = 0, format = 0, width = 0, height = 0; };
+
+    // What a host answers when it is asked for the buttons, touches and movement of one beat of the screen (VitaKernel::kBeat).
+    // It may be asked more than once for the same beat and has to say the same again
+    struct Pad { uint32_t buttons = 0; uint8_t lx = 128, ly = 128, rx = 128, ry = 128; };     // SCE_CTRL_ bits; sticks: 0 left and up, 255 right and down
+    struct Touch { uint8_t id = 0, force = 128; int16_t x = 0, y = 0; };                      // 1920 x 1088
+    struct Motion { float acceleration[3] = {0, 0, -1}, rotation[3] = {0, 0, 0}, turn[4] = {0, 0, 0, 1}; };    // in g; radians a second; a quaternion
+    struct Sound
+    {
+        int type = 0, rate = 48000, channels = 2, volume[2] = {32768, 32768};
+        uint32_t frames = 0;                            // in one block
+        uint64_t end = 0, lastBegins = 0;               // when all it was given is through; when the last block begins
+    };
 
     ~System()
     {
@@ -27,10 +48,26 @@ struct VitaKernel::System
 
     std::function<void(const std::string&)> say;        // text the program or the system writes to the console
     std::function<void(const Picture&)> show;           // a new picture is to be shown
+    std::function<void(const Picture&)> gone;           // it is taken away again, or replaced: the last look at what the program drew
+    std::function<Pad(uint64_t beat)> pad;
+    std::function<std::vector<Touch>(int surface, uint64_t beat)> touch;                    // 0 the screen, 1 the back
+    std::function<Motion(uint64_t beat)> motion;
+    std::function<void(int port, const Sound&, const int16_t* samples)> play;               // one block, channels side by side
     std::string gameFolder, dataFolder;                 // app0: and everything else. Empty: no such files
     std::map<int, Block> blocks;
     std::map<int, File> files;
+    std::map<int, Folder> folders;
     Picture picture;
+    uint64_t pictureBeat = 0;                           // when it was given
+    uint64_t padRead = 0;                               // the last beat sceCtrlRead gave
+    uint32_t padMode = 0;
+    bool touchOn[2] = {}, touchForce[2] = {}, motionOn = false;
+    uint32_t motionCount = 0, motionSettings[4] = {}, motionAngle = 0x40A00000;        // (5.0: assumed)
+    std::map<int, Sound> sounds;
     int nextId = 0x101, nextFile = 3;
 };
+
+struct VitaNamed { std::string_view name; uint32_t (*function)(VitaKernel&, VitaCpu&); };
+std::span<const VitaNamed> VitaFiles();                 // vita_files.cpp
+std::span<const VitaNamed> VitaDevices();               // vita_devices.cpp
 }   // namespace vita

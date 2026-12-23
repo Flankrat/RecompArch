@@ -51,18 +51,24 @@ bool VitaMemory::Give(uint32_t address, uint32_t size)
 #else
     if (mprotect(m_base + start, end - start, PROT_READ | PROT_WRITE)) return false;
 #endif
-    m_pieces[start] = (uint32_t)(end - start);
+    m_pieces[start] = {(uint32_t)(end - start), false};
+    return true;
+}
+bool VitaMemory::Bar(uint32_t address)
+{
+    if (address & (kPage - 1) || address < 0x10000 || (uint64_t)address + kPage > kEnd || Find(address, address + kPage, kPage, kPage) != address) return false;
+    m_pieces[address] = {kPage, true};
     return true;
 }
 void VitaMemory::Take(uint32_t address, uint32_t size)
 {
     const auto it = m_pieces.find(address & ~(kPage - 1));
-    if (it == m_pieces.end() || it->second != PagesUp((uint64_t)address + size) - it->first) return;
+    if (it == m_pieces.end() || it->second.size != PagesUp((uint64_t)address + size) - it->first) return;
 #ifdef _WIN32
-    VirtualFree(m_base + it->first, it->second, MEM_DECOMMIT);
+    if (!it->second.barred) VirtualFree(m_base + it->first, it->second.size, MEM_DECOMMIT);
 #else
     // (mapped anew: that also gives the memory back and leaves zeros for the next one)
-    mmap(m_base + it->first, it->second, PROT_NONE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE | MAP_FIXED, -1, 0);
+    if (!it->second.barred) mmap(m_base + it->first, it->second.size, PROT_NONE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE | MAP_FIXED, -1, 0);
 #endif
     m_pieces.erase(it);
 }
@@ -74,9 +80,9 @@ uint32_t VitaMemory::Find(uint32_t low, uint32_t high, uint32_t size, uint32_t a
     if (it != m_pieces.begin()) --it;
     for (; it != m_pieces.end(); ++it)
     {
-        if ((uint64_t)it->first + it->second <= at) continue;
+        if ((uint64_t)it->first + it->second.size <= at) continue;
         if (at + size <= it->first) break;
-        at = ((uint64_t)it->first + it->second + align - 1) & ~(uint64_t)(align - 1);
+        at = ((uint64_t)it->first + it->second.size + align - 1) & ~(uint64_t)(align - 1);
     }
     return at + size <= high ? (uint32_t)at : 0;
 }
@@ -89,8 +95,8 @@ bool VitaMemory::Has(uint32_t address, uint32_t size) const
     if (it == m_pieces.begin()) return false;
     for (--it; it != m_pieces.end() && it->first <= at; ++it)       // (a range may go over pieces that lie side by side)
     {
-        const uint64_t last = (uint64_t)it->first + it->second;
-        if (last <= at) return false;
+        const uint64_t last = (uint64_t)it->first + it->second.size;
+        if (last <= at || it->second.barred) return false;
         if (end <= last) return true;
         at = last;
     }

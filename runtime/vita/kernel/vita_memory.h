@@ -21,6 +21,7 @@ public:
 
     uint8_t* Base() const { return m_base; }                    // the host's address of address 0
     bool Give(uint32_t address, uint32_t size);                 // zeroed memory for these pages. False: no memory, or not the program's to have
+    bool Bar(uint32_t address);                                 // this page is nobody's: not found, not given, a fault for whoever touches it
     void Take(uint32_t address, uint32_t size);                 // and away again
     // The first free place in [low, high), or 0. align: a power of two, a page at least
     uint32_t Find(uint32_t low, uint32_t high, uint32_t size, uint32_t align) const;
@@ -43,6 +44,7 @@ public:
 
 private:
     uint8_t* m_base = nullptr;
-    std::map<uint32_t, uint32_t> m_pieces;      // start -> size, whole pages, never touching each other's bytes
+    struct Piece { uint32_t size; bool barred; };
+    std::map<uint32_t, Piece> m_pieces;         // by their start, whole pages, never touching each other's bytes
 };
 }   // namespace vita

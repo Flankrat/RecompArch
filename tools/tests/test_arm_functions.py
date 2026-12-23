@@ -652,6 +652,21 @@ class ArmFunctions(unittest.TestCase):
         self.assertEqual(program.functions[0x1020, False].doors, {0x1028})
         self.assertIn(0x102C, program.functions[0x1020, False].code)
 
+    def test_exception_table_names_a_thumb_function(self):
+        """The list doesn't say ARM or Thumb. The second of these Thumb functions, read as ARM, is a call into data, and behind it is no instruction:
+        that passed for a call that never comes back (four functions of a C++ program for the Vita)"""
+        code = bytearray(0x40)
+        code[0:4] = bytes.fromhex('00b500bd')                                       # 1000: push {lr}; pop {pc}
+        code[0x10:0x18] = bytes.fromhex('020000eb00007047')                         # 1010: movs r2, r0; add.w r0, r0, r0; bx lr. As ARM: bl 1020
+        code[0x18:0x40] = bytes.fromhex('ffffffff') * 10
+        prel = lambda to, at: to - at & 0x7FFFFFFF
+        rows = [w for k, f in enumerate((0x1000, 0x1010, 0x1018, 0x101C, 0x1040)) for w in (prel(f, 0x2000 + 8 * k), 1)]
+        image = flow.Image([flow.Segment(0x1000, bytes(code), code=True), flow.Segment(0x2000, b''.join(w.to_bytes(4, 'little') for w in rows), constant=True)])
+        program = flow.discover(image, [(0x1000, True)], isa.V7A, pointers=False, gaps=False)
+        self.assertIn((0x1010, True), program.functions)
+        self.assertNotIn((0x1010, False), program.functions)
+        self.assertEqual([f.bad for f in program.functions.values() if f.bad], [])
+
     def test_hints(self):
         """What a relocation table points to: functions nobody calls, and places inside known ones"""
         code = arm_words(0x1000, 0xE3A00001, 0xE12FFF1E,                    # mov r0, #1; bx lr

@@ -970,10 +970,10 @@ class Finder:
         return f
 
     @staticmethod
-    def _ends(f):
+    def _ends(f, lost=True):
         """Something in it returns or leaves (a run of data that happens to decode rarely does). A call that never
-        comes back is an end too: a thread's function, or one that switches to another stack for good"""
-        return bool(f.tails or f.falls or f.lost) or any(i.flow in ('return', 'computed') for i in f.code.values())
+        comes back is an end too (lost): a thread's function, or one that switches to another stack for good"""
+        return bool(f.tails or f.falls or lost and f.lost) or any(i.flow in ('return', 'computed') for i in f.code.values())
 
 
 def discover(image, entries, arch, pointers=True, gaps=True, hints=(), progress=None):
@@ -1055,10 +1055,12 @@ def discover(image, entries, arch, pointers=True, gaps=True, hints=(), progress=
     follow_labels()
     for address in tables.starts:
         if (address, False) not in program.found_by and (address, True) not in program.found_by:
-            for thumb in ((False, True) if 'THUMB' in arch and starts[True] else (False,)):
-                if finder.plausible(address, thumb, starts[thumb]) is not None:
-                    add((address, thumb), 'table')
-                    break
+            # The table doesn't say ARM or Thumb. Read the wrong way, a function's first word can be a call into nowhere with no
+            # instruction behind it, which passes for one that never comes back: a way that ends by itself goes first
+            ways = [(thumb, finder.plausible(address, thumb, starts[thumb])) for thumb in ((False, True) if 'THUMB' in arch and starts[True] else (False,))]
+            ways = [(thumb, f) for thumb, f in ways if f is not None]
+            if ways:
+                add((address, next((thumb for thumb, f in ways if finder._ends(f, lost=False)), ways[0][0])), 'table')
     settle()
     follow_labels()
 

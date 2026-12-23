@@ -17,6 +17,7 @@
 // Not there yet: callbacks, event flags, condition variables, message pipes, changing a thread's cores.
 #include <cstdint>
 #include <deque>
+#include <functional>
 #include <map>
 #include <memory>
 #include <string>
@@ -49,7 +50,7 @@ enum VitaError : uint32_t
     kErrorUnknownSemaphore = 0x80028101,
     kErrorSemaphoreZero = 0x80028102,
     kErrorSemaphoreFull = 0x80028103,
-    kErrorMutex = 0x80028140,               // a mutex; + 0x40: the same for a light one
+    kErrorMutex = 0x80028140,               // a mutex; + 0x40: the same for a light one. + 3: locked too often
     kErrorUnknownMutex = 0x80028141,
     kErrorUnknownLightMutex = 0x80028181,
 };
@@ -61,6 +62,7 @@ public:
     static constexpr uint64_t kCyclesPerUs = 333;       // what a game gets unless it asks for more; an instruction counts as one
     static constexpr uint64_t kSlice = 10000;           // how long one core goes before the next one's turn
     static constexpr uint64_t kWakeDelay = 1000;        // from a wake-up to the thread's start
+    static constexpr uint64_t kBeat = 333000000ull * 1001 / 60000;  // the screen's: 59.94 a second
     static constexpr uint64_t kNever = ~0ull;
     static constexpr uint32_t kThreadEnd = 0xFFFFFFF0;  // where a thread's function returns to. No program has code there
 
@@ -93,6 +95,7 @@ public:
         uint32_t late = 0;                  // what it is told then
         Object* waitsFor = nullptr;
         int asks = 0;                       // how much of a lock or semaphore it wants
+        std::function<void()> then;         // Waiting, and nobody woke it: done right before it goes on
         uint32_t timeLeft = 0;              // address of the time it was ready to wait, or 0
         int exitStatus = 0;
         int core = -1;
@@ -105,7 +108,7 @@ public:
         int id = 0;
         std::string name;
         bool byPriority = false, recursive = false;
-        Thread* owner = nullptr;
+        int owner = 0;                      // a thread's id, which nobody gets a second time (its place in the PC's memory would be)
         int count = 0, most = 0;
         std::deque<Thread*> waiting;        // as they came
     };
@@ -114,12 +117,15 @@ public:
     Thread& Current() { return *m_current; }
     Thread* FindThread(int id);             // 0: the current one
     uint64_t Now() const;                   // microseconds of the running core's clock
+    uint64_t Cycles() const { return m_cores[m_core].clock; }
+    bool HasEnded() const { return m_ended; }
     int NewThread(const std::string& name, uint32_t entry, int priority, uint32_t stackSize, uint32_t cores);
     uint32_t StartThread(Thread& t, uint32_t size, uint32_t argument);
     uint32_t DeleteThread(Thread& t);
     void ExitThread(int status, bool forget);
     void ExitProcess(int code);
     void Delay(uint64_t us);
+    void SleepUntil(uint64_t cycles, uint32_t result = 0, std::function<void()> then = nullptr);    // the running thread, until this moment of the clock
     uint32_t SetPriority(Thread& t, int priority);
 
     Object& NewObject(Object::Kind kind, const std::string& name, uint32_t attributes);

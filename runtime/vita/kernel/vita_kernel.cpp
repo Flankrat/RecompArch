@@ -2,7 +2,9 @@
 #include "vita_kernel.h"
 
 #include <algorithm>
+#include <climits>
 #include <cstdio>
+#include <utility>
 
 #include "vita_system.h"
 
@@ -142,8 +144,14 @@ void VitaKernel::Dispatch(int number, uint64_t start)
         {
             t->registers.r[0] = t->late;
             if (t->timeLeft) memory.Write<uint32_t>(t->timeLeft, 0);
-            if (t->waitsFor) std::erase(t->waitsFor->waiting, t);
-            t->waitsFor = nullptr;
+            Object* const o = std::exchange(t->waitsFor, nullptr);
+            t->timeLeft = 0;
+            if (o)                                  // it was in the way of those behind it, perhaps
+            {
+                std::erase(o->waiting, t);
+                Serve(*o);
+            }
+            if (t->then) std::exchange(t->then, nullptr)();
         }
         t->state = Thread::Running;
         t->core = number;
@@ -157,6 +165,7 @@ void VitaKernel::Dispatch(int number, uint64_t start)
     m_cpu.threadLocal = m_current->tls;
     m_cpu.CancelExclusive();
     m_cpu.leave = 0;
+    m_cpu.givenAway = 0;
     m_given = m_cpu.ticks = (int32_t)std::clamp<uint64_t>(NextInterest(number) - core.clock, 1, kSlice);
     bool arrived = false;
     try
@@ -165,6 +174,7 @@ void VitaKernel::Dispatch(int number, uint64_t start)
     }
     catch (const Stopped&)
     {
+        arm::vfp::LeaveHostFpu();       // (thrown from a system call, it has set the program's rounding again on its way)
         return;
     }
     PayTime();
@@ -188,8 +198,11 @@ void VitaKernel::Dispatch(int number, uint64_t start)
 
 void VitaKernel::PayTime()
 {
-    if (m_given > m_cpu.ticks) m_cores[m_core].clock += (uint64_t)((int64_t)m_given - m_cpu.ticks);
+    // (what a thread gave away with YIELD hasn't passed)
+    const int64_t took = (int64_t)m_given - m_cpu.ticks - m_cpu.givenAway;
+    if (took > 0) m_cores[m_core].clock += (uint64_t)took;
     m_given = m_cpu.ticks;
+    m_cpu.givenAway = 0;
 }
 void VitaKernel::TimeUp(VitaCpu& cpu)
 {
@@ -248,7 +261,8 @@ int VitaKernel::NewThread(const std::string& name, uint32_t entry, int priority,
     stackSize = (stackSize + VitaMemory::kPage - 1) & ~(VitaMemory::kPage - 1);
     // One page in front stays empty, so that a stack that grows too far hits nothing
     const uint32_t at = memory.Find(kStacks, kStacksEnd, stackSize + kTlsSize + VitaMemory::kPage, VitaMemory::kPage);
-    if (!at || !memory.Give(at + VitaMemory::kPage, stackSize + kTlsSize)) return (int)kErrorNoMemory;
+    if (!at || !memory.Bar(at)) return (int)kErrorNoMemory;
+    if (!memory.Give(at + VitaMemory::kPage, stackSize + kTlsSize)) return memory.Take(at, VitaMemory::kPage), (int)kErrorNoMemory;
     auto t = std::make_unique<Thread>();
     t->id = m_nextId;
     m_nextId += 2;
@@ -290,6 +304,7 @@ uint32_t VitaKernel::StartThread(Thread& t, uint32_t size, uint32_t argument)
 uint32_t VitaKernel::DeleteThread(Thread& t)
 {
     if (t.state != Thread::Dormant) return kErrorNotDormant;
+    memory.Take(t.stack - VitaMemory::kPage, VitaMemory::kPage);
     memory.Take(t.stack, t.stackSize + kTlsSize);
     if (const auto it = m_ends.find(&t); it != m_ends.end())
     {
@@ -337,6 +352,7 @@ uint32_t VitaKernel::SetPriority(Thread& t, int priority)
     if (priority >> 28 == 1) priority = 160 + (priority - 0x10000100);
     if (priority < 64 || priority > 191) return kErrorIllegalPriority;
     t.priority = priority;
+    if (t.waitsFor && t.waitsFor->byPriority) Serve(*t.waitsFor);       // somebody else may be first now
     if (t.state == Thread::Running && t.core == m_core && MoreUrgent(m_core)) m_cpu.leave = 1;
     return 0;
 }
@@ -344,6 +360,7 @@ uint32_t VitaKernel::SetPriority(Thread& t, int priority)
 // ---- waiting ----
 uint32_t VitaKernel::Wait(Object* o, int asks, uint32_t timeout, uint32_t late)
 {
+    if (timeout && !memory.Has(timeout, 4)) return kErrorIllegalAddress;
     Thread& t = *m_current;
     const uint64_t clock = m_cores[m_core].clock;
     t.state = Thread::Waiting;
@@ -351,7 +368,7 @@ uint32_t VitaKernel::Wait(Object* o, int asks, uint32_t timeout, uint32_t late)
     t.asks = asks;
     t.late = late;
     t.timeLeft = timeout;
-    t.readyAt = timeout && memory.Has(timeout, 4) ? clock + (uint64_t)memory.Read<uint32_t>(timeout) * kCyclesPerUs : kNever;
+    t.readyAt = timeout ? clock + (uint64_t)memory.Read<uint32_t>(timeout) * kCyclesPerUs : kNever;
     t.order = ++m_order;
     t.core = -1;
     if (o) o->waiting.push_back(&t);
@@ -372,6 +389,12 @@ void VitaKernel::Delay(uint64_t us)
 {
     Wait(nullptr, 0, 0, 0);
     m_current->readyAt = m_cores[m_core].clock + std::max<uint64_t>(us * kCyclesPerUs, 1);
+}
+void VitaKernel::SleepUntil(uint64_t cycles, uint32_t result, std::function<void()> then)
+{
+    Wait(nullptr, 0, 0, result);
+    m_current->readyAt = std::max(cycles, m_cores[m_core].clock + 1);
+    m_current->then = std::move(then);
 }
 
 VitaKernel::Object& VitaKernel::NewObject(Object::Kind kind, const std::string& name, uint32_t attributes)
@@ -400,7 +423,9 @@ uint32_t VitaKernel::DeleteObject(Object& o)
 }
 void VitaKernel::Serve(Object& o)
 {
-    // Give what is free to those who wait, in their order. Whoever wants more than there is holds up the ones behind
+    // Give what is free to those who wait, in their order. Whoever wants more than there is holds up the ones behind.
+    // To be called whenever something became free or the queue changed
+    if (o.kind == Object::ThreadEnd) return;
     while (!o.waiting.empty())
     {
         auto it = o.waiting.begin();
@@ -414,7 +439,7 @@ void VitaKernel::Serve(Object& o)
         else
         {
             if (o.owner) return;
-            o.owner = &t;
+            o.owner = t.id;
             o.count = t.asks;
         }
         Wake(t, 0);
@@ -424,15 +449,16 @@ uint32_t VitaKernel::Lock(Object& o, int count, uint32_t timeout, bool tryOnly)
 {
     const uint32_t error = kErrorMutex + (o.kind == Object::LightMutex ? 0x40 : 0);
     if (count <= 0 || (count > 1 && !o.recursive)) return kErrorIllegalCount;
-    if (o.owner == m_current)
+    if (o.owner == m_current->id)
     {
         if (!o.recursive) return error + 2;     // RECURSIVE
+        if (count > INT_MAX - o.count) return error + 3;    // LOCK_OVF
         o.count += count;
         return 0;
     }
     if (!o.owner)
     {
-        o.owner = m_current;
+        o.owner = m_current->id;
         o.count = count;
         return 0;
     }
@@ -442,18 +468,20 @@ uint32_t VitaKernel::Lock(Object& o, int count, uint32_t timeout, bool tryOnly)
 uint32_t VitaKernel::Unlock(Object& o, int count)
 {
     const uint32_t error = kErrorMutex + (o.kind == Object::LightMutex ? 0x40 : 0);
-    if (o.owner != m_current) return error + 6;     // NOT_OWNED
+    if (o.owner != m_current->id) return error + 6;     // NOT_OWNED
     if (count <= 0 || count > o.count) return error + 4;    // UNLOCK_UDF
     o.count -= count;
     if (o.count) return 0;
-    o.owner = nullptr;
+    o.owner = 0;
     Serve(o);
     return 0;
 }
 uint32_t VitaKernel::WaitSemaphore(Object& o, int count, uint32_t timeout, bool tryOnly)
 {
     if (count <= 0 || count > o.most) return kErrorIllegalCount;
-    if (o.count >= count && o.waiting.empty())
+    // Those who wait come first: all of them, or by priority the ones who are as urgent
+    const bool mine = std::none_of(o.waiting.begin(), o.waiting.end(), [&](const Thread* t) { return !o.byPriority || t->priority <= m_current->priority; });
+    if (o.count >= count && mine)
     {
         o.count -= count;
         return 0;

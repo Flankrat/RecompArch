@@ -22,6 +22,7 @@ SYSTEM(0x10F, sceKernelExitDeleteThread)
 
 static int g_mutex, g_items, g_shared, g_inside, g_clash, g_atomic;
 static volatile int g_seen, g_begun, g_place;
+static int g_marked;
 static char g_order[8];
 
 __attribute__((noinline)) static u32 work(u32 v, int n) { for (int i = 0; i < n; i++) v = v * 1664525u + 1013904223u + (v >> 7); return v; }
@@ -64,8 +65,15 @@ static int writer(u32 size, void* argument)
     g_order[g_place++] = (char)(letter - 32);
     return 0;
 }
+/* Has the word at `at` marked, sleeps, and only then writes: another thread was there in between, so the mark is gone and nothing is
+ * written. (Compiled for ARM: LDREX and STREX with a system call between them, which no compiler writes) */
+__attribute__((naked, target("arm"), noinline)) static int late_write(int* at, int value)
+{
+    __asm__("push {r4-r6, lr}\n mov r4, r0\n mov r5, r1\n ldrex r6, [r4]\n mov r0, #300\n bl sceKernelDelayThread\n strex r0, r5, [r4]\n pop {r4-r6, pc}");
+}
+static int marker(u32 size, void* argument) { (void)size; (void)argument; return late_write(&g_marked, 1); }
 /* (a Vita program has a list of the addresses it holds. This one has none, so its functions are named in a table) */
-__attribute__((used)) int (*const g_functions[])(u32, void*) = { worker, consumer, spinner, writer };
+__attribute__((used)) int (*const g_functions[])(u32, void*) = { worker, consumer, spinner, writer, marker };
 
 int start(void)
 {
@@ -112,6 +120,12 @@ int start(void)
     }
     for (int i = 0; i < 3; i++) sceKernelWaitThreadEnd(ids[i], 0, 0);
     sceClibPrintf("order %s\n", g_order);
+    const int m = sceKernelCreateThread("marker", marker, 0x10000100, 0x1000, 0, 0, 0);
+    sceKernelStartThread(m, 0, 0);
+    sceKernelDelayThread(100);
+    *(volatile int*)&g_marked = 7;
+    sceKernelWaitThreadEnd(m, &status, 0);
+    sceClibPrintf("mark refused %d, left %d\n", status, g_marked);
     sceKernelExitProcess(total >= 0 ? 5 : 6);
     return 0;
 }
