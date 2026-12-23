@@ -15,6 +15,7 @@
     You should have received a copy of the GNU General Public License along
     with melonDS. If not, see http://www.gnu.org/licenses/.
 */
+// Modified for RecompArch (Dec 2026): code compiled ahead of time can run in place of the interpreter.
 
 #ifndef ARMJIT_H
 #define ARMJIT_H
@@ -26,6 +27,7 @@
 #include "MemConstants.h"
 #include "Args.h"
 #include "ARMJIT_Memory.h"
+#include "../nds_code_hook.h"
 
 #ifdef JIT_ENABLED
 #include "JitBlock.h"
@@ -189,15 +191,23 @@ public:
     void InvalidateByAddr(u32) noexcept {}
     void CheckAndInvalidateWVRAM(int) noexcept {}
     void CheckAndInvalidateITCM() noexcept {}
-    void Reset() noexcept {}
+    void Reset() noexcept { if (Code) Code->Reset(); }
     void JitEnableWrite() noexcept {}
     void JitEnableExecute() noexcept {}
     void CompileBlock(ARM*) noexcept {}
     void ResetBlockCache() noexcept {}
-    template <u32, int>
-    void CheckAndInvalidate(u32 addr) noexcept {}
+    template <u32 num, int region>
+    void CheckAndInvalidate(u32 addr) noexcept
+    {
+        if (!Code) return;
+        if constexpr (region == ARMJIT_Memory::memregion_MainRAM) Code->Check(NdsCodeHook::kMain, addr & *Code->mainMask);
+        else if constexpr (region == ARMJIT_Memory::memregion_ITCM) Code->Check(NdsCodeHook::kItcm, addr & (ITCMPhysicalSize - 1));
+        else if constexpr (region == ARMJIT_Memory::memregion_WRAM7) Code->Check(NdsCodeHook::kWram7, addr & (ARM7WRAMSize - 1));
+        else if constexpr (region == ARMJIT_Memory::memregion_SharedWRAM) Code->WrittenShared(num, addr);
+    }
 
     ARMJIT_Memory Memory;
+    NdsCodeHook* Code = nullptr;   // RecompArch: the game's code, compiled ahead of time, if there is any
 };
 }
 #endif // JIT_ENABLED

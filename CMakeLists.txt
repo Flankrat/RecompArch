@@ -109,10 +109,12 @@ endforeach()
 # (the small consoles' games need no recipe: the hub plays them, runtime/install/rom_games.h)
 if(GAME_COUNT GREATER 1 AND NOT ANDROID)
     set(APP_HAS_gb true)
+    set(APP_HAS_nes true)
     set(APP_HAS_md true)
     set(APP_HAS_ps1 true)
 else()
     set(APP_HAS_gb false)
+    set(APP_HAS_nes false)
     set(APP_HAS_md false)
     set(APP_HAS_ps1 false)
 endif()
@@ -408,7 +410,9 @@ if(WIN32 OR LINUX)
         set(_psp_dec runtime/install/psp_decrypt)
         add_library(recomp_psp_decrypt STATIC ${_psp_dec}/ext/libkirk/kirk_engine.c ${_psp_dec}/ext/libkirk/AES.c
                     ${_psp_dec}/ext/libkirk/bn.c ${_psp_dec}/ext/libkirk/ec.c ${_psp_dec}/ext/libkirk/psp_sha1.cpp
-                    ${_psp_dec}/Core/ELF/PrxDecrypter.cpp)
+                    ${_psp_dec}/Core/ELF/PrxDecrypter.cpp
+                    # save data (runtime/install/psp_save_crypt.h): PPSSPP's sceChnnlsv.cpp and SavedataParam's crypto
+                    ${_psp_dec}/Core/HLE/sceChnnlsv.cpp ${_psp_dec}/Core/Dialog/SavedataCrypt.cpp)
         target_include_directories(recomp_psp_decrypt PRIVATE ${_psp_dec})
         if(MSVC_FRONTEND)
             target_compile_options(recomp_psp_decrypt PRIVATE $<$<COMPILE_LANGUAGE:CXX>:/EHsc> $<$<COMPILE_LANGUAGE:CXX>:/std:c++latest>
@@ -419,7 +423,8 @@ if(WIN32 OR LINUX)
         endif()
     endif()
     # (psp_npdrm: PSP downloaded games, JPCSP's steps with the keys removed; see runtime/install/psp_npdrm.h)
-    add_executable(recomparch_psp_key_test tools/psp_key_test/main.cpp runtime/install/psp_plain.cpp
+    add_executable(recomparch_psp_key_test tools/psp_key_test/main.cpp tools/psp_key_test/save_test.cpp
+                   runtime/install/psp_plain.cpp runtime/install/psp_save_crypt.cpp
                    tools/psp_key_test/npdrm_test.cpp runtime/install/psp_npdrm/npdrm.cpp
                    runtime/install/player_key_named.cpp runtime/install/player_key.cpp ${_key_test_sha1})
     target_include_directories(recomparch_psp_key_test PRIVATE runtime/install runtime)
@@ -436,6 +441,25 @@ if(WIN32 OR LINUX)
     set_target_properties(recomparch_psp_key_test PROPERTIES RUNTIME_OUTPUT_DIRECTORY ${RECOMP_OUT_DIR}
                                                              RUNTIME_OUTPUT_DIRECTORY_RELWITHDEBINFO ${RECOMP_OUT_DIR}
                                                              RUNTIME_OUTPUT_DIRECTORY_RELEASE ${RECOMP_OUT_DIR})
+    # recomparch_psp_save_check KEYFILE SAVEFOLDER [GAMEKEY]: checks a real PSP save against the save code with the
+    # player's own key file (tools/psp_save_check/main.cpp; prints results only). Built, not run, by CI: it needs real files.
+    if(RECOMP_PLAYER_KEYS)
+        add_executable(recomparch_psp_save_check tools/psp_save_check/main.cpp runtime/install/psp_save_crypt.cpp
+                       runtime/install/psp_plain.cpp runtime/install/player_key_named.cpp runtime/install/player_key.cpp
+                       ${_key_test_sha1})
+        target_include_directories(recomparch_psp_save_check PRIVATE runtime/install runtime)
+        target_link_libraries(recomparch_psp_save_check PRIVATE recomp_psp_decrypt)
+        if(WIN32)
+            target_link_libraries(recomparch_psp_save_check PRIVATE bcrypt)
+            target_compile_definitions(recomparch_psp_save_check PRIVATE NOMINMAX WIN32_LEAN_AND_MEAN _CRT_SECURE_NO_WARNINGS)
+        endif()
+        if(MSVC_FRONTEND)
+            target_compile_options(recomparch_psp_save_check PRIVATE /EHsc /std:c++latest /utf-8)
+        endif()
+        set_target_properties(recomparch_psp_save_check PROPERTIES RUNTIME_OUTPUT_DIRECTORY ${RECOMP_OUT_DIR}
+                                                                  RUNTIME_OUTPUT_DIRECTORY_RELWITHDEBINFO ${RECOMP_OUT_DIR}
+                                                                  RUNTIME_OUTPUT_DIRECTORY_RELEASE ${RECOMP_OUT_DIR})
+    endif()
     if(WIN32)
         target_compile_definitions(recomp_installer PUBLIC NOMINMAX WIN32_LEAN_AND_MEAN _CRT_SECURE_NO_WARNINGS)
         target_sources(recomp_installer PRIVATE runtime/platform/win32/sha1.cpp)
@@ -672,7 +696,7 @@ if(WIN32 OR LINUX)
     # runtime/kernel/core_pace.h) on a quiet and on a busy PC, with threads and guest memory of its
     # own (tools/cafe_test). CAFE_CHECKS: Cemu's debug assertions in the files that come from it
     file(GLOB_RECURSE RECOMP_CAFE_SOURCES CONFIGURE_DEPENDS runtime/cafe/*.cpp)
-    list(FILTER RECOMP_CAFE_SOURCES EXCLUDE REGEX "/runtime/cafe/cafe_(family|library)[.]cpp$")
+    list(FILTER RECOMP_CAFE_SOURCES EXCLUDE REGEX "/runtime/cafe/(cemu/|cafe_(family|library|graphics|vk_picture|shader_cache|surfaces|tiles)[.]cpp$)")
     if(WIN32)
         set(RECOMP_CAFE_FIBER runtime/platform/win32/fiber.cpp runtime/platform/win32/stack_reserve.cpp)
     else()
@@ -683,7 +707,7 @@ if(WIN32 OR LINUX)
     add_executable(recomparch_cafe_test tools/cafe_test/main.cpp ${RECOMP_CAFE_SOURCES}
                                         ${RECOMP_CAFE_INTERPRETER} ${RECOMP_CAFE_FIBER})
     target_include_directories(recomparch_cafe_test PRIVATE runtime)
-    target_compile_definitions(recomparch_cafe_test PRIVATE CAFE_CHECKS)
+    target_compile_definitions(recomparch_cafe_test PRIVATE CAFE_CHECKS CAFE_NO_GRAPHICS)
     # (Cemu writes the console's magic numbers as 'tHrD')
     target_compile_options(recomparch_cafe_test PRIVATE -Wno-multichar -Wno-invalid-offsetof)
     target_link_libraries(recomparch_cafe_test PRIVATE Threads::Threads)
@@ -1012,7 +1036,7 @@ if(WIN32 OR LINUX)
     # retro_mesen is missing when MesenCE's files couldn't be fetched (cmake/mesen.cmake warned): the test is left out
     if(Python3_FOUND AND TARGET retro_mesen)
         file(GLOB SNES_PARTS CONFIGURE_DEPENDS ${CMAKE_SOURCE_DIR}/tools/snes/*.py ${CMAKE_SOURCE_DIR}/tools/cpu8/*.py
-             ${CMAKE_SOURCE_DIR}/tools/w65816/*.py ${CMAKE_SOURCE_DIR}/tools/spc700/*.py)
+             ${CMAKE_SOURCE_DIR}/tools/w65816/*.py ${CMAKE_SOURCE_DIR}/tools/spc700/*.py ${CMAKE_SOURCE_DIR}/tools/gsu/*.py)
         add_custom_command(OUTPUT ${SNES_GEN}/machine_programs.inc
             COMMAND ${Python3_EXECUTABLE} ${CMAKE_SOURCE_DIR}/tools/snes_test/make_machine.py ${SNES_GEN}/machine_programs.inc
             DEPENDS ${CMAKE_SOURCE_DIR}/tools/snes_test/make_machine.py ${SNES_PARTS} VERBATIM)
@@ -1102,6 +1126,7 @@ if(WIN32 OR LINUX)
     # recomparch_m6502_test, recomparch_nes_test: the NES's 6502 (tools/m6502, runtime/m6502), checked as
     # recomparch_z80_test checks the Z80, and its cartridges: reading .nes files, recompiled code from
     # switched banks (tools/nes, runtime/nes)
+    find_package(Python3 3.10 REQUIRED COMPONENTS Interpreter)   # (the hub's NES has its processor written out by Python)
     if(Python3_FOUND)
         set(M6502_GEN ${CMAKE_BINARY_DIR}/m6502)
         file(MAKE_DIRECTORY ${M6502_GEN})
@@ -1132,7 +1157,17 @@ if(WIN32 OR LINUX)
         add_executable(recomparch_nes_machine_test tools/nes_test/machine_test.cpp ${M6502_GEN}/nes_machine_test.inc)
         target_include_directories(recomparch_nes_machine_test PRIVATE ${M6502_GEN})
         target_link_libraries(recomparch_nes_machine_test PRIVATE retro_mesen_nes)
-        foreach(test recomparch_m6502_test recomparch_nes_test recomparch_nes_machine_test)
+        # recomparch_nes_family_test: the NES family driven by a made-up hub
+        add_custom_command(OUTPUT ${M6502_GEN}/nes_family_game.inc
+            COMMAND ${Python3_EXECUTABLE} ${CMAKE_SOURCE_DIR}/tools/nes_test/make_machine.py --family ${M6502_GEN}/nes_family_game.inc
+            DEPENDS ${CMAKE_SOURCE_DIR}/tools/nes_test/make_machine.py VERBATIM)
+        add_executable(recomparch_nes_family_test tools/nes_test/family_main.cpp ${M6502_GEN}/nes_family_game.inc)
+        target_include_directories(recomparch_nes_family_test PRIVATE runtime ${M6502_GEN})
+        target_link_libraries(recomparch_nes_family_test PRIVATE recomp_nes)
+        if(NOT WIN32)
+            target_link_libraries(recomparch_nes_family_test PRIVATE pthread dl)
+        endif()
+        foreach(test recomparch_m6502_test recomparch_nes_test recomparch_nes_machine_test recomparch_nes_family_test)
             add_dependencies(${test} recomparch_m6502_interp)
             if(MSVC_FRONTEND)
                 target_compile_options(${test} PRIVATE /utf-8 $<$<COMPILE_LANGUAGE:CXX>:/EHsc> $<$<COMPILE_LANGUAGE:CXX>:/std:c++latest>)
@@ -1208,6 +1243,21 @@ if(WIN32 OR LINUX)
     include(cmake/nds.cmake)
     add_executable(recomparch_nds_test tools/nds_test/main.cpp tools/nds_test/save_test.cpp)
     target_link_libraries(recomparch_nds_test PRIVATE recomp_nds)
+    # its part "compiled code": the test programs' code compiled ahead of time by tools/nds_recomp.py
+    # (tools/nds_test/make_code.py, run when the build is configured); without Python the part is left out
+    find_package(Python3 3.10 COMPONENTS Interpreter)
+    if(Python3_FOUND)
+        set(NDS_TEST_CODE ${CMAKE_BINARY_DIR}/nds_test_code)
+        execute_process(COMMAND ${Python3_EXECUTABLE} ${CMAKE_SOURCE_DIR}/tools/nds_test/make_code.py --out ${NDS_TEST_CODE}
+                        OUTPUT_QUIET COMMAND_ERROR_IS_FATAL ANY)
+        set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS tools/nds_test/make_code.py tools/nds_test/programs.inc
+                     tools/nds_recomp.py tools/nds_rom.py)
+        file(GLOB_RECURSE NDS_TEST_CODE_CPP ${NDS_TEST_CODE}/*.cpp)
+        recomp_nds_code(recomp_nds_test_code ${NDS_TEST_CODE_CPP})
+        target_link_libraries(recomparch_nds_test PRIVATE recomp_nds_test_code)
+        target_include_directories(recomparch_nds_test PRIVATE ${NDS_TEST_CODE})
+        target_compile_definitions(recomparch_nds_test PRIVATE RECOMPARCH_NDS_TEST_CODE)
+    endif()
     if(MSVC_FRONTEND)
         target_compile_options(recomparch_nds_test PRIVATE /EHsc /utf-8 /std:c++latest)
     else()
@@ -2144,11 +2194,26 @@ target_include_directories(RecompArch PRIVATE ${CMAKE_BINARY_DIR}/gx)
 # Dolphin (its USE_MGBA is on for Android too)
 include(cmake/mgba.cmake)
 target_link_libraries(RecompArch PRIVATE mgba)
+if(NOT ANDROID)
+    # recomparch_gba_save_test: a GBA cartridge's save file, also on a disk that takes nothing more (tools/gba_save_test)
+    add_executable(recomparch_gba_save_test tools/gba_save_test/main.cpp runtime/hw/gba_save.cpp)
+    target_include_directories(recomparch_gba_save_test PRIVATE runtime)
+    target_compile_definitions(recomparch_gba_save_test PRIVATE RECOMP_HAS_MGBA)
+    target_link_libraries(recomparch_gba_save_test PRIVATE mgba)
+    if(MSVC_FRONTEND)
+        target_compile_options(recomparch_gba_save_test PRIVATE /EHsc /utf-8 /std:c++latest)
+    else()
+        target_link_options(recomparch_gba_save_test PRIVATE -static-libstdc++ -static-libgcc)
+    endif()
+    set_target_properties(recomparch_gba_save_test PROPERTIES RUNTIME_OUTPUT_DIRECTORY ${RECOMP_OUT_DIR}
+                                                     RUNTIME_OUTPUT_DIRECTORY_RELWITHDEBINFO ${RECOMP_OUT_DIR}
+                                                     RUNTIME_OUTPUT_DIRECTORY_RELEASE ${RECOMP_OUT_DIR})
+endif()
 # the Game Boy (runtime/gameboy, cmake/sameboy.cmake), the Genesis (runtime/retro_sega,
 # cmake/blastem.cmake) and the PlayStation (runtime/ps1, cmake/beetle-psx.cmake); not in the Android app yet
 if(NOT ANDROID)
     include(cmake/beetle-psx.cmake)
-    target_link_libraries(RecompArch PRIVATE recomp_gameboy recomp_genesis recomp_ps1)
+    target_link_libraries(RecompArch PRIVATE recomp_gameboy recomp_nes recomp_genesis recomp_ps1)
 endif()
 target_compile_definitions(RecompArch PRIVATE RECOMP_HAS_MGBA)
 # recomparch_gba_test: recompiled Game Boy Advance code (tools/gameboy/gba_recomp.py, runtime/gameboy/gba_exec.c)
@@ -2362,6 +2427,17 @@ if(RECOMP_BEETLE_PSX_LICENSE AND NOT ANDROID)
     add_custom_command(TARGET RecompArch POST_BUILD
         COMMAND ${CMAKE_COMMAND} -E copy ${RECOMP_BEETLE_PSX_LICENSE} ${RECOMP_OUT_DIR}/licenses/Beetle-PSX-COPYING.txt
         COMMAND ${CMAKE_COMMAND} -E copy ${CMAKE_SOURCE_DIR}/runtime/ps1/core/libretro-common-LICENSE.txt ${RECOMP_OUT_DIR}/licenses/
+        VERBATIM)
+endif()
+# The NES's (cmake/mesen_nes.cmake): MesenCE's licence (GPL-3.0) and where its source is, blip_buf's (LGPL-2.1; the same
+# library and text as melonDS's copy) and magic_enum's notice (MIT), likewise
+if(RECOMP_MESEN_LICENSE AND NOT ANDROID)
+    add_custom_command(TARGET RecompArch POST_BUILD
+        COMMAND ${CMAKE_COMMAND} -E make_directory ${RECOMP_OUT_DIR}/licenses
+        COMMAND ${CMAKE_COMMAND} -E copy ${RECOMP_MESEN_LICENSE} ${RECOMP_OUT_DIR}/licenses/MesenCE-LICENSE.txt
+        COMMAND ${CMAKE_COMMAND} -E copy ${CMAKE_SOURCE_DIR}/data/licenses/MesenCE-SOURCE.txt ${RECOMP_OUT_DIR}/licenses/
+        COMMAND ${CMAKE_COMMAND} -E copy ${CMAKE_SOURCE_DIR}/runtime/nds/melonds/blip-buf/license.txt ${RECOMP_OUT_DIR}/licenses/blip_buf-LICENSE.txt
+        COMMAND ${CMAKE_COMMAND} -E copy ${CMAKE_SOURCE_DIR}/data/licenses/magic_enum-LICENSE.txt ${RECOMP_OUT_DIR}/licenses/
         VERBATIM)
 endif()
 # libusb's licence (LGPL-2.1), likewise (cmake/libusb.cmake)
