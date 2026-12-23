@@ -22,7 +22,7 @@ constexpr uint32_t kTypeNone = 0, kTypeDisc = 1, kTypeHdd = 2, kTypeData = 3; //
 constexpr uint32_t kNoneYet = 2;            // DataCheck: that folder doesn't exist yet (unsettled)
 constexpr uint32_t kDirRoom = 32, kPathRoom = 128;   // gameexec.h DIRNAME_SIZE, PATH_MAX
 constexpr int32_t kFreeKB = 32 * 1024 * 1024;        // the disk is never full: 32 GiB free (unsettled)
-constexpr int32_t kNotCounted = -1;                  // game.h SYS_GAME_SIZEKB_NOTCALC
+constexpr int32_t kNotCounted = -1;                  // game.h SYS_GAME_SIZEKB_NOTCALC (that a disc's size is this: unsettled)
 
 enum class Step { None, Checked, Made, Permitted };
 struct Content
@@ -78,24 +78,20 @@ int32_t SizeKB(const fs::path& p)
     }
     return int32_t(std::min<uint64_t>(bytes / 1024, 0x7FFFFFFF));
 }
-// Reads the PARAM.SFO of s_now.folder; false: none there. A damaged one counts as none, and is logged.
-bool Load()
+// Reads the PARAM.SFO of a folder (the console's path); false: none there. A damaged one counts as none, and is logged.
+bool ReadSfo(const std::string& folder, Sfo& sfo)
 {
-    s_now.sfo = {};
-    std::ifstream f(Pc(s_now.folder + "/PARAM.SFO"), std::ios::binary);
+    sfo = {};
+    std::ifstream f(Pc(folder + "/PARAM.SFO"), std::ios::binary);
     if (!f) return false;
     std::vector<uint8_t> bytes;
     bytes.resize(kSfoMostBytes + 1);
     f.read(reinterpret_cast<char*>(bytes.data()), std::streamsize(bytes.size()));
     bytes.resize(size_t(f.gcount()));
     std::string why;
-    if (!Sfo_Read(bytes.data(), bytes.size(), s_now.sfo, &why))
-    {
-        Log("cellGame: " + s_now.folder + "/PARAM.SFO is damaged (" + why + ")");
-        s_now.sfo = {};
-        return false;
-    }
-    return true;
+    if (Sfo_Read(bytes.data(), bytes.size(), sfo, &why)) return true; // (a damaged one leaves sfo empty)
+    Log("cellGame: " + folder + "/PARAM.SFO is damaged (" + why + ")");
+    return false;
 }
 void Begin(uint32_t type, const std::string& dir)
 {
@@ -103,7 +99,7 @@ void Begin(uint32_t type, const std::string& dir)
     s_now.type = type;
     s_now.dir = dir;
     s_now.folder = type == kTypeDisc ? "/dev_bdvd/PS3_GAME" : "/dev_hdd0/game/" + dir;
-    s_now.exists = Load();
+    s_now.exists = ReadSfo(s_now.folder, s_now.sfo);
     s_now.step = Step::Checked;
 }
 bool Open() { return s_now.step == Step::Checked || s_now.step == Step::Made; }
@@ -233,16 +229,32 @@ uint32_t GetSizeKB(uint32_t to)
     Write<int32_t>(to, s_now.type == kTypeDisc ? kNotCounted : SizeKB(Pc(s_now.folder)));
     return kOk;
 }
+// Only game data goes: never the game that runs, never another installed game (each may hold the player's saves)
 uint32_t DeleteGameData(uint32_t dir)
 {
     const std::string name = ReadText(dir, kDirRoom);
     if (!GoodDir(name)) return kInvalid;
-    if (name == g_options.game_folder && g_options.game_type == int(kTypeHdd)) return kNotAllowed; // not the game that runs
-    const fs::path p = Pc("/dev_hdd0/game/" + name);
+    const std::string folder = "/dev_hdd0/game/" + name;
+    const fs::path p = Pc(folder);
     std::error_code e;
     if (p.empty() || !fs::is_directory(p, e)) return kNoSuchFile;
+    if (g_options.game_type == int(kTypeHdd))
+    {
+        // The folders are compared, not their names: for Windows "testhdd01" is the folder "TESTHDD01" too, and a
+        // link has a name of its own. If the PC can't tell, it counts as the game that runs.
+        const bool running = fs::equivalent(p, Pc("/dev_hdd0/game/" + g_options.game_folder), e);
+        if (running || e) return kNotAllowed;
+    }
+    // What isn't known to be game data stays: a game (CATEGORY "HG"), and a folder without a readable PARAM.SFO.
+    // (What a console answers for these: unsettled.)
+    Sfo sfo;
+    if (!ReadSfo(folder, sfo) || sfo.Text("CATEGORY") != "GD")
+    {
+        Log("cellGame: " + folder + " is not deleted, it isn't known to be game data");
+        return kNotAllowed;
+    }
     fs::remove_all(p, e);
-    if (s_now.folder == "/dev_hdd0/game/" + name) s_now = {};
+    if (s_now.folder == folder) s_now = {};
     return e ? kIoError : kOk;
 }
 // No dialog here: the player sees the sentence in the log, and the game goes on as after the dialog

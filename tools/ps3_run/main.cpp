@@ -4,13 +4,14 @@
 //   ps3_run --game GAME-FOLDER [PROGRAM] [the same options]
 // --game: a disc's folder (with PS3_GAME/PARAM.SFO; it becomes /dev_bdvd) or a game's folder from the console's disk
 // (with PARAM.SFO; it becomes /dev_hdd0/game/<its name>); the program is then its USRDIR/EBOOT.BIN unless one is named.
-// It must be readable as it is: a locked one is refused.
+// It must be readable as it is: a locked one is refused. A game's folder needs a name: the top of a drive has none.
 // [--pads SCRIPT] [--sound FILE] [--pictures FOLDER] [--seed N] [--most-work N] [--real-time] [--interpret] [-- ARGUMENTS]
 // --pads: lines "milliseconds buttons left-x left-y right-x right-y [exit]" (buttons in hex, as lv2::Pad has them): the first
 // controller from that moment on. --sound: what is played, as raw 32-bit floats, left and right. --pictures: every picture shown, as 0.ppm, 1.ppm and so on.
 // What the program prints goes to stdout; a last line on stderr says how it ended, so that two runs can be compared:
 //   ended exited code 0 hash 0123456789ABCDEF guest 0.123456 interpreted 0
 // Built with PS3_TRANSLATED and a program's translated code (tools/ps3/ppu_translate.py), it uses that.
+#include "../../runtime/platform/utf8_path.h"
 #include "../../runtime/ps3/lv2/lv2.h"
 #include "../../runtime/ps3/rsx/rsx.h"
 
@@ -45,7 +46,8 @@ int main(int argc, char** argv)
 #endif
     using namespace ps3;
     lv2::Options o;
-    std::string program, game;
+    std::string game;
+    std::filesystem::path program; // (a path, not a text: on Windows a name may not fit the system's code page)
     bool interpret = false, rest = false;
     struct Moment
     {
@@ -133,21 +135,23 @@ int main(int argc, char** argv)
             o.folders.emplace_back("/dev_bdvd", g);
             o.folders.emplace_back("/app_home", g / "PS3_GAME" / "USRDIR");
             self = "/dev_bdvd/PS3_GAME/USRDIR/EBOOT.BIN";
-            if (program.empty()) program = (g / "PS3_GAME" / "USRDIR" / "EBOOT.BIN").string();
+            if (program.empty()) program = g / "PS3_GAME" / "USRDIR" / "EBOOT.BIN";
         }
         else if (fs::is_regular_file(g / "PARAM.SFO", e))
         {
+            // without a name it would become /dev_hdd0/game itself, and its USRDIR a folder there that can be deleted
+            if (g.filename().empty()) return std::fprintf(stderr, "%s is the top of a drive: a game's folder needs a name, as on the console\n", PathShown(g).c_str()), 2;
             o.game_type = 2;
-            o.game_folder = g.filename().string();
+            o.game_folder = PathShown(g.filename());
             o.folders.emplace_back("/dev_hdd0/game/" + o.game_folder, g);
             o.folders.emplace_back("/app_home", g / "USRDIR");
             self = "/dev_hdd0/game/" + o.game_folder + "/USRDIR/EBOOT.BIN";
-            if (program.empty()) program = (g / "USRDIR" / "EBOOT.BIN").string();
+            if (program.empty()) program = g / "USRDIR" / "EBOOT.BIN";
         }
         else return std::fprintf(stderr, "%s is no game's folder: neither PS3_GAME/PARAM.SFO nor PARAM.SFO is in it\n", game.c_str()), 2;
     }
     std::ifstream f(program, std::ios::binary);
-    if (!f) return std::fprintf(stderr, "can't open %s\n", program.c_str()), 2;
+    if (!f) return std::fprintf(stderr, "can't open %s\n", PathShown(program).c_str()), 2;
     const std::vector<uint8_t> file((std::istreambuf_iterator<char>(f)), {});
     o.arguments.insert(o.arguments.begin(), self);
     o.print = [](int, const char* text, size_t size) { std::fwrite(text, 1, size, stdout); };

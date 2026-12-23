@@ -98,8 +98,9 @@ bool ReadInto(const uint8_t* data, size_t size, Sfo& out, std::string* why)
             entry.number = Le(data + value_at, 4);
             break;
         case Sfo::kText: {
-            // the length counts the 0; a text may end earlier, never later
-            if (length == 0) return Fail(why, "a text without its 0");
+            // The length counts the 0; a text may end earlier, never later. Length 0 marks an entry that isn't
+            // used: an empty text that keeps its room.
+            if (length == 0) break;
             const void* const z = std::memchr(data + value_at, 0, length);
             if (!z) return Fail(why, "a text without its 0");
             entry.text.assign(reinterpret_cast<const char*>(data + value_at), static_cast<const uint8_t*>(z) - (data + value_at));

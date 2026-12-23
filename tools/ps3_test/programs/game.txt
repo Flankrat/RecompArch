@@ -76,6 +76,12 @@ permit 00000000
 bad name 80010002
 empty name 80010002
 bad type 80010002
+delete a bad name 80010002
+delete a bad name 80010002
+delete a bad name 80010002
+delete a bad name 80010002
+delete a bad name 80010002
+delete another game 80010009
 open again 00000000
 delete 00000000
 nothing left of it 80010002

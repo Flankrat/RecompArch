@@ -2,7 +2,7 @@
 // cellGame, cellGameExec and cellSysutil's texts: what every game asks first (which game am I, my PARAM.SFO,
 // my folders), then a folder of game data made, renamed, checked again and deleted. Run with --game on a disc
 // folder that the test makes (tools/tests/test_ps3_system.py: a PARAM.SFO and USRDIR/data.txt) and /dev_hdd0.
-// With the argument "hdd" only the first part, for a game on the console's disk.
+// With the argument "hdd" only the first part, for a game on the console's disk, which then tries to delete itself.
 #include "ps3.h"
 
 #define FUNCTION(library, name, id, ...) s64 name(__VA_ARGS__); WISH(library, name, id)
@@ -65,6 +65,8 @@ static int test(int argc, char** argv)
         say_hex("permit", (u32)game_permit(path, usr));
         say_text("content", path);
         say_text("usrdir", usr);
+        say_hex("delete itself", (u32)game_delete("TESTHDD01"));
+        say_hex("in small letters", (u32)game_delete("testhdd01"));
         return 0;
     }
 
@@ -142,6 +144,9 @@ static int test(int argc, char** argv)
     say_hex("bad name", (u32)game_data_check(3, "../x", size));
     say_hex("empty name", (u32)game_data_check(3, "", size));
     say_hex("bad type", (u32)game_data_check(7, "TESTDATA1", size));
+    static const char* const bad[] = { "..", "", ".", "../x", "A/B" };
+    for (unsigned k = 0; k < sizeof bad / sizeof bad[0]; k++) say_hex("delete a bad name", (u32)game_delete(bad[k]));
+    say_hex("delete another game", (u32)game_delete("OTHERGAME"));
     say_hex("open again", (u32)game_data_check(3, "TESTDATA1", 0));
     say_hex("delete", (u32)game_delete("TESTDATA1"));
     say_hex("nothing left of it", (u32)game_text(100, text, sizeof text));

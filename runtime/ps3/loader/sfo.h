@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // sfo.h: PARAM.SFO, the small table of a game's facts (title, title ID, version, parental level, what screens
 // and sound it can use) that lies beside every PlayStation 3 game and in every folder of game data.
-// The layout is a public fact (a header, a list of entries, the keys' names, their values; little-endian);
-// written for RecompArch from that description, no other program's code read for it.
+// The layout (a header, a list of entries, the keys' names, their values; little-endian) is as the PS3 Developer
+// wiki's page "PARAM.SFO" describes it; written for RecompArch, no other program's code read for it.
 #pragma once
 
 #include <cstddef>

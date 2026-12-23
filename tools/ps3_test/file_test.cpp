@@ -293,6 +293,18 @@ void TestSfo()
     v = good;
     v[20 + 4] = 2; // CATEGORY "DG": its length counts only "DG", not the 0 that follows in its room
     Check(!Sfo_Read(v.data(), v.size(), t, &why) && why.find("its 0") != std::string::npos, "PARAM.SFO: a text whose 0 lies after its length");
+    // length 0: an entry that isn't used. It reads as an empty text and keeps its room; the rest is as it was
+    v = good;
+    v[20 + 3 * 16 + 4] = 0; // TITLE_ID
+    Check(Sfo_Read(v.data(), v.size(), t, &why) && t.entries.size() == 5 && t.Find("TITLE_ID") && t.Text("TITLE_ID").empty() && t.Find("TITLE_ID")->room == 16 &&
+              t.Text("TITLE") == "A title" && t.Text("VERSIONX") == "ab",
+          "PARAM.SFO: an unused entry: " + why);
+    const Bytes unused = Sfo_Write(t);
+    Check(Sfo_Read(unused.data(), unused.size(), again) && again.Text("TITLE_ID").empty() && again.Find("TITLE_ID")->room == 16 && again.Text("TITLE") == "A title",
+          "PARAM.SFO: an unused entry written and read again");
+    v = good;
+    v[20 + 1 * 16 + 4] = 0; // PARENTAL_LEVEL: a number always has 4 bytes
+    Check(!Sfo_Read(v.data(), v.size(), t, &why) && why.find("4 bytes") != std::string::npos, "PARAM.SFO: a number of length 0");
     // a room given too small is made big enough when written
     Sfo small;
     small.entries.push_back({ "TITLE", Sfo::kText, "abcdefgh", 0, 2 });
