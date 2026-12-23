@@ -9,6 +9,7 @@
 #include "../install/releases.h"
 #include "../install/install.h"
 #include "../install/local_games.h"
+#include "../install/rom_games.h"
 #include "../install/title_db.h"
 #include "ui_image.h"
 #include "library.h"
@@ -205,7 +206,7 @@ std::vector<GameListEntry> GameList_Build(const std::vector<fs::path>& installs,
         e.release = Release_Find(e.id);
         const GameInfo* g = e.release ? e.release->gameInfo : nullptr;
         e.title = g ? g->title : Utf8Name(p.filename());
-        e.region = e.release && !g->experimental ? e.release->name : RegionOf(e.id);
+        e.region = e.release && (!g->experimental || RomConsole_Of(g)) ? e.release->name : RegionOf(e.id);
         e.console = ConsoleName(g);
         // another core's game plays once its game library is built (external.h), a GameCube/Wii game once
         // its code is (whether for this program version shows once it is chosen: launcher.cpp Check
@@ -247,8 +248,12 @@ std::vector<GameListEntry> GameList_Build(const std::vector<fs::path>& installs,
         e.internalName = img.title;
         e.title = g ? g->title : TitleDb_Name(e.id);
         if (e.title.empty()) e.title = !img.title.empty() ? img.title : Utf8Name(img.path.stem());
-        e.region = e.release ? e.release->name : RegionOf(e.id);
-        if (const std::string console = GameStatus_Console(g, e.id); !console.empty()) e.console = Console_Name(console.c_str());
+        // a small console's game file (rom_games.h) names its console and region itself; a disc's
+        // console comes from what its ID says (game_status.h GameStatus_Console)
+        const RomConsole* rom = RomConsole_OfId(e.id);
+        e.region = e.release ? e.release->name : rom ? Rom_RegionOf(e.image) : RegionOf(e.id);
+        if (!g && rom) e.console = rom->name;
+        else if (const std::string console = GameStatus_Console(g, e.id); !console.empty()) e.console = Console_Name(console.c_str());
         TakeStatus(e, GameStatus_NotInstalled(g, e.id));
         e.icon = GameArt_Url(e.id);   // (the scan made it from the image: library.cpp)
         e.coverId = e.id;             // (read from the image's header: Install_GameId)
@@ -313,11 +318,16 @@ GameListAction GameList_Draw(const std::vector<GameListEntry>& entries, int curr
         ImGui::TableSetupColumn("##icon", ImGuiTableColumnFlags_WidthFixed | ImGuiTableColumnFlags_NoSort, iconW);
         ImGui::TableSetupColumn("Title", ImGuiTableColumnFlags_DefaultSort | ImGuiTableColumnFlags_WidthStretch);
         float consoleW = fixed("Xbox 360 ");   // (as wide as the longest name in the list)
-        for (const GameListEntry& e : entries) consoleW = std::max(consoleW, fixed(e.console.c_str()));
+        float idW = fixed("RSBEPP ");          // (a Game Boy game's ID is longer)
+        for (const GameListEntry& e : entries)
+        {
+            consoleW = std::max(consoleW, fixed(e.console.c_str()));
+            idW = std::max(idW, fixed((e.id + " ").c_str()));
+        }
         // In a narrow window the title would be left with next to nothing, so columns are left out until
         // it has room for a name: what a player misses least goes first (all of it is in Properties too)
         const char* const kNames[] = { "Console", "Region", "ID", "Status", "Compatibility" };
-        const float widths[] = { consoleW, fixed("Project+ "), fixed("RSBEPP "), fixed("Unsupported version "), fixed("Compatibility ") };
+        const float widths[] = { consoleW, fixed("Project+ "), idW, fixed("Unsupported version "), fixed("Compatibility ") };
         const float gap = ImGui::GetStyle().CellPadding.x * 2;
         float titleRoom = room - ImGui::GetStyle().ScrollbarSize - iconW - 2 * gap;
         for (float w : widths) titleRoom -= w + gap;

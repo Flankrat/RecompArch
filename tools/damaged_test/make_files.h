@@ -52,6 +52,11 @@ inline Bytes XboxImage(uint32_t sectors)
     Le32(image, 32 * kSector + 24, kSector);
     return image;
 }
+// File names a disc may have outside ASCII: Japanese in UTF-8, an emoji, Latin-1 and Shift JIS bytes,
+// and UTF-8 that is cut off, too long for its character, half a UTF-16 pair, or past the last character
+inline const char* const kOddNames[] = { "\xE3\x82\xB2\xE3\x83\xBC\xE3\x83\xA0.bin", "\xF0\x9F\x8E\xAE.bin", "Pok\xE9mon.bin",
+                                         "\x82\x93\x82\x94.bin", "cut\xE3\x82", "long\xC0\xAF.bin", "half\xED\xA0\x80.bin",
+                                         "past\xF4\x90\x80\x80.bin" };
 inline Bytes Xex(uint32_t infoOffset)
 {
     Bytes x(0x200);

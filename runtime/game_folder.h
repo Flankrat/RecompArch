@@ -34,7 +34,7 @@ std::vector<std::filesystem::path> GameFolder_FindInstalls(const std::filesystem
 // install/local_games.h): games/<its title in CamelCase>/game/<ID>/ (title: the disc header's)
 std::filesystem::path GameFolder_InstallDir(const std::string& gameId, const std::filesystem::path& flatGameDir,
                                             const std::string& title = "");
-// The settings for every game of a console (Options > Consoles; the hub only, else ""):
+// The settings for every game of a console (Options > Settings; the hub only, else ""):
 // consoles/<its id>.ini in the hub's folder. There only once something was set for that console.
 std::filesystem::path GameFolder_ConsoleSettings(const char* console);
 // Makes the game's settings the ones in use (the hub only): the hub's config.ini (the global

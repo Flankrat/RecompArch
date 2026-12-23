@@ -589,6 +589,8 @@ public:
     struct archive* handle;
 };
 
+// The entry's path as the archive has it; "" when libarchive can't make text of it: the archive says
+// the name is UTF-8 and it isn't. (A name in an encoding the archive doesn't state does arrive.)
 std::string EntryPathText(struct archive_entry* entry)
 {
 #ifdef _WIN32
@@ -862,6 +864,7 @@ private:
     const DiscSet discSet;
     Path longModsDir, longTexturesDir, stagingFolder;
     std::vector<std::string> unpackedFiles;
+    uint64_t unreadableNameCount = 0;   // entries left out because their name can't be read
     ContentClassification classification;
     std::vector<InstalledMod> existingRecords;
     std::optional<InstalledMod> previousInstall;
@@ -915,7 +918,15 @@ bool InstallInProgress::UnpackArchive()
             return FailUnpack(std::format("{} is password-protected (encrypted); it cannot be unpacked.", label));
 
         std::string relativePath;
-        if (!CleanEntryPath(EntryPathText(entry), relativePath)) continue;
+        const std::string entryPath = EntryPathText(entry);
+        if (entryPath.empty())
+        {
+            // It can't be written without a name; ApplyRefusalsAndNotes tells the player.
+            ++unreadableNameCount;
+            WriteLogLine(logLevelWarning, std::format("{}: entry {} left out, its name can't be read", label, entryCount));
+            continue;
+        }
+        if (!CleanEntryPath(entryPath, relativePath)) continue;
         if (archive_entry_hardlink(entry))
         {
             // Hard links are never materialised; say which one was left out.
@@ -1115,6 +1126,10 @@ void InstallInProgress::ClassifyContent()
 
 bool InstallInProgress::ApplyRefusalsAndNotes()
 {
+    if (unreadableNameCount > 0)
+        result.notes.push_back(std::format("{} of the archive's files left out: their names are damaged or in an unknown "
+                                           "encoding. The mod may be incomplete.",
+                                           unreadableNameCount));
     if (!classification.firstUnusableFile.empty())
     {
         WriteLogLine(logLevelWarning, std::format("{} not installed: {} cannot be used", label,
@@ -1343,7 +1358,7 @@ InstallResult InstallInProgress::Run()
     if (result.modFolders.empty() && result.textureFolders.empty())
     {
         WriteLogLine(logLevelWarning, std::format("{} not installed: nothing usable found", label));
-        Fail(result.notes.empty()
+        Fail(result.notes.empty() || unreadableNameCount > 0
                  ? std::format("{} holds nothing this game can use; nothing was installed.", label)
                  : std::format("{} holds only settings or codes; nothing was installed (see the notes).", label));
         return result;

@@ -66,5 +66,12 @@ const SettingRow* Settings_RowOfLine(const std::string& section, const std::stri
 // Lines no row is for, on purpose, and why; "": it isn't one of them
 std::string Settings_WithoutRow(const std::string& section, const std::string& key);
 
+// The keys of a line, "#" written out as 1 to 4
+std::vector<std::string> Setting_Keys(const SettingLine& line);
+
+// Whether a search finds a row, with this line's choices: every word is part of its name, help, other
+// words, heading or choices, in any case. inName: the first word is part of its name (shown first)
+bool Setting_Matches(const SettingRow& row, const SettingLine& line, const std::string& words, bool* inName = nullptr);
+
 // A Choice line's values and their names
 std::vector<std::pair<std::string, std::string>> Setting_Choices(const SettingLine& line);

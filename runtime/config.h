@@ -142,7 +142,8 @@ extern const char* const kEfbCopyModes[3];      // value names of efbCopies
 extern const char* const kKeyActions[21];       // [Keyboard] key names of keys[]
 
 // Makes path the file in use and reads it into g_config (on top of what g_config holds);
-// writes it with the current settings when it doesn't exist yet.
+// writes it with the current settings when it doesn't exist yet. A file that is there but empty or can't be
+// opened is left as it is; what is in memory counts until it can be read (looked at again before a save).
 void Config_Load(const std::string& path);
 // Writes g_config (or, while layered, the game's differences) to the file in use. False when
 // there is none, in a hidden run, or when writing failed.
@@ -163,7 +164,7 @@ bool Config_SetDataIn(const std::string& path, const std::string& dataDir);
 // none, exactly as before there was this layer). The nearest wins: game, console, global. Each file
 // holds only what differs from the ones under it.
 void Config_UseLayered(const std::string& hubFile, const std::string& gameFile, const std::string& consoleFile = {});
-// The console's own settings on top of the global ones, to change them (Options > Consoles):
+// The console's own settings on top of the global ones, to change them (Options > Settings):
 // consoleFile becomes the file in use, made at the first change (its folder must be there)
 void Config_UseConsole(const std::string& hubFile, const std::string& consoleFile);
 bool Config_EditsConsole();
@@ -219,6 +220,18 @@ std::string Config_ConsolesLine(const std::string& hubFile, const std::string& c
 // on top of that file. False, and nothing changed: not a value it can hold, or not written.
 bool Config_SetConsolesLine(const std::string& hubFile, const std::string& consoleFile, const std::string& section,
                             const std::string& key, const std::string* value);
+
+// All of them at once, for a page that shows many: by section and key in small letters, each with whether
+// it is the file's own and, where it isn't, whether it is the console's
+struct ConfigLine
+{
+    std::string value;
+    bool own = false, consoles = false;
+};
+using ConfigLines = std::map<std::pair<std::string, std::string>, ConfigLine>;
+ConfigLines Config_Lines();
+// The same for a console's file, whatever file is in use
+ConfigLines Config_ConsolesLines(const std::string& hubFile, const std::string& consoleFile);
 
 // The whole config.ini text for c
 std::string Config_Text(const Config& c);

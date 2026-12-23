@@ -13,6 +13,7 @@
 #include "../mods/mods.h"
 #include "../game_folder.h"
 #include "../platform/platform.h"
+#include "../platform/utf8_path.h"
 #include "../region.h"
 
 #include <algorithm>
@@ -287,7 +288,7 @@ void Gecko_Init(const std::string& gameId, const std::string& dataDir)
         ReadTextSections(std::filesystem::path(dataDir) / "sys" / "main.dol");
         for (uint32_t i = 0; i < std::min<uint32_t>(GameOptions_Count(), PPC_MAX_OPTIONS); i++)
             s_optionWanted[i].store(GameOptions_IsOn(i), std::memory_order_relaxed);
-        LOG_INFO("game options: {} (Game options tab)", GameOptions_Count());
+        LOG_INFO("game options: {} (Properties > Settings)", GameOptions_Count());
     }
     s_activeCodes = {};
     std::filesystem::path dir = GameFolder_Current() / "gecko";   // the game's own folder in the hub
@@ -348,9 +349,9 @@ void Gecko_Init(const std::string& gameId, const std::string& dataDir)
         std::error_code ec;
         if (!std::filesystem::exists(p, ec)) continue;
         std::vector<uint8_t> d = ReadFile(p);
-        std::vector<GeckoCode> c = std::string(ext) == ".gct" ? Gecko_ParseGct(d, p.filename().string())
+        std::vector<GeckoCode> c = std::string(ext) == ".gct" ? Gecko_ParseGct(d, PathShown(p.filename()))
                                                               : Gecko_ParseText(std::string(d.begin(), d.end()));
-        LOG_INFO("Gecko: {} enabled code(s) in {}", c.size(), p.string());
+        LOG_INFO("Gecko: {} enabled code(s) in {}", c.size(), PathShown(p));
         s_activeCodes.player += (int)c.size();
         for (auto& x : c) codes.push_back(std::move(x));
     }
@@ -365,7 +366,7 @@ void Gecko_Init(const std::string& gameId, const std::string& dataDir)
             if (part.rfind("Gecko codes ", 0) != 0) continue;
             std::string rel = part.substr(12);
             std::filesystem::path p = m.dir / std::filesystem::path(std::u8string(rel.begin(), rel.end()));
-            std::string stem = p.stem().string();
+            std::string stem = PathShown(p.stem());
             if (stem.size() == 6 && _stricmp(stem.c_str(), gameId.c_str()) != 0 &&
                 std::all_of(stem.begin(), stem.end(), [](unsigned char ch) { return isalnum(ch) != 0; }))
                 continue;   // a Dolphin <game ID>.ini for another release

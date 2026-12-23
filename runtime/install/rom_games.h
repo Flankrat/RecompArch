@@ -1,0 +1,76 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+#pragma once
+// Games that are one file: the small consoles' cartridges (Game Boy...), where GameCube, Wii and
+// Xbox games are discs. A console is one row of the table in rom_games.cpp: its names, its file
+// endings and how its games are told from other files. Installing, checking, listing, building and
+// starting such games work the same for all of them, from that row.
+//
+// There is no list of known games: each file the player has is a game of its own, named by its
+// contents. Its ID is the console's letters and the file's CRC-32 ("GB1A2B3C4D"), so two versions
+// of a game never share an install, a code library or a save. The hub lists them as experimental
+// games (local_games.h).
+//
+// An install is games/<Name>/game/<ID>/:
+//   rom.bin                  the game file, unchanged (kRetroGameFile)
+//   recomparch_release.txt   the ID, then "console", "title" and "region" lines
+//   disc/source_image.txt    where the file was
+#include <cstddef>
+#include <cstdint>
+#include <filesystem>
+#include <string>
+#include <vector>
+
+struct GameInfo;
+
+// The game file's name in an install, whatever the console (retro_family.cpp opens it)
+inline constexpr const char* kRetroGameFile = "rom.bin";
+
+struct RomConsole
+{
+    const char* console;      // its games' GameInfo::console: "gb"
+    const char* name;         // for the player: "Game Boy"
+    const char* core;         // the family that plays them: "core_gb" (retro_family.h RetroFamilyDef)
+    const char* family;       // that family's id, its settings' section: "gb"
+    const char* idPrefix;     // "GB" (an ID is this and 8 digits, so its length tells "GB" from "GBC")
+    const char* extensions;   // ".gb .gbc"
+    int pads;                 // how many controllers it takes
+    float color[3];           // its badge in the game list
+    // whether the file is one of its games; headerTitle: the name inside it ("" if none)
+    bool (*recognise)(const uint8_t* rom, size_t size, std::string& headerTitle);
+    // true while the console can't play a game's disc yet: the hub leaves it out (RomConsole_At)
+    bool unfinished;
+};
+// The consoles this program plays (null past the last one). Unfinished ones are left out, so the hub neither offers nor
+// lists them, unless RECOMP_UNFINISHED_CONSOLES=1 is set (for tests and the lanes' own runs)
+const RomConsole* RomConsole_At(size_t i);
+// The file endings of the consoles that are shown (RomConsole_At), each once and without its dot: "gb", "gbc". The file
+// dialogs offer these, so a hidden console's files aren't offered either
+std::vector<std::string> Rom_Endings();
+// The console of an installed game; null for every other kind of game
+const RomConsole* RomConsole_Of(const GameInfo* game);
+
+// What a game file is
+struct RomInfo
+{
+    std::string id;
+    std::string title;         // from the file's name ("Tetris (World).gb": Tetris), else the header
+    std::string region;        // from the file's name ("World"), or ""
+    const RomConsole* console = nullptr;
+};
+// Whether the file's name ends like one of these consoles' games (the file isn't opened)
+bool Rom_IsFile(const std::filesystem::path& file);
+// Reads a game file; false with why it isn't one. contents (may be null): the file.
+bool Rom_Read(const std::filesystem::path& file, RomInfo& out, std::string& error, std::vector<uint8_t>* contents = nullptr);
+// Whether this is the ID of such a game, and of which console (null: none)
+bool Rom_IsId(const std::string& id);
+const RomConsole* RomConsole_OfId(const std::string& id);
+// The region in a file's name, as RomInfo::region (the file isn't opened)
+std::string Rom_RegionOf(const std::filesystem::path& file);
+
+// The text of an install's recomparch_release.txt, and what one says; false if it isn't such a
+// game's (or of a console this program doesn't play)
+std::string Rom_MarkerText(const RomInfo& rom);
+bool Rom_ReadInstall(const std::filesystem::path& data, RomInfo& out);
+// Whether the installed file is there and is the one its ID names; false with the problem
+// (missing: it isn't there at all)
+bool Rom_CheckInstall(const std::filesystem::path& data, const std::string& id, bool& missing, std::string& problem);

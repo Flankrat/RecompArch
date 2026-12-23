@@ -5,6 +5,8 @@
 // (MIT headers holding only the rows: nothing of the families' code)
 #include "../../cores/x360/host/x360_settings.h"
 #include "../../cores/xbox/host/xbox_settings.h"
+#include "gameboy/gb_settings.h"
+#include "ps1/ps1_family_settings.h"
 
 #include <algorithm>
 #include <cctype>
@@ -18,6 +20,8 @@ namespace
 const FamilySettingsTable kTables[] = {
     { "x360", "x360", "Xbox 360", kRaX360Settings, RA_X360_SETTING_COUNT },
     { "xbox", "xbox", "Xbox", kRaXboxSettings, RA_XBOX_SETTING_COUNT },
+    { "gb", "gb", "Game Boy", kRaGbSettings, RA_GB_SETTING_COUNT },
+    { "ps1", "ps1", "PlayStation", kRaPs1Settings, RA_PS1_SETTING_COUNT },
 };
 
 std::string Lower(std::string s)

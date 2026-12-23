@@ -14,6 +14,13 @@ const char kGcWii[] = "gc wii";
 const char kSpeeds[] = "100=100 %|25=25 %|50=50 %|75=75 %|150=150 %|200=200 %|300=300 %|500=500 %|1000=1000 %";
 const char kAutoOnOff[] = "auto=Automatic|on=On|off=Off";
 
+// The consoles a family plays: its own, and the Game Boy's also the Game Boy Color (install/rom_games.cpp)
+std::string ConsolesOf(const FamilySettingsTable& t)
+{
+    const std::string console = t.console;
+    return console == "gb" ? "gb gbc" : console;
+}
+
 std::vector<SettingRow> Made()
 {
     std::vector<SettingRow> r = {
@@ -54,7 +61,8 @@ std::vector<SettingRow> Made()
           "16:9 wide", P::Shared, "Picture", false, K::Switch, { { kGcWii, "[Video]", "widescreen", true }, { "xbox", "[xbox]", "widescreen", true } } },
         { "texture_filtering", "Texture filtering", "How the pictures on surfaces are smoothed. As the game asks is right nearly always; sharp shows hard pixel edges, smooth can blur writing.",
           "nearest linear bilinear pixels blurry smooth", P::Shared, "Picture", false, K::Choice,
-          { { kGcWii, "[Video]", "texture_filtering", false, "default=As the game asks|nearest=Sharp (nearest)|linear=Smooth (linear)" }, { "xbox", "[xbox]", "texture_filter" } } },
+          { { kGcWii, "[Video]", "texture_filtering", false, "default=As the game asks|nearest=Sharp (nearest)|linear=Smooth (linear)" }, { "xbox", "[xbox]", "texture_filter", false,
+              "nearest=Sharp (nearest)|bilinear=Smooth (linear)|aniso8=Smooth, anisotropic 8x|aniso16=Smooth, anisotropic 16x" } } },
         { "anisotropic_filtering", "Anisotropic filtering", "Keeps surfaces sharp that are seen at a slant, such as roads and floors.",
           "af floor road distance sharp blurry", P::Shared, "Picture", false, K::Choice,
           { { kGcWii, "[Video]", "anisotropy", false, "1=As the game asks|2=2x|4=4x|8=8x|16=16x" }, { "x360", "[x360]", "anisotropy" } } },
@@ -128,7 +136,7 @@ std::vector<SettingRow> Made()
           "body camera webcam motion mirror", P::Console, "Xbox 360", false, K::Special, { { "x360", "[Input]", "body_input camera_device camera_mirror" } } },
         { "players", "Players", "Which controller each player has, and the saved profile it uses.",
           "port controller profile gamecube wii remote adapter", P::Console, "Controllers", false, K::Special,
-          { { "gc", "[Input]", "controller# gcpad_profile#" }, { "wii", "[Input]", "controller# gcpad_profile# wiimote# wiimote_profile#" }, { "x360 xbox", "[Input]", "xbox_profile#" } } },
+          { { "gc", "[Input]", "controller# gcpad_profile#" }, { "wii", "[Input]", "controller# gcpad_profile# wiimote# wiimote_profile#" }, { "x360 xbox gb gbc ps1", "[Input]", "xbox_profile#" } } },
         { "buttons", "Buttons", "Which button of the controller does what.",
           "mapping bindings remap", P::Console, "Controllers", false, K::Special,
           { { kGcWii, "[Input]", "jump slash wii_b shake_nunchuk guard nunchuk_c plus minus button_1 button_2 thrust pull_back" } } },
@@ -148,8 +156,8 @@ std::vector<SettingRow> Made()
           "ssaa anti-aliasing", P::Console, "Picture", true, K::Switch, { { kGcWii, "[Video]", "ssaa", true } } },
         { "mipmap_detection", "Arbitrary mipmap detection", "Keeps effects that some games switch on at a distance (fog, water) where they were at a higher internal resolution.",
           "distance effects", P::Console, "Picture", true, K::Choice, { { kGcWii, "[Video]", "arbitrary_mipmap_detection", false, kAutoOnOff } } },
-        { "colour_correction", "Colour correction", "Shows the game's colours and brightness as a TV of the time did.",
-          "color gamma space ntsc pal dark", P::Console, "Picture", true, K::Special,
+        { "colour_correction", "Color correction", "Shows the game's colors and brightness as a TV of the time did.",
+          "colour gamma space ntsc pal dark", P::Console, "Picture", true, K::Special,
           { { kGcWii, "[Video]", "correct_color_space game_color_space correct_gamma game_gamma sdr_display_gamma_srgb sdr_display_custom_gamma" } } },
         { "stereo_3d", "Stereoscopic 3D", "A picture for each eye, for 3D TVs, viewers and red and blue glasses. About twice the work for the graphics chip.",
           "3d glasses anaglyph side-by-side vr", P::Console, "Picture", true, K::Special,
@@ -194,7 +202,7 @@ std::vector<SettingRow> Made()
                 for (SettingLine& line : row.lines)
                     if (line.section == section && line.keys == s.key)
                     {
-                        line.choices = choices;
+                        if (line.choices.empty()) line.choices = choices;   // (named above where other consoles call them something else)
                         line.low = s.min;
                         line.high = s.max;
                         line.restart = !s.live;
@@ -203,7 +211,7 @@ std::vector<SettingRow> Made()
             if (named) continue;
             const K kind = s.type == RA_SETTING_BOOL ? K::Switch : s.type == RA_SETTING_CHOICE ? K::Choice : s.type == RA_SETTING_TEXT ? K::Text : K::Number;
             r.push_back({ std::string(tables[t].id) + "_" + s.key, s.label, s.help ? s.help : "", "", P::Console, tables[t].name, false, kind,
-                          { { tables[t].console, section, s.key, !s.live, choices, (double)s.min, (double)s.max } } });
+                          { { ConsolesOf(tables[t]), section, s.key, !s.live, choices, (double)s.min, (double)s.max } } });
         }
     return r;
 }
@@ -284,6 +292,31 @@ std::string Settings_WithoutRow(const std::string& section, const std::string& k
     if (section == "[System]" && key == "settings_version") return "the program's note of the changes it has made to the file";
     if (section == "[Video]" && key == "texture_pack_dir") return "another folder for texture packs, only by hand in the file";
     return {};
+}
+
+std::vector<std::string> Setting_Keys(const SettingLine& line)
+{
+    std::vector<std::string> out;
+    for (const std::string& k : Words(line.keys))
+        if (const size_t at = k.find('#'); at == std::string::npos) out.push_back(k);
+        else
+            for (char n = '1'; n <= '4'; n++) out.push_back(k.substr(0, at) + n + k.substr(at + 1));
+    return out;
+}
+
+bool Setting_Matches(const SettingRow& row, const SettingLine& line, const std::string& words, bool* inName)
+{
+    auto lower = [](std::string s) {
+        for (char& c : s)
+            if (c >= 'A' && c <= 'Z') c = (char)(c - 'A' + 'a');
+        return s;
+    };
+    const std::string name = lower(row.name);
+    std::string all = name + "\n" + lower(row.help) + "\n" + lower(row.search) + "\n" + lower(row.heading);
+    for (const auto& [value, label] : Setting_Choices(line)) all += "\n" + lower(label);
+    const std::vector<std::string> wanted = Words(lower(words));
+    if (inName) *inName = !wanted.empty() && name.find(wanted[0]) != std::string::npos;
+    return std::all_of(wanted.begin(), wanted.end(), [&](const std::string& w) { return all.find(w) != std::string::npos; });
 }
 
 std::vector<std::pair<std::string, std::string>> Setting_Choices(const SettingLine& line)

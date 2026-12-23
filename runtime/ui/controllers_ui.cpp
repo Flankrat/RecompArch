@@ -3,6 +3,7 @@
 // draws any kind of controller (input/mapping.h): its groups in the kind's columns, a row per
 // control, a stick view for groups that are sticks and the kind's settings in their groups.
 #include "controllers_ui.h"
+#include "app_info.h"
 #include "../input/devices.h"
 #include "../input/gc_mapping.h"
 #include "../input/gba_mapping.h"
@@ -15,6 +16,8 @@
 #include "../input/xbox_mapping.h"
 #include "../game.h"
 #include "hub_game.h"
+#include "../install/rom_games.h"
+#include "settings_ui.h"
 #include "../input/wiimote_real.h"
 #include "../input/gc_adapter.h"
 #include "../input/dsu_client.h"
@@ -436,7 +439,7 @@ void GameCubeSection()
                 if (ImGui::Selectable(c.name, c.value == type) && c.value != type)
                 {
                     type = c.value;
-                    Config_Save();
+                    SettingsUI_Save();
                     HubGame_SettingsChanged();   // (a playing game takes it over)
                 }
             ImGui::EndCombo();
@@ -515,7 +518,7 @@ void GbaSettings()
             if (Dialog_PickGbaFile(picked, bios ? "Choose the GBA BIOS" : std::string(label) + ": choose a GBA ROM", bios))
             {
                 value = PathU8(picked);
-                Config_Save();
+                SettingsUI_Save();
                 HubGame_SettingsChanged();
             }
         }
@@ -524,7 +527,7 @@ void GbaSettings()
         if (ImGui::Button("Clear"))
         {
             value.clear();
-            Config_Save();
+            SettingsUI_Save();
             HubGame_SettingsChanged();
         }
         ImGui::EndDisabled();
@@ -542,15 +545,24 @@ void GbaSettings()
 // its own mapping (Configure). Shown when the build has such games.
 void XboxSection()
 {
+    // (the PlayStation only while the hub shows it: an unfinished console is left out, rom_games.h RomConsole_At)
+    static const bool playStation = [] {
+        for (size_t i = 0; const RomConsole* c = RomConsole_At(i); i++)
+            if (!std::strcmp(c->console, "ps1")) return AppInfo::kHasPlayStation;
+        return false;
+    }();
     static const bool any = [] {
         for (size_t i = 0; i < kGameCount; i++)
             if (Game_IsExternal(kGames[i])) return true;
-        return false;
+        return AppInfo::kHasGameBoy || playStation;
     }();
     if (!any) return;
     const ControllerKind& k = XboxPad_Kind();
     ImGui::Spacing();
-    ImGui::SeparatorText("Xbox Controllers (Xbox 360 and Xbox games)");
+    ImGui::SeparatorText(AppInfo::kHasGameBoy && playStation ? "Xbox Controllers (Xbox 360, Xbox, Game Boy and PlayStation games)"
+                         : AppInfo::kHasGameBoy              ? "Xbox Controllers (Xbox 360, Xbox and Game Boy games)"
+                         : playStation                       ? "Xbox Controllers (Xbox 360, Xbox and PlayStation games)"
+                                                             : "Xbox Controllers (Xbox 360 and Xbox games)");
     ImGui::PushID("xbox");
     for (int i = 0; i < 4; i++)
     {
@@ -607,7 +619,7 @@ void WiiSection()
                 if (ImGui::Selectable(c.name, c.value == type) && c.value != type)
                 {
                     type = c.value;
-                    Config_Save();
+                    SettingsUI_Save();
                     HubGame_SettingsChanged();   // (a playing game takes it over)
                 }
             ImGui::EndCombo();
@@ -681,7 +693,7 @@ void WiiSection()
     ImGui::SameLine();
     if (ImGui::Checkbox("Continuous Scanning", &g_config.wiimoteScan))
     {
-        Config_Save();
+        SettingsUI_Save();
         HubGame_SettingsChanged();
     }
     if (ImGui::IsItemHovered())
@@ -736,7 +748,7 @@ void DsuSection()
     ImGui::EndDisabled();
     if (changed)
     {
-        Config_Save();
+        SettingsUI_Save();
         HubGame_SettingsChanged();   // (a playing game listens to the same servers)
     }
     ImGui::SameLine();

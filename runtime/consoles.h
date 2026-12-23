@@ -6,7 +6,8 @@
 // a screen goes through this table.
 //
 // A row is only used when this program has that console (AppInfo::kHas*, from CMake): players
-// never see a console their version can't play.
+// never see a console their version can't play. An unfinished console's row is left out too, as
+// the hub leaves it out (install/rom_games.h RomConsole_At), unless RECOMP_UNFINISHED_CONSOLES=1.
 #include "install/player_key.h"
 
 #include <cstddef>

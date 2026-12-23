@@ -16,6 +16,7 @@ It has one **core** per console family:
 | `core_gc_wii` | GameCube, Wii (PowerPC) | RecompArch's own recompiler and runtime | `tools/`, `runtime/` |
 | `core_x360` | Xbox 360 (PowerPC) | [ReXGlue SDK](https://github.com/rexglue/rexglue-sdk) (derived from Xenia) | `cores/x360/` |
 | `core_xbox` | original Xbox (x86) | [xboxrecomp](https://github.com/sp00nznet/xboxrecomp) | `cores/xbox/` |
+| `core_gb` (new, experimental) | Game Boy, Game Boy Color (SM83) | RecompArch's own recompiler, on the hardware of [SameBoy](https://github.com/LIJI32/SameBoy) | `tools/gameboy/`, `runtime/gameboy/` |
 
 Each game is a **recipe**, `recipes/<console>/<game>/` (see
 [docs/adding-a-game.md](docs/adding-a-game.md)). For a GameCube or Wii game,
@@ -37,6 +38,13 @@ GameCube and Wii games the launcher does it with the build tools that come with 
 program; see [Playing](#playing)).
 
 ## Games
+
+**Game Boy and Game Boy Color games (experimental, Windows and Linux)** are one file each
+(`.gb`, `.gbc`) and need no recipe: pick the file or put it in one of your game folders,
+install it and build its code (usually under a minute). Code the build didn't find is
+interpreted and noted while you play, and the hub then offers to build it in. Saves are in
+the game's `saves/` folder as ordinary `.sav` files, with backups in `save_backups/`. No
+console file is needed.
 
 The hub's game list shows how well each game runs in its Compatibility column (Status beside it says
 what can be done now, such as *Ready* or *Not built yet*):
@@ -87,7 +95,7 @@ RecompArch/
   tools/ python/ runtime/ recipes/ licenses/    what builds each game's code on your PC
   shadercache/
   config.ini                the settings for every game
-  consoles/                 a console's own settings (Options > Consoles), once some are set
+  consoles/                 a console's own settings (Options > Settings), once some are set
   games/
     Brawl/                  game/RSBE01/ (the install; game/RSBEPP/ for Project+),
                             game_code/ (its built code), nand/ (saves), mods/, gecko/,
@@ -124,6 +132,13 @@ copy per session, named by date and time, and the newest five are kept. If a sav
 corrupted or a crash cuts one off, close the game and copy a backup back over the folder it
 came from (`save_backups/memcard_USA_Card A/<date>/` holds what `nand/memcard/USA/Card A/`
 held).
+
+Xbox and Xbox 360 games' saves are backed up the same way, to `save_backups/saves/<date>/`: when
+the game starts, if the last session changed them. To go back to one, close the game and copy what
+is in it over the game's `saves/` folder. The Xbox's hard disk images (`Partition*.img`) and
+caches, and an Xbox 360 game's downloaded packages, are no saves and are left out. A backup is
+only kept once it has been read back and compared, so a full disk or a crash leaves none that is
+cut short.
 
 1. Start `RecompArch.exe`. On the first start its launcher asks for your disc image; pick it
    wherever it is, nothing needs copying (to add another game later: **Install from a disc
@@ -170,7 +185,7 @@ GameCube and Wii games run inside that exe. An Xbox or Xbox 360 game runs inside
 game's process loads, so it is drawn inside the hub's window, plays its
 sound through the hub's output and is paused, reset and stopped from the hub like any other
 game. Its settings are on the hub's settings pages like any game's (for every game of the
-console in Options > Consoles, for one game in its Properties), kept under `[x360]` / `[xbox]`. Each player's PC controller is that player's
+console in Options > Settings, for one game in its Properties), kept under `[x360]` / `[xbox]`. Each player's PC controller is that player's
 Xbox controller, and Options > Controllers > Xbox Controllers maps a port to any controller or
 the keyboard, with profiles per game. Its log is `games/<Name>/RecompArch.log`.
 
@@ -181,7 +196,7 @@ it, see [Building](#building).)
 
 [Project+](https://projectplusgame.com) runs as a release of its own, `RSBEPP`, made from
 the installed USA Brawl disc and Project+'s Wii download (its SD card files). With the USA
-disc installed and picked, the launcher's Play tab has a **Project+** section:
+disc installed, its **Properties > Info** has a **Project+** section:
 
 1. **Get Project+ (its site)...** opens projectplusgame.com; download the Wii version (a .zip).
 2. **Choose the Project+ .zip...** and pick that file. The launcher sets it up in
@@ -245,8 +260,10 @@ until the next. **Rumble strength** is in the settings, Input.
 
 In GameCube and Wii games:
 
-* **View (Back) or F1** opens the settings over the running game; **View + Start** (or H)
-  is the Wii HOME button. F11 or Alt+Enter toggles fullscreen.
+* The hub stays open while you play: what you change in its settings reaches the game at once, or
+  says that the game has to be restarted. **View + Start** (or H) is the Wii HOME button. F11 or
+  Alt+Enter toggles fullscreen, F9 saves a screenshot (`games/<Name>/screenshots/`), as the hub's
+  **Screenshot** button does.
 * Each player can be set to **auto**, a **GameCube controller**, a **Wii Remote + Nunchuk
   emulated from a controller**, a **real Wii Remote** (Bluetooth or a DolphinBar;
   untested on hardware so far) or **none**. Emulated Wii Remotes turn the controller
@@ -276,13 +293,15 @@ Sonic Free Riders is Kinect-only on the Xbox 360; gamepad controls for it are in
 
 ## Launcher and settings
 
-The launcher opens on every start with the tabs **Play** (game data status, install and
-file checks), **Settings** and, for GameCube and Wii games, **Mods**. Each start checks that every installed file is
+In the hub, a game's **Properties** (right-click it) hold everything about it: **Info** (game data
+status, install and file checks), **Settings** and, for GameCube and Wii games, **Mods** and
+**Graphics Mods**. Options > Settings has the settings every game shares. A game built as a
+program of its own opens with the same tabs; its first one is called **Play**. Each start checks that every installed file is
 there with the right size; "Verify game files" compares the hash of every file
 (`recomparch_install --verify <folder>` does the same from the command line). It asks for a
 disc image only when nothing is installed or the files are damaged.
 
-The launcher, settings and in-game overlay show only what applies to the chosen game's
+The launcher and settings show only what applies to the chosen game's
 console: Wii Remotes, the HOME Menu and the speaker setting for Wii games, GameCube
 controllers for GameCube games (and Wii games that read one), mods and Gecko codes for both,
 the Xbox consoles' own settings for Xbox games. A game's own program is built without the
@@ -290,9 +309,9 @@ parts of consoles it isn't (they are left out of the build, not only hidden). Ev
 program has the game's own picture as its icon (the disc banner, the Wii Menu icon or the
 Xbox title picture; made at build time from your installed game by `tools/game_icon.py`).
 
-Settings lie in three layers, and the nearest one wins: what every game shares is in Options >
-Configuration (`config.ini` next to the exe), what is for one console in Options > Consoles
-(`consoles/<console>.ini`: gc, wii, x360, xbox), what is for one game in its Properties
+Settings lie in three layers, and the nearest one wins: what every game shares is on the first pages
+of Options > Settings (`config.ini` next to the exe), what is for one console on its page there
+(`consoles/<console>.ini`: gc, wii, x360, xbox, gb, gbc), what is for one game in its Properties
 (`games/<game>/config.ini`). A value says when it is the game's or the console's own, with a
 button that puts back the one below it. The last two files hold only what differs, and there is
 none for a console until something is set for it.
@@ -330,7 +349,7 @@ restart.
   folder can be copied or moved.
 
 **Game options.** A game's recipe can bring patches the player switches on and off while
-playing, in the settings' **Game options** tab (in game: View button or F1). They are Gecko
+playing, in its **Properties > Settings > Game options**. They are Gecko
 codes compiled into the program both ways: each changed instruction is recompiled in its
 original and its patched form, each inserted code (C2) inside an `if` on its switch, and
 the codes' writes to data run every frame while the option is on (and main.dol's values are
@@ -338,7 +357,7 @@ put back when it is turned off). Most take effect at once; some at the next matc
 that sets them up. Melee has 31 (Slippi's General Codes split into their parts, Slippi's
 optional codes and Melee Unlocked's PAL stock icons; `recipes/gc/melee/options/README.md`);
 its widescreen code follows the Video tab's Widescreen setting. A recipe can also offer
-**versions**: the launcher's Play tab has a Version picker above Play (Melee: **Original**,
+**versions**: **Properties > Info** has a Version picker (Melee: **Original**,
 the game as released, or **Slippi**, what Slippi turns on), and changing single options
 makes it "Custom". The same program runs every version.
 
@@ -363,7 +382,8 @@ Attach that folder to a bug report: it holds nothing from the game itself.
   and its console set for themselves, and for a
   crash on Windows a small `minidump.dmp` (the program's threads with their stacks and
   registers, and the names of the loaded files; no other memory). In the text files your
-  user folder is written as `~`. In the minidump, files are named without their folders
+  user folder is written as `~`, and your user name, your computer's name and the name of
+  anybody else's user folder as `<user>`. In the minidump, files are named without their folders
   (Windows' own excepted), and your user folder, user name and computer name are blanked
   wherever they are found. The stacks are copied as they were, so a cut-off piece of a name,
   a name inside a longer word, or a very short name on its own, can remain.
@@ -380,14 +400,17 @@ Attach that folder to a bug report: it holds nothing from the game itself.
   `--test-crash-after <seconds>` crashes it that far into the game, so the report has the
   game's call chain.
 
-**Sending a report.** Nothing is sent unless you say so. The next time the launcher opens,
-its **Reports** section shows the newest report you haven't sent or declined, the files in
+**Sending a report.** Nothing is sent unless you say so. The next time the hub opens,
+**Help > Reports...** shows the newest report you haven't sent or declined, the files in
 it, and a box to say what you were doing. **Send** sends it to the project's crash
 reporting (Sentry), **Don't send** keeps it on your PC and stops offering it. **Report a
 problem with this game...** makes a report of the game picked (its log and settings, and an
-experimental game's recipe) and sends it the same way. Every file shown is sent, the
-minidump included; it is cleaned as described above once more before it goes, also in a report
-an older version made, and stays on your PC if that fails. Nothing is added that says who you
+experimental game's recipe) and sends it the same way. Once a report is sent, the hub shows its ID
+(random letters and digits, the whole of it in the report folder's `sent.txt`), to name it by
+in a GitHub issue. Every file shown is sent, the
+minidump included; each is cleaned as described above once more before it goes, also in a report
+an older version made, and stays on your PC if that fails. What you write in the box goes as you
+wrote it. Nothing is added that says who you
 are, but like any website the service sees the internet address a report comes from.
 (`--send-report <folder> ["note"]` sends one from the command line, for testing.)
 
@@ -650,7 +673,7 @@ pipeline and runtime (kernel, graphics chip, xemu's sound chip, input).
 ## Testing
 
 * `out/recomparch_mods_test.exe`, `recomparch_pad_test`, `recomparch_config_test`,
-  `recomparch_gecko_test`, `recomparch_wiimote_test`: unit tests that need no game. CI
+  `recomparch_gecko_test`, `recomparch_wiimote_test`, `recomparch_ps2_test`: unit tests that need no game. CI
   runs them on Windows and Linux on every push, with stand-in game code.
 * `python -m pytest tools/tests`: the build tools' tests.
 * `tools/smoke_test.ps1`, `tools/tas_run.ps1` and `tools/gen_soak.py`: scripted-input runs
@@ -710,6 +733,8 @@ The programs contain third-party code: [Dear ImGui](https://github.com/ocornut/i
 [libarchive](https://libarchive.org) (BSD-2-Clause), [zlib](https://zlib.net), liblzma from
 [XZ Utils](https://tukaani.org/xz/) (0BSD), [nlohmann/json](https://github.com/nlohmann/json)
 (MIT), [rcheevos](https://github.com/RetroAchievements/rcheevos) (MIT),
+[libchdr](https://github.com/rtissera/libchdr) (BSD-3-Clause, with parts of the LZMA SDK, miniz (MIT),
+zstd (BSD-3-Clause) and dr_flac (public domain)),
 [sentry-native](https://github.com/getsentry/sentry-native) (MIT, with mpack (MIT) and, on
 Android, libunwindstack (Apache-2.0)), [mGBA](https://mgba.io) (MPL-2.0),
 [xdelta3](https://github.com/jmacd/xdelta-gpl) (GPL-2.0-or-later),
