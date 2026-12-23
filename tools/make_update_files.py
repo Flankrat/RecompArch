@@ -18,12 +18,15 @@ The manifest lists every file of the folder with its size and SHA-256 (paths wit
 relative to the folder), and "exec": true for the ones Linux runs (programs, libraries). It is also written into the folder as update_files.json (made
 before the zip, so the zip has it): an installed program's list of its own files, which
 tells the next update what it can leave alone and which files a newer release no longer has.
+"built" is the time it was made (seconds since 1970). The release's signed update file
+(tools/sign_release.ps1, docs/signed-updates.md) carries this list's own SHA-256.
 """
 import argparse
 import hashlib
 import json
 import os
 import sys
+import time
 import zipfile
 
 OWN_NAME = 'update_files.json'
@@ -71,7 +74,9 @@ def main():
         if os.name != 'nt' and os.stat(p).st_mode & 0o111:
             f['exec'] = True
         files.append(f)
-    manifest = {'format': 1, 'version': a.version, 'files': files}
+    # built: when it was packaged. A release redone under its version has a later time, by which the
+    # updater tells the two apart (runtime/update/check.h), whichever address it asks
+    manifest = {'format': 1, 'version': a.version, 'built': int(time.time()), 'files': files}
     text = json.dumps(manifest, indent=1, ensure_ascii=False) + '\n'
     with open(os.path.join(root, OWN_NAME), 'w', encoding='utf-8', newline='\n') as f:
         f.write(text)

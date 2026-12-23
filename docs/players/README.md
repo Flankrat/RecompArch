@@ -1,0 +1,31 @@
+# Player guides
+
+For people who want to play, not program. Start at the top if you have never used RecompArch.
+
+1. [First start and adding games](getting-started.md)
+2. [What "building" a game means](building.md)
+3. [Settings](settings.md)
+4. [Controllers, motion and Kinect](controllers.md)
+5. [Saves and backups](saves.md)
+6. [Updating](updating.md)
+7. [When something goes wrong, and sending a report](problems.md)
+8. [Linux and Android](linux-and-android.md)
+
+**Your console:** [GameCube](consoles/gamecube.md) | [Wii](consoles/wii.md) |
+[Xbox](consoles/xbox.md) | [Xbox 360](consoles/xbox-360.md)
+
+## Words used in these guides
+
+| Word | Meaning |
+|---|---|
+| **Hub** | RecompArch's main window: the game list, the menus and the settings |
+| **Disc image** | One file that holds everything on a game disc |
+| **Install** | RecompArch copies the game's files out of your disc image into its own folder |
+| **Build** | Your computer turns the game's code into a program it can run directly |
+| **Properties** | One game's own window. Right-click the game and choose **Properties** |
+
+RecompArch comes with no games, console files or keys. It is for games you own, and these guides
+can't help with finding any of those.
+
+RecompArch is still a pre-release. Some games work well, others don't start. The hub shows what is
+known about a game, and [the list of tested games](../tested-games.md) has the details.
