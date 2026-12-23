@@ -291,8 +291,8 @@ runs (Settings > Game options, `config.ini` `[Options]`): recipe.json
 Dolphin INIs), and each option names its codes in them. `setting: "widescreen"` makes an
 option follow Video > Widescreen instead of a switch of its own.
 
-An optional `presets` list gives the versions the launcher offers on its Play tab (and the
-Game options tab, above the list):
+An optional `presets` list gives the versions the hub offers in the game's Properties > Info (and in
+Settings > Game options, above the list):
 `{ "id": "slippi", "name": "Slippi", "about": "...", "options": ["ucf", ...] }`. Picking one
 turns its options on and every other option off (an option that follows a setting is left
 alone); once single options are changed the picker shows "Custom". Melee has Original (no
@@ -777,6 +777,12 @@ project with the same pinned LLVM (`cmake/cores.cmake`, `-DRECOMP_BUILD_CORES=ON
    recipe). The release id is the install folder, `game/<release id>/`. (ReXGlue's own
    `rexglue vfs dump` also works and additionally reads STFS and SVOD packages; add a
    `recomparch_release.txt` holding the release id so the launcher sees the install.)
+   ReXGlue as patched here reads only executables that aren't encrypted. A disc's
+   `default.xex` normally is, so the installer stores it decrypted, with the Xbox 360
+   executable key the player supplies (`runtime/install/player_key.h`, `xex_plain.h`: asked
+   for once, checked by its hash, kept in `keys/` next to the program). Building and playing
+   never need the key, and a `default.xex` that isn't encrypted never does. A game installed
+   by an older version is changed over the same way the first time it is built or played.
 3. The recipe, `recipes/x360/<game>/`: `recipe.json` (`"core": "core_x360"`, `app_name` is
    the program's name: letters, digits and `_`; `releases`: `id`, `name`, `title_id`),
    optional `manifest.toml` (what codegen needs beyond its defaults:
@@ -847,8 +853,13 @@ stay MIT they don't take code from `runtime/` or `tools/` (GPL).
 
 Built on [xboxrecomp](https://github.com/sp00nznet/xboxrecomp) (MIT; its APU library from
 xemu is LGPL-2.1-or-later): a Python pipeline (Python 3.10+ with `capstone`) turns a game's
-`default.xbe` (x86) into C, and its runtime libraries supply the Xbox kernel, D3D8 on D3D11,
-DirectSound, the APU and input. Version 0.18.0 is the one this was set up with.
+`default.xbe` (x86) into C, and its runtime libraries supply the Xbox kernel, the graphics
+chip, the APU and input (Direct3D and DirectSound are the game's own, recompiled with it).
+Version 0.18.0 is the one this was set up with, and only the files the core needs of it are
+fetched: `cores/xbox/toolkit-files.txt` lists them. A new patch in `cores/xbox/patches/` for a
+file that isn't listed adds it there. `cores/xbox/toolkit/` holds the files RecompArch has
+instead of the toolkit's: the reader of the XBE's header, and the kernel's function names, which
+come from nxdk.
 
 1. Install the game from the launcher or with `out/recomparch_install <image> game/<release id>`
    (an ISO of the disc or the extracted folder's `default.xbe`; the title ID comes from the
@@ -860,8 +871,7 @@ DirectSound, the APU and input. Version 0.18.0 is the one this was set up with.
    disassembler names the ones calls go into ("Add it with --extra-sections ..."). Optional
    `hooks/*.c`: the game's own replacement functions.
 3. `python cores/xbox/generate.py <game> --toolkit <xboxrecomp clone>` runs the pipeline on
-   the installed XBE (parser, disassembler, function identification, calling conventions,
-   recompiler) and writes the C to `out/xbox/<game>/gen/`. It is the game's own code, so it
+   the installed XBE (parser, disassembler, calling conventions, recompiler) and writes the C to `out/xbox/<game>/gen/`. It is the game's own code, so it
    never goes into the repo. Sonic Riders: 7,244 functions, 1.2 million lines, under two
    minutes.
 4. Build it with the main build (clang-cl of the pinned LLVM, as the launcher; MSVC's cl
@@ -894,8 +904,8 @@ DirectSound, the APU and input. Version 0.18.0 is the one this was set up with.
    makes the launcher's Play start it instead of the library; it reads its controllers with
    XInput itself).
 5. Start it from the launcher (Play), or the program directly (`--game <install>`). Bringing a
-   game up is iterative from here: xboxrecomp's `docs/GETTING_STARTED.md` (steps 7 to 9)
-   describes reading the log and adding overrides.
+   game up is iterative from here: `docs/GETTING_STARTED.md` in xboxrecomp's repository (steps 7
+   to 9; not fetched) describes reading the log and adding overrides.
 
 What the host sets up by itself (`cores/xbox/host/boot.c`, shared by the program and the
 library; xboxrecomp's switches are all opt-in, and a value already in the environment wins):
@@ -903,7 +913,11 @@ library; xboxrecomp's switches are all opt-in, and a value already in the enviro
 - One CPU, as on the Xbox: the title's threads run on one host core (`RECOMP_GUEST_CPUS`;
   core 2 when the PC has more than two). Titles rely on one processor's ordering: Sonic
   Riders parks worker threads with `NtSuspendThread` and wakes them with `NtResumeThread`,
-  and on several cores a wake could come before the park and be lost.
+  and on several cores a wake could come before the park and be lost. On that core the
+  title's threads keep their own order but rank above the PC's ordinary threads (toolkit
+  patch 0011; `RECOMP_GUEST_PRIORITY=host` for the old way): a worker below normal got next
+  to no time on a busy PC, and loading never ended. A resume of a lower-priority thread
+  takes effect when the resumer next waits, as on the console.
 - From the XDK libraries the game linked into its XBE (its section names): `DSOUND` turns
   on the emulated APU (`RECOMP_AC97_READY`); `D3D` turns on the pushbuffer executor
   (`RECOMP_PB_EXEC`), paced vertical blanks (`RECOMP_VBLANK=paced`) and events the title
@@ -930,6 +944,13 @@ library; xboxrecomp's switches are all opt-in, and a value already in the enviro
 - `RECOMP_MUTE=1` plays no sound (test runs). The hub passes its own `--mute` / `--hidden`
   on to the program it starts; the Xbox 360 programs then run with `apu.driver=none` (no audio
   device at all), the Xbox programs open no XAudio2 / waveOut device.
+- `RECOMP_TEST_WINDOW=1` (Windows, test runs on a PC somebody is using) opens the hub's window,
+  and a game's own, on the second monitor and never gives it the keyboard focus; with one
+  monitor it opens beside the desktop.
+- `RECOMP_TEST_CRASH=<kind>:<seconds>` (Windows) makes the game's own thread crash that long after the
+  start, to see that a crash report comes of it: `fault` (a bad write), `overflow` (the stack runs
+  out) or `frame` (a big stack frame nothing probed, then a bad write); any console
+  (`runtime/platform/win32/crash.cpp`, `stack_reserve.h`).
 
 ### Original Xbox on Linux
 

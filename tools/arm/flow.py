@@ -142,8 +142,9 @@ class Function:
     def next(self, at):
         """The address behind an instruction if the code goes on there, else None"""
         insn = self.code[at]
-        ends = insn.cond == ALWAYS and insn.flow in ('jump', 'return', 'computed', 'table') and at not in self.links
-        if ends or insn.op in ('UNDEF', 'BKPT', 'COP', 'COP2') or insn.flow in ('call', 'callx') and at in self.tables or at in self.lost or at in self.far:
+        ends = not isa.conditional(insn) and insn.flow in ('jump', 'return', 'computed', 'table') and at not in self.links
+        traps = insn.op in ('UNDEF', 'BKPT', 'COP', 'COP2') and insn.cond == ALWAYS
+        if ends or traps or insn.flow in ('call', 'callx') and at in self.tables or at in self.lost or at in self.far:
             return None
         return at + insn.size
 
@@ -318,6 +319,7 @@ class _Tracer:
         if i.op == 'STR' and place:
             self.kept.pop(place, None)
         held = self.kept.get(place)
+        kept = self.r[i.rd] if i.op == 'MOVT' else None
         for n in range(15):
             if _writes(i) >> n & 1:
                 self._changed(n)
@@ -371,6 +373,18 @@ class _Tracer:
             if isinstance(held, tuple) and m.size == 4:
                 self.same[i.rd] = held[1]
             return None
+        if i.op == 'MOVT':
+            self.r[i.rd] = None if kept is None else kept & 0xFFFF | i.imm << 16
+            return None
+        if i.op in ('TBB', 'TBH'):              # Thumb-2: a table of distances, counted in halfwords from here
+            base, k = get(i.rn), get(i.rm)
+            place = None if base is None or k is None else base + k * i.mem.size & M32
+            v = None if place is None else self.image.read(place, i.mem.size, constant=True)
+            if self.given and place is not None:
+                self.read.update(range(place & ~1, place + i.mem.size, 2))
+            if v is None:
+                raise ValueError
+            return at + 4 + 2 * v & M32, True
         if i.op == 'BX':
             v = get(i.rm)
             if v is None:
@@ -413,6 +427,14 @@ class Finder:
         key = address, thumb
         if key not in self.decoded:
             self.decoded[key] = isa.decode_at(self.read16, self.read32, address, thumb, self.arch)
+        return self.decoded[key]
+
+    def within(self, address, insn, cond):
+        """The instruction under an IT condition. There Thumb's one-piece instructions leave the flags alone, except compares"""
+        key = address, cond, 'it'
+        if key not in self.decoded:
+            quiet = getattr(insn, 'sets_flags', False) and insn.size == 2 and insn.op not in isa.COMPARES
+            self.decoded[key] = isa.with_condition(insn, cond, False if quiet else None)
         return self.decoded[key]
 
     # ---- one function ----
@@ -510,11 +532,15 @@ class Finder:
                 f.cuts.setdefault(None, []).append((pad, thumb))
         while todo:
             at, history = todo.pop()
+            it = ()                 # Thumb-2's IT: the conditions of the next instructions. Nothing jumps into them
             while at not in f.code:
                 if at != entry and self._is_start(starts, at):
                     f.falls[history[-1][0]] = at, thumb      # runs on into the next function
                     break
                 insn = self.at(at, thumb)
+                if it and insn is not None:
+                    insn = self.within(at, insn, it[0])     # (before anything asks whether it is conditional)
+                it = it[1:]
                 # (behind a call only if the call was made: a jump written as BL leads here without one)
                 before, behind = history[-1] if history and not history[-1][2] else None, at
                 for a, i, _ in reversed(history if before else ()):         # (over filler, up to a call)
@@ -534,6 +560,8 @@ class Finder:
                     f.bad[at] = 'no instruction' if insn is None else 'an instruction no compiler writes'
                     break
                 f.code[at] = insn
+                if insn.op == 'IT':
+                    it = insn.it
                 history = history[-HISTORY:] + ((at, insn, None),)
                 self._literal(f, at, insn, thumb)
                 after = at + insn.size
@@ -566,9 +594,9 @@ class Finder:
                 elif flow in ('computed', 'table') and not self._table(f, at, history, todo, starts):
                     f.unknown.add(at)
                 elif flow == 'exception':
-                    if insn.op in ('UNDEF', 'BKPT', 'COP', 'COP2'):
+                    if insn.op in ('UNDEF', 'BKPT', 'COP', 'COP2') and insn.cond == ALWAYS:
                         break
-                if insn.cond == ALWAYS and flow not in ('call', 'callx', 'computed-call', 'exception') and at not in f.links:
+                if not isa.conditional(insn) and flow not in ('call', 'callx', 'computed-call', 'exception') and at not in f.links:
                     break
                 history = history[:-1] + ((at, insn, False),)
                 at = after
@@ -838,7 +866,7 @@ class Finder:
             cond = jump.cond
         for k in range(len(history) - 2, -1, -1):
             _, insn, taken = history[k]
-            if cond is None and insn.op == 'B' and insn.cond != ALWAYS and taken is not None:
+            if cond is None and insn.flow in ('jump', 'return') and insn.cond != ALWAYS and taken is not None:
                 cond = insn.cond if taken else insn.cond ^ 1
             elif getattr(insn, 'sets_flags', False):
                 if insn.op != 'CMP' or insn.imm is None or cond is None:
@@ -863,6 +891,8 @@ class Finder:
                 continue
             if insn.op == 'AND' and insn.rm is None:
                 mask = insn.imm
+            elif insn.op == 'UBFX':
+                count = 1 << insn.width
             elif insn.op == 'AND' and not insn.shift:
                 # (Thumb has no AND with a number: it is in one of the two registers)
                 before = self._run(history[:k], history[k][0])
@@ -883,7 +913,7 @@ class Finder:
     def _run(self, history, at):
         """What is known after these instructions, whatever else holds"""
         t = _Tracer(self.image, self.arch)
-        thumb = self.at(history[-1][0], True) is history[-1][1] if history else False
+        thumb = self._state_of(history) if history else False
         for a, insn, taken in history:
             if insn.flow or insn.cond != ALWAYS:
                 for n in range(15):
@@ -995,11 +1025,11 @@ class Finder:
         after = history[-1][0] + history[-1][1].size
         for k in range(len(history) - 1, -1, -1):
             _, insn, _ = history[k]
-            if insn.op == 'LDR' and insn.rn != PC and insn.cond == ALWAYS:
+            if insn.op == 'LDR' and insn.rn != PC and insn.cond == ALWAYS or insn.op in ('TBB', 'TBH') and insn.rn == PC:
                 break
         else:
             return None, []
-        where, register, step = k, insn.rm, 1 if insn.shift else insn.mem.size
+        where, register, step = k, insn.rm, 1 if insn.shift or insn.op in ('TBB', 'TBH') else insn.mem.size
         if insn.rm is None:         # (Thumb: ADD r, PC; LDRH r, [r, #n]: the register before the ADD counts the table's bytes)
             for where in range(k - 1, -1, -1):
                 add = history[where][1]
@@ -1047,8 +1077,8 @@ class Finder:
                 last = k == len(history) - 1
                 if k == where and not after or where == -1 and last:
                     t.know(register, value)
-                if not last and (insn.op == 'B' or taken):
-                    if insn.op != 'B':
+                if not last and (insn.flow in ('jump', 'return') or taken):
+                    if insn.flow in ('call', 'callx'):
                         t.forget(LR)            # (a jump written as BL)
                     continue                    # (the path is known already)
                 if not last and insn.flow:
@@ -1089,7 +1119,8 @@ class Finder:
         return None
 
     def _state_of(self, history):
-        return self.at(history[-1][0], True) is history[-1][1]
+        at, insn, _ = history[-1]
+        return insn in (self.at(at, True), self.decoded.get((at, insn.cond, 'it')))
 
     # ---- tables of labels ----
     def pointer_runs(self):

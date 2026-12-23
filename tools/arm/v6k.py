@@ -127,7 +127,7 @@ def _exclusive(w, cond):
 _ARITH = ('VMLA', 'VMLS', 'VNMLS', 'VNMLA', 'VMUL', 'VNMUL', 'VADD', 'VSUB', 'VDIV')
 
 
-def _vfp_data(w, cond):
+def _vfp_data(w, cond, doubles=16):
     double = bool(w >> 8 & 1)
     fd, fn, fm = _f(w, 12, 4), _f(w, 16, 4), _f(w, 0, 4)
     ed, en, em = _f(w, 22, 1), _f(w, 7, 1), _f(w, 5, 1)
@@ -137,15 +137,15 @@ def _vfp_data(w, cond):
     sd, sm = fd << 1 | ed, fm << 1 | em
     op = _f(w, 23, 1) << 3 | _f(w, 20, 2) << 1 | _f(w, 6, 1)
     if op != 15:
-        if op > 8 or double and (vd | vn | vm) > 15:
+        if op > 8 or double and max(vd, vn, vm) >= doubles:
             return _undefined(w, cond)
         return VInsn(_ARITH[op], vd=vd, vn=vn, vm=vm, **f)
     other = fn << 1 | en
     if other < 4:
-        if double and (vd | vm) > 15:
+        if double and max(vd, vm) >= doubles:
             return _undefined(w, cond)
         return VInsn(('VMOV', 'VABS', 'VNEG', 'VSQRT')[other], vd=vd, vm=vm, **f)
-    d_ok, m_ok = not double or vd < 16, not double or vm < 16
+    d_ok, m_ok = not double or vd < doubles, not double or vm < doubles
     if other in (8, 9) and d_ok and m_ok:
         return VInsn('VCMPE' if other & 1 else 'VCMP', vd=vd, vm=vm, **f)
     if other in (10, 11) and d_ok and not fm and not em:
@@ -153,8 +153,8 @@ def _vfp_data(w, cond):
     if other == 15:
         if double and m_ok:
             return VInsn('VCVT_SD', vd=sd, vm=vm, **f)          # to a single
-        if not double and not ed:
-            return VInsn('VCVT_DS', vd=fd, vm=sm, **f)          # to a double
+        if not double and (fd | ed << 4) < doubles:
+            return VInsn('VCVT_DS', vd=fd | ed << 4, vm=sm, **f)          # to a double
     if other in (16, 17) and d_ok:
         return VInsn('VCVT_FROM_S' if other & 1 else 'VCVT_FROM_U', vd=vd, vm=sm, **f)
     if other in (24, 25, 26, 27) and m_ok:
@@ -162,32 +162,37 @@ def _vfp_data(w, cond):
     return _undefined(w, cond)
 
 
-def _vfp_memory(w, cond):
+def _vfp_memory(w, cond, doubles=16):
     before, up, extra, writeback, load = (w >> b & 1 for b in (24, 23, 22, 21, 20))
     double, rn, words = bool(w >> 8 & 1), _f(w, 16, 4), _f(w, 0, 8)
     f = dict(cond=cond, word=w, ext='v6k', double=double)
     if not before and not up and not writeback:                 # two ARM registers at once
         rt, rt2, m = _f(w, 12, 4), rn, _f(w, 0, 4) << 1 | w >> 5 & 1
-        if not extra or PC in (rt, rt2) or load and rt == rt2 or w & 0xD0 != 0x10 or (m & 1 if double else m == 31):
+        if not extra or PC in (rt, rt2) or load and rt == rt2 or w & 0xD0 != 0x10 or not double and m == 31:
             return _undefined(w, cond)
+        if double:
+            m = 2 * (m >> 1 | (m & 1) << 4)
+            if m >= 2 * doubles:
+                return _undefined(w, cond)
         if load:
             return VInsn('VMOV_TO_2', rd=rt, rt2=rt2, vm=m, **f)
         return VInsn('VMOV_FROM_2', rm=rt, rs=rt2, vd=m, **f)
     first, count = _f(w, 12, 4) << 1 | (0 if double else extra), words
     if double:
-        if extra:
+        first |= extra << 5
+        if first >= 2 * doubles:
             return _undefined(w, cond)
         count &= ~1             # an odd number (FLDMX): the odd word counts only for the address
     if before and not writeback:
         return VInsn('VLDR' if load else 'VSTR', rn=rn, vd=first, imm=words * 4 if up else -words * 4,
                      mem=Mem(8 if double else 4, store=not load), **f)
-    if before == up or not words or first + count > 32 or writeback and rn == PC:
+    if before == up or not count or first + count > (2 * doubles if double else 32) or writeback and rn == PC:
         return _undefined(w, cond)
     return VInsn('VLDM' if load else 'VSTM', rn=rn, vd=first, imm=words * 4,
                  mem=Mem(4, store=not load, count=count, add=bool(up), index=bool(before), writeback=bool(writeback)), **f)
 
 
-def _vfp_transfer(w, cond):
+def _vfp_transfer(w, cond, doubles=16):
     op, rt, rn, extra = _f(w, 21, 3), _f(w, 12, 4), _f(w, 16, 4), _f(w, 7, 1)
     to_arm, double = w >> 20 & 1, w >> 8 & 1
     f = dict(cond=cond, word=w, ext='v6k')
@@ -203,10 +208,20 @@ def _vfp_transfer(w, cond):
         if rn == 0:
             return VInsn('VMRS_ID', rd=rt, **f)
         return VInsn('VMRS', rd=rt, **f) if to_arm else VInsn('VMSR', rm=rt, **f)
-    if rt == PC or double and (op > 1 or extra) or not double and op:
+    if rt == PC or double and (op > 1 or extra and doubles == 16) or not double and op:
         return _undefined(w, cond)
-    n = rn << 1 | (op if double else extra)
+    n = (rn | extra << 4) << 1 | op if double else rn << 1 | extra
     return VInsn('VMOV_TO_1', rd=rt, vm=n, **f) if to_arm else VInsn('VMOV_FROM_1', rm=rt, vd=n, **f)
+
+
+def decode_vfp(w, cond, doubles=16):
+    """An instruction of coprocessors 10 and 11. doubles: how many double registers there are (VFPv3 may have 32)"""
+    top = _f(w, 25, 3)
+    if top == 6:
+        return _vfp_memory(w, cond, doubles)
+    if top == 7 and not w >> 24 & 1:
+        return _vfp_transfer(w, cond, doubles) if w & 0x10 else _vfp_data(w, cond, doubles)
+    return None
 
 
 # -------------------------------------------------------------------------------- everything
@@ -238,10 +253,10 @@ def _decode_arm(w):
     if top == 3:
         return _media(w, cond) if w & 0x10 else None
     if top == 6:
-        return _vfp_memory(w, cond) if w & 0xE00 == 0xA00 else None
+        return decode_vfp(w, cond) if w & 0xE00 == 0xA00 else None
     if top == 7 and not w >> 24 & 1:
         if w & 0xE00 == 0xA00:
-            return _vfp_transfer(w, cond) if w & 0x10 else _vfp_data(w, cond)
+            return decode_vfp(w, cond)
         if w & 0xF10 == 0xF10:
             opc1, crn, rt, opc2, crm, read = _f(w, 21, 3), _f(w, 16, 4), _f(w, 12, 4), _f(w, 5, 3), _f(w, 0, 4), w >> 20 & 1
             key = crn << 8 | crm << 4 | opc2
@@ -349,7 +364,7 @@ def _set(n, double, value):
     return f'ARM_SET_D({n}, {value});' if double else f'ARM_S({n}) = {value};'
 
 
-def _emit_vfp(i):
+def _emit_vfp(i, vectors=True):
     V, op, dbl = 'arm::vfp::host::', i.op, i.double
     if op in _ARITH or op in ('VMOV', 'VABS', 'VNEG', 'VSQRT'):
         d, m = _get(i.vd, dbl), _get(i.vm, dbl)
@@ -363,7 +378,7 @@ def _emit_vfp(i):
                  'VABS': lambda: f'arm::vfp::Abs({m})', 'VNEG': lambda: f'{neg}({m})', 'VSQRT': lambda: f'{V}Sqrt({m}, ARM_FPSCR)'}[op]()
         plain = _set(i.vd, dbl, value)
         # A destination outside the first bank makes it a vector while FPSCR's length isn't 0
-        if i.vd >= (4 if dbl else 8):
+        if vectors and i.vd >= (4 if dbl else 8):
             return [f'if (ARM_FPSCR & 0x70000u) {{ ARM_VFP_VECTOR(0x{i.word:08x}u); }} else {{ {plain} }}']
         return [plain]
     if op in ('VCMP', 'VCMPE'):

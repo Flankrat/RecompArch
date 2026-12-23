@@ -4,6 +4,7 @@
 #include "app_info.h"
 #include "game.h"
 #include "log.h"
+#include "minidump_private.h"
 #include "version.h"
 #include "cpu/cpu.h"
 #include "cpu/game_build.h"
@@ -15,18 +16,13 @@
 #include "platform/modules.h"
 #include "platform/platform.h"
 
-#ifdef _WIN32
-#include <windows.h>   // (GetShortPathNameW)
-#endif
 
 #include <algorithm>
-#include <cctype>
 #include <cstdio>
 #include <cstdlib>
 #include <ctime>
 #include <fstream>
 #include <mutex>
-#include <regex>
 #include <sstream>
 #include <vector>
 
@@ -70,61 +66,12 @@ static std::string Now(const char* fmt)
     return buf;
 }
 
-// The user's home folder in paths becomes "~", so a report can be shared without the
-// account name (C:\Users\<name>\..., /home/<name>/...). Every spelling of it the logs can
-// hold: the Unicode one (getenv's ANSI copy differs for a name with accents or another
-// script), with either separator, its 8.3 short form (C:\Users\JOHNDO~1), and in any
-// letter case (Windows paths are case-insensitive, so logs mix them). Whatever still names a
-// folder under Users after that is hidden too.
-static const std::vector<std::string>& HomeSpellings()
+// The player's folder in paths becomes "~", the names of the account and the computer "<user>", so a report can
+// be shared (minidump_private.h, the same rules as for a minidump). ReportSend_Send does it once more.
+static std::string Private(const std::string& s)
 {
-    static const std::vector<std::string> homes = [] {
-        std::vector<std::string> v;
-        auto add = [&](const fs::path& p) {
-            std::u8string a = p.u8string(), b = p.generic_u8string();
-            for (const std::u8string& u : { a, b })
-                if (u.size() >= 4) v.emplace_back(u.begin(), u.end());
-        };
-#ifdef _WIN32
-        if (const wchar_t* w = _wgetenv(L"USERPROFILE"))
-        {
-            add(fs::path(w));
-            wchar_t shortPath[MAX_PATH];
-            DWORD n = GetShortPathNameW(w, shortPath, MAX_PATH);
-            if (n && n < MAX_PATH) add(fs::path(shortPath));
-        }
-#endif
-        if (const char* h = std::getenv("HOME")) add(fs::path(h));
-        // (longest first: a short form can be the start of the long one's other spelling)
-        std::sort(v.begin(), v.end(), [](const std::string& x, const std::string& y) { return x.size() > y.size(); });
-        return v;
-    }();
-    return homes;
-}
-
-static std::string Private(std::string s)
-{
-    auto lower = [](std::string t) {
-        for (char& c : t) c = (char)std::tolower((unsigned char)c);   // (ASCII letters; the rest as they are)
-        return t;
-    };
-    for (const std::string& h : HomeSpellings())
-    {
-        std::string lh = lower(h);
-        std::string ls = lower(s);
-        for (size_t p = 0; (p = ls.find(lh, p)) != std::string::npos;)
-        {
-            s.replace(p, h.size(), "~");
-            ls.replace(p, h.size(), "~");
-            p += 1;
-        }
-    }
-    // any other "<drive>:\Users\<name>" or "/home/<name>": the name hidden
-    static const std::regex users(R"((\b[A-Za-z]:[\\/]+[Uu]sers[\\/]+)([^\\/\r\n"']+))", std::regex::icase);
-    static const std::regex home(R"((/home/)([^/\r\n"']+))");
-    s = std::regex_replace(s, users, "$1<user>");
-    s = std::regex_replace(s, home, "$1<user>");
-    return s;
+    static const PrivateNames names = PrivateNames_Here();
+    return Text_MakePrivate(s, names);
 }
 
 static std::string ReadFile(const fs::path& p)
@@ -215,8 +162,12 @@ static std::string ReportText(const char* kind, const std::string& what, const s
     r += "\nFiles in this folder:\n  report.txt   this summary\n";
     r += std::format("  {}.log  the program's log{}\n", AppInfo::kName, log.empty() ? " (none)" : "");
     r += "  config.ini   the settings\n" + extraFiles;
-    r += "Nothing here contains game data; paths under your user folder are shown as ~ (except in\n"
-         "minidump.dmp, which lists the program's files where they are).\n";
+    r += "Nothing here contains game data; paths under your user folder are shown as ~,\n"
+         "your account's and computer's names as <user>.\n";
+    if (extraFiles.find("minidump.dmp") != std::string::npos)
+        r += "(minidump.dmp names files without their folders, Windows' own excepted. The threads' stacks in\n"
+             "it are copied as they were: your user folder and name are blanked there too, but a cut-off\n"
+             "piece of them can remain.)\n";
     if (fs::exists(s_userDir / "hang_dump"))
         r += "Not included: hang_dump/ next to the program holds the game's memory (game data, keep it\n"
              "private: only for the person debugging this on their own copy of the game).\n";
@@ -407,7 +358,7 @@ fs::path CrashReport_Write(const char* kind, const std::string& what, void* exce
     std::string extra;
     if (exceptionInfo && Platform_WriteMiniDump(dir / "minidump.dmp", exceptionInfo))
         extra = "  minidump.dmp the program's threads, their stacks and registers at the crash, and the\n"
-                "               loaded modules with their paths (no other memory: no game data)\n";
+                "               names of the loaded files (no other memory: no game data)\n";
     std::string log = ReadFile(LogPath());
     // a player's report: not another game's log (LogOfOtherGame)
     bool isReport = std::string(kind) == "report";
@@ -472,6 +423,12 @@ fs::path CrashReport_Write(const char* kind, const std::string& what, void* exce
                  "               we need to add it)\n";
     }
     WriteFile(dir / "report.txt", ReportText(kind, what, log, true, extra));
+    // the account's name and paths out of the minidump: last, so that a program in a bad way has
+    // everything else written by now (sending does it again, and leaves the file out if it can't:
+    // report_send.cpp)
+    if (std::error_code ec; fs::exists(dir / "minidump.dmp", ec))
+        if (std::string why; !Minidump_MakePrivateFile(dir / "minidump.dmp", PrivateNames_Here(), why))
+            LOG_WARN("crash report: paths couldn't be taken out of minidump.dmp ({}): it won't be sent", why);
     LOG_INFO("crash report saved to {}", Private(dir.string()));
     return dir;
 }

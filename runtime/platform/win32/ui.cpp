@@ -21,6 +21,7 @@
 #include <imgui_impl_win32.h>
 
 #include "../ui.h"
+#include "test_window.h"
 
 // ImGui's Win32 message handler; its header leaves the declaration to the user (it would pull
 // in windows.h for everyone otherwise)
@@ -104,9 +105,10 @@ void* UiWindow_Create(const char* title, int width, int height)
     }
     int x = work.left + std::max(0, (int)(work.right - work.left) - width) / 2;
     int y = work.top + std::max(0, (int)(work.bottom - work.top) - height) / 2;
+    if (TestWindow_On()) TestWindow_Place(width, height, x, y);   // (a test run: the second monitor)
     // (WS_CLIPCHILDREN: a game may draw in a child window of this one)
-    s_startupWindow = CreateWindowW(s_launcherClass.c_str(), Widen(title).c_str(), WS_OVERLAPPEDWINDOW | WS_CLIPCHILDREN, x, y,
-                               width, height, nullptr, nullptr, inst, nullptr);
+    s_startupWindow = CreateWindowExW(TestWindow_ExStyle(), s_launcherClass.c_str(), Widen(title).c_str(),
+                               WS_OVERLAPPEDWINDOW | WS_CLIPCHILDREN, x, y, width, height, nullptr, nullptr, inst, nullptr);
     s_quit = false;
     s_pendingWidth = s_pendingHeight = 0;
     return s_startupWindow;
@@ -114,7 +116,8 @@ void* UiWindow_Create(const char* title, int width, int height)
 
 void UiWindow_Show()
 {
-    ShowWindow(s_startupWindow, SW_SHOWDEFAULT);
+    if (TestWindow_On()) TestWindow_Show(s_startupWindow);   // (a test run never takes the focus)
+    else ShowWindow(s_startupWindow, SW_SHOWDEFAULT);
     UpdateWindow(s_startupWindow);
 }
 
@@ -169,14 +172,15 @@ void UiWindow_SetFullscreen(bool on)
         GetMonitorInfoW(MonitorFromWindow(s_startupWindow, MONITOR_DEFAULTTONEAREST), &mi);
         SetWindowLongW(s_startupWindow, GWL_STYLE, WS_POPUP | WS_VISIBLE | WS_CLIPCHILDREN);
         const RECT& m = mi.rcMonitor;   // (the whole monitor, taskbar included)
-        SetWindowPos(s_startupWindow, HWND_TOP, m.left, m.top, m.right - m.left, m.bottom - m.top, SWP_FRAMECHANGED);
+        SetWindowPos(s_startupWindow, HWND_TOP, m.left, m.top, m.right - m.left, m.bottom - m.top,
+                     SWP_FRAMECHANGED | TestWindow_PosFlags());
     }
     else
     {
         // framed again, where and how big it was before
         SetWindowLongW(s_startupWindow, GWL_STYLE, WS_OVERLAPPEDWINDOW | WS_VISIBLE | WS_CLIPCHILDREN);
         SetWindowPlacement(s_startupWindow, &s_savedPlacement);
-        SetWindowPos(s_startupWindow, nullptr, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_FRAMECHANGED);
+        SetWindowPos(s_startupWindow, nullptr, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_FRAMECHANGED | TestWindow_PosFlags());
     }
 }
 
@@ -273,7 +277,7 @@ bool PickFile(std::filesystem::path& out, const COMDLG_FILTERSPEC* filters, UINT
 bool Dialog_PickDiscImage(std::filesystem::path& out)
 {
     // (Xbox game folders only in a build with those cores)
-    COMDLG_FILTERSPEC filters[] = { { AppInfo::kHasXbox360 || AppInfo::kHasXbox ? L"Disc images and Xbox game folders"
+    COMDLG_FILTERSPEC filters[] = { { AppInfo::kHasXbox360 || AppInfo::kHasXbox ? L"Game images and Xbox game folders"
                                                                                   : L"GameCube and Wii disc images",
                                       kInstallImageFilter },
                                     { L"All files", L"*.*" } };

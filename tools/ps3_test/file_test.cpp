@@ -1,0 +1,238 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// The reader of PlayStation 3 program files (runtime/ps3/loader/ps3_file). Every file in here is made up in
+// this test. Part of recomparch_ps3_test; ppu_cases.cpp has its main().
+#include "../../runtime/ps3/loader/ps3_file.h"
+
+#include <cstdio>
+#include <ctime>
+#include <random>
+#include <string>
+#include <vector>
+
+using namespace ps3;
+
+namespace
+{
+int s_checks = 0, s_failures = 0;
+void Check(bool ok, const std::string& what)
+{
+    s_checks++;
+    if (ok) return;
+    s_failures++;
+    if (s_failures <= 40) std::printf("FAIL: %s\n", what.c_str());
+}
+
+using Bytes = std::vector<uint8_t>;
+void Put(Bytes& f, size_t at, uint64_t v, int bytes)
+{
+    if (f.size() < at + bytes) f.resize(at + bytes);
+    for (int i = 0; i < bytes; i++) f[at + i] = uint8_t(v >> (8 * (bytes - 1 - i)));
+}
+void PutIdent(Bytes& f, int word_size, uint32_t type, uint32_t machine)
+{
+    f.assign(word_size == 2 ? 64 : 52, 0);
+    Put(f, 0, 0x7F454C46, 4);
+    f[4] = uint8_t(word_size);
+    f[5] = 2; // big-endian
+    f[6] = 1;
+    Put(f, 16, type, 2);
+    Put(f, 18, machine, 2);
+}
+
+// Code at 0x10000 (file 0x100), data at 0x20000 (file 0x180) with the start descriptor
+Bytes MakePpuFile(uint32_t type = 2)
+{
+    Bytes f;
+    PutIdent(f, 2, type, 21);
+    Put(f, 24, type == 2 ? 0x20000 : 0, 8); // entry: the descriptor
+    Put(f, 32, 64, 8);                      // segment table
+    Put(f, 54, 56, 2);
+    Put(f, 56, 2, 2);
+    const uint64_t segs[2][5] = { { 5, 0x100, 0x10000, 0x40, 0x40 }, { 6, 0x180, 0x20000, 0x10, 0x1000 } };
+    for (int i = 0; i < 2; i++)
+    {
+        const size_t p = 64 + 56 * size_t(i);
+        Put(f, p, 1, 4);
+        Put(f, p + 4, segs[i][0], 4);
+        Put(f, p + 8, segs[i][1], 8);
+        Put(f, p + 16, segs[i][2], 8);
+        Put(f, p + 24, segs[i][2], 8);
+        Put(f, p + 32, segs[i][3], 8);
+        Put(f, p + 40, segs[i][4], 8);
+        Put(f, p + 48, 0x10000, 8);
+    }
+    Put(f, 0x180, 0x10008, 4); // the code's address
+    Put(f, 0x184, 0x28000, 4); // the table of contents
+    Put(f, 0x188, 0, 8);
+    return f;
+}
+
+// One segment: `code` at local-store address `at`, 16 bytes longer in memory than in the file
+Bytes MakeSpuFile(const std::vector<uint32_t>& code, uint32_t at)
+{
+    Bytes f;
+    PutIdent(f, 1, 2, 23);
+    const uint32_t bytes = uint32_t(code.size()) * 4;
+    Put(f, 24, at, 4);
+    Put(f, 28, 52, 4);
+    Put(f, 42, 32, 2);
+    Put(f, 44, 1, 2);
+    const uint32_t header[8] = { 1, 0x80, at, at, bytes, bytes + 16, 5, 16 };
+    for (int i = 0; i < 8; i++) Put(f, 52 + 4 * size_t(i), header[i], 4);
+    for (size_t i = 0; i < code.size(); i++) Put(f, 0x80 + 4 * i, code[i], 4);
+    return f;
+}
+
+Refusal Read(const Bytes& f, std::string* message = nullptr)
+{
+    ProgramFile p;
+    const ReadResult r = ReadProgram(f.data(), f.size(), p);
+    if (message) *message = r.message;
+    return r.refusal;
+}
+
+void TestFiles()
+{
+    ProgramFile p;
+    const Bytes ppu = MakePpuFile();
+    Check(bool(ReadProgram(ppu.data(), ppu.size(), p)), "a PPU program is read");
+    Check(p.kind == FileKind::PpuProgram && p.entry_descriptor == 0x20000 && p.entry == 0x10008 && p.toc == 0x28000,
+          "PPU: the start descriptor is followed");
+    Check(p.segments.size() == 2 && p.segments[1].memory_size == 0x1000 && p.segments[0].flags == 5, "PPU: segments");
+    Bytes wide = ppu; // the start descriptor in 64-bit numbers
+    Put(wide, 0x180, 0x10008, 8);
+    Put(wide, 0x188, 0x28000, 8);
+    Check(bool(ReadProgram(wide.data(), wide.size(), p)) && p.entry == 0x10008 && p.toc == 0x28000, "PPU: a 64-bit start descriptor");
+    const Bytes module = MakePpuFile(0xFFA4);
+    Check(bool(ReadProgram(module.data(), module.size(), p)) && p.kind == FileKind::PpuModule, "a module is read");
+
+    const Bytes spu = MakeSpuFile({ 0x11223344, 0x55667788 }, 0x80);
+    Check(bool(ReadProgram(spu.data(), spu.size(), p)) && p.kind == FileKind::SpuProgram && p.entry == 0x80, "an SPU program is read");
+    Bytes store(kLocalStoreSize, 0xAA);
+    LoadSpuProgram(spu.data(), p, store.data());
+    Check(store[0x80] == 0x11 && store[0x87] == 0x88 && store[0x88] == 0 && store[0] == 0 && store[kLocalStoreSize - 1] == 0,
+          "SPU: loaded into a cleared local store");
+
+    // protected files: refused by name, with a sentence, whatever follows
+    for (const std::string& name : { std::string("SCE\0", 4), std::string("\x7FPKG", 4), std::string("NPD\0", 4), std::string("SCEUF\0\0", 7) })
+    {
+        Bytes f(name.begin(), name.end());
+        std::string message;
+        Check(Read(f, &message) == Refusal::Protected && message.find("protected") != std::string::npos, "protected file refused (short)");
+        f.resize(4096);
+        Check(Read(f) == Refusal::Protected, "protected file refused");
+    }
+
+    Check(Read({}) == Refusal::NotAProgram, "an empty file");
+    Check(Read({ 'h', 'e', 'l', 'l', 'o' }) == Refusal::NotAProgram, "a text");
+    Bytes f = ppu;
+    Put(f, 18, 62, 2);
+    Check(Read(f) == Refusal::WrongMachine, "a PC program");
+    f = ppu;
+    f[5] = 1;
+    Check(Read(f) == Refusal::WrongMachine, "the wrong byte order");
+    f = ppu;
+    Put(f, 4, 1, 1);
+    Check(Read(f) == Refusal::WrongMachine, "a 32-bit PowerPC program (GameCube, Wii, Wii U)");
+
+    const auto broken = [](Bytes b, size_t at, uint64_t v, int n, const char* what) {
+        Put(b, at, v, n);
+        Check(Read(b) == Refusal::Damaged, std::string("damaged: ") + what);
+    };
+    broken(ppu, 32, ~0ull - 8, 8, "segment table far outside (would overflow)");
+    broken(ppu, 56, 0, 2, "no segments");
+    broken(ppu, 56, 0xFFFF, 2, "more segments than fit");
+    broken(ppu, 54, 8, 2, "segment entries too small");
+    broken(ppu, 64 + 8, ~0ull, 8, "segment data far outside (would overflow)");
+    broken(ppu, 64 + 32, 0x100000, 8, "segment longer than the file");
+    broken(ppu, 64 + 40, 0x10, 8, "larger in the file than in memory");
+    broken(ppu, 64 + 16, 0xFFFFFFF0, 8, "past the console's memory");
+    broken(ppu, 64 + 56 + 16, 0x10020, 8, "segments overlap");
+    broken(ppu, 64 + 40, 0x10010, 8, "segments overlap, but only in memory");
+    Bytes narrow = ppu; // one segment that would do, in a table whose entries are said to be too short for it
+    Put(narrow, 56, 1, 2);
+    Put(narrow, 24, 0x10000, 8);
+    Put(narrow, 0x100, 0x10008, 4);
+    Check(bool(ReadProgram(narrow.data(), narrow.size(), p)), "PPU: one segment is enough");
+    broken(narrow, 54, 40, 2, "segment entries of a 32-bit program's size");
+    broken(ppu, 24, 0x30000, 8, "start descriptor nowhere");
+    broken(ppu, 24, 0x20800, 8, "start descriptor in memory that isn't in the file");
+    broken(ppu, 0x180, 0x20008, 4, "start leads to data, not code");
+    broken(ppu, 0x180, 0x10009, 4, "start not at a multiple of four");
+    broken(spu, 24, 0x82, 4, "SPU start not at a multiple of four");
+    broken(spu, 24, 0x88, 4, "SPU start behind the code");
+    broken(spu, 52 + 8, 0x3FFFC, 4, "SPU segment past the local store");
+    broken(spu, 52 + 20, 0xFFFFFFFF, 4, "SPU segment size that would overflow");
+
+    // cut off anywhere, or with random bytes changed: refused or read, but never read past the end
+    // (the sanitizer build of this test is what proves the second half)
+    for (const Bytes& whole : { ppu, spu })
+        for (size_t n = 0; n < whole.size(); n++) Read(Bytes(whole.begin(), whole.begin() + long(n)));
+    Check(Read(Bytes(ppu.begin(), ppu.begin() + 0x184)) == Refusal::Damaged, "cut off inside the last segment");
+    std::mt19937 rng(1);
+    for (int i = 0; i < 20000; i++)
+    {
+        Bytes b = i & 1 ? ppu : spu;
+        for (int k = 0; k < 3; k++) b[rng() % 0x100 % b.size()] = uint8_t(rng());
+        ProgramFile q;
+        if (ReadProgram(b.data(), b.size(), q) && q.kind == FileKind::SpuProgram) LoadSpuProgram(b.data(), q, store.data());
+        FindSpuPrograms(b.data(), b.size());
+    }
+
+    // SPU programs inside another file
+    Bytes big(1000, 0x55);
+    const Bytes second = MakeSpuFile({ 1, 2, 3 }, 0);
+    big.insert(big.end(), spu.begin(), spu.end());
+    big.insert(big.end(), 20, 0x7F);
+    const size_t second_at = big.size();
+    big.insert(big.end(), second.begin(), second.end());
+    Bytes lookalike = { 0x7F, 'E', 'L', 'F', 1, 2, 1 };
+    lookalike.resize(100);
+    big.insert(big.end(), lookalike.begin(), lookalike.end());
+    Bytes unfinished = second; // an SPU program whose start address is nowhere
+    Put(unfinished, 24, 0x1000, 4);
+    big.insert(big.end(), unfinished.begin(), unfinished.end());
+    const auto found = FindSpuPrograms(big.data(), big.size());
+    Check(found.size() == 2 && found[0].offset == 1000 && found[0].entry == 0x80 && found[0].size == 0x88 && found[1].offset == second_at
+              && found[1].size == 0x8C,
+          "SPU programs found inside a file, a look-alike passed over");
+
+    // a second part without bytes in the file that names a place far outside
+    Bytes odd = MakeSpuFile({ 1, 2 }, 0);
+    Put(odd, 44, 2, 2); // (its table entry goes where the padding was)
+    const uint32_t far_part[8] = { 1, 0x7FFFFFF0, 0x1000, 0x1000, 0, 16, 6, 16 };
+    for (int i = 0; i < 8; i++) Put(odd, 84 + 4 * size_t(i), far_part[i], 4);
+    const size_t odd_size = odd.size();
+    odd.insert(odd.end(), second.begin(), second.end());
+    const auto both = FindSpuPrograms(odd.data(), odd.size());
+    Check(both.size() == 2 && both[0].size == odd_size && both[1].offset == odd_size, "SPU programs: a part without bytes doesn't count for the size");
+    // the compiler's half-finished files (kind 1) have the same head but are no programs
+    Bytes half = second;
+    half[17] = 1;
+    half.insert(half.end(), second.begin(), second.end());
+    const auto whole_ones = FindSpuPrograms(half.data(), half.size());
+    Check(whole_ones.size() == 1 && whole_ones[0].offset == second.size(), "SPU programs: a file of another kind isn't one");
+
+    // thousands of headers that all name one long, empty table: it isn't gone through for each of them
+    constexpr uint32_t kHeaders = 10000, kParts = 65535;
+    Bytes many(size_t(kHeaders) * 52 + size_t(kParts) * 32);
+    Bytes head = second;
+    head.resize(52);
+    Put(head, 44, kParts, 2);
+    for (uint32_t i = 0; i < kHeaders; i++)
+    {
+        Put(head, 28, (kHeaders - i) * 52, 4);
+        std::copy(head.begin(), head.end(), many.begin() + long(i) * 52);
+    }
+    const std::clock_t start = std::clock();
+    Check(FindSpuPrograms(many.data(), many.size()).empty(), "no program in thousands of made-up headers");
+    Check(std::clock() - start < 4 * CLOCKS_PER_SEC, "thousands of made-up headers take too long"); // (0.01 s; 18 s without the limit)
+}
+} // namespace
+
+int TestProgramFiles()
+{
+    TestFiles();
+    std::printf("program files: %d checks, %d failed\n", s_checks, s_failures);
+    return s_failures;
+}

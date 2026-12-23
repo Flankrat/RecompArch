@@ -3,16 +3,20 @@
 #include "game.h"
 #include "releases.h"
 #include "local_games.h"
+#include "rom_games.h"
 #include "xbox_disc.h"
 #include "../platform/sha1.h"
 #include "wii_key.h"
+#include "xex_plain.h"
 #include "file_names.h"
+#include "room.h"
 
 #include <nod.h>
 #include <rc_consoles.h>
 #include <rc_hash.h>
 
 #include <algorithm>
+#include <cctype>
 #include <cstdio>
 #include <cstring>
 #include <format>
@@ -30,11 +34,22 @@
 
 namespace fs = std::filesystem;
 
+// The game ID in a disc header names folders and files here (the install folder, the game list's
+// pictures and covers): letters and digits only, as every real one is, "" for anything else (a
+// damaged or made-up header could name another folder or a drive)
+static std::string PlainGameId(const char* id)
+{
+    for (int i = 0; i < 6; i++)
+        if (!std::isalnum((unsigned char)id[i])) return {};
+    return std::string(id, 6);
+}
+
 // Everything the installer accepts: GameCube/Wii discs in any format nod reads, Xbox and
 // Xbox 360 images (.iso, .xiso), and the executable of an unpacked Xbox game (the folder it is
-// in gets installed)
+// in gets installed); a small console's game file (rom_games.cpp). (Linux's file dialog has its
+// own list: platform/linux/ui.cpp)
 const wchar_t* const kInstallImageFilter =
-    L"*.iso;*.rvz;*.wia;*.wbfs;*.ciso;*.gcz;*.nfs;*.xiso;default.xex;default.xbe";
+    L"*.iso;*.rvz;*.wia;*.wbfs;*.ciso;*.gcz;*.nfs;*.xiso;default.xex;default.xbe;*.gb;*.gbc";
 
 namespace
 {
@@ -53,7 +68,7 @@ using OwnedDiscHandle = std::unique_ptr<NodHandle, DiscHandleReleaser>;
 std::string LastDiscLibraryMessage()
 {
     const char* message = nod_error_message();
-    return message && *message ? message : "nod did not say why";
+    return message && *message ? PlayerKey_ShownError(message) : "nod did not say why";
 }
 
 // A path as UTF-8, for messages (path::string() can throw on Windows for some names)
@@ -283,6 +298,56 @@ fs::path PartialDir(const fs::path& dest)
 const char* CoreOf(XboxConsole c) { return c == XboxConsole::Xbox360 ? "core_x360" : "core_xbox"; }
 const char* ConsoleName(XboxConsole c) { return c == XboxConsole::Xbox360 ? "Xbox 360" : "Xbox"; }
 
+// A small console's game file (rom_games.h): copied as it is, plus kReleaseMarker
+// Everything a small console's game keeps (saves, code, log) lies beside games/<Name>/game/, so two games must never
+// be in one <Name>: another version of a game has the same title, and whoever chose the folder may have looked
+// before the other one was installed. A folder that holds another game: this one gets <Name>_<ID>.
+fs::path OwnRomFolder(const fs::path& dest, const std::string& id)
+{
+    const fs::path all = dest.parent_path(), folder = all.parent_path();
+    std::error_code ec;
+    if (all.filename() != "game" || fs::exists(dest / kReleaseMarker, ec)) return dest;   // (a reinstall stays where it is)
+    for (const auto& e : fs::directory_iterator(all, ec))
+        if (const std::string other = Release_InstalledId(e.path()); !other.empty() && other != id)
+        {
+            fs::path own = folder;
+            own += "_" + id;
+            return own / "game" / id;
+        }
+    return dest;
+}
+
+InstallResult InstallRom(const fs::path& file, fs::path& dest, InstallProgress& progress, std::string& error)
+{
+    RomInfo rom;
+    std::vector<uint8_t> contents;
+    if (!Rom_Read(file, rom, error, &contents)) return InstallResult::OpenFailed;
+    // (a reinstall: the game there has its own saves and code, which another game's file mustn't get)
+    if (const std::string there = Utf8(dest.filename()); Rom_IsId(there) && there != rom.id)
+    {
+        error = "this file is another game, or another version of this one: install it as a new game instead";
+        return InstallResult::WrongVersion;
+    }
+    dest = OwnRomFolder(dest, rom.id);
+    progress.total = contents.size();
+    progress.done = 0;
+    const fs::path tmp = PartialDir(dest);
+    RemoveOnExit cleanup{ tmp };
+    std::error_code ec;
+    fs::create_directories(tmp / "disc", ec);
+    const std::string marker = Rom_MarkerText(rom);
+    const std::u8string source = fs::absolute(file, ec).u8string();
+    if (!WriteFile(tmp / kRetroGameFile, contents.data(), contents.size()) ||
+        !WriteFile(tmp / kReleaseMarker, marker.data(), marker.size()) ||
+        !WriteFile(tmp / "disc" / "source_image.txt", source.data(), source.size()))
+    {
+        error = "writing into " + Utf8(tmp) + " failed";
+        return InstallResult::WriteFailed;
+    }
+    progress.done = contents.size();
+    return CommitInstall(tmp, dest, error) ? InstallResult::Ok : InstallResult::WriteFailed;
+}
+
 // An Xbox / Xbox 360 game (xbox_disc.h): its files as on the disc, plus kReleaseMarker
 InstallResult InstallXbox(const fs::path& image, const fs::path& dest, InstallProgress& progress, std::string& error)
 {
@@ -301,6 +366,14 @@ InstallResult InstallXbox(const fs::path& image, const fs::path& dest, InstallPr
     if (rel->titleId == 0)
         fprintf(stderr, "note: the recipe of %s %s lists no title ID yet; taking title %s to be that game\n", rel->gameId, rel->name,
                 XboxDisc_TitleHex(t.titleId).c_str());
+    // an encrypted Xbox 360 program is stored decrypted, with the player's key (xex_plain.h):
+    // asked for before anything is copied
+    KeyBytes key;
+    if (t.encrypted && !PlayerKey_Load(PlayerKey::Xbox360, key))
+    {
+        error = Xex_KeyNeeded();
+        return InstallResult::OpenFailed;
+    }
     // the files go to <dest>.partial first, which is removed again however this ends
     fs::path tmp = PartialDir(dest);
     RemoveOnExit cleanup{ tmp };
@@ -316,6 +389,14 @@ InstallResult InstallXbox(const fs::path& image, const fs::path& dest, InstallPr
         return canceled ? InstallResult::Canceled
                         : error.rfind("cannot write", 0) == 0 || error.rfind("cannot create", 0) == 0 ? InstallResult::WriteFailed
                                                                                                       : InstallResult::OpenFailed;
+    if (t.encrypted)
+    {
+        std::string note;
+        const bool ok = Xex_DecryptInstall(tmp, key, error, &note);
+        PlayerKey_Wipe(key.data(), key.size());
+        if (!note.empty()) fprintf(stderr, "note: %s\n", note.c_str());
+        if (!ok) return InstallResult::OpenFailed;
+    }
     // which release this is (Release_InstalledId), and the title ID the disc had
     std::string marker = std::string(rel->gameId) + "\n" + XboxDisc_TitleHex(t.titleId) + "\n";
     if (!WriteFile(tmp / kReleaseMarker, marker.data(), marker.size()))
@@ -329,6 +410,12 @@ InstallResult InstallXbox(const fs::path& image, const fs::path& dest, InstallPr
 
 std::string Install_GameId(const fs::path& image)
 {
+    if (Rom_IsFile(image))
+    {
+        RomInfo rom;
+        std::string why;
+        return Rom_Read(image, rom, why) ? rom.id : std::string();
+    }
     std::string error;
     if (XboxDisc_Is(image))
     {
@@ -342,11 +429,17 @@ std::string Install_GameId(const fs::path& image)
     OwnedDiscHandle disc{ OpenDisc(image, error) };
     NodDiscHeader h;
     if (!disc || nod_disc_header(disc.get(), &h) != NOD_RESULT_OK) return {};
-    return std::string(h.game_id, 6);
+    return PlainGameId(h.game_id);
 }
 
 std::string Install_OpenError(const fs::path& image)
 {
+    if (Rom_IsFile(image))
+    {
+        RomInfo rom;
+        std::string why;
+        return Rom_Read(image, rom, why) ? std::string() : why;
+    }
     std::string error;
     OwnedDiscHandle disc = OpenDisc(image, error);
     return disc ? "" : (error.empty() ? "the image could not be opened" : error);
@@ -354,6 +447,12 @@ std::string Install_OpenError(const fs::path& image)
 
 std::string Install_GameTitle(const fs::path& image)
 {
+    if (Rom_IsFile(image))
+    {
+        RomInfo rom;
+        std::string why;
+        return Rom_Read(image, rom, why) ? rom.title : std::string();
+    }
     if (XboxDisc_Is(image)) return {};
     std::string error;
     OwnedDiscHandle disc = OpenDisc(image, error);
@@ -373,7 +472,7 @@ std::string Install_GameTitle(const fs::path& image)
 
 bool Install_ReadDiscFile(const fs::path& image, const std::string& name, std::vector<uint8_t>& out, size_t maxSize)
 {
-    if (XboxDisc_Is(image)) return false;
+    if (XboxDisc_Is(image) || Rom_IsFile(image)) return false;
     std::string error;
     OwnedDiscHandle disc = OpenDisc(image, error);
     if (!disc) return false;
@@ -405,6 +504,12 @@ InstallResult Install_Run(const fs::path& image, const fs::path& destIn, Install
     fs::path dest = destIn;
     if (installedTo) *installedTo = dest;
     if (XboxDisc_Is(image)) return InstallXbox(image, dest, progress, error);
+    if (Rom_IsFile(image))
+    {
+        const InstallResult r = InstallRom(image, dest, progress, error);
+        if (installedTo) *installedTo = dest;
+        return r;
+    }
 
     // 2. the disc and its header: which game is it?
     OwnedDiscHandle disc = OpenDisc(image, error);
@@ -415,7 +520,12 @@ InstallResult Install_Run(const fs::path& image, const fs::path& destIn, Install
         error = LastDiscLibraryMessage();
         return InstallResult::OpenFailed;
     }
-    std::string gameId(header.game_id, 6);
+    const std::string gameId = PlainGameId(header.game_id);
+    if (gameId.empty())
+    {
+        error = "the disc's header has no usable game ID (a damaged image?)";
+        return InstallResult::OpenFailed;
+    }
     const GameRelease* rel = Release_Find(gameId);
     if (!rel && !anyGame)
     {
@@ -498,6 +608,8 @@ InstallResult Install_Run(const fs::path& image, const fs::path& destIn, Install
     uint64_t total = 0;
     for (const PartitionNode& e : fst)
         if (!e.dir) total += e.size;
+    if (!Install_RoomFor(dest, total, error))
+        return total > kInstallMaxBytes ? InstallResult::OpenFailed : InstallResult::WriteFailed;
     progress.total = total;
     progress.done = 0;
 
@@ -808,7 +920,7 @@ bool Install_DiffIso(const uint8_t* iso, uint64_t isoSize, const fs::path& insta
         fs::create_directories(p.parent_path(), ec);
         if (!WriteFile(p, data, size))
         {
-            error = "writing " + p.string() + " failed";
+            error = "writing " + Utf8(p) + " failed";
             return false;
         }
         changed.push_back(rel);
