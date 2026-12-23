@@ -34,6 +34,7 @@ struct MipsState
     uint32_t* cop0;
     uint8_t* ram;
     uint32_t ram_mask;
+    uint8_t* scratchpad; /* the processor's own 1 KB */
     uint32_t pc, npc, slot, pend_reg, pend_val, interp_next;
     int64_t cycles, limit;
     uint8_t* code_ok;

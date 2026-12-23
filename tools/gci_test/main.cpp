@@ -3,14 +3,20 @@
 // made-up saves in a temporary folder of its own: building a card from .gci files, reading
 // the card back, picking the newer directory copy, writing changed saves, removing deleted
 // ones, leaving other games' files alone, and Dolphin's file names.
+// Saves that didn't fit on the card are followed through every order of events: room made, a save
+// of the same name made, changed and deleted, the game started again; first as written-out cases,
+// then as 60 random runs that compare the folder with what must be in it after every step.
 // Usage: recomparch_gci_test   (exit code 0 when every check passes)
 #include "hw/gci_folder.h"
 
+#include <algorithm>
 #include <cstdio>
 #include <cstring>
 #include <filesystem>
 #include <fstream>
-#include <iterator>
+#include <map>
+#include <random>
+#include <set>
 #include <string>
 #include <vector>
 
@@ -57,8 +63,11 @@ static void WriteFile(const fs::path& p, const std::vector<uint8_t>& b)
 
 static std::vector<uint8_t> ReadFile(const fs::path& p)
 {
-    std::ifstream f(p, std::ios::binary);
-    return std::vector<uint8_t>((std::istreambuf_iterator<char>(f)), std::istreambuf_iterator<char>());
+    std::ifstream f(p, std::ios::binary | std::ios::ate);
+    std::vector<uint8_t> b(f ? (size_t)f.tellg() : 0);
+    f.seekg(0);
+    f.read((char*)b.data(), (std::streamsize)b.size());
+    return b;
 }
 
 // a written .gci file holds this save (the first-block field says where it sat on our card)
@@ -69,6 +78,374 @@ static bool Holds(const std::vector<uint8_t>& file, const gci::File& save)
     want[0x36] = file[0x36];
     want[0x37] = file[0x37];
     return file == want;
+}
+
+// The game with its card and its folder: what the program does in a session, without the EXI part
+struct Session
+{
+    fs::path dir;
+    gci::Folder folder;
+    std::vector<gci::File> onCard;   // what the game sees
+    std::vector<std::string> notes;
+
+    explicit Session(const fs::path& d) : dir(d) { Start(); }
+    // the game starts (again): the card is built from the folder
+    void Start()
+    {
+        folder = {};
+        folder.dir = dir;
+        folder.gameCode = "G8ME";
+        onCard.clear();
+        for (const gci::File& f : Build(folder.Load(notes), &folder.leftOut)) onCard.push_back(f);
+    }
+    // a card made of these saves, read back: the ones that had room
+    std::vector<gci::File> Build(const std::vector<gci::File>& files, std::set<std::string>* leftOut)
+    {
+        card.assign(kCard, 0xFF);
+        gci::FormatTables(card.data(), kCard);
+        gci::WriteCard(card.data(), kCard, files, notes, leftOut);
+        std::vector<gci::File> on;
+        CHECK(gci::ReadCard(card.data(), kCard, on, notes));
+        return on;
+    }
+    int Room() const
+    {
+        int room = 251;
+        for (const gci::File& f : onCard) room -= f.BlockCount();
+        return room;
+    }
+    // the game makes a save, or changes it, and the folder is brought up to date
+    void Put(const gci::File& f)
+    {
+        Drop(f.Key());
+        onCard.push_back(f);
+        Sync();
+    }
+    void Delete(const gci::File& f) { Drop(f.Key()); Sync(); }
+    void Drop(const std::string& key)
+    {
+        std::erase_if(onCard, [&](const gci::File& g) { return g.Key() == key; });
+    }
+    void Sync()
+    {
+        std::set<std::string> none;
+        Build(onCard, &none);
+        CHECK(none.empty());   // (the test itself only puts on the card what fits)
+        folder.Sync(card.data(), kCard, notes);
+    }
+    bool OnCard(const gci::File& f) const
+    {
+        for (const gci::File& g : onCard)
+            if (g.Key() == f.Key() && g.data == f.data) return true;
+        return false;
+    }
+    // how many files hold this save, as .gci files (what Load reads) or under any other name
+    int Files(const gci::File& f, bool gciOnly) const
+    {
+        int n = 0;
+        for (const auto& it : fs::directory_iterator(dir))
+            if (!gciOnly || it.path().extension() == ".gci") n += Holds(ReadFile(it.path()), f);
+        return n;
+    }
+
+private:
+    std::vector<uint8_t> card;
+};
+
+// an empty folder of this name in the test's own
+static fs::path Fresh(const fs::path& parent, const char* name)
+{
+    fs::create_directories(parent / name);
+    return parent / name;
+}
+
+static void LeftOutSaves(const fs::path& tmp)
+{
+    const gci::File other = MakeSave("G8ME01", "aaa", 150, 0x51), old = MakeSave("G8ME01", "zzz", 200, 0x52),
+                    made = MakeSave("G8ME01", "zzz", 3, 0x53), changed = MakeSave("G8ME01", "zzz", 3, 0x54);
+    // (0.gci is read first, so it gets the room.) The file names the program gives, and the player's own
+    for (const char* name : { "", "z.gci", "Z.GCI" })
+    {
+        const fs::path dir = Fresh(tmp, *name ? (*name == 'z' ? "left1" : "left2") : "left0");
+        const fs::path file = dir / (*name ? std::string(name) : old.DolphinName());
+        WriteFile(dir / "0.gci", other.Bytes());
+        WriteFile(file, old.Bytes());
+        Session s(dir);
+        CHECK(s.OnCard(other) && !s.OnCard(old) && s.folder.leftOut.size() == 1);
+        // the game writes to its card, and makes room: the file stays where it is
+        s.Sync();
+        s.Delete(other);
+        CHECK(ReadFile(file) == old.Bytes());
+        // it makes a save of the same name: both are kept, and the next start sees the new one
+        s.Put(made);
+        CHECK(s.Files(old, false) == 1 && s.Files(old, true) == 0);
+        CHECK(s.Files(made, true) == 1);
+        CHECK(s.folder.setAside.size() == 1 && ReadFile(s.folder.setAside[0]) == old.Bytes());
+        CHECK(s.folder.leftOut.empty());
+        // changed: written over the new one's own file, and nothing more is put aside
+        s.Put(changed);
+        CHECK(s.Files(changed, true) == 1 && s.Files(made, false) == 0 && s.Files(old, false) == 1);
+        s.Start();
+        CHECK(s.OnCard(changed) && s.onCard.size() == 1 && s.folder.leftOut.empty());
+        // deleted, before or after a new start: it is gone for good, and the old one is still kept
+        s.Delete(changed);
+        CHECK(s.Files(changed, false) == 0 && s.Files(old, false) == 1);
+        s.Start();
+        CHECK(s.onCard.empty());
+        // the player puts the old one back, under its name
+        std::error_code ec;
+        fs::rename(dir / (file.filename().string() + ".left-out"), dir / "back.gci", ec);
+        CHECK(!ec);
+        s.Start();
+        CHECK(s.OnCard(old));
+    }
+    {   // made and deleted in the same session
+        const fs::path dir = Fresh(tmp, "left3");
+        WriteFile(dir / "0.gci", other.Bytes());
+        WriteFile(dir / "z.gci", old.Bytes());
+        Session s(dir);
+        s.Delete(other);
+        s.Put(made);
+        s.Delete(made);
+        CHECK(s.Files(made, false) == 0 && s.Files(old, false) == 1);
+        s.Start();
+        CHECK(s.onCard.empty() && s.Files(old, false) == 1);
+    }
+    {   // the same name left out and made again, twice: two files put aside, none over the other
+        const fs::path dir = Fresh(tmp, "left4");
+        gci::File other_old = old;
+        other_old.data[100] = 0x77;
+        const gci::File& old2 = other_old;
+        for (const gci::File* o : { &old, &old2 })
+        {
+            WriteFile(dir / "0.gci", other.Bytes());
+            WriteFile(dir / "z.gci", o->Bytes());
+            Session s(dir);
+            s.Delete(other);
+            s.Put(made);
+            s.Delete(made);
+        }
+        Session s(dir);
+        CHECK(s.onCard.empty() && s.Files(old, false) == 1 && s.Files(old2, false) == 1);
+    }
+    {   // the game makes exactly the save that was left out: nothing to put aside; deleted, it goes
+        const fs::path dir = Fresh(tmp, "left5");
+        WriteFile(dir / "0.gci", other.Bytes());
+        WriteFile(dir / "z.gci", old.Bytes());
+        Session s(dir);
+        s.Delete(other);
+        s.Put(old);
+        CHECK(s.Files(old, false) == 1 && s.folder.setAside.empty());
+        s.Delete(old);
+        CHECK(s.Files(old, false) == 0);
+    }
+    {   // the old file can't be renamed (its new name would be too long): it stays, the new save gets a name of its own
+        const fs::path dir = Fresh(tmp, "left6");
+        const fs::path file = dir / (std::string(248, 'z') + ".gci");
+        WriteFile(dir / "0.gci", other.Bytes());
+        WriteFile(file, old.Bytes());
+        if (fs::exists(file))   // (Windows: only with long paths switched on)
+        {
+            Session s(dir);
+            s.Delete(other);
+            s.Put(made);
+            CHECK(ReadFile(file) == old.Bytes() && s.Files(made, true) == 1);
+        }
+    }
+    {   // a card file from before the folder with more on it than fits: Keep writes the rest out
+        const fs::path dir = Fresh(tmp, "left7");
+        Session s(dir);
+        s.folder.leftOut.insert(old.Key());
+        s.folder.Keep(old, s.notes);
+        CHECK(s.Files(old, true) == 1);
+        s.Sync();
+        CHECK(s.Files(old, true) == 1);   // (not on the card, and not the game's to delete)
+        s.Put(made);
+        CHECK(s.Files(old, false) == 1 && s.Files(made, true) == 1);
+        s.Start();
+        CHECK(s.OnCard(made));
+    }
+}
+
+// Files in the folder that aren't the save's own are never written over, and a second file of a
+// save neither hides a newer one nor brings a deleted one back.
+static void OtherFiles(const fs::path& tmp)
+{
+    const gci::File one = MakeSave("G8ME01", "save", 2, 0x61), two = MakeSave("G8ME01", "save", 2, 0x62);
+    {   // a file that can't be read as a save, under the name a new save would get
+        const fs::path dir = Fresh(tmp, "other0");
+        std::vector<uint8_t> cut = one.Bytes();
+        cut.resize(cut.size() - 100);
+        WriteFile(dir / one.DolphinName(), cut);
+        Session s(dir);
+        s.Put(two);
+        CHECK(s.Files(two, true) == 1 && ReadFile(dir / (one.DolphinName() + ".left-out")) == cut);
+    }
+    {   // two files of one save: the second is put aside when the game deletes the save
+        const fs::path dir = Fresh(tmp, "other1");
+        WriteFile(dir / "a.gci", one.Bytes());
+        WriteFile(dir / "b.gci", two.Bytes());
+        Session s(dir);
+        CHECK(s.OnCard(one));
+        s.Delete(one);
+        CHECK(s.Files(two, false) == 1);
+        s.Start();
+        CHECK(s.onCard.empty());
+    }
+    {   // two files of a save that didn't fit, and the game makes one of that name: both are put aside.
+        // The names sort before the new file's, so one left behind would be what the next start loads
+        const fs::path dir = Fresh(tmp, "other4");
+        const gci::File big = MakeSave("G8ME01", "big", 250, 0x65);
+        WriteFile(dir / "00a.gci", big.Bytes());
+        WriteFile(dir / "00b.gci", one.Bytes());
+        WriteFile(dir / "00c.gci", two.Bytes());
+        const gci::File made = MakeSave("G8ME01", "save", 1, 0x66);
+        Session s(dir);
+        CHECK(s.OnCard(big) && s.onCard.size() == 1);
+        s.Put(made);
+        CHECK(s.Files(one, false) == 1 && s.Files(one, true) == 0);
+        CHECK(s.Files(two, false) == 1 && s.Files(two, true) == 0);
+        s.Start();
+        CHECK(s.OnCard(big) && s.OnCard(made) && s.onCard.size() == 2);
+    }
+    {   // file names outside the system's code page (Windows: turning them into text the plain way throws)
+        const fs::path dir = Fresh(tmp, "other3");
+        const fs::path name = dir / fs::path(u8"\u30bb\u30fc\u30d6.gci");
+        WriteFile(name, one.Bytes());
+        WriteFile(dir / fs::path(u8"\u30bb\u30fc\u30d62.gci"), two.Bytes());
+        Session s(dir);
+        s.Put(two);
+        CHECK(Holds(ReadFile(name), two));
+        s.Delete(two);
+        CHECK(!fs::exists(name) && s.Files(two, false) == 1);
+    }
+    {   // two names that differ only in upper and lower case (one file on Windows): the game copies
+        // its save to the other name and deletes the first
+        const fs::path dir = Fresh(tmp, "other2");
+        const gci::File lower = MakeSave("G8ME01", "file", 2, 0x63), upper = MakeSave("G8ME01", "FILE", 2, 0x64);
+        Session s(dir);
+        s.Put(lower);
+        s.Put(upper);
+        CHECK(s.Files(lower, true) == 1 && s.Files(upper, true) == 1);
+        s.Delete(lower);
+        CHECK(s.Files(lower, false) == 0 && s.Files(upper, true) == 1);
+        s.Start();
+        CHECK(s.OnCard(upper) && s.onCard.size() == 1);
+    }
+}
+
+// The folder is backed up right before it changes: beforeChange is called while every file is still as
+// it was, whatever the change is, and not at all when there is none.
+static void BeforeAChange(const fs::path& tmp)
+{
+    const fs::path dir = Fresh(tmp, "backup");
+    using Files = std::map<fs::path, std::vector<uint8_t>>;
+    auto all = [&] {
+        Files files;
+        for (const auto& it : fs::directory_iterator(dir)) files[it.path().filename()] = ReadFile(it.path());
+        return files;
+    };
+    const gci::File big = MakeSave("G8ME01", "big", 200, 0x71), out = MakeSave("G8ME01", "out", 100, 0x72),
+                    made = MakeSave("G8ME01", "new", 2, 0x73), changed = MakeSave("G8ME01", "new", 2, 0x74),
+                    again = MakeSave("G8ME01", "out", 1, 0x75), kept = MakeSave("G8ME01", "kept", 100, 0x76);
+    WriteFile(dir / "a.gci", big.Bytes());
+    WriteFile(dir / "b.gci", out.Bytes());
+    Session s(dir);
+    CHECK(s.OnCard(big) && s.folder.leftOut.size() == 1);
+    int calls = 0;
+    Files backup;   // what the first call finds, as in a session of the program
+    s.folder.beforeChange = [&] { if (!calls++) backup = all(); };
+    auto backedUp = [&](auto&& change) {
+        const Files before = all();
+        calls = 0;
+        backup.clear();
+        change();
+        return calls > 0 && backup == before && all() != before;
+    };
+    CHECK(backedUp([&] { s.Put(made); }));
+    CHECK(backedUp([&] { s.Put(changed); }));
+    CHECK(backedUp([&] { s.Put(again); }));   // (the file of the one that didn't fit gets another name)
+    CHECK(backedUp([&] { s.Delete(changed); }));
+    CHECK(backedUp([&] { s.folder.Keep(kept, s.notes); }));
+    s.folder.leftOut.insert(kept.Key());   // (as the program does; else it would count as deleted)
+    const Files before = all();
+    calls = 0;
+    s.Sync();
+    s.folder.Keep(kept, s.notes);   // (it has its file)
+    CHECK(calls == 0 && all() == before);
+}
+
+// Random runs: a game that makes, changes and deletes saves and is started again, over a folder
+// with more in it than the card holds. After every step: each save on the card has exactly one
+// .gci file, with its bytes; nothing else is there for Load but the saves that were left out; and
+// every save ever left out is still in the folder, whole, unless a later start put it on the card
+// (from then on it is the game's).
+static void RandomRuns(const fs::path& tmp)
+{
+    for (uint32_t run = 0; run < 60 && !s_failed; run++)
+    {
+        std::mt19937 rng(run);
+        auto pick = [&](int n) { return (int)(rng() % (uint32_t)n); };
+        auto save = [&] {
+            gci::File f = MakeSave("G8ME01", std::string(1, (char)('p' + pick(4))).c_str(), 1 + pick(6) * 20, (uint8_t)rng());
+            f.data[5] = (uint8_t)rng(), f.data[6] = (uint8_t)rng(), f.data[7] = (uint8_t)rng();
+            return f;
+        };
+        const fs::path dir = Fresh(tmp, "random");
+        for (int i = pick(6); i >= 0; i--) WriteFile(dir / (std::string(1, (char)('a' + i)) + ".gci"), save().Bytes());
+        std::vector<gci::File> owed;   // left out at some start, and not on the card since
+        Session s(dir);
+        auto started = [&] {
+            for (const gci::File& f : s.onCard)
+                std::erase_if(owed, [&](const gci::File& o) { return o.Key() == f.Key() && o.data == f.data; });
+            for (const std::string& key : s.folder.leftOut)
+            {
+                gci::File f;
+                std::string why;
+                CHECK(gci::ParseGci(ReadFile(s.folder.paths[key]), f, why));
+                bool have = false;
+                for (const gci::File& o : owed) have = have || (o.Key() == f.Key() && o.data == f.data);
+                if (!have) owed.push_back(f);
+            }
+        };
+        started();
+        for (int step = 0; step < 25 && !s_failed; step++)
+        {
+            switch (pick(4))
+            {
+            case 0:
+            {
+                const std::vector<gci::File> before = s.onCard;
+                const bool allThere = s.folder.leftOut.empty();
+                s.Start();
+                started();
+                if (allThere)   // nothing else in the folder competes for the card
+                    for (const gci::File& f : before) CHECK(s.OnCard(f));
+                break;
+            }
+            case 1:
+                if (!s.onCard.empty()) s.Delete(gci::File(s.onCard[(size_t)pick((int)s.onCard.size())]));
+                break;
+            default:
+            {
+                gci::File f = save();
+                int room = s.Room();
+                for (const gci::File& g : s.onCard) room += g.Key() == f.Key() ? g.BlockCount() : 0;
+                if (f.BlockCount() <= room) s.Put(f);
+            }
+            }
+            std::vector<std::pair<bool, std::vector<uint8_t>>> files;   // is it a .gci file; its bytes
+            for (const auto& it : fs::directory_iterator(dir))
+                files.emplace_back(it.path().extension() == ".gci", ReadFile(it.path()));
+            auto count = [&](const gci::File& f, bool gciOnly) {
+                return std::count_if(files.begin(), files.end(), [&](const auto& x) { return (x.first || !gciOnly) && Holds(x.second, f); });
+            };
+            for (const gci::File& f : s.onCard) CHECK(count(f, true) == 1);
+            for (const gci::File& o : owed) CHECK(count(o, false) >= 1);
+        }
+        if (s_failed) printf("random run %u\n", run);
+        fs::remove_all(dir);
+    }
 }
 
 int main()
@@ -121,6 +498,21 @@ int main()
         size_t before = notes.size();
         CHECK(gci::ReadCard(c.data(), kCard, back, notes) && back.size() == 1);
         CHECK(notes.size() == before + 1);
+    }
+
+    // a broken chain that runs into another save's blocks: they stay that save's, which is whole
+    {
+        std::vector<uint8_t> c = Card({ a, MakeSave("G8ME01", "whole", 2, 0x23) });   // blocks 5 to 7, and 8 and 9
+        for (int copy = 0; copy < 2; copy++)
+        {
+            uint8_t* bat = c.data() + gci::kBlockSize * (3 + copy);
+            bat[0x0A] = 0; bat[0x0B] = 9;   // block 5 -> block 9, the other save's last
+            gci::Checksum(bat + 4, gci::kBlockSize - 4, bat);
+        }
+        std::set<std::string> broken;
+        CHECK(gci::ReadCard(c.data(), kCard, back, notes, &broken) && back.size() == 1);
+        CHECK(back.size() == 1 && back[0].Key() == "G8ME01/whole" && back[0].data == MakeSave("G8ME01", "whole", 2, 0x23).data);
+        CHECK(broken == std::set<std::string>{ a.Key() });
     }
 
     // 5. too many blocks: the save that does not fit is left out
@@ -189,6 +581,65 @@ int main()
     // a card that is not valid at the moment (being formatted) writes and removes nothing
     folder.Sync(blank.data(), kCard, notes);
     CHECK(fs::exists(dir / "01-G8ME-mariost_option.gci"));
+
+    // two saves that don't fit on one card together (251 blocks): the second is left out of the
+    // card, and stays in the folder when the game writes to the card
+    {
+        fs::path full = dir / "full";
+        fs::create_directories(full);
+        gci::File big1 = MakeSave("G8ME01", "big one", 200, 0x31), big2 = MakeSave("G8ME01", "big two", 200, 0x32);
+        WriteFile(full / "a.gci", big1.Bytes());
+        WriteFile(full / "b.gci", big2.Bytes());
+        gci::Folder f;
+        f.dir = full;
+        f.gameCode = "G8ME";
+        std::vector<gci::File> both = f.Load(notes);
+        CHECK(both.size() == 2);
+        std::vector<uint8_t> card(kCard, 0xFF);
+        gci::FormatTables(card.data(), kCard);
+        gci::WriteCard(card.data(), kCard, both, notes, &f.leftOut);
+        CHECK(f.leftOut.size() == 1);
+        f.Sync(card.data(), kCard, notes);
+        CHECK(fs::exists(full / "a.gci") && fs::exists(full / "b.gci"));
+
+        // a save whose block chain on the card is damaged: not written out, and its file not removed
+        const size_t bat = gci::kBlockSize * 3;
+        card[bat + 0x0A] = 0xFF;       // the first block's successor: not a block of the card
+        card[bat + 0x0B] = 0x00;
+        gci::Checksum(card.data() + bat + 4, gci::kBlockSize - 4, card.data() + bat);
+        memcpy(card.data() + bat + gci::kBlockSize, card.data() + bat, gci::kBlockSize);
+        f.Sync(card.data(), kCard, notes);
+        CHECK(ReadFile(full / "a.gci") == big1.Bytes());
+        CHECK(fs::exists(full / "b.gci"));
+    }
+
+    // damaged cards: every directory entry naming the same blocks (127 saves as big as the card
+    // would be 127 times its size in memory), and files no card's size
+    {
+        std::vector<uint8_t> card = Card({ MakeSave("G8ME01", "one", 100, 0x41) });
+        uint8_t* d = card.data() + gci::kBlockSize;
+        for (int i = 1; i < gci::kMaxEntries; i++)
+        {
+            memcpy(d + i * gci::kEntrySize, d, gci::kEntrySize);
+            d[i * gci::kEntrySize + 8] = (uint8_t)i;   // (another file name)
+        }
+        gci::Checksum(d, 0x1FFC, d + 0x1FFC);
+        memcpy(d + gci::kBlockSize, d, gci::kBlockSize);
+        std::vector<gci::File> got;
+        CHECK(gci::ReadCard(card.data(), card.size(), got, notes));
+        CHECK(got.size() == 1);   // each block belongs to one save
+
+        std::vector<uint8_t> huge((size_t)gci::kBlockSize * 4096, 0xFF);
+        gci::FormatTables(huge.data(), huge.size());
+        CHECK(!gci::ReadCard(huge.data(), huge.size(), got, notes));
+        CHECK(!gci::ReadCard(card.data(), gci::kBlockSize * 4, got, notes));
+    }
+
+    // saves that didn't fit, in every order of events; files that aren't the save's own
+    LeftOutSaves(dir);
+    OtherFiles(dir);
+    BeforeAChange(dir);
+    RandomRuns(dir);
 
     // no temporary files left behind
     int tmp = 0;

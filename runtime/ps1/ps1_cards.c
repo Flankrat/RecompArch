@@ -34,7 +34,7 @@ enum { READY = 0x01, READING = 0x02, WRITING = 0x04, ASKING = 0x08, STATE_NO_ANS
 
 static struct
 {
-    struct { uint32_t used, slot, first, size, pos, mode, error; } file[FILES];
+    Ps1File file[FILES];
     uint32_t state[2], error, allow_new;
     /* what is under way: when it is done, how it went, whom to tell, and a read's target */
     struct { uint32_t busy, slot, result, low, high, fd, to, first, from, count; int64_t due; } job;
@@ -77,6 +77,12 @@ static uint32_t where(uint32_t slot, uint32_t first, uint32_t pos)
     if (n >= BLOCKS) return 0;
     while (n-- && first) first = next_entry(slot, first);
     return first ? replaced(slot, first * BLOCK_SECTORS + pos % BLOCK / SECTOR) : 0;
+}
+/* a file's size as its entry says; on a damaged card that may be anything */
+static uint32_t size_of(const uint8_t* entry)
+{
+    const uint32_t size = word(entry + 4) & ~(SECTOR - 1u);
+    return size > BLOCKS * BLOCK ? BLOCKS * BLOCK : size;
 }
 /* '?' stands for any letter, '*' for all that follow */
 static int fits(const char* pattern, const char* name)
@@ -155,7 +161,7 @@ static int format(uint32_t slot)
 }
 
 /* ---- the program's memory ---- */
-static uint8_t* at(MipsState* s, uint32_t a) { return s->ram + (a & s->ram_mask); }
+static uint8_t* at(MipsState* s, uint32_t a) { return ps1_memory(s, a); }
 static void from_card(MipsState* s, uint32_t to, const uint8_t* b)
 {
     uint32_t i;
@@ -203,7 +209,9 @@ static int job_done(MipsState* s)
     for (i = 0; i < cards.job.count; i++) /* (a file's sectors, or one of the card) */
     {
         const uint32_t n = cards.job.first ? where(cards.job.slot, cards.job.first, cards.job.from + i * SECTOR) : cards.job.from;
-        if (sector(cards.job.slot, n, b, 0)) from_card(s, cards.job.to + i * SECTOR, b);
+        /* (the card may have been changed or taken out meanwhile; sector 0 holds no file's data) */
+        if ((cards.job.first && !n) || !sector(cards.job.slot, n, b, 0)) { cards.job.result = FAILED; break; }
+        from_card(s, cards.job.to + i * SECTOR, b);
     }
     cards.state[cards.job.slot] = cards.job.result == DONE ? READY : cards.job.result == NO_ANSWER ? STATE_NO_ANSWER : STATE_FAILED;
     tell(cards.job.low, cards.job.result);
@@ -252,6 +260,21 @@ static int sector_call(MipsState* s, uint32_t state, uint32_t port, uint32_t n, 
 }
 
 /* ---- files ---- */
+Ps1File* ps1_file(uint32_t fd) { return fd < FILES && cards.file[fd].used ? &cards.file[fd] : NULL; }
+uint32_t ps1_file_new(uint32_t slot, uint32_t first, uint32_t size, uint32_t mode)
+{
+    uint32_t fd;
+    for (fd = FIRST_FILE; fd < FILES && cards.file[fd].used; fd++) {}
+    if (fd == FILES) return 0;
+    memset(&cards.file[fd], 0, sizeof cards.file[fd]);
+    cards.file[fd].used = 1;
+    cards.file[fd].slot = slot;
+    cards.file[fd].first = first;
+    cards.file[fd].size = size;
+    cards.file[fd].mode = mode;
+    return fd;
+}
+void ps1_file_error(uint32_t error) { cards.error = error; }
 static int fail(MipsState* s, uint32_t error, uint32_t value) { cards.error = error; REG(V0) = value; return 1; }
 static int open_file(MipsState* s, uint32_t a, uint32_t mode)
 {
@@ -269,13 +292,7 @@ static int open_file(MipsState* s, uint32_t a, uint32_t mode)
         sector(slot, entry, b, 0);
     }
     if (!entry) return fail(s, NOT_FOUND, 0xFFFFFFFFu);
-    memset(&cards.file[fd], 0, sizeof cards.file[fd]);
-    cards.file[fd].used = 1;
-    cards.file[fd].slot = slot;
-    cards.file[fd].first = entry;
-    cards.file[fd].size = word(b + 4);
-    cards.file[fd].mode = mode;
-    REG(V0) = fd;
+    REG(V0) = ps1_file_new(slot, entry, size_of(b), mode);
     return 1;
 }
 static int file_fail(MipsState* s, uint32_t fd, uint32_t error) { cards.file[fd].error = error; return fail(s, error, 0xFFFFFFFFu); }
@@ -286,6 +303,7 @@ static int transfer(MipsState* s, uint32_t n, uint32_t fd, uint32_t memory, uint
     if (waits_here(s, n))
     {
         if (!waited(s, n)) return 2;
+        if (cards.job.result != DONE) return file_fail(s, fd < FILES ? fd : 0, GENERAL);
         REG(V0) = bytes;
         return 1;
     }
@@ -294,10 +312,13 @@ static int transfer(MipsState* s, uint32_t n, uint32_t fd, uint32_t memory, uint
     if (bytes % SECTOR || cards.file[fd].pos % SECTOR || cards.file[fd].pos >= cards.file[fd].size) return file_fail(s, fd, NOT_ALIGNED);
     if (bytes > cards.file[fd].size - cards.file[fd].pos) bytes = REG(A2) = cards.file[fd].size - cards.file[fd].pos;
     if (!ps1_machine_card_here(cards.file[fd].slot)) return file_fail(s, fd, GENERAL);
+    /* a file whose blocks end before its size does, on a damaged card: nothing is read or written */
+    for (i = 0; i < bytes; i += SECTOR)
+        if (!where(cards.file[fd].slot, cards.file[fd].first, cards.file[fd].pos + i)) return file_fail(s, fd, GENERAL);
     if (write)
         for (i = 0; i < bytes; i += SECTOR)
         {
-            if (!(to = where(cards.file[fd].slot, cards.file[fd].first, cards.file[fd].pos + i))) return file_fail(s, fd, GENERAL);
+            to = where(cards.file[fd].slot, cards.file[fd].first, cards.file[fd].pos + i);
             for (k = 0; k < SECTOR; k++) b[k] = *at(s, memory + i + k);
             sector(cards.file[fd].slot, to, b, 1);
         }

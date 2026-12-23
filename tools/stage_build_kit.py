@@ -76,6 +76,7 @@ import sys
 TOOLS = os.path.dirname(os.path.abspath(__file__))
 REPO = os.path.dirname(TOOLS)
 sys.path.insert(0, TOOLS)
+import build_rom_code  # noqa: E402
 import code_stamp  # noqa: E402  (the kit's file list, KIT_LIST)
 import fetch_toolchain  # noqa: E402
 
@@ -93,6 +94,8 @@ def kit_files():
     # (.inl: the DSP interpreter's handlers, which recompiled DSP microcode builds into a game's
     # library, runtime/audio/dsp_lle/aot/dll_shim)
     files += [p for p in tracked('runtime') if p.endswith(('.h', '.cpp', '.inc', '.inl'))]
+    # what the small consoles' games are built with (their recompilers are in tools/<console>/)
+    files += [p for p in tracked(*build_rom_code.kit_files()) if p not in files]
     files += tracked('recipes')
     files += [p for p in tracked('LICENSE', 'COPYING') if '/' not in p]                 # this project's licence
     # and its credits (Dolphin, BlackKnightRecomp, the libraries): the Android app gets its project

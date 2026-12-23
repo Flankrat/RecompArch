@@ -1,6 +1,7 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later */
 /* Where compiled code and the core meet: code that changes in every way a program can change it, a load that lands in the next
  * function, stores into a cache cut off from memory, interrupts that come nearer, clocks over the end of a frame. */
+#define CACHE_EMPTY
 #include "console.h"
 __asm__(".section .start,\"ax\",@progbits\n.globl _start\n_start:\nj main\nnop\n.text\n");
 static volatile u32 ticks, blanks;
@@ -17,16 +18,6 @@ PIECE(p0, 100) PIECE(p1, 200) PIECE(p2, 300) PIECE(p3, 400) PIECE(p4, 500)
 typedef u32 (*Fn)(u32);
 #define RUN(p, x) ((Fn)(p))(x)
 #define LI(n) (0x24020000 | (n))
-
-/* Empties the instruction cache as the processor lets a program do it: from uncached code, with the cache cut off from
- * memory and its test bit on, a store into every line makes the line's four words invalid. */
-extern u32 cache_out[];
-__asm__(".text\n.set push\n.set noreorder\n.globl cache_out\ncache_out:\n"
-        "mfc0 $8, $12\nnop\nmtc0 $0, $12\nnop\nlui $9, 0xFFFE\nli $10, 0x804\nsw $10, 0x130($9)\n"
-        "lui $11, 1\nmtc0 $11, $12\nnop\nnop\nmove $12, $0\nli $13, 0x1000\n"
-        "1: sw $0, 0($12)\naddiu $12, $12, 16\nbne $12, $13, 1b\nnop\n"
-        "mtc0 $0, $12\nnop\nnop\nlui $10, 1\nori $10, $10, 0xE988\nsw $10, 0x130($9)\nmtc0 $8, $12\nnop\nnop\njr $31\nnop\n.set pop\n");
-static void cache_empty(void) { ((void (*)(void))((u32)cache_out | 0x20000000))(); }
 
 /* $2 is loaded in the call's delay slot: the function's first instruction still sees the old value */
 extern u32 late_load(const u32* p);
@@ -49,6 +40,9 @@ static u32 turns(void) { u32 n; for (n = 0; n < 60000 && !ticks; n++) {} return 
 
 __asm__(".text\n.set push\n.set noreorder\n.globl store8\nstore8:\njr $31\nsb $5, 0($4)\n.globl store16\nstore16:\njr $31\nsh $5, 0($4)\n.set pop\n");
 void store8(u32 address, u32 value); void store16(u32 address, u32 value);
+/* SWL and SWR: part of a register into part of a word, by where the address lies in it */
+__asm__(".text\n.set push\n.set noreorder\n.globl left_part\nleft_part:\njr $31\nswl $5, 0($4)\n.globl right_part\nright_part:\njr $31\nswr $5, 0($4)\n.set pop\n");
+void left_part(u32 address, u32 value); void right_part(u32 address, u32 value);
 int main(void)
 {
     static u32 word = 77, back[4];
@@ -77,6 +71,20 @@ int main(void)
     R32(0x1F8010F0) |= 0x8000000; R32(0x1F8010E0) = ((u32)p3 + 12) & 0xFFFFFF; R32(0x1F8010E4) = 4; R32(0x1F8010E8) = 0x11000002;
     while (R32(0x1F8010E8) & 1u << 24) {}
     put(p3[0]); put(RUN(p4, 10));
+    /* the processor stands still until that is done: what lies right behind the start, in the same block, already sees the list, and
+     * what it writes stays */
+    {
+        static volatile u32 list[200], long_list[2000];
+        volatile u32* const dma = (volatile u32*)0x1F8010E0;
+        u32 first, middle, last;
+        for (n = 0; n < 200; n++) list[n] = 0x55;
+        dma[0] = (u32)&list[199] & 0xFFFFFF; dma[1] = 200;
+        dma[2] = 0x11000002; first = list[199]; middle = list[100]; last = list[0]; list[50] = 7;
+        put(first - ((u32)&list[198] & 0xFFFFFF)); put(middle - ((u32)&list[99] & 0xFFFFFF)); put(last); put(dma[2] & 1u << 24); put(list[50]);
+        /* longer ones one after another, so that a picture ends in the middle of one */
+        for (n = 0, t = 0; n < 800; n++) { long_list[0] = 0x55; dma[0] = (u32)&long_list[1999] & 0xFFFFFF; dma[1] = 2000; dma[2] = 0x11000002; t += long_list[0] != 0xFFFFFF; }
+        put(t);
+    }
     p3[0] = LI(6); p3[1] = p4[1]; p3[2] = p4[2]; p3[3] = 0; cache_empty(); put(RUN(p3, 10));
     /* code made from nothing */
     back[0] = LI(7); back[1] = p4[1]; back[2] = p4[2]; back[3] = 0; cache_empty(); put(RUN(back, 10));
@@ -109,5 +117,10 @@ int main(void)
     R32(0x1F801080) = 0; store8(0x1F801080, 0x12345678); put(R32(0x1F801080)); R32(0x1F801080) = 0; store16(0x1F801080, 0x12345678); put(R32(0x1F801080));
     store8(0x1F801128, 0x12345678); put(R16(0x1F801128));
     word = 0; store8((u32)&word, 0x12345678); put(word); store16((u32)&word, 0x12345678); put(word); R32(0x1F800010) = 0; store8(0x1F800010, 0x12345678); put(R32(0x1F800010));
+    for (n = 0; n < 8; n++)
+    {
+        volatile u32* const w = n < 4 ? &word : (volatile u32*)0x1F800010;
+        *w = 0xAABBCCDD; left_part((u32)w + (n & 3), 0x12345678); put(*w); *w = 0xAABBCCDD; right_part((u32)w + (n & 3), 0x12345678); put(*w);
+    }
     end();
 }

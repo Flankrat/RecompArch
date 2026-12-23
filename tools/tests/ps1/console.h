@@ -49,6 +49,18 @@ static u32 pixels(u32 x, u32 y)
     return GP0;
 }
 
+#ifdef CACHE_EMPTY
+/* Empties the instruction cache as the processor lets a program do it: from uncached code, with the cache cut off from
+ * memory and its test bit on, a store into every line makes the line's four words invalid. */
+extern u32 cache_out[];
+__asm__(".text\n.set push\n.set noreorder\n.globl cache_out\ncache_out:\n"
+        "mfc0 $8, $12\nnop\nmtc0 $0, $12\nnop\nlui $9, 0xFFFE\nli $10, 0x804\nsw $10, 0x130($9)\n"
+        "lui $11, 1\nmtc0 $11, $12\nnop\nnop\nmove $12, $0\nli $13, 0x1000\n"
+        "1: sw $0, 0($12)\naddiu $12, $12, 16\nbne $12, $13, 1b\nnop\n"
+        "mtc0 $0, $12\nnop\nnop\nlui $10, 1\nori $10, $10, 0xE988\nsw $10, 0x130($9)\nmtc0 $8, $12\nnop\nnop\njr $31\nnop\n.set pop\n");
+static void cache_empty(void) { ((void (*)(void))((u32)cache_out | 0x20000000))(); }
+#endif
+
 /* Exceptions: `handler` is copied to 80000080. It keeps every register but k0 and k1, calls on_interrupt()
  * on a stack of its own and goes on where the program was. */
 void on_interrupt(void);

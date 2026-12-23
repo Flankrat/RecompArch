@@ -24,7 +24,10 @@
 //                               here once per generation; the GPU waits for the family's fence,
 //                               copies (scales) the image into the window's image, then signals
 //                               the release fence
-// Everything is drawn with transfer commands (clear + blit): no shaders, no pipelines.
+// The picture is drawn with transfer commands (clear + blit): no shaders, no pipelines. Over it go the
+// overlay's notices and frame rate (ui/overlay.h), drawn by ImGui's Vulkan renderer as over a
+// GameCube/Wii game (gx/gfx_vulkan.cpp); that needs Vulkan 1.3, and without it notices are only logged.
+// A screenshot (family/frame_shot.h) is the family's frame copied into a buffer in the same drawing.
 //
 // Android (batch 12) uses this same compositor, with three differences (marked __ANDROID__):
 //  - the window is the app's game surface (platform/android/window.cpp): it goes away while the
@@ -44,13 +47,17 @@
 //    could use them is done (the family asks for new ones on its own thread).
 #ifndef _WIN32
 #include "family/compositor.h"
+#include "family/family_host.h"
+#include "family/frame_shot.h"
 #include "config.h"
 #include "log.h"
 
 #include <cstddef>
 #include <cstdint>
 
+#include "input/hotkeys.h"
 #include "platform/window.h"
+#include "ui/overlay.h"
 
 #ifdef __ANDROID__
 #define VK_USE_PLATFORM_ANDROID_KHR
@@ -58,6 +65,10 @@
 #endif
 #define VK_NO_PROTOTYPES
 #include <vulkan/vulkan.h>
+#ifdef RECOMP_HAS_OVERLAY
+#include <imgui.h>
+#include <imgui_impl_vulkan.h>
+#endif
 
 #include <unistd.h>
 
@@ -66,6 +77,7 @@
 #include <chrono>
 #include <condition_variable>
 #include <cstring>
+#include <filesystem>
 #include <map>
 #include <mutex>
 #include <string>
@@ -87,7 +99,8 @@ namespace
     X(vkGetDeviceQueue) X(vkCreateSwapchainKHR) X(vkDestroySwapchainKHR) X(vkGetSwapchainImagesKHR)                   \
     X(vkAcquireNextImageKHR) X(vkQueuePresentKHR) X(vkCreateCommandPool) X(vkAllocateCommandBuffers)                  \
     X(vkBeginCommandBuffer) X(vkEndCommandBuffer) X(vkCmdPipelineBarrier) X(vkCmdBlitImage) X(vkCmdClearColorImage)  \
-    X(vkCmdCopyBufferToImage) X(vkQueueSubmit) X(vkCreateFence) X(vkWaitForFences) X(vkResetFences)                  \
+    X(vkCmdCopyBufferToImage) X(vkCmdCopyImageToBuffer) X(vkQueueSubmit) X(vkCreateFence) X(vkWaitForFences)         \
+    X(vkResetFences)                                                                                                  \
     X(vkCreateSemaphore) X(vkDestroySemaphore) X(vkCreateImage) X(vkDestroyImage) X(vkGetImageMemoryRequirements)    \
     X(vkAllocateMemory) X(vkFreeMemory) X(vkBindImageMemory) X(vkCreateBuffer) X(vkDestroyBuffer)                    \
     X(vkGetBufferMemoryRequirements) X(vkBindBufferMemory) X(vkMapMemory) X(vkDeviceWaitIdle)
@@ -97,7 +110,9 @@ namespace
     X(vkImportSemaphoreFdKHR) X(vkGetSemaphoreFdKHR) X(vkGetAndroidHardwareBufferPropertiesANDROID)
 #define RA_VK_INSTANCE_OPTIONAL(X) X(vkGetPhysicalDeviceExternalSemaphoreProperties) X(vkGetPhysicalDeviceImageFormatProperties2)
 #else
-#define RA_VK_DEVICE_OPTIONAL(X) X(vkImportSemaphoreFdKHR)
+// (the overlay: dynamic rendering, Vulkan 1.3)
+#define RA_VK_DEVICE_OPTIONAL(X)                                                                                       \
+    X(vkImportSemaphoreFdKHR) X(vkCreateImageView) X(vkDestroyImageView) X(vkCmdBeginRendering) X(vkCmdEndRendering)
 #define RA_VK_INSTANCE_OPTIONAL(X)
 #endif
 #define RA_VK_DECLARE(name) PFN_##name name = nullptr;
@@ -172,6 +187,12 @@ VkExtent2D s_swapExtent = {};
 std::vector<VkImage> s_swapImages;
 std::vector<VkSemaphore> s_drawn;   // one per window image: signaled by the drawing, waited by the present
 bool s_swapBroken = false;          // can't be made (logged once)
+#ifdef RECOMP_HAS_OVERLAY
+// the overlay drawn over the picture
+bool s_canOverlay = false;              // this device has dynamic rendering (CreateDevice)
+std::vector<VkImageView> s_swapViews;   // one per window image; none when they can't be drawn into
+VkFormat s_overlayFormat = VK_FORMAT_UNDEFINED;   // what ImGui's pipeline draws into
+#endif
 
 // CPU frames: a buffer the pixels are copied into, and an image they are copied to on the GPU
 VkBuffer s_upload = VK_NULL_HANDLE;
@@ -253,7 +274,11 @@ bool CreateDevice()
     uint32_t apiVersion = VK_API_VERSION_1_0;
     if (vkEnumerateInstanceVersion) vkEnumerateInstanceVersion(&apiVersion);
     // 1.2: timeline semaphores and external memory/semaphores in the core (the exported frames)
-    const uint32_t useVersion = apiVersion >= VK_API_VERSION_1_2 ? VK_API_VERSION_1_2 : VK_API_VERSION_1_0;
+    // 1.3 where the loader has it: the overlay's dynamic rendering
+    uint32_t useVersion = apiVersion >= VK_API_VERSION_1_2 ? VK_API_VERSION_1_2 : VK_API_VERSION_1_0;
+#ifdef RECOMP_HAS_OVERLAY
+    if (apiVersion >= VK_API_VERSION_1_3) useVersion = VK_API_VERSION_1_3;
+#endif
     std::vector<const char*> exts = Window_VulkanInstanceExtensions();
     VkApplicationInfo app = { VK_STRUCTURE_TYPE_APPLICATION_INFO };
     app.pApplicationName = "RecompArch compositor";
@@ -400,6 +425,23 @@ bool CreateDevice()
     qci.pQueuePriorities = &priority;
     VkDeviceCreateInfo dci = { VK_STRUCTURE_TYPE_DEVICE_CREATE_INFO };
     dci.pNext = timelineUsed ? &enable12 : nullptr;
+#ifdef RECOMP_HAS_OVERLAY
+    VkPhysicalDeviceVulkan13Features enable13 = { VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_3_FEATURES };
+    if (useVersion >= VK_API_VERSION_1_3 && props.apiVersion >= VK_API_VERSION_1_3 && vkGetPhysicalDeviceFeatures2)
+    {
+        VkPhysicalDeviceVulkan13Features f13 = { VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_3_FEATURES };
+        VkPhysicalDeviceFeatures2 f2 = { VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2 };
+        f2.pNext = &f13;
+        vkGetPhysicalDeviceFeatures2(s_gpu, &f2);
+        s_canOverlay = f13.dynamicRendering == VK_TRUE;
+    }
+    if (s_canOverlay)
+    {
+        enable13.dynamicRendering = VK_TRUE;
+        enable13.pNext = const_cast<void*>(dci.pNext);
+        dci.pNext = &enable13;
+    }
+#endif
     dci.queueCreateInfoCount = 1;
     dci.pQueueCreateInfos = &qci;
     dci.enabledExtensionCount = (uint32_t)dexts.size();
@@ -458,10 +500,37 @@ bool CreateDevice()
     return true;
 }
 
+#ifdef RECOMP_HAS_OVERLAY
+// (the device idle) The window images' views, for the overlay: let go, and made for the current images
+void FreeViews()
+{
+    for (VkImageView v : s_swapViews) vkDestroyImageView(s_dev, v, nullptr);
+    s_swapViews.clear();
+}
+
+void MakeViews()
+{
+    for (VkImage image : s_swapImages)
+    {
+        VkImageViewCreateInfo vi = { VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO };
+        vi.image = image;
+        vi.viewType = VK_IMAGE_VIEW_TYPE_2D;
+        vi.format = s_swapFormat;
+        vi.subresourceRange = { VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1 };
+        VkImageView view = VK_NULL_HANDLE;
+        if (vkCreateImageView(s_dev, &vi, nullptr, &view) != VK_SUCCESS) return FreeViews();
+        s_swapViews.push_back(view);
+    }
+}
+#endif
+
 void DestroySwapchain()
 {
     if (!s_swap) return;
     vkDeviceWaitIdle(s_dev);
+#ifdef RECOMP_HAS_OVERLAY
+    FreeViews();
+#endif
     for (VkSemaphore s : s_drawn) vkDestroySemaphore(s_dev, s, nullptr);
     s_drawn.clear();
     s_swapImages.clear();
@@ -575,6 +644,10 @@ bool Swapchain()
     sci.imageExtent = ext;
     sci.imageArrayLayers = 1;
     sci.imageUsage = VK_IMAGE_USAGE_TRANSFER_DST_BIT;
+#ifdef RECOMP_HAS_OVERLAY
+    const bool overlay = s_canOverlay && (caps.supportedUsageFlags & VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT);
+    if (overlay) sci.imageUsage |= VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT;
+#endif
     sci.imageSharingMode = VK_SHARING_MODE_EXCLUSIVE;
 #ifdef __ANDROID__
     // identity wherever the surface allows it, at the size the surface reports, as the
@@ -597,6 +670,9 @@ bool Swapchain()
     const VkResult r = vkCreateSwapchainKHR(s_dev, &sci, nullptr, &made);
     if (old)
     {
+#ifdef RECOMP_HAS_OVERLAY
+        FreeViews();
+#endif
         for (VkSemaphore s : s_drawn) vkDestroySemaphore(s_dev, s, nullptr);
         s_drawn.clear();
         vkDestroySwapchainKHR(s_dev, old, nullptr);
@@ -615,6 +691,9 @@ bool Swapchain()
     vkGetSwapchainImagesKHR(s_dev, s_swap, &in, nullptr);
     s_swapImages.resize(in);
     vkGetSwapchainImagesKHR(s_dev, s_swap, &in, s_swapImages.data());
+#ifdef RECOMP_HAS_OVERLAY
+    if (overlay) MakeViews();
+#endif
     VkSemaphoreCreateInfo semi = { VK_STRUCTURE_TYPE_SEMAPHORE_CREATE_INFO };
     s_drawn.resize(in);
     for (VkSemaphore& s : s_drawn) vkCreateSemaphore(s_dev, &semi, nullptr, &s);
@@ -836,6 +915,127 @@ VkImageMemoryBarrier Barrier(VkImage image, VkImageLayout from, VkImageLayout to
     return b;
 }
 
+#ifdef RECOMP_HAS_OVERLAY
+// The overlay (ui/overlay.h) with ImGui's Vulkan renderer; as gx/gfx_vulkan.cpp StartOverlay. Its failure
+// leaves the game running without it (notices are only logged then)
+void StartOverlay()
+{
+    if (!s_canOverlay || !vkCreateImageView || !vkDestroyImageView || !vkCmdBeginRendering || !vkCmdEndRendering) return;
+    if (!Overlay_Begin(Window_Handle())) return;
+    ImGui_ImplVulkan_LoadFunctions(VK_API_VERSION_1_3, [](const char* name, void*) { return s_gipa(s_instance, name); });
+    s_overlayFormat = VK_FORMAT_B8G8R8A8_UNORM;
+    ImGui_ImplVulkan_InitInfo ii{};
+    ii.ApiVersion = VK_API_VERSION_1_3;
+    ii.Instance = s_instance;
+    ii.PhysicalDevice = s_gpu;
+    ii.Device = s_dev;
+    ii.QueueFamily = s_queueFamily;
+    ii.Queue = s_queue;
+    ii.DescriptorPoolSize = 16;   // (its own pool: the font atlas and notices' pictures)
+    ii.MinImageCount = 2;
+    ii.ImageCount = 2;            // (drawings at once: one, Draw waits for the one before)
+    ii.UseDynamicRendering = true;
+    ii.PipelineInfoMain.PipelineRenderingCreateInfo = { VK_STRUCTURE_TYPE_PIPELINE_RENDERING_CREATE_INFO };
+    ii.PipelineInfoMain.PipelineRenderingCreateInfo.colorAttachmentCount = 1;
+    ii.PipelineInfoMain.PipelineRenderingCreateInfo.pColorAttachmentFormats = &s_overlayFormat;
+    if (ImGui_ImplVulkan_Init(&ii)) Overlay_SetReady();
+    else LOG_WARN("compositor: the in-game overlay's renderer couldn't start");
+}
+
+// The overlay over the window's image `index` (in TRANSFER_DST_OPTIMAL before and after)
+void DrawOverlay(uint32_t index)
+{
+    if (!Overlay_Ready() || index >= s_swapViews.size()) return;
+    ImDrawData* dd = Overlay_Frame((float)s_swapExtent.width, (float)s_swapExtent.height, ImGui_ImplVulkan_NewFrame);
+    if (!dd) return;
+    if (s_swapFormat != s_overlayFormat)
+    {
+        // (the window's images are of another format than ImGui's pipeline was made for)
+        vkDeviceWaitIdle(s_dev);
+        s_overlayFormat = s_swapFormat;
+        ImGui_ImplVulkan_PipelineInfo pi{};
+        pi.PipelineRenderingCreateInfo = { VK_STRUCTURE_TYPE_PIPELINE_RENDERING_CREATE_INFO };
+        pi.PipelineRenderingCreateInfo.colorAttachmentCount = 1;
+        pi.PipelineRenderingCreateInfo.pColorAttachmentFormats = &s_overlayFormat;
+        ImGui_ImplVulkan_CreateMainPipeline(&pi);
+    }
+    VkImageMemoryBarrier b = Barrier(s_swapImages[index], VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
+                                     VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL, VK_ACCESS_TRANSFER_WRITE_BIT,
+                                     VK_ACCESS_COLOR_ATTACHMENT_READ_BIT | VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT);
+    vkCmdPipelineBarrier(s_cmd, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT, 0, 0, nullptr, 0,
+                         nullptr, 1, &b);
+    VkRenderingAttachmentInfo ca = { VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO };
+    ca.imageView = s_swapViews[index];
+    ca.imageLayout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
+    ca.loadOp = VK_ATTACHMENT_LOAD_OP_LOAD;   // (over the picture)
+    ca.storeOp = VK_ATTACHMENT_STORE_OP_STORE;
+    VkRenderingInfo ri = { VK_STRUCTURE_TYPE_RENDERING_INFO };
+    ri.renderArea = { { 0, 0 }, s_swapExtent };
+    ri.layerCount = 1;
+    ri.colorAttachmentCount = 1;
+    ri.pColorAttachments = &ca;
+    vkCmdBeginRendering(s_cmd, &ri);
+    ImGui_ImplVulkan_RenderDrawData(dd, s_cmd);
+    vkCmdEndRendering(s_cmd);
+    b = Barrier(s_swapImages[index], VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
+                VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT, VK_ACCESS_TRANSFER_WRITE_BIT);
+    vkCmdPipelineBarrier(s_cmd, VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT, 0, 0, nullptr, 0,
+                         nullptr, 1, &b);
+}
+#endif
+
+// A screenshot being taken: a buffer the family's frame is copied into with the drawing (Draw)
+struct Shot
+{
+    std::filesystem::path file;   // where it goes (empty: none asked for)
+    VkBuffer buffer = VK_NULL_HANDLE;
+    VkDeviceMemory memory = VK_NULL_HANDLE;
+    uint32_t w = 0, h = 0;
+    FramePixels kind = FramePixels::Unknown;
+};
+
+// The buffer for a w x h frame of this format. False: no such format, or no memory
+bool MakeShot(Shot& s, uint32_t w, uint32_t h, VkFormat format)
+{
+    s.w = w, s.h = h;
+    s.kind = format == VK_FORMAT_B8G8R8A8_UNORM                   ? FramePixels::Bgra8
+             : format == VK_FORMAT_R8G8B8A8_UNORM                 ? FramePixels::Rgba8
+             : format == VK_FORMAT_A2B10G10R10_UNORM_PACK32       ? FramePixels::Rgb10A2
+                                                                  : FramePixels::Unknown;
+    if (s.kind == FramePixels::Unknown)
+    {
+        LOG_WARN("compositor: a frame of format {} can't be read for a screenshot", (int)format);
+        return false;
+    }
+    VkBufferCreateInfo bci = { VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO };
+    bci.size = (VkDeviceSize)w * h * 4;
+    bci.usage = VK_BUFFER_USAGE_TRANSFER_DST_BIT;
+    if (vkCreateBuffer(s_dev, &bci, nullptr, &s.buffer) != VK_SUCCESS) return false;
+    VkMemoryRequirements r;
+    vkGetBufferMemoryRequirements(s_dev, s.buffer, &r);
+    VkMemoryAllocateInfo mai = { VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO };
+    mai.allocationSize = r.size;
+    mai.memoryTypeIndex = MemoryType(r.memoryTypeBits, VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT,
+                                     VK_MEMORY_PROPERTY_HOST_CACHED_BIT);
+    return mai.memoryTypeIndex != UINT32_MAX && vkAllocateMemory(s_dev, &mai, nullptr, &s.memory) == VK_SUCCESS &&
+           vkBindBufferMemory(s_dev, s.buffer, s.memory, 0) == VK_SUCCESS;
+}
+
+// The drawing was handed to the graphics card (drawn), or not: the picture read and saved, or the player told
+void FinishShot(Shot& s, bool drawn)
+{
+    std::vector<uint32_t> rgba;
+    void* mapped = nullptr;
+    // (2 s, as Draw. Not done by then: the card may still write into the buffer, so it is left alone)
+    if (drawn && vkWaitForFences(s_dev, 1, &s_done, VK_TRUE, 2'000'000'000ull) != VK_SUCCESS) return FrameShot_Failed(s.file);
+    if (drawn && vkMapMemory(s_dev, s.memory, 0, VK_WHOLE_SIZE, 0, &mapped) == VK_SUCCESS)
+        FrameShot_Rgba((const uint8_t*)mapped, (size_t)s.w * s.h * 4, (size_t)s.w * 4, s.w, s.h, s.kind, rgba);
+    if (s.buffer) vkDestroyBuffer(s_dev, s.buffer, nullptr);
+    if (s.memory) vkFreeMemory(s_dev, s.memory, nullptr);   // (unmaps it)
+    if (rgba.empty()) FrameShot_Failed(s.file);
+    else FrameShot_Save(s.file, s.w, s.h, rgba);
+}
+
 // One frame: drawn into the window when it has an image now, and (an exported frame) released
 // either way
 void Draw(Taken& t, std::vector<uint8_t>& pixels)
@@ -897,6 +1097,11 @@ void Draw(Taken& t, std::vector<uint8_t>& pixels)
             index = UINT32_MAX;
     }
 
+    // a screenshot asked for: this frame (also while the window shows none)
+    Shot shot;
+    const bool copyShot = source && Hotkeys_TakeScreenshotIn(FamilyHost_GameFolder(), shot.file) &&
+                          MakeShot(shot, t.n.w, t.n.h, t.n.gpu ? (VkFormat)t.n.format : VK_FORMAT_B8G8R8A8_UNORM);
+
     vkResetFences(s_dev, 1, &s_done);
     VkCommandBufferBeginInfo bi = { VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO };
     bi.flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT;
@@ -924,6 +1129,20 @@ void Draw(Taken& t, std::vector<uint8_t>& pixels)
                                          VK_ACCESS_TRANSFER_READ_BIT, VK_QUEUE_FAMILY_EXTERNAL, s_queueFamily);
         vkCmdPipelineBarrier(s_cmd, VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT, 0, 0, nullptr, 0, nullptr, 1, &b);
     }
+    if (copyShot)
+    {
+        VkBufferImageCopy region = {};
+        region.imageSubresource = { VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1 };
+        region.imageExtent = { t.n.w, t.n.h, 1 };
+        vkCmdCopyImageToBuffer(s_cmd, source, sourceLayout, shot.buffer, 1, &region);
+        VkBufferMemoryBarrier toCpu = { VK_STRUCTURE_TYPE_BUFFER_MEMORY_BARRIER };
+        toCpu.srcAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT;
+        toCpu.dstAccessMask = VK_ACCESS_HOST_READ_BIT;
+        toCpu.srcQueueFamilyIndex = toCpu.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+        toCpu.buffer = shot.buffer;
+        toCpu.size = VK_WHOLE_SIZE;
+        vkCmdPipelineBarrier(s_cmd, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_HOST_BIT, 0, 0, nullptr, 1, &toCpu, 0, nullptr);
+    }
     if (index != UINT32_MAX)
     {
         // black, then the picture scaled into the largest rectangle of its shape, centred
@@ -949,6 +1168,9 @@ void Draw(Taken& t, std::vector<uint8_t>& pixels)
         blit.dstOffsets[0] = { x0, y0, 0 };
         blit.dstOffsets[1] = { std::max(x0 + (int32_t)vw, x0 + 1), std::max(y0 + (int32_t)vh, y0 + 1), 1 };
         vkCmdBlitImage(s_cmd, source, sourceLayout, target, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &blit, VK_FILTER_LINEAR);
+#ifdef RECOMP_HAS_OVERLAY
+        DrawOverlay(index);
+#endif
         b = Barrier(target, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, VK_IMAGE_LAYOUT_PRESENT_SRC_KHR, VK_ACCESS_TRANSFER_WRITE_BIT, 0);
         vkCmdPipelineBarrier(s_cmd, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT, 0, 0, nullptr, 0, nullptr, 1, &b);
     }
@@ -994,9 +1216,14 @@ void Draw(Taken& t, std::vector<uint8_t>& pixels)
         // (the fence was reset above: signalled again by an empty submission, or the next wait
         // for it would never end)
         vkQueueSubmit(s_queue, 0, nullptr, s_done);
+        if (!shot.file.empty()) FinishShot(shot, false);
         return;
     }
-    if (index == UINT32_MAX) return;
+    if (index == UINT32_MAX)
+    {
+        if (!shot.file.empty()) FinishShot(shot, copyShot);
+        return;
+    }
     VkPresentInfoKHR pi = { VK_STRUCTURE_TYPE_PRESENT_INFO_KHR };
     pi.waitSemaphoreCount = 1;
     pi.pWaitSemaphores = &s_drawn[index];
@@ -1011,6 +1238,7 @@ void Draw(Taken& t, std::vector<uint8_t>& pixels)
     if (r == VK_ERROR_OUT_OF_DATE_KHR || r == VK_SUBOPTIMAL_KHR) DestroySwapchain();
 #endif
     s_shown++;
+    if (!shot.file.empty()) FinishShot(shot, copyShot);   // (last: the frame is on its way to the screen)
 }
 
 #ifdef __ANDROID__
@@ -1056,6 +1284,9 @@ void FreeRetired()
 // The drawing thread: the newest frame, when there is one
 void DrawThread()
 {
+#ifdef RECOMP_HAS_OVERLAY
+    StartOverlay();
+#endif
     std::vector<uint8_t> drawn;   // (the buffer the newest frame's pixels are swapped into)
     uint64_t seen = 0;
     for (;;)
