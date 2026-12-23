@@ -45,6 +45,12 @@ const Row kRows[] = {
     // (unfinished: hidden until it plays a game's disc, as in the hub; coordinator's decision on #144, point 5)
     { AppInfo::kHasPlayStation,
       { "ps1", "PlayStation", "ps1", { 0.45f, 0.55f, 0.75f }, false, PlayerKey::Wii, "", "PSEXE, PS-EXE" }, true },
+    // (install/rom_games.cpp has the same name and colour. melonDS starts games without the console's BIOS and firmware:
+    // its own free BIOS and firmware settings made at each start, runtime/nds. No covers: the IDs here aren't GameTDB's)
+    // (unfinished: hidden as in the hub until its games can be touched there; install/rom_games.cpp)
+    { AppInfo::kHasNds,
+      { "nds", "Nintendo DS", "nds", { 0.80f, 0.80f, 0.85f }, false, PlayerKey::Wii, "", "NDS",
+        "None needed: RecompArch brings its own" }, true },
 };
 
 // Whether unfinished consoles are shown too (read each time, as RomConsole_At does, so a test can try both ways)
@@ -63,7 +69,8 @@ std::vector<LibraryRow> LibraryRows()
     {
         const RomConsole& r = c->rom;
         if (std::any_of(std::begin(kRows), std::end(kRows), [&](const Row& row) { return row.built && !std::strcmp(row.info.id, r.console); })) continue;
-        v.push_back({ { r.console, r.name, c->settingCount ? r.family : "", { r.color[0], r.color[1], r.color[2] }, c->needsKey, c->key, c->covers, c->files }, r.unfinished });
+        v.push_back({ { r.console, r.name, c->settingCount ? r.family : "", { r.color[0], r.color[1], r.color[2] }, c->needsKey, c->key, c->covers, c->files,
+                        *c->noSystemFiles ? c->noSystemFiles : nullptr }, r.unfinished });
     }
     return v;
 }
