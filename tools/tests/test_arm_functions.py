@@ -5,7 +5,8 @@ programs, recompiled and run.
 arm_programs.txt holds RecompArch's own test programs (arm_program.c in ARM and Thumb code, with and
 without optimisation; arm_program.s) as a compiler for the ARM11 made them, with the results an
 outside reference got for them. The test finds their functions, writes them as C++, compiles that
-for this computer and compares the results.
+for this computer and compares the results. arm_far.txt holds a second one in the same way (arm_far.c, arm_far.s): Thumb
+functions of several KB, made by GCC and by clang for ARMv4T to v6K.
 """
 import os
 import subprocess
@@ -129,18 +130,18 @@ int main()
 '''
 
 
-def load_programs():
+def load_programs(file='arm_programs.txt'):
     """-> {name: (entry, [Segment], [(which, x, value)])}"""
     out = {}
-    with open(os.path.join(HERE, 'arm_programs.txt'), encoding='utf-8') as f:
+    with open(os.path.join(HERE, file), encoding='utf-8') as f:
         for line in f:
             word, *rest = line.split()
             if word == 'program':
                 name = rest[0]
                 out[name] = int(rest[1], 16), [], []
-            elif word in ('code', 'data'):
+            elif word in ('code', 'const', 'data'):
                 data = bytes(int(rest[1][1:])) if rest[1][0] == 'z' else bytes.fromhex(rest[1])
-                out[name][1].append(flow.Segment(int(rest[0], 16), data, code=word == 'code'))
+                out[name][1].append(flow.Segment(int(rest[0], 16), data, code=word == 'code', constant=word != 'data'))
             elif word == 'result':
                 for pair in rest[1:]:
                     x, value = pair.split('=')
@@ -200,6 +201,11 @@ class ArmFunctions(unittest.TestCase):
                 for at_calls in (False, True):
                     _, together = self.run_it(entry, segments, wants, others=True, leave_at_calls=at_calls, leaves=True)
                     self.assertEqual(alone, together)
+        # (jumps written as BL, back and forth)
+        entry, segments, wants = load_programs('arm_far.txt')['gcc-v5te-O2']
+        _, alone = self.run_it(entry, segments, wants, arch=isa.V5TE)
+        _, together = self.run_it(entry, segments, wants, arch=isa.V5TE, others=True, leaves=True)
+        self.assertEqual(alone, together)
 
     def test_leaving_at_a_system_call(self):
         """The run ends behind the call, in the right state, with the registers as the system left them; also below another function"""
@@ -211,6 +217,25 @@ class ArmFunctions(unittest.TestCase):
         self.assertIn(0x1014, [key[0] for key in program.functions])
         thumb = flow.Segment(0x1000, bytes.fromhex('081c 05df 7047'.replace(' ', '')), code=True)   # movs r0, r1; svc #5; bx lr
         self.run_it(0x1001, [thumb], [(0, 7, 0x1005)], leaves=True, leave_at_calls=True, nowhere=True)
+
+    def test_long_thumb_functions(self):
+        """Switches in functions a branch can't cross, and a loop of 240,000 rounds that is closed by a BL: that is a jump, and must not
+        take host stack. No jump may stay open, and nothing is taken for a function that is a place inside one"""
+        archs = {'v4t': isa.V4T, 'v5te': isa.V5TE, 'v6k': isa.V6K}
+        far = 0
+        for name, (entry, segments, wants) in load_programs('arm_far.txt').items():
+            with self.subTest(name), tempfile.TemporaryDirectory() as d:
+                self.assertGreater(len(wants), 80)
+                arch = archs[name.split('-')[1]]
+                program, report = recompile(entry, segments, arch=arch, folder=d)
+                self.assertEqual((report.bad, report.missing, report.refused, report.written), ([], [], [], []))
+                # (one function may be nothing but BX r3: GCC's way to call a pointer on ARMv4T)
+                self.assertEqual([(hex(f), hex(a)) for f, a in report.unknown if a != f], [])
+                self.assertEqual({why for _, _, why in report.guesses}, {'a table of labels'})
+                self.assertLess(len(program.functions), 20)
+                far += sum(len(f.far) for f in program.functions.values())
+                self.run_it(entry, segments, wants, arch=arch)
+        self.assertGreater(far, 40)
 
     def test_every_function_is_found(self):
         """The C programs' functions in number, and no path that ends in something else than code"""
@@ -639,6 +664,121 @@ class ArmFunctions(unittest.TestCase):
             program, report = recompile(0x1000, segments, folder=d)
         self.assertEqual((program.functions[0x1000, False].tables, report.unknown), ({}, [(0x1000, 0x1018)]))
         self.run_it(0x1000, segments, [(5, 0, 30)])
+
+    def test_a_loop_closed_by_a_call(self):
+        """Old Thumb code jumps far with BL. Such a place gives back the stack its function took, or loses LR and never returns to it"""
+        halves = (0xB510, 0x2300,                                           # 1000: push {r4, lr}; movs r3, #0
+                  0x3303, 0x3901, 0xD001, 0xF7FF, 0xFFFB,                   # 1004: 1: adds r3, #3; subs r1, #1; beq 2f; bl 1b
+                  0x1C18, 0xF000, 0xF801, 0x46C0,                           # 100e: 2: adds r0, r3, #0; bl 3f; nop
+                  0xBC10, 0xBC02, 0x4708)                                   # 1016: 3: pop {r4}; pop {r1}; bx r1
+        code = [flow.Segment(0x1000, b''.join(h.to_bytes(2, 'little') for h in halves), code=True)]
+        program, _ = recompile(0x1001, code, arch=isa.V4T)
+        f = program.functions[0x1000, True]
+        self.assertEqual((set(program.functions), f.far, f.calls, f.unknown), ({(0x1000, True)}, {0x100A, 0x1010}, {}, set()))
+        _, last = self.run_it(0x1001, code, [(0, n, 3 * n) for n in (1, 2, 200000)], arch=isa.V5TE, flags=('-O0',))
+        # A loop that never ends gives nothing back, but it loses LR: push {r4, lr}; 1: adds r0, #1; bl 1b
+        f = flow.discover(flow.Image([arm_words(0x1000, 0x3001B510, 0xFFFDF7FF)]), [(0x1000, True)], isa.V4T).functions[0x1000, True]
+        self.assertEqual((set(f.code), f.far), ({0x1000, 0x1002, 0x1004}, {0x1004}))
+        # Registers and flags are the same behind such a jump: cmp r0, #3; bhi 9f; bl 1f; 1: bl h, with h and its table as in test_the_helpers_gcc_reads_tables_with
+        words = (0x2803B510, 0xF000D80D, 0xF000F800, 0x0402F80D, 0x200A0806, 0x2014BD10, 0x201EBD10, 0x2028BD10, 0x2063BD10, 0x46C0BD10,
+                 0x4671468C, 0x00490849, 0x00495C09, 0x4661448E, 0x00004770)
+        f = flow.discover(flow.Image([arm_words(0x1000, *words)]), [(0x1000, True)], isa.V4T).functions[0x1000, True]
+        self.assertEqual((f.far, f.tables, f.unknown), ({0x1006}, {0x100A: [0x1012, 0x1016, 0x101A, 0x101E]}, set()))
+        # cmp r0, #3; bls 1f; bl x; 1: lsls r0, r0, #2; ldr r1, =table; ldr r1, [r1, r0]; mov pc, r1. x never comes back, but nothing says so
+        words = (0x2803B510, 0xF000D901, 0x0080F817, 0x58094901, 0x46C0468F, 0x1018, 0x1028, 0x102C, 0x1030, 0x1034,
+                 0xBD10200A, 0xBD102014, 0xBD10201E, 0xBD102028, 0x46C0E7FE)
+        f = flow.discover(flow.Image([arm_words(0x1000, *words)]), [(0x1000, True)], isa.V4T).functions[0x1000, True]
+        self.assertEqual((f.calls, f.tables, f.unknown), ({0x1006: (0x1038, True)}, {0x1010: [0x1028, 0x102C, 0x1030, 0x1034]}, set()))
+        # What gives nothing back is a call: a function that returns to LR; a veneer that brings its own way on; one that keeps LR elsewhere;
+        # one that calls what never comes back without having saved LR, but returns another way
+        for body in ((0x1C40, 0x4770), (0xB403, 0x4801, 0x9001, 0xBD01, 0x1021, 0), (0x4673, 0xF000, 0xF801, 0x4718, 0x4770),
+                     (0x2800, 0xD001, 0xF000, 0xF801, 0x4770, 0xE7FE)):
+            halves = (0xB510, 0xF000, 0xF803, 0xBD10, 0x46C0, 0x46C0, *body)        # push {r4, lr}; bl 100c; pop {r4, pc}; nop; nop
+            program, _ = recompile(0x1001, [flow.Segment(0x1000, b''.join(h.to_bytes(2, 'little') for h in halves), code=True)], arch=isa.V4T)
+            self.assertEqual((program.functions[0x1000, True].far, program.functions[0x1000, True].calls), (set(), {0x1002: (0x100C, True)}), body)
+
+    def test_the_first_number_is_no_address_of_an_instruction(self):
+        """ARM code that loads a number pointing between two instructions, before the finder has asked about any other"""
+        for number in 0x1010, 0x1011, 0x1012, 0x1016:
+            words = (0xE92D4010, 0xE59F0000, 0xE8BD8010, number,            # push {r4, lr}; ldr r0, =number; pop {r4, pc}
+                     0xE92D4010, 0xE3A00001, 0xE8BD8010)                    # push {r4, lr}; mov r0, #1; pop {r4, pc}
+            program, _ = recompile(0x1000, [arm_words(0x1000, *words)])
+            self.assertEqual((set(program.functions), program.refused), ({(0x1000, False), (0x1010, False)}, set()), hex(number))
+        # What was found out about the number before it (a loop that never ends) says nothing about this one
+        words = (0xE59F0004, 0xE59F1004, 0xE12FFF1E, 0x1014, 0x1022,        # ldr r0, =1014; ldr r1, =1022; bx lr
+                 0xE3A00007, 0xE2800001, 0xEAFFFFFD, 0xE12FFF1E)            # 1014: mov r0, #7; 1: add r0, r0, #1; b 1b; bx lr
+        program = flow.discover(flow.Image([arm_words(0x1000, *words)]), [(0x1000, False)], isa.V6K, gaps=False)
+        self.assertEqual(program.refused, {(0x1014, False)})
+
+    def test_a_row_of_steps_by_way_of_a_register_in_arm_code(self):
+        """r0 + r1, entered like libgcc's division: add r2, pc, #4; add r1, r2, r1, lsl #2; mov pc, r1"""
+        words = (0xE2611004, 0xE28F2004, 0xE0821101, 0xE1A0F001, *(0xE2800001,) * 4, 0xE12FFF1E)      # rsb r1, r1, #4; ...; add r0, r0, #1 ...; bx lr
+        f = flow.discover(flow.Image([arm_words(0x1000, *words)]), [(0x1000, False)], isa.V6K).functions[0x1000, False]
+        self.assertEqual((f.tables, f.unknown), ({0x100C: [0x1010, 0x1014, 0x1018, 0x101C, 0x1020]}, set()))
+        self.assertEqual(f.guesses, {0x100C: 'a jump into a row of steps'})
+        self.run_it(0x1000, [arm_words(0x1000, *words)], [(100, n, 100 + n) for n in range(5)])
+
+    def test_a_copy_of_the_number_is_compared(self):
+        """GCC -Os for Thumb: movs r0, r1; cmp r1, #3; bhi 9f; bl helper. The helper's number is in r0, and r1 = r0. ADDS r0, r1, #0 copies too"""
+        for copy in 0x0008, 0x1C08:
+            halves = (0xB510, copy, 0x2903, 0xD80B, 0xF000, 0xF80D, 0x0402, 0x0806,       # push {r4, lr}; copy; cmp r1, #3; bhi; bl h; .byte ...
+                      0x200A, 0xBD10, 0x2014, 0xBD10, 0x201E, 0xBD10, 0x2028, 0xBD10,        # 1010: movs r0, #10; pop {r4, pc} ...
+                      0x2063, 0xBD10,                                       # 1020: movs r0, #99; pop {r4, pc}
+                      0x46C0, 0x46C0,
+                      0x468C, 0x4671, 0x0849, 0x0049, 0x5C09, 0x0049, 0x448E, 0x4661, 0x4770)      # 1028: h, as above
+            code = [flow.Segment(0x1000, b''.join(h.to_bytes(2, 'little') for h in halves), code=True)]
+            program, _ = recompile(0x1001, code, arch=isa.V4T)
+            f = program.functions[0x1000, True]
+            self.assertEqual((f.tables, f.unknown), ({0x1008: [0x1010, 0x1014, 0x1018, 0x101C]}, set()))
+            self.run_it(0x1001, code, [(7, 0, 10), (7, 1, 20), (7, 2, 30), (7, 3, 40), (0, 4, 99)], arch=isa.V5TE)
+
+    def test_a_table_of_labels_is_not_another_switchs_table(self):
+        """The first jump's table is out of reach (its address is one of two). The second one's lies there for all to see, and its places
+        are followed, but nothing says that it is the first one's: that jump stays open, and the report names it"""
+        words = (0xE59F3044, 0xE3510000, 0x159F3040,                        # ldr r3, =2100; cmp r1, #0; ldrne r3, =2200
+                 0xE3510009, 0x0A000000, 0xE793F100,                        # cmp r1, #9; beq 1018; ldr pc, [r3, r0, lsl #2]
+                 0xE3500003, 0x979FF100, 0xE12FFF1E,                        # 1018: cmp r0, #3; ldrls pc, [pc, r0, lsl #2]; bx lr
+                 0x1034, 0x1038, 0x103C, 0x1040,                            # 1024
+                 0xE2800001, 0xE2800001, 0xE2800001, 0xE2800001, 0xE12FFF1E,     # 1034: add r0, r0, #1 ...; bx lr
+                 0xE320F000, 0x2100, 0x2200)
+        with tempfile.TemporaryDirectory() as d:
+            _, report = recompile(0x1000, [arm_words(0x1000, *words)], folder=d)
+        self.assertEqual((report.unknown, report.guesses), ([(0x1000, 0x1014)], [(0x1000, 0x1014, 'a table of labels')]))
+        self.run_it(0x1000, [arm_words(0x1000, *words)], [(0, 9, 4), (3, 9, 4), (4, 9, 4)])
+
+    def test_a_return_by_way_of_a_register(self):
+        """POP {r1}; BX r1 is how code for ARMv4T returns to either state. 200,000 such calls in a loop take no host stack, and none is an open jump"""
+        halves = (0xB510, 0x000C, 0x2000,                                   # push {r4, lr}; movs r4, r1; movs r0, #0
+                  0xF000, 0xF805, 0x3C01, 0xD1FB, 0xBC10, 0xBC02, 0x4708,   # 1006: 1: bl f; subs r4, #1; bne 1b; pop {r4}; pop {r1}; bx r1
+                  0xB500, 0x3001, 0xBC02, 0x4708)                           # 1014 f: push {lr}; adds r0, #1; pop {r1}; bx r1
+        code = [flow.Segment(0x1000, b''.join(h.to_bytes(2, 'little') for h in halves), code=True)]
+        report, _ = self.run_it(0x1001, code, [(0, 1, 1), (0, 200000, 200000)], arch=isa.V4T, flags=('-O0',))
+        self.assertEqual((report.functions, report.unknown), (2, []))
+
+    def test_flags_behind_a_call_that_comes_back_after_all(self):
+        """Taken for one that never does. The place behind it is reached another way too, so the run goes on there, and reads the flags
+        the function left"""
+        for eq, answer in (((0xE050C001, 0xE12FFF1E), 15), ((0xE030C001, 0xE12FFF1E), 15),      # eq: subs r12, r0, r1 | eors r12, r0, r1; bx lr
+                           ((0xE1500001, 0x03A02001, 0xE12FFF1E), 15)):                         # cmp r0, r1; moveq r2, #1; bx lr
+            words = (0xE92D4010, 0xE3A0400A, 0xE3510001, 0x0A000000, 0xEB000002,                # push {r4, lr}; mov r4, #10; cmp r1, #1; beq 1f; bl eq
+                     0x00844001, 0xE1A00004, 0xE8BD8010, *eq)                                   # 1: addeq r4, r4, r1; mov r0, r4; pop {r4, pc}
+            report, _ = self.run_it(0x1000, [arm_words(0x1000, *words)], [(5, 5, answer), (9, 5, 10), (7, 1, 11), (0, 0, 10)])
+            self.assertEqual(report.guesses, [(0x1000, 0x1010, 'a call that never comes back')])
+
+    def test_a_variable_beside_the_code(self):
+        """A program in ordinary memory may write among its code. What it writes by a fixed address isn't read ahead of time, and the report names it"""
+        words = (0xE28F2010, 0xE5820000, 0xE59F0008, 0xE5823004, 0xE59F1004, 0xE12FFF1E,        # adr r2, var; str r0, [r2]; ldr r0, var; str r3, [r2, #4]; ldr r1, ...; bx lr
+                 77, 78, 79)
+        report, _ = self.run_it(0x1000, [arm_words(0x1000, *words)], [(5, 0, 5), (123456, 1, 123456)])
+        self.assertEqual(report.written, [(0x1018, 0x1004), (0x101C, 0x100C)])
+        with tempfile.TemporaryDirectory() as d:        # (data that isn't constant anyway is no news)
+            _, report = recompile(0x1000, [flow.Segment(0x1000, arm_words(0x1000, *words).data, code=True, constant=False)], folder=d)
+        self.assertEqual(report.written, [])
+        # A pointer kept there: the place it had in the file is no longer the only one the jump can go to
+        words = (0xE59F2010, 0xE28F3010, 0xE3500005, 0x05832000, 0xE59F3004, 0xE12FFF13, 0x1024, 0x1024,       # ldr r2, =b (1024); adr r3, var; cmp r0, #5; streq r2, [r3]; ldr r3, var; bx r3
+                 0xE1A00000, 0xE3A00002, 0xE12FFF1E)
+        report, _ = self.run_it(0x1000, [arm_words(0x1000, *words)], [(5, 0, 2), (1, 0, 2)])
+        self.assertEqual(report.written, [(0x101C, 0x100C)])
 
     def test_a_wrong_guess_about_a_call(self):
         """Taken for one that never comes back, but it does: the run ends behind it, and goes on nowhere else"""
