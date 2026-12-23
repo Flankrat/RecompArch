@@ -128,6 +128,20 @@ void Touch()
     q = Screens_Layout(kWiiU, 1280, 720, p);
     Check(Screens_Hit(kWiiU, q, p, 1200, 700).screen == -1, "a small screen without touch covers the large one");
     Check(Screens_Hit(kWiiU, q, p, 300, 300).screen == 1, "beside it the large one answers");
+    // a chosen screen that doesn't exist or isn't shown: drawing and touching agree on another one
+    for (const int none : { 5, 2, -1 })
+    {
+        p.main = none;
+        q = Screens_Layout(kWiiU, 1280, 720, p);
+        Check(Screens_Hit(kWiiU, q, p, 1200, 700).screen == 1, "picture in picture, no main screen " + std::to_string(none) + ": the small one answers");
+    }
+    std::vector<ScreenDesc> three = kWiiU;
+    three.push_back({ 320, 240, true });
+    three[2].visible = false;
+    three.insert(three.begin(), three[2]);     // (off, TV, GamePad, off)
+    p.main = 0;
+    q = Screens_Layout(three, 1280, 720, p);
+    Check(q[0].w == 0 && q[1].w > q[2].w && Screens_Hit(three, q, p, 1200, 700).screen == 2, "the main screen is off: likewise");
 }
 
 // Whatever is chosen: inside the area, never over each other (but for picture in picture), the
@@ -148,7 +162,7 @@ void Always()
                     o.corner = (ScreenCorner)(k >> 4 & 3);
                     o.gap = 20;
                     const auto r = Screens_Layout(*c, a[0], a[1], o);
-                    bool inside = true, shape = true, back = true;
+                    bool inside = true, shape = true, back = true, held = true;
                     for (size_t i = 0; i < r.size(); i++)
                     {
                         if (r[i].w <= 0) continue;
@@ -156,6 +170,14 @@ void Always()
                         const float w = r[i].turn & 1 ? r[i].h : r[i].w, h = r[i].turn & 1 ? r[i].w : r[i].h;
                         shape &= std::fabs(w / h - (*c)[i].width / (*c)[i].height) < 0.001f;
                         const ScreenHit t = Screens_Hold(*c, r, (int)i, r[i].x + r[i].w / 4, r[i].y + r[i].h / 8);
+                        // a finger far outside, and one on the last pixel: never the width or height itself
+                        for (int corner = 0; corner < 8; corner++)
+                        {
+                            const float out = corner & 4 ? 0 : 5000;
+                            const ScreenHit e = Screens_Hold(*c, r, (int)i, corner & 1 ? r[i].x + r[i].w + out : r[i].x - out,
+                                                             corner & 2 ? r[i].y + r[i].h + out : r[i].y - out);
+                            held &= e.screen == (int)i && e.x >= 0 && e.x < (*c)[i].width && e.y >= 0 && e.y < (*c)[i].height;
+                        }
                         const float u = t.x / (*c)[i].width, v = t.y / (*c)[i].height;
                         const float want[4][2] = { { .25f, .125f }, { .125f, .75f }, { .75f, .875f }, { .875f, .25f } };
                         back &= t.screen == (int)i && std::fabs(u - want[r[i].turn][0]) < 0.001f && std::fabs(v - want[r[i].turn][1]) < 0.001f;
@@ -164,9 +186,9 @@ void Always()
                                        r[0].x + r[0].w < r[1].x + 0.01f || r[1].x + r[1].w < r[0].x + 0.01f ||
                                        r[0].y + r[0].h < r[1].y + 0.01f || r[1].y + r[1].h < r[0].y + 0.01f;
                     const bool one = l != (int)ScreenLayout::OneOnly || (r[0].w > 0) != (r[1].w > 0);
-                    Check(inside && shape && back && apart && one && (r[0].w > 0 || r[1].w > 0),
+                    Check(inside && shape && back && held && apart && one && (r[0].w > 0 || r[1].w > 0),
                           "always: layout " + std::to_string(l) + " options " + std::to_string(k) + " area " + std::to_string((int)a[0]) + (inside ? "" : " outside") +
-                              (shape ? "" : " shape") + (back ? "" : " back") + (apart ? "" : " overlap") + (one ? "" : " count"));
+                              (shape ? "" : " shape") + (back ? "" : " back") + (held ? "" : " edge") + (apart ? "" : " overlap") + (one ? "" : " count"));
                     n++;
                 }
     Check(n == 6912, "every combination was tried");

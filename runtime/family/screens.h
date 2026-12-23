@@ -32,7 +32,8 @@ enum class ScreenCorner { TopLeft, TopRight, BottomLeft, BottomRight };
 struct ScreenOptions
 {
     ScreenLayout layout = ScreenLayout::Automatic;
-    int main = 0;                  // which screen is the large or only one ("swap screens" changes it)
+    int main = 0;                  // which screen is the large or only one ("swap screens" changes it); if it
+                                   // isn't shown or doesn't exist, the first one that is
     ScreenCorner corner = ScreenCorner::BottomRight;   // of the small ones (OneLarge: its row only)
     float gap = 0;                 // between stacked screens, in the console's pixels (the DS's hinge)
     int turn = 0;                  // quarter turns clockwise of the whole console (DS games held like a book)
@@ -48,7 +49,7 @@ struct ScreenRect
 struct ScreenHit
 {
     int screen = -1;                    // -1: on none
-    float x = 0, y = 0;                 // the console's pixels of that screen, 0 .. width
+    float x = 0, y = 0;                 // the console's pixels of that screen: 0 <= x < width, 0 <= y < height
 };
 
 // One rectangle per screen, inside the area. No screens or an empty area: nothing shown.

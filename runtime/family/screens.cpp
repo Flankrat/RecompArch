@@ -23,6 +23,20 @@ void Place(ScreenRect& r, Size s, float scale, float x, float y, float w, float 
     r = { x + (w - s.w * scale) / 2, y + (h - s.h * scale) / 2, s.w * scale, s.h * scale, turn };
 }
 
+bool Shown(const ScreenDesc& s) { return s.visible && s.width > 0 && s.height > 0; }
+
+// The large or only screen: the chosen one, or the first that is shown; -1: none is
+int MainScreen(const std::vector<ScreenDesc>& screens, int chosen)
+{
+    if (chosen >= 0 && (size_t)chosen < screens.size() && Shown(screens[chosen])) return chosen;
+    for (size_t i = 0; i < screens.size(); i++)
+        if (Shown(screens[i])) return (int)i;
+    return -1;
+}
+
+// A share of a length as a place on it, never the length itself: that is the next pixel's
+float On(float share, float length) { return std::min(share * length, std::nextafter(length, 0.0f)); }
+
 // The screens in a row or a column at one scale, in the middle of the area
 void Line(const std::vector<Size>& size, const std::vector<int>& order, bool column, float gap, float w, float h,
           bool whole, int turn, std::vector<ScreenRect>& out)
@@ -58,10 +72,10 @@ std::vector<ScreenRect> Screens_Layout(const std::vector<ScreenDesc>& screens, f
     for (size_t i = 0; i < screens.size(); i++)
     {
         size.push_back(Turned(screens[i], turn));
-        if (screens[i].visible && screens[i].width > 0 && screens[i].height > 0) shown.push_back((int)i);
+        if (Shown(screens[i])) shown.push_back((int)i);
     }
     if (shown.empty()) return out;
-    const int main = std::find(shown.begin(), shown.end(), o.main) != shown.end() ? o.main : shown.front();
+    const int main = MainScreen(screens, o.main);
     std::vector<int> small;
     for (int i : shown)
         if (i != main) small.push_back(i);
@@ -146,7 +160,7 @@ ScreenHit Screens_Hold(const std::vector<ScreenDesc>& screens, const std::vector
     case 2: x = 1 - u, y = 1 - v; break;
     case 3: x = 1 - v, y = u; break;
     }
-    return { screen, x * screens[screen].width, y * screens[screen].height };
+    return { screen, On(x, screens[screen].width), On(y, screens[screen].height) };
 }
 
 ScreenHit Screens_Hit(const std::vector<ScreenDesc>& screens, const std::vector<ScreenRect>& rects,
@@ -157,9 +171,10 @@ ScreenHit Screens_Hit(const std::vector<ScreenDesc>& screens, const std::vector<
         return r.w > 0 && px >= r.x && px < r.x + r.w && py >= r.y && py < r.y + r.h;
     };
     // The small ones are drawn over the main one: they are asked first
+    const int main = MainScreen(screens, options.main);
     int found = -1;
     for (size_t i = 0; i < screens.size() && i < rects.size(); i++)
-        if (on(i) && (found < 0 || found == options.main)) found = (int)i;
+        if (on(i) && (found < 0 || found == main)) found = (int)i;
     // (a screen without touch still covers what is under it)
     return found >= 0 && screens[found].touch ? Screens_Hold(screens, rects, found, px, py) : ScreenHit{};
 }

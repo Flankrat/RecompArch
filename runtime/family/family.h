@@ -315,7 +315,11 @@ typedef struct RaFrameTarget
  *                    the internal resolution
  *
  * A host without them (RA_HAS_FIELD), or one that answers RA_ERR_UNSUPPORTED: the family hands
- * one picture with its screens stacked to present() instead. */
+ * one picture with its screens stacked to present() instead.
+ *
+ * Lists of these structs are lists of POINTERS, and a picture is pointed to as well: every one of
+ * them may grow at its end, and an array of a struct that has grown would have its second entry
+ * at another place for each side. struct_size is set in each, by whoever made it. */
 
 #define RA_SCREENS_MAX 4
 
@@ -342,14 +346,15 @@ typedef struct RaScreenFrame
     uint32_t screen;     /* its place in set_screens' list                                       */
     uint32_t eye;        /* 0: both eyes, or the left one of a stereo pair; 1: the right one     */
     RaScreenState state;
-    RaFrame frame;       /* RA_SCREEN_NEW: the picture, by the rules of present()                */
+    const RaFrame* frame;/* RA_SCREEN_NEW: the picture, by the rules of present(); else may be null */
 } RaScreenFrame;
 
 typedef struct RaTouch
 {
     uint32_t struct_size;
     uint32_t id;       /* the same finger keeps its number until it is lifted                   */
-    float x, y;        /* the screen's own pixels, (0,0) the upper left                         */
+    float x, y;        /* the screen's own pixels, (0,0) the upper left; never quite the width or
+                        * height: 0 <= x < width, 0 <= y < height                               */
     float pressure;    /* 0..1; 1 where the device can't tell                                   */
     uint64_t time_us;  /* when it was read (any steady microsecond clock)                       */
 } RaTouch;
@@ -826,11 +831,12 @@ struct RaHost
     /* Two screens and touch (see "Consoles with more than one screen" above).
      * [later: this host answers RA_ERR_UNSUPPORTED until the first family needs them; the
      * layouts themselves exist and are tested] */
-    int (*set_screens)(const RaHost* host, uint32_t count, const RaScreenInfo* screens);
-    int (*present_screens)(const RaHost* host, uint32_t count, const RaScreenFrame* frames);
-    /* Fills out[0..max) for one screen and returns how many fingers there are (0: none), or an
-     * RA_ERR_ value. Each out[i].struct_size is set by the caller. */
-    int (*touch)(const RaHost* host, uint32_t screen, RaTouch* out, uint32_t max);
+    int (*set_screens)(const RaHost* host, uint32_t count, const RaScreenInfo* const* screens);
+    int (*present_screens)(const RaHost* host, uint32_t count, const RaScreenFrame* const* frames);
+    /* Fills *out[0] .. *out[max - 1] for one screen and returns how many fingers there are (0:
+     * none), or an RA_ERR_ value. Each out[i]->struct_size is set by the caller; the host writes
+     * no field that lies beyond it. */
+    int (*touch)(const RaHost* host, uint32_t screen, RaTouch* const* out, uint32_t max);
 };
 
 /* ---------------------------------------------------------------------------------------- */
