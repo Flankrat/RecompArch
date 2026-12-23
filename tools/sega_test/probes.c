@@ -104,6 +104,106 @@ static void regions(void)
 }
 
 static void vdp(uint32_t v) { put16(0xC00004, v); }
+
+/* Both pads, every button, read the way games do: the select line high and low four times each. By hand, from
+ * the published protocol: 0 is pressed; high: C B Right Left Down Up; low: Start A 0 0 Down Up. Only six-button
+ * pads: the third low has 0 in the four lower bits, then high: Mode X Y Z there, and low: Start A 1 1 1 1. (Whether
+ * C and B answer in the step with X, Y and Z isn't looked at: BlastEm says no, and it isn't confirmed.) */
+static void controllers(void)
+{
+    static const uint16_t high = SEGA_UP | SEGA_DOWN | SEGA_LEFT | SEGA_RIGHT | SEGA_B | SEGA_C;
+    static const uint8_t high_bit[12] = {0, 1, 2, 3, 0, 4, 5}, low_bit[12] = {0, 1, 0, 0, 4, 0, 0, 5};
+    uint32_t three, p, i, b, loop;
+    for (three = 0; three < 2; three++)
+    {
+        const SegaOptions o = {0, (uint8_t)three};
+        char error[256];
+        uint32_t wrong = 0;
+        new_game("JUE");
+        put8(0xA10009, 0x40), put8(0xA1000B, 0x40);
+        loop = at;
+        for (p = 0; p < 2; p++)
+            for (i = 0; i < 8; i++)
+                put8(0xA10003 + 2 * p, i & 1 ? 0 : 0x40), w(0x4E71), w(0x4E71), copy8(0xA10003 + 2 * p, 0xFF0000 + p * 8 + i);
+        put8(0xA10003, 0x40), put8(0xA10005, 0x40);
+        wait_loops(9000); /* longer than a pad remembers where it was */
+        w(0x4EF9), l(loop);
+        sega_test_use_code(0);
+        if (!sega_open(rom, sizeof(rom), &o, error, sizeof(error)))
+            continue;
+        for (b = 0; b < 25; b++) /* each button of each pad alone, then none */
+        {
+            uint16_t pads[SEGA_PADS] = {0, 0};
+            if (b < 24)
+                pads[b / 12] = (uint16_t)(1u << b % 12);
+            for (i = 0; i < 4; i++)
+                sega_run(pads);
+            for (p = 0; p < 2; p++)
+                for (i = 0; i < 8; i++)
+                {
+                    const uint32_t k = b % 12, mine = b / 12 == p && b < 24, bits = !three && i == 6 ? 0x0F : 0x3F;
+                    uint32_t want = i & 1 ? 0x33 : 0x3F;
+                    if (!three && i >= 5)
+                        want = i == 5 ? 0x30 : 0x3F;
+                    if (mine && !three && i == 6 && k >= 8)
+                        want &= ~(k == 11 ? 8u : 4u >> (k - 8)); /* Mode; X Y Z */
+                    else if (mine && k < 8)
+                    {
+                        if (!(i & 1) ? (high >> k & 1) && (three || i != 6) : k == 4 || k == 7 || (k < 2 && (three || i < 5)))
+                            want &= ~(1u << (i & 1 ? low_bit[k] : high_bit[k]));
+                    }
+                    wrong += ((ram8(p * 8 + i) ^ want) & bits) != 0;
+                }
+        }
+        snprintf(line, sizeof(line), "%s buttons: all of both pads, %u of 400 readings wrong", three ? "three" : "six", wrong);
+        check(!wrong, line);
+        sega_close();
+    }
+}
+
+/* TAS reads and writes in one go, which this console's memory doesn't take part in: the flags are right, the
+ * byte stays. In a register it works. And the numbers the hub needs to show the picture and play the sound. */
+static void small_things(void)
+{
+    static const struct
+    {
+        uint32_t mode;
+        char region;
+        uint32_t width;
+        float aspect; /* a pixel is 32 to 35 (320 wide) or 8 to 7 (256 wide) at 60 Hz */
+    } t[] = {{0x81, 'U', 320, 320.0f * 32 / 35 / 224}, {0x00, 'U', 256, 256.0f * 8 / 7 / 224}};
+    uint32_t i;
+    new_game("JUE");
+    put8(0xFF0000, 0x01), w(0x4AF9), l(0xFF0000), w(0x7001), w(0x4AC0), w(0x13C0), l(0xFF0001);
+    if (begin(0))
+    {
+        run(2);
+        check(ram8(0) == 1 && ram8(1) == 0x81, "TAS writes to a register, not to work RAM");
+        sega_close();
+    }
+    for (i = 0; i < 2; i++)
+    {
+        SegaPicture p;
+        size_t pairs, all = 0;
+        uint32_t k;
+        double seconds;
+        new_game("JUE");
+        vdp(0x8004), vdp(0x8144), vdp(0x8C00 | t[i].mode);
+        if (!begin(t[i].region))
+            continue;
+        run(5);
+        p = sega_picture();
+        for (k = 0; k < 600; k++)
+            sega_run(nothing), sega_sound(&pairs), all += pairs;
+        seconds = 600 / sega_pictures_per_second();
+        snprintf(line, sizeof(line), "%u by %u, shape %.4f, %.1f pairs of sound a second (%.1f)", p.width, p.height, p.aspect,
+                 all / seconds, sega_sound_rate());
+        check(p.width == t[i].width && p.height == 224 && p.aspect > t[i].aspect * 0.99f && p.aspect < t[i].aspect * 1.01f &&
+                  all / seconds > sega_sound_rate() * 0.999 && all / seconds < sega_sound_rate() * 1.001,
+              line);
+        sega_close();
+    }
+}
 static void video_memory(uint32_t a) { w(0x23FC), l((0x4000 | (a & 0x3FFF)) << 16 | a >> 14), l(0xC00004); }
 /* One red tile at the start of the first row and one at the start of the last. */
 static void interlaced(void)
@@ -448,6 +548,9 @@ int sega_test_probes(const unsigned char* game, unsigned size)
 {
     printf("regions\n");
     regions();
+    printf("controllers, picture, sound\n");
+    controllers();
+    small_things();
     printf("interlaced pictures\n");
     interlaced();
     printf("saves in the cartridge\n");
