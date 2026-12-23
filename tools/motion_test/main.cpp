@@ -4,7 +4,7 @@
 // library's NUI_SKELETON_FRAME (2736 bytes, 448 per skeleton), the race actions of every button
 // of the pad table, a pose for each action, the two-skeleton cap on every path, the menu hand
 // cursor (stick, mouse, touch, page changes), the voice-command buttons, smoothing and the
-// depth picture. Exit code 0: every check passed.
+// depth picture. Also Free Riders' menu rules (menu_rules.h). Exit code 0: every check passed.
 #include "family/family.h"
 #include "motion/motion_body.h"
 #include "motion/motion_depth.h"
@@ -13,12 +13,14 @@
 #include "motion/motion_slots.h"
 #include "motion/motion_smooth.h"
 #include "motion/motion_voice.h"
+#include "../../recipes/x360/freeriders/hooks/menu_rules.h"
 
 #include <algorithm>
 #include <cmath>
 #include <cstddef>
 #include <cstdio>
 #include <cstring>
+#include <map>
 #include <string>
 #include <vector>
 
@@ -425,7 +427,8 @@ void TestPoses()
         s.Tick(Tick(RA_MOTION_RACE, 1, RA_MOTION_EVENT_TAKEOFF), t);
         Check(t.race[0].air_trick_window == 1 && t.race[0].bike_trick_hand == 1, "take-off event: window open, bike hand 1");
         o = Run(s, RA_MOTION_RACE, 3);
-        Check(J(o, 0, joint::hand_left).y > lhand0.y + 0.3f, "bike trick: the left hand rises in the window");
+        // (hand 1 is the right one: Free Riders' own arms-up detector reads the right arm as 1)
+        Check(J(o, 0, joint::hand_right).y > J(o, 0, joint::hand_left).y + 0.3f, "bike trick hand 1: the right hand rises in the window");
         ResetPads();
         Run(s, RA_MOTION_RACE, 30);
     }
@@ -489,9 +492,10 @@ void TestTwoSkeletonCap()
     body.struct_size = sizeof(body);
     Check(s.BodyFrame(body) == RA_OK && body.count == 2 && body.source == RA_BODY_POSED, "body(): two posed bodies");
     Check(o.frame.skeleton[0].tracking_id == 1 && o.frame.skeleton[1].tracking_id == 2, "players' tracking ids 1 and 2");
-    Check(J(o, 0, joint::hip_center).x < -0.3f && J(o, 1, joint::hip_center).x > 0.3f, "two racers stand apart");
+    Check(J(o, 0, joint::hip_center).x < -0.3f && J(o, 1, joint::hip_center).x > 0.3f, "two racers stand apart, player 1 on the -x side");
     o = Run(s, RA_MOTION_TWO_PLAYER_MENU, 2, 4);
     Check(o.players == 2 && CountTracked(o.frame) == 2, "two-player menu: two tracked");
+    Check(J(o, 0, joint::hip_center).x < -0.3f && J(o, 1, joint::hip_center).x > 0.3f, "two-player menu: the same sides");
 }
 
 // ------------------------------------------------------------------------------------------
@@ -701,6 +705,46 @@ void TestDepth()
 }
 }  // namespace
 
+// ---- Sonic Free Riders' menus (recipes/x360/freeriders/hooks/menu_rules.h), on made-up guest memory
+struct MadeUpMemory
+{
+    mutable std::map<uint32_t, uint32_t> words;
+    mutable std::map<uint32_t, uint8_t> bytes;
+    uint32_t Load32(uint32_t at) const { return words[at]; }
+    uint8_t Load8(uint32_t at) const { return bytes[at]; }
+    void Store8(uint32_t at, uint8_t v) const { bytes[at] = v; }
+};
+
+void TestFreeRidersMenus()
+{
+    // the menus noted in the frame after the one the sensor's thread read: just now, not long ago
+    Check(fr::FramesSince(100, 101) == 0, "a menu noted one frame later is no frames ago");
+    Check(fr::FramesSince(100, 100) == 0 && fr::FramesSince(131, 100) == 31, "frames since a menu");
+    Check(fr::FramesSince(3, 0xFFFFFFFEu) == 5 && fr::FramesSince(0xFFFFFFFFu, 0) == 0, "frames since a menu, over the end of the count");
+
+    // an item (1000) of a page (2000, the manager's second part) with a ring (3000) that is deaf
+    const uint32_t menus = 100, list = 500, item = 1000, page = 2000, ring = 3000;
+    for (int what = 0; what < 5; what++)
+    {
+        MadeUpMemory m;
+        m.words = { { menus + 80, list }, { menus + 84, list + 16 }, { list, 1500 }, { list + 8, page },
+                    { page + 344, 6 }, { 1500 + 344, 2 }, { item + 284, ring } };
+        m.bytes[ring + 389] = 1;
+        Check(fr::MenuPage(m, menus) == page && fr::MenuPage(m, 0) == 0, "the menu page is found");
+        const bool updating = what != 4;
+        fr::WithRingListening(m, updating ? menus : 0, item, [&] {
+            Check(m.bytes[ring + 389] == 0, "the ring listens while the item updates");
+            if (what == 0) return;                                   // nothing chosen
+            m.bytes[ring + 389] = 77;                                // the ring is freed, and used by something else
+            if (what == 1) m.words[menus + 84] = list + 8;           // the page left the list; the item, freed too, still names it
+            if (what == 2) m.words[list + 8] = 0;                    // the same, its place emptied
+            if (what >= 3) m.words[item + 284] = 0;                  // the item gave the ring up
+        });
+        Check(m.bytes[ring + 389] == (what == 0 ? 1 : 77),
+              what == 0 ? "the ring is deaf again" : "nothing is written into a freed ring (" + std::to_string(what) + ")");
+    }
+}
+
 int main(int, char** argv)
 {
     TestLayout();
@@ -712,6 +756,7 @@ int main(int, char** argv)
     TestVoice();
     TestSmoothing();
     TestDepth();
+    TestFreeRidersMenus();
     TestSensors(Check, argv[0]);   // (sensor_test.cpp: a real Kinect's side, batch 13)
     std::printf("%s: %d checks, %d failed\n", s_failures ? "FAILED" : "PASSED", s_checks, s_failures);
     return s_failures ? 1 : 0;

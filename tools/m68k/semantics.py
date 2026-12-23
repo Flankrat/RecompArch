@@ -9,7 +9,8 @@ recompiled code can't disagree about an instruction, and a test of one is a test
 ORDER AND TIME. Each step below is one bus access or a pause, in the order a real 68000 makes
 them: read the operand, read the next program word ("prefetch"), write the result, and so on.
 Every access takes 4 cycles, so the order IS the timing. In the comments: "np" is a program word
-read ahead, "nr"/"nw" a data word read/written, "n" 2 cycles of pause.
+read ahead, "nr"/"nw" a data word read/written, "n" 2 cycles of pause. That is the notation of known
+cycle tables of the 68000, which were used beside Motorola's manual and the published tests (CREDITS.md).
 
 An odd address for a word or long is an address error: the instruction stops there. What the
 processor saves as the program counter then depends on how far it had come (`fpc` below, in

@@ -194,7 +194,7 @@ class SaveManagerActivity : AppCompatActivity() {
         val work = File(cacheDir, "save_import")
         work.deleteRecursively()
         val rootId = try { DocumentsContract.getTreeDocumentId(tree) } catch (_: Exception) { result = getString(R.string.cant_open); build(); return }
-        val rootName = name(tree, rootId) ?: "saves"
+        val rootName = plainFileName(name(tree, rootId) ?: "saves")
         // (a data folder alone doesn't say whose save it is: its parent, the title's hex
         // digits, does, and a picked folder's parent can't be seen from here)
         if (wii && rootName.equals("data", ignoreCase = true)) { result = getString(R.string.sm_pick_above); build(); return }
@@ -223,7 +223,7 @@ class SaveManagerActivity : AppCompatActivity() {
                                DocumentsContract.Document.COLUMN_MIME_TYPE)
             contentResolver.query(children, cols, null, null, null)?.use { c ->
                 while (c.moveToNext() && !tooBig) {
-                    val id = c.getString(0); val n = c.getString(1) ?: continue
+                    val id = c.getString(0); val n = plainFileName(c.getString(1) ?: continue)
                     val isDir = c.getString(2) == DocumentsContract.Document.MIME_TYPE_DIR
                     val p = path + n
                     if (!wanted(p, isDir)) continue

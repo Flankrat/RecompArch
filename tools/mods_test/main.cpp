@@ -2091,6 +2091,12 @@ static void TestGameBanana()
         const std::string got = Gb_HtmlToText(in);
         Check("B1d-22 HtmlToText(" + Q(in) + ")", got == want, "got " + Vs(got, want));
     }
+    // a long text of nothing but '&' is read in one go, not searched to its end again at each of them
+    const std::string many(3000000, '&');
+    const auto began = std::chrono::steady_clock::now();
+    const bool same = Gb_HtmlToText(many) == many;
+    const double took = std::chrono::duration<double>(std::chrono::steady_clock::now() - began).count();
+    Check("B1d-22 HtmlToText of 3 MB of '&'", same && took < 10, std::format("same={} seconds={:.1f}", same, took));
 }
 
 // ======================================================================================

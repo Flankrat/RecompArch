@@ -39,8 +39,14 @@ int PostProcessingTexts()
     // #include: a file of the user's Shaders folder that includes another
     std::error_code ignored;
     fs::create_directories(UserShaderDir(), ignored);
-    std::ofstream(UserShaderDir() / "outer.inc") << "#include <inner.inc>\nfloat4 Outer() { return Inner() * 0.5; }\n";
-    std::ofstream(UserShaderDir() / "inner.inc") << "float4 Inner() { return Sample(); }\n";
+    // (its name isn't UTF-8: the bytes of an old editor's file; on Windows the letter they stand for)
+    std::ofstream(UserShaderDir() / "outer.inc") << "#include <inn\xE9r.inc>\nfloat4 Outer() { return Inner() * 0.5; }\n";
+    #ifdef _WIN32
+    const fs::path inner = L"inn\x00E9r.inc";
+#else
+    const fs::path inner = "inn\xE9r.inc";
+#endif
+    std::ofstream(UserShaderDir() / inner) << "float4 Inner() { return Sample(); }\n";
     s_passes.clear();
     int effects = 0;
     for (const BuiltInShader& shader : kBuiltInShaders)
