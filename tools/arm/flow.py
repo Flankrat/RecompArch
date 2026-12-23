@@ -109,7 +109,7 @@ class Function:
     data: set = field(default_factory=set)          # addresses of switch tables' bytes, even ones
     made: set = field(default_factory=set)          # addresses it makes from PC
     fixed: dict = field(default_factory=dict)       # address of a computed jump that always goes to the same place
-                                                    # (in tails) -> the addresses of the code that shows it
+                                                    # (in tails), or to one of a few steps -> the addresses of the code that shows it
     lost: set = field(default_factory=set)          # calls that never come back: behind them is no code
     pads: set = field(default_factory=set)          # places only the unwinder of exceptions jumps to
     doors: set = field(default_factory=set)         # instructions in its middle that somebody holds the address
@@ -562,6 +562,11 @@ class Finder:
         limits = [limited] if limited else []
         limits += [] if call else self._masked(history)
         for limit in limits:
+            if isinstance(limit[2], list):
+                targets, cut = None if at in self.varied else self._steps(f, at, history, limit, starts), []
+                if targets:
+                    break
+                continue
             targets, cut = self._targets(f, history, limit, starts, self.known.get(at))
             if targets:
                 break
@@ -623,8 +628,9 @@ class Finder:
         return None
 
     def _masked(self, history):
-        """Registers with few possible values and no comparison: the result of AND with a number, or
-        the top bits of a word. -> [(place in history, register, the values, True)], the last one first"""
+        """Registers with few possible values and no comparison: the result of AND with 1, 3, 7..., or the top
+        bits of a word -> [(place in history, register, the values, True)], the last one first. AND with any other
+        number of ten bits or fewer comes with them, but only _steps() may use it: see there"""
         out = []
         for k in range(len(history) - 2, -1, -1):
             _, insn, _ = history[k]
@@ -640,12 +646,13 @@ class Finder:
                 mask = known[0] if len(known) == 1 else None
             elif insn.op == 'MOV' and insn.shift and insn.shift[0] == 'lsr' and (insn.shift[1] or 0) > 21:
                 count = 1 << (32 - insn.shift[1])
-            if mask:
-                # (any bits, not only the lowest: newlib's memcpy for ARMv7 jumps into its last steps by n & 56)
+            if mask and mask & mask + 1:
                 bits = [1 << b for b in range(32) if mask >> b & 1]
                 if len(bits) <= MAX_TABLE.bit_length() - 1:
                     out.append((k, insn.rd, [sum(b for n, b in enumerate(bits) if v >> n & 1) for v in range(1 << len(bits))], True))
-            elif count and 1 < count <= MAX_TABLE and count & count - 1 == 0:
+                continue
+            count = count or mask and mask + 1
+            if count and 1 < count <= MAX_TABLE and count & count - 1 == 0:
                 out.append((k, insn.rd, range(count), True))
         return out
 
@@ -677,6 +684,22 @@ class Finder:
         if inside:                              # (else a table of functions, which is no switch)
             f.data |= read
         return inside, cut
+
+    def _steps(self, f, at, history, limit, starts):
+        """A jump into written-out steps by some bits of a number: newlib's memcpy for ARMv7 copies its last bytes with
+        AND r3, r2, #56; RSB r3, r3, #52; ADD PC, PC, r3. The places, or None.
+        Not for a switch with a table. There the code before the jump may have sent some of the values elsewhere, and
+        for those nothing is in the table: what is read is another table's, and its places would cut other functions in
+        pieces. So: no table read, every place behind the jump and in this function, and no other way joins in between."""
+        where, register, values, after = limit
+        places = set()
+        for value in values:
+            to = self._trace(history, where, register, value, after)
+            if to is None or to[1] != f.thumb or self.tables_read or not self.image.is_code(to[0]) or to[0] <= at or self._leaves(starts, f.entry, to[0]):
+                return None
+            places.add(to[0])
+        f.fixed[at] = [a for a, _, _ in history[where:]]    # (walk() looks whether another way joins in)
+        return sorted(places)
 
     def _row(self, f, history, starts, limited):
         """ADD PC, PC, r, LSL #n without a limit: a jump into a row of steps written out one after the other
