@@ -81,12 +81,19 @@ static inline void m68k_set_s(M68k* c, uint32_t s)
     }
 }
 
+/* For a bus that has to know when the program writes the status register (and so perhaps lets an
+ * interrupt through): it may define this before including this file. */
+#ifndef M68K_SR_WRITTEN
+#define M68K_SR_WRITTEN(c) ((void)(c))
+#endif
+
 static inline void m68k_set_sr(M68k* c, uint32_t v)
 {
     m68k_set_ccr(c, v);
     c->ipl_mask = (v >> 8) & 7;
     c->t = (v >> 15) & 1;
     m68k_set_s(c, (v >> 13) & 1);
+    M68K_SR_WRITTEN(c);
 }
 
 #endif
