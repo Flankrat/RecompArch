@@ -34,7 +34,7 @@ public:
     int64_t VuPairs(bool built) const { return built ? vu_[0].pairs_built + vu_[1].pairs_built : vu_[0].pairs_stepped + vu_[1].pairs_stepped; }
 
     // Called whenever a picture is ready: the program shows another one than before (it wrote DISPFB1 or 2) or begins to wait for
-    // the pause between two (it cleared VSINT). These are places in the program, not times, so two runs can be compared. False ends the run.
+    // the pause between two (it wrote CSR, but answered neither SIGNAL nor FINISH). These are places in the program, not times, so two runs can be compared. False ends the run.
     std::function<bool(const hw::Machine&, uint32_t which)> shown;
     const hw::Machine& Hardware() const { return hw_; }
 

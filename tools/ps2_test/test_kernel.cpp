@@ -78,7 +78,11 @@ void TestMachine::WriteHardware(void* user, uint32_t address, const void* in, ui
     {
         m.s_.limit = std::min(m.s_.limit, hw::Next(m.hw_));
         // It shows another picture, or begins to wait for the pause between two of them: then this one is ready.
-        const bool other = p == 0x12000070 || p == 0x12000090, waits = p == 0x12001000 && (*(const uint8_t*)in & 8);
+        // (Before it waits it writes CSR to forget the last pause, whether there was one or not. When it answers SIGNAL or FINISH
+        // instead, it has often just wiped the picture: PS2SDK's sample vu1 showed nothing but empty ones that way.)
+        uint32_t csr = 0;
+        std::memcpy(&csr, in, std::min(size, 4u));
+        const bool other = p == 0x12000070 || p == 0x12000090, waits = p == 0x12001000 && !(csr & 0x203);
         if ((other || waits) && m.shown && !m.shown(m.hw_, other ? p >> 5 & 1 : (uint32_t)(m.hw_.chip.pmode >> 1 & 1)))
             m.done_ = true, m.s_.limit = 0;
         return;
