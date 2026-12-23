@@ -102,5 +102,7 @@ int main(int argc, char** argv)
     psp_st16(&s, 0x04000002u, 0xABCDu, 1);
     printf("%08x\n", psp_ld32(&s, 0x04000000u, 1));
     psp_ld32(&s, 0x0A000000u, 0x10); psp_ld16(&s, 0x08800001u, 0x14); psp_st32(&s, 0u, 1, 0x18); psp_ld8(&s, 0x84000000u, 0x1C);
+    mips_code_free(&s);
+    free(memory);
     return s.pc != EXIT || bad != 4;
 }
