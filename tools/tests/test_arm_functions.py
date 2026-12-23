@@ -622,8 +622,23 @@ class ArmFunctions(unittest.TestCase):
         f = program.functions[0x1000, True]
         self.assertEqual((set(program.functions), f.far, f.calls, f.unknown), ({(0x1000, True)}, {0x100A, 0x1010}, {}, set()))
         _, last = self.run_it(0x1001, code, [(0, n, 3 * n) for n in (1, 2, 200000)], arch=isa.V5TE, flags=('-O0',))
-        # What gives nothing back is a call: a function that returns to LR; a veneer that brings its own way on; one that keeps LR elsewhere
-        for body in ((0x1C40, 0x4770), (0xB403, 0x4801, 0x9001, 0xBD01, 0x1021, 0), (0x4673, 0xF000, 0xF801, 0x4718, 0x4770)):
+        # A loop that never ends gives nothing back, but it loses LR: push {r4, lr}; 1: adds r0, #1; bl 1b
+        f = flow.discover(flow.Image([arm_words(0x1000, 0x3001B510, 0xFFFDF7FF)]), [(0x1000, True)], isa.V4T).functions[0x1000, True]
+        self.assertEqual((set(f.code), f.far), ({0x1000, 0x1002, 0x1004}, {0x1004}))
+        # Registers and flags are the same behind such a jump: cmp r0, #3; bhi 9f; bl 1f; 1: bl h, with h and its table as in test_the_helpers_gcc_reads_tables_with
+        words = (0x2803B510, 0xF000D80D, 0xF000F800, 0x0402F80D, 0x200A0806, 0x2014BD10, 0x201EBD10, 0x2028BD10, 0x2063BD10, 0x46C0BD10,
+                 0x4671468C, 0x00490849, 0x00495C09, 0x4661448E, 0x00004770)
+        f = flow.discover(flow.Image([arm_words(0x1000, *words)]), [(0x1000, True)], isa.V4T).functions[0x1000, True]
+        self.assertEqual((f.far, f.tables, f.unknown), ({0x1006}, {0x100A: [0x1012, 0x1016, 0x101A, 0x101E]}, set()))
+        # cmp r0, #3; bls 1f; bl x; 1: lsls r0, r0, #2; ldr r1, =table; ldr r1, [r1, r0]; mov pc, r1. x never comes back, but nothing says so
+        words = (0x2803B510, 0xF000D901, 0x0080F817, 0x58094901, 0x46C0468F, 0x1018, 0x1028, 0x102C, 0x1030, 0x1034,
+                 0xBD10200A, 0xBD102014, 0xBD10201E, 0xBD102028, 0x46C0E7FE)
+        f = flow.discover(flow.Image([arm_words(0x1000, *words)]), [(0x1000, True)], isa.V4T).functions[0x1000, True]
+        self.assertEqual((f.calls, f.tables, f.unknown), ({0x1006: (0x1038, True)}, {0x1010: [0x1028, 0x102C, 0x1030, 0x1034]}, set()))
+        # What gives nothing back is a call: a function that returns to LR; a veneer that brings its own way on; one that keeps LR elsewhere;
+        # one that calls what never comes back without having saved LR, but returns another way
+        for body in ((0x1C40, 0x4770), (0xB403, 0x4801, 0x9001, 0xBD01, 0x1021, 0), (0x4673, 0xF000, 0xF801, 0x4718, 0x4770),
+                     (0x2800, 0xD001, 0xF000, 0xF801, 0x4770, 0xE7FE)):
             halves = (0xB510, 0xF000, 0xF803, 0xBD10, 0x46C0, 0x46C0, *body)        # push {r4, lr}; bl 100c; pop {r4, pc}; nop; nop
             program, _ = recompile(0x1001, [flow.Segment(0x1000, b''.join(h.to_bytes(2, 'little') for h in halves), code=True)], arch=isa.V4T)
             self.assertEqual((program.functions[0x1000, True].far, program.functions[0x1000, True].calls), (set(), {0x1002: (0x100C, True)}), body)
@@ -635,6 +650,19 @@ class ArmFunctions(unittest.TestCase):
                      0xE92D4010, 0xE3A00001, 0xE8BD8010)                    # push {r4, lr}; mov r0, #1; pop {r4, pc}
             program, _ = recompile(0x1000, [arm_words(0x1000, *words)])
             self.assertEqual((set(program.functions), program.refused), ({(0x1000, False), (0x1010, False)}, set()), hex(number))
+        # What was found out about the number before it (a loop that never ends) says nothing about this one
+        words = (0xE59F0004, 0xE59F1004, 0xE12FFF1E, 0x1014, 0x1022,        # ldr r0, =1014; ldr r1, =1022; bx lr
+                 0xE3A00007, 0xE2800001, 0xEAFFFFFD, 0xE12FFF1E)            # 1014: mov r0, #7; 1: add r0, r0, #1; b 1b; bx lr
+        program = flow.discover(flow.Image([arm_words(0x1000, *words)]), [(0x1000, False)], isa.V6K, gaps=False)
+        self.assertEqual(program.refused, {(0x1014, False)})
+
+    def test_a_row_of_steps_by_way_of_a_register_in_arm_code(self):
+        """r0 + r1, entered like libgcc's division: add r2, pc, #4; add r1, r2, r1, lsl #2; mov pc, r1"""
+        words = (0xE2611004, 0xE28F2004, 0xE0821101, 0xE1A0F001, *(0xE2800001,) * 4, 0xE12FFF1E)      # rsb r1, r1, #4; ...; add r0, r0, #1 ...; bx lr
+        f = flow.discover(flow.Image([arm_words(0x1000, *words)]), [(0x1000, False)], isa.V6K).functions[0x1000, False]
+        self.assertEqual((f.tables, f.unknown), ({0x100C: [0x1010, 0x1014, 0x1018, 0x101C, 0x1020]}, set()))
+        self.assertEqual(f.guesses, {0x100C: 'a jump into a row of steps'})
+        self.run_it(0x1000, [arm_words(0x1000, *words)], [(100, n, 100 + n) for n in range(5)])
 
     def test_a_copy_of_the_number_is_compared(self):
         """GCC -Os for Thumb: movs r0, r1; cmp r1, #3; bhi 9f; bl helper. The helper's number is in r0, and r1 = r0. ADDS r0, r1, #0 copies too"""
