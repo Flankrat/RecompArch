@@ -377,11 +377,23 @@ except for the two functions named below. Not in a release yet: only `recomparch
 *M68000 Family Programmer's Reference Manual*; the order and time of its bus accesses, and what an address error
 leaves behind, were worked out and checked with
 [SingleStepTests/m68000](https://github.com/SingleStepTests/m68000) (MIT), whose data was made with
-[MAME](https://www.mamedev.org/)'s 68000. 
+[MAME](https://www.mamedev.org/)'s 68000. Known cycle tables of the 68000 were used beside them; the names of the steps in
+`tools/m68k/semantics.py` (np, nr, nw, n) are the notation of such tables. Which table it was isn't recorded.
 The times of divisions (`m68k_divu_idle` and `m68k_divs_idle` in `runtime/m68k/m68k_ops.h`) are derived from Jorge Cwik's
 routine (Copyright (c) 2005, GPL-2.0-or-later, used under GPL-3.0-or-later; compared with the copy in
 [Moira](https://github.com/dirkwhoffmann/Moira) 990e3d57, `Tests/ThirdParty/UAE/src/newcpu_common.cpp`). The count of legal opcodes was
 compared with [Musashi](https://github.com/kstenerud/Musashi) by Karl Stenerud (MIT). The tests and Musashi aren't part of the repository.
+
+### Hitachi SuperH: SH-4 and SH-2 (in development, `tools/superh/`, `runtime/superh/`)
+
+The SuperH front end (for the Dreamcast's SH-4 and the Saturn's SH-2) is written for RecompArch; no emulator code is in it.
+Not in a release yet: only the Dreamcast machine in preparation (`runtime/dreamcast`) and the tests use it.
+What an instruction does and how many cycles it takes follow Hitachi's
+published SH-1/SH-2 and SH-4 programming manuals, from knowledge of them: they weren't open while it was written.
+[Flycast](https://github.com/flyinghead/flycast)'s SH-4 code (its floating-point file, opcode list and interpreter loop) had
+been read before, and the cycle counts were compared with its table: they agree in every row. Checked with
+[SingleStepTests/sh4](https://github.com/SingleStepTests/sh4) (MIT; recorded with the Reicast emulator, not on a console) and
+against [QEMU](https://www.qemu.org/)'s SH-4. None of their code is in the repository.
 
 ### Zilog Z80 (in development, `tools/z80/`, `tools/cpu8/`, `runtime/z80/`)
 
@@ -445,8 +457,6 @@ documentation.
   multi-`.rel` lifting and CodeWarrior `.map` ingestion concepts (planned).
 - [WiiCompiled](https://github.com/patchzyy/WiiCompiled) (GPL-3.0): ideas for Dolphin-style
   input mapping and real Wii Remote support (planned).
-- [N64Recomp](https://github.com/N64Recomp/N64Recomp) and [RT64](https://github.com/rt64/rt64)
-  (MIT): planned base of the N64 support.
 - [KallistiOS](https://github.com/KallistiOS/KallistiOS) (KOS License, BSD-like): the open-source
   Dreamcast library. Its headers are the reference for what the hardware's registers mean
   (runtime/dreamcast); no code is taken from it.
