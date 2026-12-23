@@ -8,6 +8,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <iterator>
 #include <string>
 #include <vector>
 
@@ -137,7 +138,7 @@ int main()
     if (!a)
         return 1;
     NesMachine* b = Start(Game(), &why);
-    nes_machine_code(b, game_blocks);
+    nes_machine_code(b, game_blocks, std::size(game_blocks));
     std::vector<int16_t> sound;
     const Seen sa = Play(a, 120, &sound), sb = Play(b, 120);
     CHECK(sa.sum == sb.sum && sa.count == sb.count, "interpreted %016llX, recompiled %016llX", (unsigned long long)sa.sum, (unsigned long long)sb.sum);
@@ -171,7 +172,7 @@ int main()
     for (const NesKept& k : {again, shorter})
     {
         NesMachine* c = Start(Game(), &why, &k, 1);
-        nes_machine_code(c, game_blocks);
+        nes_machine_code(c, game_blocks, std::size(game_blocks));
         Play(c, 10);
         nes_machine_kept(c, 0, &kept);
         CHECK(kept.bytes[0] == 2 && kept.size == 0x2000, "%d starts", kept.bytes[0]);
@@ -183,7 +184,7 @@ int main()
     pal[7] |= 8, pal[12] = 1, pal[10] = 0x70, pal[11] = 7;
     NesMachine* p = Start(pal, &why), *q = Start(pal, &why);
     CHECK(p && q && nes_machine_rate(p) == 50007 && nes_machine_rate(a) == 60099, "%s", why ? why : "");
-    nes_machine_code(q, game_blocks);
+    nes_machine_code(q, game_blocks, std::size(game_blocks));
     const Seen sp = Play(p, 60), sq = Play(q, 60);
     CHECK(sp.sum == sq.sum && sp.count > sa.count / 2, "%llu, %llu", (unsigned long long)sp.count, (unsigned long long)sq.count);
 

@@ -97,7 +97,7 @@ public:
     bool IsCpuWrite() { return _writing; }
     bool IsDmcDma() { return _sample_read; }
 
-    void AddCode(const M6502Block* blocks);
+    void AddCode(const M6502Block* blocks, size_t count);
     uint8_t Read(uint16_t addr, bool opcode = false);
     void Write(uint16_t addr, uint8_t value);
 

@@ -27,8 +27,9 @@ typedef struct NesKept
 NesMachine* nes_machine_new(const uint8_t* file, size_t length, const NesKept* kept, uint32_t parts, const char** why);
 void nes_machine_free(NesMachine* m);
 
-/* Recompiled code: the table of recompile.py, up to its row without a function. It has to stay where it is. */
-void nes_machine_code(NesMachine* m, const struct M6502Block* blocks);
+/* Recompiled code: the table of recompile.py and how many rows it has (one without a function is left out).
+ * It has to stay where it is. */
+void nes_machine_code(NesMachine* m, const struct M6502Block* blocks, size_t count);
 
 /* Runs until the next picture is finished. pads: the buttons of two pads, NES_* below. */
 void nes_machine_frame(NesMachine* m, const uint8_t pads[2]);
