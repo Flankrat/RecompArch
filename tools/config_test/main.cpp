@@ -17,6 +17,7 @@
 #include "ui/game_status.h"
 #include "input/press_mode.h"
 #include "family/family_settings.h"
+#include "install/library_consoles.h"
 
 #include <algorithm>
 #include <chrono>
@@ -423,6 +424,24 @@ static void OwnLinesStay(const fs::path& tmp)
     Config_Switch(ini.string());
 }
 
+// The sections of the consoles whose family is a library (install/library_consoles.h), with their rows' defaults or without
+static std::string LibrarySections(bool rows)
+{
+    std::string s;
+    for (size_t i = 0; const LibraryConsole* c = LibraryConsole_At(i); i++)
+    {
+        if (!c->settingCount) continue;
+        s += std::string("[") + c->rom.family + "]" + (rows ? "\n" : "");
+        for (uint32_t k = 0; rows && k < c->settingCount; k++)
+        {
+            const RaSetting& r = c->settings[k];
+            const std::string def = r.type == RA_SETTING_BOOL ? (std::string(r.def) == "1" ? "true" : "false") : r.def;
+            s += std::string(r.key) + " =" + (def.empty() ? "" : " " + def) + "\n";
+        }
+    }
+    return s;
+}
+
 // ---- the table of consoles (runtime/consoles.h)
 // (the switch that shows unfinished consoles: "1" on, "" off)
 static void UnfinishedConsoles(const char* v)
@@ -456,6 +475,18 @@ static void ConsoleTableOnce(bool unfinishedShown)
         const std::string first = c && !strcmp(c->id, "gbc") ? "gb" : ids[i];
         if (c && *c->family) CHECK(FamilySettings_ForId(c->family) && FamilySettings_ForConsole(first.c_str()) == FamilySettings_ForId(c->family));
     }
+    // the consoles whose family is a library beside the program (install/library_consoles.h): from their own rows
+    for (size_t i = 0; const LibraryConsole* l = LibraryConsole_At(i); i++)
+    {
+        const RomConsole& r = l->rom;
+        const bool shown = unfinishedShown || !r.unfinished;
+        const ConsoleInfo* c = Console_Find(r.console);
+        want += shown;
+        CHECK((c != nullptr) == shown && c == Console_ByName(r.name) && LibraryConsole_Find(r.console) == l);
+        CHECK(std::string(r.library).rfind("recomparch_", 0) == 0 && std::string(r.core).rfind("core_", 0) == 0 && *l->files);
+        if (l->settingCount) CHECK(FamilySettings_ForConsole(r.console) == FamilySettings_ForId(r.family) && FamilySettings_ForId(r.family)->rows == l->settings);
+    }
+    CHECK(!LibraryConsole_Find("other") && !LibraryConsole_Find(nullptr));
     CHECK(Consoles_Count() == want);
     for (size_t i = 1; i < Consoles_Count(); i++) CHECK(std::string(Consoles_At(i - 1).name) < Consoles_At(i).name);
     size_t tables = 0;
@@ -764,7 +795,7 @@ static void RoundTrips(const fs::path& tmp)
         CHECK(order == std::string("[Video][System][Input][Keyboard][Mods][Options][Paths][GBA]") +
                            (AppInfo::kHasXbox360 ? "[x360]" : "") + (AppInfo::kHasXbox ? "[xbox]" : "") +
                            (AppInfo::kHasGameBoy ? "[gb]" : "") + (AppInfo::kHasNes ? "[nes]" : "") + (AppInfo::kHasGenesis ? "[md]" : "") +
-                           (AppInfo::kHasPlayStation ? "[ps1]" : ""));
+                           (AppInfo::kHasPlayStation ? "[ps1]" : "") + LibrarySections(false));
         CHECK(t.find('\r') == std::string::npos);
         CHECK(TextValue(t, "[Video]", "frame_rate") == "60");
         CHECK(TextValue(t, "[Video]", "custom_aspect_ratio") == "32:10");
@@ -1225,6 +1256,7 @@ static void GoldenDefaults()
     if (AppInfo::kHasNes) want += "[nes]\n" "edges = false\n" "compiled = true\n";
     if (AppInfo::kHasGenesis) want += "[md]\n" "region = auto\n" "pads = six\n" "compiled = true\n";
     if (AppInfo::kHasPlayStation) want += "[ps1]\n" "region = auto\n" "compiled = true\n";
+    want += LibrarySections(true);
     std::string got = SettingsLines(Config_Text(Config{}));
     CHECK(got == want);
     if (got != want) {
@@ -1369,6 +1401,7 @@ static void SettingsTable()
     auto names = Setting_Keys;
     std::map<std::string, std::set<std::string>> rowsOf;   // a file's line -> the rows that name it
     std::set<std::string> ids, consoles = { "gc", "wii", "x360", "xbox", "gb", "gbc", "nes", "md", "ps1" };
+    for (size_t i = 0; const LibraryConsole* c = LibraryConsole_At(i); i++) consoles.insert(c->rom.console);
     bool complete = true, real = true, known = true;
     for (const SettingRow& r : Settings_Rows())
     {

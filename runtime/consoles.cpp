@@ -2,10 +2,12 @@
 // The table of consoles (consoles.h).
 #include "consoles.h"
 #include "app_info.h"
+#include "install/library_consoles.h"
 
 #include <algorithm>
 #include <cstdlib>
 #include <cstring>
+#include <iterator>
 #include <vector>
 
 namespace
@@ -52,12 +54,29 @@ bool ShowUnfinished()
     return v && v[0] == '1';
 }
 
+// The consoles whose family is a library beside the program (install/library_consoles.h). One that has a row above keeps that.
+struct LibraryRow { ConsoleInfo info; bool unfinished; };
+std::vector<LibraryRow> LibraryRows()
+{
+    std::vector<LibraryRow> v;
+    for (size_t i = 0; const LibraryConsole* c = LibraryConsole_At(i); i++)
+    {
+        const RomConsole& r = c->rom;
+        if (std::any_of(std::begin(kRows), std::end(kRows), [&](const Row& row) { return row.built && !std::strcmp(row.info.id, r.console); })) continue;
+        v.push_back({ { r.console, r.name, c->settingCount ? r.family : "", { r.color[0], r.color[1], r.color[2] }, c->needsKey, c->key, c->covers, c->files }, r.unfinished });
+    }
+    return v;
+}
+
 // The rows this program has, sorted by name; with unfinished ones or without
 std::vector<const ConsoleInfo*> Made(bool unfinished)
 {
     std::vector<const ConsoleInfo*> v;
     for (const Row& r : kRows)
         if (r.built && (unfinished || !r.unfinished)) v.push_back(&r.info);
+    static const std::vector<LibraryRow> library = LibraryRows();
+    for (const LibraryRow& r : library)
+        if (unfinished || !r.unfinished) v.push_back(&r.info);
     std::sort(v.begin(), v.end(), [](const ConsoleInfo* a, const ConsoleInfo* b) { return std::strcmp(a->name, b->name) < 0; });
     return v;
 }

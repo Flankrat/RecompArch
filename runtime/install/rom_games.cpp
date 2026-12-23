@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Games that are one file (rom_games.h): the consoles, and reading and checking their files.
 #include "rom_games.h"
+#include "library_consoles.h"
 #include "releases.h"
 #include "../game.h"
 
@@ -228,6 +229,8 @@ const RomConsole* RomConsole_At(size_t i)
     const bool all = v && v[0] == '1';
     for (const RomConsole& c : kConsoles)
         if (c.console && (all || !c.unfinished) && i-- == 0) return &c;   // (the i-th one that is shown)
+    for (size_t k = 0; const LibraryConsole* c = LibraryConsole_At(k); k++)
+        if ((all || !c->rom.unfinished) && i-- == 0) return &c->rom;
     return nullptr;
 }
 

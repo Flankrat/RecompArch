@@ -238,6 +238,8 @@ jobs:
 
       - name: recomparch_gecko_test
         run: out/recomparch_gecko_test
+      - name: recomparch_library_console_test
+        run: out/recomparch_library_console_test
       - name: recomparch_saturn_test
         run: out/recomparch_saturn_test
       - name: recomparch_saturn_machine_test

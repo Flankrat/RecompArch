@@ -9,6 +9,7 @@
 #include "retro_mesen/nes_settings.h"
 #include "retro_sega/md_settings.h"
 #include "ps1/ps1_family_settings.h"
+#include "install/library_consoles.h"
 
 #include <algorithm>
 #include <cctype>
@@ -16,6 +17,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <format>
+#include <iterator>
 
 namespace
 {
@@ -27,6 +29,18 @@ const FamilySettingsTable kTables[] = {
     { "md", "md", "Genesis", kRaMdSettings, RA_MD_SETTING_COUNT },
     { "ps1", "ps1", "PlayStation", kRaPs1Settings, RA_PS1_SETTING_COUNT },
 };
+
+// Those, and the consoles' whose family is a library beside the program (install/library_consoles.h)
+const std::vector<FamilySettingsTable>& Tables()
+{
+    static const std::vector<FamilySettingsTable> all = [] {
+        std::vector<FamilySettingsTable> v(std::begin(kTables), std::end(kTables));
+        for (size_t i = 0; const LibraryConsole* c = LibraryConsole_At(i); i++)
+            if (c->settingCount) v.push_back({ c->rom.family, c->rom.console, c->rom.name, c->settings, c->settingCount });
+        return v;
+    }();
+    return all;
+}
 
 std::string Lower(std::string s)
 {
@@ -46,13 +60,13 @@ bool Number(const std::string& text, double& out)
 
 const FamilySettingsTable* FamilySettings_Tables(size_t& count)
 {
-    count = sizeof(kTables) / sizeof(kTables[0]);
-    return kTables;
+    count = Tables().size();
+    return Tables().data();
 }
 
 const FamilySettingsTable* FamilySettings_ForId(const std::string& id)
 {
-    for (const FamilySettingsTable& t : kTables)
+    for (const FamilySettingsTable& t : Tables())
         if (id == t.id) return &t;
     return nullptr;
 }
@@ -60,7 +74,7 @@ const FamilySettingsTable* FamilySettings_ForId(const std::string& id)
 const FamilySettingsTable* FamilySettings_ForConsole(const char* console)
 {
     if (!console) return nullptr;
-    for (const FamilySettingsTable& t : kTables)
+    for (const FamilySettingsTable& t : Tables())
         if (std::strcmp(console, t.console) == 0) return &t;
     return nullptr;
 }

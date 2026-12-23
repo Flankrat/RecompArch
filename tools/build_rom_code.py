@@ -22,10 +22,13 @@ change here must not make every GameCube and Wii library look outdated.
 """
 import argparse
 import hashlib
+import importlib.util
 import os
+import re
 import subprocess
 import sys
 import time
+from collections import namedtuple
 from concurrent.futures import ThreadPoolExecutor, as_completed
 
 TOOLS = os.path.dirname(os.path.abspath(__file__))
@@ -78,10 +81,18 @@ def playstation(rom, out_dir, missed):
     return files
 
 
+# (A console whose family is a library beside the program, runtime/install/library_consoles.h, has its entry in a file of its own,
+# tools/library_cores/core_<console>.py, which defines CORE. All of them are added below.)
+#
 # A console: how its game file becomes C (function(rom bytes, folder, missed list or None) -> the
 # files), what its library exports and which function of the generated code that is (its header:
 # where both are declared), and every file the result depends on (the build kit holds them:
-# tools/stage_build_kit.py)
+# tools/stage_build_kit.py). Besides:
+#   'flags'  more flags for the compiler
+#   'std'    'gnu++20': the console's files that end with .cpp are C++ of that kind. There is no C++ library (the console's own
+#            kit folder, in 'flags', has stand-ins for the headers it includes), no exceptions, no code that runs at load
+#   'build'  function(Job) instead of 'recompile': builds the library its own way; None, or a sentence that says what is wrong.
+#            The library must hold Job.stamp in a string it exports as recomp_rom_stamp
 CORES = {
     'core_gb': {
         'recompile': game_boy,
@@ -123,6 +134,25 @@ CORES = {
     },
 }
 OWN = 'tools/build_rom_code.py'
+LIBRARY_CORES = 'tools/library_cores'
+# What an entry's own 'build' gets: the game file, the library to write, a folder of its own that is kept, the list of missed code
+# or None, the folder with clang and lld, 'windows' or 'linux', how many compiles at once, progress(step 1 or 2, done, total, text)
+Job = namedtuple('Job', 'rom out work missed llvm target jobs progress stamp')
+
+
+def library_cores(folder=os.path.join(ROOT, *LIBRARY_CORES.split('/'))):
+    """{core: entry} of the files core_<console>.py in tools/library_cores"""
+    found = {}
+    for name in sorted(os.listdir(folder)) if os.path.isdir(folder) else ():
+        if re.fullmatch(r'core_[a-z0-9]+\.py', name):
+            spec = importlib.util.spec_from_file_location('library_' + name[:-3], os.path.join(folder, name))
+            module = importlib.util.module_from_spec(spec)
+            spec.loader.exec_module(module)
+            found[name[:-3]] = {**module.CORE, 'files': (f'{LIBRARY_CORES}/{name}', *module.CORE['files'])}
+    return found
+
+
+CORES.update(library_cores())
 FLAGS = ['-std=gnu11', '-O2', '-ffreestanding', '-nostdlibinc', '-fno-strict-aliasing', '-fno-stack-protector',
          '-fno-asynchronous-unwind-tables', '-w']
 
@@ -189,6 +219,12 @@ def build(a, progress):
     os.makedirs(objs, exist_ok=True)
     progress(1, 0, 0, "Reading the game's code")
     missed = a.missed if a.missed and os.path.exists(a.missed) else None
+    if 'build' in CORES[a.core]:
+        out = os.path.abspath(a.out)
+        os.makedirs(os.path.dirname(out), exist_ok=True)
+        problem = CORES[a.core]['build'](Job(os.path.abspath(a.rom), out, work, missed and os.path.abspath(missed), dll.find_llvm(a.llvm),
+                                             a.target, max(1, a.jobs), progress, stamp(a.core)))
+        return problem or (None if os.path.isfile(out) else "the game's code was not built (see the log)")
     files = CORES[a.core]['recompile'](rom, gen, missed)
     entry = os.path.join(gen, 'library.c')
     write_if_changed(entry, library_c(a.core))
@@ -200,7 +236,9 @@ def build(a, progress):
              '-I' + os.path.join(ROOT, 'runtime', os.path.dirname(CORES[a.core]['header'])), *CORES[a.core].get('flags', ())]
     if os.environ.get('RECOMP_CLANG_RESOURCE_DIR'):
         flags += ['-resource-dir', os.environ['RECOMP_CLANG_RESOURCE_DIR']]
-    signature = hashlib.sha1('\n'.join([clang, *flags]).encode()).hexdigest()
+    std = CORES[a.core].get('std')
+    cxx_flags = [*(f for f in flags if f != '-std=gnu11'), f'-std={std}', '-nostdinc++', '-fno-exceptions', '-fno-rtti', '-fno-threadsafe-statics']
+    signature = hashlib.sha1('\n'.join([clang, *flags, *(cxx_flags if std else ())]).encode()).hexdigest()
     sig_file = os.path.join(objs, 'flags.sha1')
     try:
         with open(sig_file, encoding='utf-8') as f:
@@ -214,7 +252,7 @@ def build(a, progress):
     def compile_one(src):
         obj = obj_of(src)
         for attempt in range(3):   # (a compiler that crashed is tried again: build_game_dll.py)
-            r = subprocess.run([*clang_cmd, *flags, '-MD', '-MF', obj + '.d', '-c', src, '-o', obj],
+            r = subprocess.run([*clang_cmd, *(cxx_flags if std and src.endswith('.cpp') else flags), '-MD', '-MF', obj + '.d', '-c', src, '-o', obj],
                                executable=clang, capture_output=True, text=True)
             if not dll.compiler_crashed(r.returncode, r.stderr) or attempt == 2:
                 return src, r
