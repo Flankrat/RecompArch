@@ -69,6 +69,25 @@ class ModReleaseTest(unittest.TestCase):
         self.assertEqual(self.read('sd', 'Project+', 'RSBE01.GCT'), b'v1')
         self.assertFalse(os.path.exists(os.path.join(self.into, 'RSBEPP', 'sd.old')))
 
+    def test_names_stay_on_the_card(self):
+        good = self.make_zip('good.zip', {'Project+/RSBE01.GCT': b'v1'})
+        mod_release.set_up('RSBEPP', good, self.base, self.into)
+        for name in ('../up.txt', 'a/../../../up.txt', 'c:/up.txt', 'a/b:c'):
+            with self.subTest(name):
+                bad = self.make_zip('bad.zip', {'Project+/RSBE01.GCT': b'v2', name: b'x'})
+                with self.assertRaises(mod_release.SetupError):
+                    mod_release.set_up('RSBEPP', bad, self.base, self.into)
+                self.assertEqual(self.read('sd', 'Project+', 'RSBE01.GCT'), b'v1')
+
+    def test_total_size(self):
+        src = self.make_zip('big.zip', {'Project+/RSBE01.GCT': b'v1', 'a': b'x' * 50})
+        old, mod_release.MAX_SD_BYTES = mod_release.MAX_SD_BYTES, 40
+        try:
+            with self.assertRaises(mod_release.SetupError):
+                mod_release.set_up('RSBEPP', src, self.base, self.into)
+        finally:
+            mod_release.MAX_SD_BYTES = old
+
     def test_update_keeps_previous_files(self):
         mod_release.set_up('RSBEPP', self.make_zip('v1.zip', {'Project+/RSBE01.GCT': b'v1'}), self.base, self.into)
         mod_release.set_up('RSBEPP', self.make_zip('v2.zip', {'Project+/RSBE01.GCT': b'v2'}), self.base, self.into)
