@@ -4,7 +4,8 @@
 a checked texture on a tilted quad drawn by a vertex program, a blended triangle over it, a
 stencil-masked quad, a render target used as a texture, and a texture drawn small, with its mip levels in
 other colours, and a square whose texel is found by two dot products, and a
-2D copy of the picture, part of which is drawn beside it, and a
+2D copy of the picture, part of which is drawn beside it, a square with
+a texture of another channel order, and a
 square drawn into a surface of 5:5:5 bits and from there into the picture. A visibility test counts a quad of 60x40 pixels half behind another (GET_REPORT at 80B00000:
 the count is at 80B00008). With --lines also points, lines, a strip and a loop, which the software
 rasteriser leaves out. With --odd each frame starts with batches no game should send (addresses outside the
@@ -64,7 +65,8 @@ verts += [V(500, 20, .1 * Z, 1, 0xFFFFFFFF, 0, 0), V(516, 20, .1 * Z, 1, 0xFFFFF
           V(460, 20, .1 * Z, 1, 0xFFFFFFFF, 0, 0), V(480, 20, .1 * Z, 1, 0xFFFFFFFF, 1, 0), V(480, 40, .1 * Z, 1, 0xFFFFFFFF, 1, 1), V(460, 40, .1 * Z, 1, 0xFFFFFFFF, 0, 1),
           V(420, 20, .1 * Z, 1, 0xFFFFFFFF, 460, 20), V(440, 20, .1 * Z, 1, 0xFFFFFFFF, 480, 20), V(440, 40, .1 * Z, 1, 0xFFFFFFFF, 480, 40), V(420, 40, .1 * Z, 1, 0xFFFFFFFF, 460, 40),
           V(0, 0, .1 * Z, 1, 0xFF20C840, 0, 0), V(64, 0, .1 * Z, 1, 0xFF20C840, 0, 0), V(64, 64, .1 * Z, 1, 0xFF20C840, 0, 0), V(0, 64, .1 * Z, 1, 0xFF20C840, 0, 0),
-          V(380, 20, .1 * Z, 1, 0xFFFFFFFF, 0, 0), V(400, 20, .1 * Z, 1, 0xFFFFFFFF, 20, 0), V(400, 40, .1 * Z, 1, 0xFFFFFFFF, 20, 20), V(380, 40, .1 * Z, 1, 0xFFFFFFFF, 0, 20)]
+          V(380, 20, .1 * Z, 1, 0xFFFFFFFF, 0, 0), V(400, 20, .1 * Z, 1, 0xFFFFFFFF, 20, 0), V(400, 40, .1 * Z, 1, 0xFFFFFFFF, 20, 20), V(380, 40, .1 * Z, 1, 0xFFFFFFFF, 0, 20),
+          V(340, 20, .1 * Z, 1, 0xFFFFFFFF, 0, 0), V(360, 20, .1 * Z, 1, 0xFFFFFFFF, 1, 0), V(360, 40, .1 * Z, 1, 0xFFFFFFFF, 1, 1), V(340, 40, .1 * Z, 1, 0xFFFFFFFF, 0, 1)]
 LINES = len(verts)
 verts += [V(20.5 + 30 * k, 20.5, .01 * Z, 1, 0xFFFFFF00, 0, 0) for k in range(4)] + [V(20, 60 + 10 * k + .5, .01 * Z, 1, 0xFF00FF00, 0, 0) if s == 0 else V(120, 60 + 10 * k + .5, .01 * Z, 1, 0xFF00FF00, 0, 0) for k in range(3) for s in range(2)]
 verts += [V(20, 100.5, .01 * Z, 1, 0xFF00FFFF, 0, 0), V(60, 130.5, .01 * Z, 1, 0xFF00FFFF, 0, 0), V(100, 100.5, .01 * Z, 1, 0xFF00FFFF, 0, 0), V(140, 130.5, .01 * Z, 1, 0xFF00FFFF, 0, 0)]
@@ -131,6 +133,8 @@ for frame in range(2):
     # a square of (32, 200, 64), all of it whole fives of bits, into X1R5G5B5, then drawn from there
     m += [(0x200, 64 << 16), (0x204, 64 << 16), (0x20C, 128), (0x210, FIVE & P), (0x214, ZB & P), (0x208, 0x121), (0x30C, 0), (0x35C, 0), (0x1E70, 0), (0xAC0, 4 << 24 | 0x20 << 16)] + quad(35)
     m += surface(FB, 640, 480, 2560) + texture(FIVE, 64, 64, 128, 3) + [(0x1B04, 0x1C << 8 | 1 << 16), (0x1E70, 1), (0xAC0, 8 << 24 | 0x20 << 16)] + quad(39)
+    # FFFF0000 read as A8B8G8R8 (swizzled) is blue
+    m += texture(MIP, 64, 64, 256) + [(0x1B04, 0x3A << 8 | 1 << 16 | 6 << 20 | 6 << 24)] + quad(43)
     m += [(0x1E70, 0), (0xAC0, 0x20 << 24 | 4 << 16), (0x260, 0x30 << 24 | 0x14 << 16), (0x30C, 1), (0x35C, 1)] + quad(19)
     m += [(0x17C8, 1), (0x17CC, 1)] + quad(23) + [(0x17CC, 0), (0x17D0, 1 << 24 | REPORT & 0xFFFFFF)]
     if '--lines' in sys.argv:

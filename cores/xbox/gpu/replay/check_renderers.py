@@ -82,9 +82,10 @@ def main():
         check(pixel(soft, 390, 30) in FIVE, 'software: a 5:5:5 surface keeps its colours')
         r, far = play('far', copies, '--fixes')
         check(far is not None and far[2] == soft[2], 'software: 2D copies from and to impossible addresses are left out (exit %d)' % r.returncode)
-        # the setting on software: none of what came with the graphics-card renderer (patches 0022 to 0029)
+        check(pixel(soft, 350, 30) == (0, 0, 255), 'software: a swizzled A8B8G8R8 texture is blue')
+        # without the switch: none of what patches 0022 to 0029 put right
         r, off = play('off', plain)
-        check(off is not None and [pixel(off, x, 30) for x in OFF] == list(OFF.values()), 'software, as the setting leaves it: draws as it did before')
+        check(off is not None and [pixel(off, x, 30) for x in OFF] == list(OFF.values()), 'software without the switch: draws as it did before')
         r, gpu = play('gpu', plain, '--gpu', NV2A_VK_NO_MIPS='1')
         if r.returncode == 3:
             print(r.stdout.strip())
@@ -111,6 +112,7 @@ def main():
             check(pixel(full, 470, 30) == (40, 80, 255), 'graphics card: two dot products find texel (10, 20)')
             check(pixel(full, 430, 30) == (40, 80, 255), 'graphics card: a 2D copy of the picture is drawn from')
             check(pixel(full, 390, 30) in FIVE, 'graphics card: a 5:5:5 surface keeps its colours')
+            check(pixel(full, 350, 30) == (0, 0, 255), 'graphics card: a swizzled A8B8G8R8 texture is blue')
             check(pixel(full, 70, 60) == (0, 255, 0), 'graphics card: lines are drawn')
             check(pixel(full, 20, 20) == (255, 255, 0), 'graphics card: points are drawn')
         r, over = play('over', plain, '--gpu', '--window', NV2A_VK_FAIL_AT='5')

@@ -34,7 +34,7 @@ static const RaSetting kRaXboxSettings[] = {
       "What draws the game. Software: the processor, exact but slow in busy scenes. Graphics card: much faster, new "
       "and tested with few games so far; it needs Vulkan 1.3. If it can't be used, the software renderer takes over.",
       "graphics", RA_SETTING_CHOICE, "software",
-      "software=Software (as before)|gpu=Graphics card (new)", 0, 0, 0 },
+      "software=Software|gpu=Graphics card (new)", 0, 0, 0 },
     { "texture_filter", "Texture filtering",
       "How textures are sampled where the game leaves it open. Nearest is the sharp, blocky look the game gets without "
       "filtering; bilinear smooths; anisotropic also keeps slanted surfaces sharp and is slower.",

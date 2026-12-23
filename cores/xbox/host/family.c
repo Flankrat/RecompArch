@@ -60,6 +60,8 @@ uint32_t nv2a_pb_frame_count(uint32_t *draws);
 #include "../gpu/nv2a_vk.h"   /* drawing on the graphics card ([xbox] renderer = gpu) */
 ptrdiff_t xbox_GetMemoryOffset(void);
 #endif
+/* what the toolkit's patches 0022 to 0029 put right: 1 turns it on (0021, nv2a_backend.h) */
+extern int nv2a_console_fixes;
 
 struct RaGame
 {
@@ -646,6 +648,7 @@ static void choose_renderer(void)
 {
     const char *want = getenv("RECOMP_XBOX_GPU");
     char line[256];
+    nv2a_console_fixes = 1; /* (for both renderers; nv2a_vk_start needs it anyway) */
     if (!want || atoi(want) <= 0) {
         s_host->log(s_host, RA_LOG_INFO, "xbox", "renderer: software");
         return;
