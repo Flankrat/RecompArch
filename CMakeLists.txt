@@ -1014,6 +1014,33 @@ if(WIN32 OR LINUX)
     target_sources(imgui PRIVATE ${RECOMP_IMGUI_PLATFORM_BACKEND_SOURCE})
 endif()
 
+# recomparch_compositor_test: made-up frames through the compositor the Xbox and Xbox 360 games' pictures
+# take (runtime/family/compositor*.cpp), with the overlay: screenshots and notices (tools/compositor_test)
+if(WIN32 OR LINUX)
+    if(WIN32)
+        set(RECOMP_COMPOSITOR_SOURCE runtime/family/compositor.cpp)
+    else()
+        set(RECOMP_COMPOSITOR_SOURCE runtime/family/compositor_vulkan.cpp)
+    endif()
+    add_executable(recomparch_compositor_test tools/compositor_test/main.cpp ${RECOMP_COMPOSITOR_SOURCE}
+                                              runtime/family/frame_shot.cpp runtime/ui/overlay.cpp)
+    target_include_directories(recomparch_compositor_test PRIVATE runtime)
+    target_compile_definitions(recomparch_compositor_test PRIVATE RECOMP_HAS_OVERLAY)
+    target_link_libraries(recomparch_compositor_test PRIVATE imgui)
+    if(MSVC_FRONTEND)
+        target_compile_options(recomparch_compositor_test PRIVATE /EHsc /utf-8 /std:c++latest)
+        target_compile_definitions(recomparch_compositor_test PRIVATE NOMINMAX WIN32_LEAN_AND_MEAN _CRT_SECURE_NO_WARNINGS)
+        target_link_libraries(recomparch_compositor_test PRIVATE d3d11 dxgi d3dcompiler dxguid)
+    else()
+        target_compile_options(recomparch_compositor_test PRIVATE -include ${CMAKE_SOURCE_DIR}/runtime/platform/compat.h)
+        target_link_options(recomparch_compositor_test PRIVATE -static-libstdc++ -static-libgcc)
+        target_link_libraries(recomparch_compositor_test PRIVATE pthread dl)
+    endif()
+    set_target_properties(recomparch_compositor_test PROPERTIES RUNTIME_OUTPUT_DIRECTORY ${RECOMP_OUT_DIR}
+                                                       RUNTIME_OUTPUT_DIRECTORY_RELWITHDEBINFO ${RECOMP_OUT_DIR}
+                                                       RUNTIME_OUTPUT_DIRECTORY_RELEASE ${RECOMP_OUT_DIR})
+endif()
+
 # recomparch_mods_ui_test: checks the Mods tab (runtime/ui/mods_ui.cpp, compiled into the test)
 # against its behaviour spec, with stand-ins for everything it calls outside itself and the real
 # Dear ImGui core (no backend) built with ImGui's test-engine hooks so the test can find and click

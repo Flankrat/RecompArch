@@ -45,6 +45,7 @@ bool FamilyHost_StartServices(const RaFamily* family);
 // GameCube/Wii code picks itself (Game_Current is set by its region choice): another console's
 // game, whose folder main.cpp knows from its recipe
 void FamilyHost_SetGameFolder(const std::filesystem::path& folder);
+std::filesystem::path FamilyHost_GameFolder();   // (that folder, else the current game's)
 // Backs the game's saves up (save_backup.h) before a library family opens it: call once the game's
 // folder is known and before Family_Launch. install: the installed game (RaGameInfo.install_dir);
 // library: the family's file (the Xbox 360 kept its saves beside its folder in older versions)

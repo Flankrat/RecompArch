@@ -577,6 +577,7 @@ void FamilyHost_TakeFamilySettings(const std::map<std::string, std::string>& row
 }
 
 void FamilyHost_SetGameFolder(const fs::path& folder) { s_gameFolder = folder; }
+fs::path FamilyHost_GameFolder() { return GameDir(); }
 
 void FamilyHost_BackUpSaves(const RaFamily* family, const fs::path& install, const fs::path& library)
 {
