@@ -8,7 +8,7 @@ void on_interrupt(void) {}
 CALL(sys_setjmp, 0xA0, 0x13); CALL(sys_longjmp, 0xA0, 0x14); CALL(sys_memmove, 0xA0, 0x2C); CALL(sys_printf, 0xA0, 0x3F); CALL(sys_flush, 0xA0, 0x44);
 CALL(sys_deliver, 0xB0, 0x07); CALL(sys_open, 0xB0, 0x08); CALL(sys_close, 0xB0, 0x09); CALL(sys_test, 0xB0, 0x0B); CALL(sys_enable, 0xB0, 0x0C);
 CALL(sys_return, 0xB0, 0x17); CALL(sys_unhook, 0xB0, 0x18); CALL(sys_hook, 0xB0, 0x19);
-CALL(sys_chain, 0xC0, 0x02); CALL(sys_unchain, 0xC0, 0x03);
+CALL(sys_chain, 0xC0, 0x02); CALL(sys_unchain, 0xC0, 0x03); CALL(sys_defaults, 0xC0, 0x0C); CALL(sys_clears, 0xC0, 0x0D);
 static volatile u32 seen, blanks, ticks, asked, answer, depth;
 static u32 hook[12], hook_stack[256], jump[12], link[3][4];
 __asm__(".text\n.globl stack\nstack:\nmove $2, $29\njr $31\n"); u32 stack(void);
@@ -20,6 +20,10 @@ static void drive_ask(void) { R8(0x1F801800) = 0; R8(0x1F801801) = 1; }
 
 static int slow_blank(void) { if (!blanks++) { timer(100); pause(20000); } return 0; }
 static int tick(void) { ticks++; return 0; }
+/* the drawing list's DMA has ended: its flag goes, the interrupt itself too if the system doesn't take it back */
+static volatile u32 cleared, by_system; static u32 list[8];
+static int list_done(void) { cleared++; R32(0x1F8010F4) = 0x40C00000; if (!by_system) I_STAT = ~8u; return 0; }
+static void list_clear(void) { R32(0x1F8010E0) = (u32)&list[7]; R32(0x1F8010E4) = 8; R32(0x1F8010E8) = 0x11000002; }
 static int ask_no(void) { asked++; return 0; }
 static int ask_yes(void) { asked++; return 0x55; }
 static int answered(u32 v) { answer = v | 0x100; return 0; }
@@ -89,5 +93,10 @@ int main(void)
     for (n = 0; n < 6; n++) { piece[0] = 0x24020000 | (n == 5 ? 100 : n); sys_flush(); depth = ((Fn)piece)(5) * 1000 + next_to_it(5); if (depth != (n == 5 ? 105 : n + 5) * 1000 + 205) put(0xBAD00000 | depth); }
     /* the same through the address that isn't cached */
     R32((u32)piece | 0x20000000) = 0x24020007; sys_flush(); put(((Fn)piece)(1));
+    /* an interrupt that is nobody's own: the system's default handler sets an event off, and takes it back only when told to */
+    lock(); sys_defaults(3); e = sys_open(0xF0000004, 0x1000, 0x1000, list_done); f = sys_open(0xF0000004, 0x1000, 0x2000, 0); sys_enable(e); sys_enable(f);
+    R32(0x1F8010F0) |= 0x8000000; R32(0x1F8010F4) = 0x7FC00000; I_STAT = 0; I_MASK = 8; unlock();
+    list_clear(); pause(1000); put(cleared); put(sys_test(f)); put(I_STAT & 8);
+    by_system = 1; sys_clears(3, 1); list_clear(); pause(1000); put(cleared); put(sys_test(f)); put(I_STAT & 8);
     end();
 }
