@@ -524,7 +524,7 @@ bool ReportSend_Send(const fs::path& dir, const std::string& note, std::string& 
     }
 #endif
     WriteText(dir / kSent, std::string("Sent to the developers; report ID ") + idText + "\n");
-    LOG_INFO("report {} sent ({})", Utf8(dir.filename()), idText);
+    LOG_INFO("report {} sent ({})", Utf8(dir.filename()), std::string_view(idText));   // (char array: libc++ would add its NUL)
     result = std::string("Sent. Thank you! (report ID ") + std::string(idText).substr(0, 8) + ")";
     return true;
 }

@@ -100,7 +100,7 @@ static void v810_step(V810* c)
         (void)v810_interrupt(c);
         return;
     }
-    if (c->halted || c->fatal)
+    if ((c->halted && V810_HALT_STOPS(c)) || c->fatal)
     {
         if (c->cycles < c->limit) /* nothing happens until something else does */
             c->cycles = c->limit;

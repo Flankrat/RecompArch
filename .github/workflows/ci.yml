@@ -353,7 +353,11 @@ jobs:
 
       - name: recomparch_nes_test
         run: out/recomparch_nes_test
+      - name: recomparch_nes_machine_test
+        run: out/recomparch_nes_machine_test
 
+      - name: recomparch_nes_family_test
+        run: out/recomparch_nes_family_test
       - name: recomparch_v30mz_test
         run: out/recomparch_v30mz_test
 
@@ -390,6 +394,10 @@ jobs:
       # (nothing is sent anywhere: the report is caught in the test itself)
       - name: recomparch_report_test
         run: out/recomparch_report_test
+
+      - name: recomparch_host_info_test (Linux)
+        if: runner.os == 'Linux'
+        run: out/recomparch_host_info_test
 
       - name: recomparch_cng_test (Windows)
         if: runner.os == 'Windows'
