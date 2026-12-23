@@ -458,6 +458,42 @@ static void CheckCrashes()
         m.Run(100);
         CHECK(m.expevt == (slot ? 0x820u : 0x800u) && m.cpu.spc == 0x8C010000 && !m.stopped);
     }
+    for (const bool slot : {false, true})           // a word that is no instruction: which code, and where to go back to
+    {
+        auto p = std::make_unique<DcMachine>();
+        DcMachine& m = *p;
+        if (slot) Put(m, 0x8C010000, {0x0009, 0xA002, 0x0000, 0x0009, 0x0009});         // bra, and the word in its slot
+        else Put(m, 0x8C010000, {0x0009, 0x0000, 0x0009});
+        Put(m, 0x8C000100, {0xAFFE, 0x0009});
+        Start(m, 0x8C010000);
+        m.Run(100);
+        CHECK(m.expevt == (slot ? 0x1A0u : 0x180u) && m.cpu.spc == 0x8C010002 && !m.stopped);
+    }
+    for (const bool slot : {false, true})           // another one while the first is handled: where it stopped and why, not the first's
+    {
+        auto p = std::make_unique<DcMachine>();
+        DcMachine& m = *p;
+        Put(m, 0x8C010000, {0xC301, 0x0009});       // trapa
+        if (slot) Put(m, 0x8C000100, {0x0009, 0xA002, 0x0000, 0x0009, 0x0009});
+        else Put(m, 0x8C000100, {0x0009, 0x0000, 0x0009});
+        Start(m, 0x8C010000);
+        m.Run(1000);
+        CHECK(m.stopped && m.cpu.pc == 0x8C000102 && m.expevt == (slot ? 0x1A0u : 0x180u) && m.cpu.spc == 0x8C010002);
+    }
+    {   // a system call inside a handler: its number, and the address behind it, though the processor is still on it
+        auto p = std::make_unique<DcMachine>();
+        DcMachine& m = *p;
+        Put(m, 0x8C010000, {0xC301, 0x0009}), Put(m, 0x8C000100, {0x0009, 0xC305, 0x0009});
+        Start(m, 0x8C010000);
+        m.Run(1000);
+        CHECK(m.stopped && m.cpu.pc == 0x8C000104 && m.expevt == 0x160 && m.tra == 5 * 4 && m.cpu.spc == 0x8C010002);
+    }
+    {   // recompiled code doesn't keep `pc` up to date: the address comes from what it says about itself
+        auto p = std::make_unique<DcMachine>();
+        p->cpu.sr = SH_SR_MD | SH_SR_BL, p->cpu.pc = 0x8C010000;
+        DcIllegal(&p->cpu, 0, 0x8C010040, 0);
+        CHECK(p->stopped && p->cpu.pc == 0x8C010040 && p->expevt == 0x180);
+    }
 }
 
 // "Start drawing" while the chip draws changes nothing, whoever writes it, and the end is told in time
@@ -492,6 +528,21 @@ static void CheckShown()
         if (tiny) m.Write(0xA05F80D8, 0, 4), m.Write(0xA05F80CC, 0, 4);
         m.Run(tiny ? 100000 : DC_CLOCK / 5);
         CHECK(tiny ? shown == 1 && m.frames > 1000 : shown == m.frames && shown >= 11);
+    }
+    {   // after a reset the clock starts at 0 again, and so do the pictures
+        auto p = std::make_unique<DcMachine>();
+        DcMachine& m = *p;
+        uint32_t shown = 0;
+        m.frame = [&](const uint32_t*, int, int) { shown++; };
+        for (int round = 0; round < 2; round++)
+        {
+            shown = 0;
+            Put(m, 0x8C010000, {0xAFFE, 0x0009});
+            Start(m, 0x8C010000);
+            m.Run(DC_CLOCK / 5);
+            CHECK(shown == m.frames && shown >= 11);
+            m.Reset();
+        }
     }
 }
 
@@ -769,6 +820,141 @@ static void CheckManyLayers()
     }
 }
 
+// The see-through dots of a picture done in parts, where every dot is different: one line cut sideways, and one
+// column cut across. (CheckManyLayers shows one colour everywhere, so a part in the wrong place goes unseen.)
+static void CheckParts()
+{
+    for (const bool column : {false, true})
+    {
+        const int size = column ? 1024 : 1280;      // the most the chip draws each way
+        const uint32_t layers = DC_FRAGMENT_LIMIT / uint32_t(size) + 60;
+        constexpr int WIDE = 20;                    // dots in a stripe of one colour
+        Scene s;
+        s.m.Write(0xA05F8068, uint32_t(column ? 0 : size - 1) << 16, 4), s.m.Write(0xA05F806C, uint32_t(column ? size - 1 : 0) << 16, 4);
+        s.m.Write(0xA05F804C, column ? 1 : 0x1FF, 4);               // a column: 8 bytes from line to line
+        // (along the picture, across it)
+        auto corner = [&](bool last, float along, float across, float depth, uint32_t c) {
+            Send(s.m, {last ? 0xF0000000u : 0xE0000000u, F(column ? across : along), F(column ? along : across), F(depth), 0, 0, c, 0});
+        };
+        auto colour = [](int stripe) { return 0xFF000000u | uint32_t(stripe + 1) * 0x030201u; };
+        auto stripes = [&](int first) {             // every second one, nearest of all
+            for (int k = first; k * WIDE < size; k += 2)
+            {
+                const float a = float(k * WIDE), b = float((k + 1) * WIDE);
+                Send(s.m, {0x82000000, 7u << 29, 4u << 29 | 5u << 26 | 2 << 22 | 1 << 20, 0, 0, 0, 0, 0});
+                corner(false, a, -2, 2, colour(k)), corner(false, b, -2, 2, colour(k)), corner(false, a, 3, 2, colour(k)), corner(true, b, 3, 2, colour(k));
+            }
+        };
+        stripes(0);                                 // half of them sent before the many, half after
+        Send(s.m, {0x82000000, 7u << 29, 4u << 29 | 5u << 26 | 2 << 22 | 1 << 20, 0, 0, 0, 0, 0});
+        for (uint32_t k = 0; k < layers; k++) corner(false, 0, -10, 1, 0xFFFFFFFF), corner(false, 5000, 0, 1, 0xFFFFFFFF), corner(true, 0, 10, 1, 0xFFFFFFFF);
+        stripes(1);
+        s.Draw();
+        int wrong = 0;
+        for (int i = 0; i < size; i++) wrong += Word(s.m, 0xA5200000 + uint32_t(i) * (column ? 8 : 4)) != colour(i / WIDE);
+        CHECK(wrong == 0);
+        CHECK(s.m.most_fragments == DC_FRAGMENT_LIMIT);             // it was cut
+    }
+}
+
+// See-through surfaces the chip sorts: at the same depth the one sent later lies on top, and solid ones hide what is behind them
+static void CheckSorted()
+{
+    auto see_through = [](Scene& s, float depth, uint32_t colour) {
+        Send(s.m, {0x82000000, 7u << 29, 4u << 29 | 5u << 26 | 2 << 22 | 1 << 20, 0, 0, 0, 0, 0});
+        for (int i = 0; i < 3; i++) Send(s.m, {i == 2 ? 0xF0000000u : 0xE0000000u, F(i == 2 ? 64.f : 0), F(i == 1 ? 64.f : 0), F(depth), 0, 0, colour, 0});
+    };
+    for (const bool red_last : {false, true})
+    {
+        Scene s;
+        see_through(s, 1, red_last ? 0xFF00FF00 : 0xFFFF0000);
+        see_through(s, 1, red_last ? 0xFFFF0000 : 0xFF00FF00);
+        s.Draw();
+        CHECK((s.Dot(4, 4) & 0xFFFFFF) == (red_last ? 0xFF0000u : 0x00FF00u));
+    }
+    for (const float depth : {0.5f, 1.0f, 2.0f})    // behind a solid surface at depth 1, on it, in front of it
+    {
+        Scene s;
+        s.Triangle(0, 0, SOLID, 0, 0xFF0000FF);
+        Send(s.m, {0, 0, 0, 0, 0, 0, 0, 0});
+        see_through(s, depth, 0xFFFF0000);
+        s.Draw();
+        CHECK((s.Dot(4, 4) & 0xFFFFFF) == (depth < 1 ? 0x0000FFu : 0xFF0000u));
+    }
+}
+
+// Where the full size begins behind its smaller copies. The places are counted by hand: 21 texels of copies for 8x8 dots,
+// 85 for 16x16, and the texels that stand in front of them.
+static void CheckSmallerCopies()
+{
+    struct { uint32_t form, size, bytes; } const forms[] = {{5, 8, 12}, {5, 16, 44}, {6, 8, 24}, {6, 16, 88}, {1, 8, 48}, {1, 16, 176}};
+    constexpr uint32_t AT = 0x300000;
+    for (const auto& t : forms)
+        for (const bool copies : {false, true})
+        {
+            Scene s;                                // copies blue; of the full size the first texel red, the others green
+            const uint32_t begin = copies ? t.bytes : 0, texels = t.size * t.size, colour[3] = {0x001F, 0xF800, 0x07E0};
+            s.m.Write(0xA05F8108, 1, 4);
+            for (uint32_t i = 0; i < 3; i++) s.m.Write(0xA05F9000 + i * 4, colour[i], 4);
+            auto put = [&](uint32_t at, uint32_t bytes, uint32_t first, uint32_t rest) {
+                for (uint32_t i = 0; i < bytes; i++)
+                {
+                    const uint32_t c = i == 0 ? first : rest;
+                    if (t.form != 1) s.m.Write(0xA4000000 + at + i, t.form == 5 ? rest << 4 | c : c, 1);
+                    else if (i % 2 == 0) s.m.Write(0xA4000000 + at + i, colour[c], 2);
+                }
+            };
+            put(AT, begin, 0, 0);
+            put(AT + begin, t.form == 5 ? texels / 2 : t.form == 6 ? texels : texels * 2, 1, 2);
+            const uint32_t side = t.size == 8 ? 0 : 1;
+            Send(s.m, {0x80000008, 7u << 29, SOLID | side << 3 | side, (copies ? 1u << 31 : 0u) | t.form << 27 | AT >> 3, 0, 0, 0, 0});
+            for (int i = 0; i < 3; i++)             // one texel a dot
+                Send(s.m, {i == 2 ? 0xF0000000u : 0xE0000000u, F(i == 2 ? 64.f : 0), F(i == 1 ? 64.f : 0), F(1), F(i == 2 ? 64.f / float(t.size) : 0), F(i == 1 ? 64.f / float(t.size) : 0), ~0u, 0});
+            s.Draw();
+            int wrong = 0;
+            for (int y = 0; y < int(t.size); y++)
+                for (int x = 0; x < int(t.size); x++) wrong += (s.Dot(x, y) & 0xFFFFFF) != (x || y ? 0x00FF00u : 0xFF0000u);
+            CHECK(wrong == 0);
+        }
+}
+
+// Recompiled code runs only while memory holds what it was made from. That is looked at again when the program
+// empties the instruction cache, all of it or one line, as it must after it has loaded other code to the same place.
+template <uint32_t MARK> static void Piece(ShCpu* cpu) { cpu->r[0] = MARK, cpu->pc = cpu->pr, cpu->cycles -= 10; }
+static void CheckOverwrittenCode()
+{
+    auto p = std::make_unique<DcMachine>();
+    DcMachine& m = *p;
+    static const uint32_t at = 0x8C010000;
+    const uint32_t first[4] = {0x0009000B, 0x00090009, 1, 2}, second[4] = {0x0009000B, 0x00090009, 1, 3};      // rts; they differ in their data
+    ShCode pieces[2] = {};
+    for (ShCode& c : pieces) c.start = at, c.end = at + 16, c.entries = &at, c.entry_count = 1;
+    pieces[0].hash = sh_code_hash(reinterpret_cast<const uint8_t*>(first), 16), pieces[0].run = Piece<1>;
+    pieces[1].hash = sh_code_hash(reinterpret_cast<const uint8_t*>(second), 16), pieces[1].run = Piece<2>;
+    m.AddCode(pieces, 2);
+    m.LoadRam(at, first, 16);
+    Put(m, 0x8C020000, {0xAFFE, 0x0009});
+    auto ran = [&] {                                // which piece; 0: the interpreter, which leaves r0 alone
+        Start(m, at);
+        m.cpu.pr = 0x8C020000;
+        m.Run(m.now() + 100);
+        CHECK(m.cpu.pc >> 4 == 0x8C020000 >> 4);
+        return m.cpu.r[0];
+    };
+    CHECK(ran() == 1);
+    m.cpu.r[0] = 0;
+    m.Write(at + 12, 3, 4);
+    CHECK(ran() == 1);                              // nothing emptied: the cache still holds the old code
+    m.cpu.r[0] = 0;
+    m.Write(0xFF00001C, 0x909, 4);                  // all of it
+    CHECK(ran() == 2);
+    m.cpu.r[0] = 0;
+    m.Write(at + 12, 9, 4), m.Write(0xF0000100, 0, 4);          // one line; now neither fits
+    CHECK(ran() == 0);
+    m.Write(0xAC01000C, 2, 4), m.Write(0xF0000100, 0, 4);       // written past the cache
+    CHECK(ran() == 1);
+}
+
 static void CheckVmu()
 {
     DcVmu v;
@@ -855,7 +1041,7 @@ int main(int argc, char** argv)
         if (a == "--check")
         {
             CheckMemory(), CheckLimits(), CheckTransfers(), CheckScanLines(), CheckTimers(), CheckInterrupts(), CheckTwo(), CheckBeam(), CheckDrawing(), CheckVmu(), CheckDisc();
-            CheckCrashes(), CheckDrawStart(), CheckShown(), CheckMoreInterrupts(), CheckMoreTransfers(), CheckVmuGuards(), CheckLists(), CheckMoreDrawing(), CheckManyLayers();
+            CheckCrashes(), CheckDrawStart(), CheckShown(), CheckMoreInterrupts(), CheckMoreTransfers(), CheckVmuGuards(), CheckLists(), CheckMoreDrawing(), CheckManyLayers(), CheckParts(), CheckSorted(), CheckSmallerCopies(), CheckOverwrittenCode();
             std::printf("%s\n", bad ? "FAILED" : "all right");
             return bad != 0;
         }
