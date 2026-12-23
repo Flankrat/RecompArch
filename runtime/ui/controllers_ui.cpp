@@ -554,7 +554,7 @@ void XboxSection()
     static const bool any = [] {
         for (size_t i = 0; i < kGameCount; i++)
             if (Game_IsExternal(kGames[i])) return true;
-        return AppInfo::kHasGameBoy || AppInfo::kHasGenesis || playStation;
+        return AppInfo::kHasGameBoy || AppInfo::kHasGenesis || playStation || AppInfo::kHasNds;
     }();
     if (!any) return;
     const ControllerKind& k = XboxPad_Kind();
@@ -565,6 +565,7 @@ void XboxSection()
         if (AppInfo::kHasGameBoy) games.push_back("Game Boy");
         if (AppInfo::kHasGenesis) games.push_back("Genesis");
         if (playStation) games.push_back("PlayStation");
+        if (AppInfo::kHasNds) games.push_back("Nintendo DS");
         std::string s = "Xbox Controllers (";
         for (size_t i = 0; i < games.size(); i++) s += (i == 0 ? "" : i + 1 == games.size() ? " and " : ", ") + games[i];
         return s + " games)";

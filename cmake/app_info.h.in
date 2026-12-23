@@ -21,6 +21,7 @@ constexpr bool kHasXbox = @APP_HAS_xbox@;
 constexpr bool kHasGameBoy = @APP_HAS_gb@;
 constexpr bool kHasGenesis = @APP_HAS_md@;
 constexpr bool kHasPlayStation = @APP_HAS_ps1@;
+constexpr bool kHasNds = @APP_HAS_nds@;
 // the source folder this program was built from: a development build (no build kit next to
 // it) builds the game's code with the scripts there (runtime/cpu/game_build.cpp)
 constexpr const char* kSourceDir = "@CMAKE_SOURCE_DIR@";

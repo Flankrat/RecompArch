@@ -14,6 +14,7 @@
 #include "gameboy/gb_family.h"
 #include "retro_sega/md_family.h"
 #include "ps1/ps1_family.h"
+#include "nds/nds_family.h"
 #endif
 #include "audio/audio_out.h"
 #include "config.h"
@@ -567,6 +568,7 @@ const RaFamily* const* FamilyHost_List(size_t& count)
         Gb_Family(RA_FAMILY_ABI),
         Md_Family(RA_FAMILY_ABI),
         Ps1_Family(RA_FAMILY_ABI),
+        Nds_Family(RA_FAMILY_ABI),
 #endif
     };
     count = sizeof(list) / sizeof(list[0]);
