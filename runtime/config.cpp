@@ -14,6 +14,7 @@
 #include <filesystem>
 #include <fstream>
 #include <iterator>
+#include <map>
 #include <set>
 #include <utility>
 
@@ -59,6 +60,13 @@ Config s_below;              // what the file in use lies on, while layered: the
                              // the game's console's own on top (a console's file: the global ones)
 std::string s_consolePath;   // the console's file under a game's ("": none)
 bool s_editConsole = false;  // the file in use is a console's (Config_UseConsole)
+
+// The lines (section, key) the file in use holds as its own. A line stays until it is put back
+// (Config_ResetToGlobal), also while its value happens to be the one below it: that one can change, and
+// the game must keep what the player chose for it.
+using LineKey = std::pair<std::string, std::string>;
+std::set<LineKey> s_ownLines;
+std::set<LineKey> s_consoleLines;   // the same of the console's file under a game's
 
 // ---- small text helpers
 
@@ -397,29 +405,89 @@ struct Writer
     }
 };
 
-// The layered game file: the marker, then only the game's lines that differ from what lies under it
-// (a console's file the same way)
+// A settings text's lines: (section header, setting line)
+using Pair = std::pair<std::string, std::string>;
+std::vector<Pair> Lines(const std::string& text)
+{
+    std::vector<Pair> list;
+    std::string section;
+    size_t pos = 0;
+    while (pos < text.size())
+    {
+        size_t end = text.find('\n', pos);
+        if (end == std::string::npos) end = text.size();
+        std::string line = text.substr(pos, end - pos);
+        pos = end + 1;
+        if (line.empty() || line[0] == ';') continue;
+        if (line[0] == '[') section = line;
+        else list.emplace_back(section, line);
+    }
+    return list;
+}
+
+LineKey KeyOf(const Pair& line) { return { Lower(line.first), Lower(Trim(line.second.substr(0, line.second.find('=')))) }; }
+
+// Whether a line can be a game's (or console's) own while it says what lies below it: not the program's
+// own settings, which v0.1.54 put into games' files, nor what always follows other rules
+bool CanStay(const LineKey& key)
+{
+    static const std::set<std::string> kHubs = { "settings_version", "check_updates", "game_covers", "console_list" };
+    return key.first != "[mods]" && key.first != "[options]" && key.first != "[paths]" &&
+           !(key.first == "[system]" && kHubs.count(key.second));
+}
+
+// The lines a layered file holds, as far as they count: those written as `in use` (the settings read
+// from it) would be. A damaged value was not taken, so it isn't the player's choice.
+std::set<LineKey> LinesOf(const std::string& fileText, const Config& inUse)
+{
+    const std::vector<Pair> used = Lines(Config_Text(inUse));
+    const std::set<Pair> usedSet(used.begin(), used.end());
+    std::map<std::string, std::string> header;   // "[video]" -> "[Video]"
+    for (const Pair& p : used) header[Lower(p.first)] = p.first;
+    std::set<LineKey> own;
+    for (const Pair& p : Lines(fileText))
+    {
+        const LineKey key = KeyOf({ Trim(p.first), p.second });
+        const size_t eq = p.second.find('=');
+        if (eq == std::string::npos || !CanStay(key)) continue;
+        const std::string line = Trim(p.second.substr(0, eq)) + " = " + Trim(p.second.substr(eq + 1));
+        if (usedSet.count({ header[key.first], line })) own.insert(key);
+    }
+    return own;
+}
+
+// The line a member of Config is written as (found once each by changing it in a spare Config)
+LineKey LineOfMember(size_t offset, size_t size, bool text)
+{
+    static std::map<size_t, LineKey> known;
+    if (auto it = known.find(offset); it != known.end()) return it->second;
+    static const Config kDefault;
+    Config other;
+    if (text) *(std::string*)((char*)&other + offset) += "x";
+    else if (size == 1) *((bool*)&other + offset) = !*((bool*)&other + offset);
+    else *((unsigned char*)&other + offset) ^= 1;
+    const std::vector<Pair> a = Lines(Config_Text(kDefault)), b = Lines(Config_Text(other));
+    LineKey key;
+    for (size_t i = 0; i < a.size() && i < b.size(); i++)
+        if (a[i] != b[i]) key = KeyOf(a[i]);
+    return known[offset] = key;
+}
+
+// (a line that holds several values, each a row on the page: a value counts as own when it differs)
+bool OneValueLine(const LineKey& key) { return key.second != "crop_pixels" && key.second != "custom_aspect_ratio"; }
+
+LineKey LineOfFamily(const std::string& key)
+{
+    const size_t dot = key.find('.');
+    return { "[" + Lower(key.substr(0, dot)) + "]", dot == std::string::npos ? "" : Lower(key.substr(dot + 1)) };
+}
+
+// The layered game file: the marker, then only the game's own lines: those that differ from what lies
+// under it, and those it had already (a console's file the same way)
 std::string LayeredText()
 {
-    using Pair = std::pair<std::string, std::string>;   // (section header, setting line)
-    auto pairs = [](const std::string& text) {
-        std::vector<Pair> list;
-        std::string section;
-        size_t pos = 0;
-        while (pos < text.size())
-        {
-            size_t end = text.find('\n', pos);
-            if (end == std::string::npos) end = text.size();
-            std::string line = text.substr(pos, end - pos);
-            pos = end + 1;
-            if (line.empty() || line[0] == ';') continue;
-            if (line[0] == '[') section = line;
-            else list.emplace_back(section, line);
-        }
-        return list;
-    };
-    const std::vector<Pair> game = pairs(Config_Text(g_config));
-    const std::vector<Pair> global = pairs(Config_Text(s_below));
+    const std::vector<Pair> game = Lines(Config_Text(g_config));
+    const std::vector<Pair> global = Lines(Config_Text(s_below));
     const std::set<Pair> globalSet(global.begin(), global.end());
 
     std::string out = std::string(kLayeredMarker) + "\n";
@@ -428,12 +496,15 @@ std::string LayeredText()
                          : "; Everything else comes from the console's file in consoles/, if it has one, and the global\n"
                            "; config.ini of the launcher (hub). Remove a line here to use that value again.\n";
     std::string current;   // section whose header was written last
+    std::set<LineKey> written;
     for (const Pair& p : game)
     {
         // a game's mod list and options are always its own; other lines only when they differ
         bool own = p.first == "[Mods]" || p.first == "[Options]";
         if (own && s_editConsole) continue;   // (a console has neither)
-        if (!own && globalSet.count(p)) continue;
+        const LineKey key = KeyOf(p);
+        if (!own && globalSet.count(p) && !s_ownLines.count(key)) continue;
+        if (CanStay(key)) written.insert(key);
         if (p.first != current)
         {
             out += "\n" + p.first + "\n";
@@ -441,6 +512,7 @@ std::string LayeredText()
         }
         out += p.second + "\n";
     }
+    s_ownLines = std::move(written);
     return out;
 }
 
@@ -673,13 +745,14 @@ bool Config_SetFamily(const std::string& key, const std::string& value)
 
 bool Config_FamilyIsGameOverride(const std::string& key)
 {
-    return s_layered && Config_Family(g_config, key) != Config_Family(s_below, key);
+    return s_layered && (Config_Family(g_config, key) != Config_Family(s_below, key) || s_ownLines.count(LineOfFamily(key)));
 }
 
 void Config_FamilyResetToGlobal(const std::string& key)
 {
     if (!s_layered) return;
     g_config.familySettings[key] = Config_Family(s_below, key);
+    s_ownLines.erase(LineOfFamily(key));
     Config_Save();
 }
 
@@ -837,6 +910,8 @@ void Config_UseLayered(const std::string& hubFile, const std::string& gameFile, 
     if (s_layered && !s_editConsole && s_globalPath == hubFile && s_settingsFile == gameFile && s_consolePath == consoleFile) return;
 
     // the global settings first
+    s_ownLines.clear();
+    s_consoleLines.clear();
     s_layered = s_editConsole = false;
     g_config = Config{};
     Config_Load(hubFile);
@@ -852,6 +927,7 @@ void Config_UseLayered(const std::string& hubFile, const std::string& gameFile, 
         g_config.settingsVersion = s_global.settingsVersion;
         g_config.mods = s_global.mods;
         g_config.gameOptions = s_global.gameOptions;
+        s_consoleLines = LinesOf(own, g_config);
     }
     s_below = g_config;
 
@@ -876,6 +952,7 @@ void Config_UseLayered(const std::string& hubFile, const std::string& gameFile, 
         }
     }
     s_settingsFile = gameFile;
+    if (marked) s_ownLines = LinesOf(text, g_config);
     s_layered = true;
 
     if (exists && !marked)
@@ -906,7 +983,9 @@ bool Config_IsGameOverride(const void* member, size_t size)
 {
     size_t offset;
     if (!s_layered || !InsideConfig(member, size, offset)) return false;
-    return std::memcmp(member, (const char*)&s_below + offset, size) != 0;
+    if (std::memcmp(member, (const char*)&s_below + offset, size) != 0) return true;
+    const LineKey key = LineOfMember(offset, size, false);
+    return OneValueLine(key) && s_ownLines.count(key);
 }
 
 void Config_ResetToGlobal(void* member, size_t size)
@@ -914,6 +993,7 @@ void Config_ResetToGlobal(void* member, size_t size)
     size_t offset;
     if (!s_layered || !InsideConfig(member, size, offset)) return;
     std::memcpy(member, (const char*)&s_below + offset, size);
+    s_ownLines.erase(LineOfMember(offset, size, false));
     Config_Save();
 }
 
@@ -921,7 +1001,8 @@ bool Config_IsGameOverride(const std::string* member)
 {
     size_t offset;
     if (!s_layered || !InsideConfig(member, sizeof(std::string), offset)) return false;
-    return *member != *(const std::string*)((const char*)&s_below + offset);
+    return *member != *(const std::string*)((const char*)&s_below + offset) ||
+           s_ownLines.count(LineOfMember(offset, sizeof(std::string), true));
 }
 
 void Config_ResetToGlobal(std::string* member)
@@ -929,6 +1010,7 @@ void Config_ResetToGlobal(std::string* member)
     size_t offset;
     if (!s_layered || !InsideConfig(member, sizeof(std::string), offset)) return;
     *member = *(const std::string*)((const char*)&s_below + offset);
+    s_ownLines.erase(LineOfMember(offset, sizeof(std::string), true));
     Config_Save();
 }
 
@@ -936,17 +1018,21 @@ bool Config_BelowIsConsoles(const void* member, size_t size)
 {
     size_t offset;
     if (!s_layered || s_editConsole || !InsideConfig(member, size, offset)) return false;
-    return std::memcmp((const char*)&s_below + offset, (const char*)&s_global + offset, size) != 0;
+    if (std::memcmp((const char*)&s_below + offset, (const char*)&s_global + offset, size) != 0) return true;
+    const LineKey key = LineOfMember(offset, size, false);
+    return OneValueLine(key) && s_consoleLines.count(key);
 }
 
 bool Config_BelowIsConsoles(const std::string* member)
 {
     size_t offset;
     if (!s_layered || s_editConsole || !InsideConfig(member, sizeof(std::string), offset)) return false;
-    return *(const std::string*)((const char*)&s_below + offset) != *(const std::string*)((const char*)&s_global + offset);
+    return *(const std::string*)((const char*)&s_below + offset) != *(const std::string*)((const char*)&s_global + offset) ||
+           s_consoleLines.count(LineOfMember(offset, sizeof(std::string), true));
 }
 
 bool Config_FamilyBelowIsConsoles(const std::string& key)
 {
-    return s_layered && !s_editConsole && Config_Family(s_below, key) != Config_Family(s_global, key);
+    return s_layered && !s_editConsole &&
+           (Config_Family(s_below, key) != Config_Family(s_global, key) || s_consoleLines.count(LineOfFamily(key)));
 }
