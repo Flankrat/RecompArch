@@ -6,6 +6,7 @@
 #include "m68k/m68k_blocks.h"
 #include "z80/z80_blocks.h"
 
+#include "sega_crc.h"
 #include "sega_test_code.h"
 
 #include "game.inc"
@@ -20,4 +21,24 @@ void sega_test_use_own_z80(int on)
 {
     sega_m68k_use_blocks(0, 0);
     sega_z80_use_blocks(on ? own_blocks : 0, on ? sizeof(own_blocks) / sizeof(own_blocks[0]) : 0);
+}
+
+/* No game is known that makes BlastEm give up in the middle of a picture, so a function of ours does. */
+void fatal_error(char* format, ...);
+int sega_test_armed;
+static void gives_up(M68k* c)
+{
+    (void)c;
+    if (sega_test_armed)
+        fatal_error("made up by the test");
+}
+void sega_test_use_giving_up(const unsigned char* rom, unsigned place, unsigned size)
+{
+    static M68kBlock block[1];
+    uint32_t crc = SEGA_CRC_START, i;
+    for (i = 0; i < size; i++)
+        crc = sega_crc_byte(crc, rom[place + i]);
+    block[0] = (M68kBlock){place, gives_up, place, size, sega_crc_end(crc)};
+    sega_m68k_use_blocks(block, 1);
+    sega_z80_use_blocks(0, 0);
 }

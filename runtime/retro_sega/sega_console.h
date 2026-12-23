@@ -62,7 +62,8 @@ double sega_sound_rate(void);
 
 /* The whole console, in BlastEm's format (a few more bytes per processor) with checksums behind it. */
 uint8_t* sega_save_state(size_t* size); /* free() it */
-/* 0: damaged, another game's or another version's; the running game isn't touched then. */
+/* 0: damaged, another game's, another version's, or of a 50 Hz console for a 60 Hz one or the other way; the
+ * running game isn't touched then. */
 int sega_load_state(const uint8_t* state, size_t size);
 
 /* The cartridge's own memory in the usual .srm layout; 0 bytes if it has none, or if the game's header

@@ -24,6 +24,7 @@
 #include "render_audio.h"
 #include "sega_console.h"
 #include "sega_crc.h"
+#include "sega_mapper.h"
 #include "util.h"
 
 /* ---- what the console asks of the program ---- */
@@ -88,9 +89,12 @@ void machine_freeze(tern_node* c, debug_callback callback, void* data, char* for
     hangs++;
 }
 
+/* BlastEm asks for cartridges' memory only. Never less than a board can reach: a wrong header, a cut-off file
+ * or a sound program's window make it read behind the file's end. */
 void* aligned_calloc(size_t count, size_t size, size_t align)
 {
-    uint8_t* p = calloc(1, count * size + align);
+    const size_t board = 0x800000, wanted = count * size < board ? board : count * size;
+    uint8_t* p = calloc(1, wanted + align);
     p += align - ((uintptr_t)p & (align - 1));
     p[-1] = (uint8_t)align;
     return p;
@@ -360,7 +364,7 @@ static void collect_sound(void)
 
 static uint16_t held[SEGA_PADS];
 static int started, stopped;
-static uint32_t game_crc;
+static uint32_t game_crc; /* of the file and of 50 or 60 Hz: a state only fits a console of its kind */
 
 static genesis_context* console(void) { return (genesis_context*)current_system; }
 
@@ -376,8 +380,9 @@ static uint8_t region_bit(char region)
 
 enum
 {
-    SAVE_HEADER = 0x1B0,    /* "RA", a byte of flags, the first and the last address */
-    LARGEST_SAVE = 0x200000 /* the half of the cartridge's addresses that saves can lie in */
+    SAVE_HEADER = 0x1B0,     /* "RA", a byte of flags, the first and the last address */
+    LARGEST_SAVE = 0x200000, /* the half of the cartridge's addresses that saves can lie in */
+    BANK = 0x80000           /* of the boards for more than 4 MB */
 };
 /* BlastEm believes whatever a game's header says about its save memory: an end before the start, four
  * gigabytes, a kind that doesn't exist (which it maps at twice the size it has). */
@@ -391,6 +396,29 @@ static int save_memory_is_sane(const genesis_context* g)
     case RAM_FLAG_MASK & ~RAM_FLAG_EVEN: return 0; /* the kind that doesn't exist */
     default: return 1;                             /* none, or from BlastEm's own list: EEPROM, flash */
     }
+}
+
+/* Boards for more than 4 MB: the bank's number has more bits than the game has banks. BlastEm leaves the
+ * surplus out when a bank is chosen, but not when the save memory is switched off and all come back. */
+static uint16_t existing_bank(uint32_t address, uint16_t value)
+{
+    return address & 0xE ? value & (nearest_pow2(console()->header.info.rom_size) / BANK - 1) : value;
+}
+static void* bank_w(uint32_t address, void* context, uint16_t value)
+{
+    return write_bank_reg_w(address, context, existing_bank(address, value));
+}
+static void* bank_b(uint32_t address, void* context, uint8_t value)
+{
+    return write_bank_reg_b(address, context, (uint8_t)existing_bank(address, value));
+}
+static void check_banks(genesis_context* g)
+{
+    memmap_chunk* map = (memmap_chunk*)g->m68k->opts->gen.memmap;
+    uint32_t i;
+    for (i = 0; g->mapper_type == MAPPER_SEGA && i < g->m68k->opts->gen.memmap_chunks; i++)
+        if (map[i].write_16 == (write_16_fun)write_bank_reg_w)
+            map[i].write_16 = bank_w, map[i].write_8 = bank_b;
 }
 
 static void open_console(const uint8_t* rom, uint32_t size, const SegaOptions* o, int without_save)
@@ -412,6 +440,7 @@ int sega_open(const uint8_t* rom, uint32_t size, const SegaOptions* options, cha
     const SegaOptions* o = options ? options : &usual;
     char settings[256];
     uint32_t i;
+    int without_save;
     message[0] = 0;
     if (current_system)
         snprintf(message, sizeof(message), "a console is running already");
@@ -445,13 +474,19 @@ int sega_open(const uint8_t* rom, uint32_t size, const SegaOptions* options, cha
         return 0;
     }
     may_fail = 1;
+    standard = VID_NTSC;
     open_console(rom, size, o, 0);
-    if (!save_memory_is_sane(console()))
+    /* The picture chip asks for the borders before the console says that it is a 50 Hz one: its first picture
+     * would have the borders of whatever ran before. Now that it is known, once more. */
+    without_save = !save_memory_is_sane(console());
+    if (without_save || standard != VID_NTSC)
     {
         current_system->free_context(current_system);
         current_system = NULL;
-        open_console(rom, size, o, 1);
+        open_console(rom, size, o, without_save);
     }
+    check_banks(console());
+    game_crc = sega_crc_byte(game_crc, standard == VID_NTSC ? 60 : 50);
     /* the console has chosen 50 or 60 Hz by now */
     render_audio_initialized(RENDER_AUDIO_S16, (uint32_t)sega_sound_rate(), 2, BATCH, sizeof(int16_t));
     current_system->set_speed_percent(current_system, 100);
@@ -570,6 +605,7 @@ int sega_load_state(const uint8_t* state, size_t size)
     current_system->deserialize(current_system, (uint8_t*)state, size - STATE_END);
     may_fail = 0;
     free(before);
+    console()->reset_cycle = CYCLE_NEVER; /* pressed before: that was another moment of the game */
     started = 1;
     stopped = 0;
     return 1;
