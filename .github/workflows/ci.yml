@@ -75,6 +75,9 @@ jobs:
           # the original Xbox core's xboxrecomp runtime on Linux (from its tools/linux/install_deps.sh,
           # what the runtime libraries use: SDL2, OpenGL with libepoxy, OpenSSL)
           sudo apt-get install -y libsdl2-dev libgl1-mesa-dev libepoxy-dev libssl-dev
+          # tools/tests/test_ps3_translate.py: a PowerPC compiler for its own small programs, and QEMU to
+          # say what they should print (separate programs, for this test only)
+          sudo apt-get install -y gcc-powerpc64-linux-gnu qemu-user
 
       # The compiler: the LLVM release pinned in tools/fetch_toolchain.py, the same one that
       # builds the program on developers' PCs and in releases, and players' game code. Its
@@ -312,6 +315,9 @@ jobs:
 
       - name: recomparch_family_test
         run: out/recomparch_family_test
+
+      - name: recomparch_ps3_test
+        run: out/recomparch_ps3_test
 
       - name: recomparch_save_backup_test
         run: out/recomparch_save_backup_test
