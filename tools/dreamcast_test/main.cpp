@@ -1595,6 +1595,50 @@ static void CheckBios()
     CHECK(h.disc_kind(h.m) == DC_DISC_CD && h.disc_has_whole(h.m) && h.disc_read_whole(h.m, 7, 1, data.data()) && data[2351] == 7);
 }
 
+// The disc unit's disc_dma_seen: it clears the disc's DMA-end bit and nothing else, the same as a program's write of a 1 to it,
+// and the interrupt isn't offered afterwards (a wrong bit here brings back the interrupt storm of round 8)
+static void CheckDmaSeen()
+{
+    const uint32_t b14 = 1u << (DC_IRQ_DISC_DMA & 31);
+    CHECK((DC_IRQ_DISC_DMA >> 5) == 0 && b14 == 1u << 14);
+    auto p = std::make_unique<DcMachine>(), q = std::make_unique<DcMachine>();
+    DcMachine& m = *p;
+    DcMachine& n = *q;
+    const DcBiosHost h = m.BiosHost();
+    CHECK(h.disc_dma_seen != nullptr && h.disc_dma_done != nullptr);
+    if (!h.disc_dma_seen || !h.disc_dma_done) return;              // the checks below would call nothing
+    // only that bit of the normal state goes; external and error states stay; twice is the same as once
+    m.irq_state[0] = 0xFFFFFFFF, m.irq_state[1] = 0x12345678, m.irq_state[2] = 0x9ABCDEF0;
+    h.disc_dma_seen(h.m);
+    CHECK(m.irq_state[0] == ~b14 && m.irq_state[1] == 0x12345678 && m.irq_state[2] == 0x9ABCDEF0);
+    h.disc_dma_seen(h.m);
+    CHECK(m.irq_state[0] == ~b14 && m.irq_state[1] == 0x12345678 && m.irq_state[2] == 0x9ABCDEF0);
+    // the same as a program writing 1 << 14 to the normal state register (SB_IRQ)
+    m.irq_state[0] = n.irq_state[0] = 0x0000C0FF, m.irq_state[1] = n.irq_state[1] = 0, m.irq_state[2] = n.irq_state[2] = 0;
+    h.disc_dma_seen(h.m);
+    n.Write(0xA05F6900, b14, 4);
+    CHECK(m.irq_state[0] == 0x000080FF && n.irq_state[0] == m.irq_state[0] && n.irq_state[1] == 0 && n.irq_state[2] == 0);
+    // offered while set; not offered once seen; offered again when the next end is raised
+    m.irq_state[0] = m.irq_state[1] = m.irq_state[2] = 0;
+    Put(m, 0x8C010000, {0x001B, 0xAFFD, 0x0009});   // sleep; bra back; nop
+    Put(m, 0x8C000600, {0x002B, 0x0009});           // rte; nop (never clears the source)
+    Start(m, 0x8C010000);
+    m.Write(0xA05F6920, b14, 4);                    // the disc's DMA end at level 4, nothing else unmasked
+    m.Run(m.now() + 1000);
+    CHECK(m.interrupts == 0);
+    h.disc_dma_done(h.m);
+    m.Run(m.now() + 1000);
+    CHECK(m.interrupts > 0 && m.intevt == 0x360);
+    h.disc_dma_seen(h.m);
+    m.Run(m.now() + 200);                           // ends a handler that may be running
+    const uint64_t before = m.interrupts;
+    m.Run(m.now() + 2000);
+    CHECK(m.interrupts == before && !(m.irq_state[0] & b14));
+    h.disc_dma_done(h.m);
+    m.Run(m.now() + 1000);
+    CHECK(m.interrupts > before && m.intevt == 0x360);
+}
+
 // Our system calls in the machine: a start, each group once, leaving, and a program from a disc
 static void CheckCalls()
 {
@@ -1739,7 +1783,7 @@ int main(int argc, char** argv)
         if (a == "--check")
         {
             CheckMemory(), CheckLimits(), CheckTransfers(), CheckScanLines(), CheckTimers(), CheckWatchdog(), CheckInterrupts(), CheckTwo(), CheckBeam(), CheckDrawing(), CheckFlags(), CheckVmu(), CheckDisc();
-            CheckCrashes(), CheckDrawStart(), CheckShown(), CheckMoreInterrupts(), CheckMoreTransfers(), CheckVmuGuards(), CheckKeyboard(), CheckLists(), CheckMoreDrawing(), CheckManyLayers(), CheckParts(), CheckSorted(), CheckSmallerCopies(), CheckOverwrittenCode(), CheckBios(), CheckCalls(), CheckSaves();
+            CheckCrashes(), CheckDrawStart(), CheckShown(), CheckMoreInterrupts(), CheckMoreTransfers(), CheckVmuGuards(), CheckKeyboard(), CheckLists(), CheckMoreDrawing(), CheckManyLayers(), CheckParts(), CheckSorted(), CheckSmallerCopies(), CheckOverwrittenCode(), CheckBios(), CheckDmaSeen(), CheckCalls(), CheckSaves();
             std::printf("%s\n", bad ? "FAILED" : "all right");
             return bad != 0;
         }
