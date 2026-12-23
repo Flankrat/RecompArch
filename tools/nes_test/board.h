@@ -1,9 +1,10 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later */
 /* A 6502 with 32 KB of memory and a cartridge whose program is switched in banks, as far as the
- * recompiler cares: which part of the program is where. No picture, no sound. Five kinds of board, by
- * their usual numbers: 0 (nothing switched), 2 (16 KB), 4 (8 KB, MMC3), 7 (32 KB), 31 (4 KB). Written
- * from their descriptions in the NESdev wiki. It is also the example of how a console tells
- * recompiled code that a bank is gone. */
+ * recompiler cares: which part of the program is where. No picture, no sound. Six kinds of board, by
+ * their usual numbers: 0 (nothing switched), 2 (16 KB), 4 (8 KB, MMC3), 7 (32 KB), 31 (4 KB), 305 (2 KB,
+ * the first bank last; its windows below 8000, the only ones that are switched, are left out). Written
+ * from their descriptions in the NESdev wiki. It is also the example of how a console tells recompiled
+ * code that a bank is gone. */
 #ifndef RECOMPARCH_NES_TEST_BOARD_H
 #define RECOMPARCH_NES_TEST_BOARD_H
 
@@ -21,7 +22,7 @@ typedef struct Board
     const uint8_t* prg;
     uint32_t prg_size, mapper;
     uint8_t reg[8];        /* what the program last chose */
-    uint32_t place[8];     /* for each 4 KB from 8000 on: where in the program they come from */
+    uint32_t place[16];    /* for each 2 KB from 8000 on: where in the program they come from */
     uint32_t first, last;  /* the addresses the running recompiled function was made from */
     uint64_t irq_from, irq_to, nmi_at;
     BoardAccess log[1024];
@@ -31,36 +32,37 @@ typedef struct Board
 static inline uint32_t board_where(void* user, uint32_t a)
 {
     const Board* b = (const Board*)user;
-    return a < 0x8000 || a > 0xFFFF ? 0xFFFFFFFFu : b->place[(a >> 12) & 7] + (a & 0xFFF);
+    return a < 0x8000 || a > 0xFFFF ? 0xFFFFFFFFu : b->place[(a >> 11) & 15] + (a & 0x7FF);
 }
 
 /* Shows the banks the registers name. 1: something the running function was made from has changed. */
 static inline int board_map(Board* b)
 {
     int k, changed = 0;
-    for (k = 0; k < 8; k++)
+    for (k = 0; k < 16; k++)
     {
-        const uint32_t at = (uint32_t)k << 12, first = 0x8000 + at;
+        const uint32_t at = (uint32_t)k << 11, first = 0x8000 + at;
         uint32_t place;
         switch (b->mapper)
         {
-        case 2: place = k < 4 ? b->reg[0] * 0x4000u + at : b->prg_size - 0x8000 + at; break;
+        case 2: place = k < 8 ? b->reg[0] * 0x4000u + at : b->prg_size - 0x8000 + at; break;
         case 7: place = b->reg[0] * 0x8000u + at; break;
-        case 31: place = b->reg[k] * 0x1000u; break;
+        case 31: place = b->reg[k >> 1] * 0x1000u + (at & 0x800); break;
+        case 305: place = (15u - (uint32_t)k) * 0x800; break;
         case 4: /* the window at 8000 and the one at C000 change places with bit 6 of the first register */
         {
-            const uint32_t window = (uint32_t)k >> 1, turned = (b->reg[0] >> 6) & 1;
+            const uint32_t window = (uint32_t)k >> 2, turned = (b->reg[0] >> 6) & 1;
             const uint32_t bank = window == 1               ? b->reg[7]
                                   : window == 3             ? b->prg_size / 0x2000 - 1
                                   : (window == 2) == turned ? b->reg[6]
                                                             : b->prg_size / 0x2000 - 2;
-            place = bank * 0x2000 + (at & 0x1000);
+            place = bank * 0x2000 + (at & 0x1800);
             break;
         }
         default: place = at; break;
         }
         place %= b->prg_size;
-        if (place != b->place[k] && first <= b->last && first + 0xFFF >= b->first)
+        if (place != b->place[k] && first <= b->last && first + 0x7FF >= b->first)
             changed = 1;
         b->place[k] = place;
     }

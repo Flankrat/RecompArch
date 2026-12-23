@@ -4,7 +4,7 @@
 
     python tools/nes_test/make_tests.py <out.inc> [--seeds N...]
 
-The cartridges are .nes files for boards that switch their program in banks of 4 to 32 KB, full of
+The cartridges are .nes files for boards that switch their program in banks of 2 to 32 KB, full of
 instructions that mean nothing but often switch banks, also the one they are in. Nothing in them comes
 from a game.
 """
@@ -43,7 +43,7 @@ def program(rng, base, mapper, banks, others):
     for _ in range(40):
         starts.append(len(data))
         kind = rng.randrange(10)
-        if kind == 0 and mapper:
+        if kind == 0 and mapper not in (0, 305):
             data += switch(rng, mapper, banks)
             continue
         insn = isa.TABLE[rng.choice(LEAVING if kind < 4 else CALM)]
@@ -55,6 +55,33 @@ def program(rng, base, mapper, banks, others):
             tail = [to & 0xFF, to >> 8]
         data += [insn.op] + tail
     return data + [0x4C, base & 0xFF, base >> 8], starts
+
+
+def header_of(prg, mapper):
+    new = [0x08, mapper >> 8] if mapper > 0xFF else [0, 0]  # NES 2.0 has room for higher numbers
+    return b"NES\x1a" + bytes([len(prg) // 0x4000, 0, (mapper & 15) << 4, mapper & 0xF0 | new[0], new[1]]) + bytes(7)
+
+
+def small_banks(rng):
+    """Like cartridge(), for board 305: 2 KB banks, the first one shown last. Cartridge takes 4 KB for boards it
+    doesn't know, so half of these programs are compiled over a border behind which the console shows
+    another bank than the file: m6502_block_fits has to notice it."""
+    size = 0x800
+    prg = bytearray([FILL]) * (16 * size)
+    plan = [(bank, 0x8000 + (15 - bank) * size, rng.randrange(0x100, 0x400)) for bank in range(16)]
+    plan += [(bank, first, size - rng.randrange(0x10, 0x50)) for bank, first, _ in plan if bank & 1 and bank < 15]
+    others = [first + at for _, first, at in plan]
+    pieces, notes = [], []
+    for bank, first, at in plan:
+        data, starts = program(rng, first + at, 305, 16, others)
+        place = bank * size + at
+        prg[place:place + len(data)] = bytes(data)
+        pieces.append((place, data))
+        notes += [(place - first - at, first + at + s) for s in starts]
+    vectors = [0x00, 0x03, others[0] & 0xFF, others[0] >> 8, 0x00, 0x03]
+    prg[size - 6:size] = bytes(vectors)
+    pieces.append((size - 6, vectors))
+    return header_of(prg, 305), bytes(prg), pieces, notes
 
 
 def cartridge(rng, mapper):
@@ -89,8 +116,7 @@ def cartridge(rng, mapper):
         vectors = [0x00, 0x03, others[-1] & 0xFF, others[-1] >> 8, 0x00, 0x03]
         prg[end:end + 6] = bytes(vectors)
         pieces.append((end, vectors))
-    header = b"NES\x1a" + bytes([len(prg) // 0x4000, 0, (mapper & 15) << 4, mapper & 0xF0]) + bytes(8)
-    return header, bytes(prg), pieces, notes
+    return header_of(prg, mapper), bytes(prg), pieces, notes
 
 
 def numbers(values):
@@ -99,9 +125,9 @@ def numbers(values):
 
 def cartridges(seeds, out):
     rows, total = [], 0
-    for n, (seed, mapper) in enumerate((s, m) for s in seeds for m in BOARDS):
+    for n, (seed, mapper) in enumerate((s, m) for s in seeds for m in [*BOARDS, 305]):
         rng = random.Random(seed * 100 + mapper)
-        header, prg, pieces, notes = cartridge(rng, mapper)
+        header, prg, pieces, notes = small_banks(rng) if mapper == 305 else cartridge(rng, mapper)
         cart = Cartridge(nes_file.read(header + prg))
         # half of what was made is told to the recompiler, as a list of missed code would; the rest it
         # finds by itself or not at all

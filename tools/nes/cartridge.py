@@ -9,12 +9,13 @@ window shows is only known when the program has just chosen it with a fixed numb
 while playing: the running game notes what it ran without compiled code, for the next build.
 
 Nothing here can make a game go wrong. If a board does something else than this says, code is
-compiled that never runs, and code that runs isn't compiled at first (m6502_block_fits). The windows'
-sizes come from the boards' descriptions in the NESdev wiki.
+compiled that never runs, and code that runs isn't compiled at first: before a function runs,
+m6502_block_fits looks whether all of it is really there, in steps of 2 KB, the smallest banks known. The
+windows' sizes come from the boards' descriptions in the NESdev wiki.
 """
 
 FIRST = 0x8000
-SMALLEST = 0x1000
+SMALLEST = 0x1000  # what is taken for boards not listed here
 
 # board -> its windows: (first address, size, bank from the end that is always there, or None)
 _LAST_8K_FIXED = ((0x8000, 0x2000, None), (0xA000, 0x2000, None), (0xC000, 0x2000, None), (0xE000, 0x2000, 1))

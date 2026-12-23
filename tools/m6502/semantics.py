@@ -193,9 +193,16 @@ _SIMPLE = {
 
 
 def _branch(c, condition):
-    """Asks for an IRQ before its second cycle and before its fourth, but not before its third. An NMI
-    is seen before the third too, as in MesenCE (NesCpu.h, BranchRelative; b21adf2). The NESdev wiki names
-    no such difference between the two; no test program for it is known to me, so the base decides."""
+    """Asks for interrupts before its second cycle and, if it leads to another page, before its fourth,
+    but not before its third: one that comes during the second cycle of a taken branch waits until the
+    next instruction has run. An NMI waits like an IRQ:
+      - NESdev wiki, "CPU interrupts": the two moments, for interrupts of both kinds;
+      - NESdev wiki, Visual6502's "6502 Interrupt Recognition Stages and Tolerances": the same stage for
+        NMI and IRQ in branches;
+      - forums.atariage.com, topic 168550: seen with a logic analyser on an Atari 800XL, which has a relative
+        of the NES's chip. No measurement on a NES is known to me.
+    MesenCE (NesCpu.h, BranchRelative; b21adf2) lets an NMI in before the third cycle. M6502_BRANCH_POLL does
+    the same if M6502_NMI_LIKE_MESENCE is defined: for comparing with it, not for playing."""
     d = c.imm(last=True)
     behind = c.next_pc()
     if isinstance(d, int):
@@ -203,14 +210,14 @@ def _branch(c, condition):
         to = (at + d - (0x100 if d & 0x80 else 0)) & 0xFFFF
         c.out("if (%s) {" % condition)
         c.look(behind)
-        c.out("m6502_poll_nmi(c);")
+        c.out("M6502_BRANCH_POLL(c);")
         if (to ^ at) & 0xFF00:
             c.look("0x%Xu" % (at & 0xFF00 | to & 0xFF))
             c.out("m6502_poll_again(c);")
     else:
         c.out("if (%s) {" % condition)
         c.look(behind)
-        c.out("m6502_poll_nmi(c);")
+        c.out("M6502_BRANCH_POLL(c);")
         to = c.temp("(%s + (uint32_t)(int32_t)(int8_t)%s) & 0xFFFFu" % (behind, d), "to")
         c.out("if ((%s ^ %s) & 0xFF00u) {" % (to, behind))
         c.look("(%s & 0xFF00u) | (%s & 0xFFu)" % (behind, to))

@@ -130,7 +130,15 @@ static inline void m6502_jam(M6502* c, uint32_t behind) /* reads on without an e
  * this cycle began, and by the I flag before the instruction changes it. */
 static inline void m6502_poll(M6502* c) { c->interrupt = c->sample & (M6502_NMI | (c->i ^ 1)); }
 static inline void m6502_poll_again(M6502* c) { c->interrupt |= c->sample & (M6502_NMI | (c->i ^ 1)); }
-static inline void m6502_poll_nmi(M6502* c) { c->interrupt |= c->sample & M6502_NMI; }
+
+/* Before a taken branch's third cycle the chip doesn't look, neither for an IRQ nor for an NMI (sources:
+ * _branch in tools/m6502/semantics.py). MesenCE does look for an NMI; defining M6502_NMI_LIKE_MESENCE does it
+ * its way, so that a comparison with it finds everything else. */
+#ifdef M6502_NMI_LIKE_MESENCE
+#define M6502_BRANCH_POLL(c) ((c)->interrupt |= (c)->sample & M6502_NMI)
+#else
+#define M6502_BRANCH_POLL(c) ((void)0)
+#endif
 
 /* The part BRK, IRQ and NMI share: five cycles. p: 30 or 20 (bit 4 tells BRK from the others).
  * Which way it goes is decided only now: an NMI that came meanwhile takes over from the others.

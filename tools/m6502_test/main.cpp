@@ -263,10 +263,34 @@ static void TestInterrupts()
     Expect("NMI's handler", c.pc, 0x600);
     Expect("NMI a second time", ReturnsTo(c), 0);
 
-    // An NMI at a taken branch's second cycle, unlike an IRQ (above), comes right behind the branch
-    c = Start({0xD0, 0x02});
-    g_bus.nmi_at = 1;
-    Expect("NMI at a taken branch's second cycle", ReturnsTo(c), 0x404);
+    // An NMI at a branch waits like an IRQ (above). MesenCE's way, for comparisons only, differs in one case
+#ifdef M6502_NMI_LIKE_MESENCE
+    const uint32_t second = 0x404;
+#else
+    const uint32_t second = 0x405;
+#endif
+    const struct
+    {
+        const char* what;
+        uint8_t op, d;
+        uint64_t at; // the cycle at whose end it comes
+        uint32_t to;
+    } kBranches[] = {
+        {"NMI at a taken branch's first cycle", 0xD0, 0x02, 0, 0x404},
+        {"NMI at a taken branch's second cycle: not noticed until the next instruction ends", 0xD0, 0x02, 1, second},
+        {"NMI at a taken branch's last cycle", 0xD0, 0x02, 2, 0x405},
+        {"NMI at the second cycle of a branch to another page", 0xD0, 0xF0, 1, 0x3F2},
+        {"NMI at the third cycle of a branch to another page", 0xD0, 0xF0, 2, 0x3F2},
+        {"NMI at the last cycle of a branch to another page", 0xD0, 0xF0, 3, 0x3F3},
+        {"NMI at the first cycle of a branch not taken", 0xF0, 0x02, 0, 0x402},
+        {"NMI at the last cycle of a branch not taken", 0xF0, 0x02, 1, 0x403},
+    };
+    for (const auto& t : kBranches)
+    {
+        c = Start({t.op, t.d});
+        g_bus.nmi_at = t.at;
+        Expect(t.what, ReturnsTo(c), t.to);
+    }
 
     // BRK (cycles 0 to 6) with an NMI on the way: up to the fourth cycle it takes BRK over
     for (uint64_t at = 0; at < 7; at++)
@@ -537,7 +561,9 @@ int main(int argc, char** argv)
     {
         TestInterrupts();
         TestRecompiled();
+#ifndef M6502_NMI_LIKE_MESENCE // expected.inc holds the hardware's way
         TestExpected(false);
+#endif
     }
     printf(g_failed ? "%d FAILED\n" : "all 6502 tests passed\n", g_failed);
     return g_failed ? 1 : 0;

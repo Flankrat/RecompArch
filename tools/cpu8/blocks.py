@@ -27,16 +27,16 @@ def groups(insns, max_insns=400, bank=None):
         yield group
 
 
-def write(prefix, cpu, insns, leaders, read_byte, lines_of, max_insns=400, bank=None, shift=None):
-    """The C++ text, and the lines of the table (see table()).
+def functions(prefix, cpu, insns, leaders, read_byte, lines_of, max_insns=400, bank=None, shift=None):
+    """One function after another: yields (name, C++ text, its rows for table()).
     cpu: "Z80" (the state's type; the macros <CPU>_CHECK(addr) and <CPU>_HERE(addr) are its names in
     capitals). An address is in `leaders` if execution arrives there; a function can also be entered
     at its first one. lines_of(addr, labels) -> (comment, C lines). bank: see groups(). shift: for
-    code from a cartridge with banks, its place there minus its address; the table's second column
-    is then the place."""
-    out, entries = [], []
+    code from a cartridge with banks, its place there minus its address.
+    A row: (address, name, first byte, size, CRC-32), with a shift (address, place, name, ...)."""
     big = cpu.upper()
     for group in groups(insns, max_insns, bank):
+        out, rows = [], []
         first, end = group[0], group[-1] + insns[group[-1]][1]
         crc = zlib.crc32(bytes(read_byte(a) for a in range(first, end)))
         labels = {a for a in group if a in leaders or a == first}
@@ -44,7 +44,7 @@ def write(prefix, cpu, insns, leaders, read_byte, lines_of, max_insns=400, bank=
         out.append("static void %s(%s* c)\n{\n    switch (c->pc)\n    {" % (name, cpu))
         for a in sorted(labels):
             out.append("    case 0x%Xu: goto L_%X;" % (a, a))
-            entries.append((a, name, first, end - first, crc))
+            rows.append(((a,) if shift is None else (a, a + shift)) + (name, first, end - first, crc))
         out.append("    default: return;\n    }")
         for addr in group:
             comment, lines = lines_of(addr, labels)
@@ -54,13 +54,18 @@ def write(prefix, cpu, insns, leaders, read_byte, lines_of, max_insns=400, bank=
             out.extend("        " + line for line in lines)
             out.append("    }")
         out.append("    %s_HERE(0x%Xu);\n}\n" % (big, end & 0xFFFF))
-    rows = []
-    for a, name, first, size, crc in sorted(entries):
-        place = "" if shift is None else "0x%Xu, " % (a + shift)
-        rows.append("    {0x%Xu, %s%s, 0x%Xu, %d, 0x%08Xu}," % (a, place, name, first, size, crc))
-    return "\n".join(out) + "\n", rows
+        yield name, "\n".join(out), rows
+
+
+def write(*args, **more):
+    """The C++ text of all functions, and their rows for table() (parameters: see functions)."""
+    made = list(functions(*args, **more))
+    return "\n".join([text for _, text, _ in made] + [""]), [row for _, _, rows in made for row in rows]
 
 
 def table(prefix, cpu, rows):
-    """The table of a program's functions, from the lines write() gave for each of its parts."""
-    return "\n".join(["static const %sBlock %s_blocks[] = {" % (cpu, prefix)] + rows + ["};"]) + "\n"
+    """The table of a program's functions, from the rows of each of its parts."""
+    out = ["static const %sBlock %s_blocks[] = {" % (cpu, prefix)]
+    for *where, name, first, size, crc in sorted(rows):
+        out.append("    {%s, %s, 0x%Xu, %d, 0x%08Xu}," % (", ".join("0x%Xu" % w for w in where), name, first, size, crc))
+    return "\n".join(out + ["};"]) + "\n"
