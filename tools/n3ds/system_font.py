@@ -5,7 +5,8 @@ of the console is needed (N3DS-DESIGN.md part 7, tier T0). For now: the shared f
   python tools/n3ds/system_font.py OUT --unifont unifont-18.0.02.hex.gz [--first izmg16-plane00.hex]
 
 GNU Unifont (https://unifoundry.com, glyphs dual-licensed under the SIL Open Font License 1.1 and the GNU GPL 2 or
-later with the font embedding exception, COPYING; izmg16-plane00.hex holds glyphs of the public-domain Izumi font,
+later with the font embedding exception, COPYING. The made fonts mix them with our own symbols, GPL-3.0-or-later, so
+they are under the GPL, by Unifont's GPL choice; izmg16-plane00.hex holds glyphs of the public-domain Izumi font,
 font/plane00/README, which Unifont distributes under the same dual licence) gives the letters: a bitmap font, 16 pixels
 high, 8 or 16 wide, as text (`CODE:HEX` per line). It must be given with --unifont: GNU Unifont 18.0.02,
 unifont-18.0.02.hex.gz from unifoundry.com, sha256
@@ -20,8 +21,9 @@ opens that archive. The shared font archive holds cbf_std.bcfnt.lz: a CFNT font,
 into the shared font memory (0x332000 bytes with a 0x80-byte header) and relocates. That memory holds about 22,000
 glyphs, not all of Unifont, so each region's archive has its own choice (REGIONS) and its own file name, by which
 programs ask for another region's font (citro2d's C2D_FontLoadSystem): Japanese, American and European consoles the
-kanji of --first; the Chinese one GB 2312, the Taiwanese one Big5, both with Bopomofo; the Korean one all 11,172 Hangul
-syllables and the Hanja of KS X 1001. What room is left goes to further ideographs in code point order.
+kanji of --first; the Chinese one all characters of GB 2312, the Taiwanese one those of Big5 as code page 950 has it,
+both with Bopomofo; the Korean one those of KS X 1001 and all 11,172 Hangul syllables. What room is left goes to further
+ideographs in code point order.
 
 The formats are the public ones (3dbrew's RomFS and CFNT pages, libctru's font.h): no console file was looked at.
   CFNT: header, FINF (font info), TGLP (glyph sheets: A4 pixels, 8x8 tiles in Z order, rows from the top down, cells
@@ -52,14 +54,15 @@ CMAP_SIZE = 0x18                       # a direct CMAP: 0x14 bytes of header, th
 FIRST = ((0x20, 0x7E), (0xA0, 0x52F), (0x1E00, 0x1EFF), (0x2000, 0x27FF), (0x2B00, 0x2BFF), (0x3000, 0x30FF),
          (0x31F0, 0x33FF), (0xE000, 0xE07F), (0xFE30, 0xFE4F), (0xFF00, 0xFFEF), (0xFFFD, 0xFFFD))
 IDEOGRAPHS = (0x4E00, 0x9FFF)          # then these, as far as the shared memory goes
+PRIVATE = (0xE000, 0xF8FF)             # code points without a meaning of their own; the console's symbols are among them
 BOPOMOFO = ((0x3100, 0x312F), (0x31A0, 0x31BF))
 HANGUL = ((0x3130, 0x318F), (0xAC00, 0xD7A3))   # letters on their own, syllables
-# the archives: title ID, the font's file name in it, code points it has besides FIRST, and the character set whose
-# ideographs come before others (the name of a Python codec; None: those of --first, with its glyphs)
+# the archives: title ID, the font's file name in it, code points it has besides FIRST, and the character set that it
+# has whole (the name of a Python codec; None: the code points of --first, with its glyphs)
 REGIONS = ((0x0004009B00014002, 'cbf_std.bcfnt.lz', (), None),                       # Japan, America, Europe, Australia
            (0x0004009B00014102, 'cbf_zh-Hans-CN.bcfnt.lz', BOPOMOFO, 'gb2312'),      # China
            (0x0004009B00014202, 'cbf_ko-Hang-KR.bcfnt.lz', HANGUL, 'euc_kr'),        # Korea
-           (0x0004009B00014302, 'cbf_zh-Hant-TW.bcfnt.lz', BOPOMOFO, 'big5'))        # Taiwan
+           (0x0004009B00014302, 'cbf_zh-Hant-TW.bcfnt.lz', BOPOMOFO, 'cp950'))       # Taiwan
 
 
 def read_hex(path):
@@ -83,14 +86,15 @@ def read_hex(path):
     return glyphs
 
 
-def ideographs_of(codec):
-    """The ideographs a character set has, sorted"""
+def characters_of(codec):
+    """All a character set has, sorted, without control characters and private code points. Not only U+4E00 to U+9FFF:
+    KS X 1001 has 268 Hanja twice, for their second readings (U+F900 on), Big5 small punctuation (U+FE50 on)"""
     def has(cp):
         try:
             return bool(chr(cp).encode(codec))
         except UnicodeEncodeError:
             return False
-    return [cp for cp in range(IDEOGRAPHS[0], IDEOGRAPHS[1] + 1) if has(cp)]
+    return [cp for cp in range(0x20, 0x10000) if not (0x7F <= cp < 0xA0 or PRIVATE[0] <= cp <= PRIVATE[1]) and has(cp)]
 
 
 def choose(glyphs, first=None, more=()):
@@ -256,7 +260,7 @@ def main(argv=None):
     os.makedirs(a.out, exist_ok=True)
     for title, name, more, codec in REGIONS:
         glyphs = unifont if codec else {**unifont, **japanese}
-        first = ideographs_of(codec) if codec else japanese
+        first = characters_of(codec) if codec else japanese
         codes = choose(glyphs, first, more)
         font = build_font(glyphs, codes)
         archive = romfs({name: lz11(font)})

@@ -140,10 +140,11 @@ def _spinner(k):
 def _pointer(kind, number=''):
     """A pointer on the screen: 0 an outlined arrow, 1 a dark one (dragging), 2 arrows to four sides (moving the view)"""
     p = Picture()
-    if kind < 2:
-        p.where(lambda x, y: x <= 9 and y <= 11 and x <= y and x + y <= 13)
+    if kind < 2:            # the tip at the upper left, and a tail
+        p.where(lambda x, y: x <= y <= max(12 - x, 8) and x <= 8).line(4, 8, 6, 13, 2.2)
         if kind == 0:
-            p.where(lambda x, y: 1 <= x and x < y - 1 and x + y <= 11, False)
+            inside = {(x, y) for x, y in p.on if {(x - 1, y), (x + 1, y), (x, y - 1), (x, y + 1)} <= p.on}
+            p.on = p.on - inside
     else:
         p.line(5, 1, 5, 9).line(1, 5, 9, 5)
         for q in range(4):
