@@ -841,6 +841,51 @@ if(WIN32 OR LINUX)
     set_target_properties(recomparch_mods_test PROPERTIES RUNTIME_OUTPUT_DIRECTORY ${RECOMP_OUT_DIR}
                                                    RUNTIME_OUTPUT_DIRECTORY_RELWITHDEBINFO ${RECOMP_OUT_DIR}
                                                    RUNTIME_OUTPUT_DIRECTORY_RELEASE ${RECOMP_OUT_DIR})
+
+    # recomparch_damaged_test: damaged discs, banners, saves, mods and recordings, made on the spot,
+    # through the runtime's readers (tools/damaged_test)
+    # recomparch_fuzz: the same kind of files with random damage, for a given time (tools/fuzz)
+    set(RECOMP_READER_SOURCES runtime/install/xbox_disc.cpp runtime/install/xex_plain.cpp runtime/install/player_key.cpp
+                              runtime/ui/game_art.cpp runtime/gx/texture_decode.cpp runtime/gx/graphics_mods.cpp
+                              runtime/save_import.cpp runtime/hw/gci_folder.cpp runtime/mods/code_mods.cpp
+                              runtime/mods/patch_apply.cpp runtime/ios/disc.cpp ${RECOMP_PLATFORM_DIR}/sha1.cpp)
+    add_executable(recomparch_damaged_test tools/damaged_test/main.cpp ${RECOMP_READER_SOURCES})
+    add_executable(recomparch_fuzz tools/fuzz/fuzz.cpp tools/fuzz/archive.cpp ${RECOMP_READER_SOURCES}
+                                   runtime/gx/hires.cpp runtime/mods/mods.cpp runtime/mods/mod_install.cpp
+                                   runtime/mods/gamebanana.cpp runtime/mods/file_map.cpp runtime/gecko/gecko_engine.cpp
+                                   runtime/gecko/gecko_list.cpp runtime/steam_shortcuts.cpp
+                                   runtime/config.cpp runtime/family/family_settings.cpp)
+    # (Linux: with the sanitizers when the compiler has them, so a read past a buffer is seen)
+    if(NOT WIN32)
+        include(CMakePushCheckState)
+        include(CheckCXXSourceRuns)
+        cmake_push_check_state()
+        set(CMAKE_REQUIRED_FLAGS "-fsanitize=address,undefined")
+        check_cxx_source_runs("int main() { return 0; }" RECOMP_HAVE_SANITIZERS)
+        cmake_pop_check_state()
+    endif()
+    foreach(t recomparch_damaged_test recomparch_fuzz)
+        target_include_directories(${t} PRIVATE runtime ${CMAKE_BINARY_DIR}/gx)   # gx: graphic_mods.inc
+        target_link_libraries(${t} PRIVATE recomp_json recomp_xdelta recomp_archive)   # (recomp_archive: zlib)
+        if(WIN32)
+            target_link_libraries(${t} PRIVATE bcrypt shell32)
+            target_compile_definitions(${t} PRIVATE NOMINMAX WIN32_LEAN_AND_MEAN _CRT_SECURE_NO_WARNINGS)
+        else()
+            target_link_libraries(${t} PRIVATE dl pthread m)
+            target_link_options(${t} PRIVATE -static-libstdc++ -static-libgcc)
+            target_compile_options(${t} PRIVATE -include ${CMAKE_SOURCE_DIR}/runtime/platform/compat.h)
+            if(RECOMP_HAVE_SANITIZERS)
+                target_compile_options(${t} PRIVATE -fsanitize=address,undefined -fno-sanitize-recover=undefined)
+                target_link_options(${t} PRIVATE -fsanitize=address,undefined)
+            endif()
+        endif()
+        if(MSVC_FRONTEND)
+            target_compile_options(${t} PRIVATE /EHsc /std:c++latest /utf-8)
+        endif()
+        set_target_properties(${t} PROPERTIES RUNTIME_OUTPUT_DIRECTORY ${RECOMP_OUT_DIR}
+                                   RUNTIME_OUTPUT_DIRECTORY_RELWITHDEBINFO ${RECOMP_OUT_DIR}
+                                   RUNTIME_OUTPUT_DIRECTORY_RELEASE ${RECOMP_OUT_DIR})
+    endforeach()
 elseif(ANDROID)
     # The installer with nod built for Android (the fork's C library cross-built with the NDK:
     # cmake with the NDK's toolchain file and Rust's aarch64-linux-android target, installed to a

@@ -5,6 +5,7 @@
 #include "gecko/gecko_engine.h"
 #include "gecko/gecko_list.h"
 
+#include <chrono>
 #include <cstdio>
 #include <string>
 #include <vector>
@@ -237,6 +238,14 @@ int main()
     CHECK(R32(0x80004420) == 4);
     p = Run("$loop\n6620FFFF 00000000\n$ok\n04004430 00000001\n");
     CHECK(Has(p, "never ends"));
+    // loops whose lines do a lot: a 128 KB fill, 4096 writes, an if left open each time round
+    for (const char* code : { "$fill\n02004600 FFFF0000\n6620FFFE 00000000\n", "$serial\n08004600 00000000\n2FFF0000 00000000\n6620FFFD 00000000\n",
+                              "$ifs\n22004600 12345678\n6620FFFE 00000000\n" })
+    {
+        const auto start = std::chrono::steady_clock::now();
+        p = Run(code);
+        CHECK(Has(p, "never ends") && std::chrono::steady_clock::now() - start < std::chrono::seconds(10));
+    }
     // goto only when the execution is off (6610)
     Run("$goff\n20004440 00000001\n66100001 00000000\n04004444 00000001\nE0000000 80008000\n04004448 00000002\n");
     CHECK(R32(0x80004444) == 0 && R32(0x80004448) == 2);
@@ -394,6 +403,22 @@ int main()
     codes = Gecko_ParseGct(gct, "x.gct");
     CHECK(codes.size() == 1 && codes[0].lines.size() == 1 && codes[0].lines[0] == 0x0400100000000009ull);
     CHECK(Gecko_ParseGct({ 1, 2, 3 }, "bad").empty());
+
+    // a code list built into a main.dol: found in its data section; an offset outside the file, also
+    // one so big that adding to it wraps in 32 bits, names nothing
+    std::vector<uint8_t> dol(0x120);
+    auto put = [&](size_t at, uint32_t v) { for (int k = 0; k < 4; k++) dol[at + k] = (uint8_t)(v >> (24 - 8 * k)); };
+    put(4 * 7, 0x100);
+    put(0x48 + 4 * 7, 0x80001000);
+    put(0x90 + 4 * 7, 0x20);
+    std::copy(gct.begin(), gct.end(), dol.begin() + 0x100);
+    CHECK(Gecko_ListInDol(dol) == 0x80001008);
+    for (uint32_t off : { 0x119u, 0x120u, 0x80000000u, 0xFFFFFFF8u, 0xFFFFFFFFu })
+    {
+        put(4 * 7, off);
+        CHECK(Gecko_ListInDol(dol) == 0);
+    }
+    CHECK(Gecko_ListInDol({}) == 0);
 
     printf(s_failed ? "%d FAILED\n" : "ALL PASSED (0 failed)\n", s_failed);
     return s_failed ? 1 : 0;

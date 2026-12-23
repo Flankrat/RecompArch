@@ -251,6 +251,13 @@ jobs:
       - name: recomparch_patch_test
         run: out/recomparch_patch_test
 
+      # files damaged on purpose, and random damage for 40 seconds, through the program's readers
+      - name: recomparch_damaged_test
+        run: out/recomparch_damaged_test
+
+      - name: recomparch_fuzz
+        run: out/recomparch_fuzz --seconds 40
+
       - name: recomparch_app_rename_test
         run: out/recomparch_app_rename_test
 

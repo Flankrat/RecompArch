@@ -18,6 +18,7 @@
 //  * the native layers' check of a game's function by its hash (cpu/code_shape.h).
 // Usage: run recomparch_hw_test with no arguments. Every check that fails is printed, and the
 // exit status is zero only when there were no failures.
+#include "notices.h"
 #include "hw/hw.h"
 #include "hw/dsp.h"
 #include "hw/gba_core.h"
@@ -262,6 +263,7 @@ const std::string& IOS_NandRoot()
     return root;
 }
 void SaveBackup_Before(const std::filesystem::path&) {}
+void Notice_Post(NoticeKind, const std::string&, const std::string&) {}
 bool DolphinValue_For(const std::string&, uint32_t, uint32_t&) { return false; }
 
 // ---- input: no controller, no microphone, no GBA, no network (si.cpp, exi.cpp)
