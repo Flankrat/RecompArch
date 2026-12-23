@@ -3,6 +3,7 @@
 #include "nand_host.h"
 
 #include "../install/file_names.h"
+#include "../platform/utf8_path.h"
 #include "../save_backup.h"
 
 #include <algorithm>
@@ -18,38 +19,6 @@ namespace IOS::HLE::FS
 {
 namespace
 {
-// whether the bytes are well-formed UTF-8 (no overlong forms, no surrogates, at most U+10FFFF)
-bool IsUtf8(const std::string& s)
-{
-    size_t i = 0;
-    while (i < s.size())
-    {
-        const unsigned char c = (unsigned char)s[i];
-        if (c < 0x80)
-        {
-            i++;
-            continue;
-        }
-        size_t n;
-        uint32_t cp;
-        if ((c & 0xE0) == 0xC0) n = 1, cp = c & 0x1F;
-        else if ((c & 0xF0) == 0xE0) n = 2, cp = c & 0x0F;
-        else if ((c & 0xF8) == 0xF0) n = 3, cp = c & 0x07;
-        else return false;
-        if (i + n >= s.size()) return false;   // (cut off)
-        for (size_t k = 1; k <= n; k++)
-        {
-            const unsigned char d = (unsigned char)s[i + k];
-            if ((d & 0xC0) != 0x80) return false;
-            cp = (cp << 6) | (d & 0x3F);
-        }
-        static const uint32_t kMin[4] = {0, 0x80, 0x800, 0x10000};
-        if (cp < kMin[n] || cp > 0x10FFFF || (cp >= 0xD800 && cp <= 0xDFFF)) return false;
-        i += n + 1;
-    }
-    return true;
-}
-
 // the parts of a valid NAND path ("/a/b" -> a, b)
 std::vector<std::string> Parts(const std::string& path)
 {
@@ -131,7 +100,7 @@ bool NandHostFileSystem::IsValidNandPath(const std::string& path, bool allowRoot
 {
     if (path.empty() || path[0] != '/') return false;
     if (path == "/") return allowRoot;
-    if (!IsUtf8(path)) return false;
+    if (!Utf8_IsValid(path)) return false;
     for (const std::string& part : Parts(path))
         if (!FileName_IsPlain(part)) return false;
     return true;

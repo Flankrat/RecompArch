@@ -363,7 +363,8 @@ Attach that folder to a bug report: it holds nothing from the game itself.
   and its console set for themselves, and for a
   crash on Windows a small `minidump.dmp` (the program's threads with their stacks and
   registers, and the names of the loaded files; no other memory). In the text files your
-  user folder is written as `~`. In the minidump, files are named without their folders
+  user folder is written as `~`, and your user name, your computer's name and the name of
+  anybody else's user folder as `<user>`. In the minidump, files are named without their folders
   (Windows' own excepted), and your user folder, user name and computer name are blanked
   wherever they are found. The stacks are copied as they were, so a cut-off piece of a name,
   a name inside a longer word, or a very short name on its own, can remain.
@@ -386,8 +387,9 @@ it, and a box to say what you were doing. **Send** sends it to the project's cra
 reporting (Sentry), **Don't send** keeps it on your PC and stops offering it. **Report a
 problem with this game...** makes a report of the game picked (its log and settings, and an
 experimental game's recipe) and sends it the same way. Every file shown is sent, the
-minidump included; it is cleaned as described above once more before it goes, also in a report
-an older version made, and stays on your PC if that fails. Nothing is added that says who you
+minidump included; each is cleaned as described above once more before it goes, also in a report
+an older version made, and stays on your PC if that fails. What you write in the box goes as you
+wrote it. Nothing is added that says who you
 are, but like any website the service sees the internet address a report comes from.
 (`--send-report <folder> ["note"]` sends one from the command line, for testing.)
 
