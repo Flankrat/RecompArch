@@ -1706,7 +1706,8 @@ void DrawHome(State& st, bool& play, const std::string& isoPath)
     ImGui::SeparatorText("Controls");
     if (rom)
         ImGui::TextDisabled("The D-pad or the left stick moves; A or B is the console's A, X or Y its B, Start is Start and "
-                            "Back is Select. Another mapping: Options > Controllers > Xbox Controllers, port 1.");
+                            "Back is Select. This console's games share the Xbox games' controller mappings: for another one, "
+                            "set port 1 in Options > Controllers > Xbox Controllers.");
     else if (external)
         ImGui::TextDisabled("Your controllers work as Xbox controllers in this game; a port can have its own mapping "
                             "in Options > Controllers > Xbox Controllers.");
