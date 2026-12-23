@@ -2028,7 +2028,11 @@ void DrawConsoleList(State& st, const std::map<std::string, int>& consoles)
         if (ImGui::Selectable("##console", on)) st.console = console;
         if (on && st.toConsoles)
         {
-            ImGui::SetKeyboardFocusHere(-1);
+            // (at once, not with SetKeyboardFocusHere: that is a request for the next frame, and ImGui drops it
+            // when what has the cursor now, the list of games as a whole, is drawn after this)
+            ImGui::SetFocusID(ImGui::GetItemID(), ImGui::GetCurrentWindow());
+            ImGui::SetNavCursorVisibleAfterMove();
+            ImGui::ScrollToItem();
             st.toConsoles = false;
         }
         const bool lit = ImGui::IsItemHovered() || ImGui::IsItemFocused();   // (grey on the bright highlight can't be read)
