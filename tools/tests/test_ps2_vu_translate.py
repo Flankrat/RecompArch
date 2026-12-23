@@ -18,6 +18,7 @@ import unittest
 TOOLS = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 ROOT = os.path.dirname(TOOLS)
 sys.path[:0] = [os.path.join(TOOLS, "ps2"), TOOLS, os.path.join(TOOLS, "tests")]
+import vu_find  # noqa: E402
 import vu_translate as vt  # noqa: E402
 from cxx_compiler import find_cxx  # noqa: E402
 
@@ -276,6 +277,39 @@ class ReadTest(unittest.TestCase):
         for seed in range(3):
             p = vt.Program(random_program(random.Random(seed), 1, 2000), 1, 0)
             self.assertLessEqual(len(p.blocks), vt.MAX_STATES * len(p.reached))
+
+
+class FindTest(unittest.TestCase):
+    ADD = special("addx") | 15 << 21 | 1 << 11 | 1 << 6
+    PROGRAM = [(ADD, IDLE)] * 6 + [(NOP | END, LOWER | special("xgkick")), (NOP, IDLE)]
+
+    @staticmethod
+    def order(pairs, address):
+        return struct.pack("<I", 0x4A << 24 | (len(pairs) & 0xFF) << 16 | address // 8) + memory(pairs)
+
+    def test_orders(self):
+        rng = random.Random(3)
+        junk = bytes(rng.getrandbits(8) for _ in range(5000)) + bytes(1000)
+        data = junk + bytes(4) + self.order(self.PROGRAM, 0x100) + junk + bytes(4) + self.order(self.PROGRAM * 2, 0)
+        found = vu_find.programs(data)
+        # (the second order holds two programs; xgkick says that it is unit 1)
+        self.assertEqual(sorted((p.unit, p.start, len(p.reached)) for p in found), [(1, 0, 7), (1, 0x40, 7), (1, 0x100, 7)])
+
+    def test_long_programs_come_in_parts(self):
+        whole = [(self.ADD, IDLE)] * 300 + self.PROGRAM
+        data = bytes(4) + self.order(whole[:256], 0) + bytes(4) + self.order(whole[256:], 256 * 8)
+        self.assertEqual([len(p.reached) for p in vu_find.programs(data)], [307])
+
+    def test_bare(self):
+        data = b"\xFF" * 64 + memory([(self.ADD, IDLE)] * 20 + self.PROGRAM) + b"\xFF" * 64
+        self.assertEqual(vu_find.programs(data), [])
+        self.assertEqual([len(p.reached) for p in vu_find.programs(data, True)], [27])
+
+    def test_other_files(self):
+        rng = random.Random(4)
+        for data in (b"", b"\x4A", bytes(7) + b"\x4A", bytes(1 << 16), b"\x4A" * 4096, bytes(rng.getrandbits(8) for _ in range(1 << 17)),
+                     bytes(4) + self.order(self.PROGRAM, 0x3FF8), (bytes(4) + self.order(self.PROGRAM, 0))[:40]):
+            self.assertEqual(vu_find.programs(data, True), [])
 
 
 class RunTest(unittest.TestCase):

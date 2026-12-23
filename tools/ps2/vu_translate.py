@@ -468,6 +468,10 @@ class Program:
         slots = {self.after(at) for at in self.reached if self.pairs[at >> 3].branch or self.pairs[at >> 3].end}
         return sorted(self.reached | slots)
 
+    def key(self):
+        """The same for two programs that are built the same."""
+        return self.unit, self.start, tuple((at, self.pairs[at >> 3].lo, self.pairs[at >> 3].up) for at in self.read())
+
     # --- writing ---
     def write(self, name):
         entries = sorted(self.blocks, key=lambda k: (k[0], k[1] != NOTHING))  # (stable: found first, first)
@@ -584,7 +588,7 @@ def read_folder(folder):
         except VuError as e:
             print(f"{name}: left to the stepper: {e}", file=sys.stderr)
             continue
-        programs.setdefault((unit, p.start, tuple((at, p.pairs[at >> 3].lo, p.pairs[at >> 3].up) for at in p.read())), p)
+        programs.setdefault(p.key(), p)
     return list(programs.values())
 
 
