@@ -40,6 +40,7 @@ uint32 s_out[704 * 576];
 uint32 s_out_width, s_out_height;
 int16 s_sound[2 * 8192];
 uint32 s_bios_call_high;
+int64 s_unsaved[2];	// how long the internal memory and the cartridge have held something that isn't saved
 
 uint8* RamByte(uint32 a)
 {
@@ -190,6 +191,7 @@ void Open(const Config& config, const Callbacks& callbacks)
  }
 
  memset(s_out, 0, sizeof(s_out));
+ s_unsaved[0] = s_unsaved[1] = 0;
  s_out_width = 320;
  s_out_height = s_pal ? 288 : 240;
  s_was_interlaced = false;
@@ -240,6 +242,11 @@ void RunFrame(Frame& out)
  // Mednafen waits 3 seconds after a save's last change; closing the hub's window ends the program at once
  BackupRAM_SaveDelay = std::min<int64>(BackupRAM_SaveDelay, s_master_clock / 4);
  CartNV_SaveDelay = std::min<int64>(CartNV_SaveDelay, s_master_clock / 4);
+ // Each change starts that wait anew. A program that changes its memory all the time is saved every two seconds.
+ s_unsaved[0] = BackupRAM_SaveDelay > 0 ? s_unsaved[0] + es.MasterCycles : 0;
+ s_unsaved[1] = CartNV_SaveDelay > 0 ? s_unsaved[1] + es.MasterCycles : 0;
+ if(std::max(s_unsaved[0], s_unsaved[1]) > (int64)2 * s_master_clock)
+  SaveChanges();
 
  // One width for the whole picture: the widest line's. Interlaced: this field's lines go between the last one's
  // (after a change of mode, into them too, so no old picture shows).
@@ -281,16 +288,39 @@ void RunFrame(Frame& out)
  out.seconds = (double)es.MasterCycles / s_master_clock;
 }
 
+void SaveChanges()
+{
+ if(BackupRAM_Dirty || BackupRAM_SaveDelay > 0)
+  SaveBackupRAM();
+ if(CART_GetClearNVDirty() || CartNV_SaveDelay > 0)
+  SaveCartNV();
+ BackupRAM_Dirty = false;
+ BackupRAM_SaveDelay = CartNV_SaveDelay = 0;
+ s_unsaved[0] = s_unsaved[1] = 0;
+}
+
+bool MemoryFormatted(SaveKind kind)
+{
+ if(kind == SaveKind::Internal)
+  return HasFormat(kind, BackupRAM, sizeof(BackupRAM));
+
+ const char* ext = nullptr;
+ void* data = nullptr;
+ bool nv16 = false;
+ uint64 size = 0;
+
+ if(kind == SaveKind::Cartridge)
+  CART_GetNVInfo(&ext, &data, &nv16, &size);
+ return !ext || HasFormat(kind, data, (size_t)size);
+}
+
 void Close()
 {
  if(!s_open)
   return;
  s_open = false;
 
- if(BackupRAM_Dirty || BackupRAM_SaveDelay > 0)
-  SaveBackupRAM();
- if(CART_GetClearNVDirty() || CartNV_SaveDelay > 0)
-  SaveCartNV();
+ SaveChanges();
  SaveRTC();
 
  CART_Kill();
