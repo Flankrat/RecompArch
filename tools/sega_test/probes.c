@@ -750,6 +750,33 @@ static void sound_programs_are_noted(void)
     sega_close();
 }
 
+/* 68000 code in RAM that calls a cartridge routine by its plain address: the builder doesn't follow code in RAM, so
+ * nothing else would ever lead the next build to that routine. It has to be told of. */
+static uint32_t told_rom_routine;
+static void tell68(void* user, int z80, uint32_t address)
+{
+    (void)user;
+    if (!z80 && address == 0x1000)
+        told_rom_routine++;
+}
+static void ram_code_calls_are_noted(void)
+{
+    new_game("JUE");
+    put16(0xFF0000, 0x4EB9), put16(0xFF0002, 0x0000), put16(0xFF0004, 0x1000); /* jsr $1000.l */
+    put16(0xFF0006, 0x60FE);                                                    /* bra itself  */
+    w(0x4EF9), l(0xFF0000);                                                     /* jmp $FF0000 */
+    rom[0x1000] = 0x4E, rom[0x1001] = 0x75;                                     /* $1000: rts  */
+    if (!begin(0))
+        return;
+    told_rom_routine = 0;
+    sega_cpu_on_missed(tell68, NULL);
+    run(2);
+    sega_cpu_on_missed(NULL, NULL);
+    snprintf(line, sizeof(line), "a cartridge routine that only code in RAM calls is told of (%u times)", told_rom_routine);
+    check(told_rom_routine == 1, line);
+    sega_close();
+}
+
 /* own_z80 (make_code.py). The 68000 takes the bus now and then, copies its ten bytes of results, and at
  * the 100th time changes two of its instructions: ld a,n becomes ld b,n, and in the interrupt's answer, which
  * runs recompiled until then, inc a becomes dec a. */
@@ -872,5 +899,6 @@ int sega_test_probes(const unsigned char* game, unsigned size)
     printf("a Z80 program of its own\n");
     z80_program();
     sound_programs_are_noted();
+    ram_code_calls_are_noted();
     return failures;
 }

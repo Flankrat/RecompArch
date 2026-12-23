@@ -240,8 +240,10 @@ static int inside_a_block(z80_context* x, uint32_t pc)
     return 0;
 }
 
-/* As the 68000's count_interpreted. The Z80's programs are so small that every new place is told of.
- * left_out: the library knows that this instruction is the interpreter's. */
+/* As the 68000's count_interpreted: only the first place of a stretch that isn't compiled is told of, and the builder
+ * follows the rest from there. What a JP (HL), (IX) or (IY) inside such a stretch leads to is told of one build later,
+ * once the stretch is compiled; so a sound program can take three builds until all of it is.
+ * left_out: the library knows that this instruction is the interpreter's (or an interrupt is taken instead). */
 static inline void count_interpreted(z80_context* x, int left_out)
 {
     const uint32_t pc = x->cpu.pc;
@@ -312,7 +314,9 @@ static void execute(z80_context* x, uint32_t target)
                 if (c->cycles != started)
                     continue;
             }
-            count_interpreted(x, b && !b->run);
+            /* With an interrupt due the step only takes it: the instruction at pc isn't run now, and find_block wasn't
+             * asked whether the library leaves it out. Not missed then; the answer's first instruction is told of. */
+            count_interpreted(x, (b && !b->run) || z80_irq_ready(c));
             z80_step(c);
         }
         x->cycles = now(x);

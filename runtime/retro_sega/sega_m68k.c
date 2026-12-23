@@ -177,8 +177,8 @@ void sega_m68k_use_blocks(const M68kBlock* list, uint32_t count)
 #define COVER_BYTES (ROM_END / 16)
 
 /* An instruction the interpreter is about to carry out: counted, and told of if it is the first of a
- * stretch that isn't compiled. Inside such a stretch only what a jump through a register leads to is
- * new to the next build; it follows everything else by itself. */
+ * stretch that isn't compiled. Inside such a stretch in the cartridge only what a jump through a register leads to
+ * is new to the next build; it follows everything else by itself. Not so after code in RAM (see below). */
 static inline void count_interpreted(m68k_context* x)
 {
     const M68k* c = &x->cpu;
@@ -196,7 +196,13 @@ static inline void count_interpreted(m68k_context* x)
             sega_missed_fn(sega_missed_user, 0, pc);
     }
     else
+    {
+        /* Code in RAM isn't followed by the builder: where it goes in the cartridge, even by a plain JSR or JMP to an
+         * address, is new to the next build. So the first cartridge instruction after it is told of. */
         sega_cpu_counts.m68k_missed_ram++;
+        x->in_missed = 0;
+        return;
+    }
     x->in_missed = 1;
     /* JSR and JMP: (An), d16(An), d8(An,Xn), d8(PC,Xn) */
     x->jumped = (op & 0xFF80) == 0x4E80 && ((op & 0x38) == 0x10 || (op & 0x38) == 0x28 || (op & 0x38) == 0x30 || (op & 0x3F) == 0x3B);
