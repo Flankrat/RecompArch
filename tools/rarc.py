@@ -86,9 +86,14 @@ def files(data):
 
     out = {}
 
+    walked = set()
+
     def walk(node, prefix, depth):
-        if depth > 32 or node >= nodes_n:   # (a damaged archive: no endless walk)
+        # (a damaged archive: no endless walk. A folder is in one place; one named again and again
+        # would double the work at each level)
+        if depth > 32 or node >= nodes_n or node in walked:
             return
+        walked.add(node)
         _type, _name, _hash, count, first = struct.unpack_from('>IIHHI', data, nodes_off + node * 16)
         for k in range(count):
             e = entries_off + (first + k) * 20
