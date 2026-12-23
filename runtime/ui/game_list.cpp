@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // The hub's game list: a sortable table or a grid of tiles (game_list.h).
 #include "game_list.h"
+#include "game_status.h"
 #include "game.h"
 #include "../consoles.h"
 #include "../cpu/game_dll.h"
@@ -87,19 +88,18 @@ std::string ConsoleName(const GameInfo* g)
     return g ? Console_Name(g->console) : std::string();
 }
 
-// Discs without a recipe (experimental games, local_games.h) that we have built and run in
-// our test runs: the list calls them Functional rather than Experimental (README.md, Games)
-bool TestedFunctional(const std::string& id)
+void TakeStatus(GameListEntry& e, const GameStatus& s)
 {
-    return GameList_TestedFunctional(id);
+    e.status = s.status;
+    e.compat = s.compat;
+    e.ready = s.ready;
+    e.experimental = s.experimental;
+    e.unplayable = s.unplayable;
+    e.tested = s.tested;
 }
 }   // namespace
 
-bool GameList_TestedFunctional(const std::string& id)
-{
-    const TestedGame* t = TestedGames_Find(id);
-    return t && t->status == TestedStatus::Plays;
-}
+bool GameList_TestedFunctional(const std::string& id) { return GameStatus_TestedFunctional(id); }
 
 namespace
 {
@@ -125,7 +125,7 @@ ImVec4 StatusColor(const GameListEntry& e)
 // How well it runs
 ImVec4 GameList_CompatColor(const std::string& compat)
 {
-    return compat == "Playable" || compat == "Functional" ? kGreen : kAmber;
+    return GameStatus_RunsWell(compat) ? kGreen : kAmber;
 }
 
 namespace
@@ -208,33 +208,12 @@ std::vector<GameListEntry> GameList_Build(const std::vector<fs::path>& installs,
         e.title = g ? g->title : Utf8Name(p.filename());
         e.region = e.release && (!g->experimental || RomConsole_Of(g)) ? e.release->name : RegionOf(e.id);
         e.console = ConsoleName(g);
-        e.experimental = g && g->experimental;
-        if (!g)
-            e.status = "Unknown release";
-        else if (Game_IsExternal(g))
-        {
-            // another core's game: plays once its game library is built (external.h)
-            // (the Xbox and Xbox 360 games are still being brought up: README.md, Games)
-            e.ready = External_Built(*g);
-            e.status = !e.ready ? "Not built yet" : External_Outdated(*g) ? "Update available" : "Ready";
-            e.compat = "In progress";
-        }
-        else
-        {
-            // a GameCube/Wii game: plays once its code is built for this program version
-            // (whether it was built for this program version shows once it is chosen:
-            // launcher.cpp Check loads it and updates the entry)
-            e.ready = fs::exists(GameDll_Path(*g), ec);
-            e.status = e.ready ? "Ready" : "Not built yet";
-            // Functional (every recipe game, and the experimental ones we tested), else
-            // Experimental (a disc nobody has tried yet); known before it is built
-            if (g->experimental) e.tested = TestedGames_Find(e.id);
-            if (e.experimental && TestedFunctional(e.id)) e.experimental = false;
-            e.compat = e.experimental ? "Experimental" : "Functional";
-            // played through from start to end: Sonic and the Black Knight, which this project
-            // started from (it was fully playable there already)
-            if (g->id && !strcmp(g->id, "blackknight")) e.compat = "Playable";
-        }
+        // another core's game plays once its game library is built (external.h), a GameCube/Wii game once
+        // its code is (whether for this program version shows once it is chosen: launcher.cpp Check
+        // loads it and updates the entry)
+        const bool external = g && Game_IsExternal(g);
+        const bool built = external ? External_Built(*g) : g && fs::exists(GameDll_Path(*g), ec);
+        TakeStatus(e, GameStatus_Installed(g, e.id, built, external && built && External_Outdated(*g)));
         // its picture: the disc banner / channel icon / title image tools/game_icon.py made
         // when its code or program was built (next to the library, as the window icon uses)
         // (test aid: RECOMP_UI_DISC_ART=1 shows every game's disc picture, game_art.h, instead)
@@ -269,25 +248,13 @@ std::vector<GameListEntry> GameList_Build(const std::vector<fs::path>& installs,
         e.internalName = img.title;
         e.title = g ? g->title : TitleDb_Name(e.id);
         if (e.title.empty()) e.title = !img.title.empty() ? img.title : Utf8Name(img.path.stem());
+        // a small console's game file (rom_games.h) names its console and region itself; a disc's
+        // console comes from what its ID says (game_status.h GameStatus_Console)
         const RomConsole* rom = RomConsole_OfId(e.id);
         e.region = e.release ? e.release->name : rom ? Rom_RegionOf(e.image) : RegionOf(e.id);
-        e.console = g ? ConsoleName(g)
-                      : rom ? rom->name
-                      : e.id.size() == 6 ? Console_Name(e.id[0] == 'R' || e.id[0] == 'S' ? "wii" : "gc")
-                      : e.id.size() == 8 ? Console_Name("xbox") : "";
-        // a GameCube or Wii disc no recipe knows installs as an experimental game
-        // (local_games.h), unless we have tested it; an Xbox one (its ID is the 8-digit title
-        // ID, Install_GameId) can't: only the Xbox games with a recipe have a program
-        e.unplayable = !g && e.id.size() == 8;
-        e.experimental = !g && !e.unplayable && !TestedFunctional(e.id);
-        if (!g) e.tested = TestedGames_Find(e.id);
-        e.status = e.unplayable ? "Not supported" : "Not installed";
-        // (as the installed ones above)
-        if (!e.unplayable)
-            e.compat = g && Game_IsExternal(g)                      ? "In progress"
-                       : g && g->id && !strcmp(g->id, "blackknight") ? "Playable"
-                       : e.experimental                              ? "Experimental"
-                                                                     : "Functional";
+        if (!g && rom) e.console = rom->name;
+        else if (const std::string console = GameStatus_Console(g, e.id); !console.empty()) e.console = Console_Name(console.c_str());
+        TakeStatus(e, GameStatus_NotInstalled(g, e.id));
         e.icon = GameArt_Url(e.id);   // (the scan made it from the image: library.cpp)
         e.coverId = e.id;             // (read from the image's header: Install_GameId)
         e.customCover = CustomCoverOf(img.path);
