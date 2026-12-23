@@ -1,0 +1,430 @@
+// SPDX-License-Identifier: MIT (cores/xbox/LICENSE)
+// recomparch_xbox_order_check: the guest CPU given out by priority (toolkit patch 0042,
+// RECOMP_GUEST_LOCK=priority: how the title's threads keep the console's order on Linux). No game
+// needed. Threads that act as a title's do what titles count on, while every core of the PC is
+// kept busy, and each breach of the order counts as a failure:
+//   recomparch_xbox_order_check [rounds]        (default 200)
+#include <stdint.h>
+#include <stdio.h>
+#include <stdlib.h>
+#ifdef _WIN32
+#include <process.h>
+#include <windows.h>
+#else
+#include <unistd.h>
+#endif
+#include "xinput_xbox.h"
+#include "kernel/kernel.h"
+
+#ifndef _WIN32
+DWORD XInputGetState(DWORD i, XINPUT_STATE *s) { (void)i; (void)s; return ERROR_DEVICE_NOT_CONNECTED; }
+DWORD XInputSetState(DWORD i, XINPUT_VIBRATION *v) { (void)i; (void)v; return ERROR_DEVICE_NOT_CONNECTED; }
+#endif
+
+/* What a game's recompiled code provides: none here (as main.c) */
+typedef void (*recomp_func_t)(void);
+recomp_func_t recomp_lookup(uint32_t xbox_va) { (void)xbox_va; return 0; }
+recomp_func_t recomp_lookup_manual(uint32_t xbox_va) { (void)xbox_va; return 0; }
+
+static int s_failed, s_rounds = 200;
+static volatile LONG s_stop_load;
+
+static void check(int ok, const char *what)
+{
+    printf("  %s: %s\n", ok ? "ok" : "FAILED", what);
+    if (!ok) s_failed = 1;
+}
+
+/* A kernel call as the thunk makes it (kernel_bridge.c kernel_thunk_dispatch) */
+#define CALL(ordinal, what)                                                          \
+    do {                                                                             \
+        if (xbox_OrdinalMayBlock(ordinal)) xbox_GuestThreadResumesDue();             \
+        int held_ = xbox_GuestCpuRelease(XBOX_GUEST_CPU_KERNEL, (ordinal));          \
+        what;                                                                        \
+        if (held_) xbox_GuestCpuAcquire();                                           \
+    } while (0)
+#define BACK_EDGE()                                                                  \
+    do { if (__atomic_load_n(&g_xbox_guest_cpu_preempt, __ATOMIC_RELAXED)) xbox_GuestCpuPreempt(0); } while (0)
+
+static void spin_us(int us)
+{
+    LARGE_INTEGER f, a, b;
+    QueryPerformanceFrequency(&f);
+    QueryPerformanceCounter(&a);
+    do {
+        BACK_EDGE();
+        QueryPerformanceCounter(&b);
+    } while ((b.QuadPart - a.QuadPart) * 1000000 / f.QuadPart < us);
+}
+
+static DWORD WINAPI load(LPVOID unused)
+{
+    volatile unsigned x = 0;
+    (void)unused;
+    while (!s_stop_load) x = x * 1664525u + 1013904223u;
+    return 0;
+}
+
+struct guest { DWORD (*run)(void); };
+static DWORD WINAPI guest_main(LPVOID p)
+{
+    DWORD (*run)(void) = ((struct guest *)p)->run;
+    free(p);
+    xbox_GuestCpuJoin();
+    run();
+    xbox_GuestThreadDone();
+    xbox_GuestCpuPart();
+    return 0;
+}
+
+static HANDLE guest(DWORD (*run)(void), LONG priority)
+{
+    struct guest *g = malloc(sizeof(*g));
+    HANDLE th;
+    g->run = run;
+    th = CreateThread(NULL, 0, guest_main, g, CREATE_SUSPENDED, NULL);
+    xbox_GuestThreadInit(th);
+    xbox_GuestThreadHeld(th);           /* (created suspended, as bridge_spawn_thread) */
+    xbox_KeSetBasePriorityThread(th, priority);
+    return th;
+}
+
+static void finish(HANDLE *th, int n)
+{
+    int i;
+    for (i = 0; i < n; i++) xbox_NtResumeThread(th[i], NULL);
+    for (i = 0; i < n; i++) {
+        if (WaitForSingleObject(th[i], 60000) != WAIT_OBJECT_0) {
+            check(0, "every thread comes to its end (one hung)");
+            fflush(stdout);
+            _exit(1);
+        }
+        CloseHandle(th[i]);
+    }
+}
+
+/* ---- Sonic Riders' loader: the reader (+2) resumes the decompressor (-2) first and writes the job
+ * after; the decompressor sets a flag when it is done and parks itself; the reader looks at the flag
+ * once a millisecond, so it often comes right between the flag and the park. */
+static HANDLE s_worker;
+static volatile int s_job, s_flag, s_early, s_lost;
+
+static DWORD decompressor(void)
+{
+    int i;
+    for (i = 1; i <= s_rounds; i++) {
+        CALL(231, xbox_NtSuspendThread((HANDLE)(LONG_PTR)-2, NULL));
+        if (s_job != i) s_early++;
+        spin_us(i % 7 * 150);
+        s_flag = i;
+    }
+    return 0;
+}
+
+static DWORD reader(void)
+{
+    int i;
+    LARGE_INTEGER t;
+    t.QuadPart = -20 * 10000;
+    CALL(99, xbox_KeDelayExecutionThread(0, FALSE, &t));
+    t.QuadPart = -10000;
+    for (i = 1; i <= s_rounds; i++) {
+        int waited = 0;
+        CALL(224, xbox_NtResumeThread(s_worker, NULL));
+        spin_us(i % 4 ? 200 : 4000);    /* (now and then longer than a host's time slice) */
+        s_job = i;
+        while (s_flag != i && waited++ < 5000)
+            CALL(99, xbox_KeDelayExecutionThread(0, FALSE, &t));
+        if (s_flag != i) {              /* lost: wake it once more, so the test ends */
+            s_lost++;
+            CALL(224, xbox_NtResumeThread(s_worker, NULL));
+        }
+    }
+    return 0;
+}
+
+/* ---- a lower thread wakes a higher one: that one runs before the lower one's next statement */
+static HANDLE s_event;
+static volatile int s_answer, s_late;
+
+static DWORD high(void)
+{
+    int i;
+    for (i = 1; i <= s_rounds; i++) {
+        CALL(233, xbox_NtWaitForSingleObject(s_event, FALSE, NULL));
+        s_answer = i;
+    }
+    return 0;
+}
+
+static DWORD low(void)
+{
+    int i;
+    LARGE_INTEGER t;
+    t.QuadPart = -20 * 10000;
+    CALL(99, xbox_KeDelayExecutionThread(0, FALSE, &t));
+    for (i = 1; i <= s_rounds; i++) {
+        CALL(225, xbox_NtSetEvent(s_event, NULL));
+        if (s_answer != i) s_late++;
+        spin_us(50);
+    }
+    return 0;
+}
+
+/* ---- equals take turns; two threads never run at once; a pause stops them all */
+static volatile LONG s_inside, s_together;
+static volatile long long s_turns[3];
+static volatile LONG s_stop;
+
+static void busy(int me)
+{
+    while (!s_stop) {
+        if (InterlockedIncrement(&s_inside) != 1) InterlockedIncrement(&s_together);
+        s_turns[me]++;
+        InterlockedDecrement(&s_inside);
+        BACK_EDGE();
+    }
+}
+static DWORD busy0(void) { busy(0); return 0; }
+static DWORD busy1(void) { busy(1); return 0; }
+static DWORD busy2(void) { busy(2); return 0; }
+
+/* ---- an asynchronous read is over at once here. On the console the disc needs its time, so the
+ * wait for it really waits, and a lower thread that was resumed before gets its turn; the title may
+ * never wait again, but poll for that thread's work. */
+static HANDLE s_read_done, s_lower;
+static volatile int s_lower_runs, s_enough, s_too_soon, s_starved;
+
+static DWORD lower_worker(void)
+{
+    for (;;) {
+        CALL(231, xbox_NtSuspendThread((HANDLE)(LONG_PTR)-2, NULL));
+        if (s_enough) return 0;
+        s_lower_runs++;
+    }
+}
+
+static DWORD reads_and_polls(void)
+{
+    int i, n;
+    LARGE_INTEGER t;
+    t.QuadPart = -20 * 10000;
+    CALL(99, xbox_KeDelayExecutionThread(0, FALSE, &t));
+    for (i = 0; i < 20; i++) {
+        int before = s_lower_runs;
+        CALL(224, xbox_NtResumeThread(s_lower, NULL));
+        CALL(233, xbox_NtWaitForSingleObject(s_read_done, FALSE, NULL));
+        spin_us(300);
+        if (s_lower_runs != before) s_too_soon++;     /* (nothing was read: that wait switches nobody) */
+        for (n = 0; n < 50 && s_lower_runs == before; n++) {
+            xbox_GuestIoStarted();                    /* NtReadFile on an asynchronous handle, as the thunk */
+            {
+                int held = xbox_GuestCpuRelease(XBOX_GUEST_CPU_KERNEL, 219);
+                spin_us(20);
+                if (held) xbox_GuestCpuAcquire();
+            }
+            if (s_lower_runs != before) s_too_soon++; /* (it is only queued: the reader goes on) */
+            CALL(233, xbox_NtWaitForSingleObject(s_read_done, FALSE, NULL));
+            spin_us(200);
+        }
+        if (s_lower_runs == before) s_starved++;
+    }
+    s_enough = 1;
+    CALL(224, xbox_NtResumeThread(s_lower, NULL));
+    return 0;
+}
+
+/* ---- a wait that runs out makes the pass a late device owes, on the waiting thread (patch 0040):
+ * a pause holds that too, and doesn't wait in vain for the CPU such a thread has just got */
+static volatile LONG s_passes, s_enough_waits;
+static HANDLE s_never;
+static unsigned pass_mark(void) { return 0; }
+static int slow_pass(unsigned mark)
+{
+    (void)mark;
+    InterlockedIncrement(&s_passes);
+    Sleep(1);
+    InterlockedIncrement(&s_passes);
+    return 0;
+}
+
+static DWORD waits_run_out(void)
+{
+    LARGE_INTEGER t;
+    t.QuadPart = -10000;
+    xbox_DpcMarkGuestThread();
+    while (!s_enough_waits) CALL(233, xbox_NtWaitForSingleObject(s_never, FALSE, &t));
+    return 0;
+}
+
+/* ---- a running thread learns at its next loop that a higher one is ready, also while interrupts and
+ * DPCs run on other host threads, whose loops look at the same flag */
+static volatile LONG s_wakes, s_beside, s_enough_wakes;
+
+static DWORD wakes_often(void)
+{
+    LARGE_INTEGER t;
+    t.QuadPart = -10000;
+    while (!s_enough_wakes) {
+        CALL(99, xbox_KeDelayExecutionThread(0, FALSE, &t));
+        InterlockedIncrement(&s_wakes);
+    }
+    return 0;
+}
+
+static DWORD only_loops(void)
+{
+    while (!s_enough_wakes) BACK_EDGE();
+    return 0;
+}
+
+static DWORD WINAPI runs_dpcs(LPVOID unused)
+{
+    (void)unused;
+    while (!s_enough_wakes)
+        if (s_beside) BACK_EDGE(); else Sleep(1);
+    return 0;
+}
+
+static LONG wakes_in(int ms)
+{
+    LONG before = s_wakes;
+    Sleep(ms);
+    return s_wakes - before;
+}
+
+static void set_env(const char *name, const char *value)
+{
+#ifdef _WIN32
+    _putenv_s(name, value);
+#else
+    setenv(name, value, 1);
+#endif
+}
+
+int main(int argc, char **argv)
+{
+    HANDLE th[3], loads[64];
+    int i, n_load;
+    if (argc > 1) s_rounds = atoi(argv[1]) > 0 ? atoi(argv[1]) : s_rounds;
+#ifdef _WIN32
+    _putenv_s("RECOMP_GUEST_LOCK", "priority");
+    {
+        SYSTEM_INFO si;
+        GetSystemInfo(&si);
+        n_load = (int)si.dwNumberOfProcessors;
+    }
+#else
+    setenv("RECOMP_GUEST_LOCK", "priority", 1);
+    n_load = (int)sysconf(_SC_NPROCESSORS_ONLN);
+#endif
+    n_load = n_load * 3 / 2 > 64 ? 64 : n_load * 3 / 2;
+    if (!xbox_GuestCpuOn()) {
+        printf("RecompArch Xbox core: the guest CPU by priority isn't on\n");
+        return 1;
+    }
+    for (i = 0; i < n_load; i++) loads[i] = CreateThread(NULL, 0, load, NULL, 0, NULL);
+    printf("RecompArch Xbox core: thread order, %d rounds, %d busy threads beside it\n", s_rounds, n_load);
+
+    s_worker = th[0] = guest(decompressor, -2);
+    th[1] = guest(reader, 2);
+    DuplicateHandle(GetCurrentProcess(), th[0], GetCurrentProcess(), &s_worker, 0, FALSE, DUPLICATE_SAME_ACCESS);
+    finish(th, 2);
+    printf("    (%d jobs taken early, %d lost)\n", s_early, s_lost);
+    check(s_early == 0 && s_lost == 0, "a resumed lower thread runs when its waker waits, and then it does");
+
+    s_event = CreateEventA(NULL, FALSE, FALSE, NULL);
+    th[0] = guest(high, 1);
+    th[1] = guest(low, -1);
+    finish(th, 2);
+    printf("    (%d of %d late)\n", s_late, s_rounds);
+    check(s_late * 100 <= s_rounds, "a woken higher thread runs before the waker goes on");
+
+    th[0] = guest(busy0, 0);
+    th[1] = guest(busy1, 0);
+    th[2] = guest(busy2, -1);
+    for (i = 0; i < 3; i++) xbox_NtResumeThread(th[i], NULL);
+    Sleep(1500);
+    check(s_turns[0] > 0 && s_turns[1] > 0, "equal threads take turns");
+    check(s_turns[2] == 0, "a lower one gets nothing while they run");
+    {
+        int k, bad = 0, held = 0;
+        for (k = 0; k < 20; k++) {
+            long long a, b;
+            held = xbox_GuestPause(1, 2000);
+            a = s_turns[0] + s_turns[1] + s_turns[2];
+            Sleep(20);
+            b = s_turns[0] + s_turns[1] + s_turns[2];
+            if (held != 3 || a != b) bad++;
+            xbox_GuestPause(0, 0);
+            Sleep(20);
+            if (s_turns[0] + s_turns[1] + s_turns[2] == b) bad++;
+        }
+        printf("    (%d threads held)\n", held);
+        check(!bad, "a pause stops all of them, and they go on after it");
+    }
+    s_stop = 1;
+    for (i = 0; i < 3; i++) WaitForSingleObject(th[i], 60000);
+    check(s_together == 0, "never two at once");
+
+    s_read_done = CreateEventA(NULL, TRUE, TRUE, NULL);
+    th[0] = guest(lower_worker, -1);
+    th[1] = guest(reads_and_polls, 1);
+    DuplicateHandle(GetCurrentProcess(), th[0], GetCurrentProcess(), &s_lower, 0, FALSE, DUPLICATE_SAME_ACCESS);
+    finish(th, 2);
+    printf("    (%d runs too soon, %d times none)\n", s_too_soon, s_starved);
+    check(s_too_soon == 0, "a wait that is over at once, or a queued read, switches nobody");
+    check(s_starved == 0, "the wait for a queued read gives a lower thread its turn");
+
+    {
+        HANDLE dpcs = CreateThread(NULL, 0, runs_dpcs, NULL, 0, NULL);
+        LONG alone, beside;
+        th[0] = guest(only_loops, -1);
+        th[1] = guest(wakes_often, 1);
+        xbox_NtResumeThread(th[0], NULL);
+        xbox_NtResumeThread(th[1], NULL);
+        Sleep(100);
+        alone = wakes_in(700);
+        s_beside = 1;
+        beside = wakes_in(700);
+        s_enough_wakes = 1;
+        finish(th, 2);
+        WaitForSingleObject(dpcs, INFINITE);
+        CloseHandle(dpcs);
+        printf("    (%ld turns alone, %ld beside a DPC)\n", (long)alone, (long)beside);
+        check(beside * 2 > alone, "a DPC's loops don't hide a ready higher thread from the running one");
+    }
+
+    set_env("RECOMP_DISPATCH_GATE", "1");
+    xbox_IrqReloadConfig();
+    xbox_SetDeviceCatchUp(XBOX_IRQ_OHCI, pass_mark, slow_pass);
+    s_never = CreateEventA(NULL, TRUE, FALSE, NULL);
+    for (i = 0; i < 3; i++) th[i] = guest(waits_run_out, i - 1);
+    for (i = 0; i < 3; i++) xbox_NtResumeThread(th[i], NULL);
+    Sleep(200);
+    {
+        int k, refused = 0, moved = 0;
+        LONG before = s_passes;
+        check(before > 0, "a wait that runs out asks the late device");
+        for (k = 0; k < 100; k++) {
+            LONG a;
+            if (xbox_GuestPause(1, 2000) < 0) { refused++; continue; }
+            a = s_passes;
+            Sleep(5);
+            if (s_passes != a || (a & 1)) moved++;
+            xbox_GuestPause(0, 0);
+            Sleep(k % 5);   /* (0: the next pause begins before a thread held by this one has woken up) */
+        }
+        printf("    (%d pauses refused, %d with a pass inside, of 100)\n", refused, moved);
+        check(!refused && !moved, "a pause holds the passes that timed waits make, and is never refused for one");
+        check(s_passes > before, "and they go on after it");
+    }
+    s_enough_waits = 1;
+    finish(th, 3);
+    xbox_SetDeviceCatchUp(XBOX_IRQ_OHCI, pass_mark, NULL);
+
+    s_stop_load = 1;
+    for (i = 0; i < n_load; i++) WaitForSingleObject(loads[i], INFINITE);
+    printf("RecompArch Xbox core: thread order %s\n", s_failed ? "FAILED" : "OK");
+    return s_failed;
+}

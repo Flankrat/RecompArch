@@ -163,10 +163,10 @@ cut short.
    Xbox: a few). Nothing has to be installed for it either: the program brings what these games'
    C++ code is built with (its clang, the MinGW-w64 headers and libraries, LLVM's libc++, CMake and
    Ninja in `tools/`, ReXGlue's SDK in `cores/x360/sdk/`); see `licenses/README-build-kit.txt`.
-   Xbox 360 games (Linux; the original Xbox's are not built on Linux yet): the same button, with
+   Xbox and Xbox 360 games on Linux: the same button, with
    your system's C++ library, CMake and Ninja (Debian / Ubuntu:
    `sudo apt install g++ cmake ninja-build`; the launcher says so if they are missing); the
-   release brings ReXGlue's SDK in `cores/x360/sdk/`.
+   release brings ReXGlue's SDK in `cores/x360/sdk/` and xboxrecomp in `cores/xbox/`.
 4. Press **Play**.
 
 What the build uses comes with the program, in its folder: `tools/` (the build scripts),
@@ -222,9 +222,9 @@ Linux program (SDL3; Direct3D 11 through dxvk-native, Vulkan or OpenGL), with it
 kit: **Build the game's code** makes the game's `.so` library on Linux itself. Installed
 games, saves and settings stay in its folder, as on Windows. The Windows build also runs
 under Proton or Wine. Requirements, the Steam Deck setup and troubleshooting are in
-[docs/linux.md](docs/linux.md). Xbox 360 games play on Linux too (the release has the core;
-their library is built from your disc, see "Build the game's code" above), in a window of their
-own drawn with Vulkan; the original Xbox core is Windows-only so far.
+[docs/linux.md](docs/linux.md). Xbox and Xbox 360 games play on Linux too (the release has the
+cores; the games' library is built from your disc, see "Build the game's code" above), in a window
+of their own drawn with Vulkan.
 
 **Game > Add to Steam** (Windows and Linux) puts the chosen game in your Steam library as a
 non-Steam game, with its box art: starting it from Steam (Big Picture, the Steam Deck's Game
@@ -607,7 +607,8 @@ game the build makes the cores' self-tests (`recomparch_x360_check`, `recomparch
 `out/cores/x360/<program>_family/recomparch_x360.so` next to ReXGlue's `.so` files, and the hub
 plays it in its game process with the frames shown in a window of the game's own (Vulkan: frames
 imported from ReXGlue when the graphics card can share them, else copied through memory, as on
-Mesa's software lavapipe). The original Xbox core's programs are Windows programs for now.
+Mesa's software lavapipe). The original Xbox core builds there as well (`out/cores/xbox/<program>_family/recomparch_xbox.so`,
+a library for the hub; the game's own program is Windows only).
 Details for every core, and how to add a game, are in
 [docs/adding-a-game.md](docs/adding-a-game.md).
 

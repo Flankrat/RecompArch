@@ -59,6 +59,26 @@ elseif(NOT RECOMP_VULKAN_HEADERS)
 endif()
 
 add_compile_definitions(WIN32_LEAN_AND_MEAN NOMINMAX)
+if(NOT WIN32)
+    # A game is one shared library here (game.cmake): everything position-independent, and only the
+    # library's entry visible from outside (its names, SDL-free as it is, include Win32 ones).
+    set(CMAKE_POSITION_INDEPENDENT_CODE ON)
+    set(CMAKE_C_VISIBILITY_PRESET hidden)
+    # What clang-cl does on Windows without being asked: the runtime and the recompiled code read
+    # the guest's memory through pointers of whatever type an instruction uses.
+    add_compile_options(-fno-strict-aliasing -fwrapv)
+    # The guest's registers are thread-local variables. In a library that is loaded while a program
+    # runs, finding them takes a call; TLS descriptors make it a short one that keeps the registers
+    # (with toolkit patch 0015: once per function).
+    include(CheckCCompilerFlag)
+    check_c_compiler_flag(-mtls-dialect=gnu2 RECOMP_HAS_TLSDESC)
+    if(RECOMP_HAS_TLSDESC)
+        add_compile_options(-mtls-dialect=gnu2)
+    endif()
+    # Pictures, sound and pads come from RecompArch: xboxrecomp needs no SDL2 (the hub has an SDL3
+    # of its own in the same process), no OpenGL and no OpenSSL (toolkit patch 0012).
+    set(XBOXRECOMP_HOSTED ON)
+endif()
 # XInput's import library: the Windows SDK's xinput.lib is XInput 1.4 (xinput1_4.dll, part of
 # Windows 8 and later); MinGW-w64's libxinput.a is XInput 1.3 (xinput1_3.dll, only from the old
 # DirectX redistributable, missing on a clean Windows), so the MinGW build (a player's kit,
@@ -140,7 +160,7 @@ target_link_libraries(recomparch_xbox_kernel PUBLIC xboxrecomp)
 if(NOT RECOMP_CORE_PLAYER_BUILD)
     # No game needed: the toolkit's libraries build and link with this project (a player's build
     # makes only its game's library: none of these checks)
-    add_executable(recomparch_xbox_check selftest/main.c selftest/kernel_twin.c)
+    add_executable(recomparch_xbox_check selftest/main.c selftest/kernel_twin.c selftest/mmio.c)
     # (every runtime library, as a game links them, through xboxrecomp's umbrella target, so CI shows
     # they build and link here with the pinned compiler; on Linux with SDL2, OpenGL and OpenSSL: batch 11)
     target_link_libraries(recomparch_xbox_check PRIVATE recomparch_xbox_kernel xboxrecomp)
@@ -148,13 +168,23 @@ if(NOT RECOMP_CORE_PLAYER_BUILD)
         target_link_libraries(recomparch_xbox_check PRIVATE d3d11 dxgi dxguid d3dcompiler ${RECOMP_XINPUT_LIB} winmm)
     endif()
     target_include_directories(recomparch_xbox_check PRIVATE "${XBOXRECOMP_DIR}/src/input" "${XBOXRECOMP_DIR}/src")
+    # The order of a title's threads on a busy PC, kept by the runtime itself (selftest/order.c)
+    add_executable(recomparch_xbox_order_check selftest/order.c)
+    target_link_libraries(recomparch_xbox_order_check PRIVATE xboxrecomp)
+    if(WIN32)
+        target_link_libraries(recomparch_xbox_order_check PRIVATE d3d11 dxgi dxguid d3dcompiler ${RECOMP_XINPUT_LIB} winmm)
+    endif()
+    target_include_directories(recomparch_xbox_order_check PRIVATE "${XBOXRECOMP_DIR}/src/input" "${XBOXRECOMP_DIR}/src")
 endif()
 # The console family library's own code and the boot compiled without any game too (CI has no
 # game): a change that breaks them is caught there, not only on a PC with a game set up. (Not
-# linked: the boot needs a game's recompiled code.) Windows only: both are Win32 code for now
-# (Linux: cores/xbox/game.cmake lists what they need). Not in a player's build.
-if(WIN32 AND NOT RECOMP_CORE_PLAYER_BUILD)
-    add_library(recomparch_xbox_family_compile OBJECT host/family.c host/boot.c)
+# linked: the boot needs a game's recompiled code.) Not in a player's build.
+if(NOT RECOMP_CORE_PLAYER_BUILD)
+    if(WIN32)
+        add_library(recomparch_xbox_family_compile OBJECT host/family.c host/boot.c)
+    else()
+        add_library(recomparch_xbox_family_compile OBJECT host/family_posix.c host/boot.c)
+    endif()
     target_compile_definitions(recomparch_xbox_family_compile PRIVATE RX_TITLE="compile check" RX_RELEASE="none")
     target_include_directories(recomparch_xbox_family_compile PRIVATE "${RECOMPARCH_ROOT}/runtime/family"
                                "${CMAKE_CURRENT_SOURCE_DIR}/host" "${XBOXRECOMP_DIR}/include")

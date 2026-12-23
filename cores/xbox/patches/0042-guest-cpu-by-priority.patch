@@ -1,0 +1,1424 @@
+RecompArch patch to xboxrecomp 0.18.0 (github.com/sp00nznet/xboxrecomp, MIT; its APU library
+is from xemu, LGPL-2.1-or-later), applied by cores/xbox/CMakeLists.txt after 0041.
+RECOMP_GUEST_LOCK=priority: the guest CPU is given out by the title's own thread priorities (new
+src/kernel/kernel_guest_sched.c, which says how). On the console a thread runs only while every
+higher one waits, and a woken higher one runs before its waker's next instruction. On Windows the
+host's priorities stand in for that (0011); an ordinary Linux program has none, and there the
+order was whatever the host's scheduler made of it. Now one guest thread runs at a time, always the
+highest one that is ready; a waker marks the thread it wakes, so the order doesn't depend on how
+soon the host runs it. 0011's and 0040's kept resumes and early-wake
+rule stay in force.
+- The waits and wakes of the kernel sources go through the scheduler (src/kernel/guest_sched.h);
+  with the mode off they are the plain calls.
+- NtSuspendThread of another thread holds it: on POSIX it only counted.
+- xbox_GuestPause(on, ms) holds the whole guest: the CPU goes to nobody, and the timer, USB and
+  sound threads stop between two pieces of work (xbox_DeviceWorkBegin / End), so no thread is
+  stopped while it holds a host lock.
+- POSIX layer: PulseEvent released nobody (it set and cleared the flag under the lock its waiters
+  need to look at it); now it releases those that wait at that moment, multi-object waits too.
+- An asynchronous read or write doesn't give the CPU up; the wait for it does (xbox_SchedDiscWait),
+  until the next ready thread has run for a millisecond, though the transfer is over by then: on
+  the console the disc is still at it.
+- The pass a guest thread makes for a late device when its wait runs out (0040) counts as a
+  device's work, so a pause holds it, and takes the CPU back from a thread that stands there.
+Off by default; nothing changes on Windows.
+
+diff --git a/src/apu/apu_core.c b/src/apu/apu_core.c
+index 5a3c184..d81c967 100644
+--- a/src/apu/apu_core.c
++++ b/src/apu/apu_core.c
+@@ -25,6 +25,8 @@
+ #include "apu_wav.h"
+ #include "fpconv.h"
+ #include "../kernel/xbox_memory_layout.h"   /* XBOX_WORKER_STACK_TOP */
++void xbox_DeviceWorkBegin(void);             /* kernel.h: stands still while the guest is paused */
++void xbox_DeviceWorkEnd(void);
+ 
+ /* ============================================================
+  * Globals
+@@ -1384,6 +1386,7 @@ static void *mcpx_apu_frame_thread(void *arg)
+ {
+     MCPXAPUState *d = MCPX_APU_DEVICE(arg);
+     ApuFrameGap gap = { 0 };
++    xbox_DeviceWorkBegin();
+     qemu_mutex_lock(&d->lock);
+ 
+     while (!qatomic_read(&d->exiting)) {
+@@ -1394,7 +1397,11 @@ static void *mcpx_apu_frame_thread(void *arg)
+                 xa2_expect_drain();     /* a pause, not an underrun */
+             hs_rebase();
+             qemu_cond_signal(&d->idle_cond);
++            xbox_DeviceWorkEnd();
+             qemu_cond_wait(&d->cond, &d->lock);
++            qemu_mutex_unlock(&d->lock);
++            xbox_DeviceWorkBegin();
++            qemu_mutex_lock(&d->lock);
+             d->is_idle = false;
+             continue;
+         }
+@@ -1504,7 +1511,9 @@ static void *mcpx_apu_frame_thread(void *arg)
+          * select, blocked in voice_lock at raised IRQL, which in turn held
+          * off every USB interrupt. */
+         qemu_mutex_unlock(&d->lock);
++        xbox_DeviceWorkEnd();
+         SwitchToThread();
++        xbox_DeviceWorkBegin();         /* (waits here while the guest is paused) */
+         qemu_mutex_lock(&d->lock);
+         if (fe_trapped &&
+             (qatomic_read(&d->regs[NV_PAPU_FECTL]) &
+@@ -1522,6 +1531,7 @@ static void *mcpx_apu_frame_thread(void *arg)
+     }
+ 
+     qemu_mutex_unlock(&d->lock);
++    xbox_DeviceWorkEnd();
+     return NULL;
+ }
+ 
+diff --git a/src/kernel/CMakeLists.txt b/src/kernel/CMakeLists.txt
+index 0355d17..39b8e58 100644
+--- a/src/kernel/CMakeLists.txt
++++ b/src/kernel/CMakeLists.txt
+@@ -15,6 +15,7 @@ set(KERNEL_SOURCES
+     kernel_sync.c
+     kernel_hal.c
+     kernel_guest_cpu.c
++    kernel_guest_sched.c
+     kernel_xbox.c
+     kernel_ob.c
+     kernel_io.c
+diff --git a/src/kernel/guest_sched.h b/src/kernel/guest_sched.h
+new file mode 100644
+index 0000000..13c63fa
+--- /dev/null
++++ b/src/kernel/guest_sched.h
+@@ -0,0 +1,84 @@
++/*
++ * guest_sched.h - the guest CPU given out by priority (kernel_guest_sched.c,
++ * RECOMP_GUEST_LOCK=priority).
++ *
++ * A kernel source that waits or wakes on the host's objects for a guest
++ * thread defines XBOX_SCHED_HOST_CALLS before it includes this: its Win32
++ * calls then go through the scheduler, which has to know when a guest thread
++ * gives the CPU up and which one a signal makes ready. With the scheduler off
++ * they are the plain calls.
++ */
++#ifndef XBOX_GUEST_SCHED_H
++#define XBOX_GUEST_SCHED_H
++
++#include "kernel.h"
++
++/* kernel_guest_cpu.c's side */
++void xbox_SchedInit(void);
++int  xbox_SchedOn(void);
++void xbox_SchedJoin(void);
++void xbox_SchedPart(void);
++int  xbox_SchedHeld(void);
++int  xbox_SchedEnterCall(uint32_t ordinal);
++void xbox_SchedLeaveCall(void);
++void xbox_SchedBackEdge(void);
++void xbox_SchedLockBusy(void);
++void xbox_SchedReport(void);
++
++/* A guest thread's priority, as the title numbers it. fresh: a thread that
++ * has not started yet. */
++void xbox_SchedPriority(DWORD tid, int priority, int fresh);
++
++/* boost: the wake lifts the thread over its equals (an event does, a resume
++ * does not). */
++DWORD xbox_SchedWait(HANDLE h, DWORD ms, BOOL alertable, int boost);
++DWORD xbox_SchedWaitMultiple(DWORD n, const HANDLE *h, BOOL all, DWORD ms, BOOL alertable);
++DWORD xbox_SchedSleep(DWORD ms, BOOL alertable);
++void  xbox_SchedSignalled(HANDLE h, int boost);
++/* The caller waits for a transfer that is done already: on the console the
++ * disc is still at it, so the threads that are ready get their turn. */
++void  xbox_SchedDiscWait(void);
++/* 1 between an asynchronous read or write and the wait for it (kernel_thread.c) */
++int   xbox_GuestIoQueued(void);
++DWORD xbox_SchedSuspend(HANDLE th);
++DWORD xbox_SchedResume(HANDLE th);
++
++#ifdef XBOX_SCHED_HOST_CALLS
++static inline BOOL sched_set_event(HANDLE h)
++{
++    BOOL ok = SetEvent(h);
++    xbox_SchedSignalled(h, 1);
++    return ok;
++}
++static inline BOOL sched_pulse_event(HANDLE h)
++{
++    BOOL ok = PulseEvent(h);
++    xbox_SchedSignalled(h, 1);
++    return ok;
++}
++static inline BOOL sched_release_semaphore(HANDLE h, LONG n, LPLONG prev, int boost)
++{
++    BOOL ok = ReleaseSemaphore(h, n, prev);
++    xbox_SchedSignalled(h, boost);
++    return ok;
++}
++static inline BOOL sched_release_mutex(HANDLE h)
++{
++    BOOL ok = ReleaseMutex(h);
++    xbox_SchedSignalled(h, 1);
++    return ok;
++}
++#define WaitForSingleObject(h, ms)              xbox_SchedWait((h), (ms), FALSE, 1)
++#define WaitForSingleObjectEx(h, ms, a)         xbox_SchedWait((h), (ms), (a), 1)
++#define WaitForMultipleObjectsEx(n, h, l, ms, a) xbox_SchedWaitMultiple((n), (h), (l), (ms), (a))
++#define Sleep(ms)                               ((void)xbox_SchedSleep((ms), FALSE))
++#define SleepEx(ms, a)                          xbox_SchedSleep((ms), (a))
++#define SetEvent(h)                             sched_set_event(h)
++#define PulseEvent(h)                           sched_pulse_event(h)
++#define ReleaseSemaphore(h, n, p)               sched_release_semaphore((h), (n), (p), 1)
++#define ReleaseMutex(h)                         sched_release_mutex(h)
++#define SuspendThread(h)                        xbox_SchedSuspend(h)
++#define ResumeThread(h)                         xbox_SchedResume(h)
++#endif
++
++#endif
+diff --git a/src/kernel/kernel.h b/src/kernel/kernel.h
+index e119329..959fa91 100644
+--- a/src/kernel/kernel.h
++++ b/src/kernel/kernel.h
+@@ -881,6 +881,16 @@ typedef struct {
+ void     xbox_GuestCpuStatsGet(XboxGuestCpuStats *out, int reset);
+ void     xbox_GuestCpuReport(void);     /* the [GUEST] line, once per 600 vblanks */
+ 
++/* RECOMP_GUEST_LOCK=priority (kernel_guest_sched.c): the guest CPU goes to the
++ * highest-priority thread that is ready, as the console's did.
++ * xbox_GuestPause holds the whole guest at points where no host lock is held
++ * (on != 0; waits up to ms for that) and lets it go again: the number of guest
++ * threads held, or -1 when it could not (or the mode is off). A device model's
++ * thread puts its work between the two calls below, so it stands still too. */
++int      xbox_GuestPause(int on, unsigned ms);
++void     xbox_DeviceWorkBegin(void);
++void     xbox_DeviceWorkEnd(void);
++
+ /* ============================================================================
+  * Synchronization (kernel_sync.c)
+  * ============================================================================ */
+diff --git a/src/kernel/kernel_bridge.c b/src/kernel/kernel_bridge.c
+index 889a480..5d022df 100644
+--- a/src/kernel/kernel_bridge.c
++++ b/src/kernel/kernel_bridge.c
+@@ -45,6 +45,8 @@
+ #include <string.h>
+ #include <ctype.h>
+ #include <wctype.h>
++#define XBOX_SCHED_HOST_CALLS
++#include "guest_sched.h"   /* waits and wakes, with the guest CPU by priority */
+ 
+ /* Access to recompiled code registers. Per-thread: RECOMP_TLS comes from
+  * xbox_memory_layout.h and must match the definitions there -- a plain extern
+@@ -3724,7 +3726,9 @@ static void kernel_timer_loop_ns(void)
+ 
+         /* Wakeable: KeInsertQueueDpc ends it, so a DPC that no guest thread
+          * drains at a raise runs now rather than at the next edge. */
++        xbox_DeviceWorkEnd();
+         xbox_HostTimerSleepNs(wait);
++        xbox_DeviceWorkBegin();         /* (waits here while the guest is paused) */
+         kernel_vblank_tick_ns(xbox_HostNowNs(), &vbl_next);
+         busy = kernel_drain_dpcs(&ran);   /* deferred work, before due timers */
+         now_ms = kernel_timer_clock_ms();
+@@ -3780,6 +3784,7 @@ static DWORD WINAPI kernel_timer_thread(LPVOID unused)
+         g_fs_base = tib;
+     }
+ 
++    xbox_DeviceWorkBegin();
+     if (!kernel_timer_paced()) {
+         /* Neither the 60 Hz vblank nor the gate: the 10 ms tick, the
+          * vblank tick when RECOMP_VBLANK asks for it, DPCs before due
+@@ -3788,7 +3793,9 @@ static DWORD WINAPI kernel_timer_thread(LPVOID unused)
+             long long timer_due;
+             int ran;
+ 
++            xbox_DeviceWorkEnd();
+             Sleep(10);
++            xbox_DeviceWorkBegin();
+             kernel_vblank_tick();  /* the GPU's frame clock */
+             kernel_drain_dpcs(&ran);
+             kernel_fire_timers(kernel_timer_clock_ms(), &timer_due);
+diff --git a/src/kernel/kernel_file.c b/src/kernel/kernel_file.c
+index e9d974c..7bd74d9 100644
+--- a/src/kernel/kernel_file.c
++++ b/src/kernel/kernel_file.c
+@@ -29,6 +29,8 @@
+ #include <dirent.h>
+ #include <fnmatch.h>
+ #endif
++#define XBOX_SCHED_HOST_CALLS
++#include "guest_sched.h"   /* waits and wakes, with the guest CPU by priority */
+ 
+ /* Get the ANSI path from OBJECT_ATTRIBUTES (platform-independent). */
+ static const char* get_xbox_path(PXBOX_OBJECT_ATTRIBUTES ObjectAttributes)
+diff --git a/src/kernel/kernel_guest_cpu.c b/src/kernel/kernel_guest_cpu.c
+index 5253fd9..be7105a 100644
+--- a/src/kernel/kernel_guest_cpu.c
++++ b/src/kernel/kernel_guest_cpu.c
+@@ -45,8 +45,12 @@
+  *
+  * RECOMP_GUEST_QUANTUM (ms, default 4) is the quantum; RECOMP_GUEST_CPU_TRACE
+  * (ms) prints each turn held at least that long and where it ended.
++ *
++ * RECOMP_GUEST_LOCK=priority hands the CPU out by the title's priorities
++ * instead (kernel_guest_sched.c); the entry points below then go there.
+  */
+ #include "kernel.h"
++#include "guest_sched.h"
+ #include "platform/host_time.h"
+ #include <stdio.h>
+ #include <stdlib.h>
+@@ -75,6 +79,7 @@ static CRITICAL_SECTION s_lock;
+ static CONDITION_VARIABLE s_cv;
+ static INIT_ONCE s_once = INIT_ONCE_STATIC_INIT;
+ static int s_on;
++static int s_by_priority;                   /* RECOMP_GUEST_LOCK=priority */
+ static uint64_t s_trace_ns;                 /* RECOMP_GUEST_CPU_TRACE; 0 = off */
+ static uint64_t s_quantum_ns;               /* RECOMP_GUEST_QUANTUM */
+ 
+@@ -112,6 +117,13 @@ static void guest_cpu_config(void)
+     long qms = q && *q ? strtol(q, NULL, 0) : 4;
+ 
+     s_on = e && *e == '1';
++    if (e && !strcmp(e, "priority")) {
++        if (!s_by_priority) xbox_SchedInit();
++        s_by_priority = 1;
++        s_on = 1;
++        return;
++    }
++    s_by_priority = 0;
+     s_trace_ns = t ? (uint64_t)(*t ? strtoul(t, NULL, 0) : 1) * 1000000ull : 0;
+     s_quantum_ns = (uint64_t)(qms >= 0 ? qms : 4) * 1000000ull;   /* 0: hand over at every call */
+     if (s_on) {
+@@ -350,12 +362,18 @@ int xbox_OrdinalMayBlock(uint32_t ordinal)
+ void xbox_GuestCpuJoin(void)
+ {
+     t_guest = 1;
++    if (xbox_GuestCpuOn() && s_by_priority) {
++        xbox_SchedJoin();
++        return;
++    }
+     if (xbox_GuestCpuOn() && !t_held)
+         guest_cpu_acquire(0);
+ }
+ 
+ void xbox_GuestCpuPart(void)
+ {
++    if (s_by_priority)
++        xbox_SchedPart();
+     if (t_held)
+         guest_cpu_handoff(XBOX_GUEST_CPU_EXIT, 0);
+     t_guest = 0;
+@@ -363,7 +381,7 @@ void xbox_GuestCpuPart(void)
+ 
+ int xbox_GuestCpuHeld(void)
+ {
+-    return t_held;
++    return s_by_priority ? xbox_SchedHeld() : t_held;
+ }
+ 
+ int xbox_GuestCpuIsGuestThread(void)
+@@ -373,6 +391,8 @@ int xbox_GuestCpuIsGuestThread(void)
+ 
+ int xbox_GuestCpuRelease(int kind, uint32_t where)
+ {
++    if (s_by_priority)
++        return xbox_SchedEnterCall(kind == XBOX_GUEST_CPU_KERNEL ? where : 0);
+     if (!t_held)
+         return 0;
+     if (kind == XBOX_GUEST_CPU_KERNEL) {
+@@ -399,6 +419,10 @@ int xbox_GuestCpuRelease(int kind, uint32_t where)
+ 
+ void xbox_GuestCpuAcquire(void)
+ {
++    if (s_by_priority) {
++        xbox_SchedLeaveCall();
++        return;
++    }
+     if (!t_held && xbox_GuestCpuOn())
+         guest_cpu_acquire(1);
+ }
+@@ -410,6 +434,10 @@ void xbox_GuestCpuAcquire(void)
+ void xbox_GuestCpuBlocked(void)
+ {
+     xbox_GuestThreadResumesDue();   /* (the holder may be waiting for one) */
++    if (s_by_priority) {
++        xbox_SchedLockBusy();
++        return;
++    }
+     if (t_held || !t_guest || !s_waiting || !xbox_GuestCpuOn())
+         return;
+     EnterCriticalSection(&s_lock);
+@@ -426,6 +454,10 @@ void xbox_GuestCpuBlocked(void)
+  * it still waits. */
+ void xbox_GuestCpuPreempt(uint32_t va)
+ {
++    if (s_by_priority) {
++        xbox_SchedBackEdge();
++        return;
++    }
+     if (!t_held)
+         return;
+     if (!s_waiting || xbox_IrqlThisThreadBlocksDpcs()) {
+@@ -443,14 +475,23 @@ void xbox_GuestCpuPreempt(uint32_t va)
+  * call. 1 when this took it, for the leave. */
+ int xbox_GuestCpuEnterCallback(void)
+ {
+-    if (!t_guest || t_held || !xbox_GuestCpuOn())
++    if (!t_guest || xbox_GuestCpuHeld() || !xbox_GuestCpuOn())
+         return 0;
++    if (s_by_priority) {
++        xbox_SchedLeaveCall();          /* (guest code again, inside the call) */
++        return 1;
++    }
+     guest_cpu_acquire(1);
+     return 1;
+ }
+ 
+ void xbox_GuestCpuLeaveCallback(int took)
+ {
++    if (s_by_priority) {
++        if (took)
++            xbox_SchedEnterCall(0);
++        return;
++    }
+     if (took && t_held)
+         guest_cpu_soft_release(XBOX_GUEST_CPU_CALLBACK, 0, 0);
+ }
+@@ -495,6 +536,10 @@ void xbox_GuestCpuReport(void)
+ 
+     if (!xbox_GuestCpuOn())
+         return;
++    if (s_by_priority) {
++        xbox_SchedReport();
++        return;
++    }
+     xbox_GuestCpuStatsGet(&s, 1);
+     if (!s.turns && !s.releases)
+         return;
+diff --git a/src/kernel/kernel_guest_sched.c b/src/kernel/kernel_guest_sched.c
+new file mode 100644
+index 0000000..eddcd0f
+--- /dev/null
++++ b/src/kernel/kernel_guest_sched.c
+@@ -0,0 +1,693 @@
++/*
++ * kernel_guest_sched.c - the guest CPU given out by priority
++ * (RECOMP_GUEST_LOCK=priority).
++ *
++ * The console has one CPU and strict priorities: a thread runs only while
++ * every higher one waits, and a thread that is woken by a lower one runs
++ * before the lower one's next instruction. Titles count on both without
++ * saying so (Sonic Riders' file reader, +2, wakes the decompressor, -2, first
++ * and writes what it is to read after). Where the host has thread priorities
++ * a title's threads can be put on one core with priorities of their own
++ * (kernel_thread.c); an ordinary program on Linux has none, and even where
++ * it has them a busy PC bends them. So here the runtime keeps the order
++ * itself, and the host's scheduler only decides how fast it goes:
++ *
++ *  - Every guest thread is a host thread, but only one runs guest code at a
++ *    time, and it is always the one with the highest priority of those that
++ *    are ready. Equal ones take turns after a quantum (20 ms, the console's;
++ *    RECOMP_GUEST_QUANTUM).
++ *  - A thread gives the CPU up only where the console would switch: when it
++ *    really waits (a wait that is already satisfied, or a kernel call that
++ *    returns, isn't one), or at a kernel call or loop back edge
++ *    (RECOMP_BACK_EDGE) when a higher thread is ready; never at
++ *    DISPATCH_LEVEL.
++ *  - A wake counts at once. The host needs a moment to get a woken thread
++ *    going, on a busy PC many milliseconds, and the waker would run on in
++ *    the meantime. So the waker marks the thread ready itself (it knows
++ *    which one waits for the object it signals), and gives it the CPU before
++ *    it runs any more guest code. If the mark was wrong (another host thread
++ *    took the signal), the CPU is taken back after 100 ms.
++ *  - The increment of a wake is the console's: an event, a semaphore or a
++ *    mutant lifts the woken thread over equals until its quantum ends; a
++ *    resume, a timeout and a sleep's end don't.
++ *  - While paused (xbox_GuestPause) the CPU is given to nobody. Guest threads
++ *    then stand at a kernel call or a back edge, so none is stopped in the
++ *    middle of a host lock, as suspending them from outside could do.
++ *
++ * A kernel call that blocks without telling (not through the calls below)
++ * would keep the CPU: a thread that has waited for 200 ms while the same
++ * kernel call lasts takes it and says so in the log, once per call.
++ *
++ * Host threads that only run a guest callback (DPCs, device interrupts)
++ * don't take the CPU, as with RECOMP_GUEST_LOCK=1 (kernel_guest_cpu.c).
++ */
++#include "kernel.h"
++#include "guest_sched.h"
++#include "platform/host_time.h"
++#include <stdio.h>
++#include <stdlib.h>
++#include <string.h>
++
++enum { GS_OUT, GS_BLOCKED, GS_READY, GS_RUN };
++
++#define SLOTS 128
++#define WAITS 8
++#define POLL_MS 5                       /* a ready thread's own look */
++#define WRONG_MARK_NS  100000000ull     /* a granted thread that doesn't wake */
++#define DISC_WAIT_MS 20                 /* xbox_SchedDiscWait, at most */
++#define STUCK_CALL_NS  200000000ull     /* a kernel call that keeps the CPU */
++
++typedef struct {
++    DWORD tid;                          /* 0: free */
++    int state;
++    int prio;                           /* as the title set it */
++    int boost;                          /* 1 after a wake, until its quantum ends */
++    int suspended;                      /* NtSuspendThread by another thread */
++    int awake;                          /* its host thread runs (not in a host wait) */
++    long long seq;                      /* order among equals: lowest first */
++    uint64_t since;                     /* when it got the CPU */
++    HANDLE wait[WAITS];                 /* what it waits for; any one wakes it */
++    int waits;
++    CONDITION_VARIABLE cv;
++} gthread;
++
++static gthread s_thread[SLOTS];
++static CRITICAL_SECTION s_lock;
++static gthread *s_run;                  /* who has the CPU */
++static long long s_tail, s_front;       /* order numbers: next last, next first */
++static uint64_t s_quantum_ns = 20000000ull;
++static int s_ready;                     /* xbox_SchedInit ran */
++
++/* The running thread's id while it is in a kernel call that hasn't blocked
++ * (the CPU may be taken from it there), else 0. Changed without s_lock by
++ * the thread itself. */
++static volatile LONG s_in_call;
++static volatile LONG s_call_no;         /* counts such calls: tells a long one */
++static volatile LONG s_call_ordinal;
++static volatile LONG s_want;            /* the running thread should look */
++
++static volatile LONG s_paused;
++static volatile LONG s_device_busy;     /* device threads inside their work */
++static CONDITION_VARIABLE s_unpaused;
++
++static XBOX_THREAD_LOCAL gthread *t_me;
++static XBOX_THREAD_LOCAL int t_held;    /* running guest code */
++
++static volatile LONG s_switches, s_marks, s_wrong_marks, s_stuck;
++
++/* ── Under s_lock ────────────────────────────────────────── */
++
++static int key(const gthread *g) { return g->prio * 2 + g->boost; }
++
++static gthread *slot(DWORD tid, int make)
++{
++    int i;
++    gthread *f = NULL;
++    for (i = 0; i < SLOTS; i++) {
++        if (s_thread[i].tid == tid) return &s_thread[i];
++        if (!s_thread[i].tid && !f) f = &s_thread[i];
++    }
++    if (!make || !f) return NULL;
++    {
++        CONDITION_VARIABLE cv = f->cv;
++        memset(f, 0, sizeof *f);
++        f->cv = cv;
++    }
++    f->tid = tid;
++    return f;
++}
++
++static gthread *best_ready(void)
++{
++    int i;
++    gthread *b = NULL;
++    for (i = 0; i < SLOTS; i++) {
++        gthread *g = &s_thread[i];
++        if (!g->tid || g->state != GS_READY || g->suspended) continue;
++        if (!b || key(g) > key(b) || (key(g) == key(b) && g->seq < b->seq)) b = g;
++    }
++    return b;
++}
++
++static void ask(void)
++{
++    InterlockedExchange(&s_want, 1);
++    InterlockedExchange((volatile LONG *)&g_xbox_guest_cpu_preempt, 1);
++}
++
++static void unask(void)
++{
++    InterlockedExchange(&s_want, 0);
++    InterlockedExchange((volatile LONG *)&g_xbox_guest_cpu_preempt, 0);
++}
++
++static void make_ready(gthread *g, int boost, int first)
++{
++    g->state = GS_READY;
++    g->boost = boost;
++    g->waits = 0;
++    g->seq = first ? --s_front : ++s_tail;
++}
++
++/* Take the CPU from the running thread if it is in a kernel call. */
++static int take(int first)
++{
++    gthread *g = s_run;
++    if (InterlockedCompareExchange(&s_in_call, 0, (LONG)g->tid) != (LONG)g->tid)
++        return 0;
++    make_ready(g, first ? g->boost : 0, first);
++    s_run = NULL;
++    return 1;
++}
++
++/* The CPU to whom it belongs now. The running thread keeps it until it looks
++ * itself (ask) unless it is in a kernel call. */
++static void settle(void)
++{
++    gthread *b;
++
++    if (s_run) {
++        b = s_paused ? NULL : best_ready();
++        if (!s_paused && (!b || key(b) <= key(s_run)))
++            return;
++        if (!take(1)) {
++            ask();
++            return;
++        }
++    }
++    if (s_paused || !(b = best_ready()))
++        return;
++    b->state = GS_RUN;
++    b->since = xbox_HostNowNs();
++    s_run = b;
++    unask();
++    InterlockedIncrement(&s_switches);
++    WakeConditionVariable(&b->cv);
++}
++
++/* What a thread that waits for its turn looks after, every POLL_MS. */
++static void look(const gthread *me)
++{
++    static LONG seen_no;
++    static uint64_t seen_ns;
++    static uint32_t told[8];
++    uint64_t now = xbox_HostNowNs();
++
++    if (!s_run) {
++        settle();
++        return;
++    }
++    if (!s_run->awake) {
++        if (now - s_run->since < WRONG_MARK_NS) return;
++        InterlockedIncrement(&s_wrong_marks);
++        s_run->state = GS_BLOCKED;      /* it still waits after all */
++        s_run = NULL;
++        settle();
++        return;
++    }
++    if (s_in_call == (LONG)s_run->tid) {
++        uint32_t ord = (uint32_t)s_call_ordinal;
++        if (seen_no != s_call_no) {
++            seen_no = s_call_no;
++            seen_ns = now;
++        } else if (now - seen_ns >= STUCK_CALL_NS && !s_paused && take(0)) {
++            InterlockedIncrement(&s_stuck);
++            if (ord < 256 && !(told[ord / 32] & (1u << (ord % 32)))) {
++                told[ord / 32] |= 1u << (ord % 32);
++                fprintf(stderr, "  [GUEST] kernel call %u kept the CPU for 200 ms: it goes to the next"
++                                " thread\n", ord);
++                fflush(stderr);
++            }
++            settle();
++            return;
++        }
++    } else {
++        seen_ns = now;
++    }
++    if (now - s_run->since >= s_quantum_ns && me->prio >= s_run->prio)
++        ask();                          /* equals take turns */
++}
++
++/* The running thread looks: another one's turn? 1 when it gave the CPU up. */
++static int give_way(gthread *me)
++{
++    gthread *b = best_ready();
++    int spent = xbox_HostNowNs() - me->since >= s_quantum_ns;
++
++    if (spent) me->boost = 0;
++    if (!s_paused && (!b || key(b) < key(me) || (key(b) == key(me) && !spent))) {
++        unask();
++        return 0;
++    }
++    make_ready(me, me->boost, s_paused || key(b) > key(me));
++    s_run = NULL;
++    InterlockedExchange(&s_in_call, 0);
++    settle();
++    return 1;
++}
++
++/* Wait until the CPU is this thread's. */
++static void await_turn(gthread *me)
++{
++    me->awake = 1;
++    if (me->state == GS_BLOCKED || me->state == GS_OUT)
++        make_ready(me, 0, 0);
++    settle();
++    while (me->state != GS_RUN) {
++        SleepConditionVariableCS(&me->cv, &s_lock, POLL_MS);
++        if (me->state != GS_RUN)
++            look(me);
++    }
++    InterlockedCompareExchange(&s_in_call, 0, (LONG)me->tid);
++}
++
++/* The calling thread is about to wait on the host. */
++static void block(gthread *me, const HANDLE *h, int n)
++{
++    int i;
++    EnterCriticalSection(&s_lock);
++    if (me->state == GS_RUN && s_run == me) s_run = NULL;
++    InterlockedCompareExchange(&s_in_call, 0, (LONG)me->tid);
++    me->state = GS_BLOCKED;
++    me->awake = 0;
++    me->boost = 0;
++    me->waits = n <= WAITS ? n : 0;
++    for (i = 0; i < me->waits; i++) me->wait[i] = h[i];
++    settle();
++    LeaveCriticalSection(&s_lock);
++}
++
++/* and has waited. It is ready now, unless its waker already said so. */
++static void unblock(gthread *me, int boost)
++{
++    EnterCriticalSection(&s_lock);
++    me->awake = 1;
++    if (me->state == GS_BLOCKED) {
++        make_ready(me, boost, 0);
++        settle();
++    }
++    LeaveCriticalSection(&s_lock);
++}
++
++/* ── For kernel_guest_cpu.c ──────────────────────────────── */
++
++void xbox_SchedInit(void)
++{
++    const char *q = getenv("RECOMP_GUEST_QUANTUM");
++    int i;
++
++    InitializeCriticalSection(&s_lock);
++    InitializeConditionVariable(&s_unpaused);
++    for (i = 0; i < SLOTS; i++)
++        InitializeConditionVariable(&s_thread[i].cv);
++    if (q && *q && atoi(q) > 0) s_quantum_ns = (uint64_t)atoi(q) * 1000000ull;
++    s_ready = 1;
++    fprintf(stderr, "  [KERNEL] guest threads take turns by priority, one at a time, as on the"
++                    " console's CPU (%lu ms quantum)\n", (unsigned long)(s_quantum_ns / 1000000ull));
++    fflush(stderr);
++}
++
++int xbox_SchedOn(void) { return s_ready; }
++
++void xbox_SchedJoin(void)
++{
++    EnterCriticalSection(&s_lock);
++    t_me = slot(GetCurrentThreadId(), 1);
++    if (!t_me) {
++        fprintf(stderr, "  [GUEST] more than %d guest threads: one runs outside the order\n", SLOTS);
++    } else {
++        await_turn(t_me);
++        t_held = 1;
++    }
++    LeaveCriticalSection(&s_lock);
++}
++
++void xbox_SchedPart(void)
++{
++    int i, k;
++    gthread *me = t_me;
++
++    if (!me) return;
++    EnterCriticalSection(&s_lock);
++    if (s_run == me) s_run = NULL;
++    InterlockedCompareExchange(&s_in_call, 0, (LONG)me->tid);
++    /* whoever waits for this thread's end is ready now */
++    for (i = 0; i < SLOTS; i++) {
++        gthread *g = &s_thread[i];
++        if (!g->tid || g->state != GS_BLOCKED) continue;
++        for (k = 0; k < g->waits; k++)
++            if (GetThreadId(g->wait[k]) == me->tid) {
++                make_ready(g, 0, 0);
++                break;
++            }
++    }
++    me->state = GS_OUT;
++    me->tid = 0;
++    t_me = NULL;
++    t_held = 0;
++    settle();
++    LeaveCriticalSection(&s_lock);
++}
++
++int xbox_SchedHeld(void) { return t_held; }
++
++/* Into a kernel call. 1 when this thread ran guest code. */
++int xbox_SchedEnterCall(uint32_t ordinal)
++{
++    gthread *me = t_me;
++
++    if (!me || !t_held) return 0;
++    t_held = 0;
++    switch (ordinal) {
++    case 258:                           /* PsTerminateSystemThread: no return */
++        xbox_SchedPart();
++        return 1;
++    case 238:                           /* NtYieldExecution */
++        EnterCriticalSection(&s_lock);
++        if (best_ready() && s_run == me) {
++            make_ready(me, 0, 0);
++            s_run = NULL;
++            settle();
++        }
++        LeaveCriticalSection(&s_lock);
++        return 1;
++    case 219: case 236:                 /* NtReadFile, NtWriteFile */
++        /* An asynchronous one only queues the transfer: the thread goes on,
++         * and the wait for it gives the CPU up (xbox_SchedDiscWait). */
++        if (xbox_GuestIoQueued())
++            break;
++        block(me, NULL, 0);             /* the disc: the console's thread waits */
++        return 1;
++    case 220: case 237:                 /* NtReadFileScatter, NtWriteFileGather */
++        block(me, NULL, 0);
++        return 1;
++    case 129: case 130:                 /* KeRaiseIrqlToDpcLevel, KeRaiseIrqlToSynchLevel */
++    case 160: case 161:                 /* KfRaiseIrql, KfLowerIrql */
++        /* A thread that lost the CPU inside a raise would wait for its turn
++         * at DISPATCH_LEVEL, holding the one-CPU gate: no interrupt comes
++         * meanwhile, and a higher thread that spins until one does never
++         * ends. The console switches nobody there. */
++        return 1;
++    case 152: case 231:                 /* KeSuspendThread, NtSuspendThread */
++        /* A worker says it is done with a plain store and then parks itself.
++         * Taking the CPU from it here, between the two, lets a higher thread
++         * see the store and resume a worker that isn't parked yet: that wake
++         * is lost and the worker sleeps for good. On the console the gap is
++         * a few instructions; it must not become a point where switches
++         * collect. So it keeps the CPU until it has parked (block). */
++        return 1;
++    default:
++        break;
++    }
++    if (xbox_IrqlThisThreadBlocksDpcs())
++        return 1;                       /* no switch at DISPATCH_LEVEL */
++    s_call_ordinal = (LONG)ordinal;
++    InterlockedIncrement(&s_call_no);
++    InterlockedExchange(&s_in_call, (LONG)me->tid);
++    if (s_want) {
++        EnterCriticalSection(&s_lock);
++        settle();
++        LeaveCriticalSection(&s_lock);
++    }
++    return 1;
++}
++
++/* Back to guest code. */
++void xbox_SchedLeaveCall(void)
++{
++    gthread *me = t_me;
++    int mine;
++
++    if (!me || t_held) return;
++    mine = InterlockedCompareExchange(&s_in_call, 0, (LONG)me->tid) == (LONG)me->tid;
++    if (!mine || s_want) {
++        EnterCriticalSection(&s_lock);
++        if (me->state != GS_RUN)
++            await_turn(me);
++        else if (s_want && !xbox_IrqlThisThreadBlocksDpcs() && give_way(me))
++            await_turn(me);
++        me->awake = 1;
++        LeaveCriticalSection(&s_lock);
++    }
++    t_held = 1;
++}
++
++/* RECOMP_BACK_EDGE with the flag set. */
++void xbox_SchedBackEdge(void)
++{
++    gthread *me = t_me;
++
++    if (!me || !t_held)
++        return;     /* an interrupt or a DPC beside the running thread: the flag is meant for that one */
++    if (xbox_IrqlThisThreadBlocksDpcs()) {
++        /* (s_want stays: the kernel call that lowers the IRQL looks) */
++        InterlockedExchange((volatile LONG *)&g_xbox_guest_cpu_preempt, 0);
++        return;
++    }
++    EnterCriticalSection(&s_lock);
++    if (give_way(me))
++        await_turn(me);
++    LeaveCriticalSection(&s_lock);
++}
++
++/* About to wait for a host lock another guest thread may hold. */
++void xbox_SchedLockBusy(void)
++{
++    if (t_me && !t_held)
++        block(t_me, NULL, 0);
++}
++
++/* ── For kernel_thread.c ─────────────────────────────────── */
++
++void xbox_SchedPriority(DWORD tid, int priority, int fresh)
++{
++    gthread *g;
++
++    if (!s_ready || !tid) return;
++    EnterCriticalSection(&s_lock);
++    g = slot(tid, 1);
++    if (g) {
++        if (fresh && g != t_me) {       /* a new thread, not started yet */
++            g->state = GS_OUT;
++            g->suspended = 0;
++            g->boost = 0;
++        }
++        g->prio = priority < -16 ? -16 : priority > 16 ? 16 : priority;
++        settle();
++        if (s_run) ask();               /* the running one may have lowered itself */
++    }
++    LeaveCriticalSection(&s_lock);
++}
++
++/* ── The host calls the kernel waits and wakes with (guest_sched.h) ── */
++
++static int on_guest(void) { return t_me != NULL && !t_held; }
++
++DWORD xbox_SchedWait(HANDLE h, DWORD ms, BOOL alertable, int boost)
++{
++    DWORD r;
++
++    if (!on_guest()) return WaitForSingleObjectEx(h, ms, alertable);
++    r = WaitForSingleObjectEx(h, 0, alertable);
++    if (r != WAIT_TIMEOUT || !ms) return r;
++    block(t_me, &h, 1);
++    r = WaitForSingleObjectEx(h, ms, alertable);
++    unblock(t_me, r == WAIT_OBJECT_0 && boost);
++    return r;
++}
++
++DWORD xbox_SchedWaitMultiple(DWORD n, const HANDLE *h, BOOL all, DWORD ms, BOOL alertable)
++{
++    DWORD r;
++
++    if (!on_guest()) return WaitForMultipleObjectsEx(n, h, all, ms, alertable);
++    r = WaitForMultipleObjectsEx(n, h, all, 0, alertable);
++    if (r != WAIT_TIMEOUT || !ms) return r;
++    block(t_me, h, all && n > 1 ? 0 : (int)n);
++    r = WaitForMultipleObjectsEx(n, h, all, ms, alertable);
++    unblock(t_me, r != WAIT_TIMEOUT && r != WAIT_FAILED);
++    return r;
++}
++
++DWORD xbox_SchedSleep(DWORD ms, BOOL alertable)
++{
++    DWORD r;
++
++    if (!on_guest() || !ms) return SleepEx(ms, alertable);
++    block(t_me, NULL, 0);
++    r = SleepEx(ms, alertable);
++    unblock(t_me, 0);
++    return r;
++}
++
++void xbox_SchedDiscWait(void)
++{
++    int i, ran = 0;
++
++    if (!on_guest()) return;
++    block(t_me, NULL, 0);
++    /* Until the next thread has run for a millisecond: a busy PC may need a
++     * while to get it going, and handing the CPU back before that would give
++     * it nothing. Nobody ready: no time is lost. */
++    for (i = 0; i < DISC_WAIT_MS && ran < 2; i++) {
++        EnterCriticalSection(&s_lock);
++        ran = !s_run ? 2 : s_run->awake ? ran + 1 : 0;
++        LeaveCriticalSection(&s_lock);
++        if (ran < 2) SleepEx(1, FALSE);
++    }
++    unblock(t_me, 0);
++}
++
++/* h was signalled: the one guest thread that waits for it is ready, and runs
++ * before the caller goes on if it is higher. With several waiting only the
++ * host knows which one it woke: they come by themselves. */
++void xbox_SchedSignalled(HANDLE h, int boost)
++{
++    int i, k, n = 0;
++    gthread *g = NULL;
++
++    if (!s_ready || !h) return;
++    EnterCriticalSection(&s_lock);
++    for (i = 0; i < SLOTS && n < 2; i++) {
++        if (!s_thread[i].tid || s_thread[i].state != GS_BLOCKED) continue;
++        for (k = 0; k < s_thread[i].waits; k++)
++            if (s_thread[i].wait[k] == h) {
++                g = &s_thread[i];
++                n++;
++                break;
++            }
++    }
++    if (n == 1) {
++        InterlockedIncrement(&s_marks);
++        make_ready(g, boost, 0);
++        settle();
++    }
++    LeaveCriticalSection(&s_lock);
++}
++
++/* Another guest thread can't be running, so holding it is exact here: it just
++ * isn't given the CPU. */
++DWORD xbox_SchedSuspend(HANDLE th)
++{
++    gthread *g;
++    DWORD prev = (DWORD)-1, tid = GetThreadId(th);
++
++    if (!s_ready || !tid || tid == GetCurrentThreadId()) return SuspendThread(th);
++    EnterCriticalSection(&s_lock);
++    g = slot(tid, 0);
++    if (g && g->state != GS_OUT) {
++        prev = (DWORD)g->suspended++;
++        if (s_run == g && take(1)) settle();
++    }
++    LeaveCriticalSection(&s_lock);
++    return prev != (DWORD)-1 ? prev : SuspendThread(th);
++}
++
++DWORD xbox_SchedResume(HANDLE th)
++{
++    gthread *g;
++    DWORD prev = 0, tid;
++
++    if (!s_ready || !(tid = GetThreadId(th))) return ResumeThread(th);
++    EnterCriticalSection(&s_lock);
++    g = slot(tid, 0);
++    if (g && g->suspended) {
++        prev = (DWORD)g->suspended--;
++        settle();
++    }
++    LeaveCriticalSection(&s_lock);
++    if (prev) return prev;
++    prev = ResumeThread(th);
++    if (prev == 1) {
++        /* it starts: in the order from now on, not from when the host runs it */
++        EnterCriticalSection(&s_lock);
++        g = slot(tid, 0);
++        if (g && g->state == GS_OUT) {
++            make_ready(g, 0, 0);
++            g->awake = 0;
++            settle();
++        }
++        LeaveCriticalSection(&s_lock);
++    }
++    return prev;
++}
++
++/* ── Pause ───────────────────────────────────────────────── */
++
++/* A device model's thread (timer, USB, sound) around each piece of its work,
++ * and a guest thread around the work it does for a late one: none is done
++ * while paused. */
++void xbox_DeviceWorkBegin(void)
++{
++    for (;;) {
++        InterlockedIncrement(&s_device_busy);
++        if (!s_paused) return;
++        InterlockedDecrement(&s_device_busy);
++        EnterCriticalSection(&s_lock);
++        while (s_paused) {
++            if (t_me && s_run == t_me) {
++                /* A guest thread whose timed wait has just run out and that is
++                 * to catch up on the devices (xbox_DevicesCatchUp): the pause
++                 * waits for the CPU it was given at that moment. Looked at after
++                 * every sleep here: a pause that ends gives out the CPU, and the
++                 * next one may begin before this thread has woken up. */
++                InterlockedCompareExchange(&s_in_call, 0, (LONG)t_me->tid);
++                make_ready(t_me, t_me->boost, 1);
++                s_run = NULL;
++            }
++            SleepConditionVariableCS(&s_unpaused, &s_lock, 100);
++        }
++        LeaveCriticalSection(&s_lock);
++    }
++}
++
++void xbox_DeviceWorkEnd(void)
++{
++    InterlockedDecrement(&s_device_busy);
++}
++
++/* on: hold the guest; waits up to ms until it stands still. The guest threads
++ * held, or -1 when something still ran after that (it is let go again). */
++int xbox_GuestPause(int on, unsigned ms)
++{
++    uint64_t t0 = xbox_HostNowNs();
++    int i, n = 0, still = 0;
++
++    if (!s_ready) return -1;
++    EnterCriticalSection(&s_lock);
++    if (!on) {
++        InterlockedExchange(&s_paused, 0);
++        settle();
++        WakeAllConditionVariable(&s_unpaused);
++        LeaveCriticalSection(&s_lock);
++        return 0;
++    }
++    InterlockedExchange(&s_paused, 1);
++    settle();
++    LeaveCriticalSection(&s_lock);
++    while (!still && xbox_HostNowNs() - t0 < (uint64_t)ms * 1000000ull) {
++        EnterCriticalSection(&s_lock);
++        settle();
++        still = !s_run && !s_device_busy;
++        LeaveCriticalSection(&s_lock);
++        if (!still) Sleep(1);
++    }
++    if (!still) {
++        xbox_GuestPause(0, 0);
++        return -1;
++    }
++    EnterCriticalSection(&s_lock);
++    for (i = 0; i < SLOTS; i++)
++        if (s_thread[i].tid && s_thread[i].state != GS_OUT) n++;
++    LeaveCriticalSection(&s_lock);
++    return n;
++}
++
++void xbox_SchedReport(void)
++{
++    fprintf(stderr, "  [GUEST] turns %ld, wakes handed over %ld (%ld wrong), kernel calls that"
++                    " kept the CPU %ld\n",
++            (long)InterlockedExchange(&s_switches, 0), (long)InterlockedExchange(&s_marks, 0),
++            (long)InterlockedExchange(&s_wrong_marks, 0), (long)InterlockedExchange(&s_stuck, 0));
++    fflush(stderr);
++}
+diff --git a/src/kernel/kernel_hal.c b/src/kernel/kernel_hal.c
+index da30a1f..7930616 100644
+--- a/src/kernel/kernel_hal.c
++++ b/src/kernel/kernel_hal.c
+@@ -738,6 +738,7 @@ int xbox_DevicesCatchUp(unsigned mark)
+     if (!xbox_IrqSafePointsOn() || !xbox_DpcOnRaise() || !t_guest_thread
+         || t_gate_depth || t_in_dpc || t_in_isr || g_current_irql >= DISPATCH_LEVEL)
+         return 0;
++    xbox_DeviceWorkBegin();             /* (before any lock: none is held while paused) */
+     xbox_DispatchGateEnterPolling();
+     if (s_late_catch_up && s_late_catch_up(mark)) {
+         s_irq_post_ns[s_late_line] = xbox_HostNowNs();
+@@ -750,6 +751,7 @@ int xbox_DevicesCatchUp(unsigned mark)
+     }
+     gate_leave_raw();
+     irq_release_point();
++    xbox_DeviceWorkEnd();
+     return ran;
+ }
+ 
+diff --git a/src/kernel/kernel_rtl.c b/src/kernel/kernel_rtl.c
+index 26a3a67..5d7ad63 100644
+--- a/src/kernel/kernel_rtl.c
++++ b/src/kernel/kernel_rtl.c
+@@ -16,6 +16,8 @@
+ #include <stdarg.h>
+ #include <string.h>
+ #include <ctype.h>
++#define XBOX_SCHED_HOST_CALLS
++#include "guest_sched.h"   /* waits and wakes, with the guest CPU by priority */
+ 
+ /* ============================================================================
+  * String Initialization
+diff --git a/src/kernel/kernel_sync.c b/src/kernel/kernel_sync.c
+index b2a6c8e..70c83fd 100644
+--- a/src/kernel/kernel_sync.c
++++ b/src/kernel/kernel_sync.c
+@@ -18,6 +18,8 @@
+ #include <stdio.h>
+ #include <stdlib.h>
+ #include <string.h>
++#define XBOX_SCHED_HOST_CALLS
++#include "guest_sched.h"   /* waits and wakes, with the guest CPU by priority */
+ 
+ /* ============================================================================
+  * Helper: Convert NT 100ns interval to Win32 milliseconds
+diff --git a/src/kernel/kernel_thread.c b/src/kernel/kernel_thread.c
+index 9e102ec..a83772c 100644
+--- a/src/kernel/kernel_thread.c
++++ b/src/kernel/kernel_thread.c
+@@ -16,6 +16,8 @@
+ #include <stdio.h>
+ #include <stdlib.h>
+ #include <string.h>
++#define XBOX_SCHED_HOST_CALLS
++#include "guest_sched.h"   /* waits and wakes, with the guest CPU by priority */
+ 
+ /* ============================================================================
+  * Thread Start Wrapper
+@@ -280,6 +282,11 @@ static int guest_band_granted(void)
+ 
+ static int guest_priority_to_host(LONG increment)
+ {
++    /* Given out by priority, the guest CPU keeps the order itself. A lower
++     * thread that has it must then run as fast as any: ranked below the host's
++     * other threads, on a busy PC it would hold the CPU and get nowhere. */
++    if (xbox_GuestCpuOn() && xbox_SchedOn())
++        return THREAD_PRIORITY_NORMAL;
+     if (guest_band_granted()) {
+         if (increment <= -15)       return THREAD_PRIORITY_NORMAL;
+         else if (increment < 0)     return THREAD_PRIORITY_ABOVE_NORMAL;
+@@ -386,7 +393,7 @@ static void let_run(int s, HANDLE thread)
+     }
+     if (s_thread[s].parked) {
+         s_thread[s].parked = 0;
+-        ReleaseSemaphore(s_thread[s].sem, 1, NULL);
++        sched_release_semaphore(s_thread[s].sem, 1, NULL, 0);   /* (a resume: no boost) */
+     }
+     forget_kept(s);
+ }
+@@ -407,6 +414,7 @@ void xbox_GuestThreadInit(HANDLE thread)
+     thread_slot(GetThreadId(thread), 1);
+     ReleaseSRWLockExclusive(&s_thread_lock);
+     SetThreadPriority(thread, guest_priority_to_host(0));
++    xbox_SchedPriority(GetThreadId(thread), 0, 1);
+ }
+ 
+ /* The title created it suspended: the host holds it, and its count is 1. */
+@@ -468,6 +476,7 @@ LONG __stdcall xbox_KeSetBasePriorityThread(PVOID Thread, LONG Increment)
+             && s_thread[s].priority >= guest_priority_of(s_thread[s].kept_by))
+             let_run(s, NULL);
+     ReleaseSRWLockExclusive(&s_thread_lock);
++    xbox_SchedPriority(GetThreadId(hThread), Increment, 0);
+ 
+     xbox_log(XBOX_LOG_DEBUG, XBOX_LOG_THREAD,
+         "KeSetBasePriorityThread: thread=%p, increment=%d (win32=%d), prev=%d",
+@@ -697,7 +706,7 @@ NTSTATUS __stdcall xbox_NtSuspendThread(
+             }
+         }
+         if (sem)
+-            WaitForSingleObject(sem, INFINITE);
++            xbox_SchedWait(sem, INFINITE, FALSE, 0);
+     } else {
+         /* No slot left, or it has ended: the host's own suspend. That returns
+          * the count before, or (DWORD)-1 on failure, which must become an
+@@ -757,10 +766,17 @@ void xbox_GuestIoStarted(void)
+     t_io_started = 1;
+ }
+ 
++int xbox_GuestIoQueued(void)
++{
++    return t_io_started;
++}
++
+ void xbox_GuestIoWaited(void)
+ {
+-    if (t_io_started)
++    if (t_io_started) {
+         xbox_GuestThreadResumesDue();
++        xbox_SchedDiscWait();
++    }
+ }
+ 
+ void xbox_GuestThreadResumesDue(void)
+diff --git a/src/platform/win32_compat.c b/src/platform/win32_compat.c
+index da4a002..533f328 100644
+--- a/src/platform/win32_compat.c
++++ b/src/platform/win32_compat.c
+@@ -271,6 +271,8 @@ typedef struct w32_object {
+     /* event */
+     int             signaled;
+     int             manual_reset;
++    int             waiters;        /* threads inside wait_single */
++    int             pulses;         /* wakes a PulseEvent gave them, not taken yet */
+ 
+     /* semaphore */
+     long            sem_count;
+@@ -748,11 +750,18 @@ static DWORD wait_single(w32_object *o, DWORD ms)
+ 
+     pthread_mutex_lock(&o->lock);
+     DWORD result = WAIT_OBJECT_0;
++    int counted = 0, pulsed = 0;
+ 
+     for (;;) {
+         int ready = 0;
+         switch (o->kind) {
+-        case K_EVENT:  ready = o->signaled; break;
++        case K_EVENT:
++            ready = o->signaled;
++            if (!ready && counted && o->pulses > 0) {
++                o->pulses--;            /* a pulse, for those that waited then */
++                pulsed = ready = 1;
++            }
++            break;
+         case K_THREAD: ready = o->exited;   break;
+         case K_SEM:    ready = (o->sem_count > 0); break;
+         case K_MUTEX:
+@@ -762,6 +771,10 @@ static DWORD wait_single(w32_object *o, DWORD ms)
+         default:       ready = 1; break;
+         }
+         if (ready) break;
++        if (!counted && o->kind == K_EVENT) {
++            o->waiters++;
++            counted = 1;
++        }
+ 
+         /* An armed timer has its own deadline. Waiting on the caller's alone
+          * would sleep straight past the due time, so take whichever comes
+@@ -782,7 +795,7 @@ static DWORD wait_single(w32_object *o, DWORD ms)
+ 
+     if (result == WAIT_OBJECT_0) {
+         switch (o->kind) {
+-        case K_EVENT: if (!o->manual_reset) o->signaled = 0; break;
++        case K_EVENT: if (!o->manual_reset && !pulsed) o->signaled = 0; break;
+         case K_WAITABLE_TIMER:
+             if (!o->waitable_manual_reset && o->waitable_period_ms > 0) {
+                 /* Periodic synchronization timer: the next expiry is one
+@@ -805,6 +818,10 @@ static DWORD wait_single(w32_object *o, DWORD ms)
+         default: break;
+         }
+     }
++    if (counted) {
++        o->waiters--;
++        if (o->pulses > o->waiters) o->pulses = o->waiters;   /* (one timed out) */
++    }
+     pthread_mutex_unlock(&o->lock);
+     return result;
+ }
+@@ -846,10 +863,37 @@ static int wait_handle_ok(HANDLE h)
+     return obj_from_handle(h) != NULL;
+ }
+ 
++/* A multi-object wait as a waiter of each of its events (by = 1), or no more
++ * (-1). */
++static void multi_wait_count(DWORD count, const HANDLE *handles, int by)
++{
++    for (DWORD i = 0; i < count; i++) {
++        w32_object *o = obj_from_handle(handles[i]);
++        if (!o || o->kind != K_EVENT) continue;
++        pthread_mutex_lock(&o->lock);
++        o->waiters += by;
++        if (o->pulses > o->waiters) o->pulses = o->waiters;
++        pthread_mutex_unlock(&o->lock);
++    }
++}
++
++static int take_pulse(HANDLE h)
++{
++    w32_object *o = obj_from_handle(h);
++    int got;
++    if (!o || o->kind != K_EVENT) return 0;
++    pthread_mutex_lock(&o->lock);
++    got = o->pulses > 0;
++    if (got) o->pulses--;
++    pthread_mutex_unlock(&o->lock);
++    return got;
++}
++
+ DWORD WaitForMultipleObjectsEx(DWORD count, const HANDLE *handles, BOOL waitAll,
+                                DWORD ms, BOOL alertable)
+ {
+     struct timespec ts;
++    DWORD result = WAIT_TIMEOUT;
+     int timed = (ms != INFINITE);
+     DWORD k;
+ 
+@@ -866,10 +910,14 @@ DWORD WaitForMultipleObjectsEx(DWORD count, const HANDLE *handles, BOOL waitAll,
+             { SetLastError(ERROR_INVALID_HANDLE); return WAIT_FAILED; }
+ 
+     if (timed) deadline_from_ms(ms, &ts);
++    /* Between two looks a PulseEvent finds these waits too (o->pulses). */
++    if (!waitAll) multi_wait_count(count, handles, 1);
+ 
+     for (;;) {
+-        if (alertable && drain_apcs() > 0)
+-            return WAIT_IO_COMPLETION;
++        if (alertable && drain_apcs() > 0) {
++            result = WAIT_IO_COMPLETION;
++            break;
++        }
+ 
+         if (waitAll) {
+             DWORD got = 0;
+@@ -877,20 +925,30 @@ DWORD WaitForMultipleObjectsEx(DWORD count, const HANDLE *handles, BOOL waitAll,
+                 if (WaitForSingleObject(handles[i], 0) == WAIT_OBJECT_0) got++;
+             if (got == count) return WAIT_OBJECT_0;
+         } else {
+-            for (DWORD i = 0; i < count; i++)
+-                if (WaitForSingleObject(handles[i], 0) == WAIT_OBJECT_0)
+-                    return WAIT_OBJECT_0 + i;
++            DWORD i;
++            for (i = 0; i < count; i++)
++                if (WaitForSingleObject(handles[i], 0) == WAIT_OBJECT_0 ||
++                    take_pulse(handles[i]))
++                    break;
++            if (i < count) {
++                result = WAIT_OBJECT_0 + i;
++                break;
++            }
+         }
+ 
+         if (timed) {
+             struct timespec now;
+             clock_gettime(CLOCK_REALTIME, &now);
+             if (now.tv_sec > ts.tv_sec ||
+-                (now.tv_sec == ts.tv_sec && now.tv_nsec >= ts.tv_nsec))
+-                return WAIT_TIMEOUT;
++                (now.tv_sec == ts.tv_sec && now.tv_nsec >= ts.tv_nsec)) {
++                result = WAIT_TIMEOUT;
++                break;
++            }
+         }
+         usleep(1000);
+     }
++    if (!waitAll) multi_wait_count(count, handles, -1);
++    return result;
+ }
+ 
+ /* ===================================================================== */
+@@ -937,9 +995,15 @@ BOOL PulseEvent(HANDLE h)
+     w32_object *o = obj_from_handle(h);
+     if (!o || o->kind != K_EVENT) return FALSE;
+     pthread_mutex_lock(&o->lock);
+-    o->signaled = 1;
+-    pthread_cond_broadcast(&o->cond);
++    /* Those waiting now are released (all, or one for an auto-reset event)
++     * and the event ends up not signalled. Setting and clearing the flag
++     * under the lock released nobody: a waiter only looks at it afterwards. */
++    if (o->manual_reset)
++        o->pulses = o->waiters;
++    else if (o->pulses < o->waiters)
++        o->pulses++;
+     o->signaled = 0;
++    pthread_cond_broadcast(&o->cond);
+     pthread_mutex_unlock(&o->lock);
+     return TRUE;
+ }
+diff --git a/src/usb/ohci.c b/src/usb/ohci.c
+index c391c50..e34ee8b 100644
+--- a/src/usb/ohci.c
++++ b/src/usb/ohci.c
+@@ -1248,19 +1248,24 @@ static DWORD WINAPI ohci_thread(LPVOID unused)
+         g_fs_base = tib;
+     }
+ 
++    xbox_DeviceWorkBegin();
+     for (;;) {
+         OhciController *hc = &s_hc[s_device_hc];
+         uint32_t control, enable, status;
+ 
++        xbox_DeviceWorkEnd();
+         Sleep(OHCI_TICK_MS);
++        xbox_DeviceWorkBegin();             /* (waits here while the guest is paused) */
+         control = hc->reg[HcControl / 4];
+         enable  = hc->reg[HcInterruptEnable / 4];
+ 
+         /* Operational is HCFS == 10b in bits 7:6. Interrupting a controller
+          * the driver has not started yet is not a test of anything. */
+         if ((control & 0xC0u) != 0x80u) {
+-            if (++waited > 1500)              /* 30 s and it never started */
++            if (++waited > 1500) {            /* 30 s and it never started */
++                xbox_DeviceWorkEnd();
+                 break;
++            }
+             continue;
+         }
+         if (!(enable & INTR_MIE))

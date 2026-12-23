@@ -47,10 +47,10 @@ what an Xbox or Xbox 360 game's library is built with on the player's PC (tools/
                            llvm-mingw-LICENSE.txt, DirectX-Headers-LICENSE.txt, cmake/, ninja-LICENSE.txt,
                            README-build-kit.txt
 
---cores-build with --platform linux (tools/package_linux_hub.sh): the Xbox 360 part only (the original
-Xbox core isn't built on Linux yet): cores/x360/ with sdk/ (ReXGlue's SDK as the Linux build made
+--cores-build with --platform linux (tools/package_linux_hub.sh): the same without the MinGW-w64
+toolchain, CMake and Ninja: cores/x360/ with sdk/ (ReXGlue's SDK as the Linux build made
 it: lib/ with its .so files and static libraries, bin/rexglue, include/, licenses/), its licences
-and the kit's stamp over them. No xboxrecomp and no capstone (they are the original Xbox's). The
+and the kit's stamp over them; cores/xbox/ with the patched xboxrecomp source, and capstone. The
 player's PC needs CMake, Ninja and a C++ library (the g++ package) for the build (tools/build_xbox_code.py);
 Windows players need nothing (the kit brings it all, above).
 
@@ -232,7 +232,7 @@ def stage_cores(dest, cores_build, platform='windows', ndk=None, android_toolcha
     also the MinGW-w64 toolchain, cache: fetch_toolchain.py's folder). Returns the number of files."""
     import build_xbox_code
     windows = platform == 'windows'
-    consoles = ('x360', 'xbox') if windows else ('x360',)   # (the original Xbox isn't built on Linux yet)
+    consoles = ('x360',) if platform == 'android' else ('x360', 'xbox')   # (the original Xbox isn't on Android yet)
     n = 0
     stamp_parts = []
     # the cores' own CMake projects as committed (their sources, templates, patches, licences)
@@ -288,7 +288,7 @@ def stage_cores(dest, cores_build, platform='windows', ndk=None, android_toolcha
             f.write('\n'.join(tops) + '\n')
         n += stage_android_build_tools(dest, ndk, android_toolchain, stamp_parts)
     # the patched toolkits' sources: xboxrecomp's for the build, both stamps for the kit's stamp
-    for key in (('rexglue', 'xboxrecomp') if windows else ('rexglue',)):
+    for key in (('rexglue', 'xboxrecomp') if 'xbox' in consoles else ('rexglue',)):
         d = subprocess.run([sys.executable, os.path.join(TOOLS, 'fetch_cores.py'), '--print-dir', key],
                            capture_output=True, text=True).stdout.strip()
         mark = os.path.join(d, '.recomparch-source')
@@ -343,7 +343,7 @@ def stage_cores(dest, cores_build, platform='windows', ndk=None, android_toolcha
             copy_file(os.path.join(sdk, 'bin', f), os.path.join(dest, 'licenses', 'rexglue', f))
     if os.path.exists(os.path.join(sdk, 'LICENSE')):
         copy_file(os.path.join(sdk, 'LICENSE'), os.path.join(dest, 'licenses', 'rexglue', 'LICENSE.txt'))
-    if not windows:
+    if 'xbox' not in consoles:
         stamp = build_xbox_code.write_kit_stamp(dest, stamp_parts)
         print(f'{n} Xbox 360 build kit files in {dest}/cores (kit stamp {stamp})')
         return n
@@ -353,10 +353,14 @@ def stage_cores(dest, cores_build, platform='windows', ndk=None, android_toolcha
     if not os.path.exists(os.path.join(vk, 'include', 'vulkan', 'vulkan_core.h')):
         sys.exit(f'stage_build_kit: no Vulkan headers in {vk} (the program\'s build folder has them)')
     n += stage_vulkan_headers(vk, dest, stamp_parts)
-    # capstone for xboxrecomp's pipeline, in the kit's Python's own folder (its ._pth lists it)
+    # capstone for xboxrecomp's pipeline, in the kit's Python's own folder (Windows: its ._pth lists
+    # it; Linux: tools/build_xbox_code.py names it)
     cap = find_capstone()
     if not cap or not os.path.exists(os.path.join(cap, '__init__.py')):
-        sys.exit('stage_build_kit: no Python here has capstone (pip install capstone), which the Xbox build needs')
+        sys.exit('stage_build_kit: no Python here has capstone (pip install capstone, or RECOMP_CAPSTONE_DIR=<its '
+                 'folder>), which the Xbox build needs')
+    if not glob.glob(os.path.join(cap, 'lib', '*.dll' if windows else '*.so*')):
+        sys.exit(f'stage_build_kit: the capstone in {cap} has no library for {platform}')
     cap_dest = os.path.join(dest, 'python', 'capstone')
     for root, dirs, files in os.walk(cap):
         dirs[:] = [x for x in dirs if x not in ('__pycache__', 'include')]

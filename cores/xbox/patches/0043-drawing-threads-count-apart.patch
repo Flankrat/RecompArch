@@ -1,0 +1,254 @@
+RecompArch patch to xboxrecomp 0.18.0 (github.com/sp00nznet/xboxrecomp, MIT), applied by
+cores/xbox/CMakeLists.txt after 0042. Software drawing: put_pixel counted every pixel in two fields
+of the GPU state that all drawing threads read for each pixel, and the workers' own counters lay side
+by side, so up to 16 threads passed the same cache lines around. Each thread now counts in its own
+variable and hands the numbers over after its run. The picture is the same; the counts are now exact.
+
+diff --git a/src/kernel/nv2a_pb_exec.c b/src/kernel/nv2a_pb_exec.c
+index 3498ac4..00bbb92 100644
+--- a/src/kernel/nv2a_pb_exec.c
++++ b/src/kernel/nv2a_pb_exec.c
+@@ -1545,7 +1545,14 @@ static void blend_factor(uint32_t f, const float s[4], const float d[4],
+     }
+ }
+ 
+-static void put_pixel(uint8_t *mem, uint32_t bpp, int x, int y, uint32_t argb)
++/* The pixels a run wrote and the brightest one, for the report. Each drawing
++ * thread counts in memory of its own: these once were two fields of s_gpu, and
++ * every pixel of every thread then waited for the cache line they share with
++ * the state all threads read. */
++typedef struct { uint64_t written; uint32_t max; } PixelCount;
++
++static void put_pixel(uint8_t *mem, uint32_t bpp, int x, int y, uint32_t argb,
++                      PixelCount *pc)
+ {
+     uint8_t *row;
+     size_t xi;
+@@ -1560,9 +1567,9 @@ static void put_pixel(uint8_t *mem, uint32_t bpp, int x, int y, uint32_t argb)
+     if (s_swz_on && ((uint32_t)x >> ((s_gpu.format >> 16) & 0xF)
+                      || (uint32_t)y >> ((s_gpu.format >> 24) & 0xF)))
+         return;
+-    s_gpu.pixels++;
+-    if ((argb & 0x00FFFFFFu) > (s_gpu.pixel_max & 0x00FFFFFFu))
+-        s_gpu.pixel_max = argb;
++    pc->written++;
++    if ((argb & 0x00FFFFFFu) > (pc->max & 0x00FFFFFFu))
++        pc->max = argb;
+     xi = surface_index(x, y, &row);
+ 
+     /* Blending, with the GL factor set and equations the NV2A takes.
+@@ -1625,6 +1632,14 @@ static void put_pixel(uint8_t *mem, uint32_t bpp, int x, int y, uint32_t argb)
+     }
+ }
+ 
++/* Adds a run's counts to the report's; on the executor thread only. */
++static void pixels_done(const PixelCount *pc)
++{
++    s_gpu.pixels += pc->written;
++    if ((pc->max & 0x00FFFFFFu) > (s_gpu.pixel_max & 0x00FFFFFFu))
++        s_gpu.pixel_max = pc->max;
++}
++
+ /* Texture filtering for the CPU rasteriser. Both switches are per-title
+  * opt-ins: off, the default, keeps the nearest texel for every title.
+  *
+@@ -1783,6 +1798,7 @@ static void raster_triangle(const float a[2], const float b[2],
+         return;
+     }
+ 
++    PixelCount pc = {0, 0};
+     for (y = miny; y < maxy; y++) {
+         for (x = minx; x < maxx; x++) {
+             float px = (float)x + 0.5f, py = (float)y + 0.5f;
+@@ -1812,22 +1828,23 @@ static void raster_triangle(const float a[2], const float b[2],
+                                             sv + tap_start[1] + (float)i * tap_step[1], acc))
+                             break;
+                     if (i == taps) {
+-                        put_pixel(mem, bpp, x, y, filter_result(acc, taps));
++                        put_pixel(mem, bpp, x, y, filter_result(acc, taps), &pc);
+                         continue;
+                     }
+-                    put_pixel(mem, bpp, x, y, argb);
++                    put_pixel(mem, bpp, x, y, argb, &pc);
+                     continue;
+                 }
+                 if (su < 0.0f) su = 0.0f;
+                 if (sv < 0.0f) sv = 0.0f;
+                 if (sample_texture((uint32_t)su, (uint32_t)sv, &texel)) {
+-                    put_pixel(mem, bpp, x, y, texel);
++                    put_pixel(mem, bpp, x, y, texel, &pc);
+                     continue;
+                 }
+             }
+-            put_pixel(mem, bpp, x, y, argb);
++            put_pixel(mem, bpp, x, y, argb, &pc);
+         }
+     }
++    pixels_done(&pc);
+     s_gpu.tris_drawn++;
+     note_drawn();
+ }
+@@ -2806,7 +2823,7 @@ typedef struct {
+     int minx, maxx, miny, maxy, use_rc, textured;
+ } XfTri;
+ 
+-typedef struct { uint64_t depth_fail, pixels; uint32_t zpass; } XfCount;
++typedef struct { uint64_t depth_fail, pixels; uint32_t zpass; PixelCount pc; } XfCount;
+ 
+ /* Perspective-correct 1/w at the barycentrics (l0, l1, l2) moved one pixel
+  * right (axis 0) or down (axis 1), and the matching barycentrics. */
+@@ -2989,7 +3006,7 @@ static void xf_rows(const XfTri *T, int y0, int step, XfCount *cnt)
+                     continue;              /* colour writes off: depth only */
+                 cnt->pixels++;
+             }
+-            put_pixel(T->mem, T->bpp, x, y, argb);
++            put_pixel(T->mem, T->bpp, x, y, argb, &cnt->pc);
+         }
+     }
+ }
+@@ -3004,8 +3021,9 @@ static void xf_rows(const XfTri *T, int y0, int step, XfCount *cnt)
+  * executor thread, where waking workers would cost more than it saves.
+  * RECOMP_RASTER_THREADS=<n> sets the count (1 = off); the default leaves a
+  * few cores for the title and the host.
+- * ponytail: s_gpu.pixels/pixel_max in put_pixel are unsynchronised stats and
+- * may undercount; nothing depends on them. */
++ * Every thread counts in a variable of its own and hands the counts over at the
++ * end of a run (counters next to each other in memory cost more than the
++ * drawing). */
+ #define NV_RASTER_MAX_THREADS 16
+ #define NV_RASTER_MT_MIN_PIXELS 8192
+ 
+@@ -3022,6 +3040,16 @@ static void xf_rows_owned(const XfTri *tris, int ntris, int k, int n,
+     }
+ }
+ 
++static void xf_count_add(XfCount *total, const XfCount *c)
++{
++    total->depth_fail += c->depth_fail;
++    total->pixels += c->pixels;
++    total->zpass += c->zpass;
++    total->pc.written += c->pc.written;
++    if ((c->pc.max & 0x00FFFFFFu) > (total->pc.max & 0x00FFFFFFu))
++        total->pc.max = c->pc.max;
++}
++
+ /* Workers that actually drew in the most recent batch, and the configured
+  * pool size. Diagnostics, and the only way a test can tell a pool that ran
+  * from a pool that was merely created -- tests/nv2a_raster_posix_pool. */
+@@ -3043,8 +3071,11 @@ static DWORD WINAPI raster_worker(LPVOID arg)
+     int k = (int)(intptr_t)arg;
+     for (;;) {
+         WaitForSingleObject(s_pool.start[k], INFINITE);
+-        memset(&s_pool.cnt[k], 0, sizeof s_pool.cnt[k]);
+-        xf_rows_owned(s_pool.tris, s_pool.ntris, k, s_pool.n, &s_pool.cnt[k]);
++        {
++            XfCount mine = {0};
++            xf_rows_owned(s_pool.tris, s_pool.ntris, k, s_pool.n, &mine);
++            s_pool.cnt[k] = mine;
++        }
+         if (InterlockedDecrement(&s_pool.pending) == 0)
+             SetEvent(s_pool.done);
+     }
+@@ -3092,20 +3123,16 @@ static void xf_rows_parallel(const XfTri *T, int ntris, long px,
+     for (k = 0; k < n - 1; k++)
+         SetEvent(s_pool.start[k]);
+     {
+-        XfCount mine = {0, 0, 0};
++        XfCount mine = {0};
+         xf_rows_owned(T, ntris, n - 1, n, &mine);
+         WaitForSingleObject(s_pool.done, INFINITE);
+-        total->depth_fail += mine.depth_fail;
+-        total->pixels += mine.pixels;
+-        total->zpass += mine.zpass;
++        xf_count_add(total, &mine);
+     }
+     {
+         int ran = 1;                          /* the caller always draws */
+         for (k = 0; k < n - 1; k++) {
+             if (s_pool.cnt[k].pixels) ran++;
+-            total->depth_fail += s_pool.cnt[k].depth_fail;
+-            total->pixels += s_pool.cnt[k].pixels;
+-            total->zpass += s_pool.cnt[k].zpass;
++            xf_count_add(total, &s_pool.cnt[k]);
+         }
+         s_raster_last_workers = ran;
+     }
+@@ -3138,8 +3165,11 @@ static void *raster_worker(void *arg)
+         seen = s_pool.generation;
+         pthread_mutex_unlock(&s_pool.lock);
+ 
+-        memset(&s_pool.cnt[k], 0, sizeof s_pool.cnt[k]);
+-        xf_rows_owned(s_pool.tris, s_pool.ntris, k, s_pool.n, &s_pool.cnt[k]);
++        {
++            XfCount mine = {0};
++            xf_rows_owned(s_pool.tris, s_pool.ntris, k, s_pool.n, &mine);
++            s_pool.cnt[k] = mine;
++        }
+ 
+         pthread_mutex_lock(&s_pool.lock);
+         if (--s_pool.pending == 0)
+@@ -3205,24 +3235,20 @@ static void xf_rows_parallel(const XfTri *T, int ntris, long px,
+     pthread_mutex_unlock(&s_pool.lock);
+ 
+     {
+-        XfCount mine = {0, 0, 0};
++        XfCount mine = {0};
+         xf_rows_owned(T, ntris, n - 1, n, &mine);   /* the caller's share */
+         pthread_mutex_lock(&s_pool.lock);
+         while (s_pool.pending != 0)
+             pthread_cond_wait(&s_pool.done, &s_pool.lock);
+         pthread_mutex_unlock(&s_pool.lock);
+-        total->depth_fail += mine.depth_fail;
+-        total->pixels += mine.pixels;
+-        total->zpass += mine.zpass;
++        xf_count_add(total, &mine);
+     }
+ 
+     {
+         int ran = 1;                          /* the caller always draws */
+         for (k = 0; k < n - 1; k++) {
+             if (s_pool.cnt[k].pixels) ran++;
+-            total->depth_fail += s_pool.cnt[k].depth_fail;
+-            total->pixels += s_pool.cnt[k].pixels;
+-            total->zpass += s_pool.cnt[k].zpass;
++            xf_count_add(total, &s_pool.cnt[k]);
+         }
+         s_raster_last_workers = ran;
+     }
+@@ -3324,7 +3350,7 @@ static void times_flip(void)
+ 
+ static void xf_queue_flush(void)
+ {
+-    XfCount cnt = {0, 0, 0};
++    XfCount cnt = {0};
+     int i;
+     uint64_t t0;
+ 
+@@ -3334,6 +3360,7 @@ static void xf_queue_flush(void)
+     for (i = 0; i < s_xfq_n; i++)
+         s_xfq_tris[i] = s_xfq[i].t;
+     xf_rows_parallel(s_xfq_tris, s_xfq_n, s_xfq_px, &cnt);
++    pixels_done(&cnt.pc);
+     s_gpu.xf_depth_fail += cnt.depth_fail;
+     s_gpu.xf_pixels += cnt.pixels;
+     s_gpu.zpass_count += cnt.zpass;
+@@ -3347,8 +3374,9 @@ static void xf_queue_push(const XfTri *T)
+     XfQueued *q;
+ 
+     if (!s_xfq && !(s_xfq = (XfQueued *)malloc(XF_QUEUE_MAX * sizeof *s_xfq))) {
+-        XfCount cnt = {0, 0, 0};
++        XfCount cnt = {0};
+         xf_rows_parallel(T, 1, 0, &cnt);
++        pixels_done(&cnt.pc);
+         return;
+     }
+     if (s_xfq_n == XF_QUEUE_MAX)
+@@ -3400,7 +3428,7 @@ static void raster_xf_triangle(const Nv2aVshOutput *va, const Nv2aVshOutput *vb,
+                                const Nv2aVshOutput *vc)
+ {
+     XfTri T;
+-    XfCount cnt = {0, 0, 0};
++    XfCount cnt = {0};
+     const Nv2aVshOutput *v[3];
+     const float *a, *b, *c;
+     float area, su = 1.0f, sv = 1.0f;

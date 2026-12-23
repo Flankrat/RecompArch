@@ -649,7 +649,11 @@ const RaFamily* FamilyHost_LoadLibrary(const fs::path& file, const fs::path& cor
     // Free Riders then crashed at start in about half the runs, reading a guest object that
     // wasn't filled in yet: ReXGlue expects its own allocator.) Nothing of the C++ runtime was
     // loaded before this (the program's own is static), so nothing changes allocator midway.
-    void* m = dlopen(fs::absolute(file, ec).c_str(), RTLD_NOW | RTLD_GLOBAL);
+    // The original Xbox's library (recomparch_xbox.so) is plain C with nothing but the C library
+    // behind it, and keeps its names to itself: RTLD_LOCAL.
+    // (External_CoreDir: cores/xbox for it, cores/x360... for the Xbox 360's)
+    const bool cpp = coreDir.filename() != "xbox";
+    void* m = dlopen(fs::absolute(file, ec).c_str(), RTLD_NOW | (cpp ? RTLD_GLOBAL : RTLD_LOCAL));
 #else
     void* m = dlopen(fs::absolute(file, ec).c_str(), RTLD_NOW | RTLD_LOCAL);
 #endif
