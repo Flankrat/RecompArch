@@ -3,6 +3,7 @@
 // follows Dolphin's VideoCommon/Spirv.cpp (CompileShaderToSPV): GLSL 4.50 core, Vulkan rules,
 // one shader linked into a program of its own to get its SPIR-V.
 #include "glsl_hlsl.h"
+#include "../platform/utf8_path.h"
 
 #include <glslang/Public/ResourceLimits.h>
 #include <glslang/Public/ShaderLang.h>
@@ -37,8 +38,7 @@ private:
     IncludeResult* Load(const char* name)
     {
         if (m_dir.empty()) return nullptr;
-        std::string n = name;
-        std::filesystem::path p = m_dir / std::u8string(n.begin(), n.end());   // (the name is UTF-8)
+        std::filesystem::path p = m_dir / PathFromForeign(name);
         std::ifstream f(p, std::ios::binary);
         if (!f) return nullptr;
         std::ostringstream ss;

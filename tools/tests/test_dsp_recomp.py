@@ -1,0 +1,86 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+"""Test of the audio DSP's static recompiler (tools/dsp_recomp.py): made-up DSP programs
+(tools/dsp_test/random_program.py: random arithmetic, loads and stores, nested loops, jumps, calls,
+sample reads that raise exceptions, DMA) recompiled as a game's library builds them must do
+exactly what Dolphin's DSP interpreter does (tools/dsp_test/main.cpp). The build
+takes most of the time; it is skipped where there is no clang.
+
+  python -m unittest discover -s tools/tests      (from the repo root)
+  python tools/tests/test_dsp_recomp.py
+"""
+import glob
+import os
+import subprocess
+import sys
+import tempfile
+import unittest
+from concurrent.futures import ThreadPoolExecutor
+
+TOOLS = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+ROOT = os.path.dirname(TOOLS)
+LLE = os.path.join(ROOT, 'runtime', 'audio', 'dsp_lle')
+SHIM = os.path.join(LLE, 'aot', 'dll_shim')
+TEST = os.path.join(TOOLS, 'dsp_test')
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+sys.path.insert(0, TOOLS)
+from cxx_compiler import find_cxx   # noqa: E402
+import dsp_recomp   # noqa: E402
+
+CXX = find_cxx()
+CLANG = CXX is not None and 'clang' in os.path.basename(CXX[0])
+
+
+class Recompiler(unittest.TestCase):
+    def test_rom_is_current(self):
+        """the recompiled boot ROM in the repository is what the recompiler makes now"""
+        text, _ = dsp_recomp.generate(dsp_recomp.rom_words(), 0x8000, 'Rom')
+        with open(os.path.join(LLE, 'aot', 'dsp_rom_aot.cpp'), encoding='utf-8') as fp:
+            self.assertTrue(fp.read() == text, 'run: python tools/dsp_recomp.py --rom --out '
+                                               'runtime/audio/dsp_lle/aot/dsp_rom_aot.cpp')
+
+    @unittest.skipUnless(CLANG, 'no clang')
+    def test_same_as_interpreter(self):
+        with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp:
+            jobs, objs, rows, decls = [], [], [], []
+            base = [*CXX, '-std=c++20', '-w', '-fno-strict-aliasing']
+            for name, args in (('mix', ['--mix']), ('r1', ['--seed', '1', '--words', '320']),
+                               ('r2', ['--seed', '2', '--words', '320'])):
+                code, src = os.path.join(tmp, name + '.bin'), os.path.join(tmp, name + '.cpp')
+                subprocess.run([sys.executable, os.path.join(TEST, 'random_program.py'), '--repo', ROOT,
+                                '--out', code, *args], check=True, stdout=subprocess.DEVNULL)
+                subprocess.run([sys.executable, os.path.join(TOOLS, 'dsp_recomp.py'), code, '--base', '0',
+                                '--name', name, '--chunk', '128', '--out', src], check=True, stdout=subprocess.DEVNULL)
+                decls.append(f'extern const FreeProgram2 {name}_Program2;')
+                rows.append(f'{{"{name}", R"({code})", &DSP::Aot::{name}_Program2}},')
+                # (as tools/build_game_dll.py builds it)
+                jobs.append((src, [*base, '-O2', '-ffreestanding', '-nostdlibinc', '-fno-exceptions', '-fno-rtti',
+                                   '-I' + SHIM, '-I' + LLE]))
+            with open(os.path.join(tmp, 'programs.inc'), 'w', encoding='utf-8') as fp:
+                fp.write('namespace DSP::Aot { ' + ' '.join(decls) + ' }\n'
+                         'struct Prog { const char* name; const char* file; const DSP::Aot::FreeProgram2* prog; };\n'
+                         'static const Prog kProgs[] = {' + ''.join(rows) + '};\n')
+            for src in glob.glob(os.path.join(LLE, 'Core', '**', '*.cpp'), recursive=True):
+                jobs.append((src, [*base, '-O1', '-I' + LLE]))
+            jobs.append((os.path.join(LLE, 'aot', 'dsp_aot.cpp'), [*base, '-O1', '-I' + LLE]))
+            jobs.append((os.path.join(LLE, 'aot', 'dsp_rom_aot.cpp'), [*base, '-O1', '-I' + SHIM, '-I' + LLE]))
+            jobs.append((os.path.join(TEST, 'main.cpp'), [*base, '-O1', '-I' + tmp, '-I' + LLE]))
+
+            def build(job):
+                obj = os.path.join(tmp, os.path.basename(job[0]) + '.o')
+                r = subprocess.run([*job[1], '-c', job[0], '-o', obj], capture_output=True, text=True)
+                return obj, r.returncode, r.stderr
+            with ThreadPoolExecutor(os.cpu_count() or 2) as ex:
+                for obj, rc, err in ex.map(build, jobs):
+                    self.assertEqual(rc, 0, f'{obj}: {err[-3000:]}')
+                    objs.append(obj)
+            exe = os.path.join(tmp, 'dsp_test.exe')
+            r = subprocess.run([*CXX, *objs, '-o', exe], capture_output=True, text=True)
+            self.assertEqual(r.returncode, 0, r.stderr[-3000:])
+            r = subprocess.run([exe, 'test', '2000'], capture_output=True, text=True)
+            self.assertEqual(r.returncode, 0, r.stdout[-3000:])
+            self.assertIn('PASSED', r.stdout)
+
+
+if __name__ == '__main__':
+    unittest.main()
