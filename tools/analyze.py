@@ -94,6 +94,10 @@ SMALLEST_UNCOUNTED_TABLE = 3        # fewer entries prove nothing without a case
 SMALLEST_ORPHAN_RUN = 3
 FRAME_WORDS_AFTER_MFLR = 6          # older compilers save lr before they open the frame
 CONSTANTS_PER_REGISTER = 8
+# Following a value costs one step per word looked at and per constant collected. A jump that needs
+# more, or comes after a program's jumps have used up the total, counts as one without a table.
+TABLE_STEP_LIMIT = 2000000
+PROGRAM_TABLE_STEP_LIMIT = 40000000
 VOLATILE_REGISTERS = frozenset([0] + list(range(3, 13)))   # what a call may change
 
 # Words that end the backward constant search with "unknown".
@@ -594,6 +598,10 @@ class BoundaryAnalysis:
         return split_start_set
 
 
+class TooManySteps(Exception):
+    """Following the values behind one jump took more than TABLE_STEP_LIMIT steps."""
+
+
 class CodeFinder(BoundaryAnalysis):
     """BoundaryAnalysis with the refinements the top of this file lists."""
 
@@ -601,6 +609,10 @@ class CodeFinder(BoundaryAnalysis):
         self.known_tables = {}        # bctr address -> case targets, once recognised
         self.scanned = {}             # (first, stop) -> AnalysedFunction: later cuts redo few
         self.pointer_words = None     # [(address, value)] of the data words naming code
+        self.known_constants = {}     # possible_constants' answers, for the jump being looked at
+        self.steps_left = 0           # for that jump, and for all that are still to come
+        self.program_steps_left = PROGRAM_TABLE_STEP_LIMIT
+        self.unfinished_tables = set()   # bctr addresses whose search was stopped by a limit
         super().__init__(program, seeds)
         self.branch_targets = self.collect_branch_targets()
 
@@ -743,10 +755,28 @@ class CodeFinder(BoundaryAnalysis):
 
     def recognise_switch_by_value(self, bctr_address, first_address):
         """The case targets of a bctr whose table address is found by following the values of
-        the registers its load adds up; None when no value gives a table of this function."""
+        the registers its load adds up; None when no value gives a table of this function, or
+        when following them takes too long (what was found up to there is not used)."""
         load = self.table_load(bctr_address, first_address)
-        if load is None:
+        if load is None or bctr_address in self.unfinished_tables:
             return None
+        allowed = self.steps_left = min(TABLE_STEP_LIMIT, self.program_steps_left)
+        self.known_constants = {}
+        try:
+            return self.follow_values_to_table(load, bctr_address, first_address)
+        except TooManySteps:
+            self.unfinished_tables.add(bctr_address)
+            return None
+        finally:
+            self.program_steps_left -= allowed - max(self.steps_left, 0)
+            self.known_constants = {}
+
+    def spend_steps(self, count):
+        self.steps_left -= count
+        if self.steps_left < 0:
+            raise TooManySteps
+
+    def follow_values_to_table(self, load, bctr_address, first_address):
         load_address, base_registers, displacement = load
         case_count = None
         for address in range(load_address - 4, max(first_address, bctr_address - SWITCH_WINDOW_BYTES) - 4, -4):
@@ -775,6 +805,7 @@ class CodeFinder(BoundaryAnalysis):
                     return None
                 break
             case_targets.append(entry_value)
+        self.spend_steps(len(case_targets) + 1)
         if len(case_targets) < (2 if case_count is not None else SMALLEST_UNCOUNTED_TABLE):
             return None
         return case_targets
@@ -782,13 +813,27 @@ class CodeFinder(BoundaryAnalysis):
     def possible_constants(self, register, before_address, first_address, depth=0):
         """The constants `register` may hold just before before_address: from the nearest word
         above that writes it, or, when that one can't be told, from every word of the function
-        so far that does. The caller checks each against the table it would name."""
+        so far that does. The caller checks each against the table it would name.
+
+        One answer serves every later question with the same arguments: code that keeps a
+        variable on the stack loads and stores its slot again and again, and each load asks for
+        all the stores."""
         if depth > CONSTANT_SEARCH_DEPTH_LIMIT:
-            return set()
+            return frozenset()
+        question = register, before_address, first_address, depth
+        constants = self.known_constants.get(question)
+        if constants is None:
+            constants = frozenset(self.find_constants(register, before_address, first_address, depth))
+            self.known_constants[question] = constants
+        self.spend_steps(len(constants) + 1)
+        return constants
+
+    def find_constants(self, register, before_address, first_address, depth):
         nearest = True
         constants = set()
         crossed_call = False
         for address in range(before_address - 4, first_address - 4, -4):
+            self.spend_steps(1)
             word_value = self.words[address]
             if word_value >> 26 == PRIMARY_OPCODE_BRANCH and word_value & 1:
                 crossed_call = True
@@ -823,6 +868,7 @@ class CodeFinder(BoundaryAnalysis):
         if primary_opcode == PRIMARY_OPCODE_LWZ and source == 1:
             # a value the compiler ran out of registers for: whatever the function stored there
             constants = set()
+            self.spend_steps((address - first_address) // 4)
             for store_address in range(first_address, address, 4):
                 store_word = self.words[store_address]
                 if (store_word >> 26 == PRIMARY_OPCODE_STW and store_word & 0x1FFFFF == word_value & 0x1FFFFF):
@@ -928,6 +974,20 @@ class CodeFinder(BoundaryAnalysis):
         return code_constant_starts
 
 
+def report_unfinished_tables(analysis, functions, log):
+    """Says which jumps have no table because looking for it was stopped by a limit. (Also when
+    the caller wants no progress lines: a build's log then has it from standard error.)"""
+    unfinished = getattr(analysis, 'unfinished_tables', None)
+    if not unfinished:
+        return
+    for analysed_function in functions:
+        unfinished = unfinished.difference(analysed_function.switch_tables)
+    if unfinished:
+        listed = sorted(unfinished)
+        log('switch tables not looked for to the end, treated as not found (too many values to follow): %d, at %s%s'
+            % (len(listed), ' '.join('%08X' % address for address in listed[:20]), ' ...' if len(listed) > 20 else ''))
+
+
 def find_functions(dol, seeds=(), log=None, analysis_class=CodeFinder):
     """Analyse the program `dol`; return (analysis object, list of functions in output order).
     Extra first addresses come from `seeds`; `log`, when given, receives progress lines.
@@ -949,6 +1009,7 @@ def find_functions(dol, seeds=(), log=None, analysis_class=CodeFinder):
         report('later partition: %d functions, %d new split starts'
                % (len(functions), len(split_start_set)))
         if not split_start_set:
+            report_unfinished_tables(analysis, functions, log or print_to_standard_error)
             return analysis, functions
         analysis.start_set.add_all(split_start_set)
 

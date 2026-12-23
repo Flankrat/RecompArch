@@ -5,10 +5,12 @@ the same wherever the game links the module.
 
   python -m unittest discover -s tools/tests -v
 """
+import json
 import os
 import struct
 import sys
 import unittest
+import unittest.mock
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), '..'))
 import rel_link  # noqa: E402
@@ -136,6 +138,38 @@ class RelModulesTest(unittest.TestCase):
             self.assertEqual(rel_modules.read_file(root, 'rel/texture.bin'), files['rel/texture.bin'])
             os.remove(os.path.join(root, 'module_copy.dat'))      # the install changed: looked at again
             self.assertEqual(rel_modules.unnamed_modules(root, [], cache), ['rel/main.bin'])
+
+    def test_a_kept_answer_that_cannot_be_used_is_made_again(self):
+        import tempfile
+        with tempfile.TemporaryDirectory() as d:
+            root, out = os.path.join(d, 'install'), os.path.join(d, 'out')
+            cache = os.path.join(out, 'unnamed_modules.json')
+            os.makedirs(os.path.join(root, 'rel'))
+            with open(os.path.join(root, 'rel', 'main.bin'), 'wb') as f:
+                f.write(make_rel())
+            self.assertEqual(rel_modules.unnamed_modules(root, [], cache), ['rel/main.bin'])
+            with open(cache, 'rb') as f:
+                whole = f.read()
+            key = json.loads(whole)['key']
+            damaged = [whole[:n] for n in range(len(whole))] + [b'\xff\xfe\0', b'[]', b'null', b'[' * 100000,
+                       json.dumps({'key': key}).encode(), json.dumps({'key': key, 'found': [1]}).encode(),
+                       json.dumps({'key': key, 'found': 'rel/main.bin'}).encode()]
+            for data in damaged:
+                with open(cache, 'wb') as f:
+                    f.write(data)
+                self.assertEqual(rel_modules.unnamed_modules(root, [], cache), ['rel/main.bin'], data[:80])
+                with open(cache, 'rb') as f:
+                    self.assertEqual(f.read(), whole)
+            self.assertEqual(os.listdir(out), ['unnamed_modules.json'])   # (no half-written one left)
+
+            def stopped(*_):
+                raise KeyboardInterrupt
+            with open(os.path.join(root, 'rel', 'new.bin'), 'wb') as f:
+                f.write(b'x')
+            with unittest.mock.patch.object(json, 'dump', stopped), self.assertRaises(KeyboardInterrupt):
+                rel_modules.unnamed_modules(root, [], cache)
+            with open(cache, 'rb') as f:
+                self.assertEqual(f.read(), whole)      # a stopped build leaves the old one as it was
 
     def test_modules_in_a_cri_archive(self):
         import tempfile

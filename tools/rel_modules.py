@@ -457,12 +457,9 @@ def unnamed_modules(root, have, cache=None):
             full = os.path.join(folder, n)
             listing.append((os.path.relpath(full, root).replace(os.sep, '/'), os.path.getsize(full)))
     key = hashlib.sha1(json.dumps([UNNAMED_VERSION, listing]).encode()).hexdigest()
-    if cache and os.path.exists(cache):
-        with open(cache, encoding='utf-8') as fp:
-            saved = json.load(fp)
-        if saved.get('key') == key:
-            found = saved['found']
-            return _without_copies(root, found, have)
+    saved = _saved_modules(cache, key)
+    if saved is not None:
+        return _without_copies(root, saved, have)
     for path, size in listing:
         name = path.rsplit('/', 1)[-1]
         if not name.lower().endswith('.cvm') and not MODULE_WORDS.search(path.lower()):
@@ -486,9 +483,28 @@ def unnamed_modules(root, have, cache=None):
             continue
     if cache:
         os.makedirs(os.path.dirname(cache), exist_ok=True)
-        with open(cache, 'w', encoding='utf-8') as fp:
+        # (under another name first: a build that is stopped here leaves no half a file)
+        unfinished = f'{cache}.{os.getpid()}.tmp'
+        with open(unfinished, 'w', encoding='utf-8') as fp:
             json.dump({'key': key, 'found': found}, fp)
+        os.replace(unfinished, cache)
     return _without_copies(root, found, have)
+
+
+def _saved_modules(cache, key):
+    """What unnamed_modules kept in the file `cache` for this key; None when there is nothing for
+    it or the file can't be used (cut off, damaged): then the install is looked through again."""
+    if not cache or not os.path.exists(cache):
+        return None
+    try:
+        with open(cache, encoding='utf-8') as fp:
+            saved = json.load(fp)
+    except (OSError, ValueError, RecursionError):
+        return None
+    if not isinstance(saved, dict) or saved.get('key') != key:
+        return None
+    found = saved.get('found')
+    return found if isinstance(found, list) and all(isinstance(p, str) for p in found) else None
 
 
 UNNAMED_VERSION = 1               # raised when what counts as a module changes

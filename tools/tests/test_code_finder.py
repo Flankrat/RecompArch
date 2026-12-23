@@ -5,9 +5,13 @@ programs only.
 
   python tools/tests/test_code_finder.py
 """
+import contextlib
+import io
 import os
 import sys
+import time
 import unittest
+import unittest.mock
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
@@ -87,6 +91,82 @@ class SwitchTables(unittest.TestCase):
         a = Asm()
         a.emit(FRAME, lis(9, 0x8010), addi(9, 9, -8))
         self.one_table(a, switch(a, TBL, lambda a: a.emit(add(4, 0, 9), lwz(0, 4, 8))))
+
+    def variables_on_the_stack(self, n, between, table=None, cases=3):
+        """A function that keeps a variable in a stack slot, as code compiled without optimising
+        does (n times: load it, `between`, store it back), then a switch whose table address is
+        loaded from that slot. table: what the slot holds first (else a parameter)."""
+        a = Asm()
+        a.emit(FRAME)
+        if table is not None:
+            a.emit(lis(5, table >> 16), ori(5, 5, table & 0xFFFF), stw(5, 1, 8))
+        else:
+            a.emit(stw(4, 1, 8))
+        for k in range(n):
+            a.emit(lwz(5, 1, 8), *between(k), stw(5, 1, 8))
+
+        def load(a):
+            a.emit(lwz(4, 1, 8), lwzx(0, 4, 0))
+        return a, switch(a, TBL, load, cases)
+
+    def timed_find(self, a, *sections):
+        """The functions, and what was said on standard error; at most ten seconds of processor time
+        (the old search would take years)."""
+        said, before = io.StringIO(), time.process_time()
+        with contextlib.redirect_stderr(said):
+            functions = find(image(a, *sections))
+        self.assertLess(time.process_time() - before, 10)
+        return functions, said.getvalue()
+
+    def test_a_slot_loaded_and_stored_200_times(self):
+        # each load asks for every store so far, and each store for the load before it
+        a, targets = self.variables_on_the_stack(200, lambda k: (), TBL, cases=2)
+        functions, said = self.timed_find(a, dsec(TBL, targets))
+        self.assertEqual([list(v) for v in functions[0].switch_tables.values()], [targets])
+        self.assertEqual(said, '')
+        a, _ = self.variables_on_the_stack(200, lambda k: ())     # (nothing constant in it: no table)
+        self.assertEqual(self.timed_find(a)[0][0].switch_tables, {})
+        a, _ = self.variables_on_the_stack(200, lambda k: (addi(5, 5, 1),))      # a counter
+        self.assertEqual(self.timed_find(a)[0][0].switch_tables, {})
+
+    def test_a_search_that_is_stopped_says_so_and_takes_no_table(self):
+        # (two cases: too few for a table to be told by its entries alone)
+        a, targets = self.variables_on_the_stack(200, lambda k: (), TBL, cases=2)
+        analysis, functions = analyze.find_functions(image(a, dsec(TBL, targets)))
+        jump = next(address for address, word in analysis.words.items() if word == BCTR)
+        self.assertEqual([f.switch_tables for f in functions], [{jump: targets}])
+        with unittest.mock.patch.object(analyze, 'TABLE_STEP_LIMIT', 5000):
+            lines = []
+            analysis, functions = analyze.find_functions(image(a, dsec(TBL, targets)), (), lines.append)
+            said = self.timed_find(a, dsec(TBL, targets))[1]      # without a log: on standard error
+        self.assertEqual([f.switch_tables for f in functions if f.switch_tables], [])
+        self.assertEqual(analysis.unfinished_tables, {jump})
+        for text in (lines[-1], said):
+            self.assertIn('treated as not found', text)
+            self.assertIn('%08X' % jump, text)
+
+    def test_the_worst_functions_end_too(self):
+        # values that multiply (every round adds another number), and very many stores
+        for n, between in ((1500, lambda k: (addi(5, 5, 4 * k),)), (4000, lambda k: ())):
+            a, _ = self.variables_on_the_stack(n, between, TBL)
+            self.assertEqual(self.timed_find(a)[0][0].switch_tables, {})
+
+    def test_all_jumps_of_a_program_share_a_limit(self):
+        a = Asm()
+        parts = []
+        for _ in range(4):
+            start = a.here
+            a.emit(FRAME, stw(4, 1, 8))
+            for k in range(60):
+                a.emit(lwz(5, 1, 8), addi(5, 5, 4 * k), stw(5, 1, 8))
+            switch(a, TBL, lambda a: a.emit(lwz(4, 1, 8), lwzx(0, 4, 0)))
+            parts.append(start)
+        with unittest.mock.patch.multiple(analyze, TABLE_STEP_LIMIT=20000, PROGRAM_TABLE_STEP_LIMIT=50000):
+            lines = []
+            analysis, _ = analyze.find_functions(image(a), parts, lines.append)
+        self.assertEqual(len(analysis.unfinished_tables), 4)
+        self.assertGreaterEqual(analysis.program_steps_left, 0)
+        self.assertLess(analysis.program_steps_left, 20000)
 
     def test_a_call_between_clears_a_volatile_register(self):
         a = Asm()
