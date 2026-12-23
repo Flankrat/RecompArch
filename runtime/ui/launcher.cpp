@@ -2387,6 +2387,13 @@ void DrawKeyFiles(State& st, bool& play, const std::string& isoPath)
         for (const KeySetupRow& r : rows) have.push_back(PlayerKey_Have(r.key));
         lookedAt = ImGui::GetTime();
     }
+    // the text, rows and buttons scroll in their own part, so Skip / Next / Done under them stays in sight in a low
+    // window (480x320: before, the window itself scrolled and the button was below its bottom edge)
+    const ImGuiStyle& style = ImGui::GetStyle();
+    const float footer = ImGui::GetFrameHeightWithSpacing() + style.ItemSpacing.y * 2 + 1;   // (separator + button)
+    const float bodyMax = vp->Size.y * 0.95f - ImGui::GetFrameHeight() - style.WindowPadding.y * 2 - footer;
+    ImGui::SetNextWindowSizeConstraints(ImVec2(0, 0), ImVec2(FLT_MAX, std::max(bodyMax, ImGui::GetFrameHeight())));
+    ImGui::BeginChild("keybody", ImVec2(0, 0), ImGuiChildFlags_AutoResizeY);
     ImGui::PushTextWrapPos(0);
     ImGui::TextWrapped("Some games are encrypted. To install those, RecompArch needs the key file of their console, from "
                        "your own console. You only add each one once; RecompArch keeps a copy. Consoles that don't need "
@@ -2460,6 +2467,7 @@ void DrawKeyFiles(State& st, bool& play, const std::string& isoPath)
     }
     if (!st.keyFilesMsg.empty()) ImGui::TextWrapped("%s", st.keyFilesMsg.c_str());
     ImGui::PopTextWrapPos();
+    ImGui::EndChild();
     ImGui::Separator();
     bool anyAdded = added;
     for (char h : have) anyAdded |= h != 0;
