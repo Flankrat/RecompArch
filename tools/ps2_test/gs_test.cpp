@@ -467,6 +467,11 @@ void PixelRules()
             s.Set(XYZF2, FogAt(x, y, 0, f));
         s.Send(), Is(s.Pixel(4, 3) & 0xFF, 255 * 40 >> 8, "fog a quarter of the way"), Is(s.Pixel(12, 9) & 0xFF, 255 * 120 >> 8, "fog three quarters of the way");
         s.Set(PRIM, SPRITE | FOGGED), s.Set(XYZF2, FogAt(0, 0, 0, 0)), s.Set(XYZF2, FogAt(8, 8, 0, 200)), s.Send(), Is(s.Pixel(1, 1) & 0xFF, 199, "the fog of a box");
+        // between whole steps the fog is cut off, not rounded up: 4/16 of 255 is 63.75, so 63 (review #147's planted fault "fog rounds up")
+        s.Set(PRIM, STRIP | FOGGED);
+        for (const auto& [x, y, f] : {std::tuple{24, 0, 0u}, {40, 0, 255u}, {24, 16, 0u}, {40, 16, 255u}})
+            s.Set(XYZF2, FogAt(x, y, 0, f));
+        s.Send(), Is(s.Pixel(28, 3) & 0xFF, 255 * 63 >> 8, "fog between two whole steps");
     }
     {   // the packed forms of a corner: where its fog lies, and the bit that says "don't draw"
         Screen s;
