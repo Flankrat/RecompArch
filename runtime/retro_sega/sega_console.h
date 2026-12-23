@@ -40,8 +40,9 @@ typedef struct SegaOptions
 /* The game's file as it comes (.md, .bin, .gen: not the interleaved .smd). 0: why is in `error`. */
 int sega_open(const uint8_t* rom, uint32_t size, const SegaOptions* options, char* error, size_t error_size);
 void sega_close(void);
-/* Until the next picture is finished. */
-void sega_run(const uint16_t pads[SEGA_PADS]);
+/* Until the next picture is finished. 0: the game did something this console can't go on from, and has
+ * stopped (sega_hang_count has the words); only a saved state or opening it again helps then. */
+int sega_run(const uint16_t pads[SEGA_PADS]);
 /* The console's reset button; takes effect in the next picture. */
 void sega_reset(void);
 
@@ -59,11 +60,13 @@ double sega_pictures_per_second(void);
 const int16_t* sega_sound(size_t* pairs);
 double sega_sound_rate(void);
 
-/* The whole console, in BlastEm's format (a few more bytes per processor). */
+/* The whole console, in BlastEm's format (a few more bytes per processor) with checksums behind it. */
 uint8_t* sega_save_state(size_t* size); /* free() it */
+/* 0: damaged, another game's or another version's; the running game isn't touched then. */
 int sega_load_state(const uint8_t* state, size_t size);
 
-/* The cartridge's own memory in the usual .srm layout; 0 bytes if it has none. */
+/* The cartridge's own memory in the usual .srm layout; 0 bytes if it has none, or if the game's header
+ * describes one that can't be. */
 uint32_t sega_save_size(void);
 void sega_save_read(uint8_t* out);
 void sega_save_write(const uint8_t* in, uint32_t size);

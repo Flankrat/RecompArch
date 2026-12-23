@@ -24,6 +24,7 @@
 #include "render_audio.h"
 #include "sega_console.h"
 #include "sega_cpu.h"
+#include "sega_crc.h"
 #include "util.h"
 
 /* ---- what the console asks of the program ---- */
@@ -39,6 +40,7 @@ static jmp_buf failed;
 static int may_fail;
 static uint32_t hangs;
 
+uint8_t startswith(const char* text, const char* start) { return !strncmp(text, start, strlen(start)); }
 static void note(const char* format, va_list args)
 {
     size_t n;
@@ -46,13 +48,21 @@ static void note(const char* format, va_list args)
     for (n = strlen(message); n && message[n - 1] == '\n'; n--)
         message[n - 1] = 0;
 }
-/* Only while a game is being opened can the console give up (its ROM list, a missing part). */
+/* BlastEm ends its program here. This program holds other consoles too, so opening a game, running it
+ * and loading a state (each sets `failed` and `may_fail`) stop only the game. */
 void fatal_error(char* format, ...)
 {
     va_list args;
     va_start(args, format);
     note(format, args);
     va_end(args);
+    /* A write to an address in the Z80's half that no chip answers. A real console ignores it, and so
+     * does BlastEm's code behind this call: it has nothing left to do. */
+    if (startswith(format, "68K write to unhandled Z80 address"))
+    {
+        hangs++;
+        return;
+    }
     if (may_fail)
         longjmp(failed, 1);
     fprintf(stderr, "Genesis: %s\n", message);
@@ -112,7 +122,6 @@ long file_size(FILE* f)
     fseek(f, 0, SEEK_SET);
     return size;
 }
-uint8_t startswith(const char* text, const char* start) { return !strncmp(text, start, strlen(start)); }
 void bin_to_hex(uint8_t* out, uint8_t* in, uint64_t size)
 {
     static const char digits[] = "0123456789abcdef";
@@ -208,6 +217,21 @@ static tern_node* parse(char** at)
     return head;
 }
 tern_node* parse_config(char* text) { return parse(&text); }
+/* (tern_free leaves the values, which are copies here, and the lists inside a list) */
+static void free_list(tern_node* n)
+{
+    if (!n)
+        return;
+    free_list(n->left);
+    free_list(n->right);
+    if (n->el)
+        free_list(n->straight.next);
+    else if (n->valtype == TVAL_NODE)
+        free_list(n->straight.value.ptrval);
+    else if (n->valtype == TVAL_PTR)
+        free(n->straight.value.ptrval);
+    free(n);
+}
 tern_node* parse_bundled_config(char* name)
 {
     uint32_t size;
@@ -258,7 +282,8 @@ static void finished(uint8_t field, int width)
     const double pixel_rate = (standard == VID_NTSC ? 53.693175 : 53.203395) / (width == LINEBUF_SIZE ? 8 : 10);
     const double square = standard == VID_NTSC ? 135.0 / 11.0 : 14.75;
     const uint32_t lines = (standard == VID_NTSC ? 243u : 294u) - top() - bottom();
-    picture.pixels = frame + LEFT + LINEBUF_SIZE * top();
+    /* (two fields share the memory line by line, so the border above is twice as many lines too) */
+    picture.pixels = frame + LEFT + LINEBUF_SIZE * top() * (field != last_field ? 2 : 1);
     picture.width = (uint32_t)width - LEFT - RIGHT;
     picture.height = field != last_field ? lines * 2 : lines;
     picture.pitch = LINEBUF_SIZE;
@@ -341,16 +366,59 @@ const SegaHost sega_host_table = {
 };
 
 static uint16_t held[SEGA_PADS];
-static int started;
+static int started, stopped;
+static uint32_t game_crc;
 
 static genesis_context* console(void) { return (genesis_context*)current_system; }
+
+static void forget_settings(void)
+{
+    free_list(config);
+    config = NULL;
+}
+static uint8_t region_bit(char region)
+{
+    return region == 'U' ? REGION_U : region == 'J' ? REGION_J : region == 'E' ? REGION_E : 0;
+}
+
+enum
+{
+    SAVE_HEADER = 0x1B0,    /* "RA", a byte of flags, the first and the last address */
+    LARGEST_SAVE = 0x200000 /* the half of the cartridge's addresses that saves can lie in */
+};
+/* BlastEm believes whatever a game's header says about its save memory: an end before the start, four
+ * gigabytes, a kind that doesn't exist (which it maps at twice the size it has). */
+static int save_memory_is_sane(const genesis_context* g)
+{
+    switch (g->save_type)
+    {
+    case RAM_FLAG_ODD:
+    case RAM_FLAG_EVEN:
+    case RAM_FLAG_BOTH: return g->save_size && g->save_size <= LARGEST_SAVE && g->save_ram_mask < LARGEST_SAVE;
+    case RAM_FLAG_MASK & ~RAM_FLAG_EVEN: return 0; /* the kind that doesn't exist */
+    default: return 1;                             /* none, or from BlastEm's own list: EEPROM, flash */
+    }
+}
+
+static void open_console(const uint8_t* rom, uint32_t size, const SegaOptions* o, int without_save)
+{
+    /* (the console frees it; its size is a power of two because the address lines wrap there) */
+    uint8_t* cart = aligned_calloc(1, nearest_pow2(size), 16);
+    memcpy(cart, rom, size);
+    if (without_save)
+        cart[SAVE_HEADER] = 0;
+    render_audio_initialized(RENDER_AUDIO_S16, (uint32_t)sega_sound_rate(), 2, BATCH, sizeof(int16_t));
+    current_system = &alloc_config_genesis(cart, size, NULL, 0, 0, region_bit(o->region))->header;
+    if (without_save) /* the game sees its own header (words are in the computer's order by now) */
+        ((uint16_t*)console()->cart)[SAVE_HEADER / 2] = (uint16_t)(rom[SAVE_HEADER] << 8 | rom[SAVE_HEADER + 1]);
+}
 
 int sega_open(const uint8_t* rom, uint32_t size, const SegaOptions* options, char* error, size_t error_size)
 {
     static const SegaOptions usual;
     const SegaOptions* o = options ? options : &usual;
     char settings[256];
-    void* cart;
+    uint32_t i;
     message[0] = 0;
     if (current_system)
         snprintf(message, sizeof(message), "a console is running already");
@@ -366,26 +434,31 @@ int sega_open(const uint8_t* rom, uint32_t size, const SegaOptions* options, cha
     snprintf(settings, sizeof(settings), "io {\ndevices {\n1 gamepad%d.1\n2 gamepad%d.2\n}\n}\n", o->three_button ? 3 : 6,
              o->three_button ? 3 : 6);
     config = parse_config(settings);
-    /* (the console frees it; its size is a power of two because the address lines wrap there) */
-    cart = aligned_calloc(1, nearest_pow2(size), 16);
-    memcpy(cart, rom, size);
     memset(frame, 0, sizeof(frame));
     memset(held, 0, sizeof(held));
     memset(&picture, 0, sizeof(picture));
     hangs = 0;
     last_field = 0;
-    started = 0;
+    started = stopped = 0;
     sound_pairs = 0;
+    for (i = 0, game_crc = SEGA_CRC_START; i < size; i++)
+        game_crc = sega_crc_byte(game_crc, rom[i]);
     if (setjmp(failed))
     {
         may_fail = 0;
         current_system = NULL;
+        forget_settings();
         snprintf(error, error_size, "%s", message);
         return 0;
     }
     may_fail = 1;
-    render_audio_initialized(RENDER_AUDIO_S16, (uint32_t)sega_sound_rate(), 2, BATCH, sizeof(int16_t));
-    current_system = &alloc_config_genesis(cart, size, NULL, 0, 0, (uint8_t)o->region)->header;
+    open_console(rom, size, o, 0);
+    if (!save_memory_is_sane(console()))
+    {
+        current_system->free_context(current_system);
+        current_system = NULL;
+        open_console(rom, size, o, 1);
+    }
     /* the console has chosen 50 or 60 Hz by now */
     render_audio_initialized(RENDER_AUDIO_S16, (uint32_t)sega_sound_rate(), 2, BATCH, sizeof(int16_t));
     current_system->set_speed_percent(current_system, 100);
@@ -399,16 +472,25 @@ void sega_close(void)
         return;
     current_system->free_context(current_system);
     current_system = NULL;
+    forget_settings();
     free(sound);
     sound = NULL;
     sound_pairs = sound_room = 0;
 }
 
-void sega_run(const uint16_t pads[SEGA_PADS])
+int sega_run(const uint16_t pads[SEGA_PADS])
 {
     static const uint8_t button[12] = {DPAD_UP,  DPAD_DOWN,    DPAD_LEFT, DPAD_RIGHT, BUTTON_A, BUTTON_B,
                                        BUTTON_C, BUTTON_START, BUTTON_X,  BUTTON_Y,   BUTTON_Z, BUTTON_MODE};
     uint32_t p, b;
+    if (!stopped && setjmp(failed))
+        stopped = 1;
+    may_fail = !stopped;
+    if (stopped)
+    {
+        sound_pairs = 0;
+        return 0;
+    }
     for (p = 0; p < SEGA_PADS; p++)
         for (b = 0; b < 12; b++)
             if ((pads[p] ^ held[p]) >> b & 1)
@@ -420,7 +502,9 @@ void sega_run(const uint16_t pads[SEGA_PADS])
     else
         current_system->start_context(current_system, NULL);
     started = 1;
+    may_fail = 0;
     collect_sound();
+    return 1;
 }
 /* (BlastEm's own comes at a random moment of the picture, as a finger does. Two consoles that have to
  * stay alike, or a recording, can't have that.) */
@@ -438,11 +522,66 @@ uint32_t sega_hang_count(const char** last)
     return hangs;
 }
 
-uint8_t* sega_save_state(size_t* size) { return current_system->serialize(current_system, size); }
+/* After BlastEm's data: "RAG1", the game's checksum and that of everything before the last four bytes.
+ * BlastEm's own format has neither, and takes a damaged state as far as it goes. */
+enum
+{
+    STATE_END = 12
+};
+static void put32(uint8_t* p, uint32_t v)
+{
+    p[0] = (uint8_t)(v >> 24), p[1] = (uint8_t)(v >> 16), p[2] = (uint8_t)(v >> 8), p[3] = (uint8_t)v;
+}
+static uint32_t get32(const uint8_t* p) { return (uint32_t)p[0] << 24 | (uint32_t)p[1] << 16 | (uint32_t)p[2] << 8 | p[3]; }
+static uint32_t checksum(const uint8_t* p, size_t n)
+{
+    uint32_t crc = SEGA_CRC_START;
+    while (n--)
+        crc = sega_crc_byte(crc, *p++);
+    return crc;
+}
+
+uint8_t* sega_save_state(size_t* size)
+{
+    size_t n;
+    uint8_t* state = current_system->serialize(current_system, &n);
+    uint8_t* whole = realloc(state, n + STATE_END);
+    if (!whole)
+    {
+        free(state);
+        return NULL;
+    }
+    memcpy(whole + n, "RAG1", 4);
+    put32(whole + n + 4, game_crc);
+    put32(whole + n + 8, checksum(whole, n + 8));
+    *size = n + STATE_END;
+    return whole;
+}
 int sega_load_state(const uint8_t* state, size_t size)
 {
-    current_system->deserialize(current_system, (uint8_t*)state, size);
+    size_t n;
+    uint8_t* before;
+    if (size <= STATE_END || memcmp(state + size - STATE_END, "RAG1", 4) || get32(state + size - 8) != game_crc ||
+        get32(state + size - 4) != checksum(state, size - 4))
+        return 0;
+    before = current_system->serialize(current_system, &n);
+    may_fail = 1;
+    if (setjmp(failed))
+    {
+        /* Whole, of this game, and still not what this version writes: back to where the game was. */
+        if (!setjmp(failed))
+            current_system->deserialize(current_system, before, n);
+        else
+            stopped = 1;
+        may_fail = 0;
+        free(before);
+        return 0;
+    }
+    current_system->deserialize(current_system, (uint8_t*)state, size - STATE_END);
+    may_fail = 0;
+    free(before);
     started = 1;
+    stopped = 0;
     return 1;
 }
 
