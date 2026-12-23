@@ -10,6 +10,8 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 from m68k import emit_blocks as m68k_blocks  # noqa: E402
+from cpu8 import blocks  # noqa: E402
+from genesis import md_recomp  # noqa: E402
 from z80 import emit_blocks as z80_blocks  # noqa: E402
 
 
@@ -49,6 +51,16 @@ def main():
     sound_text, sound_code = z80_blocks.emit_code(read_byte, [0x00, 0x38], "sound")
     own = own_z80()
     own_text, _ = z80_blocks.emit_code(lambda a: own[a] if 0 <= a < len(own) else None, [0x00, 0x38], "own")
+    # the same as a game's second build makes it, from notes of the memory at three moments: what changes is left out
+    later = bytearray(own)
+    later[0x91] += 5
+    last = bytearray(later)
+    last[0x45], last[0x90] = 0x3D, 0x06   # (what the 68000 does)
+    program, = md_recomp.sound_programs([(0x00, bytes(own)), (0x90, bytes(later)), (0x38, bytes(last))])
+    functions, left_out = program.functions("kept")
+    assert [r[0] for r in left_out] == [0x45, 0x90]
+    own_text += "\n".join(text for _, text, _ in functions)
+    own_text += blocks.table("kept", "Z80", left_out + [r for _, _, rows in functions for r in rows])
     own_text += "const unsigned char own_z80[256] = {%s};\n" % ",".join(map(str, own))
     Path(sys.argv[2]).write_text("/* Made by tools/sega_test/make_code.py */\n" + main_text + sound_text + own_text,
                                  encoding="utf-8", newline="\n")
