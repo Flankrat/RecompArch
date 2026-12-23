@@ -1351,6 +1351,28 @@ if(WIN32 OR LINUX)
                                                        RUNTIME_OUTPUT_DIRECTORY_RELEASE ${RECOMP_OUT_DIR})
 endif()
 
+# recomparch_image_test: the colours of the PNG files the program writes and reads (tools/image_test),
+# with the system's own reader and writer. A program of its own: Linux's need the real SDL3, for which
+# recomparch_platform_test has stand-ins.
+if(WIN32 OR LINUX)
+    if(WIN32)
+        add_executable(recomparch_image_test tools/image_test/main.cpp runtime/platform/win32/image.cpp)
+        target_link_libraries(recomparch_image_test PRIVATE windowscodecs ole32)
+    else()
+        add_executable(recomparch_image_test tools/image_test/main.cpp runtime/platform/linux/image.cpp)
+        target_link_libraries(recomparch_image_test PRIVATE SDL3::SDL3)
+        target_link_options(recomparch_image_test PRIVATE -static-libstdc++ -static-libgcc)
+    endif()
+    target_include_directories(recomparch_image_test PRIVATE runtime)
+    if(MSVC_FRONTEND)
+        target_compile_options(recomparch_image_test PRIVATE /EHsc /utf-8 /std:c++latest)
+        target_compile_definitions(recomparch_image_test PRIVATE NOMINMAX WIN32_LEAN_AND_MEAN _CRT_SECURE_NO_WARNINGS)
+    endif()
+    set_target_properties(recomparch_image_test PROPERTIES RUNTIME_OUTPUT_DIRECTORY ${RECOMP_OUT_DIR}
+                                                    RUNTIME_OUTPUT_DIRECTORY_RELWITHDEBINFO ${RECOMP_OUT_DIR}
+                                                    RUNTIME_OUTPUT_DIRECTORY_RELEASE ${RECOMP_OUT_DIR})
+endif()
+
 # recomparch_stack_test (Windows only): a thread or game fiber that runs out of stack still gets its
 # crash handler, and a big unprobed frame just works (runtime/platform/win32/stack_reserve.h)
 if(WIN32)

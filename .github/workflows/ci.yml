@@ -335,6 +335,9 @@ jobs:
       - name: recomparch_platform_test
         run: out/recomparch_platform_test
 
+      - name: recomparch_image_test
+        run: out/recomparch_image_test
+
       - name: recomparch_minidump_test
         run: out/recomparch_minidump_test
 
