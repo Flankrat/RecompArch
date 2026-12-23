@@ -1150,8 +1150,8 @@ if(WIN32)
                                                   RUNTIME_OUTPUT_DIRECTORY_RELEASE ${RECOMP_OUT_DIR})
 endif()
 
-# recomparch_minidump_test: the player's folder and name taken out of a minidump (runtime/minidump_private.cpp),
-# on made-up ones and, on Windows, a real one of a copy of itself in a made-up user folder
+# recomparch_minidump_test: the player's folder and name taken out of a minidump and of a report's texts
+# (runtime/minidump_private.cpp), on made-up ones and, on Windows, a real one of a copy of itself in a made-up user folder
 if(WIN32 OR LINUX)
     add_executable(recomparch_minidump_test tools/minidump_test/main.cpp runtime/minidump_private.cpp)
     target_include_directories(recomparch_minidump_test PRIVATE runtime)
@@ -1297,6 +1297,25 @@ if(WIN32 OR LINUX OR ANDROID)
     if(MSVC AND CMAKE_C_COMPILER_ID STREQUAL "Clang")
         target_compile_options(sentry PRIVATE -Wno-error)
     endif()
+endif()
+
+# recomparch_report_test: what is really sent when a player sends a report (runtime/report_send.cpp), caught
+# on this computer and searched for names. The program's own address isn't compiled in: nothing goes to Sentry
+if(WIN32 OR LINUX)
+    add_executable(recomparch_report_test tools/report_test/main.cpp runtime/report_send.cpp runtime/minidump_private.cpp)
+    target_include_directories(recomparch_report_test PRIVATE runtime ${CMAKE_BINARY_DIR}/game)
+    target_compile_definitions(recomparch_report_test PRIVATE RECOMP_SENTRY_DSN="")
+    target_link_libraries(recomparch_report_test PRIVATE sentry::sentry)
+    if(MSVC_FRONTEND)
+        target_compile_options(recomparch_report_test PRIVATE /EHsc /utf-8 /std:c++latest)
+        target_compile_definitions(recomparch_report_test PRIVATE NOMINMAX WIN32_LEAN_AND_MEAN _CRT_SECURE_NO_WARNINGS)
+        target_link_libraries(recomparch_report_test PRIVATE user32 ws2_32)
+    else()
+        target_link_options(recomparch_report_test PRIVATE -static-libstdc++ -static-libgcc)
+    endif()
+    set_target_properties(recomparch_report_test PROPERTIES RUNTIME_OUTPUT_DIRECTORY ${RECOMP_OUT_DIR}
+                                                   RUNTIME_OUTPUT_DIRECTORY_RELWITHDEBINFO ${RECOMP_OUT_DIR}
+                                                   RUNTIME_OUTPUT_DIRECTORY_RELEASE ${RECOMP_OUT_DIR})
 endif()
 
 # The program holds no game code: each game's code is a library (game_code/<game>.dll, .so
