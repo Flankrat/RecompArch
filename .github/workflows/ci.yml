@@ -286,6 +286,8 @@ jobs:
 
       - name: recomparch_smooth4_test
         run: out/recomparch_smooth4_test
+      - name: recomparch_snes_boot_test
+        run: out/recomparch_snes_boot_test
 
       - name: recomparch_m6502_test
         run: out/recomparch_m6502_test

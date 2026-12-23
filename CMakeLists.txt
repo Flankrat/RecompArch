@@ -814,6 +814,13 @@ if(WIN32 OR LINUX)
                                                  RUNTIME_OUTPUT_DIRECTORY_RELWITHDEBINFO ${RECOMP_OUT_DIR}
                                                  RUNTIME_OUTPUT_DIRECTORY_RELEASE ${RECOMP_OUT_DIR})
 
+    # recomparch_snes_boot_test: how a SNES game sends its first sound program (runtime/snes/snes_boot.c)
+    add_executable(recomparch_snes_boot_test tools/snes_test/snes_boot_test.c runtime/snes/snes_boot.c)
+    target_include_directories(recomparch_snes_boot_test PRIVATE runtime/snes)
+    set_target_properties(recomparch_snes_boot_test PROPERTIES RUNTIME_OUTPUT_DIRECTORY ${RECOMP_OUT_DIR}
+                                                   RUNTIME_OUTPUT_DIRECTORY_RELWITHDEBINFO ${RECOMP_OUT_DIR}
+                                                   RUNTIME_OUTPUT_DIRECTORY_RELEASE ${RECOMP_OUT_DIR})
+
     # recomparch_m6502_test, recomparch_nes_test: the NES's 6502 (tools/m6502, runtime/m6502), checked as
     # recomparch_z80_test checks the Z80, and its cartridges: reading .nes files, recompiled code from
     # switched banks (tools/nes, runtime/nes)
@@ -1523,6 +1530,8 @@ list(FILTER RUNTIME_SOURCES EXCLUDE REGEX "/runtime/n3ds/")
 list(FILTER RUNTIME_SOURCES EXCLUDE REGEX "/runtime/(install|platform)/")
 # (the Kinect driver library's own files: cmake/kinect.cmake)
 list(FILTER RUNTIME_SOURCES EXCLUDE REGEX "/runtime/motion/kinect_driver/")
+# (consoles on MesenCE's chips, in preparation: libraries of their own, cmake/mesen.cmake)
+list(FILTER RUNTIME_SOURCES EXCLUDE REGEX "/runtime/retro_mesen/")
 # compiled into each game's library, not into the program (tools/build_game_dll.py)
 list(FILTER RUNTIME_SOURCES EXCLUDE REGEX "/(game|hot)_dll_support[.]cpp$")
 # the Wii U's system (in preparation): only in recomparch_cafe_test so far
