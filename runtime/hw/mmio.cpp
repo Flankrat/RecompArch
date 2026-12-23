@@ -498,6 +498,8 @@ void PI_SetFifoWptr(uint32_t v) { s_fifoWptr = v; }
 uint32_t PI_GetFifoBase() { return s_fifoBase; }
 uint32_t PI_GetFifoEnd() { return s_fifoEnd; }
 
+void GX_NoteWptrRead(uint32_t wptr);   // (gx/gx_fifo.cpp)
+
 uint32_t PI_Read32(uint32_t off)
 {
     GX_PipeTake();   // (the write pointer below must include what the game staged)
@@ -507,7 +509,7 @@ uint32_t PI_Read32(uint32_t off)
     case 0x04: return s_interruptMaskReg;
     case 0x0C: return s_fifoBase;
     case 0x10: return s_fifoEnd;
-    case 0x14: return s_fifoWptr;
+    case 0x14: GX_NoteWptrRead(s_fifoWptr); return s_fifoWptr;
     case 0x24: return s_resetCode;
     case 0x2C: return 0x246500B1;   // the Flipper/Hollywood revision, the same on both consoles
     default:

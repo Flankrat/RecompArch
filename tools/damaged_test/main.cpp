@@ -1,0 +1,339 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// recomparch_damaged_test: files a stranger may have made (disc images, banners, saves, mods, FIFO
+// recordings), damaged on purpose, through the runtime's own readers. Each must refuse the file or
+// read what is there: no crash, nothing read outside the file, nothing written outside the folder
+// it belongs in, no endless work. All data is made here; no game's.
+// Usage: recomparch_damaged_test   (exit code 0 when every check passes)
+#include "../test_harness/test_harness.h"
+
+#include "config.h"
+#include "game_folder.h"
+#include "gx/fifo_file.h"
+#include "gx/graphics_mods.h"
+#include "gx/texture_decode.h"
+#include "hw/gci_folder.h"
+#include "install/install.h"
+#include "install/releases.h"
+#include "install/room.h"
+#include "install/xbox_disc.h"
+#include "ios/disc.h"
+#include "mods/code_mods.h"
+#include "mods/mods.h"
+#include "platform/platform.h"
+#include "region.h"
+#include "save_import.h"
+#include "ui/game_art.h"
+
+#include <chrono>
+#include <cstring>
+
+namespace fs = std::filesystem;
+using Bytes = std::vector<uint8_t>;
+
+#include "stand_ins.h"
+#include "make_files.h"
+
+struct Seconds
+{
+    std::chrono::steady_clock::time_point t0 = std::chrono::steady_clock::now();
+    double Now() const { return std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count(); }
+};
+
+// ---- Xbox discs (install/xbox_disc.cpp)
+static void TestXbox()
+{
+    XboxTitle t;
+    std::string error;
+    const fs::path xex = s_root / "x" / "default.xex", xbe = s_root / "x" / "default.xbe", iso = s_root / "x.iso";
+    Put(xex, Xex(0x100));
+    CHECK(XboxDisc_ReadTitle(xex, t, error) && t.titleId == 0x12345678 && t.console == XboxConsole::Xbox360);
+    Put(xbe, Xbe(0x10000, 0x10200));
+    CHECK(XboxDisc_ReadTitle(xbe, t, error) && t.titleId == 0x9ABCDEF0 && t.console == XboxConsole::Xbox);
+    // places outside the file, also ones whose end wraps around in 32 bits
+    for (uint32_t off : { 0x1F8u, 0x200u, 0x7FFFFFFFu, 0xFFFFFFF0u, 0xFFFFFFF8u, 0xFFFFFFFFu })
+    {
+        Put(xex, Xex(off));
+        CHECK(!XboxDisc_ReadTitle(xex, t, error));
+        Put(xbe, Xbe(0x10000, 0x10000 + off + 0x200));
+        CHECK(!XboxDisc_ReadTitle(xbe, t, error) || off + 0x200 + 0x0C <= 0x400);
+    }
+
+    // a small whole disc installs
+    InstallProgress progress;
+    bool canceled = false;
+    Bytes image = XboxImage(40);
+    PutDirectory(image, 33, { { "default.xex", 34, 0x200, false }, { "media", 35, kSector, true } });
+    memcpy(&image[34 * kSector], Xex(0x100).data(), 0x200);
+    PutDirectory(image, 35, { { "a.bin", 36, 5, false } });
+    memcpy(&image[36 * kSector], "hello", 5);
+    Put(iso, image);
+    CHECK(XboxDisc_ReadTitle(iso, t, error) && t.titleId == 0x12345678);
+    CHECK(XboxDisc_Extract(iso, s_root / "xout", progress, error, canceled));
+    CHECK(ReadHostFile(s_root / "xout" / "media" / "a.bin") == "hello");
+
+    // a folder that holds itself, and folders that each name the next one three times
+    Seconds time;
+    Bytes loop = image;
+    PutDirectory(loop, 35, { { "again", 35, kSector, true }, { "more", 35, kSector, true } });
+    Put(iso, loop);
+    CHECK(!XboxDisc_Extract(iso, s_root / "xout2", progress, error, canceled) && error.find("damaged") != std::string::npos);
+    Bytes fan = XboxImage(80);
+    for (uint32_t i = 0; i < 30; i++)
+        PutDirectory(fan, 33 + i, { { "a", 34 + i, kSector, true }, { "b", 34 + i, kSector, true }, { "c", 34 + i, kSector, true } });
+    PutDirectory(fan, 63, { { "f", 64, 4, false } });
+    Put(iso, fan);
+    CHECK(!XboxDisc_Extract(iso, s_root / "xout3", progress, error, canceled) && error.find("damaged") != std::string::npos);
+    CHECK(time.Now() < 60);
+
+    // many big files over the same data: more than a disc holds
+    Bytes much = XboxImage(40);
+    std::vector<Entry> big;
+    for (int i = 0; i < 20; i++) big.push_back({ "f" + std::to_string(i), 34, 0xF0000000u, false });
+    PutDirectory(much, 33, big);
+    Put(iso, much);
+    error.clear();
+    CHECK(!XboxDisc_Extract(iso, s_root / "xout4", progress, error, canceled));
+    CHECK(error.find("more than a disc holds") != std::string::npos);
+    CHECK(!fs::exists(s_root / "xout4" / "f0"));
+    CHECK(Install_RoomFor(s_root / "not" / "there" / "yet", 1, error));
+
+    for (const char* bad : { "..", ".", "a/b", "a\\b", "C:x", "" })
+    {
+        Bytes named = XboxImage(40);
+        PutDirectory(named, 33, { { bad, 34, 4, false } });
+        Put(iso, named);
+        CHECK(!XboxDisc_Extract(iso, s_root / "xout5", progress, error, canceled));
+    }
+}
+
+// ---- Wii banners (ui/game_art.cpp)
+static void TestBanner()
+{
+    uint32_t w = 0, h = 0;
+    Bytes rgba;
+    // a whole palette, then ones the file cuts short (the decoder may ask for any entry)
+    for (auto [fmt, full] : { std::pair<uint32_t, size_t>{ TF_C4, 32 }, { TF_C8, 512 }, { TF_C14X2, 32768 } })
+        for (size_t have : { full, full / 2, (size_t)2, (size_t)1 })
+        {
+            const Bytes tpl = Tpl(fmt, 32, 32, have);
+            const Bytes bnr = Banner(U8({ { "logo.tpl", 0, (uint32_t)tpl.size() } }, tpl));
+            CHECK(GameArt_DecodeWiiIcon(bnr, false, w, h, rgba) && w == 32 && h == 32 && rgba.size() == 32 * 32 * 4);
+        }
+    // thousands of entries over the same bytes; a picture list that repeats a big picture
+    Seconds time;
+    const Bytes tpl = Tpl(TF_C8, 1024, 1024, 512);
+    std::vector<U8File> many;
+    for (int i = 0; i < 20000; i++) many.push_back({ std::to_string(i) + ".tpl", 0, (uint32_t)tpl.size() });
+    CHECK(!GameArt_DecodeWiiIcon(Banner(U8(many, tpl)), false, w, h, rgba));
+    many.resize(40);
+    GameArt_DecodeWiiIcon(Banner(U8(many, tpl)), false, w, h, rgba);
+    CHECK(time.Now() < 60);
+}
+
+// ---- saves (save_import.cpp, hw/gci_folder.cpp)
+static void TestSaves()
+{
+    const fs::path waiting = s_root / "deep" / "saves_waiting";
+    fs::create_directories(waiting);
+    auto count = [&] {
+        size_t n = 0;
+        for (const auto& e : fs::recursive_directory_iterator(s_root / "deep")) n += e.is_regular_file();
+        return n;
+    };
+    // a save of a game that isn't installed waits in a folder with its game's code
+    Put(s_root / "in" / "good.gci", Save("GZZE01", "fine").Bytes());
+    SaveImportResult r = SaveImport_All(s_root / "in" / "good.gci", {}, false, waiting);
+    CHECK(r.imported == 1 && fs::exists(waiting / "GZZE" / "nand"));
+    const size_t before = count();
+    // a code that isn't a game's: no folder is made from it
+    for (const char* id : { "../x01", "..\\x01", "/tmp01", "C:/x01", "a/..01", "\xFF\xFE\x80\x81" "01", "...." "01" })
+    {
+        const fs::path in = s_root / "in" / "bad.gci";
+        Put(in, Save(id, "bad").Bytes());
+        r = SaveImport_All(in, {}, false, waiting);
+        CHECK(r.imported == 0);
+    }
+    CHECK(count() == before);
+    CHECK(std::distance(fs::directory_iterator(waiting), fs::directory_iterator()) == 1);
+    CHECK(std::distance(fs::directory_iterator(s_root / "deep"), fs::directory_iterator()) == 1);
+    // the same for a Wii folder's name (its hex digits)
+    Put(s_root / "wii" / "2e2e2f78" / "data" / "save.bin", Bytes(4));
+    r = SaveImport_All(s_root / "wii", {}, true, waiting);
+    CHECK(r.imported == 0 && count() == before);
+}
+
+// ---- graphics mods (gx/graphics_mods.cpp)
+static void PutText(const fs::path& p, const std::string& s) { WriteHostFile(p, s); }
+static void TestGraphicsMods()
+{
+    s_release.gameId = "GZZE01";
+    const fs::path mods = GraphicsMods_UserDir(GameFolder_Current());
+    auto list = [] {
+        size_t user = 0;
+        for (const GraphicsModInfo& m : GraphicsMods_List("GZZE01", GameFolder_Current())) user += m.source == "user";
+        return user;
+    };
+    auto target = [](const std::string& name) {
+        return R"({"meta":{"title":"T"},"groups":[{"name":"g","targets":[{"type":"efb","texture_filename":")" + name +
+               R"("}]}],"features":[{"group":"g","action":"skip"}]})";
+    };
+    auto put = [&](const std::string& json) {
+        fs::remove_all(mods);
+        PutText(mods / "GZZE01" / "m" / "metadata.json", json);
+        PutText(GameFolder_Current() / "graphic_mods.json",
+                R"({"mods":[{"source":"user","path":"GZZE01/m/metadata.json","enabled":true,"weight":1}]})");
+    };
+    // names an EFB target may have, by the copy each acts on
+    struct Name { const char* name; uint32_t w, h, f; };
+    for (const Name& n : { Name{ "efb1_n000000_32x64_1", 32, 64, 1 }, { "efb1_640x480_6", 640, 480, 6 }, { "efb1_8x8_4_more", 8, 8, 4 },
+                           { "efb1_1x2_x_16x16_5", 16, 16, 5 } })
+    {
+        put(target(n.name));
+        CHECK(list() == 1);
+        GraphicsMods_Load(true);
+        uint32_t w = 1, h = 1;
+        CHECK(GraphicsMods_BeforeEFB(n.w, n.h, n.f, w, h));
+    }
+    // ones it can't have: the mod isn't loaded, and nothing else happens
+    for (const std::string& n : { std::string("efb1_32x"), std::string("efb1_99999999999999999999999x1_1"), std::string("x"),
+                                  "efb1_" + std::string(300000, '1') + "x1_1", std::string("efb1_8x8_4b") })
+    {
+        put(target(n));
+        CHECK(list() == 0);
+        GraphicsMods_Load(true);
+    }
+    // a scale no texture can have
+    put(R"({"groups":[{"name":"g","targets":[{"type":"efb","texture_filename":"efb1_8x8_4"}]}],)"
+        R"("features":[{"group":"g","action":"scale","action_data":{"X":2,"Y":1e30,"Z":1}}]})");
+    GraphicsMods_Load(true);
+    uint32_t scaledW = 8, scaledH = 8;
+    CHECK(!GraphicsMods_BeforeEFB(8, 8, 4, scaledW, scaledH) && scaledW == 16 && scaledH == 16384);
+    // values of another type than they should be
+    PutText(s_root / "game" / "secret.glsl", "OUTSIDE");
+    auto pipeline = [](const std::string& assetName, const std::string& file, const std::string& type) {
+        return R"({"groups":[{"name":"g","targets":[{"type":"efb","texture_filename":"efb1_8x8_4"}]}],)"
+               R"("features":[{"group":"g","action":"custom_pipeline","action_data":{"material_asset":"mat"}}],)"
+               R"("assets":[{"name":)" + assetName + R"(,"data":{}},{"name":"mat","data":{"metadata":"mat.json"}},)"
+               R"({"name":"sh","data":{"metadata":"sh.json","pixel_shader":")" + file + R"("}}],"unused":)" + type + "}";
+    };
+    auto load = [&](const std::string& meta, const std::string& mat, const std::string& sh) {
+        put(meta);
+        PutText(mods / "GZZE01" / "m" / "mat.json", mat);
+        PutText(mods / "GZZE01" / "m" / "sh.json", sh);
+        PutText(mods / "GZZE01" / "m" / "p.glsl", "INSIDE");
+        GraphicsMods_Load(true);
+        return GraphicsMods_AfterEFB(8, 8, 4);
+    };
+    const std::string mat = R"({"shader_asset":"sh"})";
+    auto good = load(pipeline("\"other\"", "p.glsl", "0"), mat, "{}");
+    CHECK(good.size() == 1 && good[0]->pixel == "INSIDE");
+    CHECK(load(pipeline("5", "p.glsl", "0"), mat, "{}").size() == 1);
+    CHECK(load(pipeline("\"other\"", "p.glsl", "0"), mat, R"({"properties":[{"type":3,"code_name":[]}]})").empty());
+    CHECK(load(pipeline("\"other\"", "p.glsl", "0"), R"({"shader_asset":"sh","textures":[{"asset":7}]})",
+               R"({"samplers":[{"name":"a","type":1}]})").size() == 1);
+    CHECK(load(pipeline("\"other\"", "p.glsl", "0"), mat, R"({"samplers":[{"name":{},"type":1}]})").empty());
+    // a file of the mod is inside the mods folder
+    for (const char* out : { "../../../secret.glsl", "../../../../game/secret.glsl" })
+        CHECK(load(pipeline("\"other\"", out, "0"), mat, "{}").empty());
+    CHECK(load(pipeline("\"other\"", ".", "0"), mat, "{}").empty());   // (a folder)
+    // the list of mods that are on, with values of another type
+    put(target("efb1_8x8_4"));
+    PutText(GameFolder_Current() / "graphic_mods.json", R"({"mods":[{"source":1,"path":[],"enabled":"yes","weight":"x"},7]})");
+    CHECK(list() == 1);
+    CHECK(GraphicsMods_SetEnabled("GZZE01", GameFolder_Current(), "user", "GZZE01/m/metadata.json", true));
+}
+
+// ---- a mod's own list of code parts (mods/code_mods.cpp)
+static void TestCodeMods()
+{
+    const fs::path mod = s_root / "mods" / "m";
+    PutText(s_root / "mods" / "outside.cpp", "//");
+    PutText(mod / "hooks" / "a.cpp", "//");
+    PutText(mod / "mod.json", R"({"code":{"hooks":["hooks/a.cpp","../outside.cpp","/etc/hostname","C:\\x.cpp"]}})");
+    const CodeModInfo info = CodeMods_Scan(mod);
+    CHECK(info.parts.size() == 1 && info.parts[0].find("hooks/a.cpp") != std::string::npos);
+    CHECK(info.unsupported.size() == 3);
+    // a folder where a file should be
+    PutText(mod / "mod.json", R"({"code":{"hooks":["hooks","hooks/a.cpp"]}})");
+    CHECK(CodeMods_Scan(mod).parts.size() == 2);
+}
+
+// ---- FIFO recordings (gx/fifo_file.h)
+static void TestFifo()
+{
+    const fs::path p = s_root / "r.rafifo";
+    auto record = [](std::string& s, char type, uint32_t size, uint32_t comp, const std::string& data) {
+        s += type;
+        s.append((const char*)&size, 4);
+        s.append((const char*)&comp, 4);
+        s += data;
+    };
+    auto read = [&](const std::string& s, std::vector<FifoFileRecord>& out) {
+        out.clear();
+        PutText(p, s);
+        FILE* f = fopen(p.string().c_str(), "rb");
+        const int frames = FifoFile_ReadRecords(f, out);
+        fclose(f);
+        return frames;
+    };
+    std::string raw(100000, 'x'), packed(compressBound(100000), '\0');
+    uLongf n = (uLongf)packed.size();
+    compress2((Bytef*)packed.data(), &n, (const Bytef*)raw.data(), (uLong)raw.size(), 1);
+    packed.resize(n);
+    std::string good;
+    record(good, 'C', 100000, (uint32_t)n, packed);
+    record(good, 'F', 0, 0, "");
+    std::vector<FifoFileRecord> records;
+    Bytes data;
+    CHECK(read(good, records) == 1 && records.size() == 2 && FifoFile_Unpack(records[0], data) && data.size() == 100000);
+    // a record that says it is bigger than the file, or unpacks to more than it can: what is before it plays
+    for (auto [size, comp] : { std::pair<uint32_t, uint32_t>{ 8, 0xFFFFFFF0u }, { 0xFFFFFFFFu, 4 }, { 1u << 28, 4 } })
+    {
+        std::string bad = good;
+        record(bad, 'C', size, comp, "abcd");
+        CHECK(read(bad, records) == 1 && records.size() == 2);
+    }
+}
+
+// ---- an installed game's file table (ios/disc.cpp)
+static void TestDisc()
+{
+    const fs::path data = s_root / "disc";
+    Bytes boot(0x440);
+    memcpy(boot.data(), "GZZE01", 6);
+    Be32(boot, 0x1C, 0xC2339F3D);
+    Put(data / "sys" / "boot.bin", boot);
+    // count folders, each inside the one before, and a file in the last
+    auto open = [&](uint32_t count) {
+        Bytes f((count + 2) * 12);
+        Be32(f, 0, 0x01000000);
+        Be32(f, 8, count + 2);
+        for (uint32_t i = 1; i <= count; i++)
+        {
+            Be32(f, i * 12, 0x01000000);
+            Be32(f, i * 12 + 4, i - 1);
+            Be32(f, i * 12 + 8, count + 2);
+        }
+        f.push_back('d');
+        f.push_back(0);
+        Put(data / "sys" / "fst.bin", f);
+        return Disc_Open(data.string(), "", {});
+    };
+    CHECK(open(0) && open(20));
+    CHECK(!open(5000));
+}
+
+int main()
+{
+    s_root = FreshTestRoot("recomparch_damaged_test_" + std::to_string(std::chrono::steady_clock::now().time_since_epoch().count()));
+    TestXbox();
+    TestBanner();
+    TestSaves();
+    TestGraphicsMods();
+    TestCodeMods();
+    TestFifo();
+    TestDisc();
+    std::error_code ec;
+    fs::remove_all(s_root, ec);   // only the folder this test made
+    return TestSummary();
+}

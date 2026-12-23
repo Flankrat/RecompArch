@@ -134,9 +134,12 @@ struct EntityDecoding
 EntityDecoding DecodeEntity(const std::string& html, size_t ampersandPosition)
 {
     EntityDecoding entityDecoding;
-    const size_t semicolonPosition = html.find(';', ampersandPosition + 1);
-    if (semicolonPosition == std::string::npos || semicolonPosition - ampersandPosition > MaximumEntityLength)
+    // looked for only as far as an entity reaches: searching the whole rest of the text again at each
+    // '&' takes minutes on a long text of them
+    const size_t entityLength = std::string_view(html).substr(ampersandPosition, MaximumEntityLength + 1).find(';');
+    if (entityLength == std::string_view::npos)
         return entityDecoding;
+    const size_t semicolonPosition = ampersandPosition + entityLength;
     const std::string entityBody = html.substr(ampersandPosition + 1, semicolonPosition - ampersandPosition - 1);
 
     if (!entityBody.empty() && entityBody.front() == '#')
