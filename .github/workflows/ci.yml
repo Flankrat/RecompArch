@@ -238,6 +238,7 @@ jobs:
         run: |
           out/recomparch_key_test
           out/recomparch_key_test_off   # as RECOMP_PLAYER_KEYS=OFF builds it
+          out/recomparch_psp_key_test   # PSP: made-up values, a full encrypt/decrypt round trip
 
       - name: recomparch_gecko_test
         run: out/recomparch_gecko_test
@@ -245,6 +246,10 @@ jobs:
         run: out/recomparch_saturn_test
       - name: recomparch_saturn_machine_test
         run: out/recomparch_saturn_machine_test
+      # with the pinned LLVM's clang++, as for the game code library above: the clang++ first on the
+      # Windows runner's PATH is older than the Visual Studio C++ library accepts (STL1000)
+      - name: Saturn, compiled SH-2 code against the interpreter
+        run: python3 tools/saturn_test/compare_sh2.py out/recomparch_saturn_machine_test --seeds 1-6 --writes --give-way --cxx "$LLVM_BIN/clang++"
 
       - name: recomparch_wiimote_test
         run: out/recomparch_wiimote_test
@@ -298,8 +303,14 @@ jobs:
       - name: recomparch_gb_test
         run: out/recomparch_gb_test --instructions 200000
 
+      - name: recomparch_gba_test
+        run: out/recomparch_gba_test --instructions 200000 --keys
+
       - name: recomparch_gb_family_test
         run: out/recomparch_gb_family_test
+
+      - name: recomparch_ps1_family_test
+        run: out/recomparch_ps1_family_test
 
       - name: recomparch_retro_test
         run: out/recomparch_retro_test
@@ -316,6 +327,22 @@ jobs:
       - name: recomparch_z80_test
         run: out/recomparch_z80_test
 
+      - name: recomparch_spc700_test
+        run: out/recomparch_spc700_test
+
+      - name: recomparch_w65816_test
+        run: out/recomparch_w65816_test
+
+      - name: recomparch_snes_test
+        run: out/recomparch_snes_test
+      - name: recomparch_snes_machine_test
+        run: out/recomparch_snes_machine_test
+
+      - name: recomparch_smooth4_test
+        run: out/recomparch_smooth4_test
+      - name: recomparch_snes_boot_test
+        run: out/recomparch_snes_boot_test
+
       - name: recomparch_sega_test
         run: out/recomparch_sega_test
 
@@ -330,6 +357,9 @@ jobs:
 
       - name: recomparch_family_test
         run: out/recomparch_family_test
+
+      - name: recomparch_gc_adapter_test
+        run: out/recomparch_gc_adapter_test
 
       - name: recomparch_nds_test
         run: out/recomparch_nds_test
