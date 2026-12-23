@@ -10,6 +10,7 @@
 // controller from that moment on. --sound: what is played, as raw 32-bit floats, left and right. --pictures: every picture shown, as 0.ppm, 1.ppm and so on.
 // What the program prints goes to stdout; a last line on stderr says how it ended, so that two runs can be compared:
 //   ended exited code 0 hash 0123456789ABCDEF guest 0.123456 interpreted 0
+// --code LIBRARY: the program's compiled code (tools/ps3/build_game.py); without it, it is interpreted.
 // Built with PS3_TRANSLATED and a program's translated code (tools/ps3/ppu_translate.py), it uses that.
 #include "../../runtime/platform/utf8_path.h"
 #include "../../runtime/ps3/lv2/lv2.h"
@@ -46,7 +47,7 @@ int main(int argc, char** argv)
 #endif
     using namespace ps3;
     lv2::Options o;
-    std::string game;
+    std::string game, code;
     std::filesystem::path program; // (a path, not a text: on Windows a name may not fit the system's code page)
     bool interpret = false, rest = false;
     struct Moment
@@ -119,6 +120,7 @@ int main(int argc, char** argv)
             o.folders.emplace_back(f.substr(0, at), f.substr(at + 1));
         }
         else if (a == "--game" && k + 1 < argc) game = argv[++k];
+        else if (a == "--code" && k + 1 < argc) code = argv[++k];
         else if (program.empty() && a[0] != '-') program = a;
         else return std::fprintf(stderr, "usage: ps3_run PROGRAM.elf [--folder /dev_hdd0=FOLDER]... [--pads SCRIPT] [--sound FILE] [--seed N] [--most-work N] [--real-time] [--interpret] [-- ARGUMENTS]\n"), 2;
     }
@@ -161,6 +163,7 @@ int main(int argc, char** argv)
 #else
     (void)interpret;
 #endif
+    if (std::string why; !code.empty() && !lv2::LoadCode(code, file, why)) return std::fprintf(stderr, "%s\n", why.c_str()), 2;
     const lv2::Outcome r = lv2::RunProgram(file, o);
     std::fflush(stdout);
     if (sound) std::fclose(sound);

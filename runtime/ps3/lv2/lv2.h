@@ -47,7 +47,7 @@ struct Options
     std::function<void(const float* left_right, int frames)> sound; // 48,000 frames a second of guest time
     std::function<void(const uint8_t* pixels, int width, int height, int pitch)> picture; // four bytes a pixel: unused, red, green, blue
     uint64_t seed = 0;       // other than 0: slices of varying length, to hunt for faults in the order of threads
-    bool real_time = false;  // guest time doesn't run ahead of the PC's clock
+    bool real_time = false;  // guest time doesn't run ahead of the PC's clock. A PC that is too slow makes the program slower; it doesn't hurry afterwards
     // The game the program belongs to (cellGame, libs/game.cpp): 0 a bare program; 1 a disc, whose PS3_GAME
     // folder must be in folders as /dev_bdvd/PS3_GAME; 2 a game on the console's disk, /dev_hdd0/game/<game_folder>
     int game_type = 0;
@@ -64,6 +64,7 @@ struct Outcome
 {
     End end = End::Exited;
     int code = 0;
+    bool stopped = false; // by StopProgram, not by itself
     std::string message;
     uint64_t hash = 0;        // of all decisions about whose turn it is
     double guest_seconds = 0; // how long it took on the console's clock
@@ -71,8 +72,16 @@ struct Outcome
 };
 // One program at a time, and once per process of the PC
 Outcome RunProgram(const std::vector<uint8_t>& file, const Options& options);
+// Before RunProgram: the program's compiled code (../ppu/ppu_library.h), made from this very file. false: why not. Without
+// it everything is interpreted, with the same results.
+bool LoadCode(const std::filesystem::path& library, const std::vector<uint8_t>& program, std::string& why);
 // Asks the program to end, as the console's menu does. From any thread; the program decides when it listens.
 void RequestExit();
+bool ExitWaits(); // asked for, and the program has not listened since
+// From any thread, before RunProgram too. Hold: the program stands still, its clock with it, until it is let go.
+// StopProgram: it ends at its next change of turns, whether it listens or not (Outcome::stopped).
+void HoldProgram(bool hold);
+void StopProgram();
 
 // ---------------------------------------------------------------- error numbers
 enum Error : uint32_t
