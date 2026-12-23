@@ -5,10 +5,10 @@ command stream out of step, a texture unloaded too early) ended the program, and
 game. Such a texture now counts as not set, like one without an address: it reads white. Everything
 the runtime maps still counts: memory with its mirrors, the contiguous window and the tiled aperture.
 diff --git a/src/kernel/nv2a_pb_exec.c b/src/kernel/nv2a_pb_exec.c
-index c0eae06..c83ec41 100644
+index c0eae06..a77d355 100644
 --- a/src/kernel/nv2a_pb_exec.c
 +++ b/src/kernel/nv2a_pb_exec.c
-@@ -408,10 +408,46 @@ static int tex_size_from_format(uint32_t fmt)
+@@ -408,10 +408,50 @@ static int tex_size_from_format(uint32_t fmt)
      return d3d8_format_is_swizzled(fmt) || d3d8_format_dxt_block_bytes(fmt);
  }
  
@@ -37,7 +37,11 @@ index c0eae06..c83ec41 100644
 +    if (block)
 +        bytes = ((w + 3) / 4) * ((h + 3) / 4) * block;
 +    else if (d3d8_format_is_swizzled(t->color))
-+        bytes = w * h * tex_texel_bytes(t->color);
++        /* (the last texel is the furthest. Not w * h: SET_TEXTURE_IMAGE_RECT
++         * after the format can leave a size that is no power of two) */
++        bytes = ((uint64_t)swizzle_offset(t->width - 1, t->height - 1,
++                                          t->width, t->height) + 1)
++              * tex_texel_bytes(t->color);
 +    else
 +        bytes = (h - 1) * t->pitch + w * tex_texel_bytes(t->color);
 +    if (t->cube)

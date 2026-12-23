@@ -303,11 +303,11 @@ xboxrecomp's MIT-licensed `templates/new-game` (its licence is in `cores/xbox/LI
 `cores/xbox/toolkit/` holds RecompArch's own reader of an Xbox program's header (MIT), which takes
 the place of xboxrecomp's and keeps its interface, and the kernel's names from nxdk (CC0-1.0).
 The patches in `cores/xbox/patches/` are changes to xboxrecomp's files and carry those files'
-licences: `0001-raster-depth-plane`, `0002-self-suspend-early-resume`, `0003-raster-stencil`, `0031-textures-outside-memory`,
+licences: `0001-raster-depth-plane`, `0002-self-suspend-early-resume`, `0003-raster-stencil`,
 `0006-present-hook`, `0008-kernel-log-path`, `0009-posix-get-thread-id` (the thread ID on
 Linux, batch 11), `0010-mingw-xaudio2-default-library` (the MinGW-w64 build's link),
 `0011-guest-priorities-above-the-host-s-ordinary-threads` (a title's workers get the processor on
-a busy PC) and `0030-leave-out-what-no-game-uses` change xboxrecomp's own files (MIT), and so do the
+a busy PC), `0030-leave-out-what-no-game-uses` and `0031-textures-outside-memory` change xboxrecomp's own files (MIT), and so do the
 single comment lines in `cores/xbox/toolkit-edits.json`;
 `0004-mute-opens-no-audio-device`, `0005-meter-the-final-mix` and `0007-apu-mix-sink` change
 `src/apu/apu_core.c`, which comes from xemu, so those patches are under LGPL-2.1-or-later like

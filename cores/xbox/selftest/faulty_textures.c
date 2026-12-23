@@ -1,8 +1,8 @@
 /* SPDX-License-Identifier: MIT (cores/xbox/LICENSE) */
 /* recomparch_xbox_texture_check: draws with textures no game should set, whose address, size or palette
  * reaches outside the console's memory (toolkit patch 0031), through xboxrecomp's software rasteriser.
- * Only the console's memory (and a piece of its first mirror) can be touched here, so one unchecked read ends this program. Each must read
- * white, a texture that ends with the last byte of memory must still be drawn, and so must a good one
+ * Only the console's memory (and pieces of its first mirror and of the tiled aperture) can be touched here, so one
+ * unchecked read ends this program. Each must read white, a texture that ends with the last byte of memory must still be drawn, and so must a good one
  * after all the others. No game data: the commands are made here. Exits 0 when all is well. */
 #include <stddef.h>
 #include <stdint.h>
@@ -19,6 +19,8 @@
 /* ---- what the rasteriser expects of the runtime ---- */
 #define MEMORY 0x4000000u                /* 64 MB, seen at 0 and at 0x80000000 */
 #define VIEW 0x80000000u
+#define MIRRORS 28u
+#define TILED 0xF0000000u
 static uint8_t *s_mem;
 uint32_t g_xbox_image_lo, g_xbox_image_hi, g_xbox_stack_base, g_xbox_stack_size;
 ptrdiff_t xbox_GetMemoryOffset(void) { return (ptrdiff_t)s_mem; }
@@ -83,7 +85,7 @@ static uint32_t drawn(void)
     return v & 0xFFFFFF;
 }
 
-typedef struct { const char *what; uint32_t offset, format, pitch, rect, palette, colour; } Case;
+typedef struct { const char *what; uint32_t offset, format, pitch, rect, palette, colour; int size_last; } Case;
 #define FORMAT(colour, log2w, log2h, more) ((colour) << 8 | 1u << 16 | (uint32_t)(log2w) << 20 | (uint32_t)(log2h) << 24 | (more))
 #define WHITE 0xFFFFFFu
 #define GREEN 0x20C040u
@@ -94,6 +96,7 @@ static void try_one(const Case *c)
     set(0x1B00, c->offset); set(0x1B08, 3 | 3 << 8); set(0x1B20, c->palette);
     set(0x1B1C, c->rect); set(0x1B10, c->pitch << 16); set(0x1B14, 2u << 24 | 2u << 16);
     set(0x1B04, c->format);   /* (last: a swizzled format brings its own size) */
+    if (c->size_last) set(0x1B1C, c->rect);
     got = drawn();
     printf("%s  %s: %06X\n", got == c->colour ? "ok    " : "FAILED", c->what, (unsigned)got);
     if (got != c->colour) s_failed = 1;
@@ -113,6 +116,11 @@ int main(void)
         { "a compressed one past the end", VIEW + MEMORY - 0x100, FORMAT(0x0C, 6, 6, 0), 0, 0, 0, WHITE },
         { "a cube whose last faces lie past the end", VIEW + MEMORY - 0x4000, FORMAT(0x06, 5, 5, 4), 0, 0, 0, WHITE },
         { "a palette outside memory", GOOD, FORMAT(0x0B, 6, 6, 0), 0, 0, 0xC5323000u, WHITE },
+        { "a good one named by the tiled aperture", TILED + GOOD, FORMAT(0x12, 0, 0, 0), 256, 64 << 16 | 64, 0, GREEN },
+        { "one that ends 4 KB after the last mirror", MEMORY * (1 + MIRRORS) - 0x3000, FORMAT(0x12, 0, 0, 0), 256, 64 << 16 | 64, 0, WHITE },
+        { "a swizzled one of 32768x32768 (0 bytes in 32 bits)", VIEW + GOOD, FORMAT(0x06, 15, 15, 0), 0, 0, 0, WHITE },
+        { "one whose last row alone reaches past the end", VIEW + MEMORY - 0x3F80, FORMAT(0x12, 0, 0, 0), 256, 64 << 16 | 64, 0, WHITE },
+        { "a swizzled one that is made 100x100 afterwards", VIEW + MEMORY - 0x9C80, FORMAT(0x06, 6, 6, 0), 0, 100 << 16 | 100, 0, WHITE, 1 },
         { "a good texture after all that", GOOD, FORMAT(0x12, 0, 0, 0), 256, 64 << 16 | 64, 0, GREEN },
     };
     const uint32_t texel = 0xFF000000u | GREEN;
@@ -120,11 +128,13 @@ int main(void)
 #ifdef _WIN32
     s_mem = (uint8_t *)VirtualAlloc(NULL, 0x100000000ull, MEM_RESERVE, PAGE_NOACCESS);
     if (s_mem && (!VirtualAlloc(s_mem, MEMORY, MEM_COMMIT, PAGE_READWRITE) || !VirtualAlloc(s_mem + VIEW, MEMORY, MEM_COMMIT, PAGE_READWRITE)
-                  || !VirtualAlloc(s_mem + MEMORY + 0x100000, 0x4000, MEM_COMMIT, PAGE_READWRITE))) s_mem = NULL;
+                  || !VirtualAlloc(s_mem + MEMORY + 0x100000, 0x4000, MEM_COMMIT, PAGE_READWRITE)
+                  || !VirtualAlloc(s_mem + TILED + GOOD, 0x4000, MEM_COMMIT, PAGE_READWRITE))) s_mem = NULL;
 #else
     s_mem = (uint8_t *)mmap(NULL, 0x100000000ull, PROT_NONE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE, -1, 0);
     if (s_mem == MAP_FAILED || mprotect(s_mem, MEMORY, PROT_READ | PROT_WRITE) || mprotect(s_mem + VIEW, MEMORY, PROT_READ | PROT_WRITE)
-        || mprotect(s_mem + MEMORY + 0x100000, 0x4000, PROT_READ | PROT_WRITE)) s_mem = NULL;
+        || mprotect(s_mem + MEMORY + 0x100000, 0x4000, PROT_READ | PROT_WRITE)
+        || mprotect(s_mem + TILED + GOOD, 0x4000, PROT_READ | PROT_WRITE)) s_mem = NULL;
 #endif
     if (!s_mem) { printf("no address space\n"); return 2; }
     setvbuf(stdout, NULL, _IONBF, 0);     /* (the last line before a crash names the case) */
@@ -132,6 +142,7 @@ int main(void)
         memcpy(s_mem + VIEW + GOOD + 4 * i, &texel, 4);
         memcpy(s_mem + VIEW + MEMORY - 0x4000 + 4 * i, &texel, 4);
         memcpy(s_mem + MEMORY + 0x100000 + 4 * i, &texel, 4);
+        memcpy(s_mem + TILED + GOOD + 4 * i, &texel, 4);
     }
     scene();
     for (i = 0; i < sizeof cases / sizeof cases[0]; i++) try_one(&cases[i]);
