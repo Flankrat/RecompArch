@@ -144,6 +144,13 @@ Layout LayOut(std::vector<SheetTrack>& tracks, const std::vector<std::shared_ptr
         }
         const uint64_t lead = one - t.first;
         if (count <= lead) throw Error("Track " + number + "'s file " + Shown(names[t.file]) + " is shorter than the CUE sheet says.");
+        if (k && t.session > tracks[k - 1].session && !t.high_density)
+        {
+            // Between two sessions a disc has the earlier one's lead-out (90 seconds behind the first session, 30 behind any later one)
+            // and the next one's lead-in (60 seconds). No image stores them and the sheet's times don't count them, but the disc's
+            // own sector numbers do: a later session's programs ask for those.
+            at += (tracks[k - 1].session == tracks[0].session ? 6750 : 2250) + 4500;
+        }
         if (t.high_density)
         {
             if (at > kHighDensity) throw Error("The CUE sheet's first area is too long for a GD-ROM.");

@@ -99,6 +99,11 @@ int RetroFamily_Reset(RaGame* game);
 int RetroFamily_ApplySettings(RaGame* game);
 int RetroFamily_Stop(RaGame* game);    // saves; waits (up to 2 s) for the picture being made
 int RetroFamily_Status(RaGame* game, char* out, size_t outSize);
+// Frees a game. Not in the RaFamily table: the program runs one game per process and the host
+// ends the process after stop (family_core.cpp keeps the game until then). For tests and tools
+// that open several games in one process. Only when start has returned or was never called;
+// what stop would keep (the save, the notes) is kept first if stop never came. nullptr: nothing.
+void RetroFamily_Close(RaGame* game);
 
 // The family's table for this program (nullptr for another interface version)
 template <const RetroFamilyDef& Def>

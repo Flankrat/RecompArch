@@ -27,6 +27,7 @@
 #endif
 
 #include "ps2/ee_float4.h"
+#include "ps2/gs.h"
 #include "test_kernel.h"
 
 using namespace ee;
@@ -39,6 +40,8 @@ void Check(bool ok, const std::string& what)
         std::printf("FAILED: %s\n", what.c_str());
 }
 void TestVectorUnits(); // vu_test.cpp
+void TestGraphics();    // gs_test.cpp
+gs::Picture FirstPicture();
 
 namespace
 {
@@ -837,12 +840,21 @@ int main(int argc, char** argv)
             vu_library = argv[++n];
         else if (a == "--vu-programs" && more) // a folder for the ones that were started and aren't built
             vu_folder = argv[++n];
+        else if (a == "--picture" && more) // draws the first picture into a file (PPM), to look at
+        {
+            const gs::Picture p = FirstPicture();
+            std::ofstream out(argv[++n], std::ios::binary);
+            out << "P6 " << p.width << ' ' << p.height << " 255\n";
+            for (const uint32_t v : p.pixels)
+                out.put((char)v).put((char)(v >> 8)).put((char)(v >> 16));
+            return out ? 0 : 2;
+        }
         else if (a == "--module" && more)
             module = argv[++n];
         else
         {
             std::printf("usage: recomparch_ps2_test [--program P.elf [--expected F] [--compiled LIB] [--interpreted LIST]\n"
-                        "       [--vu-compiled LIB] [--vu-programs FOLDER] [--show] | --module M.irx]\n");
+                        "       [--vu-compiled LIB] [--vu-programs FOLDER] [--show] | --module M.irx | --picture OUT.ppm]\n");
             return 2;
         }
     }
@@ -858,6 +870,7 @@ int main(int argc, char** argv)
     TestRecordedResults();
     TestFiles();
     TestVectorUnits();
+    TestGraphics();
     std::printf("%d checks, %d failed\n", g_checks, g_failed);
     return g_failed ? 1 : 0;
 }

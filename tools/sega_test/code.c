@@ -23,8 +23,22 @@ void sega_test_use_own_z80(int how)
     sega_m68k_use_blocks(0, 0);
     if (how == 2)
         sega_z80_use_blocks(kept_blocks, sizeof(kept_blocks) / sizeof(kept_blocks[0]));
+    else if (how == 3)
+        sega_z80_use_blocks(busy_blocks, sizeof(busy_blocks) / sizeof(busy_blocks[0]));
     else
         sega_z80_use_blocks(how ? own_blocks : 0, how ? sizeof(own_blocks) / sizeof(own_blocks[0]) : 0);
+}
+
+/* Two 68000 functions with one start, the second longer: never entered (their crc fits nothing), only their lengths
+ * matter, for the map of what is compiled. */
+static void never_entered(M68k* c) { (void)c; }
+void sega_test_use_two_starts(unsigned place, unsigned shorter, unsigned longer)
+{
+    static M68kBlock two[2];
+    two[0] = (M68kBlock){place, never_entered, place, shorter, 0};
+    two[1] = (M68kBlock){place, never_entered, place, longer, 0};
+    sega_m68k_use_blocks(two, 2);
+    sega_z80_use_blocks(0, 0);
 }
 
 /* No game is known that makes BlastEm give up in the middle of a picture, so a function of ours does. */
