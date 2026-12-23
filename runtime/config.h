@@ -88,7 +88,7 @@ struct Config
     bool checkUpdates = true;            // look for program updates
     bool gameCovers = true;              // download cover pictures for the launcher
     bool consoleList = true;             // the hub: the list of consoles beside the games (from 5 consoles on)
-    int settingsVersion = 4;             // the program's own record of setting migrations
+    int settingsVersion = 5;             // the program's own record of setting migrations
 
     // ---- [Input]
     bool rumble = true;                  // controller vibration
