@@ -2,6 +2,7 @@
 // RecompArch: tests for our sceAudiocodec (audiocodec.cpp) with a pretend console memory, the way the role-A note says
 // callers use the block. Our own test files only (atracdenc / FFmpeg on generated tones), never game files.
 //   psp_audiocodec_test decode KIND IN OUT.raw   KIND = at3 | at3plus | mp3 | aac | aacraw (aac with ADTS headers cut off)
+//       | silent304 (IN ignored, give "-": 50 silent 304-byte ATRAC3 frames made by the test, word 10 = 6)
 //       feeds every frame through CheckNeedMem, GetEDRAM, Init, Decode..., ReleaseEDRAM; writes the 16-bit stereo PCM
 //   psp_audiocodec_test pack KIND IN OUT.bin     the same frames for the PSP test program (tools/tests/psp/acodecplay)
 //   psp_audiocodec_test selftest AT3_384 AT3_192 AT3PLUS MP3 [MP3_MPEG2 [AAC]]   call order, set-up words, errors,
@@ -162,6 +163,17 @@ bool ParseAdts(const std::vector<uint8_t> &d, Stream &s, bool cut) {
 }
 
 bool Load(const std::string &kind, const char *file, Stream &s) {
+	if (kind == "silent304") {
+		// no file: 50 silent 304-byte ATRAC3 frames made here (zeros, the sound-unit id byte 0xA0 at 0 and 152: each channel
+		// one band with nothing coded), word 10 = 6 as callers set it for 304-byte frames (NOTE 4.1 / 6)
+		s.codec = kAcodecAtrac3;
+		s.setup = 6;
+		s.frameSize = 304;
+		std::vector<uint8_t> f(304, 0);
+		f[0] = f[152] = 0xA0;
+		s.frames.assign(50, f);
+		return true;
+	}
 	const std::vector<uint8_t> d = ReadFile(file);
 	if (kind == "at3") { s.codec = kAcodecAtrac3; return ParseRiff(d, s, false); }
 	if (kind == "at3plus") { s.codec = kAcodecAtrac3Plus; return ParseRiff(d, s, true); }
@@ -303,6 +315,356 @@ bool WordsKept(Audiocodec &u, uint32_t block, int codec, int allowed) {
 			return false;
 		}
 	return r == kAcodecOk;
+}
+
+// ---- psp/audiocodec-tests (PSP-AUDIOCODEC-TASK items 1-4): vectors made here from public ATRAC3 facts, no file needed
+// A silent ATRAC3 frame coded with the channels apart: each channel's half starts with the sound-unit id byte 0xA0
+// (id 0x28 in the top six bits) and all its other fields are zero (one band, no gain points, no tonal parts, nothing coded).
+std::vector<uint8_t> SilentAt3Frame(int size) {
+	std::vector<uint8_t> f((size_t)size, 0);
+	f[0] = 0xA0;
+	f[(size_t)size / 2] = 0xA0;
+	return f;
+}
+// ATRAC3 frame into the caller's 384-byte input buffer (rest zero; a 192-byte frame twice, as callers do), output words
+void PutAt3Frame(uint32_t block, const std::vector<uint8_t> &f, uint32_t in = kIn, uint32_t out = kOut) {
+	uint8_t *p = Range(in, 384);
+	std::memset(p, 0, 384);
+	std::memcpy(p, f.data(), f.size());
+	if (f.size() == 192)
+		std::memcpy(p + 192, f.data(), 192);
+	Put(block, 6, in);
+	Put(block, 8, out);
+}
+// one ATRAC3 Decode of silence that must answer exactly 0, set word 7 to 'used' and write exactly 4096 zero bytes
+// (the output is filled with 0xAA first, so a refused call or a short / long write shows)
+bool SilentDecodeOk(Audiocodec &u, uint32_t block, uint32_t used, int index, const char *tag) {
+	uint8_t *o = Range(kOut, 4096 + 256);
+	std::memset(o, 0xAA, 4096 + 256);
+	Put(block, 7, 0x5A5A5A5A);
+	const int r = u.Decode(block, kAcodecAtrac3);
+	int nonzero = 0, overrun = 0;
+	for (int i = 0; i < 4096; i++)
+		nonzero += o[i] != 0;
+	for (int i = 4096; i < 4096 + 256; i++)
+		overrun += o[i] != 0xAA;
+	const bool ok = r == kAcodecOk && Get(block, 7) == used && nonzero == 0 && overrun == 0;
+	if (!ok)
+		printf("  %s frame %d: decode %d word7 %u nonzero %d overrun %d\n", tag, index, r, Get(block, 7), nonzero, overrun);
+	return ok;
+}
+// ATRAC3+ word 10 from frame size, channel id and rate number (NOTE 4.2): V = rate << 13 | id << 10 | size / 8 - 1,
+// big-endian in the file; word 10 holds the file's first byte low, so it is V with its two bytes swapped
+uint32_t PlusWord10(int frameBytes, int channelId, int rateIndex) {
+	const uint32_t v = (uint32_t)rateIndex << 13 | (uint32_t)channelId << 10 | (uint32_t)(frameBytes / 8 - 1);
+	return (v >> 8) | (v & 0xFF) << 8;
+}
+bool Untouched(uint32_t address, uint32_t size, uint8_t fill) {
+	const uint8_t *o = Range(address, size);
+	for (uint32_t i = 0; i < size; i++)
+		if (o[i] != fill)
+			return false;
+	return true;
+}
+// every caller word: paint all words but the per-Decode ones (6-10) and the codec's set-up words with a pattern
+void PaintCaller(uint32_t block, const Stream &s) {
+	for (int i = 0; i < kAcodecBlockWords; i++) {
+		const bool setupWord = (s.codec == kAcodecAtrac3 && (i == 26 || i == 44)) ||
+			(s.codec == kAcodecAtrac3Plus && (i == 5 || i == 12 || i == 14));
+		if ((i < 6 || i > 10) && !setupWord)
+			Put(block, i, 0xC3000000u | (uint32_t)i << 8 | (uint32_t)i);
+	}
+	Put(block, 43, 0x43434343); Put(block, 59, 0x59595959); Put(block, 60, 0x60606060);
+}
+// one call that must leave all 65 words as they were, except word 'allowed' (-1 = none)
+bool KeepsWords(const char *what, int allowed, const std::function<int()> &call, int *result = nullptr) {
+	const std::vector<uint32_t> before = Words(kBlock);
+	const int r = call();
+	if (result)
+		*result = r;
+	const std::vector<uint32_t> after = Words(kBlock);
+	for (int i = 0; i < kAcodecBlockWords; i++)
+		if (i != allowed && before[i] != after[i]) {
+			printf("  %s: word %d changed %08x -> %08x (answer %d)\n", what, i, before[i], after[i], r);
+			return false;
+		}
+	return true;
+}
+
+void MoreCases(const Stream &a, const Stream &b, const Stream &p, const Stream &m, const std::string &aacFile) {
+	// ---- item 1: 50 from-scratch 304-byte frames through the block; Save after 10, Restore into a fresh unit, 40 more
+	{
+		Stream z;
+		z.codec = kAcodecAtrac3;
+		z.setup = 6;
+		const std::vector<uint8_t> f = SilentAt3Frame(304);
+		Audiocodec u(Range);
+		SetupBefore(kBlock, z);   // word 26 = 0x20 before CheckNeedMem
+		Expect(u.CheckNeedMem(kBlock, kAcodecAtrac3) == kAcodecOk && u.GetEDRAM(kBlock, kAcodecAtrac3) == kAcodecOk, "304: CheckNeedMem, GetEDRAM");
+		SetupInit(kBlock, z);     // word 10 = 6, word 44 = 2 before Init
+		Expect(u.Init(kBlock, kAcodecAtrac3) == kAcodecOk, "304: Init");
+		bool ok = true;
+		for (int i = 0; i < 10 && ok; i++) {
+			PutAt3Frame(kBlock, f);
+			ok = SilentDecodeOk(u, kBlock, 304, i, "304");
+		}
+		Expect(ok, "304: frames 0-9 answer 0, word 7 = 304, 4096 zero bytes and nothing after them");
+		Expect(u.Atrac3FrameSize(kBlock) == 304 && u.Atrac3CodingForTest(kBlock) == 1 && !u.Atrac3CodingRetriedForTest(kBlock),
+			"304: frame size 304, channels apart chosen from byte 152 at the first try");
+		const std::vector<AcodecSaved> saved = u.Save();
+		Audiocodec v(Range);
+		v.Restore(saved);
+		ok = true;
+		for (int i = 10; i < 50 && ok; i++) {
+			PutAt3Frame(kBlock, f);
+			ok = SilentDecodeOk(v, kBlock, 304, i, "304 restored");
+		}
+		Expect(ok, "304: after Save/Restore frames 10-49 answer 0, word 7 = 304, 4096 zero bytes (B19)");
+	}
+	// ---- item 2 (B17, INFERRED rule): stereo coding from the frame's half-way byte, frame size decided first
+	// (b) 192-byte frames coded apart (0xA0 at 0 and 96), each doubled in the 384-byte buffer
+	{
+		Stream z;
+		z.codec = kAcodecAtrac3;
+		z.setup = 4;
+		const std::vector<uint8_t> f = SilentAt3Frame(192);
+		Audiocodec u(Range);
+		SetupBefore(kBlock, z);
+		u.CheckNeedMem(kBlock, kAcodecAtrac3);
+		u.GetEDRAM(kBlock, kAcodecAtrac3);
+		SetupInit(kBlock, z);
+		Expect(u.Init(kBlock, kAcodecAtrac3) == kAcodecOk, "192 apart: Init");
+		bool ok = true;
+		for (int i = 0; i < 50 && ok; i++) {
+			PutAt3Frame(kBlock, f);
+			ok = SilentDecodeOk(u, kBlock, 192, i, "192 apart");
+		}
+		Expect(ok, "192 apart: 50 doubled frames answer 0, word 7 = 192, 4096 zero bytes");
+		Expect(u.Atrac3FrameSize(kBlock) == 192 && u.Atrac3CodingForTest(kBlock) == 1 && !u.Atrac3CodingRetriedForTest(kBlock),
+			"192 apart: frame size 192, channels apart chosen from byte 96 at the first try (not from the frame size)");
+	}
+	// (a) our two real files: the 384 file is coded apart, the LP4 192 file jointly; each chosen at the first try
+	// (bit-for-bit equality with psp_atrac_test is checked by tools/psp/audiocodec_check.sh)
+	{
+		struct Case { const Stream *s; int coding; const char *name; } list[] = {
+			{&a, 1, "coding: 384 file -> channels apart, first try"}, {&b, 2, "coding: 192 LP4 file -> joint, first try (byte 96, not 192)"}};
+		for (const Case &c : list) {
+			Audiocodec u(Range);
+			SetupBefore(kBlock, *c.s); SetupInit(kBlock, *c.s);
+			bool ok = u.Init(kBlock, kAcodecAtrac3) == kAcodecOk;
+			for (size_t i = 0; ok && i < c.s->frames.size(); i++) {
+				SetupFrame(kBlock, *c.s, c.s->frames[i]);
+				ok = u.Decode(kBlock, kAcodecAtrac3) == kAcodecOk;
+			}
+			Expect(ok && u.Atrac3CodingForTest(kBlock) == c.coding && !u.Atrac3CodingRetriedForTest(kBlock), c.name);
+		}
+	}
+	// a joint 192 stream keeps working after Save/Restore: its coding is not saved, the next frame chooses it again (B19)
+	{
+		Audiocodec u(Range);
+		SetupBefore(kBlock, b); SetupInit(kBlock, b);
+		u.Init(kBlock, kAcodecAtrac3);
+		SetupFrame(kBlock, b, b.frames[0]);
+		u.Decode(kBlock, kAcodecAtrac3);
+		Audiocodec v(Range);
+		v.Restore(u.Save());
+		bool ok = true;
+		for (size_t i = 1; ok && i < b.frames.size(); i++) {
+			SetupFrame(kBlock, b, b.frames[i]);
+			ok = v.Decode(kBlock, kAcodecAtrac3) == kAcodecOk;
+		}
+		Expect(ok && v.Atrac3CodingForTest(kBlock) == 2 && v.Atrac3FrameSize(kBlock) == 192, "coding: joint 192 stream after Save/Restore");
+	}
+	// ---- item 3 (NOTE 4.2, B18): ATRAC3+ codec information
+	{
+		const uint32_t w = PlusWord10(2048, 2, 1);
+		Expect(w == 0xFF28, "ATRAC3+: word 10 from (2048 bytes, channel id 2, rate 1) = 0xFF28");
+		Expect(DecodeAtrac3PlusInfo(w).frameSize == 2048 && DecodeAtrac3PlusInfo(w).channelId == 2 && DecodeAtrac3PlusInfo(w).rate == 44100,
+			"ATRAC3+: 0xFF28 -> 2048 bytes, stereo, 44100 Hz");
+		Stream q = p;
+		q.setup = w;
+		Audiocodec u(Range);
+		SetupBefore(kBlock, q); SetupInit(kBlock, q);
+		bool ok = u.Init(kBlock, kAcodecAtrac3Plus) == kAcodecOk;
+		for (size_t i = 0; ok && i < q.frames.size(); i++) {
+			SetupFrame(kBlock, q, q.frames[i]);
+			ok = u.Decode(kBlock, kAcodecAtrac3Plus) == kAcodecOk;
+		}
+		Expect(ok, "ATRAC3+: our 2048-byte file decodes with word 10 = 0xFF28, every frame 0");
+		auto initWith = [&](uint32_t word10) {
+			Audiocodec t(Range);
+			SetupBefore(kBlock + 0x200, q);
+			Put(kBlock + 0x200, 10, word10);
+			return t.Init(kBlock + 0x200, kAcodecAtrac3Plus);
+		};
+		Expect(initWith(PlusWord10(2048, 0, 1)) < 0, "ATRAC3+: channel id 0 -> Init negative");
+		for (int rate : {5, 6, 7}) {
+			const std::string what = "ATRAC3+: rate number " + std::to_string(rate) + " -> Init negative";
+			Expect(initWith(PlusWord10(2048, 2, rate)) < 0, what.c_str());
+		}
+		for (int rate : {0, 2, 3, 4}) {
+			const std::string what = "ATRAC3+: rate number " + std::to_string(rate) + " -> Init 0";
+			Expect(initWith(PlusWord10(2048, 2, rate)) == kAcodecOk, what.c_str());
+		}
+		Expect(initWith(PlusWord10(8192, 2, 1)) == kAcodecOk, "ATRAC3+: frame field 1023 (8192 bytes) -> Init 0");
+		Expect(DecodeAtrac3PlusInfo(PlusWord10(8192, 2, 1)).frameSize == 8192, "ATRAC3+: field 1023 = 8192 bytes");
+		for (int id = 3; id <= 7; id++) {   // our documented choice: more than two channels refused at Init
+			const std::string what = "ATRAC3+: channel id " + std::to_string(id) + " -> Init negative (documented)";
+			Expect(initWith(PlusWord10(2048, id, 1)) == kAcodecErrSetup, what.c_str());
+		}
+		// mono (id 1): documented as accepted, 8192 bytes out (both sides). We have no mono material: a stereo frame
+		// either decodes (exactly 8192 bytes written) or is refused (output untouched, B15)
+		{
+			Audiocodec t(Range);
+			Stream mono = q;
+			mono.setup = PlusWord10(2048, 1, 1);
+			SetupBefore(kBlock, mono); SetupInit(kBlock, mono);
+			Expect(t.Init(kBlock, kAcodecAtrac3Plus) == kAcodecOk, "ATRAC3+: channel id 1 (mono) -> Init 0 (documented)");
+			SetupFrame(kBlock, mono, q.frames[1]);
+			std::memset(Range(kOut, 8192 + 256), 0xAA, 8192 + 256);
+			const int r = t.Decode(kBlock, kAcodecAtrac3Plus);
+			Expect((r == kAcodecOk && Untouched(kOut + 8192, 256, 0xAA)) || (r == kAcodecErrFrame && Untouched(kOut, 8192 + 256, 0xAA)),
+				"ATRAC3+ mono: 8192 bytes written, or refused with the output untouched");
+			printf("  ATRAC3+ mono with a stereo frame: %d\n", r);
+		}
+		// Decode: input W6 .. W6 + 8 + frame crossing the end of memory -> negative, output untouched; exactly at the end -> 0
+		{
+			const uint32_t fit = kBase + kSize - (8 + 2048);
+			uint8_t *at = Range(fit, 8 + 2048);
+			const uint8_t prefix[8] = {0x0F, 0xD0, (uint8_t)q.setup, (uint8_t)(q.setup >> 8), 0, 0, 0, 0};
+			std::memcpy(at, prefix, 8);
+			std::memcpy(at + 8, q.frames[2].data(), 2048);
+			Put(kBlock, 6, fit);
+			Put(kBlock, 8, kOut);
+			std::memset(Range(kOut, 8192), 0xAA, 8192);
+			Expect(u.Decode(kBlock, kAcodecAtrac3Plus) == kAcodecOk, "ATRAC3+: input ending exactly at the end of memory -> 0");
+			Put(kBlock, 6, fit + 1);
+			std::memset(Range(kOut, 8192), 0xAA, 8192);
+			Expect(u.Decode(kBlock, kAcodecAtrac3Plus) == kAcodecErrBuffer && Untouched(kOut, 8192, 0xAA),
+				"ATRAC3+: input crossing the end of memory -> negative, output untouched");
+		}
+	}
+	// ---- item 4: edge table lines #204 does not cover yet (B10, B11, B13, B15, B16, B20)
+	// B10: every error a distinct negative number
+	{
+		const int errs[] = {kAcodecErrBlock, kAcodecErrCodec, kAcodecErrNotReady, kAcodecErrWrongCodec, kAcodecErrBuffer, kAcodecErrSetup, kAcodecErrFrame};
+		bool ok = true;
+		for (size_t i = 0; i < 7; i++)
+			for (size_t j = 0; j < 7; j++)
+				ok = ok && errs[i] < 0 && (i == j || errs[i] != errs[j]);
+		Expect(ok, "B10: error values negative and distinct");
+	}
+	// B13: Decode with a codec number other than Init's, both ways and an unknown number: refused, output untouched,
+	// the stream still decodes with the right number
+	{
+		Audiocodec u(Range);
+		SetupBefore(kBlock, m);
+		u.Init(kBlock, kAcodecMp3);
+		SetupFrame(kBlock, m, m.frames[0]);
+		std::memset(Range(kOut, 0x1200), 0xAA, 0x1200);
+		const int r1 = u.Decode(kBlock, kAcodecAtrac3), r2 = u.Decode(kBlock, kAcodecAtrac3Plus), r3 = u.Decode(kBlock, 0x1004);
+		Expect(r1 == kAcodecErrWrongCodec && r2 == kAcodecErrWrongCodec && r3 < 0 && Untouched(kOut, 0x1200, 0xAA),
+			"B13: MP3 stream decoded as ATRAC3 / ATRAC3+ / unknown -> refused, output untouched");
+		Expect(u.Decode(kBlock, kAcodecMp3) == kAcodecOk, "B13: the MP3 stream still decodes afterwards");
+		SetupBefore(kBlock + 0x200, p); SetupInit(kBlock + 0x200, p);
+		u.Init(kBlock + 0x200, kAcodecAtrac3Plus);
+		SetupFrame(kBlock + 0x200, p, p.frames[0], kIn + 0x4000, kOut + 0x4000);
+		std::memset(Range(kOut + 0x4000, 8192), 0xAA, 8192);
+		Expect(u.Decode(kBlock + 0x200, kAcodecAtrac3) == kAcodecErrWrongCodec && u.Decode(kBlock + 0x200, kAcodecMp3) == kAcodecErrWrongCodec &&
+			Untouched(kOut + 0x4000, 8192, 0xAA), "B13: ATRAC3+ stream decoded as ATRAC3 / MP3 -> refused, output untouched");
+		Expect(u.Decode(kBlock + 0x200, kAcodecAtrac3Plus) == kAcodecOk, "B13: the ATRAC3+ stream still decodes afterwards");
+	}
+	// B11: output (and MP3 input) ranges crossing the end of memory: refused, nothing written to the part inside memory
+	{
+		const uint32_t end = kBase + kSize;
+		Audiocodec u(Range);
+		SetupBefore(kBlock, a); SetupInit(kBlock, a);
+		u.Init(kBlock, kAcodecAtrac3);
+		SetupFrame(kBlock, a, a.frames[0], kIn, end - 4000);
+		std::memset(Range(end - 4000, 4000), 0xAA, 4000);
+		Expect(u.Decode(kBlock, kAcodecAtrac3) == kAcodecErrBuffer && Untouched(end - 4000, 4000, 0xAA), "B11: ATRAC3 output crossing the end -> refused, untouched");
+		SetupBefore(kBlock + 0x200, p); SetupInit(kBlock + 0x200, p);
+		u.Init(kBlock + 0x200, kAcodecAtrac3Plus);
+		SetupFrame(kBlock + 0x200, p, p.frames[0], kIn + 0x4000, end - 8191);
+		std::memset(Range(end - 8191, 8191), 0xAA, 8191);
+		Expect(u.Decode(kBlock + 0x200, kAcodecAtrac3Plus) == kAcodecErrBuffer && Untouched(end - 8191, 8191, 0xAA),
+			"B11: ATRAC3+ output crossing the end -> refused, untouched");
+		SetupBefore(kBlock + 0x400, m);
+		u.Init(kBlock + 0x400, kAcodecMp3);
+		SetupFrame(kBlock + 0x400, m, m.frames[0], kIn + 0x8000, end - 0x1000);   // word 9 = 0x1200: 0x200 bytes past the end
+		std::memset(Range(end - 0x1000, 0x1000), 0xAA, 0x1000);
+		Expect(u.Decode(kBlock + 0x400, kAcodecMp3) == kAcodecErrBuffer && Untouched(end - 0x1000, 0x1000, 0xAA),
+			"B11: MP3 output (word 8 + word 9) crossing the end -> refused, untouched");
+		const uint32_t len = (uint32_t)m.frames[0].size();
+		std::memcpy(Range(end - len + 1, len - 1), m.frames[0].data(), len - 1);
+		Put(kBlock + 0x400, 6, end - len + 1);
+		Put(kBlock + 0x400, 8, kOut + 0x8000);
+		std::memset(Range(kOut + 0x8000, 0x1200), 0xAA, 0x1200);
+		Expect(u.Decode(kBlock + 0x400, kAcodecMp3) == kAcodecErrBuffer && Untouched(kOut + 0x8000, 0x1200, 0xAA),
+			"B11: MP3 input (word 6 + word 7) crossing the end -> refused, untouched");
+	}
+	// B15: a frame the decoder rejects -> negative, output untouched (our choice), the next good frame decodes
+	{
+		Audiocodec u(Range);
+		SetupBefore(kBlock, a); SetupInit(kBlock, a);
+		u.Init(kBlock, kAcodecAtrac3);
+		SetupFrame(kBlock, a, a.frames[0]);
+		const int first = u.Decode(kBlock, kAcodecAtrac3);
+		std::vector<uint8_t> bad = a.frames[1];
+		bad[0] = 0x00;   // no sound-unit id: the decoder can't take it
+		SetupFrame(kBlock, a, bad);
+		std::memset(Range(kOut, 4096), 0xAA, 4096);
+		Put(kBlock, 7, 0x77777777);
+		const int r = u.Decode(kBlock, kAcodecAtrac3);
+		Expect(first == kAcodecOk && r == kAcodecErrFrame && Untouched(kOut, 4096, 0xAA) && Get(kBlock, 7) == 0x77777777,
+			"B15: ATRAC3 rejected frame -> negative, output and word 7 untouched");
+		SetupFrame(kBlock, a, a.frames[2]);
+		Expect(u.Decode(kBlock, kAcodecAtrac3) == kAcodecOk, "B15: ATRAC3 stream decodes the next frame");
+		SetupBefore(kBlock + 0x400, m);
+		u.Init(kBlock + 0x400, kAcodecMp3);
+		SetupFrame(kBlock + 0x400, m, m.frames[0], kIn + 0x8000, kOut + 0x8000);
+		std::memset(Range(kIn + 0x8000, 4), 0, 4);
+		std::memset(Range(kOut + 0x8000, 0x1200), 0xAA, 0x1200);
+		Expect(u.Decode(kBlock + 0x400, kAcodecMp3) == kAcodecErrFrame && Untouched(kOut + 0x8000, 0x1200, 0xAA),
+			"B15: MP3 rejected frame -> negative, output untouched");
+		SetupFrame(kBlock + 0x400, m, m.frames[1], kIn + 0x8000, kOut + 0x8000);
+		Expect(u.Decode(kBlock + 0x400, kAcodecMp3) == kAcodecOk, "B15: MP3 stream decodes the next frame");
+	}
+	// B16 / B20: caller words (43, 59, 60 with caller data, every other word but 6-10) kept by every one of the five calls,
+	// refused calls included; CheckNeedMem, GetEDRAM, Init and ReleaseEDRAM change no word at all, Decode only ATRAC3's word 7
+	{
+		Stream aac;
+		const bool haveAac = !aacFile.empty() && Audiocodec::HasDecoder(kAcodecAac) && Load("aac", aacFile.c_str(), aac);
+		const Stream *list[] = {&a, &b, &p, &m, &aac};
+		for (const Stream *s : list) {
+			if (s == &aac && !haveAac)
+				continue;
+			Audiocodec u(Range);
+			const int c = s->codec;
+			const int w7 = c == kAcodecAtrac3 ? 7 : -1;
+			char tag[64];
+			snprintf(tag, sizeof(tag), "B16/B20 codec 0x%x frame %d", c, s->frameSize);
+			SetupBefore(kBlock, *s); SetupInit(kBlock, *s); PaintCaller(kBlock, *s);
+			int r = 0;
+			bool ok = KeepsWords("release first", -1, [&] { return u.ReleaseEDRAM(kBlock); });
+			ok = KeepsWords("CheckNeedMem", -1, [&] { return u.CheckNeedMem(kBlock, c); }) && ok;
+			ok = KeepsWords("GetEDRAM", -1, [&] { return u.GetEDRAM(kBlock, c); }) && ok;
+			ok = KeepsWords("Decode before Init", -1, [&] { return u.Decode(kBlock, c); }) && ok;
+			ok = KeepsWords("Init", -1, [&] { return u.Init(kBlock, c); }, &r) && ok && r == kAcodecOk;
+			SetupFrame(kBlock, *s, s->frames[0]);
+			ok = KeepsWords("Decode", w7, [&] { return u.Decode(kBlock, c); }, &r) && ok && r == kAcodecOk;
+			ok = KeepsWords("Decode, wrong codec", -1, [&] { return u.Decode(kBlock, c == kAcodecMp3 ? kAcodecAtrac3 : kAcodecMp3); }) && ok;
+			Put(kBlock, 8, 0x100);
+			ok = KeepsWords("Decode, bad output", -1, [&] { return u.Decode(kBlock, c); }) && ok;
+			Put(kBlock, 8, kOut);
+			ok = KeepsWords("CheckNeedMem, unknown codec", -1, [&] { return u.CheckNeedMem(kBlock, 0x1004); }) && ok;
+			ok = KeepsWords("Init again", -1, [&] { return u.Init(kBlock, c); }) && ok;
+			ok = KeepsWords("release", -1, [&] { return u.ReleaseEDRAM(kBlock); }) && ok;
+			ok = KeepsWords("release twice", -1, [&] { return u.ReleaseEDRAM(kBlock); }) && ok;
+			ok = ok && Get(kBlock, 43) == 0x43434343 && Get(kBlock, 59) == 0x59595959 && Get(kBlock, 60) == 0x60606060;
+			Expect(ok, tag);
+		}
+	}
 }
 
 int SelfTest(const char *at3, const char *at3lp, const char *at3plus, const char *mp3, const std::string &mp3Mpeg2,
@@ -622,6 +984,7 @@ int SelfTest(const char *at3, const char *at3lp, const char *at3plus, const char
 		printf("  C4: %d reservoir frames tried\n", tried);
 		Expect(tried > 0 && good == tried, "C4: MPEG-2 reservoir frame -> 576 silent samples, not 1152");
 	}
+	MoreCases(a, b, p, m, aacFile);
 	printf("selftest: %d failures\n", g_fails);
 	return g_fails ? 1 : 0;
 }

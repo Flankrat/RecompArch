@@ -125,6 +125,10 @@ struct Audiocodec::Stream {
 	// ATRAC3: the frame size in use (0 = not decided yet) and a decoder per frame size
 	int atrac3Frame = 0;
 	std::unique_ptr<AudioDecoder> atrac3[3];   // 192, 304, 384 bytes
+	// ATRAC3 stereo coding (B17, INFERRED: decided in band from the first frame, see DecodeAtrac3): 0 = not yet,
+	// 1 = channels coded apart ("single"), 2 = joint; and whether the first choice failed and the other one was taken
+	int atrac3Coding = 0;
+	bool atrac3CodingRetried = false;
 	// ATRAC3+
 	std::unique_ptr<AudioDecoder> atrac3plus;
 	int plusFrame = 0;
@@ -142,7 +146,15 @@ struct Audiocodec::Stream {
 		aac.reset();
 #endif
 		atrac3Frame = 0;
+		ForgetAtrac3Coding();
 		plusFrame = 0;
+	}
+	// a new frame size (or a new stream) chooses its stereo coding again; decoders made for the old choice go
+	void ForgetAtrac3Coding() {
+		for (auto &d : atrac3)
+			d.reset();
+		atrac3Coding = 0;
+		atrac3CodingRetried = false;
 	}
 };
 
@@ -252,8 +264,9 @@ int Audiocodec::Init(uint32_t block, int codec) {
 	switch (codec) {
 	case kAcodecAtrac3Plus: {
 		const Atrac3PlusInfo info = DecodeAtrac3PlusInfo(setup);
-		// (our decoder wrapper gives one or two channels; more is refused. INFERRED: mono is decoded and sent to both sides)
-		if (info.channels < 1 || info.channels > 2)
+		// (B18: rate numbers 5-7 name no rate and layout 0 no channels: refused. Our decoder wrapper gives one or two
+		// channels, so layouts 3-7 are refused too. INFERRED: mono is decoded and sent to both sides, 8192 bytes out)
+		if (info.rate == 0 || info.channels < 1 || info.channels > 2)
 			return kAcodecErrSetup;
 		if (!testRefusePlus_)
 			plus.reset(CreateAtrac3PlusAudio(info.channels, info.frameSize));
@@ -331,9 +344,10 @@ int Audiocodec::ReleaseEDRAM(uint32_t block) {
 // ATRAC3. The frame size is not in the block (note, gap 6). INFERRED rule:
 //   word 10 = 6 -> 304. Otherwise 384 bytes are read. 192-byte frames arrive as two identical copies (note), but a
 //   384-byte frame can have identical halves too (both channels the same, e.g. silence). So at the first frame after
-//   Init that decodes at all: halves that differ -> 384; identical halves -> tried as a 192-byte joint-stereo frame
-//   first (FFmpeg's decoder refuses a joint-stereo frame whose backwards-stored second sound unit doesn't start right,
-//   which a 384-byte frame's padded first half normally doesn't), 192 if the decoder takes it, else 384.
+//   Init that decodes at all: halves that differ -> 384; identical halves -> tried as a 192-byte frame first (FFmpeg's
+//   decoder refuses a frame whose second sound unit doesn't start the way the stream's stereo coding needs, which a
+//   384-byte frame's first half normally doesn't), 192 if the decoder takes it, else 384. The stereo coding of each
+//   try comes from the frame itself (decodeAs below, B17).
 //   Later frames keep that size, except that halves that differ switch a 192 decision to 384 for good (a caller
 //   doubling 192-byte frames never sends different halves). Known risk: a 384-byte stream whose first frame has
 //   identical halves that the decoder also takes as joint stereo is decoded wrongly until its first frame with
@@ -347,30 +361,56 @@ int Audiocodec::DecodeAtrac3(uint32_t block, Stream &s) {
 		return kAcodecErrBuffer;
 	int16_t pcm[kAtrac3Samples * 2] = {};
 	bool setupFailed = false;
-	// decode with the decoder for one frame size (made on first use)
-	auto decodeAs = [&](int frame) {
-		std::unique_ptr<AudioDecoder> &decoder = s.atrac3[frame == 192 ? 0 : frame == 304 ? 1 : 2];
-		if (!decoder) {
-			// FFmpeg's ATRAC3 decoder takes RIFF-style extradata (public): coding mode = joint stereo for the two
-			// lower-rate frame sizes (IsAtrac3StreamJointStereo in sceAudiocodec.h, shared with the ATRAC test).
-			const bool joint = IsAtrac3StreamJointStereo(PSP_CODEC_AT3, frame, 2);
-			uint8_t extra[14]{};
-			extra[0] = 1;
-			extra[3] = 2 << 3;
-			extra[6] = joint;
-			extra[8] = joint;
-			extra[10] = 1;
-			if (frame != testRefuseAtrac3Frame_)
-				decoder.reset(CreateAtrac3Audio(2, frame, extra, sizeof(extra)));
-			if (!decoder || !decoder->IsOK()) {
-				decoder.reset();
-				setupFailed = true;
-				return false;
-			}
+	// make the decoder for one frame size and stereo coding. FFmpeg's ATRAC3 decoder takes RIFF-style extradata
+	// (public): LE16 1, 4 bytes we fill with the 2-channel value, LE16 coding mode twice (0 = apart, 1 = joint), LE16 1.
+	auto open = [&](std::unique_ptr<AudioDecoder> &decoder, int frame, bool joint) {
+		uint8_t extra[14]{};
+		extra[0] = 1;
+		extra[3] = 2 << 3;
+		extra[6] = joint;
+		extra[8] = joint;
+		extra[10] = 1;
+		decoder.reset();
+		if (frame != testRefuseAtrac3Frame_)
+			decoder.reset(CreateAtrac3Audio(2, frame, extra, sizeof(extra)));
+		if (!decoder || !decoder->IsOK()) {
+			decoder.reset();
+			setupFailed = true;
+			return false;
 		}
+		return true;
+	};
+	auto run = [&](AudioDecoder &decoder, int frame) {
 		int used = 0, got = 0;
 		std::memset(pcm, 0, sizeof(pcm));
-		return decoder->Decode(in, frame, &used, 2, pcm, &got) && got >= 0 && got <= kAtrac3Samples;
+		return decoder.Decode(in, frame, &used, 2, pcm, &got) && got >= 0 && got <= kAtrac3Samples;
+	};
+	// decode one frame of the given size. The stereo coding is not in the block (W10 is 4 for both 384-byte frames, coded
+	// apart, and 192-byte ones, joint), so it is chosen in band, once per stream: INFERRED (B17, NOTE 4.1). With channels
+	// coded apart, the second channel's half starts with the same sound-unit id 0x28 (top six bits 101000) as the first;
+	// joint coding stores that half differently. So the frame's byte at frame size / 2 (96, 152 or 192 bytes into the
+	// frame; for a doubled 192-byte frame that is byte 96, never the second copy at 192) picks the first try; if the
+	// first frame fails with it, the other coding is tried once. Nothing is decided if both fail.
+	auto decodeAs = [&](int frame) {
+		std::unique_ptr<AudioDecoder> &decoder = s.atrac3[frame == 192 ? 0 : frame == 304 ? 1 : 2];
+		if (s.atrac3Coding != 0) {
+			if (!decoder && !open(decoder, frame, s.atrac3Coding == 2))
+				return false;
+			return run(*decoder, frame);
+		}
+		const bool firstJoint = (in[frame / 2] & 0xFC) != 0xA0;
+		for (int attempt = 0; attempt < 2; attempt++) {
+			const bool joint = attempt == 0 ? firstJoint : !firstJoint;
+			if (!open(decoder, frame, joint))
+				return false;
+			if (run(*decoder, frame)) {
+				s.atrac3Coding = joint ? 2 : 1;
+				s.atrac3CodingRetried = attempt == 1;
+				return true;
+			}
+		}
+		decoder.reset();
+		return false;
 	};
 	bool ok;
 	if (s.atrac3Frame == 304) {
@@ -390,7 +430,7 @@ int Audiocodec::DecodeAtrac3(uint32_t block, Stream &s) {
 			}
 		} else {
 			if (!same && s.atrac3Frame != 384) {
-				s.atrac3[0].reset();
+				s.ForgetAtrac3Coding();   // (a 192 decision was wrong: the 384 frames choose their coding afresh)
 				s.atrac3Frame = 0;
 			}
 			ok = decodeAs(s.atrac3Frame == 192 ? 192 : 384);
@@ -502,6 +542,16 @@ int Audiocodec::Atrac3FrameSize(uint32_t block) const {
 	return it == streams_.end() ? 0 : it->second->atrac3Frame;
 }
 
+int Audiocodec::Atrac3CodingForTest(uint32_t block) const {
+	auto it = streams_.find(block);
+	return it == streams_.end() ? 0 : it->second->atrac3Coding;
+}
+
+bool Audiocodec::Atrac3CodingRetriedForTest(uint32_t block) const {
+	auto it = streams_.find(block);
+	return it != streams_.end() && it->second->atrac3CodingRetried;
+}
+
 std::vector<AcodecSaved> Audiocodec::Save() const {
 	std::vector<AcodecSaved> saved;
 	for (const auto &[block, s] : streams_)
@@ -524,7 +574,8 @@ void Audiocodec::Restore(const std::vector<AcodecSaved> &saved) {
 		switch (e.codec) {
 		case kAcodecAtrac3:
 			// word 10 = 6 always means 304 (as Init has it), even if the saved size was lost; 192/384 are taken as saved,
-			// otherwise worked out again at the next frame (rev-204h)
+			// otherwise worked out again at the next frame (rev-204h). The stereo coding isn't saved: the fresh decoder
+			// chooses it again from the next frame's half-way byte (B17/B19; the save-state layout stays as it was)
 			if (e.setup == 6)
 				s.atrac3Frame = 304;
 			else
@@ -532,7 +583,7 @@ void Audiocodec::Restore(const std::vector<AcodecSaved> &saved) {
 			break;
 		case kAcodecAtrac3Plus: {
 			const Atrac3PlusInfo info = DecodeAtrac3PlusInfo(e.setup);
-			ok = info.channels >= 1 && info.channels <= 2;
+			ok = info.rate != 0 && info.channels >= 1 && info.channels <= 2;   // (as Init checks it)
 			if (ok) {
 				s.plusFrame = info.frameSize;
 				if (!testRefusePlus_)

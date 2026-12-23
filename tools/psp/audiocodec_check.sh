@@ -11,10 +11,11 @@
 # known risk of our frame-size rule; reported, not failed). AAC needs psp_audiocodec_test built with RECOMP_PSP_SYSTEM_AAC;
 # without it, AAC must be refused (that is checked instead). FFmpeg makes the MP3/AAC files from generated tones.
 # Cases: selftest (call order, errors, save/restore); ATRAC3 384/192 and ATRAC3+ through the block = psp_atrac_test's PCM bit
-# for bit; MP3 (MPEG-1 stereo, MPEG-2 mono 22.05 kHz) and AAC (ADTS, raw) sound 440/1000 Hz; damaged input (fuzz);
+# for bit; 50 silent 304-byte ATRAC3 frames made by the test (every answer 0, word 7 = 304, all-zero PCM, directly and
+# through psp_play); MP3 (MPEG-1 stereo, MPEG-2 mono 22.05 kHz) and AAC (ADTS, raw) sound 440/1000 Hz; damaged input (fuzz);
 # the PSP test program through psp_play's game-facing table = the same PCM as the direct calls.
 set -u
-[ $# -ge 8 ] || { sed -n '3,16p' "$0"; exit 1; }
+[ $# -ge 8 ] || { sed -n '3,17p' "$0"; exit 1; }
 T=$1 AT=$2 PLAY=$3 PP=$4 W=$5 A384=$6 A192=$7 APLUS=$8 EBOOT=${9:-}
 HERE=$(cd "$(dirname "$0")" && pwd)
 ulimit -f 2000000
@@ -68,6 +69,15 @@ same atrac3_192 at3 "$A192"
 grep -q 'frame_size 192 word7 192' "$W/atrac3_192.txt" || fail "192: frame size / word 7"
 same atrac3plus at3plus "$APLUS"
 freq "$W/atrac3_384.raw" 440 1000 0.5 || fail "ATRAC3 sound"
+
+echo "== ATRAC3 304-byte frames: 50 silent frames made by the test (word 10 = 6), no encoder makes 304"
+# every Decode must answer 0 with word 7 = 304, and the PCM must be exactly 50 x 4096 zero bytes
+"$T" decode silent304 - "$W/silent304.raw" > "$W/silent304.txt" 2>&1 || { fail "silent304 decode"; cat "$W/silent304.txt"; }
+grep -q 'frames 50 decoded 50 bad 0 pcm_bytes 204800 frame_size 304 word7 304' "$W/silent304.txt" \
+  || fail "silent304: $(grep -o 'frames.*' "$W/silent304.txt")"
+if [ "$(stat -c %s "$W/silent304.raw" 2>/dev/null)" = 204800 ] && cmp -s -n 204800 "$W/silent304.raw" /dev/zero; then
+  echo "SILENT silent304 (204800 zero bytes, frame_size 304 word7 304)"
+else fail "silent304: PCM is not 204800 zero bytes"; fi
 if [ -n "${ATRACDENC:-}" ] && [ -x "$ATRACDENC" ]; then
   ff -f lavfi -i sine=frequency=440:duration=4 -ac 2 -ar 44100 "$W/both440.wav"
   "$ATRACDENC" -e atrac3 -i "$W/both440.wav" -o "$W/both440.at3" > /dev/null 2>&1
@@ -130,4 +140,11 @@ play atrac3_192 at3 "$A192" "$W/atrac3_192.raw"
 play atrac3plus at3plus "$APLUS" "$W/atrac3plus.raw"
 play mp3 mp3 "$W/tone.mp3" "$W/mp3.raw"
 grep -qx 'word7 384' "$W/ms_atrac3_384/acodec.txt" || fail "psp_play: word 7 after an ATRAC3 Decode"
+# 304: the PSP program prints "dec FRAME ANSWER WORD7" after each Decode: all 50 must answer 0 with word 7 = 304, and its
+# PCM must equal the direct decode, which is 204,800 zero bytes (checked above)
+play silent304 silent304 - "$W/silent304.raw"
+D304=$W/ms_silent304/acodec.txt
+if [ "$(grep -c '^dec ' "$D304" 2>/dev/null)" = 50 ] && ! grep '^dec ' "$D304" | grep -qv '^dec [0-9]* 0 304$'; then
+  echo "PSP silent304: 50 Decodes answered 0, word 7 = 304"
+else fail "psp_play silent304: Decode answers / word 7: $(grep '^dec ' "$D304" 2>/dev/null | grep -v ' 0 304$' | head -3 | tr '\n' ' ')"; fi
 exit $status
