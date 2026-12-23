@@ -60,7 +60,7 @@ def superfx_recipes():
     vary. Their own random numbers, so that the recipes above stay as they were."""
     rng = random.Random(77)
     for n in range(24):
-        size = rng.choice((0x40000, 0x100000, 0x180000, 0x200000, 0x400000))
+        size = rng.choice((0x40000, 0x100000, 0x80000, 0x200000, 0x400000))   # powers of two: others are refused (known())
         f = {k: 0x41 for k in range(21)}
         f.update({-3: rng.choice((0, 1, 2, 3, 5, 6, 7, 8, 0xFF)), 0x15: 0x20, 0x16: rng.choice((0x13, 0x14, 0x15, 0x1A, 0x17, 0x18)),
                   0x17: 9, 0x18: rng.randrange(8), 0x19: 1, 0x1A: 0x33, 0x1B: 0, 0x3C: 0, 0x3D: 0x80, -0x7FC0: 0x78})

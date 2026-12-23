@@ -91,6 +91,19 @@ static void TestKnownPlaces()
         const SnesPlace kind = snes_cartridge_place(&c, k.address, &offset);
         Check(kind == k.kind && offset == k.offset, "a known Super FX place", n++);
     }
+    // Which Super FX cartridges the machine takes: a power-of-two program of 4 KB or more (MesenCE pads others, which isn't
+    // modelled), 4 KB or more of the chip's RAM, LoROM wiring
+    struct { uint32_t size, ram; SnesMap map; int taken; } take[] = {
+        {0x200000, 0x8000, SNES_MAP_LOROM, 1}, {0x100000, 0x1000, SNES_MAP_LOROM, 1}, {0x80000, 0x10000, SNES_MAP_LOROM, 1},
+        {0x180000, 0x8000, SNES_MAP_LOROM, 0}, {0x200000 + 0x1000, 0x8000, SNES_MAP_LOROM, 0}, {0x200000, 0x800, SNES_MAP_LOROM, 0},
+        {0x200000, 0x8000, SNES_MAP_HIROM, 0}, {0x800, 0x8000, SNES_MAP_LOROM, 0},
+    };
+    for (const auto& k : take)
+    {
+        SnesCartridge c = {};
+        c.map = k.map, c.chip = SNES_CHIP_SUPERFX, c.size = k.size, c.ram_size = k.ram;
+        Check(snes_cartridge_known(&c) == k.taken, "a Super FX cartridge taken or refused", n++);
+    }
 }
 
 static void TestSmooth()

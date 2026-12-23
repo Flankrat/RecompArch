@@ -139,9 +139,13 @@ int snes_cartridge_read(const uint8_t* file, size_t length, SnesCartridge* out)
 
 int snes_cartridge_known(const SnesCartridge* cart)
 {
-    /* Super FX: LoROM-wired, at least one 4 KB page of its RAM, whole 4 KB pages of program (MesenCE's handlers need both) */
+    /* Super FX: LoROM-wired, at least one 4 KB page of its RAM (MesenCE's handlers need it), and a program whose length is a
+     * power of two of at least 4 KB. MesenCE pads other lengths up to the next power of two (BaseCartridge's LoadRom) and its
+     * Gsu maps the padded program; snes_cartridge_place() maps what is there, so such files are refused rather than wired
+     * differently. (Every Super FX game is 512 KB, 1 MB or 2 MB.) */
     return cart->chip == SNES_CHIP_NONE ||
-           (cart->chip == SNES_CHIP_SUPERFX && cart->map == SNES_MAP_LOROM && cart->ram_size >= 0x1000 && cart->size % 0x1000 == 0);
+           (cart->chip == SNES_CHIP_SUPERFX && cart->map == SNES_MAP_LOROM && cart->ram_size >= 0x1000 && cart->size >= 0x1000 &&
+            (cart->size & (cart->size - 1)) == 0);
 }
 
 /* The Super FX's wiring as the main processor sees it, as MesenCE's Gsu constructor maps it (Core/SNES/Coprocessors/GSU/
