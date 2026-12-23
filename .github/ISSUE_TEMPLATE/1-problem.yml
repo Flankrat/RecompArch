@@ -5,9 +5,9 @@ body:
   - type: markdown
     attributes:
       value: |
-        **Did a game crash or misbehave? Please send a report from RecompArch too.** Pick the game, open **Help > Reports...** and press **Report a problem with this game...** (after a crash, the report is already waiting there). It adds your log, settings and system for us. (Android: in the menu of the game's **Settings**.)
+        **Did a game crash or misbehave? Please send a report from RecompArch too.** It adds your log, settings and system for us. After a crash it's already waiting in **Help > Reports...**. For a GameCube or Wii game that plays wrong, pick the game first, then press **Report a problem with this game...** there. (Android: in the menu of the game's **Settings**.)
 
-        Then fill in this form. The questions about the console, the graphics API and where the game was drawn matter most: the same picture problem can have a different cause on each of them.
+        Then fill in this form. The console, the graphics API and which window it was in matter most. The same picture problem can have a different cause on each.
 
         **Issues are public.** Never add game files, disc images, keys, BIOS or console system files, or links to them.
   - type: dropdown
@@ -68,7 +68,7 @@ body:
     attributes:
       label: Graphics API
       description: |
-        What draws the game. You find it in **Options > Settings...** under **Picture** (and on the console's own page there), or in the game's **Properties > Settings**. Older versions call it **Graphics backend**. If it says Automatic, pick Automatic: the log says which one was used. The original Xbox has its own **Renderer** setting (software or graphics card).
+        What draws the game. It's in **Options > Settings...** under **Picture** (and on the console's own page there), or in the game's **Properties > Settings**. Older versions call it **Graphics backend**. If it says Automatic, pick Automatic: the log says which one was used. The original Xbox has its own **Renderer** setting (software or graphics card).
       options:
         - Automatic (I didn't change it)
         - Direct3D 11
@@ -109,7 +109,7 @@ body:
     attributes:
       label: Where did it happen?
       description: |
-        A game is drawn either inside the hub's window or in a window of its own. On Windows that is the setting **Display > Render to the main window**. Games drawn with Vulkan or OpenGL, and every game on Linux, get their own window.
+        A game plays either inside the hub's window or in a window of its own. On Windows, **Options > Settings... > Window and screen > Render to the main window** decides which. On Linux it always gets its own window.
       options:
         - Inside the hub's window, while the game played
         - In the game's own window
@@ -117,6 +117,7 @@ body:
         - In the hub, with no game running
         - On Android
         - I don't know
+        - Not about a game
     validations:
       required: true
   - type: textarea
@@ -130,19 +131,15 @@ body:
     id: expected
     attributes:
       label: What did you expect?
-    validations:
-      required: true
   - type: textarea
     id: steps
     attributes:
       label: How do we make it happen?
-      description: The steps, as exactly as you can. Where in the game (level, menu, how long after starting), and whether it happens every time.
+      description: What do we have to do to see it? Where in the game (level, menu, how long after starting), and whether it happens every time.
       placeholder: |
         1. Start the game and pick Story mode.
         2. In the first race, after about a minute...
         3. Happens every time / sometimes.
-    validations:
-      required: true
   - type: dropdown
     id: report
     attributes:
@@ -165,10 +162,10 @@ body:
       label: Log file
       description: |
         Drag the log file into this box. Read it first and take out anything personal, such as your name.
-        - **Windows:** next to `RecompArch.exe`: `RecompArch.log` (the last game played) and `RecompArch-hub.log` (the hub). An Xbox or Xbox 360 game also writes `games/<the game>/RecompArch.log`.
-        - **Linux:** next to the program, or for the AppImage in `~/.local/share/RecompArch/`, with the same names.
+        - **Windows:** a GameCube or Wii game writes `RecompArch.log` next to `RecompArch.exe`. Any other game writes `games/<the game>/RecompArch.log`. If the problem is in the hub, add `RecompArch-hub.log`.
+        - **Linux:** the same names, next to the program, or in `~/.local/share/RecompArch/` for the AppImage.
         - **Android:** the menu, then **Share log**.
-        - **After a crash:** the folder `crash_reports/` next to the program holds a report folder with `report.txt` and the log (**Help > Reports...**, then **Open the folder**). Leave `minidump.dmp` out.
+        - **After a crash:** the folder `crash_reports/` in the same place as `RecompArch-hub.log` holds a report folder with `report.txt` and the log (**Help > Reports...**, then **Open the folder**). Leave `minidump.dmp` out.
   - type: textarea
     id: pictures
     attributes:
