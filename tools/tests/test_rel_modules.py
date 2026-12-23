@@ -153,7 +153,7 @@ class RelModulesTest(unittest.TestCase):
         packed = b'\x10' + len(raw).to_bytes(3, 'little') + b''.join(b'\0' + raw[i:i + 8] for i in range(0, len(raw), 8))
         files = {'rel/good.bin': raw,
                  'rel/cut.bin': packed[:len(packed) - 40],              # starts like a module, ends too early
-                 'a.cvm': make_cvm({'A.BIN': b'x'}, folder_at=17),      # its folder is the root again
+                 'a.cvm': make_cvm({'A.REL': raw}, folder_at=17),      # its folder is the root again
                  'b.cvm': make_cvm({'B.REL': raw}, root_size=0xFFFFFFF0),
                  'c.cvm': make_cvm({'C.REL': raw})[:17 * 2048 + 40],    # cut off inside the root's list
                  'd.cvm': b'CVMH' + bytes(5000)}
@@ -162,8 +162,8 @@ class RelModulesTest(unittest.TestCase):
                 os.makedirs(os.path.dirname(os.path.join(d, name)), exist_ok=True)
                 with open(os.path.join(d, name), 'wb') as f:
                     f.write(data)
-            self.assertEqual(rel_modules.unnamed_modules(d, []), ['rel/good.bin'])
-            self.assertEqual(rel_modules.unnamed_modules(d, ['rel/cut.bin']), ['rel/good.bin'])
+            for have in ([], ['rel/cut.bin']):
+                self.assertEqual(rel_modules.unnamed_modules(d, have), ['a.cvm:A.REL', 'rel/good.bin'])
             path, what, functions = rel_modules.build(('GZZE01', d, 'rel/cut.bin', os.path.join(d, 'out'), None, None, None, None))
             self.assertEqual((path, functions), ('rel/cut.bin', -1))
             self.assertIn('not read', what)
