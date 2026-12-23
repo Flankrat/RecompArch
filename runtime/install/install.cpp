@@ -49,7 +49,7 @@ static std::string PlainGameId(const char* id)
 // in gets installed); a small console's game file (rom_games.cpp). (Linux's file dialog has its
 // own list: platform/linux/ui.cpp)
 const wchar_t* const kInstallImageFilter =
-    L"*.iso;*.rvz;*.wia;*.wbfs;*.ciso;*.gcz;*.nfs;*.xiso;default.xex;default.xbe;*.gb;*.gbc";
+    L"*.iso;*.rvz;*.wia;*.wbfs;*.ciso;*.gcz;*.nfs;*.xiso;default.xex;default.xbe;*.gb;*.gbc;*.psexe;*.ps-exe";
 
 namespace
 {

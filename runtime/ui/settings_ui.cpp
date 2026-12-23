@@ -214,7 +214,8 @@ bool ExternalGame() { return UiOtherFamily(); }
 bool BuildHas(const FamilySettingsTable& t)
 {
     return (strcmp(t.console, "x360") == 0 && AppInfo::kHasXbox360) || (strcmp(t.console, "xbox") == 0 && AppInfo::kHasXbox) ||
-           (strcmp(t.console, "gb") == 0 && AppInfo::kHasGameBoy);
+           (strcmp(t.console, "gb") == 0 && AppInfo::kHasGameBoy) ||
+           (strcmp(t.console, "ps1") == 0 && AppInfo::kHasPlayStation);
 }
 
 // The chosen game's family table (nullptr: a GameCube/Wii game, or none chosen)

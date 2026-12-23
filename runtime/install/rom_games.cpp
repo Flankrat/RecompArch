@@ -42,10 +42,21 @@ bool IsGameBoyColor(const uint8_t* rom, size_t size, std::string& title)
     return GameBoyHeader(rom, size, title) && (rom[0x143] & 0x80);
 }
 
+// ---- PlayStation programs by themselves ("PS-X EXE": homebrew, not yet a game's disc). The header is 2 KB; at 0x1C stands how
+// many bytes follow it. It holds no title.
+bool IsPlayStation(const uint8_t* rom, size_t size, std::string& title)
+{
+    title.clear();
+    if (size <= 0x800 || std::memcmp(rom, "PS-X EXE", 8) != 0) return false;
+    const uint32_t bytes = (uint32_t)rom[0x1C] | (uint32_t)rom[0x1D] << 8 | (uint32_t)rom[0x1E] << 16 | (uint32_t)rom[0x1F] << 24;
+    return bytes != 0 && bytes <= size - 0x800;
+}
+
 constexpr RomConsole kConsoles[] = {
 #ifndef __ANDROID__   // (the app can't play them yet)
     { "gb", "Game Boy", "core_gb", "gb", "GB", ".gb .gbc", 1, { 0.62f, 0.70f, 0.30f }, IsGameBoy },
     { "gbc", "Game Boy Color", "core_gb", "gb", "GBC", ".gb .gbc", 1, { 0.80f, 0.45f, 0.75f }, IsGameBoyColor },
+    { "ps1", "PlayStation", "core_ps1", "ps1", "PSX", ".psexe .ps-exe", 2, { 0.45f, 0.55f, 0.75f }, IsPlayStation },
 #endif
     {},
 };

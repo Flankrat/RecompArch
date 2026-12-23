@@ -109,8 +109,10 @@ endforeach()
 # (the small consoles' games need no recipe: the hub plays them, runtime/install/rom_games.h)
 if(GAME_COUNT GREATER 1 AND NOT ANDROID)
     set(APP_HAS_gb true)
+    set(APP_HAS_ps1 true)
 else()
     set(APP_HAS_gb false)
+    set(APP_HAS_ps1 false)
 endif()
 foreach(json ${GAME_JSONS})
     get_filename_component(dir ${json} DIRECTORY)
@@ -762,6 +764,25 @@ if(WIN32 OR LINUX)
                               RUNTIME_OUTPUT_DIRECTORY_RELWITHDEBINFO ${RECOMP_OUT_DIR}
                               RUNTIME_OUTPUT_DIRECTORY_RELEASE ${RECOMP_OUT_DIR})
     endif()
+
+    # recomparch_ps1_family_test: the PlayStation family (runtime/ps1) driven by a made-up hub, with our own game
+    # (tools/tests/ps1/game.c, compiled in programs.zip beside it)
+    include(cmake/beetle-psx.cmake)
+    set(PS1_TEST_DIR ${CMAKE_BINARY_DIR}/ps1_test)
+    set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS tools/tests/ps1/programs.zip)
+    file(ARCHIVE_EXTRACT INPUT ${CMAKE_SOURCE_DIR}/tools/tests/ps1/programs.zip DESTINATION ${PS1_TEST_DIR} PATTERNS "game-O2")
+    add_executable(recomparch_ps1_family_test tools/ps1_test/family_main.cpp)
+    target_include_directories(recomparch_ps1_family_test PRIVATE runtime)
+    target_compile_definitions(recomparch_ps1_family_test PRIVATE PS1_TEST_PROGRAM="${PS1_TEST_DIR}/game-O2")
+    target_link_libraries(recomparch_ps1_family_test PRIVATE recomp_ps1)
+    if(MSVC_FRONTEND)
+        target_compile_options(recomparch_ps1_family_test PRIVATE /EHsc /utf-8 /std:c++latest)
+    else()
+        target_link_options(recomparch_ps1_family_test PRIVATE -static-libstdc++ -static-libgcc)
+    endif()
+    set_target_properties(recomparch_ps1_family_test PROPERTIES RUNTIME_OUTPUT_DIRECTORY ${RECOMP_OUT_DIR}
+                                                     RUNTIME_OUTPUT_DIRECTORY_RELWITHDEBINFO ${RECOMP_OUT_DIR}
+                                                     RUNTIME_OUTPUT_DIRECTORY_RELEASE ${RECOMP_OUT_DIR})
 
     # recomparch_v810_test: the Virtual Boy's processor (tools/v810, runtime/v810): arithmetic,
     # exceptions, and recompiled code against the interpreter on programs made here
@@ -1656,8 +1677,8 @@ list(FILTER RUNTIME_SOURCES EXCLUDE REGEX "/runtime/retro_vb/")
 # (runtime/n3ds: the Nintendo 3DS family, which will be a library of its own; only its test uses it today)
 list(FILTER RUNTIME_SOURCES EXCLUDE REGEX "/runtime/n3ds/")
 list(FILTER RUNTIME_SOURCES EXCLUDE REGEX "/runtime/(install|platform)/")
-# (libraries of their own: cmake/retro.cmake, cmake/sameboy.cmake)
-list(FILTER RUNTIME_SOURCES EXCLUDE REGEX "/runtime/(retro|gameboy)/")
+# (libraries of their own: cmake/retro.cmake, cmake/sameboy.cmake, cmake/beetle-psx.cmake)
+list(FILTER RUNTIME_SOURCES EXCLUDE REGEX "/runtime/(retro|gameboy|ps1)/")
 # (the Kinect driver library's own files: cmake/kinect.cmake)
 list(FILTER RUNTIME_SOURCES EXCLUDE REGEX "/runtime/motion/kinect_driver/")
 # (the Saturn family is a library of its own: cmake/saturn.cmake)
@@ -1784,9 +1805,11 @@ target_include_directories(RecompArch PRIVATE ${CMAKE_BINARY_DIR}/gx)
 # Dolphin (its USE_MGBA is on for Android too)
 include(cmake/mgba.cmake)
 target_link_libraries(RecompArch PRIVATE mgba)
-# the Game Boy (runtime/gameboy, cmake/sameboy.cmake); not in the Android app yet
+# the Game Boy (runtime/gameboy, cmake/sameboy.cmake) and the PlayStation (runtime/ps1,
+# cmake/beetle-psx.cmake); not in the Android app yet
 if(NOT ANDROID)
-    target_link_libraries(RecompArch PRIVATE recomp_gameboy)
+    include(cmake/beetle-psx.cmake)
+    target_link_libraries(RecompArch PRIVATE recomp_gameboy recomp_ps1)
 endif()
 target_compile_definitions(RecompArch PRIVATE RECOMP_HAS_MGBA)
 if(NOT ANDROID)
@@ -1964,6 +1987,12 @@ endif()
 if(RECOMP_SAMEBOY_LICENSE AND NOT ANDROID)
     add_custom_command(TARGET RecompArch POST_BUILD
         COMMAND ${CMAKE_COMMAND} -E copy ${RECOMP_SAMEBOY_LICENSE} ${RECOMP_OUT_DIR}/licenses/SameBoy-LICENSE.txt
+        VERBATIM)
+endif()
+# Beetle PSX's (GPL-2.0), likewise (cmake/beetle-psx.cmake)
+if(RECOMP_BEETLE_PSX_LICENSE AND NOT ANDROID)
+    add_custom_command(TARGET RecompArch POST_BUILD
+        COMMAND ${CMAKE_COMMAND} -E copy ${RECOMP_BEETLE_PSX_LICENSE} ${RECOMP_OUT_DIR}/licenses/Beetle-PSX-COPYING.txt
         VERBATIM)
 endif()
 # libusb's licence (LGPL-2.1), likewise (cmake/libusb.cmake)

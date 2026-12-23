@@ -298,6 +298,9 @@ jobs:
       - name: recomparch_gb_family_test
         run: out/recomparch_gb_family_test
 
+      - name: recomparch_ps1_family_test
+        run: out/recomparch_ps1_family_test
+
       - name: recomparch_retro_test
         run: out/recomparch_retro_test
 
