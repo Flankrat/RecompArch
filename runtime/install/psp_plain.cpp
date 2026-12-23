@@ -108,8 +108,10 @@ PspDecrypt PspPlain_Decrypt(const PspBytes& encrypted, const NamedKeys& keys, Ps
         if (it != k->end() && it->second.size() == s.size) { std::memcpy(s.buf, it->second.data(), s.size); s.loaded = 1; }
     }, (void*)&keys);
     PspBytes in = encrypted;                                   // the decryption works in place on its input
-    in.resize(in.size() + 0x10);
-    PspBytes out(in.size());                                   // zeroed room: KIRK reads the data rounded up to 16 bytes
+    // The output is exactly the file's size, with no room past it: KIRK is given only the file's own bytes (a signed
+    // block's signature covers all of them), kirk_cmd1_fits refuses a block whose data, rounded up to 16 bytes as KIRK
+    // reads it, doesn't fit in the file, and that data then always fits in an output of the file's size.
+    PspBytes out(in.size());
     g_missing = &missing;
     int len = pspDecryptPRX(in.data(), out.data(), (u32)encrypted.size(), (u32)out.size(), nullptr);
     g_missing = nullptr;
