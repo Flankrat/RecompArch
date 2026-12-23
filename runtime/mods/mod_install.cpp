@@ -607,8 +607,12 @@ std::string EntryPathText(struct archive_entry* entry)
     }
 #endif
     if (const char* utf8Path = archive_entry_pathname_utf8(entry)) return utf8Path;
+#ifdef _WIN32
     // (the bytes as they are in the archive, in an encoding it doesn't name: PathFromUtf8 needs UTF-8)
     if (const char* rawPath = archive_entry_pathname(entry)) return Utf8_FromForeign(rawPath);
+#else
+    if (const char* rawPath = archive_entry_pathname(entry)) return rawPath;
+#endif
     return {};
 }
 

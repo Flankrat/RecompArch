@@ -853,7 +853,7 @@ if(WIN32 OR LINUX)
                               runtime/ui/game_art.cpp runtime/gx/texture_decode.cpp runtime/gx/graphics_mods.cpp
                               runtime/save_import.cpp runtime/hw/gci_folder.cpp runtime/mods/code_mods.cpp
                               runtime/mods/patch_apply.cpp runtime/ios/disc.cpp ${RECOMP_PLATFORM_DIR}/sha1.cpp)
-    add_executable(recomparch_damaged_test tools/damaged_test/main.cpp ${RECOMP_READER_SOURCES})
+    add_executable(recomparch_damaged_test tools/damaged_test/main.cpp runtime/ui/library.cpp ${RECOMP_READER_SOURCES})
     add_executable(recomparch_fuzz tools/fuzz/fuzz.cpp tools/fuzz/archive.cpp ${RECOMP_READER_SOURCES}
                                    runtime/gx/hires.cpp runtime/mods/mods.cpp runtime/mods/mod_install.cpp
                                    runtime/mods/gamebanana.cpp runtime/mods/file_map.cpp runtime/gecko/gecko_engine.cpp

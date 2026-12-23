@@ -25,10 +25,12 @@
 #include "region.h"
 #include "save_import.h"
 #include "ui/game_art.h"
+#include "ui/library.h"
 
 #include <chrono>
 #include <cstring>
 #include <iterator>
+#include <thread>
 #ifdef _WIN32
 #include <windows.h>
 #endif
@@ -192,6 +194,46 @@ static void TestNames()
         CHECK(!XboxDisc_Extract(iso, home / "device", progress, error, canceled) && error.find("invalid file name") != std::string::npos);
     }
 #endif
+}
+
+// ---- the hub's game folders (ui/library.cpp), with an old encoding's letter in the names
+static int s_opened = 0;   // how many images the scan opened
+std::string Install_GameId(const fs::path& image) { s_opened++; return ReadHostFile(image).substr(0, 6); }
+std::string Install_GameTitle(const fs::path&) { return "T"; }
+fs::path CrashReport_Write(const char*, const std::string&, void*) { return {}; }
+static void TestLibrary()
+{
+    auto scan = [] {
+        s_opened = 0;
+        Library_StartScan();
+        while (Library_Scanning()) std::this_thread::sleep_for(std::chrono::milliseconds(5));
+        std::vector<LibraryImage> found;
+        Library_Poll(found);
+        return found;
+    };
+    // On Windows the folder's name is text, and the list has it as an old editor saves it. Elsewhere
+    // the byte is the name: the folder must be looked for by exactly that.
+    const std::string name = "Pok\xE9mon";
+#ifdef _WIN32
+    const fs::path dir = s_root / "library" / L"Pok\x00E9mon";
+#else
+    const fs::path dir = s_root / "library" / name;
+#endif
+    const fs::path image = dir / (dir.filename() += ".iso");
+    WriteHostFile(image, "GZZE01 made up");
+    WriteHostFile(Platform_UserDir() / "library.txt", "subfolders=true\n" + PathShown(s_root / "library") + "/" + name + "\n");
+    CHECK(Library_Folders().size() == 1 && fs::is_directory(Library_Folders()[0]));
+    std::vector<LibraryImage> found = scan();
+    CHECK(found.size() == 1 && found[0].id == "GZZE01" && fs::equivalent(found[0].path, image) && s_opened == 1);
+    // the list as the hub itself writes it
+    Library_SetFolders({ dir }, true);
+    CHECK(Library_Folders() == std::vector<fs::path>{ dir });
+    CHECK(scan().size() == 1 && s_opened == 0);   // (known from the first scan)
+    // an image that ended the program while it was read stays closed
+    WriteHostFile(Platform_UserDir() / "library_reading.txt", PathShown(image) + "\n");
+    CHECK(scan().empty() && s_opened == 0 && Library_Crashed() == std::vector<fs::path>{ image });
+    CHECK(scan().empty() && s_opened == 0);
+    Library_Stop();
 }
 
 // ---- Wii banners (ui/game_art.cpp)
@@ -416,6 +458,7 @@ int main()
     s_root = FreshTestRoot("recomparch_damaged_test_" + std::to_string(std::chrono::steady_clock::now().time_since_epoch().count()));
     TestXbox();
     TestNames();
+    TestLibrary();
     TestBanner();
     TestSaves();
     TestGraphicsMods();

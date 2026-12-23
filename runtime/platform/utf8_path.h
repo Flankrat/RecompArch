@@ -72,3 +72,15 @@ inline std::filesystem::path PathFromUtf8(const std::string& s)
 {
     return std::filesystem::path(std::u8string(reinterpret_cast<const char8_t*>(s.data()), s.size()));
 }
+
+// A path from a name in a file somebody else made or edited (an #include, a list of folders), in any
+// encoding; doesn't throw. Only on Windows, where a path is text, is a name that isn't UTF-8 read as
+// Western European. Elsewhere a path is bytes: it goes through byte for byte, or it would name another file.
+inline std::filesystem::path PathFromForeign(const std::string& s)
+{
+#ifdef _WIN32
+    return PathFromUtf8(Utf8_FromForeign(s));
+#else
+    return std::filesystem::path(s);
+#endif
+}
