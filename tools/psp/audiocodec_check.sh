@@ -12,7 +12,7 @@
 # without it, AAC must be refused (that is checked instead). FFmpeg makes the MP3/AAC files from generated tones.
 # Cases: selftest (call order, errors, save/restore); ATRAC3 384/192 and ATRAC3+ through the block = psp_atrac_test's PCM bit
 # for bit; 50 silent 304-byte ATRAC3 frames made by the test (every answer 0, word 7 = 304, all-zero PCM, directly and
-# through psp_play); MP3 (MPEG-1 stereo, MPEG-2 mono 22.05 kHz) and AAC (ADTS, raw) sound 440/1000 Hz; damaged input (fuzz);
+# through psp_play); ATRAC3 streams started at every frame, their first frame damaged or not; MP3 (MPEG-1 stereo, MPEG-2 mono 22.05 kHz) and AAC (ADTS, raw) sound 440/1000 Hz; damaged input (fuzz);
 # the PSP test program through psp_play's game-facing table = the same PCM as the direct calls.
 set -u
 [ $# -ge 8 ] || { sed -n '3,17p' "$0"; exit 1; }
@@ -70,6 +70,14 @@ grep -q 'frame_size 192 word7 192' "$W/atrac3_192.txt" || fail "192: frame size 
 same atrac3plus at3plus "$APLUS"
 freq "$W/atrac3_384.raw" 440 1000 0.5 || fail "ATRAC3 sound"
 
+echo "== ATRAC3: a stream started at every frame, clean and with a damaged first frame, comes right"
+starts() {   # name file
+  "$T" starts "$2" > "$W/starts_$1.txt" 2>&1 || fail "starts $1"
+  cat "$W/starts_$1.txt"
+}
+starts 384 "$A384"
+starts 192 "$A192"
+
 echo "== ATRAC3 304-byte frames: 50 silent frames made by the test (word 10 = 6), no encoder makes 304"
 # every Decode must answer 0 with word 7 = 304, and the PCM must be exactly 50 x 4096 zero bytes
 "$T" decode silent304 - "$W/silent304.raw" > "$W/silent304.txt" 2>&1 || { fail "silent304 decode"; cat "$W/silent304.txt"; }
@@ -85,6 +93,7 @@ if [ -n "${ATRACDENC:-}" ] && [ -x "$ATRACDENC" ]; then
   "$AT" "$W/both440.at3" "$W/both_ref.raw" > /dev/null 2>&1
   if cmp -s "$W/both.raw" "$W/both_ref.raw"; then echo "EQUAL atrac3_384_same_sides (identical halves handled) $(grep -o 'frame_size.*' "$W/both.txt")"
   else echo "RISK atrac3_384_same_sides: differs from psp_atrac_test ($(grep -o 'frame_size.*' "$W/both.txt")): our frame-size rule guessed 192"; fi
+  starts same_sides "$W/both440.at3"
 fi
 
 echo "== MP3 / AAC"

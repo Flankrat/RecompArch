@@ -56,6 +56,8 @@ struct AcodecSaved {
 	int32_t stage = 0;
 	uint32_t setup = 0;
 	int32_t atrac3Frame = 0;
+	int32_t atrac3Coding = 0;    // 0 = not decided, 1 = channels apart, 2 = joint (0 in states from before it was saved)
+	int32_t atrac3Sure384 = 0;   // 1 = a frame with two different halves was seen, so 384 is certain (same)
 };
 
 class Audiocodec {
@@ -79,8 +81,8 @@ public:
 	static bool HasDecoder(int codec);              // whether this build decodes that codec
 	size_t StreamCount() const { return streams_.size(); }
 	int Atrac3FrameSize(uint32_t block) const;      // for tests: ATRAC3 frame size last decided for the block (0 = none)
-	// for tests: ATRAC3 stereo coding decided for the block (0 = none yet, 1 = channels apart, 2 = joint) and whether the
-	// decision needed the second try (the first choice from the frame's half-way byte failed)
+	// for tests: ATRAC3 stereo coding in use for the block (0 = none yet, 1 = channels apart, 2 = joint) and whether it was
+	// taken because the other coding, tried or used before it, was refused
 	int Atrac3CodingForTest(uint32_t block) const;
 	bool Atrac3CodingRetriedForTest(uint32_t block) const;
 
