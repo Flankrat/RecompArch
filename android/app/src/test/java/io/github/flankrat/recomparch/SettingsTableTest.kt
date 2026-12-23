@@ -85,6 +85,15 @@ class SettingsTableTest {
             SettingsPlan.elsewhere(table, listOf("gc", "wii")).filter { it.first.id != "players" }.map { it.first.id to it.second })
     }
 
+    /** The shared page names a console only while its value isn't the general one. */
+    @Test fun consolesThatDiffer() {
+        val own = listOf(listOf("gc", "video/internal_scale", "2"), listOf("wii", "Video/internal_scale", "4"), listOf("x360", "video/xbox_scale", "1"), listOf("wii"))
+        assertEquals(listOf("wii" to "4"), SettingsPlan.differing(own, resolution.lines[0], "2"))
+        assertEquals(listOf("gc" to "2"), SettingsPlan.differing(own, resolution.lines[0], "4"))
+        assertEquals(listOf("x360" to "1"), SettingsPlan.differing(own, resolution.lines[1], null))
+        assertEquals(emptyList<Pair<String, String>>(), SettingsPlan.differing(own, resolution.lines[1], "1"))
+    }
+
     private val repo = generateSequence(File("").absoluteFile) { it.parentFile }.first { File(it, "runtime/settings_table.cpp").isFile }
     private val source = File(repo, "runtime/settings_table.cpp").readText()
 

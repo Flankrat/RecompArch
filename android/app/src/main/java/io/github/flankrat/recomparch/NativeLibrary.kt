@@ -90,7 +90,7 @@ object NativeLibrary {
     @JvmStatic external fun gameFileEndings(): Array<String>
     /** The program's table of settings (SettingRow.parse). */
     @JvmStatic external fun settingsRows(): Array<String>
-    /** Where a console's own settings differ in the rows several consoles share: "<console's id>\t<section/key>\t<value>". */
+    /** The consoles' own values in the rows several consoles share (SettingsPlan.differing): "<console's id>\t<section/key>\t<value>". */
     @JvmStatic external fun sharedDifferences(): Array<String>
     /** What is in folders the player added: images "<address>\t<game ID>", games "<ID>\t<title>\t<console>\t<address>\t<1 installed>\t<1 no recipe>". */
     @JvmStatic external fun foundGames(folders: Array<String>, images: Array<String>, unknown: Array<String>, crashed: Array<String>,
@@ -132,10 +132,10 @@ object NativeLibrary {
     @JvmStatic external fun settingsOpen(releaseId: String): Array<String>
     /** The same for a console's page (its id): what is set for all its games. */
     @JvmStatic external fun settingsOpenConsole(consoleId: String): Array<String>
-    /** One setting, as its config.ini line, saved at once. */
-    @JvmStatic external fun settingsSet(section: String, key: String, value: String)
-    /** A game's setting back to the global one. */
-    @JvmStatic external fun settingsReset(section: String, key: String)
+    /** One setting, as its config.ini line, saved at once. False: it couldn't be written, and nothing changed. */
+    @JvmStatic external fun settingsSet(section: String, key: String, value: String): Boolean
+    /** A game's setting back to the global one. False: it couldn't be written. */
+    @JvmStatic external fun settingsReset(section: String, key: String): Boolean
     /** The post-processing shaders to pick from (Dolphin's, built in, and the app's shaders folder's). */
     @JvmStatic external fun postProcessShaders(): Array<String>
     /** "<config.ini key>\t<the game's name for it>" for the 12 button bindings. */

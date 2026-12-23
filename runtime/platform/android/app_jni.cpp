@@ -411,12 +411,16 @@ static jobjectArray SettingsInUse(JNIEnv* env)
     {
         auto mine = Lines(Config_Text(g_config)), below = Lines(Config_Text(Config_Below())), global = Lines(Config_Text(Config_Global()));
         std::ifstream file(P(Config_Path()), std::ios::binary);
-        auto held = Lines(std::string(std::istreambuf_iterator<char>(file), {}));
+        std::string held(std::istreambuf_iterator<char>(file), {});
+        for (char& ch : held) ch = (char)tolower((unsigned char)ch);
         for (auto& [k, v] : mine)
         {
             if (k.starts_with("mods/") || k.starts_with("options/")) continue;
-            // (a line the file holds is its own also when it says the same as the ones below: config.h)
-            if (auto it = held.find(k); below[k] != v || (it != held.end() && it->second == v)) own += k + "\n";
+            // (a line the file holds is its own also when it says the same as the ones below. Which ones those are
+            // is config.h's to say; it goes through the whole text for one line, so only those the file names are asked for)
+            const size_t slash = k.find('/');
+            const std::string section = "[" + k.substr(0, slash) + "]", key = k.substr(slash + 1);
+            if (below[k] != v || (held.find(key) != std::string::npos && Config_LineIsOwn(section, key))) own += k + "\n";
             if (!Config_EditsConsole() && global[k] != below[k]) consoles += k + "\n";
         }
     }
@@ -448,21 +452,29 @@ NATIVE(jobjectArray, settingsOpenConsole)(JNIEnv* env, jclass, jstring consoleId
     return SettingsInUse(env);
 }
 
-// One setting of those in use (settingsOpen), as its config.ini line, saved at once
-NATIVE(void, settingsSet)(JNIEnv* env, jclass, jstring section, jstring key, jstring value)
+// One setting of those in use (settingsOpen), as its config.ini line, saved at once. False: it couldn't be
+// written, and the settings in use are what they were (else a screen would show a value that is gone at
+// the next start)
+NATIVE(jboolean, settingsSet)(JNIEnv* env, jclass, jstring section, jstring key, jstring value)
 {
-    Config_ParseText(std::format("[{}]\n{} = {}\n", Str(env, section), Str(env, key), Str(env, value)), g_config);
-    Config_Save();
+    const Config before = g_config;
+    Config_ParseText(std::format("[{}]\n{} = {}\n", Android_Utf8(env, section), Android_Utf8(env, key), Android_Utf8(env, value)), g_config);
+    if (Config_Save()) return true;
+    g_config = before;
+    return false;
 }
 
-// A game's setting back to its console's or the global one (it leaves the game's config.ini)
-NATIVE(void, settingsReset)(JNIEnv* env, jclass, jstring section, jstring key)
+// A game's setting back to its console's or the global one (it leaves the game's config.ini). False: it
+// couldn't be written, or there is no such setting
+NATIVE(jboolean, settingsReset)(JNIEnv* env, jclass, jstring section, jstring key)
 {
     // (through config.h, which also takes the line out of the file; writing the value below over it would leave it there)
-    const std::string s = Str(env, section), k = Str(env, key);
-    if (s != "gba") Config_ResetLine("[" + s + "]", k);
-    else if (k == "bios") Config_ResetToGlobal(&g_config.gbaBios);   // (paths: not by their line)
+    const std::string s = Android_Utf8(env, section), k = Android_Utf8(env, key);
+    if (s != "gba") return Config_ResetLine("[" + s + "]", k);
+    if (k == "bios") Config_ResetToGlobal(&g_config.gbaBios);   // (paths: not by their line)
     else if (k.size() == 4 && k.starts_with("rom") && k[3] >= '1' && k[3] <= '4') Config_ResetToGlobal(&g_config.gbaRom[k[3] - '1']);
+    else return false;
+    return Config_Save();   // (those two don't say whether they saved)
 }
 
 // The post-processing shaders to pick from (gx/postprocess.h: Dolphin's, built in, and the

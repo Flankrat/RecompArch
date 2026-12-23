@@ -116,7 +116,7 @@ class SettingsActivity : AppCompatActivity() {
         private val layered get() = page == SettingsPlan.Screen.GAME || page == SettingsPlan.Screen.CONSOLE
         private var query = ""                       // what is being looked for
         private val unfolded = HashSet<String>()     // the parts the player opened
-        private var differences: List<List<String>> = emptyList()   // the shared page: a console's id, a row's key, the console's value
+        private var differences: List<List<String>> = emptyList()   // the shared page: a console's id, a row's key, the console's own value
 
         // GBA (Integrated): the file being picked (0 the BIOS, 1-4 that port's cartridge). Android
         // hands over a descriptor, so the core copies the file into the app's gba folder
@@ -153,8 +153,8 @@ class SettingsActivity : AppCompatActivity() {
         private inner class Store : PreferenceDataStore() {
             override fun getString(key: String, defValue: String?) = values[key] ?: defValue
             override fun getBoolean(key: String, defValue: Boolean) = values[key]?.let { isOn(it) } ?: defValue
-            override fun putString(key: String, value: String?) = put(key, value ?: "")
-            override fun putBoolean(key: String, value: Boolean) = put(key, if (value) "true" else "false")
+            override fun putString(key: String, value: String?) { put(key, value ?: "") }
+            override fun putBoolean(key: String, value: Boolean) { put(key, if (value) "true" else "false") }
         }
 
         // (config.ini has true / false, a console family's rows 1 / 0)
@@ -163,15 +163,25 @@ class SettingsActivity : AppCompatActivity() {
         private fun put(key: String, value: String) {
             val (section, name) = key.split('/', limit = 2)
             load()   // (this page's settings in use, whatever another screen had opened meanwhile)
-            NativeLibrary.settingsSet(section, name, value)
+            val saved = NativeLibrary.settingsSet(section, name, value)
             load()
             markOwn()
+            if (!saved) notSaved()
+            // (which consoles differ from the general value has changed with it)
+            else if (page == SettingsPlan.Screen.SHARED) view?.post { if (view != null) build() }
         }
 
-        /** One of this page's own settings back to the layer below it. */
-        private fun reset(key: String) {
+        /** The settings file couldn't be written (no space left, most likely): say so, and show what counts, not what was picked. */
+        private fun notSaved() {
+            val ctx = context ?: return
+            MaterialAlertDialogBuilder(ctx).setTitle(R.string.not_saved).setMessage(R.string.not_saved_about).setPositiveButton(android.R.string.ok, null).show()
+            view?.post { if (view != null) build() }
+        }
+
+        /** One of this page's own settings back to the layer below it. False: that couldn't be saved. */
+        private fun reset(key: String): Boolean {
             val (section, name) = key.split('/', limit = 2)
-            NativeLibrary.settingsReset(section, name)
+            return NativeLibrary.settingsReset(section, name)
         }
 
         /** The settings in use, from the core: their values, and which the game sets itself. */
@@ -194,9 +204,10 @@ class SettingsActivity : AppCompatActivity() {
 
         fun resetAll() {
             load()
-            for (key in own.toList()) reset(key)
+            val failed = own.toList().count { !reset(it) }
             load()
             build()
+            if (failed > 0) notSaved()
         }
 
         override fun onSaveInstanceState(outState: Bundle) {
@@ -220,6 +231,8 @@ class SettingsActivity : AppCompatActivity() {
             savedInstanceState?.getStringArrayList(STATE_UNFOLDED)?.let { unfolded.addAll(it) }
             preferenceManager.preferenceDataStore = Store()
             load()
+            // (once: it reads every console's file, and the page is made again at each letter of a search)
+            if (page == SettingsPlan.Screen.SHARED) differences = NativeLibrary.sharedDifferences().map { it.split('\t') }
             build()
         }
 
@@ -229,7 +242,6 @@ class SettingsActivity : AppCompatActivity() {
             val screen = preferenceManager.createPreferenceScreen(ctx)
             preferenceScreen = screen
             help.clear()
-            differences = if (page == SettingsPlan.Screen.SHARED) NativeLibrary.sharedDifferences().map { it.split('\t') }.filter { it.size == 3 } else emptyList()
             when {
                 query.isNotEmpty() -> foundRows(screen)
                 page == SettingsPlan.Screen.GENERAL -> generalPage(screen)
@@ -365,7 +377,7 @@ class SettingsActivity : AppCompatActivity() {
 
         /** The shared page: the consoles that have another value than this one. */
         private fun different(line: SettingLine): String {
-            val said = differences.filter { it[1].lowercase() == line.key && line.has(it[0]) }.map { (id, _, value) ->
+            val said = SettingsPlan.differing(differences, line, values[line.key]).map { (id, value) ->
                 val name = line.choices.firstOrNull { it.first == value }?.second
                     ?: when (value) { "true" -> getString(R.string.on); "false" -> getString(R.string.off); else -> value }
                 getString(R.string.row_of, HubData.console(id)?.name ?: id, name)
@@ -866,7 +878,10 @@ class SettingsActivity : AppCompatActivity() {
                     else -> getString(R.string.use_global_console)
                 })
                 .setPositiveButton(if (from != null) getString(R.string.use_console_short, from) else getString(R.string.use_global_short)) { _, _ ->
-                    load(); reset(key); load(); build()
+                    load()
+                    val saved = reset(key)
+                    load(); build()
+                    if (!saved) notSaved()
                 }
                 .setNegativeButton(android.R.string.cancel, null).show()
         }

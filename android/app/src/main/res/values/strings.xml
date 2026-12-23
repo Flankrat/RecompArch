@@ -76,6 +76,8 @@ Install one from your own disc image (ISO, RVZ, WBFS, GCZ, CISO, NFS…) with th
     <string name="use_global_one">Use the global setting for this game again?</string>
     <string name="use_global_short">Use global</string>
     <string name="this_game">This game: %1$s</string>
+    <string name="not_saved">Not saved</string>
+    <string name="not_saved_about">The change couldn\'t be written to the settings file, so everything is as it was before. The phone\'s storage may be full.</string>
     <string name="settings_apply_note">Changes are saved at once and apply the next time a game starts.</string>
     <string name="cat_controls">Controllers</string>
     <string name="cat_game">Game</string>

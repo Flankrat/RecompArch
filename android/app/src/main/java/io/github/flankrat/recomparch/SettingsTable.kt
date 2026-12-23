@@ -129,6 +129,11 @@ object SettingsPlan {
         else listOf(PlacedRow(r, r.lineFor(console)!!))
     }
 
+    /** The consoles whose own value of a shared row isn't the general one: their ids and values. own: a console's id,
+     *  a line's key and the value (NativeLibrary.sharedDifferences). */
+    fun differing(own: List<List<String>>, line: SettingLine, general: String?): List<Pair<String, String>> =
+        own.filter { it.size == 3 && it[1].lowercase() == line.key && line.has(it[0]) && it[2] != general }.map { it[0] to it[2] }
+
     /** The rows only some consoles' pages have, for a search from the general settings: row and a console's id. */
     fun elsewhere(all: List<SettingRow>, consoles: List<String>): List<Pair<SettingRow, String>> =
         all.filter { it.page == CONSOLE }.flatMap { r -> consoles.filter { here(r, Screen.CONSOLE, it) }.map { r to it } }

@@ -139,7 +139,8 @@ NATIVE(jobjectArray, settingsRows)(JNIEnv* env, jclass)
     return Rows(env, rows);
 }
 
-// Where a console's own file has another value than the global settings, in the rows several consoles share:
+// The values of their own that consoles' files have in the rows several consoles share (one can be the same as
+// the general value: SettingsPlan.differing leaves those out):
 // "<console's id>\t<section/key, as settingsOpen names it>\t<value>"
 NATIVE(jobjectArray, sharedDifferences)(JNIEnv* env, jclass)
 {
