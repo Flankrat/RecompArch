@@ -303,6 +303,9 @@ jobs:
       - name: recomparch_gb_test
         run: out/recomparch_gb_test --instructions 200000
 
+      - name: recomparch_gba_test
+        run: out/recomparch_gba_test --instructions 200000 --keys
+
       - name: recomparch_gb_family_test
         run: out/recomparch_gb_family_test
 
