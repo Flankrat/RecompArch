@@ -258,6 +258,32 @@ static void ConsoleLayer(const fs::path& tmp)
     CHECK(g_config.internalScale == 2 && g_config.mods.empty() && g_config.gameOptions.empty());
     Config_ResetToGlobal(&g_config.internalScale, sizeof(int));
     CHECK(g_config.internalScale == 4 && FileText(ci).find("internal_scale") == std::string::npos);
+    // a file without the first line (empty, or written by hand) is read as it stands: opening the page
+    // writes nothing, least of all the shader mode an old full copy of the settings would be moved to
+    for (const char* text : { "", "[Video]\nanisotropy = 8\n" })
+    {
+        std::ofstream(ini, std::ios::binary | std::ios::trunc) << globalText << "[Video]\nshader_mode = specialized\n";
+        std::ofstream(ci, std::ios::binary | std::ios::trunc) << text;
+        Config_Switch(ini.string());
+        Config_UseConsole(ini.string(), ci.string());
+        CHECK(g_config.shaderMode == 0 && g_config.anisotropy == (*text ? 8 : 1) && g_config.internalScale == 4);
+        CHECK(FileText(ci) == text);
+        // the game that was played last isn't the console's: only the change is saved
+        g_config.dataDir = (hub / "games" / "G" / "game" / "AAAE01").string();
+        g_config.isoPath = (hub / "a.iso").string();
+        g_config.vsync = false;
+        CHECK(Config_Save());
+        const std::string saved = FileText(ci);
+        CHECK(saved.find("vsync = false") != std::string::npos && saved.find("[Paths]") == std::string::npos &&
+              saved.find("shader_mode") == std::string::npos);
+        CHECK((saved.find("anisotropy = 8") != std::string::npos) == (*text != 0));
+    }
+    // (nor when an earlier version wrote it there)
+    std::ofstream(ci, std::ios::binary | std::ios::trunc) << "; game settings: x\n[Paths]\ndata = old\niso = old.iso\n";
+    Config_UseLayered(ini.string(), gi.string(), ci.string());
+    CHECK(Config_Below().dataDir == Config_Global().dataDir && Config_Below().isoPath == Config_Global().isoPath);
+    std::ofstream(ini, std::ios::binary | std::ios::trunc) << globalText;
+    Config_Switch(ini.string());
     // what isn't a console's is ignored in its file
     std::ofstream(ci, std::ios::trunc) << "; game settings: x\n[System]\nsettings_version = 1\n[Mods]\non = No\n[Options]\nG.y = on\n";
     Config_UseLayered(ini.string(), gi.string(), ci.string());
