@@ -7,6 +7,7 @@
 #include <cstring>
 #include <random>
 #include <string>
+#include <tuple>
 #include <vector>
 
 #include "ps2/gs.h"
@@ -17,6 +18,7 @@ namespace
 {
 using namespace gs;
 enum Kind : uint64_t { POINT, LINE, STRIP_LINE, TRIANGLE, STRIP, FAN, SPRITE, SMOOTH = 8, TEXTURE = 16, FOGGED = 32, BLEND = 64, BY_UV = 256, CONTEXT_2 = 512 };
+constexpr uint32_t AT_BLOCK = 1024, TO_BLOCK = 12288;
 constexpr uint32_t RED = 0x800000FF, GREEN = 0x8000FF00, BLUE = 0x80FF0000, WHITE = 0x80FFFFFF, CLEAR = 0x80402010;
 
 struct Screen // 64 x 64 pixels, the depth buffer behind it, a texture at block 1024
@@ -328,7 +330,7 @@ void Textures()
         bool same = true;
         for (uint32_t n = 0; n < 256; n++)
             same &= s.Pixel(8 + n % 16, 8 + n / 16) == (0x80070000 | (255 - (n & (count - 1))) << 8 | (n & (count - 1)));
-        Check(same && s.m.table[four ? 48 + 5 : 5] == 0x8007FA05, std::string("graphics, a texture of ") + (four ? "16" : "256") + " colours");
+        Check(same && s.m.table[four ? 48 + 5 : 5] == 0xFA05 && s.m.table[256 + (four ? 48 + 5 : 5)] == 0x8007, std::string("graphics, a texture of ") + (four ? "16" : "256") + " colours");
         const uint32_t before = s.Pixel(9, 8);
         s.Box(0, 0, 0, 1, 1);
         std::memset(&s.m.memory[Screen::TABLE_AT * 256], 0, 1024);
@@ -384,6 +386,249 @@ void Transfers()
         s.Quad(0 | 1 << 15, 0), s.Quad(0, 0);
         Check(Packet(s.m, 0, &s.packet[size], 32) == 16, "graphics, a packet stops at its end");
     }
+}
+
+// --- rules that are easily missed (each once was wrong here, or a fault in it went unnoticed) ---
+constexpr uint64_t DEPTH_ALWAYS = 1 << 16 | 1 << 17, NEVER = 1 | 0 << 1, NO_DEPTH_WRITE = 1ull << 32;
+uint64_t FogAt(double x, double y, uint32_t z, uint32_t fog) // XYZF2
+{
+    return (uint64_t)((x + 2048) * 16) | (uint64_t)((y + 2048) * 16) << 16 | (uint64_t)z << 32 | (uint64_t)fog << 56;
+}
+uint64_t Pair(float a, float b)
+{
+    uint64_t v = 0;
+    std::memcpy(&v, &a, 4), std::memcpy((char*)&v + 4, &b, 4);
+    return v;
+}
+void PixelRules()
+{
+    const std::pair<uint32_t, uint32_t> alike[] = {{Z32, CT32}, {Z24, CT24}, {Z16, CT16}, {Z16S, CT16S}};
+    for (const auto& [depth, color] : alike) // a picture in a depth format: the same colours, mixed the same way
+    {
+        uint32_t got[2][2];
+        for (int n = 0; n < 2; n++)
+        {
+            const uint32_t format = n ? color : depth;
+            Screen s(format);
+            s.Box(0xFFC8A498, 0, 0, 8, 8), got[n][0] = s.Pixel(2, 2, format);
+            s.Set(ALPHA_1, 0 | 2 << 2 | 1 << 4 | 1 << 6), s.Box(0x00080808, 0, 0, 8, 8, 0, BLEND), got[n][1] = s.Pixel(2, 2, format);
+        }
+        Check(got[0][0] == got[1][0] && got[0][1] == got[1][1], "graphics, a picture in depth format " + std::to_string(depth));
+    }
+    for (const uint32_t format : {CT24, Z24}) // no alpha is stored: a test of it lets nothing through, whatever it asks for
+        for (const uint64_t wants : {0, 1})
+        {
+            Screen s(format);
+            s.Set(TEST_1, DEPTH_ALWAYS | 1 << 14 | wants << 15), s.Box(RED, 0, 0, 8, 8, 5);
+            Check(s.Pixel(1, 1, format) == (CLEAR & 0xFFFFFF) && ReadPixel(s.m, Screen::Z_BASE, 1, Z32, 1, 1) == 0, "graphics, the test of an alpha that isn't there");
+        }
+    for (const uint32_t format : {CT32, CT24, CT16, CT16S}) // "colour only" after a failed alpha test: with 16 bits the alpha goes with it
+    {
+        Screen s(format);
+        s.Box(0, 0, 0, 8, 8), s.Set(TEST_1, DEPTH_ALWAYS | NEVER | 3 << 12), s.Box(0xFF0000F8, 0, 0, 8, 8, 5);
+        Is(s.Pixel(1, 1, format), format == CT32 || format == CT24 ? 0xF8 : 0x801F, "colour only, format " + std::to_string(format));
+        Is(ReadPixel(s.m, Screen::Z_BASE, 1, Z32, 1, 1), 0, "and no depth");
+    }
+    {
+        Screen s;
+        s.Box(0x00102030, 0, 0, 8, 8);
+        s.Set(TEST_1, DEPTH_ALWAYS | 1 << 14 | 1 << 15), s.Box(RED, 0, 0, 8, 8, 5);
+        Check(s.Pixel(1, 1) == 0x00102030 && ReadPixel(s.m, Screen::Z_BASE, 1, Z32, 1, 1) == 0, "graphics, the picture's alpha refuses the depth, too");
+        // (0 - what is there) * 1/128 + colour: a product below 0 is rounded down, not towards 0
+        s.Set(TEST_1, DEPTH_ALWAYS), s.Box(0x00010101, 0, 0, 8, 8), s.Set(ALPHA_1, 2 | 1 << 2 | 2 << 4 | 0 << 6 | 1ull << 32), s.Box(0x00808080, 0, 0, 8, 8, 0, BLEND);
+        Is(s.Pixel(1, 1), 0x007F7F7F, "a product below 0");
+        // PABE asks the alpha that comes, not the one that is there
+        s.Set(PABE, 1), s.Set(ALPHA_1, 0 | 2 << 2 | 2 << 4 | 1 << 6 | 0x80ull << 32);
+        s.Box(0xFF101010, 0, 0, 8, 8), s.Box(0x7F010101, 0, 0, 8, 8, 0, BLEND), Is(s.Pixel(1, 1), 0x7F010101, "no mixing: the alpha that comes is small");
+        s.Box(0x80010101, 0, 0, 8, 8, 0, BLEND), Is(s.Pixel(1, 1), 0x80020202, "mixing: the alpha that comes is great");
+        // the tests of the second set of registers
+        s.Set(FRAME_1 + 1, 1 << 16), s.Set(SCISSOR_1 + 1, (uint64_t)63 << 48 | 63 << 16), s.Set(XYOFFSET_1 + 1, (uint64_t)(2048 * 16) << 32 | 2048 * 16);
+        s.Set(ZBUF_1 + 1, Screen::Z_BASE / 32 | NO_DEPTH_WRITE), s.Set(TEST_1 + 1, DEPTH_ALWAYS | NEVER), s.Box(GREEN, 0, 0, 8, 8, 0, CONTEXT_2);
+        Is(s.Pixel(1, 1), 0x80020202, "the second set's own tests");
+        s.Set(TEST_1, DEPTH_ALWAYS | NEVER), s.Set(TEST_1 + 1, DEPTH_ALWAYS), s.Box(GREEN, 0, 0, 8, 8, 0, CONTEXT_2), Is(s.Pixel(1, 1), GREEN, "and not the first one's");
+        // PRMODECONT 0: what a shape has beside its kind comes from PRMODE
+        s.Set(TEST_1, DEPTH_ALWAYS), s.Set(PABE, 0), s.Set(PRMODECONT, 0), s.Set(PRMODE, BLEND), s.Box(0x80010001, 0, 0, 8, 8), Is(s.Pixel(1, 1), 0x8001FF01, "PRMODE's mixing");
+        s.Set(PRMODE, 0), s.Box(RED, 0, 0, 8, 8, 0, BLEND), Is(s.Pixel(1, 1), RED, "PRMODE without mixing");
+    }
+    {   // what is the same at all corners is the same between them; a crooked triangle makes fractions
+        Screen s;
+        s.Box(0, 0, 0, 64, 64);
+        s.Set(ZBUF_1, Screen::Z_BASE / 32), s.Set(PRIM, TRIANGLE | FOGGED | SMOOTH), s.Color(0xFFFFFFFF), s.Set(FOGCOL, 0);
+        s.Set(FOG, 200ull << 56), s.At(0, 0, 0xFFFFFFFF), s.At(49, 3, 0xFFFFFFFF), s.At(7, 47, 0xFFFFFFFF), s.Send();
+        uint32_t drawn = 0, wrong = 0;
+        for (uint32_t y = 0; y < 64; y++)
+            for (uint32_t x = 0; x < 64; x++)
+                if (const uint32_t v = s.Pixel(x, y))
+                    drawn++, wrong += v != 0xFFC7C7C7 || ReadPixel(s.m, Screen::Z_BASE, 1, Z32, x, y) != 0xFFFFFFFF;
+        Check(drawn > 1000 && !wrong, "graphics, fog, colour and depth that don't change: " + std::to_string(wrong) + " of " + std::to_string(drawn) + " do");
+        // fog between two corners, and of a box: the second corner's
+        s.Set(PRIM, STRIP | FOGGED), s.Color(0xFFFFFFFF);
+        for (const auto& [x, y, f] : {std::tuple{0, 0, 0u}, {16, 0, 160u}, {0, 16, 0u}, {16, 16, 160u}})
+            s.Set(XYZF2, FogAt(x, y, 0, f));
+        s.Send(), Is(s.Pixel(4, 3) & 0xFF, 255 * 40 >> 8, "fog a quarter of the way"), Is(s.Pixel(12, 9) & 0xFF, 255 * 120 >> 8, "fog three quarters of the way");
+        s.Set(PRIM, SPRITE | FOGGED), s.Set(XYZF2, FogAt(0, 0, 0, 0)), s.Set(XYZF2, FogAt(8, 8, 0, 200)), s.Send(), Is(s.Pixel(1, 1) & 0xFF, 199, "the fog of a box");
+    }
+    {   // the packed forms of a corner: where its fog lies, and the bit that says "don't draw"
+        Screen s;
+        s.Set(FOGCOL, 0), s.Set(PRIM, POINT | FOGGED), s.Color(0xFFFFFFFF), s.Send();
+        const auto corner = [&s](uint32_t reg, int x, uint64_t hi) { s.Quad(1 | 1 << 15 | 1ull << 60, reg), s.Quad((uint64_t)((x + 2048) * 16) | (uint64_t)(2048 * 16) << 32, hi), s.Send(); };
+        corner(XYZF2, 1, 100ull << 36 | 0x123456 << 4), Is(s.Pixel(1, 0) & 0xFF, 255 * 100 >> 8, "the fog of a packed corner");
+        Is(ReadPixel(s.m, Screen::Z_BASE, 1, Z32, 1, 0), 0x123456, "its depth");
+        corner(XYZF2, 2, 100ull << 36 | 1ull << 47), corner(XYZ2, 3, 1ull << 47), Check(s.Pixel(2, 0) == CLEAR && s.Pixel(3, 0) == CLEAR, "graphics, a packed corner that doesn't draw");
+        corner(XYZ2, 3, 0), Check(s.Pixel(3, 0) != CLEAR, "graphics, a packed corner that draws");
+    }
+    {   // the output begins inside the memory's picture
+        Screen s;
+        s.Box(RED, 20, 30, 21, 31);
+        s.m.pmode = 2, s.m.dispfb[1] = 1 << 9 | 20ull << 32 | 30ull << 43, s.m.display[1] = 7ull << 32 | 3ull << 44;
+        const Picture p = Shown(s.m, 1);
+        Check(p.width == 8 && p.height == 4 && p.pixels[0] == (RED | 0xFF000000) && p.pixels[1] == (CLEAR | 0xFF000000) && p.pixels[8] == (CLEAR | 0xFF000000), "graphics, where the output begins");
+    }
+}
+
+void TextureRules()
+{
+    constexpr uint32_t AT = Screen::TEXTURE_AT, TABLE = Screen::TABLE_AT;
+    // 16 x 16 texels unless said otherwise, decal, with alpha
+    const auto tex0 = [](uint32_t format, uint64_t more = 0, uint32_t width = 2, uint32_t size = 4) {
+        return (uint64_t)AT | width << 14 | (uint64_t)format << 20 | (uint64_t)size << 26 | (uint64_t)size << 30 | 1ull << 34 | 1ull << 35 | more;
+    };
+    const auto table = [](uint32_t base, uint32_t format, uint64_t place, uint64_t load, bool row = false) {
+        return (uint64_t)base << 37 | (uint64_t)format << 51 | (uint64_t)row << 55 | place << 56 | load << 61;
+    };
+    const auto texel = [](Screen& s, uint32_t u, uint32_t v = 0) { // that a box of one pixel shows
+        s.Set(UV, u * 16 | v * 16 << 16), s.Box(WHITE, 0, 0, 1, 1, 0, TEXTURE | BY_UV);
+        return s.Pixel(0, 0);
+    };
+    for (const auto& [format, stored, want] : {std::tuple{Z32, 0x12345678u, 0x12345678u}, {Z24, 0x7C1Fu, 0x55007C1Fu}, {Z16, 0x7C1Fu, 0x55F800F8u}, {Z16S, 0xFC1Fu, 0x99F800F8u}})
+    {
+        Screen s;
+        WritePixel(s.m, AT, 1, format, 3, 0, stored), s.Set(TEXA, 0x55 | 0x99ull << 32), s.Set(TEX0_1, tex0(format, 0, 1));
+        Is(texel(s, 3), want, "a texture in depth format " + std::to_string(format));
+    }
+    {   // black without alpha, 24 bits
+        Screen s;
+        WritePixel(s.m, AT, 1, CT24, 1, 0, 1), s.Set(TEXA, 0x55 | 1 << 15), s.Set(TEX0_1, tex0(CT24, 0, 1));
+        Check(texel(s, 0) == 0 && texel(s, 1) == 0x55000001, "graphics, black is clear, with 24 bits");
+    }
+    const auto place16 = [](uint32_t n) { return std::pair{(n & 7) | (n >> 1 & 8), (n >> 5) * 2 + (n >> 3 & 1)}; }; // where a square table has colour n
+    {   // 512 places for colours of 16 bits: two tables of 256 beside each other, and a small one far behind
+        Screen s;
+        for (uint32_t n = 0; n < 256; n++)
+        {
+            const auto [x, y] = place16(n);
+            WritePixel(s.m, TABLE, 1, CT16, x, y, n), WritePixel(s.m, TABLE + 4, 1, CT16S, x, y, 0x8000 | n);
+            WritePixel(s.m, AT, 2, T8, n & 15, n >> 4, n);
+        }
+        s.Set(TEX0_1, tex0(T8, table(TABLE, CT16, 0, 1))), s.Set(TEX0_1, tex0(T8, table(TABLE + 4, CT16S, 16, 1))), s.Send();
+        Check(s.m.table[0x35] == 0x35 && s.m.table[256 + 0x35] == 0x8035, "graphics, two tables of 256 colours of 16 bits");
+        s.Set(TEXA, 0x55 | 0x99ull << 32), Is(texel(s, 5, 3), 0x9900 << 16 | (0x35 >> 5) << 11 | (0x35 & 31) << 3, "the second of two tables");
+        s.Set(TEX0_1, tex0(T8, table(TABLE, CT16, 0, 0))), Is(texel(s, 5, 3), 0x5500 << 16 | (0x35 >> 5) << 11 | (0x35 & 31) << 3, "the first of two tables");
+        s.Set(TEX0_1, tex0(T4, table(TABLE, CT16, 31, 1))), s.Send(), Check(s.m.table[496 + 7] == 7 && s.m.table[240 + 7] == 0xF7, "graphics, the last place for a table of 16 colours");
+    }
+    {   // colours of 32 bits: a table of 256 that begins later leaves its first ones out, and behind the end the last 16 are used again
+        Screen s;
+        for (uint32_t n = 0; n < 256; n++)
+        {
+            const auto [x, y] = place16(n);
+            WritePixel(s.m, TABLE, 1, CT32, x, y, 0x77000000 | n * 0x10101), WritePixel(s.m, AT, 2, T8, n & 15, n >> 4, n);
+            WritePixel(s.m, TABLE + 32, 5, CT32, 32 + n, 7, 0x66000000 | n);
+        }
+        s.Set(TEX0_1, tex0(T8, table(TABLE, CT32, 2, 1))), s.Send(), Check(s.m.table[0x1F] == 0 && s.m.table[0x20] == 0x2020, "graphics, a table that begins later");
+        Is(texel(s, 5, 1), 0x77353535, "its place counts"), Is(texel(s, 5, 15), 0x77F5F5F5, "behind its end");
+        s.Set(TEXA, 0x55), s.Set(TEX0_1, tex0(T8, table(TABLE, CT24, 0, 1))), Is(texel(s, 5, 1), 0x77151515, "a table of 24 bits keeps its alpha");
+        s.Set(TEXCLUT, 5 | 2 << 6 | 7 << 12), s.Set(TEX0_1, tex0(T8, table(TABLE + 32, CT32, 2, 1, true))), Is(texel(s, 5, 1), 0x66000015, "a table in one row");
+        // TEX2 loads a table as TEX0 does, and leaves the rest of TEX0 alone
+        s.Set(TEX2_1, (uint64_t)T8 << 20 | table(TABLE, CT32, 0, 1)), Is(texel(s, 5, 1), 0x77151515, "a table loaded by TEX2");
+        // no table without a texture that uses it
+        s.Set(TEX0_1, tex0(CT32, table(TABLE + 32, CT32, 0, 3))), s.Send();
+        Check(s.m.table[0x15] == 0x1515 && s.m.table_base[1] == 0, "graphics, a texture without a table loads one");
+    }
+    {   // too bright is held, colour and alpha
+        Screen s;
+        WritePixel(s.m, AT, 1, CT32, 0, 0, 0xC0F0F0F0);
+        for (const uint64_t how : {2, 3})
+        {
+            s.Set(TEX0_1, (tex0(CT32, 0, 1) ^ 1ull << 35) | how << 35), s.Set(UV, 0), s.Box(0x60FFFFFF, 0, 0, 1, 1, 0, TEXTURE | BY_UV);
+            Is(s.Pixel(0, 0), how == 2 ? 0xFFFFFFFF : 0xC0FFFFFF, "a highlight that is too bright");
+        }
+    }
+    {   // one texel to a pixel, on a crooked triangle and on a box whose size is no power of two
+        Screen s;
+        for (uint32_t n = 0; n < 4096; n++)
+            WritePixel(s.m, AT, 1, CT32, n % 64, n / 64, 0x80000000 | n / 64 << 8 | n % 64);
+        s.Set(TEX0_1, tex0(CT32, 0, 1, 6));
+        for (const bool box : {false, true})
+        {
+            s.Box(0, 0, 0, 64, 64), s.Set(PRIM, (box ? SPRITE : TRIANGLE) | TEXTURE | BY_UV), s.Color(WHITE);
+            const std::pair<uint32_t, uint32_t> corners[] = {{0, 0}, {49, box ? 47 : 3}, {7, 47}};
+            for (int n = 0; n < (box ? 2 : 3); n++)
+                s.Set(UV, corners[n].first * 16 | corners[n].second * 16 << 16), s.At(corners[n].first, corners[n].second);
+            s.Send();
+            uint32_t drawn = 0, wrong = 0;
+            for (uint32_t y = 0; y < 64; y++)
+                for (uint32_t x = 0; x < 64; x++)
+                    if (const uint32_t v = s.Pixel(x, y))
+                        drawn++, wrong += v != (0x80000000 | y << 8 | x);
+            Check(drawn > 1000 && !wrong, "graphics, one texel to a pixel: " + std::to_string(wrong) + " of " + std::to_string(drawn) + " show the one beside");
+        }
+        // by s, t, q: a box takes the second corner's q, and a place far away is wrapped, not held
+        s.Set(PRIM, SPRITE | TEXTURE), s.Color(WHITE, 1), s.Set(ST, Pair(0, 0)), s.At(0, 0), s.Color(WHITE, 0.5f), s.Set(ST, Pair(0.125f, 0.125f)), s.At(16, 16), s.Send();
+        Is(s.Pixel(4, 8), 0x80000804, "the q of a box");
+        s.Set(PRIM, POINT | TEXTURE), s.Color(WHITE, 1), s.Set(ST, Pair(5000 + 3 / 64.f, 0)), s.At(1, 1), s.Send(), Is(s.Pixel(1, 1), 0x80000003, "a place far away");
+        s.Color(WHITE, 0), s.Set(ST, Pair(1, 1)), s.At(1, 1), s.Send(), Is(s.Pixel(1, 1), 0x80000000, "a place divided by 0");
+        s.Set(TEX0_1, tex0(CT32, 0, 1, 11)), Is(texel(s, 5, 5), 0x80000000, "a texture that says it is larger than 1,024");
+    }
+}
+
+void TransferRules()
+{
+    Screen s;
+    // Depth formats turn two bits of the whole block number round, so a base between two pages counts as well
+    WritePixel(s.m, AT_BLOCK + 8, 1, Z32, 0, 0, 0x12345678), Is(ReadPixel(s.m, AT_BLOCK + 16, 1, CT32, 0, 0), 0x12345678, "a depth buffer that begins inside a page");
+    WritePixel(s.m, AT_BLOCK, 1, T8, 0, 64, 0x5A), Is(ReadPixel(s.m, AT_BLOCK, 2, T8, 0, 0), 0x5A, "a width of less than one page");
+    WritePixel(s.m, 16383, 1, CT32, 0, 32, 0x87654321), Is(ReadPixel(s.m, 31, 1, CT32, 0, 0), 0x87654321, "a page behind the memory's end");
+    // Beyond 2,048 a transfer goes on at 0, to and from the memory and inside it
+    std::vector<uint8_t> data;
+    for (uint32_t n = 0; n < 64; n++)
+        data.push_back((uint8_t)(n + 1));
+    s.Upload(AT_BLOCK, 32, CT32, 2040, 0, 16, 1, data);
+    Is(ReadPixel(s.m, AT_BLOCK, 32, CT32, 7, 0), 0x403F3E3D, "sent over the right edge");
+    s.Upload(8192, 1, CT32, 0, 2046, 4, 4, data);
+    Is(ReadPixel(s.m, 8192, 1, CT32, 3, 1), 0x403F3E3D, "sent over the lower edge");
+    s.Set(BITBLTBUF, AT_BLOCK | 32 << 16 | (uint64_t)TO_BLOCK << 32 | 1ull << 48), s.Set(TRXPOS, 2040), s.Set(TRXREG, 16 | 1ull << 32), s.Set(TRXDIR, 2), s.Send();
+    Is(ReadPixel(s.m, TO_BLOCK, 1, CT32, 15, 0), 0x403F3E3D, "moved from over the edge");
+    s.Set(TRXDIR, 1), s.Send();
+    const std::vector<uint8_t> back = ReadBack(s.m);
+    Check(back == data, "graphics, fetched from over the edge");
+    // A transfer keeps the registers it began with
+    s.Set(BITBLTBUF, (uint64_t)TO_BLOCK << 32 | 1ull << 48), s.Set(TRXPOS, 0), s.Set(TRXREG, 8 | 2ull << 32), s.Set(TRXDIR, 0), s.Send();
+    s.Quad(1 | 1 << 15 | 2ull << 58, 0), s.Quad(0x1111111111111111, 0x1111111111111111), s.Send();
+    s.Set(TRXREG, 2 | 1ull << 32), s.Set(BITBLTBUF, 0), s.Set(TRXPOS, 99ull << 32), s.Send();
+    s.Quad(3 | 1 << 15 | 2ull << 58, 0);
+    for (int n = 0; n < 3; n++)
+        s.Quad(0x2222222222222222, 0x2222222222222222);
+    s.Send();
+    Check(ReadPixel(s.m, TO_BLOCK, 1, CT32, 3, 0) == 0x11111111 && ReadPixel(s.m, TO_BLOCK, 1, CT32, 7, 1) == 0x22222222 && s.m.moving == 3, "graphics, registers changed in the middle of a transfer");
+}
+
+// A few bytes can ask for millions of pixels: whoever runs the chip can say when it is enough.
+void Limit()
+{
+    Screen s;
+    s.m.limit = 100000, s.m.work = 0;
+    s.Set(SCISSOR_1, 2047ull << 48 | 2047 << 16);
+    for (int n = 0; n < 1000; n++)
+        s.Set(PRIM, SPRITE), s.Set(XYZ2, 0), s.Set(XYZ2, 0xFFFFFFFF), s.Set(PRIM, TRIANGLE), s.Set(XYZ2, 0), s.Set(XYZ2, 0xFFFF), s.Set(XYZ2, 0xFFFF0000);
+    s.Set(BITBLTBUF, 1 << 16 | 1ull << 48), s.Set(TRXREG, 2048 | 2048ull << 32);
+    for (int n = 0; n < 1000; n++)
+        s.Set(TRXDIR, 2);
+    s.Set(TRXDIR, 1), s.Send();
+    Check(ReadBack(s.m).size() == 2048 * 2048 * 4, "graphics, bytes that are waited for come even beyond the limit");
+    Check(s.m.pixels < 110000 && s.m.left_out >= 2900, "graphics, a stop for drawings without end");
+    s.Set(SCISSOR_1, (uint64_t)63 << 48 | 63 << 16), s.Box(RED, 0, 0, 8, 8), Check(s.Pixel(1, 1) != RED, "graphics, nothing is drawn beyond the limit");
+    s.m.work = 0, s.Box(GREEN, 0, 0, 8, 8), Is(s.Pixel(1, 1), GREEN, "drawing goes on once there is time again");
+    Reset(s.m), Check(s.m.limit == 100000 && s.m.work == 0, "graphics, a reset keeps the limit");
 }
 
 // Anything may be sent. It must stay inside the memory (the sanitizer build looks).
@@ -459,6 +704,10 @@ void TestGraphics()
     PixelTests();
     Textures();
     Transfers();
+    PixelRules();
+    TextureRules();
+    TransferRules();
+    Limit();
     Anything();
     const gs::Picture p = FirstPicture();
     uint32_t sum = 0;

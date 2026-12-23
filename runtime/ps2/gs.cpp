@@ -7,6 +7,7 @@
 #include <algorithm>
 #include <cmath>
 #include <cstring>
+#include <utility>
 
 namespace gs
 {
@@ -37,11 +38,8 @@ uint32_t Block(uint32_t format, uint32_t x, uint32_t y)
 {
     switch (format)
     {
-    case CT16: case T4: return (y & 1) | (x & 1) << 1 | (y & 2) << 1 | (x & 2) << 2 | (y & 4) << 2;
-    case CT16S: return (y & 1) | (x & 1) << 1 | (y & 4) | (y & 2) << 2 | (x & 2) << 3;
-    case Z16: return Block(CT16, x, y) ^ 0x18;
-    case Z16S: return Block(CT16S, x, y) ^ 0x18;
-    case Z32: case Z24: return Block(CT32, x, y) ^ 0x18;
+    case CT16: case Z16: case T4: return (y & 1) | (x & 1) << 1 | (y & 2) << 1 | (x & 2) << 2 | (y & 4) << 2;
+    case CT16S: case Z16S: return (y & 1) | (x & 1) << 1 | (y & 4) | (y & 2) << 2 | (x & 2) << 3;
     default: return (x & 1) | (y & 1) << 1 | (x & 2) << 1 | (y & 2) << 2 | (x & 4) << 2;
     }
 }
@@ -64,9 +62,10 @@ struct Place
 Place PlaceOf(uint32_t base, uint32_t width, uint32_t format, uint32_t x, uint32_t y)
 {
     const Layout l = LayoutOf(format);
-    const uint32_t pages = std::max(1u, width >> (l.page_x - 6)); // of a row
+    const uint32_t pages = width >> (l.page_x - 6); // of a row (0: all rows of pages fall on the first one)
     const uint32_t page = (y >> l.page_y) * pages + (x >> l.page_x);
-    const uint32_t block = base + page * 32 + Block(format, x >> l.block_x & ((1u << (l.page_x - l.block_x)) - 1), y >> l.block_y & ((1u << (l.page_y - l.block_y)) - 1));
+    const uint32_t in_page = Block(format, x >> l.block_x & ((1u << (l.page_x - l.block_x)) - 1), y >> l.block_y & ((1u << (l.page_y - l.block_y)) - 1));
+    const uint32_t block = (base + page * 32 + in_page) ^ (format >= Z32 ? 0x18 : 0); // (depth: two bits of the sum are turned round)
     const uint32_t pixel = InBlock(l.bits, x & ((1u << l.block_x) - 1), y & ((1u << l.block_y) - 1));
     const uint32_t bit = pixel * l.bits, byte = (block * 256 + bit / 32 * 4) & (MEMORY - 1);
     switch (format)
@@ -101,8 +100,10 @@ bool Known(uint32_t format)
 // --- colours: always 8 bits each, 0xAABBGGRR ---
 uint32_t From16(uint32_t v) { return (v & 0x1F) << 3 | (v & 0x3E0) << 6 | (v & 0x7C00) << 9; }
 uint32_t To16(uint32_t c) { return (c >> 3 & 0x1F) | (c >> 6 & 0x3E0) | (c >> 9 & 0x7C00) | (c >> 16 & 0x8000); }
+uint32_t ColorsOf(uint32_t format) { return format >= Z32 ? format & 15 : format; } // a depth format holds the same colours as the one without Z
 uint32_t FromTexture(const Machine& m, uint32_t v, uint32_t format) // the alpha that isn't stored comes from TEXA
 {
+    format = ColorsOf(format);
     const uint64_t texa = m.reg[TEXA];
     const bool black_is_clear = texa >> 15 & 1;
     if (format == CT24)
@@ -112,21 +113,34 @@ uint32_t FromTexture(const Machine& m, uint32_t v, uint32_t format) // the alpha
     return v;
 }
 
+// The colour table has 512 places of 16 bits. A colour of 16 bits takes one; one of 32 bits takes two, the upper half 256
+// places behind the lower one. CSA, in steps of 16, says where a table begins, so that several fit (PCSX2's GSClut.cpp).
+bool ByTable(uint32_t format) { return (format & 7) == 3 || (format & 7) == 4; }
+bool Whole(uint32_t colors) { return colors == CT32 || colors == CT24; } // (a table of 24 bits is one of 32: nothing is cut off)
 void LoadTable(Machine& m, uint64_t tex0)
 {
-    const uint32_t base = Bits(tex0, 37, 14), format = Bits(tex0, 51, 4), first = Bits(tex0, 56, 5) * 16, load = Bits(tex0, 61, 3), texture = Bits(tex0, 20, 6);
-    const bool same = load >= 4 && m.table_base[load & 1] == base;
-    if (!load || load > 5 || same)
+    const uint32_t base = Bits(tex0, 37, 14), format = Bits(tex0, 51, 4), load = Bits(tex0, 61, 3), texture = Bits(tex0, 20, 6);
+    // Without a table to use, the order to load one is ignored, and which one was loaded last isn't touched either.
+    if (!ByTable(texture) || !load || load > 5 || (load >= 4 && m.table_base[load & 1] == base))
         return;
     if (load >= 2)
         m.table_base[load & 1] = base;
-    const uint32_t count = texture == T8 || texture == T8H ? 256 : 16;
+    const bool whole = Whole(format), row = tex0 >> 55 & 1; // row: the colours lie side by side, at the place in TEXCLUT
+    if (!whole && format != CT16 && format != CT16S)
+        return;
+    const uint32_t count = (texture & 7) == 3 ? 256 : 16, first = Bits(tex0, 56, whole ? 4 : 5) * 16;
     for (uint32_t n = 0; n < count; n++)
     {
-        uint32_t x = (n & 7) | (count == 256 ? n >> 1 & 8 : 0), y = count == 256 ? (n >> 5) * 2 + (n >> 3 & 1) : n >> 3, width = 1, where = base;
-        if (tex0 >> 55 & 1) // a table in one row
+        uint32_t x = (n & 7) | (count == 256 ? n >> 1 & 8 : 0), y = count == 256 ? (n >> 5) * 2 + (n >> 3 & 1) : n >> 3, width = 1;
+        if (row)
             width = Bits(m.reg[TEXCLUT], 0, 6), x = Bits(m.reg[TEXCLUT], 6, 6) * 16 + n, y = Bits(m.reg[TEXCLUT], 12, 10);
-        m.table[(first + n) & 255] = ReadPixel(m, where, width, format, x, y);
+        const uint32_t v = ReadPixel(m, base, width, whole ? (uint32_t)CT32 : format, x, y);
+        // 256 whole colours fill the table: when they are to begin later, the first ones are left out, the others stay where they are.
+        const uint32_t at = whole && count == 256 && !row ? n : first + n;
+        if (!whole)
+            m.table[at & 511] = (uint16_t)v;
+        else if (at >= first && at < 256)
+            m.table[at] = (uint16_t)v, m.table[at + 256] = (uint16_t)(v >> 16);
     }
 }
 
@@ -141,16 +155,21 @@ int32_t Wrap(int32_t v, uint32_t mode, uint32_t size, uint32_t low, uint32_t hig
     default: return (v & (int32_t)low) | (int32_t)high;
     }
 }
+uint32_t Size(uint32_t power) { return power > 10 ? 1 : 1u << power; } // (more than 1,024 isn't there: PCSX2 takes 1)
 uint32_t Texel(const Machine& m, uint32_t context, int32_t u, int32_t v)
 {
     const uint64_t t = m.reg[TEX0_1 + context], c = m.reg[CLAMP_1 + context];
     const uint32_t format = Bits(t, 20, 6);
-    u = Wrap(u, Bits(c, 0, 2), 1u << std::min(10u, Bits(t, 26, 4)), Bits(c, 4, 10), Bits(c, 14, 10));
-    v = Wrap(v, Bits(c, 2, 2), 1u << std::min(10u, Bits(t, 30, 4)), Bits(c, 24, 10), Bits(c, 34, 10));
+    u = Wrap(u, Bits(c, 0, 2), Size(Bits(t, 26, 4)), Bits(c, 4, 10), Bits(c, 14, 10));
+    v = Wrap(v, Bits(c, 2, 2), Size(Bits(t, 30, 4)), Bits(c, 24, 10), Bits(c, 34, 10));
     const uint32_t p = ReadPixel(m, Bits(t, 0, 14), Bits(t, 14, 6), format, (uint32_t)u, (uint32_t)v);
-    if (BitsSent(format) > 8)
+    if (!ByTable(format))
         return FromTexture(m, p, format);
-    return FromTexture(m, m.table[(p + (BitsSent(format) == 4 ? Bits(t, 56, 5) * 16 : 0)) & 255], Bits(t, 51, 4));
+    const uint32_t first = Bits(t, 56, 5) * 16, colors = Bits(t, 51, 4);
+    if (!Whole(colors))
+        return FromTexture(m, m.table[(first + p) & 511], colors);
+    const uint32_t at = std::min((first & 0xF0) + (p & 0xF0), 240u) + (p & 15); // (the last 16 again and again, not the first ones)
+    return m.table[at] | (uint32_t)m.table[at + 256] << 16;
 }
 
 // --- one pixel through all the tests into the memory ---
@@ -166,8 +185,9 @@ Attributes AttributesOf(const Machine& m)
 }
 struct Fragment
 {
-    double rgba[4], fog, s, t, q, u, v;
+    int32_t rgba[4], fog, u, v; // (u, v: the texel)
     uint32_t z;
+    double s, t, q; // only what they are to each other counts
 };
 void Draw(Machine& m, const Attributes& a, int32_t x, int32_t y, const Fragment& f)
 {
@@ -175,20 +195,20 @@ void Draw(Machine& m, const Attributes& a, int32_t x, int32_t y, const Fragment&
     const uint64_t scissor = m.reg[SCISSOR_1 + k], test = m.reg[TEST_1 + k], frame = m.reg[FRAME_1 + k], zbuf = m.reg[ZBUF_1 + k];
     if (x < (int32_t)Bits(scissor, 0, 11) || x > (int32_t)Bits(scissor, 16, 11) || y < (int32_t)Bits(scissor, 32, 11) || y > (int32_t)Bits(scissor, 48, 11))
         return;
-    int32_t c[4];
-    for (int n = 0; n < 4; n++)
-        c[n] = std::clamp((int32_t)std::floor(f.rgba[n]), 0, 255);
+    const uint32_t format = Bits(frame, 24, 6), base = Bits(frame, 0, 9) * 32, width = Bits(frame, 16, 6), colors = ColorsOf(format);
+    const bool half = colors == CT16 || colors == CT16S, no_alpha = colors == CT24;
+    if ((test >> 14 & 1) && no_alpha) // The test of an alpha that isn't there: nothing passes. Tried on a console by PCSX2's
+        return;                       // team (GSRendererSW.cpp, "When the format is 24bit").
+    int32_t c[4] = {f.rgba[0], f.rgba[1], f.rgba[2], f.rgba[3]};
     if (a.texture)
     {
         const uint64_t t = m.reg[TEX0_1 + k];
-        double u = f.u / 16, v = f.v / 16;
-        if (!a.by_uv)
-        {
-            const double q = f.q != 0 ? f.q : 1;
-            u = f.s / q * (double)(1u << Bits(t, 26, 4)), v = f.t / q * (double)(1u << Bits(t, 30, 4));
-        }
-        const auto whole = [](double d) { return d == d ? (int32_t)std::floor(std::clamp(d, -65536.0, 65536.0)) : 0; };
-        const uint32_t texel = Texel(m, k, whole(u), whole(v)), how = Bits(t, 35, 2);
+        const auto place = [&](double d, uint32_t power) {
+            const double texel = f.q != 0 ? d * (double)(1u << power) / f.q : 0;
+            return texel == texel ? (int32_t)std::floor(std::clamp(texel, -2147483648.0, 2147483647.0)) : 0;
+        };
+        const int32_t u = a.by_uv ? f.u : place(f.s, Bits(t, 26, 4)), v = a.by_uv ? f.v : place(f.t, Bits(t, 30, 4));
+        const uint32_t texel = Texel(m, k, u, v), how = Bits(t, 35, 2);
         const bool with_alpha = t >> 34 & 1;
         const int32_t own = c[3], ta = (int32_t)(texel >> 24);
         for (int n = 0; n < 3; n++)
@@ -201,10 +221,7 @@ void Draw(Machine& m, const Attributes& a, int32_t x, int32_t y, const Fragment&
     }
     if (a.fog)
         for (int n = 0; n < 3; n++)
-        {
-            const int32_t amount = std::clamp((int32_t)f.fog, 0, 255);
-            c[n] = (c[n] * amount + (int32_t)Bits(m.reg[FOGCOL], (uint32_t)n * 8, 8) * (256 - amount)) >> 8;
-        }
+            c[n] = (c[n] * f.fog + (int32_t)Bits(m.reg[FOGCOL], (uint32_t)n * 8, 8) * (256 - f.fog)) >> 8;
 
     bool color = true, alpha = true, depth = !(zbuf >> 32 & 1);
     if (test & 1)
@@ -217,14 +234,13 @@ void Draw(Machine& m, const Attributes& a, int32_t x, int32_t y, const Fragment&
             case 0: return;
             case 1: depth = false; break;
             case 2: color = alpha = false; break;
-            default: alpha = depth = false;
+            default: // the colour without the alpha; that only a picture of 32 bits can do, the others write both (GSRegs.h, GetAFAIL)
+                depth = false, alpha = colors != CT32;
             }
     }
-    const uint32_t format = Bits(frame, 24, 6), base = Bits(frame, 0, 9) * 32, width = Bits(frame, 16, 6);
-    const bool half = format == CT16 || format == CT16S, no_alpha = format == CT24;
     const uint32_t stored = ReadPixel(m, base, width, format, (uint32_t)x, (uint32_t)y);
     const uint32_t there = half ? From16(stored) | (stored & 0x8000) << 16 : no_alpha ? stored | 0x80000000 : stored;
-    if ((test >> 14 & 1) && !no_alpha && (there >> 31) != Bits(test, 15, 1))
+    if ((test >> 14 & 1) && (there >> 31) != Bits(test, 15, 1))
         return;
     const uint32_t zformat = 0x30 | Bits(zbuf, 24, 4), zbase = Bits(zbuf, 0, 9) * 32;
     const uint32_t z = zformat == Z32 ? f.z : std::min(f.z, zformat == Z24 ? 0xFFFFFFu : 0xFFFFu);
@@ -268,25 +284,35 @@ void Draw(Machine& m, const Attributes& a, int32_t x, int32_t y, const Fragment&
 
 // --- what is drawn. A pixel belongs to a shape when its upper left corner does: edges on the left and on top count,
 // those on the right and at the bottom don't, so neighbours never draw a pixel twice.
-Fragment Mix(const Vertex* const* v, const double* by, uint32_t count, const Vertex& last, const Attributes& a)
+// Between the corners a value is the corners' values times their weights, which are whole numbers, divided once at the end.
+// So it is exact, and what is the same at all corners is the same everywhere between them.
+Fragment Mix(const Vertex* const* v, const int64_t* by, uint32_t count, const Vertex& last, const Attributes& a)
 {
     Fragment f{};
-    double z = 0;
+    int64_t all = 0, rgba[4] = {}, fog = 0, tu = 0, tv = 0, high = 0, low = 0;
     for (uint32_t n = 0; n < count; n++)
     {
         for (int k = 0; k < 4; k++)
-            f.rgba[k] += v[n]->rgba[k] * by[n];
-        f.fog += v[n]->fog * by[n], f.s += v[n]->s * by[n], f.t += v[n]->t * by[n], f.q += v[n]->q * by[n];
-        f.u += v[n]->u * by[n], f.v += v[n]->v * by[n], z += v[n]->z * by[n];
+            rgba[k] += v[n]->rgba[k] * by[n];
+        all += by[n], fog += v[n]->fog * by[n], tu += v[n]->u * by[n], tv += v[n]->v * by[n];
+        high += (v[n]->z >> 16) * by[n], low += (v[n]->z & 0xFFFF) * by[n]; // (the depth in two halves: its product wouldn't fit)
+        const double w = (double)by[n];
+        f.s += v[n]->s * w, f.t += v[n]->t * w, f.q += v[n]->q * w;
     }
-    if (!a.smooth)
-        for (int k = 0; k < 4; k++)
-            f.rgba[k] = last.rgba[k];
-    else
-        for (double& c : f.rgba)
-            c += 1.0 / 65536; // (what should be a whole number may come out a hair below it)
-    f.z = (uint32_t)std::clamp(z + 1.0 / 65536, 0.0, 4294967295.0);
+    for (int k = 0; k < 4; k++)
+        f.rgba[k] = a.smooth ? (int32_t)(rgba[k] / all) : last.rgba[k];
+    f.fog = (int32_t)(fog / all), f.u = (int32_t)(tu / (all * 16)), f.v = (int32_t)(tv / (all * 16));
+    f.z = (uint32_t)((high / all << 16) + ((high % all << 16) + low) / all);
     return f;
+}
+// Drawing costs time by the pixels that are looked at, and a few bytes can ask for millions of them. Is there any left?
+bool Spend(Machine& m, uint64_t pixels)
+{
+    m.work += pixels;
+    if (!m.limit || m.work <= m.limit)
+        return true;
+    m.left_out++;
+    return false;
 }
 int32_t Up(int32_t v) { return (v + 15) >> 4; } // the first whole pixel from here on
 struct Area { int32_t x0, y0, x1, y1; };
@@ -308,17 +334,18 @@ void Triangle(Machine& m, const Attributes& a, const Vertex& p0, const Vertex& p
     const auto [x_low, x_high] = std::minmax({p0.x, p1.x, p2.x});
     const auto [y_low, y_high] = std::minmax({p0.y, p1.y, p2.y});
     const Area r = Inside(m, a, x_low, y_low, x_high + 1, y_high + 1);
-    for (int32_t y = r.y0; y < r.y1; y++)
+    const uint64_t row = (uint64_t)std::max(0, r.x1 - r.x0);
+    for (int32_t y = r.y0; y < r.y1 && Spend(m, row); y++)
         for (int32_t x = r.x0; x < r.x1; x++)
         {
-            double by[3];
+            int64_t by[3];
             bool inside = true;
             for (int n = 0; n < 3 && inside; n++) // the side opposite of corner n
             {
                 const Vertex &from = *v[(n + 1) % 3], &to = *v[(n + 2) % 3];
                 const int64_t dx = to.x - from.x, dy = to.y - from.y, e = dx * (y * 16 - from.y) - dy * (x * 16 - from.x);
                 inside = e > 0 || (e == 0 && (dy < 0 || (dy == 0 && dx > 0)));
-                by[n] = (double)e / (double)area;
+                by[n] = e;
             }
             if (inside)
                 Draw(m, a, x, y, Mix(v, by, 3, p2, a));
@@ -327,17 +354,20 @@ void Triangle(Machine& m, const Attributes& a, const Vertex& p0, const Vertex& p
 void Sprite(Machine& m, const Attributes& a, const Vertex& p0, const Vertex& p1)
 {
     const Area r = Inside(m, a, std::min(p0.x, p1.x), std::min(p0.y, p1.y), std::max(p0.x, p1.x), std::max(p0.y, p1.y));
-    const double w = p1.x - p0.x, h = p1.y - p0.y;
-    for (int32_t y = r.y0; y < r.y1; y++)
+    const int64_t w = p1.x - p0.x, h = p1.y - p0.y; // (never 0 below: there would be no pixel)
+    const uint64_t row = (uint64_t)std::max(0, r.x1 - r.x0);
+    for (int32_t y = r.y0; y < r.y1 && Spend(m, row); y++)
         for (int32_t x = r.x0; x < r.x1; x++)
         {
-            const double across = (x * 16 - p0.x) / w, down = (y * 16 - p0.y) / h; // (never 0: there would be no pixel)
+            const int64_t across = x * 16 - p0.x, down = y * 16 - p0.y;
             Fragment f{};
             for (int k = 0; k < 4; k++)
                 f.rgba[k] = p1.rgba[k];
-            f.z = p1.z, f.fog = p1.fog, f.q = p1.q; // everything but the place in the texture is the second corner's
-            f.s = p0.s + (p1.s - p0.s) * across, f.t = p0.t + (p1.t - p0.t) * down;
-            f.u = p0.u + (p1.u - p0.u) * across, f.v = p0.v + (p1.v - p0.v) * down;
+            f.z = p1.z, f.fog = p1.fog; // everything but the place in the texture is the second corner's
+            const double dw = (double)w, dh = (double)h; // (multiplied by both, so that nothing is divided before the end)
+            f.s = (p0.s * dw + ((double)p1.s - p0.s) * (double)across) * dh, f.t = (p0.t * dh + ((double)p1.t - p0.t) * (double)down) * dw;
+            f.q = p1.q * dw * dh;
+            f.u = (int32_t)((p0.u * w + (p1.u - p0.u) * across) / (w * 16)), f.v = (int32_t)((p0.v * h + (p1.v - p0.v) * down) / (h * 16));
             Draw(m, a, x, y, f);
         }
 }
@@ -345,9 +375,10 @@ void Line(Machine& m, const Attributes& a, const Vertex& p0, const Vertex& p1)
 {
     const Vertex* v[2] = {&p0, &p1};
     const int32_t dx = p1.x - p0.x, dy = p1.y - p0.y, steps = (std::max(std::abs(dx), std::abs(dy)) + 15) >> 4;
-    for (int32_t n = 0; n < steps; n++) // (the last pixel is the next line's first)
+    for (int32_t n = 0; n < steps && Spend(m, 1); n++) // (the last pixel is the next line's first)
     {
-        const double t = (double)n / steps, by[2] = {1 - t, t};
+        const double t = (double)n / steps;
+        const int64_t by[2] = {steps - n, n};
         Draw(m, a, (int32_t)std::floor((p0.x + dx * t) / 16 + 0.5), (int32_t)std::floor((p0.y + dy * t) / 16 + 0.5), Mix(v, by, 2, p1, a));
     }
 }
@@ -372,7 +403,9 @@ void Kick(Machine& m, bool draw)
             p[n] = m.corner[n];
             p[n].x -= (int32_t)Bits(m.reg[XYOFFSET_1 + k], 0, 16), p[n].y -= (int32_t)Bits(m.reg[XYOFFSET_1 + k], 32, 16);
         }
-        if (!Known(frame) || BitsSent(frame) < 16 || (a.texture && !Known(texture)))
+        if (!Spend(m, 1))
+            ; // (counted there)
+        else if (!Known(frame) || BitsSent(frame) < 16 || (a.texture && !Known(texture)))
             m.left_out++;
         else if (want == 3)
             Triangle(m, a, p[0], p[1], p[2]);
@@ -383,7 +416,7 @@ void Kick(Machine& m, bool draw)
         else
         {
             const Vertex* const v[1] = {&p[0]};
-            const double by[1] = {1};
+            const int64_t by[1] = {1};
             Draw(m, a, (p[0].x + 8) >> 4, (p[0].y + 8) >> 4, Mix(v, by, 1, p[0], a));
         }
     }
@@ -403,7 +436,7 @@ struct Transfer
 };
 Transfer TransferOf(const Machine& m)
 {
-    const uint64_t b = m.reg[BITBLTBUF], p = m.reg[TRXPOS], s = m.reg[TRXREG];
+    const uint64_t b = m.transfer[0], p = m.transfer[1], s = m.transfer[2];
     return {Bits(b, 0, 14), Bits(b, 16, 6), Bits(b, 24, 6), Bits(b, 32, 14), Bits(b, 48, 6), Bits(b, 56, 6), Bits(p, 0, 11), Bits(p, 16, 11), Bits(p, 32, 11),
             Bits(p, 48, 11), Bits(s, 0, 12), Bits(s, 32, 12)};
 }
@@ -433,6 +466,7 @@ void Receive(Machine& m, const uint8_t* data, size_t size)
 }
 void StartTransfer(Machine& m)
 {
+    m.transfer[0] = m.reg[BITBLTBUF], m.transfer[1] = m.reg[TRXPOS], m.transfer[2] = m.reg[TRXREG];
     const Transfer t = TransferOf(m);
     m.moving = 3, m.at_x = m.at_y = m.part_size = 0;
     const uint32_t kind = Bits(m.reg[TRXDIR], 0, 2);
@@ -448,8 +482,8 @@ void StartTransfer(Machine& m)
         m.moving = kind + 1;
         return;
     }
-    const uint32_t order = Bits(m.reg[TRXPOS], 59, 2); // from which corner, for areas that overlap
-    for (uint32_t row = 0; row < t.height; row++)
+    const uint32_t order = Bits(m.transfer[1], 59, 2); // from which corner, for areas that overlap
+    for (uint32_t row = 0; row < t.height && Spend(m, t.width); row++)
         for (uint32_t col = 0; col < t.width; col++)
         {
             const uint32_t x = (order & 2) ? t.width - 1 - col : col, y = (order & 1) ? t.height - 1 - row : row;
@@ -506,7 +540,9 @@ void WritePixel(Machine& m, uint32_t base, uint32_t width, uint32_t format, uint
 
 void Reset(Machine& m)
 {
+    const uint64_t limit = m.limit;
     m = {};
+    m.limit = limit;
     m.memory.resize(MEMORY);
     m.reg[PRMODECONT] = 1;
     m.moving = 3;
@@ -594,7 +630,11 @@ std::vector<uint8_t> ReadBack(Machine& m)
     m.moving = 3;
     const Transfer t = TransferOf(m);
     const uint32_t bits = BitsSent(t.from_format);
-    for (uint32_t n = 0; n < t.width * t.height; n++)
+    const uint32_t count = t.width * t.height;
+    const bool enough = Spend(m, count);
+    if (!enough)
+        out.resize(((size_t)count * bits + 7) / 8); // (whoever asked waits for this many bytes)
+    for (uint32_t n = 0; enough && n < count; n++)
     {
         const uint32_t v = ReadPixel(m, t.from, t.from_width, t.from_format, (t.from_x + n % t.width) & 2047, (t.from_y + n / t.width) & 2047);
         if (bits == 4 && (n & 1))
