@@ -198,6 +198,9 @@ void main()
     // The program ended in pixels, already divided by w: back to clip space, so the graphics card
     // clips and interpolates it itself
     float w = pos.w;
+    // The NV2A keeps sixteenths of a pixel. D3D counts on it: it adds 0.53125 to every position, which
+    // then is 0.5, a pixel's middle; without this the first row and column of a full-screen quad are missed
+    pos.xy = floor(pos.xy * 16.0) / 16.0;
     gl_Position = vec4((pos.x / d.target.x * 2.0 - 1.0) * w, (pos.y / d.target.y * 2.0 - 1.0) * w, pos.z * d.depth.x * w, w);
     gl_PointSize = d.depth.z;
     gl_ClipDistance[0] = (pos.z - d.depth.y) * d.depth.x * w;

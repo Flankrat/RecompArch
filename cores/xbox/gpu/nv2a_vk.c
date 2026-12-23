@@ -357,7 +357,7 @@ static void make_image(Image *im, uint32_t w, uint32_t h, uint32_t levels, VkFor
     vi.subresourceRange.levelCount = levels;
     vi.subresourceRange.layerCount = ci.arrayLayers;
     CHECK(vkCreateImageView(s_dev, &vi, NULL, &im->view));
-    if (fmt == VK_FORMAT_B8G8R8A8_UNORM && !cube) {
+    if ((fmt == VK_FORMAT_B8G8R8A8_UNORM || fmt == VK_FORMAT_A1R5G5B5_UNORM_PACK16) && !cube) {
         vi.components.a = VK_COMPONENT_SWIZZLE_ONE;
         CHECK(vkCreateImageView(s_dev, &vi, NULL, &im->opaque));
     }
@@ -565,13 +565,14 @@ static Surface *surface_for(const Nv2aRawTarget *t)
     Surface *s = surface_at(t->surface.color_va);
     int swz = ((t->format >> 8) & 0xF) == 2;
     uint32_t bpp = t->surface.bytes_per_pixel, w, h, i;
-    VkFormat f = bpp == 2 ? VK_FORMAT_R5G6B5_UNORM_PACK16 : VK_FORMAT_B8G8R8A8_UNORM;
+    int five = bpp == 2 && ((t->format & 0xF) == 1 || (t->format & 0xF) == 2); /* X1R5G5B5 */
+    VkFormat f = five ? VK_FORMAT_A1R5G5B5_UNORM_PACK16 : bpp == 2 ? VK_FORMAT_R5G6B5_UNORM_PACK16 : VK_FORMAT_B8G8R8A8_UNORM;
     if (bpp != 2 && bpp != 4) { say(0, "a surface that isn't 16 or 32 bits deep"); return NULL; }
     w = swz ? 1u << ((t->format >> 16) & 0xF) : t->surface.pitch / bpp;
     h = swz ? 1u << ((t->format >> 24) & 0xF) : t->clip_y + t->surface.height;
     if (!swz && h < 480 && w >= 640) h = 480;
     if (!w || !h || w > 4096 || h > 4096) return NULL;
-    if (s && s->im.w == w && s->im.h >= h && s->bpp == bpp && s->swizzled == swz) { surface_check(s); return s; }
+    if (s && s->im.w == w && s->im.h >= h && s->im.fmt == f && s->swizzled == swz) { surface_check(s); return s; }
     pass_end();
     lock();
     if (!s) {
@@ -1106,7 +1107,7 @@ static void vk_draw(const Nv2aRawBatch *b)
             if (img[i]) px.border[i] = 2 | (t->cube ? 1 : 0) | (img[i]->levels > 1 ? 4 : 0);
             smp[i] = sampler_for(t, img[i] && img[i]->levels > 1);
         }
-        view[i] = !img[i] ? s_white2.view : (t->color == 0x1E || t->color == 0x07) && img[i]->opaque ? img[i]->opaque : img[i]->view;
+        view[i] = !img[i] ? s_white2.view : (t->color == 0x1E || t->color == 0x07 || t->color == 0x1C || t->color == 0x03) && img[i]->opaque ? img[i]->opaque : img[i]->view;
         px.dot_scale[i][0] = su;
         px.dot_scale[i][1] = sv;
         if (mode == 9 || mode == 17) su = sv = 1; /* (a dot product takes the coordinates as they are) */
@@ -1322,7 +1323,7 @@ static int vk_copy(uint32_t src, uint32_t sp, uint32_t sx, uint32_t sy, uint32_t
     memset(&t, 0, sizeof t);
     t.surface.color_va = dst; t.surface.pitch = dp; t.surface.bytes_per_pixel = bpp;
     t.surface.width = dx + w; t.surface.height = dy + h;
-    t.format = 0x100; /* (linear) */
+    t.format = 0x100 | (s->im.fmt == VK_FORMAT_A1R5G5B5_UNORM_PACK16 ? 1 : 3); /* (linear) */
     d = surface_for(&t);
     s = surface_at(src); /* (surface_for may have given a surface up) */
     if (s_failed || !d || !s || dx + w > d->im.w || dy + h > d->im.h) return 0;
@@ -1469,6 +1470,7 @@ int nv2a_vk_read_surface(uint32_t va, uint32_t *argb, uint32_t w, uint32_t h)
         uint32_t t;
         if (s->bpp == 4) { argb[i] = ((const uint32_t *)s_read.map)[i] | 0xFF000000u; continue; }
         t = ((const uint16_t *)s_read.map)[i];
+        if (s->im.fmt == VK_FORMAT_A1R5G5B5_UNORM_PACK16) { argb[i] = 0xFF000000u | (t & 0x7C00u) << 9 | (t & 0x3E0u) << 6 | (t & 0x1Fu) << 3; continue; }
         argb[i] = 0xFF000000u | (t & 0xF800u) << 8 | (t & 0x07E0u) << 5 | (t & 0x1Fu) << 3;
     }
     return 1;

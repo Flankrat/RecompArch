@@ -14,6 +14,7 @@ import subprocess
 import sys
 import tempfile
 
+FIVE = [(r, g, b) for r in range(28, 37) for g in range(195, 210) for b in range(60, 70)]   # (32, 200, 64) in five bits a colour
 HERE = os.path.dirname(os.path.abspath(__file__))
 failed = []
 
@@ -73,6 +74,7 @@ def main():
         check(pixel(soft, 508, 28) == (255, 0, 0), 'software: the small square is red (no mip levels)')
         check(pixel(soft, 470, 30) == (40, 80, 255), 'software: two dot products find texel (10, 20)')
         check(pixel(soft, 430, 30) == (40, 80, 255), 'software: a 2D copy of the picture is drawn from')
+        check(pixel(soft, 390, 30) in FIVE, 'software: a 5:5:5 surface keeps its colours')
         r, gpu = play('gpu', plain, '--gpu', NV2A_VK_NO_MIPS='1')
         if r.returncode == 3:
             print(r.stdout.strip())
@@ -95,6 +97,7 @@ def main():
             check(pixel(full, 508, 28) == (0, 0, 255), 'graphics card: the small square is blue (mip level 2)')
             check(pixel(full, 470, 30) == (40, 80, 255), 'graphics card: two dot products find texel (10, 20)')
             check(pixel(full, 430, 30) == (40, 80, 255), 'graphics card: a 2D copy of the picture is drawn from')
+            check(pixel(full, 390, 30) in FIVE, 'graphics card: a 5:5:5 surface keeps its colours')
             check(pixel(full, 70, 60) == (0, 255, 0), 'graphics card: lines are drawn')
             check(pixel(full, 20, 20) == (255, 255, 0), 'graphics card: points are drawn')
         r, over = play('over', plain, '--gpu', '--window', NV2A_VK_FAIL_AT='5')

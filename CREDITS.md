@@ -284,7 +284,8 @@ a busy PC), `0020-frame-capture-and-times`, `0021-raw-render-back-end` (what Rec
 graphics-card renderer, `cores/xbox/gpu/`, is given), `0022-show-a-frame-when-it-is-finished`,
 `0023-answer-kickoffs-at-every-command`, `0025-blend-skinned-vertices`,
 `0026-read-the-other-channel-orders`, `0027-dot-product-texture-coordinates`,
-`0028-two-dimensional-copies` and `0030-leave-out-what-no-game-uses` change xboxrecomp's
+`0028-two-dimensional-copies`, `0029-surfaces-of-five-bits-a-colour` and
+`0030-leave-out-what-no-game-uses` change xboxrecomp's
 own files (MIT), and so do the
 single comment lines in `cores/xbox/toolkit-edits.json`;
 `0004-mute-opens-no-audio-device`, `0005-meter-the-final-mix` and `0007-apu-mix-sink` change
