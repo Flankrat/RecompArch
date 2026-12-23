@@ -198,6 +198,34 @@ static void StiShadow()
     ws_machine_free(m);
 }
 
+// Port 06h (how many sprites) never gets more than the 128 the console holds, by a byte or as either half of a word: the
+// picture chip would read past its list. 128 and less stay as they are. The program reads the port back after each write.
+static void SpriteCount()
+{
+    static const uint8_t code[] = {
+        0xFA, 0xB8, 0x00, 0x00, 0x8E, 0xD8,                         // cli / mov ax, 0 / mov ds, ax
+        0xB0, 0xFF, 0xE6, 0x06, 0xE4, 0x06, 0xA2, 0x20, 0x04,       // out 06h, FFh / in al, 06h / mov [0420], al
+        0xB0, 0x64, 0xE6, 0x06, 0xE4, 0x06, 0xA2, 0x21, 0x04,       // 100
+        0xB0, 0x80, 0xE6, 0x06, 0xE4, 0x06, 0xA2, 0x22, 0x04,       // 128
+        0xB8, 0xFF, 0x00, 0xE7, 0x06, 0xE4, 0x06, 0xA2, 0x23, 0x04, // a word to 06h: the low half
+        0xB8, 0x03, 0x81, 0xE7, 0x05, 0xE4, 0x06, 0xA2, 0x24, 0x04, // a word to 05h: the high half
+        0xE4, 0x05, 0xA2, 0x25, 0x04,                               // and port 05h keeps its own
+        0xEB, 0xFE,                                                 // for ever
+    };
+    static const uint8_t want[6] = {128, 100, 128, 128, 128, 3};
+    Bytes rom = Program(true);
+    std::fill(rom.begin() + 0x30000, rom.begin() + 0x30100, 0xFF);
+    memcpy(&rom[0x30000], code, sizeof code);
+    const char* why = nullptr;
+    WsMachine* m = ws_machine_new(rom.data(), rom.size(), nullptr, 0, &why);
+    CHECK(m != nullptr, "sprite count: %s", why ? why : "?");
+    if (!m) return;
+    ws_machine_frame(m, 0);
+    for (uint32_t k = 0; k < 6; k++)
+        CHECK(ws_machine_peek(m, 0x420 + k) == want[k], "sprite count: write %u left %u, want %u", k, ws_machine_peek(m, 0x420 + k), want[k]);
+    ws_machine_free(m);
+}
+
 // A part handed in without a name or without its bytes is left out, not read
 static void OddParts()
 {
@@ -241,6 +269,7 @@ int main(int argc, char** argv)
     KeptSize(3, 0x20000);
     OddParts();
     StiShadow();
+    SpriteCount();
     BadFiles();
     printf("%d of %d checks passed\n", g_done - g_bad, g_done);
     if (g_bad) return 1;

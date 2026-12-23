@@ -98,6 +98,10 @@ uint32_t WsCpu::In(uint32_t port, bool word)
 }
 void WsCpu::Out(uint32_t port, uint32_t value, bool word)
 {
+    // port 06h, how many sprites are drawn: the console holds 128, and MesenCE's WsPpu takes a larger number as it is and reads
+    // past the end of its list. So 128 is the most it is given. (A word to 05h comes here as two bytes: v30_out16.)
+    if (port == 0x06 && (value & 0xFF) > 128)
+        value = (value & ~0xFFu) | 128;
     CatchUp(1);
     if (word)
         _memory->WritePort<uint16_t>((uint16_t)port, (uint16_t)value);
