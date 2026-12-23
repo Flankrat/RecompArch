@@ -1,0 +1,207 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+"""Tests of tools/n3ds/system_font.py: the shared font archive made from Unifont-style .hex glyphs. The glyphs here are
+made up for the test. The file is read back the way its users do: a RomFS reader as the system's (root folder, file
+entries by name), an LZ11 decoder, and a CFNT reader that finds glyphs as libctru's font functions do (CMAP chain,
+CWDH, cells of (width+1) x (height+1) in A4 sheets of 8x8 Z-order tiles, rows from the bottom up). The relocation
+rule the system applies (pointers 8 bytes into sections that follow each other) is checked too.
+"""
+import os
+import struct
+import sys
+import tempfile
+import unittest
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+sys.path.insert(0, os.path.join(HERE, '..'))
+from n3ds import system_font  # noqa: E402
+
+# made-up glyphs: 'A' a frame (8 wide), U+3042 a cross (16 wide), U+4E00 a bar (16 wide), '?' a dot, U+FFFD all set
+FRAME = 'FF' + '81' * 14 + 'FF'
+CROSS = '0180' * 7 + 'FFFF' * 2 + '0180' * 7
+BAR = '0000' * 7 + 'FFFE' + '0000' * 8
+HEX = f'0041:{FRAME}\n0042:{"00" * 16}\n003F:{"00" * 7 + "18" + "00" * 8}\n3042:{CROSS}\n4E00:{BAR}\nFFFD:{"FF" * 16}\n'
+
+
+def lz11_decode(data):
+    """The system's decoder (APT's DecompressLZ11), written again from the format"""
+    head = struct.unpack_from('<I', data)[0]
+    assert head & 0xFF == 0x11
+    size, k, out = head >> 8, 4, bytearray()
+    while len(out) < size:
+        flags = data[k]
+        k += 1
+        for bit in range(8):
+            if len(out) >= size:
+                break
+            if flags & 0x80 >> bit:
+                b1 = data[k]
+                if b1 >> 4 == 0:
+                    length, offset, k = ((b1 & 15) << 4 | data[k + 1] >> 4) + 0x11, ((data[k + 1] & 15) << 8 | data[k + 2]) + 1, k + 3
+                elif b1 >> 4 == 1:
+                    length = ((b1 & 15) << 12 | data[k + 1] << 4 | data[k + 2] >> 4) + 0x111
+                    offset, k = ((data[k + 2] & 15) << 8 | data[k + 3]) + 1, k + 4
+                else:
+                    length, offset, k = (b1 >> 4) + 1, ((b1 & 15) << 8 | data[k + 1]) + 1, k + 2
+                for _ in range(length):
+                    out.append(out[-offset])
+            else:
+                out.append(data[k])
+                k += 1
+    return bytes(out)
+
+
+def romfs_file(image, name):
+    """The system's RomFS lookup in the root folder (as RomFS::GetFile does) -> bytes or None"""
+    h = struct.unpack_from('<10I', image)
+    dir_table, file_table, data_at = h[3], h[7], h[9]
+    first_file = struct.unpack_from('<6I', image, dir_table)[3]
+    at = first_file
+    while at != 0xFFFFFFFF:
+        parent, nxt, offset, length, same_hash, name_len = struct.unpack_from('<IIQQII', image, file_table + at)
+        text = image[file_table + at + 0x20:file_table + at + 0x20 + name_len].decode('utf-16-le')
+        if text == name:
+            return image[data_at + offset:data_at + offset + length]
+        at = nxt
+    return None
+
+
+class Font:
+    """Reads a CFNT as libctru's font functions do (base: where the pointers count from)"""
+    def __init__(self, data, base=0):
+        self.d, self.base = data, base
+        magic, bom, self.header_size, version, self.size, self.blocks = struct.unpack_from('<4sHHIII', data)
+        assert magic == b'CFNT' and bom == 0xFEFF
+        f = struct.unpack_from('<4sIBBHbBBBIIIBBBB', data, self.header_size)
+        assert f[0] == b'FINF'
+        self.line_feed, self.alter, self.tglp, self.cwdh, self.cmap = f[3], f[4], f[9] - base, f[10] - base, f[11] - base
+        self.height, self.width, self.ascent = f[12], f[13], f[14]
+        t = struct.unpack_from('<BBBBIHHHHHHI', data, self.tglp)
+        (self.cell_w, self.cell_h, self.baseline, self.max_w, self.sheet_size, self.sheets, self.format,
+         self.columns, self.rows, self.sheet_w, self.sheet_h, sheet_data) = t
+        self.sheet_data = sheet_data - base
+
+    def index(self, cp):
+        at = self.cmap
+        while at:
+            lo, hi, method, _, nxt = struct.unpack_from('<HHHHI', self.d, at)
+            if lo <= cp <= hi:
+                assert method == 0
+                return struct.unpack_from('<H', self.d, at + 12)[0] + cp - lo
+            at = nxt - self.base if nxt else 0
+        return self.alter
+
+    def widths(self, index):
+        at = self.cwdh
+        while at:
+            start, end, nxt = struct.unpack_from('<HHI', self.d, at)
+            if start <= index <= end:
+                return struct.unpack_from('<bBB', self.d, at + 8 + 3 * (index - start))
+            at = nxt - self.base if nxt else 0
+        return None
+
+    def pixel(self, sheet, x, y):
+        y = self.sheet_h - 1 - y
+        tile = (y // 8) * (self.sheet_w // 8) + x // 8
+        lx, ly = x % 8, y % 8
+        z = 0
+        for b in range(3):
+            z |= (lx >> b & 1) << (2 * b) | (ly >> b & 1) << (2 * b + 1)
+        p = tile * 64 + z
+        byte = self.d[self.sheet_data + sheet * self.sheet_size + p // 2]
+        return byte >> 4 if p & 1 else byte & 15
+
+    def glyph(self, cp):
+        """-> 16 rows as text, '#' for alpha 15"""
+        index = self.index(cp)
+        per = self.columns * self.rows
+        sheet, cell = divmod(index, per)
+        x0, y0 = 1 + cell % self.columns * (self.cell_w + 1), 1 + cell // self.columns * (self.cell_h + 1)
+        return [''.join('#' if self.pixel(sheet, x0 + x, y0 + y) == 15 else '.' for x in range(self.cell_w)) for y in range(self.cell_h)]
+
+
+def rows_of(hexbits, width):
+    step = 4 if width == 16 else 2
+    return [''.join('#' if int(hexbits[k:k + step], 16) >> (width - 1 - x) & 1 else '.' for x in range(width)).ljust(16, '.')
+            for k in range(0, len(hexbits), step)]
+
+
+class SystemFont(unittest.TestCase):
+    def setUp(self):
+        self.dir = tempfile.TemporaryDirectory()
+        self.hex = os.path.join(self.dir.name, 'glyphs.hex')
+        with open(self.hex, 'w') as f:
+            f.write(HEX)
+
+    def tearDown(self):
+        self.dir.cleanup()
+
+    def test_read_hex(self):
+        glyphs = system_font.read_hex(self.hex)
+        self.assertEqual(sorted(glyphs), [0x3F, 0x41, 0x42, 0x3042, 0x4E00, 0xFFFD])
+        self.assertEqual(glyphs[0x41][0], 8)
+        self.assertEqual(glyphs[0x41][1][0], 0xFF00)
+        self.assertEqual(glyphs[0x3042][0], 16)
+
+    def test_font_reads_back(self):
+        glyphs = system_font.read_hex(self.hex)
+        codes = system_font.choose(glyphs)
+        font = Font(system_font.build_font(glyphs, codes))
+        self.assertEqual(font.size, system_font.font_size(codes))
+        self.assertEqual((font.cell_w, font.cell_h, font.format, font.ascent, font.line_feed), (16, 16, 0xB, 14, 18))
+        self.assertEqual(font.glyph(0x41), rows_of(FRAME, 8))
+        self.assertEqual(font.glyph(0x3042), rows_of(CROSS, 16))
+        self.assertEqual(font.glyph(0x4E00), rows_of(BAR, 16))
+        self.assertEqual(font.widths(font.index(0x41)), (0, 8, 8))
+        self.assertEqual(font.widths(font.index(0x3042)), (0, 16, 16))
+        self.assertEqual(font.index(0x43), codes.index(0xFFFD))          # (missing: the replacement character)
+        self.assertEqual(font.glyph(0x42), ['.' * 16] * 16)
+
+    def test_sections_as_the_system_relocates_them(self):
+        """APT's relocation walks blocks one after another from the header and moves every pointer by the same amount"""
+        glyphs = system_font.read_hex(self.hex)
+        data = system_font.build_font(glyphs, system_font.choose(glyphs))
+        header_size, blocks = struct.unpack_from('<H', data, 6)[0], struct.unpack_from('<I', data, 16)[0]
+        at, first = header_size, {}
+        for _ in range(blocks):
+            magic, size = struct.unpack_from('<4sI', data, at)
+            first.setdefault(magic, at)
+            at += size
+        self.assertEqual(at, len(data))
+        finf = struct.unpack_from('<4sIBBHbBBBIIIBBBB', data, header_size)
+        self.assertEqual((finf[9] - 8, finf[10] - 8, finf[11] - 8), (first[b'TGLP'], first[b'CWDH'], first[b'CMAP']))
+        sheet_data = struct.unpack_from('<I', data, first[b'TGLP'] + 0x1C)[0]
+        self.assertEqual(sheet_data % 0x80, 0)                            # (the GPU reads textures at 128-byte steps)
+
+    def test_lz11_and_romfs(self):
+        payload = bytes(range(256)) * 3 + b'xyz'
+        self.assertEqual(lz11_decode(system_font.lz11(payload)), payload)
+        image = system_font.romfs({'cbf_std.bcfnt.lz': payload, 'other.bin': b'12345'})
+        self.assertEqual(romfs_file(image, 'cbf_std.bcfnt.lz'), payload)
+        self.assertEqual(romfs_file(image, 'other.bin'), b'12345')
+        self.assertIsNone(romfs_file(image, 'cbf_zh-Hans-CN.bcfnt.lz'))
+        self.assertEqual(struct.unpack_from('<I', image, 0x24)[0] % 0x10, 0)
+
+    def test_choose_fits_the_shared_memory(self):
+        """A full set (every code point of FIRST and of the ideographs): what is kept fits, FIRST and --first come first"""
+        glyphs = {cp: (16, [0x8001] * 16) for lo, hi in system_font.FIRST for cp in range(lo, hi + 1)}
+        glyphs.update({cp: (16, [0xFFFF] * 16) for cp in range(0x4E00, 0xA000)})
+        first = {cp: glyphs[cp] for cp in range(0x9F00, 0x9F10)}
+        codes = system_font.choose(glyphs, first)
+        self.assertLessEqual(system_font.font_size(codes), system_font.FONT_MEMORY)
+        self.assertGreater(system_font.font_size(codes + [0x9FFF]), system_font.FONT_MEMORY - 3 * 150)
+        self.assertTrue(set(glyphs) - set(range(0x4E00, 0xA000)) <= set(codes))
+        self.assertTrue(set(first) <= set(codes))
+        self.assertNotIn(0x9FFF, codes)
+
+    def test_main_writes_every_region(self):
+        out = os.path.join(self.dir.name, 'out')
+        self.assertEqual(system_font.main([out, '--unifont', self.hex]), 0)
+        names = sorted(os.listdir(out))
+        self.assertEqual(names, [f'{t:016x}.romfs' for t in system_font.FONT_TITLES])
+        with open(os.path.join(out, names[0]), 'rb') as f:
+            font = Font(lz11_decode(romfs_file(f.read(), 'cbf_std.bcfnt.lz')))
+        self.assertEqual(font.glyph(0x41), rows_of(FRAME, 8))
+
+
+if __name__ == '__main__':
+    unittest.main()

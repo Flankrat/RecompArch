@@ -654,6 +654,13 @@ documentation.
   [Noto Sans CJK JP](https://github.com/notofonts/noto-cjk) (SIL Open Font License 1.1): the letters of the font Dreamcast
   programs get, drawn as small bitmaps by tools/dreamcast/font.py (`runtime/dreamcast/dc_font_*.inc`, licences in
   `dc_font_LICENSE.txt`). Nothing of a console's own font is in it.
+- [GNU Unifont](https://unifoundry.com/unifont/) by Roman Czyborra, Paul Hardy and its contributors (glyphs under the SIL Open Font
+  License 1.1, or the GNU GPL 2 or later with the font embedding exception; the Japanese Izumi glyphs of `izmg16-plane00.hex` in the
+  public domain): the letters of the Nintendo 3DS shared font that tools/n3ds/system_font.py makes (cbf_std.bcfnt in the font archives
+  runtime/n3ds/system/system_archives.cpp hands to the system). The build fetches Unifont from its site; none of it is in this repository.
+  A package that carries the made archives carries Unifont's `OFL-1.1.txt` and `COPYING` beside them. The font's file format comes from
+  public documentation (3dbrew's RomFS page, libctru's font.h) and from what Azahar's code expects of it (`apt.cpp` LoadSharedFont,
+  `apt/bcfnt/bcfnt.cpp`, `hle/romfs.cpp`, commit 47578f8; no code taken, no font file of Azahar's opened); nothing of a console's own font is in it.
 - Marcus Comstedt's [Dreamcast programming pages](https://mc.pp.se/dc/): facts about the start of a program, the
   system calls and the GD-ROM (runtime/dreamcast/bios); no code is taken from them.
 - [Flycast](https://github.com/flyinghead/flycast) (GPL-2.0-or-later where its files name a version): the
