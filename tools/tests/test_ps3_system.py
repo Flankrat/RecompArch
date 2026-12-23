@@ -203,6 +203,16 @@ class SystemTest(unittest.TestCase):
                 return (255, 64, 0), 0
             if second:
                 return (0, 255, 128), 0
+        elif n == 4:
+            # small fields, one for each thing that can be set (see fields() in triangles.c)
+            number, inside = (x - 10) // 30 + (y - 10) // 30 * 10, (x - 10) % 30 < 20 and (y - 10) % 30 < 20
+            if not 10 <= x < 310 or y < 10 or not inside or number > 11:
+                return (0, 0, 0), 0
+            u, v = (x - 10) % 30, (y - 10) % 30
+            if number == 3 and u >= 10 or number == 6 and 8 <= u < 12 or number == 10 and max(u, v) >= 8:
+                return (0, 0, 0), 0
+            return ((133, 61, 92), (51, 255, 153), (0, 255, 0), (255, 255, 0), (255, 0, 255), (0, 255, 255), (255, 255, 255), (102, 102, 102),
+                    (0, 66, 255), (170, 0, 85), (0, 255, 0), (255, 102, 0))[number], 0
         else:
             # the floor: at height t the distance is 1 + t, and the place on the screen (220 + (40 - 220) t) / (1 + t)
             t = (220 - py) / (py + 180)
@@ -221,7 +231,7 @@ class SystemTest(unittest.TestCase):
             with tempfile.TemporaryDirectory() as t:
                 text, end, code, _, _ = self.run_program("triangles", "--pictures", t, *how)
                 self.assertEqual((text, end, code), ((PROGRAMS / "triangles.txt").read_text(), "exited", 0), how)
-                pictures = [(pathlib.Path(t) / f"{n}.ppm").read_bytes() for n in range(4)]
+                pictures = [(pathlib.Path(t) / f"{n}.ppm").read_bytes() for n in range(5)]
             if first:
                 self.assertTrue(pictures == first, how)
                 continue
@@ -237,7 +247,7 @@ class SystemTest(unittest.TestCase):
                             left_out += 1
                         elif max(abs(a - b) for a, b in zip(got, want)) > off + (0.51 if off else 0):
                             self.fail(f"picture {n}, {x} {y}: {got}, not {want}")
-                self.assertLess(left_out, (141, 1, 1, 4000)[n])
+                self.assertLess(left_out, (141, 1, 1, 4000, 1)[n])
 
     def test_the_rest(self):
         script = self.folder / "still.txt"

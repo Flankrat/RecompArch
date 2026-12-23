@@ -610,6 +610,7 @@ void Triangle(const Seen& a, const Seen& b, const Seen& c)
         {
             const Seen &s = from[k], &t = from[(k + 1) % count];
             const double ds = distance(s, plane), dt = distance(t, plane);
+            if (n + 2 > int(std::size(corners[0]))) return; // (a true cut adds one corner at most: 14 in all)
             if (ds >= 0) to[n++] = s;
             if ((ds >= 0) != (dt >= 0))
             {
@@ -628,6 +629,7 @@ void Triangle(const Seen& a, const Seen& b, const Seen& c)
         const Four& o = corners[now][k].out[0];
         const double i = 1 / double(o[3]);
         const double x = std::clamp(o[0] * stretch_x * i + move_x, -kFar, kFar), y = std::clamp(o[1] * stretch_y * i + move_y, -kFar, kFar);
+        if (!std::isfinite(x) || !std::isfinite(y)) return; // the program's own numbers for where on the screen make no sense
         places[k] = { int64_t(std::floor(x * 256 + 0.5)), int64_t(std::floor(y * 256 + 0.5)), double(o[2]) * F(kStretch + 8) * i + F(kMove + 8), i };
     }
     int64_t area = 0;

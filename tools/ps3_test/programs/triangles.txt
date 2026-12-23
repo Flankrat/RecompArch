@@ -2,3 +2,4 @@ depth on the left 60444400
 in the middle 7FBBBB00
 on the right 80000000
 beside FFFFFF00
+16 bits FC08FC08

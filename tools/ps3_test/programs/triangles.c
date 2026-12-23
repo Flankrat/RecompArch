@@ -26,7 +26,7 @@ static const u32 busy_program[] = {
     0x0E023B00, 0x48041C9D, 0xFE040001, 0xC8000001, 0x08010500, 0x48041C9D, 0x48020001, 0xC8000001, 0x00000000, 0x999A3F19, 0xCCCD3F4C, 0x00000000,
 };
 
-enum { W = 320, H = 240, PITCH = W * 4, PICTURES = 0x100000, DEPTH = 0x1000000, PROGRAMS = 0x1100000, TEXTURE = 0x1200000, CORNERS = 0x1300000 };
+enum { W = 320, H = 240, PITCH = W * 4, PICTURES = 0x100000, DEPTH = 0x1000000, PROGRAMS = 0x1100000, TEXTURE = 0x1200000, CORNERS = 0x1300000, SMALL = 0x1400000 };
 static u32 local;
 static u32 bits(float f)
 {
@@ -67,6 +67,107 @@ static void texture(u32 offset, u32 format, u32 size, u32 pitch, u32 filter)
     one(0, 0x1840, 1 << 20 | pitch);
 }
 
+// Small fields of 20 x 20, each for one thing that can be set, each with a colour that is known
+static float left, top;
+static void field(u32 n) { left = (float)(10 + 30 * (n % 10)), top = (float)(10 + 30 * (n / 10)); }
+static void fill(float red, float green, float blue, float alpha) { input(3, red, green, blue, alpha), box(left, top, left + 20, top + 20, 0); }
+static void fields(u32 colour, u32 picture)
+{
+    use(colour, 2);
+    field(0); // mixed by how solid it is
+    fill(0.2f, 0.4f, 0.6f, 1);
+    one(0, 0x310, 1);
+    MANY(0, 0x314, 0x302 << 16 | 0x302, 0x303 << 16 | 0x303);
+    fill(1, 0, 0, 0.4f);
+    field(7); // two halves that meet exactly in the middle of pixels, added
+    MANY(0, 0x314, 1 << 16 | 1, 1 << 16 | 1);
+    input(3, 0.4f, 0.4f, 0.4f, 0);
+    begin_with(5);
+    corner(left, top, 0, 1, 0, 0), corner(left, top + 20, 0, 1, 0, 0), corner(left + 20, top + 20, 0, 1, 0, 0);
+    corner(left, top, 0, 1, 0, 0), corner(left + 20, top + 20, 0, 1, 0, 0), corner(left + 20, top, 0, 1, 0, 0);
+    end();
+    one(0, 0x310, 0);
+    field(1); // only green is written
+    fill(0.2f, 0.4f, 0.6f, 1);
+    one(0, 0x324, 0x100);
+    fill(1, 1, 1, 1);
+    one(0, 0x324, 0x01010101);
+    field(2); // what isn't solid enough is left out
+    MANY(0, 0x304, 1, 0x204, 128);
+    fill(0, 1, 0, 1);
+    fill(1, 0, 0, 0.4f);
+    one(0, 0x304, 0);
+    field(3); // blue marks the left half, yellow goes only where the mark is
+    MANY(0, 0x348, 1, 255, 0x207, 1, 255, 0x1E00, 0x1E00, 0x1E01);
+    input(3, 0, 0, 1, 1);
+    box(left, top, left + 10, top + 20, 0);
+    one(0, 0x350, 0x202);
+    fill(1, 1, 0, 1);
+    one(0, 0x348, 0);
+    field(4); // in a strip every second triangle goes the other way round
+    MANY(0, 0x1830, 0x405, 0x901);
+    one(0, 0x183C, 1);
+    input(3, 1, 0, 1, 1);
+    begin_with(6);
+    corner(left, top, 0, 1, 0, 0), corner(left, top + 20, 0, 1, 0, 0), corner(left + 20, top, 0, 1, 0, 0), corner(left + 20, top + 20, 0, 1, 0, 0);
+    end();
+    one(0, 0x183C, 0);
+    field(5); // one colour for all of a triangle: its last corner's
+    one(0, 0x368, 0x1D00);
+    begin_with(5);
+    for (u32 k = 0; k < 2; k++)
+    {
+        input(3, 1, 0, 0, 1), corner(left, top, 0, 1, 0, 0);
+        input(3, 0, 1, 0, 1), k ? corner(left + 20, top + 20, 0, 1, 0, 0) : corner(left, top + 20, 0, 1, 0, 0);
+        input(3, 0, 1, 1, 1), k ? corner(left + 20, top, 0, 1, 0, 0) : corner(left + 20, top + 20, 0, 1, 0, 0);
+    }
+    end();
+    one(0, 0x368, 0x1D01);
+    field(6); // two strips in one list, with a mark between them
+    volatile float* f = (volatile float*)(u64)(local + CORNERS + 0x3000);
+    for (u32 k = 0; k < 8; k++) *f++ = left + (float)(k / 4 * 12 + (k >> 1 & 1) * 8), *f++ = top + (float)((k & 1) * 20), *f++ = 0;
+    __asm__ volatile("sync");
+    input(3, 1, 1, 1, 1);
+    one(0, 0x1FF0, 1);
+    one(0, 0x1740, 12 << 8 | 3 << 4 | 2);
+    one(0, 0x1680, CORNERS + 0x3000);
+    MANY(0, 0x1DAC, 1, 77);
+    begin_with(6);
+    for (u32 k = 0; k < 9; k++) one(0, 0x1810, k < 4 ? k : k == 4 ? 77 : k - 1);
+    end();
+    one(0, 0x1DAC, 0);
+    one(0, 0x1FF0, 0);
+    use(picture, 2);
+    input(3, 1, 1, 1, 1);
+    volatile u32* const t = (volatile u32*)(u64)(local + TEXTURE + 0x4000);
+    for (u32 k = 0; k < 256; k++) t[k] = 0xFD00FD00; // 1, 5, 5 and 5 bits
+    for (u32 k = 0; k < 256; k += 2) t[1024 + k] = 0x00F81F00, t[1025 + k] = 0xAAAAAAAA; // blocks: red, blue, and two thirds red everywhere
+    for (u32 k = 0; k < 24 * 32; k++) t[2048 + k] = k < 16 * 32 ? 0xFFFF0000 : 0xFF00FF00; // red, half as large green
+    field(8); // red and blue change places
+    texture(TEXTURE + 0x4000, 0x22, 16, 64, 1);
+    one(0, 0x1A10, 0xAA6C);
+    fill(1, 1, 1, 1);
+    field(9);
+    texture(TEXTURE + 0x5000, 0x26, 16, 32, 1);
+    fill(1, 1, 1, 1);
+    field(10); // shown half as large: the smaller version
+    texture(TEXTURE + 0x6000, 0x25, 16, 128, 3);
+    one(0, 0x1A04, 2 << 16 | 0x8000 | 0x25 << 8 | 2 << 4 | 8 | 1);
+    box(left, top, left + 8, top + 8, 0);
+    field(11); // the right corners lie behind the eye: a floor without end, and the scissor cuts the field out of it
+    use(colour, 2);
+    input(3, 1, 0.4f, 0, 1);
+    MANY(0, 0x8C0, 20 << 16 | (u32)left, 20 << 16 | (u32)top);
+    begin_with(8);
+    corner(left, top - 10, 0, 1, 0, 0), corner(-left, top + 30, 0, -1, 0, 0), corner(-left, top - 10, 0, -1, 0, 0), corner(left, top + 30, 0, 1, 0, 0);
+    end();
+    // a target of 5, 6 and 5 bits
+    MANY(0, 0x208, 1 << 8 | 2 << 5 | 3, 256, SMALL);
+    MANY(0, 0x8C0, 16 << 16, 16 << 16);
+    input(3, 1, 0.5f, 0.25f, 1);
+    box(0, 0, 16, 16, 0);
+}
+
 static int test(int argc, char** argv)
 {
     (void)argc;
@@ -99,9 +200,9 @@ static int test(int argc, char** argv)
     MANY(0, 0xA00, W << 16, H << 16);
     MANY(0, 0x394, bits(0), bits(1));
     one(0, 0xA68, 0);
-    for (u32 n = 0; n < 4; n++) gcm_buffer(n, n * PICTURES, PITCH, W, H);
+    for (u32 n = 0; n < 5; n++) gcm_buffer(n, n * PICTURES, PITCH, W, H);
 
-    for (u32 n = 0; n < 4; n++)
+    for (u32 n = 0; n < 5; n++)
     {
         one(0, 0x194, 0xFEED0000);
         one(0, 0x198, 0xFEED0000);
@@ -181,6 +282,7 @@ static int test(int argc, char** argv)
             one(0, 0xA74, 0);
             one(0, 0x1FF0, 0);
         }
+        else if (n == 4) fields(colour, picture);
         else // a program with everything in it, on a floor that goes away from us
         {
             use(busy, 3);
@@ -204,5 +306,7 @@ static int test(int argc, char** argv)
         say_hex("on the right", depth[100 * W + 200]);
         say_hex("beside", depth[100 * W + 20]);
     }
+    finish();
+    say_hex("16 bits", *(const volatile u32*)(u64)(local + SMALL + 5 * 256 + 4));
     return 0;
 }
