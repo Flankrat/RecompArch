@@ -44,7 +44,7 @@ struct MipsState
     const uint32_t* cache; /* the core's instruction cache: for each of 1024 words where it comes from, then the word */
     int64_t hilo_ready; /* when the multiplier will be done */
     int32_t load_wait; /* what is left of the last load's time, for the instructions that overlap it */
-    int32_t load_from_ram;
+    int32_t ahead; /* how many of the next block's cycles overlap that load */
     uint64_t compiled; /* cycles spent in compiled code */
     uint64_t interpreted; /* instructions the interpreter ran */
 };
@@ -70,7 +70,6 @@ struct MipsState
             uint##bits##_t v;                                                          \
             memcpy(&v, s->ram + (a & s->ram_mask), bytes);                             \
             s->cycles += s->load_wait = PS1_LOAD_WAIT;                                 \
-            s->load_from_ram = 1;                                                      \
             return v;                                                                  \
         }                                                                              \
         return s->bus->load(s, a, bytes, left);                                        \
@@ -107,8 +106,21 @@ static inline void ps1_overlap(MipsState* s, int32_t n)
     s->cycles -= n;
 }
 #define MIPS_OVERLAP(s, n) ps1_overlap(s, n)
-/* (time that is given back before it has passed: not after a load from a device, whose clock mustn't run backwards) */
-#define MIPS_OVERLAP_AHEAD(s, n) ((void)((s)->load_from_ram ? ps1_overlap(s, n) : (void)0))
+/* Where the overlap goes on in the next block, that block takes it off what it charges. (Not before: if the program is left
+ * just there, a device's clock would run backwards.) */
+static inline void ps1_overlap_ahead(MipsState* s, int32_t n)
+{
+    s->ahead = n < s->load_wait ? n : s->load_wait;
+    s->load_wait = 0;
+}
+static inline void ps1_ahead(MipsState* s, int32_t cost)
+{
+    const int32_t n = s->ahead < cost ? s->ahead : cost;
+    s->ahead -= n;
+    s->cycles -= n;
+}
+#define MIPS_OVERLAP_AHEAD(s, n) ps1_overlap_ahead(s, n)
+#define MIPS_CYCLES(s, n) ((void)((s)->cycles += (n)), (n) > 0 && (s)->ahead ? ps1_ahead(s, n) : (void)0)
 #define MIPS_OVERLAP_END(s) ((void)((s)->load_wait = 0))
 /* a word for the geometry coprocessor is there a cycle earlier, and nothing overlaps it */
 static inline uint32_t ps1_ld32_cop2(MipsState* s, uint32_t a, int left)
@@ -139,8 +151,11 @@ static inline void ps1_hilo_wait(MipsState* s, int left)
 #define MIPS_HILO_WAIT(s, left) ps1_hilo_wait(s, left)
 
 /* 1024 words of instructions, four to a line; a miss reads from the word that is wanted to the line's end */
+#define MIPS_IS_CACHED(s, a) ((s)->cache[((a) & 0xFFCu) >> 1] == (a))
 #define MIPS_CACHE_LINE(s, a) \
-    do { if ((s)->cache[((a) & 0xFFCu) >> 1] != (a)) (s)->bus->cache_fill(s, a); } while (0)
+    do { if (!MIPS_IS_CACHED(s, a)) (s)->bus->cache_fill(s, a); } while (0)
+#define MIPS_CACHE_LINE_AFTER_LOAD(s, a) \
+    do { const int32_t w = (s)->load_wait; MIPS_CACHE_LINE(s, a); (s)->load_wait = w; } while (0)
 
 /* SWL, SWR: only the bytes that change are written, nothing is read. In main memory the word can be read without anybody
  * noticing; a hardware register gets what the processor would send. */

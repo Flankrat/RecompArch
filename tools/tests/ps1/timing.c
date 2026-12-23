@@ -17,6 +17,10 @@ KERNEL(load_use, LOOP("lw $2, 0($5)\nnop\naddu $3, $2, $2\n"))
 KERNEL(load_later, LOOP("lw $2, 0($5)\nnop\nnop\nnop\nnop\nnop\nnop\naddu $3, $2, $2\n"))
 KERNEL(load_run, LOOP("lw $2, 0($5)\nlw $3, 4($5)\nlw $8, 8($5)\nlw $9, 12($5)\nnop\n"))
 KERNEL(store_run, LOOP("sw $2, 0($5)\nsw $3, 4($5)\nsw $8, 8($5)\nsw $9, 12($5)\n"))
+/* what overlaps a device's answer lies in the next turn */
+KERNEL(device_word, LOOP("lw $2, 0($5)\n"))
+KERNEL(device_half, LOOP("nop\nlhu $2, 0($5)\n"))
+KERNEL(device_byte, LOOP("nop\nnop\nlbu $2, 0($5)\n"))
 KERNEL(scratch, LOOP("lw $2, 0($5)\nnop\naddu $3, $2, $2\nsw $3, 4($5)\n"))
 /* 8 KB in a row: each turn all of it comes from memory again */
 KERNEL(too_long, LOOP(TIMES256(TIMES4("addiu $2, $2, 1\n")) TIMES256(TIMES4("addiu $2, $2, 1\n"))))
@@ -51,6 +55,7 @@ int main(void)
     put(time(mult_busy, 1000, 0x80000000u, 7)); put(time(div_wait, 1000, 100, 7));
     put(time(load_use, 1000, (u32)memory, 0)); put(time(load_later, 1000, (u32)memory, 0)); put(time(load_run, 1000, (u32)memory, 0)); put(time(store_run, 1000, (u32)memory, 0));
     put(time(scratch, 1000, 0x1F800000, 0));
+    put(time(device_word, 1000, 0x1F801814, 0)); put(time(device_word, 1000, 0x1F801070, 0)); put(time(device_half, 1000, 0x1F801DAA, 0)); put(time(device_half, 1000, 0x1F801044, 0)); put(time(device_byte, 1000, 0x1F801800, 0));
     put(time(too_long, 4, 0, 0)); put(time(pushed, 500, 0, 0));
     put(time(mixture, 5, 12345, 6789));
     end();

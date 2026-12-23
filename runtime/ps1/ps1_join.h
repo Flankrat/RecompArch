@@ -30,7 +30,6 @@ static uint32_t ps1_load(MipsState* s, uint32_t a, unsigned size, int left)
     ReadAbsorb[ReadAbsorbWhich] = 0;
     ReadAbsorbWhich = 0;
     s->load_wait = LDAbsorb;
-    s->load_from_ram = 0;
     s->cycles += now - before;
     ps1_look_again(s);
     return v;
@@ -57,7 +56,6 @@ static uint32_t ps1_gte_read(MipsState* s, unsigned reg, int left)
     const int64_t before = s->cycles;
     ps1_gte_wait(s, left);
     s->load_wait = (int32_t)(s->cycles - before);
-    s->load_from_ram = 0;
     return reg < 32 ? GTE_ReadDR(reg) : GTE_ReadCR(reg - 32);
 }
 static void ps1_gte_write(MipsState* s, unsigned reg, uint32_t v, int left)
@@ -144,6 +142,7 @@ static void ps1_land(MipsState* s)
 static int32_t ps1_execute(PS_CPU* self, int32_t timestamp)
 {
     MipsState* s = &ps1_state;
+    static uint32_t left_at; /* where compiled code left last */
     for (;;)
     {
         const int whole = BACKED_new_PC == BACKED_PC + 4 && !BDBT && (BACKED_LDWhich == 0 || BACKED_LDWhich >= 32);
@@ -168,6 +167,7 @@ static int32_t ps1_execute(PS_CPU* self, int32_t timestamp)
         if (!fn)
         {
             bool ready = false;
+            s->ahead = 0;
             s->interpreted += !Halted; /* (a DMA may hold the processor: time passes, nothing runs) */
             timestamp = CPU_RunReal(self, timestamp, &ready);
             if (!ready) return timestamp;
@@ -181,7 +181,9 @@ static int32_t ps1_execute(PS_CPU* self, int32_t timestamp)
         gte_ts_done += timestamp;
         s->hilo_ready = (int64_t)timestamp + muldiv_ts_done;
         s->load_wait = 0;
+        if (s->pc != left_at) s->ahead = 0; /* (it belongs to the block that would have come next) */
         fn(s);
+        left_at = s->pc;
         if (s->pend_reg) ps1_land(s);
         gte_ts_done = gte_ts_done > s->cycles ? gte_ts_done - (int32_t)s->cycles : 0;
         muldiv_ts_done = s->hilo_ready > s->cycles ? (int32_t)(s->hilo_ready - s->cycles) : 0;

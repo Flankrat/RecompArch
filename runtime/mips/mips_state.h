@@ -111,7 +111,8 @@ typedef void (*MipsFn)(MipsState*);
  *   MIPS_OVERLAP_AHEAD(s, n)    the next n will, where the code goes on
  *   MIPS_OVERLAP_END(s)         something needed the last load's register: nothing more overlaps it
  *   MIPS_MULT_BUSY(s, a, left)  a multiplication by a begins; MULTU, DIV the same. MIPS_HILO_WAIT: its result is wanted
- *   MIPS_CACHE_LINE(s, addr)    instructions from addr on to the end of its 16 bytes are about to run
+ *   MIPS_CACHE_LINE(s, addr)    instructions from addr on to the end of its 16 bytes are about to run; _AFTER_LOAD: a load just has.
+ *                               MIPS_IS_CACHED: whether the one at addr is in the cache
  *   MIPS_LD32_COP2(s, a, left)  a word that goes to the geometry coprocessor */
 #ifndef MIPS_LOAD_ALONE
 #define MIPS_LOAD_ALONE(s, a) ((void)0)
@@ -129,6 +130,8 @@ typedef void (*MipsFn)(MipsState*);
 #endif
 #ifndef MIPS_CACHE_LINE
 #define MIPS_CACHE_LINE(s, addr) ((void)0)
+#define MIPS_CACHE_LINE_AFTER_LOAD(s, addr) ((void)0)
+#define MIPS_IS_CACHED(s, addr) 1
 #endif
 #ifndef MIPS_LD32_COP2
 #define MIPS_LD32_COP2(s, a, left) MIPS_LD32(s, a, left)

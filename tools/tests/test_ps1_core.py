@@ -74,6 +74,8 @@ def file_sum():
     return total
 
 
+# no file at first; four times saved and read back, no failure; caught, missed, moved; then the numbers themselves
+GAME = [0, 4, 0, 1, 1, 1, None, None, None, None, None]
 WORD = struct.Struct('<I')
 PRODUCT = 0x12345678 * 0x9ABCDEF0
 HI_LO = (PRODUCT >> 32 ^ PRODUCT) & 0xFFFFFFFF
@@ -93,6 +95,7 @@ PROGRAMS = {
     'discsound': (300, [3, 2, 3, 3, 3, 3, 3, 2, 3, 3, 3, 2, 1, 3, 2], None),
     'overlay': (240, 'overlay_numbers', None),
     'timing': (30, None, None),
+    'game': (700, GAME, '350x240'),
     # wires: good, new, 128 bytes, ..., wrong check byte ('N'), not written; events of a new card, no card, a cleared one; files
     'cards': (60, [0x47, 8, 128, 0x47, 0x47, 0, 1, 0x4E, 0, 1, 0x2000, 0x2000, 1, 0x100, 1, 0x2000, 1, 4, 0x4D43, 4, 4, 4, 1, 1, 0x47, 1,
                    -1, 2, 1, -1, 0x11, 256, 0x1E00, 1024, 0x2000, -1, 0x16, 1, 1024, 1, 0, 0, 4, 1, 1, -1, 0x1C, 1, ord('O'), 0x4000, 64,
@@ -256,9 +259,9 @@ class Core(unittest.TestCase):
             want = [w if w is None else w & 0xFFFFFFFF for w in want]
             self.assertEqual([w if w is None else n for n, w in zip(numbers, want)] + numbers[len(want):], want)
         if name == 'timing':
-            # compiled code takes the interpreter's time (15 cycles and less: how the measuring itself begins and ends)
-            self.assertEqual(len(numbers), 15)
-            self.assertEqual([n for n, (a, b) in enumerate(zip(numbers, other)) if abs(a - b) > 20], [], (numbers, other))
+            # compiled code takes the interpreter's time (a few cycles: a load in the slot of a return overlaps what comes next, which compiled code does not count)
+            self.assertEqual(len(numbers), 20)
+            self.assertEqual([n for n, (a, b) in enumerate(zip(numbers, other)) if abs(a - b) > 6], [], (numbers, other))
         else:
             self.assertEqual(numbers, other)
         for k, expected in HEARD.get(name, {}).items():

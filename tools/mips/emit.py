@@ -132,7 +132,13 @@ class BlockWriter:
 
     # ---- waits (feature WAITS): the processor goes on while a load is on its way, until something needs its register ----
     def _overlap(self, insn):
-        """Before `insn`: accounts for the overlap so far where time can be seen, and ends it where the register is named."""
+        """Before `insn`: its cache line, where it begins one; accounts for the overlap so far where time can be seen, and
+        ends it where the register is named."""
+        if insn.pc % 16 == 0 and insn is not self.block.insns[0]:
+            # another line of the instruction cache: if it isn't there, nothing overlaps the last load any more, unless that
+            # is the instruction just before
+            self._overlap_done()
+            self.lines.append(f'MIPS_CACHE_LINE{"_AFTER_LOAD" if self.over is not None and self.over_new else ""}(s, {self.pc(insn)});')
         if self.over is None:
             return
         named = not self.over_new and (insn.reads | insn.writes | insn.delayed) >> self.over & 1
@@ -151,21 +157,27 @@ class BlockWriter:
             self.overlapped = 0
 
     def _overlap_ahead(self, addr):
-        """Before going on at addr: how many of the instructions there still overlap the last load."""
+        """Before going on at addr: how many of the instructions there still overlap the last load. Where a line of the
+        instruction cache begins that isn't there, that ends, but not for the instruction right after the load."""
         if self.over is None:
             return []
-        n, new, slot = 0, self.over_new, False
+        n, new, slot, lines = 0, self.over_new, False, []
         for a in range(addr, addr + 4 * 8, 4):
             insn = self.fw.prog.insn(a)
             if insn is None:
                 break
+            if not new and (a == addr or a % 16 == 0):
+                lines.append((n, self.fw.at(a)))
             n += not new
             named = not new and (insn.reads | insn.writes | insn.delayed) >> self.over & 1
             new = False
             if named or slot or _shows_time(insn):
                 break
             slot = insn.has_slot
-        return [f'MIPS_OVERLAP_AHEAD(s, {n});'] if n else []
+        count = str(n)
+        for before, line in reversed(lines):
+            count = f'MIPS_IS_CACHED(s, {line}) ? {count} : {before}'
+        return [f'MIPS_OVERLAP_AHEAD(s, {count});'] if n else []
 
     # ---- one block ----
     def _run(self, insn, following, left, slot=0):
@@ -337,9 +349,9 @@ class FunctionWriter:
             out += [f'L_{b.start:08X}:', f'    MIPS_CHECK(s, {self.at(b.start)});']
             if b.start in self.fallen:
                 out += [f'F_{b.start:08X}:']
+            if self.prog.variant.has('WAITS'):   # (the lines it enters further on: _overlap)
+                out += [f'    MIPS_CACHE_LINE(s, {self.at(b.start)});']
             out += [f'    MIPS_CYCLES(s, {sum(self.prog.variant.cost(i) for i in b.insns)});']
-            if self.prog.variant.has('WAITS'):   # (where the block enters each line of the instruction cache)
-                out += [f'    MIPS_CACHE_LINE(s, {self.at(a)});' for a in range(b.start, b.insns[-1].pc + 4, 4) if a == b.start or a % 16 == 0]
             out += ['    {']
             out += ['        ' + line for line in text]
             out += ['    }']
