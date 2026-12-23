@@ -4,7 +4,9 @@ what a second build compiles, and the note of missing code. Needs clang and lld 
 
   python -m unittest discover -s tools/tests -v
 """
+import contextlib
 import ctypes
+import io
 import os
 import struct
 import subprocess
@@ -12,6 +14,7 @@ import sys
 import tempfile
 import unittest
 import zlib
+from unittest import mock
 
 TOOLS = os.path.join(os.path.dirname(os.path.abspath(__file__)), '..')
 sys.path.insert(0, TOOLS)
@@ -113,6 +116,18 @@ class BuildTest(unittest.TestCase):
         out, log = self.build(3)
         self.assertNotIn('compiling 0', log)
         self.assertGreater(self.functions(out)[3], count)
+
+    def test_a_header_missing_in_the_list_is_noticed(self):
+        # (the build kit holds only what the list names: a player's build would not find it)
+        files = build_rom_code.CORES['core_gb']['files']
+        short = tuple(f for f in files if f != 'runtime/retro/retro_abi.h')
+        self.assertNotEqual(short, files)
+        out = os.path.join(self.dir, 'short.dll')
+        with mock.patch.dict(build_rom_code.CORES['core_gb'], files=short), contextlib.redirect_stdout(io.StringIO()) as said, \
+                mock.patch.object(sys, 'argv', ['build_rom_code.py', '--core', 'core_gb', '--rom', self.rom, '--out', out]):
+            self.assertEqual(build_rom_code.main(), 1)
+        self.assertIn("CORES['core_gb'] lacks runtime/retro/retro_abi.h", said.getvalue())
+        self.assertFalse(os.path.exists(out))
 
     def build_nes(self, rom, n):
         with open(self.rom, 'wb') as f:

@@ -1,0 +1,298 @@
+#!/usr/bin/env python3
+# SPDX-License-Identifier: GPL-3.0-or-later
+"""Reads finished release packages whole and says whether one holds a known console key, or source code
+of the build kit that decrypts or handles keys. The packaging scripts run it on what they made; no
+package is published before it passed.
+
+  python tools/check_packages.py PACKAGE...      a package (zip, apk, tar.xz ...) or a folder
+  python tools/check_packages.py --self-test     only tries itself on made-up packages
+
+Every file is read, archives inside archives too (an APK's kit.zip and what is in that). Keys: the
+SHA-256 list KEYS of tools/tests/test_no_console_keys.py. Only hashes are known here, so no key is
+stored, read or printed. They are compared at every byte offset, whatever a file's size: 16 bytes as they
+stand, with 2-, 4- and 8-byte words swapped, wholly reversed, and 20, 24 and 32 bytes; and with every
+16 bytes written out as text (hex, number lists, \\x, base64: that test's candidates()).
+Kit source: files below runtime/ and cores/ go through tools/stage_build_kit.py key_code().
+
+Prints the file, the offset and the key's name, never a value. Exit code 0: nothing found. 1: found
+something. 2: not everything could be read, so nothing is said about it.
+A run starts with the self-test: made-up values packed in made-up archives must be found, and a package
+without them must come out clean. The hashing is in tools/check_packages_sha.c, compiled at the start
+with clang or gcc for a processor with SHA instructions; without either, Python does it (the same
+answers, about fifty times slower).
+"""
+import argparse
+import base64
+import bz2
+import contextlib
+import gzip
+import hashlib
+import io
+import lzma
+import multiprocessing
+import os
+import re
+import shutil
+import subprocess
+import sys
+import tarfile
+import tempfile
+import zipfile
+
+TOOLS = os.path.dirname(os.path.abspath(__file__))
+sys.path.insert(0, TOOLS)
+sys.path.insert(0, os.path.join(TOOLS, 'tests'))
+import build_game_dll  # noqa: E402
+import stage_build_kit  # noqa: E402
+import test_no_console_keys as known  # noqa: E402
+
+DEPTH = 8   # archives inside archives
+# how a key's 16 bytes may stand in a file: name, and the size of the words that are swapped
+FORMS = (('bytes', 1), ('2-byte words swapped', 2), ('4-byte words swapped', 4), ('8-byte words swapped', 8), ('reversed', 16))
+LONGER = (20, 24, 32)
+STEP = 1 << 16   # Python's own search: a file in pieces, for every processor
+TEXT_STEP, TEXT_OVER = 4 << 20, 4096   # the search for text: pieces that overlap by more than a key written out
+# our own source in a kit (not the toolkits beside it, cores/x360/sdk and cores/xbox/xboxrecomp)
+KIT_SOURCE = re.compile(r'(?:^|[/!])((?:runtime|cores/x360/(?!sdk/)|cores/xbox/(?!xboxrecomp/))[^!]*\.(?:h|hpp|c|cc|cpp|inc|inl|in|py))$')
+
+
+class NotRead(Exception):
+    """Something in a package couldn't be read: the check has no answer."""
+
+
+def swap(data, size):
+    return b''.join(data[i:i + size][::-1] for i in range(0, len(data), size))
+
+
+def packed_files(data):
+    """(name, bytes) of every file in an archive, or None when data isn't one."""
+    if data[:4] in (b'PK\3\4', b'PK\5\6'):
+        with zipfile.ZipFile(io.BytesIO(data)) as z:
+            return [(i.filename, z.read(i)) for i in z.infolist() if not i.is_dir()]
+    single = {b'\x1f\x8b': gzip, b'\xfd7': lzma, b'BZ': bz2}.get(data[:2])
+    whole = data
+    if single and (single is gzip or data[:6] == b'\xfd7zXZ\0' or data[:3] == b'BZh'):
+        whole = single.decompress(data)
+    elif data[:4] == b'\x28\xb5\x2f\xfd':
+        from compression import zstd   # (Python 3.14)
+        whole = zstd.decompress(data)
+    if whole[257:262] == b'ustar':
+        with tarfile.open(fileobj=io.BytesIO(whole)) as t:
+            return [(i.name, t.extractfile(i).read()) for i in t if i.isfile()]
+    return None if whole is data else [('(unpacked)', whole)]
+
+
+def unpack(name, data, out, listing, depth=0):
+    """Writes data and everything packed in it to the folder out as numbered files. listing gets each
+    one's name: package!file in it!file in that."""
+    with open(os.path.join(out, str(len(listing))), 'wb') as f:
+        f.write(data)
+    listing.append(name)
+    try:
+        inside = packed_files(data)
+    except Exception as e:   # (whatever a damaged archive raises)
+        # a file that only starts like an archive is read as it stands; one named so must open
+        if depth == 0 or name.lower().endswith(('.zip', '.apk', '.jar', '.xz', '.gz', '.tar', '.bz2', '.zst')):
+            raise NotRead(f'{name} could not be unpacked: {e}') from e
+        inside = None
+    if inside and depth >= DEPTH:
+        raise NotRead(f'{name}: archives nested deeper than {DEPTH}')
+    for n, d in inside or ():
+        unpack(f'{name}!{n}', d, out, listing, depth + 1)
+
+
+# ---- the search, in C or in Python: both give (file, number of the hash, offset, form)
+def compile_scanner(folder):
+    """tools/check_packages_sha.c as a program in folder, or None where it can't be built or run."""
+    exe = os.path.join(folder, 'scan.exe' if os.name == 'nt' else 'scan')
+    compilers = [shutil.which('clang'), shutil.which('gcc')]
+    with contextlib.suppress(SystemExit):   # (the pinned LLVM, where neither is on the PATH)
+        compilers.append(shutil.which('clang', path=build_game_dll.find_llvm(None)))
+    for compiler in filter(None, compilers):
+        r = subprocess.run([compiler, '-O3', '-msha', '-msse4.1', '-mssse3', '-D_CRT_SECURE_NO_WARNINGS',
+                            os.path.join(TOOLS, 'check_packages_sha.c'), '-o', exe], capture_output=True)
+        # (without files it only checks its own SHA-256, which a processor without the instructions can't)
+        if r.returncode == 0 and subprocess.run([exe, '--check'], capture_output=True).returncode == 0:
+            return exe
+    return None
+
+
+def look_c(job):
+    exe, hashes, files = job
+    r = subprocess.run([exe, hashes, *files], capture_output=True, text=True)
+    if r.returncode:
+        raise NotRead('the scanner failed: ' + r.stderr.strip())
+    hits = [line.split(' ', 3) for line in r.stdout.splitlines()]
+    return [(files[int(f)], int(k), int(at), form) for f, k, at, form in hits]
+
+
+def look_python(job):
+    path, start, keys = job
+    with open(path, 'rb') as f:
+        f.seek(start)
+        data = f.read(STEP + max(LONGER) - 1)
+    sha, hits = hashlib.sha256, []
+    for i in range(min(STEP, len(data) - 15)):
+        piece = data[i:i + 16]
+        if piece.count(piece[:1]) == 16:
+            continue   # (padding)
+        tries = [(form, swap(piece, size) if size > 1 else piece) for form, size in FORMS]
+        tries += [(f'{n} bytes', data[i:i + n]) for n in LONGER if i + n <= len(data)]
+        for form, t in tries:
+            k = keys.get(sha(t).digest())
+            if k is not None:
+                hits.append((path, k, start + i, form))
+    return hits
+
+
+def look_text(job):
+    """The keys written out as text in a file, by their numbers."""
+    path, start, keys = job
+    with open(path, 'rb') as f:
+        f.seek(start)
+        data = f.read(TEXT_STEP + TEXT_OVER)
+    return path, sorted({keys[h] for h in (hashlib.sha256(c).digest() for c in set(known.candidates(data))) if h in keys})
+
+
+def check(sources, keys, exe, jobs):
+    """sources: (name, bytes) pairs. Returns (what was found, number of files, number of bytes)."""
+    with tempfile.TemporaryDirectory(prefix='check-packages-') as work:
+        out, listing = os.path.join(work, 'files'), []
+        os.makedirs(out)
+        for name, data in sources:
+            unpack(name, data, out, listing)
+        paths = [os.path.join(out, str(i)) for i in range(len(listing))]
+        name_of = dict(zip(paths, listing))
+        sizes = {p: os.path.getsize(p) for p in paths}
+        hashes, names = [bytes.fromhex(h) for h in keys], list(keys.values())
+        number = {h: i for i, h in enumerate(hashes)}
+        found = []
+        for name, path in zip(listing, paths):
+            m = KIT_SOURCE.search(name)
+            if m:
+                with open(path, encoding='utf-8', errors='replace') as f:
+                    why = stage_build_kit.key_code(m.group(1), f.read())
+                if why:
+                    found.append(f'KEY CODE: {name} ({why})')
+        with multiprocessing.Pool(jobs) as pool:
+            if exe:
+                table = os.path.join(work, 'hashes')
+                with open(table, 'wb') as f:
+                    f.write(b''.join(hashes))
+                # the big ones first, each to the group with the least so far
+                groups = [[0, []] for _ in range(max(1, min(len(paths), jobs * 4)))]
+                for p in sorted(paths, key=sizes.get, reverse=True):
+                    g = min(groups, key=lambda g: g[0])
+                    g[0] += sizes[p]
+                    g[1].append(p)
+                results = pool.imap_unordered(look_c, [(exe, table, g[i:i + 100]) for _, g in groups for i in range(0, len(g), 100)])
+            else:
+                results = pool.imap_unordered(look_python, [(p, at, number) for p in paths for at in range(0, sizes[p], STEP)])
+            for hits in results:
+                found += [f'KEY {names[k]}: {name_of[p]} at offset {at:#x} ({form})' for p, k, at, form in hits]
+            for p, ks in pool.imap_unordered(look_text, [(p, at, number) for p in paths for at in range(0, max(sizes[p], 1), TEXT_STEP)], 8):
+                found += [f'KEY {names[k]}: {name_of[p]}, written out as text' for k in ks]
+        return sorted(set(found)), len(listing), sum(sizes.values())
+
+
+# ---- the self-test
+def zipped(files, method=zipfile.ZIP_DEFLATED):
+    b = io.BytesIO()
+    with zipfile.ZipFile(b, 'w', method) as z:
+        for name, data in files.items():
+            z.writestr(name, data)
+    return b.getvalue()
+
+
+def tarred(files, mode='w:xz'):
+    b = io.BytesIO()
+    with tarfile.open(fileobj=b, mode=mode) as t:
+        for name, data in files.items():
+            i = tarfile.TarInfo(name)
+            i.size = len(data)
+            t.addfile(i, io.BytesIO(data))
+    return b.getvalue()
+
+
+def made_up(text, size=16):
+    return hashlib.sha256(text.encode()).digest()[:size]
+
+
+def noise(size, seed):
+    return b'\0' + b''.join(made_up(f'{seed}{i}', 32) for i in range(size // 32 + 1))[:size]
+
+
+def self_test_cases():
+    """({name: package}, keys): each package holds one of the made-up keys, in a way of its own."""
+    key, long = made_up('a made-up key of this check'), made_up('a longer made-up key', 32)
+    keys = {hashlib.sha256(key).hexdigest(): 'made up', hashlib.sha256(long).hexdigest(): 'made up, 32 bytes'}
+    # (over the border of two pieces of a file, at an odd offset)
+    inside = lambda k: noise(STEP - 9, 'x') + k + noise(77, 'y')
+    cases = {
+        'a zip in a zip in a tar.xz': tarred({'a': zipped({'kit.zip': zipped({'lib.so': inside(key)})})}),
+        'the last bytes of a file': zipped({'b': noise(999, 'z') + key}, zipfile.ZIP_LZMA),
+        'a file packed with gzip alone': zipped({'c.gz': gzip.compress(inside(key))}),
+        '32 bytes': zipped({'d': inside(long)}),
+        'hex text': zipped({'e.py': b'x = "' + key.hex().upper().encode() + b'"'}),
+        'a list of numbers': zipped({'f.h': ', '.join(f'0x{b:02x}' for b in key).encode()}),
+        'base64': zipped({'g.txt': b' ' + base64.b64encode(key) + b' '}),
+    }
+    cases.update({form: zipped({'h': inside(swap(key, size))}) for form, size in FORMS})
+    return cases, keys
+
+
+def self_test(exe, jobs, say=print):
+    # (all of them in one package and one search: starting a search takes the most time)
+    cases, keys = self_test_cases()
+    code = 'kit.zip!runtime/install/some_decrypt.cpp'
+    packed = zipped({**cases, 'kit.zip': zipped({code.split('!')[1]: b'int x;'})})
+    found = check([('test', packed)], keys, exe, jobs)[0]
+    missed = [what for what in cases if not any(f.startswith('KEY made up') and f': test!{what}!' in f for f in found)]
+    missed += [] if any(f.startswith(f'KEY CODE: test!{code}') for f in found) else ['source code that decrypts']
+    for what in missed:
+        say(f'self-test: NOT FOUND: {what}')
+    wrong = check([('test', zipped({'i': noise(3000, 'q'), 'runtime/cpu/ppc_context.h': b'int y;'}))], keys, exe, jobs)[0]
+    if wrong:
+        say(f'self-test: found in a package without anything: {wrong}')
+    return not missed and not wrong
+
+
+def main(argv=None):
+    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap.add_argument('packages', nargs='*')
+    ap.add_argument('--self-test', action='store_true')
+    ap.add_argument('--python', action='store_true', help="don't use the C part")
+    ap.add_argument('--jobs', type=int, default=max(1, min(8, os.cpu_count() or 1)))
+    a = ap.parse_args(argv)
+    if not a.packages and not a.self_test:
+        ap.error('no package given')
+    with tempfile.TemporaryDirectory(prefix='check-packages-') as work:
+        exe = None if a.python else compile_scanner(work)
+        try:
+            if not self_test(exe, a.jobs):
+                print('check_packages: the self-test FAILED: nothing was checked')
+                return 2
+            print(f'check_packages: self-test passed ({"C" if exe else "Python: slow"}); {len(known.KEYS)} known keys, by hash', flush=True)
+            bad = False
+            for p in a.packages:
+                files = [p] if os.path.isfile(p) else sorted(os.path.join(r, f) for r, _, names in os.walk(p) for f in names)
+                if not files:
+                    raise NotRead(f'{p}: no files there')
+                sources = []
+                for f in files:
+                    with open(f, 'rb') as h:
+                        sources.append((os.path.basename(p) if f == p else os.path.relpath(f, p).replace('\\', '/'), h.read()))
+                found, n, size = check(sources, known.KEYS, exe, a.jobs)
+                print(f'{os.path.basename(p)}: {n} files, {size / 1e6:.0f} MB read: ' + (f'{len(found)} FOUND' if found else 'no console key, no key code'))
+                for f in found:
+                    print('  ' + f)
+                sys.stdout.flush()
+                bad |= bool(found)
+        except (NotRead, OSError) as e:
+            print(f'check_packages: NOT CHECKED: {e}')
+            return 2
+    return 1 if bad else 0
+
+
+if __name__ == '__main__':
+    sys.exit(main())

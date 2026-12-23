@@ -25,6 +25,10 @@ their games, your own key file (see [Key files](#key-files)). The game's code is
 from that copy. That also means the RecompArch folder ends up holding files from your games, so
 keep it to yourself.
 
+RecompArch is not affiliated with, endorsed by or sponsored by any console or game maker. The names
+of consoles, games and companies here only say what works with what; they are trademarks of their
+owners.
+
 ## Where each console is
 
 For single games, look in the hub: it shows each game's status from our own testing. This is
@@ -98,8 +102,10 @@ name, checks it and keeps it in its `keys` folder. Which file each console needs
 the first-start page and Settings > Program > **Key files...** work is in the
 [setup guide](docs/players/setup.md).
 
-RecompArch ships without any keys. Yours is only used to decrypt a game, normally once while it
-installs. It never leaves your PC or ends up in a log or crash report. We can't help you find one.
+RecompArch ships without console keys. Every release's packages are searched for the known Wii and
+Xbox 360 ones before they are published (`tools/check_packages.py`, which knows them only by their
+hashes). Yours is only used to decrypt a game, normally once while it installs. It never leaves your
+PC or ends up in a log or crash report. We can't help you find one.
 
 ## Trying a GameCube or Wii game nobody has added
 

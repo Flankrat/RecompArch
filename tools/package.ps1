@@ -23,7 +23,7 @@
 #                  and its icon): never for a folder to publish, it is made from the disc
 # For the folder to publish (the program holds no game code; the player's PC builds it):
 #   -Kit           adds what the player's PC builds the game's code with: the build scripts,
-#                  runtime sources, recipes, clang, lld and Python with their licences
+#                  the runtime's headers a game is built with, recipes, clang, lld and Python with their licences
 #                  (tools/stage_build_kit.py; needs Python 3.14+ here)
 #   -DistDir       the folder the program's folder goes into (default dist), e.g.
 #                  dist\publish, so it never mixes with a folder that holds game data
@@ -116,7 +116,7 @@ if ($Kit) {
     if ($CoresBuild) { $coresArgs = @('--cores-build', $CoresBuild) }
     & py -3 (Join-Path $PSScriptRoot "stage_build_kit.py") --dest $dist --app $App @coresArgs
     if ($LASTEXITCODE -ne 0) { throw "staging the build kit failed" }
-    "  + build kit (tools, runtime, recipes, clang, lld, Python$(if ($CoresBuild) { '; the Xbox and Xbox 360 cores' }))"
+    "  + build kit (tools, the runtime's headers a game is built with, recipes, clang, lld, Python$(if ($CoresBuild) { '; the Xbox and Xbox 360 cores' }))"
 }
 if ($LinkGameData -and $recipe) {
     New-Item -ItemType Directory -Force (Join-Path $dist "game") | Out-Null

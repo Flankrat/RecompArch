@@ -119,7 +119,8 @@ CORES = {
                    'static const Ps1Library library = { PS1_LIBRARY_ABI, 1, pieces };',
         'flags': ('-DPS1_GAME_LIBRARY', '-I' + os.path.join(ROOT, 'runtime', 'mips')),
         'files': ('tools/ps1/exe.py', 'tools/ps1/__init__.py', 'tools/mips/__init__.py', 'tools/mips/emit.py', 'tools/mips/flow.py', 'tools/mips/isa.py',
-                  'tools/mips/semantics.py', 'runtime/ps1/ps1_play.h', 'runtime/ps1/ps1_bus.h', 'runtime/mips/mips_state.h', 'runtime/mips/mips_ops.h'),
+                  'tools/mips/semantics.py', 'runtime/ps1/ps1_play.h', 'runtime/ps1/ps1_bus.h', 'runtime/mips/mips_state.h', 'runtime/mips/mips_ops.h',
+                  'runtime/mips/r3000a_cop0.h'),
     },
 }
 OWN = 'tools/build_rom_code.py'
@@ -139,6 +140,20 @@ def stamp(core, root=ROOT):
 def kit_files():
     """The files a build kit needs for these consoles"""
     return sorted({OWN, *(rel for c in CORES.values() for rel in c['files'])})
+
+
+def unlisted_headers(core, depfiles):
+    """The runtime's headers a library was compiled with (clang's dependency files) that CORES doesn't
+    name for its console. In a checkout they are there; the build kit has only the named ones, and a
+    change in another one would not make a library outdated."""
+    import build_game_dll as dll
+    top, used = os.path.join(ROOT, 'runtime'), set()
+    for d in depfiles:
+        for p in dll.deps(d) or ():
+            p = os.path.abspath(p)
+            if os.path.normcase(p).startswith(os.path.normcase(top) + os.sep):
+                used.add('runtime/' + os.path.relpath(p, top).replace(os.sep, '/'))
+    return sorted(used - set(CORES[core]['files']))
 
 
 def write_if_changed(path, text):
@@ -232,6 +247,9 @@ def build(a, progress):
                 print(f'{src}:\n{r.stderr[:3000]}', flush=True)
     if failed:
         return f'{failed} files failed to compile (see the log)'
+    missing = unlisted_headers(a.core, [obj_of(s) + '.d' for s in files])
+    if missing:
+        return f"CORES['{a.core}'] lacks {', '.join(missing)} (tools/build_rom_code.py)"
     with open(sig_file, 'w', encoding='utf-8') as f:
         f.write(signature)
 
