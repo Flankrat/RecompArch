@@ -284,6 +284,13 @@ under GPL-2.0-or-later is tagged `last-gpl2-or-later`); see
   numbers, with its notice.
 - **[PS2SDK](https://github.com/ps2dev/ps2sdk)** by the ps2dev contributors: its documentation of file
   layouts, system call numbers and the link between the console's processors. No code is used.
+- **[Play!](https://github.com/jpd002/Play-)** by Jean-Philip Desjardins (BSD 2-clause, commit fcca0c4a):
+  `runtime/ps2/iop.h` and `iop.cpp` answer the I/O processor's calls about files, pads and memory cards with
+  code written new; the odd cases games rely on follow Play!'s modules. Its copyright line is in both files
+  and its notice in `data/licenses/play.txt`.
+- **mymc** by Ross Ridge (public domain): the memory card's
+  layout in `runtime/ps2/memory_card.h` and `memory_card.cpp` follows his description and his program;
+  the code is written new. The card file is the 8 MB `.ps2` form PCSX2 uses, so players can bring their cards.
 
 ## Online services
 
