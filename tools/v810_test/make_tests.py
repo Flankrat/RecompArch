@@ -50,6 +50,8 @@ def fill(rng, form, h):
         h0 |= rng.randrange(1024)
     if not isa.is_long(h0):
         return [h0]
+    if name.startswith(("ST.", "OUT.")) and rng.random() < 0.5:
+        return [h0, rng.randrange(-60, 60) & 0xFFFF]  # with a register in the program: writes over what comes next
     return [h0, h1 | rng.randrange(1024) if h0 >> 10 == 0x3E else rng.randrange(0x10000)]
 
 
@@ -64,6 +66,9 @@ def programs(seed):
             halves += fill(rng, form, h)
         halves += [0x8A00]  # for good: BR to itself
         yield halves, starts
+    # the last one: st.h r2, 6[r1] / mov 1, r5 / mov 1, r5 / br . With r1 at its start, the first instruction writes
+    # over the third; the test looks what is in r5 then
+    yield [0xD441, 0x0006, 0x40A1, 0x40A1, 0x8A00], [0, 2, 3]
 
 
 def main():

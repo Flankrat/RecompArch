@@ -115,6 +115,18 @@ def tool(llvm, name):
     return [path], path
 
 
+def run_linker(cmd, linker, out):
+    """Runs lld (cmd without its output option; every other path in it a full one) so that it writes
+    the file out: lld-link takes "/out:", the others "-o". It is started IN the file's folder and
+    given the file's name alone. lld writes to a new file beside the finished one first and gets its
+    name from LLVM's createUniqueFile, which puts a random digit in place of every "%" of the path it
+    is given, the folders' too: with "D:/100% games/..." it asked for a file in a folder that isn't
+    there, and every build in such a folder ended with "cannot open output file"."""
+    folder, name = os.path.split(os.path.abspath(out))
+    output = ['/out:' + name] if '/dll' in cmd else ['-o', name]
+    return subprocess.run([*cmd, *output], executable=os.path.abspath(linker), cwd=folder, capture_output=True, text=True)
+
+
 def find_llvm(given):
     """The folder with clang and lld: --llvm, $RECOMP_LLVM, the copy shipped next to the
     program (tools/llvm/bin), in a source checkout the pinned LLVM's developer copy (the one the
@@ -284,11 +296,11 @@ def build_probe(clang_cmd, clang, llvm, target, cpu, lib):
             return f'compiling it failed: {(r.stdout + r.stderr).strip()[:300]}'
         if target == 'windows':
             cmd, linker = tool(llvm, 'lld-link')
-            cmd += ['/dll', '/noentry', '/nodefaultlib', '/noimplib', '/out:' + tmp, obj]
+            cmd += ['/dll', '/noentry', '/nodefaultlib', '/noimplib', os.path.abspath(obj)]
         else:
             cmd, linker = tool(llvm, 'ld.lld')
-            cmd += ['-shared', '-z', 'defs', '-z', 'now', '-o', tmp, obj]
-        r = subprocess.run(cmd, executable=linker, capture_output=True, text=True)
+            cmd += ['-shared', '-z', 'defs', '-z', 'now', os.path.abspath(obj)]
+        r = run_linker(cmd, linker, tmp)
         if r.returncode:
             return f'linking it failed: {(r.stdout + r.stderr).strip()[:300]}'
         try:
@@ -485,17 +497,18 @@ def main():
     # link: no C library, no entry point; the only export is RecompGame_Init
     rsp = os.path.join(objs, 'link.rsp')
     with open(rsp, 'w') as f:
-        f.write('\n'.join('"' + obj_of(s).replace('\\', '/') + '"' for s in srcs))
+        # (full paths: the linker runs in the library's folder, run_linker)
+        f.write('\n'.join('"' + os.path.abspath(obj_of(s)).replace('\\', '/') + '"' for s in srcs))
     tmp = a.out + '.tmp'
     os.makedirs(os.path.dirname(os.path.abspath(a.out)), exist_ok=True)   # (the linker writes there)
     if a.target == 'windows':
         # (no import library: nothing links against it, the program finds RecompGame_Init itself)
         cmd, linker = tool(llvm, 'lld-link')
-        cmd += ['/dll', '/noentry', '/nodefaultlib', '/noimplib', '/out:' + tmp, '@' + rsp]
+        cmd += ['/dll', '/noentry', '/nodefaultlib', '/noimplib', '@' + os.path.abspath(rsp)]
     else:
         cmd, linker = tool(llvm, 'ld.lld')
-        cmd += ['-shared', '-z', 'defs', '-z', 'now', *LINK[a.target], '-o', tmp, '@' + rsp]
-    r = subprocess.run(cmd, executable=linker, capture_output=True, text=True)
+        cmd += ['-shared', '-z', 'defs', '-z', 'now', *LINK[a.target], '@' + os.path.abspath(rsp)]
+    r = run_linker(cmd, linker, tmp)
     if r.returncode:
         sys.exit(f'build_game_dll: link failed:\n{(r.stdout + r.stderr)[:4000]}')
     install(tmp, a.out)

@@ -363,6 +363,19 @@ def fresh_build_dir(bld, src, compiler, toolchain=None):
 CONFIGURED = 'recomparch-configure.json'   # <build folder>/: the configure command that set it up
 
 
+def output_folder(work, console):
+    """The folder CMake's project puts the finished library in (it is moved from there): beside the build
+    folder, <work>/x360-out or xbox-out. With a "%" in the name of a folder above, inside the build
+    folder instead: Ninja runs in the build folder and names what is inside it by a relative path, but
+    gives the linker the full path of anything outside, and lld can't write to a path with a "%" in a
+    folder's name (tools/build_game_dll.py run_linker says why). Not for everybody: the folder is part
+    of the configure command, and another command makes every Xbox and Xbox 360 game a player has be
+    built again whole (tools/xbox_code_inputs.py). No build ever ended well in a folder with a "%"."""
+    if '%' in work:
+        return os.path.join(work, f'{console}-build', 'out')
+    return os.path.join(work, f'{console}-out')
+
+
 def configure_again(bld, command):
     """Whether the build folder needs CMake's configure step: not when the same command already
     set it up (its CMakeCache.txt and build.ninja are there). Configuring again rewrites the game's
@@ -675,7 +688,7 @@ def main(argv=None):
     app = recipe['app_name']
     # (Linux: <program's name>_family/recomparch_x360.so, cores/x360/templates/CMakeLists.txt.in;
     # Android and Windows: <program's name>/)
-    built_dir = os.path.join(work, f'{console}-out', app if WINDOWS or android else app + '_family')
+    built_dir = os.path.join(output_folder(work, console), app if WINDOWS or android else app + '_family')
     built = os.path.join(built_dir, f'recomparch_{console}' + ('.dll' if WINDOWS else '.so'))
     print(f'build_xbox_code: {recipe["title"]} ({release["name"]}, {release["id"]}) with '
           f'{tools.get("MinGW-w64 sysroot") or ("the NDK sysroot of the kit" if android else "the system C++ library")}, '
@@ -747,7 +760,7 @@ def main(argv=None):
                 '-DCMAKE_EXE_LINKER_FLAGS=-fuse-ld=lld', '-DCMAKE_SHARED_LINKER_FLAGS=-fuse-ld=lld',
                 '-DCMAKE_MODULE_LINKER_FLAGS=-fuse-ld=lld']
         configure = [cmake, '-S', src, '-B', bld] + common + tool_args + [
-            f'-DREXSDK_PREFIX={fwd(sdk)}', f'-DRECOMP_X360_OUT_DIR={fwd(os.path.join(work, "x360-out"))}']
+            f'-DREXSDK_PREFIX={fwd(sdk)}', f'-DRECOMP_X360_OUT_DIR={fwd(output_folder(work, "x360"))}']
         if not WINDOWS and not android:
             # (ReXGlue looks for ld.lld for its Linux links: the kit's) and the library's run
             # path to the SDK's .so files, relative to where the hub will have it (games/<Name>/
@@ -835,7 +848,7 @@ def main(argv=None):
         bld = os.path.join(work, 'xbox-build')
         configure = [cmake, '-S', src, '-B', bld] + common + mingw + [
             f'-DXBOXRECOMP_DIR={fwd(toolkit)}', f'-DRECOMP_XBOX_GEN_ROOT={fwd(gen_root)}',
-            f'-DRECOMP_XBOX_OUT_DIR={fwd(os.path.join(work, "xbox-out"))}']
+            f'-DRECOMP_XBOX_OUT_DIR={fwd(output_folder(work, "xbox"))}']
         inputs = Inputs(bld=bld, gen_dir=os.path.join(gen_root, a.game, 'gen'), configure=configure,
                         source=generation_inputs(xbe, recipe_dir, toolkit, os.path.join(src, 'generate.py'), calls=False),
                         name_roots=name_roots + [(toolkit, ('tools', 'docs', 'cases', '.git'), ())], **about)

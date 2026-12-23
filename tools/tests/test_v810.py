@@ -99,6 +99,24 @@ class Flow(unittest.TestCase):
         code = flow.find_code(program([r(0x33, 5, 6), 0, r(6, 6, 0)]), [BASE])
         self.assertEqual(code.computed, [BASE + 4])
 
+    def test_goes_on_behind_halt_and_trap(self):
+        for h in (0x6800, 0x6003):  # an interrupt ends HALT, a handler comes back from TRAP
+            self.assertIn(BASE + 2, flow.find_code(program([h, BR_SELF]), [BASE]).leaders)
+
+    def test_table_ends_where_its_code_begins(self):
+        # the word behind the table would pass for one more case: it is the first case's own code
+        table = BASE + 0xC
+        case = table + 8
+        halves = movhi(0x0700, 10, 10) + [r(0x33, 10, 10), 0x000C, r(6, 10, 0), NOP]
+        halves += [case & 0xFFFF, case >> 16, (case + 4) & 0xFFFF, case >> 16, case & 0xFFFF, case >> 16, BR_SELF]
+        self.assertEqual(flow.find_code(program(halves), [BASE]).tables, {table: [case, case + 4]})
+
+    def test_r30_is_unknown_after_a_division(self):
+        for op in (0x08, 0x09, 0x0A, 0x0B):  # MUL, DIV, MULU, DIVU leave a second result there
+            halves = movhi(0x0700, 0, 30) + movea(0x0010, 30, 30) + [r(op, 2, 3), r(6, 30, 0), BR_SELF, BR_SELF, BR_SELF]
+            code = flow.find_code(program(halves), [BASE])
+            self.assertEqual(code.computed, [BASE + 0xA])
+
     def test_stops_at_the_end_of_the_program(self):
         code = flow.find_code(program([NOP, 0xA000]), [BASE])  # the second half of MOVEA doesn't exist
         self.assertEqual(sorted(code.insns), [BASE])
@@ -117,6 +135,14 @@ class Emit(unittest.TestCase):
         self.assertIn("(void)(v810_add(c, 0u, c->r[3]));", text)
         self.assertIn("c->r[4] = 0u;", text)
         self.assertNotIn("c->r[0]", text)
+
+    def test_long_code_is_split(self):
+        # the pieces meet at a place something jumps to, and each names only its own bytes
+        halves = ([NOP] * 9 + [0x95EE]) * 4 + [BR_SELF]  # four loops of ten, each closed by a BNZ
+        text, code = emit_blocks.emit_code(program(halves), [BASE], "t", max_insns=10)
+        self.assertEqual(text.count("static void t_"), 5)
+        self.assertEqual(len(code.insns), 41)
+        self.assertIn("    c->pc = 0x7000014u;\n}", text)
 
     def test_every_entry_names_its_bytes(self):
         self.assertRegex(self.emit(NOP, BR_SELF), r"\{0x7000000u, t_07000000, 0x7000000u, 4, 0x[0-9A-F]{8}u\}")
