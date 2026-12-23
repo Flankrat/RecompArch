@@ -184,7 +184,9 @@ static void Trap(ee::State& s, ee::Trap what, uint32_t) { g_done = true; s.limit
 // others, by a hash of the cycle (no period a loop could fall in step with, so a read one or more cycles off shows).
 static void Clock(void* user, uint32_t address, void* out, uint32_t size)
 {
-    const uint32_t v = (address & 0xFFFF) == 0xE020 ? 1u : (uint32_t)((ee::State*)user)->cycles * 0x9E3779B1u >> 31;
+    uint32_t h = (uint32_t)((ee::State*)user)->cycles * 0x9E3779B1u; // (mixed further: cycles a loop's length apart differ too)
+    h = (h ^ h >> 15) * 0x85EBCA77u;
+    const uint32_t v = (address & 0xFFFF) == 0xE020 ? 1u : (h ^ h >> 13) >> 31;
     std::memset(out, 0, size);
     std::memcpy(out, &v, size < 4 ? size : 4);
 }
@@ -325,6 +327,25 @@ class TranslateTest(unittest.TestCase):
         p.add(0, ins("addiu", 0, 3, imm=0x23), ins("syscall"))
         counts = self.clock_counts(p)
         self.assertTrue(all(0 < c < 60 for c in (counts[2], counts[3])), counts)   # the clock really changed what each saw
+
+    def test_condition_seen_at_its_own_time(self):
+        """bc0t and bc0fl ask whether the transfers D_PCR names are done (D_STAT): at the branch's own time, as the
+        interpreter does, not after the slot is charged too. gsKit's vsync example waits for its transfers with bc0t."""
+        p = Program()
+        p.label("start")
+        p.add(ins("addiu", 0, 12, imm=60))
+        p.label("loop")
+        p.branch("bc0t", "yes")
+        p.add(0, ins("addiu", 8, 8, imm=1))       # r8: how often bc0t said not done
+        p.label("yes")
+        p.branch("bc0fl", "no")
+        p.add(ins("addiu", 9, 9, imm=1))          # r9: bc0fl taken (its slot runs only then)
+        p.label("no")
+        p.add(ins("addiu", 12, 12, imm=-1))
+        p.branch("bne", "loop", rs=12)
+        p.add(0, ins("addiu", 0, 3, imm=0x23), ins("syscall"))
+        counts = self.clock_counts(p)
+        self.assertTrue(all(0 < c < 60 for c in (counts[0], counts[1])), counts)
 
     def clock_counts(self, p):
         """Runs p both ways with the driver's "clock" hardware: they must end the same. The counts in r8, r9, r13, r15."""

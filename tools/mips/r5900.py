@@ -231,7 +231,10 @@ def emit(insn, ctx):
 
 
 def _condition(insn, ctx):
-    if insn.word >> 26 == 0x12:   # (bc2f and friends ask whether vector unit 1 runs)
+    # Conditions that look at the rest of the machine are asked at the branch's own time, as the interpreter does, not
+    # after its slot is charged: bc2f and friends ask whether vector unit 1 runs, bc0f and friends whether the transfers
+    # named in D_PCR are done (D_STAT). gsKit's vsync example waits for its transfers with bc0t and saw them one cycle late.
+    if insn.word >> 26 in (0x10, 0x12):
         return f"EeOnTime<ee::op_{insn.op}>(*s, 0x{insn.word:08X}u, {ctx.left})"
     return _call(insn)
 
