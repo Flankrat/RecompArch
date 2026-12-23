@@ -523,6 +523,28 @@ void TestSound(const fs::path& at)
             f.c.io.HalfPicture();
         Check(f.o.size() >= 6 * 1024 && f.o[5 * 1024] == 499 && f.o[5 * 1024 + 1] == -1000, "half as loud");
     }
+    {   // A call behind one that still waits waits too, even when it alone could be answered.
+        Fresh f(at);
+        f.c.Call(f.s, 4, Sent({4700}, std::string((const char*)pairs.data(), 4700), 0));
+        for (const auto& [function, word] : {std::pair<uint32_t, uint32_t>{5, 9000}, {0x1a, 0}})
+        {
+            f.c.io.Receive(f.c.buffer, &word, 4, false);
+            f.c.Send({64, 0, 0x8000000A, 0, 0x1234, 0x7F000, 9, 0xC1, function, 4, 0x81000, 4, 1, f.s});
+        }
+        f.c.io.HalfPicture();
+        Check(f.c.io.Waits() && f.c.io.to_main.empty(), "AVAILABLE behind a WAIT_AUDIO that still waits isn't answered first");
+    }
+    {   // 8 bits, mono: unsigned, 128 is silence. 22,050 Hz mono 8 bits has a ring of 2,350 bytes that starts at 1,172: the sixth block reaches past
+        // the ring's end (into what lies behind it) and the stream begins with the seventh. (Zeros in the ring are the lowest 8-bit value, not silence.)
+        Fresh f(at);
+        Check(f.c.Call(f.s, 3, Sent({22050, 8, 1})) == 0 && f.c.Call(f.s, 0x1a, Sent({0})) == 1172 &&
+                  f.c.Call(f.s, 4, Sent({1172}, std::string(1172, (char)168), 0)) == 1172, "22,050 Hz mono 8 bits");
+        for (int n = 0; n < 5; n++)
+            f.c.io.HalfPicture();
+        const int32_t v = ((40 * 256 * 32766 >> 15) * 32766) >> 15;
+        Check(f.o.size() >= 7 * 1024 && f.o[5 * 1024 + 1022] != v && f.o[6 * 1024] == v && f.o[6 * 1024 + 1] == v && f.o[6 * 1024 + 1023] == v,
+              "8 bits: 168 is 40 above silence, on both sides, from the seventh block");
+    }
     {   // A ramp: each of the 512 output samples takes the input sample at or before its time (235 of them a block).
         Fresh f(at);
         std::vector<int16_t> ramp(2350);

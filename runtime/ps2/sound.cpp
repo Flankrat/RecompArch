@@ -56,7 +56,6 @@ int Audsrv::SetFormat(int f, int b, int c)
     ring_size = feed * 10;            // ten blocks, about 107 ms
     write_at = 0;
     read_at = (feed * 5) & ~3;        // it starts half a ring behind: what lies there is played first
-    changed_ = true;                  // the next block is made from the new format
     return 0;
 }
 int Audsrv::Available() const { return write_at <= read_at ? read_at - write_at : ring_size - (write_at - read_at); }
@@ -152,15 +151,13 @@ void Audsrv::Block(int16_t out[BLOCK * 2])
     std::memset(out, 0, sizeof(int16_t) * BLOCK * 2);
     if (!sending)
         return; // nothing goes to the chip: its input is silent
-    if (changed_)
-        now_freq_ = freq, now_bits_ = bits, now_channels_ = channels, changed_ = false;
-    const int step = Step(now_freq_, now_bits_, now_channels_);
+    const int step = Step(freq, bits, channels); // (a new format counts from the next block on, as with the module)
     if (!playing || !step)
         return;
-    const int frame = (now_bits_ / 8) * now_channels_, in = step / frame;
+    const int frame = (bits / 8) * channels, in = step / frame;
     auto byte = [&](int at) -> int { return at >= 0 && at < (int)sizeof ring_ ? ring_[at] : 0; };
     auto sample = [&](int at) -> int32_t { // one channel's sample of the stream as 16 bits
-        if (now_bits_ == 8)
+        if (bits == 8)
             return (byte(at) - 128) * 256;
         return (int16_t)(byte(at) | byte(at + 1) << 8);
     };
@@ -168,7 +165,7 @@ void Audsrv::Block(int16_t out[BLOCK * 2])
     for (int p = 0; p < BLOCK; p++)
     {
         const int at = read_at + (p * in / BLOCK) * frame; // the input sample at or before this output sample's time
-        const int32_t l = sample(at), r = now_channels_ == 2 ? sample(at + now_bits_ / 8) : l;
+        const int32_t l = sample(at), r = channels == 2 ? sample(at + bits / 8) : l;
         out[p * 2] = (int16_t)Loud(Loud(l, in_volume), MAX_VOLUME);
         out[p * 2 + 1] = (int16_t)Loud(Loud(r, in_volume), MAX_VOLUME);
     }

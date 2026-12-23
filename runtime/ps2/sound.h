@@ -47,8 +47,6 @@ public:
 private:
     int SetFormat(int f, int b, int c);
     int Step(int f, int b, int c) const; // bytes of the stream one block uses; 0: a format the module doesn't take
-    int now_freq_ = 0, now_bits_ = 0, now_channels_ = 0; // the format the next block is made from
-    bool changed_ = false;
     uint8_t ring_[20480]{};
 };
 } // namespace iop
