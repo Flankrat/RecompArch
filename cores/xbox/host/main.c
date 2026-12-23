@@ -26,6 +26,7 @@
 #include <string.h>
 
 #include "boot.h"
+#include "xk_host.h"
 
 /* the game's folder and its executable (find_game_dir) */
 static char s_game_dir[MAX_PATH];
@@ -127,6 +128,7 @@ int WINAPI WinMain(HINSTANCE hInstance, HINSTANCE hPrevInstance,
                     RX_TITLE, MB_ICONERROR);
         return 1;
     }
+    xk_host_on_end(ra_xbox_boot_icall_dump);
     return ra_xbox_boot_run(NULL);
 }
 
