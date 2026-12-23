@@ -1720,6 +1720,8 @@ list(FILTER RUNTIME_SOURCES EXCLUDE REGEX "/runtime/(retro|gameboy)/")
 list(FILTER RUNTIME_SOURCES EXCLUDE REGEX "/runtime/motion/kinect_driver/")
 # (the Saturn family is a library of its own: cmake/saturn.cmake)
 list(FILTER RUNTIME_SOURCES EXCLUDE REGEX "/runtime/saturn/")
+# (the disc image reader is a library of its own, recomp_disc: cmake/disc.cmake. Only it knows where libchdr lies)
+list(FILTER RUNTIME_SOURCES EXCLUDE REGEX "/runtime/disc/")
 # compiled into each game's library, not into the program (tools/build_game_dll.py)
 list(FILTER RUNTIME_SOURCES EXCLUDE REGEX "/(game|hot)_dll_support[.]cpp$")
 # the Wii U's system (in preparation): only in recomparch_cafe_test so far
