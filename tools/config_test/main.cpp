@@ -64,20 +64,23 @@ static void CreditsText()
                              "- **[One](https://one.example)** by Somebody\n  (MIT): used for `this`\n  and [that](https://t.example).\n\n"
                              "  | Our file | Theirs | How |\n  |---|---|---|\n  | `a.cpp` | `b.cpp` | ported |\n"
                              "- Two: only a name\r\n\n## Second\n\n| Library | Used for | Licence |\n|---|---|---|\n"
-                             "| [Three](https://three.example) by X | drawing | MIT |\n\nA paragraph.\n";
+                             "| [Three](https://three.example) by X | drawing | MIT |\n\nA paragraph with [Four\nand](https://four.example) and [Three](https://three.example).\n";
     const std::vector<CreditEntry> c = Credits_Parse(text);
-    CHECK(c.size() == 3);
-    if (c.size() != 3) return;
+    CHECK(c.size() == 5);
+    if (c.size() != 5) return;
     CHECK(c[0].section == "First" && c[0].name == "One" && c[0].url == "https://one.example");
     CHECK(c[0].text == "by Somebody (MIT): used for this and that.");
     CHECK(c[1].name == "Two" && c[1].text == "only a name" && c[1].url.empty());
-    CHECK(c[2].section == "Second" && c[2].name == "Three by X" && c[2].text == "drawing" && c[2].licence == "MIT" &&
-          c[2].url == "https://three.example");
+    // (linked further inside an entry, or in a paragraph: by name at the section's end, once each)
+    CHECK(c[2].section == "First" && c[2].name == "that" && c[2].url == "https://t.example");
+    CHECK(c[3].section == "Second" && c[3].name == "Three by X" && c[3].text == "drawing" && c[3].licence == "MIT" &&
+          c[3].url == "https://three.example");
+    CHECK(c[4].section == "Second" && c[4].name == "Four and" && c[4].url == "https://four.example");
     CHECK(Credits_Parse("").empty());
     // the real file: whoever must not be missing is there, with a link
     std::ifstream f(TEST_CREDITS_FILE, std::ios::binary);
     const std::vector<CreditEntry> real = Credits_Parse(std::string((std::istreambuf_iterator<char>(f)), {}));
-    for (const char* name : { "Dolphin", "GameTDB", "Dear ImGui", "BlackKnightRecomp" })
+    for (const char* name : { "Dolphin", "GameTDB", "Dear ImGui", "BlackKnightRecomp", "MAME", "Moira", "XenosRecomp" })
     {
         bool found = false;
         for (const CreditEntry& e : real) found |= e.name == name && !e.url.empty() && !e.text.empty();

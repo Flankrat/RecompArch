@@ -71,6 +71,7 @@ void ImGui_ImplDX11_SetSwapChainDescs(const DXGI_SWAP_CHAIN_DESC* desc_templates
 #include <fstream>
 #include <format>
 #include <thread>
+#include <utility>
 
 namespace fs = std::filesystem;
 
@@ -2823,7 +2824,8 @@ void DrawCredits(State& st)
     if (!st.creditsOpen) return;
     static std::vector<CreditEntry> entries;
     static fs::path folder;   // where CREDITS.md is: the program's folder, or the source checkout of a development build
-    if (entries.empty())
+    static bool looked = false;
+    if (!std::exchange(looked, true))
         for (const fs::path& dir : { Platform_ExeDir(), fs::path(AppInfo::kSourceDir) })
         {
             std::ifstream f(dir / "CREDITS.md", std::ios::binary);
