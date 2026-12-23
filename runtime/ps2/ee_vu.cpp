@@ -44,7 +44,9 @@ bool Ready(State& s, uint32_t i, bool to_handover)
 {
     if (!s.vu[0])
         return s.trap(s, Trap::Unimplemented, i), false;
-    vu::CatchUp(*s.vu[0], s.cycles); // (called for every coprocessor instruction: no look at the rest)
+    // The whole machine first: VIF0 may have started a program meanwhile, which this instruction must see,
+    // or stepped and compiled code read different values (how often somebody looks must make no difference).
+    CatchUp(s, *s.vu[0]);
     return !(i & 1) || WaitForVu0(s, i, to_handover);
 }
 void StartUnit(State& s, vu::Machine& m, uint32_t address) { vu::StartAt(m, address, s.cycles); }

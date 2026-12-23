@@ -192,6 +192,8 @@ void MoveFast(Machine& h, uint32_t n) // to and from the fast memory
         if (mode == 2 && stretch && !(c.stretch -= some))
             c.madr += jump * 16;
     }
+    else if (mode != 1) // without a list, QWC written as 0 while it runs ends it (as VIF1 and GIF do), no list is read
+        c.last = true;
     else if (n == TO_SPR)
     {
         const uint8_t* const tag = NextTag(h, n);
@@ -344,6 +346,13 @@ int64_t Next(const Machine& h)
     for (const vif::Unit& u : h.vif) // when a program ends nobody knows before
         if (u.inside && u.wait != vif::Wait::NOTHING && u.vu->running)
             first = std::min(first, h.now + 256);
+    // A running program of unit 1 may kick a list with SIGNAL or FINISH at any cycle, and nobody knows when before:
+    // look again at once, or a caller that follows Next sees the chip's interrupt up to a whole block (or picture) late.
+    if (h.vu[1] && h.vu[1]->running)
+        first = h.now + 1;
+    // The start of the next line, when HSINT is wanted.
+    if (!(h.imr >> 8 & CSR_HSINT))
+        first = std::min(first, (h.now / LINE_CYCLES + 1) * LINE_CYCLES);
     return std::max(first, h.now + 1);
 }
 int PendingInterrupt(const Machine& h)
@@ -473,7 +482,9 @@ void WriteWord(Machine& h, uint32_t address, uint32_t v)
             gif::Reset(h.gif, &h.chip), h.stored = 0;
         h.gif.stopped = v >> 3 & 1, gif::GoOn(h.gif, h.now);
         break;
-    case 0x10003010: h.gif.closed_by_mode = v & 1, h.gif.takes_turns = v >> 2 & 1, h.gif.changed = h.now; break;
+    case 0x10003010: // GIF_MODE; with IMT way 1's waiting lists may go now, inside way 3's open picture
+        h.gif.closed_by_mode = v & 1, h.gif.takes_turns = v >> 2 & 1, gif::GoOn(h.gif, h.now);
+        break;
     case 0x1000E000: h.d_ctrl = v, GoOn(h); break;
     case 0x1000E010: h.d_stat = (h.d_stat & ~(v & 0xFFFF)) ^ (v & 0xFFFF0000); break; // written ones clear below and turn round above
     case 0x1000E020: h.d_pcr = v; break;
@@ -495,9 +506,14 @@ void WriteChip(Machine& h, uint32_t address, uint64_t v)
     case 0x1000: // CSR: ones clear
         if (v >> 9 & 1)
         {
+            // Where each way is inside its packet belongs to the GIF, which a reset of the chip leaves alone (PCSX2's gsCSRwrite).
+            gs::Path path[3];
+            std::copy(std::begin(h.chip.path), std::end(h.chip.path), path);
             gs::ResetRegisters(h.chip);
+            std::copy(std::begin(path), std::end(path), h.chip.path);
             h.csr = 0, h.imr = 0x7F00;
             std::memset(h.chip_regs, 0, sizeof h.chip_regs);
+            gif::GoOn(h.gif, h.now); // a SIGNAL that held way 1's waiting lists up is gone with the reset
             return;
         }
         h.csr &= ~((uint32_t)v & 0x1C);

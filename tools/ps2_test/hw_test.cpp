@@ -616,6 +616,67 @@ void TestWaysMore()
         b.Put(0x12001010, 0x7D00);
         Check(b.h.i_stat & 1, "and wanted now");
     }
+    {   // review #147, 1: FINISH from a list that a running program of unit 1 kicks, seen by a caller that follows Next
+        // (as compiled code and a sleeping processor do); before, Next didn't name it and it came 100,000 cycles late
+        Bench b;
+        put(b, 0x100, Rows({{0, 0, 0x61}})), b.Put(0x12001010, 0x7D00); // FINISH, wanted
+        Words lower = {Ori(1, 0, 0x10)};
+        lower.resize(200, L_NOP), lower.push_back(Kick(1)); // (MPG takes at most 256 pairs)
+        Words w = Together({Program(lower), {Mscal(0)}});
+        while (w.size() % 4)
+            w.push_back(0);
+        b.Store(0x100000, w);
+        b.Put(ChannelAt(1) + 0x10, 0x100000), b.Put(ChannelAt(1) + 0x20, (uint32_t)w.size() / 4), b.Put(ChannelAt(1), 0x101);
+        const int64_t from = b.now;
+        while (!(b.h.i_stat & 1) && b.now < from + 200000)
+            b.now = std::min(b.now + 100000, Next(b.h)), Run(b.h, b.now);
+        Check((b.h.i_stat & 1) && b.now - from < 2000, "FINISH of a kicked list is seen when it comes: after " + std::to_string(b.now - from) + " cycles");
+    }
+    {   // review #147, 1: HSINT, when it is wanted, is named by Next
+        Bench b;
+        b.Put(0x12001010, 0x7B00);
+        Check(Next(b.h) <= (b.now / LINE_CYCLES + 1) * LINE_CYCLES, "HSINT wanted: Next looks at the next line");
+        b.now = Next(b.h), Run(b.h, b.now);
+        Check((b.h.i_stat & 1) && (b.Get(CSR) & 4), "and the interrupt is there at its start");
+    }
+    {   // review #147, 4: a reset of the chip (CSR bit 9) inside way 3's packet leaves the ways alone, as PCSX2 does
+        Bench b;
+        Words image = {4 | 0x8000, 2u << 26, 0, 0}; // four groups of a picture, two of them sent
+        image.resize(12);
+        b.Packet(image), b.Wait();
+        b.Put(CSR, 0x200);
+        b.Packet({0, 0, 0, 0, 0, 0, 0, 0}), b.Wait();
+        b.Send(1, {FLUSHA, MARK | 1});
+        Check(b.Get(VifAt(1) + 0x30) == 1 && b.Get(GIF_STAT) == 0, "the rest of the picture isn't read as tags, FLUSHA goes on");
+    }
+    {   // review #147, 4: two SIGNALs in a kicked list, then a reset instead of an answer: the rest of the list is sent
+        Bench b;
+        put(b, 0x100, Rows({{1, 1, 0x60}, {2, 2, 0x60}, {0x7A, ~0u, 0x62}}));
+        b.Send(1, Together({Program({Ori(1, 0, 0x10), Kick(1)}), {Mscal(0), FLUSH, MARK | 1}}));
+        Check(label(b) == 0 && b.Get(VifAt(1) + 0x30) == 0, "held up by the second SIGNAL");
+        b.Put(CSR, 0x200), b.Wait();
+        Check(label(b) == 0x7A && b.Get(VifAt(1) + 0x30) == 1, "after the reset the list goes on and FLUSH ends");
+    }
+    {   // review #147, 5: IMT switched on while way 1's list waits behind way 3's open picture
+        Bench b;
+        Words image = {4 | 0x8000, 2u << 26, 0, 0};
+        image.resize(12);
+        b.Packet(image), b.Wait();
+        put(b, 0x100, Label(0x7B));
+        b.Send(1, Together({Program({Ori(1, 0, 0x10), Kick(1)}), {Mscal(0)}}));
+        Check(label(b) == 0 && !b.h.gif.kicked.empty(), "way 1 waits behind the picture");
+        b.Put(GIF_MODE, 4), b.Wait();
+        Check(label(b) == 0x7B, "with IMT it goes between the picture's groups at once");
+    }
+    {   // review #147, 6: QWC written as 0 while channel 9 runs without a list: it ends, no list is read at TADR
+        Bench b;
+        b.Tag(0x1000, 1, 2), b.Store(0x1010, {0x11111111, 0x22222222, 0x33333333, 0x44444444});
+        b.Put(ChannelAt(TO_SPR) + 0x30, 0x1000), b.Put(ChannelAt(TO_SPR) + 0x10, 0x2000), b.Put(ChannelAt(TO_SPR) + 0x20, 8);
+        const uint32_t go = 0x100, none = 0; // (written straight, so that nothing moves between the two writes)
+        Write(b.h, ChannelAt(TO_SPR), &go, 4), Write(b.h, ChannelAt(TO_SPR) + 0x20, &none, 4), b.Wait();
+        Check(!(b.Get(ChannelAt(TO_SPR)) & 0x100) && b.Get(ChannelAt(TO_SPR) + 0x30) == 0x1000 && b.Get(ChannelAt(TO_SPR) + 0x80) == 0,
+              "the transfer ends; no entry is read and nothing is copied");
+    }
 }
 void TestListsMore()
 {

@@ -146,8 +146,10 @@ void TestMachine::Loop(uint32_t end_pc)
                 Fail(std::string("vector unit: ") + m.problem);
         if (!done_ && !to_main_.empty())
             Interrupts();
-        if (!done_ && (s_.cop0[COP0_STATUS] & STATUS_EIE))
-            Answer();
+        // Every interrupt that waits is answered before compiled code gets its next block (up to 100,000 cycles);
+        // the bound only stops a handler that never clears its cause from hanging the test.
+        for (int n = 0; n < 64 && !done_ && (s_.cop0[COP0_STATUS] & STATUS_EIE) && Answer(); n++)
+            ;
     }
 }
 
