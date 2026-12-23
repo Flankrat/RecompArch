@@ -272,10 +272,10 @@ static std::string Show(const SnesGsuSeen& s)
 // whole machine; its state is noted every time the memory manager lets it catch up (one instruction at most each time: one
 // costs 6 ticks or more, the chip is asked every 2). The recompiled functions then run the same program from the same start,
 // noting their state after each instruction: both lists must be the same, registers, flags, prefixes, the byte read
-// ahead and the clock, to the end (STOP).
+// ahead and the clock, to the end (STOP). Then they run again, stopped by the clock after every third state.
 static void GsuLockstep()
 {
-    size_t instructions = 0;
+    size_t instructions = 0, stops = 0;
     for (size_t p = 0; p < sizeof gsu_programs / sizeof *gsu_programs; p++)
     {
         const GsuProgram& prog = gsu_programs[p];
@@ -294,26 +294,42 @@ static void GsuLockstep()
         if (mesen.empty())
             continue;
 
-        // the same start; the chip first runs the NOP it holds from its last STOP (the interpreter's: no function enters there)
-        GsuRegs g = {};
-        memcpy(g.r, mesen[0].r, sizeof g.r);
-        g.z = mesen[0].z, g.c = mesen[0].c, g.s = mesen[0].s, g.ov = mesen[0].ov, g.buf = mesen[0].buf, g.running = 1;
-        g.cycles = mesen[0].cycles, g.limit = ~0ull;
-        g_gsu_rom = prog.rom, g_gsu_trace = &ours;
-        ours.push_back(Look(&g, g.r[15], g.buf));
-        CHECK(g.buf == 0x01, "gsu%zu: the chip didn't start with a NOP read ahead (%02X)", p, g.buf);
-        g.buf = gsu_fetch(&g, g.r[15]), g.r[15]++;
-        GsuRecord(&g, g.r[15], g.buf);
-        for (int turns = 0; g.running && turns < 100000; turns++)
+        // the same start; the chip first runs the NOP it holds from its last STOP (the interpreter's: no function enters there).
+        // Runs until STOP or until the clock reaches `limit` (functions leave before an instruction then, GSU_CHECK).
+        g_gsu_rom = prog.rom;
+        auto run = [&](uint64_t limit, std::vector<SnesGsuSeen>& trace) {
+            GsuRegs g = {};
+            memcpy(g.r, mesen[0].r, sizeof g.r);
+            g.z = mesen[0].z, g.c = mesen[0].c, g.s = mesen[0].s, g.ov = mesen[0].ov, g.buf = mesen[0].buf, g.running = 1;
+            g.cycles = mesen[0].cycles, g.limit = limit;
+            g_gsu_trace = &trace;
+            trace.push_back(Look(&g, g.r[15], g.buf));
+            CHECK(g.buf == 0x01, "gsu%zu: the chip didn't start with a NOP read ahead (%02X)", p, g.buf);
+            g.buf = gsu_fetch(&g, g.r[15]), g.r[15]++;
+            GsuRecord(&g, g.r[15], g.buf);
+            for (int turns = 0; g.running && g.cycles < g.limit && turns < 100000; turns++)
+            {
+                const GsuBlock* b = nullptr;
+                for (uint32_t i = 0; i < prog.count && !b; i++)
+                    if (prog.code[i].addr == (uint16_t)(g.r[15] - 1) && gsu_peek(&g, (uint16_t)(g.r[15] - 1)) == g.buf)
+                        b = &prog.code[i];
+                CHECK(b, "gsu%zu: no compiled code for %04X", p, g.r[15] - 1);
+                if (!b)
+                    break;
+                b->run(&g);
+            }
+            return Look(&g, g.r[15], g.buf);
+        };
+        run(~0ull, ours);
+        // Stopped by the clock between any two states: where a function leaves (GSU_CHECK, also between a taken branch and
+        // the instruction behind it, or with a prefix pending), what it leaves must be MesenCE's state at that point
+        for (size_t k = 2; k < mesen.size(); k += 3)
         {
-            const GsuBlock* b = nullptr;
-            for (uint32_t i = 0; i < prog.count && !b; i++)
-                if (prog.code[i].addr == (uint16_t)(g.r[15] - 1) && gsu_peek(&g, (uint16_t)(g.r[15] - 1)) == g.buf)
-                    b = &prog.code[i];
-            CHECK(b, "gsu%zu: no compiled code for %04X", p, g.r[15] - 1);
-            if (!b)
-                break;
-            b->run(&g);
+            std::vector<SnesGsuSeen> scrap;
+            const SnesGsuSeen left = run(mesen[k - 1].cycles + 1, scrap);
+            CHECK(Same(left, mesen[k]), "gsu%zu: stopped by the clock after state %zu, compiled code left\n  %s\n  not %s", p, k - 1,
+                  Show(left).c_str(), Show(mesen[k]).c_str());
+            stops++;
         }
         size_t k = 0;
         while (k < mesen.size() && k < ours.size() && Same(mesen[k], ours[k]))
@@ -323,8 +339,8 @@ static void GsuLockstep()
               k ? Show(mesen[k - 1]).c_str() : "-");
         instructions += ours.size() - 1;
     }
-    printf("gsu: %zu random Super FX programs, %zu instructions recompiled and run alike, state by state, as MesenCE's Gsu\n",
-           sizeof gsu_programs / sizeof *gsu_programs, instructions);
+    printf("gsu: %zu random Super FX programs, %zu instructions recompiled and run alike, state by state, as MesenCE's Gsu; "
+           "stopped by the clock at %zu places, left as MesenCE\n", sizeof gsu_programs / sizeof *gsu_programs, instructions, stops);
 }
 
 int main(int argc, char** argv)
