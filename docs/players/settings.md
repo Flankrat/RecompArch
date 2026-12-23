@@ -5,10 +5,9 @@ You don't have to change anything to play. If you want to:
 | To change it for | Go to |
 |---|---|
 | One game | Right-click the game, **Properties**, then the **Settings** tab |
-| Every game | **Options > Configuration...** |
+| Every game of a console | **Options > Settings...**, then the console's name in the list |
+| Every game | **Options > Settings...**, one of the first seven pages |
 
-<!-- Check when #78 merges: a third place, Options > Consoles, comes between these two, and the
-     GameCube, Wii, Xbox and Xbox 360 rows move there from Configuration. -->
 A game uses the settings for every game until you change something in its own Properties. Such a
 change is marked **this game**. The button beside it (**Use global**) undoes it.
 

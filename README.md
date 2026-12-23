@@ -87,7 +87,7 @@ RecompArch/
   tools/ python/ runtime/ recipes/ licenses/    what builds each game's code on your PC
   shadercache/
   config.ini                the settings for every game
-  consoles/                 a console's own settings (Options > Consoles), once some are set
+  consoles/                 a console's own settings (Options > Settings), once some are set
   games/
     Brawl/                  game/RSBE01/ (the install; game/RSBEPP/ for Project+),
                             game_code/ (its built code), nand/ (saves), mods/, gecko/,
@@ -170,7 +170,7 @@ GameCube and Wii games run inside that exe. An Xbox or Xbox 360 game runs inside
 game's process loads, so it is drawn inside the hub's window, plays its
 sound through the hub's output and is paused, reset and stopped from the hub like any other
 game. Its settings are on the hub's settings pages like any game's (for every game of the
-console in Options > Consoles, for one game in its Properties), kept under `[x360]` / `[xbox]`. Each player's PC controller is that player's
+console in Options > Settings, for one game in its Properties), kept under `[x360]` / `[xbox]`. Each player's PC controller is that player's
 Xbox controller, and Options > Controllers > Xbox Controllers maps a port to any controller or
 the keyboard, with profiles per game. Its log is `games/<Name>/RecompArch.log`.
 
@@ -290,8 +290,8 @@ parts of consoles it isn't (they are left out of the build, not only hidden). Ev
 program has the game's own picture as its icon (the disc banner, the Wii Menu icon or the
 Xbox title picture; made at build time from your installed game by `tools/game_icon.py`).
 
-Settings lie in three layers, and the nearest one wins: what every game shares is in Options >
-Configuration (`config.ini` next to the exe), what is for one console in Options > Consoles
+Settings lie in three layers, and the nearest one wins: what every game shares is on the first pages
+of Options > Settings (`config.ini` next to the exe), what is for one console on its page there
 (`consoles/<console>.ini`: gc, wii, x360, xbox), what is for one game in its Properties
 (`games/<game>/config.ini`). A value says when it is the game's or the console's own, with a
 button that puts back the one below it. The last two files hold only what differs, and there is

@@ -1304,7 +1304,7 @@ int main()
         std::ofstream(game / "config.ini") << "; game settings: only what differs from the global settings\n[Video]\nvsync = true\n"
                                               "[System]\ngame_covers = false\n";
         Config_UseLayered((hub / "config.ini").string(), (game / "config.ini").string());
-        CHECK(!g_config.gameCovers && Config_Global().gameCovers);
+        CHECK(g_config.gameCovers && Config_Global().gameCovers);   // (the program's own setting: not a game's)
         Config_ChangeGlobal([](Config& c) { c.consoleList = false; c.gameCovers = false; });
         CHECK(Config_Layered() && Config_Path() == (game / "config.ini").string() && g_config.vsync && !g_config.consoleList);
         std::string text;
@@ -1327,13 +1327,13 @@ int main()
                                                                    "game_covers = " << (global ? "false\n" : "true\n");
             Config_Switch((hub / "other.ini").string());
             Config_UseLayered((hub / "config.ini").string(), (game / "config.ini").string());
-            CHECK(g_config.gameCovers == !global);
+            CHECK(g_config.gameCovers == global);
             Config_ChangeGlobal([on = !g_config.gameCovers](Config& c) { c.gameCovers = on; });
-            CHECK(g_config.gameCovers == global && Config_Global().gameCovers == global);
+            CHECK(g_config.gameCovers == !global && Config_Global().gameCovers == !global);
             Config_Switch((hub / "config.ini").string());
-            CHECK(g_config.gameCovers == global);
+            CHECK(g_config.gameCovers == !global);
             Config_UseLayered((hub / "config.ini").string(), (game / "config.ini").string());
-            CHECK(g_config.gameCovers == global);
+            CHECK(g_config.gameCovers == !global);
             Config_Switch((hub / "config.ini").string());
         }
     }

@@ -2,6 +2,9 @@
 #pragma once
 // The settings pages (Display, Input, Audio, System, Game options) and the Mods page, drawn
 // with Dear ImGui inside the launcher / hub window.
+#include "../settings_table.h"
+
+#include <functional>
 #include <string>
 #include <vector>
 
@@ -16,6 +19,9 @@ enum class SettingsHost
 
 // The settings tabs and the help line under them.
 void SettingsUI_Draw(SettingsHost host);
+// A general page of the Settings window: its rows of settings_table.h for the global file, then more() (the
+// buttons to the windows that belong there), with the same help line.
+void SettingsUI_DrawGeneral(SettingsHost host, SettingsPage page, const std::function<void()>& more);
 // The Mods page alone, with the same help line.
 void SettingsUI_DrawMods(SettingsHost host);
 // A gamepad shortcut for switching tabs: the new index, or -1 when no button was pressed.

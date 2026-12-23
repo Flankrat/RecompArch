@@ -163,7 +163,7 @@ bool Config_SetDataIn(const std::string& path, const std::string& dataDir);
 // none, exactly as before there was this layer). The nearest wins: game, console, global. Each file
 // holds only what differs from the ones under it.
 void Config_UseLayered(const std::string& hubFile, const std::string& gameFile, const std::string& consoleFile = {});
-// The console's own settings on top of the global ones, to change them (Options > Consoles):
+// The console's own settings on top of the global ones, to change them (Options > Settings):
 // consoleFile becomes the file in use, made at the first change (its folder must be there)
 void Config_UseConsole(const std::string& hubFile, const std::string& consoleFile);
 bool Config_EditsConsole();

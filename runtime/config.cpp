@@ -911,12 +911,22 @@ bool Config_SetDataIn(const std::string& path, const std::string& dataDir)
     return ok;
 }
 
+// The program's own settings (its list, looking for updates) are the global ones whatever a game's or a
+// console's file says: v0.1.54 wrote them into the chosen game's file
+static void ProgramsOwn()
+{
+    g_config.settingsVersion = s_global.settingsVersion;
+    g_config.checkUpdates = s_global.checkUpdates;
+    g_config.gameCovers = s_global.gameCovers;
+    g_config.consoleList = s_global.consoleList;
+}
+
 // A console's file over the global settings in g_config
 static void ReadConsoles(const std::string& text, const std::string& file)
 {
     ParseInto(text, g_config, file);
     // (what belongs to the program or to one game, not to a console, whatever the file says)
-    g_config.settingsVersion = s_global.settingsVersion;
+    ProgramsOwn();
     g_config.mods = s_global.mods;
     g_config.gameOptions = s_global.gameOptions;
     g_config.dataDir = s_global.dataDir;
@@ -965,6 +975,7 @@ void Config_UseLayered(const std::string& hubFile, const std::string& gameFile, 
             if (!own.empty()) g_config.mods = std::move(own);
         }
     }
+    ProgramsOwn();
     s_settingsFile = gameFile;
     if (marked) s_ownLines = LinesOf(text, g_config);
     s_layered = true;

@@ -25,6 +25,7 @@
 #include "hub_game.h"
 #include "ui_console.h"
 #include "../game_folder.h"
+#include "../settings_table.h"
 #include "../version.h"
 #include "../platform/input.h"
 #include "../ios/usb/usb_utils.h"
@@ -40,6 +41,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <format>
+#include <functional>
 #include <map>
 #include <mutex>
 #include <set>
@@ -111,7 +113,7 @@ std::string Tagged(const char* label, SettingsHost host, bool needsRestart)
 }
 
 // In the hub settings lie in layers (config.h Config_UseLayered): the global ones, a console's
-// (Options > Consoles), a game's. After a setting that is this page's own, a mark saying so and a
+// (Options > Settings), a game's. After a setting that is this page's own, a mark saying so and a
 // button that puts back the value below it (as Dolphin shows a game's own settings in its
 // properties); after one a game takes from its console, a note that it does. True: put back.
 std::string ConsoleOfGame()
@@ -127,7 +129,7 @@ bool LayerMark(const void* id, bool own, bool belowIsConsoles)
         ImGui::SameLine();
         ImGui::TextDisabled("(from %s)", ConsoleOfGame().c_str());
         if (ImGui::IsItemHovered())
-            ImGui::SetTooltip("Set for every %s game in Options > Consoles. A change here is for this game only.", ConsoleOfGame().c_str());
+            ImGui::SetTooltip("Set for every %s game in Options > Settings. A change here is for this game only.", ConsoleOfGame().c_str());
         return false;
     }
     const bool console = Config_EditsConsole();
@@ -135,7 +137,7 @@ bool LayerMark(const void* id, bool own, bool belowIsConsoles)
     ImGui::TextColored(ImGui::GetStyleColorVec4(ImGuiCol_CheckMark), console ? "(this console)" : "(this game)");
     if (ImGui::IsItemHovered())
         ImGui::SetTooltip(console ? "Set for every game of this console; a game can still have its own in its Properties > Settings."
-                                  : "Set for this game only. What is set for its console is in Options > Consoles, for all games in Options > Configuration.");
+                                  : "Set for this game only. What is set for its console or for all games is in Options > Settings.");
     ImGui::SameLine();
     ImGui::PushID(id);
     const std::string label = belowIsConsoles ? "Use " + ConsoleOfGame() + "'s" : "Use global";
@@ -338,9 +340,39 @@ void FamilyPage(SettingsHost host, const char* page)
     if (const FamilySettingsTable* t = GameFamilyTable()) FamilyRows(host, *t, page);
 }
 
+// How big the game's own window opens
+void WindowSizeRow(SettingsHost host)
+{
+    Config& c = g_config;
+    // the size the game's own window opens at (both members change together)
+    static const int kSizes[][2] = { { 1280, 720 }, { 1600, 900 }, { 1920, 1080 }, { 2560, 1440 }, { 3840, 2160 } };
+    int shown = -1;
+    for (int i = 0; i < 5; i++)
+        if (c.windowWidth == kSizes[i][0] && c.windowHeight == kSizes[i][1]) shown = i;
+    std::string current = shown >= 0 ? std::format("{} x {}", kSizes[shown][0], kSizes[shown][1])
+                                     : std::format("{} x {} (set by hand)", c.windowWidth, c.windowHeight);
+    ImGui::SetNextItemWidth(ImGui::GetFontSize() * 14);
+    if (ImGui::BeginCombo("Window size", current.c_str()))
+    {
+        for (int i = 0; i < 5; i++)
+        {
+            std::string name = std::format("{} x {}", kSizes[i][0], kSizes[i][1]);
+            if (ImGui::Selectable(name.c_str(), i == shown) && i != shown)
+            {
+                c.windowWidth = kSizes[i][0];
+                c.windowHeight = kSizes[i][1];
+                Changed(host, false);
+            }
+            if (i == shown) ImGui::SetItemDefaultFocus();
+        }
+        ImGui::EndCombo();
+    }
+    Help("How big the game's own window is when it isn't fullscreen.");
+}
+
 // Display, as Dolphin's Graphics settings: General for every console (the game's window),
 // then how the console's games are drawn. The global settings have General only; a console's page
-// (Options > Consoles) and a game's settings both.
+// (Options > Settings) and a game's settings both.
 void DisplayGeneral(SettingsHost host)
 {
     Config& c = g_config;
@@ -359,32 +391,7 @@ void DisplayGeneral(SettingsHost host)
     Check(host, "Fullscreen", c.fullscreen, false,
           "Fills the whole screen with the game. F11 or Alt+Enter switch it while playing; with the game inside "
           "the main window, it is the main window that goes fullscreen.");
-    {
-        // the size the game's own window opens at (both members change together)
-        static const int kSizes[][2] = { { 1280, 720 }, { 1600, 900 }, { 1920, 1080 }, { 2560, 1440 }, { 3840, 2160 } };
-        int shown = -1;
-        for (int i = 0; i < 5; i++)
-            if (c.windowWidth == kSizes[i][0] && c.windowHeight == kSizes[i][1]) shown = i;
-        std::string current = shown >= 0 ? std::format("{} x {}", kSizes[shown][0], kSizes[shown][1])
-                                         : std::format("{} x {} (set by hand)", c.windowWidth, c.windowHeight);
-        ImGui::SetNextItemWidth(ImGui::GetFontSize() * 14);
-        if (ImGui::BeginCombo("Window size", current.c_str()))
-        {
-            for (int i = 0; i < 5; i++)
-            {
-                std::string name = std::format("{} x {}", kSizes[i][0], kSizes[i][1]);
-                if (ImGui::Selectable(name.c_str(), i == shown) && i != shown)
-                {
-                    c.windowWidth = kSizes[i][0];
-                    c.windowHeight = kSizes[i][1];
-                    Changed(host, false);
-                }
-                if (i == shown) ImGui::SetItemDefaultFocus();
-            }
-            ImGui::EndCombo();
-        }
-        Help("How big the game's own window is when it isn't fullscreen.");
-    }
+    WindowSizeRow(host);
     Check(host, "Auto-adjust window size", c.autoAdjustWindow, false,
           "The game's own window takes the picture's size at the internal resolution (not in the main window or fullscreen).");
     Check(host, "Keep window on top", c.keepOnTop, false,
@@ -480,7 +487,7 @@ void Stereoscopy(SettingsHost host)
 // The post-processing effect (Dolphin's Enhancements > Post-Processing Effect and its
 // configuration window) and colour correction (Dolphin's Color Correction window): both
 // change the picture while the game plays (gx/postprocess.h)
-void PostProcessing(SettingsHost host)
+void PostEffect(SettingsHost host)
 {
     Config& c = g_config;
     // the shaders to pick from, looked up once per settings window
@@ -584,8 +591,12 @@ void PostProcessing(SettingsHost host)
         }
         ImGui::Unindent();
     }
+}
 
-    // Dolphin's Color Correction window
+// Dolphin's Color Correction window
+void ColourCorrection(SettingsHost host)
+{
+    Config& c = g_config;
     if (ImGui::TreeNode("Color correction"))
     {
         Check(host, "Correct color space", c.correctColorSpace, false,
@@ -680,14 +691,9 @@ void BackendCombo(SettingsHost host)
     else GameMarkStr(host, &c.gfxBackend);
 }
 
-void DisplayGcWii(SettingsHost host)
+void AspectRows(SettingsHost host)
 {
     Config& c = g_config;
-    ImGui::SeparatorText("Backend");
-    BackendCombo(host);
-    ImGui::SeparatorText("Picture");
-    Check(host, "Widescreen (16:9)", c.widescreen, true,
-          UiWii() && !UiGameCube() ? "Same as the Wii's own 16:9 system option. Unchecked gives 4:3." : "Draws a 16:9 picture. Unchecked keeps the original 4:3.");
     // the shape the picture is shown in, apart from what the game draws (Dolphin's Aspect Ratio)
     const int aspects[] = { 0, 1, 2, 3, 4 };
     const char* aspectNames[] = { "Auto", "Force 16:9", "Force 4:3", "Stretch to window", "Custom" };
@@ -703,11 +709,11 @@ void DisplayGcWii(SettingsHost host)
         IntInput(host, "Height##aspect", c.customAspectH, 1, 1000, h);
         ImGui::Unindent();
     }
-    // (Dolphin's Widescreen Hack)
-    Check(host, "Widescreen hack", c.widescreenHack, false,
-          "With Aspect ratio Force 16:9, Stretch or Custom, a 4:3 game's 3D scenes are widened to fill "
-          "the picture, showing more at the sides, instead of being stretched. The HUD and menus still "
-          "stretch, and some games hide things at the edges they never expected to show.");
+}
+
+void CropRows(SettingsHost host)
+{
+    Config& c = g_config;
     // Dolphin's Custom Crop: the game's own pixels off each edge (overscan borders, black bars
     // some games draw), the picture keeping its pixel shape
     Check(host, "Crop", c.cropCustom, false,
@@ -722,6 +728,23 @@ void DisplayGcWii(SettingsHost host)
         IntInput(host, "Bottom##crop", c.crop[3], 0, 200, h);
         ImGui::Unindent();
     }
+}
+
+void DisplayGcWii(SettingsHost host)
+{
+    Config& c = g_config;
+    ImGui::SeparatorText("Backend");
+    BackendCombo(host);
+    ImGui::SeparatorText("Picture");
+    Check(host, "Widescreen (16:9)", c.widescreen, true,
+          UiWii() && !UiGameCube() ? "Same as the Wii's own 16:9 system option. Unchecked gives 4:3." : "Draws a 16:9 picture. Unchecked keeps the original 4:3.");
+    AspectRows(host);
+    // (Dolphin's Widescreen Hack)
+    Check(host, "Widescreen hack", c.widescreenHack, false,
+          "With Aspect ratio Force 16:9, Stretch or Custom, a 4:3 game's 3D scenes are widened to fill "
+          "the picture, showing more at the sides, instead of being stretched. The HUD and menus still "
+          "stretch, and some games hide things at the edges they never expected to show.");
+    CropRows(host);
     // only games with a frame-rate patch (game_addrs.txt FrameRateTarget) can change it;
     // shown while the game isn't known yet, and in the global settings (every game's)
     if (!ShownGameKnown() || GameAddr(GA::FrameRateTarget))
@@ -807,7 +830,8 @@ void DisplayGcWii(SettingsHost host)
           "depth of field or the HUD, effects at their original resolution). Which ones are on is picked in "
           "each game's Properties > Graphics Mods; off here, none of them is used.");
     // (Dolphin's Post-Processing Effect and Color Correction, then its Stereoscopy)
-    PostProcessing(host);
+    PostEffect(host);
+    ColourCorrection(host);
     Stereoscopy(host);
     // (Dolphin's Free Look Settings: Enable, Camera Control, Configure Controller)
     ImGui::SeparatorText("Free Look");
@@ -1014,7 +1038,7 @@ void DrawControlsPane(SettingsHost host)
     {
         ImGui::Spacing();
         ImGui::TextDisabled("Which controller each player has is in Options > Controllers; a console's buttons and keys are on its");
-        ImGui::TextDisabled("page in Options > Consoles.");
+        ImGui::TextDisabled("page in Options > Settings.");
         return;
     }
     if (ExternalGame())
@@ -1751,6 +1775,138 @@ void SettingsUI_Draw(SettingsHost host)
             }
         ImGui::EndTabBar();
     }
+    Footer();
+}
+
+namespace
+{
+// An ordinary row of the table of settings (settings_table.h), for the file in use: saved as soon as it changes
+const char kTableRow = 0;
+void TableRow(SettingsHost host, const SettingRow& row, const SettingLine& line, const char* help)
+{
+    const std::string key = line.keys.substr(0, line.keys.find(' '));
+    const std::string value = Config_Line(g_config, line.section, key);
+    const std::string label = Tagged(row.name.c_str(), host, row.restart);
+    std::string next = value;
+    ImGui::PushID(row.id.c_str());
+    switch (row.kind)
+    {
+    case SettingKind::Switch:
+        if (bool on = value == "true"; ImGui::Checkbox(label.c_str(), &on)) next = on ? "true" : "false";
+        break;
+    case SettingKind::Choice:
+    {
+        const auto choices = Setting_Choices(line);
+        // (a value set by hand that isn't in the list is shown as it stands)
+        std::string shown = value + " (set by hand)";
+        for (const auto& [v, name] : choices)
+            if (v == value) shown = name;
+        ImGui::SetNextItemWidth(ImGui::GetFontSize() * 14);
+        if (ImGui::BeginCombo(label.c_str(), shown.c_str()))
+        {
+            for (const auto& [v, name] : choices)
+            {
+                if (ImGui::Selectable(name.c_str(), v == value)) next = v;
+                if (v == value) ImGui::SetItemDefaultFocus();
+            }
+            ImGui::EndCombo();
+        }
+        break;
+    }
+    case SettingKind::Number:
+    {
+        int v = std::atoi(value.c_str());
+        ImGui::SetNextItemWidth(ImGui::GetFontSize() * 14);
+        if (ImGui::SliderInt(label.c_str(), &v, (int)line.low, (int)line.high, "%d%%", ImGuiSliderFlags_AlwaysClamp)) next = std::to_string(v);
+        break;
+    }
+    case SettingKind::Text:
+    case SettingKind::Special: break;
+    }
+    Help(help);
+    if (next != value && Config_SetLine(line.section, key, next)) Changed(host, row.restart);
+    if (LayerMark(&kTableRow, Config_LineIsOwn(line.section, key), Config_LineBelowIsConsoles(line.section, key)))
+    {
+        Config_ResetLine(line.section, key);
+        Changed(host, row.restart);
+    }
+    ImGui::PopID();
+}
+
+// "GameCube and Wii": the consoles of a line this program has
+std::string ConsolesOf(const SettingLine& line)
+{
+    std::vector<std::string> names;
+    for (size_t i = 0; i < Consoles_Count(); i++)
+        if ((" " + line.consoles + " ").find(std::string(" ") + Consoles_At(i).id + " ") != std::string::npos) names.push_back(Consoles_At(i).name);
+    std::string out;
+    for (size_t i = 0; i < names.size(); i++) out += (i == 0 ? "" : i + 1 == names.size() ? " and " : ", ") + names[i];
+    return out;
+}
+
+// A row of a general page. One several consoles have sets the general value here, which a console's page or
+// a game can replace.
+void GeneralRow(SettingsHost host, const SettingRow& row)
+{
+    const SettingLine& line = row.lines.front();
+    std::string help = row.help;
+    if (row.page == SettingsPage::Shared)
+    {
+        help += "\nFor " + ConsolesOf(line) + ".";
+        for (size_t i = 1; i < row.lines.size(); i++)
+            if (const std::string other = ConsolesOf(row.lines[i]); !other.empty()) help += " " + other + " has its own, on its page.";
+    }
+    if (row.id == "window_size") WindowSizeRow(host);
+    else if (row.id == "aspect_ratio") AspectRows(host);
+    else if (row.id == "cut_edges") CropRows(host);
+    else if (row.id == "post_processing") PostEffect(host);
+    else if (row.id == "graphics_api") BackendCombo(host);
+#ifndef _WIN32
+    else if (row.id == "render_to_main")
+    {
+        ImGui::BeginDisabled();
+        bool own = false;
+        ImGui::Checkbox(row.name.c_str(), &own);
+        ImGui::EndDisabled();
+        Help("Not on Linux yet: the game opens a window of its own.");
+    }
+#endif
+    else
+    {
+        const bool off = row.id == "rumble_strength" && !g_config.rumble;
+        ImGui::BeginDisabled(off);
+        TableRow(host, row, line, help.c_str());
+        ImGui::EndDisabled();
+    }
+}
+
+SettingsPage s_generalPage = SettingsPage::Window;
+const std::function<void()>* s_generalMore = nullptr;
+
+void DrawGeneralPage(SettingsHost host)
+{
+    std::string heading;
+    for (const SettingRow& row : Settings_Rows())
+    {
+        // (motion from other programs is set where its servers are: Controllers)
+        if (row.page != s_generalPage || row.advanced) continue;
+        if (row.page == SettingsPage::Shared && ConsolesOf(row.lines.front()).empty()) continue;   // (a program without these consoles)
+        if (row.heading != heading) ImGui::SeparatorText(row.heading.c_str());
+        heading = row.heading;
+        GeneralRow(host, row);
+    }
+    ImGui::Spacing();
+    if (*s_generalMore) (*s_generalMore)();
+}
+}   // namespace
+
+void SettingsUI_DrawGeneral(SettingsHost host, SettingsPage page, const std::function<void()>& more)
+{
+    s_hoverHelp = nullptr;
+    s_generalPage = page;
+    s_generalMore = &more;
+    Page(host, DrawGeneralPage);
+    s_generalMore = nullptr;
     Footer();
 }
 

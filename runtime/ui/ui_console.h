@@ -12,10 +12,10 @@
 
 #include <cstring>
 
-// The hub's Options > Configuration (the global settings) is being drawn: only what every console
+// The hub's Options > Settings (the global settings) is being drawn: only what every console
 // shares is shown; no game is the chosen one
 inline bool g_uiAllConsoles = false;
-// A console's page in Options > Consoles is being drawn (its id, "gc"): that console's settings, as
+// A console's page in Options > Settings is being drawn (its id, "gc"): that console's settings, as
 // for a game of it but with no game chosen; nullptr: not
 inline const char* g_uiConsole = nullptr;
 

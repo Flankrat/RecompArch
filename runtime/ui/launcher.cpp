@@ -235,8 +235,10 @@ struct State
     bool buildAllChecking = false, buildAllChecked = false;
     std::map<std::string, int> buildAllChangedFiles;   // their checks: release ID -> code files that changed
     std::string buildAllError;
-    bool configOpen = false;               // Options > Configuration (the global settings) is open
-    bool consolesOpen = false;             // Options > Consoles (each console's settings) is open ...
+    // Options > Settings, one window: open on a general page (the global settings), or on a console's
+    bool configOpen = false;
+    SettingsPage settingsPage = SettingsPage::Window;   // ... on this one
+    bool consolesOpen = false;             // (its settings) ...
     std::string consolePage;               // ... at this console (its id; "": the first)
     bool controllersOpen = false;          // Options > Controllers is open
     GameListView view = GameListView::List;
@@ -1680,8 +1682,8 @@ void DrawHome(State& st, bool& play, const std::string& isoPath)
         ImGui::TextDisabled("The game plays in a window of its own; this one stays open for its settings.");
     ImGui::PopTextWrapPos();
 }
-void OpenConfiguration(State& st);   // (Options > Configuration, further down)
-void OpenConsoles(State& st, const std::string& console);   // (Options > Consoles, further down)
+void OpenConfiguration(State& st);   // (Options > Settings, further down)
+void OpenConsoles(State& st, const std::string& console);   // (Options > Settings, further down)
 
 // Fullscreen for the game: inside this window, this window goes fullscreen (the game is told,
 // so its own F11 toggles from there); in its own window, that one does
@@ -1902,9 +1904,8 @@ void DrawMenuBar(State& st, bool& play, const std::string& isoPath, bool hub)
     (void)play;
     if (hub && Menu("Options"))
     {
-        // the global settings (a game's Properties > Settings changes it alone)
-        if (ImGui::MenuItem("Configuration...")) OpenConfiguration(st);
-        if (ImGui::MenuItem("Consoles...")) OpenConsoles(st, "");
+        // the global settings and each console's (a game's Properties > Settings changes it alone)
+        if (ImGui::MenuItem("Settings...")) OpenConfiguration(st);
         if (ImGui::MenuItem("Controllers...")) st.controllersOpen = true;
         if (ImGui::MenuItem("Hotkey Settings...")) ControllersUI_OpenHotkeys();
         // (Dolphin's Options > Free Look Settings: the camera's controls; on / off and its
@@ -2585,7 +2586,7 @@ void DrawDetails(State& st, bool& play, const std::string& isoPath, const char* 
             {
                 ImGui::PushStyleColor(ImGuiCol_Text, ImGui::GetStyleColorVec4(ImGuiCol_TextDisabled));
                 ImGui::TextWrapped("This game's settings: a change here is for this game only (marked \"this game\"). Settings "
-                                   "for every game of its console are in Options > Consoles, for all games in Options > Configuration.");
+                                   "for every game of its console, or for all games, are in Options > Settings.");
                 ImGui::PopStyleColor();
             }
             SettingsUI_Draw(HostFor(st, false));
@@ -2609,7 +2610,7 @@ void DrawDetails(State& st, bool& play, const std::string& isoPath, const char* 
     }
 }
 
-// Options > Configuration: the global settings, every game's unless its Properties > Settings
+// Options > Settings, a general page: the global settings, every game's unless its console's page or its Properties > Settings
 // set something else for it (config.h Config_UseLayered). While it is open the settings in use
 // are the global file itself; closing it goes back to the chosen game's (Check).
 void OpenConfiguration(State& st)
@@ -2634,70 +2635,117 @@ ImVec2 SettingsWindowSize(float shareX, float shareY)
     return ImVec2(std::max(all.x * shareX, std::min(all.x * 0.97f, em * 38)), std::max(all.y * shareY, std::min(all.y * 0.97f, em * 28)));
 }
 
-void DrawConfiguration(State& st)
+// The name of the page shown, large, above it
+void PageTitle(const char* name)
 {
-    if (!st.configOpen) return;
-    // (picking a game in the list puts its settings in use: back to the global ones)
-    Config_Switch((Platform_UserDir() / "config.ini").string());
-    // (sized from the main viewport the first time it opens)
-    const ImGuiViewport* vp = ImGui::GetMainViewport();
-    ImGui::SetNextWindowSize(SettingsWindowSize(0.72f, 0.85f), ImGuiCond_Appearing);
-    ImGui::SetNextWindowPos(ImVec2(vp->Pos.x + vp->Size.x * 0.5f, vp->Pos.y + vp->Size.y * 0.5f), ImGuiCond_Appearing,
-                            ImVec2(0.5f, 0.5f));
-    ImGui::SetNextWindowBgAlpha(1.0f);
-    bool open = true, toConsoles = false;
-    if (ImGui::Begin("Configuration###config", &open, ImGuiWindowFlags_NoSavedSettings | ImGuiWindowFlags_NoCollapse))
-    {
-        ImGui::PushStyleColor(ImGuiCol_Text, ImGui::GetStyleColorVec4(ImGuiCol_TextDisabled));
-        ImGui::TextWrapped("Global settings: every game uses these unless its console's page (Options > Consoles) or its own "
-                           "Properties > Settings change them.");
-        ImGui::PopStyleColor();
-        // where the games are (Dolphin keeps its game paths in its configuration too)
-        if (ImGui::Button("Game folders...")) st.foldersOpen = true;
-        // where the consoles' own settings went (their tabs were here until there were too many)
-        std::string names;
-        for (size_t i = 0; i < Consoles_Count(); i++) names += (i ? ", " : "") + std::string(Consoles_At(i).name);
-        ImGui::SameLine();
-        if (ImGui::Button("Consoles...")) toConsoles = true;
-        ImGui::PushStyleColor(ImGuiCol_Text, ImGui::GetStyleColorVec4(ImGuiCol_TextDisabled));
-        ImGui::TextWrapped("Settings of one console (%s): on its own page.", names.c_str());
-        ImGui::PopStyleColor();
+    ImGui::PushFont(nullptr, ImGui::GetStyle().FontSizeBase * 1.6f);
+    ImGui::TextColored(ImGui::GetStyleColorVec4(ImGuiCol_CheckMark), "%s", name);
+    ImGui::PopFont();
+}
 
-        ImGui::Spacing();
-        // what every console's games share (ui_console.h)
-        g_uiAllConsoles = true;
-        SettingsUI_Draw(HostFor(st, true));
-        g_uiAllConsoles = false;
-    }
-    ImGui::End();
-    if (toConsoles)
+// A console's page: what it has here, the key file it may need, and its settings, which lie between the
+// global ones and a game's own (config.h Config_UseConsole)
+void DrawConsolePage(State& st, const ConsoleInfo& c, bool& toControllers)
+{
+    int games = 0, ready = 0;
+    for (const GameListEntry& e : st.list)
+        if (e.console == c.name)
+        {
+            games++;
+            ready += e.ready;
+        }
+    ImGui::PushStyleColor(ImGuiCol_Text, ImGui::GetStyleColorVec4(ImGuiCol_TextDisabled));
+    ImGui::TextWrapped("%d game%s, %d ready to play. Installs from %s.", games, games == 1 ? "" : "s", ready, c.files);
+    ImGui::PopStyleColor();
+    if (c.needsKey && PlayerKey_Supported())
     {
-        OpenConsoles(st, "");
-        return;
+        const PlayerKeyInfo& key = PlayerKey_Info(c.key);
+        // (looked up when the page or the key changes, not every frame)
+        static std::string keyOf;
+        static bool have = false;
+        static double lookedAt = -1;
+        if (keyOf != c.id || ImGui::GetTime() - lookedAt > 1)
+        {
+            keyOf = c.id;
+            have = PlayerKey_Have(c.key);
+            lookedAt = ImGui::GetTime();
+        }
+        ImGui::AlignTextToFramePadding();
+        if (have) ImGui::TextColored(ImVec4(0.45f, 0.80f, 0.40f, 1), "%s: in place", key.name);
+        else
+        {
+            ImGui::TextColored(ImVec4(0.95f, 0.75f, 0.30f, 1), "%s: not given", key.name);
+            if (ImGui::IsItemHovered()) ImGui::SetTooltip("Only games that are encrypted need it. It is asked for once, when you install one.");
+            ImGui::SameLine();
+            if (ImGui::Button("Give it now..."))
+            {
+                st.keyWhich = c.key;
+                st.keyImage.clear();
+                st.keyNoGame = true;
+                st.keyMsg.clear();
+                st.keyOpen = true;
+            }
+        }
+        ImGui::SameLine();
     }
-    if (!open)
+    if (ImGui::Button("Controllers...")) toControllers = true;
+    ImGui::PushStyleColor(ImGuiCol_Text, ImGui::GetStyleColorVec4(ImGuiCol_TextDisabled));
+    ImGui::TextWrapped("For every %s game, unless its own Properties > Settings change them. What isn't marked \"this console\" "
+                       "is the global setting.", c.name);
+    ImGui::PopStyleColor();
+    g_uiConsole = c.id;
+    SettingsUI_Draw(HostFor(st, true));
+    g_uiConsole = nullptr;
+}
+
+// The windows that belong to a general page, as buttons under its rows
+void DrawPageButtons(State& st, bool& toControllers)
+{
+    switch (st.settingsPage)
     {
-        st.configOpen = false;
-        // back to the chosen game's settings (its own on top of the global ones); not while
-        // Options > Controllers, which edits the global ones too, is still open
-        if (!st.controllersOpen) Check(st);
+    case SettingsPage::Playing:
+        if (ImGui::Button("RetroAchievements...")) st.achievementsOpen = true;
+        if (ImGui::Button("Save Manager...")) OpenSaveManager(st);
+        break;
+    case SettingsPage::Controllers:
+        if (ImGui::Button("Controllers...")) toControllers = true;
+        if (ImGui::Button("Hotkeys...")) ControllersUI_OpenHotkeys();
+        if (ImGui::Button("Free Look controls...")) ControllersUI_OpenFreeLook();
+        break;
+    case SettingsPage::Games:
+        if (ImGui::Button("Game folders...")) st.foldersOpen = true;
+        break;
+    case SettingsPage::Program:
+        if (ImGui::Button("Reports...")) st.reportsOpen = true;
+        if (ImGui::Button("Credits...")) st.creditsOpen = true;
+        break;
+    default: break;
     }
 }
 
-// Options > Consoles: a page per console, chosen from a list (a tab each would run out of the window with
-// many consoles): what it has here, the key file it may need, and its settings, which lie between the
-// global ones and a game's own (config.h Config_UseConsole).
-void DrawConsoles(State& st)
+// Options > Settings: on the left the general pages, then the consoles by name; on the right the page.
+// The general pages edit the global file, a console's page its own. In a narrow window the list is a
+// drop-down.
+void DrawSettings(State& st)
 {
-    if (!st.consolesOpen || !Consoles_Count()) return;
-    const ConsoleInfo* c = Console_Find(st.consolePage);
-    if (!c) c = &Consoles_At(0);
-    st.consolePage = c->id;
-    const fs::path file = GameFolder_ConsoleSettings(c->id);
+    if (!st.configOpen && !st.consolesOpen) return;
+    const ConsoleInfo* c = nullptr;   // the console whose page is shown (nullptr: a general page)
+    if (st.consolesOpen && Consoles_Count())
+    {
+        c = Console_Find(st.consolePage);
+        if (!c) c = &Consoles_At(0);
+        st.consolePage = c->id;
+    }
     // (every frame: picking a game in the list puts its settings in use)
-    std::error_code ec;
-    if (Config_Path() != file.string()) fs::create_directories(file.parent_path(), ec);
-    Config_UseConsole((Platform_UserDir() / "config.ini").string(), file.string());
+    const std::string global = (Platform_UserDir() / "config.ini").string();
+    if (c)
+    {
+        const fs::path file = GameFolder_ConsoleSettings(c->id);
+        std::error_code ec;
+        if (Config_Path() != file.string()) fs::create_directories(file.parent_path(), ec);
+        Config_UseConsole(global, file.string());
+    }
+    else Config_Switch(global);
 
     const ImGuiViewport* vp = ImGui::GetMainViewport();
     ImGui::SetNextWindowSize(SettingsWindowSize(0.76f, 0.88f), ImGuiCond_Appearing);
@@ -2705,17 +2753,22 @@ void DrawConsoles(State& st)
                             ImVec2(0.5f, 0.5f));
     ImGui::SetNextWindowBgAlpha(1.0f);
     bool open = true, toControllers = false;
-    if (ImGui::Begin("Consoles###consoles", &open, ImGuiWindowFlags_NoSavedSettings | ImGuiWindowFlags_NoCollapse))
+    int toPage = -1;                        // picked in the list: shown from the next frame on
+    const ConsoleInfo* toConsole = nullptr;
+    if (ImGui::Begin("Settings###settings", &open, ImGuiWindowFlags_NoSavedSettings | ImGuiWindowFlags_NoCollapse))
     {
         auto rows = [&] {
+            for (int i = 0; i < (int)SettingsPage::Console; i++)
+                if (ImGui::Selectable(SettingsPage_Name((SettingsPage)i), !c && st.settingsPage == (SettingsPage)i)) toPage = i;
+            if (Consoles_Count()) ImGui::SeparatorText("Consoles");
             for (size_t i = 0; i < Consoles_Count(); i++)
-                if (ImGui::Selectable(Consoles_At(i).name, &Consoles_At(i) == c)) st.consolePage = Consoles_At(i).id;   // (drawn next frame)
+                if (ImGui::Selectable(Consoles_At(i).name, &Consoles_At(i) == c)) toConsole = &Consoles_At(i);
         };
-        if (ImGui::GetContentRegionAvail().x < ImGui::GetFontSize() * 32)
+        const char* title = c ? c->name : SettingsPage_Name(st.settingsPage);
+        if (ImGui::GetContentRegionAvail().x < ImGui::GetFontSize() * 36)
         {
-            // (a narrow window: the page needs the width, so the list is a drop-down)
             ImGui::SetNextItemWidth(-1);
-            if (ImGui::BeginCombo("##console", c->name, ImGuiComboFlags_HeightLarge))
+            if (ImGui::BeginCombo("##page", title, ImGuiComboFlags_HeightLargest))
             {
                 rows();
                 ImGui::EndCombo();
@@ -2723,70 +2776,45 @@ void DrawConsoles(State& st)
         }
         else
         {
-            ImGui::BeginChild("list", ImVec2(ImGui::GetFontSize() * 11.5f, 0), ImGuiChildFlags_Borders | ImGuiChildFlags_NavFlattened);
+            ImGui::BeginChild("list", ImVec2(ImGui::GetFontSize() * 13, 0), ImGuiChildFlags_Borders | ImGuiChildFlags_NavFlattened);
             rows();
             ImGui::EndChild();
             ImGui::SameLine();
         }
-        ImGui::BeginChild("page", ImVec2(0, 0), ImGuiChildFlags_NavFlattened);
-        ImGui::PushFont(nullptr, ImGui::GetStyle().FontSizeBase * 1.6f);
-        ImGui::TextColored(ImGui::GetStyleColorVec4(ImGuiCol_CheckMark), "%s", c->name);
-        ImGui::PopFont();
-        int games = 0, ready = 0;
-        for (const GameListEntry& e : st.list)
-            if (e.console == c->name)
-            {
-                games++;
-                ready += e.ready;
-            }
-        ImGui::PushStyleColor(ImGuiCol_Text, ImGui::GetStyleColorVec4(ImGuiCol_TextDisabled));
-        ImGui::TextWrapped("%d game%s, %d ready to play. Installs from %s.", games, games == 1 ? "" : "s", ready, c->files);
-        ImGui::PopStyleColor();
-        if (c->needsKey && PlayerKey_Supported())
+        // (a page of its own for each, so that none starts scrolled down where another was left)
+        ImGui::BeginChild(c ? c->id : title, ImVec2(0, 0), ImGuiChildFlags_NavFlattened);
+        PageTitle(title);
+        if (c) DrawConsolePage(st, *c, toControllers);
+        else
         {
-            const PlayerKeyInfo& key = PlayerKey_Info(c->key);
-            // (looked up when the page or the key changes, not every frame)
-            static std::string keyOf;
-            static bool have = false;
-            static double lookedAt = -1;
-            if (keyOf != c->id || ImGui::GetTime() - lookedAt > 1)
+            if (st.settingsPage == SettingsPage::Shared)
             {
-                keyOf = c->id;
-                have = PlayerKey_Have(c->key);
-                lookedAt = ImGui::GetTime();
+                ImGui::PushStyleColor(ImGuiCol_Text, ImGui::GetStyleColorVec4(ImGuiCol_TextDisabled));
+                ImGui::TextWrapped("For every console that can do it, unless its own page here or a game's Properties > Settings says something else.");
+                ImGui::PopStyleColor();
             }
-            ImGui::AlignTextToFramePadding();
-            if (have) ImGui::TextColored(ImVec4(0.45f, 0.80f, 0.40f, 1), "%s: in place", key.name);
-            else
-            {
-                ImGui::TextColored(ImVec4(0.95f, 0.75f, 0.30f, 1), "%s: not given", key.name);
-                if (ImGui::IsItemHovered()) ImGui::SetTooltip("Only games that are encrypted need it. It is asked for once, when you install one.");
-                ImGui::SameLine();
-                if (ImGui::Button("Give it now..."))
-                {
-                    st.keyWhich = c->key;
-                    st.keyImage.clear();
-                    st.keyNoGame = true;
-                    st.keyMsg.clear();
-                    st.keyOpen = true;
-                }
-            }
-            ImGui::SameLine();
+            g_uiAllConsoles = true;
+            SettingsUI_DrawGeneral(HostFor(st, true), st.settingsPage, [&] { DrawPageButtons(st, toControllers); });
+            g_uiAllConsoles = false;
         }
-        if (ImGui::Button("Controllers...")) toControllers = true;
-        ImGui::PushStyleColor(ImGuiCol_Text, ImGui::GetStyleColorVec4(ImGuiCol_TextDisabled));
-        ImGui::TextWrapped("For every %s game, unless its own Properties > Settings change them. What isn't marked \"this console\" "
-                           "is the global setting.", c->name);
-        ImGui::PopStyleColor();
-        g_uiConsole = c->id;
-        SettingsUI_Draw(HostFor(st, true));
-        g_uiConsole = nullptr;
         ImGui::EndChild();
     }
     ImGui::End();
-    if (toControllers || !open) st.consolesOpen = false;
-    if (toControllers) st.controllersOpen = true;
-    else if (!open) Check(st);   // back to the chosen game's settings
+    if (toControllers || !open)
+    {
+        st.configOpen = st.consolesOpen = false;
+        if (toControllers) st.controllersOpen = true;
+        // back to the chosen game's settings (its own on top of the others); not while Options >
+        // Controllers, which edits the global ones too, is still open
+        else if (!st.controllersOpen) Check(st);
+    }
+    else if (toConsole) OpenConsoles(st, toConsole->id);
+    else if (toPage >= 0)
+    {
+        st.settingsPage = (SettingsPage)toPage;
+        st.consolesOpen = false;
+        st.configOpen = true;
+    }
 }
 
 // The chosen game's Properties window (the hub), like Dolphin's: everything about it that the
@@ -3603,9 +3631,15 @@ bool Launcher_Run(std::string& dataDir, const std::string& isoPath, const fs::pa
     if (getenv("RECOMP_UI_PROPS")) st.propsOpen = true;
     // test aid: RECOMP_UI_CREDITS=1 opens Help > Credits
     if (getenv("RECOMP_UI_CREDITS")) st.creditsOpen = true;
-    // test aid: RECOMP_UI_CONFIG=1 opens Options > Configuration
+    // test aid: RECOMP_UI_CONFIG=1 opens Options > Settings
     if (getenv("RECOMP_UI_CONFIG")) OpenConfiguration(st);
-    // test aid: RECOMP_UI_CONSOLES=<id> opens Options > Consoles at that console
+    // (RECOMP_UI_SETTINGS=<0 to 6>: at that general page, settings_table.h SettingsPage)
+    if (const char* c = getenv("RECOMP_UI_SETTINGS"))
+    {
+        OpenConfiguration(st);
+        st.settingsPage = (SettingsPage)std::clamp(atoi(c), 0, (int)SettingsPage::Console - 1);
+    }
+    // test aid: RECOMP_UI_CONSOLES=<id> opens Options > Settings at that console
     if (const char* c = getenv("RECOMP_UI_CONSOLES")) OpenConsoles(st, c);
     // test aid: RECOMP_UI_SAVEMGR=gc|wii opens Tools > Save Manager at that console's tab
     if (getenv("RECOMP_UI_SAVEMGR")) OpenSaveManager(st);
@@ -3921,10 +3955,9 @@ bool Launcher_Run(std::string& dataDir, const std::string& isoPath, const fs::pa
             DrawFoundGames(st);
             DrawBuildAll(st);
             AchievementsUI_Draw(st.achievementsOpen);
-            DrawConfiguration(st);
-            DrawConsoles(st);
+            DrawSettings(st);
             // Options > Controllers sets every game's controllers, so it edits the global
-            // settings, as Options > Configuration does (and as Dolphin's controller settings
+            // settings, as Options > Settings does (and as Dolphin's controller settings
             // are global). Before, it edited the settings in use, which in the hub are the
             // chosen game's own: a port set there was saved in that game's config.ini only, and
             // every other game (and that one, once the setting was cleared) was back on Auto.
