@@ -21,6 +21,7 @@
 /* xboxrecomp runtime headers */
 #include <xbox/xboxrecomp.h>
 #include "boot.h"
+#include "xk_seam.h"
 
 
 /*
@@ -88,6 +89,7 @@ static DWORD WINAPI icall_dump_thread(LPVOID unused)
     for (;;) {
         Sleep(10000);
         icall_dump();
+        xk_seam_calls();   /* (says nothing unless RECOMP_XBOX_KERNEL_COUNT=1) */
     }
 }
 #endif
@@ -562,7 +564,9 @@ int ra_xbox_boot_run(const char *save_dir)
 
     /* Step 5: Initialize kernel bridge (thunk table in Xbox memory) */
     printf("Initializing kernel bridge...\n");
+    xk_seam_install();   /* which kernel functions are RecompArch's own (kernel/xk_seam.h) */
     xbox_kernel_bridge_init();
+    xk_seam_report();
 
     /* Step 6: Initialize stack */
     g_esp = XBOX_STACK_TOP;

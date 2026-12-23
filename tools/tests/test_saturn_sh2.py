@@ -36,6 +36,34 @@ class ReadTest(unittest.TestCase):
         image = S.read_program(words(0x000B, 0x0009))
         self.assertEqual((image.entries, image.read(BASE, 4), image.read(BASE + 4, 2)), ([BASE], 0x000B0009, None))
 
+    def test_the_first_program_of_a_disc(self):
+        def record(name, sector, size, folder=False):
+            r = bytearray((34 + len(name)) & ~1)
+            r[0] = len(r)
+            r[2:6], r[10:14] = struct.pack('<I', sector), struct.pack('<I', size)
+            r[25], r[32] = 2 * folder, len(name)
+            r[33:33 + len(name)] = name
+            return bytes(r)
+        code = words(0x000B, 0x0009)
+        disc = bytearray(24 * 2048)
+        disc[0:16] = b'SEGA SEGASATURN '
+        disc[0xF0:0xF4] = struct.pack('>I', 0x06010000)
+        disc[16 * 2048:16 * 2048 + 7] = b'\1CD001\1'
+        disc[16 * 2048 + 156:16 * 2048 + 190] = record(b'\0', 20, 2048, True)
+        listing = record(b'\0', 20, 2048, True) + record(b'\1', 20, 2048, True) + record(b'ZZ;1', 21, len(code)) + record(b'A;1', 22, 9)
+        disc[20 * 2048:20 * 2048 + len(listing)] = listing
+        disc[21 * 2048:21 * 2048 + len(code)] = code
+        with tempfile.TemporaryDirectory() as folder:
+            path = os.path.join(folder, 'disc.iso')
+            with open(path, 'wb') as f:
+                f.write(disc)
+            image = S.read_disc(path)
+            self.assertEqual((image.entries, image.read(0x06010000, 4), image.read(0x06010004, 2)), ([0x06010000], 0x000B0009, None))
+            with open(path, 'wb') as f:
+                f.write(b'X' + disc[1:])
+            with self.assertRaisesRegex(ValueError, 'not a Saturn disc'):
+                S.read_disc(path)
+
     def test_another_consoles_elf(self):
         elf = bytearray(52)
         elf[:6] = b'\x7fELF\x01\x01'

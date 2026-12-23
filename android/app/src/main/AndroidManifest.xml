@@ -38,7 +38,7 @@
             android:name=".MainActivity"
             android:exported="true"
             android:launchMode="singleTop"
-            android:configChanges="orientation|screenSize|screenLayout|keyboardHidden">
+            android:configChanges="orientation|screenSize|smallestScreenSize|screenLayout|keyboard|keyboardHidden|navigation">
             <intent-filter>
                 <action android:name="android.intent.action.MAIN" />
                 <category android:name="android.intent.category.LAUNCHER" />
@@ -47,6 +47,16 @@
 
         <activity
             android:name=".SettingsActivity"
+            android:exported="false" />
+        <!-- each console's page, what is in a folder the player added, and the credits -->
+        <activity
+            android:name=".ConsolesActivity"
+            android:exported="false" />
+        <activity
+            android:name=".FoundGamesActivity"
+            android:exported="false" />
+        <activity
+            android:name=".CreditsActivity"
             android:exported="false" />
         <activity
             android:name=".ControllersActivity"

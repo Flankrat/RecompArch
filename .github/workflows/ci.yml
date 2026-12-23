@@ -246,6 +246,8 @@ jobs:
         run: out/recomparch_saturn_test
       - name: recomparch_saturn_machine_test
         run: out/recomparch_saturn_machine_test
+      - name: recomparch_saturn_disc_test
+        run: out/recomparch_saturn_disc_test
       # with the pinned LLVM's clang++, as for the game code library above: the clang++ first on the
       # Windows runner's PATH is older than the Visual Studio C++ library accepts (STL1000)
       - name: Saturn, compiled SH-2 code against the interpreter
@@ -303,6 +305,9 @@ jobs:
       - name: recomparch_gb_test
         run: out/recomparch_gb_test --instructions 200000
 
+      - name: recomparch_gba_test
+        run: out/recomparch_gba_test --instructions 200000 --keys
+
       - name: recomparch_gb_family_test
         run: out/recomparch_gb_family_test
 
@@ -324,6 +329,22 @@ jobs:
       - name: recomparch_z80_test
         run: out/recomparch_z80_test
 
+      - name: recomparch_spc700_test
+        run: out/recomparch_spc700_test
+
+      - name: recomparch_w65816_test
+        run: out/recomparch_w65816_test
+
+      - name: recomparch_snes_test
+        run: out/recomparch_snes_test
+      - name: recomparch_snes_machine_test
+        run: out/recomparch_snes_machine_test
+
+      - name: recomparch_smooth4_test
+        run: out/recomparch_smooth4_test
+      - name: recomparch_snes_boot_test
+        run: out/recomparch_snes_boot_test
+
       - name: recomparch_sega_test
         run: out/recomparch_sega_test
 
@@ -332,6 +353,8 @@ jobs:
 
       - name: recomparch_nes_test
         run: out/recomparch_nes_test
+      - name: recomparch_nes_machine_test
+        run: out/recomparch_nes_machine_test
 
       - name: recomparch_v30mz_test
         run: out/recomparch_v30mz_test

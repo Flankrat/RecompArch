@@ -65,6 +65,9 @@ struct m68k_context
     void* int_ack_handler;
     sync_fun* sync_components;
     uint8_t* block_state; /* per recompiled function: 0 not looked at yet, 1 fits memory, 2 doesn't */
+    uint8_t* covered;     /* one bit per word of the cartridge: a function holds it */
+    uint8_t in_missed;    /* the last instruction was interpreted and no function holds it */
+    uint8_t jumped;       /* it was a jump or call through a register */
 
     uint16_t* mem_pointers[12];
     void* read16_data[256];

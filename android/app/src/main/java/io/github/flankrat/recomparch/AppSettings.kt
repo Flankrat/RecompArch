@@ -16,6 +16,8 @@ object AppSettings {
     const val MOTION = "motion_controls"          // the phone's motion sensors move player 1's Wii Remote
     const val HAPTICS = "touch_haptics"           // a short buzz when an on-screen control is pressed
 
+    private const val CONSOLE = "console"         // the console whose games the main screen shows, by name ("" all)
+
     private fun prefs(context: Context) = context.getSharedPreferences(FILE, Context.MODE_PRIVATE)
 
     fun touchControls(context: Context): String = prefs(context).getString(TOUCH_CONTROLS, "auto") ?: "auto"
@@ -42,6 +44,9 @@ object AppSettings {
     /** The phone's Bluetooth address as the player copied it (pairing a Wii Remote with its SYNC button). */
     fun btAddress(context: Context): String = prefs(context).getString("bt_address", "") ?: ""
     fun setBtAddress(context: Context, address: String) = prefs(context).edit().putString("bt_address", address).apply()
+
+    fun console(context: Context): String = prefs(context).getString(CONSOLE, "") ?: ""
+    fun setConsole(context: Context, name: String) = prefs(context).edit().putString(CONSOLE, name).apply()
 
     fun setInt(context: Context, key: String, value: Int) = prefs(context).edit().putInt(key, value).apply()
     fun setBoolean(context: Context, key: String, value: Boolean) = prefs(context).edit().putBoolean(key, value).apply()

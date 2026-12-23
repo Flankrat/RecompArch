@@ -359,7 +359,8 @@ void ps1_machine_close(void)
     GPU_Destroy();
     CPU_Destroy(PSX_CPU);
     MultiAccessSizeMem_Free(MainRAM); MultiAccessSizeMem_Free(ScratchRAM); MultiAccessSizeMem_Free(BIOSROM);
-    MainRAM = ScratchRAM = BIOSROM = NULL; PSX_CDC = NULL; PSX_FIO = NULL; disc = NULL;
+    MDFN_Surface_Delete(picture);   /* (1.6 MB; open makes a new one, also at every reset) */
+    MainRAM = ScratchRAM = BIOSROM = NULL; PSX_CDC = NULL; PSX_FIO = NULL; disc = NULL; picture = NULL;
 }
 uint8_t* ps1_machine_ram(void) { return MainRAM->data8; }
 int64_t ps1_machine_time(void) { return earlier + ps1_join_state()->cycles; }
