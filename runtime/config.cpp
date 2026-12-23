@@ -16,6 +16,7 @@
 #include <filesystem>
 #include <fstream>
 #include <iterator>
+#include <random>
 #include <set>
 #include <thread>
 #include <utility>
@@ -726,19 +727,31 @@ void Config_ParseText(const std::string& text, Config& c)
 
 const std::string& Config_Path() { return s_settingsFile; }
 
+// What the temporary files of this program have in their name: the process number, and a number made up once
+// at the start. The process number alone isn't enough: in a sandbox (Flatpak) every start counts its processes
+// from the beginning, so two programs often have the same one.
+static const std::string& OwnName()
+{
+    static const std::string name = [] {
+#ifdef _WIN32
+        const int process = _getpid();
+#else
+        const int process = (int)getpid();
+#endif
+        std::random_device random;
+        return std::format("{}-{:08x}", process, (uint32_t)random());
+    }();
+    return name;
+}
+
 static bool WriteSettings(const std::string& path, const std::string& text)
 {
     // The text goes to a temporary file first and is then renamed over config.ini, so if the program dies
     // or the power fails during a save, config.ini is either the complete old file or the complete new one.
-    // The temporary file has the process number in its name: two programs that save at once (two hubs, or
-    // the hub and its game) would otherwise write into the same one, and one of them could rename it into
-    // place while the other has just emptied it.
-#ifdef _WIN32
-    const int process = _getpid();
-#else
-    const int process = (int)getpid();
-#endif
-    const std::string tmp = path + "." + std::to_string(process) + ".tmp";
+    // The temporary file's name is this program's own: two programs that save at once (two hubs, or the hub
+    // and its game) would otherwise write into the same one, and one of them could rename it into place while
+    // the other has just emptied it.
+    const std::string tmp = path + "." + OwnName() + ".tmp";
     std::ofstream f(fs::path(tmp), std::ios::binary | std::ios::trunc);
     if (!f)
     {
@@ -750,13 +763,18 @@ static bool WriteSettings(const std::string& path, const std::string& text)
     bool ok = !f.fail();
     if (ok)
     {
-        // (Windows refuses while another program has config.ini open, to read it or to save it as well)
+        // Windows refuses while another program has config.ini open, to read it or to save it as well: that is
+        // over in a moment. Where it never works (the file is marked read-only), waiting is no use, and a slider
+        // saves at every step: so after one wait in vain there is none until a save has worked again.
+        static std::set<std::string> s_inVain;   // the files a wait was in vain for
         ok = Platform_ReplaceFile(tmp, path);
-        for (int i = 0; !ok && i < 30; i++)
+        for (int i = 0; !ok && i < 30 && !s_inVain.count(path); i++)
         {
             std::this_thread::sleep_for(std::chrono::milliseconds(10));
             ok = Platform_ReplaceFile(tmp, path);
         }
+        if (ok) s_inVain.erase(path);
+        else s_inVain.insert(path);
     }
     if (!ok)
     {

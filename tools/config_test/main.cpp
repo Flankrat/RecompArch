@@ -9,12 +9,18 @@
 #include "app_info.h"
 #include "family/family_settings.h"
 
+#include <chrono>
 #include <cstdio>
 #include <filesystem>
 #include <fstream>
 #include <iterator>
 #include <sstream>
 #include <string>
+#ifdef _WIN32
+#include <process.h>   // (_getpid)
+#else
+#include <unistd.h>    // (getpid)
+#endif
 
 namespace fs = std::filesystem;
 #ifdef _WIN32
@@ -731,6 +737,37 @@ static void NothingToRead(const fs::path& tmp)
     size_t left = 0;
     for (const auto& e : fs::directory_iterator(dir)) left += e.path().extension() == ".tmp" && !e.is_directory();
     CHECK(left == 0);
+    // another program with the same process number (each Flatpak start counts its own) has another name for it
+#ifdef _WIN32
+    const int process = _getpid();
+#else
+    const int process = (int)getpid();
+#endif
+    fs::create_directories(ini + "." + std::to_string(process) + ".tmp");
+    g_config.volume = 60;
+    CHECK(Config_Save() && text(ini).find("volume = 60") != std::string::npos);
+    // a file that can never be replaced (here a folder that isn't empty; on Windows a read-only file is one too)
+    // costs one wait, not one at every save, and is saved again as soon as it can be
+    auto twenty = [] {
+        const auto start = std::chrono::steady_clock::now();
+        int saved = 0;
+        for (int i = 0; i < 20; i++) saved += Config_Save();
+        return std::pair(saved, std::chrono::duration<double>(std::chrono::steady_clock::now() - start).count());
+    };
+    fs::remove(ini);
+    fs::create_directories(fs::path(ini) / "full");
+    auto [none, seconds] = twenty();
+    CHECK(none == 0 && seconds < 2);   // (20 waits would be 6 seconds)
+    fs::remove_all(ini);
+    CHECK(Config_Save() && text(ini).find("volume = 60") != std::string::npos);
+#ifdef _WIN32
+    fs::permissions(ini, fs::perms::owner_write | fs::perms::group_write | fs::perms::others_write, fs::perm_options::remove);
+    g_config.volume = 70;
+    const auto [readOnly, waited] = twenty();
+    CHECK(readOnly == 0 && waited < 2 && text(ini).find("volume = 60") != std::string::npos);
+    fs::permissions(ini, fs::perms::owner_write, fs::perm_options::add);
+    CHECK(Config_Save() && text(ini).find("volume = 70") != std::string::npos);
+#endif
 }
 
 int main()
