@@ -164,6 +164,20 @@ CUTS = [
 \t}
 \treturn 0;
 """),
+    # (PPSSPP counts entries where it means bytes: a save with a short list of files wrote 3 KB past the buffer)
+    ('Core/Dialog/SavedataParam.cpp', '\tif (tmpDataSize != 0)', '\t\tmemset(updatedList + tmpDataSize', '\tpsp_saves::copy_padded(updatedList, FILE_LIST_TOTAL_SIZE, tmpDataOrig, tmpDataSize);     // RecompArch\n'),
+    # (and it believed a damaged PARAM.SFO that an entry fits into the room it names: writing the file back went past the end)
+    ('Core/ELF/ParamSFO.cpp', 'void ParamSFOData::WriteSFO(', 'void ParamSFOData::WriteSFO(', """void ParamSFOData::WriteSFO(u8 **paramsfo, size_t *size) const {
+\t// RecompArch: the room an entry gets: what the file said, but never less than the entry needs
+\tconst auto room = [](const auto &v) -> u32 {
+\t\tconst size_t needs = v.type == VT_INT ? 4 : v.type == VT_UTF8 ? v.s_value.size() + 1 : v.u_value.size();
+\t\tconst size_t has = v.max_size > 0 && v.max_size < 0x10000 ? (size_t)v.max_size : 0;
+\t\treturn (u32)(has < needs ? (needs + 3) & ~(size_t)3 : has);
+\t};
+"""),
+    ('Core/ELF/ParamSFO.cpp', '\t\tdata_size += v.max_size;', '\t\tdata_size +=', '\t\tdata_size += room(v);\n'),
+    ('Core/ELF/ParamSFO.cpp', '\t\tindex_ptr->param_max_len = v.max_size;', '\t\tindex_ptr->param_max_len', '\t\tindex_ptr->param_max_len = room(v);\n'),
+    ('Core/ELF/ParamSFO.cpp', '\t\t\tdata_ptr[index_ptr->param_len] = 0;', '\t\t\tdata_ptr[', ''),
     ('Core/Dialog/SavedataParam.cpp', 'int SavedataParam::Load(', 'int SavedataParam::Load(', """int SavedataParam::Load(SceUtilitySavedataParam *param, const std::string &saveDirName, int saveId, bool secureMode) {
 \tif (!psp_saves::finish()) {
 \t\treturn SCE_UTILITY_SAVEDATA_ERROR_LOAD_ACCESS_ERROR;

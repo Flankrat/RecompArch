@@ -5,6 +5,7 @@
 #include <chrono>
 #include <cstdint>
 #include <cstdio>
+#include <cstring>
 #include <filesystem>
 #include <mutex>
 #include <system_error>
@@ -17,8 +18,10 @@
 #include <windows.h>
 #include <io.h>
 #else
+#include <cerrno>
 #include <fcntl.h>
 #include <strings.h>
+#include <sys/file.h>
 #include <unistd.h>
 #endif
 
@@ -38,6 +41,25 @@ const char HEAD[] = "RecompArch PSP save 1\n", TAIL[] = "end\n", PLACE[] = "PSP/
 const size_t FILES_MOST = 64, LIST_MOST = 65536;
 
 struct Waiting { std::string name; unsigned long long size, sum; };
+
+// Is it UTF-8? On Windows a path can't be made from anything else (the C++ library throws)
+bool utf8(const std::string &text)
+{
+	for (size_t i = 0; i < text.size();)
+	{
+		const unsigned char c = (unsigned char)text[i++];
+		const int more = c < 0x80 ? 0 : c >= 0xC2 && c < 0xE0 ? 1 : c >= 0xE0 && c < 0xF0 ? 2 : c >= 0xF0 && c < 0xF5 ? 3 : -1;
+		if (more < 0) return false;
+		uint32_t v = more ? c & (0x3Fu >> more) : c;
+		for (int k = 0; k < more; k++, i++)
+		{
+			if (i >= text.size() || ((unsigned char)text[i] & 0xC0) != 0x80) return false;
+			v = v << 6 | ((unsigned char)text[i] & 0x3Fu);
+		}
+		if ((more == 2 && v < 0x800) || (more == 3 && (v < 0x10000 || v > 0x10FFFF)) || (v >= 0xD800 && v < 0xE000)) return false;
+	}
+	return true;
+}
 
 fs::path from_utf8(const std::string &text) { return fs::path(std::u8string(text.begin(), text.end())); }
 fs::path waiting_folder() { return g_stick / "PSP" / "SYSTEM" / "RECOMPARCH_SAVING"; }
@@ -121,10 +143,13 @@ bool replace(const fs::path &from, const fs::path &to)
 #endif
 }
 
-// "PSP/SAVEDATA/FOLDER/FILE" (or without a folder, which some homebrew does) and nothing else: the list is a file, so it may say anything
+// "PSP/SAVEDATA/FOLDER/FILE" (or without a folder, which some homebrew does) and nothing else: the list is a file, so it may say anything.
+// A name some PC can't write is refused on all of them, before anything is written: found out later, after the list
+// counts, it would be in the way of every next start. (A few games may use the PSP's own coding for Japanese
+// letters; they are told that saving failed. The signs below aren't allowed on a memory stick either)
 bool allowed(const std::string &name)
 {
-	if (name.compare(0, sizeof PLACE - 1, PLACE) != 0 || name.size() > 400) return false;
+	if (name.compare(0, sizeof PLACE - 1, PLACE) != 0 || name.size() > 400 || !utf8(name)) return false;
 	size_t parts = 0;
 	for (size_t at = sizeof PLACE - 1; at <= name.size(); parts++)
 	{
@@ -132,7 +157,7 @@ bool allowed(const std::string &name)
 		if (end == std::string::npos) end = name.size();
 		const std::string part = name.substr(at, end - at);
 		if (part.empty() || part.find_first_not_of('.') == std::string::npos) return false;
-		for (const char c : part) if ((unsigned char)c < 32 || c == '\\' || c == ':') return false;
+		for (const char c : part) if ((unsigned char)c < 32 || strchr("\\:<>\"|?*", c)) return false;
 		at = end + 1;
 	}
 	return parts == 1 || parts == 2;
@@ -201,16 +226,25 @@ bool read_list(std::vector<Waiting> *list)
 
 enum class Put { All, None, Some };
 
-// Renames what waits over the old files. A file that isn't in the waiting folder any more has been moved already
-Put put_in_place(const std::vector<Waiting> &list)
+// Renames what waits over the old files. After a crash a file that isn't in the waiting folder any more has been
+// moved already. Right after writing (`now`) it means that somebody took it away: this save has failed
+Put put_in_place(const std::vector<Waiting> &list, bool now)
 {
 	std::error_code e;
 	size_t moved = 0;
 	for (size_t i = 0; i < list.size(); i++)
-		if (!fs::exists(waiting_file(i), e)) moved++;
+		if (!fs::exists(waiting_file(i), e))
+		{
+			if (now) return Put::None;
+			moved++;
+		}
 	for (size_t i = 0; i < list.size(); i++)
 	{
-		if (!fs::exists(waiting_file(i), e)) continue;
+		if (!fs::exists(waiting_file(i), e))
+		{
+			if (now) return moved ? Put::Some : Put::None;
+			continue;
+		}
 		const fs::path to = target(list[i].name);
 		fs::create_directories(to.parent_path(), e);
 		if (!replace(waiting_file(i), to)) return moved ? Put::Some : Put::None;
@@ -237,7 +271,7 @@ bool finish_locked()
 		if (!read_file(waiting_file(i), &data, (size_t)list[i].size)) return false;
 		if (data.size() != list[i].size || sum_of(data.data(), data.size()) != list[i].sum) return discard();
 	}
-	return put_in_place(list) == Put::All;
+	return put_in_place(list, false) == Put::All;
 }
 
 }
@@ -246,6 +280,9 @@ std::string make_stick(const std::string &folder)
 {
 	std::error_code e;
 	if (folder.empty()) return "";
+#ifdef _WIN32
+	if (!utf8(folder)) return "";
+#endif
 	const fs::path stick = fs::absolute(from_utf8(folder), e);
 	if (e) return "";
 	fs::create_directories(stick / "PSP" / "SAVEDATA", e);
@@ -256,11 +293,66 @@ std::string make_stick(const std::string &folder)
 	return good ? std::string(name.begin(), name.end()) : "";
 }
 
-bool open_stick(const std::string &folder)
+// The stick is held by an open file, so that the system lets go of it however the program ends
+#ifdef _WIN32
+static HANDLE g_held = INVALID_HANDLE_VALUE;
+static void let_go() { if (g_held != INVALID_HANDLE_VALUE) CloseHandle(g_held); g_held = INVALID_HANDLE_VALUE; }
+#else
+static int g_held = -1;
+static void let_go() { if (g_held >= 0) close(g_held); g_held = -1; }
+#endif
+
+// False: another program has it. Where files can't be held (some network drives) nobody can tell: then it goes on, and
+// commit() still notices when its files are taken away
+static bool hold()
+{
+	std::error_code e;
+	const fs::path name = g_stick / "PSP" / "SYSTEM" / "RECOMPARCH_IN_USE";
+	fs::create_directories(name.parent_path(), e);
+#ifdef _WIN32
+	for (int i = 0; i < 20; i++)        // (a virus scanner may look at it for a moment)
+	{
+		g_held = CreateFileW(name.c_str(), GENERIC_READ | GENERIC_WRITE, 0, nullptr, OPEN_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
+		if (g_held != INVALID_HANDLE_VALUE || GetLastError() != ERROR_SHARING_VIOLATION) return true;
+		std::this_thread::sleep_for(std::chrono::milliseconds(25));
+	}
+	return false;
+#else
+	g_held = open(name.c_str(), O_RDWR | O_CREAT | O_CLOEXEC, 0666);
+	if (g_held < 0 || flock(g_held, LOCK_EX | LOCK_NB) == 0 || errno != EWOULDBLOCK) return true;
+	let_go();
+	return false;
+#endif
+}
+
+Stick open_stick(const std::string &folder)
 {
 	std::lock_guard<std::recursive_mutex> guard(g_lock);
+	let_go();
 	g_stick = from_utf8(folder);
-	return finish_locked();
+	if (!hold())
+	{
+		g_stick.clear();
+		return Stick::InUse;
+	}
+	if (finish_locked()) return Stick::Ready;
+	let_go();
+	g_stick.clear();
+	return Stick::Waiting;
+}
+
+void close_stick()
+{
+	std::lock_guard<std::recursive_mutex> guard(g_lock);
+	let_go();
+	g_stick.clear();
+}
+
+void copy_padded(void *to, size_t size, const void *from, size_t have)
+{
+	if (have > size) have = size;
+	if (have) memcpy(to, from, have);
+	memset((char *)to + have, 0, size - have);
 }
 
 bool finish()
@@ -313,7 +405,7 @@ bool Files::commit()
 	folder_to_disk(folder);
 	if (!replace(folder / "list.new", folder / "list")) return false;
 	folder_to_disk(folder);
-	const Put how = put_in_place(list);
+	const Put how = put_in_place(list, true);
 	done_ = how != Put::None;       // None: the old save is untouched, so the new one is withdrawn
 	return how == Put::All;
 }

@@ -17,11 +17,21 @@ namespace psp_saves {
 // Makes the folder that is to be the memory stick (UTF-8) and tries it out: its full name, or "" when nothing
 // can be written there. A game that is told so only when it saves has already lost something
 std::string make_stick(const std::string &folder);
-// Uses that folder from now on. Ends or throws away what an earlier run left. False: a
-// finished save is waiting but couldn't be put in its place (another program holds the files)
-bool open_stick(const std::string &folder);
+// Uses that folder from now on, and keeps it for this program alone until close_stick(): a second one would take a
+// save that is being written for the remains of a crash. Then ends or throws away what an earlier run left
+enum class Stick {
+	Ready,
+	InUse,          // another program (or another start of this one) uses it: nothing was touched
+	Waiting,        // a finished save is waiting but couldn't be put in its place (another program holds the files)
+};
+Stick open_stick(const std::string &folder);
+void close_stick();
 // The same again for the current stick: before anything is read or written. Quick when nothing waits
 bool finish();
+
+// Exactly `size` bytes to `to`: what `from` has, then zeros. (The list of files in a save's PARAM.SFO: a damaged or
+// foreign one may be shorter or longer than it should be)
+void copy_padded(void *to, size_t size, const void *from, size_t have);
 
 class Files {
 public:

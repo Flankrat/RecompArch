@@ -40,6 +40,9 @@ class Saves(unittest.TestCase):
         self.assertEqual(r.returncode, code, r.stderr)
         return r.stdout.split()
 
+    def opened(self):
+        return subprocess.run([self.program, self.stick, 'start'], capture_output=True, text=True).stdout.strip()
+
     def value(self):
         """The one number all bytes of all three files are; None without a save."""
         if not os.path.isdir(self.save):
@@ -112,8 +115,8 @@ class Saves(unittest.TestCase):
         fnv = 0xCBF29CE484222325
         for byte in b'evil':
             fnv = ((fnv ^ byte) * 0x100000001B3) & 0xFFFFFFFFFFFFFFFF
-        for name in ('../evil', 'PSP/SAVEDATA/../../evil', '/evil', 'C:/evil', 'PSP/GAME/X/evil', 'PSP/SAVEDATA/A/B/evil', 'PSP/SAVEDATA/A\\..\\evil', 'PSP/SAVEDATA/A/'):
-            self.leave(f'RecompArch PSP save 1\n4 {fnv:016x} {name}\nend\n'.encode(), [('0', b'evil')])
+        for name in ('../evil', 'PSP/SAVEDATA/../../evil', '/evil', 'C:/evil', 'PSP/SAVEDATA/../evil', 'PSP/SAVEDATA/evil/..', 'PSP/SAVEDATA/A/evil?', 'PSP/SAVEDATA/A/evil\udc82\udca0', 'PSP/SAVEDATA/A/evil\udced\udca0\udc80', 'PSP/GAME/X/evil', 'PSP/SAVEDATA/A/B/evil', 'PSP/SAVEDATA/A\\..\\evil', 'PSP/SAVEDATA/A/'):
+            self.leave(f'RecompArch PSP save 1\n4 {fnv:016x} {name}\nend\n'.encode(errors='surrogateescape'), [('0', b'evil')])
             self.assertEqual(self.run_it('start'), ['ready'])
             self.assertEqual([f for _p, _d, names in os.walk(self.work) for f in names if 'evil' in f], [], name)
             self.assertEqual(self.value(), 1)
@@ -128,6 +131,92 @@ class Saves(unittest.TestCase):
         self.leave(b'RecompArch PSP save 1\n4 0000000000000001 PSP/SAVEDATA/TEST00001SLOT/DATA.BIN\nend\n', [('0', b'evil')])
         self.assertEqual(self.run_it('start'), ['ready'])
         self.assertEqual(self.value(), 1)
+
+    def test_not_saved_is_not_saved(self):
+        """The list or the first file can't be put in its place: the game hears "failed", and that stays so."""
+        self.run_it('write', 1)
+        for n in (9, 10):
+            self.assertEqual(self.run_it('write', 2, 'fail', n)[0], 'refused')
+            self.assertEqual(self.run_it('start'), ['ready'])
+            self.assertEqual(self.value(), 1, n)
+
+    def test_the_next_save_after_one_that_waits(self):
+        """The second of three files couldn't be put in its place. The next save, to another folder, first ends that one."""
+        self.run_it('write', 1)
+        self.assertEqual(self.run_it('write', 2, 'again', 11)[0], 'refused')
+        self.assertEqual(self.value(), 2)
+        self.save = self.save.replace('SLOT', 'MORE')
+        self.assertEqual(self.value(), 9)
+
+    def test_somebody_takes_the_waiting_files_away(self):
+        """Then this save has failed, or it was there already: never "saved" with a mix."""
+        steps = int(self.run_it('write', 1)[1])
+        refused = 0
+        for n in range(1, steps + 1):
+            shutil.rmtree(os.path.join(self.stick, 'PSP'))
+            self.run_it('write', 1)
+            if self.run_it('write', 2, 'lose', n)[0] == 'saved':
+                self.assertEqual(self.value(), 2, n)
+            else:
+                refused += 1
+        self.assertGreater(refused, 8)
+
+    def test_one_program_at_a_time(self):
+        """A second one is told so and touches nothing; when the first is gone, however it ended, the stick is free."""
+        self.run_it('write', 1)
+        for end in (lambda p: p.communicate(), lambda p: (p.kill(), p.communicate())):
+            first = subprocess.Popen([self.program, self.stick, 'hold'], stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True)
+            try:
+                self.assertEqual(first.stdout.readline(), 'ready\n')
+                os.makedirs(self.waiting)
+                with open(os.path.join(self.waiting, '0'), 'wb') as f:      # (the first is writing a save)
+                    f.write(b'half')
+                self.assertEqual(self.opened(), 'in use')
+                self.assertEqual(os.listdir(self.waiting), ['0'])
+                self.assertEqual(self.run_it('write', 2)[0], 'refused')
+                self.assertEqual(os.listdir(self.waiting), ['0'])
+                self.assertEqual(self.value(), 1)
+            finally:
+                end(first)
+            self.assertEqual(self.opened(), 'ready')
+            self.assertFalse(os.path.exists(self.waiting))
+        self.assertEqual(self.run_it('reopen'), ['ready', 'ready'])
+
+    def test_names(self):
+        """What some PC can't write is refused on every one, before anything is written, and the next start works."""
+        self.assertEqual(self.run_it('name', 'A.BIN', '%E3%82%BB.BIN', '%F0%9F%98%80'), ['saved'])
+        self.assertEqual(sorted(os.listdir(self.save)), ['A.BIN', '\u30bb.BIN', '\U0001f600'])
+        for bad in ('%82%A0.BIN', 'A%FF', '%C0%AF', '%E0%80%AF', '%ED%A0%80', '%F4%90%80%80', '%E3%82', 'A?', 'A*', 'A<B', 'A>', 'A|B', '%22A%22', '..'):
+            self.assertEqual(self.run_it('name', 'B.BIN', bad), ['refused'], bad)
+            self.assertFalse(os.path.exists(self.waiting), bad)
+            self.assertEqual(self.run_it('start'), ['ready'])
+            self.assertEqual(len(os.listdir(self.save)), 3, bad)
+
+    def test_how_many_files(self):
+        self.assertEqual(self.run_it('many', 65), ['refused'])
+        self.assertFalse(os.path.exists(self.save))
+        self.assertEqual(self.run_it('many', 64), ['saved'])
+        self.assertEqual(len(os.listdir(self.save)), 64)
+
+    def test_a_list_of_files_that_is_too_short(self):
+        """PARAM.SFO's list goes into a buffer of a fixed size: never past its end, and nothing old behind it."""
+        for have in (0, 1, 10, 99, 100, 101, 300):
+            took = min(have, 100)
+            self.assertEqual(self.run_it('padded', have), ['1' * took + '0' * (100 - took) + '7777'])
+        sys.path.insert(0, os.path.join(os.path.dirname(HERE), 'psp'))
+        import ppsspp_cuts
+        self.assertTrue([1 for name, first, last, instead in ppsspp_cuts.CUTS if name == 'Core/Dialog/SavedataParam.cpp' and 'memset(updatedList' in last
+                         and 'copy_padded(updatedList, FILE_LIST_TOTAL_SIZE, tmpDataOrig, tmpDataSize)' in instead])
+
+    @unittest.skipIf(os.name == 'nt' or not hasattr(os, 'geteuid') or os.geteuid() == 0, 'needs a folder that this user can\'t write to')
+    def test_a_stick_that_cannot_be_written(self):
+        inside = os.path.join(self.stick, 'PSP')
+        os.makedirs(os.path.join(inside, 'SAVEDATA'))
+        os.chmod(inside, 0o555)
+        try:
+            self.assertEqual(self.run_it('make'), ['no'])
+        finally:
+            os.chmod(inside, 0o755)
 
     def test_the_stick_itself(self):
         """New, there already, named from the current folder; a file in its place, no name."""

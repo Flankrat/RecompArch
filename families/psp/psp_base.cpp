@@ -189,7 +189,10 @@ int psp_base_start(const PspBaseGame *game, char *error, int error_size)
     const std::string stick = psp_saves::make_stick(game->memory_stick ? game->memory_stick : "");
     if (stick.empty())
         return fail("The folder for the PSP's memory stick can't be written to, so nothing could be saved: " + std::string(game->memory_stick ? game->memory_stick : ""));
-    if (!psp_saves::open_stick(stick))
+    const psp_saves::Stick opened = psp_saves::open_stick(stick);
+    if (opened == psp_saves::Stick::InUse)
+        return fail("Another PSP game is running with this memory stick. Close it first: two at once would spoil each other's saves.");
+    if (opened == psp_saves::Stick::Waiting)
         return fail("A save of the last session is still waiting, because another program holds its files. Close that program and start the game again.");
     static bool once;
     if (!once)
@@ -216,12 +219,13 @@ int psp_base_start(const PspBaseGame *game, char *error, int error_size)
     core.renderHeight = core.pixelHeight = 272;
     core.fastForward = true;                // (the caller sets the pace)
     std::string why;
-    if (!PSP_InitStart(core)) return fail("The PSP program can't be started.");
+    const auto not_started = [&](const std::string &text) { psp_saves::close_stick(); return fail(text); };
+    if (!PSP_InitStart(core)) return not_started("The PSP program can't be started.");
     while (PSP_InitUpdate(&why) == BootState::Booting) sleep_ms(1, "psp start");
     if (!PSP_IsInited())
     {
         if (game->log) printf("PPSSPP: %s\n", why.c_str());
-        return fail(for_the_player(why));
+        return not_started(for_the_player(why));
     }
     if (game->clock) RtcSetBaseTime((int32_t)game->clock);      // (nothing of the program has run yet)
     if (gpu) gpu->BeginHostFrame(g_Config.GetDisplayLayoutConfig(DeviceOrientation::Landscape));
@@ -340,5 +344,6 @@ void psp_base_stop(void)
     if (!g_running) return;
     if (gpu) gpu->EndHostFrame();
     PSP_Shutdown(true);
+    psp_saves::close_stick();
     g_running = false;
 }

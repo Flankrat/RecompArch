@@ -103,6 +103,12 @@ under GPL-2.0-or-later is tagged `last-gpl2-or-later`); see
   system software. `tools/psp/ppsspp_cuts.py` lists what is left out and why (keys and decryption, what was read out of the
   system software, the interface of modified consoles, fonts, PPSSPP's user interface and network). The files below are adapted from it, keep its
   copyright and licence and say what was changed.
+  PPSSPP itself holds work of others: from Dolphin most of `Common/` (memory, what the processor can do, code writers, clock,
+  log), from [PSPSDK](https://github.com/pspdev/pspsdk) numbers and structures (BSD; Copyright (c) 2005 adresd, Marcus R. Brown,
+  James Forshaw, John Kelley, Jesper Svennevid; the notice opens PPSSPP's `LICENSE.TXT` and has to go along with any package).
+  Twelve of the old Dolphin files there still say "version 2.0" or "GPLv2" without "or later" (`CPUDetect`, `CodeBlock.h` and
+  the ones for other processors). They fit all the same: Dolphin put this code under GPL-2.0-or-later in 2015, as its own
+  copies say today, and PPSSPP calls itself GPL-2.0-or-later.
 
   | RecompArch | From PPSSPP (commit 161d8cf; `families/psp/`: 06d5847) | How |
   |---|---|---|
