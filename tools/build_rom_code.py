@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""Builds the code of a small console's game on the player's PC (Game Boy, NES...; one game file:
+"""Builds the code of a small console's game on the player's PC (Game Boy, NES, Genesis...; one game file:
 runtime/install/rom_games.h), as tools/build_game_code.py does for a disc: the launcher runs it
 (runtime/cpu/game_build.cpp) with the Python and clang shipped next to the program.
 
@@ -51,6 +51,14 @@ def nes(rom, out_dir, missed):
     return files
 
 
+def genesis(rom, out_dir, missed):
+    sys.path.insert(0, os.path.join(TOOLS, 'genesis'))
+    import md_recomp
+    files, found = md_recomp.recompile(rom, 'game', out_dir, md_recomp.read_missed(missed) if missed else ((), ()))
+    print(found, flush=True)
+    return files
+
+
 def playstation(rom, out_dir, missed):
     # (code that is never found is interpreted; a list of what was missed is not kept yet)
     from mips import emit, flow, isa
@@ -92,6 +100,16 @@ CORES = {
                   *(f'tools/nes/{n}.py' for n in ('nes_file', 'cartridge', 'recompile')),
                   *(f'runtime/m6502/m6502_{n}.h' for n in ('state', 'ops', 'blocks')),
                   *(f'runtime/retro_mesen/nes_{n}.h' for n in ('code', 'game', 'library'))),
+    },
+    'core_md': {
+        'recompile': genesis,
+        'header': 'retro_sega/sega_game.h',
+        'export': 'const SegaGame* recomp_sega_game(uint32_t abi, const SegaHost* host) { return md_game(abi, host); }',
+        'declare': 'const SegaGame* md_game(uint32_t abi, const SegaHost* host);',
+        'files': ('tools/genesis/md_recomp.py', 'tools/cpu8/blocks.py',
+                  *(f'tools/{cpu}/{name}.py' for cpu in ('m68k', 'z80') for name in ('isa', 'flow', 'semantics', 'emit_blocks')),
+                  *(f'runtime/{cpu}/{cpu}_{name}.h' for cpu in ('m68k', 'z80') for name in ('state', 'ops', 'blocks')),
+                  *(f'runtime/retro_sega/sega_{name}.h' for name in ('cpu', 'game', 'library', 'm68k_bus', 'z80_bus'))),
     },
     'core_ps1': {
         'recompile': playstation,

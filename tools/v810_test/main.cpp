@@ -440,7 +440,7 @@ static void TestResults()
     start(RR(0x2B, 0, 0), 0x0010), was = c;
     v810_step(&c);
     was.r[31] = kAt + 4;
-    Check(c.pc == kAt + 0x10 && !memcmp(c.r, was.r, sizeof c.r) && c.cycles == 3 && !v810_get_psw(&c), "JAL");
+    Check(c.pc == kAt + 0x10 && !memcmp(c.r, was.r, sizeof c.r) && c.cycles == 5 && !v810_get_psw(&c), "JAL");
 
     // every branch with every state of the flags, forwards and as far back as it goes
     for (uint32_t cond = 0; cond < 16; cond++)
@@ -461,7 +461,68 @@ static void TestResults()
         c.r[7] = 0x00012340 + n * 0x1000; // bits every one of them keeps
         v810_step(&c), v810_step(&c);
         const uint32_t held = n == 0 ? c.eipc : n == 1 ? c.eipsw : n == 2 ? c.fepc : n == 3 ? c.fepsw : c.adtre;
-        Check(c.r[8] == c.r[7] && held == c.r[7] && c.cycles == 16, "LDSR and STSR");
+        Check(c.r[8] == c.r[7] && held == c.r[7] && c.cycles == 2, "LDSR and STSR");
+    }
+
+    // Time as Beetle VB counts it: the instruction cache, a jump into a word's second half, a load behind a load, a store
+    // behind a store. `run` puts the halfwords at kAt and steps `steps` instructions; the answer is the clocks used.
+    auto run = [&](std::initializer_list<uint16_t> halves, int steps, uint32_t chcw) {
+        start(0, 0);
+        uint32_t at = kAt & 0xFFFFFF;
+        for (uint16_t h : halves)
+            memcpy(&mem[at], &h, 2), at += 2;
+        c.r[6] = 0x1000, c.chcw = chcw;
+        for (int i = 0; i < steps; i++)
+            v810_step(&c);
+        return (unsigned)c.cycles;
+    };
+    const uint16_t kMov = RR(0x00), kLdb = RR(0x30), kLdw = RR(0x33), kStb = RR(0x34, 7, 6), kStw = RR(0x37, 7, 6);
+    Check(run({kMov}, 1, 0) == 1, "time: cache off, two bytes cost nothing to fetch");
+    Check(run({RR(0x2F), 0}, 1, 0) == 3, "time: cache off, the second half of a four-byte instruction costs 2");
+    Check(run({kMov}, 1, 2) == 4, "time: cache on, a word that has to come in costs 3");
+    {
+        // MOV, MOV at kAt (one word, cache line 0x20), then at kAt + 6 an LDSR to CHCW
+        Check(run({kMov, kMov, kMov, RR(0x1C, 7, 24)}, 2, 2) == 5, "time: cache on, the rest of a word that came in is free");
+        c.pc = kAt, c.cycles = 0, v810_step(&c);
+        Check(c.cycles == 1, "time: cache on, the same word again is free");
+        c.pc = kAt + 6, c.r[7] = 0x20u << 20 | 1u << 8 | 3u; // clear 1 line from line 0x20, cache stays on
+        v810_step(&c);
+        c.pc = kAt, c.cycles = 0, v810_step(&c);
+        Check(c.cycles == 4, "time: a cleared line has to come in again");
+    }
+    run({0, RR(0x2F), 0}, 0, 2), c.pc = kAt + 2, v810_step(&c); // MOVHI at kAt + 2: its halves lie in two words
+    Check(c.cycles == 7, "time: cache on, an instruction over two words: both come in");
+    Check(run({(uint16_t)(0x8000 | 5 << 9 | 0x7E)}, 1, 2) == 7, "time: cache on, a jump to a word's second half costs one more");
+    Check(run({(uint16_t)(0x8000 | 5 << 9 | 0x7C)}, 1, 2) == 6, "time: cache on, a jump to a word's first half doesn't");
+    Check(run({(uint16_t)(0x8000 | 5 << 9 | 0x7E)}, 1, 0) == 3, "time: cache off, a jump costs the same anywhere");
+    Check(run({kLdb, 0, kLdb, 0}, 2, 0) == 9, "time: LD.B behind LD.B: 5, then 4");
+    Check(run({kLdw, 0, kLdw, 0}, 2, 0) == 13, "time: LD.W behind LD.W: 7, then 6");
+    Check(run({kStb, 0, kStb, 0}, 2, 0) == 7, "time: ST.B behind ST.B: 3, then 4");
+    Check(run({kStw, 0, kStw, 0}, 2, 0) == 9, "time: ST.W behind ST.W: 3, then 6");
+    Check(run({RR(0x08), kLdb, 0}, 2, 0) == 16, "time: LD.B behind MUL: 13, then 3");
+    Check(run({RR(0x1C, 7, 5), kLdb, 0}, 2, 0) == 6, "time: LD.B behind LDSR: 1, then 5");
+    // a load starts early only behind multiplication, division and the float group (Beetle's lastop -1)
+    Check(run({RR(0x09), kLdb, 0}, 2, 0) == 41, "time: early load: LD.B behind DIV: 38, then 3");
+    Check(run({RR(0x3E), Fl(8), kLdb, 0}, 2, 0) == 7, "time: early load: LD.B behind XB (float group): 4, then 3");
+    Check(run({RR(0x3E), Fl(12), kLdb, 0}, 2, 0) == 14, "time: early load: LD.B behind MPYHW (float group): 11, then 3");
+    Check(run({RR(0x3A), 0, kLdb, 0}, 2, 0) == 33, "time: early load: not behind CAXI (26 clocks, but not long): 28, then 5");
+    Check(run({RR(0x38), 0, kLdb, 0}, 2, 0) == 10, "time: early load: not behind IN.B, nor as behind a load: 5, then 5");
+    // OUT behind OUT, IN.W
+    Check(run({RR(0x3C, 7, 6), 0, RR(0x3C, 7, 6), 0}, 2, 0) == 7, "time: OUT.B behind OUT.B: 3, then 4");
+    Check(run({RR(0x3F, 7, 6), 0, RR(0x3F, 7, 6), 0}, 2, 0) == 9, "time: OUT.W behind OUT.W: 3, then 6");
+    Check(run({RR(0x3B), 0}, 1, 0) == 7, "time: IN.W: 5 and the fetch");
+    {
+        // the cache's address tag: kAt and kAt + 1 KB use the same line; one must not count as the other
+        run({kMov}, 1, 2);
+        memcpy(&mem[(kAt & 0xFFFFFF) + 0x400], &kMov, 2);
+        c.pc = kAt + 0x400, c.cycles = 0, v810_step(&c);
+        Check(c.cycles == 4, "time: cache tag: 1 KB further on, the same line holds another address: it comes in");
+        c.pc = kAt, c.cycles = 0, v810_step(&c);
+        Check(c.cycles == 4, "time: cache tag: and the first address has to come in again");
+        memcpy(&mem[(kAt & 0xFFFFFF) + 8], &kMov, 2);
+        c.pc = kAt + 8, c.cycles = 0, v810_step(&c); // the next line: kAt's stays
+        c.pc = kAt, c.cycles = 0, v810_step(&c);
+        Check(c.cycles == 1, "time: cache tag: the next line doesn't push kAt's out");
     }
 
     for (const BitResult& t : bit_results)

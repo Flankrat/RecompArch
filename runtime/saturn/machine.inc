@@ -52,6 +52,25 @@ uint8* RamByte(uint32 a)
  return nullptr;
 }
 
+bool s_disc_ready;
+
+// the region as the console's program finds it (SMPC)
+uint8 AreaCode(const saturn::Config& config)
+{
+ switch(config.area)
+ {
+  case 'J': return SMPC_AREA_JP;
+  case 'T': return SMPC_AREA_ASIA_NTSC;
+  case 'U': return SMPC_AREA_NA;
+  case 'B': return SMPC_AREA_CSA_NTSC;
+  case 'K': return SMPC_AREA_KR;
+  case 'A': return SMPC_AREA_ASIA_PAL;
+  case 'E': return SMPC_AREA_EU_PAL;
+  case 'L': return SMPC_AREA_CSA_PAL;
+ }
+ return config.pal ? SMPC_AREA_EU_PAL : SMPC_AREA_NA;
+}
+
 void Log(bool warning, const char* text) { s_callbacks.log(s_callbacks.user, warning, text); }
 }
 
@@ -128,15 +147,15 @@ void Open(const Config& config, const Callbacks& callbacks)
  s_callbacks = callbacks;
  s_pal = config.pal;
 
- NeedEmuICache = config.full_cache;
+ NeedEmuICache = config.cache == Config::Cache::Full;
  for(unsigned c = 0; c < 2; c++)
  {
-  CPU[c].Init(config.full_cache, !config.full_cache);
+  CPU[c].Init(NeedEmuICache, config.cache == Config::Cache::Bypass);
   CPU[c].SetMD5((bool)c);
  }
  SH7095_mem_timestamp = 0;
  SH7095_DB = 0;
- ss_horrible_hacks = 0;
+ ss_horrible_hacks = config.quirks;
 
  memset(BackupRAM, 0x00, sizeof(BackupRAM));
 
@@ -154,7 +173,7 @@ void Open(const Config& config, const Callbacks& callbacks)
  MDFNGameInfo->MasterClock = MDFN_MASTERCLOCK_FIXED(s_master_clock);
 
  SCU_Init();
- SMPC_Init(s_pal ? SMPC_AREA_EU_PAL : SMPC_AREA_NA, s_master_clock, false);
+ SMPC_Init(AreaCode(config), s_master_clock, false);
  VDP1::Init();
  VDP2::Init(s_pal, 0);
  CDB_Init();
@@ -208,6 +227,8 @@ void Start(const Program& program)
  host.read = Peek;
  host.write = Poke;
  host.log = Log;
+ host.disc_ready = [] { s_disc_ready = true; };
+ s_disc_ready = false;
  host.device[0] = { BackupRAM, sizeof(BackupRAM), kInternalBlock, 0, [] { BackupRAM_Dirty = true; } };
  {
   const char* ext = nullptr;
@@ -219,12 +240,23 @@ void Start(const Program& program)
   if(ext)
    host.device[1] = { (uint8*)data, (size_t)size, kCartridgeBlock, 0, [] { CartNV_SaveDelay = (int64)3 * s_master_clock; } };
  }
- BiosInstall(BIOSROM, host, s_config, program.entry);
+ BiosInstall(BIOSROM, host, s_config, program);
 
  for(const Program::Part& part : program.parts)
   for(size_t i = 0; i < part.data.size(); i++)
    Poke(part.address + (uint32)i, part.data[i]);
  RA_CodeReset();
+
+ if(program.from_disc)
+ {
+  Frame unseen;
+  int frames = 0;
+
+  while(!s_disc_ready && frames++ < 1200)
+   RunFrame(unseen);
+  if(!s_disc_ready)
+   Log(true, "the console's drive doesn't get ready with this disc");
+ }
 }
 
 void RunFrame(Frame& out)
