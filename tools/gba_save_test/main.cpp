@@ -4,6 +4,7 @@
 // nothing more doesn't end the program. Usage: recomparch_gba_save_test   (works in the system's temporary folder)
 #include "hw/gba_save.h"
 
+#include <algorithm>
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
@@ -38,6 +39,15 @@ static Bytes File(const fs::path& p)
     return Bytes((std::istreambuf_iterator<char>(f)), std::istreambuf_iterator<char>());
 }
 static void Put(const fs::path& p, const Bytes& b) { std::ofstream(p, std::ios::binary).write((const char*)b.data(), (std::streamsize)b.size()); }
+// a save write that fails on purpose at one step ("rename"; "" for none): gba_save.cpp Write()
+static void Fault(const char* step)
+{
+#ifdef _WIN32
+    _putenv_s("RECOMP_GBA_SAVE_FAULT", step);
+#else
+    setenv("RECOMP_GBA_SAVE_FAULT", step, 1);
+#endif
+}
 
 static void Alone(const fs::path& dir)
 {
@@ -57,15 +67,17 @@ static void Alone(const fs::path& dir)
     want[5] = 1;
     Check(File(p) == want, "what the game wrote is in the file");
 
-    // Nothing can be written: a folder has the name of the file beside it
+    // Nothing can be written: a folder (not empty, so it can't be removed) has the name of the file beside it
     fs::path beside = p;
     beside += ".tmp";
     fs::create_directory(beside);
+    Put(beside / "x", { 1 });
     m[5] = 2;
     Check(!vf->sync(vf, m, 0x8000) && !vf->sync(vf, m, 0x8000), "a write that failed says so");
     Check(File(p) == want, "the old save is still whole");
     Check(told == "-", "told once");
-    fs::remove(beside);
+    Check(File(beside / "x") == Bytes{ 1 }, "what was in the way is left as it was");
+    fs::remove_all(beside);
     want[5] = 2;
     Check(vf->sync(vf, m, 0x8000) && File(p) == want && told == "-+", "tried again: written, and told");
 
@@ -92,6 +104,53 @@ static void Alone(const fs::path& dir)
     const auto time = fs::last_write_time(p);
     if (vf) vf->close(vf);
     Check(fs::last_write_time(p) == time, "a save nobody changed isn't written");
+
+    // The rename that puts the new file in place fails: the old save stays whole, nothing is left beside it, and it is said
+    told.clear();
+    vf = GbaSave_Open(p, tell);
+    m = vf ? (uint8_t*)vf->map(vf, 0x8000, MAP_WRITE) : nullptr;
+    if (m)
+    {
+        m[8] = 5;
+        Fault("rename");
+        const bool said = vf->sync(vf, m, 0x8000);
+        Fault("");
+        Check(!said && File(p) == want && !fs::exists(beside) && told == "-", "a failed rename: the old save as it was, nothing beside it");
+        want[8] = 5;
+        Check(vf->sync(vf, m, 0x8000) && File(p) == want && told == "-+", "and the next try writes it");
+#ifndef _WIN32
+        // A link put at the .tmp name is never followed: what it points to stays as it was, the save is written
+        const fs::path target = dir / "elsewhere.txt";
+        Put(target, { 'k', 'e', 'e', 'p' });
+        fs::create_symlink(target, beside);
+        m[9] = 6;
+        want[9] = 6;
+        Check(vf->sync(vf, m, 0x8000) && File(p) == want, "a link at the .tmp name: the save is written all the same");
+        Check(File(target) == Bytes({ 'k', 'e', 'e', 'p' }) && !fs::exists(fs::symlink_status(beside)), "and not through the link");
+        fs::remove(target);
+#endif
+        vf->close(vf);
+    }
+
+    // Cut short and grown again: what was cut off doesn't come back (128 KB, then 32 KB, then 64 KB)
+    const fs::path q = dir / "shrink.sav";
+    vf = GbaSave_Open(q);
+    if (vf)
+    {
+        vf->truncate(vf, 0x20000);
+        uint8_t* big = (uint8_t*)vf->map(vf, 0x20000, MAP_WRITE);
+        memset(big, 0xAB, 0x20000);
+        vf->sync(vf, big, 0x20000);
+        vf->truncate(vf, 0x8000);
+        vf->truncate(vf, 0x10000);
+        Check(vf->size(vf) == 0x10000, "the size follows");
+        Bytes grown(0x10000, 0xAB);
+        std::fill(grown.begin() + 0x8000, grown.end(), 0);
+        Check(Bytes(big, big + 0x10000) == grown, "grown again: zeros where it was cut off, in memory");
+        vf->sync(vf, big, 0x10000);
+        vf->close(vf);
+        Check(File(q) == grown, "and in the file");
+    }
 
     Put(dir / "big.sav", Bytes((1 << 20) + 1, 7));
     Check(!GbaSave_Open(dir / "big.sav") && fs::file_size(dir / "big.sav") == (1 << 20) + 1, "a file too big for a save is left alone");
@@ -137,7 +196,7 @@ static void UnderMgba(const fs::path& dir)
         VFile* vf = GbaSave_Open(p, [&](bool good) { failures += !good; });
         Check(vf && core->loadSave(core, vf), "mGBA takes the save");
         core->reset(core);
-        if (turn == 1) fs::create_directory(beside);
+        if (turn == 1) fs::create_directory(beside), Put(beside / "x", { 1 });   // (not empty: an empty folder would just be removed)
         if (turn == 2) Check(core->busRead8(core, 0x0E000010) == 0x5A, "the first save is read");
         else core->busWrite8(core, 0x0E000010, turn ? 0xA5 : 0x5A);
         for (int k = 0; k < 90; k++) core->runFrame(core);
@@ -145,7 +204,7 @@ static void UnderMgba(const fs::path& dir)
         if (turn == 1) Check(failures == 1 && core->busRead8(core, 0x0E000010) == 0xA5, "a full disk: the game goes on with its save in memory");
         mCoreConfigDeinit(&core->config);
         core->deinit(core);
-        fs::remove(beside);
+        fs::remove_all(beside);
         Check(File(p)[0x10] == 0x5A, "the save on disk");
     }
 }
