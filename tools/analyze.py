@@ -806,6 +806,7 @@ class CodeFinder(BoundaryAnalysis):
             if (entry_value is None or entry_value not in self.words
                     or not first_address < entry_value <= first_address + UNCOUNTED_TARGET_SPAN):
                 if case_count is not None:
+                    self.spend_steps(entry_index + 1)
                     return None
                 break
             case_targets.append(entry_value)

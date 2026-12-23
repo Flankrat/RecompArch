@@ -177,6 +177,15 @@ class SwitchTables(OneRule):
         self.assertGreaterEqual(analysis.program_steps_left, 0)
         self.assertLess(analysis.program_steps_left, 20000)
 
+    def test_a_table_that_leaves_the_function_late_costs_its_looks(self):
+        # (1,000 cases, and only the last one is a place outside: 1,000 entries were looked at)
+        a, targets = self.variables_on_the_stack(1, lambda k: (), TBL, cases=1000)
+        program = image(a, dsec(TBL, targets[:-1] + [BASE + 0x40000]))
+        for limit, stopped in ((analyze.TABLE_STEP_LIMIT, 0), (900, 1)):
+            with unittest.mock.patch.object(analyze, 'TABLE_STEP_LIMIT', limit):
+                analysis, _ = analyze.find_functions(program, (), [].append)
+            self.assertEqual(len(analysis.unfinished_tables), stopped)
+
     def test_a_call_between_clears_a_volatile_register(self):
         a = Asm()
         a.emit(FRAME, lis(9, 0x8010))
