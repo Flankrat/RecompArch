@@ -870,6 +870,8 @@ static void BootTests(const fs::path& root)
         CHECK(conf.GetData<u8>("IPL.AR", 0xFF) == 0);
         CHECK(conf.GetData<u8>("IPL.PGS", 0xFF) == 0);
         CHECK(conf.GetData<u8>("IPL.E60", 0xFF) == 1);
+        // stereo, as Dolphin's SYSCONF setting IPL.SND (a game reading the sound mode found nothing before)
+        CHECK(conf.GetData<u8>("IPL.SND", 0xFF) == 1);
         CHECK(conf.GetData<u8>("IPL.SSV", 0xFF) == 1);
         CHECK(conf.GetData<u8>("IPL.EULA", 0xFF) == 1);
         CHECK(conf.GetData<u32>("IPL.CB", 0xFF) == 0);
