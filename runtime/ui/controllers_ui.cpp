@@ -96,7 +96,10 @@ void ControlRow(const ControllerKind& k, int port, Mapping& m, int c)
         {
             ImGui::Separator();
             auto choice = [&](const char* name, PressMode to) {
-                if (!ImGui::MenuItem(name, nullptr, mode == to) || mode == to) return;
+                const bool picked = ImGui::MenuItem(name, nullptr, mode == to);
+                if (!m.custom && ImGui::IsItemHovered())
+                    ImGui::SetTooltip("This also switches \"Use this mapping\" on: the game then reads this controller through the mapping shown here.");
+                if (!picked || mode == to) return;
                 if (to == PressMode::Normal) m.press.erase(c);
                 else m.press[c] = to;
                 m.pressed = std::make_shared<std::map<int, PressState>>();   // (a game reading a copy keeps its own)

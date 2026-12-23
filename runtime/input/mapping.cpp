@@ -325,9 +325,24 @@ float Mapping_Value(const Mapping& m, int control)
     }
     auto mode = m.press.find(control);
     if (mode == m.press.end()) return v;
+    // (one of its alternatives can be read: all inputs of a combination, each on its own device)
+    bool reachable = false;
+    for (const std::string& alt : m.bind[control])
+    {
+        bool all = true;
+        for (size_t start = 0; start != std::string::npos;)
+        {
+            const size_t amp = alt.find('&', start);
+            const std::string one = Trim(alt.substr(start, amp == std::string::npos ? std::string::npos : amp - start));
+            const size_t colon = one.find(':');
+            all &= Devices_Reachable(colon == std::string::npos ? m.device : Trim(one.substr(0, colon)));
+            start = amp == std::string::npos ? amp : amp + 1;
+        }
+        reachable |= all;
+    }
     const double now = std::chrono::duration<double>(std::chrono::steady_clock::now().time_since_epoch()).count();
     std::lock_guard lk(s_mutex);
-    return PressMode_Apply(mode->second, (*m.pressed)[control], v, now);
+    return PressMode_Apply(mode->second, (*m.pressed)[control], v, now, reachable);
 }
 
 float Mapping_Value(const ControllerKind& k, const Mapping& m, const char* key) { return Mapping_Value(m, Mapping_Control(k, key)); }

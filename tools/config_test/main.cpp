@@ -90,6 +90,10 @@ static void PressModes()
     CHECK(PressMode_Apply(PressMode::Keep, k, 0, 1) == 0 && PressMode_Apply(PressMode::Keep, k, 1, 2) == 1);
     CHECK(PressMode_Apply(PressMode::Keep, k, 1, 3) == 1 && PressMode_Apply(PressMode::Keep, k, 0, 4) == 1);
     CHECK(PressMode_Apply(PressMode::Keep, k, 1, 5) == 0 && PressMode_Apply(PressMode::Keep, k, 0, 6) == 0);
+    // held, then the controller is gone: let go, and still so when it is back, until the next press
+    CHECK(PressMode_Apply(PressMode::Keep, k, 1, 7) == 1 && PressMode_Apply(PressMode::Keep, k, 0, 8) == 1);
+    CHECK(PressMode_Apply(PressMode::Keep, k, 0, 9, false) == 0 && PressMode_Apply(PressMode::Keep, k, 0, 10) == 0);
+    CHECK(PressMode_Apply(PressMode::Keep, k, 1, 11) == 1);
 }
 
 // ---- what is found in an added folder (runtime/ui/found_games.h)
