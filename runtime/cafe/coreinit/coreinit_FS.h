@@ -14,6 +14,8 @@
 typedef MEMPTR<betype<FSFileHandle2>> FSFileHandlePtr;
 typedef MEMPTR<betype<FSDirHandle2>> FSDirHandlePtr;
 
+typedef uint32 FSAClientHandle;
+
 struct FSAsyncParams
 {
 	MEMPTR<void> userCallback;

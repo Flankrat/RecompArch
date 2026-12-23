@@ -3,6 +3,9 @@
 // (Cemu's coreinit.cpp RPLMapped and rpl_entry), the steps themselves are in coreinit/.
 #include "cafe_files.h"
 #include "cafe_legacy.h"
+#include "cafe_life.h"
+#include "cafe_pad.h"
+#include "cafe_screen.h"
 #include "cafe_loader.h"
 #include "common/PPCCallback.h"
 #include "coreinit/coreinit_Alarm.h"
@@ -13,6 +16,8 @@
 #include "coreinit/coreinit_FS.h"
 #include "coreinit/coreinit_LockedCache.h"
 #include "coreinit/coreinit_MPQueue.h"
+#include "coreinit/coreinit_OSScreen.h"
+#include "coreinit/coreinit_SystemInfo.h"
 #include "coreinit/coreinit_GHS.h"
 #include "coreinit/coreinit_MEM.h"
 #include "coreinit/coreinit_MEM_BlockHeap.h"
@@ -25,6 +30,8 @@
 #include "coreinit/coreinit_SysHeap.h"
 #include "coreinit/coreinit_Thread.h"
 #include "coreinit/coreinit_Time.h"
+
+#include <utility>
 
 std::optional<CoreinitSharedData> gCoreinitData;
 void coreinit_start(PPCContext* cpu);
@@ -89,18 +96,27 @@ static void InitializeCore()
 }
 }
 
+namespace coreinit { void InitializeLife(); }
 namespace cafe
 {
 void AddArguments(const std::vector<std::string>& arguments);
 
-static GameEnd s_end;
+static GameEnd s_end{ GameEnd::Waits, 0, {} };   // (as it is between two games: one may be stopped before it began)
+static bool s_cutOff = false;                     // it was ended, or failed; else it ended itself
 static std::mutex s_endLock;
+static std::function<void(const std::string&, const std::string&)> s_tell;   // (set while no other thread runs)
+
+void TellPlayer(const std::string& title, const std::string& text)
+{
+    LOG_WARN("{}: {}", title, text);
+    if (s_tell) s_tell(title, text);
+}
 
 static void EndWith(GameEnd end)
 {
     {
         std::lock_guard lock(s_endLock);
-        if (s_end.how == GameEnd::Waits) s_end = std::move(end);   // (the first reason counts)
+        if (s_end.how == GameEnd::Waits) { s_cutOff = end.how == GameEnd::Failed; s_end = std::move(end); }   // (the first reason counts)
     }
     StopThreads();
     for (;;) PPCCore_switchToScheduler();     // (the calling thread is not resumed)
@@ -112,6 +128,15 @@ void GameFailed(const std::string& text)
     std::abort();
 }
 void GameLeft(sint32 code) { EndWith({ GameEnd::Left, code, {} }); }
+
+void StopGame()
+{
+    {
+        std::lock_guard lock(s_endLock);
+        if (s_end.how == GameEnd::Waits) { s_cutOff = true; s_end = { GameEnd::Left, 0, {} }; }
+    }
+    StopThreads();
+}
 
 static void PrepareCoreinit()
 {
@@ -143,14 +168,20 @@ static void PrepareCoreinit()
     InitializeCoroutine();
     InitializeMP();
     InitializeLC();
+    InitializeSystemInfo();
+    InitializeOSScreen();
+    coreinit::InitializeLife();
+    proc_ui::Initialize();
+    vpad::Initialize();
 }
 
 GameEnd RunGame(const GameSetup& setup)
 {
-    s_end = { GameEnd::Waits, 0, {} };
     uint8* memory = MapConsoleMemory();
     if (!memory) return { GameEnd::Failed, 0, "The PC has no room for the game's memory (4 GB of addresses, about 1.2 GB used)." };
     std::string error;
+    s_tell = setup.tell;
+    ForgetPictures();
     StartThreads(memory, setup.threads);
     if (LoadImageFile(setup.image, error))
     {
@@ -158,16 +189,29 @@ GameEnd RunGame(const GameSetup& setup)
         PrepareCoreinit();
         BindImports(setup.code);
         coreinit::InitializeAlarm();
-        InitializeFiles(setup.content, setup.save);
+        InitializeFiles(setup.content, setup.save, setup.card);
+        InitializeLife(setup);
         OSThread_t* first = coreinit::OSGetDefaultThread(1);
         coreinit::OSSetThreadPriority(first, 16);
         coreinit::OSRunThread(first, MakeCallable(cafeOldExport<coreinit_start>), 0, nullptr);
-        RunThreads();
+        // (every thread waits for good: nothing it began will be finished, so a save in the middle counts as cut off,
+        // and gets its old content back instead of staying half)
+        if (RunThreads())
+        {
+            std::lock_guard lock(s_endLock);
+            if (s_end.how == GameEnd::Waits) s_cutOff = true;     // (else the first reason counts)
+        }
     }
     else s_end = { GameEnd::Failed, 0, error };
     EndThreads();
-    ResetFiles();
+    proc_ui::ReleaseMemory();
+    EndLife();
+    ResetFiles(s_cutOff);
+    s_tell = nullptr;
     gCoreinitData.reset();
-    return s_end;
+    std::lock_guard lock(s_endLock);
+    s_end.forced = s_cutOff && s_end.how == GameEnd::Left;
+    s_cutOff = false;
+    return std::exchange(s_end, { GameEnd::Waits, 0, {} });
 }
 }
