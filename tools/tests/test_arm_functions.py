@@ -341,6 +341,32 @@ class ArmFunctions(unittest.TestCase):
         self.assertEqual((sorted(f.tables[0x1008]), f.guesses, f.unknown), (list(range(0x100C, 0x1045, 8)), {}, set()))
         self.run_it(0x1000, [arm_words(0x1000, *words)], [(100, n, 100 + (n >> 3 & 7)) for n in (0, 7, 8, 16, 63, 56, 40, 0xFFFFFFC7)])
 
+    def test_a_jump_by_some_bits_reached_another_way(self):
+        """The same row, but r2 is 20 on one of two ways: what the bits allow isn't all there is, so every step counts"""
+        words = (0xE3510000, 0x0A000014,                                # cmp r1, #0; beq 1060
+                 0xE2012038, 0xE262203C, 0xE08FF002,                    # and r2, r1, #56; 100c: rsb r2, r2, #60; add pc, pc, r2
+                 *(0xE2800001,) * 17, 0xE12FFF1E, 0xE1A00000,           # add r0, r0, #1 ...; bx lr; nop
+                 0xE3A02014, 0xEAFFFFE8)                                # 1060: mov r2, #20; b 100c
+        program, _ = recompile(0x1000, [arm_words(0x1000, *words)])
+        f = program.functions[0x1000, False]
+        self.assertEqual((f.guesses, f.unknown), ({0x1010: 'a jump into a row of steps'}, set()))
+        steps = lambda skipped: 100 + (0x1058 - (0x1018 + 60 - skipped)) // 4
+        self.run_it(0x1000, [arm_words(0x1000, *words)], [(100, n, steps(n & 56 if n else 20)) for n in (0, 8, 56, 60)])
+
+    def test_some_bits_of_a_number_and_a_table(self):
+        """switch (x & 9), where 0 and 1 were sent elsewhere before the jump and nothing is in the table for them: what lies
+        there belongs to another switch. Its places are no functions; the jump stays open, and the report says so"""
+        words = (0xE2011009, 0xE3510001, 0x9A000004,                    # and r1, r1, #9; cmp r1, #1; bls 1020
+                 0xE2411008, 0xE59F2004, 0xE792F101,                    # sub r1, r1, #8; ldr r2, [101c]; ldr pc, [r2, r1, lsl #2]
+                 0xE1A00000, 0x00002020,
+                 0xE3A00001, 0xEAFFFFFF,                                # 1020: mov r0, #1; b 1028
+                 0xE2800001, 0xE2800002, 0xE2800003, 0xE12FFF1E,        # 1028: what the words before the table point into
+                 0xE3A00008, 0xE12FFF1E, 0xE3A00009, 0xE12FFF1E)        # 1038, 1040: the two cases
+        table = b''.join(v.to_bytes(4, 'little') for v in (0x102C, 0x1030, 0, 0, 0, 0, 0, 0, 0x1038, 0x1040))
+        program = flow.discover(flow.Image([arm_words(0x1000, *words), flow.Segment(0x2000, table, constant=True)]), [(0x1000, False)], isa.V6K, pointers=False, gaps=False)
+        f = program.functions[0x1000, False]
+        self.assertEqual((set(program.functions), f.tables, f.unknown), ({(0x1000, False)}, {}, {0x1014}))
+
     def test_a_function_in_pieces(self):
         """A number in the data that looks like a pointer into a function: still one function, switch and all"""
         words = (0xE92D4010, 0xEB00000C, 0xE8BD8010,                    # push {r4, lr}; bl 1f; pop {r4, pc}
@@ -441,6 +467,116 @@ class ArmFunctions(unittest.TestCase):
             program, report = recompile(0x1000, [arm_words(0x1000, *words)], folder=d)
         self.assertNotIn((0x1010, False), program.functions)
         self.assertEqual(report.refused, [(0x1010, False)])
+
+    def test_a_thread_function_that_saves_its_return_address_late(self):
+        """GCC may put something before the PUSH, and ARM code saves LR alone with STR"""
+        for begin in ((0xE3A05001, 0xE92D4010), (0xE3A05001, 0xE52DE004), (0xE52DE004, 0xE3A05001)):       # mov r5, #1; push {r4, lr} | str lr, [sp, #-4]!
+            words = (0xE92D4030, 0xE59F301C, 0xE1A0400D, 0xE12FFF33, 0xE8BD8030,        # push {r4, r5, lr}; ldr r3, =f; mov r4, sp; blx r3; pop {r4, r5, pc}
+                     *begin, 0xE0800005, 0xEB000002, 0xEAFFFFFC,                        # f: ...; 1: add r0, r0, r5; bl g; b 1b
+                     0x1014, 0,
+                     0xE3500005, 0x01A0D004, 0x059FE000, 0xE12FFF1E, 0x1010)            # g: cmp r0, #5; moveq sp, r4; ldreq lr, =0x1010; bx lr
+            program, _ = recompile(0x1000, [arm_words(0x1000, *words)])
+            self.assertEqual((program.found_by.get((0x1014, False)), program.refused), ('pointer', set()))
+            self.run_it(0x1000, [arm_words(0x1000, *words)], [(0, 0, 5)])
+
+    def test_a_loop_that_never_ends_and_saves_nothing(self):
+        """All of it is code, but data can look like that too: left out, and the report says so"""
+        words = (0xE59F0000, 0xE12FFF1E, 0x1010, 0xE320F000,                # ldr r0, =0x1010; bx lr
+                 0xE3A00007, 0xE2800001, 0xEAFFFFFD)                        # mov r0, #7; 1: add r0, r0, #1; b 1b
+        with tempfile.TemporaryDirectory() as d:
+            program, report = recompile(0x1000, [arm_words(0x1000, *words)], folder=d)
+        self.assertEqual((set(program.functions), report.refused), ({(0x1000, False)}, [(0x1010, False)]))
+
+    def test_a_pointer_to_a_function_that_saves_nothing_and_never_returns(self):
+        """A call that never comes back is an end like any other, whatever the function begins with"""
+        words = (0xE92D4010, 0xE59F3004, 0xE12FFF33, 0xE8BD8010, 0x1014,    # push {r4, lr}; ldr r3, =f; blx r3; pop {r4, pc}
+                 0xE1A0400E, 0xE3A00007, 0xEB000000, 0xFFFFFFFF,            # f: mov r4, lr; mov r0, #7; bl g; no instruction
+                 0xE12FFF14)                                                # g: bx r4 (goes back for f)
+        program, _ = recompile(0x1000, [arm_words(0x1000, *words)])
+        self.assertEqual((program.found_by.get((0x1014, False)), program.refused), ('pointer', set()))
+        self.run_it(0x1000, [arm_words(0x1000, *words)], [(0, 0, 7)])
+
+    def test_refused_at_first_and_compiled_later(self):
+        """f's last call never comes back, and what lies behind it is known as Thumb code only once another pointer was
+        followed. Then f is a function after all, and no longer among what was left out"""
+        words = (0xE92D4010, 0xE59F3004, 0xE12FFF33, 0xE8BD8010, 0x1014,    # push {r4, lr}; ldr r3, =f; blx r3; pop {r4, pc}
+                 0xE92D4010, 0xE3A00007, 0xEB000001,                        # f: push {r4, lr}; mov r0, #7; bl g
+                 0x47702005, 0xFFFFFFFF,                                    # (Thumb) movs r0, #5; bx lr; no instruction
+                 0xE8BD4010, 0xE12FFF1E)                                    # g: pop {r4, lr}; bx lr
+        segments = [arm_words(0x1000, *words), flow.Segment(0x2000, (0x1021).to_bytes(4, 'little'))]
+        image = flow.Image([*segments, flow.Segment(0x3000, bytes.fromhex('00b500bd'), code=True)])             # (push {lr}; pop {pc})
+        self.assertEqual(flow.discover(flow.Image(segments[:1]), [(0x1000, False)], isa.V6K).refused, {(0x1014, False)})
+        program = flow.discover(image, [(0x1000, False), (0x3000, True)], isa.V6K)
+        self.assertEqual((program.found_by.get((0x1014, False)), program.found_by.get((0x1020, True)), program.refused), ('pointer', 'pointer', set()))
+        self.assertEqual(program.functions[0x1014, False].lost, {0x101C})
+
+    def test_code_of_the_other_state_behind_a_call(self):
+        """Behind a call that never comes back lies a function of the other state: no part of this one"""
+        arm_push, thumb_push = 0xE92D4010, 0x2001B510                       # push {r4, lr} | push {r4, lr}; movs r0, #1
+        # Thumb, then ARM: f: bl g; ARM: push {r4, lr}; pop {r4, pc}; g (Thumb): b g
+        words = (0xF804F000, arm_push, 0xE8BD8010, 0xE7FE)
+        f = flow.discover(flow.Image([arm_words(0x1000, *words)]), [(0x1000, True)], isa.V5TE).functions[0x1000, True]
+        self.assertEqual((set(f.code), f.lost, f.bad), ({0x1000}, {0x1000}, {}))
+        # ARM, then Thumb: f: bl g; Thumb: push {r4, lr}; movs r0, #1; pop {r4, pc}; g (ARM): b g
+        words = (0xEB000001, thumb_push, 0x46C0BD10, 0xEAFFFFFE)
+        f = flow.discover(flow.Image([arm_words(0x1000, *words)]), [(0x1000, False)], isa.V5TE).functions[0x1000, False]
+        self.assertEqual((set(f.code), f.lost, f.bad), ({0x1000}, {0x1000}, {}))
+        # ARM code without a PUSH, called from elsewhere: found after the Thumb code that seemed to run on into it
+        words = (0xF804F000, 0xE3A00001, 0xE12FFF1E, 0xE7FE,                # f (Thumb): bl g; ARM h: mov r0, #1; bx lr; g (Thumb): b g
+                 0xEAFFFFFB)                                                # ARM: b h
+        program = flow.discover(flow.Image([arm_words(0x1000, *words)]), [(0x1010, False), (0x1000, True)], isa.V5TE)
+        self.assertEqual((set(program.functions[0x1000, True].code), program.functions[0x1000, True].bad), ({0x1000}, {}))
+        self.assertIn((0x1004, False), program.functions)
+        # The same place named only by a pointer, and the Thumb code there would even make sense
+        words = (0xF804F000, 0xE3A00001, 0xE12FFF1E, 0xE7FE,                # f (Thumb): bl g; ARM h: mov r0, #1; bx lr; g (Thumb): b g
+                 0xE59F0000, 0xE12FFF1E, 0x1004)                            # ARM: ldr r0, =h; bx lr
+        program = flow.discover(flow.Image([arm_words(0x1000, *words)]), [(0x1010, False), (0x1000, True)], isa.V5TE)
+        self.assertEqual((set(program.functions[0x1000, True].code), program.found_by.get((0x1004, False))), ({0x1000}, 'pointer'))
+
+    def test_a_false_start_of_the_other_state(self):
+        """A number in the data makes a Thumb function in the middle of good ARM code, right behind a call: the ARM code stays whole"""
+        words = (0xE92D4010, 0xEB000002, 0xE1A00001, 0xE8BD8010,            # push {r4, lr}; bl g; mov r0, r1 (Thumb: movs r1, r0; b ...); pop {r4, pc}
+                 0x47704770, 0xE12FFF1E, 0xE12FFF1E)                        # (Thumb: bx lr); g: bx lr
+        segments = [arm_words(0x1000, *words), flow.Segment(0x2000, (0x1009).to_bytes(4, 'little')), flow.Segment(0x3000, bytes.fromhex('00b500bd'), code=True)]
+        f = flow.discover(flow.Image(segments), [(0x1000, False), (0x3000, True)], isa.V5TE).functions[0x1000, False]
+        self.assertEqual((sorted(f.code), f.lost), ([0x1000, 0x1004, 0x1008, 0x100C], set()))
+
+    def test_an_answer_in_the_flags(self):
+        """ARM's helpers for floating point compare and return with the flags set (__aeabi_cdcmpeq): then ADDEQ makes sense behind the call"""
+        words = (0xE92D4010, 0xE3A0400A, 0xEB000002, 0x00844001, 0xE1A00004, 0xE8BD8010,        # push {r4, lr}; mov r4, #10; bl eq; addeq r4, r4, r1; mov r0, r4; pop {r4, pc}
+                 0xE92D4008, 0xE1500001, 0x03530000, 0xE8BD8008)            # eq: push {r3, lr}; cmp r0, r1; cmpeq r3, #0; pop {r3, pc}
+        code = [arm_words(0x1000, *words)]
+        # (r3 is 0 at the start, so r0 = r1 decides)
+        report, _ = self.run_it(0x1000, code, [(5, 5, 15), (1, 5, 10)])
+        self.assertEqual(report.guesses, [])
+        # (a function with an instruction of ARMv5TE's in it answers, too: those have no flags to ask about)
+        code = [arm_words(0x1000, *words[:6], 0xE92D4008, 0xE1600080, 0xE8BD8008)]              # push {r3, lr}; smulbb r0, r0, r0; pop {r3, pc}
+        self.assertEqual(flow.discover(flow.Image(code), [(0x1000, False)], isa.V6K).functions[0x1000, False].lost, {0x1008})
+
+    def test_the_helpers_gcc_reads_tables_with(self):
+        """Old Thumb code: the number is in r0, the helper copies LR before it reads the table behind its own call
+        (libgcc's __gnu_thumb1_case_uqi, _uhi and _si do; these three are written for the test)"""
+        cases = (0xBD10200A, 0xBD102014, 0xBD10201E, 0xBD102028, 0xBD102063)            # movs r0, #10; pop {r4, pc}; 20; 30; 40; 99
+        by_bytes = (0x2803B510, 0xF000D80B, 0x0402F80D, 0x200A0806, 0x2014BD10, 0x201EBD10, 0x2028BD10, 0x2063BD10, 0x46C0BD10,     # push {r4, lr}; cmp r0, #3; bhi; bl h; .byte ...
+                    0x4671468C, 0x00490849, 0x00495C09, 0x4661448E, 0x00004770)         # h: mov r12, r1; mov r1, lr; lsrs; lsls r1, r1, #1; ldrb r1, [r1, r0]; lsls; add lr, r1; mov r1, r12; bx lr
+        by_halves = (0x2803B510, 0xF000D80D, 0x0004F80F, 0x00080006, 0x200A000A, 0x2014BD10, 0x201EBD10, 0x2028BD10, 0x2063BD10, 0x46C0BD10,
+                     0x4671B403, 0x00400849, 0x5A090049, 0x448E0049, 0x4770BC03)        # h: push {r0, r1}; ...; ldrh r1, [r1, r0]; ...; pop {r0, r1}; bx lr
+        by_words = (0x2803B510, 0x46C0D812, 0xF812F000, 0x10, 0x14, 0x18, 0x1C, *cases,
+                    0x4671B403, 0x08891C89, 0x00890080, 0x18405808, 0xBC034686, 0x000046F7)         # h: ...; ldr r0, [r1, r0]; adds r0, r0, r1; mov lr, r0; pop {r0, r1}; mov pc, lr
+        for words, call, first in ((by_bytes, 0x1006, 0x100E), (by_halves, 0x1006, 0x1012), (by_words, 0x1008, 0x101C)):
+            code = [arm_words(0x1000, *words)]
+            f = flow.discover(flow.Image(code), [(0x1000, True)], isa.V4T).functions[0x1000, True]
+            self.assertEqual((f.tables, f.unknown, f.guesses, f.bad), ({call: [first, first + 4, first + 8, first + 12]}, set(), {}, {}))
+            self.run_it(0x1001, code, [(0, 7, 10), (1, 7, 20), (2, 7, 30), (3, 7, 40), (4, 7, 99), (0xFFFFFFFF, 7, 99)])
+        # A far jump to the default case is a call, and the way through it is followed first
+        far = (0x2803B510, 0xF000D901, 0xF000F80C, 0x0402F80D, 0x200A0806, *by_bytes[4:])       # push {r4, lr}; cmp r0, #3; bls 1f; bl 9f; 1: bl h; .byte ...
+        f = flow.discover(flow.Image([arm_words(0x1000, *far)]), [(0x1000, True)], isa.V4T).functions[0x1000, True]
+        self.assertEqual((f.tables, f.unknown), ({0x100A: [0x1012, 0x1016, 0x101A, 0x101E]}, set()))
+        # Without the comparison nobody knows how long the table is: said, not passed over
+        words = (0x46C0B510, 0xF00046C0, *by_bytes[2:])                     # (nop; nop in place of cmp, bhi)
+        with tempfile.TemporaryDirectory() as d:
+            program, report = recompile(0x1001, [arm_words(0x1000, *words)], arch=isa.V4T, folder=d)
+        self.assertEqual((program.functions[0x1000, True].tables, report.unknown), ({}, [(0x1000, 0x1006)]))
 
     def test_a_switch_that_is_not_understood(self):
         """The table's address is one of two: no row of steps, no switch, but an open jump that the report names"""
