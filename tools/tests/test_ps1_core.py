@@ -279,7 +279,8 @@ class Core(unittest.TestCase):
             disc = self.write_disc(disc_folder)
             for name, (_, want, size) in PROGRAMS.items():
                 for level in LEVELS:
-                    with self.subTest(program=name, level=level), tempfile.TemporaryDirectory() as tmp:
+                    # (ignore_cleanup_errors: on Windows host.exe can stay locked for a moment after it has ended)
+                    with self.subTest(program=name, level=level), tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp:
                         (numbers, info, text), (other, other_info, other_text) = self.run_one(tmp, name, level, disc)
                         self.assertEqual(info['ended'], '1')
                         self.check_numbers(name, numbers, other, want, info, other_info)
