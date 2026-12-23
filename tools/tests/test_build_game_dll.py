@@ -205,11 +205,13 @@ class PercentFolderTest(unittest.TestCase):
             for relative in (False, True):   # (the hub gives full paths, a developer often doesn't)
                 with self.subTest(folder=name, relative=relative):
                     d = self.folder(os.path.join('relative' if relative else 'full', name))
-                    out = os.path.join('.' if relative else d, 'stub' + self.ext)
+                    # (a relative one names another folder than the script runs in: the linker runs in the
+                    # library's folder, where a path meant for the script's folder would lead nowhere)
+                    out = os.path.join('sub' if relative else d, 'stub' + self.ext)
                     r = subprocess.run([sys.executable, os.path.abspath(b.__file__), '--game', 'stub', '--generated', gen,
                                         '--out', out], cwd=d, env=self.env, capture_output=True, text=True)
                     self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
-                    self.assertEqual([f for f in sorted(os.listdir(d)) if f.startswith('stub')],
+                    self.assertEqual([f for f in sorted(os.listdir(os.path.join(d, os.path.dirname(out)))) if f.startswith('stub')],
                                      ['stub' + self.ext, 'stub' + self.ext + '.objs'])
                     # (a probe that can't be linked only makes the build choose the slower code)
                     self.assertNotIn('linking it failed', r.stdout)
