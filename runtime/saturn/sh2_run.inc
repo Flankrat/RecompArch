@@ -250,7 +250,9 @@ INLINE void RaLeft(SH7095& c, const RaPiece& p)
  }
 }
 
-// Runs compiled code if there is some for the next instruction. False: the interpreter has to do it.
+// Runs compiled code if there is some for the next instruction. False: the interpreter has to do it. Also when compiled
+// code was entered and left before its first instruction, because that one is the interpreter's (an odd jump, TAS, RTE...):
+// then it has to be done in this same turn. Coming back without it would give the events a turn too many, or go on for ever.
 template<unsigned which>
 INLINE bool RaCompiled(void)
 {
@@ -296,9 +298,10 @@ INLINE bool RaCompiled(void)
  ra_killed = false;
  c.was_reset = false;
  RaStop<which>();
+ const uint64_t before = c.compiled;
  ra_pieces[n].code->run(&c, at);
  RaLeft<which>(c, ra_pieces[n]);
- return true;
+ return c.compiled != before || c.left_at;
 }
 
 template<unsigned which>
