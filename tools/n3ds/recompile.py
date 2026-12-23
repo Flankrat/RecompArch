@@ -70,6 +70,7 @@ def _numbers(program, report, name):
     code = sum(len(s.data) for s in program.image.segments if s.code)
     return {'name': name, 'functions': report.functions, 'instructions': report.instructions, 'files': report.files,
             'codeBytes': code, 'reachedBytes': program.bytes_of_code(), 'computedJumpsLeftOpen': len(report.unknown), 'pathsWithoutCode': len(report.bad),
+            'placesNotCompiled': len(report.missing), 'decidedByLooks': len(report.guesses),
             'foundBy': {why: sum(1 for w in program.found_by.values() if w == why) for why in ('entry', 'call', 'table', 'pointer', 'gap')}}
 
 
