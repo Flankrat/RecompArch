@@ -14,7 +14,9 @@ Two kinds of check:
   (a writer filling a ring over several laps on top of an older lap's commands, kicking at irregular places)
   and run: every batch written comes out once, in order, none of the older lap's; where a JUMP-looking word
   is not the wrap (previous PUT inside a split inline array, a second wrap elsewhere, a JUMP out of the ring)
-  the pieces are exactly the old guesses. A second test plants known
+  the pieces are exactly the old guesses. Mixed laps (a top-level CALL and RETURN, a 1100-word non-increasing
+  method of JUMP-looking words), kicks exactly at the JUMP's target, and a ring restarted higher up through GET
+  (the lowest and highest PUT must start again there) are covered too. A second test plants known
   faults into the cut-out code one at a time and asserts the harness notices each.
 The behaviour tests need a C++ compiler (tools/tests/cxx_compiler.py) and skip without one.
 
@@ -73,17 +75,26 @@ def run_harness(source, folder):
 
 # Faults that bring the lost commands back (or read stale ones), each a (what, old, new) replacement.
 FAULTS = [
-    ('always the old guesses', 'if (j != PB_NO_JUMP && t <= put', 'if (0 && j != PB_NO_JUMP && t <= put'),
+    ('always the old guesses', 'PB_KICK_MAX\n        && t <= r->put_lo && (!r->wrap_to',
+     'PB_KICK_MAX && 0\n        && t <= r->put_lo && (!r->wrap_to'),
     ('first piece ends at the highest PUT', 'seg[n][0] = last_put, seg[n][1] = j, n++;',
-     'seg[n][0] = last_put, seg[n][1] = put_hi, n++;'),
+     'seg[n][0] = last_put, seg[n][1] = r->put_hi, n++;'),
     ('second piece starts at the lowest PUT', 'seg[n][0] = t, seg[n][1] = put, n++;',
-     'seg[n][0] = put_lo, seg[n][1] = put, n++;'),
+     'seg[n][0] = r->put_lo, seg[n][1] = put, n++;'),
     ('method parameters read as commands', 'at += ((w >> 18) & 0x7FFu) * 4u;', '(void)0;'),
+    ('count field cut to 10 bits', 'at += ((w >> 18) & 0x7FFu) * 4u;', 'at += ((w >> 18) & 0x3FFu) * 4u;'),
+    ('non-increasing methods not stepped over', '(w & 0x00030003u) == 0u', '(w & 0xE0030003u) == 0u'),
     ('old-style JUMP not seen', 'if ((w & 0xE0000003u) == 0x20000000u) {', 'if (0) {'),
-    ('restart through GET ignored', 'if (get_moved) {', 'if (0) {'),
-    ('any JUMP target taken (not at or below the lowest PUT)', '&& t <= put_lo && ', '&& '),
-    ('a second wrap may go anywhere', '&& (!*wrap_to || t == *wrap_to)', ''),
-    ('last wrap target kept over a restart', '*wrap_to = 0;', '(void)0;'),
+    ('a CALL taken as the JUMP', 'if ((w & 3u) == 1u) {', 'if ((w & 3u) == 1u || (w & 3u) == 2u) {'),
+    ('a kick at the JUMP target refused (t < put)', 't <= put && put - t <= PB_KICK_MAX\n        && t <= r->put_lo',
+     't < put && put - t <= PB_KICK_MAX\n        && t <= r->put_lo'),
+    ('restart: the piece from the previous PUT', 'seg[0][0] = get, seg[0][1] = put;', 'seg[0][0] = last_put, seg[0][1] = put;'),
+    ('GET seen only on a wrap', 'if (get_moved) {                           /* the title restarted the ring */',
+     'if (get_moved && put < last_put) {'),
+    ('any JUMP target taken (not at or below the lowest PUT)', '&& t <= r->put_lo && (!r->wrap_to', '&& (!r->wrap_to'),
+    ('a second wrap may go anywhere', '&& (!r->wrap_to || t == r->wrap_to)', ''),
+    ('last wrap target kept over a restart', 'r->wrap_to = 0;', '(void)0;'),
+    ('bounds kept over a restart', 'r->put_lo = get < put ? get : put;\n        r->put_hi = put;', '(void)0;'),
 ]
 
 
