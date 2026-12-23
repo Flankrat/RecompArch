@@ -17,7 +17,7 @@ moves the pointer.
 * Some Wii games can also be played with a GameCube controller. Such games show a setting for it on the
   **Controllers** part of the settings.
 
-**Saves.** They are [backed up for you](../saves.md#automatic-backups-gamecube-and-wii), and you can
+**Saves.** They are [backed up for you](../saves.md#automatic-backups), and you can
 [exchange them with Dolphin](../saves.md#move-saves-from-or-to-dolphin-gamecube-and-wii). Saves
 copied from a real Wii to an SD card (`data.bin`) can't be read.
 

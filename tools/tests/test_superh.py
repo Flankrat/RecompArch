@@ -248,7 +248,9 @@ static void wr(ShCpu* cpu, uint32_t a, uint32_t v, int n)
 #define SH_WR32(cpu, a, v) wr(cpu, a, v, 4)
 #define SH_FETCH(cpu, a) rd(cpu, a, 2, false)
 #define SH_FPSCR_WRITTEN(cpu) sh4_host_fpu_set((cpu)->fpscr)
+#define SH_FPSCR_READ(cpu) sh4_host_fpu_keep(cpu)
 static inline void sh4_host_fpu_set(uint32_t fpscr);
+static inline void sh4_host_fpu_keep(ShCpu* cpu);
 #include "runtime/superh/sh_state.h"
 #include "runtime/superh/sh_fpu.h"
 #include INTERP
@@ -287,15 +289,17 @@ int main()
             a.gbr = rnd(), a.mach = rnd(), a.macl = rnd(), a.fpul = rnd(), a.t = rnd() & 1;
             a.pr = 0x9000, a.pc = 0x1000, a.cycles = 3000;
             a.sr = rnd() & (BIG ? SH2_SR_MASK : SH4_SR_MASK & ~SH_SR_FD);
-            a.fpscr = BIG ? 0 : (rnd() & (SH_FPSCR_PR | SH_FPSCR_SZ | SH_FPSCR_FR | SH_FPSCR_DN | 1));
+            a.fpscr = BIG ? 0 : (rnd() & (SH_FPSCR_PR | SH_FPSCR_SZ | SH_FPSCR_FR | SH_FPSCR_DN | 0x7C | 1));
             ShCpu b = a;
             a.user = m1, b.user = m2;
             // interpreted, until it returns (pc 9000) or its time is up
             sh4_host_fpu_set(a.fpscr);
             while (a.pc != 0x9000 && a.cycles >= -2000 && !a.fault) steps += STEP(&a);
+            sh4_host_fpu_keep(&a);
             // recompiled: the same, but it can only stop at a loop's end, so compare finished runs
             sh4_host_fpu_set(b.fpscr);
             for (int k = 0; b.pc != 0x9000 && b.cycles >= 0 && !b.fault && k < 100000; k++) code[p].run(&b), left++;
+            sh4_host_fpu_keep(&b);
             if (a.pc != 0x9000 || b.pc != 0x9000) { if ((a.pc == 0x9000) != (b.pc == 0x9000) && a.cycles >= 0) bad++, printf("program %u: one didn't finish\n", p); continue; }
             finished++;
             a.user = b.user = nullptr;
@@ -337,6 +341,13 @@ CASES = [
     ('sh2 sh4', 'the time before a word that is no instruction', [0x7101, 0x7101, 0x7101, 0xFFFF], 'c.r[1] = 0;', 'c.fault && c.pc == 0x1006 && c.r[1] == 3', 4),
     ('sh4', 'FPU off in a slot: again from the branch', [0x000B, 0xF120], 'c.sr = SR | SH_SR_FD;', 'c.fault && c.pc == 0x1000 && fpu_off == 0x1002', 1),
     ('sh4', 'denormal operands count as zero with DN', [0xF122, 0x000B, 0x0009], 'c.fpscr = SH_FPSCR_DN; c.fr[1] = 0x00400000; c.fr[2] = 0x7E000000;', 'c.fr[1] == 0', 2),
+    ('sh4', 'a division by zero stays in FPSCR, though nobody uses the result', [0xF28D, 0xF19D, 0xF123, 0xF18D, 0x016A, 0x000B, 0x0009], '', 'c.r[1] == 0x20 && c.fr[1] == 0', 6),
+    ('sh4', 'the flags survive fschg and go with lds', [0xF28D, 0xF19D, 0xF123, 0xF3FD, 0x026A, 0x406A, 0x016A, 0x000B, 0x0009], '', 'c.r[2] == (0x20 | SH_FPSCR_SZ) && c.r[1] == 0', 8),
+    ('sh4', 'the five flags, one after the other', [0xF110, 0x016A, 0x406A, 0xF223, 0x026A, 0x406A, 0xF332, 0x036A, 0x406A, 0xF442, 0x046A, 0x000B, 0x0009],
+     'c.fr[1] = 0x3FC00000; c.fr[2] = 0; c.fr[3] = 0x7F000000; c.fr[4] = 0x00800001;', 'c.r[1] == 0 && c.r[2] == 0x40 && c.r[3] == 0x14 && c.r[4] == 0x0C', 12),
+    ('sh4', 'ftrc drops a fraction without a flag', [0xF13D, 0x016A, 0x000B, 0x0009], 'c.fr[1] = 0xBFC00000;', 'c.r[1] == 0 && c.fpul == 0xFFFFFFFF', 3),
+    ('sh4', 'ftrc: too large is invalid', [0xF13D, 0x016A, 0x000B, 0x0009], 'c.fr[1] = 0x4F000000;', 'c.r[1] == 0x40 && c.fpul == 0x7FFFFFFF', 3),
+    ('sh4', 'ftrc: the lowest number just fits', [0xF13D, 0x016A, 0x000B, 0x0009], 'c.fr[1] = 0xCF000000;', 'c.r[1] == 0 && c.fpul == 0x80000000', 3),
     ('sh4', 'and as they are without it', [0xF122, 0x000B, 0x0009], 'c.fpscr = 0; c.fr[1] = 0x00400000; c.fr[2] = 0x7E000000;', 'c.fr[1] == 0x3E800000', 2),
 ]
 CASE_MAIN = r'''

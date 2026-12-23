@@ -44,7 +44,9 @@ template <class T> static inline void dc_wr(ShCpu* cpu, uint32_t a, uint32_t v);
 #define SH_FPU_OFF(cpu, pc, in_slot) DcFpuOff(cpu, pc, in_slot)
 #define SH_SR_WRITTEN(cpu) DcSrWritten(cpu)
 #define SH_FPSCR_WRITTEN(cpu) sh4_host_fpu_set((cpu)->fpscr)
+#define SH_FPSCR_READ(cpu) sh4_host_fpu_keep(cpu)
 static inline void sh4_host_fpu_set(uint32_t fpscr);
+static inline void sh4_host_fpu_keep(ShCpu* cpu);
 
 #include "superh/sh_state.h"
 #include "superh/sh_fpu.h"

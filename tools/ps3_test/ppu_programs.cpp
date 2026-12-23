@@ -26,6 +26,7 @@ extern const size_t g_translated_count;
 namespace
 {
 // The console's memory, as far as these programs use it: 16 MiB for the program, 1 MiB for the stack
+constexpr int64_t kBudget = 1ll << 60;
 constexpr uint32_t kBase = 0x10000000, kSize = 17 << 20, kStop = 0xFFFFFFF0;
 
 void SystemCall(ps3::Ppu& c)
@@ -34,7 +35,7 @@ void SystemCall(ps3::Ppu& c)
     else
     {
         std::fflush(stdout);
-        std::fprintf(stderr, "interpreted %llu\n", (unsigned long long)ps3::g_ppu_interpreted.load());
+        std::fprintf(stderr, "interpreted %llu counted %lld\n", (unsigned long long)ps3::g_ppu_interpreted.load(), (long long)(kBudget - c.budget));
         std::exit(c.r[0] == 1 ? int(c.r[3] & 255) : 99);
     }
 }
@@ -63,6 +64,7 @@ int main(int argc, char** argv)
         if (number(h, 4) == 1) std::memcpy(memory.data() + (number(h + 16, 8) - kBase), file.data() + number(h + 8, 8), number(h + 32, 8));
     }
     const uint32_t start = uint32_t(number(24, 8));
+    c.budget = kBudget;
     c.r[1] = kBase + kSize - 256;
     c.r[2] = ps3::Load<uint64_t>(c, start + 8);
     ps3::g_ppu_system_call = SystemCall;
