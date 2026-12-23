@@ -94,9 +94,17 @@ bool FocusedByNavigation()
 
 // The last item's explanation goes to the help area while the mouse is over it or the
 // keyboard/controller cursor is on it. Copied, since some texts are built for one frame only.
+bool s_enterPage = false;   // (SettingsUI_EnterPage: the first control that comes by here takes the cursor)
 void Help(const char* text)
 {
     static std::string kept;
+    if (s_enterPage && ImGui::GetItemID() && !(ImGui::GetItemFlags() & ImGuiItemFlags_Disabled))
+    {
+        s_enterPage = false;
+        ImGui::SetFocusID(ImGui::GetItemID(), ImGui::GetCurrentWindow());
+        ImGui::SetNavCursorVisibleAfterMove();
+        ImGui::ScrollToItem();
+    }
     if (!text || !(ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled) || FocusedByNavigation())) return;
     kept = text;
     s_hoverHelp = kept.c_str();
@@ -1290,6 +1298,7 @@ void Page(const std::function<void()>& draw)
 // it, a prompt offering to restart now.
 void Footer()
 {
+    s_enterPage = false;   // (a page without a setting: the cursor stays where it is)
     if (!s_low)
     {
         ImGui::Separator();
@@ -1802,6 +1811,8 @@ void SettingsUI_DrawGame(SettingsHost host)
 }
 
 std::string SettingsUI_TakeConsole() { return std::exchange(s_openConsole, {}); }
+
+void SettingsUI_EnterPage() { s_enterPage = true; }
 
 bool SettingsUI_ConsoleDiffers(const ConsoleInfo& c)
 {

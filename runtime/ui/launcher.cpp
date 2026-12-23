@@ -243,6 +243,7 @@ struct State
     SettingsPage settingsPage = SettingsPage::Window;   // ... on this one
     bool consolesOpen = false;             // (its settings) ...
     bool settingsCursor = false;          // the keyboard's and controller's cursor goes to the page shown, in the list
+    unsigned settingsLeft = 0;             // the setting Left was pressed on in the last frame
     int settingsRow = -1;                  // the list's row that cursor was on in the last frame (0: the search above it; -1: neither)
     char settingsSearch[64] = {};          // the words typed there ("": the page is shown)
     std::string consolePage;               // ... at this console (its id; "": the first)
@@ -2787,6 +2788,7 @@ void DrawSettings(State& st)
             ImGui::ScrollToItem();
             st.settingsCursor = false;
         };
+        const bool narrow = ImGui::GetContentRegionAvail().x < ImGui::GetFontSize() * 36;
         // Up and Down go from row to row of the list. ImGui takes whatever is nearest below, also across into the
         // page: from "Program" that was a setting there, never the first console.
         const int rowCount = (int)SettingsPage::Console + (int)Consoles_Count();
@@ -2799,7 +2801,19 @@ void DrawSettings(State& st)
         {
             if (g.NavMoveDir == ImGuiDir_Down && pressed(ImGuiKey_DownArrow, ImGuiKey_GamepadDpadDown, ImGuiKey_GamepadLStickDown)) goTo = std::min(from + 1, rowCount);
             else if (g.NavMoveDir == ImGuiDir_Up && pressed(ImGuiKey_UpArrow, ImGuiKey_GamepadDpadUp, ImGuiKey_GamepadLStickUp)) goTo = std::max(from - 1, 0);
-            if (goTo) ImGui::NavMoveRequestCancel();   // (0: from the first row up to the search, as ImGui does it)
+            // Right goes to the page's first setting. (ImGui wants one whose middle is level with the row's, and
+            // did nothing from most of them)
+            const bool enter = from > 0 && !narrow && g.NavMoveDir == ImGuiDir_Right && pressed(ImGuiKey_RightArrow, ImGuiKey_GamepadDpadRight, ImGuiKey_GamepadLStickRight);
+            if (enter) SettingsUI_EnterPage();
+            if (goTo || enter) ImGui::NavMoveRequestCancel();   // (goTo 0: from the first row up to the search, as ImGui does it)
+        }
+        // Left from the page goes to the page's row in the list, where nothing else was to the left of the setting
+        {
+            const ImGuiContext& g = *ImGui::GetCurrentContext();
+            const bool here = g.NavWindow && g.NavWindow->RootWindowForNav == ImGui::GetCurrentWindow() && !g.ActiveId;
+            const ImGuiID was = std::exchange(st.settingsLeft, 0);
+            if (here && !narrow && was && was == g.NavId) st.settingsCursor = true;
+            else if (here && from < 0 && g.NavMoveSubmitted && g.NavMoveDir == ImGuiDir_Left) st.settingsLeft = g.NavId;
         }
         auto rowDrawn = [&] {
             if (++row == goTo)
@@ -2836,7 +2850,6 @@ void DrawSettings(State& st)
             }
         };
         const char* title = searching ? "Search" : c ? c->name : SettingsPage_Name(st.settingsPage);
-        const bool narrow = ImGui::GetContentRegionAvail().x < ImGui::GetFontSize() * 36;
         const float listW = ImGui::GetFontSize() * 13;
         ImGui::BeginGroup();
         ImGui::SetNextItemWidth(narrow ? -1 : listW);

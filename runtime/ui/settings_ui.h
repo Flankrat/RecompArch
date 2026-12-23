@@ -28,6 +28,8 @@ void SettingsUI_DrawGame(SettingsHost host);
 void SettingsUI_DrawSearch(SettingsHost host, const char* words);
 // The console whose page a row or button asked for since the last call ("": none)
 std::string SettingsUI_TakeConsole();
+// The keyboard's and controller's cursor goes to the first setting of the page drawn next
+void SettingsUI_EnterPage();
 // Whether a console has settings of its own
 bool SettingsUI_ConsoleDiffers(const ConsoleInfo& c);
 // The Mods page alone, with the same help line.
