@@ -1,10 +1,10 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 """Made-up PICA200 shader programs for tests of tools/n3ds/pica_shader.py: random arithmetic in properly nested
 IF, LOOP and CALL scopes, forward jumps, BREAKs, nesting deeper than the shader unit's stacks and CALLs into the
-caller's own tail (the "four scopes end together" quirk). Nothing of a game: every word comes from a seeded
-random number generator. build_dvlb() packs words into the SHBIN layout pica_shader.py reads.
+caller's own tail (the "four scopes end together" quirk), and IFs whose ELSE starts where a CALL ends. Nothing of a game: every word comes from a seeded
+random number generator, or is one of the small hand-made programs in HAND. build_dvlb() packs words into the SHBIN layout pica_shader.py reads.
 
-  python tools/tests/pica_random.py OUTDIR COUNT [SEED]     write COUNT random .shbin files
+  python tools/tests/pica_random.py OUTDIR COUNT [SEED]     write COUNT random .shbin files (r*) and the hand-made ones (h_*)
 """
 import os
 import random
@@ -68,6 +68,21 @@ def build_dvlb(code, descs, entries):
     return head + dvlp + dvles
 
 
+
+# Hand-made programs: name -> words. Descriptor 0 takes all operands as they are and writes all components.
+PLAIN = 0xF | 0x1B << 5 | 0x1B << 14 | 0x1B << 23
+HAND = {
+    # The CALL covers 2..3 and the IF's else is 4: after word 3 both end. The CALL's end moves the address first, but
+    # the IF still compares with the word after 3, not with the return address, and wins. (Found by the review of #222.)
+    'call_end_is_else': [flow('call', 2, 2), arith('mul', 0x11, 0x20, 0x11, 0, 0), uflow('ifu', 0, 4, 1),
+                         arith('add', 0x10, 0x00, 0x10, 0, 0), arith('mul', 0x12, 0x20, 0x10, 0, 0),
+                         arith('mov', 0x00, 0x10, 0, 0, 0), flow('end')],
+    # Words 3 to 5, behind the subroutine, can't be reached: they may hold anything
+    'unreachable_words': [flow('call', 2, 1), flow('end'), arith('add', 0x00, 0x00, 0x01, 0, 0), flow('end'),
+                          arith('mul', 0x00, 0x00, 0x01, 0, 0), flow('nop')],
+}
+
+
 class Gen:
     """One random program. code: words; patches are filled in when a scope's size is known."""
 
@@ -77,6 +92,7 @@ class Gen:
         self.ndesc = rnd.choice([4, 16, 32, 40, 128])
         self.subs = []              # [(start, length)] once laid out
         self.calls = []             # (position, sub index, kind)
+        self.split_ends = []        # subroutine ends that are also an IF's else address
         self.last_calls = []        # positions of CALLs that end a subroutine (to the next one)
 
     def src7(self):
@@ -175,6 +191,11 @@ class Gen:
             self.one_arith()
             self.pending_tails.append(at)
 
+    def finish_sub(self, start, end):
+        for at in self.pending_tails:               # each tail CALL covers up to the subroutine's end
+            self.code[at] = flow('call', at + 1, end - (at + 1))
+        self.subs.append((start, end - start))
+
     def program(self):
         r = self.r
         self.block(0, r.randrange(4, 40), False, 0)
@@ -187,13 +208,25 @@ class Gen:
             self.pending_tails = []
             self.tail_calls(None)
             self.block(0, r.randrange(1, 10), False, i + 1)
+            if r.random() < 0.25:                   # an IF whose else block lies behind this subroutine's end
+                at = len(self.code)
+                self.code.append(0)
+                self.block(1, r.randrange(1, 4), False, i + 1)
+                self.one_arith()                    # (a plain last word, so no inner scope ends there first)
+                end = len(self.code)
+                for _ in range(r.randrange(1, 4)):
+                    self.one_arith()
+                num = len(self.code) - end
+                self.code[at] = (uflow('ifu', r.randrange(16), end, num) if r.random() < 0.5
+                                 else flow('ifc', end, num, **self.cond()))
+                self.split_ends.append(end)
+                self.finish_sub(start, end)
+                continue
             if r.random() < 0.6:                    # last instruction: CALL the next subroutine. A chain of these
                 self.last_calls.append(len(self.code))   # ends four scopes at once (the hardware's fourth pop)
                 self.code.append(flow('nop'))
             end = len(self.code)
-            for at in self.pending_tails:           # each tail CALL covers up to the subroutine's end
-                self.code[at] = flow('call', at + 1, end - (at + 1))
-            self.subs.append((start, end - start))
+            self.finish_sub(start, end)
         self.code.append(flow('end'))               # behind the last subroutine: a stale return lands here
         for k, at in enumerate(self.last_calls):
             later = [s for s in self.subs if s[0] > at]
@@ -236,6 +269,9 @@ def main(argv):
         code, descs, entries = random_program(seed * 100003 + i)
         with open(os.path.join(out, 'r%05d.shbin' % i), 'wb') as fh:
             fh.write(build_dvlb(code, descs, entries))
+    for name, code in HAND.items():
+        with open(os.path.join(out, 'h_%s.shbin' % name), 'wb') as fh:
+            fh.write(build_dvlb(code, [PLAIN], [(0, 0, len(code) - 1)]))
     return 0
 
 

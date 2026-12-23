@@ -50,7 +50,7 @@ const CompiledShaderEngine::Slot* CompiledShaderEngine::SlotFor(const Pica::Shad
 }
 
 void CompiledShaderEngine::SetupBatch(Pica::ShaderSetup& setup, u32 entry_point) {
-    // the slot of this setup (a new setup takes the first free one, then the oldest)
+    // the slot of this setup. Azahar has two setups (vertex, geometry); a third one would take the second slot
     Slot* slot = const_cast<Slot*>(SlotFor(setup));
     if (!slot) {
         slot = slots[0].setup ? &slots[1] : &slots[0];
@@ -79,7 +79,8 @@ void CompiledShaderEngine::Run(const Pica::ShaderSetup& setup, Pica::ShaderUnit&
         compiled_runs.fetch_add(1, std::memory_order_relaxed);
         return;
     }
-    // run() refuses only before doing anything (an entry it doesn't have), so the fallback starts clean
+    // run() says false only for an entry it doesn't have, before it changes anything (a program that has begun
+    // ends or stops the program, PicaRt::NotReachable), so the fallback starts from an untouched state
     other_runs.fetch_add(1, std::memory_order_relaxed);
     fallback->Run(setup, state);
 }

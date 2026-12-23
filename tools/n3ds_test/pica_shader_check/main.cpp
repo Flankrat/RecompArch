@@ -1,8 +1,10 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // pica_shader_check: every program in the table tools/n3ds/pica_shader.py compiled, run by Azahar's shader
 // interpreter and by the compiled function from the same random state (inputs, temporaries, both output banks,
-// address registers, flags, uniforms), compared bit for bit. The instruction and descriptor memory around the
-// program holds random words: only the words a function depends on may decide whether it matches.
+// address registers, flags, uniforms), compared bit for bit. All instruction and descriptor memory the function
+// doesn't list as needed holds random words, inside the program too. Then the match itself: one bit changed in
+// any reachable word or used descriptor must lose it (and such a program must run in the interpreter, with the
+// interpreter's result); a changed word that can't be reached must not.
 //   pica_shader_check [ROUNDS [SEED]]     prints one line per program and entry, then "ALL SAME" or "DIFFERENT"
 //   pica_shader_check --speed [RUNS]      also times both on the same state
 // Exit code: 0 all same, 1 a difference or a program that didn't match, 2 bad arguments.
@@ -13,6 +15,7 @@
 #include <cstring>
 #include <memory>
 #include <string>
+#include <vector>
 
 #include "n3ds/gpu/pica_compiled_shader.h"
 #include "video_core/shader/shader_interpreter.h"
@@ -76,10 +79,14 @@ void RandomUnit(Rng& r, Pica::ShaderUnit& s) {
 // one register's 4 components: "" when the same. Bit for bit, except that two NaNs count as the same: which
 // NaN comes out of an operation on two different NaNs depends on the order the C++ compiler put the operands in
 // (x86 keeps the first one's bits), and Azahar's own builds don't agree on it either.
+long nan_pairs = 0;     // how often that rule hid a difference (printed at the end)
 std::string VecDiffers(const Common::Vec4<f24>& a, const Common::Vec4<f24>& b) {
     for (int c = 0; c < 4; c++) {
         const float x = a[c].ToFloat32(), y = b[c].ToFloat32();
-        if (std::isnan(x) && std::isnan(y)) continue;
+        if (std::isnan(x) && std::isnan(y)) {
+            nan_pairs += std::memcmp(&x, &y, sizeof(float)) != 0;
+            continue;
+        }
         if (std::memcmp(&x, &y, sizeof(float))) {
             u32 bx, by;
             std::memcpy(&bx, &x, 4);
@@ -108,13 +115,82 @@ std::string Differs(const Pica::ShaderUnit& a, const Pica::ShaderUnit& b) {
     return "";
 }
 
+// which words of the program the function says it depends on
+std::vector<bool> Needed(const u16* list, u32 count, std::size_t size) {
+    std::vector<bool> out(size);
+    for (u32 i = 0; i < count; i++) out[list[i]] = true;
+    return out;
+}
+
 void Load(Rng& r, const CompiledPicaShader& c, Pica::ShaderSetup& setup) {
     auto code = std::make_unique<Pica::ProgramCode>();
     auto desc = std::make_unique<Pica::SwizzleData>();
-    for (u32 i = 0; i < code->size(); i++) (*code)[i] = i < c.code_words ? c.code[i] : static_cast<u32>(r.next());
-    for (u32 i = 0; i < desc->size(); i++) (*desc)[i] = i < c.desc_words ? c.desc[i] : static_cast<u32>(r.next());
+    const auto pcs = Needed(c.pcs, c.num_pcs, code->size());
+    const auto used = Needed(c.used_desc, c.num_used_desc, desc->size());
+    for (u32 i = 0; i < code->size(); i++) (*code)[i] = pcs[i] ? c.code[i] : static_cast<u32>(r.next());
+    for (u32 i = 0; i < desc->size(); i++) (*desc)[i] = used[i] ? c.desc[i] : static_cast<u32>(r.next());
     setup.UpdateProgramCode(*code);
     setup.UpdateSwizzleData(*desc);
+}
+
+struct MatchCounts {
+    long needed = 0, unreachable = 0, fallback_runs = 0;
+};
+
+// Runs a changed program both ways: the engine must give it to the interpreter and come to the same end.
+std::string FallsBack(Rng& r, CompiledShaderEngine& engine, Pica::ShaderSetup& setup, u32 entry, MatchCounts& n) {
+    if (engine.Find(setup, entry)) return "";       // by chance another program of the table: nothing to show
+    Pica::Shader::InterpreterEngine interp;
+    auto a = std::make_unique<Pica::ShaderUnit>();
+    RandomUnit(r, *a);
+    auto b = std::make_unique<Pica::ShaderUnit>(*a);
+    interp.SetupBatch(setup, entry);
+    interp.Run(setup, *a);
+    const u64 other = engine.OtherRuns(), compiled = engine.CompiledRuns();
+    engine.SetupBatch(setup, entry);
+    engine.Run(setup, *b);
+    if (engine.OtherRuns() != other + 1 || engine.CompiledRuns() != compiled) return "a changed program ran compiled";
+    n.fallback_runs++;
+    const std::string d = Differs(*a, *b);
+    return d.empty() ? "" : "a changed program in the fallback: " + d;
+}
+
+// The match of one program, loaded in `setup`: "" when every needed word counts and no other does.
+std::string MatchTest(Rng& r, CompiledShaderEngine& engine, const CompiledPicaShader& c, Pica::ShaderSetup& setup, u32 entry,
+                      MatchCounts& n) {
+    const auto pcs = Needed(c.pcs, c.num_pcs, c.code_words);
+    bool ran = false;
+    for (u32 pc = 0; pc < c.code_words; pc++) {
+        const u32 word = setup.GetProgramCode()[pc];
+        setup.UpdateProgramCode(pc, word ^ (1u << r.below(32)));
+        const bool match = engine.Find(setup, entry) == &c;
+        if (match == pcs[pc]) {
+            return (pcs[pc] ? "still matched with word " : "no longer matched with unreachable word ") + std::to_string(pc) + " changed";
+        }
+        (pcs[pc] ? n.needed : n.unreachable)++;
+        // one arithmetic instruction with another destination: the same paths, so it surely ends
+        const u32 op = word >> 26;
+        if (pcs[pc] && !ran && (op < 0x20 || op >= 0x30)) {
+            setup.UpdateProgramCode(pc, word ^ (1u << (op < 0x20 ? 21 : 24)));
+            const std::string d = FallsBack(r, engine, setup, entry, n);
+            if (!d.empty()) return d;
+            ran = true;
+        }
+        setup.UpdateProgramCode(pc, word);
+    }
+    for (u32 i = 0; i < c.num_used_desc; i++) {
+        const u32 id = c.used_desc[i], word = setup.GetSwizzleData()[id];
+        setup.UpdateSwizzleData(id, word ^ (1u << r.below(32)));
+        if (engine.Find(setup, entry) == &c) return "still matched with descriptor " + std::to_string(id) + " changed";
+        n.needed++;
+        if (i == 0) {       // a component more or less written: the same paths again
+            setup.UpdateSwizzleData(id, word ^ 1u);
+            const std::string d = FallsBack(r, engine, setup, entry, n);
+            if (!d.empty()) return d;
+        }
+        setup.UpdateSwizzleData(id, word);
+    }
+    return engine.Find(setup, entry) == &c ? "" : "didn't match again with its own words back";
 }
 
 }  // namespace
@@ -134,6 +210,7 @@ int main(int argc, char** argv) {
     Pica::Shader::InterpreterEngine interp;
     CompiledShaderEngine engine({PicaGen::kShaders, PicaGen::kShaderCount}, std::make_unique<Pica::Shader::InterpreterEngine>());
     long bad = 0, same = 0;
+    MatchCounts counts;
     double t_interp = 0, t_comp = 0;
     for (std::size_t p = 0; p < PicaGen::kShaderCount; p++) {
         const CompiledPicaShader& c = PicaGen::kShaders[p];
@@ -160,7 +237,8 @@ int main(int argc, char** argv) {
                 if (!d.empty()) { if (first.empty()) first = "round " + std::to_string(k) + ": " + d; continue; }
                 ok++;
             }
-            const bool good = ok == rounds;
+            if (first.empty()) first = MatchTest(r, engine, c, *setup, entry, counts);
+            const bool good = ok == rounds && first.empty();
             std::printf("%s entry %u: %ld of %ld rounds same%s%s\n", c.where, entry, ok, rounds,
                         first.empty() ? "" : ", first difference: ", first.c_str());
             if (good) same++; else bad++;
@@ -195,7 +273,15 @@ int main(int argc, char** argv) {
         engine.Run(*setup, *s);
         if (engine.OtherRuns() != before + 1) { std::printf("an unknown program wasn't given to the interpreter\n"); bad++; }
     }
-    std::printf("%s", engine.Report().c_str());
+    std::printf("match: %ld changed words and descriptors noticed, %ld unreachable ones ignored, %ld changed programs run by the interpreter\n",
+                counts.needed, counts.unreachable, counts.fallback_runs);
+    if (!counts.needed || !counts.unreachable || !counts.fallback_runs) {
+        std::printf("these programs don't test the match (pica_random.py's hand-made ones do)\n");
+        bad++;
+    }
+    std::printf("NaN pairs with different bits taken as the same: %ld\n", nan_pairs);
+    std::printf("%llu runs compiled, %llu by the interpreter\n", static_cast<unsigned long long>(engine.CompiledRuns()),
+                static_cast<unsigned long long>(engine.OtherRuns()));
     if (speed && t_comp > 0) std::printf("speed: interpreter %.3f s, compiled %.3f s, %.1fx\n", t_interp, t_comp, t_interp / t_comp);
     std::printf("%s: %ld program entries same, %ld not\n", bad ? "DIFFERENT" : "ALL SAME", same, bad);
     return bad ? 1 : 0;

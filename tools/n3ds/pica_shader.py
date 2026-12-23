@@ -356,7 +356,7 @@ def _arith(ins, opdescs, lines):
     if op == 'mova':
         for i in range(2):
             if mask[i]:
-                lines.append('        state.address_registers[%d] = static_cast<s32>(a%d.ToFloat32());' % (i, i))
+                lines.append('        state.address_registers[%d] = Rt::ToAddress(a%d.ToFloat32());' % (i, i))
         return
     _dest(lines, ins.dest)
     one, zero = 'Pica::f24::One()', 'Pica::f24::Zero()'
@@ -425,7 +425,8 @@ def _flow(ins, pc):
 
 
 def emit_program(prog, name):
-    """C++ for one program: bool name(setup, state, entry); false = that entry wasn't compiled (nothing ran).
+    """C++ for one program: bool name(setup, state, entry); false = that entry wasn't compiled, and only then:
+    nothing has run yet, so another engine can take the state.
     -> (text, info) with info = {'pcs', 'entries', 'descs'}, or (None, refusal)."""
     code = prog.code
     entries = sorted({e[1] for e in prog.entries})
@@ -448,7 +449,7 @@ def emit_program(prog, name):
     L += ['    case %d: goto L%d;' % (pc, pc) for pc in order]
     L += ['    default:',
           '        if (pc >= %d) { Rt::After(st, state, pc, pc + 1, false); return true; }   // END from 4095 on' % END_AT,
-          "        return false;   // not reachable (pica_shader.py's explore() followed every path)",
+          '        Rt::NotReachable(pc);   // explore() followed every path; the state has changed, so no way back',
           '    }']
     for pc in order:
         ins = fetch(code, pc)

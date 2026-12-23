@@ -7,6 +7,7 @@ The comparison with Azahar's interpreter itself is tools/n3ds_test/pica_shader_c
 import contextlib
 import io
 import os
+import random
 import sys
 import tempfile
 import unittest
@@ -36,7 +37,8 @@ class Reading(unittest.TestCase):
         self.assertEqual(len(progs), 2)
         self.assertEqual(progs[0].where, 'code.bin+0xa')
         with tempfile.TemporaryDirectory() as d:
-            open(os.path.join(d, 'a.bin'), 'wb').write(data)
+            with open(os.path.join(d, 'a.bin'), 'wb') as fh:
+                fh.write(data)
             self.assertEqual(len(ps.scan_paths([d])), 1)     # the same program once
 
     def test_bad_files(self):
@@ -101,6 +103,28 @@ class Paths(unittest.TestCase):
         same = tuple((10, 10) for _ in range(4))                  # return addresses equal to the end: all four pop
         self.assertEqual(ps._after(9, 9, False, same, (), ()), [(10, (), (), ())])
 
+    def test_call_end_on_if_else(self):
+        # both scopes end after word 3: the CALL's return address (1) comes first, the IF compares with 4 all the same
+        self.assertEqual(ps._after(3, 1, False, ((4, 1),), ((4, 5),), ()), [(5, (), (), ())])
+        # the IF's else equals the return address only: it doesn't end here
+        self.assertEqual(ps._after(3, 1, False, ((4, 1),), ((1, 5),), ()), [(1, (), ((1, 5),), ())])
+        code = pr.HAND['call_end_is_else']
+        self.assertEqual(ps.explore(code, [0]), ({0, 2, 3, 4, 5, 6}, None))     # never back to 1
+        self.assertIn(3, ps.checked_after(code, {0, 2, 3, 4, 5, 6}))
+
+    def test_random_programs_have_that_case(self):
+        found = 0
+        for seed in range(60):
+            g = pr.Gen(random.Random(seed))
+            code, _ = g.program()
+            ins = [ps.Instr(w) for w in code]
+            elses = {i.dst for i in ins if i.op in ('ifu', 'ifc')}
+            found += any(i.op in ('call', 'callc', 'callu') and i.dst + i.num in elses for i in ins)
+        self.assertGreaterEqual(found, 5)
+
+    def test_unreachable_words(self):
+        self.assertEqual(ps.explore(pr.HAND['unreachable_words'], [0]), ({0, 1, 2}, None))
+
     def test_loop_both_ways(self):
         out = ps._after(5, 6, False, (), (), ((3, 6),))
         self.assertEqual(sorted(out), [(3, (), (), ((3, 6),)), (6, (), (), ())])
@@ -122,6 +146,13 @@ class Output(unittest.TestCase):
         self.assertIn('st.calls.push_back({7, 5})', text)
         self.assertIn('extern const std::size_t kShaderCount = 1;', text)
         self.assertIn('Rt::After(st, state, 2, pc, brk)', text)          # after the IF body's last instruction
+
+    def test_false_only_before_anything_ran(self):
+        # the fallback engine gets the state when a function says false: that may only be the entry check
+        text, _ = ps.emit_program(ps.Program(pr.HAND['call_end_is_else'], [pr.PLAIN], [(0, 0, 6)]), 'P')
+        self.assertEqual(text.count('return false'), 1)
+        self.assertLess(text.index('return false'), text.index('dispatch:'))
+        self.assertIn('Rt::NotReachable(pc);', text)
 
     def test_refused_program_not_in_table(self):
         text, report = ps.emit_file([ps.Program([ADD], [0], [(0, 0, 0)], 'bad')])

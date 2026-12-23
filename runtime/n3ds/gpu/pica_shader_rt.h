@@ -6,6 +6,8 @@
 
 #include <array>
 #include <cstddef>
+#include <cstdio>
+#include <cstdlib>
 #include <limits>
 
 #include "common/common_types.h"
@@ -28,6 +30,7 @@ struct CompiledPicaShader {
     u32 num_used_desc;
     const u32* entries;             // the entry points compiled
     u32 num_entries;
+    // false: that entry isn't compiled and nothing was changed. Once it has begun it always finishes.
     bool (*run)(const Pica::ShaderSetup& setup, Pica::ShaderUnit& state, u32 entry);
 };
 
@@ -60,6 +63,24 @@ struct Ring {
         }
     }
 };
+
+// An address explore() (pica_shader.py) didn't find, reached all the same: a fault of the tool. The registers have
+// changed by then and vertices may be out, so running the program again elsewhere would give wrong pictures
+// that nobody could explain: stop with the address instead.
+[[noreturn]] inline void NotReachable(u32 pc) {
+    std::fprintf(stderr, "compiled 3DS shader: reached address %u, which pica_shader.py did not follow\n", pc);
+    std::fflush(stderr);
+    std::abort();
+}
+
+// MOVA's float to whole number. In range as the interpreter's cast; NaN and what doesn't fit (undefined in C++)
+// give what that cast gives on x86. UniformRel counts every such value as 0, so it reaches no other register.
+inline s32 ToAddress(float value) {
+    if (value >= -2147483648.0f && value < 2147483648.0f) {
+        return static_cast<s32>(value);
+    }
+    return std::numeric_limits<s32>::min();
+}
 
 struct IfEntry { u32 else_address; u32 end_address; };
 struct CallEntry { u32 end_address; u32 return_address; };
