@@ -54,7 +54,8 @@ std::vector<SettingRow> Made()
           "16:9 wide", P::Shared, "Picture", false, K::Switch, { { kGcWii, "[Video]", "widescreen", true }, { "xbox", "[xbox]", "widescreen", true } } },
         { "texture_filtering", "Texture filtering", "How the pictures on surfaces are smoothed. As the game asks is right nearly always; sharp shows hard pixel edges, smooth can blur writing.",
           "nearest linear bilinear pixels blurry smooth", P::Shared, "Picture", false, K::Choice,
-          { { kGcWii, "[Video]", "texture_filtering", false, "default=As the game asks|nearest=Sharp (nearest)|linear=Smooth (linear)" }, { "xbox", "[xbox]", "texture_filter" } } },
+          { { kGcWii, "[Video]", "texture_filtering", false, "default=As the game asks|nearest=Sharp (nearest)|linear=Smooth (linear)" }, { "xbox", "[xbox]", "texture_filter", false,
+              "nearest=Sharp (nearest)|bilinear=Smooth (linear)|aniso8=Smooth, anisotropic 8x|aniso16=Smooth, anisotropic 16x" } } },
         { "anisotropic_filtering", "Anisotropic filtering", "Keeps surfaces sharp that are seen at a slant, such as roads and floors.",
           "af floor road distance sharp blurry", P::Shared, "Picture", false, K::Choice,
           { { kGcWii, "[Video]", "anisotropy", false, "1=As the game asks|2=2x|4=4x|8=8x|16=16x" }, { "x360", "[x360]", "anisotropy" } } },
@@ -194,7 +195,7 @@ std::vector<SettingRow> Made()
                 for (SettingLine& line : row.lines)
                     if (line.section == section && line.keys == s.key)
                     {
-                        line.choices = choices;
+                        if (line.choices.empty()) line.choices = choices;   // (named above where other consoles call them something else)
                         line.low = s.min;
                         line.high = s.max;
                         line.restart = !s.live;

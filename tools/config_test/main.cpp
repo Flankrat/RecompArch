@@ -1084,7 +1084,15 @@ static void SettingsTable()
             // (an on/off setting is a switch, and nothing else is one)
             if (r.kind != SettingKind::Special) start &= (first == "true" || first == "false") == (r.kind == SettingKind::Switch);
             // a console family says itself what a running game takes at once
-            if (const RaSetting* f = FamilySettings_Row(l.section.substr(1, l.section.size() - 2) + "." + key)) start &= l.restart == !f->live;
+            if (const RaSetting* f = FamilySettings_Row(l.section.substr(1, l.section.size() - 2) + "." + key))
+            {
+                start &= l.restart == !f->live;
+                // (and all its choices are there, also where the table names them itself)
+                std::set<std::string> offered;
+                std::istringstream list(f->choices ? f->choices : "");
+                for (std::string item; std::getline(list, item, '|');) offered.insert(item.substr(0, item.find('=')));
+                picks &= offered == values;
+            }
             if (l.high > l.low && l.section[1] != 'x')
                 for (const double v : { l.low - 1, l.high + 1 })
                 {
