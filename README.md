@@ -1,91 +1,132 @@
 # RecompArch
 
-RecompArch turns console games into native PC programs by **static recompilation**: the
-game's own machine code is translated once, at build time, into C/C++ that is compiled for
-the PC. Nothing is emulated instruction by instruction while the game runs. The result
-runs on Windows x64 and Linux x86-64 (including the Steam Deck), with an experimental
-Android build, in the spirit of [UnleashedRecomp](https://github.com/hedge-dev/UnleashedRecomp).
-The aim is a game as close to a PC port as the disc allows: besides the CPU code, the game's
-own sound programs are recompiled too, and the rest of the console's hardware is being
-replaced library by library ([docs/fully-native.md](docs/fully-native.md)).
+RecompArch turns console games into native PC programs. It doesn't emulate the console's
+processor while you play. It reads the game's machine code once, translates it into C/C++ and
+compiles that for your PC. That's **static recompilation**, the idea behind
+[UnleashedRecomp](https://github.com/hedge-dev/UnleashedRecomp), except that RecompArch wants to
+do it for a lot of consoles from one program. Think of it as a RetroArch for recompiled games.
+We're not there yet, and this page tries to be honest about how far each console is.
 
-It has one **core** per console family:
-
-| Core | Consoles | Built on | Folder |
-|---|---|---|---|
-| `core_gc_wii` | GameCube, Wii (PowerPC) | RecompArch's own recompiler and runtime | `tools/`, `runtime/` |
-| `core_x360` | Xbox 360 (PowerPC) | [ReXGlue SDK](https://github.com/rexglue/rexglue-sdk) (derived from Xenia) | `cores/x360/` |
-| `core_xbox` | original Xbox (x86) | [xboxrecomp](https://github.com/sp00nznet/xboxrecomp) | `cores/xbox/` |
-| `core_gb` (new, experimental) | Game Boy, Game Boy Color (SM83) | RecompArch's own recompiler, on the hardware of [SameBoy](https://github.com/LIJI32/SameBoy) | `tools/gameboy/`, `runtime/gameboy/` |
-
-Each game is a **recipe**, `recipes/<console>/<game>/` (see
-[docs/adding-a-game.md](docs/adding-a-game.md)). For a GameCube or Wii game,
-`python tools/new_game.py game/<game ID>` writes it from the installed disc: it finds the SDK
-functions the runtime needs by comparing the game with the ones that already have a recipe,
-so each game added makes the next one easier. One launcher, `RecompArch.exe`, lists
-every game, installs it from your disc image, checks the installed files, holds the
-settings and starts the game. Every game can also be built as a standalone program named
-after it.
+The CPU code is only the start. The game's own sound programs are recompiled too where we can,
+and the rest of the console's hardware is being replaced with native code one library at a time
+([docs/fully-native.md](docs/fully-native.md)). The aim is a game that runs as close to a real
+PC port as your disc allows.
 
 RecompArch started as a fork of
 [yunophilia's BlackKnightRecomp](https://github.com/yunophilia/BlackKnightRecomp) and is
 now its own project; see [CREDITS.md](CREDITS.md) and the
 [licence history](docs/licence-history.md).
 
-**You must own the games.** This repository contains no game code or data, and neither does
-a program built from it: the game's code is made on your PC from your own disc image (for
-GameCube and Wii games the launcher does it with the build tools that come with the
-program; see [Playing](#playing)).
+## You bring the games
 
-## Games
+RecompArch comes with no games, no BIOS or firmware and no console keys, and it never downloads
+any of them. This repository doesn't hold any either. You use your own copy: your disc image or
+game file, and for the consoles that encrypt their games, your own key file (see
+[Key files](#key-files)).
+The game's code is built on your PC from that copy. That also means the RecompArch folder ends up
+holding files from your games, so keep it to yourself.
 
-**Game Boy and Game Boy Color games (experimental, Windows and Linux)** are one file each
-(`.gb`, `.gbc`) and need no recipe: pick the file or put it in one of your game folders,
-install it and build its code (usually under a minute). Code the build didn't find is
-interpreted and noted while you play, and the hub then offers to build it in. Saves are in
-the game's `saves/` folder as ordinary `.sav` files, with backups in `save_backups/`. No
-console file is needed.
+## Where each console is
 
-The hub's game list shows how well each game runs in its Compatibility column (Status beside it says
-what can be done now, such as *Ready* or *Not built yet*):
+For single games, look in the hub: it shows each game's status from our own testing. This is
+where the consoles themselves stand on `main`.
 
-* **Playable**: plays through from start to end (Sonic and the Black Knight).
-* **Functional**: builds, starts and runs in our tests (menus, gameplay), but nobody has
-  played it through yet.
-* **Experimental**: a GameCube or Wii disc nobody has tried yet (see below).
-* **In progress**: the Xbox 360 and Xbox games, still being brought up.
+These are in the hub and can be played:
 
-**Any other GameCube or Wii game can be tried (experimental).** RecompArch installs any
-GameCube or Wii disc image. A game without a recipe here gets its own folder
-(`games/<its title>/`) and is listed as *experimental*. **Try building it** first works out a
-recipe for it on your PC from the installed disc (`games/<title>/recipe/`,
-`tools/new_game.py --local`), then builds its code like any game's. Then it tries the game for
-about 20 seconds, minimized and muted, to find code the game loads while it runs. If it finds
-some, it builds again with that code. If that code only turns up later while you play, the
-launcher offers **Build it again** to add it. Nobody has checked that
-recipe, so the game may not build, may not start, or may crash. If it does, the launcher
-offers to send the [crash report](#crash-reports), with the recipe in it, so the game can be
-added properly. Your other games built in the hub help it find what it needs.
+| Console | How far | Runs on |
+|---|---|---|
+| GameCube, Wii | The furthest along. Sonic and the Black Knight plays from start to end, many other games start and run, and any GameCube or Wii disc can be tried. | Windows, Linux, Android (experimental) |
+| Xbox 360 | Early. One game so far, Sonic Free Riders, which plays with controllers. | Windows, Linux, Android (early and slow) |
+| Xbox (the original) | Early. Only games that have been added, Sonic Riders so far. | Windows |
+| Game Boy, Game Boy Color | Experimental. Any `.gb` or `.gbc` file, no recipe needed. | Windows, Linux |
+| Genesis / Mega Drive | New and experimental. | Windows, Linux |
 
-Games we have tried this way and played are listed as *Functional* in the hub rather than
-*Experimental*. For every disc we have tried, the hub (and the Android app) shows what we saw
-next to it before you build it: played, started in our test, or the problem it had.
-[docs/tested-games.md](docs/tested-games.md) has the whole list.
+The PlayStation already installs, builds and plays programs in the hub, but stays hidden there
+until it plays a game from a disc (developers can show it with `RECOMP_UNFINISHED_CONSOLES=1`).
+
+The rest are still in progress and not in the program yet. Homebrew runs in our tests on the
+Wii U, the PS3 and the NES, whose hub support is in review. Further back, with the processor and
+a good part of the hardware working in tests: the SNES (Super FX cartridges too), PS2, PSP,
+PS Vita, Nintendo DS, Nintendo 3DS, Dreamcast, Saturn, Virtual Boy, Game Boy Advance and
+WonderSwan. A console moves into the hub once it plays something real, not before.
+
+## Platforms
+
+Windows 10 and 11 (x64) is the main platform, and everything is tried there first.
+
+Linux (x86-64) and the Steam Deck get the same hub as a native program. GameCube, Wii and
+Xbox 360 games build and play there; the original Xbox's games don't build on Linux yet. The
+Windows build also runs under Proton or Wine. Details in [docs/linux.md](docs/linux.md).
+
+Android 13 or newer, on a 64-bit ARM phone with Vulkan, has the hub as an app. It's experimental:
+GameCube and Wii games work, and Xbox 360 support there is early and may be slow on today's
+phones. See [Android](#android-experimental).
+
+macOS on Apple silicon is being worked on but isn't in the releases yet.
+
+## Getting started
+
+If you just want to play, the [setup guide](docs/players/setup.md) and the other
+[player guides](docs/players/README.md) walk through all of this step by step, with a page per
+console. The short version:
+
+1. Download the newest release from the
+   [Releases page](https://github.com/Flankrat/RecompArch/releases) (pre-releases for now):
+   `RecompArch-<version>-windows-x64.zip` for Windows, `RecompArch-<version>-linux-x86_64.tar.xz`
+   for Linux and the Steam Deck, or `RecompArch-<version>-android-arm64.apk` for Android.
+2. Extract it anywhere. The folder is the whole program, and it's portable.
+3. Start `RecompArch.exe`. On the first start it asks for the key files of the consoles that
+   need one. Skip that if you don't have those games; you can add keys later in Settings.
+4. Add a game: pick your disc image or game file, or point the hub at a folder of them.
+5. Press **Build the game's code**. Your PC turns the game into a program it can run. That takes
+   from under a minute (Game Boy) to half an hour (Xbox 360), once per game. On Windows
+   everything it needs comes with RecompArch; on Linux, Xbox 360 games also want three packages
+   from your system, and the hub tells you which.
+6. Press **Play**.
+
+Later versions come through the hub itself (**Help > Check for updates**); how an update is
+checked is in [docs/signed-updates.md](docs/signed-updates.md).
+
+## Key files
+
+Some consoles encrypt their games. Of the ones in the hub today that's the Wii and the Xbox 360;
+GameCube, original Xbox, Game Boy and Genesis games need no key, and a game that's already
+decrypted never does. For the two that need one, RecompArch asks for your own key file by name,
+checks it and keeps it in its `keys` folder. Which file each console needs, where it goes and how
+the first-start page and Settings > Program > **Key files...** work is in the
+[setup guide](docs/players/setup.md).
+
+No key ships with RecompArch, in the program, the repository or its history. A key is used once,
+while a game installs; building and playing don't touch it, and it never leaves your PC or ends up
+in a log or crash report. We can't help you find one.
+
+## Trying a GameCube or Wii game nobody has added
+
+Each game we've added is a **recipe**, `recipes/<console>/<game>/` (see
+[docs/adding-a-game.md](docs/adding-a-game.md)). Any other GameCube or Wii disc can still be
+installed. It gets its own folder (`games/<its title>/`) and is listed as *experimental*.
+**Try building it** works out a recipe for it on your PC from the installed disc
+(`games/<title>/recipe/`, `tools/new_game.py --local`), then builds its code like any game's. Then
+it runs the game for about 20 seconds, minimized and muted, to find code the game loads while it
+runs, and if it finds some it builds again with that code. If more turns up later while you play,
+the hub offers **Build it again** to add it.
+
+Nobody has checked that recipe, so the game may not build, may not start, or may crash. If it
+does, the hub offers to send the [crash report](#crash-reports), with the recipe in it, so the
+game can be added properly. Every game you've built helps it find what the next one needs.
+[docs/tested-games.md](docs/tested-games.md) lists every disc we've tried and what we saw.
+
+Game Boy and Game Boy Color games need no recipe at all. Pick the file, install it and build its
+code (usually under a minute). Code the build didn't find is interpreted and noted while you
+play, and the hub then offers to build it in. Saves are ordinary `.sav` files in the game's
+`saves/` folder, with backups in `save_backups/`.
 
 ## Playing
 
-**New to RecompArch?** The [player guides](docs/players/README.md) explain everything step by step,
-with a page per console. The sections below have the details.
+This part has the details behind [Getting started](#getting-started). Most of it is about
+GameCube and Wii games, because that's where most of the features are so far.
 
-**Download** the newest release from the
-[Releases page](https://github.com/Flankrat/RecompArch/releases) (pre-releases for now):
-`RecompArch-<version>-windows-x64.zip` for Windows 10/11, `RecompArch-<version>-linux-x86_64.tar.xz`
-for Linux and the Steam Deck, or `RecompArch-<version>-android-arm64.apk` for Android
-(experimental, see [Android](#android-experimental)). Extract the zip or tar.xz anywhere: the
-folder is the whole program. Later versions come through the hub itself (**Help > Check for
-updates**); how an update is checked is in [docs/signed-updates.md](docs/signed-updates.md).
-
-Players get **one program, RecompArch**, for every GameCube and Wii game (made by
+Players get **one program, RecompArch**, for every game (made by
 `tools/package_all.ps1 -Publish -Hub`, see [Building](#building)). Each game you install gets
 a folder of its own inside it:
 
@@ -143,14 +184,15 @@ cut short.
 1. Start `RecompArch.exe`. On the first start its launcher asks for your disc image; pick it
    wherever it is, nothing needs copying (to add another game later: **Install from a disc
    image...**):
-   * GameCube and Wii: ISO, RVZ, WIA, WBFS, CISO or GCZ. Wii discs are encrypted: Wii games
-     need the Wii common key to decrypt them: the first time you install one, the launcher asks
-     for it (a key file, or the key as 32 hex digits) and keeps it. RecompArch comes with no
-     console keys. GameCube discs need no key.
+   * GameCube and Wii: ISO, RVZ, WIA, WBFS, CISO or GCZ. Wii discs are encrypted, so the first
+     Wii game you install needs the Wii common key (a key file, or the key typed as 32 hex
+     digits; see [Key files](#key-files)). GameCube discs need no key.
    * Xbox and Xbox 360: an ISO of the disc (a full dump or an XISO), or the `default.xbe` /
      `default.xex` of an already extracted game folder. The program on an Xbox 360 disc is
-     encrypted: installing it needs the Xbox 360 executable key, which the launcher asks for once
-     in the same way. A game whose `default.xex` isn't encrypted, and Xbox games, need no key.
+     encrypted, so installing it needs the Xbox 360 executable key, asked for once in the same
+     way. A game whose `default.xex` isn't encrypted, and Xbox games, need no key.
+   * Game Boy, Game Boy Color and Genesis: the game file itself (`.gb`, `.gbc`, `.md`, `.gen`,
+     `.bin`).
 2. The launcher installs the game into its folder, `games/<game>/game/<game ID>/` (a minute
    or two, a few GB). The image isn't needed afterwards.
 3. GameCube and Wii games: press **Build the game's code**. The launcher makes the game's
@@ -188,6 +230,12 @@ game. Its settings are on the hub's settings pages like any game's (for every ga
 console in Options > Settings, for one game in its Properties), kept under `[x360]` / `[xbox]`. Each player's PC controller is that player's
 Xbox controller, and Options > Controllers > Xbox Controllers maps a port to any controller or
 the keyboard, with profiles per game. Its log is `games/<Name>/RecompArch.log`.
+
+Original Xbox games have two renderers. **Software** draws on the processor: exact, but slow in
+busy scenes, and it's still the default. **Graphics card** (Renderer, in the console's settings)
+draws with Vulkan 1.3 and is much faster, but it's new and tested with few games so far. If the
+graphics card can't be used, the software renderer takes over by itself. Making the graphics card
+the default is in review.
 
 (Developers: a build from source puts the same hub in `out/` and builds games' code next to
 it, see [Building](#building).)
@@ -288,8 +336,9 @@ Sonic and the Black Knight's defaults, as an example:
 | View + Start buttons | H | Opens the HOME menu |
 | Directional pad | Arrow keys | Wii D-pad |
 
-Sonic Free Riders is Kinect-only on the Xbox 360; gamepad controls for it are in progress
-(`recipes/x360/freeriders/hooks/`).
+Sonic Free Riders was Kinect-only on the Xbox 360. Here it plays with controllers, two players
+included (`recipes/x360/freeriders/hooks/`). A real Kinect or a webcam works too; see
+[docs/kinect.md](docs/kinect.md).
 
 ## Launcher and settings
 
@@ -311,7 +360,7 @@ Xbox title picture; made at build time from your installed game by `tools/game_i
 
 Settings lie in three layers, and the nearest one wins: what every game shares is on the first pages
 of Options > Settings (`config.ini` next to the exe), what is for one console on its page there
-(`consoles/<console>.ini`: gc, wii, x360, xbox, gb, gbc), what is for one game in its Properties
+(`consoles/<console>.ini`: gc, wii, x360, xbox, gb, gbc, md), what is for one game in its Properties
 (`games/<game>/config.ini`). A value says when it is the game's or the console's own, with a
 button that puts back the one below it. The last two files hold only what differs, and there is
 none for a console until something is set for it.
@@ -610,6 +659,20 @@ imported from ReXGlue when the graphics card can share them, else copied through
 Mesa's software lavapipe). The original Xbox core's programs are Windows programs for now.
 Details for every core, and how to add a game, are in
 [docs/adding-a-game.md](docs/adding-a-game.md).
+
+## One core per console family
+
+| Core | Consoles | Built on | Folder |
+|---|---|---|---|
+| `core_gc_wii` | GameCube, Wii (PowerPC) | RecompArch's own recompiler and runtime | `tools/`, `runtime/` |
+| `core_x360` | Xbox 360 (PowerPC) | [ReXGlue SDK](https://github.com/rexglue/rexglue-sdk) (derived from Xenia) | `cores/x360/` |
+| `core_xbox` | original Xbox (x86) | [xboxrecomp](https://github.com/sp00nznet/xboxrecomp) | `cores/xbox/` |
+| `core_gb` | Game Boy, Game Boy Color (SM83) | RecompArch's own recompiler, on the hardware of [SameBoy](https://github.com/LIJI32/SameBoy) | `tools/gameboy/`, `runtime/gameboy/` |
+| `core_md` | Genesis / Mega Drive (68000, Z80) | RecompArch's own recompilers, on the chips of [BlastEm](https://www.retrodev.com/blastem/) | `runtime/retro_sega/`, `runtime/m68k/`, `runtime/z80/` |
+
+Every core talks to the hub through one small plain-C interface, `runtime/family/family.h`. The
+consoles that are still in progress have their own folders under `runtime/` and `tools/`, and the
+program leaves them out until they're ready.
 
 ## How it works (GameCube and Wii)
 
