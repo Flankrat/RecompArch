@@ -10,17 +10,23 @@
 //    (files of Windows itself keep their path: it names nobody, and tells a crash's reader what is
 //    the system's). Whoever reads the dump finds functions by the files' debug IDs, which stay;
 //  * everywhere else in the file: the user folder in any spelling (long or short 8.3 form, either
-//    separator, any letter case; UTF-16, UTF-8 or the system's code pages), any other <drive>:\Users\
-//    <name>, and the account's, profile folder's and computer's names are overwritten with '~',
-//    character for character: nothing moves, so every offset in the file still fits.
+//    separator, any letter case; UTF-16, UTF-8 or the system's code pages), the name after any other
+//    \Users\ or \Documents and Settings\ whatever stands before it (a drive, a device, another PC, a
+//    drive letter written over, or nothing), also as an address writes it (%5CUsers%5C, %2FUsers%2F),
+//    after \home\ and \media\ as Linux and Wine write them (after a drive's colon, or in small letters;
+//    media also only at a path's start or in /run/media/),
+//    the organisation in a work OneDrive's folder ("OneDrive - <org>"), and the account's, profile
+//    folder's, computer's and domain's names are overwritten with '~', character for character:
+//    nothing moves, so every offset in the file still fits.
 // What can remain: a name cut off in the middle (the rest of an old, partly overwritten string), and a
 // very short name standing alone (under 4 letters, under 6 in 8-bit text), which could just as well be
 // numbers.
 //
-// A text can change its length, so there the user folder becomes "~" and every other name "<user>": the same
-// folders and names as above, in any letter case, and the folder of anybody under Users or home, whatever
-// stands before it (C:\, \Device\HarddiskVolume3\, \\PC\, /c/, /mnt/c/) and also as an address writes it
-// (C%3A%5CUsers%5C). What stays: names that name nobody and are ordinary words in a log ("user", "deck"), a
+// A text can change its length, so there the user folder becomes "~", a work OneDrive's organisation "<org>"
+// and every other name "<user>": the same folders and names as above, in any letter case, and the folder of
+// anybody under Users, Documents and Settings, home or media, whatever stands before it (C:\,
+// \Device\HarddiskVolume3\, \\PC\, /c/, /mnt/c/, /run/) and also as an address writes it (C%3A%5CUsers%5C).
+// What stays: names that name nobody and are ordinary words in a log ("user", "deck"), a
 // name of one or two letters outside its folder, one of three standing alone in another case (Max, "max 8
 // threads"), and a name inside a longer word.
 #include <cstdint>

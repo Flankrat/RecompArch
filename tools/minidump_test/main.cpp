@@ -185,6 +185,50 @@ static void Texts()
     CHECK(narrow("/home/bob/x") == "/home/~~~/x");
     CHECK(wide(u"files\\Home\\menu.arc") == u"files\\Home\\menu.arc");
     CHECK(narrow("files\\Home\\menu.arc") == "files\\Home\\menu.arc");
+    // Linux's removable disks (also under Wine), but not a game's own data/media/ or files\Media\...
+    CHECK(narrow("/media/bob/usb /run/media/bob/usb Z:\\media\\bob\\x") == "/media/~~~/usb /run/media/~~~/usb Z:\\media\\~~~\\x");
+    CHECK(wide(u"/run/media/bob/usb") == u"/run/media/~~~/usb");
+    CHECK(wide(u"data/media/intro.bik files\\Media\\x") == u"data/media/intro.bik files\\Media\\x");
+    CHECK(narrow("data/media/intro.bik files\\Media\\x") == "data/media/intro.bik files\\Media\\x");
+    // older Windows' folder name, still a link to Users
+    CHECK(wide(u"C:\\Documents and Settings\\Bob Q\\x") == u"C:\\Documents and Settings\\~~~~~\\x");
+    CHECK(narrow("\x01:\\documents and settings\\Bob\\x"s) == "\x01:\\documents and settings\\~~~\\x"s);
+    // a work OneDrive's organisation, up to the next separator; a private OneDrive has none
+    CHECK(wide(u"\\OneDrive - Contoso, Ltd.\\x") == u"\\OneDrive - ~~~~~~~~~~~~~\\x");
+    CHECK(narrow("/onedrive - Contoso/x \\OneDrive\\y") == "/onedrive - ~~~~~~~/x \\OneDrive\\y");
+    // paths written as an address (a file:// link, a URL in memory)
+    CHECK(narrow("file:///C%3A%5CUsers%5CBob%20Q%5Cx C%3a%2fusers%2fBob%2fx") == "file:///C%3A%5CUsers%5C~~~~~~~%5Cx C%3a%2fusers%2f~~~%2fx");
+    CHECK(wide(u"C%3A%5CUsers%5CBob%5Cx") == u"C%3A%5CUsers%5C~~~%5Cx");
+    // the player's names before anybody's folder: in Japanese and Chinese code pages (932, 936, 950) a letter's
+    // second byte can be 0x5C, a backslash (e.g. 83 5C). A name with a backslash in it stands for that here: hiding
+    // anybody's folder first blanked only its first part, and then the name was no longer found to hide its rest
+    {
+        PrivateNames dbcs;
+        dbcs.names = { u"Ab\\Cdef" };
+        auto cleanedBy = [](const PrivateNames& who, const Bytes& text) {
+            Bytes d = Dump(u"a.exe", "a.pdb", u"b.dll", text);
+            std::string why;
+            CHECK(Minidump_MakePrivate(d, who, why));
+            return Bytes(d.end() - (ptrdiff_t)text.size(), d.end());
+        };
+        Bytes w, n;
+        PutW(w, u"\\Users\\Ab\\Cdef\\x");
+        PutA(n, "\\Users\\Ab\\Cdef\\x");
+        Bytes wantW, wantN;
+        PutW(wantW, u"\\Users\\~~~~~~~\\x");
+        PutA(wantN, "\\Users\\~~~~~~~\\x");
+        CHECK(cleanedBy(dbcs, w) == wantW);
+        CHECK(cleanedBy(dbcs, n) == wantN);
+#ifdef _WIN32
+        if (GetACP() == 932)   // (the real thing, where the system's code page is Japanese)
+        {
+            PrivateNames sora;
+            sora.names = { u"\u30BD\u30E9" };   // (83 5C 83 89 in code page 932)
+            CHECK(cleanedBy(sora, Bytes{ '\\', 'U', 's', 'e', 'r', 's', '\\', 0x83, 0x5C, 0x83, 0x89, '\\', 'x' }) ==
+                  Bytes({ '\\', 'U', 's', 'e', 'r', 's', '\\', '~', '~', '~', '~', '\\', 'x' }));
+        }
+#endif
+    }
     // a two-letter name: in a path yes, alone or inside a word no
     CHECK(wide(u"\\Al\\") == u"\\~~\\");
     CHECK(wide(u"(Al)") == u"(Al)");
@@ -223,12 +267,16 @@ static void TextFiles()
     is(max, "\\\\PC\\Users\\Zo\\x /c/Users/Zo/x /mnt/c/Users/Zo/x", "\\\\PC\\Users\\<user>\\x /c/Users/<user>/x /mnt/c/Users/<user>/x");
     is(max, "file:///C%3A%5CUsers%5CZo%20Q%5Cx C%3a%2fusers%2fZo%2fx", "file:///C%3A%5CUsers%5C<user>%5Cx C%3a%2fusers%2f<user>%2fx");
     is(max, "/home/zo/x\n/home/zo", "/home/<user>/x\n/home/<user>");
+    is(max, "C:\\Documents and Settings\\Zo Q\\x", "C:\\Documents and Settings\\<user>\\x");
+    is(max, "/media/zo/usb /run/media/zo/usb Z:\\media\\zo\\x", "/media/<user>/usb /run/media/<user>/usb Z:\\media\\<user>\\x");
+    is(max, "C:\\Users\\Max\\OneDrive - Contoso, Ltd.\\x D:\\OneDrive - Fabrikam", "~\\OneDrive - <org>\\x D:\\OneDrive - <org>");
     // the names alone
     is(max, "USERNAME=Max\r\nCOMPUTERNAME=MAXPC-7\r\nhost maxpc-7.lan", "USERNAME=<user>\r\nCOMPUTERNAME=<user>\r\nhost <user>.lan");
     is(max, "D:\\max\\x E%3A%5Cmax%5Cx", "D:\\<user>\\x E%3A%5C<user>%5Cx");
     // what must stay
     for (const char* same : { "max 8 threads, MAX_PATH, Maximum, Climax, ReMax", "files\\Home\\menu.arc", "the users / homes of it", "", "C:\\Users\\",
-                              "C:\\Windows\\x", "100%5", "%", "volume=80\n[pad1]\na=Button 0\n" })
+                              "C:\\Windows\\x", "100%5", "%", "volume=80\n[pad1]\na=Button 0\n",
+                              "data/media/intro.bik files\\Media\\x C:\\OneDrive\\x" })
         is(max, same, same);
     PrivateNames nobody;   // (a Steam Deck, an Android phone)
     nobody.folders = { u"/home/deck", u"/data" };
@@ -247,7 +295,8 @@ static void TextFiles()
     _wputenv_s(L"USERPROFILE", L"C:\\Users\\Quimbert");
     _wputenv_s(L"USERNAME", L"Zolnay");
     _wputenv_s(L"COMPUTERNAME", L"QUIMPC01");
-    is(PrivateNames_Here(), "C:\\Users\\Quimbert\\x Quimbert Zolnay QUIMPC01", "~\\x <user> <user> <user>");
+    _wputenv_s(L"USERDOMAIN", L"QUIMCORP");   // (a work PC's domain)
+    is(PrivateNames_Here(), "C:\\Users\\Quimbert\\x Quimbert Zolnay QUIMPC01 QUIMCORP", "~\\x <user> <user> <user> <user>");
 #else
     setenv("HOME", "/srv/quimbert", 1);
     setenv("USER", "zolnay", 1);
@@ -306,9 +355,16 @@ static size_t NameLeft(const Bytes& d)
 static DWORD WINAPI WriteDump(void* path)
 {
     HANDLE f = CreateFileW((const wchar_t*)path, GENERIC_WRITE, 0, nullptr, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
+    // the leftover once more in a stream of its own, wide and 8-bit, so that it is surely in the file wherever
+    // the compiler kept the stack's copies
+    char extra[64] = {};
+    std::memcpy(extra, kLeftover, sizeof(kLeftover));
+    for (size_t i = 0; kLeftover[i]; i++) extra[sizeof(kLeftover) + 2 + i] = (char)kLeftover[i];
+    MINIDUMP_USER_STREAM stream{ LastReservedStream + 1, (ULONG)sizeof(extra), extra };
+    MINIDUMP_USER_STREAM_INFORMATION streams{ 1, &stream };
     const BOOL ok = MiniDumpWriteDump(GetCurrentProcess(), GetCurrentProcessId(), f,   // (as win32/host_info.cpp writes it)
                                       (MINIDUMP_TYPE)(MiniDumpNormal | MiniDumpWithThreadInfo | MiniDumpWithUnloadedModules),
-                                      nullptr, nullptr, nullptr);
+                                      nullptr, &streams, nullptr);
     CloseHandle(f);
     return ok;
 }
@@ -372,6 +428,7 @@ static void RealDump()
     const std::string raw = ReadHostFile(dmp);
     Bytes before(raw.begin(), raw.end());
     CHECK(before.size() > 1000);
+    if (before.size() <= 1000) return;   // (no dump: nothing for Windows' reader below to read)
     CHECK(Has(before, kName) && Has(before, kName8));   // (else this shows nothing)
 
     std::string why;
@@ -388,6 +445,21 @@ static void RealDump()
     CHECK(!Has(after, kName) && !Has(after, capitals) && !Has(after, kName8));
     // the planted leftover was there in both encodings and is gone; nor is any other account's name left
     CHECK(Has(before, std::u16string(u"\\Users\\Qzwx")) && Has(before, std::string("\\Users\\Qzwx")));
+    {
+        // (how many copies were found: one each is the extra stream's, more are the stack's)
+        auto count = [&](const auto& s) {
+            size_t n = 0;
+            for (size_t at = Find(before, s); at != std::string::npos; n++)
+            {
+                const Bytes rest(before.begin() + (ptrdiff_t)at + 1, before.end());
+                const size_t next = Find(rest, s);
+                at = next == std::string::npos ? next : at + 1 + next;
+            }
+            return n;
+        };
+        std::printf("the planted leftover before cleaning: %zu wide, %zu 8-bit copies\n", count(std::u16string(u"\\Users\\Qzwx")),
+                    count(std::string("\\Users\\Qzwx")));
+    }
     CHECK(!Has(after, std::u16string(u"Qzwx")) && !Has(after, std::string("Qzwx")));
     if (const size_t at = NameLeft(after); at != std::string::npos)
     {
