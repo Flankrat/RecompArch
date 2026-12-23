@@ -5,7 +5,7 @@
 //   2. exceptions, interrupts and the address trap, step by step
 //   3. what each instruction leaves behind, against a table worked out by hand (results.h)
 //   4. recompiled code against the interpreter on made-up programs: same registers, same memory, the
-//      same bus accesses at the same moments
+//      same bus accesses at the same moments, also when a program writes over itself
 #include <cmath>
 #include <cstdint>
 #include <cstdio>
@@ -500,6 +500,7 @@ struct Side
 {
     V810 cpu;
     TestBus bus;
+    bool changed; // the program in memory isn't what it was any more
 };
 static uint64_t g_native = 0, g_steps = 0;
 
@@ -511,10 +512,17 @@ static void RunTurn(Side& s, const TestProgram* p)
     while (c->cycles < c->limit)
     {
         const V810Block* b = nullptr;
+        if (c->code_changed)
+        {
+            c->code_changed = 0;
+            s.changed = true;
+        }
         if (!v810_irq_ready(c) && !(c->psw & V810_AE) && !c->halted && !c->fatal)
             for (uint32_t k = 0; k < p->block_count && !b; k++)
                 if (p->blocks[k].addr == c->pc)
                     b = &p->blocks[k];
+        if (b && s.changed && Crc32(s.bus.mem + (b->first & 0xFFFFFF), b->size) != b->crc)
+            b = nullptr;
         if (b)
             b->run(c), g_native++;
         else
@@ -592,9 +600,18 @@ static void TestRecompiled()
                 c.adtre = p.starts[Rnd() % p.start_count];
                 a->cpu = b->cpu = c;
                 a->cpu.user = &a->bus, b->cpu.user = &b->bus;
+                for (Side* side : {a.get(), b.get()})
+                {
+                    side->changed = false;
+                    side->bus.code_first = p.base & 0xFFFFFF;
+                    side->bus.code_end = side->bus.code_first + 2 * p.half_count;
+                }
+                if (round % 8 == 7) // now and then it writes over itself
+                    for (int i = 1; i < 26; i++)
+                        a->cpu.r[i] = b->cpu.r[i] = p.base + Rnd() % (2 * p.half_count);
                 bool wrote_code = false, differs = false;
                 // short turns of random length, sometimes with an interrupt at the start of one
-                for (int turn = 0; turn < 24 && !wrote_code && !differs; turn++)
+                for (int turn = 0; turn < 24 && !differs; turn++)
                 {
                     // a jump or an exception may have led out of the program; nothing to compare there
                     if (a->cpu.pc - p.base >= 2 * p.half_count && a->cpu.pc < 0xFFFFFE00)
@@ -614,17 +631,11 @@ static void TestRecompiled()
                     {
                         const BusAccess &x = a->bus.log[i], &y = b->bus.log[i];
                         same = same && x.at == y.at && x.addr == y.addr && x.data == y.data && x.write == y.write && x.bytes == y.bytes;
-                        // it wrote into its own program: compiled code is no longer valid then
-                        const uint32_t at = (x.addr & 0xFFFFFF) - (p.base & 0xFFFFFF) + 4;
-                        wrote_code |= x.write && at < 2 * p.half_count + 8;
                     }
-                    if (wrote_code)
-                    {
-                        own_code++;
-                        break;
-                    }
+                    wrote_code |= a->cpu.code_changed || b->changed;
                     V810 x = a->cpu, y = b->cpu;
                     x.user = y.user = nullptr;
+                    x.code_changed = y.code_changed = 0;
                     if (!same || memcmp(&x, &y, sizeof x))
                     {
                         char t[200];
@@ -635,6 +646,7 @@ static void TestRecompiled()
                         differs = true;
                     }
                 }
+                own_code += wrote_code;
                 if (wrote_code || differs) // both sides from the same picture again
                 {
                     PutPrograms(ma.data());
@@ -650,11 +662,11 @@ static void TestRecompiled()
         PutPrograms(mb.data());
     }
     printf("recompiled against interpreted: %llu turns, %llu bus accesses, %llu entries into recompiled code, %llu single steps "
-           "beside it, %llu programs stopped because they wrote over themselves\n",
+           "beside it, %llu runs changed their own program\n",
            (unsigned long long)turns, (unsigned long long)accesses, (unsigned long long)g_native, (unsigned long long)g_steps,
            (unsigned long long)own_code);
-    if (g_native < 1000)
-        Fail("recompiled code hardly ran");
+    if (g_native < 1000 || own_code < 100)
+        Fail("recompiled code, or code that changes itself, hardly ran");
 }
 
 int main()
