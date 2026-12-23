@@ -69,6 +69,8 @@ RULES = {
         ([li(V0, 0), i(5, V0, 0, 2), li(V0, 1), li(V1, 9), STOP], [], {V0: 1, V1: 9}, {}),
     'a load in the delay slot is late at the target':
         ([li(V0, 5), i(4, 0, 0, 2), lw(V0, 0), STOP, move(V1, V0), move(T0, V0), STOP], [77], {V1: 5, T0: 77}, {}),
+    'also in the slot of a jump to a register':
+        ([*set32(T0, BASE + 20), li(V0, 5), r(8, T0, 0, 0), lw(V0, 0), move(V1, V0), move(T1, V0), STOP], [77], {V1: 5, T1: 77, V0: 77}, {}),
     'jalr jumps to the old register when it links into it':
         ([i(0x0F, 0, T0, BASE >> 16), i(0x0D, T0, T0, 0x18), r(9, T0, 0, T0), NOP, li(V1, 9), STOP, li(V0, 1), STOP],
          [], {T0: BASE + 0x10, V0: 1, V1: 0}, {}),
@@ -98,6 +100,9 @@ RULES = {
     'an interrupt the program raises itself comes at once':
         ([li(V0, 0x101), 0x40826000, li(V1, 0x100), 0x40836800, li(T0, 1), li(T1, 1), STOP], [], {T0: 0, T1: 0},
          {12: 0x104, 13: 0x100, 14: BASE + 16}),
+    'also when the instruction that raises it sits in a delay slot':
+        ([li(V0, 0x101), 0x40826000, li(V1, 0x100), i(4, 0, 0, 2), 0x40836800, STOP, li(T0, 1), li(T1, 1), STOP], [], {T0: 0, T1: 0},
+         {12: 0x104, 13: 0x100, 14: BASE + 24}),
     'dividing by zero':
         ([li(V0, 7), r(0x1A, V0, 0, 0), r(0x10, 0, 0, T0), r(0x12, 0, 0, T1), STOP], [], {T0: 7, T1: 0xFFFFFFFF}, {}),
     'dividing a negative number by zero':
