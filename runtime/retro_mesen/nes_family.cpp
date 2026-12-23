@@ -126,7 +126,7 @@ public:
     {
         NesMachineTime t;
         nes_machine_time(m_nes, &t);
-        RetroCounts n;   // (in cycles, not instructions: only their proportions are shown)
+        RetroCounts n = {};   // (in cycles, not instructions: only their proportions are shown; no events of their own)
         n.compiled = t.compiled;
         n.missed_ram = t.in_ram;
         n.missed_rom = t.all - t.compiled - t.in_ram;
