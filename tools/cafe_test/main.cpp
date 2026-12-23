@@ -1,0 +1,793 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// recomparch_cafe_test: checks how a Wii U game's threads are run on three cores (runtime/cafe,
+// runtime/kernel/core_pace.h), without a game. The "guest" threads are C++ functions that do what
+// recompiled code does: they count their instructions (ESPRESSO_SPEND), use big-endian guest memory
+// and call the console's functions.
+//
+// Every scenario runs taking turns (with several seeds) and side by side, once on a quiet PC and once
+// with twice as many busy host threads as the PC has processors. What is checked in each: nothing gets
+// lost (updates, wake-ups), nobody starves, and the guest never notices how busy the PC is.
+// Usage: recomparch_cafe_test [--quiet | --busy] [--seeds=n] [--load=n] [name of one scenario]. --seeds:
+// how many orders to try when taking turns (3); --load: how many busy threads. Every failed check is
+// printed; the exit status is zero only when there were none.
+#include "../test_harness/test_harness.h"
+
+#include "cafe/cafe_base.h"
+#include "cafe/coreinit/coreinit_Alarm.h"
+#include "cafe/coreinit/coreinit_MessageQueue.h"
+#include "cafe/coreinit/coreinit_Spinlock.h"
+#include "cafe/coreinit/coreinit_Thread.h"
+#include "cafe/coreinit/coreinit_Time.h"
+#include "kernel/core_pace.h"
+
+#include <chrono>
+#include <cstdio>
+#include <cstdlib>
+#include <format>
+#include <thread>
+#ifdef _WIN32
+#include <windows.h>
+#else
+#include <sys/mman.h>
+#endif
+
+using namespace coreinit;
+
+// ---- what the files under test need from the rest of the program
+[[noreturn]] void Fatal(const std::string& text)
+{
+    std::printf("FATAL: %s\n", text.c_str());
+    std::fflush(stdout);
+    std::_Exit(1);
+}
+// CHECK that shows both values
+#define CHECK_EQ(got, want)                                                                          \
+    do {                                                                                             \
+        const auto got_ = (got);                                                                     \
+        const auto want_ = (want);                                                                   \
+        if (!(got_ == want_)) std::printf("in %s: ", __func__);                                     \
+        CHECK(got_ == want_);                                                                        \
+        if (!(got_ == want_)) std::printf("    %s: got %s, want %s\n", #got, std::format("{}", got_).c_str(), std::format("{}", want_).c_str()); \
+    } while (0)
+
+// ---- guest side helpers
+// (not __restrict, as recompiled code has them: these functions call the console's without passing base on)
+#define GUEST(name) static void name(PPCContext& ctx, uint8_t* base)
+static uint8_t* s_memory;
+static constexpr uint32 kShared = 0x10000000;       // words the scenarios use
+static constexpr uint32 kObjects = 0x10010000;      // OSThread_t, queues, stacks, handed out from here
+static uint32 s_next;
+template <class T> static T* Make(uint32 count = 1)
+{
+    const uint32 at = (s_next + 63) & ~63u;
+    s_next = at + (uint32)sizeof(T) * count;
+    memset(s_memory + at, 0, sizeof(T) * count);
+    return (T*)(s_memory + at);
+}
+static uint32 Address(const void* p) { return memory_getVirtualOffsetFromPointer(p); }
+static uint32 Word(uint32 index) { return ld32n(s_memory, kShared + 4 * index); }
+
+static OSThread_t* MakeThread(uint32 cores, int priority, PPCFunc function, uint32 argument = 0, bool start = true, uint32 attributes = 0)
+{
+    OSThread_t* thread = Make<OSThread_t>();
+    constexpr uint32 kStack = 0x4000;
+    uint8* stack = Make<uint8>(kStack);
+    CHECK(OSCreateThread(thread, cafe::MakeCallable(function), (sint32)argument, nullptr, stack + kStack, kStack, priority, cores | attributes));
+    if (start) OSResumeThread(thread);
+    return thread;
+}
+// n instructions of computing with nothing in them
+#define WORK(n)                                                               \
+    do {                                                                      \
+        for (sint32 left_ = (sint32)(n); left_ > 0; left_ -= 50) ESPRESSO_SPEND(50); \
+    } while (0)
+
+static cafe::SchedulerSettings s_settings;
+static void Begin(bool realTime = false)
+{
+    s_settings.realTime = realTime;
+    memset(s_memory + kShared, 0, 0x1000);
+    s_next = kObjects;
+    cafe::StartThreads(s_memory, s_settings);
+    InitializeSpinlock();
+    InitializeMessageQueue();
+    InitializeAlarm();
+}
+// Runs until every thread waits for good or has ended.
+static void Run() { cafe::RunThreads(); }
+static void End() { cafe::EndThreads(); }
+
+// ---- lost updates: three cores change one word, and words behind each kind of lock
+static OSMutex* s_mutexUsed;
+static OSFastMutex* s_fastMutex;
+static OSSpinLock* s_spinLock;
+static OSSpinLock* s_hardSpinLock;
+static OSSemaphore* s_semaphore;
+static void AddOne(uint8_t* base, uint32 index, uint32 between, PPCContext& ctx)
+{
+    const uint32 value = ld32n(base, kShared + 4 * index);
+    WORK(between);                       // (a stop point can fall in here)
+    st32n(base, kShared + 4 * index, value + 1);
+}
+GUEST(Updates)
+{
+    const uint32 times = ctx.r[3];
+    for (uint32 i = 0; i < times; i++)
+    {
+        do
+        {
+            espresso_lwarx(ctx, base, kShared);
+            ctx.r[5] = ld32n(base, kShared) + 1;
+            ESPRESSO_SPEND(5);
+            espresso_stwcx(ctx, base, kShared, ctx.r[5]);
+        } while (!ctx.cr[2]);
+        OSLockMutex(s_mutexUsed); AddOne(base, 1, i % 7 * 50, ctx); OSUnlockMutex(s_mutexUsed);
+        OSFastMutex_Lock(s_fastMutex); AddOne(base, 2, i % 5 * 50, ctx); OSFastMutex_Unlock(s_fastMutex);
+        OSAcquireSpinLock(s_spinLock); AddOne(base, 3, i % 3 * 50, ctx); OSReleaseSpinLock(s_spinLock);
+        OSUninterruptibleSpinLock_Acquire(s_hardSpinLock); AddOne(base, 4, i % 4 * 50, ctx); OSUninterruptibleSpinLock_Release(s_hardSpinLock);
+        OSWaitSemaphore(s_semaphore); AddOne(base, 5, i % 6 * 50, ctx); OSSignalSemaphore(s_semaphore);
+        ESPRESSO_SPEND(20);
+    }
+}
+static void LostUpdates()
+{
+    Begin();
+    OSInitMutex(s_mutexUsed = Make<OSMutex>());
+    OSFastMutex_Init(s_fastMutex = Make<OSFastMutex>(), nullptr);
+    OSInitSpinLock(s_spinLock = Make<OSSpinLock>());
+    OSInitSpinLock(s_hardSpinLock = Make<OSSpinLock>());
+    OSInitSemaphore(s_semaphore = Make<OSSemaphore>(), 1);
+    constexpr uint32 kTimes = 400, kThreads = 9;
+    // on every core alone, and free to move between all three
+    for (uint32 i = 0; i < kThreads; i++) MakeThread(i < 6 ? 1u << i % 3 : 7u, 16 + (int)(i % 2), Updates, kTimes);
+    Run();
+    for (uint32 i = 0; i < 6; i++) CHECK_EQ(Word(i), kTimes * kThreads);
+    End();
+}
+
+// ---- lost wake-ups: two threads on different cores answer each other; a queue that is always full or
+// empty; wake-ups that come before the sleeper sleeps; a condition variable
+static OSEvent* s_ask;
+static OSEvent* s_answer;
+static OSMessageQueue* s_queue;
+static OSCond* s_cond;
+static constexpr uint32 kRounds = 2000;
+GUEST(Asker)
+{
+    for (uint32 i = 0; i < kRounds; i++)
+    {
+        OSSignalEvent(s_ask);
+        OSWaitEvent(s_answer);
+        st32n(base, kShared, i + 1);
+        WORK(i % 13 * 50);
+    }
+}
+GUEST(Answerer)
+{
+    for (uint32 i = 0; i < kRounds; i++)
+    {
+        OSWaitEvent(s_ask);
+        WORK(i % 11 * 50);
+        OSSignalEvent(s_answer);
+    }
+}
+GUEST(Sender)
+{
+    StackAllocator<OSMessage> message;
+    for (uint32 i = 0; i < kRounds; i++)
+    {
+        message->message = i;
+        OSSendMessage(s_queue, message.GetPointer(), OS_MESSAGE_BLOCK);
+        if (i % 50 < 10) WORK(300);
+    }
+}
+GUEST(Receiver)
+{
+    StackAllocator<OSMessage> message;
+    uint32 inOrder = 0;
+    for (uint32 i = 0; i < kRounds; i++)
+    {
+        OSReceiveMessage(s_queue, message.GetPointer(), OS_MESSAGE_BLOCK);
+        inOrder += message->message == i;
+        if (i % 50 >= 40) WORK(300);
+    }
+    st32n(base, kShared + 4, inOrder);
+}
+GUEST(CondWaiter)
+{
+    OSLockMutex(s_mutexUsed);
+    for (uint32 seen = 0; seen < kRounds;)
+    {
+        while (ld32n(base, kShared + 8) == seen) OSWaitCond(s_cond, s_mutexUsed);
+        seen = ld32n(base, kShared + 8);
+    }
+    st32n(base, kShared + 4 * (3 + ctx.r[3]), 1);
+    OSUnlockMutex(s_mutexUsed);
+}
+GUEST(CondSignaller)
+{
+    for (uint32 i = 0; i < kRounds; i++)
+    {
+        OSLockMutex(s_mutexUsed);
+        st32n(base, kShared + 8, i + 1);
+        OSSignalCond(s_cond);
+        OSUnlockMutex(s_mutexUsed);
+        WORK(i % 9 * 50);
+    }
+}
+// The sleeper is told before it sleeps: every kind that remembers has to let it through.
+GUEST(EarlyTeller)
+{
+    OSSignalEvent(s_ask);
+    OSSignalSemaphore(s_semaphore);
+    OSResumeThread((OSThread_t*)(base + ctx.r[3]));
+}
+GUEST(LateSleeper)
+{
+    OSWaitEvent(s_ask);
+    OSWaitSemaphore(s_semaphore);
+    st32n(base, kShared + 40, 1);
+}
+static void LostWakeUps()
+{
+    Begin();
+    OSInitEvent(s_ask = Make<OSEvent>(), OSEvent::EVENT_STATE::STATE_NOT_SIGNALED, OSEvent::EVENT_MODE::MODE_AUTO);
+    OSInitEvent(s_answer = Make<OSEvent>(), OSEvent::EVENT_STATE::STATE_NOT_SIGNALED, OSEvent::EVENT_MODE::MODE_AUTO);
+    MakeThread(1, 16, Asker);
+    MakeThread(4, 16, Answerer);
+    OSInitMessageQueue(s_queue = Make<OSMessageQueue>(), Make<OSMessage>(3), 3);
+    MakeThread(2, 16, Sender);
+    MakeThread(1, 17, Receiver);
+    OSInitMutex(s_mutexUsed = Make<OSMutex>());
+    OSInitCond(s_cond = Make<OSCond>());
+    for (uint32 i = 0; i < 3; i++) MakeThread(1u << i, 18, CondWaiter, i);
+    MakeThread(7, 18, CondSignaller);
+    Run();
+    CHECK_EQ(Word(0), kRounds);
+    CHECK_EQ(Word(1), kRounds);
+    for (uint32 i = 0; i < 3; i++) CHECK_EQ(Word(3 + i), 1u);
+    End();
+
+    Begin();
+    OSInitEvent(s_ask = Make<OSEvent>(), OSEvent::EVENT_STATE::STATE_NOT_SIGNALED, OSEvent::EVENT_MODE::MODE_AUTO);
+    OSInitSemaphore(s_semaphore = Make<OSSemaphore>(), 0);
+    OSThread_t* sleeper = MakeThread(4, 16, LateSleeper, 0, false);
+    MakeThread(1, 16, EarlyTeller, Address(sleeper));
+    Run();
+    CHECK_EQ(Word(10), 1u);
+    End();
+}
+
+// ---- starvation: threads of the highest priority keep two cores busy without ever waiting, while one
+// of the lowest works on the third (GitHub issue 46's shape: there, guest priorities had become host
+// priorities, and on a busy PC the low one hardly ran). It has to need the same guest time as alone.
+static constexpr uint32 kJob = 3000000;
+GUEST(HighSpinner)
+{
+    while (!ld32n(base, kShared)) ESPRESSO_SPEND(3);
+    st32n(base, kShared + 4 + 4 * ctx.r[3], 1);
+}
+GUEST(LowWorker)
+{
+    const uint64 before = cafe::Cycles();
+    WORK(kJob);
+    st32n(base, kShared + 16, (uint32)(cafe::Cycles() - before));
+    st32n(base, kShared, 1);
+}
+// Two of the same priority on one core: both get about half, and a lower one gets nothing till they end
+GUEST(Sharer)
+{
+    const uint32 index = ctx.r[3];
+    while (!ld32n(base, kShared + 32))
+    {
+        st32n(base, kShared + 20 + 4 * index, ld32n(base, kShared + 20 + 4 * index) + 1);
+        ESPRESSO_SPEND(50);
+        if (ld32n(base, kShared + 20) + ld32n(base, kShared + 24) >= 40000) st32n(base, kShared + 32, 1);
+    }
+}
+GUEST(Below) { st32n(base, kShared + 28, ld32n(base, kShared + 20) + ld32n(base, kShared + 24)); }
+static void Starvation()
+{
+    Begin();
+    MakeThread(1, 0, HighSpinner, 0);
+    MakeThread(4, 0, HighSpinner, 1);
+    MakeThread(2, 31, LowWorker);
+    Run();
+    CHECK_EQ(Word(1) + Word(2), 2u);
+    CHECK(Word(4) >= kJob && Word(4) < kJob + kJob / 100);
+    End();
+
+    Begin();
+    MakeThread(2, 20, Below);
+    MakeThread(2, 16, Sharer, 0);
+    MakeThread(2, 16, Sharer, 1);
+    Run();
+    CHECK(Word(5) > 16000 && Word(6) > 16000);
+    CHECK(Word(7) >= 40000);
+    End();
+}
+
+// ---- the cores stay close together: no core ever sees another one's clock further ahead of its own than
+// the window and the last step allow, and OSGetTime never goes back from one core to the next
+static std::atomic<uint64> s_clockOf[3], s_latest;
+static std::atomic<uint32> s_tooFar, s_backwards;
+GUEST(Watch)
+{
+    (void)base;
+    constexpr uint64 kFurthest = 25000 + 2 * 10000;
+    for (uint32 i = 0; i < 20000; i++)
+    {
+        for (int other = 0; other < 3; other++)
+            if (s_clockOf[other].load() > cafe::Cycles() + kFurthest) s_tooFar++;
+        s_clockOf[ctx.r[3]] = cafe::Cycles();
+        const uint64 before = s_latest;
+        const uint64 now = OSGetTime();
+        if (now < before) s_backwards++;
+        s_latest = now;
+        ESPRESSO_SPEND(100);
+    }
+    s_clockOf[ctx.r[3]] = 0;
+}
+static void CloseTogether()
+{
+    Begin();
+    for (auto& clock : s_clockOf) clock = 0;
+    s_latest = 0;
+    s_tooFar = s_backwards = 0;
+    for (uint32 i = 0; i < 3; i++) MakeThread(1u << i, 16, Watch, i);
+    Run();
+    CHECK_EQ(s_tooFar.load(), 0u);
+    CHECK_EQ(s_backwards.load(), 0u);
+    End();
+}
+
+// ---- the starter's race: a thread starts a helper on another core and only then, a few hundred
+// instructions on, writes what the helper needs. On the console the helper always comes too late to
+// see it missing (GitHub issue 41's shape).
+static OSThread_t* s_helper;
+static uint32 s_tooEarly;
+static uint64 s_starts;
+GUEST(Helper)
+{
+    for (;;)
+    {
+        OSWaitSemaphore(s_semaphore);
+        if (ld32n(base, kShared) != ld32n(base, kShared + 4)) s_tooEarly++;
+        s_starts++;
+        OSSignalEvent(s_answer);
+    }
+}
+GUEST(Starter)
+{
+    for (uint32 round = 1; round <= 3000; round++)
+    {
+        st32n(base, kShared, round);
+        OSSignalSemaphore(s_semaphore);
+        WORK(500);
+        st32n(base, kShared + 4, round);
+        OSWaitEvent(s_answer);
+        WORK(round % 17 * 100);
+    }
+}
+GUEST(Heater) { WORK(20000000); }
+static void StartersRace()
+{
+    Begin();
+    s_tooEarly = 0;
+    s_starts = 0;
+    OSInitSemaphore(s_semaphore = Make<OSSemaphore>(), 0);
+    OSInitEvent(s_answer = Make<OSEvent>(), OSEvent::EVENT_STATE::STATE_NOT_SIGNALED, OSEvent::EVENT_MODE::MODE_AUTO);
+    s_helper = MakeThread(4, 10, Helper);
+    MakeThread(2, 16, Starter);
+    MakeThread(1, 16, Heater);          // (the third core is busy too: it must not matter)
+    Run();
+    CHECK_EQ(s_starts, (uint64)3000);
+    CHECK_EQ(s_tooEarly, 0u);
+    End();
+}
+
+// ---- who runs: priorities, order of arrival, a better thread takes over, no thread gets in while
+// interrupts are off, suspending and moving a thread that runs on another core
+static std::string s_order;
+GUEST(Letter) { s_order += (char)ctx.r[3]; }
+GUEST(WakesThere) { MakeThread(2, 5, Letter, 'Y'); }
+GUEST(Boss)
+{
+    MakeThread(2, 20, Letter, 'c');
+    MakeThread(2, 18, Letter, 'a');
+    MakeThread(2, 20, Letter, 'd');
+    MakeThread(2, 18, Letter, 'b');
+    s_order += '1';
+    MakeThread(2, 5, Letter, 'X');      // better than this thread: at once
+    s_order += '2';
+    const uint32 before = OSDisableInterrupts();
+    MakeThread(1, 5, WakesThere);       // on another core, and that one wakes a better thread for this core
+    WORK(200000);
+    s_order += '3';
+    OSRestoreInterrupts(before);
+    WORK(100);
+}
+// lwarx's hold on a word ends when another thread gets the core, even if the word is the same again
+GUEST(Holder)
+{
+    espresso_lwarx(ctx, base, kShared);
+    espresso_stwcx(ctx, base, kShared, 1);
+    const uint32 kept = ctx.cr[2];
+    espresso_lwarx(ctx, base, kShared);
+    OSYieldThread();
+    espresso_stwcx(ctx, base, kShared, 5);
+    st32n(base, kShared + 4, kept * 2 + ctx.cr[2]);
+}
+GUEST(Endless) { for (;;) { st32n(base, kShared + 4 * ctx.r[3], ld32n(base, kShared + 4 * ctx.r[3]) + 1); ESPRESSO_SPEND(10); } }
+GUEST(NoteCore)
+{
+    const uint32 slot = ctx.r[3];
+    while (!ld32n(base, kShared + 60)) { st32n(base, kShared + 4 * slot, 1u << OSGetCoreId()); ESPRESSO_SPEND(10); }
+}
+static OSThread_t* s_other;
+GUEST(Manager)
+{
+    WORK(100000);
+    OSSuspendThread(s_other);
+    WORK(100000);
+    st32n(base, kShared + 4, ld32n(base, kShared));
+    WORK(100000);
+    st32n(base, kShared + 8, ld32n(base, kShared));      // the same: it stands still
+    OSThread_t* mover = MakeThread(1, 16, NoteCore, 5);
+    WORK(50000);
+    st32n(base, kShared + 12, ld32n(base, kShared + 20));
+    OSSetThreadAffinity(mover, 4);
+    WORK(100000);
+    st32n(base, kShared + 16, ld32n(base, kShared + 20));
+    st32n(base, kShared + 60, 1);
+}
+GUEST(Sleepy)      // sleeps, and has the core at once when its time comes
+{
+    const uint64 before = OSGetTime();
+    OSSleepTicks(1000);
+    st32n(base, kShared + 80, (uint32)(OSGetTime() - before));
+}
+static void WhoRuns()
+{
+    Begin();
+    s_order.clear();
+    MakeThread(2, 16, Boss);
+    Run();
+    CHECK_EQ(s_order, std::string("1X23Yabcd"));
+    End();
+
+    Begin();
+    MakeThread(2, 16, Holder);
+    Run();
+    CHECK_EQ(Word(0), 1u);
+    CHECK_EQ(Word(1), 2u);
+    End();
+
+    Begin();
+    s_other = MakeThread(1, 16, Endless, 0);
+    MakeThread(2, 16, Manager);
+    Run();
+    CHECK(Word(1) > 1000);
+    CHECK_EQ(Word(1), Word(2));
+    CHECK_EQ(Word(3), 1u);
+    CHECK_EQ(Word(4), 4u);
+    End();
+
+    Begin();
+    MakeThread(2, 16, Heater);
+    MakeThread(2, 10, Sleepy);
+    Run();
+    CHECK(Word(20) >= 1000 && Word(20) < 1000u + (s_settings.sideBySide ? 1500 : 100));   // (up to a window and a step later, or just a step)
+    End();
+}
+
+// ---- time: sleeping, alarms, waits that give up, joining, ending, a thread's memory used again
+static uint32 s_alarms;
+static uint64 s_alarmFirst, s_alarmLast;
+GUEST(OnAlarm)
+{
+    (void)base;
+    if (!s_alarms++) s_alarmFirst = OSGetTime();
+    s_alarmLast = OSGetTime();
+    ctx.r[3] = 0;
+}
+GUEST(ReturnsSeven) { ctx.r[3] = ctx.r[3] + 7; }
+static uint32 s_freed;
+GUEST(Deallocator) { (void)base; s_freed += ctx.r[3] != 0; }
+GUEST(TimeKeeper)
+{
+    StackAllocator<OSEvent> never;
+    OSInitEvent(never.GetPointer(), OSEvent::EVENT_STATE::STATE_NOT_SIGNALED, OSEvent::EVENT_MODE::MODE_AUTO);
+    uint64 before = OSGetTime();
+    st32n(base, kShared, OSWaitEventWithTimeout(never.GetPointer(), 2000000));   // 2 ms
+    st32n(base, kShared + 4, (uint32)(OSGetTime() - before));
+    StackAllocator<OSAlarm_t> alarm;
+    OSCreateAlarm(alarm.GetPointer());
+    before = OSGetTime();
+    OSSetPeriodicAlarm(alarm.GetPointer(), before + 1000, 1000, cafe::MakeCallable(OnAlarm));
+    OSSleepTicks(100500);
+    OSCancelAlarm(alarm.GetPointer());
+    st32n(base, kShared + 8, (uint32)(OSGetTime() - before));
+    OSSleepTicks(5000);
+    uint32 total = 0;
+    OSThread_t* again = Make<OSThread_t>();
+    uint8* stack = Make<uint8>(0x2000);
+    StackAllocator<uint32be> result;
+    for (uint32 i = 0; i < 50; i++)      // the same OSThread_t, over and over
+    {
+        OSCreateThread(again, cafe::MakeCallable(ReturnsSeven), (sint32)i, nullptr, stack + 0x2000, 0x2000, 10 + (int)(i % 12), 1u << i % 3);
+        OSSetThreadDeallocator(again, base + cafe::MakeCallable(Deallocator));
+        OSResumeThread(again);
+        OSJoinThread(again, result.GetPointer());
+        total += *result.GetPointer();
+    }
+    st32n(base, kShared + 12, total);
+    // made, never started, made again; and ended while detached
+    OSCreateThread(again, cafe::MakeCallable(ReturnsSeven), 0, nullptr, stack + 0x2000, 0x2000, 10, 1);
+    OSCreateThread(again, cafe::MakeCallable(Letter), 'z', nullptr, stack + 0x2000, 0x2000, 10, 1 | OSThread_t::ATTR_DETACHED);
+    OSResumeThread(again);
+    OSSleepTicks(5000);
+    st32n(base, kShared + 16, OSIsThreadTerminated(again));
+}
+static void Time()
+{
+    Begin();
+    s_alarms = s_freed = 0;
+    s_order.clear();
+    MakeThread(2, 16, TimeKeeper);
+    Run();
+    const uint32 twoMs = (uint32)(Espresso::TIMER_CLOCK / 500);
+    CHECK_EQ(Word(0), 0u);
+    CHECK(Word(1) >= twoMs * 97 / 100 && Word(1) <= twoMs);       // (Cemu's 98%)
+    CHECK_EQ(s_alarms, 100u);
+    CHECK(s_alarmLast - s_alarmFirst > 98000 && s_alarmLast - s_alarmFirst < 100500);
+    CHECK(Word(2) >= 100500 && Word(2) < 103000);
+    CHECK_EQ(Word(3), 49u * 50 / 2 + 350);
+    CHECK_EQ(s_freed, 50u);
+    CHECK_EQ(s_order, std::string("z"));
+    CHECK_EQ(Word(4), 1u);
+    End();
+}
+
+// ---- many threads that wander over all cores, all the time (a fiber goes on on other host threads)
+GUEST(Wanderer)
+{
+    uint32 number = ctx.r[3] + 1, sum = 0;
+    for (uint32 i = 0; i < 300; i++)
+    {
+        number = number * 1103515245u + 12345u;
+        const uint32 before = number;
+        switch (number >> 16 & 3)
+        {
+        case 0: OSYieldThread(); break;
+        case 1: OSSleepTicks(number >> 20 & 255); break;
+        case 2: OSLockMutex(s_mutexUsed); WORK(number >> 20 & 1023); OSUnlockMutex(s_mutexUsed); break;
+        default: WORK(number >> 18 & 4095);
+        }
+        sum += before == number && OSGetCurrentThread() && cafe::CurrentCpu() == &ctx;
+    }
+    OSLockMutex(s_mutexUsed);
+    st32n(base, kShared, ld32n(base, kShared) + sum);
+    OSUnlockMutex(s_mutexUsed);
+}
+static void Wander()
+{
+    Begin();
+    OSInitMutex(s_mutexUsed = Make<OSMutex>());
+    for (uint32 i = 0; i < 24; i++) MakeThread(7, 14 + (int)(i % 4), Wanderer, i);
+    Run();
+    CHECK_EQ(Word(0), 24u * 300);
+    End();
+}
+
+// ---- the same program goes exactly the same way every time when the cores take turns, whatever the PC
+// does; work on a host thread that takes now long, now short, changes nothing either
+static int s_hostDelay;
+GUEST(FileReader)
+{
+    for (uint32 i = 0; i < 20; i++)
+    {
+        const uint64 before = cafe::Cycles();
+        cafe::HostWork(400000 + i * 1000, [&] {
+            if (s_hostDelay) std::this_thread::sleep_for(std::chrono::microseconds(i * 7919 % s_hostDelay));
+            st32n(base, kShared + 4, ld32n(base, kShared + 4) + i);
+        });
+        if (cafe::Cycles() - before >= 400000 + i * 1000) st32n(base, kShared + 8, ld32n(base, kShared + 8) + 1);
+        WORK(3000);
+    }
+}
+static uint64 HashOfARun(int hostDelay)
+{
+    Begin();
+    s_hostDelay = hostDelay;
+    OSInitMutex(s_mutexUsed = Make<OSMutex>());
+    OSInitEvent(s_ask = Make<OSEvent>(), OSEvent::EVENT_STATE::STATE_NOT_SIGNALED, OSEvent::EVENT_MODE::MODE_AUTO);
+    OSInitEvent(s_answer = Make<OSEvent>(), OSEvent::EVENT_STATE::STATE_NOT_SIGNALED, OSEvent::EVENT_MODE::MODE_AUTO);
+    MakeThread(1, 16, Asker);
+    MakeThread(4, 16, Answerer);
+    for (uint32 i = 0; i < 8; i++) MakeThread(7, 14 + (int)(i % 4), Wanderer, i);
+    MakeThread(2, 12, FileReader);
+    Run();
+    CHECK_EQ(Word(1), 190u);
+    CHECK_EQ(Word(2), 20u);
+    CHECK(s_settings.sideBySide || cafe::DecisionCount() > 5000);
+    const uint64 hash = cafe::DecisionHash();
+    End();
+    return hash;
+}
+static void SameEveryTime()
+{
+    const uint64 first = HashOfARun(0);
+    if (s_settings.sideBySide)
+    {
+        HashOfARun(3000);     // (side by side promises nothing about the order, only the results)
+        return;
+    }
+    CHECK_EQ(HashOfARun(0), first);
+    CHECK_EQ(HashOfARun(3000), first);
+    const cafe::SchedulerSettings before = s_settings;
+    s_settings.seed += 1000003;
+    CHECK(HashOfARun(0) != first);
+    s_settings = before;
+}
+
+// ---- with the PC's clock: guest time never runs ahead of it, and stopping from outside works
+GUEST(LongSleeper)
+{
+    for (uint32 i = 0; i < 10; i++) { OSSleepTicks(Espresso::TIMER_CLOCK / 100); st32n(base, kShared, i + 1); }
+}
+static void RealTime()
+{
+    Begin(true);
+    MakeThread(2, 16, LongSleeper);
+    const auto before = std::chrono::steady_clock::now();
+    Run();
+    const double took = std::chrono::duration<double>(std::chrono::steady_clock::now() - before).count();
+    CHECK_EQ(Word(0), 10u);
+    CHECK(took >= 0.099);
+    std::printf("    100 ms of guest time took %.1f ms\n", took * 1000);
+    End();
+
+    Begin(true);
+    for (uint32 i = 0; i < 3; i++) MakeThread(1u << i, 16, Endless, i);
+    std::thread stopper([] { std::this_thread::sleep_for(std::chrono::milliseconds(50)); cafe::StopThreads(); });
+    CHECK_EQ(cafe::RunThreads(), false);
+    stopper.join();
+    End();
+}
+
+// ---- calls as recompiled code makes them: through the registers
+static void Exports()
+{
+    Begin();
+    const PPCFunc get = cafe::FindExport("coreinit", "OSGetCoreId"), affinity = cafe::FindExport("coreinit", "OSGetThreadAffinity");
+    CHECK(get && affinity && !cafe::FindExport("coreinit", "OSNoSuchThing"));
+    OSThread_t* thread = MakeThread(5, 16, Letter, 'e', false);
+    EspressoContext cpu{};
+    cpu.ppc.r[3] = Address(thread);
+    affinity(cpu.ppc, s_memory);
+    CHECK_EQ(cpu.ppc.r[3], 5u);
+    CHECK(cpu.cycles_left < 0);          // (a call takes guest time)
+    CHECK_EQ((uint32)ld32n(s_memory, Address(thread) + 0x320), 0x74487244u);   // "tHrD", big-endian
+    End();
+}
+
+// ---- core_pace.h by itself
+static void Pace()
+{
+    CorePace pace;
+    pace.Reset({ .cores = 3, .window = 100, .slice = 50, .wakeDelay = 10 });
+    CHECK(pace.Next().what == CorePace::What::Nothing);
+    pace.StartAt(1, 40);
+    pace.StartAt(2, 40);
+    CHECK_EQ(pace.Next().core, 1);       // of two at the same time, the first
+    CHECK(pace.MayStart(1));             // nobody is busy: no need to wait for anyone
+    pace.Begin(0, 5);
+    CHECK_EQ(pace.Next().core, 0);
+    CHECK(!pace.MayStart(1));            // core 0 has not got that far
+    CHECK_EQ(pace.Behind(), (uint64)5);
+    pace.Spend(0, 135);
+    CHECK(pace.MayGoOn(0));              // to 100 after core 1's start, which has not happened yet
+    pace.Spend(0, 1);
+    CHECK(!pace.MayGoOn(0) && pace.MayStart(1));
+    pace.Reset(pace.Get());
+    pace.StartAt(1, 40);
+    pace.StartAt(2, 40);
+    pace.Begin(0, 5);
+    pace.Spend(0, 35);
+    CHECK(pace.MayStart(1));
+    pace.EventAt(40);
+    CHECK(pace.Next().what == CorePace::What::Event && pace.EventDue() && !pace.MayStart(1));
+    pace.StartAt(2, 39);
+    CHECK(!pace.EventDue());             // (core 2 comes first)
+    pace.StartAt(2, 40);
+    CHECK(pace.EventDue());
+    pace.EventAt(60);
+    CHECK_EQ(pace.Length(0), (uint64)20);         // up to the event, not over it
+    pace.EventAt(CorePace::Never);
+    pace.StartAt(2, CorePace::Never);
+    pace.Begin(1, 40);
+    pace.Spend(0, 100);
+    CHECK(pace.MayGoOn(0) && pace.MayGoOn(1));
+    pace.Spend(0, 1);
+    CHECK(!pace.MayGoOn(0));
+    CHECK_EQ(pace.NeededToGoOn(0), (uint64)41);
+    pace.Spend(1, 1);
+    CHECK(pace.MayGoOn(0));
+    pace.Idle(1);
+    CHECK_EQ(pace.Slowest(), pace.Clock(0));
+    pace.Begin(1, 3);
+    CHECK_EQ(pace.Clock(1), (uint64)41);          // a clock never goes back
+}
+
+// Side by side the dangerous moments are a few instructions long and seldom hit; this makes them longer.
+static void PauseNow()
+{
+    thread_local uint32 random = (uint32)std::hash<std::thread::id>()(std::this_thread::get_id()) | 1;
+    random = random * 1664525u + 1013904223u;
+    const uint32 choice = random >> 16;
+    if (choice % 64 == 0) std::this_thread::sleep_for(std::chrono::microseconds(choice % 97));
+    else if (choice % 8 == 0) std::this_thread::yield();
+}
+
+int main(int argc, char** argv)
+{
+#ifndef _WIN32
+    void* m = mmap(nullptr, 0x100000000ull, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE, -1, 0);
+    if (m == MAP_FAILED) return std::printf("cannot reserve guest memory\n"), 1;
+    s_memory = (uint8_t*)m;
+#else
+    s_memory = (uint8_t*)VirtualAlloc(nullptr, 0x100000000ull, MEM_RESERVE, PAGE_NOACCESS);
+    if (!s_memory || !VirtualAlloc(s_memory + cafe::kSystemArea, cafe::kSystemAreaEnd - cafe::kSystemArea, MEM_COMMIT, PAGE_READWRITE) ||
+        !VirtualAlloc(s_memory + kShared, 0x1000000, MEM_COMMIT, PAGE_READWRITE))
+        return std::printf("cannot reserve guest memory\n"), 1;
+#endif
+    bool quiet = true, busy = true;
+    const char* only = nullptr;
+    int turnSeeds = 3;
+    unsigned loadThreads = 2 * std::max(1u, std::thread::hardware_concurrency());
+    for (int i = 1; i < argc; i++)
+    {
+        const std::string option = argv[i];
+        if (option == "--quiet") busy = false;
+        else if (option == "--busy") quiet = false;
+        else if (option.starts_with("--seeds=")) turnSeeds = std::atoi(argv[i] + 8);
+        else if (option.starts_with("--load=")) loadThreads = (unsigned)std::atoi(argv[i] + 7);
+        else only = argv[i];
+    }
+    static constexpr struct { const char* name; void (*run)(); } kScenarios[] = {
+        { "lost-updates", LostUpdates }, { "lost-wake-ups", LostWakeUps }, { "starvation", Starvation },
+        { "close-together", CloseTogether }, { "starters-race", StartersRace }, { "who-runs", WhoRuns }, { "time", Time }, { "wander", Wander },
+        { "same-every-time", SameEveryTime }, { "real-time", RealTime }, { "exports", Exports },
+    };
+    Pace();
+    for (int loaded = !quiet; loaded <= (int)busy; loaded++)
+    {
+        std::atomic<bool> stop{false};
+        std::vector<std::thread> load;
+        if (loaded)
+            for (unsigned i = 0; i < loadThreads; i++)
+                load.emplace_back([&] { for (volatile uint64 n = 0; !stop;) n = n + 1; });
+        // turns with seeds 0, 1, ..., then side by side, then (quiet) that with pauses in the worst places
+        for (int way = 0; way <= turnSeeds + (loaded ? 0 : 1); way++)
+        {
+            s_settings = {};
+            s_settings.sideBySide = way >= turnSeeds;
+            cafe::g_testGap = way > turnSeeds ? PauseNow : nullptr;
+            s_settings.seed = (uint64)way;
+            std::printf("%s, %s", loaded ? "busy PC" : "quiet PC", !s_settings.sideBySide ? "taking turns" : cafe::g_testGap ? "side by side with pauses\n" : "side by side\n");
+            if (!s_settings.sideBySide) std::printf(", seed %d\n", way);
+            for (const auto& scenario : kScenarios)
+            {
+                if (only && strcmp(only, scenario.name)) continue;
+                const auto before = std::chrono::steady_clock::now();
+                std::fflush(stdout);
+                scenario.run();
+                std::printf("  %-16s %6.0f ms\n", scenario.name, std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - before).count());
+            }
+        }
+        stop = true;
+        for (std::thread& thread : load) thread.join();
+    }
+    return TestSummary();
+}
