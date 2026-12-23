@@ -446,7 +446,7 @@ Stages:
    definitions (Dolphin's code unchanged, moved to `.inl` files and marked inline:
    `Interpreter/DSPIntInline.h`), so the compiler inlines each into its case with the
    instruction word known. For a game's library, which is built without the C++ library and
-   can't call the program, `tools/dsp_recomp.py --freestanding` builds the same handlers against
+   can't call the program, `tools/dsp_recomp.py` builds the same handlers against
    `aot/dll_shim`: an `SDSP`/`DSPCore` that work on the program's DSP state through a `View`
    of plain pointers (`aot/dsp_aot_view.h`), with only the hardware registers and an
    instruction's size as calls back into the program. The differential test caught one real
@@ -454,8 +454,8 @@ Stages:
    overflows (undefined) and GCC and clang built differently; fixed in unsigned arithmetic.
    Super Mario Sunshine's microcode (3,696 words): 28,648 random single steps each way, 0
    differences.
-3. **Blocks**: straight-line runs without going back to a dispatcher, the interrupt and loop
-   checks only where they can matter; then the high-level AX/Zelda versions become optional.
+3. **Blocks** (done, Dec 22 2026; item 8): straight-line runs without going back to a
+   dispatcher, the interrupt and loop checks only where they can matter.
 4. **Microcode from the games** (done, Dec 10 2026): each microcode a game uploads is saved by
    its CRC-32 in the install (`dsp_ucode/<crc>_<address>.bin`, `runtime/audio/dsp_ucode_store.h`;
    both the high-level path and the instruction-level one save), the next build recompiles it
@@ -505,8 +505,8 @@ Stages:
    * less per instruction (ab99ac5: no calls for the empty extension, loop-end checks only
      where a loop can end) and, in game libraries, the DSP's registers and pc as local copies
      during a run, so the compiler keeps them in host registers (a810cd9, -24%).
-   Not worth it: direct jumps between the recompiled instructions for known branch targets and
-   loop starts (no faster, microcode compile 3x slower).
+   Not worth it then: direct jumps between the recompiled instructions for known branch targets
+   and loop starts (no faster, microcode compile 3x slower). With blocks (item 8) they are.
 
    The DSP then runs on a thread of its own by default with 3 or more host cores (1c4f876,
    Dolphin's "DSP LLE on thread"; `RECOMP_DSP_THREAD=0/1`): the lazy event hands it the slice
@@ -521,6 +521,29 @@ Stages:
    times (crackling, Kirby Air Ride too), now 0-4. Recompiled sound still costs more CPU in
    all than the high-level versions (they run Nintendo's mixing as native C++); on Android it
    stays off by default until it has been timed on a phone.
+8. **Blocks** (Dec 22 2026; stage 3). `tools/dsp_recomp.py` cuts a program into blocks: straight
+   runs of instructions entered only at the first. What `Step` looks at between two instructions
+   is looked at once for a block, or only after the instructions it can follow from: the budget
+   and the end of the loaded code before a block, an exception after an access to a hardware
+   register (or a write that enables exceptions), an idle loop where one can start, a loop's end
+   where one can be. The compiler then sees the whole block, so what a later instruction replaces is
+   never worked out. That is most of the status register: nearly every instruction sets its six
+   result bits and hardly any are read, so an instruction only notes its result and the bits
+   are worked out where something reads them (`aot/dll_shim`, `SDSP::NotedFlag`). A loop that is one
+   block gets a quick version for the usual settings (no address wrapping), and loads and
+   stores in data memory are plain ones. Blocks go straight to each other's code.
+   * A pending exception that is masked (exceptions disabled) no longer ends a run: until it was
+     taken, everything went one step at a time.
+   * Single steps (the start and end of a slice inside a block) go through the interpreter: a compiled
+     function per instruction had to take over and hand back the DSP's registers for each and was
+     no faster.
+   * Running ahead (item 7's kick, and a CPU polling the DSP's mailbox) no longer stops the
+     recompiled code every 100 steps to ask whether the DSP has done what is waited for
+     (`Interpreter::RunPieces`): it asks after the DSP touched a mailbox or reached an idle loop,
+     at the same step as before. A game's library built before this doesn't stop at a mailbox: it lists
+     its programs under the older name (`RecompGame_DspPrograms2`), and is asked after every piece as before.
+   Same steps, bit for bit: `tools/tests/test_dsp_recomp.py` compares made-up programs with the
+   interpreter in CI.
 
 ## 2b. The native sound layer (Dec 11 2026: the direction for sound)
 

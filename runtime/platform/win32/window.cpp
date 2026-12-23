@@ -216,8 +216,8 @@ static LRESULT CALLBACK WindowProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
         }
         return 0;
     case WM_KEYDOWN:
-        // (the rebindable hotkeys, by default F11 for fullscreen and F1 for the settings, are
-        // handled in input/hotkeys.cpp; Alt+Enter cannot be rebound and is still caught here)
+        // (the rebindable hotkeys, by default F11 for fullscreen, are handled in input/hotkeys.cpp;
+        // Alt+Enter cannot be rebound and is still caught here)
         if (wp == VK_RETURN && (GetKeyState(VK_MENU) & 0x8000))
         {
             ToggleFullscreen(hwnd);

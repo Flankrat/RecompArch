@@ -237,6 +237,10 @@ class Writer(unittest.TestCase):
             prog = flow.Program(PLAIN, [flow.Piece(BASE, struct.pack(f'<{len(words)}I', *words))], [BASE]).find(scan=False)
             text = emit.write(prog, check=check)['main_code_0.c']
             self.assertEqual(len(re.findall(r'goto F_', text)), falls, check)
+        # a processor whose reference looks at the time after some branches that aren't taken
+        picky = processor(runs_past=lambda branch: branch is None or branch.op != 'bne')
+        prog = flow.Program(picky, [flow.Piece(BASE, struct.pack(f'<{len(words)}I', *words))], [BASE]).find(scan=False)
+        self.assertEqual(len(re.findall(r'goto F_', emit.write(prog, check='taken')['main_code_0.c'])), 1)
 
     def test_a_moved_jump_table_stays_inside_its_function(self):
         table = BASE + 24
