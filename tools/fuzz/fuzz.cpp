@@ -4,8 +4,13 @@
 // With libFuzzer (long runs; -DRECOMP_LIBFUZZER -fsanitize=fuzzer,address,undefined):
 //   RECOMP_FUZZ_TARGET=<name> ./recomparch_fuzz_long <corpus folder> [libFuzzer's options]
 // Its own driver (CI: the CMake target recomparch_fuzz), the same changes for the same seed number:
-//   recomparch_fuzz [--seconds N] [--seed N] [target ...]    all targets, N seconds together (20)
+//   recomparch_fuzz [--seconds N] [--seed N] [--inputs N] [target ...]
+//                                                            all targets, N seconds together (20), or
+//                                                            N inputs each, however long they take
 //   recomparch_fuzz --file <target> <file> ...               one input again
+// The seed number is 1 unless given, so every run makes the same inputs in the same order; the time
+// decides how many of them, so a faster computer gets further. Both are printed: a failure names the
+// seed and the input's number, and --seed N --inputs N <target> goes exactly that far again.
 //   recomparch_fuzz --seeds <folder>                         writes each target's good files
 // The seeds are small good files made here; no game's data.
 #include "fuzz.h"
@@ -28,6 +33,7 @@
 #include "net/http.h"
 #include "log.h"
 #include "platform/image.h"
+#include "platform/utf8_path.h"
 #include "save_import.h"
 #include "steam_shortcuts.h"
 #include "ui/game_art.h"
@@ -318,7 +324,15 @@ std::vector<Bytes> XboxSeeds()
     Bytes xex = Xex(0x100), xbe = Xbe(0x10000, 0x10200);
     xex.insert(xex.begin(), 1);
     xbe.insert(xbe.begin(), 1);
-    return { image, xex, xbe };
+    // names in UTF-8 and ones that are not
+    Bytes named = XboxImage(40);
+    std::vector<Entry> odd = { { "default.xex", 34, 0x200, false }, { "a.\x99in", 36, 5, false } };
+    for (const char* n : kOddNames) odd.push_back({ n, 36, 5, false });
+    PutDirectory(named, 33, odd);
+    memcpy(&named[34 * kSector], Xex(0x100).data(), 0x200);
+    named.erase(named.begin(), named.begin() + 32 * kSector);
+    named.insert(named.begin(), 0);
+    return { image, xex, xbe, named };
 }
 void RunXex(const uint8_t* d, size_t n)
 {
@@ -671,7 +685,8 @@ std::vector<Bytes> ConfigSeeds()
     const fs::path file = s_root / "seed.ini";
     g_config = Config{};
     Config_Load(file.string());   // (writes one with every setting)
-    return { FromText(ReadHostFile(file)) };
+    // (the second: paths in the encoding of a Western European Windows, as an old editor saves them)
+    return { FromText(ReadHostFile(file)), FromText("[Paths]\ndata = C:/Spiele/Pok\xE9mon\niso = Pok\xE9mon.iso\nmods = \x82\x93\n") };
 }
 
 const FuzzTarget* Targets(size_t& count)
@@ -783,6 +798,7 @@ int main(int argc, char** argv)
 {
     double seconds = 20;
     uint32_t seed = 1;
+    size_t inputs = 0;   // (0: as many as the time allows)
     std::vector<const FuzzTarget*> run;
     Start();
     for (int i = 1; i < argc; i++)
@@ -790,6 +806,7 @@ int main(int argc, char** argv)
         const std::string a = argv[i];
         if (a == "--seconds" && i + 1 < argc) seconds = atof(argv[++i]);
         else if (a == "--seed" && i + 1 < argc) seed = (uint32_t)strtoul(argv[++i], nullptr, 10);
+        else if (a == "--inputs" && i + 1 < argc) inputs = (size_t)strtoull(argv[++i], nullptr, 10);
         else if (a == "--file" && i + 2 < argc)
         {
             const FuzzTarget* t = Find(argv[++i]);
@@ -820,19 +837,23 @@ int main(int argc, char** argv)
         const FuzzTarget* t = Targets(n);
         for (size_t i = 0; i < n; i++) run.push_back(&t[i]);
     }
+    printf("seed %u\n", seed);
+    fflush(stdout);
     for (const FuzzTarget* t : run)
     {
         std::mt19937 rng(seed);
         const std::vector<Bytes> seeds = t->seeds();
         const auto start = std::chrono::steady_clock::now();
         auto elapsed = [&] { return std::chrono::duration<double>(std::chrono::steady_clock::now() - start).count(); };
-        for (const Bytes& b : seeds) One(*t, b.data(), b.size());
         size_t runs = 0;
         double slowest = 0;
-        while (elapsed() < seconds / (double)run.size())
+        // (the good files first, unchanged; they count as inputs too)
+        while (runs < seeds.size() || (inputs ? runs < inputs : elapsed() < seconds / (double)run.size()))
         {
-            Bytes b = seeds[rng() % seeds.size()];
-            for (uint32_t k = rng() % 6 + 1; k; k--) Change(b, seeds, rng);
+            Bytes b = runs < seeds.size() ? seeds[runs] : seeds[rng() % seeds.size()];
+            if (runs >= seeds.size())
+                for (uint32_t k = rng() % 6 + 1; k; k--) Change(b, seeds, rng);
+            runs++;
             const double before = elapsed();
             try
             {
@@ -842,11 +863,11 @@ int main(int argc, char** argv)
             {
                 const fs::path keep = fs::current_path() / (std::string("fuzz_fail_") + t->name);
                 Put(keep, b);
-                printf("%s: an exception came out of the reader (%s); the input: %s\n", t->name, e.what(), keep.string().c_str());
+                printf("%s: an exception came out of the reader (%s); the input: %s\n", t->name, e.what(), PathShown(keep).c_str());
+                printf("again: recomparch_fuzz --seed %u --inputs %zu %s\n", seed, runs, t->name);
                 return 1;
             }
             slowest = std::max(slowest, elapsed() - before);
-            runs++;
         }
         printf("%-10s %8zu inputs, slowest %.0f ms\n", t->name, runs, slowest * 1000);
         fflush(stdout);

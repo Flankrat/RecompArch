@@ -2,6 +2,7 @@
 // The hub's game folders, scanned in the background (library.h).
 #include "library.h"
 #include "../install/install.h"
+#include "../install/rom_games.h"
 #include "game_art.h"
 #include "../crash_report.h"
 #include "../log.h"
@@ -40,7 +41,12 @@ std::vector<fs::path> s_crashed;   // files skipped for that, for the hub to tel
 
 // paths are kept as UTF-8 in the text files
 std::string ToUtf8(const fs::path& p) { return PathToUtf8(p); }
-fs::path FromUtf8(const std::string& s) { return PathFromUtf8(s); }
+// (the folder list may have been edited by hand and saved in another encoding)
+fs::path FromUtf8(const std::string& s) { return PathFromForeign(s); }
+// A file's name in the cache: the path with the system's own separators, so that a folder written
+// "C:/Games" in the list and "C:\Games" later (Windows takes both) gives the same name. Otherwise a file
+// marked as crashing would be opened again.
+std::string CacheKey(fs::path p) { return ToUtf8(p.make_preferred()); }
 
 // The files the installer takes (install.cpp kInstallImageFilter): disc images, and an Xbox
 // game's executable in its folder
@@ -54,6 +60,7 @@ bool IsGameFile(const fs::path& p)
     static const char* const kExts[] = { ".iso", ".rvz", ".wia", ".wbfs", ".ciso", ".gcz", ".nfs", ".xiso", ".gcm" };
     for (const char* e : kExts)
         if (ext == e) return true;
+    if (Rom_IsFile(p)) return true;   // (a small console's game)
     std::string name = ToUtf8(p.filename());
     std::transform(name.begin(), name.end(), name.begin(), [](unsigned char c) { return (char)std::tolower(c); });
     return name == "default.xex" || name == "default.xbe";
@@ -74,7 +81,7 @@ std::map<std::string, CacheEntry> LoadCache()
         std::stringstream ss(line);
         for (std::string c; std::getline(ss, c, '\t');) col.push_back(c);
         if (col.size() < 4) continue;
-        cache[col[0]] = { std::strtoull(col[1].c_str(), nullptr, 10), std::strtoll(col[2].c_str(), nullptr, 10), col[3],
+        cache[CacheKey(FromUtf8(col[0]))] = { std::strtoull(col[1].c_str(), nullptr, 10), std::strtoll(col[2].c_str(), nullptr, 10), col[3],
                           col.size() > 4 ? col[4] : "" };
     }
     return cache;
@@ -101,6 +108,7 @@ void RecordCrashedProbe(std::map<std::string, CacheEntry>& cache)
     fs::remove(ProbeFile(), ec);
     if (key.empty()) return;
     fs::path file = FromUtf8(key);
+    key = CacheKey(file);
     uint64_t size = fs::file_size(file, ec);
     if (ec) size = 0;
     int64_t time = (int64_t)fs::last_write_time(file, ec).time_since_epoch().count();
@@ -121,7 +129,7 @@ void Scan(std::vector<fs::path> folders, bool subfolders)
     std::error_code ec;
     auto visit = [&](const fs::directory_entry& de) {
         if (!de.is_regular_file(ec) || !IsGameFile(de.path())) return;
-        std::string key = ToUtf8(de.path());
+        std::string key = CacheKey(de.path());
         uint64_t size = de.file_size(ec);
         int64_t time = (int64_t)de.last_write_time(ec).time_since_epoch().count();
         CacheEntry e;
