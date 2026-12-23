@@ -119,7 +119,8 @@ class Dreamcast(unittest.TestCase):
             self.assertEqual(r.returncode, 0, (r.stdout + r.stderr)[-2000:])
         r = subprocess.run([self.plain, DEMO, '--calls'] + self.args, capture_output=True, text=True, timeout=300)
         self.assertEqual(r.returncode, 0, r.stderr[-2000:])
-        shown = lambda text: [x.split(',')[0] if x.startswith('== picture') else x for x in text.replace('\r', '').split('\n')]
+        # (started another way, so not at the same times)
+        shown = lambda text: [x.split(',')[0] if x.startswith('== picture') else x for x in text.replace('\r', '').split('\n') if not x.startswith('== run')]
         self.assertEqual(shown(r.stdout), shown(self.interpreted))
 
     def test_font(self):
@@ -158,22 +159,23 @@ class Dreamcast(unittest.TestCase):
         pieces = [(f, f'f_{a:08X}', data[f.first - BASE:f.end - BASE]) for a, f in sorted(found.items())]
         code = os.path.join(self.temp.name, 'code.inc')
         with open(code, 'w', encoding='utf-8') as f:
-            f.write('\n'.join(cgen.emit_function(fn, name) for fn, name, _ in pieces))
+            f.write('\n'.join(cgen.emit_function(fn, name, cost='exact') for fn, name, _ in pieces))
             f.write(cgen.emit_table(pieces, 'code'))
         exe = self.link('native', ['-DDC_CODE="' + code.replace('\\', '/') + '"'])
         out = self.run_demo(exe).split('\n')
         left = next(x for x in out if x.startswith('== interpreted '))
         self.assertNotIn('BAD', '\n'.join(out))
-        self.assertLess(int(left.split()[2]), 2000)         # (what runs once at the start, and the exception table)
-        shown = lambda lines: [x.split(',')[0] if x.startswith('== picture') else x for x in lines if not x.startswith('== interpreted')]
-        self.assertEqual(shown(out), shown(self.interpreted.split('\n')))
+        # what runs once at the start, the exception table, and at each interrupt and timer the few instructions up to it
+        interrupts = int(next(x for x in out if x.startswith('== run ')).split()[4])
+        self.assertLess(int(left.split()[2]), 2000 + 100 * interrupts)
+        # every line is the same: also how many pictures were shown, and "== run", at which instruction each interrupt came
+        self.assertEqual([x for x in out if not x.startswith('== interpreted')], self.interpreted.split('\n'))
 
     def test_build_step(self):
         """tools/dreamcast/program.py: built, run, built again with what the run found, and nothing changes but the share."""
         with open(DEMO, 'rb') as f:
             data = f.read()
         folder, report = os.path.join(self.temp.name, 'program'), os.path.join(self.temp.name, 'report.txt')
-        shown = lambda text: [x.split(',')[0] if x.startswith('== picture') else x for x in text.split('\n')]
         # as if nothing had been found but the first function: no pointers, no calls
         image = program.Image(data)
         first = {a: f for a, f in flow.find(image, [BASE]).items() if a == BASE}
@@ -192,11 +194,14 @@ class Dreamcast(unittest.TestCase):
             exe = self.link(f'built{turn}', ['-DDC_PROGRAM'] + sources)
             r = subprocess.run([exe, DEMO, '--report', report] + self.args, capture_output=True, text=True, timeout=300)
             self.assertEqual(r.returncode, 0, r.stderr[-2000:])
-            self.assertEqual(shown(r.stdout.replace('\r', '')), shown(self.interpreted))
+            self.assertEqual(r.stdout.replace('\r', ''), self.interpreted)
             with open(report, encoding='utf-8') as f:
-                interpreted.append(int(f.readline().split(',')[1].split()[0]))
+                text = f.read()
+            interpreted.append(int(text.split(',')[1].split()[0]))
+            self.assertEqual(turn == 0, bool(program.found_in(text)), text[:2000])
         self.assertGreater(interpreted[0], 10000, interpreted)
-        self.assertEqual(interpreted[1:], [0, 0], interpreted)      # and the third build hasn't forgotten what the first run found
+        self.assertLess(interpreted[1], 5000, interpreted)          # (the few instructions up to each interrupt and timer)
+        self.assertEqual(interpreted[1], interpreted[2])            # and the third build hasn't forgotten what the first run found
         self.assertEqual(program.write(folder, program.emit(image, found)), 0)      # the same again: nothing is written
 
     def test_behind_the_end(self):

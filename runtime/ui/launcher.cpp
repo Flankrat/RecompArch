@@ -979,23 +979,30 @@ void DrawKeyPrompt(State& st, bool& play, const std::string& isoPath)
     ImGui::SetNextWindowSize(ImVec2(ImGui::GetFontSize() * 34, 0));
     if (!ImGui::BeginPopupModal(title.c_str(), nullptr, ImGuiWindowFlags_AlwaysAutoResize)) return;
     ImGui::PushTextWrapPos(ImGui::GetFontSize() * 33);
+    // (a named key file or one with several values can only be chosen as a file: PlayerKey_FileOnly)
+    const std::string how = PlayerKey_FileOnly(st.keyWhich) ? "Choose a key file." : std::format("Choose a key file, or type the key ({} hex digits).", size * 2);
     if (st.keyNoGame)
         ImGui::TextWrapped("%s games that are encrypted need the %s to decrypt them. %s It is only asked for once.", key.console, key.name,
-                           key.count > 1 ? "Choose a key file." : std::format("Choose a key file, or type the key ({} hex digits).", size * 2).c_str());
+                           how.c_str());
     else
         ImGui::TextWrapped("This is %s %s %s. %s games need the %s to decrypt them. %s It is only asked for once.",
                            key.console[0] == 'X' ? "an" : "a", key.console, st.keyImage.empty() ? "game" : "disc", key.console, key.name,
-                           key.count > 1 ? "Choose a key file." : std::format("Choose a key file, or type the key ({} hex digits).", size * 2).c_str());
+                           how.c_str());
     if (st.keyImage.empty() && !st.keyNoGame)
         // (only an Xbox 360 game from before the installer stored its program decrypted)
         ImGui::TextWrapped("An older version of this program installed the game. Its program file has to be stored "
                            "decrypted once now; without the key the game can't be built or played.");
     bool done = false;
-    auto take = [&](bool parsed, const KeyBytes& bytes) {
+    auto take = [&](bool parsed, const KeyBytes& bytes, const fs::path& file = {}) {
         std::string error;
         if (!parsed)
-            st.keyMsg = key.count > 1 ? "That file doesn't hold these keys."
-                                      : std::format("That isn't a key: a key file holds {} bytes, or type {} hex digits.", size, size * 2);
+        {
+            // a file: why not, from the file (a named key file: which line is wrong); typed: the digits it needs
+            st.keyMsg = file.empty() ? "" : PlayerKey_ParseMessage(st.keyWhich, file);
+            if (st.keyMsg.empty())
+                st.keyMsg = key.count > 1 ? "That file doesn't hold these keys."
+                                          : std::format("That isn't a key: a key file holds {} bytes, or type {} hex digits.", size, size * 2);
+        }
         else if (!(st.keyWhich == PlayerKey::Wii ? WiiKey_Save(bytes, error) : PlayerKey_Save(st.keyWhich, bytes, error)))
             st.keyMsg = error;
         else done = true;
@@ -1004,10 +1011,10 @@ void DrawKeyPrompt(State& st, bool& play, const std::string& isoPath)
     {
         fs::path file;
         KeyBytes bytes;
-        if (Dialog_PickKeyFile(file, std::string("Select the ") + key.name + " file")) take(PlayerKey_ParseFile(st.keyWhich, file, bytes), bytes);
+        if (Dialog_PickKeyFile(file, std::string("Select the ") + key.name + " file")) take(PlayerKey_ParseFile(st.keyWhich, file, bytes), bytes, file);
         PlayerKey_Wipe(bytes.data(), bytes.size());
     }
-    if (key.count == 1)   // (several values: only as a file)
+    if (!PlayerKey_FileOnly(st.keyWhich))   // (several values or a named key file: only as a file)
     {
         ImGui::SetNextItemWidth(ImGui::GetFontSize() * 18);
         bool enter = ImGui::InputTextWithHint("##playerkeytext", "or type the key", st.keyText.data(), st.keyText.size(),
