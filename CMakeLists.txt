@@ -910,6 +910,9 @@ if(WIN32 OR LINUX)
     # recomparch_snes_machine_test: a whole SNES (runtime/retro_mesen) with programs of our own
     if(Python3_FOUND)
         include(cmake/mesen.cmake)
+    endif()
+    # retro_mesen is missing when MesenCE's files couldn't be fetched (cmake/mesen.cmake warned): the test is left out
+    if(Python3_FOUND AND TARGET retro_mesen)
         file(GLOB SNES_PARTS CONFIGURE_DEPENDS ${CMAKE_SOURCE_DIR}/tools/snes/*.py ${CMAKE_SOURCE_DIR}/tools/cpu8/*.py
              ${CMAKE_SOURCE_DIR}/tools/w65816/*.py ${CMAKE_SOURCE_DIR}/tools/spc700/*.py)
         add_custom_command(OUTPUT ${SNES_GEN}/machine_programs.inc
