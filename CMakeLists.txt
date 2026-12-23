@@ -729,6 +729,33 @@ if(WIN32 OR LINUX)
                                                      RUNTIME_OUTPUT_DIRECTORY_RELEASE ${RECOMP_OUT_DIR})
     endif()
 
+    # recomparch_z80_test: the Z80 of the Genesis, Master System and Game Gear (tools/z80, tools/cpu8,
+    # runtime/z80), checked the way recomparch_m68k_test checks the 68000 (tools/z80_test)
+    if(Python3_FOUND)
+        set(Z80_GEN ${CMAKE_BINARY_DIR}/z80)
+        file(MAKE_DIRECTORY ${Z80_GEN})
+        set(Z80_TOOLS ${CMAKE_SOURCE_DIR}/tools/z80/isa.py ${CMAKE_SOURCE_DIR}/tools/z80/semantics.py)
+        add_custom_command(OUTPUT ${Z80_GEN}/z80_interp.inc
+            COMMAND ${Python3_EXECUTABLE} ${CMAKE_SOURCE_DIR}/tools/z80/gen_interp.py ${Z80_GEN}/z80_interp.inc
+            DEPENDS ${Z80_TOOLS} ${CMAKE_SOURCE_DIR}/tools/z80/gen_interp.py VERBATIM)
+        add_custom_command(OUTPUT ${Z80_GEN}/z80_programs.inc
+            COMMAND ${Python3_EXECUTABLE} ${CMAKE_SOURCE_DIR}/tools/z80_test/make_tests.py ${Z80_GEN}/z80_programs.inc
+            DEPENDS ${Z80_TOOLS} ${CMAKE_SOURCE_DIR}/tools/z80/emit_blocks.py ${CMAKE_SOURCE_DIR}/tools/z80/flow.py
+                    ${CMAKE_SOURCE_DIR}/tools/cpu8/blocks.py ${CMAKE_SOURCE_DIR}/tools/z80_test/make_tests.py VERBATIM)
+        add_executable(recomparch_z80_test tools/z80_test/main.cpp ${Z80_GEN}/z80_interp.inc
+                       ${Z80_GEN}/z80_programs.inc)
+        target_include_directories(recomparch_z80_test PRIVATE runtime tools/z80_test ${Z80_GEN})
+        if(MSVC_FRONTEND)
+            target_compile_options(recomparch_z80_test PRIVATE /EHsc /utf-8 /std:c++latest)
+            target_compile_definitions(recomparch_z80_test PRIVATE _CRT_SECURE_NO_WARNINGS)
+        else()
+            target_link_options(recomparch_z80_test PRIVATE -static-libstdc++ -static-libgcc)
+        endif()
+        set_target_properties(recomparch_z80_test PROPERTIES RUNTIME_OUTPUT_DIRECTORY ${RECOMP_OUT_DIR}
+                                                     RUNTIME_OUTPUT_DIRECTORY_RELWITHDEBINFO ${RECOMP_OUT_DIR}
+                                                     RUNTIME_OUTPUT_DIRECTORY_RELEASE ${RECOMP_OUT_DIR})
+    endif()
+
     # recomparch_family_test: the console-family plumbing (runtime/family/family_core.cpp) driven
     # by a made-up family: table checks, picking, launch order, the hub's commands (tools/family_test)
     add_executable(recomparch_family_test tools/family_test/main.cpp runtime/family/family_core.cpp)
@@ -843,6 +870,51 @@ if(WIN32 OR LINUX)
     set_target_properties(recomparch_mods_test PROPERTIES RUNTIME_OUTPUT_DIRECTORY ${RECOMP_OUT_DIR}
                                                    RUNTIME_OUTPUT_DIRECTORY_RELWITHDEBINFO ${RECOMP_OUT_DIR}
                                                    RUNTIME_OUTPUT_DIRECTORY_RELEASE ${RECOMP_OUT_DIR})
+
+    # recomparch_damaged_test: damaged discs, banners, saves, mods and recordings, made on the spot,
+    # through the runtime's readers (tools/damaged_test)
+    # recomparch_fuzz: the same kind of files with random damage, for a given time (tools/fuzz)
+    set(RECOMP_READER_SOURCES runtime/install/xbox_disc.cpp runtime/install/xex_plain.cpp runtime/install/player_key.cpp
+                              runtime/ui/game_art.cpp runtime/gx/texture_decode.cpp runtime/gx/graphics_mods.cpp
+                              runtime/save_import.cpp runtime/hw/gci_folder.cpp runtime/mods/code_mods.cpp
+                              runtime/mods/patch_apply.cpp runtime/ios/disc.cpp ${RECOMP_PLATFORM_DIR}/sha1.cpp)
+    add_executable(recomparch_damaged_test tools/damaged_test/main.cpp ${RECOMP_READER_SOURCES})
+    add_executable(recomparch_fuzz tools/fuzz/fuzz.cpp tools/fuzz/archive.cpp ${RECOMP_READER_SOURCES}
+                                   runtime/gx/hires.cpp runtime/mods/mods.cpp runtime/mods/mod_install.cpp
+                                   runtime/mods/gamebanana.cpp runtime/mods/file_map.cpp runtime/gecko/gecko_engine.cpp
+                                   runtime/gecko/gecko_list.cpp runtime/steam_shortcuts.cpp
+                                   runtime/config.cpp runtime/family/family_settings.cpp)
+    # (Linux: with the sanitizers when the compiler has them, so a read past a buffer is seen)
+    if(NOT WIN32)
+        include(CMakePushCheckState)
+        include(CheckCXXSourceRuns)
+        cmake_push_check_state()
+        set(CMAKE_REQUIRED_FLAGS "-fsanitize=address,undefined")
+        check_cxx_source_runs("int main() { return 0; }" RECOMP_HAVE_SANITIZERS)
+        cmake_pop_check_state()
+    endif()
+    foreach(t recomparch_damaged_test recomparch_fuzz)
+        target_include_directories(${t} PRIVATE runtime ${CMAKE_BINARY_DIR}/gx)   # gx: graphic_mods.inc
+        target_link_libraries(${t} PRIVATE recomp_json recomp_xdelta recomp_archive)   # (recomp_archive: zlib)
+        if(WIN32)
+            target_link_libraries(${t} PRIVATE bcrypt shell32)
+            target_compile_definitions(${t} PRIVATE NOMINMAX WIN32_LEAN_AND_MEAN _CRT_SECURE_NO_WARNINGS)
+        else()
+            target_link_libraries(${t} PRIVATE dl pthread m)
+            target_link_options(${t} PRIVATE -static-libstdc++ -static-libgcc)
+            target_compile_options(${t} PRIVATE -include ${CMAKE_SOURCE_DIR}/runtime/platform/compat.h)
+            if(RECOMP_HAVE_SANITIZERS)
+                target_compile_options(${t} PRIVATE -fsanitize=address,undefined -fno-sanitize-recover=undefined)
+                target_link_options(${t} PRIVATE -fsanitize=address,undefined)
+            endif()
+        endif()
+        if(MSVC_FRONTEND)
+            target_compile_options(${t} PRIVATE /EHsc /std:c++latest /utf-8)
+        endif()
+        set_target_properties(${t} PROPERTIES RUNTIME_OUTPUT_DIRECTORY ${RECOMP_OUT_DIR}
+                                   RUNTIME_OUTPUT_DIRECTORY_RELWITHDEBINFO ${RECOMP_OUT_DIR}
+                                   RUNTIME_OUTPUT_DIRECTORY_RELEASE ${RECOMP_OUT_DIR})
+    endforeach()
 elseif(ANDROID)
     # The installer with nod built for Android (the fork's C library cross-built with the NDK:
     # cmake with the NDK's toolchain file and Rust's aarch64-linux-android target, installed to a
@@ -867,6 +939,8 @@ elseif(ANDROID)
     target_compile_options(recomp_installer PRIVATE -include ${CMAKE_SOURCE_DIR}/runtime/platform/compat.h)
     include(cmake/mod_deps.cmake)
 endif()
+
+include(cmake/monocypher.cmake)   # signed updates: recomp_monocypher, their test and the signing program
 
 # ==== SDL3 ====
 # SDL3 comes from https://libsdl.org (zlib licence), downloaded at configure time. On Linux it
@@ -1124,6 +1198,44 @@ if(WIN32)
     target_compile_definitions(recomparch_cng_test PRIVATE NOMINMAX WIN32_LEAN_AND_MEAN _CRT_SECURE_NO_WARNINGS)
     target_link_libraries(recomparch_cng_test PRIVATE bcrypt)
     set_target_properties(recomparch_cng_test PROPERTIES RUNTIME_OUTPUT_DIRECTORY ${RECOMP_OUT_DIR}
+                                                  RUNTIME_OUTPUT_DIRECTORY_RELWITHDEBINFO ${RECOMP_OUT_DIR}
+                                                  RUNTIME_OUTPUT_DIRECTORY_RELEASE ${RECOMP_OUT_DIR})
+endif()
+
+# recomparch_gx_fifo_test: the command processor's FIFO, its breakpoint and the FIFO reset
+# (runtime/gx/gx_fifo.cpp, #included whole) driven by the register sequences games write
+# (tools/gx_fifo_test)
+if(WIN32 OR LINUX)
+    add_executable(recomparch_gx_fifo_test tools/gx_fifo_test/main.cpp)
+    target_include_directories(recomparch_gx_fifo_test PRIVATE runtime runtime/gx)
+    if(MSVC_FRONTEND)
+        target_compile_options(recomparch_gx_fifo_test PRIVATE /EHsc /utf-8 /std:c++latest)
+        target_compile_definitions(recomparch_gx_fifo_test PRIVATE NOMINMAX WIN32_LEAN_AND_MEAN _CRT_SECURE_NO_WARNINGS)
+    else()
+        target_compile_options(recomparch_gx_fifo_test PRIVATE -include ${CMAKE_SOURCE_DIR}/runtime/platform/compat.h)
+        target_link_options(recomparch_gx_fifo_test PRIVATE -static-libstdc++ -static-libgcc)
+        target_link_libraries(recomparch_gx_fifo_test PRIVATE pthread)
+    endif()
+    set_target_properties(recomparch_gx_fifo_test PROPERTIES RUNTIME_OUTPUT_DIRECTORY ${RECOMP_OUT_DIR}
+                                                      RUNTIME_OUTPUT_DIRECTORY_RELWITHDEBINFO ${RECOMP_OUT_DIR}
+                                                      RUNTIME_OUTPUT_DIRECTORY_RELEASE ${RECOMP_OUT_DIR})
+endif()
+
+# recomparch_irq_test: the native interrupt dispatcher and handlers (runtime/audio/native_irq.cpp,
+# #included whole) on a made-up OS: they take no more of the interrupted thread's stack than the
+# console's, also nested (tools/irq_test, with address names of its own ahead of the build's)
+if(WIN32 OR LINUX)
+    add_executable(recomparch_irq_test tools/irq_test/main.cpp runtime/cpu/code_shape.cpp)
+    target_include_directories(recomparch_irq_test BEFORE PRIVATE tools/irq_test)
+    target_include_directories(recomparch_irq_test PRIVATE runtime)
+    if(MSVC_FRONTEND)
+        target_compile_options(recomparch_irq_test PRIVATE /EHsc /utf-8 /std:c++latest)
+        target_compile_definitions(recomparch_irq_test PRIVATE NOMINMAX WIN32_LEAN_AND_MEAN _CRT_SECURE_NO_WARNINGS)
+    else()
+        target_compile_options(recomparch_irq_test PRIVATE -include ${CMAKE_SOURCE_DIR}/runtime/platform/compat.h)
+        target_link_options(recomparch_irq_test PRIVATE -static-libstdc++ -static-libgcc)
+    endif()
+    set_target_properties(recomparch_irq_test PROPERTIES RUNTIME_OUTPUT_DIRECTORY ${RECOMP_OUT_DIR}
                                                   RUNTIME_OUTPUT_DIRECTORY_RELWITHDEBINFO ${RECOMP_OUT_DIR}
                                                   RUNTIME_OUTPUT_DIRECTORY_RELEASE ${RECOMP_OUT_DIR})
 endif()
@@ -1501,6 +1613,7 @@ elseif(ANDROID)
 else()
     target_link_libraries(RecompArch PRIVATE recomp_installer imgui recomp_archive recomp_json recomp_xdelta SDL3::SDL3 dxvk vkd3d_shader pthread dl)
 endif()
+target_link_libraries(RecompArch PRIVATE recomp_monocypher)   # signed updates (runtime/update/)
 # the webcam's pose estimator: ONNX Runtime's headers (its library is loaded at run time, never
 # linked: runtime/motion/pose_onnx.cpp; cmake/pose.cmake)
 recomp_pose_target(RecompArch)
@@ -1551,6 +1664,7 @@ add_custom_command(TARGET RecompArch POST_BUILD
     COMMAND ${CMAKE_COMMAND} -E copy ${RECOMP_DEPS_PREFIX}/libarchive/src/recomp_libarchive/COPYING ${RECOMP_OUT_DIR}/licenses/libarchive-COPYING.txt
     COMMAND ${CMAKE_COMMAND} -E copy ${RECOMP_DEPS_PREFIX}/zlib/src/recomp_zlib/LICENSE ${RECOMP_OUT_DIR}/licenses/zlib-LICENSE.txt
     COMMAND ${CMAKE_COMMAND} -E copy ${RECOMP_RCHEEVOS_LICENSE} ${RECOMP_OUT_DIR}/licenses/rcheevos-LICENSE.txt
+    COMMAND ${CMAKE_COMMAND} -E copy ${RECOMP_MONOCYPHER_LICENSE} ${RECOMP_OUT_DIR}/licenses/Monocypher-LICENCE.txt
     COMMAND ${CMAKE_COMMAND} -E copy ${RECOMP_GLSLANG_LICENSE} ${RECOMP_OUT_DIR}/licenses/glslang-LICENSE.txt
     COMMAND ${CMAKE_COMMAND} -E copy ${RECOMP_SPIRV_CROSS_LICENSE} ${RECOMP_OUT_DIR}/licenses/SPIRV-Cross-LICENSE-MIT.txt
     COMMAND ${CMAKE_COMMAND} -E copy ${RECOMP_DEPS_PREFIX}/xz/src/recomp_lzma/COPYING.0BSD ${RECOMP_OUT_DIR}/licenses/liblzma-COPYING.0BSD.txt
