@@ -206,6 +206,12 @@ void TestFiles()
     odd.insert(odd.end(), second.begin(), second.end());
     const auto both = FindSpuPrograms(odd.data(), odd.size());
     Check(both.size() == 2 && both[0].size == odd_size && both[1].offset == odd_size, "SPU programs: a part without bytes doesn't count for the size");
+    // the compiler's half-finished files (kind 1) have the same head but are no programs
+    Bytes half = second;
+    half[17] = 1;
+    half.insert(half.end(), second.begin(), second.end());
+    const auto whole_ones = FindSpuPrograms(half.data(), half.size());
+    Check(whole_ones.size() == 1 && whole_ones[0].offset == second.size(), "SPU programs: a file of another kind isn't one");
 
     // thousands of headers that all name one long, empty table: it isn't gone through for each of them
     constexpr uint32_t kHeaders = 10000, kParts = 65535;
