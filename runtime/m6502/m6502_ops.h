@@ -6,6 +6,8 @@
  *   M6502_RD(c, addr)        reads a byte
  *   M6502_WR(c, addr, v)     writes one
  *   M6502_KNOWN(c, addr, v)  reads a byte of the program whose value is known already (recompiled code)
+ *   M6502_RD_OPCODE, M6502_KNOWN_OPCODE   the same two for an instruction's first byte, if the console wants to
+ *                            know which read that is (a European NES does); left out: like the others
  * Each is one cycle: the console moves its picture and sound chips on by one, and at its end sets
  * c->lines to what the interrupt lines are then. c->cycles is the moment the cycle starts; it is
  * counted here afterwards. A console that stops the processor for a while (the NES's memory copies)
@@ -16,6 +18,13 @@
 
 #include "m6502_state.h"
 
+#ifndef M6502_RD_OPCODE
+#define M6502_RD_OPCODE(c, addr) M6502_RD(c, addr)
+#endif
+#ifndef M6502_KNOWN_OPCODE
+#define M6502_KNOWN_OPCODE(c, addr, v) M6502_KNOWN(c, addr, v)
+#endif
+
 static inline void m6502_cycle_begins(M6502* c) { c->sample = c->lines; }
 
 static inline uint32_t m6502_rd(M6502* c, uint32_t a)
@@ -25,6 +34,20 @@ static inline uint32_t m6502_rd(M6502* c, uint32_t a)
     v = M6502_RD(c, a & 0xFFFF);
     c->cycles++;
     return v;
+}
+static inline uint32_t m6502_opcode(M6502* c)
+{
+    uint32_t v;
+    m6502_cycle_begins(c);
+    v = M6502_RD_OPCODE(c, c->pc);
+    c->cycles++;
+    return v;
+}
+static inline void m6502_known_opcode(M6502* c, uint32_t a, uint32_t v)
+{
+    m6502_cycle_begins(c);
+    M6502_KNOWN_OPCODE(c, a, v);
+    c->cycles++;
 }
 static inline void m6502_known(M6502* c, uint32_t a, uint32_t v)
 {

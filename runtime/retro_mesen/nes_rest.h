@@ -98,7 +98,7 @@ public:
     bool IsDmcDma() { return _sample_read; }
 
     void AddCode(const M6502Block* blocks);
-    uint8_t Read(uint16_t addr);
+    uint8_t Read(uint16_t addr, bool opcode = false);
     void Write(uint16_t addr, uint8_t value);
 
     struct Bus : NesCodeBus
@@ -124,6 +124,7 @@ private:
     uint8_t _before = 6, _after = 6; // the picture chip's clocks before and after a cycle's access
     uint8_t _irq = 0, _irq_mask = 0xFF, _sprite_page = 0;
     bool _nmi_line = false, _nmi_was = false, _nmi = false;
+    bool _halt_at_opcode = false; // a European console: copies begin only where the processor reads an opcode
     bool _halt = false, _sprites = false, _sample = false, _abort = false, _dummy = false, _writing = false, _sample_read = false;
 };
 

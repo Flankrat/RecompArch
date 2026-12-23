@@ -17,11 +17,13 @@ static inline NesCpu* side(M6502* c) { return ((NesCpu::Bus*)c->user)->side; }
 #define M6502_RD(c, a) (side(c)->Read((uint16_t)(a)))
 #define M6502_WR(c, a, v) (side(c)->Write((uint16_t)(a), (uint8_t)(v)))
 #define M6502_KNOWN(c, a, v) ((void)side(c)->Read((uint16_t)(a)))
+#define M6502_RD_OPCODE(c, a) (side(c)->Read((uint16_t)(a), true))
 #define M6502_IMPLEMENT
 #include "m6502/m6502_blocks.h"
 #include "m6502_interp.inc"
 
 static uint32_t code_read(M6502* c, uint32_t a) { return side(c)->Read((uint16_t)a); }
+static uint32_t code_opcode(M6502* c, uint32_t a) { return side(c)->Read((uint16_t)a, true); }
 static void code_write(M6502* c, uint32_t a, uint32_t v) { side(c)->Write((uint16_t)a, (uint8_t)v); }
 
 // The place in the cartridge's program whose byte stands at an address now.
@@ -36,6 +38,7 @@ static uint32_t place_of(void* board, uint32_t a)
 NesCpu::NesCpu(NesConsole* console) : _console(console)
 {
     bus.read = code_read;
+    bus.opcode = code_opcode;
     bus.write = code_write;
     bus.side = this;
     Cpu.user = &bus;
@@ -51,6 +54,7 @@ void NesCpu::SetMasterClockDivider(ConsoleRegion region)
 {
     _before = region == ConsoleRegion::Pal ? 8 : region == ConsoleRegion::Dendy ? 7 : 6;
     _after = region == ConsoleRegion::Pal || region == ConsoleRegion::Dendy ? 8 : 6;
+    _halt_at_opcode = region == ConsoleRegion::Pal;
 }
 
 void NesCpu::Reset(bool soft, ConsoleRegion region)
@@ -92,11 +96,11 @@ void NesCpu::End(bool read)
     Cpu.lines = (uint8_t)((_nmi ? M6502_NMI : 0) | (_irq & _irq_mask ? M6502_IRQ : 0));
 }
 
-uint8_t NesCpu::Read(uint16_t addr)
+uint8_t NesCpu::Read(uint16_t addr, bool opcode)
 {
     if (!(Cpu.lines & M6502_NMI))
         _nmi = false; // the processor has seen to it
-    if (_halt)
+    if (_halt && (opcode || !_halt_at_opcode))
     {
         const uint64_t before = _cycles;
         Halted(addr);
@@ -141,7 +145,8 @@ void NesCpu::StopDmcTransfer()
 
 // The processor stands still at its next read while sprites (page _sprite_page) or a sound sample's byte are copied.
 // Copies read in even cycles and write in odd ones; in cycles nothing happens in, the read it stopped at is repeated.
-// (On a PAL console this begins only where the processor reads an opcode. RecompArch's 6502 doesn't tell yet.)
+// (On a European console this begins only where the processor reads an opcode, see Read; so the samples' reads never
+// come between two reads of a pad there.)
 void NesCpu::Halted(uint16_t addr)
 {
     NesMemoryManager* m = _console->GetMemoryManager();

@@ -96,6 +96,39 @@ static void Sound(const std::vector<int16_t>& w)
     CHECK(high - low > 2000 && high < 32000 && low > -32000, "from %d to %d", low, high);
 }
 
+// Where the processor is stopped while samples play without an end: cycles are missing before that read.
+struct Stopped
+{
+    uint64_t last = 0;
+    int at_opcode = 0, elsewhere = 0;
+    static void Access(void* s, uint64_t cycle, uint16_t addr, uint8_t, int)
+    {
+        Stopped& t = *(Stopped*)s;
+        if (cycle - t.last > 1 && t.last)
+            ++(addr == 0xE014 || addr == 0xE017 ? t.at_opcode : t.elsewhere);
+        t.last = cycle;
+    }
+};
+static Stopped Stops(uint8_t timing)
+{
+    static const uint8_t code[] = {0xA9, 0x4F, 0x8D, 0x10, 0x40, 0xA9, 0x00, 0x8D, 0x12, 0x40, 0xA9, 0xFF, 0x8D, 0x13, 0x40, // samples, over and over
+                                   0xA9, 0x10, 0x8D, 0x15, 0x40, 0xEE, 0x00, 0x03, 0x4C, 0x14, 0xE0};                        // E014: INC 0300, JMP E014
+    Bytes f(16 + 0x8000 + 0x2000);
+    const uint8_t head[16] = {'N', 'E', 'S', 26, 2, 1, 0, 8, 0, 0, 0, 0, timing};
+    memcpy(f.data(), head, 16);
+    memcpy(&f[16 + 0x6000], code, sizeof code);
+    f[16 + 0x7FFD] = 0xE0;
+    const char* why;
+    NesMachine* m = nes_machine_new(f.data(), f.size(), nullptr, 0, &why);
+    Stopped s;
+    const uint8_t pads[2] = {};
+    nes_machine_watch(m, Stopped::Access, &s);
+    for (int k = 0; k < 20; k++)
+        nes_machine_frame(m, pads);
+    nes_machine_free(m);
+    return s;
+}
+
 int main()
 {
     const char* why = "";
@@ -153,6 +186,10 @@ int main()
     nes_machine_code(q, game_blocks);
     const Seen sp = Play(p, 60), sq = Play(q, 60);
     CHECK(sp.sum == sq.sum && sp.count > sa.count / 2, "%llu, %llu", (unsigned long long)sp.count, (unsigned long long)sq.count);
+
+    // sound samples stop the processor: a European one only at an instruction's first byte, an American one at any read
+    CHECK(Stops(1).elsewhere == 0 && Stops(1).at_opcode > 500, "%d at an opcode, %d elsewhere", Stops(1).at_opcode, Stops(1).elsewhere);
+    CHECK(Stops(0).elsewhere > 500 && Stops(0).at_opcode > 100, "%d at an opcode, %d elsewhere", Stops(0).at_opcode, Stops(0).elsewhere);
 
     // files that aren't games, boards nobody knows, and any bytes as a program
     Bytes bad = Game();
