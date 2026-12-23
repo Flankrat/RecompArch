@@ -5,7 +5,7 @@ processor while you play. It reads the game's machine code once, translates it i
 compiles that for your PC. That's **static recompilation**, the idea behind
 [UnleashedRecomp](https://github.com/hedge-dev/UnleashedRecomp), except that RecompArch wants to
 do it for a lot of consoles from one program. Think of it as a RetroArch for recompiled games.
-We're not there yet, and this page tries to be honest about how far each console is.
+We're not there yet, and this page says how far each console is.
 
 The CPU code is only the start. The game's own sound programs are recompiled too where we can,
 and the rest of the console's hardware is being replaced with native code one library at a time
@@ -47,8 +47,8 @@ hidden there until they're further along (developers can show them with
 The rest are still in progress, and the hub doesn't offer them yet. Homebrew runs in our tests on
 the SNES, Game Boy Advance, Nintendo DS, Saturn, Dreamcast, PSP, PS3 and Wii U. The PS2,
 PS Vita and Virtual Boy are further back: they run small test programs and draw their first
-pictures. The 3DS can read a game file and translate its code but doesn't run it yet, and the
-WonderSwan is only a processor so far.
+pictures. The 3DS can read a game file and translate its code, but no game runs on it yet, and
+the WonderSwan is only a processor so far.
 
 ## Platforms
 
@@ -77,9 +77,11 @@ console. The short version:
 2. Extract it anywhere. The folder is the whole program, and it's portable.
 3. Start `RecompArch.exe`. On the first start it asks for the key files of the consoles that
    need one. Skip that if you don't have those games; you can add keys later in Settings.
-4. Add a game: pick your disc image or game file, or point the hub at a folder of them.
-5. Press **Build the game's code**. Your PC turns the game into a program it can run. That takes
-   from under a minute (Game Boy) to half an hour (Xbox 360), once per game. On Windows
+4. Add a game: **Install a game...** picks one disc image or game file. Or point the hub at a
+   folder of them, click a game in the list and press **Install**.
+5. Open the game's **Properties** and press **Build the game's code** (for a GameCube or Wii game
+   nobody has added, **Try building it**). Your PC turns the game into a program it can run. That
+   takes from under a minute (Game Boy) to half an hour (Xbox 360), once per game. On Windows
    everything it needs comes with RecompArch; on Linux, Xbox 360 games also want three packages
    from your system, and the hub tells you which.
 6. Press **Play**.
@@ -90,9 +92,9 @@ checked is in [docs/signed-updates.md](docs/signed-updates.md).
 ## Key files
 
 Some consoles encrypt their games. Of the ones in the hub today that's the Wii and the Xbox 360;
-GameCube, original Xbox, Game Boy and Genesis games need no key, and a game that's already
-decrypted never does. For the two that need one, RecompArch asks for your own key file by name,
-checks it and keeps it in its `keys` folder. Which file each console needs, where it goes and how
+GameCube, original Xbox, Game Boy and Genesis games need no key, and neither does an Xbox 360 game
+whose program isn't encrypted. For the two that need one, RecompArch asks for your own key file by
+name, checks it and keeps it in its `keys` folder. Which file each console needs, where it goes and how
 the first-start page and Settings > Program > **Key files...** work is in the
 [setup guide](docs/players/setup.md).
 
@@ -221,11 +223,11 @@ turning on a code mod, takes seconds; the launcher shows how much that is and ca
 them.
 
 GameCube and Wii games run inside that exe. An Xbox or Xbox 360 game runs inside it too
-(Windows for now): its console's code is a library built for the game from your disc
-(`games/<game>/game_code/`, with the console's runtime in the folder's `cores/`), which the
-game's process loads, so it is drawn inside the hub's window, plays its
-sound through the hub's output and is paused, reset and stopped from the hub like any other
-game. Its settings are on the hub's settings pages like any game's (for every game of the
+(the original Xbox on Windows only for now): its console's code is a library built for the game
+from your disc (`games/<game>/game_code/`, with the console's runtime in the folder's `cores/`),
+which the game's process loads. On Windows it's drawn inside the hub's window; on Linux it gets its
+own. It plays its sound through the hub's output and is paused, reset and stopped from the hub like
+any other game. Its settings are on the hub's settings pages like any game's (for every game of the
 console in Options > Settings, for one game in its Properties), kept under `[x360]` / `[xbox]`. Each player's PC controller is that player's
 Xbox controller, and Options > Controllers > Xbox Controllers maps a port to any controller or
 the keyboard, with profiles per game. Its log is `games/<Name>/RecompArch.log`.
@@ -302,7 +304,7 @@ Dolphin hold the adapter for themselves, so turn that off or close Dolphin first
 
 **Easier presses**: in a controller's mapping window (Options > Controllers > Configure),
 right-click a button to have holding it press it again and again, or to have one press hold it
-until the next. **Rumble strength** is in the settings, Input.
+until the next. **Rumble strength** is in the settings, under **Controllers and hotkeys**.
 
 In GameCube and Wii games:
 
@@ -403,7 +405,7 @@ the codes' writes to data run every frame while the option is on (and main.dol's
 put back when it is turned off). Most take effect at once; some at the next match or screen
 that sets them up. Melee has 31 (Slippi's General Codes split into their parts, Slippi's
 optional codes and Melee Unlocked's PAL stock icons; `recipes/gc/melee/options/README.md`);
-its widescreen code follows the Video tab's Widescreen setting. A recipe can also offer
+its widescreen code follows the **Widescreen** setting. A recipe can also offer
 **versions**: **Properties > Info** has a Version picker (Melee: **Original**,
 the game as released, or **Slippi**, what Slippi turns on), and changing single options
 makes it "Custom". The same program runs every version.
@@ -697,7 +699,7 @@ program leaves them out until they're ready.
   `nand/`), `/dev/es` and `/dev/stm`.
 * **Graphics** (`runtime/gx`): the GX commands are decoded on a thread of their own and drawn
   with Direct3D 11 (on Linux through dxvk-native, on Vulkan), Vulkan or OpenGL 4.5, chosen
-  as in Dolphin (Graphics > Backend; Vulkan and OpenGL compile the shaders to SPIR-V with
+  with **Graphics API** in the settings (Vulkan and OpenGL compile the shaders to SPIR-V with
   vkd3d-shader; inside the hub's window all three draw into the same shared Direct3D 11
   textures, Vulkan and OpenGL by importing them), with shaders generated per
   GX state (lighting, texgen, the TEV combiner, indirect textures, fog, z textures), EFB
