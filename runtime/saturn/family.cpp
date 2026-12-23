@@ -5,6 +5,7 @@
 #include "family/family.h"
 #include "saturn.h"
 
+#include <algorithm>
 #include <atomic>
 #include <chrono>
 #include <condition_variable>
@@ -30,11 +31,23 @@
 
 namespace fs = std::filesystem;
 
+// One of the console's memories as a file.
+struct SaveFile
+{
+    std::string kept;       // what the file held when the game was opened
+    bool there = false;
+    bool keep_first = false; // the file can't be used, and couldn't be renamed yet: nothing is written over it
+    std::string due;        // what couldn't be written yet
+    bool told = false;      // the player knows
+};
+
 struct RaGame
 {
     const RaHost* host = nullptr;
     saturn::Program program;
     fs::path saves;
+    SaveFile files[saturn::kSaveKinds];
+    std::chrono::steady_clock::time_point next_try{};
     std::atomic<bool> stop{ false }, paused{ false }, reset{ false };
     std::atomic<int> state{ RA_STATE_STARTING };
     std::mutex lock;
@@ -64,31 +77,134 @@ const char* SaveName(saturn::SaveKind kind)
     }
 }
 
-bool LoadSave(void* user, saturn::SaveKind kind, void* data, size_t size)
+void Tell(RaGame* g, const std::string& text)
 {
-    std::ifstream in(static_cast<RaGame*>(user)->saves / SaveName(kind), std::ios::binary);
-    const std::string bytes((std::istreambuf_iterator<char>(in)), {});
-    if (bytes.size() != size) return false;
-    std::memcpy(data, bytes.data(), size);
-    return true;
+    if (g->host->notice) g->host->notice(g->host, RA_NOTICE_WARNING, "Saves", text.c_str());
 }
 
-// Written beside the old one first, so that a crash or a full disk never leaves half a save.
-void StoreSave(void* user, saturn::SaveKind kind, const void* data, size_t size)
+// Reads one memory's file before the console starts. False: it is there and can't be read, even after a moment. Then the
+// game isn't started: it would find no saves, and write an empty memory over the player's.
+bool ReadSave(RaGame* g, saturn::SaveKind kind)
+{
+    SaveFile& f = g->files[int(kind)];
+    const fs::path file = g->saves / SaveName(kind);
+    for (int tries = 0; tries < 10; tries++)
+    {
+        if (tries) std::this_thread::sleep_for(std::chrono::milliseconds(100));
+        std::error_code ec;
+        const fs::file_status status = fs::status(file, ec);
+        if (status.type() == fs::file_type::not_found) return true;
+        if (status.type() != fs::file_type::regular) continue;
+        const auto size = fs::file_size(file, ec);
+        if (ec) continue;
+        // (a file far too big is no save of ours; its start is enough to see that)
+        std::string bytes(size_t(std::min<uintmax_t>(size, 1u << 20)), '\0');
+        std::ifstream in(file, std::ios::binary);
+        if (!in || !in.read(bytes.data(), std::streamsize(bytes.size()))) continue;
+        f.kept = std::move(bytes);
+        f.there = true;
+        return true;
+    }
+    return false;
+}
+
+// Gives a file that can't be used another name, one that is free. It is the player's to repair or bring back.
+bool SetAside(RaGame* g, saturn::SaveKind kind)
+{
+    const fs::path file = g->saves / SaveName(kind);
+    std::error_code ec;
+    for (int n = 1; n < 1000; n++)
+    {
+        const fs::path to = g->saves / (file.stem().string() + ".damaged" + std::to_string(n) + file.extension().string());
+        const fs::file_type there = fs::symlink_status(to, ec).type();
+        if (there == fs::file_type::none) return false; // (the folder can't be asked)
+        if (there != fs::file_type::not_found) continue;
+        fs::rename(file, to, ec);
+        if (ec) return false;
+        g->files[int(kind)].keep_first = false;
+        const std::string text = std::string("The file with this game's saves (") + SaveName(kind) + ") is damaged and can't be used. It is kept as "
+                                 + to.filename().string() + "; the game starts with an empty memory.";
+        Say(g, RA_LOG_WARN, text.c_str());
+        if (kind != saturn::SaveKind::Clock) Tell(g, text); // (the clock's holds nothing of the player's)
+        return true;
+    }
+    return false;
+}
+
+bool LoadSave(void* user, saturn::SaveKind kind, void* data, size_t size)
 {
     RaGame* g = static_cast<RaGame*>(user);
+    SaveFile& f = g->files[int(kind)];
+    if (!f.there) return false;
+    const std::string kept = std::move(f.kept);
+    if (kept.size() == size && saturn::SaveUsable(kind, kept.data(), size))
+    {
+        std::memcpy(data, kept.data(), size);
+        return true;
+    }
+    f.keep_first = true;
+    SetAside(g, kind);
+    return false;
+}
+
+// Writes what is due. It is written beside the old file first, so that a crash or a full disk never leaves half a save.
+// What can't be written stays due.
+void WriteDue(RaGame* g, saturn::SaveKind kind)
+{
+    SaveFile& f = g->files[int(kind)];
+    if (f.due.empty()) return;
     const fs::path file = g->saves / SaveName(kind);
     fs::path fresh = file;
     fresh += ".new";
     std::error_code ec;
+    if (f.keep_first && !SetAside(g, kind)) ec = std::make_error_code(std::errc::permission_denied);
+    if (!ec)
     {
         std::ofstream out(fresh, std::ios::binary | std::ios::trunc);
-        out.write(static_cast<const char*>(data), std::streamsize(size));
+        out.write(f.due.data(), std::streamsize(f.due.size()));
         out.close();
         if (!out) ec = std::make_error_code(std::errc::io_error);
     }
     if (!ec) fs::rename(fresh, file, ec);
-    if (ec) Say(g, RA_LOG_ERROR, (std::string("the console's memory could not be saved to ") + SaveName(kind) + ": " + ec.message()).c_str());
+    if (!ec)
+    {
+        f.due.clear();
+        if (f.told) Say(g, RA_LOG_INFO, (std::string(SaveName(kind)) + " is written now").c_str());
+        if (f.told && kind != saturn::SaveKind::Clock) Tell(g, "The game's saves are written now.");
+        f.told = false;
+        return;
+    }
+    g->next_try = std::chrono::steady_clock::now() + std::chrono::seconds(1);
+    if (f.told) return;
+    f.told = true;
+    Say(g, RA_LOG_ERROR, (std::string("the console's memory could not be saved to ") + SaveName(kind) + " (tried again every second): " + ec.message()).c_str());
+    if (kind != saturn::SaveKind::Clock)
+        Tell(g, std::string("This game's saves can't be written to ") + SaveName(kind) + ". Is the disk full, or the folder locked? RecompArch keeps trying while the game runs.");
+}
+
+void WriteAllDue(RaGame* g)
+{
+    for (int k = 0; k < saturn::kSaveKinds; k++) WriteDue(g, saturn::SaveKind(k));
+}
+
+void StoreSave(void* user, saturn::SaveKind kind, const void* data, size_t size)
+{
+    RaGame* g = static_cast<RaGame*>(user);
+    g->files[int(kind)].due.assign(static_cast<const char*>(data), size);
+    WriteDue(g, kind);
+}
+
+// The game is over: the last tries, for up to two seconds.
+void WriteLast(RaGame* g)
+{
+    const auto open = [&] { return std::any_of(std::begin(g->files), std::end(g->files), [](const SaveFile& f) { return !f.due.empty(); }); };
+    for (int tries = 0; tries < 8 && open(); tries++)
+    {
+        std::this_thread::sleep_for(std::chrono::milliseconds(250));
+        WriteAllDue(g);
+    }
+    for (int k = 0; k < saturn::kSaveKinds; k++)
+        if (!g->files[k].due.empty()) Say(g, RA_LOG_ERROR, (std::string(SaveName(saturn::SaveKind(k))) + " could not be written: what the game saved last is lost").c_str());
 }
 
 // The host's pad (an Xbox 360 controller's layout) as the Saturn's six-button pad.
@@ -142,6 +258,7 @@ void Play(RaGame* g)
         }
         saturn::Frame f;
         saturn::RunFrame(f);
+        if (Clock::now() >= g->next_try) WriteAllDue(g);
 
         RaAudioBlock sound{};
         sound.struct_size = sizeof(sound);
@@ -174,16 +291,17 @@ void Play(RaGame* g)
 
 // ---- the table's functions ----------------------------------------------------------------------
 
+std::atomic<bool> s_opened{ false }; // Mednafen's state is global: one game at a time
+
 int Probe(const RaHost*, const RaGameInfo* game) { return game->console && !std::strcmp(game->console, "saturn") ? 1 : 0; }
 
 RaGame* Open(const RaHost* host, const RaGameInfo* game, char* err, size_t err_size)
 {
-    static bool opened; // Mednafen's state is global: one per process
     const auto fail = [&](const std::string& why) -> RaGame* {
         if (err && err_size) std::snprintf(err, err_size, "%s", why.c_str());
         return nullptr;
     };
-    if (opened) return fail("a Saturn game is already open");
+    if (s_opened) return fail("a Saturn game is already open");
     fs::path file;
     std::error_code ec;
     if (game->disc_image && *game->disc_image) file = Utf8(game->disc_image);
@@ -209,6 +327,12 @@ RaGame* Open(const RaHost* host, const RaGameInfo* game, char* err, size_t err_s
     config.pal = Setting(host, "saturn.television") == "50";
     config.cartridge_mb = std::atoi(Setting(host, "saturn.cartridge").c_str());
     config.full_cache = Setting(host, "saturn.full_cache") == "1";
+    for (const saturn::SaveKind kind : { saturn::SaveKind::Internal, saturn::SaveKind::Cartridge, saturn::SaveKind::Clock })
+    {
+        if (kind == saturn::SaveKind::Cartridge && config.cartridge_mb) continue; // (another cartridge sits there)
+        if (!ReadSave(g.get(), kind))
+            return fail(std::string("the file with this game's saves (") + SaveName(kind) + ") can't be read. Close other programs that use it, then try again");
+    }
     saturn::Callbacks calls{};
     calls.user = g.get();
     calls.log = [](void* user, bool warning, const char* text) { Say(static_cast<RaGame*>(user), warning ? RA_LOG_WARN : RA_LOG_INFO, text); };
@@ -216,7 +340,7 @@ RaGame* Open(const RaHost* host, const RaGameInfo* game, char* err, size_t err_s
     calls.save = StoreSave;
     try { saturn::Open(config, calls); }
     catch (const std::exception& e) { return fail(e.what()); }
-    opened = true;
+    s_opened = true;
     return g.release();
 }
 
@@ -227,6 +351,8 @@ int Start(RaGame* g)
         try { Play(g); }
         catch (const std::exception& e) { Say(g, RA_LOG_ERROR, e.what()); }
         saturn::Close();
+        WriteLast(g);
+        s_opened = false;
         std::lock_guard<std::mutex> l(g->lock);
         g->state = RA_STATE_STOPPING;
         g->ended = true;

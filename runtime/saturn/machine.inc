@@ -204,7 +204,7 @@ void Start(const Program& program)
  host.read = Peek;
  host.write = Poke;
  host.log = Log;
- host.device[0] = { BackupRAM, sizeof(BackupRAM), 64, 0, [] { BackupRAM_Dirty = true; } };
+ host.device[0] = { BackupRAM, sizeof(BackupRAM), kInternalBlock, 0, [] { BackupRAM_Dirty = true; } };
  {
   const char* ext = nullptr;
   void* data = nullptr;
@@ -213,7 +213,7 @@ void Start(const Program& program)
 
   CART_GetNVInfo(&ext, &data, &nv16, &size);
   if(ext)
-   host.device[1] = { (uint8*)data, (size_t)size, 512, 0, [] { CartNV_SaveDelay = (int64)3 * s_master_clock; } };
+   host.device[1] = { (uint8*)data, (size_t)size, kCartridgeBlock, 0, [] { CartNV_SaveDelay = (int64)3 * s_master_clock; } };
  }
  BiosInstall(BIOSROM, host, s_config, program.entry);
 

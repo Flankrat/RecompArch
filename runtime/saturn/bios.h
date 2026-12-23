@@ -8,6 +8,8 @@ namespace saturn {
 
 struct Config;
 
+constexpr uint32_t kInternalBlock = 64, kCartridgeBlock = 512; // bytes per block of the two backup memories
+
 // One backup memory as the BIOS sees it: plain bytes.
 struct BackupDevice
 {
