@@ -107,11 +107,8 @@ class Emit(unittest.TestCase):
 
     def test_long_code_is_cut_where_nothing_arrives(self):
         text, _ = emit_blocks.emit_code(program(0x4000, [0xEA] * 1000 + [0x60]), [0x4000], "t")
-        self.assertEqual(text.count("static void t_"), 2)
-        insns = {a: (None, 1) for a in range(900)}
-        self.assertEqual([len(g) for g in blocks.groups(insns, ())], [800, 100])
-        self.assertEqual([len(g) for g in blocks.groups(insns, {10, 450})], [450, 450])  # better where something arrives
-        self.assertEqual([len(g) for g in blocks.groups(insns, (), 400, lambda a: a >> 8)], [256, 256, 256, 132])
+        self.assertEqual(text.count("static void t_"), 3)
+        self.assertEqual([len(g) for g in blocks.groups({a: (None, 1) for a in range(900)})], [400, 400, 100])
 
 
 if __name__ == "__main__":

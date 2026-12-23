@@ -79,8 +79,8 @@ def emit_code(space, entries, prefix="m6502", max_insns=400, bank=None):
         def read_byte(addr, shift=shift):
             return space.reader(shift, addr)(addr)
 
-        for _, text, more in blocks.functions("%s_%X" % (prefix, shift & 0xFFFFFFFF), "M6502", insns, leaders, read_byte,
-                                              lines_of, max_insns, bank and (lambda a, shift=shift: bank(shift, a))):
-            out.append(text)
-            rows += [(row[0], row[0] + shift) + row[1:] for row in more]  # with the place in the cartridge
-    return "\n".join(out + [blocks.table(prefix, "M6502", rows)]), code
+        text, more = blocks.write("%s_%X" % (prefix, shift & 0xFFFFFFFF), "M6502", insns, leaders, read_byte, lines_of,
+                                  max_insns, bank and (lambda a, shift=shift: bank(shift, a)), shift)
+        out.append(text)
+        rows += more
+    return "\n".join(out) + blocks.table(prefix, "M6502", rows), code
