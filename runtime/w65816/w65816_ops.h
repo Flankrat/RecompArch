@@ -75,6 +75,17 @@ static inline void w65816_poll(W65816* c)
     c->take = c->nmi_pending || (c->irq_line && !c->i);
 }
 
+/* The second and last cycle of an instruction without an operand (NOP, INX, TAX, ASL A and so on). If an interrupt was
+ * seen, the processor reads the next instruction's first byte for nothing instead of pausing, which can take longer
+ * (SNES: 8 clocks in a slow cartridge, not 6). bsnes (idleIRQ) and MesenCE (IdleOrRead) do the same. */
+static inline void w65816_idle_or_read(W65816* c, uint32_t next_pc)
+{
+    if (c->take)
+        w65816_rd(c, (uint32_t)c->pb << 16 | next_pc);
+    else
+        w65816_idle(c);
+}
+
 /* ---- the status register ---- */
 
 static inline uint32_t w65816_get_p(const W65816* c)
@@ -248,11 +259,15 @@ int w65816_asleep(W65816* c)
     }
     if (!c->waiting)
         return 0;
-    W65816_SYNC(c);
-    if (c->nmi_pending || c->irq_line) /* the I flag doesn't matter here: with it set WAI only waits */
+    /* Each cycle looks before it begins. The one that sees an interrupt is followed by one more: bsnes and MesenCE do the
+     * same (WAI in wdc65816/instructions-other.cpp, SnesCpu::ProcessHaltedState). The I flag doesn't matter: with it set WAI only waits. */
+    if (c->waiting == 2)
+        c->waiting = 0, w65816_poll(c);
+    else
     {
-        c->waiting = 0;
-        w65816_poll(c);
+        W65816_SYNC(c);
+        if (c->nmi_pending || c->irq_line)
+            c->waiting = 2;
     }
     w65816_idle(c);
     return 1;
