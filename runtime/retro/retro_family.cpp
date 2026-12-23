@@ -423,6 +423,15 @@ int RetroFamily_Stop(RaGame* g)
     g->wake.notify_all();
     return RA_OK;
 }
+void RetroFamily_Close(RaGame* g)
+{
+    if (!g) return;
+    {
+        std::lock_guard l(g->lock);
+        g->Finish();   // (does nothing when stop or the end of start already did it)
+    }
+    delete g;          // the console goes with it (its destructor closes the emulator it holds)
+}
 int RetroFamily_Status(RaGame* g, char* out, size_t outSize)
 {
     std::unique_lock l(g->lock, std::try_to_lock);

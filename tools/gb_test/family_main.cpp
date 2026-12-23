@@ -197,6 +197,7 @@ struct Session
         info.install_dir = dir.c_str();
         info.game_code_lib = lib.c_str();
         if (!family->probe(&s_host, &info)) return false;
+        Close();   // (a session opened again: the game before goes first)
         game = family->open(&s_host, &info, error, sizeof(error));
         return game != nullptr;
     }
@@ -206,6 +207,14 @@ struct Session
         family->stop(game);
         if (thread.joinable()) thread.join();
     }
+    // The game is freed as a host that runs several games in one process would (LeakSanitizer checks it)
+    void Close()
+    {
+        if (game && thread.joinable()) Stop();
+        RetroFamily_Close(game);
+        game = nullptr;
+    }
+    ~Session() { Close(); }
 };
 
 // No waiting for real time (retro_family.cpp looks at this when it opens a game)
