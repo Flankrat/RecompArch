@@ -1073,6 +1073,16 @@ if(WIN32 OR LINUX)
     set_target_properties(recomparch_md_family_test PROPERTIES RUNTIME_OUTPUT_DIRECTORY ${RECOMP_OUT_DIR}
                                                       RUNTIME_OUTPUT_DIRECTORY_RELWITHDEBINFO ${RECOMP_OUT_DIR}
                                                       RUNTIME_OUTPUT_DIRECTORY_RELEASE ${RECOMP_OUT_DIR})
+    # recomparch_md_test_library: a game library without code that names whatever game file the family
+    # test tells it, so the test sees which libraries the family uses (tools/sega_test/test_library.c)
+    add_library(recomparch_md_test_library MODULE tools/sega_test/test_library.c)
+    target_include_directories(recomparch_md_test_library PRIVATE runtime)
+    set_target_properties(recomparch_md_test_library PROPERTIES C_VISIBILITY_PRESET hidden PREFIX ""
+                                                      LIBRARY_OUTPUT_DIRECTORY ${RECOMP_OUT_DIR}
+                                                      LIBRARY_OUTPUT_DIRECTORY_RELWITHDEBINFO ${RECOMP_OUT_DIR}
+                                                      LIBRARY_OUTPUT_DIRECTORY_RELEASE ${RECOMP_OUT_DIR})
+    add_dependencies(recomparch_md_family_test recomparch_md_test_library)
+    target_compile_definitions(recomparch_md_family_test PRIVATE MD_TEST_LIBRARY="$<TARGET_FILE:recomparch_md_test_library>")
 
     # recomparch_m6502_test, recomparch_nes_test: the NES's 6502 (tools/m6502, runtime/m6502), checked as
     # recomparch_z80_test checks the Z80, and its cartridges: reading .nes files, recompiled code from
