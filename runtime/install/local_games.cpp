@@ -5,6 +5,7 @@
 #include "verify.h"
 #include "title_db.h"
 #include "../game.h"
+#include "../platform/utf8_path.h"
 
 #include <algorithm>
 #include <cctype>
@@ -120,11 +121,11 @@ void MoveVariant(const fs::path& data, const DiscHeader& disc)
     fs::rename(data, to, ec);
     if (ec)
     {
-        fprintf(stderr, "variant: can't move %s to %s (%s)\n", data.string().c_str(), to.string().c_str(), ec.message().c_str());
+        fprintf(stderr, "variant: can't move %s to %s (%s)\n", PathShown(data).c_str(), PathShown(to).c_str(), ec.message().c_str());
         return;
     }
     LocalGames_MarkVariant(to, disc.gameId, revision);
-    fprintf(stderr, "variant: revision %d of %s moved to %s\n", revision, disc.gameId.c_str(), to.string().c_str());
+    fprintf(stderr, "variant: revision %d of %s moved to %s\n", revision, disc.gameId.c_str(), PathShown(to).c_str());
 }
 
 std::vector<fs::path> GameFolders()

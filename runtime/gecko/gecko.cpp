@@ -13,6 +13,7 @@
 #include "../mods/mods.h"
 #include "../game_folder.h"
 #include "../platform/platform.h"
+#include "../platform/utf8_path.h"
 #include "../region.h"
 
 #include <algorithm>
@@ -64,15 +65,7 @@ void ReadTextSections(const std::filesystem::path& dol)
 // header 00D0C0DE 00D0C0DE): the address of its first line, or 0
 uint32_t FindListInGuest(const std::string& dataDir)
 {
-    std::vector<uint8_t> d = ReadFile(std::filesystem::path(dataDir) / "sys" / "main.dol");
-    if (d.size() < 0x100) return 0;
-    auto be = [&](size_t o) { return (uint32_t)d[o] << 24 | d[o + 1] << 16 | d[o + 2] << 8 | d[o + 3]; };
-    for (int i = 7; i < 18; i++)
-    {
-        uint32_t off = be(4 * i), addr = be(0x48 + 4 * i), size = be(0x90 + 4 * i);
-        if (size >= 16 && off + 8 <= d.size() && be(off) == 0x00D0C0DE && be(off + 4) == 0x00D0C0DE) return addr + 8;
-    }
-    return 0;
+    return Gecko_ListInDol(ReadFile(std::filesystem::path(dataDir) / "sys" / "main.dol"));
 }
 
 bool IsCode(uint32_t a)
@@ -356,9 +349,9 @@ void Gecko_Init(const std::string& gameId, const std::string& dataDir)
         std::error_code ec;
         if (!std::filesystem::exists(p, ec)) continue;
         std::vector<uint8_t> d = ReadFile(p);
-        std::vector<GeckoCode> c = std::string(ext) == ".gct" ? Gecko_ParseGct(d, p.filename().string())
+        std::vector<GeckoCode> c = std::string(ext) == ".gct" ? Gecko_ParseGct(d, PathShown(p.filename()))
                                                               : Gecko_ParseText(std::string(d.begin(), d.end()));
-        LOG_INFO("Gecko: {} enabled code(s) in {}", c.size(), p.string());
+        LOG_INFO("Gecko: {} enabled code(s) in {}", c.size(), PathShown(p));
         s_activeCodes.player += (int)c.size();
         for (auto& x : c) codes.push_back(std::move(x));
     }
@@ -373,7 +366,7 @@ void Gecko_Init(const std::string& gameId, const std::string& dataDir)
             if (part.rfind("Gecko codes ", 0) != 0) continue;
             std::string rel = part.substr(12);
             std::filesystem::path p = m.dir / std::filesystem::path(std::u8string(rel.begin(), rel.end()));
-            std::string stem = p.stem().string();
+            std::string stem = PathShown(p.stem());
             if (stem.size() == 6 && _stricmp(stem.c_str(), gameId.c_str()) != 0 &&
                 std::all_of(stem.begin(), stem.end(), [](unsigned char ch) { return isalnum(ch) != 0; }))
                 continue;   // a Dolphin <game ID>.ini for another release

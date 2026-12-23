@@ -15,7 +15,9 @@
 #include "xbox_disc.h"
 #include "file_names.h"
 #include "install.h"
+#include "room.h"
 #include "xex_plain.h"
+#include "../platform/utf8_path.h"
 
 #include <algorithm>
 #include <cstdio>
@@ -48,8 +50,7 @@ uint32_t Be32(const uint8_t* p) { return (uint32_t)p[0] << 24 | p[1] << 16 | p[2
 
 bool IsExecutableName(const fs::path& p)
 {
-    std::u8string u = p.filename().u8string();   // (not string(): see IsGameFile, ui/library.cpp)
-    std::string n(u.begin(), u.end());
+    std::string n = PathShown(p.filename());   // (not string(): see IsGameFile, ui/library.cpp)
     std::transform(n.begin(), n.end(), n.begin(), [](unsigned char c) { return (char)tolower(c); });
     return n == "default.xex" || n == "default.xbe";
 }
@@ -88,16 +89,23 @@ bool OpenVolume(const fs::path& image, Volume& v)
     return false;
 }
 
+// The most entries a disc's directories may list together. Real discs have some thousands. (A
+// damaged image can name one directory from many places: the same few entries, listed again for
+// each of them and for each level below, never come to an end.)
+constexpr size_t kMaxEntries = 500000;
+
 // Every entry of one directory, in tree order, and with recurse those of its subdirectories.
-bool ListDir(Volume& v, uint32_t sector, uint32_t size, const std::string& prefix, std::vector<Entry>& out, int depth,
-             bool recurse, std::string& error)
+// above: the sectors of the directories this one is in (one that holds itself is damaged).
+bool ListDir(Volume& v, uint32_t sector, uint32_t size, const std::string& prefix, std::vector<Entry>& out,
+             std::vector<uint32_t>& above, bool recurse, std::string& error)
 {
     if (size == 0) return true;   // empty directory
-    if (depth > 64 || size > (64u << 20))
+    if (above.size() > 64 || size > (64u << 20) || std::find(above.begin(), above.end(), sector) != above.end())
     {
         error = "the disc's directory tree is damaged";
         return false;
     }
+    above.push_back(sector);
     std::vector<uint8_t> d(size);
     if (!ReadAt(v.f.get(), v.base + sector * kSector, d.data(), size))
     {
@@ -123,18 +131,36 @@ bool ListDir(Volume& v, uint32_t sector, uint32_t size, const std::string& prefi
             return false;
         }
         std::string name((const char*)e + 14, nameLen);
+#ifdef _WIN32
+        // The disc has bytes, Windows wants text: a name that isn't UTF-8 (Western European letters
+        // in one byte each, or damage) can't become a path as it is, and trying to throws. Done before
+        // the check below, which must see the name the file will have. (Elsewhere a file name is bytes.)
+        name = Utf8_FromForeign(name);
+#endif
         if (!FileName_IsPlain(name))   // (one plain name: file_names.h)
         {
             error = "the disc has an invalid file name";
             return false;
         }
         Entry ent{ prefix + name, Le32(e + 4), Le32(e + 8), (e[12] & 0x10) != 0 };
+        if (out.size() >= kMaxEntries)
+        {
+            error = "the disc's directory tree is damaged (too many entries)";
+            return false;
+        }
         out.push_back(ent);
-        if (recurse && ent.dir && !ListDir(v, ent.sector, ent.size, ent.path + "/", out, depth + 1, true, error)) return false;
+        if (recurse && ent.dir && !ListDir(v, ent.sector, ent.size, ent.path + "/", out, above, true, error)) return false;
         if (right) todo.push_back(right * 4u);
         if (left) todo.push_back(left * 4u);
     }
+    above.pop_back();
     return true;
+}
+
+bool ListVolume(Volume& v, bool recurse, std::vector<Entry>& out, std::string& error)
+{
+    std::vector<uint32_t> above;
+    return ListDir(v, v.rootSector, v.rootSize, "", out, above, recurse, error);
 }
 
 // ---------------------------------------------------------------- executables
@@ -147,7 +173,7 @@ bool TitleFromExecutable(const std::vector<uint8_t>& h, XboxTitle& out, std::str
         {
             const uint8_t* kv = h.data() + 0x18 + i * 8;
             if (Be32(kv) != 0x00040006) continue;   // execution info
-            uint32_t off = Be32(kv + 4);
+            const size_t off = Be32(kv + 4);   // (size_t: in 32 bits a huge offset + 0x10 wraps and passes)
             if (off + 0x10 > h.size()) break;
             out.console = XboxConsole::Xbox360;
             out.titleId = Be32(h.data() + off + 0x0C);
@@ -159,7 +185,7 @@ bool TitleFromExecutable(const std::vector<uint8_t>& h, XboxTitle& out, std::str
     }
     if (h.size() >= 0x11C && memcmp(h.data(), "XBEH", 4) == 0)
     {
-        uint32_t base = Le32(h.data() + 0x104), cert = Le32(h.data() + 0x118);
+        const size_t base = Le32(h.data() + 0x104), cert = Le32(h.data() + 0x118);   // (size_t: as above)
         if (cert < base || cert - base + 0x0C > h.size())
         {
             error = "default.xbe has no certificate (title ID)";
@@ -190,7 +216,7 @@ bool WriteChunked(FILE* in, uint64_t off, uint64_t size, const fs::path& to, std
     File out = Open(to, L"wb");
     if (!out)
     {
-        error = "cannot write " + to.string();
+        error = "cannot write " + PathShown(to);
         return false;
     }
     if (_fseeki64(in, (int64_t)off, SEEK_SET) != 0)
@@ -203,12 +229,12 @@ bool WriteChunked(FILE* in, uint64_t off, uint64_t size, const fs::path& to, std
         size_t n = (size_t)std::min<uint64_t>(size, buf.size());
         if (fread(buf.data(), 1, n, in) != n)
         {
-            error = "cannot read " + to.filename().string() + " from the image (image cut short?)";
+            error = "cannot read " + PathShown(to.filename()) + " from the image (image cut short?)";
             return false;
         }
         if (fwrite(buf.data(), 1, n, out.get()) != n)
         {
-            error = "cannot write " + to.string() + " (disk full?)";
+            error = "cannot write " + PathShown(to) + " (disk full?)";
             return false;
         }
         size -= n;
@@ -221,7 +247,7 @@ bool WriteChunked(FILE* in, uint64_t off, uint64_t size, const fs::path& to, std
     }
     if (fclose(out.release()) != 0)
     {
-        error = "cannot write " + to.string() + " (disk full?)";
+        error = "cannot write " + PathShown(to) + " (disk full?)";
         return false;
     }
     return true;
@@ -251,7 +277,7 @@ bool XboxDisc_ReadTitle(const fs::path& image, XboxTitle& out, std::string& erro
         File f = Open(image, L"rb");
         if (!f)
         {
-            error = "cannot open " + image.string();
+            error = "cannot open " + PathShown(image);
             return false;
         }
         h.resize(kHeaderRead);
@@ -265,7 +291,7 @@ bool XboxDisc_ReadTitle(const fs::path& image, XboxTitle& out, std::string& erro
         return false;
     }
     std::vector<Entry> root;
-    if (!ListDir(v, v.rootSector, v.rootSize, "", root, 0, false, error)) return false;
+    if (!ListVolume(v, false, root, error)) return false;
     const Entry* exe = FindExecutable(root);
     if (!exe)
     {
@@ -303,7 +329,7 @@ bool XboxDisc_Extract(const fs::path& image, const fs::path& dest, InstallProgre
             }
         if (ec)
         {
-            error = "cannot read the folder " + src.string() + ": " + ec.message();
+            error = "cannot read the folder " + PathShown(src) + ": " + ec.message();
             return false;
         }
         progress.total = total;
@@ -315,7 +341,7 @@ bool XboxDisc_Extract(const fs::path& image, const fs::path& dest, InstallProgre
             File in = Open(e.path(), L"rb");
             if (!in)
             {
-                error = "cannot read " + e.path().string();
+                error = "cannot read " + PathShown(e.path());
                 return false;
             }
             if (!WriteChunked(in.get(), 0, e.file_size(ec), to, buf, progress, error, canceled)) return false;
@@ -330,21 +356,22 @@ bool XboxDisc_Extract(const fs::path& image, const fs::path& dest, InstallProgre
         return false;
     }
     std::vector<Entry> entries;
-    if (!ListDir(v, v.rootSector, v.rootSize, "", entries, 0, true, error)) return false;
+    if (!ListVolume(v, true, entries, error)) return false;
     uint64_t total = 0;
     for (auto& e : entries)
         if (!e.dir) total += e.size;
+    if (!Install_RoomFor(dest, total, error)) return false;
     progress.total = total;
     progress.done = 0;
     for (auto& e : entries)
     {
-        fs::path to = dest / fs::path(std::u8string(e.path.begin(), e.path.end()));
+        fs::path to = dest / PathFromUtf8(e.path);
         if (e.dir)
         {
             fs::create_directories(to, ec);
             if (ec)
             {
-                error = "cannot create " + to.string() + ": " + ec.message();
+                error = "cannot create " + PathShown(to) + ": " + ec.message();
                 return false;
             }
             continue;
