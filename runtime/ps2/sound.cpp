@@ -35,8 +35,12 @@ void Answer(std::vector<uint8_t>& a, int32_t v)
     if (a.size() >= 4)
         std::memcpy(a.data(), &v, 4);
 }
-// The chip's volume: 0x3fff is (nearly) the sample as it is, 0 silence.
+// The core's (master) volume: 0x3fff is full, the sample (nearly) as it is; 0 silence. As in PCSX2 (af289635, SPU2: the master volume's
+// largest value is 0x3FFF, scaled up to 0x7FFF).
 int32_t Loud(int32_t s, uint16_t volume) { return (s * (int32_t)((volume & 0x7fffu) << 1)) >> 15; }
+// The sound-data input's volume: 0x7FFF is full, so audsrv's 0x3fff plays at about half the level. As in PCSX2 (af289635, SPU2/spu2sys.cpp: the
+// input volume is the written value sign-extended from 16 bits; Mixer.cpp: volume * sample >> 15).
+int32_t Input(int32_t s, uint16_t volume) { return (s * (int32_t)(int16_t)volume) >> 15; }
 } // namespace
 
 int Audsrv::Step(int f, int b, int c) const
@@ -166,8 +170,8 @@ void Audsrv::Block(int16_t out[BLOCK * 2])
     {
         const int at = read_at + (p * in / BLOCK) * frame; // the input sample at or before this output sample's time
         const int32_t l = sample(at), r = channels == 2 ? sample(at + bits / 8) : l;
-        out[p * 2] = (int16_t)Loud(Loud(l, in_volume), MAX_VOLUME);
-        out[p * 2 + 1] = (int16_t)Loud(Loud(r, in_volume), MAX_VOLUME);
+        out[p * 2] = (int16_t)Loud(Input(l, in_volume), MAX_VOLUME);
+        out[p * 2 + 1] = (int16_t)Loud(Input(r, in_volume), MAX_VOLUME);
     }
     read_at += step;
     if (read_at >= ring_size)
