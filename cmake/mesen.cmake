@@ -1,6 +1,7 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 # retro_mesen: the SNES, MesenCE's picture chip, memory transfers, timers and sound chip with RecompArch's 65816
-# and SPC700 (see runtime/retro_mesen/snes_machine.h). MesenCE's sources (GPL-3.0-or-later, Copyright (C) 2014-2026
+# and SPC700 (see runtime/retro_mesen/snes_machine.h), and MesenCE's Super FX for cartridges with one. The Super FX has no
+# program of its own inside (its program is the cartridge's), so its files hold no data out of a console. MesenCE's sources (GPL-3.0-or-later, Copyright (C) 2014-2026
 # Sour, 2026 contributors) aren't in this repository: only the files listed below are downloaded, unchanged, from one commit,
 # and each has to have the checksum it had when it was looked through.
 #
@@ -16,6 +17,13 @@ set(MESEN_FILES
     89c8093617adfcf9616c7ebe6d67c00a3cecf4455df97178ecca51d17fd46924  Core/Debugger/AddressInfo.h
     297aeb9c5ecaea1e49d33f9b22b28989db8abd9b5a7efb38d0a31e4862e0bc23  Core/SNES/AluMulDiv.cpp
     c817f4bba34abacf5f8b7a06f4482ed4f1ed053f28ac8dd0e205059b3d3ef018  Core/SNES/AluMulDiv.h
+    3e53fbaf175530104f950273b3788ed41e200a13bef6a2c33bd78ca2d1a4e5e6  Core/SNES/Coprocessors/BaseCoprocessor.h
+    53d970e082eced744073663fabe2cd5de57a43c66162806f0e8d01a57272528d  Core/SNES/Coprocessors/GSU/Gsu.Instructions.cpp
+    51b63cf37b773c83d5df6f98c9d3a7970003676b783cc3b807d8bea508a01baf  Core/SNES/Coprocessors/GSU/Gsu.cpp
+    65c67ccd17c959c5bd387af6de0db033d987ff45163b4d51911198e22bea43b2  Core/SNES/Coprocessors/GSU/Gsu.h
+    b398160f7d53b1d280ebd180ca8095338c012398ce2a1605017720e69ae90805  Core/SNES/Coprocessors/GSU/GsuRamHandler.h
+    0f95a030de50bbac9c479a4123597b914465b420f7d1f7f6c03d74574b89de42  Core/SNES/Coprocessors/GSU/GsuRomHandler.h
+    7da6daa9b0d51c3c585fb41a833b2eb4dc2458b61643fb2bfa0b6bd0c6ed4fe0  Core/SNES/Coprocessors/GSU/GsuTypes.h
     ea8279b713183704f9ba724c980d2c30274b57b217ebf87aca2bdba30c4392ed  Core/SNES/DSP/Dsp.cpp
     80c7bff7368f78a68f54d69db2b6ba1711771869fd7427cca4970805149d219c  Core/SNES/DSP/Dsp.h
     95ec4fe1402ba9f1bfb2c171e701e9c67ea358420284217eec085806a32602c8  Core/SNES/DSP/DspTypes.h
@@ -73,7 +81,7 @@ set(MESEN_OURS
     Debugger/Debugger.h Debugger/DebugTypes.h SNES/SnesConsole.h SNES/BaseCartridge.h SNES/SnesCpu.h SNES/Spc.h
     SNES/SnesControlManager.h SNES/Debugger/SnesPpuTools.h SNES/Coprocessors/SA1/Sa1.h SNES/Coprocessors/MSU1/Msu1.h
     Shared/Emulator.h Shared/EmuSettings.h Shared/CheatManager.h Shared/NotificationManager.h Shared/RewindManager.h
-    Shared/MessageManager.h Shared/Video/VideoDecoder.h Shared/Video/VideoRenderer.h)
+    Shared/MessageManager.h Shared/BatteryManager.h Shared/Video/VideoDecoder.h Shared/Video/VideoRenderer.h)
 
 set(RECOMP_MESEN_DIR "" CACHE PATH "MesenCE's sources (commit ${MESEN_COMMIT}) instead of downloading them")
 set(MESEN_DIR ${CMAKE_BINARY_DIR}/mesen-${MESEN_COMMIT})
