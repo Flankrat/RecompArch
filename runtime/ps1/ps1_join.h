@@ -2,7 +2,10 @@
 /* ps1_join.h: compiled code in the core's processor loop. Included at the end of the core's cpu.c (our
  * patch), because it works on that file's own variables. The core already lets another engine take turns
  * with its interpreter: CPU_RunReal(..., &ready) runs until nothing is half done and hands back. Here
- * that engine is the game's compiled code; whatever wasn't compiled stays the interpreter's. */
+ * that engine is the game's compiled code; whatever wasn't compiled stays the interpreter's.
+ *
+ * The waits (loads, the geometry coprocessor, the instruction cache) follow the core's processor,
+ * cpu.c and cpu_run.h of Beetle PSX, which come from Mednafen: Copyright (C) 2011-2016 Mednafen Team, GPL-2.0-or-later. */
 #include "ps1_bus.h"
 #include "mips_code.h"
 #include "r3000a_cop0.h"
@@ -21,9 +24,12 @@ static void ps1_look_again(MipsState* s)
 static uint32_t ps1_load(MipsState* s, uint32_t a, unsigned size, int left)
 {
     int32_t now = (int32_t)(s->cycles - left), before = now;
-    uint32_t v = size == 1 ? ReadMemory_u8(&now, a) : size == 2 ? ReadMemory_u16(&now, a) : ReadMemory_u32(&now, a, false, false);
+    uint32_t v;
+    ReadFudge = 0; /* (the code counts that itself: MIPS_LOAD_ALONE) */
+    v = size == 1 ? ReadMemory_u8(&now, a) : size == 2 ? ReadMemory_u16(&now, a) : ReadMemory_u32(&now, a, false, false);
     ReadAbsorb[ReadAbsorbWhich] = 0;
     ReadAbsorbWhich = 0;
+    s->load_wait = LDAbsorb;
     s->cycles += now - before;
     ps1_look_again(s);
     return v;
@@ -47,7 +53,9 @@ static void ps1_gte_wait(MipsState* s, int left)
 }
 static uint32_t ps1_gte_read(MipsState* s, unsigned reg, int left)
 {
+    const int64_t before = s->cycles;
     ps1_gte_wait(s, left);
+    s->load_wait = (int32_t)(s->cycles - before);
     return reg < 32 ? GTE_ReadDR(reg) : GTE_ReadCR(reg - 32);
 }
 static void ps1_gte_write(MipsState* s, unsigned reg, uint32_t v, int left)
@@ -60,7 +68,21 @@ static void ps1_gte_run(MipsState* s, uint32_t command, int left)
     ps1_gte_wait(s, left);
     gte_ts_done = (int32_t)(s->cycles - left) + GTE_Instruction(command);
 }
-static const Ps1Bus ps1_bus = { ps1_load, ps1_store, ps1_code_written, ps1_gte_read, ps1_gte_write, ps1_gte_run };
+static void ps1_cache_fill(MipsState* s, uint32_t a)
+{
+    uint32_t i;
+    s->load_wait = 0;
+    if (a >= 0xA0000000u || !(BIU & 0x800)) { s->cycles += 4 * (4 - (a >> 2 & 3)); return; } /* (no cache: every instruction) */
+    for (i = 0; i < 4; i++) ICache[((a & 0xFF0) >> 2) + i].TV = (a & ~15u) | i << 2 | 0x2;
+    s->cycles += 3;
+    for (i = a >> 2 & 3; i < 4; i++)
+    {
+        ICache[((a & 0xFF0) >> 2) + i].TV &= ~0x2u;
+        memcpy(&ICache[((a & 0xFF0) >> 2) + i].Data, s->ram + (((a & ~15u) + 4 * i) & s->ram_mask), 4);
+        s->cycles++;
+    }
+}
+static const Ps1Bus ps1_bus = { ps1_load, ps1_store, ps1_code_written, ps1_gte_read, ps1_gte_write, ps1_gte_run, ps1_cache_fill };
 
 int ps1_join_init(Ps1System system)
 {
@@ -70,7 +92,9 @@ int ps1_join_init(Ps1System system)
     s->cop0 = cpu_CP0.Regs;
     s->ram = MainRAM->data8;
     s->ram_mask = MainRAM->size - 1;
+    s->scratchpad = ScratchRAM->data8;
     s->bus = &ps1_bus;
+    s->cache = &ICache[0].TV;
     ps1_system = system;
     if (!mips_code_init(s)) return 0;
     s->line_used = s->code->line_used;
@@ -83,6 +107,7 @@ void ps1_join_written(uint32_t addr, uint32_t bytes)
 {
     uint32_t a;
     if (!ps1_state.code) return;
+    if (!PS1_IS_RAM(addr)) return; /* (the scratchpad holds no code) */
     for (a = addr & ~15u; a < addr + bytes; a += 16) MIPS_CODE_WRITTEN(&ps1_state, 0x80000000u | (a & ps1_state.ram_mask));
 }
 void ps1_join_flush(void)
@@ -101,10 +126,25 @@ void ps1_join_start(uint32_t pc)
     BDBT = 0;
 }
 
+/* Compiled code left with a load on its way: one in the slot of `jr`, or of a call to a function nobody has looked at yet.
+ * Where compiled code goes on and its first instruction doesn't name the register, the value can land at once. Without this
+ * the interpreter would take over, and keep the rest of the block; and a function that is only ever called with a load in the
+ * slot would never be looked at, so never run compiled. */
+static void ps1_land(MipsState* s)
+{
+    uint32_t w;
+    if (!PS1_IS_RAM(s->pc) || !mips_code_find(s, s->pc)) return;
+    memcpy(&w, s->ram + (s->pc & s->ram_mask), 4);
+    if (w >> 27 != 1 && ((w >> 21 & 31) == s->pend_reg || (w >> 16 & 31) == s->pend_reg)) return; /* (J and JAL name none) */
+    W32(s->pend_reg, s->pend_val);
+    s->pend_reg = 0;
+}
+
 /* CPU_Run's part for a program with compiled code */
 static int32_t ps1_execute(PS_CPU* self, int32_t timestamp)
 {
     MipsState* s = &ps1_state;
+    static uint32_t left_at; /* where compiled code left last */
     for (;;)
     {
         const int whole = BACKED_new_PC == BACKED_PC + 4 && !BDBT && (BACKED_LDWhich == 0 || BACKED_LDWhich >= 32);
@@ -116,6 +156,12 @@ static int32_t ps1_execute(PS_CPU* self, int32_t timestamp)
             s->cycles = timestamp;
             if (ps1_system(s))
             {
+                /* (the multiplier and the geometry chip went on meanwhile; no load is under way any more) */
+                const int32_t took = (int32_t)s->cycles - timestamp;
+                muldiv_ts_done = muldiv_ts_done > took ? muldiv_ts_done - took : 0;
+                gte_ts_done = gte_ts_done > took ? gte_ts_done - took : 0;
+                ReadAbsorb[ReadAbsorbWhich] = 0;
+                ReadAbsorbWhich = 0;
                 BACKED_PC = s->pc;
                 BACKED_new_PC = s->pc + 4;
                 timestamp = (int32_t)s->cycles;
@@ -129,7 +175,8 @@ static int32_t ps1_execute(PS_CPU* self, int32_t timestamp)
         if (!fn)
         {
             bool ready = false;
-            s->interpreted++;
+            s->ahead = 0;
+            s->interpreted += !Halted; /* (a DMA may hold the processor: time passes, nothing runs) */
             timestamp = CPU_RunReal(self, timestamp, &ready);
             if (!ready) return timestamp;
             continue;
@@ -140,9 +187,14 @@ static int32_t ps1_execute(PS_CPU* self, int32_t timestamp)
         s->limit = next_event_ts;
         s->pend_reg = 0;
         gte_ts_done += timestamp;
+        s->hilo_ready = (int64_t)timestamp + muldiv_ts_done;
+        s->load_wait = 0;
+        if (s->pc != left_at) s->ahead = 0; /* (it belongs to the block that would have come next) */
         fn(s);
+        left_at = s->pc;
+        if (s->pend_reg) ps1_land(s);
         gte_ts_done = gte_ts_done > s->cycles ? gte_ts_done - (int32_t)s->cycles : 0;
-        muldiv_ts_done = 0;
+        muldiv_ts_done = s->hilo_ready > s->cycles ? (int32_t)(s->hilo_ready - s->cycles) : 0;
         s->compiled += (uint64_t)(s->cycles - timestamp);
         timestamp = (int32_t)s->cycles;
         BACKED_PC = s->pc;

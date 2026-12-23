@@ -312,6 +312,11 @@ inline uint64_t (*g_timebase)() = [] {
 constexpr uint32_t kSprXer = 1, kSprLr = 8, kSprCtr = 9, kSprVrsave = 256, kSprTimebase = 268, kSprTimebaseUpper = 269;
 constexpr uint32_t SprOf(uint32_t i) { return RA(i) | RB(i) << 5; }
 inline void ReadTimebase(Ppu& c, uint32_t i) { c.r[RT(i)] = SprOf(i) == kSprTimebaseUpper ? g_timebase() >> 32 : g_timebase(); }
+constexpr bool IsReadingTime(uint32_t i) // mftb, or mfspr from the same registers
+{
+    const uint32_t x = i >> 1 & 1023;
+    return i >> 26 == 31 && (x == 371 || (x == 339 && (SprOf(i) == kSprTimebase || SprOf(i) == kSprTimebaseUpper)));
+}
 PPU_OP op_mftb(Ppu& c, uint32_t i) { ReadTimebase(c, i); }
 PPU_OP op_mfspr(Ppu& c, uint32_t i)
 {

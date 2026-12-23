@@ -305,7 +305,7 @@ Their licence ships in the app's `licenses/` folder (`androidx-material-kotlin-L
 | LLVM's [libc++, libc++abi, libunwind and compiler-rt](https://llvm.org) (as built by llvm-mingw) | the C++ standard library and run-time support of the Xbox cores' code: libc++ (with libc++abi) and libunwind in one shared `rexcxx.dll` beside ReXGlue's DLLs that ReXGlue's DLLs, its codegen tool and each game's library use (compiler-rt's builtins linked into each) | Apache-2.0 WITH LLVM-exception (`licenses/llvm-mingw-LICENSE.txt`) |
 | [DirectX-Headers](https://github.com/microsoft/DirectX-Headers) | Microsoft's Direct3D 12 / DXGI headers for that build (ReXGlue's Direct3D 12 driver) | MIT |
 | [CMake](https://cmake.org) and [Ninja](https://ninja-build.org) | the build tools of the Xbox cores' CMake projects on a player's PC (Windows build kit's `tools/cmake`, `tools/ninja`) | BSD-3-Clause (with the licences of the libraries CMake contains, `licenses/cmake/`); Apache-2.0 |
-| [PSL1GHT](https://github.com/ps3dev/PSL1GHT) | PlayStation 3 (`tools/ps3/import_names.txt`): the names of the system libraries' functions, for reports about a program | MIT (notice in the file) |
+| [PSL1GHT](https://github.com/ps3dev/PSL1GHT) | PlayStation 3: the names of the system libraries' functions, for reports about a program (`tools/ps3/import_names.txt`); and as the reference for numbers, arguments and structures of the system's functions and the graphics processor's registers (`runtime/ps3`, no code taken) | MIT (notice in `import_names.txt`) |
 
 Two files of the PlayStation support in this repository are taken from other programs, changed, and keep their
 notices (`runtime/ps1/`): `ps1_machine.c` has the memory map, the bus timing, the event list and the power-on
@@ -313,7 +313,9 @@ order of Mednafen's `psx.cpp`; `ps1_system.c`, the console's system as native co
 [PCSX-ReARMed](https://github.com/notaz/pcsx_rearmed)'s `psxbios.c` (October 2022), by the PCSX team, the PCSX-df team,
 Ryan Schultz, gameblabla, dmitrysmagin and senquack (GPL-2.0-or-later). Its comments name nocash's public
 hardware documents as a source; its events, interrupts and handlers' chains are our own, written after the same documents. No system file of the console is used,
-needed or included.
+needed or included. In `ps1_bus.h` and `ps1_join.h` the waits that compiled code counts (loads, the multiplier, the
+instruction cache) follow the core's own processor (Mednafen's `cpu.c`, GPL-2.0-or-later). `ps1_cards.c`, the calls for
+memory cards, is our own, written after nocash's public documents.
 
 An Xbox or Xbox 360 game plays inside RecompArch's own program, as a "console family": its
 game's library (the game's recompiled code with its core's runtime, built on the player's PC
@@ -358,7 +360,8 @@ licences: `0001-raster-depth-plane`, `0002-self-suspend-early-resume`, `0003-ras
 `0006-present-hook`, `0008-kernel-log-path`, `0009-posix-get-thread-id` (the thread ID on
 Linux, batch 11), `0010-mingw-xaudio2-default-library` (the MinGW-w64 build's link),
 `0011-guest-priorities-above-the-host-s-ordinary-threads` (a title's workers get the processor on
-a busy PC) and `0030-leave-out-what-no-game-uses` change xboxrecomp's own files (MIT), and so do the
+a busy PC), `0030-leave-out-what-no-game-uses` and
+`0040-waking-waiting-and-timing-out-in-the-console-s-order` (threads and USB) change xboxrecomp's own files (MIT), and so do the
 single comment lines in `cores/xbox/toolkit-edits.json`;
 `0004-mute-opens-no-audio-device`, `0005-meter-the-final-mix` and `0007-apu-mix-sink` change
 `src/apu/apu_core.c`, which comes from xemu, so those patches are under LGPL-2.1-or-later like
@@ -426,6 +429,22 @@ routine (Copyright (c) 2005, GPL-2.0-or-later, used under GPL-3.0-or-later; comp
 [Moira](https://github.com/dirkwhoffmann/Moira) 990e3d57, `Tests/ThirdParty/UAE/src/newcpu_common.cpp`). The count of legal opcodes was
 compared with [Musashi](https://github.com/kstenerud/Musashi) by Karl Stenerud (MIT). The tests and Musashi aren't part of the repository.
 
+### PlayStation Vita (first stage: reading files and decoding; no game runs yet)
+
+- **[Vita3K](https://github.com/Vita3K/Vita3K)** by the Vita3K team (GPL-2.0-or-later, used here under
+  GPL-3.0-or-later): the reference for the PlayStation Vita. Ported files keep its header.
+
+  | RecompArch | From Vita3K (commit 187b09e) | How |
+  |---|---|---|
+  | `tools/vita/relocations.py` | `vita3k/kernel/src/relocation.cpp` | ported to Python, adapted |
+  | `tools/vita/system_functions.txt` | `vita3k/nids/include/nids/nids.inc`, `vita3k/modules/` | written by `tools/vita/survey.py`: names and numbers of system functions, and which ones Vita3K has its own version of |
+
+- [UVLoader](https://github.com/yifanlu/UVLoader) by Yifan Lu (Apache-2.0): two of the cases in that file (writing
+  addresses into Thumb instructions) come from it by way of Vita3K.
+
+- [vita-toolchain](https://github.com/vitasdk/vita-toolchain) by the VitaSDK contributors (MIT): the layout of the
+  Vita's program files (`src/self.h`, `src/sce-elf-defs.h`), read as documentation; no code from it is used.
+
 ### Hitachi SuperH: SH-4 and SH-2 (in development, `tools/superh/`, `runtime/superh/`)
 
 The SuperH front end (for the Dreamcast's SH-4 and the Saturn's SH-2) is written for RecompArch; no emulator code is in it.
@@ -463,6 +482,20 @@ written for RecompArch; it isn't in a release.
 | `runtime/retro_sega/sega_console.c` | `libblastem.c`, `util.c`, `config.c` | derived: pictures, sound, the save file's layout, small helpers, the reader of its lists |
 | `runtime/retro_sega/sega_left_out.c`, `left_out/` | the headers of its Sega CD, 32X, Pico, Copera and other parts | empty stand-ins for functions this build leaves out |
 | `tools/sega_test/expected.inc` | run, not copied | the numbers the test program gets on BlastEm with its own processors |
+
+### MOS 6502 and NES cartridges (in development, `tools/m6502/`, `runtime/m6502/`, `tools/nes/`, `runtime/nes/`)
+
+Written for RecompArch like the 68000 and the Z80, without code from an emulator; only `recomparch_m6502_test` and
+`recomparch_nes_test` use it yet. What the instructions do follows MOS's programming manual; the order of the bus accesses,
+the moment interrupts are noticed, the opcodes the manual leaves out, the `.nes` file formats and the cartridge
+boards follow the descriptions in the [NESdev wiki](https://www.nesdev.org/wiki/), the work of its community, which also keeps the
+[Visual6502](http://visual6502.org/) project's notes on interrupts. That a taken branch makes an NMI wait too was
+seen on an Atari 800XL by HiassofT
+([AtariAge forum](https://forums.atariage.com/topic/168550-a-taken-branch-before-nmi-delays-nmi-execution-by-one-full-instruction/)).
+What SHA, SHX, SHY and TAS store when the console has just stopped the processor (`_store_with_high` in
+`tools/m6502/semantics.py`) was learned from [MesenCE](https://github.com/nesdev-org/MesenCE)'s `Core/NES/NesCpu.h` (b21adf2,
+GPL-3.0-or-later); so was its other way with an NMI at a branch, a build switch for comparisons with it. Checked with
+[SingleStepTests/65x02](https://github.com/SingleStepTests/65x02) (MIT), which isn't part of the repository.
 
 ### NEC V810 (in development, `tools/v810/`, `runtime/v810/`)
 
