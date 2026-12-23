@@ -310,6 +310,13 @@ routine (Copyright (c) 2005, GPL-2.0-or-later, used under GPL-3.0-or-later; comp
 [Moira](https://github.com/dirkwhoffmann/Moira) 990e3d57, `Tests/ThirdParty/UAE/src/newcpu_common.cpp`). The count of legal opcodes was
 compared with [Musashi](https://github.com/kstenerud/Musashi) by Karl Stenerud (MIT). The tests and Musashi aren't part of the repository.
 
+### NEC V30MZ (in development, `tools/v30mz/`, `runtime/v30mz/`)
+
+The WonderSwan's processor follows [MesenCE](https://github.com/nesdev-org/MesenCE) (Copyright (C) 2014-2026 Sour, 2026
+contributors, GPL-3.0-or-later), commit b21adf2: `Core/WS/WsCpu.cpp` for what each instruction does, the flags the manual
+leaves open, the order of accesses and the clocks, `Core/WS/WsCpuPrefetch.cpp` for the bytes fetched ahead. It is written
+anew as a description that both an interpreter and a recompiler are made from. Nothing in a release uses it yet. It is
+compared with MesenCE, and with [SingleStepTests/v20](https://github.com/SingleStepTests/v20) (MIT), outside the repository.
 ## Game patches (recipes)
 
 - **[Slippi](https://slippi.gg)**: Melee's game options are Slippi's Gecko codes, from
