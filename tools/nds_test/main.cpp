@@ -18,6 +18,7 @@
 #include <iterator>
 #include <memory>
 #include <mutex>
+#include <random>
 #include <string>
 #include <thread>
 #include <utility>
@@ -745,13 +746,70 @@ static void Family(const fs::path& folder)
     s_host = nullptr;   // (the games are left as they are: a family has no close, the program ends)
 }
 
+// A folder of this run's own under `base`: a new name each time, made with create_directory, which
+// fails when the name is taken, so two runs at once (two test jobs, two checkouts) never share one.
+// Empty when none could be made. `name` gives the name to try at each attempt (the test hands in its own).
+static std::string RandomRunName(int)
+{
+    static std::atomic<uint32_t> s_count{ 0 };
+    std::random_device random;
+    char name[64];
+    std::snprintf(name, sizeof(name), "recomparch_nds_test-%08x%08x-%u", (uint32_t)random(), (uint32_t)std::chrono::steady_clock::now().time_since_epoch().count(),
+                  (uint32_t)s_count.fetch_add(1));
+    return name;
+}
+
+static fs::path NewRunFolder(const fs::path& base, const std::function<std::string(int)>& name = RandomRunName)
+{
+    std::error_code ec;
+    fs::create_directories(base, ec);
+    for (int attempt = 0; attempt < 100; attempt++)
+    {
+        const fs::path p = base / name(attempt);
+        if (fs::create_directory(p, ec) && !ec) return p;   // (false, and no folder of ours, when anything stands there)
+    }
+    return {};
+}
+
+// the run folders: each call a new one, also from several threads at once; a taken name is never handed out
+static void RunFolders(const fs::path& base)
+{
+    std::vector<fs::path> made(16);
+    std::vector<std::thread> threads;
+    for (size_t i = 0; i < made.size(); i++) threads.emplace_back([&, i] { made[i] = NewRunFolder(base); });
+    for (auto& t : threads) t.join();
+    std::vector<fs::path> sorted = made;
+    std::sort(sorted.begin(), sorted.end());
+    CHECK(std::adjacent_find(sorted.begin(), sorted.end()) == sorted.end(), "two runs got the same folder");
+    for (const auto& p : made) CHECK(!p.empty() && fs::is_directory(p) && fs::is_empty(p) && p.parent_path() == base, "run folder \"%s\"", p.string().c_str());
+    std::error_code ec;
+    for (const auto& p : made) fs::remove(p, ec);
+
+    // names already taken by a folder (another run's) and by a file are passed over, the next free one is used
+    const fs::path own = NewRunFolder(base);
+    CHECK(!own.empty(), "a folder to try names in");
+    if (own.empty()) return;
+    fs::create_directory(own / "taken", ec);
+    std::ofstream(own / "takenfile") << "x";
+    const auto names = [](int attempt) { return attempt == 0 ? std::string("taken") : attempt == 1 ? std::string("takenfile") : "free" + std::to_string(attempt); };
+    const fs::path got = NewRunFolder(own, names);
+    CHECK(got == own / "free2" && fs::is_directory(own / "taken") && fs::is_regular_file(own / "takenfile"), "taken names: got \"%s\"", got.string().c_str());
+    CHECK(NewRunFolder(own, [](int) { return std::string("taken"); }).empty(), "a name that stays taken gives no folder");
+    fs::remove_all(own, ec);   // (only what this part made)
+}
+
 int main(int argc, char** argv)
 {
-    const fs::path folder = (argc > 1 ? fs::path(argv[1]) : fs::temp_directory_path()) / "recomparch_nds_test";
+    const fs::path base = argc > 1 ? fs::path(argv[1]) : fs::temp_directory_path();
+    const fs::path folder = NewRunFolder(base);
+    if (folder.empty())
+    {
+        std::printf("no folder of its own could be made in \"%s\"\n", base.string().c_str());
+        return 1;
+    }
     std::error_code ec;
-    fs::create_directories(folder, ec);
-    for (const char* n : { "game.nds", "ZRAE.sav", "ZRAE.sav.new", "ZRAE.sav.notes" }) fs::remove(folder / n, ec);
     const std::pair<const char*, std::function<void()>> parts[] = {
+        { "run folders", [&] { RunFolders(base); } },
         { "answers", Answers }, { "pictures", Pictures }, { "buttons and touch", ButtonsAndTouch }, { "sound", SoundTone },
         { "same every time", SameEveryTime }, { "saves", Saves }, { "save chip", SaveChip }, { "save sizes", SaveSizes }, { "bad files", BadFiles },
         { "family", [&] { Family(folder); } },
@@ -765,7 +823,9 @@ int main(int argc, char** argv)
                     std::chrono::duration<double>(std::chrono::steady_clock::now() - t).count());
         std::fflush(stdout);
     }
-    for (const char* n : { "game.nds", "ZRAE.sav", "ZRAE.sav.notes" }) fs::remove(folder / n, ec);
+    // this run's folder goes when all is right; after a failure it stays for a look and is named
+    if (!s_failed) fs::remove_all(folder, ec);
+    else std::printf("files of this run: %s\n", folder.string().c_str());
     std::printf("%d checks, %d failed\n", s_checks, s_failed);
     return s_failed ? 1 : 0;
 }
