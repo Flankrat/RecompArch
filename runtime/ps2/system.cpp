@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
+// Written for RecompArch. See system.h.
 //
 // The system calls by number, as programs built with the freely licensed PS2SDK make them.
-#include "test_kernel.h"
+#include "system.h"
 
 #include <algorithm>
 #include <cstdio>
@@ -12,9 +13,12 @@
 
 using namespace ee;
 
+namespace ps2
+{
 namespace
 {
-constexpr uint32_t END_PC = 0x80000200, EXIT_STUB = 0x80000100, KERNEL_STACK = 0x8007FF00;
+// (IDLE_PC: where the processor "is" while no thread can run: nothing lies there, and compiled code notices that it isn't its thread's place)
+constexpr uint32_t END_PC = 0x80000200, IDLE_PC = 0x80000300, EXIT_STUB = 0x80000100, KERNEL_STACK = 0x8007FF00;
 std::string Hex(uint32_t v)
 {
     char t[16];
@@ -25,7 +29,7 @@ std::string Hex(uint32_t v)
 uint32_t VuAt(uint32_t p) { return p & ((p & 0x8000) ? 0xFFFF : 0x4FFF); }
 } // namespace
 
-TestMachine::TestMachine() : ram_(RAM_SIZE), scratch_(SCRATCH_SIZE), hardware_(0x10000), vu_memory_(0x10000)
+System::System() : ram_(RAM_SIZE), scratch_(SCRATCH_SIZE), hardware_(0x10000), vu_memory_(0x10000)
 {
     // unit 0's program and data, unit 1's program and data, as they lie at 0x11000000
     vu::Reset(vu_[0], 0, &vu_memory_[0x4000], &vu_memory_[0]);
@@ -52,16 +56,16 @@ TestMachine::TestMachine() : ram_(RAM_SIZE), scratch_(SCRATCH_SIZE), hardware_(0
     };
     io.print = [this](std::string_view t) { output += t; };
 }
-uint8_t* TestMachine::Place(uint32_t address, uint32_t size)
+uint8_t* System::Place(uint32_t address, uint32_t size)
 {
     uint8_t* const p = Plain(s_, address);
     if (p >= ram_.data() && p < ram_.data() + RAM_SIZE)
         return size <= (size_t)(ram_.data() + RAM_SIZE - p) ? p : nullptr;
     return p && size <= (size_t)(scratch_.data() + SCRATCH_SIZE - p) ? p : nullptr;
 }
-TestMachine::~TestMachine() { mips_code_free(&s_); }
+System::~System() { mips_code_free(&s_); }
 
-void TestMachine::Fail(const std::string& why)
+void System::Fail(const std::string& why)
 {
     if (problem.empty())
         problem = why + " (at " + Hex(s_.pc) + ", called from " + Hex(s_.r[31].w[0]) + ")";
@@ -69,9 +73,9 @@ void TestMachine::Fail(const std::string& why)
     s_.limit = 0;
 }
 
-void TestMachine::ReadHardware(void* user, uint32_t address, void* out, uint32_t size)
+void System::ReadHardware(void* user, uint32_t address, void* out, uint32_t size)
 {
-    auto& m = *(TestMachine*)user;
+    auto& m = *(System*)user;
     const uint32_t p = address & 0x1FFFFFFF;
     CatchUp(user);
     if (hw::Read(m.hw_, p, out, size))
@@ -82,9 +86,9 @@ void TestMachine::ReadHardware(void* user, uint32_t address, void* out, uint32_t
     if (p >= 0x11000000 && p < 0x11010000)
         std::memcpy(out, &m.vu_memory_[VuAt(p)], size);
 }
-void TestMachine::WriteHardware(void* user, uint32_t address, const void* in, uint32_t size)
+void System::WriteHardware(void* user, uint32_t address, const void* in, uint32_t size)
 {
-    auto& m = *(TestMachine*)user;
+    auto& m = *(System*)user;
     const uint32_t p = address & 0x1FFFFFFF;
     CatchUp(user);
     if (hw::Write(m.hw_, p, in, size))
@@ -111,36 +115,53 @@ void TestMachine::WriteHardware(void* user, uint32_t address, const void* in, ui
             vu::Upload(m.vu_[at >> 15], at & 0x3FFF, in, size);
     }
 }
-void TestMachine::Unbuilt(vu::Machine& m, uint32_t start)
+void System::Unbuilt(vu::Machine& m, uint32_t start)
 {
-    auto& t = *(TestMachine*)m.user;
+    auto& t = *(System*)m.user;
     t.vu_started.insert({{&m == &t.vu_[1], start}, std::vector<uint8_t>(m.code, m.code + m.code_mask + 1)});
 }
 
-bool TestMachine::Run(const ps2::Program& program, const MipsPiece* compiled, uint64_t max_instructions)
+bool System::Load(const ps2::Program& program, const MipsPiece* const* compiled, size_t pieces)
 {
     for (const auto& seg : program.segments)
         if (uint8_t* to = Plain(s_, seg.address))
             std::memcpy(to, seg.data.data(), seg.data.size());
     Put32(EXIT_STUB, 0x24030023); // li v1, ExitThread
     Put32(EXIT_STUB + 4, 0x0000000C);
-    if (compiled && (!mips_code_init(&s_) || !mips_code_add(&s_, compiled)))
+    if (pieces && !mips_code_init(&s_))
         return Fail("no memory for the compiled code's tables"), false;
-    max_ = (int64_t)max_instructions;
+    for (size_t n = 0; n < pieces; n++)
+        if (!mips_code_add(&s_, compiled[n]))
+            return Fail("no memory for the compiled code's tables"), false;
     threads_.push_back({});
     threads_[1].status = RUN;
     threads_[1].priority = threads_[1].initial_priority = 1;
     current_ = 1;
     s_.pc = program.entry;
-    Loop(END_PC);
+    return true;
+}
+bool System::RunPicture()
+{
+    Loop(END_PC, hw_.pictures + 1);
+    if (s_.pc == END_PC)
+        done_ = true;
+    return !done_;
+}
+bool System::Run(const ps2::Program& program, const MipsPiece* compiled, uint64_t max_instructions)
+{
+    max_ = (int64_t)max_instructions;
+    if (Load(program, &compiled, compiled ? 1 : 0))
+        Loop(END_PC);
     return problem.empty();
 }
 
-void TestMachine::Loop(uint32_t end_pc)
+void System::Loop(uint32_t end_pc, uint64_t until)
 {
-    while (!done_ && s_.pc != end_pc)
+    while (!done_ && s_.pc != end_pc && hw_.pictures < until)
     {
-        if (const MipsFn fn = s_.code ? mips_code_find(&s_, s_.pc) : nullptr)
+        if (s_.pc == IDLE_PC)
+            Idle();
+        else if (const MipsFn fn = s_.code ? mips_code_find(&s_, s_.pc) : nullptr)
         {
             s_.limit = std::min(s_.cycles + 100000, hw::Next(hw_));
             fn(&s_);
@@ -167,7 +188,7 @@ void TestMachine::Loop(uint32_t end_pc)
     }
 }
 
-TestMachine::Context TestMachine::Save() const
+System::Context System::Save() const
 {
     Context c;
     std::memcpy(c.r, s_.r, sizeof c.r);
@@ -175,13 +196,13 @@ TestMachine::Context TestMachine::Save() const
     c.hi = s_.hi, c.lo = s_.lo, c.sa = s_.sa, c.acc = s_.acc, c.fcr31 = s_.fcr31, c.pc = s_.pc, c.acc_over = s_.acc_over;
     return c;
 }
-void TestMachine::Restore(const Context& c)
+void System::Restore(const Context& c)
 {
     std::memcpy(s_.r, c.r, sizeof c.r);
     std::memcpy(s_.f, c.f, sizeof c.f);
     s_.hi = c.hi, s_.lo = c.lo, s_.sa = c.sa, s_.acc = c.acc, s_.fcr31 = c.fcr31, s_.pc = c.pc, s_.acc_over = c.acc_over;
 }
-uint32_t TestMachine::CallGuest(uint32_t func, uint32_t a0, uint32_t a1)
+uint32_t System::CallGuest(uint32_t func, uint32_t a0, uint32_t a1)
 {
     const Context before = Save();
     Set32(s_, 4, a0);
@@ -197,7 +218,7 @@ uint32_t TestMachine::CallGuest(uint32_t func, uint32_t a0, uint32_t a1)
 }
 
 // --- threads ---
-void TestMachine::MakeReady(uint32_t id)
+void System::MakeReady(uint32_t id)
 {
     Thread& t = threads_[id];
     t.wait_type = t.wait_id = 0;
@@ -209,65 +230,59 @@ void TestMachine::MakeReady(uint32_t id)
     t.status = READY;
     ready_[t.priority].push_back(id);
 }
-void TestMachine::Leave(uint32_t status)
+void System::Leave(uint32_t status)
 {
     if (!current_)
         return;
     threads_[current_].context = Save();
     threads_[current_].status = status;
     current_ = 0;
+    s_.pc = IDLE_PC; // (until Schedule puts another thread there)
+    idle_from_ = s_.cycles;
 }
-void TestMachine::Schedule()
+void System::Schedule()
 {
-    if (in_interrupt_)
+    if (in_interrupt_ || done_)
         return; // threads change places when the handler is through
-    while (!done_)
+    for (auto& [priority, queue] : ready_)
     {
-        for (auto& [priority, queue] : ready_)
-        {
-            if (queue.empty())
-                continue;
-            if (current_ && threads_[current_].priority <= priority)
-                return;
-            const uint32_t next = queue.front(), old = current_;
-            queue.pop_front();
-            if (old)
-            {
-                Leave(READY);
-                ready_[threads_[old].priority].push_front(old);
-            }
-            current_ = next;
-            threads_[next].status = RUN;
-            Restore(threads_[next].context);
-            return;
-        }
-        if (current_)
-            return;
-        if (std::none_of(threads_.begin(), threads_.end(), [](const Thread& t) { return t.status & (WAIT | SUSPEND); }))
-        {
-            done_ = true; // every thread has ended: so has the program
-            s_.limit = 0;
-            return;
-        }
-        if (!io.to_main.empty())
-        {
-            Interrupts();
+        if (queue.empty())
             continue;
-        }
-        if (!io.Waits() && std::none_of(handlers_.begin(), handlers_.end(), [this](const Handler& h) { return (h.dma ? hw_.d_stat >> 16 : hw_.i_mask) >> h.cause & 1; }))
-            return Fail("every thread waits and nothing is left that could wake one");
-        // The processor idles until an interrupt, or until the I/O side answers a call that had to wait (the sound's room).
-        for (const int64_t from = s_.cycles; !done_ && !current_ && io.to_main.empty() && !Answer();)
+        if (current_ && threads_[current_].priority <= priority)
+            return;
+        const uint32_t next = queue.front(), old = current_;
+        queue.pop_front();
+        if (old)
         {
-            s_.cycles = std::max(s_.cycles, hw::Next(hw_));
-            hw::Run(hw_, s_.cycles);
-            HalfPictures();
-            if (s_.cycles - from > 10 * hw::FIELD_CYCLES)
-                return Fail("every thread waits, and no interrupt wakes one");
+            Leave(READY);
+            ready_[threads_[old].priority].push_front(old);
         }
+        current_ = next;
+        threads_[next].status = RUN;
+        Restore(threads_[next].context);
+        return;
     }
+    // Nobody can run: Loop lets the time pass (Idle), unless every thread has ended: then so has the program.
+    if (!current_ && std::none_of(threads_.begin(), threads_.end(), [](const Thread& t) { return t.status & (WAIT | SUSPEND); }))
+        done_ = true, s_.limit = 0;
 }
-int32_t TestMachine::StartThread(uint32_t id, uint32_t arg)
+void System::Idle()
+{
+    // Until an interrupt, or until the I/O side answers a call that had to wait (the sound's room). One step: Loop does the rest.
+    if (!io.to_main.empty())
+        return Interrupts();
+    if (!io.Waits() && std::none_of(handlers_.begin(), handlers_.end(), [this](const Handler& h) { return (h.dma ? hw_.d_stat >> 16 : hw_.i_mask) >> h.cause & 1; }))
+        return Fail("every thread waits and nothing is left that could wake one");
+    if (Answer())
+    {
+        idle_from_ = s_.cycles;
+        return;
+    }
+    s_.cycles = std::max(s_.cycles, hw::Next(hw_));
+    if (s_.cycles - idle_from_ > 10 * hw::FIELD_CYCLES)
+        Fail("every thread waits, and no interrupt wakes one");
+}
+int32_t System::StartThread(uint32_t id, uint32_t arg)
 {
     if (id == 0 || id >= threads_.size() || threads_[id].status != DORMANT)
         return -1;
@@ -283,7 +298,7 @@ int32_t TestMachine::StartThread(uint32_t id, uint32_t arg)
     MakeReady(id);
     return (int32_t)id;
 }
-int32_t TestMachine::EndThread(uint32_t id)
+int32_t System::EndThread(uint32_t id)
 {
     if (id == 0 || id >= threads_.size() || !threads_[id].status || threads_[id].status == DORMANT)
         return -1;
@@ -299,7 +314,7 @@ int32_t TestMachine::EndThread(uint32_t id)
     t.wait_type = t.wait_id = 0;
     return (int32_t)id;
 }
-int32_t TestMachine::Wakeup(uint32_t id)
+int32_t System::Wakeup(uint32_t id)
 {
     if (id == 0 || id >= threads_.size() || !threads_[id].status || threads_[id].status == DORMANT)
         return -1;
@@ -309,7 +324,7 @@ int32_t TestMachine::Wakeup(uint32_t id)
         threads_[id].wakeups++;
     return (int32_t)id;
 }
-void TestMachine::Signal(uint32_t id)
+void System::Signal(uint32_t id)
 {
     Semaphore& s = semas_[id];
     if (s.waiting.empty())
@@ -323,16 +338,16 @@ void TestMachine::Signal(uint32_t id)
     MakeReady(t);
 }
 
-void TestMachine::Trapped(State& s, Trap what, uint32_t word)
+void System::Trapped(State& s, Trap what, uint32_t word)
 {
-    auto& m = *(TestMachine*)s.user;
+    auto& m = *(System*)s.user;
     if (what == Trap::Syscall)
         return m.Syscall(s.r[3].sw[0]);
     const OpInfo* op = Decode(word);
     m.Fail(std::string(what == Trap::Unimplemented ? "can't run " : "trap: ") + (op ? op->name : "") + " " + Hex(word));
 }
 
-void TestMachine::Syscall(int32_t number)
+void System::Syscall(int32_t number)
 {
     // A negative number is the same call made from an interrupt handler.
     const uint32_t n = (uint32_t)(number < 0 ? -number : number) & 0xFF;
@@ -613,14 +628,14 @@ void TestMachine::Syscall(int32_t number)
 }
 
 // --- interrupts of the hardware ---
-void TestMachine::CallHandlers(bool dma, uint32_t cause)
+void System::CallHandlers(bool dma, uint32_t cause)
 {
     const std::vector<Handler> all = handlers_; // (a handler may take itself off the list)
     for (const Handler& h : all)
         if (!done_ && h.dma == dma && h.cause == cause && (int32_t)CallGuest(h.func, cause, h.arg) < 0)
             break;
 }
-bool TestMachine::Answer()
+bool System::Answer()
 {
     if (in_interrupt_)
         return false;
@@ -635,20 +650,18 @@ bool TestMachine::Answer()
         hw_.d_stat &= ~(1u << channel), CallHandlers(true, (uint32_t)channel);
     in_interrupt_ = false;
     if (current_)
-    {
         threads_[current_].status = RUN;
-        Schedule();
-    }
+    Schedule();
     return true;
 }
 
 // --- the I/O processor's side (runtime/ps2/iop.h) ---
-void TestMachine::HalfPictures()
+void System::HalfPictures()
 {
     for (; pictures_ < hw_.pictures; pictures_++)
         io.HalfPicture();
 }
-void TestMachine::SifTransfer(uint32_t list, uint32_t count)
+void System::SifTransfer(uint32_t list, uint32_t count)
 {
     for (uint32_t k = 0; k < count; k++)
     {
@@ -658,7 +671,7 @@ void TestMachine::SifTransfer(uint32_t list, uint32_t count)
             return Fail("a transfer to the I/O processor leaves memory");
     }
 }
-void TestMachine::Interrupts()
+void System::Interrupts()
 {
     if (in_interrupt_)
         return;
@@ -681,8 +694,7 @@ void TestMachine::Interrupts()
     }
     in_interrupt_ = false;
     if (current_)
-    {
         threads_[current_].status = RUN; // (a thread that had suspended itself is an ordinary one again)
-        Schedule();
-    }
+    Schedule();
 }
+} // namespace ps2
