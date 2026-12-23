@@ -20,7 +20,7 @@ s->pend_reg / pend_val and the dispatcher sorts it out.
 """
 import bisect
 
-from .flow import RELOC_FIELD
+from .flow import RELOC_FIELD, goes_always
 from .semantics import hexu
 
 RELOC_LETTER = {'hi': 'h', 'lo': 'l', '16': 'l', '26': 'j', '32': 'w'}
@@ -163,7 +163,7 @@ class BlockWriter:
             return []
         n, new, lines = 0, self.over_new, []
         for a, names in self.fw.may_overlap(addr):
-            if not new and (a == addr or a % 16 == 0):
+            if not new and a is not None and (a == addr or a % 16 == 0):
                 lines.append((n, self.fw.at(a)))
             n += not new
             named = not new and names >> self.over & 1
@@ -337,19 +337,31 @@ class FunctionWriter:
     def fn_name(self, start):
         return f'mips_{self.name}_{start:08X}'
 
-    def may_overlap(self, addr):
+    def may_overlap(self, addr, most=8):
         """[(address, the registers it names)]: the instructions from addr on that a load made before them may overlap, as long as
-        they don't name its register: up to the first where time can be seen, or a jump's slot, eight at most."""
-        out, slot = [], False
-        for a in range(addr, addr + 4 * 8, 4):
+        they don't name its register: up to the first where time can be seen, `most` at most. Beyond a jump the address is None (its
+        block looks after the instruction cache itself: a missing line ends the overlap); where a branch may go either way, what
+        either way names."""
+        out, jump = [], None
+        for a in range(addr, addr + 4 * most, 4):
             insn = self.prog.insn(a)
             if insn is None:
-                break
+                return out
             out.append((a, insn.reads | insn.writes | insn.delayed))
-            if slot or _shows_time(insn):
+            if _shows_time(insn):
+                return out
+            if jump is not None:
                 break
-            slot = insn.has_slot
-        return out
+            jump = insn if insn.has_slot else None
+        else:
+            return out
+        if jump.target is None or jump.likely:
+            return out
+        ways = [jump.target] if jump.flow != 'branch' or goes_always(jump) else [jump.target, a + 4]
+        if any(w in self.prog.imports for w in ways):
+            return out
+        after = [[names for _, names in self.may_overlap(w, most - len(out))] for w in ways]
+        return out + [(None, either[0] | either[-1]) for either in zip(*after)]
 
     def _entry(self, b, returns):
         """One line of the switch a function is entered through. Where a return or a pointer may lead, a load can still be on its
@@ -359,8 +371,9 @@ class FunctionWriter:
         if not named:
             return f'    case {hexu(b.start)}: {go}'
         masks = ', '.join(hexu(m & 0xFFFFFFFF) for _, m in named)
+        here = sum(a is not None for a, _ in named)
         return (f'    case {hexu(b.start)}: if (over) {{ static const uint32_t named[] = {{ {masks} }}; '
-                f'MIPS_OVERLAP_HERE(s, over, {self.at(b.start)}, named, {len(named)}); }} {go}')
+                f'MIPS_OVERLAP_HERE(s, over, {self.at(b.start)}, named, {here}, {len(named)}); }} {go}')
 
     def text(self, function):
         self.function, self.fallen = function, set()

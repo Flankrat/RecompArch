@@ -112,12 +112,13 @@ typedef void (*MipsFn)(MipsState*);
  *   MIPS_OVERLAP_LEFT(s, reg, fresh)  the code goes on where only the run knows, while register reg's load is on its way (fresh: the
  *                               load was the last instruction, so the next one doesn't count)
  *   MIPS_OVERLAP_TAKE(s)        at a function's entry: what MIPS_OVERLAP_LEFT kept, 0 if nothing; it is used up by this
- *   MIPS_OVERLAP_HERE(s, over, addr, named, n)  that load meets the n instructions at addr; named: the registers each one names
+ *   MIPS_OVERLAP_HERE(s, over, addr, named, here, n)  that load meets n instructions, `here` of them at addr, the others beyond a
+ *                               jump; named: the registers each one names
  *   MIPS_OVERLAP_END(s)         something needed the last load's register: nothing more overlaps it
  *   MIPS_MULT_BUSY(s, a, left)  a multiplication by a begins; MULTU, DIV the same. MIPS_HILO_WAIT: its result is wanted
  *   MIPS_CACHE_LINE(s, addr)    instructions from addr on to the end of its 16 bytes are about to run; _AFTER_LOAD: a load just has.
  *                               MIPS_IS_CACHED: whether the one at addr is in the cache
- *   MIPS_LD32_COP2(s, a, left)  a word that goes to the geometry coprocessor */
+ *   MIPS_LD32_COP2(s, a, left)  a word that goes to the geometry coprocessor. MIPS_COP2_WAIT: before it, that must have done its command */
 #ifndef MIPS_LOAD_ALONE
 #define MIPS_LOAD_ALONE(s, a) ((void)0)
 #endif
@@ -127,7 +128,7 @@ typedef void (*MipsFn)(MipsState*);
 #define MIPS_OVERLAP_END(s) ((void)0)
 #define MIPS_OVERLAP_LEFT(s, reg, fresh) ((void)0)
 #define MIPS_OVERLAP_TAKE(s) 0u
-#define MIPS_OVERLAP_HERE(s, over, addr, named, n) ((void)(named))
+#define MIPS_OVERLAP_HERE(s, over, addr, named, here, n) ((void)(named))
 #endif
 #ifndef MIPS_HILO_WAIT
 #define MIPS_HILO_WAIT(s, left) ((void)0)
@@ -142,6 +143,7 @@ typedef void (*MipsFn)(MipsState*);
 #endif
 #ifndef MIPS_LD32_COP2
 #define MIPS_LD32_COP2(s, a, left) MIPS_LD32(s, a, left)
+#define MIPS_COP2_WAIT(s, left) ((void)0)
 #endif
 
 /* 1: halfword and word accesses check their alignment (every console with the R3000A) */

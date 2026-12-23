@@ -30,6 +30,7 @@ typedef struct Ps1Bus
     void (*gte_write)(MipsState*, unsigned reg, uint32_t value, int left);
     void (*gte_run)(MipsState*, uint32_t command, int left);
     void (*cache_fill)(MipsState*, uint32_t addr); /* an instruction that isn't in the cache: from there to the line's end */
+    void (*gte_wait)(MipsState*, int left); /* until the geometry coprocessor has done its command */
 } Ps1Bus;
 
 struct MipsState
@@ -145,8 +146,8 @@ static inline uint32_t ps1_overlap_take(MipsState* s)
 }
 #define MIPS_OVERLAP_LEFT(s, reg, fresh) ps1_overlap_left(s, reg, fresh)
 #define MIPS_OVERLAP_TAKE(s) ps1_overlap_take(s)
-#define MIPS_OVERLAP_HERE(s, over, addr, named, n) ps1_overlap_here(s, over, addr, named, n)
-/* a word for the geometry coprocessor is there a cycle earlier, and nothing overlaps it */
+#define MIPS_OVERLAP_HERE(s, over, addr, named, here, n) ps1_overlap_here(s, over, addr, named, here, n)
+/* a word for the geometry coprocessor: there a cycle earlier than others, and nothing overlaps it */
 static inline uint32_t ps1_ld32_cop2(MipsState* s, uint32_t a, int left)
 {
     const uint32_t v = ps1_ld32(s, a, left);
@@ -155,6 +156,7 @@ static inline uint32_t ps1_ld32_cop2(MipsState* s, uint32_t a, int left)
     return v;
 }
 #define MIPS_LD32_COP2(s, a, left) ps1_ld32_cop2(s, a, left)
+#define MIPS_COP2_WAIT(s, left) (s)->bus->gte_wait(s, left)
 
 /* The multiplier works by itself; its time depends on how many bits the first number has. */
 static inline void ps1_mult_busy(MipsState* s, uint32_t bits, int left)
@@ -177,7 +179,7 @@ static inline void ps1_hilo_wait(MipsState* s, int left)
 /* 1024 words of instructions, four to a line; a miss reads from the word that is wanted to the line's end */
 #define MIPS_IS_CACHED(s, a) ((s)->cache[((a) & 0xFFCu) >> 1] == (a))
 /* (as emit.py's _overlap_ahead counts for an address it knows) */
-static inline void ps1_overlap_here(MipsState* s, uint32_t over, uint32_t addr, const uint32_t* named, int count)
+static inline void ps1_overlap_here(MipsState* s, uint32_t over, uint32_t addr, const uint32_t* named, int here, int count)
 {
     int32_t n = 0;
     int i, fresh = over >> 7 & 1;
@@ -185,7 +187,7 @@ static inline void ps1_overlap_here(MipsState* s, uint32_t over, uint32_t addr, 
     {
         const uint32_t a = addr + 4 * (uint32_t)i;
         if (fresh) continue;
-        if ((i == 0 || !(a & 15)) && !MIPS_IS_CACHED(s, a)) break;
+        if (i < here && (i == 0 || !(a & 15)) && !MIPS_IS_CACHED(s, a)) break;
         n++;
         if (named[i] >> (over & 31) & 1) break;
     }

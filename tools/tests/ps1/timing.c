@@ -45,12 +45,18 @@ KERNEL(mid_read, READ_CALLED("mid_leaf", "mid_leaf: lhu $2, 0($5)\njr $31\nnop\n
 /* what follows names the register: at once, and as the second instruction */
 KERNEL(used_read, READ_CALLED("used_leaf", "used_leaf: lhu $2, 0($5)\njr $31\nnop\n", "addu $3, $2, $2\n"))
 KERNEL(second_read, READ_CALLED("second_leaf", "second_leaf: lhu $2, 0($5)\njr $31\nnop\n", "nop\naddu $3, $2, $2\n"))
-/* The same from main memory, and a function that loads in the slot of its return. (Four instructions more after the call: what would overlap
- * the load beyond the first jump there isn't counted by compiled code.) */
+/* The same from main memory, and a function that loads in the slot of its return: once with room after the call, once so that the
+ * overlap goes on beyond the loop's jump */
 KERNEL(memory_read, READ_CALLED("memory_leaf", "memory_leaf: lw $2, 0($5)\njr $31\nnop\n", TIMES4("nop\n")))
+KERNEL(memory_beyond, READ_CALLED("beyond_leaf", "beyond_leaf: lw $2, 0($5)\njr $31\nnop\n", ""))
 KERNEL(late, READ_CALLED("late_leaf", "late_leaf: jr $31\nlw $2, 0($5)\n", TIMES4("nop\n")))
+KERNEL(late_beyond, READ_CALLED("late_leaf_2", "late_leaf_2: jr $31\nlw $2, 0($5)\n", ""))
+/* a load just before short blocks with branches, taken and not; the register is named beyond them */
+KERNEL(branches, LOOP("lw $2, 0($5)\nbeqz $0, 2f\nnop\nnop\n2: bnez $0, 3f\nnop\naddu $3, $2, $2\n3:\n"))
 /* a function called through a pointer while an answer is on its way */
 KERNEL(pointer_read, "move $9, $31\nla $8, pointer_leaf\n1: lhu $2, 0($5)\njalr $8\nnop\naddiu $4, $4, -1\nbnez $4, 1b\nnop\njr $9\nnop\n.p2align 4\npointer_leaf: addiu $3, $3, 1\naddiu $3, $3, 1\njr $31\nnop\n")
+/* two words for the geometry chip (lwc2 $0, $1) while it is still busy with a command (RTPS) */
+KERNEL(vertices, LOOP(".word 0xC8A00000\n.word 0xC8A10004\nnop\nnop\n.word 0x4A180001\n"))
 /* the C compiler's own mixture */
 static u32 mixture(u32 turns, u32 a, u32 b)
 {
@@ -89,6 +95,8 @@ int main(void)
     put(time(list_clear, 100, (u32)&list[199], 0));
     put(time(edge_read, 100, 0x1F801100, 0)); put(time(mid_read, 100, 0x1F801100, 0)); put(time(used_read, 100, 0x1F801100, 0)); put(time(second_read, 100, 0x1F801100, 0));
     put(time(pointer_read, 100, 0x1F801100, 0)); put(time(late, 100, 0x1F801100, 0)); put(time(late, 100, (u32)memory, 0)); put(time(memory_read, 100, (u32)memory, 0));
+    put(time(memory_beyond, 100, (u32)memory, 0)); put(time(late_beyond, 100, 0x1F801100, 0));
+    put(time(branches, 100, (u32)memory, 0)); put(time(branches, 100, 0x1F801100, 0)); put(time(vertices, 1000, (u32)memory, 0));
     /* the divider goes on during a call: its answer is there afterwards (37 cycles, were it to stand still) */
     put(time(calls_quotient, 200, 0, 0) - time(calls_div, 200, 0, 0) < 200 * 12);
     end();

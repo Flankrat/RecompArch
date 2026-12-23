@@ -93,6 +93,7 @@ static void ps1_cache_fill(MipsState* s, uint32_t a)
 {
     uint32_t i;
     s->load_wait = 0;
+    s->ahead = 0;
     if (a >= 0xA0000000u || !(BIU & 0x800)) { s->cycles += 4 * (4 - (a >> 2 & 3)); return; } /* (no cache: every instruction) */
     for (i = 0; i < 4; i++) ICache[((a & 0xFF0) >> 2) + i].TV = (a & ~15u) | i << 2 | 0x2;
     s->cycles += 3;
@@ -103,7 +104,7 @@ static void ps1_cache_fill(MipsState* s, uint32_t a)
         s->cycles++;
     }
 }
-static const Ps1Bus ps1_bus = { ps1_load, ps1_store, ps1_code_written, ps1_gte_read, ps1_gte_write, ps1_gte_run, ps1_cache_fill };
+static const Ps1Bus ps1_bus = { ps1_load, ps1_store, ps1_code_written, ps1_gte_read, ps1_gte_write, ps1_gte_run, ps1_cache_fill, ps1_gte_wait };
 
 int ps1_join_init(Ps1System system)
 {
