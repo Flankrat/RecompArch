@@ -1,6 +1,11 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 cmake_minimum_required(VERSION 3.21)   # presets version 3 (CMakePresets.json) need 3.21
 
+# macOS: the oldest version the program runs on (what the pinned LLVM's own programs need, and
+# tools/build_game_dll.py MACOS_MIN for the games' code: keep them equal). Before project(),
+# which hands it to the compiler. Ignored on other systems.
+set(CMAKE_OSX_DEPLOYMENT_TARGET "14.0" CACHE STRING "Oldest macOS the program runs on")
+
 # Build with the presets in CMakePresets.json: clang-cl + Ninja on Windows, clang + Ninja on
 # Linux (clang only: Microsoft's cl is not supported). The runtime keeps its platform code in
 # runtime/platform/. Linux: SDL3, dxvk-native (Direct3D 11 over Vulkan), vkd3d-shader
@@ -13,6 +18,27 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
     set(LINUX ON)
     # C is needed by several of the bundled libraries
     enable_language(C)
+endif()
+# macOS on Apple silicon (docs/macos.md): the Linux build's desktop side (SDL3, runtime/platform/
+# linux) with the Android build's ARM64 rules and its only renderer, Vulkan, which runs on Apple's
+# Metal through MoltenVK. No Direct3D (dxvk needs geometry shaders, which Metal doesn't have): the
+# hub's window is drawn with SDL's renderer (runtime/ui/ui_gfx.h). Experimental.
+if(CMAKE_SYSTEM_NAME STREQUAL "Darwin")
+    set(MACOS ON)
+    enable_language(C)
+    if(NOT CMAKE_SYSTEM_PROCESSOR STREQUAL "arm64")
+        message(FATAL_ERROR "RecompArch for macOS builds for Apple silicon (arm64) only, not ${CMAKE_SYSTEM_PROCESSOR}")
+    endif()
+    # the same two rules as on Android, for the same reasons (below)
+    add_compile_options(-ffp-contract=off -fsigned-char)
+    link_libraries(iconv)   # (disc.cpp's file names; part of the C library on Linux)
+endif()
+# Linux: libstdc++ inside the programs, so they run on systems with an older one. (macOS has
+# libc++ as part of the system, and its linker refuses these.)
+if(LINUX)
+    set(RECOMP_STATIC_CXX -static-libstdc++ -static-libgcc)
+else()
+    set(RECOMP_STATIC_CXX "")
 endif()
 # Android (the NDK's toolchain file sets ANDROID; arm64-v8a): the game's core as a shared library
 # the Kotlin app (android/) loads, with the Vulkan renderer, AAudio, and the app's window and
@@ -289,7 +315,7 @@ message(STATUS "Games built in: ${GAME_NAMES} (program: ${APP_NAME})")
 # The program builds with clang only: clang-cl on Windows, clang on Linux. Microsoft's cl is
 # not supported (the game's code library is clang's too, and the runtime has clang-only code,
 # e.g. the host setjmp of a game's own task switch in runtime/cpu/ppc_context.h).
-if(NOT CMAKE_CXX_COMPILER_ID STREQUAL "Clang")
+if(NOT CMAKE_CXX_COMPILER_ID STREQUAL "Clang")   # (nor "AppleClang", Xcode's: another compiler)
     message(FATAL_ERROR "RecompArch builds with clang (clang-cl on Windows), not ${CMAKE_CXX_COMPILER_ID}: "
                         "use a preset of CMakePresets.json (windows-clang, linux-clang)")
 endif()
@@ -298,6 +324,9 @@ endif()
 # presets). The *-system presets take any clang: a different version may work, but only the
 # pin is tested; an older one is warned about here.
 file(STRINGS "${CMAKE_SOURCE_DIR}/tools/fetch_toolchain.py" _pin REGEX "^LLVM_VERSION = '[0-9.]+'")
+if(MACOS)   # (its own pin: tools/fetch_toolchain.py says why)
+    file(STRINGS "${CMAKE_SOURCE_DIR}/tools/fetch_toolchain.py" _pin REGEX "^LLVM_VERSION_MACOS = '[0-9.]+'")
+endif()
 string(REGEX MATCH "[0-9]+\\.[0-9]+\\.[0-9]+" RECOMP_PINNED_LLVM_VERSION "${_pin}")
 if(RECOMP_REQUIRE_PINNED_LLVM AND NOT CMAKE_CXX_COMPILER_VERSION VERSION_EQUAL RECOMP_PINNED_LLVM_VERSION)
     # a preset that uses the pin, on a build folder configured before with another clang (a
@@ -350,6 +379,14 @@ elseif(LINUX)
         URL https://github.com/Flankrat/nod/releases/download/${NOD_VERSION}/libnod-linux-x86_64.tar.gz
         URL_HASH SHA256=8243b6f7e17917cc6087c9f8571ca7da22f2509050c7e21837467100e2f5c6c0
         DOWNLOAD_EXTRACT_TIMESTAMP FALSE)
+elseif(MACOS)
+    # The fork's releases have no macOS package yet, and upstream's has the console keys built in,
+    # so it can't be used: the fork is built from its source first (docs/macos.md, .github/
+    # workflows/macos.yml) and its install folder given here.
+    set(RECOMP_NOD_MACOS "" CACHE PATH "libnod for macOS arm64, built from Flankrat/nod: its install folder (with lib/cmake/nod)")
+    if(NOT RECOMP_NOD_MACOS)
+        message(FATAL_ERROR "macOS: -DRECOMP_NOD_MACOS=<install folder of Flankrat/nod ${NOD_VERSION}> is needed (docs/macos.md)")
+    endif()
 endif()
 # Encrypted discs and programs with the player's own key files (runtime/install/player_key.h). Off:
 # the program asks for no keys and leaves its own decryption out; only games that aren't encrypted
@@ -362,8 +399,12 @@ endif()
 include(cmake/titles.cmake)
 include(cmake/pose.cmake)   # webcam body tracking: ONNX Runtime and the pose models (batch 14)
 set_source_files_properties(runtime/install/title_db.cpp PROPERTIES INCLUDE_DIRECTORIES ${CMAKE_BINARY_DIR}/install)
-if(WIN32 OR LINUX)
-    FetchContent_MakeAvailable(nod_prebuilt)
+if(WIN32 OR LINUX OR MACOS)
+    if(MACOS)
+        set(nod_prebuilt_SOURCE_DIR ${RECOMP_NOD_MACOS})
+    else()
+        FetchContent_MakeAvailable(nod_prebuilt)
+    endif()
     find_package(nod REQUIRED CONFIG PATHS ${nod_prebuilt_SOURCE_DIR} NO_DEFAULT_PATH NO_CMAKE_FIND_ROOT_PATH)
 
     add_library(recomp_installer STATIC runtime/install/install.cpp runtime/install/verify.cpp runtime/install/releases.cpp
@@ -537,7 +578,7 @@ if(WIN32 OR LINUX)
         target_compile_definitions(recomparch_ps2_test PRIVATE NOMINMAX _CRT_SECURE_NO_WARNINGS)
     else()
         target_compile_features(recomparch_ps2_test PRIVATE cxx_std_20)
-        target_link_options(recomparch_ps2_test PRIVATE -static-libstdc++ -static-libgcc)
+        target_link_options(recomparch_ps2_test PRIVATE ${RECOMP_STATIC_CXX})
         target_link_libraries(recomparch_ps2_test PRIVATE ${CMAKE_DL_LIBS})
         set_target_properties(recomparch_ps2_test PROPERTIES ENABLE_EXPORTS ON) # (compiled test programs call back into it)
     endif()
@@ -563,7 +604,7 @@ if(WIN32 OR LINUX)
         target_compile_definitions(recomparch_config_test PRIVATE _CRT_SECURE_NO_WARNINGS)
     else()
         target_compile_options(recomparch_config_test PRIVATE -include ${CMAKE_SOURCE_DIR}/runtime/platform/compat.h)
-        target_link_options(recomparch_config_test PRIVATE -static-libstdc++ -static-libgcc)
+        target_link_options(recomparch_config_test PRIVATE ${RECOMP_STATIC_CXX})
     endif()
     set_target_properties(recomparch_config_test PROPERTIES RUNTIME_OUTPUT_DIRECTORY ${RECOMP_OUT_DIR}
                                                   RUNTIME_OUTPUT_DIRECTORY_RELWITHDEBINFO ${RECOMP_OUT_DIR}
@@ -580,7 +621,7 @@ if(WIN32 OR LINUX)
         target_compile_definitions(recomparch_tas_test PRIVATE NOMINMAX WIN32_LEAN_AND_MEAN _CRT_SECURE_NO_WARNINGS)
     else()
         target_compile_options(recomparch_tas_test PRIVATE -include ${CMAKE_SOURCE_DIR}/runtime/platform/compat.h)
-        target_link_options(recomparch_tas_test PRIVATE -static-libstdc++ -static-libgcc)
+        target_link_options(recomparch_tas_test PRIVATE ${RECOMP_STATIC_CXX})
         target_link_libraries(recomparch_tas_test PRIVATE pthread)
     endif()
     set_target_properties(recomparch_tas_test PROPERTIES RUNTIME_OUTPUT_DIRECTORY ${RECOMP_OUT_DIR}
@@ -594,7 +635,7 @@ if(WIN32 OR LINUX)
     if(MSVC_FRONTEND)
         target_compile_options(recomparch_gecko_test PRIVATE /EHsc /utf-8 /std:c++latest)
     else()
-        target_link_options(recomparch_gecko_test PRIVATE -static-libstdc++ -static-libgcc)
+        target_link_options(recomparch_gecko_test PRIVATE ${RECOMP_STATIC_CXX})
     endif()
     set_target_properties(recomparch_gecko_test PROPERTIES RUNTIME_OUTPUT_DIRECTORY ${RECOMP_OUT_DIR}
                                                   RUNTIME_OUTPUT_DIRECTORY_RELWITHDEBINFO ${RECOMP_OUT_DIR}
@@ -608,7 +649,7 @@ if(WIN32 OR LINUX)
     if(MSVC_FRONTEND)
         target_compile_options(recomparch_saturn_test PRIVATE /EHsc /utf-8 /std:c++latest)
     else()
-        target_link_options(recomparch_saturn_test PRIVATE -static-libstdc++ -static-libgcc)
+        target_link_options(recomparch_saturn_test PRIVATE ${RECOMP_STATIC_CXX})
     endif()
     set_target_properties(recomparch_saturn_test PROPERTIES RUNTIME_OUTPUT_DIRECTORY ${RECOMP_OUT_DIR}
                                                   RUNTIME_OUTPUT_DIRECTORY_RELWITHDEBINFO ${RECOMP_OUT_DIR}
@@ -622,7 +663,7 @@ if(WIN32 OR LINUX)
     if(MSVC_FRONTEND)
         target_compile_options(recomparch_gci_test PRIVATE /EHsc /utf-8 /std:c++latest)
     else()
-        target_link_options(recomparch_gci_test PRIVATE -static-libstdc++ -static-libgcc)
+        target_link_options(recomparch_gci_test PRIVATE ${RECOMP_STATIC_CXX})
     endif()
     set_target_properties(recomparch_gci_test PROPERTIES RUNTIME_OUTPUT_DIRECTORY ${RECOMP_OUT_DIR}
                                                 RUNTIME_OUTPUT_DIRECTORY_RELWITHDEBINFO ${RECOMP_OUT_DIR}
@@ -643,7 +684,7 @@ if(WIN32 OR LINUX)
         target_compile_definitions(recomparch_nand_test PRIVATE NOMINMAX WIN32_LEAN_AND_MEAN _CRT_SECURE_NO_WARNINGS)
     else()
         target_compile_options(recomparch_nand_test PRIVATE -include ${CMAKE_SOURCE_DIR}/runtime/platform/compat.h)
-        target_link_options(recomparch_nand_test PRIVATE -static-libstdc++ -static-libgcc)
+        target_link_options(recomparch_nand_test PRIVATE ${RECOMP_STATIC_CXX})
     endif()
     set_target_properties(recomparch_nand_test PROPERTIES RUNTIME_OUTPUT_DIRECTORY ${RECOMP_OUT_DIR}
                                                  RUNTIME_OUTPUT_DIRECTORY_RELWITHDEBINFO ${RECOMP_OUT_DIR}
@@ -663,7 +704,7 @@ if(WIN32 OR LINUX)
         target_compile_definitions(recomparch_ios_test PRIVATE NOMINMAX WIN32_LEAN_AND_MEAN _CRT_SECURE_NO_WARNINGS)
     else()
         target_compile_options(recomparch_ios_test PRIVATE -include ${CMAKE_SOURCE_DIR}/runtime/platform/compat.h)
-        target_link_options(recomparch_ios_test PRIVATE -static-libstdc++ -static-libgcc)
+        target_link_options(recomparch_ios_test PRIVATE ${RECOMP_STATIC_CXX})
     endif()
     set_target_properties(recomparch_ios_test PROPERTIES RUNTIME_OUTPUT_DIRECTORY ${RECOMP_OUT_DIR}
                                                 RUNTIME_OUTPUT_DIRECTORY_RELWITHDEBINFO ${RECOMP_OUT_DIR}
@@ -686,7 +727,7 @@ if(WIN32 OR LINUX)
         target_compile_definitions(recomparch_kernel_test PRIVATE NOMINMAX WIN32_LEAN_AND_MEAN _CRT_SECURE_NO_WARNINGS)
     else()
         target_compile_options(recomparch_kernel_test PRIVATE -include ${CMAKE_SOURCE_DIR}/runtime/platform/compat.h)
-        target_link_options(recomparch_kernel_test PRIVATE -static-libstdc++ -static-libgcc)
+        target_link_options(recomparch_kernel_test PRIVATE ${RECOMP_STATIC_CXX})
     endif()
     set_target_properties(recomparch_kernel_test PROPERTIES RUNTIME_OUTPUT_DIRECTORY ${RECOMP_OUT_DIR}
                                                    RUNTIME_OUTPUT_DIRECTORY_RELWITHDEBINFO ${RECOMP_OUT_DIR}
@@ -718,7 +759,7 @@ if(WIN32 OR LINUX)
         # (SHELL: CMake drops the second of two equal options otherwise)
         target_compile_options(recomparch_cafe_test PRIVATE "SHELL:-include ${CMAKE_SOURCE_DIR}/runtime/platform/compat.h"
                                                             "SHELL:-include ${CMAKE_SOURCE_DIR}/runtime/cpu/host_fma.h")
-        target_link_options(recomparch_cafe_test PRIVATE -static-libstdc++ -static-libgcc)
+        target_link_options(recomparch_cafe_test PRIVATE ${RECOMP_STATIC_CXX})
     endif()
     set_target_properties(recomparch_cafe_test PROPERTIES RUNTIME_OUTPUT_DIRECTORY ${RECOMP_OUT_DIR}
                                                  RUNTIME_OUTPUT_DIRECTORY_RELWITHDEBINFO ${RECOMP_OUT_DIR}
@@ -737,7 +778,7 @@ if(WIN32 OR LINUX)
         target_compile_definitions(recomparch_hw_test PRIVATE NOMINMAX WIN32_LEAN_AND_MEAN _CRT_SECURE_NO_WARNINGS)
     else()
         target_compile_options(recomparch_hw_test PRIVATE -include ${CMAKE_SOURCE_DIR}/runtime/platform/compat.h)
-        target_link_options(recomparch_hw_test PRIVATE -static-libstdc++ -static-libgcc)
+        target_link_options(recomparch_hw_test PRIVATE ${RECOMP_STATIC_CXX})
     endif()
     set_target_properties(recomparch_hw_test PROPERTIES RUNTIME_OUTPUT_DIRECTORY ${RECOMP_OUT_DIR}
                                                RUNTIME_OUTPUT_DIRECTORY_RELWITHDEBINFO ${RECOMP_OUT_DIR}
@@ -754,7 +795,7 @@ if(WIN32 OR LINUX)
         target_compile_options(recomparch_n3ds_test PRIVATE /EHsc /utf-8 /std:c++latest)
         target_compile_definitions(recomparch_n3ds_test PRIVATE NOMINMAX WIN32_LEAN_AND_MEAN _CRT_SECURE_NO_WARNINGS)
     else()
-        target_link_options(recomparch_n3ds_test PRIVATE -static-libstdc++ -static-libgcc)
+        target_link_options(recomparch_n3ds_test PRIVATE ${RECOMP_STATIC_CXX})
     endif()
     set_target_properties(recomparch_n3ds_test PROPERTIES RUNTIME_OUTPUT_DIRECTORY ${RECOMP_OUT_DIR}
                                                  RUNTIME_OUTPUT_DIRECTORY_RELWITHDEBINFO ${RECOMP_OUT_DIR}
@@ -767,7 +808,7 @@ if(WIN32 OR LINUX)
         target_compile_options(recomparch_n3ds_unpack PRIVATE /EHsc /utf-8 /std:c++latest)
         target_compile_definitions(recomparch_n3ds_unpack PRIVATE NOMINMAX WIN32_LEAN_AND_MEAN _CRT_SECURE_NO_WARNINGS)
     else()
-        target_link_options(recomparch_n3ds_unpack PRIVATE -static-libstdc++ -static-libgcc)
+        target_link_options(recomparch_n3ds_unpack PRIVATE ${RECOMP_STATIC_CXX})
     endif()
     set_target_properties(recomparch_n3ds_unpack PROPERTIES RUNTIME_OUTPUT_DIRECTORY ${RECOMP_OUT_DIR}
                                                    RUNTIME_OUTPUT_DIRECTORY_RELWITHDEBINFO ${RECOMP_OUT_DIR}
@@ -781,7 +822,7 @@ if(WIN32 OR LINUX)
         target_compile_options(recomparch_steam_test PRIVATE /EHsc /utf-8 /std:c++latest)
         target_link_libraries(recomparch_steam_test PRIVATE advapi32)
     else()
-        target_link_options(recomparch_steam_test PRIVATE -static-libstdc++ -static-libgcc)
+        target_link_options(recomparch_steam_test PRIVATE ${RECOMP_STATIC_CXX})
     endif()
     set_target_properties(recomparch_steam_test PROPERTIES RUNTIME_OUTPUT_DIRECTORY ${RECOMP_OUT_DIR}
                                                   RUNTIME_OUTPUT_DIRECTORY_RELWITHDEBINFO ${RECOMP_OUT_DIR}
@@ -794,7 +835,7 @@ if(WIN32 OR LINUX)
     if(MSVC_FRONTEND)
         target_compile_options(recomparch_app_rename_test PRIVATE /EHsc /utf-8 /std:c++latest)
     else()
-        target_link_options(recomparch_app_rename_test PRIVATE -static-libstdc++ -static-libgcc)
+        target_link_options(recomparch_app_rename_test PRIVATE ${RECOMP_STATIC_CXX})
     endif()
     set_target_properties(recomparch_app_rename_test PROPERTIES RUNTIME_OUTPUT_DIRECTORY ${RECOMP_OUT_DIR}
                                                        RUNTIME_OUTPUT_DIRECTORY_RELWITHDEBINFO ${RECOMP_OUT_DIR}
@@ -808,7 +849,7 @@ if(WIN32 OR LINUX)
     if(MSVC_FRONTEND)
         target_compile_options(recomparch_gamedll_test PRIVATE /EHsc /utf-8 /std:c++latest)
     else()
-        target_link_options(recomparch_gamedll_test PRIVATE -static-libstdc++ -static-libgcc)
+        target_link_options(recomparch_gamedll_test PRIVATE ${RECOMP_STATIC_CXX})
     endif()
     set_target_properties(recomparch_gamedll_test PROPERTIES RUNTIME_OUTPUT_DIRECTORY ${RECOMP_OUT_DIR}
                                                     RUNTIME_OUTPUT_DIRECTORY_RELWITHDEBINFO ${RECOMP_OUT_DIR}
@@ -856,7 +897,7 @@ if(WIN32 OR LINUX)
             if(MSVC_FRONTEND)
                 target_compile_options(${t} PRIVATE $<$<COMPILE_LANGUAGE:CXX>:/EHsc /utf-8 /std:c++latest>)
             else()
-                target_link_options(${t} PRIVATE -static-libstdc++ -static-libgcc)
+                target_link_options(${t} PRIVATE ${RECOMP_STATIC_CXX})
                 target_link_libraries(${t} PRIVATE pthread dl)
             endif()
         endforeach()
@@ -879,7 +920,7 @@ if(WIN32 OR LINUX)
     if(MSVC_FRONTEND)
         target_compile_options(recomparch_ps1_family_test PRIVATE /EHsc /utf-8 /std:c++latest)
     else()
-        target_link_options(recomparch_ps1_family_test PRIVATE -static-libstdc++ -static-libgcc)
+        target_link_options(recomparch_ps1_family_test PRIVATE ${RECOMP_STATIC_CXX})
     endif()
     set_target_properties(recomparch_ps1_family_test PROPERTIES RUNTIME_OUTPUT_DIRECTORY ${RECOMP_OUT_DIR}
                                                      RUNTIME_OUTPUT_DIRECTORY_RELWITHDEBINFO ${RECOMP_OUT_DIR}
@@ -916,7 +957,7 @@ if(WIN32 OR LINUX)
             target_compile_options(recomparch_v810_test PRIVATE /EHsc /utf-8 /std:c++latest)
             target_compile_definitions(recomparch_v810_test PRIVATE _CRT_SECURE_NO_WARNINGS)
         else()
-            target_link_options(recomparch_v810_test PRIVATE -static-libstdc++ -static-libgcc)
+            target_link_options(recomparch_v810_test PRIVATE ${RECOMP_STATIC_CXX})
         endif()
         set_target_properties(recomparch_v810_test PROPERTIES RUNTIME_OUTPUT_DIRECTORY ${RECOMP_OUT_DIR}
                                                      RUNTIME_OUTPUT_DIRECTORY_RELWITHDEBINFO ${RECOMP_OUT_DIR}
@@ -945,7 +986,7 @@ if(WIN32 OR LINUX)
             target_compile_options(recomparch_m68k_test PRIVATE /EHsc /utf-8 /std:c++latest)
             target_compile_definitions(recomparch_m68k_test PRIVATE _CRT_SECURE_NO_WARNINGS)
         else()
-            target_link_options(recomparch_m68k_test PRIVATE -static-libstdc++ -static-libgcc)
+            target_link_options(recomparch_m68k_test PRIVATE ${RECOMP_STATIC_CXX})
         endif()
         set_target_properties(recomparch_m68k_test PROPERTIES RUNTIME_OUTPUT_DIRECTORY ${RECOMP_OUT_DIR}
                                                      RUNTIME_OUTPUT_DIRECTORY_RELWITHDEBINFO ${RECOMP_OUT_DIR}
@@ -972,7 +1013,7 @@ if(WIN32 OR LINUX)
             target_compile_options(recomparch_z80_test PRIVATE /EHsc /utf-8 /std:c++latest)
             target_compile_definitions(recomparch_z80_test PRIVATE _CRT_SECURE_NO_WARNINGS)
         else()
-            target_link_options(recomparch_z80_test PRIVATE -static-libstdc++ -static-libgcc)
+            target_link_options(recomparch_z80_test PRIVATE ${RECOMP_STATIC_CXX})
         endif()
         set_target_properties(recomparch_z80_test PROPERTIES RUNTIME_OUTPUT_DIRECTORY ${RECOMP_OUT_DIR}
                                                      RUNTIME_OUTPUT_DIRECTORY_RELWITHDEBINFO ${RECOMP_OUT_DIR}
@@ -1001,7 +1042,7 @@ if(WIN32 OR LINUX)
                 target_compile_options(recomparch_${cpu}_test PRIVATE /EHsc /utf-8 /std:c++latest)
                 target_compile_definitions(recomparch_${cpu}_test PRIVATE _CRT_SECURE_NO_WARNINGS)
             else()
-                target_link_options(recomparch_${cpu}_test PRIVATE -static-libstdc++ -static-libgcc)
+                target_link_options(recomparch_${cpu}_test PRIVATE ${RECOMP_STATIC_CXX})
             endif()
             set_target_properties(recomparch_${cpu}_test PROPERTIES RUNTIME_OUTPUT_DIRECTORY ${RECOMP_OUT_DIR}
                                                          RUNTIME_OUTPUT_DIRECTORY_RELWITHDEBINFO ${RECOMP_OUT_DIR}
@@ -1022,7 +1063,7 @@ if(WIN32 OR LINUX)
         if(MSVC_FRONTEND)
             target_compile_options(recomparch_snes_test PRIVATE /EHsc /utf-8)
         else()
-            target_link_options(recomparch_snes_test PRIVATE -static-libstdc++ -static-libgcc)
+            target_link_options(recomparch_snes_test PRIVATE ${RECOMP_STATIC_CXX})
         endif()
         set_target_properties(recomparch_snes_test PROPERTIES RUNTIME_OUTPUT_DIRECTORY ${RECOMP_OUT_DIR}
                                                      RUNTIME_OUTPUT_DIRECTORY_RELWITHDEBINFO ${RECOMP_OUT_DIR}
@@ -1048,7 +1089,7 @@ if(WIN32 OR LINUX)
             target_compile_options(recomparch_snes_machine_test PRIVATE /EHsc /utf-8)
             target_compile_definitions(recomparch_snes_machine_test PRIVATE _CRT_SECURE_NO_WARNINGS)
         else()
-            target_link_options(recomparch_snes_machine_test PRIVATE -static-libstdc++ -static-libgcc)
+            target_link_options(recomparch_snes_machine_test PRIVATE ${RECOMP_STATIC_CXX})
         endif()
         set_target_properties(recomparch_snes_machine_test PROPERTIES RUNTIME_OUTPUT_DIRECTORY ${RECOMP_OUT_DIR}
                                                      RUNTIME_OUTPUT_DIRECTORY_RELWITHDEBINFO ${RECOMP_OUT_DIR}
@@ -1106,7 +1147,7 @@ if(WIN32 OR LINUX)
     if(MSVC_FRONTEND)
         target_compile_options(recomparch_md_family_test PRIVATE /EHsc /utf-8 /std:c++latest)
     else()
-        target_link_options(recomparch_md_family_test PRIVATE -static-libstdc++ -static-libgcc)
+        target_link_options(recomparch_md_family_test PRIVATE ${RECOMP_STATIC_CXX})
         target_link_libraries(recomparch_md_family_test PRIVATE m pthread dl)
     endif()
     set_target_properties(recomparch_md_family_test PROPERTIES RUNTIME_OUTPUT_DIRECTORY ${RECOMP_OUT_DIR}
@@ -1173,7 +1214,7 @@ if(WIN32 OR LINUX)
                 target_compile_options(${test} PRIVATE /utf-8 $<$<COMPILE_LANGUAGE:CXX>:/EHsc> $<$<COMPILE_LANGUAGE:CXX>:/std:c++latest>)
                 target_compile_definitions(${test} PRIVATE _CRT_SECURE_NO_WARNINGS)
             else()
-                target_link_options(${test} PRIVATE -static-libstdc++ -static-libgcc)
+                target_link_options(${test} PRIVATE ${RECOMP_STATIC_CXX})
             endif()
             set_target_properties(${test} PROPERTIES RUNTIME_OUTPUT_DIRECTORY ${RECOMP_OUT_DIR}
                                                      RUNTIME_OUTPUT_DIRECTORY_RELWITHDEBINFO ${RECOMP_OUT_DIR}
@@ -1201,7 +1242,7 @@ if(WIN32 OR LINUX)
             target_compile_options(recomparch_v30mz_test PRIVATE /EHsc /utf-8 /std:c++latest)
             target_compile_definitions(recomparch_v30mz_test PRIVATE _CRT_SECURE_NO_WARNINGS)
         else()
-            target_link_options(recomparch_v30mz_test PRIVATE -static-libstdc++ -static-libgcc)
+            target_link_options(recomparch_v30mz_test PRIVATE ${RECOMP_STATIC_CXX})
         endif()
         set_target_properties(recomparch_v30mz_test PROPERTIES RUNTIME_OUTPUT_DIRECTORY ${RECOMP_OUT_DIR}
                                                      RUNTIME_OUTPUT_DIRECTORY_RELWITHDEBINFO ${RECOMP_OUT_DIR}
@@ -1215,7 +1256,7 @@ if(WIN32 OR LINUX)
     if(MSVC_FRONTEND)
         target_compile_options(recomparch_family_test PRIVATE /EHsc /utf-8 /std:c++latest)
     else()
-        target_link_options(recomparch_family_test PRIVATE -static-libstdc++ -static-libgcc)
+        target_link_options(recomparch_family_test PRIVATE ${RECOMP_STATIC_CXX})
     endif()
     set_target_properties(recomparch_family_test PROPERTIES RUNTIME_OUTPUT_DIRECTORY ${RECOMP_OUT_DIR}
                                                    RUNTIME_OUTPUT_DIRECTORY_RELWITHDEBINFO ${RECOMP_OUT_DIR}
@@ -1231,7 +1272,7 @@ if(WIN32 OR LINUX)
         target_compile_definitions(recomparch_gc_adapter_test PRIVATE NOMINMAX _CRT_SECURE_NO_WARNINGS)
     else()
         target_compile_options(recomparch_gc_adapter_test PRIVATE -include ${CMAKE_SOURCE_DIR}/runtime/platform/compat.h)
-        target_link_options(recomparch_gc_adapter_test PRIVATE -static-libstdc++ -static-libgcc)
+        target_link_options(recomparch_gc_adapter_test PRIVATE ${RECOMP_STATIC_CXX})
         target_link_libraries(recomparch_gc_adapter_test PRIVATE pthread)
     endif()
     set_target_properties(recomparch_gc_adapter_test PROPERTIES RUNTIME_OUTPUT_DIRECTORY ${RECOMP_OUT_DIR}
@@ -1261,7 +1302,7 @@ if(WIN32 OR LINUX)
     if(MSVC_FRONTEND)
         target_compile_options(recomparch_nds_test PRIVATE /EHsc /utf-8 /std:c++latest)
     else()
-        target_link_options(recomparch_nds_test PRIVATE -static-libstdc++ -static-libgcc)
+        target_link_options(recomparch_nds_test PRIVATE ${RECOMP_STATIC_CXX})
     endif()
     set_target_properties(recomparch_nds_test PROPERTIES RUNTIME_OUTPUT_DIRECTORY ${RECOMP_OUT_DIR}
                                                 RUNTIME_OUTPUT_DIRECTORY_RELWITHDEBINFO ${RECOMP_OUT_DIR}
@@ -1275,7 +1316,7 @@ if(WIN32 OR LINUX)
     if(MSVC_FRONTEND)
         target_compile_options(recomparch_ps3_test PRIVATE /EHsc /utf-8 /std:c++latest)
     else()
-        target_link_options(recomparch_ps3_test PRIVATE -static-libstdc++ -static-libgcc)
+        target_link_options(recomparch_ps3_test PRIVATE ${RECOMP_STATIC_CXX})
     endif()
     set_target_properties(recomparch_ps3_test PROPERTIES RUNTIME_OUTPUT_DIRECTORY ${RECOMP_OUT_DIR}
                                                 RUNTIME_OUTPUT_DIRECTORY_RELWITHDEBINFO ${RECOMP_OUT_DIR}
@@ -1291,7 +1332,7 @@ if(WIN32 OR LINUX)
         target_compile_options(recomparch_ps3_run PRIVATE /EHsc /utf-8 /std:c++latest)
         target_compile_definitions(recomparch_ps3_run PRIVATE NOMINMAX WIN32_LEAN_AND_MEAN _CRT_SECURE_NO_WARNINGS)
     else()
-        target_link_options(recomparch_ps3_run PRIVATE -static-libstdc++ -static-libgcc)
+        target_link_options(recomparch_ps3_run PRIVATE ${RECOMP_STATIC_CXX})
     endif()
     set_target_properties(recomparch_ps3_run PROPERTIES RUNTIME_OUTPUT_DIRECTORY ${RECOMP_OUT_DIR}
                                                RUNTIME_OUTPUT_DIRECTORY_RELWITHDEBINFO ${RECOMP_OUT_DIR}
@@ -1305,7 +1346,7 @@ if(WIN32 OR LINUX)
         target_compile_options(recomparch_save_backup_test PRIVATE /EHsc /utf-8 /std:c++latest)
         target_compile_definitions(recomparch_save_backup_test PRIVATE NOMINMAX WIN32_LEAN_AND_MEAN _CRT_SECURE_NO_WARNINGS)
     else()
-        target_link_options(recomparch_save_backup_test PRIVATE -static-libstdc++ -static-libgcc)
+        target_link_options(recomparch_save_backup_test PRIVATE ${RECOMP_STATIC_CXX})
     endif()
     set_target_properties(recomparch_save_backup_test PROPERTIES RUNTIME_OUTPUT_DIRECTORY ${RECOMP_OUT_DIR}
                                                    RUNTIME_OUTPUT_DIRECTORY_RELWITHDEBINFO ${RECOMP_OUT_DIR}
@@ -1329,7 +1370,7 @@ if(WIN32 OR LINUX)
     if(MSVC_FRONTEND)
         target_compile_options(recomparch_motion_test PRIVATE /EHsc /utf-8 /std:c++latest)
     else()
-        target_link_options(recomparch_motion_test PRIVATE -static-libstdc++ -static-libgcc)
+        target_link_options(recomparch_motion_test PRIVATE ${RECOMP_STATIC_CXX})
         target_link_libraries(recomparch_motion_test PRIVATE pthread)
     endif()
     set_target_properties(recomparch_motion_test PROPERTIES RUNTIME_OUTPUT_DIRECTORY ${RECOMP_OUT_DIR}
@@ -1348,7 +1389,7 @@ if(WIN32 OR LINUX)
     if(MSVC_FRONTEND)
         target_compile_options(recomparch_camera_test PRIVATE /EHsc /utf-8 /std:c++latest)
     else()
-        target_link_options(recomparch_camera_test PRIVATE -static-libstdc++ -static-libgcc)
+        target_link_options(recomparch_camera_test PRIVATE ${RECOMP_STATIC_CXX})
         target_link_libraries(recomparch_camera_test PRIVATE pthread)
     endif()
     set_target_properties(recomparch_camera_test PROPERTIES RUNTIME_OUTPUT_DIRECTORY ${RECOMP_OUT_DIR}
@@ -1370,7 +1411,7 @@ if(WIN32 OR LINUX)
             target_compile_options(${t} PRIVATE /EHsc /utf-8 /std:c++latest)
             target_compile_definitions(${t} PRIVATE _CRT_SECURE_NO_WARNINGS)
         else()
-            target_link_options(${t} PRIVATE -static-libstdc++ -static-libgcc)
+            target_link_options(${t} PRIVATE ${RECOMP_STATIC_CXX})
         endif()
         set_target_properties(${t} PROPERTIES RUNTIME_OUTPUT_DIRECTORY ${RECOMP_OUT_DIR}
                                    RUNTIME_OUTPUT_DIRECTORY_RELWITHDEBINFO ${RECOMP_OUT_DIR}
@@ -1383,6 +1424,10 @@ if(WIN32 OR LINUX)
     else()
         set(RECOMP_PLATFORM_DIR runtime/platform/linux)
     endif()
+    set(RECOMP_IMAGE_DECODE ${RECOMP_PLATFORM_DIR}/image_decode.cpp)
+    if(MACOS)
+        set(RECOMP_IMAGE_DECODE runtime/platform/macos/image_decode.cpp)
+    endif()
     add_executable(recomparch_mods_test tools/mods_test/main.cpp runtime/ios/disc.cpp runtime/mods/mods.cpp
                                  runtime/install/releases.cpp runtime/install/local_games.cpp runtime/install/title_db.cpp
                                  runtime/install/verify.cpp
@@ -1393,7 +1438,7 @@ if(WIN32 OR LINUX)
                                  runtime/install/install.cpp runtime/install/xbox_disc.cpp runtime/install/wii_key.cpp
                                  runtime/install/player_key.cpp runtime/install/xex_plain.cpp runtime/install/rom_games.cpp
                                  runtime/install/game_file.cpp
-                                 runtime/install/player_key_named.cpp ${RECOMP_PLATFORM_DIR}/http.cpp ${RECOMP_PLATFORM_DIR}/image_decode.cpp
+                                 runtime/install/player_key_named.cpp ${RECOMP_PLATFORM_DIR}/http.cpp ${RECOMP_IMAGE_DECODE}
                                  ${RECOMP_PLATFORM_DIR}/sha1.cpp)
     # nod: --install --image applies a whole-image patch for real
     target_link_libraries(recomparch_mods_test PRIVATE recomp_archive recomp_json recomp_xdelta nod::nod_static recomp_rcheevos)
@@ -1404,7 +1449,10 @@ if(WIN32 OR LINUX)
         target_compile_definitions(recomparch_mods_test PRIVATE NOMINMAX WIN32_LEAN_AND_MEAN _CRT_SECURE_NO_WARNINGS)
     else()
         target_link_libraries(recomparch_mods_test PRIVATE dl pthread m)   # as recomp_installer: nod needs them
-        target_link_options(recomparch_mods_test PRIVATE -static-libstdc++ -static-libgcc)   # as the game: runs on older systems
+        if(MACOS)
+            target_link_libraries(recomparch_mods_test PRIVATE "-framework CoreFoundation" "-framework CoreGraphics" "-framework ImageIO")
+        endif()
+        target_link_options(recomparch_mods_test PRIVATE ${RECOMP_STATIC_CXX})   # as the game: runs on older systems
         target_compile_options(recomparch_mods_test PRIVATE -include ${CMAKE_SOURCE_DIR}/runtime/platform/compat.h)
     endif()
     if(MSVC_FRONTEND)
@@ -1452,7 +1500,7 @@ if(WIN32 OR LINUX)
             target_compile_definitions(${t} PRIVATE NOMINMAX WIN32_LEAN_AND_MEAN _CRT_SECURE_NO_WARNINGS)
         else()
             target_link_libraries(${t} PRIVATE dl pthread m)
-            target_link_options(${t} PRIVATE -static-libstdc++ -static-libgcc)
+            target_link_options(${t} PRIVATE ${RECOMP_STATIC_CXX})
             target_compile_options(${t} PRIVATE -include ${CMAKE_SOURCE_DIR}/runtime/platform/compat.h)
             if(RECOMP_HAVE_SANITIZERS)
                 target_compile_options(${t} PRIVATE -fsanitize=address,undefined -fno-sanitize-recover=undefined)
@@ -1501,7 +1549,7 @@ include(cmake/monocypher.cmake)   # signed updates: recomp_monocypher, their tes
 # PlayStation, Switch and other non-XInput controllers (HIDAPI and DirectInput drivers; Xbox
 # controllers stay on XInput, platform/win32/input.cpp), and its audio recording (the GameCube
 # Microphone, audio/mic_in.cpp).
-if(WIN32 OR LINUX)
+if(WIN32 OR LINUX OR MACOS)
     if(WIN32)
         enable_language(C)
         set(SDL_SHARED OFF CACHE BOOL "" FORCE)
@@ -1539,7 +1587,7 @@ endif()
 #   (https://gitlab.winehq.org/wine/vkd3d)
 # Vulkan-Headers (headers only, from Khronos, under MIT or Apache-2.0 terms): needed by the
 # Vulkan backend on every platform and by the vkd3d-shader build on Linux and Android
-if(WIN32 OR LINUX OR ANDROID)
+if(WIN32 OR LINUX OR ANDROID OR MACOS)
     FetchContent_Declare(vulkan_headers
         URL https://github.com/KhronosGroup/Vulkan-Headers/archive/refs/tags/vulkan-sdk-1.4.341.0.tar.gz
         URL_HASH SHA256=d73bc5036b6556b741f6985ff600ca720308c5f2850e4a43ceb498bd3de069e7
@@ -1547,7 +1595,23 @@ if(WIN32 OR LINUX OR ANDROID)
         SOURCE_SUBDIR none)   # (no such folder: headers only, nothing to add as a subproject)
     FetchContent_MakeAvailable(vulkan_headers)
 endif()
-if(LINUX OR ANDROID)
+if(MACOS)
+    # MoltenVK (Apache-2.0): Vulkan on Apple's Metal, loaded at run time through SDL (platform/linux/
+    # platform.cpp Platform_Init). Here already because vkd3d's configure wants a Vulkan to link
+    # with, for a part of it the program doesn't use
+    FetchContent_Declare(moltenvk
+        URL https://github.com/KhronosGroup/MoltenVK/releases/download/v1.4.2/MoltenVK-macos.tar
+        URL_HASH SHA256=f95765a6229cb7b915990a2890ce12ebe36a730b021545d3d52ae69ce4c4024e
+        DOWNLOAD_EXTRACT_TIMESTAMP FALSE
+        SOURCE_SUBDIR none)
+    FetchContent_MakeAvailable(moltenvk)
+    file(GLOB_RECURSE RECOMP_MOLTENVK_LIB ${moltenvk_SOURCE_DIR}/libMoltenVK.dylib)
+    file(GLOB RECOMP_MOLTENVK_LICENSE ${moltenvk_SOURCE_DIR}/LICENSE ${moltenvk_SOURCE_DIR}/MoltenVK/LICENSE)
+    list(GET RECOMP_MOLTENVK_LIB 0 RECOMP_MOLTENVK_LIB)
+    list(GET RECOMP_MOLTENVK_LICENSE 0 RECOMP_MOLTENVK_LICENSE)
+    get_filename_component(RECOMP_MOLTENVK_DIR ${RECOMP_MOLTENVK_LIB} DIRECTORY)
+endif()
+if(LINUX OR ANDROID OR MACOS)
     if(LINUX)
         # (the archive holds one usr/ folder, which becomes the source folder)
         FetchContent_Declare(dxvk_native
@@ -1570,11 +1634,30 @@ if(LINUX OR ANDROID)
         SOURCE_SUBDIR none)
     FetchContent_MakeAvailable(spirv_headers)
     include(ExternalProject)
+    set(VKD3D_MAKE make)
+    set(VKD3D_QUIET "")
     # (Android: cross-compiled with the NDK's clang for its target)
     if(ANDROID)
         set(VKD3D_HOST --host=aarch64-linux-android)
         set(VKD3D_CC "${CMAKE_C_COMPILER} --target=${CMAKE_C_COMPILER_TARGET}")
         set(VKD3D_TOOLS AR=${CMAKE_AR} RANLIB=${CMAKE_RANLIB})
+    elseif(MACOS)
+        # (configure runs the compiler itself: Apple's headers and the oldest macOS, which CMake
+        # otherwise passes. ar and ranlib by name: Apple's tools and LLVM's name them differently)
+        set(VKD3D_HOST "")
+        # macOS's Perl has JSON::PP but not the JSON module vkd3d's scripts name: a stand-in of the
+        # same name that hands everything on to JSON::PP
+        file(WRITE ${CMAKE_BINARY_DIR}/perl/JSON.pm
+             "package JSON;\nuse JSON::PP ();\nour @ISA = ('JSON::PP');\nsub import { JSON::PP->export_to_level(1, @_) }\n1;\n")
+        set(VKD3D_ENV ${CMAKE_COMMAND} -E env PERL5LIB=${CMAKE_BINARY_DIR}/perl)
+        set(VKD3D_CC "${CMAKE_C_COMPILER} -isysroot ${CMAKE_OSX_SYSROOT} -mmacosx-version-min=${CMAKE_OSX_DEPLOYMENT_TARGET}")
+        set(VKD3D_TOOLS AR=${CMAKE_AR} RANLIB=${CMAKE_RANLIB} LDFLAGS=-L${RECOMP_MOLTENVK_DIR})
+        # (Apple's make 3.81 and bison 2.3 are too old for vkd3d: Homebrew's, `brew install make bison`)
+        find_program(RECOMP_GNU_MAKE gmake HINTS /opt/homebrew/bin REQUIRED)
+        find_program(RECOMP_BISON bison PATHS /opt/homebrew/opt/bison/bin NO_DEFAULT_PATH REQUIRED)
+        list(APPEND VKD3D_TOOLS BISON=${RECOMP_BISON})
+        set(VKD3D_MAKE ${RECOMP_GNU_MAKE})
+        set(VKD3D_QUIET " -w")   # (its headers and Apple's warn about each other, 100 MB of log)
     else()
         set(VKD3D_HOST "")
         set(VKD3D_CC ${CMAKE_C_COMPILER})
@@ -1591,12 +1674,12 @@ if(LINUX OR ANDROID)
         # the archive's own file times: with the extraction time on every file, make would
         # see the generated build files as out of date and run autotools again
         DOWNLOAD_EXTRACT_TIMESTAMP TRUE
-        CONFIGURE_COMMAND <SOURCE_DIR>/configure ${VKD3D_HOST} --disable-tests --disable-demos
+        CONFIGURE_COMMAND ${VKD3D_ENV} <SOURCE_DIR>/configure ${VKD3D_HOST} --disable-tests --disable-demos
                           --disable-doxygen-doc --enable-static --without-ncurses --without-opengl
                           --without-xcb --with-spirv-tools=no "CC=${VKD3D_CC}" ${VKD3D_TOOLS}
-                          "CFLAGS=-O2 -fPIC -fno-lto"
+                          "CFLAGS=-O2 -fPIC -fno-lto${VKD3D_QUIET}"
                           "CPPFLAGS=-I${vulkan_headers_SOURCE_DIR}/include -I${spirv_headers_SOURCE_DIR}/include"
-        BUILD_COMMAND make -j8
+        BUILD_COMMAND ${VKD3D_ENV} ${VKD3D_MAKE} -j8
         INSTALL_COMMAND ""
         BUILD_BYPRODUCTS <BINARY_DIR>/.libs/libvkd3d-shader.a)
     ExternalProject_Get_Property(vkd3d_build SOURCE_DIR BINARY_DIR)
@@ -1628,20 +1711,27 @@ endif()
 # https://github.com/ocornut/imgui (MIT), downloaded at configure time. The docking build (the
 # same release with multi-viewports): while a game renders in the hub's window, the hub's
 # dialogs and menus open as windows of their own over it (ui/launcher.cpp).
-if(WIN32 OR LINUX)
+if(WIN32 OR LINUX OR MACOS)
     FetchContent_Declare(imgui
         URL https://github.com/ocornut/imgui/archive/refs/tags/v1.92.9b-docking.tar.gz
         URL_HASH SHA256=90ded916bd57db2e0e171b6b098940a47c6f5042725dcdc67fb19940ca8bfdcc
         DOWNLOAD_EXTRACT_TIMESTAMP FALSE)
     FetchContent_MakeAvailable(imgui)
+    if(MACOS)   # (no Direct3D there: SDL's renderer, runtime/ui/ui_gfx.h)
+        set(RECOMP_IMGUI_HUB_BACKEND imgui_impl_sdlrenderer3)
+    else()
+        set(RECOMP_IMGUI_HUB_BACKEND imgui_impl_dx11)
+    endif()
     add_library(imgui STATIC ${imgui_SOURCE_DIR}/imgui.cpp ${imgui_SOURCE_DIR}/imgui_draw.cpp
                              ${imgui_SOURCE_DIR}/imgui_tables.cpp ${imgui_SOURCE_DIR}/imgui_widgets.cpp
-                             ${imgui_SOURCE_DIR}/backends/imgui_impl_dx11.cpp)
+                             ${imgui_SOURCE_DIR}/backends/${RECOMP_IMGUI_HUB_BACKEND}.cpp)
     # the in-game overlay's renderers for the Vulkan and OpenGL backends (ui/overlay.h):
     # ImGui's Vulkan one with its functions loaded through ours (IMGUI_IMPL_VULKAN_NO_PROTOTYPES),
     # its OpenGL 3 one with its own small loader
-    target_sources(imgui PRIVATE ${imgui_SOURCE_DIR}/backends/imgui_impl_vulkan.cpp
-                                 ${imgui_SOURCE_DIR}/backends/imgui_impl_opengl3.cpp)
+    target_sources(imgui PRIVATE ${imgui_SOURCE_DIR}/backends/imgui_impl_vulkan.cpp)
+    if(NOT MACOS)   # (its OpenGL stops at 4.1; the backend needs 4.5)
+        target_sources(imgui PRIVATE ${imgui_SOURCE_DIR}/backends/imgui_impl_opengl3.cpp)
+    endif()
     target_include_directories(imgui PUBLIC ${imgui_SOURCE_DIR} ${imgui_SOURCE_DIR}/backends)
     target_include_directories(imgui SYSTEM PUBLIC ${vulkan_headers_SOURCE_DIR}/include)
     target_compile_definitions(imgui PUBLIC IMGUI_DISABLE_OBSOLETE_FUNCTIONS IMGUI_IMPL_VULKAN_NO_PROTOTYPES)
@@ -1650,7 +1740,10 @@ if(WIN32 OR LINUX)
         set(RECOMP_IMGUI_PLATFORM_BACKEND_SOURCE ${imgui_SOURCE_DIR}/backends/imgui_impl_win32.cpp)
     else()
         set(RECOMP_IMGUI_PLATFORM_BACKEND_SOURCE ${imgui_SOURCE_DIR}/backends/imgui_impl_sdl3.cpp)
-        target_link_libraries(imgui PUBLIC SDL3::SDL3 dxvk)
+        target_link_libraries(imgui PUBLIC SDL3::SDL3)
+        if(LINUX)
+            target_link_libraries(imgui PUBLIC dxvk)
+        endif()
     endif()
     target_sources(imgui PRIVATE ${RECOMP_IMGUI_PLATFORM_BACKEND_SOURCE})
 endif()
@@ -1674,7 +1767,7 @@ if(WIN32 OR LINUX)
         target_link_libraries(recomparch_compositor_test PRIVATE d3d11 dxgi d3dcompiler dxguid)
     else()
         target_compile_options(recomparch_compositor_test PRIVATE -include ${CMAKE_SOURCE_DIR}/runtime/platform/compat.h)
-        target_link_options(recomparch_compositor_test PRIVATE -static-libstdc++ -static-libgcc)
+        target_link_options(recomparch_compositor_test PRIVATE ${RECOMP_STATIC_CXX})
         target_link_libraries(recomparch_compositor_test PRIVATE pthread dl)
     endif()
     set_target_properties(recomparch_compositor_test PROPERTIES RUNTIME_OUTPUT_DIRECTORY ${RECOMP_OUT_DIR}
@@ -1687,7 +1780,7 @@ endif()
 # Dear ImGui core (no backend) built with ImGui's test-engine hooks so the test can find and click
 # controls (tools/mods_ui_test). Defined here rather than beside recomparch_mods_test because it
 # needs ImGui's sources, fetched just above.
-if(WIN32 OR LINUX)
+if(WIN32 OR LINUX OR MACOS)
     add_executable(recomparch_mods_ui_test tools/mods_ui_test/main.cpp tools/mods_ui_test/stand_ins.cpp
                                     ${imgui_SOURCE_DIR}/imgui.cpp ${imgui_SOURCE_DIR}/imgui_draw.cpp
                                     ${imgui_SOURCE_DIR}/imgui_tables.cpp ${imgui_SOURCE_DIR}/imgui_widgets.cpp)
@@ -1698,7 +1791,7 @@ if(WIN32 OR LINUX)
         target_compile_definitions(recomparch_mods_ui_test PRIVATE NOMINMAX WIN32_LEAN_AND_MEAN _CRT_SECURE_NO_WARNINGS)
     else()
         target_compile_options(recomparch_mods_ui_test PRIVATE -include ${CMAKE_SOURCE_DIR}/runtime/platform/compat.h)
-        target_link_options(recomparch_mods_ui_test PRIVATE -static-libstdc++ -static-libgcc)
+        target_link_options(recomparch_mods_ui_test PRIVATE ${RECOMP_STATIC_CXX})
         target_link_libraries(recomparch_mods_ui_test PRIVATE pthread)
     endif()
     set_target_properties(recomparch_mods_ui_test PROPERTIES RUNTIME_OUTPUT_DIRECTORY ${RECOMP_OUT_DIR}
@@ -1711,7 +1804,7 @@ endif()
 # used), the SHA-1 / MD5 wrappers against known digests and their file edge cases, and on Linux
 # compat.h's stand-ins for MSVC functions and keys.h. Defined here, after SDL3, for its headers.
 # (Linux's md5.cpp uses rcheevos' MD5, so it links recomp_rcheevos.)
-if(WIN32 OR LINUX)
+if(WIN32 OR LINUX OR MACOS)
     if(WIN32)
         set(RECOMP_PLATFORM_TEST_DIR runtime/platform/win32)
     else()
@@ -1729,7 +1822,10 @@ if(WIN32 OR LINUX)
         target_compile_options(recomparch_platform_test PRIVATE -include ${CMAKE_SOURCE_DIR}/runtime/platform/compat.h)
         target_include_directories(recomparch_platform_test PRIVATE ${rcheevos_SOURCE_DIR}/src)   # (linux/md5.cpp: rhash/md5.h)
         # (the test makes compat.h's _wfopen show the mode string it passes to fopen: it stands in for fopen)
-        target_link_options(recomparch_platform_test PRIVATE -static-libstdc++ -static-libgcc -Wl,--wrap=fopen)
+        target_link_options(recomparch_platform_test PRIVATE ${RECOMP_STATIC_CXX})
+        if(NOT MACOS)   # (its linker has no --wrap: those checks are left out there, main.cpp)
+            target_link_options(recomparch_platform_test PRIVATE -Wl,--wrap=fopen)
+        endif()
     endif()
     set_target_properties(recomparch_platform_test PROPERTIES RUNTIME_OUTPUT_DIRECTORY ${RECOMP_OUT_DIR}
                                                        RUNTIME_OUTPUT_DIRECTORY_RELWITHDEBINFO ${RECOMP_OUT_DIR}
@@ -1746,7 +1842,7 @@ if(WIN32 OR LINUX)
     else()
         add_executable(recomparch_image_test tools/image_test/main.cpp runtime/platform/linux/image.cpp)
         target_link_libraries(recomparch_image_test PRIVATE SDL3::SDL3)
-        target_link_options(recomparch_image_test PRIVATE -static-libstdc++ -static-libgcc)
+        target_link_options(recomparch_image_test PRIVATE ${RECOMP_STATIC_CXX})
     endif()
     target_include_directories(recomparch_image_test PRIVATE runtime)
     if(MSVC_FRONTEND)
@@ -1785,7 +1881,7 @@ endif()
 
 # recomparch_minidump_test: the player's folder and name taken out of a minidump and of a report's texts
 # (runtime/minidump_private.cpp), on made-up ones and, on Windows, a real one of a copy of itself in a made-up user folder
-if(WIN32 OR LINUX)
+if(WIN32 OR LINUX OR MACOS)
     add_executable(recomparch_minidump_test tools/minidump_test/main.cpp runtime/minidump_private.cpp)
     target_include_directories(recomparch_minidump_test PRIVATE runtime)
     if(MSVC_FRONTEND)
@@ -1793,7 +1889,7 @@ if(WIN32 OR LINUX)
         target_compile_definitions(recomparch_minidump_test PRIVATE NOMINMAX WIN32_LEAN_AND_MEAN _CRT_SECURE_NO_WARNINGS)
         target_link_libraries(recomparch_minidump_test PRIVATE dbghelp user32 shell32)
     else()
-        target_link_options(recomparch_minidump_test PRIVATE -static-libstdc++ -static-libgcc)
+        target_link_options(recomparch_minidump_test PRIVATE ${RECOMP_STATIC_CXX})
     endif()
     set_target_properties(recomparch_minidump_test PROPERTIES RUNTIME_OUTPUT_DIRECTORY ${RECOMP_OUT_DIR}
                                                      RUNTIME_OUTPUT_DIRECTORY_RELWITHDEBINFO ${RECOMP_OUT_DIR}
@@ -1818,7 +1914,7 @@ endif()
 # recomparch_gx_fifo_test: the command processor's FIFO, its breakpoint and the FIFO reset
 # (runtime/gx/gx_fifo.cpp, #included whole) driven by the register sequences games write
 # (tools/gx_fifo_test)
-if(WIN32 OR LINUX)
+if(WIN32 OR LINUX OR MACOS)
     add_executable(recomparch_gx_fifo_test tools/gx_fifo_test/main.cpp)
     target_include_directories(recomparch_gx_fifo_test PRIVATE runtime runtime/gx)
     if(MSVC_FRONTEND)
@@ -1826,7 +1922,7 @@ if(WIN32 OR LINUX)
         target_compile_definitions(recomparch_gx_fifo_test PRIVATE NOMINMAX WIN32_LEAN_AND_MEAN _CRT_SECURE_NO_WARNINGS)
     else()
         target_compile_options(recomparch_gx_fifo_test PRIVATE -include ${CMAKE_SOURCE_DIR}/runtime/platform/compat.h)
-        target_link_options(recomparch_gx_fifo_test PRIVATE -static-libstdc++ -static-libgcc)
+        target_link_options(recomparch_gx_fifo_test PRIVATE ${RECOMP_STATIC_CXX})
         target_link_libraries(recomparch_gx_fifo_test PRIVATE pthread)
     endif()
     set_target_properties(recomparch_gx_fifo_test PROPERTIES RUNTIME_OUTPUT_DIRECTORY ${RECOMP_OUT_DIR}
@@ -1837,7 +1933,7 @@ endif()
 # recomparch_irq_test: the native interrupt dispatcher and handlers (runtime/audio/native_irq.cpp,
 # #included whole) on a made-up OS: they take no more of the interrupted thread's stack than the
 # console's, also nested (tools/irq_test, with address names of its own ahead of the build's)
-if(WIN32 OR LINUX)
+if(WIN32 OR LINUX OR MACOS)
     add_executable(recomparch_irq_test tools/irq_test/main.cpp runtime/cpu/code_shape.cpp)
     target_include_directories(recomparch_irq_test BEFORE PRIVATE tools/irq_test)
     target_include_directories(recomparch_irq_test PRIVATE runtime)
@@ -1846,7 +1942,7 @@ if(WIN32 OR LINUX)
         target_compile_definitions(recomparch_irq_test PRIVATE NOMINMAX WIN32_LEAN_AND_MEAN _CRT_SECURE_NO_WARNINGS)
     else()
         target_compile_options(recomparch_irq_test PRIVATE -include ${CMAKE_SOURCE_DIR}/runtime/platform/compat.h)
-        target_link_options(recomparch_irq_test PRIVATE -static-libstdc++ -static-libgcc)
+        target_link_options(recomparch_irq_test PRIVATE ${RECOMP_STATIC_CXX})
     endif()
     set_target_properties(recomparch_irq_test PROPERTIES RUNTIME_OUTPUT_DIRECTORY ${RECOMP_OUT_DIR}
                                                   RUNTIME_OUTPUT_DIRECTORY_RELWITHDEBINFO ${RECOMP_OUT_DIR}
@@ -1855,7 +1951,7 @@ endif()
 
 # recomparch_irq_time_test: when interrupts are taken inside a handler that switches them on
 # (runtime/kernel/threads.cpp ppc_check_irq, #included whole), with a clock of its own (tools/irq_time_test)
-if(WIN32 OR LINUX)
+if(WIN32 OR LINUX OR MACOS)
     add_executable(recomparch_irq_time_test tools/irq_time_test/main.cpp)
     target_include_directories(recomparch_irq_time_test BEFORE PRIVATE tools/irq_time_test)
     target_include_directories(recomparch_irq_time_test PRIVATE runtime)
@@ -1864,7 +1960,7 @@ if(WIN32 OR LINUX)
         target_compile_definitions(recomparch_irq_time_test PRIVATE NOMINMAX WIN32_LEAN_AND_MEAN _CRT_SECURE_NO_WARNINGS)
     else()
         target_compile_options(recomparch_irq_time_test PRIVATE -include ${CMAKE_SOURCE_DIR}/runtime/platform/compat.h)
-        target_link_options(recomparch_irq_time_test PRIVATE -static-libstdc++ -static-libgcc)
+        target_link_options(recomparch_irq_time_test PRIVATE ${RECOMP_STATIC_CXX})
     endif()
     set_target_properties(recomparch_irq_time_test PROPERTIES RUNTIME_OUTPUT_DIRECTORY ${RECOMP_OUT_DIR}
                                                   RUNTIME_OUTPUT_DIRECTORY_RELWITHDEBINFO ${RECOMP_OUT_DIR}
@@ -1875,7 +1971,7 @@ endif()
 # state is reachable) against recording stand-ins for the graphics backend, memory, config and the
 # other subsystems it calls (tools/renderer_test): texture lookup incl. EFB copies, EFB peeks, bypass
 # and display paths. Files it writes go to RENDERER_TEST_DIR or the system temp folder.
-if(WIN32 OR LINUX)
+if(WIN32 OR LINUX OR MACOS)
     add_executable(recomparch_renderer_test tools/renderer_test/main.cpp tools/renderer_test/fakes.cpp)
     target_include_directories(recomparch_renderer_test PRIVATE runtime runtime/gx tools/renderer_test)
     if(MSVC_FRONTEND)
@@ -1883,7 +1979,7 @@ if(WIN32 OR LINUX)
         target_compile_definitions(recomparch_renderer_test PRIVATE NOMINMAX WIN32_LEAN_AND_MEAN _CRT_SECURE_NO_WARNINGS)
     else()
         target_compile_options(recomparch_renderer_test PRIVATE -include ${CMAKE_SOURCE_DIR}/runtime/platform/compat.h)
-        target_link_options(recomparch_renderer_test PRIVATE -static-libstdc++ -static-libgcc)
+        target_link_options(recomparch_renderer_test PRIVATE ${RECOMP_STATIC_CXX})
         target_link_libraries(recomparch_renderer_test PRIVATE pthread)
     endif()
     set_target_properties(recomparch_renderer_test PROPERTIES RUNTIME_OUTPUT_DIRECTORY ${RECOMP_OUT_DIR}
@@ -1893,7 +1989,7 @@ endif()
 
 # recomparch_native_shader_test: every recorded shader key in GLSL, compiled with glslang
 # (tools/native_shader_test; runtime/gx/shader_language.h).
-if(WIN32 OR LINUX)
+if(WIN32 OR LINUX OR MACOS)
     add_executable(recomparch_native_shader_test tools/native_shader_test/main.cpp
         tools/native_shader_test/post_processing.cpp runtime/gx/native_shader.cpp runtime/gx/glsl_hlsl.cpp
         runtime/gx/quad_shaders.cpp
@@ -1905,7 +2001,7 @@ if(WIN32 OR LINUX)
         target_compile_definitions(recomparch_native_shader_test PRIVATE NOMINMAX WIN32_LEAN_AND_MEAN _CRT_SECURE_NO_WARNINGS)
     else()
         target_compile_options(recomparch_native_shader_test PRIVATE -include ${CMAKE_SOURCE_DIR}/runtime/platform/compat.h)
-        target_link_options(recomparch_native_shader_test PRIVATE -static-libstdc++ -static-libgcc)
+        target_link_options(recomparch_native_shader_test PRIVATE ${RECOMP_STATIC_CXX})
         target_link_libraries(recomparch_native_shader_test PRIVATE pthread)
     endif()
     set_target_properties(recomparch_native_shader_test PROPERTIES RUNTIME_OUTPUT_DIRECTORY ${RECOMP_OUT_DIR}
@@ -1930,12 +2026,12 @@ endif()
 set(RECOMPARCH_SENTRY_DSN
     "https://3450cb9aec53d0ccc0c5bb522cc2e329@o4512537928597504.ingest.us.sentry.io/4512537940525056"
     CACHE STRING "where the program sends the reports a player chooses to send (empty: none)")
-if(WIN32 OR LINUX OR ANDROID)
+if(WIN32 OR LINUX OR ANDROID OR MACOS)
     set(SENTRY_BACKEND none CACHE STRING "" FORCE)
     set(SENTRY_BUILD_SHARED_LIBS OFF CACHE BOOL "" FORCE)
     set(SENTRY_BUILD_TESTS OFF CACHE BOOL "" FORCE)
     set(SENTRY_BUILD_EXAMPLES OFF CACHE BOOL "" FORCE)
-    if(LINUX OR ANDROID)
+    if(NOT WIN32)
         set(SENTRY_TRANSPORT none CACHE STRING "" FORCE)   # report_send.cpp's own transport
     endif()
     FetchContent_Declare(sentry
@@ -1962,7 +2058,7 @@ if(WIN32 OR LINUX)
         target_compile_definitions(recomparch_report_test PRIVATE NOMINMAX WIN32_LEAN_AND_MEAN _CRT_SECURE_NO_WARNINGS)
         target_link_libraries(recomparch_report_test PRIVATE user32 ws2_32)
     else()
-        target_link_options(recomparch_report_test PRIVATE -static-libstdc++ -static-libgcc)
+        target_link_options(recomparch_report_test PRIVATE ${RECOMP_STATIC_CXX})
     endif()
     set_target_properties(recomparch_report_test PROPERTIES RUNTIME_OUTPUT_DIRECTORY ${RECOMP_OUT_DIR}
                                                    RUNTIME_OUTPUT_DIRECTORY_RELWITHDEBINFO ${RECOMP_OUT_DIR}
@@ -2039,8 +2135,8 @@ if(EXTERNAL_GAMES)
     message(STATUS "Games played from their console family library (cores/x360, cores/xbox): ${EXTERNAL_GAMES}")
 endif()
 
-if(NOT WIN32 AND NOT LINUX AND NOT ANDROID)
-    message(STATUS "The runtime builds for Windows, Linux and Android only: skipped on ${CMAKE_SYSTEM_NAME}")
+if(NOT WIN32 AND NOT LINUX AND NOT ANDROID AND NOT MACOS)
+    message(STATUS "The runtime builds for Windows, Linux, macOS and Android only: skipped on ${CMAKE_SYSTEM_NAME}")
     return()
 endif()
 
@@ -2089,6 +2185,11 @@ elseif(ANDROID)
     foreach(f game_art game_status found_games)
         list(APPEND RUNTIME_SOURCES ${CMAKE_SOURCE_DIR}/runtime/ui/${f}.cpp)
     endforeach()
+elseif(MACOS)
+    # macOS: platform/linux, except what platform/macos has its own version of and the HLSL
+    # compiler's Direct3D face (d3dcompiler.cpp: the D3D11 backend's)
+    file(GLOB PLATFORM_SOURCES CONFIGURE_DEPENDS runtime/platform/linux/*.cpp runtime/platform/macos/*.cpp)
+    list(FILTER PLATFORM_SOURCES EXCLUDE REGEX "/linux/(bluetooth|host_info|image_decode|d3dcompiler)[.]cpp$")
 else()
     file(GLOB PLATFORM_SOURCES CONFIGURE_DEPENDS runtime/platform/linux/*.cpp)
 endif()
@@ -2126,7 +2227,7 @@ set_source_files_properties(${CMAKE_SOURCE_DIR}/runtime/audio/ax.cpp ${CMAKE_SOU
 # OpenGL 4.5 (SPIR-V shaders); Android Vulkan. Each draws the in-game overlay (ui/overlay.h) with
 # ImGui's renderer for its API, where ImGui is built (not Android).
 # The hub's own window draws with Direct3D 11 on Windows and Linux either way.
-if(ANDROID)
+if(ANDROID OR MACOS)   # (macOS: through MoltenVK)
     set(RECOMP_GFX_BACKENDS vulkan)
 elseif(WIN32)
     set(RECOMP_GFX_BACKENDS d3d11 vulkan opengl)
@@ -2157,6 +2258,9 @@ foreach(gfx ${RECOMP_GFX_BACKENDS})
 endforeach()
 if(NOT ANDROID)
     target_compile_definitions(RecompArch PRIVATE RECOMP_HAS_OVERLAY)   # (ui/overlay.h)
+endif()
+if(MACOS)
+    target_compile_definitions(RecompArch PRIVATE RECOMP_UI_SDL)   # (ui/ui_gfx.h)
 endif()
 # runtime/cpu/host_fma.h first in every C++ file of the program: the program's own fused
 # multiply-add (the same bits on every machine, also where the C library's fma is a software
@@ -2264,6 +2368,8 @@ if(GENERATED_GAMES AND RECOMP_BUILD_GAME_CODE)
     if(Python3_FOUND)
         if(WIN32)
             set(GAME_LIB_EXT .dll)
+        elseif(MACOS)
+            set(GAME_LIB_EXT .dylib)
         else()
             set(GAME_LIB_EXT .so)
         endif()
@@ -2340,7 +2446,12 @@ elseif(ANDROID)
     # every symbol defined (a shared library otherwise links with missing ones)
     target_link_options(RecompArch PRIVATE -Wl,--no-undefined)
 else()
-    target_link_libraries(RecompArch PRIVATE recomp_installer imgui recomp_archive recomp_json recomp_xdelta SDL3::SDL3 dxvk vkd3d_shader pthread dl)
+    target_link_libraries(RecompArch PRIVATE recomp_installer imgui recomp_archive recomp_json recomp_xdelta SDL3::SDL3 vkd3d_shader pthread dl)
+    if(LINUX)
+        target_link_libraries(RecompArch PRIVATE dxvk)
+    else()   # macOS: decoding pictures (platform/macos/image_decode.cpp)
+        target_link_libraries(RecompArch PRIVATE "-framework CoreFoundation" "-framework CoreGraphics" "-framework ImageIO")
+    endif()
 endif()
 target_link_libraries(RecompArch PRIVATE recomp_monocypher)   # signed updates (runtime/update/)
 # the webcam's pose estimator: ONNX Runtime's headers (its library is loaded at run time, never
@@ -2525,7 +2636,7 @@ if(MSVC_FRONTEND)
     # starts it (the hub's game, test scripts) still arrives.
     target_link_options(RecompArch PRIVATE /STACK:268435456 /SUBSYSTEM:WINDOWS /ENTRY:mainCRTStartup)
 endif()
-if(LINUX OR ANDROID)
+if(NOT WIN32)
     # compat.h: defines the Microsoft runtime functions the code calls; strict aliasing is off
     # because the code reads values through other types
     target_compile_options(RecompArch PRIVATE -include ${CMAKE_SOURCE_DIR}/runtime/platform/compat.h
@@ -2533,7 +2644,7 @@ if(LINUX OR ANDROID)
 endif()
 if(LINUX)
     # static C++ runtime: runs on systems with old libstdc++
-    target_link_options(RecompArch PRIVATE -static-libstdc++ -static-libgcc)
+    target_link_options(RecompArch PRIVATE ${RECOMP_STATIC_CXX})
     # a GNU build ID in the exe (Android's toolchain adds one by itself): crash reports name the
     # build by it, and Sentry finds the debug file uploaded for that build with it
     # (runtime/platform/modules.h, tools/sentry_symbols.py)
@@ -2542,6 +2653,17 @@ if(LINUX)
     set_target_properties(RecompArch PROPERTIES BUILD_RPATH "$ORIGIN" INSTALL_RPATH "$ORIGIN")
     add_custom_command(TARGET RecompArch POST_BUILD
         COMMAND ${CMAKE_COMMAND} -E copy_if_different $<TARGET_SONAME_FILE:SDL3-shared> ${DXVK_LIBS} $<TARGET_FILE_DIR:RecompArch>
+        VERBATIM)
+endif()
+if(MACOS)
+    # SDL3 and MoltenVK lie beside the program, where it looks for them (@loader_path: the folder
+    # of the file that loads them, macOS's $ORIGIN)
+    set_target_properties(RecompArch PROPERTIES BUILD_RPATH "@loader_path" INSTALL_RPATH "@loader_path"
+                                                BUILD_WITH_INSTALL_RPATH ON)
+    add_custom_command(TARGET RecompArch POST_BUILD
+        COMMAND ${CMAKE_COMMAND} -E copy_if_different $<TARGET_SONAME_FILE:SDL3-shared> ${RECOMP_MOLTENVK_LIB} $<TARGET_FILE_DIR:RecompArch>
+        COMMAND ${CMAKE_COMMAND} -E copy_if_different ${RECOMP_MOLTENVK_LICENSE} ${RECOMP_OUT_DIR}/licenses/MoltenVK-LICENSE.txt
+        COMMAND ${CMAKE_COMMAND} -E copy_if_different ${CMAKE_SOURCE_DIR}/data/macos/licenses/MoltenVK-parts.txt ${RECOMP_OUT_DIR}/licenses/MoltenVK-parts.txt
         VERBATIM)
 endif()
 

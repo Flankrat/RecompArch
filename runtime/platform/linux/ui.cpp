@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-// The launcher's window, file dialogs and the progress window on desktop Linux, all through
+// The launcher's window, file dialogs and the progress window on desktop Linux and macOS, all through
 // SDL3 (ImGui draws the launcher through its SDL3 backend). File dialogs go through SDL's
 // portal or zenity support; without either the program's own picker (file_picker.h) is used.
 #include "sdl.h"
@@ -22,7 +22,14 @@
 
 void UiBackend_Init(void* nativeWindow)
 {
+#ifdef __APPLE__
+    // (the hub's window has a renderer, ui_gfx_sdl.cpp; the game's is Vulkan's)
+    SDL_Renderer* renderer = SDL_GetRenderer((SDL_Window*)nativeWindow);
+    if (renderer) ImGui_ImplSDL3_InitForSDLRenderer((SDL_Window*)nativeWindow, renderer);
+    else ImGui_ImplSDL3_InitForVulkan((SDL_Window*)nativeWindow);
+#else
     ImGui_ImplSDL3_InitForD3D((SDL_Window*)nativeWindow);
+#endif
     // In the game window the game's event loop decides whether the cursor shows.
     if (nativeWindow && nativeWindow == Window_Handle()) ImGui::GetIO().ConfigFlags |= ImGuiConfigFlags_NoMouseCursorChange;
 }
@@ -42,8 +49,13 @@ void* UiWindow_Create(const char* caption, int pixelsWide, int pixelsHigh)
         pixelsHigh = std::min(pixelsHigh, usable.h * 9 / 10);
     }
     // Hidden until the first frame is drawn (UiWindow_Show).
+#ifdef __APPLE__
+    constexpr SDL_WindowFlags kDrawnWith = 0;   // (SDL's renderer adds what it needs)
+#else
+    constexpr SDL_WindowFlags kDrawnWith = SDL_WINDOW_VULKAN;   // (dxvk)
+#endif
     s_startupWindow = SDL_CreateWindow(caption, pixelsWide, pixelsHigh,
-                                  SDL_WINDOW_HIDDEN | SDL_WINDOW_RESIZABLE | SDL_WINDOW_VULKAN | SDL_WINDOW_HIGH_PIXEL_DENSITY);
+                                  SDL_WINDOW_HIDDEN | SDL_WINDOW_RESIZABLE | kDrawnWith | SDL_WINDOW_HIGH_PIXEL_DENSITY);
     if (!s_startupWindow)
         LOG_WARN("the launcher window could not be created: {}", SDL_GetError());
     else

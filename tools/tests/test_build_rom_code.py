@@ -51,7 +51,7 @@ def have_tools():
         llvm = build_game_dll.find_llvm(None)
     except SystemExit:
         return False
-    linker = 'lld-link' if os.name == 'nt' else 'ld.lld'
+    linker = {'windows': 'lld-link', 'macos': 'ld64.lld'}.get(build_game_dll.host_target(), 'ld.lld')
     return all(os.path.exists(build_game_dll.tool(llvm, t)[1]) for t in ('clang', linker))
 
 

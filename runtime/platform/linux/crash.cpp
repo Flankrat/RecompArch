@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-// Linux/Android crash handling: a signal handler that logs where the program faulted, walks
+// Linux/Android/macOS crash handling: a signal handler that logs where the program faulted, walks
 // the host stack, writes a crash report and tells the player; plus the guest-pc sampler the
 // watchdog uses (a real-time signal sent to the guest thread).
 #include "../../crash_report.h"
@@ -21,7 +21,11 @@
 #include <format>
 #include <pthread.h>
 #include <string>
+#ifdef __APPLE__
+#include <sys/ucontext.h>   // (macOS: <ucontext.h> is for swapcontext, which this doesn't use)
+#else
 #include <ucontext.h>
+#endif
 #include <unistd.h>
 
 extern bool g_noMessageBox;     // --no-message-box: no dialog after a crash
@@ -34,10 +38,16 @@ static std::atomic<bool> s_samplingTargetSet{false};
 static std::atomic<uintptr_t> s_sampledPc{0};
 static std::atomic<bool> s_addressStored{false};
 // The real-time signal used to interrupt the guest thread for a sample.
+#ifdef __APPLE__
+static int SampleSignal() { return SIGUSR2; }   // (macOS has no real-time signals)
+#else
 static int SampleSignal() { return SIGRTMIN + 3; }
+#endif
 
 // the faulting instruction's address from the signal context
-#if defined(__x86_64__)
+#if defined(__APPLE__) && defined(__aarch64__)
+static uintptr_t ContextPc(const ucontext_t* uc) { return (uintptr_t)uc->uc_mcontext->__ss.__pc; }
+#elif defined(__x86_64__)
 static uintptr_t ContextPc(const ucontext_t* uc) { return (uintptr_t)uc->uc_mcontext.gregs[REG_RIP]; }
 #elif defined(__aarch64__)
 static uintptr_t ContextPc(const ucontext_t* uc) { return (uintptr_t)uc->uc_mcontext.pc; }

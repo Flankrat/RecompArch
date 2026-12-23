@@ -160,9 +160,10 @@ class ChooseVariantTest(unittest.TestCase):
         self.assertEqual(self.choose('windows', own=None)[0], 'plain')
 
     def test_arm64(self):
-        v, _, asked = self.choose('android', forced='--force-plain')
-        self.assertEqual(v, 'arm64')
-        self.assertFalse(asked)
+        for target in ('android', 'macos'):
+            v, _, asked = self.choose(target, forced='--force-plain')
+            self.assertEqual(v, 'arm64')
+            self.assertFalse(asked)
 
     def test_test_override_says_no(self):
         v, why, asked = self.choose('windows', env={b.NO_FMA3_ENV: '1'})
@@ -175,7 +176,8 @@ class ChooseVariantTest(unittest.TestCase):
         with mock.patch('platform.machine', return_value='ARM64'):
             self.assertIsNone(b.own_target())
         with mock.patch('platform.machine', return_value='AMD64' if os.name == 'nt' else 'x86_64'):
-            self.assertEqual(b.own_target(), 'windows' if os.name == 'nt' else 'linux')
+            # (macOS: Apple silicon only, whose library has no variant to choose)
+            self.assertEqual(b.own_target(), {'win32': 'windows', 'darwin': None}.get(sys.platform, 'linux'))
 
 
 class MainTest(unittest.TestCase):

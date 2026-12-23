@@ -1,0 +1,134 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+# macOS (Apple silicon), experimental: builds the tools, the tests and the hub, then takes
+# RecompArch's own GameCube test program (tools/console_test) the way a player's game takes:
+# analysed, recompiled, built into a library with the kit's clang and lld alone, and played.
+# No game, no console file and no key is involved.
+#
+# Started by hand only (Actions tab, or `gh workflow run macos.yml -R Flankrat/RecompArch --ref <branch>`),
+# so ordinary CI stays as fast as it was. GitHub's standard machines cost nothing for a public
+# repository; the larger ("-large", "-xlarge") ones do, so they must not be used here. Nothing is
+# kept in the Actions cache either: its 10 GB are shared with ci.yml, whose toolkits would be
+# pushed out. LLVM is downloaded on every run instead (a minute).
+name: macOS
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: macos-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    runs-on: macos-26
+    timeout-minutes: 120
+    env:
+      RECOMP_TOOLCHAIN_CACHE: ${{ github.workspace }}/../llvm-cache
+      # the disc reader: the project's fork, without the console keys upstream builds in
+      NOD_TAG: v2.0.0-alpha.12.userkeys.1
+    steps:
+      - uses: actions/checkout@v4
+
+      # Python 3.14+: tools/fetch_toolchain.py reads LLVM's .tar.zst with compression.zstd
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.14'
+
+      - name: This machine
+        run: |
+          sw_vers; sysctl -n machdep.cpu.brand_string hw.ncpu hw.pagesize; csrutil status || true; ulimit -n
+          xcrun --show-sdk-version; cmake --version | head -1; ninja --version || brew install --quiet ninja
+          brew install --quiet make bison   # (vkd3d: Apple's are too old)
+
+      - name: Pinned LLVM
+        run: |
+          python tools/fetch_toolchain.py --developer
+          # the kit players would get: clang, the linker, clang's headers and Python, nothing else
+          python tools/fetch_toolchain.py --dest "$RUNNER_TEMP/kit" --platform macos
+          rm -f "$RECOMP_TOOLCHAIN_CACHE"/*.zst
+          du -sh "$RUNNER_TEMP/kit"/tools/llvm "$RUNNER_TEMP/kit"/python; ls -l "$RUNNER_TEMP/kit"/tools/llvm/bin
+          echo "LLVM_BIN=$(python tools/fetch_toolchain.py --print-developer-dir)/bin" >> "$GITHUB_ENV"
+
+      # From here on every step runs whatever became of the ones before (the run fails all the same): a failed
+      # tool test would otherwise leave the build untried, and a Mac run is to show all that is wrong.
+      - name: Tool tests
+        run: python -W ignore -m unittest discover -s tools/tests
+
+      # (Rust is on GitHub's machines)
+      - name: The disc reader (nod) from the fork's source
+        if: ${{ !cancelled() }}
+        run: |
+          git clone --quiet --depth 1 --branch "$NOD_TAG" https://github.com/Flankrat/nod "$RUNNER_TEMP/nod"
+          cd "$RUNNER_TEMP/nod"
+          MACOSX_DEPLOYMENT_TARGET=14.0 cmake -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_OSX_DEPLOYMENT_TARGET=14.0
+          MACOSX_DEPLOYMENT_TARGET=14.0 cmake --build build
+          cmake --install build --prefix install
+          find install -type f | head -20
+
+      - name: Configure
+        if: ${{ !cancelled() }}
+        run: |
+          for try in 1 2 3; do
+            cmake --preset macos-clang -DRECOMP_NOD_MACOS="$RUNNER_TEMP/nod/install" && exit 0
+            echo "::warning::configure failed (try $try), retrying in 20 s"; sleep 20
+          done
+          exit 1
+
+      # (-k 0: every file is tried, so one run shows all that is wrong)
+      - name: Build
+        if: ${{ !cancelled() }}
+        run: cmake --build --preset macos-clang -- -k 0
+
+      - name: C++ tests
+        if: always()
+        run: |
+          failed=""
+          for t in key mods mods_ui pad config tas gecko wiimote gci nand ios kernel cafe hw n3ds m68k z80 minidump steam patch damaged \
+                   app_rename gamedll family irq gx_fifo platform renderer motion camera \
+                   rom ps2 ps3 saturn saturn_machine gb_family retro v810 sega save_backup m6502 nes \
+                   disc ps1_family v30mz gc_adapter nds psp_key \
+                   saturn_disc spc700 w65816 snes snes_machine smooth4 snes_boot nes_machine nes_family irq_time; do
+            exe=out/recomparch_${t}_test
+            if [ ! -x $exe ]; then echo "== $t: not built"; failed="$failed $t"; continue; fi
+            if $exe > "$RUNNER_TEMP/$t.txt" 2>&1; then echo "== $t: passed"
+            else echo "== $t: FAILED ($?)"; grep -E "^ *(FAIL|FAILED|WRONG)" "$RUNNER_TEMP/$t.txt" | head -20; tail -8 "$RUNNER_TEMP/$t.txt"; failed="$failed $t"; fi
+          done
+          out/recomparch_key_test_off > "$RUNNER_TEMP/off.txt" 2>&1 && echo "== key_off: passed" || { tail -20 "$RUNNER_TEMP/off.txt"; failed="$failed key_off"; }
+          # (the ones that take arguments, as in ci.yml)
+          with() { name=$1; shift; if "$@" > "$RUNNER_TEMP/$name.txt" 2>&1; then echo "== $name: passed"
+                   else echo "== $name: FAILED ($?)"; tail -20 "$RUNNER_TEMP/$name.txt"; failed="$failed $name"; fi; }
+          with update out/recomparch_update_test out/RecompArch-Updater
+          with native_shader out/recomparch_native_shader_test data/shadercache
+          with gb out/recomparch_gb_test --instructions 200000
+          with gba out/recomparch_gba_test --instructions 200000 --keys
+          with fuzz out/recomparch_fuzz --seconds 40
+          test -z "$failed" || { echo "failed:$failed"; exit 1; }
+
+      - name: The console test program, as a player's game
+        if: always()
+        run: python tools/console_test/run_test.py --exe out/RecompArch --llvm "$LLVM_BIN" --kit "$RUNNER_TEMP/kit" --seconds 90
+
+      # The hub itself: its window drawn on Metal, a picture of it saved, and closed again
+      # (RECOMP_UI_SHOT, runtime/ui/launcher.cpp). The only game in it is the test program.
+      - name: The hub's window
+        if: always()
+        run: |
+          rm -f "$RUNNER_TEMP/hub.bmp"
+          RECOMP_UI_SHOT="$RUNNER_TEMP/hub.bmp" RECOMP_MUTE=1 out/RecompArch --nobox > "$RUNNER_TEMP/hub.txt" 2>&1 &
+          for i in $(seq 60); do sleep 1; kill -0 $! 2>/dev/null || break; done
+          kill -9 $! 2>/dev/null || true
+          tail -30 "$RUNNER_TEMP/hub.txt"
+          test -s "$RUNNER_TEMP/hub.bmp"
+
+      # Small pictures as text in the log (base64), so nothing is stored for them
+      - name: Pictures
+        if: always()
+        run: |
+          for f in "$RUNNER_TEMP/hub.bmp" $(ls out/console_test/shot_*.bmp 2>/dev/null | tail -1); do
+            [ -s "$f" ] || continue
+            sips -s format png -Z 800 "$f" --out "$RUNNER_TEMP/p.png" > /dev/null
+            echo "PICTURE $(basename "$f")"; base64 -i "$RUNNER_TEMP/p.png" -b 120; echo "PICTURE END"
+          done

@@ -1,6 +1,9 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "player_key.h"
 #include "player_key_named.h"
+#ifndef _WIN32
+#include "../platform/self_path.h"
+#endif
 #include "../platform/utf8_path.h"
 
 #ifdef __ANDROID__
@@ -324,9 +327,8 @@ static fs::path ExeDir()
     DWORD n = GetModuleFileNameW(nullptr, buf, MAX_PATH);
     return n ? fs::path(std::wstring(buf, n)).parent_path() : fs::current_path();
 #else
-    std::error_code ec;
-    fs::path p = fs::read_symlink("/proc/self/exe", ec);
-    return ec ? fs::current_path() : p.parent_path();
+    const fs::path p = Platform_SelfPath();
+    return p.empty() ? fs::current_path() : p.parent_path();
 #endif
 }
 

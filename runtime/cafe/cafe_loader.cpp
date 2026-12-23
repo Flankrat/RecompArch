@@ -8,6 +8,7 @@
 #include <windows.h>
 #else
 #include <sys/mman.h>
+#include <unistd.h>
 #endif
 
 #include "common/PPCCallback.h"
@@ -144,8 +145,14 @@ uint8* MapConsoleMemory()
 #else
     uint8* memory = (uint8*)mmap(nullptr, 1ull << 32, PROT_NONE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE, -1, 0);
     if (memory == MAP_FAILED) return nullptr;
+    // Whole pages of this system: 4 KB on PCs, 16 KB on Apple silicon and some phones (there the last
+    // area, 4 KB at the very end, begins inside a page)
+    const uint64 page = (uint64)sysconf(_SC_PAGESIZE);
     for (const auto& area : kAreas)
-        if (mprotect(memory + area.start, area.size + (-area.size & 0xFFF), PROT_READ | PROT_WRITE)) return nullptr;
+    {
+        const uint64 from = area.start & ~(page - 1), to = ((uint64)area.start + area.size + page - 1) & ~(page - 1);
+        if (mprotect(memory + from, to - from, PROT_READ | PROT_WRITE)) return nullptr;
+    }
 #endif
     return s_memory = memory;
 }

@@ -11,9 +11,9 @@ struct PlatformModule
 {
     uintptr_t base = 0, size = 0;   // where it is loaded, how big
     std::string name;               // its file name, without the folder
-    std::string type;               // "pe" (Windows) or "elf" (Linux, Android)
-    std::string codeId;             // pe: TimeDateStamp and SizeOfImage; elf: the GNU build ID
-    std::string debugId;            // pe: the PDB's GUID and age; elf: from the build ID
+    std::string type;               // "pe" (Windows), "elf" (Linux, Android) or "macho" (macOS)
+    std::string codeId;             // pe: TimeDateStamp and SizeOfImage; elf: the GNU build ID; macho: its UUID
+    std::string debugId;            // pe: the PDB's GUID and age; elf: from the build ID; macho: the UUID
     std::string debugFile;          // pe: the PDB's name; elf: ""
 };
 

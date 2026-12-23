@@ -35,11 +35,17 @@ if(WIN32)
     # (clang-cl: libusb's warnings aren't ours to fix)
     target_compile_options(usb PRIVATE -Wno-everything)
 else()
+    if(MACOS)
+        # macOS: IOKit
+        target_sources(usb PRIVATE ${_lu}/os/darwin_usb.c ${_lu}/os/events_posix.c ${_lu}/os/threads_posix.c)
+        target_link_libraries(usb PUBLIC "-framework CoreFoundation" "-framework IOKit" "-framework Security")
+    else()
     # Linux: usbfs, with netlink for hotplug (Dolphin uses udev only when it finds it; netlink
     # needs no extra library), POSIX threads and events
     target_sources(usb PRIVATE
         ${_lu}/os/linux_usbfs.c ${_lu}/os/linux_netlink.c
         ${_lu}/os/events_posix.c ${_lu}/os/threads_posix.c)
+    endif()
     set(PLATFORM_POSIX TRUE)
     find_package(Threads REQUIRED)
     target_link_libraries(usb PRIVATE Threads::Threads)

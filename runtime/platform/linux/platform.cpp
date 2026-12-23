@@ -2,8 +2,11 @@
 // Linux implementation of the platform layer (platform.h): the process, file paths, time,
 // threads and dialogs, built on POSIX calls, with SDL3 showing the message boxes. Android
 // builds use this file too; there the app's folder, the dialogs and the threads are provided
-// by the Kotlin side of the app instead (platform/android/android.h).
+// by the Kotlin side of the app instead (platform/android/android.h). So do macOS builds: the
+// same POSIX calls and SDL3, with what Linux alone has (/proc, nice values per thread, timer
+// slack, the XDG folders) done macOS's way in the __APPLE__ parts.
 #include "../platform.h"
+#include "../self_path.h"
 #include "app_info.h"
 #include "../../log.h"
 #include "../../crash_report.h"
@@ -33,7 +36,12 @@
 #include <cstring>
 #include <ctime>
 #include <fstream>
+#ifdef __APPLE__
+#include <pthread/qos.h>
+#include <sys/sysctl.h>
+#else
 #include <sys/prctl.h>
+#endif
 #include <sys/resource.h>
 #include <unistd.h>
 
@@ -53,8 +61,18 @@ void Platform_Init(int count, char** values)
 {
     s_argv.assign(values, values + count);
 #ifndef __ANDROID__
+#ifdef __APPLE__
+    // The Vulkan driver shipped beside the program (MoltenVK: Vulkan on Apple's Metal); without
+    // one SDL looks for an installed Vulkan by itself. SDL_VULKAN_LIBRARY in the environment wins.
+    {
+        std::error_code ec;
+        const fs::path vulkan = Platform_ExeDir() / "libMoltenVK.dylib";
+        if (fs::exists(vulkan, ec)) SDL_SetHintWithPriority(SDL_HINT_VULKAN_LIBRARY, vulkan.c_str(), SDL_HINT_DEFAULT);
+    }
+#else
     // dxvk-native finds its window through SDL3 (unless the user chose otherwise).
     setenv("DXVK_WSI_DRIVER", "SDL3", 0);
+#endif
     SDL_SetAppMetadata(AppInfo::kTitle, nullptr, AppInfo::kName);
     // Keep controllers readable while another window is in front, the way XInput behaves on
     // Windows.
@@ -82,6 +100,10 @@ static void (*s_gameFn)() = nullptr;
 
 static void* RunGameBody(void*)
 {
+#ifdef __APPLE__
+    // (a thread without a class may be put on the slow "efficiency" cores: this is the game)
+    pthread_set_qos_class_self_np(QOS_CLASS_USER_INTERACTIVE, 0);
+#endif
     s_gameFn();
     Platform_ExitProcess(0);
 }
@@ -125,6 +147,15 @@ void Platform_LogHost()
     LOG_INFO("system: Android {} (API {}), {} {}, SoC {}", prop("ro.build.version.release"), prop("ro.build.version.sdk"),
              prop("ro.product.manufacturer"), prop("ro.product.model"), prop("ro.soc.model"));
 #else
+#ifdef __APPLE__
+    {
+        char version[64] = {}, model[64] = {};
+        size_t n = sizeof(version) - 1, m = sizeof(model) - 1;
+        sysctlbyname("kern.osproductversion", version, &n, nullptr, 0);
+        sysctlbyname("hw.model", model, &m, nullptr, 0);
+        LOG_INFO("system: macOS {} on {}, memory pages of {} bytes", version, model, sysconf(_SC_PAGESIZE));
+    }
+#endif
     // How the program was started: from an AppImage or not.
     if (const char* appImagePath = getenv("APPIMAGE")) LOG_INFO("started from the AppImage {}", appImagePath);
 
@@ -185,7 +216,12 @@ void Platform_Restart(bool skipLauncher, bool)
     // as soon as the AppImage's first process (this one) is gone.
     Gamepad_StopRumble();
     fflush(stdout);
+#ifdef __APPLE__
+    execv(Platform_SelfPath().c_str(), argv.data());
+#else
+    // (not by its name: this still works when the file was replaced or deleted while it ran)
     execv("/proc/self/exe", argv.data());
+#endif
     // execv only comes back on failure
     LOG_WARN("could not restart the program: {}", strerror(errno));
     Platform_Terminate(0);
@@ -237,6 +273,13 @@ struct PlatformChild
     std::vector<std::string> lines;
 };
 
+#ifdef __APPLE__
+// Held while a program is started. macOS makes a pipe and marks it "not for other programs" in two
+// steps (no pipe2): a program another thread started in between would keep the pipe open, and the
+// end of the first one, seen by its pipe closing, would be noticed only when the other ends too.
+static std::mutex s_startingChild;
+#endif
+
 // Reads a pipe into lines until it closes (the other end exited)
 static void ReadLines(int fd, std::mutex& m, std::vector<std::string>& lines)
 {
@@ -267,7 +310,13 @@ PlatformChild* Platform_StartChild(const fs::path& exe, const std::vector<std::s
     std::vector<char*> argv;
     for (auto& a : all) argv.push_back(a.data());
     argv.push_back(nullptr);
+#ifdef __APPLE__
+    std::unique_lock starting(s_startingChild);
+#endif
     pid_t pid = fork();
+#ifdef __APPLE__
+    if (pid != 0) starting.unlock();
+#endif
     if (pid < 0)
     {
         error = std::string("cannot start ") + path + ": " + strerror(errno);
@@ -303,12 +352,25 @@ PlatformChild* Platform_StartChildPiped(const fs::path& exe, const std::vector<s
     for (auto& a : all) argv.push_back(a.data());
     argv.push_back(nullptr);
     int toChild[2], fromChild[2];
+#ifdef __APPLE__
+    std::unique_lock starting(s_startingChild);
+    auto makePipe = [](int (&ends)[2]) {
+        if (pipe(ends) != 0) return false;
+        for (int fd : ends) fcntl(fd, F_SETFD, FD_CLOEXEC);
+        return true;
+    };
+    if (!makePipe(toChild) || !makePipe(fromChild))
+#else
     if (pipe2(toChild, O_CLOEXEC) != 0 || pipe2(fromChild, O_CLOEXEC) != 0)
+#endif
     {
         error = std::string("cannot make pipes: ") + strerror(errno);
         return nullptr;
     }
     pid_t pid = fork();
+#ifdef __APPLE__
+    if (pid != 0) starting.unlock();
+#endif
     if (pid < 0)
     {
         error = std::string("cannot start ") + path + ": " + strerror(errno);
@@ -412,8 +474,8 @@ fs::path Platform_ExeDir()
     // The folder of the running program (the current folder if that can't be found).
     static const fs::path dir = [] {
         std::error_code ec;
-        fs::path exe = fs::read_symlink("/proc/self/exe", ec);
-        return ec ? fs::current_path(ec) : exe.parent_path();
+        const fs::path exe = Platform_SelfPath();
+        return exe.empty() ? fs::current_path(ec) : exe.parent_path();
     }();
     return dir;
 #endif
@@ -424,9 +486,7 @@ fs::path Platform_ExePath()
 #ifdef __ANDROID__
     return {};
 #endif
-    std::error_code ec;
-    fs::path exe = fs::read_symlink("/proc/self/exe", ec);
-    return ec ? fs::path() : exe;
+    return Platform_SelfPath();
 }
 
 // An XDG base directory: the variable when it holds an absolute path, else $HOME/<fallback>.
@@ -448,7 +508,11 @@ fs::path Platform_UserDir()
     static const fs::path dir = [] {
         fs::path exeDir = Platform_ExeDir();
         if (!getenv("APPIMAGE") && access(exeDir.c_str(), W_OK) == 0) return exeDir;
+#ifdef __APPLE__
+        const fs::path base = XdgDir("XDG_DATA_HOME", "Library/Application Support");
+#else
         const fs::path base = XdgDir("XDG_DATA_HOME", ".local/share");
+#endif
         // a renamed program (BlackKnightRecomp -> RecompArch_BlackKnight, Dec 2026): the folder
         // its old name used becomes its own, once (app_rename.h; logged once the log is open)
         AppRename_Note(AppRename_MoveFolder(base, AppRename_Names(AppInfo::kOldNames), AppInfo::kName));
@@ -471,6 +535,9 @@ fs::path Platform_DolphinUserDir()
     const char* homeEnv = getenv("HOME");
     const fs::path home = homeEnv ? fs::path(homeEnv) : fs::path();
     const fs::path candidates[] = {
+#ifdef __APPLE__
+        home / "Library/Application Support/Dolphin",
+#endif
         XdgDir("XDG_DATA_HOME", ".local/share") / "dolphin-emu",
         home / ".dolphin-emu",
         home / ".var/app/org.DolphinEmu.dolphin-emu/data/dolphin-emu",
@@ -501,7 +568,13 @@ std::string Platform_UiFont()
     return {};
 #else
     // Noto Sans, else DejaVu Sans, else Liberation Sans, in the folders distributions use.
+    // (macOS: the system's own fonts, where they have been for many versions)
     return FirstReadable({
+#ifdef __APPLE__
+        "/System/Library/Fonts/SFNS.ttf",
+        "/System/Library/Fonts/Supplemental/Arial.ttf",
+        "/System/Library/Fonts/Helvetica.ttc",
+#endif
         "/usr/share/fonts/truetype/noto/NotoSans-Regular.ttf",
         "/usr/share/fonts/noto/NotoSans-Regular.ttf",
         "/usr/share/fonts/google-noto/NotoSans-Regular.ttf",
@@ -521,6 +594,11 @@ std::vector<std::string> Platform_UiFallbackFonts()
     std::vector<std::string> fonts;
     // A font with the CJK characters first.
     std::string cjk = FirstReadable({
+#ifdef __APPLE__
+        "/System/Library/Fonts/Hiragino Sans GB.ttc",
+        "/System/Library/Fonts/PingFang.ttc",
+        "/System/Library/Fonts/Supplemental/Arial Unicode.ttf",
+#endif
         "/usr/share/fonts/opentype/noto/NotoSansCJK-Regular.ttc",
         "/usr/share/fonts/noto-cjk/NotoSansCJK-Regular.ttc",
         "/usr/share/fonts/google-noto-sans-cjk-vf-fonts/NotoSansCJK-VF.ttc",
@@ -530,6 +608,9 @@ std::vector<std::string> Platform_UiFallbackFonts()
     if (!cjk.empty()) fonts.push_back(cjk);
     // Then DejaVu Sans for symbols.
     std::string symbols = FirstReadable({
+#ifdef __APPLE__
+        "/System/Library/Fonts/Apple Symbols.ttf",
+#endif
         "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf",
         "/usr/share/fonts/TTF/DejaVuSans.ttf",
         "/usr/share/fonts/dejavu-sans-fonts/DejaVuSans.ttf",
@@ -604,13 +685,25 @@ void Thread_SetName(const char* label)
     char name[16];
     strncpy(name, label ? label : "", sizeof(name) - 1);
     name[sizeof(name) - 1] = 0;
+#ifdef __APPLE__
+    pthread_setname_np(name);   // (macOS: always the calling thread's)
+#else
     pthread_setname_np(pthread_self(), name);
+#endif
 }
 
 void Thread_SetPriority(ThreadPriority p)
 {
+#ifdef __APPLE__
+    // macOS has no nice value per thread. A thread's quality-of-service class decides both how
+    // soon it runs and on which kind of core: "user interactive" keeps it on the fast ones and
+    // its timed waits exact, "utility" may use the slow ones. Needs no privileges.
+    pthread_set_qos_class_self_np(p == ThreadPriority::TimeCritical ? QOS_CLASS_USER_INTERACTIVE : QOS_CLASS_UTILITY, 0);
+    return;
+#else
     // A nice value for this thread only; raising it needs privileges and otherwise just fails.
     setpriority(PRIO_PROCESS, (id_t)gettid(), p == ThreadPriority::TimeCritical ? -10 : 5);
+#endif
 }
 
 // What PlatformEvent::impl points at: an auto-reset event.
@@ -657,8 +750,10 @@ void PlatformEvent::Wait(uint32_t ms)
 void Platform_TimerThreadSetup()
 {
     Thread_SetPriority(ThreadPriority::TimeCritical);
+#ifndef __APPLE__   // (macOS: the thread's class above already asks for exact timers)
     // 1 ns of timer slack instead of the default 50 us, so timed waits wake on time.
     prctl(PR_SET_TIMERSLACK, 1UL, 0UL, 0UL, 0UL);
+#endif
 }
 
 void Platform_TimerWait(PlatformEvent& wake, uint64_t hns)
@@ -731,7 +826,7 @@ void Platform_ErrorBox(const std::string& title, const std::string& text)
 bool Platform_ChildInFront(PlatformChild*) { return false; }
 void Platform_ChildClose(PlatformChild* child) { kill(-child->pid, SIGTERM); }
 
-// Direct USB access is done with WinUSB, which only exists on Windows. On Linux the GameCube
+// Direct USB access is done with WinUSB, which only exists on Windows. On Linux and macOS the GameCube
 // controller adapter is reached through hidraw instead (platform/hid.h), so these stubs find
 // no devices.
 #include "../usb.h"

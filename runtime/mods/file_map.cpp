@@ -215,6 +215,20 @@ void FileMap::Close()
     namedPath_.clear();
 }
 
+#ifdef __APPLE__
+// macOS has no posix_fallocate; its own request reserves `bytes` more after what the file has on
+// disk. A file system that can't reserve (a network share) is no error: the file is just sparse.
+static int posix_fallocate(int fd, off_t, off_t bytes)
+{
+    fstore_t want{};
+    want.fst_flags = F_ALLOCATEALL;
+    want.fst_posmode = F_PEOFPOSMODE;
+    want.fst_length = bytes;
+    if (fcntl(fd, F_PREALLOCATE, &want) != -1) return 0;
+    return errno == ENOSPC || errno == EDQUOT || errno == EFBIG ? errno : 0;
+}
+#endif
+
 uint8_t* FileMap::Resize(uint64_t n)
 {
     if (fd_ < 0 || !writable_) return nullptr;

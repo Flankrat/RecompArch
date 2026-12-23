@@ -348,9 +348,10 @@ def jumps(a):
 
 
 # names a PC might take for something else, and one that isn't UTF-8 (Shift-JIS): Windows can't have
-# them, so the game is told "not found" there; elsewhere they are names like any other
+# them, so the game is told "not found" there; elsewhere they are names like any other, but a Mac's disk
+# refuses the one that isn't UTF-8
 ODD = ['nul', 'folder/nul', 'aux.sav', 'COM1', '...', ' ', 'folder/.. ', 'same.', 'same ', b'\x83\x65\x83\x58\x83\x67']
-ODD_ANSWER = -6 if game.WINDOWS else 0
+NO_NAMES = ODD if game.WINDOWS else ODD[-1:] if sys.platform == 'darwin' else []
 
 
 def files(a):
@@ -395,8 +396,8 @@ def files(a):
     call('FSMakeDir', 'at empty')
     for k, name in enumerate(ODD):
         call('FSOpenFile', f'odd {k}', 'mode w', 'file')
-        a.show(f'odd name {k}', ODD_ANSWER)
-        if not ODD_ANSWER:
+        a.show(f'odd name {k}', -6 if name in NO_NAMES else 0)
+        if name not in NO_NAMES:
             call('FSCloseFile', '*file')
     call('FSOpenFile', 'at same', 'mode r', 'file')
     a.show('the name without its dot', -6)
@@ -522,6 +523,8 @@ def few_handles_file():
 
 @unittest.skipUnless(game.CXX, 'no C++ compiler on PATH')
 class CallsTest(unittest.TestCase):
+    maxDiff = None        # (the log of a run elsewhere is all there is to look at)
+
     @classmethod
     def setUpClass(cls):
         cls.folder = tempfile.TemporaryDirectory()
@@ -550,7 +553,7 @@ class CallsTest(unittest.TestCase):
                 self.assertEqual(f.read(), SAVED)
             wanted = ['empty', 'folder', 'full.sav', *strangers]
             if not game.WINDOWS:
-                wanted += [os.fsdecode(n) for n in ODD if b'/' not in os.fsencode(n)]
+                wanted += [os.fsdecode(n) for n in ODD if n not in NO_NAMES and b'/' not in os.fsencode(n)]
             self.assertEqual(sorted(os.listdir(save)), sorted(wanted))
 
     def test_taking_turns(self):
@@ -572,6 +575,15 @@ class CallsTest(unittest.TestCase):
     def test_side_by_side(self):
         for _ in range(3):
             self.run_game('--parallel')
+
+    @unittest.skipIf(game.WINDOWS, 'Windows has no such limit for a program')
+    def test_as_a_mac_starts_a_program(self):
+        """With 256 files allowed at once until it asks for more: the game still gets as many as on the console."""
+        import resource
+        limits = resource.getrlimit(resource.RLIMIT_NOFILE)
+        self.addCleanup(resource.setrlimit, resource.RLIMIT_NOFILE, limits)
+        resource.setrlimit(resource.RLIMIT_NOFILE, (256, limits[1]))      # (the program inherits it)
+        self.run_game()
 
 
 if __name__ == '__main__':

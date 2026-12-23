@@ -583,7 +583,11 @@ static void TestNames()
     if (auto d = OPEN(Put("sj/x.cue", hyou))) CHECK(d->sectors() == 7);
     Put("sj/music.bin", Raws(0, 3, 1));
     REFUSED(Put("sj/x.cue", hyou), "several files");
-#ifndef _WIN32
+#ifdef __APPLE__
+    // a Mac's disk takes no name that isn't UTF-8: such a name in a sheet is read as Western European, as on Windows
+    std::ofstream(s_dir / "in" / PathFromUtf8("g\xC3\xA9\xC3\xBF.bin"), std::ios::binary) << std::string(2352 * 4, '\0');
+    if (auto d = OPEN(Put("in/x.cue", "FILE \"g\xE9\xFF.bin\" BINARY\n TRACK 01 AUDIO\n  INDEX 01 00:00:00\n"))) CHECK(d->sectors() == 4);
+#elif !defined(_WIN32)
     // names that are no text at all, on systems where a name is bytes
     const std::string bytes = "g\xE9\xFF.bin";
     std::ofstream(s_dir / "in" / fs::path(bytes), std::ios::binary) << std::string(2352 * 4, '\0');

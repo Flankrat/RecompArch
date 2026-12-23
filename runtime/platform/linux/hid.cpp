@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-// Raw HID on Linux through SDL3's built-in hidapi (hidraw). See platform/hid.h.
+// Raw HID on Linux (hidraw) and macOS (IOKit) through SDL3's built-in hidapi. See platform/hid.h.
 // Wii Remotes the program connected itself over L2CAP (bluetooth.cpp) are devices here too:
 // "l2cap:<address>", talked to over their data channel with the Bluetooth HID header byte
 // (0xA2 before an output report, 0xA1 before an input report), as Dolphin's IONix.cpp.
@@ -14,6 +14,10 @@
 
 #include <SDL3/SDL_hidapi.h>
 #include <SDL3/SDL_hints.h>
+
+#ifndef MSG_NOSIGNAL
+#define MSG_NOSIGNAL 0   // (macOS, where no L2CAP remote exists yet: macos/bluetooth.cpp)
+#endif
 
 namespace
 {

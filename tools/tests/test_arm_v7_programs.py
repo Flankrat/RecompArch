@@ -161,11 +161,12 @@ class Programs(unittest.TestCase):
         memory = bytearray(0x100000)
         for a, b, _, _ in parts:
             memory[a - BASE:a - BASE + len(b)] = b
-        with open(os.path.join(d, 'memory'), 'wb') as f:
+        # (not "memory": d is on the include path, and on a Mac libc++'s headers include <memory>)
+        with open(os.path.join(d, 'memory.bin'), 'wb') as f:
             f.write(memory)
         exe = os.path.join(d, 'prog.exe')
         run(self.cxx + self.flags + ['-O1', '-w', '-I', d, *(os.path.join(d, n) for n in report.files), *self.shared, '-o', exe], tag)
-        out = run([exe, os.path.join(d, 'memory'), f'{entry:x}', *map(str, SEEDS)], tag)
+        out = run([exe, os.path.join(d, 'memory.bin'), f'{entry:x}', *map(str, SEEDS)], tag)
         return [int(v) for v in out.split()], program
 
     def native(self, name):

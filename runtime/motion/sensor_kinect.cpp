@@ -4,6 +4,9 @@
 // e2ea76b3), Copyright (C) 2026 YuutaTsubasa, knuckleslee and the Free Riders Recompiled
 // contributors, licensed GPL-3.0-or-later; the library loading and the worker are RecompArch's.
 #include "motion/sensor_kinect.h"
+#ifndef _WIN32
+#include "platform/self_path.h"
+#endif
 
 #include <chrono>
 #include <cstdio>
@@ -148,9 +151,7 @@ std::filesystem::path ExeDir()
     const DWORD n = GetModuleFileNameW(nullptr, buf, (DWORD)(sizeof(buf) / sizeof(buf[0])));
     return n ? std::filesystem::path(std::wstring(buf, n)).parent_path() : std::filesystem::path();
 #else
-    std::error_code ec;
-    const auto p = std::filesystem::read_symlink("/proc/self/exe", ec);
-    return ec ? std::filesystem::path() : p.parent_path();
+    return Platform_SelfPath().parent_path();
 #endif
 }
 

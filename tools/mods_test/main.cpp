@@ -41,6 +41,9 @@
 #include "net/http.h"
 #include "platform/image.h"
 #include "platform/platform.h"
+#ifndef _WIN32
+#include "platform/self_path.h"
+#endif
 #include "tas/tas.h"
 #include "version.h"
 
@@ -694,6 +697,19 @@ static std::string Describe(const InstallResult& r, const std::vector<std::strin
     return s;
 }
 
+// Names byte by byte: two that look the same may be spelt differently
+static std::string NameBytes(const std::vector<std::string>& names)
+{
+    std::string s = " names in bytes:";
+    for (const std::string& name : names)
+    {
+        s += " [";
+        for (const char c : name) s += std::format("{:02X}", (unsigned)(unsigned char)c);
+        s += "]";
+    }
+    return s;
+}
+
 static const InstalledMod* FindRecord(const std::vector<InstalledMod>& v, uint64_t id)
 {
     for (const InstalledMod& m : v)
@@ -808,10 +824,10 @@ static bool Refused(const Decoded& d)
     return !d.ok && d.bytes == 0;
 }
 
-// Damaged input: Linux refuses; Windows (WIC) may decode part of it, within the size limit
+// Damaged input: Linux refuses; Windows (WIC) and macOS (ImageIO) may decode part of it, within the size limit
 static bool DamagedOk(const Decoded& d)
 {
-#ifdef _WIN32
+#if defined(_WIN32) || defined(__APPLE__)
     return !d.ok || (d.w <= 4096 && d.h <= 4096 && d.bytes == (size_t)d.w * d.h * 4);
 #else
     return Refused(d);
@@ -1560,19 +1576,27 @@ static void TestInstall()
         auto damaged = [&](const char* file, const std::vector<AEntry>& entries, uint64_t id, const char* label) {
             std::string err;
             Check("C-INS-17b archive written", SaveArchiveFile(arc / file, AFmt::Zip, entries, err), err);
-            // (each \xC3\xA9 of the names in the finished file, marked as UTF-8, becomes two bytes that aren't)
+            // (each \xC3\x9F of the names in the finished file, marked as UTF-8, becomes two bytes that aren't. That letter
+            // has no form in two parts: on a Mac libarchive writes \xC3\xA9 as e and an accent, and it wouldn't be found)
             std::string bytes = ReadBytes(arc / file).value_or("");
-            for (size_t at = 0; (at = bytes.find("\xC3\xA9", at)) != std::string::npos; at += 2) bytes.replace(at, 2, "\xE9\xE9");
+            size_t damagedNames = 0;
+            for (size_t at = 0; (at = bytes.find("\xC3\x9F", at)) != std::string::npos; at += 2, damagedNames++) bytes.replace(at, 2, "\xE9\xE9");
+            size_t wanted = 0;                              // (a zip has each name twice: at the file and in the directory)
+            for (const AEntry& entry : entries) wanted += entry.name.find("\xC3\x9F") != std::string::npos ? 2 : 0;
+            Check("C-INS-17b the archive's names are damaged", damagedNames == wanted,
+                  std::format("{} of {} places, the archive:", damagedNames, wanted) + NameBytes({ bytes.substr(0, 400) }));
             WriteBytes(arc / file, bytes);
             return ModInstall_Archive(arc / file, MakeSource(id, label), t);
         };
-        const InstallResult r = damaged("names.zip", { { "Nu Mod/common.bin", "NU" }, { "Nu Mod/caf\xC3\xA9.bin", "1" },
-                                                       { "Nu Mod/snd/\xC3\xA9.bin", "2" } }, 130, "Nu Names");
+        const InstallResult r = damaged("names.zip", { { "Nu Mod/common.bin", "NU" }, { "Nu Mod/caf\xC3\x9F.bin", "1" },
+                                                       { "Nu Mod/snd/\xC3\x9F.bin", "2" } }, 130, "Nu Names");
         Check("C-INS-17b installed, one note with the number of files left out",
-              r.ok && r.modFolders.size() == 1 && r.notes.size() == 1 && AnyContains(r.notes, { "2" }), Describe(r, { "2" }));
-        const InstallResult none = damaged("only_names.zip", { { "\xC3\xA9/common.bin", "NU" } }, 131, "Nu Nothing");
+              r.ok && r.modFolders.size() == 1 && r.notes.size() == 1 && AnyContains(r.notes, { "2" }),
+              Describe(r, { "2" }) + NameBytes(ListTree(mods / "Nu Mod")));
+        const InstallResult none = damaged("only_names.zip", { { "\xC3\x9F/common.bin", "NU" } }, 131, "Nu Nothing");
         Check("C-INS-17b nothing left to install: not ok, and the note is there",
-              !none.ok && none.notes.size() == 1 && Contains(none.message, "Nu Nothing"), Describe(none, { "Nu Nothing" }));
+              !none.ok && none.notes.size() == 1 && Contains(none.message, "Nu Nothing"),
+              Describe(none, { "Nu Nothing" }) + NameBytes(none.modFolders));
         // (removed again: checks 23 and 24 look at what all the other checks installed, common.bin's owner among it)
         std::string msg;
         const bool gone = ModInstall_Remove(t, 130, msg);
@@ -2454,9 +2478,7 @@ static fs::path FindSelf(const char* argv0)
     const DWORD n = GetModuleFileNameW(nullptr, buf, 32768);
     if (n > 0 && n < 32768) return fs::path(std::wstring(buf, n));
 #else
-    std::error_code ec;
-    const fs::path p = fs::read_symlink("/proc/self/exe", ec);
-    if (!ec) return p;
+    if (const fs::path p = Platform_SelfPath(); !p.empty()) return p;
 #endif
     std::error_code ec2;
     return fs::absolute(fs::path(argv0 ? argv0 : ""), ec2);

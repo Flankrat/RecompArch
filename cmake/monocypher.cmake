@@ -28,7 +28,7 @@ endif()
 # recomparch_update_test: signed updates and the hub's updater behind them, against a made-up
 # internet (tools/update_test); recomparch_update_sign: the owner's program that makes the keys and
 # signs a release (tools/update_sign). Neither is part of a package.
-if(WIN32 OR LINUX)
+if(WIN32 OR LINUX OR MACOS)
     foreach(t recomparch_update_test recomparch_update_sign)
         if(t STREQUAL "recomparch_update_test")
             add_executable(${t} tools/update_test/main.cpp runtime/ui/updater.cpp runtime/update/check.cpp)
@@ -42,7 +42,7 @@ if(WIN32 OR LINUX)
             target_link_libraries(${t} PRIVATE bcrypt)
             target_compile_definitions(${t} PRIVATE NOMINMAX WIN32_LEAN_AND_MEAN _CRT_SECURE_NO_WARNINGS)
         else()
-            target_link_options(${t} PRIVATE -static-libstdc++ -static-libgcc)
+            target_link_options(${t} PRIVATE ${RECOMP_STATIC_CXX})
             target_compile_options(${t} PRIVATE -include ${CMAKE_SOURCE_DIR}/runtime/platform/compat.h)
             target_link_libraries(${t} PRIVATE pthread)
         endif()

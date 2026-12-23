@@ -70,7 +70,11 @@ const CurlApi* Curl()
     static std::once_flag once;
     std::call_once(once, [] {
         void* h = nullptr;
-        for (const char* name : {"libcurl.so.4", "libcurl-gnutls.so.4", "libcurl.so"})
+        for (const char* name : {
+#ifdef __APPLE__
+                 "/usr/lib/libcurl.4.dylib",   // (part of macOS)
+#endif
+                 "libcurl.so.4", "libcurl-gnutls.so.4", "libcurl.so"})
             if ((h = dlopen(name, RTLD_NOW | RTLD_LOCAL))) break;
         if (!h)
         {

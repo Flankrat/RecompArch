@@ -4,7 +4,9 @@
 #include "../net/http.h"
 #include "../platform/image.h"
 
+#ifndef RECOMP_UI_SDL
 #include <d3d11.h>
+#endif
 
 #include <condition_variable>
 #include <deque>
@@ -28,7 +30,7 @@ struct Entry
     Load state = Load::Pending;
     std::vector<uint8_t> rgba;   // RGBA8 rows, kept only between decoding and upload
     uint32_t w = 0, h = 0;
-    ID3D11ShaderResourceView* view = nullptr;
+    UiTexture* view = nullptr;
 };
 
 // Everything below is shared with the worker thread and guarded by s_lock (s_textureDevice excepted)
@@ -39,7 +41,7 @@ std::condition_variable& s_wake = *new std::condition_variable;
 std::map<std::string, std::shared_ptr<Entry>> s_entries;   // by URL
 std::deque<std::string> s_pendingUrls;                           // URLs waiting to be loaded
 bool s_workerRunning = false;
-ID3D11Device* s_textureDevice = nullptr;   // textures are made on this one (UI thread only)
+UiDevice* s_textureDevice = nullptr;   // textures are made on this one (UI thread only)
 
 // Cuts the fully (nearly) transparent rows and columns around a picture's content
 void TrimTransparent(uint32_t& w, uint32_t& h, std::vector<uint8_t>& rgba)
@@ -129,9 +131,9 @@ void Worker()
 }
 }   // namespace
 
-ID3D11Device* UiImage_Device() { return s_textureDevice; }
+UiDevice* UiImage_Device() { return s_textureDevice; }
 
-void UiImage_SetDevice(ID3D11Device* device)
+void UiImage_SetDevice(UiDevice* device)
 {
     std::lock_guard lock(s_lock);
     if (device == s_textureDevice) return;
@@ -140,7 +142,11 @@ void UiImage_SetDevice(ID3D11Device* device)
     for (auto& [url, e] : s_entries)
         if (e->view)
         {
+#ifdef RECOMP_UI_SDL
+            UiTexture_Free(e->view);
+#else
             e->view->Release();
+#endif
             e->view = nullptr;
             e->state = Load::Failed;
         }
@@ -170,6 +176,9 @@ ImTextureID UiImage_Get(const std::string& url, ImVec2* size)
     if (e.state == Load::Decoded)
     {
         // decoded pixels waiting: make them a texture of the UI's device (once)
+#ifdef RECOMP_UI_SDL
+        e.view = UiGfx_MakeTexture(s_textureDevice, e.w, e.h, e.rgba.data(), false);
+#else
         D3D11_TEXTURE2D_DESC td = {};
         td.Width = e.w;
         td.Height = e.h;
@@ -188,6 +197,7 @@ ImTextureID UiImage_Get(const std::string& url, ImVec2* size)
             s_textureDevice->CreateShaderResourceView(tex, nullptr, &e.view);
             tex->Release();   // (the view keeps the texture alive)
         }
+#endif
         e.rgba.clear();
         e.rgba.shrink_to_fit();
         e.state = e.view ? Load::Ready : Load::Failed;

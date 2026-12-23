@@ -5,7 +5,7 @@
 # the LLVM release pinned in tools/fetch_toolchain.py (LLVM_VERSION, by version and SHA-256).
 # This file reads the version from there, so bumping the pin moves the program's build too.
 # The compiler set comes from `python tools/fetch_toolchain.py --developer`,
-# which unpacks it into <cache>/llvm-<version>-<windows|linux>-dev/. The cache is
+# which unpacks it into <cache>/llvm-<version>-<windows|linux|macos>-dev/. The cache is
 # $RECOMP_TOOLCHAIN_CACHE when set, else build/toolchain-cache in this checkout;
 # -DRECOMP_LLVM_DIR=<folder with bin/clang> points at another copy of the same release.
 #
@@ -13,11 +13,17 @@
 # Windows SDK still come from a Visual Studio developer environment (tools/dev_build.ps1 sets
 # one up), as before.
 #
+# On macOS too only the compiler and its tools change: headers, C++ library and linker are Xcode's
+# (or its command line tools'), which only the people building the program need, never players.
+#
 # For a compiler of your own, use the windows-clang-system / linux-clang-system presets
 # instead (not supported when older than the pin: CMakeLists.txt warns).
 
 get_filename_component(_recomp_root "${CMAKE_CURRENT_LIST_DIR}/.." ABSOLUTE)
 file(STRINGS "${_recomp_root}/tools/fetch_toolchain.py" _recomp_pin REGEX "^LLVM_VERSION = '[0-9.]+'")
+if(CMAKE_HOST_APPLE)   # (its own pin: tools/fetch_toolchain.py says why)
+    file(STRINGS "${_recomp_root}/tools/fetch_toolchain.py" _recomp_pin REGEX "^LLVM_VERSION_MACOS = '[0-9.]+'")
+endif()
 string(REGEX MATCH "[0-9]+\\.[0-9]+\\.[0-9]+" RECOMP_LLVM_VERSION "${_recomp_pin}")
 if(NOT RECOMP_LLVM_VERSION)
     message(FATAL_ERROR "cmake/llvm-toolchain.cmake: no LLVM_VERSION in tools/fetch_toolchain.py")
@@ -26,6 +32,9 @@ endif()
 if(CMAKE_HOST_WIN32)
     set(_recomp_plat windows)
     set(_recomp_exe .exe)
+elseif(CMAKE_HOST_APPLE)
+    set(_recomp_plat macos)
+    set(_recomp_exe "")
 else()
     set(_recomp_plat linux)
     set(_recomp_exe "")
@@ -65,5 +74,19 @@ else()
     set(CMAKE_CXX_COMPILER "${_recomp_bin}/clang++")
     set(CMAKE_AR "${_recomp_bin}/llvm-ar" CACHE FILEPATH "" FORCE)
     set(CMAKE_RANLIB "${_recomp_bin}/llvm-ranlib" CACHE FILEPATH "" FORCE)
+endif()
+if(CMAKE_HOST_APPLE)
+    # Apple's SDK of the Xcode in use: LLVM's own clang doesn't look for one by itself, and CMake 4
+    # no longer names one either
+    if(NOT CMAKE_OSX_SYSROOT)
+        execute_process(COMMAND xcrun --sdk macosx --show-sdk-path OUTPUT_VARIABLE _recomp_sdk
+                        OUTPUT_STRIP_TRAILING_WHITESPACE RESULT_VARIABLE _recomp_xcrun)
+        if(NOT _recomp_xcrun EQUAL 0 OR NOT IS_DIRECTORY "${_recomp_sdk}")
+            message(FATAL_ERROR "No macOS SDK found: building the program needs Xcode or its command line tools "
+                                "(xcode-select --install)")
+        endif()
+        set(CMAKE_OSX_SYSROOT "${_recomp_sdk}" CACHE PATH "Apple's macOS SDK")
+    endif()
+    # Apple's linker (the default) signs what it links; Apple silicon runs nothing unsigned
 endif()
 set(RECOMP_PINNED_LLVM ON CACHE INTERNAL "configured through cmake/llvm-toolchain.cmake")
