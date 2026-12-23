@@ -78,7 +78,7 @@ static void commit(uint32_t va, uint32_t bytes)
 #ifdef _WIN32
     VirtualAlloc(s_mem + va, bytes, MEM_COMMIT, PAGE_READWRITE);
 #else
-    (void)va; (void)bytes;
+    mprotect(s_mem + va, bytes, PROT_READ | PROT_WRITE);
 #endif
 }
 
@@ -248,13 +248,14 @@ int main(int argc, char **argv)
 #ifdef _WIN32
     s_mem = (uint8_t *)VirtualAlloc(NULL, GUEST_SPAN, MEM_RESERVE, PAGE_READWRITE);
 #else
-    s_mem = (uint8_t *)mmap(NULL, GUEST_SPAN, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE, -1, 0);
+    s_mem = (uint8_t *)mmap(NULL, GUEST_SPAN, PROT_NONE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE, -1, 0);
     if (s_mem == MAP_FAILED) s_mem = NULL;
 #endif
     if (!s_mem) { printf("no address space\n"); return 2; }
     s_contig_bytes = s_d[2]; g_xbox_image_lo = s_d[3]; g_xbox_image_hi = s_d[4];
     g_xbox_stack_base = s_d[5];
-    /* (a read past what was captured, such as a mip tail, must not fault) */
+    /* The console's memory, at both addresses it is seen at. Anything else ends the program, as in a game:
+     * so a scene with impossible addresses shows a renderer that doesn't check them */
     commit(0x80000000u, 0x4000000);
     commit(0, 0x4000000);
 #ifdef NV2A_REPLAY_GPU
