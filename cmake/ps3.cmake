@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
-# The PlayStation 3 family's library (runtime/ps3/ps3_family.cpp), which the program loads. Not offered to players
-# yet: the program's --family option starts it, with a game's code from tools/ps3/build_game.py as --family-code.
-# Its test: tools/tests/test_ps3_family.py. (ppu/ppu_library.cpp and ppu/kit belong to the games' code, not here.)
+# The PlayStation 3 family's library (runtime/ps3/ps3_family.cpp), which the program loads. Included by
+# cmake/library_consoles.cmake. Its test: tools/tests/test_ps3_family.py. A game's code is a library of its own, made on the
+# player's PC (tools/library_cores/core_ps3.py); ppu/ppu_library.cpp and ppu/kit belong to that one, not here.
 file(GLOB PS3_SOURCES CONFIGURE_DEPENDS runtime/ps3/*.cpp runtime/ps3/lv2/*.cpp runtime/ps3/libs/*.cpp runtime/ps3/rsx/*.cpp runtime/ps3/loader/*.cpp)
 if(WIN32)
     set(PS3_PLATFORM runtime/platform/win32/fiber.cpp runtime/platform/win32/stack_reserve.cpp)
