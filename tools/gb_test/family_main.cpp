@@ -506,6 +506,35 @@ void Family()
               "and the kept old save stays as it was");
         fs::remove(beside_it(".before_20990101_000002"));
     }
+    // (rev-gb9's M5) the save is there, and a stray pair lies beside it: nothing is put back over the save, the pair's .new goes,
+    // its old save stays (kept on purpose, as far as anyone can tell)
+    {
+        fs::remove_all(kept);
+        const std::vector<uint8_t> before = Read(often);
+        Write(beside_it(".before_20990101_000007"), { 90 });
+        Write(beside_it(".before_20990101_000007.new"), { 91 });
+        s_hub.log.clear();
+        play();
+        Check(Read(often)[0] == before[0] + 2 && s_hub.log.find("was cut off") == std::string::npos && news() == 0 &&
+                  Read(beside_it(".before_20990101_000007")) == std::vector<uint8_t>{ 90 },
+              "a save there and a stray pair beside it: the save goes on, nothing put back over it");
+        fs::remove(beside_it(".before_20990101_000007"));
+    }
+    // (rev-gb9's M4) two cut-off pairs, no save: the newer pair's old save comes back, the older pair's .new goes
+    {
+        fs::remove_all(kept);
+        const std::vector<uint8_t> before = Read(often);
+        fs::rename(often, beside_it(".before_20990101_000004"));
+        Write(beside_it(".before_20990101_000004.new"), { 70 });
+        Write(beside_it(".before_20990101_000001"), { 60 });
+        Write(beside_it(".before_20990101_000001.new"), { 61 });
+        s_hub.log.clear();
+        play();
+        Check(Read(often)[0] == before[0] + 2 && news() == 0 && !fs::exists(beside_it(".before_20990101_000004")) &&
+                  Read(beside_it(".before_20990101_000001")) == std::vector<uint8_t>{ 60 },
+              "two cut-off pairs: the newer one's old save comes back, the older old save stays");
+        fs::remove(beside_it(".before_20990101_000001"));
+    }
     fs::remove_all(kept);
     // no save, and no half-done write: a new game, whatever older files lie there. Also a .new that a crash left beside an old
     // save that was kept on purpose: it isn't that old save's own, so the save the player took away stays away, and it is removed
