@@ -34,8 +34,8 @@ struct PendingReport
     std::vector<std::string> files;   // what sending attaches (folder-relative, '/')
 };
 
-// Whether this program can send reports; why not when it can't (Linux for now, a build
-// without a project to send to)
+// Whether this program can send reports (Windows, Linux and Android can); why not when it can't: a
+// build made without a project to send them to
 bool ReportSend_Available(std::string& why);
 // The crash reports from the last two weeks not sent or declined yet, newest first; reports
 // an older version of the program wrote (before an update) aren't among them (outdated.txt)

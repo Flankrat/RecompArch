@@ -2073,8 +2073,9 @@ void DrawWelcome(State& st, const std::string& isoPath)
                                 ImGuiWindowFlags_NoSavedSettings | ImGuiWindowFlags_AlwaysAutoResize))
         return;
     ImGui::PushTextWrapPos(ImGui::GetFontSize() * 35);
-    ImGui::TextWrapped("RecompArch runs the GameCube and Wii games you own. You provide the disc images "
-                       "(GCZ, CISO, WBFS, WIA, RVZ or ISO); no games are included.");
+    ImGui::TextWrapped("RecompArch runs the GameCube and Wii games you own, and some Xbox and Xbox 360 games. You "
+                       "provide the disc images (GameCube and Wii: GCZ, CISO, WBFS, WIA, RVZ or ISO; Xbox and Xbox 360: "
+                       "ISO); no games are included.");
     ImGui::Spacing();
     ImGui::TextWrapped("Choose the folder your disc images are in: every game in it (and in its subfolders) "
                        "shows up in the list, and you install one by picking it there. Your images are only "
