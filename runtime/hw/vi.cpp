@@ -413,8 +413,8 @@ uint32_t VI_GetXFBAddrTop()
 }
 
 // BFBL: the bottom field's XFB address. The top field's POFF says how this one is stored too
-// (Dolphin's GetXFBAddressBottom): the Wii's SDK sets POFF in TFBL only, so with BFBL's own bit
-// Brawl's 10000800 read as 00800040 and every second field had no picture.
+// (Dolphin's GetXFBAddressBottom). Brawl and Metroid Prime Trilogy set POFF in TFBL only: with
+// BFBL's own bit Brawl's 10000800 read as 00800040, and every second field had no picture.
 uint32_t VI_GetXFBAddrBottom()
 {
     uint32_t fbb = ((uint32_t)(R(0x24) & 0xFF) << 16) | R(0x26);
