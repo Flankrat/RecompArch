@@ -911,6 +911,8 @@ elseif(ANDROID)
     include(cmake/mod_deps.cmake)
 endif()
 
+include(cmake/monocypher.cmake)   # signed updates: recomp_monocypher, their test and the signing program
+
 # ==== SDL3 ====
 # SDL3 comes from https://libsdl.org (zlib licence), downloaded at configure time. On Linux it
 # is a shared library that gives the program its
@@ -1582,6 +1584,7 @@ elseif(ANDROID)
 else()
     target_link_libraries(RecompArch PRIVATE recomp_installer imgui recomp_archive recomp_json recomp_xdelta SDL3::SDL3 dxvk vkd3d_shader pthread dl)
 endif()
+target_link_libraries(RecompArch PRIVATE recomp_monocypher)   # signed updates (runtime/update/)
 # the webcam's pose estimator: ONNX Runtime's headers (its library is loaded at run time, never
 # linked: runtime/motion/pose_onnx.cpp; cmake/pose.cmake)
 recomp_pose_target(RecompArch)
@@ -1632,6 +1635,7 @@ add_custom_command(TARGET RecompArch POST_BUILD
     COMMAND ${CMAKE_COMMAND} -E copy ${RECOMP_DEPS_PREFIX}/libarchive/src/recomp_libarchive/COPYING ${RECOMP_OUT_DIR}/licenses/libarchive-COPYING.txt
     COMMAND ${CMAKE_COMMAND} -E copy ${RECOMP_DEPS_PREFIX}/zlib/src/recomp_zlib/LICENSE ${RECOMP_OUT_DIR}/licenses/zlib-LICENSE.txt
     COMMAND ${CMAKE_COMMAND} -E copy ${RECOMP_RCHEEVOS_LICENSE} ${RECOMP_OUT_DIR}/licenses/rcheevos-LICENSE.txt
+    COMMAND ${CMAKE_COMMAND} -E copy ${RECOMP_MONOCYPHER_LICENSE} ${RECOMP_OUT_DIR}/licenses/Monocypher-LICENCE.txt
     COMMAND ${CMAKE_COMMAND} -E copy ${RECOMP_GLSLANG_LICENSE} ${RECOMP_OUT_DIR}/licenses/glslang-LICENSE.txt
     COMMAND ${CMAKE_COMMAND} -E copy ${RECOMP_SPIRV_CROSS_LICENSE} ${RECOMP_OUT_DIR}/licenses/SPIRV-Cross-LICENSE-MIT.txt
     COMMAND ${CMAKE_COMMAND} -E copy ${RECOMP_DEPS_PREFIX}/xz/src/recomp_lzma/COPYING.0BSD ${RECOMP_OUT_DIR}/licenses/liblzma-COPYING.0BSD.txt

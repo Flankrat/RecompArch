@@ -261,6 +261,9 @@ jobs:
       - name: recomparch_app_rename_test
         run: out/recomparch_app_rename_test
 
+      - name: recomparch_update_test
+        run: out/recomparch_update_test out/RecompArch-Updater
+
       - name: recomparch_gamedll_test
         run: out/recomparch_gamedll_test
 
