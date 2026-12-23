@@ -128,17 +128,23 @@ void RunProgram(const VbProgram& p, const Expected* want, bool print)
     const uint64_t least = strcmp(p.name, "clocks") ? 90 : 55;
     Check(k.compiled_clocks * 100 > work * least, p.name, "too little ran recompiled");
 
-    // off and on again: the same once more (what the cartridge saved stays, so clear it)
+    // off and on again: the same once more; what the cartridge saved stays (so clear it), sound of before doesn't
+    vb::RunPicture(b.c, 0);
+    memset(vb::Save(b.c), 0x5A, 0x10000);
     vb::Reset(b.c);
+    Check(vb::Sound(b.c, b.sound, 2048) == 0, p.name, "old sound is left after a reset");
+    Check(vb::Save(b.c)[0] == 0x5A && vb::Save(b.c)[0xFFFF] == 0x5A, p.name, "a reset took what the cartridge had saved");
     memset(vb::Save(b.c), 0, 0x10000);
-    uint32_t again = 2166136261u;
+    uint32_t again = 2166136261u, heard = 2166136261u;
     for (int n = 0; n < kPictures; n++)
     {
         b.Next(n);
         for (int eye = 0; eye < 2; eye++)
             again = Mix(again, vb::Eye(b.c, eye), vb::kColumns * vb::kLines);
+        heard = Mix(heard, b.sound, b.Bytes());
     }
     Check(again == pictures, p.name, "different after a reset");
+    Check(heard == sound, p.name, "another sound after a reset");
     vb::Close(a.c), vb::Close(b.c);
 }
 
@@ -159,7 +165,8 @@ void SoundLeftAlone(const VbProgram& p, uint32_t rate)
     }
     for (One* one : {&none, &few})
     {
-        const size_t got = vb::Sound(one->c, taken.data(), 16384);
+        const size_t got = vb::Sound(one->c, taken.data(), one == &none ? ~size_t(0) : 16384); // everything
+        Check(vb::Sound(one->c, nullptr, 0) == 0 && vb::Sound(one->c, taken.data(), 5) == 0, p.name, "sound out of nothing");
         Check(got > rate / 100 && got <= rate / 24, p.name, "sound left alone: not one or two pictures' worth is waiting");
         Check(2 * got <= played.size() && !memcmp(&played[played.size() - 2 * got], taken.data(), 4 * got), p.name,
               "sound left alone: what is left isn't the newest");

@@ -1,0 +1,30 @@
+time 8001000D
+mutex 8001000D
+mutex from nowhere 8001000D
+semaphore's value 80010005
+stack 8001000D
+priority 8001000D
+memory 8001000D
+port 8001000D
+number 8001000D
+once 8001000D
+once, no function 8001000D
+and not marked as done 0
+current picture 8001000D
+video 80010002
+video state 80010002
+open 00000000
+read far too much 8001000D
+write far too much 8001000D
+print far too much 8001000D
+told nowhere 8001000D
+folder 00000000
+renamed while open 8001000A
+renamed into the folder 00000000
+its folder renamed 8001000A
+closed 00000000
+removed 00000000
+cleared nothing
+nor the same line again and again
+nor copied for ever
+no such picture
