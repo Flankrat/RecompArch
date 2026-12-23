@@ -2,6 +2,7 @@
 #include "found_games.h"
 
 #include <algorithm>
+#include <set>
 
 namespace fs = std::filesystem;
 
@@ -22,9 +23,11 @@ std::vector<FoundGame> FoundGames_List(const std::vector<fs::path>& folders, con
                                        const std::vector<KnownGame>& games)
 {
     std::vector<FoundGame> out;
+    // (a file is found twice when a folder and one inside it are both searched: listed once)
+    std::set<fs::path> listed;
     for (const FoundImage& img : images)
     {
-        if (!In(img.file, folders)) continue;
+        if (!In(img.file, folders) || !listed.insert(img.file.lexically_normal()).second) continue;
         FoundGame f;
         f.file = img.file;
         f.id = img.id;
@@ -41,9 +44,9 @@ std::vector<FoundGame> FoundGames_List(const std::vector<fs::path>& folders, con
         out.push_back(std::move(f));
     }
     for (const fs::path& p : crashed)
-        if (In(p, folders)) out.push_back({ FoundGame::State::Unreadable, p, "", "", "" });
+        if (In(p, folders) && listed.insert(p.lexically_normal()).second) out.push_back({ FoundGame::State::Unreadable, p, "", "", "" });
     for (const fs::path& p : unknown)
-        if (In(p, folders)) out.push_back({ FoundGame::State::Unknown, p, "", "", "" });
+        if (In(p, folders) && listed.insert(p.lexically_normal()).second) out.push_back({ FoundGame::State::Unknown, p, "", "", "" });
     std::stable_sort(out.begin(), out.end(), [](const FoundGame& a, const FoundGame& b) {
         return a.state != b.state ? a.state < b.state : a.title < b.title;
     });

@@ -2250,7 +2250,8 @@ void DrawFoundGames(State& st)
         if (!ready.empty())
         {
             // (Build all games, with these ticked: the player still chooses and starts it there)
-            ImGui::BeginDisabled(st.verifying || Building(st) || st.buildAllFinding);
+            // (nor while Build all works, also when it is only installing: it would show its running list)
+            ImGui::BeginDisabled(st.verifying || Building(st) || BuildQueue_Active() || st.buildAllFinding);
             if (ImGui::Button("Install and build..."))
             {
                 OpenBuildAll(st, {}, &ready);

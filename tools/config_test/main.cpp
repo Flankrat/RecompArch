@@ -78,6 +78,10 @@ static void FoundGames()
     CHECK(f[0].title == "Lamp" && f[1].title == "Moth" && f[3].file == a / "moth2.iso" && f[4].console == "Xbox");
     CHECK(FoundGames_List({ a / "" }, images, {}, {}, games).size() == 5);   // (a folder written with a "/" at its end)
     CHECK(FoundGames_List({}, images, {}, {}, games).empty());
+    // a folder and one inside it, both searched: every file comes twice, and is listed once
+    std::vector<FoundImage> twice = images;
+    twice.insert(twice.end(), images.begin(), images.end());
+    CHECK(FoundGames_List({ a, a / "sub" }, twice, { a / "linux.iso", a / "linux.iso" }, { a / "bad.iso", a / "bad.iso" }, games).size() == f.size());
     CHECK(!*FoundGame_Why(S::Ready) && *FoundGame_Why(S::Copy) && *FoundGame_Why(S::Unknown));
 }
 
