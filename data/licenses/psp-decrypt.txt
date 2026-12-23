@@ -32,6 +32,15 @@ Core/ELF/PrxDecrypter.cpp
   thank PSARDUMPER and JPCSP. Modified for RecompArch (Dec 2026): key tables removed, missing-value checks
   added, PPSSPP's own headers replaced by psp_prx_decrypt.h.
 
-Written for RecompArch (GPL-3.0-or-later): psp_key_slots.h, psp_key_switch.h, psp_prx_decrypt.h,
+Core/HLE/sceChnnlsv.cpp, Core/Dialog/SavedataCrypt.cpp (save data)
+  From PPSSPP's Core/HLE/sceChnnlsv.cpp and Core/Dialog/SavedataParam.cpp (Copyright (c) 2012- PPSSPP Project),
+  "GNU General Public License as published by the Free Software Foundation, version 2.0 or later versions"
+  (their own headers, kept), used here under GPL-3.0-or-later. Modified for RecompArch (Dec 2026): the six key
+  tables of sceChnnlsv.cpp removed, missing-value checks added, the game-facing HLE wrappers left out, KIRK set up
+  and wiped per call with system randomness for the IV; SavedataCrypt.cpp holds SavedataParam's four crypto
+  functions (EncryptData, DecryptData, UpdateHash, BuildHash), with UpdateHash writing the fuse-key hash's
+  PPSSPP result directly.
+
+Written for RecompArch (GPL-3.0-or-later): psp_key_slots.h, psp_key_switch.h, psp_prx_decrypt.h, psp_save_chnnlsv.h,
 *.slots.inc (names and sizes only), ext/libkirk/SHA1.h and ext/libkirk/psp_sha1.cpp (in place of libkirk's
 SHA1.c, which states no licence).

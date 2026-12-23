@@ -133,6 +133,7 @@ under GPL-2.0-or-later is tagged `last-gpl2-or-later`); see
     `RECOMP_PLAYER_KEYS=ON`; owner's order of Dec 23 2026): adapted from PPSSPP at commit 06d5847. Every built-in key table
     (306 of them) was removed by a script and replaced by an empty buffer that the player's key file fills by name; none of
     PPSSPP's key values is in RecompArch. KIRK commands 12, 13, 16 and 17 (not used to decrypt programs) were cut out.
+    Save data (`runtime/install/psp_save_crypt.h`) uses PPSSPP's save cipher the same way: its 6 tables removed too.
     Notices: `data/licenses/psp-decrypt.txt`.
 
     | RecompArch | From PPSSPP 06d5847 | Licence | How |
@@ -142,10 +143,12 @@ under GPL-2.0-or-later is tagged `last-gpl2-or-later`); see
     | `psp_decrypt/ext/libkirk/bn.c`, `ec.c` | `ext/libkirk/` (Segher Boessenkool) | GPL-2.0 or GPL-3.0, used under GPL-3.0 | unchanged |
     | `psp_decrypt/ext/libkirk/kirk_common.h` | `ext/libkirk/kirk_common.h` | as libkirk | unchanged |
     | `psp_decrypt/Core/ELF/PrxDecrypter.cpp` | `Core/ELF/PrxDecrypter.cpp` (no header of its own; PPSSPP: GPL-2.0-or-later) | GPL-2.0-or-later, used under GPL-3.0-or-later | adapted: keys removed, missing-value checks, our own header in place of PPSSPP's `Common/`; `pspDecryptPRX` takes the output buffer's size and gives it to KIRK as the output bound (KIRK's input stays the file's own bytes, as in PPSSPP) and wipes KIRK's state before returning |
-    | `psp_decrypt/*.slots.inc`, `psp_key_slots.h`, `psp_key_switch.h`, `psp_prx_decrypt.h`, `ext/libkirk/SHA1.h`, `psp_sha1.cpp` | ours | GPL-3.0-or-later | names and sizes only; SHA-1 goes to the program's own |
+    | `psp_decrypt/Core/HLE/sceChnnlsv.cpp` | `Core/HLE/sceChnnlsv.cpp` (save-data cipher and MAC) | GPL-2.0-or-later (its header), used under GPL-3.0-or-later | adapted: its 6 key tables removed (`psp_save_*` in the key file), missing-value checks, game-facing HLE wrappers and module tables left out, KIRK set up per call with 20 bytes of system randomness in its generator (one setup per call seeded only by the clock in seconds gave two saves in the same second the same IV) and wiped afterwards |
+    | `psp_decrypt/Core/Dialog/SavedataCrypt.cpp` | `Core/Dialog/SavedataParam.cpp`: `EncryptData`, `DecryptData`, `UpdateHash`, `BuildHash` | GPL-2.0-or-later (its header), used under GPL-3.0-or-later | taken out of the class; `UpdateHash` writes PPSSPP's result for the fuse-key hash (16 bytes of 0x01) without running the steps that always fail |
+    | `psp_decrypt/*.slots.inc`, `psp_key_slots.h`, `psp_key_switch.h`, `psp_prx_decrypt.h`, `psp_save_chnnlsv.h`, `ext/libkirk/SHA1.h`, `psp_sha1.cpp` | ours | GPL-3.0-or-later | names and sizes only; SHA-1 goes to the program's own |
 
     Not used: PPSSPP's `PrxDecrypter.h` (its header says GPL version 2.0 without "or later"), libkirk's `SHA1.c`/`SHA1.h` (no
-    licence statement of their own), `amctrl.c` (encrypted game data and downloads), and every key table.
+    licence statement of their own), `amctrl.c` (encrypted game data and downloads; it states no licence either), and every key table.
 - **[powerpc-rs](https://github.com/encounter/powerpc-rs)** (formerly ppc750cl) by Luke Street
   (MIT OR Apache-2.0, used here under MIT): the recompiler's PowerPC instruction tables,
   `tools/ppc_isa.py`, are generated from its `isa.yaml` (commit 4643ee0: the base set, the
