@@ -12,6 +12,7 @@ import struct
 import sys
 import tempfile
 import unittest
+from unittest import mock
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path[:0] = [os.path.dirname(HERE), HERE]
@@ -263,6 +264,51 @@ class LinkingTest(unittest.TestCase):
         f.relocate(data, 4, variable, m.DTPREL32)
         linked = rpx.link([rpx.Module(f.build(), 'g.rpx')])
         self.assertEqual(words(linked, 0x10000000, 2), [1, 12])
+
+    def test_thread_variables_of_a_library(self):
+        """The library's sections are moved; the variable's place in its part isn't."""
+        f = m.Rpx(program=False)
+        f.text([m.BLR])
+        data = f.data(b'\0' * 8)
+        part = f.section('.tdata', m.PROGBITS, m.ALLOC | m.WRITE | m.TLS, m.DATA + 0x100, b'\5' * 16)
+        variable = f.symbol('v', 12, part, 6)
+        f.relocate(data, 0, variable, m.DTPMOD32)
+        f.relocate(data, 4, variable, m.DTPREL32)
+        linked = rpx.link([rpx.Module(program().build(), 'g.rpx'), rpx.Module(f.build(), 'other.rpl')])
+        other = linked.by_name['other']
+        self.assertGreater(other.data[0], m.DATA + 0x100)
+        self.assertEqual(words(linked, other.data[0], 2), [2, 12])
+
+    def test_the_ends_of_the_memory_areas(self):
+        """Up to the last word, and not past it: what lies behind belongs to something else."""
+        def code_at(address):
+            f = m.Rpx()
+            f.text([m.BLR] * 4)
+            f.data(b'\0' * 4)
+            return rpx.link([rpx.Module(f.build(), 'g.rpx')], place_code={'g': address})
+        self.assertEqual(code_at(rpx.CODE_END - 16).modules[0].code[1], rpx.CODE_END)
+        for address in (rpx.CODE_END - 12, rpx.CODE_END):
+            with self.assertRaisesRegex(rpx.RpxError, 'does not fit'):
+                code_at(address)
+        # the stubs of system functions: two words each
+        for room, fits in ((4, True), (3, False)):
+            f = m.Rpx()
+            text = f.text([m.bl(), m.bl(), m.BLR])
+            for k, symbol in enumerate(f.imports('coreinit', ['a', 'b'])):
+                f.relocate(text, 4 * k, symbol, m.REL24)
+            with mock.patch.object(rpx, 'STUB_END', rpx.STUB_BASE + 4 * room):
+                if fits:
+                    self.assertEqual(len(rpx.link([rpx.Module(f.build(), 'g.rpx')]).low_code), 16)
+                else:
+                    with self.assertRaisesRegex(rpx.RpxError, 'too many system functions'):
+                        rpx.link([rpx.Module(f.build(), 'g.rpx')])
+
+    def test_no_small_data(self):
+        """Both bases 0x8000 means that there is none, which is nothing to complain about."""
+        f = m.Rpx(sda=0x8000, sda2=0x8000)
+        f.text([m.BLR])
+        linked = rpx.link([rpx.Module(f.build(), 'g.rpx')])
+        self.assertEqual((linked.sda_base, linked.sda2_base, linked.problems), (0, 0, []))
 
     def test_room_for_system_data(self):
         f = m.Rpx()
