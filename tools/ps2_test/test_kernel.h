@@ -37,6 +37,7 @@ public:
     // the pause between two (it wrote CSR, but answered neither SIGNAL nor FINISH). These are places in the program, not times, so two runs can be compared. False ends the run.
     std::function<bool(const hw::Machine&, uint32_t which)> shown;
     const hw::Machine& Hardware() const { return hw_; }
+    uint32_t Peek32(uint32_t address) { return U32(address); } // a word of the program's memory, for tests
 
     std::string output, problem;
     uint64_t interpreted = 0, instructions = 0;
