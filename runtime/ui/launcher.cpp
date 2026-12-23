@@ -85,7 +85,7 @@ namespace
 {
 // Test aid for UI screenshots (only with RECOMP_UI_SHOT): presses the keys listed in
 // RECOMP_UI_SHOT_KEYS, comma-separated, starting RECOMP_UI_SHOT_KEYS_DELAY seconds (default 1)
-// after the first frame. "Click@x:y" is a left click at that spot; anything else is the name
+// after the first frame. "Click@x:y" is a left click at that spot, "Type@words" types them; anything else is the name
 // ImGui gives a key (ImGui::GetKeyName: "Enter", "GamepadR1", ...). Each is held 50 ms, the
 // next one follows 150 ms after the release. Called once per frame, after the backends'
 // NewFrame.
@@ -97,6 +97,7 @@ void PressShotKeys()
         ImGuiKey key = ImGuiKey_None;
         bool click = false;
         float x = 0, y = 0;
+        std::string text = {};
     };
     static std::vector<Press> presses;
     static size_t next = 0;
@@ -121,10 +122,11 @@ void PressShotKeys()
                 p.click = true;
                 sscanf(item.c_str() + 6, "%f:%f", &p.x, &p.y);
             }
+            else if (item.rfind("Type@", 0) == 0) p.text = item.substr(5);
             else
                 for (int k = ImGuiKey_NamedKey_BEGIN; k < ImGuiKey_NamedKey_END; k++)
                     if (item == ImGui::GetKeyName((ImGuiKey)k)) p.key = (ImGuiKey)k;
-            if (p.click || p.key != ImGuiKey_None) presses.push_back(p);
+            if (p.click || !p.text.empty() || p.key != ImGuiKey_None) presses.push_back(p);
             else LOG_WARN("ui shot: no key is called \"{}\"", item);
         }
     }
@@ -137,6 +139,7 @@ void PressShotKeys()
     {
         // press it, and let go 50 ms later
         if (p.click) io.AddMouseButtonEvent(ImGuiMouseButton_Left, true);
+        else if (!p.text.empty()) io.AddInputCharactersUTF8(p.text.c_str());
         else io.AddKeyEvent(p.key, true);
         held = true;
         due = Platform_TickMs() + 50;
@@ -145,7 +148,7 @@ void PressShotKeys()
     {
         // let go, and the next one 150 ms later
         if (p.click) io.AddMouseButtonEvent(ImGuiMouseButton_Left, false);
-        else io.AddKeyEvent(p.key, false);
+        else if (p.text.empty()) io.AddKeyEvent(p.key, false);
         held = false;
         next++;
         due = Platform_TickMs() + 150;
@@ -239,6 +242,7 @@ struct State
     bool configOpen = false;
     SettingsPage settingsPage = SettingsPage::Window;   // ... on this one
     bool consolesOpen = false;             // (its settings) ...
+    bool settingsCursor = false;          // the keyboard's and controller's cursor goes to the page shown, in the list
     char settingsSearch[64] = {};          // the words typed there ("": the page is shown)
     std::string consolePage;               // ... at this console (its id; "": the first)
     bool controllersOpen = false;          // Options > Controllers is open
@@ -2691,7 +2695,9 @@ void DrawConsolePage(State& st, const ConsoleInfo& c, bool& toControllers)
                 st.keyOpen = true;
             }
         }
-        ImGui::SameLine();
+        // (under it where the window is too narrow for both)
+        const float width = ImGui::CalcTextSize("Controllers...").x + ImGui::GetStyle().FramePadding.x * 2 + ImGui::GetStyle().ItemSpacing.x;
+        if (ImGui::GetItemRectMax().x + width <= ImGui::GetCursorScreenPos().x + ImGui::GetContentRegionAvail().x) ImGui::SameLine();
     }
     if (ImGui::Button("Controllers...")) toControllers = true;
     ImGui::PushStyleColor(ImGuiCol_Text, ImGui::GetStyleColorVec4(ImGuiCol_TextDisabled));
@@ -2736,6 +2742,7 @@ void DrawSettings(State& st)
     if (const std::string console = SettingsUI_TakeConsole(); !console.empty())
     {
         st.settingsSearch[0] = 0;
+        st.settingsCursor = true;   // (the link that was pressed goes with its page)
         OpenConsoles(st, console);
     }
     if (!st.configOpen && !st.consolesOpen) return;
@@ -2768,16 +2775,30 @@ void DrawSettings(State& st)
     const ConsoleInfo* toConsole = nullptr;
     if (ImGui::Begin("Settings###settings", &open, ImGuiWindowFlags_NoSavedSettings | ImGuiWindowFlags_NoCollapse))
     {
+        if (ImGui::IsWindowAppearing()) st.settingsCursor = true;
+        // Without this the first press would land on the page's first setting, and Enter would change it.
+        // (set at once, as in DrawConsoleList; the frame around it shows from the first press on)
+        auto cursorHere = [&](bool here) {
+            if (!here || !st.settingsCursor) return;
+            ImGui::SetFocusID(ImGui::GetItemID(), ImGui::GetCurrentWindow());
+            ImGui::ScrollToItem();
+            st.settingsCursor = false;
+        };
         auto rows = [&] {
             ImGui::TextDisabled("General");
             for (int i = 0; i < (int)SettingsPage::Console; i++)
-                if (ImGui::Selectable(SettingsPage_Name((SettingsPage)i), !c && !searching && st.settingsPage == (SettingsPage)i)) toPage = i;
+            {
+                const bool shown = !c && !searching && st.settingsPage == (SettingsPage)i;
+                if (ImGui::Selectable(SettingsPage_Name((SettingsPage)i), shown)) toPage = i;
+                cursorHere(shown);
+            }
             if (!Consoles_Count()) return;
             ImGui::Separator();
             ImGui::TextDisabled("Consoles");
             for (size_t i = 0; i < Consoles_Count(); i++)
             {
                 if (ImGui::Selectable(Consoles_At(i).name, &Consoles_At(i) == c)) toConsole = &Consoles_At(i);
+                cursorHere(&Consoles_At(i) == c);
                 // (a dot: it has settings of its own)
                 if (!SettingsUI_ConsoleDiffers(Consoles_At(i))) continue;
                 const ImVec2 lo = ImGui::GetItemRectMin(), hi = ImGui::GetItemRectMax();
@@ -2794,7 +2815,9 @@ void DrawSettings(State& st)
         if (narrow)
         {
             ImGui::SetNextItemWidth(-1);
-            if (ImGui::BeginCombo("##page", title, ImGuiComboFlags_HeightLargest))
+            const bool listOpen = ImGui::BeginCombo("##page", title, ImGuiComboFlags_HeightLargest);
+            if (!listOpen) cursorHere(true);
+            if (listOpen)
             {
                 rows();
                 ImGui::EndCombo();
@@ -2863,7 +2886,7 @@ void DrawProperties(State& st, bool& play, const std::string& isoPath, const cha
         Check(st);
     }
     const ImGuiViewport* vp = ImGui::GetMainViewport();
-    ImGui::SetNextWindowSize(ImVec2(vp->Size.x * 0.72f, vp->Size.y * 0.85f), ImGuiCond_Appearing);
+    ImGui::SetNextWindowSize(SettingsWindowSize(0.72f, 0.85f), ImGuiCond_Appearing);
     ImGui::SetNextWindowPos(ImVec2(vp->Pos.x + vp->Size.x * 0.5f, vp->Pos.y + vp->Size.y * 0.5f), ImGuiCond_Appearing,
                             ImVec2(0.5f, 0.5f));
     // (the "###" part keeps it one window whichever game it shows)

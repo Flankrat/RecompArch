@@ -1261,9 +1261,13 @@ std::vector<std::string> SettingsUI_ActiveMods()
 
 namespace
 {
-// Room kept under the page for the help text: three lines
+// Room kept under the page for the help text: three lines. In a low window (a phone held sideways) there is
+// none to spare: there the text shows beside the setting instead
+bool s_low = false;
 float HelpAreaHeight()
 {
+    s_low = ImGui::GetContentRegionAvail().y < ImGui::GetFontSize() * 18;
+    if (s_low) return 0;
     return ImGui::GetTextLineHeightWithSpacing() * 3 + ImGui::GetStyle().ItemSpacing.y;
 }
 
@@ -1286,10 +1290,20 @@ void Page(const std::function<void()>& draw)
 // it, a prompt offering to restart now.
 void Footer()
 {
-    ImGui::Separator();
-    ImGui::PushTextWrapPos(0);
-    ImGui::TextUnformatted(s_hoverHelp ? s_hoverHelp : "");
-    ImGui::PopTextWrapPos();
+    if (!s_low)
+    {
+        ImGui::Separator();
+        ImGui::PushTextWrapPos(0);
+        ImGui::TextUnformatted(s_hoverHelp ? s_hoverHelp : "");
+        ImGui::PopTextWrapPos();
+    }
+    else if (s_hoverHelp && *s_hoverHelp && ImGui::BeginTooltip())
+    {
+        ImGui::PushTextWrapPos(ImGui::GetFontSize() * 22);
+        ImGui::TextUnformatted(s_hoverHelp);
+        ImGui::PopTextWrapPos();
+        ImGui::EndTooltip();
+    }
     const char* kAsk = "Restart the game?";
     if (s_openRestartPrompt)
     {
@@ -1551,7 +1565,7 @@ void ConsolesOfRow(const SettingRow& row)
         else opened.insert(row.id);
     }
     Help("Shows the value of each console, to change it there.");
-    ImGui::RenderArrow(ImGui::GetWindowDrawList(), ImVec2(at.x, ImGui::GetItemRectMin().y + (ImGui::GetItemRectSize().y - em) * 0.5f),
+    ImGui::RenderArrow(ImGui::GetWindowDrawList(), ImVec2(at.x, ImGui::GetItemRectMin().y + (ImGui::GetItemRectSize().y - em) * 0.5f + em * 0.18f),   // (a smaller arrow is drawn higher)
                        ImGui::GetColorU32(ImGuiCol_TextLink), open ? ImGuiDir_Down : ImGuiDir_Right, 0.75f);
     // (one with a value line of its own differs when it reads differently, own or not)
     const SettingLine& general = row.lines.front();
@@ -1609,7 +1623,8 @@ void GeneralRows(SettingsHost host, SettingsPage page, const std::string& words)
             if (Setting_LineFor(row, Consoles_At(i).id) == &row.lines.front()) line = &row.lines.front();
         if (!line || (!words.empty() && !Setting_Matches(row, *line, words))) continue;
         const std::string title = words.empty() ? row.heading : SettingsPage_Name(page);
-        if (title != heading) ImGui::SeparatorText(title.c_str());
+        // (not the page's own name again under it)
+        if (title != heading && (!words.empty() || title != SettingsPage_Name(page))) ImGui::SeparatorText(title.c_str());
         heading = title;
         AnyRow(host, row, *line);
         if (page == SettingsPage::Shared) ConsolesOfRow(row);
