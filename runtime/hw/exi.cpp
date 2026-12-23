@@ -26,10 +26,12 @@
 #include "../input/gc_mapping.h"
 #include "../ios/disc.h"
 #include "../ios/ios.h"
+#include "../platform/utf8_path.h"
 #include "../cpu/cpu.h"
 #include "../kernel/memory.h"
 #include "../kernel/scheduler.h"
 #include "../log.h"
+#include "../notices.h"
 
 #include <algorithm>
 #include <array>
@@ -251,24 +253,32 @@ struct MemoryCard : EXIDevice
                     if (have.insert(g.Key()).second) files.push_back(std::move(g));
             }
             else
-                notes.push_back(raw.filename().string() + " is not a formatted card; left as it is");
+                notes.push_back(PathToUtf8(raw.filename()) + " is not a formatted card; left as it is");
         }
 
         data.assign(size, 0xFF);   // erased flash
         Format(flashId ? flashId : &s_ipl.sram[4 + 0x14]);
-        gci::WriteCard(data.data(), size, files, notes);
+        gci::WriteCard(data.data(), size, files, notes, &folder.leftOut);
         if (convert)
         {
             folder.Sync(data.data(), size, notes);   // writes the card file's saves as .gci files
+            for (const gci::File& f : files)          // and those that had no room on the card
+                if (folder.leftOut.count(f.Key())) folder.Keep(f, notes);
             fs::path done = raw;
             done += ".converted";
             fs::rename(raw, done, ec);
-            notes.push_back("moved the saves of " + raw.filename().string() + " into the folder; the old file is now " +
-                            done.filename().string());
+            notes.push_back("moved the saves of " + PathToUtf8(raw.filename()) + " into the folder; the old file is now " +
+                            PathToUtf8(done.filename()));
         }
         LogNotes(notes);
+        // (the log alone wouldn't tell the player why the game doesn't show a save that is there)
+        if (!folder.leftOut.empty())
+            Notice_Post(NoticeKind::Warning, "Memory card full",
+                        std::to_string(folder.leftOut.size()) + (folder.leftOut.size() == 1 ? " save isn't" : " saves aren't") +
+                            " on the card in slot " + slotName + ": it has no room. Nothing was deleted; the files are in " +
+                            PathToUtf8(folder.dir));
         LOG_INFO("memory card: slot {} holds {} saves ({} from .gci files) in {}", slotName, files.size(), fromFolder,
-                 folder.dir.string());
+                 PathToUtf8(folder.dir));
     }
 
     static void Checksum(uint8_t* area, size_t size, uint8_t* out) { gci::Checksum(area, size, out); }
@@ -312,8 +322,14 @@ struct MemoryCard : EXIDevice
         {
             lastWrite = 0;
             std::vector<std::string> notes;
+            folder.setAside.clear();
             folder.Sync(data.data(), size, notes);
             LogNotes(notes);
+            // (the player may want the older save back: say where it is)
+            for (const std::filesystem::path& p : folder.setAside)
+                Notice_Post(NoticeKind::Warning, "Older save kept",
+                            "The game made a new save with the name of one that is in the folder but not on the card. The older one is now " +
+                                PathToUtf8(p));
         }
     }
 

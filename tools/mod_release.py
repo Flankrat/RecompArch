@@ -46,6 +46,9 @@ from build_game_code import replace_text  # noqa: E402
 from regions import by_id, new_install_root  # noqa: E402
 
 
+MAX_SD_BYTES = 32 << 30   # the biggest SDHC card; the mods set up here take a few GB
+
+
 def link_tree(src, dst):
     """dst gets src's files as hard links (copies when the drive can't link)."""
     n = 0
@@ -87,11 +90,19 @@ def zip_entries(z, marker, src, mod):
     prefix = sd_root_in(z.namelist(), marker)
     if prefix is None:
         raise SetupError(f"{os.path.basename(src)} isn't {mod}'s Wii download (no {marker} inside)")
-    out = []
+    out, total = [], 0
     for info in z.infolist():
         name = info.filename.replace('\\', '/')
         if name.startswith(prefix) and not name.endswith('/'):
-            out.append((info, name[len(prefix):]))
+            rel = name[len(prefix):]
+            # (every part one plain name, so the file lands on the SD card's folder; a drive or
+            # stream name has a ':')
+            if any(p in ('.', '..') or ':' in p for p in rel.split('/')):
+                raise SetupError(f"{os.path.basename(src)} has a file name that can't be on an SD card: {rel}")
+            out.append((info, rel))
+            total += info.file_size
+    if total > MAX_SD_BYTES:
+        raise SetupError(f'{os.path.basename(src)} unpacks to more than {MAX_SD_BYTES >> 30} GB')
     return out
 
 

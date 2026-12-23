@@ -22,7 +22,8 @@ PatchFormat Patch_FormatOf(const std::string& fileName);
 std::string Patch_TargetName(const std::string& fileName);
 
 // Applies a patch to source. On failure returns false with a short reason in error (made
-// for another file, damaged, unsupported VCDIFF feature, not enough memory, ...).
+// for another file, damaged, unsupported VCDIFF feature, not enough memory, ...). For one file of a
+// disc: a result of at most kPatchMaxFile bytes.
 bool Patch_Apply(PatchFormat format, const std::vector<uint8_t>& patch, const std::vector<uint8_t>& source,
                  std::vector<uint8_t>& out, std::string& error);
 
@@ -42,6 +43,12 @@ public:
 // The error a patch gives when its output didn't fit (memory or disk).
 extern const char* const kPatchNoRoom;
 
+// The biggest result of a patch: a file of a disc has a 32-bit size; a whole disc image is at most
+// 8.5 GB (a dual-layer Wii disc). A patch says itself how big its result is, and a few bytes can
+// stand for any size: more than these is a damaged patch, refused before memory or disk is taken.
+constexpr uint64_t kPatchMaxFile = 0xFFFFFFFFull;
+constexpr uint64_t kPatchMaxImage = 10ull << 30;
+
 // The output in a vector; null instead of an exception when memory runs out.
 class PatchVectorOutput : public PatchOutput
 {
@@ -56,8 +63,9 @@ private:
 };
 
 // The same into any output, from a source anywhere in memory (a mapped file too).
+// maxSize: the biggest result it may have.
 bool Patch_Apply(PatchFormat format, const std::vector<uint8_t>& patch, const uint8_t* source, uint64_t sourceSize,
-                 PatchOutput& out, std::string& error);
+                 PatchOutput& out, std::string& error, uint64_t maxSize = kPatchMaxImage);
 
 // Makes a VCDIFF patch with xdelta3 (tests and tools/patches.py's test vectors):
 // secondary is "none", "djw", "fgk" or "lzma".
