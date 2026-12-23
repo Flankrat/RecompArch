@@ -3,9 +3,9 @@
 This page is for getting your games and files in place before you play. It goes console by console,
 then explains the red and green key file rows in Settings.
 
-First, the plain part: RecompArch never includes keys, BIOS files, firmware or games, and never will.
-Everything here is about your own copies of your own games, and files from your own console. This
-guide can't help with finding any of those.
+RecompArch never includes keys, BIOS files, firmware or games, and never will. Everything here is
+about your own copies of your own games, and files from your own console. This guide can't help with
+finding any of those.
 
 ## The short version
 
@@ -33,11 +33,11 @@ There are three ways, and they all end up in the same place.
 
 In that window, each row has a button. **Add key file...** lets you pick the file, or type the key as
 hex digits for the Wii and Xbox 360 keys. **Add from a folder...** looks through a folder you pick
-(and a few folders inside it) and takes every key file it recognises. It goes by what's in the
-files, so the names don't matter.
+(and a few folders inside it) and adds the keys you're still missing. It goes by what's in the
+files, so the names don't matter. To swap a key you already have, use **Replace...** on its row.
 
 RecompArch keeps its copy in a `keys` folder inside its data folder. **Open keys folder** in the same
-window opens it for you. On Windows that is usually the `keys` folder next to the program. On Linux it
+window opens it for you. On Windows that is the `keys` folder next to the program. On Linux it
 is next to the program too, or in `~/.local/share/RecompArch/keys` when the program's folder can't be
 written to (an AppImage, for example).
 
@@ -56,6 +56,7 @@ Because your key ends up in the RecompArch folder, don't share that folder with 
 On Android there's no first-start window for keys yet. The app asks for the key when you install a
 game that needs it, with the same two choices: pick the file or type the digits. A console's page
 in the app's settings shows its key as **In place** or **Not given**; tap it to add or replace the key.
+The app's menu also has **Wii common key** and **Xbox 360 executable key**, which is quicker.
 
 ## Console by console
 
@@ -65,9 +66,10 @@ GameCube discs aren't encrypted, so any of the disc image types above works and 
 needed.
 
 The one exception is the Integrated GBA, for games that link to a Game Boy Advance (such as Four
-Swords Adventures). It needs your own GBA BIOS file. Put it in the `gba` folder inside RecompArch's
-data folder and name it `gba_bios.bin`, or point to it with `bios = <path>` in the `[GBA]` part of
-`config.ini`. Without it, the GBA in that controller port can't start when no cartridge is chosen.
+Swords Adventures). It needs your own GBA BIOS file. In **Options > Controllers...**, set a port
+to **GBA (Integrated)** and press **Browse...** in the **BIOS** row that appears. Or copy the file
+into the `gba` folder inside RecompArch's data folder and name it `gba_bios.bin`. Without it, the
+GBA in that controller port can't start when no cartridge is chosen.
 Everything else about the game works without it. There's no red/green row for this file yet. More in
 the [GameCube guide](consoles/gamecube.md).
 
@@ -133,10 +135,11 @@ To make it green:
 
 1. Press **Add key file...** on the row and pick your file, or type the digits.
 2. Or press **Add from a folder...** and pick the folder where your key files are.
-3. If it says "That isn't the Wii common key." (or the Xbox 360 one), the file is the wrong one or
-   damaged. Try another copy from your own console.
-4. If it says "No key files found in that folder.", none of the files in it is a key RecompArch
-   knows. Check that you picked the right folder.
+3. If it says "That isn't a key", the file isn't a key file at all, or you typed the wrong number of
+   digits. If it says "That isn't the Wii common key." (or the Xbox 360 one), it is a key, but not
+   that one, or it's damaged.
+4. If it says "No key files found in that folder.", none of the files in it is a key you're still
+   missing. Check that you picked the right folder.
 5. If it says it couldn't be saved, RecompArch's folder can't be written to. Move the program to a
    folder you can write to, such as one in your Documents.
 
