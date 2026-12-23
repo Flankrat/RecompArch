@@ -291,8 +291,8 @@ runs (Settings > Game options, `config.ini` `[Options]`): recipe.json
 Dolphin INIs), and each option names its codes in them. `setting: "widescreen"` makes an
 option follow Video > Widescreen instead of a switch of its own.
 
-An optional `presets` list gives the versions the launcher offers on its Play tab (and the
-Game options tab, above the list):
+An optional `presets` list gives the versions the hub offers in the game's Properties > Info (and in
+Settings > Game options, above the list):
 `{ "id": "slippi", "name": "Slippi", "about": "...", "options": ["ucf", ...] }`. Picking one
 turns its options on and every other option off (an option that follows a setting is left
 alone); once single options are changed the picker shows "Custom". Melee has Original (no
@@ -896,7 +896,7 @@ come from nxdk.
    through its sound output (mute and level meter included), with its controller mappings and
    its log (the program's lines appear there with `xbox:` in front). Its settings are the
    hub's: the Xbox's own rows (`cores/xbox/host/xbox_settings.h`, `[xbox]` in config.ini:
-   texture filtering, widescreen, renderer threads, 3D sound) become xboxrecomp's switches
+   renderer (software, or the graphics card with Vulkan: `cores/xbox/gpu/`), texture filtering, widescreen, renderer threads, 3D sound) become xboxrecomp's switches
    before the boot (a switch already in the environment wins). The library keeps the game's
    saves in `games\<Name>\saves\` (copied once from `%LOCALAPPDATA%\xboxrecomp`, where the
    program keeps them; copied, not moved, because that folder holds every Xbox game's saves).

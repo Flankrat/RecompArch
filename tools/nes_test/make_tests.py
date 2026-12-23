@@ -52,7 +52,7 @@ def program(rng, base, mapper, banks, others):
             tail = [rng.randrange(-30, 30) & 0xFF]
         elif insn.flow in ("jump", "call"):
             to = rng.choice(others) if rng.randrange(2) else base + rng.randrange(0x60)
-            tail = [to & 0xFF, to >> 8]
+            tail = [to & 0xFF, to >> 8 & 0xFF]
         data += [insn.op] + tail
     return data + [0x4C, base & 0xFF, base >> 8], starts
 

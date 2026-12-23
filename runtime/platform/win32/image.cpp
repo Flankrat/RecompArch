@@ -52,7 +52,16 @@ bool Image_LoadPNG(const std::filesystem::path& path, uint32_t& width, uint32_t&
 
 bool Image_SavePNG(const std::filesystem::path& path, uint32_t width, uint32_t height, const uint32_t* rgba)
 {
-    if (!s_factory) return false;
+    if (!s_factory || !width || !height) return false;
+    // WIC's PNG writer has no 8-bit RGBA: asked for it, it answers BGRA and takes the bytes as that, so
+    // red and blue came out swapped. BGRA is asked for, and the caller's R, G, B, A bytes are put in
+    // that order here, in a copy.
+    std::vector<uint32_t> bgra((size_t)width * height);
+    for (size_t i = 0; i < bgra.size(); i++)
+    {
+        const uint32_t v = rgba[i];   // 0xAABBGGRR
+        bgra[i] = (v & 0xFF00FF00u) | ((v & 0xFFu) << 16) | ((v >> 16) & 0xFFu);
+    }
     IWICStream* stream = nullptr;
     IWICBitmapEncoder* encoder = nullptr;
     IWICBitmapFrameEncode* frame = nullptr;
@@ -63,13 +72,12 @@ bool Image_SavePNG(const std::filesystem::path& path, uint32_t width, uint32_t h
         SUCCEEDED(encoder->Initialize(stream, WICBitmapEncoderNoCache)) && SUCCEEDED(encoder->CreateNewFrame(&frame, nullptr)) &&
         SUCCEEDED(frame->Initialize(nullptr)) && SUCCEEDED(frame->SetSize(width, height)))
     {
-        ok = true;
-        // the pixel format request may come back changed; the steps from here on are not checked
-        WICPixelFormatGUID format = GUID_WICPixelFormat32bppRGBA;
-        frame->SetPixelFormat(&format);
-        frame->WritePixels(height, width * 4, width * height * 4, (BYTE*)rgba);
-        frame->Commit();
-        encoder->Commit();
+        // the pixel format is a request: the writer may put another one in its place, and then these
+        // bytes would be read wrongly, so any other answer is a failure
+        WICPixelFormatGUID format = GUID_WICPixelFormat32bppBGRA;
+        ok = SUCCEEDED(frame->SetPixelFormat(&format)) && IsEqualGUID(format, GUID_WICPixelFormat32bppBGRA) &&
+             SUCCEEDED(frame->WritePixels(height, width * 4, width * height * 4, (BYTE*)bgra.data())) &&
+             SUCCEEDED(frame->Commit()) && SUCCEEDED(encoder->Commit());
     }
     if (frame) frame->Release();
     if (encoder) encoder->Release();

@@ -49,6 +49,8 @@ def programs(rng):
 
 
 STACK = 0x1F0, [0x20, 0x34, 0x12, 0xEA, 0x4C, 0xF0, 0x01], [0]  # a JSR whose pushes can hit itself
+# JMP (xxFF) reads the address's second byte from the start of the same page
+POINTERS = [(BASE, [0x6C, 0xFF, page], [0]) for page in (0x02, BASE >> 8, 0xFF)]
 
 
 def main():
@@ -57,7 +59,7 @@ def main():
     ap.add_argument("--seeds", type=int, nargs="+", default=[1, 2, 3, 4])
     a = ap.parse_args()
     out, progs, total = ["/* Made by tools/m6502_test/make_tests.py */"], [], 0
-    made = [p for seed in a.seeds for p in programs(random.Random(seed))] + [STACK]
+    made = [p for seed in a.seeds for p in programs(random.Random(seed))] + [STACK] + POINTERS
     for n, (base, data, starts) in enumerate(made):
         def read_byte(addr, data=data, base=base):
             return data[addr - base] if 0 <= addr - base < len(data) else None

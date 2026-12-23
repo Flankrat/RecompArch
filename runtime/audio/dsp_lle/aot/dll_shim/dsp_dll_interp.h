@@ -22,6 +22,9 @@
 // this header is only ever built by clang, for a game's library, which includes nothing from
 // the C++ library: tools/build_game_dll.py -ffreestanding -nostdlibinc)
 #define AOT_ALWAYS_INLINE 1
+// The status register's result bits are only worked out where they are used, and the product is kept as one
+// number after a multiplication (this folder's SDSP; DSPIntHelpers.inl UpdateSR64 and the others)
+#define AOT_NOTED_RESULTS 1
 #define inline inline __attribute__((always_inline))
 #include "Core/DSP/Interpreter/DSPIntInline.h"
 #undef inline
