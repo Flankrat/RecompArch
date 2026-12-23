@@ -23,6 +23,7 @@ MAX_GAP = 40   # characters between two words of a run (comments left out)
 # path (or folder, ending in /) -> why it may hold such words
 ALLOWED = {
     'recipes/gc/melee/options/': "Slippi's and Melee Unlocked's own patches (GPL-3.0, credited there), not the game's code",
+    'tools/ps2_test/fpu_pcsx2.inc': 'operands and results of the PlayStation 2\'s arithmetic, worked out with PCSX2\'s exact floats (GPL-3.0-or-later)',
     'tools/tests/test_analysis_stamp.py': 'a small function with a jump table, written for the test',
 }
 SKIP_TYPES = ('.png', '.jpg', '.ico', '.bin', '.dsy', '.ttf', '.ppm', '.rar', '.svg', '.bmp', '.zip', '.gz')
