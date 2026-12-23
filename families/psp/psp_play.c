@@ -76,8 +76,8 @@ static int play(int argc, char** argv)
     int frame, i, n, result = 0, loud = 0, frames, changes = 0, first = -1;
     unsigned long long pairs = 0, sound_hash = 0xCBF29CE484222325ull;
     uint64_t last = 0;
-    double began, slowest = 0, spent = 0;
-    int speed = 0;
+    double began, slowest = 0, spent = 0, second = 0, worst = 0;
+    int speed = 0, late = 0;
     const char* missed = NULL;
     PspBaseCounts counts;
     if (argc < 5) { printf("usage: psp_play PROGRAM MEMORY_STICK DATA FRAMES ...\n"); return 2; }
@@ -112,6 +112,9 @@ static int play(int argc, char** argv)
         began = seconds() - began;
         spent += began;
         if (began > slowest) slowest = began;
+        if (began > 1.001 / 60) late++;
+        second += began;
+        if (frame % 60 == 59) { if (second > worst) worst = second; second = 0; }
         if (!n)
         {
             const int end = psp_base_end(error, sizeof error);
@@ -144,7 +147,8 @@ static int play(int argc, char** argv)
     printf("modules %u compiled %u cycles compiled %llu interpreted %llu (%llu instructions) base functions %llu system calls %llu\n", counts.modules, counts.modules_compiled,
            (unsigned long long)counts.compiled_cycles, (unsigned long long)counts.interpreted_cycles, (unsigned long long)counts.interpreted, (unsigned long long)counts.replaced,
            (unsigned long long)counts.system_calls);
-    if (speed) printf("speed: %d frames in %.3f s, %.1f a second, the slowest %.1f ms\n", frame, spent, spent > 0 ? frame / spent : 0.0, slowest * 1000);
+    if (speed) printf("speed: %d frames in %.3f s, %.1f a second, the slowest %.1f ms, %d took longer than on a PSP; the slowest second %.1f a second\n", frame, spent, spent > 0 ? frame / spent : 0.0,
+                      slowest * 1000, late, worst > 0 ? 60 / worst : 0.0);
     if (missed) printf("missed: %d places in %s\n", psp_base_missed(missed), missed);
     if (each) fclose(each);
     if (wav)

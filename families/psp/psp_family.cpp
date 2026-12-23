@@ -91,10 +91,7 @@ public:
         psp_base_buttons(down, x, y);
         const bool goes = psp_base_frame() != 0;
         if (psp_base_picture(m_pixels))
-        {
             for (uint32_t& p : m_pixels) p |= 0xFF000000u;
-            m_picture = { m_pixels, 480, 272, 480, 480.0f / 272.0f };
-        }
         m_pairs = (size_t)psp_base_sound(m_sound, (int)(sizeof m_sound / 4));
         if (!goes && !m_told)
         {
@@ -173,7 +170,7 @@ private:
     uint32_t m_pixels[480 * 272] = {};
     int16_t m_sound[2 * 8192] = {};
     size_t m_pairs = 0;
-    RetroPicture m_picture;
+    RetroPicture m_picture = { m_pixels, 480, 272, 480, 480.0f / 272.0f };       // (black before the program shows one)
 };
 
 std::unique_ptr<RetroConsole> Make() { return std::make_unique<PspConsole>(); }

@@ -192,7 +192,10 @@ static void slice(MIPSState *mips, MipsState *s)
         {
             const MIPSOpcode op(Memory::ReadUnchecked_U32(mips->pc));
             const bool in_slot = mips->inDelaySlot;
+            const int before = mips->downcount;
             const int cost = ExecInstruction(mips, op);
+            if ((op.encoding & 0xFC00003F) != 0x0000000C && op.encoding >> 26 != 0x1A)
+                g_counts.interpreted_cycles += (uint64_t)(int64_t)(before - mips->downcount);    // (a skipped delay slot)
             if (cost < 0)
             {
                 Core_ExecException(mips->pc, mips->pc, ExecExceptionType::ILLEGAL);
@@ -223,6 +226,7 @@ int recomp_psp_run(MIPSState *mips, uint64_t until)
         // be a different moment from the interpreter's)
         if (mips->downcount < 0 || g_first) CoreTiming::Advance();
         g_first = false;
+        if (coreState != CORE_RUNNING_CPU) return 1;    // (an event has finished a picture: nothing runs before the caller has it)
         // the slice ends when `down` is below 0, or when `until` passes. (PPSSPP asks again and again with an `until` that has
         // passed already, until a picture is done: then whole slices)
         const int64_t left = (int64_t)(until - CoreTiming::GetTicks(mips));
@@ -268,7 +272,8 @@ void recomp_psp_module_loaded(const char *name, uint32_t info, uint32_t block, u
     for (uint32_t i = 0; g_library && i < g_library->count; i++)
     {
         const PspModuleCode &m = g_library->modules[i];
-        if (strcmp(m.name, own) || m.size != block_size) continue;
+        // (the system may round the size up to 256 bytes)
+        if (strcmp(m.name, own) || ((m.size + 255) ^ (block_size + 255)) & ~255u) continue;
         const uint32_t distance = info - m.info;
         if (!mips_code_add_at(s, m.piece, distance)) return;
         for (uint32_t k = 0; k < m.piece->range_count; k++)
