@@ -225,6 +225,16 @@ void Family(const fs::path& root)
     s.Stop();
     kept = Read(save);
     Check(kept.size() == 0x2000 && kept[0] == 2, "reset starts the program again and keeps the cartridge's memory");
+    {
+        // who ran the code, as the log says it at the end: nothing compiled here, and the shares make a whole
+        std::lock_guard g(s_hub.lock);
+        const size_t at = s_hub.log.rfind("instructions: ");
+        double compiled = -1, rom = -1, ram = -1, events = -1;
+        if (at != std::string::npos)
+            std::sscanf(s_hub.log.c_str() + at, "instructions: %lf %% compiled, %lf %% interpreted from the cartridge, %lf %% from RAM, %lf %% at events", &compiled,
+                        &rom, &ram, &events);
+        Check(compiled == 0 && rom > 50 && ram >= 0 && events == 0 && compiled + rom + ram > 99.9 && compiled + rom + ram < 100.1, "the shares of compiled and interpreted code");
+    }
     const Bytes list = Read(s_hub.game / kRetroMissedFile);
     Check(std::string(list.begin(), list.end()).find("nes rom 6000 38\n") != std::string::npos, "code that wasn't compiled is noted");
     Session again;
