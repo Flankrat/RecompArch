@@ -57,6 +57,7 @@
 #define NOMINMAX
 #endif
 #include <windows.h>
+#include "platform/quiet_load.h"
 #else
 #include <dlfcn.h>
 #endif
@@ -617,7 +618,8 @@ const RaFamily* FamilyHost_LoadLibrary(const fs::path& file, const fs::path& cor
     // their full path later (its driver modules), and those find their own dependencies only
     // through it. (This process plays only this game, so nothing else is affected.)
     SetDllDirectoryW(fs::absolute(coreDir, ec).wstring().c_str());
-    HMODULE m = LoadLibraryExW(fs::absolute(file, ec).wstring().c_str(), nullptr, LOAD_WITH_ALTERED_SEARCH_PATH);
+    // (no "Bad Image" box for a damaged file: quiet_load.h)
+    HMODULE m = Platform_LoadLibraryQuiet(fs::absolute(file, ec).wstring().c_str(), LOAD_WITH_ALTERED_SEARCH_PATH);
     if (!m)
     {
         error = file.string() + " could not be loaded (Windows error " + std::to_string(GetLastError()) + ")";

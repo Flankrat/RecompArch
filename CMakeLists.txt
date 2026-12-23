@@ -764,6 +764,20 @@ if(WIN32 OR LINUX)
     set_target_properties(recomparch_gamedll_test PROPERTIES RUNTIME_OUTPUT_DIRECTORY ${RECOMP_OUT_DIR}
                                                     RUNTIME_OUTPUT_DIRECTORY_RELWITHDEBINFO ${RECOMP_OUT_DIR}
                                                     RUNTIME_OUTPUT_DIRECTORY_RELEASE ${RECOMP_OUT_DIR})
+    if(WIN32)
+        # recomparch_gamedll_probe.dll: a valid library whose DllMain writes down the loading thread's
+        # error mode; the test loads it quietly and checks the mode (tools/gamedll_test/mode_probe.cpp).
+        # Only for the test: tools/package.ps1 copies named libraries, never this one.
+        add_library(recomparch_gamedll_probe SHARED tools/gamedll_test/mode_probe.cpp)
+        if(NOT MSVC_FRONTEND)
+            target_link_options(recomparch_gamedll_probe PRIVATE -static-libstdc++ -static-libgcc)
+        endif()
+        set_target_properties(recomparch_gamedll_probe PROPERTIES PREFIX ""
+                                                       RUNTIME_OUTPUT_DIRECTORY ${RECOMP_OUT_DIR}
+                                                       RUNTIME_OUTPUT_DIRECTORY_RELWITHDEBINFO ${RECOMP_OUT_DIR}
+                                                       RUNTIME_OUTPUT_DIRECTORY_RELEASE ${RECOMP_OUT_DIR})
+        add_dependencies(recomparch_gamedll_test recomparch_gamedll_probe)
+    endif()
 
     # recomparch_gb_test: recompiled Game Boy code (tools/gameboy, runtime/gameboy) against SameBoy's
     # interpreter, compared after every instruction, on programs made here (tools/gb_test)
@@ -1175,7 +1189,7 @@ if(WIN32 OR LINUX)
     # (library.cpp asks rom_games.cpp whether a file is a small console's game)
     add_executable(recomparch_damaged_test tools/damaged_test/main.cpp runtime/ui/library.cpp
                                            runtime/install/rom_games.cpp ${RECOMP_READER_SOURCES})
-    add_executable(recomparch_fuzz tools/fuzz/fuzz.cpp tools/fuzz/archive.cpp ${RECOMP_READER_SOURCES}
+    add_executable(recomparch_fuzz tools/fuzz/fuzz.cpp tools/fuzz/archive.cpp tools/fuzz/disc_image.cpp ${RECOMP_READER_SOURCES}
                                    runtime/gx/hires.cpp runtime/mods/mods.cpp runtime/mods/mod_install.cpp
                                    runtime/mods/gamebanana.cpp runtime/mods/file_map.cpp runtime/gecko/gecko_engine.cpp
                                    runtime/gecko/gecko_list.cpp runtime/steam_shortcuts.cpp
@@ -1800,6 +1814,8 @@ list(FILTER RUNTIME_SOURCES EXCLUDE REGEX "/runtime/(retro|gameboy)/")
 list(FILTER RUNTIME_SOURCES EXCLUDE REGEX "/runtime/motion/kinect_driver/")
 # (the Saturn family is a library of its own: cmake/saturn.cmake)
 list(FILTER RUNTIME_SOURCES EXCLUDE REGEX "/runtime/saturn/")
+# (the disc image reader is a library of its own, recomp_disc: cmake/disc.cmake. Only it knows where libchdr lies)
+list(FILTER RUNTIME_SOURCES EXCLUDE REGEX "/runtime/disc/")
 # compiled into each game's library, not into the program (tools/build_game_dll.py)
 list(FILTER RUNTIME_SOURCES EXCLUDE REGEX "/(game|hot)_dll_support[.]cpp$")
 # the Nintendo DS (in preparation): a library of its own, only in recomparch_nds_test so far (cmake/nds.cmake)
@@ -2089,6 +2105,7 @@ add_custom_command(TARGET RecompArch POST_BUILD
     COMMAND ${CMAKE_COMMAND} -E copy ${RECOMP_DEPS_PREFIX}/zlib/src/recomp_zlib/LICENSE ${RECOMP_OUT_DIR}/licenses/zlib-LICENSE.txt
     COMMAND ${CMAKE_COMMAND} -E copy ${RECOMP_RCHEEVOS_LICENSE} ${RECOMP_OUT_DIR}/licenses/rcheevos-LICENSE.txt
     COMMAND ${CMAKE_COMMAND} -E copy ${RECOMP_MONOCYPHER_LICENSE} ${RECOMP_OUT_DIR}/licenses/Monocypher-LICENCE.txt
+    COMMAND ${CMAKE_COMMAND} -E copy ${CMAKE_SOURCE_DIR}/runtime/disc/libchdr_LICENSES.txt ${RECOMP_OUT_DIR}/licenses/libchdr-LICENSES.txt
     COMMAND ${CMAKE_COMMAND} -E copy ${RECOMP_GLSLANG_LICENSE} ${RECOMP_OUT_DIR}/licenses/glslang-LICENSE.txt
     COMMAND ${CMAKE_COMMAND} -E copy ${RECOMP_SPIRV_CROSS_LICENSE} ${RECOMP_OUT_DIR}/licenses/SPIRV-Cross-LICENSE-MIT.txt
     COMMAND ${CMAKE_COMMAND} -E copy ${RECOMP_DEPS_PREFIX}/xz/src/recomp_lzma/COPYING.0BSD ${RECOMP_OUT_DIR}/licenses/liblzma-COPYING.0BSD.txt
@@ -2216,6 +2233,8 @@ endif()
 # The Xbox 360 and original Xbox cores (cores/x360, cores/xbox) with the pinned LLVM, when
 # -DRECOMP_BUILD_CORES=ON (cmake/cores.cmake; their toolkits: python tools/fetch_cores.py)
 include(cmake/cores.cmake)
+# The disc image reader the CD, GD-ROM and DVD consoles share (runtime/disc), its test, and its part of recomparch_fuzz
+include(cmake/disc.cmake)
 # The Wii U family's library (runtime/cafe)
 if(WIN32 OR LINUX)
     include(cmake/cafe.cmake)
