@@ -55,8 +55,11 @@ int main(int argc, char **argv) {
 		printf("refused: %08x %s\n", (unsigned)result, error.c_str());
 		return 2;
 	}
-	file.resize(readBytes);     // (only the bytes that were read are decoded)
-	if (track.bytesPerFrame == 0 || track.channels < 1 || track.channels > 2 || track.dataByteOffset < 0 || (size_t)track.dataByteOffset > file.size()) {
+	// Only the bytes that were read are decoded. After them 64 zero bytes: FFmpeg's decoders may read a little past the
+	// end of a frame (FFmpeg's callers pad by AV_INPUT_BUFFER_PADDING_SIZE = 64; rev-171r).
+	file.resize((size_t)readBytes + 64);
+	std::fill(file.begin() + readBytes, file.end(), 0);
+	if (track.bytesPerFrame == 0 || track.channels < 1 || track.channels > 2 || track.dataByteOffset < 0 || (u32)track.dataByteOffset > readBytes) {
 		printf("refused: header values out of range\n");
 		return 2;
 	}
@@ -86,7 +89,7 @@ int main(int argc, char **argv) {
 	std::vector<int16_t> pcm(2048 * 2);
 	int frames = 0, bad = 0;
 	long long samples = 0, bytes = 0;
-	for (size_t at = track.dataByteOffset; at + track.bytesPerFrame <= file.size(); at += track.bytesPerFrame) {
+	for (size_t at = track.dataByteOffset; at + track.bytesPerFrame <= readBytes; at += track.bytesPerFrame) {
 		int consumed = 0, got = 0;
 		if (!decoder->Decode(file.data() + at, track.bytesPerFrame, &consumed, 2, pcm.data(), &got) || got < 0 || got > 2048) {
 			bad++;

@@ -166,8 +166,9 @@ def _jump_table(read_word, addr, insn, words, regs, line):
 ENDS = frozenset(("BRA", "JMP", "RTS", "RTE", "RTR", "ILLEGAL", "LINE_A", "LINE_F", "STOP"))
 
 
-def find_code(read_word, entries) -> Code:
-    code, todo = Code(), []
+def find_code(read_word, entries, code=None) -> Code:
+    """code: what an earlier call found, to be added to; else a new one."""
+    code, todo = Code() if code is None else code, []
 
     def arrive(addr, regs=None):
         if addr is not None and not addr & 1 and read_word(addr) is not None and addr not in code.leaders:

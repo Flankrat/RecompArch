@@ -490,6 +490,83 @@ FAR void dates(void)
     sceClibPrintf("unix %u, not valid %x, nowhere %x\n", small, sceRtcCheckValid(&d), sceRtcGetCurrentTick(0));
 }
 
+/* The program of point A in the review of #131 (rev-vita3 saw it not end once; rev-vita4 could not repeat that): two waiters with every kind of timed
+   wait, two wakers that never sleep. It must end, and every kind of wait must have been answered in time at least once */
+static int g_storm_lock, g_storm_inner, g_storm_cond, g_storm_sema, g_storm_flag, g_storm_pipe;
+static volatile int g_storm_done;
+static u32 g_storm_count[2][5];                             /* per waiter: semaphore, event flag, pipe, mutex, condition answered in time */
+static int storm_waiter(u32 size, void* argument)
+{
+    const int me = *(int*)argument;
+    u32 seed = 12345u + (u32)me;
+    (void)size;
+    for (int round = 0; round < 200; round++)
+    {
+        u32 limit = 60, seen = 0, got = 0;
+        char c;
+        g_storm_count[me][0] += !sceKernelWaitSema(g_storm_sema, 1, &limit);
+        limit = 60;
+        g_storm_count[me][1] += !sceKernelWaitEventFlag(g_storm_flag, 1, 3, &seen, &limit);
+        limit = 60;
+        g_storm_count[me][2] += !sceKernelReceiveMsgPipe(g_storm_pipe, &c, 1, 1, &got, &limit);
+        limit = 60;
+        if (!sceKernelLockMutex(g_storm_lock, 1, &limit))
+        {
+            g_storm_count[me][3]++;
+            sceKernelUnlockMutex(g_storm_lock, 1);
+        }
+        limit = 60;
+        sceKernelLockMutex(g_storm_inner, 1, 0);
+        g_storm_count[me][4] += !sceKernelWaitCond(g_storm_cond, &limit);
+        sceKernelUnlockMutex(g_storm_inner, 1);
+        seed = seed * 1664525u + 1013904223u;
+        sceKernelDelayThread(seed >> 25);                   /* 0 to 127 us */
+    }
+    g_storm_done++;
+    return 0;
+}
+static int storm_waker(u32 size, void* argument)
+{
+    const int me = *(int*)argument;
+    volatile u32 work = 0;
+    (void)size;
+    while (g_storm_done < 2)
+    {
+        for (int i = 0; i < 3000 + 2000 * me; i++) work += (u32)i;
+        sceKernelSignalSema(g_storm_sema, 1);
+        sceKernelSetEventFlag(g_storm_flag, 1);
+        u32 limit = 100;
+        sceKernelSendMsgPipe(g_storm_pipe, "x", 1, 1, 0, &limit);
+        sceKernelLockMutex(g_storm_lock, 1, 0);
+        for (int i = 0; i < 500; i++) work += (u32)i;
+        sceKernelUnlockMutex(g_storm_lock, 1);
+        sceKernelSignalCondAll(g_storm_cond);
+    }
+    return 0;
+}
+__attribute__((used)) int (*const g_storm_functions[])(u32, void*) = { storm_waiter, storm_waker };
+
+FAR void storm(void)
+{
+    static const int who[2] = { 0, 1 };
+    int threads[4], ended[4];
+    g_storm_lock = sceKernelCreateMutex("storm", 0, 0, 0);
+    g_storm_inner = sceKernelCreateMutex("inner", 0, 0, 0);
+    g_storm_cond = sceKernelCreateCond("storm", 0, g_storm_inner, 0);
+    g_storm_sema = sceKernelCreateSema("storm", 0, 0, 10, 0);
+    g_storm_flag = sceKernelCreateEventFlag("storm", 0x1000, 0, 0);
+    g_storm_pipe = sceKernelCreateMsgPipe("storm", 0x40, 12, 16, 0);
+    for (int i = 0; i < 4; i++) threads[i] = start_thread(i < 2 ? storm_waiter : storm_waker, i & 1, sizeof(int), &who[i & 1]);
+    for (int i = 0; i < 4; i++)
+    {
+        u32 limit = 20000000;                               /* 20 s of the program's time: far more than it needs */
+        ended[i] = sceKernelWaitThreadEnd(threads[i], 0, &limit);
+    }
+    int every = 1;
+    for (int i = 0; i < 10; i++) every &= g_storm_count[i / 5][i % 5] > 0;
+    sceClibPrintf("storm: ended %x %x %x %x, every kind of wait answered %d\n", ended[0], ended[1], ended[2], ended[3], every);
+}
+
 int start(void)
 {
     flags();
@@ -497,6 +574,7 @@ int start(void)
     callbacks();
     pipes();
     dates();
+    storm();
     sceKernelExitProcess(0);
     return 0;
 }
