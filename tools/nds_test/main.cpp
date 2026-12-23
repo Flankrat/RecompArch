@@ -95,6 +95,18 @@ static Color At(const uint32_t* picture, int x, int y)   // 5 bits each, as the 
     return { (int)(p >> 19 & 31), (int)(p >> 11 & 31), (int)(p >> 3 & 31) };
 }
 
+// What arm7.c's TEST 9 must get from the system file's division
+static uint32_t DivideAnswer()
+{
+    uint32_t s = 0;
+    for (int i = 0; i < 400; i++)
+    {
+        const int a = (i & 1 ? -1 : 1) * (0x1F400000 >> i % 23) + i, b = (i & 2 ? -1 : 1) * (0xA000 >> i % 13);
+        s = (s << 5 | s >> 27) ^ (uint32_t)(a / b * 31 + (a < 0 ? 0 : a % b));
+    }
+    return s;
+}
+
 static void Answers()
 {
     auto c = Start("cpu");
@@ -103,6 +115,9 @@ static void Answers()
     c = Start("moves");
     CHECK(RunUntilDone(*c), "moves");
     CHECK(Result(*c, 0) == kMovesAnswer, "moves %08x", Result(*c, 0));
+    c = Start("divide");
+    CHECK(RunUntilDone(*c), "divide: the second processor doesn't come back");
+    CHECK(Result(*c, 0) == DivideAnswer(), "divide %08x, not %08x", Result(*c, 0), DivideAnswer());
     c = Start("turns");
     CHECK(RunUntilDone(*c), "turns");
     CHECK(Result(*c, 0) == 0 && Result(*c, 1) == 0, "turns: %u and %u wrong", Result(*c, 0), Result(*c, 1));
@@ -292,6 +307,7 @@ static void CompiledCode()
         if (!a || !b) continue;
         const int differs = FirstDifference(*a, *b, 90);
         CHECK(!differs, "%s: compiled and interpreted differ after picture %d", t.name, differs);
+        if (!std::strcmp(t.name, "divide")) CHECK(RunUntilDone(*b) && Result(*b, 0) == DivideAnswer(), "divide, compiled: %08x", Result(*b, 0));
         if (!std::strcmp(t.name, "moves")) CHECK(RunUntilDone(*b) && Result(*b, 0) == kMovesAnswer, "moves, compiled: %08x", Result(*b, 0));
         const auto counts = b->Counts();
         for (int p = 0; p < 2; p++)
