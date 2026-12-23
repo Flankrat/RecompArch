@@ -7,6 +7,7 @@
 // The second runs the program twice, in the interpreter and with its compiled code (tools/saturn_sh2.py --library), and
 // compares after every frame: registers, clocks, caches, memory, instruction counts, picture and sound.
 #include "family/family.h"
+#include "saturn/bios.h"
 #include "saturn/saturn.h"
 #include "saturn/sh2_code.h"
 #include "saturn/sh2_asm.h"
@@ -23,6 +24,8 @@
 #include <fstream>
 #include <iterator>
 #include <map>
+#include <mutex>
+#include <random>
 #include <string>
 #include <thread>
 #include <vector>
@@ -135,10 +138,15 @@ void TestMachine(bool pal)
     const uint32_t start = a.Op(0xA000);
     a.Nop();
     const uint32_t vblank = a.pc;            // (called as a function)
-    a.Const(1, kUncached | kTicks); a.Load(0, 1); a.Add(0, 1); a.Store(1, 0); a.Return();
+    a.Const(1, kUncached | kTicks); a.Load(0, 1); a.Add(0, 1); a.Store(1, 0);
+    a.Const(1, kUncached | 0x06021300); a.Op(0x0002); a.Store(1, 0);  // stc sr,r0: what is held back meanwhile
+    a.Const(1, 0x06000348); a.Load(0, 1); a.Const(1, kUncached | 0x06021304); a.Store(1, 0);
+    a.Op(0x401E);                            // ldc r0,gbr: the program must have its own back afterwards
+    a.Return();
     const uint32_t trap = a.pc;              // (the processor's own vector: ends with RTE)
     a.Push(0); a.Push(1); a.Const(1, kUncached | kTrapFlag); a.Const(0, 0xCAFE); a.Store(1, 0); a.Pop(1); a.Pop(0); a.ReturnFromInterrupt();
     const uint32_t second = a.pc;            // the second processor's program
+    a.Const(1, kUncached | 0x06021308); a.Store(1, 15);
     a.Const(1, kUncached | kSlaveCount);
     const uint32_t again = a.pc;
     a.Load(0, 1); a.Add(0, 1); a.Store(1, 0); a.Bra(again); a.Nop();
@@ -151,6 +159,7 @@ void TestMachine(bool pal)
     // interrupts: registered, read back, opened
     a.Set(4, 0x40); a.Const(5, vblank); a.Service(0x06000300);
     a.Set(4, 0x40); a.Service(0x06000304); const int handler = a.Keep(0);
+    if (pal) { a.Const(4, 0x06021400); a.Service(0x06000280); } // (other levels and masks: put there below)
     a.Set(4, -2); a.Set(5, 0); a.Service(0x06000344);
     a.Const(0, 0x06000348); a.Load(2, 0); const int mask = a.Keep(2);
     a.Const(4, 0xFFFFFFEF); a.Set(5, 0x10); a.Service(0x06000344); // open and hold the same one: held
@@ -166,6 +175,7 @@ void TestMachine(bool pal)
     a.Op(0xC320);                            // trapa #0x20
     // the second processor
     a.Write32(kUncached | 0x06000250, second);
+    if (pal) a.Write32(kUncached | 0x060002AC, 0x060A0000); // (with a stack of its own)
     a.Smpc(0x02); a.PoolHere();
     // backup memory
     a.Const(4, 0x06025000); a.Const(5, kLibrary); a.Const(6, kConfig); a.Service(0x06000358);
@@ -246,6 +256,7 @@ void TestMachine(bool pal)
     saturn::Poke(kInfo + 22, 1);
     saturn::Poke(kInfo + 30, 1000 >> 8); saturn::Poke(kInfo + 31, 1000 & 0xFF);
     PutText(0x06022080, "OWN");
+    for (int s = 0; s < 32; s++) { saturn::Poke(0x06021400 + s * 4 + 1, 0xA0); saturn::Poke(0x06021400 + s * 4 + 2, 0x80); saturn::Poke(0x06021400 + s * 4 + 3, 0x01); }
     saturn::SetPad(0, true, saturn::kA | saturn::kRight | saturn::kL);
     const Run run = Frames(40);
 
@@ -254,6 +265,9 @@ void TestMachine(bool pal)
     Same(Result(mask), 0xFFFFFFFE, where + "interrupt mask");
     Same(Result(mask2), 0xFFFFFFFE, where + "interrupt mask, opened and held at once");
     Same(saturn::Peek32(0x06021204), 0, where + "an interrupt keeps the program's registers");
+    Same(saturn::Peek32(0x06021300) & 0xF0, pal ? 0xA0 : 0xF0, where + "the processor's level while an interrupt is handled");
+    Same(saturn::Peek32(0x06021304), 0xFFFFFFFF, where + "the SCU's mask meanwhile");
+    Same(saturn::Peek32(0x06021308), pal ? 0x060A0000 : 0x06001000, where + "the second processor's stack");
     Same(Result(sem1), 1, where + "semaphore free");
     Same(Result(sem2), 0, where + "semaphore taken");
     Same(Result(sem3), 1, where + "semaphore free again");
@@ -352,8 +366,164 @@ void TestReader()
         Check(!saturn::ReadProgram(std::vector<uint8_t>(elf.begin(), elf.begin() + cut), p, error), "cut ELF refused");
     put(60, 0x06100000 - 8, 4);
     Check(!saturn::ReadProgram(elf, p, error), "outside memory refused");
-    put(60, 0x06004000, 4); elf[5] = 1;
+    put(60, 0x06004000, 4);
+    put(24, 0x06100000, 4);
+    Check(!saturn::ReadProgram(elf, p, error), "start outside memory refused");
+    put(24, 0x06004000, 4); put(72, 4, 4);
+    Check(!saturn::ReadProgram(elf, p, error), "a part bigger in the file than in memory refused");
+    put(72, 64, 4); elf[5] = 1;
     Check(!saturn::ReadProgram(elf, p, error), "little-endian refused");
+    // a small file that names far more memory than the console has
+    elf.assign(52 + 32 * 3000, 0);
+    put(0, 0x7F454C46, 4); elf[4] = 1; elf[5] = 2; put(18, 42, 2); put(24, 0x06004000, 4); put(28, 52, 4); put(42, 32, 2); put(44, 3000, 2);
+    for (size_t at = 52; at < elf.size(); at += 32) { put(at, 1, 4); put(at + 8, 0x06000000, 4); put(at + 20, 0x100000, 4); }
+    Check(!saturn::ReadProgram(elf, p, error) && p.parts.size() <= 2, "3000 parts of 1 MB refused");
+}
+
+// ---- the backup memory's services against a model of them, on random calls -----------------------
+
+uint32_t Ask(uint32_t service, uint32_t r4, uint32_t r5, uint32_t r6, uint32_t r7) // (bios.cpp: the frame a stub makes)
+{
+    const uint32_t frame = 0x06030000, words[8] = { service, r4, r5, r6, r7, 0, 0, 0 };
+    for (int i = 0; i < 32; i++) saturn::Poke(frame + i, uint8_t(words[i / 4] >> (24 - 8 * (i % 4))));
+    saturn::BiosCall(frame);
+    return saturn::Peek32(frame + 20);
+}
+enum { kAskWrite = 6, kAskRead, kAskDelete, kAskDirectory, kAskVerify, kAskStatus = 5 };
+constexpr uint32_t kAskInfo = 0x06031000, kAskData = 0x06040000, kAskBack = 0x06060000, kAskList = 0x06032000;
+
+void AskAbout(const std::string& name, uint32_t size)
+{
+    for (int i = 0; i < 36; i++) saturn::Poke(kAskInfo + i, i < int(name.size()) ? uint8_t(name[i]) : 0);
+    for (int i = 0; i < 4; i++) saturn::Poke(kAskInfo + 28 + i, uint8_t(size >> (24 - 8 * i)));
+}
+
+saturn::Program Idle() // (a program that does nothing: bra to itself)
+{
+    saturn::Program p;
+    std::string error;
+    saturn::ReadProgram({ 0xAF, 0xFE, 0x00, 0x09 }, p, error);
+    return p;
+}
+
+void TestBackupMemory()
+{
+    struct Memory
+    {
+        uint32_t blocks, block;
+        std::map<std::string, std::vector<uint8_t>> saves;
+        uint32_t Needs(size_t bytes) const // the first block has room for block - 34, the others for block - 4; 2 a block for the list
+        {
+            uint32_t n = 1;
+            while (bytes + 2 * n > (block - 34) + size_t(n - 1) * (block - 4)) n++;
+            return n;
+        }
+        uint32_t Free() const { uint32_t n = blocks - 2; for (const auto& s : saves) n -= Needs(s.second.size()); return n; }
+    } memory[2] = { { 512, 64, {} }, { 1024, 512, {} } };
+    g_saves.clear(); g_messages.clear();
+    saturn::Open({}, TestCallbacks());
+    saturn::Start(Idle());
+    std::mt19937 random(1994);
+    int wrong = 0, full = 0;
+    const auto expect = [&](uint32_t have, uint32_t want, const std::string& what) {
+        if (have != want && ++wrong <= 5) std::printf("  backup memory, %s: %d instead of %d\n", what.c_str(), int(have), int(want));
+    };
+    for (int call = 0; call < 3000; call++)
+    {
+        const uint32_t device = random() % 2;
+        Memory& m = memory[device];
+        const std::string name = random() % 6 ? "GAME_" + std::to_string(random() % 30) : "ELEVENCHAR" + std::string(1, char('A' + random() % 3));
+        const auto there = m.saves.find(name);
+        const bool has = there != m.saves.end();
+        switch (random() % 6)
+        {
+        case 0: case 1: case 2:
+        {
+            std::vector<uint8_t> data(random() % 8 ? random() % (device ? 60000 : 3000) : random() % 70);
+            for (size_t i = 0; i < data.size(); i++) saturn::Poke(kAskData + uint32_t(i), data[i] = uint8_t(random()));
+            AskAbout(name, uint32_t(data.size()));
+            const bool keep = random() % 3 == 0;
+            const uint32_t room = m.Free() + (has ? m.Needs(there->second.size()) : 0);
+            const uint32_t want = has && keep ? 6 : m.Needs(data.size()) > room ? 4 : 0;
+            expect(Ask(kAskWrite, device, kAskInfo, kAskData, keep), want, "write " + name);
+            full += want == 4;
+            if (!want) m.saves[name] = data;
+            break;
+        }
+        case 3:
+            AskAbout(name, 0);
+            expect(Ask(kAskRead, device, kAskInfo, kAskBack, 0), has ? 0 : 5, "read " + name);
+            if (!has) break;
+            for (size_t i = 0; i < there->second.size(); i++)
+                if (saturn::Peek(kAskBack + uint32_t(i)) != there->second[i]) { expect(uint32_t(i), uint32_t(there->second.size()), "contents of " + name); break; }
+            expect(Ask(kAskVerify, device, kAskInfo, kAskBack, 0), 0, "verify " + name);
+            if (there->second.empty()) break;
+            saturn::Poke(kAskBack + uint32_t(there->second.size()) - 1, uint8_t(~there->second.back()));
+            expect(Ask(kAskVerify, device, kAskInfo, kAskBack, 0), 7, "verify, last byte different, " + name);
+            break;
+        case 4:
+            AskAbout(name, 0);
+            expect(Ask(kAskDelete, device, kAskInfo, 0, 0), has ? 0 : 5, "delete " + name);
+            if (has) m.saves.erase(there);
+            break;
+        default:
+        {
+            AskAbout("GAME_1", 0);
+            uint32_t count = 0;
+            for (const auto& s : m.saves) count += s.first.starts_with("GAME_1");
+            expect(Ask(kAskDirectory, device, kAskInfo, 40, kAskList), count, "directory");
+            if (count)
+            {
+                saturn::Poke(kAskList, 0xEE);
+                expect(Ask(kAskDirectory, device, kAskInfo, count - 1, kAskList), uint32_t(-int(count)), "directory, table too small");
+                expect(saturn::Peek(kAskList), 0xEE, "a table that is too small stays as it was");
+            }
+            Ask(kAskStatus, device, 0, 0x06033000, 0);
+            expect(saturn::Peek32(0x06033010), m.Free(), "free blocks");
+        }
+        }
+    }
+    Same(uint32_t(wrong), 0, "backup memory: 3000 random calls as the model");
+    Check(full > 20, "backup memory: some found no room (" + std::to_string(full) + ")");
+
+    // both memories are written when the console is switched off at once, and everything is there afterwards
+    g_saves.clear();
+    AskAbout("LAST", 4);
+    for (const uint32_t device : { 0u, 1u })
+    {
+        for (auto it = memory[device].saves.begin(); it != memory[device].saves.end() && memory[device].Free() < 1; it = memory[device].saves.erase(it))
+        {
+            AskAbout(it->first, 0);
+            Ask(kAskDelete, device, kAskInfo, 0, 0);
+        }
+        AskAbout("LAST", 4);
+        Same(Ask(kAskWrite, device, kAskInfo, kAskData, 0), 0, "backup memory: a last save");
+        memory[device].saves["LAST"] = { saturn::Peek(kAskData), saturn::Peek(kAskData + 1), saturn::Peek(kAskData + 2), saturn::Peek(kAskData + 3) };
+    }
+    saturn::Close();
+    saturn::Open({}, TestCallbacks());
+    saturn::Start(Idle());
+    int lost = 0;
+    for (const uint32_t device : { 0u, 1u })
+        for (const auto& s : memory[device].saves)
+        {
+            AskAbout(s.first, 0);
+            bool same = Ask(kAskRead, device, kAskInfo, kAskBack, 0) == 0;
+            for (size_t i = 0; same && i < s.second.size(); i++) same = saturn::Peek(kAskBack + uint32_t(i)) == s.second[i];
+            lost += !same;
+        }
+    Same(uint32_t(lost), 0, "backup memory: saves missing after switching off and on");
+    // a save whose chain of blocks leads nowhere is said to be broken, not read
+    saturn::Close();
+    std::vector<uint8_t>& kept = g_saves[0];
+    for (size_t at = 128; at < kept.size(); at += 64)
+        if (!std::memcmp(&kept[at + 4], "LAST", 5)) { kept[at + 34] = 0x7F; kept[at + 35] = 0xFF; }
+    saturn::Open({}, TestCallbacks());
+    saturn::Start(Idle());
+    AskAbout("LAST", 0);
+    Same(Ask(kAskRead, 0, kAskInfo, kAskBack, 0), 8, "backup memory: a broken save");
+    Check(g_messages.empty(), "backup memory: messages: " + g_messages);
+    saturn::Close();
 }
 
 // The console family's library as the hub uses it, with a stand-in for the hub.
@@ -430,6 +600,7 @@ void TestFamily()
     f->reset(g);
     Check(wait([&] { return g_pictures > before + 10; }), "family: goes on after a reset");
     Same(uint32_t(f->stop(g)), RA_OK, "family: stops");
+    Same(uint32_t(f->state(g)), RA_STATE_STOPPING, "family: and only comes back when it has");
     player.join();
     std::error_code ec;
     Same(uint32_t(fs::file_size(g_folder / "backup.bkr", ec)), 0x8000, "family: the save is there after stopping");
@@ -438,6 +609,137 @@ void TestFamily()
     Check(saved.find("FAMILYTEST") != std::string::npos, "family: with the game's name in it");
     in.close();
     Check(g_messages.empty(), "family: messages: " + g_messages);
+    fs::remove_all(g_folder, ec);
+}
+
+// ---- the player's save file: never lost, whatever state it is in ---------------------------------
+
+std::mutex g_told_lock;
+std::string g_told;
+std::string Told() { std::lock_guard<std::mutex> l(g_told_lock); return g_told; }
+
+std::string Bytes(const std::filesystem::path& file)
+{
+    std::ifstream in(file, std::ios::binary);
+    return { std::istreambuf_iterator<char>(in), {} };
+}
+
+// Plays `program` through the family's own functions until `done` (at most some seconds). "": all right, else the reason.
+template <class F> std::string PlayFamily(const std::vector<uint8_t>& program, F done)
+{
+    static RaHost host = [] {
+        RaHost h{};
+        h.struct_size = sizeof(h);
+        h.abi = RA_FAMILY_ABI;
+        h.path = [](const RaHost*, RaPathKind, char* out, size_t size) {
+            const std::u8string s = g_folder.u8string();
+            if (s.size() >= size) return RA_ERR_ARGS;
+            std::memcpy(out, s.c_str(), s.size() + 1);
+            return RA_OK;
+        };
+        h.setting = [](const RaHost*, const char*) -> const char* { return nullptr; };
+        h.present = [](const RaHost*, const RaFrame*) { g_pictures++; return RA_OK; };
+        h.audio_push = [](const RaHost*, const RaAudioBlock*) { return RA_OK; };
+        h.pad = [](const RaHost*, uint32_t, RaPad* p) { p->connected = 0; return RA_OK; };
+        h.log = [](const RaHost*, RaLogLevel, const char*, const char*) {};
+        h.notice = [](const RaHost*, RaNoticeKind, const char*, const char* text) { std::lock_guard<std::mutex> l(g_told_lock); g_told += std::string(text) + "\n"; };
+        return h;
+    }();
+    const std::string file = (g_folder / "program.bin").string();
+    std::ofstream(file, std::ios::binary).write(reinterpret_cast<const char*>(program.data()), std::streamsize(program.size()));
+    { std::lock_guard<std::mutex> l(g_told_lock); g_told.clear(); }
+    g_pictures = 0;
+    RaGameInfo game{};
+    game.struct_size = sizeof(game);
+    game.console = "saturn";
+    game.disc_image = file.c_str();
+    char error[256] = "";
+    const RaFamily* f = ra_family_get(RA_FAMILY_ABI);
+    RaGame* g = f->open(&host, &game, error, sizeof error);
+    if (!g) return *error ? error : "?";
+    std::thread player([&] { f->start(g); });
+    for (int i = 0; i < 1500 && !(g_pictures > 40 && done()); i++) std::this_thread::sleep_for(std::chrono::milliseconds(20));
+    const bool stopped = f->stop(g) == RA_OK;
+    player.join();
+    return stopped ? "" : "did not stop";
+}
+
+void TestFamilySaves()
+{
+    namespace fs = std::filesystem;
+    const fs::path file = g_folder / "backup.bkr", first = g_folder / "backup.damaged1.bkr", second = g_folder / "backup.damaged2.bkr";
+    const std::vector<uint8_t> idle = { 0xAF, 0xFE, 0x00, 0x09 }; // never touches a save
+    const auto at_once = [] { return true; };
+    std::error_code ec;
+    fs::remove_all(g_folder, ec);
+    fs::create_directories(g_folder);
+    const auto put = [&](const std::string& bytes) { std::ofstream(file, std::ios::binary | std::ios::trunc).write(bytes.data(), std::streamsize(bytes.size())); };
+
+    // a memory with a save in it
+    g_saves.clear();
+    saturn::Open({}, TestCallbacks());
+    saturn::Start(Idle());
+    AskAbout("MYSAVE_1", 200);
+    Same(Ask(kAskWrite, 0, kAskInfo, kAskData, 0), 0, "save file: a save");
+    saturn::Close();
+    const std::string good(g_saves[0].begin(), g_saves[0].end());
+    std::string cut = good.substr(0, 0x7F00), longer = good + std::string(16, '\0'), no_format = good, bit = good;
+    std::memset(&no_format[0], 0x55, 64);
+    bit[5] ^= 1;
+
+    put(good);
+    Same(uint32_t(PlayFamily(idle, at_once).size()), 0, "save file: plays");
+    Check(Bytes(file) == good && Told().empty(), "save file: a good one stays as it is, nothing is said");
+
+    const struct { const char* what; const std::string& bytes; } damaged[] = { { "cut off", cut }, { "too long", longer }, { "without its format", no_format } };
+    for (const auto& d : damaged)
+    {
+        const std::string what = std::string("save file ") + d.what + ": ";
+        fs::remove(first, ec); fs::remove(second, ec);
+        put(d.bytes);
+        Same(uint32_t(PlayFamily(idle, at_once).size()), 0, what + "plays");
+        Check(Bytes(first) == d.bytes, what + "kept under another name, byte for byte");
+        Check(Bytes(file).size() == good.size() && Bytes(file).find("MYSAVE_1") == std::string::npos, what + "a new memory in its place");
+        Check(Told().find("backup.damaged1.bkr") != std::string::npos, what + "the player is told: " + Told());
+        put(d.bytes + "again");
+        PlayFamily(idle, at_once);
+        Check(Bytes(first) == d.bytes && Bytes(second) == d.bytes + "again", what + "the next one doesn't replace the one kept before");
+    }
+    fs::remove(first, ec); fs::remove(second, ec);
+
+    put(bit);
+    PlayFamily(idle, at_once);
+    Check(Bytes(file) == good && !fs::exists(first) && Told().empty(), "save file with one wrong bit in the format's name: put right, saves still there");
+    put(std::string(0x8000, '\0'));
+    PlayFamily(idle, at_once);
+    Check(Bytes(file).starts_with("BackUpRam Format") && !fs::exists(first) && Told().empty(), "save file full of zeros: nothing to keep");
+
+    // there, but it can't be read (a folder of that name, which no system lets a program read as a file)
+    fs::remove(file, ec);
+    fs::create_directories(file / "inside");
+    const std::string why = PlayFamily(idle, at_once);
+    Check(why.find("backup.bkr") != std::string::npos, "save file that can't be read: the game isn't started, and why: " + why);
+    Check(fs::exists(file / "inside"), "save file that can't be read: left alone");
+    fs::remove_all(file, ec);
+
+    // a save that can't be written for a while: a folder stands where the new file is written
+    const fs::path blocker = g_folder / "backup.bkr.new";
+    fs::create_directories(blocker);
+    bool freed = false;
+    PlayFamily(idle, [&] {
+        if (!freed && Told().find("can't be written") != std::string::npos) { fs::remove_all(blocker, ec); freed = true; }
+        return freed && fs::exists(file);
+    });
+    Check(freed, "save that can't be written: the player is told");
+    Check(Bytes(file).starts_with("BackUpRam Format"), "save that can't be written: written when it can be");
+    Check(Told().find("written now") != std::string::npos, "save that can't be written: and the player hears that too: " + Told());
+    // ... and one that can only be written after the player has stopped the game
+    fs::remove(file, ec);
+    fs::create_directories(blocker);
+    std::thread later;
+    PlayFamily(idle, [&] { later = std::thread([&] { std::this_thread::sleep_for(std::chrono::milliseconds(700)); fs::remove_all(blocker); }); return true; });
+    later.join();
+    Check(Bytes(file).starts_with("BackUpRam Format"), "save that can't be written: tried again at the end");
     fs::remove_all(g_folder, ec);
 }
 
@@ -573,7 +875,9 @@ int main(int argc, char** argv)
         TestReader();
         TestMachine(false);
         TestMachine(true);
+        TestBackupMemory();
         TestFamily();
+        TestFamilySaves();
     }
     catch (const std::exception& e)
     {

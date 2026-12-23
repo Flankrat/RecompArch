@@ -35,6 +35,7 @@ bool ReadProgram(const std::vector<uint8_t>& file, Program& out, std::string& er
         return false;
     }
     out.entry = Be(file, 24, 4);
+    uint64_t whole = 0;
     const uint32_t table = Be(file, 28, 4), entry_size = Be(file, 42, 2), count = Be(file, 44, 2);
     for (uint32_t i = 0; i < count; i++)
     {
@@ -44,6 +45,8 @@ bool ReadProgram(const std::vector<uint8_t>& file, Program& out, std::string& er
         if (Be(file, p, 4) != 1 || !in_memory) continue; // PT_LOAD
         if (uint64_t(offset) + in_file > file.size() || in_file > in_memory) { error = "the ELF file is cut off"; return false; }
         if (!InRam(address, in_memory)) { error = "the program wants memory the console doesn't have there"; return false; }
+        whole += in_memory;
+        if (whole > 0x200000) { error = "the program is too big for the console's memory"; return false; } // (both work RAMs)
         Program::Part part{ address, std::vector<uint8_t>(file.begin() + offset, file.begin() + offset + in_file) };
         part.data.resize(in_memory);
         out.parts.push_back(std::move(part));

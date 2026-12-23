@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #pragma once
-// Updates from the project's GitHub releases (the hub; Help > Check for updates), the way
+// Updates from the project's releases (the hub; Help > Check for updates), the way
 // Dolphin's updater works: the release lists every program file with its SHA-256; the hub
 // compares that list with the program's own (update_files.json), downloads only the files that
 // changed (their parts of the release's zip, or the whole zip when most changed), checks each
@@ -14,8 +14,14 @@
 // (a release redone under its version: a fix for players who already have it). Builds that
 // aren't a release (a development build: its version isn't a plain vX.Y.Z) don't check by
 // themselves.
+//
+// A build with update keys in it (runtime/update/update_keys.inc) believes only a file signed
+// with one of them (runtime/update/, docs/signed-updates.md): it says which release is the
+// newest, the SHA-256 of its files and the addresses to get them from, one after the other. A
+// build without keys goes by GitHub's list of releases and the checksums GitHub gives.
 #include <cstdint>
 #include <string>
+#include <vector>
 
 enum class UpdateState
 {
@@ -29,6 +35,13 @@ enum class UpdateState
     Ready,         // downloaded: Updater_FinishAndRestart() installs them
 };
 
+// One place a release's files can be downloaded from
+struct UpdateSource
+{
+    std::string filesUrl;    // its list of files
+    std::string zipUrl;      // the zip for this platform (each file stored on its own)
+};
+
 struct UpdateInfo
 {
     std::string version;     // its tag, "v0.2.0"
@@ -36,11 +49,9 @@ struct UpdateInfo
     std::string notes;       // its notes (Markdown)
     std::string pageUrl;     // the release's page
     std::string published;   // "2026-12-05"
-    std::string zipName;     // the release's zip for this platform (each file stored on its own)
-    std::string zipUrl;
-    std::string zipSha256;   // as GitHub lists it (lower-case hex), or empty
+    std::vector<UpdateSource> sources;   // tried in order; empty: the release can't be installed from here
+    std::string zipSha256;   // as the signed file or GitHub lists it (lower-case hex), or empty
     uint64_t zipSize = 0;
-    std::string filesUrl;    // its list of files; empty: the release can't be installed from here
     std::string filesSha256;
     int changedFiles = 0;        // known once installing has compared the files
     uint64_t downloadBytes = 0;  // ... and what it downloads for them
@@ -55,6 +66,9 @@ bool Updater_IsReleaseBuild();
 UpdateState Updater_State();
 UpdateInfo Updater_Info();
 std::string Updater_Error();
+// Whether the last check failed for a reason the player should hear of without asking: answers
+// that can't be trusted, or only old ones (being offline isn't one)
+bool Updater_NeedsAttention();
 // 0..1 while downloading (or -1 while the size is unknown)
 float Updater_Progress();
 // Downloads and checks the changed files of the available update on a worker thread (then Ready)

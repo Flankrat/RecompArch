@@ -38,6 +38,7 @@
 #include "saturn.h"
 #include "sh2_asm.h"
 
+#include <algorithm>
 #include <cstdio>
 #include <cstring>
 #include <vector>
@@ -325,10 +326,24 @@ struct Bup
     uint8_t Read(size_t i) const { return i < d.size ? d.bytes[i ^ d.swap] : 0; }
     void Write(size_t i, uint8_t v) { if (i < d.size) d.bytes[i ^ d.swap] = v; }
     bool Starts(uint32_t b) const { return Read(size_t(b) * d.block) & 0x80; }
+    // The first block holds the format's name, over and over. One that is whole is enough: a damaged byte there says
+    // nothing about the saves behind it.
     bool Formatted() const
     {
-        for (int i = 0; i < 16; i++) if (Read(i) != uint8_t(kFormatName[i])) return false;
-        return true;
+        for (uint32_t at = 0; at + 16 <= d.block; at += 16)
+        {
+            int same = 0;
+            while (same < 16 && Read(at + same) == uint8_t(kFormatName[same])) same++;
+            if (same == 16) return true;
+        }
+        return false;
+    }
+    bool WriteFormatName() // true: something was wrong
+    {
+        bool changed = false;
+        for (uint32_t i = 0; i < d.block; i++)
+            if (Read(i) != uint8_t(kFormatName[i % 16])) { changed = true; Write(i, uint8_t(kFormatName[i % 16])); }
+        return changed;
     }
 
     // Walks through a save's bytes behind the 34 of its header, across its blocks.
@@ -406,7 +421,8 @@ BackupDevice* Device(uint32_t n) { return n < 3 && g_host.device[n].bytes ? &g_h
 void Format(BackupDevice& d)
 {
     Bup m{ d };
-    for (size_t i = 0; i < d.size; i++) m.Write(i, i < d.block ? uint8_t(kFormatName[i % 16]) : 0);
+    for (size_t i = d.block; i < d.size; i++) m.Write(i, 0);
+    m.WriteFormatName();
     d.changed();
 }
 
@@ -504,7 +520,19 @@ void BiosInstall(uint16_t* rom, const BiosHost& host, const Config& config, uint
     Link(kClock, 0);
     Link(kBupTable, 0);
     for (BackupDevice& d : g_host.device)
-        if (d.bytes && !Bup{ d }.Formatted()) Format(d);
+    {
+        if (!d.bytes) continue;
+        if (Bup m{ d }; !m.Formatted()) Format(d);
+        else if (m.WriteFormatName()) d.changed();
+    }
+}
+
+bool SaveUsable(SaveKind kind, const void* data, size_t size)
+{
+    if (kind == SaveKind::Clock) return true;
+    const uint8_t* bytes = static_cast<const uint8_t*>(data);
+    BackupDevice d{ const_cast<uint8_t*>(bytes), size, kind == SaveKind::Internal ? kInternalBlock : kCartridgeBlock }; // (only read)
+    return Bup{ d }.Formatted() || std::all_of(bytes, bytes + size, [](uint8_t b) { return !b; });
 }
 
 void BiosCall(uint32_t frame)

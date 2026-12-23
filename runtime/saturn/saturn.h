@@ -45,6 +45,10 @@ struct Frame
 };
 
 enum class SaveKind { Internal, Cartridge, Clock };
+constexpr int kSaveKinds = 3;
+// Is this kept memory one the console can go on with? Not: a backup memory that holds something, but no format the BIOS
+// knows. The BIOS would format it, so what it holds has to be kept elsewhere first.
+bool SaveUsable(SaveKind kind, const void* data, size_t size);
 
 // What the machine needs from outside. All called on the thread that runs it.
 struct Callbacks
@@ -53,7 +57,7 @@ struct Callbacks
     void (*log)(void* user, bool warning, const char* text);
     // Fills `data` with what was kept; false if there is nothing yet.
     bool (*load)(void* user, SaveKind kind, void* data, size_t size);
-    void (*save)(void* user, SaveKind kind, const void* data, size_t size);
+    void (*save)(void* user, SaveKind kind, const void* data, size_t size); // (mustn't throw)
 };
 
 struct SatLibrary; // sh2_code.h
