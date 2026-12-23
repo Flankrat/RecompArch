@@ -9,6 +9,8 @@
 # runtime/retro_mesen has its own code in their places.
 #
 # Gives the library retro_mesen. -DRECOMP_MESEN_DIR=<folder> takes the files from a copy instead.
+# Only a test uses it so far: when a file can't be fetched (no network), the configure goes on with a warning and without
+# retro_mesen (the caller checks if(TARGET retro_mesen)); a file that arrives with the wrong checksum still stops it.
 set(MESEN_COMMIT b21adf2fa0f4ad3169b134634dfb8ee5719c3c4c)
 set(MESEN_FILES
     89c8093617adfcf9616c7ebe6d67c00a3cecf4455df97178ecca51d17fd46924  Core/Debugger/AddressInfo.h
@@ -103,10 +105,19 @@ foreach(i RANGE 0 ${mesen_last} 2)
                 endif()
             endforeach()
         endif()
-        file(SHA256 ${MESEN_DIR}/${name} have)
+        set(have "")
+        if(EXISTS ${MESEN_DIR}/${name})
+            file(SHA256 ${MESEN_DIR}/${name} have)
+        endif()
         if(NOT have STREQUAL sum)
             file(REMOVE ${MESEN_DIR}/${name})
-            message(FATAL_ERROR "MesenCE's ${name} couldn't be fetched, or isn't the expected one (${status})")
+            if(NOT RECOMP_MESEN_DIR AND failed)
+                # not fetched at all (no network, server away): leave the SNES machine and its test out of this configure
+                message(WARNING "MesenCE's ${name} couldn't be fetched (${status}): retro_mesen and recomparch_snes_machine_test are left out. "
+                                "Configure again with a network, or with -DRECOMP_MESEN_DIR=<a copy of commit ${MESEN_COMMIT}>.")
+                return()
+            endif()
+            message(FATAL_ERROR "MesenCE's ${name} isn't the expected one (checksum ${have}, expected ${sum})")
         endif()
     endif()
     if(name MATCHES "\\.cpp$")

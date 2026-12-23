@@ -63,7 +63,8 @@ void Run(const uint8_t* data, size_t size)
     uint8_t out[2352 * 2];
     auto look = [&](uint64_t n)
     {
-        const bool good = disc->read_raw(n, out) | disc->read_data(n, 2, out) | disc->subheader(n, out) | disc->subq(n, out) | disc->subcode(n, out);
+        const bool good = disc->read_raw(n, out) | disc->read_data(n, 2, out) | disc->subheader(n, out) | disc->read_mode2(n, out) | disc->subq(n, out) |
+                          disc->subcode(n, out);
         if (good && n >= disc->sectors()) Wrong("a sector behind the end");
         DiscImage_Position(*disc, n);
     };

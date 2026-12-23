@@ -29,6 +29,16 @@ def own_z80():
     return p
 
 
+def busy_z80():
+    """A Z80 program for probes.c that never halts: its loop goes through an instruction the library leaves out
+    (ld a,n, whose n changes), so an interrupt often comes due while pc stands on it. 1E00 counts interrupts."""
+    p = bytearray(0x100)
+    p[0x00:0x07] = bytes.fromhex("F3 31001F ED56 FB")  # di; ld sp,1F00; im 1; ei
+    p[0x07:0x0E] = bytes.fromhex("3E10 32021E 18F9")  # 07: ld a,10 (left out); (1E02) = a; jr 07
+    p[0x38:0x43] = bytes.fromhex("E5 2A001E 23 22001E E1 FB C9")  # push hl; (1E00) = (1E00) + 1; pop hl; ei; ret
+    return p
+
+
 def main():
     if len(sys.argv) != 4:
         sys.exit(__doc__)
@@ -62,6 +72,17 @@ def main():
     own_text += "\n".join(text for _, text, _ in functions)
     own_text += blocks.table("kept", "Z80", left_out + [r for _, _, rows in functions for r in rows])
     own_text += "const unsigned char own_z80[256] = {%s};\n" % ",".join(map(str, own))
+    # busy_z80 likewise: its ld a,n is noted with two values of n, so the library leaves it to the interpreter (the
+    # answer's note first: in a program this small, one changed byte of the loop alone would read as another program)
+    busy = busy_z80()
+    moved = bytearray(busy)
+    moved[0x08] += 5
+    program, = md_recomp.sound_programs([(0x00, bytes(busy)), (0x38, bytes(busy)), (0x07, bytes(moved))])
+    functions, left_out = program.functions("busy")
+    assert [r[0] for r in left_out] == [0x07]
+    own_text += "\n".join(text for _, text, _ in functions)
+    own_text += blocks.table("busy", "Z80", left_out + [r for _, _, rows in functions for r in rows])
+    own_text += "const unsigned char busy_z80[256] = {%s};\n" % ",".join(map(str, busy))
     Path(sys.argv[2]).write_text("/* Made by tools/sega_test/make_code.py */\n" + main_text + sound_text + own_text,
                                  encoding="utf-8", newline="\n")
     Path(sys.argv[3]).write_text("static const unsigned char genesis_rom[] = {\n%s};\n" % "\n".join(
