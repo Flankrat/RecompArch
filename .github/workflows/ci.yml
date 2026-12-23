@@ -308,6 +308,9 @@ jobs:
       - name: recomparch_compositor_test
         run: out/recomparch_compositor_test
 
+      - name: recomparch_ps2_test
+        run: out/recomparch_ps2_test
+
       - name: recomparch_platform_test
         run: out/recomparch_platform_test
 

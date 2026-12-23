@@ -651,7 +651,7 @@ pipeline and runtime (kernel, graphics chip, xemu's sound chip, input).
 ## Testing
 
 * `out/recomparch_mods_test.exe`, `recomparch_pad_test`, `recomparch_config_test`,
-  `recomparch_gecko_test`, `recomparch_wiimote_test`: unit tests that need no game. CI
+  `recomparch_gecko_test`, `recomparch_wiimote_test`, `recomparch_ps2_test`: unit tests that need no game. CI
   runs them on Windows and Linux on every push, with stand-in game code.
 * `python -m pytest tools/tests`: the build tools' tests.
 * `tools/smoke_test.ps1`, `tools/tas_run.ps1` and `tools/gen_soak.py`: scripted-input runs

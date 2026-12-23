@@ -204,6 +204,28 @@ under GPL-2.0-or-later is tagged `last-gpl2-or-later`); see
   and SCU registers' starting values are those of `yabause/src/ctrl/src/yabause.c` (Guillaume Duhamel, Theo Berkau,
   Anders Montonen). The services themselves are SH-2 programs of our own. No file of the console was used.
 
+## PlayStation 2 groundwork
+
+- **[PCSX2](https://github.com/PCSX2/pcsx2)** by the PCSX2 Dev Team (GPL-3.0-or-later): the
+  reference for the PlayStation 2. Files that take from it keep its copyright and licence line with
+  a note of what was changed.
+
+  | RecompArch | From PCSX2 | How |
+  |---|---|---|
+  | `runtime/ps2/ee_float.h` | `pcsx2/PS2Float.cpp` by [GitHubProUser67](https://github.com/GitHubProUser67), from pull request [12001](https://github.com/PCSX2/pcsx2/pull/12001) (commit 81fe6c9a; offered to PCSX2, not merged as of December 22, 2026) | adapted (the console's exact floating point: multiplier, divider, square root, overflow rules), rewritten as plain functions; `tools/ps2_test/fpu_pcsx2.inc` holds results worked out with the original |
+  | `runtime/ps2/ee_ops.h` | `pcsx2/MMI.cpp`, `R5900OpcodeImpl.cpp`, `FPU.cpp` (commit af289635) | follows (what each instruction does; its undocumented results are marked in the file), rewritten |
+  | `tools/mips/r5900.py`, `runtime/ps2/ee_isa.inc` | `pcsx2/R5900OpcodeTables.cpp` (commit af289635) | follows (which instructions exist, and their names) |
+  | `runtime/ps2/vu_ops.h`, `vu_isa.inc` | `pcsx2/VUops.cpp`, `VUflags.cpp`, `x86/microVU_Lower.inl`, `x86/microVU_Misc.h` (commit af289635) | follows (what each vector unit instruction does and which bits name it; the steps and coefficients of the elementary functions, with corrections from recorded results), rewritten |
+  | `runtime/ps2/vu.h`, `vu.cpp`, `ee_vu.cpp` | `pcsx2/VUops.cpp`, `VU0microInterp.cpp`, `VU0.cpp` (commit af289635) | follows (how long results take, what waits for what), rewritten |
+
+- **[ps2autotests](https://github.com/unknownbrackets/ps2autotests)** by its contributors (ISC): results
+  recorded on a real console. `tools/ps2_test/fpu_hardware.inc` and `vu_hardware.inc` hold its results
+  of floating-point and vector unit instructions, `ee_hardware.inc` those of the whole-number, multimedia,
+  load, store and branch instructions, as
+  numbers, with its notice.
+- **[PS2SDK](https://github.com/ps2dev/ps2sdk)** by the ps2dev contributors: its documentation of file
+  layouts, system call numbers and the link between the console's processors. No code is used.
+
 ## Online services
 
 - **[GameTDB](https://www.gametdb.com)**: the hub's box art (View > Box art) is the cover scans
