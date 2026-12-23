@@ -286,6 +286,7 @@ struct State
     bool sendDone = false;
     // when a sent report's "Report sent" leaves the status bar (PollReportSend)
     std::chrono::steady_clock::time_point sentNoticeUntil{};
+    std::string sentId;   // that report's short ID, for the player to name it by (report_send.h)
     std::string sendOutcome;
     fs::path sentDir;               // the report folder the send thread sends
 };
@@ -1251,7 +1252,7 @@ void DrawSaveManager(State& st)
 // A report's sending, every frame whichever window is open: once it has been sent it is
 // dismissed by itself, taken off the list (and so off the status bar's "A report is ready to
 // send"), and the Reports window closes when no other report waits; the status bar says
-// "Report sent" for a few seconds. One that couldn't be sent stays, with why.
+// "Report sent" and its ID for half a minute. One that couldn't be sent stays, with why.
 void PollReportSend(State& st)
 {
     if (!st.sending && st.sendThread.joinable()) st.sendThread.join();
@@ -1262,8 +1263,11 @@ void PollReportSend(State& st)
     st.sentOk = false;
     std::erase_if(st.reports, [&](const PendingReport& r) { return r.dir == st.sentDir; });
     st.reportNote[0] = 0;
-    st.sendResult = "Sent. Thank you!";
-    st.sentNoticeUntil = std::chrono::steady_clock::now() + std::chrono::seconds(8);
+    // (report_send's words: "Sent. Thank you! (report ID 1a2b3c4d)". The ID is random, made for this one
+    // report; its whole length is in the report folder's sent.txt)
+    const size_t id = st.sendOutcome.rfind("ID "), end = st.sendOutcome.rfind(')');
+    st.sentId = id != std::string::npos && end != std::string::npos && end > id ? st.sendOutcome.substr(id + 3, end - id - 3) : "";
+    st.sentNoticeUntil = std::chrono::steady_clock::now() + std::chrono::seconds(30);
     if (st.reports.empty())
     {
         st.reportsOpen = false;
@@ -2931,7 +2935,13 @@ void DrawStatusBar(State& st)
     if (kGameCount > 1 && std::chrono::steady_clock::now() < st.sentNoticeUntil)
     {
         ImGui::SameLine();
-        ImGui::TextColored(ImVec4(0.5f, 0.9f, 0.5f, 1), "  |  Report sent. Thank you!");
+        ImGui::TextColored(ImVec4(0.5f, 0.9f, 0.5f, 1), "  |  Report sent. Thank you!%s%s", st.sentId.empty() ? "" : " Report ID ",
+                           st.sentId.c_str());
+        if (!st.sentId.empty())
+        {
+            ImGui::SameLine();
+            if (ImGui::SmallButton("Copy ID")) ImGui::SetClipboardText(st.sentId.c_str());
+        }
     }
     // a crash report waiting for the player's answer (the one-game program says so on Play)
     if (kGameCount > 1 && st.reportsRead && !st.reports.empty() && st.reports.front().kind != "report")

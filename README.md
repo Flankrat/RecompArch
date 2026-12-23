@@ -375,7 +375,9 @@ its **Reports** section shows the newest report you haven't sent or declined, th
 it, and a box to say what you were doing. **Send** sends it to the project's crash
 reporting (Sentry), **Don't send** keeps it on your PC and stops offering it. **Report a
 problem with this game...** makes a report of the game picked (its log and settings, and an
-experimental game's recipe) and sends it the same way. Every file shown is sent, the
+experimental game's recipe) and sends it the same way. Once a report is sent, the hub shows its ID
+(random letters and digits, the whole of it in the report folder's `sent.txt`), to name it by
+in a GitHub issue. Every file shown is sent, the
 minidump included; it is cleaned as described above once more before it goes, also in a report
 an older version made, and stays on your PC if that fails. Nothing is added that says who you
 are, but like any website the service sees the internet address a report comes from.
