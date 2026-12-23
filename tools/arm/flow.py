@@ -749,6 +749,8 @@ class Finder:
         """ADD PC, PC, r, LSL #n without a limit: a jump into a row of steps written out one after the other
         (a division bit by bit, a copy loop), further in for fewer steps. Every step up to the row's end."""
         at, jump, _ = history[-1]
+        if jump.op == 'MOV':
+            return self._far_row(f, history, starts)
         if f.thumb or jump.op != 'ADD' or jump.rn != PC or jump.rm in (None, PC) or jump.shift and (jump.shift[0] != 'lsl' or jump.shift[1] is None):
             return None
         size = 1 << jump.shift[1] if jump.shift else 4
@@ -780,6 +782,33 @@ class Finder:
             if not kind and insn.flow:                      # (the row ends in a jump or return, which is the last target)
                 break
         return list(range(first, to, size)) if to - first >= 2 * size else None
+
+    def _far_row(self, f, history, starts):
+        """The same by way of a register, as libgcc divides in Thumb: ADR r2, first; ADD r3, r2, r3, LSL #4; MOV PC, r3. The
+        number of the step comes from arithmetic, not from memory; its steps go on to the first jump or return"""
+        jump = history[-1][1]
+        if jump.rm in (None, PC) or jump.shift or jump.cond != ALWAYS:
+            return None
+        k = next((k for k in range(len(history) - 2, -1, -1) if _writes(history[k][1]) >> jump.rm & 1), None)
+        add = history[k][1] if k is not None else None
+        if not add or add.op != 'ADD' or add.cond != ALWAYS or add.rm in (None, PC) or not add.shift or add.shift[0] != 'lsl' or not 1 < (add.shift[1] or 0) < 8:
+            return None
+        first = self._run(history[:k], history[k][0]).r[add.rn] if add.rn not in (None, PC) else None
+        made = next((i for _, i, _ in reversed(history[:k]) if _writes(i) >> add.rm & 1), None)
+        if first is None or made is None or made.op == 'LDR' or first <= history[-1][0] or self._leaves(starts, f.entry, first):
+            return None
+        # (a step for each bit of a number, at most, and behind the last one what brings the result back)
+        to, end, size = first, first + (32 << add.shift[1]) + 16, 1 << add.shift[1]
+        while to <= end and not self._leaves(starts, f.entry, to):
+            insn = self.at(to, f.thumb)
+            if insn is None or not _is_ordinary(insn):
+                return None
+            to += insn.size
+            if insn.flow:
+                break
+        else:
+            return None
+        return [t for t in range(first, to, size)] if to - first >= 2 * size else None
 
     def _unlimited(self, f, history, starts):
         """A switch whose other cases the program's author ruled out has no comparison, only a table
@@ -1026,10 +1055,13 @@ def discover(image, entries, arch, pointers=True, gaps=True, hints=(), progress=
     follow_labels()
     for address in tables.starts:
         if (address, False) not in program.found_by and (address, True) not in program.found_by:
-            for thumb in ((False, True) if 'THUMB' in arch and starts[True] else (False,)):
-                if finder.plausible(address, thumb, starts[thumb]) is not None:
-                    add((address, thumb), 'table')
-                    break
+            # The table doesn't say ARM or Thumb. Read as ARM, a Thumb function's first word can be a call into nowhere with no instruction
+            # behind it, which passes for one that never comes back: a way that returns goes first. Only a real return counts: the first word of
+            # almost any ARM function, read as Thumb, is an instruction and a jump into the neighbourhood, and that looks like an end too
+            ways = [(thumb, finder.plausible(address, thumb, starts[thumb])) for thumb in ((False, True) if 'THUMB' in arch and starts[True] else (False,))]
+            ways = [(thumb, f) for thumb, f in ways if f is not None]
+            if ways:
+                add((address, next((thumb for thumb, f in ways if any(i.flow == 'return' for i in f.code.values())), ways[0][0])), 'table')
     settle()
     follow_labels()
 
