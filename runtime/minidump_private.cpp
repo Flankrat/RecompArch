@@ -1,0 +1,524 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+#include "minidump_private.h"
+
+#include <algorithm>
+#include <cstdlib>
+#include <cstring>
+#include <fstream>
+#include <iterator>
+#ifdef _WIN32
+#include <windows.h>
+#else
+#include <unistd.h>
+#endif
+
+namespace fs = std::filesystem;
+
+namespace
+{
+// ---------------------------------------------------------------- letters
+char16_t Upper(char16_t c)
+{
+    if (c < 0x80) return c >= 'a' && c <= 'z' ? (char16_t)(c - 32) : c;
+#ifdef _WIN32
+    // (a value under 65536 means "this one character"; Windows' own table, as its file names use)
+    return (char16_t)(uintptr_t)CharUpperW((LPWSTR)(uintptr_t)c);
+#else
+    return c;
+#endif
+}
+char Upper(char c) { return c >= 'a' && c <= 'z' ? (char)(c - 32) : c; }
+
+template <class C> bool IsSep(C c) { return c == C('\\') || c == C('/'); }
+template <class C> bool IsWord(C c)   // (letters and digits of ASCII; anything else ends a name)
+{
+    return (c >= C('0') && c <= C('9')) || (c >= C('A') && c <= C('Z')) || (c >= C('a') && c <= C('z'));
+}
+
+// The text in the 8-bit encodings a program's strings can be in
+std::vector<std::string> Narrow(const std::u16string& s)
+{
+    std::vector<std::string> out;
+    auto add = [&](std::string n) {
+        if (!n.empty() && std::find(out.begin(), out.end(), n) == out.end()) out.push_back(std::move(n));
+    };
+    const std::u8string u = fs::path(s).u8string();
+    add(std::string(u.begin(), u.end()));
+#ifdef _WIN32
+    // (the system's own code pages, not this program's, which may be UTF-8)
+    for (LCTYPE which : { LOCALE_IDEFAULTANSICODEPAGE, LOCALE_IDEFAULTCODEPAGE })
+    {
+        DWORD cp = 0;
+        GetLocaleInfoW(LOCALE_SYSTEM_DEFAULT, which | LOCALE_RETURN_NUMBER, (LPWSTR)&cp, sizeof(cp) / sizeof(wchar_t));
+        if (!cp || cp == CP_UTF8) continue;
+        char buf[1024];
+        BOOL lost = FALSE;
+        const int n = WideCharToMultiByte(cp, WC_NO_BEST_FIT_CHARS, (LPCWCH)s.data(), (int)s.size(), buf, sizeof(buf), nullptr, &lost);
+        if (n > 0 && !lost) add(std::string(buf, n));
+    }
+#endif
+    return out;
+}
+
+// The same, also in capitals and small letters: letters beyond ASCII can't be compared one by one in 8-bit text
+std::vector<std::string> AnyCase(const std::u16string& s)
+{
+    std::vector<std::string> out = Narrow(s);
+    std::u16string up = s, low = s;
+    for (char16_t& c : up) c = Upper(c);
+#ifdef _WIN32
+    CharLowerBuffW((LPWSTR)low.data(), (DWORD)low.size());
+#endif
+    for (const std::u16string& v : { up, low })
+        for (std::string& n : Narrow(v))
+            if (std::find(out.begin(), out.end(), n) == out.end()) out.push_back(std::move(n));
+    return out;
+}
+
+// ---------------------------------------------------------------- looking for text at any byte
+template <class C> C At(const std::vector<uint8_t>& d, size_t byte)
+{
+    C c;
+    std::memcpy(&c, d.data() + byte, sizeof(C));
+    return c;
+}
+
+// How many characters from this byte on match the pattern (0: it isn't here). Any letter case; a
+// separator matches one or more of either kind.
+template <class C> size_t MatchAt(const std::vector<uint8_t>& d, size_t byte, const std::basic_string<C>& pattern)
+{
+    const size_t room = (d.size() - byte) / sizeof(C);
+    size_t n = 0;
+    for (C want : pattern)
+    {
+        if (n >= room) return 0;
+        C have = At<C>(d, byte + n * sizeof(C));
+        if (!IsSep(want))
+        {
+            if (Upper(have) != Upper(want)) return 0;
+            n++;
+            continue;
+        }
+        if (!IsSep(have)) return 0;
+        while (n < room && IsSep(At<C>(d, byte + n * sizeof(C)))) n++;
+    }
+    return n;
+}
+
+template <class C> void Hide(std::vector<uint8_t>& d, size_t byte, size_t count)
+{
+    const C mark = C('~');
+    for (size_t i = 0; i < count; i++) std::memcpy(d.data() + byte + i * sizeof(C), &mark, sizeof(C));
+}
+
+template <class C> std::basic_string<C> Text(const char* ascii)
+{
+    return std::basic_string<C>(ascii, ascii + std::strlen(ascii));
+}
+
+// How many characters from this byte on still belong to a file's or folder's name
+template <class C> size_t RestOfName(const std::vector<uint8_t>& d, size_t from)
+{
+    size_t count = 0;
+    while (count < 256 && from + (count + 1) * sizeof(C) <= d.size())
+    {
+        const C c = At<C>(d, from + count * sizeof(C));
+        if (IsSep(c) || (c >= C(0) && c < C(0x20)) || c == C('"') || c == C('<') || c == C('>') || c == C('|') || c == C(':') ||
+            c == C('*') || c == C('?'))
+            break;
+        count++;
+    }
+    return count;
+}
+
+// A user folder: all of it, and all of the name of another one that only starts the same (Max, Maxine)
+template <class C> void HideFolder(std::vector<uint8_t>& d, const std::basic_string<C>& folder)
+{
+    for (size_t at = 0; at + sizeof(C) <= d.size(); at++)
+        if (const size_t n = MatchAt(d, at, folder)) Hide<C>(d, at, n + RestOfName<C>(d, at + n * sizeof(C)));
+}
+
+// A name: as a part of a path (next to a separator), or alone when it is long enough to be no accident
+template <class C> void HideName(std::vector<uint8_t>& d, const std::basic_string<C>& name)
+{
+    const size_t bytes = name.size() * sizeof(C);
+    const bool alone = sizeof(C) == 2 ? name.size() >= 4 : name.size() >= 6;
+    for (size_t at = 0; at + bytes <= d.size(); at++)
+    {
+        const size_t n = MatchAt(d, at, name);
+        if (!n) continue;
+        const bool hasLeft = at >= sizeof(C), hasRight = at + (n + 1) * sizeof(C) <= d.size();
+        const C left = hasLeft ? At<C>(d, at - sizeof(C)) : C(0), right = hasRight ? At<C>(d, at + n * sizeof(C)) : C(0);
+        const bool inPath = (IsSep(left) || IsSep(right)) && bytes >= 3;
+        if (!IsWord(left) && !IsWord(right) && (inPath || alone)) Hide<C>(d, at, n);
+    }
+}
+
+// <drive>:\Users\<name>, whoever it is (and Wine's Z:\home\<name>): the name
+template <class C> void HideAnyUser(std::vector<uint8_t>& d)
+{
+    for (const char* parent : { ":\\users\\", ":\\home\\" })
+    {
+        const auto pattern = Text<C>(parent);
+        for (size_t at = sizeof(C); at + sizeof(C) <= d.size(); at++)
+        {
+            const size_t n = MatchAt(d, at, pattern);
+            if (!n || !IsWord(At<C>(d, at - sizeof(C)))) continue;
+            const size_t from = at + n * sizeof(C);
+            Hide<C>(d, from, RestOfName<C>(d, from));
+        }
+    }
+}
+
+// ---------------------------------------------------------------- the file's structure
+// (minidumpapiset.h's layout, by offset, so that it can be read anywhere)
+struct Reader
+{
+    std::vector<uint8_t>& d;
+    bool Has(uint64_t at, uint64_t size) const { return at <= d.size() && size <= d.size() - at; }
+    uint32_t U32(size_t at) const
+    {
+        uint32_t v;
+        std::memcpy(&v, d.data() + at, 4);
+        return v;
+    }
+};
+
+template <class C> std::basic_string<C> FileName(const std::basic_string<C>& path)
+{
+    size_t from = path.size();
+    while (from > 0 && !IsSep(path[from - 1])) from--;
+    return path.substr(from);
+}
+
+// "C:\Windows\...", or the same as the system writes it to itself ("\SystemRoot\...")
+bool IsWindowsOwn(const std::u16string& path)
+{
+    auto starts = [&](size_t at, const char* with) {
+        for (size_t i = 0; with[i]; i++)
+            if (at + i >= path.size() || Upper(path[at + i]) != Upper((char16_t)with[i])) return false;
+        return true;
+    };
+    return starts(1, ":\\windows\\") || starts(0, "\\systemroot\\");
+}
+
+// A MINIDUMP_STRING (its length in bytes, then UTF-16 with an ending 0) made its file name only; the
+// room it had stays, filled with zeros
+bool ShortenString(Reader& r, uint32_t rva)
+{
+    if (!rva) return true;
+    if (!r.Has(rva, 4)) return false;
+    const uint32_t bytes = r.U32(rva);
+    if (bytes % 2 || !r.Has((uint64_t)rva + 4, bytes)) return false;
+    std::u16string path(bytes / 2, u'\0');
+    std::memcpy(path.data(), r.d.data() + rva + 4, bytes);
+    if (IsWindowsOwn(path)) return true;
+    const std::u16string name = FileName(path);
+    const uint32_t left = (uint32_t)name.size() * 2;
+    std::memset(r.d.data() + rva + 4, 0, bytes);
+    std::memcpy(r.d.data() + rva + 4, name.data(), left);
+    std::memcpy(r.d.data() + rva, &left, 4);
+    return true;
+}
+
+// A module's CodeView record: "RSDS", the debug file's GUID and age (24 bytes), then its path as built
+bool ShortenDebugFile(Reader& r, uint32_t size, uint32_t rva)
+{
+    if (!size) return true;
+    if (!r.Has(rva, size)) return false;
+    if (size <= 24 || std::memcmp(r.d.data() + rva, "RSDS", 4) != 0) return true;
+    char* text = (char*)r.d.data() + rva + 24;
+    const size_t room = size - 24;
+    const std::string name = FileName(std::string(text, strnlen(text, room)));
+    std::memset(text, 0, room);
+    std::memcpy(text, name.data(), name.size());
+    return true;
+}
+
+bool ShortenModules(Reader& r, std::string& error)
+{
+    constexpr uint32_t kModules = 4, kUnloadedModules = 14;   // MINIDUMP_STREAM_TYPE
+    if (!r.Has(0, 32) || std::memcmp(r.d.data(), "MDMP", 4) != 0) return error = "it isn't a minidump", false;
+    const uint32_t streams = r.U32(8), directory = r.U32(12);
+    if (!r.Has(directory, (uint64_t)streams * 12)) return error = "its directory is cut off", false;
+    bool found = false;
+    for (uint32_t i = 0; i < streams; i++)
+    {
+        const size_t e = directory + (size_t)i * 12;
+        const uint32_t type = r.U32(e), size = r.U32(e + 4), rva = r.U32(e + 8);
+        if (type != kModules && type != kUnloadedModules) continue;
+        const bool loaded = type == kModules;
+        if (!r.Has(rva, size) || size < (loaded ? 4u : 12u)) return error = "its list of files is cut off", false;
+        const uint64_t head = loaded ? 4 : r.U32(rva), each = loaded ? 108 : r.U32(rva + 4), count = r.U32(loaded ? rva : rva + 8);
+        if (each < 24 || head > size || count > (size - head) / each) return error = "its list of files doesn't fit", false;
+        for (uint64_t m = 0; m < count; m++)
+        {
+            const size_t at = (size_t)(rva + head + m * each);
+            if (!ShortenString(r, r.U32(at + 20)) || (loaded && !ShortenDebugFile(r, r.U32(at + 76), r.U32(at + 80))))
+                return error = "a file's name is cut off", false;
+        }
+        found |= loaded;
+    }
+    if (!found) error = "it has no list of files";
+    return found;
+}
+}   // namespace
+
+// ---------------------------------------------------------------- text files
+namespace
+{
+constexpr const char* kUser = "<user>";
+
+// Account and computer names that say nothing about anybody, and are ordinary words in a log
+bool NamesNobody(const std::string& name)
+{
+    static constexpr const char* kWords[] = {
+        "user",    "users",  "root",   "data",   "home",   "admin",     "administrator", "owner",   "player",    "guest",
+        "default", "public", "game",   "games",  "test",   "desktop",   "laptop",        "computer", "localhost", "android",
+        "windows", "linux",  "debian", "ubuntu", "fedora", "archlinux", "steamdeck",     "deck",    "steamos",   "recomparch"
+    };
+    for (const char* w : kWords)
+        if (name.size() == std::strlen(w) && std::equal(name.begin(), name.end(), w, [](char a, char b) { return Upper(a) == Upper(b); }))
+            return true;
+    return false;
+}
+
+bool IsHex(char c) { return (c >= '0' && c <= '9') || (Upper(c) >= 'A' && Upper(c) <= 'F'); }
+
+struct TextCleaner
+{
+    const std::string& s;
+
+    // The characters of a separator here: 1, 3 as an address writes it (%5C, %2F), or 0
+    size_t Sep(size_t at) const
+    {
+        if (at >= s.size()) return 0;
+        if (IsSep(s[at])) return 1;
+        if (s[at] != '%' || at + 2 >= s.size()) return 0;
+        const char a = s[at + 1], b = Upper(s[at + 2]);
+        return (a == '5' && b == 'C') || (a == '2' && b == 'F') ? 3 : 0;
+    }
+    size_t Seps(size_t at) const
+    {
+        size_t n = 0;
+        while (const size_t one = Sep(at + n)) n += one;
+        return n;
+    }
+    bool WordAt(size_t at) const { return at < s.size() && IsWord(s[at]); }
+    bool WordBefore(size_t at) const   // (the "5C" of a %5C isn't one)
+    {
+        return at > 0 && IsWord(s[at - 1]) && !(at >= 3 && s[at - 3] == '%' && IsHex(s[at - 2]) && IsHex(s[at - 1]));
+    }
+    // How many characters from here on match the pattern (0: it isn't here), as MatchAt has it
+    size_t Match(size_t at, const std::string& pattern) const
+    {
+        size_t n = 0;
+        for (char want : pattern)
+        {
+            if (IsSep(want))
+            {
+                const size_t seps = Seps(at + n);
+                if (!seps) return 0;
+                n += seps;
+            }
+            else if (at + n < s.size() && Upper(s[at + n]) == Upper(want)) n++;
+            else return 0;
+        }
+        return n;
+    }
+    // How many characters from here on still belong to a folder's name. Punctuation ends it unless the name
+    // goes on right after it: 'C:\Users\Max' in quotes, but Miles O'Brien's whole name
+    size_t NameLength(size_t at) const
+    {
+        size_t n = 0;
+        for (; at + n < s.size() && n < 256; n++)
+        {
+            const char c = s[at + n];
+            if (Sep(at + n) || (unsigned char)c < 0x20 || std::strchr("\"<>|:*?`", c)) break;
+            const bool goesOn = WordAt(at + n + 1) || (at + n + 1 < s.size() && (unsigned char)s[at + n + 1] >= 0x80);
+            if (std::strchr("',;)]}", c) && !goesOn) break;
+        }
+        return n;
+    }
+};
+}   // namespace
+
+std::string Text_MakePrivate(const std::string& text, const PrivateNames& names)
+{
+    struct Folder { std::string path; size_t parent; bool nobody; };       // parent: where its last part starts
+    struct Name { std::string name; bool alone, exact; };                  // alone: also when not in a path
+    std::vector<Folder> folders;
+    std::vector<Name> people;
+    for (const std::u16string& f : names.folders)
+        for (std::string& n : f.size() >= 4 ? AnyCase(f) : std::vector<std::string>())
+        {
+            const std::string last = FileName(n);
+            folders.push_back({ n, n.size() - last.size(), NamesNobody(last) });
+        }
+    for (const std::u16string& who : names.names)
+        for (std::string& n : AnyCase(who))
+        {
+            if (n.size() < 3 || NamesNobody(n)) continue;
+            // three letters alone only as the account writes them: Max, but not "max 8 threads"
+            people.push_back({ n, n.size() > 3 || n == Narrow(who)[0], n.size() == 3 });
+        }
+
+    const TextCleaner t{ text };
+    std::string out;
+    out.reserve(text.size());
+    for (size_t at = 0; at < text.size();)
+    {
+        size_t used = 0;   // characters of the text that `out` has something else for
+        // the player's own folder: ~. Another one that only starts the same (Max, Maxine): its name hidden
+        for (const Folder& f : folders)
+        {
+            const size_t n = t.Match(at, f.path);
+            if (!n || (IsSep(f.path[0]) && t.WordBefore(at))) continue;
+            const size_t rest = t.NameLength(at + n);
+            if (rest && f.nobody) continue;   // (/data, /database)
+            if (rest) out.append(text, at, t.Match(at, f.path.substr(0, f.parent))).append(kUser);
+            else out += '~';
+            used = n + rest;
+            break;
+        }
+        // anybody's folder, whatever stands before it (a drive, a device, another PC, /c, /mnt/c): the name
+        for (const char* parent : { "\\users\\", "\\home\\" })
+        {
+            if (used || !t.Sep(at)) break;
+            const size_t n = t.Match(at, parent), name = n ? t.NameLength(at + n) : 0;
+            if (!name || (parent[1] == 'h' && text[at + t.Seps(at)] != 'h')) continue;   // (a game's own files\Home\...)
+            out.append(text, at, n).append(kUser);
+            used = n + name;
+        }
+        // the names of the account, its folder and the computer, as whole words
+        for (const Name& p : people)
+        {
+            if (used || t.WordBefore(at)) break;
+            const size_t n = t.Match(at, p.name);
+            if (!n || t.WordAt(at + n)) continue;
+            const bool inPath = t.Sep(at + n) || (at >= 1 && t.Sep(at - 1) == 1) || (at >= 3 && t.Sep(at - 3) == 3);
+            if (!inPath && (!p.alone || (p.exact && text.compare(at, n, p.name) != 0))) continue;
+            out += kUser;
+            used = n;
+        }
+        if (!used) out += text[at], used = 1;
+        at += used;
+    }
+    return out;
+}
+
+bool Minidump_MakePrivate(std::vector<uint8_t>& dump, const PrivateNames& names, std::string& error)
+{
+    Reader r{ dump };
+    if (!ShortenModules(r, error)) return false;
+    // folders first: they hold the names, and a whole path tells more surely than a name
+    for (const std::u16string& f : names.folders)
+    {
+        if (f.size() < 4) continue;
+        HideFolder<char16_t>(dump, f);
+        for (const std::string& n : AnyCase(f)) HideFolder<char>(dump, n);
+    }
+    HideAnyUser<char16_t>(dump);
+    HideAnyUser<char>(dump);
+    for (const std::u16string& s : names.names)
+    {
+        if (s.empty()) continue;
+        HideName<char16_t>(dump, s);
+        for (const std::string& n : AnyCase(s)) HideName<char>(dump, n);
+    }
+    return true;
+}
+
+namespace
+{
+// Reads a file, has `clean` change what was read (false: refused), and puts the result in its place
+template <class T, class F> bool MakeFilePrivate(const fs::path& file, std::string& error, F clean)
+{
+    T before;
+    {
+        std::ifstream f(file, std::ios::binary);
+        before.assign(std::istreambuf_iterator<char>(f), std::istreambuf_iterator<char>());
+        if (!f) return error = "it can't be read", false;
+    }
+    T after = before;
+    if (!clean(after)) return false;
+    if (after == before) return true;
+    std::error_code ec;
+    fs::path part = file;
+    part += ".part";
+    {
+        std::ofstream f(part, std::ios::binary | std::ios::trunc);
+        f.write((const char*)after.data(), (std::streamsize)after.size());
+        f.close();
+        if (!f)
+        {
+            fs::remove(part, ec);
+            return error = "it can't be written", false;
+        }
+    }
+    fs::rename(part, file, ec);
+    if (!ec) return true;
+    error = "it can't be replaced (" + ec.message() + ")";
+    fs::remove(part, ec);
+    return false;
+}
+}   // namespace
+
+bool Minidump_MakePrivateFile(const fs::path& file, const PrivateNames& names, std::string& error)
+{
+    return MakeFilePrivate<std::vector<uint8_t>>(file, error,
+                                                 [&](std::vector<uint8_t>& d) { return Minidump_MakePrivate(d, names, error); });
+}
+
+bool Text_MakePrivateFile(const fs::path& file, const PrivateNames& names, std::string& error)
+{
+    return MakeFilePrivate<std::string>(file, error, [&](std::string& s) { return s = Text_MakePrivate(s, names), true; });
+}
+
+PrivateNames PrivateNames_Here()
+{
+    PrivateNames p;
+    auto folder = [&](std::u16string f) {
+        while (!f.empty() && IsSep(f.back())) f.pop_back();
+        if (f.size() < 4) return;   // ("C:": everything)
+        p.folders.push_back(f);
+        p.names.push_back(FileName(f));
+    };
+#ifdef _WIN32
+    if (const wchar_t* w = _wgetenv(L"USERPROFILE"); w && *w)
+    {
+        folder((const char16_t*)w);
+        wchar_t shortForm[MAX_PATH];
+        const DWORD n = GetShortPathNameW(w, shortForm, MAX_PATH);
+        if (n && n < MAX_PATH) folder((const char16_t*)shortForm);
+    }
+    if (const wchar_t* w = _wgetenv(L"HOME"); w && *w) folder((const char16_t*)w);   // (set by hand, or by a shell)
+    for (const wchar_t* var : { L"USERNAME", L"COMPUTERNAME" })
+        if (const wchar_t* w = _wgetenv(var); w && *w) p.names.push_back((const char16_t*)w);
+    // (COMPUTERNAME holds its first 15 letters only)
+    wchar_t host[256];
+    DWORD size = 256;
+    if (GetComputerNameExW(ComputerNamePhysicalDnsHostname, host, &size) && size) p.names.push_back((const char16_t*)host);
+#else
+    if (const char* h = std::getenv("HOME"); h && *h) folder(fs::path(h).u16string());
+    for (const char* var : { "USER", "LOGNAME" })
+        if (const char* v = std::getenv(var); v && *v) p.names.push_back(fs::path(v).u16string());
+    char host[256] = {};
+    if (gethostname(host, sizeof(host) - 1) == 0 && host[0])
+    {
+        const std::string all = host;
+        for (const std::string& h : { all, all.substr(0, all.find('.')) })   // (with and without its domain)
+            if (!h.empty()) p.names.push_back(fs::path(h).u16string());
+    }
+#endif
+    // the longest first: a short name can be the start of a longer one
+    auto longest = [](std::vector<std::u16string>& v) {
+        std::sort(v.begin(), v.end(), [](const std::u16string& a, const std::u16string& b) {
+            return a.size() != b.size() ? a.size() > b.size() : a < b;
+        });
+        v.erase(std::unique(v.begin(), v.end()), v.end());
+    };
+    longest(p.folders);
+    longest(p.names);
+    return p;
+}

@@ -16,10 +16,13 @@
 #include "glsl_hlsl.h"
 #include "graphics_mods.h"
 #include "hires.h"
+#include "native_shader.h"
+#include "shader_language.h"
 #include "../config.h"
 #include "../log.h"
 #include "../cpu/cpu.h"   // (GuestTimeFreeze)
 #include "../platform/platform.h"
+#include "../platform/utf8_path.h"
 
 #include <algorithm>
 #include <chrono>
@@ -51,13 +54,14 @@ const char kColorCorrection[] = "default_pre_post_process";
 
 fs::path UserShaderDir() { return Platform_UserDir() / "shaders"; }
 fs::path IniPath() { return Platform_UserDir() / "postprocess.ini"; }
-// paths to and from UTF-8 text (names in config.ini and the log)
+// paths to and from UTF-8 text (names in config.ini and the log; an #include in a player's shader can
+// be in another encoding)
 std::string Utf8(const fs::path& p)
 {
     std::u8string s = p.u8string();
     return std::string(s.begin(), s.end());
 }
-fs::path FromUtf8(const std::string& s) { return fs::path(std::u8string(s.begin(), s.end())); }
+fs::path FromUtf8(const std::string& s) { return PathFromForeign(s); }
 
 // A shader's text: the user's .glsl of that name, else the built-in one (Dolphin's
 // LoadShaderFromFile: the user's Shaders folder, then Sys). false: neither has it.
@@ -239,15 +243,12 @@ void ApplySaved(const std::string& shader, std::map<std::string, PPOption>& opti
 std::atomic<uint32_t> s_optionsGen{ 1 };   // bumped when postprocess.ini changes
 
 // ------------------------------------------------------------------ the shaders' GLSL
-// What Dolphin's Vulkan backend puts before every shader (VideoBackends/Vulkan/ShaderCompiler.cpp
-// SHADER_HEADER), for D3D: resources by binding (the uniform block b0, samplers t0/s0 and t1/s1).
-const char kShaderHeader[] = R"(#version 450 core
-#extension GL_ARB_shading_language_include : enable
-#define ATTRIBUTE_LOCATION(x) layout(location = x)
+// What Dolphin's backends put before every shader (VideoBackends/Vulkan/ShaderCompiler.cpp
+// SHADER_HEADER): the resources' places, and HLSL's names. API_D3D whatever the backend, since all of
+// ours keep Direct3D's way up.
+const char kShaderHeaderNames[] = R"(#define ATTRIBUTE_LOCATION(x) layout(location = x)
 #define FRAGMENT_OUTPUT_LOCATION(x) layout(location = x)
 #define FRAGMENT_OUTPUT_LOCATION_INDEXED(x, y) layout(location = x, index = y)
-#define UBO_BINDING(packing, x) layout(packing, set = 0, binding = (x - 1))
-#define SAMPLER_BINDING(x) layout(set = 1, binding = x)
 #define VARYING_LOCATION(x) layout(location = x)
 #define API_D3D 1
 #define float2 vec2
@@ -261,9 +262,65 @@ const char kShaderHeader[] = R"(#version 450 core
 #define int4 ivec4
 #define frac fract
 #define lerp mix
-#define gl_VertexID gl_VertexIndex
-#define gl_InstanceID gl_InstanceIndex
 )";
+
+// The header for a stage and the textures its shader has (bit i: texture i). On the way to HLSL
+// (glsl_hlsl.h) and on Vulkan it is Vulkan's GLSL: a uniform block in b0, samplers t0/s0 and up, or
+// native_shader.h's bindings. OpenGL gets the driver's own GLSL.
+std::string ShaderHeader(GfxStage stage, uint32_t textures)
+{
+    std::string s = "#version 450 core\n";
+    const bool vulkanRules = g_shaderLanguage != ShaderLanguage::GlslOpenGL;
+    if (ShaderIsGlsl())
+        s += std::format("//@ stage={} inputs=0 textures={:x} xf=0\n", stage == GfxStage::Vertex ? "vertex" : "pixel",
+                         textures | (textures ? kNativeCombinedSamplers : 0u));
+    else
+        s += "#extension GL_ARB_shading_language_include : enable\n";   // (ExpandIncludes for the others)
+    s += kShaderHeaderNames;
+    const int block = stage == GfxStage::Vertex ? 0 : 1;   // (the quad's constants go to both stages)
+    if (g_shaderLanguage == ShaderLanguage::HLSL)
+        s += "#define UBO_BINDING(packing, x) layout(packing, set = 0, binding = (x - 1))\n"
+             "#define SAMPLER_BINDING(x) layout(set = 1, binding = x)\n";
+    else if (vulkanRules)
+        s += std::format("#define UBO_BINDING(packing, x) layout(packing, set = 0, binding = {})\n"
+                         "#define SAMPLER_BINDING(x) layout(set = 0, binding = (3 + x))\n", block);
+    else
+        s += std::format("#define UBO_BINDING(packing, x) layout(packing, binding = {})\n"
+                         "#define SAMPLER_BINDING(x) layout(binding = x)\n", block);
+    if (vulkanRules) s += "#define gl_VertexID gl_VertexIndex\n#define gl_InstanceID gl_InstanceIndex\n";
+    // (OpenGL: a program of one stage declares its built-in outputs)
+    else if (stage == GfxStage::Vertex) s += "out gl_PerVertex { vec4 gl_Position; };\n";
+    return s;
+}
+
+// #include "file" (or <file>) replaced by the file in the user's Shaders folder, as Dolphin's
+// ShaderIncluder reads it: neither a driver nor native_shader.cpp takes includes. A file that isn't
+// there stays an #include, which the compiler then reports.
+std::string ExpandIncludes(const std::string& glsl, int depth = 0)
+{
+    if (glsl.find("#include") == std::string::npos || depth > 8) return glsl;
+    std::istringstream lines(glsl);
+    std::string out;
+    for (std::string line; std::getline(lines, line);)
+    {
+        const size_t start = line.find_first_not_of(" \t");
+        if (start != std::string::npos && line.compare(start, 8, "#include") == 0)
+        {
+            const size_t open = line.find_first_of("\"<", start + 8);
+            const size_t close = open == std::string::npos ? open : line.find_first_of("\">", open + 1);
+            if (close != std::string::npos)
+                if (std::ifstream f(UserShaderDir() / FromUtf8(line.substr(open + 1, close - open - 1)), std::ios::binary); f)
+                {
+                    std::ostringstream text;
+                    text << f.rdbuf();
+                    out += ExpandIncludes(text.str(), depth + 1) + "\n";
+                    continue;
+                }
+        }
+        out += line + "\n";
+    }
+    return out;
+}
 
 // A std140 uniform block's layout as members are added (the offsets SPIR-V and so the HLSL
 // cbuffer get): scalars on 4 bytes, two-component vectors on 8, three and four on 16
@@ -417,6 +474,12 @@ GfxShader* Compile(GfxStage stage, const std::string& glsl, const std::string& w
 {
     std::string hlsl, error;
     std::vector<uint8_t> code;
+    if (ShaderIsGlsl())   // (native shaders: no HLSL in between)
+    {
+        if (Gfx_CompileShader(stage, ExpandIncludes(glsl), "main", code, error)) return Gfx_CreateShader(stage, code);
+        LOG_ERROR("post-processing: {} doesn't compile:\n{}", what, error);
+        return nullptr;
+    }
     if (!Glsl_ToHlsl(stage, glsl, UserShaderDir(), hlsl, error))
     {
         LOG_ERROR("post-processing: {} doesn't compile:\n{}", what, error);
@@ -450,8 +513,8 @@ const Pass* GetPass(const std::string& name)
     auto t0 = std::chrono::steady_clock::now();
     if (user) p.options = ParseOptions(code);
     std::string block = UniformBlock(user ? &p.options : nullptr, p.at, p.optionAt, p.size);
-    p.ps = Compile(GfxStage::Pixel, kShaderHeader + block + kPixelHeader + code, name);
-    p.vs = p.ps ? Compile(GfxStage::Vertex, kShaderHeader + block + kVertexBody, name + " (vertex shader)") : nullptr;
+    p.ps = Compile(GfxStage::Pixel, ShaderHeader(GfxStage::Pixel, 7) + block + kPixelHeader + code, name);
+    p.vs = p.ps ? Compile(GfxStage::Vertex, ShaderHeader(GfxStage::Vertex, 0) + block + kVertexBody, name + " (vertex shader)") : nullptr;
     p.ok = p.vs && p.ps;
     if (p.ok)
         LOG_INFO("post-processing: {} ready ({} options, {} ms)", name, p.options.size(),
@@ -744,7 +807,7 @@ std::string MaterialSamplers(const GraphicsModMaterial& m, bool declare)
 // the samplers themselves only in the pixel shader (no utility vertex shader here reads textures)
 std::string MaterialVertexShader(const GraphicsModMaterial& m)
 {
-    std::string s = kShaderHeader + MaterialBlock(m) + MaterialSamplers(m, false);
+    std::string s = ShaderHeader(GfxStage::Vertex, 0) + MaterialBlock(m) + MaterialSamplers(m, false);
     s += "#define HAS_COLOR_0 0\n#define HAS_COLOR_1 0\n#define HAS_NORMAL 0\n#define HAS_BINORMAL 0\n#define HAS_TANGENT 0\n"
          "#define HAS_TEXTURE_COORD_0 1\n";
     for (int i = 1; i < 8; i++) s += std::format("#define HAS_TEXTURE_COORD_{} 0\n", i);
@@ -772,7 +835,9 @@ std::string MaterialVertexShader(const GraphicsModMaterial& m)
 // as the post-processing shaders' header does (kPixelHeader)
 std::string MaterialPixelShader(const GraphicsModMaterial& m)
 {
-    std::string s = kShaderHeader + MaterialBlock(m);
+    // (texture 0 is the copy, then the material's)
+    const uint32_t textures = (2u << std::min<size_t>(m.samplers.size(), 7)) - 1;
+    std::string s = ShaderHeader(GfxStage::Pixel, textures) + MaterialBlock(m);
     s += "SAMPLER_BINDING(0) uniform sampler2D samp0;\n"
          "VARYING_LOCATION(0) in float3 v_tex0;\n"
          "FRAGMENT_OUTPUT_LOCATION(0) out vec4 ocol0;\n"

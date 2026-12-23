@@ -1,0 +1,487 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+#include "cafe_files.h"
+
+#include <cerrno>
+#include <cstdio>
+#include <deque>
+#include <filesystem>
+#include <set>
+#include <system_error>
+
+#include "../install/file_names.h"
+#include "../platform/utf8_path.h"
+#include "common/PPCCallback.h"
+#include "coreinit/coreinit_FS.h"
+#include "coreinit/coreinit_Thread.h"
+
+namespace fs = std::filesystem;
+
+namespace cafe
+{
+namespace
+{
+using Request = iosu::fsa::FSAShimBuffer;
+using Operation = FSA_CMD_OPERATION_TYPE;
+
+constexpr uint64 kEachRequest = Espresso::CORE_CLOCK / 10000;    // 0.1 ms and
+constexpr uint64 kCyclesPerByte = 12;                            // about 100 MB a second
+constexpr size_t kMostClients = 624, kMostHandles = 0x3C0;       // (Cemu's iosu_fsa.cpp)
+constexpr uint64 kFreeSpace = 30ull * 1024 * 1024 * 1024;
+
+struct OpenFile
+{
+    FILE* file = nullptr;
+    bool canWrite = false, appends = false;
+    uint64 position = 0;
+    std::vector<fs::directory_entry> entries;   // of a folder; position counts them
+    bool isFolder = false;
+    fs::path path;
+    uint16 check = 0;                           // tells a handle from an older one with the same place
+    bool used = false;
+};
+struct Client { std::string folder = "/"; bool used = false; };
+
+struct Answer { MPTR callback; MEMPTR<void> context; sint32 result; };
+
+std::string s_content, s_save;
+std::vector<OpenFile> s_open(kMostHandles);     // these three: only the thread that does the work
+uint16 s_nextCheck = 1;
+std::vector<Client> s_clients(kMostClients);
+std::deque<Answer> s_answers;                   // under the scheduler lock
+CafeStaticVar<OSThread_t> s_thread{coreinit::g_coreinitStaticData};
+CafeStaticVar<uint8, 128 * 1024> s_stack{coreinit::g_coreinitStaticData};
+CafeStaticVar<coreinit::OSSemaphore> s_answered{coreinit::g_coreinitStaticData};
+
+FILE* OpenOnPc(const fs::path& path, const char* mode)
+{
+#ifdef _WIN32
+    wchar_t wide[8]{};
+    for (int i = 0; mode[i] && i < 7; i++) wide[i] = mode[i];
+    return _wfopen(path.c_str(), wide);
+#else
+    return fopen(path.c_str(), mode);
+#endif
+}
+bool SeekTo(FILE* file, uint64 position)
+{
+#ifdef _WIN32
+    return _fseeki64(file, (long long)position, SEEK_SET) == 0;
+#else
+    return fseeko(file, (off_t)position, SEEK_SET) == 0;
+#endif
+}
+// The name of something in a PC folder; "" for one with no UTF-8 form (Windows allows half a character in a
+// name, and the conversion throws for it): no name a game can ask for.
+std::string NameOf(const fs::path& path)
+{
+    try { return PathToUtf8(path.filename()); }
+    catch (const std::system_error&) { return {}; }
+}
+uint64 SizeOf(const fs::path& path) { std::error_code e; const auto n = fs::file_size(path, e); return e ? 0 : n; }
+
+std::string Lower(std::string text)
+{
+    for (char& c : text)
+        if (c >= 'A' && c <= 'Z') c += 'a' - 'A';
+    return text;
+}
+// The parts of a path, absolute or from the client's folder, "." and ".." worked out
+std::vector<std::string> Parts(const Client& client, const char* path)
+{
+    std::vector<std::string> parts;
+    const auto add = [&](std::string_view text) {
+        while (!text.empty())
+        {
+            const size_t end = std::min(text.find('/'), text.size());
+            const std::string_view part = text.substr(0, end);
+            if (part == "..") { if (!parts.empty()) parts.pop_back(); }
+            else if (!part.empty() && part != ".") parts.emplace_back(part);
+            text.remove_prefix(std::min(end + 1, text.size()));
+        }
+    };
+    if (*path != '/') add(client.folder);
+    add(path);
+    return parts;
+}
+// One name of a path as a name on this PC; empty (the game is told "not found") for one that
+//  - could lead out of the folder, or is a device on Windows: what is written to "nul" is gone
+//    (install/file_names.h);
+//  - ends in a dot or a space on Windows, which drops those: "a." would be "a", and "..." the folder itself;
+//  - isn't UTF-8 (Shift-JIS, say) on Windows, whose conversion throws for it.
+// Elsewhere the last two are names like any other.
+fs::path NameOnPc(const std::string& name)
+{
+    if (!FileName_IsPlain(name)) return {};
+#ifdef _WIN32
+    if (name.back() == '.' || name.back() == ' ') return {};
+#endif
+    try { return PathFromUtf8(name); }
+    catch (const std::system_error&) { return {}; }
+}
+struct Place { fs::path path; bool found = false, writable = false; };
+// Where that is on the PC. path: with the names' real spelling as far as they exist.
+Place Locate(const std::vector<std::string>& parts)
+{
+    Place place;
+    if (parts.size() < 2 || parts[0] != "vol") return place;
+    const bool save = parts[1] == "save";
+    const std::string& folder = save ? s_save : s_content;
+    if ((!save && parts[1] != "content") || folder.empty()) return place;
+    place.path = PathFromUtf8(folder);
+    place.writable = save;
+    std::error_code e;
+    bool exists = fs::exists(place.path, e);
+    for (size_t i = 2; i < parts.size(); i++)
+    {
+        const fs::path name = NameOnPc(parts[i]);
+        if (name.empty()) return {};
+        fs::path next = place.path / name;
+        if (exists && !fs::exists(next, e))
+        {
+            exists = false;
+            const std::string wanted = Lower(parts[i]);
+            for (const auto& entry : fs::directory_iterator(place.path, e))
+                if (Lower(NameOf(entry.path())) == wanted) { next = entry.path(); exists = true; break; }
+        }
+        place.path = std::move(next);
+    }
+    place.found = exists;
+    return place;
+}
+
+OpenFile* FromHandle(uint32 handle, bool folder)
+{
+    const uint32 index = handle >> 16;
+    if (index >= s_open.size()) return nullptr;
+    OpenFile& open = s_open[index];
+    return open.used && open.check == (uint16)handle && open.isFolder == folder ? &open : nullptr;
+}
+OpenFile* NewHandle(uint32& handle)
+{
+    for (size_t i = 0; i < s_open.size(); i++)
+        if (!s_open[i].used)
+        {
+            s_open[i] = {};
+            s_open[i].used = true;
+            s_open[i].check = s_nextCheck++;
+            handle = (uint32)i << 16 | s_open[i].check;
+            return &s_open[i];
+        }
+    return nullptr;
+}
+void Close(OpenFile& open)
+{
+    if (open.file) fclose(open.file);
+    open = {};
+}
+void Describe(const fs::path& path, FSStat_t& stat)
+{
+    memset(&stat, 0, sizeof stat);
+    std::error_code e;
+    // (a folder has no size: Hyrule Warriors reads one that has as a file, says Cemu)
+    const bool folder = fs::is_directory(path, e);
+    stat.flag = folder ? FSFlag::IS_DIR : FSFlag::IS_FILE;
+    stat.size = folder ? 0 : (uint32)SizeOf(path);
+    stat.permissions = 0x777;
+}
+
+FSA_RESULT Open(const Client& client, Request& r)
+{
+    auto& response = r.response.cmdOpenFile.fileHandleOutput;
+    response = (uint32)FS_INVALID_HANDLE_VALUE;
+    std::string mode((const char*)r.request.cmdOpenFile.mode);
+    std::erase(mode, 'b');
+    static const std::set<std::string> known = { "r", "r+", "w", "w+", "a", "a+" };
+    if (!known.contains(mode)) return FSA_RESULT::INVALID_PARAM;
+    const Place place = Locate(Parts(client, (const char*)r.request.cmdOpenFile.path));
+    if (place.path.empty() || (!place.found && mode[0] == 'r')) return FSA_RESULT::NOT_FOUND;
+    std::error_code e;
+    if (place.found && fs::is_directory(place.path, e)) return FSA_RESULT::NOT_FILE;
+    const bool writes = mode != "r";
+    if (writes && !place.writable) return FSA_RESULT::PERMISSION_ERROR;
+    // ("a": opened like "r+" and written at its end, since a PC's "a" mode allows no reading back)
+    // (the handle first: opening for "w" empties the file, and an answer that says no must leave it as it is)
+    uint32 handle;
+    OpenFile* open = NewHandle(handle);
+    if (!open) return FSA_RESULT::MAX_FILES;
+    open->file = OpenOnPc(place.path, mode[0] == 'w' ? "w+b" : !writes ? "rb" : place.found ? "r+b" : "w+b");
+    if (!open->file)
+    {
+        const bool tooMany = errno == EMFILE || errno == ENFILE;     // (the PC's limit, not the console's)
+        Close(*open);
+        return tooMany ? FSA_RESULT::MAX_FILES : FSA_RESULT::NOT_FOUND;
+    }
+    open->canWrite = writes;
+    open->appends = mode[0] == 'a';
+    open->path = place.path;
+    response = handle;
+    return FSA_RESULT::OK;
+}
+FSA_RESULT OpenFolder(const Client& client, Request& r)
+{
+    r.response.cmdOpenDir.dirHandleOutput = (uint32)FS_INVALID_HANDLE_VALUE;
+    const Place place = Locate(Parts(client, (const char*)r.request.cmdOpenDir.path));
+    std::error_code e;
+    if (!place.found) return FSA_RESULT::NOT_FOUND;
+    if (!fs::is_directory(place.path, e)) return FSA_RESULT::NOT_DIR;
+    uint32 handle;
+    OpenFile* open = NewHandle(handle);
+    if (!open) return FSA_RESULT::MAX_DIRS;
+    open->isFolder = true;
+    for (const auto& entry : fs::directory_iterator(place.path, e)) open->entries.push_back(entry);
+    // (in the order of their names: the PC's own order differs from one to the next)
+    std::sort(open->entries.begin(), open->entries.end(), [](const auto& a, const auto& b) {
+        return NameOf(a.path()) < NameOf(b.path());
+    });
+    r.response.cmdOpenDir.dirHandleOutput = handle;
+    return FSA_RESULT::OK;
+}
+FSA_RESULT ReadFolder(Request& r)
+{
+    OpenFile* open = FromHandle(r.request.cmdReadDir.dirHandle, true);
+    if (!open) return FSA_RESULT::INVALID_DIR_HANDLE;
+    while (open->position < open->entries.size())
+    {
+        const fs::path& path = open->entries[(size_t)open->position++].path();
+        const std::string name = NameOf(path);
+        FSDirEntry_t& entry = r.response.cmdReadDir.dirEntry;
+        if (name.empty() || name.size() >= sizeof entry.name) continue;      // (longer than a name on the console can be)
+        Describe(path, entry.stat);
+        memset(entry.name, 0, sizeof entry.name);
+        memcpy(entry.name, name.data(), name.size());
+        return FSA_RESULT::OK;
+    }
+    return FSA_RESULT::END_OF_DIRECTORY;
+}
+FSA_RESULT FromSystem(const std::error_code& e)
+{
+    if (!e) return FSA_RESULT::OK;
+    if (e == std::errc::no_such_file_or_directory) return FSA_RESULT::NOT_FOUND;
+    if (e == std::errc::file_exists || e == std::errc::directory_not_empty) return FSA_RESULT::ALREADY_EXISTS;
+    return FSA_RESULT::PERMISSION_ERROR;
+}
+FSA_RESULT Rename(const Client& client, Request& r)
+{
+    const Place from = Locate(Parts(client, (const char*)r.request.cmdRename.srcPath));
+    const Place to = Locate(Parts(client, (const char*)r.request.cmdRename.dstPath));
+    if (!from.found || to.path.empty()) return FSA_RESULT::NOT_FOUND;
+    if (!from.writable || !to.writable) return FSA_RESULT::PERMISSION_ERROR;
+    std::error_code e;
+    fs::rename(from.path, to.path, e);
+    return FromSystem(e);
+}
+
+// Everything but reading and writing. Runs on the host thread that does the work, one after the other.
+FSA_RESULT Do(Request& r, Client& client)
+{
+    std::error_code e;
+    const auto file = [&](uint32 handle) { return FromHandle(handle, false); };
+    switch ((Operation)(uint32)r.operationType)
+    {
+    case Operation::OPENFILE: return Open(client, r);
+    case Operation::CLOSEFILE:
+    {
+        OpenFile* open = file(r.request.cmdCloseFile.fileHandle);
+        if (!open) return FSA_RESULT::INVALID_FILE_HANDLE;
+        Close(*open);
+        return FSA_RESULT::OK;
+    }
+    case Operation::FLUSHFILE:
+    {
+        OpenFile* open = file(r.request.cmdFlushFile.fileHandle);
+        return !open ? FSA_RESULT::INVALID_FILE_HANDLE : fflush(open->file) ? FSA_RESULT::FATAL_ERROR : FSA_RESULT::OK;
+    }
+    case Operation::SETPOS:
+    {
+        OpenFile* open = file(r.request.cmdSetPosFile.fileHandle);
+        if (!open) return FSA_RESULT::INVALID_FILE_HANDLE;
+        open->position = r.request.cmdSetPosFile.filePos;
+        return FSA_RESULT::OK;
+    }
+    case Operation::GETPOS:
+    {
+        OpenFile* open = file(r.request.cmdGetPosFile.fileHandle);
+        if (!open) return FSA_RESULT::INVALID_FILE_HANDLE;
+        r.response.cmdGetPosFile.filePos = (uint32)open->position;
+        return FSA_RESULT::OK;
+    }
+    case Operation::ISEOF:
+    {
+        OpenFile* open = file(r.request.cmdIsEof.fileHandle);
+        if (!open) return FSA_RESULT::INVALID_FILE_HANDLE;
+        fflush(open->file);
+        return open->position >= SizeOf(open->path) ? FSA_RESULT::END_OF_FILE : FSA_RESULT::OK;
+    }
+    case Operation::GETSTATFILE:
+    {
+        OpenFile* open = file(r.request.cmdGetStatFile.fileHandle);
+        if (!open) return FSA_RESULT::INVALID_FILE_HANDLE;
+        fflush(open->file);
+        Describe(open->path, r.response.cmdStatFile.statOut);
+        return FSA_RESULT::OK;
+    }
+    case Operation::TRUNCATEFILE:
+    {
+        OpenFile* open = file(r.request.cmdTruncateFile.fileHandle);
+        if (!open) return FSA_RESULT::INVALID_FILE_HANDLE;
+        if (!open->canWrite) return FSA_RESULT::PERMISSION_ERROR;
+        fflush(open->file);
+        fs::resize_file(open->path, open->position, e);
+        return FromSystem(e);
+    }
+    case Operation::APPENDFILE:      // (room set aside for later writes: nothing to do on a PC)
+        return file(r.request.cmdAppendFile.fileHandle) ? (FSA_RESULT)(uint32)r.request.cmdAppendFile.count : FSA_RESULT::INVALID_FILE_HANDLE;
+    case Operation::OPENDIR: return OpenFolder(client, r);
+    case Operation::READDIR: return ReadFolder(r);
+    case Operation::REWINDDIR:
+    case Operation::CLOSEDIR:
+    {
+        OpenFile* open = FromHandle(r.request.cmdCloseDir.dirHandle, true);
+        if (!open) return FSA_RESULT::INVALID_DIR_HANDLE;
+        if ((Operation)(uint32)r.operationType == Operation::CLOSEDIR) Close(*open);
+        else open->position = 0;
+        return FSA_RESULT::OK;
+    }
+    case Operation::CHANGEDIR:
+    {
+        const std::vector<std::string> parts = Parts(client, (const char*)r.request.cmdChangeDir.path);
+        const Place place = Locate(parts);
+        if (parts.size() >= 2 && !place.found) return FSA_RESULT::NOT_FOUND;
+        client.folder = "/";
+        for (const std::string& part : parts) client.folder += part + "/";
+        return FSA_RESULT::OK;
+    }
+    case Operation::GETCWD:
+        snprintf(r.response.cmdGetCWD.path, sizeof r.response.cmdGetCWD.path, "%s", client.folder.c_str());
+        return FSA_RESULT::OK;
+    case Operation::MAKEDIR:
+    {
+        const Place place = Locate(Parts(client, (const char*)r.request.cmdMakeDir.path));
+        if (place.found) return FSA_RESULT::ALREADY_EXISTS;
+        if (place.path.empty()) return FSA_RESULT::NOT_FOUND;
+        if (!place.writable) return FSA_RESULT::PERMISSION_ERROR;
+        fs::create_directory(place.path, e);
+        return FromSystem(e);
+    }
+    case Operation::REMOVE:
+    {
+        const std::vector<std::string> parts = Parts(client, (const char*)r.request.cmdRemove.path);
+        const Place place = Locate(parts);
+        if (!place.found) return FSA_RESULT::NOT_FOUND;
+        if (!place.writable || parts.size() < 3) return FSA_RESULT::PERMISSION_ERROR;
+        fs::remove(place.path, e);     // (one file, or one empty folder)
+        return FromSystem(e);
+    }
+    case Operation::RENAME: return Rename(client, r);
+    case Operation::QUERYINFO:
+    {
+        const Place place = Locate(Parts(client, (const char*)r.request.cmdQueryInfo.query));
+        if (!place.found) return FSA_RESULT::NOT_FOUND;
+        if (r.request.cmdQueryInfo.queryType == FSA_QUERY_TYPE_STAT) Describe(place.path, r.response.cmdQueryInfo.queryStat.stat);
+        else if (r.request.cmdQueryInfo.queryType == FSA_QUERY_TYPE_FREESPACE) r.response.cmdQueryInfo.queryFreeSpace.freespace = kFreeSpace;
+        else return FSA_RESULT::INVALID_PARAM;
+        return FSA_RESULT::OK;
+    }
+    case Operation::FLUSHQUOTA: return FSA_RESULT::OK;
+    default: return FSA_RESULT::INVALID_PARAM;
+    }
+}
+// Reading and writing, to and from a buffer of ours: the game's memory changes when it is told, not before.
+FSA_RESULT Transfer(Request& r, std::vector<uint8>& bytes, bool writes)
+{
+    const uint32 each = r.request.cmdReadFile.size;
+    OpenFile* open = FromHandle(r.request.cmdReadFile.fileHandle, false);
+    if (!open) return FSA_RESULT::INVALID_FILE_HANDLE;
+    if (writes && !open->canWrite) return FSA_RESULT::PERMISSION_ERROR;
+    if (r.request.cmdReadFile.flag & FSA_CMD_FLAG_SET_POS) open->position = r.request.cmdReadFile.filePos;
+    if (writes && open->appends) { fflush(open->file); open->position = SizeOf(open->path); }
+    if (!SeekTo(open->file, open->position)) return FSA_RESULT::FATAL_ERROR;
+    const size_t done = writes ? fwrite(bytes.data(), 1, bytes.size(), open->file) : fread(bytes.data(), 1, bytes.size(), open->file);
+    open->position += done;
+    if (writes && fflush(open->file)) return FSA_RESULT::FATAL_ERROR;
+    if (!writes) bytes.resize(done);
+    return each ? (FSA_RESULT)(done / each) : FSA_RESULT::OK;
+}
+
+// The guest thread that tells the game: on the console the answers of the file service come on one too.
+void AnswerThread(PPCContext& __restrict, uint8_t* __restrict)
+{
+    for (;;)
+    {
+        coreinit::OSWaitSemaphore(s_answered.GetPtr());
+        __OSLockScheduler();
+        const Answer answer = s_answers.front();
+        s_answers.pop_front();
+        __OSUnlockScheduler();
+        PPCCoreCallback(answer.callback, answer.result, answer.context);
+    }
+}
+}
+
+void InitializeFiles(const std::string& contentFolder, const std::string& saveFolder)
+{
+    s_content = contentFolder;
+    s_save = saveFolder;
+    std::error_code e;
+    if (!s_save.empty()) fs::create_directories(PathFromUtf8(s_save), e);     // (the first start)
+    coreinit::OSInitSemaphore(s_answered.GetPtr(), 0);
+    coreinit::OSCreateThreadType(s_thread.GetPtr(), MakeCallable(AnswerThread), 0, nullptr, s_stack.GetPtr() + s_stack.GetByteSize(),
+                                 (sint32)s_stack.GetByteSize(), 1, 7, OSThread_t::THREAD_TYPE::TYPE_IO);
+    coreinit::OSResumeThread(s_thread.GetPtr());
+#ifdef _WIN32
+    // (Microsoft's C library stops at 512 open files, the console at kMostHandles; twice that leaves room for ours)
+    if (_getmaxstdio() < 2 * (int)kMostHandles) _setmaxstdio(2 * (int)kMostHandles);
+#endif
+}
+void ResetFiles()
+{
+    for (OpenFile& open : s_open)
+        if (open.used) Close(open);
+    s_nextCheck = 1;
+    for (Client& client : s_clients) client = {};
+    s_answers.clear();
+}
+sint32 OpenFileClient()
+{
+    __OSLockScheduler();
+    sint32 handle = 0;
+    for (size_t i = 0; i < s_clients.size() && !handle; i++)
+        if (!s_clients[i].used)
+        {
+            s_clients[i] = { "/", true };
+            handle = (sint32)i + 1;
+        }
+    __OSUnlockScheduler();
+    return handle;
+}
+void CloseFileClient(sint32 handle)
+{
+    __OSLockScheduler();
+    if (handle >= 1 && (size_t)handle <= s_clients.size()) s_clients[(size_t)handle - 1].used = false;
+    __OSUnlockScheduler();
+}
+void SubmitFileRequest(Request* request, MPTR callback, void* context)
+{
+    struct Work { Request* request; std::vector<uint8> bytes; FSA_RESULT result; };
+    auto work = std::make_shared<Work>(Work{ request, {}, FSA_RESULT::FATAL_ERROR });
+    const Operation operation = (Operation)(uint32)request->operationType;
+    const bool reads = operation == Operation::READ, writes = operation == Operation::WRITE;
+    const sint32 client = request->fsaDevHandle;
+    if (client < 1 || (size_t)client > s_clients.size()) GameFailed("The game uses a file client it has not opened.");
+    if (reads || writes)
+    {
+        work->bytes.resize(request->ioctlvVec[1].size);
+        if (writes) memcpy(work->bytes.data(), request->ioctlvVec[1].baseVirt.GetPtr(), work->bytes.size());
+    }
+    const uint64 cycles = kEachRequest + kCyclesPerByte * work->bytes.size();
+    HostWorkThen(cycles,
+        [work, reads, writes, client] {
+            work->result = reads || writes ? Transfer(*work->request, work->bytes, writes) : Do(*work->request, s_clients[(size_t)client - 1]);
+        },
+        [work, reads, callback, context] {
+            if (reads && !work->bytes.empty()) memcpy(work->request->ioctlvVec[1].baseVirt.GetPtr(), work->bytes.data(), work->bytes.size());
+            s_answers.push_back({ callback, MEMPTR<void>(context), (sint32)work->result });
+            coreinit::OSSignalSemaphoreInternal(s_answered.GetPtr(), false);
+        });
+}
+}

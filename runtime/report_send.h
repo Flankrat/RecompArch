@@ -10,7 +10,11 @@
 // for another version of the disc, where that version's code is) and "Send the details of my
 // version" for a disc that isn't supported ("version"). Sending goes to the project's Sentry
 // (sentry-native, started only for that one send and closed again: nothing else is ever
-// sent), with every file of the folder attached. A Windows crash's minidump.dmp goes as
+// sent), with every file of the folder attached, and nothing that says who sends it: sentry-native
+// would add an ID of this installation to every report, which is taken out. The player's folder,
+// account and computer names are taken out of every file again before it goes, the player's own note
+// excepted (minidump_private.h: a report from an older version can have them); a file that can't be
+// cleaned stays here. A Windows crash's minidump.dmp goes as
 // Sentry's minidump, which it turns into a stack trace with the program's debug files
 // (uploaded for each release, tools/sentry_symbols.py); elsewhere stack.txt becomes one.
 #include <cstdint>
@@ -31,8 +35,8 @@ struct PendingReport
     std::vector<std::string> files;   // what sending attaches (folder-relative, '/')
 };
 
-// Whether this program can send reports; why not when it can't (Linux for now, a build
-// without a project to send to)
+// Whether this program can send reports (Windows, Linux and Android can); why not when it can't: a
+// build made without a project to send them to
 bool ReportSend_Available(std::string& why);
 // The crash reports from the last two weeks not sent or declined yet, newest first; reports
 // an older version of the program wrote (before an update) aren't among them (outdated.txt)

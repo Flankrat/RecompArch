@@ -124,8 +124,10 @@ bool External_Outdated(const GameInfo& game)
     // Only the player's own build has a stamp: the build kit's (cores/kit_stamp.txt, written by
     // the packaging: a hash of the cores' sources, the toolkits and the family interface) copied
     // next to the library as <library>.stamp when it was built. A program update that changed
-    // any of them makes the library one to build again (its family interface may have changed
-    // too). A development build has no kit stamp: never outdated here.
+    // any of them makes the library one to look at: the launcher checks it first (Build all after
+    // an update; tools/build_xbox_code.py --check compares every file it was built from), and
+    // renews its stamp when nothing it was built from changed. Only the others are built again.
+    // A development build has no kit stamp: never outdated here.
     std::error_code ec;
     const fs::path lib = GameDll_Path(game);
     if (!Game_IsExternal(&game) || External_DevProgram(game) || !fs::is_regular_file(lib, ec)) return false;

@@ -13,6 +13,12 @@
 //                                                    started until the next line ("0 0" releases
 //                                                    all; blank lines and "#" comments skipped)
 //
+//   RECOMP_TEST_PAD_SCRIPT2=<file>                   the same for port 2 (a second player)
+//   RECOMP_TEST_PAD_LIVE=<file>                      ports 1 and 2 play the lines added to the file
+//                                                    while the game runs, each held for its time:
+//                                                    "<port> <hold ms> <buttons hex> [<lx> <ly> <lt>
+//                                                    <rx> <ry> <rt>]" (test_pad.cpp LivePad)
+//
 // XInput button bits: 0x10 Start, 0x1000 A, 0x2000 B. The names the pad bridge had before it
 // was retired (RECOMP_BRIDGE_TEST, RECOMP_BRIDGE_SCRIPT; batch 8 of the Xbox cores plan, Dec
 // 2026) are read too, so existing test scripts keep working. (Not RECOMP_PAD_SCRIPT: that name

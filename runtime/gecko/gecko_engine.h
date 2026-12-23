@@ -74,6 +74,9 @@ struct GeckoCode
 // "$Name" + "XXXXXXXX YYYYYYYY" lists (every code counts) and binary .gct files.
 std::vector<GeckoCode> Gecko_ParseText(const std::string& text);
 std::vector<GeckoCode> Gecko_ParseGct(const std::vector<uint8_t>& data, const std::string& name);
+// Where a code list built into a main.dol is loaded: the address of its first line, in the data
+// section that starts with a .gct's header (00D0C0DE 00D0C0DE), or 0 when there is none
+uint32_t Gecko_ListInDol(const std::vector<uint8_t>& dol);
 
 constexpr uint32_t kGeckoListBase = 0x80002000;   // where the code list is copied for 46/4E and C0
 constexpr uint32_t kGeckoListEnd = 0x80003000;
@@ -145,6 +148,7 @@ private:
     // the enabled codes as one list: their lines, and which code each line belongs to
     std::vector<uint64_t> m_lines;
     std::vector<size_t> m_owner;
+    size_t m_work = 0;        // what this frame's lines did so far (RunFrame's limit)
     bool m_flat = false;      // m_lines is up to date with which codes are enabled
     bool m_inGuest = false;   // the list is in guest memory (46/4E used): lines are read there
     uint32_t m_listBase = kGeckoListBase;   // where its first line is then

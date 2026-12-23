@@ -47,15 +47,19 @@ Only what it takes to build them without the rest of Dolphin; the emulation is D
 - `Core/DSP/DSPHost.h` / `DSPHWInterface.cpp` `IDMAIn`: `Host::CodeLoadedAt` (where in
   instruction RAM the code went, and how long it is) after `CodeLoaded`, for saving each microcode
   for the build and picking its recompiled version.
-- `Core/DSP/Interpreter/DSPInterpreter.cpp` `RunCycles`: in its run of 200 steps without idle
-  skipping, the steps the recompiled code covers run through `Aot::Run`, each exactly as one
-  `Step` (same steps, same order, same cycle count). `HandleLoop` is public for it
+- `DSPIntHelpers.inl` under `AOT_NOTED_RESULTS` (only in recompiled code, `aot/dll_shim`): the
+  status register's result bits are noted instead of worked out by each instruction, and the
+  product is kept as one number after a multiplication; the same values when they are read.
+- `Core/DSP/Interpreter/DSPInterpreter.cpp` `RunCycles`: the steps the recompiled code covers run
+  through `Aot::Run`, each exactly as one `Step` (same steps, same order, same cycle count).
+  `RunPieces` (RecompArch's) is several `RunCycles` in a row without stopping between them. `HandleLoop` is public for it
   (`DSPInterpreter.h`), and `DSPAnalyzer.h` (`CodeFlagsData`) and `DSPCore.h` (`StepCounterPtr`)
   give it the loop-end flags and the step counter.
 - `Core/DSP/DSPHWInterface.cpp` `DoDMA`: a DMA longer than 0x4000 bytes is logged and left out
   instead of Dolphin's `std::exit(0)`, which ended the whole program, a game included.
 - `Core/DSP/DSPTables.cpp`: `std::format` for one `fmt::format`.
-- `Core/DSP/DSPAccelerator.cpp`: includes `Common/MathUtil.h` itself.
+- `Core/DSP/DSPAccelerator.cpp`: includes `Common/MathUtil.h` itself; `ReadSamples` and `SampleBlock`
+  (RecompArch's) read many ADPCM samples in one loop for the native mixers.
 - `Core/DSP/Jit/DSPEmitterBase.cpp`: makes no JIT (Dolphin's x64 DSP JIT isn't part of this
   port), so the DSP always runs in the interpreter, as Dolphin's "DSP LLE Interpreter" setting.
 
@@ -66,7 +70,7 @@ macros, assertions, page allocation, two hashes, an event, a do-nothing save-sta
 `aot/` is RecompArch's: the DSP's code recompiled ahead of time (`tools/dsp_recomp.py`,
 `docs/fully-native.md`): `dsp_rom_aot.cpp`, generated from the free ROM, and `dsp_aot.cpp`, which
 picks the recompiled program that matches the DSP's memory, including the microcode recompiled
-into a game's library (`--freestanding`): built there against `aot/dll_shim` (an `SDSP` and
+into a game's library. Both are built against `aot/dll_shim` (an `SDSP` and
 `DSPCore` that work on the program's DSP state through `aot/dsp_aot_view.h`'s `View`).
 
 `dsp_lle.cpp` / `dsp_lle.h` are RecompArch's: what the DSP core asks of its host (memory, DMA,
