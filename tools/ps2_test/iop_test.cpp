@@ -108,6 +108,8 @@ void TestWire()
     Check(b.At(0x100) == v && b.Answer()[8] == 0x8000000C, "not what lies behind it");
     const uint32_t l = b.Bind(LOADER);
     Check(b.Call(l, 2, Sent({two, 1, 0xBEEF})) == 0 && b.Call(l, 3, Sent({two, 2})) == 0x1122BEEF && b.Call(l, 3, Sent({two + 1, 0})) == 0xBE && b.Call(l, 3, Sent({0x1FFFFFF, 2})) == 0, "single values");
+    b.Put(0x80004, 0x77777777);
+    Check(b.Call(l, 3, Sent({two, 2}), 4) == 0x1122BEEF && b.At(0x80004) == 0x77777777, "an answer no longer than asked for");
     // A call nobody waits for: only the packet is given back.
     b.Put(0x7F010, 77), b.Put(0x7F018, 77);
     b.Call(l, 3, Sent({two, 2}), 4, false);
@@ -195,6 +197,11 @@ void TestFiles(const fs::path& at)
               b.Call(f, 1, Sent({(uint32_t)c})) == 0 && fs::exists(at / "files.ps2"), "a file on the card");
     const int32_t more = open("mc0:SAVE/one", 0x102);
     Check(b.Call(f, 3, Sent({(uint32_t)more, 0x2000, 5, 0})) == 5 && b.Call(f, 1, Sent({(uint32_t)more})) == 0 && b.Call(f, 12, Sent({0x5000}, "mc0:SAVE/one", 260)) == 0 && b.At(0x5000) == 0x8497 && b.At(0x5008) == 17, "written on at its end");
+    {   // The first bytes of a write come in the packet (the transfer can't do them), the rest from memory behind them.
+        const int32_t e = open("mc0:SAVE/two", 0x203);
+        Check(b.Call(f, 3, Sent({(uint32_t)e, 0x2000, 5, 3}, "abc", 32)) == 5 && b.Call(f, 4, Sent({(uint32_t)e, 0, 0})) == 0 && b.Call(f, 2, Sent({(uint32_t)e, 0x4100, 9, 0})) == 5 &&
+                  !std::memcmp(&b.main[0x4100], "abclo", 5) && b.Call(f, 1, Sent({(uint32_t)e})) == 0 && b.Call(f, 6, Sent({}, "mc0:SAVE/two", 256)) == 0, "the early bytes of a write come from the packet");
+    }
     Check(open("mc0:SAVE/one", 0xA03) == -17 && b.Call(f, 8, Sent({}, "mc0:SAVE", 256)) == Minus(90) && b.Call(f, 12, Sent({0x5000}, "a.txt", 260)) == 0 && b.At(0x5000) == 0x15 && b.At(0x5008) == 5 && b.Call(f, 12, Sent({0x5000}, "b.txt", 260)) == Minus(2), "what is there about a name");
     // Folders, one entry after the other.
     const auto names = [&](const std::string& folder) {
@@ -252,6 +259,10 @@ void TestPads()
     Check(b.Word(4) == 1, "how hard, please");
     b.io.HalfPicture(), at = half(88, 128);
     Check(b.main[at + 1] == 0x79 && b.main[at + 8 + 6] == 40 && b.main[at + 8 + 1] == 0xFF && b.main[at + 8] == 0, "how hard they are pressed");
+    order({6, 0, 0, 0, 3}), order({6, 0, 0, 1, 3}); // (digital mode has no pressure: it is forgotten there)
+    b.io.HalfPicture(), at = half(88, 128);
+    Check(b.main[at + 1] == 0x73, "pressure is gone after digital mode");
+    order({0x0A, 0, 0, 0xFFF});
     order({0x0A, 0, 0, 0});
     b.io.HalfPicture(), at = half(88, 128);
     Check(b.main[at + 1] == 0x73, "and no longer");
@@ -279,6 +290,7 @@ void TestPads()
         Check(b.Word(3) == 1, "opened the old way");
         b.io.HalfPicture(), b.io.HalfPicture(), at = half(0, step);
         Check(b.At(at) == 2 && b.main[at + 4] == 6 && b.main[at + 5] == 0 && b.At(at + 40) == 32 && b.main[at + 8 + 1] == 0x41 && b.main[at + 8 + 3] == 0xBF && b.main[AREA + 2 * step + 8] == 0, "a half of " + std::to_string(step) + " bytes");
+        Check(std::all_of(b.main.begin() + AREA + 2 * step, b.main.begin() + AREA + 2 * step + 128, [](uint8_t v) { return v == 0; }), "nothing written behind the two halves of " + std::to_string(step));
     }
     const auto told = [&](Words w) { return order(w), b.Word(5); };
     Check(told({0x80000104, 0, 0, 4, ~0u}) == 2 && told({0x80000104, 0, 0, 4, 1}) == 7 && told({0x80000104, 0, 0, 1, 0}) == 4 && told({0x80000105, 0, 0, 1, 3}) == 1 && told({0x80000104, 0, 0, 1, 0}) == 7 && told({0x80000104, 0, 0, 3, 0}) == 1, "kinds of reports, the old way");
