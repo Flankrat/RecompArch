@@ -113,6 +113,10 @@ void BuildBoot(const Config& config, uint32_t entry, bool from_disc)
     PutLong(kEntry, entry);
 
     Asm a = At(kBoot);
+    // Each processor's cache starts out as all-zero entries, which look like valid lines for addresses 0 to 0x3FF holding
+    // zeros (Mednafen, sh7095.inc, TruePowerOn). The console's BIOS purges the cache before anything runs; without that, a
+    // program that turns the cache on reads zeros from this ROM's first KB (constants of the code at kBoot and kFault).
+    a.Const(1, 0xFFFFFE92); a.Set(0, 0x10); a.StoreB(1, 0); // CCR: purge, cache still off
     // the bus controller as every Saturn has it (values: Mednafen, src/ss/sh7095.inc, "Unusual ... register value")
     a.Const(1, 0xFFFFFFE0);
     a.Const(0, 0xA55A03F1); a.Store(1, 0); a.Add(1, 4);
