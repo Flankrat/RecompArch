@@ -11,9 +11,10 @@
 // version" for a disc that isn't supported ("version"). Sending goes to the project's Sentry
 // (sentry-native, started only for that one send and closed again: nothing else is ever
 // sent), with every file of the folder attached, and nothing that says who sends it: sentry-native
-// would add an ID of this installation to every report, which is taken out. The player's folder and name
-// are taken out of a minidump again before it goes (minidump_private.h: a report from an older version
-// has them); one that can't be cleaned stays here. A Windows crash's minidump.dmp goes as
+// would add an ID of this installation to every report, which is taken out. The player's folder,
+// account and computer names are taken out of every file again before it goes, the player's own note
+// excepted (minidump_private.h: a report from an older version can have them); a file that can't be
+// cleaned stays here. A Windows crash's minidump.dmp goes as
 // Sentry's minidump, which it turns into a stack trace with the program's debug files
 // (uploaded for each release, tools/sentry_symbols.py); elsewhere stack.txt becomes one.
 #include <cstdint>
