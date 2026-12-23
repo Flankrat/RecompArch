@@ -164,6 +164,10 @@ bool LoadImageFile(const std::string& path, std::string& error)
         error = "the game's prepared files are missing: " + path;
         return false;
     }
+    return LoadImageBytes(std::move(bytes), error);
+}
+bool LoadImageBytes(std::vector<uint8> bytes, std::string& error)
+{
     const auto last = [&](size_t back) { return (uint32)bytes[bytes.size() - back]; };
     const bool whole = bytes.size() > 4 && Crc32(bytes.data(), bytes.size() - 4) == (last(4) << 24 | last(3) << 16 | last(2) << 8 | last(1));
     Reader in(std::move(bytes));

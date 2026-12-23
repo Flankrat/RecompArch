@@ -2,6 +2,8 @@
 // The layout of VPADStatus and what a GamePad that lies still answers follow Cemu (vpad.h, vpad.cpp).
 #include "cafe_pad.h"
 
+#include <array>
+#include <chrono>
 #include <mutex>
 
 #include "cafe_legacy.h"
@@ -16,6 +18,21 @@ void SetPad(const PadState& state)
 {
     std::lock_guard lock(s_lock);
     s_state = state;
+}
+// What VPADControlMotor queued: bit after bit, 120 a second (wut's vpad/input.h says so)
+static struct { std::array<uint8, 15> pattern; uint32 bits = 0; std::chrono::steady_clock::time_point since; } s_motor;
+static void SetMotor(const uint8* pattern, uint32 bits)
+{
+    std::lock_guard lock(s_lock);
+    s_motor.bits = pattern ? std::min(bits, 120u) : 0;
+    for (uint32 i = 0; i < (s_motor.bits + 7) / 8; i++) s_motor.pattern[i] = pattern[i];
+    s_motor.since = std::chrono::steady_clock::now();
+}
+bool MotorRuns()
+{
+    std::lock_guard lock(s_lock);
+    const uint64 bit = (uint64)(std::chrono::duration<double>(std::chrono::steady_clock::now() - s_motor.since).count() * 120);
+    return bit < s_motor.bits && (s_motor.pattern[bit / 8] >> (7 - bit % 8) & 1);
 }
 static PadState Pad()
 {
@@ -131,8 +148,8 @@ void VPADGetTPCalibratedPoint(uint32, Touch* into, const Touch* raw)
 void VPADGetTPCalibratedPointEx(uint32 channel, uint32, Touch* into, const Touch* raw) { VPADGetTPCalibratedPoint(channel, into, raw); }
 void VPADSetTVMenuInvalid(uint32, bool) {}
 uint32 VPADGetTVMenuStatus(uint32) { return 0; }
-uint32 VPADControlMotor(uint32, const uint8*, uint8) { return 0; }
-void VPADStopMotor(uint32) {}
+uint32 VPADControlMotor(uint32 channel, const uint8* pattern, uint8 bits) { if (!channel) cafe::SetMotor(pattern, bits); return 0; }
+void VPADStopMotor(uint32 channel) { if (!channel) cafe::SetMotor(nullptr, 0); }
 void VPADSetGyroAngle(uint32 channel, float x, float y, float z)
 {
     if (channel) return;
@@ -146,6 +163,7 @@ void Initialize()
 {
     s_lastSample = 0;
     s_lastButtons = 0;
+    cafe::SetMotor(nullptr, 0);
     for (float& a : s_angle) a = 0;
     cafeExportRegister("vpad", VPADInit, 0);
     cafeExportRegister("vpad", VPADShutdown, 0);

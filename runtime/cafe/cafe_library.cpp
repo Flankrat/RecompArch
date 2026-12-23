@@ -50,7 +50,7 @@ bool WantsFma3(const std::filesystem::path& library)
 #endif
 }
 
-bool LoadCode(const std::filesystem::path& library, GameCode& code, std::string& error)
+bool LoadCode(const std::filesystem::path& library, GameCode& code, std::string& error, GameImage* image)
 {
 #if defined(__x86_64__) || defined(_M_X64)
     if (WantsFma3(library) && !GameDll_CpuHasFma3())
@@ -82,6 +82,7 @@ bool LoadCode(const std::filesystem::path& library, GameCode& code, std::string&
         error = "The game's code was built for another version of RecompArch. Build the game again.";
         return false;
     }
+    if (const auto lies = (const uint8_t* (*)(uint64_t*))find("CafeGame_Image"); image && lies) image->bytes = lies(&image->size);
     code = { tables->functions, tables->functionCount, tables->importNames, tables->imports, tables->importCount, tables->missing };
     return true;
 }
