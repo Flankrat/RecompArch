@@ -32,6 +32,8 @@ void StartThreads(uint8* base, const SchedulerSettings& settings);
 bool RunThreads();
 void StopThreads();               // from any thread, a guest's too
 void HoldThreads(bool hold);       // pause: all guest cores stop where they can, and guest time with them; any thread
+// After RunThreads: does what the game had asked for and is not done yet (HostWork). EndThreads does it too.
+void FinishHostWork();
 void EndThreads();                // after RunThreads: gives everything back
 
 #ifdef CAFE_CHECKS
@@ -69,6 +71,9 @@ void HostWork(uint64 cycles, const std::function<void()>& work);
 void HostWorkThen(uint64 cycles, std::function<void()> work, std::function<void()> then);
 // The game has ended; works it had asked for before are still done (what it saves), then no more.
 bool LastWork();
+// `idle` runs on the works' thread whenever it has had nothing to do for a second, never beside a work, until the
+// game ends. Null: nothing. (Tidying that must happen even when the game asks for nothing more: removed saves.)
+void SetIdleWork(void (*idle)());
 
 // -- coroutines: several stacks of calls that take turns within one guest thread --
 // Goes from the coroutine at guest address `from` to the one at `to`, whose registers are loaded already.

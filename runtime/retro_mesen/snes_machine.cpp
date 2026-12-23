@@ -67,6 +67,11 @@ void snes_cpu_wr(W65816* c, uint32_t a, uint32_t v)
         cart->BanksWritten();
         c->code_changed |= cart->Banked;
     }
+    // A write that started the Super FX with RON set (R15, or SCMR while it runs) takes the program from the 65816: from
+    // the next instruction on it fetches 0s and 1s there, as the interpreter does through GsuRomHandler. Compiled code made
+    // from the real bytes stops before that instruction (W65816_CHECK), and Run() interprets until the chip lets go.
+    if (side(c)->RomHeld())
+        c->code_changed = 1;
 }
 void snes_cpu_idle(W65816* c)
 {
@@ -239,17 +244,20 @@ void SnesCpu::Run()
         if (!(Cpu.take | Cpu.waiting | Cpu.stopped) && !cart->Banked)
         {
             const uint32_t key = W65816_KEY(&Cpu);
-            if (const W65816Block* b = Code.Find(key))
+            // While a Super FX owns the program the bytes compiled code was made from aren't what the 65816 would fetch:
+            // the interpreter goes on (through GsuRomHandler) until the chip stops or gives the program back.
+            const bool held = RomHeld();
+            Cpu.code_changed = 0;
+            if (const W65816Block* b = held ? nullptr : Code.Find(key))
             {
                 Counts->cpu_functions++;
-                Cpu.code_changed = 0; // (set by a write to the SA-1's 2220-2223: snes_cpu_wr)
                 b->run(&Cpu);
                 last = 0;
                 continue;
             }
             // Somebody came here from elsewhere: a place the next build should know. (Not the way back from an interrupt,
             // which can be anywhere, and not code in the console's RAM, which stays with the interpreter.)
-            if (key - last - 1 > 3 && Missed.size() < 65536 && std::find(back, back + 8, key) == back + 8 && _console->GetCartridge()->ProgramByte(key & 0xFFFFFF) >= 0)
+            if (!held && key - last - 1 > 3 && Missed.size() < 65536 && std::find(back, back + 8, key) == back + 8 && _console->GetCartridge()->ProgramByte(key & 0xFFFFFF) >= 0)
                 Missed.insert(key);
             last = key;
             Counts->cpu_interpreted++;
@@ -643,7 +651,6 @@ void BaseCartridge::Init(MemoryMappings& map)
     }
 }
 
-void BaseCartridge::RunGsu() { _gsu->Run(); }
 void BaseCartridge::RunSa1() { _sa1->Run(); }
 void BaseCartridge::BanksWritten()
 {
@@ -654,6 +661,30 @@ void BaseCartridge::BanksWritten()
     Banked = false;
     for (uint8_t i = 0; i < 4; i++)
         Banked |= (s.Banks[i] & 7) != i;
+}
+static void TellGsu(BaseCartridge* c, const GsuState& s)
+{
+    SnesGsuSeen v = {s.CycleCount, {}, s.SFR.Zero, s.SFR.Carry, s.SFR.Sign, s.SFR.Overflow, s.SFR.Alt1, s.SFR.Alt2, s.SFR.Prefix,
+                     s.SrcReg, s.DestReg, s.ProgramReadBuffer, s.SFR.Running};
+    memcpy(v.r, s.R, sizeof v.r);
+    c->GsuWatch(c->GsuWatchUser, &v);
+}
+void BaseCartridge::RunGsu()
+{
+    const bool tell = GsuWatch && _gsu->GetState().SFR.Running;
+    if (tell)
+        TellGsu(this, _gsu->GetState());
+    _gsu->Run();
+    if (tell)
+        TellGsu(this, _gsu->GetState());
+}
+bool SnesCpu::RomHeld() const { return _console->GetCartridge()->GsuHoldsRom(); }
+bool BaseCartridge::GsuHoldsRom() const
+{
+    if (!_gsu)
+        return false;
+    const GsuState& s = _gsu->GetState();
+    return s.SFR.Running && s.GsuRomAccess; // GsuRomHandler::Read's own test
 }
 
 int BaseCartridge::ProgramByte(uint32_t address) const
@@ -783,6 +814,11 @@ uint32_t snes_machine_use_code(SnesMachine* m, const W65816Block* code, uint32_t
     });
 }
 SnesCounts snes_machine_counts(const SnesMachine* m) { return m->counts; }
+void snes_machine_gsu_watch(SnesMachine* m, void (*seen)(void* user, const SnesGsuSeen* state), void* user)
+{
+    m->console.GetCartridge()->GsuWatch = seen;
+    m->console.GetCartridge()->GsuWatchUser = user;
+}
 uint32_t snes_machine_missed(const SnesMachine* m, uint32_t* places, uint32_t most)
 {
     uint32_t n = 0;

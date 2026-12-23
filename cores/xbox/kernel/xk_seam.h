@@ -6,7 +6,7 @@
  * toolkit fills its table of the game's imports (patch 0050). A call costs nothing extra.
  *
  * RECOMP_XBOX_KERNEL      not set: each function as its default says (s_default_ours in xk_seam.c)
- *                         old: xboxrecomp's everywhere, with its argument sizes, as before the seam
+ *                         old: xboxrecomp's everywhere, with its argument sizes (201 and 208: patch 0051's)
  *                         ours: every function and data export there is of ours
  *                         ours:289,335-337: these are ours, all others xboxrecomp's
  * RECOMP_XBOX_KERNEL_COUNT=1: the log says how often each function was called */
@@ -51,6 +51,10 @@ unsigned xk_stack_bytes(const XkNumber *n); /* what the function takes off the s
 
 /* Before xbox_kernel_bridge_init: reads RECOMP_XBOX_KERNEL and has the toolkit ask xk_seam_import */
 void xk_seam_install(void);
+/* xk_console.c: what our functions say about the console, set before any of them is called (xk_seam_install does) */
+void xk_console_install(void);
+/* The same with xboxrecomp's user part of the settings (96 bytes) given, or NULL when it gave none */
+void xk_console_install_from(const uint8_t *user);
 /* After xbox_kernel_bridge_init: the start line, which every log carries. Returns how many of the game's
  * imports it calls ours. */
 unsigned xk_seam_report(void);
@@ -74,8 +78,16 @@ uint32_t xk_seam_data_address(uint32_t number); /* 0: none of ours */
  * line says why); what was refused stays xboxrecomp's. */
 int xk_seam_choose(const char *text);
 int xk_seam_is_ours(uint32_t number);
-/* How many lines xk_note has written: it stops after 16 with the same format */
+/* How many lines xk_note has handed to the log (written, or dropped when the ring was full): it stops after 16 of
+ * one kind (the same line but for its numbers) */
 unsigned xk_seam_notes(void);
+/* our functions' lines go through a ring that a thread of our own writes out: this writes what is still in it, and how many were dropped */
+void xk_seam_flush(void);
+#define XK_SEAM_RING_SLOTS 1024u /* the lines the ring holds; more while its writer is behind are dropped */
+unsigned xk_seam_notes_waiting(void); /* lines in the ring not yet written (for tests) */
+/* For tests: lines written to the log, lines dropped (ring full), and the writer thread (0 not started, 1 running,
+ * -1 couldn't be started, 2 being started). Every line xk_seam_notes counts is either written or dropped. */
+void xk_seam_ring_counts(unsigned *written, unsigned *dropped, int *writer);
 /* The whole table, one line a function (recomparch_xbox_check --kernel) */
 void xk_seam_table(void (*line)(const char *text));
 

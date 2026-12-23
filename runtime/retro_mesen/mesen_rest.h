@@ -226,6 +226,7 @@ public:
     class BaseCartridge* Cartridge();
     void ProcessCpuCycle();
     void Sync();
+    bool RomHeld() const; // a Super FX runs and owns the cartridge's program: the 65816 reads 0s and 1s there
     uint64_t GetCycleCount() { return _cycles; }
     void SetNmiFlag(uint8_t delay) { _nmi_delay = delay; }
     void SetIrqSource(SnesIrqSource s) { _irq |= (uint8_t)s; }
@@ -350,12 +351,14 @@ private:
 
 // ---- the cartridge: snes_cartridge.c says what lies where ----
 class Gsu;
+struct SnesGsuSeen;
 class BaseCartridge
 {
 public:
     ~BaseCartridge();
     void Init(MemoryMappings& map);
     int ProgramByte(uint32_t address) const; // -1: no program there, as snes_cartridge_place() says
+    bool GsuHoldsRom() const;                // the Super FX runs with RON set (GsuRomHandler hands the 65816 0s and 1s)
     Sa1* GetSa1() { return _sa1.get(); }
     // The memory manager calls this every two of the master clock's ticks (SnesMemoryManager::Exec): a Super FX or an SA-1
     // catches up
@@ -376,6 +379,8 @@ public:
     void BanksWritten();
     bool Banked = false;
     SnesConsole* Console = nullptr; // set by SnesConsole before Init
+    void (*GsuWatch)(void*, const struct SnesGsuSeen*) = nullptr; // snes_machine_gsu_watch (tests)
+    void* GsuWatchUser = nullptr;
     SnesCartridge Header = {};
     vector<uint8_t> Program, SaveRam;
 

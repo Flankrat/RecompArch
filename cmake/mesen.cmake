@@ -147,6 +147,9 @@ endforeach()
 # Sa1.h led here too before MesenCE's own Sa1 was taken: a build folder from then still has that header, which would hide the real one
 file(REMOVE ${MESEN_DIR}/ours/SNES/Coprocessors/SA1/Sa1.h)
 file(CONFIGURE OUTPUT ${MESEN_DIR}/ours/SNES/DSP/DspInterpolation.h CONTENT "#include \"snes_interpolation.h\"\n" @ONLY)
+# The helpers the NES uses too are built once, in retro_mesen_common
+include(${CMAKE_CURRENT_LIST_DIR}/mesen_common.cmake)
+list(FILTER mesen_cpp EXCLUDE REGEX "${MESEN_COMMON_REGEX}")
 
 set(mesen_ours ${CMAKE_SOURCE_DIR}/runtime/retro_mesen)
 set(mesen_gen "")
@@ -164,6 +167,7 @@ add_library(retro_mesen STATIC EXCLUDE_FROM_ALL ${mesen_ours}/snes_machine.cpp $
 target_include_directories(retro_mesen PUBLIC ${mesen_ours}
     PRIVATE ${MESEN_DIR}/ours ${MESEN_DIR}/Core ${MESEN_DIR} ${MESEN_DIR}/Utilities ${CMAKE_SOURCE_DIR}/runtime ${CMAKE_BINARY_DIR}/retro_mesen)
 set_target_properties(retro_mesen PROPERTIES CXX_STANDARD 20)
+target_link_libraries(retro_mesen PRIVATE retro_mesen_common)
 # MesenCE's text is taken as it is, warnings included
 set_source_files_properties(${mesen_cpp} PROPERTIES COMPILE_OPTIONS "-w")
 if(MSVC_FRONTEND)
