@@ -1061,6 +1061,23 @@ void TestTimers()
     b.Put(T(3, 1), 0), b.Put(T(3, 0), 0), b.Put(T(3, 1), ON | 3);
     b.Wait(hw::LINE_CYCLES * 7 + 1);
     Check(b.Get(T(3, 0)) == 7, "counting lines");
+    // Count and compare are 16 bits: a wider value keeps its low half (else the count would run past 0xFFFF and never wrap).
+    b.Put(T(1, 1), 0), b.Put(T(1, 0), 0x12345), b.Put(T(1, 2), 0x1FFFF);
+    Check(b.Get(T(1, 0)) == 0x2345 && b.Get(T(1, 2)) == 0xFFFF, "count and compare keep 16 bits");
+    b.Put(T(1, 1), ON);
+    b.Wait(2 * (0x10000 - 0x2345));
+    Check(b.Get(T(1, 0)) == 0 && (b.Get(T(1, 1)) & OVER), "and run over at 0xFFFF");
+    // A byte or halfword store to a mode merges with what the register holds (as PCSX2: read, merge, write the word); flags read as ones
+    // are written back as ones and so cleared.
+    b.Put(T(1, 1), ON | OVER), b.Put(T(1, 1), ON | AT_COMP | AT_OVER);
+    b.Put(T(1, 1) + 1, (AT_COMP | AT_OVER) >> 8, 1);
+    Check((b.Get(T(1, 1)) & 0x3FF) == (ON | AT_COMP | AT_OVER), "a byte store to the mode's second byte keeps the first");
+    b.Wait(2 * 0x10000);
+    Check(b.Get(T(1, 1)) & OVER, "the flag is set again");
+    b.Put(T(1, 1) + 2, 0, 2); // (the upper half: the lower one, flags included, is read and written back)
+    Check((b.Get(T(1, 1)) & (OVER | COMP | 0x3FF)) == (ON | AT_COMP | AT_OVER), "a halfword store: the flags read back as ones are cleared, the rest stays");
+    b.Put(T(1, 1), 0x80, 1);
+    Check((b.Get(T(1, 1)) & 0x3FF) == (ON | AT_COMP | AT_OVER), "a byte store to the first byte keeps the second");
 }
 } // namespace
 

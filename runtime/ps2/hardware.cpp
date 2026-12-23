@@ -709,8 +709,9 @@ bool Write(Machine& h, uint32_t address, const void* in, uint32_t size)
         return true;
     }
     // Registers where a one means "do it" or "clear" take only the bytes that were written; the others keep the rest.
-    const bool chip = address >> 16 == 0x1200, acts = line == 0x1000E010 || line == 0x1000F000 || line == 0x1000F010 || line == 0x12001000 ||
-                                                (IsTimer(line) && (line & 0x30) == 0x10); // (a timer's mode: ones clear its flags)
+    // (A timer's mode is not one of them, though ones clear its flags: a narrow store merges with what it holds, flags read as ones included,
+    // as PCSX2 does it (af289635, HwWrite.cpp _hwWrite8/_hwWrite16: read the word, put the bytes in, write the word).)
+    const bool chip = address >> 16 == 0x1200, acts = line == 0x1000E010 || line == 0x1000F000 || line == 0x1000F010 || line == 0x12001000;
     uint8_t bytes[16] = {};
     if (chip && line == 0x12001080)
         Read(h, line, bytes, 16);
