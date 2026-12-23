@@ -776,7 +776,8 @@ documentation.
   registers are and what their bits do, the sound processor's memory map, its clock of 2.8224 MHz and that it is an
   ARM7DI without Thumb or long multiply); written new, no code taken. From `aica.cpp` also what the 64 voices do, with its
   tables of envelope times and of the low-frequency oscillator's speeds and depths, in `runtime/dreamcast/dc_voice.cpp`
-  (written new around them; the BSD-3-Clause text is in the file).
+  (written new around them; the BSD-3-Clause text is in the file and in
+  `licenses/MAME-aica-LICENSE.txt`).
 - [Kronos](https://github.com/FCare/Kronos) (GPL-2.0-or-later) and
   [Ymir](https://github.com/StrikerX3/Ymir) (GPL-3.0): facts about a Saturn disc's header and how
   its first program is found (`tools/saturn_ip.py`, `runtime/saturn/disc_start.cpp`); no code.
