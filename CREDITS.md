@@ -712,7 +712,8 @@ documentation.
 - [MAME](https://www.mamedev.org/) `src/mame/sega/powervr2.cpp` (Olivier Galibert, BSD-3-Clause): what the
   forms of the Dreamcast's scan line interrupt mean; written new.
 - [MAME](https://github.com/mamedev/mame) commit a9ce991f, `src/devices/sound/aica.cpp` (ElSemi, Deunan Knute, R. Belmont,
-  BSD-3-Clause) and `src/mame/sega/dc.cpp`, `dccons.cpp` (Angelo Salese, R. Belmont, LGPL-2.1-or-later): facts about the
+  BSD-3-Clause), `src/mame/sega/dc.cpp` (Samuele Zannoli, R. Belmont, ElSemi, David Haywood, Angelo Salese, Olivier Galibert,
+  MetalliC) and `dccons.cpp` (Angelo Salese, R. Belmont), both LGPL-2.1-or-later: facts about the
   Dreamcast's sound chip used in `runtime/dreamcast/dc_aica.*` and `dc_machine.*` (where its timer, interrupt and reset
   registers are and what their bits do, the sound processor's memory map, its clock of 2.8224 MHz and that it is an
   ARM7DI without Thumb or long multiply); written new, no code taken.

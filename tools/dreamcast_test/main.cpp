@@ -1844,6 +1844,91 @@ static void CheckSound()
     CHECK(n.arm_time >= due && n.arm_time < due + 8);
 }
 
+// sound_arm2.s beside this file, assembled as sound_arm.s says
+static const uint32_t SOUND_ARM2[] = {
+    0xEA000006, 0xEAFFFFFE, 0xEA000013, 0xEAFFFFFE, 0xEAFFFFFE, 0xEAFFFFFE,
+    0xEAFFFFFE, 0xEAFFFFFE, 0xE3A0AA01, 0xE321F0D1, 0xE3A080F8, 0xE3A090F9,
+    0xE3A0D0FD, 0xE3A0E0FE, 0xE3A0AA01, 0xE321F0D0, 0xE3A08018, 0xE3A09019,
+    0xE3A0D01D, 0xE3A0E01E, 0xEF000001, 0xEF000002, 0xEAFFFFFE, 0xE14F0000,
+    0xE51E1004, 0xE20110FF, 0xE3510001, 0x058A0000, 0x01B0F00E, 0xE3510003,
+    0x058A0020, 0x0A00000C, 0xE321F0D1, 0xE3A00C11, 0xE8C06300, 0xE58A8004,
+    0xE3A010A8, 0xE3A020A9, 0xE28A3E12, 0xE8830006, 0xE8D30300, 0xE28A3E11,
+    0xE8C30300, 0xE58A8118, 0xEF000003, 0xE321F0D2, 0xE3A010D3, 0xE169F001,
+    0xE3A0DC12, 0xE28F200C, 0xE58D2004, 0xE3A01077, 0xE58D1000, 0xE8DD8001,
+    0xE10F3000, 0xE58A3008, 0xE58A000C, 0xE59F4034, 0xE5945000, 0xE58A5010,
+    0xE3A04602, 0xE5945000, 0xE58A5014, 0xE59F6020, 0xE3A07001, 0xE5867000,
+    0xE5967000, 0xE2077001, 0xE58A7018, 0xE3A07099, 0xE58A701C, 0xEAFFFFFE,
+    0x007FFFFC, 0x00802C00,
+};
+
+// The sound processor's other modes: STM/LDM with ^ (with and without pc), the saved status word when the mode
+// changes, sound memory seen again above 2 MB, and the reset word, which the processor can't write itself
+static void CheckSoundModes()
+{
+    constexpr uint32_t REGS = 0xA0700000, MEM = 0xA0800000, OUT = MEM + 0x1000;
+    auto p = std::make_unique<DcMachine>();
+    DcMachine& m = *p;
+    Put(m, 0x8C010000, {0xAFFE, 0x0009});
+    Start(m, 0x8C010000);
+    for (size_t i = 0; i < std::size(SOUND_ARM2); i++) m.Write(MEM + uint32_t(i) * 4, SOUND_ARM2[i], 4);
+    m.Write(MEM + 0x1FFFFC, 0xCAFEF00D, 4);            // the last word of the 2 MB
+    m.Write(REGS + 0x2C00, 0, 4);                       // let go
+    m.Run(m.now() + DC_CLOCK / 1000);
+    CHECK(Word(m, OUT + 0x1C) == 0x99);                 // the end was reached
+    CHECK((Word(m, OUT + 0x00) & 0xFF) == 0xD0);        // SWI from user mode saved user mode, not supervisor's
+    CHECK((Word(m, OUT + 0x20) & 0xFF) == 0xD1);        // SWI from FIQ mode saved FIQ mode
+    CHECK(Word(m, OUT + 0x100) == 0x18 && Word(m, OUT + 0x104) == 0x19 && Word(m, OUT + 0x108) == 0x1D && Word(m, OUT + 0x10C) == 0x1E);
+    CHECK(Word(m, OUT + 0x04) == 0xF8);                 // STM ^ in FIQ mode left FIQ's own r8 alone
+    CHECK(Word(m, OUT + 0x110) == 0xA8 && Word(m, OUT + 0x114) == 0xA9);    // LDM ^ without pc loaded the user's r8, r9
+    CHECK(Word(m, OUT + 0x118) == 0xF8);                // and not FIQ mode's
+    CHECK((Word(m, OUT + 0x08) & 0xFF) == 0xD3 && Word(m, OUT + 0x0C) == 0x77);     // LDM ^ with pc: SPSR back, r0 loaded
+    CHECK(Word(m, OUT + 0x10) == 0xCAFEF00D);           // 7FFFFC is 1FFFFC
+    CHECK(Word(m, OUT + 0x14) == SOUND_ARM2[0]);        // 200000 is 000000
+    CHECK(Word(m, OUT + 0x18) == 0 && (m.Read(REGS + 0x2C00, 4) & 1) == 0);         // its own write of 1 to 2C00 held nothing
+    CHECK(m.arm.strays == 0 && m.arm.undefined == 0);
+}
+
+// When the sound chip's interrupts come: to the main processor in the cycle its sample belongs to (with 28B4 set
+// the chip is looked at every sample), and the samples counted exactly every 64 cycles of the sound processor's
+static void CheckSoundTiming()
+{
+    constexpr uint32_t REGS = 0xA0700000, MEM = 0xA0800000;
+    constexpr uint64_t MS = DC_CLOCK / 1000;
+    {
+        auto p = std::make_unique<DcMachine>();
+        DcMachine& m = *p;
+        Put(m, 0x8C010000, {0xAFFE, 0x0009});
+        Start(m, 0x8C010000);
+        m.Run(MS);
+        m.Write(REGS + 0x28B4, 0x40, 4);                // timer A to the main processor
+        m.Write(REGS + 0x2890, 0x0000 | 0xF0, 4);       // a step every sample from F0: over FF at the 16th
+        const uint64_t over = m.sound_samples + 15;     // the sample that brings it over (counted from 0)
+        const uint64_t at = (over * 2'000'000 + 440) / 441;     // the main processor's first cycle in that sample
+        uint64_t last_clear = m.now();
+        for (int i = 0; i < 200000 && !(m.irq_state[1] & 2); i++) last_clear = m.now(), m.Run(m.now() + 1);
+        // (seen at the end of the instruction that reaches that cycle: a few cycles of slack, far below a sample's 4,535)
+        CHECK((m.irq_state[1] & 2) && last_clear < at + 4 && m.now() >= at && m.now() < at + 8);
+        CHECK(m.sound_samples == over + 1);
+    }
+    {   // the sound processor running (sound_arm.s): after any look, the samples counted are exactly those whose
+        // first cycle (64 n) the processor has reached
+        auto p = std::make_unique<DcMachine>();
+        DcMachine& m = *p;
+        Put(m, 0x8C010000, {0xAFFE, 0x0009});
+        Start(m, 0x8C010000);
+        for (size_t i = 0; i < std::size(SOUND_ARM); i++) m.Write(MEM + uint32_t(i) * 4, SOUND_ARM[i], 4);
+        m.Write(REGS + 0x2C00, 0, 4);
+        bool exact = true;
+        for (int i = 0; i < 3000; i++)
+        {
+            m.Run(m.now() + 997 + uint64_t(i % 13) * 7);
+            (void)m.Read(REGS + 0x2890, 4);             // a look brings the chip up to now
+            exact &= m.sound_samples >= 1 && (m.sound_samples - 1) * 64 <= m.arm_time && m.arm_time < m.sound_samples * 64;
+        }
+        CHECK(exact && m.arm.cycles > 0);
+    }
+}
+
 int main(int argc, char** argv)
 {
     std::string file, stop = "done\n", picture_path, report_path, card_path, disc_path, keys, said;
@@ -1858,7 +1943,7 @@ int main(int argc, char** argv)
         if (a == "--check")
         {
             CheckMemory(), CheckLimits(), CheckTransfers(), CheckScanLines(), CheckTimers(), CheckWatchdog(), CheckInterrupts(), CheckTwo(), CheckBeam(), CheckDrawing(), CheckFlags(), CheckVmu(), CheckDisc();
-            CheckCrashes(), CheckDrawStart(), CheckShown(), CheckMoreInterrupts(), CheckMoreTransfers(), CheckVmuGuards(), CheckKeyboard(), CheckLists(), CheckMoreDrawing(), CheckManyLayers(), CheckParts(), CheckSorted(), CheckSmallerCopies(), CheckOverwrittenCode(), CheckBios(), CheckCalls(), CheckSaves(), CheckSound();
+            CheckCrashes(), CheckDrawStart(), CheckShown(), CheckMoreInterrupts(), CheckMoreTransfers(), CheckVmuGuards(), CheckKeyboard(), CheckLists(), CheckMoreDrawing(), CheckManyLayers(), CheckParts(), CheckSorted(), CheckSmallerCopies(), CheckOverwrittenCode(), CheckBios(), CheckCalls(), CheckSaves(), CheckSound(), CheckSoundModes(), CheckSoundTiming();
             std::printf("%s\n", bad ? "FAILED" : "all right");
             return bad != 0;
         }

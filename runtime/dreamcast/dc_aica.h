@@ -6,7 +6,8 @@
 // The registers are 16 bits wide, one in the low half of every 32-bit word, at 00700000 for the main
 // processor and at 00800000 for the sound processor (same offsets). Offsets, bits and behaviour from MAME
 // (github.com/mamedev/mame a9ce991f: src/devices/sound/aica.cpp, BSD-3-Clause, ElSemi, Deunan Knute,
-// R. Belmont; src/mame/sega/dc.cpp and dccons.cpp, LGPL-2.1-or-later, Angelo Salese, R. Belmont: the
+// R. Belmont; src/mame/sega/dc.cpp, LGPL-2.1-or-later, Samuele Zannoli, R. Belmont, ElSemi, David Haywood,
+// Angelo Salese, Olivier Galibert, MetalliC; dccons.cpp, LGPL-2.1-or-later, Angelo Salese, R. Belmont: the
 // reset word at 2C00 and the clock). Facts only; no code of MAME's is here.
 //   2890/2894/2898  timers A, B, C: bits 0-7 the count, bits 8-10 how many samples a step takes (1 << n)
 //   289C/28A0/28A4  to the sound processor: enabled, pending, clear      bits: 5 = the main processor asked,
@@ -16,6 +17,8 @@
 //   2D00            the level of the fast interrupt now asked for (read); 2D04 bit 0: done with it (write)
 // Choices of ours where the sources don't say (DREAMCAST-DESIGN.md, S1):
 //   - a timer that overflows starts again from 0 and keeps counting (MAME's stops at FF until written);
+//   - its interrupt comes when the count goes from FF to 00, 256 - v steps after v was written (MAME's when the
+//     count reaches FF, one step earlier);
 //   - the fast interrupt is raised whenever something new is pending and enabled (a timer, a write of bit 5,
 //     a write of the enables), with the level of the lowest such source; a write of 1 to 2D04 lowers it (as MAME).
 #pragma once

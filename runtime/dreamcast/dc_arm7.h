@@ -14,6 +14,9 @@
 // compares it with this, word by word, and replays the table's recorded ARMv4T cases (Unicorn).
 // What the table leaves to a console is here: the modes and their banked registers, the saved status words,
 // exceptions and the fast interrupt, LDM/STM with ^ and an empty list, MRS of the saved word.
+// Known looseness, harmless for real sound drivers: mode 1F (System, ARMv4) is accepted, and the flag byte keeps
+// bit 27 (Q, ARMv5) when written; the multiply's cycle count is the ARM7TDMI's (1 to 4 extra), the ARM7DI's older
+// multiplier may take up to 16 (timing only, the same compiled or interpreted).
 // Written from the ARM Architecture Reference Manual (ARM DDI 0100). No emulator's code.
 #pragma once
 #include <cstdint>

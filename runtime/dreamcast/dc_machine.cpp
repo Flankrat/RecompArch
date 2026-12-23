@@ -617,7 +617,7 @@ void DcMachine::SoundWrite(uint32_t offset, uint32_t v, int size, bool from_soun
     aica.Write(offset, v, size, from_sound_cpu);
     if (aica.released) aica.released = false, arm.Reset();     // let go: it starts again from address 0
     SoundLines();
-    if (!from_sound_cpu) SoundSchedule();
+    SoundSchedule();        // also for the sound processor's own writes: one of 28B4 changes how often the chip is looked at
 }
 
 uint32_t DcMachine::ArmRead(void* m, uint32_t a, int size)
@@ -625,7 +625,7 @@ uint32_t DcMachine::ArmRead(void* m, uint32_t a, int size)
     DcMachine& d = *static_cast<DcMachine*>(m);
     if ((a & 0xFFFF8000u) == 0x00800000) return d.aica.Read(a & 0x7FFF, size);
     d.arm.strays++;
-    return 0;
+    return 0;               // our choice (MAME's map answers all ones); KallistiOS's idle loop runs through here either way
 }
 void DcMachine::ArmWrite(void* m, uint32_t a, uint32_t v, int size)
 {
