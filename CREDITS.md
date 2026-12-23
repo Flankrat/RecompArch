@@ -149,6 +149,13 @@ under GPL-2.0-or-later is tagged `last-gpl2-or-later`); see
 
     Not used: PPSSPP's `PrxDecrypter.h` (its header says GPL version 2.0 without "or later"), libkirk's `SHA1.c`/`SHA1.h` (no
     licence statement of their own), `amctrl.c` (encrypted game data and downloads), and every key table.
+- **[JPCSP](https://github.com/jpcsp/jpcsp)** (GPL-3.0-or-later): PSP downloaded games with the player's own files
+  (`runtime/install/psp_npdrm/npdrm.cpp`, `runtime/install/psp_npdrm.h`): the BB MAC and BB cipher of
+  `src/jpcsp/crypto/AMCTRL.java`, `PGD.java`'s `DecryptPGD` and `DRM.java`'s licence-file / act.dat steps
+  (`GetKeyFromRif`, `DecryptActdat`, `GetConsoleKey`), commit 00ac4d6d, ported to C++. Every value JPCSP keeps in
+  `KeyVault.java` (and `DRM.java`'s own table) was removed: the steps read them by name from the player's key file.
+  `KeyVault.java` itself is not used; KIRK commands 4 and 7 run on libkirk's AES with the player's KIRK rows instead of
+  JPCSP's `KIRK.java`. Notices: `data/licenses/psp-decrypt.txt`. Not used: PPSSPP's `amctrl.c` (no licence statement).
 - **[powerpc-rs](https://github.com/encounter/powerpc-rs)** (formerly ppc750cl) by Luke Street
   (MIT OR Apache-2.0, used here under MIT): the recompiler's PowerPC instruction tables,
   `tools/ppc_isa.py`, are generated from its `isa.yaml` (commit 4643ee0: the base set, the
