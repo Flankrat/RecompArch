@@ -190,33 +190,45 @@ def write_if_changed(path, text):
         f.write(text)
 
 
-def recompile(rom, name, out_dir, missed=((), ()), per_file=6000):
-    """Writes the C files. Returns (files, what was found, in words)."""
+def pieces(functions, limit, first=0, size=ROM_END):
+    """Which functions share a C file: a stretch of the game's addresses, halved for as long as it holds
+    more than `limit` instructions. functions: [(first address, instructions, text)] in the order of their
+    addresses. Yields (first address of the stretch, its functions).
+
+    Cut by address and not by counting along the way: several cores can compile the files, and a routine
+    found later changes its own stretch and leaves all the other files as they were."""
+    if len(functions) > 1 and sum(f[1] for f in functions) > limit:
+        half = size // 2
+        yield from pieces([f for f in functions if f[0] < first + half], limit, first, half)
+        yield from pieces([f for f in functions if f[0] >= first + half], limit, first + half, size - half)
+    elif functions:
+        yield first, functions
+
+
+def recompile(rom, name, out_dir, missed=((), ()), per_file=1000):
+    """Writes the C files. Returns (files, what was found, in words). per_file: about how many
+    instructions a file of 68000 code may hold (one function is never cut)."""
     code, guesses = find(rom, missed[0])
     os.makedirs(out_dir, exist_ok=True)
     files, m68k_rows, z80_rows, declared = [], [], [], []
-    text, size = [], 0
 
-    def flush():
-        nonlocal size
-        if text:
-            path = os.path.join(out_dir, f"{name}_{len(files)}.c")
-            write_if_changed(path, HEAD + "\n".join(text))
-            files.append(path)
-        text.clear()
-        size = 0
+    def write(which, texts):
+        path = os.path.join(out_dir, f"{name}_{which}.c")
+        write_if_changed(path, HEAD + "\n".join(texts))
+        files.append(path)
 
     def add(functions, rows, cpu):
-        nonlocal size
+        """Takes the functions' lines for the table and their declarations; returns them for pieces()"""
+        out = []
         for fn, body, table in functions:
             assert body.startswith("static void ")
-            text.append("HIDDEN " + body[len("static "):])
             declared.append(f"HIDDEN void {fn}({cpu}* c);")
             rows += table
-            size += body.count("\n    { /* ")
-            if size >= per_file:
-                flush()
-    add(m68k_blocks.emit_functions(rom_reader(rom), code, "m"), m68k_rows, "M68k")
+            out.append((table[0][2], body.count("\n    { /* "), "HIDDEN " + body[len("static "):]))
+        return out
+    m68k = add(m68k_blocks.emit_functions(rom_reader(rom), code, "m"), m68k_rows, "M68k")
+    for first, group in pieces(m68k, per_file):
+        write(f"{first:06X}", [f[2] for f in group])
     sounds, seen = sound_programs(missed[1]), set()
     for i, p in enumerate(sounds):
         # (a routine two programs share is kept once)
@@ -226,8 +238,8 @@ def recompile(rom, name, out_dir, missed=((), ()), per_file=6000):
             if key not in seen:
                 seen.add(key)
                 fresh.append((fn, body, table))
-        add(fresh, z80_rows, "Z80")
-    flush()
+        if fresh:
+            write(f"sound{i}", [f[2] for f in add(fresh, z80_rows, "Z80")])
 
     def rows(kind, table):
         lines = "".join("    {0x%X, %s, 0x%X, %d, 0x%08Xu},\n" % r for r in sorted(table))
