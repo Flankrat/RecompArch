@@ -128,6 +128,7 @@ VitaKernel::End VitaKernel::Run()
             break;
         }
         Dispatch(next, begin);
+        if (m_after) std::exchange(m_after, nullptr)();
     }
     return m_end;
 }
@@ -349,6 +350,7 @@ void VitaKernel::ExitThread(int status, bool forget)
     m_cores[m_core].thread = nullptr;
     Finish(t, status);
     m_cpu.leave = 1;
+    if (!forget) m_after = t.ended;
     if (forget) DeleteThread(t), m_current = nullptr;
     // The process goes on when its first thread ends, as long as others are there; without any it is over
     if (std::none_of(m_threads.begin(), m_threads.end(), [](const auto& p) { return p.second->state != Thread::Dormant; })) ExitProcess(status);
@@ -417,6 +419,19 @@ void VitaKernel::Wake(Wish& w, uint32_t result)
     t.wait.reset();
     t.registers.r[0] = result;
     MakeReady(t, at);
+}
+uint32_t VitaKernel::WaitUntil(Object& moment, std::function<bool()> ready)
+{
+    if (ready()) return 0;
+    if (const uint32_t refused = Wait(&moment, 0, 0, 0)) return refused;
+    m_current->wait->ready = std::move(ready);
+    return 0;
+}
+void VitaKernel::Look(Object& moment)
+{
+    const std::vector<Wish*> all(moment.waiting.begin(), moment.waiting.end());
+    for (Wish* w : all)
+        if (w->ready()) Wake(*w, 0);
 }
 void VitaKernel::Delay(uint64_t us) { SleepUntil(m_cores[m_core].clock + us * kCyclesPerUs); }
 void VitaKernel::SleepUntil(uint64_t cycles, uint32_t result, std::function<void()> then)

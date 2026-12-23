@@ -6,7 +6,7 @@
                               as a list, e.g. ['clang']
   python tools/ps1/build_core.py OUTDIR [--cc clang] [--cache DIR]
 
-For tests and trials. The family's library gets its own CMake project when it goes into the program.
+For tests and trials. The program builds the same files with cmake/beetle-psx.cmake.
 """
 import argparse
 import concurrent.futures
@@ -31,7 +31,7 @@ FLAGS = ['-x', 'c', '-O2',
 # clang with Microsoft's headers wants to be told of instructions that these files only use after asking the processor
 # (elsewhere they carry their own marks); no compiler uses them by itself
 ON_WINDOWS = {'encoding_crc32.c': ['-mpclmul'], 'rthreads.c': ['-mwaitpkg', '-mmwaitx']}
-OWN = ['ps1_machine.c', 'ps1_settings.c', 'ps1_system.c', 'ps1_cards.c', 'ps1_disc.c']
+OWN = ['ps1_machine.c', 'ps1_settings.c', 'ps1_system.c', 'ps1_cards.c', 'ps1_disc.c', 'ps1_play.c']
 
 
 def include_flags(core):
